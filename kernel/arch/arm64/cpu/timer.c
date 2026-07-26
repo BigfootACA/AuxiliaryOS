@@ -44,14 +44,16 @@ time_t timer_read_second(void){
 	if(!arm_timer_initialized)return 0;
 	uint64_t freq=timer_read_freq();
 	if(freq<=0)return 0;
-	return (timer_read_tick()-timer_start)/freq;
+	// timer_read_tick() already subtracts timer_start
+	return timer_read_tick()/freq;
 }
 
 uint64_t timer_read_milliseconds(void){
 	if(!arm_timer_initialized)return 0;
 	uint64_t freq=timer_read_freq()/1000;
 	if(freq<=0)return 0;
-	return (timer_read_tick()-timer_start)/freq;
+	// timer_read_tick() already subtracts timer_start
+	return timer_read_tick()/freq;
 }
 
 bool timer_read_timespec(timespec*ts){

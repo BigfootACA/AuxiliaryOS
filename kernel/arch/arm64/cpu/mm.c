@@ -33,7 +33,8 @@ uintn_t mm_phys_to_virt(uintn_t phys){
 	size_t kl=(size_t)&kernel_end-(size_t)&kernel_start;
 	if(phys>=pks&&phys<pks+kl)return VIRT_KERNEL_START-pks+phys;
 	if(phys>PHY_ADDR_MAX)return UINTN_MAX;
-	if(phys>VIRT_MEMORY_SIZE)return UINTN_MAX;
+	// phys==VIRT_MEMORY_SIZE would land one page past the linear window
+	if(phys>=VIRT_MEMORY_SIZE)return UINTN_MAX;
 	return phys+VIRT_MEMORY_START;
 }
 
@@ -129,7 +130,8 @@ uintn_t mm_map_kernel_phy_block(
 	uintn_t pks=(uintn_t)image_phy_start;
 	uintn_t vks=(uintn_t)image_virt_start;
 	uintn_t kl=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
-	if(phys>=pks&&phys+len<pks+kl)
+	// a block that ends exactly at kernel_end is still the kernel alias
+	if(phys>=pks&&phys+len<=pks+kl)
 		return vks+(phys-pks);
 	if(phys+len<=VIRT_MEMORY_SIZE){
 		uintn_t virt=phys+VIRT_MEMORY_START;

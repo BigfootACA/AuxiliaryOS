@@ -30,7 +30,7 @@ static int spin_table_cpu_ops_on(cpu*c){
 	entry=mm_virt_to_phys((uintn_t)secondary_cpu_entry);
 	if(unlikely(entry==UINTN_MAX))RET(ENOEXEC);
 	virt=mm_map_kernel_phy_mem(addr,sizeof(entry),MEM_MMIO,flags);
-	if(unlikely(virt==UINTN_MAX))RET(EFAULT);
+	if(unlikely(virt==0))RET(EFAULT);
 	mmio_writen((void*)virt,entry);
 	cache_inv_data((void*)virt,sizeof(entry));
 	mem_barrier();

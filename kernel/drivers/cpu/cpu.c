@@ -65,7 +65,7 @@ int cpu_set_stack(cpu*cpu,void*stack,size_t length){
 		if(phys==UINTN_MAX)phys=mm_map_kernel_phy_block(
 			(uintn_t)stack,length,MEM_KERNEL,flags
 		);
-		if(phys==UINTN_MAX)phys=(uintn_t)stack;
+		if(phys==0)phys=(uintn_t)stack;
 		cpu->stack_size=length;
 		cpu->stack_virt_mem=(void*)stack;
 		cpu->stack_virt_start=cpu->stack_virt_mem+cpu->stack_size;

@@ -115,6 +115,8 @@ extern void*mm_mem_alloc(size_t size);
 extern void*mm_mem_alloc_align(size_t align,size_t size);
 extern void*mm_mem_realloc(void*buffer,size_t size);
 extern size_t mm_get_phy_map_count(void);
+extern size_t mm_get_heap_size(void);
+extern size_t mm_get_heap_usage(void);
 #if defined(HAVE_mem_type)
 extern size_t mm_get_phy_type_size(mem_type type);
 #endif
@@ -132,6 +134,7 @@ extern void mm_phy_init(void);
 extern void mm_phy_map_sort(void);
 extern void mm_print_phy_map(void);
 extern void mm_mmu_init(void);
+extern void mm_self_test(void);
 #if defined(HAVE_device)
 extern int mm_add_device(device*dev);
 extern int mm_add_device_locked(device*dev);
@@ -164,7 +167,14 @@ header_func int mm_add_phy_mem_simple(
 	uint32_t flags
 ){
 	memory_map item;
-	if(name)strncpy(item.name,name,sizeof(item.name)-1);
+	/*
+	 * mm_add_phy_mem() validates every field and raw_add() copies the whole
+	 * struct, so nothing may be left indeterminate. strncpy() also never
+	 * terminates a name that is exactly as long as the field, which made
+	 * mm_print_phy_map() read past it.
+	 */
+	memzero(&item,sizeof(item));
+	if(name)strlcpy(item.name,name,sizeof(item.name));
 	item.type=type,item.flags.num=flags;
 	item.base=round_down(base,PAGE_SIZE);
 	item.size=round_up(size,PAGE_SIZE);

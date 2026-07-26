@@ -39,11 +39,16 @@ weak_func uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,
 	return phys;
 }
 
-weak_func uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	uintn_t virt_base=round_down(phys,PAGE_SIZE);
 	uintn_t virt_off=phys-virt_base;
 	size_t virt_len=round_up(len+virt_off,PAGE_SIZE);
 	uintn_t virt=mm_map_kernel_phy_block(virt_base,virt_len,type,flags);
-	if(unlikely(virt==UINTN_MAX))return virt;
+	/*
+	 * mm_map_kernel_phy_block() reports failure as 0, not UINTN_MAX.
+	 * Checking the wrong sentinel used to turn a failed mapping into the
+	 * small bogus pointer virt_off, which callers then used for MMIO.
+	 */
+	if(unlikely(virt==0))return 0;
 	return virt_off+virt;
 }

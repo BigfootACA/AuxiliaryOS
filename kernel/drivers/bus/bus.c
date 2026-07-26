@@ -69,7 +69,7 @@ void device_retranslate_locked(device*dev){
 		int r=bus_call_translate_locked(bus,mem->real,&phys);
 		if(unlikely(r!=0))continue;
 		virt=mm_map_kernel_phy_mem(phys,mem->length,MEM_MMIO,flags);
-		if(unlikely(virt==UINTN_MAX)){
+		if(unlikely(virt==0)){
 			dev_err(dev,"remap device memory 0x%"FMT_HN" failed: %s",mem->real,strerr);
 			continue;
 		}

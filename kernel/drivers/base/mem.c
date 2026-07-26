@@ -82,7 +82,7 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 	if(mem->real==mem->base||mem->base<VIRT_MEMORY_START){
 		memory_map_flags flags={.num=MEM_FLAG_RW};
 		uintn_t virt=mm_map_kernel_phy_mem(mem->base,mem->length,MEM_MMIO,flags);
-		if(unlikely(virt==UINTN_MAX)){
+		if(unlikely(virt==0)){
 			dev_err(dev,"remap device memory 0x%"FMT_HN" failed: %s",mem->real,strerr);
 			free(mem);
 			return NULL;

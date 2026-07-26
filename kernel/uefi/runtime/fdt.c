@@ -47,7 +47,7 @@ void efi_runtime_fill_fdt(void){
 		(uintn_t)st,sizeof(efi_system_table),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_READABLE}
 	);
-	if(likely(virt!=UINTN_MAX))st=(void*)virt,rt=st->runtime_services;
+	if(likely(virt!=0))st=(void*)virt,rt=st->runtime_services;
 	else EDONE(log_warn("remap EFI system table failed"));
 	mm_add_phy_mem_ptr_simple(
 		"uefi-rt",MEM_FIRMWARE,
@@ -58,7 +58,7 @@ void efi_runtime_fill_fdt(void){
 		(uintn_t)rt,sizeof(efi_runtime_services),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO}
 	);
-	if(likely(virt!=UINTN_MAX))rt=(void*)virt;
+	if(likely(virt!=0))rt=(void*)virt;
 	else EDONE(log_warn("remap EFI runtime services table failed"));
 	mm_add_phy_mem_ptr_simple(
 		"uefi-map",MEM_FIRMWARE,
@@ -69,7 +69,7 @@ void efi_runtime_fill_fdt(void){
 		(uintn_t)map.map,map.map_size,MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO}
 	);
-	if(likely(virt!=UINTN_MAX))map.map=(void*)virt;
+	if(likely(virt!=0))map.map=(void*)virt;
 	else EDONE(log_warn("remap EFI memory map failed"));
 	if(unlikely(!efi_check_st(st)))
 		EDONE(log_warn("invalid EFI system table, skip efi runtime"));

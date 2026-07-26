@@ -96,8 +96,21 @@ DECL_ASM_FUNC(cpu_interrupt_enable)
 END_ASM_FUNC(cpu_interrupt_enable)
 
 DECL_ASM_FUNC(cpu_interrupt_disable)
-	b arm_enable_interrupts
+	b arm_disable_interrupts
 END_ASM_FUNC(cpu_interrupt_disable)
+
+/*
+ * include/kernel/kernel.h declares these with the verb last. Provide them
+ * under both names so calling the declared name links instead of failing
+ * under -Wl,--no-undefined.
+ */
+DECL_ASM_FUNC(cpu_enable_interrupt)
+	b arm_enable_interrupts
+END_ASM_FUNC(cpu_enable_interrupt)
+
+DECL_ASM_FUNC(cpu_disable_interrupt)
+	b arm_disable_interrupts
+END_ASM_FUNC(cpu_disable_interrupt)
 
 DECL_ASM_FUNC(cpu_get_number)
 	ldr x1, =0xff00ffffff

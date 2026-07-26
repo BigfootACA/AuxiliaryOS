@@ -58,8 +58,9 @@ bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
 	spinlock_lock(&map_lock);
 	if(unlikely(((l=list_first(phy_mem_maps)))))do{
 		container_val(map,l,phy_memory_map_entry,list);
-		if(map->entry.base<base)continue;
-		if(map->entry.base+map->entry.size>=base)continue;
+		// we are looking for the entry that contains base
+		if(base<map->entry.base)continue;
+		if(base>=map->entry.base+map->entry.size)continue;
 		if(item)memcpy(item,&map->entry,sizeof(memory_map));
 		spinlock_unlock(&map_lock);
 		return true;
@@ -89,7 +90,7 @@ size_t mm_get_phy_type_size(mem_type type){
 }
 
 static bool map_sort(list*l1,list*l2){
-	if(unlikely(!l2||!l2))return false;
+	if(unlikely(!l1||!l2))return false;
 	container_val(m1,l1,phy_memory_map_entry,list);
 	container_val(m2,l2,phy_memory_map_entry,list);
 	if(m1->entry.base!=m2->entry.base)
@@ -159,10 +160,17 @@ static bool mm_mem_split(void){
 			raw_add(&ins);
 		}else if((n=list_next(l)))do{
 			load_dsc(&next,container_of(n,phy_memory_map_entry,list));
-			if(cur.end<next.start)break;
+			/*
+			 * cur.end==next.start means the two ranges are merely
+			 * adjacent, not overlapping. Treating that as an overlap
+			 * used to clip next down to a zero size, after which
+			 * mm_strip_empty() deleted the whole entry.
+			 */
+			if(cur.end<=next.start)break;
 			if(cur.end>next.end)continue;
+			// keep the tail of next, which starts where cur ends
+			next.m->size=next.end-cur.end;
 			next.m->base=cur.end;
-			next.m->size=cur.end-next.start;
 			break;
 		}while((n=list_next(n)));
 		return true;
@@ -217,6 +225,8 @@ int mm_add_phy_mem(memory_map*item){
 	if(unlikely(item->type<=MEM_UNKNOWN))RET(EINVAL);
 	if(unlikely(item->type>=MEM_LAST))RET(EINVAL);
 	if(WARN_ON(item->base>PHY_ADDR_MAX))RET(EINVAL);
+	// also catches a size that wraps or runs off the top of the address space
+	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
 	spinlock_lock(&map_lock);
 	r=raw_add(item);
 	spinlock_unlock(&map_lock);
@@ -230,10 +240,14 @@ int mm_add_phy_mem(memory_map*item){
 int mm_add_device_mem_locked(device*dev,device_mem*mem){
 	int r;
 	memory_map item;
+	/*
+	 * The physical map is keyed by physical addresses, so look it up with
+	 * mem->real. mem->base is the virtual alias device_add_mem() installed.
+	 */
 	if(
-		mm_lookup_phy_map_item(&item,mem->base)&&
+		mm_lookup_phy_map_item(&item,mem->real)&&
 		(item.type==MEM_MMIO)&&
-		(mem->real+mem->length<item.base+item.size)
+		(mem->real+mem->length<=item.base+item.size)
 	)RET(EEXIST);
 	r=mm_add_phy_mem_simple(
 		dev->id,MEM_MMIO,

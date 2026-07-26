@@ -146,7 +146,7 @@ mmu_table*mmu_alloc_tbl(void){
 	tbl_max=(sizeof(mmu_tbl_usage)<<3);
 	if(tbl_cnt<=tbl_max)for(i=0;i<tbl_cnt;i++){
 		if((mmu_tbl_usage>>i)&1)continue;
-		mmu_tbl_usage|=(1<<i);
+		mmu_tbl_usage|=BIT(i);
 		ret=&(&mmu_tbl)[i];
 		goto found;
 	}
@@ -167,12 +167,19 @@ void mmu_free_tbl(mmu_table*tbl){
 		size_t index=off/sizeof(mmu_table);
 		if(WARN_ON(index>=(sizeof(mmu_tbl_usage)<<3)))return;
 		if(WARN_ON(!((mmu_tbl_usage>>index)&1)))return;
-		mmu_tbl_usage&=~(1<<index);
+		mmu_tbl_usage&=~BIT(index);
 	}else if(likely(mm_heap_is_initialized())){
 		mm_mem_free(tbl);
 	}else warning("No free mmu table method");
 }
 
+/*
+ * Zero a live descriptor and release whatever it pointed at.
+ *
+ * dsc has to point at the descriptor inside its page table: the cache and
+ * TLB maintenance below operates on that address. Passing a stack copy would
+ * make dc cvac clean an unrelated line of the caller's frame.
+ */
 void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	mmu_table*next_tbl;
 	if(!dsc||!dsc->valid)return;
@@ -182,16 +189,33 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 		mmu_free_tbl_rec(next_tbl,level+1);
 	}
 	dsc->value=0;
-	arm_inv_tlb_el1();
 	mem_barrier();
-	arm_inv_data_cache_by_mva((uintn_t)dsc);
+	/*
+	 * dc ivac would discard the store we just made instead of pushing it
+	 * out, leaving the stale descriptor in memory for the table walker.
+	 */
+	arm_clean_data_cache_by_mva((uintn_t)dsc);
 	arm_inv_tlb_el1();
+}
+
+// release the subtree hanging off a descriptor we no longer own a slot for
+static void mmu_free_subtree(table_desc dsc,uint8_t level){
+	mmu_table*next_tbl;
+	if(!dsc.valid||dsc.type!=TABLE_DESC_TABLE||level>=3)return;
+	next_tbl=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(dsc.page));
+	if(!next_tbl||next_tbl==(void*)UINTN_MAX)return;
+	mmu_free_tbl_rec(next_tbl,level+1);
 }
 
 void mmu_free_tbl_rec(mmu_table*tbl,uint8_t level){
 	size_t i;
+	/*
+	 * The entries of a level N table are level N descriptors.
+	 * Passing level+1 here made the recursion skip a level and leak every
+	 * level 3 table below a level 2 one.
+	 */
 	if(level<3)for(i=0;i<ARRAYLEN(tbl->entry);i++)
-		mmu_free_item_rec(&tbl->entry[i],level+1);
+		mmu_free_item_rec(&tbl->entry[i],level);
 	mmu_free_tbl(tbl);
 }
 
@@ -222,9 +246,15 @@ static void mmu_item_fill_block_flags(
 		case MEM_AVAILABLE:
 			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
 			tmp.block.accessible=true;
-			tmp.block.unpriv_access=true;
-			tmp.block.unpriv_noexec=false;
-			tmp.block.priv_noexec=false;
+			/*
+			 * The kernel heap holds page tables, task structs and
+			 * kernel stacks, so it must not be reachable from EL0 and
+			 * must not be executable at any level. Memory a user task
+			 * may touch needs its own mem_type, not this one.
+			 */
+			tmp.block.unpriv_access=false;
+			tmp.block.unpriv_noexec=true;
+			tmp.block.priv_noexec=true;
 		break;
 		case MEM_RESERVED:
 			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;
@@ -271,7 +301,7 @@ static void mmu_item_fill_block_flags(
 bool mmu_item_compare_flags(table_desc*item0,table_desc*item1){
 	if(unlikely(!item0||!item1))return false;
 	table_desc e0={.value=item0->value};
-	table_desc e1={.value=item0->value};
+	table_desc e1={.value=item1->value};
 	if((e0.page==0)!=(e1.page==0))return false;
 	e0.page=0,e1.page=0;
 	return e0.value==e1.value;
@@ -290,13 +320,20 @@ void mmu_item_set_next_tbl(
 	mmu_table*next
 ){
 	table_desc tmp;
+	uintn_t phys;
 	if(unlikely(!item||!next||level<0||level>=3))return;
+	phys=mm_virt_to_phys((uintn_t)next);
+	if(unlikely(phys==0||phys==UINTN_MAX)){
+		log_error("cannot resolve mmu table %p to a physical address",next);
+		return;
+	}
 	tmp.value=0,tmp.valid=true,tmp.type=TABLE_DESC_TABLE;
-	tmp.page=ADDR_TO_PAGE(mm_virt_to_phys((uintn_t)next));
-	cache_inv_data(next,sizeof(mmu_table));
+	tmp.page=ADDR_TO_PAGE(phys);
+	// push the contents of the new table out, do not discard them
+	cache_wb_data(next,sizeof(mmu_table));
 	item->value=tmp.value;
 	mem_barrier();
-	arm_inv_data_cache_by_mva((uintn_t)item);
+	arm_clean_data_cache_by_mva((uintn_t)item);
 	arm_inv_tlb_el1();
 }
 
@@ -316,7 +353,7 @@ void mmu_item_set_block(
 	tmp.page=ADDR_TO_PAGE(phys);
 	item->value=tmp.value;
 	mem_barrier();
-	arm_inv_data_cache_by_mva((uintn_t)item);
+	arm_clean_data_cache_by_mva((uintn_t)item);
 	arm_inv_tlb_el1();
 }
 
@@ -357,7 +394,8 @@ static int map_level(
 		if(desc->valid&&desc->type==TABLE_DESC_TABLE)
 			old.value=desc->value,update=true;
 		mmu_item_set_block(desc,level,*phys,template);
-		if(update)mmu_free_item_rec(&old,level);
+		// old is a stack copy, it has no page table slot to maintain
+		if(update)mmu_free_subtree(old,level);
 		(*phys)+=block,virt->address+=block,(*len)-=block;
 		RET(0);
 	}else if(level<3){

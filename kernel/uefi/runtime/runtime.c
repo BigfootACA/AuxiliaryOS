@@ -34,7 +34,7 @@ static void efi_show_ver(void){
 		(uintn_t)efi_rt.st->firmware_vendor,PAGE_SIZE,MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO}
 	);
-	if(likely(virt!=UINTN_MAX&&(buff=ustr2astra((char16*)virt)))){
+	if(likely(virt!=0&&(buff=ustr2astra((char16*)virt)))){
 		log_info("UEFI firmware: %s 0x%08x",buff,efi_rt.st->firmware_revision);
 		free(buff);
 	}

@@ -44,7 +44,8 @@ volatile int kernel_running=false;
 static int kernel_init_task(void*arg){
 	(void)arg;
 	log_info("kernel init task running");
-	// pass sched_selftest=1 on the kernel command line to run the tests
+	// pass sched_selftest=1 or mm_selftest=1 on the kernel command line
+	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
 	sched_dump();
 	return 0;
