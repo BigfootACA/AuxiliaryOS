@@ -1,0 +1,46 @@
+//
+// Created by bigfoot on 2023/11/1.
+//
+
+#ifndef _VIDEO_CONSOLE_H
+#define _VIDEO_CONSOLE_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct vconsole vconsole;
+typedef enum vconsole_scroll_type vconsole_scroll_type;
+
+enum vconsole_scroll_type{
+	SCROLL_MOVE,  // move all contents in vconsole up one line
+	SCROLL_CLEAR, // just clear screen and move cursor to (0, 0)
+	SCROLL_LINE,  // move cursor to (0, 0) and clear next line
+};
+
+struct vconsole{
+	screen*screen;
+	uint16_t tab_size;
+	uint64_t cur_row,cur_col;
+	uint64_t rows_cnt,cols_cnt;
+	uint64_t char_width,char_height;
+	vconsole_scroll_type scroll;
+	font*f;
+	char buffer[64];
+	size_t buff_len;
+};
+
+extern int vconsole_init(vconsole*con,screen*scr,font*f);
+extern int vconsole_update(vconsole*con);
+extern int vconsole_scroll(vconsole*con);
+extern int vconsole_add_char(vconsole*con,uint64_t ch);
+extern int vconsole_add_cr(vconsole*con);
+extern int vconsole_add_lf(vconsole*con);
+extern int vconsole_add_tab(vconsole*con);
+extern int vconsole_putchar(vconsole*con,uint64_t ch);
+extern uint64_t vconsole_get_row_pos_y(vconsole*con,uint64_t row);
+extern uint64_t vconsole_get_col_pos_x(vconsole*con,uint64_t col);
+extern uint64_t vconsole_get_pos_pixel(vconsole*con,uint64_t row,uint64_t col);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

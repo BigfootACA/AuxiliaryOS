@@ -1,0 +1,84 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Screen virtual console
+ *
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<errno.h>
+#include<stdbool.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/log.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/driver.h>
+#include<kernel/driver/serial.h>
+#include<kernel/video/color.h>
+#include<kernel/video/font.h>
+#include<kernel/video/screen.h>
+#include<kernel/video/console.h>
+
+struct screen_vconsole{
+	vconsole con;
+	int putc_fail;
+};
+
+static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
+	int r;
+	struct screen_vconsole*con;
+	(void)nonblock;
+	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
+	r=vconsole_putchar(&con->con,c);
+	if(unlikely(r!=0)){
+		if(con->putc_fail!=r)dev_warn(
+			dev,"console putc %"FMT_U8" failed: %s",
+			c,strerror(r)
+		);
+		con->putc_fail=r;
+	}
+	errno=0;
+	return 1;
+}
+
+static int screen_vconsole_probe(device*dev){
+	int r;
+	device*p;
+	screen*scr;
+	struct screen_vconsole*con;
+	if(unlikely(!dev||!dev->driver||!(con=dev->data)))RET(EINVAL);
+	if(unlikely(!(p=dev->parent)||!p->driver))RET(EINVAL);
+	if(unlikely(p->driver->type!=DRIVER_DISPLAY))RET(ENOTSUP);
+	if(unlikely(!screen_check((scr=p->data))))RET(ENOTSUP);
+	if((r=vconsole_init(&con->con,scr,font_new_by_id("thin-ascii")))!=0)return r;
+	dev_info(
+		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,
+		con->con.cols_cnt,con->con.rows_cnt
+	);
+	RET(0);
+}
+
+static serial_driver screen_vconsole={
+	.driver = {
+		.id        = "screen-vconsole",
+		.name      = "Screen virtual console serial",
+		.type      = DRIVER_SERIAL,
+		.probe     = screen_vconsole_probe,
+		.data_size = sizeof(struct screen_vconsole),
+		.features  = {
+			.early = true,
+			.console = true,
+			.logger = true,
+		},
+	},
+	.putc = screen_vconsole_putc,
+};
+
+REGISTER_DRIVER(screen_vconsole);

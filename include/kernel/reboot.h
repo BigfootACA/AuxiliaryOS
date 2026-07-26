@@ -1,0 +1,41 @@
+#ifndef _KERNEL_REBOOT_H
+#define _KERNEL_REBOOT_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+#define REBOOT_PRIO_EARLY  0x0000000000000000
+#define REBOOT_PRIO_PRE    0x4000000000000000
+#define REBOOT_PRIO_ACTION 0x8000000000000000
+#define REBOOT_PRIO_POST   0xc000000000000000
+typedef enum kern_reboot_mode kern_reboot_mode;
+typedef struct kern_reboot_notify_data kern_reboot_notify_data;
+typedef void(*kern_reboot_notify)(kern_reboot_notify_data*data);
+enum kern_reboot_mode{
+	REBOOT_REBOOT_COLD = 0x62ca8558903e4270ULL,
+	REBOOT_REBOOT_WARM = 0x37f501a9a5243cbeULL,
+	REBOOT_HALT        = 0xb32714e72192c18bULL,
+	REBOOT_POWER_OFF   = 0x38c3fd17c39f0059ULL,
+	REBOOT_SUSPEND     = 0xee73297e44058b6aULL,
+	REBOOT_HIBERNATE   = 0x7f811e9963863ee4ULL,
+	REBOOT_EXECUTE     = 0xdff5ba914b4b4db2ULL,
+};
+extern int kern_reboot(kern_reboot_mode mode);
+#if defined(HAVE_size_t)
+extern int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len);
+struct kern_reboot_notify_data{
+	kern_reboot_mode mode;
+	uint64_t priority;
+	const void*arg;
+	size_t len;
+	void*data;
+};
+#define HAVE_kern_reboot_notify_data
+#endif
+#if defined(HAVE_uint64_t)
+extern int kern_reboot_notify_register(uint64_t priority,kern_reboot_notify func,void*data);
+extern int kern_reboot_notify_unregister(uint64_t priority,kern_reboot_notify func,void*data);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,109 @@
+#ifndef _KERNEL_LOG_H
+#define _KERNEL_LOG_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct log_backend log_backend;
+typedef enum log_level{
+	LOG_EMERG    = 0x00,
+	LOG_ALERT    = 0x01,
+	LOG_CRITICAL = 0x02,
+	LOG_ERROR    = 0x03,
+	LOG_WARNING  = 0x04,
+	LOG_NOTICE   = 0x05,
+	LOG_INFO     = 0x06,
+	LOG_DEBUG    = 0x07,
+	LOG_VERBOSE  = 0x08,
+	LOG_ALL      = 0xFF,
+}log_level;
+#define HAVE_log_level
+#define LOG_FEATURE_SHOW_TIME  0x00000001 // show time on log line
+#define LOG_FEATURE_SHOW_LEVEL 0x00000002 // show log level on log line
+#define LOG_FEATURE_SHOW_STACK 0x00000004 // show stack backtrace every log line
+#define LOG_FEATURE_FAST_FLUSH 0x00000008 // flush output every line
+#define LOG_FEATURE_REFLUSH    0x00000010 // write old log to new backend
+#define LOG_MAX_USAGE 64*1024
+#if defined(HAVE_log_level)&&defined(HAVE_bool)&&defined(HAVE_size_t)
+typedef bool(*log_flush_cb)(log_level level,const char*str,size_t len,void*data);
+#define HAVE_log_flush_cb
+extern log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data);
+#endif
+#if defined(HAVE_uint64_t)
+extern void log_feature_disable(uint64_t feature);
+extern void log_feature_enable(uint64_t feature);
+#endif
+extern void log_backend_reflush(log_backend*backend);
+extern int log_unregister_flush_cb(log_backend*backend);
+extern int log_unregister_flush_cb_by_name(const char*name);
+extern void log_flush_all(void);
+#if defined(HAVE_log_level)
+extern void log_print(log_level level,const char*str);
+#define r_log_print(r,level,str) do{log_printf(level,str);return r;}while(0)
+#define e_log_print(r,level,str) do{log_printf(level,str);RET(r);}while(0)
+#if defined(cdecl_attr_printf)
+extern void log_printf(log_level level,const char*fmt,...) cdecl_attr_printf(2,3);
+extern void log_printf_noflush(log_level level,const char*fmt,...) cdecl_attr_printf(2,3);
+#define r_log_printf(r,level,fmt...) do{log_printf(level,fmt);return r;}while(0)
+#define e_log_printf(r,level,fmt...) do{log_printf(level,fmt);RET(r);}while(0)
+#endif
+#if defined(HAVE_va_list)
+extern void log_vprintf(log_level level,const char*fmt,va_list va);
+extern void log_vprintf_locked(log_level level,const char*fmt,va_list va);
+#endif
+#ifndef LOG_PREFIX
+#ifdef TAG
+#define LOG_PREFIX TAG": "
+#else
+#define LOG_PREFIX
+#endif
+#endif
+#define log_verb(fmt...)           log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
+#define log_verbose(fmt...)        log_printf(LOG_VERBOSE,LOG_PREFIX fmt)
+#define log_dbg(fmt...)            log_printf(LOG_DEBUG,LOG_PREFIX fmt)
+#define log_debug(fmt...)          log_printf(LOG_DEBUG,LOG_PREFIX fmt)
+#define log_info(fmt...)           log_printf(LOG_INFO,LOG_PREFIX fmt)
+#define log_notice(fmt...)         log_printf(LOG_NOTICE,LOG_PREFIX fmt)
+#define log_warn(fmt...)           log_printf(LOG_WARNING,LOG_PREFIX fmt)
+#define log_warning(fmt...)        log_printf(LOG_WARNING,LOG_PREFIX fmt)
+#define log_err(fmt...)            log_printf(LOG_ERROR,LOG_PREFIX fmt)
+#define log_error(fmt...)          log_printf(LOG_ERROR,LOG_PREFIX fmt)
+#define log_crit(fmt...)           log_printf(LOG_CRITIAL,LOG_PREFIX fmt)
+#define log_critical(fmt...)       log_printf(LOG_CRITIAL,LOG_PREFIX fmt)
+#define log_alert(fmt...)          log_printf(LOG_ALERT,LOG_PREFIX fmt)
+#define log_emerg(fmt...)          log_printf(LOG_EMERG,LOG_PREFIX fmt)
+#define log_emergency(fmt...)      log_printf(LOG_EMERG,LOG_PREFIX fmt)
+#define r_log_verb(r,fmt...)       do{log_verb(fmt);return r;}while(0)
+#define r_log_verbose(r,fmt...)    do{log_verbose(fmt);return r;}while(0)
+#define r_log_dbg(r,fmt...)        do{log_dbg(fmt);return r;}while(0)
+#define r_log_debug(r,fmt...)      do{log_debug(fmt);return r;}while(0)
+#define r_log_info(r,fmt...)       do{log_info(fmt);return r;}while(0)
+#define r_log_notice(r,fmt...)     do{log_notice(fmt);return r;}while(0)
+#define r_log_warn(r,fmt...)       do{log_warn(fmt);return r;}while(0)
+#define r_log_warning(r,fmt...)    do{log_warning(fmt);return r;}while(0)
+#define r_log_err(r,fmt...)        do{log_err(fmt);return r;}while(0)
+#define r_log_error(r,fmt...)      do{log_error(fmt);return r;}while(0)
+#define r_log_crit(r,fmt...)       do{log_crit(fmt);return r;}while(0)
+#define r_log_critical(r,fmt...)   do{log_critical(fmt);return r;}while(0)
+#define r_log_alert(r,fmt...)      do{log_alert(fmt);return r;}while(0)
+#define r_log_emerg(r,fmt...)      do{log_emerg(fmt);return r;}while(0)
+#define r_log_emergency(r,fmt...)  do{log_emergency(fmt);return r;}while(0)
+#define e_log_verb(r,fmt...)       do{log_verb(fmt);RET(r);}while(0)
+#define e_log_verbose(r,fmt...)    do{log_verbose(fmt);RET(r);}while(0)
+#define e_log_dbg(r,fmt...)        do{log_dbg(fmt);RET(r);}while(0)
+#define e_log_debug(r,fmt...)      do{log_debug(fmt);RET(r);}while(0)
+#define e_log_info(r,fmt...)       do{log_info(fmt);RET(r);}while(0)
+#define e_log_notice(r,fmt...)     do{log_notice(fmt);RET(r);}while(0)
+#define e_log_warn(r,fmt...)       do{log_warn(fmt);RET(r);}while(0)
+#define e_log_warning(r,fmt...)    do{log_warning(fmt);RET(r);}while(0)
+#define e_log_err(r,fmt...)        do{log_err(fmt);RET(r);}while(0)
+#define e_log_error(r,fmt...)      do{log_error(fmt);RET(r);}while(0)
+#define e_log_crit(r,fmt...)       do{log_crit(fmt);RET(r);}while(0)
+#define e_log_critical(r,fmt...)   do{log_critical(fmt);RET(r);}while(0)
+#define e_log_alert(r,fmt...)      do{log_alert(fmt);RET(r);}while(0)
+#define e_log_emerg(r,fmt...)      do{log_emerg(fmt);RET(r);}while(0)
+#define e_log_emergency(r,fmt...)  do{log_emergency(fmt);RET(r);}while(0)
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif

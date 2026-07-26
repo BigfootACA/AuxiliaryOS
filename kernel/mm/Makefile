@@ -1,0 +1,8 @@
+target-kernel-mm += $(O)/kernel/mm/fdt.c.o
+target-kernel-mm += $(O)/kernel/mm/physical.c.o
+target-kernel-mm += $(O)/kernel/mm/print.c.o
+target-kernel-mm += $(O)/kernel/mm/init.c.o
+target-kernel-mm += $(O)/kernel/mm/uefi.c.o
+target-kernel-mm += $(O)/kernel/mm/heap.c.o
+$(O)/kernel/mm/builtin.a: $(target-kernel-mm)
+target-kernel += $(O)/kernel/mm/builtin.a

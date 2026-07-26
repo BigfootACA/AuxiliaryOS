@@ -1,0 +1,74 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARM64 secondary CPU entry point and initialize
+ *
+ */
+
+#include<defines.h>
+#include<asm.h>
+#include<limits.h>
+#include<kernel/asm.h>
+#include<kernel/kernel.h>
+#include<kernel/driver/cpu.h>
+
+DECL_ASM_FUNC(secondary_setup_stack)
+	ldr x1, [x0, #CPU_OFF_STACK_PHYS_START]
+	mov sp, x1
+	msr sp_el0, x1
+	ret
+END_ASM_FUNC(secondary_setup_stack)
+
+DECL_ASM_FUNC(secondary_cpu_entry)
+	mrs x0, mpidr_el1
+	adr x1, cpus_phys_map
+	bl cpu_get_by_id_nostack
+	cbz x0, cpu_freeze
+	bl secondary_setup_stack
+	bl setup_cpu
+	bl arm_el3_to_el2
+	bl hyp_init
+	bl secondary_setup_mmu
+	bl install_vectors
+	mrs x0, mpidr_el1
+	adr x1, cpus_virt_map
+	bl cpu_get_by_id
+	cbz x0, cpu_freeze
+	bl secondary_main
+	b cpu_freeze
+END_ASM_FUNC(secondary_cpu_entry)
+
+DECL_ASM_FUNC(cpu_get_by_id_nostack)
+	ldr x7, =0xff00ffffff
+	and x0, x0, x7
+	mov x2, #0
+	mov x3, #0
+	cbz x1, .Lend
+
+.Lloop:
+	cmp x2, #PAGE_SIZE
+	bge .Lend
+	add x5, x1, x2
+	ldr x4, [x5]
+	add x2, x2, #8
+	cbz x4, .Lloop
+	ldr x6, [x4, #CPU_OFF_CPU_ID]
+	and x6, x6, x7
+	cmp x6, x0
+	bne .Lloop
+	mov x3, x4
+
+.Lend:
+	mov x0, x3
+	ret
+END_ASM_FUNC(cpu_get_by_id_nostack)
+
+DECL_ASM_FUNC(cpu_get_by_id)
+	push8(x2,x3,x4,x5,x6,x7,x29,x30)
+	bl cpu_get_by_id_nostack
+	pop8(x2,x3,x4,x5,x6,x7,x29,x30)
+	ret
+END_ASM_FUNC(cpu_get_by_id)

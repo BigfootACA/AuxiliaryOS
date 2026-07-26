@@ -1,0 +1,216 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARM64 Exception process
+ *
+ */
+
+#include<asm.h>
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<limits.h>
+#include<stddef.h>
+#include<string.h>
+#include<stdlib.h>
+#include<stdbool.h>
+#include<udisasm.h>
+#include<platform.h>
+#include<exception.h>
+#include<implement.h>
+#include<reference/current_el.h>
+#include<reference/sctlr.h>
+#include<reference/esr.h>
+#include<context.h>
+#include<kernel/log.h>
+#include<kernel/context.h>
+#include<kernel/kernel.h>
+#include<kernel/debugging.h>
+#include<kernel/spinlock.h>
+
+#define FMT_ADR "0x%016"FMT_H64
+
+static const char*exception_type_to_str(exception_type type,const char*str){
+	switch(type&EXC_TYPE_MASK){
+		case EXC_TYPE_SYNC:return "Synchronous";
+		case EXC_TYPE_IRQ:return "IRQ";
+		case EXC_TYPE_FIQ:return "FIQ";
+		case EXC_TYPE_SERR:return "System Error";
+		default:return str;
+	}
+}
+
+static const char*exception_el_to_str(exception_type type,const char*str){
+	switch(type&EXC_EL_MASK){
+		case EXC_EL_CUR:return "Current EL";
+		case EXC_EL_LOW:return "Lower EL";
+		default:return str;
+	}
+}
+
+static const char*exception_sp_to_str(exception_type type,const char*str){
+	switch(type&EXC_SP_MASK){
+		case EXC_SP_EL0:return "EL0 SP";
+		case EXC_SP_ELX:return "Current SP";
+		default:return str;
+	}
+}
+
+static const char*exception_low_to_str(exception_type type,const char*str){
+	switch(type&EXC_LOW_MASK){
+		case EXC_LOW_AARCH32:return "arm32";
+		case EXC_LOW_AARCH64:return "arm64";
+		default:return str;
+	}
+}
+
+static void print_reg(cpu_context_aarch64*cpu){
+	uint64_t ec=(cpu->esr&0xFC000000)>>26;
+	uint64_t il=(cpu->esr>>25)&1;
+	uint64_t iss=cpu->esr&0x1FFFFFF;
+	#define X(_n) cpu->x##_n
+	log_emerg("CPU General Registers");
+	log_emerg("  X0:  "FMT_ADR" X1:  "FMT_ADR" X2:  "FMT_ADR" X3:  "FMT_ADR,X(0),X(1),X(2),X(3));
+	log_emerg("  X4:  "FMT_ADR" X5:  "FMT_ADR" X6:  "FMT_ADR" X7:  "FMT_ADR,X(4),X(5),X(6),X(7));
+	log_emerg("  X8:  "FMT_ADR" X9:  "FMT_ADR" X10: "FMT_ADR" X11: "FMT_ADR,X(8),X(9),X(10),X(11));
+	log_emerg("  X12: "FMT_ADR" X13: "FMT_ADR" X14: "FMT_ADR" X15: "FMT_ADR,X(12),X(13),X(14),X(15));
+	log_emerg("  X16: "FMT_ADR" X17: "FMT_ADR" X18: "FMT_ADR" X19: "FMT_ADR,X(16),X(17),X(18),X(19));
+	log_emerg("  X20: "FMT_ADR" X21: "FMT_ADR" X22: "FMT_ADR" X23: "FMT_ADR,X(20),X(21),X(22),X(23));
+	log_emerg("  X24: "FMT_ADR" X25: "FMT_ADR" X26: "FMT_ADR" X27: "FMT_ADR,X(24),X(25),X(26),X(27));
+	log_emerg("  X28: "FMT_ADR" FP:  "FMT_ADR" LR:  "FMT_ADR" SP:  "FMT_ADR,X(28),cpu->fp,cpu->lr,cpu->sp);
+	#undef X
+	log_emerg("CPU Special Registers");
+	log_emerg("  ESR: "FMT_ADR" SPSR: "FMT_ADR,cpu->esr,cpu->spsr);
+	log_emerg("  ELR: "FMT_ADR" FPSR: "FMT_ADR,cpu->elr,cpu->fpsr);
+	log_emerg("  FAR: "FMT_ADR,cpu->far);
+	log_emerg("  ESR: EC 0x%02"FMT_H64" IL 0x%02"FMT_H64" ISS 0x%02"FMT_H64,ec,il,iss);
+	log_emerg("  Current EL SCTLR: 0x%"FMT_H64,arm_read_sctlr().value);
+	#if !IS_ENABLED(DISABLE_FLOAT)
+	#define V(_n) cpu->v##_n[1],cpu->v##_n[0]
+	log_emerg("CPU Float Pointer Registers");
+	log_emerg("  V0:  0x%016"FMT_H64"%016"FMT_H64" V1:  0x%016"FMT_H64"%016"FMT_H64,V(0),V(1));
+	log_emerg("  V2:  0x%016"FMT_H64"%016"FMT_H64" V3:  0x%016"FMT_H64"%016"FMT_H64,V(2),V(3));
+	log_emerg("  V4:  0x%016"FMT_H64"%016"FMT_H64" V5:  0x%016"FMT_H64"%016"FMT_H64,V(4),V(5));
+	log_emerg("  V6:  0x%016"FMT_H64"%016"FMT_H64" V6:  0x%016"FMT_H64"%016"FMT_H64,V(6),V(6));
+	log_emerg("  V8:  0x%016"FMT_H64"%016"FMT_H64" V9:  0x%016"FMT_H64"%016"FMT_H64,V(8),V(9));
+	log_emerg("  V10: 0x%016"FMT_H64"%016"FMT_H64" V11: 0x%016"FMT_H64"%016"FMT_H64,V(10),V(11));
+	log_emerg("  V12: 0x%016"FMT_H64"%016"FMT_H64" V13: 0x%016"FMT_H64"%016"FMT_H64,V(12),V(13));
+	log_emerg("  V14: 0x%016"FMT_H64"%016"FMT_H64" V15: 0x%016"FMT_H64"%016"FMT_H64,V(14),V(15));
+	log_emerg("  V16: 0x%016"FMT_H64"%016"FMT_H64" V17: 0x%016"FMT_H64"%016"FMT_H64,V(16),V(17));
+	log_emerg("  V18: 0x%016"FMT_H64"%016"FMT_H64" V19: 0x%016"FMT_H64"%016"FMT_H64,V(18),V(19));
+	log_emerg("  V20: 0x%016"FMT_H64"%016"FMT_H64" V21: 0x%016"FMT_H64"%016"FMT_H64,V(20),V(21));
+	log_emerg("  V22: 0x%016"FMT_H64"%016"FMT_H64" V23: 0x%016"FMT_H64"%016"FMT_H64,V(22),V(23));
+	log_emerg("  V24: 0x%016"FMT_H64"%016"FMT_H64" V25: 0x%016"FMT_H64"%016"FMT_H64,V(24),V(25));
+	log_emerg("  V26: 0x%016"FMT_H64"%016"FMT_H64" V27: 0x%016"FMT_H64"%016"FMT_H64,V(26),V(27));
+	log_emerg("  V28: 0x%016"FMT_H64"%016"FMT_H64" V29: 0x%016"FMT_H64"%016"FMT_H64,V(28),V(29));
+	log_emerg("  V30: 0x%016"FMT_H64"%016"FMT_H64" V31: 0x%016"FMT_H64"%016"FMT_H64,V(30),V(31));
+	#undef V
+	#endif
+}
+
+static void print_disasm(cpu_context_aarch64*cpu,int before,int after){
+	char buf[128];
+	uint32_t val=0;
+	uint64_t off=cpu->elr-(before*4),n=0;
+	log_emerg("Fatal code (disassemble)");
+	if((cpu->elr%4)!=0)log_emerg("   [Invalid opcode offset]");
+	else for(int i=0;i<before+after+1;i++,n=0,val=0){
+		memzero(buf,sizeof(buf));
+		if(valid_address(off,4,S_IROTH|S_IWOTH)){
+			n=disasm(off,buf);
+			memcpy(&val,(void*)off,4);
+		}else strcpy(buf,"[BAD MEM PERM]");
+		if(!buf[0])strcpy(buf,"[UNKNOWN OPCODE]");
+		log_emerg(
+			" %c 0x%"FMT_H64": <%08"FMT_H32">  %s",
+			off==cpu->elr?'>':' ',off,val,buf
+		);
+		off=n==0?off+4:n;
+	}
+}
+
+static void print_backtrace(cpu_context*ctx){
+	uintn_t*bt;
+	int cnt=0;
+	bt=stack_backtrace_context_alloc(ctx,0,&cnt);
+	if(unlikely(!bt||cnt<=0))return;
+	bt[0]=ctx->arm64.elr;
+	stack_backtrace_print_from(LOG_EMERG,bt,cnt);
+	free(bt);
+}
+
+static void print_iss(cpu_context_aarch64*cpu){
+	const char*abort=NULL;
+	esr_iss_fsc fsc;
+	switch(cpu->esr_data.EC){
+		case ESR_EC_CUR_EL_INS_ABRT:fsc=cpu->esr_data.ISS.ins_abrt.IFSC;break;
+		case ESR_EC_CUR_EL_DATA_ABRT:fsc=cpu->esr_data.ISS.data_abrt.DFSC;break;
+		default:return;
+	}
+	if((abort=arm_esr_iss_fsc_to_string(fsc,NULL)))
+		log_emerg("Abort: %s",abort);
+}
+
+static void fatal_exception(exception_type type,cpu_context*ctx){
+	char buff[1024];
+	const char*str;
+	cpu_context_aarch64*cpu;
+	static int crash=0;
+	static uintn_t last_crash_cpu=0;
+	uintn_t cur_crash=cpu_get_number();
+	crash++;
+	if(unlikely(crash>1)){
+		if(last_crash_cpu==cur_crash&&crash<=2)
+			log_emerg("exception: recursive exception detected");
+		arch_set_boot_status(BOOT_STATUS_REC_EXCEPTION);
+		cpu_freeze();
+	}
+	last_crash_cpu=cur_crash;
+	__memcpy_fallback(&last_crash,ctx,sizeof(cpu_context));
+	spinlock_set_enabled(false);
+	libc_implement_init_fallback();
+	cpu_send();
+	log_feature_disable(LOG_FEATURE_FAST_FLUSH);
+	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+	cpu=&ctx->arm64;
+	log_emerg("--------------------------------");
+	log_emerg("Catch unhandled exception in kernel");
+	address_stringify(cpu->elr,buff,sizeof(buff));
+	log_emerg("Address: 0x%"FMT_H64" %s",cpu->elr,buff);
+	log_emerg(
+		"Type: %s, %s, %s, %s Exception",
+		exception_el_to_str(type,"(Unknown)"),
+		exception_low_to_str(type,"Kernel"),
+		exception_sp_to_str(type,"(Unknown)"),
+		exception_type_to_str(type,"(Unknown)")
+	);
+	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
+		log_emerg("Syndrome: %s",str);
+	print_iss(cpu);
+	print_reg(cpu);
+	print_backtrace(ctx);
+	print_disasm(cpu,4,4);
+	panic_advance(0,false,"Unhandled CPU Exception");
+}
+
+static bool proc_break(exception_type type,cpu_context*ctx){
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	esr_data esr=cpu->esr_data;
+	if((type&EXC_TYPE_MASK)!=EXC_TYPE_SYNC)return false;
+	switch(esr.EC){
+		case ESR_EC_BRK_AARCH32:
+		case ESR_EC_BRK_AARCH64:
+			cpu->elr+=esr.IL?sizeof(uint32_t):sizeof(uint16_t);
+			return true;
+		default:return false;
+	}
+}
+
+void trap_handler(exception_type type,cpu_context*ctx){
+	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+	if(proc_break(type,ctx))return;
+	fatal_exception(type,ctx);
+}

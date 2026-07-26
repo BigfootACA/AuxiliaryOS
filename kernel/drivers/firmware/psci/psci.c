@@ -1,0 +1,94 @@
+#include"internal.h"
+
+static void psci_reboot(kern_reboot_notify_data*d){
+	psci_ctx*ctx=d->data;
+	const char*type=NULL;
+	psci_ret(*method)(psci_ctx *psci)=NULL;
+	if(ctx->real_version>=PSCI_VERSION(0,2))switch(d->mode){
+		case REBOOT_REBOOT_WARM:method=psci_sys_cold_reset;type="reboot";break;
+		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="reboot";break;
+		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
+		default:break;
+	}else if(ctx->real_version>=PSCI_VERSION(1,1))switch(d->mode){
+		case REBOOT_REBOOT_WARM:method=psci_sys_warm_reset;type="warm reboot";break;
+		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="cold reboot";break;
+		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
+		default:break;
+	}
+	if(!method||!type)return;
+	dev_debug(ctx->dev,"send psci %s request...",type);
+	psci_ret ret=method(ctx);
+	if(ret!=psci_ret_success)dev_warn(
+		ctx->dev,"psci %s failed: %s",
+		type,psci_ret_to_string(ret,"unknown")
+	);
+	else sleep(1);
+}
+
+static int psci_probe_device_tree(psci_ctx*ctx){
+	char*str;
+	if(unlikely(!device_get_fdt_locked(ctx->dev)||!ctx))RET(EINVAL);
+	of_node*node=&ctx->dev->of;
+	of_read_u32(node,"cpu_suspend",&ctx->func_ids.cpu_suspend);
+	of_read_u32(node,"cpu_off",&ctx->func_ids.cpu_off);
+	of_read_u32(node,"cpu_on",&ctx->func_ids.cpu_on);
+	of_read_u32(node,"migrate",&ctx->func_ids.migrate);
+	if((str=of_read_string(node,"method",NULL))){
+		bool ret=arm_short_string_to_call_method(&ctx->method,str);
+		if(!ret)dev_warn(ctx->dev,"invalid value %s for method",str);
+		free(str);
+		if((str=(char*)arm_call_method_to_string(ctx->method,NULL)))
+			dev_info(ctx->dev,"using %s convention",str);
+	}else e_dev_err(EINVAL,ctx->dev,"no method property");
+	if(node->match)ctx->version=node->match->data;
+	RET(0);
+}
+
+static int psci_probe(device*dev){
+	int r;
+	psci_ctx*ctx;
+	if(unlikely(!dev||!dev->driver||!(ctx=dev->data)))RET(EINVAL);
+	ctx->dev=dev;
+	if(likely(device_get_fdt_locked(dev)))
+		r=psci_probe_device_tree(ctx);
+	else r=ENODEV;
+	if(unlikely(r!=0))return r;
+	if(unlikely(!ctx->version))RET(ENOTSUP);
+	switch(ctx->method){
+		case arm_call_method_smc:case arm_call_method_hvc:break;
+		default:e_dev_err(EINVAL,dev,"invalid method");
+	}
+	if(likely(ctx->version->ver_str))
+		dev_info(dev,"call with psci %s interface",ctx->version->ver_str);
+	ctx->real_version=psci_get_version(ctx);
+	dev_info(
+		dev,"found psci v%d.%d firmware",
+		PSCI_VERSION_MAJOR(ctx->real_version),
+		PSCI_VERSION_MAJOR(ctx->real_version)
+	);
+	if(likely(ctx->version->init))
+		if((r=ctx->version->init(ctx))!=0)return r;
+	kern_reboot_notify_register(
+		REBOOT_PRIO_ACTION+UINT32_MAX,
+		psci_reboot,ctx
+	);
+	RET(0);
+}
+
+static struct driver psci={
+	.id        = "arm-psci",
+	.name      = "ARM Power State Coordination Interface (PSCI)",
+	.type      = DRIVER_GENERIC,
+	.probe     = psci_probe,
+	.data_size = sizeof(struct psci_ctx),
+	.of        = (of_match[]){
+		{"arm,psci",     &psci_0_1},
+		{"arm,psci-0.1", &psci_0_1},
+		{"arm,psci-0.2", &psci_0_2},
+		{"arm,psci-1.0", &psci_1_0},
+		{"arm,psci-1.1", &psci_1_0},
+		{NULL,NULL}
+	},
+};
+
+REGISTER_DRIVER(psci);

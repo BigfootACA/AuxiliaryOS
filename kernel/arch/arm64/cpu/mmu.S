@@ -1,0 +1,148 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARM64 early virtual memory MMU initialize
+ *
+ */
+
+#include<defines.h>
+#include<asm.h>
+#include<limits.h>
+#include<kernel/asm.h>
+#include<kernel/kernel.h>
+#include<kernel/driver/cpu.h>
+#include<reference/sctlr.h>
+
+// output: $x0 = (uint64_t)virt_offset
+DECL_ASM_FUNC(switch_to_virt)
+	push4(x1,x2,x3,x4)
+
+	// calc virt offset
+	mov x2, #VIRT_KERNEL_START
+	adr x3, image_phy_start
+	ldr x3, [x3]
+	sub x0, x2, x3
+
+	// fixup lr to virtual
+	add x30, x30, x0
+
+	pop4(x1,x2,x3,x4)
+	ret // goto virt
+END_ASM_FUNC(switch_to_virt)
+
+DECL_ASM_FUNC(primary_setup_mmu)
+	push6(x0,x1,x2,x3,x29,x30)
+
+	bl arm_inv_tlb_el1
+	set_boot_status(0x7510)
+
+	// do early relocations
+	adr x2, image_virt_start
+	adr x3, image_phy_start
+	ldr x0, [x2]
+	ldr x1, [x3]
+	str x1, [x2]
+	bl do_relocations
+	set_boot_status(0x7520)
+
+	// build mmu page table and enable
+	bl mmu_early_init_table
+	set_boot_status(0x7530)
+	mov x20, #BOOT_STATUS_PRE_MMU_FAIL
+	cbnz w0, boot_failed
+	set_boot_status(0x7540)
+
+	// jump virtual kernel address
+	bl switch_to_virt
+	set_boot_status(0x7550)
+
+	// fix sp and lr
+	mov x1, sp
+	add x1, x1, x0
+	mov sp, x1
+	ldr x1, [sp, #0x8]
+	add x1, x1, x0
+	str x1, [sp, #0x8]
+	set_boot_status(0x7560)
+
+	// do post relocations
+	adr x1, image_phy_start
+	adr x2, image_virt_start
+	ldr x0, [x1]
+	mov x1, #VIRT_KERNEL_START
+	str x1, [x2]
+	bl do_relocations
+	set_boot_status(0x7570)
+
+	// clean old mmu table
+	bl mmu_early_init_post_table
+	mov x20, #BOOT_STATUS_PRE_MMU_FAIL
+	cbnz w0, boot_failed
+	set_boot_status(0x7580)
+
+	// invalidate tlb
+	bl arm_inv_tlb_el1
+	set_boot_status(0x7590)
+
+	pop6(x0,x1,x2,x3,x29,x30)
+	ret
+END_ASM_FUNC(primary_setup_mmu)
+
+DECL_ASM_FUNC(secondary_setup_mmu)
+	push6(x0,x1,x2,x3,x29,x30)
+
+	// load register
+	adr x1, mmu_linear_table
+	ldr x1, [x1]
+	msr ttbr0_el1, x1
+	adr x1, mmu_virtual_table
+	ldr x1, [x1]
+	msr ttbr1_el1, x1
+	adr x1, arm64_default_tcr
+	ldr x1, [x1]
+	msr tcr_el1, x1
+	adr x1, arm64_default_mair
+	ldr x1, [x1]
+	msr mair_el1, x1
+
+	// enable mmu
+	mrs x1, sctlr_el1
+	orr x1, x1, #BIT(SCTLR_SA_BIT_OFF)
+	orr x1, x1, #BIT(SCTLR_I_BIT_OFF)
+	orr x1, x1, #BIT(SCTLR_C_BIT_OFF)
+	orr x1, x1, #BIT(SCTLR_M_BIT_OFF)
+	msr sctlr_el1, x1
+
+	// jump virtual kernel address
+	bl switch_to_virt
+	mov x3, x0
+
+	// load cpu virt address
+	mrs x0, mpidr_el1
+	adr x1, cpus_virt_map
+	bl cpu_get_by_id
+	cbz x0, cpu_freeze
+
+	// fix sp and lr
+	ldr x1, [x0, #CPU_OFF_STACK_VIRT_START]
+	ldr x2, [x0, #CPU_OFF_STACK_PHYS_START]
+	sub x0, x1, x2
+	mov x1, sp
+	add x1, x1, x0
+	mov sp, x1
+	ldr x1, [sp, #0x8]
+	add x1, x1, x3
+	str x1, [sp, #0x8]
+
+	// clean old mmu table
+	bl mmu_early_init_post_table
+	cbnz w0, cpu_freeze
+
+	bl arm_inv_tlb_el1
+
+	pop6(x0,x1,x2,x3,x29,x30)
+	ret
+END_ASM_FUNC(secondary_setup_mmu)

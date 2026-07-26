@@ -1,0 +1,73 @@
+/dts-v1/;
+
+/ {
+	description = "ARM64 test1 kernel FIT";
+
+	images {
+		kernel {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			description = "ARM64 test1 kernel";
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			data = /incbin/("@OUTDIR@/kernel.gz");
+			load = <0x41000000>;
+			entry = <0x41000000>;
+
+			hash@1 {
+				reg = <1>;
+				algo = "crc32";
+			};
+
+			hash@2 {
+				reg = <2>;
+				algo = "sha1";
+			};
+
+			hash@3 {
+				reg = <3>;
+				algo = "sha256";
+			};
+		};
+
+		fdt {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			description = "ARM64 device tree blob";
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			data = /incbin/("@DTB@");
+
+			hash@1 {
+				reg = <1>;
+				algo = "crc32";
+			};
+
+			hash@2 {
+				reg = <2>;
+				algo = "sha1";
+			};
+
+			hash@3 {
+				reg = <3>;
+				algo = "sha256";
+			};
+		};
+	};
+
+	configurations {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		default = "config@1";
+
+		config@1 {
+			reg = <1>;
+			description = "Test1 Kernel";
+			kernel = "kernel";
+			fdt = "fdt";
+		};
+	};
+};

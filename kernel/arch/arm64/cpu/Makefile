@@ -1,0 +1,14 @@
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/vectors.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/exception.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/udisasm.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/timer.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/setup.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/mmu.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/mmu.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/mm.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/secondary.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/features.c.o
+$(O)/kernel/arch/arm64/cpu/builtin.a: $(target-kernel-arch-arm64-cpu)
+target-kernel-arch-arm64 += $(O)/kernel/arch/arm64/cpu/builtin.a

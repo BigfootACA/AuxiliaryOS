@@ -1,0 +1,222 @@
+#ifndef _KERNEL_MEMORY_H
+#define _KERNEL_MEMORY_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+#ifndef _ASM_FILE
+typedef enum mem_type mem_type;
+typedef struct memory_map memory_map;
+typedef struct memory_map_bits memory_map_bits;
+typedef union memory_map_flags memory_map_flags;
+#endif
+
+#define MIN_MEMORY SIZE_2MB
+
+#if defined(UINT32_MAX)&&!defined(_ASM_FILE)
+enum mem_type{
+	MEM_UNKNOWN = 0,
+	MEM_AVAILABLE,
+	MEM_HEAP,
+	MEM_RESERVED,
+	MEM_FIRMWARE,
+	MEM_MMIO,
+	MEM_KERNEL,
+	MEM_LAST,
+	MEM_MAX = UINT32_MAX
+};
+#define HAVE_mem_type
+#endif
+
+#define MEM_FLAG_READABLE      0x00000001
+#define MEM_FLAG_WRITABLE      0x00000002
+#define MEM_FLAG_EXECUTABLE    0x00000004
+#define MEM_FLAG_RO            (MEM_FLAG_READABLE)
+#define MEM_FLAG_WO            (MEM_FLAG_WRITABLE)
+#define MEM_FLAG_RW            (MEM_FLAG_READABLE|MEM_FLAG_WRITABLE)
+#define MEM_FLAG_ROX           (MEM_FLAG_READABLE|MEM_FLAG_EXECUTABLE)
+#define MEM_FLAG_RWX           (MEM_FLAG_RW|MEM_FLAG_EXECUTABLE)
+#define MEM_FLAG_UNCACHED      0x00000008
+#define MEM_FLAG_UNBUFFERED    0x00000010
+#define MEM_FLAG_NONSECURE     0x00000020
+#define MEM_FLAG_NONSHARE      0x00000040
+#define MEM_FLAG_WRITE_THROUGH 0x00000080
+
+#if defined(HAVE_bool)&&!defined(_ASM_FILE)
+struct memory_map_bits{
+	bool readable:1;
+	bool writable:1;
+	bool executable:1;
+	bool uncached:1;
+	bool exported:1;
+	bool persistable:1;
+	bool combinable:1;
+	bool unbuffered:1;
+	bool nonsecure:1;
+	bool nonshare:1;
+	bool write_through:1;
+};
+#define HAVE_memory_map_bits
+#endif
+
+#if defined(HAVE_uint32_t)&&!defined(_ASM_FILE)
+union memory_map_flags{
+	uint32_t num;
+	#if defined(HAVE_memory_map_bits)
+	memory_map_bits bits;
+	#endif
+};
+#if defined(static_assert)
+static_assert(sizeof(memory_map_flags)==sizeof(uint32_t),"memory_map_flags size mismatch");
+#endif
+#define HAVE_memory_map_flags
+#endif
+
+#if defined(HAVE_uint64_t)&&defined(HAVE_memory_map_flags)&&defined(HAVE_mem_type)&&!defined(_ASM_FILE)
+struct memory_map{
+	char name[40];
+	uint64_t base;
+	uint64_t size;
+	mem_type type;
+	memory_map_flags flags;
+};
+#if defined(static_assert)
+static_assert(sizeof(memory_map)==64,"memory_map size mismatch");
+#endif
+#define HAVE_memory_map
+#endif
+
+#if !defined(_ASM_FILE)
+#if defined(HAVE_bool)
+#if defined(HAVE_mem_type)&&defined(HAVE_size_t)
+extern bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id);
+#endif
+#if defined(HAVE_uintn_t)
+extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
+#if defined(HAVE_uint32_t)
+extern void mm_add_heap(const char*name,uintn_t base,uintn_t size,uint32_t flags);
+#endif
+#if defined(HAVE_size_t)
+extern int mm_unmap_virt(uintn_t virt,size_t len);
+#if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
+extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+#endif
+#endif
+extern uintn_t mm_phys_to_virt(uintn_t phys);
+extern uintn_t mm_virt_to_phys(uintn_t virt);
+#define HAVE_mm_phys_to_virt
+#define HAVE_mm_virt_to_phys
+#endif
+#endif
+extern void mm_mem_free(void*buffer);
+#if defined(HAVE_size_t)
+extern void*mm_mem_alloc(size_t size);
+extern void*mm_mem_alloc_align(size_t align,size_t size);
+extern void*mm_mem_realloc(void*buffer,size_t size);
+extern size_t mm_get_phy_map_count(void);
+#if defined(HAVE_mem_type)
+extern size_t mm_get_phy_type_size(mem_type type);
+#endif
+#endif
+extern int mm_add_phy_mem(memory_map*item);
+#if defined(HAVE_mem_type)
+extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
+#endif
+extern void mm_scan_memory_fdt(void);
+extern void mm_scan_memory_uefi(void);
+extern void mm_heap_init(void);
+extern void mm_mem_init(void);
+extern void mm_init(void);
+extern void mm_phy_init(void);
+extern void mm_phy_map_sort(void);
+extern void mm_print_phy_map(void);
+extern void mm_mmu_init(void);
+#if defined(HAVE_device)
+extern int mm_add_device(device*dev);
+extern int mm_add_device_locked(device*dev);
+#if defined(HAVE_device_mem)
+extern int mm_add_device_mem(device*dev,device_mem*mem);
+extern int mm_add_device_mem_locked(device*dev,device_mem*mem);
+#endif
+#endif
+#if defined(HAVE_bool)
+#if defined(HAVE_memory_map)
+extern void mm_mmu_update(memory_map*item);
+#endif
+extern bool mm_phy_is_initialized(void);
+extern bool mm_heap_is_initialized(void);
+#endif
+
+#if \
+	defined(HAVE_mem_type)&&\
+	defined(HAVE_uint64_t)&&\
+	defined(HAVE_uint32_t)&&\
+	defined(round_up)&&\
+	defined(round_down)&&\
+	defined(header_func)&&\
+	defined(_STRING_H)
+header_func int mm_add_phy_mem_simple(
+	const char*name,
+	mem_type type,
+	uint64_t base,
+	uint64_t size,
+	uint32_t flags
+){
+	memory_map item;
+	if(name)strncpy(item.name,name,sizeof(item.name)-1);
+	item.type=type,item.flags.num=flags;
+	item.base=round_down(base,PAGE_SIZE);
+	item.size=round_up(size,PAGE_SIZE);
+	return mm_add_phy_mem(&item);
+}
+
+header_func int mm_add_phy_mem_ptr_simple(
+	const char*name,
+	mem_type type,
+	void*base,
+	uint64_t size,
+	uint32_t flags
+){
+	return mm_add_phy_mem_simple(
+		name,type,
+		(uint64_t)(uintptr_t)base,
+		size,flags
+	);
+}
+
+#if defined(RET)&&defined(EINVAL)
+header_func int mm_add_phy_mem_range_simple(
+	const char*name,
+	mem_type type,
+	uint64_t base,
+	uint64_t end,
+	uint32_t flags
+){
+	if(base>=end)RET(EINVAL);
+	return mm_add_phy_mem_simple(
+		name,type,base,end-base,flags
+	);
+}
+
+header_func int mm_add_phy_mem_range_ptr_simple(
+	const char*name,
+	mem_type type,
+	void*base,
+	void*end,
+	uint32_t flags
+){
+	return mm_add_phy_mem_range_simple(
+		name,type,
+		(uint64_t)(uintptr_t)base,
+		(uint64_t)(uintptr_t)end,
+		flags
+	);
+}
+#endif
+#endif
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,226 @@
+O             ?= $(PWD)
+TOPDIR         = $(PWD)
+ARCH          ?= arm64
+CROSS_COMPILE ?= aarch64-linux-gnu-
+HOSTCC        ?= gcc
+HOSTCXX       ?= g++
+AS             = $(CROSS_COMPILE)as
+AR             = $(CROSS_COMPILE)ar
+CC             = $(CROSS_COMPILE)gcc
+CXX            = $(CROSS_COMPILE)g++
+CPP            = $(CROSS_COMPILE)gcc -E
+CCLD           = $(CROSS_COMPILE)g++
+NM             = $(CROSS_COMPILE)nm
+OBJCOPY        = $(CROSS_COMPILE)objcopy
+RANLIB         = $(CROSS_COMPILE)ranlib
+STRIP          = $(CROSS_COMPILE)strip
+LD             = $(CROSS_COMPILE)ld
+LINK          ?= linux
+default-ldflags := $(LDFLAGS) -EL -z noexecstack
+default-cflags := $(CFLAGS) \
+	-std=gnu23 \
+	-Wall -Wextra -Werror \
+	-Wno-sign-compare \
+	-Wno-type-limits \
+	-Wno-unused-label \
+	-fshort-wchar
+default-cxxflags := $(CXXFLAGS) \
+	-std=gnu++20 \
+	-Wall -Wextra -Werror \
+	-Wno-sign-compare \
+	-Wno-type-limits \
+	-Wno-unused-label \
+	-fshort-wchar
+default-incs := $(INCS) \
+	-I$(O)/include \
+	-I$(TOPDIR)/include \
+	-I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/include/arch \
+	-I$(TOPDIR)/include/arch/$(ARCH) \
+	-I$(TOPDIR)/libs
+default-ccflags := $(CCFLAGS) \
+	-g -fno-plt -fno-pie -fno-pic \
+	-Werror=stack-usage=4096 \
+	-Wno-lto-type-mismatch \
+	-nostdlib -nostdinc -nostartfiles \
+	-ffreestanding -fno-common \
+	-fno-unwind-tables \
+	-fno-asynchronous-unwind-tables \
+	-fstack-protector-strong
+default-ldflags := $(LDFLAGS) \
+	-Wl,--no-undefined \
+	-Wl,--no-dynamic-linker \
+	-Wl,-Bsymbolic
+default-libs := $(LIBS)
+default-qemu-flags := $(QEMU_FLAGS)
+LDS = $(O)/kernel/arch/$(ARCH)/link/$(LINK)/kernel.lds
+export ARCH
+export TOPDIR
+export O
+
+all: kernel.kern.gz kernel.kern compile_commands.json
+
+include $(TOPDIR)/libc/Makefile
+include $(TOPDIR)/libs/Makefile
+include $(TOPDIR)/utils/Makefile
+include $(TOPDIR)/user/Makefile
+include $(TOPDIR)/kernel/Makefile
+-include $(O)/*.d
+
+ifeq (,$(findstring -display,$(default-qemu-flags)))
+	ifeq (,$(DISPLAY))
+		default-qemu-flags += -display none
+	endif
+endif
+
+ifeq ($(CONFIG_USE_LIBGCC),y)
+	default-libs += $(shell $(CC) --print-libgcc-file-name)
+endif
+
+ifdef OPTIMIZE
+default-cflags += -O$(OPTIMIZE)
+default-cxxflags += -O$(OPTIMIZE)
+ifneq ($(OPTIMIZE),0)
+default-ccflags += -flto
+endif
+else
+default-cflags += -O0
+default-cxxflags += -O0
+endif
+
+$(O)/%.c.o: %.c $(O)/include/config.h
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@[ -x $(O)/utils/print-folder ]
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/%.cpp.o: %.cpp $(O)/include/config.h
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@[ -x $(O)/utils/print-folder ]
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CXX     $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CXX) -MMD $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/%.S.o: %.S
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@[ -x $(O)/utils/print-folder ]
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/%.s.o: %.s
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  AS      $${DST}";\
+	CMD="$(AS) -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/%.lds: %.lds.S
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CPP     $${DST}";\
+	CMD="$(CPP) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/%.a:
+	@mkdir -p $$(dirname $@)
+	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
+	@rm -f $@
+	@$(AR) cDPrST $@ $^
+	@$(RANLIB) $@
+	@(for i in $^;do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;esac;done)> $@.d
+
+$(O)/%.dtb: %.dts
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CPP     $${DST}";\
+	CMD="$(CPP) -x assembler-with-cpp -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE $< -o $@.tmp";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
+	echo "  DTC     $${DST}";\
+	dtc -I dts -O dtb -o $@ $@.tmp
+
+$(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh $(O)/utils/print-folder
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  GEN     $${DST}";\
+	$(TOPDIR)/utils/gen-config-h.sh $(O)/include/config.h
+
+%.gz: %
+	@echo "  GZIP    $$(realpath --relative-to=$(O) $@)"
+	@gzip -c < $^ > $@
+
+%.xz: %
+	@echo "  XZ      $$(realpath --relative-to=$(O) $@)"
+	@xz -z -c -C crc32 < $^ > $@
+
+%.zst: %
+	@echo "  ZSTD    $$(realpath --relative-to=$(O) $@)"
+	@zstd -c < $^ > $@
+
+%.lz4: %
+	@echo "  LZ4     $$(realpath --relative-to=$(O) $@)"
+	@lz4 -z -c < $^ > $@
+
+%.cpio: %
+	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
+	@find $^ | sort | cpio --create --quiet --format=newc > $@
+
+$(O)/commands.lst: $(O)/kernel.a
+
+$(O)/compile_commands.json: $(O)/commands.lst .FORCE
+	@echo "  GEN    $$(realpath --relative-to=$(O) $@)";\
+	(_file_next=0;\
+	printf '[';\
+	while read -r _file _out _cmds;do\
+		[ -e "$${_file}" ]||continue;\
+		[ "$${_file_next}" == 0 ]||printf ',';\
+		_file_next=1;\
+		printf '\n\t{\n';\
+		printf '\t\t"arguments":[';\
+		_cmd_next=0;\
+		for _cmd in $${_cmds};do\
+			[ "$${_cmd_next}" == 0 ]||printf ',';\
+			_cmd_next=1;\
+			printf '\n\t\t\t"%s"' "$${_cmd}";\
+		done;\
+		printf '\n\t\t],\n';\
+		printf '\t\t"directory":"%s",\n' "$(PWD)";\
+		printf '\t\t"file":"%s",\n' "$${_file}";\
+		printf '\t\t"output":"%s"\n' "$${_out}";\
+		printf '\t}' "$${_out}";\
+	done<"$<";\
+	printf '\n]\n') > $@
+
+compile_commands.json: $(O)/compile_commands.json
+	@[ -f "$@" ]||ln -s $< $@
+
+clean:
+	@find $(O) -type f -name '*.gz' -delete
+	@find $(O) -type f -name '*.xz' -delete
+	@find $(O) -type f -name '*.lz4' -delete
+	@find $(O) -type f -name '*.zst' -delete
+	@find $(O) -type f -name '*.dtb' -delete
+	@find $(O) -type f -name '*.cpio' -delete
+	@find $(O) -type f -name '*.bin' -delete
+	@find $(O) -type f -name '*.d' -delete
+	@find $(O) -type f -name '*.o' -delete
+	@find $(O) -type f -name '*.a' -delete
+	@find $(O) -type f -name '*.elf' -delete
+	@find $(O) -type f -name '*.lds' -delete
+	@rm -f $(O)/kernel.kern
+	@rm -f $(O)/commands.lst
+	@rm -f $(O)/include/config.h
+	@rm -f $(O)/compile_commands.json
+
+cloc:
+	cloc include kernel user libc utils
+
+.PHONY: all clean qemu cloc
+.FORCE:

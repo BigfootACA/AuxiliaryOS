@@ -1,0 +1,5 @@
+$(O)/kernel/fs/kifs/builtin.S.o: $(O)/user/init.stripped.elf $(O)/user/libc.stripped.so
+target-flags-kernel-fs-kifs += -DOUTDIR=$(O)
+target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
+$(O)/kernel/fs/kifs/builtin.a: $(target-kernel-fs-kifs)
+target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a

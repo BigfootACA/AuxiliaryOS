@@ -1,0 +1,192 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Kernel early serial device initialize
+ *
+ */
+
+#define TAG "boot-serial"
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<string.h>
+#include<stdio.h>
+#include<libfdt.h>
+#include<errno.h>
+#include<list.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/log.h>
+#include<kernel/boot.h>
+#include<kernel/driver.h>
+#include<value.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/cmdline.h>
+#include<kernel/driver/serial.h>
+
+static char bootserial[256]={0};
+REGISTER_EARLY_CMDLINE(bootserial){
+	.key="bootserial=",
+	.type=cmd_cb_str,
+	.target.ptr=bootserial,
+	.val_len=sizeof(bootserial),
+};
+struct serial_match{
+	struct{int off;}node;
+	struct{const char*path;size_t len;}path;
+};
+
+static bool match_driver(const driver*drv,fdt*fdt,int off,struct serial_match*match){
+	char curr[256];
+	if(unlikely(!drv||!fdt||!*fdt||off<0))return false;
+	if(drv->type==DRIVER_SERIAL){
+		if(!drv->features.logger)return false;
+		if(!drv->features.early)return false;
+	}else if(drv->type==DRIVER_DISPLAY){
+		if(!drv->features.early)return false;
+	}else return false;
+	if(!match)return true;
+	if(match->node.off>=0&&match->node.off==off)return true;
+	if(match->path.path){
+		if(match->path.len<=0)match->path.len=strlen(match->path.path);
+		if(fdt_get_path(fdt_address,off,curr,sizeof(curr))<0)return false;
+		if(strncmp(
+			match->path.path,curr,
+			MIN(sizeof(curr)-1,match->path.len)
+		)==0)return true;
+	}
+	return false;
+}
+
+static bool cmp_driver(list*l,void*d){
+	LIST_DATA_DECLARE(dev,l,device*);
+	const driver*drv=d;
+	return dev->driver==drv;
+}
+
+static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,struct serial_match*match){
+	int r;
+	list_ext*l;
+	of_node node;
+	of_match*of=NULL;
+	const driver*drv=NULL;
+	device*dev=NULL,*prev=NULL;
+	if(!fdt_is_enabled(*fdt,off))return NULL;
+	if(
+		(drv=driver_find_by_node(*fdt,off,&of))&&
+		match_driver(drv,fdt,off,match)
+	)goto add;
+	if((r=fdt_first_subnode(*fdt,off))>=0)do{
+		if((dev=scan_serial_driver(lst,fdt,r,match))){
+			prev=dev;
+			if(drv)goto add;
+			return dev;
+		}
+	}while((r=fdt_next_subnode(*fdt,r))>=0);
+	done:
+	return NULL;
+	add:
+	if((l=(list_ext*)list_search_one((list*)*lst,cmp_driver,(void*)drv)))
+		return LIST_DATA(l,device*);
+	if(unlikely(!(dev=device_create_by_driver(drv))))
+		EDONE(log_warn("create device failed: %s",strerr));
+	node.fdt=fdt,node.node=off,node.match=of;
+	if(unlikely(device_fill_of_node(dev,&node)!=0))
+		EDONE(log_warn("fill of node failed: %s",strerr));
+	if(prev&&device_register(dev,prev)!=0)
+		EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
+	list_obj_insert_new(lst,dev);
+	if((l=list_first_ext(*lst)))*lst=l;
+	return dev;
+}
+
+static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char*path,size_t len){
+	struct serial_match match;
+	char name[512];
+	if(unlikely(!path||!*path||len<=0))return false;
+	memzero(name,sizeof(name));
+	strncpy(name,path,MIN(sizeof(name)-1,len));
+	if(path[0]!='/'){
+		if(!(path=fdt_get_alias(fdt_address,name)))
+			r_log_warn(false,"resolve %s %s failed",tag,name);
+		snlprintf(name,sizeof(name)-1," (%s)",path);
+		len=strlen(path);
+	}
+	log_info("use stdout-path %s",name);
+	match.path.path=path,match.path.len=len;
+	if(!scan_serial_driver(lst,&fdt_address,root,&match))
+		r_log_warn(false,"%s %s not found",tag,name);
+	return true;
+}
+
+static bool do_scan_serial_stdout_path(list_ext**lst,int root){
+	char name[512];
+	const char*path;
+	bool success=false;
+	int chosen,len=0,i;
+	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
+	for(i=0;i<fdt_stringlist_count(fdt_address,chosen,"stdout-path");i++){
+		memzero(name,sizeof(name));
+		path=fdt_stringlist_get(fdt_address,chosen,"stdout-path",i,&len);
+		if(!path||len<=0||!*path)continue;
+		if(do_scan_serial_path(lst,root,"stdout-path",path,len))success=true;
+	}
+	return success;
+}
+
+static bool do_scan_serial(list_ext**lst){
+	int root;
+	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
+	if(do_scan_serial_path(lst,root,"bootserial",bootserial,strlen(bootserial)))return true;
+	if(do_scan_serial_stdout_path(lst,root))return true;
+	return scan_serial_driver(lst,&fdt_address,root,NULL);
+}
+
+void boot_serial_init(void){
+	int r;
+	list_ext*lst=NULL,*l,*n;
+	bool success=false;
+	if(!do_scan_serial(&lst))goto done;
+	if(likely((l=list_first_ext(lst))))do{
+		n=list_next_ext(l);
+		LIST_DATA_DECLARE(d,l,device*);
+		if(unlikely(!d||!d->driver))continue;
+		d->features.early=true;
+		if(!d->parent&&unlikely((r=device_register(drv_system,d))!=0)){
+			log_warn("register device %s failed: %s",d->id,strerror(r));
+			continue;
+		}
+		if(unlikely((r=driver_call_probe(d))!=0))EDONE(log_warn(
+			"probe of %s (%s) failed: %s",
+			d->id,d->driver->id,strerror(r)
+		));
+		if(d->driver->type==DRIVER_SERIAL){
+			if(!d->driver->features.early)continue;
+			if(!d->driver->features.logger)continue;
+			if(likely(serial_logger_register(d,LOG_ALL)==0)){
+				log_info(
+					"initialized boot serial driver %s (%s)",
+					d->id,d->driver->name
+				);
+				success=true;
+			}else log_warn("register logger failed: %s",strerr);
+		}else if(d->driver->type==DRIVER_DISPLAY){
+			if(!d->driver->features.early)continue;
+			if(!d->driver->features.console)continue;
+			log_info(
+				"use screen %s (%s) as boot console backend",
+				d->id,d->driver->name
+			);
+			success=true;
+		}else continue;
+	}while((l=n));
+	if(!success)log_warn("no any boot serial initialized");
+	done:
+	list_free_all((list*)lst,NULL);
+}

@@ -1,0 +1,7 @@
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/relocations.c.o
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/start.S.o
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/smccc.S.o
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/implement.c.o
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/task.c.o
+$(O)/kernel/arch/arm64/kernel/builtin.a: $(target-kernel-arch-arm64-kernel)
+target-kernel-arch-arm64 += $(O)/kernel/arch/arm64/kernel/builtin.a

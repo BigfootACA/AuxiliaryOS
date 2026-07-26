@@ -1,0 +1,308 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * CPU functions
+ *
+ */
+
+#define TAG "cpu"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<path.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/log.h>
+#include<kernel/of.h>
+#include<kernel/cache.h>
+#include<kernel/spinlock.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/timer.h>
+#include<kernel/context.h>
+#include<kernel/task.h>
+#include<kernel/driver.h>
+#include<kernel/driver/cpu.h>
+#include<platform.h>
+
+cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
+cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
+
+cpu*cpu_get_current(void){
+	return cpu_get_by_id(cpu_get_number(),cpus_virt_map);
+}
+
+static bool check_primary_cpu(){
+	cpu*c;
+	return !(c=cpu_get_current())||c->index==0;
+}
+
+int cpu_set_stack(cpu*cpu,void*stack,size_t length){
+	uintn_t phys;
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	if(unlikely(!cpu||cpu->status==CPU_INVALID))RET(EINVAL);
+	if(unlikely(!check_primary_cpu()))RET(EPERM);
+	if(unlikely((stack==NULL)==(length>0)))RET(EINVAL);
+	if(unlikely((uintn_t)stack%PAGE_SIZE!=0))RET(EINVAL);
+	if(unlikely(length%PAGE_SIZE!=0))RET(EINVAL);
+	if(cpu->stack_virt_mem)mm_mem_free(cpu->stack_virt_mem);
+	if(stack){
+		phys=mm_virt_to_phys((uintn_t)stack);
+		if(phys==UINTN_MAX)phys=mm_map_kernel_phy_block(
+			(uintn_t)stack,length,MEM_KERNEL,flags
+		);
+		if(phys==UINTN_MAX)phys=(uintn_t)stack;
+		cpu->stack_size=length;
+		cpu->stack_virt_mem=(void*)stack;
+		cpu->stack_virt_start=cpu->stack_virt_mem+cpu->stack_size;
+		cpu->stack_phys_mem=(void*)phys;
+		cpu->stack_phys_start=cpu->stack_phys_mem+cpu->stack_size;
+	}else{
+		cpu->stack_size=0;
+		cpu->stack_virt_mem=NULL;
+		cpu->stack_virt_start=NULL;
+		cpu->stack_phys_mem=NULL;
+		cpu->stack_phys_start=NULL;
+	}
+	RET(0);
+}
+
+int cpu_alloc_stack(cpu*cpu,size_t length){
+	int r;
+	void*stack;
+	if(unlikely(!check_primary_cpu()))RET(EPERM);
+	if(unlikely(length%PAGE_SIZE!=0))RET(EINVAL);
+	stack=mm_mem_alloc_align(PAGE_SIZE,length);
+	if(!stack)RET(ENOMEM);
+	memset(stack,0xCC,length);
+	r=cpu_set_stack(cpu,stack,length);
+	if(unlikely(r!=0))mm_mem_free(stack);
+	return r;
+}
+
+cpu*cpus_alloc_cpu(uintn_t cpu_id){
+	cpu*c;
+	size_t i,index=SIZE_MAX;
+	if(unlikely(!check_primary_cpu()))EPRET(EPERM);
+	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		if(!cpus_virt_map[i]){
+			if(index==SIZE_MAX)index=i;
+			continue;
+		}
+		if(cpus_virt_map[i]->cpu_id==cpu_id)
+			EPRET(EALREADY);
+	}
+	if(index==SIZE_MAX)EPRET(ENOSPC);
+	if(!(c=zalloc(sizeof(cpu))))EPRET(ENOMEM);
+	c->index=index;
+	c->cpu_id=cpu_id;
+	c->status=CPU_STOPPED;
+	uintn_t phys=mm_virt_to_phys((uintn_t)c);
+	if(unlikely(phys==UINTN_MAX))phys=(uintn_t)c;
+	cpus_virt_map[index]=c;
+	cpus_phys_map[index]=(void*)phys;
+	cache_inv_data(cpus_virt_map,sizeof(cpus_virt_map));
+	return c;
+}
+
+void cpus_init_boot(void){
+	cpu*c;
+	uintn_t cpu_id=cpu_get_id();
+	uintn_t cpu_num=cpu_get_number();
+	memzero(cpus_phys_map,sizeof(cpus_phys_map));
+	memzero(cpus_virt_map,sizeof(cpus_virt_map));
+	log_printf(LOG_INFO,
+		"Booting kernel on CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",
+		cpu_num,cpu_id
+	);
+	c=cpus_alloc_cpu(cpu_num);
+	PANIC_IF(!c,"Allocate Boot CPU failed");
+	cpu_set_stack(c,&setupstack_start,KERNEL_STACK_SIZE);
+	c->status=CPU_RUNNING;
+}
+
+void cpus_init_secondary(cpu*cpu){
+	uintn_t cpu_id=cpu_get_id();
+	uintn_t cpu_num=cpu_get_number();
+	log_printf(LOG_INFO,
+		"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",
+		cpu_num,cpu_id
+	);
+	cpu->status=CPU_RUNNING;
+	mem_barrier();
+}
+
+int cpus_probe_fdt(void){
+	cpu*c;
+	uint64_t base;
+	int cpus,off,len;
+	const char*str;
+	cpus=fdt_path_offset(fdt_address,"/cpus");
+	if(cpus==-FDT_ERR_NOTFOUND)RET(0);
+	if(unlikely(cpus<0))r_log_warn(
+		cpus,"load cpus from device tree failed: %s",
+		fdt_strerror(cpus)
+	);
+	if((off=fdt_first_subnode(fdt_address,cpus))>=0)do{
+		if(!fdt_is_enabled(fdt_address,off))continue;
+		str=fdt_stringlist_get(fdt_address,off,"device_type",0,&len);
+		if(!str||len<=0||strncmp(str,"cpu",len)!=0)continue;
+		if(!fdt_get_reg(fdt_address,off,0,&base,NULL))continue;
+		if(!(c=cpus_alloc_cpu(base)))continue;
+		if(!(str=fdt_get_name(fdt_address,off,&len)))
+			str="unknown",len=strlen(str);
+		log_verbose("found cpu %*s with id 0x%010"FMT_HN,len,str,base);
+		if((str=fdt_stringlist_get(fdt_address,off,"enable-method",0,&len)))
+			strncpy(c->ops,str,MIN(len,sizeof(c->ops)-1));
+		c->of.fdt=&fdt_address,c->of.node=off;
+		if(cpu_alloc_stack(c,KERNEL_STACK_SIZE)!=0){
+			log_warn("allocate stack for cpu %"FMT_UN" failed",c->index);
+			c->status=CPU_FAILED;
+		}
+	}while((off=fdt_next_subnode(fdt_address,off))>=0);
+	RET(0);
+}
+
+cpu_ops*cpu_ops_lookup(const char*name){
+	FOREACH_INITDATA(INITDATA_CPU_OPS,i){
+		cpu_ops*ops=i.data->value;
+		if(unlikely(!ops||!ops->name[0]))continue;
+		if(strcmp(name,ops->name)==0)return ops;
+	}
+	return NULL;
+}
+
+static int cpus_pre_init(size_t*count,size_t*tostart){
+	int r;
+	size_t i;
+	cpu_ops*ops;
+	cpu*c,*current=cpu_get_current();
+	if(unlikely(!current))RET(ENETDOWN);
+	WARN_IF(current->index!=0,"Can not start all cpu from Non-BootCPU");
+	if(count)(*count)=0;
+	if(tostart)(*tostart)=0;
+	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		c=cpus_virt_map[i];
+		if(!c||c==current)continue;
+		if(c->status==CPU_INVALID)continue;
+		if(count)(*count)++;
+		WARN_IF(
+			c->status==CPU_FAILED,
+			"CPU %"FMT_UN" in failed status",
+			c->index
+		);
+		if(c->status!=CPU_STOPPED)continue;
+		if(unlikely(!c->ops[0]))EDONE(log_warn(
+			"No CPU ops for CPU %"FMT_UN,
+			c->index
+		));
+		if(unlikely(!(ops=cpu_ops_lookup(c->ops))))EDONE(log_warn(
+			"CPU ops %s not found for CPU %"FMT_UN,
+			c->ops,c->index
+		));
+		if(unlikely(!ops->cpu_on))EDONE(log_warn(
+			"No CPU boot ops in %s for CPU %"FMT_UN,
+			c->ops,c->index
+		));
+		r=ops->cpu_init?ops->cpu_init(c):0;
+		if(unlikely(r!=0))EDONE(log_warn(
+			"Initialize CPU %"FMT_UN" failed: %s",
+			c->index,strerror(r)
+		));
+		if(tostart)(*tostart)++;
+		continue;
+		done:
+		c->status=CPU_FAILED;
+	}
+	RET(0);
+}
+
+static int cpus_do_start_all(size_t count,list_ext**starting){
+	int r;
+	cpu_ops*ops;
+	size_t i,cnt=0;
+	cpu*c,*current=cpu_get_current();
+	if(unlikely(!current))RET(ENETDOWN);
+	WARN_IF(current->index!=0,"Can not start all cpu from Non-BootCPU");
+	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		c=cpus_virt_map[i];
+		if(cnt>=count)break;
+		if(!c||c==current)continue;
+		if(c->status!=CPU_STOPPED)continue;
+		if(unlikely(!c->ops[0]))continue;
+		if(unlikely(!(ops=cpu_ops_lookup(c->ops))))continue;
+		c->status=CPU_STARTING;
+		mem_barrier();
+		r=ops->cpu_on?ops->cpu_on(c):ENOTSUP;
+		if(unlikely(r!=0)){
+			log_error(
+				"start cpu %"FMT_UN" failed: %s",
+				c->index,strerror(r)
+			);
+			c->status=CPU_FAILED;
+			continue;
+		}
+		list_obj_add_new(starting,c);
+		cnt++;
+	}
+	if(unlikely(cnt<=0))RET(ENODATA);
+	RET(0);
+}
+
+int cpus_start_all(void){
+	int r;
+	list_ext*starting=NULL,*l;
+	size_t i,count=0,tostart=0,started=0;
+	bool success=true,found=false;
+	if(WARN_WITH(
+		!timer_is_initialized(),
+		"Can not start all cpu when timer doese not initialized"
+	))RET(ENOTSUP);
+	r=cpus_pre_init(&count,&tostart);
+	if(unlikely(r!=0))WARN_RET(r,"CPUs pre init failed: %s",strerror(r));
+	if(count<=0||tostart<=0)RET(0);
+	log_info(
+		"starting %"FMT_S"/%"FMT_S" secondary cpus...",
+		count,tostart
+	);
+	r=cpus_do_start_all(tostart,&starting);
+	if(unlikely(r!=0))WARN_RET(r,"CPUs all start failed: %s",strerror(r));
+	if(unlikely(!starting))WARN_RET(r,"No any CPU started");
+	for(i=0;i<100;i++){
+		found=false,success=true;
+		if((l=list_first_ext(starting)))do{
+			LIST_DATA_DECLARE(c,l,cpu*);
+			if(unlikely(!c))continue;
+			found=true;
+			if(c->status!=CPU_RUNNING)success=false;
+		}while((l=list_next_ext(l)));
+		if(!found)success=false;
+		if(success)break;
+		msleep(50);
+	}
+	if(unlikely(!success))log_warning("timeout waiting for cpu start");
+	if((l=list_first_ext(starting)))do{
+		LIST_DATA_DECLARE(c,l,cpu*);
+		if(unlikely(!c))continue;
+		if(c->status==CPU_RUNNING)started++;
+	}while((l=list_next_ext(l)));
+	log_info(
+		"started %"FMT_S"/%"FMT_S" secondary cpus",
+		started,tostart
+	);
+	RET(0);
+}

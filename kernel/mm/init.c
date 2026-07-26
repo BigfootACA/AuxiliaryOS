@@ -1,0 +1,49 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Init memory management and MMU
+ *
+ */
+
+#define TAG "mm"
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<kernel/log.h>
+#include<kernel/memory.h>
+
+void mm_init(void){
+	mm_phy_init();
+	mm_mem_init();
+}
+
+weak_func void mm_mmu_init(void){
+	log_warn("mmu not implemented, skip configure mmu");
+}
+
+weak_func void mm_mmu_update(memory_map*item){
+	(void)item;
+	log_warn("mmu update not implemented, skip update mmu");
+}
+
+weak_func uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+	(void)len;
+	(void)type;
+	(void)flags;
+	log_warn("mmu map memory does not implemented, return address directly");
+	return phys;
+}
+
+weak_func uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+	uintn_t virt_base=round_down(phys,PAGE_SIZE);
+	uintn_t virt_off=phys-virt_base;
+	size_t virt_len=round_up(len+virt_off,PAGE_SIZE);
+	uintn_t virt=mm_map_kernel_phy_block(virt_base,virt_len,type,flags);
+	if(unlikely(virt==UINTN_MAX))return virt;
+	return virt_off+virt;
+}

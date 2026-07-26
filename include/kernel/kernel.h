@@ -1,0 +1,81 @@
+#ifndef _KERNEL_H
+#define _KERNEL_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+#define VIRT_KERNEL_START (UINTN_MAX<<PHY_ADDR_BITS)
+#define VIRT_KERNEL_SIZE  SIZE_1GB
+#define VIRT_KERNEL_END   (VIRT_KERNEL_START+VIRT_KERNEL_SIZE)
+#define VIRT_MEMORY_START (UINTN_MAX<<(PHY_ADDR_BITS-1))
+#define VIRT_MEMORY_END   (UINTN_MAX<<(PHY_ADDR_BITS-2))
+#define VIRT_MEMORY_SIZE  (VIRT_MEMORY_END-VIRT_MEMORY_START)
+#define KERNEL_STACK_SIZE SIZE_64KB
+#define BOOT_STATUS_BAD_FDT          0xFE01
+#define BOOT_STATUS_BAD_KERNEL       0xFE02
+#define BOOT_STATUS_BAD_CPU          0xFE03
+#define BOOT_STATUS_UNKNOWN_PRIV     0xFE04
+#define BOOT_STATUS_UNKNOWN_RELOC    0xFE05
+#define BOOT_STATUS_PRE_MMU_FAIL     0xFE06
+#define BOOT_STATUS_POST_MMU_FAIL    0xFE07
+#define BOOT_STATUS_IN_EXCEPTION     0xFE08
+#define BOOT_STATUS_BAD_EXCEPTION    0xFE09
+#define BOOT_STATUS_REC_EXCEPTION    0xFE0A
+#define BOOT_STATUS_REC_PANIC        0xFE0B
+#ifndef _ASM_FILE
+extern volatile int kernel_running;
+extern void arch_early_setup(void);
+extern void arch_cpu_setup(void);
+extern void cpu_disable_interrupt(void);
+extern void cpu_enable_interrupt(void);
+#if defined(HAVE_cpu_context)
+extern cpu_context last_crash;
+#endif
+#if defined(HAVE_cpu_architecture)
+extern cpu_architecture cpu_arch;
+#endif
+#if defined(HAVE_uintn_t)
+extern void arch_set_boot_status(uintn_t status);
+extern uintn_t cpu_get_number(void);
+extern uintn_t cpu_get_id(void);
+#define HAVE_cpu_get_number
+#define HAVE_cpu_get_id
+#endif
+#if defined(HAVE_uint64_t)
+extern void sleep(uint64_t seconds);
+extern void ssleep(uint64_t seconds);
+extern void msleep(uint64_t milliseconds);
+extern void usleep(uint64_t microseconds);
+extern void nsleep(uint64_t nanoseconds);
+#endif
+#if defined(noreturn)
+extern noreturn void cpu_freeze(void);
+#if defined(cdecl_attr_printf)
+extern noreturn void panic(const char*fmt,...) cdecl_attr_printf(1,2);
+extern void warning(const char*fmt,...) cdecl_attr_printf(1,2);
+#define PANIC_IF(_expr,_fmt...) do{if(unlikely((_expr)))panic(_fmt);}while(0)
+#define WARN_IF(_expr,_fmt...) do{if(unlikely((_expr)))warning(_fmt);}while(0)
+#define WARN_DONE(_fmt...) do{warning(_fmt);goto done;}while(0)
+#define WARN_RET(r,_fmt...) do{warning(_fmt);return r;}while(0)
+#define WARN_WITH(_expr,_fmt...) ({\
+	bool _val=!!(_expr);\
+	if(unlikely(_val))warning(_fmt);\
+	unlikely(_val);\
+})
+#define WARN_ON(_expr) WARN_WITH(_expr,"Expression: %s failed",#_expr)
+#if defined(HAVE_bool)
+extern noreturn void panic_advance(int skip,bool stack,const char*fmt,...) cdecl_attr_printf(3,4);
+#if defined(HAVE_va_list)
+extern noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va);
+extern void vwarning(int skip,bool stack,const char*fmt,va_list va);
+#endif
+#endif
+#endif
+#endif
+#if defined(header_func)&&defined(force_inline)&&defined(HAVE_uint64_t)
+header_func force_inline int has_flag(uint64_t val,uint64_t flag){return (val&flag)==flag;}
+#endif
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif

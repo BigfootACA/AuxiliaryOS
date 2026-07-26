@@ -1,0 +1,97 @@
+#define HAVE_uint8_t
+#define HAVE_uint16_t
+#define HAVE_uint32_t
+#define HAVE_uint64_t
+#include<err.h>
+#include<gelf.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<unistd.h>
+#include<string.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<elf.h>
+#include<defines.h>
+#include<libelf.h>
+#include<stdbool.h>
+#include<sys/stat.h>
+#include"kernel/debugging.h"
+#include"stdc/crc.h"
+
+#define MAX_SIZE 0x40000
+
+int main(int argc,char**argv){
+	if(argc!=3){
+		fprintf(stderr,"Usage: gen-symtab <INPUT> <OUTPUT>\n");
+		fprintf(stderr,"  INPUT: ELF file input\n");
+		fprintf(stderr,"  INPUT: PE/COFF section binary output\n");
+		return 1;
+	}
+	elf_version(EV_CURRENT);
+	int ifd=open(argv[1],O_CLOEXEC|O_RDONLY);
+	if(ifd<0)err(1,"open input file %s failed",argv[1]);
+	int ofd=open(argv[2],O_CLOEXEC|O_WRONLY|O_CREAT|O_TRUNC,0644);
+	if(ofd<0)err(1,"open output file %s failed",argv[2]);
+	Elf*elf=elf_begin(ifd,ELF_C_READ,NULL);
+	if(!elf)errx(1,"read input file %s failed",argv[1]);
+	GElf_Shdr shdr;
+	bool found=false;
+	Elf_Scn*scn=NULL;
+	while((scn=elf_nextscn(elf,scn))){
+		if(!gelf_getshdr(scn,&shdr))continue;
+		if(shdr.sh_type!=SHT_SYMTAB)continue;
+		found=true;
+		break;
+	}
+	if(!found)errx(1,"find symtab failed");
+	Elf_Data*data=elf_getdata(scn,NULL);
+	if(!data)errx(1,"no symbol failed");
+	char*name;
+	GElf_Sym sym;
+	size_t str_size=0;
+	Elf64_Xword count=shdr.sh_size/shdr.sh_entsize;
+	for(Elf64_Xword i=0;i<count;i++){
+		if(!gelf_getsym(data,i,&sym))continue;
+		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
+		if(!name||!name[0]||name[0]=='$')continue;
+		str_size+=strlen(name)+1;
+	}
+	size_t table=sizeof(ksym_head)+(sizeof(ksym)*count);
+	size_t size=table+sizeof(uint64_t)+str_size;
+	size_t real_size=MAX_SIZE;
+	if(size>real_size)errx(1,"symbol table out of section: %zu",size);
+	void*body=malloc(real_size);
+	if(!body)errx(1,"allocate symtab failed");
+	memset(body,0,real_size);
+	ksym_head*head=body;
+	memcpy(head->magic,"KSYM",sizeof(head->magic));
+	head->str_off=table;
+	head->count=count;
+	char*str_end=body+size;
+	char*str_start=body+table;
+	char*str_off=str_start+sizeof(uint64_t);
+	for(Elf64_Xword i=0;i<count;i++){
+		if(!gelf_getsym(data,i,&sym))continue;
+		ksym*ksym=&head->symbols[i];
+		ksym->type=ELF64_ST_TYPE(sym.st_info);
+		ksym->bind=ELF64_ST_BIND(sym.st_info);
+		ksym->addr=sym.st_value;
+		ksym->size=sym.st_size;
+		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
+		if(name&&name[0]&&name[0]!='$'&&str_end>str_off){
+			size_t len=strlen(name);
+			size_t remain=(str_end-str_off);
+			size_t got=MIN(remain-1,len+1);
+			memcpy(str_off,name,got);
+			ksym->name=(str_off-str_start);
+			str_off+=got;
+		}else ksym->name=0;
+	}
+	head->crc32=crc32(body,real_size);
+	write(ofd,body,real_size);
+	free(body);
+	elf_end(elf);
+	close(ifd);
+	close(ofd);
+	return 0;
+}

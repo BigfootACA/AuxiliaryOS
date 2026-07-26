@@ -1,0 +1,72 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Kernel warning process
+ *
+ */
+
+#include<errno.h>
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<stdbool.h>
+#include<stdarg.h>
+#include<stddef.h>
+#include<stdio.h>
+#include<limits.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<value.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/cmdline.h>
+#include<kernel/debugging.h>
+
+static bool panic_on_warn=false;
+
+REGISTER_EARLY_CMDLINE(panic_on_warn){
+	.key="panic_on_warn=",
+	.type=cmd_cb_bool,
+	.target.boolean=&panic_on_warn,
+	.val_len=sizeof(panic_on_warn),
+};
+
+static void warning_int(int skip,bool stack,const char*fmt,va_list va){
+	char*str=NULL;
+	if(fmt){
+		vasprintf(&str,fmt,va);
+		if(str){
+			log_alert("WARNING: Unexpected kernel behavior: %s",str);
+			free(str);
+		}
+	}
+	if(stack)stack_backtrace_print(LOG_EMERG,skip+1);
+	PANIC_IF(panic_on_warn,"Unexpected kernel behavior");
+}
+
+void vwarning(int skip,bool stack,const char*fmt,va_list va){
+	int e=errno;
+	static bool in_warn=false;
+	if(in_warn)return;
+	in_warn=true;
+	if(unlikely(!mm_heap_is_initialized()))
+		vpanic(skip+1,stack,fmt,va);
+	warning_int(skip+1,stack,fmt,va);
+	in_warn=false;
+	errno=e;
+}
+
+void warning(const char*fmt,...){
+	int e=errno;
+	va_list va;
+	va_start(va,fmt);
+	vwarning(1,true,fmt,va);
+	va_end(va);
+	errno=e;
+}

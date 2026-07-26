@@ -1,0 +1,231 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Kernel command line process
+ *
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<limits.h>
+#include<ctype.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<value.h>
+#include<kernel/kernel.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/cmdline.h>
+
+static char cmdline_buffer[8192]={0};
+
+void cmdline_set(const char*cmdline,size_t len){
+	memzero(cmdline_buffer,sizeof(cmdline_buffer));
+	if(unlikely(!cmdline||!*cmdline))return;
+	if(len==0)len=strlen(cmdline);
+	memcpy(cmdline_buffer,cmdline,len);
+}
+
+void cmdline_append(const char*cmdline,size_t len){
+	if(unlikely(!cmdline||!*cmdline))return;
+	if(len==0)len=strlen(cmdline);
+	if(cmdline_buffer[0])strlcat(cmdline_buffer," ",sizeof(cmdline_buffer)-1);
+	strlncat(cmdline_buffer,cmdline,sizeof(cmdline_buffer)-1,len);
+}
+
+const char*cmdline_get(void){
+	return cmdline_buffer;
+}
+
+size_t cmdline_get_length(void){
+	return strnlen(cmdline_buffer,sizeof(cmdline_buffer));
+}
+
+const char*cmdline_copy(char*buffer,size_t len){
+	if(unlikely(!buffer||len<=0))return NULL;
+	memzero(buffer,len);
+	strncpy(buffer,cmdline_buffer,len-1);
+	return buffer;
+}
+
+ssize_t cmdline_lookup(const char*key){
+	size_t len;
+	char*r=cmdline_buffer-1;
+	char*end=cmdline_buffer+sizeof(cmdline_buffer);
+	if(unlikely(!key||!*key))return -1;
+	len=strlen(key);
+	if(unlikely(len<=0||len>=sizeof(cmdline_buffer)))return -1;
+	while((r=strstr(r+1,key))){
+		if(unlikely(r+len>=end))return -1;
+		if(key[len-1]!='='&&!isspace(r[len])&&r[len]!='=')continue;
+		if(r==cmdline_buffer)return 0;
+		if(!isspace(r[-1]))continue;
+		return r-cmdline_buffer;
+	}
+	return -1;
+}
+
+const char*cmdline_get_value(char*buff,size_t len,const char*key){
+	char*end=cmdline_buffer+sizeof(cmdline_buffer);
+	if(unlikely(!key||!buff||len<=0))return NULL;
+	memzero(buff,len);
+	size_t kl=strlen(key);
+	ssize_t ret=cmdline_lookup(key);
+	if(unlikely(ret<0))return NULL;
+	char*target=cmdline_buffer+ret;
+	char*cpy=target+kl;
+	if(cpy[0]=='=')cpy++;
+	if(cpy[-1]!='=')return buff;
+	strncpy(buff,cpy,MIN(len,end-cpy)-1);
+	return buff;
+}
+
+static void cmdline_proc_call_handler(
+	initdata_type type,
+	const char*key,size_t kl,
+	const char*val,size_t vl
+){
+	size_t len;
+	char*end=NULL;
+	cmdline_handler*hand;
+	if(unlikely(!key||strlen(key)!=kl))return;
+	if(unlikely(val&&strlen(val)!=vl))return;
+	FOREACH_INITDATA(type,i){
+		cmdline_argument arg;
+		memzero(&arg,sizeof(arg));
+		if(unlikely(!(hand=i.data->value)||!hand->key[0]))continue;
+		if(unlikely((len=strlen(hand->key))<=0))continue;
+		if(hand->key[len-1]=='=')len--;
+		if(len!=kl||strncmp(key,hand->key,len)!=0)continue;
+		if(hand->target.ptr)memzero(hand->target.ptr,hand->val_len);
+		arg.handler=hand;
+		switch(hand->type){
+			case cmd_cb_str:
+				arg.value.str=(char*)val;
+				if(hand->target.ptr){
+					if(hand->val_len<=1)continue;
+					memzero(hand->target.ptr,hand->val_len);
+					strncpy(hand->target.ptr,val,hand->val_len-1);
+				}
+			break;
+			#define CASE_TYPE(_type)\
+				case sizeof(_type##_t):\
+					v=MIN(v,hand->max._type);\
+					v=MAX(v,hand->min._type);\
+					arg.value._type=v;\
+					if(hand->target.ptr)\
+						*hand->target._type=v;\
+				break
+			case cmd_cb_signed:{
+				errno=0,end=NULL;
+				int64_t v=strtoll(val,&end,0);
+				if(unlikely(errno!=0||end==val||*end))continue;
+				if(hand->max.int64==hand->min.int64)
+					log_warn("cmdline handler %s have no range",hand->key);
+				switch(hand->val_len){
+					CASE_TYPE(int8);
+					CASE_TYPE(int16);
+					CASE_TYPE(int32);
+					CASE_TYPE(int64);
+					default:continue;
+				}
+			}break;
+			case cmd_cb_unsigned:{
+				errno=0,end=NULL;
+				uint64_t v=strtoull(val,&end,0);
+				if(unlikely(errno!=0||end==val||*end))continue;
+				if(hand->max.int64==hand->min.int64)
+					log_warn("cmdline handler %s have no range",hand->key);
+				switch(hand->val_len){
+					CASE_TYPE(uint8);
+					CASE_TYPE(uint16);
+					CASE_TYPE(uint32);
+					CASE_TYPE(uint64);
+					default:continue;
+				}
+			}break;
+			#undef CASE_TYPE
+			case cmd_cb_bool:{
+				bool v;
+				if(string_is_false(val))v=false;
+				else if(string_is_true(val))v=true;
+				else continue;
+				value_collection*val=NULL;
+				if(hand->have_real_true_value&&v)
+					val=&hand->real_true_value;
+				if(hand->have_real_false_value&&!v)
+					val=&hand->real_false_value;
+				if(val){
+					memcpy(&arg.value,val,hand->val_len);
+					if(hand->target.ptr)
+						memcpy(hand->target.ptr,val,hand->val_len);
+				}else{
+
+					arg.value.boolean=v;
+					if(hand->target.ptr){
+						if(hand->val_len<sizeof(bool))continue;
+						*hand->target.boolean=v;
+					}
+				}
+
+			}break;
+			default:continue;
+		}
+		if(hand->callback.ptr)
+			hand->callback.func(&arg);
+	}
+}
+
+static void cmdline_proc_single(char*start,char*end,initdata_type type){
+	size_t kl,vl;
+	bool have_val=false;
+	char key[128],val[1024],*x;
+	if(unlikely(!start||!end||end==start))return;
+	while(isspace(*start)&&start<end)start++;
+	if(unlikely(start>=end))return;
+	memzero(key,sizeof(key));
+	memzero(val,sizeof(val));
+	if((x=memchr(start,'=',end-start))){
+		kl=MIN(sizeof(key)-1,x-start);
+		vl=MIN(sizeof(val),end-x)-1;
+		strncpy(key,start,kl);
+		strncpy(val,x+1,vl);
+		have_val=true;
+	}else{
+		kl=MIN(sizeof(key)-1,end-start);
+		if(kl>2&&strncasecmp(key,"no",2)==0){
+			kl-=2,start+=2;
+			strcpy(val,"no");
+			have_val=true,vl=2;
+		}else{
+			strcpy(val,"yes");
+			have_val=true,vl=3;
+		}
+		strncpy(key,start,kl);
+	}
+	cmdline_proc_call_handler(
+		type,key,kl,
+		have_val?val:NULL,
+		have_val?vl:0
+	);
+}
+
+void cmdline_call_setup(initdata_type type){
+	char*r,*n=cmdline_buffer;
+	size_t len=cmdline_get_length();
+	if(unlikely(len<=0))return;
+	while(n<cmdline_buffer+len){
+		if(!(r=strpbrk(n," \n\t")))
+			r=cmdline_buffer+len;
+		cmdline_proc_single(n,r,type);
+		n=r+1;
+	}
+}

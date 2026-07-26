@@ -1,0 +1,10 @@
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/serial.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/pl01x.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ns16550.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/bcm2835_aux.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/msm_uartdm.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/msm_geni.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ramoops.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/screen.c.o
+$(O)/kernel/drivers/serial/builtin.a: $(target-kernel-drivers-serial)
+target-kernel-drivers += $(O)/kernel/drivers/serial/builtin.a

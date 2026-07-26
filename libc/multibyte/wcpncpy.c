@@ -1,0 +1,5 @@
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<wchar.h>
+weak_func wchar_t*wcpncpy(wchar_t*d,const wchar_t*s,size_t n){return wcsncpy(d,s,n)+wcsnlen(s,n);}

@@ -1,0 +1,6 @@
+CompileFlags:
+  Remove:
+  - -mabi=lp64
+  - -fconserve-stack
+  - -fno-allow-store-data-races
+  - -mfix-cortex-a53-843419

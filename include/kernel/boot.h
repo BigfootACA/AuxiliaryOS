@@ -1,0 +1,14 @@
+#ifndef _KERNEL_BOOT_H
+#define _KERNEL_BOOT_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+extern void kernel_check_fdt(void);
+extern void kernel_main(void);
+extern void boot_serial_init(void);
+extern void platform_cleanup(void);
+extern void initdata_run_constructor(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

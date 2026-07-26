@@ -1,0 +1,271 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Kernel driver base functions
+ *
+ */
+
+#define TAG "device"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<path.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<list.h>
+#include<kernel/fdt.h>
+#include<kernel/log.h>
+#include<kernel/of.h>
+#include<kernel/spinlock.h>
+#include<kernel/driver.h>
+#include<kernel/driver/serial.h>
+
+list_ext*drv_devices=NULL;
+static spinlock devs_lock=spinlock_initiator;
+
+static void device_fill_name(device*dev){
+	char*ret;
+	size_t i=0;
+	uint64_t base=0,len=0;
+	memzero(dev->id,sizeof(dev->id));
+	if(unlikely(!dev||!dev->driver))return;
+	if((ret=of_read_string(&dev->of,"label",NULL))){
+		strncpy(dev->id,ret,sizeof(dev->id)-1);
+		free(ret);
+		if(dev->id[0])return;
+	}
+	if((ret=of_get_name(&dev->of,NULL))){
+		strncpy(dev->id,ret,sizeof(dev->id)-1);
+		free(ret);
+		if(dev->id[0])return;
+	}
+	if(dev->res&&dev->driver->id[0]){
+		snprintf(
+			dev->id,sizeof(dev->id)-1,"%s@%"FMT_H64,
+			dev->driver->id,dev->res->base
+		);
+		return;
+	}
+	if(of_get_reg(&dev->of,i,&base,&len)){
+		snprintf(
+			dev->id,sizeof(dev->id)-1,"%s@%"FMT_H64,
+			dev->driver->id,base
+		);
+		return;
+	}
+	if((ret=of_get_path(&dev->of,NULL))){
+		path_basename(dev->id,sizeof(dev->id),ret,0);
+		free(ret);
+		if(dev->id[0])return;
+	}
+	if(dev->driver->id[0]){
+		do{
+			i++;
+			memzero(dev->id,sizeof(dev->id));
+			snprintf(
+				dev->id,sizeof(dev->id)-1,
+				"%s#%"FMT_S,dev->driver->id,i
+			);
+		}while(device_find_by_id_locked(dev->id));
+		return;
+	}
+	do{
+		i++;
+		memzero(dev->id,sizeof(dev->id));
+		snprintf(
+			dev->id,sizeof(dev->id)-1,
+			"device-%"FMT_S,i
+		);
+	}while(device_find_by_id_locked(dev->id));
+	return;
+}
+
+int device_fill_of_node_locked(device*dev,of_node*node){
+	size_t i;
+	uint64_t base=0,len=0;
+	if(unlikely(!dev||!dev->driver||!of_node_get_fdt(node)))RET(EINVAL);
+	memcpy(&dev->of,node,sizeof(of_node));
+	if(!dev->id[0])device_fill_name(dev);
+	if(dev->driver->features.mmio)
+		for(i=0;of_get_reg(node,i,&base,&len);i++)
+			device_mem_add_locked(dev,base,len);
+	RET(0);
+}
+spinlock_lock_func(
+	device_fill_of_node,int,(device*dev,of_node*node),
+	(dev,node),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
+)
+
+static void copy_features(device*dev,const driver*drv){
+	dev->features.console=drv->features.console;
+	dev->features.logger=drv->features.logger;
+}
+
+device*device_create_by_driver(const driver*drv){
+	device*dev;
+	if(unlikely(!drv))EPRET(EINVAL);
+	dev=zalloc(sizeof(device));
+	if(unlikely(!dev))ERRDONE(ENOMEM);
+	dev->driver=drv;
+	dev->status=DEVICE_STOPPED;
+	spinlock_init(&dev->lock);
+	if(drv->data_size>0){
+		dev->data=drv->data_init?
+			memdup(drv->data_init,drv->data_size):
+			zalloc(drv->data_size);
+		if(unlikely(!dev->data))ERRDONE(ENOMEM);
+	}
+	copy_features(dev,drv);
+	errno=0;
+	return dev;
+	done:
+	if(!dev)return NULL;
+	device_mem_free_all(dev);
+	free(dev);
+	return NULL;
+}
+
+int device_register_locked(device*parent,device*dev){
+	int err;
+	if(unlikely(!dev||!dev->driver||!dev->id[0]))RET(EINVAL);
+	if(unlikely(!parent&&dev!=drv_system))RET(EINVAL);
+	spinlock_lock(&dev->lock);
+	if(unlikely(device_find_by_id_locked(dev->id)))DONE(EEXIST);
+	if(list_obj_add_new(&drv_devices,dev)!=0)goto done;
+	if(parent&&spinlock_with_val(
+		&parent->lock,int,
+		list_obj_add_new(&parent->children,dev)
+	)!=0)goto done;
+	dev->parent=parent;
+	spinlock_unlock(&dev->lock);
+	RET(0);
+	done:err=errno?:EIO;
+	list_obj_del_data(&drv_devices,dev,NULL);
+	if(parent)spinlock_with(
+		&parent->lock,
+		list_obj_del_data(&parent->children,dev,NULL)
+	);
+	spinlock_unlock(&dev->lock);
+	RET(err);
+}
+spinlock_lock_func(
+	device_register,int,(device*parent,device*dev),
+	(parent,dev),&devs_lock,dev&&dev->driver,SETERR(EINVAL)
+)
+
+device*device_find_by_type_locked(driver_type type){
+	list_ext*l;
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(unlikely(!dev||!dev->driver))continue;
+		if(type!=DRIVER_NONE&&type!=dev->driver->type)continue;
+		return dev;
+	}while((l=list_next_ext(l)));
+	return NULL;
+}
+spinlock_lock_func(
+	device_find_by_type,device*,(driver_type type),
+	(type),&devs_lock,true,PSETERR(EINVAL)
+)
+
+device*device_find_by_id_locked(const char*id){
+	list_ext*l;
+	if(unlikely(!id||!*id))EPRET(EINVAL);
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(unlikely(!dev||!dev->driver))continue;
+		if(strcmp(dev->id,id)!=0)continue;
+		return dev;
+	}while((l=list_next_ext(l)));
+	EPRET(ENOENT);
+}
+spinlock_lock_func(
+	device_find_by_id,device*,(const char*id),
+	(id),&devs_lock,id&&*id,PSETERR(EINVAL)
+)
+
+device*device_find_by_driver_id_locked(const char*id){
+	list_ext*l;
+	if(unlikely(!id||!*id))EPRET(EINVAL);
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(unlikely(!dev||!dev->driver))continue;
+		if(strcmp(dev->driver->id,id)!=0)continue;
+		return dev;
+	}while((l=list_next_ext(l)));
+	EPRET(ENOENT);
+}
+spinlock_lock_func(
+	device_find_by_driver_id,device*,(const char*id),
+	(id),&devs_lock,id&&*id,PSETERR(EINVAL)
+)
+
+device*device_find_by_node_locked(fdt fdt,int node){
+	list_ext*l;
+	if(unlikely(!fdt||node<0))EPRET(EINVAL);
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(unlikely(!dev||!dev->driver))continue;
+		if(unlikely(fdt!=device_get_fdt_locked(dev)))continue;
+		if(node!=dev->of.node)continue;
+		return dev;
+	}while((l=list_next_ext(l)));
+	EPRET(ENOENT);
+}
+spinlock_lock_func(
+	device_find_by_node,device*,(fdt fdt,int node),
+	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
+)
+
+static bool probe_one(device*dev){
+	switch(dev->status){
+		case DEVICE_STOPPED:
+		case DEVICE_DEFERRED:break;
+		default:return false;
+	}
+	if(driver_call_probe_locked(dev)!=0)return false;
+	if(dev->driver->type==DRIVER_SERIAL){
+		if(dev->features.logger)
+			serial_logger_register_locked(dev,LOG_ALL);
+	}
+	return true;
+}
+
+size_t device_probe_all_locked(void){
+	list_ext*l,*n;
+	size_t cnt=0;
+	bool cont=false;
+	log_debug("starting all devices");
+	do{
+		cont=false;
+		if((l=list_first_ext(drv_devices)))do{
+			n=list_next_ext(l);
+			LIST_DATA_DECLARE(dev,l,device*);
+			if(unlikely(!dev||!dev->driver))continue;
+			if(spinlock_with_val(&dev->lock,bool,probe_one(dev)))
+				cont=true,cnt++;
+		}while((l=n));
+	}while(cont);
+	log_info("started %zu devices",cnt);
+	return cnt;
+}
+spinlock_lock_func(
+	device_probe_all,size_t,(void),
+	(),&devs_lock,true,0
+)
+
+fdt*device_get_fdt_locked(device*dev){
+	return of_node_get_fdt(&dev->of);
+}
+spinlock_lock_func(
+	device_get_fdt,fdt*,(device*dev),
+	(dev),&dev->lock,dev,PSETERR(EINVAL)
+)

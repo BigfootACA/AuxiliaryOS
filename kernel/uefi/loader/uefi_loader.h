@@ -1,0 +1,46 @@
+//
+// Created by bigfoot on 2023/6/7.
+//
+
+#ifndef _EFISTUB_H
+#define _EFISTUB_H
+#include<errno.h>
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<limits.h>
+#include<stdbool.h>
+#include<string.h>
+#include<readable.h>
+#include<tlsf/tlsf.h>
+#include<kernel/log.h>
+#include<kernel/fdt.h>
+#include<kernel/boot.h>
+#include<kernel/cache.h>
+#include<value.h>
+#include<kernel/memory.h>
+#include<kernel/kernel.h>
+#include<kernel/sections.h>
+#include<efi/efi_context.h>
+#include<efi/efi_string.h>
+#include<kernel/efi-rt.h>
+extern bool uefi_loader_proc_fdt(efi_system_table*st);
+extern bool uefi_loader_find_efifb(efi_system_table*st);
+extern bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map);
+extern bool uefi_loader_alloc_heap(efi_boot_services*bs,size_t require);
+extern void uefi_free_memory_map(efi_boot_mem_map*map);
+extern efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs);
+extern void uefi_loader_stop_pci(efi_system_table*st);
+extern efi_file_protocol*uefi_loader_get_root(void);
+extern void efi_jump_kernel(void);
+extern bool uefi_loader_parse_image(
+	efi_handle hand,
+	efi_system_table*st
+);
+extern int uefi_loader_output_register(
+	efi_simple_text_output_protocol*out,
+	const char*name,
+	log_level level
+);
+#endif

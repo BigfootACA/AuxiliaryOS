@@ -1,0 +1,2 @@
+target modules load -s 0xffff000000000000 -f kernel.elf
+#target modules load -s 0x40080000 -f kernel.elf

@@ -1,0 +1,23 @@
+target-libc-memory += $(O)/libc/memory/bcmp.c.o
+target-libc-memory += $(O)/libc/memory/bcopy.c.o
+target-libc-memory += $(O)/libc/memory/bzero.c.o
+target-libc-memory += $(O)/libc/memory/calloc.c.o
+target-libc-memory += $(O)/libc/memory/memccpy.c.o
+target-libc-memory += $(O)/libc/memory/memchr.c.o
+target-libc-memory += $(O)/libc/memory/memcmp.c.o
+target-libc-memory += $(O)/libc/memory/memcpy.c.o
+target-libc-memory += $(O)/libc/memory/memdup.c.o
+target-libc-memory += $(O)/libc/memory/memmem.c.o
+target-libc-memory += $(O)/libc/memory/memmove.c.o
+target-libc-memory += $(O)/libc/memory/mempcpy.c.o
+target-libc-memory += $(O)/libc/memory/memrchr.c.o
+target-libc-memory += $(O)/libc/memory/memset.c.o
+target-libc-memory += $(O)/libc/memory/memzero.c.o
+target-libc-memory += $(O)/libc/memory/wmemchr.c.o
+target-libc-memory += $(O)/libc/memory/wmemcmp.c.o
+target-libc-memory += $(O)/libc/memory/wmemcpy.c.o
+target-libc-memory += $(O)/libc/memory/wmemmove.c.o
+target-libc-memory += $(O)/libc/memory/wmemset.c.o
+target-libc-memory += $(O)/libc/memory/zalloc.c.o
+$(O)/libc/memory/builtin.a: $(target-libc-memory)
+target-libc += $(O)/libc/memory/builtin.a

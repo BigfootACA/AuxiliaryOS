@@ -1,0 +1,89 @@
+include $(TOPDIR)/kernel/arch/Makefile
+include $(TOPDIR)/kernel/drivers/Makefile
+include $(TOPDIR)/kernel/video/Makefile
+include $(TOPDIR)/kernel/kernel/Makefile
+include $(TOPDIR)/kernel/lib/Makefile
+include $(TOPDIR)/kernel/fs/Makefile
+include $(TOPDIR)/kernel/task/Makefile
+include $(TOPDIR)/kernel/exec/Makefile
+include $(TOPDIR)/kernel/mm/Makefile
+include $(TOPDIR)/kernel/uefi/Makefile
+
+kernel-ldflags := $(LDFLAGS) \
+	-shared -static \
+	-Wl,--no-warn-rwx-segments \
+	-Wl,--build-id=none \
+	-Wl,--export-dynamic \
+	-Wl,-z,notext
+
+$(O)/kernel.a: $(target-kernel)
+
+$(O)/kernel.sym.cmd: $(O)/kernel.a
+	@mkdir -p $$(dirname $@)
+	@echo "  GEN     $$(realpath --relative-to=$(O) $@)"
+	@rm -f $@
+	@for i in $(required-symbols);do\
+		echo "-Wl,-u,$${i}";\
+	done >> "$@"
+	@$(NM) "$^" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
+
+$(O)/kernel.thin.elf: $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel.sym.cmd
+	@mkdir -p $$(dirname $@)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) \
+		$(default-ccflags) \
+		$(default-ldflags) \
+		$(kernel-ldflags) \
+		@$(O)/kernel.sym.cmd \
+		-Wl,--script=$(LDS) \
+		$(O)/kernel.a \
+		$(default-libs) \
+		-o $@
+
+$(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/ksymtab.bin
+	@mkdir -p $$(dirname $@)
+	@echo "  OBJCOPY $$(realpath --relative-to=$(O) $@)"
+	@$(OBJCOPY) \
+		--remove-section .note \
+		--remove-section .note.gnu.build-id \
+		--remove-section .comment \
+		--update-section .symbols=$(O)/ksymtab.bin \
+		$(O)/kernel.thin.elf $@
+	@size $@
+
+$(O)/kernel.kern: $(O)/kernel.elf
+	@mkdir -p $$(dirname $@)
+	@echo "  OBJCOPY $$(realpath --relative-to=$(O) $@)"
+	@$(OBJCOPY) -O binary -S $< $@
+	@ls -lh $@
+
+$(O)/ksymtab.bin: $(O)/kernel.thin.elf $(O)/utils/gen-symtab
+	@mkdir -p $$(dirname $@)
+	@echo "  GEN    $$(realpath --relative-to=$(O) $@)"
+	@$(O)/utils/gen-symtab \
+		$(O)/kernel.thin.elf \
+		$(O)/ksymtab.bin
+
+kernel.kern: $(O)/kernel.kern
+	@[ -f "$@" ]||ln -s $< $@
+
+kernel.elf: $(O)/kernel.elf
+	@[ -f "$@" ]||ln -s $< $@
+
+kernel.gz: $(O)/kernel.gz
+	@[ -f "$@" ]||ln -s $< $@
+
+kernel: $(O)/kernel.kern
+
+gdb: kernel.elf
+	$(CROSS_COMPILE)gdb \
+		-x $(TOPDIR)/utils/gdb.py \
+		-ex='target remote 127.0.0.1:1234' \
+		$(O)/kernel.elf
+
+qemu: $(target-qemu)
+	@qemu-system-aarch64 \
+		$(default-qemu-flags) \
+		-s -serial stdio
+
+.PHONY: kernel

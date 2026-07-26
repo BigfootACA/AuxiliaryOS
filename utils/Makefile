@@ -1,0 +1,23 @@
+
+$(O)/utils/dump-log: $(TOPDIR)/utils/dump-log.c
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -I$(TOPDIR)/include -Wall -Wextra -Werror $^ -o $@
+
+dump-log: $(O)/utils/dump-log
+
+$(O)/utils/gen-symtab: $(TOPDIR)/utils/gen-symtab.c $(TOPDIR)/libc/crypt/crc32.c
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -I$(TOPDIR)/include -Wall -Wextra -Werror $^ -lelf -o $@
+
+gen-symtab: $(O)/utils/gen-symtab
+
+$(O)/utils/print-folder: $(TOPDIR)/utils/print-folder.c
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -I$(TOPDIR)/include -Wall -Wextra -Werror $^ -lelf -o $@
+
+print-folder: $(O)/utils/print-folder
+
+utils: dump-log gen-symtab print-folder
