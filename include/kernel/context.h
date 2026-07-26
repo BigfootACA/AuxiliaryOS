@@ -31,6 +31,10 @@ struct cpu_context{
 	};
 };
 static_assert(sizeof(cpu_context)==PAGE_SIZE/2,"cpu_context size mismatch");
+#if defined(offsetof)&&defined(CTX_OFF_ARM64)&&defined(HAVE_cpu_context_aarch64)
+// assembly reaches the register save area through the CTX_OFF_* macros
+static_assert(offsetof(cpu_context,arm64)==CTX_OFF_ARM64,"cpu_context.arm64 offset mismatch");
+#endif
 #define HAVE_cpu_context
 #endif
 #ifdef __cplusplus

@@ -36,20 +36,29 @@
 
 volatile int kernel_running=false;
 
+/*
+ * First real kernel task. Everything that wants to block, sleep or wait for
+ * another task has to run from a task context rather than from the boot
+ * path, so late initialization lives here.
+ */
+static int kernel_init_task(void*arg){
+	(void)arg;
+	log_info("kernel init task running");
+	// pass sched_selftest=1 on the kernel command line to run the tests
+	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
+	sched_dump();
+	return 0;
+}
+
 void kernel_runner(cpu*c){
-	runnable_t*todo;
 	log_info("switching CPU %"FMT_UN" to scheduler",c->index);
-	while(kernel_running){
-		cpu_wait();
-		if(!c->todo)continue;
-		todo=c->todo,c->todo=NULL;
-		todo(c);
-	}
-	cpu_freeze();
+	sched_idle_loop();
 }
 
 cdecl_attr_used
 void kernel_main(void){
+	int r;
+	task*init;
 	spinlock_set_enabled(true);
 	kernel_running=true;
 
@@ -132,6 +141,16 @@ void kernel_main(void){
 
 	extern void cpp_entry();
 	cpp_entry();
+
+	// create the idle task of this cpu and allow task switching
+	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);
+	sched_start();
+
+	// hand late initialization over to a real task
+	init=task_create_kernel("kinit",kernel_init_task,NULL);
+	if(unlikely(!init))log_error("create init task failed: %s",strerr);
+	else if(unlikely((r=task_start(init))!=0))
+		log_error("start init task failed: %s",strerror(r));
 
 	// run tasks
 	kernel_runner(cpu_get_current());

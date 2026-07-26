@@ -1,3 +1,13 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Task (thread) description and scheduler interface
+ *
+ */
+
 #ifndef _KERNEL_TASK_H
 #define _KERNEL_TASK_H
 #ifdef __cplusplus
@@ -6,20 +16,71 @@ extern "C"{
 typedef enum task_scope task_scope;
 typedef enum task_state task_state;
 typedef struct task task;
+typedef struct wait_queue wait_queue;
 
 enum task_scope{
 	TASK_KERN,
 	TASK_USER,
 };
 
+/*
+ * Task life cycle:
+ *
+ *   task_new / task_init_kernel      -> TASK_NEW
+ *   task_start                       -> TASK_READY   (on the run queue)
+ *   schedule picks it                -> TASK_RUNNING (owns a cpu)
+ *   task_block / task_msleep         -> TASK_SLEEP / TASK_UNINTERRUPT
+ *   task_wake                        -> TASK_READY
+ *   task_exit                        -> TASK_ZOMBIE  (exit code readable)
+ *   reaped by task_join / the reaper -> TASK_DEAD    (memory released)
+ *
+ * TASK_RUNNING is kept as value 0 so that a zeroed task looks running
+ * instead of accidentally looking runnable.
+ */
 enum task_state{
-	TASK_RUNNING,
-	TASK_UNINTERRUPT,
-	TASK_SLEEP,
+	TASK_RUNNING,      // currently executing on a cpu
+	TASK_UNINTERRUPT,  // blocked, will not be woken by signals
+	TASK_SLEEP,        // blocked, interruptible
+	TASK_NEW,          // initialized, never scheduled yet
+	TASK_READY,        // runnable, waiting on the run queue
+	TASK_ZOMBIE,       // finished, waiting to be reaped
+	TASK_DEAD,         // reaped, about to be released
 };
 
-#if defined(HAVE_pid_t)&&defined(HAVE_size_t)&&defined(HAVE_cpu_context)
+// smaller value means higher priority
+#define TASK_PRIORITY_HIGHEST 0
+#define TASK_PRIORITY_DEFAULT 16
+#define TASK_PRIORITY_LOWEST  31
+#define TASK_PRIORITY_IDLE    32
+
+// how many scheduler ticks a task may run before being preempted
+#define TASK_SLICE_DEFAULT 10
+
+// written at the lowest address of a kernel stack to detect overflow
+#define TASK_STACK_MAGIC ULL(0x5453544B4E52454B)
+
+#if defined(HAVE_list)
+struct wait_queue{
+	list*waiters;
+	const char*name;
+};
+#define HAVE_wait_queue
+#define wait_queue_initiator(_name) (wait_queue){.waiters=NULL,.name=(_name)}
+#endif
+
+#if \
+	defined(HAVE_pid_t)&&\
+	defined(HAVE_size_t)&&\
+	defined(HAVE_bool)&&\
+	defined(HAVE_uint64_t)&&\
+	defined(HAVE_list)&&\
+	defined(HAVE_wait_queue)&&\
+	defined(HAVE_cpu_context)
 struct task{
+	// linkage into the run queue or into a wait queue
+	list node;
+	// linkage into the global task list
+	list all;
 	pid_t pid;
 	list_ext*mem;
 	char*name;
@@ -28,16 +89,159 @@ struct task{
 	task_scope scope;
 	task_state state;
 	void*entrypoint;
+	void*arg;
+	// scheduling parameters
+	int priority;
+	int slice;
+	// exit status, valid once the state is TASK_ZOMBIE
+	int exit_code;
+	// wake up deadline in milliseconds, 0 when not sleeping on time
+	uint64_t wake_at;
+	// number of times this task was switched in
+	uint64_t switches;
+	// cpu currently running this task, NULL when not running
+	struct cpu*oncpu;
+	// wait queue this task is blocked on, NULL when not on one
+	wait_queue*waiting;
+	// tasks blocked in task_join waiting for this one to exit
+	wait_queue exited;
+	// set by the scheduler tick to ask for a reschedule
+	bool need_resched;
+	// idle tasks never enter the run queue
+	bool is_idle;
+	// detached tasks are released by the reaper instead of task_join
+	bool detached;
+	// keep the (large) cpu context last
 	cpu_context ctx;
 };
 #define HAVE_task
 #endif
 
-#if defined(HAVE_task)
+/*
+ * The prototypes only need the task typedef, so they are gated on the basic
+ * integer types rather than on HAVE_task. That way a caller does not have to
+ * pull the arch cpu_context header in just to start a task.
+ */
+#if defined(HAVE_bool)&&defined(HAVE_size_t)&&defined(HAVE_uint64_t)&&defined(HAVE_pid_t)
+
+// kernel/task/task.c: allocate a zeroed task and assign a pid
 extern task*task_new(void);
+
+// kernel/task/task.c: release a task, its stack and its name
+extern void task_free(task*t);
+
+// kernel/task/task.c: task running on the current cpu, NULL before sched_init_cpu
+extern task*task_current(void);
+
+// kernel/task/task.c: human readable name of a task state
+extern const char*task_state_to_str(task_state st,const char*def);
+
 #if defined(HAVE_runnable_t)
+// kernel/task/task.c: prepare a kernel task, allocating its stack
 extern int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
+
+// kernel/task/task.c: allocate and prepare a detached kernel task
+extern task*task_create_kernel(const char*name,runnable_t*entry,void*arg);
+
+// kernel/task/task.c: allocate and prepare a kernel task with all knobs
+extern task*task_create_kernel_ex(
+	const char*name,
+	runnable_t*entry,
+	void*arg,
+	int priority,
+	bool detached
+);
+
+// kernel/arch/<arch>/kernel/task.c: fill the initial cpu context of a kernel task
+extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
 #endif
+
+#if defined(HAVE_pid_t)
+// kernel/task/task.c: look up a task by pid
+extern task*task_find(pid_t pid);
+
+// kernel/task/task.c: allocate a unique pid
+extern pid_t task_assign_pid(void);
+#endif
+
+// kernel/task/sched.c: make a prepared task runnable
+extern int task_start(task*t);
+
+// kernel/task/sched.c: change the priority of a task
+extern int task_set_priority(task*t,int priority);
+
+// kernel/task/sched.c: mark the current task detached
+extern int task_detach(task*t);
+
+// kernel/task/sched.c: terminate the current task, never returns
+extern noreturn void task_exit(int code);
+
+// kernel/task/sched.c: block until t exits, then reap it
+extern int task_join(task*t,int*code);
+
+// kernel/task/sched.c: move a blocked task back to the run queue
+extern int task_wake(task*t);
+
+// kernel/task/sched.c: give up the cpu but stay runnable
+extern void task_yield(void);
+
+// kernel/task/sched.c: block the current task in the given state
+extern void task_block(task_state state);
+
+// kernel/task/sched.c: block the current task for at least ms milliseconds
+extern void task_msleep(uint64_t ms);
+
+// kernel/task/sched.c: pick another task and switch to it
+extern void schedule(void);
+
+// kernel/task/sched.c: account one tick against the running task
+extern void sched_tick(void);
+
+// kernel/task/sched.c: create the idle task of the calling cpu
+extern int sched_init_cpu(void);
+
+// kernel/task/sched.c: allow schedule() to actually switch tasks
+extern void sched_start(void);
+
+// kernel/task/sched.c: true once sched_start has been called
+extern bool sched_is_enabled(void);
+
+// kernel/task/sched.c: number of tasks currently runnable
+extern size_t sched_runnable_count(void);
+
+// kernel/task/sched.c: log the state of every known task
+extern void sched_dump(void);
+
+// kernel/task/selftest.c: exercise the scheduler, needs a task context
+extern void sched_self_test(void);
+
+// kernel/task/sched.c: idle loop of a cpu, runs the scheduler, never returns
+extern noreturn void sched_idle_loop(void);
+
+#if defined(HAVE_wait_queue)
+// kernel/task/wait.c: block the current task on a wait queue
+extern int wait_queue_wait(wait_queue*wq);
+
+// kernel/task/wait.c: block on a wait queue with a millisecond timeout
+extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);
+
+// kernel/task/wait.c: wake the first task blocked on a wait queue
+extern int wait_queue_wake_one(wait_queue*wq);
+
+// kernel/task/wait.c: wake every task blocked on a wait queue
+extern int wait_queue_wake_all(wait_queue*wq);
+#endif
+
+#if defined(HAVE_cpu_context)
+// kernel/arch/<arch>/kernel/switch.S: save into from, restore to
+extern void arch_task_switch(cpu_context*from,cpu_context*to);
+
+// kernel/arch/<arch>/kernel/task.c: zero a context and tag it with the arch
+extern void arch_task_init_context(cpu_context*ctx);
+#endif
+
+// kernel/task/task.c: first instruction of every new kernel task
+extern noreturn void task_entry_trampoline(void);
 #endif
 #ifdef __cplusplus
 }

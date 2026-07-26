@@ -1,0 +1,70 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Scheduler internal interface, not exported outside kernel/task
+ *
+ */
+
+#ifndef _KERNEL_TASK_INTERNAL_H
+#define _KERNEL_TASK_INTERNAL_H
+#define TAG "task"
+#include<assert.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<errno.h>
+#include<stdio.h>
+#include<list.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/timer.h>
+#include<kernel/spinlock.h>
+#include<kernel/context.h>
+#include<kernel/task.h>
+#include<kernel/memory.h>
+#include<kernel/driver/cpu.h>
+
+/*
+ * of_node is 24 bytes with or without HAVE_fdt (the fallback is char[24] and
+ * both are checked by static_assert), so struct cpu has the same layout here
+ * as it has in the cpu driver without pulling libfdt in.
+ */
+
+/*
+ * Called on the new stack right after arch_task_switch() handed the cpu over.
+ * It requeues (or abandons) the task we switched away from. This can only run
+ * once the incoming task owns the cpu, otherwise another cpu could pick the
+ * outgoing task up while its registers are still live.
+ */
+extern void sched_post_switch(void);
+
+// Put a runnable task on the run queue, sched_lock must be held.
+extern void sched_enqueue_locked(task*t);
+
+// Take a task off the run queue, sched_lock must be held.
+extern void sched_dequeue_locked(task*t);
+
+/*
+ * Register t on a wait queue as a sleeper, sched_lock must be held. Doing
+ * this under the same lock hold that observes the condition is what makes a
+ * wait race free.
+ */
+extern void wait_queue_add_locked(wait_queue*wq,task*t);
+
+// Account one more task blocked on a deadline, sched_lock must be held.
+extern void sched_timed_add_locked(void);
+
+// The scheduler lock, protects the run queue, the task list and task states.
+extern spinlock sched_lock;
+
+// Global list of every live task, linked through task.all.
+extern list*sched_tasks;
+
+#endif

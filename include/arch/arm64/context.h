@@ -10,6 +10,20 @@
 
 #ifndef _AARCH64_CONTEXT_H
 #define _AARCH64_CONTEXT_H
+
+/*
+ * Byte offsets into cpu_context (not cpu_context_aarch64) so that assembly
+ * can reach the register save area directly. cpu_context puts arch and size
+ * in front of the arch specific union, hence the 0x10 base. Every value is
+ * checked against offsetof() in include/kernel/context.h.
+ */
+#define CTX_OFF_ARM64  0x10
+#define CTX_OFF_X(_n)  (CTX_OFF_ARM64+((_n)*8))
+#define CTX_OFF_SP     (CTX_OFF_ARM64+0xF8)
+#define CTX_OFF_Q(_n)  (CTX_OFF_ARM64+0x100+((_n)*16))
+#define CTX_OFF_ELR    (CTX_OFF_ARM64+0x300)
+
+#ifndef _ASM_FILE
 typedef struct cpu_context_aarch64 cpu_context_arm64;
 typedef struct cpu_context_aarch64 cpu_context_aarch64;
 typedef struct stack_frame stack_frame;
@@ -83,5 +97,12 @@ struct cpu_context_aarch64{
 };
 #define HAVE_cpu_context_aarch64
 static_assert(sizeof(cpu_context_aarch64)==816,"cpu_context_aarch64 size mismatch");
+#if defined(offsetof)
+static_assert(offsetof(cpu_context_aarch64,gregs)==0x00,"cpu_context_aarch64.gregs offset mismatch");
+static_assert(offsetof(cpu_context_aarch64,sp)==0xF8,"cpu_context_aarch64.sp offset mismatch");
+static_assert(offsetof(cpu_context_aarch64,vregs)==0x100,"cpu_context_aarch64.vregs offset mismatch");
+static_assert(offsetof(cpu_context_aarch64,elr)==0x300,"cpu_context_aarch64.elr offset mismatch");
+#endif
+#endif
 #endif
 #endif

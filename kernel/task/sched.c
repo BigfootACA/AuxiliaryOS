@@ -1,0 +1,515 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Task scheduler
+ *
+ * A priority aware round robin scheduler over a single global run queue.
+ * Switching is currently cooperative: a task gives the cpu up by calling
+ * schedule(), task_yield(), task_block() or task_msleep(), or by exiting.
+ * sched_tick() already maintains time slices and sets need_resched, so
+ * wiring it into a timer interrupt is all that is needed to become
+ * preemptive.
+ *
+ * Locking: sched_lock protects the run queue, the global task list, every
+ * task state field and every wait queue. It is never held across
+ * arch_task_switch().
+ *
+ */
+
+#include"task.h"
+#include<platform.h>
+
+spinlock sched_lock=spinlock_initiator;
+list*sched_tasks=NULL;
+
+// runnable tasks, linked through task.node
+static list*sched_ready=NULL;
+static size_t sched_ready_count=0;
+
+// number of tasks blocked with a wake up deadline
+static size_t sched_timed_count=0;
+
+static bool sched_enabled=false;
+
+/*
+ * Per cpu scheduler state. cpu->index is a small dense index into
+ * cpus_virt_map, which has exactly this many slots.
+ */
+#define SCHED_MAX_CPUS (PAGE_SIZE/sizeof(void*))
+
+typedef struct sched_cpu{
+	// the task that runs when this cpu has nothing else to do
+	task*idle;
+	// task we switched away from, requeued by sched_post_switch
+	task*prev;
+	uint64_t ticks;
+}sched_cpu;
+
+static sched_cpu sched_cpus[SCHED_MAX_CPUS];
+
+static sched_cpu*cpu_sched(cpu*c){
+	if(unlikely(!c))return NULL;
+	if(unlikely(c->index>=SCHED_MAX_CPUS))return NULL;
+	return &sched_cpus[c->index];
+}
+
+task*task_current(void){
+	cpu*c=cpu_get_current();
+	return likely(c)?c->task:NULL;
+}
+
+bool sched_is_enabled(void){
+	return sched_enabled;
+}
+
+size_t sched_runnable_count(void){
+	return sched_ready_count;
+}
+
+void sched_enqueue_locked(task*t){
+	if(unlikely(!t))return;
+	// the idle task is never queued, it is only used as a fallback
+	if(unlikely(t->is_idle))return;
+	if(t->wake_at&&sched_timed_count>0)sched_timed_count--;
+	t->wake_at=0;
+	t->waiting=NULL;
+	t->oncpu=NULL;
+	t->state=TASK_READY;
+	list_obj_add(&sched_ready,&t->node);
+	sched_ready_count++;
+}
+
+void sched_dequeue_locked(task*t){
+	if(unlikely(!t))return;
+	// TASK_READY is the authority on run queue membership
+	if(t->state!=TASK_READY)return;
+	list_obj_strip(&sched_ready,&t->node);
+	if(likely(sched_ready_count>0))sched_ready_count--;
+}
+
+void sched_timed_add_locked(void){
+	sched_timed_count++;
+}
+
+/*
+ * Take the highest priority runnable task off the run queue and mark it
+ * running so that no other cpu can claim it. sched_lock must be held.
+ */
+static task*sched_pick_locked(void){
+	list*l;
+	task*best=NULL;
+	if((l=list_first(sched_ready)))do{
+		container_val(t,l,task,node);
+		if(unlikely(t->state!=TASK_READY))continue;
+		if(!best||t->priority<best->priority)best=t;
+	}while((l=list_next(l)));
+	if(likely(best)){
+		list_obj_strip(&sched_ready,&best->node);
+		if(likely(sched_ready_count>0))sched_ready_count--;
+		best->state=TASK_RUNNING;
+	}
+	return best;
+}
+
+static void sched_check_stack(task*t){
+	if(unlikely(!t||!t->stack))return;
+	if(likely(*(uint64_t*)t->stack==TASK_STACK_MAGIC))return;
+	panic(
+		"kernel stack of task %"FMT_64" (%s) overflowed",
+		t->pid,t->name?:"(unnamed)"
+	);
+}
+
+void sched_post_switch(void){
+	cpu*c;
+	sched_cpu*sc;
+	task*prev;
+	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
+	if(!(prev=sc->prev))return;
+	sc->prev=NULL;
+	prev->oncpu=NULL;
+	spinlock_lock(&sched_lock);
+	/*
+	 * A task that only lost the cpu is still runnable and goes back on
+	 * the run queue. Anything that blocked, exited or was already
+	 * requeued by a concurrent task_wake stays where it is.
+	 */
+	if(prev->state==TASK_RUNNING&&!prev->is_idle)
+		sched_enqueue_locked(prev);
+	spinlock_unlock(&sched_lock);
+	/*
+	 * Waking joiners must happen after the switch, otherwise a joiner
+	 * could release the stack we were still running on.
+	 */
+	if(prev->state==TASK_ZOMBIE)wait_queue_wake_all(&prev->exited);
+}
+
+void schedule(void){
+	cpu*c;
+	sched_cpu*sc;
+	task*prev,*next;
+	if(unlikely(!sched_enabled))return;
+	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
+	if(unlikely(!sc->idle))return;
+	prev=c->task?:sc->idle;
+	spinlock_lock(&sched_lock);
+	next=sched_pick_locked();
+	if(!next){
+		// nothing else wants the cpu
+		if(prev->state==TASK_RUNNING){
+			spinlock_unlock(&sched_lock);
+			prev->slice=TASK_SLICE_DEFAULT;
+			prev->need_resched=false;
+			return;
+		}
+		// prev gave the cpu up for good, fall back to the idle task
+		next=sc->idle;
+		next->state=TASK_RUNNING;
+	}
+	/*
+	 * sched_pick_locked can hand prev back when another cpu woke it
+	 * between task_block() and here. Switching to ourselves is a no-op.
+	 */
+	if(unlikely(next==prev)){
+		spinlock_unlock(&sched_lock);
+		prev->state=TASK_RUNNING;
+		prev->slice=TASK_SLICE_DEFAULT;
+		prev->need_resched=false;
+		return;
+	}
+	c->task=next;
+	next->oncpu=c;
+	next->slice=TASK_SLICE_DEFAULT;
+	next->need_resched=false;
+	next->switches++;
+	sc->prev=prev;
+	spinlock_unlock(&sched_lock);
+	sched_check_stack(prev);
+	arch_task_switch(&prev->ctx,&next->ctx);
+	// we own a cpu again, deal with whoever we displaced this time
+	sched_post_switch();
+}
+
+void sched_tick(void){
+	task*t;
+	sched_cpu*sc;
+	if(unlikely(!sched_enabled))return;
+	if(unlikely(!(sc=cpu_sched(cpu_get_current()))))return;
+	sc->ticks++;
+	if(unlikely(!(t=task_current())))return;
+	if(t->slice>0)t->slice--;
+	if(t->slice==0)t->need_resched=true;
+}
+
+int task_start(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
+	if(unlikely(t->state!=TASK_NEW))RET(EBUSY);
+	spinlock_lock(&sched_lock);
+	list_obj_add(&sched_tasks,&t->all);
+	sched_enqueue_locked(t);
+	spinlock_unlock(&sched_lock);
+	log_debug(
+		"queued task %"FMT_64" (%s) at priority %d",
+		t->pid,t->name?:"(unnamed)",t->priority
+	);
+	// kick cpus parked in wfe
+	cpu_send();
+	return 0;
+}
+
+int task_set_priority(task*t,int priority){
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(priority<TASK_PRIORITY_HIGHEST))RET(EINVAL);
+	if(unlikely(priority>TASK_PRIORITY_LOWEST))RET(EINVAL);
+	if(unlikely(t->is_idle))RET(EPERM);
+	spinlock_lock(&sched_lock);
+	t->priority=priority;
+	spinlock_unlock(&sched_lock);
+	return 0;
+}
+
+int task_detach(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	spinlock_lock(&sched_lock);
+	t->detached=true;
+	spinlock_unlock(&sched_lock);
+	return 0;
+}
+
+int task_wake(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	spinlock_lock(&sched_lock);
+	switch(t->state){
+		case TASK_SLEEP:
+		case TASK_UNINTERRUPT:
+			if(t->waiting){
+				list_obj_strip(&t->waiting->waiters,&t->node);
+				t->waiting=NULL;
+			}
+			sched_enqueue_locked(t);
+			break;
+		default:
+			// already runnable, running or gone
+			break;
+	}
+	spinlock_unlock(&sched_lock);
+	cpu_send();
+	return 0;
+}
+
+void task_yield(void){
+	task*t;
+	if(unlikely(!sched_enabled)){
+		cpu_relax();
+		return;
+	}
+	if(likely((t=task_current()))){
+		t->slice=TASK_SLICE_DEFAULT;
+		t->need_resched=false;
+	}
+	schedule();
+}
+
+void task_block(task_state state){
+	task*t;
+	if(unlikely(!(t=task_current())))return;
+	if(WARN_WITH(t->is_idle,"the idle task must not block"))return;
+	if(state!=TASK_UNINTERRUPT)state=TASK_SLEEP;
+	spinlock_lock(&sched_lock);
+	t->state=state;
+	spinlock_unlock(&sched_lock);
+	/*
+	 * A concurrent task_wake between the unlock and schedule() is safe:
+	 * it puts us on the run queue as TASK_READY, and schedule() then
+	 * either picks us straight back up or leaves us queued.
+	 */
+	schedule();
+}
+
+void task_msleep(uint64_t ms){
+	task*t;
+	if(unlikely(!sched_enabled||!timer_is_initialized())){
+		msleep(ms);
+		return;
+	}
+	if(unlikely(!(t=task_current())||t->is_idle)){
+		msleep(ms);
+		return;
+	}
+	if(unlikely(ms==0)){
+		task_yield();
+		return;
+	}
+	spinlock_lock(&sched_lock);
+	// wake_at is also the "sleeping on time" flag, so never store zero
+	t->wake_at=timer_read_milliseconds()+ms;
+	if(unlikely(t->wake_at==0))t->wake_at=1;
+	t->state=TASK_SLEEP;
+	sched_timed_add_locked();
+	spinlock_unlock(&sched_lock);
+	schedule();
+}
+
+noreturn void task_exit(int code){
+	task*t=task_current();
+	PANIC_IF(!t,"task_exit() called without a current task");
+	PANIC_IF(t->is_idle,"the idle task must never exit");
+	log_debug(
+		"task %"FMT_64" (%s) exited with code %d",
+		t->pid,t->name?:"(unnamed)",code
+	);
+	sched_check_stack(t);
+	spinlock_lock(&sched_lock);
+	t->exit_code=code;
+	t->state=TASK_ZOMBIE;
+	spinlock_unlock(&sched_lock);
+	schedule();
+	panic("zombie task %"FMT_64" was scheduled again",t->pid);
+}
+
+int task_join(task*t,int*code){
+	task*cur=task_current();
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(t==cur))RET(EDEADLK);
+	if(unlikely(t->is_idle))RET(EINVAL);
+	if(unlikely(t->detached))RET(EINVAL);
+	for(;;){
+		spinlock_lock(&sched_lock);
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)break;
+		if(unlikely(!sched_enabled||!cur||cur->is_idle)){
+			// no task context to block in, all we can do is spin
+			spinlock_unlock(&sched_lock);
+			cpu_relax();
+			continue;
+		}
+		/*
+		 * Registering on the queue and observing the state happen under
+		 * the same lock as the TASK_ZOMBIE transition, so the wake up
+		 * can not be lost.
+		 */
+		wait_queue_add_locked(&t->exited,cur);
+		spinlock_unlock(&sched_lock);
+		schedule();
+	}
+	if(unlikely(t->state==TASK_DEAD)){
+		spinlock_unlock(&sched_lock);
+		RET(ESRCH);
+	}
+	if(code)*code=t->exit_code;
+	list_obj_strip(&sched_tasks,&t->all);
+	spinlock_unlock(&sched_lock);
+	task_free(t);
+	return 0;
+}
+
+// move every task whose sleep deadline has expired back to the run queue
+static void sched_wake_expired(void){
+	list*l;
+	uint64_t now;
+	if(sched_timed_count==0)return;
+	now=timer_read_milliseconds();
+	spinlock_lock(&sched_lock);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->wake_at==0)continue;
+		if(t->state!=TASK_SLEEP)continue;
+		if(now<t->wake_at)continue;
+		if(t->waiting){
+			list_obj_strip(&t->waiting->waiters,&t->node);
+			t->waiting=NULL;
+		}
+		// clears wake_at and decrements sched_timed_count
+		sched_enqueue_locked(t);
+	}while((l=list_next(l)));
+	spinlock_unlock(&sched_lock);
+}
+
+// release detached tasks that already left their stack behind
+static void sched_reap(void){
+	list*l,*n;
+	task*dead;
+	for(;;){
+		dead=NULL;
+		spinlock_lock(&sched_lock);
+		if((l=list_first(sched_tasks)))do{
+			n=list_next(l);
+			container_val(t,l,task,all);
+			if(t->state!=TASK_ZOMBIE)continue;
+			if(!t->detached)continue;
+			// still switching off its stack
+			if(t->oncpu)continue;
+			list_obj_strip(&sched_tasks,&t->all);
+			dead=t;
+			break;
+		}while((l=n));
+		spinlock_unlock(&sched_lock);
+		if(!dead)break;
+		log_debug(
+			"reaped task %"FMT_64" (%s) exit code %d",
+			dead->pid,dead->name?:"(unnamed)",dead->exit_code
+		);
+		task_free(dead);
+	}
+}
+
+void sched_dump(void){
+	list*l;
+	size_t n=0;
+	spinlock_lock(&sched_lock);
+	log_info(
+		"%"FMT_S" runnable, %"FMT_S" timed sleepers",
+		sched_ready_count,sched_timed_count
+	);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		n++;
+		log_info(
+			"  pid %-4"FMT_64" %-16s %-16s prio %2d switches %"FMT_U64,
+			t->pid,t->name?:"(unnamed)",
+			task_state_to_str(t->state,"unknown"),
+			t->priority,t->switches
+		);
+	}while((l=list_next(l)));
+	log_info("%"FMT_S" tasks total",n);
+	spinlock_unlock(&sched_lock);
+}
+
+int sched_init_cpu(void){
+	char name[32];
+	cpu*c;
+	sched_cpu*sc;
+	task*idle;
+	if(unlikely(!(c=cpu_get_current())))RET(ENODEV);
+	if(unlikely(!(sc=cpu_sched(c))))RET(ERANGE);
+	if(sc->idle)return 0;
+	if(unlikely(!(idle=task_new())))RET(ENOMEM);
+	snprintf(name,sizeof(name),"idle/%"FMT_UN,c->index);
+	if(unlikely(!(idle->name=strdup(name)))){
+		idle->state=TASK_NEW;
+		task_free(idle);
+		RET(ENOMEM);
+	}
+	/*
+	 * The idle task has no stack of its own, it keeps running on the
+	 * boot stack this cpu was started with. Its context is filled in by
+	 * the first arch_task_switch() that switches away from it.
+	 */
+	idle->is_idle=true;
+	idle->detached=true;
+	idle->scope=TASK_KERN;
+	idle->priority=TASK_PRIORITY_IDLE;
+	idle->state=TASK_RUNNING;
+	idle->oncpu=c;
+	idle->stack=NULL;
+	idle->stack_len=0;
+	arch_task_init_context(&idle->ctx);
+	sc->idle=idle;
+	sc->prev=NULL;
+	c->task=idle;
+	spinlock_lock(&sched_lock);
+	list_obj_add(&sched_tasks,&idle->all);
+	spinlock_unlock(&sched_lock);
+	log_debug(
+		"cpu %"FMT_UN" idle task is pid %"FMT_64,
+		c->index,idle->pid
+	);
+	return 0;
+}
+
+void sched_start(void){
+	if(sched_enabled)return;
+	sched_enabled=true;
+	log_info("scheduler enabled");
+}
+
+noreturn void sched_idle_loop(void){
+	cpu*c=cpu_get_current();
+	PANIC_IF(!c,"idle loop started on an unknown cpu");
+	PANIC_IF(sched_init_cpu()!=0,"cannot create the idle task: %s",strerr);
+	log_info("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
+	while(kernel_running){
+		runnable_t*todo;
+		// cross cpu work item handoff, kept for the cpu bring up code
+		if(unlikely((todo=c->todo))){
+			c->todo=NULL;
+			todo(c);
+		}
+		sched_tick();
+		sched_wake_expired();
+		sched_reap();
+		schedule();
+		if(sched_ready_count>0)continue;
+		/*
+		 * Nothing is runnable. A timed sleeper needs us to keep polling
+		 * the counter, otherwise we can wait for an event: task_start
+		 * and task_wake both signal one.
+		 */
+		if(sched_timed_count>0)cpu_relax();
+		else cpu_wait();
+	}
+	cpu_freeze();
+}

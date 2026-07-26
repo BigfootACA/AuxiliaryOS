@@ -1,3 +1,14 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Task allocation and life cycle
+ *
+ */
+
+#define TAG "task"
 #include<assert.h>
 #include<defines.h>
 #include<limits.h>
@@ -8,64 +19,150 @@
 #include<string.h>
 #include<errno.h>
 #include<list.h>
+#include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
 #include<kernel/memory.h>
+#include"task.h"
 
-
-pid_t _task_assign_pid(void){
-	static pid_t pid=0;
-	pid_t use;
-	use=pid+1;
-	if(pid>use)RET(ENOMEM);
-	pid=use;
-	return pid;
-}
+static spinlock pid_lock=spinlock_initiator;
 
 pid_t task_assign_pid(void){
-	static spinlock lock;
-	spinlock_lock(&lock);
-	pid_t use=_task_assign_pid();
-	spinlock_unlock(&lock);
+	static pid_t last=0;
+	pid_t use;
+	spinlock_lock(&pid_lock);
+	use=last+1;
+	// pid_t is signed, refuse to wrap into negative values
+	if(unlikely(use<=0))use=0;
+	else last=use;
+	spinlock_unlock(&pid_lock);
+	if(unlikely(use<=0))ERET(EAGAIN);
 	return use;
 }
 
-task*task_new(void){
-	task*task;
-	task=mm_mem_alloc(sizeof(struct task));
-	if(unlikely(!task))EPRET(ENOMEM);
-	task->pid=task_assign_pid();
-	if(unlikely(task->pid)<=0)EPRET(ENOMEM);
-	return task;
+const char*task_state_to_str(task_state st,const char*def){
+	switch(st){
+		case TASK_RUNNING:     return "running";
+		case TASK_UNINTERRUPT: return "uninterruptible";
+		case TASK_SLEEP:       return "sleeping";
+		case TASK_NEW:         return "new";
+		case TASK_READY:       return "ready";
+		case TASK_ZOMBIE:      return "zombie";
+		case TASK_DEAD:        return "dead";
+		default:               return def;
+	}
 }
 
-weak_func int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
-	(void)task;
-	(void)name;
-	(void)entry;
-	(void)arg;
-	return 0;
+task*task_new(void){
+	task*t;
+	pid_t pid;
+	// the context must be zeroed, arch_task_switch restores every field
+	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
+	if(unlikely((pid=task_assign_pid())<=0)){
+		free(t);
+		EPRET(EAGAIN);
+	}
+	t->pid=pid;
+	t->state=TASK_NEW;
+	t->priority=TASK_PRIORITY_DEFAULT;
+	t->slice=TASK_SLICE_DEFAULT;
+	t->exited=wait_queue_initiator("task-exit");
+	return t;
 }
+
+void task_free(task*t){
+	if(unlikely(!t))return;
+	if(WARN_WITH(
+		t->state==TASK_RUNNING||t->state==TASK_READY,
+		"releasing task %s while it is still schedulable",
+		t->name?:"(unnamed)"
+	))return;
+	if(t->stack)mm_mem_free(t->stack);
+	if(t->name)free(t->name);
+	t->stack=NULL,t->name=NULL;
+	t->state=TASK_DEAD;
+	free(t);
+}
+
+/*
+ * arch_task_init_context() and arch_task_init_kernel() are deliberately not
+ * given weak fallbacks here: a weak definition in this object would satisfy
+ * the reference and stop the linker from ever pulling the arch object out of
+ * kernel.a, silently leaving every task with an empty context.
+ */
 
 int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
-	if(unlikely(!task))RET(EINVAL);
-	if(unlikely(task->name||task->stack))RET(EINVAL);
+	int r;
+	if(unlikely(!task||!entry))RET(EINVAL);
+	if(unlikely(task->name||task->stack))RET(EBUSY);
+	if(unlikely(task->state!=TASK_NEW))RET(EBUSY);
 	if(unlikely(!name))name="kthread";
-	task->name=strdup(name);
-	if(unlikely(!task->name))RET(ENOMEM);
 	if(task->stack_len==0)
 		task->stack_len=KERNEL_STACK_SIZE;
 	if(WARN_WITH(
 		task->stack_len%PAGE_SIZE!=0,
-		"stack size misaligned"
+		"stack size of task %s misaligned",name
 	))RET(EINVAL);
-	//list_free_all_def(task->mem);
-	task->scope=TASK_KERN;
-	task->state=TASK_SLEEP;
-	task->mem=NULL;
+	if(unlikely(!(task->name=strdup(name))))RET(ENOMEM);
 	task->stack=mm_mem_alloc_align(PAGE_SIZE,task->stack_len);
-	if(unlikely(!task->stack))RET(ENOMEM);
-	return arch_task_init_kernel(task,name,entry,arg);
+	if(unlikely(!task->stack)){
+		free(task->name);
+		task->name=NULL;
+		RET(ENOMEM);
+	}
+	memset(task->stack,0,task->stack_len);
+	// stack grows down, guard the lowest word to catch overflows
+	*(uint64_t*)task->stack=TASK_STACK_MAGIC;
+	task->scope=TASK_KERN;
+	task->mem=NULL;
+	task->arg=arg;
+	task->entrypoint=entry;
+	if(unlikely((r=arch_task_init_kernel(task,name,entry,arg))!=0)){
+		mm_mem_free(task->stack);
+		free(task->name);
+		task->stack=NULL,task->name=NULL;
+		RET(r);
+	}
+	return 0;
+}
+
+task*task_create_kernel_ex(
+	const char*name,
+	runnable_t*entry,
+	void*arg,
+	int priority,
+	bool detached
+){
+	int r;
+	task*t;
+	if(unlikely(!entry))EPRET(EINVAL);
+	if(unlikely(priority<TASK_PRIORITY_HIGHEST))priority=TASK_PRIORITY_HIGHEST;
+	if(unlikely(priority>TASK_PRIORITY_LOWEST))priority=TASK_PRIORITY_LOWEST;
+	if(unlikely(!(t=task_new())))return NULL;
+	t->priority=priority;
+	t->detached=detached;
+	if(unlikely((r=task_init_kernel(t,(char*)name,entry,arg))!=0)){
+		task_free(t);
+		EPRET(r);
+	}
+	return t;
+}
+
+task*task_create_kernel(const char*name,runnable_t*entry,void*arg){
+	return task_create_kernel_ex(name,entry,arg,TASK_PRIORITY_DEFAULT,true);
+}
+
+noreturn void task_entry_trampoline(void){
+	int ret=0;
+	task*t;
+	runnable_t*entry;
+	// the previous task can only be requeued once we own a stack again
+	sched_post_switch();
+	t=task_current();
+	PANIC_IF(!t,"task trampoline started without a current task");
+	log_debug("task %"FMT_64" (%s) started",t->pid,t->name?:"(unnamed)");
+	if(likely((entry=t->entrypoint)))ret=entry(t->arg);
+	task_exit(ret);
 }
