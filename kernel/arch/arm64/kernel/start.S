@@ -16,6 +16,20 @@
 #include<efi/efi_status.h>
 #include<reference/sctlr.h>
 
+/*
+ * Load the address of a symbol that may be far away.
+ *
+ * adr only reaches +-1MB, which is not enough to get from .setup.code at the
+ * front of the image to .rela.dyn, .setup.stack or .bss at the back once the
+ * kernel grows past a megabyte of text and rodata. adrp+add reaches +-4GB and
+ * is equally position independent, which matters because this code runs
+ * before relocations have been applied.
+ */
+.macro adr_l, reg, sym
+	adrp \reg, \sym
+	add  \reg, \reg, #:lo12:\sym
+.endm
+
 .section .setup.data,"aw",@progbits
 DECL_ASM_VAR64(fdt_phy_address,0)
 DECL_ASM_VAR64(fdt_virt_address,0)
@@ -144,7 +158,7 @@ DECL_ASM_FUNC(check_cpu_id)
 END_ASM_FUNC(check_cpu_id)
 
 DECL_ASM_FUNC(primary_setup_stack)
-	adr x5, setupstack_end
+	adr_l x5, setupstack_end
 	mov sp, x5
 	msr sp_el0, x5
 	mov x5, #0x1145
@@ -182,8 +196,8 @@ END_ASM_FUNC(setup_cpu)
 
 DECL_ASM_FUNC(clear_bss)
 	push6(x0,x1,x2,x3,x29,x30)
-	adr x0, bss_start
-	adr x3, bss_end
+	adr_l x0, bss_start
+	adr_l x3, bss_end
 	mov x1, #0
 	sub x2, x3, x0
 	bl __memset_fallback
@@ -195,13 +209,13 @@ END_ASM_FUNC(clear_bss)
 DECL_ASM_FUNC(do_relocations)
 	push6(x0,x1,x2,x3,x29,x30)
 
-	adr x2, reldyn_start
-	adr x3, reldyn_end
+	adr_l x2, reldyn_start
+	adr_l x3, reldyn_end
 	bl do_reloc_rel
 
 	ldp x0, x1, [sp, #0x20]
-	adr x2, reladyn_start
-	adr x3, reladyn_end
+	adr_l x2, reladyn_start
+	adr_l x3, reladyn_end
 	bl do_reloc_rela
 
 	pop6(x0,x1,x2,x3,x29,x30)
@@ -211,7 +225,7 @@ END_ASM_FUNC(do_relocations)
 DECL_ASM_FUNC(install_vectors)
 	push2(x0,x1)
 	stp x0, x1, [sp, #0x10]
-	adr x1, vector_table
+	adr_l x1, vector_table
 	msr vbar_el1, x1
 	msr daifclr, #DAIF_WR_ALL
 	isb

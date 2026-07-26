@@ -1,0 +1,224 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Kernel internal filesystem
+ *
+ * A read only tree built out of objects linked into the kernel image by
+ * kernel/fs/kifs/builtin.S. It is what the root filesystem is before any
+ * real storage driver exists, and it is where the init binary lives.
+ *
+ * The layout is a flat table of absolute paths. Lookups rebuild the path of
+ * the parent and match against it, which keeps the driver stateless: a file
+ * handle only ever carries a pointer to its table entry.
+ *
+ */
+
+#define TAG "kifs"
+#include<assert.h>
+#include<errno.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/filesystem.h>
+
+// objects embedded by kernel/fs/kifs/builtin.S
+extern const char fs_kifs_object_init_data[];
+extern const uint64_t fs_kifs_object_init_len;
+extern const char fs_kifs_object_libc_data[];
+extern const uint64_t fs_kifs_object_libc_len;
+
+typedef struct kifs_node kifs_node;
+struct kifs_node{
+	// absolute path, "/" for the root
+	const char*path;
+	file_type type;
+	const void*data;
+	// pointer to the length symbol, resolved at run time
+	const uint64_t*len;
+	mode_t mode;
+};
+
+#define KIFS_DIR_MODE  (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
+#define KIFS_EXEC_MODE (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
+
+static const kifs_node kifs_nodes[]={
+	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
+	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/lib/libc.so", FILE_NORMAL, fs_kifs_object_libc_data, &fs_kifs_object_libc_len,  KIFS_EXEC_MODE},
+};
+
+static size_t node_size(const kifs_node*n){
+	if(!n||!n->len)return 0;
+	return (size_t)*n->len;
+}
+
+// join the path of parent with one component, both without a trailing slash
+static int build_path(file*parent,const char*name,char*out,size_t len){
+	size_t l;
+	if(unlikely(!file_get_path(parent,out,len)))RET(EINVAL);
+	l=strnlen(out,len);
+	if(l>0&&out[l-1]!='/'){
+		if(unlikely(l+1>=len))RET(ENAMETOOLONG);
+		out[l++]='/',out[l]=0;
+	}
+	if(unlikely(strlcat(out,name,len)>=len))RET(ENAMETOOLONG);
+	return 0;
+}
+
+static const kifs_node*node_by_path(const char*path){
+	size_t i;
+	for(i=0;i<ARRAYLEN(kifs_nodes);i++)
+		if(strcmp(kifs_nodes[i].path,path)==0)
+			return &kifs_nodes[i];
+	return NULL;
+}
+
+/*
+ * Is child a direct entry of folder? Both are absolute paths and folder
+ * never has a trailing separator unless it is the root itself.
+ */
+static bool is_direct_child(const char*folder,const char*child){
+	size_t l=strlen(folder);
+	if(strcmp(folder,"/")==0)
+		return child[0]=='/'&&child[1]&&!strchr(child+1,'/');
+	if(strncmp(child,folder,l)!=0)return false;
+	if(child[l]!='/'||!child[l+1])return false;
+	return strchr(child+l+1,'/')==NULL;
+}
+
+static int kifs_open(file*parent,file**out,const char*name,file_flag flag){
+	file*fo;
+	const kifs_node*node;
+	char path[FILE_PATH_MAX];
+	if(unlikely(!parent||!out||!name))RET(EINVAL);
+	// nothing here can ever be written to
+	if(unlikely(has_bit(flag,FILE_WRITE)))RET(EROFS);
+	CHKRET(build_path(parent,name,path,sizeof(path)));
+	if(unlikely(!(node=node_by_path(path))))RET(ENOENT);
+	if(unlikely(!(fo=file_new_child(parent,name,node->type))))RET(ENOMEM);
+	fo->mode=node->mode;
+	// the table lives in the kernel image, so there is nothing to release
+	fo->userdata=(void*)node;
+	*out=fo;
+	return 0;
+}
+
+static int kifs_close(file*fo){
+	if(unlikely(!fo))RET(EINVAL);
+	fo->userdata=NULL;
+	return 0;
+}
+
+static int kifs_read(file*fo,void*buff,size_t to_read,size_t*reads){
+	size_t size,left;
+	const kifs_node*node;
+	if(unlikely(!fo||!buff||!reads))RET(EINVAL);
+	if(unlikely(!(node=fo->userdata)))RET(EBADF);
+	if(unlikely(node->type!=FILE_NORMAL))RET(EISDIR);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	size=node_size(node);
+	// reading at or past the end is an end of file, not an error
+	if((size_t)fo->pos>=size){
+		*reads=0;
+		return 0;
+	}
+	left=size-(size_t)fo->pos;
+	if(to_read>left)to_read=left;
+	memcpy(buff,(const char*)node->data+fo->pos,to_read);
+	fo->pos+=to_read;
+	*reads=to_read;
+	return 0;
+}
+
+static int kifs_get_size(file*fo,size_t*size){
+	const kifs_node*node;
+	if(unlikely(!fo||!size))RET(EINVAL);
+	if(unlikely(!(node=fo->userdata)))RET(EBADF);
+	*size=node_size(node);
+	return 0;
+}
+
+static int kifs_readdir(file*fo,size_t index,char*name,size_t len){
+	size_t i,n=0;
+	const kifs_node*node;
+	const char*child;
+	if(unlikely(!fo||!name))RET(EINVAL);
+	if(unlikely(!(node=fo->userdata)))RET(EBADF);
+	if(unlikely(node->type!=FILE_FOLDER))RET(ENOTDIR);
+	for(i=0;i<ARRAYLEN(kifs_nodes);i++){
+		child=kifs_nodes[i].path;
+		if(!is_direct_child(node->path,child))continue;
+		if(n++!=index)continue;
+		// hand back the last component only
+		child=strrchr(child,'/')+1;
+		if(unlikely(strlcpy(name,child,len)>=len))RET(ENAMETOOLONG);
+		return 0;
+	}
+	RET(ENOENT);
+}
+
+/*
+ * The objects are already linked into the kernel image, so a mapping is just
+ * their address. Nothing is copied and nothing has to be released.
+ */
+static int kifs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	size_t size;
+	const kifs_node*node;
+	if(unlikely(!fo||!addr))RET(EINVAL);
+	if(unlikely(has_bit(flag,FILE_WRITE)))RET(EROFS);
+	if(unlikely(!(node=fo->userdata)))RET(EBADF);
+	if(unlikely(node->type!=FILE_NORMAL))RET(EISDIR);
+	size=node_size(node);
+	if(unlikely(off<0||(size_t)off>size))RET(EINVAL);
+	if(unlikely(len>size-(size_t)off))RET(EINVAL);
+	*addr=(uintptr_t)node->data+off;
+	return 0;
+}
+
+static fs_driver kifs_driver={
+	.name="kifs",
+	.sign=0,
+	.fs_open=kifs_open,
+	.fs_close=kifs_close,
+	.fs_read=kifs_read,
+	.fs_readdir=kifs_readdir,
+	.fs_get_size=kifs_get_size,
+	.fs_map=kifs_map,
+};
+
+int kifs_init(void){
+	int r;
+	file*root;
+	const kifs_node*node;
+	if(unlikely((r=fs_driver_register(&kifs_driver))!=0))RET(r);
+	if(unlikely(!(root=filesystem_get_root())))RET(ENOENT);
+	if(unlikely((r=filesystem_mount(root,"kifs","kifs",NULL,NULL))!=0))RET(r);
+	/*
+	 * The mounted root is the one folder no lookup ever produces, so it
+	 * needs its table entry attached by hand. Without it readdir on / has
+	 * nothing to work from.
+	 */
+	if(unlikely(!(node=node_by_path("/")))){
+		filesystem_umount(root);
+		RET(ENOENT);
+	}
+	root->userdata=(void*)node;
+	root->mode=node->mode;
+	log_info(
+		"kifs: /init %"FMT_U64" bytes, /lib/libc.so %"FMT_U64" bytes",
+		fs_kifs_object_init_len,fs_kifs_object_libc_len
+	);
+	return 0;
+}

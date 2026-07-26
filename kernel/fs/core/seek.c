@@ -1,31 +1,54 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * File position and size
+ *
+ * A driver only has to implement fs_set_pos/fs_get_pos when a position means
+ * something unusual for it (a device, a stream). Everything else gets a
+ * position kept in file.pos by the core.
+ *
+ */
+
 #include"fs.h"
 
 int file_add_pos(file*fo,int64_t pos){
 	off_t off=0;
 	if(unlikely(!fo))RET(EINVAL);
 	CHKRET(file_get_pos(fo,&off));
+	// refuse to seek before the start of the file instead of wrapping
+	if(unlikely(pos<0&&off< -pos))RET(EINVAL);
 	off+=pos;
 	CHKRET(file_set_pos(fo,off));
 	return 0;
 }
 
 int file_set_pos(file*fo,off_t pos){
+	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
-	if(unlikely(!fo->fs||!fo->fs->drv))RET(EBADF);
-	if(unlikely(!fo->fs->drv->fs_set_pos))RET(ENOTSUP);
-	return fo->fs->drv->fs_set_pos(fo,pos);
+	if(unlikely(pos<0))RET(EINVAL);
+	if((drv=file_driver(fo))&&drv->fs_set_pos)
+		return drv->fs_set_pos(fo,pos);
+	fo->pos=pos;
+	return 0;
 }
 
 int file_get_pos(file*fo,off_t*pos){
+	fs_driver*drv;
 	if(unlikely(!fo||!pos))RET(EINVAL);
-	if(unlikely(!fo->fs||!fo->fs->drv))RET(EBADF);
-	if(unlikely(!fo->fs->drv->fs_get_pos))RET(ENOTSUP);
-	return fo->fs->drv->fs_get_pos(fo,pos);
+	if((drv=file_driver(fo))&&drv->fs_get_pos)
+		return drv->fs_get_pos(fo,pos);
+	*pos=fo->pos;
+	return 0;
 }
 
-int file_get_size(file*fo,size_t*pos){
-	if(unlikely(!fo||!pos))RET(EINVAL);
-	if(unlikely(!fo->fs||!fo->fs->drv))RET(EBADF);
-	if(unlikely(!fo->fs->drv->fs_get_size))RET(ENOTSUP);
-	return fo->fs->drv->fs_get_size(fo,pos);
+int file_get_size(file*fo,size_t*size){
+	fs_driver*drv;
+	if(unlikely(!fo||!size))RET(EINVAL);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_get_size))RET(ENOTSUP);
+	*size=0;
+	return drv->fs_get_size(fo,size);
 }

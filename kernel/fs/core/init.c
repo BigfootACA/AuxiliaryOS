@@ -1,5 +1,21 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Filesystem initialization
+ *
+ */
+
 #include"fs.h"
 
+/*
+ * The root starts life as a bare folder with no filesystem behind it, so
+ * every lookup below it fails with ENOENT until something is mounted on it.
+ * Its name is empty on purpose: file_get_path() builds an absolute path from
+ * the leading separator plus each named ancestor.
+ */
 static file*fs_root=NULL;
 
 void filesystem_init(void){
@@ -7,6 +23,9 @@ void filesystem_init(void){
 	fs_root=file_new();
 	PANIC_IF(!fs_root,"cannot initialize filesystem");
 	fs_root->type=FILE_FOLDER;
+	fs_root->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
+	fs_root->flags=FILE_ROX;
+	fs_root->name[0]=0;
 	log_info("Initialized filesystem");
 }
 

@@ -41,12 +41,40 @@ volatile int kernel_running=false;
  * another task has to run from a task context rather than from the boot
  * path, so late initialization lives here.
  */
+static void list_root(void){
+	int r;
+	size_t i,size;
+	file*root=NULL,*fo;
+	char name[FILE_NAME_MAX];
+	if(unlikely((r=file_open(NULL,&root,"/",FILE_READ))!=0)){
+		log_error("open the root failed: %s",strerror(r));
+		return;
+	}
+	for(i=0;;i++){
+		if(file_readdir(root,i,name,sizeof(name))!=0)break;
+		if(file_open(root,&fo,name,FILE_READ)!=0){
+			log_info("  %s", name);
+			continue;
+		}
+		size=0;
+		if(fo->type==FILE_FOLDER)log_info("  %s/",name);
+		else if(file_get_size(fo,&size)==0)
+			log_info("  %s (%"FMT_S" bytes)",name,size);
+		else log_info("  %s",name);
+		file_unref(fo);
+	}
+	file_unref(root);
+}
+
 static int kernel_init_task(void*arg){
 	(void)arg;
 	log_info("kernel init task running");
-	// pass sched_selftest=1 or mm_selftest=1 on the kernel command line
+	// pass <subsystem>_selftest=1 on the kernel command line to run the tests
 	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
+	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
+	log_info("root filesystem contents:");
+	list_root();
 	sched_dump();
 	return 0;
 }
@@ -139,6 +167,10 @@ void kernel_main(void){
 
 	// initialize filesystem
 	filesystem_init();
+
+	// mount the in kernel filesystem as the root
+	if(unlikely((r=kifs_init())!=0))
+		log_error("mount the kernel root filesystem failed: %s",strerror(r));
 
 	extern void cpp_entry();
 	cpp_entry();

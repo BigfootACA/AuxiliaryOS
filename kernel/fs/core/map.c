@@ -1,3 +1,64 @@
-//
-// Created by bigfoot on 2024/5/30.
-//
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * File mapping and whole file reads
+ *
+ */
+
+#include"fs.h"
+
+int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	size_t size=0;
+	fs_driver*drv;
+	if(unlikely(!fo||!addr))RET(EINVAL);
+	if(unlikely(off<0))RET(EINVAL);
+	if(unlikely(len==0))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_map))RET(ENOTSUP);
+	// a mapping can never grant more than the handle was opened with
+	if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+	// a driver that can report a size must not be asked to map past it
+	if(drv->fs_get_size&&drv->fs_get_size(fo,&size)==0){
+		if(unlikely((size_t)off>size))RET(EINVAL);
+		if(unlikely(len>size-(size_t)off))RET(EINVAL);
+	}
+	*addr=0;
+	return drv->fs_map(fo,addr,off,len,flag);
+}
+
+/*
+ * Read a whole file into a freshly allocated buffer. The buffer is one byte
+ * longer than the file and that byte is zeroed, so the result can also be
+ * used directly as a string. The caller frees it.
+ */
+int file_read_all(file*fo,void**data,size_t*len){
+	int r;
+	void*buff;
+	size_t size=0,reads=0;
+	if(unlikely(!fo||!data))RET(EINVAL);
+	*data=NULL;
+	if(len)*len=0;
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	CHKRET(file_get_size(fo,&size));
+	if(unlikely(size==0))RET(ENODATA);
+	// guard against a driver reporting a size that cannot be allocated
+	if(unlikely(size>=BITMASK(32)))RET(EFBIG);
+	if(unlikely(!(buff=mm_mem_alloc(size+1))))RET(ENOMEM);
+	memset(buff,0,size+1);
+	if(unlikely((r=file_set_pos(fo,0))!=0))goto fail;
+	if(unlikely((r=file_read(fo,buff,size,&reads))!=0))goto fail;
+	if(unlikely(reads!=size)){
+		r=SETERR(EIO);
+		goto fail;
+	}
+	*data=buff;
+	if(len)*len=size;
+	return 0;
+	fail:
+	mm_mem_free(buff);
+	RET(r);
+}

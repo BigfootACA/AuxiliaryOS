@@ -1,3 +1,13 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * File object life cycle
+ *
+ */
+
 #include"fs.h"
 
 file*file_ref(file*f){
@@ -8,18 +18,44 @@ file*file_ref(file*f){
 }
 
 void file_unref(file*f){
+	file*parent;
+	filesystem*fs;
+	fs_driver*drv;
 	if(unlikely(!f))return;
-	WARN_ON(f->refcnt<=0);
-	f->refcnt--;
-	if(f->refcnt!=0)return;
+	if(WARN_ON(f->refcnt<=0))return;
+	if(--f->refcnt!=0)return;
+	// give the driver a chance to release fo->userdata before we go
+	if((drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
+	/*
+	 * Take the references we own out of the object before freeing it, then
+	 * drop them. Releasing a parent can free it in turn, so this walks up
+	 * the path as far as it needs to, but never touches freed memory.
+	 */
+	parent=f->parent,fs=f->fs;
+	f->parent=NULL,f->fs=NULL,f->userdata=NULL;
 	mm_mem_free(f);
+	if(parent)file_unref(parent);
+	if(fs)filesystem_unref(fs);
 }
 
 file*file_new(void){
 	file*f;
-	if((f=mm_mem_alloc(sizeof(file)))){
-		memset(f,0,sizeof(file));
-		file_ref(f);
-	}
+	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
+	memset(f,0,sizeof(file));
+	f->type=FILE_NORMAL;
+	file_ref(f);
+	return f;
+}
+
+file*file_new_child(file*parent,const char*name,file_type type){
+	file*f;
+	if(unlikely(!parent||!name||!name[0]))EPRET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX))EPRET(ENAMETOOLONG);
+	if(unlikely(!(f=file_new())))return NULL;
+	strlcpy(f->name,name,sizeof(f->name));
+	f->type=type;
+	// a child keeps its parent and its filesystem alive
+	f->parent=file_ref(parent);
+	f->fs=filesystem_ref(parent->fs);
 	return f;
 }

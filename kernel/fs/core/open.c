@@ -1,3 +1,134 @@
-//
-// Created by bigfoot on 2024/5/30.
-//
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Path resolution and opening
+ *
+ */
+
+#include"fs.h"
+
+// does a handle allow everything the caller asked for?
+static int check_mode(file*fo,file_flag flag){
+	if(unlikely(!fo))RET(EINVAL);
+	if(has_bit(flag,FILE_READ)&&!(fo->mode&(S_IRUSR|S_IRGRP|S_IROTH)))RET(EACCES);
+	if(has_bit(flag,FILE_WRITE)&&!(fo->mode&(S_IWUSR|S_IWGRP|S_IWOTH)))RET(EACCES);
+	if(has_bit(flag,FILE_EXEC)&&!(fo->mode&(S_IXUSR|S_IXGRP|S_IXOTH)))RET(EACCES);
+	return 0;
+}
+
+int file_lookup(file*parent,file**out,const char*name,file_flag flag){
+	int r;
+	file*fo=NULL;
+	fs_driver*drv;
+	if(unlikely(!parent||!out||!name))RET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
+	// a component with a separator in it must never reach a driver
+	if(unlikely(strchr(name,'/')))RET(EINVAL);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	*out=NULL;
+	// "" and "." are the folder itself, ".." at the root stays at the root
+	if(!name[0]||strcmp(name,".")==0){
+		*out=file_ref(parent);
+		return 0;
+	}
+	if(strcmp(name,"..")==0){
+		*out=file_ref(parent->parent?:parent);
+		return 0;
+	}
+	/*
+	 * A folder with no filesystem is a bare mount point, so there is
+	 * nothing below it. The root looks like this until something is
+	 * mounted on it.
+	 */
+	if(unlikely(!(drv=file_driver(parent))))RET(ENOENT);
+	if(unlikely(!drv->fs_open))RET(ENOTSUP);
+	if(unlikely((r=drv->fs_open(parent,&fo,name,flag))!=0))RET(r);
+	if(unlikely(!fo))RET(ENOENT);
+	fo->flags=flag;
+	*out=fo;
+	return 0;
+}
+
+/*
+ * Walk path one component at a time. cur always holds a reference, so an
+ * error anywhere along the way releases exactly what we acquired and leaves
+ * the caller's base alone.
+ *
+ * fresh reports whether the handle we end up with was produced by a driver
+ * for this call. "", "." and ".." resolve to a folder that already exists
+ * and is shared with everyone else holding it, so the caller must not write
+ * per handle state into the result.
+ */
+static int resolve(file*base,file**out,const char*path,file_flag flag,bool*fresh){
+	int r;
+	size_t n;
+	const char*p=path,*sep;
+	char name[FILE_NAME_MAX];
+	file*cur=file_ref(base),*next=NULL;
+	*fresh=false;
+	for(;;){
+		// collapse runs of separators, which also skips a leading one
+		while(*p=='/')p++;
+		if(!*p)break;
+		sep=strchrnul(p,'/');
+		n=sep-p;
+		if(unlikely(n>=sizeof(name))){
+			r=SETERR(ENAMETOOLONG);
+			goto fail;
+		}
+		memcpy(name,p,n),name[n]=0;
+		p=sep;
+		/*
+		 * Only the last component is opened with the caller's flags,
+		 * the directories on the way just have to be traversable.
+		 */
+		while(*p=='/')p++;
+		if(unlikely((r=file_lookup(cur,&next,name,*p?FILE_READ:flag))!=0))goto fail;
+		*fresh=strcmp(name,".")!=0&&strcmp(name,"..")!=0;
+		file_unref(cur);
+		cur=next,next=NULL;
+	}
+	*out=cur;
+	return 0;
+	fail:
+	file_unref(cur);
+	*out=NULL;
+	*fresh=false;
+	return r;
+}
+
+int file_open(file*parent,file**out,const char*name,file_flag flag){
+	int r;
+	bool fresh=false;
+	file*fo=NULL,*base;
+	if(unlikely(!out||!name))RET(EINVAL);
+	*out=NULL;
+	// an absolute path ignores parent, and no parent means start at the root
+	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
+	if(unlikely(!base))RET(ENOENT);
+	if(unlikely((r=resolve(base,&fo,name,flag,&fresh))!=0))RET(r);
+	if(unlikely((r=check_mode(fo,flag))!=0)){
+		file_unref(fo);
+		RET(r);
+	}
+	/*
+	 * Only a handle this call created may have its per handle state set.
+	 * "/" and any path ending in "." or ".." give back a folder that other
+	 * holders are using, and writing to it would corrupt their view.
+	 */
+	if(fresh){
+		fo->flags=flag;
+		fo->pos=0;
+	}
+	*out=fo;
+	return 0;
+}
+
+int file_close(file*fo){
+	if(unlikely(!fo))RET(EINVAL);
+	file_unref(fo);
+	return 0;
+}

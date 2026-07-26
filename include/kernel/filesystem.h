@@ -1,3 +1,22 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Filesystem interface
+ *
+ * The object model is deliberately flat: a file is both a directory entry
+ * and an open handle, and there is no dentry cache. Every lookup asks the
+ * driver again and produces a fresh file, so two openers of the same path
+ * get independent handles with independent positions and never alias each
+ * other's state. Path depth, not cache size, bounds the memory used.
+ *
+ * A file holds a reference on its parent and on its filesystem, so a path
+ * stays alive for as long as any file below it does.
+ *
+ */
+
 #ifndef FILESYSTEM_H
 #define FILESYSTEM_H
 #ifdef __cplusplus
@@ -8,6 +27,12 @@ typedef struct filesystem filesystem;
 typedef struct fs_driver fs_driver;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
+
+// longest single path component, including the terminator
+#define FILE_NAME_MAX 256
+
+// longest full path the core will assemble, keep it off the stack limit
+#define FILE_PATH_MAX 1024
 
 enum file_type{
 	FILE_NORMAL,
@@ -23,10 +48,18 @@ enum file_flag{
 	FILE_RWX   = FILE_READ|FILE_WRITE|FILE_EXEC,
 };
 
+#if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)
 struct fs_driver{
-	char name[256];
+	char name[FILE_NAME_MAX];
 	uint64_t sign;
+	/*
+	 * Look one component up inside parent and hand back a new file.
+	 * The core never passes "", "." or ".." down, and never passes a
+	 * name containing a separator. Use file_new_child() to build the
+	 * result so that the parent and filesystem references are right.
+	 */
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
+	// release whatever fs_open attached to fo->userdata
 	int(*fs_close)(file*fo);
 	int(*fs_remove)(file*fo);
 	int(*fs_move)(file*fo,file*folder);
@@ -34,56 +67,137 @@ struct fs_driver{
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes);
 	int(*fs_ioctl)(file*fo,uint64_t action,uint64_t value);
+	// name of entry number index inside the folder fo, ENOENT when done
+	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len);
+	// optional, the core keeps a position in file.pos when these are absent
 	int(*fs_set_pos)(file*fo,off_t pos);
 	int(*fs_get_pos)(file*fo,off_t*pos);
-	int(*fs_get_size)(file*fo,size_t*pos);
+	int(*fs_get_size)(file*fo,size_t*size);
 };
 #define HAVE_fs_driver
 
 struct filesystem{
 	int refcnt;
 	fs_driver*drv;
+	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
-	char name[256];
+	char name[FILE_NAME_MAX];
 	void*userdata;
 };
 #define HAVE_filesystem
 
 struct file{
 	int refcnt;
+	// holds a reference, NULL only for the filesystem root
 	file*parent;
+	// holds a reference, NULL for the bare rootfs placeholder
 	filesystem*fs;
-	char name[256];
+	char name[FILE_NAME_MAX];
+	// driver private state
 	void*userdata;
 	file_type type;
 	mode_t mode;
+	// flags this handle was opened with
+	file_flag flags;
+	// generic position, used unless the driver implements fs_set_pos
+	off_t pos;
 };
 #define HAVE_file
+#endif
 
+#if defined(HAVE_file)
+
+// kernel/fs/core/init.c: create the root of the filesystem tree
 extern void filesystem_init(void);
+
+// kernel/fs/core/init.c: the root folder, no reference is taken
 extern file*filesystem_get_root(void);
+
+// kernel/fs/core/fs.c: reference counting
 extern filesystem*filesystem_ref(filesystem*f);
 extern void filesystem_unref(filesystem*f);
 extern filesystem*filesystem_new(void);
 extern file*file_ref(file*f);
 extern void file_unref(file*f);
 extern file*file_new(void);
+
+#if defined(HAVE_fs_driver)
+// kernel/fs/core/driver.c: make a filesystem driver available for mounting
+extern int fs_driver_register(fs_driver*drv);
+
+// kernel/fs/core/driver.c: find a registered driver by name
+extern fs_driver*fs_driver_lookup(const char*name);
+
+// kernel/fs/core/driver.c: log every registered driver
+extern void fs_driver_dump(void);
+
+/*
+ * kernel/fs/core/driver.c: attach a filesystem to the folder at.
+ * Pass the root from filesystem_get_root() to mount the root filesystem.
+ */
+extern int filesystem_mount(
+	file*at,
+	const char*driver,
+	const char*name,
+	void*userdata,
+	filesystem**out
+);
+
+// kernel/fs/core/driver.c: detach the filesystem mounted at a folder
+extern int filesystem_umount(file*at);
+#endif
+
+// kernel/fs/core/fs.c: allocate a child of parent, for driver use
+extern file*file_new_child(file*parent,const char*name,file_type type);
+
+// kernel/fs/core/path.c: absolute path of a file
 extern char*file_get_path(file*file,char*out,size_t len);
+
+// kernel/fs/core/path.c: append the path of a file to out
 extern char*file_append_path(file*file,char*out,size_t len);
+
+/*
+ * kernel/fs/core/open.c: resolve path relative to parent (or to the root
+ * when parent is NULL or path is absolute) and return a new handle.
+ * "." and ".." are handled by the core, ".." at the root stays at the root.
+ */
 extern int file_open(file*parent,file**out,const char*name,file_flag flag);
+
+// kernel/fs/core/open.c: resolve exactly one component inside parent
+extern int file_lookup(file*parent,file**out,const char*name,file_flag flag);
+
+// kernel/fs/core/open.c: drop a handle, an alias of file_unref
 extern int file_close(file*fo);
+
+// kernel/fs/core/ops.c: true when a handle was opened with every given flag
+extern bool file_has_flag(file*fo,file_flag flag);
+
 extern int file_remove(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+extern int file_ioctl(file*fo,uint64_t action,uint64_t value);
+
+// kernel/fs/core/map.c: read a whole file into a new zero terminated buffer
+extern int file_read_all(file*fo,void**data,size_t*len);
+
+// kernel/fs/core/ops.c: name of entry number index in a folder
+extern int file_readdir(file*fo,size_t index,char*name,size_t len);
+
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
 extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
 extern int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write);
-extern int file_ioctl(file*fo,uint64_t action,uint64_t value);
 extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);
 extern int file_get_size(file*fo,size_t*pos);
+
+// kernel/fs/core/selftest.c: exercise the filesystem core
+extern void fs_self_test(void);
+
+// kernel/fs/kifs/kifs.c: register the in kernel filesystem and mount the root
+extern int kifs_init(void);
+#endif
 
 #ifdef __cplusplus
 }
