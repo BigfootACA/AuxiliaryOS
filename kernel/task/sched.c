@@ -32,6 +32,9 @@ static size_t sched_ready_count=0;
 // number of tasks blocked with a wake up deadline
 static size_t sched_timed_count=0;
 
+// number of tasks that have exited and not been released yet
+static size_t sched_zombie_count=0;
+
 static bool sched_enabled=false;
 
 /*
@@ -49,6 +52,12 @@ typedef struct sched_cpu{
 }sched_cpu;
 
 static sched_cpu sched_cpus[SCHED_MAX_CPUS];
+
+// wake every timed sleeper whose deadline has passed, cheap when there are none
+static void sched_wake_expired(void);
+
+// release tasks that have exited and left their stack behind
+static void sched_reap(void);
 
 static sched_cpu*cpu_sched(cpu*c){
 	if(unlikely(!c))return NULL;
@@ -76,7 +85,13 @@ void sched_enqueue_locked(task*t){
 	if(t->wake_at&&sched_timed_count>0)sched_timed_count--;
 	t->wake_at=0;
 	t->waiting=NULL;
-	t->oncpu=NULL;
+	/*
+	 * oncpu is deliberately left alone. It says "this task's registers are
+	 * still live on a cpu", and only sched_post_switch() knows when that
+	 * stops being true. Clearing it here would make a task queued by
+	 * task_wake() immediately pickable while the cpu it is leaving is
+	 * still running on its stack.
+	 */
 	t->state=TASK_READY;
 	list_obj_add(&sched_ready,&t->node);
 	sched_ready_count++;
@@ -173,6 +188,16 @@ void schedule(void){
 	if(unlikely(!sched_enabled))return;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(unlikely(!sc->idle))return;
+	/*
+	 * These have to run on every pass through the scheduler, not only from
+	 * the idle loop. schedule() returns early below when nothing else is
+	 * runnable, so a task that just loops on task_yield() would otherwise
+	 * keep the idle task off the cpu forever and no timed sleeper would
+	 * ever be woken. Both calls are gated on a counter, so they cost
+	 * nothing when there is nothing to do.
+	 */
+	sched_wake_expired();
+	sched_reap();
 	prev=c->task?:sc->idle;
 	spinlock_lock(&sched_lock);
 	next=sched_pick_locked();
@@ -254,6 +279,15 @@ int task_set_priority(task*t,int priority){
 int task_detach(task*t){
 	if(unlikely(!t))RET(EINVAL);
 	spinlock_lock(&sched_lock);
+	/*
+	 * Detaching hands the task to the reaper. Doing that while somebody is
+	 * blocked in task_join() on it would let the reaper free it out from
+	 * under the joiner.
+	 */
+	if(unlikely(t->exited.waiters)){
+		spinlock_unlock(&sched_lock);
+		RET(EBUSY);
+	}
 	t->detached=true;
 	spinlock_unlock(&sched_lock);
 	return 0;
@@ -345,6 +379,7 @@ noreturn void task_exit(int code){
 	spinlock_lock(&sched_lock);
 	t->exit_code=code;
 	t->state=TASK_ZOMBIE;
+	sched_zombie_count++;
 	spinlock_unlock(&sched_lock);
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",t->pid);
@@ -355,9 +390,18 @@ int task_join(task*t,int*code){
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(t==cur))RET(EDEADLK);
 	if(unlikely(t->is_idle))RET(EINVAL);
-	if(unlikely(t->detached))RET(EINVAL);
 	for(;;){
 		spinlock_lock(&sched_lock);
+		/*
+		 * detached has to be re-checked under the lock on every pass.
+		 * A concurrent task_detach() hands the task to the reaper, and
+		 * joining it after that would read and free memory the reaper
+		 * has already released.
+		 */
+		if(unlikely(t->detached)){
+			spinlock_unlock(&sched_lock);
+			RET(EINVAL);
+		}
 		/*
 		 * Only reap once the task has published that it is off its
 		 * cpu. Between task_exit() setting TASK_ZOMBIE and
@@ -394,6 +438,7 @@ int task_join(task*t,int*code){
 	}
 	if(code)*code=t->exit_code;
 	list_obj_strip(&sched_tasks,&t->all);
+	if(likely(sched_zombie_count>0))sched_zombie_count--;
 	spinlock_unlock(&sched_lock);
 	task_free(t);
 	return 0;
@@ -425,6 +470,7 @@ static void sched_wake_expired(void){
 static void sched_reap(void){
 	list*l,*n;
 	task*dead;
+	if(sched_zombie_count==0)return;
 	for(;;){
 		dead=NULL;
 		spinlock_lock(&sched_lock);
@@ -436,6 +482,7 @@ static void sched_reap(void){
 			// still switching off its stack
 			if(t->oncpu)continue;
 			list_obj_strip(&sched_tasks,&t->all);
+			if(likely(sched_zombie_count>0))sched_zombie_count--;
 			dead=t;
 			break;
 		}while((l=n));

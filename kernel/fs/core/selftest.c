@@ -62,6 +62,8 @@ static void test_resolve(void){
 	check_open("/lib",0,"open a folder");
 	check_open("/nope",ENOENT,"missing entry gives ENOENT");
 	check_open("/lib/nope",ENOENT,"missing entry in a folder gives ENOENT");
+	// an empty path must not silently resolve to the base directory
+	check_open("",ENOENT,"the empty path gives ENOENT");
 	// a normal file is not a folder, so nothing resolves below it
 	check_open("/init/nope",ENOTDIR,"descending into a file gives ENOTDIR");
 }
@@ -101,7 +103,15 @@ static void test_read(void){
 	check(memcmp(head,again,sizeof(head))==0,"pread returns the same data");
 	check(file_set_pos(fo,0)==0,"seek back to the start again");
 	check(file_add_pos(fo,-1)!=0,"seeking before the start is refused");
+	// -INT64_MIN is undefined, the guard has to catch it before negating
+	check(file_add_pos(fo,INT64_MIN)!=0,"seeking by INT64_MIN is refused");
 	check(file_get_pos(fo,&pos)==0&&pos==0,"a refused seek leaves the position alone");
+	// the sum only overflows from a non zero start, adding to 0 is legal
+	check(file_add_pos(fo,INT64_MAX)==0,"seeking to the top of off_t is allowed");
+	check(file_set_pos(fo,8)==0,"seek to a small non zero offset");
+	check(file_add_pos(fo,INT64_MAX)!=0,"seeking past the top of off_t is refused");
+	check(file_get_pos(fo,&pos)==0&&pos==8,"the overflowing seek left the position alone");
+	check(file_set_pos(fo,0)==0,"seek back to the start once more");
 	// reading at the end is an end of file, not an error
 	check(file_set_pos(fo,size)==0,"seek to the end");
 	check(file_read(fo,head,sizeof(head),&reads)==0&&reads==0,"reading at the end returns nothing");
@@ -228,6 +238,25 @@ static void test_refcount(void){
 	check(root->refcnt==before,"closing handles releases the root again");
 }
 
+static void test_mount(void){
+	file*d=NULL;
+	// mounting anywhere but the root would be invisible to path resolution
+	if(file_open(NULL,&d,"/lib",FILE_READ)!=0){
+		check(false,"open /lib for the mount test");
+		return;
+	}
+	check(filesystem_mount(d,"kifs","x",NULL,NULL)!=0,"mounting on a non root folder is refused");
+	check(d->fs!=NULL,"the folder keeps its own filesystem");
+	file_unref(d);
+	// the root is already mounted, a second mount has to be refused too
+	check(
+		filesystem_mount(filesystem_get_root(),"kifs","x",NULL,NULL)!=0,
+		"mounting over an existing mount is refused"
+	);
+	check(fs_driver_lookup("nosuchfs")==NULL,"looking up an unknown driver fails");
+	check(fs_driver_lookup("kifs")!=NULL,"looking up a known driver works");
+}
+
 void fs_self_test(void){
 	passed=0,failed=0;
 	log_info("=== filesystem self test start ===");
@@ -239,6 +268,7 @@ void fs_self_test(void){
 	test_read_all();
 	test_readdir();
 	test_map();
+	test_mount();
 	test_shared_folder();
 	test_refcount();
 	log_info(

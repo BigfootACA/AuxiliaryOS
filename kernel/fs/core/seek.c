@@ -17,9 +17,12 @@
 int file_add_pos(file*fo,int64_t pos){
 	off_t off=0;
 	if(unlikely(!fo))RET(EINVAL);
+	// -INT64_MIN is undefined, so it can never reach the checks below
+	if(unlikely(pos==INT64_MIN))RET(EINVAL);
 	CHKRET(file_get_pos(fo,&off));
-	// refuse to seek before the start of the file instead of wrapping
+	// refuse to seek before the start or past the top of off_t
 	if(unlikely(pos<0&&off< -pos))RET(EINVAL);
+	if(unlikely(pos>0&&off>INT64_MAX-pos))RET(EOVERFLOW);
 	off+=pos;
 	CHKRET(file_set_pos(fo,off));
 	return 0;

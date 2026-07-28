@@ -80,6 +80,15 @@ static int worker_deep(void*arg){
 	return 0;
 }
 
+static volatile bool spinner_stop=false;
+
+// a worker that stays runnable forever, never blocking and never exiting
+static int worker_spinner(void*arg){
+	(void)arg;
+	while(!spinner_stop)task_yield();
+	return 0;
+}
+
 void sched_self_test(void){
 	int i,code=0;
 	task*j,*t,*w[3];
@@ -125,6 +134,26 @@ void sched_self_test(void){
 	task_start(task_create_kernel_ex("prio-low",worker_yield,(void*)(intptr_t)90,30,true));
 	task_start(task_create_kernel_ex("prio-high",worker_yield,(void*)(intptr_t)91,1,true));
 	task_msleep(40);
+
+	/*
+	 * 7. a task that stays runnable must not stop timed sleeps. The idle
+	 * loop only runs when nothing else is runnable, so a scheduler that
+	 * only expires deadlines from there would leave this sleep hanging
+	 * forever.
+	 */
+	spinner_stop=false;
+	t=task_create_kernel_ex("spinner",worker_spinner,NULL,20,true);
+	task_start(t);
+	{
+		uint64_t t0=timer_read_milliseconds();
+		uint64_t slept;
+		task_msleep(50);
+		slept=timer_read_milliseconds()-t0;
+		spinner_stop=true;
+		log_info("test 7: slept %"FMT_U64" ms next to a busy task (expect >=50)",slept);
+		if(slept<50)log_error("test 7: FAILED, the sleep came back early");
+	}
+	task_msleep(20);
 
 	sched_dump();
 	log_info("=== scheduler self test done ===");

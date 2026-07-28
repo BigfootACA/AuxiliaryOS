@@ -106,6 +106,12 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	file*fo=NULL,*base;
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
+	/*
+	 * An empty path would fall straight out of resolve() as the base
+	 * directory, so opening "" would silently succeed and hand back a
+	 * folder. Callers treat a successful open as "the named thing exists".
+	 */
+	if(unlikely(!name[0]))RET(ENOENT);
 	// an absolute path ignores parent, and no parent means start at the root
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);

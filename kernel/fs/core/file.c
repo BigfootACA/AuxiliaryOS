@@ -12,18 +12,27 @@
 
 file*file_ref(file*f){
 	if(unlikely(!f))return f;
+	spinlock_lock(&fs_lock);
 	WARN_ON(f->refcnt<0);
 	f->refcnt++;
+	spinlock_unlock(&fs_lock);
 	return f;
 }
 
 void file_unref(file*f){
+	int left;
 	file*parent;
 	filesystem*fs;
 	fs_driver*drv;
 	if(unlikely(!f))return;
-	if(WARN_ON(f->refcnt<=0))return;
-	if(--f->refcnt!=0)return;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(f->refcnt<=0)){
+		spinlock_unlock(&fs_lock);
+		return;
+	}
+	left=--f->refcnt;
+	spinlock_unlock(&fs_lock);
+	if(left!=0)return;
 	// give the driver a chance to release fo->userdata before we go
 	if((drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
 	/*

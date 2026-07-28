@@ -10,18 +10,29 @@
 
 #include"fs.h"
 
+spinlock fs_lock=spinlock_initiator;
+
 filesystem*filesystem_ref(filesystem*f){
 	if(unlikely(!f))return f;
+	spinlock_lock(&fs_lock);
 	WARN_ON(f->refcnt<0);
 	f->refcnt++;
+	spinlock_unlock(&fs_lock);
 	return f;
 }
 
 void filesystem_unref(filesystem*f){
+	int left;
 	file*mount;
 	if(unlikely(!f))return;
-	if(WARN_ON(f->refcnt<=0))return;
-	if(--f->refcnt!=0)return;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(f->refcnt<=0)){
+		spinlock_unlock(&fs_lock);
+		return;
+	}
+	left=--f->refcnt;
+	spinlock_unlock(&fs_lock);
+	if(left!=0)return;
 	/*
 	 * The mount point holds a reference on us and we hold one on it, so
 	 * filesystem_umount() has to break the cycle before this can be

@@ -74,6 +74,21 @@ void fs_driver_dump(void){
 	log_info("%"FMT_S" filesystem drivers registered",cnt);
 }
 
+/*
+ * Attach a filesystem to a folder.
+ *
+ * Only the root can be mounted on today, and that restriction is enforced
+ * rather than left as a trap. A mount is recorded on one particular file
+ * object, but there is no dentry cache, so every path resolution builds
+ * fresh objects from the parent's driver (see file_new_child()). The root is
+ * the one folder that is never re-resolved, so it is the only place where
+ * recording the filesystem on the object actually sticks.
+ *
+ * Supporting a mount anywhere else needs a mount table keyed on the resolved
+ * path, consulted by file_lookup() after each component. Until that exists,
+ * accepting such a mount would create a filesystem that no lookup can ever
+ * see and that filesystem_umount() can never reach, so it is refused.
+ */
 int filesystem_mount(
 	file*at,
 	const char*driver,
@@ -85,6 +100,7 @@ int filesystem_mount(
 	fs_driver*drv;
 	if(unlikely(!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(at!=filesystem_get_root()))RET(ENOTSUP);
 	// one filesystem per mount point, umount first to replace it
 	if(unlikely(at->fs))RET(EBUSY);
 	if(unlikely(!(drv=fs_driver_lookup(driver))))RET(ENODEV);

@@ -34,4 +34,12 @@ header_func fs_driver*file_driver(file*fo){
 	return fo->fs->drv;
 }
 
+/*
+ * Guards file.refcnt and filesystem.refcnt. Tasks run on several cpus, so a
+ * plain int++ would lose updates and eventually free an object that live
+ * handles still point at. Never held across mm_mem_free(), a driver callback
+ * or the recursive unref of a parent.
+ */
+extern spinlock fs_lock;
+
 #endif

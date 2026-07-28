@@ -133,7 +133,9 @@ extern void fs_driver_dump(void);
 
 /*
  * kernel/fs/core/driver.c: attach a filesystem to the folder at.
- * Pass the root from filesystem_get_root() to mount the root filesystem.
+ *
+ * Only filesystem_get_root() is accepted today; anything else returns
+ * ENOTSUP. See the comment on the definition for what a general mount needs.
  */
 extern int filesystem_mount(
 	file*at,
