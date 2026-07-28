@@ -19,6 +19,28 @@ static int check_mode(file*fo,file_flag flag){
 	return 0;
 }
 
+/*
+ * If the folder we just resolved is a mount point, hand it over to the
+ * filesystem mounted there. Because there is no dentry cache the object is
+ * fresh every time, so this has to be redone on every lookup rather than
+ * recorded once.
+ */
+static int cross_mount(file*fo){
+	int r;
+	filesystem*fs;
+	char path[FILE_PATH_MAX];
+	if(fo->type!=FILE_FOLDER)return 0;
+	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
+	if(!(fs=filesystem_lookup_mount(path)))return 0;
+	// already inside that filesystem, nothing to cross
+	if(fo->fs==fs)return 0;
+	if(fo->fs)filesystem_unref(fo->fs);
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=NULL;
+	if(fs->drv&&fs->drv->fs_mount&&unlikely((r=fs->drv->fs_mount(fs,fo))!=0))RET(r);
+	return 0;
+}
+
 int file_lookup(file*parent,file**out,const char*name,file_flag flag){
 	int r;
 	file*fo=NULL;
@@ -45,9 +67,28 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
 	 */
 	if(unlikely(!(drv=file_driver(parent))))RET(ENOENT);
 	if(unlikely(!drv->fs_open))RET(ENOTSUP);
-	if(unlikely((r=drv->fs_open(parent,&fo,name,flag))!=0))RET(r);
+	r=drv->fs_open(parent,&fo,name,flag&FILE_ACCESS);
+	if(r!=0){
+		// nothing there, create it if the caller asked us to
+		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
+		if(unlikely(!drv->fs_create))RET(ENOTSUP);
+		r=drv->fs_create(
+			parent,&fo,name,flag,
+			has_bit(flag,FILE_DIR)?
+				(S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH):
+				(S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH)
+		);
+		if(unlikely(r!=0))RET(r);
+	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){
+		file_unref(fo);
+		RET(EEXIST);
+	}
 	if(unlikely(!fo))RET(ENOENT);
-	fo->flags=flag;
+	if(unlikely((r=cross_mount(fo))!=0)){
+		file_unref(fo);
+		RET(r);
+	}
+	fo->flags=flag&FILE_ACCESS;
 	*out=fo;
 	return 0;
 }
@@ -126,7 +167,7 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	 * holders are using, and writing to it would corrupt their view.
 	 */
 	if(fresh){
-		fo->flags=flag;
+		fo->flags=flag&FILE_ACCESS;
 		fo->pos=0;
 	}
 	*out=fo;

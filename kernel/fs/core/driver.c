@@ -75,20 +75,65 @@ void fs_driver_dump(void){
 }
 
 /*
- * Attach a filesystem to a folder.
- *
- * Only the root can be mounted on today, and that restriction is enforced
- * rather than left as a trap. A mount is recorded on one particular file
- * object, but there is no dentry cache, so every path resolution builds
- * fresh objects from the parent's driver (see file_new_child()). The root is
- * the one folder that is never re-resolved, so it is the only place where
- * recording the filesystem on the object actually sticks.
- *
- * Supporting a mount anywhere else needs a mount table keyed on the resolved
- * path, consulted by file_lookup() after each component. Until that exists,
- * accepting such a mount would create a filesystem that no lookup can ever
- * see and that filesystem_umount() can never reach, so it is refused.
+ * Mounts are recorded against the resolved path of the mount point, not
+ * against a particular file object. There is no dentry cache, so every
+ * lookup builds fresh objects from the parent's driver; keying on the path
+ * is what lets file_lookup() notice that a folder it just resolved is a
+ * mount point and redirect into the mounted filesystem instead.
  */
+typedef struct mount_entry{
+	list list;
+	char path[FILE_PATH_MAX];
+	filesystem*fs;
+}mount_entry;
+
+static list*fs_mounts=NULL;
+static spinlock mount_lock=spinlock_initiator;
+
+static mount_entry*mount_lookup_locked(const char*path){
+	list*l;
+	if((l=list_first(fs_mounts)))do{
+		container_val(e,l,mount_entry,list);
+		if(strncmp(e->path,path,sizeof(e->path))!=0)continue;
+		return e;
+	}while((l=list_next(l)));
+	return NULL;
+}
+
+filesystem*filesystem_lookup_mount(const char*path){
+	mount_entry*e;
+	filesystem*fs=NULL;
+	if(unlikely(!path))return NULL;
+	spinlock_lock(&mount_lock);
+	if((e=mount_lookup_locked(path)))fs=e->fs;
+	spinlock_unlock(&mount_lock);
+	return fs;
+}
+
+void filesystem_dump_mounts(void){
+	list*l;
+	size_t i,n=0;
+	struct{
+		const char*path;
+		const char*name;
+		const char*drv;
+	}snap[16];
+	// snapshot before logging, the logger allocates
+	spinlock_lock(&mount_lock);
+	if((l=list_first(fs_mounts)))do{
+		container_val(e,l,mount_entry,list);
+		if(n>=ARRAYLEN(snap))break;
+		snap[n].path=e->path;
+		snap[n].name=e->fs?e->fs->name:"?";
+		snap[n].drv=(e->fs&&e->fs->drv)?e->fs->drv->name:"?";
+		n++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	for(i=0;i<n;i++)
+		log_info("%s on %s type %s",snap[i].name,snap[i].path,snap[i].drv);
+	log_info("%"FMT_S" filesystems mounted",n);
+}
+
 int filesystem_mount(
 	file*at,
 	const char*driver,
@@ -96,42 +141,85 @@ int filesystem_mount(
 	void*userdata,
 	filesystem**out
 ){
+	int r;
 	filesystem*fs;
 	fs_driver*drv;
+	mount_entry*e;
 	if(unlikely(!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
-	if(unlikely(at!=filesystem_get_root()))RET(ENOTSUP);
-	// one filesystem per mount point, umount first to replace it
-	if(unlikely(at->fs))RET(EBUSY);
 	if(unlikely(!(drv=fs_driver_lookup(driver))))RET(ENODEV);
-	if(unlikely(!(fs=filesystem_new())))RET(ENOMEM);
+	if(unlikely(!(e=zalloc(sizeof(mount_entry)))))RET(ENOMEM);
+	if(unlikely(!file_get_path(at,e->path,sizeof(e->path)))){
+		free(e);
+		RET(ENAMETOOLONG);
+	}
+	spinlock_lock(&mount_lock);
+	// one filesystem per mount point, umount first to replace it
+	if(unlikely(mount_lookup_locked(e->path))){
+		spinlock_unlock(&mount_lock);
+		free(e);
+		RET(EBUSY);
+	}
+	spinlock_unlock(&mount_lock);
+	if(unlikely(!(fs=filesystem_new()))){
+		free(e);
+		RET(ENOMEM);
+	}
 	fs->drv=drv;
 	fs->userdata=userdata;
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
 	/*
-	 * The mount point and the filesystem reference each other so that
-	 * neither can go away while the other is in use. filesystem_umount()
-	 * is what breaks the cycle.
+	 * Hand the mount point to the driver so it can turn it into its root
+	 * directory. This is also what every later lookup that lands on the
+	 * mount point calls, so the two paths produce identical roots.
 	 */
+	if(at->fs)filesystem_unref(at->fs);
+	at->fs=fs;
+	at->userdata=NULL;
+	if(drv->fs_mount&&unlikely((r=drv->fs_mount(fs,at))!=0)){
+		at->fs=NULL;
+		filesystem_unref(fs);
+		free(e);
+		RET(r);
+	}
+	e->fs=fs;
+	// the table holds a reference of its own, independent of any handle
+	filesystem_ref(fs);
 	fs->mount=file_ref(at);
-	at->fs=filesystem_ref(fs);
-	filesystem_unref(fs);
-	if(out)*out=at->fs;
-	log_info("mounted %s (%s) on %s",fs->name,drv->name,at->name[0]?at->name:"/");
+	spinlock_lock(&mount_lock);
+	list_obj_add(&fs_mounts,&e->list);
+	spinlock_unlock(&mount_lock);
+	if(out)*out=fs;
+	log_info("mounted %s (%s) on %s",fs->name,drv->name,e->path);
 	return 0;
 }
 
 int filesystem_umount(file*at){
+	char path[FILE_PATH_MAX];
+	mount_entry*e;
 	filesystem*fs;
 	if(unlikely(!at))RET(EINVAL);
-	if(unlikely(!(fs=at->fs)))RET(EINVAL);
-	// only the folder the filesystem was mounted on may unmount it
-	if(unlikely(fs->mount!=at))RET(EINVAL);
-	log_info("unmounting %s from %s",fs->name,at->name[0]?at->name:"/");
-	// break the cycle: drop the mount point first, then our own reference
-	at->fs=NULL;
-	fs->mount=NULL;
-	file_unref(at);
-	filesystem_unref(fs);
+	if(unlikely(!file_get_path(at,path,sizeof(path))))RET(EINVAL);
+	spinlock_lock(&mount_lock);
+	if(unlikely(!(e=mount_lookup_locked(path)))){
+		spinlock_unlock(&mount_lock);
+		RET(EINVAL);
+	}
+	list_obj_strip(&fs_mounts,&e->list);
+	fs=e->fs;
+	spinlock_unlock(&mount_lock);
+	log_info("unmounting %s from %s",fs?fs->name:"?",path);
+	if(fs){
+		if(fs->drv&&fs->drv->fs_umount)fs->drv->fs_umount(fs);
+		// break the cycle the mount point and the filesystem share
+		if(fs->mount){
+			file*m=fs->mount;
+			fs->mount=NULL;
+			file_unref(m);
+		}
+		// drop the table's own reference
+		filesystem_unref(fs);
+	}
+	free(e);
 	return 0;
 }

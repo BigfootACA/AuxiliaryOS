@@ -54,3 +54,47 @@ int file_readdir(file*fo,size_t index,char*name,size_t len){
 	memset(name,0,len);
 	return drv->fs_readdir(fo,index,name,len);
 }
+
+int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+	int r;
+	file*fo=NULL;
+	fs_driver*drv;
+	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
+	// a component with a separator in it must never reach a driver
+	if(unlikely(strchr(name,'/')))RET(EINVAL);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(!drv->fs_create))RET(ENOTSUP);
+	// refuse rather than silently reopening something that already exists
+	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_READ)==0){
+		file_unref(fo);
+		RET(EEXIST);
+	}
+	if(unlikely((r=drv->fs_create(parent,&fo,name,flag,mode))!=0))RET(r);
+	if(unlikely(!fo))RET(EIO);
+	fo->flags=flag&FILE_ACCESS;
+	*out=fo;
+	return 0;
+}
+
+int file_mkdir(file*parent,file**out,const char*name,mode_t mode){
+	int r;
+	file*fo=NULL;
+	if(unlikely((r=file_create(parent,&fo,name,FILE_DIR|FILE_READ,mode))!=0))RET(r);
+	if(out)*out=fo;
+	else file_unref(fo);
+	return 0;
+}
+
+int file_truncate(file*fo,size_t size){
+	fs_driver*drv;
+	if(unlikely(!fo))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
+	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	return drv->fs_truncate(fo,size);
+}

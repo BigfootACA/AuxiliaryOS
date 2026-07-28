@@ -239,22 +239,157 @@ static void test_refcount(void){
 }
 
 static void test_mount(void){
-	file*d=NULL;
-	// mounting anywhere but the root would be invisible to path resolution
+	file*d=NULL,*f=NULL;
+	/*
+	 * A mount is recorded against the resolved path, so mounting anywhere
+	 * is now visible to path resolution. This used to be refused because
+	 * a mount recorded on one file object could never be seen again.
+	 */
 	if(file_open(NULL,&d,"/lib",FILE_READ)!=0){
 		check(false,"open /lib for the mount test");
 		return;
 	}
-	check(filesystem_mount(d,"kifs","x",NULL,NULL)!=0,"mounting on a non root folder is refused");
-	check(d->fs!=NULL,"the folder keeps its own filesystem");
+	check(filesystem_mount(d,"tmpfs","scratch",NULL,NULL)==0,"mount on a non root folder");
+	// a second mount on the same path has to be refused
+	check(
+		filesystem_mount(d,"tmpfs","again",NULL,NULL)!=0,
+		"mounting over an existing mount is refused"
+	);
+	// and the mount must be visible to a completely fresh resolution
+	check(
+		file_open(NULL,&f,"/lib/libc.so",FILE_READ)!=0,
+		"the mount hides what was underneath"
+	);
+	if(f)file_unref(f),f=NULL;
+	check(filesystem_umount(d)==0,"unmount it again");
+	check(
+		file_open(NULL,&f,"/lib/libc.so",FILE_READ)==0,
+		"the original filesystem is back"
+	);
+	if(f)file_unref(f);
 	file_unref(d);
-	// the root is already mounted, a second mount has to be refused too
+	// the root is already mounted, a second mount there has to fail too
 	check(
 		filesystem_mount(filesystem_get_root(),"kifs","x",NULL,NULL)!=0,
-		"mounting over an existing mount is refused"
+		"mounting over the root is refused"
 	);
 	check(fs_driver_lookup("nosuchfs")==NULL,"looking up an unknown driver fails");
 	check(fs_driver_lookup("kifs")!=NULL,"looking up a known driver works");
+	check(fs_driver_lookup("tmpfs")!=NULL,"tmpfs is registered");
+}
+
+static void test_tmpfs(void){
+	int r;
+	file*root=NULL,*dir=NULL,*fo=NULL,*sub=NULL;
+	size_t size=0,n=0;
+	char buff[64],name[FILE_NAME_MAX];
+	static const char text[]="tmpfs round trip";
+	if(file_open(NULL,&root,"/",FILE_READ)!=0){
+		check(false,"open the root to mount on");
+		return;
+	}
+	/*
+	 * kifs is read only, so there is nowhere to create a fresh directory
+	 * to mount on. Mount the tmpfs over the existing /lib instead, which
+	 * also proves that crossing into a mount hides what is underneath.
+	 */
+	if(file_open(NULL,&dir,"/lib",FILE_READ)!=0){
+		check(false,"open /lib as a mount point");
+		file_unref(root);
+		return;
+	}
+	r=filesystem_mount(dir,"tmpfs","scratch",NULL,NULL);
+	check(r==0,"mount a tmpfs on a folder that is not the root");
+	if(r!=0){
+		file_unref(dir);
+		file_unref(root);
+		return;
+	}
+	// create a file through a fresh path resolution
+	r=file_open(NULL,&fo,"/lib/hello.txt",FILE_RW|FILE_CREATE);
+	check(r==0,"create a file inside the mounted filesystem");
+	if(r!=0)goto done;
+	check(file_write(fo,text,sizeof(text),&n)==0&&n==sizeof(text),"write to it");
+	check(file_get_size(fo,&size)==0&&size==sizeof(text),"the size grew to match");
+	check(file_set_pos(fo,0)==0,"seek back");
+	memzero(buff,sizeof(buff));
+	check(file_read(fo,buff,sizeof(text),&n)==0&&n==sizeof(text),"read it back");
+	check(strcmp(buff,text)==0,"the contents survived the round trip");
+	// truncating has to shorten it and zero the tail on regrow
+	check(file_truncate(fo,4)==0,"truncate it");
+	check(file_get_size(fo,&size)==0&&size==4,"the size shrank");
+	check(file_truncate(fo,16)==0,"grow it again");
+	check(file_set_pos(fo,0)==0,"seek back after truncate");
+	memzero(buff,sizeof(buff));
+	check(file_read(fo,buff,16,&n)==0&&n==16,"read the regrown file");
+	check(memcmp(buff,text,4)==0,"the surviving prefix is intact");
+	for(n=4;n<16;n++)if(buff[n]!=0)break;
+	check(n==16,"the regrown tail reads as zeroes");
+	// a write past the end has to extend the file
+	check(file_set_pos(fo,PAGE_SIZE+8)==0,"seek past the end");
+	check(file_write(fo,"x",1,&n)==0&&n==1,"write past the end");
+	check(file_get_size(fo,&size)==0&&size==PAGE_SIZE+9,"a sparse write extends the file");
+	// and the hole in between must read as zeroes, not as stale memory
+	check(file_pread(fo,100,buff,16)==0,"read from the hole");
+	for(n=0;n<16;n++)if(buff[n]!=0)break;
+	check(n==16,"a hole reads as zeroes");
+	file_unref(fo),fo=NULL;
+	// directories
+	r=file_open(NULL,&sub,"/lib/sub",FILE_READ|FILE_CREATE|FILE_DIR);
+	check(r==0,"create a directory");
+	if(r==0){
+		check(sub->type==FILE_FOLDER,"it really is a directory");
+		file_unref(sub),sub=NULL;
+	}
+	r=file_open(NULL,&fo,"/lib/sub/nested.txt",FILE_RW|FILE_CREATE);
+	check(r==0,"create a file inside it");
+	if(r==0){
+		check(file_write(fo,"n",1,&n)==0&&n==1,"write to the nested file");
+		file_unref(fo),fo=NULL;
+	}
+	// readdir has to list what we made
+	if(file_open(NULL,&sub,"/lib",FILE_READ)==0){
+		bool has_file=false,has_dir=false;
+		for(n=0;n<16;n++){
+			if(file_readdir(sub,n,name,sizeof(name))!=0)break;
+			if(strcmp(name,"hello.txt")==0)has_file=true;
+			if(strcmp(name,"sub")==0)has_dir=true;
+		}
+		check(n==2,"readdir lists exactly the two entries");
+		check(has_file&&has_dir,"readdir lists both by name");
+		file_unref(sub),sub=NULL;
+	}else check(false,"reopen the mount point");
+	// a non empty directory must not be removable
+	if(file_open(NULL,&sub,"/lib/sub",FILE_RW)==0){
+		check(file_remove(sub)!=0,"a non empty directory is not removed");
+		file_unref(sub),sub=NULL;
+	}
+	if(file_open(NULL,&fo,"/lib/sub/nested.txt",FILE_RW)==0){
+		check(file_remove(fo)==0,"remove the nested file");
+		file_unref(fo),fo=NULL;
+	}
+	if(file_open(NULL,&sub,"/lib/sub",FILE_RW)==0){
+		check(file_remove(sub)==0,"the now empty directory is removed");
+		file_unref(sub),sub=NULL;
+	}
+	check(file_open(NULL,&sub,"/lib/sub",FILE_READ)!=0,"the removed directory is gone");
+	if(sub)file_unref(sub),sub=NULL;
+	done:
+	if(fo)file_unref(fo);
+	// unmounting has to bring the original read only filesystem back
+	check(filesystem_umount(dir)==0,"unmount the tmpfs");
+	file_unref(dir);
+	check(
+		file_open(NULL,&fo,"/lib/libc.so",FILE_READ)==0,
+		"the underlying filesystem reappears after unmount"
+	);
+	if(fo)file_unref(fo);
+	check(
+		file_open(NULL,&fo,"/lib/hello.txt",FILE_READ)!=0,
+		"the tmpfs contents are gone after unmount"
+	);
+	if(fo)file_unref(fo);
+	file_unref(root);
 }
 
 void fs_self_test(void){
@@ -271,6 +406,8 @@ void fs_self_test(void){
 	test_mount();
 	test_shared_folder();
 	test_refcount();
+	test_tmpfs();
+	filesystem_dump_mounts();
 	log_info(
 		"=== filesystem self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed

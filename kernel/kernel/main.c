@@ -168,6 +168,9 @@ void kernel_main(void){
 	// initialize filesystem
 	filesystem_init();
 
+	// register the filesystem drivers
+	tmpfs_init();
+
 	// mount the in kernel filesystem as the root
 	if(unlikely((r=kifs_init())!=0))
 		log_error("mount the kernel root filesystem failed: %s",strerror(r));

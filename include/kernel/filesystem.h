@@ -40,12 +40,20 @@ enum file_type{
 };
 
 enum file_flag{
-	FILE_READ  = 0x01,
-	FILE_WRITE = 0x02,
-	FILE_EXEC  = 0x04,
-	FILE_RW    = FILE_READ|FILE_WRITE,
-	FILE_ROX   = FILE_READ|FILE_EXEC,
-	FILE_RWX   = FILE_READ|FILE_WRITE|FILE_EXEC,
+	FILE_READ   = 0x01,
+	FILE_WRITE  = 0x02,
+	FILE_EXEC   = 0x04,
+	// create the final component if it does not exist
+	FILE_CREATE = 0x08,
+	// with FILE_CREATE, create a folder rather than a normal file
+	FILE_DIR    = 0x10,
+	// fail if the final component already exists
+	FILE_EXCL   = 0x20,
+	FILE_RW     = FILE_READ|FILE_WRITE,
+	FILE_ROX    = FILE_READ|FILE_EXEC,
+	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
+	// the access bits, the only ones a driver is asked to honour
+	FILE_ACCESS = FILE_READ|FILE_WRITE|FILE_EXEC,
 };
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)
@@ -53,12 +61,23 @@ struct fs_driver{
 	char name[FILE_NAME_MAX];
 	uint64_t sign;
 	/*
+	 * Turn `root` into this filesystem's root directory: attach whatever
+	 * per file state the driver needs and set its type and mode. Called
+	 * once at mount time, and again for every handle that resolves onto
+	 * the mount point, because there is no dentry cache to remember it.
+	 */
+	int(*fs_mount)(filesystem*fs,file*root);
+	// release anything fs_mount attached to the filesystem itself
+	int(*fs_umount)(filesystem*fs);
+	/*
 	 * Look one component up inside parent and hand back a new file.
 	 * The core never passes "", "." or ".." down, and never passes a
 	 * name containing a separator. Use file_new_child() to build the
 	 * result so that the parent and filesystem references are right.
 	 */
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
+	// create a normal file, or a folder when flag has FILE_DIR
+	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	// release whatever fs_open attached to fo->userdata
 	int(*fs_close)(file*fo);
 	int(*fs_remove)(file*fo);
@@ -69,6 +88,8 @@ struct fs_driver{
 	int(*fs_ioctl)(file*fo,uint64_t action,uint64_t value);
 	// name of entry number index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len);
+	// set the file length, growing with zeroes or discarding the tail
+	int(*fs_truncate)(file*fo,size_t size);
 	// optional, the core keeps a position in file.pos when these are absent
 	int(*fs_set_pos)(file*fo,off_t pos);
 	int(*fs_get_pos)(file*fo,off_t*pos);
@@ -134,8 +155,9 @@ extern void fs_driver_dump(void);
 /*
  * kernel/fs/core/driver.c: attach a filesystem to the folder at.
  *
- * Only filesystem_get_root() is accepted today; anything else returns
- * ENOTSUP. See the comment on the definition for what a general mount needs.
+ * The mount is recorded against the folder's resolved path, so it survives
+ * the fact that there is no dentry cache: every later resolution that lands
+ * on that path is redirected into the mounted filesystem.
  */
 extern int filesystem_mount(
 	file*at,
@@ -147,6 +169,12 @@ extern int filesystem_mount(
 
 // kernel/fs/core/driver.c: detach the filesystem mounted at a folder
 extern int filesystem_umount(file*at);
+
+// kernel/fs/core/driver.c: the filesystem mounted at a path, or NULL
+extern filesystem*filesystem_lookup_mount(const char*path);
+
+// kernel/fs/core/driver.c: log every mount
+extern void filesystem_dump_mounts(void);
 #endif
 
 // kernel/fs/core/fs.c: allocate a child of parent, for driver use
@@ -185,6 +213,15 @@ extern int file_read_all(file*fo,void**data,size_t*len);
 // kernel/fs/core/ops.c: name of entry number index in a folder
 extern int file_readdir(file*fo,size_t index,char*name,size_t len);
 
+// kernel/fs/core/ops.c: create a file or, with FILE_DIR, a folder
+extern int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+
+// kernel/fs/core/ops.c: convenience wrappers over file_create
+extern int file_mkdir(file*parent,file**out,const char*name,mode_t mode);
+
+// kernel/fs/core/ops.c: set the length of a file
+extern int file_truncate(file*fo,size_t size);
+
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
 extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
@@ -199,6 +236,9 @@ extern void fs_self_test(void);
 
 // kernel/fs/kifs/kifs.c: register the in kernel filesystem and mount the root
 extern int kifs_init(void);
+
+// kernel/fs/tmpfs/tmpfs.c: register the in memory filesystem driver
+extern int tmpfs_init(void);
 #endif
 
 #ifdef __cplusplus
