@@ -4,5 +4,6 @@ target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/smccc.S.o
 target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/implement.c.o
 target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/task.c.o
 target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/switch.S.o
+target-kernel-arch-arm64-kernel += $(O)/kernel/arch/arm64/kernel/user.S.o
 $(O)/kernel/arch/arm64/kernel/builtin.a: $(target-kernel-arch-arm64-kernel)
 target-kernel-arch-arm64 += $(O)/kernel/arch/arm64/kernel/builtin.a

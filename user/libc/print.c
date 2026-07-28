@@ -1,12 +1,23 @@
 #include<stdio.h>
 #include<stdlib.h>
+#include<string.h>
+#include<stdint.h>
+#include<syscall.h>
 
-weak_func int put(const char*str){
-	(void)str;
-	abort();
+/*
+ * Output goes through write(2) on stdout, which the kernel routes to its log.
+ * These used to be weak stubs that called abort(), so anything that printed
+ * died before it produced a byte.
+ */
+int put(const char*str){
+	size_t len;
+	if(!str)return 0;
+	len=strlen(str);
+	if(len==0)return 0;
+	return (int)syscall(64,1,(uintptr_t)str,len);
 }
 
-weak_func int putchar(char ch){
-	(void)ch;
-	abort();
+int putchar(char ch){
+	if(syscall(64,1,(uintptr_t)&ch,1)<0)return -1;
+	return (unsigned char)ch;
 }

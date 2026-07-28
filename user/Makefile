@@ -6,20 +6,24 @@ target-flags-user += -DUSER
 user: $(target-user)
 .PHONY: user
 
-$(O)/user/%.elf: $(user-exec-deps)
+# Everything a statically linked program needs: the crt, the libc objects and
+# the freestanding helper libraries. Same list libc.so is built from.
+user-static-deps := $(target-user-libc)
+
+# Static link. The kernel has no dynamic loader, so an image carrying a
+# PT_INTERP is rejected outright and everything has to be in the image.
+$(O)/user/%.elf: $(user-static-deps)
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
 	$(CCLD) \
 		$(default-ccflags) \
 		$(default-ldflags) \
-		-no-pie \
+		-static -no-pie \
 		-Wl,-e,user_crt_start \
-		-Wl,-I,libc.so \
 		$${FLAGS} \
-		$(O)/user/start.c.o \
-		$(filter-out $(user-exec-deps),$^) \
-		-lc -L$(O)/user \
+		$(filter-out $(user-static-deps),$^) \
+		$(user-static-deps) \
 		$(default-libs) \
 		-o $@
 

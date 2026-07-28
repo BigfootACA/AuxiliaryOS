@@ -19,6 +19,7 @@ enum initdata_type{
 	INITDATA_FONT_DESC         = 0x10000009,
 	INITDATA_FILESYSTEM        = 0x1000000A,
 	INITDATA_EXEC_HANDLER      = 0x1000000B,
+	INITDATA_SYSCALL           = 0x1000000C,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type

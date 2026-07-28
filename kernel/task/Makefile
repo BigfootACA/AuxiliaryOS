@@ -1,6 +1,8 @@
 target-kernel-task += $(O)/kernel/task/init.c.o
 target-kernel-task += $(O)/kernel/task/sched.c.o
 target-kernel-task += $(O)/kernel/task/wait.c.o
+target-kernel-task += $(O)/kernel/task/user.c.o
+target-kernel-task += $(O)/kernel/task/syscall.c.o
 target-kernel-task += $(O)/kernel/task/selftest.c.o
 $(O)/kernel/task/builtin.a: $(target-kernel-task)
 target-kernel += $(O)/kernel/task/builtin.a

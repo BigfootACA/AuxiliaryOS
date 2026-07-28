@@ -29,6 +29,8 @@
 #include<kernel/context.h>
 #include<kernel/task.h>
 #include<kernel/memory.h>
+#include<kernel/filesystem.h>
+#include<kernel/vma.h>
 #include<kernel/driver/cpu.h>
 
 /*

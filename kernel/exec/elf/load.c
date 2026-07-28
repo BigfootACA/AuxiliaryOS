@@ -1,0 +1,227 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ELF program loader
+ *
+ * Loads a static ELF64 executable into a user address space: each PT_LOAD
+ * segment becomes an anonymous region, and the file contents are copied into
+ * it. Declaring the region anonymous is what makes bss work for free — the
+ * pages start as zeroes, so the part of a segment where memsz exceeds filesz
+ * needs no special handling beyond simply not writing to it.
+ *
+ * A PT_INTERP segment is rejected rather than half honoured: running a
+ * dynamically linked binary needs an interpreter, and there is not one.
+ *
+ */
+
+#define TAG "elf"
+#include<assert.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<errno.h>
+#include<string.h>
+#include<list.h>
+#include<elf.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/spinlock.h>
+#include<kernel/context.h>
+#include<kernel/page.h>
+#include<kernel/fault.h>
+#include<kernel/filesystem.h>
+#include<kernel/task.h>
+#include<kernel/vma.h>
+#include<kernel/elf_load.h>
+
+// PF_* from the program header into region protection
+static uint32_t phdr_prot(uint32_t flags){
+	uint32_t prot=0;
+	if(has_bit(flags,PF_R))prot|=VM_READ;
+	if(has_bit(flags,PF_W))prot|=VM_WRITE;
+	if(has_bit(flags,PF_X))prot|=VM_EXEC;
+	return prot;
+}
+
+static int check_header(Elf64_Ehdr*eh){
+	if(unlikely(memcmp(eh->e_ident,ELFMAG,SELFMAG)!=0)){
+		log_warn("not an ELF image");
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_ident[EI_CLASS]!=ELFCLASS64)){
+		log_warn("not a 64 bit ELF image");
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_ident[EI_DATA]!=ELFDATA2LSB)){
+		log_warn("not a little endian ELF image");
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_ident[EI_VERSION]!=EV_CURRENT)){
+		log_warn("unknown ELF version %u",eh->e_ident[EI_VERSION]);
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_machine!=EM_AARCH64)){
+		log_warn("not an aarch64 image, machine %u",eh->e_machine);
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_type!=ET_EXEC&&eh->e_type!=ET_DYN)){
+		log_warn("not an executable, type %u",eh->e_type);
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_phnum==0)){
+		log_warn("no program headers");
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_phentsize!=sizeof(Elf64_Phdr))){
+		log_warn("unexpected program header size %u",eh->e_phentsize);
+		RET(ENOEXEC);
+	}
+	if(unlikely(eh->e_phnum>ELF_MAX_PHDRS)){
+		log_warn("too many program headers: %u",eh->e_phnum);
+		RET(ENOEXEC);
+	}
+	return 0;
+}
+
+// copy filesz bytes of the segment out of the file and into the address space
+static int load_segment_data(file*f,mm_struct*mm,Elf64_Phdr*ph){
+	int r;
+	void*buff;
+	size_t left=ph->p_filesz,chunk,done=0,got;
+	if(left==0)return 0;
+	if(unlikely(!(buff=mm_mem_alloc(PAGE_SIZE))))RET(ENOMEM);
+	while(left>0){
+		chunk=MIN(left,PAGE_SIZE);
+		got=0;
+		if(unlikely((r=file_set_pos(f,(off_t)(ph->p_offset+done)))!=0))goto fail;
+		if(unlikely((r=file_read(f,buff,chunk,&got))!=0))goto fail;
+		if(unlikely(got!=chunk)){
+			r=SETERR(EIO);
+			goto fail;
+		}
+		r=mm_write_user(mm,ph->p_vaddr+done,buff,chunk);
+		if(unlikely(r!=0))goto fail;
+		done+=chunk,left-=chunk;
+	}
+	mm_mem_free(buff);
+	return 0;
+	fail:
+	mm_mem_free(buff);
+	RET(r);
+}
+
+static int load_segment(file*f,mm_struct*mm,Elf64_Phdr*ph){
+	int r;
+	uintn_t start,end;
+	uint32_t prot;
+	if(unlikely(ph->p_memsz==0))return 0;
+	if(unlikely(ph->p_filesz>ph->p_memsz)){
+		log_warn("segment filesz exceeds memsz");
+		RET(ENOEXEC);
+	}
+	if(unlikely(ph->p_vaddr<VIRT_USER_START)){
+		log_warn("segment at 0x%"FMT_H64" is below the user area",ph->p_vaddr);
+		RET(ENOEXEC);
+	}
+	if(unlikely(ph->p_vaddr+ph->p_memsz>=VIRT_USER_END)){
+		log_warn("segment at 0x%"FMT_H64" runs past the user area",ph->p_vaddr);
+		RET(ENOEXEC);
+	}
+	start=round_down(ph->p_vaddr,PAGE_SIZE);
+	end=round_up(ph->p_vaddr+ph->p_memsz,PAGE_SIZE);
+	prot=phdr_prot(ph->p_flags);
+	/*
+	 * The region has to be writable while the contents are copied in, even
+	 * for a read only text segment. mm_write_user() populates through the
+	 * kernel mapping rather than through the user one, so the region
+	 * protection can be the final one from the start.
+	 */
+	r=mm_map_area(mm,start,end-start,prot,VM_PRIVATE|VM_ANON,NULL,0);
+	if(unlikely(r!=0))RET(r);
+	log_debug(
+		"segment 0x%"FMT_H64"-0x%"FMT_H64" %c%c%c filesz %"FMT_U64,
+		ph->p_vaddr,ph->p_vaddr+ph->p_memsz,
+		has_bit(prot,VM_READ)?'r':'-',
+		has_bit(prot,VM_WRITE)?'w':'-',
+		has_bit(prot,VM_EXEC)?'x':'-',
+		ph->p_filesz
+	);
+	// the pages are anonymous, so the bss tail past filesz is already zero
+	return load_segment_data(f,mm,ph);
+}
+
+int elf_load(file*f,mm_struct*mm,uintn_t*entry){
+	int r;
+	uint16_t i;
+	Elf64_Ehdr eh;
+	Elf64_Phdr*ph=NULL;
+	size_t phsize;
+	uintn_t end,brk=0;
+	if(unlikely(!f||!mm||!entry))RET(EINVAL);
+	if(unlikely(f->type!=FILE_NORMAL))RET(EISDIR);
+	if(unlikely((r=file_pread(f,0,&eh,sizeof(eh)))!=0))RET(r);
+	if(unlikely((r=check_header(&eh))!=0))RET(r);
+	phsize=(size_t)eh.e_phnum*sizeof(Elf64_Phdr);
+	if(unlikely(!(ph=mm_mem_alloc(phsize))))RET(ENOMEM);
+	if(unlikely((r=file_pread(f,(off_t)eh.e_phoff,ph,phsize))!=0))goto done;
+	// reject an interpreter before mapping anything
+	for(i=0;i<eh.e_phnum;i++)if(ph[i].p_type==PT_INTERP){
+		log_warn("image needs an interpreter, only static binaries are supported");
+		r=SETERR(ELIBBAD);
+		goto done;
+	}
+	for(i=0;i<eh.e_phnum;i++){
+		if(ph[i].p_type!=PT_LOAD)continue;
+		if(unlikely((r=load_segment(f,mm,&ph[i]))!=0))goto done;
+		// the break starts just above the highest segment
+		end=round_up(ph[i].p_vaddr+ph[i].p_memsz,PAGE_SIZE);
+		if(end>brk)brk=end;
+	}
+	mm->brk_start=mm->brk_end=brk;
+	*entry=eh.e_entry;
+	log_debug(
+		"entry point 0x%"FMT_HN", break starts at 0x%"FMT_HN,
+		*entry,brk
+	);
+	r=0;
+	done:
+	mm_mem_free(ph);
+	if(r!=0)RET(r);
+	return 0;
+}
+
+int elf_setup_stack(mm_struct*mm,uintn_t*sp){
+	int r;
+	uintn_t top=VIRT_USER_STACK_TOP,base=top-VIRT_USER_STACK_SIZE;
+	if(unlikely(!mm||!sp))RET(EINVAL);
+	r=mm_map_area(
+		mm,base,VIRT_USER_STACK_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON|VM_GROWSDOWN,NULL,0
+	);
+	if(unlikely(r!=0))RET(r);
+	mm->stack_top=top;
+	/*
+	 * Leave a little room below the top and keep the pointer 16 byte
+	 * aligned, which the AAPCS64 requires of SP at all times.
+	 */
+	*sp=round_down(top-16,16);
+	return 0;
+}
+
+int elf_load_path(const char*path,mm_struct*mm,uintn_t*entry){
+	int r;
+	file*f=NULL;
+	if(unlikely(!path||!mm||!entry))RET(EINVAL);
+	if(unlikely((r=file_open(NULL,&f,path,FILE_ROX))!=0))RET(r);
+	r=elf_load(f,mm,entry);
+	file_unref(f);
+	if(unlikely(r!=0))RET(r);
+	return 0;
+}

@@ -11,12 +11,14 @@
 #include<asm.h>
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
 #include<stdint.h>
 #include<limits.h>
 #include<stddef.h>
 #include<string.h>
 #include<stdlib.h>
 #include<stdbool.h>
+#include<list.h>
 #include<udisasm.h>
 #include<platform.h>
 #include<exception.h>
@@ -31,6 +33,10 @@
 #include<kernel/debugging.h>
 #include<kernel/spinlock.h>
 #include<kernel/fault.h>
+#include<kernel/filesystem.h>
+#include<kernel/vma.h>
+#include<kernel/task.h>
+#include<kernel/syscall.h>
 
 #define FMT_ADR "0x%016"FMT_H64
 
@@ -213,14 +219,44 @@ static bool proc_break(exception_type type,cpu_context*ctx){
 	}
 }
 
+/*
+ * A fault that came from EL0 and nobody could resolve is the process's
+ * problem, not the kernel's. Report it and kill the task; the kernel carries
+ * on with everything else.
+ */
+static bool proc_user_fault(exception_type type,cpu_context*ctx){
+	char buff[256];
+	const char*str;
+	task*t;
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
+	if(!(t=task_current())||!t->mm)return false;
+	address_stringify(cpu->elr,buff,sizeof(buff));
+	log_error(
+		"task %"FMT_64" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
+		t->pid,t->name?:"(unnamed)",cpu->elr,cpu->far
+	);
+	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
+		log_error("  %s",str);
+	print_iss(cpu);
+	log_error("  killing the task");
+	task_exit(-EFAULT);
+	return true;
+}
+
 void trap_handler(exception_type type,cpu_context*ctx){
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
 	if(proc_break(type,ctx))return;
+	// an svc from EL0 is a system call
+	if(syscall_handle(ctx))return;
 	/*
 	 * Give the memory manager a chance before declaring the fault fatal.
-	 * A translation fault in the vmalloc window is resolved by allocating
-	 * and mapping a page, and the faulting instruction is simply retried.
+	 * A translation fault in the vmalloc window, or in a region of the
+	 * current process, is resolved by mapping a page and retrying the
+	 * faulting instruction.
 	 */
 	if(mm_handle_fault(ctx))return;
+	// anything left that came from user mode kills the task, not the kernel
+	if(proc_user_fault(type,ctx))return;
 	fatal_exception(type,ctx);
 }

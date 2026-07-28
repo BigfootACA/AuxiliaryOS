@@ -103,6 +103,11 @@ struct task{
 	struct cpu*oncpu;
 	// wait queue this task is blocked on, NULL when not on one
 	wait_queue*waiting;
+	// user address space, NULL for a kernel only task
+	struct mm_struct*mm;
+	// entry point and stack of the user image, once one has been loaded
+	uintn_t user_entry;
+	uintn_t user_stack;
 	// tasks blocked in task_join waiting for this one to exit
 	wait_queue exited;
 	// set by the scheduler tick to ask for a reschedule
@@ -242,6 +247,21 @@ extern void arch_task_init_context(cpu_context*ctx);
 
 // kernel/task/task.c: first instruction of every new kernel task
 extern noreturn void task_entry_trampoline(void);
+
+// kernel/task/user.c: create a task that loads path and runs it at EL0
+extern task*user_task_create(const char*name,const char*path);
+
+// kernel/task/user.c: the same, started immediately
+extern int user_task_run(const char*name,const char*path);
+
+/*
+ * kernel/arch/<arch>/kernel/user.S: drop to EL0.
+ *
+ * Never returns: the task leaves through a syscall or a fatal fault. The
+ * kernel stack pointer stays where it is, so the exception taken on the next
+ * syscall builds its context on this task's own kernel stack.
+ */
+extern noreturn void arch_enter_user(uintn_t entry,uintn_t stack);
 #endif
 #ifdef __cplusplus
 }

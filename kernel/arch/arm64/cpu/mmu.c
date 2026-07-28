@@ -121,21 +121,18 @@ void mm_mmu_init(void){
 	log_debug("updated %"FMT_S" entires",cnt);
 }
 
-table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
+/*
+ * Walk an explicit root. mmu_lookup_map() is the same thing against whatever
+ * TTBR the address selects, but a user address space has to be walked before
+ * it is ever installed, and from a cpu running a different one.
+ */
+table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level){
 	uint8_t lvl=0;
+	mmu_table*tbl=root;
 	virt_addr_desc va={.address=virt};
 	if(level)*level=0;
-	ttbr_data ttbr=arm_read_ttbr_el1(va.ttbr_sel);
-	if(!ttbr.pointer)return NULL;
-	/*
-	 * BADDR is bits 47:1 of the register, so the table address is
-	 * BADDR<<1. Using the raw value only worked while CnP and ASID were
-	 * both zero, and would walk garbage the moment a user process gets an
-	 * ASID in TTBR0.
-	 */
-	uintn_t ptr=((uintn_t)ttbr.BADDR)<<1;
+	if(unlikely(!root))return NULL;
 	while(lvl<=3){
-		mmu_table*tbl=(void*)mm_phys_to_virt(ptr);
 		if(!tbl||tbl==(void*)UINTN_MAX)return NULL;
 		uint16_t index=virt_level_index(va,lvl);
 		if(index==UINT16_MAX)return NULL;
@@ -143,10 +140,28 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 		if(!desc->valid)return NULL;
 		if(desc->type==TABLE_DESC_BLOCK)return desc;
 		if(desc->type==TABLE_DESC_BLOCK_L3&&lvl==3)return desc;
-		ptr=ADDR_FROM_PAGE(desc->page),lvl++;
+		tbl=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc->page));
+		lvl++;
 		if(level)*level=lvl;
 	}
 	return NULL;
+}
+
+table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
+	virt_addr_desc va={.address=virt};
+	ttbr_data ttbr=arm_read_ttbr_el1(va.ttbr_sel);
+	if(level)*level=0;
+	if(!ttbr.pointer)return NULL;
+	/*
+	 * BADDR is bits 47:1 of the register, so the table address is
+	 * BADDR<<1. Using the raw value only worked while CnP and ASID were
+	 * both zero, and would walk garbage the moment a user process gets an
+	 * ASID in TTBR0.
+	 */
+	return mmu_lookup_map_in(
+		(void*)mm_phys_to_virt(((uintn_t)ttbr.BADDR)<<1),
+		virt,level
+	);
 }
 
 mmu_table*mmu_alloc_tbl(void){
@@ -275,6 +290,22 @@ static void mmu_item_fill_block_flags(
 			tmp.block.unpriv_access=false;
 			tmp.block.unpriv_noexec=true;
 			tmp.block.priv_noexec=true;
+		break;
+		case MEM_USER:
+		case MEM_USER_CODE:
+			/*
+			 * The only mappings EL0 may touch. not_global tags the
+			 * TLB entry with the ASID so it does not survive an
+			 * address space switch, and priv_noexec keeps the
+			 * kernel from ever executing user pages, which is what
+			 * stops a stray jump into user memory from running.
+			 */
+			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
+			tmp.block.accessible=true;
+			tmp.block.unpriv_access=true;
+			tmp.block.not_global=true;
+			tmp.block.priv_noexec=true;
+			tmp.block.unpriv_noexec=type!=MEM_USER_CODE;
 		break;
 		case MEM_RESERVED:
 			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;

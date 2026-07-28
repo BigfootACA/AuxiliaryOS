@@ -21,6 +21,9 @@ enum mem_type{
 	MEM_FIRMWARE,
 	MEM_MMIO,
 	MEM_KERNEL,
+	// user data and user text, only ever used as a mapping template
+	MEM_USER,
+	MEM_USER_CODE,
 	MEM_LAST,
 	MEM_MAX = UINT32_MAX
 };

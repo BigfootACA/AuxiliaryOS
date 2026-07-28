@@ -28,6 +28,9 @@
 #include<kernel/context.h>
 #include<kernel/page.h>
 #include<kernel/fault.h>
+#include<kernel/spinlock.h>
+#include<kernel/filesystem.h>
+#include<kernel/vma.h>
 
 static size_t passed=0,failed=0;
 
@@ -401,6 +404,77 @@ static void test_vmalloc_many(void){
 	check(mm_page_free_count()==free_before,"freeing them all conserves pages");
 }
 
+static void test_vma(void){
+	mm_struct*mm;
+	vm_area*a;
+	uintn_t base=0x10000000,addr;
+	unsigned char buff[64];
+	if(!(mm=mm_new())){
+		check(false,"create an address space");
+		return;
+	}
+	check(mm->root!=NULL,"the address space has its own page table");
+	// declaring a region must not map anything yet
+	check(mm_map_area(mm,base,4*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)==0,"declare a region");
+	check(mm->mapped_pages==0,"declaring a region maps no pages");
+	check((a=mm_find_area(mm,base))!=NULL,"the region is found by address");
+	check(a&&a->start==base,"the region starts where it was asked to");
+	check(mm_find_area(mm,base+4*PAGE_SIZE)==NULL,"nothing is found past the end");
+	check(mm_find_area(mm,base-PAGE_SIZE)==NULL,"nothing is found before the start");
+	// writing through the kernel populates it a page at a time
+	memset(buff,0x7E,sizeof(buff));
+	check(mm_write_user(mm,base+PAGE_SIZE+8,buff,sizeof(buff))==0,"write into the region");
+	check(mm->mapped_pages==1,"only the touched page was populated");
+	// and reading it back has to see the same bytes
+	memzero(buff,sizeof(buff));
+	check(mm_copy_from_user(mm,buff,base+PAGE_SIZE+8,sizeof(buff))==0,"read it back");
+	check(buff[0]==0x7E&&buff[63]==0x7E,"the contents survived");
+	// a region that was never declared has to be refused, not populated
+	check(mm_copy_from_user(mm,buff,base+64*PAGE_SIZE,8)!=0,"reading an undeclared address fails");
+	check(mm_copy_to_user(mm,base+64*PAGE_SIZE,buff,8)!=0,"writing an undeclared address fails");
+	// a kernel address must never be accepted as a user pointer
+	check(mm_copy_from_user(mm,buff,VIRT_KERNEL_START,8)!=0,"a kernel address is not a user pointer");
+	// splitting: punch a hole in the middle and check both halves survive
+	check(mm_unmap_area(mm,base+PAGE_SIZE,PAGE_SIZE)==0,"punch a hole");
+	check(mm_find_area(mm,base)!=NULL,"the head survives the hole");
+	check(mm_find_area(mm,base+PAGE_SIZE)==NULL,"the hole itself is gone");
+	check(mm_find_area(mm,base+2*PAGE_SIZE)!=NULL,"the tail survives the hole");
+	// a free address has to come back page aligned and outside every region
+	addr=mm_find_free_area(mm,0,PAGE_SIZE);
+	check(addr!=0&&(addr%PAGE_SIZE)==0,"find a free area");
+	check(mm_find_area(mm,addr)==NULL,"the free area really is free");
+	/*
+	 * Tearing the address space down has to give its data pages back. The
+	 * page tables that described them come back too, but they were not
+	 * counted as mapped, so compare against the pages that were. Both
+	 * samples are taken with no logging in between, because the logger
+	 * allocates.
+	 */
+	{
+		size_t mapped=mm->mapped_pages;
+		size_t before=mm_page_free_count(),after;
+		mm_unref(mm);
+		after=mm_page_free_count();
+		check(
+			after>=before+mapped,
+			"releasing an address space frees its data pages"
+		);
+	}
+}
+
+static void test_user_fault_paths(void){
+	fault_info fi;
+	// with no current user task there is nothing for a user fault to hit
+	memzero(&fi,sizeof(fi));
+	fi.addr=0x10000000;
+	fi.kind=FAULT_TRANSLATION;
+	fi.user=true;
+	check(!mm_user_fault(&fi),"a user fault with no address space is refused");
+	// a kernel fault is never served by the user path
+	fi.user=false;
+	check(!mm_user_fault(&fi),"a kernel fault is not served by the user path");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -424,6 +498,8 @@ void mm_self_test(void){
 	test_vmalloc();
 	test_vzalloc();
 	test_vmalloc_many();
+	test_vma();
+	test_user_fault_paths();
 	mm_page_dump();
 	mm_slab_dump();
 	vmalloc_dump();

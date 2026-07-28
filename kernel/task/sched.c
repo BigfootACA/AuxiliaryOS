@@ -232,6 +232,15 @@ void schedule(void){
 	sc->prev=prev;
 	spinlock_unlock(&sched_lock);
 	sched_check_stack(prev);
+	/*
+	 * Install the incoming task's address space before its first
+	 * instruction runs. A kernel task has none, so TTBR0 is emptied rather
+	 * than left pointing at whatever user process ran last.
+	 */
+	if(next->mm!=prev->mm){
+		if(next->mm)mm_activate(next->mm);
+		else mm_deactivate();
+	}
 	arch_task_switch(&prev->ctx,&next->ctx);
 	// we own a cpu again, deal with whoever we displaced this time
 	sched_post_switch();

@@ -35,6 +35,10 @@
 #include<kernel/context.h>
 #include<kernel/page.h>
 #include<kernel/fault.h>
+#include<kernel/spinlock.h>
+#include<kernel/filesystem.h>
+#include<kernel/task.h>
+#include<kernel/vma.h>
 
 static uint64_t fault_count=0;
 
@@ -109,6 +113,11 @@ bool mm_handle_fault(cpu_context*ctx){
 	if(fi.kind==FAULT_OTHER)return false;
 	// the kernel vmalloc window populates itself on first touch
 	if(mm_vmalloc_fault(&fi)){
+		fault_count++;
+		return true;
+	}
+	// a user address is resolved against the faulting task's address space
+	if(mm_user_fault(&fi)){
 		fault_count++;
 		return true;
 	}
