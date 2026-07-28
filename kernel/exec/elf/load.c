@@ -117,11 +117,17 @@ static int load_segment_data(file*f,mm_struct*mm,Elf64_Phdr*ph){
 	RET(r);
 }
 
-static int load_segment(file*f,mm_struct*mm,Elf64_Phdr*ph){
+static int load_segment(file*f,mm_struct*mm,Elf64_Phdr*ph,uintn_t*brk){
 	int r;
 	uintn_t start,end;
 	uint32_t prot;
-	if(unlikely(ph->p_memsz==0))return 0;
+	/*
+	 * Validate the address before anything else, including before the
+	 * empty-segment shortcut. The program break is derived from these
+	 * addresses, and letting an unmapped segment past this check would let
+	 * a crafted image put the break in kernel space or on top of the
+	 * process's own stack.
+	 */
 	if(unlikely(ph->p_filesz>ph->p_memsz)){
 		log_warn("segment filesz exceeds memsz");
 		RET(ENOEXEC);
@@ -130,12 +136,19 @@ static int load_segment(file*f,mm_struct*mm,Elf64_Phdr*ph){
 		log_warn("segment at 0x%"FMT_H64" is below the user area",ph->p_vaddr);
 		RET(ENOEXEC);
 	}
-	if(unlikely(ph->p_vaddr+ph->p_memsz>=VIRT_USER_END)){
-		log_warn("segment at 0x%"FMT_H64" runs past the user area",ph->p_vaddr);
+	if(unlikely(ph->p_memsz>=VIRT_USER_END)){
+		log_warn("segment at 0x%"FMT_H64" is impossibly large",ph->p_vaddr);
 		RET(ENOEXEC);
 	}
-	start=round_down(ph->p_vaddr,PAGE_SIZE);
+	if(unlikely(ph->p_vaddr+ph->p_memsz>=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)){
+		log_warn("segment at 0x%"FMT_H64" runs into the stack area",ph->p_vaddr);
+		RET(ENOEXEC);
+	}
 	end=round_up(ph->p_vaddr+ph->p_memsz,PAGE_SIZE);
+	if(brk&&end>*brk)*brk=end;
+	// an empty segment is legal, there is simply nothing to map
+	if(unlikely(ph->p_memsz==0))return 0;
+	start=round_down(ph->p_vaddr,PAGE_SIZE);
 	prot=phdr_prot(ph->p_flags);
 	/*
 	 * The region has to be writable while the contents are copied in, even
@@ -163,7 +176,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 	Elf64_Ehdr eh;
 	Elf64_Phdr*ph=NULL;
 	size_t phsize;
-	uintn_t end,brk=0;
+	uintn_t brk=0;
 	if(unlikely(!f||!mm||!entry))RET(EINVAL);
 	if(unlikely(f->type!=FILE_NORMAL))RET(EISDIR);
 	if(unlikely((r=file_pread(f,0,&eh,sizeof(eh)))!=0))RET(r);
@@ -179,10 +192,13 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 	}
 	for(i=0;i<eh.e_phnum;i++){
 		if(ph[i].p_type!=PT_LOAD)continue;
-		if(unlikely((r=load_segment(f,mm,&ph[i]))!=0))goto done;
-		// the break starts just above the highest segment
-		end=round_up(ph[i].p_vaddr+ph[i].p_memsz,PAGE_SIZE);
-		if(end>brk)brk=end;
+		// the break is updated inside, only for segments that validated
+		if(unlikely((r=load_segment(f,mm,&ph[i],&brk))!=0))goto done;
+	}
+	if(unlikely(brk==0)){
+		log_warn("no loadable segments");
+		r=SETERR(ENOEXEC);
+		goto done;
 	}
 	mm->brk_start=mm->brk_end=brk;
 	*entry=eh.e_entry;

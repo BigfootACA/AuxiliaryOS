@@ -167,10 +167,16 @@ void*mm_mem_realloc(void*buffer,size_t size){
 		return NULL;
 	}
 	old=alloc_size_of(buffer);
+	/*
+	 * A pointer neither backend recognises has no knowable length, so
+	 * copying from it would read past whatever it really is. A vmalloc
+	 * pointer lands here, and its guard page makes that fatal.
+	 */
+	if(unlikely(old==0))EPRET(EINVAL);
 	// already big enough, and not so oversized that it is worth shrinking
 	if(old>=size&&old<=size*2)return buffer;
 	if(unlikely(!(ret=mm_mem_alloc(size))))return NULL;
-	memcpy(ret,buffer,MIN(old?:size,size));
+	memcpy(ret,buffer,MIN(old,size));
 	mm_mem_free(buffer);
 	return ret;
 }

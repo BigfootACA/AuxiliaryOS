@@ -95,6 +95,8 @@ static intn_t sys_brk(uintn_t addr,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,u
 	if(addr==0)return (intn_t)old;
 	want=round_up(addr,PAGE_SIZE);
 	if(want<mm->brk_start)return (intn_t)old;
+	// the break must never be allowed to grow into the stack region
+	if(want>=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return (intn_t)old;
 	if(want>old){
 		if(mm_map_area(
 			mm,old,want-old,VM_READ|VM_WRITE,
@@ -176,21 +178,30 @@ static intn_t sys_clone(uintn_t flags,uintn_t stack,uintn_t a2,uintn_t a3,uintn_
 static intn_t sys_write(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	char line[256];
-	size_t done=0,chunk;
+	size_t i,done=0,chunk;
 	(void)a3;(void)a4;(void)a5;
 	if(fd!=1&&fd!=2)return -EBADF;
 	if(len==0)return 0;
 	if(!(mm=current_mm()))return -EFAULT;
 	while(done<len){
 		chunk=MIN(len-done,sizeof(line)-1);
-		if(mm_copy_from_user(mm,line,buf+done,chunk)!=0)return -EFAULT;
+		if(mm_copy_from_user(mm,line,buf+done,chunk)!=0){
+			// a partial write reports what actually got out
+			return done>0?(intn_t)done:-EFAULT;
+		}
+		/*
+		 * The logger takes a C string, so an embedded NUL would
+		 * silently swallow the rest of the buffer. Replace them rather
+		 * than reporting bytes as written that never appeared.
+		 */
+		for(i=0;i<chunk;i++)if(line[i]==0)line[i]='.';
 		line[chunk]=0;
 		// strip one trailing newline, the logger adds its own
 		if(chunk>0&&line[chunk-1]=='\n')line[chunk-1]=0;
 		log_printf(fd==2?LOG_ERROR:LOG_INFO,"%s",line);
 		done+=chunk;
 	}
-	return (intn_t)len;
+	return (intn_t)done;
 }
 
 static intn_t sys_read(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){

@@ -43,6 +43,43 @@ static size_t free_pages_count=0;
 static size_t total_pages_count=0;
 static spinlock page_lock=spinlock_initiator;
 
+/*
+ * Guards page->refcount only.
+ *
+ * A copy-on-write page is shared between address spaces that have different
+ * mm->locks, so the reference count cannot be protected by either of them. It
+ * gets its own lock rather than page_lock, because page_ref_dec() has to be
+ * callable while deciding whether to free the page.
+ */
+static spinlock refcount_lock=spinlock_initiator;
+
+int page_ref_inc(page*p){
+	int r;
+	if(unlikely(!p))return 0;
+	spinlock_lock(&refcount_lock);
+	r=++p->refcount;
+	spinlock_unlock(&refcount_lock);
+	return r;
+}
+
+int page_ref_dec(page*p){
+	int r;
+	if(unlikely(!p))return 0;
+	spinlock_lock(&refcount_lock);
+	r=--p->refcount;
+	spinlock_unlock(&refcount_lock);
+	return r;
+}
+
+int page_ref_read(page*p){
+	int r;
+	if(unlikely(!p))return 0;
+	spinlock_lock(&refcount_lock);
+	r=p->refcount;
+	spinlock_unlock(&refcount_lock);
+	return r;
+}
+
 size_t mm_page_free_count(void){
 	return free_pages_count;
 }

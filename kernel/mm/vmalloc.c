@@ -160,12 +160,22 @@ bool mm_vmalloc_fault(fault_info*fi){
 	// user space must never reach the kernel vmalloc window
 	if(unlikely(fi->user))return false;
 	va=round_down(fi->addr,PAGE_SIZE);
+	/*
+	 * The lock is held across the whole operation, so a concurrent vfree()
+	 * cannot release the reservation between the lookup and the mapping and
+	 * leave a page mapped into a range nobody owns. Nothing in the page or
+	 * slab allocator ever touches vmalloc memory, so vmalloc_lock ->
+	 * page_lock is a consistent order and cannot deadlock.
+	 */
 	spinlock_lock(&vmalloc_lock);
 	a=find_area(va);
-	spinlock_unlock(&vmalloc_lock);
 	// a guard page, or an address nobody reserved, stays fatal
-	if(!a)return false;
+	if(!a){
+		spinlock_unlock(&vmalloc_lock);
+		return false;
+	}
 	if(unlikely(!(p=alloc_page()))){
+		spinlock_unlock(&vmalloc_lock);
 		log_error("out of memory populating 0x%"FMT_HN,va);
 		return false;
 	}
@@ -178,17 +188,14 @@ bool mm_vmalloc_fault(fault_info*fi){
 	 */
 	r=mm_map_virt_to_phy(va,page_to_phys(p),PAGE_SIZE,MEM_KERNEL,flags);
 	if(unlikely(r!=0)){
+		spinlock_unlock(&vmalloc_lock);
 		log_error("map 0x%"FMT_HN" failed: %s",va,strerror(r));
 		free_page(p);
 		return false;
 	}
 	arm_inv_tlb_page_el1(va);
-	spinlock_lock(&vmalloc_lock);
-	// re-find it, the area could have been freed while we were mapping
-	if((a=find_area(va))){
-		a->populated+=PAGE_SIZE;
-		vmalloc_pages++;
-	}
+	a->populated+=PAGE_SIZE;
+	vmalloc_pages++;
 	spinlock_unlock(&vmalloc_lock);
 	return true;
 }

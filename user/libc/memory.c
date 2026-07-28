@@ -31,7 +31,19 @@ struct block{
 	// payload bytes, not counting this header
 	size_t size;
 	block*next;
+	/*
+	 * For a block produced by memalign this points at the real allocation
+	 * the aligned payload was carved out of, so free() can hand the whole
+	 * thing back. NULL for an ordinary block.
+	 */
+	block*host;
 };
+
+/*
+ * The header has to be a whole number of alignment units, otherwise every
+ * other payload comes out 8 mod 16 and a 16 byte access on it faults.
+ */
+_Static_assert(sizeof(block)%HEAP_ALIGN==0,"block header breaks payload alignment");
 
 static block*heap_head=NULL;
 static uintptr_t heap_end=0;
@@ -61,6 +73,7 @@ static block*block_new(size_t size){
 	// claim everything brk actually gave us, not just what was asked for
 	b->size=heap_end-(uintptr_t)b-sizeof(block);
 	b->next=NULL;
+	b->host=NULL;
 	return b;
 }
 
@@ -73,6 +86,7 @@ static void block_split(block*b,size_t want){
 	n->used=0;
 	n->size=b->size-want-sizeof(block);
 	n->next=b->next;
+	n->host=NULL;
 	b->next=n;
 	b->size=want;
 }
@@ -113,6 +127,17 @@ void free(void*buffer){
 	if(!buffer)return;
 	b=(block*)((char*)buffer-sizeof(block));
 	if(b->magic!=HEAP_MAGIC)return;
+	/*
+	 * An aligned allocation's header sits inside the real block and is not
+	 * on the free list, so releasing it directly would lose the whole
+	 * backing allocation. Follow it back to the real one.
+	 */
+	if(b->host){
+		block*host=b->host;
+		b->magic=0;
+		free((char*)host+sizeof(block));
+		return;
+	}
 	b->used=0;
 	// fold the following block in when it is free and adjacent
 	while((n=b->next)&&!n->used){
@@ -146,7 +171,8 @@ void*memalign(size_t align,size_t size){
 	if(align&(align-1))return NULL;
 	/*
 	 * Over allocate and place the payload on the boundary, keeping a whole
-	 * header directly in front of it so free() still finds the block.
+	 * header directly in front of it so free() still finds a block. That
+	 * header records the real allocation so free() can release it all.
 	 */
 	if(!(raw=(uintptr_t)malloc(size+align+sizeof(block))))return NULL;
 	aligned=align_up(raw+sizeof(block),align);
@@ -156,5 +182,6 @@ void*memalign(size_t align,size_t size){
 	b->used=1;
 	b->size=size;
 	b->next=NULL;
+	b->host=(block*)(raw-sizeof(block));
 	return (void*)aligned;
 }

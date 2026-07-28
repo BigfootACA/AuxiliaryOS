@@ -100,37 +100,49 @@ static mount_entry*mount_lookup_locked(const char*path){
 	return NULL;
 }
 
+/*
+ * Returns a *referenced* filesystem, or NULL. Taking the reference inside the
+ * lock is what stops a concurrent umount from freeing it between the lookup
+ * and the caller's own ref. The caller owns the reference and must drop it.
+ */
 filesystem*filesystem_lookup_mount(const char*path){
 	mount_entry*e;
 	filesystem*fs=NULL;
 	if(unlikely(!path))return NULL;
 	spinlock_lock(&mount_lock);
-	if((e=mount_lookup_locked(path)))fs=e->fs;
+	if((e=mount_lookup_locked(path)))fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	return fs;
 }
 
 void filesystem_dump_mounts(void){
 	list*l;
-	size_t i,n=0;
-	struct{
-		const char*path;
-		const char*name;
-		const char*drv;
-	}snap[16];
-	// snapshot before logging, the logger allocates
-	spinlock_lock(&mount_lock);
-	if((l=list_first(fs_mounts)))do{
-		container_val(e,l,mount_entry,list);
-		if(n>=ARRAYLEN(snap))break;
-		snap[n].path=e->path;
-		snap[n].name=e->fs?e->fs->name:"?";
-		snap[n].drv=(e->fs&&e->fs->drv)?e->fs->drv->name:"?";
+	size_t i,idx,n=0;
+	bool found;
+	char path[FILE_PATH_MAX],name[FILE_NAME_MAX],drv[FILE_NAME_MAX];
+	/*
+	 * One entry at a time: logging allocates so it cannot happen under the
+	 * lock, and a whole snapshot of these buffers would not fit in the
+	 * 4 KiB the build allows a stack frame.
+	 */
+	for(idx=0;;idx++){
+		found=false,i=0;
+		spinlock_lock(&mount_lock);
+		if((l=list_first(fs_mounts)))do{
+			container_val(e,l,mount_entry,list);
+			if(i++!=idx)continue;
+			// copy the strings, not pointers into an entry umount could free
+			strlcpy(path,e->path,sizeof(path));
+			strlcpy(name,e->fs?e->fs->name:"?",sizeof(name));
+			strlcpy(drv,(e->fs&&e->fs->drv)?e->fs->drv->name:"?",sizeof(drv));
+			found=true;
+			break;
+		}while((l=list_next(l)));
+		spinlock_unlock(&mount_lock);
+		if(!found)break;
+		log_info("%s on %s type %s",name,path,drv);
 		n++;
-	}while((l=list_next(l)));
-	spinlock_unlock(&mount_lock);
-	for(i=0;i<n;i++)
-		log_info("%s on %s type %s",snap[i].name,snap[i].path,snap[i].drv);
+	}
 	log_info("%"FMT_S" filesystems mounted",n);
 }
 
@@ -142,7 +154,8 @@ int filesystem_mount(
 	filesystem**out
 ){
 	int r;
-	filesystem*fs;
+	filesystem*fs,*old;
+	void*old_data;
 	fs_driver*drv;
 	mount_entry*e;
 	if(unlikely(!at||!driver))RET(EINVAL);
@@ -153,14 +166,13 @@ int filesystem_mount(
 		free(e);
 		RET(ENAMETOOLONG);
 	}
-	spinlock_lock(&mount_lock);
-	// one filesystem per mount point, umount first to replace it
-	if(unlikely(mount_lookup_locked(e->path))){
-		spinlock_unlock(&mount_lock);
+	// cheap early rejection, re-checked under the lock before inserting
+	if(unlikely((old=filesystem_lookup_mount(e->path)))){
+		// the lookup handed us a reference, give it straight back
+		filesystem_unref(old);
 		free(e);
 		RET(EBUSY);
 	}
-	spinlock_unlock(&mount_lock);
 	if(unlikely(!(fs=filesystem_new()))){
 		free(e);
 		RET(ENOMEM);
@@ -172,21 +184,46 @@ int filesystem_mount(
 	 * Hand the mount point to the driver so it can turn it into its root
 	 * directory. This is also what every later lookup that lands on the
 	 * mount point calls, so the two paths produce identical roots.
+	 *
+	 * The old filesystem is kept until that has succeeded: releasing it
+	 * first and then failing would leave the directory with no filesystem
+	 * at all, and every path below it unreachable.
 	 */
-	if(at->fs)filesystem_unref(at->fs);
+	old=at->fs;
+	old_data=at->userdata;
 	at->fs=fs;
 	at->userdata=NULL;
 	if(drv->fs_mount&&unlikely((r=drv->fs_mount(fs,at))!=0)){
-		at->fs=NULL;
+		at->fs=old;
+		at->userdata=old_data;
 		filesystem_unref(fs);
 		free(e);
 		RET(r);
+	}
+	// the mount succeeded, only now is the old filesystem finished with
+	if(old){
+		if(old->drv&&old->drv->fs_close&&old_data){
+			void*keep=at->userdata;
+			filesystem*keepfs=at->fs;
+			// let the old driver release the state it attached
+			at->fs=old,at->userdata=old_data;
+			old->drv->fs_close(at);
+			at->fs=keepfs,at->userdata=keep;
+		}
+		filesystem_unref(old);
 	}
 	e->fs=fs;
 	// the table holds a reference of its own, independent of any handle
 	filesystem_ref(fs);
 	fs->mount=file_ref(at);
 	spinlock_lock(&mount_lock);
+	// one filesystem per mount point, checked and inserted under one hold
+	if(unlikely(mount_lookup_locked(e->path))){
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		free(e);
+		RET(EBUSY);
+	}
 	list_obj_add(&fs_mounts,&e->list);
 	spinlock_unlock(&mount_lock);
 	if(out)*out=fs;

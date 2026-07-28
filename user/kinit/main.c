@@ -37,6 +37,8 @@
 #define SYS_MREMAP  216
 #define SYS_CLONE   220
 #define SYS_MMAP    222
+// not a Linux number: this kernel answers it, and it writes to a user buffer
+#define SYS_KERNEL_IDENT 65536
 
 static int passed=0,failed=0;
 
@@ -64,7 +66,8 @@ static void test_basic(void){
 }
 
 static void test_heap(void){
-	char*a,*b;
+	char*a,*b,*c;
+	int i;
 	// the heap is brk backed, so this exercises brk and demand paging
 	a=malloc(1024);
 	b=malloc(1024);
@@ -76,8 +79,27 @@ static void test_heap(void){
 		check(a[0]==(char)0xA1&&a[1023]==(char)0xA1,"the first block holds its contents");
 		check(b[0]==(char)0xB2&&b[1023]==(char)0xB2,"the second is not disturbed");
 	}
+	/*
+	 * Every payload has to be 16 byte aligned. A header that is not a whole
+	 * number of alignment units makes every other allocation come out 8 mod
+	 * 16, which breaks any 16 byte access on it.
+	 */
+	check(((uintptr_t)a%16)==0&&((uintptr_t)b%16)==0,"malloc is 16 byte aligned");
 	free(a);
 	free(b);
+	// an alloc/free loop must not lose memory
+	for(i=0;i<64;i++){
+		if(!(c=malloc(4096)))break;
+		free(c);
+	}
+	check(i==64,"repeated alloc and free does not exhaust the heap");
+	// and the same for aligned allocations, which carve out a larger block
+	for(i=0;i<64;i++){
+		if(!(c=memalign(4096,100)))break;
+		if(((uintptr_t)c%4096)!=0)break;
+		free(c);
+	}
+	check(i==64,"repeated memalign and free does not leak");
 }
 
 static void test_mmap(void){
@@ -168,6 +190,36 @@ static void test_fork(void){
 	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
 }
 
+static void test_cow_via_syscall(void){
+	intn_t pid;
+	int i;
+	volatile unsigned char*mem;
+	if(!(mem=do_mmap(PAGE))){
+		check(false,"mmap for the syscall COW test");
+		return;
+	}
+	mem[0]=11;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork for the syscall COW test");
+		return;
+	}
+	if(pid==0){
+		/*
+		 * Have the *kernel* write to the shared page rather than doing
+		 * it directly. The kernel reaches user memory through its own
+		 * mapping of the page, which is writable no matter what the
+		 * user descriptor says, so this only stays private if the copy
+		 * path breaks copy-on-write itself.
+		 */
+		syscall(SYS_KERNEL_IDENT,(uintn_t)mem,PAGE);
+		syscall(SYS_EXIT,0);
+	}
+	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
+	check(mem[0]==11,"a kernel write for the child stays private to the child");
+	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
+}
+
 int main(void){
 	printf("kinit: userspace is running\n");
 	test_basic();
@@ -175,6 +227,7 @@ int main(void){
 	test_mmap();
 	test_mremap();
 	test_fork();
+	test_cow_via_syscall();
 	printf("kinit: %d passed, %d failed\n",passed,failed);
 	return failed==0?0:1;
 }

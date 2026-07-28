@@ -75,6 +75,17 @@ extern page*alloc_pages(unsigned order);
 // kernel/mm/page_alloc.c: release a block obtained from alloc_pages
 extern void free_pages(page*p,unsigned order);
 
+/*
+ * kernel/mm/page_alloc.c: reference counting for shared pages.
+ *
+ * A copy-on-write page is shared between address spaces with different locks,
+ * so the count needs one of its own; these take it. page_ref_dec() returns
+ * the new value, so the caller can free the page when it reaches zero.
+ */
+extern int page_ref_inc(page*p);
+extern int page_ref_dec(page*p);
+extern int page_ref_read(page*p);
+
 // kernel/mm/page_alloc.c: how many pages are free right now
 extern size_t mm_page_free_count(void);
 

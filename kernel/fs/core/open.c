@@ -28,14 +28,25 @@ static int check_mode(file*fo,file_flag flag){
 static int cross_mount(file*fo){
 	int r;
 	filesystem*fs;
+	fs_driver*old;
 	char path[FILE_PATH_MAX];
 	if(fo->type!=FILE_FOLDER)return 0;
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
+	// this hands back a reference, which we either install or release
 	if(!(fs=filesystem_lookup_mount(path)))return 0;
 	// already inside that filesystem, nothing to cross
-	if(fo->fs==fs)return 0;
+	if(fo->fs==fs){
+		filesystem_unref(fs);
+		return 0;
+	}
+	/*
+	 * Let the filesystem we are leaving release whatever it attached to
+	 * this handle. Simply dropping userdata would leak the node the
+	 * driver referenced for us, permanently.
+	 */
+	if((old=file_driver(fo))&&old->fs_close&&fo->userdata)old->fs_close(fo);
 	if(fo->fs)filesystem_unref(fo->fs);
-	fo->fs=filesystem_ref(fs);
+	fo->fs=fs;
 	fo->userdata=NULL;
 	if(fs->drv&&fs->drv->fs_mount&&unlikely((r=fs->drv->fs_mount(fs,fo))!=0))RET(r);
 	return 0;

@@ -45,8 +45,19 @@ static memory_map_flags prot_to_flags(uint32_t prot){
 	if(has_bit(prot,VM_READ))f.num|=MEM_FLAG_READABLE;
 	if(has_bit(prot,VM_WRITE))f.num|=MEM_FLAG_WRITABLE;
 	if(has_bit(prot,VM_EXEC))f.num|=MEM_FLAG_EXECUTABLE;
-	// a region with no access at all still needs to be readable to exist
-	if(f.num==0)f.num=MEM_FLAG_READABLE;
+	/*
+	 * Write implies read at the hardware level: clearing readable clears
+	 * the access flag instead of the permission bits, which turns a
+	 * write-only mapping into an access flag fault nobody handles.
+	 */
+	if(has_bit(prot,VM_WRITE))f.num|=MEM_FLAG_READABLE;
+	return f;
+}
+
+// the read only form of a region's protection, for a shared or COW mapping
+static memory_map_flags prot_to_ro_flags(uint32_t prot){
+	memory_map_flags f=prot_to_flags(prot);
+	f.num&=~MEM_FLAG_WRITABLE;
 	return f;
 }
 
@@ -89,7 +100,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 		 * itself goes when the last sharer lets go of it.
 		 */
 		if(likely(p)){
-			if(--p->refcount<=0)free_page(p);
+			if(page_ref_dec(p)<=0)free_page(p);
 		}
 		if(mm->mapped_pages>0)mm->mapped_pages--;
 	}
@@ -267,7 +278,15 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 			 * becomes a region of its own and the original keeps
 			 * the head.
 			 */
-			if(!(tail=zalloc(sizeof(vm_area))))continue;
+			if(unlikely(!(tail=zalloc(sizeof(vm_area))))){
+				/*
+				 * Reporting success here would tell the caller
+				 * its memory was released when the region is
+				 * still completely intact.
+				 */
+				spinlock_unlock(&mm->lock);
+				RET(ENOMEM);
+			}
 			tail->start=end;
 			tail->end=a->end;
 			tail->prot=a->prot;
@@ -344,15 +363,30 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	return 0;
 }
 
-// the kernel address of a user page, mapping it first when it is missing
-static void*user_page_kaddr(mm_struct*mm,uintn_t addr){
+/*
+ * The kernel address of a user page, mapping it first when it is missing.
+ *
+ * `write` must be set by every caller that intends to modify the page. The
+ * linear map alias this returns is writable no matter what the *user*
+ * descriptor says, so writing through it without breaking copy-on-write
+ * first would silently modify a page another address space still shares.
+ */
+static void*user_page_kaddr(mm_struct*mm,uintn_t addr,bool write){
 	uint8_t lvl;
 	table_desc*d;
 	vm_area*a;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3)
+	a=mm_find_area(mm,va);
+	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3){
+		// a shared page has to become private before it can be written
+		if(write&&a&&has_bit(a->flags,VM_COW)){
+			if(mm_break_cow(mm,a,va)!=0)return NULL;
+			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
+				return NULL;
+		}
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
-	if(!(a=mm_find_area(mm,va)))return NULL;
+	}
+	if(!a)return NULL;
 	if(mm_populate_page(mm,a,va)!=0)return NULL;
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
 	return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
@@ -363,7 +397,7 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 	void*k;
 	if(unlikely(!mm||!src))RET(EINVAL);
 	while(done<len){
-		if(unlikely(!(k=user_page_kaddr(mm,addr+done))))RET(EFAULT);
+		if(unlikely(!(k=user_page_kaddr(mm,addr+done,true))))RET(EFAULT);
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memcpy(k+((addr+done)%PAGE_SIZE),src+done,chunk);
 		done+=chunk;
@@ -376,7 +410,7 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 	void*k;
 	if(unlikely(!mm))RET(EINVAL);
 	while(done<len){
-		if(unlikely(!(k=user_page_kaddr(mm,addr+done))))RET(EFAULT);
+		if(unlikely(!(k=user_page_kaddr(mm,addr+done,true))))RET(EFAULT);
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memzero(k+((addr+done)%PAGE_SIZE),chunk);
 		done+=chunk;
@@ -403,7 +437,7 @@ int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 		// the source has to be inside a readable region
 		if(unlikely(!(a=mm_find_area(mm,src+done))))RET(EFAULT);
 		if(unlikely(!has_bit(a->prot,VM_READ)))RET(EFAULT);
-		if(unlikely(!(k=user_page_kaddr(mm,src+done))))RET(EFAULT);
+		if(unlikely(!(k=user_page_kaddr(mm,src+done,false))))RET(EFAULT);
 		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
 		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
 		done+=chunk;
@@ -421,7 +455,7 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	while(done<len){
 		if(unlikely(!(a=mm_find_area(mm,dst+done))))RET(EFAULT);
 		if(unlikely(!has_bit(a->prot,VM_WRITE)))RET(EFAULT);
-		if(unlikely(!(k=user_page_kaddr(mm,dst+done))))RET(EFAULT);
+		if(unlikely(!(k=user_page_kaddr(mm,dst+done,true))))RET(EFAULT);
 		chunk=MIN(len-done,PAGE_SIZE-((dst+done)%PAGE_SIZE));
 		memcpy(k+((dst+done)%PAGE_SIZE),src+done,chunk);
 		done+=chunk;
@@ -493,7 +527,7 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3))
 		RET(EFAULT);
 	if(unlikely(!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))))RET(EFAULT);
-	if(old->refcount<=1){
+	if(page_ref_read(old)<=1){
 		// sole owner, just restore write access
 		r=mmu_map_virt_to_phy(
 			mm->root,va,page_to_phys(old),PAGE_SIZE,
@@ -515,21 +549,19 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 	}
 	arm_inv_tlb_page_el1(va);
 	// one fewer sharer of the original
-	old->refcount--;
+	page_ref_dec(old);
 	return 0;
 }
 
 // map a page read only into both address spaces and count the extra sharer
 static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 	int r;
-	memory_map_flags ro={.num=MEM_FLAG_READABLE};
-	if(has_bit(a->prot,VM_EXEC))ro.num|=MEM_FLAG_EXECUTABLE;
 	r=mmu_map_virt_to_phy(
 		dst->root,va,page_to_phys(p),PAGE_SIZE,
-		prot_to_type(a->prot),ro
+		prot_to_type(a->prot),prot_to_ro_flags(a->prot)
 	);
 	if(unlikely(r!=0))RET(r);
-	p->refcount++;
+	page_ref_inc(p);
 	dst->mapped_pages++;
 	return 0;
 }
@@ -543,7 +575,6 @@ mm_struct*mm_clone(mm_struct*src){
 	page*p;
 	vm_area*n;
 	mm_struct*dst;
-	memory_map_flags ro={.num=MEM_FLAG_READABLE};
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
 	dst->brk_start=src->brk_start;
@@ -581,10 +612,9 @@ mm_struct*mm_clone(mm_struct*src){
 				 * otherwise it could modify a page the child
 				 * is still sharing.
 				 */
-				if(has_bit(a->prot,VM_EXEC))ro.num|=MEM_FLAG_EXECUTABLE;
 				mmu_map_virt_to_phy(
 					src->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(a->prot),ro
+					prot_to_type(a->prot),prot_to_ro_flags(a->prot)
 				);
 				arm_inv_tlb_page_el1(va);
 			}else{
@@ -593,7 +623,7 @@ mm_struct*mm_clone(mm_struct*src){
 					prot_to_type(a->prot),prot_to_flags(a->prot)
 				);
 				if(r!=0)continue;
-				p->refcount++;
+				page_ref_inc(p);
 				dst->mapped_pages++;
 			}
 		}
@@ -623,7 +653,11 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 			mmu_map_virt_to_phy(
 				mm->root,va,page_to_phys(p),PAGE_SIZE,
-				prot_to_type(prot),prot_to_flags(prot)
+				prot_to_type(prot),
+				// a shared page stays read only whatever was asked for
+				has_bit(a->flags,VM_COW)?
+					prot_to_ro_flags(prot):
+					prot_to_flags(prot)
 			);
 			arm_inv_tlb_page_el1(va);
 		}
@@ -633,18 +667,26 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 }
 
 // move every backed page of a range to a new address, dropping the old one
-static void move_pages(mm_struct*mm,uintn_t from,uintn_t to,size_t len,uint32_t prot){
+static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len){
 	uintn_t off;
 	uint8_t lvl;
 	table_desc*d;
 	page*p;
+	/*
+	 * A page that is still shared copy-on-write has to stay read only at
+	 * its new address too, otherwise the first write there would land in
+	 * the page the other address space is still using without ever taking
+	 * a permission fault.
+	 */
+	bool cow=has_bit(a->flags,VM_COW);
 	for(off=0;off<len;off+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl)))continue;
 		if(!d->valid||lvl!=3)continue;
 		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 		if(mmu_map_virt_to_phy(
 			mm->root,to+off,page_to_phys(p),PAGE_SIZE,
-			prot_to_type(prot),prot_to_flags(prot)
+			prot_to_type(a->prot),
+			cow?prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
 		)!=0)continue;
 		// the page itself is reused, so only the old mapping goes
 		mmu_unmap_virt(mm->root,from+off,PAGE_SIZE);
@@ -658,39 +700,41 @@ uintn_t mm_remap_area(
 	uintn_t old_addr,size_t old_len,
 	size_t new_len,bool may_move
 ){
-	vm_area*a;
+	vm_area*a,copy;
 	uintn_t addr;
-	uint32_t prot,flags;
-	file*backing;
-	off_t offset;
 	if(unlikely(!mm||old_len==0||new_len==0))return 0;
 	old_addr=round_down(old_addr,PAGE_SIZE);
 	old_len=round_up(old_len,PAGE_SIZE);
 	new_len=round_up(new_len,PAGE_SIZE);
 	if(unlikely(!(a=mm_find_area(mm,old_addr))))return 0;
-	prot=a->prot;
-	flags=a->flags;
-	backing=a->backing;
-	offset=a->offset;
+	// take a copy, the region can be split or freed under us below
+	copy=*a;
 	// shrinking never has to move, just give the tail back
 	if(new_len<=old_len){
 		if(new_len<old_len)
 			mm_unmap_area(mm,old_addr+new_len,old_len-new_len);
 		return old_addr;
 	}
-	// growing in place works when nothing else is in the way
-	if(!mm_find_area(mm,old_addr+old_len)){
+	/*
+	 * Growing in place needs the *whole* new tail to be free. Probing a
+	 * single address was not enough: mm_map_area() starts by unmapping the
+	 * range it is about to claim, so a neighbour a little further up was
+	 * silently destroyed.
+	 */
+	if(mm_find_free_area(mm,old_addr+old_len,new_len-old_len)==old_addr+old_len){
 		if(mm_map_area(
 			mm,old_addr+old_len,new_len-old_len,
-			prot,flags,backing,
-			offset+(off_t)old_len
+			copy.prot,copy.flags,copy.backing,
+			copy.offset+(off_t)old_len
 		)==0)return old_addr;
 	}
 	if(!may_move)return 0;
 	// otherwise place it somewhere it fits and carry the pages across
 	if(unlikely(!(addr=mm_find_free_area(mm,0,new_len))))return 0;
-	if(unlikely(mm_map_area(mm,addr,new_len,prot,flags,backing,offset)!=0))return 0;
-	move_pages(mm,old_addr,addr,old_len,prot);
+	if(unlikely(mm_map_area(
+		mm,addr,new_len,copy.prot,copy.flags,copy.backing,copy.offset
+	)!=0))return 0;
+	if((a=mm_find_area(mm,old_addr)))move_pages(mm,a,old_addr,addr,old_len);
 	mm_unmap_area(mm,old_addr,old_len);
 	return addr;
 }

@@ -66,9 +66,25 @@ static tmpfs_node*node_ref(tmpfs_node*n){
 	return n;
 }
 
+static void node_unref(tmpfs_node*n);
+
 static void node_free(tmpfs_node*n){
 	size_t i;
+	list*l,*x;
 	if(unlikely(!n))return;
+	/*
+	 * A directory owns a reference on each child, so releasing it has to
+	 * release them too. Without this, unmounting a filesystem freed only
+	 * its root and leaked the entire tree below, leaving every child with
+	 * a dangling parent pointer.
+	 */
+	if((l=list_first(n->children)))do{
+		x=list_next(l);
+		container_val(c,l,tmpfs_node,node);
+		list_obj_strip(&n->children,&c->node);
+		c->parent=NULL;
+		node_unref(c);
+	}while((l=x));
 	if(n->pages){
 		for(i=0;i<n->page_slots;i++)
 			if(n->pages[i])free_page(n->pages[i]);
@@ -167,6 +183,7 @@ static tmpfs_node*file_node(file*fo){
 
 // attach a node to a file handle, taking a reference for it
 static void attach(file*fo,tmpfs_node*n){
+	// the caller holds sb->lock, or a reference of its own
 	fo->userdata=node_ref(n);
 	fo->type=n->type;
 	fo->mode=n->mode;
@@ -210,11 +227,21 @@ static int tmpfs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
 	if(unlikely(!sb||!(dir=file_node(parent))))RET(EBADF);
 	spinlock_lock(&sb->lock);
-	n=node_lookup(dir,name);
+	/*
+	 * Reference it before dropping the lock. A concurrent remove in that
+	 * window would otherwise drop the last reference and free the node
+	 * before attach() got to increment it.
+	 */
+	if((n=node_lookup(dir,name)))node_ref(n);
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!n))RET(ENOENT);
-	if(unlikely(!(fo=file_new_child(parent,name,n->type))))RET(ENOMEM);
+	if(unlikely(!(fo=file_new_child(parent,name,n->type)))){
+		node_unref(n);
+		RET(ENOMEM);
+	}
 	attach(fo,n);
+	// attach took its own reference, release the lookup's
+	node_unref(n);
 	*out=fo;
 	return 0;
 }
@@ -240,18 +267,30 @@ static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mod
 	n->parent=dir;
 	list_obj_add(&dir->children,&n->node);
 	sb->nodes++;
+	// hold it across the unlock, same race as in tmpfs_open
+	node_ref(n);
 	spinlock_unlock(&sb->lock);
-	if(unlikely(!(fo=file_new_child(parent,name,type))))RET(ENOMEM);
+	if(unlikely(!(fo=file_new_child(parent,name,type)))){
+		node_unref(n);
+		RET(ENOMEM);
+	}
 	attach(fo,n);
+	node_unref(n);
 	*out=fo;
 	return 0;
 }
 
 static int tmpfs_close(file*fo){
 	tmpfs_node*n;
+	tmpfs_super*sb=file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
-	if((n=file_node(fo)))node_unref(n);
+	n=file_node(fo);
 	fo->userdata=NULL;
+	if(!n)return 0;
+	// the count is shared with every other handle and with the tree
+	if(sb)spinlock_lock(&sb->lock);
+	node_unref(n);
+	if(sb)spinlock_unlock(&sb->lock);
 	return 0;
 }
 
