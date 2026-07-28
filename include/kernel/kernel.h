@@ -6,6 +6,15 @@ extern "C"{
 #define VIRT_KERNEL_START (UINTN_MAX<<PHY_ADDR_BITS)
 #define VIRT_KERNEL_SIZE  SIZE_1GB
 #define VIRT_KERNEL_END   (VIRT_KERNEL_START+VIRT_KERNEL_SIZE)
+/*
+ * The vmalloc window sits in the level 0 slot right after the one holding the
+ * kernel image, which nothing else touches. Addresses here are backed by
+ * non contiguous pages populated on first touch, so they are only valid
+ * through the MMU and never appear in the linear map.
+ */
+#define VIRT_VMALLOC_START (VIRT_KERNEL_START+SIZE_512GB)
+#define VIRT_VMALLOC_SIZE  SIZE_512GB
+#define VIRT_VMALLOC_END   (VIRT_VMALLOC_START+VIRT_VMALLOC_SIZE)
 #define VIRT_MEMORY_START (UINTN_MAX<<(PHY_ADDR_BITS-1))
 #define VIRT_MEMORY_END   (UINTN_MAX<<(PHY_ADDR_BITS-2))
 #define VIRT_MEMORY_SIZE  (VIRT_MEMORY_END-VIRT_MEMORY_START)

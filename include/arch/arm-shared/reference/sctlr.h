@@ -107,7 +107,16 @@ FUNC_RW_ELSS_SYSREG(sctlr,sctlr_data)
 		return arm_read_sctlr_##_el().M;\
 	}\
 	header_func force_inline void arm_inv_tlb_##_el(void){\
+		/*
+		 * The store that changed the descriptor has to be visible to
+		 * the table walker before the invalidate, and the invalidate
+		 * has to complete before the next translation. Without these
+		 * barriers a stale entry can survive a page table update.
+		 */\
+		asm volatile("dsb ishst");\
 		asm volatile("tlbi "#_tlbi);\
+		asm volatile("dsb ish");\
+		asm volatile("isb");\
 	}\
 	DECL_EL_EN(data_cache,_el,C)\
 	DECL_EL_EN(ins_cache,_el,I)\

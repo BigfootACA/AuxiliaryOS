@@ -6,6 +6,8 @@ target-kernel-mm += $(O)/kernel/mm/uefi.c.o
 target-kernel-mm += $(O)/kernel/mm/early.c.o
 target-kernel-mm += $(O)/kernel/mm/page_alloc.c.o
 target-kernel-mm += $(O)/kernel/mm/slab.c.o
+target-kernel-mm += $(O)/kernel/mm/fault.c.o
+target-kernel-mm += $(O)/kernel/mm/vmalloc.c.o
 target-kernel-mm += $(O)/kernel/mm/heap.c.o
 target-kernel-mm += $(O)/kernel/mm/selftest.c.o
 $(O)/kernel/mm/builtin.a: $(target-kernel-mm)

@@ -30,6 +30,7 @@
 #include<kernel/kernel.h>
 #include<kernel/debugging.h>
 #include<kernel/spinlock.h>
+#include<kernel/fault.h>
 
 #define FMT_ADR "0x%016"FMT_H64
 
@@ -146,7 +147,10 @@ static void print_iss(cpu_context_aarch64*cpu){
 	const char*abort=NULL;
 	esr_iss_fsc fsc;
 	switch(cpu->esr_data.EC){
+		// a fault from EL0 has to print its reason too
+		case ESR_EC_LOW_EL_INS_ABRT:
 		case ESR_EC_CUR_EL_INS_ABRT:fsc=cpu->esr_data.ISS.ins_abrt.IFSC;break;
+		case ESR_EC_LOW_EL_DATA_ABRT:
 		case ESR_EC_CUR_EL_DATA_ABRT:fsc=cpu->esr_data.ISS.data_abrt.DFSC;break;
 		default:return;
 	}
@@ -212,5 +216,11 @@ static bool proc_break(exception_type type,cpu_context*ctx){
 void trap_handler(exception_type type,cpu_context*ctx){
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
 	if(proc_break(type,ctx))return;
+	/*
+	 * Give the memory manager a chance before declaring the fault fatal.
+	 * A translation fault in the vmalloc window is resolved by allocating
+	 * and mapping a page, and the faulting instruction is simply retried.
+	 */
+	if(mm_handle_fault(ctx))return;
 	fatal_exception(type,ctx);
 }

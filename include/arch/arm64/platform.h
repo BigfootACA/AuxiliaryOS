@@ -62,6 +62,13 @@ extern void arm_write_cntv_cval(uintn_t);
 extern void arm_write_cntvoff(uintn_t);
 extern void arm_inv_data_cache_by_mva(uintn_t val);
 extern void arm_clean_data_cache_by_mva(uintn_t val);
+/*
+ * Invalidate one page, or one address space, of the EL1 regime across the
+ * inner shareable domain. The fault path uses the per page form: flushing the
+ * whole TLB for every page it populates would be ruinous.
+ */
+extern void arm_inv_tlb_page_el1(uintn_t virt);
+extern void arm_inv_tlb_asid_el1(uintn_t asid);
 extern void arm_clean_data_cache_to_pou_by_mva(uintn_t val);
 extern void arm_clean_inv_data_cache_by_mva(uintn_t val);
 extern void arm_inv_ins_cache_to_pou_by_mva(uintn_t val);

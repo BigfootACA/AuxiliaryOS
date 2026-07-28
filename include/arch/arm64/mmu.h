@@ -114,6 +114,9 @@ static_assert(PAGE_SIZE==0x1000,"page size mismatch");
 
 #if defined(HAVE_mmu_table)
 extern mmu_table mmu_tbl;
+// the two roots built at boot: identity map and the kernel virtual map
+extern mmu_table*mmu_linear_table;
+extern mmu_table*mmu_virtual_table;
 #endif
 #if defined(HAVE_size_t)
 extern size_t mmu_tbl_size;

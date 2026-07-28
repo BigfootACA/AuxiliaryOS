@@ -22,6 +22,7 @@
 #include<readable.h>
 #include<kernel/log.h>
 #include<kernel/cache.h>
+#include<kernel/spinlock.h>
 #include<kernel/memory.h>
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
@@ -37,6 +38,9 @@ mmu_table*mmu_linear_table=NULL;
 mmu_table*mmu_virtual_table=NULL;
 tcr_data arm64_default_tcr;
 mair_data arm64_default_mair;
+
+// guards the static mmu_tbl pool bitmap, which several cpus can allocate from
+static spinlock mmu_tbl_lock=spinlock_initiator;
 
 static tcr_data setup_tcr(uintn_t bits){
 	tcr_data tcr;
@@ -123,7 +127,13 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 	if(level)*level=0;
 	ttbr_data ttbr=arm_read_ttbr_el1(va.ttbr_sel);
 	if(!ttbr.pointer)return NULL;
-	uintn_t ptr=ttbr.value;
+	/*
+	 * BADDR is bits 47:1 of the register, so the table address is
+	 * BADDR<<1. Using the raw value only worked while CnP and ASID were
+	 * both zero, and would walk garbage the moment a user process gets an
+	 * ASID in TTBR0.
+	 */
+	uintn_t ptr=((uintn_t)ttbr.BADDR)<<1;
 	while(lvl<=3){
 		mmu_table*tbl=(void*)mm_phys_to_virt(ptr);
 		if(!tbl||tbl==(void*)UINTN_MAX)return NULL;
@@ -140,16 +150,20 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 }
 
 mmu_table*mmu_alloc_tbl(void){
-	mmu_table*ret;
+	mmu_table*ret=NULL;
 	size_t i,tbl_cnt,tbl_max;
 	tbl_cnt=mmu_tbl_size/sizeof(mmu_table);
 	tbl_max=(sizeof(mmu_tbl_usage)<<3);
+	// several cpus can build page tables at once, the bitmap needs a lock
+	spinlock_lock(&mmu_tbl_lock);
 	if(tbl_cnt<=tbl_max)for(i=0;i<tbl_cnt;i++){
 		if((mmu_tbl_usage>>i)&1)continue;
 		mmu_tbl_usage|=BIT(i);
 		ret=&(&mmu_tbl)[i];
-		goto found;
+		break;
 	}
+	spinlock_unlock(&mmu_tbl_lock);
+	if(ret)goto found;
 	if(unlikely(!mm_heap_is_initialized()))EPRET(ENOMEM);
 	ret=memalign(PAGE_SIZE,PAGE_SIZE);
 	if(unlikely(!ret))EPRET(ENOMEM);
@@ -166,8 +180,14 @@ void mmu_free_tbl(mmu_table*tbl){
 		if(WARN_ON(off<0||off%sizeof(mmu_table)!=0))return;
 		size_t index=off/sizeof(mmu_table);
 		if(WARN_ON(index>=(sizeof(mmu_tbl_usage)<<3)))return;
-		if(WARN_ON(!((mmu_tbl_usage>>index)&1)))return;
+		spinlock_lock(&mmu_tbl_lock);
+		if(!((mmu_tbl_usage>>index)&1)){
+			spinlock_unlock(&mmu_tbl_lock);
+			WARN_ON(true);
+			return;
+		}
 		mmu_tbl_usage&=~BIT(index);
+		spinlock_unlock(&mmu_tbl_lock);
 	}else if(likely(mm_heap_is_initialized())){
 		mm_mem_free(tbl);
 	}else warning("No free mmu table method");

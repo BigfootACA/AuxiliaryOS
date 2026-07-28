@@ -25,7 +25,9 @@
 #include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
+#include<kernel/context.h>
 #include<kernel/page.h>
+#include<kernel/fault.h>
 
 static size_t passed=0,failed=0;
 
@@ -270,6 +272,128 @@ static void test_page_align(void){
 	}else check(false,"mm_mem_alloc_pages");
 }
 
+static void test_vmalloc(void){
+	unsigned char*p;
+	size_t i,pages=8,free_before,cycle1,cycle2;
+	uint64_t faults_before,faults_after;
+	fault_info fi;
+	free_before=mm_page_free_count();
+	faults_before=mm_fault_count();
+	if(!(p=vmalloc(pages*PAGE_SIZE))){
+		check(false,"vmalloc a multi page region");
+		return;
+	}
+	check(((uintn_t)p%PAGE_SIZE)==0,"vmalloc returns a page aligned address");
+	check(
+		(uintn_t)p>=VIRT_VMALLOC_START&&(uintn_t)p<VIRT_VMALLOC_END,
+		"vmalloc returns an address inside the vmalloc window"
+	);
+	/*
+	 * Nothing is mapped yet: reserving a range must not have consumed a
+	 * single page. This is the whole point of a fault driven vmalloc.
+	 */
+	check(mm_page_free_count()==free_before,"reserving costs no pages");
+	check(vmalloc_populated()==0,"a fresh reservation is unpopulated");
+	// touch one byte per page, each has to take exactly one fault
+	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
+	faults_after=mm_fault_count();
+	check(
+		faults_after-faults_before==pages,
+		"one fault populated each page"
+	);
+	check(
+		vmalloc_populated()==pages*PAGE_SIZE,
+		"exactly one page was populated per touched page"
+	);
+	/*
+	 * More pages than that left the allocator, because mapping a fresh
+	 * region also has to allocate the page tables that describe it. Only
+	 * the data pages are accounted as populated.
+	 */
+	check(
+		mm_page_free_count()<=free_before-pages,
+		"the data pages plus their page tables were allocated"
+	);
+	// write the whole range and read it back, the mapping must be real
+	memset(p,0x3C,pages*PAGE_SIZE);
+	for(i=0;i<pages*PAGE_SIZE;i++)if(p[i]!=0x3C)break;
+	check(i==pages*PAGE_SIZE,"the populated range holds its contents");
+	// touching an already populated page must not fault again
+	faults_before=mm_fault_count();
+	p[0]=0x11;
+	check(mm_fault_count()==faults_before,"a populated page does not fault again");
+	vfree(p);
+	check(vmalloc_populated()==0,"vfree released every populated page");
+	cycle1=mm_page_free_count();
+	/*
+	 * Run the whole cycle again. Page tables that the first round created
+	 * may legitimately still be cached, but a second identical round must
+	 * end exactly where the first one did, which is what proves neither
+	 * the data pages nor the tables leak.
+	 */
+	if((p=vmalloc(pages*PAGE_SIZE))){
+		for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
+		vfree(p);
+		cycle2=mm_page_free_count();
+		check(cycle2==cycle1,"repeating the cycle leaks nothing");
+	}else check(false,"vmalloc a second time");
+	/*
+	 * An address in the window that nobody reserved must be refused, so it
+	 * still reaches the fatal path instead of being quietly populated.
+	 */
+	memzero(&fi,sizeof(fi));
+	fi.addr=VIRT_VMALLOC_END-PAGE_SIZE;
+	fi.kind=FAULT_TRANSLATION;
+	check(!mm_vmalloc_fault(&fi),"an unreserved vmalloc address is not populated");
+	// and a fault from user mode must never be served from this window
+	if((p=vmalloc(PAGE_SIZE))){
+		memzero(&fi,sizeof(fi));
+		fi.addr=(uintn_t)p;
+		fi.kind=FAULT_TRANSLATION;
+		fi.user=true;
+		check(!mm_vmalloc_fault(&fi),"a user fault is not served from vmalloc");
+		// a permission fault is not ours either, only a missing translation
+		fi.user=false;
+		fi.kind=FAULT_PERMISSION;
+		check(!mm_vmalloc_fault(&fi),"a permission fault is not served from vmalloc");
+		vfree(p);
+	}else check(false,"vmalloc a single page");
+}
+
+static void test_vzalloc(void){
+	unsigned char*p;
+	size_t i,len=3*PAGE_SIZE;
+	bool zero=true;
+	if(!(p=vzalloc(len))){
+		check(false,"vzalloc");
+		return;
+	}
+	for(i=0;i<len;i++)if(p[i]!=0)zero=false;
+	check(zero,"vzalloc returns zeroed memory");
+	vfree(p);
+}
+
+static void test_vmalloc_many(void){
+	void*p[8];
+	size_t i,free_before=mm_page_free_count();
+	bool ok=true;
+	// several live reservations must not overlap each other
+	for(i=0;i<ARRAYLEN(p);i++){
+		if(!(p[i]=vmalloc((i+1)*PAGE_SIZE))){
+			ok=false;
+			break;
+		}
+		memset(p[i],(int)i+1,(i+1)*PAGE_SIZE);
+	}
+	check(ok,"several reservations coexist");
+	if(ok)for(i=0;i<ARRAYLEN(p);i++)
+		if(*(unsigned char*)p[i]!=(unsigned char)(i+1))
+			ok=false;
+	check(ok,"reservations do not overlap");
+	for(i=0;i<ARRAYLEN(p);i++)if(p[i])vfree(p[i]);
+	check(mm_page_free_count()==free_before,"freeing them all conserves pages");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -290,8 +414,12 @@ void mm_self_test(void){
 	test_buddy_merge();
 	test_slab();
 	test_page_align();
+	test_vmalloc();
+	test_vzalloc();
+	test_vmalloc_many();
 	mm_page_dump();
 	mm_slab_dump();
+	vmalloc_dump();
 	log_info(
 		"=== memory management self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed
