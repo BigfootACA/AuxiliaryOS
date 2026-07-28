@@ -108,6 +108,12 @@ struct task{
 	// entry point and stack of the user image, once one has been loaded
 	uintn_t user_entry;
 	uintn_t user_stack;
+	/*
+	 * The trap frame of the syscall currently being serviced, or NULL.
+	 * fork needs it: the child has to resume from exactly where its parent
+	 * trapped, with a different value in x0.
+	 */
+	cpu_context*trap_ctx;
 	// tasks blocked in task_join waiting for this one to exit
 	wait_queue exited;
 	// set by the scheduler tick to ask for a reschedule
@@ -255,6 +261,14 @@ extern task*user_task_create(const char*name,const char*path);
 extern int user_task_run(const char*name,const char*path);
 
 /*
+ * kernel/task/user.c: duplicate the calling user task.
+ *
+ * Returns the child's pid in the parent and 0 in the child, which resumes
+ * from the same trap frame. The address space is shared copy-on-write.
+ */
+extern intn_t task_fork(void);
+
+/*
  * kernel/arch/<arch>/kernel/user.S: drop to EL0.
  *
  * Never returns: the task leaves through a syscall or a fatal fault. The
@@ -262,6 +276,11 @@ extern int user_task_run(const char*name,const char*path);
  * syscall builds its context on this task's own kernel stack.
  */
 extern noreturn void arch_enter_user(uintn_t entry,uintn_t stack);
+#endif
+
+#if defined(HAVE_cpu_context)
+// kernel/arch/<arch>/kernel/user.S: return to EL0 with an exact register state
+extern noreturn void arch_user_return(cpu_context*ctx);
 #endif
 #ifdef __cplusplus
 }

@@ -43,6 +43,23 @@ typedef struct mm_struct mm_struct;
 #define VM_GROWSDOWN BIT(11) // a stack, may extend downwards on fault
 #define VM_FIXED     BIT(12) // the caller demanded this exact address
 
+/*
+ * The region's pages are shared copy-on-write with another address space.
+ * They are mapped read only in every sharer regardless of prot, so the first
+ * write takes a permission fault and gets a private copy.
+ */
+#define VM_COW       BIT(13)
+
+// PROT_* and MAP_* as userspace passes them to mmap
+#define PROT_NONE   0x0
+#define PROT_READ   0x1
+#define PROT_WRITE  0x2
+#define PROT_EXEC   0x4
+#define MAP_SHARED    0x01
+#define MAP_PRIVATE   0x02
+#define MAP_FIXED     0x10
+#define MAP_ANONYMOUS 0x20
+
 #if defined(HAVE_list)&&defined(HAVE_uintn_t)&&defined(HAVE_off_t)&&defined(HAVE_file)
 struct vm_area{
 	list node;
@@ -141,6 +158,31 @@ extern int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len);
 
 // kernel/mm/vma.c: log every region
 extern void mm_dump(mm_struct*mm);
+
+/*
+ * kernel/mm/vma.c: duplicate an address space for fork.
+ *
+ * Private regions are shared copy-on-write: the pages are mapped read only
+ * in both parent and child and their reference counts bumped, so the first
+ * write on either side takes a permission fault and gets its own copy.
+ */
+extern mm_struct*mm_clone(mm_struct*src);
+
+// kernel/mm/vma.c: give a copy-on-write page its own copy, for the fault path
+extern int mm_break_cow(mm_struct*mm,vm_area*area,uintn_t addr);
+
+// kernel/mm/vma.c: change the protection of an existing range
+extern int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot);
+
+// kernel/mm/vma.c: move a mapping, growing or shrinking it
+extern uintn_t mm_remap_area(
+	mm_struct*mm,
+	uintn_t old_addr,size_t old_len,
+	size_t new_len,bool may_move
+);
+
+// kernel/mm/vma.c: how many pages this address space has mapped
+extern size_t mm_mapped_pages(mm_struct*mm);
 
 #if defined(HAVE_fault_info)
 // kernel/mm/vma.c: resolve a fault against the current address space

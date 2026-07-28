@@ -76,6 +76,9 @@ static int kernel_init_task(void*arg){
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
 	log_info("root filesystem contents:");
 	list_root();
+	// hand over to the userspace init, if the root filesystem has one
+	if(user_task_run("init","/init")!=0)
+		log_warn("no userspace init started: %s",strerr);
 	sched_dump();
 	return 0;
 }

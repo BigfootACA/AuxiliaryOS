@@ -13,6 +13,11 @@
  *
  */
 
+// context.h first, it is what gives cpu_context its arm64 view
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<context.h>
 #include"task.h"
 // task.h sets the shared "task" tag, this file logs about user processes
 #undef LOG_PREFIX
@@ -93,4 +98,62 @@ int user_task_run(const char*name,const char*path){
 	if(unlikely(!(t=user_task_create(name,path))))RET(errno?:ENOMEM);
 	if(unlikely((r=task_start(t))!=0))RET(r);
 	return 0;
+}
+
+/*
+ * Body of a forked child. It resumes from the trap frame its parent was in
+ * when it called fork, with x0 already set to 0, so the child returns from
+ * the syscall exactly as the parent does.
+ */
+static int fork_child_entry(void*arg){
+	cpu_context ctx;
+	task*t=task_current();
+	if(unlikely(!arg))return -EINVAL;
+	// take a private copy so the heap block can go before we leave for EL0
+	memcpy(&ctx,arg,sizeof(ctx));
+	free(arg);
+	if(unlikely(!t||!t->mm))return -EINVAL;
+	mm_activate(t->mm);
+	arch_user_return(&ctx);
+	return 0;
+}
+
+intn_t task_fork(void){
+	int r;
+	task*parent=task_current(),*child;
+	cpu_context*saved;
+	mm_struct*mm;
+	if(unlikely(!parent||!parent->mm))return -EINVAL;
+	// only a task that is inside a syscall has a frame to duplicate
+	if(unlikely(!parent->trap_ctx))return -EINVAL;
+	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context)))))return -ENOMEM;
+	memcpy(saved,parent->trap_ctx,sizeof(cpu_context));
+	// this is what makes fork return 0 in the child and a pid in the parent
+	saved->arm64.x0=0;
+	if(unlikely(!(mm=mm_clone(parent->mm)))){
+		mm_mem_free(saved);
+		return -ENOMEM;
+	}
+	child=task_create_kernel_ex(
+		"forked",fork_child_entry,saved,
+		parent->priority,true
+	);
+	if(unlikely(!child)){
+		mm_unref(mm);
+		mm_mem_free(saved);
+		return -ENOMEM;
+	}
+	child->mm=mm;
+	child->scope=TASK_USER;
+	child->user_entry=parent->user_entry;
+	child->user_stack=parent->user_stack;
+	if(unlikely((r=task_start(child))!=0)){
+		child->mm=NULL;
+		mm_unref(mm);
+		task_free(child);
+		mm_mem_free(saved);
+		return -r;
+	}
+	log_debug("task %"FMT_64" forked into %"FMT_64,parent->pid,child->pid);
+	return (intn_t)child->pid;
 }

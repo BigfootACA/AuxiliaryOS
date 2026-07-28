@@ -1,6 +1,6 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
 include $(TOPDIR)/user/libc/Makefile
-include $(TOPDIR)/user/init/Makefile
+include $(TOPDIR)/user/kinit/Makefile
 target-user += $(O)/user/start.c.o
 target-flags-user += -DUSER
 user: $(target-user)

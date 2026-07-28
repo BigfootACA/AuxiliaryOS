@@ -12,6 +12,7 @@
 #include<limits.h>
 #include<kernel/asm.h>
 #include<kernel/kernel.h>
+#include<context.h>
 
 .section .text,"ax"
 
@@ -78,3 +79,60 @@ DECL_ASM_FUNC(arch_enter_user)
 	isb
 	eret
 END_ASM_FUNC(arch_enter_user)
+
+/*
+ * noreturn void arch_user_return(cpu_context*ctx)
+ *
+ * Return to EL0 with the exact register state held in ctx. This is the same
+ * epilogue the exception vector runs, made callable so that a freshly forked
+ * child can resume from its parent's trap frame rather than from a fresh
+ * entry point.
+ */
+DECL_ASM_FUNC(arch_user_return)
+	mov x27, x0
+
+	ldr x1, [x27, #CTX_OFF_ELR]
+	msr elr_el1, x1
+	ldr x1, [x27, #CTX_OFF_SPSR]
+	msr spsr_el1, x1
+	ldr x1, [x27, #CTX_OFF_SP]
+	msr sp_el0, x1
+
+	ldp q0,  q1,  [x27, #CTX_OFF_Q(0)]
+	ldp q2,  q3,  [x27, #CTX_OFF_Q(2)]
+	ldp q4,  q5,  [x27, #CTX_OFF_Q(4)]
+	ldp q6,  q7,  [x27, #CTX_OFF_Q(6)]
+	ldp q8,  q9,  [x27, #CTX_OFF_Q(8)]
+	ldp q10, q11, [x27, #CTX_OFF_Q(10)]
+	ldp q12, q13, [x27, #CTX_OFF_Q(12)]
+	ldp q14, q15, [x27, #CTX_OFF_Q(14)]
+	ldp q16, q17, [x27, #CTX_OFF_Q(16)]
+	ldp q18, q19, [x27, #CTX_OFF_Q(18)]
+	ldp q20, q21, [x27, #CTX_OFF_Q(20)]
+	ldp q22, q23, [x27, #CTX_OFF_Q(22)]
+	ldp q24, q25, [x27, #CTX_OFF_Q(24)]
+	ldp q26, q27, [x27, #CTX_OFF_Q(26)]
+	ldp q28, q29, [x27, #CTX_OFF_Q(28)]
+	ldp q30, q31, [x27, #CTX_OFF_Q(30)]
+
+	ldp x2,  x3,  [x27, #CTX_OFF_X(2)]
+	ldp x4,  x5,  [x27, #CTX_OFF_X(4)]
+	ldp x6,  x7,  [x27, #CTX_OFF_X(6)]
+	ldp x8,  x9,  [x27, #CTX_OFF_X(8)]
+	ldp x10, x11, [x27, #CTX_OFF_X(10)]
+	ldp x12, x13, [x27, #CTX_OFF_X(12)]
+	ldp x14, x15, [x27, #CTX_OFF_X(14)]
+	ldp x16, x17, [x27, #CTX_OFF_X(16)]
+	ldp x18, x19, [x27, #CTX_OFF_X(18)]
+	ldp x20, x21, [x27, #CTX_OFF_X(20)]
+	ldp x22, x23, [x27, #CTX_OFF_X(22)]
+	ldp x24, x25, [x27, #CTX_OFF_X(24)]
+	ldp x28, x29, [x27, #CTX_OFF_X(28)]
+	ldr x30,      [x27, #CTX_OFF_X(30)]
+	ldp x0,  x1,  [x27, #CTX_OFF_X(0)]
+	// x27 is the base pointer, so it has to be the last thing restored
+	ldp x26, x27, [x27, #CTX_OFF_X(26)]
+	dsb sy
+	isb
+	eret
+END_ASM_FUNC(arch_user_return)

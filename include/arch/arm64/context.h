@@ -22,6 +22,7 @@
 #define CTX_OFF_SP     (CTX_OFF_ARM64+0xF8)
 #define CTX_OFF_Q(_n)  (CTX_OFF_ARM64+0x100+((_n)*16))
 #define CTX_OFF_ELR    (CTX_OFF_ARM64+0x300)
+#define CTX_OFF_SPSR   (CTX_OFF_ARM64+0x308)
 
 #ifndef _ASM_FILE
 typedef struct cpu_context_aarch64 cpu_context_arm64;
