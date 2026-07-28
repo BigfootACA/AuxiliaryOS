@@ -20,10 +20,12 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<list.h>
 #include<readable.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
+#include<kernel/page.h>
 
 static size_t passed=0,failed=0;
 
@@ -147,6 +149,127 @@ static void test_usage(void){
 	check(freed==before,"heap usage shrinks back on free");
 }
 
+static void test_pages(void){
+	page*p,*q;
+	unsigned order;
+	size_t before,after;
+	// an invalid order must be refused rather than wrapping the free lists
+	check(alloc_pages(MAX_ORDER)==NULL,"alloc_pages(MAX_ORDER) rejected");
+	before=mm_page_free_count();
+	if(!(p=alloc_page())){
+		check(false,"alloc a single page");
+		return;
+	}
+	check(mm_page_free_count()==before-1,"one page leaves the free pool");
+	// every conversion has to round trip, kfree depends on virt_to_page
+	check(virt_to_page(page_to_virt(p))==p,"virt_to_page round trips");
+	check(phys_to_page(page_to_phys(p))==p,"phys_to_page round trips");
+	check(pfn_to_page(page_to_pfn(p))==p,"pfn_to_page round trips");
+	check(((uintn_t)page_to_virt(p)%PAGE_SIZE)==0,"a page is page aligned");
+	memset(page_to_virt(p),0x5A,PAGE_SIZE);
+	free_page(p);
+	check(mm_page_free_count()==before,"the page comes back");
+	// a higher order block must be aligned to its own size
+	for(order=1;order<6;order++){
+		if(!(q=alloc_pages(order))){
+			check(false,"alloc a higher order block");
+			continue;
+		}
+		check(
+			(page_to_phys(q)%(PAGE_SIZE<<order))==0,
+			"a buddy block is aligned to its order"
+		);
+		// the whole block has to be writable, not just the first page
+		memset(page_to_virt(q),0xA5,PAGE_SIZE<<order);
+		free_pages(q,order);
+	}
+	after=mm_page_free_count();
+	check(after==before,"splitting and merging conserves pages");
+}
+
+static void test_buddy_merge(void){
+	page*a,*b,*big;
+	size_t before=mm_page_free_count();
+	/*
+	 * Split a block in two, free both halves, and check that a request for
+	 * the original size can be satisfied again. That only works if the two
+	 * buddies were actually coalesced.
+	 */
+	if(!(big=alloc_pages(4))){
+		check(false,"alloc a block to split");
+		return;
+	}
+	free_pages(big,4);
+	if(!(a=alloc_pages(3))||!(b=alloc_pages(3))){
+		check(false,"alloc two half blocks");
+		return;
+	}
+	free_pages(a,3);
+	free_pages(b,3);
+	if(!(big=alloc_pages(4))){
+		check(false,"the halves did not merge back into a whole block");
+		return;
+	}
+	check(true,"freed buddies merge back into a larger block");
+	free_pages(big,4);
+	check(mm_page_free_count()==before,"merge test conserves pages");
+}
+
+static void test_slab(void){
+	size_t i,size;
+	void*obj[64];
+	bool distinct=true,kept=true;
+	// objects from one cache must never overlap
+	for(i=0;i<ARRAYLEN(obj);i++){
+		obj[i]=mm_mem_alloc(48);
+		if(!obj[i]){
+			check(false,"slab allocation");
+			return;
+		}
+		memset(obj[i],(int)i,48);
+	}
+	for(i=0;i<ARRAYLEN(obj);i++)
+		for(size_t j=i+1;j<ARRAYLEN(obj);j++)
+			if(obj[i]==obj[j])distinct=false;
+	check(distinct,"slab objects are distinct");
+	// and writing one must not disturb another
+	for(i=0;i<ARRAYLEN(obj);i++)
+		if(*(unsigned char*)obj[i]!=(unsigned char)i)kept=false;
+	check(kept,"slab objects do not overlap");
+	for(i=0;i<ARRAYLEN(obj);i++)mm_mem_free(obj[i]);
+	// every size class has to round trip
+	for(size=1;size<=4096;size*=2){
+		void*p=mm_mem_alloc(size);
+		if(!p){
+			check(false,"allocate a size class");
+			continue;
+		}
+		memset(p,0xC3,size);
+		mm_mem_free(p);
+	}
+	check(true,"every size class allocates, writes and frees");
+}
+
+static void test_page_align(void){
+	void*p;
+	size_t align;
+	// alignments a slab cannot promise have to come from whole pages
+	for(align=PAGE_SIZE;align<=SIZE_64KB;align<<=1){
+		if(!(p=mm_mem_alloc_align(align,align))){
+			check(false,"page aligned allocation");
+			continue;
+		}
+		check(((uintn_t)p%align)==0,"large alignment is honoured exactly");
+		memset(p,0x11,align);
+		mm_mem_free(p);
+	}
+	if((p=mm_mem_alloc_pages(3))){
+		check(((uintn_t)p%PAGE_SIZE)==0,"mm_mem_alloc_pages is page aligned");
+		memset(p,0x22,3*PAGE_SIZE);
+		mm_mem_free(p);
+	}else check(false,"mm_mem_alloc_pages");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -163,6 +286,12 @@ void mm_self_test(void){
 	test_realloc();
 	test_phy_map();
 	test_usage();
+	test_pages();
+	test_buddy_merge();
+	test_slab();
+	test_page_align();
+	mm_page_dump();
+	mm_slab_dump();
 	log_info(
 		"=== memory management self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed

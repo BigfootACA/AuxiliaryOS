@@ -114,6 +114,7 @@ extern void mm_mem_free(void*buffer);
 extern void*mm_mem_alloc(size_t size);
 extern void*mm_mem_alloc_align(size_t align,size_t size);
 extern void*mm_mem_realloc(void*buffer,size_t size);
+extern void*mm_mem_alloc_pages(size_t pages);
 extern size_t mm_get_phy_map_count(void);
 extern size_t mm_get_heap_size(void);
 extern size_t mm_get_heap_usage(void);

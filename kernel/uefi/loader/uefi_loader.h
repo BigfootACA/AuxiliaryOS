@@ -11,9 +11,10 @@
 #include<stdlib.h>
 #include<limits.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<string.h>
+#include<list.h>
 #include<readable.h>
-#include<tlsf/tlsf.h>
 #include<kernel/log.h>
 #include<kernel/fdt.h>
 #include<kernel/boot.h>
@@ -22,6 +23,7 @@
 #include<kernel/memory.h>
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
+#include<kernel/page.h>
 #include<efi/efi_context.h>
 #include<efi/efi_string.h>
 #include<kernel/efi-rt.h>

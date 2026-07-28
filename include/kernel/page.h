@@ -1,0 +1,178 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Physical page frames and the page allocator
+ *
+ * Every usable physical page has one struct page in a flat array (mem_map)
+ * indexed by page frame number. That array is what lets kfree() find the
+ * cache an object came from without a per object header, and what will hold
+ * the reference counts copy-on-write needs later.
+ *
+ * Pages handed out by this allocator always live in the linear map window at
+ * VIRT_MEMORY_START, so the virt/phys/page conversions below are arithmetic
+ * rather than a page table walk.
+ *
+ */
+
+#ifndef _KERNEL_PAGE_H
+#define _KERNEL_PAGE_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct page page;
+typedef struct kmem_cache kmem_cache;
+
+// largest allocation the buddy allocator serves is 2^(MAX_ORDER-1) pages
+#define MAX_ORDER 11
+
+// page flags
+#define PAGE_FLAG_FREE   BIT(0) // on a buddy free list, order is meaningful
+#define PAGE_FLAG_SLAB   BIT(1) // backs a slab, cache and freelist are live
+#define PAGE_FLAG_HEAD   BIT(2) // first page of a multi page allocation
+#define PAGE_FLAG_VMALLOC BIT(3) // populated into the vmalloc window
+
+#if defined(HAVE_list)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)
+struct page{
+	// buddy free list, slab list, or caller list
+	list node;
+	uint32_t flags;
+	// how many references hold this page, 0 when free
+	int32_t refcount;
+	// buddy order while free, allocation order while PAGE_FLAG_HEAD
+	uint8_t order;
+	// slab: objects handed out
+	uint8_t inuse;
+	// slab: objects this page can hold
+	uint16_t objects;
+	uint32_t pad;
+	// slab: the cache that owns this page, NULL for a plain page allocation
+	kmem_cache*cache;
+	// slab: first free object, threaded through the objects themselves
+	void*freelist;
+};
+#define HAVE_page
+#endif
+
+#if defined(HAVE_page)&&defined(HAVE_size_t)&&defined(HAVE_uintn_t)
+
+// kernel/mm/page_alloc.c: the frame array and the range it covers
+extern page*mem_map;
+extern uintn_t mem_map_start_pfn;
+extern uintn_t mem_map_end_pfn;
+
+// kernel/mm/page_alloc.c: build mem_map, must run before any page is freed in
+extern void mm_page_init(void);
+
+// kernel/mm/page_alloc.c: hand a physical range to the allocator
+extern void mm_page_add_range(uintn_t phys,size_t len);
+
+// kernel/mm/page_alloc.c: allocate 2^order contiguous pages, NULL on failure
+extern page*alloc_pages(unsigned order);
+
+// kernel/mm/page_alloc.c: release a block obtained from alloc_pages
+extern void free_pages(page*p,unsigned order);
+
+// kernel/mm/page_alloc.c: how many pages are free right now
+extern size_t mm_page_free_count(void);
+
+// kernel/mm/page_alloc.c: how many pages the allocator manages in total
+extern size_t mm_page_total_count(void);
+
+// kernel/mm/page_alloc.c: log every free list, for debugging
+extern void mm_page_dump(void);
+
+// kernel/mm/slab.c: create the size class caches, needs the page allocator
+extern void mm_slab_init(void);
+
+// kernel/mm/slab.c: object allocation, the backend of mm_mem_alloc
+extern void*mm_slab_alloc(size_t size);
+extern void mm_slab_free(void*ptr);
+
+// kernel/mm/slab.c: usable size of an allocation, for realloc
+extern size_t mm_slab_size(void*ptr);
+
+// kernel/mm/slab.c: true once the caches exist
+extern bool mm_slab_is_ready(void);
+
+// kernel/mm/slab.c: log every cache
+extern void mm_slab_dump(void);
+
+#if defined(HAVE_kmem_cache)
+// kernel/mm/slab.c: a dedicated cache for one fixed object size
+extern kmem_cache*kmem_cache_create(const char*name,size_t size,size_t align);
+extern void*kmem_cache_alloc(kmem_cache*cache);
+extern void kmem_cache_free(kmem_cache*cache,void*obj);
+#endif
+
+/*
+ * Conversions. These are deliberately arithmetic: every page the allocator
+ * owns is inside the linear map, so there is no need to walk page tables.
+ */
+header_func uintn_t page_to_pfn(page*p){
+	return (uintn_t)(p-mem_map)+mem_map_start_pfn;
+}
+
+header_func page*pfn_to_page(uintn_t pfn){
+	if(unlikely(pfn<mem_map_start_pfn||pfn>=mem_map_end_pfn))return NULL;
+	return &mem_map[pfn-mem_map_start_pfn];
+}
+
+header_func uintn_t page_to_phys(page*p){
+	return page_to_pfn(p)<<PAGE_SIZE_BITS;
+}
+
+header_func void*page_to_virt(page*p){
+	return (void*)(page_to_phys(p)+VIRT_MEMORY_START);
+}
+
+header_func page*phys_to_page(uintn_t phys){
+	return pfn_to_page(phys>>PAGE_SIZE_BITS);
+}
+
+// NULL when the address is not inside the linear map window
+header_func page*virt_to_page(const void*virt){
+	uintn_t v=(uintn_t)virt;
+	if(unlikely(v<VIRT_MEMORY_START||v>=VIRT_MEMORY_END))return NULL;
+	return pfn_to_page((v-VIRT_MEMORY_START)>>PAGE_SIZE_BITS);
+}
+
+// convenience wrappers, order 0
+header_func page*alloc_page(void){
+	return alloc_pages(0);
+}
+
+header_func void free_page(page*p){
+	free_pages(p,0);
+}
+#endif
+
+#if defined(HAVE_size_t)
+// kernel/mm/early.c: boot pool over .setup.heap, used before the buddy exists
+extern void mm_early_init(void);
+extern void mm_early_reset(void);
+extern void*mm_early_alloc(size_t size,size_t align);
+extern void mm_early_free(void*ptr);
+extern size_t mm_early_size_of(const void*ptr);
+extern size_t mm_early_used(void);
+extern size_t mm_early_total(void);
+#if defined(HAVE_bool)
+extern bool mm_early_owns(const void*ptr);
+extern bool mm_early_is_ready(void);
+#endif
+#if defined(HAVE_uintn_t)
+/*
+ * kernel/mm/early.c: carve a physical range out of the memory map before the
+ * page allocator exists, and mark it reserved so it never becomes heap.
+ * Returns 0 on failure. This is what mem_map itself is allocated with.
+ */
+extern uintn_t mm_early_reserve_phys(const char*name,size_t size,size_t align);
+#endif
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif
