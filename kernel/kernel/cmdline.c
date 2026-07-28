@@ -65,7 +65,13 @@ ssize_t cmdline_lookup(const char*key){
 	if(unlikely(len<=0||len>=sizeof(cmdline_buffer)))return -1;
 	while((r=strstr(r+1,key))){
 		if(unlikely(r+len>=end))return -1;
-		if(key[len-1]!='='&&!isspace(r[len])&&r[len]!='=')continue;
+		/*
+		 * The match has to end the key, not just start it: "foo" must
+		 * not match "foobar". A key at the very end of the command
+		 * line is followed by the terminator rather than by a space,
+		 * which used to make a trailing bare key impossible to find.
+		 */
+		if(key[len-1]!='='&&r[len]&&!isspace(r[len])&&r[len]!='=')continue;
 		if(r==cmdline_buffer)return 0;
 		if(!isspace(r[-1]))continue;
 		return r-cmdline_buffer;
