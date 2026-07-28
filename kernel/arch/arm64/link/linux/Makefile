@@ -2,9 +2,11 @@ DEVICE ?= device
 DTB ?= $(O)/$(DEVICE).dtb
 default-qemu-flags += -dtb $(DTB)
 default-qemu-flags += -kernel $(O)/kernel.kern
+default-qemu-flags += -initrd $(O)/initramfs.cpio
 default-qemu-flags += -append "loglevel=7"
 target-qemu += $(DTB)
 target-qemu += $(O)/kernel.kern
+target-qemu += $(O)/initramfs.cpio
 
 $(O)/kernel.itb: $(O)/kernel.its $(DTB) $(O)/kernel.gz
 	@DST=$$(realpath --relative-to=$(O) $@);\

@@ -58,13 +58,14 @@ export ARCH
 export TOPDIR
 export O
 
-all: kernel.kern.gz kernel.kern compile_commands.json
+all: kernel.kern.gz kernel.kern initramfs.cpio compile_commands.json
 
 include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile
 include $(TOPDIR)/utils/Makefile
 include $(TOPDIR)/user/Makefile
 include $(TOPDIR)/kernel/Makefile
+include $(TOPDIR)/initramfs/Makefile
 -include $(O)/*.d
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
@@ -224,3 +225,6 @@ cloc:
 
 .PHONY: all clean qemu cloc
 .FORCE:
+
+initramfs.cpio: $(O)/initramfs.cpio
+	@[ -f "$@" ]||ln -s $< $@

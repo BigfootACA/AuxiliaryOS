@@ -197,21 +197,34 @@ bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size){
 	return fdt_get_reg(fdt,mem,index,base,size);
 }
 
+/*
+ * Read one of the linux,initrd-* properties. Device tree cells are always
+ * big endian, and bootloaders write them as either one 32 bit or one 64 bit
+ * cell depending on the platform, so both widths have to be accepted.
+ */
+static bool fdt_get_initrd_addr(fdt fdt,int node,const char*prop,uint64_t*out){
+	int l=0;
+	const void*data;
+	if(unlikely(!(data=fdt_getprop(fdt,node,prop,&l))))return false;
+	switch(l){
+		case sizeof(uint32_t):*out=fdt32_to_cpu(*(const fdt32_t*)data);break;
+		case sizeof(uint64_t):*out=fdt64_to_cpu(*(const fdt64_t*)data);break;
+		default:return false;
+	}
+	return true;
+}
+
 bool fdt_get_initrd(fdt fdt,void**initrd,size_t*size){
-	int node,l;
-	size_t start,end;
-	const void*data=NULL;
+	int node;
+	uint64_t start=0,end=0;
 	if(unlikely(!fdt))return false;
 	node=fdt_path_offset(fdt,"/chosen");
 	if(unlikely(node<0))return false;
-	data=fdt_getprop(fdt,node,"linux,initrd-start",&l);
-	if(unlikely(l!=sizeof(void*)))return false;
-	start=*(size_t*)data;
-	data=fdt_getprop(fdt,node,"linux,initrd-end",&l);
-	if(unlikely(l!=sizeof(void*)))return false;
-	end=*(size_t*)data;
-	if(unlikely(start<=end))return false;
-	if(initrd)*initrd=(void*)start;
+	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-start",&start))return false;
+	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-end",&end))return false;
+	// an initrd runs from start to end, so start has to be below end
+	if(unlikely(start>=end))return false;
+	if(initrd)*initrd=(void*)(uintptr_t)start;
 	if(size)*size=(size_t)(end-start);
 	return true;
 }

@@ -70,13 +70,35 @@ static void test_resolve(void){
 
 static void test_flags(void){
 	file*fo=NULL;
-	// everything here is read only, so asking for write must be refused
-	check(file_open(NULL,&fo,"/init",FILE_WRITE)!=0,"opening for write is refused");
-	if(fo)file_unref(fo),fo=NULL;
+	mode_t mode=0;
+	/*
+	 * Whether /init is writable depends on which root is mounted: kifs
+	 * exposes it read only, the unpacked initramfs stores it 0755. Ask the
+	 * mode rather than assuming, and assert the behaviour that follows
+	 * from it either way.
+	 */
+	if(file_open(NULL,&fo,"/init",FILE_READ)!=0){
+		check(false,"open /init to read its mode");
+		return;
+	}
+	mode=fo->mode;
+	file_unref(fo),fo=NULL;
+	if(mode&(S_IWUSR|S_IWGRP|S_IWOTH)){
+		check(file_open(NULL,&fo,"/init",FILE_WRITE)==0,"a writable mode allows opening for write");
+		if(fo)file_unref(fo),fo=NULL;
+	}else{
+		check(file_open(NULL,&fo,"/init",FILE_WRITE)!=0,"a read only mode refuses opening for write");
+		if(fo)file_unref(fo),fo=NULL;
+	}
 	check(file_open(NULL,&fo,"/init",FILE_ROX)==0,"open /init read and execute");
 	if(fo){
 		check(file_has_flag(fo,FILE_READ),"handle carries FILE_READ");
 		check(!file_has_flag(fo,FILE_WRITE),"handle does not carry FILE_WRITE");
+		/*
+		 * This one holds regardless of the mode: a handle opened
+		 * without FILE_WRITE must refuse writes even when the file
+		 * itself is writable.
+		 */
 		check(file_write(fo,"x",1,NULL)!=0,"writing a read only handle fails");
 		file_unref(fo);
 	}
@@ -158,7 +180,12 @@ static void test_readdir(void){
 		if(strcmp(name,"init")==0)has_init=true;
 		if(strcmp(name,"lib")==0)has_lib=true;
 	}
-	check(found==2,"the root has two entries");
+	/*
+	 * The root is kifs when the kernel booted bare and the unpacked
+	 * initramfs when it did not, so the entry count varies. Both always
+	 * carry init and lib.
+	 */
+	check(found>=2,"the root has entries");
 	check(has_init,"readdir lists init");
 	check(has_lib,"readdir lists lib");
 	// a folder never lists entries of its subfolders
@@ -392,6 +419,51 @@ static void test_tmpfs(void){
 	file_unref(root);
 }
 
+static void test_initramfs(void){
+	file*fo=NULL;
+	size_t n=0,size=0;
+	char buff[64];
+	static const char motd[]="kernel initramfs\n";
+	/*
+	 * These files only exist when an initrd was unpacked, so a bare boot
+	 * skips the whole group rather than reporting failures.
+	 */
+	if(file_open(NULL,&fo,"/etc/motd",FILE_READ)!=0){
+		log_info("no initramfs on this boot, skipping");
+		return;
+	}
+	check(file_get_size(fo,&size)==0&&size==sizeof(motd)-1,"the unpacked size matches");
+	memzero(buff,sizeof(buff));
+	check(file_read(fo,buff,size,&n)==0&&n==size,"read an unpacked file");
+	check(memcmp(buff,motd,sizeof(motd)-1)==0,"its contents survived the archive");
+	file_unref(fo),fo=NULL;
+	// a nested path from the archive has to resolve
+	check(file_open(NULL,&fo,"/etc/passwd",FILE_READ)==0,"a second file in the same directory");
+	if(fo)file_unref(fo),fo=NULL;
+	// an empty directory from the archive has to exist and list nothing
+	if(file_open(NULL,&fo,"/dev",FILE_READ)==0){
+		check(fo->type==FILE_FOLDER,"an archived empty directory is a directory");
+		check(file_readdir(fo,0,buff,sizeof(buff))!=0,"and it is empty");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open an archived empty directory");
+	// the unpacked root is writable, unlike the read only kifs image
+	if(file_open(NULL,&fo,"/scratch.txt",FILE_RW|FILE_CREATE)==0){
+		check(file_write(fo,"w",1,&n)==0&&n==1,"the unpacked root is writable");
+		file_unref(fo),fo=NULL;
+		if(file_open(NULL,&fo,"/scratch.txt",FILE_RW)==0){
+			check(file_remove(fo)==0,"and the file can be removed again");
+			file_unref(fo),fo=NULL;
+		}
+	}else check(false,"create a file in the unpacked root");
+	// the binaries came across intact
+	if(file_open(NULL,&fo,"/init",FILE_ROX)==0){
+		memzero(buff,sizeof(buff));
+		check(file_read(fo,buff,4,&n)==0&&n==4,"read the unpacked init");
+		check(memcmp(buff,"\177ELF",4)==0,"the unpacked init is still an ELF");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open the unpacked init");
+}
+
 void fs_self_test(void){
 	passed=0,failed=0;
 	log_info("=== filesystem self test start ===");
@@ -407,6 +479,7 @@ void fs_self_test(void){
 	test_shared_folder();
 	test_refcount();
 	test_tmpfs();
+	test_initramfs();
 	filesystem_dump_mounts();
 	log_info(
 		"=== filesystem self test done: %"FMT_S" passed, %"FMT_S" failed ===",

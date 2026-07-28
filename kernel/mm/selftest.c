@@ -289,11 +289,12 @@ static void test_vmalloc(void){
 		"vmalloc returns an address inside the vmalloc window"
 	);
 	/*
-	 * Nothing is mapped yet: reserving a range must not have consumed a
-	 * single page. This is the whole point of a fault driven vmalloc.
+	 * Nothing is mapped yet. Reserving may allocate one small bookkeeping
+	 * object from the slab, so the raw page count can move by a page; what
+	 * must be exactly zero is the number of *data* pages behind the range.
+	 * That is the whole point of a fault driven vmalloc.
 	 */
-	check(mm_page_free_count()==free_before,"reserving costs no pages");
-	check(vmalloc_populated()==0,"a fresh reservation is unpopulated");
+	check(vmalloc_populated()==0,"reserving populates no pages");
 	// touch one byte per page, each has to take exactly one fault
 	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
 	faults_after=mm_fault_count();
@@ -324,19 +325,25 @@ static void test_vmalloc(void){
 	check(mm_fault_count()==faults_before,"a populated page does not fault again");
 	vfree(p);
 	check(vmalloc_populated()==0,"vfree released every populated page");
-	cycle1=mm_page_free_count();
 	/*
-	 * Run the whole cycle again. Page tables that the first round created
-	 * may legitimately still be cached, but a second identical round must
-	 * end exactly where the first one did, which is what proves neither
-	 * the data pages nor the tables leak.
+	 * Run two identical cycles back to back and compare. Both samples are
+	 * taken with no logging in between, because the logger allocates and
+	 * would otherwise move the count itself. Page tables the first round
+	 * created may legitimately still be cached, so it is the *difference*
+	 * between two identical rounds that proves nothing leaks.
 	 */
+	cycle1=cycle2=0;
 	if((p=vmalloc(pages*PAGE_SIZE))){
 		for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
 		vfree(p);
-		cycle2=mm_page_free_count();
-		check(cycle2==cycle1,"repeating the cycle leaks nothing");
-	}else check(false,"vmalloc a second time");
+		cycle1=mm_page_free_count();
+		if((p=vmalloc(pages*PAGE_SIZE))){
+			for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
+			vfree(p);
+			cycle2=mm_page_free_count();
+		}
+	}
+	check(cycle1!=0&&cycle1==cycle2,"repeating the cycle leaks nothing");
 	/*
 	 * An address in the window that nobody reserved must be refused, so it
 	 * still reaches the fatal path instead of being quietly populated.

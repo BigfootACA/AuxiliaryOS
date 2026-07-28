@@ -27,6 +27,7 @@
 #include<kernel/efi-rt.h>
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
+#include<kernel/cpio.h>
 #include<kernel/feature.h>
 #include<kernel/task.h>
 #include<kernel/driver/cpu.h>
@@ -174,6 +175,12 @@ void kernel_main(void){
 	// mount the in kernel filesystem as the root
 	if(unlikely((r=kifs_init())!=0))
 		log_error("mount the kernel root filesystem failed: %s",strerror(r));
+
+	/*
+	 * If the bootloader gave us an initrd, it replaces the read only kifs
+	 * root with a writable tmpfs holding the unpacked archive.
+	 */
+	initramfs_load();
 
 	extern void cpp_entry();
 	cpp_entry();
