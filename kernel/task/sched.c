@@ -104,6 +104,14 @@ static task*sched_pick_locked(void){
 	if((l=list_first(sched_ready)))do{
 		container_val(t,l,task,node);
 		if(unlikely(t->state!=TASK_READY))continue;
+		/*
+		 * A task that was woken between task_block() and the switch
+		 * away from it is back on the run queue while its registers
+		 * are still live on the cpu it is leaving. Resuming it here
+		 * would run two cpus on one stack. Leave it queued until that
+		 * cpu publishes that it is done by clearing oncpu.
+		 */
+		if(unlikely(t->oncpu))continue;
 		if(!best||t->priority<best->priority)best=t;
 	}while((l=list_next(l)));
 	if(likely(best)){
@@ -127,10 +135,10 @@ void sched_post_switch(void){
 	cpu*c;
 	sched_cpu*sc;
 	task*prev;
+	bool zombie;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(!(prev=sc->prev))return;
 	sc->prev=NULL;
-	prev->oncpu=NULL;
 	spinlock_lock(&sched_lock);
 	/*
 	 * A task that only lost the cpu is still runnable and goes back on
@@ -139,12 +147,23 @@ void sched_post_switch(void){
 	 */
 	if(prev->state==TASK_RUNNING&&!prev->is_idle)
 		sched_enqueue_locked(prev);
+	zombie=prev->state==TASK_ZOMBIE;
 	spinlock_unlock(&sched_lock);
 	/*
 	 * Waking joiners must happen after the switch, otherwise a joiner
 	 * could release the stack we were still running on.
 	 */
-	if(prev->state==TASK_ZOMBIE)wait_queue_wake_all(&prev->exited);
+	if(zombie)wait_queue_wake_all(&prev->exited);
+	/*
+	 * Publishing that we are off prev must be the very last thing we do.
+	 * The reaper and task_join() both treat a cleared oncpu as permission
+	 * to free the task, so prev must not be touched below here.
+	 */
+	mem_barrier();
+	prev->oncpu=NULL;
+	mem_barrier();
+	// a cpu may have been waiting for exactly this before resuming prev
+	cpu_send();
 }
 
 void schedule(void){
@@ -339,9 +358,22 @@ int task_join(task*t,int*code){
 	if(unlikely(t->detached))RET(EINVAL);
 	for(;;){
 		spinlock_lock(&sched_lock);
-		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)break;
+		/*
+		 * Only reap once the task has published that it is off its
+		 * cpu. Between task_exit() setting TASK_ZOMBIE and
+		 * sched_post_switch() clearing oncpu its registers are still
+		 * live on the cpu it is leaving, and freeing it there would
+		 * pull the stack out from under that cpu.
+		 */
+		if((t->state==TASK_ZOMBIE||t->state==TASK_DEAD)&&!t->oncpu)break;
 		if(unlikely(!sched_enabled||!cur||cur->is_idle)){
 			// no task context to block in, all we can do is spin
+			spinlock_unlock(&sched_lock);
+			cpu_relax();
+			continue;
+		}
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD){
+			// exited but still switching off, give that cpu a moment
 			spinlock_unlock(&sched_lock);
 			cpu_relax();
 			continue;
@@ -355,6 +387,7 @@ int task_join(task*t,int*code){
 		spinlock_unlock(&sched_lock);
 		schedule();
 	}
+	// the loop above breaks while still holding sched_lock
 	if(unlikely(t->state==TASK_DEAD)){
 		spinlock_unlock(&sched_lock);
 		RET(ESRCH);

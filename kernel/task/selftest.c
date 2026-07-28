@@ -18,16 +18,34 @@
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
+#include<platform.h>
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
 static volatile int test_flag=0;
-static volatile int counter=0;
+static spinlock counter_lock=spinlock_initiator;
+static int counter=0;
+
+// the workers run on any cpu, so the counter needs a lock of its own
+static int bump_counter(void){
+	int v;
+	spinlock_lock(&counter_lock);
+	v=++counter;
+	spinlock_unlock(&counter_lock);
+	return v;
+}
+
+static int read_counter(void){
+	int v;
+	spinlock_lock(&counter_lock);
+	v=counter;
+	spinlock_unlock(&counter_lock);
+	return v;
+}
 
 static int worker_yield(void*arg){
 	int n=(int)(intptr_t)arg;
 	for(int i=0;i<5;i++){
-		counter++;
-		log_info("yield worker %d round %d counter %d",n,i,counter);
+		log_info("yield worker %d round %d counter %d",n,i,bump_counter());
 		task_yield();
 	}
 	return n*10;
@@ -63,15 +81,21 @@ static int worker_deep(void*arg){
 }
 
 void sched_self_test(void){
-	int code=0;
-	task*j,*t;
+	int i,code=0;
+	task*j,*t,*w[3];
 	log_info("=== scheduler self test start ===");
 
-	// 1. plain detached tasks that yield against each other
-	for(int i=0;i<3;i++)
-		task_start(task_create_kernel("yielder",worker_yield,(void*)(intptr_t)i));
-	for(int i=0;i<12;i++)task_yield();
-	log_info("test 1: counter reached %d (expect 15)",counter);
+	/*
+	 * 1. tasks that yield against each other. Joining rather than
+	 * yielding a fixed number of times is what makes this independent of
+	 * how many cpus are actually running them.
+	 */
+	for(i=0;i<3;i++){
+		w[i]=task_create_kernel_ex("yielder",worker_yield,(void*)(intptr_t)i,16,false);
+		task_start(w[i]);
+	}
+	for(i=0;i<3;i++)if(w[i])task_join(w[i],NULL);
+	log_info("test 1: counter reached %d (expect 15)",read_counter());
 
 	// 2. timed sleep
 	task_start(task_create_kernel("sleeper",worker_sleep,(void*)(intptr_t)1));
@@ -85,7 +109,7 @@ void sched_self_test(void){
 	else log_info("test 3: joined, exit code %d (expect 70)",code);
 
 	// 4. wait queue
-	for(int i=0;i<2;i++)
+	for(i=0;i<2;i++)
 		task_start(task_create_kernel("waiter",worker_waiter,(void*)(intptr_t)i));
 	task_msleep(20);
 	test_flag=1;
