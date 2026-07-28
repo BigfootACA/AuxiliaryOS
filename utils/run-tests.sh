@@ -1,0 +1,237 @@
+#!/bin/bash
+#
+# Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+#
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+# Full test suite: builds the kernel and boots it under qemu in every
+# configuration that matters, then checks that each self test suite reported
+# zero failures and that nothing panicked.
+#
+# The kernel's suites are opt in through the command line, so a normal boot
+# stays quiet:
+#
+#   mm_selftest     buddy allocator, slab, vmalloc, address spaces
+#   fs_selftest     path resolution, mounts, tmpfs, cpio initramfs
+#   sched_selftest  scheduling, wait queues, joins, timed sleeps
+#
+# kinit.elf runs unconditionally as PID 1 and tests the user side: syscalls,
+# the brk heap, mmap/munmap/mremap and fork with copy-on-write.
+#
+# Usage: utils/run-tests.sh [-q] [-k]
+#   -q  quiet, only the summary
+#   -k  keep the logs in /tmp instead of deleting them
+#
+
+set -u
+
+TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$TOPDIR" || exit 1
+
+QUIET=0
+KEEP=0
+while getopts "qk" opt;do
+	case "$opt" in
+		q)QUIET=1;;
+		k)KEEP=1;;
+		*)echo "usage: $0 [-q] [-k]";exit 2;;
+	esac
+done
+
+QEMU=qemu-system-aarch64
+MACHINE="-machine virt,virtualization=off -cpu cortex-a710 -display none -no-reboot"
+LOGDIR="$(mktemp -d /tmp/kernel-tests.XXXXXX)"
+TESTS=0
+FAILURES=0
+
+say(){ [ "$QUIET" = 1 ]||echo "$@"; }
+
+cleanup(){
+	[ "$KEEP" = 1 ]&&{ echo "logs kept in $LOGDIR";return; }
+	rm -rf "$LOGDIR"
+}
+trap cleanup EXIT
+
+need(){
+	command -v "$1" >/dev/null 2>&1||{
+		echo "missing required tool: $1" >&2
+		exit 2
+	}
+}
+
+need "$QEMU"
+need aarch64-linux-gnu-gcc
+need dtc
+need cpio
+
+# ---------------------------------------------------------------- device tree
+#
+# qemu generates the device tree for the virt machine, and it patches the one
+# we pass with the initrd location, so a matching dtb has to exist for each
+# cpu count we want to test.
+make_dtb(){
+	local cpus="$1" out="$2"
+	[ -f "$out" ]&&return 0
+	"$QEMU" $MACHINE -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
+	# round trip through dtc to trim the padding qemu leaves
+	dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
+	[ -s "$out" ]
+}
+
+# ---------------------------------------------------------------- one boot
+#
+# Boots once and checks the result. Every suite that ran has to report zero
+# failures, and nothing anywhere may panic or take an unhandled exception.
+run_case(){
+	local name="$1" cpus="$2" initrd="$3" args="$4"
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$cpus.dtb" extra=""
+	TESTS=$((TESTS+1))
+	if ! make_dtb "$cpus" "$dtb";then
+		echo "FAIL $name: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	[ "$initrd" = yes ]&&extra="-initrd $TOPDIR/initramfs.cpio"
+	timeout 90 "$QEMU" $MACHINE -smp "$cpus" \
+		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
+		-append "$args" -serial "file:$log" >/dev/null 2>&1
+
+	local problems suites bad_suites
+	# a panic or an unhandled exception fails the run outright
+	problems=$(grep -cE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
+	# any suite reporting a non zero failure count fails it too
+	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
+	bad_suites=$((bad_suites+$(grep -cE '^\s*FAIL:' "$log")))
+	suites=$(grep -c 'self test done' "$log")
+
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
+		echo "FAIL $name (smp=$cpus initrd=$initrd)"
+		grep -E 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	# a boot that produced no output at all did not get far enough to judge
+	if [ ! -s "$log" ];then
+		echo "FAIL $name: no output"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
+	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
+}
+
+# Assert that a specific line appears in a log, for behaviour that is not
+# expressed as a self test counter.
+expect_in(){
+	local name="$1" log="$2" pattern="$3" what="$4"
+	TESTS=$((TESTS+1))
+	if grep -qE "$pattern" "$log";then
+		say "  ok   $name: $what"
+	else
+		echo "FAIL $name: $what"
+		FAILURES=$((FAILURES+1))
+	fi
+}
+
+# ---------------------------------------------------------------- build
+say "building..."
+if ! make -j"$(nproc)" >"$LOGDIR/build.log" 2>&1;then
+	echo "FAIL: build"
+	tail -30 "$LOGDIR/build.log"
+	exit 1
+fi
+say "  ok   build"
+
+# the archive has to be a real newc cpio, not just something we produced
+TESTS=$((TESTS+1))
+if cpio -itv <"$TOPDIR/initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
+	say "  ok   initramfs is a readable cpio archive"
+else
+	echo "FAIL: initramfs is not a readable cpio archive"
+	FAILURES=$((FAILURES+1))
+fi
+
+# kinit has to be a static executable, the kernel rejects an interpreter
+TESTS=$((TESTS+1))
+if aarch64-linux-gnu-readelf -l "$TOPDIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
+	echo "FAIL: kinit.elf is dynamically linked"
+	FAILURES=$((FAILURES+1))
+else
+	say "  ok   kinit.elf is statically linked"
+fi
+
+# ---------------------------------------------------------------- boots
+say ""
+say "booting..."
+
+# poweroff_after_test makes the kernel shut the machine down once init has
+# finished, so a run takes as long as the tests do rather than as long as the
+# timeout allows.
+ALL="mm_selftest fs_selftest sched_selftest poweroff_after_test"
+
+# every suite, at each cpu count, with the initramfs
+run_case "all-smp1"  1 yes "loglevel=6 $ALL"
+run_case "all-smp2"  2 yes "loglevel=6 $ALL"
+run_case "all-smp4"  4 yes "loglevel=6 $ALL"
+
+# and without an initrd, which is a different root filesystem entirely
+run_case "bare-smp1" 1 no  "loglevel=6 $ALL"
+run_case "bare-smp4" 4 no  "loglevel=6 $ALL"
+
+# a plain boot with no suites at all still has to come up cleanly
+run_case "plain"     1 yes "loglevel=6 poweroff_after_test"
+
+# one run at debug level, for the behaviour checks below that look at
+# messages the kernel only logs at DEBUG
+run_case "debug"     1 yes "loglevel=7 $ALL"
+run_case "debugbare" 1 no  "loglevel=7 $ALL"
+
+# ---------------------------------------------------------------- behaviour
+say ""
+say "checking behaviour..."
+
+expect_in "initrd" "$LOGDIR/all-smp1.log" \
+	'initrd at 0x[0-9a-f]+ size' \
+	"the initrd is found through the device tree"
+expect_in "initrd" "$LOGDIR/all-smp1.log" \
+	'cpio: extracted [0-9]+ entries' \
+	"the cpio archive is unpacked"
+expect_in "initrd" "$LOGDIR/all-smp1.log" \
+	'mounted rootfs \(tmpfs\) on /' \
+	"the unpacked archive becomes the root filesystem"
+expect_in "bare" "$LOGDIR/debugbare.log" \
+	'no initrd in the device tree' \
+	"a boot with no initrd falls back to the built in root"
+expect_in "bare" "$LOGDIR/bare-smp1.log" \
+	'mounted kifs \(kifs\) on /' \
+	"the built in root is mounted instead"
+expect_in "user" "$LOGDIR/plain.log" \
+	'kinit: userspace is running' \
+	"the userspace init reaches EL0"
+expect_in "user" "$LOGDIR/plain.log" \
+	'kinit: [0-9]+ passed, 0 failed' \
+	"every userspace test passes"
+expect_in "user" "$LOGDIR/debug.log" \
+	'forked into [0-9]+' \
+	"fork creates a second process"
+expect_in "user" "$LOGDIR/all-smp1.log" \
+	'userspace init exited with 0' \
+	"the userspace init exits successfully"
+expect_in "mm" "$LOGDIR/debug.log" \
+	'mem_map covers pfn' \
+	"the page allocator builds its frame map"
+expect_in "mm" "$LOGDIR/debug.log" \
+	'segment 0x[0-9a-f]+-0x[0-9a-f]+ r-x' \
+	"the ELF loader maps an executable segment"
+expect_in "mm" "$LOGDIR/debug.log" \
+	'segment 0x[0-9a-f]+-0x[0-9a-f]+ rw-' \
+	"the ELF loader maps a writable segment"
+
+# ---------------------------------------------------------------- summary
+say ""
+if [ "$FAILURES" = 0 ];then
+	echo "PASS: $TESTS checks, 0 failures"
+	exit 0
+fi
+echo "FAIL: $TESTS checks, $FAILURES failures"
+exit 1

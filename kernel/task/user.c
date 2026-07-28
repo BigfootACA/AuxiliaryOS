@@ -85,7 +85,14 @@ task*user_task_create(const char*name,const char*path){
 	if(unlikely(!path))EPRET(EINVAL);
 	if(unlikely(!(info=zalloc(sizeof(user_start_info)))))EPRET(ENOMEM);
 	strlcpy(info->path,path,sizeof(info->path));
-	if(unlikely(!(t=task_create_kernel(name?:"user",user_task_entry,info)))){
+	/*
+	 * Created joinable, so a caller that wants to wait for the process can.
+	 * user_task_run() detaches it for the fire and forget case.
+	 */
+	if(unlikely(!(t=task_create_kernel_ex(
+		name?:"user",user_task_entry,info,
+		TASK_PRIORITY_DEFAULT,false
+	)))){
 		free(info);
 		return NULL;
 	}
@@ -96,6 +103,7 @@ int user_task_run(const char*name,const char*path){
 	int r;
 	task*t;
 	if(unlikely(!(t=user_task_create(name,path))))RET(errno?:ENOMEM);
+	task_detach(t);
 	if(unlikely((r=task_start(t))!=0))RET(r);
 	return 0;
 }

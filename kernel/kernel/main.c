@@ -28,6 +28,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
 #include<kernel/cpio.h>
+#include<kernel/reboot.h>
 #include<kernel/feature.h>
 #include<kernel/task.h>
 #include<kernel/driver/cpu.h>
@@ -68,6 +69,9 @@ static void list_root(void){
 }
 
 static int kernel_init_task(void*arg){
+	int r,code=0;
+	task*init;
+	bool poweroff;
 	(void)arg;
 	log_info("kernel init task running");
 	// pass mm_selftest, fs_selftest or sched_selftest on the kernel command line
@@ -76,10 +80,35 @@ static int kernel_init_task(void*arg){
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
 	log_info("root filesystem contents:");
 	list_root();
-	// hand over to the userspace init, if the root filesystem has one
-	if(user_task_run("init","/init")!=0)
-		log_warn("no userspace init started: %s",strerr);
 	sched_dump();
+	/*
+	 * For automated runs the machine shuts itself down once init is done,
+	 * so a test harness does not have to guess how long a boot takes.
+	 */
+	poweroff=cmdline_lookup("poweroff_after_test")>=0;
+	// hand over to the userspace init, if the root filesystem has one
+	if(unlikely(!(init=user_task_create("init","/init")))){
+		log_warn("no userspace init started: %s",strerr);
+	}else if(unlikely((r=task_start(init))!=0)){
+		log_error("start the userspace init failed: %s",strerror(r));
+	}else if(poweroff){
+		/*
+		 * Wait for it properly rather than sleeping a guessed amount:
+		 * on several cpus init can still be running long after this
+		 * task would otherwise have finished.
+		 */
+		if(task_join(init,&code)==0)
+			log_info("userspace init exited with %d",code);
+		init=NULL;
+	}else task_detach(init);
+	if(poweroff){
+		size_t i;
+		// let anything init forked drain before pulling the power
+		for(i=0;i<100&&sched_runnable_count()>0;i++)task_msleep(10);
+		task_msleep(50);
+		log_info("tests finished, powering off");
+		kern_reboot(REBOOT_POWER_OFF);
+	}
 	return 0;
 }
 
