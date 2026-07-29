@@ -29,7 +29,7 @@ static size_t map_calc_mem(efi_boot_mem_map*map){
 	return mem;
 }
 
-extern list_ext*log_items;
+
 
 static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	size_t mem;
@@ -55,12 +55,12 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	size_t kl=(void*)&kernel_end-(void*)&kernel_start;
 	cache_inv_data(&kernel_start,kl);
 	cache_inv_ins(&kernel_start,kl);
-	list_free_all_def((list*)log_items);
+	log_reset();
 	mm_phy_map_reset();
 	free(map);
 	// the kernel re-initializes its own heap, do not inherit ours
 	mm_early_reset();
-	log_items=NULL;
+	
 	efi_jump_kernel();
 	panic("Kernel should not return");
 }

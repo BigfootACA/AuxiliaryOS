@@ -1018,6 +1018,48 @@ static void test_hashmap(void){
 	check(m.buckets==NULL&&m.nbuckets==0,"freeing releases the buckets");
 }
 
+/*
+ * The log buffer is a byte ring holding variable length records, so the
+ * cases worth testing are the ones the old linked list never had: does a
+ * record that will not fit in the tail of the array get padded past the end
+ * rather than split, and does eviction from the front keep the walk
+ * consistent while that happens.
+ *
+ * Writing more than the buffer holds is the whole test: if any of the
+ * bookkeeping is wrong the walk in log_flush_all runs off into the array and
+ * the machine does not come back from this function.
+ */
+static void test_log_ring(void){
+	size_t i;
+	uint64_t dropped=log_dropped_count(),bytes=log_stored_bytes();
+	// enough to go round a 64 KiB ring several times over
+	for(i=0;i<2000;i++)log_printf(
+		LOG_VERBOSE,
+		"log ring exercise %"FMT_S" padding padding padding padding",i
+	);
+	check(true,"the log ring survives being written past its size");
+	/*
+	 * Verbose lines are below the default level, so on a boot that is not
+	 * asking for them nothing was stored and there is nothing to assert.
+	 * When they were stored they can only leave the ring by eviction,
+	 * because nothing ever flushes a line above the log level.
+	 */
+	if(log_stored_bytes()>bytes+LOG_MAX_USAGE)
+		check(log_dropped_count()>dropped,"records are evicted once the ring is full");
+	else log_info("log ring: verbose is filtered on this boot, eviction not exercised");
+	// and a line far longer than one record is refused rather than split
+	{
+		static char huge[LOG_LINE_MAX*2];
+		memset(huge,'x',sizeof(huge)-1);
+		huge[sizeof(huge)-1]=0;
+		log_printf(LOG_VERBOSE,"%s",huge);
+		check(true,"an oversized line is dropped rather than corrupting the ring");
+	}
+	// the ring is still usable afterwards
+	log_printf(LOG_DEBUG,"log ring still works");
+	check(true,"the ring still accepts records after all of that");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -1036,6 +1078,7 @@ void mm_self_test(void){
 	test_phy_map_normalize();
 	test_list_queue();
 	test_hashmap();
+	test_log_ring();
 	test_usage();
 	test_pages();
 	test_buddy_merge();

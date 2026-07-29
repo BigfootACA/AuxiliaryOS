@@ -23,6 +23,9 @@ typedef enum log_level{
 #define LOG_FEATURE_FAST_FLUSH 0x00000008 // flush output every line
 #define LOG_FEATURE_REFLUSH    0x00000010 // write old log to new backend
 #define LOG_MAX_USAGE 64*1024
+
+// the longest single line the buffer will hold, including the header it grows
+#define LOG_LINE_MAX 2048
 #if defined(HAVE_log_level)&&defined(HAVE_bool)&&defined(HAVE_size_t)
 typedef bool(*log_flush_cb)(log_level level,const char*str,size_t len,void*data);
 #define HAVE_log_flush_cb
@@ -36,6 +39,17 @@ extern void log_backend_reflush(log_backend*backend);
 extern int log_unregister_flush_cb(log_backend*backend);
 extern int log_unregister_flush_cb_by_name(const char*name);
 extern void log_flush_all(void);
+// kernel/kernel/log.c: discard the whole buffer
+extern void log_reset(void);
+#if defined(HAVE_uint64_t)
+/*
+ * kernel/kernel/log.c: how many lines the ring threw away to make room
+ * before anything had flushed them. Non zero means the buffer wrapped.
+ */
+extern uint64_t log_dropped_count(void);
+// kernel/kernel/log.c: total bytes ever written to the ring
+extern uint64_t log_stored_bytes(void);
+#endif
 #if defined(HAVE_log_level)
 extern void log_print(log_level level,const char*str);
 #define r_log_print(r,level,str) do{log_printf(level,str);return r;}while(0)

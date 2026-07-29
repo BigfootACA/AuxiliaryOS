@@ -33,16 +33,39 @@
 #include<kernel/spinlock.h>
 
 #define LOG_ITEM_MAGIC 0xea0a334e
-typedef struct log_item{
+
+/*
+ * One line in the ring.
+ *
+ * The buffer used to be a linked list of heap allocated items, which meant
+ * four allocations and a walk of every buffered line for each line printed:
+ * an O(N) tail append to add it, then an O(N) scan taking the lock twice per
+ * element to decide that everything except the new one had already been
+ * flushed. The cost of a line grew with how many were already buffered.
+ *
+ * A bounded FIFO with eviction from the front is a ring buffer, so this is
+ * one: records are laid end to end in a fixed byte array, and the head, tail
+ * and flush positions are monotonically increasing byte offsets masked when
+ * they are used to index. Monotonic offsets keep the comparisons trivial --
+ * tail <= flushed <= head always -- where wrapped indices would not.
+ *
+ * A record never straddles the end of the buffer. When one will not fit in
+ * the tail of the array a padding record fills the gap and the real one
+ * starts from the front, so every record is contiguous and can be used in
+ * place.
+ */
+typedef struct log_rec{
 	uint32_t magic;
-	volatile bool flushed:1;
-	uint32_t reserved:23;
-	log_level level:8;
+	// whole record including this header, padded to keep the next aligned
+	uint32_t size;
+	log_level level:32;
+	uint32_t pad;
 	timespec time;
-	uintn_t*backtrace;
-	size_t length;
 	char string[];
-}log_item;
+}log_rec;
+
+// records are 8 byte aligned so the header of the next one is too
+#define LOG_REC_ALIGN 8
 
 typedef struct log_backend{
 	char name[111];
@@ -51,7 +74,15 @@ typedef struct log_backend{
 	void*data;
 }log_backend;
 
-list_ext*log_items=NULL;
+static char log_ring[LOG_MAX_USAGE] cdecl_attr(aligned(LOG_REC_ALIGN));
+/*
+ * Byte offsets into an imaginary infinite log. tail is the oldest record
+ * still held, head is where the next one goes, and everything below flushed
+ * has already been handed to the backends.
+ */
+static uint64_t log_head=0,log_tail=0,log_flushed=0;
+// lines thrown away to make room before anything could flush them
+static uint64_t log_dropped=0;
 static spinlock log_lock=spinlock_initiator;
 static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_DEBUG;
@@ -60,7 +91,9 @@ static uint64_t features=\
 	LOG_FEATURE_SHOW_LEVEL|\
 	LOG_FEATURE_FAST_FLUSH|\
 	LOG_FEATURE_REFLUSH;
-static volatile size_t log_usage=0;
+
+#define LOG_RING_OFF(_p) ((size_t)((_p)%LOG_MAX_USAGE))
+#define LOG_RING_AT(_p)  ((log_rec*)(log_ring+LOG_RING_OFF(_p)))
 
 REGISTER_EARLY_CMDLINE(loglevel){
 	.key="loglevel=",
@@ -102,34 +135,34 @@ const char*log_level_to_string(log_level level,const char*def){
 	}
 }
 
-static bool log_check_item(log_item*item){
+static bool log_check_item(log_rec*item){
 	if(unlikely(!item))return false;
 	if(unlikely(item->magic!=LOG_ITEM_MAGIC))return false;
 	if(unlikely(!log_level_to_string(item->level,NULL)))return false;
-	if(unlikely(item->length<1))return false;
+	if(unlikely(item->size<sizeof(log_rec)))return false;
 	return true;
 }
 
-static char*log_gen_string(log_item*item,size_t*length){
-	char*buff;
-	size_t required,len;
-	if(length)*length=0;
-	if(unlikely(!log_check_item(item)))EPRET(EINVAL);
-	required=strlen(item->string)+128;
-	if(unlikely(!(buff=zalloc(required))))EPRET(ENOMEM);
+/*
+ * Format one record into a caller supplied buffer. This used to allocate,
+ * which meant the logger called the slab allocator once per line on top of
+ * everything else it was already doing.
+ */
+static size_t log_gen_string(log_rec*item,char*buff,size_t len){
+	if(unlikely(!buff||len<2))return 0;
+	buff[0]=0;
+	if(unlikely(!log_check_item(item)))return 0;
 	if(has_flag(features,LOG_FEATURE_SHOW_TIME))snlprintf(
-		buff,required-1,"[%5"FMT_U64".%06"FMT_U64"] ",
+		buff,len-1,"[%5"FMT_U64".%06"FMT_U64"] ",
 		item->time.sec,item->time.usec
 	);
 	if(has_flag(features,LOG_FEATURE_SHOW_LEVEL))snlprintf(
-		buff,required-1,"%s: ",
+		buff,len-1,"%s: ",
 		log_level_to_string(item->level,"UNKNOWN")
 	);
-	strlcat(buff,item->string,required-1);
-	strlcat(buff,"\r\n",required-1);
-	len=strnlen(buff,required);
-	if(length)*length=len;
-	return buff;
+	strlcat(buff,item->string,len-1);
+	strlcat(buff,"\r\n",len-1);
+	return strnlen(buff,len);
 }
 
 static bool log_flush_cb_name_cmp(list*l,void*d){
@@ -137,25 +170,84 @@ static bool log_flush_cb_name_cmp(list*l,void*d){
 	return c&&d&&strcasecmp(c->name,d)==0;
 }
 
-void log_backend_reflush(log_backend*backend){
+/*
+ * Hand one record to the backends. log_lock must NOT be held: a backend is
+ * free to take locks of its own, and a console backend may well end up
+ * logging. The formatting buffer is static and guarded by a lock of its own
+ * rather than living on the stack, because a line can be a kilobyte and the
+ * log path is reached from everywhere.
+ */
+static void log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
-	char*buff;
-	size_t len=0;
-	if(unlikely(!backend))return;
-	l=spinlock_with_val(&log_lock,list_ext*,list_first_ext(log_items));
-	if(likely(l))do{
-		LIST_DATA_DECLARE(item,l,log_item*);
-		if(unlikely(!log_check_item(item)))continue;
-		if(!item->flushed)continue;
-		if(backend->level!=LOG_ALL&&item->level>backend->level)continue;
-		if((buff=log_gen_string(item,&len))){
+	size_t len;
+	static char line[LOG_LINE_MAX];
+	static spinlock emit_lock=spinlock_initiator;
+	if(unlikely(!log_check_item(item)))return;
+	spinlock_lock(&emit_lock);
+	if(unlikely(!(len=log_gen_string(item,line,sizeof(line))))){
+		spinlock_unlock(&emit_lock);
+		return;
+	}
+	if(only){
+		if(only->level==LOG_ALL||item->level<=only->level){
 			bool ff=has_flag(features,LOG_FEATURE_FAST_FLUSH);
 			if(ff)log_feature_disable(LOG_FEATURE_FAST_FLUSH);
-			backend->cb(item->level,buff,len,backend->data);
+			only->cb(item->level,line,len,only->data);
 			if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
-			free(buff);
 		}
-	}while((l=spinlock_with_val(&log_lock,list_ext*,list_next_ext(l))));
+		spinlock_unlock(&emit_lock);
+		return;
+	}
+	if(likely((l=list_first_ext(flush_cb))))do{
+		LIST_DATA_DECLARE(info,l,log_backend*);
+		if(unlikely(!info||!info->name[0]||!info->cb))continue;
+		if(info->level!=LOG_ALL&&item->level>info->level)continue;
+		bool ff=has_flag(features,LOG_FEATURE_FAST_FLUSH);
+		if(ff)log_feature_disable(LOG_FEATURE_FAST_FLUSH);
+		info->cb(item->level,line,len,info->data);
+		if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
+	}while((l=list_next_ext(l)));
+	spinlock_unlock(&emit_lock);
+}
+
+/*
+ * Walk the records between two positions and emit each one. The positions
+ * are snapshots taken under the lock; records below log_tail may have been
+ * evicted since, which the magic check catches.
+ */
+static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
+	log_rec*r;
+	uint64_t pos=from;
+	uint32_t size;
+	while(pos<to){
+		spinlock_lock(&log_lock);
+		// anything the ring has already dropped is simply gone
+		if(pos<log_tail)pos=log_tail;
+		if(pos>=to||pos>=log_head){
+			spinlock_unlock(&log_lock);
+			return;
+		}
+		r=LOG_RING_AT(pos);
+		size=r->size;
+		if(unlikely(size<sizeof(log_rec)||size>LOG_MAX_USAGE)){
+			spinlock_unlock(&log_lock);
+			return;
+		}
+		spinlock_unlock(&log_lock);
+		// a padding record has no text, it only fills a gap
+		if(r->magic==LOG_ITEM_MAGIC)log_emit(r,only);
+		pos+=size;
+	}
+}
+
+void log_backend_reflush(log_backend*backend){
+	uint64_t from,to;
+	if(unlikely(!backend))return;
+	spinlock_lock(&log_lock);
+	from=log_tail,to=log_head;
+	spinlock_unlock(&log_lock);
+	// everything still in the buffer, so a late backend sees the whole boot
+	log_emit_range(from,to,backend);
 	log_flush_all();
 }
 
@@ -201,66 +293,40 @@ int log_unregister_flush_cb_by_name(const char*name){
 	RET(log_unregister_flush_cb(LIST_DATA(l,log_backend*)));
 }
 
-static void log_flush(log_item*item){
-	list_ext*l;
-	char*buff;
-	size_t len;
-	bool flushed=false;
-	static spinlock lock=spinlock_initiator;
-	if(unlikely(!log_check_item(item)))return;
-	if(!flush_cb||item->flushed)return;
-	item->flushed=true;
-	if(unlikely(!(buff=log_gen_string(item,&len)))){
-		item->flushed=false;
-		return;
-	}
-	spinlock_lock(&lock);
-	if(likely((l=list_first_ext(flush_cb))))do{
-		LIST_DATA_DECLARE(info,l,log_backend*);
-		if(unlikely(!info||!info->name[0]||!info->cb))continue;
-		if(info->level!=LOG_ALL&&item->level>info->level)continue;
-		bool ff=has_flag(features,LOG_FEATURE_FAST_FLUSH);
-		if(ff)log_feature_disable(LOG_FEATURE_FAST_FLUSH);
-		if(info->cb(item->level,buff,len,info->data))flushed=true;
-		if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
-	}while((l=list_next_ext(l)));
-	if(!flushed)item->flushed=false;
-	spinlock_unlock(&lock);
-	free(buff);
-}
-
-static bool log_remove_first(void){
-	list_ext*l;
-	size_t len;
-	l=spinlock_with_val(&log_lock,list_ext*,list_first_ext(log_items));
-	if(unlikely(!l))return false;
-	LIST_DATA_DECLARE(item,l,log_item*);
-	if(unlikely(!log_check_item(item)))return false;
-	len=sizeof(log_item)+item->length;
-	log_flush(item);
-	if(len<log_usage)log_usage-=len;
-	if(item->backtrace)free(item->backtrace);
-	spinlock_with(&log_lock,list_obj_del((list**)&log_items,(list*)l,NULL));
-	free(item);
-	return true;
-}
-
-static log_item*log_item_alloc(size_t required){
-	log_item*item;
-	while(log_usage>=LOG_MAX_USAGE)
-		log_remove_first();
-	do{item=zalloc(required);}
-	while(!item&&log_remove_first());
-	return item;
-}
-
+/*
+ * Flush everything that has not been flushed yet.
+ *
+ * This is the call that used to dominate the cost of a log line: it walked
+ * every buffered record, taking and releasing log_lock once per element, to
+ * re-check an already set flushed bit on all but one of them. Records are
+ * appended in order, so a single watermark says where the unflushed ones
+ * begin, and the usual case walks exactly one.
+ */
 void log_flush_all(void){
-	list_ext*l;
-	l=spinlock_with_val(&log_lock,list_ext*,list_first_ext(log_items));
-	if(likely(l))do{
-		LIST_DATA_DECLARE(item,l,log_item*);
-		if(likely(item))log_flush(item);
-	}while((l=spinlock_with_val(&log_lock,list_ext*,list_next_ext(l))));
+	uint64_t from,to;
+	spinlock_lock(&log_lock);
+	from=log_flushed,to=log_head;
+	// claim the range before emitting, so a concurrent caller takes the next
+	log_flushed=to;
+	spinlock_unlock(&log_lock);
+	if(from>=to)return;
+	log_emit_range(from,to,NULL);
+}
+
+// kernel/kernel/log.c: throw the buffer away, for the uefi loader
+void log_reset(void){
+	spinlock_lock(&log_lock);
+	log_head=log_tail=log_flushed=0;
+	log_dropped=0;
+	spinlock_unlock(&log_lock);
+}
+
+uint64_t log_dropped_count(void){
+	return log_dropped;
+}
+
+uint64_t log_stored_bytes(void){
+	return log_head;
 }
 
 void log_feature_enable(uint64_t feature){
@@ -271,23 +337,65 @@ void log_feature_disable(uint64_t feature){
 	features&=~feature;
 }
 
+/*
+ * Reserve room for one record, evicting the oldest until it fits. log_lock
+ * must be held. Returns the record, already stamped, or NULL if the line is
+ * simply too long for the buffer to ever hold.
+ */
+static log_rec*log_reserve_locked(size_t text){
+	log_rec*r;
+	size_t need=round_up(sizeof(log_rec)+text+1,LOG_REC_ALIGN);
+	size_t gap;
+	if(unlikely(need>LOG_MAX_USAGE/2))return NULL;
+	/*
+	 * A record is never split across the end of the array, so if it will
+	 * not fit in what is left there, a padding record covers the gap and
+	 * the real one starts from the front. Padding carries no magic, which
+	 * is how the walk knows to skip it.
+	 */
+	gap=LOG_MAX_USAGE-LOG_RING_OFF(log_head);
+	if(gap<need){
+		while(log_head+gap-log_tail>LOG_MAX_USAGE){
+			log_rec*old=LOG_RING_AT(log_tail);
+			if(log_tail>=log_flushed)log_dropped++;
+			log_tail+=old->size;
+		}
+		r=LOG_RING_AT(log_head);
+		r->magic=0;
+		r->size=(uint32_t)gap;
+		log_head+=gap;
+	}
+	// evict from the front until the new record fits
+	while(log_head+need-log_tail>LOG_MAX_USAGE){
+		log_rec*old=LOG_RING_AT(log_tail);
+		if(log_tail>=log_flushed)log_dropped++;
+		log_tail+=old->size;
+	}
+	if(log_flushed<log_tail)log_flushed=log_tail;
+	r=LOG_RING_AT(log_head);
+	memzero(r,sizeof(log_rec));
+	r->magic=LOG_ITEM_MAGIC;
+	r->size=(uint32_t)need;
+	log_head+=need;
+	return r;
+}
+
 static void log_print_spilt(int skip,bool flush,log_level level,const char*str,size_t len){
-	log_item*item;
-	size_t required;
+	log_rec*r;
+	(void)skip;
 	if(unlikely(!str||!*str||level>min_level||len<=0))return;
 	if(unlikely(!log_level_to_string(level,NULL)))return;
-	required=sizeof(log_item)+len+1;
-	if(unlikely(required>PAGE_SIZE))return;
-	item=log_item_alloc(required);
-	PANIC_IF(!item,"Cannot allocate log item");
-	log_usage+=required;
-	item->magic=LOG_ITEM_MAGIC;
-	item->level=level;
-	item->length=required;
-	timer_read_timespec(&item->time);
-	strncpy(item->string,str,len);
-	item->backtrace=stack_backtrace_alloc(skip+1,NULL);
-	spinlock_with(&log_lock,list_obj_add_new(&log_items,item));
+	if(unlikely(len>=LOG_LINE_MAX-128))len=LOG_LINE_MAX-129;
+	spinlock_lock(&log_lock);
+	if(unlikely(!(r=log_reserve_locked(len)))){
+		spinlock_unlock(&log_lock);
+		return;
+	}
+	r->level=level;
+	timer_read_timespec(&r->time);
+	memcpy(r->string,str,len);
+	r->string[len]=0;
+	spinlock_unlock(&log_lock);
 	if(flush&&has_flag(features,LOG_FEATURE_FAST_FLUSH))
 		log_flush_all();
 }
