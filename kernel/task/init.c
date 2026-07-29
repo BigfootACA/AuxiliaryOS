@@ -25,6 +25,9 @@
 #include<kernel/context.h>
 #include<kernel/task.h>
 #include<kernel/memory.h>
+#include<kernel/filesystem.h>
+#include<kernel/fd.h>
+#include<kernel/vma.h>
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
@@ -79,6 +82,16 @@ void task_free(task*t){
 		"releasing task %s while it is still schedulable",
 		t->name?:"(unnamed)"
 	))return;
+	/*
+	 * Per process resources go here rather than in task_exit(), because
+	 * task_exit() is still running on this task's own stack and because
+	 * both task_join() and the reaper arrive here. The address space in
+	 * particular used to be released nowhere at all, so every user
+	 * process leaked its page tables and every page behind them.
+	 */
+	if(t->files)fdtable_unref(t->files);
+	if(t->mm)mm_unref(t->mm);
+	t->files=NULL,t->mm=NULL;
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	t->stack=NULL,t->name=NULL;

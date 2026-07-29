@@ -49,11 +49,21 @@ enum file_flag{
 	FILE_DIR    = 0x10,
 	// fail if the final component already exists
 	FILE_EXCL   = 0x20,
+	/*
+	 * Every write goes to the end of the file, whatever the position was.
+	 * This belongs to the open file description rather than to the
+	 * descriptor, so dup() and fork() share it, as POSIX requires.
+	 */
+	FILE_APPEND = 0x40,
+	// a read or write that would block fails with EAGAIN instead
+	FILE_NONBLOCK = 0x80,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
 	// the access bits, the only ones a driver is asked to honour
 	FILE_ACCESS = FILE_READ|FILE_WRITE|FILE_EXEC,
+	// the bits a handle keeps and that fcntl may change afterwards
+	FILE_STATUS = FILE_APPEND|FILE_NONBLOCK,
 };
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)

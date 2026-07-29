@@ -263,6 +263,25 @@ expect_in "irq" "$LOGDIR/plain.log" \
 	'pass: the cpu comes back from a task that never yields' \
 	"a user task that never yields is preempted"
 
+expect_in "fd" "$LOGDIR/plain.log" \
+	'pass: the contents survived the round trip' \
+	"a file opens, writes, seeks and reads back through descriptors"
+expect_in "fd" "$LOGDIR/plain.log" \
+	'pass: two opens have independent positions' \
+	"two opens of one path are two open file descriptions"
+expect_in "fd" "$LOGDIR/plain.log" \
+	'pass: dup shares the position' \
+	"dup shares one description between two descriptors"
+expect_in "fd" "$LOGDIR/plain.log" \
+	'pass: parent and child share one file position' \
+	"fork shares descriptions with the child"
+expect_in "fd" "$LOGDIR/plain.log" \
+	'pass: the file we made is in the listing' \
+	"getdents64 lists a directory"
+expect_in "fd" "$LOGDIR/bare-smp1.log" \
+	'skip: no writable root on this boot' \
+	"the descriptor tests skip cleanly with a read only root"
+
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
 	"the memtester finds no bad memory"

@@ -105,6 +105,12 @@ struct task{
 	wait_queue*waiting;
 	// user address space, NULL for a kernel only task
 	struct mm_struct*mm;
+	/*
+	 * Open file descriptors, NULL for a kernel only task. Declared through
+	 * an incomplete struct so that holding a task does not require the
+	 * descriptor header, the same way mm_struct is handled.
+	 */
+	struct fd_table*files;
 	// entry point and stack of the user image, once one has been loaded
 	uintn_t user_entry;
 	uintn_t user_stack;

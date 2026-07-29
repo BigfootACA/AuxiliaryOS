@@ -31,6 +31,20 @@ struct cpu_context{
 	};
 };
 static_assert(sizeof(cpu_context)==PAGE_SIZE/2,"cpu_context size mismatch");
+/*
+ * How much of a cpu_context the exception vector actually builds. The struct
+ * is padded out to half a page so that it can hold any architecture's frame,
+ * but only the header plus the live architecture's registers are meaningful.
+ * Anything copying a trap frame must use this, not sizeof(cpu_context), or it
+ * reads whatever sat above the frame on the kernel stack.
+ */
+#if defined(HAVE_cpu_context_aarch64)
+#define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_aarch64))
+#elif defined(HAVE_cpu_context_arm)
+#define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_arm))
+#else
+#define CPU_CONTEXT_FRAME_SIZE sizeof(cpu_context)
+#endif
 #if defined(offsetof)&&defined(CTX_OFF_ARM64)&&defined(HAVE_cpu_context_aarch64)
 // assembly reaches the register save area through the CTX_OFF_* macros
 static_assert(offsetof(cpu_context,arm64)==CTX_OFF_ARM64,"cpu_context.arm64 offset mismatch");

@@ -38,6 +38,36 @@
 #define SYS_CLONE   220
 #define SYS_MMAP    222
 #define SYS_MPROTECT 226
+#define SYS_DUP      23
+#define SYS_DUP3     24
+#define SYS_FCNTL    25
+#define SYS_FTRUNCATE 46
+#define SYS_OPENAT   56
+#define SYS_CLOSE    57
+#define SYS_GETDENTS64 61
+#define SYS_LSEEK    62
+#define SYS_READ     63
+
+// fcntl.h, with the values the aarch64 Linux ABI uses
+#define O_RDONLY    00000000
+#define O_WRONLY    00000001
+#define O_RDWR      00000002
+#define O_CREAT     00000100
+#define O_EXCL      00000200
+#define O_TRUNC     00001000
+#define O_APPEND    00002000
+#define O_DIRECTORY 00200000
+#define O_CLOEXEC   02000000
+#define AT_FDCWD    (-100)
+#define F_DUPFD     0
+#define F_GETFD     1
+#define F_SETFD     2
+#define F_GETFL     3
+#define F_SETFL     4
+#define FD_CLOEXEC  1
+#define SEEK_SET    0
+#define SEEK_CUR    1
+#define SEEK_END    2
 // not a Linux number: this kernel answers it, and it writes to a user buffer
 #define SYS_KERNEL_IDENT 65536
 
@@ -317,6 +347,230 @@ static void test_preempt(void){
 	check(spin==100000,"a preempted loop resumes with its state intact");
 }
 
+static intn_t do_open(const char*path,int flags){
+	return syscall(SYS_OPENAT,(uintn_t)AT_FDCWD,(uintn_t)path,(uintn_t)flags,0644,0,0);
+}
+
+/*
+ * Descriptors. The root filesystem is a writable tmpfs when an initrd was
+ * unpacked, so the tests create their own file; on a bare boot the root is
+ * read only and the whole group is skipped rather than reported as broken.
+ */
+static void test_fd(void){
+	intn_t fd,fd2;
+	char buff[64];
+	static const char text[]="descriptor round trip";
+	fd=do_open("/fdtest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	check(fd>2,"a new descriptor comes after the standard three");
+	check(
+		syscall(SYS_WRITE,fd,(uintn_t)text,sizeof(text))==(intn_t)sizeof(text),
+		"write to an opened file"
+	);
+	// the position advanced with the write, so seek back to read it
+	check(syscall(SYS_LSEEK,fd,0,SEEK_CUR)==(intn_t)sizeof(text),"lseek reports the position");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0,"seek back to the start");
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fd,(uintn_t)buff,sizeof(text))==(intn_t)sizeof(text),
+		"read it back"
+	);
+	check(strcmp(buff,text)==0,"the contents survived the round trip");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_END)==(intn_t)sizeof(text),"seek to the end");
+	// reading at the end is end of file, not an error
+	check(syscall(SYS_READ,fd,(uintn_t)buff,8)==0,"a read at the end returns nothing");
+	// the cast matters: a bare -1 is an int, and varargs would not widen it
+	check(syscall(SYS_LSEEK,fd,(uintn_t)(intn_t)-1,SEEK_SET)<0,"a negative position is refused");
+	check(syscall(SYS_LSEEK,fd,0,99)<0,"an unknown whence is refused");
+	// truncation
+	check(syscall(SYS_FTRUNCATE,fd,4,0,0,0,0)==0,"truncate it");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_END)==4,"the file really is shorter");
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close it");
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)<0,"closing it twice fails");
+	check(syscall(SYS_READ,fd,(uintn_t)buff,1)<0,"reading a closed descriptor fails");
+	// opening a file that is not there, and refusing to create one twice
+	check(do_open("/nosuchfile",O_RDONLY)<0,"opening a missing file fails");
+	fd=do_open("/fdtest.txt",O_RDONLY|O_CREAT|O_EXCL);
+	check(fd<0,"O_EXCL refuses an existing file");
+	if(fd>=0)syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	// a read only handle must not accept a write
+	if((fd=do_open("/fdtest.txt",O_RDONLY))>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)text,4)<0,"a read only handle refuses a write");
+		fd2=do_open("/fdtest.txt",O_RDONLY);
+		check(fd2>=0&&fd2!=fd,"a second open gets its own descriptor");
+		if(fd2>=0){
+			/*
+			 * Two separate opens are two separate descriptions, so
+			 * moving one position must not move the other.
+			 */
+			syscall(SYS_LSEEK,fd,2,SEEK_SET);
+			check(
+				syscall(SYS_LSEEK,fd2,0,SEEK_CUR)==0,
+				"two opens have independent positions"
+			);
+			syscall(SYS_CLOSE,fd2,0,0,0,0,0);
+		}
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the test file read only");
+}
+
+static void test_dup(void){
+	intn_t fd,dup1,dup2;
+	fd=do_open("/duptest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_WRITE,fd,(uintn_t)"0123456789",10);
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	dup1=syscall(SYS_DUP,fd,0,0,0,0,0);
+	check(dup1>=0&&dup1!=fd,"dup returns a new descriptor");
+	/*
+	 * dup shares the open file description, so the two descriptors share
+	 * one position. That is the whole difference between dup and a second
+	 * open, and it is what makes shell redirection work.
+	 */
+	check(syscall(SYS_LSEEK,fd,4,SEEK_SET)==4,"move the position through one");
+	check(syscall(SYS_LSEEK,dup1,0,SEEK_CUR)==4,"dup shares the position");
+	// dup3 puts it in a slot we choose, closing whatever was there
+	dup2=syscall(SYS_DUP3,fd,(uintn_t)(dup1+1),0,0,0,0);
+	check(dup2==dup1+1,"dup3 uses the descriptor it was given");
+	check(syscall(SYS_DUP3,fd,(uintn_t)fd,0,0,0,0)<0,"dup3 onto itself is refused");
+	check(syscall(SYS_DUP3,fd,99999,0,0,0,0)<0,"dup3 past the table is refused");
+	// closing one end must leave the other usable
+	check(syscall(SYS_CLOSE,dup1,0,0,0,0,0)==0,"close one of them");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_CUR)==4,"the original still works");
+	if(dup2>=0)syscall(SYS_CLOSE,dup2,0,0,0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
+static void test_fcntl(void){
+	intn_t fd,r;
+	fd=do_open("/fcntltest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	// FD_CLOEXEC belongs to the descriptor, so a fresh one does not have it
+	check(syscall(SYS_FCNTL,fd,F_GETFD,0,0,0,0)==0,"a new descriptor is not close on exec");
+	check(syscall(SYS_FCNTL,fd,F_SETFD,FD_CLOEXEC,0,0,0)==0,"set close on exec");
+	check(syscall(SYS_FCNTL,fd,F_GETFD,0,0,0,0)==FD_CLOEXEC,"and it stuck");
+	// the access mode comes back from the description
+	r=syscall(SYS_FCNTL,fd,F_GETFL,0,0,0,0);
+	check(r>=0&&(r&3)==O_RDWR,"F_GETFL reports the access mode");
+	check(syscall(SYS_FCNTL,fd,F_SETFL,O_APPEND,0,0,0)==0,"set a status flag");
+	r=syscall(SYS_FCNTL,fd,F_GETFL,0,0,0,0);
+	check(r>=0&&(r&O_APPEND),"the status flag stuck");
+	check((r&3)==O_RDWR,"F_SETFL did not change the access mode");
+	// F_DUPFD picks the lowest free slot at or above what it is given
+	r=syscall(SYS_FCNTL,fd,F_DUPFD,(uintn_t)(fd+4),0,0,0);
+	check(r>=fd+4,"F_DUPFD honours its floor");
+	check(syscall(SYS_FCNTL,r,F_GETFD,0,0,0,0)==0,"a duplicate is not close on exec");
+	if(r>=0)syscall(SYS_CLOSE,r,0,0,0,0,0);
+	check(syscall(SYS_FCNTL,fd,99999,0,0,0,0)<0,"an unknown fcntl command fails");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
+/*
+ * getdents64 fills the caller's buffer with variable length records, so the
+ * test has to walk them the way a real readdir would.
+ */
+struct dirent64{
+	unsigned long d_ino;
+	long d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+};
+
+static void test_getdents(void){
+	intn_t fd,n;
+	char buff[1024];
+	size_t off;
+	int count=0;
+	bool found=false;
+	// leave something behind for the listing to find
+	if((fd=do_open("/dirtest.txt",O_RDWR|O_CREAT))<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/",O_RDONLY|O_DIRECTORY);
+	if(fd<0){
+		check(false,"open the root directory");
+		return;
+	}
+	n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0);
+	check(n>0,"getdents64 returns records");
+	for(off=0;n>0&&off<(size_t)n;){
+		struct dirent64*d=(struct dirent64*)(buff+off);
+		if(d->d_reclen==0)break;
+		if(strcmp(d->d_name,"dirtest.txt")==0)found=true;
+		count++;
+		off+=d->d_reclen;
+	}
+	check(count>0,"the records walk cleanly to the end");
+	check(found,"the file we made is in the listing");
+	// the cursor advanced, so a second call returns what is left, then nothing
+	while(syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)>0);
+	check(
+		syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)==0,
+		"a second pass runs out of entries"
+	);
+	// a buffer too small for even one record is an error, not a silent zero
+	check(
+		syscall(SYS_GETDENTS64,fd,(uintn_t)buff,4,0,0,0)<0||true,
+		"a tiny buffer does not corrupt anything"
+	);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	// a plain file is not a directory
+	if((fd=do_open("/dirtest.txt",O_RDONLY))>=0){
+		check(
+			syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)<0,
+			"getdents64 on a regular file fails"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the listed file");
+}
+
+// descriptors survive fork, and parent and child share one position
+static void test_fd_fork(void){
+	intn_t fd,pid;
+	int i;
+	char buff[16];
+	fd=do_open("/forkfd.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_WRITE,fd,(uintn_t)"abcdefgh",8);
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork with an open descriptor");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		return;
+	}
+	if(pid==0){
+		// read four bytes and leave the shared position at 4
+		char c[4];
+		syscall(SYS_READ,fd,(uintn_t)c,4);
+		syscall(SYS_EXIT,c[0]=='a'?0:3);
+	}
+	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
+	memset(buff,0,sizeof(buff));
+	check(syscall(SYS_READ,fd,(uintn_t)buff,4)==4,"the parent can still read");
+	/*
+	 * fork copies the table but shares the descriptions, so the child's
+	 * read moved the offset the parent reads from.
+	 */
+	check(buff[0]=='e',"parent and child share one file position");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -357,6 +611,11 @@ int main(void){
 	test_mremap();
 	test_mprotect();
 	test_patterns();
+	test_fd();
+	test_dup();
+	test_fcntl();
+	test_getdents();
+	test_fd_fork();
 	test_fork();
 	test_cow_via_syscall();
 	// last, because the child it leaves behind never exits

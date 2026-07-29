@@ -28,6 +28,7 @@
 #include<kernel/efi-rt.h>
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
+#include<kernel/fd.h>
 #include<kernel/cpio.h>
 #include<kernel/reboot.h>
 #include<kernel/feature.h>
@@ -209,6 +210,9 @@ void kernel_main(void){
 
 	// register the filesystem drivers
 	tmpfs_init();
+
+	// and the console pseudo filesystem, which backs descriptors 0, 1 and 2
+	console_file_init();
 
 	// mount the in kernel filesystem as the root
 	if(unlikely((r=kifs_init())!=0))

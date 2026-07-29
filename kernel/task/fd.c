@@ -1,0 +1,311 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Per process file descriptor table
+ *
+ * See include/kernel/fd.h for which state belongs to the description and
+ * which to the descriptor. One rule runs through everything here: never call
+ * file_unref() while holding the table lock. Releasing a file calls into a
+ * driver and then walks up the whole path releasing parents, and a driver is
+ * entitled to take locks of its own.
+ *
+ */
+
+#define TAG "fd"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<fcntl.h>
+#include<list.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/spinlock.h>
+#include<kernel/context.h>
+#include<kernel/filesystem.h>
+#include<kernel/task.h>
+#include<kernel/fd.h>
+
+fd_table*fdtable_new(void){
+	fd_table*t;
+	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
+	t->lock=(spinlock)spinlock_initiator;
+	t->refcnt=1;
+	return t;
+}
+
+fd_table*fdtable_ref(fd_table*t){
+	if(unlikely(!t))return NULL;
+	spinlock_lock(&t->lock);
+	t->refcnt++;
+	spinlock_unlock(&t->lock);
+	return t;
+}
+
+void fdtable_unref(fd_table*t){
+	int i,left;
+	file*dead[FD_MAX];
+	if(unlikely(!t))return;
+	spinlock_lock(&t->lock);
+	if(WARN_ON(t->refcnt<=0)){
+		spinlock_unlock(&t->lock);
+		return;
+	}
+	left=--t->refcnt;
+	if(left==0){
+		/*
+		 * Collect the files under the lock and release them after it,
+		 * because file_unref() reaches into drivers and up the path.
+		 */
+		for(i=0;i<FD_MAX;i++){
+			dead[i]=t->fds[i].f;
+			t->fds[i].f=NULL;
+		}
+	}
+	spinlock_unlock(&t->lock);
+	if(left!=0)return;
+	for(i=0;i<FD_MAX;i++)if(dead[i])file_unref(dead[i]);
+	free(t);
+}
+
+/*
+ * fork duplicates the table but shares the descriptions. Parent and child
+ * must see one position per open file, not two: a child that writes advances
+ * the offset its parent will write at, which is exactly what makes shell
+ * redirection work.
+ */
+fd_table*fdtable_clone(fd_table*src){
+	int i;
+	fd_table*t;
+	if(unlikely(!src))return fdtable_new();
+	if(unlikely(!(t=fdtable_new())))return NULL;
+	spinlock_lock(&src->lock);
+	for(i=0;i<FD_MAX;i++){
+		if(!src->fds[i].f)continue;
+		t->fds[i].f=file_ref(src->fds[i].f);
+		t->fds[i].flags=src->fds[i].flags;
+		t->fds[i].dir_pos=src->fds[i].dir_pos;
+	}
+	spinlock_unlock(&src->lock);
+	return t;
+}
+
+static fd_table*current_files(void){
+	task*t=task_current();
+	return t?t->files:NULL;
+}
+
+file*fd_get(int fd){
+	file*f;
+	fd_table*t;
+	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
+	if(unlikely(!(t=current_files())))EPRET(EBADF);
+	spinlock_lock(&t->lock);
+	// take the reference under the lock, or a concurrent close could free it
+	f=t->fds[fd].f?file_ref(t->fds[fd].f):NULL;
+	spinlock_unlock(&t->lock);
+	if(unlikely(!f))EPRET(EBADF);
+	return f;
+}
+
+fd_entry*fd_get_entry(int fd){
+	fd_table*t;
+	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
+	if(unlikely(!(t=current_files())))EPRET(EBADF);
+	if(unlikely(!t->fds[fd].f))EPRET(EBADF);
+	return &t->fds[fd];
+}
+
+int fd_install(file*f,int from,uint32_t flags){
+	int i;
+	fd_table*t;
+	if(unlikely(!f))return -EINVAL;
+	if(unlikely(from<0))return -EINVAL;
+	if(unlikely(!(t=current_files())))return -EBADF;
+	spinlock_lock(&t->lock);
+	for(i=from;i<FD_MAX;i++)if(!t->fds[i].f)break;
+	if(unlikely(i>=FD_MAX)){
+		spinlock_unlock(&t->lock);
+		return -EMFILE;
+	}
+	// the caller's reference becomes the slot's
+	t->fds[i].f=f;
+	t->fds[i].flags=flags;
+	t->fds[i].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	return i;
+}
+
+int fd_install_at(int fd,file*f,uint32_t flags){
+	fd_table*t;
+	file*old;
+	if(unlikely(!f))return -EINVAL;
+	if(unlikely(fd<0||fd>=FD_MAX))return -EBADF;
+	if(unlikely(!(t=current_files())))return -EBADF;
+	spinlock_lock(&t->lock);
+	old=t->fds[fd].f;
+	t->fds[fd].f=f;
+	t->fds[fd].flags=flags;
+	t->fds[fd].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	// outside the lock, see the note at the top
+	if(old)file_unref(old);
+	return fd;
+}
+
+int fd_close(int fd){
+	fd_table*t;
+	file*f;
+	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
+	if(unlikely(!(t=current_files())))RET(EBADF);
+	spinlock_lock(&t->lock);
+	f=t->fds[fd].f;
+	t->fds[fd].f=NULL;
+	t->fds[fd].flags=0;
+	t->fds[fd].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	if(unlikely(!f))RET(EBADF);
+	file_unref(f);
+	return 0;
+}
+
+size_t fd_count(void){
+	int i;
+	size_t n=0;
+	fd_table*t;
+	if(unlikely(!(t=current_files())))return 0;
+	spinlock_lock(&t->lock);
+	for(i=0;i<FD_MAX;i++)if(t->fds[i].f)n++;
+	spinlock_unlock(&t->lock);
+	return n;
+}
+
+/*
+ * The console.
+ *
+ * A process needs somewhere for descriptors 0, 1 and 2 to point when it has
+ * no parent to inherit them from. Rather than special casing those numbers
+ * in read() and write(), which is what this kernel used to do, they get real
+ * handles onto a pseudo filesystem whose write goes to the kernel log.
+ *
+ * The filesystem is anonymous: it is never mounted anywhere and no path
+ * resolves to it. Only fd_open_std() and, later, a pipe can produce one.
+ */
+
+static filesystem*console_fs=NULL;
+
+static int console_read(file*fo,void*buff,size_t to_read,size_t*reads){
+	(void)fo;(void)buff;(void)to_read;
+	// there is no input source yet, so the console is always at end of file
+	if(reads)*reads=0;
+	return 0;
+}
+
+static int console_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+	/*
+	 * 256 bytes at a time so the buffer stays well inside the 4 KiB stack
+	 * budget the build enforces.
+	 */
+	char line[256];
+	size_t i,done=0,chunk;
+	const char*src=buff;
+	log_level level=has_bit(fo->flags,FILE_EXEC)?LOG_ERROR:LOG_INFO;
+	while(done<to_write){
+		chunk=MIN(to_write-done,sizeof(line)-1);
+		memcpy(line,src+done,chunk);
+		/*
+		 * The logger takes a C string, so an embedded NUL would
+		 * silently swallow the rest of the buffer. Replace them rather
+		 * than reporting bytes as written that never appeared.
+		 */
+		for(i=0;i<chunk;i++)if(line[i]==0)line[i]='.';
+		line[chunk]=0;
+		// strip one trailing newline, the logger adds its own
+		if(chunk>0&&line[chunk-1]=='\n')line[chunk-1]=0;
+		log_printf(level,"%s",line);
+		done+=chunk;
+	}
+	if(writes)*writes=done;
+	return 0;
+}
+
+// a console has no length and no position to seek to
+static int console_set_pos(file*fo,off_t pos){
+	(void)fo;(void)pos;
+	RET(ESPIPE);
+}
+
+static int console_get_pos(file*fo,off_t*pos){
+	(void)fo;
+	if(pos)*pos=0;
+	RET(ESPIPE);
+}
+
+static int console_close(file*fo){
+	(void)fo;
+	return 0;
+}
+
+static fs_driver console_driver={
+	.name      = "console",
+	.fs_read   = console_read,
+	.fs_write  = console_write,
+	.fs_set_pos = console_set_pos,
+	.fs_get_pos = console_get_pos,
+	.fs_close  = console_close,
+};
+
+void console_file_init(void){
+	if(unlikely(console_fs))return;
+	if(unlikely(!(console_fs=filesystem_new()))){
+		log_error("cannot create the console filesystem: %s",strerr);
+		return;
+	}
+	console_fs->drv=&console_driver;
+	strlcpy(console_fs->name,"console",sizeof(console_fs->name));
+}
+
+/*
+ * FILE_EXEC has no meaning for a console and is used here to mark the error
+ * stream, so that a write to descriptor 2 comes out of the log at error
+ * level the way it always has.
+ */
+static file*console_open(file_flag flag){
+	file*f;
+	if(unlikely(!console_fs))EPRET(ENODEV);
+	if(unlikely(!(f=file_new())))return NULL;
+	strlcpy(f->name,"console",sizeof(f->name));
+	f->type=FILE_NORMAL;
+	f->mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH;
+	f->flags=flag;
+	f->fs=filesystem_ref(console_fs);
+	return f;
+}
+
+int fd_open_std(void){
+	int i,r;
+	file*f;
+	static const file_flag flags[3]={
+		FILE_READ,
+		FILE_WRITE,
+		// the error stream, see console_open
+		FILE_WRITE|FILE_EXEC,
+	};
+	for(i=0;i<3;i++){
+		if(unlikely(!(f=console_open(flags[i]))))RET(errno?:ENOMEM);
+		if(unlikely((r=fd_install_at(i,f,0))<0)){
+			file_unref(f);
+			RET(-r);
+		}
+	}
+	return 0;
+}

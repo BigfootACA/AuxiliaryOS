@@ -22,9 +22,15 @@ extern "C"{
 typedef struct syscall_entry syscall_entry;
 
 // linux generic syscall numbers, only the ones implemented here
+#define SYS_dup          23
+#define SYS_dup3         24
+#define SYS_fcntl        25
 #define SYS_ioctl        29
+#define SYS_ftruncate    46
 #define SYS_openat       56
 #define SYS_close        57
+#define SYS_pipe2        59
+#define SYS_getdents64   61
 #define SYS_lseek        62
 #define SYS_read         63
 #define SYS_write        64

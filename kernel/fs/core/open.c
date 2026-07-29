@@ -178,7 +178,7 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	 * holders are using, and writing to it would corrupt their view.
 	 */
 	if(fresh){
-		fo->flags=flag&FILE_ACCESS;
+		fo->flags=flag&(FILE_ACCESS|FILE_STATUS);
 		fo->pos=0;
 	}
 	*out=fo;

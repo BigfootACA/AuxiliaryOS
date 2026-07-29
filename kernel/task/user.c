@@ -60,6 +60,19 @@ static int user_task_entry(void*arg){
 	t->user_entry=entry;
 	t->user_stack=sp;
 	t->scope=TASK_USER;
+	/*
+	 * A process created from scratch has no parent to inherit descriptors
+	 * from, so it gets a fresh table with the three standard streams
+	 * attached to the console. A forked child never reaches here: it takes
+	 * a copy of its parent's table instead.
+	 */
+	if(unlikely(!(t->files=fdtable_new()))){
+		r=SETERR(ENOMEM);
+		log_error("cannot create a descriptor table: %s",strerr);
+		goto fail;
+	}
+	if(unlikely((r=fd_open_std())!=0))
+		log_warn("cannot open the standard streams: %s",strerror(r));
 	log_info(
 		"%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,
 		info->path,entry,sp
@@ -135,7 +148,14 @@ intn_t task_fork(void){
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
 	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context)))))return -ENOMEM;
-	memcpy(saved,parent->trap_ctx,sizeof(cpu_context));
+	/*
+	 * Only the part the exception vector actually built is meaningful.
+	 * cpu_context is padded out to 2 KiB but the frame is 832 bytes, so
+	 * copying sizeof(cpu_context) used to read 1216 bytes off the end of
+	 * it, out of whatever sat above the trap frame on the kernel stack.
+	 */
+	memzero(saved,sizeof(cpu_context));
+	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
 	// this is what makes fork return 0 in the child and a pid in the parent
 	saved->arm64.x0=0;
 	if(unlikely(!(mm=mm_clone(parent->mm)))){
@@ -155,6 +175,18 @@ intn_t task_fork(void){
 	child->scope=TASK_USER;
 	child->user_entry=parent->user_entry;
 	child->user_stack=parent->user_stack;
+	/*
+	 * The child gets its own table of descriptors pointing at its
+	 * parent's open file descriptions, so the two share a position per
+	 * open file but close independently.
+	 */
+	if(unlikely(!(child->files=fdtable_clone(parent->files)))){
+		child->mm=NULL;
+		mm_unref(mm);
+		task_free(child);
+		mm_mem_free(saved);
+		return -ENOMEM;
+	}
 	if(unlikely((r=task_start(child))!=0)){
 		child->mm=NULL;
 		mm_unref(mm);

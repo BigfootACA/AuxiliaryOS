@@ -2,6 +2,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdint.h>
+#include<unistd.h>
 #include<syscall.h>
 
 /*
@@ -14,10 +15,10 @@ int put(const char*str){
 	if(!str)return 0;
 	len=strlen(str);
 	if(len==0)return 0;
-	return (int)syscall(64,1,(uintptr_t)str,len);
+	return (int)write(STDOUT_FILENO,str,len);
 }
 
 int putchar(char ch){
-	if(syscall(64,1,(uintptr_t)&ch,1)<0)return -1;
+	if(write(STDOUT_FILENO,&ch,1)<0)return -1;
 	return (unsigned char)ch;
 }

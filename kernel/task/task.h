@@ -30,6 +30,7 @@
 #include<kernel/task.h>
 #include<kernel/memory.h>
 #include<kernel/filesystem.h>
+#include<kernel/fd.h>
 #include<kernel/vma.h>
 #include<kernel/driver/cpu.h>
 

@@ -10,22 +10,39 @@
 
 #include"fs.h"
 
+/*
+ * Read and write at an explicit offset, leaving the handle's own position
+ * exactly where it was. That is what POSIX pread and pwrite promise, and
+ * without it a file mapped into an address space would have its position
+ * dragged around by every page fault that read through it.
+ */
 int file_pread(file*fo,off_t off,void*buff,size_t to_read){
+	int r;
+	off_t saved=0;
 	size_t reads=0;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(unlikely(to_read==0))return 0;
-	CHKRET(file_set_pos(fo,off));
-	CHKRET(file_read(fo,buff,to_read,&reads));
+	// a driver with no position of its own keeps it in fo->pos for us
+	if(file_get_pos(fo,&saved)!=0)saved=fo->pos;
+	if(unlikely((r=file_set_pos(fo,off))!=0))RET(r);
+	r=file_read(fo,buff,to_read,&reads);
+	file_set_pos(fo,saved);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(reads!=to_read))RET(EIO);
 	return 0;
 }
 
 int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
+	int r;
+	off_t saved=0;
 	size_t writes=0;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(unlikely(to_write==0))return 0;
-	CHKRET(file_set_pos(fo,off));
-	CHKRET(file_write(fo,buff,to_write,&writes));
+	if(file_get_pos(fo,&saved)!=0)saved=fo->pos;
+	if(unlikely((r=file_set_pos(fo,off))!=0))RET(r);
+	r=file_write(fo,buff,to_write,&writes);
+	file_set_pos(fo,saved);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(writes!=to_write))RET(EIO);
 	return 0;
 }
@@ -62,6 +79,15 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	/*
+	 * O_APPEND is a property of the description, so every writer sharing
+	 * this handle lands at the end of the file rather than wherever the
+	 * last one of them happened to leave the position.
+	 */
+	if(unlikely(has_bit(fo->flags,FILE_APPEND))){
+		size_t size=0;
+		if(file_get_size(fo,&size)==0)file_set_pos(fo,(off_t)size);
+	}
 	ret=drv->fs_write(fo,buff,to_write,&vwrites);
 	if(writes)*writes=vwrites;
 	return ret;

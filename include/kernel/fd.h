@@ -1,0 +1,113 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Per process file descriptor table
+ *
+ * A descriptor is an index into a fixed array of slots, each holding a
+ * reference on a file. Which state lives where matters and is not arbitrary:
+ *
+ *   - The *open file description* is struct file. Its position and its
+ *     access flags are shared by every descriptor that refers to it, which
+ *     is what dup() and fork() are supposed to give you.
+ *   - The *descriptor* is a slot here. FD_CLOEXEC belongs to the slot, not
+ *     to the description, because dup() must not copy it.
+ *
+ * The directory cursor is kept in the slot too, which is a deliberate
+ * deviation. file_open() hands back a shared object for "/" and for any path
+ * ending in "." or "..", so a cursor stored in the description would be
+ * shared between unrelated processes reading the same directory. Since
+ * file_readdir() takes the index as an argument rather than keeping one,
+ * putting it here costs nothing and closes that hole.
+ *
+ */
+
+#ifndef _KERNEL_FD_H
+#define _KERNEL_FD_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct fd_entry fd_entry;
+typedef struct fd_table fd_table;
+
+/*
+ * A fixed table. A growable one would buy nothing here: at 64 slots the
+ * whole thing is under two kilobytes, and nothing in this kernel opens
+ * enough files for the limit to be interesting.
+ */
+#define FD_MAX 64
+
+#if defined(HAVE_file)&&defined(HAVE_spinlock)&&defined(HAVE_size_t)&&defined(HAVE_uint32_t)
+struct fd_entry{
+	// holds a reference, NULL when the slot is free
+	file*f;
+	// FD_CLOEXEC, and nothing else so far
+	uint32_t flags;
+	// where the next getdents64 continues from
+	size_t dir_pos;
+};
+#define HAVE_fd_entry
+
+struct fd_table{
+	spinlock lock;
+	int refcnt;
+	fd_entry fds[FD_MAX];
+};
+#define HAVE_fd_table
+
+// kernel/task/fd.c: an empty table with one reference
+extern fd_table*fdtable_new(void);
+
+/*
+ * kernel/task/fd.c: duplicate a table for fork. The descriptions are shared
+ * rather than copied, as POSIX requires: parent and child see one position
+ * per open file, not two.
+ */
+extern fd_table*fdtable_clone(fd_table*src);
+
+extern fd_table*fdtable_ref(fd_table*t);
+extern void fdtable_unref(fd_table*t);
+
+/*
+ * kernel/task/fd.c: look a descriptor up in the calling task's table and
+ * take a reference on it. The caller must file_unref() what it gets back;
+ * without that the file could be closed by another thread mid syscall.
+ * Returns NULL and sets errno to EBADF when the slot is empty.
+ */
+extern file*fd_get(int fd);
+
+// kernel/task/fd.c: the slot itself, for the few callers that need its flags
+extern fd_entry*fd_get_entry(int fd);
+
+/*
+ * kernel/task/fd.c: put a file in the lowest free slot at or above `from`,
+ * consuming the caller's reference on success. Returns the descriptor or a
+ * negative errno.
+ */
+extern int fd_install(file*f,int from,uint32_t flags);
+
+// kernel/task/fd.c: put a file in one specific slot, closing whatever was there
+extern int fd_install_at(int fd,file*f,uint32_t flags);
+
+// kernel/task/fd.c: release a descriptor, 0 or a positive errno
+extern int fd_close(int fd);
+
+// kernel/task/fd.c: how many descriptors the calling task has open
+extern size_t fd_count(void);
+
+/*
+ * kernel/task/fd.c: attach the three standard descriptors to the console.
+ * Called for a process that has no parent to inherit them from.
+ */
+extern int fd_open_std(void);
+
+// kernel/task/fd.c: register the console pseudo filesystem, once, at boot
+extern void console_file_init(void);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif
