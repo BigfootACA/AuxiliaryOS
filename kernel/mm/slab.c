@@ -54,9 +54,9 @@ struct kmem_cache{
 	size_t align;
 	unsigned objects;
 	// slabs with at least one free object
-	list*partial;
+	list_queue partial;
 	// slabs with every object handed out
-	list*full;
+	list_queue full;
 	size_t nr_slabs;
 	size_t nr_active;
 	spinlock lock;
@@ -116,7 +116,7 @@ static page*slab_grow(kmem_cache*c){
 		*(void**)obj=base+(size_t)(i+1)*c->size;
 	}
 	*(void**)(base+(size_t)(c->objects-1)*c->size)=NULL;
-	list_obj_add(&c->partial,&p->node);
+	list_queue_push(&c->partial,&p->node);
 	c->nr_slabs++;
 	slab_bytes+=PAGE_SIZE;
 	return p;
@@ -128,7 +128,7 @@ void*kmem_cache_alloc(kmem_cache*c){
 	void*obj;
 	if(unlikely(!c))EPRET(EINVAL);
 	spinlock_lock(&c->lock);
-	if(!(l=list_first(c->partial))){
+	if(!(l=c->partial.head)){
 		if(unlikely(!(p=slab_grow(c)))){
 			spinlock_unlock(&c->lock);
 			EPRET(ENOMEM);
@@ -145,8 +145,8 @@ void*kmem_cache_alloc(kmem_cache*c){
 	c->nr_active++;
 	// a slab with nothing left moves off the partial list
 	if(!p->freelist){
-		list_obj_strip(&c->partial,&p->node);
-		list_obj_add(&c->full,&p->node);
+		list_queue_remove(&c->partial,&p->node);
+		list_queue_push(&c->full,&p->node);
 	}
 	spinlock_unlock(&c->lock);
 	return obj;
@@ -165,8 +165,8 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 	if(p->inuse>0)p->inuse--;
 	if(c->nr_active>0)c->nr_active--;
 	if(was_full){
-		list_obj_strip(&c->full,&p->node);
-		list_obj_add(&c->partial,&p->node);
+		list_queue_remove(&c->full,&p->node);
+		list_queue_push(&c->partial,&p->node);
 	}
 	/*
 	 * Give a completely free slab back to the buddy allocator so that a
@@ -174,7 +174,7 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 	 * later large allocation needs.
 	 */
 	if(p->inuse==0){
-		list_obj_strip(&c->partial,&p->node);
+		list_queue_remove(&c->partial,&p->node);
 		p->cache=NULL;
 		p->freelist=NULL;
 		p->flags&=~PAGE_FLAG_SLAB;

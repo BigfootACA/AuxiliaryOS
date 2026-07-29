@@ -29,6 +29,27 @@ struct list_ext{
 };
 #define HAVE_list
 
+#if defined(HAVE_size_t)
+/*
+ * A FIFO queue over the same nodes.
+ *
+ * The bare `list**` head pointer idiom below cannot append in constant time:
+ * list_obj_add() has to walk to the tail to find where to put the new node,
+ * so every "append" is O(N). That is why anything needing FIFO order — a run
+ * queue, a wait queue, a log buffer — was paying a linear scan per insert.
+ *
+ * Keeping the tail is the whole trick. Use this whenever order matters; use
+ * the plain list_obj_* calls when it does not.
+ */
+typedef struct list_queue{
+	list*head;
+	list*tail;
+	size_t count;
+}list_queue;
+#define HAVE_list_queue
+#define list_queue_initiator (list_queue){NULL,NULL,0}
+#endif
+
 #if defined(HAVE_bool)
 typedef bool(*list_sorter)(list*f1,list*f2);
 #define HAVE_list_sorter
@@ -112,10 +133,15 @@ extern list_ext*list_lookup_data(list_ext*lst,void*data);
 extern bool list_is_alone(list*point);
 #endif
 
-// src/lib/list.c: add item to a list end
+/*
+ * src/lib/list.c: add item to a list end.
+ *
+ * O(N): it walks to the tail to find where to link. Prefer list_obj_insert()
+ * when the order does not matter, or list_queue when it does.
+ */
 extern int list_obj_add(list**lst,list*item);
 
-// src/lib/list.c: add item to a list head
+// src/lib/list.c: add item to a list head, O(1)
 extern int list_obj_insert(list**lst,list*item);
 
 // src/lib/list.c: new and add item to a list end
@@ -126,6 +152,20 @@ extern int list_obj_insert_new(list_ext**lst,void*data);
 
 // src/lib/list.c: strip item from a list
 extern int list_obj_strip(list**lst,list*item);
+
+#if defined(HAVE_list_queue)
+/*
+ * src/lib/list.c: the FIFO queue. Every one of these is O(1), including
+ * removing an element from the middle, which is what the doubly linked node
+ * is actually good for.
+ */
+extern void list_queue_push(list_queue*q,list*item);
+extern list*list_queue_pop(list_queue*q);
+extern void list_queue_remove(list_queue*q,list*item);
+#if defined(HAVE_bool)
+extern bool list_queue_empty(const list_queue*q);
+#endif
+#endif
 
 // src/lib/list.c: replace item to another item from a list
 extern int list_obj_replace(list**lst,list*old,list*new);

@@ -83,6 +83,22 @@ void task_free(task*t){
 		t->name?:"(unnamed)"
 	))return;
 	/*
+	 * Freeing a task while a cpu is still running on its stack would pull
+	 * the ground out from under that cpu, and the corruption would surface
+	 * far away and much later. Both reapers check oncpu before getting
+	 * here, so this is the assertion that they really did.
+	 */
+	PANIC_IF(
+		t->oncpu!=NULL,
+		"releasing task %"FMT_64" (%s) while it is still on a cpu",
+		t->pid,t->name?:"(unnamed)"
+	);
+	PANIC_IF(
+		t->node.prev!=NULL||t->node.next!=NULL,
+		"releasing task %"FMT_64" (%s) while it is still on a queue",
+		t->pid,t->name?:"(unnamed)"
+	);
+	/*
 	 * Per process resources go here rather than in task_exit(), because
 	 * task_exit() is still running on this task's own stack and because
 	 * both task_join() and the reaper arrive here. The address space in

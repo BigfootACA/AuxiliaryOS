@@ -412,3 +412,45 @@ char*list_string_append(list_ext*lst,char*buff,size_t len,char*sep){
 	}while((l=list_next_ext(l)));
 	return buff;
 }
+
+/*
+ * The FIFO queue.
+ *
+ * Same nodes, same links, one extra pointer kept by the queue itself. That
+ * pointer is the difference between an append that walks the whole list and
+ * one that does not.
+ */
+
+void list_queue_push(list_queue*q,list*item){
+	if(unlikely(!q||!item))return;
+	item->next=NULL;
+	item->prev=q->tail;
+	if(q->tail)q->tail->next=item;
+	else q->head=item;
+	q->tail=item;
+	q->count++;
+}
+
+list*list_queue_pop(list_queue*q){
+	list*item;
+	if(unlikely(!q)||!(item=q->head))return NULL;
+	if((q->head=item->next))q->head->prev=NULL;
+	else q->tail=NULL;
+	item->prev=item->next=NULL;
+	if(likely(q->count>0))q->count--;
+	return item;
+}
+
+void list_queue_remove(list_queue*q,list*item){
+	if(unlikely(!q||!item))return;
+	if(item->prev)item->prev->next=item->next;
+	else if(q->head==item)q->head=item->next;
+	if(item->next)item->next->prev=item->prev;
+	else if(q->tail==item)q->tail=item->prev;
+	item->prev=item->next=NULL;
+	if(likely(q->count>0))q->count--;
+}
+
+bool list_queue_empty(const list_queue*q){
+	return !q||!q->head;
+}

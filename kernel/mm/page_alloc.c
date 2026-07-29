@@ -38,7 +38,18 @@ page*mem_map=NULL;
 uintn_t mem_map_start_pfn=0;
 uintn_t mem_map_end_pfn=0;
 
-static list*free_area[MAX_ORDER];
+/*
+ * Free blocks per order. A list_queue rather than a bare list head: the
+ * queue keeps a tail pointer, so putting a block back is O(1) instead of the
+ * walk-to-the-end list_obj_add() does. Splitting a high order block returns
+ * one block per order, so that walk was paid up to ten times per allocation.
+ *
+ * FIFO order is kept deliberately. Handing back the most recently freed block
+ * would be friendlier to the cache, but it also recycles memory fast enough
+ * to turn a latent use-after-free elsewhere into a crash, so that is a change
+ * to make on its own once the tree is known clean.
+ */
+static list_queue free_area[MAX_ORDER];
 static size_t free_pages_count=0;
 static size_t total_pages_count=0;
 static spinlock page_lock=spinlock_initiator;
@@ -147,7 +158,7 @@ static void free_block_locked(page*p,unsigned order){
 	while(order<MAX_ORDER-1){
 		if(!(b=find_buddy(p,order)))break;
 		// take the buddy off its list and coalesce
-		list_obj_strip(&free_area[order],&b->node);
+		list_queue_remove(&free_area[order],&b->node);
 		b->flags&=~PAGE_FLAG_FREE;
 		pfn=page_to_pfn(p),bpfn=page_to_pfn(b);
 		// the merged block starts at whichever half comes first
@@ -159,7 +170,15 @@ static void free_block_locked(page*p,unsigned order){
 	p->refcount=0;
 	p->cache=NULL;
 	p->freelist=NULL;
-	list_obj_add(&free_area[order],&p->node);
+	/*
+	 * At the head, not the tail. A free list is an unordered bag, so
+	 * nothing depends on which block comes back; prepending is O(1) where
+	 * list_obj_add walks to the end, and it hands the most recently freed
+	 * block out first, which is the one still in cache. Splitting a high
+	 * order block does one of these per order, so the walk was paid up to
+	 * ten times per allocation.
+	 */
+	list_queue_push(&free_area[order],&p->node);
 }
 
 void mm_page_add_range(uintn_t phys,size_t len){
@@ -209,12 +228,12 @@ page*alloc_pages(unsigned order){
 	spinlock_lock(&page_lock);
 	// find the smallest free block that can satisfy the request
 	for(cur=order;cur<MAX_ORDER;cur++)
-		if((l=list_first(free_area[cur])))goto found;
+		if((l=free_area[cur].head))goto found;
 	spinlock_unlock(&page_lock);
 	EPRET(ENOMEM);
 	found:
 	p=container_of(l,page,node);
-	list_obj_strip(&free_area[cur],&p->node);
+	list_queue_remove(&free_area[cur],&p->node);
 	p->flags&=~PAGE_FLAG_FREE;
 	// split the block down, returning each unused upper half to its list
 	while(cur>order){
@@ -223,7 +242,7 @@ page*alloc_pages(unsigned order){
 		half->order=cur;
 		half->flags|=PAGE_FLAG_FREE;
 		half->refcount=0;
-		list_obj_add(&free_area[cur],&half->node);
+		list_queue_push(&free_area[cur],&half->node);
 	}
 	p->order=order;
 	p->flags=PAGE_FLAG_HEAD;
@@ -260,7 +279,7 @@ void mm_page_dump(void){
 	 */
 	spinlock_lock(&page_lock);
 	for(order=0;order<MAX_ORDER;order++)
-		cnt[order]=free_area[order]?list_count(free_area[order]):0;
+		cnt[order]=(int)free_area[order].count;
 	spinlock_unlock(&page_lock);
 	for(order=0;order<MAX_ORDER;order++){
 		if(cnt[order]<=0)continue;

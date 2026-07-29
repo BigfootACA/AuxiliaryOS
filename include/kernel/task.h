@@ -61,11 +61,11 @@ enum task_state{
 
 #if defined(HAVE_list)
 struct wait_queue{
-	list*waiters;
+	list_queue waiters;
 	const char*name;
 };
 #define HAVE_wait_queue
-#define wait_queue_initiator(_name) (wait_queue){.waiters=NULL,.name=(_name)}
+#define wait_queue_initiator(_name) (wait_queue){.waiters=list_queue_initiator,.name=(_name)}
 #endif
 
 #if \
@@ -92,6 +92,12 @@ struct task{
 	void*arg;
 	// scheduling parameters
 	int priority;
+	/*
+	 * Which run queue this task was put in. Priority can change while a
+	 * task is queued, so the queue it is actually in has to be recorded
+	 * rather than recomputed, or it would be taken out of the wrong one.
+	 */
+	unsigned queued_priority;
 	int slice;
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;

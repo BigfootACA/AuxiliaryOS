@@ -95,7 +95,7 @@ static void signal_wake_up(task*t){
 	spinlock_lock(&sched_lock);
 	if(t->state==TASK_SLEEP){
 		if(t->waiting){
-			list_obj_strip(&t->waiting->waiters,&t->node);
+			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
 		}
 		// clears wake_at and puts it back on the run queue

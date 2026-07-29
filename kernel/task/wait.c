@@ -28,24 +28,23 @@ void wait_queue_add_locked(wait_queue*wq,task*t){
 	if(unlikely(t->is_idle))return;
 	t->state=TASK_SLEEP;
 	t->waiting=wq;
-	list_obj_add(&wq->waiters,&t->node);
+	// at the tail, so waiters are woken in the order they blocked
+	list_queue_push(&wq->waiters,&t->node);
 }
 
 static int wake_locked(wait_queue*wq,bool all){
-	list*l,*n;
+	list*l;
 	int woken=0;
 	if(unlikely(!wq))return 0;
-	if(!(l=list_first(wq->waiters)))return 0;
-	do{
-		n=list_next(l);
+	// from the head, which is the waiter that has been there longest
+	while((l=list_queue_pop(&wq->waiters))){
 		container_val(t,l,task,node);
-		list_obj_strip(&wq->waiters,&t->node);
 		t->waiting=NULL;
 		// sched_enqueue_locked re-links task.node into the run queue
 		sched_enqueue_locked(t);
 		woken++;
 		if(!all)break;
-	}while((l=n));
+	}
 	return woken;
 }
 

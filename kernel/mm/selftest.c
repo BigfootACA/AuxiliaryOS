@@ -21,6 +21,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
+#include<hashmap.h>
 #include<readable.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
@@ -873,6 +874,150 @@ static void test_phy_map_normalize(void){
 	check(mm_phy_map_normalize(e,1,16)==0,"a map of nothing but empties comes back empty");
 }
 
+/*
+ * The two structures the library grew for the subsystems that were using a
+ * plain linked list for the wrong job. Tested here rather than in a suite of
+ * their own because this is the one that already runs at every log level and
+ * on every cpu count.
+ */
+
+struct qitem{
+	list node;
+	int id;
+};
+
+static void test_list_queue(void){
+	list_queue q=list_queue_initiator;
+	struct qitem it[4];
+	list*l;
+	size_t i;
+	bool order=true;
+	for(i=0;i<ARRAYLEN(it);i++){
+		memzero(&it[i],sizeof(it[i]));
+		it[i].id=(int)i;
+	}
+	check(list_queue_empty(&q),"a fresh queue is empty");
+	check(list_queue_pop(&q)==NULL,"popping an empty queue gives nothing");
+	for(i=0;i<ARRAYLEN(it);i++)list_queue_push(&q,&it[i].node);
+	check(q.count==ARRAYLEN(it),"the queue counts what was pushed");
+	check(!list_queue_empty(&q),"a queue with items is not empty");
+	// first in, first out: this is the property the run queue depends on
+	for(i=0;i<ARRAYLEN(it);i++){
+		if(!(l=list_queue_pop(&q))){
+			order=false;
+			break;
+		}
+		container_val(e,l,struct qitem,node);
+		if(e->id!=(int)i)order=false;
+	}
+	check(order,"a queue pops in the order it was pushed");
+	check(q.count==0,"the count comes back to zero");
+	check(list_queue_empty(&q),"and the queue is empty again");
+	// removing from the middle, which is what a doubly linked node is for
+	for(i=0;i<ARRAYLEN(it);i++)list_queue_push(&q,&it[i].node);
+	list_queue_remove(&q,&it[1].node);
+	check(q.count==3,"removing from the middle updates the count");
+	l=list_queue_pop(&q);
+	check(l&&container_of(l,struct qitem,node)->id==0,"the head survives a middle removal");
+	l=list_queue_pop(&q);
+	check(l&&container_of(l,struct qitem,node)->id==2,"and the hole is closed");
+	// removing the head and the tail have to fix up both ends
+	list_queue_remove(&q,&it[3].node);
+	check(list_queue_empty(&q),"removing the last element empties the queue");
+	list_queue_push(&q,&it[0].node);
+	list_queue_push(&q,&it[1].node);
+	list_queue_remove(&q,&it[0].node);
+	list_queue_push(&q,&it[2].node);
+	l=list_queue_pop(&q);
+	check(l&&container_of(l,struct qitem,node)->id==1,"removing the head keeps the rest in order");
+	l=list_queue_pop(&q);
+	check(l&&container_of(l,struct qitem,node)->id==2,"pushing after a head removal still appends");
+	check(list_queue_empty(&q),"the queue drains completely");
+}
+
+struct hitem{
+	list node;
+	const char*name;
+};
+
+static struct hitem*hmap_lookup(hashmap*m,const char*name){
+	list*l;
+	for(l=hashmap_bucket(m,hash_string(name));l;l=list_next(l)){
+		container_val(e,l,struct hitem,node);
+		if(strcmp(e->name,name)==0)return e;
+	}
+	return NULL;
+}
+
+static void test_hashmap(void){
+	hashmap m=hashmap_initiator;
+	static const char*names[]={
+		"alpha","beta","gamma","delta","epsilon",
+		"zeta","eta","theta","iota","kappa",
+	};
+	struct hitem it[ARRAYLEN(names)];
+	size_t i;
+	bool all=true;
+	check(hash_string("a")!=hash_string("b"),"different strings hash differently");
+	check(hash_string("abc")==hash_string("abc"),"the same string hashes the same");
+	check(hash_string(NULL)==hash_string(""),"a null key hashes like an empty one");
+	// a table with no buckets must refuse rather than divide by its size
+	check(hashmap_bucket(&m,0)==NULL,"an uninitialized table finds nothing");
+	// deliberately small, so the ten entries below collide several times over
+	if(hashmap_init(&m,4)!=0){
+		check(false,"create a hash table");
+		return;
+	}
+	check(m.nbuckets==4,"the bucket count is what was asked for");
+	for(i=0;i<ARRAYLEN(names);i++){
+		memzero(&it[i],sizeof(it[i]));
+		it[i].name=names[i];
+		hashmap_add(&m,&it[i].node,hash_string(names[i]));
+	}
+	check(m.count==ARRAYLEN(names),"the table counts what was added");
+	for(i=0;i<ARRAYLEN(names);i++)
+		if(hmap_lookup(&m,names[i])!=&it[i])all=false;
+	check(all,"every entry is found again, collisions and all");
+	check(hmap_lookup(&m,"nosuchkey")==NULL,"a key that was never added is not found");
+	// ten entries in four buckets is well past the load factor
+	check(hashmap_should_grow(&m),"an overloaded table asks to grow");
+	{
+		list**old=NULL;
+		size_t nold=0,b;
+		if(hashmap_grow(&m,&old,&nold)==0){
+			check(m.nbuckets==8,"growing doubles the buckets");
+			check(m.count==0,"the new table starts empty");
+			// re-add everything from the old buckets, as an owner would
+			for(b=0;b<nold;b++){
+				list*l=old[b],*n;
+				while(l){
+					n=list_next(l);
+					container_val(e,l,struct hitem,node);
+					l->prev=l->next=NULL;
+					hashmap_add(&m,&e->node,hash_string(e->name));
+					l=n;
+				}
+			}
+			free(old);
+			check(m.count==ARRAYLEN(names),"every entry survived the rehash");
+			all=true;
+			for(i=0;i<ARRAYLEN(names);i++)
+				if(hmap_lookup(&m,names[i])!=&it[i])all=false;
+			check(all,"and every one is still found");
+		}else check(false,"grow the hash table");
+	}
+	// removal
+	hashmap_del(&m,&it[0].node,hash_string(names[0]));
+	check(m.count==ARRAYLEN(names)-1,"deleting one drops the count");
+	check(hmap_lookup(&m,names[0])==NULL,"the deleted entry is gone");
+	check(hmap_lookup(&m,names[1])==&it[1],"its neighbours in the bucket survive");
+	for(i=1;i<ARRAYLEN(names);i++)
+		hashmap_del(&m,&it[i].node,hash_string(names[i]));
+	check(m.count==0,"deleting them all empties the table");
+	hashmap_free(&m);
+	check(m.buckets==NULL&&m.nbuckets==0,"freeing releases the buckets");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -889,6 +1034,8 @@ void mm_self_test(void){
 	test_realloc();
 	test_phy_map();
 	test_phy_map_normalize();
+	test_list_queue();
+	test_hashmap();
 	test_usage();
 	test_pages();
 	test_buddy_merge();

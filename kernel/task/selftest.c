@@ -248,6 +248,26 @@ void sched_self_test(void){
 	check(task_current()!=NULL,"yielding with an empty run queue returns");
 
 	/*
+	 * 16. changing the priority of a task that is already queued. The run
+	 * queue is one FIFO per priority plus a bitmap saying which are not
+	 * empty, so the task has to be taken out of the queue it is actually
+	 * in before its priority changes and put back afterwards. Getting
+	 * that wrong loses the task entirely.
+	 */
+	t=task_create_kernel_ex("requeue",worker_yield,(void*)(intptr_t)8,20,false);
+	check(t!=NULL,"create a task to requeue");
+	if(t){
+		check(task_start(t)==0,"queue it at a low priority");
+		check(task_set_priority(t,4)==0,"raise its priority while it is queued");
+		check(t->priority==4,"the new priority stuck");
+		check(task_join(t,&code)==0,"the requeued task still runs and can be joined");
+		check(code==80,"and it produced the right result");
+	}
+	// the same for a task that is running rather than queued
+	check(task_set_priority(task_current(),TASK_PRIORITY_DEFAULT)==0,"repriority a running task");
+	check(sched_runnable_count()==0,"the run queue is empty again afterwards");
+
+	/*
 	 * 16. the tick is driven by a real timer interrupt, not by the idle
 	 * loop. Sleeping is the one thing that cannot make progress on its
 	 * own: if the count moves while this task is off the cpu, something

@@ -605,7 +605,15 @@ static void test_fd_fork(void){
 		syscall(SYS_READ,fd,(uintn_t)c,4);
 		syscall(SYS_EXIT,c[0]=='a'?0:3);
 	}
-	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
+	/*
+	 * Wait for the child's read to show up in the shared position rather
+	 * than yielding a fixed number of times and hoping. On more than one
+	 * cpu the child runs in parallel, and a fixed count is a race.
+	 */
+	for(i=0;i<10000;i++){
+		if(syscall(SYS_LSEEK,fd,0,SEEK_CUR)>=4)break;
+		syscall(SYS_SCHED_YIELD);
+	}
 	memset(buff,0,sizeof(buff));
 	check(syscall(SYS_READ,fd,(uintn_t)buff,4)==4,"the parent can still read");
 	/*

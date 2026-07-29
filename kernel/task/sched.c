@@ -25,9 +25,31 @@
 spinlock sched_lock=spinlock_initiator;
 list*sched_tasks=NULL;
 
-// runnable tasks, linked through task.node
-static list*sched_ready=NULL;
+/*
+ * Runnable tasks, one FIFO queue per priority level, linked through
+ * task.node. The bitmap has one bit per queue, so finding the highest
+ * priority with anything in it is a count-trailing-zeros rather than a walk
+ * of every runnable task. Both enqueue and pick are O(1).
+ *
+ * Priority 0 is the highest, so the lowest set bit is the one to serve, and
+ * that is exactly what __builtin_ctzll gives.
+ */
+#define SCHED_PRIORITY_COUNT (TASK_PRIORITY_IDLE+1)
+static_assert(
+	SCHED_PRIORITY_COUNT<=64,
+	"the run queue bitmap is one word, so priorities must fit in it"
+);
+static list_queue sched_ready[SCHED_PRIORITY_COUNT];
+static uint64_t sched_ready_map=0;
 static size_t sched_ready_count=0;
+
+// a priority that cannot index the array would corrupt whatever is next to it
+static unsigned sched_priority_of(task*t){
+	int p=t->priority;
+	if(unlikely(p<0))p=0;
+	if(unlikely(p>=(int)SCHED_PRIORITY_COUNT))p=SCHED_PRIORITY_COUNT-1;
+	return (unsigned)p;
+}
 
 // number of tasks blocked with a wake up deadline
 static size_t sched_timed_count=0;
@@ -93,15 +115,32 @@ void sched_enqueue_locked(task*t){
 	 * still running on its stack.
 	 */
 	t->state=TASK_READY;
-	list_obj_add(&sched_ready,&t->node);
+	/*
+	 * Remember which queue it went into. Priority can be changed while a
+	 * task is queued, and the only way to take it out again is to know
+	 * where it was put.
+	 */
+	t->queued_priority=sched_priority_of(t);
+	PANIC_IF(
+		t->node.prev||t->node.next||
+		sched_ready[t->queued_priority].head==&t->node,
+		"task %"FMT_64" (%s) queued while already linked",
+		t->pid,t->name?:"(unnamed)"
+	);
+	list_queue_push(&sched_ready[t->queued_priority],&t->node);
+	sched_ready_map|=BIT(t->queued_priority);
 	sched_ready_count++;
 }
 
 void sched_dequeue_locked(task*t){
+	unsigned p;
 	if(unlikely(!t))return;
 	// TASK_READY is the authority on run queue membership
 	if(t->state!=TASK_READY)return;
-	list_obj_strip(&sched_ready,&t->node);
+	p=t->queued_priority;
+	if(unlikely(p>=SCHED_PRIORITY_COUNT))return;
+	list_queue_remove(&sched_ready[p],&t->node);
+	if(list_queue_empty(&sched_ready[p]))sched_ready_map&=~BIT(p);
 	if(likely(sched_ready_count>0))sched_ready_count--;
 }
 
@@ -112,29 +151,40 @@ void sched_timed_add_locked(void){
 /*
  * Take the highest priority runnable task off the run queue and mark it
  * running so that no other cpu can claim it. sched_lock must be held.
+ *
+ * The bitmap says which priorities have anything in them, so the highest one
+ * is a count-trailing-zeros away rather than a walk of the whole run queue.
  */
 static task*sched_pick_locked(void){
-	list*l;
-	task*best=NULL;
-	if((l=list_first(sched_ready)))do{
-		container_val(t,l,task,node);
-		if(unlikely(t->state!=TASK_READY))continue;
-		/*
-		 * A task that was woken between task_block() and the switch
-		 * away from it is back on the run queue while its registers
-		 * are still live on the cpu it is leaving. Resuming it here
-		 * would run two cpus on one stack. Leave it queued until that
-		 * cpu publishes that it is done by clearing oncpu.
-		 */
-		if(unlikely(t->oncpu))continue;
-		if(!best||t->priority<best->priority)best=t;
-	}while((l=list_next(l)));
-	if(likely(best)){
-		list_obj_strip(&sched_ready,&best->node);
-		if(likely(sched_ready_count>0))sched_ready_count--;
-		best->state=TASK_RUNNING;
+	uint64_t map=sched_ready_map;
+	while(map){
+		unsigned p=(unsigned)__builtin_ctzll(map);
+		list*l=sched_ready[p].head;
+		while(l){
+			list*n=list_next(l);
+			container_val(t,l,task,node);
+			/*
+			 * A task that was woken between task_block() and the
+			 * switch away from it is back on the run queue while
+			 * its registers are still live on the cpu it is
+			 * leaving. Resuming it here would run two cpus on one
+			 * stack. Leave it queued until that cpu publishes that
+			 * it is done by clearing oncpu.
+			 */
+			if(likely(t->state==TASK_READY&&!t->oncpu)){
+				list_queue_remove(&sched_ready[p],&t->node);
+				if(list_queue_empty(&sched_ready[p]))
+					sched_ready_map&=~BIT(p);
+				if(likely(sched_ready_count>0))sched_ready_count--;
+				t->state=TASK_RUNNING;
+				return t;
+			}
+			l=n;
+		}
+		// nothing usable at this priority, try the next one down
+		map&=~BIT(p);
 	}
-	return best;
+	return NULL;
 }
 
 static void sched_check_stack(task*t){
@@ -275,12 +325,21 @@ int task_start(task*t){
 }
 
 int task_set_priority(task*t,int priority){
+	bool queued;
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(priority<TASK_PRIORITY_HIGHEST))RET(EINVAL);
 	if(unlikely(priority>TASK_PRIORITY_LOWEST))RET(EINVAL);
 	if(unlikely(t->is_idle))RET(EPERM);
 	spinlock_lock(&sched_lock);
+	/*
+	 * A task that is already queued lives in the queue for its old
+	 * priority. Take it out before the change and put it back after, or
+	 * the bitmap and the queues stop agreeing and the task is lost.
+	 */
+	queued=t->state==TASK_READY;
+	if(queued)sched_dequeue_locked(t);
 	t->priority=priority;
+	if(queued)sched_enqueue_locked(t);
 	spinlock_unlock(&sched_lock);
 	return 0;
 }
@@ -293,7 +352,7 @@ int task_detach(task*t){
 	 * blocked in task_join() on it would let the reaper free it out from
 	 * under the joiner.
 	 */
-	if(unlikely(t->exited.waiters)){
+	if(unlikely(!list_queue_empty(&t->exited.waiters))){
 		spinlock_unlock(&sched_lock);
 		RET(EBUSY);
 	}
@@ -309,7 +368,7 @@ int task_wake(task*t){
 		case TASK_SLEEP:
 		case TASK_UNINTERRUPT:
 			if(t->waiting){
-				list_obj_strip(&t->waiting->waiters,&t->node);
+				list_queue_remove(&t->waiting->waiters,&t->node);
 				t->waiting=NULL;
 			}
 			sched_enqueue_locked(t);
@@ -535,7 +594,7 @@ static void sched_wake_expired(void){
 		if(t->state!=TASK_SLEEP)continue;
 		if(now<t->wake_at)continue;
 		if(t->waiting){
-			list_obj_strip(&t->waiting->waiters,&t->node);
+			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
 		}
 		// clears wake_at and decrements sched_timed_count
