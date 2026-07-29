@@ -440,12 +440,23 @@ static void test_initramfs(void){
 	// a nested path from the archive has to resolve
 	check(file_open(NULL,&fo,"/etc/passwd",FILE_READ)==0,"a second file in the same directory");
 	if(fo)file_unref(fo),fo=NULL;
-	// an empty directory from the archive has to exist and list nothing
-	if(file_open(NULL,&fo,"/dev",FILE_READ)==0){
-		check(fo->type==FILE_FOLDER,"an archived empty directory is a directory");
-		check(file_readdir(fo,0,buff,sizeof(buff))!=0,"and it is empty");
+	// a symbolic link in the archive must survive extraction as a link
+	check(file_open(NULL,&fo,"/etc/motd.link",FILE_READ)==0,"follow an unpacked symbolic link");
+	if(fo){
+		memzero(buff,sizeof(buff));
+		check(file_read(fo,buff,sizeof(motd)-1,&n)==0&&memcmp(buff,motd,sizeof(motd)-1)==0,
+			"the unpacked symbolic link reaches its target");
 		file_unref(fo),fo=NULL;
-	}else check(false,"open an archived empty directory");
+	}
+	check(file_open(NULL,&fo,"/etc/motd.link",FILE_PATH|FILE_NOFOLLOW)==0&&fo->type==FILE_SYMLINK,
+		"the archive retained the symbolic link type");
+	if(fo)file_unref(fo),fo=NULL;
+	// the archived mount point is now covered by devtmpfs
+	if(file_open(NULL,&fo,"/dev",FILE_READ)==0){
+		check(fo->type==FILE_FOLDER,"the archived /dev mount point is a directory");
+		check(fo->fs&&fo->fs->drv&&!strcmp(fo->fs->drv->name,"devtmpfs"),"devtmpfs covers the archived /dev");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open the devtmpfs mount");
 	// the unpacked root is writable, unlike the read only kifs image
 	if(file_open(NULL,&fo,"/scratch.txt",FILE_RW|FILE_CREATE)==0){
 		check(file_write(fo,"w",1,&n)==0&&n==1,"the unpacked root is writable");
@@ -462,6 +473,85 @@ static void test_initramfs(void){
 		check(memcmp(buff,"\177ELF",4)==0,"the unpacked init is still an ELF");
 		file_unref(fo),fo=NULL;
 	}else check(false,"open the unpacked init");
+}
+
+static void test_special_nodes(void){
+	int r;
+	file*dev=NULL,*fo=NULL,*node=NULL;
+	size_t n=0,i;
+	char buff[32];
+	bool zero=true,ttys=true;
+	if(file_open(NULL,&dev,"/dev",FILE_READ)!=0){
+		check(false,"open devtmpfs");
+		return;
+	}
+	check(dev->fs&&dev->fs->drv&&!strcmp(dev->fs->drv->name,"devtmpfs"),"/dev is backed by devtmpfs");
+	if(file_open(dev,&fo,"null",FILE_RW)==0){
+		check(fo->type==FILE_CHAR&&fo->rdev==makedev(1,3),"/dev/null is character device 1:3");
+		check(file_write(fo,"discard",7,&n)==0&&n==7,"/dev/null discards writes");
+		check(file_read(fo,buff,sizeof(buff),&n)==0&&n==0,"/dev/null reads as EOF");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open /dev/null");
+	if(file_open(dev,&fo,"zero",FILE_READ)==0){
+		memset(buff,0x5a,sizeof(buff));
+		r=file_read(fo,buff,sizeof(buff),&n);
+		for(i=0;i<sizeof(buff);i++)if(buff[i]!=0)zero=false;
+		check(r==0&&n==sizeof(buff)&&zero,"/dev/zero supplies zero bytes");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open /dev/zero");
+	if(file_open(dev,&fo,"full",FILE_WRITE)==0){
+		check(file_write(fo,"x",1,&n)==ENOSPC,"/dev/full rejects writes with ENOSPC");
+		file_unref(fo),fo=NULL;
+	}else check(false,"open /dev/full");
+	check(file_open(dev,&fo,"console",FILE_PATH)==0&&fo->type==FILE_CHAR&&fo->rdev==makedev(5,1),
+		"/dev/console is character device 5:1");
+	if(fo)file_unref(fo),fo=NULL;
+	check(file_open(dev,&fo,"ttyS0",FILE_PATH)==0&&fo->rdev==makedev(4,64),"ttyS0 has Linux device 4:64");
+	if(fo)file_unref(fo),fo=NULL;
+	check(file_open(dev,&fo,"ttyAMA0",FILE_PATH)==0&&fo->rdev==makedev(204,64),"ttyAMA0 has Linux device 204:64");
+	if(fo)file_unref(fo),fo=NULL;
+	for(i=1;i<=7;i++){
+		snprintf(buff,sizeof(buff),"tty%"FMT_S,i);
+		if(file_open(dev,&fo,buff,FILE_PATH)!=0||fo->type!=FILE_CHAR||fo->rdev!=makedev(4,i))ttys=false;
+		if(fo)file_unref(fo),fo=NULL;
+	}
+	check(ttys,"devtmpfs contains tty1 through tty7");
+
+	check(file_symlink(dev,NULL,"selftest-zero","zero")==0,"create a relative symbolic link");
+	check(file_open(dev,&fo,"selftest-zero",FILE_READ)==0&&fo->type==FILE_CHAR&&fo->rdev==makedev(1,5),
+		"a relative symbolic link follows to its device");
+	if(fo)file_unref(fo),fo=NULL;
+	if(file_open(dev,&node,"selftest-zero",FILE_PATH|FILE_NOFOLLOW)==0){
+		memzero(buff,sizeof(buff));
+		check(node->type==FILE_SYMLINK,"O_NOFOLLOW exposes the symbolic link itself");
+		check(file_readlink(node,buff,sizeof(buff),&n)==0&&n==4&&!memcmp(buff,"zero",4),"readlink returns its target");
+		check(file_remove(node)==0,"remove the symbolic link");
+		file_unref(node),node=NULL;
+	}else check(false,"open the symbolic link without following it");
+
+	check(file_symlink(dev,NULL,"selftest-loop-a","selftest-loop-b")==0,"create the first loop link");
+	check(file_symlink(dev,NULL,"selftest-loop-b","selftest-loop-a")==0,"create the second loop link");
+	check(file_open(dev,&fo,"selftest-loop-a",FILE_READ)==ELOOP,"a symbolic link loop stops at ELOOP");
+	if(fo)file_unref(fo),fo=NULL;
+	if(file_open(dev,&node,"selftest-loop-a",FILE_PATH|FILE_NOFOLLOW)==0){
+		file_remove(node);
+		file_unref(node),node=NULL;
+	}
+	if(file_open(dev,&node,"selftest-loop-b",FILE_PATH|FILE_NOFOLLOW)==0){
+		file_remove(node);
+		file_unref(node),node=NULL;
+	}
+
+	check(file_mknod(dev,NULL,"selftest-block",FILE_BLOCK,0600,makedev(240,0))==0,
+		"create a block special node");
+	check(file_open(dev,&fo,"selftest-block",FILE_READ)==ENXIO,"an unregistered block device refuses open");
+	if(fo)file_unref(fo),fo=NULL;
+	if(file_open(dev,&node,"selftest-block",FILE_PATH)==0){
+		check(node->type==FILE_BLOCK&&node->rdev==makedev(240,0),"block metadata retains its device number");
+		file_remove(node);
+		file_unref(node),node=NULL;
+	}else check(false,"open block device metadata");
+	file_unref(dev);
 }
 
 /*
@@ -751,6 +841,7 @@ void fs_self_test(void){
 	test_tmpfs_large();
 	test_tmpfs_many();
 	test_tmpfs_large_dir();
+	test_special_nodes();
 	test_initramfs();
 	filesystem_dump_mounts();
 	log_info(

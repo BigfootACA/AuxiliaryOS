@@ -72,6 +72,7 @@ typedef size_t uintptr_t;
 #define HAVE_uintptr_t
 #endif
 typedef int mode_t;
+typedef uint64_t dev_t;
 typedef int64_t pid_t;
 typedef int64_t off_t;
 typedef int64_t time_t;
@@ -128,6 +129,7 @@ static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
 #define HAVE_off_t
 #define HAVE_time_t
 #define HAVE_mode_t
+#define HAVE_dev_t
 #define HAVE_pid_t
 #define INT8_C(c) _UINT8_C(c)
 #define INT16_C(c) __INT16_C(c)

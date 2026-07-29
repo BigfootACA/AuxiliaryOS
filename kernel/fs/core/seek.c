@@ -32,6 +32,7 @@ int file_set_pos(file*fo,off_t pos){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(pos<0))RET(EINVAL);
+	if(fo->ops&&fo->ops->set_pos)return fo->ops->set_pos(fo,pos);
 	if((drv=file_driver(fo))&&drv->fs_set_pos)
 		return drv->fs_set_pos(fo,pos);
 	fo->pos=pos;
@@ -41,6 +42,7 @@ int file_set_pos(file*fo,off_t pos){
 int file_get_pos(file*fo,off_t*pos){
 	fs_driver*drv;
 	if(unlikely(!fo||!pos))RET(EINVAL);
+	if(fo->ops&&fo->ops->get_pos)return fo->ops->get_pos(fo,pos);
 	if((drv=file_driver(fo))&&drv->fs_get_pos)
 		return drv->fs_get_pos(fo,pos);
 	*pos=fo->pos;
@@ -50,6 +52,10 @@ int file_get_pos(file*fo,off_t*pos){
 int file_get_size(file*fo,size_t*size){
 	fs_driver*drv;
 	if(unlikely(!fo||!size))RET(EINVAL);
+	if(fo->ops&&fo->ops->get_size){
+		*size=0;
+		return fo->ops->get_size(fo,size);
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_get_size))RET(ENOTSUP);
 	*size=0;

@@ -32,6 +32,11 @@
 
 static spinlock pid_lock=spinlock_initiator;
 
+pid_t task_get_pid(task*t){
+	if(unlikely(!t))ERET(EINVAL);
+	return t->pid;
+}
+
 pid_t task_assign_pid(void){
 	static pid_t last=0;
 	pid_t use;
@@ -58,20 +63,32 @@ const char*task_state_to_str(task_state st,const char*def){
 	}
 }
 
+static task*task_alloc(void){
+	task*t;
+	// the context must be zeroed, arch_task_switch restores every field
+	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
+	t->state=TASK_NEW;
+	t->priority=TASK_PRIORITY_DEFAULT;
+	t->slice=TASK_SLICE_DEFAULT;
+	t->exited=wait_queue_initiator("task-exit");
+	return t;
+}
+
 task*task_new(void){
 	task*t;
 	pid_t pid;
-	// the context must be zeroed, arch_task_switch restores every field
-	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
+	if(unlikely(!(t=task_alloc())))return NULL;
 	if(unlikely((pid=task_assign_pid())<=0)){
 		free(t);
 		EPRET(EAGAIN);
 	}
 	t->pid=pid;
-	t->state=TASK_NEW;
-	t->priority=TASK_PRIORITY_DEFAULT;
-	t->slice=TASK_SLICE_DEFAULT;
-	t->exited=wait_queue_initiator("task-exit");
+	return t;
+}
+
+task*task_new_idle(void){
+	task*t=task_alloc();
+	if(t)t->pid=0;
 	return t;
 }
 

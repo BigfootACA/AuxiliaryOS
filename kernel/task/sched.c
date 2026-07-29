@@ -704,7 +704,7 @@ int sched_init_cpu(void){
 	if(unlikely(!(c=cpu_get_current())))RET(ENODEV);
 	if(unlikely(!(sc=cpu_sched(c))))RET(ERANGE);
 	if(sc->idle)return 0;
-	if(unlikely(!(idle=task_new())))RET(ENOMEM);
+	if(unlikely(!(idle=task_new_idle())))RET(ENOMEM);
 	snprintf(name,sizeof(name),"idle/%"FMT_UN,c->index);
 	if(unlikely(!(idle->name=strdup(name)))){
 		idle->state=TASK_NEW;
@@ -731,10 +731,7 @@ int sched_init_cpu(void){
 	spinlock_lock(&sched_lock);
 	list_obj_add(&sched_tasks,&idle->all);
 	spinlock_unlock(&sched_lock);
-	log_debug(
-		"cpu %"FMT_UN" idle task is pid %"FMT_64,
-		c->index,idle->pid
-	);
+	log_debug("cpu %"FMT_UN" idle task is pid 0",c->index);
 	return 0;
 }
 

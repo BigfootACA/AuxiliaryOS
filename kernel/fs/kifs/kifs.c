@@ -54,6 +54,7 @@ struct kifs_node{
 
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/dev",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
 	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/lib/libc.so", FILE_NORMAL, fs_kifs_object_libc_data, &fs_kifs_object_libc_len,  KIFS_EXEC_MODE},

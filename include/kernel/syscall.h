@@ -26,6 +26,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_dup3         24
 #define SYS_fcntl        25
 #define SYS_ioctl        29
+#define SYS_mknodat      33
+#define SYS_symlinkat    36
 #define SYS_ftruncate    46
 #define SYS_openat       56
 #define SYS_close        57
@@ -36,6 +38,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_write        64
 #define SYS_readv        65
 #define SYS_writev       66
+#define SYS_readlinkat   78
+#define SYS_newfstatat   79
+#define SYS_fstat        80
 #define SYS_exit         93
 #define SYS_exit_group   94
 #define SYS_set_tid_address 96

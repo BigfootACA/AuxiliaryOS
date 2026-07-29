@@ -60,6 +60,13 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(reads)*reads=0;
 	if(unlikely(to_read==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(fo->ops){
+		if(unlikely(!fo->ops->read))RET(ENOTSUP);
+		if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
+		ret=fo->ops->read(fo,buff,to_read,&vreads);
+		if(reads)*reads=vreads;
+		return ret;
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_read))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
@@ -76,6 +83,13 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(fo->ops){
+		if(unlikely(!fo->ops->write))RET(ENOTSUP);
+		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+		ret=fo->ops->write(fo,buff,to_write,&vwrites);
+		if(writes)*writes=vwrites;
+		return ret;
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);

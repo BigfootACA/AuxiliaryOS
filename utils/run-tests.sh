@@ -16,7 +16,7 @@
 #   sched_selftest  scheduling, wait queues, joins, timed sleeps
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #
-# kinit.elf runs unconditionally as PID 1 and tests the user side: syscalls,
+# kinit.elf is run unconditionally by the kernel_main PID 1 task and tests the user side: syscalls,
 # the brk heap, mmap/munmap/mremap and fork with copy-on-write.
 #
 # Usage: utils/run-tests.sh [-q] [-k]

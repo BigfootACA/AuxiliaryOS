@@ -1,0 +1,150 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Linux memory and logging character devices
+ *
+ */
+
+#define TAG "memdev"
+#include<assert.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<kernel/log.h>
+#include<kernel/memory.h>
+#include<kernel/filesystem.h>
+#include<kernel/devtmpfs.h>
+#include<kernel/context.h>
+#include<kernel/task.h>
+#include<platform.h>
+
+typedef enum memdev_kind{
+	MEMDEV_NULL,
+	MEMDEV_ZERO,
+	MEMDEV_FULL,
+	MEMDEV_KMSG,
+}memdev_kind;
+
+static memdev_kind kind_null=MEMDEV_NULL;
+static memdev_kind kind_zero=MEMDEV_ZERO;
+static memdev_kind kind_full=MEMDEV_FULL;
+static memdev_kind kind_kmsg=MEMDEV_KMSG;
+
+static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
+	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
+	if(unlikely(!buff||!reads))RET(EINVAL);
+	*reads=0;
+	if(kind==MEMDEV_NULL)return 0;
+	if(kind==MEMDEV_KMSG){
+		for(;;){
+			uint64_t cursor=(uint64_t)fo->pos;
+			int r=log_read(&cursor,buff,len,reads);
+			fo->pos=(off_t)cursor;
+			if(r!=EAGAIN||has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled())return r;
+			if(unlikely((r=task_msleep_interruptible(10))!=0))return r;
+		}
+	}
+	memzero(buff,len);
+	*reads=len;
+	return 0;
+}
+
+static int simple_write(file*fo,const void*buff,size_t len,size_t*writes){
+	char line[513];
+	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
+	if(unlikely(!buff||!writes))RET(EINVAL);
+	*writes=0;
+	if(kind==MEMDEV_FULL)RET(ENOSPC);
+	if(kind==MEMDEV_KMSG){
+		size_t n=MIN(len,sizeof(line)-1);
+		memcpy(line,buff,n),line[n]=0;
+		if(n&&line[n-1]=='\n')line[n-1]=0;
+		log_notice("%s",line);
+	}
+	*writes=len;
+	return 0;
+}
+
+static int simple_set_pos(file*fo,off_t pos){
+	(void)pos;
+	fo->pos=0;
+	return 0;
+}
+
+static int simple_get_pos(file*fo,off_t*pos){
+	(void)fo;
+	if(unlikely(!pos))RET(EINVAL);
+	*pos=0;
+	return 0;
+}
+
+static int mem_access(file*fo,void*buff,size_t len,size_t*done,bool write){
+	memory_map item;
+	size_t chunk,total=0;
+	uintn_t phys,virt;
+	if(unlikely(!fo||!buff||!done||fo->pos<0))RET(EINVAL);
+	*done=0;
+	while(total<len){
+		phys=(uintn_t)fo->pos+total;
+		if(unlikely(phys<(uintn_t)fo->pos||!mm_lookup_phy_map_item(&item,phys)))break;
+		if(unlikely(write&&!item.flags.bits.writable))break;
+		if(unlikely(!write&&!item.flags.bits.readable))break;
+		chunk=MIN(len-total,(size_t)(item.base+item.size-phys));
+		if(unlikely(chunk==0||(virt=mm_phys_to_virt(phys))==0))break;
+		if(write)memcpy((void*)virt,(const char*)buff+total,chunk);
+		else memcpy((char*)buff+total,(const void*)virt,chunk);
+		total+=chunk;
+	}
+	fo->pos+=(off_t)total;
+	*done=total;
+	return total||len==0?0:EFAULT;
+}
+
+static int mem_read(file*fo,void*buff,size_t len,size_t*reads){
+	return mem_access(fo,buff,len,reads,false);
+}
+
+static int mem_write(file*fo,const void*buff,size_t len,size_t*writes){
+	return mem_access(fo,(void*)buff,len,writes,true);
+}
+
+static int mem_get_size(file*fo,size_t*size){
+	(void)fo;
+	if(unlikely(!size))RET(EINVAL);
+	*size=(size_t)PHY_ADDR_MAX;
+	return 0;
+}
+
+static const file_operations simple_ops={
+	.read=simple_read,
+	.write=simple_write,
+	.set_pos=simple_set_pos,
+	.get_pos=simple_get_pos,
+};
+
+static const file_operations mem_ops={
+	.read=mem_read,
+	.write=mem_write,
+	.get_size=mem_get_size,
+};
+
+int memdev_init(void){
+	int r;
+	mode_t rw=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH;
+	mode_t rootrw=S_IRUSR|S_IWUSR|S_IRGRP;
+	if(unlikely((r=devfs_register("mem",FILE_CHAR,makedev(1,1),rootrw,&mem_ops,NULL))!=0))RET(r);
+	if(unlikely((r=devfs_register("null",FILE_CHAR,makedev(1,3),rw,&simple_ops,&kind_null))!=0))RET(r);
+	if(unlikely((r=devfs_register("zero",FILE_CHAR,makedev(1,5),rw,&simple_ops,&kind_zero))!=0))RET(r);
+	if(unlikely((r=devfs_register("full",FILE_CHAR,makedev(1,7),rw,&simple_ops,&kind_full))!=0))RET(r);
+	if(unlikely((r=devfs_register("kmsg",FILE_CHAR,makedev(1,11),rootrw,&simple_ops,&kind_kmsg))!=0))RET(r);
+	return 0;
+}

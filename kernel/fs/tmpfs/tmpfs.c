@@ -27,6 +27,7 @@
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<list.h>
 #include<hashmap.h>
 #include<kernel/log.h>
@@ -46,11 +47,14 @@ struct tmpfs_node{
 	char name[FILE_NAME_MAX];
 	file_type type;
 	mode_t mode;
+	dev_t rdev;
 	// how many file handles and children point at this node
 	int refcnt;
 	// FILE_NORMAL: length in bytes, and the pages holding it
 	size_t size;
 	page**pages;
+	// FILE_SYMLINK: zero terminated target, size excludes the terminator
+	char*target;
 	// how many slots the pages array has, not how many are populated
 	size_t page_slots;
 	/*
@@ -116,6 +120,7 @@ static void node_free(tmpfs_node*n){
 			if(n->pages[i])free_page(n->pages[i]);
 		free(n->pages);
 	}
+	if(n->target)free(n->target);
 	free(n);
 }
 
@@ -281,6 +286,7 @@ static void attach(file*fo,tmpfs_node*n){
 	fo->userdata=node_ref(n);
 	fo->type=n->type;
 	fo->mode=n->mode;
+	fo->rdev=n->rdev;
 }
 
 static int tmpfs_mount(filesystem*fs,file*root){
@@ -340,10 +346,12 @@ static int tmpfs_open(file*parent,file**out,const char*name,file_flag flag){
 	return 0;
 }
 
-static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+static int tmpfs_create_typed(
+	file*parent,file**out,const char*name,
+	file_type type,mode_t mode,dev_t rdev,const char*target
+){
 	file*fo;
 	tmpfs_node*dir,*n;
-	file_type type=has_bit(flag,FILE_DIR)?FILE_FOLDER:FILE_NORMAL;
 	tmpfs_super*sb=file_super(parent);
 	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
 	if(unlikely(!sb||!(dir=file_node(parent))))RET(EBADF);
@@ -357,6 +365,16 @@ static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mod
 		spinlock_unlock(&sb->lock);
 		RET(ENOMEM);
 	}
+	n->rdev=rdev;
+	if(target){
+		if(unlikely(!(n->target=strdup(target)))){
+			node_unref(n);
+			spinlock_unlock(&sb->lock);
+			RET(ENOMEM);
+		}
+		n->size=strlen(target);
+		sb->bytes+=n->size;
+	}
 	// the parent's children list owns the reference node_new created
 	n->parent=dir;
 	dir_add(dir,n);
@@ -365,12 +383,59 @@ static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mod
 	node_ref(n);
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!(fo=file_new_child(parent,name,type)))){
+		spinlock_lock(&sb->lock);
+		if(n->parent==dir){
+			dir_del(dir,n);
+			n->parent=NULL;
+			if(sb->nodes>0)sb->nodes--;
+			if(sb->bytes>=n->size)sb->bytes-=n->size;
+			node_unref(n);
+		}
+		spinlock_unlock(&sb->lock);
 		node_unref(n);
 		RET(ENOMEM);
 	}
 	attach(fo,n);
 	node_unref(n);
 	*out=fo;
+	return 0;
+}
+
+static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+	file_type type=has_bit(flag,FILE_DIR)?FILE_FOLDER:FILE_NORMAL;
+	return tmpfs_create_typed(parent,out,name,type,mode,0,NULL);
+}
+
+static int tmpfs_mknod(
+	file*parent,file**out,const char*name,
+	file_type type,mode_t mode,dev_t rdev
+){
+	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
+	return tmpfs_create_typed(parent,out,name,type,mode,rdev,NULL);
+}
+
+static int tmpfs_symlink(
+	file*parent,file**out,const char*name,const char*target
+){
+	if(unlikely(!target||!target[0]))RET(EINVAL);
+	return tmpfs_create_typed(
+		parent,out,name,FILE_SYMLINK,
+		S_IRWXU|S_IRWXG|S_IRWXO,0,target
+	);
+}
+
+static int tmpfs_readlink(file*fo,char*target,size_t len,size_t*used){
+	size_t copy;
+	tmpfs_node*n;
+	tmpfs_super*sb=file_super(fo);
+	if(unlikely(!fo||!target||len==0))RET(EINVAL);
+	if(unlikely(!sb||!(n=file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_SYMLINK||!n->target))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	copy=MIN(len,n->size);
+	memcpy(target,n->target,copy);
+	spinlock_unlock(&sb->lock);
+	if(used)*used=copy;
 	return 0;
 }
 
@@ -590,6 +655,30 @@ static fs_driver tmpfs_driver={
 	.fs_umount=tmpfs_umount,
 	.fs_open=tmpfs_open,
 	.fs_create=tmpfs_create,
+	.fs_mknod=tmpfs_mknod,
+	.fs_symlink=tmpfs_symlink,
+	.fs_readlink=tmpfs_readlink,
+	.fs_close=tmpfs_close,
+	.fs_read=tmpfs_read,
+	.fs_write=tmpfs_write,
+	.fs_truncate=tmpfs_truncate,
+	.fs_readdir=tmpfs_readdir,
+	.fs_remove=tmpfs_remove,
+	.fs_move=tmpfs_move,
+	.fs_get_size=tmpfs_get_size,
+	.fs_map=tmpfs_map,
+};
+
+static fs_driver devtmpfs_driver={
+	.name="devtmpfs",
+	.sign=0,
+	.fs_mount=tmpfs_mount,
+	.fs_umount=tmpfs_umount,
+	.fs_open=tmpfs_open,
+	.fs_create=tmpfs_create,
+	.fs_mknod=tmpfs_mknod,
+	.fs_symlink=tmpfs_symlink,
+	.fs_readlink=tmpfs_readlink,
 	.fs_close=tmpfs_close,
 	.fs_read=tmpfs_read,
 	.fs_write=tmpfs_write,
@@ -603,4 +692,8 @@ static fs_driver tmpfs_driver={
 
 int tmpfs_init(void){
 	return fs_driver_register(&tmpfs_driver);
+}
+
+int devtmpfs_driver_init(void){
+	return fs_driver_register(&devtmpfs_driver);
 }

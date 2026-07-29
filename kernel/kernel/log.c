@@ -329,6 +329,37 @@ uint64_t log_stored_bytes(void){
 	return log_head;
 }
 
+int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
+	log_rec*r;
+	size_t got;
+	uint32_t size;
+	uint64_t pos;
+	if(unlikely(!cursor||!buff||len==0||!reads))RET(EINVAL);
+	*reads=0;
+	spinlock_lock(&log_lock);
+	pos=*cursor;
+	if(pos<log_tail)pos=log_tail;
+	while(pos<log_head){
+		r=LOG_RING_AT(pos);
+		size=r->size;
+		if(unlikely(size<sizeof(log_rec)||size>LOG_MAX_USAGE)){
+			spinlock_unlock(&log_lock);
+			RET(EIO);
+		}
+		pos+=size;
+		// padding only carries the distance to the start of the ring
+		if(r->magic!=LOG_ITEM_MAGIC)continue;
+		got=log_gen_string(r,buff,len);
+		*cursor=pos;
+		*reads=got;
+		spinlock_unlock(&log_lock);
+		return 0;
+	}
+	*cursor=pos;
+	spinlock_unlock(&log_lock);
+	RET(EAGAIN);
+}
+
 void log_feature_enable(uint64_t feature){
 	features|=feature;
 }

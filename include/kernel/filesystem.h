@@ -25,6 +25,7 @@ extern "C"{
 typedef struct file file;
 typedef struct filesystem filesystem;
 typedef struct fs_driver fs_driver;
+typedef struct file_operations file_operations;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 
@@ -37,7 +38,11 @@ typedef enum file_flag file_flag;
 enum file_type{
 	FILE_NORMAL,
 	FILE_FOLDER,
+	FILE_SYMLINK,
+	FILE_CHAR,
+	FILE_BLOCK,
 };
+#define HAVE_file_type
 
 enum file_flag{
 	FILE_READ   = 0x01,
@@ -57,6 +62,10 @@ enum file_flag{
 	FILE_APPEND = 0x40,
 	// a read or write that would block fails with EAGAIN instead
 	FILE_NONBLOCK = 0x80,
+	// do not follow the final symbolic link
+	FILE_NOFOLLOW = 0x100,
+	// resolve metadata without opening a special device
+	FILE_PATH     = 0x200,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
@@ -66,7 +75,22 @@ enum file_flag{
 	FILE_STATUS = FILE_APPEND|FILE_NONBLOCK,
 };
 
-#if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)
+#if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)&&defined(HAVE_dev_t)
+/* Operations attached to a character or block device after path lookup. */
+struct file_operations{
+	int(*open)(file*fo,void*data);
+	int(*close)(file*fo);
+	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads);
+	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes);
+	int(*ioctl)(file*fo,uint64_t action,uint64_t value);
+	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+	int(*truncate)(file*fo,size_t size);
+	int(*set_pos)(file*fo,off_t pos);
+	int(*get_pos)(file*fo,off_t*pos);
+	int(*get_size)(file*fo,size_t*size);
+};
+#define HAVE_file_operations
+
 struct fs_driver{
 	char name[FILE_NAME_MAX];
 	uint64_t sign;
@@ -88,6 +112,9 @@ struct fs_driver{
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
 	// create a normal file, or a folder when flag has FILE_DIR
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+	int(*fs_mknod)(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
+	int(*fs_symlink)(file*parent,file**out,const char*name,const char*target);
+	int(*fs_readlink)(file*fo,char*target,size_t len,size_t*used);
 	// release whatever fs_open attached to fo->userdata
 	int(*fs_close)(file*fo);
 	int(*fs_remove)(file*fo);
@@ -126,8 +153,12 @@ struct file{
 	char name[FILE_NAME_MAX];
 	// driver private state
 	void*userdata;
+	// per-open special-device state, separate from filesystem state
+	void*private;
+	const file_operations*ops;
 	file_type type;
 	mode_t mode;
+	dev_t rdev;
 	// flags this handle was opened with
 	file_flag flags;
 	// generic position, used unless the driver implements fs_set_pos
@@ -229,6 +260,19 @@ extern int file_create(file*parent,file**out,const char*name,file_flag flag,mode
 // kernel/fs/core/ops.c: convenience wrappers over file_create
 extern int file_mkdir(file*parent,file**out,const char*name,mode_t mode);
 
+// create a character or block special file
+extern int file_mknod(
+	file*parent,file**out,const char*name,
+	file_type type,mode_t mode,dev_t rdev
+);
+
+// create and inspect symbolic links
+extern int file_symlink(file*parent,file**out,const char*name,const char*target);
+extern int file_readlink(file*fo,char*target,size_t len,size_t*used);
+
+// mode bits including the file type, for stat-compatible callers
+extern mode_t file_get_mode(file*fo);
+
 // kernel/fs/core/ops.c: set the length of a file
 extern int file_truncate(file*fo,size_t size);
 
@@ -249,6 +293,9 @@ extern int kifs_init(void);
 
 // kernel/fs/tmpfs/tmpfs.c: register the in memory filesystem driver
 extern int tmpfs_init(void);
+
+// register the tmpfs-backed devtmpfs filesystem type
+extern int devtmpfs_driver_init(void);
 #endif
 
 #ifdef __cplusplus

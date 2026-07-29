@@ -17,6 +17,12 @@ int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(len==0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(fo->ops){
+		if(unlikely(!fo->ops->map))RET(ENOTSUP);
+		if(unlikely(!has_bit(fo->flags,flag)))RET(EACCES);
+		*addr=0;
+		return fo->ops->map(fo,addr,off,len,flag);
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_map))RET(ENOTSUP);
 	// a mapping can never grant more than the handle was opened with

@@ -127,10 +127,14 @@ static const char*basename_of(const char*path){
 	return s?s+1:path;
 }
 
-static int extract_one(file*root,const char*name,mode_t mode,const void*data,size_t len){
+static int extract_one(
+	file*root,const char*name,mode_t mode,dev_t rdev,
+	const void*data,size_t len
+){
 	int r;
 	file*dir=NULL,*fo=NULL;
 	size_t wrote=0;
+	char*target=NULL;
 	char parent[FILE_PATH_MAX];
 	const char*base=basename_of(name);
 	size_t plen=base-name;
@@ -154,7 +158,30 @@ static int extract_one(file*root,const char*name,mode_t mode,const void*data,siz
 		file_unref(dir);
 		return r==0?0:r;
 	}
-	// anything that is not a directory is stored as a plain file
+	if(S_ISLNK(mode)){
+		if(unlikely(!(target=malloc(len+1)))){
+			file_unref(dir);
+			RET(ENOMEM);
+		}
+		memcpy(target,data,len),target[len]=0;
+		r=file_symlink(dir,NULL,base,target);
+		free(target);
+		file_unref(dir);
+		return r;
+	}
+	if(S_ISCHR(mode)||S_ISBLK(mode)){
+		r=file_mknod(
+			dir,NULL,base,
+			S_ISCHR(mode)?FILE_CHAR:FILE_BLOCK,
+			mode&07777,rdev
+		);
+		file_unref(dir);
+		return r;
+	}
+	if(unlikely(!S_ISREG(mode))){
+		file_unref(dir);
+		RET(ENOTSUP);
+	}
 	r=file_create(dir,&fo,base,FILE_RW,mode&07777);
 	if(unlikely(r!=0)){
 		file_unref(dir);
@@ -177,7 +204,7 @@ static int extract_one(file*root,const char*name,mode_t mode,const void*data,siz
 
 int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 	int r;
-	uint32_t mode,filesize,namesize;
+	uint32_t mode,filesize,namesize,rdevmajor,rdevminor;
 	size_t off=0,files=0;
 	const cpio_newc_header*h;
 	const char*name;
@@ -203,6 +230,8 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 		if(
 			!parse_hex8(h->mode,&mode)||
 			!parse_hex8(h->filesize,&filesize)||
+			!parse_hex8(h->rdevmajor,&rdevmajor)||
+			!parse_hex8(h->rdevminor,&rdevminor)||
 			!parse_hex8(h->namesize,&namesize)
 		){
 			log_error("malformed header at offset %"FMT_S,off);
@@ -232,7 +261,10 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 		// a leading ./ is conventional in these archives, strip it
 		if(name[0]=='.'&&name[1]=='/')name+=2;
 		if(name[0]){
-			r=extract_one(root,name,(mode_t)mode,data,filesize);
+			r=extract_one(
+				root,name,(mode_t)mode,makedev(rdevmajor,rdevminor),
+				data,filesize
+			);
 			if(unlikely(r!=0))log_warn(
 				"extract %s failed: %s",name,strerror(r)
 			);

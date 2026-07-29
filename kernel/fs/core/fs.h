@@ -21,12 +21,14 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
+#include<sys/stat.h>
 #include<list.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
+#include<kernel/devtmpfs.h>
 
 // the driver a handle should be routed through, NULL when it has none
 header_func fs_driver*file_driver(file*fo){

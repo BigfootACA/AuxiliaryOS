@@ -114,12 +114,20 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  * and is shared with everyone else holding it, so the caller must not write
  * per handle state into the result.
  */
-static int resolve(file*base,file**out,const char*path,file_flag flag,bool*fresh){
+static int resolve(
+	file*base,file**out,const char*path,file_flag flag,bool*fresh,unsigned depth
+){
 	int r;
 	size_t n;
 	const char*p=path,*sep;
 	char name[FILE_NAME_MAX];
+	char*target=NULL,*joined=NULL;
 	file*cur=file_ref(base),*next=NULL;
+	file*linkbase;
+	if(unlikely(depth>40)){
+		file_unref(cur);
+		RET(ELOOP);
+	}
 	*fresh=false;
 	for(;;){
 		// collapse runs of separators, which also skips a leading one
@@ -139,6 +147,32 @@ static int resolve(file*base,file**out,const char*path,file_flag flag,bool*fresh
 		 */
 		while(*p=='/')p++;
 		if(unlikely((r=file_lookup(cur,&next,name,*p?FILE_READ:flag))!=0))goto fail;
+		if(next->type==FILE_SYMLINK&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
+			size_t used=0;
+			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
+				r=SETERR(ENOMEM);
+				goto fail;
+			}
+			if(unlikely((r=file_readlink(next,target,FILE_PATH_MAX,&used))!=0))goto fail;
+			if(unlikely(used==0||used>=FILE_PATH_MAX)){
+				r=SETERR(used==0?ENOENT:ENAMETOOLONG);
+				goto fail;
+			}
+			target[used]=0;
+			if(*p){
+				if(unlikely(snprintf(joined,FILE_PATH_MAX,"%s/%s",target,p)>=FILE_PATH_MAX)){
+					r=SETERR(ENAMETOOLONG);
+					goto fail;
+				}
+			}else strlcpy(joined,target,FILE_PATH_MAX);
+			linkbase=file_ref(target[0]=='/'?filesystem_get_root():cur);
+			file_unref(next),next=NULL;
+			file_unref(cur),cur=NULL;
+			r=resolve(linkbase,out,joined,flag,fresh,depth+1);
+			file_unref(linkbase);
+			free(target),free(joined);
+			return r;
+		}
 		*fresh=strcmp(name,".")!=0&&strcmp(name,"..")!=0;
 		file_unref(cur);
 		cur=next,next=NULL;
@@ -146,7 +180,10 @@ static int resolve(file*base,file**out,const char*path,file_flag flag,bool*fresh
 	*out=cur;
 	return 0;
 	fail:
+	if(next)file_unref(next);
 	file_unref(cur);
+	if(target)free(target);
+	if(joined)free(joined);
 	*out=NULL;
 	*fresh=false;
 	return r;
@@ -167,7 +204,11 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	// an absolute path ignores parent, and no parent means start at the root
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);
-	if(unlikely((r=resolve(base,&fo,name,flag,&fresh))!=0))RET(r);
+	if(unlikely((r=resolve(base,&fo,name,flag,&fresh,0))!=0))RET(r);
+	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){
+		file_unref(fo);
+		RET(ENOTDIR);
+	}
 	if(unlikely((r=check_mode(fo,flag))!=0)){
 		file_unref(fo);
 		RET(r);
@@ -178,8 +219,14 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	 * holders are using, and writing to it would corrupt their view.
 	 */
 	if(fresh){
-		fo->flags=flag&(FILE_ACCESS|FILE_STATUS);
+		fo->flags=flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH);
 		fo->pos=0;
+	}
+	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
+	   !has_bit(flag,FILE_PATH)&&
+	   unlikely((r=devfs_bind(fo))!=0)){
+		file_unref(fo);
+		RET(r);
 	}
 	*out=fo;
 	return 0;

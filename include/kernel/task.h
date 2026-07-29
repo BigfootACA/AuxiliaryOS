@@ -158,6 +158,9 @@ extern void task_free(task*t);
 // kernel/task/task.c: task running on the current cpu, NULL before sched_init_cpu
 extern task*task_current(void);
 
+// kernel/task/task.c: pid of a task, or a negative errno
+extern pid_t task_get_pid(task*t);
+
 // kernel/task/task.c: human readable name of a task state
 extern const char*task_state_to_str(task_state st,const char*def);
 

@@ -6,7 +6,7 @@
  *
  * kinit: the first user process
  *
- * Started by the kernel as PID 1 from the initramfs. It doubles as the end to
+ * Started from the initramfs by the kernel_main PID 1 task. It doubles as the end to
  * end test of everything below it: arriving here at all means the device
  * tree, the cpio initramfs, tmpfs, the ELF loader, the address space and the
  * syscall path all worked.
@@ -19,6 +19,8 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<sys/stat.h>
+#include<termios.h>
 #include<syscall.h>
 
 #define PROT_READ  0x1
@@ -41,12 +43,18 @@
 #define SYS_DUP      23
 #define SYS_DUP3     24
 #define SYS_FCNTL    25
+#define SYS_IOCTL    29
+#define SYS_MKNODAT  33
+#define SYS_SYMLINKAT 36
 #define SYS_FTRUNCATE 46
 #define SYS_OPENAT   56
 #define SYS_CLOSE    57
 #define SYS_GETDENTS64 61
 #define SYS_LSEEK    62
 #define SYS_READ     63
+#define SYS_READLINKAT 78
+#define SYS_NEWFSTATAT 79
+#define SYS_FSTAT    80
 
 // fcntl.h, with the values the aarch64 Linux ABI uses
 #define O_RDONLY    00000000
@@ -57,8 +65,11 @@
 #define O_TRUNC     00001000
 #define O_APPEND    00002000
 #define O_DIRECTORY 00200000
+#define O_NOFOLLOW  00400000
 #define O_CLOEXEC   02000000
+#define O_PATH      010000000
 #define AT_FDCWD    (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
 #define F_DUPFD     0
 #define F_GETFD     1
 #define F_SETFD     2
@@ -282,8 +293,6 @@ static void test_write(void){
 	 * the kernel's own mapping of the page.
 	 */
 	check(syscall(SYS_WRITE,1,0x10,4)<0,"writing from an unmapped pointer fails");
-	// and stdin is at end of file rather than an error
-	check(syscall(63,0,(uintn_t)msg,1)==0,"reading stdin returns end of file");
 }
 
 static void test_ident(void){
@@ -1139,6 +1148,137 @@ static void test_cow_via_syscall(void){
 	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
 }
 
+static void test_linux_devices(void){
+	intn_t fd,r;
+	struct stat st;
+	struct termios old,new;
+	struct winsize ws;
+	char buff[32],path[32];
+	bool zero=true,ttys=true;
+	size_t i;
+
+	fd=do_open("/dev/null",O_RDWR);
+	check(fd>=0,"open /dev/null");
+	if(fd>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)"discard",7)==7,"/dev/null discards writes");
+		check(syscall(SYS_READ,fd,(uintn_t)buff,sizeof(buff))==0,"/dev/null reads as EOF");
+		memset(&st,0,sizeof(st));
+		check(syscall(SYS_FSTAT,fd,(uintn_t)&st,0,0,0,0)==0,"fstat a character device");
+		check(S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==3,"/dev/null has Linux device 1:3");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	fd=do_open("/dev/zero",O_RDONLY);
+	check(fd>=0,"open /dev/zero");
+	if(fd>=0){
+		memset(buff,0x5a,sizeof(buff));
+		r=syscall(SYS_READ,fd,(uintn_t)buff,sizeof(buff));
+		for(i=0;i<sizeof(buff);i++)if(buff[i]!=0)zero=false;
+		check(r==(intn_t)sizeof(buff)&&zero,"/dev/zero supplies zero bytes");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	fd=do_open("/dev/full",O_WRONLY);
+	check(fd>=0,"open /dev/full");
+	if(fd>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)"x",1)<0,"/dev/full rejects writes");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	memset(&st,0,sizeof(st));
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/mem",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==1,
+		"/dev/mem exposes Linux device 1:1"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kmsg",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==11,
+		"/dev/kmsg exposes Linux device 1:11"
+	);
+
+	fd=do_open("/dev/console",O_RDWR);
+	check(fd>=0,"open /dev/console");
+	if(fd>=0){
+		memset(&old,0,sizeof(old));
+		memset(&ws,0,sizeof(ws));
+		check(syscall(SYS_IOCTL,fd,TCGETS,(uintn_t)&old,0,0,0)==0,"TCGETS reads console termios");
+		new=old;
+		new.c_lflag^=ECHO;
+		check(syscall(SYS_IOCTL,fd,TCSETS,(uintn_t)&new,0,0,0)==0,"TCSETS updates console termios");
+		check(syscall(SYS_IOCTL,fd,TCSETS,(uintn_t)&old,0,0,0)==0,"restore console termios");
+		check(
+			syscall(SYS_IOCTL,fd,TIOCGWINSZ,(uintn_t)&ws,0,0,0)==0&&ws.ws_row>0&&ws.ws_col>0,
+			"TIOCGWINSZ reports a console size"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyS0",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==4&&minor(st.st_rdev)==64,
+		"devtmpfs exposes ttyS0 as 4:64"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyAMA0",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==204&&minor(st.st_rdev)==64,
+		"devtmpfs exposes ttyAMA0 as 204:64"
+	);
+	for(i=1;i<=7;i++){
+		snprintf(path,sizeof(path),"/dev/tty%zu",i);
+		if(syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)path,(uintn_t)&st,0,0,0)!=0||
+		   !S_ISCHR(st.st_mode)||major(st.st_rdev)!=4||minor(st.st_rdev)!=i)ttys=false;
+	}
+	check(ttys,"devtmpfs exposes tty1 through tty7");
+
+	check(
+		syscall(SYS_SYMLINKAT,(uintn_t)"zero",(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-zero",0,0,0)==0,
+		"symlinkat creates a relative symbolic link"
+	);
+	memset(buff,0,sizeof(buff));
+	r=syscall(SYS_READLINKAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-zero",(uintn_t)buff,sizeof(buff),0,0);
+	check(r==4&&memcmp(buff,"zero",4)==0,"readlinkat returns the link target without a terminator");
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-zero",(uintn_t)&st,AT_SYMLINK_NOFOLLOW,0,0)==0&&
+		S_ISLNK(st.st_mode)&&st.st_size==4,
+		"newfstatat can inspect a symbolic link itself"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-zero",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&minor(st.st_rdev)==5,
+		"newfstatat follows a symbolic link"
+	);
+	check(do_open("/dev/kinit-zero",O_RDONLY|O_NOFOLLOW)<0,"O_NOFOLLOW refuses a final symbolic link");
+	fd=do_open("/dev/kinit-zero",O_PATH|O_NOFOLLOW);
+	check(fd>=0,"O_PATH with O_NOFOLLOW opens the link metadata");
+	if(fd>=0){
+		check(syscall(SYS_FSTAT,fd,(uintn_t)&st,0,0,0,0)==0&&S_ISLNK(st.st_mode),"fstat preserves the O_PATH link type");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	check(
+		syscall(SYS_MKNODAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-zero-dev",S_IFCHR|0600,makedev(1,5),0,0)==0,
+		"mknodat creates a character special device"
+	);
+	fd=do_open("/dev/kinit-zero-dev",O_RDONLY);
+	check(fd>=0,"a character node binds through its device number");
+	if(fd>=0){
+		buff[0]=1;
+		check(syscall(SYS_READ,fd,(uintn_t)buff,1)==1&&buff[0]==0,"the bound character node uses /dev/zero behavior");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+	check(
+		syscall(SYS_MKNODAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-block",S_IFBLK|0600,makedev(240,0),0,0)==0,
+		"mknodat creates a block special device"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kinit-block",(uintn_t)&st,0,0,0)==0&&
+		S_ISBLK(st.st_mode)&&major(st.st_rdev)==240,
+		"stat reports the block device type and number"
+	);
+	check(do_open("/dev/kinit-block",O_RDONLY)<0,"an unregistered block device cannot be opened");
+}
+
 int main(void){
 	printf("kinit: userspace is running\n");
 	test_basic();
@@ -1153,6 +1293,7 @@ int main(void){
 	test_dup();
 	test_fcntl();
 	test_getdents();
+	test_linux_devices();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

@@ -28,6 +28,8 @@
 #include<kernel/efi-rt.h>
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
+#include<kernel/devtmpfs.h>
+#include<kernel/tty.h>
 #include<kernel/fd.h>
 #include<kernel/pipe.h>
 #include<kernel/cpio.h>
@@ -95,20 +97,16 @@ static int kernel_init_task(void*arg){
 	 */
 	poweroff=cmdline_lookup("poweroff_after_test")>=0;
 	// hand over to the userspace init, if the root filesystem has one
-	if(unlikely(!(init=user_task_create("init","/init")))){
-		log_warn("no userspace init started: %s",strerr);
-	}else if(unlikely((r=task_start(init))!=0)){
-		log_error("start the userspace init failed: %s",strerror(r));
-	}else if(poweroff){
-		/*
-		 * Wait for it properly rather than sleeping a guessed amount:
-		 * on several cpus init can still be running long after this
-		 * task would otherwise have finished.
-		 */
-		if(task_join(init,&code)==0)
-			log_info("userspace init exited with %d",code);
-		init=NULL;
-	}else task_detach(init);
+	if(unlikely(!(init=user_task_create("kinit","/init"))))
+		panic("no userspace init could be created: %s",strerr);
+	if(unlikely((r=task_start(init))!=0))
+		panic("start the userspace init failed: %s",strerror(r));
+	/* PID 1 owns init for its whole lifetime, as Linux kernel_init does. */
+	if(unlikely((r=task_join(init,&code))!=0))
+		panic("wait for userspace init failed: %s",strerror(r));
+	log_info("userspace init exited with %d",code);
+	if(!poweroff)
+		panic("Attempted to kill init! exitcode=0x%08x",code);
 	if(poweroff){
 		size_t i;
 		// let anything init forked drain before pulling the power
@@ -228,6 +226,11 @@ void kernel_main(void){
 	 */
 	initramfs_load();
 
+	/* Register Linux-compatible devices, then materialize them under /dev. */
+	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
+	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
+	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
+
 	extern void cpp_entry();
 	cpp_entry();
 
@@ -236,10 +239,13 @@ void kernel_main(void){
 	sched_start();
 
 	// hand late initialization over to a real task
-	init=task_create_kernel("kinit",kernel_init_task,NULL);
-	if(unlikely(!init))log_error("create init task failed: %s",strerr);
-	else if(unlikely((r=task_start(init))!=0))
-		log_error("start init task failed: %s",strerror(r));
+	init=task_create_kernel("kernel_main",kernel_init_task,NULL);
+	PANIC_IF(!init,"create kernel_main task failed: %s",strerr);
+	PANIC_IF(
+		task_get_pid(init)!=1,
+		"kernel_main received pid %"FMT_64", expected 1",task_get_pid(init)
+	);
+	PANIC_IF((r=task_start(init))!=0,"start kernel_main task failed: %s",strerror(r));
 
 	// run tasks
 	kernel_runner(cpu_get_current());

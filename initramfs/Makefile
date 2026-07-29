@@ -16,6 +16,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@printf 'kernel initramfs\n' > $(INITRAMFS_DIR)/etc/motd
+	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
 	@printf 'root:x:0:0:root:/:/init\n' > $(INITRAMFS_DIR)/etc/passwd
 	@(cd $(INITRAMFS_DIR) && \
 		find . -mindepth 1 | sort | \

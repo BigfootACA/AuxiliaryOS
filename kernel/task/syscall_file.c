@@ -19,6 +19,8 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<fcntl.h>
+#include<sys/stat.h>
+#include<termios.h>
 #include<reference/esr.h>
 #include<context.h>
 #include"task.h"
@@ -45,16 +47,23 @@ static mm_struct*syscall_mm(void){
  */
 static file_flag oflags_to_file(uintn_t flags){
 	file_flag f=0;
+	if(has_bit(flags,O_PATH)){
+		f=FILE_PATH;
+		if(has_bit(flags,O_DIRECTORY))f|=FILE_DIR;
+		if(has_bit(flags,O_NOFOLLOW))f|=FILE_NOFOLLOW;
+		return f;
+	}
 	switch(flags&O_ACCMODE){
-		case O_WRONLY:f=FILE_WRITE;break;
-		case O_RDWR:f=FILE_RW;break;
-		default:f=FILE_READ;break;
+		case O_WRONLY:f|=FILE_WRITE;break;
+		case O_RDWR:f|=FILE_RW;break;
+		default:f|=FILE_READ;break;
 	}
 	if(has_bit(flags,O_CREAT))f|=FILE_CREATE;
 	if(has_bit(flags,O_EXCL))f|=FILE_EXCL;
 	if(has_bit(flags,O_DIRECTORY))f|=FILE_DIR;
 	if(has_bit(flags,O_APPEND))f|=FILE_APPEND;
 	if(has_bit(flags,O_NONBLOCK))f|=FILE_NONBLOCK;
+	if(has_bit(flags,O_NOFOLLOW))f|=FILE_NOFOLLOW;
 	return f;
 }
 
@@ -64,7 +73,50 @@ static uintn_t file_to_oflags(file_flag f){
 	if(has_bit(f,FILE_WRITE))o=has_bit(f,FILE_READ)?O_RDWR:O_WRONLY;
 	if(has_bit(f,FILE_APPEND))o|=O_APPEND;
 	if(has_bit(f,FILE_NONBLOCK))o|=O_NONBLOCK;
+	if(has_bit(f,FILE_PATH))o|=O_PATH;
 	return o;
+}
+
+/* Resolve the directory from which a path starts, taking one reference. */
+static int dirfd_base(uintn_t dirfd,const char*path,file**out){
+	file*base;
+	if(unlikely(!path||!out))RET(EINVAL);
+	*out=NULL;
+	if(path[0]=='/'||(intn_t)dirfd==AT_FDCWD){
+		if(unlikely(!(base=filesystem_get_root())))RET(ENOENT);
+		base=file_ref(base);
+	}else if(unlikely(!(base=fd_get((int)dirfd))))RET(EBADF);
+	if(unlikely(base->type!=FILE_FOLDER)){
+		file_unref(base);
+		RET(ENOTDIR);
+	}
+	*out=base;
+	return 0;
+}
+
+/* Split a creation path and resolve its parent directory. */
+static int path_parent(uintn_t dirfd,char*path,file**parent,char**leaf){
+	int r;
+	char*slash,*dirpath;
+	file*base=NULL,*dir=NULL;
+	if(unlikely(!path||!path[0]||!parent||!leaf))RET(ENOENT);
+	*parent=NULL,*leaf=NULL;
+	slash=strrchr(path,'/');
+	if(!slash){
+		if(unlikely((r=dirfd_base(dirfd,path,&dir))!=0))RET(r);
+		*parent=dir,*leaf=path;
+		return 0;
+	}
+	if(unlikely(!slash[1]))RET(ENOENT);
+	*leaf=slash+1;
+	if(slash==path)dirpath="/";
+	else *slash=0,dirpath=path;
+	if(unlikely((r=dirfd_base(dirfd,dirpath,&base))!=0))RET(r);
+	r=file_open(base,&dir,dirpath,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(unlikely(r!=0))RET(r);
+	*parent=dir;
+	return 0;
 }
 
 // ---------------------------------------------------------------- open
@@ -84,28 +136,177 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	 * as the root, which is the same thing for a process that has never
 	 * had one.
 	 */
-	if((intn_t)dirfd!=AT_FDCWD&&name[0]!='/'){
-		if(!(base=fd_get((int)dirfd)))return -EBADF;
-		if(base->type!=FILE_FOLDER){
-			file_unref(base);
-			return -ENOTDIR;
-		}
-	}
+	if((r=dirfd_base(dirfd,name,&base))!=0)return -r;
 	r=file_open(base,&fo,name,flag);
-	if(base)file_unref(base);
+	file_unref(base);
 	if(r!=0)return -r;
+	if(fo->type==FILE_SYMLINK&&!has_bit(flags,O_PATH)){
+		file_unref(fo);
+		return -ELOOP;
+	}
 	/*
 	 * O_TRUNC is not something the core's open understands, so it is a
 	 * separate step. A failure here still leaves a usable handle, so the
 	 * file is opened and only the truncation is reported.
 	 */
-	if(has_bit(flags,O_TRUNC)&&fo->type==FILE_NORMAL&&has_bit(flag,FILE_WRITE))
-		file_truncate(fo,0);
+	if(has_bit(flags,O_TRUNC)&&fo->type==FILE_NORMAL&&has_bit(flag,FILE_WRITE)){
+		if((r=file_truncate(fo,0))!=0){
+			file_unref(fo);
+			return -r;
+		}
+	}
 	if((fd=fd_install(fo,0,has_bit(flags,O_CLOEXEC)?FD_CLOEXEC:0))<0){
 		file_unref(fo);
 		return fd;
 	}
 	return fd;
+}
+
+static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	file_type type;
+	mm_struct*mm;
+	(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	switch((mode_t)mode&S_IFMT){
+		case S_IFCHR:type=FILE_CHAR;break;
+		case S_IFBLK:type=FILE_BLOCK;break;
+		default:return -EINVAL;
+	}
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777,(dev_t)dev);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char to[FILE_PATH_MAX],name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	mm_struct*mm;
+	(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,to,target,sizeof(to))!=0)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0)return -EFAULT;
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_symlink(parent,NULL,leaf,to);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*target;
+	size_t used=0,cap;
+	file*base=NULL,*fo=NULL;
+	mm_struct*mm;
+	(void)a4;(void)a5;
+	if(unlikely(len==0))return -EINVAL;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	cap=MIN((size_t)len,(size_t)FILE_PATH_MAX);
+	if(unlikely(!(target=malloc(cap)))){
+		file_unref(fo);
+		return -ENOMEM;
+	}
+	r=file_readlink(fo,target,cap,&used);
+	file_unref(fo);
+	if(r==0&&used&&mm_copy_to_user(mm,buf,target,used)!=0)r=EFAULT;
+	free(target);
+	return r==0?(intn_t)used:-r;
+}
+
+static int file_stat(file*fo,struct stat*st){
+	size_t size=0;
+	if(unlikely(!fo||!st))RET(EINVAL);
+	memzero(st,sizeof(*st));
+	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&
+	   file_get_size(fo,&size)!=0)size=0;
+	st->st_ino=1;
+	st->st_mode=(uint32_t)file_get_mode(fo);
+	st->st_nlink=1;
+	st->st_rdev=fo->rdev;
+	st->st_size=(int64_t)size;
+	st->st_blksize=PAGE_SIZE;
+	st->st_blocks=(int64_t)((size+511)/512);
+	return 0;
+}
+
+static intn_t sys_fstat(uintn_t fd,uintn_t statbuf,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	file*fo;
+	struct stat st;
+	mm_struct*mm;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	r=file_stat(fo,&st);
+	file_unref(fo);
+	if(r!=0)return -r;
+	return mm_copy_to_user(mm,statbuf,&st,sizeof(st))==0?0:-EFAULT;
+}
+
+static intn_t sys_newfstatat(uintn_t dirfd,uintn_t path,uintn_t statbuf,uintn_t flags,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*fo=NULL;
+	file_flag openflag=FILE_PATH;
+	struct stat st;
+	mm_struct*mm;
+	(void)a4;(void)a5;
+	if(flags&~AT_SYMLINK_NOFOLLOW)return -EINVAL;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if(flags&AT_SYMLINK_NOFOLLOW)openflag|=FILE_NOFOLLOW;
+	if((r=dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,openflag);
+	file_unref(base);
+	if(r!=0)return -r;
+	r=file_stat(fo,&st);
+	file_unref(fo);
+	if(r!=0)return -r;
+	return mm_copy_to_user(mm,statbuf,&st,sizeof(st))==0?0:-EFAULT;
+}
+
+static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	file*fo;
+	mm_struct*mm;
+	union{
+		struct termios termios;
+		struct winsize winsize;
+	}arg;
+	(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	memzero(&arg,sizeof(arg));
+	switch(action){
+		case TCSETS:case TCSETSW:case TCSETSF:
+			if(mm_copy_from_user(mm,&arg.termios,value,sizeof(arg.termios))!=0){
+				file_unref(fo);
+				return -EFAULT;
+			}
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.termios);
+			break;
+		case TCGETS:
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.termios);
+			if(r==0&&mm_copy_to_user(mm,value,&arg.termios,sizeof(arg.termios))!=0)r=EFAULT;
+			break;
+		case TIOCGWINSZ:
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.winsize);
+			if(r==0&&mm_copy_to_user(mm,value,&arg.winsize,sizeof(arg.winsize))!=0)r=EFAULT;
+			break;
+		default:r=file_ioctl(fo,action,value);break;
+	}
+	file_unref(fo);
+	return r==0?0:-r;
 }
 
 static intn_t sys_close(uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -370,8 +571,22 @@ struct linux_dirent64{
 };
 
 #define DT_UNKNOWN 0
+#define DT_CHR     2
 #define DT_DIR     4
+#define DT_BLK     6
 #define DT_REG     8
+#define DT_LNK     10
+
+static uint8_t file_dtype(file_type type){
+	switch(type){
+		case FILE_CHAR:return DT_CHR;
+		case FILE_FOLDER:return DT_DIR;
+		case FILE_BLOCK:return DT_BLK;
+		case FILE_SYMLINK:return DT_LNK;
+		case FILE_NORMAL:return DT_REG;
+		default:return DT_UNKNOWN;
+	}
+}
 
 static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
@@ -417,8 +632,8 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		d->d_reclen=(uint16_t)reclen;
 		d->d_type=DT_UNKNOWN;
 		// the only way to learn the type is to open it, so do that
-		if(file_open(fo,&child,name,FILE_READ)==0){
-			d->d_type=child->type==FILE_FOLDER?DT_DIR:DT_REG;
+		if(file_open(fo,&child,name,FILE_PATH|FILE_NOFOLLOW)==0){
+			d->d_type=file_dtype(child->type);
 			file_unref(child),child=NULL;
 		}
 		memcpy(d->d_name,name,nlen);
@@ -470,6 +685,8 @@ static intn_t sys_pipe2(uintn_t fds,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t 
 // ---------------------------------------------------------------- table
 
 REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);
+REGISTER_SYSCALL(mknodat,SYS_mknodat,"mknodat",sys_mknodat);
+REGISTER_SYSCALL(symlinkat,SYS_symlinkat,"symlinkat",sys_symlinkat);
 REGISTER_SYSCALL(close,SYS_close,"close",sys_close);
 REGISTER_SYSCALL(read,SYS_read,"read",sys_read);
 REGISTER_SYSCALL(write,SYS_write,"write",sys_write);
@@ -480,5 +697,9 @@ REGISTER_SYSCALL(ftruncate,SYS_ftruncate,"ftruncate",sys_ftruncate);
 REGISTER_SYSCALL(dup,SYS_dup,"dup",sys_dup);
 REGISTER_SYSCALL(dup3,SYS_dup3,"dup3",sys_dup3);
 REGISTER_SYSCALL(fcntl,SYS_fcntl,"fcntl",sys_fcntl);
+REGISTER_SYSCALL(ioctl,SYS_ioctl,"ioctl",sys_ioctl);
 REGISTER_SYSCALL(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
+REGISTER_SYSCALL(readlinkat,SYS_readlinkat,"readlinkat",sys_readlinkat);
+REGISTER_SYSCALL(newfstatat,SYS_newfstatat,"newfstatat",sys_newfstatat);
+REGISTER_SYSCALL(fstat,SYS_fstat,"fstat",sys_fstat);
 REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);

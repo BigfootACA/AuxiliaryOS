@@ -34,6 +34,7 @@ void file_unref(file*f){
 	spinlock_unlock(&fs_lock);
 	if(left!=0)return;
 	// give the driver a chance to release fo->userdata before we go
+	if(f->ops&&f->ops->close)f->ops->close(f);
 	if((drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
 	/*
 	 * Take the references we own out of the object before freeing it, then
@@ -41,7 +42,7 @@ void file_unref(file*f){
 	 * the path as far as it needs to, but never touches freed memory.
 	 */
 	parent=f->parent,fs=f->fs;
-	f->parent=NULL,f->fs=NULL,f->userdata=NULL;
+	f->parent=NULL,f->fs=NULL,f->userdata=NULL,f->private=NULL,f->ops=NULL;
 	mm_mem_free(f);
 	if(parent)file_unref(parent);
 	if(fs)filesystem_unref(fs);

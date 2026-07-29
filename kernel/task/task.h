@@ -72,4 +72,7 @@ extern spinlock sched_lock;
 // Global list of every live task, linked through task.all.
 extern list*sched_tasks;
 
+// Allocate a per-cpu Linux-style idle task with pid 0.
+extern task*task_new_idle(void);
+
 #endif

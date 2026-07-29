@@ -301,7 +301,11 @@ int fd_open_std(void){
 		FILE_WRITE|FILE_EXEC,
 	};
 	for(i=0;i<3;i++){
-		if(unlikely(!(f=console_open(flags[i]))))RET(errno?:ENOMEM);
+		f=NULL;
+		/* Use the devtmpfs console, retaining the early pseudo console as fallback. */
+		if(file_open(NULL,&f,"/dev/console",i==0?FILE_READ:FILE_WRITE)!=0){
+			if(unlikely(!(f=console_open(flags[i]))))RET(errno?:ENOMEM);
+		}
 		if(unlikely((r=fd_install_at(i,f,0))<0)){
 			file_unref(f);
 			RET(-r);

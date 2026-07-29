@@ -40,6 +40,10 @@ int file_move(file*fo,file*folder){
 int file_ioctl(file*fo,uint64_t action,uint64_t value){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
+	if(fo->ops){
+		if(unlikely(!fo->ops->ioctl))RET(ENOTTY);
+		return fo->ops->ioctl(fo,action,value);
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_ioctl))RET(ENOTSUP);
 	return drv->fs_ioctl(fo,action,value);
@@ -89,10 +93,79 @@ int file_mkdir(file*parent,file**out,const char*name,mode_t mode){
 	return 0;
 }
 
+int file_mknod(
+	file*parent,file**out,const char*name,
+	file_type type,mode_t mode,dev_t rdev
+){
+	int r;
+	file*fo=NULL;
+	fs_driver*drv;
+	if(unlikely(!parent||!name||!name[0]))RET(EINVAL);
+	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
+	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
+	if(unlikely((r=drv->fs_mknod(parent,&fo,name,type,mode,rdev))!=0))RET(r);
+	if(unlikely(!fo))RET(EIO);
+	fo->flags=FILE_RW;
+	if(out)*out=fo;
+	else file_unref(fo);
+	return 0;
+}
+
+int file_symlink(file*parent,file**out,const char*name,const char*target){
+	int r;
+	file*fo=NULL;
+	fs_driver*drv;
+	if(unlikely(!parent||!name||!name[0]||!target||!target[0]))RET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
+	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	if(unlikely(strlen(target)>=FILE_PATH_MAX))RET(ENAMETOOLONG);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
+	if(unlikely((r=drv->fs_symlink(parent,&fo,name,target))!=0))RET(r);
+	if(unlikely(!fo))RET(EIO);
+	fo->flags=FILE_READ;
+	if(out)*out=fo;
+	else file_unref(fo);
+	return 0;
+}
+
+int file_readlink(file*fo,char*target,size_t len,size_t*used){
+	fs_driver*drv;
+	if(unlikely(!fo||!target||len==0))RET(EINVAL);
+	if(used)*used=0;
+	if(unlikely(fo->type!=FILE_SYMLINK))RET(EINVAL);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_readlink))RET(ENOTSUP);
+	return drv->fs_readlink(fo,target,len,used);
+}
+
+mode_t file_get_mode(file*fo){
+	mode_t type;
+	if(unlikely(!fo))return 0;
+	switch(fo->type){
+		case FILE_FOLDER:type=S_IFDIR;break;
+		case FILE_SYMLINK:type=S_IFLNK;break;
+		case FILE_CHAR:type=S_IFCHR;break;
+		case FILE_BLOCK:type=S_IFBLK;break;
+		default:type=S_IFREG;break;
+	}
+	return type|(fo->mode&07777);
+}
+
 int file_truncate(file*fo,size_t size){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(fo->ops){
+		if(unlikely(!fo->ops->truncate))RET(EINVAL);
+		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+		return fo->ops->truncate(fo,size);
+	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
