@@ -6,6 +6,24 @@
  *
  * Generate physical memory map and initialize
  *
+ * The map is a flat array kept sorted by base address and, after every
+ * mutation, free of overlaps. Ranges arrive from the device tree, from UEFI,
+ * from the kernel image layout and from every device that claims an MMIO
+ * window, in no particular order and freely overlapping one another, so the
+ * interesting part is not storing them but deciding who wins.
+ *
+ * That decision is made in one place, by mem_type_priority(). It used to be
+ * an emergent property of the order the mem_type enum happened to be
+ * declared in, which meant that reordering the enum would silently have made
+ * the kernel image allocatable.
+ *
+ * Normalization is a sweep line: every range contributes a start and an end
+ * event, the events are sorted once, and one left to right pass emits the
+ * winning type for each gap between consecutive boundaries. Partial overlaps,
+ * containment, exact duplicates and three way pileups all fall out of the
+ * same pass, and the pass cannot loop because it is a single walk over a
+ * fixed event list.
+ *
  */
 
 #define TAG "mm"
@@ -27,196 +45,256 @@
 #include<kernel/memory.h>
 #include<kernel/log.h>
 
-typedef struct phy_memory_map_entry{
-	list list;
-	memory_map entry;
-}phy_memory_map_entry;
-
-list*phy_mem_maps=NULL;
+/*
+ * The live map, and a scratch array the sweep writes into. Static rather
+ * than allocated: a physical memory map has a natural size of a couple of
+ * dozen entries, and keeping it out of the heap means the map does not
+ * depend on the allocator that is itself built from it.
+ */
+static memory_map phy_map[MEM_MAP_MAX];
+static size_t phy_map_count=0;
 bool mem_map_initialized=false;
 static spinlock map_lock=spinlock_initiator;
 
+/*
+ * Who wins where two ranges overlap. Higher wins.
+ *
+ * This is the whole policy of the memory map and the only place it is
+ * written down. The values are deliberately not the mem_type enum values:
+ * the enum is an identifier list and reordering it must not change what the
+ * kernel considers usable memory.
+ */
+static unsigned mem_type_priority(mem_type type){
+	switch(type){
+		// the weakest claim there is: anything else carves it up
+		case MEM_AVAILABLE: return 0;
+		// available memory that has already been given to the allocator
+		case MEM_HEAP:      return 1;
+		case MEM_FIRMWARE:  return 2;
+		// a device window overrides ordinary memory
+		case MEM_MMIO:      return 3;
+		// nothing may take the kernel image away, least of all a device
+		case MEM_KERNEL:    return 4;
+		// the strongest: reserved means reserved
+		case MEM_RESERVED:  return 5;
+		default:            return 0;
+	}
+}
+
+/*
+ * Two ranges are the same kind of thing, and so may be coalesced, when
+ * everything a caller can observe about them matches.
+ */
+static bool same_kind(const memory_map*a,const memory_map*b){
+	if(a->type!=b->type)return false;
+	if(a->flags.num!=b->flags.num)return false;
+	return strncmp(a->name,b->name,sizeof(a->name))==0;
+}
+
+/*
+ * MEM_HEAP entries are never coalesced. Each one names a range that was
+ * handed to mm_page_add_range() separately, and keeping them apart keeps the
+ * printed map matching what the page allocator was actually given.
+ */
+static bool may_coalesce(const memory_map*a,const memory_map*b){
+	if(a->type==MEM_HEAP||b->type==MEM_HEAP)return false;
+	return same_kind(a,b);
+}
+
+// ---------------------------------------------------------------- the sweep
+
+struct sweep_event{
+	uint64_t addr;
+	// which entry this boundary belongs to, and whether it opens or closes it
+	size_t index;
+	bool open;
+};
+
+// insertion sort over the events: N is small and this keeps ties stable
+static void sort_events(struct sweep_event*ev,size_t n){
+	size_t i,j;
+	struct sweep_event tmp;
+	for(i=1;i<n;i++){
+		tmp=ev[i];
+		for(j=i;j>0&&ev[j-1].addr>tmp.addr;j--)ev[j]=ev[j-1];
+		ev[j]=tmp;
+	}
+}
+
+/*
+ * Append one segment to the output, coalescing it into the previous one when
+ * they describe the same thing and touch. The caller only ever moves
+ * forwards, so the previous entry is the only candidate.
+ */
+static void emit(memory_map*out,size_t*count,size_t cap,const memory_map*src,uint64_t start,uint64_t end){
+	memory_map*prev;
+	if(unlikely(end<=start))return;
+	if(*count>0){
+		prev=&out[*count-1];
+		if(prev->base+prev->size==start&&may_coalesce(prev,src)){
+			prev->size=end-prev->base;
+			return;
+		}
+	}
+	if(unlikely(*count>=cap)){
+		WARN_ON(true);
+		return;
+	}
+	memcpy(&out[*count],src,sizeof(memory_map));
+	out[*count].base=start;
+	out[*count].size=end-start;
+	(*count)++;
+}
+
+/*
+ * The sweep itself. map_lock must be held: the scratch arrays below are
+ * static, because a 12 KiB frame is far past what the build allows on the
+ * stack, and that makes this shared state rather than local.
+ */
+static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
+	static struct sweep_event events[MEM_MAP_MAX*2];
+	static memory_map out[MEM_MAP_MAX];
+	static bool active[MEM_MAP_MAX];
+	size_t i,e=0,count=0;
+	uint64_t prev_addr=0;
+	if(unlikely(!ents||n==0))return 0;
+	if(unlikely(n>MEM_MAP_MAX)){
+		WARN_ON(true);
+		n=MEM_MAP_MAX;
+	}
+	for(i=0;i<n;i++){
+		active[i]=false;
+		// a zero sized range describes nothing and takes part in nothing
+		if(ents[i].size==0)continue;
+		events[e++]=(struct sweep_event){.addr=ents[i].base,.index=i,.open=true};
+		events[e++]=(struct sweep_event){
+			.addr=ents[i].base+ents[i].size,.index=i,.open=false
+		};
+	}
+	if(e==0)return 0;
+	sort_events(events,e);
+	prev_addr=events[0].addr;
+	for(i=0;i<e;){
+		uint64_t addr=events[i].addr;
+		/*
+		 * Emit the segment that ends here *before* applying this
+		 * address's events. That is what makes [0,4K) and [4K,8K)
+		 * adjacent rather than overlapping: the first is closed and
+		 * the second opened only once its own span has been recorded.
+		 */
+		if(addr>prev_addr){
+			size_t k,best=MEM_MAP_MAX;
+			unsigned best_pri=0;
+			for(k=0;k<n;k++){
+				unsigned pri;
+				if(!active[k])continue;
+				pri=mem_type_priority(ents[k].type);
+				/*
+				 * Ties go to the later entry: a range added
+				 * after another one that claims the same
+				 * ground overrides it.
+				 */
+				if(best==MEM_MAP_MAX||pri>=best_pri)
+					best=k,best_pri=pri;
+			}
+			if(best!=MEM_MAP_MAX)
+				emit(out,&count,cap,&ents[best],prev_addr,addr);
+		}
+		// every event at this address, then move on
+		while(i<e&&events[i].addr==addr){
+			active[events[i].index]=events[i].open;
+			i++;
+		}
+		prev_addr=addr;
+	}
+	memcpy(ents,out,count*sizeof(memory_map));
+	return count;
+}
+
+size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap){
+	size_t r;
+	spinlock_lock(&map_lock);
+	r=sweep_locked(ents,n,cap);
+	spinlock_unlock(&map_lock);
+	return r;
+}
+
+// ---------------------------------------------------------------- the map
+
+// map_lock must be held
+static void normalize_locked(void){
+	phy_map_count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX);
+}
+
+void mm_phy_map_sort(void){
+	spinlock_lock(&map_lock);
+	normalize_locked();
+	spinlock_unlock(&map_lock);
+}
+
+void mm_phy_map_reset(void){
+	spinlock_lock(&map_lock);
+	phy_map_count=0;
+	mem_map_initialized=false;
+	spinlock_unlock(&map_lock);
+}
+
 bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
-	list*l;
-	size_t i=0;
+	size_t i,n=0;
 	if(unlikely(!item))return false;
 	spinlock_lock(&map_lock);
-	if(unlikely(((l=list_first(phy_mem_maps)))))do{
-		container_val(map,l,phy_memory_map_entry,list);
-		if(type!=MEM_UNKNOWN&&map->entry.type!=type)continue;
-		if(i++!=id)continue;
-		memcpy(item,&map->entry,sizeof(memory_map));
+	for(i=0;i<phy_map_count;i++){
+		if(type!=MEM_UNKNOWN&&phy_map[i].type!=type)continue;
+		if(n++!=id)continue;
+		memcpy(item,&phy_map[i],sizeof(memory_map));
 		spinlock_unlock(&map_lock);
 		return true;
-	}while((l=list_next(l)));
+	}
 	spinlock_unlock(&map_lock);
 	return false;
 }
 
+/*
+ * The map is sorted and free of overlaps, so the entry containing an address
+ * can be found by halving the range rather than walking it.
+ */
 bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
-	list*l;
+	size_t lo=0,hi;
 	spinlock_lock(&map_lock);
-	if(unlikely(((l=list_first(phy_mem_maps)))))do{
-		container_val(map,l,phy_memory_map_entry,list);
-		// we are looking for the entry that contains base
-		if(base<map->entry.base)continue;
-		if(base>=map->entry.base+map->entry.size)continue;
-		if(item)memcpy(item,&map->entry,sizeof(memory_map));
-		spinlock_unlock(&map_lock);
-		return true;
-	}while((l=list_next(l)));
+	hi=phy_map_count;
+	while(lo<hi){
+		size_t mid=lo+(hi-lo)/2;
+		if(base<phy_map[mid].base)hi=mid;
+		else if(base>=phy_map[mid].base+phy_map[mid].size)lo=mid+1;
+		else{
+			if(item)memcpy(item,&phy_map[mid],sizeof(memory_map));
+			spinlock_unlock(&map_lock);
+			return true;
+		}
+	}
 	spinlock_unlock(&map_lock);
 	return false;
 }
 
 size_t mm_get_phy_map_count(void){
+	size_t n;
 	spinlock_lock(&map_lock);
-	int r=list_count(phy_mem_maps);
+	n=phy_map_count;
 	spinlock_unlock(&map_lock);
-	return likely(r>0)?(size_t)r:0;
+	return n;
 }
 
 size_t mm_get_phy_type_size(mem_type type){
-	list*l;
-	size_t cnt=0;
+	size_t i,cnt=0;
 	spinlock_lock(&map_lock);
-	if((likely((l=list_first(phy_mem_maps)))))do{
-		container_val(map,l,phy_memory_map_entry,list);
-		if(type==MEM_UNKNOWN||map->entry.type==type)
-			cnt+=map->entry.size;
-	}while((l=list_next(l)));
+	for(i=0;i<phy_map_count;i++)
+		if(type==MEM_UNKNOWN||phy_map[i].type==type)
+			cnt+=phy_map[i].size;
 	spinlock_unlock(&map_lock);
 	return cnt;
-}
-
-static bool map_sort(list*l1,list*l2){
-	if(unlikely(!l1||!l2))return false;
-	container_val(m1,l1,phy_memory_map_entry,list);
-	container_val(m2,l2,phy_memory_map_entry,list);
-	if(m1->entry.base!=m2->entry.base)
-		return m1->entry.base>m2->entry.base;
-	if(m1->entry.type!=m2->entry.type)
-		return m1->entry.type>m2->entry.type;
-	if(m1->entry.size!=m2->entry.size)
-		return m1->entry.size>m2->entry.size;
-	return false;
-}
-
-static int raw_add(memory_map*item){
-	phy_memory_map_entry*ent;
-	ent=zalloc(sizeof(phy_memory_map_entry));
-	if(unlikely(!ent))RET(ENOSPC);
-	memcpy(&ent->entry,item,sizeof(memory_map));
-	list_obj_add(&phy_mem_maps,&ent->list);
-	return 0;
-}
-
-static size_t mm_strip_empty(void){
-	list*l,*n;
-	size_t cnt=0;
-	if(unlikely((l=list_first(phy_mem_maps))))do{
-		n=list_next(l);
-		container_val(e,l,phy_memory_map_entry,list);
-		if(e->entry.size!=0)continue;
-		list_obj_strip(&phy_mem_maps,l);
-		free(e);
-		cnt++;
-	}while((l=n));
-	return cnt;
-}
-
-struct addr_dsc{
-	phy_memory_map_entry*e;
-	memory_map*m;
-	uint64_t start,end,size;
-};
-
-static void load_dsc(struct addr_dsc*d,phy_memory_map_entry*e){
-	memzero(d,sizeof(struct addr_dsc));
-	if(unlikely(!e))return;
-	d->e=e;
-	d->m=&e->entry;
-	d->start=d->m->base;
-	d->size=d->m->size;
-	d->end=d->start+d->size;
-}
-
-static bool mm_mem_split(void){
-	list*l,*n,*p;
-	memory_map ins;
-	struct addr_dsc prev,cur,next;
-	if(unlikely((l=list_first(phy_mem_maps))))do{
-		if(!(p=list_prev(l)))continue;
-		load_dsc(&prev,container_of(p,phy_memory_map_entry,list));
-		load_dsc(&cur,container_of(l,phy_memory_map_entry,list));
-		if(unlikely(!cur.e||!prev.e))continue;
-		if(cur.start<prev.start)continue;
-		if(cur.start>=prev.end)continue;
-		prev.m->size=cur.start-prev.start;
-		if(cur.end<prev.end){
-			memcpy(&ins,prev.m,sizeof(ins));
-			ins.base=cur.end;
-			ins.size=prev.size-prev.m->size-cur.size;
-			raw_add(&ins);
-		}else if((n=list_next(l)))do{
-			load_dsc(&next,container_of(n,phy_memory_map_entry,list));
-			/*
-			 * cur.end==next.start means the two ranges are merely
-			 * adjacent, not overlapping. Treating that as an overlap
-			 * used to clip next down to a zero size, after which
-			 * mm_strip_empty() deleted the whole entry.
-			 */
-			if(cur.end<=next.start)break;
-			if(cur.end>next.end)continue;
-			// keep the tail of next, which starts where cur ends
-			next.m->size=next.end-cur.end;
-			next.m->base=cur.end;
-			break;
-		}while((n=list_next(n)));
-		return true;
-	}while((l=list_next(l)));
-	return false;
-}
-
-static bool mm_mem_merge(void){
-	list*l,*p;
-	struct addr_dsc prev,cur;
-	if(unlikely((l=list_first(phy_mem_maps))))do{
-		if(!(p=list_prev(l)))continue;
-		load_dsc(&prev,container_of(p,phy_memory_map_entry,list));
-		load_dsc(&cur,container_of(l,phy_memory_map_entry,list));
-		if(!cur.e||!prev.e)continue;
-		if(cur.m->type==MEM_HEAP)continue;
-		if(strncmp(
-			cur.m->name,prev.m->name,
-			sizeof(cur.m->name)-1
-		)!=0)continue;
-		if(cur.m->type!=prev.m->type)continue;
-		if(cur.m->flags.num!=prev.m->flags.num)continue;
-		if(cur.start!=prev.end)continue;
-		prev.m->size+=cur.size;
-		list_obj_strip(&phy_mem_maps,l);
-		free(cur.e);
-		return true;
-	}while((l=list_next(l)));
-	return false;
-}
-
-void mm_phy_map_sort(void){
-	bool changed=false;
-	spinlock_lock(&map_lock);
-	do{
-		changed=false;
-		if(mm_strip_empty()>0)changed=true;
-		if(list_sort(phy_mem_maps,map_sort)>0)changed=true;
-		if(mm_mem_split())changed=true;
-		if(mm_mem_merge())changed=true;
-	}while(changed);
-	spinlock_unlock(&map_lock);
 }
 
 int mm_add_phy_mem(memory_map*item){
-	int r;
 	if(unlikely(!item))RET(EINVAL);
 	if(unlikely(item->size<=0))RET(EINVAL);
 	if(unlikely(item->base%PAGE_SIZE!=0))RET(EINVAL);
@@ -228,13 +306,27 @@ int mm_add_phy_mem(memory_map*item){
 	// also catches a size that wraps or runs off the top of the address space
 	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
 	spinlock_lock(&map_lock);
-	r=raw_add(item);
-	spinlock_unlock(&map_lock);
-	if(likely(r==0)){
-		if(mem_map_initialized)mm_mmu_update(item);
-		mm_phy_map_sort();
+	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
+		spinlock_unlock(&map_lock);
+		log_error(
+			"physical memory map is full, dropping %s at 0x%"FMT_H64,
+			item->name,item->base
+		);
+		RET(ENOSPC);
 	}
-	return r;
+	/*
+	 * Insert and normalize under one lock hold. Doing them separately
+	 * used to leave a window in which another cpu could observe the raw,
+	 * overlapping entry, which is reachable in practice because devices
+	 * claim their MMIO windows during probe, after the secondaries are
+	 * already running.
+	 */
+	memcpy(&phy_map[phy_map_count++],item,sizeof(memory_map));
+	normalize_locked();
+	spinlock_unlock(&map_lock);
+	// the mapping is the caller's range, not whatever it normalized into
+	if(mem_map_initialized)mm_mmu_update(item);
+	return 0;
 }
 
 int mm_add_device_mem_locked(device*dev,device_mem*mem){

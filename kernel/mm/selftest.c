@@ -686,6 +686,193 @@ static void test_memtest(void){
 	check(memtest_slab(&report),"slab objects hold their patterns");
 }
 
+/*
+ * The physical map normalizer.
+ *
+ * mm_phy_map_normalize() is a pure function over a caller supplied array,
+ * which is the whole reason it is shaped that way: the live map cannot be
+ * fed a deliberately broken set of overlapping ranges, but a scratch array
+ * can, and that is where the interesting cases are.
+ */
+
+// how many pages a set of ranges covers between them, ignoring type entirely
+static uint64_t map_union(const memory_map*e,size_t n){
+	size_t i,j,b=0;
+	uint64_t bounds[32],total=0;
+	// every boundary, so each gap between two of them is uniformly covered
+	for(i=0;i<n&&b+2<=ARRAYLEN(bounds);i++){
+		if(e[i].size==0)continue;
+		bounds[b++]=e[i].base;
+		bounds[b++]=e[i].base+e[i].size;
+	}
+	// a plain insertion sort, this is a test and n is tiny
+	for(i=1;i<b;i++){
+		uint64_t v=bounds[i];
+		for(j=i;j>0&&bounds[j-1]>v;j--)bounds[j]=bounds[j-1];
+		bounds[j]=v;
+	}
+	for(i=0;i+1<b;i++){
+		uint64_t lo=bounds[i],hi=bounds[i+1];
+		if(lo>=hi)continue;
+		// is this gap inside any input range at all?
+		for(j=0;j<n;j++){
+			if(e[j].size==0)continue;
+			if(lo<e[j].base)continue;
+			if(hi>e[j].base+e[j].size)continue;
+			total+=hi-lo;
+			break;
+		}
+	}
+	return total;
+}
+
+// sorted, no overlaps, nothing empty: true of any normalized map
+static bool map_is_normal(const memory_map*e,size_t n){
+	size_t i;
+	for(i=0;i<n;i++){
+		if(e[i].size==0)return false;
+		if(i>0&&e[i].base<e[i-1].base+e[i-1].size)return false;
+	}
+	return true;
+}
+
+static void mkent(memory_map*e,const char*name,mem_type type,uint64_t base,uint64_t size,uint32_t flags){
+	memzero(e,sizeof(*e));
+	strlcpy(e->name,name,sizeof(e->name));
+	e->type=type;
+	e->base=base;
+	e->size=size;
+	e->flags.num=flags;
+}
+
+/*
+ * Run one case and check the invariants that must hold whatever the input
+ * was, then hand the result back for the case specific checks.
+ */
+static size_t run_norm(memory_map*e,size_t n,const char*what){
+	size_t out;
+	uint64_t before=map_union(e,n);
+	out=mm_phy_map_normalize(e,n,16);
+	check(map_is_normal(e,out),what);
+	/*
+	 * Resolving an overlap decides who owns an address, it never makes
+	 * the address stop existing. A normalizer that dropped a range would
+	 * hand the page allocator memory that is really a device window, or
+	 * lose usable memory, and neither shows up in an entry count.
+	 */
+	check(map_union(e,out)==before,"normalizing covers exactly what it was given");
+	return out;
+}
+
+static void test_phy_map_normalize(void){
+	memory_map e[16];
+	size_t n;
+	const uint32_t rw=MEM_FLAG_RW;
+	// nothing at all
+	check(mm_phy_map_normalize(e,0,16)==0,"an empty map normalizes to nothing");
+	// two ranges that do not touch stay two ranges
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	mkent(&e[1],"b",MEM_AVAILABLE,0x8000,0x1000,rw);
+	n=run_norm(e,2,"disjoint ranges stay normal");
+	check(n==2,"disjoint ranges are left alone");
+	check(e[0].base==0x1000&&e[1].base==0x8000,"and stay in address order");
+	// the same range twice collapses
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x2000,rw);
+	mkent(&e[1],"a",MEM_AVAILABLE,0x1000,0x2000,rw);
+	n=run_norm(e,2,"a duplicated range stays normal");
+	check(n==1,"an exact duplicate collapses to one entry");
+	check(e[0].base==0x1000&&e[0].size==0x2000,"with the original bounds");
+	// out of order input comes back sorted
+	mkent(&e[0],"b",MEM_AVAILABLE,0x8000,0x1000,rw);
+	mkent(&e[1],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	n=run_norm(e,2,"unsorted input comes back sorted");
+	check(n==2&&e[0].base==0x1000,"the lower range comes first");
+
+	// ---- coalescing
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	mkent(&e[1],"a",MEM_AVAILABLE,0x2000,0x1000,rw);
+	n=run_norm(e,2,"adjacent ranges stay normal");
+	check(n==1&&e[0].size==0x2000,"adjacent ranges of one kind coalesce");
+	// any observable difference stops them
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	mkent(&e[1],"b",MEM_AVAILABLE,0x2000,0x1000,rw);
+	check(run_norm(e,2,"differently named neighbours stay normal")==2,"a different name blocks coalescing");
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	mkent(&e[1],"a",MEM_RESERVED,0x2000,0x1000,rw);
+	check(run_norm(e,2,"differently typed neighbours stay normal")==2,"a different type blocks coalescing");
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0x1000,rw);
+	mkent(&e[1],"a",MEM_AVAILABLE,0x2000,0x1000,MEM_FLAG_RO);
+	check(run_norm(e,2,"differently flagged neighbours stay normal")==2,"different flags block coalescing");
+	/*
+	 * And heap never coalesces whatever else matches: each heap entry
+	 * names one range that was handed to the page allocator separately.
+	 */
+	mkent(&e[0],"a",MEM_HEAP,0x1000,0x1000,rw);
+	mkent(&e[1],"a",MEM_HEAP,0x2000,0x1000,rw);
+	check(run_norm(e,2,"adjacent heap ranges stay normal")==2,"adjacent heap ranges never coalesce");
+
+	// ---- precedence
+	/*
+	 * The case the whole memory map exists for: the kernel image sits
+	 * inside a bank of available memory and must come out of it, or the
+	 * allocator would hand out the running kernel.
+	 */
+	mkent(&e[0],"memory",MEM_AVAILABLE,0x0,0x8000,rw);
+	mkent(&e[1],"kernel",MEM_KERNEL,0x2000,0x2000,rw);
+	n=run_norm(e,2,"a reservation inside a bank stays normal");
+	check(n==3,"a reservation inside a bank splits it in three");
+	check(e[0].type==MEM_AVAILABLE&&e[0].base==0x0&&e[0].size==0x2000,"the head of the bank survives");
+	check(e[1].type==MEM_KERNEL&&e[1].base==0x2000&&e[1].size==0x2000,"the reservation is kept whole");
+	check(e[2].type==MEM_AVAILABLE&&e[2].base==0x4000&&e[2].size==0x4000,"the tail of the bank survives");
+	// the same thing with the entries the other way round must not change the answer
+	mkent(&e[0],"kernel",MEM_KERNEL,0x2000,0x2000,rw);
+	mkent(&e[1],"memory",MEM_AVAILABLE,0x0,0x8000,rw);
+	n=run_norm(e,2,"the same pair in the other order stays normal");
+	check(n==3&&e[1].type==MEM_KERNEL,"insertion order does not change who wins");
+	/*
+	 * A weaker claim wholly inside a stronger one disappears, rather than
+	 * punching a hole in it. This is the case the old splitter got
+	 * backwards: it let whichever range was contained win, regardless of
+	 * what the two ranges were.
+	 */
+	mkent(&e[0],"kernel",MEM_KERNEL,0x0,0x8000,rw);
+	mkent(&e[1],"memory",MEM_AVAILABLE,0x2000,0x2000,rw);
+	n=run_norm(e,2,"a weaker claim inside a stronger one stays normal");
+	check(n==1,"a weaker claim inside a stronger one vanishes");
+	check(e[0].type==MEM_KERNEL&&e[0].size==0x8000,"the stronger claim is not split");
+	// partial overlap, from either side
+	mkent(&e[0],"memory",MEM_AVAILABLE,0x0,0x4000,rw);
+	mkent(&e[1],"kernel",MEM_KERNEL,0x2000,0x4000,rw);
+	n=run_norm(e,2,"a partial overlap stays normal");
+	check(n==2,"a partial overlap yields two ranges");
+	check(e[0].type==MEM_AVAILABLE&&e[0].size==0x2000,"the available part is trimmed back");
+	check(e[1].type==MEM_KERNEL&&e[1].base==0x2000&&e[1].size==0x4000,"the reservation keeps its whole span");
+	// three claims piled on one another
+	mkent(&e[0],"memory",MEM_AVAILABLE,0x0,0x6000,rw);
+	mkent(&e[1],"kernel",MEM_KERNEL,0x1000,0x2000,rw);
+	mkent(&e[2],"resv",MEM_RESERVED,0x2000,0x2000,rw);
+	n=run_norm(e,3,"a three way pileup stays normal");
+	check(n==4,"three overlapping claims resolve into four ranges");
+	check(e[0].type==MEM_AVAILABLE&&e[0].size==0x1000,"the pileup keeps its head");
+	check(e[1].type==MEM_KERNEL&&e[1].size==0x1000,"the middle claim keeps what nobody stronger wanted");
+	check(e[2].type==MEM_RESERVED&&e[2].size==0x2000,"the strongest claim keeps all of its span");
+	check(e[3].type==MEM_AVAILABLE&&e[3].base==0x4000,"and the tail comes back");
+	// equal priority: whoever was added later owns the overlap
+	mkent(&e[0],"first",MEM_MMIO,0x0,0x4000,rw);
+	mkent(&e[1],"second",MEM_MMIO,0x2000,0x4000,rw);
+	n=run_norm(e,2,"two equal claims stay normal");
+	check(n==2,"two equal claims split at their boundary");
+	check(strcmp(e[1].name,"second")==0&&e[1].base==0x2000,"the later of two equal claims wins the overlap");
+
+	// ---- degenerate input
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0,rw);
+	mkent(&e[1],"b",MEM_AVAILABLE,0x4000,0x1000,rw);
+	n=run_norm(e,2,"an empty range stays normal");
+	check(n==1&&e[0].base==0x4000,"a zero sized range is dropped");
+	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0,rw);
+	check(mm_phy_map_normalize(e,1,16)==0,"a map of nothing but empties comes back empty");
+}
+
 void mm_self_test(void){
 	char total[64],usage[64];
 	passed=0,failed=0;
@@ -701,6 +888,7 @@ void mm_self_test(void){
 	test_free_null();
 	test_realloc();
 	test_phy_map();
+	test_phy_map_normalize();
 	test_usage();
 	test_pages();
 	test_buddy_merge();

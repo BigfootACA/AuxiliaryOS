@@ -12,6 +12,15 @@ typedef union memory_map_flags memory_map_flags;
 
 #define MIN_MEMORY SIZE_2MB
 
+/*
+ * How many ranges the physical memory map can hold. A real machine produces
+ * a couple of dozen: the memory banks, the kernel image, the device tree and
+ * one per device MMIO window. The array is static, so the map does not
+ * depend on the allocator that is built out of it; the cost of that is a few
+ * kilobytes of .bss, which is why this is 64 rather than something roomier.
+ */
+#define MEM_MAP_MAX 64
+
 #if defined(UINT32_MAX)&&!defined(_ASM_FILE)
 enum mem_type{
 	MEM_UNKNOWN = 0,
@@ -92,6 +101,18 @@ static_assert(sizeof(memory_map)==64,"memory_map size mismatch");
 #if defined(HAVE_bool)
 #if defined(HAVE_mem_type)&&defined(HAVE_size_t)
 extern bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id);
+/*
+ * kernel/mm/physical.c: resolve overlaps and coalesce neighbours in a caller
+ * supplied array of up to MEM_MAP_MAX entries, in place. Returns the new
+ * count. The result is sorted by base address, free of overlaps, and covers
+ * exactly the addresses the input covered.
+ *
+ * Exposed rather than kept private because it is a pure function of its
+ * argument, which is what lets the self test drive it over overlaps that
+ * would be impossible to try against the live map. It serializes internally
+ * on the map lock, because the scratch it sweeps into is shared.
+ */
+extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
 #endif
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
@@ -136,6 +157,8 @@ extern void mm_mem_init(void);
 extern void mm_init(void);
 extern void mm_phy_init(void);
 extern void mm_phy_map_sort(void);
+// kernel/mm/physical.c: throw the whole map away, for the uefi loader
+extern void mm_phy_map_reset(void);
 extern void mm_print_phy_map(void);
 extern void mm_mmu_init(void);
 extern void mm_self_test(void);
