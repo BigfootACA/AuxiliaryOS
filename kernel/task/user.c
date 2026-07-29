@@ -56,6 +56,11 @@ static int user_task_entry(void*arg){
 		log_error("cannot place the user stack: %s",strerror(r));
 		goto fail;
 	}
+	// the trampoline a signal handler returns through, one page below the stack
+	if(unlikely((r=signal_setup_mm(mm))!=0)){
+		log_error("cannot place the signal page: %s",strerror(r));
+		goto fail;
+	}
 	t->mm=mm;
 	t->user_entry=entry;
 	t->user_stack=sp;
@@ -73,6 +78,11 @@ static int user_task_entry(void*arg){
 	}
 	if(unlikely((r=fd_open_std())!=0))
 		log_warn("cannot open the standard streams: %s",strerror(r));
+	if(unlikely(!(t->signals=signal_state_new()))){
+		r=SETERR(ENOMEM);
+		log_error("cannot create the signal state: %s",strerr);
+		goto fail;
+	}
 	log_info(
 		"%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,
 		info->path,entry,sp
@@ -135,6 +145,13 @@ static int fork_child_entry(void*arg){
 	free(arg);
 	if(unlikely(!t||!t->mm))return -EINVAL;
 	mm_activate(t->mm);
+	/*
+	 * This path returns to EL0 without going through trap_handler, so the
+	 * work that normally happens on the way out has to happen here: a
+	 * signal posted to the child before it ever ran would otherwise not be
+	 * delivered until its next trap.
+	 */
+	signal_deliver(&ctx);
 	arch_user_return(&ctx);
 	return 0;
 }
@@ -181,6 +198,17 @@ intn_t task_fork(void){
 	 * open file but close independently.
 	 */
 	if(unlikely(!(child->files=fdtable_clone(parent->files)))){
+		child->mm=NULL;
+		mm_unref(mm);
+		task_free(child);
+		mm_mem_free(saved);
+		return -ENOMEM;
+	}
+	/*
+	 * Handlers and the blocked mask are inherited; the pending set is not,
+	 * because a signal sent to the parent was sent to the parent.
+	 */
+	if(unlikely(!(child->signals=signal_state_clone(parent->signals)))){
 		child->mm=NULL;
 		mm_unref(mm);
 		task_free(child);

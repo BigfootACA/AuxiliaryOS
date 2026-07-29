@@ -111,6 +111,8 @@ struct task{
 	 * descriptor header, the same way mm_struct is handled.
 	 */
 	struct fd_table*files;
+	// pending and blocked signals, and what to do with them
+	struct signal_state*signals;
 	// entry point and stack of the user image, once one has been loaded
 	uintn_t user_entry;
 	uintn_t user_stack;
@@ -207,6 +209,13 @@ extern void task_block(task_state state);
 
 // kernel/task/sched.c: block the current task for at least ms milliseconds
 extern void task_msleep(uint64_t ms);
+/*
+ * The same, but a signal cuts the sleep short and the call reports EINTR.
+ * task_sleep_interruptible() has no deadline at all and is what a wait for
+ * a signal is built on.
+ */
+extern int task_msleep_interruptible(uint64_t ms);
+extern void task_sleep_interruptible(void);
 
 // kernel/task/sched.c: pick another task and switch to it
 extern void schedule(void);

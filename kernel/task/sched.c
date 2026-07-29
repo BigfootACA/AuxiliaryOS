@@ -376,6 +376,75 @@ void task_msleep(uint64_t ms){
 	schedule();
 }
 
+/*
+ * The same sleep, but a signal cuts it short. The deadline is re-checked in
+ * a loop because a wake up can always be spurious, and the signal test has
+ * to happen under the same sched_lock hold that marks the task asleep: a
+ * signal posted between the two would otherwise find nothing to wake and be
+ * lost until the deadline expired anyway.
+ */
+int task_msleep_interruptible(uint64_t ms){
+	task*t;
+	uint64_t deadline;
+	if(unlikely(!sched_enabled||!timer_is_initialized())){
+		msleep(ms);
+		return 0;
+	}
+	if(unlikely(!(t=task_current())||t->is_idle)){
+		msleep(ms);
+		return 0;
+	}
+	if(unlikely(ms==0)){
+		task_yield();
+		return 0;
+	}
+	deadline=timer_read_milliseconds()+ms;
+	for(;;){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline)return 0;
+		spinlock_lock(&sched_lock);
+		if(signal_pending(t)){
+			spinlock_unlock(&sched_lock);
+			RET(EINTR);
+		}
+		t->wake_at=deadline?:1;
+		t->state=TASK_SLEEP;
+		sched_timed_add_locked();
+		spinlock_unlock(&sched_lock);
+		schedule();
+		if(signal_pending(t))RET(EINTR);
+	}
+}
+
+/*
+ * Block until a signal arrives, with no deadline at all. rt_sigsuspend is
+ * the only caller, and it loops on its own condition, so a spurious wake up
+ * costs nothing.
+ */
+void task_sleep_interruptible(void){
+	task*t;
+	if(unlikely(!sched_enabled)||unlikely(!(t=task_current())||t->is_idle)){
+		msleep(1);
+		return;
+	}
+	spinlock_lock(&sched_lock);
+	if(signal_pending(t)){
+		spinlock_unlock(&sched_lock);
+		return;
+	}
+	/*
+	 * A short deadline rather than an indefinite block. Nothing here can
+	 * lose a wake up that way, and a task that somehow misses its signal
+	 * still makes progress instead of hanging the machine.
+	 */
+	t->wake_at=timer_read_milliseconds()+10;
+	if(unlikely(t->wake_at==0))t->wake_at=1;
+	t->state=TASK_SLEEP;
+	sched_timed_add_locked();
+	spinlock_unlock(&sched_lock);
+	schedule();
+}
+
 noreturn void task_exit(int code){
 	task*t=task_current();
 	PANIC_IF(!t,"task_exit() called without a current task");

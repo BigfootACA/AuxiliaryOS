@@ -1,0 +1,223 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Signal system calls
+ *
+ */
+
+// esr.h before context.h: it is what gives cpu_context its decoded esr view
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<reference/esr.h>
+#include<context.h>
+#include"task.h"
+#undef LOG_PREFIX
+#define LOG_PREFIX "syscall: "
+#include<stdio.h>
+#include<platform.h>
+// sections.h has to come first, initdata.h only defines INITDATA with it
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/syscall.h>
+#include<kernel/signal.h>
+
+extern intn_t signal_sys_rt_sigreturn(void);
+
+static mm_struct*syscall_mm(void){
+	task*t=task_current();
+	return t?t->mm:NULL;
+}
+
+/*
+ * Every one of these takes a sigsetsize argument and every one of them must
+ * check it. A libc built for a different word size would otherwise read or
+ * write the wrong number of bytes through the pointer.
+ */
+static bool sigsetsize_ok(uintn_t size){
+	return size==sizeof(uint64_t);
+}
+
+static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,uintn_t a4,uintn_t a5){
+	mm_struct*mm;
+	signal_state*s;
+	struct k_sigaction in,out;
+	task*t=task_current();
+	(void)a4;(void)a5;
+	if(!sigsetsize_ok(size))return -EINVAL;
+	if((intn_t)sig<=0||sig>NSIG)return -EINVAL;
+	// these two exist precisely so that a process cannot opt out of them
+	if(sig==SIGKILL||sig==SIGSTOP)return -EINVAL;
+	if(!t||!(s=t->signals))return -EPERM;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(act&&mm_copy_from_user(mm,&in,act,sizeof(in))!=0)return -EFAULT;
+	spinlock_lock(&s->lock);
+	out=s->action[sig-1];
+	if(act){
+		s->action[sig-1]=in;
+		// SIGKILL and SIGSTOP are already excluded above
+		s->action[sig-1].mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+	}
+	spinlock_unlock(&s->lock);
+	if(old&&mm_copy_to_user(mm,old,&out,sizeof(out))!=0)return -EFAULT;
+	return 0;
+}
+
+static intn_t sys_rt_sigprocmask(uintn_t how,uintn_t set,uintn_t old,uintn_t size,uintn_t a4,uintn_t a5){
+	mm_struct*mm;
+	signal_state*s;
+	uint64_t in=0,out;
+	task*t=task_current();
+	(void)a4;(void)a5;
+	if(!sigsetsize_ok(size))return -EINVAL;
+	if(!t||!(s=t->signals))return -EPERM;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(set&&mm_copy_from_user(mm,&in,set,sizeof(in))!=0)return -EFAULT;
+	spinlock_lock(&s->lock);
+	out=s->blocked;
+	if(set)switch(how){
+		case SIG_BLOCK:s->blocked|=in;break;
+		case SIG_UNBLOCK:s->blocked&=~in;break;
+		case SIG_SETMASK:s->blocked=in;break;
+		default:
+			spinlock_unlock(&s->lock);
+			return -EINVAL;
+	}
+	// blocking either of these is silently ignored, as it is on Linux
+	s->blocked&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+	spinlock_unlock(&s->lock);
+	if(old&&mm_copy_to_user(mm,old,&out,sizeof(out))!=0)return -EFAULT;
+	return 0;
+}
+
+static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	mm_struct*mm;
+	signal_state*s;
+	uint64_t out;
+	task*t=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!sigsetsize_ok(size))return -EINVAL;
+	if(!t||!(s=t->signals))return -EPERM;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	spinlock_lock(&s->lock);
+	/*
+	 * Only the blocked ones. Anything unblocked would have been delivered
+	 * on the way out of the kernel and so is never observable here.
+	 */
+	out=s->pending&s->blocked;
+	spinlock_unlock(&s->lock);
+	if(set&&mm_copy_to_user(mm,set,&out,sizeof(out))!=0)return -EFAULT;
+	return 0;
+}
+
+/*
+ * Replace the blocked mask, wait for a signal, put the old mask back. The
+ * mask is restored before returning, so the handler that woke us has already
+ * run by then, which is what makes the sequence race free.
+ */
+static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	mm_struct*mm;
+	signal_state*s;
+	uint64_t in=0,saved;
+	task*t=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!sigsetsize_ok(size))return -EINVAL;
+	if(!t||!(s=t->signals))return -EPERM;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_from_user(mm,&in,set,sizeof(in))!=0)return -EFAULT;
+	spinlock_lock(&s->lock);
+	saved=s->blocked;
+	s->blocked=in&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+	spinlock_unlock(&s->lock);
+	// an interruptible sleep with no deadline, woken by signal_send
+	while(!signal_pending(t))task_sleep_interruptible();
+	spinlock_lock(&s->lock);
+	s->blocked=saved;
+	spinlock_unlock(&s->lock);
+	// always, even though a signal did arrive: that is what POSIX says
+	return -EINTR;
+}
+
+static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	task*target;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
+	/*
+	 * Only a single pid is supported. Process groups need a session and a
+	 * controlling terminal, neither of which exists, so refusing is
+	 * honest where returning success would not be.
+	 */
+	if((intn_t)pid<=0)return -EINVAL;
+	if(!(target=task_find((pid_t)pid)))return -ESRCH;
+	// signal 0 is the existence check, and must post nothing
+	if(sig==0)return 0;
+	r=signal_send(target,(int)sig,SI_USER,0);
+	return r==0?0:-r;
+}
+
+// one task is one process here, so a thread id is a pid
+static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	return sys_kill(pid,sig,a2,a3,a4,a5);
+}
+
+static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)tgid;
+	return sys_kill(pid,sig,a3,a4,a5,0);
+}
+
+static intn_t sys_rt_sigreturn(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	return signal_sys_rt_sigreturn();
+}
+
+/*
+ * nanosleep, which exists here mostly because it is the simplest thing a
+ * signal can interrupt. A short sleep is rounded up to a millisecond rather
+ * than becoming a busy return.
+ */
+struct user_timespec{
+	int64_t tv_sec;
+	int64_t tv_nsec;
+};
+
+static intn_t sys_nanosleep(uintn_t req,uintn_t rem,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	mm_struct*mm;
+	struct user_timespec ts,left;
+	uint64_t ms,start,now;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
+	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
+	ms=(uint64_t)ts.tv_sec*1000+((uint64_t)ts.tv_nsec+999999)/1000000;
+	if(ms==0)return 0;
+	start=timer_read_milliseconds();
+	r=task_msleep_interruptible(ms);
+	if(r==0)return 0;
+	// interrupted: report what is left so the caller can resume the sleep
+	if(rem){
+		now=timer_read_milliseconds();
+		uint64_t done=now>start?now-start:0;
+		uint64_t back=ms>done?ms-done:0;
+		memzero(&left,sizeof(left));
+		left.tv_sec=(int64_t)(back/1000);
+		left.tv_nsec=(int64_t)((back%1000)*1000000);
+		if(mm_copy_to_user(mm,rem,&left,sizeof(left))!=0)return -EFAULT;
+	}
+	return -EINTR;
+}
+
+REGISTER_SYSCALL(kill,SYS_kill,"kill",sys_kill);
+REGISTER_SYSCALL(tkill,SYS_tkill,"tkill",sys_tkill);
+REGISTER_SYSCALL(tgkill,SYS_tgkill,"tgkill",sys_tgkill);
+REGISTER_SYSCALL(rt_sigaction,SYS_rt_sigaction,"rt_sigaction",sys_rt_sigaction);
+REGISTER_SYSCALL(rt_sigprocmask,SYS_rt_sigprocmask,"rt_sigprocmask",sys_rt_sigprocmask);
+REGISTER_SYSCALL(rt_sigpending,SYS_rt_sigpending,"rt_sigpending",sys_rt_sigpending);
+REGISTER_SYSCALL(rt_sigsuspend,SYS_rt_sigsuspend,"rt_sigsuspend",sys_rt_sigsuspend);
+REGISTER_SYSCALL(rt_sigreturn,SYS_rt_sigreturn,"rt_sigreturn",sys_rt_sigreturn);
+REGISTER_SYSCALL(nanosleep,SYS_nanosleep,"nanosleep",sys_nanosleep);

@@ -68,6 +68,51 @@
 #define SEEK_SET    0
 #define SEEK_CUR    1
 #define SEEK_END    2
+
+#define SYS_KILL     129
+#define SYS_RT_SIGACTION   134
+#define SYS_RT_SIGPROCMASK 135
+#define SYS_RT_SIGPENDING  136
+#define SYS_NANOSLEEP      101
+
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGTERM 15
+#define SA_SIGINFO   0x00000004
+#define SA_RESETHAND 0x80000000
+#define SIG_DFL 0
+#define SIG_IGN 1
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+#define sigmask(s) (1UL<<((s)-1))
+
+// the kernel ABI struct, which on aarch64 really does carry a restorer
+struct k_sigaction{
+	unsigned long handler;
+	unsigned long flags;
+	unsigned long restorer;
+	unsigned long mask;
+};
+
+struct k_siginfo{
+	int si_signo;
+	int si_errno;
+	int si_code;
+	int _pad0;
+	union{
+		char _pad[112];
+		struct{ int si_pid; int si_uid; }kill;
+		struct{ unsigned long si_addr; }fault;
+	};
+};
+
+static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction*old){
+	return (int)syscall(
+		SYS_RT_SIGACTION,(uintn_t)sig,(uintn_t)act,(uintn_t)old,8,0,0
+	);
+}
 // not a Linux number: this kernel answers it, and it writes to a user buffer
 #define SYS_KERNEL_IDENT 65536
 
@@ -571,6 +616,279 @@ static void test_fd_fork(void){
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 }
 
+/*
+ * Signals.
+ *
+ * The handler runs on the user stack through a frame the kernel built, and
+ * returns through the trampoline the kernel mapped, so getting back here at
+ * all exercises the whole path: frame layout, sigreturn, and the pstate
+ * sanitising in between.
+ */
+static volatile int sig_seen=0;
+static volatile int sig_count=0;
+static volatile unsigned long sig_addr=0;
+static volatile int sig_code=0;
+
+static void handler_plain(int sig){
+	sig_seen=sig;
+	sig_count++;
+}
+
+static void handler_info(int sig,struct k_siginfo*info,void*uc){
+	(void)uc;
+	sig_seen=sig;
+	sig_count++;
+	if(info){
+		sig_code=info->si_code;
+		sig_addr=info->fault.si_addr;
+	}
+}
+
+static void test_signal_basic(void){
+	struct k_sigaction act,old;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	check(sigaction_raw(SIGUSR1,&act,&old)==0,"install a handler");
+	check(old.handler==SIG_DFL,"the old action was the default");
+	sig_seen=0,sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0)==0,"send ourselves a signal");
+	/*
+	 * The signal is delivered on the way out of the kill syscall itself,
+	 * so by the time the call returns the handler has already run.
+	 */
+	check(sig_seen==SIGUSR1,"the handler ran with the right signal");
+	check(sig_count==1,"it ran exactly once");
+	// and the process is still here, which means sigreturn worked
+	check(syscall(SYS_GETPID)==pid,"the process survived the handler");
+	// bad arguments
+	check(sigaction_raw(0,&act,NULL)<0,"signal 0 cannot have an action");
+	check(sigaction_raw(9,&act,NULL)<0,"SIGKILL cannot be caught");
+	check(sigaction_raw(19,&act,NULL)<0,"SIGSTOP cannot be caught");
+	check(syscall(SYS_KILL,(uintn_t)pid,99,0,0,0,0)<0,"an out of range signal fails");
+	check(syscall(SYS_KILL,999999,SIGUSR1,0,0,0,0)<0,"an unknown pid fails");
+	// signal 0 is the existence probe and must not run the handler
+	sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,0,0,0,0,0)==0,"signal 0 probes for the process");
+	check(sig_count==0,"and it delivers nothing");
+	// put it back so later tests start clean
+	memset(&act,0,sizeof(act));
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * The callee saved registers have to come back exactly as they were. This is
+ * what the fpsimd_context and the register array in the frame are for, and
+ * it is the check that catches a frame layout that is subtly wrong.
+ */
+static void test_signal_registers(void){
+	struct k_sigaction act;
+	unsigned long a,b,c,d;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_seen=0;
+	register unsigned long r19 asm("x19")=0x1111111111111111UL;
+	register unsigned long r20 asm("x20")=0x2222222222222222UL;
+	register unsigned long r21 asm("x21")=0x3333333333333333UL;
+	register unsigned long r22 asm("x22")=0x4444444444444444UL;
+	asm volatile(""::"r"(r19),"r"(r20),"r"(r21),"r"(r22));
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	asm volatile("":"=r"(r19),"=r"(r20),"=r"(r21),"=r"(r22));
+	a=r19,b=r20,c=r21,d=r22;
+	check(sig_seen==SIGUSR1,"the register test handler ran");
+	check(
+		a==0x1111111111111111UL&&b==0x2222222222222222UL&&
+		c==0x3333333333333333UL&&d==0x4444444444444444UL,
+		"every callee saved register survived the handler"
+	);
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+static void test_signal_mask(void){
+	struct k_sigaction act;
+	unsigned long set,old=0,pending=0;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR2,&act,NULL);
+	set=sigmask(SIGUSR2);
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,(uintn_t)&old,8,0,0)==0,
+		"block a signal"
+	);
+	sig_seen=0,sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,SIGUSR2,0,0,0,0)==0,"send the blocked signal");
+	check(sig_count==0,"a blocked signal does not run its handler");
+	check(
+		syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0)==0,
+		"query what is pending"
+	);
+	check((pending&sigmask(SIGUSR2))!=0,"the blocked signal is reported pending");
+	// unblocking has to deliver it immediately, on the way out of the call
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_UNBLOCK,(uintn_t)&set,0,8,0,0)==0,
+		"unblock it"
+	);
+	check(sig_count==1,"unblocking delivers what was waiting");
+	check(sig_seen==SIGUSR2,"and it is the signal we blocked");
+	pending=~0UL;
+	syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0);
+	check(pending==0,"nothing is pending afterwards");
+	// the size argument is part of the ABI and has to be checked
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,4,0,0)<0,
+		"a wrong sigset size is refused"
+	);
+	check(
+		syscall(SYS_RT_SIGPROCMASK,99,(uintn_t)&set,0,8,0,0)<0,
+		"an unknown sigprocmask operation is refused"
+	);
+	// SIGKILL can never be blocked, whatever we ask for
+	set=sigmask(9);
+	syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,8,0,0);
+	old=~0UL;
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&old,8,0,0);
+	check((old&sigmask(9))==0,"SIGKILL cannot be blocked");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR2,&act,NULL);
+}
+
+// SA_SIGINFO handlers get the siginfo the kernel filled in
+static void test_signal_siginfo(void){
+	struct k_sigaction act;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_info;
+	act.flags=SA_SIGINFO;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_seen=0,sig_code=-1;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	check(sig_seen==SIGUSR1,"a SA_SIGINFO handler runs");
+	check(sig_code==0,"si_code says the signal came from a process");
+	// SA_RESETHAND puts the action back to the default after one delivery
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	act.flags=SA_RESETHAND;
+	sigaction_raw(SIGUSR2,&act,NULL);
+	sig_count=0;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR2,0,0,0,0);
+	check(sig_count==1,"a one shot handler runs once");
+	memset(&act,0,sizeof(act));
+	sigaction_raw(SIGUSR2,NULL,&act);
+	check(act.handler==SIG_DFL,"and reset itself afterwards");
+	act.handler=SIG_IGN;
+	act.flags=0;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_count=0;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	check(sig_count==0,"SIG_IGN drops the signal");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * A wild store now raises a catchable SIGSEGV instead of killing the task
+ * outright. The handler jumps the pc past the faulting instruction so the
+ * process can carry on, which also proves the frame's pc is writable.
+ */
+static volatile int segv_seen=0;
+
+static void handler_segv(int sig,struct k_siginfo*info,void*uc){
+	unsigned long*ctx=uc;
+	(void)sig;
+	segv_seen=1;
+	if(info)sig_addr=info->fault.si_addr,sig_code=info->si_code;
+	/*
+	 * uc_mcontext.pc sits at 0xB0 into the ucontext plus 8 for
+	 * fault_address plus 31 registers plus sp. Stepping it past the store
+	 * is the only way back: retrying would fault again forever.
+	 */
+	if(ctx)ctx[(0xB0/8)+1+31+1]+=4;
+}
+
+static void test_signal_segv(void){
+	struct k_sigaction act;
+	volatile unsigned char*bad=(volatile unsigned char*)0x4000;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_segv;
+	act.flags=SA_SIGINFO;
+	check(sigaction_raw(SIGSEGV,&act,NULL)==0,"install a SIGSEGV handler");
+	segv_seen=0,sig_addr=0,sig_code=-1;
+	*bad=1;
+	check(segv_seen==1,"a wild store raised a catchable SIGSEGV");
+	check(sig_addr==0x4000,"si_addr is the address that faulted");
+	check(sig_code==1||sig_code==2,"si_code says why it faulted");
+	memset(&act,0,sizeof(act));
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGSEGV,&act,NULL);
+}
+
+// a signal cuts a sleep short, which is the whole point of EINTR
+static void test_signal_eintr(void){
+	struct k_sigaction act;
+	struct{ long sec,nsec; }req={2,0},rem={0,0};
+	intn_t pid=syscall(SYS_GETPID),r;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	// a sleep nobody interrupts runs to completion
+	req.sec=0,req.nsec=20000000L;
+	check(
+		syscall(SYS_NANOSLEEP,(uintn_t)&req,(uintn_t)&rem,0,0,0,0)==0,
+		"an uninterrupted sleep completes"
+	);
+	/*
+	 * Now one that gets interrupted. The child does the waking, because a
+	 * task cannot signal itself while it is asleep.
+	 */
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	req.sec=3,req.nsec=0;
+	rem.sec=0,rem.nsec=0;
+	r=syscall(SYS_NANOSLEEP,(uintn_t)&req,(uintn_t)&rem,0,0,0,0);
+	check(r<0,"a signal interrupts a sleep");
+	check(sig_seen==SIGUSR1,"the handler ran before the sleep returned");
+	check(rem.sec>0||rem.nsec>0,"the remaining time is reported back");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * And the reason the interrupt controller had to come first: a signal has to
+ * reach a process that is spinning in user code and never enters the kernel
+ * on its own.
+ */
+static void test_signal_preempted(void){
+	struct k_sigaction act;
+	intn_t pid;
+	volatile unsigned long spin;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGTERM,&act,NULL);
+	pid=syscall(SYS_GETPID);
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGTERM,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	// a pure compute loop: no syscalls at all until the signal lands
+	for(spin=0;spin<200000000UL&&sig_seen==0;spin++);
+	check(sig_seen==SIGTERM,"a signal reaches a process spinning in user mode");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGTERM,&act,NULL);
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -616,6 +934,13 @@ int main(void){
 	test_fcntl();
 	test_getdents();
 	test_fd_fork();
+	test_signal_basic();
+	test_signal_registers();
+	test_signal_mask();
+	test_signal_siginfo();
+	test_signal_segv();
+	test_signal_eintr();
+	test_signal_preempted();
 	test_fork();
 	test_cow_via_syscall();
 	// last, because the child it leaves behind never exits

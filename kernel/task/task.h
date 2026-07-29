@@ -32,6 +32,8 @@
 #include<kernel/filesystem.h>
 #include<kernel/fd.h>
 #include<kernel/vma.h>
+// after vma.h: signal_setup_mm is declared only once mm_struct exists
+#include<kernel/signal.h>
 #include<kernel/driver/cpu.h>
 
 /*

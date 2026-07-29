@@ -282,6 +282,28 @@ expect_in "fd" "$LOGDIR/bare-smp1.log" \
 	'skip: no writable root on this boot' \
 	"the descriptor tests skip cleanly with a read only root"
 
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: the handler ran with the right signal' \
+	"a signal handler runs and returns through the trampoline"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: every callee saved register survived the handler' \
+	"the signal frame preserves the interrupted register state"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: unblocking delivers what was waiting' \
+	"a blocked signal stays pending until it is unblocked"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: a wild store raised a catchable SIGSEGV' \
+	"a user fault becomes a catchable signal instead of killing the task"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: si_addr is the address that faulted' \
+	"the siginfo of a fault carries the faulting address"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: a signal interrupts a sleep' \
+	"a signal interrupts a sleeping process with EINTR"
+expect_in "signal" "$LOGDIR/plain.log" \
+	'pass: a signal reaches a process spinning in user mode' \
+	"a signal reaches a process that never enters the kernel"
+
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
 	"the memtester finds no bad memory"

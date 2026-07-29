@@ -36,6 +36,7 @@
 #include<kernel/filesystem.h>
 #include<kernel/vma.h>
 #include<kernel/task.h>
+#include<kernel/signal.h>
 #include<kernel/irq.h>
 #include<kernel/syscall.h>
 
@@ -221,17 +222,63 @@ static bool proc_break(exception_type type,cpu_context*ctx){
 }
 
 /*
+ * A permission fault means the translation was there and the access was not
+ * allowed, which is SEGV_ACCERR. Anything else reaching the signal path had
+ * no usable mapping at all, which is SEGV_MAPERR.
+ */
+static bool fsc_is_permission(esr_iss_fsc fsc){
+	switch(fsc){
+		case ESR_ISS_FSC_PERMISSION_L0:
+		case ESR_ISS_FSC_PERMISSION_L1:
+		case ESR_ISS_FSC_PERMISSION_L2:
+		case ESR_ISS_FSC_PERMISSION_L3:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/*
  * A fault that came from EL0 and nobody could resolve is the process's
- * problem, not the kernel's. Report it and kill the task; the kernel carries
- * on with everything else.
+ * problem, not the kernel's. Turn it into the signal it corresponds to; if
+ * nothing catches that, the default action ends the process while the kernel
+ * carries on with everything else.
  */
 static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	char buff[256];
 	const char*str;
 	task*t;
+	int sig=SIGSEGV,code=SEGV_MAPERR;
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
 	if(!(t=task_current())||!t->mm)return false;
+	switch(cpu->esr_data.EC){
+		case ESR_EC_LOW_EL_DATA_ABRT:
+			sig=SIGSEGV;
+			code=fsc_is_permission(cpu->esr_data.ISS.data_abrt.DFSC)?
+				SEGV_ACCERR:SEGV_MAPERR;
+			break;
+		case ESR_EC_LOW_EL_INS_ABRT:
+			sig=SIGSEGV;
+			code=fsc_is_permission(cpu->esr_data.ISS.ins_abrt.IFSC)?
+				SEGV_ACCERR:SEGV_MAPERR;
+			break;
+		case ESR_EC_SP_ALIGN:
+		case ESR_EC_PC_ALIGN:
+			sig=SIGBUS,code=BUS_ADRALN;
+			break;
+		case ESR_EC_UNKNOWN:
+		case ESR_EC_ILL_EXEC_STATE:
+			sig=SIGILL,code=ILL_ILLOPC;
+			break;
+		case ESR_EC_TRAP_FPE_AARCH64:
+		case ESR_EC_TRAP_FPE_AARCH32:
+			sig=SIGFPE,code=FPE_FLTDIV;
+			break;
+		default:
+			sig=SIGSEGV,code=SEGV_MAPERR;
+			break;
+	}
 	address_stringify(cpu->elr,buff,sizeof(buff));
 	log_error(
 		"task %"FMT_64" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
@@ -240,8 +287,12 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
 		log_error("  %s",str);
 	print_iss(cpu);
-	log_error("  killing the task");
-	task_exit(-EFAULT);
+	/*
+	 * Post it rather than killing outright. exception_exit_to_user() runs
+	 * immediately after this and delivers it, so a process that installed
+	 * a handler gets to run it and a process that did not still dies.
+	 */
+	signal_raise(sig,code,cpu->far);
 	return true;
 }
 
@@ -292,11 +343,16 @@ static void trap_dispatch(exception_type type,cpu_context*ctx){
  */
 static void exception_exit_to_user(cpu_context*ctx){
 	task*t;
-	(void)ctx;
 	while((t=task_current())&&t->need_resched){
 		t->need_resched=false;
 		schedule();
 	}
+	/*
+	 * At most one handler is set up per trip out of the kernel. A second
+	 * pending signal is delivered when the first handler returns through
+	 * sigreturn, which traps back in here.
+	 */
+	signal_deliver(ctx);
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){

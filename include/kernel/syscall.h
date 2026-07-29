@@ -41,6 +41,14 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_set_tid_address 96
 #define SYS_nanosleep    101
 #define SYS_sched_yield  124
+#define SYS_kill         129
+#define SYS_tkill        130
+#define SYS_tgkill       131
+#define SYS_rt_sigsuspend 133
+#define SYS_rt_sigaction 134
+#define SYS_rt_sigprocmask 135
+#define SYS_rt_sigpending 136
+#define SYS_rt_sigreturn 139
 #define SYS_uname        160
 #define SYS_getpid       172
 #define SYS_getppid      173

@@ -90,8 +90,9 @@ void task_free(task*t){
 	 * process leaked its page tables and every page behind them.
 	 */
 	if(t->files)fdtable_unref(t->files);
+	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);
-	t->files=NULL,t->mm=NULL;
+	t->files=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	t->stack=NULL,t->name=NULL;
