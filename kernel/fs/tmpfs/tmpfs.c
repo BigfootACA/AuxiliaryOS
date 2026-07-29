@@ -28,6 +28,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
+#include<hashmap.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
@@ -37,8 +38,10 @@
 
 typedef struct tmpfs_node tmpfs_node;
 struct tmpfs_node{
-	// linkage in the parent's children list
+	// linkage in the parent's children list, which fixes readdir order
 	list node;
+	// linkage in the parent's name hash, when it has one
+	list hnode;
 	tmpfs_node*parent;
 	char name[FILE_NAME_MAX];
 	file_type type;
@@ -50,9 +53,30 @@ struct tmpfs_node{
 	page**pages;
 	// how many slots the pages array has, not how many are populated
 	size_t page_slots;
-	// FILE_FOLDER: children
+	/*
+	 * FILE_FOLDER: children, in creation order for readdir, plus a hash on
+	 * the name for lookup. The hash is only built once a directory is big
+	 * enough for a linear scan to be worth avoiding, so the common small
+	 * directory costs nothing at all.
+	 */
 	list*children;
+	size_t child_count;
+	hashmap by_name;
+	/*
+	 * Where the last readdir stopped. fs_readdir is indexed rather than
+	 * given a cursor, so every call would otherwise walk from the head and
+	 * enumerating a directory would be quadratic. Callers go through the
+	 * indices in order, so remembering the last one makes it linear.
+	 */
+	size_t iter_index;
+	list*iter_at;
 };
+
+/*
+ * Below this a linear scan over the children list beats hashing the name,
+ * and the bucket array would be most of the memory the directory uses.
+ */
+#define TMPFS_HASH_MIN 8
 
 typedef struct tmpfs_super{
 	tmpfs_node*root;
@@ -67,6 +91,7 @@ static tmpfs_node*node_ref(tmpfs_node*n){
 }
 
 static void node_unref(tmpfs_node*n);
+static void dir_del(tmpfs_node*dir,tmpfs_node*n);
 
 static void node_free(tmpfs_node*n){
 	size_t i;
@@ -81,10 +106,11 @@ static void node_free(tmpfs_node*n){
 	if((l=list_first(n->children)))do{
 		x=list_next(l);
 		container_val(c,l,tmpfs_node,node);
-		list_obj_strip(&n->children,&c->node);
+		dir_del(n,c);
 		c->parent=NULL;
 		node_unref(c);
 	}while((l=x));
+	hashmap_free(&n->by_name);
 	if(n->pages){
 		for(i=0;i<n->page_slots;i++)
 			if(n->pages[i])free_page(n->pages[i]);
@@ -109,9 +135,77 @@ static tmpfs_node*node_new(const char*name,file_type type,mode_t mode){
 	return n;
 }
 
+/*
+ * Every directory mutation invalidates the readdir cursor: the position of
+ * an index in the list is only stable while the list is.
+ */
+static void dir_iter_reset(tmpfs_node*dir){
+	dir->iter_index=0;
+	dir->iter_at=NULL;
+}
+
+// build the name hash and fill it, or leave the directory on linear scan
+static void dir_hash_build(tmpfs_node*dir){
+	list*l;
+	if(dir->by_name.buckets)return;
+	if(hashmap_init(&dir->by_name,dir->child_count*2)!=0)return;
+	if((l=list_first(dir->children)))do{
+		container_val(c,l,tmpfs_node,node);
+		hashmap_add(&dir->by_name,&c->hnode,hash_string(c->name));
+	}while((l=list_next(l)));
+}
+
+// re-hash into a bigger bucket array, dropping back to linear scan on failure
+static void dir_hash_grow(tmpfs_node*dir){
+	list**old=NULL,*l,*n;
+	size_t nold=0,b;
+	if(hashmap_grow(&dir->by_name,&old,&nold)!=0)return;
+	for(b=0;b<nold;b++){
+		l=old[b];
+		while(l){
+			n=list_next(l);
+			container_val(c,l,tmpfs_node,hnode);
+			l->prev=l->next=NULL;
+			hashmap_add(&dir->by_name,&c->hnode,hash_string(c->name));
+			l=n;
+		}
+	}
+	free(old);
+}
+
+static void dir_add(tmpfs_node*dir,tmpfs_node*n){
+	list_obj_add(&dir->children,&n->node);
+	dir->child_count++;
+	dir_iter_reset(dir);
+	if(dir->by_name.buckets){
+		hashmap_add(&dir->by_name,&n->hnode,hash_string(n->name));
+		if(hashmap_should_grow(&dir->by_name))dir_hash_grow(dir);
+	}else if(dir->child_count>=TMPFS_HASH_MIN)dir_hash_build(dir);
+}
+
+static void dir_del(tmpfs_node*dir,tmpfs_node*n){
+	list_obj_strip(&dir->children,&n->node);
+	if(dir->child_count>0)dir->child_count--;
+	dir_iter_reset(dir);
+	if(dir->by_name.buckets)
+		hashmap_del(&dir->by_name,&n->hnode,hash_string(n->name));
+}
+
 static tmpfs_node*node_lookup(tmpfs_node*dir,const char*name){
 	list*l;
 	if(unlikely(!dir||dir->type!=FILE_FOLDER))return NULL;
+	// a directory big enough to have a hash is looked up through it
+	if(dir->by_name.buckets){
+		for(
+			l=hashmap_bucket(&dir->by_name,hash_string(name));
+			l;l=list_next(l)
+		){
+			container_val(c,l,tmpfs_node,hnode);
+			if(strncmp(c->name,name,sizeof(c->name))!=0)continue;
+			return c;
+		}
+		return NULL;
+	}
 	if((l=list_first(dir->children)))do{
 		container_val(c,l,tmpfs_node,node);
 		if(strncmp(c->name,name,sizeof(c->name))!=0)continue;
@@ -265,7 +359,7 @@ static int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mod
 	}
 	// the parent's children list owns the reference node_new created
 	n->parent=dir;
-	list_obj_add(&dir->children,&n->node);
+	dir_add(dir,n);
 	sb->nodes++;
 	// hold it across the unlock, same race as in tmpfs_open
 	node_ref(n);
@@ -384,17 +478,36 @@ static int tmpfs_get_size(file*fo,size_t*size){
 
 static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
 	list*l;
-	size_t i=0;
+	size_t i;
 	tmpfs_node*n;
 	tmpfs_super*sb=file_super(fo);
 	if(unlikely(!fo||!name))RET(EINVAL);
 	if(unlikely(!sb||!(n=file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_FOLDER))RET(ENOTDIR);
 	spinlock_lock(&sb->lock);
-	if((l=list_first(n->children)))do{
+	/*
+	 * Resume from where the last call stopped when the caller is walking
+	 * the indices in order, which every caller does. Without this each
+	 * call restarts at the head and enumerating a directory of N entries
+	 * costs N^2 steps.
+	 */
+	if(n->iter_at&&n->iter_index<=index){
+		l=n->iter_at;
+		i=n->iter_index;
+	}else{
+		l=list_first(n->children);
+		i=0;
+	}
+	if(l)do{
 		container_val(c,l,tmpfs_node,node);
-		if(i++!=index)continue;
+		if(i!=index){
+			i++;
+			continue;
+		}
 		strlcpy(name,c->name,len);
+		// remember this position for the next index along
+		n->iter_at=l;
+		n->iter_index=i;
 		spinlock_unlock(&sb->lock);
 		return 0;
 	}while((l=list_next(l)));
@@ -414,7 +527,7 @@ static int tmpfs_remove(file*fo){
 		spinlock_unlock(&sb->lock);
 		RET(ENOTEMPTY);
 	}
-	list_obj_strip(&n->parent->children,&n->node);
+	dir_del(n->parent,n);
 	n->parent=NULL;
 	if(sb->nodes>0)sb->nodes--;
 	if(sb->bytes>=n->size)sb->bytes-=n->size;
@@ -440,9 +553,9 @@ static int tmpfs_move(file*fo,file*folder){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	list_obj_strip(&n->parent->children,&n->node);
+	dir_del(n->parent,n);
 	n->parent=dir;
-	list_obj_add(&dir->children,&n->node);
+	dir_add(dir,n);
 	spinlock_unlock(&sb->lock);
 	return 0;
 }
