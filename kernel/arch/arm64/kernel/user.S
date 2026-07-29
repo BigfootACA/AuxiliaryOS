@@ -29,6 +29,21 @@
  * ever needed again.
  */
 DECL_ASM_FUNC(arch_enter_user)
+	/*
+	 * Mask interrupts for the whole of this function.
+	 *
+	 * ELR_EL1 and SPSR_EL1 are architectural state, not registers we own:
+	 * an exception taken between writing them and the eret overwrites both
+	 * with its own return address and pstate. The handler restores what it
+	 * saved, which is the interrupt's values, and the eret below would then
+	 * "return" to wherever the interrupt happened to land, at EL1, with
+	 * every general register already loaded from the user context.
+	 *
+	 * The eret restores PSTATE from SPSR_EL1, so the DAIF this sets is
+	 * discarded at the moment of the return and user mode still gets the
+	 * unmasked pstate below.
+	 */
+	msr daifset, #0xf
 	msr elr_el1, x0
 	msr sp_el0, x1
 
@@ -90,6 +105,23 @@ END_ASM_FUNC(arch_enter_user)
  * entry point.
  */
 DECL_ASM_FUNC(arch_user_return)
+	/*
+	 * Mask interrupts, for the same reason as arch_enter_user above and
+	 * with more urgency: this function writes ELR_EL1 and SPSR_EL1 in its
+	 * first few instructions and then runs forty more restoring registers
+	 * before it erets. Unlike the exception vector, which the hardware
+	 * enters with DAIF already masked, this is called from ordinary task
+	 * context with interrupts on.
+	 *
+	 * An interrupt in that window clobbered both registers. The handler
+	 * put its own values back, and the eret at the end of this function
+	 * then returned to the kernel address the interrupt was taken at,
+	 * still at EL1, with every general register holding the user's values.
+	 * The symptom was a fault a few instructions further down this very
+	 * function with a user program counter in LR and a user stack pointer
+	 * in FP.
+	 */
+	msr daifset, #0xf
 	mov x27, x0
 
 	ldr x1, [x27, #CTX_OFF_ELR]
