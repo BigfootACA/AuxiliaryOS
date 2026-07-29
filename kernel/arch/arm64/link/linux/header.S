@@ -54,7 +54,15 @@ linux_head:
 	.long efi_post_entry - linux_head   // entry point address
 	.long text_start - linux_head       // code base
 	.quad 0                               // image base
-	.long 0x10000                         // section alignment
+	/*
+	 * Section alignment has to be what the linker script actually did, and
+	 * kernel.lds.S aligns every section to 0x1000. Claiming 0x10000 here
+	 * also made SizeOfImage invalid, because the PE specification requires
+	 * it to be a multiple of this. EDK2 loads the image in one piece and
+	 * did not care, but a loader that placed sections individually would
+	 * have scattered them.
+	 */
+	.long 0x1000                          // section alignment
 	.long 0x200                           // file alignment
 	.short 0                              // os version major
 	.short 0                              // os version minor

@@ -87,22 +87,4 @@ struct efi_graphics_output_protocol{
 	efi_graphics_output_protocol_mode        *mode;
 };
 extern const efi_guid gEfiGraphicsOutputProtocolGuid;
-extern const efi_guid gEfiWrapperMemoryGraphicsOutputProtocolGuid;
-extern const efi_guid gEfiWrapperSDL2GraphicsOutputProtocolGuid;
-extern const efi_guid gEfiWrapperVNCGraphicsOutputProtocolGuid;
-
-extern efi_status efi_new_graphics_output_from_sdl2(
-	efi_handle*handle,
-	efi_graphics_output_protocol**proto
-);
-extern efi_status efi_new_graphics_output_from_vnc(
-	int port,efi_handle*handle,
-	efi_graphics_output_protocol**proto
-);
-extern efi_status efi_new_graphics_output_from_memory(
-	void*buffer,bool reallocate,
-	uint32_t width,uint32_t height,
-	efi_handle*handle,
-	efi_graphics_output_protocol**proto
-);
 #endif //EFI_WRAPPER_GRAPHICS_OUTPUT_H

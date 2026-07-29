@@ -2,24 +2,18 @@
 // Created by bigfoot on 2023/6/17.
 //
 
+#define TAG "uefi-tables"
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
 #include<limits.h>
 #include<crc.h>
 #include<efi/efi_spec.h>
+#include<efi/efi_string.h>
 #include<kernel/fdt.h>
+#include<kernel/log.h>
 #include<kernel/efi-rt.h>
 #include<kernel/sections.h>
-
-void efi_table_calc_sum(void*table,size_t len){
-	uint32_t sum;
-	efi_table_header*hdr=table;
-	if(unlikely(!table||len<sizeof(efi_table_header)))return;
-	hdr->crc32=0;
-	sum=crc32(hdr,len);
-	hdr->crc32=sum;
-}
 
 static bool efi_check_revision(uint64_t rev){
 	if(rev>EFI_LATEST_VERSION)return true;
@@ -77,4 +71,27 @@ bool efi_check_st(efi_system_table*tab){
 	buff.header.crc32=0;
 	calc=crc32(&buff,sizeof(buff));
 	return calc==orig;
+}
+
+/*
+ * List what the firmware published, by name where we know it.
+ *
+ * This is what efi_guid_table and efi_guid_to_readable_string exist for. It
+ * is also the diagnostic that answers the first question worth asking on an
+ * unfamiliar machine: the EDK2 build shipped for QEMU's virt board describes
+ * the hardware with ACPI and installs no device tree at all, and without a
+ * dump of the tables that is invisible.
+ */
+void uefi_loader_dump_cfg_tables(efi_system_table*st){
+	uintn_t i;
+	char buff[128];
+	if(unlikely(!st||!st->cfg_table))return;
+	log_debug("firmware published %"FMT_UN" configuration tables",st->entries);
+	for(i=0;i<st->entries;i++)log_debug(
+		"  %s at 0x%"FMT_HN,
+		efi_guid_to_readable_string(
+			&st->cfg_table[i].guid,buff,sizeof(buff)
+		)?:"(bad guid)",
+		(uintn_t)st->cfg_table[i].table
+	);
 }

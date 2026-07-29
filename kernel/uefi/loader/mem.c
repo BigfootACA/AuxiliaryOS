@@ -4,41 +4,18 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Kernel UEFI Loader heap allocate
+ * Kernel UEFI Loader memory map handling
  *
  */
 
-#define TAG "uefi-heap"
+#define TAG "uefi-mem"
 #include"uefi_loader.h"
 
-bool uefi_loader_alloc_heap(efi_boot_services*bs,size_t require){
-	char buff[64];
-	size_t pages;
-	efi_status status;
-	efi_address out={.ptr=NULL};
-	if(unlikely(!bs||require<MIN_MEMORY||!bs->alloc_pages))return false;
-	while(true){
-		pages=require/PAGE_SIZE;
-		status=bs->alloc_pages(
-			allocate_any_pages,
-			efi_loader_data,
-			pages,&out
-		);
-		if(!efi_error(status))break;
-		log_debug(
-			"uefi: allocate %"FMT_S" pages (%s) failed: %s",
-			pages,readable_int(buff,require),efi_strerr
-		);
-		require/=2;
-		if(require<MIN_MEMORY)break;
-	}
-	if(efi_error(status)||!out.ptr)return false;
-	log_info(
-		"uefi: allocated %"FMT_S" pages (%s) for heap",
-		pages,readable_int(buff,require)
-	);
-	mm_add_heap("uefi-heap",out.uintn,require,MEM_FLAG_RWX);
-	return true;
+// only this file ever releases one, so it is not part of the loader's api
+static void uefi_free_memory_map(efi_boot_mem_map*map){
+	if(unlikely(!map))return;
+	if(map->map)free(map->map);
+	free(map);
 }
 
 efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs){
@@ -61,10 +38,4 @@ efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs){
 	done:
 	uefi_free_memory_map(map);
 	return NULL;
-}
-
-void uefi_free_memory_map(efi_boot_mem_map*map){
-	if(unlikely(!map))return;
-	if(map->map)free(map->map);
-	free(map);
 }

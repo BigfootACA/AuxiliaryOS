@@ -153,6 +153,4 @@ struct efi_simple_text_output_protocol{
 	efi_simple_text_output_mode   *mode;
 };
 extern const efi_guid gEfiSimpleTextOutProtocolGuid;
-extern const efi_guid gEfiWrapperPosixFDSimpleTextOutProtocolGuid;
-extern efi_status efi_new_simple_text_output_from_posix_fd(int fd,efi_handle*handle,efi_simple_text_output_protocol**proto);
 #endif //EFI_WRAPPER_SIMPLE_TEXT_OUTPUT_H

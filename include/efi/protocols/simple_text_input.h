@@ -54,6 +54,4 @@ struct efi_simple_text_input_protocol{
 	efi_event           wait_for_key;
 };
 extern const efi_guid gEfiSimpleTextInProtocolGuid;
-extern const efi_guid gEfiWrapperPosixFDSimpleTextInProtocolGuid;
-extern efi_status efi_new_simple_text_input_from_posix_fd(int fd,efi_handle*handle,efi_simple_text_input_protocol**proto);
 #endif //EFI_WRAPPER_SIMPLE_TEXT_INPUT_H

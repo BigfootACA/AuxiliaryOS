@@ -24,16 +24,17 @@
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
 #include<kernel/page.h>
-#include<efi/efi_context.h>
+#include<efi/efi_spec.h>
+#include<efi/protocols/simple_filesystem.h>
 #include<efi/efi_string.h>
 #include<kernel/efi-rt.h>
 extern bool uefi_loader_proc_fdt(efi_system_table*st);
 extern bool uefi_loader_find_efifb(efi_system_table*st);
 extern bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map);
-extern bool uefi_loader_alloc_heap(efi_boot_services*bs,size_t require);
-extern void uefi_free_memory_map(efi_boot_mem_map*map);
 extern efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs);
 extern void uefi_loader_stop_pci(efi_system_table*st);
+// log every configuration table the firmware published, by name where known
+extern void uefi_loader_dump_cfg_tables(efi_system_table*st);
 extern efi_file_protocol*uefi_loader_get_root(void);
 /*
  * Read a whole file from the volume the loader came from into pages taken

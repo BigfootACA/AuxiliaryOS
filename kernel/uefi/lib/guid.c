@@ -4,7 +4,7 @@
 #include<limits.h>
 #include<kernel/kernel.h>
 #include<value.h>
-#include"efi/efi_context.h"
+#include"efi/efi_spec.h"
 #include"efi/guids/hob_list.h"
 #include"efi/guids/file_info.h"
 #include"efi/guids/mem_type_info.h"

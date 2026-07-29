@@ -28,7 +28,6 @@
 static inline bool efi_guid_equals(const efi_guid*guid1,const efi_guid*guid2){
 	return guid1&&guid2&&memcmp(guid1,guid2,sizeof(efi_guid))==0;
 }
-extern bool efi_timestamp_to_time(time_t in,efi_time*out);
 typedef efiapi efi_status(*efi_image_entry_point)(
 	efi_handle image_handle,
 	efi_system_table*system_table

@@ -126,25 +126,4 @@ struct efi_file_protocol{
 	efi_file_flush_ex     flush_ex;
 };
 extern const efi_guid gEfiSimpleFileSystemProtocolGuid;
-extern const efi_guid gEfiWrapperPosixFDSimpleFileSystemProtocolGuid;
-
-extern efi_status efi_new_simple_file_system_from_posix_fd(
-	int fd,
-	bool writable,
-	efi_handle*handle,
-	efi_simple_file_system_protocol**proto
-);
-extern efi_status efi_new_simple_file_system_from_posix_cfd(
-	int fd,
-	const char*path,
-	bool writable,
-	efi_handle*handle,
-	efi_simple_file_system_protocol**proto
-);
-extern efi_status efi_new_simple_file_system_from_posix_path(
-	const char*path,
-	bool writable,
-	efi_handle*handle,
-	efi_simple_file_system_protocol**proto
-);
 #endif //EFI_WRAPPER_SIMPLE_FILESYSTEM_H

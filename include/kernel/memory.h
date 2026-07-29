@@ -116,9 +116,6 @@ extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
 #endif
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
-#if defined(HAVE_uint32_t)
-extern void mm_add_heap(const char*name,uintn_t base,uintn_t size,uint32_t flags);
-#endif
 #if defined(HAVE_size_t)
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)

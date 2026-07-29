@@ -51,20 +51,6 @@ void mm_heap_init(void){
 	heap_size+=mm_early_total();
 }
 
-void mm_add_heap(const char*name,uintn_t base,uintn_t size,uint32_t flags){
-	uintn_t virt;
-	memory_map_flags mf={.num=flags};
-	mm_add_phy_mem_simple(name,MEM_HEAP,base,size,flags);
-	// base is physical, it has to be mapped before the allocator touches it
-	virt=mm_map_kernel_phy_block(base,size,MEM_HEAP,mf);
-	if(unlikely(virt==0)){
-		log_error("remap heap %s at 0x%"FMT_HN" failed: %s",name?:"?",base,strerr);
-		return;
-	}
-	mm_page_add_range(base,size);
-	heap_size+=size;
-}
-
 // turn one MEM_AVAILABLE bank into mapped, allocatable pages
 static size_t add_heap(memory_map*item){
 	if(!item->flags.bits.readable||!item->flags.bits.writable)return 0;

@@ -10,7 +10,7 @@
 #include<errno.h>
 #include<kernel/kernel.h>
 #include<value.h>
-#include<efi/efi_context.h>
+#include<efi/efi_spec.h>
 
 void*uefi_get_cfg_table(efi_system_table*st,const efi_guid*guid){
 	if(unlikely(!st||!guid))EPRET(EINVAL);

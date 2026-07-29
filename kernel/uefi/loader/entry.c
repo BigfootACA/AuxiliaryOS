@@ -75,8 +75,6 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	log_info("Booting kernel via UEFI Loader");
 	log_info("kernel load at 0x%"FMT_HN,(uintn_t)&kernel_start);
 	uefi_loader_output_register(st->con_stdout,"uefi-stdout",LOG_ALL);
-	if(unlikely(!uefi_loader_alloc_heap(st->boot_services,SIZE_128MB)))
-		log_warn("allocate heap failed");
 	log_info(
 		"version %d.%d (0x%08x)",
 		st->header.rev_major,
@@ -88,6 +86,7 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 		free(buff);
 	}
 	log_info("firmware revision: 0x%08x",st->firmware_revision);
+	uefi_loader_dump_cfg_tables(st);
 	if(unlikely(!uefi_loader_parse_image(ih,st)))return efi_load_error;
 	if(unlikely(!uefi_loader_proc_fdt(st)))return efi_load_error;
 	// optional: a boot with no initramfs falls back to the built in root

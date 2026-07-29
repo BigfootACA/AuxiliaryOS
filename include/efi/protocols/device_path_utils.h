@@ -47,7 +47,4 @@ typedef struct efi_device_path_utilities_protocol{
 	efi_device_path_utils_create_node          create_device_node;
 }efi_device_path_utilities_protocol;
 extern const efi_guid gEfiDevicePathUtilitiesProtocolGuid;
-
-extern efi_status efi_new_device_path_utils(efi_run_context*ctx,efi_handle*handle);
-extern efi_status efi_init_device_path_utils(void);
 #endif //EFI_WRAPPER_DEVICE_PATH_UTILS_H
