@@ -19,23 +19,18 @@
 extern const efi_guid gFdtTableGuid;
 #define FDT_SIZE SIZE_2MB
 
-static fdt create_fdt(void){
+// fill a buffer that is already the right size with an empty tree
+static bool create_fdt(fdt fdt){
 	int r;
-	fdt fdt;
-	if(unlikely(!(fdt=memalign(FDT_SIZE,FDT_SIZE)))){
-		log_warn("failed to allocate fdt");
-		return NULL;
-	}
 	if(unlikely((r=fdt_create_empty_tree(fdt,FDT_SIZE))<0)){
 		log_warn("create fdt failed: %s",fdt_strerror(r));
-		free(fdt);
-		return NULL;
+		return false;
 	}
 	r=fdt_path_offset(fdt,"/");
 	fdt_setprop_u32(fdt,r,"#address-cells",2);
 	fdt_setprop_u32(fdt,r,"#size-cells",2);
 	fdt_setprop_string(fdt,r,"model","UEFI Loader");
-	return fdt;
+	return true;
 }
 
 static fdt fdt_from_cfg_table(efi_system_table*st){
@@ -48,7 +43,17 @@ static fdt fdt_from_cfg_table(efi_system_table*st){
 	return NULL;
 }
 
-static fdt fdt_from_cmdline(void){
+/*
+ * Load a device tree from a file on the volume the loader came from.
+ *
+ * Firmware is not obliged to publish one: the EDK2 build shipped for QEMU's
+ * virt machine describes the hardware with ACPI and installs no FDT
+ * configuration table at all, and a device tree driven kernel has to get its
+ * tree from somewhere. So an explicit dtb= wins, the firmware's table is next,
+ * and failing both a file next to the loader is tried, which is what makes an
+ * ESP built by hand boot without anyone having to set load options.
+ */
+static fdt fdt_from_file(const char*want){
 	int r;
 	fdt fdt=NULL;
 	char16*fp=NULL;
@@ -58,7 +63,7 @@ static fdt fdt_from_cmdline(void){
 	uintn_t ns=sizeof(efi_file_info),rd=0;
 	char buff[1024],path[1024];
 	efi_file_protocol*root=NULL,*file=NULL;
-	if(!cmdline_get_value(buff,sizeof(buff),"dtb"))return NULL;
+	strlcpy(buff,want,sizeof(buff));
 	if(unlikely(path_resolve(path,sizeof(path),'\\',buff)<=0))
 		EDONE(log_warn("bad dtb path: %s",buff));
 	if(unlikely(!(root=uefi_loader_get_root())))
@@ -102,10 +107,21 @@ static fdt fdt_from_cmdline(void){
 	return ret?fdt:NULL;
 }
 
+// the file the loader falls back to when nothing else supplied a tree
+#define FDT_DEFAULT_PATH "\\dtb.dtb"
+
 static fdt find_fdt(efi_system_table*st){
 	fdt fdt=NULL;
-	if((fdt=fdt_from_cmdline()))return fdt;
+	char want[1024];
+	// an explicit dtb= on the command line beats anything else
+	if(cmdline_get_value(want,sizeof(want),"dtb")){
+		if((fdt=fdt_from_file(want)))return fdt;
+		// asked for by name and not usable, do not quietly use another
+		log_warn("the requested device tree could not be loaded");
+		return NULL;
+	}
 	if((fdt=fdt_from_cfg_table(st)))return fdt;
+	if((fdt=fdt_from_file(FDT_DEFAULT_PATH)))return fdt;
 	return NULL;
 }
 
@@ -145,35 +161,96 @@ bool uefi_loader_proc_fdt(efi_system_table*st){
 	int r;
 	fdt fdt;
 	efi_status s;
-	void*into=NULL;
 	efi_address mem={.ptr=NULL};
-	if((fdt=find_fdt(st))){
-		if(unlikely((r=fdt_check_header(fdt))!=0))
-			EDONE(log_warn("bad device tree: %s",fdt_strerror(r)));
-		if(unlikely(!(into=memalign(FDT_SIZE,FDT_SIZE))))
-			EDONE(log_warn("allocate device tree failed"));
-		memzero(into,FDT_SIZE);
-		if(unlikely((r=fdt_open_into(fdt,into,FDT_SIZE))!=0))
-			EDONE(log_warn("open device tree failed: %s",fdt_strerror(r)));
-		fdt=into;
-	}else if(likely((fdt=create_fdt()))){
-		log_info("create empty fdt");
-	}else return false;
+	/*
+	 * Take the pages the device tree will finally live in first, and build
+	 * it straight into them.
+	 *
+	 * This used to assemble the tree in a 2 MiB memalign() scratch buffer
+	 * and copy it across, but at this point in the boot the only allocator
+	 * that exists is the early pool over .setup.heap, which is a hundred
+	 * kilobytes. The scratch allocation could never succeed, so every UEFI
+	 * boot failed here with "failed to allocate fdt" and returned a load
+	 * error to the firmware.
+	 *
+	 * Firmware memory is the right home for it anyway: the blob has to
+	 * outlive exit_boot_services and be handed to the kernel, which is
+	 * exactly what efi_loader_data is for.
+	 */
 	s=st->boot_services->alloc_pages(
 		allocate_any_pages,efi_loader_data,
 		FDT_SIZE/PAGE_SIZE,&mem
 	);
-	if(efi_error(s)||!mem.ptr)EDONE(log_warn(
-		"alloc device tree failed: %s",
-		efi_status_to_string(s)
-	));
-	memcpy(mem.ptr,fdt,FDT_SIZE);
-	free(fdt);
+	if(efi_error(s)||!mem.ptr){
+		log_warn(
+			"alloc device tree failed: %s",
+			efi_status_to_string(s)
+		);
+		return false;
+	}
+	memzero(mem.ptr,FDT_SIZE);
+	if((fdt=find_fdt(st))){
+		if(unlikely((r=fdt_check_header(fdt))!=0))
+			EDONE(log_warn("bad device tree: %s",fdt_strerror(r)));
+		// expand the one we found into the full sized buffer
+		if(unlikely((r=fdt_open_into(fdt,mem.ptr,FDT_SIZE))!=0))
+			EDONE(log_warn("open device tree failed: %s",fdt_strerror(r)));
+	}else{
+		if(unlikely(!create_fdt(mem.ptr)))goto done;
+		log_info("create empty fdt");
+	}
 	fdt=mem.ptr;
 	log_info("Device tree blob: 0x%"FMT_HN,(uintn_t)fdt);
 	fdt_phy_address=fdt;
 	return true;
 	done:
-	if(into)free(into);
+	st->boot_services->free_pages(mem,FDT_SIZE/PAGE_SIZE);
 	return false;
+}
+
+// the initramfs the loader falls back to when the command line names none
+#define INITRD_DEFAULT_PATH "\\initramfs.cpio"
+
+/*
+ * Load the initramfs and record where it landed in the device tree.
+ *
+ * The kernel finds it through the same linux,initrd-start and
+ * linux,initrd-end properties it would get from any other bootloader, so
+ * nothing on the kernel side has to know a UEFI boot is different.
+ */
+bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt){
+	int chosen,root,r;
+	void*data;
+	size_t size=0;
+	uint64_t start,end;
+	char want[1024];
+	if(unlikely(!st||!fdt))return false;
+	if(!cmdline_get_value(want,sizeof(want),"initrd"))
+		strlcpy(want,INITRD_DEFAULT_PATH,sizeof(want));
+	if(!(data=uefi_loader_read_file(st,want,&size))||size==0)return false;
+	if(unlikely((r=fdt_path_offset(fdt,"/"))<0))return false;
+	root=r;
+	if(
+		(r=fdt_subnode_offset(fdt,root,"chosen"))<0&&
+		(r=fdt_add_subnode(fdt,root,"chosen"))<0
+	){
+		log_warn("cannot get chosen node: %s",fdt_strerror(r));
+		return false;
+	}
+	chosen=r;
+	start=(uint64_t)(uintptr_t)data;
+	end=start+size;
+	if(unlikely((r=fdt_setprop_u64(fdt,chosen,"linux,initrd-start",start))!=0)){
+		log_warn("cannot set initrd start: %s",fdt_strerror(r));
+		return false;
+	}
+	if(unlikely((r=fdt_setprop_u64(fdt,chosen,"linux,initrd-end",end))!=0)){
+		log_warn("cannot set initrd end: %s",fdt_strerror(r));
+		return false;
+	}
+	log_info(
+		"initrd at 0x%"FMT_H64" - 0x%"FMT_H64,
+		start,end
+	);
+	return true;
 }

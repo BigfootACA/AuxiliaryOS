@@ -137,6 +137,60 @@ expect_in(){
 	fi
 }
 
+# ---------------------------------------------------------------- uefi boot
+#
+# The same image booted the other way round: as a PE application started by
+# firmware rather than by qemu's -kernel. The image carries both headers, so
+# this is the same file, only entered through efi_post_entry.
+#
+# EDK2 for the virt machine describes the hardware with ACPI and publishes no
+# device tree at all, so the loader picks one up from the volume it booted
+# from, along with the initramfs and its command line.
+UEFI_CODE=/usr/share/AAVMF/AAVMF_CODE.fd
+UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
+
+run_uefi_case(){
+	local name="$1" args="$2"
+	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
+	TESTS=$((TESTS+1))
+	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
+		say "  skip $name: no uefi firmware installed"
+		TESTS=$((TESTS-1))
+		return
+	fi
+	mkdir -p "$esp/EFI/BOOT"
+	cp "$TOPDIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
+	cp "$TOPDIR/initramfs.cpio" "$esp/initramfs.cpio"
+	echo "$args" > "$esp/cmdline.txt"
+	# the firmware boots without a device tree, so ship the machine's own
+	"$QEMU" $MACHINE -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" >/dev/null 2>&1
+	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
+	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
+	timeout 180 "$QEMU" $MACHINE -smp 1 -m 512 \
+		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
+		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
+		-drive file=fat:rw:"$esp",format=raw,media=disk \
+		-serial "file:$log" >/dev/null 2>&1
+
+	local problems bad_suites
+	problems=$(grep -acE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
+	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
+	bad_suites=$((bad_suites+$(grep -acE '^\s*FAIL:' "$log")))
+	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
+		echo "FAIL $name (uefi)"
+		grep -aE 'PANIC|Unhandled CPU Exception|FAIL'"$log"|head -10|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	if ! grep -aq 'Powering off' "$log";then
+		echo "FAIL $name: did not reach poweroff"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	say "  ok   $name (uefi, $(grep -ac 'self test done' "$log") kernel suites)"
+	[ "$QUIET" = 1 ]||grep -haoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
+}
+
 # ---------------------------------------------------------------- build
 say "building..."
 if ! make -j"$(nproc)" >"$LOGDIR/build.log" 2>&1;then
@@ -196,6 +250,10 @@ run_case "debugbare" 1 no  "loglevel=7 $ALL"
 run_case "memtest"   1 yes "loglevel=6 memtest=512K poweroff_after_test"
 # and at debug level, where every individual pattern reports itself
 run_case "memtestdbg" 1 yes "loglevel=7 memtest poweroff_after_test"
+
+# and the whole thing again through the firmware, which enters the very same
+# image at its PE entry point instead of the linux one
+run_uefi_case "uefi" "loglevel=6 $ALL"
 
 # ---------------------------------------------------------------- behaviour
 say ""
@@ -346,6 +404,21 @@ done
 expect_in "memtest" "$LOGDIR/debug.log" \
 	'the memory tester detects a bad word' \
 	"the memtester's own fault detection is verified"
+
+if [ -f "$LOGDIR/uefi.log" ];then
+	expect_in "uefi" "$LOGDIR/uefi.log" \
+		'Booting kernel via UEFI Loader' \
+		"the firmware enters the image at its PE entry point"
+	expect_in "uefi" "$LOGDIR/uefi.log" \
+		'loaded .*initramfs.cpio' \
+		"the loader reads the initramfs off the boot volume"
+	expect_in "uefi" "$LOGDIR/uefi.log" \
+		'UEFI runtime services: 0x[0-9a-f]+' \
+		"the kernel maps the firmware runtime services"
+	expect_in "uefi" "$LOGDIR/uefi.log" \
+		'kinit: [0-9]+ passed, 0 failed' \
+		"userspace works the same booted from firmware"
+fi
 
 # ---------------------------------------------------------------- summary
 say ""

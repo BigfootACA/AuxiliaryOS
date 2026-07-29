@@ -35,6 +35,20 @@ extern void uefi_free_memory_map(efi_boot_mem_map*map);
 extern efi_boot_mem_map*uefi_get_memory_map(efi_boot_services*bs);
 extern void uefi_loader_stop_pci(efi_system_table*st);
 extern efi_file_protocol*uefi_loader_get_root(void);
+/*
+ * Read a whole file from the volume the loader came from into pages taken
+ * from firmware. Firmware memory rather than the kernel heap because at this
+ * point the only allocator is the early pool over .setup.heap, which is a
+ * hundred kilobytes, and because anything handed on to the kernel has to
+ * outlive exit_boot_services. Returns NULL on any failure.
+ */
+extern void*uefi_loader_read_file(
+	efi_system_table*st,
+	const char*path,
+	size_t*size
+);
+// load the initramfs and point the device tree at it
+extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);
 extern bool uefi_loader_parse_image(
 	efi_handle hand,

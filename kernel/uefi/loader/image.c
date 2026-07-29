@@ -4,10 +4,15 @@
 
 #define TAG "uefi-image"
 #include"uefi_loader.h"
+#include<path.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/guids/file_info.h>
 #include<kernel/cmdline.h>
 
 static efi_simple_file_system_protocol*fs=NULL;
+
+// where a command line is looked for when the firmware supplied none
+#define CMDLINE_DEFAULT_PATH "\\cmdline.txt"
 
 bool uefi_loader_parse_image(
 	efi_handle hand,
@@ -43,6 +48,29 @@ bool uefi_loader_parse_image(
 	}
 	status=bs->handle_proto(li->device_handle,&gEfiSimpleFileSystemProtocolGuid,(void**)&fs);
 	if(unlikely(efi_error(status)))log_warn("open kernel device fs failed: %s",efi_strerr);
+	/*
+	 * Firmware booting \EFI\BOOT\BOOTAA64.EFI as the removable media default
+	 * passes no load options at all, and there is nowhere to type any. A
+	 * file next to the loader is the usual way out of that, and it is what
+	 * makes an ESP built by hand bootable with a command line.
+	 */
+	if(cmdline_get_length()==0&&fs){
+		size_t len=0;
+		char*text=uefi_loader_read_file(st,CMDLINE_DEFAULT_PATH,&len);
+		if(text&&len>0){
+			size_t i;
+			// one line, and a text file will have line endings on it
+			for(i=0;i<len;i++)if(text[i]=='\r'||text[i]=='\n'){
+				text[i]=0;
+				break;
+			}
+			text[len-1<i?len-1:i]=0;
+			if(text[0]){
+				log_info("Command line from %s: %s",CMDLINE_DEFAULT_PATH,text);
+				cmdline_append(text,0);
+			}
+		}
+	}
 	return true;
 	done:
 	return false;
@@ -53,4 +81,65 @@ efi_file_protocol*uefi_loader_get_root(void){
 	if(!fs)return NULL;
 	fs->open_volume(fs,&file);
 	return file;
+}
+
+void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
+	char16*fp=NULL;
+	bool ret=false;
+	efi_status status;
+	efi_address mem={.ptr=NULL};
+	efi_file_info*info=NULL;
+	uintn_t ns=sizeof(efi_file_info),rd=0,pages=0;
+	char buff[1024],path[1024];
+	efi_file_protocol*root=NULL,*file=NULL;
+	if(unlikely(!st||!want||!size))return NULL;
+	*size=0;
+	strlcpy(buff,want,sizeof(buff));
+	if(unlikely(path_resolve(path,sizeof(path),'\\',buff)<=0))
+		EDONE(log_warn("bad path: %s",buff));
+	if(unlikely(!(root=uefi_loader_get_root())))
+		EDONE(log_debug("no volume to read %s from",path));
+	if(unlikely(!(fp=astr2ustra(path))))
+		EDONE(log_warn("convert path failed"));
+	status=root->open(root,&file,fp,EFI_FILE_MODE_READ,0);
+	if(unlikely(efi_error(status)))
+		EDONE(log_debug("open %s failed: %s",path,efi_strerr));
+	status=efi_out_of_resources;
+	do{
+		if(info)free(info);
+		if(unlikely(!(info=zalloc(ns))))break;
+		status=file->get_info(file,&gEfiFileInfoGuid,&ns,info);
+	}while(status==efi_buffer_too_small&&ns>0);
+	if(unlikely(efi_error(status)||!info))
+		EDONE(log_warn("get file info of %s failed: %s",path,efi_strerr));
+	if(unlikely(info->file_size<=0))
+		EDONE(log_warn("empty file %s",path));
+	pages=round_up(info->file_size,PAGE_SIZE)/PAGE_SIZE;
+	status=st->boot_services->alloc_pages(
+		allocate_any_pages,efi_loader_data,pages,&mem
+	);
+	if(unlikely(efi_error(status)||!mem.ptr))
+		EDONE(log_warn("allocate %"FMT_UN" pages for %s failed: %s",pages,path,efi_strerr));
+	// the tail of the last page is padding, and must not be stale firmware data
+	memzero(mem.ptr,pages*PAGE_SIZE);
+	rd=info->file_size;
+	status=file->read(file,&rd,mem.ptr);
+	if(unlikely(efi_error(status)))
+		EDONE(log_warn("read %s failed: %s",path,efi_strerr));
+	if(unlikely(rd!=info->file_size))
+		EDONE(log_warn("read %s size mismatch",path));
+	*size=(size_t)info->file_size;
+	log_info(
+		"loaded %s size 0x%"FMT_HN" (%s) at 0x%"FMT_HN,
+		path,(uintn_t)info->file_size,
+		readable_int(buff,info->file_size),mem.uintn
+	);
+	ret=true;
+	done:
+	if(fp)free(fp);
+	if(info)free(info);
+	if(file)file->close(file);
+	if(root)root->close(root);
+	if(!ret&&mem.ptr)st->boot_services->free_pages(mem,pages);
+	return ret?mem.ptr:NULL;
 }

@@ -90,6 +90,9 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	log_info("firmware revision: 0x%08x",st->firmware_revision);
 	if(unlikely(!uefi_loader_parse_image(ih,st)))return efi_load_error;
 	if(unlikely(!uefi_loader_proc_fdt(st)))return efi_load_error;
+	// optional: a boot with no initramfs falls back to the built in root
+	if(!uefi_loader_load_initrd(st,fdt_phy_address))
+		log_info("no initramfs loaded");
 	uefi_loader_find_efifb(st);
 	invoke_kernel(ih,st);
 	return efi_not_started;
