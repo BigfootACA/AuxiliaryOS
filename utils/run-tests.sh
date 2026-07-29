@@ -14,6 +14,7 @@
 #   mm_selftest     buddy allocator, slab, vmalloc, address spaces
 #   fs_selftest     path resolution, mounts, tmpfs, cpio initramfs
 #   sched_selftest  scheduling, wait queues, joins, timed sleeps
+#   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #
 # kinit.elf runs unconditionally as PID 1 and tests the user side: syscalls,
 # the brk heap, mmap/munmap/mremap and fork with copy-on-write.
@@ -102,6 +103,9 @@ run_case(){
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE '^\s*FAIL:' "$log")))
+	# and the memtester reports its own totals in its own words
+	bad_suites=$((bad_suites+$(grep -cE 'memory test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")))
+	bad_suites=$((bad_suites+$(grep -cE 'memory test done: .*, [1-9][0-9]* bad words' "$log")))
 	suites=$(grep -c 'self test done' "$log")
 
 	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
@@ -117,7 +121,7 @@ run_case(){
 		return
 	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
-	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
+	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
 }
 
 # Assert that a specific line appears in a log, for behaviour that is not
@@ -186,6 +190,13 @@ run_case "plain"     1 yes "loglevel=6 poweroff_after_test"
 run_case "debug"     1 yes "loglevel=7 $ALL"
 run_case "debugbare" 1 no  "loglevel=7 $ALL"
 
+# the memtester, over real memory. Kept small: under emulation the patterns
+# cost a few seconds a megabyte, and a fault in the emulator's memory is not
+# what is being looked for here anyway.
+run_case "memtest"   1 yes "loglevel=6 memtest=512K poweroff_after_test"
+# and at debug level, where every individual pattern reports itself
+run_case "memtestdbg" 1 yes "loglevel=7 memtest poweroff_after_test"
+
 # ---------------------------------------------------------------- behaviour
 say ""
 say "checking behaviour..."
@@ -217,6 +228,15 @@ expect_in "user" "$LOGDIR/debug.log" \
 expect_in "user" "$LOGDIR/all-smp1.log" \
 	'userspace init exited with 0' \
 	"the userspace init exits successfully"
+expect_in "user" "$LOGDIR/plain.log" \
+	'pass: mprotect the middle page read only' \
+	"mprotect changes one page without disturbing its neighbours"
+expect_in "user" "$LOGDIR/plain.log" \
+	'pass: user memory holds every walking bit pattern' \
+	"demand paged user memory passes the pattern run"
+expect_in "sched" "$LOGDIR/all-smp4.log" \
+	'self test done: [0-9]+ passed, 0 failed' \
+	"every suite passes on four cpus"
 expect_in "mm" "$LOGDIR/debug.log" \
 	'mem_map covers pfn' \
 	"the page allocator builds its frame map"
@@ -226,6 +246,26 @@ expect_in "mm" "$LOGDIR/debug.log" \
 expect_in "mm" "$LOGDIR/debug.log" \
 	'segment 0x[0-9a-f]+-0x[0-9a-f]+ rw-' \
 	"the ELF loader maps a writable segment"
+
+expect_in "memtest" "$LOGDIR/memtest.log" \
+	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
+	"the memtester finds no bad memory"
+expect_in "memtest" "$LOGDIR/memtest.log" \
+	'testing 524288 bytes' \
+	"the memtester tests the size it was asked for"
+expect_in "memtest" "$LOGDIR/memtestdbg.log" \
+	'testing 262144 bytes' \
+	"a bare memtest uses the default size"
+# every pattern has to actually run, not be skipped into a vacuous pass
+for pattern in "stuck address" "walking ones" "walking zeroes" \
+	"bit spread" "bit flip" "checkerboard" "narrow stores";do
+	expect_in "memtest" "$LOGDIR/memtestdbg.log" \
+		"memtest: $pattern: ok" \
+		"the $pattern pattern runs"
+done
+expect_in "memtest" "$LOGDIR/debug.log" \
+	'the memory tester detects a bad word' \
+	"the memtester's own fault detection is verified"
 
 # ---------------------------------------------------------------- summary
 say ""

@@ -632,22 +632,62 @@ mm_struct*mm_clone(mm_struct*src){
 	return dst;
 }
 
+/*
+ * Cut a region in two at addr, mm->lock must be held. The original keeps the
+ * head and a new region takes the tail; between them they describe exactly
+ * what the one region described before, so no mapping changes.
+ */
+static int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+	vm_area*tail;
+	if(addr<=a->start||addr>=a->end)return 0;
+	if(unlikely(!(tail=zalloc(sizeof(vm_area)))))return ENOMEM;
+	tail->start=addr;
+	tail->end=a->end;
+	tail->prot=a->prot;
+	tail->flags=a->flags;
+	tail->backing=a->backing?file_ref(a->backing):NULL;
+	tail->offset=a->offset+(off_t)(addr-a->start);
+	a->end=addr;
+	insert_area_locked(mm,tail);
+	return 0;
+}
+
 int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
-	list*l;
+	list*l,*n;
 	uintn_t va,end;
 	uint8_t lvl;
 	table_desc*d;
 	page*p;
+	int r=0;
+	bool found=false;
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
 	end=round_up(start+len,PAGE_SIZE);
+	if(unlikely(end<=start))RET(EINVAL);
 	spinlock_lock(&mm->lock);
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
+		n=list_next(l);
 		if(a->end<=start||a->start>=end)continue;
+		/*
+		 * Only the part the caller named changes. Without splitting,
+		 * protecting one page in the middle of a region silently
+		 * changed the protection of the whole region around it.
+		 */
+		if(a->start<start){
+			if(unlikely((r=split_area_locked(mm,a,start))!=0))break;
+			// carry on with the tail the split just created
+			n=list_next(&a->node);
+			continue;
+		}
+		if(a->end>end){
+			if(unlikely((r=split_area_locked(mm,a,end))!=0))break;
+			n=list_next(&a->node);
+		}
+		found=true;
 		a->prot=prot;
 		// re-map whatever is already backed with the new permissions
-		for(va=MAX(a->start,start);va<MIN(a->end,end);va+=PAGE_SIZE){
+		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
 			if(!d->valid||lvl!=3)continue;
 			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
@@ -661,8 +701,15 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			);
 			arm_inv_tlb_page_el1(va);
 		}
-	}while((l=list_next(l)));
+	}while((l=n));
 	spinlock_unlock(&mm->lock);
+	if(unlikely(r!=0))RET(r);
+	/*
+	 * Linux reports ENOMEM when the range is not mapped at all. Returning
+	 * success used to tell a process its protection had been changed on
+	 * memory that does not exist.
+	 */
+	if(unlikely(!found))RET(ENOMEM);
 	return 0;
 }
 

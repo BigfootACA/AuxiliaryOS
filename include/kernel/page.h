@@ -24,6 +24,13 @@ extern "C"{
 #endif
 typedef struct page page;
 typedef struct kmem_cache kmem_cache;
+/*
+ * The cache is opaque, so the type is complete enough to declare against as
+ * soon as the typedef exists. Without this the three kmem_cache_* prototypes
+ * below were gated on a macro nothing ever defined, so the dedicated cache
+ * API was compiled but never visible to a caller.
+ */
+#define HAVE_kmem_cache
 
 // largest allocation the buddy allocator serves is 2^(MAX_ORDER-1) pages
 #define MAX_ORDER 11

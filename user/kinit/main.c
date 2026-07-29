@@ -37,6 +37,7 @@
 #define SYS_MREMAP  216
 #define SYS_CLONE   220
 #define SYS_MMAP    222
+#define SYS_MPROTECT 226
 // not a Linux number: this kernel answers it, and it writes to a user buffer
 #define SYS_KERNEL_IDENT 65536
 
@@ -190,6 +191,99 @@ static void test_fork(void){
 	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
 }
 
+static void test_write(void){
+	static const char msg[]="kinit: write reaches the kernel log\n";
+	// a normal write reports every byte it took
+	check(
+		syscall(SYS_WRITE,1,(uintn_t)msg,sizeof(msg)-1)==(intn_t)(sizeof(msg)-1),
+		"write returns the number of bytes written"
+	);
+	check(syscall(SYS_WRITE,1,(uintn_t)msg,0)==0,"a zero length write writes nothing");
+	// a descriptor nobody opened is not a place to write to
+	check(syscall(SYS_WRITE,7,(uintn_t)msg,4)<0,"writing to a bad descriptor fails");
+	/*
+	 * A pointer into unmapped memory has to come back as an error, not
+	 * take the kernel down: this is the whole reason the copy goes through
+	 * the kernel's own mapping of the page.
+	 */
+	check(syscall(SYS_WRITE,1,0x10,4)<0,"writing from an unmapped pointer fails");
+	// and stdin is at end of file rather than an error
+	check(syscall(63,0,(uintn_t)msg,1)==0,"reading stdin returns end of file");
+}
+
+static void test_ident(void){
+	char buff[64];
+	intn_t r;
+	memset(buff,0,sizeof(buff));
+	r=syscall(SYS_KERNEL_IDENT,(uintn_t)buff,sizeof(buff));
+	check(r>0,"the kernel answers the identify call");
+	check(memcmp(buff,"kernel ",7)==0,"the identity names the kernel");
+	// asking with no buffer still reports how much there is to read
+	check(syscall(SYS_KERNEL_IDENT,0,0)>0,"the identity length can be queried alone");
+}
+
+static void test_mprotect(void){
+	unsigned char*p;
+	size_t len=4*PAGE;
+	if(!(p=do_mmap(len))){
+		check(false,"mmap for the mprotect test");
+		return;
+	}
+	memset(p,0x24,len);
+	// dropping write on one page in the middle must leave its neighbours alone
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+PAGE),PAGE,PROT_READ)==0,
+		"mprotect the middle page read only"
+	);
+	p[0]=0x31;
+	p[2*PAGE]=0x32;
+	check(p[0]==0x31&&p[2*PAGE]==0x32,"the pages either side are still writable");
+	// a read only page is still readable, and holds what was written before
+	check(p[PAGE]==0x24,"the protected page keeps its contents");
+	// and giving write back has to work
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+PAGE),PAGE,PROT_READ|PROT_WRITE)==0,
+		"mprotect can put write back"
+	);
+	p[PAGE]=0x33;
+	check(p[PAGE]==0x33,"the page is writable again");
+	// nothing is mapped up here, so there is nothing to protect
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+64*PAGE),PAGE,PROT_READ)<0,
+		"mprotect on unmapped memory fails"
+	);
+	check(syscall(SYS_MPROTECT,(uintn_t)p+1,PAGE,PROT_READ)<0,"mprotect needs a page aligned address");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the mprotect region");
+}
+
+/*
+ * A small pattern run over user memory, the same idea as the kernel's
+ * memtester. Every page here arrives through a fault on first touch, so this
+ * checks that demand paged user memory really holds what is written to it and
+ * that two pages never end up backed by the same frame.
+ */
+static void test_patterns(void){
+	size_t i,bit,len=8*PAGE,words=len/sizeof(uintn_t);
+	volatile uintn_t*p;
+	bool ok=true;
+	if(!(p=do_mmap(len))){
+		check(false,"mmap for the pattern test");
+		return;
+	}
+	// the address of each word, so any two aliasing pages show up
+	for(i=0;i<words;i++)p[i]=(uintn_t)&p[i];
+	for(i=0;i<words;i++)if(p[i]!=(uintn_t)&p[i])ok=false;
+	check(ok,"every user word holds its own address");
+	// one bit at a time, walked across the word
+	for(bit=0;bit<sizeof(uintn_t)*8;bit++){
+		uintn_t v=(uintn_t)1<<bit;
+		for(i=0;i<words;i++)p[i]=(i&1)?~v:v;
+		for(i=0;i<words;i++)if(p[i]!=((i&1)?~v:v))ok=false;
+	}
+	check(ok,"user memory holds every walking bit pattern");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the pattern region");
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -223,9 +317,13 @@ static void test_cow_via_syscall(void){
 int main(void){
 	printf("kinit: userspace is running\n");
 	test_basic();
+	test_write();
+	test_ident();
 	test_heap();
 	test_mmap();
 	test_mremap();
+	test_mprotect();
+	test_patterns();
 	test_fork();
 	test_cow_via_syscall();
 	printf("kinit: %d passed, %d failed\n",passed,failed);

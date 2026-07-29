@@ -11,5 +11,6 @@ target-kernel-mm += $(O)/kernel/mm/vmalloc.c.o
 target-kernel-mm += $(O)/kernel/mm/vma.c.o
 target-kernel-mm += $(O)/kernel/mm/heap.c.o
 target-kernel-mm += $(O)/kernel/mm/selftest.c.o
+target-kernel-mm += $(O)/kernel/mm/memtest.c.o
 $(O)/kernel/mm/builtin.a: $(target-kernel-mm)
 target-kernel += $(O)/kernel/mm/builtin.a

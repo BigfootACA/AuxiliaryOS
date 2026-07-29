@@ -22,6 +22,7 @@
 #include<kernel/driver.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
+#include<kernel/memtest.h>
 #include<kernel/initdata.h>
 #include<kernel/cmdline.h>
 #include<kernel/efi-rt.h>
@@ -78,6 +79,8 @@ static int kernel_init_task(void*arg){
 	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
 	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
+	// and memtest=<size> to run the pattern tester over real memory
+	if(cmdline_lookup("memtest")>=0)memtest_main();
 	log_info("root filesystem contents:");
 	list_root();
 	sched_dump();

@@ -187,6 +187,65 @@ void sched_self_test(void){
 	check(sched_is_enabled(),"the scheduler is still enabled");
 	check(sched_runnable_count()==0,"nothing is left runnable");
 
+	// 9. a task can be found by the pid it was given
+	check(task_current()->pid>0,"the current task has a pid");
+	check(task_find(task_current()->pid)==task_current(),"a task is found by its pid");
+	check(task_find(-1)==NULL,"an invalid pid finds nothing");
+	check(task_find(0x7FFFFFFF)==NULL,"an unused pid finds nothing");
+
+	// 10. bad arguments are refused rather than half accepted
+	check(task_create_kernel("noentry",NULL,NULL)==NULL,"a task with no entry point is refused");
+	check(task_start(NULL)!=0,"starting nothing is refused");
+	check(task_join(NULL,NULL)!=0,"joining nothing is refused");
+	check(task_detach(NULL)!=0,"detaching nothing is refused");
+	check(task_set_priority(NULL,1)!=0,"setting a priority on nothing is refused");
+
+	/*
+	 * 11. a detached task cleans itself up. Nothing may join it afterwards,
+	 * and the scheduler has to be empty again once it has run.
+	 */
+	t=task_create_kernel_ex("detached",worker_yield,(void*)(intptr_t)5,16,false);
+	check(t!=NULL,"create a task to detach");
+	if(t){
+		check(task_start(t)==0,"start the task to detach");
+		check(task_detach(t)==0,"detach it");
+		task_msleep(40);
+	}
+	check(sched_runnable_count()==0,"the detached task finished");
+
+	// 12. a task cannot be started twice
+	t=task_create_kernel_ex("twice",worker_yield,(void*)(intptr_t)6,16,false);
+	if(t){
+		check(task_start(t)==0,"start a task once");
+		check(task_start(t)!=0,"starting it again is refused");
+		check(task_join(t,NULL)==0,"join the task started once");
+	}else check(false,"create a task to start twice");
+
+	// 13. waking one waiter leaves the others blocked
+	test_flag=0;
+	for(i=0;i<3;i++)
+		task_start(task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i));
+	task_msleep(20);
+	check(wait_queue_wake_one(&test_wq)==1,"waking one waiter wakes exactly one");
+	test_flag=1;
+	// that one re-checks the flag and exits; the rest still need releasing
+	task_msleep(20);
+	check(wait_queue_wake_all(&test_wq)>=2,"the rest are still blocked until woken");
+	task_msleep(20);
+	check(sched_runnable_count()==0,"every waiter finished");
+
+	// 14. a wait with a deadline gives up on its own
+	{
+		uint64_t t0=timer_read_milliseconds(),waited;
+		wait_queue_wait_timeout(&test_wq,40);
+		waited=timer_read_milliseconds()-t0;
+		check(waited>=40,"a timed wait returns when nobody wakes it");
+	}
+
+	// 15. yielding with nothing else runnable has to come straight back
+	task_yield();
+	check(task_current()!=NULL,"yielding with an empty run queue returns");
+
 	sched_dump();
 	log_info(
 		"=== scheduler self test done: %d passed, %d failed ===",

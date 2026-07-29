@@ -505,6 +505,28 @@ static void sched_reap(void){
 	}
 }
 
+/*
+ * Look a task up by pid. Declared since the scheduler was written but never
+ * implemented, so anything that wanted to name a task by number had nothing
+ * to call. A task that has exited but not yet been reaped is still on the
+ * list and is deliberately still findable, which is what lets a waiter see
+ * the exit code.
+ */
+task*task_find(pid_t pid){
+	list*l;
+	task*found=NULL;
+	if(unlikely(pid<=0))return NULL;
+	spinlock_lock(&sched_lock);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid)continue;
+		found=t;
+		break;
+	}while((l=list_next(l)));
+	spinlock_unlock(&sched_lock);
+	return found;
+}
+
 void sched_dump(void){
 	list*l;
 	size_t n=0;

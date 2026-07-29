@@ -157,6 +157,18 @@ static intn_t sys_mremap(uintn_t addr,uintn_t old,uintn_t new,uintn_t flags,uint
 	return r?(intn_t)r:-ENOMEM;
 }
 
+static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uintn_t a4,uintn_t a5){
+	mm_struct*mm;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!(mm=current_mm()))return -ENOMEM;
+	if(len==0)return -EINVAL;
+	// an unaligned start is EINVAL in Linux, the length is rounded up
+	if(addr%PAGE_SIZE)return -EINVAL;
+	r=mm_protect_area(mm,addr,len,prot_of(prot));
+	return r==0?0:-r;
+}
+
 /*
  * clone(2) restricted to what fork does. The child gets a copy-on-write
  * duplicate of the address space and a kernel task of its own, and resumes
@@ -223,6 +235,7 @@ REGISTER_SYSCALL(brk,SYS_brk,"brk",sys_brk);
 REGISTER_SYSCALL(mmap,SYS_mmap,"mmap",sys_mmap);
 REGISTER_SYSCALL(munmap,SYS_munmap,"munmap",sys_munmap);
 REGISTER_SYSCALL(mremap,SYS_mremap,"mremap",sys_mremap);
+REGISTER_SYSCALL(mprotect,SYS_mprotect,"mprotect",sys_mprotect);
 REGISTER_SYSCALL(clone,SYS_clone,"clone",sys_clone);
 REGISTER_SYSCALL(kernel_ident,SYS_kernel_ident,"kernel_ident",sys_kernel_ident);
 
