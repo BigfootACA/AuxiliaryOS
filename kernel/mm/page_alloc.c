@@ -27,9 +27,13 @@
 #include<stdbool.h>
 #include<string.h>
 #include<readable.h>
+#include<value.h>
 #include<list.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/cmdline.h>
 #include<kernel/memory.h>
 #include<kernel/spinlock.h>
 #include<kernel/page.h>
@@ -151,6 +155,82 @@ static page*find_buddy(page*p,unsigned order){
 	return b;
 }
 
+/*
+ * Debug poisoning, off unless page_poison is on the kernel command line.
+ *
+ * Every block is filled with a recognisable pattern as it is freed and
+ * checked for that pattern as it is handed out again. A page that was
+ * written to after it was freed, or that was handed out twice, is caught at
+ * the moment it is reused rather than crashing something unrelated much
+ * later.
+ */
+#define PAGE_POISON 0x6B
+
+/*
+ * Only the first slice of a block is stamped. Filling and checking whole
+ * blocks means touching every byte of memory twice per allocation, which at
+ * boot is the entire machine and takes minutes under emulation. The head is
+ * where a stale pointer or a memset lands first, so it catches what matters
+ * for a fraction of the cost.
+ */
+#define PAGE_POISON_LEN 256
+
+static bool page_poison_enabled=false;
+
+REGISTER_EARLY_CMDLINE(page_poison){
+	.key="page_poison",
+	.type=cmd_cb_bool,
+	.target.ptr=&page_poison_enabled,
+	.val_len=sizeof(page_poison_enabled),
+};
+
+/*
+ * The checks below run with page_lock held, and panic() logs, and logging
+ * allocates, and allocating takes page_lock. So a check that fails cannot
+ * report it on the spot: it records what it found and the caller releases
+ * the lock before saying anything.
+ */
+struct page_fault_report{
+	const char*what;
+	uintn_t phys;
+	unsigned order;
+	size_t offset;
+	unsigned value;
+};
+
+static void page_poison_fill(page*p,unsigned order){
+	size_t len=(size_t)PAGE_SIZE<<order;
+	if(likely(!page_poison_enabled))return;
+	memset(page_to_virt(p),PAGE_POISON,MIN(len,PAGE_POISON_LEN));
+}
+
+static bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
+	size_t i,len=(size_t)PAGE_SIZE<<order;
+	const unsigned char*v;
+	if(likely(!page_poison_enabled))return true;
+	v=page_to_virt(p);
+	len=MIN(len,PAGE_POISON_LEN);
+	for(i=0;i<len;i++){
+		if(likely(v[i]==PAGE_POISON))continue;
+		r->what="written while it was free";
+		r->phys=page_to_phys(p);
+		r->order=order;
+		r->offset=i;
+		r->value=v[i];
+		return false;
+	}
+	return true;
+}
+
+// report a failed allocator invariant, called with no lock held
+static noreturn void page_report_panic(const struct page_fault_report*r){
+	panic(
+		"page at 0x%"FMT_HN" order %u %s "
+		"(offset %"FMT_S", value 0x%02x)",
+		r->phys,r->order,r->what,r->offset,r->value
+	);
+}
+
 // put a block on its free list, merging upwards. page_lock must be held
 static void free_block_locked(page*p,unsigned order){
 	page*b;
@@ -170,14 +250,7 @@ static void free_block_locked(page*p,unsigned order){
 	p->refcount=0;
 	p->cache=NULL;
 	p->freelist=NULL;
-	/*
-	 * At the head, not the tail. A free list is an unordered bag, so
-	 * nothing depends on which block comes back; prepending is O(1) where
-	 * list_obj_add walks to the end, and it hands the most recently freed
-	 * block out first, which is the one still in cache. Splitting a high
-	 * order block does one of these per order, so the walk was paid up to
-	 * ten times per allocation.
-	 */
+	page_poison_fill(p,order);
 	list_queue_push(&free_area[order],&p->node);
 }
 
@@ -224,6 +297,8 @@ page*alloc_pages(unsigned order){
 	unsigned cur;
 	page*p,*half;
 	list*l;
+	struct page_fault_report report={0};
+	bool bad=false;
 	if(unlikely(order>=MAX_ORDER))EPRET(EINVAL);
 	spinlock_lock(&page_lock);
 	// find the smallest free block that can satisfy the request
@@ -233,6 +308,22 @@ page*alloc_pages(unsigned order){
 	EPRET(ENOMEM);
 	found:
 	p=container_of(l,page,node);
+	/*
+	 * The head of a free list must be free. If it is not, the list and the
+	 * page flags disagree, which means a block was handed out twice or put
+	 * back while still in use, and every allocation after this one is
+	 * suspect.
+	 */
+	if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE))){
+		report.what="was on a free list without being free";
+		report.phys=page_to_phys(p);
+		report.order=cur;
+		bad=true;
+	}else bad=!page_poison_check(p,cur,&report);
+	if(unlikely(bad)){
+		spinlock_unlock(&page_lock);
+		page_report_panic(&report);
+	}
 	list_queue_remove(&free_area[cur],&p->node);
 	p->flags&=~PAGE_FLAG_FREE;
 	// split the block down, returning each unused upper half to its list
@@ -240,8 +331,16 @@ page*alloc_pages(unsigned order){
 		cur--;
 		half=p+(UL(1)<<cur);
 		half->order=cur;
-		half->flags|=PAGE_FLAG_FREE;
+		/*
+		 * Assign rather than or: a half that was part of a slab or the
+		 * head of an earlier allocation still carries those bits, and
+		 * leaving them set makes it look like something it is not.
+		 */
+		half->flags=PAGE_FLAG_FREE;
 		half->refcount=0;
+		half->cache=NULL;
+		half->freelist=NULL;
+		page_poison_fill(half,cur);
 		list_queue_push(&free_area[cur],&half->node);
 	}
 	p->order=order;

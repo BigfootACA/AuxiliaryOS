@@ -188,11 +188,21 @@ static task*sched_pick_locked(void){
 }
 
 static void sched_check_stack(task*t){
+	uint64_t got;
 	if(unlikely(!t||!t->stack))return;
 	if(likely(*(uint64_t*)t->stack==TASK_STACK_MAGIC))return;
+	got=*(uint64_t*)t->stack;
+	/*
+	 * The value matters as much as the fact. Zero means something memset
+	 * over the stack, which is what handing the same memory out twice
+	 * looks like; anything else is a stray write or a genuine overflow.
+	 */
 	panic(
-		"kernel stack of task %"FMT_64" (%s) overflowed",
-		t->pid,t->name?:"(unnamed)"
+		"kernel stack of task %"FMT_64" (%s) at %p overflowed: "
+		"guard is 0x%"FMT_H64" not 0x%"FMT_H64", state %s, %"FMT_S" bytes",
+		t->pid,t->name?:"(unnamed)",t->stack,
+		got,(uint64_t)TASK_STACK_MAGIC,
+		task_state_to_str(t->state,"?"),t->stack_len
 	);
 }
 
@@ -308,17 +318,26 @@ void sched_tick(void){
 }
 
 int task_start(task*t){
+	pid_t pid;
+	int priority;
+	char name[64];
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
 	if(unlikely(t->state!=TASK_NEW))RET(EBUSY);
 	spinlock_lock(&sched_lock);
+	/*
+	 * Take a copy of everything worth logging while the task is still
+	 * ours. The moment the lock is dropped another cpu can run a detached
+	 * task to completion and reap it, and reading t->name after that
+	 * dereferences a freed pointer.
+	 */
+	pid=t->pid;
+	priority=t->priority;
+	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
 	list_obj_add(&sched_tasks,&t->all);
 	sched_enqueue_locked(t);
 	spinlock_unlock(&sched_lock);
-	log_debug(
-		"queued task %"FMT_64" (%s) at priority %d",
-		t->pid,t->name?:"(unnamed)",t->priority
-	);
+	log_debug("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
 	// kick cpus parked in wfe
 	cpu_send();
 	return 0;

@@ -144,6 +144,32 @@ static int fork_child_entry(void*arg){
 	memcpy(&ctx,arg,sizeof(ctx));
 	free(arg);
 	if(unlikely(!t||!t->mm))return -EINVAL;
+	/*
+	 * Everything below drops to EL0 with whatever this context says, so a
+	 * corrupted one turns into an unexplained fault at some random address
+	 * with nothing to trace it back to. Check it while its provenance is
+	 * still obvious.
+	 */
+	PANIC_IF(
+		ctx.arch!=ARCH_ARM64,
+		"forked child %"FMT_64" has a context for architecture %d",
+		t->pid,(int)ctx.arch
+	);
+	PANIC_IF(
+		(ctx.arm64.spsr&0xF)!=0,
+		"forked child %"FMT_64" would return to mode 0x%"FMT_H64", not EL0t",
+		t->pid,ctx.arm64.spsr&0xF
+	);
+	PANIC_IF(
+		ctx.arm64.elr<VIRT_USER_START||ctx.arm64.elr>=VIRT_USER_END,
+		"forked child %"FMT_64" would return to 0x%"FMT_H64", outside user space",
+		t->pid,ctx.arm64.elr
+	);
+	PANIC_IF(
+		ctx.arm64.sp<VIRT_USER_START||ctx.arm64.sp>=VIRT_USER_END,
+		"forked child %"FMT_64" would return with sp 0x%"FMT_H64", outside user space",
+		t->pid,ctx.arm64.sp
+	);
 	mm_activate(t->mm);
 	/*
 	 * This path returns to EL0 without going through trap_handler, so the
@@ -158,6 +184,7 @@ static int fork_child_entry(void*arg){
 
 intn_t task_fork(void){
 	int r;
+	pid_t pid;
 	task*parent=task_current(),*child;
 	cpu_context*saved;
 	mm_struct*mm;
@@ -215,6 +242,13 @@ intn_t task_fork(void){
 		mm_mem_free(saved);
 		return -ENOMEM;
 	}
+	/*
+	 * Read the pid before starting it. The child is detached, so from the
+	 * moment task_start() queues it another cpu may run it to completion
+	 * and let the reaper free it; touching child at all after that reads
+	 * memory that has been handed back to the allocator.
+	 */
+	pid=child->pid;
 	if(unlikely((r=task_start(child))!=0)){
 		child->mm=NULL;
 		mm_unref(mm);
@@ -222,6 +256,6 @@ intn_t task_fork(void){
 		mm_mem_free(saved);
 		return -r;
 	}
-	log_debug("task %"FMT_64" forked into %"FMT_64,parent->pid,child->pid);
-	return (intn_t)child->pid;
+	log_debug("task %"FMT_64" forked into %"FMT_64,parent->pid,pid);
+	return (intn_t)pid;
 }

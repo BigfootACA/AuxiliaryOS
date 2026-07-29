@@ -182,6 +182,21 @@ DECL_ASM_FUNC(exception_proc)
 	beq 1f
 	set_boot_failed(BOOT_STATUS_BAD_EXCEPTION)
 0:	msr sp_el0, x2
+	/*
+	 * Put SP_EL1 back where it was before this exception carved its frame
+	 * out of the stack.
+	 *
+	 * The epilogue above uses sp as a scratch base pointer to reach the
+	 * register save area, so by here it points at x27+0x310, not at the
+	 * frame base and not at where it started. On the EL1 path below that
+	 * does not matter, because the saved sp is reloaded from the frame.
+	 * On this path nothing reloads it, so without this every single
+	 * exception taken from EL0 left SP_EL1 0x30 bytes lower than it found
+	 * it. A process making a few thousand syscalls walked its kernel stack
+	 * off the bottom and started writing exception frames over whatever
+	 * was underneath.
+	 */
+	add sp, x27, #0x340 // sizeof(cpu_context)
 	b 2f
 1:	mov sp, x2
 2:	ldp x0,  x1,  [x27, #0x10]
