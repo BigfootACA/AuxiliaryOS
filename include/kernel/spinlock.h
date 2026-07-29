@@ -23,6 +23,17 @@ extern int spinlock_locked(spinlock*s);
 extern int spinlock_trylock(spinlock*s);
 extern void spinlock_unlock(spinlock*s);
 extern void spinlock_lock(spinlock*s);
+#if defined(HAVE_uintn_t)
+/*
+ * Take a lock with interrupts masked on this cpu, and put the previous mask
+ * back on release. A lock that an interrupt handler can also want must be
+ * taken this way, or the handler deadlocks against the task it interrupted.
+ * The saved value is returned rather than unconditionally unmasking, so
+ * nesting inside an already masked region does not enable interrupts early.
+ */
+extern uintn_t spinlock_lock_irqsave(spinlock*s);
+extern void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags);
+#endif
 extern void spinlock_force_unlock_all(void);
 extern void arch_spin_lock(spinlock*s);
 extern int arch_spin_trylock(spinlock*s);

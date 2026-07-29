@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<kernel/kernel.h>
 #include<kernel/spinlock.h>
+#include<kernel/irq.h>
 #include<platform.h>
 
 static spinlock*locked=NULL;
@@ -51,6 +52,23 @@ void spinlock_lock(spinlock*s){
 	mem_barrier();
 	arch_spin_lock(s);
 	mem_barrier();
+}
+
+/*
+ * The interrupt masking has to happen before the lock is taken, not after.
+ * Between the two an interrupt could arrive, and a handler that wanted this
+ * lock would spin on it forever waiting for a task that cannot run until the
+ * handler returns.
+ */
+uintn_t spinlock_lock_irqsave(spinlock*s){
+	uintn_t flags=irq_save();
+	spinlock_lock(s);
+	return flags;
+}
+
+void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
+	spinlock_unlock(s);
+	irq_restore(flags);
 }
 
 void spinlock_force_unlock_all(void){

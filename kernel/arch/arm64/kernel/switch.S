@@ -37,6 +37,18 @@ DECL_ASM_FUNC(arch_task_switch)
 	mov x9, sp
 	str x9, [x0, #CTX_OFF_SP]
 
+	/*
+	 * The interrupt mask travels with the task, because it is part of what
+	 * this task was doing. A task switched away from inside an exception
+	 * had interrupts masked by the hardware and must resume that way; the
+	 * idle task, whose context starts zeroed, resumes with them enabled.
+	 * Without this the mask would simply be whatever the previous occupant
+	 * of the cpu left behind, and an idle loop that inherited a masked
+	 * state would never see another timer interrupt.
+	 */
+	mrs x9, daif
+	str x9, [x0, #CTX_OFF_DAIF]
+
 	// callee saved vector registers, saved in full rather than just d8-d15
 	stp q8,  q9,  [x0, #CTX_OFF_Q(8)]
 	stp q10, q11, [x0, #CTX_OFF_Q(10)]
@@ -51,6 +63,8 @@ DECL_ASM_FUNC(arch_task_switch)
 
 	ldr x9, [x1, #CTX_OFF_SP]
 	mov sp, x9
+	ldr x9, [x1, #CTX_OFF_DAIF]
+	msr daif, x9
 	ldp x19, x20, [x1, #CTX_OFF_X(19)]
 	ldp x21, x22, [x1, #CTX_OFF_X(21)]
 	ldp x23, x24, [x1, #CTX_OFF_X(23)]

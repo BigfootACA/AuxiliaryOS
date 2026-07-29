@@ -23,6 +23,7 @@
 #define CTX_OFF_Q(_n)  (CTX_OFF_ARM64+0x100+((_n)*16))
 #define CTX_OFF_ELR    (CTX_OFF_ARM64+0x300)
 #define CTX_OFF_SPSR   (CTX_OFF_ARM64+0x308)
+#define CTX_OFF_DAIF   (CTX_OFF_ARM64+0x328)
 
 #ifndef _ASM_FILE
 typedef struct cpu_context_aarch64 cpu_context_arm64;
@@ -103,6 +104,7 @@ static_assert(offsetof(cpu_context_aarch64,gregs)==0x00,"cpu_context_aarch64.gre
 static_assert(offsetof(cpu_context_aarch64,sp)==0xF8,"cpu_context_aarch64.sp offset mismatch");
 static_assert(offsetof(cpu_context_aarch64,vregs)==0x100,"cpu_context_aarch64.vregs offset mismatch");
 static_assert(offsetof(cpu_context_aarch64,elr)==0x300,"cpu_context_aarch64.elr offset mismatch");
+static_assert(offsetof(cpu_context_aarch64,daif)==0x328,"cpu_context_aarch64.daif offset mismatch");
 #endif
 #endif
 #endif

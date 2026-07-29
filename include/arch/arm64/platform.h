@@ -26,6 +26,7 @@ extern void arm_data_sync_barrier(void);
 extern void arm_ins_sync_barrier(void);
 #if defined(HAVE_uintn_t)
 extern uintn_t arm_read_actlr(void);
+extern uintn_t arm_read_daif(void);
 extern uintn_t arm_read_cache_info(void);
 extern uintn_t arm_read_cnt_hctl(void);
 extern uintn_t arm_read_cpacr(void);
@@ -46,6 +47,7 @@ extern uintn_t arm_read_cntp_cval(void);
 extern uintn_t arm_read_cntv_cval(void);
 extern uintn_t arm_read_cntvoff(void);
 extern void arm_write_actlr(uintn_t);
+extern void arm_write_daif(uintn_t);
 extern void arm_write_cnt_hctl(uintn_t);
 extern void arm_write_cpacr(uintn_t);
 extern void arm_write_hcr(uintn_t);

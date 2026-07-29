@@ -36,6 +36,7 @@
 #include<kernel/filesystem.h>
 #include<kernel/vma.h>
 #include<kernel/task.h>
+#include<kernel/irq.h>
 #include<kernel/syscall.h>
 
 #define FMT_ADR "0x%016"FMT_H64
@@ -244,8 +245,26 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	return true;
 }
 
-void trap_handler(exception_type type,cpu_context*ctx){
-	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+/*
+ * Everything below the switch reads ESR and FAR, and the hardware only
+ * updates those on a *synchronous* exception. The vector reads them
+ * unconditionally, so on an interrupt they still hold whatever the last
+ * synchronous exception left there. Without this gate the first timer
+ * interrupt after any svc would be read as a repeat of that syscall and
+ * execute it a second time.
+ */
+static void trap_dispatch(exception_type type,cpu_context*ctx){
+	switch(type&EXC_TYPE_MASK){
+		case EXC_TYPE_IRQ:
+		case EXC_TYPE_FIQ:
+			irq_handle(ctx);
+			return;
+		case EXC_TYPE_SYNC:break;
+		// an SError carries no syndrome we can act on
+		default:
+			fatal_exception(type,ctx);
+			return;
+	}
 	if(proc_break(type,ctx))return;
 	// an svc from EL0 is a system call
 	if(syscall_handle(ctx))return;
@@ -259,4 +278,30 @@ void trap_handler(exception_type type,cpu_context*ctx){
 	// anything left that came from user mode kills the task, not the kernel
 	if(proc_user_fault(type,ctx))return;
 	fatal_exception(type,ctx);
+}
+
+/*
+ * The work that has to happen on the way back to EL0, whatever brought us
+ * into the kernel. The exception epilogue reloads every register from this
+ * context immediately before the eret, so a reschedule here resumes the task
+ * exactly where it left off.
+ *
+ * This is the only place schedule() may be called from the interrupt path:
+ * an interrupt handler sets need_resched and returns, and by the time we get
+ * here the handler has finished and no lock is held.
+ */
+static void exception_exit_to_user(cpu_context*ctx){
+	task*t;
+	(void)ctx;
+	while((t=task_current())&&t->need_resched){
+		t->need_resched=false;
+		schedule();
+	}
+}
+
+void trap_handler(exception_type type,cpu_context*ctx){
+	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+	trap_dispatch(type,ctx);
+	// everything below only applies on the way back out to user mode
+	if((type&EXC_EL_MASK)==EXC_EL_LOW)exception_exit_to_user(ctx);
 }

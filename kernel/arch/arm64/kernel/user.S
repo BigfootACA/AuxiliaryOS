@@ -33,11 +33,12 @@ DECL_ASM_FUNC(arch_enter_user)
 	msr sp_el0, x1
 
 	/*
-	 * SPSR: M[3:0]=0b0000 selects EL0t, and DAIF are all masked. There is
-	 * no interrupt controller yet, so leaving them unmasked would only
-	 * mean a stray interrupt in user mode hits the fatal path.
+	 * SPSR: M[3:0]=0b0000 selects EL0t and DAIF are all clear, so user mode
+	 * runs with interrupts enabled. That is what lets the timer preempt a
+	 * process that never makes a syscall, and Linux requires DAIF to be
+	 * clear in a user pstate for exactly the same reason.
 	 */
-	mov x2, #0x3c0
+	mov x2, #0x0
 	msr spsr_el1, x2
 
 	/*

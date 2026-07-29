@@ -195,7 +195,7 @@ static void test_pages(void){
 
 static void test_buddy_merge(void){
 	page*a,*b,*big;
-	size_t before=mm_page_free_count();
+	size_t after,before=mm_page_free_count();
 	/*
 	 * Split a block in two, free both halves, and check that a request for
 	 * the original size can be satisfied again. That only works if the two
@@ -216,9 +216,15 @@ static void test_buddy_merge(void){
 		check(false,"the halves did not merge back into a whole block");
 		return;
 	}
-	check(true,"freed buddies merge back into a larger block");
 	free_pages(big,4);
-	check(mm_page_free_count()==before,"merge test conserves pages");
+	/*
+	 * Sample before reporting anything. The logger allocates, so a
+	 * check() between the two samples can grow a slab by a page and make
+	 * a conserving allocator look like a leaking one.
+	 */
+	after=mm_page_free_count();
+	check(true,"freed buddies merge back into a larger block");
+	check(after==before,"merge test conserves pages");
 }
 
 static void test_slab(void){
@@ -386,8 +392,8 @@ static void test_vzalloc(void){
 
 static void test_vmalloc_many(void){
 	void*p[8];
-	size_t i,free_before=mm_page_free_count();
-	bool ok=true;
+	size_t i,after,free_before=mm_page_free_count();
+	bool ok=true,distinct=true;
 	// several live reservations must not overlap each other
 	for(i=0;i<ARRAYLEN(p);i++){
 		if(!(p[i]=vmalloc((i+1)*PAGE_SIZE))){
@@ -396,13 +402,18 @@ static void test_vmalloc_many(void){
 		}
 		memset(p[i],(int)i+1,(i+1)*PAGE_SIZE);
 	}
-	check(ok,"several reservations coexist");
 	if(ok)for(i=0;i<ARRAYLEN(p);i++)
 		if(*(unsigned char*)p[i]!=(unsigned char)(i+1))
-			ok=false;
-	check(ok,"reservations do not overlap");
+			distinct=false;
 	for(i=0;i<ARRAYLEN(p);i++)if(p[i])vfree(p[i]);
-	check(mm_page_free_count()==free_before,"freeing them all conserves pages");
+	/*
+	 * Sample before reporting, for the same reason as test_buddy_merge:
+	 * every check() logs, and the logger allocates.
+	 */
+	after=mm_page_free_count();
+	check(ok,"several reservations coexist");
+	check(distinct,"reservations do not overlap");
+	check(after==free_before,"freeing them all conserves pages");
 }
 
 static void test_vma(void){

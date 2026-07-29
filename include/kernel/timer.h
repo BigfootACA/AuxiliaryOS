@@ -17,6 +17,12 @@ extern bool timer_read_timespec(timespec*ts);
 #endif
 extern bool timer_is_initialized(void);
 #endif
+/*
+ * Start the scheduling tick on the calling cpu. Needs an interrupt
+ * controller, so it runs after one has been probed, and again on every
+ * secondary because the comparator and its interrupt are per cpu.
+ */
+extern void arch_timer_irq_init(void);
 #ifdef __cplusplus
 }
 #endif

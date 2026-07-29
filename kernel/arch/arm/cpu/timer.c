@@ -76,3 +76,7 @@ static void arm_timer_init(void){
 	);
 }
 KERNEL_CONSTRUCTOR(arm_timer_init);
+
+// no interrupt driven tick on this architecture yet
+void arch_timer_irq_init(void){
+}

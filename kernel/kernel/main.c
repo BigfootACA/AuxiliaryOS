@@ -32,6 +32,8 @@
 #include<kernel/reboot.h>
 #include<kernel/feature.h>
 #include<kernel/task.h>
+#include<kernel/irq.h>
+#include<kernel/timer.h>
 #include<kernel/driver/cpu.h>
 #include<kernel/driver/display.h>
 #include<config.h>
@@ -84,6 +86,7 @@ static int kernel_init_task(void*arg){
 	log_info("root filesystem contents:");
 	list_root();
 	sched_dump();
+	irq_dump();
 	/*
 	 * For automated runs the machine shuts itself down once init is done,
 	 * so a test harness does not have to guess how long a boot takes.
@@ -238,6 +241,13 @@ void secondary_main(cpu*c){
 
 	// initialize secondary cpu
 	cpus_init_secondary(c);
+
+	/*
+	 * This cpu's own part of the interrupt controller and its own timer:
+	 * both are per cpu state that the boot cpu's setup could not touch.
+	 */
+	irq_init_cpu();
+	arch_timer_irq_init();
 
 	// run tasks
 	kernel_runner(c);

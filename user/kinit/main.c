@@ -284,6 +284,39 @@ static void test_patterns(void){
 	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the pattern region");
 }
 
+/*
+ * Preemption.
+ *
+ * The child spins in pure user code and never makes a system call, so the
+ * only thing that can ever take the cpu away from it is a timer interrupt.
+ * The parent yields into it and then has to get the cpu back. On a
+ * cooperatively scheduled kernel this hangs forever, which is the point: it
+ * is the one test that cannot pass without real interrupts underneath.
+ */
+static void test_preempt(void){
+	intn_t pid;
+	volatile unsigned long spin=0;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork for the preemption test");
+		return;
+	}
+	if(pid==0){
+		// no syscalls in here, on purpose
+		for(;;)spin++;
+	}
+	// hand the cpu over deliberately, then require it back
+	syscall(SYS_SCHED_YIELD);
+	check(true,"the cpu comes back from a task that never yields");
+	/*
+	 * And again after doing some work of our own, to show it was not a
+	 * single lucky switch.
+	 */
+	for(spin=0;spin<100000;spin++);
+	syscall(SYS_SCHED_YIELD);
+	check(spin==100000,"a preempted loop resumes with its state intact");
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -326,6 +359,8 @@ int main(void){
 	test_patterns();
 	test_fork();
 	test_cow_via_syscall();
+	// last, because the child it leaves behind never exits
+	test_preempt();
 	printf("kinit: %d passed, %d failed\n",passed,failed);
 	return failed==0?0:1;
 }

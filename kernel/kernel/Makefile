@@ -10,6 +10,7 @@ target-kernel-kernel += $(O)/kernel/kernel/initdata.c.o
 target-kernel-kernel += $(O)/kernel/kernel/debugging.c.o
 target-kernel-kernel += $(O)/kernel/kernel/warning.c.o
 target-kernel-kernel += $(O)/kernel/kernel/spinlock.c.o
+target-kernel-kernel += $(O)/kernel/kernel/irq.c.o
 target-kernel-kernel += $(O)/kernel/kernel/feature.c.o
 target-kernel-kernel += $(O)/kernel/kernel/sleep.c.o
 target-kernel-kernel += $(O)/kernel/kernel/hello.cpp.o

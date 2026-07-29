@@ -18,6 +18,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
+#include<kernel/irq.h>
 #include<platform.h>
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
@@ -245,6 +246,18 @@ void sched_self_test(void){
 	// 15. yielding with nothing else runnable has to come straight back
 	task_yield();
 	check(task_current()!=NULL,"yielding with an empty run queue returns");
+
+	/*
+	 * 16. the tick is driven by a real timer interrupt, not by the idle
+	 * loop. Sleeping is the one thing that cannot make progress on its
+	 * own: if the count moves while this task is off the cpu, something
+	 * outside it is driving the clock.
+	 */
+	if(irq_is_ready()){
+		uint64_t irqs=irq_count();
+		task_msleep(50);
+		check(irq_count()>irqs,"interrupts arrive while a task sleeps");
+	}else check(false,"an interrupt controller is present");
 
 	sched_dump();
 	log_info(

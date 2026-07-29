@@ -247,6 +247,22 @@ expect_in "mm" "$LOGDIR/debug.log" \
 	'segment 0x[0-9a-f]+-0x[0-9a-f]+ rw-' \
 	"the ELF loader maps a writable segment"
 
+expect_in "irq" "$LOGDIR/all-smp1.log" \
+	'interrupt controller: gic-v2' \
+	"the interrupt controller is found and probed"
+expect_in "irq" "$LOGDIR/all-smp1.log" \
+	'scheduling tick at [0-9]+ Hz' \
+	"the generic timer drives a scheduling tick"
+expect_in "irq" "$LOGDIR/all-smp1.log" \
+	'irq 27 arm-timer: [1-9][0-9]* \(enabled\)' \
+	"timer interrupts actually arrive"
+expect_in "irq" "$LOGDIR/all-smp4.log" \
+	'[0-9]+ interrupts serviced, 0 spurious' \
+	"no interrupt goes unclaimed on four cpus"
+expect_in "irq" "$LOGDIR/plain.log" \
+	'pass: the cpu comes back from a task that never yields' \
+	"a user task that never yields is preempted"
+
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
 	"the memtester finds no bad memory"
