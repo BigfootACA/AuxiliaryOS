@@ -889,6 +889,218 @@ static void test_signal_preempted(void){
 	sigaction_raw(SIGTERM,&act,NULL);
 }
 
+/*
+ * Pipes. The first thing in this kernel that genuinely blocks, so this is
+ * also where a blocked reader gets interrupted by a signal.
+ */
+#define SYS_PIPE2 59
+#define O_NONBLOCK 00004000
+
+static void test_pipe(void){
+	int fds[2];
+	intn_t r;
+	char buff[64];
+	static const char text[]="through a pipe";
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe");
+		return;
+	}
+	check(fds[0]!=fds[1],"a pipe has two distinct ends");
+	check(
+		syscall(SYS_WRITE,fds[1],(uintn_t)text,sizeof(text))==(intn_t)sizeof(text),
+		"write into the pipe"
+	);
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))==(intn_t)sizeof(text),
+		"read it back out"
+	);
+	check(strcmp(buff,text)==0,"the bytes came through unchanged");
+	// the ends are one way only
+	check(syscall(SYS_READ,fds[1],(uintn_t)buff,4)<0,"the write end cannot be read");
+	check(syscall(SYS_WRITE,fds[0],(uintn_t)text,4)<0,"the read end cannot be written");
+	// and a pipe has no position at all
+	check(syscall(SYS_LSEEK,fds[0],0,SEEK_SET)<0,"a pipe cannot be seeked");
+	/*
+	 * Closing the write end has to turn a read into end of file rather
+	 * than blocking forever with nobody left to produce anything.
+	 */
+	check(syscall(SYS_CLOSE,fds[1],0,0,0,0,0)==0,"close the write end");
+	check(syscall(SYS_READ,fds[0],(uintn_t)buff,4)==0,"the read end sees end of file");
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	// a non blocking empty pipe reports EAGAIN instead of waiting
+	if(syscall(SYS_PIPE2,(uintn_t)fds,O_NONBLOCK,0,0,0,0)==0){
+		r=syscall(SYS_READ,fds[0],(uintn_t)buff,4);
+		check(r<0,"a non blocking read of an empty pipe fails");
+		syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+		syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+	}else check(false,"create a non blocking pipe");
+	// writing with no reader left is an error, and raises SIGPIPE
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)==0){
+		struct k_sigaction act;
+		memset(&act,0,sizeof(act));
+		act.handler=SIG_IGN;
+		sigaction_raw(13,&act,NULL);
+		syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+		check(
+			syscall(SYS_WRITE,fds[1],(uintn_t)text,4)<0,
+			"writing to a pipe nobody reads fails"
+		);
+		syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+		act.handler=SIG_DFL;
+		sigaction_raw(13,&act,NULL);
+	}else check(false,"create a pipe to orphan");
+}
+
+// a blocking read really blocks, and a child on the other end unblocks it
+static void test_pipe_blocking(void){
+	int fds[2];
+	char buff[16];
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe to block on");
+		return;
+	}
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		// sleep first, so the parent is genuinely asleep in read when this lands
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_WRITE,fds[1],(uintn_t)"woken",6);
+		syscall(SYS_EXIT,0);
+	}
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))==6,
+		"a blocked reader is woken by a write"
+	);
+	check(strcmp(buff,"woken")==0,"and gets what was written");
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+}
+
+// and a signal cuts a blocked read short with EINTR
+static void test_pipe_eintr(void){
+	int fds[2];
+	char buff[16];
+	struct k_sigaction act;
+	intn_t pid=syscall(SYS_GETPID);
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe to interrupt");
+		return;
+	}
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))<0,
+		"a signal interrupts a blocked pipe read"
+	);
+	check(sig_seen==SIGUSR1,"the handler ran before the read returned");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+}
+
+/*
+ * A file mapped into memory. The pages arrive through the fault handler
+ * reading the file, so this exercises the whole demand paging path with a
+ * backing object rather than zeroes.
+ */
+#define MAP_FILE 0x00
+
+static void test_mmap_file(void){
+	intn_t fd;
+	unsigned char*p;
+	size_t i;
+	bool ok=true;
+	// on the heap, a page of stack is more than the build allows
+	char*pattern=malloc(PAGE);
+	if(!pattern){
+		check(false,"allocate a pattern buffer");
+		return;
+	}
+	fd=do_open("/maptest.bin",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		free(pattern);
+		return;
+	}
+	// two pages of a recognisable pattern, plus a short tail
+	for(i=0;i<PAGE;i++)pattern[i]=(unsigned char)(i&0xFF);
+	syscall(SYS_WRITE,fd,(uintn_t)pattern,PAGE);
+	for(i=0;i<PAGE;i++)pattern[i]=(unsigned char)((i+1)&0xFF);
+	syscall(SYS_WRITE,fd,(uintn_t)pattern,PAGE);
+	syscall(SYS_WRITE,fd,(uintn_t)"tail",4);
+	p=(unsigned char*)syscall(
+		SYS_MMAP,0,3*PAGE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_FILE,(uintn_t)fd,0
+	);
+	if((intn_t)p<0||!p){
+		check(false,"map a file into memory");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		free(pattern);
+		return;
+	}
+	check(((uintptr_t)p%PAGE)==0,"a file mapping is page aligned");
+	for(i=0;i<PAGE;i++)if(p[i]!=(unsigned char)(i&0xFF))ok=false;
+	check(ok,"the first page holds the file's contents");
+	ok=true;
+	for(i=0;i<PAGE;i++)if(p[PAGE+i]!=(unsigned char)((i+1)&0xFF))ok=false;
+	check(ok,"the second page does too");
+	check(memcmp(p+2*PAGE,"tail",4)==0,"the partial last page is there");
+	// past the end of the file reads as zeroes rather than stale memory
+	ok=true;
+	for(i=4;i<PAGE;i++)if(p[2*PAGE+i]!=0)ok=false;
+	check(ok,"past the end of the file reads as zeroes");
+	/*
+	 * A private mapping is copy on write against the file: the write
+	 * lands in this process's copy and the file itself is untouched.
+	 */
+	p[0]=0xFE;
+	check(p[0]==0xFE,"a private file mapping is writable");
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	check(syscall(SYS_READ,fd,(uintn_t)pattern,1)==1,"read the file back");
+	check((unsigned char)pattern[0]==0,"the write did not reach the file");
+	/*
+	 * The mapping holds its own reference, so closing the descriptor must
+	 * not take the pages away.
+	 */
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close the descriptor");
+	ok=true;
+	for(i=1;i<PAGE;i++)if(p[i]!=(unsigned char)(i&0xFF))ok=false;
+	check(ok,"the mapping outlives the descriptor");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,3*PAGE)==0,"unmap it");
+	// a descriptor that is not open cannot be mapped
+	check(
+		syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,999,0)<0,
+		"mapping a bad descriptor fails"
+	);
+	// nor can a directory
+	if((fd=do_open("/",O_RDONLY|O_DIRECTORY))>=0){
+		check(
+			syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,(uintn_t)fd,0)<0,
+			"mapping a directory fails"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"open a directory to map");
+	// and an unaligned file offset is refused rather than silently rounded
+	if((fd=do_open("/maptest.bin",O_RDONLY))>=0){
+		check(
+			syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,(uintn_t)fd,1)<0,
+			"an unaligned file offset is refused"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the mapped file");
+	free(pattern);
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -941,6 +1153,10 @@ int main(void){
 	test_signal_segv();
 	test_signal_eintr();
 	test_signal_preempted();
+	test_pipe();
+	test_pipe_blocking();
+	test_pipe_eintr();
+	test_mmap_file();
 	test_fork();
 	test_cow_via_syscall();
 	// last, because the child it leaves behind never exits

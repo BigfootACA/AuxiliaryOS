@@ -82,6 +82,40 @@ int wait_queue_wait(wait_queue*wq){
 	return 0;
 }
 
+/*
+ * Sleep on wq while holding a lock of the caller's own, and take that lock
+ * again on the way back.
+ *
+ * This is what a condition guarded by something other than sched_lock needs.
+ * Registering on the queue happens under sched_lock while `guard` is still
+ * held, so a wake up from whoever changes the condition cannot slip in
+ * between the caller observing it and this task going to sleep. The lock
+ * order is guard then sched_lock, and a waker holding guard takes sched_lock
+ * the same way round.
+ *
+ * Returns EINTR when a signal is pending, either before sleeping or on
+ * waking, so a caller can report it without a second check of its own.
+ */
+int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
+	task*t;
+	if(unlikely(!wq||!guard))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	spinlock_lock(&sched_lock);
+	if(signal_pending(t)){
+		spinlock_unlock(&sched_lock);
+		return EINTR;
+	}
+	wait_queue_add_locked(wq,t);
+	spinlock_unlock(&sched_lock);
+	spinlock_unlock(guard);
+	schedule();
+	spinlock_lock(guard);
+	if(signal_pending(t))return EINTR;
+	return 0;
+}
+
 int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms){
 	task*t;
 	if(unlikely(!wq))RET(EINVAL);

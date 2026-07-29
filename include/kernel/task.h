@@ -247,7 +247,16 @@ extern noreturn void sched_idle_loop(void);
 #if defined(HAVE_wait_queue)
 // kernel/task/wait.c: block the current task on a wait queue
 extern int wait_queue_wait(wait_queue*wq);
-
+#if defined(HAVE_spinlock)
+/*
+ * Sleep on wq while holding a lock of the caller's own, releasing it for the
+ * duration and taking it again on the way back. Registering on the queue
+ * happens while that lock is still held, so a wake up cannot slip between
+ * the caller observing its condition and this task going to sleep. Returns
+ * EINTR when a signal is pending.
+ */
+extern int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard);
+#endif
 // kernel/task/wait.c: block on a wait queue with a millisecond timeout
 extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);
 

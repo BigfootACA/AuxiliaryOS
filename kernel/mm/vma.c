@@ -342,10 +342,20 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	memzero(dst,PAGE_SIZE);
 	if(a->backing){
 		off=(size_t)a->offset+(va-a->start);
-		// a short read is a hole, the rest of the page stays zero
+		/*
+		 * file_pread reports a short read as EIO, and the last page of
+		 * a file legitimately is short, so fall back to a plain read
+		 * for that case. Both leave the handle's position alone: the
+		 * region shares its backing handle with whatever descriptor
+		 * the process mapped it through, and dragging that position
+		 * around on every fault would be visible to the program.
+		 */
 		if(file_pread(a->backing,(off_t)off,dst,PAGE_SIZE)!=0){
-			file_set_pos(a->backing,(off_t)off);
-			file_read(a->backing,dst,PAGE_SIZE,&got);
+			off_t saved=0;
+			if(file_get_pos(a->backing,&saved)!=0)saved=0;
+			if(file_set_pos(a->backing,(off_t)off)==0)
+				file_read(a->backing,dst,PAGE_SIZE,&got);
+			file_set_pos(a->backing,saved);
 		}
 	}
 	r=mmu_map_virt_to_phy(

@@ -29,6 +29,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
 #include<kernel/fd.h>
+#include<kernel/pipe.h>
 #include<kernel/cpio.h>
 #include<kernel/reboot.h>
 #include<kernel/feature.h>
@@ -213,6 +214,9 @@ void kernel_main(void){
 
 	// and the console pseudo filesystem, which backs descriptors 0, 1 and 2
 	console_file_init();
+
+	// and the pipe one, which nothing mounts and only pipe2 can reach
+	pipe_init();
 
 	// mount the in kernel filesystem as the root
 	if(unlikely((r=kifs_init())!=0))

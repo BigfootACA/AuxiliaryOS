@@ -26,6 +26,7 @@
 #include<kernel/initdata.h>
 #include<kernel/syscall.h>
 #include<kernel/elf_load.h>
+#include<kernel/fd.h>
 #include<config.h>
 
 static uint64_t syscalls=0;
@@ -119,21 +120,54 @@ static uint32_t prot_of(uintn_t prot){
 }
 
 static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn_t fd,uintn_t off){
+	int r;
 	mm_struct*mm;
+	file*backing=NULL;
 	uint32_t vmflags=0;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0)return -EINVAL;
-	// only anonymous mappings for now, there is no descriptor table yet
-	if(!has_bit(flags,MAP_ANONYMOUS))return -ENODEV;
-	(void)fd;(void)off;
-	vmflags|=VM_ANON;
+	if(has_bit(flags,MAP_ANONYMOUS)){
+		vmflags|=VM_ANON;
+	}else{
+		/*
+		 * A file backed mapping. The region holds a reference of its
+		 * own, independent of the descriptor, so closing the fd does
+		 * not unmap anything: mm_populate_page reads through it on
+		 * every fault and free_area releases it.
+		 */
+		if(!(backing=fd_get((int)fd)))return -EBADF;
+		if(backing->type==FILE_FOLDER){
+			file_unref(backing);
+			return -ENODEV;
+		}
+		if(!has_bit(backing->flags,FILE_READ)){
+			file_unref(backing);
+			return -EACCES;
+		}
+		// a shared writable mapping would have to write back, and cannot yet
+		if(has_bit(flags,MAP_SHARED)&&has_bit(prot,PROT_WRITE)&&
+		   !has_bit(backing->flags,FILE_WRITE)){
+			file_unref(backing);
+			return -EACCES;
+		}
+		if(off%PAGE_SIZE){
+			file_unref(backing);
+			return -EINVAL;
+		}
+	}
 	vmflags|=has_bit(flags,MAP_SHARED)?VM_SHARED:VM_PRIVATE;
 	if(has_bit(flags,MAP_FIXED))vmflags|=VM_FIXED;
 	else{
 		// let the address space pick, using the caller's hint if it fits
-		if(!(addr=mm_find_free_area(mm,addr,len)))return -ENOMEM;
+		if(!(addr=mm_find_free_area(mm,addr,len))){
+			if(backing)file_unref(backing);
+			return -ENOMEM;
+		}
 	}
-	if(mm_map_area(mm,addr,len,prot_of(prot),vmflags,NULL,0)!=0)return -ENOMEM;
+	r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
+	// mm_map_area took its own reference, so ours goes back either way
+	if(backing)file_unref(backing);
+	if(r!=0)return -ENOMEM;
 	// nothing is mapped yet, the pages arrive as the caller touches them
 	return (intn_t)round_down(addr,PAGE_SIZE);
 }

@@ -1,0 +1,271 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Pipes
+ *
+ * A pipe is an ordinary fs_driver rather than a special case in the
+ * descriptor layer. The two ends are two file handles sharing one struct
+ * pipe, told apart by FILE_READ and FILE_WRITE in file.flags, so refcounting,
+ * file_unref, dup, fork and close all work on a pipe without knowing it is
+ * one. The filesystem is anonymous: it is never mounted and no path resolves
+ * to it, so pipe2 is the only way to get a handle on one.
+ *
+ * This is also the first user visible blocking path in the kernel, which is
+ * why it is where interruptible waiting gets exercised: a reader blocked on
+ * an empty pipe must come back with EINTR when a signal arrives.
+ *
+ */
+
+#define TAG "pipe"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/spinlock.h>
+#include<kernel/context.h>
+#include<kernel/filesystem.h>
+#include<kernel/task.h>
+#include<kernel/signal.h>
+#include<kernel/fd.h>
+#include<kernel/pipe.h>
+
+// one page, the same as Linux's minimum and enough for PIPE_BUF atomicity
+#define PIPE_SIZE PAGE_SIZE
+
+struct pipe{
+	spinlock lock;
+	// how many file handles still refer to this pipe, 2 when both ends live
+	int refcnt;
+	int readers;
+	int writers;
+	// a ring: head is where the next byte is written, tail where it is read
+	size_t head,tail,used;
+	char*buf;
+	wait_queue rwait;
+	wait_queue wwait;
+};
+
+static filesystem*pipe_fs=NULL;
+
+static struct pipe*pipe_new(void){
+	struct pipe*p;
+	if(unlikely(!(p=zalloc(sizeof(struct pipe)))))EPRET(ENOMEM);
+	if(unlikely(!(p->buf=mm_mem_alloc(PIPE_SIZE)))){
+		free(p);
+		EPRET(ENOMEM);
+	}
+	p->lock=(spinlock)spinlock_initiator;
+	p->rwait=(wait_queue)wait_queue_initiator("pipe-read");
+	p->wwait=(wait_queue)wait_queue_initiator("pipe-write");
+	p->refcnt=0;
+	return p;
+}
+
+/*
+ * Called with the pipe lock held, and returns having dropped it. The last
+ * handle to go frees the buffer.
+ */
+static void pipe_put_locked(struct pipe*p){
+	int left=--p->refcnt;
+	spinlock_unlock(&p->lock);
+	if(left>0)return;
+	mm_mem_free(p->buf);
+	free(p);
+}
+
+static int pipe_close(file*fo){
+	struct pipe*p;
+	if(unlikely(!fo||!(p=fo->userdata)))return 0;
+	fo->userdata=NULL;
+	spinlock_lock(&p->lock);
+	if(has_bit(fo->flags,FILE_READ)&&p->readers>0)p->readers--;
+	if(has_bit(fo->flags,FILE_WRITE)&&p->writers>0)p->writers--;
+	/*
+	 * Wake both sides. A reader waiting on a pipe whose last writer just
+	 * left has to see end of file, and a writer waiting on a pipe whose
+	 * last reader left has to see EPIPE; neither will ever be woken by
+	 * data again.
+	 */
+	wait_queue_wake_all(&p->rwait);
+	wait_queue_wake_all(&p->wwait);
+	pipe_put_locked(p);
+	return 0;
+}
+
+/*
+ * Block on one of the pipe's queues. wait_queue_wait_guarded registers this
+ * task while the pipe lock is still held, so a wake up from the other end
+ * cannot slip between observing the condition and going to sleep, and it
+ * reports EINTR when a signal arrives instead of data.
+ */
+static int pipe_wait(struct pipe*p,wait_queue*wq){
+	return wait_queue_wait_guarded(wq,&p->lock);
+}
+
+static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
+	int r=0;
+	size_t got=0,chunk;
+	char*dst=buff;
+	struct pipe*p;
+	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
+	if(reads)*reads=0;
+	if(unlikely(to_read==0))return 0;
+	spinlock_lock(&p->lock);
+	while(p->used==0){
+		// no data and nobody left to produce any is end of file, not an error
+		if(p->writers==0)goto done;
+		if(has_bit(fo->flags,FILE_NONBLOCK)){
+			r=EAGAIN;
+			goto done;
+		}
+		if((r=pipe_wait(p,&p->rwait))!=0)goto done;
+	}
+	/*
+	 * A read takes whatever is there rather than waiting for the full
+	 * request, which is what makes a pipe usable as a stream.
+	 */
+	while(got<to_read&&p->used>0){
+		chunk=MIN(to_read-got,PIPE_SIZE-p->tail);
+		if(chunk>p->used)chunk=p->used;
+		memcpy(dst+got,p->buf+p->tail,chunk);
+		p->tail=(p->tail+chunk)%PIPE_SIZE;
+		p->used-=chunk;
+		got+=chunk;
+	}
+	done:
+	spinlock_unlock(&p->lock);
+	// space came free, so a blocked writer can make progress
+	if(got>0)wait_queue_wake_all(&p->wwait);
+	if(reads)*reads=got;
+	// bytes that did reach the caller count, whatever happened after them
+	if(got>0)return 0;
+	return r==0?0:SETERR(r);
+}
+
+static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+	int r=0;
+	size_t put=0,chunk,space;
+	const char*src=buff;
+	struct pipe*p;
+	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
+	if(writes)*writes=0;
+	if(unlikely(to_write==0))return 0;
+	spinlock_lock(&p->lock);
+	while(put<to_write){
+		/*
+		 * Writing to a pipe nobody is reading is EPIPE, and on a real
+		 * system also SIGPIPE. Both, in that order: the signal is what
+		 * ends a program that ignores the return value.
+		 */
+		if(p->readers==0){
+			r=EPIPE;
+			break;
+		}
+		if(p->used>=PIPE_SIZE){
+			if(has_bit(fo->flags,FILE_NONBLOCK)){
+				r=EAGAIN;
+				break;
+			}
+			if((r=pipe_wait(p,&p->wwait))!=0)break;
+			continue;
+		}
+		space=MIN(PIPE_SIZE-p->used,PIPE_SIZE-p->head);
+		chunk=MIN(to_write-put,space);
+		memcpy(p->buf+p->head,src+put,chunk);
+		p->head=(p->head+chunk)%PIPE_SIZE;
+		p->used+=chunk;
+		put+=chunk;
+	}
+	spinlock_unlock(&p->lock);
+	if(put>0)wait_queue_wake_all(&p->rwait);
+	if(writes)*writes=put;
+	if(put>0)return 0;
+	if(r==EPIPE)signal_raise(SIGPIPE,SI_KERNEL,0);
+	return r==0?0:SETERR(r);
+}
+
+// a pipe has no position, which is what makes lseek on one fail correctly
+static int pipe_set_pos(file*fo,off_t pos){
+	(void)fo;(void)pos;
+	RET(ESPIPE);
+}
+
+static int pipe_get_pos(file*fo,off_t*pos){
+	(void)fo;
+	if(pos)*pos=0;
+	RET(ESPIPE);
+}
+
+static int pipe_get_size(file*fo,size_t*size){
+	(void)fo;
+	if(size)*size=0;
+	RET(ESPIPE);
+}
+
+static fs_driver pipe_driver={
+	.name       = "pipefs",
+	.fs_read    = pipe_read,
+	.fs_write   = pipe_write,
+	.fs_close   = pipe_close,
+	.fs_set_pos = pipe_set_pos,
+	.fs_get_pos = pipe_get_pos,
+	.fs_get_size = pipe_get_size,
+};
+
+void pipe_init(void){
+	if(unlikely(pipe_fs))return;
+	if(unlikely(!(pipe_fs=filesystem_new()))){
+		log_error("cannot create the pipe filesystem: %s",strerr);
+		return;
+	}
+	pipe_fs->drv=&pipe_driver;
+	strlcpy(pipe_fs->name,"pipefs",sizeof(pipe_fs->name));
+}
+
+static file*pipe_end(struct pipe*p,file_flag flag){
+	file*f;
+	if(unlikely(!(f=file_new())))return NULL;
+	strlcpy(f->name,has_bit(flag,FILE_READ)?"pipe:read":"pipe:write",sizeof(f->name));
+	f->type=FILE_NORMAL;
+	f->mode=S_IRUSR|S_IWUSR;
+	f->flags=flag;
+	f->userdata=p;
+	f->fs=filesystem_ref(pipe_fs);
+	p->refcnt++;
+	if(has_bit(flag,FILE_READ))p->readers++;
+	if(has_bit(flag,FILE_WRITE))p->writers++;
+	return f;
+}
+
+int pipe_create(file**read_end,file**write_end,file_flag extra){
+	struct pipe*p;
+	file*rd,*wr;
+	if(unlikely(!read_end||!write_end))RET(EINVAL);
+	*read_end=*write_end=NULL;
+	if(unlikely(!pipe_fs))RET(ENODEV);
+	if(unlikely(!(p=pipe_new())))RET(ENOMEM);
+	if(unlikely(!(rd=pipe_end(p,FILE_READ|extra)))){
+		mm_mem_free(p->buf);
+		free(p);
+		RET(ENOMEM);
+	}
+	if(unlikely(!(wr=pipe_end(p,FILE_WRITE|extra)))){
+		// releasing the read end takes the pipe with it
+		file_unref(rd);
+		RET(ENOMEM);
+	}
+	*read_end=rd,*write_end=wr;
+	return 0;
+}

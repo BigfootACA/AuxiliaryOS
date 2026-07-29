@@ -304,6 +304,29 @@ expect_in "signal" "$LOGDIR/plain.log" \
 	'pass: a signal reaches a process spinning in user mode' \
 	"a signal reaches a process that never enters the kernel"
 
+expect_in "pipe" "$LOGDIR/plain.log" \
+	'pass: the bytes came through unchanged' \
+	"a pipe carries bytes between its two ends"
+expect_in "pipe" "$LOGDIR/plain.log" \
+	'pass: a blocked reader is woken by a write' \
+	"a blocking pipe read really blocks and is woken"
+expect_in "pipe" "$LOGDIR/plain.log" \
+	'pass: a signal interrupts a blocked pipe read' \
+	"a signal interrupts a blocked pipe read"
+expect_in "pipe" "$LOGDIR/plain.log" \
+	'pass: the read end sees end of file' \
+	"closing the write end gives the reader end of file"
+
+expect_in "mmap" "$LOGDIR/plain.log" \
+	'pass: the first page holds the file.s contents' \
+	"a file maps into memory and faults its pages in"
+expect_in "mmap" "$LOGDIR/plain.log" \
+	'pass: the write did not reach the file' \
+	"a private file mapping is copy on write against the file"
+expect_in "mmap" "$LOGDIR/plain.log" \
+	'pass: the mapping outlives the descriptor' \
+	"a mapping holds its own reference on the file"
+
 expect_in "memtest" "$LOGDIR/memtest.log" \
 	'kernel memory test done: [0-9]+ passed, 0 failed, 0 bad words' \
 	"the memtester finds no bad memory"

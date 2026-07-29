@@ -31,6 +31,7 @@
 #include<kernel/initdata.h>
 #include<kernel/syscall.h>
 #include<kernel/fd.h>
+#include<kernel/pipe.h>
 
 // the address space of the calling task, NULL when it has none
 static mm_struct*syscall_mm(void){
@@ -432,6 +433,40 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 	return (intn_t)done;
 }
 
+// ---------------------------------------------------------------- pipes
+
+static intn_t sys_pipe2(uintn_t fds,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r,out[2];
+	mm_struct*mm;
+	file*rd=NULL,*wr=NULL;
+	uint32_t fdflags=has_bit(flags,O_CLOEXEC)?FD_CLOEXEC:0;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_mm()))return -EFAULT;
+	if((r=pipe_create(&rd,&wr,has_bit(flags,O_NONBLOCK)?FILE_NONBLOCK:0))!=0)
+		return -r;
+	if((out[0]=fd_install(rd,0,fdflags))<0){
+		file_unref(rd);
+		file_unref(wr);
+		return out[0];
+	}
+	if((out[1]=fd_install(wr,0,fdflags))<0){
+		fd_close(out[0]);
+		file_unref(wr);
+		return out[1];
+	}
+	/*
+	 * Handing the numbers back can fail on a bad pointer, and by then the
+	 * descriptors exist. Close them rather than leaking two into a process
+	 * that never learned their numbers.
+	 */
+	if(mm_copy_to_user(mm,fds,out,sizeof(out))!=0){
+		fd_close(out[0]);
+		fd_close(out[1]);
+		return -EFAULT;
+	}
+	return 0;
+}
+
 // ---------------------------------------------------------------- table
 
 REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);
@@ -446,3 +481,4 @@ REGISTER_SYSCALL(dup,SYS_dup,"dup",sys_dup);
 REGISTER_SYSCALL(dup3,SYS_dup3,"dup3",sys_dup3);
 REGISTER_SYSCALL(fcntl,SYS_fcntl,"fcntl",sys_fcntl);
 REGISTER_SYSCALL(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
+REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);
