@@ -153,8 +153,8 @@ static size_t log_gen_string(log_rec*item,char*buff,size_t len){
 	buff[0]=0;
 	if(unlikely(!log_check_item(item)))return 0;
 	if(has_flag(features,LOG_FEATURE_SHOW_TIME))snlprintf(
-		buff,len-1,"[%5"FMT_U64".%06"FMT_U64"] ",
-		item->time.sec,item->time.usec
+		buff,len-1,"[%5"FMT_64".%06"FMT_64"] ",
+		item->time.tv_sec,item->time.tv_nsec/1000
 	);
 	if(has_flag(features,LOG_FEATURE_SHOW_LEVEL))snlprintf(
 		buff,len-1,"%s: ",

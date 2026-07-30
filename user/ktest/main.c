@@ -88,6 +88,11 @@
 #define SYS_RT_SIGPROCMASK 135
 #define SYS_RT_SIGPENDING  136
 #define SYS_NANOSLEEP      101
+#define SYS_CLOCK_GETTIME  113
+
+#define CLOCK_REALTIME  0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_BOOTTIME  7
 
 #define SIGUSR1 10
 #define SIGSEGV 11
@@ -167,6 +172,32 @@ static void test_basic(void){
 	check(
 		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
 		"strtoll saturates overflow and consumes every digit"
+	);
+}
+
+static void test_clock(void){
+	struct kernel_timespec{int64_t tv_sec,tv_nsec;}real,mono,boot;
+	intn_t r;
+	r=syscall(SYS_CLOCK_GETTIME,CLOCK_MONOTONIC,(uintn_t)&mono,0,0,0,0);
+	check(
+		r==0&&mono.tv_sec>=0&&mono.tv_nsec>=0&&mono.tv_nsec<1000000000L,
+		"clock_gettime reports valid monotonic time"
+	);
+	r=syscall(SYS_CLOCK_GETTIME,CLOCK_BOOTTIME,(uintn_t)&boot,0,0,0,0);
+	check(
+		r==0&&(boot.tv_sec>mono.tv_sec||
+		(boot.tv_sec==mono.tv_sec&&boot.tv_nsec>=mono.tv_nsec)),
+		"CLOCK_BOOTTIME advances with the monotonic clock"
+	);
+	r=syscall(SYS_CLOCK_GETTIME,CLOCK_REALTIME,(uintn_t)&real,0,0,0,0);
+	check(
+		r==0&&real.tv_sec>1609459200LL&&
+		real.tv_nsec>=0&&real.tv_nsec<1000000000L,
+		"CLOCK_REALTIME is anchored to the platform RTC"
+	);
+	check(
+		syscall(SYS_CLOCK_GETTIME,99,(uintn_t)&real,0,0,0,0)==-EINVAL,
+		"clock_gettime rejects an unknown clock id"
 	);
 }
 
@@ -1309,6 +1340,9 @@ static void test_shell_toolbox(void){
 		"cp /tmp/tbox/link /tmp/tbox/followed || exit 29; "
 		"cp -R /tmp/tbox/dir /tmp/tbox/clone || exit 24; "
 		"touch /tmp/tbox/touched || exit 25; "
+		"mkdir /tmp/tbox/columns; "
+		"touch /tmp/tbox/columns/a /tmp/tbox/columns/bb /tmp/tbox/columns/ccc "
+		"/tmp/tbox/columns/dddd /tmp/tbox/columns/.hidden; "
 		"{ "
 		"basename /a/b.txt .txt; dirname /a/b/; "
 		"cat /tmp/tbox/a | head -n 1; tail -n 1 /tmp/tbox/a; "
@@ -1318,6 +1352,11 @@ static void test_shell_toolbox(void){
 		"grep -E 'alpha|none' /tmp/tbox/a; grep -e none -e beta /tmp/tbox/a; "
 		"seq 2 2 6; printf '%s:%04d:%b\\n' ok 7 'x\\ty'; /bin/echo -e 'a\\tb'; "
 		"env -i A=B PATH=/bin env; ls -1 /tmp/tbox/clone; ls -l /tmp/tbox/clone | head -n 1; "
+		"ls -w 12 /tmp/tbox/columns; ls -1 /tmp/tbox/columns; "
+		"ls -l /tmp/tbox/columns | wc -l; "
+		"ls --format=single-column --almost-all /tmp/tbox/columns; "
+		"ls --format=single-column --all /tmp/tbox/columns | head -n 2; "
+		"ls --directory --classify -- /tmp/tbox/columns; "
 		"cd /tmp/tbox && /bin/pwd; cd /; uname -s; kill -l 9; ps | head -n 1; "
 		"head -n 1 /tmp/tbox/a /tmp/tbox/clone/moved; "
 		"ls /tmp/tbox/a /tmp/tbox/clone; "
@@ -1331,11 +1370,14 @@ static void test_shell_toolbox(void){
 		"        2        3       17 /tmp/tbox/a\n"
 		"dir/moved\nsymbolic link 9 777\nregular file\nalpha\nbeta words\n"
 		"2\n4\n6\nok:0007:x\ty\na\tb\n"
-		"A=B\nPATH=/bin\nmoved\nsub\ntotal 1\n/tmp/tbox\nBigfootOS\nKILL\n"
+		"A=B\nPATH=/bin\nmoved\nsub\ntotal 1\n"
+		"a     ccc\nbb    dddd\na\nbb\nccc\ndddd\n5\n"
+		".hidden\na\nbb\nccc\ndddd\n.\n..\n/tmp/tbox/columns/\n"
+		"/tmp/tbox\nBigfootOS\nKILL\n"
 		"  PID USER       TIME COMMAND\n"
 		"==> /tmp/tbox/a <==\nalpha\n\n"
 		"==> /tmp/tbox/clone/moved <==\nalpha\n"
-		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved\nsub\n";
+		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved  sub\n";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-sh",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	char buf[1024];int fd,status=0;intn_t pid,n;
@@ -1492,9 +1534,128 @@ static void test_toolbox_extended(void){
 	}
 }
 
+static void test_toolbox_long_options_time(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox3; mkdir -p /tmp/tbox3 || exit 74; "
+		"{ "
+		"printf 'Alpha:beta\\nBeta:x\\n' | grep -in -e beta; "
+		"printf 'one:two\\n' | cut -d: -f2; "
+		"printf 'a\\nb\\n' | head -n 1; printf abc | tail -c 2; echo; "
+		"printf 'a\\nb\\n' | wc -l; seq -s, 1 3; "
+		"printf foo | base64 -w0; echo; printf 'a\\na\\n' | uniq -c; "
+		"printf 'x\\n' | nl -ba -v2 -i3 -w2 -s:; uname -s; "
+		"} > /tmp/tbox3/options-short; "
+		"{ "
+		"printf 'Alpha:beta\\nBeta:x\\n' | grep --ignore-case --line-number --regexp=beta; "
+		"printf 'one:two\\n' | cut --delimiter=: --fields=2; "
+		"printf 'a\\nb\\n' | head --lines=1; printf abc | tail --bytes=2; echo; "
+		"printf 'a\\nb\\n' | wc --lines; seq --separator=, 1 3; "
+		"printf foo | base64 --wrap=0; echo; printf 'a\\na\\n' | uniq --count; "
+		"printf 'x\\n' | nl --body-numbering=a --starting-line-number=2 "
+		"--line-increment=3 --number-width=2 --number-separator=:; uname --kernel-name; "
+		"} > /tmp/tbox3/options-long; "
+		"cmp --silent /tmp/tbox3/options-short /tmp/tbox3/options-long || { "
+		"echo short-options:; cat /tmp/tbox3/options-short; "
+		"echo long-options:; cat /tmp/tbox3/options-long; exit 75; }; "
+		"echo --count | grep --quiet --regexp --count || exit 75; "
+		"mkdir --parents --mode=755 /tmp/tbox3/long/dir || exit 76; "
+		"truncate --size=4 /tmp/tbox3/long/file || exit 77; "
+		"stat --format='%s' /tmp/tbox3/long/file > /tmp/tbox3/size; "
+		"printf '4\\n' > /tmp/tbox3/size.expected; "
+		"cmp --silent /tmp/tbox3/size /tmp/tbox3/size.expected || exit 78; "
+		"ln --symbolic --force file /tmp/tbox3/long/link || exit 79; "
+		"readlink --no-newline /tmp/tbox3/long/link > /tmp/tbox3/link; "
+		"printf file > /tmp/tbox3/link.expected; "
+		"cmp --silent /tmp/tbox3/link /tmp/tbox3/link.expected || exit 80; "
+		"date --utc --date=@0 '+%F %T %Z' > /tmp/tbox3/date; "
+		"printf '1970-01-01 00:00:00 UTC\\n' > /tmp/tbox3/date.expected; "
+		"cmp --silent /tmp/tbox3/date /tmp/tbox3/date.expected || exit 81; "
+		"date --utc --iso-8601=seconds --date=@0 > /tmp/tbox3/date-iso; "
+		"printf '1970-01-01T00:00:00+00:00\\n' > /tmp/tbox3/date-iso.expected; "
+		"cmp --silent /tmp/tbox3/date-iso /tmp/tbox3/date-iso.expected || exit 82; "
+		"date +%s > /tmp/tbox3/date-now; read epoch < /tmp/tbox3/date-now; "
+		"[ \"$epoch\" -gt 1609459200 ] || exit 83; "
+		"uptime > /tmp/tbox3/uptime; uptime --pretty > /tmp/tbox3/uptime-pretty; "
+		"uptime --since > /tmp/tbox3/uptime-since || exit 84; "
+		"[ -s /tmp/tbox3/uptime ] && [ -s /tmp/tbox3/uptime-pretty ] "
+		"&& [ -s /tmp/tbox3/uptime-since ] || exit 85";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-options",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-options",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the long-option and time regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"long options, date and uptime match expected behavior");
+	if(n==pid&&status!=0)printf(
+		"long-option/time script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_added_applets(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
+		"printf '10\\n2\\n' > /tmp/tbox4/numbers; "
+		"printf 'a\\nb\\n' > /tmp/tbox4/left; "
+		"printf '1\\n2\\n' > /tmp/tbox4/right; "
+		"{ "
+		"printf 'b\\na\\n' | sort; "
+		"sort --numeric-sort /tmp/tbox4/numbers; "
+		"paste --delimiters=: /tmp/tbox4/left /tmp/tbox4/right; "
+		"printf abcdef | fold --width=3; echo; "
+		"printf '\\001hello\\002world\\n' | strings --bytes=5; "
+		"printf 'one\\ntwo\\n' | tac; "
+		"} > /tmp/tbox4/actual || exit 91; "
+		"printf 'a\\nb\\n2\\n10\\na:1\\nb:2\\nabc\\ndef\\nhello\\nworld\\ntwo\\none\\n' "
+		"> /tmp/tbox4/expected; "
+		"cmp --silent /tmp/tbox4/actual /tmp/tbox4/expected || { "
+		"echo added-applets:; cat /tmp/tbox4/actual; exit 92; }; "
+		"pstree --show-pids 1 | grep -F '(1)' > /dev/null || exit 93; "
+		"timeout 1 true || exit 94; "
+		"timeout 0 false; [ $? -eq 1 ] || exit 95; "
+		"timeout 1 no-such-command 2>/dev/null; [ $? -eq 127 ] || exit 96; "
+		"timeout --signal=KILL 0.01 sleep 1; [ $? -eq 137 ] || exit 97";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-added-applets",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-added",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the added-applet regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"added toolbox applets match BusyBox-compatible behavior");
+	if(n==pid&&status!=0)printf(
+		"added-applet script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 int main(void){
 	printf("ktest: userspace is running\n");
 	test_basic();
+	test_clock();
 	test_write();
 	test_ident();
 	test_heap();
@@ -1509,6 +1670,8 @@ int main(void){
 	test_linux_devices();
 	test_shell_toolbox();
 	test_toolbox_extended();
+	test_toolbox_long_options_time();
+	test_toolbox_added_applets();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

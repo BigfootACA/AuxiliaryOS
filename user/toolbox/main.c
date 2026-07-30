@@ -20,10 +20,12 @@ static const applet applets[]={
 	{"cp",cp_main},
 	{"crc32",crc32_main},
 	{"cut",cut_main},
+	{"date",date_main},
 	{"dirname",dirname_main},
 	{"echo",echo_main},
 	{"env",env_main},
 	{"false",false_main},
+	{"fold",fold_main},
 	{"getty",getty_main},
 	{"grep",grep_main},
 	{"head",head_main},
@@ -38,10 +40,12 @@ static const applet applets[]={
 	{"mv",mv_main},
 	{"nl",nl_main},
 	{"nohup",nohup_main},
+	{"paste",paste_main},
 	{"pidof",pidof_main},
 	{"printf",printf_main},
 	{"printenv",printenv_main},
 	{"ps",ps_main},
+	{"pstree",pstree_main},
 	{"pwd",pwd_main},
 	{"readlink",readlink_main},
 	{"rev",rev_main},
@@ -50,7 +54,10 @@ static const applet applets[]={
 	{"seq",seq_main},
 	{"setsid",setsid_main},
 	{"sleep",sleep_main},
+	{"sort",sort_main},
 	{"stat",stat_main},
+	{"strings",strings_main},
+	{"tac",tac_main},
 	{"tail",tail_main},
 	{"tee",tee_main},
 	{"test",test_main},
@@ -58,10 +65,12 @@ static const applet applets[]={
 	{"touch",touch_main},
 	{"tr",tr_main},
 	{"truncate",truncate_main},
+	{"timeout",timeout_main},
 	{"true",true_main},
 	{"uname",uname_main},
 	{"uniq",uniq_main},
 	{"unlink",unlink_main},
+	{"uptime",uptime_main},
 	{"usleep",usleep_main},
 	{"wc",wc_main},
 	{"which",which_main},
@@ -93,8 +102,16 @@ int main(int argc,char**argv){
 		argc--;
 	}
 	applet_name=name;
-	for(i=0;i<ARRAY_SIZE(applets);i++)
-		if(!strcmp(name,applets[i].name))return applets[i].fn(argc,argv);
+	for(i=0;i<ARRAY_SIZE(applets);i++)if(!strcmp(name,applets[i].name)){
+		char**expanded=NULL;
+		int expanded_argc,status;
+		if(expand_long_options(
+			name,argc,argv,&expanded_argc,&expanded
+		)<0){perror_msg(NULL);return 1;}
+		status=applets[i].fn(expanded_argc,expanded?:argv);
+		free(expanded);
+		return status;
+	}
 	error_msg("unknown applet '%s'",name);
 	return 127;
 }

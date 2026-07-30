@@ -178,10 +178,21 @@ static int parse_killall_options(
 	int i=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
 		const char*arg=argv[i];
+		const char*value;
 		int number;
 		if(option_end(arg)){i++;break;}
 		if(!strcmp(arg,"-q")){*quiet=true;i++;continue;}
 		if(!strcmp(arg,"-l"))return list_signal_names()==0?1:-1;
+		if(!strncmp(arg,"-s",2)){
+			value=arg+2;
+			if(!*value&&++i<argc)value=argv[i];
+			if(!*value){error_msg("option requires an argument -- 's'");return -1;}
+			number=signal_number(value);
+			if(number<0){error_msg("bad signal name '%s'",value);return -1;}
+			*sig=number;
+			i++;
+			continue;
+		}
 		number=signal_number(arg+1);
 		if(number<0){error_msg("bad signal name '%s'",arg+1);return -1;}
 		*sig=number;

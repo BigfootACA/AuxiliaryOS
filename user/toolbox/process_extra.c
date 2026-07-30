@@ -1,0 +1,293 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"toolbox.h"
+
+#define TASK_LIMIT 128
+
+typedef struct process_task{
+	int64_t pid,ppid,pgid,sid;
+	int32_t state,reserved;
+	char name[32];
+}process_task;
+
+typedef struct timeout_signal{
+	const char*name;
+	int number;
+}timeout_signal;
+
+static const timeout_signal timeout_signals[]={
+	{"HUP",SIGHUP},{"INT",SIGINT},{"QUIT",SIGQUIT},{"ILL",SIGILL},
+	{"TRAP",SIGTRAP},{"ABRT",SIGABRT},{"BUS",SIGBUS},{"FPE",SIGFPE},
+	{"KILL",SIGKILL},{"USR1",SIGUSR1},{"SEGV",SIGSEGV},
+	{"USR2",SIGUSR2},{"PIPE",SIGPIPE},{"ALRM",SIGALRM},
+	{"TERM",SIGTERM},{"CHLD",SIGCHLD},{"CONT",SIGCONT},
+	{"STOP",SIGSTOP},{"TSTP",SIGTSTP},{"TTIN",SIGTTIN},
+	{"TTOU",SIGTTOU},{"WINCH",SIGWINCH},{"IO",SIGIO},
+};
+
+static int process_tasks(process_task*tasks){
+	intn_t count=syscall(65537,(uintn_t)tasks,TASK_LIMIT);
+	if(count<0){error_msg("cannot read process table");return -1;}
+	return (int)count;
+}
+
+static void sort_process_tasks(process_task*tasks,size_t count){
+	for(size_t i=0;i<count;i++){
+		size_t best=i;
+		for(size_t j=i+1;j<count;j++)
+			if(tasks[j].pid<tasks[best].pid)best=j;
+		if(best!=i){
+			process_task swap=tasks[i];
+			tasks[i]=tasks[best];
+			tasks[best]=swap;
+		}
+	}
+}
+
+static int task_index(const process_task*tasks,size_t count,pid_t pid){
+	for(size_t i=0;i<count;i++)if(tasks[i].pid==pid)return (int)i;
+	return -1;
+}
+
+static size_t child_count(
+	const process_task*tasks,size_t count,pid_t parent,const bool*shown
+){
+	size_t children=0;
+	for(size_t i=0;i<count;i++)
+		if(!shown[i]&&tasks[i].ppid==parent&&tasks[i].pid!=parent)children++;
+	return children;
+}
+
+static int print_process_tree(
+	const process_task*tasks,size_t count,size_t index,const char*prefix,
+	bool last,bool root,bool pids,bool shown[TASK_LIMIT]
+){
+	char next_prefix[512];
+	size_t children,seen=0;
+	int length;
+	if(shown[index])return 0;
+	shown[index]=true;
+	if(!root&&printf("%s%s",prefix,last?"`-":"|-")<0)return -1;
+	if(pids){
+		if(printf("%s(%lld)\n",tasks[index].name,tasks[index].pid)<0)return -1;
+	}else if(printf("%s\n",tasks[index].name)<0)return -1;
+	length=snprintf(
+		next_prefix,sizeof(next_prefix),"%s%s",prefix,
+		root?"":(last?"  ":"| ")
+	);
+	if(length<0||(size_t)length>=sizeof(next_prefix)){errno=EOVERFLOW;return -1;}
+	children=child_count(tasks,count,(pid_t)tasks[index].pid,shown);
+	for(size_t i=0;i<count;i++){
+		if(shown[i]||tasks[i].ppid!=tasks[index].pid||
+		   tasks[i].pid==tasks[index].pid)continue;
+		seen++;
+		if(print_process_tree(
+			tasks,count,i,next_prefix,seen==children,false,pids,shown
+		)<0)return -1;
+	}
+	return 0;
+}
+
+int pstree_main(int argc,char**argv){
+	process_task*tasks;
+	bool shown[TASK_LIMIT]={0},pids=false;
+	long long requested=1;
+	int count,index,i=1,status=1;
+	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+		if(option_end(argv[i])){i++;break;}
+		if(!strcmp(argv[i],"-p")){pids=true;i++;continue;}
+		error_msg("invalid option -- '%s'",argv[i]+1);
+		return 1;
+	}
+	if(argc-i>1){error_msg("usage: pstree [-p] [PID|USER]");return 1;}
+	if(i<argc&&!strcmp(argv[i],"root"))requested=0;
+	else if(i<argc&&(!parse_ll(argv[i],&requested)||requested<0)){
+		error_msg("invalid pid '%s'",argv[i]);
+		return 1;
+	}
+	if(!(tasks=malloc(TASK_LIMIT*sizeof(*tasks)))){perror_msg(NULL);return 1;}
+	if((count=process_tasks(tasks))<0)goto out;
+	sort_process_tasks(tasks,(size_t)count);
+	if(requested==0){
+		size_t roots=0,seen=0;
+		if(printf(pids?"?(0)\n":"?\n")<0){perror_msg(NULL);goto out;}
+		for(int at=0;at<count;at++)if(tasks[at].ppid==0)roots++;
+		for(int at=0;at<count;at++)if(tasks[at].ppid==0){
+			seen++;
+			if(print_process_tree(
+				tasks,(size_t)count,(size_t)at,"",seen==roots,false,pids,shown
+			)<0){perror_msg(NULL);goto out;}
+		}
+		status=0;
+		goto out;
+	}
+	index=task_index(tasks,(size_t)count,(pid_t)requested);
+	if(index<0){status=0;goto out;}
+	if(print_process_tree(
+		tasks,(size_t)count,(size_t)index,"",true,true,pids,shown
+	)<0)perror_msg(NULL);
+	else status=0;
+	out:
+	free(tasks);
+	return status;
+}
+
+static int timeout_signal_number(const char*name){
+	long long number;
+	if(!strncasecmp(name,"SIG",3))name+=3;
+	if(parse_ll(name,&number)&&number>=0&&number<=64)return (int)number;
+	for(size_t i=0;i<ARRAY_SIZE(timeout_signals);i++)
+		if(!strcasecmp(name,timeout_signals[i].name))
+			return timeout_signals[i].number;
+	return -1;
+}
+
+static bool timeout_number(const char*text,const char**end_out,double*out){
+	const char*p=text;
+	double value=0.0,scale=0.1;
+	bool digit=false;
+	int exponent=0,sign=1;
+	if(*p=='+')p++;
+	else if(*p=='-')return false;
+	while(isdigit((unsigned char)*p)){
+		value=value*10.0+(double)(*p++-'0');
+		digit=true;
+	}
+	if(*p=='.'){
+		p++;
+		while(isdigit((unsigned char)*p)){
+			value+=(double)(*p++-'0')*scale;
+			scale/=10.0;
+			digit=true;
+		}
+	}
+	if(!digit)return false;
+	if(*p=='e'||*p=='E'){
+		p++;
+		if(*p=='+'||*p=='-'){if(*p++=='-')sign=-1;}
+		if(!isdigit((unsigned char)*p))return false;
+		while(isdigit((unsigned char)*p)){
+			exponent=exponent*10+(*p++-'0');
+			if(exponent>308)return false;
+		}
+		while(exponent-->0)value=sign>0?value*10.0:value/10.0;
+	}
+	*end_out=p;
+	*out=value;
+	return true;
+}
+
+static bool timeout_duration(const char*text,double*seconds){
+	const char*end;
+	double value,scale=1.0;
+	if(!text||!*text)return false;
+	if(!timeout_number(text,&end,&value))return false;
+	if(*end&&end[1])return false;
+	if(!*end||*end=='s')scale=1.0;
+	else if(*end=='m')scale=60.0;
+	else if(*end=='h')scale=3600.0;
+	else if(*end=='d')scale=86400.0;
+	else return false;
+	if(value>315360000.0/scale)return false;
+	*seconds=value*scale;
+	return true;
+}
+
+static int timeout_sleep(double seconds){
+	while(seconds>0.0){
+		double part=MIN(seconds,3600.0);
+		unsigned usec=(unsigned)(part*1000000.0);
+		if(!usec)return 0;
+		if(usleep(usec)<0){
+			if(errno==EINTR)continue;
+			return -1;
+		}
+		seconds-=part;
+	}
+	return 0;
+}
+
+static int parse_timeout_options(
+	int argc,char**argv,int*index,int*sig,double*kill_after
+){
+	int i=1;
+	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+		const char*arg=argv[i],*value;
+		if(option_end(arg)){i++;break;}
+		if(strncmp(arg,"-s",2)&&strncmp(arg,"-k",2)){
+			error_msg("invalid option -- '%s'",arg+1);return -1;
+		}
+		value=arg+2;
+		if(!*value&&++i<argc)value=argv[i];
+		if(!*value){error_msg("option requires an argument");return -1;}
+		if(arg[1]=='s'){
+			if((*sig=timeout_signal_number(value))<0){
+				error_msg("unknown signal '%s'",value);return -1;
+			}
+		}else if(!timeout_duration(value,kill_after)){
+			error_msg("invalid time interval '%s'",value);return -1;
+		}
+		i++;
+	}
+	*index=i;
+	return 0;
+}
+
+static int command_status(int status){
+	if(WIFEXITED(status))return WEXITSTATUS(status);
+	if(WIFSIGNALED(status))return 128+WTERMSIG(status);
+	return 1;
+}
+
+static int wait_for(pid_t pid,int*status){
+	pid_t result;
+	do result=waitpid(pid,status,0);while(result<0&&errno==EINTR);
+	return result==pid?0:-1;
+}
+
+int timeout_main(int argc,char**argv){
+	double duration,kill_after=0.0;
+	pid_t command,watchdog=-1;
+	int index,sig=SIGTERM,status,watch_status;
+	if(parse_timeout_options(argc,argv,&index,&sig,&kill_after)<0)return 1;
+	if(argc-index<2){error_msg("usage: timeout [-s SIG] [-k SECS] SECS PROG ARGS");return 1;}
+	if(!timeout_duration(argv[index],&duration)){
+		error_msg("invalid time interval '%s'",argv[index]);return 1;
+	}
+	index++;
+	if((command=fork())<0){perror_msg(NULL);return 125;}
+	if(command==0){
+		int saved;
+		(void)setpgid(0,0);
+		execvp(argv[index],argv+index);
+		saved=errno;
+		perror_msg(argv[index]);
+		exit(saved==ENOENT?127:126);
+	}
+	(void)setpgid(command,command);
+	if(duration>0.0&&(watchdog=fork())<0){
+		perror_msg(NULL);(void)kill(-command,SIGKILL);
+		(void)wait_for(command,&status);return 125;
+	}
+	if(watchdog==0){
+		if(timeout_sleep(duration)<0)exit(125);
+		if(kill(-command,sig)<0&&errno!=ESRCH)exit(125);
+		if(kill_after>0.0){
+			if(timeout_sleep(kill_after)<0)exit(125);
+			if(kill(-command,SIGKILL)<0&&errno!=ESRCH)exit(125);
+		}
+		exit(0);
+	}
+	if(wait_for(command,&status)<0){
+		perror_msg(NULL);status=1;
+		if(watchdog>0)(void)kill(watchdog,SIGKILL);
+	}else status=command_status(status);
+	if(watchdog>0){
+		(void)kill(watchdog,SIGKILL);
+		(void)wait_for(watchdog,&watch_status);
+	}
+	return status;
+}

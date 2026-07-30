@@ -9,6 +9,7 @@ target-user-libc += $(O)/user/libc/errno.c.o
 target-user-libc += $(O)/user/libc/print.c.o
 target-user-libc += $(O)/user/libc/unistd.c.o
 target-user-libc += $(O)/user/libc/fs.c.o
+target-user-libc += $(O)/user/libc/time.c.o
 target-user-libc += $(O)/user/libc/convert.c.o
 target-user-libc += $(O)/user/libc/main.c.o
 target-user-libc += $(O)/libc/builtin.a

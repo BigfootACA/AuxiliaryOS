@@ -181,9 +181,19 @@ int seq_main(int argc,char**argv){
 	bool equal_width=false;
 	int i=1,places=0,count=0;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+		const char*value;
 		if(option_end(argv[i])){i++;break;}
 		if(!strcmp(argv[i],"-w")){equal_width=true;i++;continue;}
-		if(!strcmp(argv[i],"-s")&&i+1<argc){sep=argv[i+1];i+=2;continue;}
+		if(!strncmp(argv[i],"-s",2)){
+			value=argv[i]+2;
+			if(!*value){
+				if(++i>=argc){error_msg("option requires an argument -- 's'");return 1;}
+				value=argv[i];
+			}
+			sep=value;
+			i++;
+			continue;
+		}
 		break;
 	}
 	if(argc-i==1){

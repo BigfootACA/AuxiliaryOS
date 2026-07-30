@@ -42,25 +42,27 @@ time_t timer_read_second(void){
 	if(!arm_timer_initialized)return 0;
 	uint64_t freq=timer_read_freq();
 	if(freq<=0)return 0;
-	return (timer_read_tick()-timer_start)/freq;
+	return timer_read_tick()/freq;
 }
 
 uint64_t timer_read_milliseconds(void){
 	if(!arm_timer_initialized)return 0;
-	uint64_t freq=timer_read_freq()/1000;
+	uint64_t freq=timer_read_freq();
 	if(freq<=0)return 0;
-	return (timer_read_tick()-timer_start)/freq;
+	return (uint64_t)((uint128_t)timer_read_tick()*1000/freq);
 }
 
 bool timer_read_timespec(timespec*ts){
 	if(!ts)return false;
 	memzero(ts,sizeof(timespec));
 	if(!arm_timer_initialized)return false;
-	uint64_t freq=timer_read_freq()/1000000;
+	uint64_t freq=timer_read_freq();
 	if(freq<=0)return 0;
 	uint64_t tick=timer_read_tick();
-	ts->usec=tick/freq%1000000;
-	ts->sec=tick/freq/1000000;
+	ts->tv_sec=(time_t)(tick/freq);
+	ts->tv_nsec=(int64_t)(
+		(uint128_t)(tick%freq)*1000000000ULL/freq
+	);
 	return true;
 }
 

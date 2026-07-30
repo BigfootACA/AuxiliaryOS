@@ -6,6 +6,7 @@ target-kernel-task += $(O)/kernel/task/fd.c.o
 target-kernel-task += $(O)/kernel/task/signal.c.o
 target-kernel-task += $(O)/kernel/task/syscall_file.c.o
 target-kernel-task += $(O)/kernel/task/syscall_signal.c.o
+target-kernel-task += $(O)/kernel/task/syscall_time.c.o
 target-kernel-task += $(O)/kernel/task/syscall.c.o
 target-kernel-task += $(O)/kernel/task/selftest.c.o
 $(O)/kernel/task/builtin.a: $(target-kernel-task)
