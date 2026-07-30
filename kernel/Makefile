@@ -83,7 +83,7 @@ gdb: kernel.elf
 		$(O)/kernel.elf
 
 qemu: $(target-qemu)
-	@qemu-system-aarch64 \
+	@$(QEMU) \
 		$(default-qemu-flags) \
 		-s -serial stdio
 

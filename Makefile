@@ -4,6 +4,7 @@ ARCH          ?= arm64
 CROSS_COMPILE ?= aarch64-linux-gnu-
 HOSTCC        ?= gcc
 HOSTCXX       ?= g++
+QEMU          ?= qemu-system-aarch64
 AS             = $(CROSS_COMPILE)as
 AR             = $(CROSS_COMPILE)ar
 CC             = $(CROSS_COMPILE)gcc

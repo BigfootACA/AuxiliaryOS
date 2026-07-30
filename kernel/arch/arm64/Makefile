@@ -5,8 +5,20 @@ include $(TOPDIR)/kernel/arch/arm64/kernel/Makefile
 include $(TOPDIR)/kernel/arch/arm-shared/Makefile
 $(O)/kernel/arch/arm64/builtin.a: $(target-kernel-arch-arm64)
 target-kernel-arch += $(O)/kernel/arch/arm64/builtin.a
-default-qemu-flags += -machine virt,virtualization=off
-default-qemu-flags += -cpu cortex-a710
+QEMU_MACHINE ?= virt,virtualization=off
+QEMU_SMP ?= 1
+QEMU_MEMORY ?= 128M
+QEMU_ACCEL ?= $(shell if [ "$$(uname -m)" = aarch64 ]&&[ -r /dev/kvm ]&&[ -w /dev/kvm ];then echo kvm;else echo tcg;fi)
+ifeq ($(QEMU_ACCEL),kvm)
+QEMU_CPU ?= host
+else
+QEMU_CPU ?= cortex-a710
+endif
+default-qemu-flags += -machine $(QEMU_MACHINE)
+default-qemu-flags += -accel $(QEMU_ACCEL)
+default-qemu-flags += -cpu $(QEMU_CPU)
+default-qemu-flags += -smp $(QEMU_SMP)
+default-qemu-flags += -m $(QEMU_MEMORY)
 default-ccflags += -march=armv8-a
 default-ccflags += -mtune=cortex-a53
 default-ccflags += -mstrict-align
