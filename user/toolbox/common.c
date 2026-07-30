@@ -1,0 +1,180 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"toolbox.h"
+
+const char*base_name(const char*path){
+	const char*end;
+	if(!path||!*path)return path?:"";
+	end=path+strlen(path);
+	while(end>path+1&&end[-1]=='/')end--;
+	while(end>path&&end[-1]!='/')end--;
+	return end;
+}
+
+void error_msg(const char*fmt,...){
+	va_list va;
+	char*msg=NULL;
+	int n;
+	va_start(va,fmt);
+	n=(int)vasprintf(&msg,fmt,va);
+	va_end(va);
+	if(n<0||!msg)return;
+	full_write(2,applet_name,strlen(applet_name));
+	full_write(2,": ",2);
+	full_write(2,msg,(size_t)n);
+	full_write(2,"\n",1);
+	free(msg);
+}
+
+void perror_msg(const char*path){
+	int saved=errno;
+	if(path)error_msg("%s: %s",path,strerror(saved));
+	else error_msg("%s",strerror(saved));
+}
+
+int full_write(int fd,const void*buf,size_t len){
+	const char*p=buf;
+	while(len){
+		ssize_t n=write(fd,p,len);
+		if(n<0){
+			if(errno==EINTR)continue;
+			return -1;
+		}
+		if(n==0){errno=EIO;return -1;}
+		p+=n;
+		len-=(size_t)n;
+	}
+	return 0;
+}
+
+int copy_fd(int in,int out){
+	char buf[2048];
+	for(;;){
+		ssize_t n=read(in,buf,sizeof(buf));
+		if(n==0)return 0;
+		if(n<0){
+			if(errno==EINTR)continue;
+			return -1;
+		}
+		if(full_write(out,buf,(size_t)n)<0)return -1;
+	}
+}
+
+char*read_all(const char*path,size_t*len){
+	int fd=!path||!strcmp(path,"-")?0:open(path,O_RDONLY);
+	char*buf=NULL;
+	size_t cap=0,used=0;
+	if(fd<0)return NULL;
+	for(;;){
+		ssize_t got;
+		if(used+4097>cap){
+			char*next;
+			cap=cap?cap*2:4096;
+			if(cap<used+4097)cap=used+4097;
+			next=realloc(buf,cap);
+			if(!next){errno=ENOMEM;free(buf);buf=NULL;break;}
+			buf=next;
+		}
+		got=read(fd,buf+used,cap-used-1);
+		if(got<0&&errno==EINTR)continue;
+		if(got<0){free(buf);buf=NULL;break;}
+		if(got==0)break;
+		used+=(size_t)got;
+	}
+	if(fd!=0)close(fd);
+	if(!buf)return NULL;
+	buf[used]=0;
+	if(len)*len=used;
+	return buf;
+}
+
+bool parse_ll(const char*value,long long*out){
+	char*end;
+	long long n;
+	if(!value||!*value)return false;
+	errno=0;
+	n=strtoll(value,&end,10);
+	if(errno||*end)return false;
+	if(out)*out=n;
+	return true;
+}
+
+bool parse_ull(const char*value,unsigned long long*out,int base){
+	char*end;
+	unsigned long long n;
+	if(!value||!*value||*value=='-')return false;
+	errno=0;
+	n=strtoull(value,&end,base);
+	if(errno||*end)return false;
+	if(out)*out=n;
+	return true;
+}
+
+bool option_end(const char*arg){
+	return arg&&!strcmp(arg,"--");
+}
+
+int join_path(char*out,size_t size,const char*dir,const char*name){
+	int n;
+	if(!strcmp(dir,"/"))n=(int)snprintf(out,size,"/%s",name);
+	else n=(int)snprintf(out,size,"%s/%s",dir,name);
+	if(n<0||(size_t)n>=size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+int destination_path(char*out,size_t size,const char*src,const char*dst){
+	struct stat st;
+	if(stat(dst,&st)==0&&S_ISDIR(st.st_mode)){
+		char name[2048];
+		const char*start=src;
+		const char*end=src+strlen(src);
+		size_t len;
+		while(end>src+1&&end[-1]=='/')end--;
+		start=end;
+		while(start>src&&start[-1]!='/')start--;
+		len=(size_t)(end-start);
+		if(!len||len>=sizeof(name)){errno=EINVAL;return -1;}
+		memcpy(name,start,len);
+		name[len]=0;
+		return join_path(out,size,dst,name);
+	}
+	if(strlen(dst)+1>size){errno=ENAMETOOLONG;return -1;}
+	strlcpy(out,dst,size);
+	return 0;
+}
+
+const char*env_get(char*const envp[],const char*name){
+	size_t i,n=strlen(name);
+	if(!envp)return NULL;
+	for(i=0;envp[i];i++)
+		if(!strncmp(envp[i],name,n)&&envp[i][n]=='=')return envp[i]+n+1;
+	return NULL;
+}
+
+int execvpe_env(const char*file,char*const argv[],char*const envp[]){
+	char path[2048];
+	const char*p,*end;
+	if(strchr(file,'/'))return execve(file,argv,envp);
+	p=env_get(envp,"PATH");
+	if(!p)p="/bin:/sbin";
+	for(;;){
+		size_t n;
+		end=strchrnul(p,':');
+		n=(size_t)(end-p);
+		if(n==0){p=".";n=1;}
+		if(n+strlen(file)+2<=sizeof(path)){
+			memcpy(path,p,n);
+			path[n]='/';
+			strlcpy(path+n+1,file,sizeof(path)-n-1);
+			execve(path,argv,envp);
+			if(errno!=ENOENT&&errno!=ENOTDIR)return -1;
+		}
+		if(!*end)break;
+		p=end+1;
+	}
+	errno=ENOENT;
+	return -1;
+}

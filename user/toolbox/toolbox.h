@@ -1,0 +1,97 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef TOOLBOX_H
+#define TOOLBOX_H
+
+#include<assert.h>
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdarg.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<ctype.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<unistd.h>
+#include<signal.h>
+#include<termios.h>
+#include<sys/ioctl.h>
+#include<sys/stat.h>
+#include<sys/utsname.h>
+#include<sys/wait.h>
+#include<syscall.h>
+
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+
+typedef int(*applet_fn)(int,char**);
+typedef struct applet{
+	const char*name;
+	applet_fn fn;
+}applet;
+
+struct linux_dirent64{
+	uint64_t ino;
+	int64_t off;
+	uint16_t reclen;
+	uint8_t type;
+	char name[];
+};
+
+extern char**environ;
+extern const char*applet_name;
+
+const char*base_name(const char*path);
+void error_msg(const char*fmt,...);
+void perror_msg(const char*path);
+int full_write(int fd,const void*buf,size_t len);
+int copy_fd(int in,int out);
+char*read_all(const char*path,size_t*len);
+bool parse_ll(const char*value,long long*out);
+bool parse_ull(const char*value,unsigned long long*out,int base);
+bool option_end(const char*arg);
+int join_path(char*out,size_t size,const char*dir,const char*name);
+int destination_path(char*out,size_t size,const char*src,const char*dst);
+int remove_tree(const char*path,bool recursive);
+const char*env_get(char*const envp[],const char*name);
+int execvpe_env(const char*file,char*const argv[],char*const envp[]);
+
+int basename_main(int argc,char**argv);
+int cat_main(int argc,char**argv);
+int clear_main(int argc,char**argv);
+int cp_main(int argc,char**argv);
+int dirname_main(int argc,char**argv);
+int echo_main(int argc,char**argv);
+int env_main(int argc,char**argv);
+int false_main(int argc,char**argv);
+int getty_main(int argc,char**argv);
+int grep_main(int argc,char**argv);
+int head_main(int argc,char**argv);
+int kill_main(int argc,char**argv);
+int ln_main(int argc,char**argv);
+int login_main(int argc,char**argv);
+int ls_main(int argc,char**argv);
+int mkdir_main(int argc,char**argv);
+int mv_main(int argc,char**argv);
+int printf_main(int argc,char**argv);
+int ps_main(int argc,char**argv);
+int pwd_main(int argc,char**argv);
+int readlink_main(int argc,char**argv);
+int rm_main(int argc,char**argv);
+int rmdir_main(int argc,char**argv);
+int seq_main(int argc,char**argv);
+int sleep_main(int argc,char**argv);
+int stat_main(int argc,char**argv);
+int tail_main(int argc,char**argv);
+int test_main(int argc,char**argv);
+int touch_main(int argc,char**argv);
+int true_main(int argc,char**argv);
+int uname_main(int argc,char**argv);
+int wc_main(int argc,char**argv);
+
+#endif

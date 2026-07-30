@@ -136,7 +136,8 @@ DECL_ASM_FUNC(hyp_call)
 	mov x2, #ERANGE
 	b 2f
 1:	mov x2, #ENOTSUP
-2:	adr x1, errno
+2:	adrp x1, errno
+	add x1, x1, #:lo12:errno
 	mov x0, xzr
 	str xzr, [sp, #0x00]
 	b 4f

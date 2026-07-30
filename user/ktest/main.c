@@ -149,8 +149,12 @@ static void*do_mmap(size_t len){
 }
 
 static void test_basic(void){
+	char*prefix;
 	check(syscall(SYS_GETPID)>0,"getpid returns a pid");
 	check(syscall(999999)<0,"an unknown syscall fails");
+	prefix=strndup("left|right",4);
+	check(prefix&&!strcmp(prefix,"left"),"strndup terminates a truncated copy");
+	free(prefix);
 }
 
 static void test_heap(void){
@@ -1283,13 +1287,51 @@ static void test_shell_toolbox(void){
 		"for x in 1 2 3; do echo \"$x\"; done | wc > /tmp/sh.out; "
 		"{ echo A; echo B; } > /tmp/sh-group; "
 		"seq 2 >> /tmp/sh.out; cat /tmp/sh-group >> /tmp/sh.out; "
-		"/bin/test -f /etc/profile";
-	static const char expected[]="3 3 6\n1\n2\nA\nB\n";
+		"/bin/test -f /etc/profile || exit 14; "
+		"rm -rf /tmp/tbox; mkdir -p /tmp/tbox/dir/sub || exit 20; "
+		"printf 'alpha\\nbeta words\\n' > /tmp/tbox/a; "
+		"cp /tmp/tbox/a /tmp/tbox/b || exit 21; "
+		"mv /tmp/tbox/b /tmp/tbox/dir/moved || exit 22; "
+		"ln -s dir/moved /tmp/tbox/link || exit 23; "
+		"cp /tmp/tbox/link /tmp/tbox/followed || exit 29; "
+		"cp -R /tmp/tbox/dir /tmp/tbox/clone || exit 24; "
+		"touch /tmp/tbox/touched || exit 25; "
+		"{ "
+		"basename /a/b.txt .txt; dirname /a/b/; "
+		"cat /tmp/tbox/a | head -n 1; tail -n 1 /tmp/tbox/a; "
+		"grep -n '^beta.*words$' /tmp/tbox/a; wc -lwc /tmp/tbox/a; "
+		"readlink /tmp/tbox/link; stat -c '%F %s %a' /tmp/tbox/link; "
+		"stat -c '%F' /tmp/tbox/followed; "
+		"grep -E 'alpha|none' /tmp/tbox/a; grep -e none -e beta /tmp/tbox/a; "
+		"seq 2 2 6; printf '%s:%04d:%b\\n' ok 7 'x\\ty'; /bin/echo -e 'a\\tb'; "
+		"env -i A=B PATH=/bin env; ls -1 /tmp/tbox/clone; ls -l /tmp/tbox/clone | head -n 1; "
+		"cd /tmp/tbox && /bin/pwd; cd /; uname -s; kill -l 9; ps | head -n 1; "
+		"head -n 1 /tmp/tbox/a /tmp/tbox/clone/moved; "
+		"ls /tmp/tbox/a /tmp/tbox/clone; "
+		"} > /tmp/toolbox.out; "
+		"/bin/test -f /tmp/tbox/touched -a -d /tmp/tbox/clone/sub || exit 26; "
+		"/bin/false; [ $? -eq 1 ] || exit 27; /bin/true || exit 28; "
+		"rm -r /tmp/tbox/clone/sub; rmdir /tmp/tbox/dir/sub";
+	static const char expected[]="        3        3        6\n1\n2\nA\nB\n";
+	static const char toolbox_expected[]=
+		"b\n/a\nalpha\nbeta words\n2:beta words\n"
+		"        2        3       17 /tmp/tbox/a\n"
+		"dir/moved\nsymbolic link 9 777\nregular file\nalpha\nbeta words\n"
+		"2\n4\n6\nok:0007:x\ty\na\tb\n"
+		"A=B\nPATH=/bin\nmoved\nsub\ntotal 1\n/tmp/tbox\nBigfootOS\nKILL\n"
+		"  PID USER       TIME COMMAND\n"
+		"==> /tmp/tbox/a <==\nalpha\n\n"
+		"==> /tmp/tbox/clone/moved <==\nalpha\n"
+		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved\nsub\n";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-sh",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
-	char buf[64];int fd,status=0;intn_t pid,n;
+	char buf[1024];int fd,status=0;intn_t pid,n;
 	/* The bare in-kernel root intentionally contains only init and libc. */
 	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	/* The built-in fallback root is intentionally read only. */
+	fd=do_open("/tmp/.toolbox-test",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
@@ -1307,6 +1349,17 @@ static void test_shell_toolbox(void){
 	n=syscall(SYS_READ,fd,(uintn_t)buf,sizeof(buf),0,0,0);
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	check(n==(intn_t)(sizeof(expected)-1)&&!memcmp(buf,expected,sizeof(expected)-1),"shell pipelines, grouping and toolbox applets produce the expected output");
+	fd=do_open("/tmp/toolbox.out",O_RDONLY);
+	check(fd>=0,"the toolbox compatibility script creates its output");
+	if(fd<0)return;
+	n=syscall(SYS_READ,fd,(uintn_t)buf,sizeof(buf),0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	{
+		bool matches=n==(intn_t)(sizeof(toolbox_expected)-1)&&
+			!memcmp(buf,toolbox_expected,sizeof(toolbox_expected)-1);
+		check(matches,"toolbox applets match their BusyBox-compatible output");
+		if(!matches&&n>0)printf("toolbox actual output:\n%.*s<end>\n",(int)n,buf);
+	}
 }
 
 int main(void){

@@ -9,8 +9,9 @@
 weak_func char*strndup(const char*str,size_t max){
 	if(unlikely(!str))EPRET(EINVAL);
 	size_t len=strnlen(str,max);
-	void*dup=malloc(len+1);
+	char*dup=malloc(len+1);
 	if(unlikely(!dup))EPRET(ENOMEM);
-	memcpy(dup,str,len+1);
+	memcpy(dup,str,len);
+	dup[len]=0;
 	return dup;
 }

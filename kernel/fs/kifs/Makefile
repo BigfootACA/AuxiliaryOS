@@ -1,6 +1,8 @@
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(O)/user/kinit.stripped.elf \
 	$(O)/user/ktest.stripped.elf \
+	$(O)/user/sh.stripped.elf \
+	$(O)/user/toolbox.stripped.elf \
 	$(O)/user/libc.stripped.so
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o

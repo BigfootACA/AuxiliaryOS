@@ -37,6 +37,10 @@ extern const char fs_kifs_object_init_data[];
 extern const uint64_t fs_kifs_object_init_len;
 extern const char fs_kifs_object_ktest_data[];
 extern const uint64_t fs_kifs_object_ktest_len;
+extern const char fs_kifs_object_sh_data[];
+extern const uint64_t fs_kifs_object_sh_len;
+extern const char fs_kifs_object_toolbox_data[];
+extern const uint64_t fs_kifs_object_toolbox_len;
 extern const char fs_kifs_object_libc_data[];
 extern const uint64_t fs_kifs_object_libc_len;
 
@@ -53,15 +57,62 @@ struct kifs_node{
 
 #define KIFS_DIR_MODE  (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
 #define KIFS_EXEC_MODE (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
+#define KIFS_FILE_MODE (S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH)
+#define KIFS_TOOL(_name) \
+	{"/bin/"_name,FILE_NORMAL,fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE}
+
+static const char kifs_passwd[]="root::0:0:root:/:/bin/sh\n";
+static const uint64_t kifs_passwd_len=sizeof(kifs_passwd)-1;
+static const char kifs_issue[]="\\s \\r (\\n)\n\n";
+static const uint64_t kifs_issue_len=sizeof(kifs_issue)-1;
 
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
+	{"/bin/sh",      FILE_NORMAL, fs_kifs_object_sh_data,   &fs_kifs_object_sh_len,   KIFS_EXEC_MODE},
+	{"/bin/toolbox", FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
+	KIFS_TOOL("basename"),
+	KIFS_TOOL("cat"),
+	KIFS_TOOL("clear"),
+	KIFS_TOOL("cp"),
+	KIFS_TOOL("dirname"),
+	KIFS_TOOL("echo"),
+	KIFS_TOOL("env"),
+	KIFS_TOOL("false"),
+	KIFS_TOOL("grep"),
+	KIFS_TOOL("head"),
+	KIFS_TOOL("kill"),
+	KIFS_TOOL("ln"),
+	KIFS_TOOL("login"),
+	KIFS_TOOL("ls"),
+	KIFS_TOOL("mkdir"),
+	KIFS_TOOL("mv"),
+	KIFS_TOOL("printf"),
+	KIFS_TOOL("ps"),
+	KIFS_TOOL("pwd"),
+	KIFS_TOOL("readlink"),
+	KIFS_TOOL("rm"),
+	KIFS_TOOL("rmdir"),
+	KIFS_TOOL("seq"),
+	KIFS_TOOL("sleep"),
+	KIFS_TOOL("stat"),
+	KIFS_TOOL("tail"),
+	KIFS_TOOL("test"),
+	KIFS_TOOL("["),
+	KIFS_TOOL("touch"),
+	KIFS_TOOL("true"),
+	KIFS_TOOL("uname"),
+	KIFS_TOOL("wc"),
 	{"/dev",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/etc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/etc/issue",   FILE_NORMAL, kifs_issue,               &kifs_issue_len,           KIFS_FILE_MODE},
+	{"/etc/passwd",  FILE_NORMAL, kifs_passwd,              &kifs_passwd_len,          KIFS_FILE_MODE},
 	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
 	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/lib/libc.so", FILE_NORMAL, fs_kifs_object_libc_data, &fs_kifs_object_libc_len,  KIFS_EXEC_MODE},
+	{"/sbin",        FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/sbin/getty",  FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
 };
 
 static size_t node_size(const kifs_node*n){

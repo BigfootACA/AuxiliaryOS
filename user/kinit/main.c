@@ -29,8 +29,7 @@ static int wait_child(pid_t child){
 	return 1;
 }
 
-static int run(const char*path){
-	char*const argv[]={(char*)path,NULL};
+static int run(const char*path,char*const argv[]){
 	pid_t child=fork();
 	if(child<0){
 		printf("init: fork: %s\n",strerror(errno));
@@ -45,10 +44,12 @@ static int run(const char*path){
 }
 
 int main(int argc,char**argv){
-	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest");
+	char*const test_argv[]={"/bin/ktest",NULL};
+	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
+	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
 	for(;;){
-		int status=run("/bin/sh");
-		printf("init: shell exited with %d, restarting\n",status);
+		int status=run("/sbin/getty",getty_argv);
+		printf("init: getty exited with %d, restarting\n",status);
 		sleep(1);
 	}
 }

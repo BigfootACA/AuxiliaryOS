@@ -95,16 +95,20 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	push6(x0,x1,x2,x3,x29,x30)
 
 	// load register
-	adr x1, mmu_linear_table
+	adrp x1, mmu_linear_table
+	add x1, x1, #:lo12:mmu_linear_table
 	ldr x1, [x1]
 	msr ttbr0_el1, x1
-	adr x1, mmu_virtual_table
+	adrp x1, mmu_virtual_table
+	add x1, x1, #:lo12:mmu_virtual_table
 	ldr x1, [x1]
 	msr ttbr1_el1, x1
-	adr x1, arm64_default_tcr
+	adrp x1, arm64_default_tcr
+	add x1, x1, #:lo12:arm64_default_tcr
 	ldr x1, [x1]
 	msr tcr_el1, x1
-	adr x1, arm64_default_mair
+	adrp x1, arm64_default_mair
+	add x1, x1, #:lo12:arm64_default_mair
 	ldr x1, [x1]
 	msr mair_el1, x1
 
@@ -122,7 +126,8 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 
 	// load cpu virt address
 	mrs x0, mpidr_el1
-	adr x1, cpus_virt_map
+	adrp x1, cpus_virt_map
+	add x1, x1, #:lo12:cpus_virt_map
 	bl cpu_get_by_id
 	cbz x0, cpu_freeze
 

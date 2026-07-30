@@ -53,12 +53,22 @@ static int run_interactive(void){
 	return sh_should_exit?sh_exit_status:sh_last_status;
 }
 
+static void run_login_profile(const char*argv0){
+	char*profile;
+	if(!argv0||argv0[0]!='-')return;
+	profile=sh_read_file("/etc/profile");
+	if(!profile)return;
+	sh_last_status=sh_eval(profile);
+	free(profile);
+}
+
 int main(int argc,char**argv){
 	int index=1;
 	sh_init_vars(argv[0]);
 	sh_pid=getpid();
 	sh_interactive=isatty(0);
 	sh_init_job_control();
+	run_login_profile(argv[0]);
 	if(index<argc&&!strcmp(argv[index],"-c"))
 		return run_command(argc,argv,index);
 	if(index<argc)return run_script(argc,argv,index);

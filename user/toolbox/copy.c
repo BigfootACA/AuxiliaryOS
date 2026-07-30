@@ -1,0 +1,156 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"toolbox.h"
+
+static int same_file(const char*src,const char*dst){
+	/* The VFS does not yet expose stable inode numbers to stat(2). */
+	return !strcmp(src,dst);
+}
+
+static int copy_regular(const char*src,const char*dst,bool force){
+	int in,out,status;
+	if(same_file(src,dst)){errno=EINVAL;return -1;}
+	in=open(src,O_RDONLY);
+	if(in<0)return -1;
+	out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,0666);
+	if(out<0&&force){
+		int saved=errno;
+		if(unlink(dst)==0)out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,0666);
+		else errno=saved;
+	}
+	if(out<0){close(in);return -1;}
+	status=copy_fd(in,out);
+	{
+		int saved=errno;
+		if(close(in)<0&&status==0)status=-1,saved=errno;
+		if(close(out)<0&&status==0)status=-1,saved=errno;
+		errno=saved;
+	}
+	return status;
+}
+
+static int copy_link(const char*src,const char*dst,bool force){
+	char target[2048];
+	ssize_t len=readlink(src,target,sizeof(target)-1);
+	if(len<0)return -1;
+	target[len]=0;
+	if(force)unlink(dst);
+	return symlink(target,dst);
+}
+
+static int copy_node(const char*src,const char*dst,bool recursive,bool force);
+
+static int copy_directory(const char*src,const char*dst,bool force,mode_t mode){
+	char buf[1024];
+	char*paths=NULL,*from,*to;
+	struct stat st;
+	ssize_t n,off;
+	int fd,status=0;
+	if(lstat(dst,&st)<0){
+		if(errno!=ENOENT||mkdir(dst,mode&0777)<0)return -1;
+	}else if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+	if(!(paths=malloc(4096))){errno=ENOMEM;return -1;}
+	from=paths;
+	to=paths+2048;
+	fd=open(src,O_RDONLY|O_DIRECTORY);
+	if(fd<0){free(paths);return -1;}
+	while((n=getdents64(fd,buf,sizeof(buf)))>0){
+		for(off=0;off<n;){
+			struct linux_dirent64*d=(void*)(buf+off);
+			off+=d->reclen;
+			if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
+			if(join_path(from,2048,src,d->name)<0||
+			   join_path(to,2048,dst,d->name)<0||
+			   copy_node(from,to,true,force)<0){
+				perror_msg(from);status=1;
+			}
+		}
+	}
+	if(n<0)status=1;
+	close(fd);
+	free(paths);
+	if(status){errno=EIO;return -1;}
+	return 0;
+}
+
+static int copy_node(const char*src,const char*dst,bool recursive,bool force){
+	struct stat st;
+	if(lstat(src,&st)<0)return -1;
+	if(S_ISLNK(st.st_mode))return recursive?copy_link(src,dst,force):copy_regular(src,dst,force);
+	if(S_ISDIR(st.st_mode)){
+		if(!recursive){errno=EISDIR;return -1;}
+		return copy_directory(src,dst,force,st.st_mode);
+	}
+	return copy_regular(src,dst,force);
+}
+
+static int parse_copy_options(int argc,char**argv,int*index,bool*recursive,bool*force){
+	int i=1;
+	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+		int j;
+		if(option_end(argv[i])){i++;break;}
+		for(j=1;argv[i][j];j++){
+			if(argv[i][j]=='r'||argv[i][j]=='R'||argv[i][j]=='a')*recursive=true;
+			else if(argv[i][j]=='f')*force=true;
+			else{error_msg("invalid option -- '%c'",argv[i][j]);return -1;}
+		}
+		i++;
+	}
+	*index=i;
+	return 0;
+}
+
+int cp_main(int argc,char**argv){
+	bool recursive=false,force=false;
+	int i,last,status=0;
+	if(parse_copy_options(argc,argv,&i,&recursive,&force)<0)return 1;
+	if(argc-i<2){error_msg("missing file operand");return 1;}
+	last=argc-1;
+	if(argc-i>2){
+		struct stat st;
+		if(stat(argv[last],&st)<0||!S_ISDIR(st.st_mode)){
+			error_msg("target '%s' is not a directory",argv[last]);return 1;
+		}
+	}
+	for(;i<last;i++){
+		char dst[2048];
+		if(destination_path(dst,sizeof(dst),argv[i],argv[last])<0||
+		   copy_node(argv[i],dst,recursive,force)<0){
+			perror_msg(argv[i]);status=1;
+		}
+	}
+	return status;
+}
+
+int mv_main(int argc,char**argv){
+	bool force=false;
+	int i=1,last,status=0;
+	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+		int j;
+		if(option_end(argv[i])){i++;break;}
+		for(j=1;argv[i][j];j++){
+			if(argv[i][j]=='f')force=true;
+			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
+		}
+		i++;
+	}
+	if(argc-i<2){error_msg("missing file operand");return 1;}
+	last=argc-1;
+	if(argc-i>2){
+		struct stat st;
+		if(stat(argv[last],&st)<0||!S_ISDIR(st.st_mode)){
+			error_msg("target '%s' is not a directory",argv[last]);return 1;
+		}
+	}
+	for(;i<last;i++){
+		char dst[2048];
+		if(destination_path(dst,sizeof(dst),argv[i],argv[last])<0){perror_msg(argv[i]);status=1;continue;}
+		if(rename(argv[i],dst)==0)continue;
+		if(errno==EXDEV&&copy_node(argv[i],dst,true,force)==0&&remove_tree(argv[i],true)==0)continue;
+		perror_msg(argv[i]);status=1;
+	}
+	return status;
+}

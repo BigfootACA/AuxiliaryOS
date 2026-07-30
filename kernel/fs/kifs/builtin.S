@@ -23,6 +23,18 @@ END_ASM_VAR(fs_kifs_object_ktest_data)
 DECL_ASM_VAR64(fs_kifs_object_ktest_len,(. - fs_kifs_object_ktest_data))
 
 .balign 0x1000
+DECL_ASM_VAR(fs_kifs_object_sh_data)
+	incbin OUTDIR /user/sh.stripped.elf
+END_ASM_VAR(fs_kifs_object_sh_data)
+DECL_ASM_VAR64(fs_kifs_object_sh_len,(. - fs_kifs_object_sh_data))
+
+.balign 0x1000
+DECL_ASM_VAR(fs_kifs_object_toolbox_data)
+	incbin OUTDIR /user/toolbox.stripped.elf
+END_ASM_VAR(fs_kifs_object_toolbox_data)
+DECL_ASM_VAR64(fs_kifs_object_toolbox_len,(. - fs_kifs_object_toolbox_data))
+
+.balign 0x1000
 DECL_ASM_VAR(fs_kifs_object_libc_data)
 	incbin OUTDIR /user/libc.stripped.so
 END_ASM_VAR(fs_kifs_object_libc_data)

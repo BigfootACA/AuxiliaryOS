@@ -25,13 +25,15 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
-	@for app in basename cat clear cp dirname echo env false grep head kill ln ls mkdir mv printf ps pwd readlink rm rmdir seq sleep stat tail test '[' touch true uname wc;do \
+	@for app in basename cat clear cp dirname echo env false grep head kill ln login ls mkdir mv printf ps pwd readlink rm rmdir seq sleep stat tail test '[' touch true uname wc;do \
 		ln -s toolbox $(INITRAMFS_DIR)/bin/$$app; \
 	done
+	@ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/getty
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@printf 'kernel initramfs\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
-	@printf 'root:x:0:0:root:/:/init\n' > $(INITRAMFS_DIR)/etc/passwd
+	@printf 'root::0:0:root:/:/bin/sh\n' > $(INITRAMFS_DIR)/etc/passwd
+	@printf '\\s \\r (\\n)\n\n' > $(INITRAMFS_DIR)/etc/issue
 	@printf 'PATH=/bin:/sbin\nHOME=/\nTERM=linux\n' > $(INITRAMFS_DIR)/etc/profile
 	@(cd $(INITRAMFS_DIR) && \
 		find . -mindepth 1 | sort | \
