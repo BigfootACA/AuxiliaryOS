@@ -227,7 +227,64 @@ int elf_setup_stack(mm_struct*mm,uintn_t*sp){
 	 * Leave a little room below the top and keep the pointer 16 byte
 	 * aligned, which the AAPCS64 requires of SP at all times.
 	 */
-	*sp=round_down(top-16,16);
+	*sp=top;
+	return 0;
+}
+
+int elf_setup_stack_args(
+	mm_struct*mm,uintn_t*sp,char*const argv[],char*const envp[]
+){
+	int r;
+	size_t argc=0,envc=0,i,words;
+	uintn_t top,at,*vec=NULL,*av=NULL,*ev=NULL;
+	if(unlikely(!mm||!sp))RET(EINVAL);
+	if(unlikely((r=elf_setup_stack(mm,&top))!=0))RET(r);
+	if(argv)while(argv[argc]){
+		if(unlikely(argc>=128))RET(E2BIG);
+		argc++;
+	}
+	if(envp)while(envp[envc]){
+		if(unlikely(envc>=128))RET(E2BIG);
+		envc++;
+	}
+	if(unlikely(!(av=zalloc((argc+1)*sizeof(*av)))))RET(ENOMEM);
+	if(unlikely(!(ev=zalloc((envc+1)*sizeof(*ev))))){
+		free(av);
+		RET(ENOMEM);
+	}
+	at=top;
+	for(i=envc;i>0;i--){
+		size_t len=strlen(envp[i-1])+1;
+		if(unlikely(len>32768||at-len<top-VIRT_USER_STACK_SIZE)){
+			r=SETERR(E2BIG);goto done;
+		}
+		at-=len,ev[i-1]=at;
+		if(unlikely((r=mm_write_user(mm,at,envp[i-1],len))!=0))goto done;
+	}
+	for(i=argc;i>0;i--){
+		size_t len=strlen(argv[i-1])+1;
+		if(unlikely(len>32768||at-len<top-VIRT_USER_STACK_SIZE)){
+			r=SETERR(E2BIG);goto done;
+		}
+		at-=len,av[i-1]=at;
+		if(unlikely((r=mm_write_user(mm,at,argv[i-1],len))!=0))goto done;
+	}
+	words=1+(argc+1)+(envc+1);
+	if(unlikely(!(vec=zalloc(words*sizeof(*vec))))){
+		r=SETERR(ENOMEM);goto done;
+	}
+	vec[0]=argc;
+	for(i=0;i<argc;i++)vec[1+i]=av[i];
+	for(i=0;i<envc;i++)vec[1+argc+1+i]=ev[i];
+	at=round_down(at-words*sizeof(*vec),16);
+	if(unlikely(at<top-VIRT_USER_STACK_SIZE)){
+		r=SETERR(E2BIG);goto done;
+	}
+	r=mm_write_user(mm,at,vec,words*sizeof(*vec));
+	if(r==0)*sp=at;
+	done:
+	free(vec),free(av),free(ev);
+	if(unlikely(r!=0))RET(r);
 	return 0;
 }
 

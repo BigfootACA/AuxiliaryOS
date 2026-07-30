@@ -57,6 +57,133 @@ static intn_t sys_getpid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,
 	return t?(intn_t)t->pid:-ESRCH;
 }
 
+static intn_t sys_getppid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=task_current();
+	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	return t?(intn_t)t->ppid:-ESRCH;
+}
+
+static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*cur=task_current(),*target;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!cur)return -ESRCH;
+	target=(pid==0||pid==(uintn_t)cur->pid)?cur:task_find((pid_t)pid);
+	if(!target)return -ESRCH;
+	r=task_set_pgid(target,(pid_t)pgid);
+	return r==0?0:-r;
+}
+
+static intn_t sys_getpgid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*cur=task_current(),*target;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!cur)return -ESRCH;
+	target=pid==0?cur:task_find((pid_t)pid);
+	return target?(intn_t)target->pgid:-ESRCH;
+}
+
+static intn_t sys_getsid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*cur=task_current(),*target;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!cur)return -ESRCH;
+	target=pid==0?cur:task_find((pid_t)pid);
+	return target?(intn_t)target->sid:-ESRCH;
+}
+
+static intn_t sys_setsid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=task_current();
+	int r;
+	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	r=task_set_sid(t);
+	return r==0?(intn_t)t->sid:-r;
+}
+
+static void free_strv(char**v){
+	size_t i;
+	if(!v)return;
+	for(i=0;v[i];i++)free(v[i]);
+	free(v);
+}
+
+static int copy_strv(mm_struct*mm,uintn_t src,char***out){
+	char**v;
+	char*tmp;
+	size_t i,total=0;
+	uintn_t p;
+	if(unlikely(!out))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(!(v=zalloc(129*sizeof(*v)))))RET(ENOMEM);
+	if(!src){
+		*out=v;
+		return 0;
+	}
+	if(unlikely(!(tmp=malloc(4096)))){
+		free(v);
+		RET(ENOMEM);
+	}
+	for(i=0;i<128;i++){
+		if(mm_copy_from_user(mm,&p,src+i*sizeof(p),sizeof(p))!=0){
+			free(tmp),free_strv(v);
+			RET(EFAULT);
+		}
+		if(!p)break;
+		if(mm_copy_str_from_user(mm,tmp,p,4096)!=0){
+			free(tmp),free_strv(v);
+			RET(EFAULT);
+		}
+		total+=strlen(tmp)+1;
+		if(unlikely(total>32768||!(v[i]=strdup(tmp)))){
+			free(tmp),free_strv(v);
+			RET(total>32768?E2BIG:ENOMEM);
+		}
+	}
+	free(tmp);
+	if(unlikely(i==128)){
+		free_strv(v);
+		RET(E2BIG);
+	}
+	*out=v;
+	return 0;
+}
+
+static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	intn_t ret;
+	char*name=NULL,**av=NULL,**ev=NULL;
+	mm_struct*mm=current_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(unlikely(!(name=malloc(FILE_PATH_MAX))))return -ENOMEM;
+	if(mm_copy_str_from_user(mm,name,path,FILE_PATH_MAX)!=0){
+		r=EFAULT;goto done;
+	}
+	if((r=copy_strv(mm,argv,&av))!=0)goto done;
+	if((r=copy_strv(mm,envp,&ev))!=0)goto done;
+	if(!av[0]){
+		if(unlikely(!(av[0]=strdup(name)))){
+			r=ENOMEM;goto done;
+		}
+	}
+	ret=task_execve(name,av,ev);
+	free(name),free_strv(av),free_strv(ev);
+	return ret;
+	done:
+	free(name),free_strv(av),free_strv(ev);
+	return -r;
+}
+
+static intn_t sys_wait4(uintn_t pid,uintn_t status,uintn_t options,uintn_t usage,uintn_t a4,uintn_t a5){
+	int st=0;
+	intn_t r;
+	mm_struct*mm=current_mm();
+	(void)usage;(void)a4;(void)a5;
+	if(options&~(uintn_t)(1|2|8))return -EINVAL;
+	r=task_wait4((pid_t)(intn_t)pid,&st,(int)options);
+	if(r>0&&status&&(!mm||mm_copy_to_user(mm,status,&st,sizeof(st))!=0))return -EFAULT;
+	return r;
+}
+
 static intn_t sys_sched_yield(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	task_yield();
@@ -78,6 +205,66 @@ static intn_t sys_kernel_ident(uintn_t buf,uintn_t len,uintn_t a2,uintn_t a3,uin
 		if(mm_copy_to_user(mm,buf,ident,len)!=0)return -EFAULT;
 	}
 	return (intn_t)sizeof(ident);
+}
+
+struct user_utsname{
+	char sysname[65];
+	char nodename[65];
+	char release[65];
+	char version[65];
+	char machine[65];
+	char domainname[65];
+};
+
+static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct user_utsname u;
+	mm_struct*mm=current_mm();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm||!name)return -EFAULT;
+	memzero(&u,sizeof(u));
+	strlcpy(u.sysname,"BigfootOS",sizeof(u.sysname));
+	strlcpy(u.nodename,"kernel",sizeof(u.nodename));
+	strlcpy(u.release,CONFIG_VERSION,sizeof(u.release));
+	strlcpy(u.version,CONFIG_BUILD_DATE,sizeof(u.version));
+	strlcpy(u.machine,"aarch64",sizeof(u.machine));
+	strlcpy(u.domainname,"localdomain",sizeof(u.domainname));
+	return mm_copy_to_user(mm,name,&u,sizeof(u))==0?0:-EFAULT;
+}
+
+struct user_task_info{
+	int64_t pid,ppid,pgid,sid;
+	int32_t state;
+	int32_t reserved;
+	char name[32];
+};
+
+static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	list*l;
+	size_t n=0,cap=MIN((size_t)count,(size_t)128);
+	struct user_task_info*info;
+	mm_struct*mm=current_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(!buf||cap==0)return 0;
+	if(unlikely(!(info=zalloc(cap*sizeof(*info)))))return -ENOMEM;
+	spinlock_lock(&sched_lock);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->is_idle)continue;
+		info[n].pid=t->pid,info[n].ppid=t->ppid;
+		info[n].pgid=t->pgid,info[n].sid=t->sid;
+		info[n].state=t->state;
+		strlcpy(info[n].name,t->name?:"?",sizeof(info[n].name));
+		n++;
+		if(n>=cap)break;
+	}while((l=list_next(l)));
+	spinlock_unlock(&sched_lock);
+	if(mm_copy_to_user(mm,buf,info,n*sizeof(*info))!=0){
+		free(info);
+		return -EFAULT;
+	}
+	free(info);
+	return (intn_t)n;
 }
 
 // ---------------------------------------------------------------- memory
@@ -219,6 +406,11 @@ static intn_t sys_clone(uintn_t flags,uintn_t stack,uintn_t a2,uintn_t a3,uintn_
 REGISTER_SYSCALL(exit,SYS_exit,"exit",sys_exit);
 REGISTER_SYSCALL(exit_group,SYS_exit_group,"exit_group",sys_exit);
 REGISTER_SYSCALL(getpid,SYS_getpid,"getpid",sys_getpid);
+REGISTER_SYSCALL(getppid,SYS_getppid,"getppid",sys_getppid);
+REGISTER_SYSCALL(setpgid,SYS_setpgid,"setpgid",sys_setpgid);
+REGISTER_SYSCALL(getpgid,SYS_getpgid,"getpgid",sys_getpgid);
+REGISTER_SYSCALL(getsid,SYS_getsid,"getsid",sys_getsid);
+REGISTER_SYSCALL(setsid,SYS_setsid,"setsid",sys_setsid);
 REGISTER_SYSCALL(sched_yield,SYS_sched_yield,"sched_yield",sys_sched_yield);
 REGISTER_SYSCALL(brk,SYS_brk,"brk",sys_brk);
 REGISTER_SYSCALL(mmap,SYS_mmap,"mmap",sys_mmap);
@@ -226,7 +418,11 @@ REGISTER_SYSCALL(munmap,SYS_munmap,"munmap",sys_munmap);
 REGISTER_SYSCALL(mremap,SYS_mremap,"mremap",sys_mremap);
 REGISTER_SYSCALL(mprotect,SYS_mprotect,"mprotect",sys_mprotect);
 REGISTER_SYSCALL(clone,SYS_clone,"clone",sys_clone);
+REGISTER_SYSCALL(execve,SYS_execve,"execve",sys_execve);
+REGISTER_SYSCALL(wait4,SYS_wait4,"wait4",sys_wait4);
 REGISTER_SYSCALL(kernel_ident,SYS_kernel_ident,"kernel_ident",sys_kernel_ident);
+REGISTER_SYSCALL(kernel_tasks,SYS_kernel_tasks,"kernel_tasks",sys_kernel_tasks);
+REGISTER_SYSCALL(uname,SYS_uname,"uname",sys_uname);
 
 static const syscall_entry*lookup(uintn_t nr){
 	FOREACH_INITDATA(INITDATA_SYSCALL,i){

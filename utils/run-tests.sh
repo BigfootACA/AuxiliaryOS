@@ -166,11 +166,15 @@ run_uefi_case(){
 	"$QEMU" $MACHINE -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" >/dev/null 2>&1
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
-	timeout 180 "$QEMU" $MACHINE -smp 1 -m 512 \
+	if ! TMPDIR="$LOGDIR" timeout 180 "$QEMU" $MACHINE -smp 1 -m 512 \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw,media=disk \
-		-serial "file:$log" >/dev/null 2>&1
+		-serial "file:$log" >/dev/null 2>&1;then
+		echo "FAIL $name: qemu did not complete the UEFI boot"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
 
 	local problems bad_suites
 	problems=$(grep -acE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")

@@ -380,6 +380,59 @@ int task_detach(task*t){
 	return 0;
 }
 
+int task_set_pgid(task*t,pid_t pgid){
+	task*cur=task_current();
+	if(unlikely(!t||pgid<0))RET(EINVAL);
+	if(unlikely(!cur))RET(ESRCH);
+	if(unlikely(t!=cur&&t->ppid!=cur->pid))RET(EPERM);
+	if(pgid==0)pgid=t->pid;
+	spinlock_lock(&sched_lock);
+	if(unlikely(t->sid!=cur->sid)){
+		spinlock_unlock(&sched_lock);
+		RET(EPERM);
+	}
+	t->pgid=pgid;
+	spinlock_unlock(&sched_lock);
+	return 0;
+}
+
+int task_set_sid(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	spinlock_lock(&sched_lock);
+	if(unlikely(t->pgid==t->pid)){
+		spinlock_unlock(&sched_lock);
+		RET(EPERM);
+	}
+	t->sid=t->pid;
+	t->pgid=t->pid;
+	spinlock_unlock(&sched_lock);
+	return 0;
+}
+
+int task_continue(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	spinlock_lock(&sched_lock);
+	if(t->state==TASK_STOPPED){
+		t->stop_reported=false;
+		sched_enqueue_locked(t);
+	}
+	spinlock_unlock(&sched_lock);
+	cpu_send();
+	return 0;
+}
+
+void task_stop_current(int sig){
+	task*t=task_current(),*parent;
+	if(unlikely(!t||t->is_idle))return;
+	spinlock_lock(&sched_lock);
+	t->stop_signal=sig;
+	t->stop_reported=false;
+	t->state=TASK_STOPPED;
+	spinlock_unlock(&sched_lock);
+	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
+	schedule();
+}
+
 int task_wake(task*t){
 	if(unlikely(!t))RET(EINVAL);
 	spinlock_lock(&sched_lock);
@@ -523,8 +576,10 @@ void task_sleep_interruptible(void){
 	schedule();
 }
 
-noreturn void task_exit(int code){
+static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
+	task*parent;
+	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
 	log_debug(
@@ -534,11 +589,71 @@ noreturn void task_exit(int code){
 	sched_check_stack(t);
 	spinlock_lock(&sched_lock);
 	t->exit_code=code;
+	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
 	sched_zombie_count++;
+	/* PID 1 does not issue wait4, so orphaned descendants become reapable. */
+	if((l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c->ppid!=t->pid)continue;
+		c->ppid=1;
+		c->detached=true;
+	}while((l=list_next(l)));
 	spinlock_unlock(&sched_lock);
+	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",t->pid);
+}
+
+noreturn void task_exit(int code){
+	task_exit_common(code,0);
+}
+
+noreturn void task_exit_signal(int sig){
+	task_exit_common(128+sig,sig);
+}
+
+intn_t task_wait4(pid_t pid,int*status,int options){
+	bool child;
+	list*l;
+	task*cur=task_current(),*dead;
+	pid_t out;
+	int st;
+	if(unlikely(!cur))return -ECHILD;
+	for(;;){
+		child=false,dead=NULL,out=0,st=0;
+		spinlock_lock(&sched_lock);
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t->ppid!=cur->pid)continue;
+			if(pid>0&&t->pid!=pid)continue;
+			if(pid==0&&t->pgid!=cur->pgid)continue;
+			if(pid<-1&&t->pgid!=-pid)continue;
+			child=true;
+			if(t->state==TASK_STOPPED&&!t->stop_reported&&(options&2)){
+				t->stop_reported=true;
+				out=t->pid;
+				st=((t->stop_signal&0xff)<<8)|0x7f;
+				break;
+			}
+			if(t->state!=TASK_ZOMBIE||t->oncpu)continue;
+			out=t->pid;
+			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
+			list_obj_strip(&sched_tasks,&t->all);
+			if(likely(sched_zombie_count>0))sched_zombie_count--;
+			dead=t;
+			break;
+		}while((l=list_next(l)));
+		spinlock_unlock(&sched_lock);
+		if(out){
+			if(status)*status=st;
+			if(dead)task_free(dead);
+			return out;
+		}
+		if(!child)return -ECHILD;
+		if(options&1)return 0;
+		if(task_msleep_interruptible(10)!=0)return -EINTR;
+	}
 }
 
 int task_join(task*t,int*code){

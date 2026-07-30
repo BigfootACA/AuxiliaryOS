@@ -38,8 +38,10 @@
 #define SYS_MUNMAP  215
 #define SYS_MREMAP  216
 #define SYS_CLONE   220
+#define SYS_EXECVE  221
 #define SYS_MMAP    222
 #define SYS_MPROTECT 226
+#define SYS_WAIT4   260
 #define SYS_DUP      23
 #define SYS_DUP3     24
 #define SYS_FCNTL    25
@@ -1279,6 +1281,41 @@ static void test_linux_devices(void){
 	check(do_open("/dev/kinit-block",O_RDONLY)<0,"an unregistered block device cannot be opened");
 }
 
+static void test_shell_toolbox(void){
+	static const char script[]=
+		"set -- alpha \"two words\"; "
+		"[ \"$#\" -eq 2 ] && [ \"$2\" = \"two words\" ] || exit 10; "
+		"unset value; [ \"${value:-fallback}\" = fallback ] || exit 11; "
+		"false; [ \"$?\" -eq 1 ] || exit 12; "
+		"for x in 1 2 3; do echo \"$x\"; done | wc > /tmp/sh.out; "
+		"{ echo A; echo B; } > /tmp/sh-group; "
+		"seq 2 >> /tmp/sh.out; cat /tmp/sh-group >> /tmp/sh.out; "
+		"/bin/test -f /etc/profile";
+	static const char expected[]="3 3 6\n1\n2\nA\nB\n";
+	char*argv[]={"/bin/sh","-c",(char*)script,"kinit-sh",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	char buf[64];int fd,status=0;intn_t pid,n;
+	/* The bare in-kernel root intentionally contains only init and libc. */
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the shell regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"the POSIX shell script exits successfully");
+	fd=do_open("/tmp/sh.out",O_RDONLY);
+	check(fd>=0,"the shell creates its redirected output");
+	if(fd<0)return;
+	n=syscall(SYS_READ,fd,(uintn_t)buf,sizeof(buf),0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	check(n==(intn_t)(sizeof(expected)-1)&&!memcmp(buf,expected,sizeof(expected)-1),"shell pipelines, grouping and toolbox applets produce the expected output");
+}
+
 int main(void){
 	printf("kinit: userspace is running\n");
 	test_basic();
@@ -1294,6 +1331,7 @@ int main(void){
 	test_fcntl();
 	test_getdents();
 	test_linux_devices();
+	test_shell_toolbox();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

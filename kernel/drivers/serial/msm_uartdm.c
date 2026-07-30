@@ -114,7 +114,7 @@ static int uartdm_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct uartdm_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
-	if(unlikely((r=uartdm_tx_wait(dev,nonblock))<0))return -r;
+	if(unlikely((r=uartdm_tx_wait(dev,nonblock))!=0))return -r;
 	if(port->uartdm)mmio_write32(port->io.ptr+UART_NCF_TX_DM,1);
 	mmio_write32(ADR_REG(port,UART_TF),c);
 	errno=0;
@@ -125,7 +125,7 @@ static int uartdm_getc(device*dev,bool nonblock,uint8_t*c){
 	int r;
 	struct uartdm_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))ERET(EINVAL);
-	if(unlikely((r=uartdm_rx_wait(dev,nonblock))<0))return -r;
+	if(unlikely((r=uartdm_rx_wait(dev,nonblock))!=0))return -r;
 	(void)port;
 	(void)c;
 	ERET(ENOTSUP);

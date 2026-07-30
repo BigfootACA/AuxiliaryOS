@@ -102,7 +102,7 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct pl01x_port*port;
 	if(unlikely(!dev||!(port=dev->data)||!port->io.reg))ERET(EINVAL);
-	if(unlikely((r=pl01x_tx_wait(dev,nonblock))<0))return r;
+	if(unlikely((r=pl01x_tx_wait(dev,nonblock))!=0))return -r;
 	if(port->mem32)mmio_write32(&port->io.reg->dr.m32,c);
 	else mmio_write8(&port->io.reg->dr.m8,c);
 	errno=0;
@@ -116,7 +116,7 @@ static int pl01x_getc(device*dev,bool nonblock,uint8_t*c){
 	if(unlikely(!c))ERET(EINVAL);
 	*c=0;
 	if(unlikely(!dev||!(port=dev->data)||!port->io.reg))ERET(EINVAL);
-	if(unlikely((r=pl01x_rx_wait(dev,nonblock))<0))return -r;
+	if(unlikely((r=pl01x_rx_wait(dev,nonblock))!=0))return -r;
 	if(port->mem32){
 		ret=mmio_read32(&port->io.reg->dr.m32);
 		if(ret&0xFFFFFF00){

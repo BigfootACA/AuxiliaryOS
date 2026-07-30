@@ -1,4 +1,7 @@
+#include<stddef.h>
 #include"libc.h"
+
+char**environ=NULL;
 
 int user_libc_start_initialize(void*arg){
 	(void)arg;

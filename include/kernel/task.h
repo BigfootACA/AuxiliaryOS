@@ -43,6 +43,7 @@ enum task_state{
 	TASK_SLEEP,        // blocked, interruptible
 	TASK_NEW,          // initialized, never scheduled yet
 	TASK_READY,        // runnable, waiting on the run queue
+	TASK_STOPPED,      // stopped by a job-control signal
 	TASK_ZOMBIE,       // finished, waiting to be reaped
 	TASK_DEAD,         // reaped, about to be released
 };
@@ -82,6 +83,10 @@ struct task{
 	// linkage into the global task list
 	list all;
 	pid_t pid;
+	// process relationship and job-control identity
+	pid_t ppid;
+	pid_t pgid;
+	pid_t sid;
 	list_ext*mem;
 	char*name;
 	void*stack;
@@ -101,6 +106,9 @@ struct task{
 	int slice;
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;
+	int exit_signal;
+	int stop_signal;
+	bool stop_reported;
 	// wake up deadline in milliseconds, 0 when not sleeping on time
 	uint64_t wake_at;
 	// number of times this task was switched in
@@ -117,6 +125,8 @@ struct task{
 	 * descriptor header, the same way mm_struct is handled.
 	 */
 	struct fd_table*files;
+	// current working directory, held by reference
+	struct file*cwd;
 	// pending and blocked signals, and what to do with them
 	struct signal_state*signals;
 	// entry point and stack of the user image, once one has been loaded
@@ -204,8 +214,20 @@ extern int task_detach(task*t);
 // kernel/task/sched.c: terminate the current task, never returns
 extern noreturn void task_exit(int code);
 
+// terminate the current task because of a signal, never returns
+extern noreturn void task_exit_signal(int sig);
+
 // kernel/task/sched.c: block until t exits, then reap it
 extern int task_join(task*t,int*code);
+
+// wait4 process-child semantics, returning a pid or a negative errno
+extern intn_t task_wait4(pid_t pid,int*status,int options);
+
+// process group, session and stop/continue support
+extern int task_set_pgid(task*t,pid_t pgid);
+extern int task_set_sid(task*t);
+extern int task_continue(task*t);
+extern void task_stop_current(int sig);
 
 // kernel/task/sched.c: move a blocked task back to the run queue
 extern int task_wake(task*t);
@@ -300,6 +322,9 @@ extern int user_task_run(const char*name,const char*path);
  * from the same trap frame. The address space is shared copy-on-write.
  */
 extern intn_t task_fork(void);
+
+// replace the calling user image; success returns its initial stack pointer
+extern intn_t task_execve(const char*path,char*const argv[],char*const envp[]);
 
 /*
  * kernel/arch/<arch>/kernel/user.S: drop to EL0.

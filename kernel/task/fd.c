@@ -77,6 +77,22 @@ void fdtable_unref(fd_table*t){
 	free(t);
 }
 
+void fdtable_close_exec(fd_table*t){
+	int i,n=0;
+	file*dead[FD_MAX];
+	if(unlikely(!t))return;
+	spinlock_lock(&t->lock);
+	for(i=0;i<FD_MAX;i++){
+		if(!t->fds[i].f||!has_bit(t->fds[i].flags,FD_CLOEXEC))continue;
+		dead[n++]=t->fds[i].f;
+		t->fds[i].f=NULL;
+		t->fds[i].flags=0;
+		t->fds[i].dir_pos=0;
+	}
+	spinlock_unlock(&t->lock);
+	for(i=0;i<n;i++)file_unref(dead[i]);
+}
+
 /*
  * fork duplicates the table but shares the descriptions. Parent and child
  * must see one position per open file, not two: a child that writes advances

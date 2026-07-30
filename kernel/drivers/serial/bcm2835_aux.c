@@ -76,7 +76,7 @@ static int bcm2835_aux_putc(device*dev,bool nonblock,uint8_t c){
 	struct bcm2835_aux_port*port;
 	if(unlikely(!dev||!(port=dev->data)||!port->io.reg))ERET(EINVAL);
 	r=bcm2835_aux_tx_wait(dev,nonblock);
-	if(unlikely(r<0))return -r;
+	if(unlikely(r!=0))return -r;
 	mmio_write32(&port->io.reg->io,c);
 	errno=0;
 	return 1;
@@ -87,7 +87,7 @@ static int bcm2835_aux_getc(device*dev,bool nonblock,uint8_t*c){
 	struct bcm2835_aux_port*port;
 	if(unlikely(!c||!dev||!(port=dev->data)))ERET(EINVAL);
 	*c=0,r=bcm2835_aux_rx_wait(dev,nonblock);
-	if(unlikely(r<0))return -r;
+	if(unlikely(r!=0))return -r;
 	*c=mmio_read32(&port->io.reg->io);
 	errno=0;
 	return 1;

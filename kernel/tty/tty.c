@@ -24,6 +24,9 @@
 #include<list.h>
 #include<kernel/log.h>
 #include<kernel/spinlock.h>
+#include<kernel/context.h>
+#include<kernel/task.h>
+#include<kernel/signal.h>
 #include<kernel/filesystem.h>
 #include<kernel/devtmpfs.h>
 #include<kernel/driver.h>
@@ -35,6 +38,12 @@ typedef struct tty_port{
 	struct termios termios;
 	struct winsize winsize;
 	spinlock lock;
+	pid_t foreground;
+	char input[1024];
+	size_t input_len;
+	size_t input_pos;
+	bool input_ready;
+	bool receiver_started;
 }tty_port;
 
 static bool initialized=false;
@@ -47,8 +56,89 @@ static void tty_port_init(tty_port*port,device*backend){
 	port->termios.c_oflag=OPOST|ONLCR;
 	port->termios.c_cflag=CS8|CREAD|HUPCL|CLOCAL;
 	port->termios.c_lflag=ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN;
+	port->termios.c_cc[VINTR]=3;
+	port->termios.c_cc[VQUIT]=28;
+	port->termios.c_cc[VERASE]=127;
+	port->termios.c_cc[VKILL]=21;
+	port->termios.c_cc[VEOF]=4;
+	port->termios.c_cc[VSTART]=17;
+	port->termios.c_cc[VSTOP]=19;
+	port->termios.c_cc[VSUSP]=26;
 	port->winsize.ws_row=24;
 	port->winsize.ws_col=80;
+}
+
+static void tty_echo_control(tty_port*port,uint8_t ch){
+	serial_call_putc(port->backend,false,'^');
+	serial_call_putc(port->backend,false,(uint8_t)(ch+'@'));
+	serial_call_putc(port->backend,false,'\r');
+	serial_call_putc(port->backend,false,'\n');
+}
+
+static void tty_receive_char(tty_port*port,uint8_t ch){
+	pid_t pgid=0;int sig=0;size_t erased=0;bool echo=false,echo_char=false;
+	spinlock_lock(&port->lock);
+	tcflag_t lflag=port->termios.c_lflag,iflag=port->termios.c_iflag;
+	if(ch=='\r'&&(iflag&ICRNL))ch='\n';
+	if((lflag&ISIG)&&(ch==port->termios.c_cc[VINTR]||
+	   ch==port->termios.c_cc[VQUIT]||ch==port->termios.c_cc[VSUSP])){
+		sig=ch==port->termios.c_cc[VINTR]?SIGINT:
+			(ch==port->termios.c_cc[VQUIT]?SIGQUIT:SIGTSTP);
+		pgid=port->foreground;port->input_len=port->input_pos=0;
+		port->input_ready=false;echo=has_bit(lflag,ECHO);
+	}else if(has_bit(lflag,ICANON)&&(ch==port->termios.c_cc[VERASE]||ch==8)){
+		if(port->input_len>0)port->input_len--,erased=has_bit(lflag,ECHOE)?1:0;
+	}else if(has_bit(lflag,ICANON)&&ch==port->termios.c_cc[VKILL]){
+		erased=has_bit(lflag,ECHOK)?port->input_len:0;port->input_len=0;
+	}else if(has_bit(lflag,ICANON)&&ch==port->termios.c_cc[VEOF]){
+		port->input_ready=true;
+	}else{
+		if(port->input_len==sizeof(port->input)&&port->input_pos>0){
+			memmove(port->input,port->input+port->input_pos,port->input_len-port->input_pos);
+			port->input_len-=port->input_pos;port->input_pos=0;
+		}
+		if(port->input_len<sizeof(port->input)){
+			port->input[port->input_len++]=(char)ch;echo_char=has_bit(lflag,ECHO);
+		}
+		if(!has_bit(lflag,ICANON)||ch=='\n'||port->input_len==sizeof(port->input))
+			port->input_ready=true;
+	}
+	spinlock_unlock(&port->lock);
+	if(sig){if(echo)tty_echo_control(port,ch);if(pgid>0)signal_send_pgrp(pgid,sig);return;}
+	while(erased--){serial_call_putc(port->backend,false,'\b');serial_call_putc(port->backend,false,' ');serial_call_putc(port->backend,false,'\b');}
+	if(echo_char){if(ch=='\n')serial_call_putc(port->backend,false,'\r');serial_call_putc(port->backend,false,ch);}
+}
+
+static int tty_receiver(void*arg){
+	tty_port*port=arg;
+	for(;;){
+		uint8_t ch;int r;bool full;
+		spinlock_lock(&port->lock);
+		full=has_bit(port->termios.c_lflag,ICANON)&&port->input_ready;
+		spinlock_unlock(&port->lock);
+		if(full){task_msleep(1);continue;}
+		r=serial_call_getc(port->backend,true,&ch);
+		if(r==1)tty_receive_char(port,ch);else task_msleep(1);
+	}
+	return 0;
+}
+
+static int tty_start_receiver(tty_port*port){
+	int r;task*t;
+	spinlock_lock(&port->lock);
+	if(port->receiver_started){spinlock_unlock(&port->lock);return 0;}
+	port->receiver_started=true;
+	spinlock_unlock(&port->lock);
+	if(unlikely(!(t=task_create_kernel("tty-rx",tty_receiver,port))))goto fail;
+	/* The permanent kernel receiver is not a waitable child of its opener. */
+	t->ppid=t->pgid=t->sid=0;
+	if(unlikely((r=task_start(t))!=0)){task_free(t);goto fail_error;}
+	return 0;
+	fail:
+	r=errno?:ENOMEM;
+	fail_error:
+	spinlock_lock(&port->lock);port->receiver_started=false;spinlock_unlock(&port->lock);
+	RET(r);
 }
 
 static int tty_open(file*fo,void*data){
@@ -60,22 +150,35 @@ static int tty_open(file*fo,void*data){
 }
 
 static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
-	int r;
 	size_t done=0;
 	uint8_t*dst=buff;
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
+	task*cur=task_current();
 	if(unlikely(!fo||!buff||!reads||!port||!port->backend))RET(EINVAL);
 	*reads=0;
-	while(done<len){
-		r=serial_call_getc(port->backend,nonblock||done>0,&dst[done]);
-		if(r>0){
-			done++;
-			continue;
-		}
-		if(r<0&&done==0)RET(-r);
-		break;
+	if(unlikely(tty_start_receiver(port)!=0))RET(errno?:EIO);
+	spinlock_lock(&port->lock);
+	if(port->foreground&&cur&&cur->pgid!=port->foreground){
+		pid_t pgid=cur->pgid;
+		spinlock_unlock(&port->lock);
+		signal_send_pgrp(pgid,SIGTTIN);
+		RET(EINTR);
 	}
+	while(!port->input_ready){
+		spinlock_unlock(&port->lock);
+		if(nonblock)RET(EAGAIN);
+		if(task_msleep_interruptible(1)!=0)RET(EINTR);
+		spinlock_lock(&port->lock);
+	}
+	done=MIN(len,port->input_len-port->input_pos);
+	memcpy(dst,port->input+port->input_pos,done);
+	port->input_pos+=done;
+	if(port->input_pos>=port->input_len){
+		port->input_len=port->input_pos=0;
+		port->input_ready=false;
+	}
+	spinlock_unlock(&port->lock);
 	*reads=done;
 	return 0;
 }
@@ -113,17 +216,33 @@ static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
 
 static int tty_ioctl(file*fo,uint64_t action,uint64_t value){
 	tty_port*port=fo?fo->private:NULL;
-	if(unlikely(!port||!value))RET(EINVAL);
+	if(unlikely(!port))RET(EINVAL);
 	spinlock_lock(&port->lock);
 	switch(action){
 		case TCGETS:
+			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
 			memcpy((void*)(uintptr_t)value,&port->termios,sizeof(port->termios));
 			break;
 		case TCSETS:case TCSETSW:case TCSETSF:
+			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
 			memcpy(&port->termios,(const void*)(uintptr_t)value,sizeof(port->termios));
 			break;
 		case TIOCGWINSZ:
+			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
 			memcpy((void*)(uintptr_t)value,&port->winsize,sizeof(port->winsize));
+			break;
+		case TIOCSCTTY:
+			if(task_current()&&!port->foreground)
+				port->foreground=task_current()->pgid;
+			break;
+		case TIOCSPGRP:
+			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
+			port->foreground=*(pid_t*)(uintptr_t)value;
+			if(port->foreground<=0){ spinlock_unlock(&port->lock);RET(EINVAL); }
+			break;
+		case TIOCGPGRP:
+			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
+			*(pid_t*)(uintptr_t)value=port->foreground;
 			break;
 		default:
 			spinlock_unlock(&port->lock);

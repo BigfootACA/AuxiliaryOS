@@ -153,6 +153,9 @@ extern signal_state*signal_state_new(void);
 extern signal_state*signal_state_clone(signal_state*src);
 extern void signal_state_free(signal_state*s);
 
+// reset caught dispositions and pending signals after a successful execve
+extern void signal_state_exec(signal_state*s);
+
 /*
  * kernel/task/signal.c: is there a signal this task cannot ignore waiting
  * for it? This is what makes a sleep interruptible, so it deliberately
@@ -166,6 +169,9 @@ extern bool signal_pending(struct task*t);
  * errno. Wakes the target if it is in an interruptible sleep.
  */
 extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
+
+// send to every live process in a process group, returning a positive errno
+extern int signal_send_pgrp(int pgid,int sig);
 
 /*
  * kernel/task/signal.c: post a signal to the current task from a fault. The

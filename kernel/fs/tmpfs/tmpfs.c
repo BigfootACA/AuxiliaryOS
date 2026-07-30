@@ -625,6 +625,39 @@ static int tmpfs_move(file*fo,file*folder){
 	return 0;
 }
 
+static int tmpfs_rename(file*fo,file*folder,const char*name){
+	tmpfs_node*n,*dir,*old;
+	tmpfs_super*sb=file_super(fo);
+	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
+	if(unlikely(!sb||!(n=file_node(fo))||!(dir=file_node(folder))))RET(EBADF);
+	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!n->parent))RET(EBUSY);
+	spinlock_lock(&sb->lock);
+	old=node_lookup(dir,name);
+	if(old&&old!=n){
+		if(old->type==FILE_FOLDER&&old->children){
+			spinlock_unlock(&sb->lock);
+			RET(ENOTEMPTY);
+		}
+		if((old->type==FILE_FOLDER)!=(n->type==FILE_FOLDER)){
+			spinlock_unlock(&sb->lock);
+			RET(old->type==FILE_FOLDER?EISDIR:ENOTDIR);
+		}
+		dir_del(dir,old);
+		old->parent=NULL;
+		if(sb->nodes>0)sb->nodes--;
+		if(sb->bytes>=old->size)sb->bytes-=old->size;
+		node_unref(old);
+	}
+	dir_del(n->parent,n);
+	strlcpy(n->name,name,sizeof(n->name));
+	n->parent=dir;
+	dir_add(dir,n);
+	strlcpy(fo->name,name,sizeof(fo->name));
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
 /*
  * A mapping is just the address of the page holding the offset, so it can
  * only cover one page and cannot straddle a boundary. That is enough for the
@@ -665,6 +698,7 @@ static fs_driver tmpfs_driver={
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
 	.fs_move=tmpfs_move,
+	.fs_rename=tmpfs_rename,
 	.fs_get_size=tmpfs_get_size,
 	.fs_map=tmpfs_map,
 };
@@ -686,6 +720,7 @@ static fs_driver devtmpfs_driver={
 	.fs_readdir=tmpfs_readdir,
 	.fs_remove=tmpfs_remove,
 	.fs_move=tmpfs_move,
+	.fs_rename=tmpfs_rename,
 	.fs_get_size=tmpfs_get_size,
 	.fs_map=tmpfs_map,
 };

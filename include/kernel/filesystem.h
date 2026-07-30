@@ -19,6 +19,7 @@
 
 #ifndef FILESYSTEM_H
 #define FILESYSTEM_H
+#include<kernel/spinlock.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -119,6 +120,7 @@ struct fs_driver{
 	int(*fs_close)(file*fo);
 	int(*fs_remove)(file*fo);
 	int(*fs_move)(file*fo,file*folder);
+	int(*fs_rename)(file*fo,file*folder,const char*name);
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes);
@@ -146,6 +148,8 @@ struct filesystem{
 
 struct file{
 	int refcnt;
+	/* Serializes the position of an open file description shared by fork/dup. */
+	spinlock pos_lock;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
 	// holds a reference, NULL for the bare rootfs placeholder
@@ -245,6 +249,7 @@ extern bool file_has_flag(file*fo,file_flag flag);
 
 extern int file_remove(file*fo);
 extern int file_move(file*fo,file*folder);
+extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 extern int file_ioctl(file*fo,uint64_t action,uint64_t value);
 
@@ -284,6 +289,7 @@ extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);
 extern int file_get_size(file*fo,size_t*pos);
+extern int file_seek(file*fo,off_t off,int whence,off_t*pos);
 
 // kernel/fs/core/selftest.c: exercise the filesystem core
 extern void fs_self_test(void);

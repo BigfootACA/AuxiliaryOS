@@ -96,8 +96,9 @@ static int kernel_init_task(void*arg){
 	 * so a test harness does not have to guess how long a boot takes.
 	 */
 	poweroff=cmdline_lookup("poweroff_after_test")>=0;
-	// hand over to the userspace init, if the root filesystem has one
-	if(unlikely(!(init=user_task_create("kinit","/init"))))
+	// Automated boots run kinit's tests; normal boots enter the POSIX shell.
+	const char*init_path=poweroff?"/init":"/bin/sh";
+	if(unlikely(!(init=user_task_create("kinit",init_path))))
 		panic("no userspace init could be created: %s",strerr);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));

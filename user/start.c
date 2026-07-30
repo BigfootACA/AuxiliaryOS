@@ -6,8 +6,14 @@
 
 int user_crt_start(void*arg){
 	int ret;
+	uintn_t*stack=arg;
+	int argc=stack?(int)stack[0]:0;
+	char**argv=stack?(char**)&stack[1]:NULL;
+	char**envp=argv?argv+argc+1:NULL;
+	extern char**environ;
+	environ=envp;
 	user_libc_start_initialize(arg);
-	ret=main(1,(char*[]){"user",NULL});
+	ret=main(argc,argv);
 	user_libc_start_finialize(arg);
 	exit(ret);
 	return ret;

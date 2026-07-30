@@ -34,6 +34,26 @@ extern int fcntl(int fd,int cmd,...);
 extern int pipe(int fds[2]);
 extern int pipe2(int fds[2],int flags);
 extern ssize_t getdents64(int fd,void*buf,size_t len);
+extern pid_t fork(void);
+extern int execve(const char*path,char*const argv[],char*const envp[]);
+extern int execv(const char*path,char*const argv[]);
+extern int execvp(const char*file,char*const argv[]);
+extern pid_t getpid(void);
+extern pid_t getppid(void);
+extern pid_t getpgrp(void);
+extern pid_t getpgid(pid_t pid);
+extern int setpgid(pid_t pid,pid_t pgid);
+extern pid_t getsid(pid_t pid);
+extern pid_t setsid(void);
+extern int chdir(const char*path);
+extern char*getcwd(char*buf,size_t len);
+extern int rmdir(const char*path);
+extern int unlink(const char*path);
+extern int symlink(const char*target,const char*path);
+extern ssize_t readlink(const char*path,char*buf,size_t len);
+extern int isatty(int fd);
+extern unsigned sleep(unsigned seconds);
+extern int usleep(unsigned usec);
 #endif
 #endif
 #if defined(HAVE_ssize_t)

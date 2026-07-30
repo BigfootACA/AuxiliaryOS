@@ -52,6 +52,7 @@ file*file_new(void){
 	file*f;
 	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(file));
+	f->pos_lock=(spinlock)spinlock_initiator;
 	f->type=FILE_NORMAL;
 	file_ref(f);
 	return f;

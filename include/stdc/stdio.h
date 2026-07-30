@@ -30,6 +30,7 @@ extern ssize_t vsnlprintf(char*buf,size_t cnt,const char*fmt,va_list va);
 extern int putchar(char ch);
 extern int puts(const char*str);
 extern int put(const char*str);
+extern int rename(const char*old,const char*new);
 #ifdef __cplusplus
 }
 #endif

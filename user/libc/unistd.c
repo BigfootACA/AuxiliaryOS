@@ -23,6 +23,12 @@
 #include<unistd.h>
 #include<stdarg.h>
 #include<syscall.h>
+#include<termios.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<signal.h>
+#include<sys/ioctl.h>
+#include<sys/utsname.h>
 
 #define SYS_dup        23
 #define SYS_dup3       24
@@ -35,6 +41,32 @@
 #define SYS_lseek      62
 #define SYS_read       63
 #define SYS_write      64
+#define SYS_getcwd     17
+#define SYS_ioctl      29
+#define SYS_mkdirat    34
+#define SYS_unlinkat   35
+#define SYS_symlinkat  36
+#define SYS_renameat   38
+#define SYS_chdir      49
+#define SYS_readlinkat 78
+#define SYS_newfstatat 79
+#define SYS_fstat      80
+#define SYS_nanosleep 101
+#define SYS_kill      129
+#define SYS_sigaction 134
+#define SYS_sigmask   135
+#define SYS_setpgid   154
+#define SYS_getpgid   155
+#define SYS_getsid    156
+#define SYS_setsid    157
+#define SYS_uname     160
+#define SYS_getpid    172
+#define SYS_getppid   173
+#define SYS_clone     220
+#define SYS_execve    221
+#define SYS_wait4     260
+
+extern char**environ;
 
 // -errno into errno, and anything else straight through
 static intn_t sysret(intn_t r){
@@ -131,10 +163,12 @@ int dup2(int old,int new){
 
 int fcntl(int fd,int cmd,...){
 	va_list va;
-	uintn_t arg;
-	va_start(va,cmd);
-	arg=va_arg(va,uintn_t);
-	va_end(va);
+	uintn_t arg=0;
+	if(cmd==F_DUPFD||cmd==F_DUPFD_CLOEXEC||cmd==F_SETFD||cmd==F_SETFL){
+		va_start(va,cmd);
+		arg=va_arg(va,uintn_t);
+		va_end(va);
+	}
 	return (int)sysret(syscall(
 		SYS_fcntl,(uintn_t)(intn_t)fd,(uintn_t)cmd,arg
 	));
@@ -153,3 +187,105 @@ ssize_t getdents64(int fd,void*buf,size_t len){
 		SYS_getdents64,(uintn_t)(intn_t)fd,(uintn_t)buf,(uintn_t)len
 	));
 }
+
+pid_t fork(void){ return (pid_t)sysret(syscall(SYS_clone,0,0,0,0,0)); }
+
+int execve(const char*path,char*const argv[],char*const envp[]){
+	return (int)sysret(syscall(SYS_execve,(uintn_t)path,(uintn_t)argv,(uintn_t)envp));
+}
+
+int execv(const char*path,char*const argv[]){ return execve(path,argv,environ); }
+
+static const char*env_value(const char*name){
+	size_t n=strlen(name),i;
+	if(!environ)return NULL;
+	for(i=0;environ[i];i++)if(!strncmp(environ[i],name,n)&&environ[i][n]=='=')
+		return environ[i]+n+1;
+	return NULL;
+}
+
+int execvp(const char*file,char*const argv[]){
+	char path[512];
+	const char*p,*end;
+	size_t n;
+	if(strchr(file,'/'))return execve(file,argv,environ);
+	p=env_value("PATH");
+	if(!p)p="/bin:/sbin";
+	while(1){
+		end=strchrnul(p,':');
+		n=end-p;
+		if(n==0)n=1,p=".";
+		if(n+strlen(file)+2<sizeof(path)){
+			memcpy(path,p,n),path[n]='/';
+			strlcpy(path+n+1,file,sizeof(path)-n-1);
+			execve(path,argv,environ);
+		}
+		if(!*end)break;
+		p=end+1;
+	}
+	errno=ENOENT;
+	return -1;
+}
+
+pid_t getpid(void){ return (pid_t)sysret(syscall(SYS_getpid)); }
+pid_t getppid(void){ return (pid_t)sysret(syscall(SYS_getppid)); }
+pid_t getpgid(pid_t pid){ return (pid_t)sysret(syscall(SYS_getpgid,(uintn_t)pid)); }
+pid_t getpgrp(void){ return getpgid(0); }
+int setpgid(pid_t pid,pid_t pgid){ return (int)sysret(syscall(SYS_setpgid,(uintn_t)pid,(uintn_t)pgid)); }
+pid_t getsid(pid_t pid){ return (pid_t)sysret(syscall(SYS_getsid,(uintn_t)pid)); }
+pid_t setsid(void){ return (pid_t)sysret(syscall(SYS_setsid)); }
+
+pid_t waitpid(pid_t pid,int*status,int options){
+	return (pid_t)sysret(syscall(SYS_wait4,(uintn_t)pid,(uintn_t)status,(uintn_t)options,0));
+}
+pid_t wait(int*status){ return waitpid(-1,status,0); }
+
+int chdir(const char*path){ return (int)sysret(syscall(SYS_chdir,(uintn_t)path)); }
+char*getcwd(char*buf,size_t len){
+	if(sysret(syscall(SYS_getcwd,(uintn_t)buf,(uintn_t)len))<0)return NULL;
+	return buf;
+}
+int mkdir(const char*path,mode_t mode){ return (int)sysret(syscall(SYS_mkdirat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)mode)); }
+int unlink(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,0)); }
+int rmdir(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,AT_REMOVEDIR)); }
+int symlink(const char*target,const char*path){ return (int)sysret(syscall(SYS_symlinkat,(uintn_t)target,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path)); }
+ssize_t readlink(const char*path,char*buf,size_t len){ return (ssize_t)sysret(syscall(SYS_readlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)buf,(uintn_t)len)); }
+int rename(const char*old,const char*new){ return (int)sysret(syscall(SYS_renameat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)old,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)new)); }
+int fstat(int fd,struct stat*st){ return (int)sysret(syscall(SYS_fstat,(uintn_t)(intn_t)fd,(uintn_t)st)); }
+int stat(const char*path,struct stat*st){ return (int)sysret(syscall(SYS_newfstatat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)st,0)); }
+int lstat(const char*path,struct stat*st){ return (int)sysret(syscall(SYS_newfstatat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)st,AT_SYMLINK_NOFOLLOW)); }
+
+int ioctl(int fd,unsigned long action,...){
+	va_list va;uintn_t arg;
+	va_start(va,action);arg=va_arg(va,uintn_t);va_end(va);
+	return (int)sysret(syscall(SYS_ioctl,(uintn_t)(intn_t)fd,(uintn_t)action,arg));
+}
+int tcgetattr(int fd,struct termios*t){ return ioctl(fd,TCGETS,t); }
+int tcsetattr(int fd,int action,const struct termios*t){
+	unsigned long cmd=action==TCSADRAIN?TCSETSW:(action==TCSAFLUSH?TCSETSF:TCSETS);
+	return ioctl(fd,cmd,t);
+}
+pid_t tcgetpgrp(int fd){ pid_t pgid;if(ioctl(fd,TIOCGPGRP,&pgid)<0)return -1;return pgid; }
+int tcsetpgrp(int fd,pid_t pgid){ return ioctl(fd,TIOCSPGRP,&pgid); }
+int isatty(int fd){ struct termios t;return tcgetattr(fd,&t)==0; }
+
+int kill(pid_t pid,int sig){ return (int)sysret(syscall(SYS_kill,(uintn_t)pid,(uintn_t)sig)); }
+int sigaction(int sig,const struct sigaction*act,struct sigaction*old){ return (int)sysret(syscall(SYS_sigaction,(uintn_t)sig,(uintn_t)act,(uintn_t)old,8)); }
+void(*signal(int sig,void(*handler)(int)))(int){
+	struct sigaction act={.sa_handler=handler},old;
+	if(sigaction(sig,&act,&old)<0)return SIG_ERR;
+	return old.sa_handler;
+}
+int sigprocmask(int how,const sigset_t*set,sigset_t*old){ return (int)sysret(syscall(SYS_sigmask,(uintn_t)how,(uintn_t)set,(uintn_t)old,8)); }
+int sigemptyset(sigset_t*set){ if(!set){errno=EINVAL;return -1;}*set=0;return 0; }
+int sigfillset(sigset_t*set){ if(!set){errno=EINVAL;return -1;}*set=~(sigset_t)0;return 0; }
+int sigaddset(sigset_t*set,int sig){ if(!set||sig<1||sig>64){errno=EINVAL;return -1;}*set|=1ULL<<(sig-1);return 0; }
+int sigdelset(sigset_t*set,int sig){ if(!set||sig<1||sig>64){errno=EINVAL;return -1;}*set&=~(1ULL<<(sig-1));return 0; }
+
+struct user_timespec{ int64_t sec;int64_t nsec; };
+int usleep(unsigned usec){
+	struct user_timespec ts={(int64_t)(usec/1000000),(int64_t)(usec%1000000)*1000};
+	return (int)sysret(syscall(SYS_nanosleep,(uintn_t)&ts,0));
+}
+unsigned sleep(unsigned seconds){ return usleep(seconds*1000000U)<0?seconds:0; }
+int uname(struct utsname*name){ return (int)sysret(syscall(SYS_uname,(uintn_t)name)); }

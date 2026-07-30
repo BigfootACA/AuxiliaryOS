@@ -61,6 +61,9 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 		s->action[sig-1]=in;
 		// SIGKILL and SIGSTOP are already excluded above
 		s->action[sig-1].mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+		if(in.handler==SIG_IGN||
+		   (in.handler==SIG_DFL&&signal_default_is_ignore((int)sig)))
+			s->pending&=~sigmask(sig);
 	}
 	spinlock_unlock(&s->lock);
 	if(old&&mm_copy_to_user(mm,old,&out,sizeof(out))!=0)return -EFAULT;
@@ -145,14 +148,20 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	task*target;
+	intn_t who=(intn_t)pid;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
-	/*
-	 * Only a single pid is supported. Process groups need a session and a
-	 * controlling terminal, neither of which exists, so refusing is
-	 * honest where returning success would not be.
-	 */
-	if((intn_t)pid<=0)return -EINVAL;
+	if(who==0){
+		task*cur=task_current();
+		if(!cur)return -ESRCH;
+		r=signal_send_pgrp(cur->pgid,(int)sig);
+		return r==0?0:-r;
+	}
+	if(who<0){
+		if(who==-1)return -ENOTSUP;
+		r=signal_send_pgrp((pid_t)-who,(int)sig);
+		return r==0?0:-r;
+	}
 	if(!(target=task_find((pid_t)pid)))return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
 	if(sig==0)return 0;

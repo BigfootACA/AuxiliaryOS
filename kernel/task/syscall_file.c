@@ -41,6 +41,8 @@ static mm_struct*syscall_mm(void){
 	return t?t->mm:NULL;
 }
 
+static int path_parent(uintn_t dirfd,char*path,file**parent,char**leaf);
+
 /*
  * Linux open flags into the core's file_flag. O_RDONLY is zero, so the
  * access mode has to be switched on rather than tested bit by bit.
@@ -80,11 +82,15 @@ static uintn_t file_to_oflags(file_flag f){
 /* Resolve the directory from which a path starts, taking one reference. */
 static int dirfd_base(uintn_t dirfd,const char*path,file**out){
 	file*base;
+	task*t=task_current();
 	if(unlikely(!path||!out))RET(EINVAL);
 	*out=NULL;
-	if(path[0]=='/'||(intn_t)dirfd==AT_FDCWD){
+	if(path[0]=='/'){
 		if(unlikely(!(base=filesystem_get_root())))RET(ENOENT);
 		base=file_ref(base);
+	}else if((intn_t)dirfd==AT_FDCWD){
+		base=t&&t->cwd?file_ref(t->cwd):file_ref(filesystem_get_root());
+		if(unlikely(!base))RET(ENOENT);
 	}else if(unlikely(!(base=fd_get((int)dirfd))))RET(EBADF);
 	if(unlikely(base->type!=FILE_FOLDER)){
 		file_unref(base);
@@ -92,6 +98,93 @@ static int dirfd_base(uintn_t dirfd,const char*path,file**out){
 	}
 	*out=base;
 	return 0;
+}
+
+static intn_t sys_getcwd(uintn_t buf,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[FILE_PATH_MAX];
+	size_t used;
+	task*t=task_current();
+	mm_struct*mm=syscall_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!t->cwd||!mm)return -ENOENT;
+	if(!buf||len==0)return -EINVAL;
+	if(!file_get_path(t->cwd,path,sizeof(path)))return -ERANGE;
+	used=strlen(path)+1;
+	if(used>len)return -ERANGE;
+	if(mm_copy_to_user(mm,buf,path,used)!=0)return -EFAULT;
+	return (intn_t)used;
+}
+
+static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*dir=NULL,*old;
+	task*t=task_current();
+	mm_struct*mm=syscall_mm();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(r!=0)return -r;
+	old=t->cwd,t->cwd=dir;
+	if(old)file_unref(old);
+	return 0;
+}
+
+static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	mm_struct*mm=syscall_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_mkdir(parent,NULL,leaf,(mode_t)mode&07777);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*fo=NULL;
+	mm_struct*mm=syscall_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(flags&~AT_REMOVEDIR)return -EINVAL;
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	if((flags&AT_REMOVEDIR)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
+	else if(!(flags&AT_REMOVEDIR)&&fo->type==FILE_FOLDER)r=EISDIR;
+	else r=file_remove(fo);
+	file_unref(fo);
+	return r==0?0:-r;
+}
+
+static intn_t sys_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,uintn_t a4,uintn_t a5){
+	int r;
+	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*leaf;
+	file*base=NULL,*fo=NULL,*parent=NULL;
+	mm_struct*mm=syscall_mm();
+	(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
+	if(mm_copy_str_from_user(mm,newname,newpath,sizeof(newname))!=0)return -EFAULT;
+	if((r=dirfd_base(olddir,oldname,&base))!=0)return -r;
+	r=file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	if((r=path_parent(newdir,newname,&parent,&leaf))==0)
+		r=file_rename(fo,parent,leaf);
+	if(parent)file_unref(parent);
+	file_unref(fo);
+	return r==0?0:-r;
 }
 
 /* Split a creation path and resolve its parent directory. */
@@ -282,6 +375,7 @@ static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn
 	union{
 		struct termios termios;
 		struct winsize winsize;
+		pid_t pgrp;
 	}arg;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_mm()))return -EFAULT;
@@ -302,6 +396,17 @@ static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn
 		case TIOCGWINSZ:
 			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.winsize);
 			if(r==0&&mm_copy_to_user(mm,value,&arg.winsize,sizeof(arg.winsize))!=0)r=EFAULT;
+			break;
+		case TIOCSPGRP:
+			if(mm_copy_from_user(mm,&arg.pgrp,value,sizeof(arg.pgrp))!=0){
+				file_unref(fo);
+				return -EFAULT;
+			}
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.pgrp);
+			break;
+		case TIOCGPGRP:
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.pgrp);
+			if(r==0&&mm_copy_to_user(mm,value,&arg.pgrp,sizeof(arg.pgrp))!=0)r=EFAULT;
 			break;
 		default:r=file_ioctl(fo,action,value);break;
 	}
@@ -437,37 +542,12 @@ static intn_t sys_writev(uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t a3,uintn_t a
 static intn_t sys_lseek(uintn_t fd,uintn_t off,uintn_t whence,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	file*fo;
-	size_t size=0;
-	off_t pos=0,want=(off_t)off;
+	off_t pos=0;
 	(void)a3;(void)a4;(void)a5;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	switch(whence){
-		case SEEK_SET:break;
-		case SEEK_CUR:
-			if((r=file_get_pos(fo,&pos))!=0){
-				file_unref(fo);
-				return -r;
-			}
-			want+=pos;
-			break;
-		case SEEK_END:
-			if((r=file_get_size(fo,&size))!=0){
-				file_unref(fo);
-				return -r;
-			}
-			want+=(off_t)size;
-			break;
-		default:
-			file_unref(fo);
-			return -EINVAL;
-	}
-	if(want<0){
-		file_unref(fo);
-		return -EINVAL;
-	}
-	r=file_set_pos(fo,want);
+	r=file_seek(fo,(off_t)off,(int)whence,&pos);
 	file_unref(fo);
-	return r==0?(intn_t)want:-r;
+	return r==0?(intn_t)pos:-r;
 }
 
 static intn_t sys_ftruncate(uintn_t fd,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -685,6 +765,11 @@ static intn_t sys_pipe2(uintn_t fds,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t 
 // ---------------------------------------------------------------- table
 
 REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);
+REGISTER_SYSCALL(getcwd,SYS_getcwd,"getcwd",sys_getcwd);
+REGISTER_SYSCALL(chdir,SYS_chdir,"chdir",sys_chdir);
+REGISTER_SYSCALL(mkdirat,SYS_mkdirat,"mkdirat",sys_mkdirat);
+REGISTER_SYSCALL(unlinkat,SYS_unlinkat,"unlinkat",sys_unlinkat);
+REGISTER_SYSCALL(renameat,SYS_renameat,"renameat",sys_renameat);
 REGISTER_SYSCALL(mknodat,SYS_mknodat,"mknodat",sys_mknodat);
 REGISTER_SYSCALL(symlinkat,SYS_symlinkat,"symlinkat",sys_symlinkat);
 REGISTER_SYSCALL(close,SYS_close,"close",sys_close);

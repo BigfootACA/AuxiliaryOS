@@ -27,8 +27,13 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_fcntl        25
 #define SYS_ioctl        29
 #define SYS_mknodat      33
+#define SYS_mkdirat      34
+#define SYS_unlinkat     35
 #define SYS_symlinkat    36
+#define SYS_renameat     38
 #define SYS_ftruncate    46
+#define SYS_chdir        49
+#define SYS_getcwd       17
 #define SYS_openat       56
 #define SYS_close        57
 #define SYS_pipe2        59
@@ -54,6 +59,10 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_rt_sigprocmask 135
 #define SYS_rt_sigpending 136
 #define SYS_rt_sigreturn 139
+#define SYS_setpgid      154
+#define SYS_getpgid      155
+#define SYS_getsid       156
+#define SYS_setsid       157
 #define SYS_uname        160
 #define SYS_getpid       172
 #define SYS_getppid      173
@@ -61,8 +70,10 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_munmap       215
 #define SYS_mremap       216
 #define SYS_clone        220
+#define SYS_execve       221
 #define SYS_mmap         222
 #define SYS_mprotect     226
+#define SYS_wait4        260
 
 /*
  * Not a Linux number. The userspace libc probes it and treats -ENOSYS as
@@ -70,6 +81,7 @@ typedef struct syscall_entry syscall_entry;
  * else. It is the very first syscall any program makes.
  */
 #define SYS_kernel_ident 65536
+#define SYS_kernel_tasks 65537
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(

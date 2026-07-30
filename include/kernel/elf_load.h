@@ -29,6 +29,11 @@ extern int elf_load_path(const char*path,mm_struct*mm,uintn_t*entry);
 
 // kernel/exec/elf/load.c: place the initial user stack, reporting its top
 extern int elf_setup_stack(mm_struct*mm,uintn_t*sp);
+
+// build the standard argc/argv/envp initial stack for a static user image
+extern int elf_setup_stack_args(
+	mm_struct*mm,uintn_t*sp,char*const argv[],char*const envp[]
+);
 #endif
 
 #ifdef __cplusplus

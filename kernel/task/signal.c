@@ -52,6 +52,19 @@ void signal_state_free(signal_state*s){
 	free(s);
 }
 
+void signal_state_exec(signal_state*s){
+	int i;
+	if(unlikely(!s))return;
+	spinlock_lock(&s->lock);
+	s->pending=0;
+	memzero(s->info,sizeof(s->info));
+	for(i=0;i<NSIG;i++){
+		if(s->action[i].handler==SIG_IGN)continue;
+		memzero(&s->action[i],sizeof(s->action[i]));
+	}
+	spinlock_unlock(&s->lock);
+}
+
 /*
  * What happens to a signal nobody installed a handler for. Only two outcomes
  * are implemented: ignore it, or terminate the process. Stop and continue
@@ -117,6 +130,7 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	 */
 	if(unlikely(!(s=t->signals)))RET(EPERM);
 	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))RET(ESRCH);
+	if(sig==SIGCONT)task_continue(t);
 	spinlock_lock(&s->lock);
 	/*
 	 * SIGKILL and SIGSTOP can be neither blocked nor caught, so force
@@ -126,6 +140,17 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	if(sig==SIGKILL||sig==SIGSTOP){
 		s->blocked&=~sigmask(sig);
 		s->action[sig-1].handler=SIG_DFL;
+	}
+	/*
+	 * Ignored signals are discarded rather than left pending. In
+	 * particular, the default-ignored SIGCHLD must not interrupt a blocking
+	 * syscall merely because a waitable child changed state.
+	 */
+	if(s->action[sig-1].handler==SIG_IGN||
+	   (s->action[sig-1].handler==SIG_DFL&&signal_default_is_ignore(sig))){
+		s->pending&=~sigmask(sig);
+		spinlock_unlock(&s->lock);
+		return 0;
 	}
 	/*
 	 * Standard signals are not queued. If one is already pending its
@@ -145,6 +170,31 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	spinlock_unlock(&s->lock);
 	if(wake)signal_wake_up(t);
 	return 0;
+}
+
+int signal_send_pgrp(int pgid,int sig){
+	pid_t pids[128];
+	size_t n=0,i;
+	list*l;
+	int sent=0,last=ESRCH;
+	if(unlikely(pgid<=0||sig<0||sig>NSIG))RET(EINVAL);
+	spinlock_lock(&sched_lock);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pgid!=pgid||t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		if(n<sizeof(pids)/sizeof(pids[0]))pids[n++]=t->pid;
+	}while((l=list_next(l)));
+	spinlock_unlock(&sched_lock);
+	for(i=0;i<n;i++){
+		task*t=task_find(pids[i]);
+		int r;
+		if(!t)continue;
+		if(sig==0)r=0;
+		else r=signal_send(t,sig,SI_USER,0);
+		if(r==0)sent++;
+		else last=r;
+	}
+	return sent?0:last;
 }
 
 int signal_raise(int sig,int code,uint64_t addr){
@@ -331,7 +381,7 @@ static noreturn void signal_terminate(int sig){
 		"task %"FMT_64" (%s) killed by signal %d",
 		t?t->pid:0,t&&t->name?t->name:"(unnamed)",sig
 	);
-	task_exit(128+sig);
+	task_exit_signal(sig);
 }
 
 bool signal_deliver(cpu_context*ctx){
@@ -363,10 +413,14 @@ bool signal_deliver(cpu_context*ctx){
 		spinlock_unlock(&s->lock);
 		return true;
 	}
-	if(handler==SIG_DFL){
-		spinlock_unlock(&s->lock);
-		if(signal_default_is_ignore(sig))return true;
-		signal_terminate(sig);
+		if(handler==SIG_DFL){
+			spinlock_unlock(&s->lock);
+			if(signal_default_is_ignore(sig))return true;
+			if(sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU){
+				task_stop_current(sig);
+				return true;
+			}
+			signal_terminate(sig);
 	}
 	s->blocked=newmask;
 	spinlock_unlock(&s->lock);

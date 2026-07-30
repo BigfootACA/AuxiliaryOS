@@ -63,4 +63,11 @@ struct stat{
 
 static_assert(sizeof(struct stat)==128,"aarch64 stat ABI size mismatch");
 
+#ifdef USER
+extern int stat(const char*path,struct stat*st);
+extern int lstat(const char*path,struct stat*st);
+extern int fstat(int fd,struct stat*st);
+extern int mkdir(const char*path,mode_t mode);
+#endif
+
 #endif

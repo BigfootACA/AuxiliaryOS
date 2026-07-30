@@ -37,6 +37,19 @@ int file_move(file*fo,file*folder){
 	return drv->fs_move(fo,folder);
 }
 
+int file_rename(file*fo,file*folder,const char*name){
+	fs_driver*drv;
+	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
+	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
+	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
+	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	return drv->fs_rename(fo,folder,name);
+}
+
 int file_ioctl(file*fo,uint64_t action,uint64_t value){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);

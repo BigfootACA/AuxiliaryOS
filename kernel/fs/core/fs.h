@@ -36,6 +36,12 @@ header_func fs_driver*file_driver(file*fo){
 	return fo->fs->drv;
 }
 
+/* Drivers with no seek callbacks keep their shared offset in file.pos. */
+header_func bool file_has_generic_pos(file*fo){
+	fs_driver*drv=file_driver(fo);
+	return fo&&!fo->ops&&drv&&!drv->fs_set_pos&&!drv->fs_get_pos;
+}
+
 /*
  * Guards file.refcnt and filesystem.refcnt. Tasks run on several cpus, so a
  * plain int++ would lose updates and eventually free an object that live

@@ -104,7 +104,7 @@ static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))ERET(EINVAL);
-	if(unlikely((r=ns16550_tx_wait(dev,nonblock))<0))return -r;
+	if(unlikely((r=ns16550_tx_wait(dev,nonblock))!=0))return -r;
 	ns16550_write(port,NS16550_THR,c);
 	return 1;
 }
@@ -115,7 +115,7 @@ static int ns16550_getc(device*dev,bool nonblock,uint8_t*c){
 	if(unlikely(!c))ERET(EINVAL);
 	*c=0;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))ERET(EINVAL);
-	if(unlikely((r=ns16550_rx_wait(dev,nonblock))<0))return -r;
+	if(unlikely((r=ns16550_rx_wait(dev,nonblock))!=0))return -r;
 	*c=ns16550_read(port,NS16550_RBR);
 	return 1;
 }

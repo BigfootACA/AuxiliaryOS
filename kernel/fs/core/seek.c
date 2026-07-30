@@ -13,6 +13,7 @@
  */
 
 #include"fs.h"
+#include<fcntl.h>
 
 int file_add_pos(file*fo,int64_t pos){
 	off_t off=0;
@@ -60,4 +61,39 @@ int file_get_size(file*fo,size_t*size){
 	if(unlikely(!drv->fs_get_size))RET(ENOTSUP);
 	*size=0;
 	return drv->fs_get_size(fo,size);
+}
+
+int file_seek(file*fo,off_t off,int whence,off_t*pos){
+	int r=0;
+	size_t size=0;
+	off_t base=0,want;
+	bool locked;
+	if(unlikely(!fo||!pos))RET(EINVAL);
+	locked=file_has_generic_pos(fo);
+	if(locked)spinlock_lock(&fo->pos_lock);
+	switch(whence){
+		case SEEK_SET:
+			break;
+		case SEEK_CUR:
+			r=file_get_pos(fo,&base);
+			break;
+		case SEEK_END:
+			r=file_get_size(fo,&size);
+			if(r==0&&size>INT64_MAX)r=EOVERFLOW;
+			else base=(off_t)size;
+			break;
+		default:
+			r=EINVAL;
+			break;
+	}
+	if(r==0){
+		if(off==INT64_MIN||(off<0&&base< -off)||(off>0&&base>INT64_MAX-off))r=EINVAL;
+		else{
+			want=base+off;
+			if(want<0)r=EINVAL;
+			else if((r=file_set_pos(fo,want))==0)*pos=want;
+		}
+	}
+	if(locked)spinlock_unlock(&fo->pos_lock);
+	return r;
 }

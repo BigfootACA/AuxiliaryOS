@@ -37,8 +37,11 @@ static int user_task_entry(void*arg){
 	int r;
 	uintn_t entry=0,sp=0;
 	mm_struct*mm=NULL;
+	file*root=NULL;
 	task*t=task_current();
 	user_start_info*info=arg;
+	char*argv[2];
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	if(unlikely(!t||!info)){
 		free(info);
 		return -EINVAL;
@@ -52,7 +55,8 @@ static int user_task_entry(void*arg){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;
 	}
-	if(unlikely((r=elf_setup_stack(mm,&sp))!=0)){
+	argv[0]=info->path,argv[1]=NULL;
+	if(unlikely((r=elf_setup_stack_args(mm,&sp,argv,envp))!=0)){
 		log_error("cannot place the user stack: %s",strerror(r));
 		goto fail;
 	}
@@ -78,6 +82,11 @@ static int user_task_entry(void*arg){
 	}
 	if(unlikely((r=fd_open_std())!=0))
 		log_warn("cannot open the standard streams: %s",strerror(r));
+	if(unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
+		log_error("cannot open the working directory: %s",strerror(r));
+		goto fail;
+	}
+	t->cwd=root;
 	if(unlikely(!(t->signals=signal_state_new()))){
 		r=SETERR(ENOMEM);
 		log_error("cannot create the signal state: %s",strerr);
@@ -97,9 +106,50 @@ static int user_task_entry(void*arg){
 	mm_activate(mm);
 	arch_enter_user(entry,sp);
 	fail:
+	if(t&&t->mm==mm)t->mm=NULL;
 	mm_unref(mm);
 	free(info);
 	return r;
+}
+
+intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
+	int r;
+	char*name;
+	const char*base;
+	uintn_t entry=0,sp=0;
+	mm_struct*old,*mm=NULL;
+	task*t=task_current();
+	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
+	if(unlikely(!(mm=mm_new())))return -ENOMEM;
+	if(unlikely((r=elf_load_path(path,mm,&entry))!=0))goto fail;
+	if(unlikely((r=elf_setup_stack_args(mm,&sp,argv,envp))!=0))goto fail;
+	if(unlikely((r=signal_setup_mm(mm))!=0))goto fail;
+	base=strrchr(path,'/');
+	base=base&&base[1]?base+1:path;
+	if(unlikely(!(name=strdup(base)))){
+		r=SETERR(ENOMEM);
+		goto fail;
+	}
+	old=t->mm;
+	t->mm=mm;
+	t->user_entry=entry;
+	t->user_stack=sp;
+	free(t->name);
+	t->name=name;
+	fdtable_close_exec(t->files);
+	signal_state_exec(t->signals);
+	/* The exec syscall returns into the new image, not to its old caller. */
+	memzero(&t->trap_ctx->arm64,sizeof(t->trap_ctx->arm64));
+	t->trap_ctx->arm64.elr=entry;
+	t->trap_ctx->arm64.sp=sp;
+	t->trap_ctx->arm64.spsr=0;
+	mm_activate(mm);
+	mm_unref(old);
+	log_debug("task %"FMT_64" exec %s at 0x%"FMT_HN,t->pid,path,entry);
+	return (intn_t)sp;
+	fail:
+	mm_unref(mm);
+	return -r;
 }
 
 task*user_task_create(const char*name,const char*path){
@@ -208,7 +258,7 @@ intn_t task_fork(void){
 	}
 	child=task_create_kernel_ex(
 		"forked",fork_child_entry,saved,
-		parent->priority,true
+		parent->priority,false
 	);
 	if(unlikely(!child)){
 		mm_unref(mm);
@@ -219,6 +269,10 @@ intn_t task_fork(void){
 	child->scope=TASK_USER;
 	child->user_entry=parent->user_entry;
 	child->user_stack=parent->user_stack;
+	child->ppid=parent->pid;
+	child->pgid=parent->pgid;
+	child->sid=parent->sid;
+	child->cwd=parent->cwd?file_ref(parent->cwd):NULL;
 	/*
 	 * The child gets its own table of descriptors pointing at its
 	 * parent's open file descriptions, so the two share a position per

@@ -57,6 +57,7 @@ const char*task_state_to_str(task_state st,const char*def){
 		case TASK_SLEEP:       return "sleeping";
 		case TASK_NEW:         return "new";
 		case TASK_READY:       return "ready";
+		case TASK_STOPPED:     return "stopped";
 		case TASK_ZOMBIE:      return "zombie";
 		case TASK_DEAD:        return "dead";
 		default:               return def;
@@ -76,6 +77,7 @@ static task*task_alloc(void){
 
 task*task_new(void){
 	task*t;
+	task*cur;
 	pid_t pid;
 	if(unlikely(!(t=task_alloc())))return NULL;
 	if(unlikely((pid=task_assign_pid())<=0)){
@@ -83,6 +85,12 @@ task*task_new(void){
 		EPRET(EAGAIN);
 	}
 	t->pid=pid;
+	cur=task_current();
+	if(cur&&!cur->is_idle){
+		t->ppid=cur->pid;
+		t->pgid=cur->pgid?:cur->pid;
+		t->sid=cur->sid?:cur->pid;
+	}else t->ppid=0,t->pgid=pid,t->sid=pid;
 	return t;
 }
 
@@ -123,9 +131,10 @@ void task_free(task*t){
 	 * process leaked its page tables and every page behind them.
 	 */
 	if(t->files)fdtable_unref(t->files);
+	if(t->cwd)file_unref(t->cwd);
 	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);
-	t->files=NULL,t->mm=NULL,t->signals=NULL;
+	t->files=NULL,t->cwd=NULL,t->mm=NULL,t->signals=NULL;
 	if(t->stack)mm_mem_free(t->stack);
 	if(t->name)free(t->name);
 	t->stack=NULL,t->name=NULL;

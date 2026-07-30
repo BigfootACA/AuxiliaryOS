@@ -4,7 +4,11 @@
 # can also be inspected with `cpio -itv < initramfs.cpio` on the host.
 
 INITRAMFS_DIR := $(O)/initramfs.dir
-initramfs-deps := $(O)/user/kinit.stripped.elf $(O)/user/libc.stripped.so
+initramfs-deps := \
+	$(O)/user/kinit.stripped.elf \
+	$(O)/user/sh.stripped.elf \
+	$(O)/user/toolbox.stripped.elf \
+	$(O)/user/libc.stripped.so
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $$(dirname $@)
@@ -13,11 +17,20 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(INITRAMFS_DIR)/lib
 	@mkdir -p $(INITRAMFS_DIR)/etc
 	@mkdir -p $(INITRAMFS_DIR)/dev
+	@mkdir -p $(INITRAMFS_DIR)/bin
+	@mkdir -p $(INITRAMFS_DIR)/sbin
+	@mkdir -p $(INITRAMFS_DIR)/tmp
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
+	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
+	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
+	@for app in basename cat clear cp dirname echo env false grep head kill ln ls mkdir mv printf ps pwd readlink rm rmdir seq sleep stat tail test '[' touch true uname wc;do \
+		ln -s toolbox $(INITRAMFS_DIR)/bin/$$app; \
+	done
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@printf 'kernel initramfs\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
 	@printf 'root:x:0:0:root:/:/init\n' > $(INITRAMFS_DIR)/etc/passwd
+	@printf 'PATH=/bin:/sbin\nHOME=/\nTERM=linux\n' > $(INITRAMFS_DIR)/etc/profile
 	@(cd $(INITRAMFS_DIR) && \
 		find . -mindepth 1 | sort | \
 		cpio --create --quiet --format=newc) > $@

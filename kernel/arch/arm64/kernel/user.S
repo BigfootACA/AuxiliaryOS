@@ -17,7 +17,7 @@
 .section .text,"ax"
 
 /*
- * noreturn void arch_enter_user(uintn_t entry, uintn_t stack)
+	 * noreturn void arch_enter_user(uintn_t entry, uintn_t stack)
  *
  * Drop to EL0 at `entry` with SP_EL0 set to `stack`.
  *
@@ -57,8 +57,8 @@ DECL_ASM_FUNC(arch_enter_user)
 	msr spsr_el1, x2
 
 	/*
-	 * Nothing from the kernel may leak into user registers. x0 and x1 are
-	 * cleared last because they hold the arguments we just consumed.
+	 * Nothing from the kernel may leak into user registers. The one deliberate
+	 * value is x0=SP, which lets the small static CRT parse argc/argv/envp.
 	 */
 	mov x2,  #0
 	mov x3,  #0
@@ -89,7 +89,7 @@ DECL_ASM_FUNC(arch_enter_user)
 	mov x28, #0
 	mov x29, #0
 	mov x30, #0
-	mov x0,  #0
+	mov x0,  x1
 	mov x1,  #0
 	dsb sy
 	isb

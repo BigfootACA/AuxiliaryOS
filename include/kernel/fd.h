@@ -70,6 +70,9 @@ extern fd_table*fdtable_clone(fd_table*src);
 extern fd_table*fdtable_ref(fd_table*t);
 extern void fdtable_unref(fd_table*t);
 
+// close every descriptor carrying FD_CLOEXEC after a successful execve
+extern void fdtable_close_exec(fd_table*t);
+
 /*
  * kernel/task/fd.c: look a descriptor up in the calling task's table and
  * take a reference on it. The caller must file_unref() what it gets back;

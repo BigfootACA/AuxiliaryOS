@@ -41,6 +41,9 @@ static_assert(sizeof(struct winsize)==8,"aarch64 winsize ABI size mismatch");
 #define TCSETSW    0x5403
 #define TCSETSF    0x5404
 #define TIOCGWINSZ 0x5413
+#define TIOCSCTTY  0x540E
+#define TIOCGPGRP  0x540F
+#define TIOCSPGRP  0x5410
 
 #define IGNBRK 0000001
 #define BRKINT 0000002
@@ -58,5 +61,27 @@ static_assert(sizeof(struct winsize)==8,"aarch64 winsize ABI size mismatch");
 #define ECHOE  0000020
 #define ECHOK  0000040
 #define IEXTEN 0100000
+#define TOSTOP 0000400
+
+#define VINTR    0
+#define VQUIT    1
+#define VERASE   2
+#define VKILL    3
+#define VEOF     4
+#define VTIME    5
+#define VMIN     6
+#define VSTART   8
+#define VSTOP    9
+#define VSUSP   10
+
+#ifdef USER
+extern int tcgetattr(int fd,struct termios*t);
+extern int tcsetattr(int fd,int action,const struct termios*t);
+extern pid_t tcgetpgrp(int fd);
+extern int tcsetpgrp(int fd,pid_t pgid);
+#define TCSANOW   0
+#define TCSADRAIN 1
+#define TCSAFLUSH 2
+#endif
 
 #endif

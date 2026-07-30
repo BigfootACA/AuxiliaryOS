@@ -1,0 +1,43 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#ifndef _SIGNAL_H
+#define _SIGNAL_H
+#include<stdint.h>
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGKILL 9
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGPIPE 13
+#define SIGTERM 15
+#define SIGCHLD 17
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
+#define SIG_DFL ((void(*)(int))0)
+#define SIG_IGN ((void(*)(int))1)
+#define SIG_ERR ((void(*)(int))-1)
+#define SIG_BLOCK 0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+typedef uint64_t sigset_t;
+struct sigaction{
+	void(*sa_handler)(int);
+	uint64_t sa_flags;
+	void(*sa_restorer)(void);
+	sigset_t sa_mask;
+};
+extern int kill(pid_t pid,int sig);
+extern void(*signal(int sig,void(*handler)(int)))(int);
+extern int sigaction(int sig,const struct sigaction*act,struct sigaction*old);
+extern int sigprocmask(int how,const sigset_t*set,sigset_t*old);
+extern int sigemptyset(sigset_t*set);
+extern int sigfillset(sigset_t*set);
+extern int sigaddset(sigset_t*set,int sig);
+extern int sigdelset(sigset_t*set,int sig);
+#endif
