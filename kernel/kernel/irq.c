@@ -166,13 +166,13 @@ void irq_handle(cpu_context*ctx){
 
 void irq_dump(void){
 	unsigned i;
-	log_info(
+	log_verb(
 		"%"FMT_U64" interrupts serviced, %"FMT_U64" spurious",
 		irqs_total,irqs_spurious
 	);
 	for(i=0;i<IRQ_COUNT;i++){
 		if(!irqs[i].fn)continue;
-		log_info(
+		log_verb(
 			"  irq %u %s: %"FMT_U64" (%s)",
 			i,irqs[i].name?:"(unnamed)",irqs[i].count,
 			irqs[i].enabled?"enabled":"disabled"

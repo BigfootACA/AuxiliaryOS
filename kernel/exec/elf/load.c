@@ -158,7 +158,7 @@ static int load_segment(file*f,mm_struct*mm,Elf64_Phdr*ph,uintn_t*brk){
 	 */
 	r=mm_map_area(mm,start,end-start,prot,VM_PRIVATE|VM_ANON,NULL,0);
 	if(unlikely(r!=0))RET(r);
-	log_debug(
+	log_verbose(
 		"segment 0x%"FMT_H64"-0x%"FMT_H64" %c%c%c filesz %"FMT_U64,
 		ph->p_vaddr,ph->p_vaddr+ph->p_memsz,
 		has_bit(prot,VM_READ)?'r':'-',
@@ -202,7 +202,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 	}
 	mm->brk_start=mm->brk_end=brk;
 	*entry=eh.e_entry;
-	log_debug(
+	log_verbose(
 		"entry point 0x%"FMT_HN", break starts at 0x%"FMT_HN,
 		*entry,brk
 	);

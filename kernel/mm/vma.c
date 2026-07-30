@@ -818,7 +818,7 @@ void mm_dump(mm_struct*mm){
 		n++;
 	}while((l=list_next(l)));
 	spinlock_unlock(&mm->lock);
-	for(i=0;i<n;i++)log_info(
+	for(i=0;i<n;i++)log_verb(
 		"0x%012"FMT_HN"-0x%012"FMT_HN" %c%c%c %s",
 		snap[i].start,snap[i].end,
 		has_bit(snap[i].prot,VM_READ)?'r':'-',
@@ -826,5 +826,5 @@ void mm_dump(mm_struct*mm){
 		has_bit(snap[i].prot,VM_EXEC)?'x':'-',
 		snap[i].file?"file":(has_bit(snap[i].flags,VM_ANON)?"anon":"")
 	);
-	log_info("%"FMT_S" regions, %"FMT_S" pages mapped",n,mm->mapped_pages);
+	log_verb("%"FMT_S" regions, %"FMT_S" pages mapped",n,mm->mapped_pages);
 }

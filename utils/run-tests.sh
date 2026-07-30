@@ -247,6 +247,9 @@ run_case "plain"     1 yes "loglevel=6 poweroff_after_test"
 # messages the kernel only logs at DEBUG
 run_case "debug"     1 yes "loglevel=7 $ALL"
 run_case "debugbare" 1 no  "loglevel=7 $ALL"
+# Routine task and ELF lifecycle messages are VERBOSE. Keep this boot free of
+# the kernel suites so their own high volume diagnostics do not skew results.
+run_case "verbose"   1 yes "loglevel=8 poweroff_after_test"
 
 # the memtester, over real memory. Kept small: under emulation the patterns
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
@@ -284,7 +287,7 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "user" "$LOGDIR/plain.log" \
 	'kinit: [0-9]+ passed, 0 failed' \
 	"every userspace test passes"
-expect_in "user" "$LOGDIR/debug.log" \
+expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
 	"fork creates a second process"
 expect_in "user" "$LOGDIR/all-smp1.log" \
@@ -302,10 +305,10 @@ expect_in "sched" "$LOGDIR/all-smp4.log" \
 expect_in "mm" "$LOGDIR/debug.log" \
 	'mem_map covers pfn' \
 	"the page allocator builds its frame map"
-expect_in "mm" "$LOGDIR/debug.log" \
+expect_in "mm" "$LOGDIR/verbose.log" \
 	'segment 0x[0-9a-f]+-0x[0-9a-f]+ r-x' \
 	"the ELF loader maps an executable segment"
-expect_in "mm" "$LOGDIR/debug.log" \
+expect_in "mm" "$LOGDIR/verbose.log" \
 	'segment 0x[0-9a-f]+-0x[0-9a-f]+ rw-' \
 	"the ELF loader maps a writable segment"
 

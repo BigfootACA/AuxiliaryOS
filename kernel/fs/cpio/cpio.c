@@ -273,7 +273,7 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 		off=(size_t)((const void*)data-image)+pad4(filesize);
 	}
 	if(count)*count=files;
-	log_info("extracted %"FMT_S" entries",files);
+	log_verb("extracted %"FMT_S" entries",files);
 	return 0;
 }
 

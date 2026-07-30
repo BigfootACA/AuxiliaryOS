@@ -92,7 +92,7 @@ static int user_task_entry(void*arg){
 		log_error("cannot create the signal state: %s",strerr);
 		goto fail;
 	}
-	log_info(
+	log_verb(
 		"%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,
 		info->path,entry,sp
 	);
@@ -145,7 +145,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	t->trap_ctx->arm64.spsr=0;
 	mm_activate(mm);
 	mm_unref(old);
-	log_debug("task %"FMT_64" exec %s at 0x%"FMT_HN,t->pid,path,entry);
+	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,t->pid,path,entry);
 	return (intn_t)sp;
 	fail:
 	mm_unref(mm);
@@ -310,6 +310,6 @@ intn_t task_fork(void){
 		mm_mem_free(saved);
 		return -r;
 	}
-	log_debug("task %"FMT_64" forked into %"FMT_64,parent->pid,pid);
+	log_verbose("task %"FMT_64" forked into %"FMT_64,parent->pid,pid);
 	return (intn_t)pid;
 }

@@ -62,14 +62,14 @@ static void list_root(void){
 	for(i=0;;i++){
 		if(file_readdir(root,i,name,sizeof(name))!=0)break;
 		if(file_open(root,&fo,name,FILE_READ)!=0){
-			log_info("  %s", name);
+			log_verb("  %s", name);
 			continue;
 		}
 		size=0;
-		if(fo->type==FILE_FOLDER)log_info("  %s/",name);
+		if(fo->type==FILE_FOLDER)log_verb("  %s/",name);
 		else if(file_get_size(fo,&size)==0)
-			log_info("  %s (%"FMT_S" bytes)",name,size);
-		else log_info("  %s",name);
+			log_verb("  %s (%"FMT_S" bytes)",name,size);
+		else log_verb("  %s",name);
 		file_unref(fo);
 	}
 	file_unref(root);
@@ -80,14 +80,14 @@ static int kernel_init_task(void*arg){
 	task*init;
 	bool poweroff;
 	(void)arg;
-	log_info("kernel init task running");
+	log_verb("kernel init task running");
 	// pass mm_selftest, fs_selftest or sched_selftest on the kernel command line
 	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
 	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
 	// and memtest=<size> to run the pattern tester over real memory
 	if(cmdline_lookup("memtest")>=0)memtest_main();
-	log_info("root filesystem contents:");
+	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();
 	irq_dump();
@@ -102,6 +102,7 @@ static int kernel_init_task(void*arg){
 		panic("no userspace init could be created: %s",strerr);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
+	log_info("init: starting init %s", init_path);
 	/* PID 1 owns init for its whole lifetime, as Linux kernel_init does. */
 	if(unlikely((r=task_join(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));

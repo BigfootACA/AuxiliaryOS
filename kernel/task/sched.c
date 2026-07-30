@@ -337,7 +337,7 @@ int task_start(task*t){
 	list_obj_add(&sched_tasks,&t->all);
 	sched_enqueue_locked(t);
 	spinlock_unlock(&sched_lock);
-	log_debug("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
+	log_verbose("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
 	// kick cpus parked in wfe
 	cpu_send();
 	return 0;
@@ -582,7 +582,7 @@ static noreturn void task_exit_common(int code,int sig){
 	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
-	log_debug(
+	log_verbose(
 		"task %"FMT_64" (%s) exited with code %d",
 		t->pid,t->name?:"(unnamed)",code
 	);
@@ -793,21 +793,21 @@ void sched_dump(void){
 	list*l;
 	size_t n=0;
 	spinlock_lock(&sched_lock);
-	log_info(
+	log_verb(
 		"%"FMT_S" runnable, %"FMT_S" timed sleepers",
 		sched_ready_count,sched_timed_count
 	);
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		n++;
-		log_info(
+		log_verb(
 			"  pid %-4"FMT_64" %-16s %-16s prio %2d switches %"FMT_U64,
 			t->pid,t->name?:"(unnamed)",
 			task_state_to_str(t->state,"unknown"),
 			t->priority,t->switches
 		);
 	}while((l=list_next(l)));
-	log_info("%"FMT_S" tasks total",n);
+	log_verb("%"FMT_S" tasks total",n);
 	spinlock_unlock(&sched_lock);
 }
 

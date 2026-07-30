@@ -218,7 +218,7 @@ noreturn void task_entry_trampoline(void){
 	sched_post_switch();
 	t=task_current();
 	PANIC_IF(!t,"task trampoline started without a current task");
-	log_debug("task %"FMT_64" (%s) started",t->pid,t->name?:"(unnamed)");
+	log_verbose("task %"FMT_64" (%s) started",t->pid,t->name?:"(unnamed)");
 	if(likely((entry=t->entrypoint)))ret=entry(t->arg);
 	task_exit(ret);
 }

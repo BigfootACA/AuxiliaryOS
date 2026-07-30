@@ -45,7 +45,7 @@ static mm_struct*current_mm(void){
 
 static intn_t sys_exit(uintn_t code,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-	log_debug("task exiting with code %d",(int)code);
+	log_verbose("task exiting with code %d",(int)code);
 	// never comes back, the task is off the run queue for good
 	task_exit((int)code);
 	return 0;
