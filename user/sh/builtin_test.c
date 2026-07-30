@@ -66,6 +66,10 @@ int sh_builtin_test(int argc,char**argv){
 		return known?(result?0:1):2;
 	}
 	if(argc==4){
+		if(!strcmp(argv[1],"!")){
+			result=unary(argv[2],argv[3],&known);
+			return known?(result?1:0):2;
+		}
 		result=binary(argv[1],argv[2],argv[3],&known);
 		return known?(result?0:1):2;
 	}

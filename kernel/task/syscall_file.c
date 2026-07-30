@@ -220,7 +220,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	file*base=NULL,*fo=NULL;
 	char name[FILE_PATH_MAX];
 	file_flag flag=oflags_to_file(flags);
-	(void)mode;(void)a4;(void)a5;
+	(void)a4;(void)a5;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	/*
@@ -230,7 +230,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	 * had one.
 	 */
 	if((r=dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open(base,&fo,name,flag);
+	r=file_open_mode(base,&fo,name,flag,(mode_t)mode&07777);
 	file_unref(base);
 	if(r!=0)return -r;
 	if(fo->type==FILE_SYMLINK&&!has_bit(flags,O_PATH)){

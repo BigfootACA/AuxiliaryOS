@@ -182,7 +182,7 @@ run_uefi_case(){
 	bad_suites=$((bad_suites+$(grep -acE '^\s*FAIL:' "$log")))
 	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
 		echo "FAIL $name (uefi)"
-		grep -aE 'PANIC|Unhandled CPU Exception|FAIL'"$log"|head -10|sed 's/^/      /'
+		grep -aE 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
 		return
 	fi
@@ -299,6 +299,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "user" "$LOGDIR/plain.log" \
 	'pass: user memory holds every walking bit pattern' \
 	"demand paged user memory passes the pattern run"
+expect_in "user" "$LOGDIR/plain.log" \
+	'pass: new toolbox applets match BusyBox-compatible output' \
+	"the extended toolbox compatibility matrix runs"
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"

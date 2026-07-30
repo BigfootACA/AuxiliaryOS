@@ -25,7 +25,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
-	@for app in basename cat clear cp dirname echo env false grep head kill ln login ls mkdir mv printf ps pwd readlink rm rmdir seq sleep stat tail test '[' touch true uname wc;do \
+	@for app in arch base64 basename cat clear cmp comm cp crc32 cut dirname echo env false grep head kill killall ln login ls mkdir mktemp mknod mv nl nohup pidof printf printenv ps pwd readlink rev rm rmdir seq setsid sleep stat tail tee test '[' touch tr truncate true uname uniq unlink usleep wc which yes;do \
 		ln -s toolbox $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/getty

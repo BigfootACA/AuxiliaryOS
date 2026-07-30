@@ -105,7 +105,7 @@ bool parse_ll(const char*value,long long*out){
 bool parse_ull(const char*value,unsigned long long*out,int base){
 	char*end;
 	unsigned long long n;
-	if(!value||!*value||*value=='-')return false;
+	if(!value||*value<'0'||*value>'9')return false;
 	errno=0;
 	n=strtoull(value,&end,base);
 	if(errno||*end)return false;

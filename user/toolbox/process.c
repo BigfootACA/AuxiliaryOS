@@ -26,7 +26,8 @@ static int signal_number(const char*name){
 	long long number;
 	size_t i;
 	if(!strncmp(name,"SIG",3))name+=3;
-	if(parse_ll(name,&number)&&number>=0&&number<=64)return (int)number;
+	if(isdigit((unsigned char)*name)&&parse_ll(name,&number)&&number<=64)
+		return (int)number;
 	for(i=0;i<ARRAY_SIZE(signals);i++)
 		if(!strcasecmp(name,signals[i].name))return signals[i].number;
 	return -1;
@@ -42,7 +43,7 @@ static int list_signals(const char*arg){
 	long long number;
 	const char*name;
 	if(arg){
-		if(parse_ll(arg,&number)){
+		if(isdigit((unsigned char)*arg)&&parse_ll(arg,&number)){
 			if(number>128)number-=128;
 			name=signal_text((int)number);
 			if(!name){error_msg("unknown signal %s",arg);return 1;}

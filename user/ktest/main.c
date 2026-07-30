@@ -18,6 +18,8 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<limits.h>
+#include<errno.h>
 #include<sys/stat.h>
 #include<termios.h>
 #include<syscall.h>
@@ -150,11 +152,22 @@ static void*do_mmap(size_t len){
 
 static void test_basic(void){
 	char*prefix;
+	char*end;
+	long long number;
 	check(syscall(SYS_GETPID)>0,"getpid returns a pid");
 	check(syscall(999999)<0,"an unknown syscall fails");
 	prefix=strndup("left|right",4);
 	check(prefix&&!strcmp(prefix,"left"),"strndup terminates a truncated copy");
 	free(prefix);
+	errno=0;
+	number=strtoll("-1",&end,10);
+	check(number==-1&&!*end&&!errno,"strtoll preserves a negative sign");
+	errno=0;
+	number=strtoll("9223372036854775808x",&end,10);
+	check(
+		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
+		"strtoll saturates overflow and consumes every digit"
+	);
 }
 
 static void test_heap(void){
@@ -1362,6 +1375,123 @@ static void test_shell_toolbox(void){
 	}
 }
 
+static void test_toolbox_extended(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox2; mkdir -p /tmp/tbox2 || exit 40; "
+		"printf 'ab\\n' > /tmp/tbox2/a; printf 'ac\\n' > /tmp/tbox2/b; "
+		"printf 'a\\nb\\nb\\n' > /tmp/tbox2/c1; printf 'b\\nc\\n' > /tmp/tbox2/c2; "
+		"truncate -s 2K /tmp/tbox2/sized || exit 41; "
+		"truncate -c -s 1 /tmp/tbox2/not-created || exit 42; "
+		"[ ! -e /tmp/tbox2/not-created ] || exit 43; "
+		"mktemp /tmp/tbox2/tmp.XXXXXX > /tmp/tbox2/temp-name || exit 44; "
+		"read tmp < /tmp/tbox2/temp-name; [ -f \"$tmp\" ] || exit 45; "
+		"mktemp -d /tmp/tbox2/dir.XXXXXX > /tmp/tbox2/dir-name || exit 46; "
+		"read tdir < /tmp/tbox2/dir-name; [ -d \"$tdir\" ] || exit 47; "
+		"mknod -m 600 /tmp/tbox2/char c 1 5 || exit 48; "
+		"mknod -m 640 /tmp/tbox2/block b 8 0 || exit 49; "
+		"mknod /tmp/tbox2/decimal c 08 09 || exit 73; "
+		"ln -s a /tmp/tbox2/remove-link; unlink /tmp/tbox2/remove-link || exit 50; "
+		"[ ! -L /tmp/tbox2/remove-link ] || exit 51; "
+		"{ "
+		"arch; "
+		"printf 'foo' | base64; printf 'abcdef' | base64 -w4; "
+		"printf 'AP8Q' | base64 -d | base64 -w0; echo; "
+		"printf 'Zg== Zg==' | base64 -d; echo; "
+		"printf 'abc' | crc32; crc32 /tmp/tbox2/a; "
+		"env -i PATH=/bin FOO=bar printenv FOO MISSING; "
+		"[ $? -eq 1 ] || exit 52; env PATH=/bin which sh; "
+		"printf 'one\\n' | tee /tmp/tbox2/tee; "
+		"printf 'two\\n' | tee -a /tmp/tbox2/tee; cat /tmp/tbox2/tee; "
+		"cmp /tmp/tbox2/a /tmp/tbox2/b; [ $? -eq 1 ] || exit 53; "
+		"cmp -s -n 1 /tmp/tbox2/a /tmp/tbox2/b || exit 54; "
+		"comm /tmp/tbox2/c1 /tmp/tbox2/c2; "
+		"printf 'aa:bb:cc\\n' | cut -d: -f1,3; "
+		"printf 'abcdef\\n' | cut -b -3,6-; "
+		"printf 'aa:bb\\n' | cut -sf2 -d:; printf 'xyz\\n' | cut -nb1; "
+		"printf 'A\\nA\\nb\\n' | uniq -c; "
+		"printf 'x a\\nx a\\n' | uniq -cf1; "
+		"printf 'a x\\nb y\\n' | uniq -f1 -s18446744073709551615; "
+		"printf 'A\\nA\\nb\\n' | uniq -du > /tmp/tbox2/uniq-none; "
+		"[ ! -s /tmp/tbox2/uniq-none ] || exit 55; "
+		"printf 'aaab12\\n' | tr -s 'a-z' 'A-Z'; "
+		"printf 'a1-b2\\n' | tr -cd '0-9\\n'; "
+		"printf 'abba\\n' | tr 'ba' '12'; printf 'abba\\n' | tr 'aba' 'XYZ'; "
+		"printf 'abc\\n' | tr '' X; printf 'abc' | tr -c '' X; echo; "
+		"printf 'abc' | tr '\\000-\\377a' X; echo; "
+		"printf 'aaab\\n' | tr -s ''; printf 'abc\\n' | tr -d ''; "
+		"printf 'aaab\\n' | tr -cs ''; printf 'abc' | tr -cd ''; echo z; "
+		"tr a '' </dev/null 2>/dev/null; [ $? -eq 1 ] || exit 66; "
+		"printf 'x\\n\\ny\\n' | nl -ba -v3 -i2 -w2 -s:; "
+		"printf 'abc\\nxy\\n' | rev; "
+		"stat -c '%s %a' /tmp/tbox2/sized; stat -c 'temp %a' \"$tmp\"; "
+		"stat -c 'dir %a' \"$tdir\"; "
+		"stat -c '%F %a %t:%T' /tmp/tbox2/char; "
+		"stat -c '%F %a %t:%T' /tmp/tbox2/block; "
+		"stat -c 'decimal %t:%T' /tmp/tbox2/decimal; "
+		"} > /tmp/toolbox2.out || exit 56; "
+		"env PATH=/bin which no-such-command; [ $? -eq 1 ] || exit 57; "
+		"pidof no-such-process; [ $? -eq 1 ] || exit 58; "
+		"killall -q no-such-process; [ $? -eq 1 ] || exit 59; "
+		"sleep 5 & sleep 0.05; pidof -s sleep > /tmp/tbox2/pid || exit 60; "
+		"[ -s /tmp/tbox2/pid ] || exit 61; killall sleep || exit 62; wait; :; "
+		"setsid true || exit 63; nohup true || exit 64; "
+		"nohup no-such-command 2>/dev/null; [ $? -eq 127 ] || exit 65; "
+		"nohup 2>/dev/null; [ $? -eq 127 ] || exit 67; "
+		"nl -v -1 </dev/null >/dev/null 2>&1; nls=$?; "
+		"[ \"$nls\" -eq 1 ] || { echo nl-status=$nls >&2; exit 68; }; "
+		"usleep 0 || exit 69; "
+		"base64 -w +4 </dev/null >/dev/null 2>&1; [ $? -eq 1 ] || exit 70; "
+		"printf 'Zg' | base64 -d >/dev/null 2>&1; [ $? -eq 1 ] || exit 71; "
+		"yes ok >/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 72";
+	static const char expected[]=
+		"aarch64\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
+		"352441c2\n014a983e /tmp/tbox2/a\n"
+		"bar\n/bin/sh\none\ntwo\none\ntwo\n"
+		"/tmp/tbox2/a /tmp/tbox2/b differ: char 2, line 1\n"
+		"a\n\t\tb\nb\n\tc\naa:cc\nabcf\nbb\nx\n"
+		"      2 A\n      1 b\n      2 x a\na x\nAB12\n12\n"
+		"2112\nZYYZ\nabc\nXXX\nXXX\naaab\nabc\nab\nz\n"
+		" 3:x\n 5:\n 7:y\ncba\nyx\n"
+		"2048 666\ntemp 600\ndir 700\n"
+		"character special file 600 1:5\nblock special file 640 8:0\n"
+		"decimal 8:9\n";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	char buf[1024];
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-extended",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the extended toolbox regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"the extended BusyBox-compatible script exits successfully");
+	if(n==pid&&status!=0)printf(
+		"extended toolbox script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+	fd=do_open("/tmp/toolbox2.out",O_RDONLY);
+	check(fd>=0,"the extended toolbox script creates its output");
+	if(fd<0)return;
+	n=syscall(SYS_READ,fd,(uintn_t)buf,sizeof(buf),0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	{
+		bool matches=n==(intn_t)(sizeof(expected)-1)&&
+			!memcmp(buf,expected,sizeof(expected)-1);
+		check(matches,"new toolbox applets match BusyBox-compatible output");
+		if(!matches&&n>0)printf("extended toolbox actual output:\n%.*s<end>\n",(int)n,buf);
+	}
+}
+
 int main(void){
 	printf("ktest: userspace is running\n");
 	test_basic();
@@ -1378,6 +1508,7 @@ int main(void){
 	test_getdents();
 	test_linux_devices();
 	test_shell_toolbox();
+	test_toolbox_extended();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

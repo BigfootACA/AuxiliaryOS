@@ -27,6 +27,7 @@ extern ssize_t read(int fd,void*buf,size_t len);
 extern ssize_t write(int fd,const void*buf,size_t len);
 extern off_t lseek(int fd,off_t off,int whence);
 extern int ftruncate(int fd,off_t len);
+extern int truncate(const char*path,off_t len);
 extern int dup(int fd);
 extern int dup2(int old,int new);
 extern int dup3(int old,int new,int flags);

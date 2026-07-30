@@ -238,6 +238,11 @@ extern char*file_append_path(file*file,char*out,size_t len);
  */
 extern int file_open(file*parent,file**out,const char*name,file_flag flag);
 
+/* As file_open(), with an explicit mode for a newly created final component. */
+extern int file_open_mode(
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+);
+
 // kernel/fs/core/open.c: resolve exactly one component inside parent
 extern int file_lookup(file*parent,file**out,const char*name,file_flag flag);
 

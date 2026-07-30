@@ -52,7 +52,15 @@ static int cross_mount(file*fo){
 	return 0;
 }
 
-int file_lookup(file*parent,file**out,const char*name,file_flag flag){
+static mode_t default_create_mode(file_flag flag){
+	return has_bit(flag,FILE_DIR)?
+		(S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH):
+		(S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
+}
+
+static int file_lookup_mode(
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+){
 	int r;
 	file*fo=NULL;
 	fs_driver*drv;
@@ -83,12 +91,7 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
-		r=drv->fs_create(
-			parent,&fo,name,flag,
-			has_bit(flag,FILE_DIR)?
-				(S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH):
-				(S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH)
-		);
+		r=drv->fs_create(parent,&fo,name,flag,mode&07777);
 		if(unlikely(r!=0))RET(r);
 	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){
 		file_unref(fo);
@@ -104,6 +107,10 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
 	return 0;
 }
 
+int file_lookup(file*parent,file**out,const char*name,file_flag flag){
+	return file_lookup_mode(parent,out,name,flag,default_create_mode(flag));
+}
+
 /*
  * Walk path one component at a time. cur always holds a reference, so an
  * error anywhere along the way releases exactly what we acquired and leaves
@@ -115,7 +122,8 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  * per handle state into the result.
  */
 static int resolve(
-	file*base,file**out,const char*path,file_flag flag,bool*fresh,unsigned depth
+	file*base,file**out,const char*path,file_flag flag,mode_t mode,
+	bool*fresh,unsigned depth
 ){
 	int r;
 	size_t n;
@@ -146,7 +154,9 @@ static int resolve(
 		 * the directories on the way just have to be traversable.
 		 */
 		while(*p=='/')p++;
-		if(unlikely((r=file_lookup(cur,&next,name,*p?FILE_READ:flag))!=0))goto fail;
+		if(unlikely((r=file_lookup_mode(
+			cur,&next,name,*p?FILE_READ:flag,mode
+		))!=0))goto fail;
 		if(next->type==FILE_SYMLINK&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
 			size_t used=0;
 			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
@@ -168,7 +178,7 @@ static int resolve(
 			linkbase=file_ref(target[0]=='/'?filesystem_get_root():cur);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
-			r=resolve(linkbase,out,joined,flag,fresh,depth+1);
+			r=resolve(linkbase,out,joined,flag,mode,fresh,depth+1);
 			file_unref(linkbase);
 			free(target),free(joined);
 			return r;
@@ -189,7 +199,9 @@ static int resolve(
 	return r;
 }
 
-int file_open(file*parent,file**out,const char*name,file_flag flag){
+int file_open_mode(
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+){
 	int r;
 	bool fresh=false;
 	file*fo=NULL,*base;
@@ -204,7 +216,7 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	// an absolute path ignores parent, and no parent means start at the root
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);
-	if(unlikely((r=resolve(base,&fo,name,flag,&fresh,0))!=0))RET(r);
+	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,0))!=0))RET(r);
 	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){
 		file_unref(fo);
 		RET(ENOTDIR);
@@ -230,6 +242,10 @@ int file_open(file*parent,file**out,const char*name,file_flag flag){
 	}
 	*out=fo;
 	return 0;
+}
+
+int file_open(file*parent,file**out,const char*name,file_flag flag){
+	return file_open_mode(parent,out,name,flag,default_create_mode(flag));
 }
 
 int file_close(file*fo){
