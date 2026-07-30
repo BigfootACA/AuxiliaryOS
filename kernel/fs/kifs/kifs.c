@@ -35,6 +35,8 @@
 // objects embedded by kernel/fs/kifs/builtin.S
 extern const char fs_kifs_object_init_data[];
 extern const uint64_t fs_kifs_object_init_len;
+extern const char fs_kifs_object_ktest_data[];
+extern const uint64_t fs_kifs_object_ktest_len;
 extern const char fs_kifs_object_libc_data[];
 extern const uint64_t fs_kifs_object_libc_len;
 
@@ -54,6 +56,8 @@ struct kifs_node{
 
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
 	{"/dev",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
 	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
@@ -218,8 +222,8 @@ int kifs_init(void){
 	root->userdata=(void*)node;
 	root->mode=node->mode;
 	log_info(
-		"kifs: /init %"FMT_U64" bytes, /lib/libc.so %"FMT_U64" bytes",
-		fs_kifs_object_init_len,fs_kifs_object_libc_len
+		"kifs: /init %"FMT_U64", /bin/ktest %"FMT_U64" bytes",
+		fs_kifs_object_init_len,fs_kifs_object_ktest_len
 	);
 	return 0;
 }

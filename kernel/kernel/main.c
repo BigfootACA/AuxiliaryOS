@@ -79,6 +79,8 @@ static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
 	bool poweroff;
+	char*init_argv[]={"/init",NULL,NULL};
+	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
 	// pass mm_selftest, fs_selftest or sched_selftest on the kernel command line
@@ -96,13 +98,14 @@ static int kernel_init_task(void*arg){
 	 * so a test harness does not have to guess how long a boot takes.
 	 */
 	poweroff=cmdline_lookup("poweroff_after_test")>=0;
-	// Automated boots run kinit's tests; normal boots enter the POSIX shell.
-	const char*init_path=poweroff?"/init":"/bin/sh";
-	if(unlikely(!(init=user_task_create("kinit",init_path))))
+	if(poweroff)init_argv[1]="--test";
+	if(unlikely(!(init=user_task_create_args(
+		"init","/init",init_argv,init_envp
+	))))
 		panic("no userspace init could be created: %s",strerr);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
-	log_info("init: starting init %s", init_path);
+	log_info("init: starting /init%s",poweroff?" --test":"");
 	/* PID 1 owns init for its whole lifetime, as Linux kernel_init does. */
 	if(unlikely((r=task_join(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));

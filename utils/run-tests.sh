@@ -16,8 +16,8 @@
 #   sched_selftest  scheduling, wait queues, joins, timed sleeps
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #
-# kinit.elf is run unconditionally by the kernel_main PID 1 task and tests the user side: syscalls,
-# the brk heap, mmap/munmap/mremap and fork with copy-on-write.
+# The kernel_main PID 1 task always starts /init. Test boots ask init to launch
+# /bin/ktest, which covers syscalls, memory mappings and fork with COW.
 #
 # Usage: utils/run-tests.sh [-q] [-k]
 #   -q  quiet, only the summary
@@ -121,7 +121,7 @@ run_case(){
 		return
 	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
-	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
+	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
 }
 
 # Assert that a specific line appears in a log, for behaviour that is not
@@ -192,7 +192,7 @@ run_uefi_case(){
 		return
 	fi
 	say "  ok   $name (uefi, $(grep -ac 'self test done' "$log") kernel suites)"
-	[ "$QUIET" = 1 ]||grep -haoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|kinit: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
+	[ "$QUIET" = 1 ]||grep -haoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
 }
 
 # ---------------------------------------------------------------- build
@@ -247,9 +247,9 @@ run_case "plain"     1 yes "loglevel=6 poweroff_after_test"
 # messages the kernel only logs at DEBUG
 run_case "debug"     1 yes "loglevel=7 $ALL"
 run_case "debugbare" 1 no  "loglevel=7 $ALL"
-# Routine task and ELF lifecycle messages are VERBOSE. Keep this boot free of
-# the kernel suites so their own high volume diagnostics do not skew results.
-run_case "verbose"   1 yes "loglevel=8 poweroff_after_test"
+# Routine task, ELF, archive and IRQ statistics are VERBOSE. Keep this boot
+# free of kernel suites, but use four CPUs so it also covers multi-CPU IRQs.
+run_case "verbose"   4 yes "loglevel=8 poweroff_after_test"
 
 # the memtester, over real memory. Kept small: under emulation the patterns
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
@@ -269,7 +269,7 @@ say "checking behaviour..."
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'initrd at 0x[0-9a-f]+ size' \
 	"the initrd is found through the device tree"
-expect_in "initrd" "$LOGDIR/all-smp1.log" \
+expect_in "initrd" "$LOGDIR/verbose.log" \
 	'cpio: extracted [0-9]+ entries' \
 	"the cpio archive is unpacked"
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
@@ -282,10 +282,10 @@ expect_in "bare" "$LOGDIR/bare-smp1.log" \
 	'mounted kifs \(kifs\) on /' \
 	"the built in root is mounted instead"
 expect_in "user" "$LOGDIR/plain.log" \
-	'kinit: userspace is running' \
-	"the userspace init reaches EL0"
+	'ktest: userspace is running' \
+	"the userspace test program reaches EL0"
 expect_in "user" "$LOGDIR/plain.log" \
-	'kinit: [0-9]+ passed, 0 failed' \
+	'ktest: [0-9]+ passed, 0 failed' \
 	"every userspace test passes"
 expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
@@ -318,10 +318,10 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
 	"the generic timer drives a scheduling tick"
-expect_in "irq" "$LOGDIR/all-smp1.log" \
+expect_in "irq" "$LOGDIR/verbose.log" \
 	'irq 27 arm-timer: [1-9][0-9]* \(enabled\)' \
 	"timer interrupts actually arrive"
-expect_in "irq" "$LOGDIR/all-smp4.log" \
+expect_in "irq" "$LOGDIR/verbose.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \
 	"no interrupt goes unclaimed on four cpus"
 expect_in "irq" "$LOGDIR/plain.log" \
@@ -423,7 +423,7 @@ if [ -f "$LOGDIR/uefi.log" ];then
 		'UEFI runtime services: 0x[0-9a-f]+' \
 		"the kernel maps the firmware runtime services"
 	expect_in "uefi" "$LOGDIR/uefi.log" \
-		'kinit: [0-9]+ passed, 0 failed' \
+		'ktest: [0-9]+ passed, 0 failed' \
 		"userspace works the same booted from firmware"
 fi
 

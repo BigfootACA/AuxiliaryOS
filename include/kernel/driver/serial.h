@@ -2,6 +2,7 @@
 #define _KERNEL_DRIVER_SERIAL_H
 
 typedef struct serial_driver serial_driver;
+typedef struct serial_tty serial_tty;
 #if defined(HAVE_bool)
 typedef int(*serial_getc)(device*dev,bool nonblock,uint8_t*c);
 typedef int(*serial_putc)(device*dev,bool nonblock,uint8_t c);
@@ -11,8 +12,17 @@ typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
 
 #if defined(HAVE_driver)
+struct serial_tty{
+	const char*name_prefix;
+	unsigned index;
+	unsigned major;
+	unsigned minor;
+	unsigned count;
+};
+
 struct serial_driver{
 	driver driver;
+	serial_tty tty;
 	serial_getc getc;
 	serial_putc putc;
 	serial_read read;

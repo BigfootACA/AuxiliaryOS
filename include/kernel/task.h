@@ -311,6 +311,9 @@ extern noreturn void task_entry_trampoline(void);
 
 // kernel/task/user.c: create a task that loads path and runs it at EL0
 extern task*user_task_create(const char*name,const char*path);
+extern task*user_task_create_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+);
 
 // kernel/task/user.c: the same, started immediately
 extern int user_task_run(const char*name,const char*path);

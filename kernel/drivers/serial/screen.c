@@ -78,6 +78,13 @@ static serial_driver screen_vconsole={
 			.logger = true,
 		},
 	},
+	.tty = {
+		.name_prefix = "tty",
+		.index = 1,
+		.major = 4,
+		.minor = 1,
+		.count = 7,
+	},
 	.putc = screen_vconsole_putc,
 };
 

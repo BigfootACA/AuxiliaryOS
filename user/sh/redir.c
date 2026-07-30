@@ -1,0 +1,91 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+/* File descriptor redirection and PATH lookup. */
+#include"sh.h"
+
+static int redirect_dup(redir*entry,const char*word){
+	int source;
+	if(!strcmp(word,"-"))return close(entry->fd);
+	source=atoi(word);
+	return dup2(source,entry->fd);
+}
+
+static int redirect_file(redir*entry,const char*word){
+	int flags,fd;
+	if(entry->type==TOK_IN)flags=O_RDONLY;
+	else{
+		flags=O_WRONLY|O_CREAT;
+		flags|=entry->type==TOK_APPEND?O_APPEND:O_TRUNC;
+	}
+	fd=open(word,flags,0666);
+	if(fd<0){
+		sh_fdprintf(2,"sh: %s: %s\n",word,strerror(errno));
+		return -1;
+	}
+	if(dup2(fd,entry->fd)<0){
+		close(fd);
+		return -1;
+	}
+	if(fd!=entry->fd)close(fd);
+	return 0;
+}
+
+int sh_apply_redirs(redir*redirs,int saved[10]){
+	redir*entry;
+	for(entry=redirs;entry;entry=entry->next){
+		char*word=sh_expand_word(entry->word);
+		int result;
+		if(entry->fd<0||entry->fd>=10){
+			free(word);
+			return -1;
+		}
+		if(saved&&saved[entry->fd]==-2)saved[entry->fd]=dup(entry->fd);
+		if(entry->type==TOK_DUPIN||entry->type==TOK_DUPOUT)
+			result=redirect_dup(entry,word);
+		else result=redirect_file(entry,word);
+		free(word);
+		if(result<0)return -1;
+	}
+	return 0;
+}
+
+void sh_restore_redirs(int saved[10]){
+	int fd;
+	for(fd=0;fd<10;fd++)if(saved[fd]!=-2){
+		if(saved[fd]>=0){
+			dup2(saved[fd],fd);
+			close(saved[fd]);
+		}else close(fd);
+	}
+}
+
+int sh_exec_external(const char*file,char*const argv[],char*const env[]){
+	char path[1024];
+	const char*part;
+	const char*end;
+	size_t length;
+	if(strchr(file,'/'))return execve(file,argv,env);
+	part=sh_get_var("PATH");
+	if(!*part)part="/bin:/sbin";
+	while(true){
+		end=strchrnul(part,':');
+		length=(size_t)(end-part);
+		if(length==0){
+			part=".";
+			length=1;
+		}
+		if(length+strlen(file)+2<sizeof(path)){
+			memcpy(path,part,length);
+			path[length]='/';
+			strlcpy(path+length+1,file,sizeof(path)-length-1);
+			execve(path,argv,env);
+		}
+		if(!*end)break;
+		part=end+1;
+	}
+	errno=ENOENT;
+	return -1;
+}

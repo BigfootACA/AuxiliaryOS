@@ -11,6 +11,8 @@
  */
 
 #include"fs.h"
+#include<kernel/driver.h>
+#include<kernel/driver/serial.h>
 
 static size_t passed=0,failed=0;
 
@@ -475,12 +477,79 @@ static void test_initramfs(void){
 	}else check(false,"open the unpacked init");
 }
 
+typedef struct selftest_tty_class{
+	const char*prefix;
+	unsigned major;
+	unsigned minor;
+	unsigned index;
+	unsigned count;
+}selftest_tty_class;
+
+static selftest_tty_class*find_tty_class(
+	selftest_tty_class*classes,size_t count,const serial_tty*meta
+){
+	size_t i;
+	for(i=0;i<count;i++)if(
+		classes[i].major==meta->major&&
+		classes[i].minor==meta->minor&&
+		!strcmp(classes[i].prefix,meta->name_prefix)
+	)return &classes[i];
+	return NULL;
+}
+
+static void test_driver_ttys(file*dev){
+	selftest_tty_class classes[16];
+	size_t class_count=0;
+	unsigned registered=0;
+	list_ext*item;
+	bool valid=true;
+	memzero(classes,sizeof(classes));
+	if((item=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(backend,item,device*);
+		serial_driver*driver;
+		const serial_tty*meta;
+		selftest_tty_class*class;
+		unsigned i;
+		if(!backend||backend->status!=DEVICE_STARTED||!backend->driver)
+			continue;
+		if(backend->driver->type!=DRIVER_SERIAL)continue;
+		driver=(serial_driver*)backend->driver;
+		meta=&driver->tty;
+		if(!meta->name_prefix||!meta->name_prefix[0]||!meta->count)continue;
+		class=find_tty_class(classes,class_count,meta);
+		if(!class){
+			if(class_count>=ARRAYLEN(classes)){
+				valid=false;
+				continue;
+			}
+			class=&classes[class_count++];
+			class->prefix=meta->name_prefix;
+			class->major=meta->major;
+			class->minor=meta->minor;
+			class->index=meta->index;
+		}
+		for(i=0;i<meta->count;i++){
+			char name[32];
+			file*tty=NULL;
+			snprintf(name,sizeof(name),"%s%u",class->prefix,class->index++);
+			if(file_open(dev,&tty,name,FILE_PATH)!=0||!tty||
+			   tty->type!=FILE_CHAR||
+			   tty->rdev!=makedev(class->major,class->minor+class->count))
+				valid=false;
+			if(tty)file_unref(tty);
+			class->count++;
+			registered++;
+		}
+	}while((item=list_next_ext(item)));
+	check(registered>0&&valid,"devtmpfs contains every driver-declared tty");
+}
+
 static void test_special_nodes(void){
 	int r;
 	file*dev=NULL,*fo=NULL,*node=NULL;
 	size_t n=0,i;
 	char buff[32];
-	bool zero=true,ttys=true;
+	bool zero=true;
 	if(file_open(NULL,&dev,"/dev",FILE_READ)!=0){
 		check(false,"open devtmpfs");
 		return;
@@ -506,16 +575,7 @@ static void test_special_nodes(void){
 	check(file_open(dev,&fo,"console",FILE_PATH)==0&&fo->type==FILE_CHAR&&fo->rdev==makedev(5,1),
 		"/dev/console is character device 5:1");
 	if(fo)file_unref(fo),fo=NULL;
-	check(file_open(dev,&fo,"ttyS0",FILE_PATH)==0&&fo->rdev==makedev(4,64),"ttyS0 has Linux device 4:64");
-	if(fo)file_unref(fo),fo=NULL;
-	check(file_open(dev,&fo,"ttyAMA0",FILE_PATH)==0&&fo->rdev==makedev(204,64),"ttyAMA0 has Linux device 204:64");
-	if(fo)file_unref(fo),fo=NULL;
-	for(i=1;i<=7;i++){
-		snprintf(buff,sizeof(buff),"tty%"FMT_S,i);
-		if(file_open(dev,&fo,buff,FILE_PATH)!=0||fo->type!=FILE_CHAR||fo->rdev!=makedev(4,i))ttys=false;
-		if(fo)file_unref(fo),fo=NULL;
-	}
-	check(ttys,"devtmpfs contains tty1 through tty7");
+	test_driver_ttys(dev);
 
 	check(file_symlink(dev,NULL,"selftest-zero","zero")==0,"create a relative symbolic link");
 	check(file_open(dev,&fo,"selftest-zero",FILE_READ)==0&&fo->type==FILE_CHAR&&fo->rdev==makedev(1,5),

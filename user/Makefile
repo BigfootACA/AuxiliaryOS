@@ -1,6 +1,7 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
 include $(TOPDIR)/user/libc/Makefile
 include $(TOPDIR)/user/kinit/Makefile
+include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
 target-user += $(O)/user/start.c.o

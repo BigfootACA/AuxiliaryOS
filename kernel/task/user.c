@@ -27,7 +27,38 @@
 
 typedef struct user_start_info{
 	char path[FILE_PATH_MAX];
+	char**argv;
+	char**envp;
 }user_start_info;
+
+static void free_strings(char**strings){
+	size_t i;
+	if(!strings)return;
+	for(i=0;strings[i];i++)free(strings[i]);
+	free(strings);
+}
+
+static char**copy_strings(char*const strings[]){
+	size_t i,count=0;
+	char**copy;
+	if(strings)while(strings[count]){
+		if(unlikely(count>=128))EPRET(E2BIG);
+		count++;
+	}
+	if(unlikely(!(copy=zalloc((count+1)*sizeof(*copy)))))return NULL;
+	for(i=0;i<count;i++)if(unlikely(!(copy[i]=strdup(strings[i])))){
+		free_strings(copy);
+		return NULL;
+	}
+	return copy;
+}
+
+static void user_start_info_free(user_start_info*info){
+	if(!info)return;
+	free_strings(info->argv);
+	free_strings(info->envp);
+	free(info);
+}
 
 /*
  * Body of a user task, still running in the kernel. It builds the address
@@ -40,23 +71,20 @@ static int user_task_entry(void*arg){
 	file*root=NULL;
 	task*t=task_current();
 	user_start_info*info=arg;
-	char*argv[2];
-	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	if(unlikely(!t||!info)){
-		free(info);
+		user_start_info_free(info);
 		return -EINVAL;
 	}
 	if(unlikely(!(mm=mm_new()))){
 		log_error("cannot create an address space: %s",strerr);
-		free(info);
+		user_start_info_free(info);
 		return -ENOMEM;
 	}
 	if(unlikely((r=elf_load_path(info->path,mm,&entry))!=0)){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;
 	}
-	argv[0]=info->path,argv[1]=NULL;
-	if(unlikely((r=elf_setup_stack_args(mm,&sp,argv,envp))!=0)){
+	if(unlikely((r=elf_setup_stack_args(mm,&sp,info->argv,info->envp))!=0)){
 		log_error("cannot place the user stack: %s",strerror(r));
 		goto fail;
 	}
@@ -97,7 +125,7 @@ static int user_task_entry(void*arg){
 		info->path,entry,sp
 	);
 	mm_dump(mm);
-	free(info);
+	user_start_info_free(info);
 	/*
 	 * Install the address space on this cpu before leaving. The scheduler
 	 * does this on every switch, but nothing has switched since t->mm was
@@ -108,7 +136,7 @@ static int user_task_entry(void*arg){
 	fail:
 	if(t&&t->mm==mm)t->mm=NULL;
 	mm_unref(mm);
-	free(info);
+	user_start_info_free(info);
 	return r;
 }
 
@@ -152,12 +180,16 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	return -r;
 }
 
-task*user_task_create(const char*name,const char*path){
+task*user_task_create_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+){
 	task*t;
 	user_start_info*info;
 	if(unlikely(!path))EPRET(EINVAL);
 	if(unlikely(!(info=zalloc(sizeof(user_start_info)))))EPRET(ENOMEM);
 	strlcpy(info->path,path,sizeof(info->path));
+	if(unlikely(!(info->argv=copy_strings(argv))))goto fail;
+	if(unlikely(!(info->envp=copy_strings(envp))))goto fail;
 	/*
 	 * Created joinable, so a caller that wants to wait for the process can.
 	 * user_task_run() detaches it for the fire and forget case.
@@ -166,10 +198,19 @@ task*user_task_create(const char*name,const char*path){
 		name?:"user",user_task_entry,info,
 		TASK_PRIORITY_DEFAULT,false
 	)))){
-		free(info);
+		user_start_info_free(info);
 		return NULL;
 	}
 	return t;
+	fail:
+	user_start_info_free(info);
+	return NULL;
+}
+
+task*user_task_create(const char*name,const char*path){
+	char*argv[]={(char*)path,NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	return user_task_create_args(name,path,argv,envp);
 }
 
 int user_task_run(const char*name,const char*path){

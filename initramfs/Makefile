@@ -6,6 +6,7 @@
 INITRAMFS_DIR := $(O)/initramfs.dir
 initramfs-deps := \
 	$(O)/user/kinit.stripped.elf \
+	$(O)/user/ktest.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
 	$(O)/user/libc.stripped.so
@@ -21,6 +22,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(INITRAMFS_DIR)/sbin
 	@mkdir -p $(INITRAMFS_DIR)/tmp
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
+	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
 	@for app in basename cat clear cp dirname echo env false grep head kill ln ls mkdir mv printf ps pwd readlink rm rmdir seq sleep stat tail test '[' touch true uname wc;do \

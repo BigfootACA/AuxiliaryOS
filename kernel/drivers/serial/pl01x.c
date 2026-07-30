@@ -175,6 +175,13 @@ static serial_driver pl01x={
 			.translatable = true,
 		},
 	},
+	.tty = {
+		.name_prefix = "ttyAMA",
+		.index = 0,
+		.major = 204,
+		.minor = 64,
+		.count = 1,
+	},
 	.putc = pl01x_putc,
 	.getc = pl01x_getc,
 	.tx_wait = pl01x_tx_wait,

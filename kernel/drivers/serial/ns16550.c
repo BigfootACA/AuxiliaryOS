@@ -169,6 +169,13 @@ static serial_driver ns16550={
 			.translatable = true,
 		},
 	},
+	.tty = {
+		.name_prefix = "ttyS",
+		.index = 0,
+		.major = 4,
+		.minor = 64,
+		.count = 1,
+	},
 	.putc = ns16550_putc,
 	.getc = ns16550_getc,
 	.tx_wait = ns16550_tx_wait,

@@ -1,0 +1,173 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#ifndef USER_SH_H
+#define USER_SH_H
+
+#include<assert.h>
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdarg.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<unistd.h>
+#include<signal.h>
+#include<termios.h>
+#include<sys/ioctl.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+
+#define SH_ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define SH_MAX_VARS 128
+
+typedef enum tok_type{
+	TOK_EOF,
+	TOK_WORD,
+	TOK_NL,
+	TOK_SEMI,
+	TOK_AMP,
+	TOK_AND,
+	TOK_OR,
+	TOK_PIPE,
+	TOK_LP,
+	TOK_RP,
+	TOK_IN,
+	TOK_OUT,
+	TOK_APPEND,
+	TOK_DUPIN,
+	TOK_DUPOUT,
+}tok_type;
+
+typedef struct token{
+	tok_type type;
+	char*text;
+	int io;
+}token;
+
+typedef struct lexer{
+	token*tokens;
+	size_t count;
+	size_t capacity;
+	size_t position;
+	const char*error;
+}lexer;
+
+typedef enum node_type{
+	NODE_SIMPLE,
+	NODE_SEQ,
+	NODE_AND,
+	NODE_OR,
+	NODE_PIPE,
+	NODE_BG,
+	NODE_SUBSHELL,
+	NODE_GROUP,
+	NODE_NOT,
+	NODE_IF,
+	NODE_WHILE,
+	NODE_UNTIL,
+	NODE_FOR,
+}node_type;
+
+typedef struct redir{
+	int fd;
+	tok_type type;
+	char*word;
+	struct redir*next;
+}redir;
+
+typedef struct node node;
+struct node{
+	node_type type;
+	node*a;
+	node*b;
+	node*c;
+	node**items;
+	size_t count;
+	char**words;
+	size_t word_count;
+	redir*redirs;
+	char*name;
+	char**values;
+	size_t value_count;
+};
+
+typedef struct variable{
+	char*name;
+	char*value;
+	bool exported;
+}variable;
+
+extern variable sh_vars[SH_MAX_VARS];
+extern size_t sh_var_count;
+extern int sh_last_status;
+extern pid_t sh_pid;
+extern pid_t sh_pgid;
+extern bool sh_interactive;
+extern struct termios sh_termios;
+extern char**sh_argv;
+extern int sh_argc;
+extern bool sh_in_subshell;
+extern bool sh_should_exit;
+extern int sh_exit_status;
+extern char**environ;
+
+int sh_fdprintf(int fd,const char*fmt,...);
+void*sh_grow_array(void*ptr,size_t*capacity,size_t need,size_t size);
+bool sh_name_ok(const char*name,size_t length);
+
+variable*sh_find_var(const char*name);
+const char*sh_get_var(const char*name);
+int sh_set_var(const char*name,const char*value,bool exported);
+void sh_unset_var(const char*name);
+void sh_init_vars(char*argv0);
+int sh_set_positional(int argc,char*const argv[]);
+int sh_shift_positional(int count);
+char**sh_build_env(void);
+void sh_free_env(char**env);
+
+int sh_lex(lexer*lex,const char*script);
+void sh_free_lexer(lexer*lex);
+node*sh_parse(lexer*lex);
+node*sh_parse_list(lexer*lex,const char**stop,size_t stop_count);
+node*sh_parse_pipeline(lexer*lex);
+void sh_free_node(node*command);
+
+char*sh_expand_word(const char*raw);
+char**sh_expand_argv(node*command,size_t*argc,size_t*assignments);
+void sh_free_argv(char**argv);
+void sh_apply_assignments(char**argv,size_t count,bool exported);
+
+int sh_apply_redirs(redir*redirs,int saved[10]);
+void sh_restore_redirs(int saved[10]);
+int sh_exec_external(const char*file,char*const argv[],char*const env[]);
+
+bool sh_builtin_name(const char*name);
+int sh_builtin(int argc,char**argv,bool child,bool*found);
+bool sh_job_builtin_name(const char*name);
+int sh_job_builtin(int argc,char**argv);
+
+void sh_reap_jobs(void);
+void sh_add_job(pid_t pgid,pid_t last_pid,const char*command,bool stopped);
+int sh_wait_foreground(pid_t pgid,pid_t last_pid,const char*command);
+int sh_wait_one(pid_t pid);
+void sh_child_signals(void);
+
+int sh_execute(node*command,bool child);
+int sh_eval(const char*text);
+char*sh_read_all(int fd);
+char*sh_read_file(const char*path);
+int sh_read_line_fd(int fd,char*buf,size_t length);
+char*sh_interactive_line(void);
+void sh_redraw_line(const char*prompt,const char*buf,size_t length,size_t position);
+void sh_complete_line(
+	char*buf,size_t*length,size_t*position,size_t size,const char*prompt
+);
+void sh_init_job_control(void);
+
+#endif

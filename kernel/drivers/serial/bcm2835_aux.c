@@ -126,6 +126,13 @@ static serial_driver bcm2835_aux={
 			.translatable = true,
 		},
 	},
+	.tty = {
+		.name_prefix = "ttyS",
+		.index = 0,
+		.major = 4,
+		.minor = 64,
+		.count = 1,
+	},
 	.putc = bcm2835_aux_putc,
 	.getc = bcm2835_aux_getc,
 	.tx_wait = bcm2835_aux_tx_wait,

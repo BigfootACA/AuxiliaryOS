@@ -1,0 +1,251 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+/* AST execution, process creation and pipelines. */
+#include"sh.h"
+
+static int run_simple_child(node*command,char**argv,size_t argc,size_t assignments){
+	bool found=false;
+	char**env;
+	int error,status;
+	sh_apply_assignments(argv,assignments,true);
+	if(sh_apply_redirs(command->redirs,NULL)<0)return 1;
+	status=sh_builtin(
+		(int)(argc-assignments),argv+assignments,sh_in_subshell,&found
+	);
+	if(found)return status;
+	if(argc==assignments)return 0;
+	env=sh_build_env();
+	sh_exec_external(argv[assignments],argv+assignments,env);
+	error=errno;
+	sh_fdprintf(2,"sh: %s: %s\n",argv[assignments],strerror(error));
+	sh_free_env(env);
+	return error==ENOENT?127:126;
+}
+
+static int run_parent_builtin(
+	node*command,char**argv,size_t argc,size_t assignments
+){
+	bool found=false;
+	int saved[10];
+	int status;
+	int i;
+	for(i=0;i<10;i++)saved[i]=-2;
+	sh_apply_assignments(argv,assignments,false);
+	if(sh_apply_redirs(command->redirs,saved)<0)status=1;
+	else if(argc==assignments)status=0;
+	else status=sh_builtin(
+		(int)(argc-assignments),argv+assignments,sh_in_subshell,&found
+	);
+	sh_restore_redirs(saved);
+	return status;
+}
+
+static int run_simple(node*command,bool child){
+	size_t argc,assignments;
+	char**argv=sh_expand_argv(command,&argc,&assignments);
+	pid_t pid;
+	int status;
+	if(!argv)return 1;
+	if(child){
+		status=run_simple_child(command,argv,argc,assignments);
+		sh_free_argv(argv);
+		return status;
+	}
+	if(argc==assignments||sh_builtin_name(argv[assignments])){
+		status=run_parent_builtin(command,argv,argc,assignments);
+		sh_free_argv(argv);
+		return status;
+	}
+	pid=fork();
+	if(pid==0){
+		if(!sh_in_subshell)setpgid(0,0);
+		sh_in_subshell=true;
+		sh_child_signals();
+		exit(run_simple_child(command,argv,argc,assignments));
+	}
+	if(pid<0){
+		sh_free_argv(argv);
+		return 1;
+	}
+	if(sh_in_subshell)status=sh_wait_one(pid);
+	else{
+		setpgid(pid,pid);
+		status=sh_wait_foreground(pid,pid,argv[assignments]);
+	}
+	sh_free_argv(argv);
+	return status;
+}
+
+static int run_pipeline(node*command,bool background){
+	pid_t pgid=sh_in_subshell?getpgrp():0;
+	pid_t*children=NULL;
+	pid_t pid,last=0;
+	int pipes[2];
+	int previous=-1;
+	int status=0;
+	size_t i;
+	if(sh_in_subshell&&!(children=malloc(
+		command->count*sizeof(*children)
+	)))return 1;
+	for(i=0;i<command->count;i++){
+		if(i+1<command->count&&pipe(pipes)<0){
+			free(children);
+			return 1;
+		}
+		pid=fork();
+		if(pid==0){
+			if(!sh_in_subshell){
+				if(!pgid)pgid=getpid();
+				setpgid(0,pgid);
+			}
+			sh_in_subshell=true;
+			sh_child_signals();
+			if(previous>=0){
+				dup2(previous,0);
+				close(previous);
+			}
+			if(i+1<command->count){
+				close(pipes[0]);
+				dup2(pipes[1],1);
+				close(pipes[1]);
+			}
+			exit(sh_execute(command->items[i],true));
+		}
+		if(pid<0){
+			free(children);
+			return 1;
+		}
+		last=pid;
+		if(sh_in_subshell)children[i]=pid;
+		if(!pgid)pgid=pid;
+		if(!sh_in_subshell)setpgid(pid,pgid);
+		if(previous>=0)close(previous);
+		if(i+1<command->count){
+			close(pipes[1]);
+			previous=pipes[0];
+		}
+	}
+	if(background){
+		if(!sh_in_subshell)sh_add_job(pgid,last,"pipeline",false);
+		free(children);
+		return 0;
+	}
+	if(sh_in_subshell){
+		for(i=0;i<command->count;i++){
+			int current=sh_wait_one(children[i]);
+			if(children[i]==last)status=current;
+		}
+		free(children);
+		return status;
+	}
+	return sh_wait_foreground(pgid,last,"pipeline");
+}
+
+static int run_background(node*command){
+	pid_t pid;
+	if(command->a&&command->a->type==NODE_PIPE)
+		return run_pipeline(command->a,true);
+	pid=fork();
+	if(pid==0){
+		if(!sh_in_subshell)setpgid(0,0);
+		sh_in_subshell=true;
+		sh_child_signals();
+		exit(sh_execute(command->a,true));
+	}
+	if(pid<0)return 1;
+	if(!sh_in_subshell){
+		setpgid(pid,pid);
+		sh_add_job(pid,pid,"background",false);
+	}
+	return 0;
+}
+
+static int run_subshell(node*command){
+	pid_t pid=fork();
+	if(pid==0){
+		if(!sh_in_subshell)setpgid(0,0);
+		sh_in_subshell=true;
+		sh_child_signals();
+		exit(sh_execute(command->a,false));
+	}
+	if(pid<0)return 1;
+	if(sh_in_subshell)return sh_wait_one(pid);
+	setpgid(pid,pid);
+	return sh_wait_foreground(pid,pid,"subshell");
+}
+
+static int execute_for(node*command){
+	size_t i;
+	int status=0;
+	if(command->value_count)for(i=0;
+		i<command->value_count&&!sh_should_exit;i++
+	){
+		char*value=sh_expand_word(command->values[i]);
+		sh_set_var(command->name,value,false);
+		free(value);
+		status=sh_execute(command->a,false);
+	}else for(i=0;i<(size_t)sh_argc&&!sh_should_exit;i++){
+		sh_set_var(command->name,sh_argv[i],false);
+		status=sh_execute(command->a,false);
+	}
+	return status;
+}
+
+static int execute_inner(node*command,bool child){
+	int saved[10];
+	redir*redirs;
+	int status=0;
+	int i;
+	if(!command)return 0;
+	if(command->type!=NODE_SIMPLE&&command->redirs){
+		for(i=0;i<10;i++)saved[i]=-2;
+		redirs=command->redirs;
+		command->redirs=NULL;
+		if(sh_apply_redirs(redirs,saved)<0)status=1;
+		else status=sh_execute(command,child);
+		sh_restore_redirs(saved);
+		command->redirs=redirs;
+		return status;
+	}
+	switch(command->type){
+		case NODE_SIMPLE:return run_simple(command,child);
+		case NODE_SEQ:
+			status=sh_execute(command->a,false);
+			if(!sh_should_exit)status=sh_execute(command->b,false);
+			return status;
+		case NODE_AND:
+			status=sh_execute(command->a,false);
+			return status==0?sh_execute(command->b,false):status;
+		case NODE_OR:
+			status=sh_execute(command->a,false);
+			return status!=0?sh_execute(command->b,false):status;
+		case NODE_PIPE:return run_pipeline(command,false);
+		case NODE_BG:return run_background(command);
+		case NODE_SUBSHELL:return run_subshell(command);
+		case NODE_GROUP:return sh_execute(command->a,false);
+		case NODE_NOT:return sh_execute(command->a,false)==0?1:0;
+		case NODE_IF:
+			status=sh_execute(command->a,false);
+			return status==0?sh_execute(command->b,false):
+				sh_execute(command->c,false);
+		case NODE_WHILE:
+			while((status=sh_execute(command->a,false))==0&&
+			      !sh_should_exit)status=sh_execute(command->b,false);
+			return status;
+		case NODE_UNTIL:
+			while((status=sh_execute(command->a,false))!=0&&
+			      !sh_should_exit)status=sh_execute(command->b,false);
+			return status;
+		case NODE_FOR:return execute_for(command);
+	}
+	return status;
+}
+
+int sh_execute(node*command,bool child){
+	int status=execute_inner(command,child);
+	sh_last_status=status;
+	return status;
+}

@@ -288,6 +288,14 @@ static bool serial_output(device*dev){
 	return drv->putc||drv->write;
 }
 
+typedef struct tty_class{
+	const char*name_prefix;
+	unsigned major;
+	unsigned minor;
+	unsigned next_index;
+	unsigned count;
+}tty_class;
+
 static int tty_register(const char*name,unsigned major_no,unsigned minor_no,device*backend){
 	int r;
 	tty_port*port;
@@ -302,46 +310,74 @@ static int tty_register(const char*name,unsigned major_no,unsigned minor_no,devi
 	return r;
 }
 
+static tty_class*tty_find_class(
+	tty_class*classes,size_t count,const serial_tty*meta
+){
+	size_t i;
+	for(i=0;i<count;i++)if(
+		classes[i].major==meta->major&&
+		classes[i].minor==meta->minor&&
+		!strcmp(classes[i].name_prefix,meta->name_prefix)
+	)return &classes[i];
+	return NULL;
+}
+
+static int tty_register_backend(
+	device*backend,tty_class*classes,size_t*class_count,size_t class_max,
+	unsigned*registered
+){
+	int r;
+	unsigned i,index;
+	char name[32];
+	tty_class*class;
+	const serial_tty*meta;
+	serial_driver*driver=(serial_driver*)backend->driver;
+	meta=&driver->tty;
+	if(!meta->name_prefix||!meta->name_prefix[0]||meta->count==0)return 0;
+	class=tty_find_class(classes,*class_count,meta);
+	if(!class){
+		if(unlikely(*class_count>=class_max))RET(ENOSPC);
+		class=&classes[(*class_count)++];
+		class->name_prefix=meta->name_prefix;
+		class->major=meta->major;
+		class->minor=meta->minor;
+		class->next_index=meta->index;
+		class->count=0;
+	}
+	for(i=0;i<meta->count;i++){
+		index=class->next_index++;
+		snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
+		if(unlikely((r=tty_register(
+			name,meta->major,meta->minor+class->count,backend
+		))!=0))RET(r);
+		class->count++;
+		(*registered)++;
+	}
+	return 0;
+}
+
 int tty_init(void){
 	int r;
-	unsigned ns=0,ama=0,i;
-	char name[32];
+	unsigned registered=0;
 	list_ext*l;
-	device*first=NULL,*physical=NULL,*screen=NULL,*virtual_backend,*console;
+	tty_class classes[16];
+	size_t class_count=0;
+	device*first=NULL,*physical=NULL,*console;
 	if(initialized)return 0;
+	memzero(classes,sizeof(classes));
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(!serial_output(dev))continue;
 		if(!first)first=dev;
-		if(!strcmp(dev->driver->id,"screen-vconsole")){
-			if(!screen)screen=dev;
-			continue;
-		}
 		if(!physical&&dev->features.console)physical=dev;
-		if(!strcmp(dev->driver->id,"ns16550")){
-			snprintf(name,sizeof(name),"ttyS%u",ns);
-			if(unlikely((r=tty_register(name,4,64+ns,dev))!=0))RET(r);
-			ns++;
-		}else if(!strcmp(dev->driver->id,"arm-pl01x")){
-			snprintf(name,sizeof(name),"ttyAMA%u",ama);
-			if(unlikely((r=tty_register(name,204,64+ama,dev))!=0))RET(r);
-			ama++;
-		}
+		if(unlikely((r=tty_register_backend(
+			dev,classes,&class_count,ARRAYLEN(classes),&registered
+		))!=0))RET(r);
 	}while((l=list_next_ext(l)));
 	console=physical?:first;
-	/* Keep the conventional first node visible even without that UART class. */
-	if(ns==0&&unlikely((r=tty_register("ttyS0",4,64,console))!=0))RET(r);
-	if(ama==0&&unlikely((r=tty_register("ttyAMA0",204,64,console))!=0))RET(r);
-	virtual_backend=screen?:console;
-	for(i=1;i<=7;i++){
-		snprintf(name,sizeof(name),"tty%u",i);
-		if(unlikely((r=tty_register(name,4,i,virtual_backend))!=0))RET(r);
-	}
-	if(unlikely((r=tty_register("console",5,1,console?:virtual_backend))!=0))RET(r);
+	if(unlikely(!console))RET(ENODEV);
+	if(unlikely((r=tty_register("console",5,1,console))!=0))RET(r);
 	initialized=true;
-	log_info(
-		"registered %u ttyS, %u ttyAMA and 7 virtual consoles",
-		ns?:1,ama?:1
-	);
+	log_info("registered %u tty devices and /dev/console",registered);
 	return 0;
 }

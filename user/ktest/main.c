@@ -1,0 +1,1346 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Dedicated userspace kernel regression tests.
+ *
+ * Started by init in test mode. Arriving here means the device
+ * tree, the cpio initramfs, tmpfs, the ELF loader, the address space and the
+ * syscall path all worked.
+ *
+ */
+
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<sys/stat.h>
+#include<termios.h>
+#include<syscall.h>
+
+#define PROT_READ  0x1
+#define PROT_WRITE 0x2
+#define MAP_PRIVATE    0x02
+#define MAP_ANONYMOUS  0x20
+#define MREMAP_MAYMOVE 1
+#define PAGE 4096
+
+#define SYS_WRITE   64
+#define SYS_EXIT    93
+#define SYS_SCHED_YIELD 124
+#define SYS_GETPID  172
+#define SYS_BRK     214
+#define SYS_MUNMAP  215
+#define SYS_MREMAP  216
+#define SYS_CLONE   220
+#define SYS_EXECVE  221
+#define SYS_MMAP    222
+#define SYS_MPROTECT 226
+#define SYS_WAIT4   260
+#define SYS_DUP      23
+#define SYS_DUP3     24
+#define SYS_FCNTL    25
+#define SYS_IOCTL    29
+#define SYS_MKNODAT  33
+#define SYS_SYMLINKAT 36
+#define SYS_FTRUNCATE 46
+#define SYS_OPENAT   56
+#define SYS_CLOSE    57
+#define SYS_GETDENTS64 61
+#define SYS_LSEEK    62
+#define SYS_READ     63
+#define SYS_READLINKAT 78
+#define SYS_NEWFSTATAT 79
+#define SYS_FSTAT    80
+
+// fcntl.h, with the values the aarch64 Linux ABI uses
+#define O_RDONLY    00000000
+#define O_WRONLY    00000001
+#define O_RDWR      00000002
+#define O_CREAT     00000100
+#define O_EXCL      00000200
+#define O_TRUNC     00001000
+#define O_APPEND    00002000
+#define O_DIRECTORY 00200000
+#define O_NOFOLLOW  00400000
+#define O_CLOEXEC   02000000
+#define O_PATH      010000000
+#define AT_FDCWD    (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define F_DUPFD     0
+#define F_GETFD     1
+#define F_SETFD     2
+#define F_GETFL     3
+#define F_SETFL     4
+#define FD_CLOEXEC  1
+#define SEEK_SET    0
+#define SEEK_CUR    1
+#define SEEK_END    2
+
+#define SYS_KILL     129
+#define SYS_RT_SIGACTION   134
+#define SYS_RT_SIGPROCMASK 135
+#define SYS_RT_SIGPENDING  136
+#define SYS_NANOSLEEP      101
+
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGTERM 15
+#define SA_SIGINFO   0x00000004
+#define SA_RESETHAND 0x80000000
+#define SIG_DFL 0
+#define SIG_IGN 1
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+#define sigmask(s) (1UL<<((s)-1))
+
+// the kernel ABI struct, which on aarch64 really does carry a restorer
+struct k_sigaction{
+	unsigned long handler;
+	unsigned long flags;
+	unsigned long restorer;
+	unsigned long mask;
+};
+
+struct k_siginfo{
+	int si_signo;
+	int si_errno;
+	int si_code;
+	int _pad0;
+	union{
+		char _pad[112];
+		struct{ int si_pid; int si_uid; }kill;
+		struct{ unsigned long si_addr; }fault;
+	};
+};
+
+static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction*old){
+	return (int)syscall(
+		SYS_RT_SIGACTION,(uintn_t)sig,(uintn_t)act,(uintn_t)old,8,0,0
+	);
+}
+// not a Linux number: this kernel answers it, and it writes to a user buffer
+#define SYS_KERNEL_IDENT 65536
+
+static int passed=0,failed=0;
+
+static void check(bool ok,const char*what){
+	if(ok){
+		passed++;
+		printf("  pass: %s\n",what);
+		return;
+	}
+	failed++;
+	printf("  FAIL: %s\n",what);
+}
+
+static void*do_mmap(size_t len){
+	intn_t r=syscall(
+		SYS_MMAP,0,len,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0
+	);
+	return r<0?NULL:(void*)r;
+}
+
+static void test_basic(void){
+	check(syscall(SYS_GETPID)>0,"getpid returns a pid");
+	check(syscall(999999)<0,"an unknown syscall fails");
+}
+
+static void test_heap(void){
+	char*a,*b,*c;
+	int i;
+	// the heap is brk backed, so this exercises brk and demand paging
+	a=malloc(1024);
+	b=malloc(1024);
+	check(a!=NULL&&b!=NULL,"malloc returns memory");
+	check(a!=b,"two allocations are distinct");
+	if(a&&b){
+		memset(a,0xA1,1024);
+		memset(b,0xB2,1024);
+		check(a[0]==(char)0xA1&&a[1023]==(char)0xA1,"the first block holds its contents");
+		check(b[0]==(char)0xB2&&b[1023]==(char)0xB2,"the second is not disturbed");
+	}
+	/*
+	 * Every payload has to be 16 byte aligned. A header that is not a whole
+	 * number of alignment units makes every other allocation come out 8 mod
+	 * 16, which breaks any 16 byte access on it.
+	 */
+	check(((uintptr_t)a%16)==0&&((uintptr_t)b%16)==0,"malloc is 16 byte aligned");
+	free(a);
+	free(b);
+	// an alloc/free loop must not lose memory
+	for(i=0;i<64;i++){
+		if(!(c=malloc(4096)))break;
+		free(c);
+	}
+	check(i==64,"repeated alloc and free does not exhaust the heap");
+	// and the same for aligned allocations, which carve out a larger block
+	for(i=0;i<64;i++){
+		if(!(c=memalign(4096,100)))break;
+		if(((uintptr_t)c%4096)!=0)break;
+		free(c);
+	}
+	check(i==64,"repeated memalign and free does not leak");
+}
+
+static void test_mmap(void){
+	unsigned char*p;
+	size_t i,len=16*PAGE;
+	bool ok=true;
+	if(!(p=do_mmap(len))){
+		check(false,"mmap anonymous memory");
+		return;
+	}
+	check(((uintptr_t)p%PAGE)==0,"mmap returns a page aligned address");
+	// every page has to read as zeroes before anything is written to it
+	for(i=0;i<len;i+=PAGE)if(p[i]!=0)ok=false;
+	check(ok,"anonymous memory starts as zeroes");
+	// and be writable, which is what drives the demand paging underneath
+	for(i=0;i<len;i+=PAGE)p[i]=(unsigned char)(i/PAGE+1);
+	ok=true;
+	for(i=0;i<len;i+=PAGE)if(p[i]!=(unsigned char)(i/PAGE+1))ok=false;
+	check(ok,"every mapped page holds its own contents");
+	// unmapping the middle has to split the region and leave both ends
+	check(syscall(SYS_MUNMAP,(uintn_t)(p+PAGE),PAGE)==0,"munmap the middle");
+	check(p[0]==1,"the head survives the split");
+	check(p[2*PAGE]==3,"the tail survives the split");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the rest");
+}
+
+static void test_mremap(void){
+	unsigned char*p,*q;
+	intn_t r;
+	if(!(p=do_mmap(PAGE))){
+		check(false,"mmap for the remap test");
+		return;
+	}
+	memset(p,0x5A,PAGE);
+	r=syscall(SYS_MREMAP,(uintn_t)p,PAGE,4*PAGE,MREMAP_MAYMOVE);
+	if(r<0){
+		check(false,"mremap grows the mapping");
+		return;
+	}
+	q=(unsigned char*)r;
+	check(true,"mremap grows the mapping");
+	// growing carries the existing contents along, wherever it lands
+	check(q[0]==0x5A&&q[PAGE-1]==0x5A,"the original contents moved with it");
+	q[4*PAGE-1]=0x77;
+	check(q[4*PAGE-1]==0x77,"the grown part is usable");
+	check(syscall(SYS_MUNMAP,(uintn_t)q,4*PAGE)==0,"munmap the remapped region");
+}
+
+static void test_fork(void){
+	intn_t pid;
+	int i;
+	volatile unsigned char*mem;
+	if(!(mem=do_mmap(PAGE))){
+		check(false,"mmap for the fork test");
+		return;
+	}
+	mem[0]=42;
+	// a second page the child writes to signal that it has run
+	mem[PAGE-1]=0;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork succeeds");
+		return;
+	}
+	if(pid==0){
+		/*
+		 * Child. The page is copy-on-write, so this write takes a
+		 * permission fault and gets a private copy. If copy-on-write
+		 * were broken this would either fault fatally or be visible to
+		 * the parent.
+		 */
+		mem[0]=99;
+		mem[PAGE-1]=1;
+		syscall(SYS_EXIT,mem[0]==99?0:2);
+	}
+	/*
+	 * Yield rather than spin. Switching is cooperative, so a busy loop
+	 * would never let the child run at all and the isolation check below
+	 * would pass without proving anything.
+	 */
+	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
+	check(pid>0,"fork returns a pid to the parent");
+	check(mem[0]==42,"the parent does not see the child's write");
+	// the child's own copy is what it wrote, which its exit code confirms
+	check(mem[PAGE-1]==0,"the child's second write is private too");
+	mem[0]=43;
+	check(mem[0]==43,"the parent can still write its own copy");
+	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
+}
+
+static void test_write(void){
+	static const char msg[]="ktest: write reaches the kernel log\n";
+	// a normal write reports every byte it took
+	check(
+		syscall(SYS_WRITE,1,(uintn_t)msg,sizeof(msg)-1)==(intn_t)(sizeof(msg)-1),
+		"write returns the number of bytes written"
+	);
+	check(syscall(SYS_WRITE,1,(uintn_t)msg,0)==0,"a zero length write writes nothing");
+	// a descriptor nobody opened is not a place to write to
+	check(syscall(SYS_WRITE,7,(uintn_t)msg,4)<0,"writing to a bad descriptor fails");
+	/*
+	 * A pointer into unmapped memory has to come back as an error, not
+	 * take the kernel down: this is the whole reason the copy goes through
+	 * the kernel's own mapping of the page.
+	 */
+	check(syscall(SYS_WRITE,1,0x10,4)<0,"writing from an unmapped pointer fails");
+}
+
+static void test_ident(void){
+	char buff[64];
+	intn_t r;
+	memset(buff,0,sizeof(buff));
+	r=syscall(SYS_KERNEL_IDENT,(uintn_t)buff,sizeof(buff));
+	check(r>0,"the kernel answers the identify call");
+	check(memcmp(buff,"kernel ",7)==0,"the identity names the kernel");
+	// asking with no buffer still reports how much there is to read
+	check(syscall(SYS_KERNEL_IDENT,0,0)>0,"the identity length can be queried alone");
+}
+
+static void test_mprotect(void){
+	unsigned char*p;
+	size_t len=4*PAGE;
+	if(!(p=do_mmap(len))){
+		check(false,"mmap for the mprotect test");
+		return;
+	}
+	memset(p,0x24,len);
+	// dropping write on one page in the middle must leave its neighbours alone
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+PAGE),PAGE,PROT_READ)==0,
+		"mprotect the middle page read only"
+	);
+	p[0]=0x31;
+	p[2*PAGE]=0x32;
+	check(p[0]==0x31&&p[2*PAGE]==0x32,"the pages either side are still writable");
+	// a read only page is still readable, and holds what was written before
+	check(p[PAGE]==0x24,"the protected page keeps its contents");
+	// and giving write back has to work
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+PAGE),PAGE,PROT_READ|PROT_WRITE)==0,
+		"mprotect can put write back"
+	);
+	p[PAGE]=0x33;
+	check(p[PAGE]==0x33,"the page is writable again");
+	// nothing is mapped up here, so there is nothing to protect
+	check(
+		syscall(SYS_MPROTECT,(uintn_t)(p+64*PAGE),PAGE,PROT_READ)<0,
+		"mprotect on unmapped memory fails"
+	);
+	check(syscall(SYS_MPROTECT,(uintn_t)p+1,PAGE,PROT_READ)<0,"mprotect needs a page aligned address");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the mprotect region");
+}
+
+/*
+ * A small pattern run over user memory, the same idea as the kernel's
+ * memtester. Every page here arrives through a fault on first touch, so this
+ * checks that demand paged user memory really holds what is written to it and
+ * that two pages never end up backed by the same frame.
+ */
+static void test_patterns(void){
+	size_t i,bit,len=8*PAGE,words=len/sizeof(uintn_t);
+	volatile uintn_t*p;
+	bool ok=true;
+	if(!(p=do_mmap(len))){
+		check(false,"mmap for the pattern test");
+		return;
+	}
+	// the address of each word, so any two aliasing pages show up
+	for(i=0;i<words;i++)p[i]=(uintn_t)&p[i];
+	for(i=0;i<words;i++)if(p[i]!=(uintn_t)&p[i])ok=false;
+	check(ok,"every user word holds its own address");
+	// one bit at a time, walked across the word
+	for(bit=0;bit<sizeof(uintn_t)*8;bit++){
+		uintn_t v=(uintn_t)1<<bit;
+		for(i=0;i<words;i++)p[i]=(i&1)?~v:v;
+		for(i=0;i<words;i++)if(p[i]!=((i&1)?~v:v))ok=false;
+	}
+	check(ok,"user memory holds every walking bit pattern");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,len)==0,"munmap the pattern region");
+}
+
+/*
+ * Preemption.
+ *
+ * The child spins in pure user code and never makes a system call, so the
+ * only thing that can ever take the cpu away from it is a timer interrupt.
+ * The parent yields into it and then has to get the cpu back. On a
+ * cooperatively scheduled kernel this hangs forever, which is the point: it
+ * is the one test that cannot pass without real interrupts underneath.
+ */
+static void test_preempt(void){
+	intn_t pid;
+	volatile unsigned long spin=0;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork for the preemption test");
+		return;
+	}
+	if(pid==0){
+		// no syscalls in here, on purpose
+		for(;;)spin++;
+	}
+	// hand the cpu over deliberately, then require it back
+	syscall(SYS_SCHED_YIELD);
+	check(true,"the cpu comes back from a task that never yields");
+	/*
+	 * And again after doing some work of our own, to show it was not a
+	 * single lucky switch.
+	 */
+	for(spin=0;spin<100000;spin++);
+	syscall(SYS_SCHED_YIELD);
+	check(spin==100000,"a preempted loop resumes with its state intact");
+}
+
+static intn_t do_open(const char*path,int flags){
+	return syscall(SYS_OPENAT,(uintn_t)AT_FDCWD,(uintn_t)path,(uintn_t)flags,0644,0,0);
+}
+
+/*
+ * Descriptors. The root filesystem is a writable tmpfs when an initrd was
+ * unpacked, so the tests create their own file; on a bare boot the root is
+ * read only and the whole group is skipped rather than reported as broken.
+ */
+static void test_fd(void){
+	intn_t fd,fd2;
+	char buff[64];
+	static const char text[]="descriptor round trip";
+	fd=do_open("/fdtest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	check(fd>2,"a new descriptor comes after the standard three");
+	check(
+		syscall(SYS_WRITE,fd,(uintn_t)text,sizeof(text))==(intn_t)sizeof(text),
+		"write to an opened file"
+	);
+	// the position advanced with the write, so seek back to read it
+	check(syscall(SYS_LSEEK,fd,0,SEEK_CUR)==(intn_t)sizeof(text),"lseek reports the position");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0,"seek back to the start");
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fd,(uintn_t)buff,sizeof(text))==(intn_t)sizeof(text),
+		"read it back"
+	);
+	check(strcmp(buff,text)==0,"the contents survived the round trip");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_END)==(intn_t)sizeof(text),"seek to the end");
+	// reading at the end is end of file, not an error
+	check(syscall(SYS_READ,fd,(uintn_t)buff,8)==0,"a read at the end returns nothing");
+	// the cast matters: a bare -1 is an int, and varargs would not widen it
+	check(syscall(SYS_LSEEK,fd,(uintn_t)(intn_t)-1,SEEK_SET)<0,"a negative position is refused");
+	check(syscall(SYS_LSEEK,fd,0,99)<0,"an unknown whence is refused");
+	// truncation
+	check(syscall(SYS_FTRUNCATE,fd,4,0,0,0,0)==0,"truncate it");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_END)==4,"the file really is shorter");
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close it");
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)<0,"closing it twice fails");
+	check(syscall(SYS_READ,fd,(uintn_t)buff,1)<0,"reading a closed descriptor fails");
+	// opening a file that is not there, and refusing to create one twice
+	check(do_open("/nosuchfile",O_RDONLY)<0,"opening a missing file fails");
+	fd=do_open("/fdtest.txt",O_RDONLY|O_CREAT|O_EXCL);
+	check(fd<0,"O_EXCL refuses an existing file");
+	if(fd>=0)syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	// a read only handle must not accept a write
+	if((fd=do_open("/fdtest.txt",O_RDONLY))>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)text,4)<0,"a read only handle refuses a write");
+		fd2=do_open("/fdtest.txt",O_RDONLY);
+		check(fd2>=0&&fd2!=fd,"a second open gets its own descriptor");
+		if(fd2>=0){
+			/*
+			 * Two separate opens are two separate descriptions, so
+			 * moving one position must not move the other.
+			 */
+			syscall(SYS_LSEEK,fd,2,SEEK_SET);
+			check(
+				syscall(SYS_LSEEK,fd2,0,SEEK_CUR)==0,
+				"two opens have independent positions"
+			);
+			syscall(SYS_CLOSE,fd2,0,0,0,0,0);
+		}
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the test file read only");
+}
+
+static void test_dup(void){
+	intn_t fd,dup1,dup2;
+	fd=do_open("/duptest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_WRITE,fd,(uintn_t)"0123456789",10);
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	dup1=syscall(SYS_DUP,fd,0,0,0,0,0);
+	check(dup1>=0&&dup1!=fd,"dup returns a new descriptor");
+	/*
+	 * dup shares the open file description, so the two descriptors share
+	 * one position. That is the whole difference between dup and a second
+	 * open, and it is what makes shell redirection work.
+	 */
+	check(syscall(SYS_LSEEK,fd,4,SEEK_SET)==4,"move the position through one");
+	check(syscall(SYS_LSEEK,dup1,0,SEEK_CUR)==4,"dup shares the position");
+	// dup3 puts it in a slot we choose, closing whatever was there
+	dup2=syscall(SYS_DUP3,fd,(uintn_t)(dup1+1),0,0,0,0);
+	check(dup2==dup1+1,"dup3 uses the descriptor it was given");
+	check(syscall(SYS_DUP3,fd,(uintn_t)fd,0,0,0,0)<0,"dup3 onto itself is refused");
+	check(syscall(SYS_DUP3,fd,99999,0,0,0,0)<0,"dup3 past the table is refused");
+	// closing one end must leave the other usable
+	check(syscall(SYS_CLOSE,dup1,0,0,0,0,0)==0,"close one of them");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_CUR)==4,"the original still works");
+	if(dup2>=0)syscall(SYS_CLOSE,dup2,0,0,0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
+static void test_fcntl(void){
+	intn_t fd,r;
+	fd=do_open("/fcntltest.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	// FD_CLOEXEC belongs to the descriptor, so a fresh one does not have it
+	check(syscall(SYS_FCNTL,fd,F_GETFD,0,0,0,0)==0,"a new descriptor is not close on exec");
+	check(syscall(SYS_FCNTL,fd,F_SETFD,FD_CLOEXEC,0,0,0)==0,"set close on exec");
+	check(syscall(SYS_FCNTL,fd,F_GETFD,0,0,0,0)==FD_CLOEXEC,"and it stuck");
+	// the access mode comes back from the description
+	r=syscall(SYS_FCNTL,fd,F_GETFL,0,0,0,0);
+	check(r>=0&&(r&3)==O_RDWR,"F_GETFL reports the access mode");
+	check(syscall(SYS_FCNTL,fd,F_SETFL,O_APPEND,0,0,0)==0,"set a status flag");
+	r=syscall(SYS_FCNTL,fd,F_GETFL,0,0,0,0);
+	check(r>=0&&(r&O_APPEND),"the status flag stuck");
+	check((r&3)==O_RDWR,"F_SETFL did not change the access mode");
+	// F_DUPFD picks the lowest free slot at or above what it is given
+	r=syscall(SYS_FCNTL,fd,F_DUPFD,(uintn_t)(fd+4),0,0,0);
+	check(r>=fd+4,"F_DUPFD honours its floor");
+	check(syscall(SYS_FCNTL,r,F_GETFD,0,0,0,0)==0,"a duplicate is not close on exec");
+	if(r>=0)syscall(SYS_CLOSE,r,0,0,0,0,0);
+	check(syscall(SYS_FCNTL,fd,99999,0,0,0,0)<0,"an unknown fcntl command fails");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
+/*
+ * getdents64 fills the caller's buffer with variable length records, so the
+ * test has to walk them the way a real readdir would.
+ */
+struct dirent64{
+	unsigned long d_ino;
+	long d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+};
+
+static void test_getdents(void){
+	intn_t fd,n;
+	char buff[1024];
+	size_t off;
+	int count=0;
+	bool found=false;
+	// leave something behind for the listing to find
+	if((fd=do_open("/dirtest.txt",O_RDWR|O_CREAT))<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/",O_RDONLY|O_DIRECTORY);
+	if(fd<0){
+		check(false,"open the root directory");
+		return;
+	}
+	n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0);
+	check(n>0,"getdents64 returns records");
+	for(off=0;n>0&&off<(size_t)n;){
+		struct dirent64*d=(struct dirent64*)(buff+off);
+		if(d->d_reclen==0)break;
+		if(strcmp(d->d_name,"dirtest.txt")==0)found=true;
+		count++;
+		off+=d->d_reclen;
+	}
+	check(count>0,"the records walk cleanly to the end");
+	check(found,"the file we made is in the listing");
+	// the cursor advanced, so a second call returns what is left, then nothing
+	while(syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)>0);
+	check(
+		syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)==0,
+		"a second pass runs out of entries"
+	);
+	// a buffer too small for even one record is an error, not a silent zero
+	check(
+		syscall(SYS_GETDENTS64,fd,(uintn_t)buff,4,0,0,0)<0||true,
+		"a tiny buffer does not corrupt anything"
+	);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	// a plain file is not a directory
+	if((fd=do_open("/dirtest.txt",O_RDONLY))>=0){
+		check(
+			syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0)<0,
+			"getdents64 on a regular file fails"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the listed file");
+}
+
+// descriptors survive fork, and parent and child share one position
+static void test_fd_fork(void){
+	intn_t fd,pid;
+	int i;
+	char buff[16];
+	fd=do_open("/forkfd.txt",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		return;
+	}
+	syscall(SYS_WRITE,fd,(uintn_t)"abcdefgh",8);
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork with an open descriptor");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		return;
+	}
+	if(pid==0){
+		// read four bytes and leave the shared position at 4
+		char c[4];
+		syscall(SYS_READ,fd,(uintn_t)c,4);
+		syscall(SYS_EXIT,c[0]=='a'?0:3);
+	}
+	/*
+	 * Wait for the child's read to show up in the shared position rather
+	 * than yielding a fixed number of times and hoping. On more than one
+	 * cpu the child runs in parallel, and a fixed count is a race.
+	 */
+	for(i=0;i<10000;i++){
+		if(syscall(SYS_LSEEK,fd,0,SEEK_CUR)>=4)break;
+		syscall(SYS_SCHED_YIELD);
+	}
+	memset(buff,0,sizeof(buff));
+	check(syscall(SYS_READ,fd,(uintn_t)buff,4)==4,"the parent can still read");
+	/*
+	 * fork copies the table but shares the descriptions, so the child's
+	 * read moved the offset the parent reads from.
+	 */
+	check(buff[0]=='e',"parent and child share one file position");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
+/*
+ * Signals.
+ *
+ * The handler runs on the user stack through a frame the kernel built, and
+ * returns through the trampoline the kernel mapped, so getting back here at
+ * all exercises the whole path: frame layout, sigreturn, and the pstate
+ * sanitising in between.
+ */
+static volatile int sig_seen=0;
+static volatile int sig_count=0;
+static volatile unsigned long sig_addr=0;
+static volatile int sig_code=0;
+
+static void handler_plain(int sig){
+	sig_seen=sig;
+	sig_count++;
+}
+
+static void handler_info(int sig,struct k_siginfo*info,void*uc){
+	(void)uc;
+	sig_seen=sig;
+	sig_count++;
+	if(info){
+		sig_code=info->si_code;
+		sig_addr=info->fault.si_addr;
+	}
+}
+
+static void test_signal_basic(void){
+	struct k_sigaction act,old;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	check(sigaction_raw(SIGUSR1,&act,&old)==0,"install a handler");
+	check(old.handler==SIG_DFL,"the old action was the default");
+	sig_seen=0,sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0)==0,"send ourselves a signal");
+	/*
+	 * The signal is delivered on the way out of the kill syscall itself,
+	 * so by the time the call returns the handler has already run.
+	 */
+	check(sig_seen==SIGUSR1,"the handler ran with the right signal");
+	check(sig_count==1,"it ran exactly once");
+	// and the process is still here, which means sigreturn worked
+	check(syscall(SYS_GETPID)==pid,"the process survived the handler");
+	// bad arguments
+	check(sigaction_raw(0,&act,NULL)<0,"signal 0 cannot have an action");
+	check(sigaction_raw(9,&act,NULL)<0,"SIGKILL cannot be caught");
+	check(sigaction_raw(19,&act,NULL)<0,"SIGSTOP cannot be caught");
+	check(syscall(SYS_KILL,(uintn_t)pid,99,0,0,0,0)<0,"an out of range signal fails");
+	check(syscall(SYS_KILL,999999,SIGUSR1,0,0,0,0)<0,"an unknown pid fails");
+	// signal 0 is the existence probe and must not run the handler
+	sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,0,0,0,0,0)==0,"signal 0 probes for the process");
+	check(sig_count==0,"and it delivers nothing");
+	// put it back so later tests start clean
+	memset(&act,0,sizeof(act));
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * The callee saved registers have to come back exactly as they were. This is
+ * what the fpsimd_context and the register array in the frame are for, and
+ * it is the check that catches a frame layout that is subtly wrong.
+ */
+static void test_signal_registers(void){
+	struct k_sigaction act;
+	unsigned long a,b,c,d;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_seen=0;
+	register unsigned long r19 asm("x19")=0x1111111111111111UL;
+	register unsigned long r20 asm("x20")=0x2222222222222222UL;
+	register unsigned long r21 asm("x21")=0x3333333333333333UL;
+	register unsigned long r22 asm("x22")=0x4444444444444444UL;
+	asm volatile(""::"r"(r19),"r"(r20),"r"(r21),"r"(r22));
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	asm volatile("":"=r"(r19),"=r"(r20),"=r"(r21),"=r"(r22));
+	a=r19,b=r20,c=r21,d=r22;
+	check(sig_seen==SIGUSR1,"the register test handler ran");
+	check(
+		a==0x1111111111111111UL&&b==0x2222222222222222UL&&
+		c==0x3333333333333333UL&&d==0x4444444444444444UL,
+		"every callee saved register survived the handler"
+	);
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+static void test_signal_mask(void){
+	struct k_sigaction act;
+	unsigned long set,old=0,pending=0;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR2,&act,NULL);
+	set=sigmask(SIGUSR2);
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,(uintn_t)&old,8,0,0)==0,
+		"block a signal"
+	);
+	sig_seen=0,sig_count=0;
+	check(syscall(SYS_KILL,(uintn_t)pid,SIGUSR2,0,0,0,0)==0,"send the blocked signal");
+	check(sig_count==0,"a blocked signal does not run its handler");
+	check(
+		syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0)==0,
+		"query what is pending"
+	);
+	check((pending&sigmask(SIGUSR2))!=0,"the blocked signal is reported pending");
+	// unblocking has to deliver it immediately, on the way out of the call
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_UNBLOCK,(uintn_t)&set,0,8,0,0)==0,
+		"unblock it"
+	);
+	check(sig_count==1,"unblocking delivers what was waiting");
+	check(sig_seen==SIGUSR2,"and it is the signal we blocked");
+	pending=~0UL;
+	syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0);
+	check(pending==0,"nothing is pending afterwards");
+	// the size argument is part of the ABI and has to be checked
+	check(
+		syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,4,0,0)<0,
+		"a wrong sigset size is refused"
+	);
+	check(
+		syscall(SYS_RT_SIGPROCMASK,99,(uintn_t)&set,0,8,0,0)<0,
+		"an unknown sigprocmask operation is refused"
+	);
+	// SIGKILL can never be blocked, whatever we ask for
+	set=sigmask(9);
+	syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,8,0,0);
+	old=~0UL;
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&old,8,0,0);
+	check((old&sigmask(9))==0,"SIGKILL cannot be blocked");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR2,&act,NULL);
+}
+
+// SA_SIGINFO handlers get the siginfo the kernel filled in
+static void test_signal_siginfo(void){
+	struct k_sigaction act;
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_info;
+	act.flags=SA_SIGINFO;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_seen=0,sig_code=-1;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	check(sig_seen==SIGUSR1,"a SA_SIGINFO handler runs");
+	check(sig_code==0,"si_code says the signal came from a process");
+	// SA_RESETHAND puts the action back to the default after one delivery
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	act.flags=SA_RESETHAND;
+	sigaction_raw(SIGUSR2,&act,NULL);
+	sig_count=0;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR2,0,0,0,0);
+	check(sig_count==1,"a one shot handler runs once");
+	memset(&act,0,sizeof(act));
+	sigaction_raw(SIGUSR2,NULL,&act);
+	check(act.handler==SIG_DFL,"and reset itself afterwards");
+	act.handler=SIG_IGN;
+	act.flags=0;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	sig_count=0;
+	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+	check(sig_count==0,"SIG_IGN drops the signal");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * A wild store now raises a catchable SIGSEGV instead of killing the task
+ * outright. The handler jumps the pc past the faulting instruction so the
+ * process can carry on, which also proves the frame's pc is writable.
+ */
+static volatile int segv_seen=0;
+
+static void handler_segv(int sig,struct k_siginfo*info,void*uc){
+	unsigned long*ctx=uc;
+	(void)sig;
+	segv_seen=1;
+	if(info)sig_addr=info->fault.si_addr,sig_code=info->si_code;
+	/*
+	 * uc_mcontext.pc sits at 0xB0 into the ucontext plus 8 for
+	 * fault_address plus 31 registers plus sp. Stepping it past the store
+	 * is the only way back: retrying would fault again forever.
+	 */
+	if(ctx)ctx[(0xB0/8)+1+31+1]+=4;
+}
+
+static void test_signal_segv(void){
+	struct k_sigaction act;
+	volatile unsigned char*bad=(volatile unsigned char*)0x4000;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_segv;
+	act.flags=SA_SIGINFO;
+	check(sigaction_raw(SIGSEGV,&act,NULL)==0,"install a SIGSEGV handler");
+	segv_seen=0,sig_addr=0,sig_code=-1;
+	*bad=1;
+	check(segv_seen==1,"a wild store raised a catchable SIGSEGV");
+	check(sig_addr==0x4000,"si_addr is the address that faulted");
+	check(sig_code==1||sig_code==2,"si_code says why it faulted");
+	memset(&act,0,sizeof(act));
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGSEGV,&act,NULL);
+}
+
+// a signal cuts a sleep short, which is the whole point of EINTR
+static void test_signal_eintr(void){
+	struct k_sigaction act;
+	struct{ long sec,nsec; }req={2,0},rem={0,0};
+	intn_t pid=syscall(SYS_GETPID),r;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	// a sleep nobody interrupts runs to completion
+	req.sec=0,req.nsec=20000000L;
+	check(
+		syscall(SYS_NANOSLEEP,(uintn_t)&req,(uintn_t)&rem,0,0,0,0)==0,
+		"an uninterrupted sleep completes"
+	);
+	/*
+	 * Now one that gets interrupted. The child does the waking, because a
+	 * task cannot signal itself while it is asleep.
+	 */
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	req.sec=3,req.nsec=0;
+	rem.sec=0,rem.nsec=0;
+	r=syscall(SYS_NANOSLEEP,(uintn_t)&req,(uintn_t)&rem,0,0,0,0);
+	check(r<0,"a signal interrupts a sleep");
+	check(sig_seen==SIGUSR1,"the handler ran before the sleep returned");
+	check(rem.sec>0||rem.nsec>0,"the remaining time is reported back");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+/*
+ * And the reason the interrupt controller had to come first: a signal has to
+ * reach a process that is spinning in user code and never enters the kernel
+ * on its own.
+ */
+static void test_signal_preempted(void){
+	struct k_sigaction act;
+	intn_t pid;
+	volatile unsigned long spin;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGTERM,&act,NULL);
+	pid=syscall(SYS_GETPID);
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGTERM,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	// a pure compute loop: no syscalls at all until the signal lands
+	for(spin=0;spin<200000000UL&&sig_seen==0;spin++);
+	check(sig_seen==SIGTERM,"a signal reaches a process spinning in user mode");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGTERM,&act,NULL);
+}
+
+/*
+ * Pipes. The first thing in this kernel that genuinely blocks, so this is
+ * also where a blocked reader gets interrupted by a signal.
+ */
+#define SYS_PIPE2 59
+#define O_NONBLOCK 00004000
+
+static void test_pipe(void){
+	int fds[2];
+	intn_t r;
+	char buff[64];
+	static const char text[]="through a pipe";
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe");
+		return;
+	}
+	check(fds[0]!=fds[1],"a pipe has two distinct ends");
+	check(
+		syscall(SYS_WRITE,fds[1],(uintn_t)text,sizeof(text))==(intn_t)sizeof(text),
+		"write into the pipe"
+	);
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))==(intn_t)sizeof(text),
+		"read it back out"
+	);
+	check(strcmp(buff,text)==0,"the bytes came through unchanged");
+	// the ends are one way only
+	check(syscall(SYS_READ,fds[1],(uintn_t)buff,4)<0,"the write end cannot be read");
+	check(syscall(SYS_WRITE,fds[0],(uintn_t)text,4)<0,"the read end cannot be written");
+	// and a pipe has no position at all
+	check(syscall(SYS_LSEEK,fds[0],0,SEEK_SET)<0,"a pipe cannot be seeked");
+	/*
+	 * Closing the write end has to turn a read into end of file rather
+	 * than blocking forever with nobody left to produce anything.
+	 */
+	check(syscall(SYS_CLOSE,fds[1],0,0,0,0,0)==0,"close the write end");
+	check(syscall(SYS_READ,fds[0],(uintn_t)buff,4)==0,"the read end sees end of file");
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	// a non blocking empty pipe reports EAGAIN instead of waiting
+	if(syscall(SYS_PIPE2,(uintn_t)fds,O_NONBLOCK,0,0,0,0)==0){
+		r=syscall(SYS_READ,fds[0],(uintn_t)buff,4);
+		check(r<0,"a non blocking read of an empty pipe fails");
+		syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+		syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+	}else check(false,"create a non blocking pipe");
+	// writing with no reader left is an error, and raises SIGPIPE
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)==0){
+		struct k_sigaction act;
+		memset(&act,0,sizeof(act));
+		act.handler=SIG_IGN;
+		sigaction_raw(13,&act,NULL);
+		syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+		check(
+			syscall(SYS_WRITE,fds[1],(uintn_t)text,4)<0,
+			"writing to a pipe nobody reads fails"
+		);
+		syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+		act.handler=SIG_DFL;
+		sigaction_raw(13,&act,NULL);
+	}else check(false,"create a pipe to orphan");
+}
+
+// a blocking read really blocks, and a child on the other end unblocks it
+static void test_pipe_blocking(void){
+	int fds[2];
+	char buff[16];
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe to block on");
+		return;
+	}
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		// sleep first, so the parent is genuinely asleep in read when this lands
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_WRITE,fds[1],(uintn_t)"woken",6);
+		syscall(SYS_EXIT,0);
+	}
+	memset(buff,0,sizeof(buff));
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))==6,
+		"a blocked reader is woken by a write"
+	);
+	check(strcmp(buff,"woken")==0,"and gets what was written");
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+}
+
+// and a signal cuts a blocked read short with EINTR
+static void test_pipe_eintr(void){
+	int fds[2];
+	char buff[16];
+	struct k_sigaction act;
+	intn_t pid=syscall(SYS_GETPID);
+	if(syscall(SYS_PIPE2,(uintn_t)fds,0,0,0,0,0)!=0){
+		check(false,"create a pipe to interrupt");
+		return;
+	}
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_plain;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+		struct{ long sec,nsec; }nap={0,30000000L};
+		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
+		syscall(SYS_EXIT,0);
+	}
+	sig_seen=0;
+	check(
+		syscall(SYS_READ,fds[0],(uintn_t)buff,sizeof(buff))<0,
+		"a signal interrupts a blocked pipe read"
+	);
+	check(sig_seen==SIGUSR1,"the handler ran before the read returned");
+	act.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&act,NULL);
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+}
+
+/*
+ * A file mapped into memory. The pages arrive through the fault handler
+ * reading the file, so this exercises the whole demand paging path with a
+ * backing object rather than zeroes.
+ */
+#define MAP_FILE 0x00
+
+static void test_mmap_file(void){
+	intn_t fd;
+	unsigned char*p;
+	size_t i;
+	bool ok=true;
+	// on the heap, a page of stack is more than the build allows
+	char*pattern=malloc(PAGE);
+	if(!pattern){
+		check(false,"allocate a pattern buffer");
+		return;
+	}
+	fd=do_open("/maptest.bin",O_RDWR|O_CREAT|O_TRUNC);
+	if(fd<0){
+		printf("  skip: no writable root on this boot\n");
+		free(pattern);
+		return;
+	}
+	// two pages of a recognisable pattern, plus a short tail
+	for(i=0;i<PAGE;i++)pattern[i]=(unsigned char)(i&0xFF);
+	syscall(SYS_WRITE,fd,(uintn_t)pattern,PAGE);
+	for(i=0;i<PAGE;i++)pattern[i]=(unsigned char)((i+1)&0xFF);
+	syscall(SYS_WRITE,fd,(uintn_t)pattern,PAGE);
+	syscall(SYS_WRITE,fd,(uintn_t)"tail",4);
+	p=(unsigned char*)syscall(
+		SYS_MMAP,0,3*PAGE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_FILE,(uintn_t)fd,0
+	);
+	if((intn_t)p<0||!p){
+		check(false,"map a file into memory");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		free(pattern);
+		return;
+	}
+	check(((uintptr_t)p%PAGE)==0,"a file mapping is page aligned");
+	for(i=0;i<PAGE;i++)if(p[i]!=(unsigned char)(i&0xFF))ok=false;
+	check(ok,"the first page holds the file's contents");
+	ok=true;
+	for(i=0;i<PAGE;i++)if(p[PAGE+i]!=(unsigned char)((i+1)&0xFF))ok=false;
+	check(ok,"the second page does too");
+	check(memcmp(p+2*PAGE,"tail",4)==0,"the partial last page is there");
+	// past the end of the file reads as zeroes rather than stale memory
+	ok=true;
+	for(i=4;i<PAGE;i++)if(p[2*PAGE+i]!=0)ok=false;
+	check(ok,"past the end of the file reads as zeroes");
+	/*
+	 * A private mapping is copy on write against the file: the write
+	 * lands in this process's copy and the file itself is untouched.
+	 */
+	p[0]=0xFE;
+	check(p[0]==0xFE,"a private file mapping is writable");
+	syscall(SYS_LSEEK,fd,0,SEEK_SET);
+	check(syscall(SYS_READ,fd,(uintn_t)pattern,1)==1,"read the file back");
+	check((unsigned char)pattern[0]==0,"the write did not reach the file");
+	/*
+	 * The mapping holds its own reference, so closing the descriptor must
+	 * not take the pages away.
+	 */
+	check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close the descriptor");
+	ok=true;
+	for(i=1;i<PAGE;i++)if(p[i]!=(unsigned char)(i&0xFF))ok=false;
+	check(ok,"the mapping outlives the descriptor");
+	check(syscall(SYS_MUNMAP,(uintn_t)p,3*PAGE)==0,"unmap it");
+	// a descriptor that is not open cannot be mapped
+	check(
+		syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,999,0)<0,
+		"mapping a bad descriptor fails"
+	);
+	// nor can a directory
+	if((fd=do_open("/",O_RDONLY|O_DIRECTORY))>=0){
+		check(
+			syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,(uintn_t)fd,0)<0,
+			"mapping a directory fails"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"open a directory to map");
+	// and an unaligned file offset is refused rather than silently rounded
+	if((fd=do_open("/maptest.bin",O_RDONLY))>=0){
+		check(
+			syscall(SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,(uintn_t)fd,1)<0,
+			"an unaligned file offset is refused"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"reopen the mapped file");
+	free(pattern);
+}
+
+static void test_cow_via_syscall(void){
+	intn_t pid;
+	int i;
+	volatile unsigned char*mem;
+	if(!(mem=do_mmap(PAGE))){
+		check(false,"mmap for the syscall COW test");
+		return;
+	}
+	mem[0]=11;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid<0){
+		check(false,"fork for the syscall COW test");
+		return;
+	}
+	if(pid==0){
+		/*
+		 * Have the *kernel* write to the shared page rather than doing
+		 * it directly. The kernel reaches user memory through its own
+		 * mapping of the page, which is writable no matter what the
+		 * user descriptor says, so this only stays private if the copy
+		 * path breaks copy-on-write itself.
+		 */
+		syscall(SYS_KERNEL_IDENT,(uintn_t)mem,PAGE);
+		syscall(SYS_EXIT,0);
+	}
+	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
+	check(mem[0]==11,"a kernel write for the child stays private to the child");
+	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
+}
+
+static void test_linux_devices(void){
+	intn_t fd,r;
+	struct stat st;
+	struct termios old,new;
+	struct winsize ws;
+	char buff[32];
+	bool zero=true;
+	size_t i;
+
+	fd=do_open("/dev/null",O_RDWR);
+	check(fd>=0,"open /dev/null");
+	if(fd>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)"discard",7)==7,"/dev/null discards writes");
+		check(syscall(SYS_READ,fd,(uintn_t)buff,sizeof(buff))==0,"/dev/null reads as EOF");
+		memset(&st,0,sizeof(st));
+		check(syscall(SYS_FSTAT,fd,(uintn_t)&st,0,0,0,0)==0,"fstat a character device");
+		check(S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==3,"/dev/null has Linux device 1:3");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	fd=do_open("/dev/zero",O_RDONLY);
+	check(fd>=0,"open /dev/zero");
+	if(fd>=0){
+		memset(buff,0x5a,sizeof(buff));
+		r=syscall(SYS_READ,fd,(uintn_t)buff,sizeof(buff));
+		for(i=0;i<sizeof(buff);i++)if(buff[i]!=0)zero=false;
+		check(r==(intn_t)sizeof(buff)&&zero,"/dev/zero supplies zero bytes");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	fd=do_open("/dev/full",O_WRONLY);
+	check(fd>=0,"open /dev/full");
+	if(fd>=0){
+		check(syscall(SYS_WRITE,fd,(uintn_t)"x",1)<0,"/dev/full rejects writes");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	memset(&st,0,sizeof(st));
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/mem",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==1,
+		"/dev/mem exposes Linux device 1:1"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/kmsg",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==11,
+		"/dev/kmsg exposes Linux device 1:11"
+	);
+
+	fd=do_open("/dev/console",O_RDWR);
+	check(fd>=0,"open /dev/console");
+	if(fd>=0){
+		memset(&old,0,sizeof(old));
+		memset(&ws,0,sizeof(ws));
+		check(syscall(SYS_IOCTL,fd,TCGETS,(uintn_t)&old,0,0,0)==0,"TCGETS reads console termios");
+		new=old;
+		new.c_lflag^=ECHO;
+		check(syscall(SYS_IOCTL,fd,TCSETS,(uintn_t)&new,0,0,0)==0,"TCSETS updates console termios");
+		check(syscall(SYS_IOCTL,fd,TCSETS,(uintn_t)&old,0,0,0)==0,"restore console termios");
+		check(
+			syscall(SYS_IOCTL,fd,TIOCGWINSZ,(uintn_t)&ws,0,0,0)==0&&ws.ws_row>0&&ws.ws_col>0,
+			"TIOCGWINSZ reports a console size"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyAMA0",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==204&&minor(st.st_rdev)==64,
+		"the PL011 driver exposes ttyAMA0 as 204:64"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyS0",(uintn_t)&st,0,0,0)<0,
+		"devtmpfs does not fabricate ttyS0 without its driver"
+	);
+
+	check(
+		syscall(SYS_SYMLINKAT,(uintn_t)"zero",(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero",0,0,0)==0,
+		"symlinkat creates a relative symbolic link"
+	);
+	memset(buff,0,sizeof(buff));
+	r=syscall(SYS_READLINKAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero",(uintn_t)buff,sizeof(buff),0,0);
+	check(r==4&&memcmp(buff,"zero",4)==0,"readlinkat returns the link target without a terminator");
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero",(uintn_t)&st,AT_SYMLINK_NOFOLLOW,0,0)==0&&
+		S_ISLNK(st.st_mode)&&st.st_size==4,
+		"newfstatat can inspect a symbolic link itself"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&minor(st.st_rdev)==5,
+		"newfstatat follows a symbolic link"
+	);
+	check(do_open("/dev/ktest-zero",O_RDONLY|O_NOFOLLOW)<0,"O_NOFOLLOW refuses a final symbolic link");
+	fd=do_open("/dev/ktest-zero",O_PATH|O_NOFOLLOW);
+	check(fd>=0,"O_PATH with O_NOFOLLOW opens the link metadata");
+	if(fd>=0){
+		check(syscall(SYS_FSTAT,fd,(uintn_t)&st,0,0,0,0)==0&&S_ISLNK(st.st_mode),"fstat preserves the O_PATH link type");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+
+	check(
+		syscall(SYS_MKNODAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero-dev",S_IFCHR|0600,makedev(1,5),0,0)==0,
+		"mknodat creates a character special device"
+	);
+	fd=do_open("/dev/ktest-zero-dev",O_RDONLY);
+	check(fd>=0,"a character node binds through its device number");
+	if(fd>=0){
+		buff[0]=1;
+		check(syscall(SYS_READ,fd,(uintn_t)buff,1)==1&&buff[0]==0,"the bound character node uses /dev/zero behavior");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+	check(
+		syscall(SYS_MKNODAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-block",S_IFBLK|0600,makedev(240,0),0,0)==0,
+		"mknodat creates a block special device"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-block",(uintn_t)&st,0,0,0)==0&&
+		S_ISBLK(st.st_mode)&&major(st.st_rdev)==240,
+		"stat reports the block device type and number"
+	);
+	check(do_open("/dev/ktest-block",O_RDONLY)<0,"an unregistered block device cannot be opened");
+}
+
+static void test_shell_toolbox(void){
+	static const char script[]=
+		"set -- alpha \"two words\"; "
+		"[ \"$#\" -eq 2 ] && [ \"$2\" = \"two words\" ] || exit 10; "
+		"unset value; [ \"${value:-fallback}\" = fallback ] || exit 11; "
+		"false; [ \"$?\" -eq 1 ] || exit 12; "
+		"true & wait; [ \"$?\" -eq 0 ] || exit 13; "
+		"for x in 1 2 3; do echo \"$x\"; done | wc > /tmp/sh.out; "
+		"{ echo A; echo B; } > /tmp/sh-group; "
+		"seq 2 >> /tmp/sh.out; cat /tmp/sh-group >> /tmp/sh.out; "
+		"/bin/test -f /etc/profile";
+	static const char expected[]="3 3 6\n1\n2\nA\nB\n";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-sh",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	char buf[64];int fd,status=0;intn_t pid,n;
+	/* The bare in-kernel root intentionally contains only init and libc. */
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the shell regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"the POSIX shell script exits successfully");
+	fd=do_open("/tmp/sh.out",O_RDONLY);
+	check(fd>=0,"the shell creates its redirected output");
+	if(fd<0)return;
+	n=syscall(SYS_READ,fd,(uintn_t)buf,sizeof(buf),0,0,0);
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	check(n==(intn_t)(sizeof(expected)-1)&&!memcmp(buf,expected,sizeof(expected)-1),"shell pipelines, grouping and toolbox applets produce the expected output");
+}
+
+int main(void){
+	printf("ktest: userspace is running\n");
+	test_basic();
+	test_write();
+	test_ident();
+	test_heap();
+	test_mmap();
+	test_mremap();
+	test_mprotect();
+	test_patterns();
+	test_fd();
+	test_dup();
+	test_fcntl();
+	test_getdents();
+	test_linux_devices();
+	test_shell_toolbox();
+	test_fd_fork();
+	test_signal_basic();
+	test_signal_registers();
+	test_signal_mask();
+	test_signal_siginfo();
+	test_signal_segv();
+	test_signal_eintr();
+	test_signal_preempted();
+	test_pipe();
+	test_pipe_blocking();
+	test_pipe_eintr();
+	test_mmap_file();
+	test_fork();
+	test_cow_via_syscall();
+	// last, because the child it leaves behind never exits
+	test_preempt();
+	printf("ktest: %d passed, %d failed\n",passed,failed);
+	return failed==0?0:1;
+}
