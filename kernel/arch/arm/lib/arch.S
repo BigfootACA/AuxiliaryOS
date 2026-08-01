@@ -108,6 +108,77 @@ DECL_ASM_FUNC(arm_read_cache_info)
 	bx lr
 END_ASM_FUNC(arm_read_cache_info)
 
+DECL_ASM_FUNC(arm_read_sctlr)
+	mrc p15, 0, r0, c1, c0, 0
+	bx lr
+END_ASM_FUNC(arm_read_sctlr)
+
+DECL_ASM_FUNC(arm_write_sctlr)
+	mcr p15, 0, r0, c1, c0, 0
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_sctlr)
+
+DECL_ASM_FUNC(arm_read_ttbcr)
+	mrc p15, 0, r0, c2, c0, 2
+	bx lr
+END_ASM_FUNC(arm_read_ttbcr)
+
+DECL_ASM_FUNC(arm_write_ttbcr)
+	mcr p15, 0, r0, c2, c0, 2
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_ttbcr)
+
+DECL_ASM_FUNC(arm_read_ttbr0)
+	mrrc p15, 0, r0, r1, c2
+	bx lr
+END_ASM_FUNC(arm_read_ttbr0)
+
+DECL_ASM_FUNC(arm_write_ttbr0)
+	mcrr p15, 0, r0, r1, c2
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_ttbr0)
+
+DECL_ASM_FUNC(arm_read_ttbr1)
+	mrrc p15, 1, r0, r1, c2
+	bx lr
+END_ASM_FUNC(arm_read_ttbr1)
+
+DECL_ASM_FUNC(arm_write_ttbr1)
+	mcrr p15, 1, r0, r1, c2
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_ttbr1)
+
+DECL_ASM_FUNC(arm_read_mair0)
+	mrc p15, 0, r0, c10, c2, 0
+	bx lr
+END_ASM_FUNC(arm_read_mair0)
+
+DECL_ASM_FUNC(arm_write_mair0)
+	mcr p15, 0, r0, c10, c2, 0
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_mair0)
+
+DECL_ASM_FUNC(arm_read_mair1)
+	mrc p15, 0, r0, c10, c2, 1
+	bx lr
+END_ASM_FUNC(arm_read_mair1)
+
+DECL_ASM_FUNC(arm_write_mair1)
+	mcr p15, 0, r0, c10, c2, 1
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_mair1)
+
+DECL_ASM_FUNC(arm_read_id_mmfr0)
+	mrc p15, 0, r0, c0, c1, 4
+	bx lr
+END_ASM_FUNC(arm_read_id_mmfr0)
+
 DECL_ASM_FUNC(arm_inv_data_cache_by_mva)
 	mcr p15, 0, r0, c7, c6, 1
 	bx lr
@@ -132,6 +203,34 @@ DECL_ASM_FUNC(arm_inv_ins_cache_to_pou_by_mva)
 	mcr p15, 0, r0, c7, c5, 1
 	bx lr
 END_ASM_FUNC(arm_inv_ins_cache_to_pou_by_mva)
+
+DECL_ASM_FUNC(arm_inv_tlb_el1)
+	dsb ishst
+	mov r0, #0
+	mcr p15, 0, r0, c8, c3, 0
+	dsb ish
+	isb
+	bx lr
+END_ASM_FUNC(arm_inv_tlb_el1)
+
+DECL_ASM_FUNC(arm_inv_tlb_page_el1)
+	lsr r0, r0, #12
+	lsl r0, r0, #12
+	dsb ishst
+	mcr p15, 0, r0, c8, c3, 3
+	dsb ish
+	isb
+	bx lr
+END_ASM_FUNC(arm_inv_tlb_page_el1)
+
+DECL_ASM_FUNC(arm_inv_tlb_asid_el1)
+	and r0, r0, #0xff
+	dsb ishst
+	mcr p15, 0, r0, c8, c3, 2
+	dsb ish
+	isb
+	bx lr
+END_ASM_FUNC(arm_inv_tlb_asid_el1)
 
 DECL_ASM_FUNC(cpu_enable_interrupt)
 	b arm_enable_interrupts
