@@ -49,6 +49,7 @@
 #include<kernel/i2c.h>
 #include<kernel/at24.h>
 #include<kernel/spi.h>
+#include<kernel/w25q.h>
 #include<kernel/usb.h>
 #include<kernel/scsi.h>
 #include<kernel/ahci.h>
@@ -127,6 +128,9 @@ static int kernel_init_task(void*arg){
 		r=mtd_selftest();
 		if(r)log_error("FAIL: mtd self test: %s",strerror(r));
 		else log_info("mtd self test passed");
+		r=w25q_selftest();
+		if(r)log_error("FAIL: W25Q self test: %s",strerror(r));
+		else log_info("W25Q self test passed");
 		block_selftest();
 		r=scsi_selftest();
 		if(r)log_error("FAIL: SCSI self test: %s",strerror(r));

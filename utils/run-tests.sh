@@ -352,6 +352,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'mtd self test passed' \
 	"the MTD framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'W25Q self test done: 22 passed, 0 failed' \
+	"the W25Q SPI NOR selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PCI self-test: all checks passed' \
 	"the PCI framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
