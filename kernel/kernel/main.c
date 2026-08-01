@@ -46,6 +46,7 @@
 #include<kernel/pci.h>
 #include<kernel/gpio.h>
 #include<kernel/i2c.h>
+#include<kernel/spi.h>
 #include<kernel/regulator.h>
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
@@ -106,6 +107,9 @@ static int kernel_init_task(void*arg){
 		r=i2c_selftest();
 		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
 		else log_info("i2c self test passed");
+		r=spi_selftest();
+		if(r)log_error("FAIL: SPI self test: %s",strerror(r));
+		else log_info("SPI self test passed");
 		r=mtd_selftest();
 		if(r)log_error("FAIL: mtd self test: %s",strerror(r));
 		else log_info("mtd self test passed");

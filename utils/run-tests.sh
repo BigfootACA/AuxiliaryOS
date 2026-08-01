@@ -337,6 +337,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'i2c self test passed' \
 	"the I2C framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'SPI self test passed' \
+	"the SPI framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'mtd self test passed' \
 	"the MTD framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
