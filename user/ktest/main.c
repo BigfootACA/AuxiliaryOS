@@ -107,25 +107,41 @@
 #define SIG_SETMASK 2
 #define sigmask(s) (1UL<<((s)-1))
 
-// the kernel ABI struct, which on aarch64 really does carry a restorer
+// the native kernel ABI struct, including the ARM restorer and 64-bit mask
 struct k_sigaction{
 	unsigned long handler;
 	unsigned long flags;
 	unsigned long restorer;
+	#if __SIZEOF_POINTER__==4
+	unsigned long mask[2];
+	#else
 	unsigned long mask;
+	#endif
 };
+#if __SIZEOF_POINTER__==4
+_Static_assert(sizeof(struct k_sigaction)==20,"ARM sigaction ABI size mismatch");
+#else
+_Static_assert(sizeof(struct k_sigaction)==32,"AArch64 sigaction ABI size mismatch");
+#endif
 
 struct k_siginfo{
 	int si_signo;
 	int si_errno;
 	int si_code;
+	#if __SIZEOF_POINTER__==8
 	int _pad0;
+	#endif
 	union{
+		#if __SIZEOF_POINTER__==4
+		char _pad[116];
+		#else
 		char _pad[112];
+		#endif
 		struct{ int si_pid; int si_uid; }kill;
 		struct{ unsigned long si_addr; }fault;
 	};
 };
+_Static_assert(sizeof(struct k_siginfo)==128,"siginfo ABI size mismatch");
 
 static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction*old){
 	return (int)syscall(
@@ -745,9 +761,29 @@ static void test_signal_basic(void){
 
 /*
  * The callee saved registers have to come back exactly as they were. This is
- * what the fpsimd_context and the register array in the frame are for, and
+ * what the architecture signal context and its register array are for, and
  * it is the check that catches a frame layout that is subtly wrong.
  */
+#if __SIZEOF_POINTER__==4
+#define SIGNAL_TEST_REG_A "r6"
+#define SIGNAL_TEST_REG_B "r8"
+#define SIGNAL_TEST_REG_C "r9"
+#define SIGNAL_TEST_REG_D "r10"
+#define SIGNAL_TEST_VAL_A 0x11111111UL
+#define SIGNAL_TEST_VAL_B 0x22222222UL
+#define SIGNAL_TEST_VAL_C 0x33333333UL
+#define SIGNAL_TEST_VAL_D 0x44444444UL
+#else
+#define SIGNAL_TEST_REG_A "x19"
+#define SIGNAL_TEST_REG_B "x20"
+#define SIGNAL_TEST_REG_C "x21"
+#define SIGNAL_TEST_REG_D "x22"
+#define SIGNAL_TEST_VAL_A 0x1111111111111111UL
+#define SIGNAL_TEST_VAL_B 0x2222222222222222UL
+#define SIGNAL_TEST_VAL_C 0x3333333333333333UL
+#define SIGNAL_TEST_VAL_D 0x4444444444444444UL
+#endif
+
 static void test_signal_registers(void){
 	struct k_sigaction act;
 	unsigned long a,b,c,d;
@@ -756,18 +792,18 @@ static void test_signal_registers(void){
 	act.handler=(unsigned long)handler_plain;
 	sigaction_raw(SIGUSR1,&act,NULL);
 	sig_seen=0;
-	register unsigned long r19 asm("x19")=0x1111111111111111UL;
-	register unsigned long r20 asm("x20")=0x2222222222222222UL;
-	register unsigned long r21 asm("x21")=0x3333333333333333UL;
-	register unsigned long r22 asm("x22")=0x4444444444444444UL;
-	asm volatile(""::"r"(r19),"r"(r20),"r"(r21),"r"(r22));
+	register unsigned long reg_a asm(SIGNAL_TEST_REG_A)=SIGNAL_TEST_VAL_A;
+	register unsigned long reg_b asm(SIGNAL_TEST_REG_B)=SIGNAL_TEST_VAL_B;
+	register unsigned long reg_c asm(SIGNAL_TEST_REG_C)=SIGNAL_TEST_VAL_C;
+	register unsigned long reg_d asm(SIGNAL_TEST_REG_D)=SIGNAL_TEST_VAL_D;
+	asm volatile(""::"r"(reg_a),"r"(reg_b),"r"(reg_c),"r"(reg_d));
 	syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
-	asm volatile("":"=r"(r19),"=r"(r20),"=r"(r21),"=r"(r22));
-	a=r19,b=r20,c=r21,d=r22;
+	asm volatile("":"=r"(reg_a),"=r"(reg_b),"=r"(reg_c),"=r"(reg_d));
+	a=reg_a,b=reg_b,c=reg_c,d=reg_d;
 	check(sig_seen==SIGUSR1,"the register test handler ran");
 	check(
-		a==0x1111111111111111UL&&b==0x2222222222222222UL&&
-		c==0x3333333333333333UL&&d==0x4444444444444444UL,
+		a==SIGNAL_TEST_VAL_A&&b==SIGNAL_TEST_VAL_B&&
+		c==SIGNAL_TEST_VAL_C&&d==SIGNAL_TEST_VAL_D,
 		"every callee saved register survived the handler"
 	);
 	act.handler=SIG_DFL;
@@ -868,12 +904,12 @@ static void handler_segv(int sig,struct k_siginfo*info,void*uc){
 	(void)sig;
 	segv_seen=1;
 	if(info)sig_addr=info->fault.si_addr,sig_code=info->si_code;
-	/*
-	 * uc_mcontext.pc sits at 0xB0 into the ucontext plus 8 for
-	 * fault_address plus 31 registers plus sp. Stepping it past the store
-	 * is the only way back: retrying would fault again forever.
-	 */
+	/* Stepping the saved PC past the store is the only way back. */
+	#if __SIZEOF_POINTER__==4
+	if(ctx)ctx[0x5C/sizeof(*ctx)]+=4;
+	#else
 	if(ctx)ctx[(0xB0/8)+1+31+1]+=4;
+	#endif
 }
 
 static void test_signal_segv(void){
