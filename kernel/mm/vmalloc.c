@@ -48,6 +48,13 @@ struct vm_struct{
 	size_t size;
 	// bytes actually backed by a page so far
 	size_t populated;
+	// mapping owns no buddy pages: it is an alias of a physical device range
+	bool physical;
+	uintn_t phys;
+	mem_type type;
+	memory_map_flags flags;
+	// exact duplicate physical aliases share the reservation
+	size_t refs;
 };
 
 // reservations, kept sorted by address so a free gap is easy to find
@@ -141,6 +148,69 @@ void*vzalloc(size_t size){
 	return p;
 }
 
+void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+	vm_struct*a;
+	list*l;
+	uint64_t end;
+	uintn_t addr;
+	int r;
+	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE))EPRET(EINVAL);
+	if(unlikely(
+		phys>PHY_ADDR_MAX||
+		(uint64_t)len>(uint64_t)PHY_ADDR_MAX+1-phys
+	))EPRET(ERANGE);
+	if(unlikely(len>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
+	end=(uint64_t)phys+len;
+	spinlock_lock(&vmalloc_lock);
+	if((l=list_first(vmalloc_areas)))do{
+		uint64_t found_end;
+		container_val(found,l,vm_struct,node);
+		if(!found->physical)continue;
+		found_end=(uint64_t)found->phys+found->size;
+		if(found->phys==phys&&found->size==len){
+			if(found->type!=type||found->flags.num!=flags.num){
+				r=EADDRINUSE;
+				goto fail_locked;
+			}
+			if(unlikely(found->refs==SIZE_MAX)){
+				r=EOVERFLOW;
+				goto fail_locked;
+			}
+			found->refs++;
+			addr=found->addr;
+			spinlock_unlock(&vmalloc_lock);
+			free(a);
+			return (void*)addr;
+		}
+		if((uint64_t)phys<found_end&&(uint64_t)found->phys<end&&(
+			found->type!=type||found->flags.num!=flags.num
+		)){
+			r=EADDRINUSE;
+			goto fail_locked;
+		}
+	}while((l=list_next(l)));
+	if(unlikely((addr=find_gap(len))==0)){
+		r=ENOMEM;
+		goto fail_locked;
+	}
+	if(unlikely((r=mm_map_virt_to_phy(addr,phys,len,type,flags))!=0)){
+		/* A mapper may have installed a prefix before running out of tables. */
+		(void)mm_unmap_virt(addr,len);
+		goto fail_locked;
+	}
+	a->addr=addr,a->size=len,a->populated=len,a->physical=true;
+	a->phys=phys,a->type=type,a->flags=flags,a->refs=1;
+	insert_area(a);
+	vmalloc_bytes+=len;
+	spinlock_unlock(&vmalloc_lock);
+	return (void*)addr;
+	fail_locked:
+	spinlock_unlock(&vmalloc_lock);
+	free(a);
+	EPRET(r);
+}
+
 /*
  * Populate one page. Called from the fault handler, so it must not take any
  * lock the allocator itself holds while faulting; nothing in the page or slab
@@ -170,7 +240,7 @@ bool mm_vmalloc_fault(fault_info*fi){
 	spinlock_lock(&vmalloc_lock);
 	a=find_area(va);
 	// a guard page, or an address nobody reserved, stays fatal
-	if(!a){
+	if(!a||a->physical){
 		spinlock_unlock(&vmalloc_lock);
 		return false;
 	}
@@ -201,16 +271,21 @@ bool mm_vmalloc_fault(fault_info*fi){
 }
 
 // release every page backing the range, then the range itself
-static void unmap_area(vm_struct*a){
+static int unmap_area(vm_struct*a){
+	int r,status=0;
 	uint8_t lvl;
 	uintn_t va;
 	page*p;
 	table_desc*d;
+	if(a->physical)return mm_unmap_virt(a->addr,a->size);
 	for(va=a->addr;va<a->addr+a->size;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map(va,&lvl)))continue;
 		if(!d->valid||lvl!=3)continue;
 		p=phys_to_page(ADDR_FROM_PAGE(d->page));
-		mm_unmap_virt(va,PAGE_SIZE);
+		if(unlikely((r=mm_unmap_virt(va,PAGE_SIZE))!=0)){
+			if(!status)status=r;
+			continue;
+		}
 		arm_inv_tlb_page_el1(va);
 		if(likely(p)){
 			p->flags&=~PAGE_FLAG_VMALLOC;
@@ -218,10 +293,12 @@ static void unmap_area(vm_struct*a){
 			if(vmalloc_pages>0)vmalloc_pages--;
 		}
 	}
+	return status;
 }
 
 void vfree(void*addr){
 	vm_struct*a;
+	int r;
 	uintn_t va=(uintn_t)addr;
 	if(unlikely(!addr))return;
 	if(WARN_ON(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END))return;
@@ -237,14 +314,20 @@ void vfree(void*addr){
 		WARN_ON(true);
 		return;
 	}
+	if(a->physical&&a->refs>1){
+		a->refs--;
+		spinlock_unlock(&vmalloc_lock);
+		return;
+	}
+	/* Keep the reservation visible until all of its old PTEs are gone. */
+	if(unlikely((r=unmap_area(a))!=0)){
+		spinlock_unlock(&vmalloc_lock);
+		log_error("release 0x%"FMT_HN" failed: %s",va,strerror(r));
+		return;
+	}
 	list_obj_strip(&vmalloc_areas,&a->node);
 	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
 	spinlock_unlock(&vmalloc_lock);
-	/*
-	 * Unmap outside the lock: it walks page tables and frees pages, and a
-	 * concurrent fault on this range can no longer find the area anyway.
-	 */
-	unmap_area(a);
 	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
 	free(a);
 }

@@ -11,6 +11,7 @@
 #define TAG "mm"
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<limits.h>
@@ -42,7 +43,31 @@ weak_func uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,
 uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	uintn_t virt_base=round_down(phys,PAGE_SIZE);
 	uintn_t virt_off=phys-virt_base;
-	size_t virt_len=round_up(len+virt_off,PAGE_SIZE);
+	size_t span,virt_len;
+	if(unlikely(!len)){
+		SETERR(EINVAL);
+		return 0;
+	}
+	if(unlikely(len>SIZE_MAX-virt_off)){
+		SETERR(ERANGE);
+		return 0;
+	}
+	span=len+virt_off;
+	if(unlikely(span>SIZE_MAX-(PAGE_SIZE-1))){
+		SETERR(ERANGE);
+		return 0;
+	}
+	virt_len=round_up(span,PAGE_SIZE);
+	/*
+	 * The first physical page is deliberately inaccessible in the linear
+	 * window as a null-address guard. A real MMIO device may still live there
+	 * (QEMU's first CFI bank does), so give that range an unrelated virtual
+	 * alias instead of weakening the guard mapping.
+	 */
+	if(unlikely(virt_base==0&&mm_phy_is_initialized())){
+		void*alias=vmap_phys(virt_base,virt_len,type,flags);
+		return alias?(uintn_t)alias+virt_off:0;
+	}
 	uintn_t virt=mm_map_kernel_phy_block(virt_base,virt_len,type,flags);
 	/*
 	 * mm_map_kernel_phy_block() reports failure as 0, not UINTN_MAX.

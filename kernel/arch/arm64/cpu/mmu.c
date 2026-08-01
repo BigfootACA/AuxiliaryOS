@@ -483,13 +483,14 @@ int mmu_map_virt_to_phy(
 	table_desc template={.value=0};
 	virt_addr_desc va={.address=virt};
 	if(unlikely(len<=0))RET(EINVAL);
+	if(unlikely(len>SIZE_MAX-(PAGE_SIZE-1)))RET(ERANGE);
 	len=round_up(len,PAGE_SIZE);
-	if(unlikely(len>=PHY_ADDR_MAX))RET(ERANGE);
+	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1))RET(ERANGE);
 	if(unlikely(virt%PAGE_SIZE!=0))RET(EFAULT);
-	if(unlikely(len>=UINT64_MAX-virt))RET(ERANGE);
+	if(unlikely((uint64_t)len-1>UINT64_MAX-virt))RET(ERANGE);
 	if(unlikely(phys%PAGE_SIZE!=0))RET(EFAULT);
-	if(unlikely(phys>=PHY_ADDR_MAX))RET(ERANGE);
-	if(unlikely(len>=PHY_ADDR_MAX-phys))RET(ERANGE);
+	if(unlikely(phys>PHY_ADDR_MAX))RET(ERANGE);
+	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1-phys))RET(ERANGE);
 	mmu_item_fill_block_flags(&template,type,flags);
 	return map_level(table,&va,&phys,&len,&template,0);
 }
@@ -542,10 +543,11 @@ int mmu_unmap_virt(
 ){
 	virt_addr_desc va={.address=virt};
 	if(unlikely(len<=0))RET(EINVAL);
+	if(unlikely(len>SIZE_MAX-(PAGE_SIZE-1)))RET(ERANGE);
 	len=round_up(len,PAGE_SIZE);
 	if(unlikely(len>=PHY_ADDR_MAX))RET(ERANGE);
 	if(unlikely(virt%PAGE_SIZE!=0))RET(EFAULT);
-	if(unlikely(len>=UINT64_MAX-virt))RET(ERANGE);
+	if(unlikely((uint64_t)len-1>UINT64_MAX-virt))RET(ERANGE);
 	return unmap_level(table,&va,&len,0);
 }
 
