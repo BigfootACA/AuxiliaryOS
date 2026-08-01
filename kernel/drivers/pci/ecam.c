@@ -45,7 +45,7 @@ static int ecam_read(
 	pci_host_bridge*host,uint8_t bus,uint8_t devfn,
 	unsigned where,unsigned size,uint32_t*value
 ){
-	void*address;
+	void*address=NULL;
 	CHKRET(ecam_address(host,bus,devfn,where,size,&address));
 	switch(size){
 		case 1:*value=mmio_read8(address);break;
@@ -60,7 +60,7 @@ static int ecam_write(
 	pci_host_bridge*host,uint8_t bus,uint8_t devfn,
 	unsigned where,unsigned size,uint32_t value
 ){
-	void*address;
+	void*address=NULL;
 	CHKRET(ecam_address(host,bus,devfn,where,size,&address));
 	switch(size){
 		case 1:mmio_write8(address,value);break;
