@@ -49,6 +49,7 @@
 #include<kernel/i2c.h>
 #include<kernel/spi.h>
 #include<kernel/usb.h>
+#include<kernel/scsi.h>
 #include<kernel/regulator.h>
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
@@ -122,6 +123,9 @@ static int kernel_init_task(void*arg){
 		if(r)log_error("FAIL: mtd self test: %s",strerror(r));
 		else log_info("mtd self test passed");
 		block_selftest();
+		r=scsi_selftest();
+		if(r)log_error("FAIL: SCSI self test: %s",strerror(r));
+		else log_info("SCSI self test passed");
 		r=pci_selftest();
 		if(r)log_error("FAIL: PCI self test: %s",strerror(r));
 		r=virtio_selftest();

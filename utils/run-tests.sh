@@ -355,6 +355,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'block self test: [0-9]+ passed, 0 failed' \
 	"the block framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'SCSI self test passed' \
+	"the SCSI subsystem selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO self-test: all checks passed' \
 	"the VirtIO framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \

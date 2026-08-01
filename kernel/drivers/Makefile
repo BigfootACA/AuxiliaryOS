@@ -10,6 +10,7 @@ include $(TOPDIR)/kernel/drivers/spi/Makefile
 include $(TOPDIR)/kernel/drivers/usb/Makefile
 include $(TOPDIR)/kernel/drivers/virtio/Makefile
 include $(TOPDIR)/kernel/drivers/input/Makefile
+include $(TOPDIR)/kernel/drivers/scsi/Makefile
 include $(TOPDIR)/kernel/drivers/pmu/Makefile
 include $(TOPDIR)/kernel/drivers/block/Makefile
 include $(TOPDIR)/kernel/drivers/mtd/Makefile
