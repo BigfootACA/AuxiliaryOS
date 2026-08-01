@@ -199,7 +199,8 @@ int ahci_issue(ahci_port*p,uint8_t command,uint64_t lba,
 	status=port_read(p,AHCI_P_IS);
 	dma_sync_single_for_cpu(NULL,p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
 	if(!r&&(status&AHCI_P_IS_ERROR_MASK||
-		port_read(p,AHCI_P_TFD)&(AHCI_TFD_ERR|AHCI_TFD_DF)))r=EIO;
+		port_read(p,AHCI_P_TFD)&(AHCI_TFD_ERR|AHCI_TFD_DRQ|
+			AHCI_TFD_DF|AHCI_TFD_BSY)))r=EIO;
 	if(!r&&length&&ahci_le32(h->transferred)!=length)r=EIO;
 	port_write(p,AHCI_P_IS,status),port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
 	if(unlikely(r!=0)){(void)port_recover(p);return r;}
