@@ -22,7 +22,7 @@ void spinlock_set_enabled(bool en){
 
 void spinlock_init(spinlock*s){
 	s->val=0;
-	s->cpu=UINT64_MAX;
+	s->cpu=UINTN_MAX;
 	mem_barrier();
 }
 
@@ -75,5 +75,5 @@ void spinlock_force_unlock_all(void){
 	if(!lock_enabled)return;
 	if(!locked)return;
 	arch_spin_unlock(locked);
-	locked->cpu=UINT32_MAX;
+	locked->cpu=UINTN_MAX;
 }
