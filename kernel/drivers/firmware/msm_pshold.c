@@ -50,13 +50,13 @@ static int msm_pshold_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(ctx=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->length<sizeof(uint32_t)))RET(ERANGE);
-	ctx->io=(void*)dev->res->base,ctx->dev=dev;
+	ctx->io=(void*)(uintptr_t)dev->res->base,ctx->dev=dev;
 	kern_reboot_notify_register(
 		REBOOT_PRIO_ACTION,
 		msm_pshold_reboot,ctx
 	);
 	dev_info(
-		dev,"%s at 0x%"FMT_HN" (0x%"FMT_HN")",
+		dev,"%s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		dev->driver->name,dev->res->real,(uintn_t)ctx->io
 	);
 	RET(0);
