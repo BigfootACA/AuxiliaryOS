@@ -197,8 +197,8 @@ static int parse_options(int argc,char**argv,int*index,ls_options*options){
 int ls_main(int argc,char**argv){
 	ls_options options={.format=LS_FORMAT_VERTICAL};
 	char*default_paths[]={"."};
-	char**paths,**files;
-	bool*directories,*valid,printed=false;
+	char**paths,**files=NULL;
+	bool*directories=NULL,*valid=NULL,printed=false;
 	size_t file_count=0;
 	int i,status=0,operands,index;
 	if(parse_options(argc,argv,&i,&options)<0)return 1;
