@@ -173,7 +173,7 @@ int cpus_probe_fdt(void){
 		if(!(c=cpus_alloc_cpu(base)))continue;
 		if(!(str=fdt_get_name(fdt_address,off,&len)))
 			str="unknown",len=strlen(str);
-		log_verbose("found cpu %*s with id 0x%010"FMT_HN,len,str,base);
+		log_verbose("found cpu %*s with id 0x%010"FMT_H64,len,str,base);
 		if((str=fdt_stringlist_get(fdt_address,off,"enable-method",0,&len)))
 			strncpy(c->ops,str,MIN(len,sizeof(c->ops)-1));
 		c->of.fdt=&fdt_address,c->of.node=off;

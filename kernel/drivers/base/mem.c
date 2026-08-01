@@ -88,7 +88,7 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 			(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_START+PAGE_SIZE)
 		)){
 			if(virt!=0)errno=EFAULT;
-			dev_err(dev,"remap device memory 0x%"FMT_HN" failed: %s",mem->real,strerr);
+			dev_err(dev,"remap device memory 0x%"FMT_H64" failed: %s",mem->real,strerr);
 			free(mem);
 			return NULL;
 		}

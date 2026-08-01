@@ -70,7 +70,7 @@ void device_retranslate_locked(device*dev){
 		if(unlikely(r!=0))continue;
 		virt=mm_map_kernel_phy_mem(phys,mem->length,MEM_MMIO,flags);
 		if(unlikely(virt==0)){
-			dev_err(dev,"remap device memory 0x%"FMT_HN" failed: %s",mem->real,strerr);
+			dev_err(dev,"remap device memory 0x%"FMT_H64" failed: %s",mem->real,strerr);
 			continue;
 		}
 		mem->base=virt;
