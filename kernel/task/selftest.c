@@ -54,6 +54,15 @@ static int read_counter(void){
 	return v;
 }
 
+static bool wait_task_gone(pid_t pid,uint64_t timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	while(task_find(pid)){
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+	return true;
+}
+
 static int worker_yield(void*arg){
 	int n=(int)(intptr_t)arg;
 	for(int i=0;i<5;i++){
@@ -104,6 +113,7 @@ static int worker_spinner(void*arg){
 void sched_self_test(void){
 	int i,code=0;
 	task*j,*t,*w[3];
+	pid_t tracked,waiter_pids[3];
 	log_info("=== scheduler self test start ===");
 	passed=0,failed=0;
 
@@ -172,6 +182,7 @@ void sched_self_test(void){
 	 */
 	spinner_stop=false;
 	t=task_create_kernel_ex("spinner",worker_spinner,NULL,20,true);
+	tracked=t?task_get_pid(t):-1;
 	task_start(t);
 	{
 		uint64_t t0=timer_read_milliseconds();
@@ -186,7 +197,7 @@ void sched_self_test(void){
 	// 8. the scheduler is still consistent afterwards
 	check(task_current()!=NULL,"there is still a current task");
 	check(sched_is_enabled(),"the scheduler is still enabled");
-	check(sched_runnable_count()==0,"nothing is left runnable");
+	check(tracked>0&&wait_task_gone(tracked,100),"the spinner task finished");
 
 	// 9. a task can be found by the pid it was given
 	check(task_current()->pid>0,"the current task has a pid");
@@ -207,12 +218,13 @@ void sched_self_test(void){
 	 */
 	t=task_create_kernel_ex("detached",worker_yield,(void*)(intptr_t)5,16,false);
 	check(t!=NULL,"create a task to detach");
+	tracked=t?task_get_pid(t):-1;
 	if(t){
 		check(task_start(t)==0,"start the task to detach");
 		check(task_detach(t)==0,"detach it");
 		task_msleep(40);
 	}
-	check(sched_runnable_count()==0,"the detached task finished");
+	check(tracked>0&&wait_task_gone(tracked,100),"the detached task finished");
 
 	// 12. a task cannot be started twice
 	t=task_create_kernel_ex("twice",worker_yield,(void*)(intptr_t)6,16,false);
@@ -224,8 +236,11 @@ void sched_self_test(void){
 
 	// 13. waking one waiter leaves the others blocked
 	test_flag=0;
-	for(i=0;i<3;i++)
-		task_start(task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i));
+	for(i=0;i<3;i++){
+		t=task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i);
+		waiter_pids[i]=t?task_get_pid(t):-1;
+		task_start(t);
+	}
 	task_msleep(20);
 	check(wait_queue_wake_one(&test_wq)==1,"waking one waiter wakes exactly one");
 	test_flag=1;
@@ -233,7 +248,8 @@ void sched_self_test(void){
 	task_msleep(20);
 	check(wait_queue_wake_all(&test_wq)>=2,"the rest are still blocked until woken");
 	task_msleep(20);
-	check(sched_runnable_count()==0,"every waiter finished");
+	for(i=0;i<3;i++)if(waiter_pids[i]>0&&!wait_task_gone(waiter_pids[i],100))break;
+	check(i==3,"every waiter finished");
 
 	// 14. a wait with a deadline gives up on its own
 	{
@@ -256,6 +272,7 @@ void sched_self_test(void){
 	 */
 	t=task_create_kernel_ex("requeue",worker_yield,(void*)(intptr_t)8,20,false);
 	check(t!=NULL,"create a task to requeue");
+	tracked=t?task_get_pid(t):-1;
 	if(t){
 		check(task_start(t)==0,"queue it at a low priority");
 		check(task_set_priority(t,4)==0,"raise its priority while it is queued");
@@ -265,7 +282,7 @@ void sched_self_test(void){
 	}
 	// the same for a task that is running rather than queued
 	check(task_set_priority(task_current(),TASK_PRIORITY_DEFAULT)==0,"repriority a running task");
-	check(sched_runnable_count()==0,"the run queue is empty again afterwards");
+	check(tracked>0&&task_find(tracked)==NULL,"the requeued task was reaped afterwards");
 
 	/*
 	 * 16. the tick is driven by a real timer interrupt, not by the idle

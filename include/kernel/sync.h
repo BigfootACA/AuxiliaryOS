@@ -1,0 +1,54 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Sleepable synchronization primitives
+ *
+ */
+
+#ifndef _KERNEL_SYNC_H
+#define _KERNEL_SYNC_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct mutex mutex;
+typedef struct completion completion;
+
+#if defined(HAVE_spinlock)&&defined(HAVE_wait_queue)
+struct mutex{
+	spinlock lock;
+	wait_queue wait;
+	bool held;
+};
+#define HAVE_mutex
+#define mutex_initiator(_name) (mutex){.lock=spinlock_initiator,.wait=wait_queue_initiator(_name)}
+
+struct completion{
+	spinlock lock;
+	wait_queue wait;
+	unsigned done;
+	bool all;
+};
+#define HAVE_completion
+#define completion_initiator(_name) (completion){.lock=spinlock_initiator,.wait=wait_queue_initiator(_name)}
+
+extern void mutex_init(mutex*m,const char*name);
+extern int mutex_trylock(mutex*m);
+extern int mutex_lock(mutex*m);
+extern void mutex_unlock(mutex*m);
+extern bool mutex_is_locked(mutex*m);
+
+extern void completion_init(completion*c,const char*name);
+extern void completion_reinit(completion*c);
+extern void complete(completion*c);
+extern void complete_all(completion*c);
+extern int wait_for_completion(completion*c);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,6 +1,7 @@
 target-kernel-task += $(O)/kernel/task/init.c.o
 target-kernel-task += $(O)/kernel/task/sched.c.o
 target-kernel-task += $(O)/kernel/task/wait.c.o
+target-kernel-task += $(O)/kernel/task/sync.c.o
 target-kernel-task += $(O)/kernel/task/user.c.o
 target-kernel-task += $(O)/kernel/task/fd.c.o
 target-kernel-task += $(O)/kernel/task/signal.c.o
