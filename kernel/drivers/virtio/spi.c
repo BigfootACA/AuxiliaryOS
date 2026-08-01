@@ -201,6 +201,12 @@ static const spi_controller_ops vspi_controller_ops={
 	.transfer_one=vspi_transfer_one,
 };
 
+spi_controller*virtio_spi_get_controller(virtio_device*vdev){
+	virtio_spi*vs=vdev?vdev->driver_data:NULL;
+	if(!vs||vs->vdev!=vdev||vdev->device_id!=VIRTIO_ID_SPI)return NULL;
+	return &vs->controller;
+}
+
 static int vspi_read_config(virtio_device*vdev,virtio_spi_config*config){
 	int r;
 	if(unlikely(!vdev->ops->read_config))return ENOTSUP;

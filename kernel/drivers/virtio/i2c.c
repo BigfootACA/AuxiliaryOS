@@ -182,6 +182,12 @@ static uint32_t vi2c_functionality(i2c_adapter*adapter){
 	return I2C_FUNC_I2C;
 }
 
+i2c_adapter*virtio_i2c_get_adapter(virtio_device*vdev){
+	virtio_i2c*vi=vdev?vdev->driver_data:NULL;
+	if(!vi||vi->vdev!=vdev||vdev->device_id!=VIRTIO_ID_I2C_ADAPTER)return NULL;
+	return &vi->adapter;
+}
+
 static const i2c_algorithm vi2c_algorithm={
 	.master_xfer=vi2c_master_xfer,
 	.functionality=vi2c_functionality,
