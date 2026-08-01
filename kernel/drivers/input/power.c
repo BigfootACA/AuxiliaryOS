@@ -26,7 +26,13 @@ static void input_power_event(input_dev*dev,unsigned type,unsigned code,int valu
 		kern_reboot(REBOOT_POWER_OFF);
 }
 
+static bool input_power_match(input_dev*dev,void*data){
+	(void)data;
+	return input_test_capability(dev,EV_KEY,KEY_POWER);
+}
+
 static input_handler input_power_handler={
+	.match=input_power_match,
 	.event=input_power_event,
 };
 

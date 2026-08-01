@@ -90,6 +90,7 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node){
 	if(unlikely(value<0||value>1)){r=EIO;goto fail;}
 	key->code=code,key->debounce=debounce?:GPIO_KEYS_POLL_MS;
 	key->state=key->sample=!!value;
+	if(unlikely((r=input_set_capability(&d->input,EV_KEY,key->code))!=0))goto fail;
 	d->count++;
 	return 0;
 	fail:gpiod_put(key->gpio),key->gpio=NULL;
@@ -114,6 +115,13 @@ static int gpio_keys_probe(device*dev){
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of))))return ENODEV;
 	child=fdt_first_subnode(tree,dev->of.node);
 	if(child<0)return ENODEV;
+	d->input=(input_dev){
+		.name="gpio-keys",
+		.dev=dev,
+		.driver_data=d,
+		.id={.bustype=BUS_HOST},
+		.kind=INPUT_DEVICE_BUTTONS,
+	};
 	do{
 		of_node node={.fdt=dev->of.fdt,.node=child};
 		if(!of_is_enabled(&node))continue;
@@ -123,11 +131,6 @@ static int gpio_keys_probe(device*dev){
 		}
 	}while((child=fdt_next_subnode(tree,child))>=0);
 	if(!d->count)return ENODEV;
-	d->input=(input_dev){
-		.name="gpio-keys",
-		.dev=dev,
-		.driver_data=d,
-	};
 	if(unlikely((r=input_register_device(&d->input))!=0)){
 		gpio_keys_release(d);
 		return r;
