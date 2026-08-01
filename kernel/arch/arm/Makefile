@@ -5,6 +5,16 @@ include $(TOPDIR)/kernel/arch/arm/kernel/Makefile
 include $(TOPDIR)/kernel/arch/arm-shared/Makefile
 $(O)/kernel/arch/arm/builtin.a: $(target-kernel-arch-arm)
 target-kernel-arch += $(O)/kernel/arch/arm/builtin.a
+QEMU_MACHINE ?= virt,virtualization=off
+QEMU_CPU ?= cortex-a7
+QEMU_SMP ?= 1
+QEMU_MEMORY ?= 128M
+QEMU_ACCEL ?= tcg
+default-qemu-flags += -machine $(QEMU_MACHINE)
+default-qemu-flags += -accel $(QEMU_ACCEL)
+default-qemu-flags += -cpu $(QEMU_CPU)
+default-qemu-flags += -smp $(QEMU_SMP)
+default-qemu-flags += -m $(QEMU_MEMORY)
 default-ccflags += -mcpu=cortex-a7
 default-ccflags += -marm
 default-ccflags += -mfloat-abi=soft
