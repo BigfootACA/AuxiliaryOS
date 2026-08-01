@@ -69,14 +69,52 @@ static fault_kind fsc_to_kind(esr_iss_fsc fsc){
 	}
 }
 
-/*
- * Decode an abort into fault_info. Returns false when the exception is not an
- * abort at all, in which case there is nothing here to handle.
- */
-static bool classify(cpu_context*ctx,fault_info*fi){
+#if defined(HAVE_cpu_context_arm)
+#define ARM_VECTOR_PREFETCH_ABORT 3
+#define ARM_VECTOR_DATA_ABORT     4
+#define ARM_FSR_LPAE              BIT(9)
+#define ARM_FSR_WRITE             BIT(11)
+
+static fault_kind arm_fsr_to_kind(uint32_t fsr){
+	uint32_t status;
+	if(fsr&ARM_FSR_LPAE)
+		return fsc_to_kind((esr_iss_fsc)(fsr&0x3f));
+	/* Short-descriptor FS[4] is bit 10; FS[3:0] are bits 3:0. */
+	status=(fsr&0xf)|((fsr>>6)&0x10);
+	switch(status){
+		case 0x5:
+		case 0x7:return FAULT_TRANSLATION;
+		case 0x3:
+		case 0x6:return FAULT_ACCESS_FLAG;
+		case 0xd:
+		case 0xf:return FAULT_PERMISSION;
+		default:return FAULT_OTHER;
+	}
+}
+
+static bool classify_arm(cpu_context*ctx,fault_info*fi){
+	cpu_context_arm*cpu=&ctx->arm;
+	switch(cpu->vector){
+		case ARM_VECTOR_DATA_ABORT:
+			fi->write=(cpu->fsr&ARM_FSR_WRITE)!=0;
+			break;
+		case ARM_VECTOR_PREFETCH_ABORT:
+			fi->exec=true;
+			break;
+		default:return false;
+	}
+	fi->user=(cpu->cpsr&ARM_CPSR_MODE_MASK)==ARM_CPSR_MODE_USR;
+	fi->addr=cpu->far;
+	fi->pc=cpu->pc;
+	fi->kind=arm_fsr_to_kind(cpu->fsr);
+	return true;
+}
+#endif
+
+#if defined(HAVE_cpu_context_aarch64)
+static bool classify_aarch64(cpu_context*ctx,fault_info*fi){
 	esr_iss_fsc fsc;
 	cpu_context_aarch64*cpu=&ctx->arm64;
-	memzero(fi,sizeof(fault_info));
 	switch(cpu->esr_data.EC){
 		case ESR_EC_LOW_EL_DATA_ABRT:
 			fi->user=true;
@@ -94,20 +132,34 @@ static bool classify(cpu_context*ctx,fault_info*fi){
 		break;
 		default:return false;
 	}
-	/*
-	 * FAR_EL1 is architecturally valid for translation, access flag and
-	 * permission faults; FnV only matters for a synchronous external
-	 * abort, which classifies as FAULT_OTHER and is never handled here.
-	 */
+	/* FAR is valid for every fault kind handled below. */
 	fi->addr=cpu->far;
 	fi->pc=cpu->elr;
 	fi->kind=fsc_to_kind(fsc);
 	return true;
 }
+#endif
+
+/*
+ * Decode an abort into fault_info. Returns false when the exception is not an
+ * abort at all, in which case there is nothing here to handle.
+ */
+static bool classify(cpu_context*ctx,fault_info*fi){
+	memzero(fi,sizeof(fault_info));
+	switch(ctx->arch){
+		#if defined(HAVE_cpu_context_arm)
+		case ARCH_ARM:return classify_arm(ctx,fi);
+		#endif
+		#if defined(HAVE_cpu_context_aarch64)
+		case ARCH_ARM64:return classify_aarch64(ctx,fi);
+		#endif
+		default:return false;
+	}
+}
 
 bool mm_handle_fault(cpu_context*ctx){
 	fault_info fi;
-	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return false;
+	if(unlikely(!ctx))return false;
 	if(!classify(ctx,&fi))return false;
 	// a fault we cannot even classify is never silently swallowed
 	if(fi.kind==FAULT_OTHER)return false;
