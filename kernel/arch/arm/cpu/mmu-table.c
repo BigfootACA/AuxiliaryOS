@@ -120,18 +120,18 @@ static void write_desc(table_desc*item,table_desc next){
 	item->value=next.value;
 	arm_clean_data_cache_by_mva((uintn_t)item);
 	arm_data_sync_barrier();
+	arm_ins_sync_barrier();
 }
 
 void mmu_free_item_rec(table_desc*dsc,uint8_t level){
+	table_desc old;
 	mmu_table*next;
 	if(!dsc||!dsc->valid)return;
-	if(dsc->type==TABLE_DESC_TABLE&&level<MMU_LAST_LEVEL){
-		next=table_from_desc(dsc);
-		if(!next)return;
-		mmu_free_tbl_rec(next,level+1);
-	}
+	old.value=dsc->value;
+	next=old.type==TABLE_DESC_TABLE&&level<MMU_LAST_LEVEL?
+		table_from_desc(&old):NULL;
 	write_desc(dsc,(table_desc){.value=0});
-	arm_inv_tlb_el1();
+	if(next)mmu_free_tbl_rec(next,level+1);
 }
 
 static void mmu_free_subtree(table_desc dsc,uint8_t level){
@@ -168,7 +168,7 @@ static void mmu_item_fill_block_flags(
 			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
 			tmp.block.accessible=true;
 			tmp.block.unpriv_access=false;
-			tmp.block.unpriv_noexec=true;
+			tmp.block.unpriv_noexec=false;
 			tmp.block.priv_noexec=false;
 		break;
 		case MEM_HEAP:
@@ -234,7 +234,6 @@ bool mmu_item_compare_flags(table_desc*item0,table_desc*item1){
 	table_desc e0,e1;
 	if(unlikely(!item0||!item1))return false;
 	e0.value=item0->value,e1.value=item1->value;
-	if((e0.page==0)!=(e1.page==0))return false;
 	e0.page=0,e1.page=0;
 	return e0.value==e1.value;
 }
@@ -246,18 +245,19 @@ bool mmu_item_compare_block_flags(table_desc*item,mem_type type,memory_map_flags
 	return mmu_item_compare_flags(item,&other);
 }
 
-void mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next){
+int mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next){
 	table_desc tmp={.value=0};
 	uintn_t phys;
-	if(unlikely(!item||!next||level<MMU_ROOT_LEVEL||level>=MMU_LAST_LEVEL))return;
+	if(unlikely(!item||!next||level<MMU_ROOT_LEVEL||level>=MMU_LAST_LEVEL))RET(EINVAL);
 	phys=mm_virt_to_phys((uintn_t)next);
 	if(unlikely(!phys||phys==UINTN_MAX)){
 		log_error("cannot resolve mmu table %p to a physical address",next);
-		return;
+		RET(EFAULT);
 	}
 	tmp.valid=true,tmp.type=TABLE_DESC_TABLE,tmp.page=ADDR_TO_PAGE(phys);
 	cache_wb_data(next,sizeof(mmu_table));
 	write_desc(item,tmp);
+	RET(0);
 }
 
 void mmu_item_set_block(
@@ -276,6 +276,7 @@ void mmu_item_set_block(
 }
 
 static int expand_block(table_desc*desc,uint8_t level){
+	int r;
 	table_desc*item;
 	mmu_table*next;
 	uint8_t next_level=level+1;
@@ -290,7 +291,10 @@ static int expand_block(table_desc*desc,uint8_t level){
 		item->page+=addend*i;
 		if(next_level==MMU_LAST_LEVEL)item->type=TABLE_DESC_BLOCK_L3;
 	}
-	mmu_item_set_next_tbl(desc,level,next);
+	if(unlikely((r=mmu_item_set_next_tbl(desc,level,next))!=0)){
+		mmu_free_tbl(next);
+		return r;
+	}
 	RET(0);
 }
 
@@ -338,7 +342,10 @@ static int map_level(
 		if(update)mmu_free_tbl_rec(next,level+1);
 		return r;
 	}
-	if(update)mmu_item_set_next_tbl(desc,level,next);
+	if(update&&unlikely((r=mmu_item_set_next_tbl(desc,level,next))!=0)){
+		mmu_free_tbl_rec(next,level+1);
+		return r;
+	}
 	RET(0);
 }
 
@@ -404,7 +411,7 @@ static int unmap_level(
 		if(empty)mmu_free_item_rec(desc,level);
 		RET(0);
 	}
-	if(block>*len&&level<MMU_LAST_LEVEL){
+	if((virt->address%block!=0||block>*len)&&level<MMU_LAST_LEVEL){
 		r=expand_block(desc,level);
 		if(unlikely(r!=0))return r;
 		return unmap_level(table,virt,len,level);
