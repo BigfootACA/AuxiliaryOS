@@ -39,7 +39,7 @@ struct hyp_call_data{
 		uint64_t arg[8];
 	}req;
 	struct{
-		int64_t errno;
+		int64_t error;
 		uint64_t arg0;
 		uint64_t arg1;
 		uint64_t arg2;
@@ -58,7 +58,7 @@ static_assert(offsetof(hyp_call_data,req.arg[4])==HYP_CALL_DATA_REQ_ARG4,"hyp_ca
 static_assert(offsetof(hyp_call_data,req.arg[5])==HYP_CALL_DATA_REQ_ARG5,"hyp_call_data.req.arg5 offset mismatch");
 static_assert(offsetof(hyp_call_data,req.arg[6])==HYP_CALL_DATA_REQ_ARG6,"hyp_call_data.req.arg6 offset mismatch");
 static_assert(offsetof(hyp_call_data,req.arg[7])==HYP_CALL_DATA_REQ_ARG7,"hyp_call_data.req.arg7 offset mismatch");
-static_assert(offsetof(hyp_call_data,res.errno)==HYP_CALL_DATA_RES_ERRNO,"hyp_call_data.res.errno offset mismatch");
+static_assert(offsetof(hyp_call_data,res.error)==HYP_CALL_DATA_RES_ERRNO,"hyp_call_data.res.error offset mismatch");
 static_assert(offsetof(hyp_call_data,res.arg0)==HYP_CALL_DATA_RES_ARG0,"hyp_call_data.res.arg0 offset mismatch");
 static_assert(offsetof(hyp_call_data,res.arg1)==HYP_CALL_DATA_RES_ARG1,"hyp_call_data.res.arg1 offset mismatch");
 static_assert(offsetof(hyp_call_data,res.arg2)==HYP_CALL_DATA_RES_ARG2,"hyp_call_data.res.arg2 offset mismatch");

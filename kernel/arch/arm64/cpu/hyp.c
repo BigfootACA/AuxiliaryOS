@@ -42,7 +42,7 @@ int hyp_call_jump(
 	data.req.arg[5]=a4,data.req.arg[6]=a5;
 	log_notice("jump to 0x%"FMT_HN" via hypervisor",target);
 	if(!hyp_call(&data))EXRET(ENOTSUP);
-	return data.res.errno;
+	return data.res.error;
 }
 
 int hyp_call_jump_virt(
