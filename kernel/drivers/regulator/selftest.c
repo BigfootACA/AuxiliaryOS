@@ -1,0 +1,120 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Regulator framework self test
+ */
+
+#define TAG "regulator-test"
+#include<assert.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/log.h>
+#include<kernel/spinlock.h>
+#include<kernel/driver.h>
+#include<kernel/regulator.h>
+
+struct test_data{
+	unsigned selector;
+	unsigned enables;
+	bool enabled;
+};
+
+static size_t passed,failed;
+
+static void check(bool ok,const char*what){
+	if(ok)passed++,log_debug("pass: %s",what);
+	else failed++,log_error("FAIL: %s",what);
+}
+
+static int test_enable(regulator_dev*rdev){
+	struct test_data*d=regulator_get_drvdata(rdev);
+	d->enables++,d->enabled=true;
+	return 0;
+}
+
+static int test_disable(regulator_dev*rdev){
+	struct test_data*d=regulator_get_drvdata(rdev);
+	d->enabled=false;
+	return 0;
+}
+
+static int test_enabled(regulator_dev*rdev){
+	struct test_data*d=regulator_get_drvdata(rdev);
+	return d->enabled?1:0;
+}
+
+static int test_get_sel(regulator_dev*rdev){
+	struct test_data*d=regulator_get_drvdata(rdev);
+	return (int)d->selector;
+}
+
+static int test_set_sel(regulator_dev*rdev,unsigned selector){
+	struct test_data*d=regulator_get_drvdata(rdev);
+	d->selector=selector;
+	return 0;
+}
+
+static const regulator_ops test_ops={
+	.enable=test_enable,
+	.disable=test_disable,
+	.is_enabled=test_enabled,
+	.get_voltage_sel=test_get_sel,
+	.set_voltage_sel=test_set_sel,
+};
+
+void regulator_selftest(void){
+	regulator_desc desc={
+		.name="regulator-selftest",
+		.ops=&test_ops,
+		.n_voltages=4,
+		.min_uV=900000,
+		.uV_step=100000,
+	};
+	regulator_config config;
+	regulation_constraints constraints={.min_uV=950000,.max_uV=1150000};
+	struct test_data data;
+	device dev;
+	regulator_dev*rdev;
+	regulator*reg;
+	passed=failed=0;
+	memzero(&dev,sizeof(dev));
+	memzero(&data,sizeof(data));
+	memzero(&config,sizeof(config));
+	strlcpy(dev.id,"regulator-selftest",sizeof(dev.id));
+	config.dev=&dev,config.driver_data=&data,config.constraints=constraints;
+	log_info("=== regulator self test start ===");
+	check(regulator_get_optional(NULL,"regulator-selftest-missing")==NULL&&errno==ENODEV,
+		"optional missing regulator reports ENODEV");
+	rdev=regulator_register(&desc,&config);
+	check(rdev!=NULL,"register an adjustable regulator");
+	if(!rdev)goto done;
+	reg=regulator_get(NULL,desc.name);
+	check(reg!=NULL,"get a regulator by name");
+	if(!reg)goto unregister;
+	check(regulator_count_voltages(reg)==4,"report selector count");
+	check(regulator_list_voltage(reg,2)==1100000,"map selector to voltage");
+	check(regulator_set_voltage_sel(reg,0)==EINVAL,"minimum constraint rejects selector");
+	check(regulator_set_voltage(reg,1000000,1100000)==0,"select voltage in a range");
+	check(regulator_get_voltage(reg)==1000000,"read selected voltage");
+	check(regulator_enable(reg)==0&&regulator_enable(reg)==0,"enable references nest");
+	check(data.enables==1&&regulator_is_enabled(reg)==1,"provider enabled once");
+	check(regulator_disable(reg)==0&&regulator_is_enabled(reg)==1,"first disable keeps provider on");
+	check(regulator_disable(reg)==0&&regulator_is_enabled(reg)==0,"last disable turns provider off");
+	regulator_put(reg);
+	unregister:check(regulator_unregister(rdev)==0,"unregister unused regulator");
+	done:log_info(
+		"=== regulator self test done: %zu passed, %zu failed ===",
+		passed,failed
+	);
+}
