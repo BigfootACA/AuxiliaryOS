@@ -44,10 +44,10 @@ static int efifb_probe(device*dev){
 	if(!(mem=device_mem_add_locked(dev,efi_screen.phys_base,efi_screen.phys_len)))
 		e_dev_err(errno?:EFAULT,dev,"add framebuffer device memory failed: %s",strerr);
 	dev_info(
-		dev,"EFI framebuffer %"FMT_U32"x%"FMT_U32" at 0x%"FMT_HN" (0x%"FMT_HN")",
+		dev,"EFI framebuffer %"FMT_U32"x%"FMT_U32" at 0x%"FMT_H64" (0x%"FMT_HN")",
 		efi_screen.width,efi_screen.height,mem->real,(uintn_t)mem->base
 	);
-	scr->buffer=(void*)mem->base;
+	scr->buffer=(void*)(uintptr_t)mem->base;
 	scr->stride=efi_screen.stride,scr->format=efi_screen.format;
 	scr->width=efi_screen.width,scr->height=efi_screen.height;
 	RET(screen_clear(scr));

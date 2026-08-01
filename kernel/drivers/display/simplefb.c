@@ -69,10 +69,10 @@ static int simplefb_probe(device*dev){
 	if(stride<min_stride)e_dev_err(EINVAL,dev,"framebuffer stride too small");
 	if(stride*height>dev->res->length)e_dev_err(EINVAL,dev,"framebuffer region too small");
 	dev_info(
-		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_HN" (0x%"FMT_HN")",
+		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		width,height,format,dev->res->real,(uintn_t)dev->res->base
 	);
-	scr->buffer=(void*)dev->res->base;
+	scr->buffer=(void*)(uintptr_t)dev->res->base;
 	scr->stride=stride,scr->format=fmt;
 	scr->width=width,scr->height=height;
 	RET(screen_clear(scr));
