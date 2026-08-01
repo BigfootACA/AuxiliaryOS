@@ -87,7 +87,7 @@ DECL_ASM_FUNC(do_relocations)
 END_ASM_FUNC(do_relocations)
 
 install_vectors:
-	bx lr
+	b arm_install_vectors
 
 #.Lvector_pos:
 #	.long vector_table - .Lvector_pos
