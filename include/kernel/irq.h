@@ -44,6 +44,18 @@ typedef struct irq_chip irq_chip;
 // the interrupt id the GIC returns when there was nothing to acknowledge
 #define IRQ_SPURIOUS  1023
 
+#if defined(UINT64_MAX)
+typedef enum irq_type{
+	IRQ_TYPE_NONE         = 0,
+	IRQ_TYPE_EDGE_RISING  = 1,
+	IRQ_TYPE_EDGE_FALLING = 2,
+	IRQ_TYPE_EDGE_BOTH    = 3,
+	IRQ_TYPE_LEVEL_HIGH   = 4,
+	IRQ_TYPE_LEVEL_LOW    = 8,
+}irq_type;
+#define HAVE_irq_type
+#endif
+
 #if defined(HAVE_bool)
 /*
  * Returns true when the interrupt was handled. A handler that returns false
@@ -61,6 +73,9 @@ struct irq_chip{
 	void(*eoi)(unsigned irq);
 	void(*enable)(unsigned irq);
 	void(*disable)(unsigned irq);
+	#if defined(HAVE_irq_type)
+	int(*set_type)(unsigned irq,irq_type type);
+	#endif
 	// bring this cpu's part of the controller up, called on every cpu
 	void(*init_cpu)(void);
 };
@@ -83,6 +98,9 @@ extern int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name);
 extern int irq_unregister(unsigned irq);
 extern void irq_enable(unsigned irq);
 extern void irq_disable(unsigned irq);
+#if defined(HAVE_irq_type)
+extern int irq_set_type(unsigned irq,irq_type type);
+#endif
 
 // kernel/kernel/irq.c: log every claimed id and how often it has fired
 extern void irq_dump(void);

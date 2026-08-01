@@ -4,12 +4,16 @@
 
 #ifndef _KERNEL_OF_H
 #define _KERNEL_OF_H
+#include<kernel/irq.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
 
 typedef union of_node of_node;
 typedef struct of_match of_match;
+typedef struct of_phandle_args of_phandle_args;
+
+#define OF_MAX_PHANDLE_ARGS 8
 
 #if defined(HAVE_fdt)&&defined(static_assert)
 union of_node{
@@ -29,6 +33,15 @@ struct of_match{
 	const void*data;
 };
 #define HAVE_of_match
+
+#if defined(HAVE_of_node)&&defined(HAVE_uint32_t)
+struct of_phandle_args{
+	of_node node;
+	int args_count;
+	uint32_t args[OF_MAX_PHANDLE_ARGS];
+};
+#define HAVE_of_phandle_args
+#endif
 
 #if defined(HAVE_of_node)
 #if defined(HAVE_int32_t)
@@ -78,6 +91,16 @@ extern bool of_is_child_compatible(of_node*node,const char*child,const char*comp
 #endif
 #if defined(HAVE_fdt)
 extern fdt*of_node_get_fdt(of_node*node);
+#endif
+#if defined(HAVE_of_phandle_args)
+extern int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out);
+extern int of_count_phandle_with_args(of_node*node,const char*list_name,const char*cells_name);
+extern int of_parse_phandle_with_args(of_node*node,const char*list_name,const char*cells_name,int index,of_phandle_args*out);
+extern int of_parse_phandle_with_fixed_args(of_node*node,const char*list_name,int cells_count,int index,of_phandle_args*out);
+extern int of_parse_phandle_with_args_by_name(of_node*node,const char*list_name,const char*cells_name,const char*names_name,const char*name,of_phandle_args*out);
+#if defined(HAVE_irq_type)
+extern int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type);
+#endif
 #endif
 #endif
 #ifdef __cplusplus

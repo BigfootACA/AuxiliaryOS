@@ -123,6 +123,18 @@ void irq_disable(unsigned irq){
 	if(likely(chip&&chip->disable))chip->disable(irq);
 }
 
+int irq_set_type(unsigned irq,irq_type type){
+	if(unlikely(irq>=IRQ_COUNT))RET(EINVAL);
+	if(unlikely(
+		type!=IRQ_TYPE_EDGE_RISING&&type!=IRQ_TYPE_EDGE_FALLING&&
+		type!=IRQ_TYPE_EDGE_BOTH&&type!=IRQ_TYPE_LEVEL_HIGH&&
+		type!=IRQ_TYPE_LEVEL_LOW
+	))RET(EINVAL);
+	if(unlikely(!chip))RET(ENODEV);
+	if(unlikely(!chip->set_type))RET(ENOTSUP);
+	return chip->set_type(irq,type);
+}
+
 uint64_t irq_count(void){
 	return irqs_total;
 }

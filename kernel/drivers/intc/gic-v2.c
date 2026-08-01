@@ -125,6 +125,31 @@ static void gic_disable(unsigned irq){
 	gicd_write(GICD_ICENABLER+(irq/32)*4,BIT(irq%32));
 }
 
+static int gic_set_type(unsigned irq,irq_type type){
+	uintn_t flags;
+	uint32_t reg,mask;
+	unsigned off,shift;
+	if(unlikely(!gic.dist||irq>=gic.lines))RET(EINVAL);
+	/*
+	 * GICv2 exposes polarity as an implementation-specific signal property,
+	 * not in ICFGR. The generic interface therefore accepts only the two modes
+	 * every GICv2 can represent: rising edge and active-high level.
+	 */
+	if(unlikely(type!=IRQ_TYPE_EDGE_RISING&&type!=IRQ_TYPE_LEVEL_HIGH))
+		RET(ENOTSUP);
+	off=GICD_ICFGR+(irq/16)*4;
+	shift=(irq%16)*2;
+	mask=BIT(shift+1);
+	/* Protect the distributor read-modify-write from an interrupt user. */
+	flags=irq_save();
+	reg=gicd_read(off);
+	if(type==IRQ_TYPE_EDGE_RISING)reg|=mask;
+	else reg&=~mask;
+	gicd_write(off,reg);
+	irq_restore(flags);
+	RET(0);
+}
+
 /*
  * Per cpu state: the SGI and PPI range is banked, so every cpu has to
  * disable, deprioritise and re-enable its own copy, then open the priority
@@ -151,6 +176,7 @@ static irq_chip gic_chip={
 	.eoi      = gic_eoi,
 	.enable   = gic_enable,
 	.disable  = gic_disable,
+	.set_type = gic_set_type,
 	.init_cpu = gic_init_cpu,
 };
 
