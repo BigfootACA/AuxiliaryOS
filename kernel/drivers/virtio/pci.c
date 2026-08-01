@@ -1,0 +1,311 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Modern VirtIO PCI transport
+ */
+
+#define TAG "virtio-pci"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<kernel/mmio.h>
+#include<kernel/irq.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/pci.h>
+#include<kernel/virtio.h>
+
+#define PCI_CAP_ID_VNDR             0x09
+#define VIRTIO_PCI_DEVICE_MIN       0x1040
+#define VIRTIO_PCI_DEVICE_MAX       0x107f
+#define VIRTIO_PCI_CAP_COMMON_CFG   1
+#define VIRTIO_PCI_CAP_NOTIFY_CFG   2
+#define VIRTIO_PCI_CAP_ISR_CFG      3
+#define VIRTIO_PCI_CAP_DEVICE_CFG   4
+
+#define COMMON_DFSELECT             0x00
+#define COMMON_DF                   0x04
+#define COMMON_GFSELECT             0x08
+#define COMMON_GF                   0x0c
+#define COMMON_STATUS               0x14
+#define COMMON_GENERATION           0x15
+#define COMMON_QSELECT              0x16
+#define COMMON_QSIZE                0x18
+#define COMMON_QENABLE              0x1c
+#define COMMON_QNOFF                0x1e
+#define COMMON_QDESC                0x20
+#define COMMON_QDRIVER              0x28
+#define COMMON_QDEVICE              0x30
+#define COMMON_SIZE                 0x38
+
+struct virtio_pci_region{
+	uint8_t*base;
+	uint32_t length;
+};
+
+struct virtio_pci{
+	pci_dev*pdev;
+	virtio_device vdev;
+	struct virtio_pci_region common,notify,isr,device;
+	uint32_t notify_multiplier;
+	int irq;
+};
+
+static int region_from_cap(
+	pci_dev*pdev,unsigned cap,uint8_t length,struct virtio_pci_region*region
+){
+	uint8_t bar;
+	uint32_t offset,size;
+	uint64_t bar_size;
+	void*base;
+	if(length<16)RET(EINVAL);
+	CHKRET(pci_read_config_byte(pdev,cap+4,&bar));
+	CHKRET(pci_read_config_dword(pdev,cap+8,&offset));
+	CHKRET(pci_read_config_dword(pdev,cap+12,&size));
+	if(bar>=PCI_NUM_BARS||!size)RET(EINVAL);
+	bar_size=pci_resource_len(pdev,bar);
+	base=pci_iomap(pdev,bar);
+	if(!base||offset>bar_size||size>bar_size-offset)RET(EFAULT);
+	region->base=(uint8_t*)base+offset,region->length=size;
+	return 0;
+}
+
+static int parse_capabilities(struct virtio_pci*vp){
+	unsigned cap=0;
+	while((cap=pci_find_next_capability(vp->pdev,PCI_CAP_ID_VNDR,cap))!=0){
+		struct virtio_pci_region region={0};
+		uint8_t length,type;
+		if(pci_read_config_byte(vp->pdev,cap+2,&length)!=0||
+			pci_read_config_byte(vp->pdev,cap+3,&type)!=0)RET(EIO);
+		if(type<VIRTIO_PCI_CAP_COMMON_CFG||type>VIRTIO_PCI_CAP_DEVICE_CFG)continue;
+		if(length<16||cap>256-length)RET(EINVAL);
+		CHKRET(region_from_cap(vp->pdev,cap,length,&region));
+		switch(type){
+			case VIRTIO_PCI_CAP_COMMON_CFG:
+				if(!vp->common.base)vp->common=region;
+				break;
+			case VIRTIO_PCI_CAP_NOTIFY_CFG:
+				if(length<20)RET(EINVAL);
+				if(!vp->notify.base){
+					CHKRET(pci_read_config_dword(
+						vp->pdev,cap+16,&vp->notify_multiplier
+					));
+					vp->notify=region;
+				}
+				break;
+			case VIRTIO_PCI_CAP_ISR_CFG:
+				if(!vp->isr.base)vp->isr=region;
+				break;
+			case VIRTIO_PCI_CAP_DEVICE_CFG:
+				if(!vp->device.base)vp->device=region;
+				break;
+		}
+	}
+	if(!vp->common.base||vp->common.length<COMMON_SIZE||
+		!vp->notify.base||vp->notify.length<2||
+		!vp->isr.base||vp->isr.length<1){
+		log_debug("virtio-pci: missing regions common=%p notify=%p isr=%p",
+			vp->common.base,vp->notify.base,vp->isr.base);
+		RET(ENODEV);
+	}
+	return 0;
+}
+
+static uint8_t vp_get_status(virtio_device*vdev){
+	struct virtio_pci*vp=vdev->priv;
+	return mmio_read8(vp->common.base+COMMON_STATUS);
+}
+
+static void vp_set_status(virtio_device*vdev,uint8_t status){
+	struct virtio_pci*vp=vdev->priv;
+	mmio_write8(vp->common.base+COMMON_STATUS,status);
+}
+
+static uint64_t vp_get_features(virtio_device*vdev){
+	struct virtio_pci*vp=vdev->priv;
+	uint64_t features;
+	mmio_write32(vp->common.base+COMMON_DFSELECT,0);
+	features=mmio_read32(vp->common.base+COMMON_DF);
+	mmio_write32(vp->common.base+COMMON_DFSELECT,1);
+	features|=(uint64_t)mmio_read32(vp->common.base+COMMON_DF)<<32;
+	return features;
+}
+
+static int vp_set_features(virtio_device*vdev,uint64_t features){
+	struct virtio_pci*vp=vdev->priv;
+	mmio_write32(vp->common.base+COMMON_GFSELECT,0);
+	mmio_write32(vp->common.base+COMMON_GF,(uint32_t)features);
+	mmio_write32(vp->common.base+COMMON_GFSELECT,1);
+	mmio_write32(vp->common.base+COMMON_GF,(uint32_t)(features>>32));
+	return 0;
+}
+
+static uint16_t vp_get_queue_size(virtio_device*vdev,uint16_t index){
+	struct virtio_pci*vp=vdev->priv;
+	mmio_write16(vp->common.base+COMMON_QSELECT,index);
+	return mmio_read16(vp->common.base+COMMON_QSIZE);
+}
+
+static int vp_setup_queue(
+	virtio_device*vdev,uint16_t index,uint16_t size,
+	dma_addr_t desc,dma_addr_t avail,dma_addr_t used
+){
+	struct virtio_pci*vp=vdev->priv;
+	uint16_t maximum;
+	mmio_write16(vp->common.base+COMMON_QSELECT,index);
+	maximum=mmio_read16(vp->common.base+COMMON_QSIZE);
+	if(!maximum||!size||size>maximum)RET(EINVAL);
+	if(mmio_read16(vp->common.base+COMMON_QENABLE))RET(EBUSY);
+	mmio_write16(vp->common.base+COMMON_QSIZE,size);
+	mmio_write32(vp->common.base+COMMON_QDESC,(uint32_t)desc);
+	mmio_write32(vp->common.base+COMMON_QDESC+4,(uint32_t)(desc>>32));
+	mmio_write32(vp->common.base+COMMON_QDRIVER,(uint32_t)avail);
+	mmio_write32(vp->common.base+COMMON_QDRIVER+4,(uint32_t)(avail>>32));
+	mmio_write32(vp->common.base+COMMON_QDEVICE,(uint32_t)used);
+	mmio_write32(vp->common.base+COMMON_QDEVICE+4,(uint32_t)(used>>32));
+	mmio_write16(vp->common.base+COMMON_QENABLE,1);
+	return 0;
+}
+
+static void vp_del_queue(virtio_device*vdev,uint16_t index){
+	struct virtio_pci*vp=vdev->priv;
+	mmio_write16(vp->common.base+COMMON_QSELECT,index);
+	mmio_write16(vp->common.base+COMMON_QENABLE,0);
+}
+
+static void vp_notify_queue(virtio_device*vdev,uint16_t index){
+	struct virtio_pci*vp=vdev->priv;
+	uint16_t offset;
+	uint64_t address;
+	mmio_write16(vp->common.base+COMMON_QSELECT,index);
+	offset=mmio_read16(vp->common.base+COMMON_QNOFF);
+	address=(uint64_t)offset*vp->notify_multiplier;
+	if(address>vp->notify.length||2>vp->notify.length-address)return;
+	mmio_write16(vp->notify.base+address,index);
+}
+
+static void vp_reset(virtio_device*vdev){
+	vp_set_status(vdev,0);
+	(void)vp_get_status(vdev);
+}
+
+static int vp_read_config(
+	virtio_device*vdev,size_t offset,void*buffer,size_t length
+){
+	struct virtio_pci*vp=vdev->priv;
+	uint8_t before,after,*out=buffer;
+	if(unlikely(!buffer&&length))RET(EINVAL);
+	if(!vp->device.base)RET(ENODEV);
+	if(offset>vp->device.length||length>vp->device.length-offset)RET(EINVAL);
+	do{
+		before=mmio_read8(vp->common.base+COMMON_GENERATION);
+		for(size_t i=0;i<length;i++)out[i]=mmio_read8(vp->device.base+offset+i);
+		after=mmio_read8(vp->common.base+COMMON_GENERATION);
+	}while(before!=after);
+	return 0;
+}
+
+static const virtio_transport_ops vp_ops={
+	.get_status=vp_get_status,
+	.set_status=vp_set_status,
+	.get_features=vp_get_features,
+	.set_features=vp_set_features,
+	.get_queue_size=vp_get_queue_size,
+	.setup_queue=vp_setup_queue,
+	.del_queue=vp_del_queue,
+	.notify_queue=vp_notify_queue,
+	.reset=vp_reset,
+	.read_config=vp_read_config,
+};
+
+static bool vp_interrupt(unsigned irq,void*arg){
+	struct virtio_pci*vp=arg;
+	uint8_t status;
+	bool handled=false;
+	(void)irq;
+	status=mmio_read8(vp->isr.base);
+	if(!(status&1))return status!=0;
+	for(virtio_queue*vq=vp->vdev.queues;vq;vq=vq->next)
+		handled|=virtio_queue_interrupt(vq);
+	return handled||status!=0;
+}
+
+static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
+	struct virtio_pci*vp;
+	uint32_t type;
+	int count,r;
+	(void)id;
+	if(pdev->device<VIRTIO_PCI_DEVICE_MIN||pdev->device>VIRTIO_PCI_DEVICE_MAX)
+		RET(ENODEV);
+	type=pdev->device-VIRTIO_PCI_DEVICE_MIN;
+	if(type==VIRTIO_ID_NONE)RET(ENODEV);
+	if(unlikely(!(vp=zalloc(sizeof(*vp)))))RET(ENOMEM);
+	vp->pdev=pdev,vp->irq=-1;
+	if((r=pci_enable_device(pdev))!=0)goto fail;
+	pci_set_master(pdev);
+	if((r=parse_capabilities(vp))!=0){
+		log_warn("virtio-pci: %s capability parse failed: %s",pdev->name,strerror(r));
+		goto disable;
+	}
+	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
+	if(count!=1){r=count?:ENOSPC;goto disable;}
+	vp->irq=pci_irq_vector(pdev,0);
+	if((r=irq_register(vp->irq,vp_interrupt,vp,"virtio-pci"))!=0)goto vectors;
+	vp->vdev.ops=&vp_ops;
+	vp->vdev.device_id=type;
+	vp->vdev.vendor_id=pdev->subsystem_vendor?:pdev->vendor;
+	vp->vdev.priv=vp;
+	pci_set_drvdata(pdev,vp);
+	if((r=virtio_register_device(&vp->vdev))!=0)goto irq;
+	irq_enable(vp->irq);
+	return 0;
+irq:
+	pci_set_drvdata(pdev,NULL);
+	irq_disable(vp->irq);
+	irq_unregister(vp->irq);
+vectors:
+	pci_free_irq_vectors(pdev);
+disable:
+	pci_clear_master(pdev);
+	pci_disable_device(pdev);
+fail:
+	free(vp);
+	return r;
+}
+
+static void vp_remove(pci_dev*pdev){
+	struct virtio_pci*vp=pci_get_drvdata(pdev);
+	if(!vp)return;
+	if(vp->irq>=0)irq_disable(vp->irq);
+	virtio_unregister_device(&vp->vdev);
+	if(vp->irq>=0){
+		irq_unregister(vp->irq);
+	}
+	pci_free_irq_vectors(pdev);
+	pci_clear_master(pdev);
+	pci_disable_device(pdev);
+	pci_set_drvdata(pdev,NULL);
+	free(vp);
+}
+
+static const struct pci_device_id vp_ids[]={
+	{.vendor=0x1af4,.device=PCI_ANY_ID,
+	 .subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
+	{},
+};
+
+static pci_driver vp_driver={
+	.name="virtio-pci",
+	.id_table=vp_ids,
+	.probe=vp_probe,
+	.remove=vp_remove,
+};
+
+REGISTER_PCI_DRIVER(vp_driver);

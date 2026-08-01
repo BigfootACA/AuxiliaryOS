@@ -1,0 +1,156 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * VirtIO self tests
+ */
+
+#define TAG "virtio-test"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<kernel/memory.h>
+#include<kernel/virtio.h>
+#include"virtio-internal.h"
+
+struct test_transport{
+	virtio_device vdev;
+	uint64_t features,driver_features;
+	uint8_t status;
+	uint16_t qsize;
+	bool queue_ready,notified,callback_called;
+	struct virtio_vring_desc*desc;
+	struct virtio_vring_avail*avail;
+	struct virtio_vring_used*used;
+};
+
+static uint8_t test_get_status(virtio_device*vdev){
+	return ((struct test_transport*)vdev)->status;
+}
+
+static void test_set_status(virtio_device*vdev,uint8_t status){
+	((struct test_transport*)vdev)->status=status;
+}
+
+static uint64_t test_get_features(virtio_device*vdev){
+	return ((struct test_transport*)vdev)->features;
+}
+
+static int test_set_features(virtio_device*vdev,uint64_t features){
+	((struct test_transport*)vdev)->driver_features=features;
+	return 0;
+}
+
+static uint16_t test_get_queue_size(virtio_device*vdev,uint16_t index){
+	(void)index;
+	return ((struct test_transport*)vdev)->qsize;
+}
+
+static int test_setup_queue(virtio_device*vdev,uint16_t index,uint16_t size,
+	dma_addr_t desc,dma_addr_t avail,dma_addr_t used
+){
+	struct test_transport*t=(struct test_transport*)vdev;
+	uintn_t desc_virt,avail_virt,used_virt;
+	(void)index;
+	if(!size||size>t->qsize)RET(EINVAL);
+	desc_virt=mm_phys_to_virt((uintn_t)desc);
+	avail_virt=mm_phys_to_virt((uintn_t)avail);
+	used_virt=mm_phys_to_virt((uintn_t)used);
+	if(desc_virt==UINTN_MAX||avail_virt==UINTN_MAX||used_virt==UINTN_MAX)
+		RET(EFAULT);
+	t->desc=(void*)desc_virt;
+	t->avail=(void*)avail_virt;
+	t->used=(void*)used_virt;
+	t->queue_ready=true;
+	return 0;
+}
+
+static void test_del_queue(virtio_device*vdev,uint16_t index){
+	(void)index;
+	((struct test_transport*)vdev)->queue_ready=false;
+}
+
+static void test_notify_queue(virtio_device*vdev,uint16_t index){
+	(void)index;
+	((struct test_transport*)vdev)->notified=true;
+}
+
+static void test_reset(virtio_device*vdev){
+	((struct test_transport*)vdev)->status=0;
+}
+
+static bool test_callback(virtio_queue*vq){
+	struct test_transport*t=vq&&vq->vdev?(struct test_transport*)vq->vdev:NULL;
+	if(!t)return false;
+	t->callback_called=true;
+	return true;
+}
+
+static const virtio_transport_ops test_ops={
+	.get_status=test_get_status,
+	.set_status=test_set_status,
+	.get_features=test_get_features,
+	.set_features=test_set_features,
+	.get_queue_size=test_get_queue_size,
+	.setup_queue=test_setup_queue,
+	.del_queue=test_del_queue,
+	.notify_queue=test_notify_queue,
+	.reset=test_reset,
+};
+
+int virtio_selftest(void){
+	struct test_transport t={0};
+	virtio_queue*vq;
+	virtio_sg sg[2];
+	uint8_t out[16],in[32];
+	uint32_t len=0;
+	void*cookie=(void*)0x1234;
+	int failed=0;
+	#define check(c) do{if(!(c)){failed++;log_error("FAIL: %s",#c);}}while(0)
+	t.features=BIT(VIRTIO_F_VERSION_1)|BIT(1)|BIT(5);
+	t.qsize=8;
+	t.vdev.ops=&test_ops;
+	t.vdev.device_id=1;
+	t.vdev.vendor_id=0x12345678;
+	check(virtio_register_device(&t.vdev)==0);
+	check((t.status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==
+		(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER));
+	check(virtio_negotiate_features(&t.vdev,BIT(5))==0);
+	check((t.driver_features&(BIT(VIRTIO_F_VERSION_1)|BIT(5)))==
+		(BIT(VIRTIO_F_VERSION_1)|BIT(5)));
+	vq=virtio_queue_create(&t.vdev,0,8);
+	check(vq&&t.queue_ready);
+	if(vq){
+		memzero(out,sizeof(out));
+		memzero(in,sizeof(in));
+		sg[0].addr=out,sg[0].length=sizeof(out),sg[0].device_writes=false;
+		sg[1].addr=in,sg[1].length=sizeof(in),sg[1].device_writes=true;
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		check(virtio_queue_num_free(vq)==6);
+		check(virtio_le16_to_cpu(t.avail->idx)==1);
+		check(virtio_queue_kick(vq)&&t.notified);
+		virtio_queue_set_callback(vq,test_callback);
+		t.used->ring[0].id=t.avail->ring[0];
+		t.used->ring[0].len=virtio_cpu_to_le32(sizeof(in));
+		t.used->idx=virtio_cpu_to_le16(1);
+		check(virtio_queue_interrupt(vq)&&t.callback_called);
+		check(virtio_queue_get_buf(vq,&len)==cookie&&len==sizeof(in));
+		check(virtio_queue_num_free(vq)==8);
+		t.used->ring[1].id=virtio_cpu_to_le32(vq->size);
+		t.used->ring[1].len=0;
+		t.used->idx=virtio_cpu_to_le16(2);
+		check(virtio_queue_get_buf(vq,&len)==NULL);
+		check(virtio_queue_add(vq,sg,1,cookie)==ENOSPC);
+		virtio_queue_delete(vq);
+		check(!t.queue_ready);
+	}
+	virtio_unregister_device(&t.vdev);
+	if(failed)log_error("VirtIO self-test: %d failures",failed);
+	else log_info("VirtIO self-test: all checks passed");
+	#undef check
+	return failed?EIO:0;
+}
