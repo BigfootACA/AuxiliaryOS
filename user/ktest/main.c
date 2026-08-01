@@ -24,6 +24,8 @@
 #include<termios.h>
 #include<syscall.h>
 
+extern char**environ;
+
 #define PROT_READ  0x1
 #define PROT_WRITE 0x2
 #define MAP_PRIVATE    0x02
@@ -361,8 +363,17 @@ static void test_write(void){
 }
 
 static void test_ident(void){
+	static const char*const expected_env[]={
+		"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL
+	};
 	char buff[64];
+	bool env_ok=environ!=NULL;
+	size_t i;
 	intn_t r;
+	for(i=0;env_ok&&expected_env[i];i++)
+		env_ok=environ[i]&&!strcmp(environ[i],expected_env[i]);
+	env_ok=env_ok&&environ[i]==NULL;
+	check(env_ok,"the identity probe preserves the initial environment");
 	memset(buff,0,sizeof(buff));
 	r=syscall(SYS_KERNEL_IDENT,(uintn_t)buff,sizeof(buff));
 	check(r>0,"the kernel answers the identify call");
