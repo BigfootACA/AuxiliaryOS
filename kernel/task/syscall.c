@@ -160,6 +160,9 @@ static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn
 	}
 	if((r=copy_strv(mm,argv,&av))!=0)goto done;
 	if((r=copy_strv(mm,envp,&ev))!=0)goto done;
+	if(unlikely(!av)){
+		r=ENOMEM;goto done;
+	}
 	if(!av[0]){
 		if(unlikely(!(av[0]=strdup(name)))){
 			r=ENOMEM;goto done;
@@ -219,6 +222,13 @@ struct user_utsname{
 static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	struct user_utsname u;
 	mm_struct*mm=current_mm();
+	#if defined(HAVE_cpu_context_aarch64)
+	static const char machine[]="aarch64";
+	#elif defined(HAVE_cpu_context_arm)
+	static const char machine[]="armv7l";
+	#else
+	static const char machine[]="unknown";
+	#endif
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!name)return -EFAULT;
 	memzero(&u,sizeof(u));
@@ -226,7 +236,7 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	strlcpy(u.nodename,"kernel",sizeof(u.nodename));
 	strlcpy(u.release,CONFIG_VERSION,sizeof(u.release));
 	strlcpy(u.version,CONFIG_BUILD_DATE,sizeof(u.version));
-	strlcpy(u.machine,"aarch64",sizeof(u.machine));
+	strlcpy(u.machine,machine,sizeof(u.machine));
 	strlcpy(u.domainname,"localdomain",sizeof(u.domainname));
 	return mm_copy_to_user(mm,name,&u,sizeof(u))==0?0:-EFAULT;
 }
@@ -393,7 +403,8 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 /*
  * clone(2) restricted to what fork does. The child gets a copy-on-write
  * duplicate of the address space and a kernel task of its own, and resumes
- * from the same instruction with 0 in x0 while the parent gets its pid.
+ * from the same instruction with 0 in its result register while the parent
+ * gets its pid.
  */
 static intn_t sys_clone(uintn_t flags,uintn_t stack,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)flags;(void)stack;(void)a2;(void)a3;(void)a4;(void)a5;
@@ -455,11 +466,21 @@ intn_t syscall_dispatch(
 
 bool syscall_handle(cpu_context*ctx){
 	task*t;
-	cpu_context_aarch64*cpu;
-	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return false;
-	cpu=&ctx->arm64;
+	if(unlikely(!ctx))return false;
+	#if defined(HAVE_cpu_context_aarch64)
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	if(ctx->arch!=ARCH_ARM64)return false;
 	// only an SVC from aarch64 EL0 is a syscall
 	if(cpu->esr_data.EC!=ESR_EC_SVC_AARCH64)return false;
+	#elif defined(HAVE_cpu_context_arm)
+	cpu_context_arm*cpu=&ctx->arm;
+	if(ctx->arch!=ARCH_ARM)return false;
+	/* Vector 2 is SVC, and a kernel SVC is never a userspace syscall. */
+	if(cpu->vector!=2||(cpu->cpsr&ARM_CPSR_MODE_MASK)!=ARM_CPSR_MODE_USR)
+		return false;
+	#else
+	return false;
+	#endif
 	/*
 	 * Publish the trap frame for the duration of the call. fork is the
 	 * only thing that needs it, but it needs the whole frame: the child
@@ -467,17 +488,23 @@ bool syscall_handle(cpu_context*ctx){
 	 */
 	if((t=task_current()))t->trap_ctx=ctx;
 	/*
-	 * ELR already points past the svc, unlike a BRK where the handler has
-	 * to step over the instruction itself. Advancing it here would skip
-	 * the instruction after the trap.
+	 * Both exception backends saved the architectural return PC, which already
+	 * points past the svc. Advancing it here would skip the next instruction.
 	 *
-	 * Writing x0 is what returns the value: the exception epilogue
-	 * reloads the general registers from this context immediately before
-	 * the eret.
+	 * Writing the ABI result register returns the value: the exception
+	 * epilogue reloads general registers from this context immediately before
+	 * returning to userspace.
 	 */
+	#if defined(HAVE_cpu_context_aarch64)
 	cpu->x0=(uint64_t)syscall_dispatch(
 		cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5
 	);
+	#elif defined(HAVE_cpu_context_arm)
+	/* ARM EABI puts the number in r7 and the first six arguments in r0-r5. */
+	cpu->r0=(uint32_t)syscall_dispatch(
+		cpu->r7,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5
+	);
+	#endif
 	if(t)t->trap_ctx=NULL;
 	return true;
 }

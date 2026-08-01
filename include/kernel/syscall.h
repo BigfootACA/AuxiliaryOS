@@ -6,11 +6,10 @@
  *
  * System calls
  *
- * The ABI is the aarch64 Linux one, because the userspace libc in this tree
- * already targets it: the number is in x8, arguments in x0 to x5, the trap is
- * svc #0, and the result comes back in x0 as either a value or a negative
- * errno. The numbers are Linux's generic set, so a program built for Linux
- * calls the right things.
+ * The register ABI follows Linux for each architecture: AArch64 uses x8 and
+ * x0-x5, while ARM uses r7 and r0-r5. Both enter through svc #0 and return a
+ * value or negative errno in x0/r0. The kernel deliberately keeps one generic
+ * syscall number table for both native builds.
  *
  */
 
@@ -97,7 +96,7 @@ struct syscall_entry{
 };
 #define HAVE_syscall_entry
 
-// kernel/task/syscall.c: run one syscall, returns what goes back in x0
+// kernel/task/syscall.c: run one syscall, returning what goes back to userspace
 extern intn_t syscall_dispatch(
 	uintn_t nr,
 	uintn_t a0,uintn_t a1,uintn_t a2,
