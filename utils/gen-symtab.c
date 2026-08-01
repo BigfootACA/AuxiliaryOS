@@ -48,12 +48,18 @@ int main(int argc,char**argv){
 	if(!data)errx(1,"no symbol failed");
 	char*name;
 	GElf_Sym sym;
+	size_t count=0;
 	size_t str_size=0;
-	Elf64_Xword count=shdr.sh_size/shdr.sh_entsize;
-	for(Elf64_Xword i=0;i<count;i++){
+	Elf64_Xword input_count=shdr.sh_size/shdr.sh_entsize;
+	for(Elf64_Xword i=0;i<input_count;i++){
 		if(!gelf_getsym(data,i,&sym))continue;
 		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
-		if(!name||!name[0]||name[0]=='$')continue;
+		if(
+			!name||!name[0]||name[0]=='$'||sym.st_shndx==SHN_UNDEF||
+			(ELF64_ST_TYPE(sym.st_info)!=STT_FUNC&&
+			 ELF64_ST_TYPE(sym.st_info)!=STT_OBJECT)
+		)continue;
+		count++;
 		str_size+=strlen(name)+1;
 	}
 	size_t table=sizeof(ksym_head)+(sizeof(ksym)*count);
@@ -70,22 +76,28 @@ int main(int argc,char**argv){
 	char*str_end=body+size;
 	char*str_start=body+table;
 	char*str_off=str_start+sizeof(uint64_t);
-	for(Elf64_Xword i=0;i<count;i++){
+	size_t index=0;
+	for(Elf64_Xword i=0;i<input_count;i++){
 		if(!gelf_getsym(data,i,&sym))continue;
-		ksym*ksym=&head->symbols[i];
+		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
+		if(
+			!name||!name[0]||name[0]=='$'||sym.st_shndx==SHN_UNDEF||
+			(ELF64_ST_TYPE(sym.st_info)!=STT_FUNC&&
+			 ELF64_ST_TYPE(sym.st_info)!=STT_OBJECT)
+		)continue;
+		ksym*ksym=&head->symbols[index++];
 		ksym->type=ELF64_ST_TYPE(sym.st_info);
 		ksym->bind=ELF64_ST_BIND(sym.st_info);
 		ksym->addr=sym.st_value;
 		ksym->size=sym.st_size;
-		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
-		if(name&&name[0]&&name[0]!='$'&&str_end>str_off){
+		if(str_end>str_off){
 			size_t len=strlen(name);
 			size_t remain=(str_end-str_off);
 			size_t got=MIN(remain-1,len+1);
 			memcpy(str_off,name,got);
 			ksym->name=(str_off-str_start);
 			str_off+=got;
-		}else ksym->name=0;
+		}
 	}
 	head->crc32=crc32(body,real_size);
 	write(ofd,body,real_size);
