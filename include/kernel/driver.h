@@ -141,7 +141,7 @@ struct device{
 	#if defined(HAVE_spinlock)
 	spinlock lock;
 	#else
-	char resv2[16];
+	char resv2[sizeof(void*)*2];
 	#endif
 	void*data;
 };
