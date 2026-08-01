@@ -23,8 +23,9 @@ DECL_ASM_FUNC(arm_enable_vfp_el1)
 END_ASM_FUNC(arm_enable_vfp_el1)
 
 DECL_ASM_FUNC(arm_inv_tlb_el1)
+	dsb ishst
 	tlbi vmalle1
-	dsb sy
+	dsb ish
 	isb
 	ret
 END_ASM_FUNC(arm_inv_tlb_el1)
