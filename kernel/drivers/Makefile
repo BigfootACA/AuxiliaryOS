@@ -6,6 +6,7 @@ include $(TOPDIR)/kernel/drivers/regulator/Makefile
 include $(TOPDIR)/kernel/drivers/pinctrl/Makefile
 include $(TOPDIR)/kernel/drivers/gpio/Makefile
 include $(TOPDIR)/kernel/drivers/i2c/Makefile
+include $(TOPDIR)/kernel/drivers/spi/Makefile
 include $(TOPDIR)/kernel/drivers/virtio/Makefile
 include $(TOPDIR)/kernel/drivers/input/Makefile
 include $(TOPDIR)/kernel/drivers/pmu/Makefile
