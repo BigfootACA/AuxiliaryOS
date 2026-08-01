@@ -179,6 +179,38 @@ DECL_ASM_FUNC(arm_read_id_mmfr0)
 	bx lr
 END_ASM_FUNC(arm_read_id_mmfr0)
 
+DECL_ASM_FUNC(arm_read_cntfrq)
+	mrc p15, 0, r0, c14, c0, 0
+	bx lr
+END_ASM_FUNC(arm_read_cntfrq)
+
+DECL_ASM_FUNC(arm_read_cntpct)
+	mrrc p15, 0, r0, r1, c14
+	bx lr
+END_ASM_FUNC(arm_read_cntpct)
+
+DECL_ASM_FUNC(arm_read_cntv_tval)
+	mrc p15, 0, r0, c14, c3, 0
+	bx lr
+END_ASM_FUNC(arm_read_cntv_tval)
+
+DECL_ASM_FUNC(arm_write_cntv_tval)
+	mcr p15, 0, r0, c14, c3, 0
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_cntv_tval)
+
+DECL_ASM_FUNC(arm_read_cntv_ctl)
+	mrc p15, 0, r0, c14, c3, 1
+	bx lr
+END_ASM_FUNC(arm_read_cntv_ctl)
+
+DECL_ASM_FUNC(arm_write_cntv_ctl)
+	mcr p15, 0, r0, c14, c3, 1
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_cntv_ctl)
+
 DECL_ASM_FUNC(arm_inv_data_cache_by_mva)
 	mcr p15, 0, r0, c7, c6, 1
 	bx lr
