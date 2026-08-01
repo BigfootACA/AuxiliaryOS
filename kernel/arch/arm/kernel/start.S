@@ -25,16 +25,21 @@ DECL_ASM_VAR32(boot_status,0)
 
 .balign 0x1000
 .section .setup.code,"ax"
+DECL_ASM_FUNC(enter_kernel)
+	mov r11, #0
+	bl kernel_main
+	nop
+	UNREL_ADDR(.Lkernel_return, r0, r5)
+	b panic
+END_ASM_FUNC(enter_kernel)
+
 DECL_ASM_FUNC(kernel_entry)
 	bl setup_stack
 	bl clear_bss
 	bl relocate_image
 	bl primary_setup_mmu
 	bl install_vectors
-	bl kernel_main
-	nop
-	UNREL_ADDR(.Lkernel_return, r0, r5)
-	b panic
+	b enter_kernel
 END_ASM_FUNC(kernel_entry)
 
 DECL_ASM_FUNC(efi_entry)
@@ -44,6 +49,14 @@ DECL_ASM_FUNC(efi_entry)
 	pop {r0,r1,r4,lr}
 	b efi_main
 END_ASM_FUNC(efi_entry)
+
+DECL_ASM_FUNC(efi_jump_kernel)
+	bl arm_disable_exceptions
+	bl setup_stack
+	bl primary_setup_mmu
+	bl install_vectors
+	b enter_kernel
+END_ASM_FUNC(efi_jump_kernel)
 
 setup_stack:
 	UNREL_ADDR(setupstack_end, r7, r5)
