@@ -158,7 +158,7 @@ extern signal_state*signal_state_new(void);
 extern signal_state*signal_state_clone(signal_state*src);
 extern void signal_state_free(signal_state*s);
 
-// reset caught dispositions and pending signals after a successful execve
+// reset caught dispositions after execve; blocked and pending signals survive
 extern void signal_state_exec(signal_state*s);
 
 /*

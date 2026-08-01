@@ -107,7 +107,7 @@ extern char**environ;
 #define SIG_BLOCK   0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
-#define sigmask(s) (1UL<<((s)-1))
+#define sigmask(s) ((uint64_t)1<<((s)-1))
 
 // the native kernel ABI struct, including the ARM restorer and 64-bit mask
 struct k_sigaction{
@@ -729,6 +729,8 @@ static volatile int sig_seen=0;
 static volatile int sig_count=0;
 static volatile unsigned long sig_addr=0;
 static volatile int sig_code=0;
+static volatile int sig_info_signo=0;
+static volatile int sig_info_pid=0;
 
 static void handler_plain(int sig){
 	sig_seen=sig;
@@ -740,9 +742,40 @@ static void handler_info(int sig,struct k_siginfo*info,void*uc){
 	sig_seen=sig;
 	sig_count++;
 	if(info){
+		sig_info_signo=info->si_signo;
+		sig_info_pid=info->kill.si_pid;
 		sig_code=info->si_code;
 		sig_addr=info->fault.si_addr;
 	}
+}
+
+static int signal_pending_exec_probe(void){
+	struct k_sigaction act;
+	uint64_t blocked=0,pending=0,set=sigmask(SIGUSR1);
+	intn_t pid=syscall(SYS_GETPID);
+	memset(&act,0,sizeof(act));
+	if(sigaction_raw(SIGUSR1,NULL,&act)!=0)return 10;
+	if(act.handler!=SIG_DFL)return 11;
+	if(syscall(
+		SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&blocked,8,0,0
+	)!=0)return 12;
+	if(!(blocked&set))return 13;
+	if(syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0)!=0)return 14;
+	if(!(pending&set))return 15;
+	memset(&act,0,sizeof(act));
+	act.handler=(unsigned long)handler_info;
+	act.flags=SA_SIGINFO;
+	if(sigaction_raw(SIGUSR1,&act,NULL)!=0)return 16;
+	sig_seen=0,sig_count=0,sig_code=-1;
+	sig_info_signo=0,sig_info_pid=0;
+	if(syscall(
+		SYS_RT_SIGPROCMASK,SIG_UNBLOCK,(uintn_t)&set,0,8,0,0
+	)!=0)return 17;
+	if(sig_seen!=SIGUSR1||sig_count!=1)return 18;
+	if(sig_info_signo!=SIGUSR1)return 19;
+	if(sig_info_pid!=pid)return 20;
+	if(sig_code!=0)return 21;
+	return 0;
 }
 
 static void test_signal_basic(void){
@@ -831,7 +864,7 @@ static void test_signal_registers(void){
 
 static void test_signal_mask(void){
 	struct k_sigaction act;
-	unsigned long set,old=0,pending=0;
+	uint64_t set,old=0,pending=0;
 	intn_t pid=syscall(SYS_GETPID);
 	memset(&act,0,sizeof(act));
 	act.handler=(unsigned long)handler_plain;
@@ -856,7 +889,7 @@ static void test_signal_mask(void){
 	);
 	check(sig_count==1,"unblocking delivers what was waiting");
 	check(sig_seen==SIGUSR2,"and it is the signal we blocked");
-	pending=~0UL;
+	pending=UINT64_MAX;
 	syscall(SYS_RT_SIGPENDING,(uintn_t)&pending,8,0,0,0,0);
 	check(pending==0,"nothing is pending afterwards");
 	// the size argument is part of the ABI and has to be checked
@@ -871,11 +904,44 @@ static void test_signal_mask(void){
 	// SIGKILL can never be blocked, whatever we ask for
 	set=sigmask(9);
 	syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,8,0,0);
-	old=~0UL;
+	old=UINT64_MAX;
 	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&old,8,0,0);
 	check((old&sigmask(9))==0,"SIGKILL cannot be blocked");
 	act.handler=SIG_DFL;
 	sigaction_raw(SIGUSR2,&act,NULL);
+}
+
+static void test_signal_exec(void){
+	char*argv[]={"/bin/ktest","--pending-exec-probe",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	struct k_sigaction act;
+	uint64_t set=sigmask(SIGUSR1);
+	int status=0;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		memset(&act,0,sizeof(act));
+		act.handler=(unsigned long)handler_plain;
+		if(sigaction_raw(SIGUSR1,&act,NULL)!=0)
+			syscall(SYS_EXIT,101,0,0,0,0,0);
+		if(syscall(
+			SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&set,0,8,0,0
+		)!=0)syscall(SYS_EXIT,102,0,0,0,0,0);
+		if(syscall(SYS_KILL,(uintn_t)syscall(SYS_GETPID),SIGUSR1,0,0,0,0)!=0)
+			syscall(SYS_EXIT,103,0,0,0,0,0);
+		syscall(
+			SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0
+		);
+		syscall(SYS_EXIT,104,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the pending-signal exec probe");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"exec preserves a blocked pending signal and its info");
+	if(n==pid&&status!=0)printf(
+		"pending-signal exec probe wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
 }
 
 // SA_SIGINFO handlers get the siginfo the kernel filled in
@@ -1707,7 +1773,9 @@ static void test_toolbox_added_applets(void){
 	);
 }
 
-int main(void){
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--pending-exec-probe"))
+		return signal_pending_exec_probe();
 	printf("ktest: userspace is running\n");
 	test_basic();
 	test_clock();
@@ -1731,6 +1799,7 @@ int main(void){
 	test_signal_basic();
 	test_signal_registers();
 	test_signal_mask();
+	test_signal_exec();
 	test_signal_siginfo();
 	test_signal_segv();
 	test_signal_eintr();

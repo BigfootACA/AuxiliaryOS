@@ -56,8 +56,12 @@ void signal_state_exec(signal_state*s){
 	int i;
 	if(unlikely(!s))return;
 	spinlock_lock(&s->lock);
-	s->pending=0;
-	memzero(s->info,sizeof(s->info));
+	/*
+	 * exec replaces caught dispositions with SIG_DFL, but it does not
+	 * discard pending signals (or the siginfo which belongs to them).  In
+	 * particular, a SIGKILL posted while this task is entering the new image
+	 * must still be delivered after exec completes.
+	 */
 	for(i=0;i<NSIG;i++){
 		if(s->action[i].handler==SIG_IGN)continue;
 		memzero(&s->action[i],sizeof(s->action[i]));
