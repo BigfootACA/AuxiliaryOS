@@ -34,6 +34,8 @@
 #include<kernel/task.h>
 #include<kernel/vma.h>
 
+extern void arm_inv_tlb_el1(void);
+
 // turn region protection into the flags the mapping code understands
 static memory_map_flags prot_to_flags(uint32_t prot){
 	memory_map_flags f={.num=0};
