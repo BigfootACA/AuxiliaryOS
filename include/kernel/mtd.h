@@ -59,10 +59,14 @@ struct mtd_info{
 	mtd_write_fn _write;
 	mtd_erase_fn _erase;
 	mtd_info*next;
+	unsigned users;
+	bool registered;
+	bool unregistering;
 };
 #define HAVE_mtd_info
 
 extern int mtd_register(mtd_info*mtd);
+extern int mtd_unregister(mtd_info*mtd);
 extern int add_mtd_device(mtd_info*mtd);
 extern mtd_info*mtd_get_by_index(int index);
 extern mtd_info*mtd_get_by_name(const char*name);

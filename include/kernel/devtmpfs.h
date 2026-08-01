@@ -16,6 +16,7 @@ extern int devfs_register(
 	const char*name,file_type type,dev_t rdev,mode_t mode,
 	const file_operations*ops,void*data
 );
+extern int devfs_unregister(const char*name,file_type type,dev_t rdev);
 extern int devfs_bind(file*fo);
 extern int devtmpfs_init(void);
 extern int memdev_init(void);

@@ -93,6 +93,38 @@ int devfs_register(
 	return 0;
 }
 
+int devfs_unregister(const char*name,file_type type,dev_t rdev){
+	devfs_entry*e;
+	file*node=NULL;
+	int r;
+	if(unlikely(!name||!name[0]||strlen(name)>=FILE_NAME_MAX))RET(EINVAL);
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(!e||e->type!=type||e->rdev!=rdev){
+		spinlock_unlock(&devices_lock);
+		RET(ENODEV);
+	}
+	spinlock_unlock(&devices_lock);
+	if(dev_root){
+		r=file_lookup(dev_root,&node,name,FILE_READ);
+		if(r!=ENOENT&&unlikely(r!=0))return r;
+		if(node){
+			r=file_remove(node);
+			file_unref(node);
+			if(unlikely(r!=0))return r;
+		}
+	}
+	spinlock_lock(&devices_lock);
+	if(lookup_name_locked(name)!=e){
+		spinlock_unlock(&devices_lock);
+		RET(ENODEV);
+	}
+	list_obj_del_data(&devices,e,NULL);
+	spinlock_unlock(&devices_lock);
+	free(e);
+	return 0;
+}
+
 int devfs_bind(file*fo){
 	int r=0;
 	devfs_entry*e;
