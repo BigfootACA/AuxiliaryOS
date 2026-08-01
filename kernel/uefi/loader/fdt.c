@@ -60,6 +60,7 @@ static fdt fdt_from_file(const char*want){
 	bool ret=false;
 	efi_status status;
 	efi_file_info*info=NULL;
+	size_t file_size=0;
 	uintn_t ns=sizeof(efi_file_info),rd=0;
 	char buff[1024],path[1024];
 	efi_file_protocol*root=NULL,*file=NULL;
@@ -83,9 +84,12 @@ static fdt fdt_from_file(const char*want){
 		EDONE(log_warn("get file info of %s failed: %s",path,efi_strerr));
 	if(unlikely(info->file_size<=0))
 		EDONE(log_warn("empty dtb %s",path));
-	if(unlikely(!(fdt=zalloc(info->file_size))))
-		EDONE(log_warn("allocate dtb size %"FMT_UN" failed",info->file_size));
-	rd=info->file_size;
+	if(unlikely(info->file_size>SIZE_MAX))
+		EDONE(log_warn("dtb %s is too large: %"FMT_U64" bytes",path,info->file_size));
+	file_size=(size_t)info->file_size;
+	if(unlikely(!(fdt=zalloc(file_size))))
+		EDONE(log_warn("allocate dtb size %"FMT_U64" failed",info->file_size));
+	rd=file_size;
 	status=file->read(file,&rd,fdt);
 	if(unlikely(efi_error(status)))
 		EDONE(log_warn("read %s failed: %s",path,efi_strerr));
@@ -94,7 +98,7 @@ static fdt fdt_from_file(const char*want){
 	if(unlikely((r=fdt_check_header(fdt))!=0))
 		EDONE(log_warn("bad device tree: %s",fdt_strerror(r)));
 	log_info(
-		"load dtb from %s size 0x%"FMT_HN" (%s)",
+		"load dtb from %s size 0x%"FMT_H64" (%s)",
 		path,info->file_size,readable_int(buff,info->file_size)
 	);
 	ret=true;

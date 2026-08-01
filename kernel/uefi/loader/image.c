@@ -33,7 +33,7 @@ bool uefi_loader_parse_image(
 		EDONE(log_warn("open loaded image failed: %s",efi_strerr));
 	if(unlikely(li->image_base!=&kernel_start))
 		EDONE(log_warn("image base mismatch"));
-	size_t kl=(void*)&kernel_end-(void*)&kernel_start;
+	size_t kl=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
 	if(unlikely(li->image_size<kl))
 		EDONE(log_warn("image size mismatch"));
 	if(
@@ -89,6 +89,7 @@ void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
 	efi_status status;
 	efi_address mem={.ptr=NULL};
 	efi_file_info*info=NULL;
+	size_t file_size=0;
 	uintn_t ns=sizeof(efi_file_info),rd=0,pages=0;
 	char buff[1024],path[1024];
 	efi_file_protocol*root=NULL,*file=NULL;
@@ -114,7 +115,10 @@ void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
 		EDONE(log_warn("get file info of %s failed: %s",path,efi_strerr));
 	if(unlikely(info->file_size<=0))
 		EDONE(log_warn("empty file %s",path));
-	pages=round_up(info->file_size,PAGE_SIZE)/PAGE_SIZE;
+	if(unlikely(info->file_size>SIZE_MAX-(PAGE_SIZE-1)))
+		EDONE(log_warn("file %s is too large: %"FMT_U64" bytes",path,info->file_size));
+	file_size=(size_t)info->file_size;
+	pages=round_up(file_size,PAGE_SIZE)/PAGE_SIZE;
 	status=st->boot_services->alloc_pages(
 		allocate_any_pages,efi_loader_data,pages,&mem
 	);
@@ -122,16 +126,16 @@ void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
 		EDONE(log_warn("allocate %"FMT_UN" pages for %s failed: %s",pages,path,efi_strerr));
 	// the tail of the last page is padding, and must not be stale firmware data
 	memzero(mem.ptr,pages*PAGE_SIZE);
-	rd=info->file_size;
+	rd=file_size;
 	status=file->read(file,&rd,mem.ptr);
 	if(unlikely(efi_error(status)))
 		EDONE(log_warn("read %s failed: %s",path,efi_strerr));
 	if(unlikely(rd!=info->file_size))
 		EDONE(log_warn("read %s size mismatch",path));
-	*size=(size_t)info->file_size;
+	*size=file_size;
 	log_info(
-		"loaded %s size 0x%"FMT_HN" (%s) at 0x%"FMT_HN,
-		path,(uintn_t)info->file_size,
+		"loaded %s size 0x%"FMT_H64" (%s) at 0x%"FMT_HN,
+		path,info->file_size,
 		readable_int(buff,info->file_size),mem.uintn
 	);
 	ret=true;
