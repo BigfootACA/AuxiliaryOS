@@ -117,7 +117,7 @@ static int pl061_probe(device*dev){
 		clk_put(d->clock),d->clock=NULL;
 		return r;
 	}
-	d->base=(uint8_t*)dev->res->base;
+	d->base=(uint8_t*)(uintptr_t)dev->res->base;
 	spinlock_init(&d->lock);
 	mmio_write32(d->base+PL061_IE,0);
 	mmio_write32(d->base+PL061_IC,0xff);
