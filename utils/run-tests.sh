@@ -343,6 +343,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'i2c self test passed' \
 	"the I2C framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'AT24 self test done: 14 passed, 0 failed' \
+	"the AT24 EEPROM selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'SPI self test passed' \
 	"the SPI framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \

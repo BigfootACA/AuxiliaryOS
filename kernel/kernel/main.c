@@ -47,6 +47,7 @@
 #include<kernel/gpio.h>
 #include<kernel/input.h>
 #include<kernel/i2c.h>
+#include<kernel/at24.h>
 #include<kernel/spi.h>
 #include<kernel/usb.h>
 #include<kernel/scsi.h>
@@ -117,6 +118,9 @@ static int kernel_init_task(void*arg){
 		r=i2c_selftest();
 		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
 		else log_info("i2c self test passed");
+		r=at24_selftest();
+		if(r)log_error("FAIL: AT24 self test: %s",strerror(r));
+		else log_info("AT24 self test passed");
 		r=spi_selftest();
 		if(r)log_error("FAIL: SPI self test: %s",strerror(r));
 		else log_info("SPI self test passed");
