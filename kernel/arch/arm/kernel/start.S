@@ -8,17 +8,16 @@
  *
  */
 
+#include<defines.h>
 #include<asm.h>
 #include<kernel/asm.h>
+#include<kernel/kernel.h>
 
 .section .setup.data,"aw"
-fdt_address:
-	.globl fdt_address
-	.long 0
-
-image_start:
-	.globl image_start
-	.long 0
+DECL_ASM_VAR32(fdt_phy_address,0)
+DECL_ASM_VAR32(fdt_virt_address,0)
+DECL_ASM_VAR32(image_phy_start,0)
+DECL_ASM_VAR32(image_virt_start,VIRT_KERNEL_START)
 
 .Lkernel_return:
 	.ascii "Kernel main should not return"
@@ -28,20 +27,21 @@ image_start:
 DECL_ASM_FUNC(kernel_entry)
 	bl setup_stack
 	bl clear_bss
-	bl do_relocations
+	bl relocate_image
 	bl install_vectors
 	bl kernel_main
 	nop
 	UNREL_ADDR(.Lkernel_return, r0, r5)
 	b panic
+END_ASM_FUNC(kernel_entry)
 
 DECL_ASM_FUNC(efi_entry)
-	push {lr}
+	push {r0,r1,r4,lr}
 	bl clear_bss
-	bl do_relocations
-	bl efi_main
-	pop {lr}
-	bx lr
+	bl relocate_image
+	pop {r0,r1,r4,lr}
+	b efi_main
+END_ASM_FUNC(efi_entry)
 
 setup_stack:
 	UNREL_ADDR(setupstack_end, r7, r5)
@@ -50,29 +50,40 @@ setup_stack:
 	nop
 
 clear_bss:
-	push {lr}
 	UNREL_ADDR(bss_start, r0, r5)
-	UNREL_ADDR(bss_end, r2, r5)
-	mov r1, #0
-	sub r2, r2, r0
-	bl memset
-	pop {lr}
+	UNREL_ADDR(bss_end, r1, r5)
+	mov r2, #0
+1:	cmp r0, r1
+	beq 2f
+	strb r2, [r0], #1
+	b 1b
+2:
 	bx lr
 	nop
 
-do_relocations:
-	push {lr}
-	UNREL_ADDR(image_start, r0, r5)
-	ldr r0, [r0]
-	UNREL_ADDR(reldyn_start, r1, r5)
-	UNREL_ADDR(reldyn_end, r2, r5)
+relocate_image:
+	push {r4-r6,lr}
+	UNREL_ADDR(image_virt_start, r5, r4)
+	UNREL_ADDR(image_phy_start, r6, r4)
+	ldr r0, [r5]
+	ldr r1, [r6]
+	str r1, [r5]
+	bl do_relocations
+	pop {r4-r6,pc}
+
+// input: r0 = old image address, r1 = new image address
+DECL_ASM_FUNC(do_relocations)
+	push {r0-r4,lr}
+	UNREL_ADDR(reldyn_start, r2, r4)
+	UNREL_ADDR(reldyn_end, r3, r4)
 	bl do_reloc_rel
-	UNREL_ADDR(reladyn_start, r1, r5)
-	UNREL_ADDR(reladyn_end, r2, r5)
+	ldr r0, [sp]
+	ldr r1, [sp, #4]
+	UNREL_ADDR(reladyn_start, r2, r4)
+	UNREL_ADDR(reladyn_end, r3, r4)
 	bl do_reloc_rela
-	pop {lr}
-	bx lr
-	nop
+	pop {r0-r4,pc}
+END_ASM_FUNC(do_relocations)
 
 install_vectors:
 	bx lr
