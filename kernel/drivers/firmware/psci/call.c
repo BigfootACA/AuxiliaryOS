@@ -39,7 +39,7 @@ psci_ret psci_cpu_suspend(psci_ctx*psci,uint32_t state,void*entry){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_FN_NATIVE(0_2,CPU_SUSPEND):psci->func_ids.cpu_suspend;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,state,(uint64_t)entry,0);
+	return psci_func_call(psci,tgt,state,(uint64_t)(uintptr_t)entry,0);
 }
 
 psci_ret psci_cpu_off(psci_ctx*psci,uint32_t state){
@@ -57,7 +57,7 @@ psci_ret psci_cpu_on(psci_ctx*psci,uint32_t cpu,void*entry){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_FN_NATIVE(0_2,CPU_ON):psci->func_ids.cpu_on;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,cpu,(uint64_t)entry,0);
+	return psci_func_call(psci,tgt,cpu,(uint64_t)(uintptr_t)entry,0);
 }
 
 psci_ret psci_migrate(psci_ctx*psci,uint32_t cpu){
