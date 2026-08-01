@@ -119,7 +119,8 @@ static int test_program(w25q_test_backend*state,const uint8_t*tx,size_t len){
 	}
 	for(i=0;i<payload;i++){
 		target=page|((address+(uint32_t)i)&(TEST_PAGE_SIZE-1U));
-		test_storage_offset(target,1,&offset);
+		if(!test_storage_offset(target,1,&offset))
+			return test_protocol_error(state);
 		state->memory[offset]&=tx[5+i];
 	}
 	state->last_program_opcode=tx[0];
