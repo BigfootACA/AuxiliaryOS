@@ -257,15 +257,28 @@ size_t device_probe_all_locked(void){
 	log_info("started %zu devices",cnt);
 	return cnt;
 }
-spinlock_lock_func(
-	device_probe_all,size_t,(void),
-	(),&devs_lock,true,0
-)
+/*
+ * Deliberately does not hold devs_lock across the probe callbacks.
+ *
+ * A probe legitimately looks other devices up: a clock, regulator, GPIO or
+ * pinctrl consumer resolves its provider phandle through
+ * device_find_by_node(), which takes devs_lock itself. Holding the registry
+ * lock here would self-deadlock the first driver that has a provider
+ * dependency, and the spinlocks are not recursive.
+ *
+ * Iterating unlocked is safe because the registry only grows, and only during
+ * driver_scan_all(), which has already finished by the time anything probes.
+ * Devices are never unregistered, so no node the walk is standing on can be
+ * freed underneath it.
+ */
+size_t device_probe_all(void){
+	return device_probe_all_locked();
+}
 
-fdt*device_get_fdt_locked(device*dev){
+fdt device_get_fdt_locked(device*dev){
 	return of_node_get_fdt(&dev->of);
 }
 spinlock_lock_func(
-	device_get_fdt,fdt*,(device*dev),
+	device_get_fdt,fdt,(device*dev),
 	(dev),&dev->lock,dev,PSETERR(EINVAL)
 )

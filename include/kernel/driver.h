@@ -160,8 +160,8 @@ extern const driver*driver_find_by_compatible(const char*comp,int len,of_match**
 extern const driver*driver_find_by_node(fdt fdt,int off,of_match**match);
 #endif
 #if defined(HAVE_fdt)
-extern fdt*device_get_fdt(device*dev);
-extern fdt*device_get_fdt_locked(device*dev);
+extern fdt device_get_fdt(device*dev);
+extern fdt device_get_fdt_locked(device*dev);
 extern device*device_find_by_node(fdt fdt,int node);
 extern device*device_find_by_node_locked(fdt fdt,int node);
 #endif

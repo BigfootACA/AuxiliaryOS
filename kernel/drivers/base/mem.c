@@ -77,12 +77,17 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 		bus_call_translate_locked(bus,mem->real,&mem->base);
 	if(mm_phy_is_initialized()){
 		int r=mm_add_device_mem_locked(dev,mem);
-		if(r!=0)dev_warn(dev,"add device memory failed: %s",strerror(r));
+		if(r!=0&&r!=EEXIST)dev_warn(dev,"add device memory failed: %s",strerror(r));
 	}
 	if(mem->real==mem->base||mem->base<VIRT_MEMORY_START){
 		memory_map_flags flags={.num=MEM_FLAG_RW};
 		uintn_t virt=mm_map_kernel_phy_mem(mem->base,mem->length,MEM_MMIO,flags);
-		if(unlikely(virt==0)){
+		/* The first linear page is the kernel's null-address guard. */
+		if(unlikely(
+			virt==0||
+			(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_START+PAGE_SIZE)
+		)){
+			if(virt!=0)errno=EFAULT;
 			dev_err(dev,"remap device memory 0x%"FMT_HN" failed: %s",mem->real,strerr);
 			free(mem);
 			return NULL;
