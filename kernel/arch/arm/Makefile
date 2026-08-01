@@ -11,4 +11,5 @@ default-ccflags += -mfloat-abi=soft
 default-ccflags += -mfpu=vfpv4
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=32
+default-ccflags += -fPIC
 CONFIG_USE_LIBGCC=y
