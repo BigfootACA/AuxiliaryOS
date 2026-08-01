@@ -21,7 +21,7 @@ int mtd_selftest(void){
 	uint8_t in[4]={0xf0,0x0f,0xaa,0x55},out[4];
 	mtd_info*mtd,*part=NULL;
 	file*fo=NULL;
-	char*name,*partname,*registered_partname,devpath[32];
+	char*name,*partname,devpath[32];
 	size_t done=0;
 	int r;
 	if(unlikely(!(memory=malloc(256))||!(mtd=zalloc(sizeof(*mtd)))||
@@ -43,9 +43,8 @@ int mtd_selftest(void){
 	if(unlikely(mtd_write(part,0,1,&done,in)!=EROFS))RET(EIO);
 	if(unlikely(mtd_add_partition(mtd,"overlap",64,64,false,NULL)!=EEXIST))RET(EIO);
 	if(unlikely(mtd_get_by_name(name)!=mtd||mtd_get_by_index(mtd->index)!=mtd))RET(EIO);
-	registered_partname=(char*)part->name;
-	if(unlikely(mtd_unregister(part)!=0||mtd_get_by_name(partname)))RET(EIO);
-	free(registered_partname),free(part),part=NULL;
+	if(unlikely(mtd_del_partitions(mtd)!=0||mtd_get_by_name(partname)))RET(EIO);
+	part=NULL;
 	if(unlikely(snprintf(devpath,sizeof(devpath),"/dev/mtd%d",mtd->index)<=0||
 		file_open(NULL,&fo,devpath,FILE_READ)!=0||!fo))RET(EIO);
 	if(unlikely(mtd_unregister(mtd)!=EBUSY))RET(EIO);

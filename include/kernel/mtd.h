@@ -67,6 +67,7 @@ struct mtd_info{
 
 extern int mtd_register(mtd_info*mtd);
 extern int mtd_unregister(mtd_info*mtd);
+extern int mtd_del_partitions(mtd_info*parent);
 extern int add_mtd_device(mtd_info*mtd);
 extern mtd_info*mtd_get_by_index(int index);
 extern mtd_info*mtd_get_by_name(const char*name);

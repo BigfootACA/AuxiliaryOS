@@ -260,6 +260,21 @@ int mtd_unregister(mtd_info*mtd){
 	return 0;
 }
 
+int mtd_del_partitions(mtd_info*parent){
+	mtd_info*part;
+	int r;
+	if(unlikely(!parent))RET(EINVAL);
+	for(;;){
+		spinlock_lock(&mtd_lock);
+		for(part=mtd_devices;part&&part->parent!=parent;part=part->next);
+		spinlock_unlock(&mtd_lock);
+		if(!part)return 0;
+		if(unlikely((r=mtd_unregister(part))!=0))return r;
+		free((char*)part->name);
+		free(part);
+	}
+}
+
 int add_mtd_device(mtd_info*mtd){
 	return mtd_register(mtd);
 }
