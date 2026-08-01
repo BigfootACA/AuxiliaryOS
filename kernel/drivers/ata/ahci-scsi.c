@@ -56,12 +56,20 @@ static int ahci_capacity(ahci_port*p,scsi_command*cmd,bool sixteen){
 static int ahci_rw(ahci_port*p,scsi_command*cmd,bool sixteen,bool write){
 	uint64_t lba=sixteen?scsi_get_be64(cmd->cdb+2):scsi_get_be32(cmd->cdb+2);
 	uint32_t blocks=sixteen?scsi_get_be32(cmd->cdb+10):scsi_get_be16(cmd->cdb+7);
-	uint8_t ata;
+	uint8_t ata,flush=0;
 	size_t bytes;
-	if(unlikely(!blocks||blocks>UINT16_MAX||blocks>SIZE_MAX/p->sector_size))RET(EINVAL);
+	bool fua=write&&!!(cmd->cdb[1]&SCSI_RW_FUA);
+	if(!blocks){
+		if(unlikely(cmd->data_len||cmd->direction!=(write?
+			SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE)))RET(EIO);
+		cmd->resid=0;
+		return 0;
+	}
+	if(unlikely(blocks>UINT16_MAX||blocks>SIZE_MAX/p->sector_size))RET(EINVAL);
 	bytes=(size_t)blocks*p->sector_size;
 	if(unlikely(lba>p->sectors||blocks>p->sectors-lba||cmd->data_len!=bytes||
 		cmd->direction!=(write?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE)))RET(EIO);
+	if(fua&&unlikely(!(flush=ahci_flush_command(p))))RET(ENOTSUP);
 	if(p->lba48){
 		if(unlikely(lba>ATA_LBA48_MAX||blocks-1>ATA_LBA48_MAX-lba))RET(EOVERFLOW);
 		ata=write?ATA_CMD_WRITE_DMA_EXT:ATA_CMD_READ_DMA_EXT;
@@ -71,6 +79,7 @@ static int ahci_rw(ahci_port*p,scsi_command*cmd,bool sixteen,bool write){
 		ata=write?ATA_CMD_WRITE_DMA:ATA_CMD_READ_DMA;
 	}
 	CHKRET(ahci_issue(p,ata,lba,(uint16_t)blocks,write,cmd->data,bytes));
+	if(fua)CHKRET(ahci_issue(p,flush,0,0,false,NULL,0));
 	cmd->resid=0;
 	return 0;
 }

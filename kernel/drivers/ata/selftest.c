@@ -30,6 +30,7 @@ static void set_ata_string(uint16_t*words,size_t count,const char*value){
 int ahci_selftest(void){
 	uint8_t fis[64];
 	uint8_t inquiry[5];
+	uint8_t sector[512]={0};
 	uint16_t identify[256];
 	ahci_port port={0};
 	ahci_hba*hba=NULL;
@@ -72,6 +73,19 @@ int ahci_selftest(void){
 		check(ahci_scsi_queue(&command)==0&&command.resid==0&&
 			inquiry[0]==SCSI_TYPE_DISK&&inquiry[4]==31,
 			"serve the minimum five-byte SCSI INQUIRY");
+		memzero(&command,sizeof(command)),command.device=&device;
+		command.cdb[0]=SCSI_OP_READ_10,command.cdb_len=10;
+		command.direction=SCSI_DATA_FROM_DEVICE;
+		check(ahci_scsi_queue(&command)==0&&command.resid==0,
+			"complete a zero-block SCSI read without issuing ATA I/O");
+		memzero(&command,sizeof(command)),command.device=&device;
+		command.cdb[0]=SCSI_OP_WRITE_10,command.cdb[1]=SCSI_RW_FUA;
+		command.cdb_len=10,command.cdb[8]=1;
+		command.direction=SCSI_DATA_TO_DEVICE;
+		command.data=sector,command.data_len=sizeof(sector);
+		hba->ports[0].flush=false,hba->ports[0].flush_ext=false;
+		check(ahci_scsi_queue(&command)==ENOTSUP,
+			"reject FUA writes when the device cannot flush its cache");
 		free(hba);
 	}
 	memzero(identify,sizeof(identify));

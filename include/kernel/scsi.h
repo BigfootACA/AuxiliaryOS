@@ -37,6 +37,8 @@ extern "C"{
 #define SCSI_OP_SERVICE_ACTION_IN   0x9e
 #define SCSI_SAI_READ_CAPACITY_16   0x10
 
+#define SCSI_RW_FUA BIT(3)
+
 #define SCSI_TYPE_DISK 0x00
 #define SCSI_TYPE_TAPE 0x01
 #define SCSI_TYPE_ROM  0x05
