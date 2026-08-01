@@ -13,6 +13,11 @@ user: $(target-user)
 # the freestanding helper libraries. Same list libc.so is built from.
 user-static-deps := $(target-user-libc)
 
+# The bare-metal ARM linker starts executables at 0x8000, below the user VMA.
+ifeq ($(ARCH),arm)
+user-exec-ldflags += -Wl,-Ttext-segment=0x10000
+endif
+
 # Static link. The kernel has no dynamic loader, so an image carrying a
 # PT_INTERP is rejected outright and everything has to be in the image.
 $(O)/user/%.elf: $(user-static-deps)
@@ -23,6 +28,7 @@ $(O)/user/%.elf: $(user-static-deps)
 		$(default-ccflags) \
 		$(default-ldflags) \
 		-static -no-pie \
+		$(user-exec-ldflags) \
 		-Wl,-e,user_crt_start \
 		$${FLAGS} \
 		$(filter-out $(user-static-deps),$^) \

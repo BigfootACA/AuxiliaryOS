@@ -2,10 +2,18 @@
 #include<stdint.h>
 #include<syscall.h>
 
+#if __SIZEOF_POINTER__==4
+#define LINUX_SYS_WRITE 4
+#define LINUX_SYS_EXIT 1
+#else
+#define LINUX_SYS_WRITE 64
+#define LINUX_SYS_EXIT 93
+#endif
+
 static noreturn void bye_linux(void){
 	const char*str="This program can not running under Linux\n";
-	syscall(64,2,(uintptr_t)str,41);
-	syscall(93,255);
+	syscall(LINUX_SYS_WRITE,2,(uintptr_t)str,41);
+	syscall(LINUX_SYS_EXIT,255);
 	abort();
 }
 
