@@ -18,6 +18,7 @@ DECL_ASM_VAR32(fdt_phy_address,0)
 DECL_ASM_VAR32(fdt_virt_address,0)
 DECL_ASM_VAR32(image_phy_start,0)
 DECL_ASM_VAR32(image_virt_start,VIRT_KERNEL_START)
+DECL_ASM_VAR32(boot_status,0)
 
 .Lkernel_return:
 	.ascii "Kernel main should not return"
