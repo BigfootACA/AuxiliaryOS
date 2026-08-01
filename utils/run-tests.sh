@@ -358,6 +358,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'SCSI self test passed' \
 	"the SCSI subsystem selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'AHCI self test passed' \
+	"the AHCI driver selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO self-test: all checks passed' \
 	"the VirtIO framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \

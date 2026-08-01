@@ -50,6 +50,7 @@
 #include<kernel/spi.h>
 #include<kernel/usb.h>
 #include<kernel/scsi.h>
+#include<kernel/ahci.h>
 #include<kernel/regulator.h>
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
@@ -126,6 +127,9 @@ static int kernel_init_task(void*arg){
 		r=scsi_selftest();
 		if(r)log_error("FAIL: SCSI self test: %s",strerror(r));
 		else log_info("SCSI self test passed");
+		r=ahci_selftest();
+		if(r)log_error("FAIL: AHCI self test: %s",strerror(r));
+		else log_info("AHCI self test passed");
 		r=pci_selftest();
 		if(r)log_error("FAIL: PCI self test: %s",strerror(r));
 		r=virtio_selftest();
