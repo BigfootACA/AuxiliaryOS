@@ -23,3 +23,4 @@ kernel.itb: $(O)/kernel.itb
 target-kernel-arch-arm-link-linux += $(O)/kernel/arch/arm/link/linux/header.S.o
 $(O)/kernel/arch/arm/link/linux/builtin.a: $(target-kernel-arch-arm-link-linux)
 target-kernel-arch-arm-link += $(O)/kernel/arch/arm/link/linux/builtin.a
+required-symbols += linux_head
