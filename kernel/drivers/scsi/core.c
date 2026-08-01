@@ -21,6 +21,10 @@ static spinlock hosts_lock=spinlock_initiator;
 static scsi_host*hosts;
 static unsigned next_host;
 
+static void scsi_lock_for_remove(mutex*lock){
+	while(mutex_trylock(lock)!=0)task_yield();
+}
+
 scsi_host*scsi_host_alloc(const scsi_host_template*t,size_t private_size){
 	scsi_host*h;
 	if(unlikely(!t||!t->name||!t->queuecommand||
@@ -62,11 +66,8 @@ int scsi_add_host(scsi_host*h,device*dev){
 void scsi_remove_host(scsi_host*h){
 	scsi_host**at;
 	if(unlikely(!h||!h->registered))return;
-	if(unlikely(mutex_lock(&h->scan_lock)!=0))return;
-	if(unlikely(mutex_lock(&h->lock)!=0)){
-		mutex_unlock(&h->scan_lock);
-		return;
-	}
+	scsi_lock_for_remove(&h->scan_lock);
+	scsi_lock_for_remove(&h->lock);
 	h->online=false;
 	for(scsi_device*d=h->devices;d;d=d->next)scsi_disk_offline(d);
 	mutex_unlock(&h->lock);
