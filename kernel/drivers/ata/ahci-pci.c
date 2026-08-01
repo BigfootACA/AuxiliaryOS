@@ -1,0 +1,146 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * PCI AHCI controller driver
+ */
+
+#define TAG "ahci"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<kernel/mmio.h>
+#include<kernel/timer.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/pci.h>
+#include<kernel/scsi.h>
+#include<platform.h>
+#include"ahci-internal.h"
+
+#define PCI_CLASS_STORAGE_SATA_AHCI 0x010601
+
+static int hba_wait_clear(ahci_hba*h,unsigned reg,uint32_t mask,unsigned timeout){
+	uint64_t deadline=timer_read_milliseconds()+timeout;
+	unsigned spins=10000000;
+	while(mmio_read32(h->mmio+reg)&mask){
+		if(timer_is_initialized()){
+			if(timer_read_milliseconds()>=deadline)RET(ETIMEDOUT);
+		}else if(!--spins)RET(ETIMEDOUT);
+		cpu_relax();
+	}
+	return 0;
+}
+
+static int hba_reset(ahci_hba*h){
+	uint32_t value;
+	if(mmio_read32(h->mmio+AHCI_CAP2)&AHCI_CAP2_BOH){
+		value=mmio_read32(h->mmio+AHCI_BOHC)|AHCI_BOHC_OOS;
+		mmio_write32(h->mmio+AHCI_BOHC,value);
+		CHKRET(hba_wait_clear(h,AHCI_BOHC,AHCI_BOHC_BOS|AHCI_BOHC_BB,2000));
+	}
+	value=mmio_read32(h->mmio+AHCI_GHC)|AHCI_GHC_AE|AHCI_GHC_HR;
+	mmio_write32(h->mmio+AHCI_GHC,value);
+	CHKRET(hba_wait_clear(h,AHCI_GHC,AHCI_GHC_HR,1000));
+	mmio_write32(h->mmio+AHCI_GHC,mmio_read32(h->mmio+AHCI_GHC)|AHCI_GHC_AE);
+	return 0;
+}
+
+static const scsi_host_template ahci_template={
+	.name="ahci",
+	.queuecommand=ahci_scsi_queue,
+};
+
+static void destroy_ports(ahci_hba*h){
+	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)ahci_port_destroy(&h->ports[i]);
+}
+
+static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
+	ahci_hba*h;
+	unsigned online=0;
+	int r;
+	(void)id;
+	if(unlikely(!pdev||pdev->resource[5].size<AHCI_PORT_BASE))RET(ENODEV);
+	if(unlikely(!(h=zalloc(sizeof(*h)))))RET(ENOMEM);
+	h->pdev=pdev,h->mmio_size=pci_resource_len(pdev,5);
+	if(unlikely((r=pci_enable_device(pdev))!=0))goto fail;
+	pci_clear_master(pdev);
+	if(unlikely(!(h->mmio=pci_iomap(pdev,5)))){r=EFAULT;goto disable;}
+	if(unlikely((r=hba_reset(h))!=0))goto disable;
+	h->capabilities=mmio_read32(h->mmio+AHCI_CAP);
+	h->ports_implemented=mmio_read32(h->mmio+AHCI_PI);
+	h->slots=((h->capabilities>>8)&0x1f)+1;
+	h->supports_64bit=!!(h->capabilities&AHCI_CAP_S64A);
+	if(unlikely(!(h->host=scsi_host_alloc(&ahci_template,0)))){r=ENOMEM;goto disable;}
+	h->host->hostdata=h,h->host->max_id=AHCI_MAX_PORTS,h->host->max_lun=1;
+	h->host->max_sectors=AHCI_BOUNCE_SIZE/BLOCK_SECTOR_SIZE;
+	pci_set_master(pdev);
+	for(unsigned i=0;i<AHCI_MAX_PORTS;i++){
+		ahci_port*p=&h->ports[i];
+		if(!(h->ports_implemented&BIT(i)))continue;
+		if((uint64_t)AHCI_PORT_BASE+(uint64_t)(i+1)*AHCI_PORT_SIZE>h->mmio_size)continue;
+		p->hba=h,p->number=i,p->implemented=true;
+		p->regs=h->mmio+AHCI_PORT_BASE+i*AHCI_PORT_SIZE;
+		r=ahci_port_init(p);
+		if(!r)online++;
+		else if(r==ENODEV)log_debug("%s port %u has no ATA disk (SSTS %08x SIG %08x)",
+			pdev->name,i,mmio_read32(p->regs+AHCI_P_SSTS),
+			mmio_read32(p->regs+AHCI_P_SIG));
+		else{
+			log_warn("%s port %u initialization failed: %s",pdev->name,i,strerror(r));
+		}
+	}
+	if(unlikely(!online)){r=ENODEV;goto ports;}
+	if(unlikely((r=scsi_add_host(h->host,NULL))!=0))goto ports;
+	pci_set_drvdata(pdev,h);
+	if((r=scsi_scan_host(h->host))!=0)
+		log_warn("%s SCSI scan completed with error: %s",pdev->name,strerror(r));
+	if(unlikely(!h->host->device_count)){r=ENODEV;goto remove_host;}
+	log_info("%s: AHCI, %u command slots, %u active ports%s",pdev->name,
+		h->slots,online,h->supports_64bit?", 64-bit DMA":"");
+	return 0;
+remove_host:
+	pci_set_drvdata(pdev,NULL);
+	scsi_remove_host(h->host);
+ports:
+	pci_clear_master(pdev);
+	destroy_ports(h);
+	scsi_host_free(h->host);
+disable:
+	pci_clear_master(pdev),pci_disable_device(pdev);
+fail:
+	free(h);
+	return r;
+}
+
+static void ahci_remove(pci_dev*pdev){
+	ahci_hba*h=pci_get_drvdata(pdev);
+	if(unlikely(!h))return;
+	scsi_remove_host(h->host);
+	pci_clear_master(pdev);
+	destroy_ports(h);
+	pci_disable_device(pdev);
+	pci_set_drvdata(pdev,NULL);
+	/* Published block nodes retain their host and return ENODEV after removal. */
+}
+
+static const struct pci_device_id ahci_ids[]={
+	{.vendor=PCI_ANY_ID,.device=PCI_ANY_ID,.subvendor=PCI_ANY_ID,
+	 .subdevice=PCI_ANY_ID,.class=PCI_CLASS_STORAGE_SATA_AHCI,.class_mask=0xffffff},
+	{},
+};
+
+static pci_driver ahci_driver={
+	.name="ahci",
+	.id_table=ahci_ids,
+	.probe=ahci_probe,
+	.remove=ahci_remove,
+};
+
+REGISTER_PCI_DRIVER(ahci_driver);
