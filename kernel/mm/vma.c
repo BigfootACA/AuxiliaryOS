@@ -22,11 +22,6 @@
 #include<list.h>
 #include<kernel/memory.h>
 #include<platform.h>
-#include<reference/current_el.h>
-#include<reference/sctlr.h>
-#include<reference/esr.h>
-#include<reference/tcr.h>
-#include<reference/ttbr.h>
 #include<context.h>
 #include<mmu.h>
 #include<kernel/log.h>
