@@ -48,6 +48,7 @@
 #include<kernel/input.h>
 #include<kernel/i2c.h>
 #include<kernel/spi.h>
+#include<kernel/usb.h>
 #include<kernel/regulator.h>
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
@@ -108,6 +109,9 @@ static int kernel_init_task(void*arg){
 		r=input_selftest();
 		if(r)log_error("FAIL: input self test: %s",strerror(r));
 		else log_info("input self test passed");
+		r=usb_selftest();
+		if(r)log_error("FAIL: USB self test: %s",strerror(r));
+		else log_info("USB self test passed");
 		r=i2c_selftest();
 		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
 		else log_info("i2c self test passed");
