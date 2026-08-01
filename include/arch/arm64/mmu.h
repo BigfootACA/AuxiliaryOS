@@ -7,6 +7,7 @@
 #if PAGE_SIZE==0x1000
 #define VIRT_ADDR_LEVEL 9
 #endif
+#define MMU_ROOT_LEVEL 0
 #define ADDR_TO_PAGE(val)     ((((uintn_t)(val))&PHY_ADDR_MAX)/PAGE_SIZE)
 #define ADDR_FROM_PAGE(val)   ((((uintn_t)(val))<<PAGE_SIZE_BITS)&PHY_ADDR_MAX)
 #define VIRT_LEVEL_INDEX_MAX  BITMASK(VIRT_ADDR_LEVEL)
@@ -134,6 +135,8 @@ extern void mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next);
 extern void mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template);
 extern int mmu_map_virt_to_phy(mmu_table*table,uint64_t virt,uint64_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len);
+extern void arch_mmu_activate(mmu_table*root);
+extern void arch_mmu_deactivate(void);
 #if defined(header_func)
 #if \
 	defined(HAVE_virt_addr_desc)&&\

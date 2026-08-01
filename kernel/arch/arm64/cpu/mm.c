@@ -23,6 +23,7 @@
 #include<kernel/sections.h>
 #include<mmu.h>
 #include<reference/current_el.h>
+#include<reference/tcr.h>
 #include<reference/ttbr.h>
 #include<reference/sctlr.h>
 
@@ -62,6 +63,34 @@ uintn_t mm_virt_to_phys(uintn_t virt){
 	if(virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END)
 		return virt-VIRT_MEMORY_START;
 	return UINTN_MAX;
+}
+
+void arch_mmu_activate(mmu_table*root){
+	ttbr_data ttbr={.value=0};
+	tcr_data tcr;
+	uintn_t phys;
+	if(unlikely(!root))return;
+	if(unlikely((phys=mm_virt_to_phys((uintn_t)root))==UINTN_MAX))return;
+	/* All address spaces currently share ASID 0 and flush on every switch. */
+	ttbr.BADDR=phys>>1;
+	arm_write_ttbr0_el1(ttbr);
+	tcr=arm_read_tcr_el1();
+	if(tcr.r.l.EPD0){
+		tcr.r.l.EPD0=false;
+		arm_write_tcr_el1(tcr);
+	}
+	arm_inv_tlb_el1();
+}
+
+void arch_mmu_deactivate(void){
+	ttbr_data ttbr={.value=0};
+	tcr_data tcr=arm_read_tcr_el1();
+	if(!tcr.r.l.EPD0){
+		tcr.r.l.EPD0=true;
+		arm_write_tcr_el1(tcr);
+	}
+	arm_write_ttbr0_el1(ttbr);
+	arm_inv_tlb_el1();
 }
 
 bool platform_valid_address(

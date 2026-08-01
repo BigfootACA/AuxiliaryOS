@@ -126,44 +126,21 @@ void mm_unref(mm_struct*mm){
 	spinlock_unlock(&mm->lock);
 	/*
 	 * Every leaf mapping is gone, so this only reclaims the tables
-	 * themselves. It walks from level 0 because the root is a level 0
-	 * table.
+	 * themselves. The hardware root level is architecture-defined.
 	 */
-	if(mm->root)mmu_free_tbl_rec(mm->root,0);
+	if(mm->root)mmu_free_tbl_rec(mm->root,MMU_ROOT_LEVEL);
 	// a full flush, the address space this ASID described is gone
 	arm_inv_tlb_el1();
 	free(mm);
 }
 
 void mm_activate(mm_struct*mm){
-	ttbr_data ttbr={.value=0};
-	tcr_data tcr;
-	uintn_t phys;
 	if(unlikely(!mm||!mm->root))return;
-	if(unlikely((phys=mm_virt_to_phys((uintn_t)mm->root))==UINTN_MAX))return;
-	/*
-	 * TTBR0 walks are disabled after boot by mmu_early_init_post_table.
-	 * Re-enable them the first time a user address space is installed.
-	 */
-	tcr=arm_read_tcr_el1();
-	if(tcr.r.l.EPD0){
-		tcr.r.l.EPD0=false;
-		arm_write_tcr_el1(tcr);
-	}
-	/*
-	 * Every address space uses ASID 0 and a full flush on switch. That is
-	 * correct but not fast; giving each mm its own ASID is the obvious
-	 * improvement once there are enough processes for it to matter.
-	 */
-	ttbr.BADDR=phys>>1;
-	arm_write_ttbr0_el1(ttbr);
-	arm_inv_tlb_el1();
+	arch_mmu_activate(mm->root);
 }
 
 void mm_deactivate(void){
-	ttbr_data ttbr={.value=0};
-	arm_write_ttbr0_el1(ttbr);
-	arm_inv_tlb_el1();
+	arch_mmu_deactivate();
 }
 
 // the region covering addr, mm->lock must be held
