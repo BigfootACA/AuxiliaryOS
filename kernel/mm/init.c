@@ -65,7 +65,7 @@ uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_f
 	 * alias instead of weakening the guard mapping.
 	 */
 	if(unlikely(virt_base==0&&mm_phy_is_initialized())){
-		void*alias=vmap_phys(virt_base,virt_len,type,flags);
+		void*alias=vmap_phys_zero(virt_len,type,flags);
 		return alias?(uintn_t)alias+virt_off:0;
 	}
 	uintn_t virt=mm_map_kernel_phy_block(virt_base,virt_len,type,flags);

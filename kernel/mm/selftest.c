@@ -417,33 +417,42 @@ static void test_vmalloc_many(void){
 	check(after==free_before,"freeing them all conserves pages");
 }
 
-static void test_vmap_phys(void){
+static void test_vmap_phys_zero(void){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
-	uintn_t phys=round_down((uintn_t)PHY_ADDR_MAX,PAGE_SIZE);
 	size_t before=vmalloc_reserved();
 	void*a,*b,*conflict;
-	check(vmap_phys(1,PAGE_SIZE,MEM_MMIO,flags)==NULL,"vmap rejects an unaligned physical address");
+	check(
+		vmap_phys_zero(PAGE_SIZE-1,MEM_MMIO,flags)==NULL,
+		"physical-zero alias rejects an unaligned length"
+	);
 	check(
 		mm_map_kernel_phy_mem(PAGE_SIZE-1,SIZE_MAX,MEM_MMIO,flags)==0&&errno==ERANGE,
 		"physical mapping rejects a length alignment overflow"
 	);
-	a=vmap_phys(phys,PAGE_SIZE,MEM_MMIO,flags);
-	check(a!=NULL,"vmap maps the last physical page");
+	a=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(a!=NULL,"vmap aliases the physical zero page");
 	if(!a)return;
-	check(mm_virt_to_phys((uintn_t)a)==phys,"the physical alias translates to its source page");
-	b=vmap_phys(phys,PAGE_SIZE,MEM_MMIO,flags);
-	check(b==a,"an exact physical alias is shared");
-	conflict=vmap_phys(phys,PAGE_SIZE,MEM_KERNEL,flags);
-	check(!conflict&&errno==EADDRINUSE,"a conflicting physical alias is rejected");
+	check(mm_virt_to_phys((uintn_t)a)==0,"the alias translates to physical zero");
+	check(mm_virt_to_phys(0)==UINTN_MAX,"the null-address guard remains unmapped");
+	b=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(b==a,"an exact physical-zero alias is shared");
+	conflict=vmap_phys_zero(PAGE_SIZE,MEM_KERNEL,flags);
+	check(
+		!conflict&&errno==EADDRINUSE,
+		"a conflicting physical-zero alias is rejected"
+	);
 	if(conflict)vfree(conflict);
 	if(b)vfree(b);
 	check(
-		mm_virt_to_phys((uintn_t)a)==phys,
-		"the shared physical alias survives one release"
+		mm_virt_to_phys((uintn_t)a)==0,
+		"the shared physical-zero alias survives one release"
 	);
 	vfree(a);
-	check(mm_virt_to_phys((uintn_t)a)==UINTN_MAX,"the final release unmaps the physical alias");
-	check(vmalloc_reserved()==before,"physical alias accounting returns to its baseline");
+	check(
+		mm_virt_to_phys((uintn_t)a)==UINTN_MAX,
+		"the final release unmaps the physical-zero alias"
+	);
+	check(vmalloc_reserved()==before,"physical-zero alias accounting returns to its baseline");
 }
 
 static void test_vma(void){
@@ -1116,7 +1125,7 @@ void mm_self_test(void){
 	test_vmalloc();
 	test_vzalloc();
 	test_vmalloc_many();
-	test_vmap_phys();
+	test_vmap_phys_zero();
 	test_vma();
 	test_mm_clone();
 	test_mm_protect_remap();

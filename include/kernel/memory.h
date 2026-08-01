@@ -122,8 +122,8 @@ extern int mm_unmap_virt(uintn_t virt,size_t len);
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
-// page-aligned physical aliases are reference counted and released by vfree
-extern void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+// physical-zero aliases are reference counted and released by vfree
+extern void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags);
 #endif
 #endif
 extern uintn_t mm_phys_to_virt(uintn_t phys);
