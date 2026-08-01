@@ -42,13 +42,25 @@
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
+#if __SIZEOF_POINTER__==4
+typedef struct sigset_t{
+	uint32_t bits[2];
+}sigset_t;
+#else
 typedef uint64_t sigset_t;
+#endif
 struct sigaction{
 	void(*sa_handler)(int);
-	uint64_t sa_flags;
+	uintptr_t sa_flags;
 	void(*sa_restorer)(void);
 	sigset_t sa_mask;
 };
+#if __SIZEOF_POINTER__==4
+_Static_assert(sizeof(sigset_t)==8,"ARM sigset_t ABI size mismatch");
+_Static_assert(sizeof(struct sigaction)==20,"ARM sigaction ABI size mismatch");
+#else
+_Static_assert(sizeof(struct sigaction)==32,"AArch64 sigaction ABI size mismatch");
+#endif
 extern int kill(pid_t pid,int sig);
 extern void(*signal(int sig,void(*handler)(int)))(int);
 extern int sigaction(int sig,const struct sigaction*act,struct sigaction*old);

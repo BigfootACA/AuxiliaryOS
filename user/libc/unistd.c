@@ -277,10 +277,41 @@ void(*signal(int sig,void(*handler)(int)))(int){
 	return old.sa_handler;
 }
 int sigprocmask(int how,const sigset_t*set,sigset_t*old){ return (int)sysret(syscall(SYS_sigmask,(uintn_t)how,(uintn_t)set,(uintn_t)old,8)); }
-int sigemptyset(sigset_t*set){ if(!set){errno=EINVAL;return -1;}*set=0;return 0; }
-int sigfillset(sigset_t*set){ if(!set){errno=EINVAL;return -1;}*set=~(sigset_t)0;return 0; }
-int sigaddset(sigset_t*set,int sig){ if(!set||sig<1||sig>64){errno=EINVAL;return -1;}*set|=1ULL<<(sig-1);return 0; }
-int sigdelset(sigset_t*set,int sig){ if(!set||sig<1||sig>64){errno=EINVAL;return -1;}*set&=~(1ULL<<(sig-1));return 0; }
+static uint64_t sigset_value(const sigset_t*set){
+	#if __SIZEOF_POINTER__==4
+	return (uint64_t)set->bits[0]|((uint64_t)set->bits[1]<<32);
+	#else
+	return *set;
+	#endif
+}
+static void sigset_set_value(sigset_t*set,uint64_t value){
+	#if __SIZEOF_POINTER__==4
+	set->bits[0]=(uint32_t)value;
+	set->bits[1]=(uint32_t)(value>>32);
+	#else
+	*set=value;
+	#endif
+}
+int sigemptyset(sigset_t*set){
+	if(!set){errno=EINVAL;return -1;}
+	sigset_set_value(set,0);
+	return 0;
+}
+int sigfillset(sigset_t*set){
+	if(!set){errno=EINVAL;return -1;}
+	sigset_set_value(set,~(uint64_t)0);
+	return 0;
+}
+int sigaddset(sigset_t*set,int sig){
+	if(!set||sig<1||sig>64){errno=EINVAL;return -1;}
+	sigset_set_value(set,sigset_value(set)|(1ULL<<(sig-1)));
+	return 0;
+}
+int sigdelset(sigset_t*set,int sig){
+	if(!set||sig<1||sig>64){errno=EINVAL;return -1;}
+	sigset_set_value(set,sigset_value(set)&~(1ULL<<(sig-1)));
+	return 0;
+}
 
 struct user_timespec{ int64_t sec;int64_t nsec; };
 int usleep(unsigned usec){

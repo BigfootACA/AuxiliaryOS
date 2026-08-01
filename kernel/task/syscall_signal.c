@@ -28,6 +28,53 @@
 
 extern intn_t signal_sys_rt_sigreturn(void);
 
+#if __SIZEOF_POINTER__==4
+struct user_sigaction{
+	uint32_t handler;
+	uint32_t flags;
+	uint32_t restorer;
+	uint32_t mask[2];
+};
+static_assert(sizeof(struct user_sigaction)==20,"ARM sigaction ABI size mismatch");
+#elif __SIZEOF_POINTER__==8
+struct user_sigaction{
+	uint64_t handler;
+	uint64_t flags;
+	uint64_t restorer;
+	uint64_t mask;
+};
+static_assert(sizeof(struct user_sigaction)==32,"AArch64 sigaction ABI size mismatch");
+#else
+#error unsupported sigaction pointer size
+#endif
+
+static void sigaction_from_user(
+	struct k_sigaction*dst,const struct user_sigaction*src
+){
+	dst->handler=src->handler;
+	dst->flags=src->flags;
+	dst->restorer=src->restorer;
+	#if __SIZEOF_POINTER__==4
+	dst->mask=(uint64_t)src->mask[0]|((uint64_t)src->mask[1]<<32);
+	#else
+	dst->mask=src->mask;
+	#endif
+}
+
+static void sigaction_to_user(
+	struct user_sigaction*dst,const struct k_sigaction*src
+){
+	dst->handler=(uintn_t)src->handler;
+	dst->flags=(uintn_t)src->flags;
+	dst->restorer=(uintn_t)src->restorer;
+	#if __SIZEOF_POINTER__==4
+	dst->mask[0]=(uint32_t)src->mask;
+	dst->mask[1]=(uint32_t)(src->mask>>32);
+	#else
+	dst->mask=src->mask;
+	#endif
+}
+
 static mm_struct*syscall_mm(void){
 	task*t=task_current();
 	return t?t->mm:NULL;
@@ -46,6 +93,7 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 	mm_struct*mm;
 	signal_state*s;
 	struct k_sigaction in,out;
+	struct user_sigaction user_in,user_out;
 	task*t=task_current();
 	(void)a4;(void)a5;
 	if(!sigsetsize_ok(size))return -EINVAL;
@@ -54,7 +102,10 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 	if(sig==SIGKILL||sig==SIGSTOP)return -EINVAL;
 	if(!t||!(s=t->signals))return -EPERM;
 	if(!(mm=syscall_mm()))return -EFAULT;
-	if(act&&mm_copy_from_user(mm,&in,act,sizeof(in))!=0)return -EFAULT;
+	if(act){
+		if(mm_copy_from_user(mm,&user_in,act,sizeof(user_in))!=0)return -EFAULT;
+		sigaction_from_user(&in,&user_in);
+	}
 	spinlock_lock(&s->lock);
 	out=s->action[sig-1];
 	if(act){
@@ -66,7 +117,10 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 			s->pending&=~sigmask(sig);
 	}
 	spinlock_unlock(&s->lock);
-	if(old&&mm_copy_to_user(mm,old,&out,sizeof(out))!=0)return -EFAULT;
+	if(old){
+		sigaction_to_user(&user_out,&out);
+		if(mm_copy_to_user(mm,old,&user_out,sizeof(user_out))!=0)return -EFAULT;
+	}
 	return 0;
 }
 

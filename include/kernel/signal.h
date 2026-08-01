@@ -6,9 +6,8 @@
  *
  * Signals
  *
- * The numbers, the masks and the frame layout are the Linux aarch64 ones,
- * because the syscall layer already is that ABI and a program built for
- * Linux installs handlers with these structures.
+ * Signal numbers and masks follow Linux. Signal frames and the user-facing
+ * sigaction structure use the native AArch64 or ARM ABI.
  *
  * There is no thread group here: one task is one process, so a signal sent
  * to a pid is delivered to exactly one task.
@@ -55,9 +54,9 @@ struct task;
 #define SIGPWR    30
 #define SIGSYS    31
 
-// aarch64 has 64 signals and a 64 bit sigset_t, so one word is the whole mask
+// both supported ABIs have 64 signals; the kernel keeps the mask normalized
 #define NSIG 64
-#define sigmask(_s) (UL(1)<<((_s)-1))
+#define sigmask(_s) (ULL(1)<<((_s)-1))
 
 #define SIG_DFL 0
 #define SIG_IGN 1
@@ -92,11 +91,8 @@ struct task;
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_int32_t)
 /*
- * The kernel ABI struct sigaction for aarch64. Note the restorer: arm64
- * defines SA_RESTORER for AArch32 compatibility, which makes the generic
- * header emit the field, so this really is 32 bytes and not 24. glibc and
- * musl do not set the flag on aarch64 and rely on the kernel's trampoline
- * instead, so both paths have to work.
+ * Normalized in-kernel action. syscall_signal.c translates the native 20-byte
+ * ARM or 32-byte AArch64 user structure at the syscall boundary.
  */
 struct k_sigaction{
 	uint64_t handler;
@@ -107,23 +103,32 @@ struct k_sigaction{
 #define HAVE_k_sigaction
 
 /*
- * siginfo_t as far as anything here fills it in. Linux pads it to 128 bytes
- * and the union that follows si_code is architecture independent for the
- * members below.
+ * siginfo_t as far as anything here fills it in. Linux pads it to 128 bytes;
+ * AArch64 aligns the payload union at byte 16 while ARM starts it at byte 12.
  */
 struct k_siginfo{
 	int32_t si_signo;
 	int32_t si_errno;
 	int32_t si_code;
+	#if __SIZEOF_POINTER__==8
 	int32_t _pad0;
+	#endif
 	union{
+		#if __SIZEOF_POINTER__==4
+		char _pad[116];
+		#else
 		char _pad[112];
+		#endif
 		struct{
 			int32_t si_pid;
 			int32_t si_uid;
 		}kill;
 		struct{
+			#if __SIZEOF_POINTER__==4
+			uint32_t si_addr;
+			#else
 			uint64_t si_addr;
+			#endif
 		}fault;
 	};
 };
@@ -187,9 +192,9 @@ extern bool signal_default_is_fatal(int sig);
 /*
  * kernel/task/signal.c: map the signal trampoline into a new address space.
  * There is no vDSO, so a handler needs somewhere to return through: this is
- * one page holding "mov x8,#139; svc #0", which is what x30 is set to before
- * a handler runs. It must survive fork, and it does, because mm_clone copies
- * every region.
+ * one page holding the native rt_sigreturn stub, which is installed as the
+ * handler return address. It survives fork because mm_clone copies every
+ * region.
  */
 extern int signal_setup_mm(mm_struct*mm);
 #endif
