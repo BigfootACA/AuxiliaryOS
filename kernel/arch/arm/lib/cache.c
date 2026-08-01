@@ -1,0 +1,47 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARMv7 cache maintenance
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<platform.h>
+#include<kernel/cache.h>
+
+typedef void(*line_op)(uintn_t);
+
+static void do_cache(void*start,size_t len,line_op op,uintn_t line){
+	uintn_t align=line-1,at=(uintn_t)start,end=at+len;
+	at&=~align;
+	while(at<end){
+		op(at);
+		at+=line;
+	}
+	arm_data_sync_barrier();
+}
+
+void cache_inv_ins(void*addr,size_t len){
+	mem_barrier();
+	do_cache(addr,len,arm_clean_data_cache_to_pou_by_mva,arm_data_cache_line_length());
+	do_cache(addr,len,arm_inv_ins_cache_to_pou_by_mva,arm_ins_cache_line_length());
+	arm_ins_sync_barrier();
+}
+
+void cache_inv_data(void*addr,size_t len){
+	mem_barrier();
+	do_cache(addr,len,arm_inv_data_cache_by_mva,arm_data_cache_line_length());
+}
+
+void cache_wb_inv_data(void*addr,size_t len){
+	mem_barrier();
+	do_cache(addr,len,arm_clean_inv_data_cache_by_mva,arm_data_cache_line_length());
+}
+
+void cache_wb_data(void*addr,size_t len){
+	mem_barrier();
+	do_cache(addr,len,arm_clean_data_cache_by_mva,arm_data_cache_line_length());
+}
