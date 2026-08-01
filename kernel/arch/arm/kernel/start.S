@@ -28,6 +28,7 @@ DECL_ASM_FUNC(kernel_entry)
 	bl setup_stack
 	bl clear_bss
 	bl relocate_image
+	bl primary_setup_mmu
 	bl install_vectors
 	bl kernel_main
 	nop
