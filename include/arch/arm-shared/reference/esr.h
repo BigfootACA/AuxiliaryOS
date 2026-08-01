@@ -981,7 +981,7 @@ union esr_iss_ld64b_st64b_data{
 		 *            LD64B or ST64B instruction trapped.
 		 *     All other values are reserved.
 		 */
-		esr_iss_ld64b_st64b ISS:25;
+		uint32_t ISS:25;
 	}cdecl_attr_packed;
 	uint32_t value:25;
 }cdecl_attr_packed;

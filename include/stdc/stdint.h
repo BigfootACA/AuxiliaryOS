@@ -11,17 +11,21 @@ typedef char       int8_t;
 typedef short      int16_t;
 typedef int        int32_t;
 typedef long long  int64_t;
-typedef __int128_t int128_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
 typedef unsigned long long uint64_t;
-typedef __uint128_t        uint128_t;
+#if defined(__SIZEOF_INT128__)
+typedef __int128          int128_t;
+typedef unsigned __int128 uint128_t;
+#endif
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
+#if defined(__SIZEOF_INT128__)
 typedef uint128_t u128;
+#endif
 #define FMT_H8 "x"
 #define FMT_H16 "x"
 #define FMT_H32 "x"
@@ -97,12 +101,16 @@ static_assert(sizeof(int8_t)==1,"int8_t size mismatch");
 static_assert(sizeof(int16_t)==2,"int16_t size mismatch");
 static_assert(sizeof(int32_t)==4,"int32_t size mismatch");
 static_assert(sizeof(int64_t)==8,"int64_t size mismatch");
+#if defined(__SIZEOF_INT128__)
 static_assert(sizeof(int128_t)==16,"int128_t size mismatch");
+#endif
 static_assert(sizeof(uint8_t)==1,"uint8_t size mismatch");
 static_assert(sizeof(uint16_t)==2,"uint16_t size mismatch");
 static_assert(sizeof(uint32_t)==4,"uint32_t size mismatch");
 static_assert(sizeof(uint64_t)==8,"uint64_t size mismatch");
+#if defined(__SIZEOF_INT128__)
 static_assert(sizeof(uint128_t)==16,"uint128_t size mismatch");
+#endif
 static_assert(sizeof(intn_t)==sizeof(void*),"intn_t size mismatch");
 static_assert(sizeof(uintn_t)==sizeof(void*),"uintn_t size mismatch");
 static_assert(sizeof(size_t)==sizeof(void*),"size_t size mismatch");
@@ -114,13 +122,17 @@ static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
 #define HAVE_int16_t
 #define HAVE_int32_t
 #define HAVE_int64_t
+#if defined(__SIZEOF_INT128__)
 #define HAVE_int128_t
+#endif
 #define HAVE_ssize_t
 #define HAVE_uint8_t
 #define HAVE_uint16_t
 #define HAVE_uint32_t
 #define HAVE_uint64_t
+#if defined(__SIZEOF_INT128__)
 #define HAVE_uint128_t
+#endif
 #define HAVE_size_t
 #define HAVE_u8
 #define HAVE_u16

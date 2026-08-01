@@ -58,7 +58,7 @@ typedef struct log_rec{
 	uint32_t magic;
 	// whole record including this header, padded to keep the next aligned
 	uint32_t size;
-	log_level level:32;
+	uint32_t level;
 	uint32_t pad;
 	timespec time;
 	char string[];
@@ -69,7 +69,7 @@ typedef struct log_rec{
 
 typedef struct log_backend{
 	char name[111];
-	log_level level:8;
+	uint8_t level;
 	log_flush_cb cb;
 	void*data;
 }log_backend;

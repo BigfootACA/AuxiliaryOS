@@ -64,6 +64,25 @@ struct cpu{
 #define HAVE_cpu
 #endif
 #endif
+#if __SIZEOF_POINTER__ == 4
+#define CPU_OFF_INDEX            0x00
+#define CPU_LEN_INDEX            0x04
+#define CPU_OFF_STACK_VIRT_START 0x04
+#define CPU_LEN_STACK_VIRT_START 0x04
+#define CPU_OFF_STACK_PHYS_START 0x08
+#define CPU_LEN_STACK_PHYS_START 0x04
+#define CPU_OFF_STACK_VIRT_MEM   0x0C
+#define CPU_LEN_STACK_VIRT_MEM   0x04
+#define CPU_OFF_STACK_PHYS_MEM   0x10
+#define CPU_LEN_STACK_PHYS_MEM   0x04
+#define CPU_OFF_STACK_SIZE       0x14
+#define CPU_LEN_STACK_SIZE       0x04
+#define CPU_OFF_CPU_ID           0x18
+#define CPU_LEN_CPU_ID           0x08
+#define CPU_OFF_STATUS           0x20
+#define CPU_LEN_STATUS           0x04
+#define CPU_OFF_TASK             0x24
+#elif __SIZEOF_POINTER__ == 8
 #define CPU_OFF_INDEX            0x00
 #define CPU_LEN_INDEX            0x08
 #define CPU_OFF_STACK_VIRT_START 0x08
@@ -76,11 +95,14 @@ struct cpu{
 #define CPU_LEN_STACK_PHYS_MEM   0x08
 #define CPU_OFF_STACK_SIZE       0x28
 #define CPU_LEN_STACK_SIZE       0x08
+#define CPU_OFF_CPU_ID           0x30
+#define CPU_LEN_CPU_ID           0x08
 #define CPU_OFF_STATUS           0x38
 #define CPU_LEN_STATUS           0x04
-#define CPU_OFF_CPU_ID           0x30
-#define CPU_LEN_CPU_ID           0x04
 #define CPU_OFF_TASK             0x40
+#else
+#error unsupported pointer size
+#endif
 #if !defined(_ASM_FILE)&&defined(HAVE_cpu)&&defined(offsetof)&&defined(static_assert)
 static_assert(offsetof(cpu,index)            == CPU_OFF_INDEX,            "cpu.index offset mismatch");
 static_assert(offsetof(cpu,stack_virt_start) == CPU_OFF_STACK_VIRT_START, "cpu.stack_virt_start offset mismatch");

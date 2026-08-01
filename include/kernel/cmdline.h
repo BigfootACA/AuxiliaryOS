@@ -5,6 +5,13 @@ extern "C"{
 #endif
 typedef struct cmdline_argument cmdline_argument;
 typedef struct cmdline_handler cmdline_handler;
+enum cmdline_callback_type{
+	cmd_cb_none,
+	cmd_cb_str,
+	cmd_cb_unsigned,
+	cmd_cb_signed,
+	cmd_cb_bool,
+};
 #if defined(HAVE_size_t)
 extern void cmdline_set(const char*cmdline,size_t len);
 extern void cmdline_append(const char*cmdline,size_t len);
@@ -23,13 +30,7 @@ typedef void(*cmdline_callback)(cmdline_argument*arg);
 #if defined(HAVE_size_t)&&defined(HAVE_value_collection_ptr)&&defined(HAVE_value_collection)
 struct cmdline_handler{
 	char key[128];
-	enum cmdline_callback_type{
-		cmd_cb_none,
-		cmd_cb_str,
-		cmd_cb_unsigned,
-		cmd_cb_signed,
-		cmd_cb_bool,
-	}type:32;
+	uint32_t type;
 	union{
 		void*ptr;
 		cmdline_callback func;

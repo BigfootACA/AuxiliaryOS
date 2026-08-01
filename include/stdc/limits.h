@@ -6,12 +6,12 @@ extern "C"{
 #define CHAR_BIT           8
 #define SHORT_BIT          16
 #define INT_BIT            32
-#define LONG_BIT           64
+#define LONG_BIT           (__SIZEOF_LONG__*CHAR_BIT)
 #define LONG_LONG_BIT      64
 #define CHAR_SIZE          1
 #define SHORT_SIZE         2
 #define INT_SIZE           4
-#define LONG_SIZE          8
+#define LONG_SIZE          __SIZEOF_LONG__
 #define LONG_LONG_SIZE     8
 #define CHAR_MIN           (-128)
 #define SHORT_MIN          (-32767-1)
@@ -84,17 +84,24 @@ extern "C"{
 #define INT8_MIN           CHAR_MIN
 #define INT16_MIN          SHORT_MIN
 #define INT32_MIN          INT_MIN
-#define INT64_MIN          LONG_MIN
+#define INT64_MIN          LONG_LONG_MIN
 #define INT8_MAX           CHAR_MAX
 #define INT16_MAX          SHORT_MAX
 #define INT32_MAX          INT_MAX
-#define INT64_MAX          LONG_MAX
+#define INT64_MAX          LONG_LONG_MAX
 #define UINT8_MAX          UNSIGNED_CHAR_MAX
 #define UINT16_MAX         UNSIGNED_SHORT_MAX
 #define UINT32_MAX         UNSIGNED_INT_MAX
-#define UINT64_MAX         UNSIGNED_LONG_MAX
+#define UINT64_MAX         ULONG_LONG_MAX
+#if WORD_SIZE == 4
+#define SIZE_MAX           UINT32_MAX
+#define SSIZE_MAX          INT32_MAX
+#elif WORD_SIZE == 8
 #define SIZE_MAX           UINT64_MAX
 #define SSIZE_MAX          INT64_MAX
+#else
+#error word size unknown
+#endif
 #ifndef _ASM_FILE
 #if defined(static_assert)
 static_assert(CHAR_SIZE      == sizeof(char),      "char size mismatch");

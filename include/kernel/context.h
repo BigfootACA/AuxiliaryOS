@@ -18,7 +18,7 @@ enum cpu_architecture{
 #endif
 #if defined(HAVE_cpu_architecture)&&defined(HAVE_uint64_t)&&defined(static_assert)
 struct cpu_context{
-	cpu_architecture arch:64;
+	uint64_t arch;
 	uint64_t size;
 	union{
 		char _pad[PAGE_SIZE/2-16];

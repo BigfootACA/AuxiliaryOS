@@ -23,13 +23,21 @@ typedef struct vm_area vm_area;
 typedef struct mm_struct mm_struct;
 
 // where a user process lives, the whole of the TTBR0 half
-#define VIRT_USER_START ULL(0x0000000000010000)
-#define VIRT_USER_END   (BITMASK(PHY_ADDR_BITS)+1)
+#define VIRT_USER_START UL(0x00010000)
+#if __SIZEOF_POINTER__ == 4
+#define VIRT_USER_END        UL(0x80000000)
+#define VIRT_USER_STACK_TOP  VIRT_USER_END
+#define VIRT_USER_MMAP_BASE  UL(0x40000000)
+#elif __SIZEOF_POINTER__ == 8
+#define VIRT_USER_END        (BITMASK(PHY_ADDR_BITS)+1)
 // the default stack sits just below the top of the user address space
 #define VIRT_USER_STACK_TOP  ULL(0x0000800000000000)
-#define VIRT_USER_STACK_SIZE SIZE_1MB
 // where mmap hands out addresses when the caller does not care
 #define VIRT_USER_MMAP_BASE  ULL(0x0000400000000000)
+#else
+#error unsupported word size
+#endif
+#define VIRT_USER_STACK_SIZE SIZE_1MB
 
 // region protection, matches the PROT_* a user passes to mmap
 #define VM_READ  BIT(0)

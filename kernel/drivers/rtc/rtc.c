@@ -65,7 +65,11 @@ int rtc_register(device*dev,rtc_read_fn read){
 int rtc_read_time(timespec*time){
 	rtc_state state;
 	uint64_t now,delta;
+	#if defined(HAVE_uint128_t)
 	uint128_t nsec;
+	#else
+	uint64_t nsec;
+	#endif
 	if(unlikely(!time))RET(EINVAL);
 	spinlock_lock(&rtc_lock);
 	state=rtc;
@@ -75,7 +79,11 @@ int rtc_read_time(timespec*time){
 	now=timer_read_tick();
 	if(unlikely(now<state.tick))return state.read(state.dev,time);
 	delta=now-state.tick;
+	#if defined(HAVE_uint128_t)
 	nsec=(uint128_t)(delta%state.freq)*1000000000ULL/state.freq;
+	#else
+	nsec=(delta%state.freq)*1000000000ULL/state.freq;
+	#endif
 	time->tv_sec=state.base.tv_sec+(time_t)(delta/state.freq);
 	time->tv_nsec=state.base.tv_nsec+(int64_t)nsec;
 	if(time->tv_nsec>=1000000000L){
