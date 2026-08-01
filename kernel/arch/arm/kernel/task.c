@@ -1,0 +1,54 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARM32 task context setup
+ *
+ */
+
+#define TAG "task"
+#include<assert.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<list.h>
+#include<context.h>
+#include<kernel/kernel.h>
+#include<kernel/context.h>
+#include<kernel/task.h>
+
+static_assert(offsetof(cpu_context,arm)==CTX_OFF_ARM,"cpu_context.arm offset mismatch");
+static_assert(offsetof(cpu_context,arm.r4)==CTX_OFF_R(4),"cpu_context.arm.r4 offset mismatch");
+static_assert(offsetof(cpu_context,arm.sp)==CTX_OFF_SP,"cpu_context.arm.sp offset mismatch");
+static_assert(offsetof(cpu_context,arm.lr)==CTX_OFF_LR,"cpu_context.arm.lr offset mismatch");
+static_assert(offsetof(cpu_context,arm.pc)==CTX_OFF_PC,"cpu_context.arm.pc offset mismatch");
+static_assert(offsetof(cpu_context,arm.cpsr)==CTX_OFF_CPSR,"cpu_context.arm.cpsr offset mismatch");
+
+void arch_task_init_context(cpu_context*ctx){
+	if(unlikely(!ctx))return;
+	memset(ctx,0,sizeof(cpu_context));
+	ctx->arch=ARCH_ARM;
+	ctx->size=sizeof(cpu_context_arm);
+}
+
+int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
+	uintn_t top;
+	(void)name;
+	(void)entry;
+	(void)arg;
+	if(unlikely(!task||!task->stack))RET(EINVAL);
+	if(unlikely(task->stack_len<PAGE_SIZE))RET(EINVAL);
+	arch_task_init_context(&task->ctx);
+	/* AAPCS32 requires the stack to be eight-byte aligned at an interface. */
+	top=(uintn_t)task->stack+task->stack_len;
+	task->ctx.arm.sp=round_down(top,8);
+	task->ctx.arm.lr=(uint32_t)(uintptr_t)task_entry_trampoline;
+	task->ctx.arm.fp=0;
+	return 0;
+}
