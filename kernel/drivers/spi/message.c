@@ -28,10 +28,14 @@ void spi_message_init(spi_message*message){
 }
 
 int spi_message_add_tail(spi_transfer*transfer,spi_message*message){
+	unsigned seen=0;
 	spi_transfer*it;
 	if(unlikely(!transfer||!message))RET(EINVAL);
 	if(unlikely(message->count>=SPI_MAX_TRANSFERS))RET(ENOSPC);
-	for(it=message->head;it;it=it->next)if(it==transfer)RET(EEXIST);
+	for(it=message->head;it;it=it->next){
+		if(unlikely(++seen>SPI_MAX_TRANSFERS))RET(ELOOP);
+		if(it==transfer)RET(EEXIST);
+	}
 	transfer->next=NULL;
 	if(message->tail)message->tail->next=transfer;
 	else message->head=transfer;
@@ -84,10 +88,13 @@ static int validate_message(spi_device*spi,spi_message*message){
 	spi_transfer*transfer,*tail=NULL;
 	if(unlikely(!spi||!spi->registered||!spi->controller||
 		!spi->controller->registered))return ENODEV;
+	if(unlikely(!spi->controller->ops||!spi->controller->ops->transfer_one))
+		return ENODEV;
+	if(unlikely(spi->chip_select>=spi->controller->num_chipselect))return EINVAL;
 	if(unlikely(!message||!message->head||!message->count||
 		message->count>SPI_MAX_TRANSFERS))return EINVAL;
-	if(unlikely(spi->mode&~SPI_MODE_MASK||
-		(spi->mode&~spi->controller->mode_bits)))return ENOTSUP;
+	if(unlikely(spi->mode&~SPI_MODE_MASK))return EINVAL;
+	if(unlikely(spi->mode&~spi->controller->mode_bits))return ENOTSUP;
 	for(transfer=message->head;transfer;transfer=transfer->next){
 		int r;
 		if(unlikely(++count>SPI_MAX_TRANSFERS))return ELOOP;
@@ -103,11 +110,15 @@ int spi_sync(spi_device*spi,spi_message*message){
 	bool prepared=false,cs_active=false;
 	spi_transfer*transfer;
 	spi_controller*ctlr;
-	if(unlikely((r=validate_message(spi,message))!=0))RET(r);
-	ctlr=spi->controller;
+	if(unlikely(!message))RET(EINVAL);
 	message->spi=spi;
 	message->actual_length=0;
 	message->status=0;
+	if(unlikely((r=validate_message(spi,message))!=0)){
+		message->status=r;
+		RET(r);
+	}
+	ctlr=spi->controller;
 	if(unlikely((r=mutex_lock(&ctlr->bus_lock))!=0))goto done;
 	if(ctlr->ops->prepare_message){
 		if(unlikely((r=ctlr->ops->prepare_message(ctlr,message))!=0))goto unlock;
