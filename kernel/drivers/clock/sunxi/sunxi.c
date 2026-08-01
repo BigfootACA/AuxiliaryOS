@@ -31,32 +31,28 @@ struct clk_sunxi_data{
 };
 
 static int clk_sunxi_get_rate(device*dev,uint64_t id,uint64_t*out){
-	struct clk_sunxi_data*data;
-	if(unlikely(!dev||!dev->driver))RET(EINVAL);
-	if(unlikely(!(data=dev->data)))RET(EINVAL);
-	if(id!=0)RET(ENOTSUP);
-	if(out)*out=data->rate;
-	return 0;
+	(void)id;
+	if(unlikely(!dev||!dev->driver||!dev->data))RET(EINVAL);
+	if(out)*out=0;
+	RET(ENOTSUP);
 }
 
 static const char*clk_sunxi_get_name(device*dev,uint64_t id){
-	struct clk_sunxi_data*data;
-	if(unlikely(!dev||!dev->driver))EPRET(EINVAL);
-	if(unlikely(!(data=dev->data)))EPRET(EINVAL);
-	if(id!=0)EPRET(ENOTSUP);
-	return data->name;
+	(void)id;
+	if(unlikely(!dev||!dev->driver||!dev->data))EPRET(EINVAL);
+	EPRET(ENOTSUP);
 }
 
 static int clk_sunxi_enable(device*dev,uint64_t id){
+	(void)id;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
-	if(id!=0)RET(ENOTSUP);
-	return 0;
+	RET(ENOTSUP);
 }
 
 static int clk_sunxi_disable(device*dev,uint64_t id){
+	(void)id;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
-	if(id!=0)RET(ENOTSUP);
-	return 0;
+	RET(ENOTSUP);
 }
 
 static int clk_sunxi_probe(device*dev){

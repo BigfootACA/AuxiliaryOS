@@ -28,6 +28,9 @@
 struct clk_fixed_data{
 	char*name;
 	uint32_t rate;
+	clk_fixed_rate fixed;
+	clk_hw*clock;
+	clk_provider provider;
 };
 
 static int clk_fixed_get_rate(device*dev,uint64_t id,uint64_t*out){
@@ -65,6 +68,17 @@ static int clk_fixed_probe(device*dev){
 	data->name=of_read_string(&dev->of,"clock-output-names",NULL);
 	if(!data->name)data->name=strdup(dev->id);
 	of_read_u32(&dev->of,"clock-frequency",&data->rate);
+	data->clock=clk_fixed_rate_init(&data->fixed,data->name,data->rate);
+	if(unlikely(!data->clock))return errno?:EINVAL;
+	CHKRET(clk_hw_register(data->clock));
+	data->provider.dev=dev;
+	data->provider.clocks=&data->clock;
+	data->provider.num_clocks=1;
+	data->provider.clock_cells=0;
+	if(unlikely(clk_provider_register(&data->provider)!=0)){
+		clk_hw_unregister(data->clock);
+		return errno?:EINVAL;
+	}
 	dev_info(
 		dev,"fixed clock %s rate %s",data->name,
 		readable_float_hz(buff,data->rate)

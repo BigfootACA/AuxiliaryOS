@@ -1,7 +1,26 @@
 #ifndef _KERNEL_DRIVER_CLOCK_H
 #define _KERNEL_DRIVER_CLOCK_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+
 typedef struct clock_driver clock_driver;
-#if defined(HAVE_bool)&&defined(HAVE_device)
+typedef struct clk clk;
+typedef struct clk_hw clk_hw;
+typedef struct clk_ops clk_ops;
+typedef struct clk_provider clk_provider;
+typedef struct clk_fixed_rate clk_fixed_rate;
+typedef struct clk_fixed_factor clk_fixed_factor;
+typedef struct clk_gate clk_gate;
+typedef struct clk_divider clk_divider;
+typedef struct clk_mux clk_mux;
+
+#define CLK_SET_RATE_PARENT BIT(0)
+#define CLK_DIVIDER_ONE_BASED BIT(1)
+#define CLK_DIVIDER_POWER_OF_TWO BIT(2)
+#define CLK_GATE_SET_TO_DISABLE BIT(3)
+
+#if defined(HAVE_bool)&&defined(HAVE_device)&&defined(HAVE_uint64_t)
 typedef int(*clock_enable)(device*dev,uint64_t id);
 typedef int(*clock_disable)(device*dev,uint64_t id);
 typedef int(*clock_get_rate)(device*dev,uint64_t id,uint64_t*out);
@@ -17,10 +36,110 @@ struct clock_driver{
 	clock_get_rate get_rate;
 	clock_set_rate set_rate;
 	clock_get_name get_name;
+	clock_lookup lookup;
 };
 #define HAVE_clock_driver
 #endif
-#if defined(HAVE_uint64_t)
+
+struct clk_ops{
+	int(*prepare)(clk_hw*hw);
+	void(*unprepare)(clk_hw*hw);
+	int(*enable)(clk_hw*hw);
+	void(*disable)(clk_hw*hw);
+	int(*is_enabled)(clk_hw*hw);
+	uint64_t(*recalc_rate)(clk_hw*hw,uint64_t parent_rate);
+	int64_t(*round_rate)(clk_hw*hw,uint64_t rate,uint64_t*parent_rate);
+	int(*set_rate)(clk_hw*hw,uint64_t rate,uint64_t parent_rate);
+	unsigned(*get_parent)(clk_hw*hw);
+	int(*set_parent)(clk_hw*hw,unsigned index);
+};
+
+struct clk_hw{
+	const char*name;
+	const clk_ops*ops;
+	clk_hw**parents;
+	unsigned num_parents;
+	unsigned flags;
+	unsigned prepare_count;
+	unsigned enable_count;
+	clk_provider*provider;
+	clk_hw*next;
+	clk_hw*parent_storage;
+	void*private;
+};
+
+struct clk{
+	clk_hw*hw;
+	device*consumer;
+	clk*next;
+};
+
+typedef clk_hw*(*clk_provider_xlate)(clk_provider*provider,const uint32_t*args,unsigned count);
+struct clk_provider{
+	device*dev;
+	clk_hw**clocks;
+	unsigned num_clocks;
+	unsigned clock_cells;
+	clk_provider_xlate xlate;
+	clk_provider*next;
+	bool registered;
+};
+
+struct clk_fixed_rate{
+	clk_hw hw;
+	uint64_t rate;
+};
+struct clk_fixed_factor{
+	clk_hw hw;
+	uint32_t mult;
+	uint32_t div;
+};
+struct clk_gate{
+	clk_hw hw;
+	volatile uint32_t*reg;
+	uint8_t bit;
+};
+struct clk_divider{
+	clk_hw hw;
+	volatile uint32_t*reg;
+	uint8_t shift;
+	uint8_t width;
+};
+struct clk_mux{
+	clk_hw hw;
+	volatile uint32_t*reg;
+	uint8_t shift;
+	uint8_t width;
+};
+
+extern int clk_hw_register(clk_hw*hw);
+extern int clk_hw_unregister(clk_hw*hw);
+extern int clk_provider_register(clk_provider*provider);
+extern int clk_provider_unregister(clk_provider*provider);
+extern clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
+extern clk*clk_get(device*consumer,const char*id);
+extern clk*clk_get_optional(device*consumer,const char*id);
+extern void clk_put(clk*clock);
+extern int clk_prepare(clk*clock);
+extern void clk_unprepare(clk*clock);
+extern int clk_enable(clk*clock);
+extern void clk_disable(clk*clock);
+extern int clk_prepare_enable(clk*clock);
+extern void clk_disable_unprepare(clk*clock);
+extern int clk_is_enabled(clk*clock);
+extern uint64_t clk_get_rate(clk*clock);
+extern int64_t clk_round_rate(clk*clock,uint64_t rate);
+extern int clk_set_rate(clk*clock,uint64_t rate);
+extern clk_hw*clk_get_parent(clk*clock);
+extern int clk_set_parent(clk*clock,clk_hw*parent);
+extern void*clk_get_private(clk*clock);
+extern clk_hw*clk_fixed_rate_init(clk_fixed_rate*fixed,const char*name,uint64_t rate);
+extern clk_hw*clk_fixed_factor_init(clk_fixed_factor*factor,const char*name,clk_hw*parent,uint32_t mult,uint32_t div,unsigned flags);
+extern clk_hw*clk_gate_init(clk_gate*gate,const char*name,clk_hw*parent,volatile uint32_t*reg,uint8_t bit,unsigned flags);
+extern clk_hw*clk_divider_init(clk_divider*divider,const char*name,clk_hw*parent,volatile uint32_t*reg,uint8_t shift,uint8_t width,unsigned flags);
+extern clk_hw*clk_mux_init(clk_mux*mux,const char*name,clk_hw**parents,unsigned num_parents,volatile uint32_t*reg,uint8_t shift,uint8_t width,unsigned flags);
+extern void clock_selftest(void);
+
 extern int clock_call_enable(device*dev,uint64_t id);
 extern int clock_call_enable_locked(device*dev,uint64_t id);
 extern int clock_call_disable(device*dev,uint64_t id);
@@ -30,5 +149,7 @@ extern int clock_call_get_rate_locked(device*dev,uint64_t id,uint64_t*out);
 extern int clock_call_set_rate(device*dev,uint64_t id,uint64_t in);
 extern int clock_call_set_rate_locked(device*dev,uint64_t id,uint64_t in);
 #endif
+#ifdef __cplusplus
+}
 #endif
 #endif
