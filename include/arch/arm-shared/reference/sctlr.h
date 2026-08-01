@@ -151,7 +151,7 @@ FUNC_RW_ELSS_SYSREG(sctlr,sctlr_data)
 		arm_write_sctlr_##_el(d);\
 		mem_barrier();\
 	}
-DECL_EL(el1,vmalle1)
+DECL_EL(el1,vmalle1is)
 DECL_EL(el2,alle2)
 DECL_EL(el3,alle3)
 FUNC_ELS(is_enabled_mmu,bool,false)
