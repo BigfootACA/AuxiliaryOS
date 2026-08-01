@@ -36,6 +36,7 @@ default-cxxflags := $(CXXFLAGS) \
 	-Wno-sign-compare \
 	-Wno-type-limits \
 	-Wno-unused-label \
+	-fno-exceptions -fno-rtti \
 	-fshort-wchar
 default-incs := $(INCS) \
 	-I$(O)/include \
