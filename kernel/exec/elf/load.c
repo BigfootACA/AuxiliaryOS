@@ -155,7 +155,8 @@ static int load_segment(
 	uint64_t memsz=(uint64_t)ph->p_memsz;
 	uint64_t vend;
 	uint64_t user_start=(uint64_t)VIRT_USER_START;
-	uint64_t stack_base=(uint64_t)VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
+	uint64_t image_limit=(uint64_t)VIRT_USER_STACK_TOP-
+		VIRT_USER_STACK_SIZE-PAGE_SIZE;
 	/*
 	 * Validate the address before anything else, including before the
 	 * empty-segment shortcut. The program break is derived from these
@@ -179,15 +180,15 @@ static int load_segment(
 		log_warn("segment at 0x%"FMT_H64" is below the user area",vaddr);
 		RET(ENOEXEC);
 	}
-	if(unlikely(vaddr>=stack_base||memsz>stack_base-vaddr)){
-		log_warn("segment at 0x%"FMT_H64" runs into the stack area",vaddr);
+	if(unlikely(vaddr>=image_limit||memsz>image_limit-vaddr)){
+		log_warn("segment at 0x%"FMT_H64" runs into the signal or stack area",vaddr);
 		RET(ENOEXEC);
 	}
+	// an empty segment is legal, but it neither maps memory nor sets brk
+	if(unlikely(memsz==0))return 0;
 	vend=vaddr+memsz;
 	end=round_up((uintn_t)vend,PAGE_SIZE);
 	if(brk&&end>*brk)*brk=end;
-	// an empty segment is legal, there is simply nothing to map
-	if(unlikely(memsz==0))return 0;
 	start=round_down((uintn_t)vaddr,PAGE_SIZE);
 	prot=phdr_prot(ph->p_flags);
 	/*
@@ -216,8 +217,9 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 	elf_ehdr eh;
 	elf_phdr*ph=NULL;
 	size_t file_size,phsize;
-	uint64_t phoff,entry_addr,stack_base;
+	uint64_t phoff,entry_addr,image_limit;
 	uintn_t brk=0;
+	bool entry_ok=false;
 	if(unlikely(!f||!mm||!entry))RET(EINVAL);
 	if(unlikely(f->type!=FILE_NORMAL))RET(EISDIR);
 	if(unlikely((r=file_get_size(f,&file_size))!=0))RET(r);
@@ -235,8 +237,12 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 		RET(ENOEXEC);
 	}
 	entry_addr=(uint64_t)eh.e_entry;
-	stack_base=(uint64_t)VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
-	if(unlikely(entry_addr<(uint64_t)VIRT_USER_START||entry_addr>=stack_base)){
+	image_limit=(uint64_t)VIRT_USER_STACK_TOP-
+		VIRT_USER_STACK_SIZE-PAGE_SIZE;
+	if(unlikely(
+		(entry_addr&3)!=0||
+		entry_addr<(uint64_t)VIRT_USER_START||entry_addr>=image_limit
+	)){
 		log_warn("entry point 0x%"FMT_H64" is outside the executable user area",entry_addr);
 		RET(ENOEXEC);
 	}
@@ -252,9 +258,19 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry){
 		if(ph[i].p_type!=PT_LOAD)continue;
 		// the break is updated inside, only for segments that validated
 		if(unlikely((r=load_segment(f,mm,&ph[i],file_size,&brk))!=0))goto done;
+		if(
+			has_bit(ph[i].p_flags,PF_X)&&
+			entry_addr>=(uint64_t)ph[i].p_vaddr&&
+			entry_addr<(uint64_t)ph[i].p_vaddr+(uint64_t)ph[i].p_filesz
+		)entry_ok=true;
 	}
 	if(unlikely(brk==0)){
 		log_warn("no loadable segments");
+		r=SETERR(ENOEXEC);
+		goto done;
+	}
+	if(unlikely(!entry_ok)){
+		log_warn("entry point is not in an executable file segment");
 		r=SETERR(ENOEXEC);
 		goto done;
 	}

@@ -19,7 +19,7 @@ extern "C"{
 
 #if defined(HAVE_file)&&defined(HAVE_mm_struct)&&defined(HAVE_uintn_t)
 /*
- * kernel/exec/elf/load.c: map every PT_LOAD segment of a static ELF64
+ * kernel/exec/elf/load.c: map every PT_LOAD segment of a native static ELF
  * executable into mm and report its entry point.
  */
 extern int elf_load(file*f,mm_struct*mm,uintn_t*entry);
