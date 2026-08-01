@@ -1,0 +1,121 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Block device filesystem operations
+ *
+ */
+
+#include<kernel/block.h>
+
+static int disk_open(file*fo,void*data){
+	gendisk*d=data;
+	if(unlikely(!fo||!d))RET(EINVAL);
+	if(unlikely((fo->flags&FILE_WRITE)&&d->read_only))RET(EROFS);
+	fo->private=d;
+	fo->pos=0;
+	return 0;
+}
+
+static int disk_get_size(file*fo,size_t*size){
+	gendisk*d=fo?fo->private:NULL;
+	if(unlikely(!d||!size))RET(EINVAL);
+	if(unlikely(d->capacity>SIZE_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+	*size=(size_t)d->capacity*BLOCK_SECTOR_SIZE;
+	return 0;
+}
+
+static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write){
+	gendisk*d=fo?fo->private:NULL;
+	size_t disk_size,total=0,chunk,off;
+	unsigned block;
+	char*bounce;
+	int r=0;
+	if(unlikely(!d||!buff||!done||fo->pos<0))RET(EINVAL);
+	*done=0;
+	if(unlikely((r=disk_get_size(fo,&disk_size))!=0))RET(r);
+	if((size_t)fo->pos>=disk_size||len==0)return 0;
+	len=MIN(len,disk_size-(size_t)fo->pos);
+	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+	if(unlikely(!(bounce=malloc(block))))RET(ENOMEM);
+	while(total<len){
+		uint64_t pos=(uint64_t)fo->pos+total;
+		sector_t sector;
+		off=(size_t)(pos%block);
+		sector=(pos-off)/BLOCK_SECTOR_SIZE;
+		chunk=MIN(len-total,(size_t)block-off);
+		if(off||chunk<block){
+			if(unlikely((r=blk_read(d,sector,bounce,block))!=0))break;
+			if(write){
+				memcpy(bounce+off,(char*)buff+total,chunk);
+				r=blk_write(d,sector,bounce,block);
+			}else memcpy((char*)buff+total,bounce+off,chunk);
+		}else if(write)r=blk_write(d,sector,(char*)buff+total,chunk);
+		else r=blk_read(d,sector,(char*)buff+total,chunk);
+		if(unlikely(r!=0))break;
+		total+=chunk;
+	}
+	free(bounce);
+	fo->pos+=(off_t)total;
+	*done=total;
+	return r;
+}
+
+static int disk_read(file*fo,void*buff,size_t len,size_t*done){
+	return disk_io(fo,buff,len,done,false);
+}
+
+static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
+	gendisk*d=fo?fo->private:NULL;
+	if(unlikely(d&&d->read_only))RET(EROFS);
+	return disk_io(fo,(void*)buff,len,done,true);
+}
+
+static int disk_ioctl(file*fo,uint64_t action,uint64_t value){
+	gendisk*d=fo?fo->private:NULL;
+	if(unlikely(!d))RET(EINVAL);
+	switch(action){
+		case BLKROGET:
+			if(unlikely(!value))RET(EFAULT);
+			*(int*)(uintptr_t)value=d->read_only;
+			return 0;
+		case BLKROSET:
+			if(unlikely(!value))RET(EFAULT);
+			d->read_only=*(int*)(uintptr_t)value!=0;
+			return 0;
+		case BLKSSZGET:
+			if(unlikely(!value))RET(EFAULT);
+			*(int*)(uintptr_t)value=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+			return 0;
+		case BLKGETSIZE64:
+			if(unlikely(!value))RET(EFAULT);
+			if(unlikely(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+			*(uint64_t*)(uintptr_t)value=d->capacity*BLOCK_SECTOR_SIZE;
+			return 0;
+		default:RET(ENOTTY);
+	}
+}
+
+static int disk_close(file*fo){
+	if(fo)fo->private=NULL;
+	return 0;
+}
+
+static const file_operations disk_fops={
+	.open=disk_open,
+	.close=disk_close,
+	.read=disk_read,
+	.write=disk_write,
+	.ioctl=disk_ioctl,
+	.get_size=disk_get_size,
+};
+
+int add_disk(gendisk*d){
+	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
+	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
+	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
+	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	return devfs_register(d->name,FILE_BLOCK,d->dev,S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d);
+}
