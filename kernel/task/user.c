@@ -7,13 +7,13 @@
  * Starting a user process
  *
  * A user task is an ordinary kernel task that happens to own an address
- * space and, once its kernel side has finished setting up, drops to EL0 and
- * never comes back. Everything after that point reaches the kernel through
- * the exception path.
+ * space and, once its kernel side has finished setting up, drops to user mode
+ * and never comes back. Everything after that point reaches the kernel
+ * through the exception path.
  *
  */
 
-// context.h first, it is what gives cpu_context its arm64 view
+// context.h first, it is what gives cpu_context its architecture view
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
@@ -30,6 +30,74 @@ typedef struct user_start_info{
 	char**argv;
 	char**envp;
 }user_start_info;
+
+static void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp){
+	#if defined(HAVE_cpu_context_aarch64)
+	memzero(&ctx->arm64,sizeof(ctx->arm64));
+	ctx->arm64.elr=entry;
+	ctx->arm64.sp=sp;
+	ctx->arm64.spsr=0;
+	#elif defined(HAVE_cpu_context_arm)
+	memzero(&ctx->arm,sizeof(ctx->arm));
+	ctx->arm.pc=(uint32_t)entry;
+	ctx->arm.sp=(uint32_t)sp;
+	ctx->arm.cpsr=ARM_CPSR_MODE_USR;
+	#endif
+}
+
+static void user_context_set_fork_result(cpu_context*ctx){
+	#if defined(HAVE_cpu_context_aarch64)
+	ctx->arm64.x0=0;
+	#elif defined(HAVE_cpu_context_arm)
+	ctx->arm.r0=0;
+	#endif
+}
+
+static void user_context_validate(task*t,cpu_context*ctx){
+	#if defined(HAVE_cpu_context_aarch64)
+	PANIC_IF(
+		ctx->arch!=ARCH_ARM64,
+		"forked child %"FMT_64" has a context for architecture %d",
+		t->pid,(int)ctx->arch
+	);
+	PANIC_IF(
+		(ctx->arm64.spsr&0xF)!=0,
+		"forked child %"FMT_64" would return to mode 0x%"FMT_H64", not EL0t",
+		t->pid,ctx->arm64.spsr&0xF
+	);
+	PANIC_IF(
+		ctx->arm64.elr<VIRT_USER_START||ctx->arm64.elr>=VIRT_USER_END,
+		"forked child %"FMT_64" would return to 0x%"FMT_H64", outside user space",
+		t->pid,ctx->arm64.elr
+	);
+	PANIC_IF(
+		ctx->arm64.sp<VIRT_USER_START||ctx->arm64.sp>=VIRT_USER_END,
+		"forked child %"FMT_64" would return with sp 0x%"FMT_H64", outside user space",
+		t->pid,ctx->arm64.sp
+	);
+	#elif defined(HAVE_cpu_context_arm)
+	PANIC_IF(
+		ctx->arch!=ARCH_ARM,
+		"forked child %"FMT_64" has a context for architecture %d",
+		t->pid,(int)ctx->arch
+	);
+	PANIC_IF(
+		(ctx->arm.cpsr&ARM_CPSR_MODE_MASK)!=ARM_CPSR_MODE_USR,
+		"forked child %"FMT_64" would return to ARM mode 0x%"FMT_H32,
+		t->pid,ctx->arm.cpsr&ARM_CPSR_MODE_MASK
+	);
+	PANIC_IF(
+		ctx->arm.pc<VIRT_USER_START||ctx->arm.pc>=VIRT_USER_END,
+		"forked child %"FMT_64" would return to 0x%"FMT_H32", outside user space",
+		t->pid,ctx->arm.pc
+	);
+	PANIC_IF(
+		ctx->arm.sp<VIRT_USER_START||ctx->arm.sp>=VIRT_USER_END,
+		"forked child %"FMT_64" would return with sp 0x%"FMT_H32", outside user space",
+		t->pid,ctx->arm.sp
+	);
+	#endif
+}
 
 static void free_strings(char**strings){
 	size_t i;
@@ -62,7 +130,7 @@ static void user_start_info_free(user_start_info*info){
 
 /*
  * Body of a user task, still running in the kernel. It builds the address
- * space, loads the image, and then leaves for EL0.
+ * space, loads the image, and then leaves for user mode.
  */
 static int user_task_entry(void*arg){
 	int r;
@@ -167,10 +235,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
 	/* The exec syscall returns into the new image, not to its old caller. */
-	memzero(&t->trap_ctx->arm64,sizeof(t->trap_ctx->arm64));
-	t->trap_ctx->arm64.elr=entry;
-	t->trap_ctx->arm64.sp=sp;
-	t->trap_ctx->arm64.spsr=0;
+	user_context_exec(t->trap_ctx,entry,sp);
 	mm_activate(mm);
 	mm_unref(old);
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,t->pid,path,entry);
@@ -224,46 +289,27 @@ int user_task_run(const char*name,const char*path){
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
- * when it called fork, with x0 already set to 0, so the child returns from
+ * when it called fork, with its return register already set to 0, so it returns
  * the syscall exactly as the parent does.
  */
 static int fork_child_entry(void*arg){
 	cpu_context ctx;
 	task*t=task_current();
 	if(unlikely(!arg))return -EINVAL;
-	// take a private copy so the heap block can go before we leave for EL0
+	// take a private copy so the heap block can go before we leave for user mode
 	memcpy(&ctx,arg,sizeof(ctx));
 	free(arg);
 	if(unlikely(!t||!t->mm))return -EINVAL;
 	/*
-	 * Everything below drops to EL0 with whatever this context says, so a
+	 * Everything below drops to user mode with whatever this context says, so a
 	 * corrupted one turns into an unexplained fault at some random address
 	 * with nothing to trace it back to. Check it while its provenance is
 	 * still obvious.
 	 */
-	PANIC_IF(
-		ctx.arch!=ARCH_ARM64,
-		"forked child %"FMT_64" has a context for architecture %d",
-		t->pid,(int)ctx.arch
-	);
-	PANIC_IF(
-		(ctx.arm64.spsr&0xF)!=0,
-		"forked child %"FMT_64" would return to mode 0x%"FMT_H64", not EL0t",
-		t->pid,ctx.arm64.spsr&0xF
-	);
-	PANIC_IF(
-		ctx.arm64.elr<VIRT_USER_START||ctx.arm64.elr>=VIRT_USER_END,
-		"forked child %"FMT_64" would return to 0x%"FMT_H64", outside user space",
-		t->pid,ctx.arm64.elr
-	);
-	PANIC_IF(
-		ctx.arm64.sp<VIRT_USER_START||ctx.arm64.sp>=VIRT_USER_END,
-		"forked child %"FMT_64" would return with sp 0x%"FMT_H64", outside user space",
-		t->pid,ctx.arm64.sp
-	);
+	user_context_validate(t,&ctx);
 	mm_activate(t->mm);
 	/*
-	 * This path returns to EL0 without going through trap_handler, so the
+	 * This path returns to user mode without going through trap_handler, so the
 	 * work that normally happens on the way out has to happen here: a
 	 * signal posted to the child before it ever ran would otherwise not be
 	 * delivered until its next trap.
@@ -285,14 +331,14 @@ intn_t task_fork(void){
 	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context)))))return -ENOMEM;
 	/*
 	 * Only the part the exception vector actually built is meaningful.
-	 * cpu_context is padded out to 2 KiB but the frame is 832 bytes, so
-	 * copying sizeof(cpu_context) used to read 1216 bytes off the end of
-	 * it, out of whatever sat above the trap frame on the kernel stack.
+	 * cpu_context is padded out to 2 KiB, but an exception frame contains only
+	 * its header and the active architecture's registers. Copying the padded
+	 * size would read beyond the frame into the kernel stack above it.
 	 */
 	memzero(saved,sizeof(cpu_context));
 	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
 	// this is what makes fork return 0 in the child and a pid in the parent
-	saved->arm64.x0=0;
+	user_context_set_fork_result(saved);
 	if(unlikely(!(mm=mm_clone(parent->mm)))){
 		mm_mem_free(saved);
 		return -ENOMEM;
