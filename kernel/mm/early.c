@@ -43,6 +43,7 @@
  */
 #define EARLY_MAGIC ULL(0x594C524145584D58)
 #define EARLY_ALIGN 16
+#define EARLY_BLOCK_SIZE 32
 
 typedef struct early_block early_block;
 struct early_block{
@@ -52,10 +53,13 @@ struct early_block{
 	// payload size, not counting this header
 	uint32_t size;
 	bool used;
-	uint8_t pad[3];
+	uint8_t pad[
+		EARLY_BLOCK_SIZE-sizeof(uint64_t)-
+		sizeof(early_block*)*2-sizeof(uint32_t)-sizeof(bool)
+	];
 }cdecl_attr_packed;
 
-static_assert(sizeof(early_block)==32,"early_block size mismatch");
+static_assert(sizeof(early_block)==EARLY_BLOCK_SIZE,"early_block size mismatch");
 static_assert(sizeof(early_block)%EARLY_ALIGN==0,"early_block alignment mismatch");
 
 static early_block*early_head=NULL;
@@ -77,7 +81,7 @@ void mm_early_init(void){
 	if(unlikely(early_head))return;
 	early_start=&setupheap_start;
 	early_end=&setupheap_end;
-	size=early_end-early_start;
+	size=(uintn_t)early_end-(uintn_t)early_start;
 	PANIC_IF(size<=sizeof(early_block)*4,"Early heap too small");
 	early_head=early_start;
 	memzero(early_head,sizeof(early_block));
@@ -104,7 +108,7 @@ void mm_early_reset(void){
 
 bool mm_early_owns(const void*ptr){
 	if(unlikely(!ptr||!early_head))return false;
-	return (void*)ptr>early_start&&(void*)ptr<early_end;
+	return (uintn_t)ptr>(uintn_t)early_start&&(uintn_t)ptr<(uintn_t)early_end;
 }
 
 size_t mm_early_used(void){
@@ -113,7 +117,7 @@ size_t mm_early_used(void){
 
 size_t mm_early_total(void){
 	if(unlikely(!early_head))return 0;
-	return early_end-early_start;
+	return (uintn_t)early_end-(uintn_t)early_start;
 }
 
 size_t mm_early_size_of(const void*ptr){
