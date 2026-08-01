@@ -24,7 +24,7 @@ typedef int(*font_get_bitmap_func)(font*font,uint64_t code,void**bitmap);
 struct font_desc{
 	const char*id;
 	uint8_t width,height;
-	font_encode encode:16;
+	uint16_t encode:16;
 	color_format format;
 	font_get_size_func get_size;
 	uint64_t code_min;
