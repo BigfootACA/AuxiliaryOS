@@ -41,6 +41,14 @@
 
 cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
 cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
+static int cpu_errno[PAGE_SIZE/sizeof(cpu*)];
+
+int*__errno_location(void){
+	cpu*c=cpu_get_current();
+	size_t index=c?c->index:0;
+	if(unlikely(index>=ARRAYLEN(cpu_errno)))index=0;
+	return &cpu_errno[index];
+}
 
 cpu*cpu_get_current(void){
 	return cpu_get_by_id(cpu_get_number(),cpus_virt_map);

@@ -17,8 +17,11 @@
 #include<stddef.h>
 #include<string.h>
 #include<limits.h>
+#include<list.h>
 #include<kernel/log.h>
 #include<kernel/boot.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
 #include<kernel/driver.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
@@ -38,6 +41,15 @@
 #include<kernel/task.h>
 #include<kernel/irq.h>
 #include<kernel/timer.h>
+#include<kernel/block.h>
+#include<kernel/mtd.h>
+#include<kernel/pci.h>
+#include<kernel/gpio.h>
+#include<kernel/i2c.h>
+#include<kernel/regulator.h>
+#include<kernel/virtio.h>
+#include<kernel/pmu.h>
+#include<kernel/driver/clock.h>
 #include<kernel/driver/cpu.h>
 #include<kernel/driver/display.h>
 #include<config.h>
@@ -87,6 +99,26 @@ static int kernel_init_task(void*arg){
 	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
 	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
+	if(cmdline_lookup("driver_selftest")>=0){
+		clock_selftest();
+		regulator_selftest();
+		gpio_pinctrl_selftest();
+		r=i2c_selftest();
+		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
+		else log_info("i2c self test passed");
+		r=mtd_selftest();
+		if(r)log_error("FAIL: mtd self test: %s",strerror(r));
+		else log_info("mtd self test passed");
+		block_selftest();
+		r=pci_selftest();
+		if(r)log_error("FAIL: PCI self test: %s",strerror(r));
+		r=virtio_selftest();
+		if(r)log_error("FAIL: VirtIO self test: %s",strerror(r));
+		else log_info("VirtIO self test passed");
+		r=pmu_selftest();
+		if(r&&r!=ENODEV&&r!=ENOTSUP)log_error("FAIL: PMU self test: %s",strerror(r));
+		else if(!r)log_info("PMU self test passed");
+	}
 	// and memtest=<size> to run the pattern tester over real memory
 	if(cmdline_lookup("memtest")>=0)memtest_main();
 	log_verb("root filesystem contents:");
@@ -200,6 +232,21 @@ void kernel_main(void){
 	// start all secondary cpu
 	cpus_start_all();
 
+	/*
+	 * Reserve PID 1 before any constructor or device probe can create a
+	 * worker. CPU startup must finish first because the secondary CPUs begin
+	 * using their per-CPU stacks there. The task stays queued until
+	 * sched_start(), after all boot-time services it consumes are initialized.
+	 */
+	init=task_create_kernel("kernel_main",kernel_init_task,NULL);
+	PANIC_IF(!init,"create kernel_main task failed: %s",strerr);
+	PANIC_IF(
+		task_get_pid(init)!=1,
+		"kernel_main received pid %"FMT_64", expected 1",task_get_pid(init)
+	);
+	PANIC_IF((r=task_start(init))!=0,
+		"start kernel_main task failed: %s",strerror(r));
+
 	// call all kernel constructor
 	initdata_run_constructor();
 
@@ -242,15 +289,6 @@ void kernel_main(void){
 	// create the idle task of this cpu and allow task switching
 	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);
 	sched_start();
-
-	// hand late initialization over to a real task
-	init=task_create_kernel("kernel_main",kernel_init_task,NULL);
-	PANIC_IF(!init,"create kernel_main task failed: %s",strerr);
-	PANIC_IF(
-		task_get_pid(init)!=1,
-		"kernel_main received pid %"FMT_64", expected 1",task_get_pid(init)
-	);
-	PANIC_IF((r=task_start(init))!=0,"start kernel_main task failed: %s",strerror(r));
 
 	// run tasks
 	kernel_runner(cpu_get_current());

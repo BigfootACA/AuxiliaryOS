@@ -14,6 +14,7 @@
 #   mm_selftest     buddy allocator, slab, vmalloc, address spaces
 #   fs_selftest     path resolution, mounts, tmpfs, cpio initramfs
 #   sched_selftest  scheduling, wait queues, joins, timed sleeps
+#   driver_selftest driver subsystem unit and integration checks
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #
 # The kernel_main PID 1 task always starts /init. Test boots ask init to launch
@@ -93,9 +94,13 @@ run_case(){
 		return
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $TOPDIR/initramfs.cpio"
-	timeout 90 "$QEMU" $MACHINE -smp "$cpus" \
+	if ! timeout 90 "$QEMU" $MACHINE -smp "$cpus" \
 		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
-		-append "$args" -serial "file:$log" >/dev/null 2>&1
+		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
+		echo "FAIL $name: qemu did not complete the boot"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
 
 	local problems suites bad_suites
 	# a panic or an unhandled exception fails the run outright
@@ -117,6 +122,11 @@ run_case(){
 	# a boot that produced no output at all did not get far enough to judge
 	if [ ! -s "$log" ];then
 		echo "FAIL $name: no output"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	if ! grep -aq 'Powering off' "$log";then
+		echo "FAIL $name: did not reach poweroff"
 		FAILURES=$((FAILURES+1))
 		return
 	fi
@@ -162,11 +172,17 @@ run_uefi_case(){
 	cp "$TOPDIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$TOPDIR/initramfs.cpio" "$esp/initramfs.cpio"
 	echo "$args" > "$esp/cmdline.txt"
-	# the firmware boots without a device tree, so ship the machine's own
-	"$QEMU" $MACHINE -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" >/dev/null 2>&1
-	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
-	if ! TMPDIR="$LOGDIR" timeout 180 "$QEMU" $MACHINE -smp 1 -m 512 \
+	# The firmware boots without a device tree, so ship the machine's own.
+	# Generate it with the same pflash setup as the real boot: QEMU omits
+	# firmware-owned devices (notably the PL061 power-button GPIO) in that
+	# configuration.
+	"$QEMU" $MACHINE -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" \
+		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
+		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
+		>/dev/null 2>&1
+	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
+	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" $MACHINE -smp 1 -m 512 \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw,media=disk \
@@ -229,7 +245,7 @@ say "booting..."
 # poweroff_after_test makes the kernel shut the machine down once init has
 # finished, so a run takes as long as the tests do rather than as long as the
 # timeout allows.
-ALL="mm_selftest fs_selftest sched_selftest poweroff_after_test"
+ALL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
 
 # every suite, at each cpu count, with the initramfs
 run_case "all-smp1"  1 yes "loglevel=6 $ALL"
@@ -290,6 +306,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
 	"fork creates a second process"
+expect_in "init" "$LOGDIR/verbose.log" \
+	'task 1 \(kernel_main\) started' \
+	"kernel_main remains the first non-idle task"
 expect_in "user" "$LOGDIR/all-smp1.log" \
 	'userspace init exited with 0' \
 	"the userspace init exits successfully"
@@ -305,6 +324,33 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'all clock self-tests passed' \
+	"the clock framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'regulator self test done: [0-9]+ passed, 0 failed' \
+	"the regulator framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'gpio/pinctrl self test done: [0-9]+ passed, 0 failed' \
+	"the GPIO and pinctrl selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'i2c self test passed' \
+	"the I2C framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'mtd self test passed' \
+	"the MTD framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'PCI self-test: all checks passed' \
+	"the PCI framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'block self test: [0-9]+ passed, 0 failed' \
+	"the block framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'VirtIO self-test: all checks passed' \
+	"the VirtIO framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'PMU self test passed' \
+	"the PMU selftest passes"
 expect_in "mm" "$LOGDIR/debug.log" \
 	'mem_map covers pfn' \
 	"the page allocator builds its frame map"
