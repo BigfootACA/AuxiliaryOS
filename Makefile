@@ -1,10 +1,15 @@
 O             ?= $(PWD)
 TOPDIR         = $(PWD)
 ARCH          ?= arm64
+ifeq ($(ARCH),arm)
+CROSS_COMPILE ?= arm-none-eabi-
+QEMU          ?= qemu-system-arm
+else
 CROSS_COMPILE ?= aarch64-linux-gnu-
+QEMU          ?= qemu-system-aarch64
+endif
 HOSTCC        ?= gcc
 HOSTCXX       ?= g++
-QEMU          ?= qemu-system-aarch64
 AS             = $(CROSS_COMPILE)as
 AR             = $(CROSS_COMPILE)ar
 CC             = $(CROSS_COMPILE)gcc
@@ -76,7 +81,7 @@ ifeq (,$(findstring -display,$(default-qemu-flags)))
 endif
 
 ifeq ($(CONFIG_USE_LIBGCC),y)
-	default-libs += $(shell $(CC) --print-libgcc-file-name)
+	default-libs += $(shell $(CC) $(default-ccflags) --print-libgcc-file-name)
 endif
 
 ifdef OPTIMIZE
@@ -108,7 +113,7 @@ $(O)/%.cpp.o: %.cpp $(O)/include/config.h
 	CMD="$(CXX) -MMD $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.S.o: %.S
+$(O)/%.S.o: %.S $(O)/utils/print-folder
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -124,7 +129,7 @@ $(O)/%.s.o: %.s
 	CMD="$(AS) -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.lds: %.lds.S
+$(O)/%.lds: %.lds.S $(O)/utils/print-folder
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
