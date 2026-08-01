@@ -204,12 +204,13 @@ int signal_raise(int sig,int code,uint64_t addr){
 /*
  * ---------------------------------------------------------------- the frame
  *
- * Everything below builds and takes apart the Linux aarch64 rt_sigframe. The
- * layout is an ABI contract: a program compiled against Linux headers reads
- * its ucontext with those offsets, so every one of them is asserted rather
- * than trusted.
+ * Everything below builds and takes apart the Linux rt_sigframe for the
+ * architecture being compiled. The layout is an ABI contract: a program
+ * compiled against Linux headers reads its ucontext with those offsets, so
+ * every one of them is asserted rather than trusted.
  */
 
+#if defined(HAVE_cpu_context_aarch64)
 struct sigcontext{
 	uint64_t fault_address;
 	uint64_t regs[31];
@@ -267,21 +268,88 @@ static_assert(offsetof(struct k_ucontext,uc_sigmask)==0x28,"uc_sigmask offset mi
 static_assert(offsetof(struct k_ucontext,uc_mcontext)==0xB0,"uc_mcontext offset mismatch");
 static_assert(sizeof(struct fpsimd_context)==528,"fpsimd_context size mismatch");
 
-/*
- * The signal trampoline page.
- *
- * arm64 Linux returns from a handler through a two instruction stub in the
- * vDSO. There is no vDSO here, so every address space gets one page of its
- * own holding the same two instructions, and x30 points at it when a handler
- * starts. A program that sets SA_RESTORER gets its own stub used instead,
- * which is the path AArch32 compatibility exists for.
- */
-#define SIGPAGE_ADDR (VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE-PAGE_SIZE)
+#define SIGNAL_FRAME_ALIGNMENT 16
 
 static const uint32_t sigtramp[]={
 	0xD2801168, // mov x8, #139  (rt_sigreturn)
 	0xD4000001, // svc #0
 };
+
+#elif defined(HAVE_cpu_context_arm)
+
+struct sigcontext{
+	uint32_t trap_no;
+	uint32_t error_code;
+	uint32_t oldmask;
+	union{
+		struct{
+			uint32_t arm_r0,arm_r1,arm_r2,arm_r3,arm_r4;
+			uint32_t arm_r5,arm_r6,arm_r7,arm_r8,arm_r9;
+			uint32_t arm_r10,arm_fp,arm_ip;
+		};
+		uint32_t regs[13];
+	};
+	uint32_t arm_sp;
+	uint32_t arm_lr;
+	uint32_t arm_pc;
+	uint32_t arm_cpsr;
+	uint32_t fault_address;
+};
+
+struct k_stack_t{
+	uint32_t ss_sp;
+	int32_t ss_flags;
+	uint32_t ss_size;
+};
+
+struct k_ucontext{
+	uint32_t uc_flags;
+	uint32_t uc_link;
+	struct k_stack_t uc_stack;
+	struct sigcontext uc_mcontext;
+	uint64_t uc_sigmask;
+	uint32_t uc_regspace[128] cdecl_attr(aligned(8));
+};
+
+struct rt_sigframe{
+	struct k_siginfo info;
+	struct k_ucontext uc;
+	uint32_t retcode[2];
+};
+
+static_assert(sizeof(struct k_siginfo)==128,"siginfo size mismatch");
+static_assert(offsetof(struct k_siginfo,fault.si_addr)==0x0C,"siginfo address offset mismatch");
+static_assert(sizeof(struct sigcontext)==84,"sigcontext size mismatch");
+static_assert(offsetof(struct sigcontext,arm_r0)==0x0C,"sigcontext r0 offset mismatch");
+static_assert(offsetof(struct sigcontext,arm_sp)==0x40,"sigcontext sp offset mismatch");
+static_assert(offsetof(struct sigcontext,arm_cpsr)==0x4C,"sigcontext cpsr offset mismatch");
+static_assert(sizeof(struct k_stack_t)==12,"stack_t size mismatch");
+static_assert(offsetof(struct k_ucontext,uc_mcontext)==0x14,"uc_mcontext offset mismatch");
+static_assert(offsetof(struct k_ucontext,uc_sigmask)==0x68,"uc_sigmask offset mismatch");
+static_assert(offsetof(struct k_ucontext,uc_regspace)==0x70,"uc_regspace offset mismatch");
+static_assert(sizeof(struct k_ucontext)==0x270,"ucontext size mismatch");
+static_assert(offsetof(struct rt_sigframe,uc)==0x80,"rt_sigframe ucontext offset mismatch");
+static_assert(offsetof(struct rt_sigframe,retcode)==0x2F0,"rt_sigframe retcode offset mismatch");
+static_assert(sizeof(struct rt_sigframe)==0x2F8,"rt_sigframe size mismatch");
+
+#define SIGNAL_FRAME_ALIGNMENT 8
+
+static const uint32_t sigtramp[]={
+	0xE3A0708B, // mov r7, #139  (rt_sigreturn)
+	0xEF000000, // svc #0
+};
+
+#endif
+
+/*
+ * The signal trampoline page.
+ *
+ * Linux returns from a handler through a small userspace stub. There is no
+ * vDSO here, so every address space gets one page of its own holding the two
+ * architecture-specific instructions. A program that sets SA_RESTORER gets
+ * its own stub used instead.
+ */
+#define SIGPAGE_ADDR (VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE-PAGE_SIZE)
 
 int signal_setup_mm(mm_struct*mm){
 	int r;
@@ -313,6 +381,7 @@ static int signal_next(signal_state*s){
 	return 0;
 }
 
+#if defined(HAVE_cpu_context_aarch64)
 /*
  * A pstate coming back from user memory cannot be trusted. Linux checks that
  * the mode is EL0t and that DAIF is clear and refuses the frame otherwise;
@@ -370,6 +439,97 @@ static void frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 	}
 }
 
+static bool signal_context_supported(cpu_context*ctx){
+	return ctx->arch==ARCH_ARM64;
+}
+
+static uintn_t signal_context_sp(cpu_context*ctx){
+	return (uintn_t)ctx->arm64.sp;
+}
+
+static void signal_context_enter(
+	cpu_context*ctx,uintn_t frame_addr,int sig,uint64_t handler,uintn_t ret
+){
+	ctx->arm64.sp=frame_addr;
+	ctx->arm64.elr=handler;
+	ctx->arm64.spsr=sanitise_pstate(ctx->arm64.spsr);
+	ctx->arm64.x0=(uint64_t)sig;
+	ctx->arm64.x1=frame_addr+offsetof(struct rt_sigframe,info);
+	ctx->arm64.x2=frame_addr+offsetof(struct rt_sigframe,uc);
+	ctx->arm64.lr=ret;
+}
+
+static intn_t signal_context_return_value(cpu_context*ctx){
+	return (intn_t)ctx->arm64.x0;
+}
+
+#elif defined(HAVE_cpu_context_arm)
+
+#define ARM_CPSR_E BIT(9)
+#define ARM_CPSR_J BIT(24)
+
+static uint32_t sanitise_cpsr(uint32_t cpsr){
+	/* User mode with asynchronous exceptions enabled; Jazelle/endian state off. */
+	cpsr&=~(ARM_CPSR_MODE_MASK|ARM_CPSR_AIF_MASK|ARM_CPSR_E|ARM_CPSR_J);
+	return cpsr|ARM_CPSR_MODE_USR;
+}
+
+static void frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
+	int i;
+	struct sigcontext*m=&f->uc.uc_mcontext;
+	cpu_context_arm*cpu=&ctx->arm;
+	f->uc.uc_sigmask=mask;
+	m->trap_no=cpu->vector;
+	m->error_code=cpu->fsr;
+	m->oldmask=(uint32_t)mask;
+	for(i=0;i<13;i++)m->regs[i]=cpu->gregs[i];
+	m->arm_sp=cpu->sp;
+	m->arm_lr=cpu->lr;
+	m->arm_pc=cpu->pc;
+	m->arm_cpsr=cpu->cpsr;
+	m->fault_address=cpu->far;
+}
+
+static void frame_restore(struct rt_sigframe*f,cpu_context*ctx){
+	int i;
+	struct sigcontext*m=&f->uc.uc_mcontext;
+	cpu_context_arm*cpu=&ctx->arm;
+	for(i=0;i<13;i++)cpu->gregs[i]=m->regs[i];
+	cpu->sp=m->arm_sp;
+	cpu->lr=m->arm_lr;
+	cpu->pc=m->arm_pc;
+	cpu->cpsr=sanitise_cpsr(m->arm_cpsr);
+}
+
+static bool signal_context_supported(cpu_context*ctx){
+	return ctx->arch==ARCH_ARM;
+}
+
+static uintn_t signal_context_sp(cpu_context*ctx){
+	return (uintn_t)ctx->arm.sp;
+}
+
+static void signal_context_enter(
+	cpu_context*ctx,uintn_t frame_addr,int sig,uint64_t handler,uintn_t ret
+){
+	uint32_t target=(uint32_t)handler;
+	ctx->arm.sp=(uint32_t)frame_addr;
+	ctx->arm.pc=target&~1U;
+	ctx->arm.cpsr=sanitise_cpsr(ctx->arm.cpsr);
+	if(target&1U)ctx->arm.cpsr|=ARM_CPSR_T;
+	else ctx->arm.cpsr&=~ARM_CPSR_T;
+	ctx->arm.r0=(uint32_t)sig;
+	ctx->arm.r1=(uint32_t)(frame_addr+offsetof(struct rt_sigframe,info));
+	ctx->arm.r2=(uint32_t)(frame_addr+offsetof(struct rt_sigframe,uc));
+	ctx->arm.lr=(uint32_t)ret;
+}
+
+static intn_t signal_context_return_value(cpu_context*ctx){
+	return (intn_t)(uintn_t)ctx->arm.r0;
+}
+
+#endif
+
 /*
  * Terminate the process because nothing caught the signal. The exit code
  * follows the shell convention of 128 plus the signal number, since there is
@@ -392,7 +552,9 @@ bool signal_deliver(cpu_context*ctx){
 	struct k_siginfo info;
 	signal_state*s;
 	task*t=task_current();
-	if(unlikely(!ctx||!t||!t->mm||!(s=t->signals)))return false;
+	if(unlikely(
+		!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)
+	))return false;
 	spinlock_lock(&s->lock);
 	if(!(sig=signal_next(s))){
 		spinlock_unlock(&s->lock);
@@ -425,9 +587,8 @@ bool signal_deliver(cpu_context*ctx){
 	s->blocked=newmask;
 	spinlock_unlock(&s->lock);
 	/*
-	 * The frame is built in kernel memory and copied out in one go. It is
-	 * about 4.7 KiB, far past what the build allows on the stack, so it
-	 * comes from the heap.
+	 * The frame is built in kernel memory and copied out in one go. Keep it
+	 * off the kernel stack: the AArch64 frame in particular is several KiB.
 	 */
 	if(unlikely(!(f=zalloc(sizeof(struct rt_sigframe))))){
 		log_error("cannot allocate a signal frame for %d",sig);
@@ -435,9 +596,12 @@ bool signal_deliver(cpu_context*ctx){
 	}
 	f->info=info;
 	frame_save(f,ctx,oldmask);
-	// the frame goes below the interrupted stack pointer, 16 byte aligned
-	sp=(uintn_t)ctx->arm64.sp;
-	frame_addr=round_down(sp-sizeof(struct rt_sigframe),16);
+	#if defined(HAVE_cpu_context_arm)
+	memcpy(f->retcode,sigtramp,sizeof(sigtramp));
+	#endif
+	// the frame goes below the interrupted stack pointer, ABI aligned
+	sp=signal_context_sp(ctx);
+	frame_addr=round_down(sp-sizeof(struct rt_sigframe),SIGNAL_FRAME_ALIGNMENT);
 	if(unlikely(mm_copy_to_user(
 		t->mm,frame_addr,f,sizeof(struct rt_sigframe)
 	)!=0)){
@@ -450,19 +614,11 @@ bool signal_deliver(cpu_context*ctx){
 		signal_terminate(SIGSEGV);
 	}
 	free(f);
-	/*
-	 * Enter the handler. x0/x1/x2 are the SA_SIGINFO argument list, which
-	 * a plain one argument handler simply ignores, and x30 is what the
-	 * handler returns through.
-	 */
-	ctx->arm64.sp=frame_addr;
-	ctx->arm64.elr=handler;
-	ctx->arm64.spsr=sanitise_pstate(ctx->arm64.spsr);
-	ctx->arm64.x0=(uint64_t)sig;
-	ctx->arm64.x1=frame_addr+offsetof(struct rt_sigframe,info);
-	ctx->arm64.x2=frame_addr+offsetof(struct rt_sigframe,uc);
-	ctx->arm64.lr=has_bit(flags,SA_RESTORER)&&restorer?
-		restorer:(uint64_t)SIGPAGE_ADDR;
+	/* Install the ABI argument registers and the handler return address. */
+	signal_context_enter(
+		ctx,frame_addr,sig,handler,
+		(uintn_t)(has_bit(flags,SA_RESTORER)&&restorer?restorer:SIGPAGE_ADDR)
+	);
 	return true;
 }
 
@@ -470,9 +626,9 @@ bool signal_deliver(cpu_context*ctx){
  * rt_sigreturn.
  *
  * Deliberately not registered through the normal syscall table: it has to
- * return the x0 it restored, and the dispatcher writes its return value into
- * x0 afterwards. Returning the restored value makes that store a no-op,
- * which is exactly how Linux handles the same problem.
+ * return the syscall-result register it restored, and the dispatcher writes
+ * its return value back into that same register afterwards. Returning the
+ * restored value makes that store a no-op, just as Linux does.
  */
 intn_t signal_sys_rt_sigreturn(void){
 	struct rt_sigframe*f;
@@ -481,9 +637,10 @@ intn_t signal_sys_rt_sigreturn(void){
 	intn_t ret;
 	task*t=task_current();
 	if(unlikely(!t||!t->mm||!(s=t->signals)||!t->trap_ctx))return -EFAULT;
-	sp=(uintn_t)t->trap_ctx->arm64.sp;
-	// the frame was placed 16 byte aligned, so a misaligned sp cannot be ours
-	if(unlikely(sp%16)){
+	if(unlikely(!signal_context_supported(t->trap_ctx)))return -EFAULT;
+	sp=signal_context_sp(t->trap_ctx);
+	// a stack pointer that violates the ABI alignment cannot name our frame
+	if(unlikely(sp%SIGNAL_FRAME_ALIGNMENT)){
 		log_warn("misaligned signal frame at 0x%"FMT_HN,sp);
 		signal_terminate(SIGSEGV);
 	}
@@ -500,7 +657,7 @@ intn_t signal_sys_rt_sigreturn(void){
 	// SIGKILL and SIGSTOP cannot be blocked, whatever the frame says
 	s->blocked=f->uc.uc_sigmask&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
 	spinlock_unlock(&s->lock);
-	ret=(intn_t)t->trap_ctx->arm64.x0;
+	ret=signal_context_return_value(t->trap_ctx);
 	free(f);
 	return ret;
 }
