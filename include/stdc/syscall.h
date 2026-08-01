@@ -10,7 +10,7 @@ extern "C"{
 #include<errno.h>
 extern intn_t syscall(intn_t no,...);
 header_func int is_linux(void){
-	return syscall(65536)==-ENOSYS;
+	return syscall(65536,0,0,0,0,0,0)==-ENOSYS;
 }
 #endif
 #ifdef __cplusplus
