@@ -176,9 +176,17 @@ static void*do_mmap(size_t len){
 static void test_basic(void){
 	char*prefix;
 	char*end;
+	int*error_slot;
 	long long number;
 	check(syscall(SYS_GETPID)>0,"getpid returns a pid");
 	check(syscall(999999)<0,"an unknown syscall fails");
+	error_slot=__errno_location();
+	check(
+		error_slot&&error_slot==__errno_location(),
+		"errno accessor returns stable storage"
+	);
+	if(error_slot)*error_slot=EIO;
+	check(error_slot&&errno==EIO,"errno macro uses the accessor storage");
 	prefix=strndup("left|right",4);
 	check(prefix&&!strcmp(prefix,"left"),"strndup terminates a truncated copy");
 	free(prefix);
