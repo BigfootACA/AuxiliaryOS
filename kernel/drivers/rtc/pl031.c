@@ -43,7 +43,7 @@ static int pl031_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(state=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res))RET(ENODEV);
 	if(unlikely(dev->res->length<sizeof(uint32_t)))RET(ERANGE);
-	state->base=(void*)dev->res->base;
+	state->base=(void*)(uintptr_t)dev->res->base;
 	r=rtc_register(dev,pl031_read);
 	if(unlikely(r!=0&&r!=EEXIST))return r;
 	dev_info(
