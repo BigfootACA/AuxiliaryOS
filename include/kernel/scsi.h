@@ -1,0 +1,133 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Synchronous SCSI midlayer
+ */
+
+#ifndef _KERNEL_SCSI_H
+#define _KERNEL_SCSI_H
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/block.h>
+#include<kernel/driver.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define SCSI_MAX_CDB_SIZE 16
+#define SCSI_SENSE_SIZE 32
+#define SCSI_DISK_MAJOR 8
+#define SCSI_MAX_TARGETS 256
+#define SCSI_MAX_LUNS 8
+
+#define SCSI_OP_TEST_UNIT_READY     0x00
+#define SCSI_OP_REQUEST_SENSE       0x03
+#define SCSI_OP_INQUIRY             0x12
+#define SCSI_OP_READ_CAPACITY_10    0x25
+#define SCSI_OP_READ_10             0x28
+#define SCSI_OP_WRITE_10            0x2a
+#define SCSI_OP_SYNCHRONIZE_CACHE   0x35
+#define SCSI_OP_READ_16             0x88
+#define SCSI_OP_WRITE_16            0x8a
+#define SCSI_OP_SERVICE_ACTION_IN   0x9e
+#define SCSI_SAI_READ_CAPACITY_16   0x10
+
+#define SCSI_TYPE_DISK 0x00
+#define SCSI_TYPE_TAPE 0x01
+#define SCSI_TYPE_ROM  0x05
+#define SCSI_TYPE_NO_DEVICE 0x1f
+
+typedef struct scsi_host scsi_host;
+typedef struct scsi_device scsi_device;
+typedef struct scsi_command scsi_command;
+typedef struct scsi_host_template scsi_host_template;
+
+typedef enum scsi_data_direction{
+	SCSI_DATA_NONE,
+	SCSI_DATA_TO_DEVICE,
+	SCSI_DATA_FROM_DEVICE,
+}scsi_data_direction;
+
+struct scsi_command{
+	scsi_device*device;
+	uint8_t cdb[SCSI_MAX_CDB_SIZE];
+	unsigned cdb_len;
+	void*data;
+	size_t data_len;
+	size_t resid;
+	scsi_data_direction direction;
+	uint8_t sense[SCSI_SENSE_SIZE];
+	size_t sense_len;
+	int result;
+};
+
+struct scsi_host_template{
+	const char*name;
+	int(*queuecommand)(scsi_command*command);
+	int(*host_reset)(scsi_host*host);
+};
+
+struct scsi_host{
+	const scsi_host_template*template;
+	device*dev;
+	void*hostdata;
+	unsigned host_no;
+	unsigned max_id;
+	unsigned max_lun;
+	unsigned max_sectors;
+	unsigned device_count;
+	mutex lock;
+	mutex scan_lock;
+	bool registered;
+	bool online;
+	bool allocated;
+	scsi_device*devices;
+	scsi_host*next;
+};
+
+struct scsi_device{
+	scsi_host*host;
+	unsigned target;
+	unsigned lun;
+	uint8_t type;
+	bool removable;
+	bool write_protected;
+	bool online;
+	char vendor[9];
+	char model[17];
+	char revision[5];
+	uint64_t logical_blocks;
+	uint32_t sector_size;
+	request_queue queue;
+	gendisk disk;
+	void*private;
+	scsi_device*next;
+};
+
+extern scsi_host*scsi_host_alloc(const scsi_host_template*template,size_t private_size);
+extern void scsi_host_free(scsi_host*host);
+extern int scsi_add_host(scsi_host*host,device*dev);
+extern void scsi_remove_host(scsi_host*host);
+extern int scsi_scan_host(scsi_host*host);
+extern int scsi_scan_target(scsi_host*host,unsigned target,unsigned lun,scsi_device**out);
+extern scsi_device*scsi_device_lookup(scsi_host*host,unsigned target,unsigned lun);
+
+extern int scsi_execute(scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense);
+extern int scsi_test_unit_ready(scsi_device*device);
+extern int scsi_inquiry(scsi_device*device,void*data,size_t length);
+extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
+extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);
+extern int scsi_write_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,const void*data);
+extern int scsi_synchronize_cache(scsi_device*device);
+extern int scsi_selftest(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
