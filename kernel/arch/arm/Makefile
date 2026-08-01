@@ -22,4 +22,14 @@ default-ccflags += -mfpu=vfpv4
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=32
 default-ccflags += -fPIC
+
+# The GCC/BFD LTO link drops ARM EABI helpers from thin archives.
+# Keep optimization enabled, but emit regular ARM32 C/C++ objects.
+ifdef OPTIMIZE
+ifneq ($(OPTIMIZE),0)
+default-cflags += -fno-lto
+default-cxxflags += -fno-lto
+endif
+endif
+
 CONFIG_USE_LIBGCC=y
