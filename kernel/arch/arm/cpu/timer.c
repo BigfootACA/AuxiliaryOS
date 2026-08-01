@@ -49,7 +49,8 @@ uint64_t timer_read_milliseconds(void){
 	if(!arm_timer_initialized)return 0;
 	uint64_t freq=timer_read_freq();
 	if(freq<=0)return 0;
-	return (uint64_t)((uint128_t)timer_read_tick()*1000/freq);
+	uint64_t tick=timer_read_tick();
+	return (tick/freq)*1000+(tick%freq)*1000/freq;
 }
 
 bool timer_read_timespec(timespec*ts){
@@ -60,9 +61,7 @@ bool timer_read_timespec(timespec*ts){
 	if(freq<=0)return 0;
 	uint64_t tick=timer_read_tick();
 	ts->tv_sec=(time_t)(tick/freq);
-	ts->tv_nsec=(int64_t)(
-		(uint128_t)(tick%freq)*1000000000ULL/freq
-	);
+	ts->tv_nsec=(int64_t)((tick%freq)*1000000000ULL/freq);
 	return true;
 }
 
