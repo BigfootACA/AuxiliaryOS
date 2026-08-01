@@ -182,7 +182,7 @@ static int geni_probe(device*dev){
 		RET(EINVAL);
 	dev_info(
 		dev,
-		"%s at 0x%"FMT_HN" (0x%"FMT_HN")",
+		"%s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		*(const char**)dev->of.match->data,
 		dev->res->real,port->io.base
 	);

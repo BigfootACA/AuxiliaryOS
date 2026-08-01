@@ -53,9 +53,9 @@ static int ramoops_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<PAGE_SIZE))RET(ERANGE);
-	port->buf=(void*)dev->res->base;
+	port->buf=(void*)(uintptr_t)dev->res->base;
 	dev_info(
-		dev,"RAM Oops at 0x%"FMT_HN" (0x%"FMT_HN")",
+		dev,"RAM Oops at 0x%"FMT_H64" (0x%"FMT_HN")",
 		dev->res->real,(uintn_t)port->buf
 	);
 	RET(0);

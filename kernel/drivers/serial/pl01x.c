@@ -148,7 +148,7 @@ static int pl01x_probe(device*dev){
 	}
 	dev_info(
 		dev,
-		"%s at 0x%"FMT_HN" (0x%"FMT_HN") with %d-bit mode",
+		"%s at 0x%"FMT_H64" (0x%"FMT_HN") with %d-bit mode",
 		*(const char**)dev->of.match->data,
 		dev->res->real,port->io.base,port->mem32?32:8
 	);
