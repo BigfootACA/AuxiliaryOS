@@ -464,7 +464,7 @@ static int map_level(
 		while((*len)>0&&virt_level_index(*virt,level)==index){
 			r=map_level(next,virt,phys,len,template,level+1);
 			if(likely(r==0))continue;
-			if(update)mmu_free_tbl(next);
+			if(update)mmu_free_tbl_rec(next,level+1);
 			return r;
 		}
 		if(update)mmu_item_set_next_tbl(desc,level,next);
