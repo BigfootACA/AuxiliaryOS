@@ -135,6 +135,9 @@ static int kernel_init_task(void*arg){
 		r=virtio_selftest();
 		if(r)log_error("FAIL: VirtIO self test: %s",strerror(r));
 		else log_info("VirtIO self test passed");
+		r=virtio_aux_selftest();
+		if(r)log_error("FAIL: VirtIO auxiliary self test: %s",strerror(r));
+		else log_info("VirtIO auxiliary self test passed");
 		r=pmu_selftest();
 		if(r&&r!=ENODEV&&r!=ENOTSUP)log_error("FAIL: PMU self test: %s",strerror(r));
 		else if(!r)log_info("PMU self test passed");
