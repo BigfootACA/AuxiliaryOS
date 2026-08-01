@@ -45,6 +45,7 @@
 #include<kernel/mtd.h>
 #include<kernel/pci.h>
 #include<kernel/gpio.h>
+#include<kernel/input.h>
 #include<kernel/i2c.h>
 #include<kernel/spi.h>
 #include<kernel/regulator.h>
@@ -104,6 +105,9 @@ static int kernel_init_task(void*arg){
 		clock_selftest();
 		regulator_selftest();
 		gpio_pinctrl_selftest();
+		r=input_selftest();
+		if(r)log_error("FAIL: input self test: %s",strerror(r));
+		else log_info("input self test passed");
 		r=i2c_selftest();
 		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
 		else log_info("i2c self test passed");

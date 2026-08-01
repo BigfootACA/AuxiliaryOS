@@ -1,0 +1,209 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Generic input framework self tests
+ */
+
+#define TAG "input-test"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/log.h>
+#include<kernel/input.h>
+
+#define TEST_DEVICES 5
+
+typedef struct handler_state{
+	unsigned connects;
+	unsigned disconnects;
+	unsigned events;
+	unsigned last_type;
+	unsigned last_code;
+	int last_value;
+	input_device_kind match_kind;
+}handler_state;
+
+static size_t passed,failed;
+
+static void check(bool ok,const char*what){
+	if(ok)passed++,log_debug("pass: %s",what);
+	else failed++,log_error("FAIL: %s",what);
+}
+
+static bool test_match(input_dev*dev,void*data){
+	handler_state*state=data;
+	return state->match_kind==INPUT_DEVICE_GENERIC||dev->kind==state->match_kind;
+}
+
+static int test_connect(input_dev*dev,void*data){
+	handler_state*state=data;
+	(void)dev;
+	state->connects++;
+	return 0;
+}
+
+static void test_disconnect(input_dev*dev,void*data){
+	handler_state*state=data;
+	(void)dev;
+	state->disconnects++;
+}
+
+static void test_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	handler_state*state=data;
+	(void)dev;
+	state->events++;
+	state->last_type=type,state->last_code=code,state->last_value=value;
+}
+
+static int fail_connect(input_dev*dev,void*data){
+	(void)dev,(void)data;
+	return EIO;
+}
+
+static int configure_devices(input_dev*devs){
+	int r;
+	devs[0]=(input_dev){
+		.name="input-test-keyboard",.kind=INPUT_DEVICE_KEYBOARD,
+		.id={.bustype=BUS_USB,.vendor=0x1234,.product=1},
+	};
+	if((r=input_set_capability(&devs[0],EV_KEY,KEY_A))!=0)return r;
+	if((r=input_set_capability(&devs[0],EV_MSC,MSC_SCAN))!=0)return r;
+	if((r=input_set_capability(&devs[0],EV_LED,LED_CAPSL))!=0)return r;
+	devs[1]=(input_dev){
+		.name="input-test-mouse",.kind=INPUT_DEVICE_MOUSE,
+		.properties=INPUT_PROP_POINTER,.id={.bustype=BUS_USB,.product=2},
+	};
+	if((r=input_set_capability(&devs[1],EV_KEY,BTN_LEFT))!=0)return r;
+	if((r=input_set_capability(&devs[1],EV_REL,REL_X))!=0)return r;
+	if((r=input_set_capability(&devs[1],EV_REL,REL_Y))!=0)return r;
+	if((r=input_set_capability(&devs[1],EV_REL,REL_WHEEL))!=0)return r;
+	devs[2]=(input_dev){
+		.name="input-test-touchpad",.kind=INPUT_DEVICE_TOUCHPAD,
+		.properties=INPUT_PROP_POINTER|INPUT_PROP_BUTTONPAD,
+		.id={.bustype=BUS_I2C,.product=3},
+	};
+	if((r=input_set_capability(&devs[2],EV_KEY,BTN_TOUCH))!=0)return r;
+	if((r=input_set_abs_params(&devs[2],ABS_X,0,1000,2,0,10))!=0)return r;
+	if((r=input_set_abs_params(&devs[2],ABS_Y,0,600,2,0,10))!=0)return r;
+	if((r=input_set_abs_params(&devs[2],ABS_PRESSURE,0,255,0,0,1))!=0)return r;
+	devs[3]=(input_dev){
+		.name="input-test-touchscreen",.kind=INPUT_DEVICE_TOUCHSCREEN,
+		.properties=INPUT_PROP_DIRECT,.id={.bustype=BUS_I2C,.product=4},
+	};
+	if((r=input_set_capability(&devs[3],EV_KEY,BTN_TOUCH))!=0)return r;
+	if((r=input_set_abs_params(&devs[3],ABS_X,0,1920,0,0,20))!=0)return r;
+	if((r=input_set_abs_params(&devs[3],ABS_Y,0,1080,0,0,20))!=0)return r;
+	devs[4]=(input_dev){
+		.name="input-test-buttons",.kind=INPUT_DEVICE_BUTTONS,
+		.id={.bustype=BUS_HOST,.product=5},
+	};
+	if((r=input_set_capability(&devs[4],EV_KEY,KEY_VOLUMEUP))!=0)return r;
+	return input_set_capability(&devs[4],EV_SW,SW_LID);
+}
+
+int input_selftest(void){
+	input_handler all_handler,touch_handler,bad_handler;
+	handler_state all_state,touch_state;
+	input_event_data*events;
+	input_dev*devs;
+	size_t count;
+	unsigned i,base_connects;
+	int r;
+	passed=failed=0;
+	if(unlikely(!(devs=zalloc(sizeof(*devs)*TEST_DEVICES))||
+		!(events=zalloc(sizeof(*events)*INPUT_EVENT_QUEUE_LEN)))){
+		free(devs),free(events);
+		RET(ENOMEM);
+	}
+	memzero(&all_state,sizeof(all_state)),memzero(&touch_state,sizeof(touch_state));
+	all_state.match_kind=INPUT_DEVICE_GENERIC;
+	touch_state.match_kind=INPUT_DEVICE_TOUCHSCREEN;
+	all_handler=(input_handler){
+		.match=test_match,.connect=test_connect,.disconnect=test_disconnect,
+		.event=test_event,.data=&all_state,
+	};
+	touch_handler=(input_handler){
+		.match=test_match,.connect=test_connect,.disconnect=test_disconnect,
+		.event=test_event,.data=&touch_state,
+	};
+	bad_handler=(input_handler){
+		.match=test_match,.connect=fail_connect,.event=test_event,.data=&touch_state,
+	};
+	log_info("=== input self test start ===");
+	check(configure_devices(devs)==0,"configure five input device classes");
+	check(input_set_abs_params(&devs[2],ABS_X,10,0,0,0,0)==EINVAL,
+		"reject an invalid absolute axis range");
+	check(input_register_handler(&all_handler)==0,"register a handler before devices");
+	base_connects=all_state.connects;
+	for(i=0;i<TEST_DEVICES;i++){
+		r=input_register_device(&devs[i]);
+		if(r)break;
+	}
+	check(i==TEST_DEVICES,"register keyboard, mouse, touch and button devices");
+	check(all_state.connects==base_connects+TEST_DEVICES,
+		"connect a handler to keyboard, mouse, touch and buttons");
+	check(input_find_device(devs[1].name)==&devs[1],"find a registered input device");
+	check(input_register_device(&devs[1])==EEXIST,"reject duplicate device registration");
+	input_report_msc(&devs[0],MSC_SCAN,0x04);
+	input_report_key(&devs[0],KEY_A,true);
+	input_report_key(&devs[0],KEY_A,false);
+	input_sync(&devs[0]);
+	count=input_fetch_events(&devs[0],events,INPUT_EVENT_QUEUE_LEN);
+	check(count==4&&events[0].type==EV_MSC&&events[1].code==KEY_A&&
+		events[2].value==0&&events[3].type==EV_SYN,
+		"queue a keyboard scan, key transition and sync frame");
+	input_report_rel(&devs[1],REL_X,12);
+	input_report_rel(&devs[1],REL_Y,-7);
+	input_report_rel(&devs[1],REL_WHEEL,1);
+	input_report_key(&devs[1],BTN_LEFT,true);
+	input_sync(&devs[1]);
+	count=input_fetch_events(&devs[1],events,INPUT_EVENT_QUEUE_LEN);
+	check(count==5&&events[0].value==12&&events[1].value== -7&&
+		events[3].code==BTN_LEFT,"report mouse motion, wheel and button events");
+	input_report_abs(&devs[2],ABS_X,1200);
+	input_report_abs(&devs[2],ABS_Y,300);
+	input_report_abs(&devs[2],ABS_PRESSURE,80);
+	input_report_key(&devs[2],BTN_TOUCH,true);
+	input_sync(&devs[2]);
+	count=input_fetch_events(&devs[2],events,INPUT_EVENT_QUEUE_LEN);
+	check(count==5&&events[0].value==1000&&devs[2].absinfo[ABS_X].value==1000,
+		"clamp and queue touchpad coordinates and pressure");
+	check(input_register_handler(&touch_handler)==0&&touch_state.connects==1,
+		"connect a touchscreen handler after device registration");
+	input_report_abs(&devs[3],ABS_X,960);
+	input_report_abs(&devs[3],ABS_Y,540);
+	input_report_key(&devs[3],BTN_TOUCH,true);
+	input_sync(&devs[3]);
+	check(touch_state.events==4&&touch_state.last_type==EV_SYN,
+		"dispatch touchscreen coordinates only to a matching handler");
+	input_report_key(&devs[4],KEY_VOLUMEUP,true);
+	input_report_switch(&devs[4],SW_LID,true);
+	input_sync(&devs[4]);
+	count=input_fetch_events(&devs[4],events,INPUT_EVENT_QUEUE_LEN);
+	check(count==3&&events[0].code==KEY_VOLUMEUP&&events[1].type==EV_SW,
+		"report physical button and switch state");
+	input_flush_events(&devs[1]);
+	for(i=0;i<INPUT_EVENT_QUEUE_LEN+1;i++)input_report_rel(&devs[1],REL_X,(int)i+1);
+	count=input_fetch_events(&devs[1],events,INPUT_EVENT_QUEUE_LEN);
+	check(count==INPUT_EVENT_QUEUE_LEN&&devs[1].dropped_events==1&&
+		events[0].value==2&&events[count-1].value==(int)INPUT_EVENT_QUEUE_LEN+1,
+		"bound an overflowing event queue and preserve newest events");
+	check(input_register_handler(&bad_handler)==EIO&&!bad_handler.registered,
+		"roll back a handler whose connect callback fails");
+	check(input_unregister_handler(&touch_handler)==0&&touch_state.disconnects>=1,
+		"disconnect a device-specific handler");
+	for(i=0;i<TEST_DEVICES;i++)input_unregister_device(&devs[i]);
+	check(all_state.disconnects==TEST_DEVICES,"disconnect handlers during device teardown");
+	check(input_unregister_handler(&all_handler)==0,"unregister the remaining handler");
+	check(input_find_device(devs[1].name)==NULL,"remove devices from the registry");
+	log_info("=== input self test done: %zu passed, %zu failed ===",passed,failed);
+	free(events),free(devs);
+	return failed?EIO:0;
+}

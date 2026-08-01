@@ -334,6 +334,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'gpio/pinctrl self test done: [0-9]+ passed, 0 failed' \
 	"the GPIO and pinctrl selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'input self test passed' \
+	"the input framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'i2c self test passed' \
 	"the I2C framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
