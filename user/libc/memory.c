@@ -37,7 +37,7 @@ struct block{
 	 * thing back. NULL for an ordinary block.
 	 */
 	block*host;
-};
+}cdecl_attr(aligned(HEAP_ALIGN));
 
 /*
  * The header has to be a whole number of alignment units, otherwise every
