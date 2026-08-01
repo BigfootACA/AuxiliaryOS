@@ -21,15 +21,6 @@
 #include<kernel/context.h>
 #include<kernel/debugging.h>
 
-bool platform_valid_address(
-	uintn_t addr,
-	size_t len,
-	mode_t mode cdecl_attr_unused
-){
-	uintn_t max=1UL<<sizeof(uint32_t);
-	return addr<max&&addr+len<max;
-}
-
 typedef struct stack_frame stack_frame;
 struct stack_frame{
 	union{
