@@ -52,7 +52,7 @@ int setsid_main(int argc,char**argv){
 }
 
 static int redirect_stdin(void){
-	int fd=open("/dev/null",O_RDONLY);
+	int fd=open("/dev/null",O_WRONLY);
 	if(fd<0){perror_msg("/dev/null");return -1;}
 	if(dup2(fd,0)<0){perror_msg(NULL);if(fd>2)close(fd);return -1;}
 	if(fd>2)close(fd);

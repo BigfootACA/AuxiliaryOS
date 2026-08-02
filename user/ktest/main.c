@@ -2993,7 +2993,10 @@ static void test_toolbox_wrapper_arguments(void){
 		"grep -F 'Usage: timeout' /tmp/tbox-wrapper/timeout.help >/dev/null || exit 13; "
 		"setsid --wait true || exit 14; "
 		"timeout --verbose 0 true || exit 15; "
-		"timeout -- 0 true || exit 16";
+		"timeout -- 0 true || exit 16; "
+		"cat </dev/null || exit 17; "
+		"if nohup cat >/tmp/tbox-wrapper/nohup-cat.out "
+		"2>/tmp/tbox-wrapper/nohup-cat.err; then exit 18; fi";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-wrapper",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

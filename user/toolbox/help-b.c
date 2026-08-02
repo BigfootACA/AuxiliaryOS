@@ -138,7 +138,8 @@ const toolbox_help toolbox_help_b[]={
 	},{
 		"nohup","[--] COMMAND [ARGUMENT]...",
 		"Run a command with hangups ignored.",NULL,
-		"Terminal input uses /dev/null. Terminal output is appended to nohup.out or\n"
+		"Terminal input uses an unreadable /dev/null descriptor. Terminal output is\n"
+		"appended to nohup.out or\n"
 		"$HOME/nohup.out, and terminal standard error follows standard output.\n"
 		"Status is 125 for a nohup failure, 126 for an unexecutable command, and 127\n"
 		"when COMMAND is not found; otherwise COMMAND's status is returned."
