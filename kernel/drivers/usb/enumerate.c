@@ -75,24 +75,33 @@ static int assign_address(usb_device*udev){
 	return r;
 }
 
-static int fetch_configuration(usb_device*udev){
+static int fetch_configurations(usb_device*udev){
 	usb_config_descriptor header;
-	uint8_t*raw=NULL;
-	size_t actual,total;
-	int r;
-	memzero(&header,sizeof(header));
-	r=usb_get_descriptor(udev,USB_DT_CONFIG,0,&header,sizeof(header),&actual);
-	if(r)return r;
-	if(actual!=sizeof(header)||header.bLength<sizeof(header)||
-		header.bDescriptorType!=USB_DT_CONFIG)return EPROTO;
-	total=usb_get_le16(&header.wTotalLength);
-	if(total<sizeof(header)||total>USB_MAX_CONFIG_SIZE)return EPROTO;
-	if(unlikely(!(raw=malloc(total))))return ENOMEM;
-	r=usb_get_descriptor(udev,USB_DT_CONFIG,0,raw,total,&actual);
-	if(!r&&actual!=total)r=EPROTO;
-	if(!r)r=usb_parse_configuration(udev,raw,total);
-	free(raw);
-	return r;
+	uint8_t*raw=NULL,*grown;
+	size_t actual,total,length=0;
+	int r=0;
+	for(unsigned index=0;index<udev->descriptor.bNumConfigurations;index++){
+		memzero(&header,sizeof(header));
+		r=usb_get_descriptor(udev,USB_DT_CONFIG,(uint8_t)index,&header,
+			sizeof(header),&actual);
+		if(r)goto fail;
+		if(actual!=sizeof(header)||header.bLength<sizeof(header)||
+		   header.bDescriptorType!=USB_DT_CONFIG){r=EPROTO;goto fail;}
+		total=usb_get_le16(&header.wTotalLength);
+		if(total<sizeof(header)||total>USB_MAX_CONFIG_SIZE||
+		   total>SIZE_MAX-length){r=EPROTO;goto fail;}
+		if(unlikely(!(grown=realloc(raw,length+total)))){r=ENOMEM;goto fail;}
+		raw=grown;
+		r=usb_get_descriptor(udev,USB_DT_CONFIG,(uint8_t)index,raw+length,
+			total,&actual);
+		if(r)goto fail;
+		if(actual!=total){r=EPROTO;goto fail;}
+		if(!index&&(r=usb_parse_configuration(udev,raw,total))!=0)goto fail;
+		length+=total;
+	}
+	udev->raw_configurations=raw,udev->raw_configurations_length=length;
+	return 0;
+	fail:free(raw);return r;
 }
 
 int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,
@@ -110,7 +119,7 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,
 	if((r=reset_port_device(hcd,udev))!=0)goto fail;
 	if((r=fetch_device_descriptor(udev))!=0)goto fail;
 	if((r=assign_address(udev))!=0)goto fail;
-	if((r=fetch_configuration(udev))!=0)goto fail_reset;
+	if((r=fetch_configurations(udev))!=0)goto fail_reset;
 	if((r=usb_set_configuration(udev,udev->config.bConfigurationValue))!=0)
 		goto fail_reset;
 	if((r=usb_register_device(udev))!=0)goto fail_reset;

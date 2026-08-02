@@ -23,6 +23,7 @@
 #include<kernel/sync.h>
 #include<kernel/driver.h>
 #include<kernel/usb.h>
+#include"usb-internal.h"
 
 void usb_init_urb(usb_urb*urb){
 	if(urb)memzero(urb,sizeof(*urb));
@@ -180,6 +181,22 @@ int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,
 	return r;
 }
 
+int usb_reset_device(usb_device*udev){
+	usb_hcd*hcd;
+	int r;
+	if(unlikely(!udev||!udev->registered||!udev->bus||
+	   !(hcd=udev->bus->hcd)||!udev->bus->registered||!hcd->started))RET(ENODEV);
+	if(unlikely(!hcd->ops||!hcd->ops->reset_device))RET(ENOTSUP);
+	if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))return r;
+	if(unlikely(!udev->registered||!udev->bus->registered||!hcd->started))r=ENODEV;
+	else{
+		r=hcd->ops->reset_device(hcd,udev);
+		if(r<0)r=-r;
+	}
+	mutex_unlock(&hcd->io_lock);
+	return r;
+}
+
 int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,
 	void*data,size_t len,size_t*actual
 ){
@@ -188,12 +205,66 @@ int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,
 		data,len,actual);
 }
 
+static int usb_find_raw_configuration(usb_device*udev,uint8_t value,
+	const uint8_t**data,size_t*length
+){
+	size_t offset=0,total;
+	if(unlikely(!udev||!data||!length))RET(EINVAL);
+	while(offset<udev->raw_configurations_length){
+		const usb_config_descriptor*config;
+		if(udev->raw_configurations_length-offset<sizeof(*config))RET(EPROTO);
+		config=(const void*)(udev->raw_configurations+offset);
+		total=usb_get_le16(&config->wTotalLength);
+		if(config->bLength<sizeof(*config)||config->bDescriptorType!=USB_DT_CONFIG||
+		   total<config->bLength||total>udev->raw_configurations_length-offset)
+			RET(EPROTO);
+		if(config->bConfigurationValue==value){
+			*data=(const uint8_t*)config,*length=total;
+			return 0;
+		}
+		offset+=total;
+	}
+	RET(EINVAL);
+}
+
 int usb_set_configuration(usb_device*udev,uint8_t configuration){
+	usb_device replacement={0};
+	const uint8_t*raw=NULL;
+	size_t length=0;
+	uint8_t previous;
 	int r;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
-	if(configuration&&configuration!=udev->config.bConfigurationValue)RET(EINVAL);
+	if(configuration&&configuration!=udev->config.bConfigurationValue){
+		CHKRET(usb_find_raw_configuration(udev,configuration,&raw,&length));
+		CHKRET(usb_parse_configuration(&replacement,raw,length));
+	}
+	previous=udev->configuration_value;
 	r=usb_control_msg(udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
 		USB_REQ_SET_CONFIGURATION,configuration,0,NULL,0,NULL);
-	if(!r)udev->configuration_value=configuration;
-	return r;
+	if(r){
+		usb_release_configuration(&replacement);
+		return r;
+	}
+	if(raw&&(r=usb_replace_configuration(udev,&replacement))!=0){
+		(void)usb_control_msg(udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
+			USB_REQ_SET_CONFIGURATION,previous,0,NULL,0,NULL);
+		usb_release_configuration(&replacement);
+		return r;
+	}
+	udev->configuration_value=configuration;
+	if(configuration)for(unsigned i=0;i<udev->num_interfaces;i++){
+		udev->interfaces[i].cur_altsetting=
+			usb_find_altsetting(&udev->interfaces[i],0);
+		if(udev->registered)usb_bind_interface(&udev->interfaces[i]);
+	}
+	return 0;
+}
+
+int usb_clear_halt(usb_device*udev,uint8_t endpoint){
+	if(unlikely(!udev||!udev->registered||
+	   (endpoint&~(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK))))RET(EINVAL);
+	if(unlikely(!udev->configuration_value))RET(ESRCH);
+	if(unlikely(!usb_find_endpoint(udev,endpoint)))RET(ENOENT);
+	return usb_control_msg(udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_ENDPOINT,
+		USB_REQ_CLEAR_FEATURE,USB_ENDPOINT_HALT,endpoint,NULL,0,NULL);
 }

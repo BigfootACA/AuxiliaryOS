@@ -18,7 +18,9 @@
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<list.h>
+#include<kernel/kernel.h>
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
@@ -31,7 +33,6 @@ static usb_hcd*hcds;
 static usb_device*devices;
 static usb_interface*interfaces;
 static usb_driver*drivers;
-static int next_busnum;
 
 static bool id_matches(usb_interface*interface,const usb_device_id*id){
 	usb_device_descriptor*d=&interface->udev->descriptor;
@@ -70,7 +71,9 @@ int usb_bind_interface(usb_interface*interface){
 	usb_driver*driver;
 	int r;
 	spinlock_lock(&usb_lock);
-	if(!interface->registered||interface->driver||interface->probing){
+	if(!interface->registered||!interface->udev->configuration_value||
+	   interface->driver||interface->claim_owner||
+	   interface->probing){
 		spinlock_unlock(&usb_lock);
 		return 0;
 	}
@@ -86,6 +89,121 @@ int usb_bind_interface(usb_interface*interface){
 	spinlock_lock(&usb_lock);
 	interface->probing=false;
 	if(r||!driver->registered)interface->driver=NULL,interface->id=NULL;
+	spinlock_unlock(&usb_lock);
+	return r;
+}
+
+int usb_disconnect_interface(usb_interface*interface){
+	usb_driver*driver;
+	if(unlikely(!interface))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if(!interface->registered){spinlock_unlock(&usb_lock);RET(ENODEV);}
+	if(interface->claim_owner||interface->probing){
+		spinlock_unlock(&usb_lock);RET(EBUSY);
+	}
+	if(!(driver=interface->driver)){spinlock_unlock(&usb_lock);RET(ENODATA);}
+	interface->driver=NULL,interface->id=NULL,interface->probing=true;
+	spinlock_unlock(&usb_lock);
+	if(driver->disconnect)driver->disconnect(interface);
+	spinlock_lock(&usb_lock);
+	interface->probing=false;
+	spinlock_unlock(&usb_lock);
+	return 0;
+}
+
+int usb_disconnect_claim_interface(usb_interface*interface,void*owner,
+	bool if_driver,bool except_driver,const char*name,size_t name_length
+){
+	usb_driver*driver;
+	if(unlikely(!interface||!owner||!name))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if(!interface->registered){spinlock_unlock(&usb_lock);RET(ENODEV);}
+	if(interface->claim_owner){
+		int r=interface->claim_owner==owner?0:EBUSY;
+		spinlock_unlock(&usb_lock);
+		return r;
+	}
+	if(interface->probing){spinlock_unlock(&usb_lock);RET(EBUSY);}
+	driver=interface->driver;
+	if(driver&&((if_driver&&strncmp(name,driver->name,name_length)!=0)||
+	   (except_driver&&strncmp(name,driver->name,name_length)==0))){
+		spinlock_unlock(&usb_lock);RET(EBUSY);
+	}
+	interface->claim_owner=owner;
+	if(driver)
+		interface->driver=NULL,interface->id=NULL,interface->probing=true;
+	spinlock_unlock(&usb_lock);
+	if(driver&&driver->disconnect)driver->disconnect(interface);
+	if(driver){
+		spinlock_lock(&usb_lock);
+		interface->probing=false;
+		spinlock_unlock(&usb_lock);
+	}
+	return 0;
+}
+
+int usb_replace_configuration(usb_device*udev,usb_device*replacement){
+	usb_config_descriptor config;
+	usb_interface**at;
+	usb_interface*interfaces_value;
+	uint8_t*blob;
+	size_t length;
+	unsigned count;
+	if(unlikely(!udev||!replacement||!replacement->interfaces||
+	   !replacement->num_interfaces))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if(!udev->registered){spinlock_unlock(&usb_lock);RET(ENODEV);}
+	for(unsigned i=0;i<udev->num_interfaces;i++){
+		usb_interface*interface=&udev->interfaces[i];
+		if(interface->driver||interface->claim_owner||interface->probing){
+			spinlock_unlock(&usb_lock);
+			RET(EBUSY);
+		}
+	}
+	for(unsigned i=0;i<udev->num_interfaces;i++){
+		usb_interface*interface=&udev->interfaces[i];
+		for(at=&interfaces;*at&&*at!=interface;at=&(*at)->next);
+		if(*at)*at=interface->next;
+		interface->next=NULL,interface->registered=false;
+	}
+	config=udev->config,udev->config=replacement->config;
+	replacement->config=config;
+	blob=udev->config_blob,udev->config_blob=replacement->config_blob;
+	replacement->config_blob=blob;
+	length=udev->config_length,udev->config_length=replacement->config_length;
+	replacement->config_length=length;
+	interfaces_value=udev->interfaces,udev->interfaces=replacement->interfaces;
+	replacement->interfaces=interfaces_value;
+	count=udev->num_interfaces,udev->num_interfaces=replacement->num_interfaces;
+	replacement->num_interfaces=count;
+	for(unsigned i=0;i<udev->num_interfaces;i++){
+		usb_interface*interface=&udev->interfaces[i];
+		interface->udev=udev,interface->registered=true;
+		interface->next=interfaces,interfaces=interface;
+	}
+	spinlock_unlock(&usb_lock);
+	usb_release_parsed_configuration(replacement);
+	return 0;
+}
+
+int usb_claim_interface(usb_interface*interface,void*owner){
+	int r=0;
+	if(unlikely(!interface||!owner))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if(!interface->registered)r=ENODEV;
+	else if(interface->driver||
+	        (interface->claim_owner&&interface->claim_owner!=owner))r=EBUSY;
+	else interface->claim_owner=owner;
+	spinlock_unlock(&usb_lock);
+	return r;
+}
+
+int usb_release_interface_claim(usb_interface*interface,void*owner){
+	int r=0;
+	if(unlikely(!interface||!owner))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if(interface->claim_owner!=owner)r=EINVAL;
+	else interface->claim_owner=NULL;
 	spinlock_unlock(&usb_lock);
 	return r;
 }
@@ -122,15 +240,42 @@ usb_device*usb_alloc_device(usb_bus*bus,usb_device*parent,unsigned port,
 	if(unlikely(!(udev=zalloc(sizeof(*udev)))))EPRET(ENOMEM);
 	strlcpy(udev->name,"usb-device",sizeof(udev->name));
 	udev->bus=bus,udev->parent=parent,udev->port=port,udev->speed=speed;
-	udev->allocated=true,udev->enumerating=true;
+	udev->users=1,udev->allocated=true,udev->enumerating=true;
 	return udev;
+}
+
+usb_device*usb_get_device(usb_device*udev){
+	if(unlikely(!udev))return NULL;
+	spinlock_lock(&usb_lock);
+	if(!udev->users){
+		spinlock_unlock(&usb_lock);
+		return NULL;
+	}
+	udev->users++;
+	spinlock_unlock(&usb_lock);
+	return udev;
+}
+
+void usb_put_device(usb_device*udev){
+	bool release=false,allocated=false;
+	if(unlikely(!udev))return;
+	spinlock_lock(&usb_lock);
+	if(WARN_ON(!udev->users)){
+		spinlock_unlock(&usb_lock);
+		return;
+	}
+	if(!--udev->users)release=true,allocated=udev->allocated;
+	spinlock_unlock(&usb_lock);
+	if(!release)return;
+	usb_release_configuration(udev);
+	if(allocated)free(udev);
 }
 
 void usb_free_device(usb_device*udev){
 	if(!udev||udev->registered)return;
 	usb_release_address(udev);
-	usb_release_configuration(udev);
-	if(udev->allocated)free(udev);
+	if(udev->users)usb_put_device(udev);
+	else usb_release_configuration(udev);
 }
 
 usb_device*usb_find_device(usb_bus*bus,uint8_t address){
@@ -142,9 +287,26 @@ usb_device*usb_find_device(usb_bus*bus,uint8_t address){
 	return found;
 }
 
+usb_device*usb_get_device_by_devt(dev_t dev){
+	unsigned busnum=(unsigned)minor(dev)/128+1;
+	unsigned address=(unsigned)minor(dev)%128+1;
+	usb_device*udev,*found=NULL;
+	if(major(dev)!=189||busnum>=USB_MAX_BUSES||address>USB_MAX_ADDRESS)return NULL;
+	spinlock_lock(&usb_lock);
+	for(udev=devices;udev;udev=udev->next)if(udev->registered&&
+	   !udev->unregistering&&
+	   (unsigned)udev->bus->busnum==busnum&&udev->address==address){
+		udev->users++,found=udev;
+		break;
+	}
+	spinlock_unlock(&usb_lock);
+	return found;
+}
+
 int usb_register_device(usb_device*udev){
-	usb_device*it;
+	usb_device*it,**at;
 	unsigned n;
+	int r;
 	if(unlikely(!udev||!udev->bus||!udev->bus->registered||!udev->address||
 		udev->address>USB_MAX_ADDRESS||!udev->interfaces||!udev->num_interfaces))
 		RET(EINVAL);
@@ -163,12 +325,27 @@ int usb_register_device(usb_device*udev){
 		udev->bus->address_map[udev->address/64]|=BIT(udev->address%64);
 		udev->address_reserved=true;
 	}
+	if(!udev->users)udev->users=1;
 	udev->next=devices,devices=udev,udev->registered=true,udev->enumerating=false;
 	for(n=0;n<udev->num_interfaces;n++){
 		usb_interface*interface=&udev->interfaces[n];
 		interface->next=interfaces,interfaces=interface,interface->registered=true;
 	}
 	spinlock_unlock(&usb_lock);
+	if(unlikely((r=usbdev_register_device(udev))!=0)){
+		spinlock_lock(&usb_lock);
+		for(at=&devices;*at&&*at!=udev;at=&(*at)->next);
+		if(*at)*at=udev->next;
+		udev->next=NULL,udev->registered=false,udev->enumerating=true;
+		for(n=0;n<udev->num_interfaces;n++){
+			usb_interface*interface=&udev->interfaces[n],**pos;
+			for(pos=&interfaces;*pos&&*pos!=interface;pos=&(*pos)->next);
+			if(*pos)*pos=interface->next;
+			interface->next=NULL,interface->registered=false;
+		}
+		spinlock_unlock(&usb_lock);
+		return r;
+	}
 	for(n=0;n<udev->num_interfaces;n++)usb_bind_interface(&udev->interfaces[n]);
 	return 0;
 }
@@ -176,19 +353,34 @@ int usb_register_device(usb_device*udev){
 int usb_unregister_device(usb_device*udev){
 	usb_device**at;
 	unsigned n;
-	bool allocated;
+	int r;
 	if(unlikely(!udev))RET(EINVAL);
 	spinlock_lock(&usb_lock);
 	for(at=&devices;*at&&*at!=udev;at=&(*at)->next);
-	if(!*at){spinlock_unlock(&usb_lock);RET(ENOENT);}
+	if(!*at||udev->unregistering){spinlock_unlock(&usb_lock);RET(ENOENT);}
+	udev->unregistering=true;
+	spinlock_unlock(&usb_lock);
+	if(unlikely((r=usbdev_unregister_device(udev))!=0)){
+		spinlock_lock(&usb_lock);
+		udev->unregistering=false;
+		spinlock_unlock(&usb_lock);
+		return r;
+	}
+	spinlock_lock(&usb_lock);
+	for(at=&devices;*at&&*at!=udev;at=&(*at)->next);
+	if(!*at){
+		udev->unregistering=false;
+		spinlock_unlock(&usb_lock);
+		RET(ENOENT);
+	}
 	*at=udev->next,udev->next=NULL,udev->registered=false;
+	udev->unregistering=false;
 	for(n=0;n<udev->num_interfaces;n++){
 		usb_interface*interface=&udev->interfaces[n],**pos;
 		for(pos=&interfaces;*pos&&*pos!=interface;pos=&(*pos)->next);
 		if(*pos)*pos=interface->next;
 		interface->next=NULL,interface->registered=false;
 	}
-	allocated=udev->allocated;
 	spinlock_unlock(&usb_lock);
 	for(n=0;n<udev->num_interfaces;n++){
 		usb_interface*interface=&udev->interfaces[n];
@@ -197,8 +389,7 @@ int usb_unregister_device(usb_device*udev){
 		if(driver&&driver->disconnect)driver->disconnect(interface);
 	}
 	usb_release_address(udev);
-	usb_release_configuration(udev);
-	if(allocated)free(udev);
+	usb_put_device(udev);
 	return 0;
 }
 
@@ -237,7 +428,7 @@ int usb_unregister_driver(usb_driver*driver){
 
 int usb_register_hcd(usb_hcd*hcd){
 	usb_hcd*it;
-	int r;
+	int busnum,r;
 	if(unlikely(!hcd||!hcd->bus.name[0]||!hcd->ops||!hcd->ops->submit_urb))
 		RET(EINVAL);
 	if(hcd->bus.registered)RET(EALREADY);
@@ -248,7 +439,7 @@ int usb_register_hcd(usb_hcd*hcd){
 	if(hcd->ops->start&&(r=hcd->ops->start(hcd))!=0){hcd->bus.hcd=NULL;return r;}
 	hcd->started=true;
 	spinlock_lock(&usb_lock);
-	for(it=hcds;it;it=it->next)if(it==hcd||(hcd->bus.busnum>=0&&
+	for(it=hcds;it;it=it->next)if(it==hcd||(hcd->bus.busnum>0&&
 		it->bus.busnum==hcd->bus.busnum))break;
 	if(it){
 		spinlock_unlock(&usb_lock);
@@ -256,8 +447,24 @@ int usb_register_hcd(usb_hcd*hcd){
 		hcd->started=false,hcd->bus.hcd=NULL;
 		RET(EEXIST);
 	}
-	if(hcd->bus.busnum<0)hcd->bus.busnum=next_busnum++;
-	else if(hcd->bus.busnum>=next_busnum)next_busnum=hcd->bus.busnum+1;
+	if(hcd->bus.busnum<=0){
+		for(busnum=1;busnum<USB_MAX_BUSES;busnum++){
+			for(it=hcds;it&&it->bus.busnum!=busnum;it=it->next);
+			if(!it)break;
+		}
+		if(busnum>=USB_MAX_BUSES){
+			spinlock_unlock(&usb_lock);
+			if(hcd->ops->stop)hcd->ops->stop(hcd);
+			hcd->started=false,hcd->bus.hcd=NULL;
+			RET(ENOSPC);
+		}
+		hcd->bus.busnum=busnum;
+	}else if(hcd->bus.busnum>=USB_MAX_BUSES){
+		spinlock_unlock(&usb_lock);
+		if(hcd->ops->stop)hcd->ops->stop(hcd);
+		hcd->started=false,hcd->bus.hcd=NULL;
+		RET(EINVAL);
+	}
 	hcd->bus.hcd=hcd,hcd->bus.registered=true;
 	hcd->next=hcds,hcds=hcd;
 	spinlock_unlock(&usb_lock);

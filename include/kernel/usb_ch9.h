@@ -46,6 +46,8 @@ extern "C"{
 #define USB_REQ_SET_INTERFACE       0x0b
 #define USB_REQ_SYNCH_FRAME         0x0c
 
+#define USB_ENDPOINT_HALT           0x00
+
 #define USB_DT_DEVICE               0x01
 #define USB_DT_CONFIG               0x02
 #define USB_DT_STRING               0x03

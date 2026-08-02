@@ -31,6 +31,7 @@ extern "C"{
 
 #define USB_NAME_SIZE 64
 #define USB_MAX_ADDRESS 127
+#define USB_MAX_BUSES 64
 #define USB_MAX_INTERFACES 32
 #define USB_MAX_ALTSETTINGS 16
 #define USB_MAX_ENDPOINTS 32
@@ -80,6 +81,7 @@ enum usb_speed{
 	USB_SPEED_LOW,
 	USB_SPEED_FULL,
 	USB_SPEED_HIGH,
+	USB_SPEED_WIRELESS,
 	USB_SPEED_SUPER,
 	USB_SPEED_SUPER_PLUS,
 };
@@ -113,6 +115,7 @@ struct usb_interface{
 	usb_host_interface*cur_altsetting;
 	usb_driver*driver;
 	const usb_device_id*id;
+	void*claim_owner;
 	void*data;
 	usb_interface*next;
 	bool registered;
@@ -130,12 +133,16 @@ struct usb_device{
 	usb_config_descriptor config;
 	uint8_t*config_blob;
 	size_t config_length;
+	uint8_t*raw_configurations;
+	size_t raw_configurations_length;
 	usb_interface*interfaces;
 	unsigned num_interfaces;
 	uint8_t configuration_value;
 	void*data;
 	usb_device*next;
+	unsigned users;
 	bool registered;
+	bool unregistering;
 	bool enumerating;
 	bool address_reserved;
 	bool allocated;
@@ -216,11 +223,15 @@ extern int usb_unregister_hcd(usb_hcd*hcd);
 extern usb_device*usb_alloc_device(usb_bus*bus,usb_device*parent,
 	unsigned port,usb_speed speed);
 extern void usb_free_device(usb_device*udev);
+extern usb_device*usb_get_device(usb_device*udev);
+extern void usb_put_device(usb_device*udev);
 extern int usb_register_device(usb_device*udev);
 extern int usb_unregister_device(usb_device*udev);
 extern usb_device*usb_find_device(usb_bus*bus,uint8_t address);
 extern int usb_register_driver(usb_driver*driver);
 extern int usb_unregister_driver(usb_driver*driver);
+extern int usb_claim_interface(usb_interface*interface,void*owner);
+extern int usb_release_interface_claim(usb_interface*interface,void*owner);
 extern const usb_device_id*usb_match_id(usb_interface*interface,
 	const usb_device_id*ids);
 
@@ -253,6 +264,8 @@ extern int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,
 extern int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,
 	void*data,size_t len,size_t*actual);
 extern int usb_set_configuration(usb_device*udev,uint8_t configuration);
+extern int usb_clear_halt(usb_device*udev,uint8_t endpoint);
+extern int usb_reset_device(usb_device*udev);
 
 extern int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,
 	usb_speed speed,usb_device**out);

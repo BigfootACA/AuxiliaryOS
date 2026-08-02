@@ -24,9 +24,9 @@
 #include<kernel/driver.h>
 #include<kernel/usb.h>
 
-void usb_release_configuration(usb_device*udev){
+void usb_release_parsed_configuration(usb_device*udev){
 	unsigned i,j;
-	if(!udev||udev->registered)return;
+	if(!udev)return;
 	for(i=0;i<udev->num_interfaces;i++){
 		usb_interface*interface=&udev->interfaces[i];
 		for(j=0;j<interface->num_altsettings;j++)
@@ -38,6 +38,13 @@ void usb_release_configuration(usb_device*udev){
 	udev->interfaces=NULL,udev->num_interfaces=0;
 	udev->config_blob=NULL,udev->config_length=0;
 	memzero(&udev->config,sizeof(udev->config));
+}
+
+void usb_release_configuration(usb_device*udev){
+	if(!udev||udev->registered)return;
+	usb_release_parsed_configuration(udev);
+	free(udev->raw_configurations);
+	udev->raw_configurations=NULL,udev->raw_configurations_length=0;
 }
 
 usb_interface*usb_find_interface(usb_device*udev,uint8_t number){
