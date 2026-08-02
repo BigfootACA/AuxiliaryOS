@@ -6,18 +6,47 @@
 #include"toolbox.h"
 #include<getopt.h>
 
+typedef enum tee_error_mode{
+	TEE_ERROR_DEFAULT,
+	TEE_ERROR_WARN,
+	TEE_ERROR_WARN_NOPIPE,
+	TEE_ERROR_EXIT,
+	TEE_ERROR_EXIT_NOPIPE,
+}tee_error_mode;
+
+static int tee_error_mode_parse(const char*value,tee_error_mode*mode){
+	if(!value||!strcmp(value,"warn-nopipe"))*mode=TEE_ERROR_WARN_NOPIPE;
+	else if(!strcmp(value,"warn"))*mode=TEE_ERROR_WARN;
+	else if(!strcmp(value,"exit"))*mode=TEE_ERROR_EXIT;
+	else if(!strcmp(value,"exit-nopipe"))*mode=TEE_ERROR_EXIT_NOPIPE;
+	else{error_msg("invalid output error mode '%s'",value);return -1;}
+	return 0;
+}
+
 int tee_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"output-error",optional_argument,NULL,1},
+		{NULL,0,NULL,0},
+	};
 	bool append=false,ignore_interrupt=false;
+	tee_error_mode error_mode=TEE_ERROR_DEFAULT;
 	int option,status=0,*fds,outputs,j;
 	char buf[2048];
 	ssize_t got;
 	optind=0;
-	while((option=getopt_long(argc,argv,"ai",NULL,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"aip",long_options,NULL))!=-1)switch(option){
 		case 'a':append=true;break;
 		case 'i':ignore_interrupt=true;break;
+		case 'p':error_mode=TEE_ERROR_WARN_NOPIPE;break;
+		case 1:
+			if(tee_error_mode_parse(optarg,&error_mode)<0)return 1;
+			break;
 		default:return 1;
 	}
-	if(ignore_interrupt)signal(SIGINT,SIG_IGN);
+	if(ignore_interrupt&&signal(SIGINT,SIG_IGN)==SIG_ERR){perror_msg(NULL);return 1;}
+	if(error_mode!=TEE_ERROR_DEFAULT&&signal(SIGPIPE,SIG_IGN)==SIG_ERR){
+		perror_msg(NULL);return 1;
+	}
 	outputs=argc-optind;
 	if(!(fds=malloc((size_t)(outputs+1)*sizeof(*fds)))){
 		perror_msg(NULL);return 1;
@@ -34,13 +63,26 @@ int tee_main(int argc,char**argv){
 		if(got<0&&errno==EINTR)continue;
 		if(got<=0)break;
 		for(j=0;j<=outputs;j++)if(fds[j]>=0&&full_write(fds[j],buf,(size_t)got)<0){
-			perror_msg(j?argv[optind+j-1]:"standard output");
-			status=1;
+			bool pipe=errno==EPIPE;
+			bool diagnose=error_mode==TEE_ERROR_WARN||error_mode==TEE_ERROR_EXIT||
+				!pipe;
+			bool quit=error_mode==TEE_ERROR_EXIT||
+				(error_mode==TEE_ERROR_EXIT_NOPIPE&&!pipe);
+			if(diagnose){
+				perror_msg(j?argv[optind+j-1]:"standard output");
+				status=1;
+			}
 			if(j)close(fds[j]);
 			fds[j]=-1;
+			if(quit)goto done;
+		}
+		if(error_mode==TEE_ERROR_WARN_NOPIPE||error_mode==TEE_ERROR_EXIT_NOPIPE){
+			for(j=0;j<=outputs&&fds[j]<0;j++);
+			if(j>outputs)goto done;
 		}
 	}
 	if(got<0){perror_msg(NULL);status=1;}
+	done:
 	for(j=1;j<=outputs;j++)if(fds[j]>=0&&close(fds[j])<0){
 		perror_msg(argv[optind+j-1]);status=1;
 	}

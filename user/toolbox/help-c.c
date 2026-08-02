@@ -122,8 +122,11 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"tee","[OPTION]... [FILE]...","Copy standard input to files and standard output.",
 		"  -a, --append             append instead of overwriting files\n"
-		"  -i, --ignore-interrupts  ignore SIGINT\n",
-		"Options may appear before or after FILE operands."
+		"  -i, --ignore-interrupts  ignore SIGINT\n"
+		"  -p                       use warn-nopipe output error handling\n"
+		"      --output-error[=MODE] select write error handling\n",
+		"MODE is warn, warn-nopipe, exit, or exit-nopipe. With no MODE,\n"
+		"warn-nopipe is used. Options may appear before or after FILE operands."
 	},{
 		"test","EXPRESSION","Evaluate a conditional expression.",
 		"  -n STRING, -z STRING              test string length\n"

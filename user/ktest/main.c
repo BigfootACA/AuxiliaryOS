@@ -2636,7 +2636,24 @@ static void test_toolbox_tee_options(void){
 		"printf bad | tee /tmp/tbox-tee/kept --bad >/dev/null 2>&1; "
 		"[ $? -eq 1 ] && [ ! -e /tmp/tbox-tee/kept ] || exit 8; "
 		"tee --help > /tmp/tbox-tee/help || exit 9; "
-		"grep -F 'Options may appear before or after' /tmp/tbox-tee/help >/dev/null || exit 10";
+		"grep -F 'Options may appear before or after' /tmp/tbox-tee/help >/dev/null || exit 10; "
+		"printf warn | tee /dev/full /tmp/tbox-tee/warn --output-error=warn "
+		">/dev/null 2>/dev/null; [ $? -eq 1 ] || exit 11; "
+		"printf warn > /tmp/tbox-tee/warn.expected; "
+		"cmp -s /tmp/tbox-tee/warn /tmp/tbox-tee/warn.expected || exit 12; "
+		"printf stop | tee /dev/full /tmp/tbox-tee/exit --output-error=exit "
+		">/dev/null 2>/dev/null; [ $? -eq 1 ] || exit 13; "
+		"[ ! -s /tmp/tbox-tee/exit ] || exit 14; "
+		"printf continue | tee /dev/full /tmp/tbox-tee/nopipe -p "
+		">/dev/null 2>/dev/null; [ $? -eq 1 ] || exit 15; "
+		"printf continue > /tmp/tbox-tee/nopipe.expected; "
+		"cmp -s /tmp/tbox-tee/nopipe /tmp/tbox-tee/nopipe.expected || exit 16; "
+		"printf stop | tee /dev/full /tmp/tbox-tee/exit-nopipe "
+		"--output-error=exit-nopipe >/dev/null 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-tee/exit-nopipe ] || exit 17; "
+		"printf bad | tee --output-error=unknown >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 18; "
+		"grep -F 'warn-nopipe' /tmp/tbox-tee/help >/dev/null || exit 19";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-tee",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -2652,7 +2669,8 @@ static void test_toolbox_tee_options(void){
 	check(pid>0,"fork starts the tee option regression child");
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
-	check(n==pid&&status==0,"tee option placement and end marker match host behavior");
+	check(n==pid&&status==0,
+		"tee option placement and output error modes match host behavior");
 	if(n==pid&&status!=0)printf(
 		"tee option script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
