@@ -182,14 +182,19 @@ const toolbox_help toolbox_help_c[]={
 		"uniq","[OPTION]... [INPUT [OUTPUT]]","Report adjacent repeated lines.",
 		"  -c, --count             prefix lines with occurrence counts\n"
 		"  -d, --repeated          output duplicate groups\n"
+		"  -D                      output every line in duplicate groups\n"
+		"      --all-repeated[=METHOD] output duplicate groups using METHOD\n"
+		"      --group[=METHOD]    output all groups separated using METHOD\n"
 		"  -u, --unique            output groups occurring once\n"
 		"  -i, --ignore-case       compare without case distinctions\n"
 		"  -f, --skip-fields N     skip N fields before comparison\n"
 		"  -s, --skip-chars N      skip N characters after skipped fields\n"
 		"  -w, --check-chars N     compare at most N characters\n"
 		"  -z, --zero-terminated   use NUL-delimited records\n",
-		"INPUT defaults to standard input; OUTPUT defaults to standard output. "
-		"The operand - selects the corresponding standard stream."
+		"For --all-repeated, METHOD is none, prepend, or separate. For --group, it\n"
+		"is separate, prepend, append, or both. INPUT defaults to standard input;\n"
+		"OUTPUT defaults to standard output. The operand - selects the corresponding\n"
+		"standard stream."
 	},{
 		"unlink","FILE","Remove one filesystem name.",NULL,
 		"Exactly one FILE is required."

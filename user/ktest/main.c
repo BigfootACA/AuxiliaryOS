@@ -2955,6 +2955,54 @@ static void test_toolbox_directory_options(void){
 	);
 }
 
+static void test_toolbox_uniq_groups(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-uniq; mkdir -p /tmp/tbox-uniq || exit 1; "
+		"printf 'A\\na\\nb\\nc\\nc\\n' > /tmp/tbox-uniq/input; "
+		"uniq -iD /tmp/tbox-uniq/input > /tmp/tbox-uniq/all || exit 2; "
+		"printf 'A\\na\\nc\\nc\\n' > /tmp/tbox-uniq/all.expected; "
+		"cmp -s /tmp/tbox-uniq/all /tmp/tbox-uniq/all.expected || exit 3; "
+		"uniq /tmp/tbox-uniq/input --all-repeated=prepend /tmp/tbox-uniq/prepend "
+		"|| exit 4; printf '\\nc\\nc\\n' > /tmp/tbox-uniq/prepend.expected; "
+		"cmp -s /tmp/tbox-uniq/prepend /tmp/tbox-uniq/prepend.expected || exit 5; "
+		"uniq --group=both /tmp/tbox-uniq/input > /tmp/tbox-uniq/group || exit 6; "
+		"printf '\\nA\\n\\na\\n\\nb\\n\\nc\\nc\\n\\n' > /tmp/tbox-uniq/group.expected; "
+		"cmp -s /tmp/tbox-uniq/group /tmp/tbox-uniq/group.expected || exit 7; "
+		"printf 'a\\000a\\000b\\000' | uniq -z --group=separate "
+		"> /tmp/tbox-uniq/zero || exit 8; "
+		"printf 'a\\000a\\000\\000b\\000' > /tmp/tbox-uniq/zero.expected; "
+		"cmp -s /tmp/tbox-uniq/zero /tmp/tbox-uniq/zero.expected || exit 9; "
+		"uniq --group=bad /tmp/tbox-uniq/input >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 10; "
+		"printf 'x\\nx\\n' > /tmp/tbox-uniq/-D; "
+		"(cd /tmp/tbox-uniq && uniq -- -D) > /tmp/tbox-uniq/dash || exit 11; "
+		"printf 'x\\n' > /tmp/tbox-uniq/dash.expected; "
+		"cmp -s /tmp/tbox-uniq/dash /tmp/tbox-uniq/dash.expected || exit 12";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-uniq",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-uniq",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the uniq grouping regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"uniq repeated and grouped output matches host behavior");
+	if(n==pid&&status!=0)printf(
+		"uniq grouping script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3136,6 +3184,7 @@ int main(int argc,char**argv){
 	test_toolbox_rev_options();
 	test_toolbox_mktemp_options();
 	test_toolbox_directory_options();
+	test_toolbox_uniq_groups();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
