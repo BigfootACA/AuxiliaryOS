@@ -130,6 +130,7 @@ static const long_option options[]={
 	FLAG("pwd","logical","-L"),
 	FLAG("pwd","physical","-P"),
 	FLAG("readlink","no-newline","-n"),
+	FLAG("rev","zero","-0"),
 	FLAG("rm","force","-f"),
 	FLAG("rm","recursive","-r"),
 	FLAG("rmdir","parents","-p"),

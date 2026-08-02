@@ -21,7 +21,9 @@ const toolbox_help toolbox_help_c[]={
 		"  -n, --no-newline          do not output the trailing newline\n",
 		"Exactly one FILE is required."
 	},{
-		"rev","[FILE]...","Reverse the characters in each input line.",NULL,
+		"rev","[OPTION]... [FILE]...","Reverse the characters in each input line.",
+		"  -0, --zero              use NUL-delimited records\n"
+		"  -h                      display this help and exit\n",
 		"With no FILE, or when FILE is -, read standard input."
 	},{
 		"rm","[-fRr] FILE...","Remove files or directory trees.",

@@ -80,14 +80,14 @@ static int reverse_line(const unsigned char*line,size_t len){
 	return 0;
 }
 
-static int reverse_file(const char*path){
+static int reverse_file(const char*path,unsigned char delimiter){
 	char*buf;
 	size_t len,start=0,i;
 	buf=read_all(path,&len);
 	if(!buf)return -1;
-	for(i=0;i<len;i++)if(buf[i]=='\n'){
+	for(i=0;i<len;i++)if((unsigned char)buf[i]==delimiter){
 		if(reverse_line((unsigned char*)buf+start,i-start)<0)goto output_fail;
-		if(full_write(1,"\n",1)<0)goto output_fail;
+		if(full_write(1,&delimiter,1)<0)goto output_fail;
 		start=i+1;
 	}
 	if(start<len&&reverse_line((unsigned char*)buf+start,len-start)<0)goto output_fail;
@@ -99,22 +99,40 @@ output_fail:
 }
 
 int rev_main(int argc,char**argv){
-	int i=1,status=0;
-	if(i<argc&&option_end(argv[i]))i++;
-	else if(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		error_msg("invalid option -- '%s'",argv[i]);return 1;
+	bool parsing=true,help=false;
+	unsigned char delimiter='\n';
+	char**files;
+	size_t file_count=0;
+	int status=0;
+	if(!(files=calloc((size_t)argc,sizeof(*files)))){perror_msg(NULL);return 1;}
+	for(int i=1;i<argc;i++){
+		char*arg=argv[i];
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(!parsing||arg[0]!='-'||!arg[1]){files[file_count++]=arg;continue;}
+		for(int at=1;arg[at];at++){
+			if(arg[at]=='0')delimiter='\0';
+			else if(arg[at]=='h')help=true;
+			else{
+				error_msg("invalid option -- '%c'",arg[at]);
+				free(files);
+				return 1;
+			}
+		}
 	}
-	if(i==argc){
-		int result=reverse_file(NULL);
-		if(result<0){perror_msg(result==-2?"standard output":NULL);return 1;}
+	if(help){free(files);return toolbox_print_help("rev");}
+	if(!file_count){
+		int result=reverse_file(NULL,delimiter);
+		if(result<0){perror_msg(result==-2?"standard output":NULL);free(files);return 1;}
+		free(files);
 		return 0;
 	}
-	for(;i<argc;i++){
-		int result=reverse_file(argv[i]);
+	for(size_t i=0;i<file_count;i++){
+		int result=reverse_file(files[i],delimiter);
 		if(result<0){
-			perror_msg(result==-2?"standard output":argv[i]);status=1;
+			perror_msg(result==-2?"standard output":files[i]);status=1;
 			if(result==-2)break;
 		}
 	}
+	free(files);
 	return status;
 }

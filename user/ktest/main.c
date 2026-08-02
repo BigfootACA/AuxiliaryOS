@@ -2791,6 +2791,46 @@ static void test_toolbox_tr_options(void){
 	);
 }
 
+static void test_toolbox_rev_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-rev; mkdir -p /tmp/tbox-rev || exit 1; "
+		"printf 'ab\\000cd\\000' | rev -0 > /tmp/tbox-rev/zero; "
+		"printf 'ba\\000dc\\000' > /tmp/tbox-rev/zero.expected; "
+		"cmp --silent /tmp/tbox-rev/zero /tmp/tbox-rev/zero.expected || exit 2; "
+		"printf 'xy\\000' > /tmp/tbox-rev/input; "
+		"rev /tmp/tbox-rev/input --zero > /tmp/tbox-rev/after; "
+		"printf 'yx\\000' > /tmp/tbox-rev/after.expected; "
+		"cmp --silent /tmp/tbox-rev/after /tmp/tbox-rev/after.expected || exit 3; "
+		"rev -h | grep -F 'Usage: rev' >/dev/null || exit 4; "
+		"printf abc > /tmp/tbox-rev/-0; "
+		"(cd /tmp/tbox-rev && rev -- -0) > /tmp/tbox-rev/dash; "
+		"printf cba > /tmp/tbox-rev/dash.expected; "
+		"cmp --silent /tmp/tbox-rev/dash /tmp/tbox-rev/dash.expected || exit 5";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-rev",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-rev",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the rev option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"rev NUL records and help alias match host behavior");
+	if(n==pid&&status!=0)printf(
+		"rev option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2965,6 +3005,7 @@ int main(int argc,char**argv){
 	test_toolbox_cut_options();
 	test_toolbox_paste_options();
 	test_toolbox_tr_options();
+	test_toolbox_rev_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
