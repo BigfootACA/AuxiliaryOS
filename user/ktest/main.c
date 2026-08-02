@@ -2219,7 +2219,7 @@ static void test_toolbox_extended(void){
 		"read tdir < /tmp/tbox2/dir-name; [ -d \"$tdir\" ] || exit 47; "
 		"mknod -m 600 /tmp/tbox2/char c 1 5 || exit 48; "
 		"mknod -m 640 /tmp/tbox2/block b 8 0 || exit 49; "
-		"mknod /tmp/tbox2/decimal c 08 09 || exit 73; "
+		"mknod /tmp/tbox2/decimal c 8 9 || exit 73; "
 		"ln -s a /tmp/tbox2/remove-link; unlink /tmp/tbox2/remove-link || exit 50; "
 		"[ ! -L /tmp/tbox2/remove-link ] || exit 51; "
 		"{ "
@@ -2320,6 +2320,58 @@ static void test_toolbox_extended(void){
 		check(matches,"new toolbox applets match BusyBox-compatible output");
 		if(!matches&&n>0)printf("extended toolbox actual output:\n%.*s<end>\n",(int)n,buf);
 	}
+}
+
+static void test_toolbox_mknod_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-mknod; mkdir -p /tmp/tbox-mknod || exit 1; "
+		"mknod /tmp/tbox-mknod/hex c 0x1 0X5 || exit 2; "
+		"mknod /tmp/tbox-mknod/octal b 010 00 || exit 3; "
+		"mknod -m u=rw,g=r,o= /tmp/tbox-mknod/symbolic c 1 5 || exit 4; "
+		"mknod /tmp/tbox-mknod/permuted c 1 06 --mode=u=rw,g=rw,o= || exit 5; "
+		"(cd /tmp/tbox-mknod && mknod -- -dash c 1 5) || exit 6; "
+		"stat -c '%a %t:%T' /tmp/tbox-mknod/hex > /tmp/tbox-mknod/hex.out; "
+		"printf '666 1:5\\n' > /tmp/tbox-mknod/hex.expected; "
+		"cmp -s /tmp/tbox-mknod/hex.out /tmp/tbox-mknod/hex.expected || exit 7; "
+		"stat -c '%a %t:%T' /tmp/tbox-mknod/octal > /tmp/tbox-mknod/octal.out; "
+		"printf '666 8:0\\n' > /tmp/tbox-mknod/octal.expected; "
+		"cmp -s /tmp/tbox-mknod/octal.out /tmp/tbox-mknod/octal.expected || exit 8; "
+		"stat -c '%a' /tmp/tbox-mknod/symbolic > /tmp/tbox-mknod/symbolic.out; "
+		"printf '640\\n' > /tmp/tbox-mknod/symbolic.expected; "
+		"cmp -s /tmp/tbox-mknod/symbolic.out /tmp/tbox-mknod/symbolic.expected || exit 9; "
+		"stat -c '%a %t:%T' /tmp/tbox-mknod/permuted > /tmp/tbox-mknod/permuted.out; "
+		"printf '660 1:6\\n' > /tmp/tbox-mknod/permuted.expected; "
+		"cmp -s /tmp/tbox-mknod/permuted.out /tmp/tbox-mknod/permuted.expected || exit 10; "
+		"stat -c '%F' /tmp/tbox-mknod/-dash > /tmp/tbox-mknod/dash.out; "
+		"printf 'character special file\\n' > /tmp/tbox-mknod/dash.expected; "
+		"cmp -s /tmp/tbox-mknod/dash.out /tmp/tbox-mknod/dash.expected || exit 11; "
+		"mknod /tmp/tbox-mknod/bad-octal c 08 1 >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ ! -e /tmp/tbox-mknod/bad-octal ] || exit 12; "
+		"mknod -m u+q /tmp/tbox-mknod/bad-mode c 1 5 >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ ! -e /tmp/tbox-mknod/bad-mode ] || exit 13; "
+		"mknod --help > /tmp/tbox-mknod/help || exit 14; "
+		"grep -F 'chmod-style' /tmp/tbox-mknod/help >/dev/null || exit 15; "
+		"grep -F '0x or 0X is hexadecimal' /tmp/tbox-mknod/help >/dev/null || exit 16";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-mknod",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the mknod option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"mknod modes, device bases and option placement match host behavior");
+	if(n==pid&&status!=0)printf(
+		"mknod option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
 }
 
 static void test_toolbox_long_options_time(void){
@@ -3390,6 +3442,7 @@ int main(int argc,char**argv){
 	test_ktools();
 	test_shell_toolbox();
 	test_toolbox_extended();
+	test_toolbox_mknod_options();
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
 	test_toolbox_cmp_options();

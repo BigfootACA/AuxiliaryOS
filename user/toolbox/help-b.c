@@ -114,9 +114,11 @@ const toolbox_help toolbox_help_b[]={
 	},{
 		"mknod","[OPTION]... NAME TYPE MAJOR MINOR",
 		"Create a block or character device node.",
-		"  -m, --mode=MODE             set the octal permission mode\n",
-		"TYPE is b for block or c/u for character. MAJOR and MINOR are decimal.\n"
-		"The default mode is 0666."
+		"  -m, --mode=MODE             set the permission mode\n",
+		"MODE accepts octal permissions or chmod-style u/g/o/a symbolic clauses.\n"
+		"TYPE is b for block or c/u for character. A MAJOR or MINOR beginning with\n"
+		"0x or 0X is hexadecimal, one beginning with 0 is octal, and all others are\n"
+		"decimal. The default mode is 0666. Options may appear before or after operands."
 	},{
 		"mv","[OPTION]... SOURCE DEST\n"
 		"       mv [OPTION]... SOURCE... DIRECTORY",

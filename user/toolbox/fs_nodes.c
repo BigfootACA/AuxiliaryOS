@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 static uint64_t temp_state;
 
@@ -174,59 +175,44 @@ int unlink_main(int argc,char**argv){
 }
 
 int mknod_main(int argc,char**argv){
-	unsigned long long major_number,minor_number,mode_value=0666;
+	unsigned long long major_number,minor_number;
 	const char*mode_text=NULL;
 	dev_t device;
-	mode_t type;
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		if(option_end(argv[i])){
-			i++;
-			break;
-		}
-		if(!strncmp(argv[i],"-m",2)){
-			mode_text=argv[i]+2;
-			if(!*mode_text){
-				if(++i>=argc){
-					error_msg("option requires an argument -- 'm'");
-					return 1;
-				}
-				mode_text=argv[i];
-			}
-			i++;
-			continue;
-		}
-		error_msg("invalid option -- '%s'",argv[i]);
-		return 1;
+	mode_t mode=0666,type;
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"m:",NULL,NULL))!=-1)switch(option){
+		case 'm':mode_text=optarg;break;
+		default:return 1;
 	}
-	if(mode_text&&(!parse_ull(mode_text,&mode_value,8)||mode_value>07777)){
+	if(mode_text&&!parse_file_mode(mode_text,0666,false,&mode)){
 		error_msg("invalid mode '%s'",mode_text);
 		return 1;
 	}
-	if(argc-i<2){
+	if(argc-optind<2){
 		error_msg("missing operand");
 		return 1;
 	}
-	if(!strcmp(argv[i+1],"p")){
-		if(argc-i!=2){
+	if(!strcmp(argv[optind+1],"p")){
+		if(argc-optind!=2){
 			error_msg("usage: mknod [-m MODE] NAME TYPE [MAJOR MINOR]");
 			return 1;
 		}
 		error_msg("FIFO special files are not supported by this kernel");
 		return 1;
 	}
-	if(!strcmp(argv[i+1],"b"))type=S_IFBLK;
-	else if(!strcmp(argv[i+1],"c")||!strcmp(argv[i+1],"u"))type=S_IFCHR;
+	if(!strcmp(argv[optind+1],"b"))type=S_IFBLK;
+	else if(!strcmp(argv[optind+1],"c")||!strcmp(argv[optind+1],"u"))type=S_IFCHR;
 	else{
-		error_msg("invalid device type '%s'",argv[i+1]);
+		error_msg("invalid device type '%s'",argv[optind+1]);
 		return 1;
 	}
-	if(argc-i!=4){
+	if(argc-optind!=4){
 		error_msg("usage: mknod [-m MODE] NAME TYPE MAJOR MINOR");
 		return 1;
 	}
-	if(!parse_ull(argv[i+2],&major_number,10)||
-	   !parse_ull(argv[i+3],&minor_number,10)){
+	if(!parse_ull(argv[optind+2],&major_number,0)||
+	   !parse_ull(argv[optind+3],&minor_number,0)){
 		error_msg("invalid device number");
 		return 1;
 	}
@@ -235,8 +221,8 @@ int mknod_main(int argc,char**argv){
 		error_msg("invalid device number");
 		return 1;
 	}
-	if(mknod(argv[i],type|(mode_t)mode_value,device)<0){
-		perror_msg(argv[i]);
+	if(mknod(argv[optind],type|mode,device)<0){
+		perror_msg(argv[optind]);
 		return 1;
 	}
 	return 0;
