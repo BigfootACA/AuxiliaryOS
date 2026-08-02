@@ -54,11 +54,18 @@ const toolbox_help toolbox_help_a[]={
 		"or Y suffixes; B selects decimal and iB binary scaling. Status is 0 for\n"
 		"equal input, 1 for different input, and 2 for an error."
 	},{
-		"comm","[-123] FILE1 FILE2","Compare two sorted files in three columns.",
+		"comm","[OPTION]... FILE1 FILE2","Compare two sorted files in three columns.",
 		"  -1, --suppress-column-1 suppress lines unique to FILE1\n"
 		"  -2, --suppress-column-2 suppress lines unique to FILE2\n"
-		"  -3, --suppress-column-3 suppress lines common to both files\n",
-		"Inputs must be sorted in bytewise order.  A FILE of - reads standard input."
+		"  -3, --suppress-column-3 suppress lines common to both files\n"
+		"      --check-order       check that input is correctly sorted\n"
+		"      --nocheck-order     do not check input ordering\n"
+		"      --output-delimiter=STR\n"
+		"                           separate columns with STR\n"
+		"      --total             print a summary line\n"
+		"  -z, --zero-terminated   use NUL-delimited records\n",
+		"Inputs are checked for bytewise sort order by default. An empty output\n"
+		"delimiter uses NUL. A FILE of - reads standard input."
 	},{
 		"cp","[-afRr] SOURCE... DEST","Copy files and directory trees.",
 		"  -a, --archive            copy recursively, preserving symbolic links\n"

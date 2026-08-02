@@ -2603,6 +2603,58 @@ static void test_toolbox_uname_options(void){
 	);
 }
 
+static void test_toolbox_comm_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-comm; mkdir -p /tmp/tbox-comm || exit 1; "
+		"printf 'a\\nb\\n' > /tmp/tbox-comm/left; "
+		"printf 'b\\nc\\n' > /tmp/tbox-comm/right; "
+		"comm /tmp/tbox-comm/left --output-delimiter=:: --total "
+		"/tmp/tbox-comm/right > /tmp/tbox-comm/custom; "
+		"printf 'a\\n::::b\\n::c\\n1::1::1::total\\n' > /tmp/tbox-comm/custom.expected; "
+		"cmp --silent /tmp/tbox-comm/custom /tmp/tbox-comm/custom.expected || exit 2; "
+		"printf 'a\\000b\\000' > /tmp/tbox-comm/zero-left; "
+		"printf 'b\\000c\\000' > /tmp/tbox-comm/zero-right; "
+		"comm -z --total /tmp/tbox-comm/zero-left /tmp/tbox-comm/zero-right "
+		"> /tmp/tbox-comm/zero; "
+		"printf 'a\\000\\t\\tb\\000\\tc\\x001\\t1\\t1\\ttotal\\000' "
+		"> /tmp/tbox-comm/zero.expected; "
+		"cmp --silent /tmp/tbox-comm/zero /tmp/tbox-comm/zero.expected || exit 3; "
+		"comm --output-delimiter='' /tmp/tbox-comm/left /tmp/tbox-comm/right "
+		"> /tmp/tbox-comm/empty; "
+		"printf 'a\\n\\000\\000b\\n\\000c\\n' > /tmp/tbox-comm/empty.expected; "
+		"cmp --silent /tmp/tbox-comm/empty /tmp/tbox-comm/empty.expected || exit 4; "
+		"printf 'b\\na\\n' > /tmp/tbox-comm/unsorted; "
+		"comm /tmp/tbox-comm/unsorted /tmp/tbox-comm/right >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 5; "
+		"comm /tmp/tbox-comm/unsorted --nocheck-order /tmp/tbox-comm/right "
+		">/dev/null || exit 6; "
+		"printf same > /tmp/tbox-comm/-1; printf same > /tmp/tbox-comm/-2; "
+		"(cd /tmp/tbox-comm && comm -- -1 -2) >/dev/null || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-comm",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-comm",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the comm option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"comm delimiters, totals and order checks match host behavior");
+	if(n==pid&&status!=0)printf(
+		"comm option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2773,6 +2825,7 @@ int main(int argc,char**argv){
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
+	test_toolbox_comm_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
