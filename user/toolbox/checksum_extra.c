@@ -5,29 +5,32 @@
 
 #include"toolbox.h"
 #include<crc.h>
+#include<getopt.h>
 
 static int crc32_file(const char*path,bool show_name){
-	char*buf;
-	size_t len;
-	uint32_t value;
-	buf=read_all(path,&len);
-	if(!buf){perror_msg(path);return 1;}
-	value=crc32(buf,len);
-	free(buf);
-	if(show_name)return printf("%08x %s\n",value,path)<0?1:0;
-	return printf("%08x\n",value)<0?1:0;
+	unsigned char buffer[2048];
+	uint32_t value=0;
+	int fd=!path||!strcmp(path,"-")?0:open(path,O_RDONLY);
+	if(fd<0){perror_msg(path);return 1;}
+	for(;;){
+		ssize_t length=read(fd,buffer,sizeof(buffer));
+		if(length<0&&errno==EINTR)continue;
+		if(length<0){perror_msg(path);if(fd)close(fd);return 1;}
+		if(!length)break;
+		value=crc32_update(value,buffer,(size_t)length);
+	}
+	if(fd&&close(fd)<0){perror_msg(path);return 1;}
+	if(show_name){
+		if(printf("%08x %s\n",value,path)<0){perror_msg(NULL);return 1;}
+	}else if(printf("%08x\n",value)<0){perror_msg(NULL);return 1;}
+	return 0;
 }
 
 int crc32_main(int argc,char**argv){
-	bool operands=false;
-	int i=1,status=0;
-	if(i<argc&&option_end(argv[i]))i++;
-	else if(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		error_msg("unrecognized option: %s",argv[i]+1);
-		return 1;
-	}
-	operands=i<argc;
-	if(!operands)return crc32_file(NULL,false);
-	for(;i<argc;i++)if(crc32_file(argv[i],true)!=0)status=1;
+	int option,status=0;
+	optind=0;
+	while((option=getopt_long(argc,argv,"",NULL,NULL))!=-1)return 1;
+	if(optind==argc)return crc32_file(NULL,false);
+	for(;optind<argc;optind++)if(crc32_file(argv[optind],true)!=0)status=1;
 	return status;
 }

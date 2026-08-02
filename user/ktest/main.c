@@ -2774,6 +2774,47 @@ static void test_toolbox_clear_options(void){
 	);
 }
 
+static void test_toolbox_crc32_streaming(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-crc32; mkdir -p /tmp/tbox-crc32 || exit 1; "
+		"truncate -s 4090 /tmp/tbox-crc32/boundary || exit 2; "
+		"printf abcdefgh >> /tmp/tbox-crc32/boundary; "
+		"crc32 /tmp/tbox-crc32/boundary | cut -d' ' -f1 "
+		"> /tmp/tbox-crc32/file.sum || exit 3; "
+		"cat /tmp/tbox-crc32/boundary | crc32 > /tmp/tbox-crc32/stream.sum || exit 4; "
+		"cmp -s /tmp/tbox-crc32/file.sum /tmp/tbox-crc32/stream.sum || exit 5; "
+		"printf abc | crc32 > /tmp/tbox-crc32/abc || exit 6; "
+		"printf '352441c2\\n' > /tmp/tbox-crc32/abc.expected; "
+		"cmp -s /tmp/tbox-crc32/abc /tmp/tbox-crc32/abc.expected || exit 7; "
+		"printf dash > /tmp/tbox-crc32/-dash; "
+		"(cd /tmp/tbox-crc32 && crc32 -- -dash) > /tmp/tbox-crc32/dash || exit 8; "
+		"grep -F ' -dash' /tmp/tbox-crc32/dash >/dev/null || exit 9; "
+		"crc32 /tmp/tbox-crc32/boundary --bad > /tmp/tbox-crc32/bad 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-crc32/bad ] || exit 10; "
+		"crc32 --help > /tmp/tbox-crc32/help || exit 11; "
+		"grep -F 'dash-leading' /tmp/tbox-crc32/help >/dev/null || exit 12";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-crc32",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the crc32 streaming regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"crc32 streaming and option validation work");
+	if(n==pid&&status!=0)printf(
+		"crc32 streaming script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_cmp_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
@@ -3747,6 +3788,7 @@ int main(int argc,char**argv){
 	test_toolbox_tee_options();
 	test_toolbox_strings_options();
 	test_toolbox_clear_options();
+	test_toolbox_crc32_streaming();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();

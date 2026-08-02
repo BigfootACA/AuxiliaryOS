@@ -77,7 +77,7 @@ const toolbox_help toolbox_help_a[]={
 		"crc32","[FILE]...","Calculate CRC-32 checksums.",NULL,
 		"With no FILE, read standard input and print only the checksum.  With file\n"
 		"operands, print an eight-digit hexadecimal checksum followed by each name.\n"
-		"A FILE of - reads standard input."
+		"A FILE of - reads standard input. Use -- before a dash-leading file name."
 	},{
 		"cut","OPTION... [FILE]...",
 		"Select bytes, characters, or fields from lines.",
