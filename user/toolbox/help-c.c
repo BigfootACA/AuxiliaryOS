@@ -16,10 +16,16 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"pwd","","Print the current working directory.",NULL,NULL
 	},{
-		"readlink","[-n|--no-newline] FILE",
-		"Print the stored target of a symbolic link.",
-		"  -n, --no-newline          do not output the trailing newline\n",
-		"Exactly one FILE is required."
+		"readlink","[OPTION]... FILE...",
+		"Print symbolic link targets or canonical file names.",
+		"  -f, --canonicalize        follow links; allow a missing final component\n"
+		"  -e, --canonicalize-existing require every component to exist\n"
+		"  -m, --canonicalize-missing allow components to be missing\n"
+		"  -n, --no-newline          do not output trailing delimiters\n"
+		"  -q, -s, --quiet, --silent suppress error diagnostics\n"
+		"  -v, --verbose             report error diagnostics\n"
+		"  -z, --zero                terminate output with NUL instead of newline\n",
+		"Without -f, -e, or -m, each FILE must be a symbolic link."
 	},{
 		"rev","[OPTION]... [FILE]...","Reverse the characters in each input line.",
 		"  -0, --zero              use NUL-delimited records\n"

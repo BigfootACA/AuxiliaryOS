@@ -246,18 +246,3 @@ int ln_main(int argc,char**argv){
 	}
 	return status;
 }
-
-int readlink_main(int argc,char**argv){
-	bool newline=true;
-	char buf[2048];
-	ssize_t n;
-	int i=1;
-	if(i<argc&&!strcmp(argv[i],"-n")){newline=false;i++;}
-	if(i<argc&&option_end(argv[i]))i++;
-	if(argc-i!=1){error_msg("usage: readlink [-n] FILE");return 1;}
-	n=readlink(argv[i],buf,sizeof(buf));
-	if(n<0){perror_msg(argv[i]);return 1;}
-	if(full_write(1,buf,(size_t)n)<0)return 1;
-	if(newline&&full_write(1,"\n",1)<0)return 1;
-	return 0;
-}

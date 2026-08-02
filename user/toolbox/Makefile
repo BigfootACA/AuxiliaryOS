@@ -20,6 +20,7 @@ target-user-toolbox += $(O)/user/toolbox/fs.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_dirs.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_nodes.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_size.c.o
+target-user-toolbox += $(O)/user/toolbox/readlink.c.o
 target-user-toolbox += $(O)/user/toolbox/stat.c.o
 target-user-toolbox += $(O)/user/toolbox/copy.c.o
 target-user-toolbox += $(O)/user/toolbox/ls.c.o

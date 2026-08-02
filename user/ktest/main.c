@@ -3063,6 +3063,71 @@ static void test_toolbox_truncate_sizes(void){
 	);
 }
 
+static void test_toolbox_readlink_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-readlink; mkdir -p /tmp/tbox-readlink/dir || exit 1; "
+		"printf data > /tmp/tbox-readlink/dir/file; "
+		"ln -s dir/file /tmp/tbox-readlink/link; "
+		"ln -s chain2 /tmp/tbox-readlink/chain1; "
+		"ln -s dir/file /tmp/tbox-readlink/chain2; "
+		"readlink /tmp/tbox-readlink/link /tmp/tbox-readlink/chain1 "
+		"> /tmp/tbox-readlink/plain || exit 2; "
+		"printf 'dir/file\\nchain2\\n' > /tmp/tbox-readlink/plain.expected; "
+		"cmp -s /tmp/tbox-readlink/plain /tmp/tbox-readlink/plain.expected || exit 3; "
+		"readlink -z /tmp/tbox-readlink/link /tmp/tbox-readlink/chain1 "
+		"> /tmp/tbox-readlink/zero || exit 4; "
+		"printf 'dir/file\\000chain2\\000' > /tmp/tbox-readlink/zero.expected; "
+		"cmp -s /tmp/tbox-readlink/zero /tmp/tbox-readlink/zero.expected || exit 5; "
+		"readlink -n /tmp/tbox-readlink/link /tmp/tbox-readlink/chain1 "
+		"> /tmp/tbox-readlink/joined || exit 6; "
+		"printf dir/filechain2 > /tmp/tbox-readlink/joined.expected; "
+		"cmp -s /tmp/tbox-readlink/joined /tmp/tbox-readlink/joined.expected || exit 7; "
+		"readlink /tmp/tbox-readlink/chain1 --canonicalize "
+		"> /tmp/tbox-readlink/canonical || exit 8; "
+		"printf '/tmp/tbox-readlink/dir/file\\n' > /tmp/tbox-readlink/canonical.expected; "
+		"cmp -s /tmp/tbox-readlink/canonical /tmp/tbox-readlink/canonical.expected || exit 9; "
+		"readlink -f /tmp/tbox-readlink/missing > /tmp/tbox-readlink/final || exit 10; "
+		"printf '/tmp/tbox-readlink/missing\\n' > /tmp/tbox-readlink/final.expected; "
+		"cmp -s /tmp/tbox-readlink/final /tmp/tbox-readlink/final.expected || exit 11; "
+		"readlink -f /tmp/tbox-readlink/missing/child >/dev/null; "
+		"[ $? -eq 1 ] || exit 12; readlink -e /tmp/tbox-readlink/missing >/dev/null; "
+		"[ $? -eq 1 ] || exit 13; "
+		"readlink -m /tmp/tbox-readlink/missing/../dir/./file "
+		"> /tmp/tbox-readlink/missing-mode || exit 14; "
+		"cmp -s /tmp/tbox-readlink/missing-mode /tmp/tbox-readlink/canonical.expected || exit 15; "
+		"readlink -s /tmp/tbox-readlink/no-link 2>/tmp/tbox-readlink/quiet; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-readlink/quiet ] || exit 16; "
+		"readlink -v /tmp/tbox-readlink/no-link 2>/tmp/tbox-readlink/verbose; "
+		"[ $? -eq 1 ] && [ -s /tmp/tbox-readlink/verbose ] || exit 17; "
+		"ln -s dir/file /tmp/tbox-readlink/-n; "
+		"(cd /tmp/tbox-readlink && readlink -- -n) > /tmp/tbox-readlink/dash; "
+		"printf 'dir/file\\n' > /tmp/tbox-readlink/dash.expected; "
+		"cmp -s /tmp/tbox-readlink/dash /tmp/tbox-readlink/dash.expected || exit 18";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-readlink",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-readlink",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the readlink option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"readlink targets and canonical modes match host behavior");
+	if(n==pid&&status!=0)printf(
+		"readlink option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3246,6 +3311,7 @@ int main(int argc,char**argv){
 	test_toolbox_directory_options();
 	test_toolbox_uniq_groups();
 	test_toolbox_truncate_sizes();
+	test_toolbox_readlink_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
