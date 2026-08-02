@@ -31,8 +31,10 @@ const toolbox_help toolbox_help_c[]={
 		"  -r, -R, --recursive       remove directories and their contents\n",
 		NULL
 	},{
-		"rmdir","[-p|--parents] DIRECTORY...","Remove empty directories.",
-		"  -p, --parents             remove DIRECTORY and its empty parent components\n",
+		"rmdir","[OPTION]... DIRECTORY...","Remove empty directories.",
+		"      --ignore-fail-on-non-empty  ignore failures caused by nonempty directories\n"
+		"  -p, --parents             remove DIRECTORY and its empty parent components\n"
+		"  -v, --verbose             report every directory processed\n",
 		NULL
 	},{
 		"seq","[-w|--equal-width] [-s|--separator STRING] "

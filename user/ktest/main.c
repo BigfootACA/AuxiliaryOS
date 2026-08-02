@@ -219,6 +219,9 @@ static void test_getopt(void){
 	char*optional_argv[]={"getopt","-oattached","-o","tail",NULL};
 	char*missing_argv[]={"getopt","-r",NULL};
 	char*permuted_missing_argv[]={"getopt","operand","-r",NULL};
+	char*permuted_value_argv[]={
+		"getopt","operand","-o","value","-v","tail",NULL
+	};
 	char*unknown_argv[]={"getopt","-z",NULL};
 	char*long_argv[]={"getopt","first","--output=file","middle","--alp",
 		"--color=blue","--feature","last",NULL};
@@ -251,6 +254,17 @@ static void test_getopt(void){
 		!strcmp(permuted_missing_argv[1],"-r")&&
 		!strcmp(permuted_missing_argv[2],"operand"),
 		"getopt_long safely permutes a short option with a missing argument");
+	optind=0;
+	ok=getopt_long(6,permuted_value_argv,"o:v",NULL,NULL)=='o'&&
+		!strcmp(optarg,"value")&&
+		getopt_long(6,permuted_value_argv,"o:v",NULL,NULL)=='v'&&
+		getopt_long(6,permuted_value_argv,"o:v",NULL,NULL)==-1&&optind==4&&
+		!strcmp(permuted_value_argv[1],"-o")&&
+		!strcmp(permuted_value_argv[2],"value")&&
+		!strcmp(permuted_value_argv[3],"-v")&&
+		!strcmp(permuted_value_argv[4],"operand")&&
+		!strcmp(permuted_value_argv[5],"tail");
+	check(ok,"getopt_long preserves a permuted option and its argument");
 	optind=0;
 	value=getopt(2,unknown_argv,"a");
 	check(value=='?'&&optopt=='z',"getopt reports an unknown short option");
@@ -2888,6 +2902,59 @@ static void test_toolbox_mktemp_options(void){
 	);
 }
 
+static void test_toolbox_directory_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-dirs; mkdir -p /tmp/tbox-dirs || exit 1; "
+		"mkdir --mode=u=rwx,g=rx,o= /tmp/tbox-dirs/symbolic || exit 2; "
+		"stat -c %a /tmp/tbox-dirs/symbolic > /tmp/tbox-dirs/symbolic.mode; "
+		"printf '750\\n' > /tmp/tbox-dirs/symbolic.expected; "
+		"cmp -s /tmp/tbox-dirs/symbolic.mode /tmp/tbox-dirs/symbolic.expected || exit 3; "
+		"mkdir /tmp/tbox-dirs/tree/leaf --parents --mode=700 --verbose "
+		"> /tmp/tbox-dirs/mkdir.log || exit 4; "
+		"stat -c %a /tmp/tbox-dirs/tree > /tmp/tbox-dirs/parent.mode; "
+		"stat -c %a /tmp/tbox-dirs/tree/leaf > /tmp/tbox-dirs/leaf.mode; "
+		"printf '777\\n' > /tmp/tbox-dirs/parent.expected; "
+		"printf '700\\n' > /tmp/tbox-dirs/leaf.expected; "
+		"cmp -s /tmp/tbox-dirs/parent.mode /tmp/tbox-dirs/parent.expected || exit 5; "
+		"cmp -s /tmp/tbox-dirs/leaf.mode /tmp/tbox-dirs/leaf.expected || exit 6; "
+		"grep -F /tmp/tbox-dirs/tree/leaf /tmp/tbox-dirs/mkdir.log "
+		">/dev/null || exit 7; "
+		"touch /tmp/tbox-dirs/symbolic/file; "
+		"rmdir /tmp/tbox-dirs/symbolic --ignore-fail-on-non-empty --verbose "
+		"> /tmp/tbox-dirs/rmdir.log || exit 8; "
+		"[ -d /tmp/tbox-dirs/symbolic ] || exit 9; "
+		"grep -F /tmp/tbox-dirs/symbolic "
+		"/tmp/tbox-dirs/rmdir.log >/dev/null || exit 10; "
+		"mkdir -p /tmp/tbox-dirs/remove/a/b; "
+		"(cd /tmp/tbox-dirs && rmdir remove/a/b -pv) "
+		"> /tmp/tbox-dirs/parents.log || exit 11; "
+		"[ ! -d /tmp/tbox-dirs/remove ] || exit 12; "
+		"(cd /tmp/tbox-dirs && mkdir -- -v); [ -d /tmp/tbox-dirs/-v ] || exit 13";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-dirs",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-dirs",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the directory option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"mkdir and rmdir options match host behavior");
+	if(n==pid&&status!=0)printf(
+		"directory option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3068,6 +3135,7 @@ int main(int argc,char**argv){
 	test_toolbox_tr_options();
 	test_toolbox_rev_options();
 	test_toolbox_mktemp_options();
+	test_toolbox_directory_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

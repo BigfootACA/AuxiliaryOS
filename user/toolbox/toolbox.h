@@ -54,6 +54,7 @@ int copy_fd(int in,int out);
 char*read_all(const char*path,size_t*len);
 bool parse_ll(const char*value,long long*out);
 bool parse_ull(const char*value,unsigned long long*out,int base);
+bool parse_file_mode(const char*text,mode_t initial,bool directory,mode_t*out);
 bool option_end(const char*arg);
 int join_path(char*out,size_t size,const char*dir,const char*name);
 int destination_path(char*out,size_t size,const char*src,const char*dst);

@@ -94,8 +94,10 @@ const toolbox_help toolbox_help_b[]={
 		"mkdir","[OPTION]... DIRECTORY...",
 		"Create directories.",
 		"  -p, --parents               create parents and ignore existing directories\n"
-		"  -m, --mode=MODE             set the octal permission mode\n",
-		"The default mode is 0777, subject to the process umask."
+		"  -m, --mode=MODE             set the permission mode\n"
+		"  -v, --verbose               report each created directory\n",
+		"MODE accepts octal permissions or chmod-style u/g/o/a symbolic clauses.\n"
+		"The default mode is 0777; parent directories created by -p use 0777."
 	},{
 		"mktemp","[OPTION]... [TEMPLATE]",
 		"Create a temporary file or directory.",

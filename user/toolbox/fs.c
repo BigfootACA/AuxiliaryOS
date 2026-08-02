@@ -133,83 +133,14 @@ int cat_main(int argc,char**argv){
 	return status;
 }
 
-static int existing_dir(const char*path){
-	struct stat st;
-	return stat(path,&st)==0&&S_ISDIR(st.st_mode);
-}
-
-static int mkdir_parents(const char*path,mode_t mode){
-	char work[2048];
-	char*p;
-	if(strlen(path)>=sizeof(work)){errno=ENAMETOOLONG;return -1;}
-	strlcpy(work,path,sizeof(work));
-	for(p=work+1;*p;p++)if(*p=='/'){
-		*p=0;
-		if(*work&&mkdir(work,mode)<0&&errno!=EEXIST)return -1;
-		if(errno==EEXIST&&!existing_dir(work)){errno=ENOTDIR;return -1;}
-		*p='/';
-		while(p[1]=='/')p++;
-	}
-	if(mkdir(work,mode)==0)return 0;
-	if(errno==EEXIST&&existing_dir(work))return 0;
-	return -1;
-}
-
-int mkdir_main(int argc,char**argv){
-	bool parents=false;
-	mode_t mode=0777;
-	int i=1,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		unsigned long long value;
-		if(option_end(argv[i])){i++;break;}
-		if(!strcmp(argv[i],"-p")){parents=true;i++;continue;}
-		if(!strcmp(argv[i],"-m")&&i+1<argc){
-			if(!parse_ull(argv[i+1],&value,8)||value>07777){
-				error_msg("invalid mode '%s'",argv[i+1]);return 1;
-			}
-			mode=(mode_t)value;i+=2;continue;
-		}
-		error_msg("invalid option -- '%s'",argv[i]);return 1;
-	}
-	if(i==argc){error_msg("missing operand");return 1;}
-	for(;i<argc;i++)if((parents?mkdir_parents(argv[i],mode):mkdir(argv[i],mode))<0){
-		perror_msg(argv[i]);status=1;
-	}
-	return status;
-}
-
-static int rmdir_parents(char*path){
-	char*p=path+strlen(path);
-	int status=0;
-	while(p>path){
-		while(p>path&&p[-1]=='/')*--p=0;
-		if(!*path)break;
-		if(rmdir(path)<0){perror_msg(path);status=1;break;}
-		while(p>path&&p[-1]!='/')p--;
-	}
-	return status;
-}
-
-int rmdir_main(int argc,char**argv){
-	bool parents=false;
-	int i=1,status=0;
-	if(i<argc&&!strcmp(argv[i],"-p")){parents=true;i++;}
-	if(i<argc&&option_end(argv[i]))i++;
-	if(i==argc){error_msg("missing operand");return 1;}
-	for(;i<argc;i++){
-		if(parents){
-			char path[2048];
-			if(strlen(argv[i])>=sizeof(path)){errno=ENAMETOOLONG;perror_msg(argv[i]);status=1;continue;}
-			strlcpy(path,argv[i],sizeof(path));
-			status|=rmdir_parents(path);
-		}else if(rmdir(argv[i])<0){perror_msg(argv[i]);status=1;}
-	}
-	return status;
-}
-
 static bool dot_operand(const char*path){
 	const char*base=base_name(path);
 	return !strcmp(base,".")||!strcmp(base,"..");
+}
+
+static int existing_dir(const char*path){
+	struct stat st;
+	return stat(path,&st)==0&&S_ISDIR(st.st_mode);
 }
 
 int remove_tree(const char*path,bool recursive){

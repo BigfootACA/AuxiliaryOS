@@ -1,5 +1,6 @@
 target-user-toolbox += $(O)/user/toolbox/main.c.o
 target-user-toolbox += $(O)/user/toolbox/common.c.o
+target-user-toolbox += $(O)/user/toolbox/mode.c.o
 target-user-toolbox += $(O)/user/toolbox/help.c.o
 target-user-toolbox += $(O)/user/toolbox/help-a.c.o
 target-user-toolbox += $(O)/user/toolbox/help-b.c.o
@@ -16,6 +17,7 @@ target-user-toolbox += $(O)/user/toolbox/env.c.o
 target-user-toolbox += $(O)/user/toolbox/format.c.o
 target-user-toolbox += $(O)/user/toolbox/fold.c.o
 target-user-toolbox += $(O)/user/toolbox/fs.c.o
+target-user-toolbox += $(O)/user/toolbox/fs_dirs.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_nodes.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_size.c.o
 target-user-toolbox += $(O)/user/toolbox/stat.c.o

@@ -176,7 +176,7 @@ static int getopt_long_impl(int argc,char*const argv[],const char*optstring,
 	result=getopt_long_core(argc,argv,optstring,longopts,longindex,long_only);
 	if(resumed>skipped){
 		int count=optind-resumed;
-		for(int at=0;at<count;at++)permute(argv,skipped,optind-1);
+		for(int at=0;at<count;at++)permute(argv,skipped+at,resumed+at);
 		optind=skipped+count;
 	}
 	return result;
