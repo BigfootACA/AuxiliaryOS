@@ -370,14 +370,15 @@ static intn_t sys_newfstatat(uintn_t dirfd,uintn_t path,uintn_t statbuf,uintn_t 
 
 static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
+	intn_t result=0;
 	file*fo;
 	mm_struct*mm;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	r=file_ioctl(fo,action,value,mm);
+	r=file_ioctl(fo,action,value,mm,&result);
 	file_unref(fo);
-	return r==0?0:-r;
+	return r==0?result:-r;
 }
 
 static intn_t sys_close(uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){

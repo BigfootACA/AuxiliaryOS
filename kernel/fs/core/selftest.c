@@ -106,6 +106,39 @@ static void test_flags(void){
 	}
 }
 
+static int selftest_ioctl(
+	file*fo,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
+	(void)fo;(void)value;(void)mm;
+	if(action!=1)RET(ENOTTY);
+	*result=37;
+	return 0;
+}
+
+static const file_operations selftest_ioctl_ops={
+	.ioctl=selftest_ioctl,
+};
+
+static void test_ioctl_result(void){
+	file*fo=file_new();
+	intn_t result=-1;
+	if(!fo){
+		check(false,"allocate an ioctl test handle");
+		return;
+	}
+	fo->ops=&selftest_ioctl_ops;
+	check(
+		file_ioctl(fo,1,0,NULL,&result)==0&&result==37,
+		"ioctl keeps its positive success result"
+	);
+	check(
+		file_ioctl(fo,2,0,NULL,&result)==ENOTTY,
+		"ioctl reports driver errors separately"
+	);
+	file_unref(fo);
+}
+
 static void test_read(void){
 	int r;
 	off_t pos=0;
@@ -890,6 +923,7 @@ void fs_self_test(void){
 	test_path();
 	test_resolve();
 	test_flags();
+	test_ioctl_result();
 	test_read();
 	test_read_all();
 	test_readdir();

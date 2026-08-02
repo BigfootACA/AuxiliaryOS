@@ -50,16 +50,20 @@ int file_rename(file*fo,file*folder,const char*name){
 	return drv->fs_rename(fo,folder,name);
 }
 
-int file_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm){
+int file_ioctl(
+	file*fo,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
 	fs_driver*drv;
-	if(unlikely(!fo))RET(EINVAL);
+	if(unlikely(!fo||!result))RET(EINVAL);
+	*result=0;
 	if(fo->ops){
 		if(unlikely(!fo->ops->ioctl))RET(ENOTTY);
-		return fo->ops->ioctl(fo,action,value,mm);
+		return fo->ops->ioctl(fo,action,value,mm,result);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_ioctl))RET(ENOTSUP);
-	return drv->fs_ioctl(fo,action,value,mm);
+	return drv->fs_ioctl(fo,action,value,mm,result);
 }
 
 int file_readdir(file*fo,size_t index,char*name,size_t len){

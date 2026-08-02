@@ -74,11 +74,13 @@ static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
 	return disk_io(fo,(void*)buff,len,done,true);
 }
 
-static int disk_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm){
+static int disk_ioctl(
+	file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result
+){
 	gendisk*d=fo?fo->private:NULL;
 	uint64_t size;
 	int setting;
-	if(unlikely(!d||!mm))RET(EINVAL);
+	if(unlikely(!d||!mm||!result))RET(EINVAL);
 	switch(action){
 		case BLKROGET:
 			setting=d->read_only;

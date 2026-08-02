@@ -215,12 +215,14 @@ static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
 	return 0;
 }
 
-static int tty_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm){
+static int tty_ioctl(
+	file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result
+){
 	tty_port*port=fo?fo->private:NULL;
 	struct termios termios;
 	struct winsize winsize;
 	pid_t pgrp;
-	if(unlikely(!port||!mm))RET(EINVAL);
+	if(unlikely(!port||!mm||!result))RET(EINVAL);
 	switch(action){
 		case TCGETS:
 			spinlock_lock(&port->lock);
