@@ -17,8 +17,23 @@ extern void ktool_i2c_failure(const char*);
 
 static void i2cget_usage(void){
 	puts("Usage: i2cget [-f] [-y] [-a] I2CBUS CHIP-ADDRESS "
-	     "[DATA-ADDRESS [MODE [LENGTH]]]");
+	     "[DATA-ADDRESS [MODE [LENGTH]]]\n"
+	     "  -f, --force     force access to a busy device\n"
+	     "  -y, --yes       skip the confirmation prompt\n"
+	     "  -a, --all       allow reserved addresses\n"
+	     "  -h, --help      display this help\n"
+	     "  -V, --version   display version information\n"
+	     "MODE is b, w, c, s, or i; append p for SMBus PEC where supported.");
 }
+
+static const struct option long_options[]={
+	{"force",no_argument,NULL,'f'},
+	{"yes",no_argument,NULL,'y'},
+	{"all",no_argument,NULL,'a'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 int i2cget_main(int argc,char**argv){
 	union i2c_smbus_data data={0};
@@ -27,45 +42,37 @@ int i2cget_main(int argc,char**argv){
 	uint16_t address;
 	const char*mode=NULL;
 	char type;
-	int at=1,fd=-1,result=1;
-	while(at<argc&&argv[at][0]=='-'&&argv[at][1]){
-		const char*option=argv[at++];
-		if(!strcmp(option,"--"))break;
-		if(!strcmp(option,"-h")||!strcmp(option,"--help")){
-			i2cget_usage();return 0;
-		}
-		if(!strcmp(option,"-V")||!strcmp(option,"--version")){
-			puts("i2cget (ktools) 1.0");return 0;
-		}
-		for(option++;*option;option++)switch(*option){
-			case 'f':force=true;break;
-			case 'y':yes=true;break;
-			case 'a':all=true;break;
-			default:i2cget_usage();return 1;
-		}
+	int option,fd=-1,result=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"fyahV",long_options,NULL))>=0)switch(option){
+		case 'f':force=true;break;
+		case 'y':yes=true;break;
+		case 'a':all=true;break;
+		case 'h':i2cget_usage();return 0;
+		case 'V':puts("i2cget (ktools) 1.0");return 0;
+		default:i2cget_usage();return 1;
 	}
-	if(argc-at<2||argc-at>5||
-	   !ktool_i2c_address(argv[at+1],all,&address)){
+	if(argc-optind<2||argc-optind>5||!ktool_i2c_address(argv[optind+1],all,&address)){
 		i2cget_usage();return 1;
 	}
-	if(argc-at>=3&&!ktool_i2c_parse(argv[at+2],0xff,&command)){
-		ktool_error("invalid data address '%s'",argv[at+2]);return 1;
+	if(argc-optind>=3&&!ktool_i2c_parse(argv[optind+2],0xff,&command)){
+		ktool_error("invalid data address '%s'",argv[optind+2]);return 1;
 	}
-	mode=argc-at>=4?argv[at+3]:NULL;
-	type=mode?mode[0]:(argc-at>=3?'b':'r');
+	mode=argc-optind>=4?argv[optind+3]:NULL;
+	type=mode?mode[0]:(argc-optind>=3?'b':'r');
 	if(mode&&mode[1]){
 		if(mode[1]!='p'||mode[2]){ktool_error("invalid mode '%s'",mode);return 1;}
 		pec=true;
 	}
-	if(argc-at==5&&(!ktool_i2c_parse(argv[at+4],32,&length)||!length)){
-		ktool_error("invalid block length '%s'",argv[at+4]);return 1;
+	if(argc-optind==5&&(!ktool_i2c_parse(argv[optind+4],32,&length)||!length)){
+		ktool_error("invalid block length '%s'",argv[optind+4]);return 1;
 	}
-	if((type=='r'&&argc-at!=2)||!strchr("rbwcsi",type)||
-	   (argc-at==5&&type!='i')||(type=='i'&&pec)){
+	if((type=='r'&&argc-optind!=2)||!strchr("rbwcsi",type)||
+	   (argc-optind==5&&type!='i')||(type=='i'&&pec)){
 		ktool_error("invalid mode or argument count");return 1;
 	}
 	if(ktool_i2c_confirm(yes,"Continue with read")<0)return 1;
-	if((fd=ktool_i2c_open(argv[at]))<0||
+	if((fd=ktool_i2c_open(argv[optind]))<0||
 	   ktool_i2c_slave(fd,address,force)<0||
 	   (pec&&ktool_i2c_pec(fd,true)<0))goto fail;
 	if(type=='r')result=ktool_i2c_smbus(fd,I2C_SMBUS_READ,0,I2C_SMBUS_BYTE,&data);

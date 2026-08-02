@@ -17,8 +17,25 @@ extern void ktool_i2c_failure(const char*);
 
 static void usage(void){
 	puts("Usage: i2cdump [-f] [-y] [-r first-last] [-a] I2CBUS ADDRESS "
-	     "[MODE [BANK [BANKREG]]]");
+	     "[MODE [BANK [BANKREG]]]\n"
+	     "  -f, --force          force access to a busy device\n"
+	     "  -y, --yes            skip the confirmation prompt\n"
+	     "  -r, --range RANGE    limit registers to FIRST-LAST\n"
+	     "  -a, --all            allow reserved addresses\n"
+	     "  -h, --help           display this help\n"
+	     "  -V, --version        display version information\n"
+	     "MODE is b, w, W, i, or c; append p for SMBus PEC where supported.");
 }
+
+static const struct option long_options[]={
+	{"force",no_argument,NULL,'f'},
+	{"yes",no_argument,NULL,'y'},
+	{"range",required_argument,NULL,'r'},
+	{"all",no_argument,NULL,'a'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static bool range_arg(const char*text,uint32_t*first,uint32_t*last){
 	char copy[32],*dash;
@@ -35,45 +52,43 @@ int i2cdump_main(int argc,char**argv){
 	bool force=false,yes=false,all=false,pec=false;
 	uint32_t first=0,last=0xff,bank=0,bankreg=0x4e;
 	uint16_t address;const char*mode="b";char type;
-	int at=1,fd=-1,result=1;
-	while(at<argc&&argv[at][0]=='-'&&argv[at][1]){
-		const char*o=argv[at++];
-		if(!strcmp(o,"--"))break;
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){usage();return 0;}
-		if(!strcmp(o,"-V")||!strcmp(o,"--version")){
-			puts("i2cdump (ktools) 1.0");return 0;
-		}
-		if(!strcmp(o,"-r")){
-			if(at>=argc||!range_arg(argv[at++],&first,&last)){
-				ktool_error("invalid register range");return 1;
-			}continue;
-		}
-		for(o++;*o;o++)switch(*o){case 'f':force=true;break;
-			case 'y':yes=true;break;case 'a':all=true;break;
-			default:usage();return 1;}
+	int option,fd=-1,result=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"fyr:ahV",long_options,NULL))>=0)switch(option){
+		case 'f':force=true;break;
+		case 'y':yes=true;break;
+		case 'a':all=true;break;
+		case 'r':
+			if(!range_arg(optarg,&first,&last)){
+				ktool_error("invalid register range '%s'",optarg);return 1;
+			}
+			break;
+		case 'h':usage();return 0;
+		case 'V':puts("i2cdump (ktools) 1.0");return 0;
+		default:usage();return 1;
 	}
-	if(argc-at<2||argc-at>5||!ktool_i2c_address(argv[at+1],all,&address)){
+	if(argc-optind<2||argc-optind>5||!ktool_i2c_address(argv[optind+1],all,&address)){
 		usage();return 1;
 	}
-	if(argc-at>=3)mode=argv[at+2];
+	if(argc-optind>=3)mode=argv[optind+2];
 	type=mode[0];
 	if(mode[1]){if(mode[1]!='p'||mode[2]){ktool_error("invalid mode");return 1;}pec=true;}
 	if(!strchr("bwWic",type)||(pec&&(type=='i'||type=='W'))){
 		ktool_error("invalid mode '%s'",mode);return 1;
 	}
-	if(argc-at>=4&&!ktool_i2c_parse(argv[at+3],7,&bank)){
+	if(argc-optind>=4&&!ktool_i2c_parse(argv[optind+3],7,&bank)){
 		ktool_error("invalid bank");return 1;
 	}
-	if(argc-at>=5&&!ktool_i2c_parse(argv[at+4],0xff,&bankreg)){
+	if(argc-optind>=5&&!ktool_i2c_parse(argv[optind+4],0xff,&bankreg)){
 		ktool_error("invalid bank register");return 1;
 	}
 	if(type=='W'&&((first&1)||!(last&1))){
 		ktool_error("word-even mode requires an even first and odd last");return 1;
 	}
 	if(ktool_i2c_confirm(yes,"Continue with dump")<0)return 1;
-	if((fd=ktool_i2c_open(argv[at]))<0||ktool_i2c_slave(fd,address,force)<0||
+	if((fd=ktool_i2c_open(argv[optind]))<0||ktool_i2c_slave(fd,address,force)<0||
 	   (pec&&ktool_i2c_pec(fd,true)<0))goto fail;
-	if(argc-at>=4){union i2c_smbus_data d={.byte=(uint8_t)bank};
+	if(argc-optind>=4){union i2c_smbus_data d={.byte=(uint8_t)bank};
 		if(ktool_i2c_smbus(fd,I2C_SMBUS_WRITE,(uint8_t)bankreg,
 		   I2C_SMBUS_BYTE_DATA,&d)<0)goto fail;}
 	if(type=='c'){

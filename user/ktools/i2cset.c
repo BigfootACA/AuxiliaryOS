@@ -17,8 +17,27 @@ extern void ktool_i2c_failure(const char*);
 
 static void i2cset_usage(void){
 	puts("Usage: i2cset [-f] [-y] [-m MASK] [-r] [-a] I2CBUS "
-	     "CHIP-ADDRESS DATA-ADDRESS [VALUE] ... [MODE]");
+	     "CHIP-ADDRESS DATA-ADDRESS [VALUE] ... [MODE]\n"
+	     "  -f, --force       force access to a busy device\n"
+	     "  -y, --yes         skip the confirmation prompt\n"
+	     "  -m, --mask MASK   mask bits that will be changed\n"
+	     "  -r, --readback    verify byte or word writes\n"
+	     "  -a, --all         allow reserved addresses\n"
+	     "  -h, --help        display this help\n"
+	     "  -V, --version     display version information\n"
+	     "MODE is c, b, w, i, or s; append p for SMBus PEC where supported.");
 }
+
+static const struct option long_options[]={
+	{"force",no_argument,NULL,'f'},
+	{"yes",no_argument,NULL,'y'},
+	{"mask",required_argument,NULL,'m'},
+	{"readback",no_argument,NULL,'r'},
+	{"all",no_argument,NULL,'a'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static int smbus_value(int fd,uint8_t rw,uint8_t command,char type,
 	union i2c_smbus_data*data){
@@ -35,33 +54,26 @@ int i2cset_main(int argc,char**argv){
 	uint16_t address;
 	const char*mode=NULL;
 	char type;
-	int at=1,positional,count,fd=-1,result=1;
-	while(at<argc&&argv[at][0]=='-'&&argv[at][1]){
-		const char*option=argv[at++];
-		if(!strcmp(option,"--"))break;
-		if(!strcmp(option,"-h")||!strcmp(option,"--help")){
-			i2cset_usage();return 0;
-		}
-		if(!strcmp(option,"-V")||!strcmp(option,"--version")){
-			puts("i2cset (ktools) 1.0");return 0;
-		}
-		if(!strcmp(option,"-m")){
-			if(at>=argc||!ktool_i2c_parse(argv[at++],0xffff,&mask)){
-				ktool_error("invalid mask");return 1;
+	int option,positional,count,fd=-1,result=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"fym:rahV",long_options,NULL))>=0)
+		switch(option){
+		case 'f':force=true;break;
+		case 'y':yes=true;break;
+		case 'a':all=true;break;
+		case 'r':readback=true;break;
+		case 'm':
+			if(!ktool_i2c_parse(optarg,0xffff,&mask)){
+				ktool_error("invalid mask '%s'",optarg);return 1;
 			}
-			have_mask=true;continue;
-		}
-		for(option++;*option;option++)switch(*option){
-			case 'f':force=true;break;
-			case 'y':yes=true;break;
-			case 'a':all=true;break;
-			case 'r':readback=true;break;
-			default:i2cset_usage();return 1;
-		}
+			have_mask=true;break;
+		case 'h':i2cset_usage();return 0;
+		case 'V':puts("i2cset (ktools) 1.0");return 0;
+		default:i2cset_usage();return 1;
 	}
-	positional=argc-at;
-	if(positional<3||!ktool_i2c_address(argv[at+1],all,&address)||
-	   !ktool_i2c_parse(argv[at+2],0xff,&command)){
+	positional=argc-optind;
+	if(positional<3||!ktool_i2c_address(argv[optind+1],all,&address)||
+	   !ktool_i2c_parse(argv[optind+2],0xff,&command)){
 		i2cset_usage();return 1;
 	}
 	mode=positional>3?argv[argc-1]:NULL;
@@ -80,12 +92,12 @@ int i2cset_main(int argc,char**argv){
 		ktool_error("readback is only supported for byte and word modes");
 		return 1;
 	}
-	for(int i=0;i<count;i++)if(!ktool_i2c_parse(argv[at+3+i],
+	for(int i=0;i<count;i++)if(!ktool_i2c_parse(argv[optind+3+i],
 	   type=='w'?0xffff:0xff,&values[i])){
-		ktool_error("invalid value '%s'",argv[at+3+i]);return 1;
+		ktool_error("invalid value '%s'",argv[optind+3+i]);return 1;
 	}
 	if(ktool_i2c_confirm(yes,"Continue with write")<0)return 1;
-	if((fd=ktool_i2c_open(argv[at]))<0||ktool_i2c_slave(fd,address,force)<0||
+	if((fd=ktool_i2c_open(argv[optind]))<0||ktool_i2c_slave(fd,address,force)<0||
 	   (pec&&ktool_i2c_pec(fd,true)<0))goto fail;
 	if(type=='b')data.byte=(uint8_t)values[0];
 	else if(type=='w')data.word=(uint16_t)values[0];

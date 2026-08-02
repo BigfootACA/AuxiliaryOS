@@ -16,8 +16,35 @@ extern void ktool_i2c_failure(const char*);
 
 static void usage(void){
 	puts("Usage: eeprog [-fqxdh] [-16|-8] [-r addr[:count] | -w addr] "
-	     "/dev/i2c-N i2c-address");
+	     "/dev/i2c-N i2c-address\n"
+	     "  -8,  --8-bit          use 8-bit EEPROM address mode (default)\n"
+	     "  -16, --16-bit         use 16-bit EEPROM address mode\n"
+	     "  -r,  --read RANGE     read ADDR[:COUNT]\n"
+	     "  -w,  --write ADDR     write standard input at ADDR\n"
+	     "  -x,  --hex            print reads as hexadecimal bytes\n"
+	     "  -d,  --dummy          display the operation without performing it\n"
+	     "  -f,  --force          disable warnings and confirmation\n"
+	     "  -q,  --quiet          suppress the write summary\n"
+	     "  -h,  --help           display this help\n"
+	     "  -V,  --version        display version information\n"
+	     "EEPROG_DEV and EEPROG_I2C_ADDR may provide the two operands.");
 }
+
+enum{OPTION_8_BIT=0x100,OPTION_16_BIT};
+
+static const struct option long_options[]={
+	{"8-bit",no_argument,NULL,OPTION_8_BIT},
+	{"16-bit",no_argument,NULL,OPTION_16_BIT},
+	{"read",required_argument,NULL,'r'},
+	{"write",required_argument,NULL,'w'},
+	{"hex",no_argument,NULL,'x'},
+	{"dummy",no_argument,NULL,'d'},
+	{"force",no_argument,NULL,'f'},
+	{"quiet",no_argument,NULL,'q'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static const char*environment(const char*name){
 	size_t length=strlen(name);
@@ -61,25 +88,31 @@ int eeprog_main(int argc,char**argv){
 	bool reading=false,writing=false;
 	const char*device=NULL,*address_text=NULL,*action=NULL;
 	uint32_t start=0,count=0,address32;uint16_t address;
-	int fd=-1,result=1;
-	for(int at=1;at<argc;at++){
-		const char*o=argv[at];
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){usage();return 0;}
-		if(!strcmp(o,"-16")){wide=true;continue;}
-		if(!strcmp(o,"-8")){wide=false;continue;}
-		if(!strcmp(o,"-r")||!strcmp(o,"-w")){
-			if(++at>=argc||action){usage();return 1;}
-			action=argv[at];reading=o[1]=='r';writing=!reading;continue;
-		}
-		if(o[0]=='-'&&o[1]){
-			for(o++;*o;o++)switch(*o){case 'f':force=true;break;
-				case 'q':quiet=true;break;case 'x':hex=true;break;
-				case 'd':dummy=true;break;default:usage();return 1;}
-			continue;
-		}
-		if(!device)device=o;else if(!address_text)address_text=o;
-		else{usage();return 1;}
+	int option,fd=-1,result=1;
+	for(int at=1;at<argc&&strcmp(argv[at],"--");at++){
+		if(!strcmp(argv[at],"-8"))argv[at]="--8-bit";
+		else if(!strcmp(argv[at],"-16"))argv[at]="--16-bit";
 	}
+	optind=0;
+	while((option=getopt_long(argc,argv,"r:w:fxdqhV",long_options,NULL))>=0)
+		switch(option){
+		case OPTION_8_BIT:wide=false;break;
+		case OPTION_16_BIT:wide=true;break;
+		case 'r':
+		case 'w':
+			if(action){ktool_error("only one action may be specified");return 1;}
+			action=optarg,reading=option=='r',writing=!reading;break;
+		case 'f':force=true;break;
+		case 'q':quiet=true;break;
+		case 'x':hex=true;break;
+		case 'd':dummy=true;break;
+		case 'h':usage();return 0;
+		case 'V':puts("eeprog (ktools) 0.7.5");return 0;
+		default:usage();return 1;
+	}
+	if(argc-optind>2){usage();return 1;}
+	if(argc-optind>=1)device=argv[optind];
+	if(argc-optind==2)address_text=argv[optind+1];
 	if(!device)device=environment("EEPROG_DEV");
 	if(!address_text)address_text=environment("EEPROG_I2C_ADDR");
 	if(!device||!address_text||!action||

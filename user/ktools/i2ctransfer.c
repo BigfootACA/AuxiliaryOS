@@ -21,8 +21,27 @@ typedef struct transfer_message{
 
 static void usage(void){
 	puts("Usage: i2ctransfer [OPTIONS] I2CBUS DESC [DATA] [DESC [DATA]]...\n"
-	     "DESC is {r|w}LENGTH[@address]");
+	     "  -a, --all       allow reserved addresses\n"
+	     "  -b, --binary    write read data without text formatting\n"
+	     "  -f, --force     force access to busy devices\n"
+	     "  -h, --help      display this help\n"
+	     "  -v, --verbose   describe every transferred message\n"
+	     "  -V, --version   display version information\n"
+	     "  -y, --yes       skip the confirmation prompt\n"
+	     "DESC is {r|w}LENGTH[@address], where LENGTH is 0-65535 or '?'.\n"
+	     "Write bytes may use =, +, -, or p suffix expansion.");
 }
+
+static const struct option long_options[]={
+	{"all",no_argument,NULL,'a'},
+	{"binary",no_argument,NULL,'b'},
+	{"force",no_argument,NULL,'f'},
+	{"help",no_argument,NULL,'h'},
+	{"verbose",no_argument,NULL,'v'},
+	{"version",no_argument,NULL,'V'},
+	{"yes",no_argument,NULL,'y'},
+	{NULL,0,NULL,0},
+};
 
 static bool descriptor(const char*text,bool all,uint16_t previous,
 	transfer_message*out){
@@ -35,7 +54,7 @@ static bool descriptor(const char*text,bool all,uint16_t previous,
 	memcpy(number,text+1,length);number[length]=0;
 	dynamic=!strcmp(number,"?");
 	if(dynamic){if(*text!='r')return false;count=I2C_SMBUS_BLOCK_MAX+2;}
-	else if(!ktool_i2c_parse(number,8192,&count))return false;
+	else if(!ktool_i2c_parse(number,65535,&count))return false;
 	if(at){
 		uint16_t parsed;
 		if(!ktool_i2c_address(at+1,all,&parsed))return false;
@@ -83,20 +102,21 @@ static bool fill_write(transfer_message*item,int argc,char**argv,int*at){
 int i2ctransfer_main(int argc,char**argv){
 	transfer_message items[I2C_RDWR_IOCTL_MAX_MSGS]={0};
 	bool all=false,binary=false,force=false,verbose=false,yes=false;
-	int at=1,count=0,fd=-1,result=1;
-	while(at<argc&&argv[at][0]=='-'&&argv[at][1]){
-		const char*o=argv[at++];
-		if(!strcmp(o,"--"))break;
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){usage();return 0;}
-		if(!strcmp(o,"-V")||!strcmp(o,"--version")){
-			puts("i2ctransfer (ktools) 1.0");return 0;
-		}
-		for(o++;*o;o++)switch(*o){case 'a':all=true;break;
-			case 'b':binary=true;break;case 'f':force=true;break;
-			case 'v':verbose=true;break;case 'y':yes=true;break;
-			default:usage();return 1;}
+	int option,at,count=0,fd=-1,result=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"abfhvVy",long_options,NULL))>=0)
+		switch(option){
+		case 'a':all=true;break;
+		case 'b':binary=true;break;
+		case 'f':force=true;break;
+		case 'v':verbose=true;break;
+		case 'y':yes=true;break;
+		case 'h':usage();return 0;
+		case 'V':puts("i2ctransfer (ktools) 1.0");return 0;
+		default:usage();return 1;
 	}
 	if(binary)verbose=false;
+	at=optind;
 	if(argc-at<2){usage();return 1;}
 	const char*bus=argv[at++];
 	while(at<argc){
