@@ -2517,6 +2517,52 @@ static void test_toolbox_cmp_options(void){
 	);
 }
 
+static void test_toolbox_env_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-env; mkdir -p /tmp/tbox-env/cwd || exit 1; "
+		"env -i -0 A=1 B=two > /tmp/tbox-env/null; "
+		"printf 'A=1\\000B=two\\000' > /tmp/tbox-env/null.expected; "
+		"cmp --silent /tmp/tbox-env/null /tmp/tbox-env/null.expected || exit 2; "
+		"env -i0 A=1 > /tmp/tbox-env/cluster; "
+		"printf 'A=1\\000' > /tmp/tbox-env/cluster.expected; "
+		"cmp --silent /tmp/tbox-env/cluster /tmp/tbox-env/cluster.expected || exit 3; "
+		"env -i -0 A=1 true >/dev/null 2>&1; [ $? -eq 125 ] || exit 4; "
+		"env -i --argv0=chosen /bin/ktest --argv0-probe "
+		"> /tmp/tbox-env/argv0; "
+		"printf 'chosen\\n' > /tmp/tbox-env/argv0.expected; "
+		"cmp --silent /tmp/tbox-env/argv0 /tmp/tbox-env/argv0.expected || exit 5; "
+		"env -a chosen >/dev/null 2>&1; [ $? -eq 125 ] || exit 6; "
+		"env -i PATH=/bin -C/tmp/tbox-env/cwd pwd > /tmp/tbox-env/cwd.out; "
+		"printf '/tmp/tbox-env/cwd\\n' > /tmp/tbox-env/cwd.expected; "
+		"cmp --silent /tmp/tbox-env/cwd.out /tmp/tbox-env/cwd.expected || exit 7; "
+		"env --chdir=/definitely-missing true >/dev/null 2>&1; "
+		"[ $? -eq 125 ] || exit 8; "
+		"env -C /tmp >/dev/null 2>&1; [ $? -eq 125 ] || exit 9";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-env",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-env",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the env option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"env null, argv0 and chdir options match host behavior");
+	if(n==pid&&status!=0)printf(
+		"env option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2655,6 +2701,10 @@ static void test_toolbox_help(void){
 }
 
 int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
+		puts(argv[0]);
+		return 0;
+	}
 	if(argc==2&&!strcmp(argv[1],"--pending-exec-probe"))
 		return signal_pending_exec_probe();
 	printf("ktest: userspace is running\n");
@@ -2681,6 +2731,7 @@ int main(int argc,char**argv){
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
 	test_toolbox_cmp_options();
+	test_toolbox_env_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

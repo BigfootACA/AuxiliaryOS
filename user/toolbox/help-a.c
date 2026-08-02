@@ -112,12 +112,16 @@ const toolbox_help toolbox_help_a[]={
 		"With -e, recognize \\\\, \\a, \\b, \\c, \\e, \\E, \\f, \\n, \\r, \\t, \\v,\n"
 		"\\0NNN (up to three octal digits), and \\xHH (up to two hex digits)."
 	},{
-		"env","[-i] [-u NAME] [NAME=VALUE]... [COMMAND [ARG]...]",
+		"env","[OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]",
 		"Run a command in a modified environment.",
+		"  -0, --null               end printed environment records with NUL\n"
+		"  -a, --argv0=ARG          pass ARG as COMMAND's zeroth argument\n"
+		"  -C, --chdir=DIR          change to DIR before running COMMAND\n"
 		"  -, -i, --ignore-environment\n"
 		"                           start with an empty environment\n"
 		"  -u, --unset=NAME         remove NAME from the environment\n",
-		"With no COMMAND, print the resulting environment.  Status is 125 if env\n"
+		"With no COMMAND, print the resulting environment; --null changes its record\n"
+		"terminator. --argv0 and --chdir require COMMAND. Status is 125 if env\n"
 		"fails, 126 if COMMAND is found but cannot run, 127 if it is not found, or\n"
 		"the status returned by COMMAND."
 	},{
