@@ -39,10 +39,17 @@ bool ktool_parse_u64(const char*value,uint64_t*out,int base);
 int ktool_write_all(int fd,const void*buf,size_t len);
 
 int eeprog_main(int argc,char**argv);
+int flash_erase_main(int argc,char**argv);
+int flash_eraseall_main(int argc,char**argv);
+int flashcp_main(int argc,char**argv);
 int i2cdetect_main(int argc,char**argv);
 int i2cdump_main(int argc,char**argv);
 int i2cget_main(int argc,char**argv);
 int i2cset_main(int argc,char**argv);
 int i2ctransfer_main(int argc,char**argv);
+int lsmtd_main(int argc,char**argv);
+int mtd_debug_main(int argc,char**argv);
+int mtdinfo_main(int argc,char**argv);
+int mtdpart_main(int argc,char**argv);
 
 #endif

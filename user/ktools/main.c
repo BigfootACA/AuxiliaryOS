@@ -11,11 +11,18 @@ const char*ktool_name="ktools";
 
 static const ktool_applet applets[]={
 	{"eeprog",eeprog_main},
+	{"flash_erase",flash_erase_main},
+	{"flash_eraseall",flash_eraseall_main},
+	{"flashcp",flashcp_main},
 	{"i2cdetect",i2cdetect_main},
 	{"i2cdump",i2cdump_main},
 	{"i2cget",i2cget_main},
 	{"i2cset",i2cset_main},
 	{"i2ctransfer",i2ctransfer_main},
+	{"lsmtd",lsmtd_main},
+	{"mtd_debug",mtd_debug_main},
+	{"mtdinfo",mtdinfo_main},
+	{"mtdpart",mtdpart_main},
 	{NULL,NULL},
 };
 
