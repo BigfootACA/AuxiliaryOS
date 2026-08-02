@@ -2563,6 +2563,46 @@ static void test_toolbox_env_options(void){
 	);
 }
 
+static void test_toolbox_uname_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-uname; mkdir -p /tmp/tbox-uname || exit 1; "
+		"uname -pio > /tmp/tbox-uname/extra; "
+		"printf 'unknown unknown BigfootOS\\n' > /tmp/tbox-uname/extra.expected; "
+		"cmp --silent /tmp/tbox-uname/extra /tmp/tbox-uname/extra.expected || exit 2; "
+		"uname -om > /tmp/tbox-uname/order; uname -mo > /tmp/tbox-uname/order.expected; "
+		"cmp --silent /tmp/tbox-uname/order /tmp/tbox-uname/order.expected || exit 3; "
+		"uname --processor --hardware-platform --operating-system "
+		"> /tmp/tbox-uname/long; "
+		"cmp --silent /tmp/tbox-uname/long /tmp/tbox-uname/extra.expected || exit 4; "
+		"uname -a > /tmp/tbox-uname/all; "
+		"grep -F ' BigfootOS' /tmp/tbox-uname/all >/dev/null || exit 5; "
+		"grep -F unknown /tmp/tbox-uname/all >/dev/null; [ $? -eq 1 ] || exit 6; "
+		"uname -- -s >/dev/null 2>&1; [ $? -eq 1 ] || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-uname",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-uname",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the uname option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"uname processor, platform and OS fields match host behavior");
+	if(n==pid&&status!=0)printf(
+		"uname option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2732,6 +2772,7 @@ int main(int argc,char**argv){
 	test_toolbox_stream_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
+	test_toolbox_uname_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

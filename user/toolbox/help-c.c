@@ -163,10 +163,13 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"true","","Return a successful status.",NULL,NULL
 	},{
-		"uname","[-asnrvm]","Print system information.",
+		"uname","[OPTION]...","Print system information.",
 		"  -a, --all               print all supported fields\n"
+		"  -i, --hardware-platform print the hardware platform\n"
 		"  -s, --kernel-name       print the kernel name; this is the default\n"
 		"  -n, --nodename          print the network node name\n"
+		"  -o, --operating-system  print the operating system\n"
+		"  -p, --processor         print the processor type\n"
 		"  -r, --kernel-release    print the kernel release\n"
 		"  -v, --kernel-version    print the kernel version\n"
 		"  -m, --machine           print the machine architecture\n",NULL

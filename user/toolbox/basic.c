@@ -140,31 +140,41 @@ int false_main(int argc,char**argv){
 
 int uname_main(int argc,char**argv){
 	struct utsname u;
-	bool flags[5]={false,false,false,false,false};
-	bool any=false;
+	bool flags[8]={false,false,false,false,false,false,false,false};
+	bool any=false,parsing=true;
 	int i,j;
 	if(uname(&u)<0){perror_msg(NULL);return 1;}
 	for(i=1;i<argc;i++){
-		if(option_end(argv[i]))continue;
-		if(argv[i][0]!='-'||!argv[i][1]){
+		if(parsing&&option_end(argv[i])){parsing=false;continue;}
+		if(!parsing||argv[i][0]!='-'||!argv[i][1]){
 			error_msg("extra operand '%s'",argv[i]);
 			return 1;
 		}
 		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='a')memset(flags,1,sizeof(flags)),any=true;
+			if(argv[i][j]=='a'){
+				memset(flags,1,5*sizeof(*flags));
+				flags[7]=true;
+				any=true;
+			}
 			else if(argv[i][j]=='s')flags[0]=any=true;
 			else if(argv[i][j]=='n')flags[1]=any=true;
 			else if(argv[i][j]=='r')flags[2]=any=true;
 			else if(argv[i][j]=='v')flags[3]=any=true;
 			else if(argv[i][j]=='m')flags[4]=any=true;
+			else if(argv[i][j]=='p')flags[5]=any=true;
+			else if(argv[i][j]=='i')flags[6]=any=true;
+			else if(argv[i][j]=='o')flags[7]=any=true;
 			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
 		}
 	}
 	if(!any)flags[0]=true;
 	{
-		const char*fields[]={u.sysname,u.nodename,u.release,u.version,u.machine};
+		const char*fields[]={
+			u.sysname,u.nodename,u.release,u.version,u.machine,
+			"unknown","unknown","BigfootOS"
+		};
 		bool first=true;
-		for(i=0;i<5;i++)if(flags[i]){
+		for(i=0;i<8;i++)if(flags[i]){
 			if(!first)put(" ");
 			put(fields[i]);
 			first=false;
