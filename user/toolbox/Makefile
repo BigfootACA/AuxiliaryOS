@@ -1,5 +1,6 @@
 target-user-toolbox += $(O)/user/toolbox/main.c.o
 target-user-toolbox += $(O)/user/toolbox/common.c.o
+target-user-toolbox += $(O)/user/toolbox/unicode.c.o
 target-user-toolbox += $(O)/user/toolbox/mode.c.o
 target-user-toolbox += $(O)/user/toolbox/help.c.o
 target-user-toolbox += $(O)/user/toolbox/help-a.c.o
@@ -29,6 +30,7 @@ target-user-toolbox += $(O)/user/toolbox/copy.c.o
 target-user-toolbox += $(O)/user/toolbox/ls.c.o
 target-user-toolbox += $(O)/user/toolbox/ls_format.c.o
 target-user-toolbox += $(O)/user/toolbox/text.c.o
+target-user-toolbox += $(O)/user/toolbox/wc.c.o
 target-user-toolbox += $(O)/user/toolbox/cut.c.o
 target-user-toolbox += $(O)/user/toolbox/lines.c.o
 target-user-toolbox += $(O)/user/toolbox/nl.c.o

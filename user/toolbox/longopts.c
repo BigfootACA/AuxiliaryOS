@@ -61,6 +61,7 @@ static const long_option options[]={
 	VALUE("env","chdir","-C"),
 	VALUE("env","unset","-u"),
 	FLAG("fold","bytes","-b"),
+	FLAG("fold","characters","-c"),
 	FLAG("fold","spaces","-s"),
 	VALUE("fold","width","-w"),
 	VALUE("getty","issue-file","-f"),
@@ -215,6 +216,7 @@ static const long_option options[]={
 	FLAG("wc","bytes","-c"),
 	FLAG("wc","chars","-m"),
 	FLAG("wc","lines","-l"),
+	FLAG("wc","max-line-length","-L"),
 	FLAG("wc","words","-w"),
 	FLAG("which","all","-a"),
 };

@@ -139,8 +139,9 @@ const toolbox_help toolbox_help_a[]={
 		"false","","Return an unsuccessful status.",NULL,
 		"Normal status is 1."
 	},{
-		"fold","[-bs] [-w WIDTH] [FILE]...","Wrap input lines to a selected width.",
+		"fold","[OPTION]... [FILE]...","Wrap input lines to a selected width.",
 		"  -b, --bytes              count bytes instead of display columns\n"
+		"  -c, --characters         count characters instead of display columns\n"
 		"  -s, --spaces             break at a blank when possible\n"
 		"  -w, --width=WIDTH        use WIDTH columns instead of 80\n",
 		"WIDTH must be positive.  The obsolete -WIDTH form is also accepted.  With\n"

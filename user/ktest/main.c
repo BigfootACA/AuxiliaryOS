@@ -3173,6 +3173,54 @@ static void test_toolbox_seq_format(void){
 	);
 }
 
+static void test_toolbox_character_widths(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-char; mkdir -p /tmp/tbox-char || exit 1; "
+		"printf 'a\\0347\\0225\\0214e\\0314\\0201\\nxx\\tZ\\n' > /tmp/tbox-char/counts; "
+		"wc -mlL /tmp/tbox-char/counts > /tmp/tbox-char/counts.out || exit 2; "
+		"grep -E '^ *2 +10 +9 /tmp/tbox-char/counts$' "
+		"/tmp/tbox-char/counts.out >/dev/null || exit 3; "
+		"wc /tmp/tbox-char/counts -cmL > /tmp/tbox-char/permuted || exit 4; "
+		"grep -E '^ *10 +13 +9 /tmp/tbox-char/counts$' "
+		"/tmp/tbox-char/permuted >/dev/null || exit 5; "
+		"printf '\\0377ab' | wc -mL > /tmp/tbox-char/invalid || exit 6; "
+		"grep -E '^ *2 +2$' /tmp/tbox-char/invalid >/dev/null || exit 7; "
+		"printf 'a\\0342\\0200\\0203b' | wc -w > /tmp/tbox-char/words || exit 8; "
+		"read words < /tmp/tbox-char/words; [ \"$words\" = 2 ] || exit 9; "
+		"printf '\\0360\\0237\\0230\\0200\\0347\\0225\\0214a\\0314\\0201\\n' "
+		"> /tmp/tbox-char/fold; "
+		"fold /tmp/tbox-char/fold --characters --width=2 > /tmp/tbox-char/chars || exit 10; "
+		"printf '\\0360\\0237\\0230\\0200\\0347\\0225\\0214\\na\\0314\\0201\\n' "
+		"> /tmp/tbox-char/chars.expected; "
+		"cmp -s /tmp/tbox-char/chars /tmp/tbox-char/chars.expected || exit 11; "
+		"fold -w2 /tmp/tbox-char/fold > /tmp/tbox-char/columns || exit 12; "
+		"printf '\\0360\\0237\\0230\\0200\\n\\0347\\0225\\0214\\na\\0314\\0201\\n' "
+		"> /tmp/tbox-char/columns.expected; "
+		"cmp -s /tmp/tbox-char/columns /tmp/tbox-char/columns.expected || exit 13; "
+		"cp /tmp/tbox-char/counts /tmp/tbox-char/-u; "
+		"(cd /tmp/tbox-char && wc -mL -- -u) >/dev/null || exit 14";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-characters",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the character width regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"wc and fold UTF-8 character and display widths match host behavior");
+	if(n==pid&&status!=0)printf(
+		"character width script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3358,6 +3406,7 @@ int main(int argc,char**argv){
 	test_toolbox_truncate_sizes();
 	test_toolbox_readlink_options();
 	test_toolbox_seq_format();
+	test_toolbox_character_widths();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

@@ -218,12 +218,15 @@ const toolbox_help toolbox_help_c[]={
 		"usleep","MICROSECONDS","Pause for a number of microseconds.",NULL,
 		"MICROSECONDS is unsigned and at most UINT_MAX."
 	},{
-		"wc","[-clw] [FILE]...","Count lines, words, and bytes.",
+		"wc","[OPTION]... [FILE]...","Count lines, words, characters, and bytes.",
 		"  -c, --bytes             print byte counts\n"
+		"  -m, --chars             print character counts\n"
 		"  -l, --lines             print newline counts\n"
+		"  -L, --max-line-length   print the maximum display width\n"
 		"  -w, --words             print whitespace-delimited word counts\n",
-		"With no selection, print lines, words, and bytes. With no FILE, or when FILE "
-		"is -, read standard input."
+		"Counts are always printed in line, word, character, byte, and maximum-width\n"
+		"order. With no selection, print lines, words, and bytes. With no FILE, or\n"
+		"when FILE is -, read standard input."
 	},{
 		"which","[-a|--all] COMMAND...","Locate executable commands in PATH.",
 		"  -a, --all               print every matching executable\n",
