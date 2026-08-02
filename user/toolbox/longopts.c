@@ -116,6 +116,7 @@ static const long_option options[]={
 	VALUE("nl","starting-line-number","-v"),
 	VALUE("paste","delimiters","-d"),
 	FLAG("paste","serial","-s"),
+	FLAG("paste","zero-terminated","-z"),
 	FLAG("pidof","single-shot","-s"),
 	FLAG("pidof","quiet","-q"),
 	VALUE("pidof","omit-pid","-o"),

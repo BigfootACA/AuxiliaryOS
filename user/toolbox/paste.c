@@ -29,7 +29,9 @@ static int read_byte(int fd,unsigned char*out){
 	}
 }
 
-static int read_line(paste_reader*reader,paste_line*line){
+static int read_line(
+	paste_reader*reader,paste_line*line,unsigned char record_delimiter
+){
 	size_t capacity=0;
 	line->data=NULL;
 	line->len=0;
@@ -39,7 +41,7 @@ static int read_line(paste_reader*reader,paste_line*line){
 		int got=read_byte(reader->fd,&byte);
 		if(got<0){free(line->data);line->data=NULL;return -1;}
 		if(got==0){reader->eof=true;return line->len?1:0;}
-		if(byte=='\n')return 1;
+		if(byte==record_delimiter)return 1;
 		if(line->len==capacity){
 			char*next;
 			capacity=capacity?capacity*2:128;
@@ -53,7 +55,7 @@ static int read_line(paste_reader*reader,paste_line*line){
 
 static int parse_delimiters(const char*value,delimiter_list*list){
 	size_t at=0,count=0,length=strlen(value);
-	if(!length){error_msg("-d '' is not supported");return -1;}
+	if(!length)return 0;
 	if(!(list->items=malloc(length*sizeof(*list->items))))return -1;
 	while(at<length){
 		int delimiter=(unsigned char)value[at++];
@@ -73,6 +75,7 @@ static int parse_delimiters(const char*value,delimiter_list*list){
 }
 
 static int write_delimiter(const delimiter_list*list,size_t index){
+	if(!list->count)return 0;
 	int delimiter=list->items[index%list->count];
 	if(delimiter<0)return 0;
 	{
@@ -108,7 +111,8 @@ static void close_readers(paste_reader*readers,int count){
 }
 
 static int paste_parallel(
-	paste_reader*readers,int count,const delimiter_list*delimiters
+	paste_reader*readers,int count,const delimiter_list*delimiters,
+	unsigned char record_delimiter
 ){
 	for(;;){
 		paste_line*lines;
@@ -116,7 +120,7 @@ static int paste_parallel(
 		int i,status=0;
 		if(!(lines=calloc((size_t)count,sizeof(*lines))))return -1;
 		for(i=0;i<count;i++){
-			int got=read_line(&readers[i],&lines[i]);
+			int got=read_line(&readers[i],&lines[i],record_delimiter);
 			if(got<0){perror_msg(readers[i].name);errno=0;status=-1;break;}
 			if(got)any=true;
 		}
@@ -128,12 +132,13 @@ static int paste_parallel(
 		free(lines);
 		if(status)return -1;
 		if(!any)return 0;
-		if(full_write(1,"\n",1)<0)return -1;
+		if(full_write(1,&record_delimiter,1)<0)return -1;
 	}
 }
 
 static int paste_serial(
-	paste_reader*readers,int count,const delimiter_list*delimiters
+	paste_reader*readers,int count,const delimiter_list*delimiters,
+	unsigned char record_delimiter
 ){
 	int i;
 	for(i=0;i<count;i++){
@@ -141,7 +146,7 @@ static int paste_serial(
 		size_t delimiter=0;
 		for(;;){
 			paste_line line;
-			int got=read_line(&readers[i],&line);
+			int got=read_line(&readers[i],&line,record_delimiter);
 			if(got<0){perror_msg(readers[i].name);errno=0;return -1;}
 			if(!got)break;
 			if(wrote&&write_delimiter(delimiters,delimiter++)<0){free(line.data);return -1;}
@@ -149,7 +154,7 @@ static int paste_serial(
 			free(line.data);
 			wrote=true;
 		}
-		if(wrote&&full_write(1,"\n",1)<0)return -1;
+		if(wrote&&full_write(1,&record_delimiter,1)<0)return -1;
 	}
 	return 0;
 }
@@ -158,32 +163,50 @@ int paste_main(int argc,char**argv){
 	delimiter_list delimiters={0};
 	paste_reader*readers;
 	const char*delimiter="\t";
-	bool serial=false;
+	bool serial=false,parsing=true;
+	unsigned char record_delimiter='\n';
+	char**files;
+	size_t file_count=0;
 	char*stdin_path="-";
-	int i=1,count,result;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+	int count,result;
+	if(!(files=calloc((size_t)argc,sizeof(*files)))){perror_msg(NULL);return 1;}
+	for(int i=1;i<argc;i++){
 		const char*arg=argv[i];
 		int at;
-		if(option_end(argv[i])){i++;break;}
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(!parsing||arg[0]!='-'||!arg[1]){files[file_count++]=argv[i];continue;}
 		for(at=1;arg[at];at++){
 			if(arg[at]=='s'){serial=true;continue;}
+			if(arg[at]=='z'){record_delimiter='\0';continue;}
 			if(arg[at]=='d'){
 				delimiter=arg[at+1]?arg+at+1:(i+1<argc?argv[++i]:NULL);
-				if(!delimiter){error_msg("option requires an argument -- 'd'");return 1;}
+				if(!delimiter){
+					error_msg("option requires an argument -- 'd'");
+					free(files);
+					return 1;
+				}
 				break;
 			}
-			error_msg("invalid option -- '%c'",arg[at]);return 1;
+			error_msg("invalid option -- '%c'",arg[at]);free(files);return 1;
 		}
-		i++;
 	}
-	count=argc-i;
-	if(!count){count=1;argv=&stdin_path;i=0;}
-	if(parse_delimiters(delimiter,&delimiters)<0){if(errno)perror_msg(NULL);return 1;}
-	if(open_readers(&readers,count,argv+i)<0){free(delimiters.items);return 1;}
-	result=serial?paste_serial(readers,count,&delimiters):
-		paste_parallel(readers,count,&delimiters);
+	count=(int)file_count;
+	if(!count){count=1;free(files);files=&stdin_path;}
+	if(parse_delimiters(delimiter,&delimiters)<0){
+		if(errno)perror_msg(NULL);
+		if(files!=&stdin_path)free(files);
+		return 1;
+	}
+	if(open_readers(&readers,count,files)<0){
+		free(delimiters.items);
+		if(files!=&stdin_path)free(files);
+		return 1;
+	}
+	result=serial?paste_serial(readers,count,&delimiters,record_delimiter):
+		paste_parallel(readers,count,&delimiters,record_delimiter);
 	if(result<0&&errno)perror_msg("standard output");
 	close_readers(readers,count);
 	free(delimiters.items);
+	if(files!=&stdin_path)free(files);
 	return result<0?1:0;
 }

@@ -134,9 +134,10 @@ const toolbox_help toolbox_help_b[]={
 		"paste","[OPTION]... [FILE]...",
 		"Merge corresponding or serial input lines.",
 		"  -s, --serial                paste one file at a time\n"
-		"  -d, --delimiters=LIST       cycle through delimiters in LIST\n",
+		"  -d, --delimiters=LIST       cycle through delimiters in LIST\n"
+		"  -z, --zero-terminated       use NUL-delimited records\n",
 		"The default delimiter is tab. LIST recognizes \\n, \\t, \\\\, and \\0; \\0 emits\n"
-		"nothing. With no FILE, or FILE -, read standard input."
+		"nothing, as does an empty LIST. With no FILE, or FILE -, read standard input."
 	},{
 		"pidof","[OPTION]... NAME...",
 		"Find process IDs by exact task name.",

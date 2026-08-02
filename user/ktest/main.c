@@ -2701,6 +2701,51 @@ static void test_toolbox_cut_options(void){
 	);
 }
 
+static void test_toolbox_paste_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-paste; mkdir -p /tmp/tbox-paste || exit 1; "
+		"printf 'a\\000b\\000' > /tmp/tbox-paste/left-zero; "
+		"printf '1\\x002\\000' > /tmp/tbox-paste/right-zero; "
+		"paste /tmp/tbox-paste/left-zero -z /tmp/tbox-paste/right-zero "
+		"> /tmp/tbox-paste/zero; "
+		"printf 'a\\t1\\000b\\t2\\000' > /tmp/tbox-paste/zero.expected; "
+		"cmp --silent /tmp/tbox-paste/zero /tmp/tbox-paste/zero.expected || exit 2; "
+		"printf 'a\\nb\\n' > /tmp/tbox-paste/left; "
+		"printf '1\\n2\\n' > /tmp/tbox-paste/right; "
+		"paste -d '' /tmp/tbox-paste/left /tmp/tbox-paste/right "
+		"> /tmp/tbox-paste/empty; "
+		"printf 'a1\\nb2\\n' > /tmp/tbox-paste/empty.expected; "
+		"cmp --silent /tmp/tbox-paste/empty /tmp/tbox-paste/empty.expected || exit 3; "
+		"paste --serial --delimiters=, /tmp/tbox-paste/left "
+		"> /tmp/tbox-paste/serial; printf 'a,b\\n' > /tmp/tbox-paste/serial.expected; "
+		"cmp --silent /tmp/tbox-paste/serial /tmp/tbox-paste/serial.expected || exit 4; "
+		"printf same > /tmp/tbox-paste/-s; printf same > /tmp/tbox-paste/-z; "
+		"(cd /tmp/tbox-paste && paste -- -s -z) >/dev/null || exit 5";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-paste",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-paste",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the paste option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"paste empty delimiters and NUL records match host behavior");
+	if(n==pid&&status!=0)printf(
+		"paste option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2873,6 +2918,7 @@ int main(int argc,char**argv){
 	test_toolbox_uname_options();
 	test_toolbox_comm_options();
 	test_toolbox_cut_options();
+	test_toolbox_paste_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
