@@ -2645,7 +2645,10 @@ static void test_toolbox_comm_options(void){
 		"comm /tmp/tbox-comm/unsorted --nocheck-order /tmp/tbox-comm/right "
 		">/dev/null || exit 6; "
 		"printf same > /tmp/tbox-comm/-1; printf same > /tmp/tbox-comm/-2; "
-		"(cd /tmp/tbox-comm && comm -- -1 -2) >/dev/null || exit 7";
+		"(cd /tmp/tbox-comm && comm -- -1 -2) >/dev/null || exit 7; "
+		"printf 'stdin\\n' | comm - - >/tmp/tbox-comm/double.out "
+		"2>/tmp/tbox-comm/double.err; [ $? -eq 1 ] || exit 8; "
+		"grep -F 'comm: -' /tmp/tbox-comm/double.err >/dev/null || exit 9";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-comm",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -2664,7 +2667,7 @@ static void test_toolbox_comm_options(void){
 	check(pid>0,"fork starts the comm option regression child");
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
-	check(n==pid&&status==0,"comm delimiters, totals and order checks match host behavior");
+	check(n==pid&&status==0,"comm options and standard-input validation match host behavior");
 	if(n==pid&&status!=0)printf(
 		"comm option script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1

@@ -65,7 +65,7 @@ const toolbox_help toolbox_help_a[]={
 		"      --total             print a summary line\n"
 		"  -z, --zero-terminated   use NUL-delimited records\n",
 		"Inputs are checked for bytewise sort order by default. An empty output\n"
-		"delimiter uses NUL. A FILE of - reads standard input."
+		"delimiter uses NUL. One FILE, but not both, may be - for standard input."
 	},{
 		"cp","[-afRr] SOURCE... DEST","Copy files and directory trees.",
 		"  -a, --archive            copy recursively, preserving symbolic links\n"
