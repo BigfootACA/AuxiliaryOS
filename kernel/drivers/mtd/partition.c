@@ -33,10 +33,11 @@ int mtd_add_partition(
 	char*copy;
 	int r;
 	if(out)*out=NULL;
-	if(unlikely(!parent||!name||!name[0]||!size))RET(EINVAL);
-	if(unlikely(offset>parent->size||size>parent->size-offset))RET(EINVAL);
-	if(unlikely(parent->erasesize&&(offset%parent->erasesize||size%parent->erasesize)))RET(EINVAL);
-	if(unlikely(mtd_partition_overlaps(parent,offset,size)))RET(EEXIST);
+	if(unlikely(!parent||!name||!name[0]||offset>=parent->size))RET(EINVAL);
+	if(!size)size=parent->size-offset;
+	else if(size>parent->size-offset)size=parent->size-offset;
+	if(parent->erasesize&&(offset%parent->erasesize||
+	   (offset+size)%parent->erasesize))readonly=true;
 	if(unlikely(!(copy=strdup(name))))RET(ENOMEM);
 	if(unlikely(!(part=zalloc(sizeof(*part))))){
 		free(copy);
