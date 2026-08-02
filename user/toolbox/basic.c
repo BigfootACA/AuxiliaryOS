@@ -184,16 +184,7 @@ int uname_main(int argc,char**argv){
 	return 0;
 }
 
-static int decimal_places(const char*s){
-	const char*dot=strchr(s,'.');
-	const char*end;
-	if(!dot)return 0;
-	end=dot+1;
-	while(*end&&*end!='e'&&*end!='E')end++;
-	return (int)(end-dot-1);
-}
-
-static bool parse_decimal(const char*s,const char**end_out,double*out){
+bool parse_decimal(const char*s,const char**end_out,double*out){
 	const char*p=s;
 	double value=0.0,scale=0.1;
 	bool negative=false,digit=false;
@@ -225,71 +216,6 @@ static bool parse_decimal(const char*s,const char**end_out,double*out){
 	if(end_out)*end_out=p;
 	if(out)*out=value;
 	return true;
-}
-
-static bool parse_decimal_full(const char*s,double*out){
-	const char*end;
-	return parse_decimal(s,&end,out)&&!*end;
-}
-
-int seq_main(int argc,char**argv){
-	double first=1.0,step=1.0,last;
-	const char*sep="\n";
-	bool equal_width=false;
-	int i=1,places=0,count=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		const char*value;
-		if(option_end(argv[i])){i++;break;}
-		if(!strcmp(argv[i],"-w")){equal_width=true;i++;continue;}
-		if(!strncmp(argv[i],"-s",2)){
-			value=argv[i]+2;
-			if(!*value){
-				if(++i>=argc){error_msg("option requires an argument -- 's'");return 1;}
-				value=argv[i];
-			}
-			sep=value;
-			i++;
-			continue;
-		}
-		break;
-	}
-	if(argc-i==1){
-		if(!parse_decimal_full(argv[i],&last))goto invalid;
-		places=decimal_places(argv[i]);
-	}
-	else if(argc-i==2){
-		if(!parse_decimal_full(argv[i],&first)||!parse_decimal_full(argv[i+1],&last))goto invalid;
-		places=MAX(decimal_places(argv[i]),decimal_places(argv[i+1]));
-	}else if(argc-i==3){
-		if(!parse_decimal_full(argv[i],&first)||!parse_decimal_full(argv[i+1],&step)||
-		   !parse_decimal_full(argv[i+2],&last))goto invalid;
-		places=MAX(decimal_places(argv[i]),MAX(decimal_places(argv[i+1]),decimal_places(argv[i+2])));
-	}else{error_msg("usage: seq [FIRST [INCREMENT]] LAST");return 1;}
-	if(step==0.0){error_msg("zero increment");return 1;}
-	{
-		double value;
-		int width=0;
-		if(equal_width){
-			char a[64],b[64];
-			snprintf(a,sizeof(a),"%.*f",places,first);
-			snprintf(b,sizeof(b),"%.*f",places,last);
-			width=(int)MAX(strlen(a),strlen(b));
-		}
-		for(value=first;
-		    step>0.0?value<=last+step/1000000000.0:value>=last+step/1000000000.0;
-		    value+=step){
-			if(count++)put(sep);
-			if(equal_width)printf("%0*.*f",width,places,value);
-			else if(places)printf("%.*f",places,value);
-			else printf("%.15g",value);
-			if(count>10000000){error_msg("too many output lines");return 1;}
-		}
-	}
-	if(count)put("\n");
-	return 0;
-	invalid:
-	error_msg("invalid floating point argument");
-	return 1;
 }
 
 static bool sleep_value(const char*s,double*out){

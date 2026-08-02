@@ -3131,6 +3131,48 @@ static void test_toolbox_readlink_options(void){
 	);
 }
 
+static void test_toolbox_seq_format(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-seq; mkdir -p /tmp/tbox-seq || exit 1; "
+		"seq --format='x%%-%05.1f' 1 2 > /tmp/tbox-seq/format || exit 2; "
+		"printf 'x%%-001.0\\nx%%-002.0\\n' > /tmp/tbox-seq/format.expected; "
+		"cmp -s /tmp/tbox-seq/format /tmp/tbox-seq/format.expected || exit 3; "
+		"seq -f '%F' 1 1 > /tmp/tbox-seq/upper || exit 12; "
+		"printf '1.000000\\n' > /tmp/tbox-seq/upper.expected; "
+		"cmp -s /tmp/tbox-seq/upper /tmp/tbox-seq/upper.expected || exit 13; "
+		"seq -1 1 -s, > /tmp/tbox-seq/negative || exit 4; "
+		"printf '%s\\n' '-1,0,1' > /tmp/tbox-seq/negative.expected; "
+		"cmp -s /tmp/tbox-seq/negative /tmp/tbox-seq/negative.expected || exit 5; "
+		"seq 1 --separator=: 3 > /tmp/tbox-seq/permuted || exit 6; "
+		"printf '1:2:3\\n' > /tmp/tbox-seq/permuted.expected; "
+		"cmp -s /tmp/tbox-seq/permuted /tmp/tbox-seq/permuted.expected || exit 7; "
+		"seq -- -1 1 > /tmp/tbox-seq/dash || exit 8; "
+		"printf '%s\\n' -1 0 1 > /tmp/tbox-seq/dash.expected; "
+		"cmp -s /tmp/tbox-seq/dash /tmp/tbox-seq/dash.expected || exit 9; "
+		"seq -f '%d' 1 2 >/dev/null 2>&1; [ $? -eq 1 ] || exit 10; "
+		"seq -w -f '%g' 1 2 >/dev/null 2>&1; [ $? -eq 1 ] || exit 11";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-seq",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the seq format regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"seq formats, negative operands and option placement match host behavior");
+	if(n==pid&&status!=0)printf(
+		"seq format script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3315,6 +3357,7 @@ int main(int argc,char**argv){
 	test_toolbox_uniq_groups();
 	test_toolbox_truncate_sizes();
 	test_toolbox_readlink_options();
+	test_toolbox_seq_format();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

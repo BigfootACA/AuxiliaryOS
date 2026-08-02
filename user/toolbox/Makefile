@@ -7,6 +7,7 @@ target-user-toolbox += $(O)/user/toolbox/help-b.c.o
 target-user-toolbox += $(O)/user/toolbox/help-c.c.o
 target-user-toolbox += $(O)/user/toolbox/longopts.c.o
 target-user-toolbox += $(O)/user/toolbox/basic.c.o
+target-user-toolbox += $(O)/user/toolbox/seq.c.o
 target-user-toolbox += $(O)/user/toolbox/encoding.c.o
 target-user-toolbox += $(O)/user/toolbox/checksum_extra.c.o
 target-user-toolbox += $(O)/user/toolbox/date.c.o

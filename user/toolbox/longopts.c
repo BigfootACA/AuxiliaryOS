@@ -145,6 +145,7 @@ static const long_option options[]={
 	FLAG("rmdir","parents","-p"),
 	FLAG("rmdir","ignore-fail-on-non-empty","-I"),
 	FLAG("rmdir","verbose","-v"),
+	VALUE("seq","format","-f"),
 	VALUE("seq","separator","-s"),
 	FLAG("seq","equal-width","-w"),
 	FLAG("setsid","ctty","-c"),

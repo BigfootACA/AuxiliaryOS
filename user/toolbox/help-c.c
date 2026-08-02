@@ -43,11 +43,13 @@ const toolbox_help toolbox_help_c[]={
 		"  -v, --verbose             report every directory processed\n",
 		NULL
 	},{
-		"seq","[-w|--equal-width] [-s|--separator STRING] "
-		"[FIRST [INCREMENT]] LAST","Print a numeric sequence.",
+		"seq","[OPTION]... [FIRST [INCREMENT]] LAST","Print a numeric sequence.",
+		"  -f, --format FORMAT       use a printf-style floating-point format\n"
 		"  -s, --separator STRING    separate values with STRING instead of newline\n"
 		"  -w, --equal-width         pad values with leading zeroes to equal width\n",
-		"FIRST and INCREMENT default to 1. Decimal and exponent forms are accepted."
+		"FIRST and INCREMENT default to 1. Decimal and exponent forms are accepted.\n"
+		"FORMAT must print one double using a, A, e, E, f, F, g, or G. It may also\n"
+		"contain %%. --format and --equal-width are mutually exclusive."
 	},{
 		"setsid","[OPTION]... PROGRAM [ARG]...",
 		"Run a program in a new session.",
