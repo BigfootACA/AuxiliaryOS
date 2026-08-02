@@ -20,23 +20,14 @@ int pwd_main(int argc,char**argv){
 	return 0;
 }
 
-static void write_slice(const char*start,size_t len){
-	full_write(1,start,len);
-	full_write(1,"\n",1);
+static int write_slice(const char*start,size_t len,char terminator){
+	return full_write(1,start,len)<0||full_write(1,&terminator,1)<0?-1:0;
 }
 
-int basename_main(int argc,char**argv){
-	const char*path,*start,*end,*suffix=NULL;
+static int basename_one(const char*path,const char*suffix,char terminator){
+	const char*start,*end;
 	size_t suffix_len=0;
-	int i=1;
-	if(i<argc&&option_end(argv[i]))i++;
-	if(argc-i<1||argc-i>2){
-		error_msg("usage: basename NAME [SUFFIX]");
-		return 1;
-	}
-	path=argv[i++];
-	if(i<argc)suffix=argv[i];
-	if(!*path){puts("");return 0;}
+	if(!*path)return write_slice("",0,terminator);
 	end=path+strlen(path);
 	while(end>path+1&&end[-1]=='/')end--;
 	start=end;
@@ -47,30 +38,86 @@ int basename_main(int argc,char**argv){
 		if(suffix_len<(size_t)(end-start)&&
 		   !memcmp(end-suffix_len,suffix,suffix_len))end-=suffix_len;
 	}
-	write_slice(start,(size_t)(end-start));
-	return 0;
+	return write_slice(start,(size_t)(end-start),terminator);
 }
 
-int dirname_main(int argc,char**argv){
-	char path[2048];
-	char*end;
-	int i=1;
-	if(i<argc&&option_end(argv[i]))i++;
-	if(argc-i!=1){
-		error_msg("usage: dirname NAME");
-		return 1;
+int basename_main(int argc,char**argv){
+	char**names;
+	const char*suffix=NULL;
+	bool multiple=false,zero=false,parsing=true;
+	size_t count=0;
+	int i,status=0;
+	if(!(names=calloc((size_t)argc,sizeof(*names)))){perror_msg(NULL);return 1;}
+	for(i=1;i<argc;i++){
+		char*arg=argv[i];
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(parsing&&arg[0]=='-'&&arg[1]){
+			for(int at=1;arg[at];at++){
+				if(arg[at]=='a'){multiple=true;continue;}
+				if(arg[at]=='z'){zero=true;continue;}
+				if(arg[at]=='s'){
+					if(arg[at+1])suffix=arg+at+1;
+					else if(++i<argc)suffix=argv[i];
+					else{error_msg("option requires an argument -- 's'");status=1;goto out;}
+					multiple=true;break;
+				}
+				error_msg("invalid option -- '%c'",arg[at]);status=1;goto out;
+			}
+			continue;
+		}
+		names[count++]=arg;
 	}
-	if(!*argv[i]){puts(".");return 0;}
-	if(strlen(argv[i])>=sizeof(path)){errno=ENAMETOOLONG;perror_msg(argv[i]);return 1;}
-	strlcpy(path,argv[i],sizeof(path));
+	if(!multiple&&!suffix){
+		if(count<1||count>2){error_msg("usage: basename NAME [SUFFIX]");status=1;goto out;}
+		if(count==2)suffix=names[1];
+		count=1;
+	}else if(!count){error_msg("missing operand");status=1;goto out;}
+	for(size_t at=0;at<count;at++)if(basename_one(
+		names[at],suffix,zero?'\0':'\n'
+	)<0){perror_msg(NULL);status=1;break;}
+	out:
+	free(names);
+	return status;
+}
+
+static int dirname_one(const char*name,char terminator){
+	char*path;
+	char*end;
+	int status;
+	if(!*name)return write_slice(".",1,terminator);
+	if(!(path=strdup(name)))return -1;
 	end=path+strlen(path);
 	while(end>path+1&&end[-1]=='/')end--;
 	while(end>path&&end[-1]!='/')end--;
-	if(end==path){puts(".");return 0;}
+	if(end==path){free(path);return write_slice(".",1,terminator);}
 	while(end>path+1&&end[-1]=='/')end--;
 	*end=0;
-	puts(path);
-	return 0;
+	status=write_slice(path,strlen(path),terminator);
+	free(path);
+	return status;
+}
+
+int dirname_main(int argc,char**argv){
+	char**names;
+	bool zero=false,parsing=true;
+	size_t count=0;
+	int i,status=0;
+	if(!(names=calloc((size_t)argc,sizeof(*names)))){perror_msg(NULL);return 1;}
+	for(i=1;i<argc;i++){
+		if(parsing&&option_end(argv[i])){parsing=false;continue;}
+		if(parsing&&argv[i][0]=='-'&&argv[i][1]){
+			for(int at=1;argv[i][at];at++)if(argv[i][at]=='z')zero=true;
+			else{error_msg("invalid option -- '%c'",argv[i][at]);status=1;goto out;}
+			continue;
+		}
+		names[count++]=argv[i];
+	}
+	if(!count){error_msg("missing operand");status=1;goto out;}
+	for(size_t at=0;at<count;at++)
+		if(dirname_one(names[at],zero?'\0':'\n')<0){perror_msg(names[at]);status=1;}
+	out:
+	free(names);
+	return status;
 }
 
 int clear_main(int argc,char**argv){

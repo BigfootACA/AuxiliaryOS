@@ -13,6 +13,14 @@ static int print_line(const char*text){
 	return 0;
 }
 
+static int print_record(const char*text,char terminator){
+	if(full_write(1,text,strlen(text))<0||full_write(1,&terminator,1)<0){
+		perror_msg(NULL);
+		return -1;
+	}
+	return 0;
+}
+
 int arch_main(int argc,char**argv){
 	struct utsname uts;
 	(void)argc;
@@ -22,17 +30,32 @@ int arch_main(int argc,char**argv){
 }
 
 int printenv_main(int argc,char**argv){
+	char**names;
+	bool zero=false,parsing=true;
+	size_t count=0;
 	int i,status=0;
-	if(argc==1){
-		for(i=0;environ&&environ[i];i++)
-			if(print_line(environ[i])<0)return 1;
-		return 0;
-	}
+	if(!(names=calloc((size_t)argc,sizeof(*names)))){perror_msg(NULL);return 1;}
 	for(i=1;i<argc;i++){
-		const char*value=env_get(environ,argv[i]);
-		if(!value){status=1;continue;}
-		if(print_line(value)<0)return 1;
+		if(parsing&&option_end(argv[i])){parsing=false;continue;}
+		if(parsing&&argv[i][0]=='-'&&argv[i][1]){
+			for(int at=1;argv[i][at];at++)if(argv[i][at]=='0')zero=true;
+			else{error_msg("invalid option -- '%c'",argv[i][at]);status=1;goto out;}
+			continue;
+		}
+		names[count++]=argv[i];
 	}
+	if(!count){
+		for(i=0;environ&&environ[i];i++)
+			if(print_record(environ[i],zero?'\0':'\n')<0){status=1;goto out;}
+		goto out;
+	}
+	for(size_t at=0;at<count;at++){
+		const char*value=env_get(environ,names[at]);
+		if(!value){status=1;continue;}
+		if(print_record(value,zero?'\0':'\n')<0){status=1;break;}
+	}
+	out:
+	free(names);
 	return status;
 }
 

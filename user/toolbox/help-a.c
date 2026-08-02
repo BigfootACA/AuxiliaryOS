@@ -9,15 +9,20 @@ const toolbox_help toolbox_help_a[]={
 	{
 		"arch","","Print the machine architecture.",NULL,NULL
 	},{
-		"base64","[-d] [-w COLS] [FILE]",
+		"base64","[-di] [-w COLS] [FILE]",
 		"Encode or decode Base64 data.",
 		"  -d, --decode             decode data\n"
+		"  -i, --ignore-garbage     ignore non-alphabet bytes while decoding\n"
 		"  -w, --wrap=COLS          wrap encoded lines after COLS characters\n",
 		"The default wrap width is 76; use 0 to disable wrapping.  With no FILE,\n"
-		"or when FILE is -, read standard input.  Decoding ignores bytes outside\n"
-		"the Base64 alphabet except where they make padding invalid."
+		"or when FILE is -, read standard input. Decoding accepts newlines; -i also\n"
+		"discards other bytes outside the Base64 alphabet."
 	},{
-		"basename","NAME [SUFFIX]","Strip directory and suffix from NAME.",NULL,
+		"basename","NAME [SUFFIX]\n"
+		"       basename OPTION... NAME...","Strip directory and suffix from NAME.",
+		"  -a, --multiple           accept and print multiple NAME operands\n"
+		"  -s, --suffix=SUFFIX      remove SUFFIX from every NAME; implies -a\n"
+		"  -z, --zero               terminate output records with NUL\n",
 		"Trailing slashes and the leading directory are removed.  A matching\n"
 		"SUFFIX is then removed.  Use -- before a NAME that begins with -."
 	},{
@@ -82,7 +87,8 @@ const toolbox_help toolbox_help_a[]={
 		"q r R s S t T u U V w W x X y Y z :z ::z :::z Z.  A conversion follows %,\n"
 		"and may use -, _, or 0 padding, a decimal width, and E or O modifiers."
 	},{
-		"dirname","NAME","Strip the last component from NAME.",NULL,
+		"dirname","[OPTION]... NAME...","Strip the last component from each NAME.",
+		"  -z, --zero               terminate output records with NUL\n",
 		"Trailing slashes are removed.  If NAME has no directory component, print .\n"
 		"Use -- before a NAME that begins with -."
 	},{

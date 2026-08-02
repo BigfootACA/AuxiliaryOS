@@ -18,6 +18,10 @@ typedef struct long_option{
 static const long_option options[]={
 	VALUE("base64","wrap","-w"),
 	FLAG("base64","decode","-d"),
+	FLAG("base64","ignore-garbage","-i"),
+	FLAG("basename","multiple","-a"),
+	VALUE("basename","suffix","-s"),
+	FLAG("basename","zero","-z"),
 	FLAG("cmp","quiet","-s"),
 	FLAG("cmp","silent","-s"),
 	FLAG("cmp","verbose","-l"),
@@ -33,6 +37,7 @@ static const long_option options[]={
 	VALUE("cut","delimiter","-d"),
 	VALUE("cut","fields","-f"),
 	FLAG("cut","only-delimited","-s"),
+	FLAG("dirname","zero","-z"),
 	FLAG("env","ignore-environment","-i"),
 	VALUE("env","unset","-u"),
 	FLAG("fold","bytes","-b"),
@@ -91,6 +96,7 @@ static const long_option options[]={
 	FLAG("pidof","quiet","-q"),
 	VALUE("pidof","omit-pid","-o"),
 	VALUE("pidof","separator","-S"),
+	FLAG("printenv","null","-0"),
 	FLAG("ps","full","-f"),
 	FLAG("ps","wide","-w"),
 	FLAG("pstree","show-pids","-p"),
@@ -199,7 +205,6 @@ int expand_long_options(
 		const long_option*option;
 		size_t length;
 		if(!parsing||arg[0]!='-'||!arg[1]){
-			parsing=false;
 			expanded[count++]=argv[i];
 			continue;
 		}

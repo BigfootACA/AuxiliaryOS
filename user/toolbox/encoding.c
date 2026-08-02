@@ -8,6 +8,7 @@
 
 typedef struct base64_options{
 	bool decode;
+	bool ignore_garbage;
 	unsigned wrap;
 	const char*file;
 }base64_options;
@@ -114,7 +115,7 @@ static int truncated_input(output_buffer*out){
 	return output_flush(out)<0?-1:1;
 }
 
-static int decode_stream(int fd){
+static int decode_stream(int fd,bool ignore_garbage){
 	unsigned char input[1024],value[4];
 	output_buffer output={0};
 	unsigned count=0;
@@ -128,13 +129,16 @@ static int decode_stream(int fd){
 			unsigned char byte=input[i];
 			int decoded;
 			if(second_padding){
-				if(byte!='=')return truncated_input(&output);
+				if(byte!='='){
+					if(byte=='\n'||ignore_garbage)continue;
+					return truncated_input(&output);
+				}
 				if(decode_one(&output,value)<0)return -1;
 				second_padding=false,padded=true,count=0;
 				continue;
 			}
 			if(padded){
-				if(isspace(byte)){padded=false;continue;}
+				if(byte=='\n'||ignore_garbage){padded=false;continue;}
 				return truncated_input(&output);
 			}
 			decoded=decode_value(byte);
@@ -146,7 +150,10 @@ static int decode_stream(int fd){
 				}
 				continue;
 			}
-			if(byte!='=')continue;
+			if(byte!='='){
+				if(byte=='\n'||ignore_garbage)continue;
+				return truncated_input(&output);
+			}
 			if(count<2)continue;
 			if(count==2){second_padding=true;continue;}
 			if(count==3){
@@ -192,6 +199,7 @@ static int parse_base64(int argc,char**argv,base64_options*options){
 		for(j=1;arg[j];j++){
 			const char*value;
 			if(arg[j]=='d'){options->decode=true;continue;}
+			if(arg[j]=='i'){options->ignore_garbage=true;continue;}
 			if(arg[j]!='w'){
 				error_msg("invalid option -- '%c'",arg[j]);
 				return -1;
@@ -219,7 +227,8 @@ int base64_main(int argc,char**argv){
 		if(fd<0){perror_msg(options.file);return 1;}
 		close_input=true;
 	}
-	result=options.decode?decode_stream(fd):encode_stream(fd,options.wrap);
+	result=options.decode?decode_stream(fd,options.ignore_garbage):
+		encode_stream(fd,options.wrap);
 	saved=errno;
 	if(close_input&&close(fd)<0&&result==0){result=-1;saved=errno;}
 	errno=saved;

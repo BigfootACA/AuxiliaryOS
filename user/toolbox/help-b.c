@@ -151,7 +151,8 @@ const toolbox_help toolbox_help_b[]={
 		"\\xHH, and \\0OOO. \\c stops output. FORMAT repeats while arguments remain."
 	},{
 		"printenv","[NAME]...",
-		"Print environment variables.",NULL,
+		"Print environment variables.",
+		"  -0, --null                  terminate output records with NUL\n",
 		"With no NAME, print all NAME=VALUE entries. Otherwise print each requested\n"
 		"value and return failure if any variable is unset."
 	},{
