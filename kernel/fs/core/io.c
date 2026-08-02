@@ -113,6 +113,23 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	return ret;
 }
 
+int file_read_user(
+	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_read,size_t*reads
+){
+	size_t vreads=0;
+	int r;
+	if(unlikely(!fo||!mm))RET(EINVAL);
+	if(unlikely(!buff))RET(EFAULT);
+	if(reads)*reads=0;
+	if(unlikely(!to_read))return 0;
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!fo->ops||!fo->ops->read_user))RET(ENOTSUP);
+	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
+	r=fo->ops->read_user(fo,mm,buff,to_read,&vreads);
+	if(reads)*reads=vreads;
+	return r;
+}
+
 int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	int ret;
 	bool locked;
@@ -147,4 +164,21 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(locked)spinlock_unlock(&fo->pos_lock);
 	if(writes)*writes=vwrites;
 	return ret;
+}
+
+int file_write_user(
+	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
+){
+	size_t vwrites=0;
+	int r;
+	if(unlikely(!fo||!mm))RET(EINVAL);
+	if(unlikely(!buff))RET(EFAULT);
+	if(writes)*writes=0;
+	if(unlikely(!to_write))return 0;
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!fo->ops||!fo->ops->write_user))RET(ENOTSUP);
+	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	r=fo->ops->write_user(fo,mm,buff,to_write,&vwrites);
+	if(writes)*writes=vwrites;
+	return r;
 }

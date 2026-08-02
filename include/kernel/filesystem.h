@@ -84,6 +84,14 @@ struct file_operations{
 	int(*close)(file*fo);
 	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes);
+	int(*read_user)(
+		file*fo,struct mm_struct*mm,uintn_t buff,
+		size_t to_read,size_t*reads
+	);
+	int(*write_user)(
+		file*fo,struct mm_struct*mm,uintn_t buff,
+		size_t to_write,size_t*writes
+	);
 	int(*ioctl)(
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
@@ -297,8 +305,14 @@ extern mode_t file_get_mode(file*fo);
 extern int file_truncate(file*fo,size_t size);
 
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
+extern int file_read_user(
+	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_read,size_t*reads
+);
 extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
+extern int file_write_user(
+	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
+);
 extern int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write);
 extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);

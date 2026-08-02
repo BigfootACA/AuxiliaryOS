@@ -408,6 +408,13 @@ static intn_t sys_read(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,
 	if(len==0)return 0;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
+	if(fo->ops&&fo->ops->read_user){
+		got=0;
+		r=file_read_user(fo,mm,buf,(size_t)len,&got);
+		file_unref(fo);
+		if(unlikely(got>(size_t)len))return -EIO;
+		return r==0?(intn_t)got:-r;
+	}
 	while(done<len){
 		want=MIN(len-done,sizeof(chunk));
 		got=0;
@@ -437,6 +444,13 @@ static intn_t sys_write(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4
 	if(len==0)return 0;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
+	if(fo->ops&&fo->ops->write_user){
+		put=0;
+		r=file_write_user(fo,mm,buf,(size_t)len,&put);
+		file_unref(fo);
+		if(unlikely(put>(size_t)len))return -EIO;
+		return r==0?(intn_t)put:-r;
+	}
 	while(done<len){
 		want=MIN(len-done,sizeof(chunk));
 		put=0;
