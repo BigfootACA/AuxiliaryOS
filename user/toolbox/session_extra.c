@@ -12,14 +12,17 @@ static int exec_status(const char*command){
 }
 
 int setsid_main(int argc,char**argv){
-	bool controlling=false;
+	bool controlling=false,always_fork=false,wait_child=false;
 	pid_t pid;
+	int status;
 	int i=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
 		int j;
 		if(option_end(argv[i])){i++;break;}
 		for(j=1;argv[i][j];j++){
 			if(argv[i][j]=='c')controlling=true;
+			else if(argv[i][j]=='f')always_fork=true;
+			else if(argv[i][j]=='w')wait_child=true;
 			else{
 				error_msg("invalid option -- '%c'",argv[i][j]);
 				return 1;
@@ -27,14 +30,21 @@ int setsid_main(int argc,char**argv){
 		}
 		i++;
 	}
-	if(i==argc){error_msg("usage: setsid [-c] PROG ARGS");return 1;}
-	if(getpgrp()==getpid()){
+	if(i==argc){error_msg("usage: setsid [-cfw] PROG ARGS");return 1;}
+	if(always_fork||wait_child||getpgrp()==getpid()){
 		pid=fork();
 		if(pid<0){perror_msg(NULL);return 1;}
-		if(pid>0)return 0;
+		if(pid>0){
+			if(!wait_child)return 0;
+			do pid=waitpid(pid,&status,0);while(pid<0&&errno==EINTR);
+			if(pid<0){perror_msg(NULL);return 1;}
+			if(WIFEXITED(status))return WEXITSTATUS(status);
+			if(WIFSIGNALED(status))return 128+WTERMSIG(status);
+			return 1;
+		}
 	}
 	if(setsid()<0){perror_msg(NULL);return 1;}
-	if(controlling)(void)ioctl(0,TIOCSCTTY,(uintn_t)1);
+	if(controlling&&ioctl(0,TIOCSCTTY,(uintn_t)1)<0){perror_msg(NULL);return 1;}
 	execvp(argv[i],argv+i);
 	return exec_status(argv[i]);
 }

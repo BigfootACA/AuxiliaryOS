@@ -2398,7 +2398,22 @@ static void test_toolbox_added_applets(void){
 		"timeout 1 true || exit 94; "
 		"timeout 0 false; [ $? -eq 1 ] || exit 95; "
 		"timeout 1 no-such-command 2>/dev/null; [ $? -eq 127 ] || exit 96; "
-		"timeout --signal=KILL 0.01 sleep 1; [ $? -eq 137 ] || exit 97";
+		"timeout --signal=KILL 0.01 sleep 1; [ $? -eq 137 ] || exit 97; "
+		"timeout 0.01 sleep 1; [ $? -eq 124 ] || exit 98; "
+		"timeout --preserve-status 0.01 sleep 1; [ $? -eq 143 ] || exit 99; "
+		"timeout --verbose 0.01 sleep 1 2>/tmp/tbox4/timeout.log; "
+		"[ $? -eq 124 ] && grep -F 'sending signal' /tmp/tbox4/timeout.log "
+		">/dev/null || exit 100; "
+		"setsid --wait sh -c 'exit 7'; [ $? -eq 7 ] || exit 101; "
+		"sleep 5 & p1=$!; sleep 5 & p2=$!; "
+		"pidof --quiet sleep > /tmp/tbox4/pidof-quiet || exit 102; "
+		"[ ! -s /tmp/tbox4/pidof-quiet ] || exit 102; "
+		"pidof --separator=, sleep | grep -F , >/dev/null || exit 103; "
+		"killall --ignore-case --verbose SLEEP 2>/tmp/tbox4/killall.log || exit 104; "
+		"wait $p1 $p2 2>/dev/null; :; "
+		"grep -F 'Killed sleep' /tmp/tbox4/killall.log >/dev/null || exit 105; "
+		"pstree --show-pgids 1 | grep -F ',' >/dev/null || exit 106; "
+		"pstree --show-parents $$ | grep -F sh >/dev/null || exit 107";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-added-applets",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

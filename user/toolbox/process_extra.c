@@ -63,7 +63,7 @@ static size_t child_count(
 
 static int print_process_tree(
 	const process_task*tasks,size_t count,size_t index,const char*prefix,
-	bool last,bool root,bool pids,bool shown[TASK_LIMIT]
+	bool last,bool root,bool pids,bool pgids,bool shown[TASK_LIMIT]
 ){
 	char next_prefix[512];
 	size_t children,seen=0;
@@ -71,7 +71,10 @@ static int print_process_tree(
 	if(shown[index])return 0;
 	shown[index]=true;
 	if(!root&&printf("%s%s",prefix,last?"`-":"|-")<0)return -1;
-	if(pids){
+	if(pgids){
+		if(printf("%s(%lld,%lld)\n",tasks[index].name,tasks[index].pid,
+		   tasks[index].pgid)<0)return -1;
+	}else if(pids){
 		if(printf("%s(%lld)\n",tasks[index].name,tasks[index].pid)<0)return -1;
 	}else if(printf("%s\n",tasks[index].name)<0)return -1;
 	length=snprintf(
@@ -85,24 +88,43 @@ static int print_process_tree(
 		   tasks[i].pid==tasks[index].pid)continue;
 		seen++;
 		if(print_process_tree(
-			tasks,count,i,next_prefix,seen==children,false,pids,shown
+			tasks,count,i,next_prefix,seen==children,false,pids,pgids,shown
 		)<0)return -1;
 	}
 	return 0;
 }
 
+static int print_parent_chain(
+	const process_task*tasks,size_t count,size_t index,bool pids,bool pgids
+){
+	int parent=task_index(tasks,count,(pid_t)tasks[index].ppid);
+	if(parent>=0&&parent!=(int)index){
+		if(print_parent_chain(tasks,count,(size_t)parent,pids,pgids)<0)return -1;
+		if(putchar('-')<0||putchar('-')<0||putchar('-')<0)return -1;
+	}
+	if(pgids)return printf("%s(%lld,%lld)",tasks[index].name,
+		(long long)tasks[index].pid,(long long)tasks[index].pgid)<0?-1:0;
+	if(pids)return printf("%s(%lld)",tasks[index].name,
+		(long long)tasks[index].pid)<0?-1:0;
+	return printf("%s",tasks[index].name)<0?-1:0;
+}
+
 int pstree_main(int argc,char**argv){
 	process_task*tasks;
-	bool shown[TASK_LIMIT]={0},pids=false;
+	bool shown[TASK_LIMIT]={0},pids=false,pgids=false,parents=false;
 	long long requested=1;
 	int count,index,i=1,status=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
 		if(option_end(argv[i])){i++;break;}
-		if(!strcmp(argv[i],"-p")){pids=true;i++;continue;}
-		error_msg("invalid option -- '%s'",argv[i]+1);
-		return 1;
+		for(int at=1;argv[i][at];at++){
+			if(argv[i][at]=='p')pids=true;
+			else if(argv[i][at]=='g'){pgids=true;pids=true;}
+			else if(argv[i][at]=='s')parents=true;
+			else{error_msg("invalid option -- '%c'",argv[i][at]);return 1;}
+		}
+		i++;
 	}
-	if(argc-i>1){error_msg("usage: pstree [-p] [PID|USER]");return 1;}
+	if(argc-i>1){error_msg("usage: pstree [-gps] [PID|USER]");return 1;}
 	if(i<argc&&!strcmp(argv[i],"root"))requested=0;
 	else if(i<argc&&(!parse_ll(argv[i],&requested)||requested<0)){
 		error_msg("invalid pid '%s'",argv[i]);
@@ -113,12 +135,12 @@ int pstree_main(int argc,char**argv){
 	sort_process_tasks(tasks,(size_t)count);
 	if(requested==0){
 		size_t roots=0,seen=0;
-		if(printf(pids?"?(0)\n":"?\n")<0){perror_msg(NULL);goto out;}
+		if(printf(pgids?"?(0,0)\n":pids?"?(0)\n":"?\n")<0){perror_msg(NULL);goto out;}
 		for(int at=0;at<count;at++)if(tasks[at].ppid==0)roots++;
 		for(int at=0;at<count;at++)if(tasks[at].ppid==0){
 			seen++;
 			if(print_process_tree(
-				tasks,(size_t)count,(size_t)at,"",seen==roots,false,pids,shown
+				tasks,(size_t)count,(size_t)at,"",seen==roots,false,pids,pgids,shown
 			)<0){perror_msg(NULL);goto out;}
 		}
 		status=0;
@@ -126,8 +148,12 @@ int pstree_main(int argc,char**argv){
 	}
 	index=task_index(tasks,(size_t)count,(pid_t)requested);
 	if(index<0){status=0;goto out;}
-	if(print_process_tree(
-		tasks,(size_t)count,(size_t)index,"",true,true,pids,shown
+	if(parents){
+		if(print_parent_chain(tasks,(size_t)count,(size_t)index,pids,pgids)<0||
+		   putchar('\n')<0)perror_msg(NULL);
+		else status=0;
+	}else if(print_process_tree(
+		tasks,(size_t)count,(size_t)index,"",true,true,pids,pgids,shown
 	)<0)perror_msg(NULL);
 	else status=0;
 	out:
@@ -211,12 +237,16 @@ static int timeout_sleep(double seconds){
 }
 
 static int parse_timeout_options(
-	int argc,char**argv,int*index,int*sig,double*kill_after
+	int argc,char**argv,int*index,int*sig,double*kill_after,bool*foreground,
+	bool*preserve,bool*verbose
 ){
 	int i=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
 		const char*arg=argv[i],*value;
 		if(option_end(arg)){i++;break;}
+		if(!strcmp(arg,"-f")){*foreground=true;i++;continue;}
+		if(!strcmp(arg,"-p")){*preserve=true;i++;continue;}
+		if(!strcmp(arg,"-v")){*verbose=true;i++;continue;}
 		if(strncmp(arg,"-s",2)&&strncmp(arg,"-k",2)){
 			error_msg("invalid option -- '%s'",arg+1);return -1;
 		}
@@ -251,36 +281,61 @@ static int wait_for(pid_t pid,int*status){
 int timeout_main(int argc,char**argv){
 	double duration,kill_after=0.0;
 	pid_t command,watchdog=-1;
-	int index,sig=SIGTERM,status,watch_status;
-	if(parse_timeout_options(argc,argv,&index,&sig,&kill_after)<0)return 1;
-	if(argc-index<2){error_msg("usage: timeout [-s SIG] [-k SECS] SECS PROG ARGS");return 1;}
+	bool foreground=false,preserve=false,verbose=false,timed_out=false;
+	int index,sig=SIGTERM,status,watch_status,notice[2]={-1,-1};
+	char event=0;
+	if(parse_timeout_options(
+		argc,argv,&index,&sig,&kill_after,&foreground,&preserve,&verbose
+	)<0)return 1;
+	if(argc-index<2){
+		error_msg("usage: timeout [-fpv] [-s SIG] [-k SECS] SECS PROG ARGS");
+		return 1;
+	}
 	if(!timeout_duration(argv[index],&duration)){
 		error_msg("invalid time interval '%s'",argv[index]);return 1;
 	}
 	index++;
-	if((command=fork())<0){perror_msg(NULL);return 125;}
+	if(duration>0.0&&pipe(notice)<0){perror_msg(NULL);return 125;}
+	if((command=fork())<0){
+		perror_msg(NULL);
+		if(notice[0]>=0){close(notice[0]);close(notice[1]);}
+		return 125;
+	}
 	if(command==0){
 		int saved;
-		(void)setpgid(0,0);
+		if(notice[0]>=0){close(notice[0]);close(notice[1]);}
+		if(!foreground)(void)setpgid(0,0);
 		execvp(argv[index],argv+index);
 		saved=errno;
 		perror_msg(argv[index]);
 		exit(saved==ENOENT?127:126);
 	}
-	(void)setpgid(command,command);
+	if(!foreground)(void)setpgid(command,command);
 	if(duration>0.0&&(watchdog=fork())<0){
-		perror_msg(NULL);(void)kill(-command,SIGKILL);
+		perror_msg(NULL);(void)kill(foreground?command:-command,SIGKILL);
+		close(notice[0]);close(notice[1]);
 		(void)wait_for(command,&status);return 125;
 	}
 	if(watchdog==0){
+		pid_t target=foreground?command:-command;
+		close(notice[0]);
 		if(timeout_sleep(duration)<0)exit(125);
-		if(kill(-command,sig)<0&&errno!=ESRCH)exit(125);
+		if(kill(target,sig)<0){
+			if(errno!=ESRCH){event='E';(void)full_write(notice[1],&event,1);}
+			exit(errno==ESRCH?0:125);
+		}
+		event='T';
+		(void)full_write(notice[1],&event,1);
+		if(verbose)error_msg("sending signal %d to command '%s'",sig,argv[index]);
 		if(kill_after>0.0){
 			if(timeout_sleep(kill_after)<0)exit(125);
-			if(kill(-command,SIGKILL)<0&&errno!=ESRCH)exit(125);
+			if(kill(target,SIGKILL)<0){if(errno!=ESRCH)exit(125);}
+			else if(verbose)
+				error_msg("sending signal %d to command '%s'",SIGKILL,argv[index]);
 		}
 		exit(0);
 	}
+	if(notice[1]>=0)close(notice[1]);
 	if(wait_for(command,&status)<0){
 		perror_msg(NULL);status=1;
 		if(watchdog>0)(void)kill(watchdog,SIGKILL);
@@ -288,6 +343,12 @@ int timeout_main(int argc,char**argv){
 	if(watchdog>0){
 		(void)kill(watchdog,SIGKILL);
 		(void)wait_for(watchdog,&watch_status);
+		if(read(notice[0],&event,1)==1){
+			if(event=='E')status=125;
+			else timed_out=event=='T';
+		}
+		close(notice[0]);
 	}
+	if(timed_out&&!preserve&&status!=128+SIGKILL)return 124;
 	return status;
 }

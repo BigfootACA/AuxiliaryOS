@@ -79,7 +79,8 @@ static int add_omitted_pid(
 }
 
 static int parse_pidof_options(
-	int argc,char**argv,int*index,bool*single,pid_t*omit,size_t*omit_count
+	int argc,char**argv,int*index,bool*single,bool*quiet,const char**separator,
+	pid_t*omit,size_t*omit_count
 ){
 	int i=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
@@ -89,17 +90,19 @@ static int parse_pidof_options(
 		for(j=1;arg[j];j++){
 			const char*value;
 			if(arg[j]=='s'){*single=true;continue;}
-			if(arg[j]!='o'){
+			if(arg[j]=='q'){*quiet=true;continue;}
+			if(arg[j]!='o'&&arg[j]!='S'){
 				error_msg("invalid option -- '%c'",arg[j]);
 				return -1;
 			}
 			if(arg[j+1])value=arg+j+1;
 			else if(++i<argc)value=argv[i];
 			else{
-				error_msg("option requires an argument -- 'o'");
+				error_msg("option requires an argument -- '%c'",arg[j]);
 				return -1;
 			}
-			if(add_omitted_pid(value,omit,omit_count)<0)return -1;
+			if(arg[j]=='S')*separator=value;
+			else if(add_omitted_pid(value,omit,omit_count)<0)return -1;
 			break;
 		}
 		i++;
@@ -108,10 +111,10 @@ static int parse_pidof_options(
 	return 0;
 }
 
-static int emit_pid(pid_t pid,bool*first){
+static int emit_pid(pid_t pid,const char*separator,bool*first){
 	char text[32];
 	int len=snprintf(text,sizeof(text),"%lld",(long long)pid);
-	if(!*first&&full_write(1," ",1)<0)return -1;
+	if(!*first&&full_write(1,separator,strlen(separator))<0)return -1;
 	if(len<0||full_write(1,text,(size_t)len)<0)return -1;
 	*first=false;
 	return 0;
@@ -121,11 +124,12 @@ int pidof_main(int argc,char**argv){
 	task_info*tasks;
 	pid_t*omit,current=getpid();
 	size_t omit_count=0,j;
-	bool single=false,first=true,found=false;
+	bool single=false,quiet=false,first=true,found=false;
+	const char*separator=" ";
 	int i,count,status=1;
 	if(!(omit=calloc((size_t)argc,sizeof(*omit)))){perror_msg(NULL);return 1;}
 	if(parse_pidof_options(
-		argc,argv,&i,&single,omit,&omit_count
+		argc,argv,&i,&single,&quiet,&separator,omit,&omit_count
 	)<0)goto out_omit;
 	if(i==argc)goto out_omit;
 	if((count=read_tasks(&tasks))<0)goto out_omit;
@@ -134,13 +138,13 @@ int pidof_main(int argc,char**argv){
 		pid_t pid=(pid_t)tasks[j].pid;
 		if(pid==current||omitted_pid(pid,omit,omit_count))continue;
 		if(strcmp(tasks[j].name,argv[i]))continue;
-		if(emit_pid(pid,&first)<0){perror_msg(NULL);goto out_tasks;}
+		if(!quiet&&emit_pid(pid,separator,&first)<0){perror_msg(NULL);goto out_tasks;}
 		found=true;
 		if(single)goto done;
 	}
 	done:
 	if(found){
-		if(full_write(1,"\n",1)<0){perror_msg(NULL);goto out_tasks;}
+		if(!quiet&&full_write(1,"\n",1)<0){perror_msg(NULL);goto out_tasks;}
 		status=0;
 	}
 	out_tasks:
@@ -173,7 +177,8 @@ static int list_signal_names(void){
 }
 
 static int parse_killall_options(
-	int argc,char**argv,int*index,int*sig,bool*quiet
+	int argc,char**argv,int*index,int*sig,bool*quiet,bool*ignore_case,
+	bool*process_group,bool*interactive,bool*verbose
 ){
 	int i=1;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
@@ -181,7 +186,6 @@ static int parse_killall_options(
 		const char*value;
 		int number;
 		if(option_end(arg)){i++;break;}
-		if(!strcmp(arg,"-q")){*quiet=true;i++;continue;}
 		if(!strcmp(arg,"-l"))return list_signal_names()==0?1:-1;
 		if(!strncmp(arg,"-s",2)){
 			value=arg+2;
@@ -194,20 +198,54 @@ static int parse_killall_options(
 			continue;
 		}
 		number=signal_number(arg+1);
-		if(number<0){error_msg("bad signal name '%s'",arg+1);return -1;}
-		*sig=number;
-		i++;
+		if(number>=0){*sig=number;i++;continue;}
+		if(arg[1]=='I'||arg[1]=='g'||arg[1]=='i'||arg[1]=='q'||
+		   arg[1]=='v'){
+			for(int j=1;arg[j];j++){
+				if(arg[j]=='I')*ignore_case=true;
+				else if(arg[j]=='g')*process_group=true;
+				else if(arg[j]=='i')*interactive=true;
+				else if(arg[j]=='q')*quiet=true;
+				else if(arg[j]=='v')*verbose=true;
+				else{error_msg("invalid option -- '%c'",arg[j]);return -1;}
+			}
+			i++;
+			continue;
+		}
+		error_msg("bad signal name '%s'",arg+1);return -1;
 	}
 	*index=i;
 	return 0;
 }
 
+static bool confirm_kill(const char*name,pid_t pid){
+	char prompt[192];
+	char answer=0,discard;
+	int length=snprintf(prompt,sizeof(prompt),"Kill %s(%lld)? (y/N) ",
+		name,(long long)pid);
+	if(length<0||(size_t)length>=sizeof(prompt)||
+	   full_write(2,prompt,(size_t)length)<0)return false;
+	if(read(0,&answer,1)!=1)return false;
+	while(answer!='\n'&&read(0,&discard,1)==1)if(discard=='\n')break;
+	return answer=='y'||answer=='Y';
+}
+
+static bool pid_seen(pid_t pid,const pid_t*seen,size_t count){
+	for(size_t i=0;i<count;i++)if(seen[i]==pid)return true;
+	return false;
+}
+
 int killall_main(int argc,char**argv){
 	task_info*tasks;
+	pid_t signaled_groups[TASK_LIMIT];
+	size_t group_count=0;
 	pid_t current=getpid();
-	bool quiet=false;
+	bool quiet=false,ignore_case=false,process_group=false;
+	bool interactive=false,verbose=false;
 	int i,j,count,sig=SIGTERM,status=0,parsed;
-	parsed=parse_killall_options(argc,argv,&i,&sig,&quiet);
+	parsed=parse_killall_options(
+		argc,argv,&i,&sig,&quiet,&ignore_case,&process_group,&interactive,&verbose
+	);
 	if(parsed<0)return 1;
 	if(parsed>0)return 0;
 	if(i==argc){error_msg("usage: killall [-lq] [-SIG] PROCESS_NAME...");return 1;}
@@ -216,8 +254,18 @@ int killall_main(int argc,char**argv){
 		bool killed=false;
 		for(j=0;j<count;j++){
 			pid_t pid=(pid_t)tasks[j].pid;
-			if(pid==current||strcmp(tasks[j].name,argv[i]))continue;
-			if(kill(pid,sig)<0){perror_msg(argv[i]);status=1;continue;}
+			pid_t target=process_group?-(pid_t)tasks[j].pgid:pid;
+			if(pid==current||(ignore_case?strcasecmp(tasks[j].name,argv[i]):
+			   strcmp(tasks[j].name,argv[i])))continue;
+			if(process_group&&pid_seen((pid_t)tasks[j].pgid,signaled_groups,group_count)){
+				killed=true;continue;
+			}
+			if(interactive&&!confirm_kill(tasks[j].name,pid))continue;
+			if(kill(target,sig)<0){perror_msg(argv[i]);status=1;continue;}
+			if(process_group&&group_count<TASK_LIMIT)
+				signaled_groups[group_count++]=(pid_t)tasks[j].pgid;
+			if(verbose)error_msg("Killed %s(%lld) with signal %d",
+				tasks[j].name,(long long)pid,sig);
 			killed=true;
 		}
 		if(!killed){

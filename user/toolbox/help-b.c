@@ -42,11 +42,16 @@ const toolbox_help toolbox_help_b[]={
 	},{
 		"killall","[OPTION]... NAME...",
 		"Send a signal to processes selected by task name.",
+		"  -I, --ignore-case           ignore case when matching names\n"
+		"  -g, --process-group         signal each matching process group once\n"
+		"  -i, --interactive           ask before signaling each match\n"
 		"  -s, --signal=SIGNAL         send SIGNAL instead of TERM\n"
 		"  -SIGNAL                     select a signal by name or number\n"
 		"  -l, --list                  list known signal names\n"
-		"  -q, --quiet                 suppress no-process diagnostics\n",
-		"NAME is matched exactly. Quiet mode does not change a no-match failure."
+		"  -q, --quiet                 suppress no-process diagnostics\n"
+		"  -v, --verbose               report each successful signal\n",
+		"NAME matches a complete task name. Quiet mode does not change a no-match "
+		"failure."
 	},{
 		"ln","-s [OPTION]... TARGET LINK_NAME\n"
 		"       ln -s [OPTION]... TARGET... DIRECTORY",
@@ -132,7 +137,9 @@ const toolbox_help toolbox_help_b[]={
 		"pidof","[OPTION]... NAME...",
 		"Find process IDs by exact task name.",
 		"  -s, --single-shot           print only one matching process ID\n"
-		"  -o, --omit-pid=PID          omit PID; may repeat; PID may be %PPID\n",
+		"  -q, --quiet                 print nothing; report matches by status\n"
+		"  -o, --omit-pid=PID          omit PID; may repeat; PID may be %PPID\n"
+		"  -S, --separator=STRING      separate process IDs with STRING\n",
 		"Matching process IDs are printed from highest to lowest; pidof omits itself."
 	},{
 		"printf","FORMAT [ARGUMENT]...\n"

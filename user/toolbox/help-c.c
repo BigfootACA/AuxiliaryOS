@@ -7,9 +7,11 @@
 
 const toolbox_help toolbox_help_c[]={
 	{
-		"pstree","[-p|--show-pids] [PID|root]",
+		"pstree","[-gps] [PID|root]",
 		"Display processes as a tree.",
-		"  -p, --show-pids           show PIDs after process names\n",
+		"  -g, --show-pgids          show PID and process group ID\n"
+		"  -p, --show-pids           show PIDs after process names\n"
+		"  -s, --show-parents        show the parent chain of the selected PID\n",
 		"PID defaults to 1. The literal operand root displays every process tree."
 	},{
 		"pwd","","Print the current working directory.",NULL,NULL
@@ -37,9 +39,11 @@ const toolbox_help toolbox_help_c[]={
 		"  -w, --equal-width         pad values with leading zeroes to equal width\n",
 		"FIRST and INCREMENT default to 1. Decimal and exponent forms are accepted."
 	},{
-		"setsid","[-c|--ctty] PROGRAM [ARG]...",
+		"setsid","[OPTION]... PROGRAM [ARG]...",
 		"Run a program in a new session.",
-		"  -c, --ctty                make standard input the controlling terminal\n",
+		"  -c, --ctty                make standard input the controlling terminal\n"
+		"  -f, --fork                always run PROGRAM in a child process\n"
+		"  -w, --wait                wait and return PROGRAM's exit status\n",
 		"A process-group leader is forked before creating the session."
 	},{
 		"sleep","DURATION...","Pause for the sum of the specified durations.",NULL,
@@ -142,13 +146,17 @@ const toolbox_help toolbox_help_c[]={
 		"SIZE accepts k or K, M, and G binary suffixes, and KB, MB, and GB decimal "
 		"suffixes."
 	},{
-		"timeout","[-s|--signal SIGNAL] [-k|--kill-after DURATION] "
+		"timeout","[OPTION]... "
 		"DURATION COMMAND [ARG]...","Run a command with a time limit.",
+		"  -f, --foreground          signal COMMAND rather than its process group\n"
 		"  -s, --signal SIGNAL      send SIGNAL at the time limit; default is TERM\n"
-		"  -k, --kill-after DURATION  send KILL this long after the first signal\n",
+		"  -k, --kill-after DURATION  send KILL this long after the first signal\n"
+		"  -p, --preserve-status    return COMMAND's status after a timeout\n"
+		"  -v, --verbose            report signals sent by timeout\n",
 		"Durations accept decimals, exponents, and s, m, h, or d; no suffix means "
 		"seconds. Zero disables the initial timeout. SIGNAL is 0..64 or a supported "
-		"name with an optional SIG prefix. Timeout returns 128 plus its signal."
+		"name with an optional SIG prefix. An expiration returns 124 unless status "
+		"preservation is selected or KILL terminates the command."
 	},{
 		"true","","Return a successful status.",NULL,NULL
 	},{
