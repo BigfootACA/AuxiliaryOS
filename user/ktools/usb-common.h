@@ -27,6 +27,8 @@ typedef struct ktool_usb_device{
 typedef int(*ktool_usb_visit_fn)(ktool_usb_device*device,void*data);
 
 uint16_t ktool_usb_u16(const void*value);
+void ktool_usb_active_configuration(ktool_usb_device*device,
+	const uint8_t**data,size_t*length);
 const char*ktool_usb_class_name(unsigned value);
 const char*ktool_usb_speed_name(int speed);
 unsigned ktool_usb_speed_mbps(int speed);
@@ -36,6 +38,7 @@ int ktool_usb_open(const char*path,ktool_usb_device*device);
 void ktool_usb_close(ktool_usb_device*device);
 int ktool_usb_scan(ktool_usb_visit_fn visit,void*data);
 int ktool_usb_string(ktool_usb_device*device,uint8_t index,char*out,size_t len);
+void ktool_usb_print_tree(ktool_usb_device*device,unsigned verbose);
 
 int lsusb_main(int argc,char**argv);
 int usb_devices_main(int argc,char**argv);

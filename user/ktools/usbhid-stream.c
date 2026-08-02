@@ -80,36 +80,6 @@ int hid_release_interface(ktool_usb_device*device,unsigned interface,bool restor
 	return status;
 }
 
-void hid_configuration(ktool_usb_device*device,const uint8_t**data,size_t*length){
-	struct usbdevfs_ctrltransfer control;
-	const struct usb_config_descriptor*config,*fallback=NULL;
-	const uint8_t*raw=device->configuration;
-	size_t offset=0,fallback_length=0,total;
-	uint8_t current=0;
-	int got;
-	*data=raw,*length=0;
-	control=(struct usbdevfs_ctrltransfer){
-		.bRequestType=USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
-		.bRequest=USB_REQ_GET_CONFIGURATION,.wLength=1,.timeout=1000,
-		.data=&current,
-	};
-	got=ioctl(device->fd,USBDEVFS_CONTROL,&control);
-	while(offset+sizeof(*config)<=device->configuration_length){
-		config=(const void*)(raw+offset);
-		if(config->bDescriptorType!=USB_DT_CONFIG||
-		   config->bLength<sizeof(*config))break;
-		total=ktool_usb_u16(&config->wTotalLength);
-		if(total<config->bLength||total>device->configuration_length-offset)break;
-		if(!fallback)fallback=config,fallback_length=total;
-		if(got==1&&current&&config->bConfigurationValue==current){
-			*data=(const uint8_t*)config,*length=total;
-			return;
-		}
-		offset+=total;
-	}
-	if(fallback)*data=(const uint8_t*)fallback,*length=fallback_length;
-}
-
 static int append_stream(hid_stream_list*list,unsigned interface,
 	const struct usb_endpoint_descriptor*endpoint,const hid_options*options
 ){
@@ -138,7 +108,7 @@ static int collect_streams(ktool_usb_device*device,const hid_options*options,
 	const struct usb_endpoint_descriptor*endpoint;
 	const uint8_t*configuration;
 	size_t configuration_length,offset=0;
-	hid_configuration(device,&configuration,&configuration_length);
+	ktool_usb_active_configuration(device,&configuration,&configuration_length);
 	while(offset+sizeof(*header)<=configuration_length){
 		header=(const void*)(configuration+offset);
 		if(header->bLength<sizeof(*header)||

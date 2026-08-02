@@ -4,6 +4,7 @@
  */
 
 #include"usbhid-dump.h"
+#include<getopt.h>
 #include<limits.h>
 #include<signal.h>
 
@@ -29,6 +30,19 @@ static void hid_usage(void){
 	     "  -p, --stream-paused              start stream output paused\n"
 	     "  -f, --stream-feedback            print one dot per transfer");
 }
+
+static const struct option hid_long_options[]={
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'v'},
+	{"address",required_argument,NULL,'a'},
+	{"model",required_argument,NULL,'m'},
+	{"interface",required_argument,NULL,'i'},
+	{"entity",required_argument,NULL,'e'},
+	{"stream-timeout",required_argument,NULL,'t'},
+	{"stream-paused",no_argument,NULL,'p'},
+	{"stream-feedback",no_argument,NULL,'f'},
+	{NULL,0,NULL,0},
+};
 
 static bool hid_device_matches(ktool_usb_device*device,const hid_options*options){
 	return (!options->have_bus||device->busnum==options->bus)&&
@@ -85,7 +99,7 @@ static void dump_descriptors(ktool_usb_device*device,hid_options*options){
 	const uint8_t*configuration,*raw;
 	size_t configuration_length;
 	size_t offset=0;
-	hid_configuration(device,&configuration,&configuration_length);
+	ktool_usb_active_configuration(device,&configuration,&configuration_length);
 	while(offset+sizeof(*header)<=configuration_length){
 		raw=configuration+offset;
 		header=(const struct usb_descriptor_header*)raw;
@@ -122,14 +136,6 @@ static int hid_visit(ktool_usb_device*device,void*data){
 	return hid_stop?1:0;
 }
 
-static const char*hid_value(int argc,char**argv,int*index,const char*equal,
-	const char*name
-){
-	if(equal)return equal+1;
-	if(*index+1>=argc){ktool_error("option '%s' needs an argument",name);return NULL;}
-	return argv[++*index];
-}
-
 static int parse_entity(const char*value,hid_entity*out){
 	size_t len=strlen(value);
 	if(len&&!strncmp("descriptor",value,len))*out=HID_ENTITY_DESCRIPTOR;
@@ -141,61 +147,64 @@ static int parse_entity(const char*value,hid_entity*out){
 
 int usbhid_dump_main(int argc,char**argv){
 	hid_options options={.timeout=60000,.entity=HID_ENTITY_DESCRIPTOR};
-	const char*value,*equal;
+	const char*value;
 	uint64_t number;
 	unsigned first=0,second=0;
 	bool have_first=false,have_second=false;
-	for(int i=1;i<argc;i++){
-		equal=strchr(argv[i],'=');
-		if(!strcmp(argv[i],"-h")||!strcmp(argv[i],"--help")){
-			hid_usage();return 0;
-		}else if(!strcmp(argv[i],"-v")||!strcmp(argv[i],"--version")){
-			puts("usbhid-dump (ktools) 1.0");return 0;
-		}else if(!strcmp(argv[i],"-p")||!strcmp(argv[i],"--stream-paused"))
-			options.paused=true;
-		else if(!strcmp(argv[i],"-f")||!strcmp(argv[i],"--stream-feedback"))
-			options.feedback=true;
-		else if(!strcmp(argv[i],"-s")||!strcmp(argv[i],"-a")||
-		   !strncmp(argv[i],"--address=",10)||!strcmp(argv[i],"--address")){
-			if(!(value=hid_value(argc,argv,&i,equal,"--address")))return 1;
+	int option;
+	opterr=0,optind=0;
+	while((option=getopt_long(argc,argv,"hvs:a:d:m:i:e:t:pf",
+	   hid_long_options,NULL))>=0)switch(option){
+		case 'h':hid_usage();return 0;
+		case 'v':puts("usbhid-dump (ktools) 1.0");return 0;
+		case 'p':options.paused=true;break;
+		case 'f':options.feedback=true;break;
+		case 's':case 'a':
+			value=optarg;
 			if(ktool_usb_parse_pair(value,10,255,&first,&have_first,
-			   &second,&have_second)<0||!have_first){
+			   &second,&have_second)<0||!have_first||
+			   (strchr(value,':')&&!have_second)){
 				ktool_error("invalid address '%s'",value);return 1;
 			}
 			options.bus=first,options.have_bus=first!=0;
 			options.device=second,options.have_device=have_second&&second!=0;
-		}else if(!strcmp(argv[i],"-d")||!strcmp(argv[i],"-m")||
-		   !strncmp(argv[i],"--model=",8)||!strcmp(argv[i],"--model")){
-			if(!(value=hid_value(argc,argv,&i,equal,"--model")))return 1;
+			break;
+		case 'd':case 'm':
+			value=optarg;
 			if(ktool_usb_parse_pair(value,16,0xffff,&first,&have_first,
-			   &second,&have_second)<0||!have_first){
+			   &second,&have_second)<0||!have_first||
+			   (strchr(value,':')&&!have_second)){
 				ktool_error("invalid model '%s'",value);return 1;
 			}
 			options.vendor=first,options.have_vendor=first!=0;
 			options.product=second,options.have_product=have_second&&second!=0;
-		}else if(!strcmp(argv[i],"-i")||!strncmp(argv[i],"--interface=",12)||
-		   !strcmp(argv[i],"--interface")){
-			if(!(value=hid_value(argc,argv,&i,equal,"--interface")))return 1;
+			break;
+		case 'i':
+			value=optarg;
 			if(!ktool_parse_u64(value,&number,10)||number>255){
 				ktool_error("invalid interface '%s'",value);return 1;
 			}
 			options.interface=(unsigned)number,options.have_interface=true;
-		}else if(!strcmp(argv[i],"-e")||!strncmp(argv[i],"--entity=",9)||
-		   !strcmp(argv[i],"--entity")){
-			if(!(value=hid_value(argc,argv,&i,equal,"--entity")))return 1;
+			break;
+		case 'e':
+			value=optarg;
 			if(parse_entity(value,&options.entity)<0){
 				ktool_error("invalid entity '%s'",value);return 1;
 			}
-		}else if(!strcmp(argv[i],"-t")||
-		   !strncmp(argv[i],"--stream-timeout=",17)||
-		   !strcmp(argv[i],"--stream-timeout")){
-			if(!(value=hid_value(argc,argv,&i,equal,"--stream-timeout")))return 1;
+			break;
+		case 't':
+			value=optarg;
 			if(!ktool_parse_u64(value,&number,10)||number>UINT_MAX){
 				ktool_error("invalid timeout '%s'",value);return 1;
 			}
 			options.timeout=(unsigned)number;
-		}else{ktool_error("unknown option '%s'",argv[i]);return 1;}
+			break;
+		default:
+			if(optopt)ktool_error("invalid option '-%c'",optopt);
+			else ktool_error("invalid option");
+			return 1;
 	}
+	if(optind<argc){ktool_error("unexpected argument '%s'",argv[optind]);return 1;}
 	hid_stop=0,hid_paused=options.paused;
 	signal(SIGINT,hid_signal),signal(SIGTERM,hid_signal);
 	signal(SIGUSR1,hid_signal),signal(SIGUSR2,hid_signal);

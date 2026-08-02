@@ -22,11 +22,6 @@ typedef struct usb_path_list{
 	size_t capacity;
 }usb_path_list;
 
-uint16_t ktool_usb_u16(const void*value){
-	const uint8_t*bytes=value;
-	return (uint16_t)bytes[0]|(uint16_t)bytes[1]<<8;
-}
-
 const char*ktool_usb_class_name(unsigned value){
 	switch(value){
 		case USB_CLASS_PER_INTERFACE:return "Per Interface";
@@ -99,7 +94,7 @@ int ktool_usb_parse_pair(const char*value,int base,unsigned maximum,
 		if(!ktool_parse_u64(right,&number,base)||number>maximum)return -1;
 		*second=(unsigned)number,*have_second=true;
 	}
-	return *have_first||*have_second?0:-1;
+	return 0;
 }
 
 static int append_path(usb_path_list*list,const char*path){
@@ -297,34 +292,4 @@ int ktool_usb_scan(ktool_usb_visit_fn visit,void*data){
 	}
 	free_paths(&paths);
 	return r;
-}
-
-int ktool_usb_string(ktool_usb_device*device,uint8_t index,char*out,size_t len){
-	struct usbdevfs_ctrltransfer control;
-	uint8_t descriptor[255],languages[4];
-	uint16_t language=0x0409;
-	int got;
-	size_t used=0;
-	if(!device||device->fd<0||!out||!len){errno=EINVAL;return -1;}
-	out[0]=0;
-	if(!index){errno=ENOENT;return -1;}
-	control=(struct usbdevfs_ctrltransfer){
-		.bRequestType=USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
-		.bRequest=USB_REQ_GET_DESCRIPTOR,.wValue=(uint16_t)USB_DT_STRING<<8,
-		.wLength=sizeof(languages),.timeout=1000,.data=languages,
-	};
-	got=ioctl(device->fd,USBDEVFS_CONTROL,&control);
-	if(got>=4&&languages[1]==USB_DT_STRING)
-		language=(uint16_t)languages[2]|(uint16_t)languages[3]<<8;
-	control.wValue=(uint16_t)((uint16_t)USB_DT_STRING<<8|index);
-	control.wIndex=language,control.wLength=sizeof(descriptor),control.data=descriptor;
-	got=ioctl(device->fd,USBDEVFS_CONTROL,&control);
-	if(got<2||descriptor[1]!=USB_DT_STRING){if(got>=0)errno=EPROTO;return -1;}
-	got=MIN(got,(int)descriptor[0]);
-	for(int i=2;i+1<got&&used+1<len;i+=2){
-		uint16_t code=(uint16_t)descriptor[i]|(uint16_t)descriptor[i+1]<<8;
-		out[used++]=(code>=0x20&&code<0x7f)?(char)code:'?';
-	}
-	out[used]=0;
-	return 0;
 }

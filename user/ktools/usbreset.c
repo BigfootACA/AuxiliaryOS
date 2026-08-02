@@ -4,6 +4,7 @@
  */
 
 #include"usb-common.h"
+#include<getopt.h>
 
 typedef enum usbreset_selector{
 	USBRESET_ID,
@@ -21,17 +22,31 @@ typedef struct usbreset_options{
 }usbreset_options;
 
 static void usbreset_usage(void){
-	puts("Usage: usbreset VVVV:PPPP\n"
-	     "       usbreset BBB/DDD\n"
-	     "       usbreset SN:SERIAL\n"
-	     "       usbreset PRODUCT");
+	puts("Usage:\n"
+	     "  usbreset VVVV:PPPP - reset by vendor and product id\n"
+	     "  usbreset BBB/DDD   - reset by bus and device number\n"
+	     "  usbreset SN:SERIAL - reset by serial number\n"
+	     "  usbreset \"Product\" - reset by product name\n"
+	     "  -h, --help     display this help\n"
+	     "  -V, --version  display version information");
 }
+
+static const struct option usbreset_long_options[]={
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static bool parse_id(const char*text,unsigned*vendor,unsigned*product){
 	char left[5],right[5];
+	const char*colon;
+	size_t left_length,right_length;
 	uint64_t value;
-	if(!text||strlen(text)!=9||text[4]!=':')return false;
-	memcpy(left,text,4),left[4]=0,memcpy(right,text+5,4),right[4]=0;
+	if(!text||!(colon=strchr(text,':'))||strchr(colon+1,':'))return false;
+	left_length=(size_t)(colon-text),right_length=strlen(colon+1);
+	if(!left_length||left_length>4||!right_length||right_length>4)return false;
+	memzero(left,sizeof(left)),memzero(right,sizeof(right));
+	memcpy(left,text,left_length),memcpy(right,colon+1,right_length);
 	if(!ktool_parse_u64(left,&value,16)||value>0xffff)return false;
 	*vendor=(unsigned)value;
 	if(!ktool_parse_u64(right,&value,16)||value>0xffff)return false;
@@ -84,32 +99,41 @@ static int usbreset_visit(ktool_usb_device*device,void*data){
 int usbreset_main(int argc,char**argv){
 	usbreset_options options={0};
 	ktool_usb_device device;
+	const char*selector;
 	char path[64];
-	int r;
-	if(argc==2&&(!strcmp(argv[1],"-h")||!strcmp(argv[1],"--help"))){
-		usbreset_usage();return 0;
+	int option,r;
+	opterr=0,optind=0;
+	while((option=getopt_long(argc,argv,"hV",usbreset_long_options,NULL))>=0)
+		switch(option){
+			case 'h':usbreset_usage();return 0;
+			case 'V':puts("usbreset (ktools) 1.0");return 0;
+			default:
+				if(optopt)ktool_error("invalid option '-%c'",optopt);
+				else ktool_error("invalid option");
+				return 1;
 	}
-	if(argc!=2){usbreset_usage();return 1;}
-	if(argv[1][0]=='/'||strchr(argv[1],'/')){
-		const char*target=argv[1];
-		if(argv[1][0]!='/'&&!parse_bus_path(argv[1],path,sizeof(path))){
-			ktool_error("invalid bus/device '%s'",argv[1]);return 1;
+	if(argc-optind!=1){usbreset_usage();return 1;}
+	selector=argv[optind];
+	if(selector[0]=='/'||strchr(selector,'/')){
+		const char*target=selector;
+		if(selector[0]!='/'&&!parse_bus_path(selector,path,sizeof(path))){
+			ktool_error("invalid bus/device '%s'",selector);return 1;
 		}
-		if(argv[1][0]!='/')target=path;
+		if(selector[0]!='/')target=path;
 		if(ktool_usb_open(target,&device)<0){ktool_perror(target);return 1;}
 		reset_one(&device,&options);
 		ktool_usb_close(&device);
 		return options.failures?1:0;
 	}
-	if(!strncmp(argv[1],"SN:",3)){
-		if(!argv[1][3]){ktool_error("empty serial number");return 1;}
-		options.selector=USBRESET_SERIAL,options.value=argv[1]+3;
-	}else if(parse_id(argv[1],&options.vendor,&options.product))
+	if(!strncmp(selector,"SN:",3)){
+		if(!selector[3]){ktool_error("empty serial number");return 1;}
+		options.selector=USBRESET_SERIAL,options.value=selector+3;
+	}else if(parse_id(selector,&options.vendor,&options.product))
 		options.selector=USBRESET_ID;
-	else if(strchr(argv[1],':')){
-		ktool_error("invalid USB selector '%s'",argv[1]);return 1;
-	}else if(argv[1][0])
-		options.selector=USBRESET_PRODUCT,options.value=argv[1];
+	else if(strchr(selector,':')){
+		ktool_error("invalid USB selector '%s'",selector);return 1;
+	}else if(selector[0])
+		options.selector=USBRESET_PRODUCT,options.value=selector;
 	else{usbreset_usage();return 1;}
 	r=ktool_usb_scan(usbreset_visit,&options);
 	if(r<0){ktool_perror("/dev/bus/usb");return 1;}
