@@ -24,14 +24,41 @@
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
+#include<kernel/timer.h>
 #include<kernel/driver.h>
 #include<kernel/i2c.h>
+#include"i2c-internal.h"
 
 static spinlock i2c_lock=spinlock_initiator;
 static i2c_adapter*adapters;
 static i2c_client*clients;
 static i2c_driver*drivers;
 static int next_adapter_nr;
+
+static int detach_client_locked(
+	i2c_client*client,i2c_driver**drv,bool*allocated
+){
+	i2c_client**at;
+	for(at=&clients;*at&&*at!=client;at=&(*at)->next);
+	if(!*at)return ENOENT;
+	if(client->probing)return EBUSY;
+	*at=client->next;
+	client->next=NULL;
+	client->registered=false;
+	*drv=client->driver;
+	client->driver=NULL;
+	client->id=NULL;
+	client->of_match=NULL;
+	*allocated=client->allocated;
+	return 0;
+}
+
+static void finish_detached_client(
+	i2c_client*client,i2c_driver*drv,bool allocated
+){
+	if(drv&&drv->remove)drv->remove(client);
+	if(allocated)free(client);
+}
 
 static const i2c_device_id*match_id(i2c_driver*drv,i2c_client*client){
 	const i2c_device_id*id;
@@ -71,7 +98,8 @@ static int bind_client(i2c_client*client){
 	const i2c_device_id*id;
 	for(;;){
 		spinlock_lock(&i2c_lock);
-		if(!client->registered||client->driver||client->probing){
+		if(!client->registered||client->driver||client->probing||
+		   !client->adapter||client->adapter->unregistering){
 			spinlock_unlock(&i2c_lock);
 			return 0;
 		}
@@ -105,19 +133,106 @@ uint32_t i2c_get_functionality(i2c_adapter*adap){
 	return adap->algo->master_xfer?I2C_FUNC_I2C:0;
 }
 
+i2c_adapter*i2c_get_adapter(int nr){
+	i2c_adapter*adap;
+	spinlock_lock(&i2c_lock);
+	for(adap=adapters;adap&&adap->nr!=nr;adap=adap->next);
+	if(adap&&adap->registered&&!adap->unregistering)adap->users++;
+	else adap=NULL;
+	spinlock_unlock(&i2c_lock);
+	return adap;
+}
+
+void i2c_put_adapter(i2c_adapter*adap){
+	i2c_adapter_release_fn release=NULL;
+	if(!adap)return;
+	spinlock_lock(&i2c_lock);
+	if(adap->users)adap->users--;
+	if(!adap->users&&adap->release_pending&&adap->release_ready){
+		release=adap->release;
+		adap->release_pending=false;
+	}
+	spinlock_unlock(&i2c_lock);
+	if(release)release(adap);
+}
+
+int i2c_finalize_adapter(i2c_adapter*adap){
+	i2c_adapter_release_fn release=NULL;
+	int r=0;
+	if(unlikely(!adap))RET(EINVAL);
+	spinlock_lock(&i2c_lock);
+	if(adap->registered||!adap->release||!adap->release_pending)r=EINVAL;
+	else if(adap->release_ready)r=EALREADY;
+	else{
+		adap->release_ready=true;
+		if(!adap->users){
+			adap->release_pending=false;
+			release=adap->release;
+		}
+	}
+	spinlock_unlock(&i2c_lock);
+	if(unlikely(r))return r;
+	if(release)release(adap);
+	return 0;
+}
+
+bool i2c_addr_busy(i2c_adapter*adap,uint16_t addr){
+	i2c_client*client;
+	bool busy=false;
+	spinlock_lock(&i2c_lock);
+	for(client=clients;client;client=client->next)
+		if(client->registered&&client->driver&&
+		   client->adapter==adap&&client->addr==addr){
+			busy=true;
+			break;
+		}
+	spinlock_unlock(&i2c_lock);
+	return busy;
+}
+
 int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
-	int i,r;
+	uint32_t functions;
+	uint64_t started=0;
+	uint16_t protocol_flags=I2C_M_NO_RD_ACK|I2C_M_IGNORE_NAK|
+		I2C_M_REV_DIR_ADDR|I2C_M_STOP;
+	uint16_t valid_flags=I2C_M_RD|I2C_M_TEN|I2C_M_DMA_SAFE|
+		I2C_M_RECV_LEN|protocol_flags|I2C_M_NOSTART;
+	bool timed;
+	int i,r,tries;
 	if(unlikely(!done))RET(EINVAL);
 	*done=0;
 	if(unlikely(!adap||!msgs||num<=0))RET(EINVAL);
-	if(unlikely(!adap->registered||!adap->algo||!adap->algo->master_xfer))RET(ENODEV);
+	if(unlikely(!adap->registered||adap->unregistering||!adap->algo||
+	   !adap->algo->master_xfer))RET(ENODEV);
+	functions=i2c_get_functionality(adap);
 	for(i=0;i<num;i++){
-		if(unlikely(msgs[i].flags&I2C_M_TEN))RET(ENOTSUP);
-		if(unlikely(msgs[i].addr>0x7f))RET(EINVAL);
+		if(unlikely(msgs[i].flags&~valid_flags))RET(EINVAL);
+		if(unlikely((msgs[i].flags&I2C_M_TEN)&&
+		   !(functions&I2C_FUNC_10BIT_ADDR)))RET(ENOTSUP);
+		if(unlikely(msgs[i].addr>((msgs[i].flags&I2C_M_TEN)?0x3ff:0x7f)))
+			RET(EINVAL);
+		if(unlikely((msgs[i].flags&protocol_flags)&&
+		   !(functions&I2C_FUNC_PROTOCOL_MANGLING)))RET(ENOTSUP);
+		if(unlikely((msgs[i].flags&I2C_M_NOSTART)&&
+		   !(functions&I2C_FUNC_NOSTART)))RET(ENOTSUP);
+		if(unlikely((msgs[i].flags&I2C_M_RECV_LEN)&&
+		   !(functions&I2C_FUNC_SMBUS_READ_BLOCK_DATA)))RET(ENOTSUP);
 		if(unlikely(msgs[i].len&&!msgs[i].buf))RET(EINVAL);
 	}
 	if(unlikely((r=mutex_lock(&adap->bus_lock))!=0))return r;
-	r=adap->algo->master_xfer(adap,msgs,num,done);
+	if(unlikely(!adap->registered||adap->unregistering)){
+		mutex_unlock(&adap->bus_lock);
+		RET(ENODEV);
+	}
+	timed=timer_is_initialized();
+	if(timed)started=timer_read_milliseconds();
+	for(tries=0;;tries++){
+		*done=0;
+		r=adap->algo->master_xfer(adap,msgs,num,done);
+		if(r!=EAGAIN||tries>=adap->retries)break;
+		if(!adap->timeout_ms||(timed&&
+		   timer_read_milliseconds()-started>=adap->timeout_ms))break;
+	}
 	mutex_unlock(&adap->bus_lock);
 	if(unlikely(r!=0)){*done=0;return r;}
 	if(unlikely(*done<0||*done>num)){*done=0;RET(EIO);}
@@ -157,12 +272,17 @@ static int enumerate_children(i2c_adapter*adap){
 
 int i2c_add_adapter(i2c_adapter*adap){
 	int r;
-	i2c_adapter*it;
+	i2c_adapter*it,**at;
 	if(unlikely(!adap||!adap->algo||!adap->algo->master_xfer))RET(EINVAL);
 	spinlock_lock(&i2c_lock);
 	if(adap->registered){
 		spinlock_unlock(&i2c_lock);
 		RET(EALREADY);
+	}
+	if(unlikely(adap->nr>0xfffff||
+	   (adap->nr<0&&next_adapter_nr>0xfffff))){
+		spinlock_unlock(&i2c_lock);
+		RET(adap->nr<0?ENOSPC:EINVAL);
 	}
 	for(it=adapters;it;it=it->next)if(it==adap||
 		(adap->nr>=0&&it->nr==adap->nr))break;
@@ -173,33 +293,80 @@ int i2c_add_adapter(i2c_adapter*adap){
 	if(adap->nr<0)adap->nr=next_adapter_nr++;
 	else if(adap->nr>=next_adapter_nr)next_adapter_nr=adap->nr+1;
 	mutex_init(&adap->bus_lock,adap->name);
+	if(!adap->timeout_ms)adap->timeout_ms=1000;
+	adap->users=0,adap->unregistering=false;
+	adap->release_pending=adap->release_ready=false;
 	adap->next=adapters;
 	adapters=adap;
 	adap->registered=true;
 	spinlock_unlock(&i2c_lock);
+	if(unlikely((r=i2c_dev_add_adapter(adap))!=0)){
+		spinlock_lock(&i2c_lock);
+		for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
+		if(*at)*at=adap->next;
+		adap->next=NULL,adap->registered=false;
+		spinlock_unlock(&i2c_lock);
+		return r;
+	}
 	r=enumerate_children(adap);
 	return r;
 }
 
-int i2c_del_adapter(i2c_adapter*adap){
+static int remove_adapter(i2c_adapter*adap,bool shutdown){
 	i2c_adapter**at;
-	i2c_client*client,*next;
+	i2c_client*client;
+	i2c_driver*drv;
+	bool allocated;
+	int r,remove_error=0;
 	if(unlikely(!adap))RET(EINVAL);
-	for(client=clients;client;client=next){
-		next=client->next;
-		if(client->adapter==adap)i2c_unregister_client(client);
+	spinlock_lock(&i2c_lock);
+	for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
+	for(client=clients;client;client=client->next)
+		if(client->adapter==adap&&client->probing)break;
+	if(!*at||!adap->registered||adap->unregistering)r=ENOENT;
+	else if((adap->users&&!shutdown)||client)r=EBUSY;
+	else adap->unregistering=true,r=0;
+	spinlock_unlock(&i2c_lock);
+	if(unlikely(r))return r;
+	do r=mutex_lock(&adap->bus_lock);while(r==EINTR);
+	if(unlikely(r))goto rollback;
+	mutex_unlock(&adap->bus_lock);
+	if(unlikely((r=i2c_dev_remove_adapter(adap))!=0))remove_error=r;
+	for(;;){
+		spinlock_lock(&i2c_lock);
+		for(client=clients;client&&client->adapter!=adap;client=client->next);
+		r=client?detach_client_locked(client,&drv,&allocated):0;
+		spinlock_unlock(&i2c_lock);
+		if(!client)break;
+		if(unlikely(r)){remove_error=remove_error?:r;break;}
+		finish_detached_client(client,drv,allocated);
 	}
 	spinlock_lock(&i2c_lock);
 	for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
 	if(!*at){
 		spinlock_unlock(&i2c_lock);
-		RET(ENOENT);
+		RET(ENODEV);
 	}
 	*at=adap->next;
 	adap->next=NULL;
-	adap->registered=false;
+	adap->registered=false,adap->unregistering=false;
+	if(shutdown&&adap->release)
+		adap->release_pending=true,adap->release_ready=false;
 	spinlock_unlock(&i2c_lock);
-	return 0;
+	return shutdown?0:remove_error;
+	rollback:
+	spinlock_lock(&i2c_lock);
+	adap->unregistering=false;
+	spinlock_unlock(&i2c_lock);
+	return r;
+}
+
+int i2c_del_adapter(i2c_adapter*adap){
+	return remove_adapter(adap,false);
+}
+
+int i2c_shutdown_adapter(i2c_adapter*adap){
+	return remove_adapter(adap,true);
 }
 
 int i2c_register_client(i2c_client*client){
@@ -208,7 +375,7 @@ int i2c_register_client(i2c_client*client){
 	if(unlikely(client->flags&I2C_M_TEN))RET(ENOTSUP);
 	if(unlikely(client->addr>0x7f))RET(EINVAL);
 	spinlock_lock(&i2c_lock);
-	if(!client->adapter->registered){
+	if(!client->adapter->registered||client->adapter->unregistering){
 		spinlock_unlock(&i2c_lock);
 		RET(EPROBE_DEFER);
 	}
@@ -227,25 +394,15 @@ int i2c_register_client(i2c_client*client){
 }
 
 int i2c_unregister_client(i2c_client*client){
-	i2c_client**at;
 	i2c_driver*drv;
 	bool allocated;
+	int r;
 	if(unlikely(!client))RET(EINVAL);
 	spinlock_lock(&i2c_lock);
-	for(at=&clients;*at&&*at!=client;at=&(*at)->next);
-	if(!*at){
-		spinlock_unlock(&i2c_lock);
-		RET(ENOENT);
-	}
-	*at=client->next;
-	client->next=NULL;
-	client->registered=false;
-	drv=client->driver;
-	client->driver=NULL;
-	allocated=client->allocated;
+	r=detach_client_locked(client,&drv,&allocated);
 	spinlock_unlock(&i2c_lock);
-	if(drv&&drv->remove)drv->remove(client);
-	if(allocated)free(client);
+	if(unlikely(r))return r;
+	finish_detached_client(client,drv,allocated);
 	return 0;
 }
 

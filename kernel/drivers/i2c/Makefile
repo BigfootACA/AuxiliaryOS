@@ -1,4 +1,5 @@
 target-kernel-drivers-i2c += $(O)/kernel/drivers/i2c/core.c.o
+target-kernel-drivers-i2c += $(O)/kernel/drivers/i2c/dev.c.o
 target-kernel-drivers-i2c += $(O)/kernel/drivers/i2c/smbus.c.o
 target-kernel-drivers-i2c += $(O)/kernel/drivers/i2c/dummy.c.o
 target-kernel-drivers-i2c += $(O)/kernel/drivers/i2c/at24.c.o

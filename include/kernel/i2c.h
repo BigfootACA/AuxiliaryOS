@@ -24,6 +24,7 @@ typedef struct i2c_adapter i2c_adapter;
 typedef struct i2c_client i2c_client;
 typedef struct i2c_driver i2c_driver;
 typedef struct i2c_device_id i2c_device_id;
+typedef void(*i2c_adapter_release_fn)(i2c_adapter*adap);
 
 #define HAVE_i2c_msg
 
@@ -45,7 +46,14 @@ struct i2c_adapter{
 	of_node*of_node;
 	mutex bus_lock;
 	i2c_adapter*next;
+	int retries;
+	unsigned timeout_ms;
+	unsigned users;
+	i2c_adapter_release_fn release;
 	bool registered;
+	bool unregistering;
+	bool release_pending;
+	bool release_ready;
 };
 #define HAVE_i2c_adapter
 #endif
@@ -93,6 +101,11 @@ struct i2c_driver{
 #if defined(HAVE_i2c_adapter)
 extern int i2c_add_adapter(i2c_adapter*adap);
 extern int i2c_del_adapter(i2c_adapter*adap);
+extern int i2c_shutdown_adapter(i2c_adapter*adap);
+extern int i2c_finalize_adapter(i2c_adapter*adap);
+extern i2c_adapter*i2c_get_adapter(int nr);
+extern void i2c_put_adapter(i2c_adapter*adap);
+extern bool i2c_addr_busy(i2c_adapter*adap,uint16_t addr);
 extern uint32_t i2c_get_functionality(i2c_adapter*adap);
 #endif
 #if defined(HAVE_i2c_msg)
