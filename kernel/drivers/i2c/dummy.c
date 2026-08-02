@@ -16,7 +16,9 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/fdt.h>
@@ -24,11 +26,17 @@
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
+#include<kernel/timer.h>
 #include<kernel/driver.h>
+#include<kernel/filesystem.h>
 #include<kernel/i2c.h>
+#include<platform.h>
+#include"i2c-internal.h"
 
 #define DUMMY_EEPROM_ADDR 0x50
 #define DUMMY_REG_ADDR    0x2a
+#define DUMMY_SILENT_ADDR 0x60
+#define DUMMY_PARTIAL_ADDR 0x61
 #define DUMMY_SIZE        256
 
 typedef struct dummy_chip{
@@ -45,6 +53,8 @@ static dummy_state state;
 static i2c_adapter dummy_adapter={.name="i2c-dummy",.nr=-1};
 static i2c_client*d_eeprom,*d_regs;
 static int probe_count;
+static bool retry_test;
+static unsigned retry_calls,retry_delay_ms,retry_failures;
 
 static int dummy_client_probe(i2c_client*client,const i2c_device_id*id){
 	(void)client;
@@ -73,11 +83,26 @@ static dummy_chip*get_chip(uint16_t addr){
 }
 
 static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
+	uint64_t started;
 	int i,j;
 	dummy_chip*chip;
 	(void)adap;
 	if(unlikely(!done))return EINVAL;
+	if(retry_test){
+		retry_calls++;
+		if(retry_delay_ms&&timer_is_initialized()){
+			started=timer_read_milliseconds();
+			while(timer_read_milliseconds()-started<retry_delay_ms)cpu_relax();
+		}
+		if(retry_failures){retry_failures--;return EAGAIN;}
+	}
 	for(i=0;i<num;i++){
+		if(msgs[i].addr==DUMMY_SILENT_ADDR)continue;
+		if(msgs[i].addr==DUMMY_PARTIAL_ADDR){
+			if((msgs[i].flags&I2C_M_RD)&&msgs[i].len)msgs[i].buf[0]=0x6b;
+			*done=i;
+			return 0;
+		}
 		if(unlikely(!(chip=get_chip(msgs[i].addr))))return ENXIO;
 		if(msgs[i].flags&I2C_M_RD){
 			for(j=0;j<msgs[i].len;j++)msgs[i].buf[j]=chip->data[chip->pos++];
@@ -118,6 +143,75 @@ static int expect(bool condition){
 	return condition?0:EIO;
 }
 
+static unsigned lifetime_releases;
+
+static void lifetime_release(i2c_adapter*adap){
+	(void)adap;
+	lifetime_releases++;
+}
+
+static int test_i2c_dev_lifetime(void){
+	i2c_adapter adap={.name="i2c-dev-lifetime",.nr=-1,.algo=&dummy_algo,
+		.release=lifetime_release};
+	char path[32];
+	file*fo=NULL;
+	uint8_t byte=0;
+	size_t done=0;
+	int r;
+	lifetime_releases=0;
+	if(unlikely((r=i2c_add_adapter(&adap))!=0))return r;
+	if(unlikely(snprintf(path,sizeof(path),"/dev/i2c-%d",adap.nr)<=0)){
+		i2c_del_adapter(&adap);
+		return EIO;
+	}
+	if(unlikely(file_open(NULL,&fo,path,FILE_READ)!=0||!fo||
+	   fo->type!=FILE_CHAR||major(fo->rdev)!=89||minor(fo->rdev)!=(unsigned)adap.nr)){
+		if(fo)file_unref(fo);
+		i2c_del_adapter(&adap);
+		return EIO;
+	}
+	if(unlikely(adap.users!=1||i2c_del_adapter(&adap)!=EBUSY)){
+		file_unref(fo);
+		i2c_del_adapter(&adap);
+		return EIO;
+	}
+	if(unlikely(i2c_shutdown_adapter(&adap)!=0||adap.registered||
+	   !adap.release_pending||lifetime_releases||
+	   file_read(fo,&byte,1,&done)!=ENODEV||done)){
+		if(fo)file_unref(fo);
+		return EIO;
+	}
+	file_unref(fo),fo=NULL;
+	if(unlikely(adap.users||lifetime_releases||
+	   file_open(NULL,&fo,path,FILE_READ)!=ENOENT))return EIO;
+	if(unlikely(i2c_finalize_adapter(&adap)!=0||lifetime_releases!=1))
+		return EIO;
+	return 0;
+}
+
+static int test_i2c_retries(void){
+	uint8_t command=0;
+	i2c_msg msg={.addr=DUMMY_EEPROM_ADDR,.len=1,.buf=&command};
+	int done=-1,r;
+	dummy_adapter.retries=2,dummy_adapter.timeout_ms=1000;
+	retry_test=true,retry_calls=0,retry_delay_ms=0,retry_failures=2;
+	r=i2c_transfer(&dummy_adapter,&msg,1,&done);
+	if(unlikely(r||done!=1||retry_calls!=3))goto fail;
+	if(timer_is_initialized()){
+		dummy_adapter.retries=5,dummy_adapter.timeout_ms=1;
+		retry_calls=0,retry_delay_ms=2,retry_failures=5,done=-1;
+		r=i2c_transfer(&dummy_adapter,&msg,1,&done);
+		if(unlikely(r!=EAGAIN||done||retry_calls!=1))goto fail;
+	}
+	retry_test=false,retry_delay_ms=retry_failures=0;
+	dummy_adapter.retries=0,dummy_adapter.timeout_ms=1000;
+	return 0;
+fail:
+	retry_test=false,retry_delay_ms=retry_failures=0;
+	dummy_adapter.retries=0,dummy_adapter.timeout_ms=1000;
+	return EIO;
+}
+
 int i2c_selftest(void){
 	int r,done;
 	uint8_t byte=0,command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
@@ -145,5 +239,7 @@ int i2c_selftest(void){
 	msgs[0].flags=I2C_M_TEN;
 	done=-1;
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=ENOTSUP||done!=0)return EIO;
+	if((r=test_i2c_retries())!=0)return r;
+	if((r=test_i2c_dev_lifetime())!=0)return r;
 	return 0;
 }
