@@ -14,11 +14,47 @@ typedef struct lspci_options{
 
 static void usage(void){
 	puts("Usage: lspci [<switches>]\n\n"
-	     "Display: -v verbose  -n numeric  -k kernel driver  -x/-xxx/-xxxx dump config\n"
-	     "         -m/-mm machine readable  -t bus tree  -D show domains\n"
-	     "Select:  -s [[domain:]bus:]slot[.func]  -d vendor:device[:class]\n"
-	     "Access:  -A proc  -O parameter=value");
+	     "Display: -v, --verbose       verbose output (-vv and -vvv accepted)\n"
+	     "         -n, --numeric       numeric IDs (-nn shows names and IDs)\n"
+	     "         -x, --hex-dump      config dump (-xxx 256, -xxxx 4096 bytes)\n"
+	     "         -m, --machine       machine output (-mm accepted)\n"
+	     "         -t, --tree          show the bus tree\n"
+	     "         -k, --kernel        show kernel drivers when available\n"
+	     "         -D, --domain        always show domain numbers\n"
+	     "         -b, --bus-centric   show bus-visible addresses\n"
+	     "Select:  -s, --slot BDF      select [[domain:]bus:]slot[.func]\n"
+	     "         -d, --id ID         select vendor:device[:class]\n"
+	     "Access:  -A, --access METHOD use proc or linux-proc\n"
+	     "Other:   -h, --help          display this help\n"
+	     "         -V, --version       display version information\n"
+	     "DNS lookup, sysfs driver lookup, bus mapping and dump-file access are\n"
+	     "not available in this build.");
 }
+
+static const struct option long_options[]={
+	{"verbose",no_argument,NULL,'v'},
+	{"numeric",no_argument,NULL,'n'},
+	{"hex-dump",no_argument,NULL,'x'},
+	{"machine",no_argument,NULL,'m'},
+	{"tree",no_argument,NULL,'t'},
+	{"kernel",no_argument,NULL,'k'},
+	{"domain",no_argument,NULL,'D'},
+	{"bus-centric",no_argument,NULL,'b'},
+	{"slot",required_argument,NULL,'s'},
+	{"id",required_argument,NULL,'d'},
+	{"access",required_argument,NULL,'A'},
+	{"parameter",required_argument,NULL,'O'},
+	{"id-file",required_argument,NULL,'i'},
+	{"module-map",required_argument,NULL,'p'},
+	{"bus-map",no_argument,NULL,'M'},
+	{"bridge-path",no_argument,NULL,'P'},
+	{"dns",no_argument,NULL,'q'},
+	{"debug",no_argument,NULL,'G'},
+	{"dump-file",required_argument,NULL,'F'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static const char*class_name(uint32_t class_code){
 	switch(class_code>>8){
@@ -161,67 +197,46 @@ static int detect_domain(const ktool_pci_device*d,void*data){
 	return 0;
 }
 
-static bool option_argument(int argc,char**argv,int*at,const char*option,const char**value){
-	if(option[2]){*value=option+2;return true;}
-	if(*at>=argc)return false;
-	*value=argv[(*at)++];
-	return true;
-}
-
 int lspci_main(int argc,char**argv){
 	lspci_options options={0};
-	int at=1,result;
-	while(at<argc){
-		const char*arg=argv[at++],*value;
-		if(!strcmp(arg,"--help")||!strcmp(arg,"-h")){usage();return 0;}
-		if(!strcmp(arg,"--version")||!strcmp(arg,"-V")){
-			puts("lspci (ktools) 1.0");return 0;
-		}
-		if(arg[0]!='-'||!arg[1]){usage();return 1;}
-		if(arg[1]=='s'){
-			if(!option_argument(argc,argv,&at,arg,&value)||
-			   !ktool_pci_parse_bdf(value,&options.selector)){
+	int option,result;
+	optind=0;
+	while((option=getopt_long(argc,argv,
+	   "vxnmtkDbPs:d:A:O:i:p:MqQGF:hV",long_options,NULL))>=0)
+		switch(option){
+		case 'v':options.verbose++;break;
+		case 'x':options.hex++;break;
+		case 'n':options.numeric++;break;
+		case 'm':options.machine++;break;
+		case 't':options.tree=true;break;
+		case 'k':options.kernel=true;break;
+		case 'D':options.domain=true;break;
+		case 'b':break;
+		case 's':
+			if(!ktool_pci_parse_bdf(optarg,&options.selector)){
 				ktool_error("invalid -s selector");return 1;
 			}
-		}else if(arg[1]=='d'){
-			if(!option_argument(argc,argv,&at,arg,&value)||
-			   !ktool_pci_parse_id(value,&options.selector)){
+			break;
+		case 'd':
+			if(!ktool_pci_parse_id(optarg,&options.selector)){
 				ktool_error("invalid -d selector");return 1;
 			}
-		}else if(arg[1]=='A'){
-			if(!option_argument(argc,argv,&at,arg,&value)){usage();return 1;}
-			if(!strcmp(value,"help")){puts("proc\tLinux /proc/bus/pci access");return 0;}
-			if(strcmp(value,"proc")&&strcmp(value,"linux-proc")){
-				ktool_error("unsupported PCI access method '%s'",value);return 1;
+			break;
+		case 'A':
+			if(!strcmp(optarg,"help")){puts("proc\tLinux /proc/bus/pci access");return 0;}
+			if(strcmp(optarg,"proc")&&strcmp(optarg,"linux-proc")){
+				ktool_error("unsupported PCI access method '%s'",optarg);return 1;
 			}
-		}else if(arg[1]=='O'||arg[1]=='i'||arg[1]=='p'){
-			if(!option_argument(argc,argv,&at,arg,&value)){usage();return 1;}
-			ktool_error("option -%c is not supported by this build",arg[1]);
+			break;
+		case 'h':usage();return 0;
+		case 'V':puts("lspci (ktools) 1.0");return 0;
+		case 'O':case 'i':case 'p':case 'M':case 'P':case 'q':case 'Q':
+		case 'G':case 'F':
+			ktool_error("requested PCI feature is not supported by this build");
 			return 1;
-		}else if(arg[1]=='x'){
-			for(value=arg+1;*value=='x';value++)options.hex++;
-			if(*value){usage();return 1;}
-		}else if(arg[1]=='v'){
-			for(value=arg+1;*value=='v';value++)options.verbose++;
-			if(*value){usage();return 1;}
-		}else if(arg[1]=='n'){
-			for(value=arg+1;*value=='n';value++)options.numeric++;
-			if(*value){usage();return 1;}
-		}else if(arg[1]=='m'){
-			for(value=arg+1;*value=='m';value++)options.machine++;
-			if(*value){usage();return 1;}
-		}else if(!strcmp(arg,"-t"))options.tree=true;
-		else if(!strcmp(arg,"-k"))options.kernel=true;
-		else if(!strcmp(arg,"-D"))options.domain=true;
-		else if(!strcmp(arg,"-b")||!strcmp(arg,"-G")||
-		        !strcmp(arg,"-q")||!strcmp(arg,"-qq")||!strcmp(arg,"-Q")){
-			ktool_error("option %s is not supported by this build",arg);
-			return 1;
-		}
-		else if(!strcmp(arg,"-M")){
-			ktool_error("bus mapping mode is not supported");return 1;
-		}else{usage();return 1;}
+		default:usage();return 1;
 	}
+	if(optind!=argc){usage();return 1;}
 	if(!options.domain){
 		result=ktool_pci_scan(false,detect_domain,&options.domain);
 		if(result<0){ktool_perror("/proc/bus/pci");return 1;}

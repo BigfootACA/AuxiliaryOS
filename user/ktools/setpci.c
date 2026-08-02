@@ -49,11 +49,37 @@ static const register_name registers[]={
 
 static void usage(void){
 	puts("Usage: setpci [<options>] (<device>+ <reg>[=<values>]*)*\n\n"
-	     "Device: -s [[[domain:]bus:]slot][.func]  -d vendor:device\n"
-	     "Options: -v verbose  -D demo only  -f ignore empty selection\n"
+	     "Device: -s, --select BDF  [[[domain:]bus:]slot][.func]\n"
+	     "        -d, --id ID       vendor:device[:class]\n"
+	     "Options: -v, --verbose    verbose output\n"
+	     "         -D, --demo       list changes without writing\n"
+	     "         -f, --force      do not fail on an empty selection\n"
+	     "         -r, --raw        request direct configuration access\n"
+	     "         -A, --access METHOD  use proc or linux-proc\n"
+	     "             --dumpregs   list known register names\n"
+	     "         -h, --help       display this help\n"
+	     "         -V, --version    display version information\n"
 	     "Register: <address>|<name>|[E]CAP_<name>[+offset].(B|W|L)\n"
 	     "Value: <hex>[,<hex>...] or <hex>:<mask>");
 }
+
+enum{OPTION_DUMPREGS=0x100};
+
+static const struct option long_options[]={
+	{"select",required_argument,NULL,'s'},
+	{"id",required_argument,NULL,'d'},
+	{"force",no_argument,NULL,'f'},
+	{"verbose",no_argument,NULL,'v'},
+	{"demo",no_argument,NULL,'D'},
+	{"raw",no_argument,NULL,'r'},
+	{"dumpregs",no_argument,NULL,OPTION_DUMPREGS},
+	{"access",required_argument,NULL,'A'},
+	{"parameter",required_argument,NULL,'O'},
+	{"debug",no_argument,NULL,'G'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static void dump_registers(void){
 	puts("cap pos w name");
@@ -303,83 +329,68 @@ static bool group_writes(const setpci_group*group){
 	return false;
 }
 
-static bool option_argument(int argc,char**argv,int*at,const char*option,const char**value){
-	if(option[2]){*value=option+2;return true;}
-	if(*at>=argc)return false;
-	*value=argv[(*at)++];
-	return true;
-}
-
 int setpci_main(int argc,char**argv){
 	setpci_options options={0};
 	setpci_group*groups=calloc((size_t)argc,sizeof(*groups));
 	char**operations=malloc((size_t)argc*sizeof(*operations));
-	int at=1,result,group_count=1,operation_count=0;
+	int option,result,group_count=1,operation_count=0;
 	if(!groups||!operations){ktool_perror("setpci");free(groups),free(operations);return 1;}
 	groups[0].operations=operations,groups[0].options=&options;
-	while(at<argc){
+	optind=0;
+	while((option=getopt_long(argc,argv,"-s:d:A:O:fvDrGhV",
+	   long_options,NULL))>=0){
 		setpci_group*group=&groups[group_count-1];
-		const char*arg=argv[at++],*value;
-		if(!strcmp(arg,"--help")||!strcmp(arg,"-h")){
-			usage();free(groups),free(operations);return 0;
-		}
-		if(!strcmp(arg,"--version")||!strcmp(arg,"-V")){
-			puts("setpci (ktools) 1.0");free(groups),free(operations);return 0;
-		}
-		if(!strcmp(arg,"--dumpregs")){
-			dump_registers();free(groups),free(operations);return 0;
-		}
-		if(arg[0]!='-'||!arg[1]){
-			operations[operation_count++]=argv[at-1];
+		if(option==1){
+			operations[operation_count++]=optarg;
 			group->operation_count++;
 			continue;
 		}
-		if(arg[1]=='s'){
+		if(option=='s'){
 			if(group->operation_count){
 				group=&groups[group_count++];
 				group->operations=operations+operation_count,group->options=&options;
 			}
-			if(!option_argument(argc,argv,&at,arg,&value)||
-			   !ktool_pci_parse_bdf(value,&group->selector)){
+			if(!ktool_pci_parse_bdf(optarg,&group->selector)){
 				ktool_error("invalid -s selector");free(groups),free(operations);return 1;
 			}
 			group->selector_set=true;
-		}else if(arg[1]=='d'){
+		}else if(option=='d'){
 			if(group->operation_count){
 				group=&groups[group_count++];
 				group->operations=operations+operation_count,group->options=&options;
 			}
-			if(!option_argument(argc,argv,&at,arg,&value)||
-			   !ktool_pci_parse_id(value,&group->selector)){
+			if(!ktool_pci_parse_id(optarg,&group->selector)){
 				ktool_error("invalid -d selector");free(groups),free(operations);return 1;
 			}
 			group->selector_set=true;
-		}else if(arg[1]=='A'){
-			if(!option_argument(argc,argv,&at,arg,&value)){
-				usage();free(groups),free(operations);return 1;
-			}
-			if(!strcmp(value,"help")){
+		}else if(option=='A'){
+			if(!strcmp(optarg,"help")){
 				puts("proc\tLinux /proc/bus/pci access");
 				free(groups),free(operations);return 0;
 			}
-			if(strcmp(value,"proc")&&strcmp(value,"linux-proc")){
-				ktool_error("unsupported PCI access method '%s'",value);
+			if(strcmp(optarg,"proc")&&strcmp(optarg,"linux-proc")){
+				ktool_error("unsupported PCI access method '%s'",optarg);
 				free(groups),free(operations);return 1;
 			}
-		}else if(arg[1]=='O'){
-			if(!option_argument(argc,argv,&at,arg,&value)){
-				usage();free(groups),free(operations);return 1;
-			}
+		}else if(option=='O'){
 			ktool_error("PCI access parameters are not supported");
 			free(groups),free(operations);return 1;
-		}else if(!strcmp(arg,"-f"))options.force=true;
-		else if(!strcmp(arg,"-v"))options.verbose=true;
-		else if(!strcmp(arg,"-D"))options.dry_run=true;
-		else if(!strcmp(arg,"-r")||!strcmp(arg,"-G")){
-			ktool_error("option %s is not supported by this build",arg);
-			free(groups),free(operations);return 1;
-		}
-		else{usage();free(groups),free(operations);return 1;}
+		}else if(option=='f')options.force=true;
+		else if(option=='v')options.verbose=true;
+		else if(option=='D')options.dry_run=true;
+		else if(option=='r'||option=='G')continue;
+		else if(option==OPTION_DUMPREGS){
+			dump_registers();free(groups),free(operations);return 0;
+		}else if(option=='h'){
+			usage();free(groups),free(operations);return 0;
+		}else if(option=='V'){
+			puts("setpci (ktools) 1.0");free(groups),free(operations);return 0;
+		}else{usage();free(groups),free(operations);return 1;}
+	}
+	for(;optind<argc;optind++){
+		setpci_group*group=&groups[group_count-1];
+		operations[operation_count++]=argv[optind];
+		group->operation_count++;
 	}
 	for(int i=0;i<group_count;i++)if(!groups[i].selector_set||
 	   !groups[i].operation_count){

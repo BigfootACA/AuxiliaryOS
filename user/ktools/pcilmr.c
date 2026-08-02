@@ -24,10 +24,30 @@ static void usage(void){
 	     "       pcilmr [--margin] <link port> [<link options>]\n"
 	     "       pcilmr --full [<common options>]\n\n"
 	     "  --scan       scan for links with Lane Margining capability\n"
-	     "  -c           print capabilities without running margining\n"
-	     "  -r <list>    select receivers\n"
-	     "  -t/-v <n>    maximum timing/voltage steps");
+	     "  --margin     margin selected links (unavailable in this build)\n"
+	     "  --full       margin every ready link (unavailable in this build)\n"
+	     "  -c, --capabilities  print capabilities without running margining\n"
+	     "  -r, --receivers LIST select receivers\n"
+	     "  -t, --time STEPS     maximum timing steps\n"
+	     "  -v, --voltage STEPS  maximum voltage steps\n"
+	     "  -h, --help           display this help\n"
+	     "      --version        display version information");
 }
+
+enum{OPTION_SCAN=0x100,OPTION_MARGIN,OPTION_FULL,OPTION_VERSION};
+
+static const struct option long_options[]={
+	{"scan",no_argument,NULL,OPTION_SCAN},
+	{"margin",no_argument,NULL,OPTION_MARGIN},
+	{"full",no_argument,NULL,OPTION_FULL},
+	{"capabilities",no_argument,NULL,'c'},
+	{"receivers",required_argument,NULL,'r'},
+	{"time",required_argument,NULL,'t'},
+	{"voltage",required_argument,NULL,'v'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,OPTION_VERSION},
+	{NULL,0,NULL,0},
+};
 
 static const char*speed_name(unsigned speed){
 	switch(speed){
@@ -104,37 +124,29 @@ static int inspect_link(const ktool_pci_device*d,void*data){
 	return 0;
 }
 
-static bool takes_argument(const char*option){
-	return !strcmp(option,"-r")||!strcmp(option,"-t")||!strcmp(option,"-v")||
-	       !strcmp(option,"-e")||!strcmp(option,"-o")||!strcmp(option,"-d")||
-	       !strcmp(option,"-l")||!strcmp(option,"-p")||!strcmp(option,"-g");
-}
-
 int pcilmr_main(int argc,char**argv){
 	pcilmr_options options={0};
 	bool active=false;
-	int at=1,result;
-	while(at<argc){
-		const char*arg=argv[at++];
-		if(!strcmp(arg,"--help")||!strcmp(arg,"-h")){usage();return 0;}
-		if(!strcmp(arg,"--version")){puts("pcilmr (ktools) 1.0");return 0;}
-		if(!strcmp(arg,"--scan"))options.scan=true;
-		else if(!strcmp(arg,"-c"))options.capabilities=true;
-		else if(!strcmp(arg,"--full")||!strcmp(arg,"--margin"))active=true;
-		else if(!strcmp(arg,"-T")||!strcmp(arg,"-V"))active=true;
-		else if(takes_argument(arg)){
-			active=true;
-			if(at>=argc){usage();return 1;}
-			at++;
-		}else if(arg[0]=='-'){usage();return 1;}
-		else{
-			if(options.selector_count>=ARRAY_SIZE(options.selectors)||
-			   !ktool_pci_parse_bdf(arg,
-			   &options.selectors[options.selector_count])){
-				ktool_error("invalid link port '%s'",arg);return 1;
-			}
-			options.selector_count++;
+	int option,result;
+	optind=0;
+	while((option=getopt_long(argc,argv,"hcr:t:v:e:o:d:l:p:g:TV",
+	   long_options,NULL))>=0)switch(option){
+		case OPTION_SCAN:options.scan=true;break;
+		case 'c':options.capabilities=true;break;
+		case OPTION_MARGIN:case OPTION_FULL:
+		case 'r':case 't':case 'v':case 'e':case 'o':case 'd':case 'l':
+		case 'p':case 'g':case 'T':case 'V':active=true;break;
+		case 'h':usage();return 0;
+		case OPTION_VERSION:puts("pcilmr (ktools) 1.0");return 0;
+		default:usage();return 1;
+	}
+	for(int at=optind;at<argc;at++){
+		if(options.selector_count>=ARRAY_SIZE(options.selectors)||
+		   !ktool_pci_parse_bdf(argv[at],
+		   &options.selectors[options.selector_count])){
+			ktool_error("invalid link port '%s'",argv[at]);return 1;
 		}
+		options.selector_count++;
 	}
 	if(options.scan&&(options.capabilities||options.selector_count||active)){
 		ktool_error("--scan cannot be combined with link operations");return 1;
