@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 int pwd_main(int argc,char**argv){
 	char path[2048];
@@ -121,9 +122,19 @@ int dirname_main(int argc,char**argv){
 }
 
 int clear_main(int argc,char**argv){
-	(void)argc;
-	(void)argv;
-	return full_write(1,"\033[H\033[2J",7)<0?1:0;
+	bool scrollback=true;
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"x",NULL,NULL))!=-1)switch(option){
+		case 'x':scrollback=false;break;
+		default:return 1;
+	}
+	if(optind<argc){error_msg("extra operand '%s'",argv[optind]);return 1;}
+	if(full_write(1,"\033[H\033[2J",7)<0||
+	   (scrollback&&full_write(1,"\033[3J",4)<0)){
+		perror_msg(NULL);return 1;
+	}
+	return 0;
 }
 
 int true_main(int argc,char**argv){

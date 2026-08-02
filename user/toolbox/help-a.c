@@ -38,8 +38,9 @@ const toolbox_help toolbox_help_a[]={
 		"  -v, --show-nonprinting  use ^ and M- notation for nonprinting bytes\n",
 		"With no FILE, or when FILE is -, read standard input."
 	},{
-		"clear","","Clear the terminal screen.",NULL,
-		"Writes the ANSI cursor-home and erase-display sequences."
+		"clear","[-x]","Clear the terminal screen.",
+		"  -x                       do not clear the scrollback buffer\n",
+		"Writes ANSI cursor-home and erase-display sequences."
 	},{
 		"cmp","[OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]",
 		"Compare two files byte by byte.",

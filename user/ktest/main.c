@@ -2736,6 +2736,44 @@ static void test_toolbox_strings_options(void){
 	);
 }
 
+static void test_toolbox_clear_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-clear; mkdir -p /tmp/tbox-clear || exit 1; "
+		"clear > /tmp/tbox-clear/default || exit 2; "
+		"printf '\\033[H\\033[2J\\033[3J' > /tmp/tbox-clear/default.expected; "
+		"cmp -s /tmp/tbox-clear/default /tmp/tbox-clear/default.expected || exit 3; "
+		"clear -x > /tmp/tbox-clear/no-scrollback || exit 4; "
+		"printf '\\033[H\\033[2J' > /tmp/tbox-clear/no-scrollback.expected; "
+		"cmp -s /tmp/tbox-clear/no-scrollback "
+		"/tmp/tbox-clear/no-scrollback.expected || exit 5; "
+		"clear -- > /tmp/tbox-clear/end || exit 6; "
+		"cmp -s /tmp/tbox-clear/end /tmp/tbox-clear/default.expected || exit 7; "
+		"clear operand -x > /tmp/tbox-clear/bad 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-clear/bad ] || exit 8; "
+		"clear --help > /tmp/tbox-clear/help || exit 9; "
+		"grep -F -- '-x' /tmp/tbox-clear/help >/dev/null || exit 10";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-clear",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the clear option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"clear output and option validation match host behavior");
+	if(n==pid&&status!=0)printf(
+		"clear option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_cmp_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
@@ -3708,6 +3746,7 @@ int main(int argc,char**argv){
 	test_toolbox_stream_options();
 	test_toolbox_tee_options();
 	test_toolbox_strings_options();
+	test_toolbox_clear_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
