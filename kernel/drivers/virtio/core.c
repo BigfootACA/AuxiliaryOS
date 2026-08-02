@@ -115,6 +115,7 @@ int virtio_register_device(virtio_device*vdev){
 		if(r){
 			log_warn("virtio: driver %s probe failed for device %u: %s",
 				vdrv->name,vdev->device_id,strerror(r));
+			break;
 		}
 	}
 	if(r){
