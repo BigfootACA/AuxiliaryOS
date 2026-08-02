@@ -20,6 +20,7 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<errno.h>
+#include<getopt.h>
 #include<sys/stat.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
@@ -202,6 +203,93 @@ static void test_basic(void){
 		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
 		"strtoll saturates overflow and consumes every digit"
 	);
+}
+
+static void test_getopt(void){
+	static struct option long_options[]={
+		{"alpha",no_argument,NULL,'a'},
+		{"output",required_argument,NULL,'o'},
+		{"color",optional_argument,NULL,'c'},
+		{"feature",no_argument,NULL,0},
+		{"verbose",no_argument,NULL,'v'},
+		{"version",no_argument,NULL,'V'},
+		{NULL,0,NULL,0},
+	};
+	char*short_argv[]={"getopt","-abvalue","-c","next","tail",NULL};
+	char*optional_argv[]={"getopt","-oattached","-o","tail",NULL};
+	char*missing_argv[]={"getopt","-r",NULL};
+	char*permuted_missing_argv[]={"getopt","operand","-r",NULL};
+	char*unknown_argv[]={"getopt","-z",NULL};
+	char*long_argv[]={"getopt","first","--output=file","middle","--alp",
+		"--color=blue","--feature","last",NULL};
+	char*stop_argv[]={"getopt","--alpha","--","--output=file",NULL};
+	char*ambiguous_argv[]={"getopt","--ver",NULL};
+	char*long_only_argv[]={"getopt","-alpha","-b",NULL};
+	int flag=0,index=-1,value;
+	bool ok;
+
+	optind=0,opterr=0;
+	ok=getopt(5,short_argv,"ab:c:")=='a'&&
+		getopt(5,short_argv,"ab:c:")=='b'&&!strcmp(optarg,"value")&&
+		getopt(5,short_argv,"ab:c:")=='c'&&!strcmp(optarg,"next")&&
+		getopt(5,short_argv,"ab:c:")==-1&&optind==4&&!strcmp(short_argv[4],"tail");
+	check(ok,"getopt parses clusters and attached or separate arguments");
+
+	optind=0;
+	ok=getopt(4,optional_argv,"o::")=='o'&&!strcmp(optarg,"attached")&&
+		getopt(4,optional_argv,"o::")=='o'&&optarg==NULL&&
+		getopt(4,optional_argv,"o::")==-1&&optind==3;
+	check(ok,"getopt optional arguments must be attached");
+
+	optind=0;
+	value=getopt(2,missing_argv,":r:");
+	check(value==':'&&optopt=='r'&&optarg==NULL,
+		"getopt reports a missing argument with leading colon semantics");
+	optind=0;
+	value=getopt_long(3,permuted_missing_argv,":r:",NULL,NULL);
+	check(value==':'&&optopt=='r'&&optarg==NULL&&optind==2&&
+		!strcmp(permuted_missing_argv[1],"-r")&&
+		!strcmp(permuted_missing_argv[2],"operand"),
+		"getopt_long safely permutes a short option with a missing argument");
+	optind=0;
+	value=getopt(2,unknown_argv,"a");
+	check(value=='?'&&optopt=='z',"getopt reports an unknown short option");
+
+	long_options[3].flag=&flag;
+	long_options[3].val=42;
+	optind=0,index=-1,flag=0;
+	ok=getopt_long(8,long_argv,"ao:c::vV",long_options,&index)=='o'&&
+		!strcmp(optarg,"file")&&index==1&&
+		getopt_long(8,long_argv,"ao:c::vV",long_options,&index)=='a'&&index==0&&
+		getopt_long(8,long_argv,"ao:c::vV",long_options,&index)=='c'&&
+		!strcmp(optarg,"blue")&&index==2&&
+		getopt_long(8,long_argv,"ao:c::vV",long_options,&index)==0&&
+		flag==42&&index==3&&
+		getopt_long(8,long_argv,"ao:c::vV",long_options,&index)==-1&&optind==5&&
+		!strcmp(long_argv[1],"--output=file")&&!strcmp(long_argv[2],"--alp")&&
+		!strcmp(long_argv[3],"--color=blue")&&!strcmp(long_argv[4],"--feature")&&
+		!strcmp(long_argv[5],"first")&&!strcmp(long_argv[6],"middle")&&
+		!strcmp(long_argv[7],"last");
+	check(ok,"getopt_long matches, abbreviates, sets flags and permutes operands");
+
+	optind=0;
+	ok=getopt_long(4,stop_argv,"a",long_options,NULL)=='a'&&
+		getopt_long(4,stop_argv,"a",long_options,NULL)==-1&&optind==3&&
+		!strcmp(stop_argv[3],"--output=file");
+	check(ok,"getopt_long consumes -- and leaves following operands untouched");
+
+	optind=0;
+	value=getopt_long(2,ambiguous_argv,"vV",long_options,NULL);
+	check(value=='?'&&optopt==0&&optind==2,
+		"getopt_long rejects ambiguous abbreviations");
+
+	optind=0;
+	ok=getopt_long_only(3,long_only_argv,"b",long_options,NULL)=='a'&&
+		getopt_long_only(3,long_only_argv,"b",long_options,NULL)=='b'&&
+		getopt_long_only(3,long_only_argv,"b",long_options,NULL)==-1;
+	check(ok,"getopt_long_only accepts long names and falls back to short options");
+
+	optind=1,opterr=1,optreset=0,optarg=NULL,optopt=0;
 }
 
 static void test_clock(void){
@@ -1954,12 +2042,20 @@ static void test_ktools(void){
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
 		"cmp -s /tmp/ktools-link-expected /tmp/ktools-link || exit 102; "
 		"/bin/$app --help >/dev/null 2>&1 || exit 103; "
+		"/bin/$app ignored-operand --help >/dev/null 2>&1 || exit 109; "
+		"/bin/$app -- --help </dev/null >/dev/null 2>&1; "
+		"[ $? -ne 0 ] || exit 110; "
 		"done; "
 		"/bin/ktools lsusb --help > /tmp/ktools-direct-help || exit 104; "
 		"/bin/lsusb --help > /tmp/ktools-link-help || exit 105; "
 		"cmp -s /tmp/ktools-direct-help /tmp/ktools-link-help || exit 106; "
 		"/bin/setpci COMMAND.W >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 107; "
+		"/bin/lsmtd /dev/mtd0 --output=DEVICE --noheadings "
+		"> /tmp/ktools-long-equals || exit 111; "
+		"/bin/lsmtd -oDEVICE --noheadings /dev/mtd0 "
+		"> /tmp/ktools-short-attached || exit 112; "
+		"cmp -s /tmp/ktools-long-equals /tmp/ktools-short-attached || exit 113; "
 		"/bin/ktools no-such-applet >/dev/null 2>&1; "
 		"[ $? -eq 127 ] || exit 108";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools",NULL};
@@ -2324,6 +2420,7 @@ int main(int argc,char**argv){
 		return signal_pending_exec_probe();
 	printf("ktest: userspace is running\n");
 	test_basic();
+	test_getopt();
 	test_clock();
 	test_write();
 	test_ident();
