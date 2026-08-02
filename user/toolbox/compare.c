@@ -182,6 +182,19 @@ static void cmp_byte_text(unsigned char byte,char text[5]){
 	*at=0;
 }
 
+static int cmp_output(const char*format,...){
+	va_list args;
+	char*text=NULL;
+	int length,status;
+	va_start(args,format);
+	length=vasprintf(&text,format,args);
+	va_end(args);
+	if(length<0||!text)return -1;
+	status=full_write(1,text,(size_t)length);
+	free(text);
+	return status;
+}
+
 int cmp_main(int argc,char**argv){
 	cmp_options options={0};
 	bool different=false;
@@ -241,26 +254,31 @@ int cmp_main(int argc,char**argv){
 		}
 		if(ca!=cb){
 			char left_text[5],right_text[5];
+			int output=0;
 			different=true;
 			if(options.silent)break;
 			else{
 				cmp_byte_text(ca,left_text);cmp_byte_text(cb,right_text);
 				if(options.list){
-					if(options.print_bytes)printf(
+					if(options.print_bytes)output=cmp_output(
 						"%llu %3o %-4s %3o %s\n",
 						pos,ca,left_text,cb,right_text
 					);
-					else printf("%llu %03o %03o\n",pos,ca,cb);
+					else output=cmp_output("%llu %03o %03o\n",pos,ca,cb);
 				}
 				else{
-					printf("%s %s differ: byte %llu, line %llu",
-						path1,path2,pos,line);
-					if(options.print_bytes)printf(
-						" is %3o %s %3o %s",ca,left_text,cb,right_text
+					if(options.print_bytes)output=cmp_output(
+						"%s %s differ: byte %llu, line %llu is %3o %s %3o %s\n",
+						path1,path2,pos,line,ca,left_text,cb,right_text
 					);
-					put("\n");
+					else output=cmp_output(
+						"%s %s differ: byte %llu, line %llu\n",
+						path1,path2,pos,line
+					);
+					if(output<0){perror_msg(NULL);status=2;}
 					break;
 				}
+				if(output<0){perror_msg(NULL);status=2;break;}
 			}
 		}
 		if(ca=='\n')line++;

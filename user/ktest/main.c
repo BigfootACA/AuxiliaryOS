@@ -3193,7 +3193,13 @@ static void test_toolbox_cmp_options(void){
 		"cmp -i 1: /tmp/tbox-cmp/both-left /tmp/tbox-cmp/both-right "
 		">/dev/null 2>&1; [ $? -eq 2 ] || exit 16; "
 		"cmp --help | grep -F -- '--print-bytes' >/dev/null || exit 17; "
-		"cmp --help | grep -F -- '--ignore-initial' >/dev/null || exit 18";
+		"cmp --help | grep -F -- '--ignore-initial' >/dev/null || exit 18; "
+		"cmp /tmp/tbox-cmp/control-left /tmp/tbox-cmp/control-right "
+		">/dev/full 2>/dev/null; [ $? -eq 2 ] || exit 19; "
+		"cmp -l /tmp/tbox-cmp/control-left /tmp/tbox-cmp/control-right "
+		">/dev/full 2>/dev/null; [ $? -eq 2 ] || exit 20; "
+		"cmp -bl /tmp/tbox-cmp/control-left /tmp/tbox-cmp/control-right "
+		">/dev/full 2>/dev/null; [ $? -eq 2 ] || exit 21";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-cmp",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
