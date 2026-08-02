@@ -4047,7 +4047,11 @@ static void test_toolbox_character_widths(void){
 		"> /tmp/tbox-char/columns.expected; "
 		"cmp -s /tmp/tbox-char/columns /tmp/tbox-char/columns.expected || exit 13; "
 		"cp /tmp/tbox-char/counts /tmp/tbox-char/-u; "
-		"(cd /tmp/tbox-char && wc -mL -- -u) >/dev/null || exit 14";
+		"(cd /tmp/tbox-char && wc -mL -- -u) >/dev/null || exit 14; "
+		"wc -l /tmp/tbox-char/counts >/dev/full 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 15; "
+		"wc -l /tmp/tbox-char/counts /tmp/tbox-char/-u "
+		">/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 16";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-characters",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

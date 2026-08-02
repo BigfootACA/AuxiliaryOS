@@ -43,20 +43,46 @@ static int count_file(const char*path,counts*out){
 	return 0;
 }
 
-static void print_counts(
+static int append_count(
+	char*buffer,size_t capacity,size_t*used,unsigned long long value,bool padded
+){
+	int length=snprintf(
+		buffer+*used,capacity-*used,padded?"%9llu":"%llu",value
+	);
+	if(length<0||(size_t)length>=capacity-*used){errno=EOVERFLOW;return -1;}
+	*used+=(size_t)length;
+	return 0;
+}
+
+static int print_counts(
 	const counts*value,const count_options*options,const char*name
 ){
+	char*buffer;
+	size_t capacity=(name?strlen(name):0)+128,used=0;
 	int columns=(options->lines?1:0)+(options->words?1:0)+
 		(options->chars?1:0)+(options->bytes?1:0)+(options->max_line?1:0);
-#define PRINT_COUNT(field) printf(columns>1?"%9llu":"%llu",value->field)
+	if(capacity<128){errno=EOVERFLOW;return -1;}
+	if(!(buffer=malloc(capacity)))return -1;
+#define PRINT_COUNT(field) do{if(append_count(\
+	buffer,capacity,&used,value->field,columns>1)<0)goto fail;}while(0)
 	if(options->lines)PRINT_COUNT(lines);
 	if(options->words)PRINT_COUNT(words);
 	if(options->chars)PRINT_COUNT(chars);
 	if(options->bytes)PRINT_COUNT(bytes);
 	if(options->max_line)PRINT_COUNT(max_line);
 #undef PRINT_COUNT
-	if(name)printf(" %s",name);
-	put("\n");
+	if(name){
+		buffer[used++]=' ';
+		memcpy(buffer+used,name,strlen(name));
+		used+=strlen(name);
+	}
+	buffer[used++]='\n';
+	if(full_write(1,buffer,used)<0)goto fail;
+	free(buffer);
+	return 0;
+fail:
+	free(buffer);
+	return -1;
 }
 
 static int parse_options(
@@ -93,12 +119,16 @@ int wc_main(int argc,char**argv){
 		counts value;
 		const char*path=files[at];
 		if(count_file(path,&value)<0){perror_msg(path);status=1;continue;}
-		print_counts(&value,&options,path);
+		if(print_counts(&value,&options,path)<0){
+			perror_msg("standard output");status=1;
+		}
 		total.lines+=value.lines;total.words+=value.words;
 		total.chars+=value.chars;total.bytes+=value.bytes;
 		total.max_line=MAX(total.max_line,value.max_line);
 	}
-	if(file_count>1)print_counts(&total,&options,"total");
+	if(file_count>1&&print_counts(&total,&options,"total")<0){
+		perror_msg("standard output");status=1;
+	}
 	free(files);
 	return status;
 }
