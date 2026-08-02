@@ -12,8 +12,10 @@ const toolbox_help toolbox_help_b[]={
 		"Print lines that match one or more patterns.",
 		"  -E, --extended-regexp       use extended regular expressions\n"
 		"  -F, --fixed-strings         match literal strings\n"
+		"  -G, --basic-regexp          use basic regular expressions; this is default\n"
 		"  -e, --regexp=PATTERN        add a pattern; may be repeated\n"
 		"  -i, --ignore-case           ignore case distinctions\n"
+		"      --no-ignore-case        do not ignore case distinctions\n"
 		"  -v, --invert-match          select nonmatching lines\n"
 		"  -n, --line-number           prefix output with line numbers\n"
 		"  -c, --count                 print only selected-line counts\n"
@@ -23,7 +25,8 @@ const toolbox_help toolbox_help_b[]={
 		"  -s, --no-messages           suppress input error messages\n",
 		"With no FILE, or FILE -, read standard input. Up to 64 -e patterns are\n"
 		"accepted. Basic matching supports ^, $, ., [], *, and escapes; extended\n"
-		"matching adds +, ?, and |. Status is 0 for a match, 1 for none, 2 on error."
+		"matching adds +, ?, and |. Options may appear before or after operands.\n"
+		"Status is 0 for a match, 1 for none, 2 on error."
 	},{
 		"head","[OPTION]... [FILE]...",
 		"Print the first part of each file.",

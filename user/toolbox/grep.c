@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 typedef struct grep_options{
 	bool invert;
@@ -123,6 +124,19 @@ static bool fixed_match(const char*pattern,const char*text,bool ignore_case){
 	return false;
 }
 
+static int grep_output(const char*format,...){
+	va_list arguments;
+	char*text=NULL;
+	int length,status;
+	va_start(arguments,format);
+	length=vasprintf(&text,format,arguments);
+	va_end(arguments);
+	if(length<0||!text)return -1;
+	status=full_write(1,text,(size_t)length);
+	free(text);
+	return status;
+}
+
 static int grep_file(
 	const char*path,const char*const patterns[],size_t pattern_count,
 	const grep_options*options,bool prefix,bool*selected
@@ -149,61 +163,77 @@ static int grep_file(
 			matches++;*selected=true;
 			if(options->quiet){free(buf);return 1;}
 			if(!options->count){
-				if(prefix)printf("%s:",!path||!strcmp(path,"-")?"(standard input)":path);
-				if(options->number)printf("%zu:",line_no);
-				full_write(1,line,strlen(line));put("\n");
+				if((prefix&&grep_output("%s:",!path||!strcmp(path,"-")?
+				   "(standard input)":path)<0)||
+				   (options->number&&grep_output("%zu:",line_no)<0)||
+				   full_write(1,line,strlen(line))<0||full_write(1,"\n",1)<0){
+					free(buf);return -2;
+				}
 			}
 		}
 		*p=saved;
 		line=p+1;line_no++;
 	}
 	if(options->count){
-		if(prefix)printf("%s:",!path||!strcmp(path,"-")?"(standard input)":path);
-		printf("%zu\n",matches);
+		if((prefix&&grep_output("%s:",!path||!strcmp(path,"-")?
+		   "(standard input)":path)<0)||grep_output("%zu\n",matches)<0){
+			free(buf);return -2;
+		}
 	}
 	free(buf);
 	return 0;
 }
 
-static int parse_grep_options(
-	int argc,char**argv,int*index,grep_options*options,const char**patterns,size_t*pattern_count
-){
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		if(!strcmp(argv[i],"-e")){
-			if(i+1>=argc){error_msg("option requires an argument -- 'e'");return -1;}
-			if(*pattern_count>=64){error_msg("too many patterns");return -1;}
-			patterns[(*pattern_count)++]=argv[i+1];i+=2;continue;
-		}
-		for(j=1;argv[i][j];j++)switch(argv[i][j]){
-			case 'v':options->invert=true;break;
-			case 'n':options->number=true;break;
-			case 'i':options->ignore_case=true;break;
-			case 'c':options->count=true;break;
-			case 'q':options->quiet=true;break;
-			case 's':options->no_messages=true;break;
-			case 'F':options->fixed=true;break;
-			case 'E':options->extended=true;break;
-			case 'G':break;
-			case 'H':options->with_name=true;break;
-			case 'h':options->no_name=true;break;
-			default:error_msg("invalid option -- '%c'",argv[i][j]);return -1;
-		}
-		i++;
-	}
-	*index=i;
-	return 0;
-}
-
 int grep_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"basic-regexp",no_argument,NULL,'G'},
+		{"count",no_argument,NULL,'c'},
+		{"extended-regexp",no_argument,NULL,'E'},
+		{"fixed-strings",no_argument,NULL,'F'},
+		{"help",no_argument,NULL,1},
+		{"ignore-case",no_argument,NULL,'i'},
+		{"invert-match",no_argument,NULL,'v'},
+		{"line-number",no_argument,NULL,'n'},
+		{"no-filename",no_argument,NULL,'h'},
+		{"no-ignore-case",no_argument,NULL,2},
+		{"no-messages",no_argument,NULL,'s'},
+		{"quiet",no_argument,NULL,'q'},
+		{"regexp",required_argument,NULL,'e'},
+		{"silent",no_argument,NULL,'q'},
+		{"with-filename",no_argument,NULL,'H'},
+		{NULL,0,NULL,0},
+	};
 	grep_options options={0};
 	const char*patterns[64];
 	size_t pattern_count=0;
 	bool selected=false;
-	int i,status=0,files;
-	if(parse_grep_options(argc,argv,&i,&options,patterns,&pattern_count)<0)return 2;
+	int i,option,status=0,files;
+	optind=0;
+	while((option=getopt_long(
+		argc,argv,"EFGce:Hhinqsv",long_options,NULL
+	))!=-1)switch(option){
+		case 'E':options.extended=true;options.fixed=false;break;
+		case 'F':options.fixed=true;options.extended=false;break;
+		case 'G':options.fixed=false;options.extended=false;break;
+		case 'c':options.count=true;break;
+		case 'e':
+			if(pattern_count>=ARRAY_SIZE(patterns)){
+				error_msg("too many patterns");return 2;
+			}
+			patterns[pattern_count++]=optarg;
+			break;
+		case 'H':options.with_name=true;options.no_name=false;break;
+		case 'h':options.no_name=true;options.with_name=false;break;
+		case 'i':options.ignore_case=true;break;
+		case 'n':options.number=true;break;
+		case 'q':options.quiet=true;break;
+		case 's':options.no_messages=true;break;
+		case 'v':options.invert=true;break;
+		case 1:return toolbox_print_help("grep")<0?2:0;
+		case 2:options.ignore_case=false;break;
+		default:return 2;
+	}
+	i=optind;
 	if(!pattern_count){
 		if(i>=argc){error_msg("missing pattern");return 2;}
 		patterns[pattern_count++]=argv[i++];
@@ -211,14 +241,21 @@ int grep_main(int argc,char**argv){
 	files=argc-i;
 	if(!files){
 		int result=grep_file(NULL,patterns,pattern_count,&options,options.with_name,&selected);
-		if(result<0){if(!options.no_messages)perror_msg(NULL);return 2;}
+		if(result<0){
+			if(result==-2||!options.no_messages)perror_msg(NULL);
+			return 2;
+		}
 		return selected?0:1;
 	}
 	for(;i<argc;i++){
 		bool prefix=options.with_name||(!options.no_name&&files>1);
 		int result=grep_file(argv[i],patterns,pattern_count,&options,prefix,&selected);
 		if(result==1&&options.quiet)return 0;
-		if(result<0){if(!options.no_messages)perror_msg(argv[i]);status=2;}
+		if(result<0){
+			if(result==-2)perror_msg(NULL);
+			else if(!options.no_messages)perror_msg(argv[i]);
+			status=2;
+		}
 	}
 	if(status)return status;
 	return selected?0:1;

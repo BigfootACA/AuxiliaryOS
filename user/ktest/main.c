@@ -3225,6 +3225,64 @@ static void test_toolbox_cmp_options(void){
 	);
 }
 
+static void test_toolbox_grep_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-grep; mkdir -p /tmp/tbox-grep || exit 1; "
+		"printf 'Alpha\\nbeta\\na|b\\n' > /tmp/tbox-grep/input || exit 2; "
+		"grep -ebeta /tmp/tbox-grep/input > /tmp/tbox-grep/attached || exit 3; "
+		"printf 'beta\\n' > /tmp/tbox-grep/attached.expected; "
+		"cmp -s /tmp/tbox-grep/attached /tmp/tbox-grep/attached.expected || exit 4; "
+		"grep beta /tmp/tbox-grep/input -n > /tmp/tbox-grep/permuted || exit 5; "
+		"printf '2:beta\\n' > /tmp/tbox-grep/permuted.expected; "
+		"cmp -s /tmp/tbox-grep/permuted /tmp/tbox-grep/permuted.expected || exit 6; "
+		"grep --ignore-c alpha /tmp/tbox-grep/input > /tmp/tbox-grep/abbrev || exit 7; "
+		"printf 'Alpha\\n' > /tmp/tbox-grep/abbrev.expected; "
+		"cmp -s /tmp/tbox-grep/abbrev /tmp/tbox-grep/abbrev.expected || exit 8; "
+		"grep -i --no-ignore-case Alpha /tmp/tbox-grep/input "
+		"> /tmp/tbox-grep/no-ignore || exit 9; "
+		"cmp -s /tmp/tbox-grep/no-ignore /tmp/tbox-grep/abbrev.expected || exit 10; "
+		"grep -F -E 'Alpha|beta' /tmp/tbox-grep/input > /dev/null || exit 11; "
+		"grep -E -F 'Alpha|beta' /tmp/tbox-grep/input > /dev/null; "
+		"[ $? -eq 1 ] || exit 12; "
+		"printf dash > /tmp/tbox-grep/-dash; "
+		"(cd /tmp/tbox-grep && grep dash -- -dash) > /tmp/tbox-grep/dash || exit 13; "
+		"printf 'dash\\n' > /tmp/tbox-grep/dash.expected; "
+		"cmp -s /tmp/tbox-grep/dash /tmp/tbox-grep/dash.expected || exit 14; "
+		"grep Alpha /tmp/tbox-grep/input >/dev/full 2>/dev/null; "
+		"[ $? -eq 2 ] || exit 15; "
+		"grep -c Alpha /tmp/tbox-grep/input >/dev/full 2>/dev/null; "
+		"[ $? -eq 2 ] || exit 16; "
+		"grep -H Alpha /tmp/tbox-grep/input >/dev/full 2>/dev/null; "
+		"[ $? -eq 2 ] || exit 17; "
+		"grep -q Alpha /tmp/tbox-grep/input >/dev/full 2>/dev/null || exit 18; "
+		"grep --help | grep -F -- '--no-ignore-case' >/dev/null || exit 19; "
+		"grep --help | grep -F 'Options may appear before or after operands' "
+		">/dev/null || exit 20";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-grep",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-grep",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the grep option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"grep option placement and output failures match host behavior");
+	if(n==pid&&status!=0)printf(
+		"grep option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_env_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-env; mkdir -p /tmp/tbox-env/cwd || exit 1; "
@@ -4194,6 +4252,7 @@ int main(int argc,char**argv){
 	test_toolbox_pwd_options();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
+	test_toolbox_grep_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
 	test_toolbox_comm_options();
