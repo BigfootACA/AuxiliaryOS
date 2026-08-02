@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 static int print_line(const char*text){
 	if(full_write(1,text,strlen(text))<0||full_write(1,"\n",1)<0){
@@ -76,7 +77,41 @@ static int make_candidate(
 	return 0;
 }
 
-static int which_one(const char*command,bool all,bool*found){
+typedef struct which_options{
+	bool all,skip_dot,show_dot,skip_tilde,show_tilde;
+}which_options;
+
+static bool path_prefix(const char*path,size_t length,const char*prefix){
+	size_t prefix_length=prefix?strlen(prefix):0;
+	return prefix_length&&length>=prefix_length&&
+		!memcmp(path,prefix,prefix_length)&&
+		(length==prefix_length||path[prefix_length]=='/');
+}
+
+static int which_print(
+	const char*candidate,const char*command,bool dot,const which_options*options
+){
+	char display[2048];
+	const char*home=env_get(environ,"HOME");
+	if(dot&&!options->show_dot){
+		char*cwd=malloc(sizeof(display));
+		if(!cwd)return -1;
+		if(!getcwd(cwd,sizeof(display))||
+		   join_path(display,sizeof(display),cwd,command)<0){free(cwd);return -1;}
+		free(cwd);
+		candidate=display;
+	}
+	if(options->show_tilde&&home&&strcmp(home,"/")&&
+	   path_prefix(candidate,strlen(candidate),home)){
+		if(full_write(1,"~",1)<0)return -1;
+		return print_line(candidate+strlen(home));
+	}
+	return print_line(candidate);
+}
+
+static int which_one(
+	const char*command,const which_options*options,bool*found
+){
 	const char*path,*end;
 	char candidate[2048];
 	*found=false;
@@ -88,14 +123,23 @@ static int which_one(const char*command,bool all,bool*found){
 	path=env_get(environ,"PATH");
 	if(!path)path="/bin:/sbin";
 	for(;;){
+		const char*home=env_get(environ,"HOME");
+		size_t length;
+		bool dot;
 		end=strchrnul(path,':');
+		length=(size_t)(end-path);
+		dot=!length||(length==1&&path[0]=='.');
+		if((options->skip_dot&&(!length||path[0]=='.'))||
+		   (options->skip_tilde&&home&&strcmp(home,"/")&&
+		    path_prefix(path,length,home)))goto next;
 		if(make_candidate(
-			candidate,sizeof(candidate),path,(size_t)(end-path),command
+			candidate,sizeof(candidate),path,length,command
 		)==0&&executable_file(candidate)){
 			*found=true;
-			if(print_line(candidate)<0)return -1;
-			if(!all)return 0;
+			if(which_print(candidate,command,dot,options)<0)return -1;
+			if(!options->all)return 0;
 		}
+		next:
 		if(!*end)break;
 		path=end+1;
 	}
@@ -103,21 +147,28 @@ static int which_one(const char*command,bool all,bool*found){
 }
 
 int which_main(int argc,char**argv){
-	bool all=false,found;
-	int i=1,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++)if(argv[i][j]!='a'){
-			error_msg("invalid option -- '%c'",argv[i][j]);
-			return 1;
-		}
-		all=true;
-		i++;
+	static const struct option long_options[]={
+		{"skip-dot",no_argument,NULL,1},
+		{"show-dot",no_argument,NULL,2},
+		{"skip-tilde",no_argument,NULL,3},
+		{"show-tilde",no_argument,NULL,4},
+		{NULL,0,NULL,0},
+	};
+	which_options options={0};
+	bool found;
+	int option,status=0;
+	optind=0;
+	while((option=getopt_long(argc,argv,"a",long_options,NULL))!=-1)switch(option){
+		case 'a':options.all=true;break;
+		case 1:options.skip_dot=true;break;
+		case 2:options.show_dot=true;break;
+		case 3:options.skip_tilde=true;break;
+		case 4:options.show_tilde=true;break;
+		default:return 1;
 	}
-	if(i==argc){error_msg("usage: which [-a] COMMAND...");return 1;}
-	for(;i<argc;i++){
-		if(which_one(argv[i],all,&found)<0)return 1;
+	if(optind==argc){error_msg("missing operand");return 1;}
+	for(;optind<argc;optind++){
+		if(which_one(argv[optind],&options,&found)<0){perror_msg(NULL);return 1;}
 		if(!found)status=1;
 	}
 	return status;

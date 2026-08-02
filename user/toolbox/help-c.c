@@ -243,9 +243,14 @@ const toolbox_help toolbox_help_c[]={
 		"order. With no selection, print lines, words, and bytes. With no FILE, or\n"
 		"when FILE is -, read standard input."
 	},{
-		"which","[-a|--all] COMMAND...","Locate executable commands in PATH.",
-		"  -a, --all               print every matching executable\n",
-		"Without -a, print the first match. A COMMAND containing / is checked directly."
+		"which","[OPTION]... COMMAND...","Locate executable commands in PATH.",
+		"  -a, --all               print every matching executable\n"
+		"      --skip-dot          skip PATH entries beginning with .\n"
+		"      --show-dot          show ./ instead of expanding it to the current directory\n"
+		"      --skip-tilde        skip PATH entries beneath HOME\n"
+		"      --show-tilde        replace a HOME prefix with ~ in output\n",
+		"Without -a, print the first match. A COMMAND containing / is checked directly.\n"
+		"Options may appear before or after COMMAND operands."
 	},{
 		"yes","[STRING]...","Repeatedly write a line until output fails.",NULL,
 		"STRING operands are joined with spaces. With no STRING, output y."

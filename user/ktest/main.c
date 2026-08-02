@@ -2815,6 +2815,63 @@ static void test_toolbox_crc32_streaming(void){
 	);
 }
 
+static void test_toolbox_which_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-which; mkdir -p /tmp/tbox-which || exit 1; "
+		"ln -s /bin/true /tmp/tbox-which/local || exit 2; "
+		"(cd /tmp/tbox-which && PATH=.:/bin which local) "
+		"> /tmp/tbox-which/default || exit 3; "
+		"printf '/tmp/tbox-which/local\\n' > /tmp/tbox-which/default.expected; "
+		"cmp -s /tmp/tbox-which/default /tmp/tbox-which/default.expected || exit 4; "
+		"(cd /tmp/tbox-which && PATH=.:/bin which local --show-dot) "
+		"> /tmp/tbox-which/dot || exit 5; "
+		"printf './local\\n' > /tmp/tbox-which/dot.expected; "
+		"cmp -s /tmp/tbox-which/dot /tmp/tbox-which/dot.expected || exit 6; "
+		"(cd /tmp/tbox-which && PATH=.:/bin which --skip-dot local) "
+		"> /tmp/tbox-which/skip-dot 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-which/skip-dot ] || exit 7; "
+		"HOME=/tmp/tbox-which PATH=/tmp/tbox-which:/bin "
+		"which local --show-tilde > /tmp/tbox-which/tilde || exit 8; "
+		"printf '~/local\\n' > /tmp/tbox-which/tilde.expected; "
+		"cmp -s /tmp/tbox-which/tilde /tmp/tbox-which/tilde.expected || exit 9; "
+		"HOME=/tmp/tbox-which PATH=/tmp/tbox-which:/bin which --skip-tilde local "
+		"> /tmp/tbox-which/skip-tilde 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-which/skip-tilde ] || exit 10; "
+		"(cd /tmp/tbox-which && PATH=.:. /bin/which -a local | wc -l) "
+		"> /tmp/tbox-which/all || exit 11; "
+		"printf '2\\n' > /tmp/tbox-which/all.expected; "
+		"cmp -s /tmp/tbox-which/all /tmp/tbox-which/all.expected || exit 12; "
+		"(cd /tmp/tbox-which && ln -s /bin/true ./-dash) || exit 13; "
+		"(cd /tmp/tbox-which && PATH=.:/bin which -- -dash) "
+		"> /tmp/tbox-which/dash || exit 14; "
+		"grep -F '/tmp/tbox-which/-dash' /tmp/tbox-which/dash >/dev/null || exit 15; "
+		"PATH=/bin which sh --bad > /tmp/tbox-which/bad 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-which/bad ] || exit 16; "
+		"which --help > /tmp/tbox-which/help || exit 17; "
+		"grep -F -- '--show-dot' /tmp/tbox-which/help >/dev/null || exit 18; "
+		"grep -F 'Options may appear before or after' /tmp/tbox-which/help >/dev/null || exit 19";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-which",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the which option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"which PATH display and filtering options match host behavior");
+	if(n==pid&&status!=0)printf(
+		"which option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_cmp_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
@@ -3789,6 +3846,7 @@ int main(int argc,char**argv){
 	test_toolbox_strings_options();
 	test_toolbox_clear_options();
 	test_toolbox_crc32_streaming();
+	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
