@@ -2577,7 +2577,7 @@ static void test_toolbox_long_options_time(void){
 static void test_toolbox_stream_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox5; mkdir -p /tmp/tbox5 || exit 1; "
-		"printf '\\n\\nA\\t\\001\\0200\\r\\n\\n\\n' | cat -Abs "
+		"printf '\\n\\nA\\t\\001\\200\\r\\n\\n\\n' | cat -Abs "
 		"> /tmp/tbox5/cat-visible; "
 		"printf '$\\n     1\\tA^I^AM-^@^M$\\n$\\n' "
 		"> /tmp/tbox5/cat-visible.expected; "
@@ -2920,6 +2920,58 @@ static void test_toolbox_copy_safety(void){
 	check(n==pid&&status==0,"cp and mv reject source aliases and descendant destinations");
 	if(n==pid&&status!=0)printf(
 		"copy safety script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_printf_output(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-printf; mkdir -p /tmp/tbox-printf || exit 1; "
+		"printf '%300s' x > /tmp/tbox-printf/wide || exit 2; "
+		"stat -c %s /tmp/tbox-printf/wide > /tmp/tbox-printf/wide.size; "
+		"grep -E '^300$' /tmp/tbox-printf/wide.size >/dev/null || exit 3; "
+		"tail -c 1 /tmp/tbox-printf/wide > /tmp/tbox-printf/wide.last || exit 4; "
+		"printf x > /tmp/tbox-printf/x; "
+		"cmp -s /tmp/tbox-printf/wide.last /tmp/tbox-printf/x || exit 4; "
+		"printf '%5c' A > /tmp/tbox-printf/char || exit 5; "
+		"printf '    A' > /tmp/tbox-printf/char.expected; "
+		"cmp -s /tmp/tbox-printf/char /tmp/tbox-printf/char.expected || exit 6; "
+		"printf '%c' > /tmp/tbox-printf/nul || exit 7; "
+		"printf '\\000' > /tmp/tbox-printf/nul.expected; "
+		"cmp -s /tmp/tbox-printf/nul /tmp/tbox-printf/nul.expected || exit 8; "
+		"printf '%s\\cX' a b > /tmp/tbox-printf/format-stop || exit 9; "
+		"printf a > /tmp/tbox-printf/a; "
+		"cmp -s /tmp/tbox-printf/format-stop /tmp/tbox-printf/a || exit 10; "
+		"printf '%bZ' 'a\\cb' c > /tmp/tbox-printf/argument-stop || exit 11; "
+		"cmp -s /tmp/tbox-printf/argument-stop /tmp/tbox-printf/a || exit 12; "
+		"printf '\\101' > /tmp/tbox-printf/octal || exit 13; "
+		"printf A > /tmp/tbox-printf/A; "
+		"cmp -s /tmp/tbox-printf/octal /tmp/tbox-printf/A || exit 14; "
+		"printf '%b' '\\0101' > /tmp/tbox-printf/b-octal || exit 15; "
+		"cmp -s /tmp/tbox-printf/b-octal /tmp/tbox-printf/A || exit 16; "
+		"printf abc > /dev/full 2>/dev/null; [ $? -eq 1 ] || exit 17; "
+		"/bin/echo abc > /dev/full 2>/dev/null; [ $? -eq 1 ] || exit 18; "
+		"printf -- '%s' --help > /tmp/tbox-printf/end || exit 19; "
+		"printf --help > /tmp/tbox-printf/help || exit 20; "
+		"grep -F 'FORMAT accepts \\OOO' /tmp/tbox-printf/help >/dev/null || exit 21";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-printf",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the printf output regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"printf widths, escapes, stop state and write errors match host behavior");
+	if(n==pid&&status!=0)printf(
+		"printf output script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -3687,25 +3739,25 @@ static void test_toolbox_seq_format(void){
 static void test_toolbox_character_widths(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-char; mkdir -p /tmp/tbox-char || exit 1; "
-		"printf 'a\\0347\\0225\\0214e\\0314\\0201\\nxx\\tZ\\n' > /tmp/tbox-char/counts; "
+		"printf 'a\\347\\225\\214e\\314\\201\\nxx\\tZ\\n' > /tmp/tbox-char/counts; "
 		"wc -mlL /tmp/tbox-char/counts > /tmp/tbox-char/counts.out || exit 2; "
 		"grep -E '^ *2 +10 +9 /tmp/tbox-char/counts$' "
 		"/tmp/tbox-char/counts.out >/dev/null || exit 3; "
 		"wc /tmp/tbox-char/counts -cmL > /tmp/tbox-char/permuted || exit 4; "
 		"grep -E '^ *10 +13 +9 /tmp/tbox-char/counts$' "
 		"/tmp/tbox-char/permuted >/dev/null || exit 5; "
-		"printf '\\0377ab' | wc -mL > /tmp/tbox-char/invalid || exit 6; "
+		"printf '\\377ab' | wc -mL > /tmp/tbox-char/invalid || exit 6; "
 		"grep -E '^ *2 +2$' /tmp/tbox-char/invalid >/dev/null || exit 7; "
-		"printf 'a\\0342\\0200\\0203b' | wc -w > /tmp/tbox-char/words || exit 8; "
+		"printf 'a\\342\\200\\203b' | wc -w > /tmp/tbox-char/words || exit 8; "
 		"read words < /tmp/tbox-char/words; [ \"$words\" = 2 ] || exit 9; "
-		"printf '\\0360\\0237\\0230\\0200\\0347\\0225\\0214a\\0314\\0201\\n' "
+		"printf '\\360\\237\\230\\200\\347\\225\\214a\\314\\201\\n' "
 		"> /tmp/tbox-char/fold; "
 		"fold /tmp/tbox-char/fold --characters --width=2 > /tmp/tbox-char/chars || exit 10; "
-		"printf '\\0360\\0237\\0230\\0200\\0347\\0225\\0214\\na\\0314\\0201\\n' "
+		"printf '\\360\\237\\230\\200\\347\\225\\214\\na\\314\\201\\n' "
 		"> /tmp/tbox-char/chars.expected; "
 		"cmp -s /tmp/tbox-char/chars /tmp/tbox-char/chars.expected || exit 11; "
 		"fold -w2 /tmp/tbox-char/fold > /tmp/tbox-char/columns || exit 12; "
-		"printf '\\0360\\0237\\0230\\0200\\n\\0347\\0225\\0214\\na\\0314\\0201\\n' "
+		"printf '\\360\\237\\230\\200\\n\\347\\225\\214\\na\\314\\201\\n' "
 		"> /tmp/tbox-char/columns.expected; "
 		"cmp -s /tmp/tbox-char/columns /tmp/tbox-char/columns.expected || exit 13; "
 		"cp /tmp/tbox-char/counts /tmp/tbox-char/-u; "
@@ -3957,6 +4009,7 @@ int main(int argc,char**argv){
 	test_toolbox_crc32_streaming();
 	test_toolbox_base64_validation();
 	test_toolbox_copy_safety();
+	test_toolbox_printf_output();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();

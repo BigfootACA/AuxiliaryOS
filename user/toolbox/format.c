@@ -12,15 +12,30 @@ static int hex_digit(int ch){
 	return -1;
 }
 
-static bool emit_escape(const char**text,bool*stop){
+static int write_output(const void*data,size_t length){
+	if(full_write(1,data,length)>=0)return 0;
+	perror_msg(NULL);
+	return -1;
+}
+
+static int emit_escape(const char**text,bool*stop,bool format_octal){
 	const char*s=*text;
 	unsigned value;
-	int digit,count;
+	int digit,count,first;
 	char ch;
-	if(*s!='\\'){full_write(1,s,1);*text=s+1;return true;}
+	if(*s!='\\'){*text=s+1;return write_output(s,1);}
 	s++;
-	if(!*s){full_write(1,"\\",1);*text=s;return true;}
-	switch(*s++){
+	if(!*s){*text=s;return write_output("\\",1);}
+	first=(unsigned char)*s++;
+	if(format_octal&&first>='0'&&first<='7'){
+		value=(unsigned)(first-'0');count=1;
+		while(count<3&&*s>='0'&&*s<='7'){
+			value=value*8+(unsigned)(*s-'0');s++;count++;
+		}
+		ch=(char)value;
+		goto output;
+	}
+	switch(first){
 		case 'a':ch='\a';break;
 		case 'b':ch='\b';break;
 		case 'e':case 'E':ch=27;break;
@@ -30,7 +45,8 @@ static bool emit_escape(const char**text,bool*stop){
 		case 't':ch='\t';break;
 		case 'v':ch='\v';break;
 		case '\\':ch='\\';break;
-		case 'c':*stop=true;*text=s;return true;
+		case '"':ch='"';break;
+		case 'c':*stop=true;*text=s;return 0;
 		case 'x':
 			value=0;count=0;
 			while(count<2&&(digit=hex_digit(*s))>=0){value=value*16+(unsigned)digit;s++;count++;}
@@ -40,15 +56,19 @@ static bool emit_escape(const char**text,bool*stop){
 			value=0;count=0;
 			while(count<3&&*s>='0'&&*s<='7'){value=value*8+(unsigned)(*s-'0');s++;count++;}
 			ch=(char)value;break;
-		default:ch=s[-1];full_write(1,"\\",1);break;
+		default:
+			ch=(char)first;*text=s;
+			if(write_output("\\",1)<0)return -1;
+			return write_output(&ch,1);
 	}
-	full_write(1,&ch,1);
+	output:
 	*text=s;
-	return true;
+	return write_output(&ch,1);
 }
 
-static void emit_escaped_string(const char*s,bool*stop){
-	while(*s&&!*stop)emit_escape(&s,stop);
+static int emit_escaped_string(const char*s,bool*stop,bool format_octal){
+	while(*s&&!*stop)if(emit_escape(&s,stop,format_octal)<0)return -1;
+	return 0;
 }
 
 int echo_main(int argc,char**argv){
@@ -66,12 +86,12 @@ int echo_main(int argc,char**argv){
 		i++;
 	}
 	for(;i<argc&&!stop;i++){
-		if(!first)full_write(1," ",1);
-		if(escapes)emit_escaped_string(argv[i],&stop);
-		else full_write(1,argv[i],strlen(argv[i]));
+		if(!first&&write_output(" ",1)<0)return 1;
+		if(escapes){if(emit_escaped_string(argv[i],&stop,false)<0)return 1;}
+		else if(write_output(argv[i],strlen(argv[i]))<0)return 1;
 		first=false;
 	}
-	if(newline&&!stop)full_write(1,"\n",1);
+	if(newline&&!stop&&write_output("\n",1)<0)return 1;
 	return 0;
 }
 
@@ -94,57 +114,110 @@ static bool is_flag(int ch){
 	return ch=='#'||ch=='0'||ch=='-'||ch==' '||ch=='+';
 }
 
+static int write_signed(const char*spec,long long value){
+	ssize_t length,actual;
+	char*buffer;
+	if((length=snprintf(NULL,0,spec,value))<0)return -1;
+	if(!(buffer=malloc((size_t)length+1))){perror_msg(NULL);return -1;}
+	actual=snprintf(buffer,(size_t)length+1,spec,value);
+	if(actual!=length){free(buffer);errno=EIO;perror_msg(NULL);return -1;}
+	actual=write_output(buffer,(size_t)length);
+	free(buffer);
+	return actual<0?-1:0;
+}
+
+static int write_unsigned(const char*spec,unsigned long long value){
+	ssize_t length,actual;
+	char*buffer;
+	if((length=snprintf(NULL,0,spec,value))<0)return -1;
+	if(!(buffer=malloc((size_t)length+1))){perror_msg(NULL);return -1;}
+	actual=snprintf(buffer,(size_t)length+1,spec,value);
+	if(actual!=length){free(buffer);errno=EIO;perror_msg(NULL);return -1;}
+	actual=write_output(buffer,(size_t)length);
+	free(buffer);
+	return actual<0?-1:0;
+}
+
+static int write_string(const char*spec,const char*value){
+	ssize_t length,actual;
+	char*buffer;
+	if((length=snprintf(NULL,0,spec,value))<0)return -1;
+	if(!(buffer=malloc((size_t)length+1))){perror_msg(NULL);return -1;}
+	actual=snprintf(buffer,(size_t)length+1,spec,value);
+	if(actual!=length){free(buffer);errno=EIO;perror_msg(NULL);return -1;}
+	actual=write_output(buffer,(size_t)length);
+	free(buffer);
+	return actual<0?-1:0;
+}
+
+static int write_character(const char*spec,int value){
+	ssize_t length,actual;
+	char*buffer;
+	if((length=snprintf(NULL,0,spec,value))<0)return -1;
+	if(!(buffer=malloc((size_t)length+1))){perror_msg(NULL);return -1;}
+	actual=snprintf(buffer,(size_t)length+1,spec,value);
+	if(actual!=length){free(buffer);errno=EIO;perror_msg(NULL);return -1;}
+	actual=write_output(buffer,(size_t)length);
+	free(buffer);
+	return actual<0?-1:0;
+}
+
 static int emit_conversion(
 	const char*start,const char*conv,char conversion,const char*arg,bool*stop
 ){
-	char spec[64],buf[256];
+	char spec[64];
 	size_t prefix=(size_t)(conv-start);
 	bool valid=true;
 	long long value;
-	int n;
+	int result;
 	if(prefix+4>=sizeof(spec)){error_msg("format is too long");return 1;}
 	if(conversion=='b'){
-		emit_escaped_string(arg?:"",stop);
-		return 0;
-	}
-	if(conversion=='c'){
-		char ch;
-		if(!arg||!*arg)return 0;
-		ch=*arg;
-		return full_write(1,&ch,1)<0?1:0;
+		return emit_escaped_string(arg?:"",stop,false);
 	}
 	memcpy(spec,start,prefix);
 	if(strchr("di",conversion)){
 		spec[prefix++]='l';spec[prefix++]='l';spec[prefix++]=conversion;spec[prefix]=0;
 		value=numeric_arg(arg?:"0",false,&valid);
-		n=(int)snprintf(buf,sizeof(buf),spec,value);
+		result=write_signed(spec,value);
 	}else if(strchr("ouxX",conversion)){
 		spec[prefix++]='l';spec[prefix++]='l';spec[prefix++]=conversion;spec[prefix]=0;
 		value=numeric_arg(arg?:"0",true,&valid);
-		n=(int)snprintf(buf,sizeof(buf),spec,(unsigned long long)value);
+		result=write_unsigned(spec,(unsigned long long)value);
 	}else if(conversion=='s'){
 		spec[prefix++]=conversion;spec[prefix]=0;
-		n=(int)snprintf(buf,sizeof(buf),spec,arg?:"");
+		result=write_string(spec,arg?:"");
+	}else if(conversion=='c'){
+		spec[prefix++]=conversion;spec[prefix]=0;
+		result=write_character(spec,arg&&*arg?(unsigned char)*arg:0);
 	}else{
 		error_msg("invalid conversion specification '%%%c'",conversion);
 		return 1;
 	}
-	if(n<0)return 1;
-	if((size_t)n>=sizeof(buf))n=(int)sizeof(buf)-1;
-	if(full_write(1,buf,(size_t)n)<0)return 1;
+	if(result<0)return -1;
 	return valid?0:1;
 }
 
-static int print_format(const char*format,int argc,char**argv,int*used,bool*converted){
+static int print_format(
+	const char*format,int argc,char**argv,int*used,bool*converted,bool*stop
+){
 	const char*p=format;
 	int status=0;
-	bool stop=false;
-	while(*p&&!stop){
+	while(*p&&!*stop){
 		const char*start,*conv;
 		char conversion;
-		if(*p=='\\'){emit_escape(&p,&stop);continue;}
-		if(*p!='%'){full_write(1,p++,1);continue;}
-		if(p[1]=='%'){full_write(1,"%",1);p+=2;continue;}
+		int result;
+		if(*p=='\\'){
+			if(emit_escape(&p,stop,true)<0)return -1;
+			continue;
+		}
+		if(*p!='%'){
+			if(write_output(p++,1)<0)return -1;
+			continue;
+		}
+		if(p[1]=='%'){
+			if(write_output("%",1)<0)return -1;
+			p+=2;continue;
+		}
 		start=p++;
 		while(is_flag(*p))p++;
 		while(isdigit((unsigned char)*p))p++;
@@ -161,7 +234,9 @@ static int print_format(const char*format,int argc,char**argv,int*used,bool*conv
 		if(!conversion){error_msg("missing format character");return 1;}
 		p++;
 		*converted=true;
-		status|=emit_conversion(start,conv,conversion,*used<argc?argv[*used]:NULL,&stop);
+		result=emit_conversion(start,conv,conversion,*used<argc?argv[*used]:NULL,stop);
+		if(result<0)return -1;
+		status|=result;
 		if(*used<argc)(*used)++;
 	}
 	return status;
@@ -170,17 +245,20 @@ static int print_format(const char*format,int argc,char**argv,int*used,bool*conv
 int printf_main(int argc,char**argv){
 	const char*format;
 	int used=2,status=0,before;
-	bool converted=false;
+	bool converted=false,stop=false;
 	if(argc<2){error_msg("usage: printf FORMAT [ARGUMENT]...");return 1;}
 	if(!strcmp(argv[1],"--")){
 		if(argc<3){error_msg("missing format operand");return 1;}
 		format=argv[2];used=3;
 	}else format=argv[1];
 	do{
+		int result;
 		before=used;
 		converted=false;
-		status|=print_format(format,argc,argv,&used,&converted);
-		if(!converted||used==before)break;
+		result=print_format(format,argc,argv,&used,&converted,&stop);
+		if(result<0)return 1;
+		status|=result;
+		if(stop||!converted||used==before)break;
 	}while(used<argc);
 	return status;
 }

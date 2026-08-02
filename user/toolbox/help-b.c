@@ -164,8 +164,10 @@ const toolbox_help toolbox_help_b[]={
 		"Format and print arguments.",NULL,
 		"Conversions are %b, %c, %d, %i, %o, %u, %x, %X, %s, and %%. Flags #, 0,\n"
 		"-, space, and + plus decimal width and precision are supported.\n"
-		"Escapes include \\a, \\b, \\e, \\E, \\f, \\n, \\r, \\t, \\v, \\\\, \\c,\n"
-		"\\xHH, and \\0OOO. \\c stops output. FORMAT repeats while arguments remain."
+		"Escapes include \\\" (double quote), \\\\ (backslash), \\a, \\b, \\c, \\e, \\E,\n"
+		"\\f, \\n, \\r, \\t, and \\v.\n"
+		"FORMAT accepts \\OOO and \\xHH; %b accepts \\0OOO and \\xHH. \\c stops\n"
+		"all output. FORMAT repeats while arguments remain."
 	},{
 		"printenv","[NAME]...",
 		"Print environment variables.",
