@@ -22,6 +22,7 @@
 #include<errno.h>
 #include<sys/stat.h>
 #include<termios.h>
+#include<linux/i2c-dev.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -1444,6 +1445,243 @@ static void test_linux_devices(void){
 	check(do_open("/dev/ktest-block",O_RDONLY)<0,"an unregistered block device cannot be opened");
 }
 
+static void test_i2c_dev(void){
+	struct i2c_smbus_ioctl_data smbus;
+	union i2c_smbus_data data;
+	struct i2c_rdwr_ioctl_data rdwr;
+	struct i2c_msg msgs[43];
+	unsigned long functions=0;
+	uint8_t command=0x30,write[]={0x30,0x61,0x62},read[2]={0};
+	uint8_t raw_command=0x35,raw_write[]={0x35,0x7a},raw_read=0;
+	uint8_t large[600],wide[256];
+	uint8_t*oversized;
+	char path[32];
+	bool wide_ok=true;
+	intn_t fd=-1,r;
+	int bus;
+	for(bus=0;bus<32;bus++){
+		snprintf(path,sizeof(path),"/dev/i2c-%d",bus);
+		fd=do_open(path,O_RDWR);
+		if(fd<0)continue;
+		r=syscall(SYS_IOCTL,fd,I2C_SLAVE,0x2a,0,0,0);
+		if(r==-EBUSY)break;
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		fd=-1;
+	}
+	if(fd<0){
+		printf("  skip: no i2c-dummy adapter on this boot\n");
+		return;
+	}
+	check(
+		syscall(SYS_IOCTL,fd,I2C_FUNCS,(uintn_t)&functions,0,0,0)==0&&
+		(functions&I2C_FUNC_I2C)&&
+		(functions&I2C_FUNC_SMBUS_QUICK)&&
+		(functions&I2C_FUNC_SMBUS_BYTE_DATA)&&
+		(functions&I2C_FUNC_SMBUS_WORD_DATA)&&
+		(functions&I2C_FUNC_SMBUS_I2C_BLOCK),
+		"I2C_FUNCS reports adapter capabilities"
+	);
+	check(syscall(SYS_IOCTL,fd,I2C_FUNCS,1,0,0,0)==-EFAULT,
+		"I2C_FUNCS rejects an invalid user pointer");
+	check(syscall(SYS_IOCTL,fd,I2C_SLAVE,0x2a,0,0,0)==-EBUSY,
+		"I2C_SLAVE protects a bound kernel client");
+	check(syscall(SYS_IOCTL,fd,I2C_SLAVE_FORCE,0x2a,0,0,0)==0,
+		"I2C_SLAVE_FORCE selects a bound address");
+	memset(&data,0,sizeof(data));
+	data.byte=0x5a;
+	smbus=(struct i2c_smbus_ioctl_data){
+		.read_write=I2C_SMBUS_WRITE,.command=0x10,
+		.size=I2C_SMBUS_BYTE_DATA,.data=&data,
+	};
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0,
+		"I2C_SMBUS writes byte data");
+	memset(&data,0xa5,sizeof(data));
+	data.byte=0,smbus.read_write=I2C_SMBUS_READ;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0&&
+		data.byte==0x5a&&data.block[1]==0xa5,
+		"I2C_SMBUS reads byte data"
+	);
+	smbus.read_write=I2C_SMBUS_WRITE,smbus.command=0x10;
+	smbus.size=I2C_SMBUS_BYTE,smbus.data=NULL;
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0,
+		"I2C_SMBUS sends a byte command");
+	data.byte=0,smbus.read_write=I2C_SMBUS_READ,smbus.data=&data;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0&&
+		data.byte==0x5a,
+		"I2C_SMBUS receives a byte"
+	);
+	data.word=0xa55a,smbus.read_write=I2C_SMBUS_WRITE;
+	smbus.command=0x12,smbus.size=I2C_SMBUS_WORD_DATA;
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0,
+		"I2C_SMBUS writes word data");
+	memset(&data,0xa5,sizeof(data));
+	data.word=0,smbus.read_write=I2C_SMBUS_READ;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0&&
+		data.word==0xa55a&&data.block[2]==0xa5,
+		"I2C_SMBUS reads word data"
+	);
+	smbus.read_write=I2C_SMBUS_WRITE,smbus.size=I2C_SMBUS_QUICK;
+	smbus.data=NULL;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0&&
+		(smbus.read_write=I2C_SMBUS_READ,
+		 syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0))==0,
+		"I2C_SMBUS performs quick read and write transactions"
+	);
+	smbus=(struct i2c_smbus_ioctl_data){
+		.read_write=I2C_SMBUS_READ,.command=0,
+		.size=0xffffffff,.data=&data,
+	};
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==-EINVAL,
+		"I2C_SMBUS rejects an unknown transaction type");
+	smbus.size=I2C_SMBUS_BYTE_DATA,smbus.data=NULL;
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==-EINVAL,
+		"I2C_SMBUS rejects a missing required data pointer");
+	memzero(&data,sizeof(data));
+	data.block[0]=3,data.block[1]=0x71,data.block[2]=0x72,data.block[3]=0x73;
+	smbus.read_write=I2C_SMBUS_WRITE,smbus.command=0x20;
+	smbus.size=I2C_SMBUS_I2C_BLOCK_DATA,smbus.data=&data;
+	check(syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0,
+		"I2C_SMBUS writes an I2C block");
+	memzero(&data,sizeof(data)),data.block[0]=3,smbus.read_write=I2C_SMBUS_READ;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==0&&
+		data.block[1]==0x71&&data.block[2]==0x72&&data.block[3]==0x73,
+		"I2C_SMBUS reads an I2C block"
+	);
+	check(syscall(SYS_IOCTL,fd,I2C_SLAVE,0x50,0,0,0)==0,
+		"I2C_SLAVE allows an unbound kernel client address");
+	check(syscall(SYS_WRITE,fd,(uintn_t)raw_write,sizeof(raw_write),0,0,0)==
+		(intn_t)sizeof(raw_write),"raw I2C write transfers one message");
+	check(
+		syscall(SYS_WRITE,fd,(uintn_t)&raw_command,sizeof(raw_command),0,0,0)==1&&
+		syscall(SYS_READ,fd,(uintn_t)&raw_read,sizeof(raw_read),0,0,0)==1&&
+		raw_read==0x7a,
+		"raw I2C read transfers one message"
+	);
+	for(size_t i=0;i<sizeof(large);i++)large[i]=(uint8_t)(i*37+11);
+	large[0]=0,raw_command=0;
+	check(syscall(SYS_WRITE,fd,(uintn_t)large,sizeof(large),0,0,0)==
+		(intn_t)sizeof(large),"a large raw I2C write stays one message");
+	memzero(wide,sizeof(wide));
+	if(syscall(SYS_WRITE,fd,(uintn_t)&raw_command,1,0,0,0)!=1||
+	   syscall(SYS_READ,fd,(uintn_t)wide,sizeof(wide),0,0,0)!=(intn_t)sizeof(wide))
+		wide_ok=false;
+	for(size_t i=0;i<sizeof(wide);i++){
+		size_t last=i+1;
+		while(last+sizeof(wide)<sizeof(large))last+=sizeof(wide);
+		if(wide[i]!=large[last])wide_ok=false;
+	}
+	check(wide_ok,"large raw I2C data is not split into 512-byte transactions");
+	oversized=malloc(8193);
+	if(oversized)memset(oversized,0x5c,8193),oversized[0]=0;
+	check(oversized&&syscall(SYS_WRITE,fd,(uintn_t)oversized,8193,0,0,0)==8192,
+		"a raw I2C write is truncated to the Linux 8192-byte limit");
+	free(oversized);
+	check(syscall(SYS_IOCTL,fd,I2C_SLAVE,0x60,0,0,0)==0,
+		"select an unbound silent test address");
+	raw_read=0xa5;
+	check(syscall(SYS_READ,fd,(uintn_t)&raw_read,1,0,0,0)==1&&raw_read==0,
+		"a raw I2C read cannot expose an unwritten kernel buffer");
+	raw_read=0x5a;
+	msgs[0]=(struct i2c_msg){.addr=0x60,.flags=I2C_M_RD,.len=1,.buf=&raw_read};
+	rdwr=(struct i2c_rdwr_ioctl_data){.msgs=msgs,.nmsgs=1};
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==1&&
+		raw_read==0x5a,"I2C_RDWR preserves pre-copied unread data");
+	check(syscall(SYS_IOCTL,fd,I2C_SLAVE,0x50,0,0,0)==0,
+		"restore the dummy EEPROM address");
+	msgs[0]=(struct i2c_msg){.addr=0x50,.len=sizeof(write),.buf=write};
+	rdwr=(struct i2c_rdwr_ioctl_data){.msgs=msgs,.nmsgs=1};
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==1,
+		"I2C_RDWR reports one completed write message");
+	msgs[0]=(struct i2c_msg){.addr=0x50,.len=1,.buf=&command};
+	msgs[1]=(struct i2c_msg){.addr=0x50,.flags=I2C_M_RD,
+		.len=sizeof(read),.buf=read};
+	rdwr.nmsgs=2;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==2&&
+		read[0]==0x61&&read[1]==0x62,
+		"I2C_RDWR performs a combined write and read"
+	);
+	for(size_t i=0;i<5;i++)msgs[i]=(struct i2c_msg){.addr=0x50};
+	rdwr.nmsgs=5;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==5,
+		"I2C_RDWR preserves a five-message positive result");
+	rdwr.nmsgs=0;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EINVAL,
+		"I2C_RDWR rejects an empty transfer");
+	memset(msgs,0,sizeof(msgs));
+	for(size_t i=0;i<sizeof(msgs)/sizeof(msgs[0]);i++)msgs[i].addr=0x50;
+	rdwr.nmsgs=sizeof(msgs)/sizeof(msgs[0]);
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EINVAL,
+		"I2C_RDWR enforces the Linux message limit");
+	rdwr.nmsgs=1,msgs[0].len=8193,msgs[0].buf=write;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EINVAL,
+		"I2C_RDWR enforces the Linux message size limit");
+	msgs[0].len=0,msgs[0].flags=I2C_M_NOSTART,msgs[0].buf=NULL;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-ENOTSUP,
+		"I2C_RDWR rejects unsupported protocol flags");
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,1,0,0,0)==-EFAULT,
+		"I2C_RDWR rejects an invalid outer pointer");
+	rdwr.msgs=(struct i2c_msg*)1;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EFAULT,
+		"I2C_RDWR rejects an invalid message vector");
+	rdwr.msgs=NULL;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EINVAL,
+		"I2C_RDWR rejects a null message vector");
+	rdwr.msgs=msgs,msgs[0]=(struct i2c_msg){.addr=0x50,.len=1,.buf=(void*)1};
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EFAULT,
+		"I2C_RDWR rejects an invalid nested write pointer");
+	msgs[0].flags=I2C_M_RD;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EFAULT,
+		"I2C_RDWR rejects an invalid nested read pointer");
+	msgs[0]=(struct i2c_msg){.addr=0x50,
+		.flags=I2C_M_RD|I2C_M_RECV_LEN,.len=0,.buf=NULL};
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==-EINVAL,
+		"I2C_RDWR validates zero-length receive-length messages");
+	raw_read=0x5a,read[0]=0x33;
+	msgs[0]=(struct i2c_msg){.addr=0x60,.flags=I2C_M_RD,
+		.len=1,.buf=&raw_read};
+	msgs[1]=(struct i2c_msg){.addr=0x61,.flags=I2C_M_RD,
+		.len=1,.buf=read};
+	rdwr.nmsgs=2;
+	check(syscall(SYS_IOCTL,fd,I2C_RDWR,(uintn_t)&rdwr,0,0,0)==1&&
+		raw_read==0x5a&&read[0]==0x6b,
+		"I2C_RDWR copies every read buffer after partial completion");
+	raw_command=0;
+	check(
+		syscall(SYS_IOCTL,fd,I2C_TENBIT,1,0,0,0)==0&&
+		syscall(SYS_IOCTL,fd,I2C_SLAVE_FORCE,0x180,0,0,0)==0&&
+		syscall(SYS_WRITE,fd,(uintn_t)&raw_command,1,0,0,0)==-ENOTSUP&&
+		syscall(SYS_IOCTL,fd,I2C_TENBIT,0,0,0,0)==0&&
+		syscall(SYS_IOCTL,fd,I2C_SLAVE_FORCE,0x50,0,0,0)==0,
+		"I2C_TENBIT configures addressing and rejects unsupported transfers"
+	);
+	smbus=(struct i2c_smbus_ioctl_data){
+		.read_write=I2C_SMBUS_READ,.command=0x10,
+		.size=I2C_SMBUS_BYTE_DATA,.data=&data,
+	};
+	check(
+		syscall(SYS_IOCTL,fd,I2C_PEC,1,0,0,0)==0&&
+		syscall(SYS_IOCTL,fd,I2C_SMBUS,(uintn_t)&smbus,0,0,0)==-ENOTSUP&&
+		syscall(SYS_IOCTL,fd,I2C_PEC,0,0,0,0)==0,
+		"I2C_PEC configures checksums and rejects unsupported transfers"
+	);
+	check(
+		syscall(SYS_IOCTL,fd,I2C_RETRIES,3,0,0,0)==0&&
+		syscall(SYS_IOCTL,fd,I2C_RETRIES,(uintn_t)INT_MAX+1,0,0,0)==-EINVAL&&
+		syscall(SYS_IOCTL,fd,I2C_TIMEOUT,100,0,0,0)==0&&
+		syscall(SYS_IOCTL,fd,I2C_TIMEOUT,(uintn_t)INT_MAX/10+1,0,0,0)==-EINVAL,
+		"I2C_RETRIES and I2C_TIMEOUT use Linux ranges"
+	);
+	check(syscall(SYS_IOCTL,fd,0xffff,0,0,0,0)==-ENOTTY,
+		"an unknown I2C ioctl is rejected");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
 static void test_shell_toolbox(void){
 	static const char script[]=
 		"set -- alpha \"two words\"; "
@@ -1793,6 +2031,7 @@ int main(int argc,char**argv){
 	test_fcntl();
 	test_getdents();
 	test_linux_devices();
+	test_i2c_dev();
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
