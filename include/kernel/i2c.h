@@ -28,7 +28,7 @@ typedef struct i2c_device_id i2c_device_id;
 
 #if defined(HAVE_i2c_msg)&&defined(HAVE_uint32_t)
 struct i2c_algorithm{
-	int(*master_xfer)(i2c_adapter*adap,i2c_msg*msgs,int num);
+	int(*master_xfer)(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
 	uint32_t(*functionality)(i2c_adapter*adap);
 };
 #define HAVE_i2c_algorithm
@@ -95,7 +95,7 @@ extern int i2c_del_adapter(i2c_adapter*adap);
 extern uint32_t i2c_get_functionality(i2c_adapter*adap);
 #endif
 #if defined(HAVE_i2c_msg)
-extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num);
+extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
 #endif
 #if defined(HAVE_i2c_client)
 extern int i2c_register_client(i2c_client*client);

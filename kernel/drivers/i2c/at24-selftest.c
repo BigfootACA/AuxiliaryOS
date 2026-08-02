@@ -44,12 +44,12 @@ typedef struct at24_test_backend{
 
 static at24_test_backend backend;
 
-static int test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num){
+static int test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	at24_test_backend*t=adapter->algo_data;
 	uint32_t bank,position;
 	size_t payload;
 	int i;
-	if(unlikely(!t||!msgs||num<=0))return EINVAL;
+	if(unlikely(!t||!msgs||num<=0||!done))return EINVAL;
 	for(i=0;i<num;i++){
 		if(msgs[i].addr<TEST_AT24_ADDR||msgs[i].addr>TEST_AT24_ADDR+1)
 			return ENXIO;
@@ -83,7 +83,8 @@ static int test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num){
 		t->position=position+(uint32_t)payload;
 		t->writes++,t->busy=2;
 	}
-	return num;
+	*done=num;
+	return 0;
 }
 
 static uint32_t test_functionality(i2c_adapter*adapter){

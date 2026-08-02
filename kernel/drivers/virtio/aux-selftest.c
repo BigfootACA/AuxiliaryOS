@@ -394,7 +394,7 @@ static void aux_test_i2c(void){
 		{.addr=0x50,.len=sizeof(command),.buf=command},
 		{.addr=0x50,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
 	};
-	int r;
+	int r,done;
 	aux_init(&t,AUX_TEST_I2C,TEST_VIRTIO_ID_I2C,"virtio-i2c-test");
 	t.features|=BIT(0);
 	r=virtio_register_device(&t.vdev);
@@ -402,8 +402,9 @@ static void aux_test_i2c(void){
 	adapter=virtio_i2c_get_adapter(&t.vdev);
 	aux_check(adapter&&adapter->registered,"publish VirtIO I2C adapter");
 	if(adapter){
-		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs));
-		aux_check(r==(int)ARRAYLEN(msgs),"complete combined I2C write/read");
+		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
+		aux_check(r==0&&done==(int)ARRAYLEN(msgs),
+			"complete combined I2C write/read");
 		aux_check(memcmp(read,(uint8_t[]){0xa0,0xa1,0xa2,0xa3},sizeof(read))==0,
 			"receive I2C read payload");
 		aux_check(t.requests==2&&!t.backend_error,"submit both I2C requests");

@@ -137,11 +137,12 @@ static int vi2c_wait(virtio_i2c*vi){
 	return r;
 }
 
-static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num){
+static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	virtio_i2c*vi=adapter?adapter->algo_data:NULL;
 	virtio_i2c_req*reqs;
 	size_t descriptors,queued=0;
 	int i,r,submit_error=0;
+	if(unlikely(!done))return EINVAL;
 	if(unlikely((r=vi2c_validate(vi,msgs,num,&descriptors))!=0))return r;
 	(void)descriptors;
 	if(unlikely(!(reqs=zalloc(sizeof(*reqs)*(size_t)num))))return ENOMEM;
@@ -174,7 +175,9 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num){
 	vi->active=NULL;
 	vi->active_count=vi->completed=0;
 	free(reqs);
-	return submit_error?:num;
+	if(submit_error)return submit_error;
+	*done=num;
+	return 0;
 }
 
 static uint32_t vi2c_functionality(i2c_adapter*adapter){

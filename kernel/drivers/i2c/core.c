@@ -105,8 +105,10 @@ uint32_t i2c_get_functionality(i2c_adapter*adap){
 	return adap->algo->master_xfer?I2C_FUNC_I2C:0;
 }
 
-int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num){
+int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
 	int i,r;
+	if(unlikely(!done))RET(EINVAL);
+	*done=0;
 	if(unlikely(!adap||!msgs||num<=0))RET(EINVAL);
 	if(unlikely(!adap->registered||!adap->algo||!adap->algo->master_xfer))RET(ENODEV);
 	for(i=0;i<num;i++){
@@ -115,8 +117,10 @@ int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num){
 		if(unlikely(msgs[i].len&&!msgs[i].buf))RET(EINVAL);
 	}
 	if(unlikely((r=mutex_lock(&adap->bus_lock))!=0))return r;
-	r=adap->algo->master_xfer(adap,msgs,num);
+	r=adap->algo->master_xfer(adap,msgs,num,done);
 	mutex_unlock(&adap->bus_lock);
+	if(unlikely(r!=0)){*done=0;return r;}
+	if(unlikely(*done<0||*done>num)){*done=0;RET(EIO);}
 	return r;
 }
 

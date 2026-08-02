@@ -25,10 +25,10 @@
 #include<kernel/i2c.h>
 
 static int smbus_xfer(i2c_client*client,i2c_msg*msgs,int num){
-	int r;
+	int r,done;
 	if(unlikely(!client||!client->registered||!client->adapter))RET(ENODEV);
-	r=i2c_transfer(client->adapter,msgs,num);
-	if(unlikely(r!=num))return r?:EIO;
+	r=i2c_transfer(client->adapter,msgs,num,&done);
+	if(unlikely(r||done!=num))return r?:EIO;
 	return 0;
 }
 

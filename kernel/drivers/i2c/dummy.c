@@ -72,10 +72,11 @@ static dummy_chip*get_chip(uint16_t addr){
 	}
 }
 
-static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num){
+static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
 	int i,j;
 	dummy_chip*chip;
 	(void)adap;
+	if(unlikely(!done))return EINVAL;
 	for(i=0;i<num;i++){
 		if(unlikely(!(chip=get_chip(msgs[i].addr))))return ENXIO;
 		if(msgs[i].flags&I2C_M_RD){
@@ -85,7 +86,8 @@ static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num){
 			for(j=1;j<msgs[i].len;j++)chip->data[chip->pos++]=msgs[i].buf[j];
 		}
 	}
-	return num;
+	*done=num;
+	return 0;
 }
 
 static uint32_t dummy_functionality(i2c_adapter*adap){
@@ -116,8 +118,9 @@ static int expect(bool condition){
 }
 
 int i2c_selftest(void){
-	int r;
+	int r,done;
 	uint8_t command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
+	i2c_msg five[5]={0};
 	i2c_msg msgs[]={
 		{.addr=DUMMY_EEPROM_ADDR,.len=1,.buf=&command},
 		{.addr=DUMMY_EEPROM_ADDR,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
@@ -130,11 +133,15 @@ int i2c_selftest(void){
 	if((r=i2c_smbus_write_word_data(d_regs,0x12,0xa55a))!=0)return r;
 	if((r=i2c_smbus_read_word_data(d_regs,0x12))!=0xa55a)return EIO;
 	msgs[0].len=sizeof(write),msgs[0].buf=write;
-	if((r=i2c_transfer(&dummy_adapter,msgs,1))!=1)return r?:EIO;
+	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=0||done!=1)return r?:EIO;
 	msgs[0].len=1,msgs[0].buf=&command;
-	if((r=i2c_transfer(&dummy_adapter,msgs,2))!=2)return r?:EIO;
+	if((r=i2c_transfer(&dummy_adapter,msgs,2,&done))!=0||done!=2)return r?:EIO;
 	if((r=expect(read[0]==0x41&&read[1]==0x42&&read[2]==0x43))!=0)return r;
+	for(size_t i=0;i<ARRAYLEN(five);i++)five[i].addr=DUMMY_EEPROM_ADDR;
+	if((r=i2c_transfer(&dummy_adapter,five,ARRAYLEN(five),&done))!=0||
+		done!=(int)ARRAYLEN(five))return r?:EIO;
 	msgs[0].flags=I2C_M_TEN;
-	if((r=i2c_transfer(&dummy_adapter,msgs,1))!=ENOTSUP)return EIO;
+	done=-1;
+	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=ENOTSUP||done!=0)return EIO;
 	return 0;
 }

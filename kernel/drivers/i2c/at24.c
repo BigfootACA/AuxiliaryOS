@@ -107,11 +107,12 @@ static int at24_ack_poll(at24_data*data,uint16_t addr){
 	i2c_msg msg={.addr=addr};
 	uint64_t deadline=0;
 	unsigned spins=AT24_POLL_SPINS;
-	int r;
+	int r,done;
 	if(timer_is_initialized())deadline=timer_read_milliseconds()+AT24_WRITE_TIMEOUT_MS;
 	for(;;){
-		r=i2c_transfer(data->client->adapter,&msg,1);
-		if(r==1)return 0;
+		r=i2c_transfer(data->client->adapter,&msg,1,&done);
+		if(!r&&done==1)return 0;
+		if(!r)r=EIO;
 		if(r!=ENXIO&&r!=EAGAIN&&r!=EBUSY)return r?:EIO;
 		if(timer_is_initialized()){
 			if(timer_read_milliseconds()>=deadline)RET(ETIMEDOUT);
@@ -142,7 +143,7 @@ int at24_read(i2c_client*client,uint32_t offset,void*buf,size_t len){
 	uint32_t bank_size;
 	size_t chunk;
 	uint16_t addr;
-	int r=0;
+	int r=0,done;
 	if(unlikely(!data||(!buf&&len)))RET(EINVAL);
 	if(unlikely(offset>data->chip->size||len>data->chip->size-offset))RET(EINVAL);
 	if(!len)return 0;
@@ -156,9 +157,8 @@ int at24_read(i2c_client*client,uint32_t offset,void*buf,size_t len){
 			{.addr=addr,.len=data->chip->address_width,.buf=address},
 			{.addr=addr,.flags=I2C_M_RD,.len=(uint16_t)chunk,.buf=out},
 		};
-		r=i2c_transfer(client->adapter,msgs,2);
-		if(r!=2){r=r?:EIO;break;}
-		r=0;
+		r=i2c_transfer(client->adapter,msgs,2,&done);
+		if(r||done!=2){r=r?:EIO;break;}
 		offset+=(uint32_t)chunk,out+=chunk,len-=chunk;
 	}
 	mutex_unlock(&data->lock);
@@ -172,7 +172,7 @@ int at24_write(i2c_client*client,uint32_t offset,const void*buf,size_t len){
 	uint32_t bank_size;
 	size_t chunk;
 	uint16_t addr;
-	int r=0;
+	int r=0,done;
 	if(unlikely(!data||(!buf&&len)))RET(EINVAL);
 	if(unlikely(data->readonly))RET(EROFS);
 	if(unlikely(offset>data->chip->size||len>data->chip->size-offset))RET(EINVAL);
@@ -186,8 +186,8 @@ int at24_write(i2c_client*client,uint32_t offset,const void*buf,size_t len){
 		memcpy(packet+data->chip->address_width,in,chunk);
 		i2c_msg msg={.addr=addr,.len=(uint16_t)(data->chip->address_width+chunk),
 			.buf=packet};
-		r=i2c_transfer(client->adapter,&msg,1);
-		if(r!=1){r=r?:EIO;break;}
+		r=i2c_transfer(client->adapter,&msg,1,&done);
+		if(r||done!=1){r=r?:EIO;break;}
 		if((r=at24_ack_poll(data,addr))!=0)break;
 		offset+=(uint32_t)chunk,in+=chunk,len-=chunk;
 	}
