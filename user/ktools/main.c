@@ -50,25 +50,42 @@ static void list_applets(void){
 	if(!i)putchar('\n');
 }
 
+static const ktool_applet*find_applet(const char*name){
+	for(size_t i=0;applets[i].name;i++)
+		if(!strcmp(name,applets[i].name))return &applets[i];
+	return NULL;
+}
+
 static void usage(void){
 	puts("Usage: ktools APPLET [ARGUMENT...]\n"
-	     "       ktools --list");
+	     "       ktools --help [APPLET]\n"
+	     "       ktools --list\n\n"
+	     "  -h, --help [APPLET]  display general or applet help\n"
+	     "      --list           list available applets\n\n"
+	     "Available applets:");
+	list_applets();
+}
+
+static int dispatch(const char*name,int argc,char**argv){
+	const ktool_applet*applet=find_applet(name);
+	if(!applet){ktool_error("unknown applet '%s'",name);return 127;}
+	ktool_name=applet->name;
+	return applet->fn(argc,argv);
 }
 
 int main(int argc,char**argv){
 	const char*name=ktool_basename(argv[0]);
-	size_t i;
 	if(!strcmp(name,"ktools")){
 		if(argc==2&&!strcmp(argv[1],"--list")){list_applets();return 0;}
 		if(argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
 			usage();return 0;
 		}
+		if(argc==3&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
+			char*help_argv[]={(char*)argv[2],(char*)"--help",NULL};
+			return dispatch(argv[2],2,help_argv);
+		}
 		if(argc<2){usage();return 1;}
 		name=argv[1],argv++,argc--;
 	}
-	ktool_name=name;
-	for(i=0;applets[i].name;i++)if(!strcmp(name,applets[i].name))
-		return applets[i].fn(argc,argv);
-	ktool_error("unknown applet '%s'",name);
-	return 127;
+	return dispatch(name,argc,argv);
 }
