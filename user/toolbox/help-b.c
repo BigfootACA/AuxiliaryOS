@@ -1,0 +1,161 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"help.h"
+
+const toolbox_help toolbox_help_b[]={
+	{
+		"grep","[OPTION]... PATTERN [FILE]...\n"
+		"       grep [OPTION]... -e PATTERN [-e PATTERN]... [FILE]...",
+		"Print lines that match one or more patterns.",
+		"  -E, --extended-regexp       use extended regular expressions\n"
+		"  -F, --fixed-strings         match literal strings\n"
+		"  -G, --basic-regexp          use basic regexps (compatibility no-op)\n"
+		"  -e, --regexp=PATTERN        add a pattern; may be repeated\n"
+		"  -i, --ignore-case           ignore case distinctions\n"
+		"  -v, --invert-match          select nonmatching lines\n"
+		"  -n, --line-number           prefix output with line numbers\n"
+		"  -c, --count                 print only selected-line counts\n"
+		"  -H, --with-filename         always print file name prefixes\n"
+		"  -h, --no-filename           never print file name prefixes\n"
+		"  -q, --quiet, --silent       stop after the first selected line\n"
+		"  -s, --no-messages           suppress input error messages\n",
+		"With no FILE, or FILE -, read standard input. Up to 64 -e patterns are\n"
+		"accepted. Basic matching supports ^, $, ., [], *, and escapes; extended\n"
+		"matching adds +, ?, and |. Status is 0 for a match, 1 for none, 2 on error."
+	},{
+		"head","[OPTION]... [FILE]...",
+		"Print the first part of each file.",
+		"  -c, --bytes=N               print the first N bytes\n"
+		"  -n, --lines=N               print the first N lines\n"
+		"  -NUM                        equivalent to -n NUM\n",
+		"A leading + starts at item N; a leading - prints all but the last N items.\n"
+		"The default is 10 lines. With no FILE, or FILE -, read standard input."
+	},{
+		"kill","[-s SIGNAL | -SIGNAL] PID...\n"
+		"       kill -l [SIGNAL]",
+		"Send a signal to one or more processes.",
+		"  -s, --signal=SIGNAL         send SIGNAL instead of TERM\n"
+		"  -l, --list[=SIGNAL]         list or convert signal names and numbers\n",
+		"SIGNAL may be a name or number; names may have an uppercase SIG prefix."
+	},{
+		"killall","[OPTION]... NAME...",
+		"Send a signal to processes selected by task name.",
+		"  -s, --signal=SIGNAL         send SIGNAL instead of TERM\n"
+		"  -SIGNAL                     select a signal by name or number\n"
+		"  -l, --list                  list known signal names\n"
+		"  -q, --quiet                 suppress no-process diagnostics\n",
+		"NAME is matched exactly. Quiet mode does not change a no-match failure."
+	},{
+		"ln","-s [OPTION]... TARGET LINK_NAME\n"
+		"       ln -s [OPTION]... TARGET... DIRECTORY",
+		"Create symbolic links.",
+		"  -s, --symbolic              create symbolic links\n"
+		"  -f, --force                 remove an existing destination\n"
+		"  -n, --no-dereference        treat a destination symlink as a link name\n",
+		"Hard links are not supported by this kernel."
+	},{
+		"login","[-p] [USER]",
+		"Start a login session.",
+		"  -p, --preserve-environment accepted for compatibility; environment is rebuilt\n",
+		"If USER is omitted, prompt for it. Only /etc/passwd entries with an empty\n"
+		"password field are accepted."
+	},{
+		"ls","[OPTION]... [FILE]...",
+		"List directory contents.",
+		"  -a, --all                   include hidden entries, including . and ..\n"
+		"  -A, --almost-all            include hidden entries except . and ..\n"
+		"  -d, --directory             list directories, not their contents\n"
+		"  -F, --classify[=WHEN]       append type indicators\n"
+		"  -l                          use long listing format\n"
+		"  -C                          fill columns vertically\n"
+		"  -x                          fill columns horizontally\n"
+		"  -1                          list one entry per line\n"
+		"  -w WIDTH                    set output width\n"
+		"      --width=WIDTH           set output width\n"
+		"      --format=FORMAT         select the output format\n",
+		"With no FILE, list the current directory in vertical columns. WHEN is always,\n"
+		"never, or auto. FORMAT is single-column, vertical, horizontal, across, long,\n"
+		"or verbose. Width uses COLUMNS, the terminal width, then 80."
+	},{
+		"mkdir","[OPTION]... DIRECTORY...",
+		"Create directories.",
+		"  -p, --parents               create parents and ignore existing directories\n"
+		"  -m, --mode=MODE             set the octal permission mode\n",
+		"The default mode is 0777, subject to the process umask."
+	},{
+		"mktemp","[OPTION]... [TEMPLATE]",
+		"Create a temporary file or directory.",
+		"  -d, --directory             create a directory instead of a file\n"
+		"  -q, --quiet                 suppress failure diagnostics\n"
+		"  -u, --dry-run               print an unused name without creating it\n"
+		"  -p DIR                      interpret TEMPLATE relative to DIR\n"
+		"  -t                          interpret TEMPLATE relative to TMPDIR\n"
+		"      --tmpdir[=DIR]          use DIR, or TMPDIR when DIR is omitted\n",
+		"TEMPLATE must end in at least six X characters and defaults to tmp.XXXXXX.\n"
+		"TMPDIR defaults to /tmp. Files use mode 0600; directories use mode 0700."
+	},{
+		"mknod","[OPTION]... NAME TYPE MAJOR MINOR",
+		"Create a block or character device node.",
+		"  -m, --mode=MODE             set the octal permission mode\n",
+		"TYPE is b for block or c/u for character. MAJOR and MINOR are decimal.\n"
+		"The default mode is 0666. FIFO nodes are not supported by this kernel."
+	},{
+		"mv","[OPTION]... SOURCE DEST\n"
+		"       mv [OPTION]... SOURCE... DIRECTORY",
+		"Move or rename files.",
+		"  -f, --force                 remove the destination when necessary\n",
+		"Cross-filesystem moves recursively copy and then remove the source."
+	},{
+		"nl","[OPTION]... [FILE]...",
+		"Number input lines.",
+		"  -b, --body-numbering=STYLE  use a (all), t (nonempty), or n (none)\n"
+		"  -i, --line-increment=N      increment line numbers by N\n"
+		"  -s, --number-separator=STR  separate the number and input with STR\n"
+		"  -v, --starting-line-number=N set the first line number\n"
+		"  -w, --number-width=N        set the number field width\n",
+		"Defaults are style t, first number 1, increment 1, width 6, and a tab\n"
+		"separator. Numbers are nonnegative and at most INT_MAX; width is 1..1000."
+	},{
+		"nohup","COMMAND [ARGUMENT]...",
+		"Run a command with hangups ignored.",NULL,
+		"Terminal input uses /dev/null. Terminal output is appended to nohup.out or\n"
+		"$HOME/nohup.out, and terminal standard error follows standard output."
+	},{
+		"paste","[OPTION]... [FILE]...",
+		"Merge corresponding or serial input lines.",
+		"  -s, --serial                paste one file at a time\n"
+		"  -d, --delimiters=LIST       cycle through delimiters in LIST\n",
+		"The default delimiter is tab. LIST recognizes \\n, \\t, \\\\, and \\0; \\0 emits\n"
+		"nothing. With no FILE, or FILE -, read standard input."
+	},{
+		"pidof","[OPTION]... NAME...",
+		"Find process IDs by exact task name.",
+		"  -s, --single-shot           print only one matching process ID\n"
+		"  -o, --omit-pid=PID          omit PID; may repeat; PID may be %PPID\n",
+		"Matching process IDs are printed from highest to lowest; pidof omits itself."
+	},{
+		"printf","FORMAT [ARGUMENT]...\n"
+		"       printf -- FORMAT [ARGUMENT]...",
+		"Format and print arguments.",NULL,
+		"Conversions are %b, %c, %d, %i, %o, %u, %x, %X, %s, and %%. Flags #, 0,\n"
+		"-, space, and + plus decimal width and precision are supported; * is not.\n"
+		"Escapes include \\a, \\b, \\e, \\E, \\f, \\n, \\r, \\t, \\v, \\\\, \\c,\n"
+		"\\xHH, and \\0OOO. \\c stops output. FORMAT repeats while arguments remain."
+	},{
+		"printenv","[NAME]...",
+		"Print environment variables.",NULL,
+		"With no NAME, print all NAME=VALUE entries. Otherwise print each requested\n"
+		"value and return failure if any variable is unset."
+	},{
+		"ps","[-f | -ef | -w | w]",
+		"Report process status.",
+		"  -f, --full                  show PID, PPID, user, state, and command\n"
+		"  -ef                         same as -f; -e alone is not supported\n"
+		"  -w, --wide                  accepted; current output is unchanged\n"
+		"   w                          same as -w\n",
+		"Default output shows PID, user, CPU time, and command."
+	},{0},
+};
