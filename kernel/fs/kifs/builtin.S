@@ -23,6 +23,12 @@ END_ASM_VAR(fs_kifs_object_ktest_data)
 DECL_ASM_VAR64(fs_kifs_object_ktest_len,(. - fs_kifs_object_ktest_data))
 
 .balign 0x1000
+DECL_ASM_VAR(fs_kifs_object_ktools_data)
+	incbin OUTDIR /user/ktools.stripped.elf
+END_ASM_VAR(fs_kifs_object_ktools_data)
+DECL_ASM_VAR64(fs_kifs_object_ktools_len,(. - fs_kifs_object_ktools_data))
+
+.balign 0x1000
 DECL_ASM_VAR(fs_kifs_object_sh_data)
 	incbin OUTDIR /user/sh.stripped.elf
 END_ASM_VAR(fs_kifs_object_sh_data)

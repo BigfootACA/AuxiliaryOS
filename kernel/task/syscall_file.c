@@ -20,6 +20,7 @@
 #include<stdbool.h>
 #include<fcntl.h>
 #include<sys/stat.h>
+#include<sys/ioctl.h>
 #include<termios.h>
 #include<reference/esr.h>
 #include<context.h>
@@ -372,6 +373,9 @@ static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn
 	int r;
 	file*fo;
 	mm_struct*mm;
+	void*bounce=NULL;
+	size_t size;
+	unsigned direction;
 	union{
 		struct termios termios;
 		struct winsize winsize;
@@ -408,8 +412,19 @@ static intn_t sys_ioctl(uintn_t fd,uintn_t action,uintn_t value,uintn_t a3,uintn
 			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)&arg.pgrp);
 			if(r==0&&mm_copy_to_user(mm,value,&arg.pgrp,sizeof(arg.pgrp))!=0)r=EFAULT;
 			break;
-		default:r=file_ioctl(fo,action,value);break;
+		default:
+			size=_IOC_SIZE(action),direction=_IOC_DIR(action);
+			if(!size){r=file_ioctl(fo,action,value);break;}
+			if(size>4096||!direction){r=EINVAL;break;}
+			if(unlikely(!(bounce=zalloc(size)))){r=ENOMEM;break;}
+			if((direction&_IOC_WRITE)&&
+			   mm_copy_from_user(mm,bounce,value,size)!=0){r=EFAULT;break;}
+			r=file_ioctl(fo,action,(uint64_t)(uintptr_t)bounce);
+			if(r==0&&(direction&_IOC_READ)&&
+			   mm_copy_to_user(mm,value,bounce,size)!=0)r=EFAULT;
+			break;
 	}
+	free(bounce);
 	file_unref(fo);
 	return r==0?0:-r;
 }

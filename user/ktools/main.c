@@ -1,0 +1,44 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Device administration applets in one static executable.
+ */
+
+#include"ktools.h"
+
+const char*ktool_name="ktools";
+
+static const ktool_applet applets[]={
+	{NULL,NULL},
+};
+
+static void list_applets(void){
+	size_t i;
+	for(i=0;applets[i].name;i++)
+		printf("%s%s",applets[i].name,applets[i+1].name?" ":"\n");
+	if(!i)putchar('\n');
+}
+
+static void usage(void){
+	puts("Usage: ktools APPLET [ARGUMENT...]\n"
+	     "       ktools --list");
+}
+
+int main(int argc,char**argv){
+	const char*name=ktool_basename(argv[0]);
+	size_t i;
+	if(!strcmp(name,"ktools")){
+		if(argc==2&&!strcmp(argv[1],"--list")){list_applets();return 0;}
+		if(argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
+			usage();return 0;
+		}
+		if(argc<2){usage();return 1;}
+		name=argv[1],argv++,argc--;
+	}
+	ktool_name=name;
+	for(i=0;applets[i].name;i++)if(!strcmp(name,applets[i].name))
+		return applets[i].fn(argc,argv);
+	ktool_error("unknown applet '%s'",name);
+	return 127;
+}

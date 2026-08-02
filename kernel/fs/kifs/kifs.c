@@ -37,6 +37,8 @@ extern const char fs_kifs_object_init_data[];
 extern const uint64_t fs_kifs_object_init_len;
 extern const char fs_kifs_object_ktest_data[];
 extern const uint64_t fs_kifs_object_ktest_len;
+extern const char fs_kifs_object_ktools_data[];
+extern const uint64_t fs_kifs_object_ktools_len;
 extern const char fs_kifs_object_sh_data[];
 extern const uint64_t fs_kifs_object_sh_len;
 extern const char fs_kifs_object_toolbox_data[];
@@ -70,6 +72,7 @@ static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
+	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
 	{"/bin/sh",      FILE_NORMAL, fs_kifs_object_sh_data,   &fs_kifs_object_sh_len,   KIFS_EXEC_MODE},
 	{"/bin/toolbox", FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
 	KIFS_TOOL("arch"),
@@ -200,6 +203,19 @@ static int kifs_close(file*fo){
 	return 0;
 }
 
+static int kifs_readlink(file*fo,char*target,size_t len,size_t*used){
+	const kifs_node*node;
+	size_t size;
+	if(unlikely(!fo||!target||!used))RET(EINVAL);
+	if(unlikely(!(node=fo->userdata)))RET(EBADF);
+	if(unlikely(node->type!=FILE_SYMLINK))RET(EINVAL);
+	size=node_size(node);
+	if(unlikely(size>len))RET(ENAMETOOLONG);
+	memcpy(target,node->data,size);
+	*used=size;
+	return 0;
+}
+
 static int kifs_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	size_t size,left;
 	const kifs_node*node;
@@ -270,6 +286,7 @@ static fs_driver kifs_driver={
 	.name="kifs",
 	.sign=0,
 	.fs_open=kifs_open,
+	.fs_readlink=kifs_readlink,
 	.fs_close=kifs_close,
 	.fs_read=kifs_read,
 	.fs_readdir=kifs_readdir,
