@@ -23,6 +23,7 @@
 #include<sys/stat.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
+#include<linux/gpio.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -70,6 +71,7 @@ extern char**environ;
 #define O_EXCL      00000200
 #define O_TRUNC     00001000
 #define O_APPEND    00002000
+#define O_NONBLOCK  00004000
 #define O_DIRECTORY 00200000
 #define O_NOFOLLOW  00400000
 #define O_CLOEXEC   02000000
@@ -1682,6 +1684,254 @@ static void test_i2c_dev(void){
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 }
 
+static void test_gpio_dev(void){
+	struct gpiochip_info chip;
+	struct gpio_v2_line_info info;
+	struct gpio_v2_line_info_changed changed[3];
+	struct gpio_v2_line_request request;
+	struct gpio_v2_line_values values;
+	struct gpio_v2_line_config config;
+	struct gpioline_info oldinfo;
+	struct gpiohandle_request legacy;
+	struct gpiohandle_data oldvalues;
+	struct gpioevent_request event_request;
+	struct gpioevent_data event_data;
+	char path[32];
+	intn_t fd=-1,idle_fd,r;
+	uint32_t unwatch;
+	unsigned line=0,second=0,i;
+	bool found=false,found_second=false;
+	for(i=0;i<16;i++){
+		snprintf(path,sizeof(path),"/dev/gpiochip%u",i);
+		fd=do_open(path,O_RDWR);
+		if(fd<0)continue;
+		memset(&chip,0,sizeof(chip));
+		if(syscall(SYS_IOCTL,fd,GPIO_GET_CHIPINFO_IOCTL,(uintn_t)&chip,0,0,0)==0&&
+		   chip.lines)break;
+		syscall(SYS_CLOSE,fd,0,0,0,0,0),fd=-1;
+	}
+	if(fd<0){printf("  skip: no GPIO character device on this boot\n");return;}
+	check(chip.name[0]&&chip.lines>0,"GPIO_GET_CHIPINFO_IOCTL reports a Linux gpiochip");
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_CHIPINFO_IOCTL,1,0,0,0)==-EFAULT,
+		"GPIO chip info rejects an invalid user pointer");
+	for(i=0;i<chip.lines;i++){
+		memset(&info,0,sizeof(info)),info.offset=i;
+		if(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_IOCTL,(uintn_t)&info,0,0,0)==0&&
+		   !(info.flags&GPIO_V2_LINE_FLAG_USED)){line=i,found=true;break;}
+	}
+	check(found,"gpiochip exposes an unused line for ABI tests");
+	if(!found){syscall(SYS_CLOSE,fd,0,0,0,0,0);return;}
+	for(i=0;i<chip.lines;i++){
+		if(i==line)continue;
+		memset(&info,0,sizeof(info)),info.offset=i;
+		if(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_IOCTL,(uintn_t)&info,0,0,0)==0&&
+		   !(info.flags&GPIO_V2_LINE_FLAG_USED)){second=i,found_second=true;break;}
+	}
+	idle_fd=do_open(path,O_RDWR|O_NONBLOCK);
+	check(idle_fd>=0&&syscall(SYS_READ,idle_fd,(uintn_t)&changed[0],
+		sizeof(changed[0]),0,0,0)==-EAGAIN,
+		"an idle nonblocking gpiochip watch read returns EAGAIN");
+	if(idle_fd>=0)syscall(SYS_CLOSE,idle_fd,0,0,0,0,0);
+	memset(&info,0,sizeof(info)),info.offset=line,info.padding[0]=1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_IOCTL,
+		(uintn_t)&info,0,0,0)==-EINVAL,"GPIO v2 line info validates reserved fields");
+	check(syscall(SYS_IOCTL,fd,0xffff,(uintn_t)&info,0,0,0)==-EINVAL,
+		"an unknown GPIO chip ioctl is rejected");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1,request.padding[0]=1,request.fd=-1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==-EINVAL,
+		"GPIO v2 validates reserved request fields");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1,request.config.flags=GPIO_V2_LINE_FLAG_OUTPUT;
+	request.config.attrs[0].mask=1,request.fd=-1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==-EINVAL,
+		"GPIO v2 validates unused configuration attributes");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1,request.config.flags=GPIO_V2_LINE_FLAG_OUTPUT;
+	request.config.num_attrs=1;
+	request.config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
+	request.config.attrs[0].attr.debounce_period_us=1000;
+	request.config.attrs[0].mask=1,request.fd=-1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==-EINVAL,
+		"GPIO v2 debounce requires explicit input mode");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1,request.fd=-1;
+	request.config.flags=GPIO_V2_LINE_FLAG_INPUT|
+		GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME|GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==-EOPNOTSUPP,
+		"GPIO v2 reports unsupported HTE before clock conflicts");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.offsets[1]=line,request.num_lines=2;
+	request.config.flags=GPIO_V2_LINE_FLAG_OUTPUT,request.fd=-1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==-EBUSY,
+		"GPIO v2 rejects duplicate offsets");
+	if(found_second){
+		memset(&request,0,sizeof(request));
+		request.offsets[0]=line,request.offsets[1]=second,request.num_lines=2;
+		request.config.flags=GPIO_V2_LINE_FLAG_OUTPUT,request.config.num_attrs=2;
+		request.config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_FLAGS;
+		request.config.attrs[0].attr.flags=GPIO_V2_LINE_FLAG_INPUT;
+		request.config.attrs[0].mask=2;
+		request.config.attrs[1].attr.id=GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+		request.config.attrs[1].attr.values=1,request.config.attrs[1].mask=1;
+		request.fd=-1;
+		check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,
+			(uintn_t)&request,0,0,0)==0&&request.fd>=0,
+			"GPIO v2 creates a mixed-direction line request");
+		if(request.fd>=0){
+			memset(&values,0,sizeof(values)),values.mask=3;
+			check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_VALUES_IOCTL,
+				(uintn_t)&values,0,0,0)==-EPERM,
+				"GPIO v2 rejects a write mask containing an input line");
+			memset(&values,0,sizeof(values)),values.mask=1;
+			check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,
+				(uintn_t)&values,0,0,0)==0&&values.bits==1,
+				"a rejected mixed-direction write changes no output lines");
+			syscall(SYS_CLOSE,request.fd,0,0,0,0,0);
+		}
+	}
+	memset(&info,0,sizeof(info)),info.offset=line;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_WATCH_IOCTL,
+		(uintn_t)&info,0,0,0)==0,"watch GPIO v2 line information");
+	memset(&oldinfo,0,sizeof(oldinfo)),oldinfo.line_offset=line;
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_LINEINFO_WATCH_IOCTL,
+		(uintn_t)&oldinfo,0,0,0)==-EPERM,"a GPIO watch fd cannot mix ABI versions");
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1;
+	request.config.flags=GPIO_V2_LINE_FLAG_OUTPUT;
+	request.event_buffer_size=UINT32_MAX,request.fd=-1;
+	request.config.num_attrs=1;
+	request.config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+	request.config.attrs[0].attr.values=1,request.config.attrs[0].mask=1;
+	strlcpy(request.consumer,"ktest-gpio",sizeof(request.consumer));
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==0&&
+		request.fd>=0,"GPIO_V2_GET_LINE_IOCTL returns a request fd");
+	if(request.fd>=0){
+		check(syscall(SYS_FCNTL,request.fd,F_GETFD,0,0,0,0)==FD_CLOEXEC&&
+			(syscall(SYS_FCNTL,request.fd,F_GETFL,0,0,0,0)&3)==O_RDONLY,
+			"a GPIO v2 request fd is read only and close on exec");
+		memset(&oldvalues,0,sizeof(oldvalues));
+		check(syscall(SYS_IOCTL,request.fd,GPIOHANDLE_GET_LINE_VALUES_IOCTL,
+			(uintn_t)&oldvalues,0,0,0)==-EINVAL,"a GPIO v2 fd rejects v1 ioctls");
+		memset(&values,0,sizeof(values));
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==-EINVAL,"GPIO v2 rejects an empty values mask");
+		values.bits=UINT64_MAX,values.mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==0&&values.bits==1,
+			"GPIO v2 GET_VALUES clears bits outside the selected mask");
+		values.bits=0,values.mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==0,"write a GPIO v2 output value");
+		memset(&info,0,sizeof(info)),info.offset=line;
+		check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_IOCTL,(uintn_t)&info,0,0,0)==0&&
+			(info.flags&GPIO_V2_LINE_FLAG_USED)&&(info.flags&GPIO_V2_LINE_FLAG_OUTPUT)&&
+			!strcmp(info.consumer,"ktest-gpio"),"line info reflects the active request");
+		memset(&config,0,sizeof(config)),config.flags=GPIO_V2_LINE_FLAG_INPUT;
+		config.attrs[0].mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_CONFIG_IOCTL,
+			(uintn_t)&config,0,0,0)==-EINVAL,"GPIO v2 SET_CONFIG validates unused attributes");
+		memset(&config,0,sizeof(config)),config.flags=GPIO_V2_LINE_FLAG_OUTPUT;
+		config.num_attrs=1,config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
+		config.attrs[0].attr.debounce_period_us=1000,config.attrs[0].mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_CONFIG_IOCTL,
+			(uintn_t)&config,0,0,0)==-EINVAL,"GPIO v2 SET_CONFIG rejects output debounce");
+		memset(&config,0,sizeof(config)),config.num_attrs=1;
+		config.attrs[0].attr.id=UINT32_MAX,config.attrs[0].attr.flags=UINT64_MAX;
+		config.attrs[0].mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_CONFIG_IOCTL,
+			(uintn_t)&config,0,0,0)==0,"GPIO v2 ignores unknown configuration attributes");
+		memset(&config,0,sizeof(config));
+		config.flags=GPIO_V2_LINE_FLAG_INPUT,config.num_attrs=1;
+		config.attrs[0].attr.id=GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
+		config.attrs[0].attr.debounce_period_us=1000,config.attrs[0].mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_CONFIG_IOCTL,
+			(uintn_t)&config,0,0,0)==0,"reconfigure a GPIO v2 request with debounce");
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==-EPERM,"an input request rejects value writes");
+		memset(&info,0,sizeof(info)),info.offset=line;
+		check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINEINFO_IOCTL,(uintn_t)&info,0,0,0)==0&&
+			info.num_attrs==1&&info.attrs[0].id==GPIO_V2_LINE_ATTR_ID_DEBOUNCE&&
+			info.attrs[0].debounce_period_us==1000,"GPIO line info reports debounce state");
+		check(syscall(SYS_IOCTL,request.fd,0xffff,(uintn_t)&values,0,0,0)==-EINVAL,
+			"an unknown GPIO request ioctl is rejected");
+		syscall(SYS_CLOSE,request.fd,0,0,0,0,0);
+		request.fd=-1;
+		memset(changed,0,sizeof(changed));
+		r=syscall(SYS_READ,fd,(uintn_t)changed,sizeof(changed),0,0,0);
+		check(r==(intn_t)sizeof(changed)&&changed[0].info.offset==line&&
+			changed[0].event_type==GPIO_V2_LINE_CHANGED_REQUESTED&&
+			(changed[0].info.flags&GPIO_V2_LINE_FLAG_OUTPUT)&&
+			changed[1].event_type==GPIO_V2_LINE_CHANGED_CONFIG&&
+			(changed[1].info.flags&GPIO_V2_LINE_FLAG_INPUT)&&changed[1].info.num_attrs==1&&
+			changed[1].info.attrs[0].debounce_period_us==1000&&
+			changed[2].event_type==GPIO_V2_LINE_CHANGED_RELEASED&&
+			!(changed[2].info.flags&GPIO_V2_LINE_FLAG_USED),
+			"GPIO watch batches requested, configured and released events in order");
+	}
+	unwatch=line;
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_LINEINFO_UNWATCH_IOCTL,
+		(uintn_t)&unwatch,0,0,0)==0,"unwatch a GPIO line");
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_LINEINFO_UNWATCH_IOCTL,
+		(uintn_t)&unwatch,0,0,0)==-EBUSY,"GPIO rejects an unwatched line");
+	memset(&legacy,0,sizeof(legacy));
+	legacy.lineoffsets[0]=line,legacy.lines=1;
+	legacy.flags=GPIOHANDLE_REQUEST_OUTPUT,legacy.default_values[0]=1;
+	legacy.fd=-1;
+	strlcpy(legacy.consumer_label,"ktest-v1",sizeof(legacy.consumer_label));
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_LINEHANDLE_IOCTL,(uintn_t)&legacy,0,0,0)==0&&
+		legacy.fd>=0,"legacy GPIO_GET_LINEHANDLE_IOCTL returns a request fd");
+	if(legacy.fd>=0){
+		memset(&oldvalues,0,sizeof(oldvalues));
+		r=syscall(SYS_IOCTL,legacy.fd,GPIOHANDLE_GET_LINE_VALUES_IOCTL,
+			(uintn_t)&oldvalues,0,0,0);
+		check(r==0&&oldvalues.values[0]==1,
+			"legacy GPIO handle reads values");
+		check(syscall(SYS_FCNTL,legacy.fd,F_GETFD,0,0,0,0)==FD_CLOEXEC&&
+			(syscall(SYS_FCNTL,legacy.fd,F_GETFL,0,0,0,0)&3)==O_RDONLY,
+			"a legacy GPIO handle fd is read only and close on exec");
+		memset(&values,0,sizeof(values)),values.mask=1;
+		check(syscall(SYS_IOCTL,legacy.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==-EINVAL,"a legacy GPIO fd rejects v2 ioctls");
+		syscall(SYS_CLOSE,legacy.fd,0,0,0,0,0);
+	}
+	memset(&request,0,sizeof(request));
+	request.offsets[0]=line,request.num_lines=1,request.fd=-1;
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,(uintn_t)&request,0,0,0)==0&&
+		request.fd>=0,"GPIO v2 can request an existing line direction as-is");
+	if(request.fd>=0){
+		memset(&values,0,sizeof(values)),values.mask=1;
+		check(syscall(SYS_IOCTL,request.fd,GPIO_V2_LINE_SET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==0,"an as-is output request accepts value writes");
+		syscall(SYS_CLOSE,request.fd,0,0,0,0,0);
+	}
+	memset(&event_request,0,sizeof(event_request));
+	event_request.lineoffset=line,event_request.handleflags=GPIOHANDLE_REQUEST_INPUT;
+	event_request.eventflags=GPIOEVENT_REQUEST_BOTH_EDGES,event_request.fd=-1;
+	strlcpy(event_request.consumer_label,"ktest-event",sizeof(event_request.consumer_label));
+	check(syscall(SYS_IOCTL,fd,GPIO_GET_LINEEVENT_IOCTL,
+		(uintn_t)&event_request,0,0,0)==0&&event_request.fd>=0,
+		"legacy GPIO_GET_LINEEVENT_IOCTL returns an event fd");
+	if(event_request.fd>=0){
+		check(syscall(SYS_FCNTL,event_request.fd,F_GETFD,0,0,0,0)==FD_CLOEXEC&&
+			(syscall(SYS_FCNTL,event_request.fd,F_GETFL,0,0,0,0)&3)==O_RDONLY,
+			"a legacy GPIO event fd is read only and close on exec");
+		memset(&oldvalues,0,sizeof(oldvalues));
+		check(syscall(SYS_IOCTL,event_request.fd,GPIOHANDLE_GET_LINE_VALUES_IOCTL,
+			(uintn_t)&oldvalues,0,0,0)==0,"a legacy GPIO event fd reads its input");
+		check(syscall(SYS_IOCTL,event_request.fd,GPIOHANDLE_SET_LINE_VALUES_IOCTL,
+			(uintn_t)&oldvalues,0,0,0)==-EINVAL,"a legacy GPIO event fd rejects writes");
+		check(syscall(SYS_IOCTL,event_request.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,
+			(uintn_t)&values,0,0,0)==-EINVAL,"a legacy GPIO event fd rejects v2 ioctls");
+		check(syscall(SYS_READ,event_request.fd,(uintn_t)&event_data,
+			sizeof(event_data)-1,0,0,0)==-EINVAL,"a legacy GPIO event read requires one record");
+		syscall(SYS_CLOSE,event_request.fd,0,0,0,0,0);
+	}
+	check(syscall(SYS_IOCTL,fd,GPIO_V2_GET_LINE_IOCTL,1,0,0,0)==-EFAULT,
+		"GPIO v2 rejects an invalid request pointer");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+}
+
 static void test_shell_toolbox(void){
 	static const char script[]=
 		"set -- alpha \"two words\"; "
@@ -2032,6 +2282,7 @@ int main(int argc,char**argv){
 	test_getdents();
 	test_linux_devices();
 	test_i2c_dev();
+	test_gpio_dev();
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
