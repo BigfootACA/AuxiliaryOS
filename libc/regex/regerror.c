@@ -1,7 +1,6 @@
-#include <string.h>
 #include <regex.h>
+#include <string.h>
 #include <stdio.h>
-#include "locale_impl.h"
 
 /* Error message strings for error codes listed in `regex.h'.  This list
    needs to be in sync with the codes listed there, naturally. */
@@ -30,8 +29,8 @@ static const char messages[] = {
 size_t regerror(int e, const regex_t *restrict preg, char *restrict buf, size_t size)
 {
 	const char *s;
+	(void)preg;
 	for (s=messages; e && *s; e--, s+=strlen(s)+1);
 	if (!*s) s++;
-	s = LCTRANS_CUR(s);
 	return 1+snprintf(buf, size, "%s", s);
 }

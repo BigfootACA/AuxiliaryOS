@@ -25,6 +25,8 @@ extern "C"{
 #define USHORT_MAX         0xffff
 #define UINT_MAX           U(0xffffffff)
 #define ULONG_LONG_MAX     ULL(0xffffffffffffffff)
+#define CHARCLASS_NAME_MAX 14
+#define RE_DUP_MAX         255
 #define SIZE_1KB   (ULL(1024))
 #define SIZE_2KB   (2    * SIZE_1KB)
 #define SIZE_4KB   (4    * SIZE_1KB)

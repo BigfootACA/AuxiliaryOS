@@ -191,8 +191,8 @@ typedef struct tre_mem_struct {
 #define tre_mem_alloc_impl __tre_mem_alloc_impl
 #define tre_mem_destroy    __tre_mem_destroy
 
-hidden tre_mem_t tre_mem_new_impl(int provided, void *provided_block);
-hidden void *tre_mem_alloc_impl(tre_mem_t mem, int provided, void *provided_block,
+cdecl_attr_hidden tre_mem_t tre_mem_new_impl(int provided, void *provided_block);
+cdecl_attr_hidden void *tre_mem_alloc_impl(tre_mem_t mem, int provided, void *provided_block,
                                 int zero, size_t size);
 
 /* Returns a new memory allocator or NULL if out of memory. */
@@ -222,10 +222,9 @@ hidden void *tre_mem_alloc_impl(tre_mem_t mem, int provided, void *provided_bloc
 
 
 /* Frees the memory allocator and all memory allocated with it. */
-hidden void tre_mem_destroy(tre_mem_t mem);
+cdecl_attr_hidden void tre_mem_destroy(tre_mem_t mem);
 
 #define xmalloc malloc
 #define xcalloc calloc
 #define xfree free
 #define xrealloc realloc
-

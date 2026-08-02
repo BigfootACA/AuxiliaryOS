@@ -29,14 +29,13 @@
 
 */
 
-#include <stdlib.h>
-#include <string.h>
+#include <regex.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <stdlib.h>
+#include <string.h>
 #include <limits.h>
 #include <stdint.h>
-
-#include <regex.h>
 
 #include "tre.h"
 

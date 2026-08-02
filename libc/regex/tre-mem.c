@@ -36,10 +36,9 @@
   allocators, though.
 */
 
+#include "tre.h"
 #include <stdlib.h>
 #include <string.h>
-
-#include "tre.h"
 
 /*
   This memory allocator is for allocating small memory blocks efficiently

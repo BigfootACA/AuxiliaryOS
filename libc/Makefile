@@ -5,6 +5,7 @@ include $(TOPDIR)/libc/extend/Makefile
 include $(TOPDIR)/libc/memory/Makefile
 include $(TOPDIR)/libc/multibyte/Makefile
 include $(TOPDIR)/libc/print/Makefile
+include $(TOPDIR)/libc/regex/Makefile
 include $(TOPDIR)/libc/string/Makefile
 target-libc += $(O)/libc/implement.c.o
 $(O)/libc/builtin.a: $(target-libc)

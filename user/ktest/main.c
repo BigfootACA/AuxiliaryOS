@@ -21,6 +21,7 @@
 #include<limits.h>
 #include<errno.h>
 #include<getopt.h>
+#include<regex.h>
 #include<sys/stat.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
@@ -304,6 +305,62 @@ static void test_getopt(void){
 	check(ok,"getopt_long_only accepts long names and falls back to short options");
 
 	optind=1,opterr=1,optreset=0,optarg=NULL,optopt=0;
+}
+
+static void test_regex(void){
+	regex_t expression={0};
+	regmatch_t matches[3];
+	char message[64];
+	int result;
+	result=regcomp(&expression,"^\\(ab\\)\\1$",0);
+	check(
+		result==REG_OK&&expression.re_nsub==1&&
+		regexec(&expression,"abab",2,matches,0)==REG_OK&&
+		matches[0].rm_so==0&&matches[0].rm_eo==4&&
+		matches[1].rm_so==0&&matches[1].rm_eo==2,
+		"POSIX basic regex supports groups and back references"
+	);
+	if(result==REG_OK)regfree(&expression);
+	memzero(&expression,sizeof(expression));
+	result=regcomp(
+		&expression,"^([[:alpha:]]+)-([[:digit:]]{2})$",
+		REG_EXTENDED|REG_ICASE
+	);
+	check(
+		result==REG_OK&&expression.re_nsub==2&&
+		regexec(&expression,"Ab-42",3,matches,0)==REG_OK&&
+		matches[1].rm_so==0&&matches[1].rm_eo==2&&
+		matches[2].rm_so==3&&matches[2].rm_eo==5,
+		"POSIX extended regex supports classes, intervals and submatches"
+	);
+	check(
+		result==REG_OK&&regexec(&expression,"Ab-4",0,NULL,0)==REG_NOMATCH,
+		"POSIX regex reports a nonmatching string"
+	);
+	if(result==REG_OK)regfree(&expression);
+	memzero(&expression,sizeof(expression));
+	result=regcomp(&expression,"^two$",REG_EXTENDED|REG_NEWLINE);
+	check(
+		result==REG_OK&&regexec(&expression,"one\ntwo\nthree",1,matches,0)==REG_OK&&
+		matches[0].rm_so==4&&matches[0].rm_eo==7,
+		"REG_NEWLINE anchors match individual lines"
+	);
+	if(result==REG_OK)regfree(&expression);
+	memzero(&expression,sizeof(expression));
+	result=regcomp(&expression,"^word$",0);
+	check(
+		result==REG_OK&&regexec(&expression,"word",0,NULL,REG_NOTBOL)==REG_NOMATCH,
+		"REG_NOTBOL suppresses a beginning-of-line match"
+	);
+	if(result==REG_OK)regfree(&expression);
+	memzero(&expression,sizeof(expression));
+	result=regcomp(&expression,"[",REG_EXTENDED);
+	memzero(message,sizeof(message));
+	check(
+		result==REG_EBRACK&&regerror(result,&expression,message,sizeof(message))>1&&
+		strstr(message,"Missing ']'")!=NULL,
+		"invalid regex syntax returns a descriptive POSIX error"
+	);
 }
 
 static void test_clock(void){
@@ -4217,6 +4274,7 @@ int main(int argc,char**argv){
 	printf("ktest: userspace is running\n");
 	test_basic();
 	test_getopt();
+	test_regex();
 	test_clock();
 	test_write();
 	test_ident();

@@ -29,9 +29,10 @@
 
 */
 
-#include <string.h>
-#include <stdlib.h>
 #include <regex.h>
+#include <string.h>
+#include <wchar.h>
+#include <stdlib.h>
 #include <limits.h>
 #include <stdint.h>
 #include <ctype.h>
@@ -435,13 +436,19 @@ static const char *tre_expand_macro(const char *s)
 	return tre_macros[i].expansion;
 }
 
-static int
-tre_compare_lit(const void *a, const void *b)
+static void
+tre_sort_literals(tre_literal_t **literals, int count)
 {
-	const tre_literal_t *const *la = a;
-	const tre_literal_t *const *lb = b;
-	/* assumes the range of valid code_min is < INT_MAX */
-	return la[0]->code_min - lb[0]->code_min;
+	int i;
+	for (i = 1; i < count; i++) {
+		tre_literal_t *literal = literals[i];
+		int at = i;
+		while (at > 0 && literals[at - 1]->code_min > literal->code_min) {
+			literals[at] = literals[at - 1];
+			at--;
+		}
+		literals[at] = literal;
+	}
 }
 
 struct literals {
@@ -651,7 +658,7 @@ static reg_errcode_t parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 			lit->position = -1;
 		}
 		/* Sort the array if we need to negate it. */
-		qsort(ls.a, ls.len, sizeof *ls.a, tre_compare_lit);
+		tre_sort_literals(ls.a, ls.len);
 		/* extra lit for the last negated range */
 		lit = tre_new_lit(&ls);
 		if (!lit) {
@@ -852,6 +859,7 @@ static reg_errcode_t parse_atom(tre_parse_ctx_t *ctx, const char *s)
 			/* reject repetitions after empty expression in BRE */
 			if (!ere)
 				return REG_BADRPT;
+			__attribute__((fallthrough));
 		case '|':
 			/* extension: treat \| as alternation in BRE */
 			if (!ere) {
@@ -909,9 +917,11 @@ static reg_errcode_t parse_atom(tre_parse_ctx_t *ctx, const char *s)
 		/* reject repetitions after empty expression in ERE */
 		if (ere)
 			return REG_BADRPT;
+		__attribute__((fallthrough));
 	case '|':
 		if (!ere)
 			goto parse_literal;
+		__attribute__((fallthrough));
 	case 0:
 		node = tre_ast_new_literal(ctx->mem, EMPTY, -1, -1);
 		break;
