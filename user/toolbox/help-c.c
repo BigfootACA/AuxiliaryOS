@@ -32,10 +32,12 @@ const toolbox_help toolbox_help_c[]={
 		"  -h                      display this help and exit\n",
 		"With no FILE, or when FILE is -, read standard input."
 	},{
-		"rm","[-fRr] FILE...","Remove files or directory trees.",
+		"rm","[OPTION]... FILE...","Remove files or directory trees.",
 		"  -f, --force               ignore nonexistent files and missing operands\n"
-		"  -r, -R, --recursive       remove directories and their contents\n",
-		NULL
+		"  -r, -R, --recursive       remove directories and their contents\n"
+		"      --preserve-root       refuse to remove / recursively; this is the default\n"
+		"      --no-preserve-root    do not treat / specially\n",
+		"Options may appear before or after FILE operands."
 	},{
 		"rmdir","[OPTION]... DIRECTORY...","Remove empty directories.",
 		"      --ignore-fail-on-non-empty  ignore failures caused by nonempty directories\n"

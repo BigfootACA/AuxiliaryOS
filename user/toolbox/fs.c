@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 typedef struct cat_options{
 	bool number,number_nonblank,squeeze_blank;
@@ -170,23 +171,48 @@ int remove_tree(const char*path,bool recursive){
 	return rmdir(path);
 }
 
+static int recursive_root_operand(const char*path){
+	struct stat st;
+	char*resolved=NULL;
+	size_t length=0;
+	bool root=false;
+	if(lstat(path,&st)<0||!S_ISDIR(st.st_mode))return 0;
+	if(canonicalize_existing_path(path,&resolved,&length)<0)return -1;
+	root=length==1&&resolved[0]=='/';
+	free(resolved);
+	return root;
+}
+
 int rm_main(int argc,char**argv){
-	bool recursive=false,force=false;
-	int i=1,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='r'||argv[i][j]=='R')recursive=true;
-			else if(argv[i][j]=='f')force=true;
-			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
-		}
-		i++;
+	static const struct option long_options[]={
+		{"preserve-root",no_argument,NULL,1},
+		{"no-preserve-root",no_argument,NULL,2},
+		{NULL,0,NULL,0},
+	};
+	bool recursive=false,force=false,preserve_root=true;
+	int option,status=0;
+	optind=0;
+	while((option=getopt_long(argc,argv,"fRr",long_options,NULL))!=-1)switch(option){
+		case 'f':force=true;break;
+		case 'R':case 'r':recursive=true;break;
+		case 1:preserve_root=true;break;
+		case 2:preserve_root=false;break;
+		default:return 1;
 	}
-	if(i==argc){if(force)return 0;error_msg("missing operand");return 1;}
-	for(;i<argc;i++)if(remove_tree(argv[i],recursive)<0){
+	if(optind==argc){if(force)return 0;error_msg("missing operand");return 1;}
+	for(;optind<argc;optind++){
+		if(recursive&&preserve_root){
+			int root=recursive_root_operand(argv[optind]);
+			if(root<0){perror_msg(argv[optind]);status=1;continue;}
+			if(root){
+				error_msg("refusing to remove '/' recursively");
+				status=1;
+				continue;
+			}
+		}
+		if(remove_tree(argv[optind],recursive)==0)continue;
 		if(force&&errno==ENOENT)continue;
-		perror_msg(argv[i]);status=1;
+		perror_msg(argv[optind]);status=1;
 	}
 	return status;
 }

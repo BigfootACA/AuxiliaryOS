@@ -62,6 +62,7 @@ bool unicode_space(uint32_t codepoint);
 bool option_end(const char*arg);
 int join_path(char*out,size_t size,const char*dir,const char*name);
 int destination_path(char*out,size_t size,const char*src,const char*dst);
+int canonicalize_existing_path(const char*path,char**output,size_t*output_length);
 int remove_tree(const char*path,bool recursive);
 const char*env_get(char*const envp[],const char*name);
 int execvpe_env(const char*file,char*const argv[],char*const envp[]);

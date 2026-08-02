@@ -2420,6 +2420,52 @@ static void test_toolbox_unlink_options(void){
 	);
 }
 
+static void test_toolbox_rm_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-rm; mkdir -p /tmp/tbox-rm/tree/sub || exit 1; "
+		"touch /tmp/tbox-rm/first /tmp/tbox-rm/tree/sub/file || exit 2; "
+		"rm /tmp/tbox-rm/first --force || exit 3; "
+		"[ ! -e /tmp/tbox-rm/first ] || exit 4; "
+		"rm /tmp/tbox-rm/tree --recursive --preserve-root || exit 5; "
+		"[ ! -e /tmp/tbox-rm/tree ] || exit 6; "
+		"mkdir -p /tmp/tbox-rm/unprotected/sub || exit 7; "
+		"rm --no-preserve-root /tmp/tbox-rm/unprotected -r || exit 8; "
+		"[ ! -e /tmp/tbox-rm/unprotected ] || exit 9; "
+		"touch /tmp/tbox-rm/-dash || exit 10; "
+		"rm -- /tmp/tbox-rm/-dash || exit 11; "
+		"rm /tmp/tbox-rm/missing --force || exit 12; "
+		"touch /tmp/tbox-rm/kept || exit 13; "
+		"rm --preserve-root=all /tmp/tbox-rm/kept >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/kept ] || exit 14; "
+		"readlink -e /tmp/.. > /tmp/tbox-rm/root || exit 15; "
+		"printf '/\\n' > /tmp/tbox-rm/root.expected; "
+		"cmp -s /tmp/tbox-rm/root /tmp/tbox-rm/root.expected || exit 16; "
+		"rm --help > /tmp/tbox-rm/help || exit 17; "
+		"grep -F -- '--preserve-root' /tmp/tbox-rm/help >/dev/null || exit 18; "
+		"grep -F 'Options may appear before or after' /tmp/tbox-rm/help >/dev/null || exit 19";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-rm",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the rm option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"rm root controls, option placement and end marker match host behavior");
+	if(n==pid&&status!=0)printf(
+		"rm option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_long_options_time(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox3; mkdir -p /tmp/tbox3 || exit 74; "
@@ -3535,6 +3581,7 @@ int main(int argc,char**argv){
 	test_toolbox_extended();
 	test_toolbox_mknod_options();
 	test_toolbox_unlink_options();
+	test_toolbox_rm_options();
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
 	test_toolbox_cmp_options();
