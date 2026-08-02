@@ -136,10 +136,12 @@ const toolbox_help toolbox_help_b[]={
 		"Defaults are style t, first number 1, increment 1, width 6, and a tab\n"
 		"separator. Numbers are nonnegative and at most INT_MAX; width is 1..1000."
 	},{
-		"nohup","COMMAND [ARGUMENT]...",
+		"nohup","[--] COMMAND [ARGUMENT]...",
 		"Run a command with hangups ignored.",NULL,
 		"Terminal input uses /dev/null. Terminal output is appended to nohup.out or\n"
-		"$HOME/nohup.out, and terminal standard error follows standard output."
+		"$HOME/nohup.out, and terminal standard error follows standard output.\n"
+		"Status is 125 for a nohup failure, 126 for an unexecutable command, and 127\n"
+		"when COMMAND is not found; otherwise COMMAND's status is returned."
 	},{
 		"paste","[OPTION]... [FILE]...",
 		"Merge corresponding or serial input lines.",

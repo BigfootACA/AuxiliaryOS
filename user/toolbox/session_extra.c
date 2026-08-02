@@ -80,12 +80,17 @@ static int redirect_stdout(void){
 
 int nohup_main(int argc,char**argv){
 	bool stderr_tty;
-	if(argc<2){error_msg("usage: nohup PROG ARGS");return 127;}
+	int command=1;
+	if(command<argc&&option_end(argv[command]))command++;
+	if(command==argc){error_msg("missing operand");return 125;}
+	if(command==1&&argv[command][0]=='-'&&argv[command][1]){
+		error_msg("invalid option -- '%s'",argv[command]);return 125;
+	}
 	stderr_tty=isatty(2);
-	if(signal(SIGHUP,SIG_IGN)==SIG_ERR){perror_msg(NULL);return 1;}
-	if(isatty(0)&&redirect_stdin()<0)return 1;
-	if(isatty(1)&&redirect_stdout()<0)return 1;
-	if(stderr_tty&&dup2(1,2)<0){perror_msg(NULL);return 1;}
-	execvp(argv[1],argv+1);
-	return exec_status(argv[1]);
+	if(signal(SIGHUP,SIG_IGN)==SIG_ERR){perror_msg(NULL);return 125;}
+	if(isatty(0)&&redirect_stdin()<0)return 125;
+	if(isatty(1)&&redirect_stdout()<0)return 125;
+	if(stderr_tty&&dup2(1,2)<0){perror_msg(NULL);return 125;}
+	execvp(argv[command],argv+command);
+	return exec_status(argv[command]);
 }
