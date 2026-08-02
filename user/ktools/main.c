@@ -31,11 +31,15 @@ static const ktool_applet applets[]={
 	{"lsgpio",lsgpio_main},
 	{"lsmtd",lsmtd_main},
 	{"lspci",lspci_main},
+	{"lsusb",lsusb_main},
 	{"mtd_debug",mtd_debug_main},
 	{"mtdinfo",mtdinfo_main},
 	{"mtdpart",mtdpart_main},
 	{"pcilmr",pcilmr_main},
 	{"setpci",setpci_main},
+	{"usb-devices",usb_devices_main},
+	{"usbhid-dump",usbhid_dump_main},
+	{"usbreset",usbreset_main},
 	{NULL,NULL},
 };
 

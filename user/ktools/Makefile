@@ -24,5 +24,11 @@ target-user-ktools += $(O)/user/ktools/pci-common.c.o
 target-user-ktools += $(O)/user/ktools/lspci.c.o
 target-user-ktools += $(O)/user/ktools/setpci.c.o
 target-user-ktools += $(O)/user/ktools/pcilmr.c.o
+target-user-ktools += $(O)/user/ktools/usb-common.c.o
+target-user-ktools += $(O)/user/ktools/usb-lsusb.c.o
+target-user-ktools += $(O)/user/ktools/usb-devices.c.o
+target-user-ktools += $(O)/user/ktools/usbhid-dump.c.o
+target-user-ktools += $(O)/user/ktools/usbhid-stream.c.o
+target-user-ktools += $(O)/user/ktools/usbreset.c.o
 $(O)/user/ktools.elf: $(target-user-ktools)
 target-user += $(O)/user/ktools.stripped.elf
