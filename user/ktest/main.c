@@ -1373,6 +1373,8 @@ static void test_linux_devices(void){
 		memset(&old,0,sizeof(old));
 		memset(&ws,0,sizeof(ws));
 		check(syscall(SYS_IOCTL,fd,TCGETS,(uintn_t)&old,0,0,0)==0,"TCGETS reads console termios");
+		check(syscall(SYS_IOCTL,fd,TCGETS,1,0,0,0)==-EFAULT,
+			"TCGETS rejects an invalid user pointer");
 		new=old;
 		new.c_lflag^=ECHO;
 		check(syscall(SYS_IOCTL,fd,TCSETS,(uintn_t)&new,0,0,0)==0,"TCSETS updates console termios");

@@ -9,6 +9,7 @@
  */
 
 #include<kernel/block.h>
+#include<kernel/vma.h>
 
 static int disk_open(file*fo,void*data){
 	gendisk*d=data;
@@ -73,27 +74,26 @@ static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
 	return disk_io(fo,(void*)buff,len,done,true);
 }
 
-static int disk_ioctl(file*fo,uint64_t action,uint64_t value){
+static int disk_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm){
 	gendisk*d=fo?fo->private:NULL;
-	if(unlikely(!d))RET(EINVAL);
+	uint64_t size;
+	int setting;
+	if(unlikely(!d||!mm))RET(EINVAL);
 	switch(action){
 		case BLKROGET:
-			if(unlikely(!value))RET(EFAULT);
-			*(int*)(uintptr_t)value=d->read_only;
-			return 0;
+			setting=d->read_only;
+			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKROSET:
-			if(unlikely(!value))RET(EFAULT);
-			d->read_only=*(int*)(uintptr_t)value!=0;
+			if(mm_copy_from_user(mm,&setting,value,sizeof(setting))!=0)RET(EFAULT);
+			d->read_only=setting!=0;
 			return 0;
 		case BLKSSZGET:
-			if(unlikely(!value))RET(EFAULT);
-			*(int*)(uintptr_t)value=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-			return 0;
+			setting=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKGETSIZE64:
-			if(unlikely(!value))RET(EFAULT);
 			if(unlikely(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
-			*(uint64_t*)(uintptr_t)value=d->capacity*BLOCK_SECTOR_SIZE;
-			return 0;
+			size=d->capacity*BLOCK_SECTOR_SIZE;
+			return mm_copy_to_user(mm,value,&size,sizeof(size));
 		default:RET(ENOTTY);
 	}
 }

@@ -29,6 +29,7 @@ typedef struct fs_driver fs_driver;
 typedef struct file_operations file_operations;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
+struct mm_struct;
 
 // longest single path component, including the terminator
 #define FILE_NAME_MAX 256
@@ -83,7 +84,7 @@ struct file_operations{
 	int(*close)(file*fo);
 	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes);
-	int(*ioctl)(file*fo,uint64_t action,uint64_t value);
+	int(*ioctl)(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm);
 	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*truncate)(file*fo,size_t size);
 	int(*set_pos)(file*fo,off_t pos);
@@ -124,7 +125,7 @@ struct fs_driver{
 	int(*fs_map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes);
-	int(*fs_ioctl)(file*fo,uint64_t action,uint64_t value);
+	int(*fs_ioctl)(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm);
 	// name of entry number index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len);
 	// set the file length, growing with zeroes or discarding the tail
@@ -256,7 +257,7 @@ extern int file_remove(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
-extern int file_ioctl(file*fo,uint64_t action,uint64_t value);
+extern int file_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm);
 
 // kernel/fs/core/map.c: read a whole file into a new zero terminated buffer
 extern int file_read_all(file*fo,void**data,size_t*len);

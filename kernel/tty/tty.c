@@ -26,8 +26,9 @@
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
-#include<kernel/signal.h>
 #include<kernel/filesystem.h>
+#include<kernel/vma.h>
+#include<kernel/signal.h>
 #include<kernel/devtmpfs.h>
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
@@ -214,42 +215,49 @@ static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
 	return 0;
 }
 
-static int tty_ioctl(file*fo,uint64_t action,uint64_t value){
+static int tty_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm){
 	tty_port*port=fo?fo->private:NULL;
-	if(unlikely(!port))RET(EINVAL);
-	spinlock_lock(&port->lock);
+	struct termios termios;
+	struct winsize winsize;
+	pid_t pgrp;
+	if(unlikely(!port||!mm))RET(EINVAL);
 	switch(action){
 		case TCGETS:
-			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			memcpy((void*)(uintptr_t)value,&port->termios,sizeof(port->termios));
-			break;
+			spinlock_lock(&port->lock);
+			termios=port->termios;
+			spinlock_unlock(&port->lock);
+			return mm_copy_to_user(mm,value,&termios,sizeof(termios));
 		case TCSETS:case TCSETSW:case TCSETSF:
-			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			memcpy(&port->termios,(const void*)(uintptr_t)value,sizeof(port->termios));
-			break;
+			if(mm_copy_from_user(mm,&termios,value,sizeof(termios))!=0)RET(EFAULT);
+			spinlock_lock(&port->lock);
+			port->termios=termios;
+			spinlock_unlock(&port->lock);
+			return 0;
 		case TIOCGWINSZ:
-			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			memcpy((void*)(uintptr_t)value,&port->winsize,sizeof(port->winsize));
-			break;
+			spinlock_lock(&port->lock);
+			winsize=port->winsize;
+			spinlock_unlock(&port->lock);
+			return mm_copy_to_user(mm,value,&winsize,sizeof(winsize));
 		case TIOCSCTTY:
+			spinlock_lock(&port->lock);
 			if(task_current()&&!port->foreground)
 				port->foreground=task_current()->pgid;
-			break;
-		case TIOCSPGRP:
-			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			port->foreground=*(pid_t*)(uintptr_t)value;
-			if(port->foreground<=0){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			break;
-		case TIOCGPGRP:
-			if(!value){ spinlock_unlock(&port->lock);RET(EINVAL); }
-			*(pid_t*)(uintptr_t)value=port->foreground;
-			break;
-		default:
 			spinlock_unlock(&port->lock);
-			RET(ENOTTY);
+			return 0;
+		case TIOCSPGRP:
+			if(mm_copy_from_user(mm,&pgrp,value,sizeof(pgrp))!=0)RET(EFAULT);
+			if(pgrp<=0)RET(EINVAL);
+			spinlock_lock(&port->lock);
+			port->foreground=pgrp;
+			spinlock_unlock(&port->lock);
+			return 0;
+		case TIOCGPGRP:
+			spinlock_lock(&port->lock);
+			pgrp=port->foreground;
+			spinlock_unlock(&port->lock);
+			return mm_copy_to_user(mm,value,&pgrp,sizeof(pgrp));
+		default:RET(ENOTTY);
 	}
-	spinlock_unlock(&port->lock);
-	return 0;
 }
 
 static int tty_set_pos(file*fo,off_t pos){
