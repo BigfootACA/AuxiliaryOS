@@ -10,6 +10,19 @@
 #define GPIO_DRIVE_FLAGS (GPIO_V2_LINE_FLAG_OPEN_DRAIN|\
 	GPIO_V2_LINE_FLAG_OPEN_SOURCE)
 
+enum gpio_value_option{
+	GPIO_VALUE_BY_NAME=0x100,
+	GPIO_VALUE_NUMERIC,
+	GPIO_VALUE_UNQUOTED,
+	GPIO_VALUE_BANNER,
+};
+
+static bool gpio_offsets_unique(const uint32_t*offsets,unsigned count){
+	unsigned i,j;
+	for(i=0;i<count;i++)for(j=0;j<i;j++)if(offsets[i]==offsets[j])return false;
+	return true;
+}
+
 static void gpio_sleep(uint64_t usec){
 	while(usec){
 		unsigned part=usec>UINT_MAX?UINT_MAX:(unsigned)usec;
@@ -30,14 +43,37 @@ static bool gpio_bias_flag(const char*name,uint64_t*flags){
 
 static void get_usage(void){
 	puts("Usage: gpioget [OPTIONS] <line>...\n"
-	     "  -c, --chip CHIP       restrict scope to a chip\n"
+	     "\nRead values of GPIO lines.\n"
+	     "\nOptions:\n"
 	     "  -a, --as-is           leave line direction unchanged\n"
-	     "  -l, --active-low      treat lines as active low\n"
 	     "  -b, --bias BIAS       pull-up, pull-down or disabled\n"
+	     "      --by-name         always treat lines as names\n"
+	     "  -c, --chip CHIP       restrict scope to a chip\n"
 	     "  -C, --consumer NAME   set consumer name\n"
+	     "  -h, --help            display this help and exit\n"
+	     "  -l, --active-low      treat lines as active low\n"
 	     "  -p, --hold-period P   wait before reading\n"
-	     "      --numeric         print 0 or 1 values");
+	     "      --numeric         print 0 or 1 values\n"
+	     "  -s, --strict          require unique line names\n"
+	     "      --unquoted        do not quote line names\n"
+	     "  -v, --version         output version information and exit");
 }
+
+static const struct option get_options[]={
+	{"as-is",no_argument,NULL,'a'},
+	{"bias",required_argument,NULL,'b'},
+	{"by-name",no_argument,NULL,GPIO_VALUE_BY_NAME},
+	{"chip",required_argument,NULL,'c'},
+	{"consumer",required_argument,NULL,'C'},
+	{"help",no_argument,NULL,'h'},
+	{"active-low",no_argument,NULL,'l'},
+	{"hold-period",required_argument,NULL,'p'},
+	{"numeric",no_argument,NULL,GPIO_VALUE_NUMERIC},
+	{"strict",no_argument,NULL,'s'},
+	{"unquoted",no_argument,NULL,GPIO_VALUE_UNQUOTED},
+	{"version",no_argument,NULL,'v'},
+	{NULL,0,NULL,0},
+};
 
 int gpioget_main(int argc,char**argv){
 	const char*chip=NULL,*consumer="gpioget";
@@ -46,36 +82,33 @@ int gpioget_main(int argc,char**argv){
 	uint32_t offsets[GPIO_V2_LINES_MAX];
 	char display[GPIO_V2_LINES_MAX][GPIO_MAX_NAME_SIZE];
 	struct gpio_v2_line_values values;
-	int at=1,chipfd=-1,request=-1;
+	int option,chipfd=-1,request=-1;
 	unsigned i,count;
-	while(at<argc&&argv[at][0]=='-'){
-		const char*o=argv[at++];
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){get_usage();return 0;}
-		if(!strcmp(o,"-v")||!strcmp(o,"--version")){puts("gpioget (ktools) 1.0");return 0;}
-		if(!strcmp(o,"-a")||!strcmp(o,"--as-is")){as_is=true;continue;}
-		if(!strcmp(o,"-l")||!strcmp(o,"--active-low")){flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;continue;}
-		if(!strcmp(o,"--by-name")){by_name=true;continue;}
-		if(!strcmp(o,"-s")||!strcmp(o,"--strict")){strict=true;continue;}
-		if(!strcmp(o,"--numeric")){numeric=true;continue;}
-		if(!strcmp(o,"--unquoted")){unquoted=true;continue;}
-		if(!strcmp(o,"-c")||!strcmp(o,"--chip")){
-			if(at>=argc){get_usage();return 1;}chip=argv[at++];continue;
+	optind=0;
+	while((option=getopt_long(argc,argv,"ab:c:C:hlp:sv",get_options,NULL))>=0)
+		switch(option){
+			case GPIO_VALUE_BY_NAME:by_name=true;break;
+			case GPIO_VALUE_NUMERIC:numeric=true;break;
+			case GPIO_VALUE_UNQUOTED:unquoted=true;break;
+			case 'a':as_is=true;break;
+			case 'b':if(!gpio_bias_flag(optarg,&flags)){get_usage();return 1;}break;
+			case 'c':chip=optarg;break;
+			case 'C':consumer=optarg;break;
+			case 'h':get_usage();return 0;
+			case 'l':flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;break;
+			case 'p':if(!ktool_gpio_period(optarg,&hold)){get_usage();return 1;}break;
+			case 's':strict=true;break;
+			case 'v':puts("gpioget (ktools) 1.0");return 0;
+			default:get_usage();return 1;
 		}
-		if(!strcmp(o,"-C")||!strcmp(o,"--consumer")){
-			if(at>=argc){get_usage();return 1;}consumer=argv[at++];continue;
-		}
-		if(!strcmp(o,"-b")||!strcmp(o,"--bias")){
-			if(at>=argc||!gpio_bias_flag(argv[at++],&flags)){get_usage();return 1;}continue;
-		}
-		if(!strcmp(o,"-p")||!strcmp(o,"--hold-period")){
-			if(at>=argc||!ktool_gpio_period(argv[at++],&hold)){get_usage();return 1;}continue;
-		}
-		get_usage();return 1;
-	}
-	count=(unsigned)(argc-at);
+	count=(unsigned)(argc-optind);
 	if(!count||count>GPIO_V2_LINES_MAX){get_usage();return 1;}
-	if(ktool_gpio_collect(&argv[at],count,chip,by_name,strict,offsets,display,&chipfd)<0){
+	if(ktool_gpio_collect(&argv[optind],count,chip,by_name,strict,offsets,display,&chipfd)<0){
 		ktool_perror("line lookup");return 1;
+	}
+	if(!gpio_offsets_unique(offsets,count)){
+		ktool_error("the same GPIO line was specified more than once");
+		close(chipfd);return 1;
 	}
 	if(!as_is)flags|=GPIO_V2_LINE_FLAG_INPUT;
 	if(ktool_gpio_request(chipfd,offsets,count,flags,0,consumer,&request)<0){
@@ -97,14 +130,41 @@ int gpioget_main(int argc,char**argv){
 
 static void set_usage(void){
 	puts("Usage: gpioset [OPTIONS] <line=value>...\n"
-	     "  -c, --chip CHIP       restrict scope to a chip\n"
-	     "  -l, --active-low      treat lines as active low\n"
+	     "\nSet values of GPIO lines.\n"
+	     "\nOptions:\n"
+	     "      --banner          display a banner on successful startup\n"
 	     "  -b, --bias BIAS       configure line bias\n"
+	     "      --by-name         always treat lines as names\n"
+	     "  -c, --chip CHIP       restrict scope to a chip\n"
+	     "  -C, --consumer NAME   set consumer name\n"
 	     "  -d, --drive DRIVE     push-pull, open-drain or open-source\n"
+	     "  -h, --help            display this help and exit\n"
+	     "  -l, --active-low      treat lines as active low\n"
 	     "  -p, --hold-period P   hold then exit\n"
+	     "  -s, --strict          require unique line names\n"
 	     "  -t, --toggle P,...    toggle after each period\n"
+	     "      --unquoted        do not quote line names\n"
+	     "  -v, --version         output version information and exit\n"
 	     "  -z, --daemonize       detach after requesting lines");
 }
+
+static const struct option set_options[]={
+	{"banner",no_argument,NULL,GPIO_VALUE_BANNER},
+	{"bias",required_argument,NULL,'b'},
+	{"by-name",no_argument,NULL,GPIO_VALUE_BY_NAME},
+	{"chip",required_argument,NULL,'c'},
+	{"consumer",required_argument,NULL,'C'},
+	{"drive",required_argument,NULL,'d'},
+	{"help",no_argument,NULL,'h'},
+	{"active-low",no_argument,NULL,'l'},
+	{"hold-period",required_argument,NULL,'p'},
+	{"strict",no_argument,NULL,'s'},
+	{"toggle",required_argument,NULL,'t'},
+	{"unquoted",no_argument,NULL,GPIO_VALUE_UNQUOTED},
+	{"version",no_argument,NULL,'v'},
+	{"daemonize",no_argument,NULL,'z'},
+	{NULL,0,NULL,0},
+};
 
 static bool gpio_drive_flag(const char*name,uint64_t*flags){
 	uint64_t drive;
@@ -134,60 +194,62 @@ static int parse_periods(const char*text,uint64_t*periods,unsigned*count){
 
 int gpioset_main(int argc,char**argv){
 	const char*chip=NULL,*consumer="gpioset",*toggle=NULL;
-	bool by_name=false,strict=false,daemonize=false,banner=false;
+	bool by_name=false,strict=false,daemonize=false,banner=false,unquoted=false;
 	uint64_t flags=GPIO_V2_LINE_FLAG_OUTPUT,hold=0,values=0,periods[32];
 	uint32_t offsets[GPIO_V2_LINES_MAX];
 	static char display[GPIO_V2_LINES_MAX][GPIO_MAX_NAME_SIZE];
 	static char parsed[GPIO_V2_LINES_MAX][GPIO_MAX_NAME_SIZE];
 	char*names[GPIO_V2_LINES_MAX];
 	struct gpio_v2_line_values update;
-	int at=1,chipfd=-1,request=-1;
+	int option,chipfd=-1,request=-1;
 	unsigned i,count,nperiods=0,p;
-	while(at<argc&&argv[at][0]=='-'){
-		const char*o=argv[at++];
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){set_usage();return 0;}
-		if(!strcmp(o,"-v")||!strcmp(o,"--version")){puts("gpioset (ktools) 1.0");return 0;}
-		if(!strcmp(o,"-l")||!strcmp(o,"--active-low")){flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;continue;}
-		if(!strcmp(o,"--by-name")){by_name=true;continue;}
-		if(!strcmp(o,"-s")||!strcmp(o,"--strict")){strict=true;continue;}
-		if(!strcmp(o,"-z")||!strcmp(o,"--daemonize")){daemonize=true;continue;}
-		if(!strcmp(o,"--banner")){banner=true;continue;}
-		if(!strcmp(o,"--unquoted"))continue;
-		if(!strcmp(o,"-c")||!strcmp(o,"--chip")){if(at>=argc)return 1;chip=argv[at++];continue;}
-		if(!strcmp(o,"-C")||!strcmp(o,"--consumer")){if(at>=argc)return 1;consumer=argv[at++];continue;}
-		if(!strcmp(o,"-b")||!strcmp(o,"--bias")){
-			if(at>=argc||!gpio_bias_flag(argv[at++],&flags))return 1;
-			continue;
+	optind=0;
+	while((option=getopt_long(argc,argv,"b:c:C:d:hlp:st:vz",set_options,NULL))>=0)
+		switch(option){
+			case GPIO_VALUE_BANNER:banner=true;break;
+			case GPIO_VALUE_BY_NAME:by_name=true;break;
+			case GPIO_VALUE_UNQUOTED:unquoted=true;break;
+			case 'b':if(!gpio_bias_flag(optarg,&flags)){set_usage();return 1;}break;
+			case 'c':chip=optarg;break;
+			case 'C':consumer=optarg;break;
+			case 'd':if(!gpio_drive_flag(optarg,&flags)){set_usage();return 1;}break;
+			case 'h':set_usage();return 0;
+			case 'l':flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;break;
+			case 'p':if(!ktool_gpio_period(optarg,&hold)){set_usage();return 1;}break;
+			case 's':strict=true;break;
+			case 't':toggle=optarg;break;
+			case 'v':puts("gpioset (ktools) 1.0");return 0;
+			case 'z':daemonize=true;break;
+			default:set_usage();return 1;
 		}
-		if(!strcmp(o,"-d")||!strcmp(o,"--drive")){
-			if(at>=argc||!gpio_drive_flag(argv[at++],&flags))return 1;
-			continue;
-		}
-		if(!strcmp(o,"-p")||!strcmp(o,"--hold-period")){
-			if(at>=argc||!ktool_gpio_period(argv[at++],&hold))return 1;
-			continue;
-		}
-		if(!strcmp(o,"-t")||!strcmp(o,"--toggle")){if(at>=argc)return 1;toggle=argv[at++];continue;}
-		set_usage();return 1;
-	}
-	count=(unsigned)(argc-at);
+	count=(unsigned)(argc-optind);
 	if(!count||count>GPIO_V2_LINES_MAX){set_usage();return 1;}
 	for(i=0;i<count;i++){
-		char*equals=strchr(argv[at+i],'=');bool value;
-		if(!equals||(size_t)(equals-argv[at+i])>=sizeof(parsed[i])||
+		char*equals=strchr(argv[optind+i],'=');bool value;
+		if(!equals||equals==argv[optind+i]||
+		   (size_t)(equals-argv[optind+i])>=sizeof(parsed[i])||
 		   !ktool_gpio_value(equals+1,&value)){ktool_error("invalid line assignment");return 1;}
-		memcpy(parsed[i],argv[at+i],(size_t)(equals-argv[at+i]));
-		parsed[i][equals-argv[at+i]]=0,names[i]=parsed[i];
+		memcpy(parsed[i],argv[optind+i],(size_t)(equals-argv[optind+i]));
+		parsed[i][equals-argv[optind+i]]=0,names[i]=parsed[i];
 		if(value)values|=1ULL<<i;
 	}
 	if(toggle&&parse_periods(toggle,periods,&nperiods)<0){ktool_perror("toggle");return 1;}
 	if(ktool_gpio_collect(names,count,chip,by_name,strict,offsets,display,&chipfd)<0){
 		ktool_perror("line lookup");return 1;
 	}
+	if(!gpio_offsets_unique(offsets,count)){
+		ktool_error("the same GPIO line was specified more than once");
+		close(chipfd);return 1;
+	}
 	if(ktool_gpio_request(chipfd,offsets,count,flags,values,consumer,&request)<0){
 		ktool_perror("line request");close(chipfd);return 1;
 	}
-	if(banner)printf("GPIO lines requested by %s\n",consumer);
+	if(banner){
+		printf("Setting GPIO line%s ",count==1?"":"s");
+		for(i=0;i<count;i++)printf(unquoted?"%s%s":"\"%s\"%s",display[i],
+			i+1==count?"":" ");
+		puts("...");
+	}
 	if(daemonize){
 		pid_t child=fork();
 		if(child<0){

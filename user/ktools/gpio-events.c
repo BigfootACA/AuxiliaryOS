@@ -6,6 +6,44 @@
 #include"gpio-common.h"
 #include<time.h>
 
+enum gpio_event_option{
+	GPIO_EVENT_BANNER=0x100,
+	GPIO_EVENT_BY_NAME,
+	GPIO_EVENT_IDLE_TIMEOUT,
+	GPIO_EVENT_LOCALTIME,
+	GPIO_EVENT_UNQUOTED,
+	GPIO_EVENT_UTC,
+	GPIO_EVENT_OPEN_DRAIN,
+	GPIO_EVENT_OPEN_SOURCE,
+};
+
+static bool event_offsets_unique(const uint32_t*offsets,unsigned count){
+	unsigned i,j;
+	for(i=0;i<count;i++)for(j=0;j<i;j++)if(offsets[i]==offsets[j])return false;
+	return true;
+}
+
+static bool event_bias(const char*name,uint64_t*flags){
+	uint64_t bias;
+	if(!strcmp(name,"pull-up"))bias=GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+	else if(!strcmp(name,"pull-down"))bias=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+	else if(!strcmp(name,"disabled"))bias=GPIO_V2_LINE_FLAG_BIAS_DISABLED;
+	else return false;
+	*flags&=~(GPIO_V2_LINE_FLAG_BIAS_PULL_UP|GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN|
+		GPIO_V2_LINE_FLAG_BIAS_DISABLED);
+	*flags|=bias;
+	return true;
+}
+
+static void event_banner(const char*verb,char display[][GPIO_MAX_NAME_SIZE],
+	unsigned count,bool unquoted){
+	unsigned i;
+	printf("%s GPIO line%s ",verb,count==1?"":"s");
+	for(i=0;i<count;i++)printf(unquoted?"%s%s":"\"%s\"%s",display[i],
+		i+1==count?"":" ");
+	puts("...");
+}
+
 static uint64_t now_usec(void){
 	struct timespec ts;
 	if(clock_gettime(CLOCK_MONOTONIC,&ts)<0)return 0;
@@ -33,14 +71,57 @@ static int wait_event(int fd,void*event,size_t size,uint64_t idle,uint64_t*last)
 
 static void mon_usage(void){
 	puts("Usage: gpiomon [OPTIONS] <line>...\n"
+	     "\nWait for events on GPIO lines and print them to standard output.\n"
+	     "\nOptions:\n"
+	     "      --banner            display a banner on successful startup\n"
+	     "  -b, --bias BIAS         pull-up, pull-down or disabled\n"
+	     "      --by-name           always treat lines as names\n"
 	     "  -c, --chip CHIP        restrict scope to a chip\n"
+	     "  -C, --consumer NAME    set consumer name\n"
 	     "  -e, --edges EDGE       rising, falling or both\n"
+	     "  -E, --event-clock CLK  monotonic, realtime or hte\n"
+	     "  -F, --format FORMAT    configure event output\n"
+	     "  -h, --help             display this help and exit\n"
+	     "      --idle-timeout P   exit after an idle period\n"
+	     "  -l, --active-low       treat lines as active low\n"
+	     "      --localtime        format timestamps as local time\n"
 	     "  -n, --num-events N     exit after N events\n"
 	     "  -p, --debounce-period P configure debounce\n"
-	     "      --idle-timeout P   exit after an idle period\n"
 	     "  -I, --initial-state    print initial values\n"
-	     "  -q, --quiet            suppress event output");
+	     "  -N, --numeric          display line values as 0 or 1\n"
+	     "  -q, --quiet            suppress event output\n"
+	     "  -s, --strict           require unique line names\n"
+	     "      --unquoted         do not quote names\n"
+	     "      --utc              format timestamps as UTC\n"
+	     "  -v, --version          output version information and exit");
 }
+
+static const struct option mon_options[]={
+	{"banner",no_argument,NULL,GPIO_EVENT_BANNER},
+	{"bias",required_argument,NULL,'b'},
+	{"by-name",no_argument,NULL,GPIO_EVENT_BY_NAME},
+	{"chip",required_argument,NULL,'c'},
+	{"consumer",required_argument,NULL,'C'},
+	{"edges",required_argument,NULL,'e'},
+	{"event-clock",required_argument,NULL,'E'},
+	{"format",required_argument,NULL,'F'},
+	{"help",no_argument,NULL,'h'},
+	{"idle-timeout",required_argument,NULL,GPIO_EVENT_IDLE_TIMEOUT},
+	{"active-low",no_argument,NULL,'l'},
+	{"localtime",no_argument,NULL,GPIO_EVENT_LOCALTIME},
+	{"num-events",required_argument,NULL,'n'},
+	{"debounce-period",required_argument,NULL,'p'},
+	{"quiet",no_argument,NULL,'q'},
+	{"initial-state",no_argument,NULL,'I'},
+	{"numeric",no_argument,NULL,'N'},
+	{"strict",no_argument,NULL,'s'},
+	{"unquoted",no_argument,NULL,GPIO_EVENT_UNQUOTED},
+	{"utc",no_argument,NULL,GPIO_EVENT_UTC},
+	{"version",no_argument,NULL,'v'},
+	{"open-drain",no_argument,NULL,GPIO_EVENT_OPEN_DRAIN},
+	{"open-source",no_argument,NULL,GPIO_EVENT_OPEN_SOURCE},
+	{NULL,0,NULL,0},
+};
 
 static int parse_count(const char*text,uint64_t*out){
 	return ktool_parse_u64(text,out,10)&&*out>0?0:-1;
@@ -58,68 +139,64 @@ int gpiomon_main(int argc,char**argv){
 	struct gpio_v2_line_request request;
 	struct gpio_v2_line_event event;
 	struct gpio_v2_line_values values;
-	int at=1,chipfd=-1;
+	int option,chipfd=-1;
 	unsigned i,count;
-	while(at<argc&&argv[at][0]=='-'){
-		const char*o=argv[at++];
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){mon_usage();return 0;}
-		if(!strcmp(o,"-v")||!strcmp(o,"--version")){puts("gpiomon (ktools) 1.0");return 0;}
-		if(!strcmp(o,"-l")||!strcmp(o,"--active-low")){flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;continue;}
-		if(!strcmp(o,"--by-name")){by_name=true;continue;}
-		if(!strcmp(o,"-s")||!strcmp(o,"--strict")){strict=true;continue;}
-		if(!strcmp(o,"-q")||!strcmp(o,"--quiet")){quiet=true;continue;}
-		if(!strcmp(o,"-I")||!strcmp(o,"--initial-state")){initial=true;continue;}
-		if(!strcmp(o,"-N")||!strcmp(o,"--numeric")){numeric=true;continue;}
-		if(!strcmp(o,"--banner")){banner=true;continue;}
-		if(!strcmp(o,"--unquoted")){unquoted=true;continue;}
-		if(!strcmp(o,"--utc")){time_format=KTOOL_GPIO_TIME_UTC,time_explicit=true;continue;}
-		if(!strcmp(o,"--localtime")){time_format=KTOOL_GPIO_TIME_LOCAL,time_explicit=true;continue;}
-		if(!strcmp(o,"-c")||!strcmp(o,"--chip")){if(at>=argc)return 1;chip=argv[at++];continue;}
-		if(!strcmp(o,"-C")||!strcmp(o,"--consumer")){if(at>=argc)return 1;consumer=argv[at++];continue;}
-		if(!strcmp(o,"-e")||!strcmp(o,"--edges")){if(at>=argc)return 1;edge=argv[at++];continue;}
-		if(!strcmp(o,"-F")||!strcmp(o,"--format")){if(at>=argc)return 1;format=argv[at++];continue;}
-		if(!strcmp(o,"-n")||!strcmp(o,"--num-events")){
-			if(at>=argc||parse_count(argv[at++],&limit)<0)return 1;
-			continue;
+	optind=0;
+	while((option=getopt_long(argc,argv,"b:c:C:e:E:F:hIlNn:p:qsv",mon_options,NULL))>=0)
+		switch(option){
+			case GPIO_EVENT_BANNER:banner=true;break;
+			case GPIO_EVENT_BY_NAME:by_name=true;break;
+			case GPIO_EVENT_IDLE_TIMEOUT:
+				if(!ktool_gpio_period(optarg,&idle)){mon_usage();return 1;}break;
+			case GPIO_EVENT_LOCALTIME:
+				time_format=KTOOL_GPIO_TIME_LOCAL,time_explicit=true;break;
+			case GPIO_EVENT_UNQUOTED:unquoted=true;break;
+			case GPIO_EVENT_UTC:
+				time_format=KTOOL_GPIO_TIME_UTC,time_explicit=true;break;
+			case GPIO_EVENT_OPEN_DRAIN:
+				flags=(flags&~GPIO_V2_LINE_FLAG_OPEN_SOURCE)|GPIO_V2_LINE_FLAG_OPEN_DRAIN;
+				break;
+			case GPIO_EVENT_OPEN_SOURCE:
+				flags=(flags&~GPIO_V2_LINE_FLAG_OPEN_DRAIN)|GPIO_V2_LINE_FLAG_OPEN_SOURCE;
+				break;
+			case 'b':if(!event_bias(optarg,&flags)){mon_usage();return 1;}break;
+			case 'c':chip=optarg;break;
+			case 'C':consumer=optarg;break;
+			case 'e':edge=optarg;break;
+			case 'E':
+				flags&=~(GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME|
+					GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE);
+				if(!strcmp(optarg,"realtime"))flags|=GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME;
+				else if(!strcmp(optarg,"hte"))flags|=GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE;
+				else if(strcmp(optarg,"monotonic")){mon_usage();return 1;}
+				if(!time_explicit)time_format=!strcmp(optarg,"realtime")?
+					KTOOL_GPIO_TIME_UTC:KTOOL_GPIO_TIME_SECONDS;
+				break;
+			case 'F':format=optarg;break;
+			case 'h':mon_usage();return 0;
+			case 'I':initial=true;break;
+			case 'l':flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;break;
+			case 'N':numeric=true;break;
+			case 'n':if(parse_count(optarg,&limit)<0){mon_usage();return 1;}break;
+			case 'p':if(!ktool_gpio_period(optarg,&debounce)||debounce>UINT32_MAX){
+				mon_usage();return 1;}break;
+			case 'q':quiet=true;break;
+			case 's':strict=true;break;
+			case 'v':puts("gpiomon (ktools) 1.0");return 0;
+			default:mon_usage();return 1;
 		}
-		if(!strcmp(o,"-p")||!strcmp(o,"--debounce-period")){
-			if(at>=argc||!ktool_gpio_period(argv[at++],&debounce)||debounce>UINT32_MAX)return 1;
-			continue;
-		}
-		if(!strcmp(o,"--idle-timeout")){
-			if(at>=argc||!ktool_gpio_period(argv[at++],&idle))return 1;
-			continue;
-		}
-		if(!strcmp(o,"-b")||!strcmp(o,"--bias")){if(at>=argc)return 1;
-			const char*b=argv[at++];
-			flags&=~(GPIO_V2_LINE_FLAG_BIAS_PULL_UP|GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN|
-				GPIO_V2_LINE_FLAG_BIAS_DISABLED);
-			if(!strcmp(b,"pull-up"))flags|=GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
-			else if(!strcmp(b,"pull-down"))flags|=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
-			else if(!strcmp(b,"disabled"))flags|=GPIO_V2_LINE_FLAG_BIAS_DISABLED;
-			else return 1;
-			continue;
-		}
-		if(!strcmp(o,"-E")||!strcmp(o,"--event-clock")){if(at>=argc)return 1;
-			const char*c=argv[at++];
-			flags&=~(GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME|GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE);
-			if(!strcmp(c,"realtime"))flags|=GPIO_V2_LINE_FLAG_EVENT_CLOCK_REALTIME;
-			else if(!strcmp(c,"hte"))flags|=GPIO_V2_LINE_FLAG_EVENT_CLOCK_HTE;
-			else if(strcmp(c,"monotonic"))return 1;
-			if(!time_explicit)time_format=!strcmp(c,"realtime")?
-				KTOOL_GPIO_TIME_UTC:KTOOL_GPIO_TIME_SECONDS;
-			continue;
-		}
-		mon_usage();return 1;
-	}
 	if(!strcmp(edge,"rising"))flags|=GPIO_V2_LINE_FLAG_EDGE_RISING;
 	else if(!strcmp(edge,"falling"))flags|=GPIO_V2_LINE_FLAG_EDGE_FALLING;
 	else if(!strcmp(edge,"both"))flags|=GPIO_V2_LINE_FLAG_EDGE_RISING|GPIO_V2_LINE_FLAG_EDGE_FALLING;
 	else return 1;
-	count=(unsigned)(argc-at);
+	count=(unsigned)(argc-optind);
 	if(!count||count>GPIO_V2_LINES_MAX)return 1;
-	if(ktool_gpio_collect(&argv[at],count,chip,by_name,strict,offsets,display,&chipfd)<0){
+	if(ktool_gpio_collect(&argv[optind],count,chip,by_name,strict,offsets,display,&chipfd)<0){
 		ktool_perror("line lookup");return 1;
+	}
+	if(!event_offsets_unique(offsets,count)){
+		ktool_error("the same GPIO line was specified more than once");
+		close(chipfd);return 1;
 	}
 	if(ktool_gpio_chip_info(chipfd,&chipinfo)<0){ktool_perror("chip info");close(chipfd);return 1;}
 	memzero(&request,sizeof(request));
@@ -134,11 +211,16 @@ int gpiomon_main(int argc,char**argv){
 	if(nonblock_if_needed(request.fd,idle)<0){
 		ktool_perror("nonblocking mode");close(request.fd),close(chipfd);return 1;
 	}
-	if(banner)printf("Monitoring %u GPIO line%s\n",count,count==1?"":"s");
-	if(initial){values=(struct gpio_v2_line_values){.mask=count==64?UINT64_MAX:(1ULL<<count)-1};
+	if(banner&&!quiet)event_banner("Monitoring",display,count,unquoted);
+	if(initial&&!quiet){values=(struct gpio_v2_line_values){
+		.mask=count==64?UINT64_MAX:(1ULL<<count)-1};
 		if(ioctl(request.fd,GPIO_V2_LINE_GET_VALUES_IOCTL,&values)==0)
-			for(i=0;i<count;i++)printf(unquoted?"%s=%u\n":"\"%s\"=%u\n",
-				display[i],!!(values.bits&(1ULL<<i)));}
+			for(i=0;i<count;i++){
+				bool active=!!(values.bits&(1ULL<<i));
+				if(numeric)printf("%u%s",active?1:0,i+1==count?"\n":" ");
+				else printf(unquoted?"%s=%s\n":"\"%s\"=%s\n",display[i],
+					active?"active":"inactive");
+			}}
 	last=now_usec();
 	for(i=0;!limit||i<limit;){
 		int r=wait_event(request.fd,&event,sizeof(event),idle,&last);
@@ -153,12 +235,41 @@ int gpiomon_main(int argc,char**argv){
 
 static void notify_usage(void){
 	puts("Usage: gpionotify [OPTIONS] <line>...\n"
+	     "\nWait for changes to information on GPIO lines.\n"
+	     "\nOptions:\n"
+	     "      --banner          display a banner on successful startup\n"
+	     "      --by-name         always treat lines as names\n"
 	     "  -c, --chip CHIP       restrict scope to a chip\n"
 	     "  -e, --event EVENT     requested, released or reconfigured\n"
-	     "  -n, --num-events N    exit after N events\n"
+	     "  -F, --format FORMAT   configure notification output\n"
+	     "  -h, --help            display this help and exit\n"
 	     "      --idle-timeout P  exit after an idle period\n"
-	     "  -q, --quiet           suppress output");
+	     "      --localtime       format timestamps as local time\n"
+	     "  -n, --num-events N    exit after N events\n"
+	     "  -q, --quiet           suppress output\n"
+	     "  -s, --strict          require unique line names\n"
+	     "      --unquoted        do not quote names\n"
+	     "      --utc             format timestamps as UTC\n"
+	     "  -v, --version         output version information and exit");
 }
+
+static const struct option notify_options[]={
+	{"banner",no_argument,NULL,GPIO_EVENT_BANNER},
+	{"by-name",no_argument,NULL,GPIO_EVENT_BY_NAME},
+	{"chip",required_argument,NULL,'c'},
+	{"event",required_argument,NULL,'e'},
+	{"format",required_argument,NULL,'F'},
+	{"help",no_argument,NULL,'h'},
+	{"idle-timeout",required_argument,NULL,GPIO_EVENT_IDLE_TIMEOUT},
+	{"localtime",no_argument,NULL,GPIO_EVENT_LOCALTIME},
+	{"num-events",required_argument,NULL,'n'},
+	{"quiet",no_argument,NULL,'q'},
+	{"strict",no_argument,NULL,'s'},
+	{"unquoted",no_argument,NULL,GPIO_EVENT_UNQUOTED},
+	{"utc",no_argument,NULL,GPIO_EVENT_UTC},
+	{"version",no_argument,NULL,'v'},
+	{NULL,0,NULL,0},
+};
 
 int gpionotify_main(int argc,char**argv){
 	const char*chip=NULL,*filter=NULL,*format=NULL;
@@ -170,37 +281,43 @@ int gpionotify_main(int argc,char**argv){
 	struct gpiochip_info chipinfo;
 	struct gpio_v2_line_info info;
 	struct gpio_v2_line_info_changed event;
-	int at=1,chipfd=-1;
+	int option,chipfd=-1;
 	unsigned i,count,seen=0;
-	while(at<argc&&argv[at][0]=='-'){
-		const char*o=argv[at++];
-		if(!strcmp(o,"-h")||!strcmp(o,"--help")){notify_usage();return 0;}
-		if(!strcmp(o,"-v")||!strcmp(o,"--version")){puts("gpionotify (ktools) 1.0");return 0;}
-		if(!strcmp(o,"--by-name")){by_name=true;continue;}
-		if(!strcmp(o,"-s")||!strcmp(o,"--strict")){strict=true;continue;}
-		if(!strcmp(o,"-q")||!strcmp(o,"--quiet")){quiet=true;continue;}
-		if(!strcmp(o,"--banner")){banner=true;continue;}
-		if(!strcmp(o,"--unquoted")){unquoted=true;continue;}
-		if(!strcmp(o,"--utc")){time_format=KTOOL_GPIO_TIME_UTC;continue;}
-		if(!strcmp(o,"--localtime")){time_format=KTOOL_GPIO_TIME_LOCAL;continue;}
-		if(!strcmp(o,"-c")||!strcmp(o,"--chip")){if(at>=argc)return 1;chip=argv[at++];continue;}
-		if(!strcmp(o,"-e")||!strcmp(o,"--event")){if(at>=argc)return 1;filter=argv[at++];continue;}
-		if(!strcmp(o,"-F")||!strcmp(o,"--format")){if(at>=argc)return 1;format=argv[at++];continue;}
-		if(!strcmp(o,"-n")||!strcmp(o,"--num-events")){if(at>=argc||parse_count(argv[at++],&limit)<0)return 1;continue;}
-		if(!strcmp(o,"--idle-timeout")){if(at>=argc||!ktool_gpio_period(argv[at++],&idle))return 1;continue;}
-		return 1;
-	}
+	optind=0;
+	while((option=getopt_long(argc,argv,"c:e:F:hn:qsv",notify_options,NULL))>=0)
+		switch(option){
+			case GPIO_EVENT_BANNER:banner=true;break;
+			case GPIO_EVENT_BY_NAME:by_name=true;break;
+			case GPIO_EVENT_IDLE_TIMEOUT:
+				if(!ktool_gpio_period(optarg,&idle)){notify_usage();return 1;}break;
+			case GPIO_EVENT_LOCALTIME:time_format=KTOOL_GPIO_TIME_LOCAL;break;
+			case GPIO_EVENT_UNQUOTED:unquoted=true;break;
+			case GPIO_EVENT_UTC:time_format=KTOOL_GPIO_TIME_UTC;break;
+			case 'c':chip=optarg;break;
+			case 'e':filter=optarg;break;
+			case 'F':format=optarg;break;
+			case 'h':notify_usage();return 0;
+			case 'n':if(parse_count(optarg,&limit)<0){notify_usage();return 1;}break;
+			case 'q':quiet=true;break;
+			case 's':strict=true;break;
+			case 'v':puts("gpionotify (ktools) 1.0");return 0;
+			default:notify_usage();return 1;
+		}
 	if(filter&&strcmp(filter,"requested")&&strcmp(filter,"released")&&
 	   strcmp(filter,"reconfigured"))return 1;
-	count=(unsigned)(argc-at);if(!count||count>GPIO_V2_LINES_MAX)return 1;
-	if(ktool_gpio_collect(&argv[at],count,chip,by_name,strict,offsets,display,&chipfd)<0){ktool_perror("line lookup");return 1;}
+	count=(unsigned)(argc-optind);if(!count||count>GPIO_V2_LINES_MAX)return 1;
+	if(ktool_gpio_collect(&argv[optind],count,chip,by_name,strict,offsets,display,&chipfd)<0){ktool_perror("line lookup");return 1;}
+	if(!event_offsets_unique(offsets,count)){
+		ktool_error("the same GPIO line was specified more than once");
+		close(chipfd);return 1;
+	}
 	if(ktool_gpio_chip_info(chipfd,&chipinfo)<0){ktool_perror("chip info");close(chipfd);return 1;}
 	for(i=0;i<count;i++){memzero(&info,sizeof(info));info.offset=offsets[i];
 		if(ioctl(chipfd,GPIO_V2_GET_LINEINFO_WATCH_IOCTL,&info)<0){
 			ktool_perror("line watch");close(chipfd);return 1;
 		}}
 	if(nonblock_if_needed(chipfd,idle)<0){close(chipfd);return 1;}
-	if(banner)printf("Watching %u GPIO line%s\n",count,count==1?"":"s");
+	if(banner&&!quiet)event_banner("Watching",display,count,unquoted);
 	last=now_usec();
 	while(!limit||seen<limit){
 		const char*type,*fallback="unnamed";
