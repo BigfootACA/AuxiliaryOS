@@ -18,14 +18,11 @@ static uint64_t temp_random(void){
 	return temp_state*0x2545f4914f6cdd1dULL;
 }
 
-static void temp_suffix(char*path,size_t length){
+static void temp_suffix(char*path,size_t start,size_t count){
 	static const char alphabet[]=
 		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-	uint64_t random=temp_random();
-	for(size_t i=length-6;i<length;i++){
-		path[i]=alphabet[random%(sizeof(alphabet)-1)];
-		random/=sizeof(alphabet)-1;
-	}
+	for(size_t i=0;i<count;i++)
+		path[start+i]=alphabet[temp_random()%(sizeof(alphabet)-1)];
 }
 
 static int temp_failure(bool quiet){
@@ -35,29 +32,38 @@ static int temp_failure(bool quiet){
 
 int mktemp_main(int argc,char**argv){
 	const char*base=NULL;
-	const char*template="tmp.XXXXXX";
-	bool directory=false,quiet=false,unused=false,use_base=false;
+	const char*template="tmp.XXXXXXXXXX";
+	const char*suffix=NULL;
+	bool directory=false,quiet=false,unused=false,use_base=false,traditional=false;
 	char candidate[2048];
-	size_t length,trailing=0;
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		const char*opt=argv[i]+1;
-		if(option_end(argv[i])){
-			i++;
-			break;
-		}
-		while(*opt){
+	size_t length,x_start,x_end,x_count,suffix_length;
+	bool parsing=true,have_template=false;
+	for(int i=1;i<argc;i++){
+		const char*opt=argv[i];
+		if(parsing&&option_end(opt)){parsing=false;continue;}
+		if(parsing&&opt[0]=='-'&&opt[1]){
+			opt++;
+			while(*opt){
 			switch(*opt++){
 				case 'd':directory=true;break;
 				case 'q':quiet=true;break;
-				case 't':use_base=true;break;
+				case 't':use_base=traditional=true;break;
+				case 'P':use_base=true;break;
 				case 'u':unused=true;break;
 				case 'p':
 					use_base=true;
 					if(*opt)base=opt,opt+=strlen(opt);
-					else if(++i<argc)base=argv[i];
+					else if(i+1<argc)base=argv[++i];
 					else{
 						error_msg("option requires an argument -- 'p'");
+						return 1;
+					}
+					break;
+				case 'S':
+					if(*opt)suffix=opt,opt+=strlen(opt);
+					else if(i+1<argc)suffix=argv[++i];
+					else{
+						error_msg("option requires an argument -- 'S'");
 						return 1;
 					}
 					break;
@@ -65,19 +71,30 @@ int mktemp_main(int argc,char**argv){
 					error_msg("invalid option");
 					return 1;
 			}
+			}
+			continue;
 		}
-		i++;
+		if(have_template){error_msg("too many templates");return 1;}
+		template=argv[i];
+		have_template=true;
 	}
-	if(argc-i>1){
-		error_msg("too many templates");
+	if(!have_template)use_base=true;
+	if(suffix&&strchr(suffix,'/')){
+		error_msg("invalid suffix '%s'",suffix);
 		return 1;
 	}
-	if(i<argc)template=argv[i];
-	else use_base=true;
 	if(use_base){
-		if(!base||!*base)base=env_get(environ,"TMPDIR");
+		if(template[0]=='/'){
+			error_msg("invalid template '%s'",template);
+			return 1;
+		}
+		if(traditional&&strchr(template,'/')){
+			error_msg("invalid template '%s'",template);
+			return 1;
+		}
+		if((traditional||!base||!*base)&&env_get(environ,"TMPDIR")&&
+		   *env_get(environ,"TMPDIR"))base=env_get(environ,"TMPDIR");
 		if(!base||!*base)base="/tmp";
-		while(*template=='/')template++;
 		if(join_path(candidate,sizeof(candidate),base,template)<0)
 			return temp_failure(quiet);
 	}else if(strlen(template)>=sizeof(candidate)){
@@ -85,14 +102,30 @@ int mktemp_main(int argc,char**argv){
 		return temp_failure(quiet);
 	}else strlcpy(candidate,template,sizeof(candidate));
 	length=strlen(candidate);
-	while(trailing<length&&candidate[length-trailing-1]=='X')trailing++;
-	if(trailing<6){
+	if(suffix){
+		suffix_length=strlen(suffix);
+		if(length+suffix_length>=sizeof(candidate)){errno=ENAMETOOLONG;return temp_failure(quiet);}
+		x_start=length;
+		while(x_start&&candidate[x_start-1]=='X')x_start--;
+		x_end=length;
+		memcpy(candidate+length,suffix,suffix_length+1);
+	}else{
+		const char*component=strrchr(candidate,'/');
+		size_t component_start=component?(size_t)(component-candidate+1):0;
+		size_t suffix_start=length;
+		while(suffix_start>component_start&&candidate[suffix_start-1]!='X')suffix_start--;
+		x_start=suffix_start;
+		while(x_start>component_start&&candidate[x_start-1]=='X')x_start--;
+		x_end=suffix_start;
+	}
+	x_count=x_end-x_start;
+	if(x_count<3){
 		errno=EINVAL;
 		return temp_failure(quiet);
 	}
 	for(unsigned attempt=0;attempt<100;attempt++){
 		int fd;
-		temp_suffix(candidate,length);
+		temp_suffix(candidate,x_start,x_count);
 		if(unused){
 			struct stat st;
 			if(lstat(candidate,&st)==0)continue;

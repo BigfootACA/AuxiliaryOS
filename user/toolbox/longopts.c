@@ -107,6 +107,7 @@ static const long_option options[]={
 	FLAG("mktemp","directory","-d"),
 	FLAG("mktemp","dry-run","-u"),
 	FLAG("mktemp","quiet","-q"),
+	VALUE("mktemp","suffix","-S"),
 	VALUE("mknod","mode","-m"),
 	FLAG("mv","force","-f"),
 	VALUE("nl","body-numbering","-b"),
@@ -221,7 +222,7 @@ static bool mktemp_tmpdir(
 	char**expanded,int*count
 ){
 	if(strcmp(applet,"mktemp")||length!=6||memcmp(name,"tmpdir",6))return false;
-	expanded[(*count)++]=(char*)(value?"-p":"-t");
+	expanded[(*count)++]=(char*)(value?"-p":"-P");
 	if(value)expanded[(*count)++]=(char*)value;
 	return true;
 }

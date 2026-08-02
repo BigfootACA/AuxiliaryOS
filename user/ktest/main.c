@@ -2831,6 +2831,61 @@ static void test_toolbox_rev_options(void){
 	);
 }
 
+static void test_toolbox_mktemp_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-mktemp; mkdir -p /tmp/tbox-mktemp/nested || exit 1; "
+		"mktemp /tmp/tbox-mktemp/short.XXX > /tmp/tbox-mktemp/short || exit 2; "
+		"grep -E '^/tmp/tbox-mktemp/short\\....$' /tmp/tbox-mktemp/short "
+		">/dev/null || exit 3; ls -1 /tmp/tbox-mktemp | grep -E '^short\\....$' "
+		">/dev/null || exit 4; "
+		"mktemp /tmp/tbox-mktemp/explicit.XXX --suffix=.log "
+		"> /tmp/tbox-mktemp/explicit || exit 5; "
+		"grep -E '^/tmp/tbox-mktemp/explicit\\....\\.log$' /tmp/tbox-mktemp/explicit "
+		">/dev/null || exit 6; ls -1 /tmp/tbox-mktemp | grep -E '^explicit\\....\\.log$' "
+		">/dev/null || exit 7; "
+		"mktemp /tmp/tbox-mktemp/implicit.XXX.txt "
+		"> /tmp/tbox-mktemp/implicit || exit 8; "
+		"grep -E '^/tmp/tbox-mktemp/implicit\\....\\.txt$' /tmp/tbox-mktemp/implicit "
+		">/dev/null || exit 9; ls -1 /tmp/tbox-mktemp | grep -E '^implicit\\....\\.txt$' "
+		">/dev/null || exit 10; "
+		"mktemp /tmp/tbox-mktemp/dir.XXX -d > /tmp/tbox-mktemp/dir || exit 11; "
+		"ls -1F /tmp/tbox-mktemp | grep -E '^dir\\..../$' >/dev/null || exit 12; "
+		"TMPDIR=/tmp/tbox-mktemp mktemp --tmpdir nested/name.XXX "
+		"> /tmp/tbox-mktemp/tmpdir || exit 13; "
+		"grep -E '^/tmp/tbox-mktemp/nested/name\\....$' /tmp/tbox-mktemp/tmpdir "
+		">/dev/null || exit 14; ls -1 /tmp/tbox-mktemp/nested | grep -E '^name\\....$' "
+		">/dev/null || exit 15; "
+		"mktemp -p /tmp/tbox-mktemp /absolute.XXX >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 16; mktemp -t nested/name.XXX >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 17; mktemp --suffix=/bad x.XXX >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 18; "
+		"(cd /tmp/tbox-mktemp && mktemp -- -x.XXX) > /tmp/tbox-mktemp/dash || exit 19; "
+		"(cd /tmp/tbox-mktemp && ls -1) | grep -E '^-x\\....$' >/dev/null || exit 20";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-mktemp",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-mktemp",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the mktemp option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"mktemp templates, suffixes and path rules match host behavior");
+	if(n==pid&&status!=0)printf(
+		"mktemp option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3006,6 +3061,7 @@ int main(int argc,char**argv){
 	test_toolbox_paste_options();
 	test_toolbox_tr_options();
 	test_toolbox_rev_options();
+	test_toolbox_mktemp_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

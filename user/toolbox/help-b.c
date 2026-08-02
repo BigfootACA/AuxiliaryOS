@@ -100,8 +100,10 @@ const toolbox_help toolbox_help_b[]={
 		"  -u, --dry-run               print an unused name without creating it\n"
 		"  -p DIR                      interpret TEMPLATE relative to DIR\n"
 		"  -t                          interpret TEMPLATE relative to TMPDIR\n"
+		"      --suffix=SUFFIX         append SUFFIX to TEMPLATE\n"
 		"      --tmpdir[=DIR]          use DIR, or TMPDIR when DIR is omitted\n",
-		"TEMPLATE must end in at least six X characters and defaults to tmp.XXXXXX.\n"
+		"TEMPLATE must contain at least three consecutive X characters in its final\n"
+		"component and defaults to tmp.XXXXXXXXXX. SUFFIX may not contain a slash.\n"
 		"TMPDIR defaults to /tmp. Files use mode 0600; directories use mode 0700."
 	},{
 		"mknod","[OPTION]... NAME TYPE MAJOR MINOR",
