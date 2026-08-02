@@ -107,12 +107,17 @@ static bool help_requested(int argc,char**argv){
 	return false;
 }
 
+static bool owns_argument_boundary(const char*name){
+	return !strcmp(name,"nohup")||!strcmp(name,"setsid")||!strcmp(name,"timeout");
+}
+
 static int dispatch(const char*name,int argc,char**argv){
 	const applet*selected=find_applet(name);
 	char**expanded=NULL;
 	int expanded_argc,status;
 	if(!selected){error_msg("unknown applet '%s'",name);return 127;}
 	applet_name=selected->name;
+	if(owns_argument_boundary(name))return selected->fn(argc,argv);
 	if(help_requested(argc,argv)){
 		if(toolbox_print_help(selected->name)==0)return 0;
 		error_msg("help is unavailable for '%s'",selected->name);

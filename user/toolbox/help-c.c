@@ -57,6 +57,7 @@ const toolbox_help toolbox_help_c[]={
 		"Run a program in a new session.",
 		"  -c, --ctty                make standard input the controlling terminal\n"
 		"  -f, --fork                always run PROGRAM in a child process\n"
+		"  -h, --help                display this help and exit\n"
 		"  -w, --wait                wait and return PROGRAM's exit status\n",
 		"A process-group leader is forked before creating the session."
 	},{

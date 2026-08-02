@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 #define TASK_LIMIT 128
 
@@ -240,29 +241,36 @@ static int parse_timeout_options(
 	int argc,char**argv,int*index,int*sig,double*kill_after,bool*foreground,
 	bool*preserve,bool*verbose
 ){
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		const char*arg=argv[i],*value;
-		if(option_end(arg)){i++;break;}
-		if(!strcmp(arg,"-f")){*foreground=true;i++;continue;}
-		if(!strcmp(arg,"-p")){*preserve=true;i++;continue;}
-		if(!strcmp(arg,"-v")){*verbose=true;i++;continue;}
-		if(strncmp(arg,"-s",2)&&strncmp(arg,"-k",2)){
-			error_msg("invalid option -- '%s'",arg+1);return -1;
+	static const struct option long_options[]={
+		{"foreground",no_argument,NULL,'f'},
+		{"help",no_argument,NULL,1},
+		{"kill-after",required_argument,NULL,'k'},
+		{"preserve-status",no_argument,NULL,'p'},
+		{"signal",required_argument,NULL,'s'},
+		{"verbose",no_argument,NULL,'v'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"+fk:ps:v",long_options,NULL))!=-1)
+		switch(option){
+			case 'f':*foreground=true;break;
+			case 'p':*preserve=true;break;
+			case 'v':*verbose=true;break;
+			case 's':
+				if((*sig=timeout_signal_number(optarg))<0){
+					error_msg("unknown signal '%s'",optarg);return -1;
+				}
+				break;
+			case 'k':
+				if(!timeout_duration(optarg,kill_after)){
+					error_msg("invalid time interval '%s'",optarg);return -1;
+				}
+				break;
+			case 1:return toolbox_print_help("timeout")<0?-1:1;
+			default:return -1;
 		}
-		value=arg+2;
-		if(!*value&&++i<argc)value=argv[i];
-		if(!*value){error_msg("option requires an argument");return -1;}
-		if(arg[1]=='s'){
-			if((*sig=timeout_signal_number(value))<0){
-				error_msg("unknown signal '%s'",value);return -1;
-			}
-		}else if(!timeout_duration(value,kill_after)){
-			error_msg("invalid time interval '%s'",value);return -1;
-		}
-		i++;
-	}
-	*index=i;
+	*index=optind;
 	return 0;
 }
 
@@ -282,11 +290,12 @@ int timeout_main(int argc,char**argv){
 	double duration,kill_after=0.0;
 	pid_t command,watchdog=-1;
 	bool foreground=false,preserve=false,verbose=false,timed_out=false;
-	int index,sig=SIGTERM,status,watch_status,notice[2]={-1,-1};
+	int index,parsed,sig=SIGTERM,status,watch_status,notice[2]={-1,-1};
 	char event=0;
-	if(parse_timeout_options(
+	parsed=parse_timeout_options(
 		argc,argv,&index,&sig,&kill_after,&foreground,&preserve,&verbose
-	)<0)return 1;
+	);
+	if(parsed)return parsed<0?1:0;
 	if(argc-index<2){
 		error_msg("usage: timeout [-fpv] [-s SIG] [-k SECS] SECS PROG ARGS");
 		return 1;

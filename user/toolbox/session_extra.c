@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 static int exec_status(const char*command){
 	int status=errno==ENOENT?127:126;
@@ -12,25 +13,26 @@ static int exec_status(const char*command){
 }
 
 int setsid_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"ctty",no_argument,NULL,'c'},
+		{"fork",no_argument,NULL,'f'},
+		{"help",no_argument,NULL,'h'},
+		{"wait",no_argument,NULL,'w'},
+		{NULL,0,NULL,0},
+	};
 	bool controlling=false,always_fork=false,wait_child=false;
 	pid_t pid;
-	int status;
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='c')controlling=true;
-			else if(argv[i][j]=='f')always_fork=true;
-			else if(argv[i][j]=='w')wait_child=true;
-			else{
-				error_msg("invalid option -- '%c'",argv[i][j]);
-				return 1;
-			}
+	int option,status;
+	optind=0;
+	while((option=getopt_long(argc,argv,"+cfhw",long_options,NULL))!=-1)
+		switch(option){
+			case 'c':controlling=true;break;
+			case 'f':always_fork=true;break;
+			case 'w':wait_child=true;break;
+			case 'h':return toolbox_print_help("setsid")<0?1:0;
+			default:return 1;
 		}
-		i++;
-	}
-	if(i==argc){error_msg("usage: setsid [-cfw] PROG ARGS");return 1;}
+	if(optind==argc){error_msg("missing operand");return 1;}
 	if(always_fork||wait_child||getpgrp()==getpid()){
 		pid=fork();
 		if(pid<0){perror_msg(NULL);return 1;}
@@ -45,8 +47,8 @@ int setsid_main(int argc,char**argv){
 	}
 	if(setsid()<0){perror_msg(NULL);return 1;}
 	if(controlling&&ioctl(0,TIOCSCTTY,(uintn_t)1)<0){perror_msg(NULL);return 1;}
-	execvp(argv[i],argv+i);
-	return exec_status(argv[i]);
+	execvp(argv[optind],argv+optind);
+	return exec_status(argv[optind]);
 }
 
 static int redirect_stdin(void){
@@ -81,6 +83,8 @@ static int redirect_stdout(void){
 int nohup_main(int argc,char**argv){
 	bool stderr_tty;
 	int command=1;
+	if(argc>1&&!strcmp(argv[1],"--help"))
+		return toolbox_print_help("nohup")<0?125:0;
 	if(command<argc&&option_end(argv[command]))command++;
 	if(command==argc){error_msg("missing operand");return 125;}
 	if(command==1&&argv[command][0]=='-'&&argv[command][1]){

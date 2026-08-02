@@ -2976,6 +2976,46 @@ static void test_toolbox_printf_output(void){
 	);
 }
 
+static void test_toolbox_wrapper_arguments(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-wrapper; mkdir -p /tmp/tbox-wrapper || exit 1; "
+		"nohup /bin/sh -c 'touch \"/tmp/tbox-wrapper/$0\"' --help || exit 2; "
+		"[ -e /tmp/tbox-wrapper/--help ] || exit 3; "
+		"setsid --wait /bin/sh -c 'touch \"/tmp/tbox-wrapper/$0\"' --wait || exit 4; "
+		"[ -e /tmp/tbox-wrapper/--wait ] || exit 5; "
+		"timeout 2 /bin/sh -c 'touch \"/tmp/tbox-wrapper/$0\"' --verbose || exit 6; "
+		"[ -e /tmp/tbox-wrapper/--verbose ] || exit 7; "
+		"nohup --help > /tmp/tbox-wrapper/nohup.help || exit 8; "
+		"setsid -h > /tmp/tbox-wrapper/setsid.help || exit 9; "
+		"timeout --help > /tmp/tbox-wrapper/timeout.help || exit 10; "
+		"grep -F 'Usage: nohup' /tmp/tbox-wrapper/nohup.help >/dev/null || exit 11; "
+		"grep -F -- '-h, --help' /tmp/tbox-wrapper/setsid.help >/dev/null || exit 12; "
+		"grep -F 'Usage: timeout' /tmp/tbox-wrapper/timeout.help >/dev/null || exit 13; "
+		"setsid --wait true || exit 14; "
+		"timeout --verbose 0 true || exit 15; "
+		"timeout -- 0 true || exit 16";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-wrapper",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the wrapper argument regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"nohup, setsid and timeout preserve command arguments");
+	if(n==pid&&status!=0)printf(
+		"wrapper argument script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_which_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-which; mkdir -p /tmp/tbox-which || exit 1; "
@@ -4010,6 +4050,7 @@ int main(int argc,char**argv){
 	test_toolbox_base64_validation();
 	test_toolbox_copy_safety();
 	test_toolbox_printf_output();
+	test_toolbox_wrapper_arguments();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
