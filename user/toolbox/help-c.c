@@ -86,15 +86,21 @@ const toolbox_help toolbox_help_c[]={
 		"KEYDEF is FIELD[.CHAR][FLAGS][,FIELD[.CHAR][FLAGS]], where FLAGS uses "
 		"bdfirnghMV. With no FILE, or when FILE is -, read standard input."
 	},{
-		"stat","[-L|--dereference] [-c|--format FORMAT] FILE...",
+		"stat","[OPTION]... FILE...",
 		"Display file status.",
 		"  -L, --dereference          follow symbolic links\n"
-		"  -c, --format FORMAT        use FORMAT instead of the default display\n",
+		"  -c, --format FORMAT        use FORMAT and append a newline\n"
+		"      --printf FORMAT        interpret escapes without adding a newline\n"
+		"  -t, --terse                print information in terse form\n",
 		"FORMAT directives:\n"
 		"  %a octal permissions; %A symbolic mode; %b allocated blocks; %B 512\n"
-		"  %d decimal device; %D hexadecimal device; %f raw mode; %F file type\n"
+		"  %d decimal device; %D hexadecimal device; %Hd/%Ld device major/minor\n"
+		"  %f raw mode; %F file type; %o preferred I/O block size\n"
 		"  %g group ID; %G root; %h link count; %i inode; %n name; %N quoted name\n"
-		"  %s byte size; %t device major; %T device minor; %u user ID; %U root; %% %"
+		"  %s byte size; %r/%R device type; %Hr/%Lr device type major/minor\n"
+		"  %t/%T device type major/minor in hex; %u user ID; %U user name\n"
+		"  %w/%W birth time; %X/%Y/%Z access, modification, and change seconds; %% %\n"
+		"Numeric directives accept #, 0, -, +, space, width, and precision."
 	},{
 		"strings","[OPTION]... [FILE]...",
 		"Print printable byte strings in files.",

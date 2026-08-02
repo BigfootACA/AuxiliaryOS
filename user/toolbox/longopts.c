@@ -169,8 +169,6 @@ static const long_option options[]={
 	FLAG("sort","unique","-u"),
 	FLAG("sort","version-sort","-V"),
 	FLAG("sort","zero-terminated","-z"),
-	VALUE("stat","format","-c"),
-	FLAG("stat","dereference","-L"),
 	FLAG("strings","all","-a"),
 	VALUE("strings","bytes","-n"),
 	FLAG("strings","include-all-whitespace","-w"),

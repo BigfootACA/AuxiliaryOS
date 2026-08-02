@@ -3016,6 +3016,46 @@ static void test_toolbox_wrapper_arguments(void){
 	);
 }
 
+static void test_toolbox_stat_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-stat; mkdir -p /tmp/tbox-stat || exit 1; "
+		"stat -c '%' /dev/null > /tmp/tbox-stat/percent || exit 2; "
+		"printf '%%\\n' > /tmp/tbox-stat/percent.expected || exit 3; "
+		"cmp -s /tmp/tbox-stat/percent /tmp/tbox-stat/percent.expected || exit 4; "
+		"stat /dev/null --format='[%5s]|%Hr:%Lr' > /tmp/tbox-stat/format || exit 5; "
+		"printf '[    0]|1:3\\n' > /tmp/tbox-stat/format.expected || exit 6; "
+		"cmp -s /tmp/tbox-stat/format /tmp/tbox-stat/format.expected || exit 7; "
+		"stat --printf='%Hd:%Ld' /dev/null | grep -F ':' >/dev/null || exit 8; "
+		"stat --pri='line\\n[%05s]' /dev/null > /tmp/tbox-stat/printf || exit 9; "
+		"printf 'line\\n[00000]' > /tmp/tbox-stat/expected || exit 10; "
+		"cmp -s /tmp/tbox-stat/printf /tmp/tbox-stat/expected || exit 11; "
+		"stat -t /dev/null > /tmp/tbox-stat/terse || exit 12; "
+		"wc -w < /tmp/tbox-stat/terse > /tmp/tbox-stat/words || exit 13; "
+		"printf '16\\n' > /tmp/tbox-stat/words.expected || exit 14; "
+		"cmp -s /tmp/tbox-stat/words /tmp/tbox-stat/words.expected || exit 15; "
+		"stat --printf='%A' /dev/null | grep -F 'crw-rw-rw-' >/dev/null || exit 16";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-stat",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the stat option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"stat formats and option placement match host behavior");
+	if(n==pid&&status!=0)printf(
+		"stat option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_which_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-which; mkdir -p /tmp/tbox-which || exit 1; "
@@ -4051,6 +4091,7 @@ int main(int argc,char**argv){
 	test_toolbox_copy_safety();
 	test_toolbox_printf_output();
 	test_toolbox_wrapper_arguments();
+	test_toolbox_stat_options();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
