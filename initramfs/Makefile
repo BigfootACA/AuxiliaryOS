@@ -25,6 +25,9 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
+	@for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify gpioset i2cdetect i2cdump i2cget i2cset i2ctransfer lsgpio lsmtd lspci lsusb mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices usbhid-dump usbreset;do \
+		ln -s ktools $(INITRAMFS_DIR)/bin/$$app; \
+	done
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
 	@for app in arch base64 basename cat clear cmp comm cp crc32 cut date dirname echo env false fold grep head kill killall ln login ls mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail tee test '[' timeout touch tr truncate true uname uniq unlink uptime usleep wc which yes;do \

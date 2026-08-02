@@ -62,17 +62,51 @@ struct kifs_node{
 #define KIFS_FILE_MODE (S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH)
 #define KIFS_TOOL(_name) \
 	{"/bin/"_name,FILE_NORMAL,fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE}
+#define KIFS_KTOOL(_name) \
+	{"/bin/"_name,FILE_SYMLINK,kifs_ktool_target,&kifs_ktool_target_len,0777}
 
 static const char kifs_passwd[]="root::0:0:root:/:/bin/sh\n";
 static const uint64_t kifs_passwd_len=sizeof(kifs_passwd)-1;
 static const char kifs_issue[]="\\s \\r (\\n)\n\n";
 static const uint64_t kifs_issue_len=sizeof(kifs_issue)-1;
+static const char kifs_ktool_target[]="ktools";
+static const uint64_t kifs_ktool_target_len=sizeof(kifs_ktool_target)-1;
 
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
 	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
+	KIFS_KTOOL("eeprog"),
+	KIFS_KTOOL("flash_erase"),
+	KIFS_KTOOL("flash_eraseall"),
+	KIFS_KTOOL("flashcp"),
+	KIFS_KTOOL("gpio-event-mon"),
+	KIFS_KTOOL("gpio-hammer"),
+	KIFS_KTOOL("gpio-watch"),
+	KIFS_KTOOL("gpiodetect"),
+	KIFS_KTOOL("gpioget"),
+	KIFS_KTOOL("gpioinfo"),
+	KIFS_KTOOL("gpiomon"),
+	KIFS_KTOOL("gpionotify"),
+	KIFS_KTOOL("gpioset"),
+	KIFS_KTOOL("i2cdetect"),
+	KIFS_KTOOL("i2cdump"),
+	KIFS_KTOOL("i2cget"),
+	KIFS_KTOOL("i2cset"),
+	KIFS_KTOOL("i2ctransfer"),
+	KIFS_KTOOL("lsgpio"),
+	KIFS_KTOOL("lsmtd"),
+	KIFS_KTOOL("lspci"),
+	KIFS_KTOOL("lsusb"),
+	KIFS_KTOOL("mtd_debug"),
+	KIFS_KTOOL("mtdinfo"),
+	KIFS_KTOOL("mtdpart"),
+	KIFS_KTOOL("pcilmr"),
+	KIFS_KTOOL("setpci"),
+	KIFS_KTOOL("usb-devices"),
+	KIFS_KTOOL("usbhid-dump"),
+	KIFS_KTOOL("usbreset"),
 	{"/bin/sh",      FILE_NORMAL, fs_kifs_object_sh_data,   &fs_kifs_object_sh_len,   KIFS_EXEC_MODE},
 	{"/bin/toolbox", FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
 	KIFS_TOOL("arch"),

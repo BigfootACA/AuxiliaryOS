@@ -1932,6 +1932,62 @@ static void test_gpio_dev(void){
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 }
 
+static void test_ktools(void){
+	static const char script[]=
+		"applets1='eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
+		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
+		"gpioset i2cdetect i2cdump i2cget i2cset i2ctransfer lsgpio lsmtd "
+		"lspci lsusb mtd_debug mtdinfo mtdpart'; "
+		"applets2='pcilmr setpci usb-devices usbhid-dump usbreset'; "
+		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
+		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
+		"cmp -s /tmp/ktools-expected /tmp/ktools-list || { "
+		"echo ktools-expected:; cat /tmp/ktools-expected; "
+		"echo ktools-actual:; cat /tmp/ktools-list; exit 100; }; "
+		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
+		"for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
+		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
+		"gpioset i2cdetect i2cdump i2cget i2cset i2ctransfer lsgpio lsmtd "
+		"lspci lsusb mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices "
+		"usbhid-dump usbreset; do "
+		"[ -L /bin/$app ] || exit 101; "
+		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
+		"cmp -s /tmp/ktools-link-expected /tmp/ktools-link || exit 102; "
+		"/bin/$app --help >/dev/null 2>&1 || exit 103; "
+		"done; "
+		"/bin/ktools lsusb --help > /tmp/ktools-direct-help || exit 104; "
+		"/bin/lsusb --help > /tmp/ktools-link-help || exit 105; "
+		"cmp -s /tmp/ktools-direct-help /tmp/ktools-link-help || exit 106; "
+		"/bin/setpci COMMAND.W >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 107; "
+		"/bin/ktools no-such-applet >/dev/null 2>&1; "
+		"[ $? -eq 127 ] || exit 108";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/ktools",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.ktools-test",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the ktools integration child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"ktools multicall dispatch, links, help and safe setpci failure work");
+	if(n==pid&&status!=0)printf(
+		"ktools integration wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_shell_toolbox(void){
 	static const char script[]=
 		"set -- alpha \"two words\"; "
@@ -2283,6 +2339,7 @@ int main(int argc,char**argv){
 	test_linux_devices();
 	test_i2c_dev();
 	test_gpio_dev();
+	test_ktools();
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
