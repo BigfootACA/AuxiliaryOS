@@ -18,6 +18,7 @@
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<list.h>
 #include<kernel/log.h>
 #include<kernel/spinlock.h>
@@ -55,10 +56,55 @@ static devfs_entry*lookup_name_locked(const char*name){
 	return NULL;
 }
 
+static bool valid_device_path(const char*name){
+	const char*at=name,*start=name;
+	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_NAME_MAX)return false;
+	for(;;at++)if(*at=='/'||!*at){
+		size_t len=(size_t)(at-start);
+		if(!len||(len==1&&start[0]=='.')||
+		   (len==2&&start[0]=='.'&&start[1]=='.'))return false;
+		if(!*at)return true;
+		start=at+1;
+	}
+}
+
+static int device_parent(const char*name,file**out,const char**leaf){
+	char path[FILE_NAME_MAX],*at,*next;
+	file*parent,*child=NULL;
+	int r;
+	if(unlikely(!dev_root||!out||!leaf||!valid_device_path(name)))RET(EINVAL);
+	strlcpy(path,name,sizeof(path));
+	parent=file_ref(dev_root),at=path;
+	while((next=strchr(at,'/'))){
+		*next=0;
+		r=file_lookup(parent,&child,at,FILE_READ);
+		if(r==ENOENT)r=file_mkdir(parent,&child,at,
+			S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH);
+		if(unlikely(r!=0)){
+			file_unref(parent);
+			return r;
+		}
+		if(unlikely(child->type!=FILE_FOLDER)){
+			file_unref(child),file_unref(parent);
+			RET(ENOTDIR);
+		}
+		file_unref(parent),parent=child,child=NULL,at=next+1;
+	}
+	/* Return the leaf in the caller's stable copy, not in our stack buffer. */
+	*leaf=strrchr(name,'/');
+	*leaf=*leaf?*leaf+1:name;
+	*out=parent;
+	return 0;
+}
+
 static int populate_one(devfs_entry*e){
+	const char*leaf;
+	file*parent=NULL;
 	int r;
 	if(unlikely(!e||!dev_root))RET(EINVAL);
-	r=file_mknod(dev_root,NULL,e->name,e->type,e->mode,e->rdev);
+	if(unlikely((r=device_parent(e->name,&parent,&leaf))!=0))return r;
+	r=file_mknod(parent,NULL,leaf,e->type,e->mode,e->rdev);
+	file_unref(parent);
 	return r==EEXIST?0:r;
 }
 
@@ -68,8 +114,7 @@ int devfs_register(
 ){
 	int r=0;
 	devfs_entry*e;
-	if(unlikely(!name||!name[0]||strlen(name)>=FILE_NAME_MAX))RET(EINVAL);
-	if(unlikely(strchr(name,'/')||!ops))RET(EINVAL);
+	if(unlikely(!valid_device_path(name)||!ops))RET(EINVAL);
 	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
 	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
 	strlcpy(e->name,name,sizeof(e->name));
@@ -97,7 +142,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	devfs_entry*e;
 	file*node=NULL;
 	int r;
-	if(unlikely(!name||!name[0]||strlen(name)>=FILE_NAME_MAX))RET(EINVAL);
+	if(unlikely(!valid_device_path(name)))RET(EINVAL);
 	spinlock_lock(&devices_lock);
 	e=lookup_name_locked(name);
 	if(!e||e->type!=type||e->rdev!=rdev){
@@ -106,7 +151,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	}
 	spinlock_unlock(&devices_lock);
 	if(dev_root){
-		r=file_lookup(dev_root,&node,name,FILE_READ);
+		r=file_open(dev_root,&node,name,FILE_READ|FILE_PATH);
 		if(r!=ENOENT&&unlikely(r!=0))return r;
 		if(node){
 			r=file_remove(node);
