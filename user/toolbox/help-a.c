@@ -78,13 +78,17 @@ const toolbox_help toolbox_help_a[]={
 		"operands, print an eight-digit hexadecimal checksum followed by each name.\n"
 		"A FILE of - reads standard input."
 	},{
-		"cut","(-b LIST | -c LIST | -f LIST) [-d CHAR] [-s] [FILE]...",
+		"cut","OPTION... [FILE]...",
 		"Select bytes, characters, or fields from lines.",
 		"  -b, --bytes=LIST         select only these bytes\n"
 		"  -c, --characters=LIST    select these characters (byte-oriented)\n"
+		"      --complement         select the complement of LIST\n"
 		"  -d, --delimiter=CHAR     use CHAR instead of TAB as field delimiter\n"
 		"  -f, --fields=LIST        select only these fields\n"
-		"  -s, --only-delimited     omit lines without a field delimiter\n",
+		"      --output-delimiter=STRING\n"
+		"                           separate selected fields with STRING\n"
+		"  -s, --only-delimited     omit lines without a field delimiter\n"
+		"  -z, --zero-terminated    use NUL-delimited records\n",
 		"Use exactly one of -b, -c, and -f.  LIST is a comma-separated sequence of\n"
 		"N, N-, N-M, or -M ranges; positions start at 1.  CHAR must be one byte.\n"
 		"With no FILE, or when FILE is -, read standard input."

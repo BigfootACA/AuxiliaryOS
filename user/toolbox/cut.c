@@ -14,7 +14,10 @@ typedef struct cut_options{
 	cut_range*ranges;
 	size_t count,capacity;
 	char delimiter;
-	bool fields,suppress;
+	const char*output_delimiter;
+	size_t output_delimiter_length;
+	unsigned char record_delimiter;
+	bool fields,suppress,complement;
 }cut_options;
 
 static int add_range(cut_options*o,size_t first,size_t last){
@@ -75,14 +78,15 @@ static int parse_list(cut_options*o,const char*list){
 static bool selected(const cut_options*o,size_t position){
 	size_t i;
 	for(i=0;i<o->count;i++)
-		if(position>=o->ranges[i].first&&position<=o->ranges[i].last)return true;
-	return false;
+		if(position>=o->ranges[i].first&&position<=o->ranges[i].last)
+			return !o->complement;
+	return o->complement;
 }
 
 static int cut_bytes(const cut_options*o,const char*line,size_t len){
 	size_t i;
 	for(i=0;i<len;i++)if(selected(o,i+1)&&full_write(1,line+i,1)<0)return -1;
-	return full_write(1,"\n",1);
+	return full_write(1,&o->record_delimiter,1);
 }
 
 static int cut_fields(const cut_options*o,const char*line,size_t len){
@@ -92,23 +96,25 @@ static int cut_fields(const cut_options*o,const char*line,size_t len){
 	if(!has_delimiter){
 		if(o->suppress)return 0;
 		if(full_write(1,line,len)<0)return -1;
-		return full_write(1,"\n",1);
+		return full_write(1,&o->record_delimiter,1);
 	}
 	for(i=0;i<=len;i++)if(i==len||line[i]==o->delimiter){
 		if(selected(o,field)){
-			if(wrote&&full_write(1,&o->delimiter,1)<0)return -1;
+			if(wrote&&o->output_delimiter_length&&full_write(
+				1,o->output_delimiter,o->output_delimiter_length
+			)<0)return -1;
 			if(i>start&&full_write(1,line+start,i-start)<0)return -1;
 			wrote=true;
 		}
 		field++;
 		start=i+1;
 	}
-	return full_write(1,"\n",1);
+	return full_write(1,&o->record_delimiter,1);
 }
 
 static int cut_buffer(const cut_options*o,const char*buf,size_t len){
 	size_t start=0,i;
-	for(i=0;i<=len;i++)if(i==len||buf[i]=='\n'){
+	for(i=0;i<=len;i++)if(i==len||(unsigned char)buf[i]==o->record_delimiter){
 		if(i==len&&start==len)break;
 		if((o->fields?cut_fields(o,buf+start,i-start):
 		   cut_bytes(o,buf+start,i-start))<0)return -1;
@@ -118,17 +124,23 @@ static int cut_buffer(const cut_options*o,const char*buf,size_t len){
 }
 
 int cut_main(int argc,char**argv){
-	cut_options options={.delimiter='\t'};
+	cut_options options={.delimiter='\t',.record_delimiter='\n'};
 	const char*list=NULL;
-	bool delimiter_set=false;
-	int i=1,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
+	bool delimiter_set=false,output_delimiter_set=false,parsing=true;
+	char**files;
+	size_t file_count=0;
+	int status=0;
+	if(!(files=calloc((size_t)argc,sizeof(*files)))){perror_msg(NULL);return 1;}
+	for(int i=1;i<argc;i++){
 		const char*arg=argv[i],*option,*value;
-		if(option_end(arg)){i++;break;}
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(!parsing||arg[0]!='-'||!arg[1]){files[file_count++]=argv[i];continue;}
 		for(option=arg+1;*option;option++){
 			if(*option=='s')options.suppress=true;
-			else if(*option=='n'){}
-			else if(*option=='b'||*option=='c'||*option=='f'||*option=='d'){
+			else if(*option=='C')options.complement=true;
+			else if(*option=='z')options.record_delimiter='\0';
+			else if(*option=='b'||*option=='c'||*option=='f'||
+			        *option=='d'||*option=='O'){
 				if(option[1])value=option+1;
 				else if(i+1<argc)value=argv[++i];
 				else{
@@ -144,6 +156,10 @@ int cut_main(int argc,char**argv){
 					}
 					options.delimiter=*value;
 					delimiter_set=true;
+				}else if(*option=='O'){
+					options.output_delimiter=value;
+					options.output_delimiter_length=strlen(value);
+					output_delimiter_set=true;
 				}else{
 					if(list){
 						error_msg("only one type of list may be specified");
@@ -160,7 +176,6 @@ int cut_main(int argc,char**argv){
 				goto out;
 			}
 		}
-		i++;
 	}
 	if(!list){
 		error_msg("you must specify a list of bytes, characters, or fields");
@@ -182,7 +197,11 @@ int cut_main(int argc,char**argv){
 		status=1;
 		goto out;
 	}
-	if(i==argc){
+	if(!output_delimiter_set){
+		options.output_delimiter=&options.delimiter;
+		options.output_delimiter_length=1;
+	}
+	if(!file_count){
 		char*buf;size_t len;
 		if(!(buf=read_all(NULL,&len))){perror_msg(NULL);status=1;goto out;}
 		status=cut_buffer(&options,buf,len)<0;
@@ -190,13 +209,14 @@ int cut_main(int argc,char**argv){
 		if(status)perror_msg(NULL);
 		goto out;
 	}
-	for(;i<argc;i++){
+	for(size_t i=0;i<file_count;i++){
 		char*buf;size_t len;
-		if(!(buf=read_all(argv[i],&len))){perror_msg(argv[i]);status=1;continue;}
+		if(!(buf=read_all(files[i],&len))){perror_msg(files[i]);status=1;continue;}
 		if(cut_buffer(&options,buf,len)<0){perror_msg(NULL);status=1;free(buf);break;}
 		free(buf);
 	}
 out:
+	free(files);
 	free(options.ranges);
 	return status;
 }

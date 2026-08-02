@@ -2221,7 +2221,7 @@ static void test_toolbox_extended(void){
 		"comm /tmp/tbox2/c1 /tmp/tbox2/c2; "
 		"printf 'aa:bb:cc\\n' | cut -d: -f1,3; "
 		"printf 'abcdef\\n' | cut -b -3,6-; "
-		"printf 'aa:bb\\n' | cut -sf2 -d:; printf 'xyz\\n' | cut -nb1; "
+		"printf 'aa:bb\\n' | cut -sf2 -d:; printf 'xyz\\n' | cut -b1; "
 		"printf 'A\\nA\\nb\\n' | uniq -c; "
 		"printf 'x a\\nx a\\n' | uniq -cf1; "
 		"printf 'a x\\nb y\\n' | uniq -f1 -s18446744073709551615; "
@@ -2655,6 +2655,52 @@ static void test_toolbox_comm_options(void){
 	);
 }
 
+static void test_toolbox_cut_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-cut; mkdir -p /tmp/tbox-cut || exit 1; "
+		"printf 'abcdef\\n' > /tmp/tbox-cut/input; "
+		"cut /tmp/tbox-cut/input --complement -c2-5 > /tmp/tbox-cut/complement; "
+		"printf 'af\\n' > /tmp/tbox-cut/complement.expected; "
+		"cmp --silent /tmp/tbox-cut/complement /tmp/tbox-cut/complement.expected || exit 2; "
+		"printf 'a:b:c\\n' | cut -d: -f1,3 --output-delimiter=-- "
+		"> /tmp/tbox-cut/fields; printf 'a--c\\n' > /tmp/tbox-cut/fields.expected; "
+		"cmp --silent /tmp/tbox-cut/fields /tmp/tbox-cut/fields.expected || exit 3; "
+		"printf 'a:b:c\\n' | cut --output-delimiter='' -d: -f1,3 "
+		"> /tmp/tbox-cut/empty; printf 'ac\\n' > /tmp/tbox-cut/empty.expected; "
+		"cmp --silent /tmp/tbox-cut/empty /tmp/tbox-cut/empty.expected || exit 4; "
+		"printf 'abc\\000def\\000' | cut -z -c2 > /tmp/tbox-cut/zero; "
+		"printf 'b\\000e\\000' > /tmp/tbox-cut/zero.expected; "
+		"cmp --silent /tmp/tbox-cut/zero /tmp/tbox-cut/zero.expected || exit 5; "
+		"printf xyz > /tmp/tbox-cut/-n; "
+		"(cd /tmp/tbox-cut && cut -c2 -- -n) > /tmp/tbox-cut/dash; "
+		"printf 'y\\n' > /tmp/tbox-cut/dash.expected; "
+		"cmp --silent /tmp/tbox-cut/dash /tmp/tbox-cut/dash.expected || exit 6; "
+		"cut -n -c1 /tmp/tbox-cut/input >/dev/null 2>&1; [ $? -eq 1 ] || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-cut",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-cut",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the cut option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"cut complement, delimiters and NUL records match host behavior");
+	if(n==pid&&status!=0)printf(
+		"cut option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2826,6 +2872,7 @@ int main(int argc,char**argv){
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
 	test_toolbox_comm_options();
+	test_toolbox_cut_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
