@@ -123,6 +123,12 @@ int canonicalize_existing_path(
 	return canonicalize_path(path,CANONICAL_EXISTING,output,output_length);
 }
 
+int canonicalize_final_path(
+	const char*path,char**output,size_t*output_length
+){
+	return canonicalize_path(path,CANONICAL_FINAL_MISSING,output,output_length);
+}
+
 static int stored_target(const char*path,char**output,size_t*output_length){
 	size_t capacity=256;
 	char*buffer;

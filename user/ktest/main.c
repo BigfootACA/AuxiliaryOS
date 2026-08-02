@@ -2874,6 +2874,56 @@ static void test_toolbox_base64_validation(void){
 	);
 }
 
+static void test_toolbox_copy_safety(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-copy-safe; mkdir -p /tmp/tbox-copy-safe/tree/child || exit 1; "
+		"printf payload > /tmp/tbox-copy-safe/original; "
+		"printf payload > /tmp/tbox-copy-safe/expected; "
+		"ln -s original /tmp/tbox-copy-safe/alias || exit 2; "
+		"cp /tmp/tbox-copy-safe/original /tmp/tbox-copy-safe/alias "
+		"> /dev/null 2>&1; [ $? -eq 1 ] || exit 3; "
+		"[ -L /tmp/tbox-copy-safe/alias ] || exit 4; "
+		"cmp -s /tmp/tbox-copy-safe/original /tmp/tbox-copy-safe/expected || exit 5; "
+		"(cd /tmp/tbox-copy-safe && cp original ./original) "
+		"> /dev/null 2>&1; [ $? -eq 1 ] || exit 6; "
+		"cmp -s /tmp/tbox-copy-safe/original /tmp/tbox-copy-safe/expected || exit 7; "
+		"printf child > /tmp/tbox-copy-safe/tree/child/file; "
+		"cp -R /tmp/tbox-copy-safe/tree /tmp/tbox-copy-safe/tree/child/new "
+		"> /dev/null 2>&1; [ $? -eq 1 ] || exit 8; "
+		"[ ! -e /tmp/tbox-copy-safe/tree/child/new ] || exit 9; "
+		"ln -s tree/child /tmp/tbox-copy-safe/inside-link || exit 10; "
+		"cp -R /tmp/tbox-copy-safe/tree /tmp/tbox-copy-safe/inside-link/new "
+		"> /dev/null 2>&1; [ $? -eq 1 ] || exit 11; "
+		"[ ! -e /tmp/tbox-copy-safe/tree/child/new ] || exit 12; "
+		"mv /tmp/tbox-copy-safe/tree /tmp/tbox-copy-safe/tree/child/new "
+		"> /dev/null 2>&1; [ $? -eq 1 ] || exit 13; "
+		"[ -d /tmp/tbox-copy-safe/tree/child ] || exit 14; "
+		"[ ! -e /tmp/tbox-copy-safe/tree/child/new ] || exit 15; "
+		"cp -R /tmp/tbox-copy-safe/tree /tmp/tbox-copy-safe/tree-copy || exit 16; "
+		"cmp -s /tmp/tbox-copy-safe/tree-copy/child/file "
+		"/tmp/tbox-copy-safe/tree/child/file || exit 17";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-safe",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the copy safety regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"cp and mv reject source aliases and descendant destinations");
+	if(n==pid&&status!=0)printf(
+		"copy safety script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_which_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-which; mkdir -p /tmp/tbox-which || exit 1; "
@@ -3906,6 +3956,7 @@ int main(int argc,char**argv){
 	test_toolbox_clear_options();
 	test_toolbox_crc32_streaming();
 	test_toolbox_base64_validation();
+	test_toolbox_copy_safety();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();

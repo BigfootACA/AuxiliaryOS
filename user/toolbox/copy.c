@@ -6,13 +6,46 @@
 #include"toolbox.h"
 
 static int same_file(const char*src,const char*dst){
-	/* The VFS does not yet expose stable inode numbers to stat(2). */
-	return !strcmp(src,dst);
+	char*source=NULL,*destination=NULL;
+	size_t source_length,destination_length;
+	struct stat st;
+	int same=0,saved;
+	if(stat(dst,&st)<0){
+		if(errno==ENOENT)return 0;
+		return -1;
+	}
+	if(canonicalize_existing_path(src,&source,&source_length)<0)return -1;
+	if(canonicalize_existing_path(dst,&destination,&destination_length)<0)goto fail;
+	same=source_length==destination_length&&!memcmp(source,destination,source_length);
+	free(source);free(destination);
+	return same;
+	fail:
+	saved=errno;free(source);free(destination);errno=saved;
+	return -1;
+}
+
+static int destination_below_directory(const char*src,const char*dst){
+	char*source=NULL,*destination=NULL;
+	size_t source_length,destination_length;
+	int below,saved;
+	if(canonicalize_existing_path(src,&source,&source_length)<0)return -1;
+	if(canonicalize_final_path(dst,&destination,&destination_length)<0)goto fail;
+	below=destination_length>=source_length&&
+		!memcmp(source,destination,source_length)&&
+		(destination_length==source_length||source_length==1||
+		 destination[source_length]=='/');
+	free(source);free(destination);
+	if(below){errno=EINVAL;return 1;}
+	return 0;
+	fail:
+	saved=errno;free(source);free(destination);errno=saved;
+	return -1;
 }
 
 static int copy_regular(const char*src,const char*dst,bool force){
-	int in,out,status;
-	if(same_file(src,dst)){errno=EINVAL;return -1;}
+	int in,out,status,same;
+	same=same_file(src,dst);
+	if(same){if(same>0)errno=EINVAL;return -1;}
 	in=open(src,O_RDONLY);
 	if(in<0)return -1;
 	out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,0666);
@@ -82,6 +115,7 @@ static int copy_node(const char*src,const char*dst,bool recursive,bool force){
 	if(S_ISLNK(st.st_mode))return recursive?copy_link(src,dst,force):copy_regular(src,dst,force);
 	if(S_ISDIR(st.st_mode)){
 		if(!recursive){errno=EISDIR;return -1;}
+		if(destination_below_directory(src,dst))return -1;
 		return copy_directory(src,dst,force,st.st_mode);
 	}
 	return copy_regular(src,dst,force);
@@ -147,7 +181,12 @@ int mv_main(int argc,char**argv){
 	}
 	for(;i<last;i++){
 		char dst[2048];
+		struct stat st;
 		if(destination_path(dst,sizeof(dst),argv[i],argv[last])<0){perror_msg(argv[i]);status=1;continue;}
+		if(lstat(argv[i],&st)<0||
+		   (S_ISDIR(st.st_mode)&&destination_below_directory(argv[i],dst))){
+			perror_msg(argv[i]);status=1;continue;
+		}
 		if(rename(argv[i],dst)==0)continue;
 		if(errno==EXDEV&&copy_node(argv[i],dst,true,force)==0&&remove_tree(argv[i],true)==0)continue;
 		perror_msg(argv[i]);status=1;
