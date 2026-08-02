@@ -4,32 +4,35 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
-static bool env_named(const char*entry,const char*name){
-	size_t n=strlen(name);
-	return !strncmp(entry,name,n)&&entry[n]=='=';
+static bool env_named(const char*entry,const char*name,size_t length){
+	const char*equal=strchr(entry,'=');
+	return equal&&(size_t)(equal-entry)==length&&!memcmp(entry,name,length);
 }
 
 static void env_remove(char**env,size_t*count,const char*name){
+	size_t length=strlen(name);
 	size_t i=0;
 	while(i<*count){
-		if(env_named(env[i],name)){
+		if(env_named(env[i],name,length)){
 			memmove(env+i,env+i+1,(*count-i)*sizeof(*env));
 			(*count)--;
 		}else i++;
 	}
 }
 
+static void env_clear(char**env,size_t*count){
+	*count=0;
+	env[0]=NULL;
+}
+
 static int env_assign(char**env,size_t*count,const char*entry){
 	const char*equal=strchr(entry,'=');
-	char name[256];
 	size_t len,i;
 	if(!equal)return -1;
 	len=(size_t)(equal-entry);
-	if(!len||len>=sizeof(name))return -1;
-	memcpy(name,entry,len);
-	name[len]=0;
-	for(i=0;i<*count;i++)if(env_named(env[i],name)){
+	for(i=0;i<*count;i++)if(env_named(env[i],entry,len)){
 		env[i]=(char*)entry;
 		return 0;
 	}
@@ -39,51 +42,50 @@ static int env_assign(char**env,size_t*count,const char*entry){
 }
 
 int env_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"argv0",required_argument,NULL,'a'},
+		{"chdir",required_argument,NULL,'C'},
+		{"help",no_argument,NULL,1},
+		{"ignore-environment",no_argument,NULL,'i'},
+		{"null",no_argument,NULL,'0'},
+		{"unset",required_argument,NULL,'u'},
+		{NULL,0,NULL,0},
+	};
 	bool null_output=false;
 	const char*argv0=NULL;
 	const char*directory=NULL;
 	char**env;
 	size_t base=0,count=0,capacity;
-	int i=1;
+	int i,option;
 	while(environ&&environ[base])base++;
 	capacity=base+(size_t)argc+1;
 	if(!(env=calloc(capacity,sizeof(*env)))){perror_msg(NULL);return 125;}
 	memcpy(env,environ,base*sizeof(*env));
 	count=base;
-	while(i<argc){
-		const char*arg=argv[i];
-		if(!strcmp(arg,"-")){count=0;i++;continue;}
-		if(option_end(arg)){i++;break;}
-		if(arg[0]!='-'||!arg[1]){
-			if(!strchr(arg,'='))break;
-			if(env_assign(env,&count,arg)<0){
-				error_msg("invalid assignment '%s'",arg);
+	optind=0;
+	while((option=getopt_long(argc,argv,"+0a:C:iu:",long_options,NULL))!=-1)
+		switch(option){
+			case '0':null_output=true;break;
+			case 'a':argv0=optarg;break;
+			case 'C':directory=optarg;break;
+			case 'i':env_clear(env,&count);break;
+			case 'u':
+				if(!*optarg||strchr(optarg,'=')){
+					error_msg("invalid variable name '%s'",optarg);
+					free(env);return 125;
+				}
+				env_remove(env,&count,optarg);break;
+			case 1:
 				free(env);
-				return 125;
-			}
-			i++;
-			continue;
+				return toolbox_print_help("env")<0?125:0;
+			default:free(env);return 125;
 		}
-		for(int at=1;arg[at];at++){
-			const char*value;
-			char option=arg[at];
-			if(option=='i'){count=0;continue;}
-			if(option=='0'){null_output=true;continue;}
-			if(option!='u'&&option!='a'&&option!='C'){
-				error_msg("invalid option -- '%c'",option);
-				free(env);
-				return 125;
-			}
-			value=arg[at+1]?arg+at+1:(i+1<argc?argv[++i]:NULL);
-			if(!value){
-				error_msg("option requires an argument -- '%c'",option);
-				free(env);
-				return 125;
-			}
-			if(option=='u')env_remove(env,&count,value);
-			else if(option=='a')argv0=value;
-			else directory=value;
-			break;
+	i=optind;
+	if(i<argc&&!strcmp(argv[i],"-")){env_clear(env,&count);i++;}
+	while(i<argc&&strchr(argv[i],'=')){
+		if(env_assign(env,&count,argv[i])<0){
+			error_msg("invalid assignment '%s'",argv[i]);
+			free(env);return 125;
 		}
 		i++;
 	}

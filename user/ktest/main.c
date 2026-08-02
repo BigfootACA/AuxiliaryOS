@@ -3371,12 +3371,38 @@ static void test_toolbox_env_options(void){
 		"printf 'chosen\\n' > /tmp/tbox-env/argv0.expected; "
 		"cmp --silent /tmp/tbox-env/argv0 /tmp/tbox-env/argv0.expected || exit 5; "
 		"env -a chosen >/dev/null 2>&1; [ $? -eq 125 ] || exit 6; "
-		"env -i PATH=/bin -C/tmp/tbox-env/cwd pwd > /tmp/tbox-env/cwd.out; "
+		"env -i -C/tmp/tbox-env/cwd PATH=/bin pwd > /tmp/tbox-env/cwd.out; "
 		"printf '/tmp/tbox-env/cwd\\n' > /tmp/tbox-env/cwd.expected; "
 		"cmp --silent /tmp/tbox-env/cwd.out /tmp/tbox-env/cwd.expected || exit 7; "
 		"env --chdir=/definitely-missing true >/dev/null 2>&1; "
 		"[ $? -eq 125 ] || exit 8; "
-		"env -C /tmp >/dev/null 2>&1; [ $? -eq 125 ] || exit 9";
+		"env -C /tmp >/dev/null 2>&1; [ $? -eq 125 ] || exit 9; "
+		"env -i printenv > /tmp/tbox-env/empty || exit 10; "
+		"[ ! -s /tmp/tbox-env/empty ] || exit 11; "
+		"env -i -- A=B > /tmp/tbox-env/after-end || exit 12; "
+		"printf 'A=B\\n' > /tmp/tbox-env/after-end.expected; "
+		"cmp -s /tmp/tbox-env/after-end /tmp/tbox-env/after-end.expected || exit 13; "
+		"env -- - > /tmp/tbox-env/lone-dash || exit 14; "
+		"[ ! -s /tmp/tbox-env/lone-dash ] || exit 15; "
+		"env -i '=value' > /tmp/tbox-env/empty-name || exit 16; "
+		"printf '=value\\n' > /tmp/tbox-env/empty-name.expected; "
+		"cmp -s /tmp/tbox-env/empty-name /tmp/tbox-env/empty-name.expected || exit 17; "
+		"long=ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ; "
+		"env -i \"$long=value\" > /tmp/tbox-env/long-name || exit 18; "
+		"grep -F '=value' /tmp/tbox-env/long-name >/dev/null || exit 19; "
+		"env -u A=B true >/dev/null 2>&1; [ $? -eq 125 ] || exit 20; "
+		"env -i /bin/printf '%s\\n' --help --null --unset=X "
+		"> /tmp/tbox-env/child-args || exit 21; "
+		"printf '%s\\n' --help --null --unset=X > /tmp/tbox-env/child-args.expected; "
+		"cmp -s /tmp/tbox-env/child-args /tmp/tbox-env/child-args.expected || exit 22; "
+		"env /bin/ls --help > /tmp/tbox-env/child-help || exit 23; "
+		"grep -F 'Usage: ls' /tmp/tbox-env/child-help >/dev/null || exit 24; "
+		"env --ign -0 A=B > /tmp/tbox-env/abbrev || exit 25; "
+		"printf 'A=B\\000' > /tmp/tbox-env/abbrev.expected; "
+		"cmp -s /tmp/tbox-env/abbrev /tmp/tbox-env/abbrev.expected || exit 26";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-env",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -3395,7 +3421,7 @@ static void test_toolbox_env_options(void){
 	check(pid>0,"fork starts the env option regression child");
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
-	check(n==pid&&status==0,"env null, argv0 and chdir options match host behavior");
+	check(n==pid&&status==0,"env isolation, option boundaries and execution match host behavior");
 	if(n==pid&&status!=0)printf(
 		"env option script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1

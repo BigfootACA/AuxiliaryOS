@@ -133,9 +133,10 @@ const toolbox_help toolbox_help_a[]={
 		"                           start with an empty environment\n"
 		"  -u, --unset=NAME         remove NAME from the environment\n",
 		"With no COMMAND, print the resulting environment; --null changes its record\n"
-		"terminator. --argv0 and --chdir require COMMAND. Status is 125 if env\n"
-		"fails, 126 if COMMAND is found but cannot run, 127 if it is not found, or\n"
-		"the status returned by COMMAND."
+		"terminator. Options end at the first NAME=VALUE or COMMAND; COMMAND arguments\n"
+		"are passed unchanged. --argv0 and --chdir require COMMAND. Status is 125 if\n"
+		"env fails, 126 if COMMAND is found but cannot run, 127 if it is not found,\n"
+		"or the status returned by COMMAND."
 	},{
 		"false","","Return an unsuccessful status.",NULL,
 		"Normal status is 1."
