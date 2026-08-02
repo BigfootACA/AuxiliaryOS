@@ -3319,6 +3319,51 @@ static void test_toolbox_character_widths(void){
 	);
 }
 
+static void test_toolbox_tac_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-tac; mkdir -p /tmp/tbox-tac || exit 1; "
+		"printf 'a--b--c' > /tmp/tbox-tac/input; "
+		"tac /tmp/tbox-tac/input --separator=-- > /tmp/tbox-tac/after || exit 2; "
+		"printf 'cb--a--' > /tmp/tbox-tac/after.expected; "
+		"cmp -s /tmp/tbox-tac/after /tmp/tbox-tac/after.expected || exit 3; "
+		"tac -b /tmp/tbox-tac/input -s -- > /tmp/tbox-tac/before || exit 4; "
+		"printf '%s' '--c--ba' > /tmp/tbox-tac/before.expected; "
+		"cmp -s /tmp/tbox-tac/before /tmp/tbox-tac/before.expected || exit 5; "
+		"printf 'a--b--c--' | tac --before --separator=-- "
+		"> /tmp/tbox-tac/trailing || exit 6; "
+		"printf '%s' '----c--ba' > /tmp/tbox-tac/trailing.expected; "
+		"cmp -s /tmp/tbox-tac/trailing /tmp/tbox-tac/trailing.expected || exit 7; "
+		"tac -s '' /tmp/tbox-tac/input > /tmp/tbox-tac/empty || exit 8; "
+		"cmp -s /tmp/tbox-tac/empty /tmp/tbox-tac/input || exit 9; "
+		"printf 'one\\ntwo\\n' > /tmp/tbox-tac/-s; "
+		"(cd /tmp/tbox-tac && tac -- -s) > /tmp/tbox-tac/dash || exit 10; "
+		"printf 'two\\none\\n' > /tmp/tbox-tac/dash.expected; "
+		"cmp -s /tmp/tbox-tac/dash /tmp/tbox-tac/dash.expected || exit 11; "
+		"tac --help > /tmp/tbox-tac/help || exit 12; "
+		"grep -F -- '--separator=STRING' /tmp/tbox-tac/help >/dev/null || exit 13; "
+		"grep -F -- '--before' /tmp/tbox-tac/help >/dev/null || exit 14";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-tac",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the tac option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"tac fixed separators and before mode match host behavior");
+	if(n==pid&&status!=0)printf(
+		"tac option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3507,6 +3552,7 @@ int main(int argc,char**argv){
 	test_toolbox_readlink_options();
 	test_toolbox_seq_format();
 	test_toolbox_character_widths();
+	test_toolbox_tac_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

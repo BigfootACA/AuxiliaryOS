@@ -174,6 +174,8 @@ static const long_option options[]={
 	VALUE("strings","bytes","-n"),
 	VALUE("strings","radix","-t"),
 	FLAG("strings","print-file-name","-f"),
+	FLAG("tac","before","-b"),
+	VALUE("tac","separator","-s"),
 	VALUE("tail","bytes","-c"),
 	VALUE("tail","lines","-n"),
 	FLAG("tail","quiet","-q"),

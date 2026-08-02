@@ -101,8 +101,11 @@ const toolbox_help toolbox_help_c[]={
 		"  -t, --radix RADIX         print offsets in o, d, or x\n",
 		"Tabs are printable. With no FILE, or when FILE is -, read standard input."
 	},{
-		"tac","[FILE]...","Write files with their lines in reverse order.",NULL,
-		"With no FILE, or when FILE is -, read standard input."
+		"tac","[OPTION]... [FILE]...","Write files with their records in reverse order.",
+		"  -b, --before            attach the separator before each record\n"
+		"  -s, --separator=STRING  use STRING instead of newline as separator\n",
+		"An empty separator writes input unchanged. With no FILE, or when FILE is -,\n"
+		"read standard input."
 	},{
 		"tail","[-NUM | -c N|--bytes N | -n N|--lines N] [FILE]...",
 		"Print the last part of files.",
