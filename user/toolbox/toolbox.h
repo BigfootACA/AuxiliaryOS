@@ -63,6 +63,7 @@ int execvpe_env(const char*file,char*const argv[],char*const envp[]);
 int expand_long_options(
 	const char*applet,int argc,char**argv,int*out_argc,char***out_argv
 );
+int toolbox_print_help(const char*applet);
 
 int arch_main(int argc,char**argv);
 int base64_main(int argc,char**argv);

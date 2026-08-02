@@ -1,5 +1,6 @@
 target-user-toolbox += $(O)/user/toolbox/main.c.o
 target-user-toolbox += $(O)/user/toolbox/common.c.o
+target-user-toolbox += $(O)/user/toolbox/help.c.o
 target-user-toolbox += $(O)/user/toolbox/longopts.c.o
 target-user-toolbox += $(O)/user/toolbox/basic.c.o
 target-user-toolbox += $(O)/user/toolbox/encoding.c.o

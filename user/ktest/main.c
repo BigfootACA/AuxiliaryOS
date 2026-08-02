@@ -2421,6 +2421,67 @@ static void test_toolbox_added_applets(void){
 	);
 }
 
+static void test_toolbox_help(void){
+	static const char script[]=
+		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
+		"dirname echo env false fold getty grep head kill killall ln login ls "
+		"mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree'; "
+		"applets2='pwd readlink rev rm rmdir seq setsid sleep sort stat strings "
+		"tac tail tee test [ touch tr truncate timeout true uname uniq unlink "
+		"uptime usleep wc which yes'; "
+		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "
+		"/bin/toolbox --help > /tmp/toolbox-main-help || exit 116; "
+		"/bin/toolbox --list > /tmp/toolbox-list || exit 117; "
+		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
+		"for app in arch base64 basename cat clear cmp comm cp crc32 cut date "
+		"dirname echo env false fold getty grep head kill killall ln login ls "
+		"mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree "
+		"pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail "
+		"tee test [ touch tr truncate timeout true uname uniq unlink uptime "
+		"usleep wc which yes; do "
+		"if [ \"$app\" = getty ]; then cmd=/sbin/getty; expected=../bin/toolbox; "
+		"else cmd=/bin/$app; expected=toolbox; fi; "
+		"[ -L \"$cmd\" ] || { echo \"missing link: $app\" >&2; exit 118; }; "
+		"readlink \"$cmd\" > /tmp/toolbox-link || exit 119; "
+		"printf '%s\\n' \"$expected\" > /tmp/toolbox-link-expected; "
+		"cmp -s /tmp/toolbox-link /tmp/toolbox-link-expected || exit 119; "
+		"grep -F \"$app\" /tmp/toolbox-main-help >/dev/null || exit 120; "
+		"\"$cmd\" --help > /tmp/toolbox-link-help 2>&1 || exit 122; "
+		"grep -F \"Usage: $app\" /tmp/toolbox-link-help >/dev/null || exit 122; "
+		"done; "
+		"/bin/ls --help > /tmp/toolbox-link-help 2>&1 || exit 122; "
+		"/bin/toolbox ls --help > /tmp/toolbox-direct-help 2>&1 || exit 123; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-direct-help || exit 123; "
+		"/bin/toolbox --help ls > /tmp/toolbox-global-help 2>&1 || exit 124; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-global-help || exit 124; "
+		"/bin/ls ignored-operand --help > /tmp/toolbox-moved-help 2>&1 || exit 125; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-moved-help || exit 125; "
+		"/bin/ls -- --help >/dev/null 2>&1; [ $? -ne 0 ] || exit 126";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-help",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/toolbox",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-help",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the toolbox help regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"every toolbox applet provides consistent help");
+	if(n==pid&&status!=0)printf(
+		"toolbox help wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--pending-exec-probe"))
 		return signal_pending_exec_probe();
@@ -2447,6 +2508,7 @@ int main(int argc,char**argv){
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
 	test_toolbox_added_applets();
+	test_toolbox_help();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

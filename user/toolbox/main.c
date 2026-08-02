@@ -85,33 +85,68 @@ static void list_applets(void){
 	}
 }
 
+static const applet*find_applet(const char*name){
+	for(size_t i=0;i<ARRAY_SIZE(applets);i++)
+		if(!strcmp(name,applets[i].name))return &applets[i];
+	return NULL;
+}
+
+static void usage(void){
+	puts("Usage: toolbox APPLET [ARGUMENT...]\n"
+	     "       toolbox --help [APPLET]\n"
+	     "       toolbox --list\n\n"
+	     "Available applets:");
+	list_applets();
+}
+
+static bool help_requested(int argc,char**argv){
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--help"))return true;
+	}
+	return false;
+}
+
+static int dispatch(const char*name,int argc,char**argv){
+	const applet*selected=find_applet(name);
+	char**expanded=NULL;
+	int expanded_argc,status;
+	if(!selected){error_msg("unknown applet '%s'",name);return 127;}
+	applet_name=selected->name;
+	if(help_requested(argc,argv)){
+		if(toolbox_print_help(selected->name)==0)return 0;
+		error_msg("help is unavailable for '%s'",selected->name);
+		return 1;
+	}
+	if(expand_long_options(name,argc,argv,&expanded_argc,&expanded)<0){
+		perror_msg(NULL);return 1;
+	}
+	status=selected->fn(expanded_argc,expanded?:argv);
+	free(expanded);
+	return status;
+}
+
 int main(int argc,char**argv){
 	const char*name=base_name(argv[0]);
-	size_t i;
 	if(!strcmp(name,"toolbox")){
 		if(argc==2&&!strcmp(argv[1],"--list")){
 			list_applets();
 			return 0;
 		}
+		if(argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
+			usage();return 0;
+		}
+		if(argc==3&&!strcmp(argv[1],"--help")){
+			char*help_argv[]={(char*)argv[2],(char*)"--help",NULL};
+			return dispatch(argv[2],2,help_argv);
+		}
 		if(argc<2){
-			error_msg("missing applet");
+			usage();
 			return 1;
 		}
 		name=argv[1];
 		argv++;
 		argc--;
 	}
-	applet_name=name;
-	for(i=0;i<ARRAY_SIZE(applets);i++)if(!strcmp(name,applets[i].name)){
-		char**expanded=NULL;
-		int expanded_argc,status;
-		if(expand_long_options(
-			name,argc,argv,&expanded_argc,&expanded
-		)<0){perror_msg(NULL);return 1;}
-		status=applets[i].fn(expanded_argc,expanded?:argv);
-		free(expanded);
-		return status;
-	}
-	error_msg("unknown applet '%s'",name);
-	return 127;
+	return dispatch(name,argc,argv);
 }
