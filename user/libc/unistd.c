@@ -53,6 +53,7 @@
 #define SYS_fstat      80
 #define SYS_nanosleep 101
 #define SYS_kill      129
+#define SYS_sigsuspend 133
 #define SYS_sigaction 134
 #define SYS_sigmask   135
 #define SYS_setpgid   154
@@ -319,4 +320,9 @@ int usleep(unsigned usec){
 	return (int)sysret(syscall(SYS_nanosleep,(uintn_t)&ts,0));
 }
 unsigned sleep(unsigned seconds){ return usleep(seconds*1000000U)<0?seconds:0; }
+int pause(void){
+	sigset_t mask;
+	if(sigprocmask(SIG_SETMASK,NULL,&mask)<0)return -1;
+	return (int)sysret(syscall(SYS_sigsuspend,(uintn_t)&mask,8));
+}
 int uname(struct utsname*name){ return (int)sysret(syscall(SYS_uname,(uintn_t)name)); }
