@@ -41,14 +41,18 @@ const toolbox_help toolbox_help_a[]={
 		"clear","","Clear the terminal screen.",NULL,
 		"Writes the ANSI cursor-home and erase-display sequences."
 	},{
-		"cmp","[-l] [-s] [-n LIMIT] FILE1 [FILE2 [SKIP1 [SKIP2]]]",
+		"cmp","[OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]",
 		"Compare two files byte by byte.",
+		"  -b, --print-bytes        print differing byte representations\n"
+		"  -i, --ignore-initial=SKIP[:SKIP2]\n"
+		"                           skip initial bytes in both inputs\n"
 		"  -l, --verbose            list every differing byte in octal\n"
 		"  -n, --bytes=LIMIT        compare at most LIMIT bytes\n"
 		"  -s, --quiet, --silent    suppress normal comparison output\n",
 		"FILE2 defaults to standard input; - also denotes standard input.  SKIP1,\n"
-		"SKIP2, and LIMIT are decimal byte counts without suffixes.  Status is 0\n"
-		"for equal input, 1 for different input, and 2 for an error."
+		"SKIP2, SKIP, and LIMIT accept base-0 numbers and k/K, M, G, T, P, E, Z,\n"
+		"or Y suffixes; B selects decimal and iB binary scaling. Status is 0 for\n"
+		"equal input, 1 for different input, and 2 for an error."
 	},{
 		"comm","[-123] FILE1 FILE2","Compare two sorted files in three columns.",
 		"  -1, --suppress-column-1 suppress lines unique to FILE1\n"

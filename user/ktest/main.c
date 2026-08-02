@@ -2261,7 +2261,7 @@ static void test_toolbox_extended(void){
 		"aarch64\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
 		"352441c2\n014a983e /tmp/tbox2/a\n"
 		"bar\n/bin/sh\none\ntwo\none\ntwo\n"
-		"/tmp/tbox2/a /tmp/tbox2/b differ: char 2, line 1\n"
+		"/tmp/tbox2/a /tmp/tbox2/b differ: byte 2, line 1\n"
 		"a\n\t\tb\nb\n\tc\naa:cc\nabcf\nbb\nx\n"
 		"      2 A\n      1 b\n      2 x a\na x\nAB12\n12\n"
 		"2112\nZYYZ\nabc\nXXX\nXXX\naaab\nabc\nab\nz\n"
@@ -2454,6 +2454,69 @@ static void test_toolbox_stream_options(void){
 	);
 }
 
+static void test_toolbox_cmp_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
+		"truncate -s 1000 /tmp/tbox-cmp/kb-left || exit 2; "
+		"truncate -s 1000 /tmp/tbox-cmp/kb-right || exit 3; "
+		"printf A >> /tmp/tbox-cmp/kb-left; "
+		"printf B >> /tmp/tbox-cmp/kb-right; "
+		"cmp /tmp/tbox-cmp/kb-left /tmp/tbox-cmp/kb-right --bytes=1kB || exit 4; "
+		"cmp /tmp/tbox-cmp/kb-left -n1000 /tmp/tbox-cmp/kb-right || exit 5; "
+		"cmp -n1K /tmp/tbox-cmp/kb-left /tmp/tbox-cmp/kb-right >/dev/null; "
+		"[ $? -eq 1 ] || exit 6; "
+		"cmp /tmp/tbox-cmp/kb-left /tmp/tbox-cmp/kb-right 0x3e8 1kB "
+		"--print-bytes > /tmp/tbox-cmp/bytes; [ $? -eq 1 ] || exit 7; "
+		"grep -F 'byte 1, line 1 is 101 A 102 B' /tmp/tbox-cmp/bytes "
+		"> /dev/null || exit 8; "
+		"printf '\001' > /tmp/tbox-cmp/control-left; "
+		"printf '\002' > /tmp/tbox-cmp/control-right; "
+		"cmp -bl /tmp/tbox-cmp/control-left /tmp/tbox-cmp/control-right "
+		"> /tmp/tbox-cmp/control; [ $? -eq 1 ] || exit 9; "
+		"grep -F '1   1 ^A     2 ^B' /tmp/tbox-cmp/control "
+		"> /dev/null || exit 10; "
+		"printf Xabc > /tmp/tbox-cmp/ignore-left; "
+		"printf YYabc > /tmp/tbox-cmp/ignore-right; "
+		"cmp /tmp/tbox-cmp/ignore-left --ignore-initial=1:2 "
+		"/tmp/tbox-cmp/ignore-right || exit 11; "
+		"cmp /tmp/tbox-cmp/ignore-left /tmp/tbox-cmp/ignore-right "
+		"-i1:2 || exit 12; "
+		"cmp --ignore-initial=1:2 /tmp/tbox-cmp/ignore-left "
+		"/tmp/tbox-cmp/ignore-right 1 0 || exit 13; "
+		"printf Xabc > /tmp/tbox-cmp/both-left; "
+		"printf Yabc > /tmp/tbox-cmp/both-right; "
+		"cmp /tmp/tbox-cmp/both-left -i1 /tmp/tbox-cmp/both-right || exit 14; "
+		"printf same > /tmp/tbox-cmp/-b; printf same > /tmp/tbox-cmp/-l; "
+		"(cd /tmp/tbox-cmp && cmp -- -b -l) || exit 15; "
+		"cmp -i 1: /tmp/tbox-cmp/both-left /tmp/tbox-cmp/both-right "
+		">/dev/null 2>&1; [ $? -eq 2 ] || exit 16; "
+		"cmp --help | grep -F -- '--print-bytes' >/dev/null || exit 17; "
+		"cmp --help | grep -F -- '--ignore-initial' >/dev/null || exit 18";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-cmp",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-cmp",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the cmp option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"cmp options and quantities match host behavior");
+	if(n==pid&&status!=0)printf(
+		"cmp option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2617,6 +2680,7 @@ int main(int argc,char**argv){
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
+	test_toolbox_cmp_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
