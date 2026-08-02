@@ -62,7 +62,7 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"sleep","DURATION...","Pause for the sum of the specified durations.",NULL,
 		"A duration accepts the suffix s, m, h, or d; no suffix means seconds. "
-		"Decimal and exponent forms are accepted."
+		"Decimal and exponent forms are accepted. Use -- before negative-looking operands."
 	},{
 		"sort","[OPTION]... [FILE]...","Sort input lines.",
 		"  -b, --ignore-leading-blanks  ignore leading blanks in comparisons\n"
@@ -230,8 +230,8 @@ const toolbox_help toolbox_help_c[]={
 		"  -s, --since             show the boot date and time\n",
 		"With no option, show the current time and elapsed uptime."
 	},{
-		"usleep","MICROSECONDS","Pause for a number of microseconds.",NULL,
-		"MICROSECONDS is unsigned and at most UINT_MAX."
+		"usleep","[--] MICROSECONDS","Pause for a number of microseconds.",NULL,
+		"MICROSECONDS is exactly one unsigned integer at most UINT_MAX."
 	},{
 		"wc","[OPTION]... [FILE]...","Count lines, words, characters, and bytes.",
 		"  -c, --bytes             print byte counts\n"

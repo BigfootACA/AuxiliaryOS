@@ -2270,6 +2270,12 @@ static void test_toolbox_extended(void){
 		"nl -v -1 </dev/null >/dev/null 2>&1; nls=$?; "
 		"[ \"$nls\" -eq 1 ] || { echo nl-status=$nls >&2; exit 68; }; "
 		"usleep 0 || exit 69; "
+		"sleep -- 0 || exit 74; sleep 0 -- || exit 75; sleep 0 -- 0 || exit 76; "
+		"sleep -- -- >/dev/null 2>&1; [ $? -eq 1 ] || exit 77; "
+		"sleep -- >/dev/null 2>&1; [ $? -eq 1 ] || exit 81; "
+		"usleep -- 0 || exit 78; usleep 0 extra >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 79; usleep -- 0 extra >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 80; "
 		"base64 -w +4 </dev/null >/dev/null 2>&1; [ $? -eq 1 ] || exit 70; "
 		"printf 'Zg' | base64 -d >/dev/null 2>&1; [ $? -eq 1 ] || exit 71; "
 		"yes ok >/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 72";

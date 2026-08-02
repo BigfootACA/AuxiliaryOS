@@ -233,22 +233,28 @@ static bool sleep_value(const char*s,double*out){
 }
 
 int sleep_main(int argc,char**argv){
+	struct timespec request,remaining;
 	double total=0.0,value;
-	int i;
+	int i=1;
+	bool option_ended=false,any=false;
 	if(argc<2){error_msg("missing operand");return 1;}
-	for(i=1;i<argc;i++){
+	for(;i<argc;i++){
+		if(!option_ended&&option_end(argv[i])){option_ended=true;continue;}
 		if(!sleep_value(argv[i],&value)){
 			error_msg("invalid time interval '%s'",argv[i]);
 			return 1;
 		}
 		total+=value;
+		any=true;
 	}
+	if(!any){error_msg("missing operand");return 1;}
 	while(total>0.0){
 		double part=MIN(total,3600.0);
-		unsigned usec=(unsigned)(part*1000000.0);
-		if(usec==0)break;
-		if(usleep(usec)<0){
-			if(errno==EINTR)continue;
+		request.tv_sec=(time_t)part;
+		request.tv_nsec=(int64_t)((part-(double)request.tv_sec)*1000000000.0);
+		if(request.tv_sec==0&&request.tv_nsec==0)break;
+		while(nanosleep(&request,&remaining)<0){
+			if(errno==EINTR){request=remaining;continue;}
 			perror_msg(NULL);return 1;
 		}
 		total-=part;

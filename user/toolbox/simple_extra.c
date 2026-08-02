@@ -53,10 +53,12 @@ int yes_main(int argc,char**argv){
 
 int usleep_main(int argc,char**argv){
 	unsigned long long value;
-	if(argc<2){error_msg("usage: usleep N");return 1;}
-	if(argv[1][0]<'0'||argv[1][0]>'9'||
-	   !parse_ull(argv[1],&value,10)||value>UINT_MAX){
-		error_msg("invalid number '%s'",argv[1]);
+	int i=1;
+	if(i<argc&&option_end(argv[i]))i++;
+	if(argc-i!=1){error_msg("usage: usleep N");return 1;}
+	if(argv[i][0]<'0'||argv[i][0]>'9'||
+	   !parse_ull(argv[i],&value,10)||value>UINT_MAX){
+		error_msg("invalid number '%s'",argv[i]);
 		return 1;
 	}
 	if(usleep((unsigned)value)<0){perror_msg(NULL);return 1;}

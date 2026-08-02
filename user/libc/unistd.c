@@ -27,6 +27,7 @@
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<signal.h>
+#include<time.h>
 #include<sys/ioctl.h>
 #include<sys/utsname.h>
 
@@ -314,10 +315,17 @@ int sigdelset(sigset_t*set,int sig){
 	return 0;
 }
 
-struct user_timespec{ int64_t sec;int64_t nsec; };
+int nanosleep(const struct timespec*request,struct timespec*remaining){
+	return (int)sysret(syscall(
+		SYS_nanosleep,(uintn_t)request,(uintn_t)remaining
+	));
+}
 int usleep(unsigned usec){
-	struct user_timespec ts={(int64_t)(usec/1000000),(int64_t)(usec%1000000)*1000};
-	return (int)sysret(syscall(SYS_nanosleep,(uintn_t)&ts,0));
+	struct timespec ts={
+		.tv_sec=(time_t)(usec/1000000),
+		.tv_nsec=(int64_t)(usec%1000000)*1000,
+	};
+	return nanosleep(&ts,NULL);
 }
 unsigned sleep(unsigned seconds){ return usleep(seconds*1000000U)<0?seconds:0; }
 int pause(void){

@@ -36,6 +36,7 @@ struct tm{
 
 #ifdef USER
 extern int clock_gettime(clockid_t id,struct timespec*ts);
+extern int nanosleep(const struct timespec*request,struct timespec*remaining);
 extern time_t time(time_t*result);
 extern double difftime(time_t end,time_t begin);
 extern struct tm*gmtime_r(const time_t*time,struct tm*result);

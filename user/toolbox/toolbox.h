@@ -21,6 +21,7 @@
 #include<unistd.h>
 #include<signal.h>
 #include<termios.h>
+#include<time.h>
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<sys/utsname.h>
