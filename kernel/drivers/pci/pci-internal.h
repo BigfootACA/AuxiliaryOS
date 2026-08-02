@@ -15,5 +15,11 @@ extern void pci_unpublish_device(pci_dev*dev);
 extern void pci_bind_device(pci_dev*dev);
 extern void pci_bind_all(pci_driver*driver);
 extern void pci_run_selftest(void);
+extern int pci_proc_config_read(
+	pci_dev*dev,size_t off,void*buffer,size_t count,size_t*done
+);
+extern int pci_proc_config_write(
+	pci_dev*dev,size_t off,const void*buffer,size_t count,size_t*done
+);
 
 #endif

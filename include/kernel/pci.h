@@ -29,6 +29,8 @@ struct device;
 #define PCI_ROM_RESOURCE           6
 #define PCI_NUM_RESOURCES          7
 #define PCI_MAX_WINDOWS            8
+#define PCI_CFG_SPACE_SIZE         256
+#define PCI_CFG_SPACE_EXP_SIZE     4096
 
 #define PCI_DEVFN(slot,func)       ((((slot)&0x1f)<<3)|((func)&0x07))
 #define PCI_SLOT(devfn)            (((devfn)>>3)&0x1f)
@@ -125,7 +127,7 @@ struct pci_dev{
 	uint16_t subsystem_vendor,subsystem_device;
 	uint32_t class;
 	uint8_t revision,devfn,header_type;
-	uint16_t pcie_cap;
+	uint16_t pcie_cap,cfg_size;
 	int irq,legacy_irq;
 	unsigned irq_mode,msi_irq;
 	void*msi_controller;
@@ -212,6 +214,7 @@ extern int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned 
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);
 extern int pci_selftest(void);
+extern int pci_procfs_init(void);
 
 #define REGISTER_PCI_DRIVER(_driver) \
 	static void pci_register_##_driver(void){pci_register_driver(&_driver);} \

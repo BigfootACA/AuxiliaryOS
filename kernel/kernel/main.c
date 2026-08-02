@@ -308,6 +308,8 @@ void kernel_main(void){
 	 * root with a writable tmpfs holding the unpacked archive.
 	 */
 	initramfs_load();
+	if(unlikely((r=pci_procfs_init())!=0))
+		log_warn("initialize /proc/bus/pci failed: %s",strerror(r));
 
 	/* Register Linux-compatible devices, then materialize them under /dev. */
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);

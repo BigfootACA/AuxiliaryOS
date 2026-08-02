@@ -84,6 +84,7 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 		dev->subsystem_device=value>>16;
 	}
 	dev->pcie_cap=pci_find_capability(dev,PCI_CAP_ID_EXP);
+	dev->cfg_size=dev->pcie_cap?PCI_CFG_SPACE_EXP_SIZE:PCI_CFG_SPACE_SIZE;
 	if(pci_probe_bars(dev)!=0)goto fail;
 	dev->legacy_irq=pci_of_map_irq(dev);
 	dev->irq=dev->legacy_irq;
