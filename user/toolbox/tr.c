@@ -89,7 +89,12 @@ static int append_class(byte_set*set,const char*start,size_t len){
 	return 0;
 }
 
-static int parse_set(const char*text,byte_set*set){
+static int append_repeat(byte_set*set,unsigned value,size_t count){
+	while(count--)if(append_byte(set,value)<0)return -1;
+	return 0;
+}
+
+static int parse_set(const char*text,byte_set*set,size_t expand_to){
 	const char*p=text;
 	while(*p){
 		unsigned first,last;
@@ -98,6 +103,30 @@ static int parse_set(const char*text,byte_set*set){
 			const char*end=strstr(p+2,":]");
 			if(!end||append_class(set,p+2,(size_t)(end-p-2))<0)return -1;
 			p=end+2;continue;
+		}
+		if(p[0]=='['&&p[1]=='='){
+			const char*end=strstr(p+2,"=]"),*value=p+2;
+			if(!end||escaped_byte(&value,&first)<0||value!=end||
+			   append_byte(set,first)<0)return -1;
+			p=end+2;continue;
+		}
+		if(p[0]=='['){
+			const char*value=p+1,*repeat;
+			if(escaped_byte(&value,&first)==0&&*value=='*'){
+				char*end;
+				unsigned long long count;
+				repeat=value+1;
+				if(*repeat==']')count=expand_to>set->count?expand_to-set->count:0;
+				else{
+					errno=0;
+					count=strtoull(repeat,&end,*repeat=='0'?8:10);
+					if(errno||end==repeat||*end!=']'||count>(size_t)-1)return -1;
+					if(!count)count=expand_to>set->count?expand_to-set->count:0;
+					repeat=end;
+				}
+				if(append_repeat(set,first,(size_t)count)<0)return -1;
+				p=repeat+1;continue;
+			}
 		}
 		if(escaped_byte(&p,&first)<0)return -1;
 		save=p;
@@ -115,28 +144,38 @@ static int parse_set(const char*text,byte_set*set){
 
 int tr_main(int argc,char**argv){
 	byte_set first={0},second={0};
-	bool complement=false,remove=false,squeeze=false,have_second=false;
+	bool complement=false,remove=false,squeeze=false,truncate=false;
+	bool have_second=false,parsing=true;
+	char*operands[2];
+	size_t operand_count=0;
 	unsigned char translate[256],last=0;
 	bool squeeze_set[256]={0},have_last=false;
 	char buf[1024],out[1024];
-	int i=1,j,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='c'||argv[i][j]=='C')complement=true;
-			else if(argv[i][j]=='d')remove=true;
-			else if(argv[i][j]=='s')squeeze=true;
-			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
+	int i,status=0;
+	for(i=1;i<argc;i++){
+		char*arg=argv[i];
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(!parsing||arg[0]!='-'||!arg[1]){
+			if(operand_count==ARRAY_SIZE(operands)){
+				error_msg("extra operand '%s'",arg);return 1;
+			}
+			operands[operand_count++]=arg;
+			continue;
 		}
-		i++;
+		for(int j=1;arg[j];j++){
+			if(arg[j]=='c'||arg[j]=='C')complement=true;
+			else if(arg[j]=='d')remove=true;
+			else if(arg[j]=='s')squeeze=true;
+			else if(arg[j]=='t')truncate=true;
+			else{error_msg("invalid option -- '%c'",arg[j]);return 1;}
+		}
 	}
-	if(i>=argc){error_msg("missing operand");return 1;}
-	if(parse_set(argv[i++],&first)<0){error_msg("invalid character set");status=1;goto done;}
-	if(i<argc){
+	if(!operand_count){error_msg("missing operand");return 1;}
+	if(parse_set(operands[0],&first,0)<0){error_msg("invalid character set");status=1;goto done;}
+	if(operand_count>1){
 		have_second=true;
-		if(parse_set(argv[i++],&second)<0){error_msg("invalid character set");status=1;goto done;}
+		if(parse_set(operands[1],&second,first.count)<0){error_msg("invalid character set");status=1;goto done;}
 	}
-	if(i<argc){error_msg("extra operand '%s'",argv[i]);status=1;goto done;}
 	if(have_second&&!second.count){error_msg("STRING2 cannot be empty");status=1;goto done;}
 	if(!remove&&!squeeze&&!have_second){
 		error_msg("missing operand after '%s'",argv[argc-1]);status=1;goto done;
@@ -149,10 +188,11 @@ int tr_main(int argc,char**argv){
 		size_t pos=0;
 		if(complement){
 			for(i=0;i<256;i++)if(!first.member[i]){
+				if(truncate&&pos>=second.count)break;
 				translate[i]=second.values[MIN(pos,second.count-1)];
 				pos++;
 			}
-		}else for(pos=0;pos<first.count;pos++)
+		}else for(pos=0;pos<first.count&&(!truncate||pos<second.count);pos++)
 			translate[first.values[pos]]=second.values[MIN(pos,second.count-1)];
 	}
 	if(squeeze){

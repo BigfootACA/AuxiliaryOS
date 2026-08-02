@@ -138,10 +138,11 @@ const toolbox_help toolbox_help_c[]={
 		"Translate, delete, or squeeze input bytes.",
 		"  -c, -C, --complement     use the complement of SET1\n"
 		"  -d, --delete             delete bytes in SET1\n"
-		"  -s, --squeeze-repeats    replace repeated selected bytes with one\n",
+		"  -s, --squeeze-repeats    replace repeated selected bytes with one\n"
+		"  -t, --truncate-set1      truncate SET1 to the length of SET2\n",
 		"Translation requires SET2; -d does not. Combining -d and -s requires "
-		"SET2. Sets support ranges, octal and \\a \\b \\f \\n \\r \\t \\v escapes, "
-		"and POSIX byte classes. A short SET2 repeats its final byte."
+		"SET2. Sets support ranges, POSIX byte classes, [CHAR*REPEAT], [=CHAR=],\n"
+		"octal, and standard escapes. A short SET2 repeats its final byte."
 	},{
 		"truncate","[-c|--no-create] -s|--size SIZE FILE...","Set file sizes.",
 		"  -c, --no-create          do not create missing files\n"

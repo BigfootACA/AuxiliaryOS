@@ -177,6 +177,7 @@ static const long_option options[]={
 	FLAG("tr","complement","-c"),
 	FLAG("tr","delete","-d"),
 	FLAG("tr","squeeze-repeats","-s"),
+	FLAG("tr","truncate-set1","-t"),
 	FLAG("truncate","no-create","-c"),
 	VALUE("truncate","size","-s"),
 	FLAG("uname","all","-a"),

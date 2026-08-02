@@ -2746,6 +2746,51 @@ static void test_toolbox_paste_options(void){
 	);
 }
 
+static void test_toolbox_tr_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-tr; mkdir -p /tmp/tbox-tr || exit 1; "
+		"printf abcde | tr abcde --truncate-set1 XY > /tmp/tbox-tr/truncate; "
+		"printf XYcde > /tmp/tbox-tr/truncate.expected; "
+		"cmp --silent /tmp/tbox-tr/truncate /tmp/tbox-tr/truncate.expected || exit 2; "
+		"printf abcde | tr abcde '[x*]' > /tmp/tbox-tr/fill; "
+		"printf xxxxx > /tmp/tbox-tr/fill.expected; "
+		"cmp --silent /tmp/tbox-tr/fill /tmp/tbox-tr/fill.expected || exit 3; "
+		"printf abcde | tr -t abcde 'y[x*2]' > /tmp/tbox-tr/repeat; "
+		"printf yxxde > /tmp/tbox-tr/repeat.expected; "
+		"cmp --silent /tmp/tbox-tr/repeat /tmp/tbox-tr/repeat.expected || exit 4; "
+		"printf abc | tr '[=a=]' x > /tmp/tbox-tr/equivalent; "
+		"printf xbc > /tmp/tbox-tr/equivalent.expected; "
+		"cmp --silent /tmp/tbox-tr/equivalent /tmp/tbox-tr/equivalent.expected || exit 5; "
+		"printf abcde | tr abcde XY -t > /tmp/tbox-tr/after; "
+		"cmp --silent /tmp/tbox-tr/after /tmp/tbox-tr/truncate.expected || exit 6; "
+		"printf '%s' -x | tr -- -x AB > /tmp/tbox-tr/dash; "
+		"printf AB > /tmp/tbox-tr/dash.expected; "
+		"cmp --silent /tmp/tbox-tr/dash /tmp/tbox-tr/dash.expected || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-tr",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-tr",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the tr option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"tr truncation and expanded set forms match host behavior");
+	if(n==pid&&status!=0)printf(
+		"tr option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2919,6 +2964,7 @@ int main(int argc,char**argv){
 	test_toolbox_comm_options();
 	test_toolbox_cut_options();
 	test_toolbox_paste_options();
+	test_toolbox_tr_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();
