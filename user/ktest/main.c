@@ -2442,7 +2442,14 @@ static void test_toolbox_rm_options(void){
 		"cmp -s /tmp/tbox-rm/root /tmp/tbox-rm/root.expected || exit 16; "
 		"rm --help > /tmp/tbox-rm/help || exit 17; "
 		"grep -F -- '--preserve-root' /tmp/tbox-rm/help >/dev/null || exit 18; "
-		"grep -F 'Options may appear before or after' /tmp/tbox-rm/help >/dev/null || exit 19";
+		"grep -F 'Options may appear before or after' /tmp/tbox-rm/help >/dev/null || exit 19; "
+		"mkdir -p /tmp/tbox-rm/dot/child || exit 20; "
+		"touch /tmp/tbox-rm/dot/keep /tmp/tbox-rm/dot/child/keep || exit 21; "
+		"rm -r /tmp/tbox-rm/dot/child/.// >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/dot/child/keep ] || exit 22; "
+		"rm -r /tmp/tbox-rm/dot/child/..// >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/dot/keep ] "
+		"&& [ -e /tmp/tbox-rm/dot/child/keep ] || exit 23";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-rm",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -2459,7 +2466,7 @@ static void test_toolbox_rm_options(void){
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
 	check(n==pid&&status==0,
-		"rm root controls, option placement and end marker match host behavior");
+		"rm root controls, dot operands, option placement and end marker match host behavior");
 	if(n==pid&&status!=0)printf(
 		"rm option script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1

@@ -135,8 +135,16 @@ int cat_main(int argc,char**argv){
 }
 
 static bool dot_operand(const char*path){
-	const char*base=base_name(path);
-	return !strcmp(base,".")||!strcmp(base,"..");
+	const char*base,*end;
+	size_t length;
+	if(!path)return false;
+	end=path+strlen(path);
+	while(end>path+1&&end[-1]=='/')end--;
+	base=end;
+	while(base>path&&base[-1]!='/')base--;
+	length=(size_t)(end-base);
+	return (length==1&&base[0]=='.')||
+		(length==2&&base[0]=='.'&&base[1]=='.');
 }
 
 static int existing_dir(const char*path){
