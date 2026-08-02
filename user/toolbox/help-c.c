@@ -120,9 +120,10 @@ const toolbox_help toolbox_help_c[]={
 		"A count written as +N starts at byte or line N. With no FILE, or when "
 		"FILE is -, read standard input. Counts accept decimal and binary suffixes."
 	},{
-		"tee","[-ai] [FILE]...","Copy standard input to files and standard output.",
+		"tee","[OPTION]... [FILE]...","Copy standard input to files and standard output.",
 		"  -a, --append             append instead of overwriting files\n"
-		"  -i, --ignore-interrupts  ignore SIGINT\n",NULL
+		"  -i, --ignore-interrupts  ignore SIGINT\n",
+		"Options may appear before or after FILE operands."
 	},{
 		"test","EXPRESSION","Evaluate a conditional expression.",
 		"  -n STRING, -z STRING              test string length\n"

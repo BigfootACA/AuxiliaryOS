@@ -4,40 +4,37 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 int tee_main(int argc,char**argv){
 	bool append=false,ignore_interrupt=false;
-	int i=1,status=0,*fds,outputs,j;
+	int option,status=0,*fds,outputs,j;
 	char buf[2048];
 	ssize_t got;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int n;
-		if(option_end(argv[i])){i++;break;}
-		for(n=1;argv[i][n];n++){
-			if(argv[i][n]=='a')append=true;
-			else if(argv[i][n]=='i')ignore_interrupt=true;
-			else{error_msg("invalid option -- '%c'",argv[i][n]);return 1;}
-		}
-		i++;
+	optind=0;
+	while((option=getopt_long(argc,argv,"ai",NULL,NULL))!=-1)switch(option){
+		case 'a':append=true;break;
+		case 'i':ignore_interrupt=true;break;
+		default:return 1;
 	}
 	if(ignore_interrupt)signal(SIGINT,SIG_IGN);
-	outputs=argc-i;
+	outputs=argc-optind;
 	if(!(fds=malloc((size_t)(outputs+1)*sizeof(*fds)))){
 		perror_msg(NULL);return 1;
 	}
 	fds[0]=1;
 	for(j=0;j<outputs;j++){
 		fds[j+1]=open(
-			argv[i+j],O_WRONLY|O_CREAT|(append?O_APPEND:O_TRUNC),0666
+			argv[optind+j],O_WRONLY|O_CREAT|(append?O_APPEND:O_TRUNC),0666
 		);
-		if(fds[j+1]<0){perror_msg(argv[i+j]);status=1;}
+		if(fds[j+1]<0){perror_msg(argv[optind+j]);status=1;}
 	}
 	for(;;){
 		got=read(0,buf,sizeof(buf));
 		if(got<0&&errno==EINTR)continue;
 		if(got<=0)break;
 		for(j=0;j<=outputs;j++)if(fds[j]>=0&&full_write(fds[j],buf,(size_t)got)<0){
-			perror_msg(j?argv[i+j-1]:"standard output");
+			perror_msg(j?argv[optind+j-1]:"standard output");
 			status=1;
 			if(j)close(fds[j]);
 			fds[j]=-1;
@@ -45,7 +42,7 @@ int tee_main(int argc,char**argv){
 	}
 	if(got<0){perror_msg(NULL);status=1;}
 	for(j=1;j<=outputs;j++)if(fds[j]>=0&&close(fds[j])<0){
-		perror_msg(argv[i+j-1]);status=1;
+		perror_msg(argv[optind+j-1]);status=1;
 	}
 	free(fds);
 	return status;

@@ -2614,6 +2614,44 @@ static void test_toolbox_stream_options(void){
 	);
 }
 
+static void test_toolbox_tee_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-tee; mkdir -p /tmp/tbox-tee || exit 1; "
+		"printf first | tee /tmp/tbox-tee/out >/dev/null || exit 2; "
+		"printf second | tee /tmp/tbox-tee/out --append > /tmp/tbox-tee/stdout || exit 3; "
+		"printf firstsecond > /tmp/tbox-tee/expected; "
+		"cmp -s /tmp/tbox-tee/out /tmp/tbox-tee/expected || exit 4; "
+		"printf second > /tmp/tbox-tee/stdout.expected; "
+		"cmp -s /tmp/tbox-tee/stdout /tmp/tbox-tee/stdout.expected || exit 5; "
+		"(cd /tmp/tbox-tee && printf dash | tee -- -a >/dev/null) || exit 6; "
+		"printf dash > /tmp/tbox-tee/dash.expected; "
+		"cmp -s /tmp/tbox-tee/-a /tmp/tbox-tee/dash.expected || exit 7; "
+		"printf bad | tee /tmp/tbox-tee/kept --bad >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ ! -e /tmp/tbox-tee/kept ] || exit 8; "
+		"tee --help > /tmp/tbox-tee/help || exit 9; "
+		"grep -F 'Options may appear before or after' /tmp/tbox-tee/help >/dev/null || exit 10";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-tee",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the tee option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"tee option placement and end marker match host behavior");
+	if(n==pid&&status!=0)printf(
+		"tee option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_cmp_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
@@ -3584,6 +3622,7 @@ int main(int argc,char**argv){
 	test_toolbox_rm_options();
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
+	test_toolbox_tee_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();
