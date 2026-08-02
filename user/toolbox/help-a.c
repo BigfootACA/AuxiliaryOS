@@ -26,7 +26,16 @@ const toolbox_help toolbox_help_a[]={
 		"Trailing slashes and the leading directory are removed.  A matching\n"
 		"SUFFIX is then removed.  Use -- before a NAME that begins with -."
 	},{
-		"cat","[FILE]...","Copy files to standard output.",NULL,
+		"cat","[OPTION]... [FILE]...","Copy files to standard output.",
+		"  -A, --show-all          equivalent to -vET\n"
+		"  -b, --number-nonblank   number nonempty lines, overriding -n\n"
+		"  -e                      equivalent to -vE\n"
+		"  -E, --show-ends         display $ at line ends and ^M before CRLF\n"
+		"  -n, --number            number all output lines\n"
+		"  -s, --squeeze-blank     suppress repeated empty output lines\n"
+		"  -t                      equivalent to -vT\n"
+		"  -T, --show-tabs         display TAB characters as ^I\n"
+		"  -v, --show-nonprinting  use ^ and M- notation for nonprinting bytes\n",
 		"With no FILE, or when FILE is -, read standard input."
 	},{
 		"clear","","Clear the terminal screen.",NULL,

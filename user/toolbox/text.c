@@ -4,13 +4,48 @@
  */
 
 #include"toolbox.h"
+#include<limits.h>
 
 typedef struct range_options{
 	bool bytes;
 	bool from_start;
 	bool all_but_last;
+	int headers;
+	char delimiter;
 	unsigned long long count;
 }range_options;
+
+static bool range_quantity(const char*text,unsigned long long*out){
+	static const char prefixes[]="KMGTPEZYRQ";
+	const unsigned long long maximum=~0ULL;
+	char*end;
+	unsigned long long value,factor=1;
+	const char*prefix;
+	unsigned power=0;
+	if(!text||!isdigit((unsigned char)*text))return false;
+	errno=0;
+	value=strtoull(text,&end,10);
+	if(errno)return false;
+	if(!*end){*out=value;return true;}
+	if(!strcmp(end,"b"))factor=512;
+	else if(!strcmp(end,"kB"))factor=1000;
+	else{
+		prefix=strchr(prefixes,*end);
+		if(!prefix)return false;
+		power=(unsigned)(prefix-prefixes)+1;
+		if(!end[1])factor=1024;
+		else if(!strcmp(end+1,"B"))factor=1000;
+		else if(!strcmp(end+1,"iB"))factor=1024;
+		else return false;
+		for(unsigned at=1;at<power;at++){
+			if(factor>maximum/(end[1]=='B'?1000:1024))return false;
+			factor*=end[1]=='B'?1000:1024;
+		}
+	}
+	if(value>maximum/factor)return false;
+	*out=value*factor;
+	return true;
+}
 
 static int parse_range_value(const char*arg,range_options*options,bool head){
 	const char*p=arg;
@@ -19,107 +54,127 @@ static int parse_range_value(const char*arg,range_options*options,bool head){
 		if(head)options->all_but_last=true;
 		p++;
 	}
-	if(!parse_ull(p,&options->count,10)){
+	if(!range_quantity(p,&options->count)){
 		error_msg("invalid number of %s: '%s'",options->bytes?"bytes":"lines",arg);
 		return -1;
 	}
 	return 0;
 }
 
-static int parse_range(int argc,char**argv,int*index,range_options*options,bool head){
-	int i=1;
+static int parse_range(
+	int argc,char**argv,range_options*options,bool head,char**files,size_t*file_count
+){
+	bool parsing=true;
+	int i;
 	options->count=10;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		if(option_end(argv[i])){i++;break;}
-		if((!strcmp(argv[i],"-n")||!strcmp(argv[i],"-c"))&&i+1<argc){
-			options->bytes=argv[i][1]=='c';
-			options->from_start=options->all_but_last=false;
-			if(parse_range_value(argv[i+1],options,head)<0)return -1;
-			i+=2;continue;
-		}
-		if(isdigit((unsigned char)argv[i][1])){
+	options->delimiter='\n';
+	for(i=1;i<argc;i++){
+		char*arg=argv[i];
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(!parsing||arg[0]!='-'||!arg[1]){files[(*file_count)++]=arg;continue;}
+		if(isdigit((unsigned char)arg[1])){
 			options->bytes=false;
 			options->from_start=options->all_but_last=false;
-			if(parse_range_value(argv[i]+1,options,head)<0)return -1;
-			i++;continue;
+			if(parse_range_value(arg+1,options,head)<0)return -1;
+			continue;
 		}
-		break;
+		for(int at=1;arg[at];at++){
+			const char*value;
+			if(arg[at]=='q'){options->headers=-1;continue;}
+			if(arg[at]=='v'){options->headers=1;continue;}
+			if(arg[at]=='z'){options->delimiter='\0';continue;}
+			if(arg[at]!='n'&&arg[at]!='c'){
+				error_msg("invalid option -- '%c'",arg[at]);return -1;
+			}
+			options->bytes=arg[at]=='c';
+			options->from_start=options->all_but_last=false;
+			if(arg[at+1])value=arg+at+1;
+			else if(++i<argc)value=argv[i];
+			else{error_msg("option requires an argument -- '%c'",arg[at]);return -1;}
+			if(parse_range_value(value,options,head)<0)return -1;
+			break;
+		}
 	}
-	*index=i;
 	return 0;
 }
 
-static size_t line_offset(const char*buf,size_t len,unsigned long long line){
+static size_t line_offset(
+	const char*buf,size_t len,unsigned long long line,char delimiter
+){
 	size_t i=0;
 	if(line<=1)return 0;
 	while(i<len){
-		if(buf[i++]=='\n'&&--line==1)return i;
+		if(buf[i++]==delimiter&&--line==1)return i;
 	}
 	return len;
 }
 
-static size_t tail_offset(const char*buf,size_t len,unsigned long long lines){
+static size_t tail_offset(
+	const char*buf,size_t len,unsigned long long lines,char delimiter
+){
 	size_t i=len;
 	if(lines==0)return len;
-	if(i&&buf[i-1]=='\n')i--;
+	if(i&&buf[i-1]==delimiter)i--;
 	while(i>0){
 		i--;
-		if(buf[i]=='\n'&&--lines==0)return i+1;
+		if(buf[i]==delimiter&&--lines==0)return i+1;
 	}
 	return 0;
 }
 
-static void head_range(const char*buf,size_t len,const range_options*options){
+static int head_range(const char*buf,size_t len,const range_options*options){
 	size_t start=0,end=len,i;
 	if(options->bytes){
 		if(options->from_start)start=MIN(len,options->count?options->count-1:0);
 		else if(options->all_but_last)end=options->count>len?0:len-(size_t)options->count;
 		else end=MIN(len,(size_t)options->count);
-	}else if(options->from_start)start=line_offset(buf,len,options->count);
+	}else if(options->from_start)
+		start=line_offset(buf,len,options->count,options->delimiter);
 	else if(options->all_but_last){
-		end=tail_offset(buf,len,options->count);
+		end=tail_offset(buf,len,options->count,options->delimiter);
 	}else{
 		unsigned long long left=options->count;
 		end=0;
-		for(i=0;i<len&&left;i++)if(buf[i]=='\n')left--,end=i+1;
+		for(i=0;i<len&&left;i++)if(buf[i]==options->delimiter)left--,end=i+1;
 		if(left)end=len;
 	}
-	if(end>start)full_write(1,buf+start,end-start);
+	return end>start?full_write(1,buf+start,end-start):0;
 }
 
-static void tail_range(const char*buf,size_t len,const range_options*options){
+static int tail_range(const char*buf,size_t len,const range_options*options){
 	size_t start;
 	if(options->bytes){
 		if(options->from_start)start=MIN(len,options->count?options->count-1:0);
 		else start=options->count>len?0:len-(size_t)options->count;
-	}else if(options->from_start)start=line_offset(buf,len,options->count);
-	else start=tail_offset(buf,len,options->count);
-	if(start<len)full_write(1,buf+start,len-start);
+	}else if(options->from_start)
+		start=line_offset(buf,len,options->count,options->delimiter);
+	else start=tail_offset(buf,len,options->count,options->delimiter);
+	return start<len?full_write(1,buf+start,len-start):0;
 }
 
 static int range_main(int argc,char**argv,bool head){
 	range_options options={0};
-	int i,status=0,files;
-	if(parse_range(argc,argv,&i,&options,head)<0)return 1;
-	files=argc-i;
-	if(!files){
+	char**files;
+	size_t count=0;
+	int status=0;
+	if(!(files=calloc((size_t)argc+1,sizeof(*files)))){perror_msg(NULL);return 1;}
+	if(parse_range(argc,argv,&options,head,files,&count)<0){free(files);return 1;}
+	if(!count)files[count++]=NULL;
+	for(size_t at=0;at<count;at++){
 		char*buf;
 		size_t len;
-		buf=read_all(NULL,&len);
-		if(!buf){perror_msg(NULL);return 1;}
-		if(head)head_range(buf,len,&options);else tail_range(buf,len,&options);
-		free(buf);
-		return 0;
-	}
-	for(;i<argc;i++){
-		char*buf;
-		size_t len;
-		if(files>1)printf("%s==> %s <==\n",i==argc-files?"":"\n",!strcmp(argv[i],"-")?"standard input":argv[i]);
-		buf=read_all(argv[i],&len);
-		if(!buf){perror_msg(argv[i]);status=1;continue;}
-		if(head)head_range(buf,len,&options);else tail_range(buf,len,&options);
+		const char*path=files[at];
+		if(options.headers>0||(options.headers==0&&count>1))
+			if(printf("%s==> %s <==\n",at?"\n":"",
+			   !path||!strcmp(path,"-")?"standard input":path)<0){status=1;break;}
+		buf=read_all(path,&len);
+		if(!buf){perror_msg(path);status=1;continue;}
+		if((head?head_range(buf,len,&options):tail_range(buf,len,&options))<0){
+			perror_msg(path);status=1;
+		}
 		free(buf);
 	}
+	free(files);
 	return status;
 }
 

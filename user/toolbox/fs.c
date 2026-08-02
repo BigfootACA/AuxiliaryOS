@@ -5,21 +5,131 @@
 
 #include"toolbox.h"
 
+typedef struct cat_options{
+	bool number,number_nonblank,squeeze_blank;
+	bool show_ends,show_tabs,show_nonprinting;
+}cat_options;
+
+typedef struct cat_state{
+	unsigned long long line;
+	bool line_start,last_blank,pending_cr;
+}cat_state;
+
+static int cat_bytes(const char*bytes,size_t length){
+	return full_write(1,bytes,length);
+}
+
+static int cat_number(cat_state*state){
+	char number[32];
+	int length=snprintf(number,sizeof(number),"%6llu\t",state->line++);
+	return length<0||cat_bytes(number,(size_t)length)<0?-1:0;
+}
+
+static int cat_visible(unsigned char byte,const cat_options*options,bool cr_end){
+	char visible[4];
+	if(cr_end)return cat_bytes("^M",2);
+	if(byte=='\t'&&options->show_tabs)return cat_bytes("^I",2);
+	if(!options->show_nonprinting||byte=='\t')return cat_bytes((char*)&byte,1);
+	if(byte<32){visible[0]='^';visible[1]=(char)(byte+64);return cat_bytes(visible,2);}
+	if(byte==127)return cat_bytes("^?",2);
+	if(byte>=128){
+		visible[0]='M';visible[1]='-';
+		byte=(unsigned char)(byte-128);
+		if(cat_bytes(visible,2)<0)return -1;
+		if(byte<32){visible[0]='^';visible[1]=(char)(byte+64);return cat_bytes(visible,2);}
+		if(byte==127)return cat_bytes("^?",2);
+	}
+	return cat_bytes((char*)&byte,1);
+}
+
+static int cat_content(
+	unsigned char byte,const cat_options*options,cat_state*state,bool cr_end
+){
+	if(state->line_start){
+		if(options->number&&cat_number(state)<0)return -1;
+		state->line_start=false;
+	}
+	state->last_blank=false;
+	return cat_visible(byte,options,cr_end);
+}
+
+static int cat_newline(const cat_options*options,cat_state*state){
+	if(state->line_start){
+		if(options->squeeze_blank&&state->last_blank)return 0;
+		if(options->number&&!options->number_nonblank&&cat_number(state)<0)return -1;
+		state->last_blank=true;
+	}else state->last_blank=false;
+	if(options->show_ends&&cat_bytes("$",1)<0)return -1;
+	if(cat_bytes("\n",1)<0)return -1;
+	state->line_start=true;
+	return 0;
+}
+
+static int cat_stream(int fd,const cat_options*options,cat_state*state){
+	unsigned char buffer[2048];
+	for(;;){
+		ssize_t length=read(fd,buffer,sizeof(buffer));
+		if(length<0&&errno==EINTR)continue;
+		if(length<0)return -1;
+		if(!length)return 0;
+		for(ssize_t at=0;at<length;at++){
+			unsigned char byte=buffer[at];
+			if(state->pending_cr){
+				if(cat_content('\r',options,state,byte=='\n')<0)return -1;
+				state->pending_cr=false;
+			}
+			if(byte=='\n'){
+				if(cat_newline(options,state)<0)return -1;
+			}else if(byte=='\r'&&options->show_ends&&!options->show_nonprinting)
+				state->pending_cr=true;
+			else if(cat_content(byte,options,state,false)<0)return -1;
+		}
+	}
+}
+
 int cat_main(int argc,char**argv){
-	int i=1,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		if(option_end(argv[i])){i++;break;}
-		if(!strcmp(argv[i],"-u")){i++;continue;}
-		error_msg("invalid option -- '%s'",argv[i]);
-		return 1;
+	cat_options options={0};
+	cat_state state={.line=1,.line_start=true};
+	char**files;
+	bool parsing=true;
+	size_t count=0;
+	int i,status=0;
+	if(!(files=calloc((size_t)argc,sizeof(*files)))){perror_msg(NULL);return 1;}
+	for(i=1;i<argc;i++){
+		char*arg=argv[i];
+		if(parsing&&option_end(arg)){parsing=false;continue;}
+		if(parsing&&arg[0]=='-'&&arg[1]){
+			for(int at=1;arg[at];at++){
+				switch(arg[at]){
+					case 'A':options.show_nonprinting=options.show_ends=options.show_tabs=true;break;
+					case 'b':options.number_nonblank=options.number=true;break;
+					case 'e':options.show_nonprinting=options.show_ends=true;break;
+					case 'E':options.show_ends=true;break;
+					case 'n':options.number=true;break;
+					case 's':options.squeeze_blank=true;break;
+					case 't':options.show_nonprinting=options.show_tabs=true;break;
+					case 'T':options.show_tabs=true;break;
+					case 'v':options.show_nonprinting=true;break;
+					default:error_msg("invalid option -- '%c'",arg[at]);status=1;goto out;
+				}
+			}
+			continue;
+		}
+		files[count++]=arg;
 	}
-	if(i==argc)return copy_fd(0,1)<0?(perror_msg(NULL),1):0;
-	for(;i<argc;i++){
-		int fd=!strcmp(argv[i],"-")?0:open(argv[i],O_RDONLY);
-		if(fd<0){perror_msg(argv[i]);status=1;continue;}
-		if(copy_fd(fd,1)<0){perror_msg(argv[i]);status=1;}
-		if(fd!=0&&close(fd)<0){perror_msg(argv[i]);status=1;}
+	if(!count)files[count++]=NULL;
+	for(size_t at=0;at<count;at++){
+		const char*path=files[at];
+		int fd=!path||!strcmp(path,"-")?0:open(path,O_RDONLY);
+		if(fd<0){perror_msg(path);status=1;continue;}
+		if(cat_stream(fd,&options,&state)<0){perror_msg(path);status=1;}
+		if(fd!=0&&close(fd)<0){perror_msg(path);status=1;}
 	}
+	if(state.pending_cr&&cat_content('\r',&options,&state,false)<0){
+		perror_msg(NULL);status=1;
+	}
+	out:
+	free(files);
 	return status;
 }
 

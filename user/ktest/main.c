@@ -2399,6 +2399,61 @@ static void test_toolbox_long_options_time(void){
 	);
 }
 
+static void test_toolbox_stream_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox5; mkdir -p /tmp/tbox5 || exit 1; "
+		"printf '\\n\\nA\\t\\001\\0200\\r\\n\\n\\n' | cat -Abs "
+		"> /tmp/tbox5/cat-visible; "
+		"printf '$\\n     1\\tA^I^AM-^@^M$\\n$\\n' "
+		"> /tmp/tbox5/cat-visible.expected; "
+		"cmp --verbose /tmp/tbox5/cat-visible /tmp/tbox5/cat-visible.expected || exit 2; "
+		"printf '\\nX\\n' | cat --number > /tmp/tbox5/cat-number; "
+		"printf '     1\\t\\n     2\\tX\\n' > /tmp/tbox5/cat-number.expected; "
+		"cmp --silent /tmp/tbox5/cat-number /tmp/tbox5/cat-number.expected || exit 3; "
+		"printf 'a\\000b\\000c\\000' | head -z -n2 > /tmp/tbox5/head-zero; "
+		"printf 'a\\000b\\000' > /tmp/tbox5/head-zero.expected; "
+		"cmp --silent /tmp/tbox5/head-zero /tmp/tbox5/head-zero.expected || exit 4; "
+		"printf 'a\\000b\\000c\\000' | tail --zero-terminated --lines=2 "
+		"> /tmp/tbox5/tail-zero; "
+		"printf 'b\\000c\\000' > /tmp/tbox5/tail-zero.expected; "
+		"cmp --silent /tmp/tbox5/tail-zero /tmp/tbox5/tail-zero.expected || exit 5; "
+		"printf 'a\\nb\\n' > /tmp/tbox5/range-a; "
+		"printf 'c\\nd\\n' > /tmp/tbox5/range-b; "
+		"head /tmp/tbox5/range-a --quiet --lines=1 /tmp/tbox5/range-b "
+		"> /tmp/tbox5/head-quiet; "
+		"printf 'a\\nc\\n' > /tmp/tbox5/head-quiet.expected; "
+		"cmp --silent /tmp/tbox5/head-quiet /tmp/tbox5/head-quiet.expected || exit 6; "
+		"head -c1K /bin/ktest | wc -c > /tmp/tbox5/head-kib; "
+		"printf '1024\\n' > /tmp/tbox5/head-kib.expected; "
+		"cmp --silent /tmp/tbox5/head-kib /tmp/tbox5/head-kib.expected || exit 7; "
+		"head -c1kB /bin/ktest | wc -c > /tmp/tbox5/head-kb; "
+		"printf '1000\\n' > /tmp/tbox5/head-kb.expected; "
+		"cmp --silent /tmp/tbox5/head-kb /tmp/tbox5/head-kb.expected || exit 8";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-stream",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-stream",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the toolbox stream-option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"cat, head and tail stream options match expected behavior");
+	if(n==pid&&status!=0)printf(
+		"stream-option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -2561,6 +2616,7 @@ int main(int argc,char**argv){
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_long_options_time();
+	test_toolbox_stream_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

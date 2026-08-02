@@ -29,9 +29,13 @@ const toolbox_help toolbox_help_b[]={
 		"Print the first part of each file.",
 		"  -c, --bytes=N               print the first N bytes\n"
 		"  -n, --lines=N               print the first N lines\n"
-		"  -NUM                        equivalent to -n NUM\n",
+		"  -NUM                        equivalent to -n NUM\n"
+		"  -q, --quiet, --silent       never print file headers\n"
+		"  -v, --verbose               always print file headers\n"
+		"  -z, --zero-terminated       use NUL as the line delimiter\n",
 		"A leading + starts at item N; a leading - prints all but the last N items.\n"
-		"The default is 10 lines. With no FILE, or FILE -, read standard input."
+		"The default is 10 lines. Counts accept b, kB, K, MB, M, and larger decimal\n"
+		"or binary suffixes. With no FILE, or FILE -, read standard input."
 	},{
 		"kill","[-s SIGNAL | -SIGNAL] PID...\n"
 		"       kill -l [SIGNAL]",

@@ -96,9 +96,12 @@ const toolbox_help toolbox_help_c[]={
 		"Print the last part of files.",
 		"  -c, --bytes N            output the last N bytes\n"
 		"  -n, --lines N            output the last N lines; default is 10\n"
-		"  -NUM                     output the last NUM lines\n",
+		"  -NUM                     output the last NUM lines\n"
+		"  -q, --quiet, --silent    never print file headers\n"
+		"  -v, --verbose            always print file headers\n"
+		"  -z, --zero-terminated    use NUL as the line delimiter\n",
 		"A count written as +N starts at byte or line N. With no FILE, or when "
-		"FILE is -, read standard input."
+		"FILE is -, read standard input. Counts accept decimal and binary suffixes."
 	},{
 		"tee","[-ai] [FILE]...","Copy standard input to files and standard output.",
 		"  -a, --append             append instead of overwriting files\n"
