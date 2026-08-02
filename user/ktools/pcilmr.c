@@ -21,15 +21,9 @@ typedef struct pcilmr_options{
 static void usage(void){
 	puts("Usage: pcilmr --scan\n"
 	     "       pcilmr -c [domain:]bus:device.function [...]\n"
-	     "       pcilmr [--margin] <link port> [<link options>]\n"
-	     "       pcilmr --full [<common options>]\n\n"
+	     "\n"
 	     "  --scan       scan for links with Lane Margining capability\n"
-	     "  --margin     margin selected links (unavailable in this build)\n"
-	     "  --full       margin every ready link (unavailable in this build)\n"
 	     "  -c, --capabilities  print capabilities without running margining\n"
-	     "  -r, --receivers LIST select receivers\n"
-	     "  -t, --time STEPS     maximum timing steps\n"
-	     "  -v, --voltage STEPS  maximum voltage steps\n"
 	     "  -h, --help           display this help\n"
 	     "      --version        display version information");
 }

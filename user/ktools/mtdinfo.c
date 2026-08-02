@@ -10,7 +10,6 @@ static void mtdinfo_usage(void){
 	     "       mtdinfo --all\n"
 	     "       mtdinfo [--help | --version]\n\n"
 	     "  -M, --map      print eraseblock map\n"
-	     "  -u, --ubi-info unavailable in this build\n"
 	     "  -a, --all      print all MTD devices\n"
 	     "  -h, --help     print help\n"
 	     "  -V, --version  print version");

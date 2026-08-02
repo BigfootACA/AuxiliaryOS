@@ -10,19 +10,14 @@ const toolbox_help toolbox_help_c[]={
 		"pstree","[-p|--show-pids] [PID|root]",
 		"Display processes as a tree.",
 		"  -p, --show-pids           show PIDs after process names\n",
-		"PID defaults to 1. The literal operand root displays every process tree; "
-		"other user names are not supported."
+		"PID defaults to 1. The literal operand root displays every process tree."
 	},{
-		"pwd","[-L|--logical] [-P|--physical]",
-		"Print the current working directory.",
-		"  -L, --logical             accept the logical-path compatibility option\n"
-		"  -P, --physical            accept the physical-path compatibility option\n",
-		"Both options currently print the same getcwd() result."
+		"pwd","","Print the current working directory.",NULL,NULL
 	},{
 		"readlink","[-n|--no-newline] FILE",
 		"Print the stored target of a symbolic link.",
 		"  -n, --no-newline          do not output the trailing newline\n",
-		"Exactly one FILE is required. Canonicalization modes are not supported."
+		"Exactly one FILE is required."
 	},{
 		"rev","[FILE]...","Reverse the characters in each input line.",NULL,
 		"With no FILE, or when FILE is -, read standard input."
@@ -126,11 +121,8 @@ const toolbox_help toolbox_help_c[]={
 		"The closing ] is required. Exit status is 0 for true, 1 for false, and "
 		"2 for a syntax error."
 	},{
-		"touch","[-acm] FILE...","Create files that do not exist.",
-		"  -a                        accepted compatibility option; no current effect\n"
-		"  -c, --no-create          do not create missing files\n"
-		"  -m                        accepted compatibility option; no current effect\n",
-		"The current implementation does not update timestamps of existing files."
+		"touch","[-c] FILE...","Create files that do not exist.",
+		"  -c, --no-create          do not create missing files\n",NULL
 	},{
 		"tr","[-cC] SET1 SET2\n"
 		"       tr [-cC] -d SET1\n"
@@ -148,7 +140,7 @@ const toolbox_help toolbox_help_c[]={
 		"  -c, --no-create          do not create missing files\n"
 		"  -s, --size SIZE          set each FILE to SIZE bytes\n",
 		"SIZE accepts k or K, M, and G binary suffixes, and KB, MB, and GB decimal "
-		"suffixes. Relative sizes are not supported."
+		"suffixes."
 	},{
 		"timeout","[-s|--signal SIGNAL] [-k|--kill-after DURATION] "
 		"DURATION COMMAND [ARG]...","Run a command with a time limit.",
@@ -156,10 +148,9 @@ const toolbox_help toolbox_help_c[]={
 		"  -k, --kill-after DURATION  send KILL this long after the first signal\n",
 		"Durations accept decimals, exponents, and s, m, h, or d; no suffix means "
 		"seconds. Zero disables the initial timeout. SIGNAL is 0..64 or a supported "
-		"name with an optional SIG prefix. Timeout returns 128 plus its signal, not 124."
+		"name with an optional SIG prefix. Timeout returns 128 plus its signal."
 	},{
-		"true","","Return a successful status.",NULL,
-		"Arguments other than --help are ignored."
+		"true","","Return a successful status.",NULL,NULL
 	},{
 		"uname","[-asnrvm]","Print system information.",
 		"  -a, --all               print all supported fields\n"
@@ -190,13 +181,11 @@ const toolbox_help toolbox_help_c[]={
 		"With no option, show the current time and elapsed uptime."
 	},{
 		"usleep","MICROSECONDS","Pause for a number of microseconds.",NULL,
-		"MICROSECONDS is unsigned and at most UINT_MAX. Extra operands are currently "
-		"ignored."
+		"MICROSECONDS is unsigned and at most UINT_MAX."
 	},{
-		"wc","[-clmw] [FILE]...","Count lines, words, and bytes.",
+		"wc","[-clw] [FILE]...","Count lines, words, and bytes.",
 		"  -c, --bytes             print byte counts\n"
 		"  -l, --lines             print newline counts\n"
-		"  -m, --chars             print byte counts; multibyte characters are not counted\n"
 		"  -w, --words             print whitespace-delimited word counts\n",
 		"With no selection, print lines, words, and bytes. With no FILE, or when FILE "
 		"is -, read standard input."

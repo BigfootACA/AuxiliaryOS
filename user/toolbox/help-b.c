@@ -12,7 +12,6 @@ const toolbox_help toolbox_help_b[]={
 		"Print lines that match one or more patterns.",
 		"  -E, --extended-regexp       use extended regular expressions\n"
 		"  -F, --fixed-strings         match literal strings\n"
-		"  -G, --basic-regexp          use basic regexps (compatibility no-op)\n"
 		"  -e, --regexp=PATTERN        add a pattern; may be repeated\n"
 		"  -i, --ignore-case           ignore case distinctions\n"
 		"  -v, --invert-match          select nonmatching lines\n"
@@ -55,11 +54,10 @@ const toolbox_help toolbox_help_b[]={
 		"  -s, --symbolic              create symbolic links\n"
 		"  -f, --force                 remove an existing destination\n"
 		"  -n, --no-dereference        treat a destination symlink as a link name\n",
-		"Hard links are not supported by this kernel."
+		NULL
 	},{
-		"login","[-p] [USER]",
-		"Start a login session.",
-		"  -p, --preserve-environment accepted for compatibility; environment is rebuilt\n",
+		"login","[USER]",
+		"Start a login session.",NULL,
 		"If USER is omitted, prompt for it. Only /etc/passwd entries with an empty\n"
 		"password field are accepted."
 	},{
@@ -101,7 +99,7 @@ const toolbox_help toolbox_help_b[]={
 		"Create a block or character device node.",
 		"  -m, --mode=MODE             set the octal permission mode\n",
 		"TYPE is b for block or c/u for character. MAJOR and MINOR are decimal.\n"
-		"The default mode is 0666. FIFO nodes are not supported by this kernel."
+		"The default mode is 0666."
 	},{
 		"mv","[OPTION]... SOURCE DEST\n"
 		"       mv [OPTION]... SOURCE... DIRECTORY",
@@ -141,7 +139,7 @@ const toolbox_help toolbox_help_b[]={
 		"       printf -- FORMAT [ARGUMENT]...",
 		"Format and print arguments.",NULL,
 		"Conversions are %b, %c, %d, %i, %o, %u, %x, %X, %s, and %%. Flags #, 0,\n"
-		"-, space, and + plus decimal width and precision are supported; * is not.\n"
+		"-, space, and + plus decimal width and precision are supported.\n"
 		"Escapes include \\a, \\b, \\e, \\E, \\f, \\n, \\r, \\t, \\v, \\\\, \\c,\n"
 		"\\xHH, and \\0OOO. \\c stops output. FORMAT repeats while arguments remain."
 	},{
@@ -150,12 +148,10 @@ const toolbox_help toolbox_help_b[]={
 		"With no NAME, print all NAME=VALUE entries. Otherwise print each requested\n"
 		"value and return failure if any variable is unset."
 	},{
-		"ps","[-f | -ef | -w | w]",
+		"ps","[-f | -ef]",
 		"Report process status.",
 		"  -f, --full                  show PID, PPID, user, state, and command\n"
-		"  -ef                         same as -f; -e alone is not supported\n"
-		"  -w, --wide                  accepted; current output is unchanged\n"
-		"   w                          same as -w\n",
+		"  -ef                         same as -f\n",
 		"Default output shows PID, user, CPU time, and command."
 	},{0},
 };

@@ -7,8 +7,7 @@
 
 const toolbox_help toolbox_help_a[]={
 	{
-		"arch","","Print the machine architecture.",NULL,
-		"Additional operands are ignored."
+		"arch","","Print the machine architecture.",NULL,NULL
 	},{
 		"base64","[-d] [-w COLS] [FILE]",
 		"Encode or decode Base64 data.",
@@ -22,8 +21,7 @@ const toolbox_help toolbox_help_a[]={
 		"Trailing slashes and the leading directory are removed.  A matching\n"
 		"SUFFIX is then removed.  Use -- before a NAME that begins with -."
 	},{
-		"cat","[-u] [FILE]...","Copy files to standard output.",
-		"  -u                       accepted for compatibility; has no effect\n",
+		"cat","[FILE]...","Copy files to standard output.",NULL,
 		"With no FILE, or when FILE is -, read standard input."
 	},{
 		"clear","","Clear the terminal screen.",NULL,
@@ -48,28 +46,25 @@ const toolbox_help toolbox_help_a[]={
 		"  -a, --archive            copy recursively, preserving symbolic links\n"
 		"  -f, --force              remove and retry a destination that cannot open\n"
 		"  -R, -r, --recursive      copy directories recursively\n",
-		"Multiple SOURCE operands require DEST to be a directory.  Archive mode is\n"
-		"limited to recursive copying and does not preserve all file metadata."
+		"Multiple SOURCE operands require DEST to be a directory."
 	},{
 		"crc32","[FILE]...","Calculate CRC-32 checksums.",NULL,
 		"With no FILE, read standard input and print only the checksum.  With file\n"
 		"operands, print an eight-digit hexadecimal checksum followed by each name.\n"
 		"A FILE of - reads standard input."
 	},{
-		"cut","(-b LIST | -c LIST | -f LIST) [-n] [-d CHAR] [-s] [FILE]...",
+		"cut","(-b LIST | -c LIST | -f LIST) [-d CHAR] [-s] [FILE]...",
 		"Select bytes, characters, or fields from lines.",
 		"  -b, --bytes=LIST         select only these bytes\n"
 		"  -c, --characters=LIST    select these characters (byte-oriented)\n"
 		"  -d, --delimiter=CHAR     use CHAR instead of TAB as field delimiter\n"
 		"  -f, --fields=LIST        select only these fields\n"
-		"  -n                       accepted for compatibility; has no effect\n"
 		"  -s, --only-delimited     omit lines without a field delimiter\n",
 		"Use exactly one of -b, -c, and -f.  LIST is a comma-separated sequence of\n"
 		"N, N-, N-M, or -M ranges; positions start at 1.  CHAR must be one byte.\n"
 		"With no FILE, or when FILE is -, read standard input."
 	},{
-		"date","[-uR] [-I[PRECISION]] [-d DATE] [-D FORMAT] [-r FILE] "
-		"[-s DATE] [+FORMAT]",
+		"date","[-uR] [-I[PRECISION]] [-d DATE] [-D FORMAT] [-r FILE] [+FORMAT]",
 		"Display dates and times.",
 		"  -d, --date=DATE          display DATE instead of the current time\n"
 		"  -D FORMAT                parse DATE using FORMAT\n"
@@ -77,13 +72,11 @@ const toolbox_help toolbox_help_a[]={
 		"                           use ISO 8601 date or date-time format\n"
 		"  -R, --rfc-email          use RFC 5322 date and time format\n"
 		"  -r, --reference=FILE     display the modification time of FILE\n"
-		"  -s DATE                  recognized, but setting the clock is unsupported\n"
 		"  -u, --utc, --universal   display Coordinated Universal Time\n",
 		"PRECISION is date, hours, minutes, seconds, or ns.  DATE accepts @EPOCH,\n"
 		"YYYY-MM-DD[ HH:MM[:SS]], YYYY-MM-DDTHH:MM[:SS],\n"
 		"YYYY.MM.DD-HH:MM[:SS], or HH:MM[:SS].  With -D, supported input fields are\n"
-		"%%, %Y, %y, %m, %d, %H, %M, and %S.  A positional date is recognized, but\n"
-		"setting the system clock is not supported.\n"
+		"%%, %Y, %y, %m, %d, %H, %M, and %S.\n"
 		"\n"
 		"Output conversions: %% a A b B c C d D e F g G h H I j k l m M n N p P\n"
 		"q r R s S t T u U V w W x X y Y z :z ::z :::z Z.  A conversion follows %,\n"
@@ -109,8 +102,8 @@ const toolbox_help toolbox_help_a[]={
 		"fails, 126 if COMMAND is found but cannot run, 127 if it is not found, or\n"
 		"the status returned by COMMAND."
 	},{
-		"false","[ARGUMENT]...","Return an unsuccessful status.",NULL,
-		"Arguments other than --help are ignored; normal status is 1."
+		"false","","Return an unsuccessful status.",NULL,
+		"Normal status is 1."
 	},{
 		"fold","[-bs] [-w WIDTH] [FILE]...","Wrap input lines to a selected width.",
 		"  -b, --bytes              count bytes instead of display columns\n"
@@ -119,17 +112,15 @@ const toolbox_help toolbox_help_a[]={
 		"WIDTH must be positive.  The obsolete -WIDTH form is also accepted.  With\n"
 		"no FILE, or when FILE is -, read standard input."
 	},{
-		"getty","[-L] [-h] [-i] [-n] [-w] [-f ISSUE] [-l LOGIN] BAUD TTY [TERM]",
+		"getty","[-i] [-n] [-w] [-f ISSUE] [-l LOGIN] BAUD TTY [TERM]",
 		"Open and initialize a terminal line.",
 		"  -f, --issue-file=ISSUE   use ISSUE instead of /etc/issue\n"
-		"  -h, --flow-control       accepted for compatibility; has no effect\n"
 		"  -i, --noissue            do not display an issue file\n"
 		"  -l, --login-program=LOGIN\n"
 		"                           use LOGIN instead of /bin/login\n"
-		"  -L, --local-line         accepted for compatibility; has no effect\n"
 		"  -n, --no-prompt          do not prompt for a login name\n"
 		"  -w, --wait-cr            wait for input before displaying the issue\n",
-		"BAUD is a comma-separated decimal list; it is validated but not applied.\n"
+		"BAUD is a comma-separated decimal list.\n"
 		"A bare TTY name is opened below /dev, a path is used verbatim, and - uses\n"
 		"the current terminal.  TERM defaults to linux.  Short options cannot be\n"
 		"combined in one argument."

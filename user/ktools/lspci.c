@@ -19,16 +19,12 @@ static void usage(void){
 	     "         -x, --hex-dump      config dump (-xxx 256, -xxxx 4096 bytes)\n"
 	     "         -m, --machine       machine output (-mm accepted)\n"
 	     "         -t, --tree          show the bus tree\n"
-	     "         -k, --kernel        show kernel drivers when available\n"
 	     "         -D, --domain        always show domain numbers\n"
-	     "         -b, --bus-centric   show bus-visible addresses\n"
 	     "Select:  -s, --slot BDF      select [[domain:]bus:]slot[.func]\n"
 	     "         -d, --id ID         select vendor:device[:class]\n"
 	     "Access:  -A, --access METHOD use proc or linux-proc\n"
 	     "Other:   -h, --help          display this help\n"
-	     "         -V, --version       display version information\n"
-	     "DNS lookup, sysfs driver lookup, bus mapping and dump-file access are\n"
-	     "not available in this build.");
+	     "         -V, --version       display version information");
 }
 
 static const struct option long_options[]={
