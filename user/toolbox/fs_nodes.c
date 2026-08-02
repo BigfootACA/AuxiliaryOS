@@ -157,18 +157,15 @@ int mktemp_main(int argc,char**argv){
 }
 
 int unlink_main(int argc,char**argv){
-	int i=1;
-	if(i<argc&&option_end(argv[i]))i++;
-	else if(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		error_msg("unrecognized option: %s",argv[i]+1);
-		return 1;
-	}
-	if(argc-i!=1){
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"",NULL,NULL))!=-1)return 1;
+	if(argc-optind!=1){
 		error_msg("usage: unlink FILE");
 		return 1;
 	}
-	if(unlink(argv[i])<0){
-		perror_msg(argv[i]);
+	if(unlink(argv[optind])<0){
+		perror_msg(argv[optind]);
 		return 1;
 	}
 	return 0;

@@ -207,8 +207,9 @@ const toolbox_help toolbox_help_c[]={
 		"OUTPUT defaults to standard output. The operand - selects the corresponding\n"
 		"standard stream."
 	},{
-		"unlink","FILE","Remove one filesystem name.",NULL,
-		"Exactly one FILE is required."
+		"unlink","[--] FILE","Remove one filesystem name.",NULL,
+		"Exactly one FILE is required. -- may appear before or after FILE; it ends\n"
+		"option processing and permits FILE to begin with -."
 	},{
 		"uptime","[-p|--pretty | -s|--since]","Show system uptime.",
 		"  -p, --pretty            show weeks, days, hours, and minutes\n"

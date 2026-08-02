@@ -2374,6 +2374,52 @@ static void test_toolbox_mknod_options(void){
 	);
 }
 
+static void test_toolbox_unlink_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-unlink; mkdir -p /tmp/tbox-unlink || exit 1; "
+		"printf normal > /tmp/tbox-unlink/normal; "
+		"unlink /tmp/tbox-unlink/normal -- || exit 2; "
+		"[ ! -e /tmp/tbox-unlink/normal ] || exit 3; "
+		"printf dash > /tmp/tbox-unlink/-dash; "
+		"(cd /tmp/tbox-unlink && unlink -- -dash) || exit 4; "
+		"[ ! -e /tmp/tbox-unlink/-dash ] || exit 5; "
+		"printf before > /tmp/tbox-unlink/before; "
+		"unlink -f /tmp/tbox-unlink/before >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-unlink/before ] || exit 6; "
+		"printf after > /tmp/tbox-unlink/after; "
+		"unlink /tmp/tbox-unlink/after -f >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-unlink/after ] || exit 7; "
+		"printf one > /tmp/tbox-unlink/one; printf two > /tmp/tbox-unlink/two; "
+		"unlink /tmp/tbox-unlink/one /tmp/tbox-unlink/two >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -e /tmp/tbox-unlink/one ] && "
+		"[ -e /tmp/tbox-unlink/two ] || exit 8; "
+		"unlink -- >/dev/null 2>&1; [ $? -eq 1 ] || exit 9; "
+		"unlink --help > /tmp/tbox-unlink/help || exit 10; "
+		"grep -F 'Usage: unlink [--] FILE' /tmp/tbox-unlink/help >/dev/null || exit 11; "
+		"grep -F -- '-- may appear before or after FILE' "
+		"/tmp/tbox-unlink/help >/dev/null || exit 12";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-unlink",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the unlink option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"unlink option termination and operand validation match host behavior");
+	if(n==pid&&status!=0)printf(
+		"unlink option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_long_options_time(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox3; mkdir -p /tmp/tbox3 || exit 74; "
@@ -3443,6 +3489,7 @@ int main(int argc,char**argv){
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_mknod_options();
+	test_toolbox_unlink_options();
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
 	test_toolbox_cmp_options();
