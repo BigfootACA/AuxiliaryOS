@@ -2677,6 +2677,57 @@ static void test_toolbox_tee_options(void){
 	);
 }
 
+static void test_toolbox_strings_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-strings; mkdir -p /tmp/tbox-strings || exit 1; "
+		"printf '\\001alpha\\002bravo\\003' > /tmp/tbox-strings/input || exit 2; "
+		"strings /tmp/tbox-strings/input --bytes=5 > /tmp/tbox-strings/permuted || exit 3; "
+		"printf 'alpha\\nbravo\\n' > /tmp/tbox-strings/permuted.expected; "
+		"cmp -s /tmp/tbox-strings/permuted /tmp/tbox-strings/permuted.expected || exit 4; "
+		"printf 'ab\\ncd\\000xy z\\000' | strings -w -n5 -s :: "
+		"> /tmp/tbox-strings/whitespace || exit 5; "
+		"printf 'ab\\ncd::' > /tmp/tbox-strings/whitespace.expected; "
+		"cmp -s /tmp/tbox-strings/whitespace /tmp/tbox-strings/whitespace.expected || exit 6; "
+		"printf stdin | strings - -5 > /tmp/tbox-strings/stdin || exit 7; "
+		"printf 'stdin\\n' > /tmp/tbox-strings/stdin.expected; "
+		"cmp -s /tmp/tbox-strings/stdin /tmp/tbox-strings/stdin.expected || exit 8; "
+		"printf 'dashtext\\000' > /tmp/tbox-strings/-; "
+		"(cd /tmp/tbox-strings && strings -5 -- -) > /tmp/tbox-strings/dash || exit 9; "
+		"printf 'dashtext\\n' > /tmp/tbox-strings/dash.expected; "
+		"cmp -s /tmp/tbox-strings/dash /tmp/tbox-strings/dash.expected || exit 10; "
+		"truncate -s 2046 /tmp/tbox-strings/boundary || exit 11; "
+		"printf boundary >> /tmp/tbox-strings/boundary; "
+		"strings -8 /tmp/tbox-strings/boundary > /tmp/tbox-strings/boundary.out || exit 12; "
+		"printf 'boundary\\n' > /tmp/tbox-strings/boundary.expected; "
+		"cmp -s /tmp/tbox-strings/boundary.out /tmp/tbox-strings/boundary.expected || exit 13; "
+		"strings /tmp/tbox-strings/input --bad > /tmp/tbox-strings/bad 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-strings/bad ] || exit 14; "
+		"strings --help > /tmp/tbox-strings/help || exit 15; "
+		"grep -F -- '--output-separator' /tmp/tbox-strings/help >/dev/null || exit 16; "
+		"grep -F -- '-NUMBER' /tmp/tbox-strings/help >/dev/null || exit 17";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-strings",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the strings option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"strings streaming and byte options match host behavior");
+	if(n==pid&&status!=0)printf(
+		"strings option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_cmp_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-cmp; mkdir -p /tmp/tbox-cmp || exit 1; "
@@ -3648,6 +3699,7 @@ int main(int argc,char**argv){
 	test_toolbox_long_options_time();
 	test_toolbox_stream_options();
 	test_toolbox_tee_options();
+	test_toolbox_strings_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
 	test_toolbox_uname_options();

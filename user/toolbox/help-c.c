@@ -95,13 +95,18 @@ const toolbox_help toolbox_help_c[]={
 		"  %g group ID; %G root; %h link count; %i inode; %n name; %N quoted name\n"
 		"  %s byte size; %t device major; %T device minor; %u user ID; %U root; %% %"
 	},{
-		"strings","[-fo] [-n LENGTH] [-t RADIX] [FILE]...",
+		"strings","[OPTION]... [FILE]...",
 		"Print printable byte strings in files.",
+		"  -a, --all                 scan the entire file\n"
 		"  -f, --print-file-name     prefix each string with its file name\n"
 		"  -n, --bytes LENGTH        require at least LENGTH bytes; default is 4\n"
 		"  -o                        print offsets in octal\n"
-		"  -t, --radix RADIX         print offsets in o, d, or x\n",
-		"Tabs are printable. With no FILE, or when FILE is -, read standard input."
+		"  -s, --output-separator STRING  separate output strings with STRING\n"
+		"  -t, --radix RADIX         print offsets in o, d, or x\n"
+		"  -w, --include-all-whitespace  include every whitespace byte\n"
+		"  -NUMBER                   use NUMBER as the minimum string length\n",
+		"Tabs are printable by default. A bare - is an alias for --all. With no\n"
+		"FILE, read standard input. Options may appear before or after FILE operands."
 	},{
 		"tac","[OPTION]... [FILE]...","Write files with their records in reverse order.",
 		"  -b, --before            attach the separator before each record\n"
