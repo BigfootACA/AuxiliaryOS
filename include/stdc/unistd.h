@@ -12,6 +12,12 @@ extern "C"{
 extern int usleep(unsigned);
 extern unsigned sleep(unsigned);
 extern int pause(void);
+extern char*optarg;
+extern int optind;
+extern int opterr;
+extern int optopt;
+extern int optreset;
+extern int getopt(int argc,char*const argv[],const char*optstring);
 #ifdef USER
 /*
  * The descriptor calls, for user programs only. They are thin wrappers over
