@@ -58,8 +58,11 @@ int i2cset_main(int argc,char**argv);
 int i2ctransfer_main(int argc,char**argv);
 int lsgpio_main(int argc,char**argv);
 int lsmtd_main(int argc,char**argv);
+int lspci_main(int argc,char**argv);
 int mtd_debug_main(int argc,char**argv);
 int mtdinfo_main(int argc,char**argv);
 int mtdpart_main(int argc,char**argv);
+int pcilmr_main(int argc,char**argv);
+int setpci_main(int argc,char**argv);
 
 #endif

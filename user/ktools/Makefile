@@ -20,5 +20,9 @@ target-user-ktools += $(O)/user/ktools/gpio-values.c.o
 target-user-ktools += $(O)/user/ktools/gpio-events.c.o
 target-user-ktools += $(O)/user/ktools/gpio-format.c.o
 target-user-ktools += $(O)/user/ktools/gpio-legacy.c.o
+target-user-ktools += $(O)/user/ktools/pci-common.c.o
+target-user-ktools += $(O)/user/ktools/lspci.c.o
+target-user-ktools += $(O)/user/ktools/setpci.c.o
+target-user-ktools += $(O)/user/ktools/pcilmr.c.o
 $(O)/user/ktools.elf: $(target-user-ktools)
 target-user += $(O)/user/ktools.stripped.elf

@@ -30,9 +30,12 @@ static const ktool_applet applets[]={
 	{"i2ctransfer",i2ctransfer_main},
 	{"lsgpio",lsgpio_main},
 	{"lsmtd",lsmtd_main},
+	{"lspci",lspci_main},
 	{"mtd_debug",mtd_debug_main},
 	{"mtdinfo",mtdinfo_main},
 	{"mtdpart",mtdpart_main},
+	{"pcilmr",pcilmr_main},
+	{"setpci",setpci_main},
 	{NULL,NULL},
 };
 
