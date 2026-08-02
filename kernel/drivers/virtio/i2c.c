@@ -37,7 +37,7 @@
 #define VIRTIO_I2C_MSG_OK  0
 #define VIRTIO_I2C_MSG_ERR 1
 
-#define VIRTIO_I2C_SUPPORTED_FLAGS I2C_M_RD
+#define VIRTIO_I2C_SUPPORTED_FLAGS (I2C_M_RD|I2C_M_DMA_SAFE)
 
 typedef struct virtio_i2c_out_hdr{
 	uint16_t addr;
@@ -68,6 +68,10 @@ typedef struct virtio_i2c{
 	size_t active_count;
 	size_t completed;
 }virtio_i2c;
+
+static void vi2c_release_adapter(i2c_adapter*adapter){
+	free(container_of(adapter,virtio_i2c,adapter));
+}
 
 static int vi2c_validate(virtio_i2c*vi,i2c_msg*msgs,int num,size_t*descriptors){
 	size_t need=0;
@@ -141,7 +145,7 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	virtio_i2c*vi=adapter?adapter->algo_data:NULL;
 	virtio_i2c_req*reqs;
 	size_t descriptors,queued=0;
-	int i,r,submit_error=0;
+	int completed=0,i,r;
 	if(unlikely(!done))return EINVAL;
 	if(unlikely((r=vi2c_validate(vi,msgs,num,&descriptors))!=0))return r;
 	(void)descriptors;
@@ -152,37 +156,35 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	completion_reinit(&vi->complete);
 	for(i=0;i<num;i++){
 		vi2c_prepare_req(&reqs[i],&msgs[i],i==num-1);
-		if(unlikely((r=vi2c_add_req(vi,&reqs[i],&msgs[i]))!=0)){
-			submit_error=r;
-			break;
-		}
+		if(unlikely(vi2c_add_req(vi,&reqs[i],&msgs[i])!=0))break;
 		queued++;
 		vi->active_count=queued;
 	}
 	if(queued){
 		virtio_queue_kick(vi->vq);
-		if(unlikely((r=vi2c_wait(vi))!=0))submit_error=submit_error?:r;
+		if(unlikely((r=vi2c_wait(vi))!=0))goto out;
 	}
-	if(!submit_error)for(i=0;i<num;i++){
+	for(i=0;i<(int)queued;i++){
 		size_t expected=sizeof(reqs[i].in)+
 			((msgs[i].flags&I2C_M_RD)?msgs[i].len:0);
 		if(unlikely(!reqs[i].done||reqs[i].used_length<expected||
-			reqs[i].in.status!=VIRTIO_I2C_MSG_OK)){
-			submit_error=EIO;
-			break;
-		}
+			reqs[i].in.status!=VIRTIO_I2C_MSG_OK))break;
+		completed++;
 	}
+	r=0;
+	out:
 	vi->active=NULL;
 	vi->active_count=vi->completed=0;
 	free(reqs);
-	if(submit_error)return submit_error;
-	*done=num;
-	return 0;
+	*done=completed;
+	return r;
 }
 
 static uint32_t vi2c_functionality(i2c_adapter*adapter){
 	(void)adapter;
-	return I2C_FUNC_I2C;
+	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_QUICK|I2C_FUNC_SMBUS_BYTE|
+		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA|
+		I2C_FUNC_SMBUS_PROC_CALL|I2C_FUNC_SMBUS_I2C_BLOCK;
 }
 
 i2c_adapter*virtio_i2c_get_adapter(virtio_device*vdev){
@@ -206,6 +208,10 @@ static int vi2c_probe(virtio_device*vdev){
 	vdev->driver_data=vi;
 	if(unlikely((r=virtio_negotiate_features(vdev,
 		BIT(VIRTIO_I2C_F_ZERO_LENGTH_REQUEST)))!=0))goto fail;
+	if(unlikely(!(vdev->features&BIT(VIRTIO_I2C_F_ZERO_LENGTH_REQUEST)))){
+		r=EINVAL;
+		goto fail;
+	}
 	qsize=vdev->ops->get_queue_size(vdev,0);
 	if(unlikely(qsize<2)){r=ENOSPC;goto fail;}
 	if(unlikely(!(vi->vq=virtio_queue_create(vdev,0,qsize)))){r=errno?:ENOMEM;goto fail;}
@@ -215,6 +221,7 @@ static int vi2c_probe(virtio_device*vdev){
 	vi->adapter.nr=-1;
 	vi->adapter.algo=&vi2c_algorithm;
 	vi->adapter.algo_data=vi;
+	vi->adapter.release=vi2c_release_adapter;
 	vi->adapter.dev=vdev->dev;
 	vi->adapter.of_node=&vdev->dev->of;
 	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))
@@ -235,8 +242,31 @@ fail:
 
 static void vi2c_remove(virtio_device*vdev){
 	virtio_i2c*vi=vdev?vdev->driver_data:NULL;
+	int r;
 	if(!vi)return;
-	if(vi->adapter.registered)i2c_del_adapter(&vi->adapter);
+	if(vi->adapter.registered){
+		r=i2c_del_adapter(&vi->adapter);
+		if(r==EBUSY){
+			if(unlikely((r=i2c_shutdown_adapter(&vi->adapter))!=0)){
+				dev_warn(vdev->dev,
+					"failed to shut down VirtIO I2C adapter: %s",strerror(r));
+				return;
+			}
+			if(vi->vq)virtio_queue_delete(vi->vq),vi->vq=NULL;
+			vdev->driver_data=NULL;
+			if(unlikely((r=i2c_finalize_adapter(&vi->adapter))!=0))
+				dev_warn(vdev->dev,
+					"failed to finalize VirtIO I2C adapter: %s",strerror(r));
+			return;
+		}
+		if(unlikely(r!=0&&vi->adapter.registered)){
+			dev_warn(vdev->dev,
+				"failed to remove VirtIO I2C adapter: %s",strerror(r));
+			return;
+		}
+		if(unlikely(r!=0))dev_warn(vdev->dev,
+			"VirtIO I2C device node removal reported: %s",strerror(r));
+	}
 	if(vi->vq)virtio_queue_delete(vi->vq);
 	vdev->driver_data=NULL;
 	free(vi);

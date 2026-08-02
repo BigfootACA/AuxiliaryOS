@@ -13,6 +13,7 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
@@ -22,6 +23,7 @@
 #include<kernel/task.h>
 #include<kernel/sync.h>
 #include<kernel/driver.h>
+#include<kernel/filesystem.h>
 #include<kernel/log.h>
 #include<kernel/cache.h>
 #include<kernel/memory.h>
@@ -142,6 +144,7 @@ struct aux_test_transport{
 	struct virtio_vring_avail*avail;
 	struct virtio_vring_used*used;
 	unsigned requests;
+	int i2c_fail_at;
 	uint16_t i2c_addr[2];
 	uint32_t i2c_flags[2];
 	test_spi_header spi_header;
@@ -264,7 +267,7 @@ static uint32_t aux_process_i2c(struct aux_test_transport*t,
 		aux_device_write(data,chain->len[1]);
 		used+=chain->len[1];
 	}
-	*status=0;
+	*status=t->i2c_fail_at==(int)t->requests?1:0;
 	aux_device_write(status,1);
 	t->requests++;
 	return used;
@@ -375,6 +378,7 @@ static const virtio_transport_ops aux_ops={
 static void aux_init(struct aux_test_transport*t,enum aux_test_kind kind,
 	uint32_t device_id,const char*name){
 	memzero(t,sizeof(*t));
+	t->i2c_fail_at=-1;
 	t->kind=kind;
 	t->features=BIT(VIRTIO_F_VERSION_1);
 	t->qsize=16;
@@ -387,14 +391,22 @@ static void aux_init(struct aux_test_transport*t,enum aux_test_kind kind,
 }
 
 static void aux_test_i2c(void){
-	struct aux_test_transport t;
+	struct aux_test_transport without_feature,t;
 	i2c_adapter*adapter;
+	file*held=NULL,*missing=NULL;
+	char path[32]={0};
 	uint8_t command[2]={0x10,0x55},read[4]={0};
 	i2c_msg msgs[2]={
 		{.addr=0x50,.len=sizeof(command),.buf=command},
 		{.addr=0x50,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
 	};
 	int r,done;
+	aux_init(&without_feature,AUX_TEST_I2C,TEST_VIRTIO_ID_I2C,
+		"virtio-i2c-missing-feature");
+	r=virtio_register_device(&without_feature.vdev);
+	aux_check(r==EINVAL&&!without_feature.vdev.driver&&
+		!without_feature.vdev.driver_data&&!without_feature.queue_ready,
+		"reject VirtIO I2C without zero-length requests");
 	aux_init(&t,AUX_TEST_I2C,TEST_VIRTIO_ID_I2C,"virtio-i2c-test");
 	t.features|=BIT(0);
 	r=virtio_register_device(&t.vdev);
@@ -412,9 +424,28 @@ static void aux_test_i2c(void){
 			"encode shifted I2C address");
 		aux_check((t.i2c_flags[0]&TEST_I2C_FAIL_NEXT)&&
 			(t.i2c_flags[1]&TEST_I2C_M_RD),"encode I2C grouping and read flags");
+		t.i2c_fail_at=(int)t.requests+1;
+		done=-1;
+		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
+		aux_check(r==0&&done==1,
+			"report consecutive VirtIO I2C completions before an error");
+		t.i2c_fail_at=-1;
+		snprintf(path,sizeof(path),"/dev/i2c-%d",adapter->nr);
+		r=file_open(NULL,&held,path,FILE_READ);
+		aux_check(r==0&&held!=NULL,"hold an I2C character-device reference");
 	}
 	virtio_unregister_device(&t.vdev);
-	aux_check(!t.queue_ready,"remove VirtIO I2C queue");
+	aux_check(!t.queue_ready&&t.vdev.driver_data==NULL&&
+		(!held||!adapter->registered),"remove VirtIO I2C with an open descriptor");
+	if(held){
+		done=-1;
+		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
+		aux_check(r==ENODEV&&done==0&&
+			file_open(NULL,&missing,path,FILE_READ)==ENOENT,
+			"reject I2C access after transport removal");
+		if(missing)file_unref(missing);
+		file_unref(held);
+	}
 }
 
 static void aux_test_spi(void){

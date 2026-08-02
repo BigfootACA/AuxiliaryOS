@@ -370,7 +370,7 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO self-test: all checks passed' \
 	"the VirtIO framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'VirtIO auxiliary self test done: 26 passed, 0 failed' \
+	'VirtIO auxiliary self test done: 30 passed, 0 failed' \
 	"the VirtIO auxiliary driver selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
