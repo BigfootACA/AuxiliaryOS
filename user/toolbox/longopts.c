@@ -184,6 +184,8 @@ static const long_option options[]={
 	FLAG("tr","squeeze-repeats","-s"),
 	FLAG("tr","truncate-set1","-t"),
 	FLAG("truncate","no-create","-c"),
+	FLAG("truncate","io-blocks","-o"),
+	VALUE("truncate","reference","-r"),
 	VALUE("truncate","size","-s"),
 	FLAG("uname","all","-a"),
 	FLAG("uname","kernel-name","-s"),

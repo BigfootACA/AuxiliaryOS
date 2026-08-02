@@ -3003,6 +3003,66 @@ static void test_toolbox_uniq_groups(void){
 	);
 }
 
+static void test_toolbox_truncate_sizes(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-truncate; mkdir -p /tmp/tbox-truncate || exit 1; "
+		"printf 1234567890 > /tmp/tbox-truncate/file; "
+		"truncate /tmp/tbox-truncate/file -s +5 || exit 2; "
+		"stat -c %s /tmp/tbox-truncate/file > /tmp/tbox-truncate/results; "
+		"truncate -s -20 /tmp/tbox-truncate/file || exit 3; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -s 13 /tmp/tbox-truncate/file; truncate -s /8 /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -s 13 /tmp/tbox-truncate/file; truncate -s %8 /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -s '<8' /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -s '>12' /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"printf 1234567 > /tmp/tbox-truncate/reference; "
+		"truncate -r /tmp/tbox-truncate/reference /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -r /tmp/tbox-truncate/reference -s +3 /tmp/tbox-truncate/file; "
+		"stat -c %s /tmp/tbox-truncate/file >> /tmp/tbox-truncate/results; "
+		"truncate -o -s 1 /tmp/tbox-truncate/io; "
+		"stat -c %s /tmp/tbox-truncate/io >> /tmp/tbox-truncate/results; "
+		"truncate -s 1KB /tmp/tbox-truncate/kb; truncate -s 1KiB /tmp/tbox-truncate/kib; "
+		"stat -c %s /tmp/tbox-truncate/kb >> /tmp/tbox-truncate/results; "
+		"stat -c %s /tmp/tbox-truncate/kib >> /tmp/tbox-truncate/results; "
+		"printf '15\\n0\\n8\\n16\\n8\\n12\\n7\\n10\\n4096\\n1000\\n1024\\n' "
+		"> /tmp/tbox-truncate/expected; "
+		"cmp -s /tmp/tbox-truncate/results /tmp/tbox-truncate/expected || exit 4; "
+		"truncate -s %0 /tmp/tbox-truncate/file >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 5; "
+		"(cd /tmp/tbox-truncate && truncate -s 3 -- -s); "
+		"stat -c %s /tmp/tbox-truncate/-s > /tmp/tbox-truncate/dash; "
+		"printf '3\\n' > /tmp/tbox-truncate/dash.expected; "
+		"cmp -s /tmp/tbox-truncate/dash /tmp/tbox-truncate/dash.expected || exit 6";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-truncate",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	fd=do_open("/tmp/.toolbox-truncate",O_WRONLY|O_CREAT|O_TRUNC);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the truncate size regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"truncate relative, reference and block sizes match host behavior");
+	if(n==pid&&status!=0)printf(
+		"truncate size script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_added_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox4; mkdir -p /tmp/tbox4 || exit 90; "
@@ -3185,6 +3245,7 @@ int main(int argc,char**argv){
 	test_toolbox_mktemp_options();
 	test_toolbox_directory_options();
 	test_toolbox_uniq_groups();
+	test_toolbox_truncate_sizes();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_fd_fork();

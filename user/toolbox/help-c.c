@@ -148,11 +148,14 @@ const toolbox_help toolbox_help_c[]={
 		"SET2. Sets support ranges, POSIX byte classes, [CHAR*REPEAT], [=CHAR=],\n"
 		"octal, and standard escapes. A short SET2 repeats its final byte."
 	},{
-		"truncate","[-c|--no-create] -s|--size SIZE FILE...","Set file sizes.",
+		"truncate","OPTION... FILE...","Set file sizes.",
 		"  -c, --no-create          do not create missing files\n"
+		"  -o, --io-blocks         treat SIZE as a number of file IO blocks\n"
+		"  -r, --reference FILE    base sizes on FILE\n"
 		"  -s, --size SIZE          set each FILE to SIZE bytes\n",
-		"SIZE accepts k or K, M, and G binary suffixes, and KB, MB, and GB decimal "
-		"suffixes."
+		"SIZE accepts K through Q binary suffixes, decimal KB through QB suffixes,\n"
+		"and binary KiB through QiB suffixes. Prefix SIZE with + or - to adjust, < or\n"
+		"> to impose a limit, / to round down, or % to round up."
 	},{
 		"timeout","[OPTION]... "
 		"DURATION COMMAND [ARG]...","Run a command with a time limit.",
