@@ -14,5 +14,11 @@ target-user-ktools += $(O)/user/ktools/lsmtd.c.o
 target-user-ktools += $(O)/user/ktools/mtd-debug.c.o
 target-user-ktools += $(O)/user/ktools/mtdinfo.c.o
 target-user-ktools += $(O)/user/ktools/mtdpart.c.o
+target-user-ktools += $(O)/user/ktools/gpio-common.c.o
+target-user-ktools += $(O)/user/ktools/gpio-info.c.o
+target-user-ktools += $(O)/user/ktools/gpio-values.c.o
+target-user-ktools += $(O)/user/ktools/gpio-events.c.o
+target-user-ktools += $(O)/user/ktools/gpio-format.c.o
+target-user-ktools += $(O)/user/ktools/gpio-legacy.c.o
 $(O)/user/ktools.elf: $(target-user-ktools)
 target-user += $(O)/user/ktools.stripped.elf
