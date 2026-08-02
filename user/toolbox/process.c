@@ -192,6 +192,8 @@ int test_main(int argc,char**argv){
 	test_parser parser;
 	bool value;
 	int count=argc-1;
+	if(argc==2&&!strcmp(argv[1],"--help"))
+		return toolbox_print_help(applet_name)<0?2:0;
 	if(!strcmp(base_name(argv[0]),"[")){
 		if(count<1||strcmp(argv[argc-1],"]")){error_msg("missing ]");return 2;}
 		count--;

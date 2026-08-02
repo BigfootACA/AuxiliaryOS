@@ -138,14 +138,13 @@ int clear_main(int argc,char**argv){
 }
 
 int true_main(int argc,char**argv){
-	(void)argc;
-	(void)argv;
+	if(argc==2&&!strcmp(argv[1],"--help"))
+		return toolbox_print_help("true")<0?1:0;
 	return 0;
 }
 
 int false_main(int argc,char**argv){
-	(void)argc;
-	(void)argv;
+	if(argc==2&&!strcmp(argv[1],"--help"))toolbox_print_help("false");
 	return 1;
 }
 

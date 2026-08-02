@@ -4000,7 +4000,9 @@ static void test_toolbox_help(void){
 		"printf '%s\\n' \"$expected\" > /tmp/toolbox-link-expected; "
 		"cmp -s /tmp/toolbox-link /tmp/toolbox-link-expected || exit 119; "
 		"grep -F \"$app\" /tmp/toolbox-main-help >/dev/null || exit 120; "
-		"\"$cmd\" --help > /tmp/toolbox-link-help 2>&1 || exit 122; "
+		"\"$cmd\" --help > /tmp/toolbox-link-help 2>&1; help_status=$?; "
+		"if [ \"$app\" = false ]; then [ \"$help_status\" -eq 1 ] || exit 122; "
+		"else [ \"$help_status\" -eq 0 ] || exit 122; fi; "
 		"grep -F \"Usage: $app\" /tmp/toolbox-link-help >/dev/null || exit 122; "
 		"grep -Ei 'unavailable|not available|unsupported|not supported|not implemented|"
 		"no effect|no-op|compatibility|currently|this build' "
@@ -4049,6 +4051,54 @@ static void test_toolbox_help(void){
 	check(n==pid&&status==0,"every toolbox applet provides consistent help");
 	if(n==pid&&status!=0)printf(
 		"toolbox help wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_help_operands(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-help-args; mkdir -p /tmp/tbox-help-args || exit 1; "
+		"/bin/printf '%s\\n' --help > /tmp/tbox-help-args/printf || exit 2; "
+		"/bin/printf -- '--help\\n' > /tmp/tbox-help-args/printf.expected || exit 3; "
+		"cmp -s /tmp/tbox-help-args/printf /tmp/tbox-help-args/printf.expected || exit 4; "
+		"/bin/echo value --help > /tmp/tbox-help-args/echo || exit 5; "
+		"/bin/printf 'value --help\\n' > /tmp/tbox-help-args/echo.expected || exit 6; "
+		"cmp -s /tmp/tbox-help-args/echo /tmp/tbox-help-args/echo.expected || exit 7; "
+		"/bin/echo --help value > /tmp/tbox-help-args/echo-first || exit 8; "
+		"/bin/printf -- '--help value\\n' > /tmp/tbox-help-args/echo-first.expected || exit 9; "
+		"cmp -s /tmp/tbox-help-args/echo-first "
+		"/tmp/tbox-help-args/echo-first.expected || exit 10; "
+		"/bin/true ignored --help > /tmp/tbox-help-args/true || exit 11; "
+		"[ ! -s /tmp/tbox-help-args/true ] || exit 12; "
+		"/bin/false ignored --help > /tmp/tbox-help-args/false; [ $? -eq 1 ] || exit 13; "
+		"[ ! -s /tmp/tbox-help-args/false ] || exit 14; "
+		"/bin/test x = --help; [ $? -eq 1 ] || exit 15; "
+		"/bin/test --help = --help || exit 16; "
+		"/bin/[ --help ] || exit 17; "
+		"/bin/printf -- '--help\\n' > /tmp/tbox-help-args/yes.expected || exit 19; "
+		"/bin/yes -- --help | /bin/cmp -s -n 7 - "
+		"/tmp/tbox-help-args/yes.expected || exit 20; "
+		"/bin/printf 'Usage: yes' > /tmp/tbox-help-args/yes-help.expected || exit 21; "
+		"/bin/yes value --help | /bin/cmp -s -n 10 - "
+		"/tmp/tbox-help-args/yes-help.expected || exit 22";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-help-args",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the help operand regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"help options do not consume command operands");
+	if(n==pid&&status!=0)printf(
+		"help operand script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -4114,6 +4164,7 @@ int main(int argc,char**argv){
 	test_toolbox_tac_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
+	test_toolbox_help_operands();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_registers();

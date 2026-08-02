@@ -108,8 +108,10 @@ static bool help_requested(int argc,char**argv){
 }
 
 static bool owns_argument_boundary(const char*name){
-	return !strcmp(name,"nohup")||!strcmp(name,"setsid")||!strcmp(name,"stat")||
-		!strcmp(name,"timeout");
+	return !strcmp(name,"[")||!strcmp(name,"echo")||!strcmp(name,"false")||
+		!strcmp(name,"nohup")||!strcmp(name,"printf")||!strcmp(name,"setsid")||
+		!strcmp(name,"stat")||!strcmp(name,"test")||!strcmp(name,"timeout")||
+		!strcmp(name,"true")||!strcmp(name,"yes");
 }
 
 static int dispatch(const char*name,int argc,char**argv){

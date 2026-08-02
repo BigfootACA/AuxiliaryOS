@@ -74,6 +74,8 @@ static int emit_escaped_string(const char*s,bool*stop,bool format_octal){
 int echo_main(int argc,char**argv){
 	bool newline=true,escapes=false,first=true,stop=false;
 	int i=1;
+	if(argc==2&&!strcmp(argv[1],"--help"))
+		return toolbox_print_help("echo")<0?1:0;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
 		int j;
 		bool valid=true;
@@ -247,6 +249,8 @@ int printf_main(int argc,char**argv){
 	int used=2,status=0,before;
 	bool converted=false,stop=false;
 	if(argc<2){error_msg("usage: printf FORMAT [ARGUMENT]...");return 1;}
+	if(argc==2&&!strcmp(argv[1],"--help"))
+		return toolbox_print_help("printf")<0?1:0;
 	if(!strcmp(argv[1],"--")){
 		if(argc<3){error_msg("missing format operand");return 1;}
 		format=argv[2];used=3;

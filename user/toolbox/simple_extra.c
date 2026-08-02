@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 #include<limits.h>
 
 static char*yes_line(int argc,char**argv,size_t*line_len){
@@ -40,8 +41,20 @@ static char*yes_line(int argc,char**argv,size_t*line_len){
 }
 
 int yes_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"help",no_argument,NULL,1},
+		{NULL,0,NULL,0},
+	};
 	char*line;
 	size_t len;
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"",long_options,NULL))!=-1)switch(option){
+		case 1:return toolbox_print_help("yes")<0?1:0;
+		default:return 1;
+	}
+	argc-=optind-1;
+	argv+=optind-1;
 	line=yes_line(argc,argv,&len);
 	if(!line){perror_msg(NULL);return 1;}
 	for(;;)if(full_write(1,line,len)<0){
