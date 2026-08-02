@@ -17,6 +17,16 @@ static void flashcp_usage(void){
 	     "  -V, --version        show version information");
 }
 
+static const struct option long_options[]={
+	{"verbose",no_argument,NULL,'v'},
+	{"partition",no_argument,NULL,'p'},
+	{"erase-all",no_argument,NULL,'A'},
+	{"wr-last",required_argument,NULL,'l'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
+
 static int erase_range(int fd,uint64_t bytes,uint32_t erasesize,bool verbose){
 	uint64_t blocks=bytes/erasesize;
 	for(uint64_t block=0;block<blocks;block++){
@@ -90,41 +100,34 @@ int flashcp_main(int argc,char**argv){
 	uint64_t image_size,erase_bytes,write_last=0;
 	bool verbose=false,erase_all=false,partition=false;
 	char path[64];
-	int arg=1,source=-1,device=-1,status=1;
-	while(arg<argc&&argv[arg][0]=='-'){
-		const char*option=argv[arg++];
-		if(!strcmp(option,"--"))break;
-		if(!strcmp(option,"-h")||!strcmp(option,"--help")){
-			flashcp_usage();return 0;
-		}
-		if(!strcmp(option,"-V")||!strcmp(option,"--version")){
-			puts("flashcp (ktools) 1.0");return 0;
-		}
-		if(!strcmp(option,"-v")||!strcmp(option,"--verbose"))verbose=true;
-		else if(!strcmp(option,"-A")||!strcmp(option,"--erase-all"))erase_all=true;
-		else if(!strcmp(option,"-p")||!strcmp(option,"--partition"))partition=true;
-		else if(!strcmp(option,"-l")){
-			if(arg>=argc||!ktool_mtd_parse_size(argv[arg++],&write_last)){
-				ktool_error("invalid --wr-last value");return 1;
+	int option,source=-1,device=-1,status=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"vpAl:hV",long_options,NULL))>=0)
+		switch(option){
+		case 'v':verbose=true;break;
+		case 'A':erase_all=true;break;
+		case 'p':partition=true;break;
+		case 'l':
+			if(!ktool_mtd_parse_size(optarg,&write_last)){
+				ktool_error("invalid --wr-last value '%s'",optarg);return 1;
 			}
-		}else if(!strncmp(option,"--wr-last=",10)){
-			if(!ktool_mtd_parse_size(option+10,&write_last)){
-				ktool_error("invalid --wr-last value");return 1;
-			}
-		}else{ktool_error("unrecognized option '%s'",option);return 1;}
+			break;
+		case 'h':flashcp_usage();return 0;
+		case 'V':puts("flashcp (ktools) 1.0");return 0;
+		default:flashcp_usage();return 1;
 	}
-	if(argc-arg!=2){flashcp_usage();return 1;}
+	if(argc-optind!=2){flashcp_usage();return 1;}
 	if(partition&&(erase_all||write_last)){
 		ktool_error("--partition cannot be combined with --erase-all or --wr-last");
 		return 1;
 	}
-	if((source=open(argv[arg],O_RDONLY))<0){ktool_perror(argv[arg]);goto out;}
+	if((source=open(argv[optind],O_RDONLY))<0){ktool_perror(argv[optind]);goto out;}
 	if(fstat(source,&source_stat)<0||source_stat.st_size<0){
-		ktool_perror(argv[arg]);goto out;
+		ktool_perror(argv[optind]);goto out;
 	}
 	image_size=(uint64_t)source_stat.st_size;
-	if((device=ktool_mtd_open(argv[arg+1],O_RDWR,path,sizeof(path)))<0){
-		ktool_perror(argv[arg+1]);goto out;
+	if((device=ktool_mtd_open(argv[optind+1],O_RDWR,path,sizeof(path)))<0){
+		ktool_perror(argv[optind+1]);goto out;
 	}
 	if(ktool_mtd_get_info(device,&info)<0){ktool_perror(path);goto out;}
 	if(!info.erasesize||image_size>info.size||write_last>image_size){

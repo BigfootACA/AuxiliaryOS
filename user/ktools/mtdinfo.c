@@ -10,10 +10,20 @@ static void mtdinfo_usage(void){
 	     "       mtdinfo --all\n"
 	     "       mtdinfo [--help | --version]\n\n"
 	     "  -M, --map      print eraseblock map\n"
+	     "  -u, --ubi-info unavailable in this build\n"
 	     "  -a, --all      print all MTD devices\n"
 	     "  -h, --help     print help\n"
 	     "  -V, --version  print version");
 }
+
+static const struct option long_options[]={
+	{"ubi-info",no_argument,NULL,'u'},
+	{"map",no_argument,NULL,'M'},
+	{"all",no_argument,NULL,'a'},
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static void print_geometry(
 	const char*path,unsigned index,const struct mtd_info_user*info,bool compact
@@ -69,21 +79,19 @@ int mtdinfo_main(int argc,char**argv){
 	struct stat st;
 	unsigned index=0;
 	size_t count=0;
-	int fd=-1,status=1;
-	for(int arg=1;arg<argc;arg++){
-		if(!strcmp(argv[arg],"-h")||!strcmp(argv[arg],"--help")){
-			mtdinfo_usage();return 0;
-		}else if(!strcmp(argv[arg],"-V")||!strcmp(argv[arg],"--version")){
-			puts("mtdinfo (ktools) 1.0");return 0;
-		}else if(!strcmp(argv[arg],"-a")||!strcmp(argv[arg],"--all"))all=true;
-		else if(!strcmp(argv[arg],"-M")||!strcmp(argv[arg],"--map"))map=true;
-		else if(!strcmp(argv[arg],"-u")||!strcmp(argv[arg],"--ubi-info")){
-			ktool_error("UBI layout information is unavailable");return 1;
-		}else if(argv[arg][0]=='-'){
-			ktool_error("unrecognized option '%s'",argv[arg]);return 1;
-		}else if(device){ktool_error("more than one MTD device specified");return 1;}
-		else device=argv[arg];
+	int option,fd=-1,status=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"uMahV",long_options,NULL))>=0)
+		switch(option){
+		case 'a':all=true;break;
+		case 'M':map=true;break;
+		case 'u':ktool_error("UBI layout information is unavailable");return 1;
+		case 'h':mtdinfo_usage();return 0;
+		case 'V':puts("mtdinfo (ktools) 1.0");return 0;
+		default:mtdinfo_usage();return 1;
 	}
+	if(argc-optind>1){ktool_error("more than one MTD device specified");return 1;}
+	if(argc-optind==1)device=argv[optind];
 	if(all){
 		if(device||map){ktool_error("--all cannot be combined with a device or --map");return 1;}
 		if(ktool_mtd_scan(&devices,&count)<0){ktool_perror("/dev");return 1;}

@@ -9,11 +9,28 @@ static void flash_erase_usage(void){
 	puts("Usage: flash_erase [options] MTD_DEVICE <start offset> <block count>\n"
 	     "Erase blocks of the specified MTD device. A count of 0 erases to the end.\n\n"
 	     "  -N, --noskipbad  do not skip bad blocks\n"
+	     "  -j, --jffs2      unavailable in this build\n"
+	     "  -c, --cleanmarker=SIZE  unavailable in this build\n"
+	     "  -u, --unlock     unavailable in this build\n"
 	     "  -q, --quiet      do not display progress\n"
 	     "      --silent     same as --quiet\n"
 	     "      --help       display this help and exit\n"
 	     "      --version    output version information and exit");
 }
+
+enum{OPTION_SILENT=0x100,OPTION_HELP,OPTION_VERSION};
+
+static const struct option erase_options[]={
+	{"jffs2",no_argument,NULL,'j'},
+	{"cleanmarker",required_argument,NULL,'c'},
+	{"noskipbad",no_argument,NULL,'N'},
+	{"unlock",no_argument,NULL,'u'},
+	{"quiet",no_argument,NULL,'q'},
+	{"silent",no_argument,NULL,OPTION_SILENT},
+	{"help",no_argument,NULL,OPTION_HELP},
+	{"version",no_argument,NULL,OPTION_VERSION},
+	{NULL,0,NULL,0},
+};
 
 static int unsupported(const char*option){
 	ktool_error("%s is unavailable: this MTD backend has no JFFS2 or lock API",
@@ -27,35 +44,27 @@ int flash_erase_main(int argc,char**argv){
 	uint64_t start,count,blocks,offset;
 	char path[64];
 	bool quiet=false,noskipbad=false;
-	int arg=1,fd,status=1;
-	while(arg<argc&&argv[arg][0]=='-'){
-		const char*option=argv[arg++];
-		if(!strcmp(option,"--"))break;
-		if(!strcmp(option,"--help")){flash_erase_usage();return 0;}
-		if(!strcmp(option,"--version")){puts("flash_erase (ktools) 1.0");return 0;}
-		if(!strcmp(option,"-q")||!strcmp(option,"--quiet")||
-		   !strcmp(option,"--silent")){quiet=true;continue;}
-		if(!strcmp(option,"-N")||!strcmp(option,"--noskipbad")){
-			noskipbad=true;continue;
-		}
-		if(!strcmp(option,"-j")||!strcmp(option,"--jffs2")||
-		   !strcmp(option,"-u")||!strcmp(option,"--unlock")||
-		   !strcmp(option,"-c")){
-			if(!strcmp(option,"-c")&&arg<argc)arg++;
-			return unsupported(option);
-		}
-		if(!strncmp(option,"--cleanmarker=",14))return unsupported(option);
-		ktool_error("unrecognized option '%s'",option);
-		return 1;
+	int option,fd,status=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"jhc:Nuq",erase_options,NULL))>=0)
+		switch(option){
+		case 'N':noskipbad=true;break;
+		case 'q':case OPTION_SILENT:quiet=true;break;
+		case 'h':case OPTION_HELP:flash_erase_usage();return 0;
+		case 'V':case OPTION_VERSION:puts("flash_erase (ktools) 1.0");return 0;
+		case 'j':return unsupported("--jffs2");
+		case 'c':return unsupported("--cleanmarker");
+		case 'u':return unsupported("--unlock");
+		default:flash_erase_usage();return 1;
 	}
-	if(argc-arg!=3){flash_erase_usage();return 1;}
-	if(!ktool_mtd_parse_size(argv[arg+1],&start)||
-	   !ktool_mtd_parse_size(argv[arg+2],&count)){
+	if(argc-optind!=3){flash_erase_usage();return 1;}
+	if(!ktool_mtd_parse_size(argv[optind+1],&start)||
+	   !ktool_mtd_parse_size(argv[optind+2],&count)){
 		ktool_error("invalid start offset or block count");
 		return 1;
 	}
-	if((fd=ktool_mtd_open(argv[arg],O_RDWR,path,sizeof(path)))<0){
-		ktool_perror(argv[arg]);return 1;
+	if((fd=ktool_mtd_open(argv[optind],O_RDWR,path,sizeof(path)))<0){
+		ktool_perror(argv[optind]);return 1;
 	}
 	if(ktool_mtd_get_info(fd,&info)<0){ktool_perror(path);goto out;}
 	if(!info.erasesize||start>info.size||start%info.erasesize){
@@ -92,28 +101,30 @@ int flash_erase_main(int argc,char**argv){
 }
 
 int flash_eraseall_main(int argc,char**argv){
-	char*forward[6]={(char*)"flash_erase",NULL,NULL,NULL,NULL,NULL};
+	char*forward[8]={(char*)"flash_erase",NULL,NULL,NULL,NULL,NULL,NULL,NULL};
 	bool quiet=false,noskipbad=false;
-	int out=1,arg=1;
-	while(arg<argc&&argv[arg][0]=='-'){
-		if(!strcmp(argv[arg],"--help")||!strcmp(argv[arg],"-h")){
+	int option,out=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"jhVc:Nuq",erase_options,NULL))>=0)
+		switch(option){
+		case 'h':case OPTION_HELP:
 			puts("Usage: flash_eraseall [-q] MTD_DEVICE\n"
 			     "Erase the complete MTD device.");
 			return 0;
-		}
-		if(!strcmp(argv[arg],"--version")||!strcmp(argv[arg],"-V")){
+		case 'V':case OPTION_VERSION:
 			puts("flash_eraseall (ktools) 1.0");return 0;
-		}
-		if(!strcmp(argv[arg],"-q")||!strcmp(argv[arg],"--quiet")||
-		   !strcmp(argv[arg],"--silent"))quiet=true,arg++;
-		else if(!strcmp(argv[arg],"-N")||!strcmp(argv[arg],"--noskipbad"))
-			noskipbad=true,arg++;
-		else return unsupported(argv[arg]);
+		case 'q':case OPTION_SILENT:quiet=true;break;
+		case 'N':noskipbad=true;break;
+		case 'j':return unsupported("--jffs2");
+		case 'c':return unsupported("--cleanmarker");
+		case 'u':return unsupported("--unlock");
+		default:return 1;
 	}
-	if(argc-arg!=1){puts("Usage: flash_eraseall [-q] MTD_DEVICE");return 1;}
+	if(argc-optind!=1){puts("Usage: flash_eraseall [-q] MTD_DEVICE");return 1;}
 	if(quiet)forward[out++]=(char*)"-q";
 	if(noskipbad)forward[out++]=(char*)"-N";
-	forward[out++]=argv[arg];
+	forward[out++]=(char*)"--";
+	forward[out++]=argv[optind];
 	forward[out++]=(char*)"0";
 	forward[out++]=(char*)"0";
 	return flash_erase_main(out,forward);

@@ -9,8 +9,15 @@ static void mtd_debug_usage(void){
 	puts("Usage: mtd_debug info <device>\n"
 	     "       mtd_debug read <device> <offset> <len> <dest-filename>\n"
 	     "       mtd_debug write <device> <offset> <len> <source-filename>\n"
-	     "       mtd_debug erase <device> <offset> <len>");
+	     "       mtd_debug erase <device> <offset> <len>\n"
+	     "       mtd_debug [--help | --version]");
 }
+
+static const struct option long_options[]={
+	{"help",no_argument,NULL,'h'},
+	{"version",no_argument,NULL,'V'},
+	{NULL,0,NULL,0},
+};
 
 static int debug_transfer(
 	int mtd,const char*filename,uint64_t offset,uint64_t length,bool write_mtd
@@ -67,35 +74,36 @@ int mtd_debug_main(int argc,char**argv){
 	uint64_t offset=0,length=0;
 	char path[64];
 	bool writing;
-	int fd,status=1;
-	if(argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
-		mtd_debug_usage();return 0;
+	int option,fd,status=1;
+	optind=0;
+	while((option=getopt_long(argc,argv,"hV",long_options,NULL))>=0)
+		switch(option){
+		case 'h':mtd_debug_usage();return 0;
+		case 'V':puts("mtd_debug (ktools) 1.0");return 0;
+		default:mtd_debug_usage();return 1;
 	}
-	if(argc==2&&(!strcmp(argv[1],"--version")||!strcmp(argv[1],"-V"))){
-		puts("mtd_debug (ktools) 1.0");return 0;
-	}
-	if(argc<3){mtd_debug_usage();return 1;}
-	command=argv[1];
+	if(argc-optind<2){mtd_debug_usage();return 1;}
+	command=argv[optind];
 	if(!strcmp(command,"info")){
-		if(argc!=3){mtd_debug_usage();return 1;}
+		if(argc-optind!=2){mtd_debug_usage();return 1;}
 		writing=false;
 	}else if(!strcmp(command,"read")||!strcmp(command,"write")){
-		if(argc!=6){mtd_debug_usage();return 1;}
-		if(!ktool_mtd_parse_size(argv[3],&offset)||
-		   !ktool_mtd_parse_size(argv[4],&length)){
+		if(argc-optind!=5){mtd_debug_usage();return 1;}
+		if(!ktool_mtd_parse_size(argv[optind+2],&offset)||
+		   !ktool_mtd_parse_size(argv[optind+3],&length)){
 			ktool_error("invalid offset or length");return 1;
 		}
 		writing=!strcmp(command,"write");
 	}else if(!strcmp(command,"erase")){
-		if(argc!=5){mtd_debug_usage();return 1;}
-		if(!ktool_mtd_parse_size(argv[3],&offset)||
-		   !ktool_mtd_parse_size(argv[4],&length)){
+		if(argc-optind!=4){mtd_debug_usage();return 1;}
+		if(!ktool_mtd_parse_size(argv[optind+2],&offset)||
+		   !ktool_mtd_parse_size(argv[optind+3],&length)){
 			ktool_error("invalid offset or length");return 1;
 		}
 		writing=true;
 	}else{ktool_error("unknown operation '%s'",command);return 1;}
-	if((fd=ktool_mtd_open(argv[2],writing?O_RDWR:O_RDONLY,path,sizeof(path)))<0){
-		ktool_perror(argv[2]);return 1;
+	if((fd=ktool_mtd_open(argv[optind+1],writing?O_RDWR:O_RDONLY,path,sizeof(path)))<0){
+		ktool_perror(argv[optind+1]);return 1;
 	}
 	if(ktool_mtd_get_info(fd,&info)<0){ktool_perror(path);goto out;}
 	if(offset>info.size||length>info.size-offset){
@@ -104,8 +112,8 @@ int mtd_debug_main(int argc,char**argv){
 	if(!strcmp(command,"info"))print_info(&info);
 	else if(!strcmp(command,"erase")){
 		if(ktool_mtd_erase(fd,offset,length)<0){ktool_perror(path);goto out;}
-	}else if(debug_transfer(fd,argv[5],offset,length,writing)<0){
-		ktool_perror(writing?argv[5]:path);goto out;
+	}else if(debug_transfer(fd,argv[optind+4],offset,length,writing)<0){
+		ktool_perror(writing?argv[optind+4]:path);goto out;
 	}
 	status=0;
 	out:
