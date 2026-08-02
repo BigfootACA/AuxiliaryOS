@@ -130,8 +130,6 @@ static const long_option options[]={
 	FLAG("pstree","show-pids","-p"),
 	FLAG("pstree","show-pgids","-g"),
 	FLAG("pstree","show-parents","-s"),
-	FLAG("pwd","logical","-L"),
-	FLAG("pwd","physical","-P"),
 	FLAG("readlink","no-newline","-n"),
 	FLAG("readlink","canonicalize","-f"),
 	FLAG("readlink","canonicalize-existing","-e"),

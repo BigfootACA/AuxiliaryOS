@@ -3059,6 +3059,46 @@ static void test_toolbox_stat_options(void){
 	);
 }
 
+static void test_toolbox_pwd_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-pwd; mkdir -p /tmp/tbox-pwd/real || exit 1; "
+		"ln -s real /tmp/tbox-pwd/link || exit 2; "
+		"cd /tmp/tbox-pwd/real || exit 3; "
+		"env PWD=/tmp/tbox-pwd/link /bin/pwd -L > /tmp/tbox-pwd/logical || exit 4; "
+		"printf '/tmp/tbox-pwd/link\\n' > /tmp/tbox-pwd/logical.expected || exit 5; "
+		"cmp -s /tmp/tbox-pwd/logical /tmp/tbox-pwd/logical.expected || exit 6; "
+		"env PWD=/tmp/tbox-pwd/link /bin/pwd --phys > /tmp/tbox-pwd/physical || exit 7; "
+		"printf '/tmp/tbox-pwd/real\\n' > /tmp/tbox-pwd/physical.expected || exit 8; "
+		"cmp -s /tmp/tbox-pwd/physical /tmp/tbox-pwd/physical.expected || exit 9; "
+		"env PWD=/tmp/tbox-pwd/real/../real /bin/pwd --logical "
+		"> /tmp/tbox-pwd/fallback || exit 10; "
+		"cmp -s /tmp/tbox-pwd/fallback /tmp/tbox-pwd/physical.expected || exit 11; "
+		"/bin/pwd operand -P >/dev/null 2>&1; [ $? -ne 0 ] || exit 12; "
+		"/bin/pwd -- operand >/dev/null 2>&1; [ $? -ne 0 ] || exit 13; "
+		"/bin/pwd >/dev/full 2>/dev/null; [ $? -ne 0 ] || exit 14; "
+		"/bin/pwd --help | grep -F -- '-L, --logical' >/dev/null || exit 15";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-pwd",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the pwd option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"pwd logical and physical paths match host behavior");
+	if(n==pid&&status!=0)printf(
+		"pwd option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_which_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-which; mkdir -p /tmp/tbox-which || exit 1; "
@@ -4145,6 +4185,7 @@ int main(int argc,char**argv){
 	test_toolbox_printf_output();
 	test_toolbox_wrapper_arguments();
 	test_toolbox_stat_options();
+	test_toolbox_pwd_options();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();

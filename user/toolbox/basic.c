@@ -6,18 +6,55 @@
 #include"toolbox.h"
 #include<getopt.h>
 
-int pwd_main(int argc,char**argv){
-	char path[2048];
-	int i;
-	for(i=1;i<argc;i++){
-		if(option_end(argv[i]))break;
-		if(strcmp(argv[i],"-L")&&strcmp(argv[i],"-P")){
-			error_msg("invalid option -- '%s'",argv[i]);
-			return 1;
-		}
+static bool logical_pwd_valid(const char*path,const char*physical){
+	char*resolved=NULL;
+	size_t length;
+	const char*p;
+	bool valid;
+	if(!path||path[0]!='/')return false;
+	p=path;
+	while(*p){
+		const char*start;
+		size_t component;
+		while(*p=='/')p++;
+		start=p;
+		while(*p&&*p!='/')p++;
+		component=(size_t)(p-start);
+		if((component==1&&start[0]=='.')||
+		   (component==2&&start[0]=='.'&&start[1]=='.'))return false;
 	}
-	if(!getcwd(path,sizeof(path))){perror_msg(NULL);return 1;}
-	puts(path);
+	if(canonicalize_existing_path(path,&resolved,&length)<0)return false;
+	(void)length;
+	valid=!strcmp(resolved,physical);
+	free(resolved);
+	return valid;
+}
+
+int pwd_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"help",no_argument,NULL,1},
+		{"logical",no_argument,NULL,'L'},
+		{"physical",no_argument,NULL,'P'},
+		{NULL,0,NULL,0},
+	};
+	char physical[2048];
+	const char*output;
+	bool logical=false;
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"LP",long_options,NULL))!=-1)switch(option){
+		case 'L':logical=true;break;
+		case 'P':logical=false;break;
+		case 1:return toolbox_print_help("pwd")<0?1:0;
+		default:return 1;
+	}
+	if(optind<argc){error_msg("extra operand '%s'",argv[optind]);return 1;}
+	if(!getcwd(physical,sizeof(physical))){perror_msg(NULL);return 1;}
+	output=logical?env_get(environ,"PWD"):NULL;
+	if(!logical_pwd_valid(output,physical))output=physical;
+	if(full_write(1,output,strlen(output))<0||full_write(1,"\n",1)<0){
+		perror_msg(NULL);return 1;
+	}
 	return 0;
 }
 

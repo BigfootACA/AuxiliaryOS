@@ -14,7 +14,10 @@ const toolbox_help toolbox_help_c[]={
 		"  -s, --show-parents        show the parent chain of the selected PID\n",
 		"PID defaults to 1. The literal operand root displays every process tree."
 	},{
-		"pwd","","Print the current working directory.",NULL,NULL
+		"pwd","[OPTION]...","Print the current working directory.",
+		"  -L, --logical             use a valid PWD, preserving symbolic links\n"
+		"  -P, --physical            resolve all symbolic links; this is the default\n",
+		NULL
 	},{
 		"readlink","[OPTION]... FILE...",
 		"Print symbolic link targets or canonical file names.",
