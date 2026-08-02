@@ -42,6 +42,7 @@
 
 #define TEST_I2C_FAIL_NEXT BIT(0)
 #define TEST_I2C_M_RD      BIT(1)
+#define TEST_I2C_READ_PEC  0xb6
 
 #define TEST_GPIO_GET_DIRECTION 0x0002
 #define TEST_GPIO_SET_DIRECTION 0x0003
@@ -147,6 +148,10 @@ struct aux_test_transport{
 	int i2c_fail_at;
 	uint16_t i2c_addr[2];
 	uint32_t i2c_flags[2];
+	uint8_t i2c_last_write[I2C_SMBUS_BLOCK_MAX+3];
+	uint32_t i2c_last_write_len;
+	bool i2c_reply_pec;
+	bool i2c_bad_pec;
 	test_spi_header spi_header;
 	uint8_t gpio_direction[4];
 	uint8_t gpio_value[4];
@@ -264,8 +269,14 @@ static uint32_t aux_process_i2c(struct aux_test_transport*t,
 	if(chain->count==3&&(flags&TEST_I2C_M_RD)){
 		uint8_t*data=chain->ptr[1];
 		for(uint32_t i=0;i<chain->len[1];i++)data[i]=(uint8_t)(0xa0U+i);
+		if(t->i2c_reply_pec&&chain->len[1]==2)
+			data[1]=TEST_I2C_READ_PEC^(t->i2c_bad_pec?1:0);
 		aux_device_write(data,chain->len[1]);
 		used+=chain->len[1];
+	}else if(chain->count==3){
+		if(unlikely(chain->len[1]>sizeof(t->i2c_last_write)))goto invalid;
+		t->i2c_last_write_len=chain->len[1];
+		memcpy(t->i2c_last_write,chain->ptr[1],chain->len[1]);
 	}
 	*status=t->i2c_fail_at==(int)t->requests?1:0;
 	aux_device_write(status,1);
@@ -393,9 +404,12 @@ static void aux_init(struct aux_test_transport*t,enum aux_test_kind kind,
 static void aux_test_i2c(void){
 	struct aux_test_transport without_feature,t;
 	i2c_adapter*adapter;
+	union i2c_smbus_data smbus={0};
+	unsigned requests;
 	file*held=NULL,*missing=NULL;
 	char path[32]={0};
 	uint8_t command[2]={0x10,0x55},read[4]={0};
+	const uint8_t block_write[]={0x33,0x03,0x11,0x22,0x33,0xc9};
 	i2c_msg msgs[2]={
 		{.addr=0x50,.len=sizeof(command),.buf=command},
 		{.addr=0x50,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
@@ -414,6 +428,9 @@ static void aux_test_i2c(void){
 	adapter=virtio_i2c_get_adapter(&t.vdev);
 	aux_check(adapter&&adapter->registered,"publish VirtIO I2C adapter");
 	if(adapter){
+		aux_check(i2c_get_functionality(adapter)==
+			(I2C_FUNC_I2C|I2C_FUNC_SMBUS_EMUL),
+			"advertise Linux VirtIO I2C functionality");
 		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
 		aux_check(r==0&&done==(int)ARRAYLEN(msgs),
 			"complete combined I2C write/read");
@@ -430,6 +447,32 @@ static void aux_test_i2c(void){
 		aux_check(r==0&&done==1,
 			"report consecutive VirtIO I2C completions before an error");
 		t.i2c_fail_at=-1;
+		smbus.block[0]=3,smbus.block[1]=0x11,smbus.block[2]=0x22;
+		smbus.block[3]=0x33;
+		r=i2c_smbus_xfer(adapter,0x50,I2C_CLIENT_PEC,I2C_SMBUS_WRITE,
+			0x33,I2C_SMBUS_BLOCK_DATA,&smbus);
+		aux_check(r==0,"emulate SMBus block write with PEC");
+		aux_check(t.i2c_last_write_len==sizeof(block_write)&&
+			memcmp(t.i2c_last_write,block_write,sizeof(block_write))==0,
+			"encode Linux-compatible SMBus block write and PEC");
+		memzero(&smbus,sizeof(smbus));
+		requests=t.requests;
+		r=i2c_smbus_xfer(adapter,0x50,0,I2C_SMBUS_WRITE,0x33,
+			I2C_SMBUS_BLOCK_DATA,&smbus);
+		aux_check(r==EINVAL&&t.requests==requests,
+			"reject zero-length SMBus block write before transport");
+		t.i2c_reply_pec=true;
+		r=i2c_smbus_xfer(adapter,0x50,I2C_CLIENT_PEC,I2C_SMBUS_READ,
+			0x44,I2C_SMBUS_BYTE_DATA,&smbus);
+		aux_check(r==0&&smbus.byte==0xa0,"validate SMBus PEC read response");
+		t.i2c_bad_pec=true;
+		r=i2c_smbus_xfer(adapter,0x50,I2C_CLIENT_PEC,I2C_SMBUS_READ,
+			0x44,I2C_SMBUS_BYTE_DATA,&smbus);
+		aux_check(r==EBADMSG,"reject invalid SMBus PEC response");
+		t.i2c_reply_pec=t.i2c_bad_pec=false;
+		r=i2c_smbus_xfer(adapter,0x50,0,I2C_SMBUS_READ,0x44,
+			I2C_SMBUS_BLOCK_DATA,&smbus);
+		aux_check(r==ENOTSUP,"do not advertise unsupported SMBus block read");
 		snprintf(path,sizeof(path),"/dev/i2c-%d",adapter->nr);
 		r=file_open(NULL,&held,path,FILE_READ);
 		aux_check(r==0&&held!=NULL,"hold an I2C character-device reference");

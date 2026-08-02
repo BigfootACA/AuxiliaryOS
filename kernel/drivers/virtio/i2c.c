@@ -182,9 +182,7 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 
 static uint32_t vi2c_functionality(i2c_adapter*adapter){
 	(void)adapter;
-	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_QUICK|I2C_FUNC_SMBUS_BYTE|
-		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA|
-		I2C_FUNC_SMBUS_PROC_CALL|I2C_FUNC_SMBUS_I2C_BLOCK;
+	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_EMUL;
 }
 
 i2c_adapter*virtio_i2c_get_adapter(virtio_device*vdev){
