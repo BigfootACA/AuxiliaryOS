@@ -92,8 +92,9 @@ static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
 
 static uint32_t dummy_functionality(i2c_adapter*adap){
 	(void)adap;
-	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_BYTE|I2C_FUNC_SMBUS_BYTE_DATA|
-		I2C_FUNC_SMBUS_WORD_DATA;
+	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_QUICK|I2C_FUNC_SMBUS_BYTE|
+		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA|
+		I2C_FUNC_SMBUS_PROC_CALL|I2C_FUNC_SMBUS_I2C_BLOCK;
 }
 
 static const i2c_algorithm dummy_algo={
@@ -119,7 +120,8 @@ static int expect(bool condition){
 
 int i2c_selftest(void){
 	int r,done;
-	uint8_t command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
+	uint8_t byte=0,command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
+	uint16_t word=0;
 	i2c_msg five[5]={0};
 	i2c_msg msgs[]={
 		{.addr=DUMMY_EEPROM_ADDR,.len=1,.buf=&command},
@@ -128,10 +130,10 @@ int i2c_selftest(void){
 	if((r=i2c_dummy_register())!=0)return r;
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
-	if((r=i2c_smbus_write_byte_data(d_regs,0x10,0x5a))!=0)return r;
-	if((r=i2c_smbus_read_byte_data(d_regs,0x10))!=0x5a)return EIO;
+	if((r=i2c_smbus_write_byte_data(d_regs,0x10,5))!=0)return r;
+	if((r=i2c_smbus_read_byte_data(d_regs,0x10,&byte))!=0||byte!=5)return r?:EIO;
 	if((r=i2c_smbus_write_word_data(d_regs,0x12,0xa55a))!=0)return r;
-	if((r=i2c_smbus_read_word_data(d_regs,0x12))!=0xa55a)return EIO;
+	if((r=i2c_smbus_read_word_data(d_regs,0x12,&word))!=0||word!=0xa55a)return r?:EIO;
 	msgs[0].len=sizeof(write),msgs[0].buf=write;
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=0||done!=1)return r?:EIO;
 	msgs[0].len=1,msgs[0].buf=&command;

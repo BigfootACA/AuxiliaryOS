@@ -16,6 +16,7 @@ extern "C"{
 #endif
 
 #define I2C_NAME_SIZE 64
+#define I2C_CLIENT_PEC 0x0004
 
 typedef struct i2c_msg i2c_msg;
 typedef struct i2c_algorithm i2c_algorithm;
@@ -106,11 +107,20 @@ extern i2c_client*i2c_new_client_device(i2c_adapter*adap,const char*name,uint16_
 extern i2c_client*i2c_find_client(i2c_adapter*adap,uint16_t addr);
 #endif
 
-extern int i2c_smbus_read_byte(i2c_client*client);
+extern int i2c_smbus_xfer(
+	i2c_adapter*adap,uint16_t addr,uint16_t flags,
+	uint8_t read_write,uint8_t command,uint32_t size,
+	union i2c_smbus_data*data
+);
+extern int i2c_smbus_read_byte(i2c_client*client,uint8_t*value);
 extern int i2c_smbus_write_byte(i2c_client*client,uint8_t value);
-extern int i2c_smbus_read_byte_data(i2c_client*client,uint8_t command);
+extern int i2c_smbus_read_byte_data(
+	i2c_client*client,uint8_t command,uint8_t*value
+);
 extern int i2c_smbus_write_byte_data(i2c_client*client,uint8_t command,uint8_t value);
-extern int i2c_smbus_read_word_data(i2c_client*client,uint8_t command);
+extern int i2c_smbus_read_word_data(
+	i2c_client*client,uint8_t command,uint16_t*value
+);
 extern int i2c_smbus_write_word_data(i2c_client*client,uint8_t command,uint16_t value);
 extern int i2c_dummy_register(void);
 extern int i2c_selftest(void);
