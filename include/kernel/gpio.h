@@ -23,6 +23,7 @@ enum gpio_flags{
 	GPIO_TRANSITORY=1U<<3,
 	GPIO_PULL_UP=1U<<4,
 	GPIO_PULL_DOWN=1U<<5,
+	GPIO_BIAS_DISABLED=1U<<6,
 };
 
 enum gpio_direction{

@@ -67,6 +67,8 @@ static int pl061_direction_output(gpio_chip*chip,unsigned offset,bool value){
 	mmio_write32(d->base+PL061_DATA(offset),value?BIT(offset):0);
 	dir=mmio_read32(d->base+PL061_DIR)|BIT(offset);
 	mmio_write32(d->base+PL061_DIR,dir);
+	/* PL061 ignores data written while the line is still configured as input. */
+	mmio_write32(d->base+PL061_DATA(offset),value?BIT(offset):0);
 	spinlock_unlock_irqrestore(&d->lock,flags);
 	return 0;
 }
@@ -94,7 +96,7 @@ static int pl061_set(gpio_chip*chip,unsigned offset,bool value){
 
 static int pl061_set_config(gpio_chip*chip,unsigned offset,unsigned flags){
 	(void)chip,(void)offset;
-	return flags&(GPIO_PULL_UP|GPIO_PULL_DOWN)?ENOTSUP:0;
+	return flags&(GPIO_PULL_UP|GPIO_PULL_DOWN|GPIO_BIAS_DISABLED)?ENOTSUP:0;
 }
 
 static const gpio_ops pl061_gpio_ops={

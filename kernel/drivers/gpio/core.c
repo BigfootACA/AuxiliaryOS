@@ -22,17 +22,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/driver.h>
 #include<kernel/gpio.h>
-
-struct gpio_line_state{
-	const char*label;
-	unsigned users;
-	bool requested;
-};
-
-struct gpio_core_data{
-	spinlock lock;
-	struct gpio_line_state*lines;
-};
+#include"gpio-internal.h"
 
 struct gpio_desc{
 	gpio_chip*chip;
@@ -73,6 +63,8 @@ gpio_chip*gpiochip_find_by_device(struct device*dev){
 int gpiochip_add(gpio_chip*chip){
 	gpio_chip*it;
 	struct gpio_core_data*core;
+	unsigned i;
+	int r;
 	if(unlikely(!chip||!chip->dev||!chip->ops||!chip->ngpio))return EINVAL;
 	if(unlikely(!chip->ops->get||!chip->ops->set||
 	   !chip->ops->direction_input||!chip->ops->direction_output))return EINVAL;
@@ -82,6 +74,11 @@ int gpiochip_add(gpio_chip*chip){
 		return ENOMEM;
 	}
 	spinlock_init(&core->lock);
+	for(i=0;i<chip->ngpio;i++){
+		r=chip->ops->get_direction?chip->ops->get_direction(chip,i):-1;
+		core->lines[i].direction=r==GPIO_DIRECTION_INPUT||
+			r==GPIO_DIRECTION_OUTPUT?r:-1;
+	}
 	spinlock_lock(&gpio_lock);
 	if(chip->registered||find_chip_by_device_locked(chip->dev)){
 		spinlock_unlock(&gpio_lock);
@@ -114,7 +111,24 @@ int gpiochip_add(gpio_chip*chip){
 	gpiochips=chip;
 	chip->registered=true;
 	spinlock_unlock(&gpio_lock);
-	return gpiochip_apply_hogs(chip);
+	if(unlikely((r=gpio_cdev_add(chip))!=0))goto rollback;
+	if(unlikely((r=gpiochip_apply_hogs(chip))!=0)){
+		gpio_cdev_remove(chip);
+		goto rollback;
+	}
+	return 0;
+	rollback:
+	spinlock_lock(&gpio_lock);
+	for(it=gpiochips;it&&it!=chip;it=it->next);
+	if(it){
+		gpio_chip**at=&gpiochips;
+		while(*at&&*at!=chip)at=&(*at)->next;
+		if(*at)*at=chip->next;
+	}
+	chip->next=NULL,chip->registered=false,chip->core_data=NULL;
+	spinlock_unlock(&gpio_lock);
+	free(core->lines),free(core);
+	return r;
 }
 
 int gpiochip_remove(gpio_chip*chip){
@@ -132,6 +146,11 @@ int gpiochip_remove(gpio_chip*chip){
 		spinlock_unlock(&core->lock);
 		spinlock_unlock(&gpio_lock);
 		return EBUSY;
+	}
+	if(unlikely((i=(unsigned)gpio_cdev_remove(chip))!=0)){
+		spinlock_unlock(&core->lock);
+		spinlock_unlock(&gpio_lock);
+		return (int)i;
 	}
 	*at=chip->next;
 	chip->next=NULL,chip->registered=false,chip->core_data=NULL;
@@ -221,34 +240,88 @@ void gpiod_put(gpio_desc*desc){
 	free(desc);
 }
 
-int gpiod_request(gpio_desc*desc,const char*label){
+static int gpiod_request_common(gpio_desc*desc,const char*label,bool notify_event){
 	struct gpio_core_data*core;
+	int direction=-1;
+	bool reserved=false;
 	int r=0;
 	if(unlikely(!desc||!desc->chip||!(core=chip_core(desc->chip))))return EINVAL;
 	spinlock_lock(&core->lock);
 	if(desc->owns_request)r=EALREADY;
 	else if(core->lines[desc->offset].requested)r=EBUSY;
-	else if(desc->chip->ops->request&&(r=desc->chip->ops->request(desc->chip,desc->offset))!=0);
 	else{
 		core->lines[desc->offset].requested=true;
-		core->lines[desc->offset].label=label;
+		strlcpy(core->lines[desc->offset].label,label?:"",GPIO_LINE_LABEL_SIZE);
+		core->lines[desc->offset].flags=desc->flags;
 		desc->owns_request=true;
+		reserved=true;
+	}
+	spinlock_unlock(&core->lock);
+	if(!reserved)return r;
+	if(desc->chip->ops->request&&
+	   (r=desc->chip->ops->request(desc->chip,desc->offset))!=0)goto rollback;
+	if(desc->chip->ops->get_direction)
+		direction=desc->chip->ops->get_direction(desc->chip,desc->offset);
+	spinlock_lock(&core->lock);
+	if(desc->owns_request)core->lines[desc->offset].direction=direction;
+	spinlock_unlock(&core->lock);
+	if(notify_event)
+		gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_REQUESTED);
+	return 0;
+	rollback:
+	spinlock_lock(&core->lock);
+	if(desc->owns_request){
+		core->lines[desc->offset].requested=false;
+		core->lines[desc->offset].label[0]=0;
+		core->lines[desc->offset].flags=0;
+		desc->owns_request=false;
 	}
 	spinlock_unlock(&core->lock);
 	return r;
 }
 
-void gpiod_free(gpio_desc*desc){
+int gpiod_request_nonotify(gpio_desc*desc,const char*label){
+	return gpiod_request_common(desc,label,false);
+}
+
+int gpiod_request(gpio_desc*desc,const char*label){
+	return gpiod_request_common(desc,label,true);
+}
+
+static bool gpiod_free_common(gpio_desc*desc){
 	struct gpio_core_data*core;
-	if(!desc||!desc->chip||!(core=chip_core(desc->chip)))return;
+	bool released=false;
+	if(!desc||!desc->chip||!(core=chip_core(desc->chip)))return false;
 	spinlock_lock(&core->lock);
 	if(desc->owns_request){
-		if(desc->chip->ops->free)desc->chip->ops->free(desc->chip,desc->offset);
-		core->lines[desc->offset].requested=false;
-		core->lines[desc->offset].label=NULL;
 		desc->owns_request=false;
+		released=true;
 	}
 	spinlock_unlock(&core->lock);
+	if(released&&desc->chip->ops->free)
+		desc->chip->ops->free(desc->chip,desc->offset);
+	spinlock_lock(&core->lock);
+	if(released){
+		core->lines[desc->offset].requested=false;
+		core->lines[desc->offset].label[0]=0;
+		core->lines[desc->offset].flags=0;
+		core->lines[desc->offset].cdev_flags=0;
+		core->lines[desc->offset].debounce_us=0;
+		core->lines[desc->offset].cdev_flags_valid=false;
+	}
+	spinlock_unlock(&core->lock);
+	return released;
+
+}
+
+void gpiod_free_nonotify(gpio_desc*desc){
+	(void)gpiod_free_common(desc);
+
+}
+
+void gpiod_free(gpio_desc*desc){
+	if(gpiod_free_common(desc))
+		gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_RELEASED);
 }
 
 static int check_desc(gpio_desc*desc){
@@ -263,10 +336,28 @@ int gpiod_get_direction(gpio_desc*desc){
 	return desc->chip->ops->get_direction(desc->chip,desc->offset);
 }
 
-int gpiod_direction_input(gpio_desc*desc){
+static int gpiod_direction_input_common(gpio_desc*desc,bool notify){
+	struct gpio_core_data*core;
+	bool requested;
 	int r;
 	if((r=check_desc(desc)))return r;
-	return desc->chip->ops->direction_input(desc->chip,desc->offset);
+	if((r=desc->chip->ops->direction_input(desc->chip,desc->offset))!=0)return r;
+	requested=desc->owns_request;
+	if((core=chip_core(desc->chip))){
+		spinlock_lock(&core->lock);
+		core->lines[desc->offset].direction=GPIO_DIRECTION_INPUT;
+		spinlock_unlock(&core->lock);
+	}
+	if(requested&&notify)gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_CONFIG);
+	return 0;
+}
+
+int gpiod_direction_input_nonotify(gpio_desc*desc){
+	return gpiod_direction_input_common(desc,false);
+}
+
+int gpiod_direction_input(gpio_desc*desc){
+	return gpiod_direction_input_common(desc,true);
 }
 
 static bool logical_to_physical(gpio_desc*desc,bool value){
@@ -287,10 +378,28 @@ static int set_physical(gpio_desc*desc,bool value,bool direction){
 		chip->ops->set(chip,desc->offset,value);
 }
 
-int gpiod_direction_output(gpio_desc*desc,bool value){
+static int gpiod_direction_output_common(gpio_desc*desc,bool value,bool notify){
+	struct gpio_core_data*core;
+	bool requested;
 	int r;
 	if((r=check_desc(desc)))return r;
-	return set_physical(desc,logical_to_physical(desc,value),true);
+	if((r=set_physical(desc,logical_to_physical(desc,value),true))!=0)return r;
+	requested=desc->owns_request;
+	if((core=chip_core(desc->chip))){
+		spinlock_lock(&core->lock);
+		core->lines[desc->offset].direction=GPIO_DIRECTION_OUTPUT;
+		spinlock_unlock(&core->lock);
+	}
+	if(requested&&notify)gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_CONFIG);
+	return 0;
+}
+
+int gpiod_direction_output_nonotify(gpio_desc*desc,bool value){
+	return gpiod_direction_output_common(desc,value,false);
+}
+
+int gpiod_direction_output(gpio_desc*desc,bool value){
+	return gpiod_direction_output_common(desc,value,true);
 }
 
 int gpiod_get_value(gpio_desc*desc){
@@ -308,12 +417,64 @@ int gpiod_set_value(gpio_desc*desc,bool value){
 	return set_physical(desc,logical_to_physical(desc,value),false);
 }
 
-int gpiod_set_config(gpio_desc*desc,unsigned flags){
+static int gpiod_set_config_common(gpio_desc*desc,unsigned flags,bool notify){
+	struct gpio_core_data*core;
+	bool requested;
 	int r;
 	if((r=check_desc(desc)))return r;
-	if(desc->chip->ops->set_config&&(r=desc->chip->ops->set_config(desc->chip,desc->offset,flags)))return r;
-	if((flags&(GPIO_PULL_UP|GPIO_PULL_DOWN))&&!desc->chip->ops->set_config)return ENOTSUP;
+	if(flags&(GPIO_PULL_UP|GPIO_PULL_DOWN|GPIO_BIAS_DISABLED)){
+		if(!desc->chip->ops->set_config)return ENOTSUP;
+		if((r=desc->chip->ops->set_config(desc->chip,desc->offset,flags)))return r;
+	}
 	desc->flags=flags;
+	requested=desc->owns_request;
+	if(requested&&(core=chip_core(desc->chip))){
+		spinlock_lock(&core->lock);
+		core->lines[desc->offset].flags=flags;
+		spinlock_unlock(&core->lock);
+	}
+	if(requested&&notify)gpio_cdev_notify(desc->chip,desc->offset,GPIO_NOTIFY_CONFIG);
+	return 0;
+}
+
+int gpiod_set_config_nonotify(gpio_desc*desc,unsigned flags){
+	return gpiod_set_config_common(desc,flags,false);
+}
+
+int gpiod_set_config(gpio_desc*desc,unsigned flags){
+	return gpiod_set_config_common(desc,flags,true);
+}
+
+int gpio_line_snapshot(gpio_chip*chip,unsigned offset,struct gpio_line_snapshot*out){
+	struct gpio_core_data*core;
+	struct gpio_line_state*line;
+	if(unlikely(!chip||!out||offset>=chip->ngpio||!(core=chip_core(chip))))return EINVAL;
+	memzero(out,sizeof(*out));
+	spinlock_lock(&core->lock);
+	line=&core->lines[offset];
+	out->requested=line->requested;
+	out->flags=line->cdev_flags_valid?line->cdev_flags:line->flags;
+	out->flags_are_v2=line->cdev_flags_valid;
+	out->debounce_us=line->debounce_us;
+	out->direction=line->direction;
+	strlcpy(out->consumer,line->label,sizeof(out->consumer));
+	spinlock_unlock(&core->lock);
+	return 0;
+}
+
+int gpio_line_set_cdev_config(gpio_chip*chip,unsigned offset,uint64_t flags,
+	uint32_t debounce_us){
+	struct gpio_core_data*core;
+	if(unlikely(!chip||offset>=chip->ngpio||!(core=chip_core(chip))))return EINVAL;
+	spinlock_lock(&core->lock);
+	if(!core->lines[offset].requested){
+		spinlock_unlock(&core->lock);
+		return ENODEV;
+	}
+	core->lines[offset].cdev_flags=flags;
+	core->lines[offset].debounce_us=debounce_us;
+	core->lines[offset].cdev_flags_valid=true;
+	spinlock_unlock(&core->lock);
 	return 0;
 }
 
