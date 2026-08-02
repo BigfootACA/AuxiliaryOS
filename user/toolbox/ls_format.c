@@ -44,6 +44,7 @@ static char suffix_for(mode_t mode){
 	if(S_ISDIR(mode))return '/';
 	if(S_ISLNK(mode))return '@';
 	if(S_ISFIFO(mode))return '|';
+	if(S_ISSOCK(mode))return '=';
 	if(mode&0111)return '*';
 	return 0;
 }
@@ -74,7 +75,7 @@ static size_t output_width(const ls_options*options){
 	const char*columns;
 	unsigned long long value;
 	struct winsize size;
-	if(options->width_set)return options->width;
+	if(options->width_set)return options->width?:SIZE_MAX;
 	columns=env_get(environ,"COLUMNS");
 	if(columns&&parse_ull(columns,&value,10)&&value<=(unsigned long long)SIZE_MAX)
 		return (size_t)value;

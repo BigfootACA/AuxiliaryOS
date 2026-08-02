@@ -4,6 +4,7 @@
  */
 
 #include"ls.h"
+#include<getopt.h>
 #include<limits.h>
 
 typedef struct name_list{
@@ -95,10 +96,6 @@ static int list_directory(const char*path,const ls_options*options){
 	return status;
 }
 
-static bool option_name(const char*name,size_t length,const char*expected){
-	return strlen(expected)==length&&!memcmp(name,expected,length);
-}
-
 static int set_format(ls_options*options,const char*value){
 	if(!strcmp(value,"single-column"))options->format=LS_FORMAT_SINGLE;
 	else if(!strcmp(value,"vertical"))options->format=LS_FORMAT_VERTICAL;
@@ -120,77 +117,43 @@ static int set_width(ls_options*options,const char*value){
 	return 0;
 }
 
-static const char*long_value(
-	int argc,char**argv,int*index,const char*equal,const char*option
-){
-	if(equal)return equal+1;
-	if(*index+1<argc)return argv[++*index];
-	error_msg("option '--%s' requires an argument",option);
-	return NULL;
-}
-
-static int parse_long_option(
-	int argc,char**argv,int*index,ls_options*options
-){
-	const char*arg=argv[*index]+2,*equal=strchr(arg,'='),*value;
-	size_t length=equal?(size_t)(equal-arg):strlen(arg);
-	if(option_name(arg,length,"all")&&!equal){
-		options->all=true;options->almost_all=false;
-	}else if(option_name(arg,length,"almost-all")&&!equal){
-		options->almost_all=true;options->all=false;
-	}else if(option_name(arg,length,"directory")&&!equal)options->directory=true;
-	else if(option_name(arg,length,"classify")){
-		value=equal?equal+1:"always";
-		if(!strcmp(value,"always"))options->classify=true;
-		else if(!strcmp(value,"never"))options->classify=false;
-		else if(!strcmp(value,"auto"))options->classify=isatty(1);
-		else{error_msg("invalid argument '%s' for '--classify'",value);return -1;}
-	}else if(option_name(arg,length,"format")){
-		value=long_value(argc,argv,index,equal,"format");
-		if(!value||set_format(options,value)<0)return -1;
-	}else if(option_name(arg,length,"width")){
-		value=long_value(argc,argv,index,equal,"width");
-		if(!value||set_width(options,value)<0)return -1;
-	}else{
-		error_msg("unrecognized option '--%.*s'",(int)length,arg);
-		return -1;
-	}
-	return 0;
-}
-
 static int parse_options(int argc,char**argv,int*index,ls_options*options){
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		if(argv[i][1]=='-'){
-			if(parse_long_option(argc,argv,&i,options)<0)return -1;
-			i++;continue;
-		}
-		for(j=1;argv[i][j];j++)switch(argv[i][j]){
+	static const struct option long_options[]={
+		{"all",no_argument,NULL,'a'},
+		{"almost-all",no_argument,NULL,'A'},
+		{"directory",no_argument,NULL,'d'},
+		{"classify",optional_argument,NULL,'F'},
+		{"format",required_argument,NULL,256},
+		{"width",required_argument,NULL,'w'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"AaCdlFw:x1",long_options,NULL))!=-1)
+		switch(option){
 			case 'a':options->all=true;options->almost_all=false;break;
 			case 'A':options->almost_all=true;options->all=false;break;
 			case 'l':options->format=LS_FORMAT_LONG;break;
 			case 'd':options->directory=true;break;
-			case 'F':options->classify=true;break;
+			case 'F':
+				if(!optarg||!strcmp(optarg,"always"))options->classify=true;
+				else if(!strcmp(optarg,"never"))options->classify=false;
+				else if(!strcmp(optarg,"auto"))options->classify=isatty(1);
+				else{
+					error_msg("invalid argument '%s' for '--classify'",optarg);
+					return -1;
+				}
+				break;
 			case 'C':options->format=LS_FORMAT_VERTICAL;break;
 			case 'x':options->format=LS_FORMAT_HORIZONTAL;break;
 			case '1':
 				if(options->format!=LS_FORMAT_LONG)options->format=LS_FORMAT_SINGLE;
 				break;
-			case 'w':{
-				const char*value=argv[i][j+1]?argv[i]+j+1:
-					(i+1<argc?argv[++i]:NULL);
-				if(!value){error_msg("option requires an argument -- 'w'");return -1;}
-				if(set_width(options,value)<0)return -1;
-				j=(int)strlen(argv[i])-1;
-				break;
-			}
-			default:error_msg("invalid option -- '%c'",argv[i][j]);return -1;
+			case 'w':if(set_width(options,optarg)<0)return -1;break;
+			case 256:if(set_format(options,optarg)<0)return -1;break;
+			default:return -1;
 		}
-		i++;
-	}
-	*index=i;
+	*index=optind;
 	return 0;
 }
 

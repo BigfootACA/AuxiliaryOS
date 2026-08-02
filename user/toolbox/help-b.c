@@ -71,21 +71,25 @@ const toolbox_help toolbox_help_b[]={
 		"password field are accepted."
 	},{
 		"ls","[OPTION]... [FILE]...",
-		"List directory contents.",
-		"  -a, --all                   include hidden entries, including . and ..\n"
-		"  -A, --almost-all            include hidden entries except . and ..\n"
-		"  -d, --directory             list directories, not their contents\n"
-		"  -F, --classify[=WHEN]       append type indicators\n"
-		"  -l                          use long listing format\n"
-		"  -C                          fill columns vertically\n"
-		"  -x                          fill columns horizontally\n"
-		"  -1                          list one entry per line\n"
-		"  -w WIDTH                    set output width\n"
-		"      --width=WIDTH           set output width\n"
+		"List information about FILEs (the current directory by default).",
+		"  -a, --all                   do not ignore entries starting with .\n"
+		"  -A, --almost-all            do not list implied . and ..\n"
+		"  -d, --directory             list directories themselves, not their contents\n"
+		"  -F, --classify[=WHEN]       append file type indicators WHEN\n"
+		"  -l                          use a long listing format\n"
+		"  -C                          list entries by columns\n"
+		"  -x                          list entries by lines instead of by columns\n"
+		"  -1                          list one file per line\n"
+		"  -w WIDTH                    set output width; 0 means no limit\n"
+		"      --width=WIDTH           same as -w WIDTH\n"
 		"      --format=FORMAT         select the output format\n",
-		"With no FILE, list the current directory in vertical columns. WHEN is always,\n"
-		"never, or auto. FORMAT is single-column, vertical, horizontal, across, long,\n"
-		"or verbose. Width uses COLUMNS, the terminal width, then 80."
+		"Directory entries are sorted alphabetically. WHEN is always (the default), auto, or\n"
+		"never. Indicators are / for directories, @ for symbolic links, | for FIFOs,\n"
+		"= for sockets, and * for executable files.\n\n"
+		"FORMAT may be single-column (-1), vertical (-C), horizontal or across (-x),\n"
+		"and long or verbose (-l). Output width defaults to COLUMNS, then the terminal\n"
+		"width, then 80 columns. Options may appear before or after FILE operands.\n\n"
+		"Exit status is 0 on success and 1 if any file or directory cannot be listed."
 	},{
 		"mkdir","[OPTION]... DIRECTORY...",
 		"Create directories.",
