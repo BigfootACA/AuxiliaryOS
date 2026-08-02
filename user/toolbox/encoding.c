@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 #include<limits.h>
 
 typedef struct base64_options{
@@ -115,6 +116,21 @@ static int truncated_input(output_buffer*out){
 	return output_flush(out)<0?-1:1;
 }
 
+static int finish_partial(
+	output_buffer*out,const unsigned char value[4],unsigned count
+){
+	bool valid;
+	if(count==2){
+		valid=(value[1]&0x0f)==0;
+		if(decode_one(out,value)<0)return -1;
+	}else if(count==3){
+		valid=(value[2]&0x03)==0;
+		if(decode_two(out,value)<0)return -1;
+	}else return truncated_input(out);
+	if(output_flush(out)<0)return -1;
+	return valid?0:1;
+}
+
 static int decode_stream(int fd,bool ignore_garbage){
 	unsigned char input[1024],value[4];
 	output_buffer output={0};
@@ -130,16 +146,20 @@ static int decode_stream(int fd,bool ignore_garbage){
 			int decoded;
 			if(second_padding){
 				if(byte!='='){
-					if(byte=='\n'||ignore_garbage)continue;
-					return truncated_input(&output);
+					if(byte=='\n'||(ignore_garbage&&decode_value(byte)<0))continue;
+					if(finish_partial(&output,value,2)<0)return -1;
+					return 1;
 				}
-				if(decode_one(&output,value)<0)return -1;
+				decoded=finish_partial(&output,value,2);
+				if(decoded)return decoded;
 				second_padding=false,padded=true,count=0;
 				continue;
 			}
 			if(padded){
-				if(byte=='\n'||ignore_garbage){padded=false;continue;}
-				return truncated_input(&output);
+				decoded=decode_value(byte);
+				if(byte=='\n'||(ignore_garbage&&decoded<0&&byte!='='))continue;
+				if(decoded<0)return truncated_input(&output);
+				padded=false;
 			}
 			decoded=decode_value(byte);
 			if(decoded>=0){
@@ -154,17 +174,22 @@ static int decode_stream(int fd,bool ignore_garbage){
 				if(byte=='\n'||ignore_garbage)continue;
 				return truncated_input(&output);
 			}
-			if(count<2)continue;
+			if(count<2)return truncated_input(&output);
 			if(count==2){second_padding=true;continue;}
 			if(count==3){
-				if(decode_two(&output,value)<0)return -1;
+				decoded=finish_partial(&output,value,3);
+				if(decoded)return decoded;
 				padded=true,count=0;
 				continue;
 			}
 			return truncated_input(&output);
 		}
 	}
-	if(second_padding||count)return truncated_input(&output);
+	if(second_padding){
+		if(finish_partial(&output,value,2)<0)return -1;
+		return 1;
+	}
+	if(count)return finish_partial(&output,value,count);
 	return output_flush(&output);
 }
 
@@ -184,36 +209,27 @@ static int parse_wrap(const char*value,unsigned*out){
 }
 
 static int parse_base64(int argc,char**argv,base64_options*options){
-	bool parse_options=true;
-	int i;
+	static const struct option long_options[]={
+		{"decode",no_argument,NULL,'d'},
+		{"ignore-garbage",no_argument,NULL,'i'},
+		{"wrap",required_argument,NULL,'w'},
+		{NULL,0,NULL,0},
+	};
+	int option;
 	options->wrap=76;
-	for(i=1;i<argc;i++){
-		const char*arg=argv[i];
-		int j;
-		if(parse_options&&option_end(arg)){parse_options=false;continue;}
-		if(!parse_options||arg[0]!='-'||!arg[1]){
-			if(options->file){error_msg("usage: base64 [-d] [-w COL] [FILE]");return -1;}
-			options->file=arg;
-			continue;
+	optind=0;
+	while((option=getopt_long(argc,argv,"diw:",long_options,NULL))!=-1)
+		switch(option){
+			case 'd':options->decode=true;break;
+			case 'i':options->ignore_garbage=true;break;
+			case 'w':if(parse_wrap(optarg,&options->wrap)<0)return -1;break;
+			default:return -1;
 		}
-		for(j=1;arg[j];j++){
-			const char*value;
-			if(arg[j]=='d'){options->decode=true;continue;}
-			if(arg[j]=='i'){options->ignore_garbage=true;continue;}
-			if(arg[j]!='w'){
-				error_msg("invalid option -- '%c'",arg[j]);
-				return -1;
-			}
-			if(arg[j+1])value=arg+j+1;
-			else if(++i<argc)value=argv[i];
-			else{
-				error_msg("option requires an argument -- 'w'");
-				return -1;
-			}
-			if(parse_wrap(value,&options->wrap)<0)return -1;
-			break;
-		}
+	if(argc-optind>1){
+		error_msg("extra operand '%s'",argv[optind+1]);
+		return -1;
 	}
+	if(optind<argc)options->file=argv[optind];
 	return 0;
 }
 

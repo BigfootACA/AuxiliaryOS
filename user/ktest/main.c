@@ -2279,7 +2279,7 @@ static void test_toolbox_extended(void){
 		"[ $? -eq 1 ] || exit 79; usleep -- 0 extra >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 80; "
 		"base64 -w +4 </dev/null >/dev/null 2>&1; [ $? -eq 1 ] || exit 70; "
-		"printf 'Zg' | base64 -d >/dev/null 2>&1; [ $? -eq 1 ] || exit 71; "
+		"printf 'Zg' | base64 -d >/dev/null 2>&1 || exit 71; "
 		"yes ok >/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 72";
 	static const char expected[]=
 		"aarch64\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
@@ -2811,6 +2811,65 @@ static void test_toolbox_crc32_streaming(void){
 	check(n==pid&&status==0,"crc32 streaming and option validation work");
 	if(n==pid&&status!=0)printf(
 		"crc32 streaming script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_base64_validation(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-base64; mkdir -p /tmp/tbox-base64 || exit 1; "
+		"printf '\\000' > /tmp/tbox-base64/one-zero; "
+		"printf '\\000\\000' > /tmp/tbox-base64/two-zero; "
+		"printf f > /tmp/tbox-base64/f; printf ff > /tmp/tbox-base64/ff; "
+		"printf Zg | base64 -d > /tmp/tbox-base64/unpadded || exit 2; "
+		"cmp -s /tmp/tbox-base64/unpadded /tmp/tbox-base64/f || exit 3; "
+		"printf ==== | base64 -d > /tmp/tbox-base64/leading 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-base64/leading ] || exit 4; "
+		"printf AB== | base64 -d > /tmp/tbox-base64/pad-bit-one 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 5; "
+		"cmp -s /tmp/tbox-base64/pad-bit-one /tmp/tbox-base64/one-zero || exit 6; "
+		"printf AAB= | base64 -d > /tmp/tbox-base64/pad-bit-two 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 7; "
+		"cmp -s /tmp/tbox-base64/pad-bit-two /tmp/tbox-base64/two-zero || exit 8; "
+		"printf Zg= | base64 -d > /tmp/tbox-base64/short-pad 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 9; "
+		"cmp -s /tmp/tbox-base64/short-pad /tmp/tbox-base64/f || exit 10; "
+		"printf AAAA= | base64 -d > /tmp/tbox-base64/extra-pad 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 11; "
+		"printf Zg==Zg== | base64 -d > /tmp/tbox-base64/adjacent || exit 12; "
+		"cmp -s /tmp/tbox-base64/adjacent /tmp/tbox-base64/ff || exit 13; "
+		"printf 'Zg== Zg==' | base64 -d > /tmp/tbox-base64/garbage 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 14; "
+		"cmp -s /tmp/tbox-base64/garbage /tmp/tbox-base64/f || exit 15; "
+		"printf 'Zg== Zg==' | base64 -d -i > /tmp/tbox-base64/ignored || exit 16; "
+		"cmp -s /tmp/tbox-base64/ignored /tmp/tbox-base64/ff || exit 17; "
+		"printf Zg > /tmp/tbox-base64/encoded; "
+		"base64 /tmp/tbox-base64/encoded --decode > /tmp/tbox-base64/after || exit 18; "
+		"cmp -s /tmp/tbox-base64/after /tmp/tbox-base64/f || exit 19; "
+		"base64 --dec /tmp/tbox-base64/encoded > /tmp/tbox-base64/abbrev || exit 20; "
+		"cmp -s /tmp/tbox-base64/abbrev /tmp/tbox-base64/f || exit 21; "
+		"printf x > /tmp/tbox-base64/-d; "
+		"(cd /tmp/tbox-base64 && /bin/base64 -- -d) > /tmp/tbox-base64/dash || exit 22; "
+		"printf 'eA==\n' > /tmp/tbox-base64/dash.expected; "
+		"cmp -s /tmp/tbox-base64/dash /tmp/tbox-base64/dash.expected || exit 23";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-base64",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the base64 validation regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"base64 padding and option parsing match host behavior");
+	if(n==pid&&status!=0)printf(
+		"base64 validation script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -3846,6 +3905,7 @@ int main(int argc,char**argv){
 	test_toolbox_strings_options();
 	test_toolbox_clear_options();
 	test_toolbox_crc32_streaming();
+	test_toolbox_base64_validation();
 	test_toolbox_which_options();
 	test_toolbox_cmp_options();
 	test_toolbox_env_options();
