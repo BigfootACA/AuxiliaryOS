@@ -24,8 +24,8 @@ const toolbox_help toolbox_help_b[]={
 		"  -q, --quiet, --silent       stop after the first selected line\n"
 		"  -s, --no-messages           suppress input error messages\n",
 		"With no FILE, or FILE -, read standard input. Up to 64 -e patterns are\n"
-		"accepted. Basic matching supports ^, $, ., [], *, and escapes; extended\n"
-		"matching adds +, ?, and |. Options may appear before or after operands.\n"
+		"accepted. Patterns use POSIX basic regular expressions by default; -E\n"
+		"selects POSIX extended syntax. Options may appear before or after operands.\n"
 		"Status is 0 for a match, 1 for none, 2 on error."
 	},{
 		"head","[OPTION]... [FILE]...",

@@ -5,6 +5,7 @@
 
 #include"toolbox.h"
 #include<getopt.h>
+#include<regex.h>
 
 typedef struct grep_options{
 	bool invert;
@@ -22,95 +23,6 @@ typedef struct grep_options{
 static bool char_equal(char a,char b,bool ignore_case){
 	if(ignore_case)return tolower((unsigned char)a)==tolower((unsigned char)b);
 	return a==b;
-}
-
-static bool class_match(const char*pattern,char ch,bool ignore_case,size_t*used){
-	bool invert=false,matched=false;
-	size_t i=1;
-	if(pattern[i]=='^'){invert=true;i++;}
-	if(pattern[i]==']'){matched=char_equal(']',ch,ignore_case);i++;}
-	while(pattern[i]&&pattern[i]!=']'){
-		char first=pattern[i++],last=first;
-		if(first=='\\'&&pattern[i])first=pattern[i++];
-		if(pattern[i]=='-'&&pattern[i+1]&&pattern[i+1]!=']'){
-			i++;last=pattern[i++];
-			if(last=='\\'&&pattern[i])last=pattern[i++];
-		}
-		if(ignore_case){first=(char)tolower((unsigned char)first);last=(char)tolower((unsigned char)last);ch=(char)tolower((unsigned char)ch);}
-		if(ch>=first&&ch<=last)matched=true;
-	}
-	if(pattern[i]==']')i++;
-	*used=i;
-	return invert?!matched:matched;
-}
-
-static bool atom_match(const char*pattern,char ch,bool ignore_case,size_t*used){
-	if(!ch)return false;
-	if(*pattern=='.'){*used=1;return true;}
-	if(*pattern=='[')return class_match(pattern,ch,ignore_case,used);
-	if(*pattern=='\\'&&pattern[1]){*used=2;return char_equal(pattern[1],ch,ignore_case);}
-	*used=1;
-	return char_equal(*pattern,ch,ignore_case);
-}
-
-static bool match_here(const char*pattern,const char*text,bool ignore_case,bool extended){
-	size_t atom;
-	char quantifier;
-	if(!*pattern)return true;
-	if(pattern[0]=='$'&&!pattern[1])return !*text;
-	atom=1;
-	if(pattern[0]=='['){
-		while(pattern[atom]&&pattern[atom]!=']')atom++;
-		if(pattern[atom]==']')atom++;
-	}else if(pattern[0]=='\\'&&pattern[1])atom=2;
-	quantifier=pattern[atom];
-	if(quantifier=='*'||(extended&&quantifier=='+')){
-		const char*at=text;
-		while(*at&&atom_match(pattern,*at,ignore_case,&atom))at++;
-		if(quantifier=='+'&&at==text)return false;
-		for(;;){
-			if(match_here(pattern+atom+1,at,ignore_case,extended))return true;
-			if(at==text||(quantifier=='+'&&at==text+1))break;
-			at--;
-		}
-		return false;
-	}
-	if(extended&&quantifier=='?'){
-		if(*text&&atom_match(pattern,*text,ignore_case,&atom)&&
-		   match_here(pattern+atom+1,text+1,ignore_case,extended))return true;
-		return match_here(pattern+atom+1,text,ignore_case,extended);
-	}
-	if(!atom_match(pattern,*text,ignore_case,&atom))return false;
-	return match_here(pattern+atom,text+1,ignore_case,extended);
-}
-
-static const char*alternation(const char*pattern){
-	bool escaped=false,in_class=false;
-	for(;*pattern;pattern++){
-		if(escaped){escaped=false;continue;}
-		if(*pattern=='\\'){escaped=true;continue;}
-		if(*pattern=='[')in_class=true;
-		else if(*pattern==']')in_class=false;
-		else if(*pattern=='|'&&!in_class)return pattern;
-	}
-	return NULL;
-}
-
-static bool regex_match(const char*pattern,const char*text,bool ignore_case,bool extended){
-	const char*split=extended?alternation(pattern):NULL;
-	if(split){
-		char*left=strndup(pattern,(size_t)(split-pattern));
-		bool matched;
-		if(!left)return false;
-		matched=regex_match(left,text,ignore_case,true)||regex_match(split+1,text,ignore_case,true);
-		free(left);
-		return matched;
-	}
-	if(*pattern=='^')return match_here(pattern+1,text,ignore_case,extended);
-	do{
-		if(match_here(pattern,text,ignore_case,extended))return true;
-	}while(*text++);
-	return false;
 }
 
 static bool fixed_match(const char*pattern,const char*text,bool ignore_case){
@@ -139,7 +51,8 @@ static int grep_output(const char*format,...){
 
 static int grep_file(
 	const char*path,const char*const patterns[],size_t pattern_count,
-	const grep_options*options,bool prefix,bool*selected
+	const regex_t expressions[],const grep_options*options,bool prefix,
+	bool*selected,int*match_error
 ){
 	char*buf,*line,*p;
 	size_t len,line_no=1,matches=0;
@@ -154,9 +67,18 @@ static int grep_file(
 		hit=false;
 		{
 			size_t pattern_at;
-			for(pattern_at=0;pattern_at<pattern_count&&!hit;pattern_at++)
-				hit=options->fixed?fixed_match(patterns[pattern_at],line,options->ignore_case):
-					regex_match(patterns[pattern_at],line,options->ignore_case,options->extended);
+			for(pattern_at=0;pattern_at<pattern_count&&!hit;pattern_at++){
+				int result;
+				if(options->fixed){
+					hit=fixed_match(patterns[pattern_at],line,options->ignore_case);
+					continue;
+				}
+				result=regexec(&expressions[pattern_at],line,0,NULL,0);
+				if(result==REG_OK)hit=true;
+				else if(result!=REG_NOMATCH){
+					*match_error=result;free(buf);return -3;
+				}
+			}
 		}
 		hit=options->invert?!hit:hit;
 		if(hit){
@@ -205,9 +127,11 @@ int grep_main(int argc,char**argv){
 	};
 	grep_options options={0};
 	const char*patterns[64];
+	regex_t*expressions=NULL;
 	size_t pattern_count=0;
+	size_t compiled=0;
 	bool selected=false;
-	int i,option,status=0,files;
+	int i,option,status=0,files,match_error=REG_OK;
 	optind=0;
 	while((option=getopt_long(
 		argc,argv,"EFGce:Hhinqsv",long_options,NULL
@@ -238,25 +162,54 @@ int grep_main(int argc,char**argv){
 		if(i>=argc){error_msg("missing pattern");return 2;}
 		patterns[pattern_count++]=argv[i++];
 	}
+	if(!options.fixed){
+		int flags=REG_NOSUB|(options.extended?REG_EXTENDED:0)|
+			(options.ignore_case?REG_ICASE:0);
+		expressions=calloc(pattern_count,sizeof(*expressions));
+		if(!expressions){perror_msg(NULL);return 2;}
+		for(compiled=0;compiled<pattern_count;compiled++){
+			int result=regcomp(&expressions[compiled],patterns[compiled],flags);
+			if(result!=REG_OK){
+				char message[128];
+				regerror(result,&expressions[compiled],message,sizeof(message));
+				error_msg("%s",message);status=2;goto done;
+			}
+		}
+	}
 	files=argc-i;
 	if(!files){
-		int result=grep_file(NULL,patterns,pattern_count,&options,options.with_name,&selected);
+		int result=grep_file(
+			NULL,patterns,pattern_count,expressions,&options,options.with_name,
+			&selected,&match_error
+		);
 		if(result<0){
-			if(result==-2||!options.no_messages)perror_msg(NULL);
-			return 2;
-		}
-		return selected?0:1;
+			if(result==-3){
+				char message[128];
+				regerror(match_error,NULL,message,sizeof(message));error_msg("%s",message);
+			}else if(result==-2||!options.no_messages)perror_msg(NULL);
+			status=2;
+		}else status=selected?0:1;
+		goto done;
 	}
 	for(;i<argc;i++){
 		bool prefix=options.with_name||(!options.no_name&&files>1);
-		int result=grep_file(argv[i],patterns,pattern_count,&options,prefix,&selected);
-		if(result==1&&options.quiet)return 0;
+		int result=grep_file(
+			argv[i],patterns,pattern_count,expressions,&options,prefix,&selected,
+			&match_error
+		);
+		if(result==1&&options.quiet){status=0;goto done;}
 		if(result<0){
-			if(result==-2)perror_msg(NULL);
+			if(result==-3){
+				char message[128];
+				regerror(match_error,NULL,message,sizeof(message));error_msg("%s",message);
+			}else if(result==-2)perror_msg(NULL);
 			else if(!options.no_messages)perror_msg(argv[i]);
 			status=2;
 		}
 	}
-	if(status)return status;
-	return selected?0:1;
+	if(!status)status=selected?0:1;
+done:
+	while(compiled)regfree(&expressions[--compiled]);
+	free(expressions);
+	return status;
 }

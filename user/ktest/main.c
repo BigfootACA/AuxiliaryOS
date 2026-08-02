@@ -3314,7 +3314,23 @@ static void test_toolbox_grep_options(void){
 		"grep -q Alpha /tmp/tbox-grep/input >/dev/full 2>/dev/null || exit 18; "
 		"grep --help | grep -F -- '--no-ignore-case' >/dev/null || exit 19; "
 		"grep --help | grep -F 'Options may appear before or after operands' "
-		">/dev/null || exit 20";
+		">/dev/null || exit 20; "
+		"printf 'abab\\nabc123\\n' > /tmp/tbox-grep/regex; "
+		"grep '^\\(ab\\)\\1$' /tmp/tbox-grep/regex > /tmp/tbox-grep/bre || exit 21; "
+		"printf 'abab\\n' > /tmp/tbox-grep/bre.expected; "
+		"cmp -s /tmp/tbox-grep/bre /tmp/tbox-grep/bre.expected || exit 22; "
+		"grep -E '^[[:alpha:]]{3}[[:digit:]]{3}$' /tmp/tbox-grep/regex "
+		"> /tmp/tbox-grep/ere || exit 23; "
+		"printf 'abc123\\n' > /tmp/tbox-grep/ere.expected; "
+		"cmp -s /tmp/tbox-grep/ere /tmp/tbox-grep/ere.expected || exit 24; "
+		"grep 'a\\+' /tmp/tbox-grep/regex > /tmp/tbox-grep/bre-plus || exit 25; "
+		"grep '[' /tmp/tbox-grep/regex >/dev/null 2>/tmp/tbox-grep/invalid; "
+		"[ $? -eq 2 ] || exit 26; "
+		"grep -F '[' /tmp/tbox-grep/regex >/dev/null; [ $? -eq 1 ] || exit 27; "
+		"grep -F '[' /tmp/tbox-grep/input >/dev/null; [ $? -eq 1 ] || exit 28; "
+		"grep -F -e '[' -e Alpha /tmp/tbox-grep/input >/dev/null || exit 29; "
+		"grep -e Alpha -e '[' /tmp/tbox-grep/input >/dev/null 2>&1; "
+		"[ $? -eq 2 ] || exit 30";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-grep",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
