@@ -38,4 +38,11 @@ void ktool_perror(const char*path);
 bool ktool_parse_u64(const char*value,uint64_t*out,int base);
 int ktool_write_all(int fd,const void*buf,size_t len);
 
+int eeprog_main(int argc,char**argv);
+int i2cdetect_main(int argc,char**argv);
+int i2cdump_main(int argc,char**argv);
+int i2cget_main(int argc,char**argv);
+int i2cset_main(int argc,char**argv);
+int i2ctransfer_main(int argc,char**argv);
+
 #endif
