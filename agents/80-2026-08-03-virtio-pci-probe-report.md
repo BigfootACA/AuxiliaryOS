@@ -83,4 +83,3 @@ probe by virtio-pci failed: No such device
 
 - `64f19c3` `pci: treat ENODEV probe rejection as normal`
 - `f667627` `virtio: support transitional PCI identities`
-
