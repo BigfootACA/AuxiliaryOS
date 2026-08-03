@@ -199,8 +199,9 @@ const toolbox_help toolbox_help_c[]={
 		"  -p, --preserve-status    return COMMAND's status after a timeout\n"
 		"  -v, --verbose            report signals sent by timeout\n",
 		"Durations accept decimals, exponents, and s, m, h, or d; no suffix means "
-		"seconds. Zero disables the initial timeout. SIGNAL is 0..64 or a supported "
-		"name with an optional SIG prefix. An expiration returns 124 unless status "
+		"seconds; inf and infinity are accepted. Zero disables the initial timeout. "
+		"SIGNAL is 0..64, a supported name, RTMIN+N, or RTMAX-N, with an optional "
+		"SIG prefix. An expiration returns 124 unless status "
 		"preservation is selected or KILL terminates the command."
 	},{
 		"true","","Return a successful status.",NULL,NULL

@@ -4375,6 +4375,37 @@ static void test_toolbox_sort_options(void){
 	);
 }
 
+static void test_toolbox_timeout_ranges(void){
+	static const char script[]=
+		"timeout 315360001 true || exit 1; "
+		"timeout 1e999999 true || exit 2; "
+		"timeout infinity true || exit 3; "
+		"timeout --signal=RTMIN+1 0 true || exit 4; "
+		"timeout --signal=SIGRTMAX-1 0 true || exit 5; "
+		"timeout --signal=STKFLT 0 true || exit 6; "
+		"timeout 0.0000001 sleep 1; [ $? -eq 124 ] || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-timeout",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the timeout range regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"timeout accepts host duration and realtime signal ranges");
+	if(n==pid&&status!=0)printf(
+		"timeout range script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
@@ -4575,6 +4606,7 @@ int main(int argc,char**argv){
 	test_toolbox_tac_options();
 	test_toolbox_sort_options();
 	test_toolbox_added_applets();
+	test_toolbox_timeout_ranges();
 	test_toolbox_help();
 	test_toolbox_help_operands();
 	test_fd_fork();

@@ -20,13 +20,15 @@ typedef struct timeout_signal{
 }timeout_signal;
 
 static const timeout_signal timeout_signals[]={
-	{"HUP",SIGHUP},{"INT",SIGINT},{"QUIT",SIGQUIT},{"ILL",SIGILL},
+	{"EXIT",0},{"HUP",SIGHUP},{"INT",SIGINT},{"QUIT",SIGQUIT},{"ILL",SIGILL},
 	{"TRAP",SIGTRAP},{"ABRT",SIGABRT},{"BUS",SIGBUS},{"FPE",SIGFPE},
 	{"KILL",SIGKILL},{"USR1",SIGUSR1},{"SEGV",SIGSEGV},
 	{"USR2",SIGUSR2},{"PIPE",SIGPIPE},{"ALRM",SIGALRM},
-	{"TERM",SIGTERM},{"CHLD",SIGCHLD},{"CONT",SIGCONT},
+	{"TERM",SIGTERM},{"STKFLT",SIGSTKFLT},{"CHLD",SIGCHLD},{"CONT",SIGCONT},
 	{"STOP",SIGSTOP},{"TSTP",SIGTSTP},{"TTIN",SIGTTIN},
-	{"TTOU",SIGTTOU},{"WINCH",SIGWINCH},{"IO",SIGIO},
+	{"TTOU",SIGTTOU},{"URG",SIGURG},{"XCPU",SIGXCPU},{"XFSZ",SIGXFSZ},
+	{"VTALRM",SIGVTALRM},{"PROF",SIGPROF},{"WINCH",SIGWINCH},
+	{"IO",SIGIO},{"PWR",SIGPWR},{"SYS",SIGSYS},
 };
 
 static int process_tasks(process_task*tasks){
@@ -166,6 +168,18 @@ static int timeout_signal_number(const char*name){
 	long long number;
 	if(!strncasecmp(name,"SIG",3))name+=3;
 	if(parse_ll(name,&number)&&number>=0&&number<=64)return (int)number;
+	if(!strncasecmp(name,"RTMIN",5)){
+		if(!name[5])return 34;
+		if(name[5]=='+'&&parse_ll(name+6,&number)&&number>=0&&number<=30)
+			return 34+(int)number;
+		return -1;
+	}
+	if(!strncasecmp(name,"RTMAX",5)){
+		if(!name[5])return 64;
+		if(name[5]=='-'&&parse_ll(name+6,&number)&&number>=0&&number<=30)
+			return 64-(int)number;
+		return -1;
+	}
 	for(size_t i=0;i<ARRAY_SIZE(timeout_signals);i++)
 		if(!strcasecmp(name,timeout_signals[i].name))
 			return timeout_signals[i].number;
@@ -197,10 +211,14 @@ static bool timeout_number(const char*text,const char**end_out,double*out){
 		if(*p=='+'||*p=='-'){if(*p++=='-')sign=-1;}
 		if(!isdigit((unsigned char)*p))return false;
 		while(isdigit((unsigned char)*p)){
-			exponent=exponent*10+(*p++-'0');
-			if(exponent>308)return false;
+			if(exponent<309){
+				exponent=exponent*10+(*p-'0');
+				if(exponent>309)exponent=309;
+			}
+			p++;
 		}
-		while(exponent-->0)value=sign>0?value*10.0:value/10.0;
+		if(exponent>=309)value=sign>0?__builtin_inf():0.0;
+		else while(exponent-->0)value=sign>0?value*10.0:value/10.0;
 	}
 	*end_out=p;
 	*out=value;
@@ -211,14 +229,17 @@ static bool timeout_duration(const char*text,double*seconds){
 	const char*end;
 	double value,scale=1.0;
 	if(!text||!*text)return false;
-	if(!timeout_number(text,&end,&value))return false;
+	if(!strncasecmp(text,"infinity",8)){
+		value=__builtin_inf();end=text+8;
+	}else if(!strncasecmp(text,"inf",3)){
+		value=__builtin_inf();end=text+3;
+	}else if(!timeout_number(text,&end,&value))return false;
 	if(*end&&end[1])return false;
 	if(!*end||*end=='s')scale=1.0;
 	else if(*end=='m')scale=60.0;
 	else if(*end=='h')scale=3600.0;
 	else if(*end=='d')scale=86400.0;
 	else return false;
-	if(value>315360000.0/scale)return false;
 	*seconds=value*scale;
 	return true;
 }
@@ -227,7 +248,7 @@ static int timeout_sleep(double seconds){
 	while(seconds>0.0){
 		double part=MIN(seconds,3600.0);
 		unsigned usec=(unsigned)(part*1000000.0);
-		if(!usec)return 0;
+		if(!usec)usec=1;
 		if(usleep(usec)<0){
 			if(errno==EINTR)continue;
 			return -1;
@@ -286,11 +307,18 @@ static int wait_for(pid_t pid,int*status){
 	return result==pid?0:-1;
 }
 
+static void timeout_watchdog_error(int notice,pid_t target){
+	char event='E';
+	(void)full_write(notice,&event,1);
+	(void)kill(target,SIGKILL);
+	exit(125);
+}
+
 int timeout_main(int argc,char**argv){
 	double duration,kill_after=0.0;
 	pid_t command,watchdog=-1;
 	bool foreground=false,preserve=false,verbose=false,timed_out=false;
-	int index,parsed,sig=SIGTERM,status,watch_status,notice[2]={-1,-1};
+	int index,parsed,sig=SIGTERM,status,watch_status=0,notice[2]={-1,-1};
 	char event=0;
 	parsed=parse_timeout_options(
 		argc,argv,&index,&sig,&kill_after,&foreground,&preserve,&verbose
@@ -328,17 +356,20 @@ int timeout_main(int argc,char**argv){
 	if(watchdog==0){
 		pid_t target=foreground?command:-command;
 		close(notice[0]);
-		if(timeout_sleep(duration)<0)exit(125);
+		if(timeout_sleep(duration)<0)timeout_watchdog_error(notice[1],target);
 		if(kill(target,sig)<0){
-			if(errno!=ESRCH){event='E';(void)full_write(notice[1],&event,1);}
+			if(errno!=ESRCH)timeout_watchdog_error(notice[1],target);
 			exit(errno==ESRCH?0:125);
 		}
 		event='T';
 		(void)full_write(notice[1],&event,1);
 		if(verbose)error_msg("sending signal %d to command '%s'",sig,argv[index]);
 		if(kill_after>0.0){
-			if(timeout_sleep(kill_after)<0)exit(125);
-			if(kill(target,SIGKILL)<0){if(errno!=ESRCH)exit(125);}
+			if(timeout_sleep(kill_after)<0)
+				timeout_watchdog_error(notice[1],target);
+			if(kill(target,SIGKILL)<0){
+				if(errno!=ESRCH)timeout_watchdog_error(notice[1],target);
+			}
 			else if(verbose)
 				error_msg("sending signal %d to command '%s'",SIGKILL,argv[index]);
 		}
@@ -352,10 +383,16 @@ int timeout_main(int argc,char**argv){
 	if(watchdog>0){
 		(void)kill(watchdog,SIGKILL);
 		(void)wait_for(watchdog,&watch_status);
-		if(read(notice[0],&event,1)==1){
-			if(event=='E')status=125;
-			else timed_out=event=='T';
+		for(;;){
+			char next;
+			ssize_t got=read(notice[0],&next,1);
+			if(got<0&&errno==EINTR)continue;
+			if(got!=1)break;
+			event=next;
 		}
+		if(event=='E'||(WIFEXITED(watch_status)&&WEXITSTATUS(watch_status)==125))
+			status=125;
+		else timed_out=event=='T';
 		close(notice[0]);
 	}
 	if(timed_out&&!preserve&&status!=128+SIGKILL)return 124;
