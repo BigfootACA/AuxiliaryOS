@@ -2095,8 +2095,8 @@ static void test_ktools(void){
 	static const char script[]=
 		"applets1='eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
-		"gpioset i2cdetect i2cdump i2cget i2cset i2ctransfer lsgpio lsmtd "
-		"lspci lsusb mtd_debug mtdinfo mtdpart'; "
+		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer lsblk "
+		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart'; "
 		"applets2='pcilmr setpci usb-devices usbhid-dump usbreset'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
@@ -2107,8 +2107,9 @@ static void test_ktools(void){
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
 		"for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
-		"gpioset i2cdetect i2cdump i2cget i2cset i2ctransfer lsgpio lsmtd "
-		"lspci lsusb mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices "
+		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer lsblk "
+		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr "
+		"setpci usb-devices "
 		"usbhid-dump usbreset; do "
 		"[ -L /bin/$app ] || exit 101; "
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
@@ -2160,6 +2161,183 @@ static void test_ktools(void){
 		"ktools multicall dispatch, links, help and safe setpci failure work");
 	if(n==pid&&status!=0)printf(
 		"ktools integration wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_ktools_block_applets(void){
+	static const char script[]=
+		"rm -rf /tmp/ktools-block; mkdir -p /tmp/ktools-block/dev || exit 1; "
+		"mknod -m 640 /tmp/ktools-block/dev/sda b 8 0 || exit 2; "
+		"mknod -m 600 /tmp/ktools-block/dev/sda1 b 8 1 || exit 3; "
+		"lsblk --sysroot=/tmp/ktools-block -a -l -b -n "
+		"-o NAME,MAJ:MIN,TYPE,PKNAME > /tmp/ktools-block/list || exit 4; "
+		"printf 'sda 8:0 disk \nsda1 8:1 part sda\n' "
+		"> /tmp/ktools-block/list.expected; "
+		"cmp -s /tmp/ktools-block/list /tmp/ktools-block/list.expected || exit 5; "
+		"lsblk -a --sysroot /tmp/ktools-block --pairs --shell "
+		"--output=NAME,MAJ:MIN > /tmp/ktools-block/pairs || exit 6; "
+		"printf 'NAME=\"sda\" MAJ_MIN=\"8:0\"\n"
+		"NAME=\"sda1\" MAJ_MIN=\"8:1\"\n' > /tmp/ktools-block/pairs.expected; "
+		"cmp -s /tmp/ktools-block/pairs /tmp/ktools-block/pairs.expected || exit 7; "
+		"lsblk --sysroot=/tmp/ktools-block --json "
+		"--output=NAME,MAJ:MIN,TYPE > /tmp/ktools-block/json || exit 8; "
+		"printf '%s\n' '{\"blockdevices\":[{\"name\":\"sda\","
+		"\"maj:min\":\"8:0\",\"type\":\"disk\",\"children\":[{"
+		"\"name\":\"sda1\",\"maj:min\":\"8:1\",\"type\":\"part\"}]}]}' "
+		"> /tmp/ktools-block/json.expected; "
+		"cmp -s /tmp/ktools-block/json /tmp/ktools-block/json.expected || exit 9; "
+		"lsblk --sysroot=/tmp/ktools-block -a -l -n -m "
+		"> /tmp/ktools-block/perms || exit 10; "
+		"grep -F 'sda - 0 0 brw-r-----' /tmp/ktools-block/perms >/dev/null || exit 11; "
+		"lsblk --sysroot=/tmp/ktools-block -a -n -l --scsi -o NAME "
+		"> /tmp/ktools-block/scsi || exit 12; "
+		"printf 'sda\n' > /tmp/ktools-block/scsi.expected; "
+		"cmp -s /tmp/ktools-block/scsi /tmp/ktools-block/scsi.expected || exit 13; "
+		"lsblk --sysroot=/tmp/ktools-block -a -n -l --exclude=8 -o NAME "
+		"> /tmp/ktools-block/excluded || exit 14; "
+		"[ ! -s /tmp/ktools-block/excluded ] || exit 15; "
+		"lsblk --list-col > /tmp/ktools-block/columns || exit 16; "
+		"grep -F 'LOG-SEC' /tmp/ktools-block/columns >/dev/null || exit 17; "
+		"lsscsi --brief --device --size --sz_lbs "
+		"> /tmp/ktools-block/lsscsi || exit 18; "
+		"if [ -b /dev/sda ]; then "
+		"grep -F '/dev/sda' /tmp/ktools-block/lsscsi >/dev/null || exit 19; "
+		"grep -F '[8:0]' /tmp/ktools-block/lsscsi >/dev/null || exit 20; "
+		"else [ ! -s /tmp/ktools-block/lsscsi ] || exit 21; fi";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-block",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the block applet regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"lsblk and lsscsi expose block-device ABI data");
+	if(n==pid&&status!=0)printf(
+		"block applet script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_ktools_hexdump(void){
+	static const char script[]=
+		"printf '\\000\\001ABCxyz\\177\\377' > /tmp/hexdump-input || exit 1; "
+		"{ hexdump -b /tmp/hexdump-input; hexdump -X /tmp/hexdump-input; "
+		"hexdump -c /tmp/hexdump-input; hexdump -C /tmp/hexdump-input; "
+		"hexdump -d /tmp/hexdump-input; hexdump -o /tmp/hexdump-input; "
+		"hexdump -x /tmp/hexdump-input; } > /tmp/hexdump-modes || exit 2; "
+		"printf '0000000 000 001 101 102 103 170 171 172 177 377\n000000a\n"
+		"0000000  00  01  41  42  43  78  79  7a  7f  ff\n000000a\n"
+		"0000000  \\\\0 001   A   B   C   x   y   z 177 377\n000000a\n"
+		"00000000  00 01 41 42 43 78 79 7a  7f ff                    "
+		"|..ABCxyz..|\n0000000a\n"
+		"0000000   00256   16961   30787   31353   65407\n000000a\n"
+		"0000000  000400  041101  074103  075171  177577\n000000a\n"
+		"0000000    0100    4241    7843    7a79    ff7f\n000000a\n' "
+		"> /tmp/hexdump-modes.expected; "
+		"cmp -s /tmp/hexdump-modes /tmp/hexdump-modes.expected || exit 3; "
+		"hexdump /tmp/hexdump-input > /tmp/hexdump-default || exit 4; "
+		"hexdump -x /tmp/hexdump-input > /tmp/hexdump-default.expected || exit 5; "
+		"cmp -s /tmp/hexdump-default /tmp/hexdump-default.expected || exit 6; "
+		"hexdump /tmp/hexdump-input --canonical --skip=1 --length=4 "
+		"> /tmp/hexdump-range || exit 7; "
+		"head -n 1 /tmp/hexdump-range | grep -F "
+		"'00000001  01 41 42 43' >/dev/null || exit 8; "
+		"tail -n 1 /tmp/hexdump-range | grep -E '^00000005$' >/dev/null || exit 9; "
+		"printf '\\000\\001AB' > /tmp/hexdump-part1; "
+		"printf 'Cxyz\\177\\377' > /tmp/hexdump-part2; "
+		"hexdump -C /tmp/hexdump-part1 /tmp/hexdump-part2 "
+		"> /tmp/hexdump-concat || exit 10; "
+		"hexdump -C /tmp/hexdump-input > /tmp/hexdump-concat.expected || exit 11; "
+		"cmp -s /tmp/hexdump-concat /tmp/hexdump-concat.expected || exit 12; "
+		"truncate -s 48 /tmp/hexdump-zero || exit 13; "
+		"hexdump -C /tmp/hexdump-zero > /tmp/hexdump-squeezed || exit 14; "
+		"grep -F '*' /tmp/hexdump-squeezed >/dev/null || exit 15; "
+		"hexdump -vC /tmp/hexdump-zero > /tmp/hexdump-verbose || exit 16; "
+		"grep -F '*' /tmp/hexdump-verbose >/dev/null && exit 17; :; "
+		"hexdump -e '1/1 \"%02x\\n\"' -n 2 /tmp/hexdump-input "
+		"> /tmp/hexdump-format || exit 18; "
+		"printf '00\n01\n' > /tmp/hexdump-format.expected; "
+		"cmp -s /tmp/hexdump-format /tmp/hexdump-format.expected || exit 19; "
+		"printf '%s\n' '1/1 \"%03o\\n\"' > /tmp/hexdump-format-file; "
+		"hexdump -f /tmp/hexdump-format-file --length=2 /tmp/hexdump-input "
+		"> /tmp/hexdump-format-file.out || exit 20; "
+		"printf '000\n001\n' > /tmp/hexdump-format-file.expected; "
+		"cmp -s /tmp/hexdump-format-file.out "
+		"/tmp/hexdump-format-file.expected || exit 21";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-hexdump",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the hexdump regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"hexdump modes, ranges, streams and formats match host output");
+	if(n==pid&&status!=0)printf(
+		"hexdump script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_ktools_mmio(void){
+	static const char script[]=
+		"truncate -s 32 /tmp/mmio-device || exit 1; "
+		"mmio store 8 1 0x5a --device=/tmp/mmio-device || exit 2; "
+		"mmio set 8 1 0x05 -d /tmp/mmio-device || exit 3; "
+		"mmio clr 8 1 0x0f --device /tmp/mmio-device || exit 4; "
+		"mmio load 8 1 -d /tmp/mmio-device > /tmp/mmio-load8 || exit 5; "
+		"printf '0x50\n' > /tmp/mmio-load8.expected; "
+		"cmp -s /tmp/mmio-load8 /tmp/mmio-load8.expected || exit 6; "
+		"mmio fill 16 2 4 0x1234 --device=/tmp/mmio-device || exit 7; "
+		"mmio zero 3 2 -d /tmp/mmio-device || exit 8; "
+		"printf '\\252\\125' > /tmp/mmio-source; "
+		"mmio write 6 2 /tmp/mmio-source -d /tmp/mmio-device || exit 9; "
+		"mmio --device=/tmp/mmio-device -- load 16 6 "
+		"> /tmp/mmio-load16 || exit 10; "
+		"printf '0x55aa\n' > /tmp/mmio-load16.expected; "
+		"cmp -s /tmp/mmio-load16 /tmp/mmio-load16.expected || exit 11; "
+		"mmio read 1 7 /tmp/mmio-read --device=/tmp/mmio-device || exit 12; "
+		"printf '\\120\\064\\000\\000\\022\\252\\125' "
+		"> /tmp/mmio-read.expected; "
+		"cmp -s /tmp/mmio-read /tmp/mmio-read.expected || exit 13; "
+		"mmio show 1 7 -A -H -s 7 -d /tmp/mmio-device "
+		"> /tmp/mmio-show || exit 14; "
+		"grep -F '50 34 00 00 12 AA 55' /tmp/mmio-show >/dev/null || exit 15; "
+		"grep -F 'P4....U' /tmp/mmio-show >/dev/null || exit 16; "
+		"mmio load 16 1 -d /tmp/mmio-device >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 17; "
+		"timeout 0.02 mmio watch 1 1 1000 -d /tmp/mmio-device "
+		"> /tmp/mmio-watch; [ $? -eq 124 ] || exit 18; "
+		"grep -F 'Watch 0x1 length 0x1 with 1000Hz' "
+		"/tmp/mmio-watch >/dev/null || exit 19; "
+		"mmio help > /tmp/mmio-help-action || exit 20; "
+		"mmio --help > /tmp/mmio-help-option || exit 21; "
+		"cmp -s /tmp/mmio-help-action /tmp/mmio-help-option || exit 22";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-mmio",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the mmio regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"mmio safely reads, modifies, copies and displays a regular file");
+	if(n==pid&&status!=0)printf(
+		"mmio script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -4993,6 +5171,9 @@ int main(int argc,char**argv){
 	test_i2c_dev();
 	test_gpio_dev();
 	test_ktools();
+	test_ktools_block_applets();
+	test_ktools_hexdump();
+	test_ktools_mmio();
 	test_shell_toolbox();
 	test_toolbox_extended();
 	test_toolbox_mknod_options();
