@@ -151,7 +151,7 @@ static int copy_directory(const char*src,const char*dst,bool force,mode_t mode){
 	ssize_t n,off;
 	int fd,status=0;
 	if(lstat(dst,&st)<0){
-		if(errno!=ENOENT||mkdir(dst,mode&0777)<0)return -1;
+		if(errno!=ENOENT||mkdir(dst,mode&07777)<0)return -1;
 	}else if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
 	if(!(paths=malloc(4096))){errno=ENOMEM;return -1;}
 	from=paths;
@@ -190,6 +190,33 @@ static int copy_node(const char*src,const char*dst,bool recursive,bool force){
 		return copy_device(dst,&st,force);
 	if(recursive&&!S_ISREG(st.st_mode)){errno=EOPNOTSUPP;return -1;}
 	return copy_regular(src,dst,force);
+}
+
+static int prepare_move_destination(const struct stat*source,const char*dst){
+	struct stat destination;
+	if(lstat(dst,&destination)<0)return errno==ENOENT?0:-1;
+	if(S_ISDIR(source->st_mode)){
+		if(!S_ISDIR(destination.st_mode)){errno=ENOTDIR;return -1;}
+		/* rename(2) may replace an empty directory, but never merges one. */
+		return rmdir(dst);
+	}
+	if(S_ISDIR(destination.st_mode)){errno=EISDIR;return -1;}
+	/*
+	 * Replace the directory entry before copying.  Opening it in place would
+	 * follow a symbolic link and could overwrite an unrelated referent.
+	 */
+	return unlink(dst);
+}
+
+static int move_cross_device(const char*src,const char*dst,const struct stat*source){
+	int saved;
+	if(prepare_move_destination(source,dst)<0)return -1;
+	if(copy_node(src,dst,true,false)<0)return -1;
+	if(remove_tree(src,true)==0)return 0;
+	saved=errno;
+	/* The completed destination is retained when source removal fails. */
+	errno=saved;
+	return -1;
 }
 
 static int parse_copy_options(int argc,char**argv,int*index,bool*recursive,bool*force){
@@ -242,12 +269,11 @@ int mv_main(int argc,char**argv){
 		{"help",no_argument,NULL,1},
 		{NULL,0,NULL,0},
 	};
-	bool force=false;
 	int i,last,status=0,option;
 	optind=0;
 	while((option=getopt_long(argc,argv,"f",long_options,NULL))!=-1)
 		switch(option){
-			case'f':force=true;break;
+			case'f':break;
 			case 1:return toolbox_print_help("mv")<0?1:0;
 			default:return 1;
 		}
@@ -269,7 +295,7 @@ int mv_main(int argc,char**argv){
 			perror_msg(argv[i]);status=1;continue;
 		}
 		if(rename(argv[i],dst)==0)continue;
-		if(errno==EXDEV&&copy_node(argv[i],dst,true,force)==0&&remove_tree(argv[i],true)==0)continue;
+		if(errno==EXDEV&&move_cross_device(argv[i],dst,&st)==0)continue;
 		perror_msg(argv[i]);status=1;
 	}
 	return status;
