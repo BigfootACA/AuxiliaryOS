@@ -39,9 +39,15 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"rm","[OPTION]... FILE...","Remove files or directory trees.",
 		"  -f, --force               ignore nonexistent files and missing operands\n"
+		"  -i                        ask before every removal\n"
+		"  -I                        ask once before large or recursive removals\n"
+		"      --interactive[=WHEN]  ask never, once, or always\n"
 		"  -r, -R, --recursive       remove directories and their contents\n"
+		"  -d, --dir                 remove empty directories\n"
+		"  -v, --verbose             report removed paths\n"
 		"      --preserve-root       refuse to remove / recursively; this is the default\n"
-		"      --no-preserve-root    do not treat / specially\n",
+		"      --no-preserve-root    do not treat / specially\n"
+		"      --version            output version information and exit\n",
 		"Options may appear before or after FILE operands."
 	},{
 		"rmdir","[OPTION]... DIRECTORY...","Remove empty directories.",
@@ -98,16 +104,19 @@ const toolbox_help toolbox_help_c[]={
 		"  -L, --dereference          follow symbolic links\n"
 		"  -c, --format FORMAT        use FORMAT and append a newline\n"
 		"      --printf FORMAT        interpret escapes without adding a newline\n"
-		"  -t, --terse                print information in terse form\n",
+		"  -t, --terse                print information in terse form\n"
+		"      --version              output version information and exit\n",
 		"FORMAT directives:\n"
 		"  %a octal permissions; %A symbolic mode; %b allocated blocks; %B 512\n"
 		"  %d decimal device; %D hexadecimal device; %Hd/%Ld device major/minor\n"
 		"  %f raw mode; %F file type; %o preferred I/O block size\n"
-		"  %g group ID; %G root; %h link count; %i inode; %n name; %N quoted name\n"
+		"  %g group ID; %G group name; %h link count; %i inode; %n name; %N quoted name\n"
 		"  %s byte size; %r/%R device type; %Hr/%Lr device type major/minor\n"
 		"  %t/%T device type major/minor in hex; %u user ID; %U user name\n"
-		"  %w/%W birth time; %X/%Y/%Z access, modification, and change seconds; %% %\n"
-		"Numeric directives accept #, 0, -, +, space, width, and precision."
+		"  %w/%W birth time; %x/%y/%z formatted access, modification, and change times\n"
+		"  %X/%Y/%Z access, modification, and change seconds; %% %\n"
+		"Numeric directives accept #, 0, -, +, space, width, and precision. Use\n"
+		"--version to output version information and exit."
 	},{
 		"strings","[OPTION]... [FILE]...",
 		"Print printable byte strings in files.",
@@ -125,8 +134,11 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"tac","[OPTION]... [FILE]...","Write files with their records in reverse order.",
 		"  -b, --before            attach the separator before each record\n"
-		"  -s, --separator=STRING  use STRING instead of newline as separator\n",
-		"An empty separator writes input unchanged. With no FILE, or when FILE is -,\n"
+		"  -r, --regex             interpret the separator as a basic regular expression\n"
+		"  -s, --separator=STRING  use STRING instead of newline as separator\n"
+		"      --version           output version information and exit\n",
+		"An empty literal separator selects NUL records; an empty regular expression\n"
+		"is an error. With no FILE, or when FILE is -,\n"
 		"read standard input."
 	},{
 		"tail","[-NUM | -c N|--bytes N | -n N|--lines N] [FILE]...",
@@ -257,10 +269,15 @@ const toolbox_help toolbox_help_c[]={
 		"  -m, --chars             print character counts\n"
 		"  -l, --lines             print newline counts\n"
 		"  -L, --max-line-length   print the maximum display width\n"
-		"  -w, --words             print whitespace-delimited word counts\n",
+		"  -w, --words             print whitespace-delimited word counts\n"
+		"      --debug             explain how each input is counted\n"
+		"      --files0-from=FILE  read NUL-terminated input names from FILE\n"
+		"      --total=WHEN        print totals for auto, always, only, or never\n"
+		"      --version           output version information and exit\n",
 		"Counts are always printed in line, word, character, byte, and maximum-width\n"
 		"order. With no selection, print lines, words, and bytes. With no FILE, or\n"
-		"when FILE is -, read standard input."
+		"when FILE is -, read standard input. Use --version to output version\n"
+		"information and exit."
 	},{
 		"which","[OPTION]... COMMAND...","Locate executable commands in PATH.",
 		"  -a, --all               print every matching executable\n"

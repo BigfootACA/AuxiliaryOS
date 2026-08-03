@@ -35,6 +35,7 @@ const toolbox_help toolbox_help_a[]={
 		"  -s, --squeeze-blank     suppress repeated empty output lines\n"
 		"  -t                      equivalent to -vT\n"
 		"  -T, --show-tabs         display TAB characters as ^I\n"
+		"  -u                      ignored\n"
 		"  -v, --show-nonprinting  use ^ and M- notation for nonprinting bytes\n",
 		"With no FILE, or when FILE is -, read standard input."
 	},{
@@ -68,11 +69,36 @@ const toolbox_help toolbox_help_a[]={
 		"Inputs are checked for bytewise sort order by default. An empty output\n"
 		"delimiter uses NUL. One FILE, but not both, may be - for standard input."
 	},{
-		"cp","[-afRr] SOURCE... DEST","Copy files and directory trees.",
+		"cp","[OPTION]... SOURCE DEST\n"
+		"       cp [OPTION]... SOURCE... DIRECTORY\n"
+		"       cp [OPTION]... -t DIRECTORY SOURCE...","Copy files and directory trees.",
 		"  -a, --archive            copy recursively, preserving symbolic links\n"
+		"  -b                       make a backup of each existing destination\n"
+		"      --backup[=CONTROL]   select simple, numbered, or existing backups\n"
+		"      --copy-contents      copy special-file contents when recursive\n"
+		"      --debug              explain the selected copy method\n"
+		"  -d, -P, --no-dereference preserve symbolic links instead of following them\n"
 		"  -f, --force              remove and retry a destination that cannot open\n"
-		"  -R, -r, --recursive      copy directories recursively\n",
-		"Multiple SOURCE operands require DEST to be a directory."
+		"  -H                       follow command-line symbolic links\n"
+		"  -L, --dereference        follow every symbolic link\n"
+		"  -i, --interactive        ask before replacing an existing destination\n"
+		"      --keep-directory-symlink follow an existing destination directory symlink\n"
+		"  -n, --no-clobber         do not replace existing destinations\n"
+		"      --parents            preserve SOURCE path components under DIRECTORY\n"
+		"  -R, -r, --recursive      copy directories recursively\n"
+		"      --remove-destination unlink each destination before opening it\n"
+		"      --sparse=WHEN        control creation of holes: always or never\n"
+		"      --strip-trailing-slashes remove trailing slashes from SOURCE operands\n"
+		"  -S, --suffix=SUFFIX      override the usual backup suffix\n"
+		"  -s, --symbolic-link      create symbolic links instead of copying\n"
+		"  -t, --target-directory=DIR copy every SOURCE into DIR\n"
+		"  -T, --no-target-directory treat DEST as an ordinary path\n"
+		"      --update=MODE        use all, none, or none-fail replacement policy\n"
+		"  -v, --verbose            report each copy performed\n"
+		"      --version            output version information and exit\n",
+		"MODE is all, none, or none-fail. CONTROL is none, numbered, existing,\n"
+		"or simple. Multiple SOURCE operands require DEST to be a directory unless\n"
+		"--target-directory is used."
 	},{
 		"crc32","[FILE]...","Calculate CRC-32 checksums.",NULL,
 		"With no FILE, read standard input and print only the checksum.  With file\n"
@@ -86,6 +112,7 @@ const toolbox_help toolbox_help_a[]={
 		"      --complement         select the complement of LIST\n"
 		"  -d, --delimiter=CHAR     use CHAR instead of TAB as field delimiter\n"
 		"  -f, --fields=LIST        select only these fields\n"
+		"  -n                        ignored\n"
 		"      --output-delimiter=STRING\n"
 		"                           separate selected fields with STRING\n"
 		"  -s, --only-delimited     omit lines without a field delimiter\n"
@@ -94,15 +121,18 @@ const toolbox_help toolbox_help_a[]={
 		"N, N-, N-M, or -M ranges; positions start at 1.  CHAR must be one byte.\n"
 		"With no FILE, or when FILE is -, read standard input."
 	},{
-		"date","[-uR] [-I[PRECISION]] [-d DATE] [-D FORMAT] [-r FILE] [+FORMAT]",
+		"date","[OPTION]... [+FORMAT]",
 		"Display dates and times.",
 		"  -d, --date=DATE          display DATE instead of the current time\n"
+		"  -f, --file=DATEFILE      display each date found in DATEFILE\n"
 		"  -D FORMAT                parse DATE using FORMAT\n"
 		"  -I[PRECISION], --iso-8601[=PRECISION]\n"
 		"                           use ISO 8601 date or date-time format\n"
 		"  -R, --rfc-email          use RFC 5322 date and time format\n"
 		"  -r, --reference=FILE     display the modification time of FILE\n"
-		"  -u, --utc, --universal   display Coordinated Universal Time\n",
+		"      --rfc-3339=PRECISION use date, seconds, or ns RFC 3339 output\n"
+		"  -u, --utc, --universal   display Coordinated Universal Time\n"
+		"      --version            output version information and exit\n",
 		"PRECISION is date, hours, minutes, seconds, or ns.  DATE accepts @EPOCH,\n"
 		"YYYY-MM-DD[ HH:MM[:SS]], YYYY-MM-DDTHH:MM[:SS],\n"
 		"YYYY.MM.DD-HH:MM[:SS], or HH:MM[:SS].  With -D, supported input fields are\n"
@@ -110,7 +140,7 @@ const toolbox_help toolbox_help_a[]={
 		"\n"
 		"Output conversions: %% a A b B c C d D e F g G h H I j k l m M n N p P\n"
 		"q r R s S t T u U V w W x X y Y z :z ::z :::z Z.  A conversion follows %,\n"
-		"and may use -, _, or 0 padding, a decimal width, and E or O modifiers."
+		"and may use -, _, 0, +, ^, or # flags, a decimal width, and E or O modifiers."
 	},{
 		"dirname","[OPTION]... NAME...","Strip the last component from each NAME.",
 		"  -z, --zero               terminate output records with NUL\n",
