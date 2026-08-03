@@ -4224,7 +4224,13 @@ static void test_toolbox_sort_options(void){
 		"cmp -s /tmp/tbox-sort/key-unique /tmp/tbox-sort/key-unique.expected || exit 21; "
 		"printf 'a\\nA\\n' | sort -f -u > /tmp/tbox-sort/fold-unique || exit 22; "
 		"printf 'a\\n' > /tmp/tbox-sort/fold-unique.expected; "
-		"cmp -s /tmp/tbox-sort/fold-unique /tmp/tbox-sort/fold-unique.expected || exit 23";
+		"cmp -s /tmp/tbox-sort/fold-unique /tmp/tbox-sort/fold-unique.expected || exit 23; "
+		"printf '%s\\n' 2 1m 1M 1k 1K | sort -s -h > /tmp/tbox-sort/suffix-case || exit 24; "
+		"printf '%s\\n' 1m 2 1k 1K 1M > /tmp/tbox-sort/suffix-case.expected; "
+		"cmp -s /tmp/tbox-sort/suffix-case /tmp/tbox-sort/suffix-case.expected || exit 25; "
+		"printf '%s\\n' 1Q 1Y 1R | sort -h > /tmp/tbox-sort/large-suffix || exit 26; "
+		"printf '%s\\n' 1Y 1R 1Q > /tmp/tbox-sort/large-suffix.expected; "
+		"cmp -s /tmp/tbox-sort/large-suffix /tmp/tbox-sort/large-suffix.expected || exit 27";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-sort",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

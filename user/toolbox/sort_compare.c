@@ -205,11 +205,14 @@ static int month_number(sort_span span){
 }
 
 static int human_rank(sort_span span,const sort_decimal*number){
-	static const char suffixes[]="KMGTPEZY";
+	static const char suffixes[]="KMGTPEZYRQ";
 	size_t at=number->end;
 	if(!number->valid||(!number->integer.len&&!number->fraction.len))return 0;
 	if(at<span.len){
-		const char*found=strchr(suffixes,toupper((unsigned char)span.data[at]));
+		unsigned char suffix=(unsigned char)span.data[at];
+		const char*found;
+		if(suffix=='k')suffix='K';
+		found=strchr(suffixes,suffix);
 		if(found)return (int)(found-suffixes)+1;
 	}
 	return 0;
