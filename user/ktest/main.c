@@ -4198,7 +4198,27 @@ static void test_toolbox_sort_options(void){
 		"(cd /tmp/tbox-sort && sort -- -n) > /tmp/tbox-sort/boundary || exit 8; "
 		"cmp -s /tmp/tbox-sort/boundary /tmp/tbox-sort/-n || exit 9; "
 		"sort --help > /tmp/tbox-sort/help || exit 10; "
-		"grep -F -- '--numeric-sort' /tmp/tbox-sort/help >/dev/null || exit 11";
+		"grep -F -- '--numeric-sort' /tmp/tbox-sort/help >/dev/null || exit 11; "
+		"printf '1e1\\n2\\n10\\n' | sort -n > /tmp/tbox-sort/exponent || exit 12; "
+		"printf '1e1\\n2\\n10\\n' > /tmp/tbox-sort/exponent.expected; "
+		"cmp -s /tmp/tbox-sort/exponent /tmp/tbox-sort/exponent.expected || exit 13; "
+		"printf '1000000000000000000000000000000000000000000\\n"
+		"999999999999999999999999999999999999999999\\n' | "
+		"sort -n > /tmp/tbox-sort/integer || exit 14; "
+		"printf '999999999999999999999999999999999999999999\\n"
+		"1000000000000000000000000000000000000000000\\n' "
+		"> /tmp/tbox-sort/integer.expected; "
+		"cmp -s /tmp/tbox-sort/integer /tmp/tbox-sort/integer.expected || exit 15; "
+		"printf '1.000000000000000000000000000000000000000002\\n"
+		"1.000000000000000000000000000000000000000001\\n' | "
+		"sort -n > /tmp/tbox-sort/fraction || exit 16; "
+		"printf '1.000000000000000000000000000000000000000001\\n"
+		"1.000000000000000000000000000000000000000002\\n' "
+		"> /tmp/tbox-sort/fraction.expected; "
+		"cmp -s /tmp/tbox-sort/fraction /tmp/tbox-sort/fraction.expected || exit 17; "
+		"printf '%s\\n' 1K -1M 1M -1K | sort -h > /tmp/tbox-sort/human || exit 18; "
+		"printf '%s\\n' -1M -1K 1K 1M > /tmp/tbox-sort/human.expected; "
+		"cmp -s /tmp/tbox-sort/human /tmp/tbox-sort/human.expected || exit 19";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-sort",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

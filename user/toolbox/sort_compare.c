@@ -10,6 +10,14 @@ typedef struct sort_span{
 	size_t len;
 }sort_span;
 
+typedef struct sort_decimal{
+	sort_span integer;
+	sort_span fraction;
+	size_t end;
+	bool negative;
+	bool valid;
+}sort_decimal;
+
 static int raw_compare(sort_span left,sort_span right){
 	size_t common=MIN(left.len,right.len);
 	int result=common?memcmp(left.data,right.data,common):0;
@@ -90,6 +98,72 @@ static int lexical_compare(sort_span left,sort_span right,unsigned flags){
 	}
 }
 
+static sort_decimal decimal_parts(sort_span span){
+	sort_decimal number={0};
+	size_t at=0,start;
+	while(at<span.len&&isblank((unsigned char)span.data[at]))at++;
+	if(at<span.len&&span.data[at]=='-'){
+		number.negative=true;
+		at++;
+	}
+	start=at;
+	while(at<span.len&&isdigit((unsigned char)span.data[at]))at++;
+	number.integer=(sort_span){span.data+start,at-start};
+	number.valid=at>start;
+	if(at<span.len&&span.data[at]=='.'){
+		at++;
+		start=at;
+		while(at<span.len&&isdigit((unsigned char)span.data[at]))at++;
+		number.fraction=(sort_span){span.data+start,at-start};
+		if(at>start)number.valid=true;
+	}
+	number.end=at;
+	if(!number.valid){
+		number.negative=false;
+		number.integer.len=0;
+		number.fraction.len=0;
+		return number;
+	}
+	while(number.integer.len&&number.integer.data[0]=='0'){
+		number.integer.data++;
+		number.integer.len--;
+	}
+	while(number.fraction.len&&
+	      number.fraction.data[number.fraction.len-1]=='0')
+		number.fraction.len--;
+	if(!number.integer.len&&!number.fraction.len)number.negative=false;
+	return number;
+}
+
+static int decimal_magnitude_compare(
+	const sort_decimal*left,const sort_decimal*right
+){
+	int result;
+	size_t at,common;
+	if(left->integer.len!=right->integer.len)
+		return left->integer.len<right->integer.len?-1:1;
+	common=left->integer.len;
+	result=common?memcmp(left->integer.data,right->integer.data,common):0;
+	if(result)return result<0?-1:1;
+	common=MAX(left->fraction.len,right->fraction.len);
+	for(at=0;at<common;at++){
+		unsigned char a=at<left->fraction.len?
+			(unsigned char)left->fraction.data[at]:'0';
+		unsigned char b=at<right->fraction.len?
+			(unsigned char)right->fraction.data[at]:'0';
+		if(a!=b)return a<b?-1:1;
+	}
+	return 0;
+}
+
+static int decimal_compare(sort_span left,sort_span right){
+	sort_decimal a=decimal_parts(left),b=decimal_parts(right);
+	int result;
+	if(a.negative!=b.negative)return a.negative?-1:1;
+	result=decimal_magnitude_compare(&a,&b);
+	return a.negative?-result:result;
+}
+
 static double span_number(sort_span span){
 	double value=0.0,fraction=0.1,power=1.0;
 	int sign=1,exponent=0,exponent_sign=1;
@@ -130,12 +204,10 @@ static int month_number(sort_span span){
 	return 0;
 }
 
-static int human_rank(sort_span span){
+static int human_rank(sort_span span,const sort_decimal*number){
 	static const char suffixes[]="KMGTPEZY";
-	size_t at=0;
-	while(at<span.len&&isblank((unsigned char)span.data[at]))at++;
-	if(at<span.len&&(span.data[at]=='+'||span.data[at]=='-'))at++;
-	while(at<span.len&&(isdigit((unsigned char)span.data[at])||span.data[at]=='.'))at++;
+	size_t at=number->end;
+	if(!number->valid||(!number->integer.len&&!number->fraction.len))return 0;
 	if(at<span.len){
 		const char*found=strchr(suffixes,toupper((unsigned char)span.data[at]));
 		if(found)return (int)(found-suffixes)+1;
@@ -199,18 +271,19 @@ static int span_compare(sort_span left,sort_span right,unsigned flags){
 		int a=month_number(left),b=month_number(right);
 		result=a<b?-1:a>b?1:0;
 	}else if(flags&SORT_HUMAN){
-		int a=human_rank(left),b=human_rank(right);
-		if(a!=b)result=a<b?-1:1;
-		else{double x=span_number(left),y=span_number(right);result=x<y?-1:x>y?1:0;}
+		sort_decimal a=decimal_parts(left),b=decimal_parts(right);
+		int ar=human_rank(left,&a),br=human_rank(right,&b);
+		if(a.negative!=b.negative)result=a.negative?-1:1;
+		else if(ar!=br)result=ar<br?-1:1;
+		else result=decimal_magnitude_compare(&a,&b);
+		if(a.negative&&b.negative)result=-result;
 	}else if(flags&SORT_GENERAL){
 		double a=0.0,b=0.0;
 		int ak=general_number(left,&a),bk=general_number(right,&b);
 		if(ak!=bk)result=ak<bk?-1:1;
 		else result=ak?0:a<b?-1:a>b?1:0;
-	}else if(flags&SORT_NUMERIC){
-		double a=span_number(left),b=span_number(right);
-		result=a<b?-1:a>b?1:0;
-	}else if(flags&SORT_VERSION)result=version_compare(left,right);
+	}else if(flags&SORT_NUMERIC)result=decimal_compare(left,right);
+	else if(flags&SORT_VERSION)result=version_compare(left,right);
 	else result=lexical_compare(left,right,flags);
 	return flags&SORT_REVERSE?-result:result;
 }
