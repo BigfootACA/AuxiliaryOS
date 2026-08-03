@@ -125,3 +125,36 @@ int blk_flush(gendisk*d){
 	bio b={.disk=d,.op=BIO_FLUSH};
 	return submit_bio(&b);
 }
+
+static gendisk*whole_disk(gendisk*d){
+	while(d&&d->parent)d=d->parent;
+	return d;
+}
+
+int blk_claim(gendisk*d,void*holder){
+	int r=0;
+	if(unlikely(!(d=whole_disk(d))||!holder))RET(EINVAL);
+	spinlock_lock(&d->claim_lock);
+	if(!d->claim_holder)d->claim_holder=holder,d->claim_count=1;
+	else if(d->claim_holder==holder)d->claim_count++;
+	else r=EBUSY;
+	spinlock_unlock(&d->claim_lock);
+	return r;
+}
+
+void blk_release(gendisk*d,void*holder){
+	if(unlikely(!(d=whole_disk(d))||!holder))return;
+	spinlock_lock(&d->claim_lock);
+	if(d->claim_holder==holder&&d->claim_count&&!--d->claim_count)
+		d->claim_holder=NULL;
+	spinlock_unlock(&d->claim_lock);
+}
+
+bool blk_claimed(gendisk*d){
+	bool claimed;
+	if(unlikely(!(d=whole_disk(d))))return false;
+	spinlock_lock(&d->claim_lock);
+	claimed=d->claim_holder!=NULL;
+	spinlock_unlock(&d->claim_lock);
+	return claimed;
+}

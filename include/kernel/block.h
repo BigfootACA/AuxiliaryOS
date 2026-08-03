@@ -100,6 +100,10 @@ struct gendisk{
 	void*private;
 	gendisk*parent;
 	gendisk*partitions[BLOCK_MAX_PARTITIONS];
+	/* Claims are kept on the whole-disk ancestor and cover its partitions. */
+	spinlock claim_lock;
+	void*claim_holder;
+	unsigned claim_count;
 };
 
 extern void blk_queue_init(request_queue*queue);
@@ -108,6 +112,9 @@ extern int submit_bio(bio*bio);
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
 extern int blk_flush(gendisk*disk);
+extern int blk_claim(gendisk*disk,void*holder);
+extern void blk_release(gendisk*disk,void*holder);
+extern bool blk_claimed(gendisk*disk);
 extern int add_disk(gendisk*disk);
 extern int blk_parse_mbr(gendisk*disk);
 extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);

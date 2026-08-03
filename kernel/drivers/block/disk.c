@@ -15,6 +15,7 @@ static int disk_open(file*fo,void*data){
 	gendisk*d=data;
 	if(unlikely(!fo||!d))RET(EINVAL);
 	if(unlikely((fo->flags&FILE_WRITE)&&d->read_only))RET(EROFS);
+	if(unlikely((fo->flags&FILE_WRITE)&&blk_claimed(d)))RET(EBUSY);
 	fo->private=d;
 	fo->pos=0;
 	return 0;
@@ -71,6 +72,7 @@ static int disk_read(file*fo,void*buff,size_t len,size_t*done){
 static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
 	gendisk*d=fo?fo->private:NULL;
 	if(unlikely(d&&d->read_only))RET(EROFS);
+	if(unlikely(d&&blk_claimed(d)))RET(EBUSY);
 	return disk_io(fo,(void*)buff,len,done,true);
 }
 
@@ -86,6 +88,7 @@ static int disk_ioctl(
 			setting=d->read_only;
 			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKROSET:
+			if(unlikely(blk_claimed(d)))RET(EBUSY);
 			if(mm_copy_from_user(mm,&setting,value,sizeof(setting))!=0)RET(EFAULT);
 			d->read_only=setting!=0;
 			return 0;
@@ -105,12 +108,19 @@ static int disk_close(file*fo){
 	return 0;
 }
 
+static int disk_sync(file*fo){
+	gendisk*d=fo?fo->private:NULL;
+	if(unlikely(!d))RET(EINVAL);
+	return blk_flush(d);
+}
+
 static const file_operations disk_fops={
 	.open=disk_open,
 	.close=disk_close,
 	.read=disk_read,
 	.write=disk_write,
 	.ioctl=disk_ioctl,
+	.sync=disk_sync,
 	.get_size=disk_get_size,
 };
 
@@ -118,6 +128,7 @@ int add_disk(gendisk*d){
 	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
 	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
 	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
+	if(!d->parent)spinlock_init(&d->claim_lock);
 	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
 	return devfs_register(d->name,FILE_BLOCK,d->dev,S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d);
 }
