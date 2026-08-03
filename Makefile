@@ -22,6 +22,7 @@ RANLIB         = $(CROSS_COMPILE)ranlib
 STRIP          = $(CROSS_COMPILE)strip
 LD             = $(CROSS_COMPILE)ld
 LINK          ?= linux
+LTO           ?= 1
 default-ldflags := $(LDFLAGS) -EL -z noexecstack
 default-cflags := $(CFLAGS) \
 	-std=gnu23 \
@@ -89,7 +90,9 @@ ifdef OPTIMIZE
 default-cflags += -O$(OPTIMIZE)
 default-cxxflags += -O$(OPTIMIZE)
 ifneq ($(OPTIMIZE),0)
+ifneq ($(LTO),0)
 default-ccflags += -flto
+endif
 endif
 else
 default-cflags += -O0
