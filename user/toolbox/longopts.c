@@ -69,8 +69,6 @@ static const long_option options[]={
 	FLAG("head","silent","-q"),
 	FLAG("head","verbose","-v"),
 	FLAG("head","zero-terminated","-z"),
-	VALUE("kill","list","-l"),
-	VALUE("kill","signal","-s"),
 	FLAG("killall","list","-l"),
 	FLAG("killall","ignore-case","-I"),
 	FLAG("killall","interactive","-i"),
@@ -105,6 +103,8 @@ static const long_option options[]={
 	FLAG("pstree","show-pids","-p"),
 	FLAG("pstree","show-pgids","-g"),
 	FLAG("pstree","show-parents","-s"),
+	FLAG("pstree","ascii","-A"),
+	FLAG("pstree","unicode","-U"),
 	FLAG("readlink","no-newline","-n"),
 	FLAG("readlink","canonicalize","-f"),
 	FLAG("readlink","canonicalize-existing","-e"),
@@ -134,9 +134,12 @@ static const long_option options[]={
 	FLAG("tac","before","-b"),
 	VALUE("tac","separator","-s"),
 	VALUE("tail","bytes","-c"),
+	FLAG("tail","follow","-f"),
 	VALUE("tail","lines","-n"),
+	VALUE("tail","pid","-P"),
 	FLAG("tail","quiet","-q"),
 	FLAG("tail","silent","-q"),
+	VALUE("tail","sleep-interval","-s"),
 	FLAG("tail","verbose","-v"),
 	FLAG("tail","zero-terminated","-z"),
 	FLAG("tee","append","-a"),
@@ -183,12 +186,15 @@ static const long_option options[]={
 static const long_option*find_option(
 	const char*applet,const char*name,size_t length
 ){
-	size_t i;
-	for(i=0;i<ARRAY_SIZE(options);i++)
-		if(!strcmp(options[i].applet,applet)&&
-		   strlen(options[i].name)==length&&
-		   !memcmp(options[i].name,name,length))return &options[i];
-	return NULL;
+	const long_option*match=NULL;
+	for(size_t i=0;i<ARRAY_SIZE(options);i++){
+		if(strcmp(options[i].applet,applet)||
+		   strncmp(options[i].name,name,length))continue;
+		if(strlen(options[i].name)==length)return &options[i];
+		if(match)return NULL;
+		match=&options[i];
+	}
+	return match;
 }
 
 static bool mktemp_tmpdir(

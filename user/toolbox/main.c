@@ -114,7 +114,8 @@ static bool help_requested(int argc,char**argv){
 static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
-		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"nohup")||
+		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
+		!strcmp(name,"nohup")||
 		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"printf")||
 		!strcmp(name,"setsid")||!strcmp(name,"pwd")||
 		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"test")||
@@ -131,7 +132,7 @@ static int dispatch(const char*name,int argc,char**argv){
 	if(owns_argument_boundary(name))return selected->fn(argc,argv);
 	if(help_requested(argc,argv)){
 		if(toolbox_print_help(selected->name)==0)return 0;
-		if(errno==ENOENT)error_msg("help is unavailable for '%s'",selected->name);
+		if(errno==ENOENT)error_msg("no help entry for '%s'",selected->name);
 		else perror_msg("standard output");
 		return 1;
 	}
