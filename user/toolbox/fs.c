@@ -110,6 +110,7 @@ int cat_main(int argc,char**argv){
 					case 's':options.squeeze_blank=true;break;
 					case 't':options.show_nonprinting=options.show_tabs=true;break;
 					case 'T':options.show_tabs=true;break;
+					case 'u':break;
 					case 'v':options.show_nonprinting=true;break;
 					default:error_msg("invalid option -- '%c'",arg[at]);status=1;goto out;
 				}
@@ -191,37 +192,147 @@ static int recursive_root_operand(const char*path){
 	return root;
 }
 
+typedef enum rm_interactive{
+	RM_INTERACTIVE_NEVER,
+	RM_INTERACTIVE_ONCE,
+	RM_INTERACTIVE_ALWAYS,
+}rm_interactive;
+
+typedef struct rm_options{
+	bool recursive,force,dir,verbose,preserve_root;
+	rm_interactive interactive;
+}rm_options;
+
+static bool rm_confirm(const char*prompt,const char*path){
+	char answer=0,ch,message[2200];
+	ssize_t length;
+	int message_length=snprintf(message,sizeof(message),"rm: %s '%s'? ",prompt,path);
+	if(message_length<0||(size_t)message_length>=sizeof(message)||
+	   full_write(2,message,(size_t)message_length)<0)return false;
+	for(;;){
+		length=read(0,&ch,1);
+		if(length<0&&errno==EINTR)continue;
+		if(length<=0||ch=='\n')break;
+		if(!answer)answer=ch;
+	}
+	return answer=='y'||answer=='Y';
+}
+
+static int rm_remove(const char*path,const rm_options*options,bool top){
+	struct stat st;
+	int fd,status=0;
+	char buf[1024],child[2048];
+	ssize_t length,offset;
+	if(lstat(path,&st)<0)return -1;
+	if(!S_ISDIR(st.st_mode)){
+		if(options->interactive==RM_INTERACTIVE_ALWAYS&&
+		   !rm_confirm("remove",path))return 0;
+		if(unlink(path)<0)return -1;
+		if(options->verbose&&printf("removed '%s'\n",path)<0)return -1;
+		return 0;
+	}
+	if(dot_operand(path)){errno=EINVAL;return -1;}
+	if(!options->recursive){
+		if(!options->dir){errno=EISDIR;return -1;}
+		if(options->interactive==RM_INTERACTIVE_ALWAYS&&
+		   !rm_confirm("remove directory",path))return 0;
+		if(rmdir(path)<0)return -1;
+		if(options->verbose&&printf("removed directory '%s'\n",path)<0)return -1;
+		return 0;
+	}
+	if(options->interactive==RM_INTERACTIVE_ALWAYS&&
+	   !rm_confirm("descend into directory",path))return 0;
+	(void)top;
+	fd=open(path,O_RDONLY|O_DIRECTORY);
+	if(fd<0)return -1;
+	while((length=getdents64(fd,buf,sizeof(buf)))>0)for(offset=0;offset<length;){
+		struct linux_dirent64*d=(void*)(buf+offset);
+		offset+=d->reclen;
+		if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
+		if(join_path(child,sizeof(child),path,d->name)<0){perror_msg(path);status=1;continue;}
+		if(rm_remove(child,options,false)<0){perror_msg(child);status=1;}
+	}
+	if(length<0){perror_msg(path);status=1;}
+	close(fd);
+	if(status){errno=EIO;return -1;}
+	if(options->interactive==RM_INTERACTIVE_ALWAYS&&
+	   !rm_confirm("remove directory",path))return 0;
+	if(rmdir(path)<0)return -1;
+	if(options->verbose&&printf("removed directory '%s'\n",path)<0)return -1;
+	return 0;
+}
+
 int rm_main(int argc,char**argv){
 	static const struct option long_options[]={
-		{"preserve-root",no_argument,NULL,1},
-		{"no-preserve-root",no_argument,NULL,2},
+		{"interactive",optional_argument,NULL,1},
+		{"preserve-root",no_argument,NULL,3},
+		{"no-preserve-root",no_argument,NULL,4},
+		{"dir",no_argument,NULL,'d'},
+		{"force",no_argument,NULL,'f'},
+		{"recursive",no_argument,NULL,'r'},
+		{"verbose",no_argument,NULL,'v'},
 		{NULL,0,NULL,0},
 	};
-	bool recursive=false,force=false,preserve_root=true;
-	int option,status=0;
+	rm_options options={.preserve_root=true};
+	bool*rejected=NULL;
+	int option,status=0,first;
 	optind=0;
-	while((option=getopt_long(argc,argv,"fRr",long_options,NULL))!=-1)switch(option){
-		case 'f':force=true;break;
-		case 'R':case 'r':recursive=true;break;
-		case 1:preserve_root=true;break;
-		case 2:preserve_root=false;break;
+	while((option=getopt_long(argc,argv,"dIfiRrv",long_options,NULL))!=-1)switch(option){
+		case 'd':options.dir=true;break;
+		case 'f':options.force=true;options.interactive=RM_INTERACTIVE_NEVER;break;
+		case 'i':options.force=false;options.interactive=RM_INTERACTIVE_ALWAYS;break;
+		case 'I':options.force=false;options.interactive=RM_INTERACTIVE_ONCE;break;
+		case 'R':case 'r':options.recursive=true;break;
+		case 'v':options.verbose=true;break;
+		case 1:
+			if(!optarg||!strcmp(optarg,"always")||!strcmp(optarg,"yes"))
+				options.force=false,options.interactive=RM_INTERACTIVE_ALWAYS;
+			else if(!strcmp(optarg,"once"))
+				options.force=false,options.interactive=RM_INTERACTIVE_ONCE;
+			else if(!strcmp(optarg,"never")||!strcmp(optarg,"no"))
+				options.interactive=RM_INTERACTIVE_NEVER;
+			else{error_msg("invalid interactive mode '%s'",optarg);return 1;}
+			break;
+		case 3:options.preserve_root=true;break;
+		case 4:options.preserve_root=false;break;
 		default:return 1;
 	}
-	if(optind==argc){if(force)return 0;error_msg("missing operand");return 1;}
-	for(;optind<argc;optind++){
-		if(recursive&&preserve_root){
-			int root=recursive_root_operand(argv[optind]);
-			if(root<0){perror_msg(argv[optind]);status=1;continue;}
-			if(root){
-				error_msg("refusing to remove '/' recursively");
-				status=1;
-				continue;
+	if(optind==argc){if(options.force)return 0;error_msg("missing operand");return 1;}
+	first=optind;
+	if(!(rejected=calloc((size_t)(argc-first),sizeof(*rejected)))){
+		perror_msg(NULL);return 1;
+	}
+	{
+		size_t accepted=0;
+		const char*prompt_path=NULL;
+		for(int i=first;i<argc;i++){
+			if(dot_operand(argv[i])){
+				error_msg("refusing to remove '.' or '..' directory: skipping '%s'",argv[i]);
+				rejected[i-first]=true;status=1;continue;
 			}
+			if(options.recursive&&options.preserve_root){
+				int root=recursive_root_operand(argv[i]);
+				if(root<0){perror_msg(argv[i]);rejected[i-first]=true;status=1;continue;}
+				if(root){
+					error_msg("refusing to remove '/' recursively");
+					rejected[i-first]=true;status=1;continue;
+				}
+			}
+			if(!prompt_path)prompt_path=argv[i];
+			accepted++;
 		}
-		if(remove_tree(argv[optind],recursive)==0)continue;
-		if(force&&errno==ENOENT)continue;
+		if(options.interactive==RM_INTERACTIVE_ONCE&&accepted&&
+		   (accepted>3||options.recursive)&&!rm_confirm("remove all arguments",prompt_path)){
+			free(rejected);return status;
+		}
+	}
+	for(;optind<argc;optind++){
+		if(rejected[optind-first])continue;
+		if(rm_remove(argv[optind],&options,true)==0)continue;
+		if(options.force&&errno==ENOENT)continue;
 		perror_msg(argv[optind]);status=1;
 	}
+	free(rejected);
 	return status;
 }
 
@@ -233,7 +344,7 @@ int touch_main(int argc,char**argv){
 		if(option_end(argv[i])){i++;break;}
 		for(j=1;argv[i][j];j++){
 			if(argv[i][j]=='c')no_create=true;
-			else if(argv[i][j]!='a'&&argv[i][j]!='m'){
+			else{
 				error_msg("invalid option -- '%c'",argv[i][j]);return 1;
 			}
 		}
