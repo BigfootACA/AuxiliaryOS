@@ -13,6 +13,7 @@
 #include"fs.h"
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
+#include<kernel/fat.h>
 
 static size_t passed=0,failed=0;
 
@@ -937,6 +938,7 @@ void fs_self_test(void){
 	test_tmpfs_large_dir();
 	test_special_nodes();
 	test_initramfs();
+	check(fat_selftest()==0,"FAT12/FAT16/FAT32 image regressions");
 	filesystem_dump_mounts();
 	log_info(
 		"=== filesystem self test done: %"FMT_S" passed, %"FMT_S" failed ===",

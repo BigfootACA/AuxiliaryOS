@@ -1,0 +1,251 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * VFS integration for FAT12/FAT16/FAT32
+ */
+
+#include"fat.h"
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+
+static fat_node*open_node_locked(fat_node*dir,const fat_dirent*de){
+	fat_node*node=fat_node_get_locked(dir->sb,de);
+	if(node&&node->parent_cluster!=de->parent_cluster)
+		node->parent_cluster=de->parent_cluster;
+	return node;
+}
+
+static int fat_open_cb(file*parent,file**out,const char*name,file_flag flag){
+	fat_super*sb=fat_file_super(parent);
+	fat_node*dir=fat_file_node(parent),*node=NULL;
+	fat_dirent de;
+	file*fo=NULL;
+	int r;
+	(void)flag;
+	if(unlikely(!parent||!out||!name||!sb||!dir))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely((r=fat_dir_find(dir,name,&de))!=0))goto done;
+	if((has_bit(de.attr,FAT_ATTR_DIRECTORY)||de.size)&&
+	   unlikely(!fat_cluster_valid(sb,de.start))){r=EIO;sb->read_only=true;goto done;}
+	if(unlikely(!(node=open_node_locked(dir,&de)))){r=ENOMEM;goto done;}
+	if(unlikely(!(fo=file_new_child(parent,de.name,node->directory)))){r=ENOMEM;goto done;}
+	fat_attach(fo,node);
+	*out=fo;
+	r=0;
+done:
+	if(node)fat_node_unref_locked(node);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+	fat_super*sb=fat_file_super(parent);
+	fat_node*dir=fat_file_node(parent),*node=NULL;
+	fat_dirent de,found;
+	file*fo=NULL;
+	bool directory=has_bit(flag,FILE_DIR);
+	int r;
+	(void)mode;
+	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely(dir->unlinked)){r=ENOENT;goto done;}
+	/* Repeat the existence check while serialized with the actual creation. */
+	if(fat_dir_find(dir,name,&found)==0){r=EEXIST;goto done;}
+	if(unlikely((r=fat_dir_create(dir,name,directory,&de))!=0))goto done;
+	if(unlikely(!(node=open_node_locked(dir,&de)))){
+		fat_dir_delete(dir,&de);
+		if(de.start)fat_chain_free(sb,de.start);
+		r=ENOMEM;
+		goto done;
+	}
+	if(unlikely(!(fo=file_new_child(parent,name,directory?FILE_FOLDER:FILE_NORMAL)))){
+		fat_dir_delete(dir,&de);
+		node->unlinked=true;
+		r=ENOMEM;
+		goto done;
+	}
+	fat_attach(fo,node);
+	*out=fo;
+	r=0;
+done:
+	if(node)fat_node_unref_locked(node);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int fat_close_cb(file*fo){
+	fat_super*sb=fat_file_super(fo);
+	fat_node*node=fat_file_node(fo);
+	if(unlikely(!fo))RET(EINVAL);
+	fo->userdata=NULL;
+	if(!node)return 0;
+	if(sb)mutex_lock(&sb->lock);
+	fat_node_unref_locked(node);
+	if(sb)mutex_unlock(&sb->lock);
+	return 0;
+}
+
+static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len){
+	fat_super*sb=fat_file_super(fo);
+	fat_node*dir=fat_file_node(fo);
+	fat_dirent de;
+	int r;
+	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	r=fat_dir_nth(dir,index,&de);
+	if(!r)strlcpy(name,de.name,len);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static void node_dirent(fat_node*node,fat_dirent*de){
+	memzero(de,sizeof(*de));
+	de->attr=node->attr,de->start=node->start,de->size=node->size;
+	de->parent_cluster=node->parent_cluster,de->index=node->dir_index;
+	de->lfn_count=node->lfn_count;
+}
+
+static void fake_parent(fat_node*node,fat_node*parent){
+	memzero(parent,sizeof(*parent));
+	parent->sb=node->sb,parent->directory=true,parent->start=node->parent_cluster;
+	if(!node->parent_cluster&&node->sb->kind!=FAT_KIND_32)parent->root=true;
+}
+
+static int fat_remove_cb(file*fo){
+	fat_super*sb=fat_file_super(fo);
+	fat_node*node=fat_file_node(fo),parent;
+	fat_dirent de;
+	int r;
+	if(unlikely(!fo||!sb||!node||node->root))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely(node->unlinked)){r=ENOENT;goto out;}
+	if(unlikely(sb->read_only)){r=EROFS;goto out;}
+	if(node->directory&&unlikely((r=fat_dir_empty(node))!=0))goto out;
+	fake_parent(node,&parent),node_dirent(node,&de);
+	if(unlikely((r=fat_dir_delete(&parent,&de))!=0)){
+		sb->read_only=true;
+		goto out;
+	}
+	node->unlinked=true;
+	r=0;
+out:
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int directory_cycle(fat_node*node,fat_node*target){
+	fat_super*sb=node->sb;
+	fat_node cur;
+	uint8_t raw[32];
+	uint32_t cluster;
+	unsigned walked=0;
+	int r;
+	if(!node->directory)return 0;
+	if(target==node||target->start==node->start)RET(EINVAL);
+	cur=*target;
+	while(!cur.root){
+		if(unlikely(++walked>sb->data_clusters))RET(ELOOP);
+		if(unlikely((r=fat_dir_slot_read(sb,&cur,1,raw))!=0))RET(r);
+		cluster=((uint32_t)fat_get_le16(raw+20)<<16)|fat_get_le16(raw+26);
+		if(!cluster)return 0;
+		if(cluster==node->start)RET(EINVAL);
+		if(unlikely(!fat_cluster_valid(sb,cluster)))RET(EIO);
+		memzero(&cur,sizeof(cur));
+		cur.sb=sb,cur.directory=true,cur.start=cluster;
+		if(cluster==sb->root_cluster&&sb->kind==FAT_KIND_32)cur.root=true;
+	}
+	return 0;
+}
+
+static int snapshot_entry(fat_node*dir,const fat_dirent*de,uint8_t slots[21][32],uint8_t*count){
+	uint32_t first=de->index-de->lfn_count,i;
+	int r;
+	*count=(uint8_t)(de->lfn_count+1);
+	for(i=0;i<*count;i++)if(unlikely((r=fat_dir_slot_read(dir->sb,dir,first+i,slots[i]))!=0))RET(r);
+	return 0;
+}
+
+static void restore_entry(fat_node*dir,const fat_dirent*de,uint8_t slots[21][32],uint8_t count){
+	uint32_t first=de->index-de->lfn_count,i;
+	/* Long entries first and the short entry last, matching normal commit order. */
+	for(i=0;i+1<count;i++)fat_dir_slot_write(dir->sb,dir,first+i,slots[i]);
+	if(count)fat_dir_slot_write(dir->sb,dir,first+count-1,slots[count-1]);
+}
+
+static int fat_rename_cb(file*fo,file*folder,const char*name){
+	fat_super*sb=fat_file_super(fo);
+	fat_node*node=fat_file_node(fo),*dir=fat_file_node(folder),*victim=NULL;
+	fat_dirent existing;
+	uint8_t saved[21][32],saved_count=0;
+	bool deleted=false;
+	int r;
+	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely(sb->read_only)){r=EROFS;goto out;}
+	if(unlikely(node->unlinked||dir->unlinked)){r=ENOENT;goto out;}
+	if(unlikely((r=directory_cycle(node,dir))!=0))goto out;
+	r=fat_dir_find(dir,name,&existing);
+	if(!r&&existing.parent_cluster==node->parent_cluster&&existing.index==node->dir_index){
+		if(!strcmp(existing.name,name)){r=0;goto success;}
+		/* Case-only rename is handled by publishing a new LFN before deletion. */
+	}else if(!r){
+		if(unlikely(!(victim=open_node_locked(dir,&existing)))){r=ENOMEM;goto out;}
+		if(victim->directory!=node->directory){r=victim->directory?EISDIR:ENOTDIR;goto out;}
+		if(victim->directory&&unlikely((r=fat_dir_empty(victim))!=0))goto out;
+		if(unlikely((r=snapshot_entry(dir,&existing,saved,&saved_count))!=0))goto out;
+		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto out;
+		deleted=true;
+	}else if(r!=ENOENT)goto out;
+	r=fat_dir_relocate(node,dir,name);
+	if(unlikely(r)){
+		if(deleted)restore_entry(dir,&existing,saved,saved_count);
+		goto out;
+	}
+	if(victim)victim->unlinked=true;
+success:
+	strlcpy(fo->name,name,sizeof(fo->name));
+	r=0;
+out:
+	if(victim)fat_node_unref_locked(victim);
+	if((r==EIO||r==ELOOP)&&sb)sb->read_only=true;
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int fat_move_cb(file*fo,file*folder){
+	if(unlikely(!fo))RET(EINVAL);
+	return fat_rename_cb(fo,folder,fo->name);
+}
+
+static int fat_sync_cb(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	int r;
+	if(unlikely(!sb))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
+	r=fat_fsinfo_sync(sb);
+	if(!r)r=blk_flush(sb->disk);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+fs_driver fat_driver={
+	.name="fat",
+	.sign=0,
+	.fs_mount=fat_super_mount,
+	.fs_umount=fat_super_umount,
+	.fs_sync=fat_sync_cb,
+	.fs_open=fat_open_cb,
+	.fs_create=fat_create_cb,
+	.fs_close=fat_close_cb,
+	.fs_remove=fat_remove_cb,
+	.fs_move=fat_move_cb,
+	.fs_rename=fat_rename_cb,
+	.fs_read=fat_file_read,
+	.fs_write=fat_file_write,
+	.fs_readdir=fat_readdir_cb,
+	.fs_truncate=fat_file_truncate,
+	.fs_get_size=fat_file_get_size,
+};
+REGISTER_FILESYSTEM_DRIVER(fat_driver);
