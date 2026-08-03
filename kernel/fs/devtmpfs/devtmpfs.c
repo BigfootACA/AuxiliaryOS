@@ -200,7 +200,6 @@ int devtmpfs_init(void){
 	devfs_entry**entries=NULL;
 	list_ext*l;
 	if(dev_root)return 0;
-	if(unlikely((r=devtmpfs_driver_init())!=0&&r!=EEXIST))RET(r);
 	if(unlikely((r=file_open(NULL,&at,"/dev",FILE_READ))!=0))RET(r);
 	if(unlikely(at->type!=FILE_FOLDER)){
 		file_unref(at);

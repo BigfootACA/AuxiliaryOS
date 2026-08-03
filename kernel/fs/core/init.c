@@ -9,6 +9,8 @@
  */
 
 #include"fs.h"
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
 
 /*
  * The root starts life as a bare folder with no filesystem behind it, so
@@ -19,6 +21,8 @@
 static file*fs_root=NULL;
 
 void filesystem_init(void){
+	fs_driver*drv;
+	int r;
 	if(unlikely(fs_root))return;
 	fs_root=file_new();
 	PANIC_IF(!fs_root,"cannot initialize filesystem");
@@ -26,6 +30,11 @@ void filesystem_init(void){
 	fs_root->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
 	fs_root->flags=FILE_ROX;
 	fs_root->name[0]=0;
+	FOREACH_INITDATA(INITDATA_FILESYSTEM,l){
+		if(unlikely(!(drv=l.data->value)))continue;
+		r=fs_driver_register(drv);
+		PANIC_IF(r&&r!=EEXIST,"register filesystem %s failed: %s",drv->name,strerror(r));
+	}
 	log_info("Initialized filesystem");
 }
 

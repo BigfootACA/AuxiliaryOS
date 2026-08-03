@@ -290,9 +290,6 @@ void kernel_main(void){
 	// initialize filesystem
 	filesystem_init();
 
-	// register the filesystem drivers
-	tmpfs_init();
-
 	// and the console pseudo filesystem, which backs descriptors 0, 1 and 2
 	console_file_init();
 

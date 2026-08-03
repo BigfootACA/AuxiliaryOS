@@ -34,6 +34,8 @@
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
 #include<kernel/spinlock.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
 #include<kernel/page.h>
 #include<kernel/filesystem.h>
 
@@ -725,10 +727,5 @@ static fs_driver devtmpfs_driver={
 	.fs_map=tmpfs_map,
 };
 
-int tmpfs_init(void){
-	return fs_driver_register(&tmpfs_driver);
-}
-
-int devtmpfs_driver_init(void){
-	return fs_driver_register(&devtmpfs_driver);
-}
+REGISTER_FILESYSTEM_DRIVER(tmpfs_driver);
+REGISTER_FILESYSTEM_DRIVER(devtmpfs_driver);

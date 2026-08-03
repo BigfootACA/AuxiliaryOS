@@ -30,6 +30,8 @@
 #include<kernel/log.h>
 #include<kernel/kernel.h>
 #include<kernel/memory.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
 #include<kernel/filesystem.h>
 
 // objects embedded by kernel/fs/kifs/builtin.S
@@ -327,12 +329,12 @@ static fs_driver kifs_driver={
 	.fs_get_size=kifs_get_size,
 	.fs_map=kifs_map,
 };
+REGISTER_FILESYSTEM_DRIVER(kifs_driver);
 
 int kifs_init(void){
 	int r;
 	file*root;
 	const kifs_node*node;
-	if(unlikely((r=fs_driver_register(&kifs_driver))!=0))RET(r);
 	if(unlikely(!(root=filesystem_get_root())))RET(ENOENT);
 	if(unlikely((r=filesystem_mount(root,"kifs","kifs",NULL,NULL))!=0))RET(r);
 	/*
