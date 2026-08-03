@@ -40,12 +40,21 @@ const toolbox_help toolbox_help_b[]={
 		"The default is 10 lines. Counts accept b, kB, K, MB, M, and larger decimal\n"
 		"or binary suffixes. With no FILE, or FILE -, read standard input."
 	},{
-		"kill","[-s SIGNAL | -SIGNAL] PID...\n"
-		"       kill -l [SIGNAL]",
+		"kill","[OPTION]... PID...\n"
+		"       kill -l [SIGNAL]\n"
+		"       kill -L\n"
+		"       kill -p PID...",
 		"Send a signal to one or more processes.",
+		"  -SIGNAL                     same as -s SIGNAL\n"
 		"  -s, --signal=SIGNAL         send SIGNAL instead of TERM\n"
-		"  -l, --list[=SIGNAL]         list or convert signal names and numbers\n",
-		"SIGNAL may be a name or number; names may have an uppercase SIG prefix."
+		"  -l, --list[=SIGNAL]         list or convert signal names and numbers\n"
+		"  -L, --table                 list signal names and numbers\n"
+		"  -p, --pid                   print process IDs without signaling\n"
+		"  -h                          display this help and exit\n"
+		"      --verbose               report each successful signal\n",
+		"SIGNAL may be a name, number, RTMIN+N, or RTMAX-N, with an optional SIG "
+		"prefix. With -l, a hexadecimal value is treated as a signal mask. Options "
+		"may appear before or after PID operands."
 	},{
 		"killall","[OPTION]... NAME...",
 		"Send a signal to processes selected by task name.",
@@ -56,9 +65,12 @@ const toolbox_help toolbox_help_b[]={
 		"  -SIGNAL                     select a signal by name or number\n"
 		"  -l, --list                  list known signal names\n"
 		"  -q, --quiet                 suppress no-process diagnostics\n"
-		"  -v, --verbose               report each successful signal\n",
-		"NAME matches a complete task name. Quiet mode does not change a no-match "
-		"failure."
+		"  -r, --regexp                treat NAME as an extended regular expression\n"
+		"  -v, --verbose               report each successful signal\n"
+		"  -w, --wait                  wait for signaled tasks to terminate\n",
+		"NAME matches a complete task name unless --regexp is used. Options may "
+		"appear before or after NAME; -- treats every remaining argument as a name.\n"
+		"Quiet mode does not change a no-match failure."
 	},{
 		"ln","-s [OPTION]... TARGET LINK_NAME\n"
 		"       ln -s [OPTION]... TARGET\n"
@@ -70,8 +82,9 @@ const toolbox_help toolbox_help_b[]={
 		"With one TARGET, create a link to it in the current directory using its "
 		"base name."
 	},{
-		"login","[USER]",
-		"Start a login session.",NULL,
+		"login","[-p] [--] [USER]",
+		"Start a login session.",
+		"  -p, --preserve-environment  preserve variables not reset by login\n",
 		"If USER is omitted, prompt for it. Only /etc/passwd entries with an empty\n"
 		"password field are accepted."
 	},{
@@ -80,21 +93,22 @@ const toolbox_help toolbox_help_b[]={
 		"  -a, --all                   do not ignore entries starting with .\n"
 		"  -A, --almost-all            do not list implied . and ..\n"
 		"  -d, --directory             list directories themselves, not their contents\n"
-		"  -F, --classify[=WHEN]       append file type indicators WHEN\n"
+		"  -F, --classify[=WHEN]       append an indicator (one of */=>@|) WHEN\n"
 		"  -l                          use a long listing format\n"
 		"  -C                          list entries by columns\n"
 		"  -x                          list entries by lines instead of by columns\n"
 		"  -1                          list one file per line\n"
-		"  -w WIDTH                    set output width; 0 means no limit\n"
+		"  -w WIDTH                    set column output width; 0 means no limit\n"
 		"      --width=WIDTH           same as -w WIDTH\n"
 		"      --format=FORMAT         select the output format\n",
-		"Directory entries are sorted alphabetically. WHEN is always (the default), auto, or\n"
+		"Directory entries are sorted by name. WHEN is always (the default), auto, or\n"
 		"never. Indicators are / for directories, @ for symbolic links, | for FIFOs,\n"
 		"= for sockets, and * for executable files.\n\n"
 		"FORMAT may be single-column (-1), vertical (-C), horizontal or across (-x),\n"
-		"and long or verbose (-l). Output width defaults to COLUMNS, then the terminal\n"
-		"width, then 80 columns. Options may appear before or after FILE operands.\n\n"
-		"Exit status is 0 on success and 1 if any file or directory cannot be listed."
+		"and long or verbose (-l); the default is vertical. Output width defaults to\n"
+		"COLUMNS, then the terminal width, then 80 columns. Options may appear before\n"
+		"or after FILE operands. -- ends option processing for dash-leading names.\n\n"
+		"Exit status is 0 on success and 1 if an error occurs."
 	},{
 		"mkdir","[OPTION]... DIRECTORY...",
 		"Create directories.",
@@ -129,7 +143,9 @@ const toolbox_help toolbox_help_b[]={
 		"       mv [OPTION]... SOURCE... DIRECTORY",
 		"Move or rename files.",
 		"  -f, --force                 remove the destination when necessary\n",
-		"Cross-filesystem moves recursively copy and then remove the source."
+		"Cross-filesystem moves replace non-directory destinations and empty\n"
+		"directories, but do not merge into nonempty directories. The source is\n"
+		"removed only after the complete copy succeeds."
 	},{
 		"nl","[OPTION]... [FILE]...",
 		"Number input lines.",
@@ -161,18 +177,22 @@ const toolbox_help toolbox_help_b[]={
 		"Find process IDs by exact task name.",
 		"  -s, --single-shot           print only one matching process ID\n"
 		"  -q, --quiet                 print nothing; report matches by status\n"
-		"  -o, --omit-pid=PID          omit PID; may repeat; PID may be %PPID\n"
+		"  -o, --omit-pid=PID[,PID...] omit PIDs; may repeat; PID may be %PPID\n"
 		"  -S, --separator=STRING      separate process IDs with STRING\n",
-		"Matching process IDs are printed from highest to lowest; pidof omits itself."
+		"Matching process IDs are printed from highest to lowest; pidof omits itself.\n"
+		"Options may appear before or after NAME; -- treats every remaining argument "
+		"as a name."
 	},{
 		"printf","FORMAT [ARGUMENT]...\n"
 		"       printf -- FORMAT [ARGUMENT]...",
 		"Format and print arguments.",NULL,
-		"Conversions are %b, %c, %d, %i, %o, %u, %x, %X, %s, and %%. Flags #, 0,\n"
-		"-, space, and + plus decimal width and precision are supported.\n"
+		"Conversions are %b, %c, %d, %i, %o, %q, %u, %x, %X, %s, and %%. Flags #,\n"
+		"0, -, space, and + plus decimal or argument-supplied width and precision are\n"
+		"supported for the corresponding C conversions.\n"
 		"Escapes include \\\" (double quote), \\\\ (backslash), \\a, \\b, \\c, \\e, \\E,\n"
 		"\\f, \\n, \\r, \\t, and \\v.\n"
-		"FORMAT accepts \\OOO and \\xHH; %b accepts \\0OOO and \\xHH. \\c stops\n"
+		"FORMAT accepts \\OOO, \\xHH, \\uHHHH, and \\UHHHHHHHH; %b accepts \\0OOO\n"
+		"and the hexadecimal and Unicode escapes. \\c stops\n"
 		"all output. FORMAT repeats while arguments remain."
 	},{
 		"printenv","[NAME]...",
@@ -181,10 +201,20 @@ const toolbox_help toolbox_help_b[]={
 		"With no NAME, print all NAME=VALUE entries. Otherwise print each requested\n"
 		"value and return failure if any variable is unset."
 	},{
-		"ps","[-f | -ef]",
+		"ps","[OPTION]...",
 		"Report process status.",
-		"  -f, --full                  show PID, PPID, user, state, and command\n"
-		"  -ef                         same as -f\n",
-		"Default output shows PID, user, CPU time, and command."
+		"  -A, -e                      select all processes\n"
+		"  -C, --command=NAME[,NAME...] select command names\n"
+		"  -g, --group=PGID[,PGID...] select process groups\n"
+		"  -p, --pid=PID[,PID...]      select process IDs\n"
+		"  -s, --sid=SID[,SID...]      select session IDs\n"
+		"      --ppid=PID[,PID...]     select parent process IDs\n"
+		"  -f, --full                  show PID, PPID, state, and command\n"
+		"  -j                          show PID, PGID, SID, state, and command\n"
+		"  -o, --format=FIELDS         select output fields\n"
+		"      --sort=[+|-]FIELD       sort by FIELD\n"
+		"      --no-headers            omit the header line\n",
+		"FIELDS is a comma- or space-separated list of pid, ppid, pgid, sid, stat,\n"
+		"and comm. Selection lists are combined; default output is PID, STAT, COMMAND."
 	},{0},
 };

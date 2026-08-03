@@ -7,11 +7,13 @@
 
 const toolbox_help toolbox_help_c[]={
 	{
-		"pstree","[-gps] [PID|root]",
+		"pstree","[-AgpsU] [PID|root]",
 		"Display processes as a tree.",
+		"  -A, --ascii               use ASCII line drawing characters\n"
 		"  -g, --show-pgids          show PID and process group ID\n"
 		"  -p, --show-pids           show PIDs after process names\n"
-		"  -s, --show-parents        show the parent chain of the selected PID\n",
+		"  -s, --show-parents        show the parent chain of the selected PID\n"
+		"  -U, --unicode             use UTF-8 line drawing characters\n",
 		"PID defaults to 1. The literal operand root displays every process tree."
 	},{
 		"pwd","[OPTION]...","Print the current working directory.",
@@ -110,6 +112,7 @@ const toolbox_help toolbox_help_c[]={
 		"strings","[OPTION]... [FILE]...",
 		"Print printable byte strings in files.",
 		"  -a, --all                 scan the entire file\n"
+		"  -e, --encoding CODE       select s/S 7/8-bit, b/l 16-bit, or B/L 32-bit\n"
 		"  -f, --print-file-name     prefix each string with its file name\n"
 		"  -n, --bytes LENGTH        require at least LENGTH bytes; default is 4\n"
 		"  -o                        print offsets in octal\n"
@@ -129,10 +132,13 @@ const toolbox_help toolbox_help_c[]={
 		"tail","[-NUM | -c N|--bytes N | -n N|--lines N] [FILE]...",
 		"Print the last part of files.",
 		"  -c, --bytes N            output the last N bytes\n"
+		"  -f, --follow             output appended data as each file grows\n"
 		"  -n, --lines N            output the last N lines; default is 10\n"
+		"      --pid PID            with -f, exit after all selected PIDs die\n"
 		"  -NUM                     output the last NUM lines\n"
 		"  -q, --quiet, --silent    never print file headers\n"
 		"  -v, --verbose            always print file headers\n"
+		"  -s, --sleep-interval N   sleep N seconds between follow checks\n"
 		"  -z, --zero-terminated    use NUL as the line delimiter\n",
 		"A count written as +N starts at byte or line N. With no FILE, or when "
 		"FILE is -, read standard input. Counts accept decimal and binary suffixes."

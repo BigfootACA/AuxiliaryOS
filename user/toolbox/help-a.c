@@ -152,14 +152,15 @@ const toolbox_help toolbox_help_a[]={
 		"getty","[-i] [-n] [-w] [-f ISSUE] [-l LOGIN] BAUD TTY [TERM]",
 		"Open and initialize a terminal line.",
 		"  -f, --issue-file=ISSUE   use ISSUE instead of /etc/issue\n"
+		"  -h, --flow-control       enable RTS/CTS hardware flow control\n"
 		"  -i, --noissue            do not display an issue file\n"
 		"  -l, --login-program=LOGIN\n"
 		"                           use LOGIN instead of /bin/login\n"
+		"  -L, --local-line         force a local line without modem control\n"
 		"  -n, --no-prompt          do not prompt for a login name\n"
 		"  -w, --wait-cr            wait for input before displaying the issue\n",
 		"BAUD is a comma-separated decimal list.\n"
 		"A bare TTY name is opened below /dev, a path is used verbatim, and - uses\n"
-		"the current terminal.  TERM defaults to linux.  Short options cannot be\n"
-		"combined in one argument."
+		"the current terminal. TERM defaults to linux. Options may appear anywhere."
 	},{0},
 };
