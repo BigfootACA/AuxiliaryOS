@@ -3013,6 +3013,39 @@ static void test_toolbox_copy_safety(void){
 	);
 }
 
+static void test_toolbox_copy_devices(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-copy-dev; mkdir -p /tmp/tbox-copy-dev || exit 1; "
+		"cp -R /dev/ktest-zero-dev /tmp/tbox-copy-dev/zero || exit 2; "
+		"stat -c '%F %t:%T' /dev/ktest-zero-dev > /tmp/tbox-copy-dev/zero.source; "
+		"stat -c '%F %t:%T' /tmp/tbox-copy-dev/zero > /tmp/tbox-copy-dev/zero.copy; "
+		"cmp -s /tmp/tbox-copy-dev/zero.source /tmp/tbox-copy-dev/zero.copy || exit 3; "
+		"cp -R /dev/ktest-block /tmp/tbox-copy-dev/block || exit 4; "
+		"stat -c '%F %t:%T' /dev/ktest-block > /tmp/tbox-copy-dev/block.source; "
+		"stat -c '%F %t:%T' /tmp/tbox-copy-dev/block > /tmp/tbox-copy-dev/block.copy; "
+		"cmp -s /tmp/tbox-copy-dev/block.source /tmp/tbox-copy-dev/block.copy || exit 5";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-dev",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the copy-device regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"recursive cp preserves character and block device identities");
+	if(n==pid&&status!=0)printf(
+		"copy-device script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_printf_output(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-printf; mkdir -p /tmp/tbox-printf || exit 1; "
@@ -4480,6 +4513,7 @@ int main(int argc,char**argv){
 	test_toolbox_crc32_streaming();
 	test_toolbox_base64_validation();
 	test_toolbox_copy_safety();
+	test_toolbox_copy_devices();
 	test_toolbox_printf_output();
 	test_toolbox_wrapper_arguments();
 	test_toolbox_stat_options();

@@ -78,6 +78,13 @@ static int copy_link(const char*src,const char*dst,bool force){
 	return symlink(target,dst);
 }
 
+static int copy_device(const char*dst,const struct stat*st,bool force){
+	mode_t mode=st->st_mode&(S_IFMT|07777);
+	if(mknod(dst,mode,st->st_rdev)==0)return 0;
+	if(force&&unlink(dst)==0)return mknod(dst,mode,st->st_rdev);
+	return -1;
+}
+
 static int copy_node(const char*src,const char*dst,bool recursive,bool force);
 
 static int copy_directory(const char*src,const char*dst,bool force,mode_t mode){
@@ -122,6 +129,9 @@ static int copy_node(const char*src,const char*dst,bool recursive,bool force){
 		if(destination_below_directory(src,dst))return -1;
 		return copy_directory(src,dst,force,st.st_mode);
 	}
+	if(recursive&&(S_ISCHR(st.st_mode)||S_ISBLK(st.st_mode)))
+		return copy_device(dst,&st,force);
+	if(recursive&&!S_ISREG(st.st_mode)){errno=EOPNOTSUPP;return -1;}
 	return copy_regular(src,dst,force);
 }
 
