@@ -109,6 +109,7 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 	char c=raw[++*offset];
 	if(!c){
 		append(out,"$",1);
+		(*offset)--;
 		return;
 	}
 	if(c=='?')append_number(out,sh_last_status);
@@ -140,7 +141,7 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 		append(out,value,strlen(value));
 	}else{
 		append(out,"$",1);
-		append(out,&c,1);
+		(*offset)--;
 	}
 }
 
@@ -160,7 +161,7 @@ char*sh_expand_word(const char*raw){
 			else append(&out,&c,1);
 			continue;
 		}
-		if(c=='\''){
+		if(c=='\''&&!quote){
 			quote=c;
 			continue;
 		}
