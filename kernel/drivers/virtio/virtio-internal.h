@@ -97,4 +97,6 @@ static inline struct virtio_split_queue*virtio_split(virtio_queue*vq){
 	return vq?(struct virtio_split_queue*)vq->priv:NULL;
 }
 
+extern int virtio_pci_selftest(void);
+
 #endif

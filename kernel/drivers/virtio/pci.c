@@ -23,6 +23,8 @@
 #include<kernel/virtio.h>
 
 #define PCI_CAP_ID_VNDR             0x09
+#define VIRTIO_PCI_TRANSITIONAL_MIN 0x1000
+#define VIRTIO_PCI_TRANSITIONAL_MAX 0x103f
 #define VIRTIO_PCI_DEVICE_MIN       0x1040
 #define VIRTIO_PCI_DEVICE_MAX       0x107f
 #define VIRTIO_PCI_CAP_COMMON_CFG   1
@@ -57,6 +59,19 @@ struct virtio_pci{
 	uint32_t notify_multiplier;
 	int irq;
 };
+
+static int vp_device_type(const pci_dev*pdev,uint32_t*type){
+	if(unlikely(!pdev||!type))RET(EINVAL);
+	if(pdev->device>=VIRTIO_PCI_TRANSITIONAL_MIN&&
+	   pdev->device<=VIRTIO_PCI_TRANSITIONAL_MAX)
+		*type=pdev->subsystem_device;
+	else if(pdev->device>=VIRTIO_PCI_DEVICE_MIN&&
+	        pdev->device<=VIRTIO_PCI_DEVICE_MAX)
+		*type=pdev->device-VIRTIO_PCI_DEVICE_MIN;
+	else RET(ENODEV);
+	if(*type==VIRTIO_ID_NONE)RET(ENODEV);
+	return 0;
+}
 
 static int region_from_cap(
 	pci_dev*pdev,unsigned cap,uint8_t length,struct virtio_pci_region*region
@@ -111,8 +126,8 @@ static int parse_capabilities(struct virtio_pci*vp){
 	if(!vp->common.base||vp->common.length<COMMON_SIZE||
 		!vp->notify.base||vp->notify.length<2||
 		!vp->isr.base||vp->isr.length<1){
-		log_debug("virtio-pci: missing regions common=%p notify=%p isr=%p",
-			vp->common.base,vp->notify.base,vp->isr.base);
+		log_debug("%s: missing regions common=%p notify=%p isr=%p",
+			vp->pdev->name,vp->common.base,vp->notify.base,vp->isr.base);
 		RET(ENODEV);
 	}
 	return 0;
@@ -242,16 +257,14 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	uint32_t type;
 	int count,r;
 	(void)id;
-	if(pdev->device<VIRTIO_PCI_DEVICE_MIN||pdev->device>VIRTIO_PCI_DEVICE_MAX)
-		RET(ENODEV);
-	type=pdev->device-VIRTIO_PCI_DEVICE_MIN;
-	if(type==VIRTIO_ID_NONE)RET(ENODEV);
+	CHKRET(vp_device_type(pdev,&type));
 	if(unlikely(!(vp=zalloc(sizeof(*vp)))))RET(ENOMEM);
 	vp->pdev=pdev,vp->irq=-1;
 	if((r=pci_enable_device(pdev))!=0)goto fail;
 	pci_set_master(pdev);
 	if((r=parse_capabilities(vp))!=0){
-		log_warn("virtio-pci: %s capability parse failed: %s",pdev->name,strerror(r));
+		if(r!=ENODEV)
+			log_warn("virtio-pci: %s capability parse failed: %s",pdev->name,strerror(r));
 		goto disable;
 	}
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
@@ -278,6 +291,29 @@ disable:
 fail:
 	free(vp);
 	return r;
+}
+
+int virtio_pci_selftest(void){
+	pci_dev pdev={0};
+	uint32_t type=UINT32_MAX;
+	int failed=0;
+	#define check(c) do{if(!(c)){failed++;log_error("FAIL: %s",#c);}}while(0)
+	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN,pdev.subsystem_device=1;
+	check(vp_device_type(&pdev,&type)==0&&type==1);
+	pdev.device=VIRTIO_PCI_TRANSITIONAL_MAX,pdev.subsystem_device=2,type=UINT32_MAX;
+	check(vp_device_type(&pdev,&type)==0&&type==2);
+	pdev.device=VIRTIO_PCI_DEVICE_MIN+2,pdev.subsystem_device=9,type=UINT32_MAX;
+	check(vp_device_type(&pdev,&type)==0&&type==2);
+	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN,pdev.subsystem_device=VIRTIO_ID_NONE;
+	check(vp_device_type(&pdev,&type)==ENODEV);
+	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN-1;
+	check(vp_device_type(&pdev,&type)==ENODEV);
+	pdev.device=VIRTIO_PCI_DEVICE_MAX+1;
+	check(vp_device_type(&pdev,&type)==ENODEV);
+	if(failed)log_error("VirtIO PCI self-test: %d failures",failed);
+	else log_info("VirtIO PCI self-test: all checks passed");
+	#undef check
+	return failed?EIO:0;
 }
 
 static void vp_remove(pci_dev*pdev){
