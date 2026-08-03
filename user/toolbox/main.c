@@ -111,15 +111,23 @@ static bool help_requested(int argc,char**argv){
 	return false;
 }
 
+static bool version_requested(int argc,char**argv){
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--version"))return true;
+	}
+	return false;
+}
+
 static bool owns_argument_boundary(const char*name){
-	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"echo")||
+	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
 		!strcmp(name,"nohup")||
-		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"printf")||
-		!strcmp(name,"setsid")||!strcmp(name,"pwd")||
+		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"nl")||!strcmp(name,"printf")||
+		!strcmp(name,"setsid")||!strcmp(name,"pwd")||!strcmp(name,"ls")||
 		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"test")||
-		!strcmp(name,"timeout")||
+		!strcmp(name,"timeout")||!strcmp(name,"wc")||
 		!strcmp(name,"true")||!strcmp(name,"yes");
 }
 
@@ -130,6 +138,10 @@ static int dispatch(const char*name,int argc,char**argv){
 	if(!selected){error_msg("unknown applet '%s'",name);return 127;}
 	applet_name=selected->name;
 	if(owns_argument_boundary(name))return selected->fn(argc,argv);
+	if(version_requested(argc,argv)){
+		if(toolbox_print_version(selected->name)==0)return 0;
+		perror_msg("standard output");return 1;
+	}
 	if(help_requested(argc,argv)){
 		if(toolbox_print_help(selected->name)==0)return 0;
 		if(errno==ENOENT)error_msg("no help entry for '%s'",selected->name);

@@ -91,6 +91,47 @@ char*read_all(const char*path,size_t*len){
 	return buf;
 }
 
+char*read_link_alloc(const char*path){
+	size_t capacity=256;
+	char*target=NULL;
+	for(;;){
+		char*next=realloc(target,capacity+1);
+		ssize_t length;
+		if(!next){free(target);return NULL;}
+		target=next;
+		length=readlink(path,target,capacity);
+		if(length<0){free(target);return NULL;}
+		if((size_t)length<capacity){target[length]=0;return target;}
+		if(capacity>=65536){free(target);errno=ENAMETOOLONG;return NULL;}
+		capacity*=2;
+	}
+}
+
+char*lookup_account_name(const char*path,unsigned id){
+	char*data=read_all(path,NULL);
+	if(!data)return NULL;
+	for(char*line=data;*line;){
+		char*end=strchr(line,'\n'),*cursor=line,*name=line;
+		if(end)*end=0;
+		for(unsigned at=0;at<2&&cursor;at++){
+			cursor=strchr(cursor,':');if(cursor)cursor++;
+		}
+		if(cursor){
+			char*stop=strchr(cursor,':');
+			unsigned long long value;
+			if(stop)*stop=0;
+			if(parse_ull(cursor,&value,10)&&value==id){
+				char*colon=strchr(name,':');
+				if(colon)*colon=0;
+				char*result=strdup(name);free(data);return result;
+			}
+		}
+		if(!end)break;
+		line=end+1;
+	}
+	free(data);return NULL;
+}
+
 bool parse_ll(const char*value,long long*out){
 	char*end;
 	long long n;

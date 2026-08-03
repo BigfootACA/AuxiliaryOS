@@ -37,3 +37,7 @@ int toolbox_print_help(const char*name){
 	   full_write(1,"\n",1)<0))return -1;
 	return 0;
 }
+
+int toolbox_print_version(const char*name){
+	return printf("%s (BigfootOS toolbox) 1.0\n",name)<0?-1:0;
+}

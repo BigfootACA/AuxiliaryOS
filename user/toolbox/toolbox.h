@@ -53,6 +53,8 @@ void perror_msg(const char*path);
 int full_write(int fd,const void*buf,size_t len);
 int copy_fd(int in,int out);
 char*read_all(const char*path,size_t*len);
+char*read_link_alloc(const char*path);
+char*lookup_account_name(const char*path,unsigned id);
 bool parse_ll(const char*value,long long*out);
 bool parse_ull(const char*value,unsigned long long*out,int base);
 bool parse_decimal(const char*text,const char**end_out,double*out);
@@ -72,6 +74,7 @@ int expand_long_options(
 	const char*applet,int argc,char**argv,int*out_argc,char***out_argv
 );
 int toolbox_print_help(const char*applet);
+int toolbox_print_version(const char*applet);
 
 int arch_main(int argc,char**argv);
 int base64_main(int argc,char**argv);
