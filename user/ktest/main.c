@@ -3046,6 +3046,42 @@ static void test_toolbox_copy_devices(void){
 	);
 }
 
+static void test_toolbox_copy_links(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-copy-link; mkdir -p /tmp/tbox-copy-link || exit 1; "
+		"ln -s first-target /tmp/tbox-copy-link/source || exit 2; "
+		"printf old > /tmp/tbox-copy-link/destination; "
+		"cp -R /tmp/tbox-copy-link/source /tmp/tbox-copy-link/destination || exit 3; "
+		"[ -L /tmp/tbox-copy-link/destination ] || exit 4; "
+		"readlink /tmp/tbox-copy-link/destination > /tmp/tbox-copy-link/actual; "
+		"printf 'first-target\\n' > /tmp/tbox-copy-link/expected; "
+		"cmp -s /tmp/tbox-copy-link/actual /tmp/tbox-copy-link/expected || exit 5; "
+		"(cd /tmp/tbox-copy-link && cp -R ./source source) >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -L /tmp/tbox-copy-link/source ] || exit 6; "
+		"readlink /tmp/tbox-copy-link/source > /tmp/tbox-copy-link/source.actual; "
+		"cmp -s /tmp/tbox-copy-link/source.actual /tmp/tbox-copy-link/expected || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-link",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the copy-link regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"recursive cp safely replaces symbolic link destinations");
+	if(n==pid&&status!=0)printf(
+		"copy-link script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_printf_output(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-printf; mkdir -p /tmp/tbox-printf || exit 1; "
@@ -4514,6 +4550,7 @@ int main(int argc,char**argv){
 	test_toolbox_base64_validation();
 	test_toolbox_copy_safety();
 	test_toolbox_copy_devices();
+	test_toolbox_copy_links();
 	test_toolbox_printf_output();
 	test_toolbox_wrapper_arguments();
 	test_toolbox_stat_options();

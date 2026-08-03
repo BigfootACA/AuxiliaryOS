@@ -69,12 +69,69 @@ static int copy_regular(const char*src,const char*dst,bool force){
 	return status;
 }
 
+static int entry_path(const char*path,char**output,size_t*length){
+	const char*slash;
+	const char*name;
+	char*parent=NULL,*resolved=NULL,*result=NULL;
+	size_t parent_length,resolved_length,name_length,total;
+	int saved;
+	if(!path||!*path){errno=ENOENT;return -1;}
+	slash=strrchr(path,'/');
+	name=slash?slash+1:path;
+	if(!*name){errno=EINVAL;return -1;}
+	if(!slash)parent=strdup(".");
+	else{
+		parent_length=slash==path?1:(size_t)(slash-path);
+		if(!(parent=malloc(parent_length+1)))return -1;
+		memcpy(parent,path,parent_length);
+		parent[parent_length]=0;
+	}
+	if(!parent)return -1;
+	if(canonicalize_existing_path(parent,&resolved,&resolved_length)<0)goto fail;
+	name_length=strlen(name);
+	total=resolved_length+(resolved_length>1?1:0)+name_length;
+	if(!(result=malloc(total+1)))goto fail;
+	if(resolved_length==1&&resolved[0]=='/')
+		snprintf(result,total+1,"/%s",name);
+	else snprintf(result,total+1,"%s/%s",resolved,name);
+	free(parent);free(resolved);
+	*output=result;
+	*length=total;
+	return 0;
+	fail:
+	saved=errno;free(parent);free(resolved);free(result);errno=saved;
+	return -1;
+}
+
+static int same_entry(const char*src,const char*dst){
+	char*source=NULL,*destination=NULL;
+	size_t source_length,destination_length;
+	int result,saved;
+	if(entry_path(src,&source,&source_length)<0)return -1;
+	if(entry_path(dst,&destination,&destination_length)<0)goto fail;
+	result=source_length==destination_length&&
+		!memcmp(source,destination,source_length);
+	free(source);free(destination);
+	return result;
+	fail:
+	saved=errno;free(source);free(destination);errno=saved;
+	return -1;
+}
+
 static int copy_link(const char*src,const char*dst,bool force){
 	char target[2048];
+	struct stat st;
+	int same;
 	ssize_t len=readlink(src,target,sizeof(target)-1);
+	(void)force;
 	if(len<0)return -1;
+	same=same_entry(src,dst);
+	if(same){if(same>0)errno=EINVAL;return -1;}
 	target[len]=0;
-	if(force)unlink(dst);
+	if(lstat(dst,&st)==0){
+		if(S_ISDIR(st.st_mode)){errno=EISDIR;return -1;}
+		if(unlink(dst)<0)return -1;
+	}else if(errno!=ENOENT)return -1;
 	return symlink(target,dst);
 }
 
