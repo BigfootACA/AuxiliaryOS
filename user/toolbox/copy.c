@@ -45,14 +45,17 @@ static int destination_below_directory(const char*src,const char*dst){
 
 static int copy_regular(const char*src,const char*dst,bool force){
 	int in,out,status,same;
+	struct stat st;
 	same=same_file(src,dst);
 	if(same){if(same>0)errno=EINVAL;return -1;}
 	in=open(src,O_RDONLY);
 	if(in<0)return -1;
-	out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,0666);
+	if(fstat(in,&st)<0){close(in);return -1;}
+	out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,st.st_mode&07777);
 	if(out<0&&force){
 		int saved=errno;
-		if(unlink(dst)==0)out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,0666);
+		if(unlink(dst)==0)
+			out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,st.st_mode&07777);
 		else errno=saved;
 	}
 	if(out<0){close(in);return -1;}

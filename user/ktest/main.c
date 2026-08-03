@@ -2986,7 +2986,11 @@ static void test_toolbox_copy_safety(void){
 		"(cd /tmp/tbox-copy-safe/single && ln -s ../missing-dir/) || exit 30; "
 		"readlink /tmp/tbox-copy-safe/single/missing-dir > /tmp/tbox-copy-safe/trailing-target; "
 		"printf '../missing-dir/\\n' > /tmp/tbox-copy-safe/trailing-target.expected; "
-		"cmp -s /tmp/tbox-copy-safe/trailing-target /tmp/tbox-copy-safe/trailing-target.expected || exit 31";
+		"cmp -s /tmp/tbox-copy-safe/trailing-target /tmp/tbox-copy-safe/trailing-target.expected || exit 31; "
+		"cp /bin/toolbox /tmp/tbox-copy-safe/toolbox-copy || exit 32; "
+		"stat -c %a /bin/toolbox > /tmp/tbox-copy-safe/source-mode; "
+		"stat -c %a /tmp/tbox-copy-safe/toolbox-copy > /tmp/tbox-copy-safe/copy-mode; "
+		"cmp -s /tmp/tbox-copy-safe/source-mode /tmp/tbox-copy-safe/copy-mode || exit 33";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-safe",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
