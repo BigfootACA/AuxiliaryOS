@@ -2958,7 +2958,26 @@ static void test_toolbox_copy_safety(void){
 		"[ ! -e /tmp/tbox-copy-safe/tree/child/new ] || exit 15; "
 		"cp -R /tmp/tbox-copy-safe/tree /tmp/tbox-copy-safe/tree-copy || exit 16; "
 		"cmp -s /tmp/tbox-copy-safe/tree-copy/child/file "
-		"/tmp/tbox-copy-safe/tree/child/file || exit 17";
+		"/tmp/tbox-copy-safe/tree/child/file || exit 17; "
+		"printf old > /tmp/tbox-copy-safe/forced; "
+		"cp /tmp/tbox-copy-safe/original -f /tmp/tbox-copy-safe/forced || exit 18; "
+		"cmp -s /tmp/tbox-copy-safe/forced /tmp/tbox-copy-safe/original || exit 19; "
+		"cp /tmp/tbox-copy-safe/original --for /tmp/tbox-copy-safe/abbrev || exit 20; "
+		"cmp -s /tmp/tbox-copy-safe/abbrev /tmp/tbox-copy-safe/original || exit 21; "
+		"printf move > /tmp/tbox-copy-safe/move-source; "
+		"mv /tmp/tbox-copy-safe/move-source -f /tmp/tbox-copy-safe/move-dest || exit 22; "
+		"printf move > /tmp/tbox-copy-safe/move.expected; "
+		"cmp -s /tmp/tbox-copy-safe/move-dest /tmp/tbox-copy-safe/move.expected || exit 23; "
+		"ln -s original -f /tmp/tbox-copy-safe/permuted-link || exit 24; "
+		"readlink /tmp/tbox-copy-safe/permuted-link > /tmp/tbox-copy-safe/link-target; "
+		"printf 'original\\n' > /tmp/tbox-copy-safe/link-target.expected; "
+		"cmp -s /tmp/tbox-copy-safe/link-target /tmp/tbox-copy-safe/link-target.expected || exit 25; "
+		"(cd /tmp/tbox-copy-safe && printf dash > ./-f && cp -- -f dash-copy && "
+		"cmp -s ./-f dash-copy && mv -- ./-f dash-moved && "
+		"ln -s -- -f dash-link) || exit 26; "
+		"readlink /tmp/tbox-copy-safe/dash-link > /tmp/tbox-copy-safe/dash-target; "
+		"printf '%s\\n' -f > /tmp/tbox-copy-safe/dash-target.expected; "
+		"cmp -s /tmp/tbox-copy-safe/dash-target /tmp/tbox-copy-safe/dash-target.expected || exit 27";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-safe",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -2974,7 +2993,7 @@ static void test_toolbox_copy_safety(void){
 	check(pid>0,"fork starts the copy safety regression child");
 	if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
-	check(n==pid&&status==0,"cp and mv reject source aliases and descendant destinations");
+	check(n==pid&&status==0,"cp, mv and ln preserve safe paths and parse permuted options");
 	if(n==pid&&status!=0)printf(
 		"copy safety script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1

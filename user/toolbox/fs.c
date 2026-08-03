@@ -250,19 +250,25 @@ int touch_main(int argc,char**argv){
 }
 
 int ln_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"force",no_argument,NULL,'f'},
+		{"help",no_argument,NULL,1},
+		{"no-dereference",no_argument,NULL,'n'},
+		{"symbolic",no_argument,NULL,'s'},
+		{NULL,0,NULL,0},
+	};
 	bool symbolic=false,force=false,no_deref=false;
-	int i=1,status=0,last;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='s')symbolic=true;
-			else if(argv[i][j]=='f')force=true;
-			else if(argv[i][j]=='n')no_deref=true;
-			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
+	int i,status=0,last,option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"fns",long_options,NULL))!=-1)
+		switch(option){
+			case'f':force=true;break;
+			case'n':no_deref=true;break;
+			case's':symbolic=true;break;
+			case 1:return toolbox_print_help("ln")<0?1:0;
+			default:return 1;
 		}
-		i++;
-	}
+	i=optind;
 	if(argc-i<2){error_msg("missing operand");return 1;}
 	if(!symbolic){error_msg("hard links are not supported by this kernel");return 1;}
 	last=argc-1;

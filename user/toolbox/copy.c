@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<getopt.h>
 
 static int same_file(const char*src,const char*dst){
 	char*source=NULL,*destination=NULL;
@@ -122,25 +123,31 @@ static int copy_node(const char*src,const char*dst,bool recursive,bool force){
 }
 
 static int parse_copy_options(int argc,char**argv,int*index,bool*recursive,bool*force){
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='r'||argv[i][j]=='R'||argv[i][j]=='a')*recursive=true;
-			else if(argv[i][j]=='f')*force=true;
-			else{error_msg("invalid option -- '%c'",argv[i][j]);return -1;}
+	static const struct option long_options[]={
+		{"archive",no_argument,NULL,'a'},
+		{"force",no_argument,NULL,'f'},
+		{"help",no_argument,NULL,1},
+		{"recursive",no_argument,NULL,'R'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"afRr",long_options,NULL))!=-1)
+		switch(option){
+			case'a':case'R':case'r':*recursive=true;break;
+			case'f':*force=true;break;
+			case 1:return toolbox_print_help("cp")<0?-1:1;
+			default:return -1;
 		}
-		i++;
-	}
-	*index=i;
+	*index=optind;
 	return 0;
 }
 
 int cp_main(int argc,char**argv){
 	bool recursive=false,force=false;
-	int i,last,status=0;
-	if(parse_copy_options(argc,argv,&i,&recursive,&force)<0)return 1;
+	int i,last,status=0,parsed;
+	parsed=parse_copy_options(argc,argv,&i,&recursive,&force);
+	if(parsed)return parsed<0?1:0;
 	if(argc-i<2){error_msg("missing file operand");return 1;}
 	last=argc-1;
 	if(argc-i>2){
@@ -160,17 +167,21 @@ int cp_main(int argc,char**argv){
 }
 
 int mv_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"force",no_argument,NULL,'f'},
+		{"help",no_argument,NULL,1},
+		{NULL,0,NULL,0},
+	};
 	bool force=false;
-	int i=1,last,status=0;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		int j;
-		if(option_end(argv[i])){i++;break;}
-		for(j=1;argv[i][j];j++){
-			if(argv[i][j]=='f')force=true;
-			else{error_msg("invalid option -- '%c'",argv[i][j]);return 1;}
+	int i,last,status=0,option;
+	optind=0;
+	while((option=getopt_long(argc,argv,"f",long_options,NULL))!=-1)
+		switch(option){
+			case'f':force=true;break;
+			case 1:return toolbox_print_help("mv")<0?1:0;
+			default:return 1;
 		}
-		i++;
-	}
+	i=optind;
 	if(argc-i<2){error_msg("missing file operand");return 1;}
 	last=argc-1;
 	if(argc-i>2){
