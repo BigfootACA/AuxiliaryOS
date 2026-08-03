@@ -160,7 +160,7 @@ Scoped deliberately. Not implemented:
 - multiple queues per device, multiple outstanding requests per queue
 - MSI-X and multi-vector MSI
 - `VIRTIO_F_ACCESS_PLATFORM` / IOMMU
-- legacy and transitional devices — QEMU MMIO needs
+- legacy-only devices — QEMU MMIO needs
   `-global virtio-mmio.force-legacy=false`
 - device configuration-change notifications; the ISR bit is acknowledged and
   dropped
