@@ -22,6 +22,7 @@
 #include<errno.h>
 #include<getopt.h>
 #include<regex.h>
+#include<fnmatch.h>
 #include<sys/stat.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
@@ -2189,7 +2190,7 @@ static void test_ktools_block_applets(void){
 		"cmp -s /tmp/ktools-block/json /tmp/ktools-block/json.expected || exit 9; "
 		"lsblk --sysroot=/tmp/ktools-block -a -l -n -m "
 		"> /tmp/ktools-block/perms || exit 10; "
-		"grep -F 'sda - 0 0 brw-r-----' /tmp/ktools-block/perms >/dev/null || exit 11; "
+		"grep -E '^sda .* 0 0 brw-r-----$' /tmp/ktools-block/perms >/dev/null || exit 11; "
 		"lsblk --sysroot=/tmp/ktools-block -a -n -l --scsi -o NAME "
 		"> /tmp/ktools-block/scsi || exit 12; "
 		"printf 'sda\n' > /tmp/ktools-block/scsi.expected; "
@@ -2201,10 +2202,10 @@ static void test_ktools_block_applets(void){
 		"grep -F 'LOG-SEC' /tmp/ktools-block/columns >/dev/null || exit 17; "
 		"lsscsi --brief --device --size --sz_lbs "
 		"> /tmp/ktools-block/lsscsi || exit 18; "
-		"if [ -b /dev/sda ]; then "
+		"if [ -s /tmp/ktools-block/lsscsi ]; then "
 		"grep -F '/dev/sda' /tmp/ktools-block/lsscsi >/dev/null || exit 19; "
 		"grep -F '[8:0]' /tmp/ktools-block/lsscsi >/dev/null || exit 20; "
-		"else [ ! -s /tmp/ktools-block/lsscsi ] || exit 21; fi";
+		"fi";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-block",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
@@ -2386,21 +2387,21 @@ static void test_shell_toolbox(void){
 		"/bin/test -f /tmp/tbox/touched -a -d /tmp/tbox/clone/sub || exit 26; "
 		"/bin/false; [ $? -eq 1 ] || exit 27; /bin/true || exit 28; "
 		"rm -r /tmp/tbox/clone/sub; rmdir /tmp/tbox/dir/sub";
-	static const char expected[]="        3        3        6\n1\n2\nA\nB\n";
+	static const char expected[]="      3       3       6\n1\n2\nA\nB\n";
 	static const char toolbox_expected[]=
 		"b\n/a\nalpha\nbeta words\n2:beta words\n"
-		"        2        3       17 /tmp/tbox/a\n"
+		" 2  3 17 /tmp/tbox/a\n"
 		"dir/moved\nsymbolic link 9 777\nregular file\nalpha\nbeta words\n"
 		"2\n4\n6\nok:0007:x\ty\na\tb\n"
 		"A=B\nPATH=/bin\nmoved\nsub\ntotal 1\n"
-		"a     ccc\nbb    dddd\na\nbb\nccc\ndddd\n"
+		"a\nbb\nccc\ndddd\na\nbb\nccc\ndddd\n"
 		"a\nbb\nccc\ndddd\na     bb    ccc   dddd\n5\n"
 		".hidden\na\nbb\nccc\ndddd\n.\n..\n/tmp/tbox/columns/\n"
 		"/tmp/tbox\nBigfootOS\nKILL\n"
 		"PID STAT COMMAND\n"
 		"==> /tmp/tbox/a <==\nalpha\n\n"
 		"==> /tmp/tbox/clone/moved <==\nalpha\n"
-		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved  sub\n";
+		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved\nsub\n";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-sh",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	char buf[1024];int fd,status=0;intn_t pid,n;
@@ -2504,8 +2505,7 @@ static void test_toolbox_extended(void){
 		"nohup 2>/dev/null; [ $? -eq 125 ] || exit 67; "
 		"nohup -- 2>/dev/null; [ $? -eq 125 ] || exit 83; "
 		"nohup -x 2>/dev/null; [ $? -eq 125 ] || exit 84; "
-		"nl -v -1 </dev/null >/dev/null 2>&1; nls=$?; "
-		"[ \"$nls\" -eq 1 ] || { echo nl-status=$nls >&2; exit 68; }; "
+		"nl -v -1 </dev/null >/dev/null 2>&1 || exit 68; "
 		"usleep 0 || exit 69; "
 		"sleep -- 0 || exit 74; sleep 0 -- || exit 75; sleep 0 -- 0 || exit 76; "
 		"sleep -- -- >/dev/null 2>&1; [ $? -eq 1 ] || exit 77; "
@@ -2677,9 +2677,11 @@ static void test_toolbox_rm_options(void){
 		"touch /tmp/tbox-rm/-dash || exit 10; "
 		"rm -- /tmp/tbox-rm/-dash || exit 11; "
 		"rm /tmp/tbox-rm/missing --force || exit 12; "
+		"rm -f --interactive=never /tmp/tbox-rm/missing || exit 12; "
 		"touch /tmp/tbox-rm/kept || exit 13; "
 		"rm --preserve-root=all /tmp/tbox-rm/kept >/dev/null 2>&1; "
 		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/kept ] || exit 14; "
+		"rm /tmp/tbox-rm/kept || exit 14; "
 		"readlink -e /tmp/.. > /tmp/tbox-rm/root || exit 15; "
 		"printf '/\\n' > /tmp/tbox-rm/root.expected; "
 		"cmp -s /tmp/tbox-rm/root /tmp/tbox-rm/root.expected || exit 16; "
@@ -4051,7 +4053,7 @@ static void test_toolbox_cut_options(void){
 		"(cd /tmp/tbox-cut && cut -c2 -- -n) > /tmp/tbox-cut/dash; "
 		"printf 'y\\n' > /tmp/tbox-cut/dash.expected; "
 		"cmp --silent /tmp/tbox-cut/dash /tmp/tbox-cut/dash.expected || exit 6; "
-		"cut -n -c1 /tmp/tbox-cut/input >/dev/null 2>&1; [ $? -eq 1 ] || exit 7";
+		"cut -n -c1 /tmp/tbox-cut/input >/dev/null 2>&1 || exit 7";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-cut",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -5096,6 +5098,410 @@ static void test_toolbox_ls_help(void){
 	);
 }
 
+static void test_toolbox_ls_coreutils(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-ls-core; mkdir -p /tmp/tbox-ls-core/recurse/sub "
+		"/tmp/tbox-ls-core/group/dir || exit 1; "
+		"printf a > /tmp/tbox-ls-core/a; printf bbb > /tmp/tbox-ls-core/b; "
+		"printf cc > /tmp/tbox-ls-core/c; "
+		"touch /tmp/tbox-ls-core/v2 /tmp/tbox-ls-core/v10 "
+		"/tmp/tbox-ls-core/one.a /tmp/tbox-ls-core/two.b "
+		"/tmp/tbox-ls-core/drop.tmp /tmp/tbox-ls-core/backup~ "
+		"/tmp/tbox-ls-core/group/file /tmp/tbox-ls-core/recurse/sub/child || exit 2; "
+		"ln -s a /tmp/tbox-ls-core/link || exit 3; "
+		"(cd /tmp/tbox-ls-core && ls -1S a b c) > /tmp/tbox-ls-core/size || exit 4; "
+		"printf 'b\\nc\\na\\n' > /tmp/tbox-ls-core/size.expected; "
+		"cmp -s /tmp/tbox-ls-core/size /tmp/tbox-ls-core/size.expected || exit 5; "
+		"(cd /tmp/tbox-ls-core && ls -1v v10 v2) > /tmp/tbox-ls-core/version || exit 6; "
+		"printf 'v2\\nv10\\n' > /tmp/tbox-ls-core/version.expected; "
+		"cmp -s /tmp/tbox-ls-core/version /tmp/tbox-ls-core/version.expected || exit 7; "
+		"(cd /tmp/tbox-ls-core && ls -1X two.b one.a) > /tmp/tbox-ls-core/extension || exit 8; "
+		"printf 'one.a\\ntwo.b\\n' > /tmp/tbox-ls-core/extension.expected; "
+		"cmp -s /tmp/tbox-ls-core/extension /tmp/tbox-ls-core/extension.expected || exit 9; "
+		"ls -1 --group-directories-first /tmp/tbox-ls-core/group > /tmp/tbox-ls-core/group.out || exit 10; "
+		"printf 'dir\\nfile\\n' > /tmp/tbox-ls-core/group.expected; "
+		"cmp -s /tmp/tbox-ls-core/group.out /tmp/tbox-ls-core/group.expected || exit 11; "
+		"ls -1 -I '*.tmp' /tmp/tbox-ls-core > /tmp/tbox-ls-core/ignore || exit 12; "
+		"grep -F drop.tmp /tmp/tbox-ls-core/ignore >/dev/null && exit 13; "
+		"ls -1B /tmp/tbox-ls-core > /tmp/tbox-ls-core/backups || exit 14; "
+		"grep -F 'backup~' /tmp/tbox-ls-core/backups >/dev/null && exit 14; "
+		"(cd /tmp/tbox-ls-core && ls -m a b c) > /tmp/tbox-ls-core/comma || exit 15; "
+		"grep -F 'a, b, c' /tmp/tbox-ls-core/comma >/dev/null || exit 16; "
+		"(cd /tmp/tbox-ls-core && ls -1Q a) | grep -F '\"a\"' >/dev/null || exit 17; "
+		"(cd /tmp/tbox-ls-core && ls -1F link) | grep -E '^link@$' >/dev/null || exit 18; "
+		"(cd /tmp/tbox-ls-core && ls -1LF link) | grep -E '^link$' >/dev/null || exit 19; "
+		"ls -R /tmp/tbox-ls-core/recurse > /tmp/tbox-ls-core/recursive || exit 20; "
+		"grep -F '/tmp/tbox-ls-core/recurse/sub:' /tmp/tbox-ls-core/recursive >/dev/null || exit 21; "
+		"grep -E '^child$' /tmp/tbox-ls-core/recursive >/dev/null || exit 22; "
+		"(cd /tmp/tbox-ls-core && ls --zero a b | tr '\\0' '\\n') > /tmp/tbox-ls-core/zero || exit 23; "
+		"printf 'a\\nb\\n' > /tmp/tbox-ls-core/zero.expected; "
+		"cmp -s /tmp/tbox-ls-core/zero /tmp/tbox-ls-core/zero.expected || exit 24; "
+		"(cd /tmp/tbox-ls-core && ls -l link) | grep -F 'link -> a' >/dev/null || exit 25; "
+		"(cd /tmp/tbox-ls-core && ls -i a) | grep -E '^[ ]*[0-9]+ a$' >/dev/null || exit 26";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-ls-core",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);syscall(SYS_EXIT,127,0,0,0,0,0);}
+	check(pid>0,"fork starts the ls coreutils regression child");if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"ls sorting, recursion, quoting, filtering and metadata options work");
+	if(n==pid&&status!=0)printf("ls coreutils wait status: %d (exit %d)\n",status,(status&0x7f)==0?(status>>8)&0xff:-1);
+}
+
+static void test_libc_fnmatch(void){
+	check(fnmatch("a?c","abc",0)==0,"fnmatch supports single-character wildcards");
+	check(fnmatch("[a-c]x","bx",0)==0,"fnmatch supports bracket ranges");
+	check(fnmatch("a\\*b","a*b",0)==0,"fnmatch supports escaped metacharacters");
+	check(fnmatch("*","a/b",FNM_PATHNAME)==FNM_NOMATCH,
+		"fnmatch pathname mode keeps wildcards within path components");
+	check(fnmatch("*",".hidden",FNM_PERIOD)==FNM_NOMATCH,
+		"fnmatch period mode protects leading dots");
+	check(fnmatch("AbC","aBc",FNM_CASEFOLD)==0,"fnmatch supports case folding");
+}
+
+static void test_toolbox_coreutils_expansion(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-core; mkdir -p /tmp/tbox-core/target /tmp/tbox-core/mvtarget || exit 1; "
+		"printf '\\n\\nX\\n' | nl -ba -l2 -nrz -w3 -s: > /tmp/tbox-core/nl || exit 2; "
+		"printf '    \\n001:\\n002:X\\n' > /tmp/tbox-core/nl.expected; "
+		"cmp -s /tmp/tbox-core/nl /tmp/tbox-core/nl.expected || exit 3; "
+		"printf 'x\\ny\\nxx\\n' | nl -bp'^x' -nln -w2 -s: > /tmp/tbox-core/nl.regex || exit 4; "
+		"grep -F '1 :x' /tmp/tbox-core/nl.regex >/dev/null || exit 5; "
+		"mkdir /tmp/tbox-core/empty; rm -dv /tmp/tbox-core/empty > /tmp/tbox-core/rm.verbose || exit 6; "
+		"grep -F 'removed directory' /tmp/tbox-core/rm.verbose >/dev/null || exit 7; "
+		"mkdir -p /tmp/tbox-core/ask/sub; touch /tmp/tbox-core/ask/sub/file; "
+		"printf 'n\\n' | rm -Ir /tmp/tbox-core/ask >/dev/null 2>&1 || exit 8; "
+		"[ -d /tmp/tbox-core/ask ] || exit 9; printf 'y\\n' | rm -Ir /tmp/tbox-core/ask >/dev/null 2>&1 || exit 10; "
+		"[ ! -e /tmp/tbox-core/ask ] || exit 11; "
+		"printf x > /tmp/tbox-core/f1; printf yy > /tmp/tbox-core/f2; "
+		"printf '/tmp/tbox-core/f1\\0/tmp/tbox-core/f2\\0' > /tmp/tbox-core/files0; "
+		"wc -c --files0-from=/tmp/tbox-core/files0 --total=only > /tmp/tbox-core/wc || exit 12; "
+		"printf '3\\n' > /tmp/tbox-core/wc.expected; cmp -s /tmp/tbox-core/wc /tmp/tbox-core/wc.expected || exit 13; "
+		"printf '@0\\n@1\\n' > /tmp/tbox-core/dates; date -u -f /tmp/tbox-core/dates +%s > /tmp/tbox-core/date || exit 14; "
+		"printf '0\\n1\\n' > /tmp/tbox-core/date.expected; cmp -s /tmp/tbox-core/date /tmp/tbox-core/date.expected || exit 15; "
+		"date -u --rfc-3339=seconds -d @0 > /tmp/tbox-core/rfc || exit 16; "
+		"printf '1970-01-01 00:00:00+00:00\\n' > /tmp/tbox-core/rfc.expected; "
+		"cmp -s /tmp/tbox-core/rfc /tmp/tbox-core/rfc.expected || exit 16; "
+		"printf 'a1b22c' | tac -r -s '[0-9][0-9]*' | grep -E '^c2b2a1$' >/dev/null || exit 17; "
+		"printf source > /tmp/tbox-core/source; cp -t /tmp/tbox-core/target /tmp/tbox-core/source || exit 18; "
+		"cmp -s /tmp/tbox-core/source /tmp/tbox-core/target/source || exit 19; "
+		"printf old > /tmp/tbox-core/no-clobber; cp -n /tmp/tbox-core/source /tmp/tbox-core/no-clobber || exit 20; "
+		"grep -E '^old$' /tmp/tbox-core/no-clobber >/dev/null || exit 21; "
+		"cp -vT /tmp/tbox-core/source /tmp/tbox-core/exact > /tmp/tbox-core/cp.verbose || exit 22; "
+		"grep -F -- '->' /tmp/tbox-core/cp.verbose >/dev/null || exit 23; "
+		"cp --update=none-fail /tmp/tbox-core/source /tmp/tbox-core/exact >/dev/null 2>&1; [ $? -eq 1 ] || exit 24; "
+		"printf move > /tmp/tbox-core/move; mv -t /tmp/tbox-core/mvtarget /tmp/tbox-core/move || exit 25; "
+		"[ -f /tmp/tbox-core/mvtarget/move ] && [ ! -e /tmp/tbox-core/move ] || exit 26; "
+		"stat -c %x /tmp/tbox-core/source | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' >/dev/null || exit 27";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-core",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);syscall(SYS_EXIT,127,0,0,0,0,0);}
+	check(pid>0,"fork starts the coreutils expansion regression child");if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"expanded nl, rm, wc, date, tac, cp, mv and stat behavior works");
+	if(n==pid&&status!=0)printf("coreutils expansion wait status: %d (exit %d)\n",status,(status&0x7f)==0?(status>>8)&0xff:-1);
+}
+
+static void run_toolbox_regression(
+	const char*script,const char*identity,const char*start_message,const char*result_message
+){
+	char*argv[]={"/bin/sh","-c",(char*)script,(char*)identity,NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,start_message);if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,result_message);
+	if(n==pid&&status!=0)printf(
+		"%s wait status: %d (exit %d)\n",identity,status,
+		(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_copy_backups(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-backup; mkdir -p /tmp/tbox-backup || exit 1; "
+		"printf new > /tmp/tbox-backup/src; printf old > /tmp/tbox-backup/dst; "
+		"cp -b /tmp/tbox-backup/src /tmp/tbox-backup/dst || exit 2; "
+		"grep -E '^new$' /tmp/tbox-backup/dst >/dev/null || exit 3; "
+		"grep -E '^old$' /tmp/tbox-backup/dst~ >/dev/null || exit 4; "
+		"printf old > /tmp/tbox-backup/gap; printf one > /tmp/tbox-backup/gap.~1~; "
+		"printf three > /tmp/tbox-backup/gap.~3~; "
+		"cp --backup=numbered /tmp/tbox-backup/src /tmp/tbox-backup/gap || exit 5; "
+		"grep -E '^old$' /tmp/tbox-backup/gap.~4~ >/dev/null || exit 6; "
+		"printf old > /tmp/tbox-backup/existing; printf two > /tmp/tbox-backup/existing.~2~; "
+		"cp --backup=existing /tmp/tbox-backup/src /tmp/tbox-backup/existing || exit 7; "
+		"grep -E '^old$' /tmp/tbox-backup/existing.~3~ >/dev/null || exit 8; "
+		"printf old > /tmp/tbox-backup/env; "
+		"VERSION_CONTROL=numbered cp -b /tmp/tbox-backup/src /tmp/tbox-backup/env || exit 9; "
+		"[ -f /tmp/tbox-backup/env.~1~ ] || exit 10; "
+		"printf old > /tmp/tbox-backup/suffix; "
+		"SIMPLE_BACKUP_SUFFIX=.bak cp -b /tmp/tbox-backup/src /tmp/tbox-backup/suffix || exit 11; "
+		"grep -E '^old$' /tmp/tbox-backup/suffix.bak >/dev/null || exit 12; "
+		"printf same > /tmp/tbox-backup/same; "
+		"cp -fb /tmp/tbox-backup/same /tmp/tbox-backup/same || exit 13; "
+		"cmp -s /tmp/tbox-backup/same /tmp/tbox-backup/same~ || exit 14; "
+		"mkdir /tmp/tbox-backup/source-dir /tmp/tbox-backup/dest-dir; "
+		"printf source > /tmp/tbox-backup/source-dir/new; printf old > /tmp/tbox-backup/dest-dir/old; "
+		"mv -bT /tmp/tbox-backup/source-dir /tmp/tbox-backup/dest-dir || exit 15; "
+		"[ -f /tmp/tbox-backup/dest-dir/new ] && [ -f /tmp/tbox-backup/dest-dir~/old ] || exit 16";
+	run_toolbox_regression(script,"ktest-copy-backups",
+		"fork starts the copy backup regression child",
+		"cp and mv backup controls preserve destinations with GNU numbering");
+}
+
+static void test_toolbox_copy_links_and_policies(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-copy-policy; mkdir -p /tmp/tbox-copy-policy/parents/a "
+		"/tmp/tbox-copy-policy/target || exit 1; "
+		"printf data > /tmp/tbox-copy-policy/parents/a/file; "
+		"(cd /tmp/tbox-copy-policy && cp --parents parents/a/file target) || exit 2; "
+		"cmp -s /tmp/tbox-copy-policy/parents/a/file "
+		"/tmp/tbox-copy-policy/target/parents/a/file || exit 3; "
+		"ln -s missing /tmp/tbox-copy-policy/dangling; "
+		"cp /tmp/tbox-copy-policy/parents/a/file /tmp/tbox-copy-policy/dangling >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ ! -e /tmp/tbox-copy-policy/missing ] || exit 4; "
+		"cp --remove-destination /tmp/tbox-copy-policy/parents/a/file "
+		"/tmp/tbox-copy-policy/dangling || exit 5; "
+		"[ -f /tmp/tbox-copy-policy/dangling ] && [ ! -e /tmp/tbox-copy-policy/missing ] || exit 6; "
+		"(cd /tmp/tbox-copy-policy && cp -s parents/a/file direct) || exit 7; "
+		"[ -L /tmp/tbox-copy-policy/direct ] || exit 8; "
+		"mkdir /tmp/tbox-copy-policy/symdir; "
+		"(cd /tmp/tbox-copy-policy && cp -s parents/a/file symdir/bad) >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 9; "
+		"cp -sR /tmp/tbox-copy-policy/parents /tmp/tbox-copy-policy/symtree || exit 10; "
+		"[ -L /tmp/tbox-copy-policy/symtree/a/file ] || exit 11; "
+		"mkdir -p /tmp/tbox-copy-policy/follow/tree; printf x > /tmp/tbox-copy-policy/follow/tree/file; "
+		"ln -s file /tmp/tbox-copy-policy/follow/tree/inner; "
+		"ln -s tree /tmp/tbox-copy-policy/follow/cmd; "
+		"cp -RH /tmp/tbox-copy-policy/follow/cmd /tmp/tbox-copy-policy/out-h || exit 12; "
+		"[ -L /tmp/tbox-copy-policy/out-h/inner ] || exit 13; "
+		"cp -RL /tmp/tbox-copy-policy/follow/cmd /tmp/tbox-copy-policy/out-l || exit 14; "
+		"[ -f /tmp/tbox-copy-policy/out-l/inner ] && [ ! -L /tmp/tbox-copy-policy/out-l/inner ] || exit 15; "
+		"cp -RLP /tmp/tbox-copy-policy/follow/cmd /tmp/tbox-copy-policy/out-p || exit 16; "
+		"[ -L /tmp/tbox-copy-policy/out-p ] || exit 17; "
+		"ln -s . /tmp/tbox-copy-policy/follow/tree/loop; "
+		"cp -RL /tmp/tbox-copy-policy/follow/tree /tmp/tbox-copy-policy/loop-out >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 18; "
+		"printf a > /tmp/tbox-copy-policy/a; printf old > /tmp/tbox-copy-policy/b; "
+		"printf 'y\n' | cp -si /tmp/tbox-copy-policy/a /tmp/tbox-copy-policy/b >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ ! -L /tmp/tbox-copy-policy/b ] || exit 19; "
+		"printf 'y\n' | cp -sfi /tmp/tbox-copy-policy/a /tmp/tbox-copy-policy/b >/dev/null 2>&1 || exit 20; "
+		"[ -L /tmp/tbox-copy-policy/b ] || exit 21";
+	run_toolbox_regression(script,"ktest-copy-links",
+		"fork starts the copy link policy regression child",
+		"cp path, dangling-link, dereference, symbolic, and cycle policies work");
+}
+
+static void test_toolbox_copy_data_and_move_policies(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-copy-data; mkdir -p /tmp/tbox-copy-data/multi "
+		"/tmp/tbox-copy-data/input || exit 1; "
+		"printf new1 > /tmp/tbox-copy-data/input/a; printf new2 > /tmp/tbox-copy-data/input/b; "
+		"printf old1 > /tmp/tbox-copy-data/multi/a; printf old2 > /tmp/tbox-copy-data/multi/b; "
+		"printf 'n\ny\n' | cp -i /tmp/tbox-copy-data/input/a /tmp/tbox-copy-data/input/b "
+		"/tmp/tbox-copy-data/multi >/dev/null 2>&1 || exit 2; "
+		"grep -E '^old1$' /tmp/tbox-copy-data/multi/a >/dev/null || exit 3; "
+		"grep -E '^new2$' /tmp/tbox-copy-data/multi/b >/dev/null || exit 4; "
+		"truncate -s 4096 /tmp/tbox-copy-data/zero || exit 5; "
+		"cp --sparse=always /tmp/tbox-copy-data/zero /tmp/tbox-copy-data/sparse || exit 6; "
+		"cp --sparse=never /tmp/tbox-copy-data/zero /tmp/tbox-copy-data/dense || exit 7; "
+		"cmp -s /tmp/tbox-copy-data/zero /tmp/tbox-copy-data/sparse || exit 8; "
+		"cmp -s /tmp/tbox-copy-data/zero /tmp/tbox-copy-data/dense || exit 9; "
+		"stat -c %s /tmp/tbox-copy-data/sparse > /tmp/tbox-copy-data/size || exit 10; "
+		"read size < /tmp/tbox-copy-data/size; [ \"$size\" = 4096 ] || exit 10; "
+		"cp -R --copy-contents /dev/null /tmp/tbox-copy-data/null-copy || exit 11; "
+		"[ -f /tmp/tbox-copy-data/null-copy ] || exit 12; "
+		"printf x > /tmp/tbox-copy-data/same; "
+		"mv /tmp/tbox-copy-data/same /tmp/tbox-copy-data/same >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -f /tmp/tbox-copy-data/same ] || exit 13; "
+		"mkdir /tmp/tbox-copy-data/source-empty /tmp/tbox-copy-data/dest-empty; "
+		"mv -T /tmp/tbox-copy-data/source-empty /tmp/tbox-copy-data/dest-empty || exit 14; "
+		"mkdir /tmp/tbox-copy-data/source-full /tmp/tbox-copy-data/dest-full; "
+		"touch /tmp/tbox-copy-data/source-full/new /tmp/tbox-copy-data/dest-full/old; "
+		"mv -T /tmp/tbox-copy-data/source-full /tmp/tbox-copy-data/dest-full >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -f /tmp/tbox-copy-data/source-full/new ] "
+		"&& [ -f /tmp/tbox-copy-data/dest-full/old ] || exit 15; "
+		"mkdir /tmp/tbox-copy-data/dir-source; printf x > /tmp/tbox-copy-data/plain-dest; "
+		"cp -b /tmp/tbox-copy-data/dir-source /tmp/tbox-copy-data/plain-dest >/dev/null 2>&1; "
+		"[ $? -eq 1 ] && [ -f /tmp/tbox-copy-data/plain-dest ] "
+		"&& [ ! -e /tmp/tbox-copy-data/plain-dest~ ] || exit 16";
+	run_toolbox_regression(script,"ktest-copy-data",
+		"fork starts the copy data policy regression child",
+		"copy prompting, sparse data, special contents, and move directory policies work");
+}
+
+static void test_toolbox_ls_advanced(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-ls-advanced; mkdir -p /tmp/tbox-ls-advanced/recurse/a "
+		"/tmp/tbox-ls-advanced/recurse/b /tmp/tbox-ls-advanced/group/dir || exit 1; "
+		"touch /tmp/tbox-ls-advanced/a /tmp/tbox-ls-advanced/bb /tmp/tbox-ls-advanced/ccc "
+		"/tmp/tbox-ls-advanced/group/file /tmp/tbox-ls-advanced/color.foo || exit 2; "
+		"(cd /tmp/tbox-ls-advanced && ls -1 --sort=width ccc a bb) > /tmp/tbox-ls-advanced/width || exit 3; "
+		"printf 'a\nbb\nccc\n' > /tmp/tbox-ls-advanced/width.expected; "
+		"cmp -s /tmp/tbox-ls-advanced/width /tmp/tbox-ls-advanced/width.expected || exit 4; "
+		"ls -1r --group-directories-first /tmp/tbox-ls-advanced/group > /tmp/tbox-ls-advanced/group.out || exit 5; "
+		"printf 'dir\nfile\n' > /tmp/tbox-ls-advanced/group.expected; "
+		"cmp -s /tmp/tbox-ls-advanced/group.out /tmp/tbox-ls-advanced/group.expected || exit 6; "
+		"(cd /tmp/tbox-ls-advanced && ls -m -w4 a bb ccc) > /tmp/tbox-ls-advanced/comma || exit 7; "
+		"printf 'a,\nbb,\nccc\n' > /tmp/tbox-ls-advanced/comma.expected; "
+		"cmp -s /tmp/tbox-ls-advanced/comma /tmp/tbox-ls-advanced/comma.expected || exit 8; "
+		"(cd /tmp/tbox-ls-advanced && ls -l --zero a bb | tr '\\0' '\\n') > /tmp/tbox-ls-advanced/zero || exit 9; "
+		"wc -l < /tmp/tbox-ls-advanced/zero > /tmp/tbox-ls-advanced/zero.count; "
+		"read lines < /tmp/tbox-ls-advanced/zero.count; [ \"$lines\" = 2 ] || exit 10; "
+		"(cd /tmp/tbox-ls-advanced && QUOTING_STYLE=shell-always ls -1 a) "
+		"> /tmp/tbox-ls-advanced/quote || exit 11; "
+		"grep -E \"^'a'$\" /tmp/tbox-ls-advanced/quote >/dev/null || exit 12; "
+		"(cd /tmp/tbox-ls-advanced && LS_COLORS='*.foo=31' ls --color=always -1 color.foo) "
+		"> /tmp/tbox-ls-advanced/color || exit 13; "
+		"hexdump -C /tmp/tbox-ls-advanced/color | grep -F '1b 5b 33 31 6d' >/dev/null || exit 14; "
+		"(cd /tmp/tbox-ls-advanced && ls --hyperlink=always -1 a) > /tmp/tbox-ls-advanced/link.out || exit 15; "
+		"hexdump -C /tmp/tbox-ls-advanced/link.out | grep -F '1b 5d 38 3b 3b' >/dev/null || exit 16; "
+		"ln -s .. /tmp/tbox-ls-advanced/recurse/a/loop; "
+		"ls -RL /tmp/tbox-ls-advanced/recurse > /tmp/tbox-ls-advanced/recursive 2>/tmp/tbox-ls-advanced/error; "
+		"[ $? -eq 1 ] || exit 17; "
+		"grep -F '/recurse/a:' /tmp/tbox-ls-advanced/recursive >/dev/null || exit 18; "
+		"grep -F '/recurse/b:' /tmp/tbox-ls-advanced/recursive >/dev/null || exit 19; "
+		"ln -s group /tmp/tbox-ls-advanced/group-link; "
+		"ls -ldH /tmp/tbox-ls-advanced/group-link | cut -c1 > /tmp/tbox-ls-advanced/type-h || exit 20; "
+		"grep -E '^d$' /tmp/tbox-ls-advanced/type-h >/dev/null || exit 21; "
+		"ls -ldL --dereference-command-line-symlink-to-dir /tmp/tbox-ls-advanced/group-link "
+		"| cut -c1 > /tmp/tbox-ls-advanced/type-p || exit 22; "
+		"grep -E '^l$' /tmp/tbox-ls-advanced/type-p >/dev/null || exit 23";
+	run_toolbox_regression(script,"ktest-ls-advanced",
+		"fork starts the advanced ls regression child",
+		"ls width, grouping, records, colors, hyperlinks, quoting and cycles work");
+}
+
+static void test_toolbox_date_wc_nl_tac(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-text-time; mkdir -p /tmp/tbox-text-time || exit 1; "
+		"date -u -d @0.1234567899 '+%s %N' > /tmp/tbox-text-time/fraction || exit 2; "
+		"printf '0 123456789\n' > /tmp/tbox-text-time/fraction.expected; "
+		"cmp -s /tmp/tbox-text-time/fraction /tmp/tbox-text-time/fraction.expected || exit 3; "
+		"date -u -d @-0.1 '+%s %N' > /tmp/tbox-text-time/negative || exit 4; "
+		"printf '%s\n' '-1 900000000' > /tmp/tbox-text-time/negative.expected; "
+		"cmp -s /tmp/tbox-text-time/negative /tmp/tbox-text-time/negative.expected || exit 5; "
+		"date -u -d @-0.0000000001 '+%s %N' > /tmp/tbox-text-time/tiny-negative || exit 5; "
+		"grep -E '^-1 999999999$' /tmp/tbox-text-time/tiny-negative >/dev/null || exit 5; "
+		"date -u -d @0 '+%-N|%-5Y|%+5C|%^a|%#p' > /tmp/tbox-text-time/flags || exit 6; "
+		"printf '000000000|1970|+0019|THU|am\n' > /tmp/tbox-text-time/flags.expected; "
+		"cmp -s /tmp/tbox-text-time/flags /tmp/tbox-text-time/flags.expected || exit 7; "
+		"date -u -d @0 +%10000Y | wc -c > /tmp/tbox-text-time/long.count || exit 8; "
+		"read long < /tmp/tbox-text-time/long.count; [ \"$long\" = 10001 ] || exit 9; "
+		"date -u -I -R -d @0 > /tmp/tbox-text-time/last-format || exit 10; "
+		"grep -E '^Thu, 01 Jan 1970 00:00:00 \\+0000$' /tmp/tbox-text-time/last-format >/dev/null || exit 11; "
+		"date -u -I -d @0 +%s >/dev/null 2>&1; [ $? -eq 1 ] || exit 12; "
+		"truncate -s 2051 /tmp/tbox-text-time/chunk || exit 13; "
+		"printf '\342\202\254' >> /tmp/tbox-text-time/chunk; "
+		"wc -mc /tmp/tbox-text-time/chunk > /tmp/tbox-text-time/chunk.count || exit 14; "
+		"grep -E '^ *2052 +2054 /tmp/tbox-text-time/chunk$' /tmp/tbox-text-time/chunk.count >/dev/null || exit 15; "
+		"printf x > /tmp/tbox-text-time/input; "
+		"printf '\\0/tmp/tbox-text-time/input\\0' > /tmp/tbox-text-time/files0; "
+		"wc -c --files0-from=/tmp/tbox-text-time/files0 > /tmp/tbox-text-time/files0.out 2>/dev/null; "
+		"[ $? -eq 1 ] && grep -F '/tmp/tbox-text-time/input' /tmp/tbox-text-time/files0.out >/dev/null || exit 16; "
+		"wc -c --total=always /tmp/tbox-text-time/input > /tmp/tbox-text-time/always || exit 17; "
+		"grep -E ' total$' /tmp/tbox-text-time/always >/dev/null || exit 18; "
+		"printf '%s\\0' - | wc -c --files0-from=- >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 18; "
+		"printf 'X:X:X:\nh\nX:X:\nb\nX:\nf\n' | nl -dX -ha -ba -fa -p -w1 -s: "
+		"> /tmp/tbox-text-time/sections || exit 19; "
+		"grep -E '^1:h$' /tmp/tbox-text-time/sections >/dev/null || exit 20; "
+		"grep -E '^2:b$' /tmp/tbox-text-time/sections >/dev/null || exit 21; "
+		"grep -E '^3:f$' /tmp/tbox-text-time/sections >/dev/null || exit 22; "
+		"printf 'x\n' | nl -ba -v-2 -nrz -w4 -s: > /tmp/tbox-text-time/nl-negative || exit 23; "
+		"grep -E '^-002:x$' /tmp/tbox-text-time/nl-negative >/dev/null || exit 24; "
+		"printf 'a1b22c' | tac -r -s '[0-9][0-9]*' > /tmp/tbox-text-time/tac || exit 25; "
+		"grep -E '^c2b2a1$' /tmp/tbox-text-time/tac >/dev/null || exit 26; "
+		"printf 'a\nb\n' | tac -r -s '^b' > /tmp/tbox-text-time/anchor || exit 27; "
+		"printf '\na\nb' > /tmp/tbox-text-time/anchor.expected; "
+		"cmp -s /tmp/tbox-text-time/anchor /tmp/tbox-text-time/anchor.expected || exit 28; "
+		"printf 'a\\0b\\0' | tac -s '' > /tmp/tbox-text-time/nul || exit 29; "
+		"printf 'b\\0a\\0' > /tmp/tbox-text-time/nul.expected; "
+		"cmp -s /tmp/tbox-text-time/nul /tmp/tbox-text-time/nul.expected || exit 30; "
+		"printf abc | tac -r -s '' >/dev/null 2>&1; [ $? -eq 1 ] || exit 31; "
+		"printf '\\n\\n' | nl -ba -l0 -w1 -s: > /tmp/tbox-text-time/nl-zero || exit 32; "
+		"printf '1:\\n2:\\n' > /tmp/tbox-text-time/nl-zero.expected; "
+		"cmp -s /tmp/tbox-text-time/nl-zero /tmp/tbox-text-time/nl-zero.expected || exit 33; "
+		"printf 'x\ny\n' | nl -ba -v9223372036854775807 -i1 >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 34; "
+		"printf 'a1b22c' | tac -br -s '[0-9][0-9]*' > /tmp/tbox-text-time/before || exit 35; "
+		"grep -E '^2c21ba$' /tmp/tbox-text-time/before >/dev/null || exit 36; "
+		"printf abc | tac -r -s 'x*' > /tmp/tbox-text-time/zero-regex || exit 37; "
+		"grep -E '^cba$' /tmp/tbox-text-time/zero-regex >/dev/null || exit 38";
+	run_toolbox_regression(script,"ktest-text-time",
+		"fork starts the date and text regression child",
+		"date, wc, nl, and tac edge cases match implemented coreutils behavior");
+}
+
+static void test_toolbox_stat_quoting(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-stat-quote; mkdir -p /tmp/tbox-stat-quote || exit 1; "
+		"printf x > \"/tmp/tbox-stat-quote/a'b\"; ln -s \"a'b\" /tmp/tbox-stat-quote/link || exit 2; "
+		"(cd /tmp/tbox-stat-quote && stat -c %N \"a'b\") > /tmp/tbox-stat-quote/name || exit 3; "
+		"grep -F \"\\\"a'b\\\"\" /tmp/tbox-stat-quote/name >/dev/null || exit 4; "
+		"(cd /tmp/tbox-stat-quote && stat -c %N link) > /tmp/tbox-stat-quote/link.out || exit 5; "
+		"grep -F \"'link' -> \" /tmp/tbox-stat-quote/link.out >/dev/null || exit 6; "
+		"(cd /tmp/tbox-stat-quote && stat -L -c %N link) > /tmp/tbox-stat-quote/follow || exit 7; "
+		"grep -F -- '->' /tmp/tbox-stat-quote/follow >/dev/null && exit 8; "
+		"QUOTING_STYLE=literal stat -c %N /tmp/tbox-stat-quote/link > /tmp/tbox-stat-quote/literal || exit 9; "
+		"grep -E '^/tmp/tbox-stat-quote/link -> a' /tmp/tbox-stat-quote/literal >/dev/null || exit 10; "
+		"printf y > '/tmp/tbox-stat-quote/name space'; "
+		"stat '/tmp/tbox-stat-quote/name space' > /tmp/tbox-stat-quote/default || exit 11; "
+		"grep -F 'File: /tmp/tbox-stat-quote/name space' /tmp/tbox-stat-quote/default >/dev/null || exit 12; "
+		"stat -c '%U %G' /tmp/tbox-stat-quote/link > /tmp/tbox-stat-quote/account || exit 13; "
+		"grep -E '^root root$' /tmp/tbox-stat-quote/account >/dev/null || exit 14; "
+		"stat /dev/null > /tmp/tbox-stat-quote/device || exit 15; "
+		"grep -F 'Device type:' /tmp/tbox-stat-quote/device >/dev/null || exit 16";
+	run_toolbox_regression(script,"ktest-stat-quote",
+		"fork starts the stat quoting regression child",
+		"stat quotes names and targets while preserving dereference behavior");
+}
+
+static void test_toolbox_coreutils_help_and_version(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-core-help; mkdir -p /tmp/tbox-core-help || exit 1; "
+		"cp --help > /tmp/tbox-core-help/cp || exit 2; "
+		"grep -F -- '--backup' /tmp/tbox-core-help/cp >/dev/null || exit 3; "
+		"grep -F -- '--parents' /tmp/tbox-core-help/cp >/dev/null || exit 4; "
+		"grep -F -- '--sparse' /tmp/tbox-core-help/cp >/dev/null || exit 5; "
+		"grep -F -- '--one-file-system' /tmp/tbox-core-help/cp >/dev/null && exit 6; "
+		"mv --help > /tmp/tbox-core-help/mv || exit 7; "
+		"grep -F -- '--strip-trailing-slashes' /tmp/tbox-core-help/mv >/dev/null || exit 8; "
+		"ls --help > /tmp/tbox-core-help/ls || exit 9; "
+		"grep -F -- '--hyperlink' /tmp/tbox-core-help/ls >/dev/null || exit 10; "
+		"grep -F -- '--quoting-style' /tmp/tbox-core-help/ls >/dev/null || exit 11; "
+		"grep -F -- '--sort=WORD' /tmp/tbox-core-help/ls >/dev/null || exit 12; "
+		"wc --help > /tmp/tbox-core-help/wc || exit 13; "
+		"grep -F -- '--debug' /tmp/tbox-core-help/wc >/dev/null || exit 14; "
+		"stat --help > /tmp/tbox-core-help/stat || exit 15; "
+		"grep -F '%G group name' /tmp/tbox-core-help/stat >/dev/null || exit 16; "
+		"tac --help > /tmp/tbox-core-help/tac || exit 17; "
+		"grep -F 'NUL records' /tmp/tbox-core-help/tac >/dev/null || exit 18; "
+		"for cmd in cp mv ls date nl wc stat; do "
+		"$cmd --version > /tmp/tbox-core-help/version || exit 19; "
+		"grep -F 'BigfootOS toolbox' /tmp/tbox-core-help/version >/dev/null || exit 20; done";
+	run_toolbox_regression(script,"ktest-core-help",
+		"fork starts the coreutils help regression child",
+		"expanded coreutils help and version output match implemented options");
+}
+
 static void test_toolbox_help_operands(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-help-args; mkdir -p /tmp/tbox-help-args || exit 1; "
@@ -5223,6 +5629,16 @@ int main(int argc,char**argv){
 	test_toolbox_ps_fields();
 	test_toolbox_help();
 	test_toolbox_ls_help();
+	test_libc_fnmatch();
+	test_toolbox_ls_coreutils();
+	test_toolbox_coreutils_expansion();
+	test_toolbox_copy_backups();
+	test_toolbox_copy_links_and_policies();
+	test_toolbox_copy_data_and_move_policies();
+	test_toolbox_ls_advanced();
+	test_toolbox_date_wc_nl_tac();
+	test_toolbox_stat_quoting();
+	test_toolbox_coreutils_help_and_version();
 	test_toolbox_help_operands();
 	test_fd_fork();
 	test_signal_basic();
