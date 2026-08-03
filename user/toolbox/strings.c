@@ -9,19 +9,42 @@
 typedef struct strings_options{
 	unsigned long long minimum;
 	const char*separator;
-	char radix;
+	char radix,encoding;
 	bool filename,all_whitespace;
 }strings_options;
 
 typedef struct strings_state{
 	unsigned char*pending;
 	size_t pending_length;
+	unsigned char unit[4];
+	size_t unit_length;
 	unsigned long long offset,start;
 	bool emitted;
 }strings_state;
 
-static bool string_byte(unsigned char byte,const strings_options*options){
-	return isprint(byte)||(options->all_whitespace?isspace(byte):byte=='\t');
+static bool string_byte(
+	unsigned char byte,const strings_options*options,bool eight_bit
+){
+	return isprint(byte)||(eight_bit&&byte>=0x80)||
+		(options->all_whitespace?isspace(byte):byte=='\t');
+}
+
+static size_t encoding_width(char encoding){
+	if(encoding=='b'||encoding=='l')return 2;
+	if(encoding=='B'||encoding=='L')return 4;
+	return 1;
+}
+
+static bool decode_unit(
+	const unsigned char*unit,const strings_options*options,unsigned char*out
+){
+	size_t width=encoding_width(options->encoding);
+	bool little=options->encoding=='l'||options->encoding=='L';
+	size_t character=little?0:width-1;
+	for(size_t at=0;at<width;at++)
+		if(at!=character&&unit[at])return false;
+	*out=unit[character];
+	return string_byte(*out,options,options->encoding=='S');
 }
 
 static int print_prefix(
@@ -51,12 +74,12 @@ static int finish_run(
 	return 0;
 }
 
-static int scan_byte(
+static int scan_character(
 	strings_state*state,const strings_options*options,const char*name,
 	unsigned char byte
 ){
-	if(!string_byte(byte,options))return finish_run(state,options);
-	if(!state->pending_length&&!state->emitted)state->start=state->offset;
+	if(!state->pending_length&&!state->emitted)
+		state->start=state->offset-encoding_width(options->encoding)+1;
 	if(state->emitted)return full_write(1,&byte,1);
 	state->pending[state->pending_length++]=byte;
 	if(state->pending_length<options->minimum)return 0;
@@ -64,6 +87,26 @@ static int scan_byte(
 	   full_write(1,state->pending,state->pending_length)<0)return -1;
 	state->pending_length=0;
 	state->emitted=true;
+	return 0;
+}
+
+static int scan_byte(
+	strings_state*state,const strings_options*options,const char*name,
+	unsigned char byte
+){
+	size_t width=encoding_width(options->encoding);
+	unsigned char character;
+	state->unit[state->unit_length++]=byte;
+	if(state->unit_length<width)return 0;
+	if(decode_unit(state->unit,options,&character)){
+		state->unit_length=0;
+		return scan_character(state,options,name,character);
+	}
+	if(finish_run(state,options)<0)return -1;
+	if(width>1){
+		memmove(state->unit,state->unit+1,width-1);
+		state->unit_length=width-1;
+	}else state->unit_length=0;
 	return 0;
 }
 
@@ -127,23 +170,29 @@ int strings_main(int argc,char**argv){
 	static const struct option long_options[]={
 		{"all",no_argument,NULL,'a'},
 		{"bytes",required_argument,NULL,'n'},
+		{"encoding",required_argument,NULL,'e'},
 		{"include-all-whitespace",no_argument,NULL,'w'},
 		{"output-separator",required_argument,NULL,'s'},
 		{"print-file-name",no_argument,NULL,'f'},
 		{"radix",required_argument,NULL,'t'},
 		{NULL,0,NULL,0},
 	};
-	strings_options options={.minimum=4,.separator="\n"};
+	strings_options options={.minimum=4,.separator="\n",.encoding='s'};
 	char**arguments;
 	int argument_count,option,status=0;
 	arguments=prepare_argv(argc,argv,&argument_count);
 	if(!arguments){perror_msg(NULL);return 1;}
 	optind=0;
 	while((option=getopt_long(
-		argument_count,arguments,"afn:os:t:w",long_options,NULL
+		argument_count,arguments,"ae:fn:os:t:w",long_options,NULL
 	))!=-1)
 		switch(option){
 			case 'a':break;
+			case 'e':
+				if(optarg[1]||!strchr("sSblBL",optarg[0])){
+					error_msg("invalid encoding '%s'",optarg);goto fail;
+				}
+				options.encoding=optarg[0];break;
 			case 'f':options.filename=true;break;
 			case 'n':if(strings_number(optarg,&options.minimum)<0)goto fail;break;
 			case 'o':options.radix='o';break;
