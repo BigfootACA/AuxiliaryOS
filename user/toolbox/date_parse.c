@@ -83,12 +83,31 @@ static int current_fields(const timespec*now,date_fields*f){
 static int parse_known(const char*text,const timespec*now,timespec*result){
 	const char*at=text;
 	date_fields f={0};
-	long long epoch;
 	size_t len=strlen(text);
 	if(text[0]=='@'){
-		if(!parse_ll(text+1,&epoch))RET(EINVAL);
+		char*end;
+		long long epoch;
+		int64_t nanoseconds=0,scale=100000000;
+		bool negative=text[1]=='-',discarded=false;
+		errno=0;
+		epoch=strtoll(text+1,&end,10);
+		if(errno||end==text+1)RET(EINVAL);
+		if(*end=='.'){
+			const char*fraction=++end;
+			if(!isdigit((unsigned char)*fraction))RET(EINVAL);
+			while(isdigit((unsigned char)*end)){
+				if(scale){nanoseconds+=(int64_t)(*end-'0')*scale;scale/=10;}
+				else if(*end!='0')discarded=true;
+				end++;
+			}
+		}
+		if(*end)RET(EINVAL);
+		if(negative&&(nanoseconds||discarded)){
+			if(epoch==LONG_LONG_MIN)RET(EOVERFLOW);
+			epoch--;nanoseconds=1000000000-nanoseconds-(discarded?1:0);
+		}
 		result->tv_sec=(time_t)epoch;
-		result->tv_nsec=0;
+		result->tv_nsec=nanoseconds;
 		RET(0);
 	}
 	if(len>=10&&text[4]=='-'&&text[7]=='-'){
