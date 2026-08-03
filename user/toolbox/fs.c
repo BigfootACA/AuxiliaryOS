@@ -269,8 +269,17 @@ int ln_main(int argc,char**argv){
 			default:return 1;
 		}
 	i=optind;
-	if(argc-i<2){error_msg("missing operand");return 1;}
+	if(argc-i<1){error_msg("missing operand");return 1;}
 	if(!symbolic){error_msg("hard links are not supported by this kernel");return 1;}
+	if(argc-i==1){
+		char dst[2048];
+		if(destination_path(dst,sizeof(dst),argv[i],".")<0){
+			perror_msg(argv[i]);return 1;
+		}
+		if(force)unlink(dst);
+		if(symlink(argv[i],dst)<0){perror_msg(dst);return 1;}
+		return 0;
+	}
 	last=argc-1;
 	if(argc-i>2&&!existing_dir(argv[last])){
 		error_msg("target '%s' is not a directory",argv[last]);return 1;

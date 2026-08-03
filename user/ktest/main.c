@@ -2977,7 +2977,16 @@ static void test_toolbox_copy_safety(void){
 		"ln -s -- -f dash-link) || exit 26; "
 		"readlink /tmp/tbox-copy-safe/dash-link > /tmp/tbox-copy-safe/dash-target; "
 		"printf '%s\\n' -f > /tmp/tbox-copy-safe/dash-target.expected; "
-		"cmp -s /tmp/tbox-copy-safe/dash-target /tmp/tbox-copy-safe/dash-target.expected || exit 27";
+		"cmp -s /tmp/tbox-copy-safe/dash-target /tmp/tbox-copy-safe/dash-target.expected || exit 27; "
+		"mkdir /tmp/tbox-copy-safe/single; "
+		"(cd /tmp/tbox-copy-safe/single && ln -s ../original) || exit 28; "
+		"readlink /tmp/tbox-copy-safe/single/original > /tmp/tbox-copy-safe/single-target; "
+		"printf '../original\\n' > /tmp/tbox-copy-safe/single-target.expected; "
+		"cmp -s /tmp/tbox-copy-safe/single-target /tmp/tbox-copy-safe/single-target.expected || exit 29; "
+		"(cd /tmp/tbox-copy-safe/single && ln -s ../missing-dir/) || exit 30; "
+		"readlink /tmp/tbox-copy-safe/single/missing-dir > /tmp/tbox-copy-safe/trailing-target; "
+		"printf '../missing-dir/\\n' > /tmp/tbox-copy-safe/trailing-target.expected; "
+		"cmp -s /tmp/tbox-copy-safe/trailing-target /tmp/tbox-copy-safe/trailing-target.expected || exit 31";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-safe",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

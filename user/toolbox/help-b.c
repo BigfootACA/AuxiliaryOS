@@ -61,12 +61,14 @@ const toolbox_help toolbox_help_b[]={
 		"failure."
 	},{
 		"ln","-s [OPTION]... TARGET LINK_NAME\n"
+		"       ln -s [OPTION]... TARGET\n"
 		"       ln -s [OPTION]... TARGET... DIRECTORY",
 		"Create symbolic links.",
 		"  -s, --symbolic              create symbolic links\n"
 		"  -f, --force                 remove an existing destination\n"
 		"  -n, --no-dereference        treat a destination symlink as a link name\n",
-		NULL
+		"With one TARGET, create a link to it in the current directory using its "
+		"base name."
 	},{
 		"login","[USER]",
 		"Start a login session.",NULL,
