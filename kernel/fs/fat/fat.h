@@ -1,0 +1,181 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef _KERNEL_FS_FAT_INTERNAL_H
+#define _KERNEL_FS_FAT_INTERNAL_H
+#define TAG "fat"
+#include<assert.h>
+#include<ctype.h>
+#include<errno.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<list.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/spinlock.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
+#include<kernel/filesystem.h>
+#include<kernel/block.h>
+#include<kernel/fat.h>
+
+#define FAT_ATTR_READ_ONLY 0x01
+#define FAT_ATTR_HIDDEN    0x02
+#define FAT_ATTR_SYSTEM    0x04
+#define FAT_ATTR_VOLUME    0x08
+#define FAT_ATTR_DIRECTORY 0x10
+#define FAT_ATTR_ARCHIVE   0x20
+#define FAT_ATTR_LFN       0x0f
+
+#define FAT_DIRENT_SIZE 32U
+#define FAT_LFN_LAST 0x40
+
+typedef enum fat_kind{
+	FAT_KIND_12=12,
+	FAT_KIND_16=16,
+	FAT_KIND_32=32,
+}fat_kind;
+
+typedef struct fat_super fat_super;
+typedef struct fat_node fat_node;
+typedef struct fat_dirent fat_dirent;
+
+struct fat_node{
+	fat_node*next;
+	fat_super*sb;
+	unsigned refs;
+	bool root;
+	bool directory;
+	bool unlinked;
+	uint8_t attr;
+	uint32_t start;
+	uint32_t size;
+	/* Location of the short directory entry, for persistent metadata. */
+	uint32_t parent_cluster;
+	uint32_t dir_index;
+	uint8_t lfn_count;
+};
+
+struct fat_super{
+	gendisk*disk;
+	mutex lock;
+	fat_kind kind;
+	bool read_only;
+	bool mirror_fats;
+	bool was_dirty;
+	bool dirty;
+	uint8_t active_fat;
+	bool claimed;
+	uint16_t bytes_per_sector;
+	uint8_t sectors_per_cluster;
+	uint8_t fat_count;
+	uint16_t reserved_sectors;
+	uint16_t root_entries;
+	uint32_t total_sectors;
+	uint32_t sectors_per_fat;
+	uint32_t root_dir_sectors;
+	uint32_t first_fat_sector;
+	uint32_t first_root_sector;
+	uint32_t first_data_sector;
+	uint32_t data_clusters;
+	uint32_t max_cluster;
+	uint32_t root_cluster;
+	uint32_t free_hint;
+	uint16_t fsinfo_sector;
+	uint64_t volume_bytes;
+	fat_node*nodes;
+	fat_node*root;
+};
+
+struct fat_dirent{
+	char name[FILE_NAME_MAX];
+	uint8_t short_name[11];
+	uint8_t attr;
+	uint32_t start;
+	uint32_t size;
+	uint32_t parent_cluster;
+	uint32_t index;
+	uint8_t lfn_count;
+};
+
+header_func uint16_t fat_get_le16(const void*p){
+	const uint8_t*b=p;
+	return (uint16_t)b[0]|((uint16_t)b[1]<<8);
+}
+
+header_func uint32_t fat_get_le32(const void*p){
+	const uint8_t*b=p;
+	return (uint32_t)b[0]|((uint32_t)b[1]<<8)|
+		((uint32_t)b[2]<<16)|((uint32_t)b[3]<<24);
+}
+
+header_func void fat_put_le16(void*p,uint16_t v){
+	uint8_t*b=p;
+	b[0]=(uint8_t)v,b[1]=(uint8_t)(v>>8);
+}
+
+header_func void fat_put_le32(void*p,uint32_t v){
+	uint8_t*b=p;
+	b[0]=(uint8_t)v,b[1]=(uint8_t)(v>>8);
+	b[2]=(uint8_t)(v>>16),b[3]=(uint8_t)(v>>24);
+}
+
+header_func fat_super*fat_file_super(file*fo){
+	return fo&&fo->fs?fo->fs->userdata:NULL;
+}
+
+header_func fat_node*fat_file_node(file*fo){
+	return fo?fo->userdata:NULL;
+}
+
+extern uint64_t fat_cluster_offset(fat_super*sb,uint32_t cluster);
+extern bool fat_cluster_valid(fat_super*sb,uint32_t cluster);
+extern bool fat_value_eoc(fat_super*sb,uint32_t value);
+extern bool fat_value_bad(fat_super*sb,uint32_t value);
+extern bool fat_value_reserved(fat_super*sb,uint32_t value);
+extern int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len);
+extern int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len);
+extern int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value);
+extern int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value);
+extern int fat_chain_nth(fat_super*sb,uint32_t start,uint32_t index,uint32_t*out);
+extern int fat_cluster_alloc(fat_super*sb,uint32_t*cluster);
+extern int fat_chain_free(fat_super*sb,uint32_t start);
+extern int fat_chain_resize(fat_node*node,uint32_t clusters);
+extern int fat_zero_cluster(fat_super*sb,uint32_t cluster);
+extern int fat_fsinfo_sync(fat_super*sb);
+
+extern fat_node*fat_node_ref(fat_node*node);
+extern void fat_node_unref_locked(fat_node*node);
+extern fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de);
+extern void fat_attach(file*fo,fat_node*node);
+
+extern int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]);
+extern int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]);
+extern int fat_dir_find(fat_node*dir,const char*name,fat_dirent*out);
+extern int fat_dir_nth(fat_node*dir,size_t visible,fat_dirent*out);
+extern int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out);
+extern int fat_dir_delete(fat_node*dir,const fat_dirent*de);
+extern int fat_dir_update(fat_node*node);
+extern int fat_dir_empty(fat_node*dir);
+extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name);
+
+extern int fat_file_read(file*fo,void*buff,size_t len,size_t*done);
+extern int fat_file_write(file*fo,const void*buff,size_t len,size_t*done);
+extern int fat_file_truncate(file*fo,size_t size);
+extern int fat_file_get_size(file*fo,size_t*size);
+
+extern fs_driver fat_driver;
+extern int fat_super_mount(filesystem*fs,file*root);
+extern int fat_super_umount(filesystem*fs);
+
+#endif
