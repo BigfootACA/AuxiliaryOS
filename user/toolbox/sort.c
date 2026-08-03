@@ -170,7 +170,7 @@ static int parse_options(int argc,char**argv,sort_options*options,int*first){
 				options->separator=(unsigned char)optarg[0];
 				options->has_separator=true;break;
 			case'k':if(parse_key(options,optarg)<0)return -1;break;
-			case 1:return toolbox_print_help("sort")<0?-1:1;
+			case 1:return toolbox_print_help("sort")<0?-2:1;
 			default:return -1;
 		}
 	}

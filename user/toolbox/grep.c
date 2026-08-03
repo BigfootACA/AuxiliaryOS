@@ -153,7 +153,7 @@ int grep_main(int argc,char**argv){
 		case 'q':options.quiet=true;break;
 		case 's':options.no_messages=true;break;
 		case 'v':options.invert=true;break;
-		case 1:return toolbox_print_help("grep")<0?2:0;
+		case 1:return toolbox_print_help("grep")<0?1:0;
 		case 2:options.ignore_case=false;break;
 		default:return 2;
 	}

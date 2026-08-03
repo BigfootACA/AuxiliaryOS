@@ -77,7 +77,7 @@ int env_main(int argc,char**argv){
 				env_remove(env,&count,optarg);break;
 			case 1:
 				free(env);
-				return toolbox_print_help("env")<0?125:0;
+				return toolbox_print_help("env")<0?1:0;
 			default:free(env);return 125;
 		}
 	i=optind;

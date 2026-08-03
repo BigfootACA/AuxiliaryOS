@@ -77,12 +77,14 @@ static const applet applets[]={
 	{"yes",yes_main},
 };
 
-static void list_applets(void){
+static int list_applets(void){
 	size_t i;
 	for(i=0;i<ARRAY_SIZE(applets);i++){
-		put(applets[i].name);
-		put(i+1==ARRAY_SIZE(applets)?"\n":" ");
+		const char*separator=i+1==ARRAY_SIZE(applets)?"\n":" ";
+		if(full_write(1,applets[i].name,strlen(applets[i].name))<0||
+		   full_write(1,separator,1)<0)return -1;
 	}
+	return 0;
 }
 
 static const applet*find_applet(const char*name){
@@ -91,12 +93,14 @@ static const applet*find_applet(const char*name){
 	return NULL;
 }
 
-static void usage(void){
-	puts("Usage: toolbox APPLET [ARGUMENT...]\n"
-	     "       toolbox --help [APPLET]\n"
-	     "       toolbox --list\n\n"
-	     "Available applets:");
-	list_applets();
+static int usage(void){
+	static const char text[]=
+		"Usage: toolbox APPLET [ARGUMENT...]\n"
+		"       toolbox --help [APPLET]\n"
+		"       toolbox --list\n\n"
+		"Available applets:\n";
+	if(full_write(1,text,sizeof(text)-1)<0)return -1;
+	return list_applets();
 }
 
 static bool help_requested(int argc,char**argv){
@@ -125,7 +129,8 @@ static int dispatch(const char*name,int argc,char**argv){
 	if(owns_argument_boundary(name))return selected->fn(argc,argv);
 	if(help_requested(argc,argv)){
 		if(toolbox_print_help(selected->name)==0)return 0;
-		error_msg("help is unavailable for '%s'",selected->name);
+		if(errno==ENOENT)error_msg("help is unavailable for '%s'",selected->name);
+		else perror_msg("standard output");
 		return 1;
 	}
 	if(expand_long_options(name,argc,argv,&expanded_argc,&expanded)<0){
@@ -140,18 +145,19 @@ int main(int argc,char**argv){
 	const char*name=base_name(argv[0]);
 	if(!strcmp(name,"toolbox")){
 		if(argc==2&&!strcmp(argv[1],"--list")){
-			list_applets();
+			if(list_applets()<0){perror_msg("standard output");return 1;}
 			return 0;
 		}
 		if(argc==2&&(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h"))){
-			usage();return 0;
+			if(usage()<0){perror_msg("standard output");return 1;}
+			return 0;
 		}
 		if(argc==3&&!strcmp(argv[1],"--help")){
 			char*help_argv[]={(char*)argv[2],(char*)"--help",NULL};
 			return dispatch(argv[2],2,help_argv);
 		}
 		if(argc<2){
-			usage();
+			(void)usage();
 			return 1;
 		}
 		name=argv[1];

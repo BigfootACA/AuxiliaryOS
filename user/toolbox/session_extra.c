@@ -84,7 +84,7 @@ int nohup_main(int argc,char**argv){
 	bool stderr_tty;
 	int command=1;
 	if(argc>1&&!strcmp(argv[1],"--help"))
-		return toolbox_print_help("nohup")<0?125:0;
+		return toolbox_print_help("nohup")<0?1:0;
 	if(command<argc&&option_end(argv[command]))command++;
 	if(command==argc){error_msg("missing operand");return 125;}
 	if(command==1&&argv[command][0]=='-'&&argv[command][1]){

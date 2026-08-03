@@ -158,7 +158,7 @@ int rev_main(int argc,char**argv){
 			}
 		}
 	}
-	if(help){free(files);return toolbox_print_help("rev");}
+	if(help){free(files);return toolbox_print_help("rev")<0?1:0;}
 	if(!file_count){
 		int result=reverse_file(NULL,delimiter);
 		if(result<0){perror_msg(result==-2?"standard output":NULL);free(files);return 1;}
