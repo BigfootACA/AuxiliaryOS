@@ -4182,6 +4182,45 @@ static void test_toolbox_added_applets(void){
 	);
 }
 
+static void test_toolbox_sort_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-sort; mkdir -p /tmp/tbox-sort || exit 1; "
+		"printf '10\\n2\\n' > /tmp/tbox-sort/numbers; "
+		"sort /tmp/tbox-sort/numbers -n > /tmp/tbox-sort/permuted || exit 2; "
+		"printf '2\\n10\\n' > /tmp/tbox-sort/numeric.expected; "
+		"cmp -s /tmp/tbox-sort/permuted /tmp/tbox-sort/numeric.expected || exit 3; "
+		"sort --num /tmp/tbox-sort/numbers > /tmp/tbox-sort/abbrev || exit 4; "
+		"cmp -s /tmp/tbox-sort/abbrev /tmp/tbox-sort/numeric.expected || exit 5; "
+		"printf 'x:10\\nx:2\\n' | sort -t: -k2,2n > /tmp/tbox-sort/attached || exit 6; "
+		"printf 'x:2\\nx:10\\n' > /tmp/tbox-sort/key.expected; "
+		"cmp -s /tmp/tbox-sort/attached /tmp/tbox-sort/key.expected || exit 7; "
+		"printf 'literal\\n' > /tmp/tbox-sort/-n; "
+		"(cd /tmp/tbox-sort && sort -- -n) > /tmp/tbox-sort/boundary || exit 8; "
+		"cmp -s /tmp/tbox-sort/boundary /tmp/tbox-sort/-n || exit 9; "
+		"sort --help > /tmp/tbox-sort/help || exit 10; "
+		"grep -F -- '--numeric-sort' /tmp/tbox-sort/help >/dev/null || exit 11";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-sort",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the sort option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"sort parses permuted and abbreviated options");
+	if(n==pid&&status!=0)printf(
+		"sort option script wait status: %d (exit %d)\\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
@@ -4372,6 +4411,7 @@ int main(int argc,char**argv){
 	test_toolbox_seq_format();
 	test_toolbox_character_widths();
 	test_toolbox_tac_options();
+	test_toolbox_sort_options();
 	test_toolbox_added_applets();
 	test_toolbox_help();
 	test_toolbox_help_operands();

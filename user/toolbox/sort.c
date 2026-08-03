@@ -4,6 +4,7 @@
  */
 
 #include"sort.h"
+#include<getopt.h>
 
 typedef struct record_list{
 	sort_record*items;
@@ -104,53 +105,52 @@ invalid:
 	return -1;
 }
 
-static const char*option_value(
-	const char*arg,int*at,int argc,char**argv,int*index
-){
-	if(arg[*at+1]){
-		const char*value=arg+*at+1;
-		*at=(int)strlen(arg)-1;
-		return value;
-	}
-	if(*index+1>=argc)return NULL;
-	return argv[++*index];
-}
-
 static int parse_options(int argc,char**argv,sort_options*options,int*first){
-	int i=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		const char*arg=argv[i];
-		int at;
-		if(option_end(arg)){i++;break;}
-		for(at=1;arg[at];at++){
-			const char*value;
-			if(set_flag(&options->flags,arg[at]))continue;
-			switch(arg[at]){
-				case'c':options->check=true;break;
-				case's':options->stable=true;break;
-				case'u':options->unique=true;break;
-				case'z':options->zero=true;break;
-				case'o':
-					value=option_value(arg,&at,argc,argv,&i);
-					if(!value){error_msg("option requires an argument -- 'o'");return -1;}
-					options->output=value;break;
-				case't':
-					value=option_value(arg,&at,argc,argv,&i);
-					if(!value){error_msg("option requires an argument -- 't'");return -1;}
-					if(!value[0]||value[1]){error_msg("multi-character tab '%s'",value);return -1;}
-					options->separator=(unsigned char)value[0];
-					options->has_separator=true;break;
-				case'k':
-					value=option_value(arg,&at,argc,argv,&i);
-					if(!value){error_msg("option requires an argument -- 'k'");return -1;}
-					if(parse_key(options,value)<0)return -1;
-					break;
-				default:error_msg("invalid option -- '%c'",arg[at]);return -1;
-			}
+	static const struct option long_options[]={
+		{"check",no_argument,NULL,'c'},
+		{"dictionary-order",no_argument,NULL,'d'},
+		{"field-separator",required_argument,NULL,'t'},
+		{"general-numeric-sort",no_argument,NULL,'g'},
+		{"help",no_argument,NULL,1},
+		{"human-numeric-sort",no_argument,NULL,'h'},
+		{"ignore-case",no_argument,NULL,'f'},
+		{"ignore-leading-blanks",no_argument,NULL,'b'},
+		{"ignore-nonprinting",no_argument,NULL,'i'},
+		{"key",required_argument,NULL,'k'},
+		{"month-sort",no_argument,NULL,'M'},
+		{"numeric-sort",no_argument,NULL,'n'},
+		{"output",required_argument,NULL,'o'},
+		{"reverse",no_argument,NULL,'r'},
+		{"stable",no_argument,NULL,'s'},
+		{"unique",no_argument,NULL,'u'},
+		{"version-sort",no_argument,NULL,'V'},
+		{"zero-terminated",no_argument,NULL,'z'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+	optind=0;
+	while((option=getopt_long(
+		argc,argv,"bcdfghik:Mno:rst:uVz",long_options,NULL
+	))!=-1){
+		if(set_flag(&options->flags,(char)option))continue;
+		switch(option){
+			case'c':options->check=true;break;
+			case's':options->stable=true;break;
+			case'u':options->unique=true;break;
+			case'z':options->zero=true;break;
+			case'o':options->output=optarg;break;
+			case't':
+				if(!optarg[0]||optarg[1]){
+					error_msg("multi-character tab '%s'",optarg);return -1;
+				}
+				options->separator=(unsigned char)optarg[0];
+				options->has_separator=true;break;
+			case'k':if(parse_key(options,optarg)<0)return -1;break;
+			case 1:return toolbox_print_help("sort")<0?-1:1;
+			default:return -1;
 		}
-		i++;
 	}
-	*first=i;
+	*first=optind;
 	return 0;
 }
 
@@ -226,7 +226,8 @@ int sort_main(int argc,char**argv){
 	record_list records={0};
 	unsigned char delimiter;
 	int first,status=0,i;
-	if(parse_options(argc,argv,&options,&first)<0)return 2;
+	i=parse_options(argc,argv,&options,&first);
+	if(i)return i<0?2:0;
 	delimiter=options.zero?0:'\n';
 	if(first==argc){
 		if(read_records(&records,NULL,delimiter)<0){perror_msg(NULL);status=1;goto done;}

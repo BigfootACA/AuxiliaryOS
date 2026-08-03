@@ -111,7 +111,8 @@ static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"echo")||!strcmp(name,"false")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"nohup")||
 		!strcmp(name,"printf")||!strcmp(name,"setsid")||!strcmp(name,"pwd")||
-		!strcmp(name,"stat")||!strcmp(name,"test")||!strcmp(name,"timeout")||
+		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"test")||
+		!strcmp(name,"timeout")||
 		!strcmp(name,"true")||!strcmp(name,"yes");
 }
 
