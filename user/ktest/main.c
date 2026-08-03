@@ -4218,7 +4218,13 @@ static void test_toolbox_sort_options(void){
 		"cmp -s /tmp/tbox-sort/fraction /tmp/tbox-sort/fraction.expected || exit 17; "
 		"printf '%s\\n' 1K -1M 1M -1K | sort -h > /tmp/tbox-sort/human || exit 18; "
 		"printf '%s\\n' -1M -1K 1K 1M > /tmp/tbox-sort/human.expected; "
-		"cmp -s /tmp/tbox-sort/human /tmp/tbox-sort/human.expected || exit 19";
+		"cmp -s /tmp/tbox-sort/human /tmp/tbox-sort/human.expected || exit 19; "
+		"printf '2 z\\n1 z\\n' | sort -k2,2 -u > /tmp/tbox-sort/key-unique || exit 20; "
+		"printf '2 z\\n' > /tmp/tbox-sort/key-unique.expected; "
+		"cmp -s /tmp/tbox-sort/key-unique /tmp/tbox-sort/key-unique.expected || exit 21; "
+		"printf 'a\\nA\\n' | sort -f -u > /tmp/tbox-sort/fold-unique || exit 22; "
+		"printf 'a\\n' > /tmp/tbox-sort/fold-unique.expected; "
+		"cmp -s /tmp/tbox-sort/fold-unique /tmp/tbox-sort/fold-unique.expected || exit 23";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-sort",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

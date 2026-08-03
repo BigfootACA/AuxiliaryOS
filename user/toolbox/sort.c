@@ -164,7 +164,9 @@ static int merge_sort(record_list*list,const sort_options*options){
 			size_t a=start,b=MIN(start+width,list->count);
 			size_t ae=b,be=MIN(start+width*2,list->count),out=start;
 			while(a<ae&&b<be){
-				int order=sort_record_compare(options,&list->items[a],&list->items[b],true);
+				int order=sort_record_compare(
+					options,&list->items[a],&list->items[b],!options->unique
+				);
 				tmp[out++]=order<=0?list->items[a++]:list->items[b++];
 			}
 			while(a<ae)tmp[out++]=list->items[a++];
