@@ -85,6 +85,7 @@ typedef struct mount_entry{
 	list list;
 	char path[FILE_PATH_MAX];
 	filesystem*fs;
+	bool mounting;
 }mount_entry;
 
 static list*fs_mounts=NULL;
@@ -110,7 +111,7 @@ filesystem*filesystem_lookup_mount(const char*path){
 	filesystem*fs=NULL;
 	if(unlikely(!path))return NULL;
 	spinlock_lock(&mount_lock);
-	if((e=mount_lookup_locked(path)))fs=filesystem_ref(e->fs);
+	if((e=mount_lookup_locked(path))&&!e->mounting)fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	return fs;
 }
@@ -130,6 +131,7 @@ void filesystem_dump_mounts(void){
 		spinlock_lock(&mount_lock);
 		if((l=list_first(fs_mounts)))do{
 			container_val(e,l,mount_entry,list);
+			if(e->mounting)continue;
 			if(i++!=idx)continue;
 			// copy the strings, not pointers into an entry umount could free
 			strlcpy(path,e->path,sizeof(path));
@@ -158,6 +160,7 @@ int filesystem_mount(
 	void*old_data;
 	fs_driver*drv;
 	mount_entry*e;
+	char mounted_at[FILE_PATH_MAX];
 	if(unlikely(!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=fs_driver_lookup(driver))))RET(ENODEV);
@@ -178,8 +181,19 @@ int filesystem_mount(
 		RET(ENOMEM);
 	}
 	fs->drv=drv;
-	fs->userdata=userdata;
+	fs->source=userdata;
+	fs->userdata=NULL;
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
+	e->fs=fs,e->mounting=true;
+	spinlock_lock(&mount_lock);
+	if(unlikely(mount_lookup_locked(e->path))){
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		free(e);
+		RET(EBUSY);
+	}
+	list_obj_add(&fs_mounts,&e->list);
+	spinlock_unlock(&mount_lock);
 	/*
 	 * Hand the mount point to the driver so it can turn it into its root
 	 * directory. This is also what every later lookup that lands on the
@@ -196,6 +210,9 @@ int filesystem_mount(
 	if(drv->fs_mount&&unlikely((r=drv->fs_mount(fs,at))!=0)){
 		at->fs=old;
 		at->userdata=old_data;
+		spinlock_lock(&mount_lock);
+		list_obj_strip(&fs_mounts,&e->list);
+		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		free(e);
 		RET(r);
@@ -212,22 +229,15 @@ int filesystem_mount(
 		}
 		filesystem_unref(old);
 	}
-	e->fs=fs;
 	// the table holds a reference of its own, independent of any handle
 	filesystem_ref(fs);
 	fs->mount=file_ref(at);
 	spinlock_lock(&mount_lock);
-	// one filesystem per mount point, checked and inserted under one hold
-	if(unlikely(mount_lookup_locked(e->path))){
-		spinlock_unlock(&mount_lock);
-		filesystem_unref(fs);
-		free(e);
-		RET(EBUSY);
-	}
-	list_obj_add(&fs_mounts,&e->list);
+	e->mounting=false;
+	strlcpy(mounted_at,e->path,sizeof(mounted_at));
 	spinlock_unlock(&mount_lock);
 	if(out)*out=fs;
-	log_info("mounted %s (%s) on %s",fs->name,drv->name,e->path);
+	log_info("mounted %s (%s) on %s",fs->name,drv->name,mounted_at);
 	return 0;
 }
 
@@ -235,19 +245,31 @@ int filesystem_umount(file*at){
 	char path[FILE_PATH_MAX];
 	mount_entry*e;
 	filesystem*fs;
+	int r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path))))RET(EINVAL);
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(path)))){
+	if(unlikely(!(e=mount_lookup_locked(path)))||e->mounting){
 		spinlock_unlock(&mount_lock);
-		RET(EINVAL);
+		RET(e?EBUSY:EINVAL);
+	}
+	fs=filesystem_ref(e->fs);
+	spinlock_unlock(&mount_lock);
+	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+		filesystem_unref(fs);
+		RET(r);
+	}
+	spinlock_lock(&mount_lock);
+	e=mount_lookup_locked(path);
+	if(unlikely(!e||e->fs!=fs||e->mounting)){
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		RET(EBUSY);
 	}
 	list_obj_strip(&fs_mounts,&e->list);
-	fs=e->fs;
 	spinlock_unlock(&mount_lock);
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
 	if(fs){
-		if(fs->drv&&fs->drv->fs_umount)fs->drv->fs_umount(fs);
 		// break the cycle the mount point and the filesystem share
 		if(fs->mount){
 			file*m=fs->mount;
@@ -257,6 +279,8 @@ int filesystem_umount(file*at){
 		// drop the table's own reference
 		filesystem_unref(fs);
 	}
+	/* Drop the temporary reference acquired before syncing. */
+	if(fs)filesystem_unref(fs);
 	free(e);
 	return 0;
 }

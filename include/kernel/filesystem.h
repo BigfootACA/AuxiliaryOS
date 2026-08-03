@@ -19,7 +19,10 @@
 
 #ifndef FILESYSTEM_H
 #define FILESYSTEM_H
+#include<list.h>
 #include<kernel/spinlock.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -30,6 +33,10 @@ typedef struct file_operations file_operations;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
+
+/* Place a filesystem type in the initcall table consumed by filesystem_init. */
+#define REGISTER_FILESYSTEM_DRIVER(_driver) \
+	INITDATA(filesystem_##_driver,INITDATA_FILESYSTEM,&(_driver))
 
 // longest single path component, including the terminator
 #define FILE_NAME_MAX 256
@@ -98,6 +105,7 @@ struct file_operations{
 	);
 	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*truncate)(file*fo,size_t size);
+	int(*sync)(file*fo);
 	int(*set_pos)(file*fo,off_t pos);
 	int(*get_pos)(file*fo,off_t*pos);
 	int(*get_size)(file*fo,size_t*size);
@@ -114,8 +122,14 @@ struct fs_driver{
 	 * the mount point, because there is no dentry cache to remember it.
 	 */
 	int(*fs_mount)(filesystem*fs,file*root);
-	// release anything fs_mount attached to the filesystem itself
+	/*
+	 * Release anything fs_mount attached to the filesystem itself.  This
+	 * runs after detachment when the last open handle has gone away, not
+	 * necessarily during filesystem_umount().
+	 */
 	int(*fs_umount)(filesystem*fs);
+	/* Write filesystem metadata and its backing store to stable storage. */
+	int(*fs_sync)(filesystem*fs);
 	/*
 	 * Look one component up inside parent and hand back a new file.
 	 * The core never passes "", "." or ".." down, and never passes a
@@ -157,6 +171,9 @@ struct filesystem{
 	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
 	char name[FILE_NAME_MAX];
+	/* Immutable mount source/options supplied by filesystem_mount(). */
+	void*source;
+	/* Driver-owned superblock state. */
 	void*userdata;
 };
 #define HAVE_filesystem
@@ -164,7 +181,7 @@ struct filesystem{
 struct file{
 	int refcnt;
 	/* Serializes the position of an open file description shared by fork/dup. */
-	spinlock pos_lock;
+	mutex pos_lock;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
 	// holds a reference, NULL for the bare rootfs placeholder
@@ -268,6 +285,7 @@ extern int file_close(file*fo);
 extern bool file_has_flag(file*fo,file_flag flag);
 
 extern int file_remove(file*fo);
+extern int file_sync(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
@@ -326,11 +344,6 @@ extern void fs_self_test(void);
 // kernel/fs/kifs/kifs.c: register the in kernel filesystem and mount the root
 extern int kifs_init(void);
 
-// kernel/fs/tmpfs/tmpfs.c: register the in memory filesystem driver
-extern int tmpfs_init(void);
-
-// register the tmpfs-backed devtmpfs filesystem type
-extern int devtmpfs_driver_init(void);
 #endif
 
 #ifdef __cplusplus

@@ -26,7 +26,7 @@ int file_pread(file*fo,off_t off,void*buff,size_t to_read){
 	if(file_has_generic_pos(fo)){
 		if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
 		drv=file_driver(fo);
-		spinlock_lock(&fo->pos_lock);
+		if(unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
 		saved=fo->pos;
 		if(off<0)r=EINVAL;
 		else{
@@ -34,7 +34,7 @@ int file_pread(file*fo,off_t off,void*buff,size_t to_read){
 			r=drv->fs_read(fo,buff,to_read,&reads);
 			fo->pos=saved;
 		}
-		spinlock_unlock(&fo->pos_lock);
+		mutex_unlock(&fo->pos_lock);
 		if(unlikely(r!=0))RET(r);
 		if(unlikely(reads!=to_read))RET(EIO);
 		return 0;
@@ -59,7 +59,7 @@ int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 	if(file_has_generic_pos(fo)){
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 		drv=file_driver(fo);
-		spinlock_lock(&fo->pos_lock);
+		if(unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
 		saved=fo->pos;
 		if(off<0)r=EINVAL;
 		else{
@@ -67,7 +67,7 @@ int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 			r=drv->fs_write(fo,buff,to_write,&writes);
 			fo->pos=saved;
 		}
-		spinlock_unlock(&fo->pos_lock);
+		mutex_unlock(&fo->pos_lock);
 		if(unlikely(r!=0))RET(r);
 		if(unlikely(writes!=to_write))RET(EIO);
 		return 0;
@@ -106,9 +106,9 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(unlikely(!drv->fs_read))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
 	locked=file_has_generic_pos(fo);
-	if(locked)spinlock_lock(&fo->pos_lock);
+	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
 	ret=drv->fs_read(fo,buff,to_read,&vreads);
-	if(locked)spinlock_unlock(&fo->pos_lock);
+	if(locked)mutex_unlock(&fo->pos_lock);
 	if(reads)*reads=vreads;
 	return ret;
 }
@@ -150,7 +150,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	locked=file_has_generic_pos(fo);
-	if(locked)spinlock_lock(&fo->pos_lock);
+	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
 	/*
 	 * O_APPEND is a property of the description, so every writer sharing
 	 * this handle lands at the end of the file rather than wherever the
@@ -161,7 +161,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(file_get_size(fo,&size)==0)file_set_pos(fo,(off_t)size);
 	}
 	ret=drv->fs_write(fo,buff,to_write,&vwrites);
-	if(locked)spinlock_unlock(&fo->pos_lock);
+	if(locked)mutex_unlock(&fo->pos_lock);
 	if(writes)*writes=vwrites;
 	return ret;
 }

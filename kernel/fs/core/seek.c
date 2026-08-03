@@ -70,7 +70,7 @@ int file_seek(file*fo,off_t off,int whence,off_t*pos){
 	bool locked;
 	if(unlikely(!fo||!pos))RET(EINVAL);
 	locked=file_has_generic_pos(fo);
-	if(locked)spinlock_lock(&fo->pos_lock);
+	if(locked&&unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
 	switch(whence){
 		case SEEK_SET:
 			break;
@@ -94,6 +94,6 @@ int file_seek(file*fo,off_t off,int whence,off_t*pos){
 			else if((r=file_set_pos(fo,want))==0)*pos=want;
 		}
 	}
-	if(locked)spinlock_unlock(&fo->pos_lock);
+	if(locked)mutex_unlock(&fo->pos_lock);
 	return r;
 }

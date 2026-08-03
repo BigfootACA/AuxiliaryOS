@@ -15,6 +15,18 @@ bool file_has_flag(file*fo,file_flag flag){
 	return has_bit(fo->flags,flag);
 }
 
+int file_sync(file*fo){
+	fs_driver*drv;
+	if(unlikely(!fo))RET(EINVAL);
+	if(fo->ops){
+		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
+		return fo->ops->sync(fo);
+	}
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(!drv->fs_sync))return 0;
+	return drv->fs_sync(fo->fs);
+}
+
 int file_remove(file*fo){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
