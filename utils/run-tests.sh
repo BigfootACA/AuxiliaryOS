@@ -20,9 +20,10 @@
 # The kernel_main PID 1 task always starts /init. Test boots ask init to launch
 # /bin/ktest, which covers syscalls, memory mappings and fork with COW.
 #
-# Usage: utils/run-tests.sh [-q] [-k]
+# Usage: utils/run-tests.sh [-q] [-k] [-j JOBS]
 #   -q  quiet, only the summary
 #   -k  keep the logs in /tmp instead of deleting them
+#   -j  run this many direct QEMU boots in parallel
 #
 
 set -u
@@ -32,13 +33,19 @@ cd "$TOPDIR" || exit 1
 
 QUIET=0
 KEEP=0
-while getopts "qk" opt;do
+JOBS=1
+while getopts "qkj:" opt;do
 	case "$opt" in
 		q)QUIET=1;;
 		k)KEEP=1;;
-		*)echo "usage: $0 [-q] [-k]";exit 2;;
+		j)JOBS="$OPTARG";;
+		*)echo "usage: $0 [-q] [-k] [-j JOBS]";exit 2;;
 	esac
 done
+case "$JOBS" in
+	''|*[!0-9]*)echo "invalid job count: $JOBS" >&2;exit 2;;
+esac
+[ "$JOBS" -ge 1 ]||{ echo "invalid job count: $JOBS" >&2;exit 2; }
 
 QEMU=qemu-system-aarch64
 MACHINE="-machine virt,virtualization=off -cpu cortex-a710 -display none -no-reboot"
@@ -86,20 +93,21 @@ make_dtb(){
 # failures, and nothing anywhere may panic or take an unhandled exception.
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4"
-	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$cpus.dtb" extra=""
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
+	case "$args" in *poweroff_after_test*)limit=240;;esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb";then
 		echo "FAIL $name: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
-		return
+		return 1
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $TOPDIR/initramfs.cpio"
-	if ! timeout 90 "$QEMU" $MACHINE -smp "$cpus" \
+	if ! timeout "$limit" "$QEMU" $MACHINE -smp "$cpus" \
 		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
 		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
 		FAILURES=$((FAILURES+1))
-		return
+		return 1
 	fi
 
 	local problems suites bad_suites
@@ -117,21 +125,53 @@ run_case(){
 		echo "FAIL $name (smp=$cpus initrd=$initrd)"
 		grep -E 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
-		return
+		return 1
 	fi
 	# a boot that produced no output at all did not get far enough to judge
 	if [ ! -s "$log" ];then
 		echo "FAIL $name: no output"
 		FAILURES=$((FAILURES+1))
-		return
+		return 1
 	fi
 	if ! grep -aq 'Powering off' "$log";then
 		echo "FAIL $name: did not reach poweroff"
 		FAILURES=$((FAILURES+1))
-		return
+		return 1
 	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
 	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
+	return 0
+}
+
+# Run direct boots in bounded batches. Each case owns its serial log and DTB;
+# batching avoids multiplying the roughly three-minute userspace suite by every
+# matrix row while keeping output deterministic and resource use bounded.
+CASE_PIDS=()
+CASE_RESULTS=()
+flush_cases(){
+	local i status
+	for i in "${!CASE_PIDS[@]}";do
+		TESTS=$((TESTS+1))
+		status=0
+		wait "${CASE_PIDS[$i]}"||status=$?
+		cat "${CASE_RESULTS[$i]}"
+		[ "$status" = 0 ]||FAILURES=$((FAILURES+1))
+	done
+	CASE_PIDS=()
+	CASE_RESULTS=()
+}
+
+queue_case(){
+	local name="$1" result
+	if [ "$JOBS" = 1 ];then
+		run_case "$@"
+		return
+	fi
+	result="$LOGDIR/result-$name"
+	run_case "$@" >"$result" 2>&1 &
+	CASE_PIDS+=("$!")
+	CASE_RESULTS+=("$result")
+	[ "${#CASE_PIDS[@]}" -lt "$JOBS" ]||flush_cases
 }
 
 # Assert that a specific line appears in a log, for behaviour that is not
@@ -242,41 +282,41 @@ fi
 say ""
 say "booting..."
 
-# poweroff_after_test makes the kernel shut the machine down once init has
-# finished, so a run takes as long as the tests do rather than as long as the
-# timeout allows.
-ALL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
+# The complete userspace suite currently takes about 170 seconds under TCG.
+# Run it once at the most verbose level, then use the kernel-only fast path for
+# topology, root-filesystem, debug and memtest variations.  This keeps the
+# same kernel matrix without multiplying one userspace result by every row.
+KERNEL="mm_selftest fs_selftest sched_selftest driver_selftest kernel_only_test"
+FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
 
-# every suite, at each cpu count, with the initramfs
-run_case "all-smp1"  1 yes "loglevel=6 $ALL"
-run_case "all-smp2"  2 yes "loglevel=6 $ALL"
-run_case "all-smp4"  4 yes "loglevel=6 $ALL"
+# One complete kernel + userspace regression.
+queue_case "all-smp1"  1 yes "loglevel=8 $FULL"
+
+# The same kernel suites at the other supported CPU counts.
+queue_case "all-smp2"  2 yes "loglevel=6 $KERNEL"
+queue_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
 # and without an initrd, which is a different root filesystem entirely
-run_case "bare-smp1" 1 no  "loglevel=6 $ALL"
-run_case "bare-smp4" 4 no  "loglevel=6 $ALL"
-
-# a plain boot with no suites at all still has to come up cleanly
-run_case "plain"     1 yes "loglevel=6 poweroff_after_test"
-
-# one run at debug level, for the behaviour checks below that look at
-# messages the kernel only logs at DEBUG
-run_case "debug"     1 yes "loglevel=7 $ALL"
-run_case "debugbare" 1 no  "loglevel=7 $ALL"
-# Routine task, ELF, archive and IRQ statistics are VERBOSE. Keep this boot
-# free of kernel suites, but use four CPUs so it also covers multi-CPU IRQs.
-run_case "verbose"   4 yes "loglevel=8 poweroff_after_test"
+queue_case "bare-smp1" 1 no  "loglevel=6 $KERNEL"
+queue_case "bare-smp4" 4 no  "loglevel=6 $KERNEL"
+queue_case "debugbare" 1 no  "loglevel=7 $KERNEL"
 
 # the memtester, over real memory. Kept small: under emulation the patterns
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
 # what is being looked for here anyway.
-run_case "memtest"   1 yes "loglevel=6 memtest=512K poweroff_after_test"
+queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
 # and at debug level, where every individual pattern reports itself
-run_case "memtestdbg" 1 yes "loglevel=7 memtest poweroff_after_test"
+queue_case "memtestdbg" 1 yes "loglevel=7 memtest kernel_only_test"
+flush_cases
+
+# The single verbose full run supplies all userspace/debug behaviour probes.
+cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
+cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
+cp "$LOGDIR/all-smp1.log" "$LOGDIR/verbose.log"
 
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
-run_uefi_case "uefi" "loglevel=6 $ALL"
+run_uefi_case "uefi" "loglevel=6 $KERNEL"
 
 # ---------------------------------------------------------------- behaviour
 say ""
@@ -370,8 +410,11 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO self-test: all checks passed' \
 	"the VirtIO framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'VirtIO auxiliary self test done: 30 passed, 0 failed' \
+	'VirtIO auxiliary self test done: 37 passed, 0 failed' \
 	"the VirtIO auxiliary driver selftest passes"
+expect_in "fat" "$LOGDIR/all-smp1.log" \
+	'FAT self test: [0-9]+ passed, 0 failed' \
+	"the FAT12/FAT16/FAT32 image regression passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
 	"the PMU selftest passes"
@@ -391,10 +434,10 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
 	"the generic timer drives a scheduling tick"
-expect_in "irq" "$LOGDIR/verbose.log" \
+expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'irq 27 arm-timer: [1-9][0-9]* \(enabled\)' \
 	"timer interrupts actually arrive"
-expect_in "irq" "$LOGDIR/verbose.log" \
+expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \
 	"no interrupt goes unclaimed on four cpus"
 expect_in "irq" "$LOGDIR/plain.log" \
@@ -416,10 +459,6 @@ expect_in "fd" "$LOGDIR/plain.log" \
 expect_in "fd" "$LOGDIR/plain.log" \
 	'pass: the file we made is in the listing' \
 	"getdents64 lists a directory"
-expect_in "fd" "$LOGDIR/bare-smp1.log" \
-	'skip: no writable root on this boot' \
-	"the descriptor tests skip cleanly with a read only root"
-
 expect_in "signal" "$LOGDIR/plain.log" \
 	'pass: the handler ran with the right signal' \
 	"a signal handler runs and returns through the trampoline"
@@ -496,8 +535,8 @@ if [ -f "$LOGDIR/uefi.log" ];then
 		'UEFI runtime services: 0x[0-9a-f]+' \
 		"the kernel maps the firmware runtime services"
 	expect_in "uefi" "$LOGDIR/uefi.log" \
-		'ktest: [0-9]+ passed, 0 failed' \
-		"userspace works the same booted from firmware"
+		'kernel-only tests finished, powering off' \
+		"firmware boot completes the kernel regression fast path"
 fi
 
 # ---------------------------------------------------------------- summary

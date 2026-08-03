@@ -156,6 +156,12 @@ static int kernel_init_task(void*arg){
 	list_root();
 	sched_dump();
 	irq_dump();
+	/* Focused kernel-only runs must not spend a minute in userspace ktest. */
+	if(cmdline_lookup("kernel_only_test")>=0){
+		log_info("kernel-only tests finished, powering off");
+		kern_reboot(REBOOT_POWER_OFF);
+		return 0;
+	}
 	/*
 	 * For automated runs the machine shuts itself down once init is done,
 	 * so a test harness does not have to guess how long a boot takes.

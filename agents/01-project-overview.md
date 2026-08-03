@@ -138,6 +138,7 @@ The ARM32 build also carries a PE32 EFI entry and can be installed as
 | `fs_selftest` | filesystem/device self-tests |
 | `sched_selftest` | scheduler tests |
 | `memtest=<size>` | memory-pattern test over real allocator memory |
+| `kernel_only_test` | power off after selected kernel suites without running userspace ktest |
 | `poweroff_after_test` | start `/init --test`, then power off after completion |
 | `dtb=<path>` | UEFI loader: explicit DTB path on the boot volume |
 
