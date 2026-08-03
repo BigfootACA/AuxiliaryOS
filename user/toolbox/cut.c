@@ -137,6 +137,7 @@ int cut_main(int argc,char**argv){
 		if(!parsing||arg[0]!='-'||!arg[1]){files[file_count++]=argv[i];continue;}
 		for(option=arg+1;*option;option++){
 			if(*option=='s')options.suppress=true;
+			else if(*option=='n')continue;
 			else if(*option=='C')options.complement=true;
 			else if(*option=='z')options.record_delimiter='\0';
 			else if(*option=='b'||*option=='c'||*option=='f'||
