@@ -2219,7 +2219,7 @@ static void test_shell_toolbox(void){
 		"a\nbb\nccc\ndddd\na     bb    ccc   dddd\n5\n"
 		".hidden\na\nbb\nccc\ndddd\n.\n..\n/tmp/tbox/columns/\n"
 		"/tmp/tbox\nBigfootOS\nKILL\n"
-		"  PID USER       TIME COMMAND\n"
+		"PID STAT COMMAND\n"
 		"==> /tmp/tbox/a <==\nalpha\n\n"
 		"==> /tmp/tbox/clone/moved <==\nalpha\n"
 		"/tmp/tbox/a\n\n/tmp/tbox/clone:\nmoved  sub\n";
@@ -2645,7 +2645,7 @@ static void test_toolbox_stream_options(void){
 		"printf 'a\\000b\\000c\\000' | head -z -n2 > /tmp/tbox5/head-zero; "
 		"printf 'a\\000b\\000' > /tmp/tbox5/head-zero.expected; "
 		"cmp --silent /tmp/tbox5/head-zero /tmp/tbox5/head-zero.expected || exit 4; "
-		"printf 'a\\000b\\000c\\000' | tail --zero-terminated --lines=2 "
+		"printf 'a\\000b\\000c\\000' | tail --zero-t --lin=2 "
 		"> /tmp/tbox5/tail-zero; "
 		"printf 'b\\000c\\000' > /tmp/tbox5/tail-zero.expected; "
 		"cmp --silent /tmp/tbox5/tail-zero /tmp/tbox5/tail-zero.expected || exit 5; "
@@ -2769,7 +2769,23 @@ static void test_toolbox_strings_options(void){
 		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-strings/bad ] || exit 14; "
 		"strings --help > /tmp/tbox-strings/help || exit 15; "
 		"grep -F -- '--output-separator' /tmp/tbox-strings/help >/dev/null || exit 16; "
-		"grep -F -- '-NUMBER' /tmp/tbox-strings/help >/dev/null || exit 17";
+		"grep -F -- '-NUMBER' /tmp/tbox-strings/help >/dev/null || exit 17; "
+		"printf 'x\\000A\\000B\\000C\\000D\\000y\\000' > /tmp/tbox-strings/l16; "
+		"strings -n4 -e l -t d /tmp/tbox-strings/l16 > /tmp/tbox-strings/l16.out || exit 18; "
+		"printf '      0 xABCDy\\n' > /tmp/tbox-strings/l16.expected; "
+		"cmp -s /tmp/tbox-strings/l16.out /tmp/tbox-strings/l16.expected || exit 19; "
+		"printf 'x\\000\\000\\000A\\000\\000\\000B\\000\\000\\000C\\000\\000\\000D' "
+		"> /tmp/tbox-strings/b32; "
+		"strings --encoding=B -n4 -t d /tmp/tbox-strings/b32 > /tmp/tbox-strings/b32.out || exit 20; "
+		"printf '      1 ABCD\\n' > /tmp/tbox-strings/b32.expected; "
+		"cmp -s /tmp/tbox-strings/b32.out /tmp/tbox-strings/b32.expected || exit 21; "
+		"printf '\\200ABCDEF\\000' | strings -e s -n4 > /tmp/tbox-strings/s7 || exit 22; "
+		"printf 'ABCDEF\\n' > /tmp/tbox-strings/s7.expected; "
+		"cmp -s /tmp/tbox-strings/s7 /tmp/tbox-strings/s7.expected || exit 23; "
+		"printf '\\200ABCDEF\\000' | strings -e S -n4 > /tmp/tbox-strings/s8 || exit 24; "
+		"printf '\\200ABCDEF\\n' > /tmp/tbox-strings/s8.expected; "
+		"cmp -s /tmp/tbox-strings/s8 /tmp/tbox-strings/s8.expected || exit 25; "
+		"strings -e bad /tmp/tbox-strings/input >/dev/null 2>&1; [ $? -eq 1 ] || exit 26";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-strings",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -2789,6 +2805,120 @@ static void test_toolbox_strings_options(void){
 		"strings streaming and byte options match host behavior");
 	if(n==pid&&status!=0)printf(
 		"strings option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_tail_follow(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-tail; mkdir -p /tmp/tbox-tail || exit 1; "
+		"printf old > /tmp/tbox-tail/log || exit 2; "
+		"/bin/sleep 1 & usleep 10000; "
+		"pidof sleep --single > /tmp/tbox-tail/pid || exit 3; "
+		"read writer < /tmp/tbox-tail/pid || exit 3; "
+		"(usleep 500000; printf appended >> /tmp/tbox-tail/log) & "
+		"tail -n0 -f --pid=$writer -s .001 /tmp/tbox-tail/log "
+		"> /tmp/tbox-tail/follow || exit 3; "
+		"wait 2>/dev/null; :; "
+		"printf appended > /tmp/tbox-tail/follow.expected; "
+		"cmp -s /tmp/tbox-tail/follow /tmp/tbox-tail/follow.expected || exit 4; "
+		"tail --pid=$$ -n0 /tmp/tbox-tail/log >/dev/null 2>/tmp/tbox-tail/warning || exit 5; "
+		"grep -F 'PID ignored' /tmp/tbox-tail/warning >/dev/null || exit 6; "
+		"tail -f --pid=bad /tmp/tbox-tail/log >/dev/null 2>&1; [ $? -eq 1 ] || exit 7; "
+		"tail --help > /tmp/tbox-tail/help || exit 8; "
+		"grep -F -- '--sleep-interval' /tmp/tbox-tail/help >/dev/null || exit 9";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-tail",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the tail follow regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"tail follows descriptors until watched processes exit");
+	if(n==pid&&status!=0)printf(
+		"tail follow script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_login_environment(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-login; mkdir -p /tmp/tbox-login || exit 1; "
+		"printf 'printenv KEEP\\nexit\\n' > /tmp/tbox-login/preserve.script; "
+		"env KEEP=preserved /bin/login root -p < /tmp/tbox-login/preserve.script "
+		"> /tmp/tbox-login/preserve || exit 2; "
+		"grep -E '^preserved$' /tmp/tbox-login/preserve >/dev/null || exit 3; "
+		"printf 'printenv KEEP > /tmp/tbox-login/removed\\nexit 0\\n' "
+		"> /tmp/tbox-login/reset.script; "
+		"env KEEP=removed /bin/login root < /tmp/tbox-login/reset.script >/dev/null || exit 4; "
+		"[ ! -s /tmp/tbox-login/removed ] || exit 5; "
+		"/bin/login root extra >/dev/null 2>&1; [ $? -eq 1 ] || exit 6; "
+		"/bin/login --help > /tmp/tbox-login/help || exit 7; "
+		"grep -F -- '--preserve-environment' /tmp/tbox-login/help >/dev/null || exit 8";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-login",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the login environment regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"login preserves only requested environment variables");
+	if(n==pid&&status!=0)printf(
+		"login environment script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_getty_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-getty; mkdir -p /tmp/tbox-getty || exit 1; "
+		"/sbin/getty 12345 /no-such-tty >/dev/null 2>/tmp/tbox-getty/rate; "
+		"[ $? -eq 1 ] || exit 2; "
+		"grep -F 'invalid baud rate' /tmp/tbox-getty/rate >/dev/null || exit 3; "
+		"grep -F 12345 /tmp/tbox-getty/rate >/dev/null || exit 3; "
+		"/sbin/getty 9600 -hLn /no-such-tty >/dev/null 2>/tmp/tbox-getty/short; "
+		"[ $? -eq 1 ] || exit 4; "
+		"grep -F '/no-such-tty' /tmp/tbox-getty/short >/dev/null || exit 5; "
+		"/sbin/getty 115200,9600 /no-such-tty --flow-control --local-line "
+		">/dev/null 2>/tmp/tbox-getty/long; [ $? -eq 1 ] || exit 6; "
+		"grep -F '/no-such-tty' /tmp/tbox-getty/long >/dev/null || exit 7; "
+		"/sbin/getty --help > /tmp/tbox-getty/help || exit 8; "
+		"grep -F -- '--flow-control' /tmp/tbox-getty/help >/dev/null || exit 9; "
+		"grep -F -- '--local-line' /tmp/tbox-getty/help >/dev/null || exit 10";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-getty",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the getty option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"getty validates baud rates and applies line options");
+	if(n==pid&&status!=0)printf(
+		"getty option script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -3082,6 +3212,87 @@ static void test_toolbox_copy_links(void){
 	);
 }
 
+static void test_toolbox_mv_cross_device(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-mv-cross /dev/tbox-mv-cross; "
+		"mkdir -p /tmp/tbox-mv-cross /dev/tbox-mv-cross || exit 1; "
+		"printf protected > /dev/tbox-mv-cross/referent; "
+		"printf protected > /tmp/tbox-mv-cross/protected.expected; "
+		"ln -s referent /dev/tbox-mv-cross/regular || exit 2; "
+		"printf replacement > /tmp/tbox-mv-cross/regular; "
+		"printf replacement > /tmp/tbox-mv-cross/replacement.expected; "
+		"mv /tmp/tbox-mv-cross/regular /dev/tbox-mv-cross/regular || exit 3; "
+		"[ ! -e /tmp/tbox-mv-cross/regular ] && "
+		"[ ! -L /dev/tbox-mv-cross/regular ] || exit 4; "
+		"cmp -s /dev/tbox-mv-cross/regular "
+		"/tmp/tbox-mv-cross/replacement.expected || exit 5; "
+		"cmp -s /dev/tbox-mv-cross/referent "
+		"/tmp/tbox-mv-cross/protected.expected || exit 6; "
+		"ln -s relative-target /tmp/tbox-mv-cross/source-link || exit 7; "
+		"mv /tmp/tbox-mv-cross/source-link /dev/tbox-mv-cross/moved-link || exit 8; "
+		"[ ! -e /tmp/tbox-mv-cross/source-link ] && "
+		"[ -L /dev/tbox-mv-cross/moved-link ] || exit 9; "
+		"readlink /dev/tbox-mv-cross/moved-link > /tmp/tbox-mv-cross/link.actual; "
+		"printf 'relative-target\\n' > /tmp/tbox-mv-cross/link.expected; "
+		"cmp -s /tmp/tbox-mv-cross/link.actual "
+		"/tmp/tbox-mv-cross/link.expected || exit 10; "
+		"cp /bin/toolbox /tmp/tbox-mv-cross/mode-source || exit 11; "
+		"stat -c %a /tmp/tbox-mv-cross/mode-source "
+		"> /tmp/tbox-mv-cross/mode.expected; "
+		"printf old > /dev/tbox-mv-cross/mode-dest; "
+		"mv /tmp/tbox-mv-cross/mode-source /dev/tbox-mv-cross/mode-dest || exit 12; "
+		"stat -c %a /dev/tbox-mv-cross/mode-dest > /tmp/tbox-mv-cross/mode.actual; "
+		"cmp -s /tmp/tbox-mv-cross/mode.actual /tmp/tbox-mv-cross/mode.expected || exit 13; "
+		"mknod -m 640 /tmp/tbox-mv-cross/device c 1 5 || exit 14; "
+		"stat -c '%F %a %t:%T' /tmp/tbox-mv-cross/device "
+		"> /tmp/tbox-mv-cross/device.expected; "
+		"mv /tmp/tbox-mv-cross/device /dev/tbox-mv-cross/device || exit 15; "
+		"[ ! -e /tmp/tbox-mv-cross/device ] || exit 16; "
+		"stat -c '%F %a %t:%T' /dev/tbox-mv-cross/device "
+		"> /tmp/tbox-mv-cross/device.actual; "
+		"cmp -s /tmp/tbox-mv-cross/device.actual "
+		"/tmp/tbox-mv-cross/device.expected || exit 17; "
+		"mkdir -p /tmp/tbox-mv-cross/conflict/new "
+		"/dev/tbox-mv-cross/conflict/kept || exit 18; "
+		"printf source > /tmp/tbox-mv-cross/conflict/new/file; "
+		"printf destination > /dev/tbox-mv-cross/conflict/kept/file; "
+		"mv /tmp/tbox-mv-cross/conflict /dev/tbox-mv-cross >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 19; "
+		"[ -f /tmp/tbox-mv-cross/conflict/new/file ] && "
+		"[ -f /dev/tbox-mv-cross/conflict/kept/file ] && "
+		"[ ! -e /dev/tbox-mv-cross/conflict/new ] || exit 20; "
+		"mkdir -m 2750 /tmp/tbox-mv-cross/tree || exit 21; "
+		"mkdir /tmp/tbox-mv-cross/tree/child /dev/tbox-mv-cross/tree || exit 22; "
+		"printf child > /tmp/tbox-mv-cross/tree/child/file; "
+		"mv /tmp/tbox-mv-cross/tree /dev/tbox-mv-cross || exit 23; "
+		"[ ! -e /tmp/tbox-mv-cross/tree ] && "
+		"[ -f /dev/tbox-mv-cross/tree/child/file ] || exit 24; "
+		"stat -c %a /dev/tbox-mv-cross/tree > /tmp/tbox-mv-cross/tree-mode.actual; "
+		"printf '2750\\n' > /tmp/tbox-mv-cross/tree-mode.expected; "
+		"cmp -s /tmp/tbox-mv-cross/tree-mode.actual "
+		"/tmp/tbox-mv-cross/tree-mode.expected || exit 25";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-mv-cross",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the cross-filesystem mv regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"cross-filesystem mv replaces entries without merging directories");
+	if(n==pid&&status!=0)printf(
+		"cross-filesystem mv script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_printf_output(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-printf; mkdir -p /tmp/tbox-printf || exit 1; "
@@ -3111,7 +3322,25 @@ static void test_toolbox_printf_output(void){
 		"/bin/echo abc > /dev/full 2>/dev/null; [ $? -eq 1 ] || exit 18; "
 		"printf -- '%s' --help > /tmp/tbox-printf/end || exit 19; "
 		"printf --help > /tmp/tbox-printf/help || exit 20; "
-		"grep -F 'FORMAT accepts \\OOO' /tmp/tbox-printf/help >/dev/null || exit 21";
+		"grep -F 'FORMAT accepts \\OOO' /tmp/tbox-printf/help >/dev/null || exit 21; "
+		"printf '%*.*s' 6 3 abcdef > /tmp/tbox-printf/star || exit 22; "
+		"printf '   abc' > /tmp/tbox-printf/star.expected; "
+		"cmp -s /tmp/tbox-printf/star /tmp/tbox-printf/star.expected || exit 23; "
+		"printf '%*s' -5 x > /tmp/tbox-printf/negative-width || exit 24; "
+		"printf 'x    ' > /tmp/tbox-printf/negative-width.expected; "
+		"cmp -s /tmp/tbox-printf/negative-width "
+		"/tmp/tbox-printf/negative-width.expected || exit 25; "
+		"printf '\\u0041\\U0001F600' > /tmp/tbox-printf/unicode || exit 26; "
+		"printf 'A\\360\\237\\230\\200' > /tmp/tbox-printf/unicode.expected; "
+		"cmp -s /tmp/tbox-printf/unicode /tmp/tbox-printf/unicode.expected || exit 27; "
+		"printf '%q' 'a b' > /tmp/tbox-printf/quoted || exit 28; "
+		"printf '\\047a b\\047' > /tmp/tbox-printf/quoted.expected; "
+		"cmp -s /tmp/tbox-printf/quoted /tmp/tbox-printf/quoted.expected || exit 29; "
+		"printf '\\u41X' > /tmp/tbox-printf/bad-unicode 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-printf/bad-unicode ] || exit 30; "
+		"printf '%bZ' '\\x' > /tmp/tbox-printf/bad-hex 2>/dev/null; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-printf/bad-hex ] || exit 31; "
+		"printf '%10b' a >/dev/null 2>&1; [ $? -eq 1 ] || exit 32";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-printf",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -4406,6 +4635,165 @@ static void test_toolbox_timeout_ranges(void){
 	);
 }
 
+static void test_toolbox_kill_signals(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-kill; mkdir -p /tmp/tbox-kill || exit 1; "
+		"/bin/kill -l 35 > /tmp/tbox-kill/rt-name || exit 2; "
+		"printf 'RTMIN+1\\n' > /tmp/tbox-kill/rt-name.expected; "
+		"cmp -s /tmp/tbox-kill/rt-name /tmp/tbox-kill/rt-name.expected || exit 3; "
+		"/bin/kill -l RTMAX-1 > /tmp/tbox-kill/rt-number || exit 4; "
+		"printf '63\\n' > /tmp/tbox-kill/rt-number.expected; "
+		"cmp -s /tmp/tbox-kill/rt-number /tmp/tbox-kill/rt-number.expected || exit 5; "
+		"/bin/kill -l 0x3 > /tmp/tbox-kill/mask || exit 15; "
+		"printf 'HUP\\nINT\\n' > /tmp/tbox-kill/mask.expected; "
+		"cmp -s /tmp/tbox-kill/mask /tmp/tbox-kill/mask.expected || exit 16; "
+		"/bin/kill -l 1 TERM >/dev/null 2>&1; [ $? -eq 1 ] || exit 6; "
+		"/bin/kill --tab | grep -F 'RTMIN+1' >/dev/null || exit 7; "
+		"/bin/kill -l > /tmp/tbox-kill/list || exit 18; "
+		"grep -F 'HUP' /tmp/tbox-kill/list >/dev/null || exit 19; "
+		"grep -F 'RTMAX' /tmp/tbox-kill/list >/dev/null || exit 20; "
+		"/bin/kill --help > /tmp/tbox-kill/help || exit 21; "
+		"grep -F -- '-SIGNAL' /tmp/tbox-kill/help >/dev/null || exit 22; "
+		"grep -F -- '--table' /tmp/tbox-kill/help >/dev/null || exit 23; "
+		"grep -F -- '--verbose' /tmp/tbox-kill/help >/dev/null || exit 24; "
+		"/bin/kill -p 123 456 > /tmp/tbox-kill/pids || exit 8; "
+		"printf '123\\n456\\n' > /tmp/tbox-kill/pids.expected; "
+		"cmp -s /tmp/tbox-kill/pids /tmp/tbox-kill/pids.expected || exit 9; "
+		"/bin/kill $$ -s 0 || exit 10; "
+		"/bin/kill -0 $$ || exit 17; "
+		"/bin/kill --verbose -s 0 $$ > /tmp/tbox-kill/verbose || exit 11; "
+		"grep -F 'sending signal 0 to pid' /tmp/tbox-kill/verbose >/dev/null || exit 12; "
+		"/bin/kill -l > /dev/full 2>/dev/null; [ $? -eq 1 ] || exit 13; "
+		"/bin/kill -p 1 > /dev/full 2>/dev/null; [ $? -eq 1 ] || exit 14";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-kill",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the kill signal regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"kill signal conversion and output match host behavior");
+	if(n==pid&&status!=0)printf(
+		"kill signal script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_process_name_options(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-process-name; mkdir -p /tmp/tbox-process-name || exit 1; "
+		"killall -q sleep 2>/dev/null; wait 2>/dev/null; :; "
+		"/bin/sleep 10 & /bin/sleep 10 & /bin/sleep 10 & "
+		"sleep 0.05; pidof -S , sleep > /tmp/tbox-process-name/all || exit 2; "
+		"cut -d, -f1 /tmp/tbox-process-name/all > /tmp/tbox-process-name/omit1; "
+		"cut -d, -f2 /tmp/tbox-process-name/all > /tmp/tbox-process-name/omit2; "
+		"cut -d, -f3 /tmp/tbox-process-name/all > /tmp/tbox-process-name/omit3; "
+		"read omit1 < /tmp/tbox-process-name/omit1; "
+		"read omit2 < /tmp/tbox-process-name/omit2; "
+		"read omit3 < /tmp/tbox-process-name/omit3; "
+		"sleep 0.05; pidof sleep --single > /tmp/tbox-process-name/single || exit 6; "
+		"read single < /tmp/tbox-process-name/single; "
+		"[ \"$single\" = \"$omit1\" ] || exit 7; "
+		"pidof sleep --omit-p=\"$omit1,$omit2\" "
+		"> /tmp/tbox-process-name/remaining || exit 8; "
+		"printf '%s\\n' \"$omit3\" > /tmp/tbox-process-name/remaining.expected; "
+		"cmp -s /tmp/tbox-process-name/remaining "
+		"/tmp/tbox-process-name/remaining.expected || exit 9; "
+		"pidof -- -pname-stop >/dev/null 2>&1; [ $? -eq 1 ] || exit 10; "
+		"killall -q -- -pname-stop >/dev/null 2>&1; [ $? -eq 1 ] || exit 11; "
+		"killall sleep -TERM || exit 13; "
+		"wait 2>/dev/null; :; "
+		"/bin/sleep 10 & /bin/sleep 10 & sleep 0.05; "
+		"killall '^sleep$' --reg --wai || exit 14; "
+		"wait 2>/dev/null; :; "
+		"pidof --s no-such-process >/dev/null 2>&1; [ $? -eq 1 ] || exit 15; "
+		"killall --help > /tmp/tbox-process-name/killall.help || exit 16; "
+		"grep -F -- '--regexp' /tmp/tbox-process-name/killall.help >/dev/null || exit 17; "
+		"grep -F -- '--wait' /tmp/tbox-process-name/killall.help >/dev/null || exit 18; "
+		"pidof --help > /tmp/tbox-process-name/pidof.help || exit 19; "
+		"grep -F 'PID[,PID...]' /tmp/tbox-process-name/pidof.help >/dev/null || exit 20";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-process-name",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the process-name option regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"killall and pidof parse permuted long options and process-name operands");
+	if(n==pid&&status!=0)printf(
+		"process-name option script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_ps_fields(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-ps; mkdir -p /tmp/tbox-ps || exit 1; "
+		"ps > /tmp/tbox-ps/default || exit 2; "
+		"head -n1 /tmp/tbox-ps/default > /tmp/tbox-ps/header; "
+		"printf 'PID STAT COMMAND\\n' > /tmp/tbox-ps/header.expected; "
+		"cmp -s /tmp/tbox-ps/header /tmp/tbox-ps/header.expected || exit 3; "
+		"ps -o pid,ppid,pgid,sid,stat,comm --pid=1 > /tmp/tbox-ps/selected || exit 4; "
+		"grep -E '^ *1 +[0-9]+ +[0-9]+ +[0-9]+ +[A-Z] +[^ ]+$' "
+		"/tmp/tbox-ps/selected >/dev/null || { cat /tmp/tbox-ps/selected >&2; exit 5; }; "
+		"/bin/sleep 5 & sleep 0.05; "
+		"ps --command=sleep -o comm --no-headers > /tmp/tbox-ps/name || exit 6; "
+		"grep -E '^sleep$' /tmp/tbox-ps/name >/dev/null || exit 7; "
+		"killall -q sleep; wait 2>/dev/null; :; "
+		"ps -o pid --no-headers --sort=-pid > /tmp/tbox-ps/sorted || exit 8; "
+		"sort -nr /tmp/tbox-ps/sorted > /tmp/tbox-ps/sorted.expected || exit 9; "
+		"cmp -s /tmp/tbox-ps/sorted /tmp/tbox-ps/sorted.expected || exit 10; "
+		"ps --ppid=0 -o ppid,comm --no-headers > /tmp/tbox-ps/children || exit 11; "
+		"grep -E '^ *0 +[^ ]+$' /tmp/tbox-ps/children >/dev/null || exit 12; "
+		"ps -o imaginary >/dev/null 2>&1; [ $? -eq 1 ] || exit 13; "
+		"ps --help > /tmp/tbox-ps/help || exit 14; "
+		"grep -F -- '--format' /tmp/tbox-ps/help >/dev/null || exit 15; "
+		"grep -F 'USER' /tmp/tbox-ps/help >/dev/null && exit 16; :; "
+		"pstree root --ascii > /tmp/tbox-ps/tree || exit 17; "
+		"grep -F '`-' /tmp/tbox-ps/tree >/dev/null || exit 18; "
+		"pstree 1 --show-pids > /tmp/tbox-ps/pids || exit 19; "
+		"grep -F '(' /tmp/tbox-ps/pids >/dev/null || exit 20; "
+		"pstree --help > /tmp/tbox-ps/tree.help || exit 21; "
+		"grep -F -- '--unicode' /tmp/tbox-ps/tree.help >/dev/null || exit 22";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-ps",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the ps field regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"ps filters, fields and sorting use task ABI data");
+	if(n==pid&&status!=0)printf(
+		"ps field script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
@@ -4444,29 +4832,7 @@ static void test_toolbox_help(void){
 		"/tmp/toolbox-link-help >/dev/null && exit 128; "
 		"\"$cmd\" --help > /dev/full 2>/dev/null; "
 		"[ $? -ne 0 ] || exit 131; "
-		"done; "
-		"/bin/ls --help > /tmp/toolbox-link-help 2>&1 || exit 122; "
-		"grep -F 'Options:' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -1' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -A, --almost-all' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -a, --all' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -d, --directory' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -F, --classify' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '  -w WIDTH' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '      --width=WIDTH' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '      --format=FORMAT' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '0 means no limit' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F 'Options may appear before or after FILE operands' "
-		"/tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F 'Exit status is 0 on success' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"grep -F '      --help' /tmp/toolbox-link-help >/dev/null || exit 127; "
-		"/bin/toolbox ls --help > /tmp/toolbox-direct-help 2>&1 || exit 123; "
-		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-direct-help || exit 123; "
-		"/bin/toolbox --help ls > /tmp/toolbox-global-help 2>&1 || exit 124; "
-		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-global-help || exit 124; "
-		"/bin/ls ignored-operand --help > /tmp/toolbox-moved-help 2>&1 || exit 125; "
-		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-moved-help || exit 125; "
-		"/bin/ls -- --help >/dev/null 2>&1; [ $? -ne 0 ] || exit 126";
+		"done";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-help",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -4488,6 +4854,66 @@ static void test_toolbox_help(void){
 	check(n==pid&&status==0,"every toolbox applet provides consistent help");
 	if(n==pid&&status!=0)printf(
 		"toolbox help wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_ls_help(void){
+	static const char script[]=
+		"/bin/ls --help > /tmp/toolbox-link-help 2>&1 || exit 122; "
+		"grep -F 'Options:' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -1' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -A, --almost-all' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -a, --all' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -d, --directory' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -F, --classify' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -l' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -C' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -x' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '  -w WIDTH' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '      --width=WIDTH' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '      --format=FORMAT' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '0 means no limit' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F 'WHEN is always (the default), auto, or' "
+		"/tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F 'FORMAT may be single-column (-1), vertical (-C)' "
+		"/tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F 'Options may appear before' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F -- '-- ends option processing' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F 'Exit status is 0 on success and 1 if an error occurs' "
+		"/tmp/toolbox-link-help >/dev/null || exit 127; "
+		"grep -F '      --help' /tmp/toolbox-link-help >/dev/null || exit 127; "
+		"/bin/toolbox ls --help > /tmp/toolbox-direct-help 2>&1 || exit 123; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-direct-help || exit 123; "
+		"/bin/toolbox --help ls > /tmp/toolbox-global-help 2>&1 || exit 124; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-global-help || exit 124; "
+		"/bin/ls ignored-operand --help > /tmp/toolbox-moved-help 2>&1 || exit 125; "
+		"cmp -s /tmp/toolbox-link-help /tmp/toolbox-moved-help || exit 125; "
+		"mkdir -p /tmp/toolbox-ls-boundary || exit 126; "
+		"touch /tmp/toolbox-ls-boundary/--help || exit 126; "
+		"(cd /tmp/toolbox-ls-boundary && /bin/ls -1 -- --help) "
+		"> /tmp/toolbox-ls-boundary/actual || exit 126; "
+		"printf '%s\\n' --help > /tmp/toolbox-ls-boundary/expected || exit 126; "
+		"cmp -s /tmp/toolbox-ls-boundary/actual "
+		"/tmp/toolbox-ls-boundary/expected || exit 126";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-ls-help",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/toolbox",O_RDONLY);
+	if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the ls help regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"ls provides complete and consistent help");
+	if(n==pid&&status!=0)printf(
+		"ls help wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -4576,12 +5002,16 @@ int main(int argc,char**argv){
 	test_toolbox_stream_options();
 	test_toolbox_tee_options();
 	test_toolbox_strings_options();
+	test_toolbox_tail_follow();
+	test_toolbox_login_environment();
+	test_toolbox_getty_options();
 	test_toolbox_clear_options();
 	test_toolbox_crc32_streaming();
 	test_toolbox_base64_validation();
 	test_toolbox_copy_safety();
 	test_toolbox_copy_devices();
 	test_toolbox_copy_links();
+	test_toolbox_mv_cross_device();
 	test_toolbox_printf_output();
 	test_toolbox_wrapper_arguments();
 	test_toolbox_stat_options();
@@ -4607,7 +5037,11 @@ int main(int argc,char**argv){
 	test_toolbox_sort_options();
 	test_toolbox_added_applets();
 	test_toolbox_timeout_ranges();
+	test_toolbox_kill_signals();
+	test_toolbox_process_name_options();
+	test_toolbox_ps_fields();
 	test_toolbox_help();
+	test_toolbox_ls_help();
 	test_toolbox_help_operands();
 	test_fd_fork();
 	test_signal_basic();
