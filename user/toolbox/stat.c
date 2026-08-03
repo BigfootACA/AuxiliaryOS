@@ -5,6 +5,8 @@
 
 #include"toolbox.h"
 #include<getopt.h>
+#include"date_util.h"
+#include"ls.h"
 
 static const char*file_type(mode_t mode){
 	if(S_ISREG(mode))return "regular file";
@@ -83,6 +85,54 @@ static int emit_ll(
 	return status;
 }
 
+static int emit_timestamp(
+	const char*begin,const char*end,int64_t seconds,uint64_t nanoseconds
+){
+	char value[128];
+	timespec stamp={seconds,(int64_t)nanoseconds};
+	if(date_format_time(
+		value,sizeof(value),"%Y-%m-%d %H:%M:%S.%N +0000",&stamp,false
+	)!=0)return -1;
+	return emit_string(begin,end,value);
+}
+
+static int emit_account(
+	const char*begin,const char*end,const char*path,unsigned id
+){
+	char fallback[32],*name=lookup_account_name(path,id);
+	int result;
+	if(!name){
+		if(!id)name=strdup("root");
+		else{snprintf(fallback,sizeof(fallback),"UNKNOWN");name=strdup(fallback);}
+	}
+	if(!name)return -1;
+	result=emit_string(begin,end,name);free(name);return result;
+}
+
+static int emit_default_name(const char*path,const struct stat*st){
+	char*target;
+	if(emit_bytes(path,strlen(path))<0)return -1;
+	if(!S_ISLNK(st->st_mode))return 0;
+	if(!(target=read_link_alloc(path)))return 0;
+	{
+		int result=emit_bytes(" -> ",4)<0||emit_bytes(target,strlen(target))<0?-1:0;
+		free(target);return result;
+	}
+}
+
+static ls_quote stat_quote_style(void){
+	const char*style=env_get(environ,"QUOTING_STYLE");
+	if(!style)return LS_QUOTE_SHELL_ESCAPE_ALWAYS;
+	if(!strcmp(style,"literal"))return LS_QUOTE_LITERAL;
+	if(!strcmp(style,"escape"))return LS_QUOTE_ESCAPE;
+	if(!strcmp(style,"c")||!strcmp(style,"locale")||!strcmp(style,"clocale"))
+		return LS_QUOTE_DOUBLE;
+	if(!strcmp(style,"shell"))return LS_QUOTE_SHELL;
+	if(!strcmp(style,"shell-always"))return LS_QUOTE_SHELL_ALWAYS;
+	if(!strcmp(style,"shell-escape"))return LS_QUOTE_SHELL_ESCAPE;
+	return LS_QUOTE_SHELL_ESCAPE_ALWAYS;
+}
+
 static int emit_printf_escape(const char**at){
 	const char*p=*at;
 	unsigned value=0;
@@ -133,7 +183,7 @@ static int emit_printf_escape(const char**at){
 static int stat_format(
 	const char*fmt,const char*path,const struct stat*st,bool escapes
 ){
-	char mode[11],target[2048];
+	char mode[11];
 	const char*p=fmt;
 	mode_text(st->st_mode,mode);
 	while(*p){
@@ -196,7 +246,7 @@ static int stat_format(
 				if(prefix||emit_ull(begin,conversion,"llu",st->st_gid)<0)return -1;
 				break;
 			case 'G':
-				if(prefix||emit_string(begin,conversion,st->st_gid?"UNKNOWN":"root")<0)return -1;
+				if(prefix||emit_account(begin,conversion,"/etc/group",st->st_gid)<0)return -1;
 				break;
 			case 'h':
 				if(prefix||emit_ull(begin,conversion,"llu",st->st_nlink)<0)return -1;
@@ -208,12 +258,19 @@ static int stat_format(
 				if(prefix||emit_string(begin,conversion,path)<0)return -1;
 				break;
 			case 'N':{
-				char*quoted=NULL;
-				n=readlink(path,target,sizeof(target)-1);
-				if(n>=0){
-					target[n]=0;
-					if(asprintf(&quoted,"'%s' -> '%s'",path,target)<0)return -1;
-				}else if(asprintf(&quoted,"'%s'",path)<0)return -1;
+				ls_quote style=stat_quote_style();
+				char*name=ls_quoted_name(path,style),*target=NULL,*quoted=NULL;
+				if(!name)return -1;
+				if(S_ISLNK(st->st_mode)){
+					char*raw=read_link_alloc(path);
+					if(raw){target=ls_quoted_name(raw,style);free(raw);}
+					if(!target){free(name);return -1;}
+					if(asprintf(&quoted,"%s -> %s",name,target)<0){
+						free(name);free(target);return -1;
+					}
+				}else quoted=strdup(name);
+				free(name);free(target);
+				if(!quoted)return -1;
 				n=prefix?-1:emit_string(begin,conversion,quoted);
 				free(quoted);
 				if(n<0)return -1;
@@ -242,7 +299,7 @@ static int stat_format(
 				if(prefix||emit_ull(begin,conversion,"llu",st->st_uid)<0)return -1;
 				break;
 			case 'U':
-				if(prefix||emit_string(begin,conversion,st->st_uid?"UNKNOWN":"root")<0)return -1;
+				if(prefix||emit_account(begin,conversion,"/etc/passwd",st->st_uid)<0)return -1;
 				break;
 			case 'w':
 				if(prefix||emit_string(begin,conversion,"-")<0)return -1;
@@ -253,11 +310,20 @@ static int stat_format(
 			case 'X':
 				if(prefix||emit_ll(begin,conversion,"lld",st->st_atime)<0)return -1;
 				break;
+			case 'x':
+				if(prefix||emit_timestamp(begin,conversion,st->st_atime,st->st_atime_nsec)<0)return -1;
+				break;
 			case 'Y':
 				if(prefix||emit_ll(begin,conversion,"lld",st->st_mtime)<0)return -1;
 				break;
+			case 'y':
+				if(prefix||emit_timestamp(begin,conversion,st->st_mtime,st->st_mtime_nsec)<0)return -1;
+				break;
 			case 'Z':
 				if(prefix||emit_ll(begin,conversion,"lld",st->st_ctime)<0)return -1;
+				break;
+			case 'z':
+				if(prefix||emit_timestamp(begin,conversion,st->st_ctime,st->st_ctime_nsec)<0)return -1;
 				break;
 			default:
 				if(emit_bytes("?",1)<0)return -1;
@@ -274,6 +340,7 @@ int stat_main(int argc,char**argv){
 		{"help",no_argument,NULL,1},
 		{"printf",required_argument,NULL,2},
 		{"terse",no_argument,NULL,'t'},
+		{"version",no_argument,NULL,3},
 		{NULL,0,NULL,0},
 	};
 	static const char terse_format[]=
@@ -288,6 +355,7 @@ int stat_main(int argc,char**argv){
 		case 't':format=terse_format;escapes=false;newline=true;break;
 		case 1:return toolbox_print_help("stat")<0?1:0;
 		case 2:format=optarg;escapes=true;newline=false;break;
+		case 3:return toolbox_print_version("stat")<0?1:0;
 		default:return 1;
 	}
 	if(optind==argc){error_msg("missing operand");return 1;}
@@ -305,17 +373,32 @@ int stat_main(int argc,char**argv){
 			continue;
 		}
 		mode_text(st.st_mode,mode);
-		if(printf("  File: ")<0||stat_format("%N",argv[optind],&st,false)<0||
+		{
+			char access[128],modify[128],change[128];
+			timespec stamp;
+			stamp=(timespec){st.st_atime,(int64_t)st.st_atime_nsec};
+			if(date_format_time(access,sizeof(access),"%Y-%m-%d %H:%M:%S.%N +0000",&stamp,false)!=0)
+				snprintf(access,sizeof(access),"%lld",(long long)st.st_atime);
+			stamp=(timespec){st.st_mtime,(int64_t)st.st_mtime_nsec};
+			if(date_format_time(modify,sizeof(modify),"%Y-%m-%d %H:%M:%S.%N +0000",&stamp,false)!=0)
+				snprintf(modify,sizeof(modify),"%lld",(long long)st.st_mtime);
+			stamp=(timespec){st.st_ctime,(int64_t)st.st_ctime_nsec};
+			if(date_format_time(change,sizeof(change),"%Y-%m-%d %H:%M:%S.%N +0000",&stamp,false)!=0)
+				snprintf(change,sizeof(change),"%lld",(long long)st.st_ctime);
+		if(printf("  File: ")<0||emit_default_name(argv[optind],&st)<0||
 		   printf("\n  Size: %-10lld Blocks: %-10lld IO Block: %-6d %s\n",
 			st.st_size,st.st_blocks,st.st_blksize,file_type(st.st_mode))<0||
 		   printf("Device: %u,%u Inode: %-10llu Links: %u\n",
 			major(st.st_dev),minor(st.st_dev),st.st_ino,st.st_nlink)<0||
+		   ((S_ISCHR(st.st_mode)||S_ISBLK(st.st_mode))&&
+		    printf("Device type: %u,%u\n",major(st.st_rdev),minor(st.st_rdev))<0)||
 		   printf("Access: (%04o/%s)  Uid: (%5u/%s)   Gid: (%5u/%s)\n",
 			st.st_mode&07777,mode,st.st_uid,st.st_uid?"UNKNOWN":"root",
 			st.st_gid,st.st_gid?"UNKNOWN":"root")<0||
-		   printf("Access: %lld\nModify: %lld\nChange: %lld\n",
-			st.st_atime,st.st_mtime,st.st_ctime)<0){
+		   printf("Access: %s\nModify: %s\nChange: %s\n Birth: -\n",
+			access,modify,change)<0){
 			perror_msg(NULL);return 1;
+		}
 		}
 	}
 	return status;
