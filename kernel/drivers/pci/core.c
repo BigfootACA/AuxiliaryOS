@@ -79,13 +79,16 @@ pci_dev*pci_get_device(uint16_t vendor,uint16_t device,pci_dev*from){
 void pci_bind_device(pci_dev*dev){
 	pci_driver*drv;
 	const struct pci_device_id*id;
+	int r;
 	if(unlikely(!dev||dev->driver))return;
 	for(drv=drivers;drv;drv=drv->next){
 		if(!(id=pci_match_id(drv->id_table,dev)))continue;
 		dev->driver=drv,dev->id=id;
-		if(drv->probe&&drv->probe(dev,id)!=0){
-			log_warn("%s: probe by %s failed: %s",dev->name,
-				drv->name,strerr);
+		if(drv->probe&&(r=drv->probe(dev,id))!=0){
+			if(r==ENODEV)
+				log_debug("%s: probe declined by %s",dev->name,drv->name);
+			else log_warn("%s: probe by %s failed: %s",dev->name,
+				drv->name,strerror(r));
 			dev->driver=NULL,dev->id=NULL;
 			continue;
 		}
