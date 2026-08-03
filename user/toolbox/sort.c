@@ -107,7 +107,7 @@ invalid:
 
 static int parse_options(int argc,char**argv,sort_options*options,int*first){
 	static const struct option long_options[]={
-		{"check",no_argument,NULL,'c'},
+		{"check",optional_argument,NULL,'c'},
 		{"dictionary-order",no_argument,NULL,'d'},
 		{"field-separator",required_argument,NULL,'t'},
 		{"general-numeric-sort",no_argument,NULL,'g'},
@@ -130,11 +130,35 @@ static int parse_options(int argc,char**argv,sort_options*options,int*first){
 	int option;
 	optind=0;
 	while((option=getopt_long(
-		argc,argv,"bcdfghik:Mno:rst:uVz",long_options,NULL
+		argc,argv,"bCcdfghik:Mno:rst:uVz",long_options,NULL
 	))!=-1){
 		if(set_flag(&options->flags,(char)option))continue;
 		switch(option){
-			case'c':options->check=true;break;
+			case'C':
+				if(options->check==SORT_CHECK_DIAGNOSE){
+					error_msg("options '-cC' are incompatible");return -1;
+				}
+				options->check=SORT_CHECK_QUIET;
+				break;
+			case'c':{
+				unsigned mode=SORT_CHECK_DIAGNOSE;
+				if(optarg){
+					size_t length=strlen(optarg);
+					if(length&&(!strncmp("quiet",optarg,length)||
+					   !strncmp("silent",optarg,length)))mode=SORT_CHECK_QUIET;
+					else if(length&&!strncmp("diagnose-first",optarg,length))
+						mode=SORT_CHECK_DIAGNOSE;
+					else{
+						error_msg("invalid argument '%s' for '--check'",optarg);
+						return -2;
+					}
+				}
+				if(options->check&&options->check!=mode){
+					error_msg("options '-cC' are incompatible");return -1;
+				}
+				options->check=mode;
+				break;
+			}
 			case's':options->stable=true;break;
 			case'u':options->unique=true;break;
 			case'z':options->zero=true;break;
@@ -149,6 +173,9 @@ static int parse_options(int argc,char**argv,sort_options*options,int*first){
 			case 1:return toolbox_print_help("sort")<0?-1:1;
 			default:return -1;
 		}
+	}
+	if(options->check&&options->output){
+		error_msg("check mode is incompatible with output");return -1;
 	}
 	*first=optind;
 	return 0;
@@ -185,7 +212,9 @@ static void free_records(record_list*list){
 	free(list->items);
 }
 
-static int check_records(const record_list*list,const sort_options*options){
+static int check_records(
+	const record_list*list,const sort_options*options,const char*path
+){
 	size_t i;
 	for(i=1;i<list->count;i++){
 		int order=sort_record_compare(options,&list->items[i-1],&list->items[i],true);
@@ -193,8 +222,20 @@ static int check_records(const record_list*list,const sort_options*options){
 			options,&list->items[i-1],&list->items[i],false
 		)==0)){
 			char message[64];
-			int n=(int)snprintf(message,sizeof(message),"Check line %llu\n",(unsigned long long)i);
-			full_write(2,message,(size_t)n);
+			int n;
+			unsigned char delimiter=options->zero?0:'\n';
+			if(options->check==SORT_CHECK_QUIET)return 1;
+			n=(int)snprintf(
+				message,sizeof(message),":%llu: disorder: ",
+				(unsigned long long)i+1
+			);
+			if(full_write(2,applet_name,strlen(applet_name))<0||
+			   full_write(2,": ",2)<0||
+			   full_write(2,path?:"-",strlen(path?:"-"))<0||
+			   full_write(2,message,(size_t)n)<0||
+			   (list->items[i].len&&full_write(
+				2,list->items[i].data,list->items[i].len
+			   )<0)||full_write(2,&delimiter,1)<0)return -1;
 			return 1;
 		}
 	}
@@ -229,16 +270,23 @@ int sort_main(int argc,char**argv){
 	unsigned char delimiter;
 	int first,status=0,i;
 	i=parse_options(argc,argv,&options,&first);
-	if(i)return i<0?2:0;
+	if(i)return i==-2?1:i<0?2:0;
+	if(options.check&&argc-first>1){
+		error_msg("extra operand '%s' not allowed in check mode",argv[first+1]);
+		return 2;
+	}
 	delimiter=options.zero?0:'\n';
 	if(first==argc){
-		if(read_records(&records,NULL,delimiter)<0){perror_msg(NULL);status=1;goto done;}
+		if(read_records(&records,NULL,delimiter)<0){perror_msg(NULL);status=2;goto done;}
 	}else for(i=first;i<argc;i++)if(read_records(&records,argv[i],delimiter)<0){
-		perror_msg(argv[i]);status=1;goto done;
+		perror_msg(argv[i]);status=2;goto done;
 	}
-	if(options.check)status=check_records(&records,&options);
+	if(options.check){
+		status=check_records(&records,&options,first<argc?argv[first]:NULL);
+		if(status<0)status=2;
+	}
 	else if(merge_sort(&records,&options)<0||write_records(&records,&options)<0){
-		perror_msg(options.output?:"standard output");status=1;
+		perror_msg(options.output?:"standard output");status=2;
 	}
 done:
 	free_records(&records);

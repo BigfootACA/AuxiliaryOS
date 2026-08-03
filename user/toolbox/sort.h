@@ -47,10 +47,16 @@ typedef struct sort_options{
 	bool has_separator;
 	bool stable;
 	bool unique;
-	bool check;
+	unsigned check;
 	bool zero;
 	const char*output;
 }sort_options;
+
+enum sort_check_mode{
+	SORT_CHECK_NONE,
+	SORT_CHECK_DIAGNOSE,
+	SORT_CHECK_QUIET,
+};
 
 int sort_record_compare(
 	const sort_options*options,const sort_record*left,

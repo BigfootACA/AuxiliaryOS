@@ -4230,7 +4230,28 @@ static void test_toolbox_sort_options(void){
 		"cmp -s /tmp/tbox-sort/suffix-case /tmp/tbox-sort/suffix-case.expected || exit 25; "
 		"printf '%s\\n' 1Q 1Y 1R | sort -h > /tmp/tbox-sort/large-suffix || exit 26; "
 		"printf '%s\\n' 1Y 1R 1Q > /tmp/tbox-sort/large-suffix.expected; "
-		"cmp -s /tmp/tbox-sort/large-suffix /tmp/tbox-sort/large-suffix.expected || exit 27";
+		"cmp -s /tmp/tbox-sort/large-suffix /tmp/tbox-sort/large-suffix.expected || exit 27; "
+		"printf '2\\n1\\n' > /tmp/tbox-sort/unsorted; "
+		"sort -c /tmp/tbox-sort/unsorted 2> /tmp/tbox-sort/check; "
+		"[ $? -eq 1 ] || exit 28; "
+		"printf 'sort: /tmp/tbox-sort/unsorted:2: disorder: 1\\n' "
+		"> /tmp/tbox-sort/check.expected; "
+		"cmp -s /tmp/tbox-sort/check /tmp/tbox-sort/check.expected || exit 29; "
+		"sort --check=sil /tmp/tbox-sort/unsorted 2> /tmp/tbox-sort/quiet; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-sort/quiet ] || exit 30; "
+		"printf '1\\n1\\n' | sort -c -u >/dev/null 2>/dev/null; "
+		"[ $? -eq 1 ] || exit 31; "
+		"sort -c -C /tmp/tbox-sort/unsorted >/dev/null 2>&1; "
+		"[ $? -eq 2 ] || exit 32; "
+		"rm -f /tmp/tbox-sort/check-output; "
+		"sort -c -o /tmp/tbox-sort/check-output /tmp/tbox-sort/unsorted >/dev/null 2>&1; "
+		"[ $? -eq 2 ] && [ ! -e /tmp/tbox-sort/check-output ] || exit 33; "
+		"sort -c /tmp/tbox-sort/unsorted /tmp/tbox-sort/numbers >/dev/null 2>&1; "
+		"[ $? -eq 2 ] || exit 34; "
+		"sort /no-such-sort-input >/dev/null 2>&1; [ $? -eq 2 ] || exit 35; "
+		"sort /tmp/tbox-sort/numbers > /dev/full 2>/dev/null; "
+		"[ $? -eq 2 ] || exit 36; "
+		"sort -c /tmp/tbox-sort/unsorted 2>/dev/full; [ $? -eq 2 ] || exit 37";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-sort",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;

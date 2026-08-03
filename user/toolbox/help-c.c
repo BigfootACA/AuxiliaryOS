@@ -70,7 +70,9 @@ const toolbox_help toolbox_help_c[]={
 	},{
 		"sort","[OPTION]... [FILE]...","Sort input lines.",
 		"  -b, --ignore-leading-blanks  ignore leading blanks in comparisons\n"
-		"  -c, --check                  check whether input is sorted\n"
+		"  -c, --check[=diagnose-first] check order and diagnose the first bad line\n"
+		"  -C, --check=quiet, --check=silent\n"
+		"                              check order without a diagnostic\n"
 		"  -d, --dictionary-order       compare blanks and alphanumeric bytes only\n"
 		"  -f, --ignore-case            fold lowercase to uppercase for comparison\n"
 		"  -g, --general-numeric-sort   compare general numeric values\n"
