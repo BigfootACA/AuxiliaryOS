@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<limits.h>
 
 static int hex_digit(int ch){
 	if(ch>='0'&&ch<='9')return ch-'0';
@@ -18,7 +19,31 @@ static int write_output(const void*data,size_t length){
 	return -1;
 }
 
-static int emit_escape(const char**text,bool*stop,bool format_octal){
+static int emit_utf8(unsigned value){
+	unsigned char output[4];
+	size_t length;
+	if(value<=0x7f)output[0]=(unsigned char)value,length=1;
+	else if(value<=0x7ff){
+		output[0]=(unsigned char)(0xc0|(value>>6));
+		output[1]=(unsigned char)(0x80|(value&0x3f));length=2;
+	}else if(value<=0xffff&&(value<0xd800||value>0xdfff)){
+		output[0]=(unsigned char)(0xe0|(value>>12));
+		output[1]=(unsigned char)(0x80|((value>>6)&0x3f));
+		output[2]=(unsigned char)(0x80|(value&0x3f));length=3;
+	}else if(value>=0x10000&&value<=0x10ffff){
+		output[0]=(unsigned char)(0xf0|(value>>18));
+		output[1]=(unsigned char)(0x80|((value>>12)&0x3f));
+		output[2]=(unsigned char)(0x80|((value>>6)&0x3f));
+		output[3]=(unsigned char)(0x80|(value&0x3f));length=4;
+	}else{
+		error_msg("invalid Unicode character U+%X",value);return 1;
+	}
+	return write_output(output,length);
+}
+
+static int emit_escape(
+	const char**text,bool*stop,bool format_octal,bool extended
+){
 	const char*s=*text;
 	unsigned value;
 	int digit,count,first;
@@ -50,8 +75,33 @@ static int emit_escape(const char**text,bool*stop,bool format_octal){
 		case 'x':
 			value=0;count=0;
 			while(count<2&&(digit=hex_digit(*s))>=0){value=value*16+(unsigned)digit;s++;count++;}
-			if(!count){ch='x';break;}
+			if(!count){
+				if(extended){
+					error_msg("missing hexadecimal number in escape");*stop=true;return 1;
+				}
+				ch='x';break;
+			}
 			ch=(char)value;break;
+		case 'u':case 'U':
+			if(!extended){
+				ch=(char)first;*text=s;
+				if(write_output("\\",1)<0)return -1;
+				return write_output(&ch,1);
+			}
+			value=0;count=first=='u'?4:8;
+			for(int at=0;at<count;at++){
+				digit=hex_digit(*s++);
+				if(digit<0){
+					error_msg("missing hexadecimal number in escape");*stop=true;return 1;
+				}
+				value=value*16+(unsigned)digit;
+			}
+			*text=s;
+			{
+				int result=emit_utf8(value);
+				if(result>0)*stop=true;
+				return result;
+			}
 		case '0':
 			value=0;count=0;
 			while(count<3&&*s>='0'&&*s<='7'){value=value*8+(unsigned)(*s-'0');s++;count++;}
@@ -66,8 +116,13 @@ static int emit_escape(const char**text,bool*stop,bool format_octal){
 	return write_output(&ch,1);
 }
 
-static int emit_escaped_string(const char*s,bool*stop,bool format_octal){
-	while(*s&&!*stop)if(emit_escape(&s,stop,format_octal)<0)return -1;
+static int emit_escaped_string(
+	const char*s,bool*stop,bool format_octal,bool extended
+){
+	while(*s&&!*stop){
+		int result=emit_escape(&s,stop,format_octal,extended);
+		if(result)return result;
+	}
 	return 0;
 }
 
@@ -89,7 +144,7 @@ int echo_main(int argc,char**argv){
 	}
 	for(;i<argc&&!stop;i++){
 		if(!first&&write_output(" ",1)<0)return 1;
-		if(escapes){if(emit_escaped_string(argv[i],&stop,false)<0)return 1;}
+		if(escapes){if(emit_escaped_string(argv[i],&stop,false,false)<0)return 1;}
 		else if(write_output(argv[i],strlen(argv[i]))<0)return 1;
 		first=false;
 	}
@@ -164,33 +219,69 @@ static int write_character(const char*spec,int value){
 	return actual<0?-1:0;
 }
 
+static bool shell_safe(unsigned char ch){
+	return isalnum(ch)||strchr("_@%+=:,./-",ch);
+}
+
+static int write_quoted(const char*spec,const char*value){
+	char*quoted,*at;
+	size_t length=0;
+	bool safe=true;
+	if(!value)value="";
+	for(const unsigned char*p=(const unsigned char*)value;*p;p++){
+		if(!shell_safe(*p))safe=false;
+		length+=(*p=='\''?4:1);
+	}
+	if(safe&&*value)return write_string(spec,value);
+	if(length>SIZE_MAX-3){errno=ENOMEM;perror_msg(NULL);return -1;}
+	if(!(quoted=malloc(length+3))){perror_msg(NULL);return -1;}
+	at=quoted;*at++='\'';
+	for(const char*p=value;*p;p++){
+		if(*p=='\''){
+			memcpy(at,"'\\''",4);at+=4;
+		}else *at++=*p;
+	}
+	*at++='\'';*at=0;
+	{
+		int result=write_string(spec,quoted);
+		free(quoted);
+		return result;
+	}
+}
+
 static int emit_conversion(
-	const char*start,const char*conv,char conversion,const char*arg,bool*stop
+	const char*prefix,char conversion,const char*arg,bool*stop
 ){
 	char spec[64];
-	size_t prefix=(size_t)(conv-start);
+	size_t length=strlen(prefix);
 	bool valid=true;
 	long long value;
 	int result;
-	if(prefix+4>=sizeof(spec)){error_msg("format is too long");return 1;}
+	if(length+4>=sizeof(spec)){error_msg("format is too long");return 1;}
 	if(conversion=='b'){
-		return emit_escaped_string(arg?:"",stop,false);
+		if(strcmp(prefix,"%")){
+			error_msg("invalid conversion specification for %%b");return 1;
+		}
+		return emit_escaped_string(arg?:"",stop,false,true);
 	}
-	memcpy(spec,start,prefix);
+	memcpy(spec,prefix,length);
 	if(strchr("di",conversion)){
-		spec[prefix++]='l';spec[prefix++]='l';spec[prefix++]=conversion;spec[prefix]=0;
+		spec[length++]='l';spec[length++]='l';spec[length++]=conversion;spec[length]=0;
 		value=numeric_arg(arg?:"0",false,&valid);
 		result=write_signed(spec,value);
 	}else if(strchr("ouxX",conversion)){
-		spec[prefix++]='l';spec[prefix++]='l';spec[prefix++]=conversion;spec[prefix]=0;
+		spec[length++]='l';spec[length++]='l';spec[length++]=conversion;spec[length]=0;
 		value=numeric_arg(arg?:"0",true,&valid);
 		result=write_unsigned(spec,(unsigned long long)value);
 	}else if(conversion=='s'){
-		spec[prefix++]=conversion;spec[prefix]=0;
+		spec[length++]=conversion;spec[length]=0;
 		result=write_string(spec,arg?:"");
 	}else if(conversion=='c'){
-		spec[prefix++]=conversion;spec[prefix]=0;
+		spec[length++]=conversion;spec[length]=0;
 		result=write_character(spec,arg&&*arg?(unsigned char)*arg:0);
+	}else if(conversion=='q'){
+		spec[length++]='s';spec[length]=0;
+		result=write_quoted(spec,arg?:"");
 	}else{
 		error_msg("invalid conversion specification '%%%c'",conversion);
 		return 1;
@@ -199,17 +290,28 @@ static int emit_conversion(
 	return valid?0:1;
 }
 
+static int append_decimal(char*output,size_t size,size_t*length,long long value){
+	int written=snprintf(output+*length,size-*length,"%lld",value);
+	if(written<0||(size_t)written>=size-*length){
+		error_msg("format is too long");return -1;
+	}
+	*length+=(size_t)written;
+	return 0;
+}
+
 static int print_format(
 	const char*format,int argc,char**argv,int*used,bool*converted,bool*stop
 ){
 	const char*p=format;
 	int status=0;
 	while(*p&&!*stop){
-		const char*start,*conv;
+		char prefix[64];
 		char conversion;
-		int result;
+		int result,width_status=0;
+		size_t length=0;
 		if(*p=='\\'){
-			if(emit_escape(&p,stop,true)<0)return -1;
+			result=emit_escape(&p,stop,true,true);
+			if(result)return result;
 			continue;
 		}
 		if(*p!='%'){
@@ -220,25 +322,57 @@ static int print_format(
 			if(write_output("%",1)<0)return -1;
 			p+=2;continue;
 		}
-		start=p++;
-		while(is_flag(*p))p++;
-		while(isdigit((unsigned char)*p))p++;
-		if(*p=='.'){
-			p++;
-			while(isdigit((unsigned char)*p))p++;
+		prefix[length++]='%';p++;
+		while(is_flag(*p)){
+			if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+			prefix[length++]=*p++;
 		}
 		if(*p=='*'){
-			error_msg("'*' width and precision are not supported");
-			return 1;
+			bool valid=true;
+			long long width=numeric_arg(*used<argc?argv[*used]:"0",false,&valid);
+			if(*used<argc)(*used)++;
+			if(!valid)width_status=1;
+			if(width<0){
+				if(!memchr(prefix,'-',length))prefix[length++]='-';
+				if(width==LONG_LONG_MIN){error_msg("field width is too large");return 1;}
+				width=-width;
+			}
+			if(width>INT_MAX){error_msg("field width is too large");return 1;}
+			if(append_decimal(prefix,sizeof(prefix),&length,width)<0)return 1;
+			p++;
+		}else while(isdigit((unsigned char)*p)){
+			if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+			prefix[length++]=*p++;
 		}
-		conv=p;
+		if(*p=='.'){
+			p++;
+			if(*p=='*'){
+				bool valid=true;
+				long long precision=numeric_arg(*used<argc?argv[*used]:"0",false,&valid);
+				if(*used<argc)(*used)++;
+				if(!valid)width_status=1;
+				if(precision>=0){
+					prefix[length++]='.';
+					if(precision>INT_MAX){error_msg("precision is too large");return 1;}
+					if(append_decimal(prefix,sizeof(prefix),&length,precision)<0)return 1;
+				}
+				p++;
+			}else{
+				prefix[length++]='.';
+				while(isdigit((unsigned char)*p)){
+					if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+					prefix[length++]=*p++;
+				}
+			}
+		}
+		prefix[length]=0;
 		conversion=*p;
 		if(!conversion){error_msg("missing format character");return 1;}
 		p++;
 		*converted=true;
-		result=emit_conversion(start,conv,conversion,*used<argc?argv[*used]:NULL,stop);
+		result=emit_conversion(prefix,conversion,*used<argc?argv[*used]:NULL,stop);
 		if(result<0)return -1;
-		status|=result;
+		status|=result|width_status;
 		if(*used<argc)(*used)++;
 	}
 	return status;
