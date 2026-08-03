@@ -13,12 +13,15 @@
  * - Rich Felker, April 2012
  */
 
+#include <defines.h>
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #include <fnmatch.h>
-#include <stdlib.h>
 #include <wchar.h>
+#include <stdlib.h>
 #include <wctype.h>
-#include "locale_impl.h"
 
 #define END 0
 #define UNMATCHABLE -2
