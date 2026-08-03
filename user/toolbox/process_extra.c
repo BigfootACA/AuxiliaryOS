@@ -66,14 +66,15 @@ static size_t child_count(
 
 static int print_process_tree(
 	const process_task*tasks,size_t count,size_t index,const char*prefix,
-	bool last,bool root,bool pids,bool pgids,bool shown[TASK_LIMIT]
+	bool last,bool root,bool pids,bool pgids,bool unicode,bool shown[TASK_LIMIT]
 ){
 	char next_prefix[512];
 	size_t children,seen=0;
 	int length;
 	if(shown[index])return 0;
 	shown[index]=true;
-	if(!root&&printf("%s%s",prefix,last?"`-":"|-")<0)return -1;
+	if(!root&&printf("%s%s",prefix,last?(unicode?"└─":"`-"):
+	   (unicode?"├─":"|-"))<0)return -1;
 	if(pgids){
 		if(printf("%s(%lld,%lld)\n",tasks[index].name,tasks[index].pid,
 		   tasks[index].pgid)<0)return -1;
@@ -82,7 +83,7 @@ static int print_process_tree(
 	}else if(printf("%s\n",tasks[index].name)<0)return -1;
 	length=snprintf(
 		next_prefix,sizeof(next_prefix),"%s%s",prefix,
-		root?"":(last?"  ":"| ")
+		root?"":(last?"  ":(unicode?"│ ":"| "))
 	);
 	if(length<0||(size_t)length>=sizeof(next_prefix)){errno=EOVERFLOW;return -1;}
 	children=child_count(tasks,count,(pid_t)tasks[index].pid,shown);
@@ -91,19 +92,19 @@ static int print_process_tree(
 		   tasks[i].pid==tasks[index].pid)continue;
 		seen++;
 		if(print_process_tree(
-			tasks,count,i,next_prefix,seen==children,false,pids,pgids,shown
+			tasks,count,i,next_prefix,seen==children,false,pids,pgids,unicode,shown
 		)<0)return -1;
 	}
 	return 0;
 }
 
 static int print_parent_chain(
-	const process_task*tasks,size_t count,size_t index,bool pids,bool pgids
+	const process_task*tasks,size_t count,size_t index,bool pids,bool pgids,bool unicode
 ){
 	int parent=task_index(tasks,count,(pid_t)tasks[index].ppid);
 	if(parent>=0&&parent!=(int)index){
-		if(print_parent_chain(tasks,count,(size_t)parent,pids,pgids)<0)return -1;
-		if(putchar('-')<0||putchar('-')<0||putchar('-')<0)return -1;
+		if(print_parent_chain(tasks,count,(size_t)parent,pids,pgids,unicode)<0)return -1;
+		if(printf("%s",unicode?"───":"---")<0)return -1;
 	}
 	if(pgids)return printf("%s(%lld,%lld)",tasks[index].name,
 		(long long)tasks[index].pid,(long long)tasks[index].pgid)<0?-1:0;
@@ -115,22 +116,28 @@ static int print_parent_chain(
 int pstree_main(int argc,char**argv){
 	process_task*tasks;
 	bool shown[TASK_LIMIT]={0},pids=false,pgids=false,parents=false;
+	bool unicode=false,parsing=true;
+	const char*operand=NULL;
 	long long requested=1;
-	int count,index,i=1,status=1;
-	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
-		if(option_end(argv[i])){i++;break;}
+	int count,index,status=1;
+	for(int i=1;i<argc;i++){
+		if(parsing&&option_end(argv[i])){parsing=false;continue;}
+		if(!parsing||argv[i][0]!='-'||!argv[i][1]){
+			if(operand){error_msg("too many arguments");return 1;}
+			operand=argv[i];continue;
+		}
 		for(int at=1;argv[i][at];at++){
 			if(argv[i][at]=='p')pids=true;
 			else if(argv[i][at]=='g'){pgids=true;pids=true;}
 			else if(argv[i][at]=='s')parents=true;
+			else if(argv[i][at]=='A')unicode=false;
+			else if(argv[i][at]=='U')unicode=true;
 			else{error_msg("invalid option -- '%c'",argv[i][at]);return 1;}
 		}
-		i++;
 	}
-	if(argc-i>1){error_msg("usage: pstree [-gps] [PID|USER]");return 1;}
-	if(i<argc&&!strcmp(argv[i],"root"))requested=0;
-	else if(i<argc&&(!parse_ll(argv[i],&requested)||requested<0)){
-		error_msg("invalid pid '%s'",argv[i]);
+	if(operand&&!strcmp(operand,"root"))requested=0;
+	else if(operand&&(!parse_ll(operand,&requested)||requested<0)){
+		error_msg("invalid pid '%s'",operand);
 		return 1;
 	}
 	if(!(tasks=malloc(TASK_LIMIT*sizeof(*tasks)))){perror_msg(NULL);return 1;}
@@ -143,7 +150,8 @@ int pstree_main(int argc,char**argv){
 		for(int at=0;at<count;at++)if(tasks[at].ppid==0){
 			seen++;
 			if(print_process_tree(
-				tasks,(size_t)count,(size_t)at,"",seen==roots,false,pids,pgids,shown
+				tasks,(size_t)count,(size_t)at,"",seen==roots,false,pids,pgids,
+				unicode,shown
 			)<0){perror_msg(NULL);goto out;}
 		}
 		status=0;
@@ -152,11 +160,11 @@ int pstree_main(int argc,char**argv){
 	index=task_index(tasks,(size_t)count,(pid_t)requested);
 	if(index<0){status=0;goto out;}
 	if(parents){
-		if(print_parent_chain(tasks,(size_t)count,(size_t)index,pids,pgids)<0||
+		if(print_parent_chain(tasks,(size_t)count,(size_t)index,pids,pgids,unicode)<0||
 		   putchar('\n')<0)perror_msg(NULL);
 		else status=0;
 	}else if(print_process_tree(
-		tasks,(size_t)count,(size_t)index,"",true,true,pids,pgids,shown
+		tasks,(size_t)count,(size_t)index,"",true,true,pids,pgids,unicode,shown
 	)<0)perror_msg(NULL);
 	else status=0;
 	out:
