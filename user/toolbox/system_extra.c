@@ -113,13 +113,14 @@ static int which_one(
 	const char*command,const which_options*options,bool*found
 ){
 	const char*path,*end;
-	char candidate[2048];
+	char*candidate;
 	*found=false;
 	if(strchr(command,'/')){
 		if(!executable_file(command))return 0;
 		*found=true;
 		return print_line(command);
 	}
+	if(!(candidate=malloc(2048)))return -1;
 	path=env_get(environ,"PATH");
 	if(!path)path="/bin:/sbin";
 	for(;;){
@@ -133,16 +134,17 @@ static int which_one(
 		   (options->skip_tilde&&home&&strcmp(home,"/")&&
 		    path_prefix(path,length,home)))goto next;
 		if(make_candidate(
-			candidate,sizeof(candidate),path,length,command
+			candidate,2048,path,length,command
 		)==0&&executable_file(candidate)){
 			*found=true;
-			if(which_print(candidate,command,dot,options)<0)return -1;
-			if(!options->all)return 0;
+			if(which_print(candidate,command,dot,options)<0){free(candidate);return -1;}
+			if(!options->all){free(candidate);return 0;}
 		}
 		next:
 		if(!*end)break;
 		path=end+1;
 	}
+	free(candidate);
 	return 0;
 }
 
