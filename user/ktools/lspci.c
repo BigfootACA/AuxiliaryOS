@@ -8,7 +8,7 @@
 typedef struct lspci_options{
 	ktool_pci_selector selector;
 	unsigned verbose,hex,numeric,machine;
-	bool tree,kernel,domain;
+	bool tree,domain;
 	int status,count;
 }lspci_options;
 
@@ -33,20 +33,10 @@ static const struct option long_options[]={
 	{"hex-dump",no_argument,NULL,'x'},
 	{"machine",no_argument,NULL,'m'},
 	{"tree",no_argument,NULL,'t'},
-	{"kernel",no_argument,NULL,'k'},
 	{"domain",no_argument,NULL,'D'},
-	{"bus-centric",no_argument,NULL,'b'},
 	{"slot",required_argument,NULL,'s'},
 	{"id",required_argument,NULL,'d'},
 	{"access",required_argument,NULL,'A'},
-	{"parameter",required_argument,NULL,'O'},
-	{"id-file",required_argument,NULL,'i'},
-	{"module-map",required_argument,NULL,'p'},
-	{"bus-map",no_argument,NULL,'M'},
-	{"bridge-path",no_argument,NULL,'P'},
-	{"dns",no_argument,NULL,'q'},
-	{"debug",no_argument,NULL,'G'},
-	{"dump-file",required_argument,NULL,'F'},
 	{"help",no_argument,NULL,'h'},
 	{"version",no_argument,NULL,'V'},
 	{NULL,0,NULL,0},
@@ -178,7 +168,6 @@ static int show_device(const ktool_pci_device*d,void*data){
 		}
 		if(o->verbose>1)print_capabilities(d);
 	}
-	if(o->kernel)puts("\tKernel driver in use: unavailable");
 	if(o->hex){
 		unsigned size=o->hex>=4?4096:(o->hex>=3?256:64);
 		if(size>d->config_size)size=(unsigned)d->config_size;
@@ -198,16 +187,14 @@ int lspci_main(int argc,char**argv){
 	int option,result;
 	optind=0;
 	while((option=getopt_long(argc,argv,
-	   "vxnmtkDbPs:d:A:O:i:p:MqQGF:hV",long_options,NULL))>=0)
+	   "vxnmtDs:d:A:hV",long_options,NULL))>=0)
 		switch(option){
 		case 'v':options.verbose++;break;
 		case 'x':options.hex++;break;
 		case 'n':options.numeric++;break;
 		case 'm':options.machine++;break;
 		case 't':options.tree=true;break;
-		case 'k':options.kernel=true;break;
 		case 'D':options.domain=true;break;
-		case 'b':break;
 		case 's':
 			if(!ktool_pci_parse_bdf(optarg,&options.selector)){
 				ktool_error("invalid -s selector");return 1;
@@ -221,15 +208,11 @@ int lspci_main(int argc,char**argv){
 		case 'A':
 			if(!strcmp(optarg,"help")){puts("proc\tLinux /proc/bus/pci access");return 0;}
 			if(strcmp(optarg,"proc")&&strcmp(optarg,"linux-proc")){
-				ktool_error("unsupported PCI access method '%s'",optarg);return 1;
+				ktool_error("unknown PCI access method '%s'",optarg);return 1;
 			}
 			break;
 		case 'h':usage();return 0;
 		case 'V':puts("lspci (ktools) 1.0");return 0;
-		case 'O':case 'i':case 'p':case 'M':case 'P':case 'q':case 'Q':
-		case 'G':case 'F':
-			ktool_error("requested PCI feature is not supported by this build");
-			return 1;
 		default:usage();return 1;
 	}
 	if(optind!=argc){usage();return 1;}

@@ -74,8 +74,6 @@ static const struct option long_options[]={
 	{"raw",no_argument,NULL,'r'},
 	{"dumpregs",no_argument,NULL,OPTION_DUMPREGS},
 	{"access",required_argument,NULL,'A'},
-	{"parameter",required_argument,NULL,'O'},
-	{"debug",no_argument,NULL,'G'},
 	{"help",no_argument,NULL,'h'},
 	{"version",no_argument,NULL,'V'},
 	{NULL,0,NULL,0},
@@ -337,7 +335,7 @@ int setpci_main(int argc,char**argv){
 	if(!groups||!operations){ktool_perror("setpci");free(groups),free(operations);return 1;}
 	groups[0].operations=operations,groups[0].options=&options;
 	optind=0;
-	while((option=getopt_long(argc,argv,"-s:d:A:O:fvDrGhV",
+	while((option=getopt_long(argc,argv,"-s:d:A:fvDrhV",
 	   long_options,NULL))>=0){
 		setpci_group*group=&groups[group_count-1];
 		if(option==1){
@@ -369,16 +367,13 @@ int setpci_main(int argc,char**argv){
 				free(groups),free(operations);return 0;
 			}
 			if(strcmp(optarg,"proc")&&strcmp(optarg,"linux-proc")){
-				ktool_error("unsupported PCI access method '%s'",optarg);
+				ktool_error("unknown PCI access method '%s'",optarg);
 				free(groups),free(operations);return 1;
 			}
-		}else if(option=='O'){
-			ktool_error("PCI access parameters are not supported");
-			free(groups),free(operations);return 1;
 		}else if(option=='f')options.force=true;
 		else if(option=='v')options.verbose=true;
 		else if(option=='D')options.dry_run=true;
-		else if(option=='r'||option=='G')continue;
+		else if(option=='r')continue;
 		else if(option==OPTION_DUMPREGS){
 			dump_registers();free(groups),free(operations);return 0;
 		}else if(option=='h'){

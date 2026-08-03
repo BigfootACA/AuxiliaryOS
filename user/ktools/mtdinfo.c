@@ -16,7 +16,6 @@ static void mtdinfo_usage(void){
 }
 
 static const struct option long_options[]={
-	{"ubi-info",no_argument,NULL,'u'},
 	{"map",no_argument,NULL,'M'},
 	{"all",no_argument,NULL,'a'},
 	{"help",no_argument,NULL,'h'},
@@ -51,21 +50,24 @@ static void print_geometry(
 	printf("Additional erase regions:       %d\n",regions);
 }
 
-static int print_map(const struct mtd_info_user*info){
+static int print_map(int fd,const struct mtd_info_user*info){
 	uint64_t blocks;
-	if(mtd_type_is_nand_user(info)){
-		ktool_error("bad-block map is unavailable for NAND devices");
-		errno=EOPNOTSUPP;
-		return -1;
-	}
 	if(!info->erasesize){errno=EOPNOTSUPP;return -1;}
 	blocks=info->size/info->erasesize;
 	puts("Eraseblock map:");
-	for(uint64_t block=0;block<blocks;block++)
+	for(uint64_t block=0;block<blocks;block++){
+		int bad=0;
+		if(mtd_type_is_nand_user(info)){
+			int64_t offset=(int64_t)(block*info->erasesize);
+			bad=ioctl(fd,MEMGETBADBLOCK,&offset);
+			if(bad<0)return -1;
+		}
 		printf("  %llu: 0x%08llx-0x%08llx\n",
 			(unsigned long long)block,
 			(unsigned long long)(block*info->erasesize),
 			(unsigned long long)((block+1)*info->erasesize-1));
+		if(bad>0)puts("    bad eraseblock");
+	}
 	return 0;
 }
 
@@ -80,11 +82,10 @@ int mtdinfo_main(int argc,char**argv){
 	size_t count=0;
 	int option,fd=-1,status=1;
 	optind=0;
-	while((option=getopt_long(argc,argv,"uMahV",long_options,NULL))>=0)
+	while((option=getopt_long(argc,argv,"MahV",long_options,NULL))>=0)
 		switch(option){
 		case 'a':all=true;break;
 		case 'M':map=true;break;
-		case 'u':ktool_error("UBI layout information is unavailable");return 1;
 		case 'h':mtdinfo_usage();return 0;
 		case 'V':puts("mtdinfo (ktools) 1.0");return 0;
 		default:mtdinfo_usage();return 1;
@@ -113,7 +114,7 @@ int mtdinfo_main(int argc,char**argv){
 	if(S_ISCHR(st.st_mode)&&major(st.st_rdev)==KTOOL_MTD_MAJOR)
 		index=minor(st.st_rdev)/2;
 	print_geometry(path,index,&info,false);
-	if(map&&print_map(&info)<0){ktool_perror(path);goto out;}
+	if(map&&print_map(fd,&info)<0){ktool_perror(path);goto out;}
 	status=0;
 	out:
 	close(fd);

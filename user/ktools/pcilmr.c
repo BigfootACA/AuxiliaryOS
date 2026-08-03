@@ -28,16 +28,11 @@ static void usage(void){
 	     "      --version        display version information");
 }
 
-enum{OPTION_SCAN=0x100,OPTION_MARGIN,OPTION_FULL,OPTION_VERSION};
+enum{OPTION_SCAN=0x100,OPTION_VERSION};
 
 static const struct option long_options[]={
 	{"scan",no_argument,NULL,OPTION_SCAN},
-	{"margin",no_argument,NULL,OPTION_MARGIN},
-	{"full",no_argument,NULL,OPTION_FULL},
 	{"capabilities",no_argument,NULL,'c'},
-	{"receivers",required_argument,NULL,'r'},
-	{"time",required_argument,NULL,'t'},
-	{"voltage",required_argument,NULL,'v'},
 	{"help",no_argument,NULL,'h'},
 	{"version",no_argument,NULL,OPTION_VERSION},
 	{NULL,0,NULL,0},
@@ -72,7 +67,7 @@ static int inspect_link(const ktool_pci_device*d,void*data){
 	if(!pcie||!lmr){
 		if(options->capabilities&&options->selector_count){
 			ktool_pci_address(d,address,sizeof(address));
-			ktool_error("%s: Lane Margining capability is unavailable",address);
+			ktool_error("%s does not provide Lane Margining capability",address);
 			options->status=1;
 		}
 		return 0;
@@ -120,16 +115,12 @@ static int inspect_link(const ktool_pci_device*d,void*data){
 
 int pcilmr_main(int argc,char**argv){
 	pcilmr_options options={0};
-	bool active=false;
 	int option,result;
 	optind=0;
-	while((option=getopt_long(argc,argv,"hcr:t:v:e:o:d:l:p:g:TV",
+	while((option=getopt_long(argc,argv,"hc",
 	   long_options,NULL))>=0)switch(option){
 		case OPTION_SCAN:options.scan=true;break;
 		case 'c':options.capabilities=true;break;
-		case OPTION_MARGIN:case OPTION_FULL:
-		case 'r':case 't':case 'v':case 'e':case 'o':case 'd':case 'l':
-		case 'p':case 'g':case 'T':case 'V':active=true;break;
 		case 'h':usage();return 0;
 		case OPTION_VERSION:puts("pcilmr (ktools) 1.0");return 0;
 		default:usage();return 1;
@@ -142,12 +133,8 @@ int pcilmr_main(int argc,char**argv){
 		}
 		options.selector_count++;
 	}
-	if(options.scan&&(options.capabilities||options.selector_count||active)){
+	if(options.scan&&(options.capabilities||options.selector_count)){
 		ktool_error("--scan cannot be combined with link operations");return 1;
-	}
-	if(active&&!options.capabilities){
-		ktool_error("active lane margining is not supported by this build");
-		return 1;
 	}
 	if(!options.scan&&!options.capabilities){usage();return 1;}
 	if(options.capabilities&&!options.selector_count){
