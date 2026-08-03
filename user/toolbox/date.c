@@ -44,7 +44,7 @@ static const char*long_value(
 }
 
 int date_main(int argc,char**argv){
-	bool utc=false,rfc=false,set=false,source=false;
+	bool utc=false,rfc=false,source=false;
 	const char*date_text=NULL,*reference=NULL,*parse_format=NULL;
 	const char*format=NULL,*iso=NULL;
 	timespec now={0},stamp;
@@ -102,27 +102,13 @@ int date_main(int argc,char**argv){
 				if(!reference){error_msg("option requires an argument -- 'r'");return 1;}
 				j=(int)strlen(arg)-1;
 				break;
-			case 's':
-				if(choose_source(&source)<0)return 1;
-				date_text=option_value(argc,argv,&i,arg+j+1);
-				if(!date_text){error_msg("option requires an argument -- 's'");return 1;}
-				set=true;
-				j=(int)strlen(arg)-1;
-				break;
 			default:error_msg("invalid option -- '%c'",arg[j]);return 1;
 		}
 	}
 	if(i<argc&&argv[i][0]=='+')format=argv[i++]+1;
-	if(i<argc){
-		if(source||i+1!=argc){error_msg("invalid argument '%s'",argv[i]);return 1;}
-		source=true;
-		date_text=argv[i++];
-		set=true;
-	}
-	if(set){error_msg("setting date is not supported");return 1;}
 	if(i!=argc){error_msg("extra operand '%s'",argv[i]);return 1;}
 	if(rfc&&iso){error_msg("multiple output formats specified");return 1;}
-	if(parse_format&&!date_text){error_msg("-D requires -d or -s");return 1;}
+	if(parse_format&&!date_text){error_msg("-D requires -d");return 1;}
 	if(reference){
 		struct stat st;
 		if(stat(reference,&st)<0){perror_msg(reference);return 1;}

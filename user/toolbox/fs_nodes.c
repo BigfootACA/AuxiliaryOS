@@ -190,14 +190,6 @@ int mknod_main(int argc,char**argv){
 		error_msg("missing operand");
 		return 1;
 	}
-	if(!strcmp(argv[optind+1],"p")){
-		if(argc-optind!=2){
-			error_msg("usage: mknod [-m MODE] NAME TYPE [MAJOR MINOR]");
-			return 1;
-		}
-		error_msg("FIFO special files are not supported by this kernel");
-		return 1;
-	}
 	if(!strcmp(argv[optind+1],"b"))type=S_IFBLK;
 	else if(!strcmp(argv[optind+1],"c")||!strcmp(argv[optind+1],"u"))type=S_IFCHR;
 	else{

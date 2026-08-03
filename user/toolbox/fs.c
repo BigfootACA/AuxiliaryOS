@@ -270,7 +270,7 @@ int ln_main(int argc,char**argv){
 		}
 	i=optind;
 	if(argc-i<1){error_msg("missing operand");return 1;}
-	if(!symbolic){error_msg("hard links are not supported by this kernel");return 1;}
+	if(!symbolic){error_msg("option '-s' is required");return 1;}
 	if(argc-i==1){
 		char dst[2048];
 		if(destination_path(dst,sizeof(dst),argv[i],".")<0){
