@@ -171,26 +171,37 @@ DECL_ASM_FUNC(primary_setup_stack)
 	mov x5, #0x1145
 	mov x6, #0
 	stp x5, x6, [sp, #-0x10]!
+	/* Publish the marker before setup_cpu adds its own saved frame. */
+	mov x6, sp
+	dc civac, x6
+	dsb sy
 	ret
 END_ASM_FUNC(primary_setup_stack)
 
 DECL_ASM_FUNC(setup_cpu)
 	push4(x0,x1,x29,x30)
-	mov x1, #0
-	and x1, x1, #~BIT(SCTLR_SA_BIT_OFF)
-	and x1, x1, #~BIT(SCTLR_A_BIT_OFF)
-	and x1, x1, #~BIT(SCTLR_I_BIT_OFF)
-	and x1, x1, #~BIT(SCTLR_C_BIT_OFF)
-	and x1, x1, #~BIT(SCTLR_M_BIT_OFF)
+	/*
+	 * The frame was written while the firmware D-cache was enabled, but the
+	 * matching pop runs after SCTLR.C is cleared. Clean both ends before that
+	 * transition so even a frame crossing a cache-line boundary reaches PoC.
+	 */
+	mov x0, sp
+	dc civac, x0
+	add x0, sp, #0x1f
+	dc civac, x0
+	dsb sy
 	CHECK_EL(x0)
-3:	mrs x0, sctlr_el3
-	and x0, x0, x1
+3:	/* Linux INIT_SCTLR_EL2_MMU_OFF; EL3 has the same RES1 layout. */
+	movz x0, #0x0830
+	movk x0, #0x30c5, lsl #16
 	msr sctlr_el3, x0
-2:	mrs x0, sctlr_el2
-	and x0, x0, x1
+2:	/* Do not inherit firmware WXN, endianness, MTE or PAC policy. */
+	movz x0, #0x0830
+	movk x0, #0x30c5, lsl #16
 	msr sctlr_el2, x0
-1:	mrs x0, sctlr_el1
-	and x0, x0, x1
+1:	/* Linux INIT_SCTLR_EL1_MMU_OFF for a little-endian kernel. */
+	movz x0, #0x0800
+	movk x0, #0x3050, lsl #16
 	msr sctlr_el1, x0
 	isb
 	bl arm_disable_interrupts

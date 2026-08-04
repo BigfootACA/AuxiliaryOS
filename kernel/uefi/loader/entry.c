@@ -29,12 +29,70 @@ static size_t map_calc_mem(efi_boot_mem_map*map){
 	return mem;
 }
 
+#define EFI_MMAP_SLACK_DESCRIPTORS 32
+
+/*
+ * Move the handoff memory map out of the loader's private early heap and into
+ * firmware-owned loader data, with enough room for the descriptors introduced
+ * by allocating the buffer itself. The final map key is intentionally fetched
+ * later, after every other boot-service operation has finished.
+ */
+static efi_status preserve_memory_map(
+	efi_boot_services*bs,efi_boot_mem_map*map
+){
+	efi_status status;
+	uintn_t need,size,slack;
+	void*ptr;
+	if(unlikely(!bs||!map||!map->map||!map->desc_size))return efi_invalid_parameter;
+	need=map->map_size;
+	free(map->map);
+	map->map=NULL;
+	for(;;){
+		if(unlikely(map->desc_size>UINTN_MAX/EFI_MMAP_SLACK_DESCRIPTORS))
+			return efi_out_of_resources;
+		slack=map->desc_size*EFI_MMAP_SLACK_DESCRIPTORS;
+		if(unlikely(need>UINTN_MAX-slack))return efi_out_of_resources;
+		size=need+slack,ptr=NULL;
+		status=bs->alloc_pool(efi_loader_data,size,&ptr);
+		if(unlikely(efi_error(status)))return status;
+		if(unlikely(!ptr))return efi_out_of_resources;
+		map->map=ptr,map->buff_size=size,map->map_size=size;
+		status=bs->get_mem_map(
+			&map->map_size,map->map,&map->map_key,
+			&map->desc_size,&map->desc_ver
+		);
+		if(status!=efi_buffer_too_small)return status;
+		need=map->map_size;
+		bs->free_pool(map->map);
+		map->map=NULL,map->buff_size=0;
+	}
+}
+
+/* No boot-service call other than GetMemoryMap may sit between this and EBS. */
+static efi_status exit_boot_services(
+	efi_handle ih,efi_system_table*st,efi_boot_mem_map*map
+){
+	efi_status status=efi_invalid_parameter;
+	for(unsigned attempt=0;attempt<2;attempt++){
+		map->map_size=map->buff_size;
+		status=st->boot_services->get_mem_map(
+			&map->map_size,map->map,&map->map_key,
+			&map->desc_size,&map->desc_ver
+		);
+		if(unlikely(efi_error(status)))return status;
+		if(unlikely(!uefi_loader_prepare_fdt(fdt_phy_address,st,map)))
+			return efi_load_error;
+		status=st->boot_services->exit_boot_services(ih,map->map_key);
+		if(status!=efi_invalid_parameter)return status;
+	}
+	return status;
+}
+
 
 
 static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	size_t mem;
 	char buff[32];
-	void*ptr=NULL;
 	efi_status s;
 	efi_boot_mem_map*map;
 	map=uefi_get_memory_map(st->boot_services);
@@ -42,24 +100,23 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	mem=map_calc_mem(map);
 	log_info("UEFI Memory size: %"FMT_S" bytes (%s)",mem,readable_int(buff,mem));
 	PANIC_IF(mem<=MIN_MEMORY,"Memory too small to run kernel");
-	s=st->boot_services->alloc_pool(efi_loader_data,map->map_size,&ptr);
-	PANIC_IF(efi_error(s)||!ptr,"Allocate loader data failed");
-	memcpy(ptr,map->map,map->map_size);
-	free(map->map);
-	map->map=ptr;
-	PANIC_IF(!uefi_loader_prepare_fdt(fdt_phy_address,st,map),"Prepare fdt failed");
 	uefi_loader_stop_pci(st);
+	s=preserve_memory_map(st->boot_services,map);
+	PANIC_IF(efi_error(s),"Preserve UEFI memory map failed: %s",efi_status_to_string(s));
 	log_info("prepare platform for jump to kernel");
-	st->boot_services->exit_boot_services(ih,map->map_key);
+	/* This flushes while ConOut is still a valid boot-service protocol. */
 	log_unregister_flush_cb_by_name("uefi-stdout");
-	size_t kl=(void*)&kernel_end-(void*)&kernel_start;
-	cache_inv_data(&kernel_start,kl);
-	cache_inv_ins(&kernel_start,kl);
+	s=exit_boot_services(ih,st,map);
+	if(unlikely(efi_error(s)))return -1;
 	log_reset();
 	mm_phy_map_reset();
 	free(map);
 	// the kernel re-initializes its own heap, do not inherit ours
 	mm_early_reset();
+	size_t kl=(void*)&kernel_end-(void*)&kernel_start;
+	/* No C code may dirty image state after this cache handoff. */
+	cache_wb_inv_data(&kernel_start,kl);
+	cache_inv_ins(&kernel_start,kl);
 	
 	efi_jump_kernel();
 	panic("Kernel should not return");
@@ -93,6 +150,6 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	if(!uefi_loader_load_initrd(st,fdt_phy_address))
 		log_info("no initramfs loaded");
 	uefi_loader_find_efifb(st);
-	invoke_kernel(ih,st);
+	if(unlikely(invoke_kernel(ih,st)!=0))return efi_load_error;
 	return efi_not_started;
 }
