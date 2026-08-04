@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<limits.h>
 
 typedef struct getty_options{
 	bool no_prompt;
@@ -90,21 +91,58 @@ static int setup_tty(int fd,tcflag_t baud,const getty_options*options){
 	return tcsetattr(0,TCSAFLUSH,&termios);
 }
 
-static void issue_text(const char*text,const char*tty,const struct utsname*u){
+static int issue_append(
+	char**output,size_t*used,size_t*capacity,const char*text,size_t length
+){
+	char*next;
+	size_t wanted,new_capacity;
+	if(length>SIZE_MAX-*used-1){errno=ENOMEM;return -1;}
+	wanted=*used+length+1;
+	if(wanted>*capacity){
+		new_capacity=*capacity?:128;
+		while(new_capacity<wanted){
+			if(new_capacity>SIZE_MAX/2){new_capacity=wanted;break;}
+			new_capacity*=2;
+		}
+		if(!(next=realloc(*output,new_capacity)))return -1;
+		*output=next,*capacity=new_capacity;
+	}
+	memcpy(*output+*used,text,length);
+	*used+=length;
+	(*output)[*used]=0;
+	return 0;
+}
+
+static int issue_text(const char*text,const char*tty,const struct utsname*u){
+	char*output=NULL,literal;
+	size_t used=0,capacity=0,length;
+	const char*part;
 	while(*text){
-		if(*text!='\\'||!text[1]){putchar(*text++);continue;}
+		if(*text!='\\'||!text[1]){
+			part=text++,length=1;
+			goto append;
+		}
 		text+=2;
 		switch(text[-1]){
-			case 's':put(u->sysname);break;
-			case 'n':put(u->nodename);break;
-			case 'r':put(u->release);break;
-			case 'v':put(u->version);break;
-			case 'm':put(u->machine);break;
-			case 'l':put(tty);break;
-			case '\\':put("\\");break;
-			default:putchar(text[-1]);break;
+			case 's':part=u->sysname;break;
+			case 'n':part=u->nodename;break;
+			case 'r':part=u->release;break;
+			case 'v':part=u->version;break;
+			case 'm':part=u->machine;break;
+			case 'l':part=tty;break;
+			case '\\':part="\\";break;
+			default:literal=text[-1],part=&literal;length=1;goto append;
+		}
+		length=strlen(part);
+		append:
+		if(issue_append(&output,&used,&capacity,part,length)<0){
+			free(output);
+			return -1;
 		}
 	}
+	if(used&&full_write(1,output,used)<0){free(output);return -1;}
+	free(output);
+	return 0;
 }
 
 static void show_issue(const char*path,const char*tty,const struct utsname*u){
@@ -113,7 +151,7 @@ static void show_issue(const char*path,const char*tty,const struct utsname*u){
 	text=read_all(path,&len);
 	if(!text)return;
 	(void)len;
-	issue_text(text,tty,u);
+	(void)issue_text(text,tty,u);
 	free(text);
 }
 
