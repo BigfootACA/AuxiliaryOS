@@ -89,7 +89,7 @@ Implement the following in focused commits, in order:
   selection, let competing allocators wait for the active victim, cap reclaim
   and allocation retries, and emit one allocation-context/victim/accounting
   record per OOM event without logging while allocator locks are held.
-- [ ] **Swap, page-cache reclaim, and memory compaction.** Reclaim clean
+- [x] **Swap, page-cache reclaim, and memory compaction.** Reclaim clean
   file-backed cache first, provide a bounded anonymous-page swap path with
   correct page-table/TLB handling, and compact movable pages for higher-order
   requests.  Each backend needs accounting, failure rollback, and focused
