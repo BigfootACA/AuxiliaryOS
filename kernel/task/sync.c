@@ -83,42 +83,46 @@ void completion_init(completion*c,const char*name){
 }
 
 void completion_reinit(completion*c){
+	uintn_t flags;
 	if(unlikely(!c))return;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	c->done=0;
 	c->all=false;
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 }
 
 void complete(completion*c){
+	uintn_t flags;
 	if(unlikely(!c))return;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	if(c->done!=UINT_MAX)c->done++;
 	wait_queue_wake_one(&c->wait);
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 }
 
 void complete_all(completion*c){
+	uintn_t flags;
 	if(unlikely(!c))return;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	c->all=true;
 	wait_queue_wake_all(&c->wait);
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 }
 
 static int completion_wait(completion*c){
 	int r;
+	uintn_t flags;
 	if(unlikely(!c))return EINVAL;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	while(!c->all&&c->done==0){
-		r=wait_queue_wait_guarded(&c->wait,&c->lock);
+		r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
 		if(r){
-			spinlock_unlock(&c->lock);
+			spinlock_unlock_irqrestore(&c->lock,flags);
 			return r;
 		}
 	}
 	if(!c->all)c->done--;
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 	return 0;
 }
 

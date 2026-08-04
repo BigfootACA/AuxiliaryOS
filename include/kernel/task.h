@@ -263,6 +263,15 @@ extern void sched_start(void);
 // kernel/task/sched.c: true once sched_start has been called
 extern bool sched_is_enabled(void);
 
+/*
+ * sched_lock is also taken by wait-queue wakeups from interrupt handlers.
+ * These wrappers mask local interrupts before taking it and restore the
+ * previous state after release, so an IRQ cannot deadlock against the task it
+ * interrupted while preserving an already-masked caller's state.
+ */
+extern void sched_lock_acquire(void);
+extern void sched_lock_release(void);
+
 // kernel/task/sched.c: number of tasks currently runnable
 extern size_t sched_runnable_count(void);
 
@@ -287,6 +296,10 @@ extern int wait_queue_wait(wait_queue*wq);
  * EINTR when a signal is pending.
  */
 extern int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard);
+/* The same contract for a guard held with spinlock_lock_irqsave(). */
+extern int wait_queue_wait_guarded_irqsave(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+);
 #endif
 // kernel/task/wait.c: block on a wait queue with a millisecond timeout
 extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);

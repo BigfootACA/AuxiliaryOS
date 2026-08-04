@@ -109,7 +109,7 @@ bool signal_pending(task*t){
  * left alone.
  */
 static void signal_wake_up(task*t){
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(t->state==TASK_SLEEP){
 		if(t->waiting){
 			list_queue_remove(&t->waiting->waiters,&t->node);
@@ -118,7 +118,7 @@ static void signal_wake_up(task*t){
 		// clears wake_at and puts it back on the run queue
 		sched_enqueue_locked(t);
 	}
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	cpu_send();
 }
 
@@ -182,13 +182,13 @@ int signal_send_pgrp(int pgid,int sig){
 	list*l;
 	int sent=0,last=ESRCH;
 	if(unlikely(pgid<=0||sig<0||sig>NSIG))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->pgid!=pgid||t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
 		if(n<sizeof(pids)/sizeof(pids[0]))pids[n++]=t->pid;
 	}while((l=list_next(l)));
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	for(i=0;i<n;i++){
 		task*t=task_find(pids[i]);
 		int r;

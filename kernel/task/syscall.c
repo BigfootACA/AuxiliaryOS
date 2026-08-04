@@ -257,7 +257,7 @@ static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,u
 	if(!mm)return -EFAULT;
 	if(!buf||cap==0)return 0;
 	if(unlikely(!(info=zalloc(cap*sizeof(*info)))))return -ENOMEM;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->is_idle)continue;
@@ -268,7 +268,7 @@ static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,u
 		n++;
 		if(n>=cap)break;
 	}while((l=list_next(l)));
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	if(mm_copy_to_user(mm,buf,info,n*sizeof(*info))!=0){
 		free(info);
 		return -EFAULT;

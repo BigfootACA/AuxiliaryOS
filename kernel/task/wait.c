@@ -51,9 +51,9 @@ static int wake_locked(wait_queue*wq,bool all){
 int wait_queue_wake_one(wait_queue*wq){
 	int woken;
 	if(unlikely(!wq))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	woken=wake_locked(wq,false);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	if(woken>0)cpu_send();
 	return woken;
 }
@@ -61,9 +61,9 @@ int wait_queue_wake_one(wait_queue*wq){
 int wait_queue_wake_all(wait_queue*wq){
 	int woken;
 	if(unlikely(!wq))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	woken=wake_locked(wq,true);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	if(woken>0)cpu_send();
 	return woken;
 }
@@ -74,9 +74,9 @@ int wait_queue_wait(wait_queue*wq){
 	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	wait_queue_add_locked(wq,t);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	schedule();
 	return 0;
 }
@@ -101,16 +101,43 @@ int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
 	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(signal_pending(t)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		return EINTR;
 	}
 	wait_queue_add_locked(wq,t);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	spinlock_unlock(guard);
 	schedule();
 	spinlock_lock(guard);
+	if(signal_pending(t))return EINTR;
+	return 0;
+}
+
+/*
+ * IRQ-facing completions need their condition lock masked as well as
+ * sched_lock. Drop both masks before switching away, then reacquire the guard
+ * with a fresh saved state before returning to the condition loop.
+ */
+int wait_queue_wait_guarded_irqsave(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+){
+	task*t;
+	if(unlikely(!wq||!guard||!flags))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	sched_lock_acquire();
+	if(signal_pending(t)){
+		sched_lock_release();
+		return EINTR;
+	}
+	wait_queue_add_locked(wq,t);
+	sched_lock_release();
+	spinlock_unlock_irqrestore(guard,*flags);
+	schedule();
+	*flags=spinlock_lock_irqsave(guard);
 	if(signal_pending(t))return EINTR;
 	return 0;
 }
@@ -123,13 +150,13 @@ int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms){
 	if(unlikely(!timer_is_initialized()))return wait_queue_wait(wq);
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	wait_queue_add_locked(wq,t);
 	// the idle loop wakes us when the deadline passes, wake_at must not be 0
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	sched_timed_add_locked();
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	schedule();
 	return 0;
 }

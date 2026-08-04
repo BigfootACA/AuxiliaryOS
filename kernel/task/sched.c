@@ -20,6 +20,7 @@
  */
 
 #include"task.h"
+#include<kernel/irq.h>
 #include<platform.h>
 
 spinlock sched_lock=spinlock_initiator;
@@ -77,9 +78,12 @@ typedef struct sched_cpu{
 	// task we switched away from, requeued by sched_post_switch
 	task*prev;
 	uint64_t ticks;
+	// local interrupt state saved while this cpu owns sched_lock
+	uintn_t lock_irq_flags;
 }sched_cpu;
 
 static sched_cpu sched_cpus[SCHED_MAX_CPUS];
+static uintn_t sched_boot_irq_flags;
 
 // wake every timed sleeper whose deadline has passed, cheap when there are none
 static void sched_wake_expired(void);
@@ -91,6 +95,21 @@ static sched_cpu*cpu_sched(cpu*c){
 	if(unlikely(!c))return NULL;
 	if(unlikely(c->index>=SCHED_MAX_CPUS))return NULL;
 	return &sched_cpus[c->index];
+}
+
+void sched_lock_acquire(void){
+	sched_cpu*sc=cpu_sched(cpu_get_current());
+	uintn_t flags=irq_save();
+	if(sc)sc->lock_irq_flags=flags;
+	else sched_boot_irq_flags=flags;
+	spinlock_lock(&sched_lock);
+}
+
+void sched_lock_release(void){
+	sched_cpu*sc=cpu_sched(cpu_get_current());
+	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
+	spinlock_unlock(&sched_lock);
+	irq_restore(flags);
 }
 
 task*task_current(void){
@@ -220,7 +239,7 @@ void sched_post_switch(void){
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(!(prev=sc->prev))return;
 	sc->prev=NULL;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	/*
 	 * A task that only lost the cpu is still runnable and goes back on
 	 * the run queue. Anything that blocked, exited or was already
@@ -229,7 +248,7 @@ void sched_post_switch(void){
 	if(prev->state==TASK_RUNNING&&!prev->is_idle)
 		sched_enqueue_locked(prev);
 	zombie=prev->state==TASK_ZOMBIE;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	/*
 	 * Waking joiners must happen after the switch, otherwise a joiner
 	 * could release the stack we were still running on.
@@ -265,12 +284,12 @@ void schedule(void){
 	sched_wake_expired();
 	sched_reap();
 	prev=c->task?:sc->idle;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	next=sched_pick_locked();
 	if(!next){
 		// nothing else wants the cpu
 		if(prev->state==TASK_RUNNING){
-			spinlock_unlock(&sched_lock);
+			sched_lock_release();
 			prev->slice=TASK_SLICE_DEFAULT;
 			prev->need_resched=false;
 			return;
@@ -284,7 +303,7 @@ void schedule(void){
 	 * between task_block() and here. Switching to ourselves is a no-op.
 	 */
 	if(unlikely(next==prev)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		prev->state=TASK_RUNNING;
 		prev->slice=TASK_SLICE_DEFAULT;
 		prev->need_resched=false;
@@ -296,7 +315,7 @@ void schedule(void){
 	next->need_resched=false;
 	next->switches++;
 	sc->prev=prev;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	sched_check_stack(prev);
 	/*
 	 * Install the incoming task's address space before its first
@@ -330,7 +349,7 @@ int task_start(task*t){
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
 	if(unlikely(t->state!=TASK_NEW))RET(EBUSY);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	/*
 	 * Take a copy of everything worth logging while the task is still
 	 * ours. The moment the lock is dropped another cpu can run a detached
@@ -342,7 +361,7 @@ int task_start(task*t){
 	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
 	list_obj_add(&sched_tasks,&t->all);
 	sched_enqueue_locked(t);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	log_verbose("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
 	// kick cpus parked in wfe
 	cpu_send();
@@ -355,7 +374,7 @@ int task_set_priority(task*t,int priority){
 	if(unlikely(priority<TASK_PRIORITY_HIGHEST))RET(EINVAL);
 	if(unlikely(priority>TASK_PRIORITY_LOWEST))RET(EINVAL);
 	if(unlikely(t->is_idle))RET(EPERM);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	/*
 	 * A task that is already queued lives in the queue for its old
 	 * priority. Take it out before the change and put it back after, or
@@ -365,24 +384,24 @@ int task_set_priority(task*t,int priority){
 	if(queued)sched_dequeue_locked(t);
 	t->priority=priority;
 	if(queued)sched_enqueue_locked(t);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	return 0;
 }
 
 int task_detach(task*t){
 	if(unlikely(!t))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	/*
 	 * Detaching hands the task to the reaper. Doing that while somebody is
 	 * blocked in task_join() on it would let the reaper free it out from
 	 * under the joiner.
 	 */
 	if(unlikely(!list_queue_empty(&t->exited.waiters))){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		RET(EBUSY);
 	}
 	t->detached=true;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	return 0;
 }
 
@@ -392,37 +411,37 @@ int task_set_pgid(task*t,pid_t pgid){
 	if(unlikely(!cur))RET(ESRCH);
 	if(unlikely(t!=cur&&t->ppid!=cur->pid))RET(EPERM);
 	if(pgid==0)pgid=t->pid;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(unlikely(t->sid!=cur->sid)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		RET(EPERM);
 	}
 	t->pgid=pgid;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	return 0;
 }
 
 int task_set_sid(task*t){
 	if(unlikely(!t))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(unlikely(t->pgid==t->pid)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		RET(EPERM);
 	}
 	t->sid=t->pid;
 	t->pgid=t->pid;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	return 0;
 }
 
 int task_continue(task*t){
 	if(unlikely(!t))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(t->state==TASK_STOPPED){
 		t->stop_reported=false;
 		sched_enqueue_locked(t);
 	}
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	cpu_send();
 	return 0;
 }
@@ -430,18 +449,18 @@ int task_continue(task*t){
 void task_stop_current(int sig){
 	task*t=task_current(),*parent;
 	if(unlikely(!t||t->is_idle))return;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	t->stop_signal=sig;
 	t->stop_reported=false;
 	t->state=TASK_STOPPED;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
 	schedule();
 }
 
 int task_wake(task*t){
 	if(unlikely(!t))RET(EINVAL);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	switch(t->state){
 		case TASK_SLEEP:
 		case TASK_UNINTERRUPT:
@@ -455,7 +474,7 @@ int task_wake(task*t){
 			// already runnable, running or gone
 			break;
 	}
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	cpu_send();
 	return 0;
 }
@@ -478,9 +497,9 @@ void task_block(task_state state){
 	if(unlikely(!(t=task_current())))return;
 	if(WARN_WITH(t->is_idle,"the idle task must not block"))return;
 	if(state!=TASK_UNINTERRUPT)state=TASK_SLEEP;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	t->state=state;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	/*
 	 * A concurrent task_wake between the unlock and schedule() is safe:
 	 * it puts us on the run queue as TASK_READY, and schedule() then
@@ -503,13 +522,13 @@ void task_msleep(uint64_t ms){
 		task_yield();
 		return;
 	}
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	// wake_at is also the "sleeping on time" flag, so never store zero
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
 	sched_timed_add_locked();
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	schedule();
 }
 
@@ -539,15 +558,15 @@ int task_msleep_interruptible(uint64_t ms){
 	for(;;){
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)return 0;
-		spinlock_lock(&sched_lock);
+		sched_lock_acquire();
 		if(signal_pending(t)){
-			spinlock_unlock(&sched_lock);
+			sched_lock_release();
 			RET(EINTR);
 		}
 		t->wake_at=deadline?:1;
 		t->state=TASK_SLEEP;
 		sched_timed_add_locked();
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		schedule();
 		if(signal_pending(t))RET(EINTR);
 	}
@@ -564,9 +583,9 @@ void task_sleep_interruptible(void){
 		msleep(1);
 		return;
 	}
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if(signal_pending(t)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		return;
 	}
 	/*
@@ -578,7 +597,7 @@ void task_sleep_interruptible(void){
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
 	sched_timed_add_locked();
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	schedule();
 }
 
@@ -593,7 +612,7 @@ static noreturn void task_exit_common(int code,int sig){
 		t->pid,t->name?:"(unnamed)",code
 	);
 	sched_check_stack(t);
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	t->exit_code=code;
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
@@ -605,7 +624,7 @@ static noreturn void task_exit_common(int code,int sig){
 		c->ppid=1;
 		c->detached=true;
 	}while((l=list_next(l)));
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",t->pid);
@@ -628,7 +647,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 	if(unlikely(!cur))return -ECHILD;
 	for(;;){
 		child=false,dead=NULL,out=0,st=0;
-		spinlock_lock(&sched_lock);
+		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
 			if(t->ppid!=cur->pid)continue;
@@ -650,7 +669,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			dead=t;
 			break;
 		}while((l=list_next(l)));
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		if(out){
 			if(status)*status=st;
 			if(dead)task_free(dead);
@@ -668,7 +687,7 @@ int task_join(task*t,int*code){
 	if(unlikely(t==cur))RET(EDEADLK);
 	if(unlikely(t->is_idle))RET(EINVAL);
 	for(;;){
-		spinlock_lock(&sched_lock);
+		sched_lock_acquire();
 		/*
 		 * detached has to be re-checked under the lock on every pass.
 		 * A concurrent task_detach() hands the task to the reaper, and
@@ -676,7 +695,7 @@ int task_join(task*t,int*code){
 		 * has already released.
 		 */
 		if(unlikely(t->detached)){
-			spinlock_unlock(&sched_lock);
+			sched_lock_release();
 			RET(EINVAL);
 		}
 		/*
@@ -689,13 +708,13 @@ int task_join(task*t,int*code){
 		if((t->state==TASK_ZOMBIE||t->state==TASK_DEAD)&&!t->oncpu)break;
 		if(unlikely(!sched_enabled||!cur||cur->is_idle)){
 			// no task context to block in, all we can do is spin
-			spinlock_unlock(&sched_lock);
+			sched_lock_release();
 			cpu_relax();
 			continue;
 		}
 		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD){
 			// exited but still switching off, give that cpu a moment
-			spinlock_unlock(&sched_lock);
+			sched_lock_release();
 			cpu_relax();
 			continue;
 		}
@@ -705,18 +724,18 @@ int task_join(task*t,int*code){
 		 * can not be lost.
 		 */
 		wait_queue_add_locked(&t->exited,cur);
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		schedule();
 	}
 	// the loop above breaks while still holding sched_lock
 	if(unlikely(t->state==TASK_DEAD)){
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		RET(ESRCH);
 	}
 	if(code)*code=t->exit_code;
 	list_obj_strip(&sched_tasks,&t->all);
 	if(likely(sched_zombie_count>0))sched_zombie_count--;
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	task_free(t);
 	return 0;
 }
@@ -727,7 +746,7 @@ static void sched_wake_expired(void){
 	uint64_t now;
 	if(sched_timed_count==0)return;
 	now=timer_read_milliseconds();
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->wake_at==0)continue;
@@ -740,7 +759,7 @@ static void sched_wake_expired(void){
 		// clears wake_at and decrements sched_timed_count
 		sched_enqueue_locked(t);
 	}while((l=list_next(l)));
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 }
 
 // release detached tasks that already left their stack behind
@@ -750,7 +769,7 @@ static void sched_reap(void){
 	if(sched_zombie_count==0)return;
 	for(;;){
 		dead=NULL;
-		spinlock_lock(&sched_lock);
+		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			n=list_next(l);
 			container_val(t,l,task,all);
@@ -763,7 +782,7 @@ static void sched_reap(void){
 			dead=t;
 			break;
 		}while((l=n));
-		spinlock_unlock(&sched_lock);
+		sched_lock_release();
 		if(!dead)break;
 		log_debug(
 			"reaped task %"FMT_64" (%s) exit code %d",
@@ -784,21 +803,21 @@ task*task_find(pid_t pid){
 	list*l;
 	task*found=NULL;
 	if(unlikely(pid<=0))return NULL;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->pid!=pid)continue;
 		found=t;
 		break;
 	}while((l=list_next(l)));
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	return found;
 }
 
 void sched_dump(void){
 	list*l;
 	size_t n=0;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	log_verb(
 		"%"FMT_S" runnable, %"FMT_S" timed sleepers",
 		sched_ready_count,sched_timed_count
@@ -814,7 +833,7 @@ void sched_dump(void){
 		);
 	}while((l=list_next(l)));
 	log_verb("%"FMT_S" tasks total",n);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 }
 
 int sched_init_cpu(void){
@@ -849,9 +868,9 @@ int sched_init_cpu(void){
 	sc->idle=idle;
 	sc->prev=NULL;
 	c->task=idle;
-	spinlock_lock(&sched_lock);
+	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);
-	spinlock_unlock(&sched_lock);
+	sched_lock_release();
 	log_debug("cpu %"FMT_UN" idle task is pid 0",c->index);
 	return 0;
 }
