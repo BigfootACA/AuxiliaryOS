@@ -26,9 +26,34 @@ DECL_ASM_FUNC(arm_inv_tlb_el1)
 	dsb ishst
 	tlbi vmalle1is
 	dsb ish
+	/*
+	 * VMALLE1IS architecturally includes the issuing PE, but keep an explicit
+	 * local invalidation as well.  Apart from making the requirement obvious,
+	 * this avoids retaining a negative walk-cache entry on implementations
+	 * which only propagate the IS operation to the other PEs.  That otherwise
+	 * leaves a newly published shared kernel mapping inaccessible on the CPU
+	 * which installed it even though every descriptor is present in memory.
+	 */
+	tlbi vmalle1
+	dsb nsh
 	isb
 	ret
 END_ASM_FUNC(arm_inv_tlb_el1)
+
+/*
+ * A cpu installing the shared kernel tables during bring-up only needs to
+ * discard its own reset-time translations.  Broadcasting VMALLE1IS here can
+ * evict valid boot-cpu translations while their page-table cache maintenance
+ * is still becoming visible.  Linux uses the same VMALLE1/NSH sequence for
+ * local_flush_tlb_all() and secondary-cpu setup.
+ */
+DECL_ASM_FUNC(arm_inv_tlb_local_el1)
+	dsb nshst
+	tlbi vmalle1
+	dsb nsh
+	isb
+	ret
+END_ASM_FUNC(arm_inv_tlb_local_el1)
 
 // input: $x0 = virtual address
 // Invalidate one page of the EL1 translation regime across the inner

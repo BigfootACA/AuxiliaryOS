@@ -43,7 +43,14 @@ DECL_ASM_VAR64(boot_status,0)
 
 .balign 0x1000
 .section .mmu.data,"aw",@progbits
-DECL_ASM_SPACE_SIZE(mmu_tbl,0x10000)
+/*
+ * Keep every table built during platform discovery in the image-backed boot
+ * pool.  The 64-bit usage bitmap can describe 64 pages; the previous 16-page
+ * pool overflowed into ordinary buddy pages while secondary CPUs were still
+ * coming online, which made early shared mappings depend on runtime page-table
+ * publication before bring-up had settled.
+ */
+DECL_ASM_SPACE_SIZE(mmu_tbl,0x40000)
 DECL_ASM_VAR64(mmu_tbl_usage,0)
 
 .balign 0x1000

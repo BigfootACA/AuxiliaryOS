@@ -1071,7 +1071,7 @@ static void test_log_ring(void){
 	size_t i;
 	uint64_t dropped=log_dropped_count(),bytes=log_stored_bytes();
 	// enough to go round a 64 KiB ring several times over
-	for(i=0;i<2000;i++)log_printf(
+	for(i=0;i<2000;i++)log_printf_noflush(
 		LOG_VERBOSE,
 		"log ring exercise %"FMT_S" padding padding padding padding",i
 	);

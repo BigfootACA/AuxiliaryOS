@@ -336,8 +336,25 @@ void secondary_main(cpu*c){
 	cpus_init_secondary(c);
 
 	/*
-	 * This cpu's own part of the interrupt controller and its own timer:
-	 * both are per cpu state that the boot cpu's setup could not touch.
+	 * Boot-time device discovery and filesystem setup are deliberately
+	 * single-threaded.  Per-cpu initialization requests still have to run
+	 * here (the PMU probe uses this handoff), but idle-task allocation and
+	 * scheduler housekeeping must wait for the boot cpu to publish
+	 * sched_start().  Both work submission and sched_start() send an event,
+	 * so an event arriving just before wfe is retained by the architecture.
+	 */
+	while(!sched_is_enabled()){
+		runnable_t*todo;
+		if((todo=c->todo)){
+			c->todo=NULL;
+			todo(c);
+		}else cpu_wait();
+	}
+
+	/*
+	 * Initialize the banked interrupt-controller state and start the periodic
+	 * timer only once their interrupts can be consumed.  This also keeps a
+	 * stale firmware timer from interrupting half-complete cpu startup.
 	 */
 	irq_init_cpu();
 	arch_timer_irq_init();

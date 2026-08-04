@@ -227,9 +227,11 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	mem_barrier();
 	/*
 	 * dc ivac would discard the store we just made instead of pushing it
-	 * out, leaving the stale descriptor in memory for the table walker.
+	 * out, leaving the stale descriptor in memory for the table walker.  The
+	 * helper also completes the cache maintenance before the broadcast TLB
+	 * invalidation can make another cpu walk this descriptor.
 	 */
-	arm_clean_data_cache_by_mva((uintn_t)dsc);
+	cache_wb_data(dsc,sizeof(*dsc));
 	arm_inv_tlb_el1();
 }
 
@@ -384,7 +386,7 @@ void mmu_item_set_next_tbl(
 	cache_wb_data(next,sizeof(mmu_table));
 	item->value=tmp.value;
 	mem_barrier();
-	arm_clean_data_cache_by_mva((uintn_t)item);
+	cache_wb_data(item,sizeof(*item));
 	arm_inv_tlb_el1();
 }
 
@@ -404,7 +406,7 @@ void mmu_item_set_block(
 	tmp.page=ADDR_TO_PAGE(phys);
 	item->value=tmp.value;
 	mem_barrier();
-	arm_clean_data_cache_by_mva((uintn_t)item);
+	cache_wb_data(item,sizeof(*item));
 	arm_inv_tlb_el1();
 }
 

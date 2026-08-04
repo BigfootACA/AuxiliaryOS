@@ -146,7 +146,7 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	bl mmu_early_init_post_table
 	cbnz w0, cpu_freeze
 
-	bl arm_inv_tlb_el1
+	bl arm_inv_tlb_local_el1
 
 	pop6(x0,x1,x2,x3,x29,x30)
 	ret

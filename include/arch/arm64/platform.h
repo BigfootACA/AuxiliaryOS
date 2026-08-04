@@ -24,6 +24,7 @@ extern void arm_enable_vfp(void);
 extern void arm_data_mem_barrier(void);
 extern void arm_data_sync_barrier(void);
 extern void arm_ins_sync_barrier(void);
+extern void arm_inv_tlb_local_el1(void);
 #if defined(HAVE_uintn_t)
 extern uintn_t arm_read_actlr(void);
 extern uintn_t arm_read_daif(void);

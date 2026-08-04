@@ -57,6 +57,12 @@ static size_t sched_timed_count=0;
 // number of tasks that have exited and not been released yet
 static size_t sched_zombie_count=0;
 
+/*
+ * This is also the secondary-cpu startup gate.  Publish it with release
+ * semantics only after every boot-time service used by scheduled tasks is
+ * ready; secondary_main() observes it with acquire semantics before entering
+ * the idle loop.
+ */
 static bool sched_enabled=false;
 
 /*
@@ -93,7 +99,7 @@ task*task_current(void){
 }
 
 bool sched_is_enabled(void){
-	return sched_enabled;
+	return __atomic_load_n(&sched_enabled,__ATOMIC_ACQUIRE);
 }
 
 size_t sched_runnable_count(void){
@@ -245,7 +251,7 @@ void schedule(void){
 	cpu*c;
 	sched_cpu*sc;
 	task*prev,*next;
-	if(unlikely(!sched_enabled))return;
+	if(unlikely(!sched_is_enabled()))return;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(unlikely(!sc->idle))return;
 	/*
@@ -309,7 +315,7 @@ void schedule(void){
 void sched_tick(void){
 	task*t;
 	sched_cpu*sc;
-	if(unlikely(!sched_enabled))return;
+	if(unlikely(!sched_is_enabled()))return;
 	if(unlikely(!(sc=cpu_sched(cpu_get_current()))))return;
 	sc->ticks++;
 	if(unlikely(!(t=task_current())))return;
@@ -851,8 +857,10 @@ int sched_init_cpu(void){
 }
 
 void sched_start(void){
-	if(sched_enabled)return;
-	sched_enabled=true;
+	if(sched_is_enabled())return;
+	__atomic_store_n(&sched_enabled,true,__ATOMIC_RELEASE);
+	/* Wake secondary cpus parked in secondary_main()'s wfe loop. */
+	cpu_send();
 	log_info("scheduler enabled");
 }
 

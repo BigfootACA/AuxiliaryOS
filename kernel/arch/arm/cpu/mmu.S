@@ -14,7 +14,8 @@
 .balign 0x1000
 .section .mmu.data,"aw"
 .balign 0x1000
-DECL_ASM_SPACE_SIZE(mmu_tbl,0x10000)
+/* Match the 64 table pages represented by mmu_tbl_usage. */
+DECL_ASM_SPACE_SIZE(mmu_tbl,0x40000)
 DECL_ASM_VAR64(mmu_tbl_usage,0)
 
 .section .text,"ax"
