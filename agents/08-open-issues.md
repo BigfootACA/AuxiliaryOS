@@ -76,7 +76,7 @@ Implement the following in focused commits, in order:
   their resident memory and sharing, select a deterministic highest-scoring
   victim, and exclude kernel/idle/exiting tasks and the allocating task when it
   is protected.
-- [ ] **`oom_score_adj` and unkillable-task protection.** Store the Linux range
+- [x] **`oom_score_adj` and unkillable-task protection.** Store the Linux range
   `[-1000, 1000]`, expose validated task accessors, incorporate the adjustment
   into scoring, and make `-1000`, PID 1, idle tasks, kernel tasks, and tasks
   without a releasable userspace address space ineligible.
