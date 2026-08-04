@@ -57,6 +57,10 @@ enum task_state{
 // how many scheduler ticks a task may run before being preempted
 #define TASK_SLICE_DEFAULT 10
 
+// Linux-compatible OOM adjustment range; the minimum disables selection
+#define OOM_SCORE_ADJ_MIN (-1000)
+#define OOM_SCORE_ADJ_MAX 1000
+
 // written at the lowest address of a kernel stack to detect overflow
 #define TASK_STACK_MAGIC ULL(0x5453544B4E52454B)
 
@@ -109,6 +113,7 @@ struct task{
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;
 	int exit_signal;
+	int oom_score_adj;
 	int stop_signal;
 	bool stop_reported;
 	// wake up deadline in milliseconds, 0 when not sleeping on time
@@ -209,6 +214,10 @@ extern task*task_find_get(pid_t pid);
 
 // take references to up to cap tasks from the global scheduler list
 extern size_t task_snapshot_get(task**out,size_t cap);
+
+// validated Linux-range OOM adjustment accessors
+extern int task_set_oom_score_adj(task*t,int value);
+extern int task_get_oom_score_adj(task*t,int*out);
 
 // kernel/task/task.c: allocate a unique pid
 extern pid_t task_assign_pid(void);

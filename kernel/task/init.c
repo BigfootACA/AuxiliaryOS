@@ -145,6 +145,31 @@ void task_put(task*t){
 	if(destroy)task_destroy(t);
 }
 
+int task_set_oom_score_adj(task*t,int value){
+	if(unlikely(!t||value<OOM_SCORE_ADJ_MIN||value>OOM_SCORE_ADJ_MAX))
+		RET(EINVAL);
+	spinlock_lock(&task_ref_lock);
+	if(unlikely(t->refs<=0)){
+		spinlock_unlock(&task_ref_lock);
+		RET(ESRCH);
+	}
+	t->oom_score_adj=value;
+	spinlock_unlock(&task_ref_lock);
+	return 0;
+}
+
+int task_get_oom_score_adj(task*t,int*out){
+	if(unlikely(!t||!out))RET(EINVAL);
+	spinlock_lock(&task_ref_lock);
+	if(unlikely(t->refs<=0)){
+		spinlock_unlock(&task_ref_lock);
+		RET(ESRCH);
+	}
+	*out=t->oom_score_adj;
+	spinlock_unlock(&task_ref_lock);
+	return 0;
+}
+
 void task_free(task*t){
 	if(unlikely(!t))return;
 	if(WARN_WITH(

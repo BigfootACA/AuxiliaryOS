@@ -30,20 +30,27 @@
 #define OOM_TASK_SNAPSHOT_MAX 128
 
 bool oom_task_eligible(task*t,task*requester){
+	int adj;
 	(void)requester;
 	if(unlikely(!t||t->is_idle||t->scope!=TASK_USER))return false;
+	/* PID 1 is the userspace recovery anchor and must never be selected. */
+	if(unlikely(t->pid<=1))return false;
 	if(unlikely(!t->mm||!t->signals))return false;
 	if(unlikely(t->state==TASK_NEW||t->state==TASK_ZOMBIE||
 	   t->state==TASK_DEAD))return false;
 	/* A declared but untouched address space releases no resident memory. */
 	if(unlikely(t->mm->mapped_pages==0))return false;
+	if(unlikely(task_get_oom_score_adj(t,&adj)!=0))return false;
+	if(unlikely(adj==OOM_SCORE_ADJ_MIN))return false;
 	return true;
 }
 
 uint64_t oom_task_score(task*t,size_t total_pages){
-	uint64_t resident,shared;
-	(void)total_pages;
+	uint64_t resident,shared,delta,total=(uint64_t)total_pages;
+	unsigned magnitude;
+	int adj=0;
 	if(!oom_task_eligible(t,NULL))return 0;
+	if(task_get_oom_score_adj(t,&adj)!=0)return 0;
 	resident=(uint64_t)t->mm->mapped_pages;
 	/*
 	 * An mm reference can keep these pages alive after one task dies.  Charge
@@ -52,6 +59,14 @@ uint64_t oom_task_score(task*t,size_t total_pages){
 	 */
 	shared=t->mm->refcnt>0?(uint64_t)t->mm->refcnt:1;
 	resident=(resident+shared-1)/shared;
+	/* Scale without multiplying an arbitrary page count by up to 1000. */
+	magnitude=(unsigned)(adj<0?-adj:adj);
+	delta=(total/1000)*magnitude+((total%1000)*magnitude)/1000;
+	if(adj<0)resident=resident>delta?resident-delta:1;
+	else if(adj>0){
+		if(UINT64_MAX-resident<delta)resident=UINT64_MAX;
+		else resident+=delta;
+	}
 	return resident?:1;
 }
 

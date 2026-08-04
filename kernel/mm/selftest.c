@@ -270,6 +270,8 @@ static void test_oom_selection(void){
 	task*a=NULL,*b=NULL,*c=NULL,*v;
 	task*set[3];
 	mm_struct*ma=NULL,*mb=NULL,*mc=NULL;
+	pid_t saved_pid;
+	int adj;
 	if(!(a=task_new())||!(b=task_new())||!(c=task_new())||
 	   !(ma=mm_new())||!(mb=mm_new())||!(mc=mm_new())){
 		check(false,"create synthetic OOM candidates");
@@ -300,6 +302,27 @@ static void test_oom_selection(void){
 	check(oom_task_score(c,mm_page_total_count())<
 		oom_task_score(b,mm_page_total_count()),
 		"a shared address space is charged by its releasable share");
+	c->mm->refcnt=1;
+	check(task_set_oom_score_adj(b,OOM_SCORE_ADJ_MIN)==0,
+		"set the unkillable OOM adjustment");
+	check(!oom_task_eligible(b,NULL),"oom_score_adj -1000 is unkillable");
+	check(task_get_oom_score_adj(b,&adj)==0&&adj==OOM_SCORE_ADJ_MIN,
+		"read the OOM adjustment back");
+	check(task_set_oom_score_adj(b,OOM_SCORE_ADJ_MIN-1)==EINVAL&&
+	      task_set_oom_score_adj(b,OOM_SCORE_ADJ_MAX+1)==EINVAL,
+		"reject an OOM adjustment outside the Linux range");
+	v=oom_select_from(set,ARRAYLEN(set),NULL);
+	check(v==c,"selection skips an unkillable higher-scoring task");
+	saved_pid=c->pid,c->pid=1;
+	check(!oom_task_eligible(c,NULL),"PID 1 is never an OOM victim");
+	c->pid=saved_pid;
+	check(task_set_oom_score_adj(a,OOM_SCORE_ADJ_MAX)==0,
+		"set a positive OOM adjustment");
+	v=oom_select_from(set,ARRAYLEN(set),NULL);
+	check(v==a,"a positive OOM adjustment changes victim selection");
+	check(task_set_oom_score_adj(NULL,0)==EINVAL&&
+	      task_get_oom_score_adj(a,NULL)==EINVAL,
+		"OOM adjustment accessors validate their task and output");
 	out:
 	/* The fake non-NULL signal marker is never owned by these test tasks. */
 	if(a)a->signals=NULL;
