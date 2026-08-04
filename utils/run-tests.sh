@@ -16,6 +16,7 @@
 #   sched_selftest  scheduling, wait queues, joins, timed sleeps
 #   driver_selftest driver subsystem unit and integration checks
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
+#   fork_stress_test bounded fork/COW/scheduler pressure in userspace
 #
 # The kernel_main PID 1 task always starts /init. Test boots ask init to launch
 # /bin/ktest, which covers syscalls, memory mappings and fork with COW.
@@ -323,6 +324,10 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test
 # fails fast instead of wasting the expensive part of the suite.
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
+# Build an exponential 32-process tree, dirty private pages in every process,
+# release them on four CPUs together, and require every descendant to be reaped.
+run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"
+
 # One complete kernel + userspace regression. Keep the long TCG process out
 # of the parallel batch: competing with the 2- and 4-vCPU boots both slows it
 # down and can starve timing-sensitive SMP bring-up on small build hosts.
@@ -386,6 +391,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
 	"fork creates a second process"
+expect_in "fork-stress" "$LOGDIR/fork-stress.log" \
+	'fork stress: 32 processes, 16384 KiB private memory passed' \
+	"the bounded process and COW pressure test passes"
 expect_in "init" "$LOGDIR/verbose.log" \
 	'task 1 \(kernel_main\) started' \
 	"kernel_main remains the first non-idle task"

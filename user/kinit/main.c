@@ -45,8 +45,11 @@ static int run(const char*path,char*const argv[]){
 
 int main(int argc,char**argv){
 	char*const test_argv[]={"/bin/ktest",NULL};
+	char*const stress_argv[]={"/bin/ktest","--fork-stress",NULL};
 	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
 	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
+	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
+		return run("/bin/ktest",stress_argv);
 	for(;;){
 		int status=run("/sbin/getty",getty_argv);
 		printf("init: getty exited with %d, restarting\n",status);

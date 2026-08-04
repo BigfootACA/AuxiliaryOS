@@ -97,7 +97,8 @@ static void list_root(void){
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
-	bool poweroff;
+	bool poweroff,fork_stress;
+	const char*init_mode="";
 	char*init_argv[]={"/init",NULL,NULL};
 	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	(void)arg;
@@ -166,15 +167,22 @@ static int kernel_init_task(void*arg){
 	 * For automated runs the machine shuts itself down once init is done,
 	 * so a test harness does not have to guess how long a boot takes.
 	 */
-	poweroff=cmdline_lookup("poweroff_after_test")>=0;
-	if(poweroff)init_argv[1]="--test";
+	fork_stress=cmdline_lookup("fork_stress_test")>=0;
+	poweroff=fork_stress||cmdline_lookup("poweroff_after_test")>=0;
+	if(fork_stress){
+		init_argv[1]="--fork-stress";
+		init_mode=" --fork-stress";
+	}else if(poweroff){
+		init_argv[1]="--test";
+		init_mode=" --test";
+	}
 	if(unlikely(!(init=user_task_create_args(
 		"init","/init",init_argv,init_envp
 	))))
 		panic("no userspace init could be created: %s",strerr);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
-	log_info("init: starting /init%s",poweroff?" --test":"");
+	log_info("init: starting /init%s",init_mode);
 	/* PID 1 owns init for its whole lifetime, as Linux kernel_init does. */
 	if(unlikely((r=task_join(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));

@@ -75,6 +75,7 @@ extern char**environ;
 #define SYS_FTRUNCATE 46
 #define SYS_OPENAT   56
 #define SYS_CLOSE    57
+#define SYS_PIPE2    59
 #define SYS_GETDENTS64 61
 #define SYS_LSEEK    62
 #define SYS_READ     63
@@ -536,6 +537,187 @@ static void test_fork(void){
 	mem[0]=43;
 	check(mem[0]==43,"the parent can still write its own copy");
 	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
+}
+
+/*
+ * A bounded fork bomb for exercising process creation, copy-on-write page
+ * faults, the page allocator and SMP scheduling together. It deliberately
+ * lives behind --fork-stress: making an exponential process tree part of the
+ * ordinary userspace regression would make every matrix boot unnecessarily
+ * expensive.
+ */
+#define FORK_STRESS_GENERATIONS 5
+#define FORK_STRESS_PROCESSES (1U<<FORK_STRESS_GENERATIONS)
+#define FORK_STRESS_MEMORY (512U*1024U)
+#define FORK_STRESS_YIELDS 256
+#define FORK_STRESS_TIMEOUT_MS 10000U
+#define FORK_STRESS_MAX_IDLE_POLLS 100000U
+
+struct fork_stress_timespec{
+	int64_t tv_sec;
+	int64_t tv_nsec;
+};
+
+static uint64_t fork_stress_milliseconds(void){
+	struct fork_stress_timespec now;
+	if(syscall(
+		SYS_CLOCK_GETTIME,CLOCK_MONOTONIC,(uintn_t)&now,0,0,0,0
+	)!=0)return 0;
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static unsigned char fork_stress_pattern(intn_t pid,size_t page){
+	uint64_t value=(uint64_t)(uintn_t)pid*0x9e3779b1U+page*0x85ebca6bU;
+	value^=value>>16;
+	return (unsigned char)value;
+}
+
+static bool fork_stress_verify(
+	volatile unsigned char*memory,size_t length,intn_t pid
+){
+	size_t offset;
+	bool valid=true;
+	for(offset=0;offset<length;offset+=PAGE)
+		if(memory[offset]!=fork_stress_pattern(pid,offset/PAGE))valid=false;
+	return valid;
+}
+
+static bool fork_stress_touch(
+	volatile unsigned char*memory,size_t length,intn_t pid
+){
+	size_t offset;
+	for(offset=0;offset<length;offset+=PAGE)
+		memory[offset]=fork_stress_pattern(pid,offset/PAGE);
+	return fork_stress_verify(memory,length,pid);
+}
+
+static int run_fork_stress(void){
+	int ready[2]={-1,-1},release[2]={-1,-1};
+	intn_t children[FORK_STRESS_GENERATIONS];
+	volatile unsigned char*memory;
+	intn_t root,pid,waited;
+	size_t child_count=0,i;
+	unsigned ready_count=0,idle_polls=0;
+	uint64_t started;
+	bool failed=false,is_root;
+	unsigned char tokens[FORK_STRESS_PROCESSES-1];
+
+	printf(
+		"fork stress: starting %u processes, %u KiB each\n",
+		FORK_STRESS_PROCESSES,FORK_STRESS_MEMORY/1024U
+	);
+	if(syscall(SYS_PIPE2,(uintn_t)ready,O_NONBLOCK,0,0,0,0)!=0||
+	   syscall(SYS_PIPE2,(uintn_t)release,0,0,0,0,0)!=0){
+		printf("fork stress: pipe setup failed\n");
+		if(ready[0]>=0)syscall(SYS_CLOSE,ready[0],0,0,0,0,0);
+		if(ready[1]>=0)syscall(SYS_CLOSE,ready[1],0,0,0,0,0);
+		return 1;
+	}
+	memory=do_mmap(FORK_STRESS_MEMORY);
+	if(!memory){
+		printf("fork stress: memory setup failed\n");
+		syscall(SYS_CLOSE,ready[0],0,0,0,0,0);
+		syscall(SYS_CLOSE,ready[1],0,0,0,0,0);
+		syscall(SYS_CLOSE,release[0],0,0,0,0,0);
+		syscall(SYS_CLOSE,release[1],0,0,0,0,0);
+		return 1;
+	}
+	root=syscall(SYS_GETPID);
+	for(i=0;i<FORK_STRESS_GENERATIONS;i++){
+		unsigned spin;
+		pid=syscall(SYS_CLONE,0,0,0,0,0);
+		if(pid<0){
+			failed=true;
+			break;
+		}
+		if(pid==0)child_count=0;
+		else children[child_count++]=pid;
+		pid=syscall(SYS_GETPID);
+		if(!fork_stress_touch(memory,FORK_STRESS_MEMORY,pid))failed=true;
+		for(spin=0;spin<16;spin++)syscall(SYS_SCHED_YIELD);
+	}
+	pid=syscall(SYS_GETPID);
+	is_root=pid==root;
+	if(!fork_stress_verify(memory,FORK_STRESS_MEMORY,pid))failed=true;
+
+	/*
+	 * Every descendant announces that its process tree work is complete, then
+	 * blocks until the root releases all of them together. Closing the release
+	 * pipe is the abort path: inherited writers close as each process reaches
+	 * the barrier, after which EOF safely unwinds the whole tree.
+	 */
+	if(!is_root){
+		unsigned char token=failed?1:0,go;
+		syscall(SYS_CLOSE,ready[0],0,0,0,0,0);
+		syscall(SYS_CLOSE,release[1],0,0,0,0,0);
+		if(syscall(SYS_WRITE,ready[1],(uintn_t)&token,1,0,0,0)!=1)
+			failed=true;
+		syscall(SYS_CLOSE,ready[1],0,0,0,0,0);
+		if(syscall(SYS_READ,release[0],(uintn_t)&go,1,0,0,0)!=1)
+			failed=true;
+		syscall(SYS_CLOSE,release[0],0,0,0,0,0);
+	}else{
+		started=fork_stress_milliseconds();
+		syscall(SYS_CLOSE,ready[1],0,0,0,0,0);
+		syscall(SYS_CLOSE,release[0],0,0,0,0,0);
+		while(!failed&&ready_count<FORK_STRESS_PROCESSES-1){
+			intn_t count=syscall(
+				SYS_READ,ready[0],(uintn_t)tokens,sizeof(tokens),0,0,0
+			);
+			if(count>0){
+				intn_t j;
+				for(j=0;j<count;j++)if(tokens[j]!=0)failed=true;
+				ready_count+=(unsigned)count;
+				idle_polls=0;
+			}else if(count==-EAGAIN)idle_polls++;
+			else failed=true;
+			if(!failed&&ready_count<FORK_STRESS_PROCESSES-1){
+				uint64_t now=fork_stress_milliseconds();
+				if((started&&now-started>=FORK_STRESS_TIMEOUT_MS)||
+				   idle_polls>=FORK_STRESS_MAX_IDLE_POLLS)failed=true;
+				syscall(SYS_SCHED_YIELD);
+			}
+		}
+		syscall(SYS_CLOSE,ready[0],0,0,0,0,0);
+		memset(tokens,0,sizeof(tokens));
+		if(!failed&&syscall(
+			SYS_WRITE,release[1],(uintn_t)tokens,sizeof(tokens),0,0,0
+		)!=(intn_t)sizeof(tokens))failed=true;
+		syscall(SYS_CLOSE,release[1],0,0,0,0,0);
+	}
+
+	/* Keep all private mappings resident while the runnable set churns. */
+	for(i=0;i<FORK_STRESS_YIELDS;i++){
+		size_t page=((size_t)(uintn_t)pid+i)%(FORK_STRESS_MEMORY/PAGE);
+		if(memory[page*PAGE]!=fork_stress_pattern(pid,page))failed=true;
+		syscall(SYS_SCHED_YIELD);
+	}
+	if(!fork_stress_verify(memory,FORK_STRESS_MEMORY,pid))failed=true;
+
+	/* Each process owns and reaps only the children it created directly. */
+	while(child_count>0){
+		int status=0;
+		pid=children[--child_count];
+		do waited=syscall(
+			SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0
+		);while(waited==-EINTR);
+		if(waited!=pid||status!=0)failed=true;
+	}
+	syscall(SYS_MUNMAP,(uintn_t)memory,FORK_STRESS_MEMORY,0,0,0,0);
+	if(!is_root)syscall(SYS_EXIT,failed?1:0,0,0,0,0,0);
+	if(failed){
+		printf(
+			"fork stress: failed after %u of %u descendants reached the barrier\n",
+			ready_count,FORK_STRESS_PROCESSES-1
+		);
+		return 1;
+	}
+	printf(
+		"fork stress: %u processes, %u KiB private memory passed\n",
+		FORK_STRESS_PROCESSES,
+		(FORK_STRESS_PROCESSES*FORK_STRESS_MEMORY)/1024U
+	);
+	return 0;
 }
 
 static void test_write(void){
@@ -1773,7 +1955,6 @@ static void test_signal_preempted(void){
  * Pipes. The first thing in this kernel that genuinely blocks, so this is
  * also where a blocked reader gets interrupted by a signal.
  */
-#define SYS_PIPE2 59
 #define O_NONBLOCK 00004000
 
 static void test_pipe(void){
@@ -6145,6 +6326,8 @@ int main(int argc,char**argv){
 	}
 	if(argc==2&&!strcmp(argv[1],"--pending-exec-probe"))
 		return signal_pending_exec_probe();
+	if(argc==2&&!strcmp(argv[1],"--fork-stress"))
+		return run_fork_stress();
 	printf("ktest: userspace is running\n");
 	test_basic();
 	test_getopt();
