@@ -2,7 +2,7 @@
 
 ## What this is
 
-BigfootOS is an ARM32/ARM64 hobby kernel. It is freestanding, carries its own
+AuxiliaryOS is an ARM32/ARM64 hobby kernel. It is freestanding, carries its own
 kernel and userspace C libraries, is written in GNU C23, and is cross-compiled
 with `arm-none-eabi-` or `aarch64-linux-gnu-`. The primary test platform is
 QEMU's `virt` machine.

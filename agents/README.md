@@ -27,7 +27,7 @@ SMP/bare/debug/memtest/UEFI matrix has not been rerun at the latest source tip.
 
 ## Current snapshot
 
-BigfootOS is a freestanding ARM32/ARM64 kernel built with GNU C23 and tested on
+AuxiliaryOS is a freestanding ARM32/ARM64 kernel built with GNU C23 and tested on
 QEMU `virt`. Committed: demand-paged userspace, SMP scheduling, Linux-style signals
 and file syscalls, tmpfs/initramfs/devtmpfs, special files and symbolic links, a
 driver-described TTY/console layer, a userspace init/getty flow, a POSIX-style

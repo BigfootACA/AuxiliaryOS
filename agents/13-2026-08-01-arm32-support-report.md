@@ -112,7 +112,7 @@ The QEMU target regenerated the DTB, initialized the ARMv7 MMU, GICv2, timer,
 devices, tmpfs/initramfs, devtmpfs and scheduler, then printed:
 
 ```text
-BigfootOS 771bf18 (kernel)
+AuxiliaryOS 771bf18 (kernel)
 kernel login:
 ```
 

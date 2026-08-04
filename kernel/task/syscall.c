@@ -232,7 +232,7 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!name)return -EFAULT;
 	memzero(&u,sizeof(u));
-	strlcpy(u.sysname,"BigfootOS",sizeof(u.sysname));
+	strlcpy(u.sysname,"AuxiliaryOS",sizeof(u.sysname));
 	strlcpy(u.nodename,"kernel",sizeof(u.nodename));
 	strlcpy(u.release,CONFIG_VERSION,sizeof(u.release));
 	strlcpy(u.version,CONFIG_BUILD_DATE,sizeof(u.version));

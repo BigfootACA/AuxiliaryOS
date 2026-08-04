@@ -218,7 +218,7 @@ int uname_main(int argc,char**argv){
 	{
 		const char*fields[]={
 			u.sysname,u.nodename,u.release,u.version,u.machine,
-			"unknown","unknown","BigfootOS"
+			"unknown","unknown","AuxiliaryOS"
 		};
 		bool first=true;
 		for(i=0;i<8;i++)if(flags[i]){

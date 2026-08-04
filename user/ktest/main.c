@@ -3114,7 +3114,7 @@ static void test_shell_toolbox(void){
 		"a\nbb\nccc\ndddd\na\nbb\nccc\ndddd\n"
 		"a\nbb\nccc\ndddd\na     bb    ccc   dddd\n5\n"
 		".hidden\na\nbb\nccc\ndddd\n.\n..\n/tmp/tbox/columns/\n"
-		"/tmp/tbox\nBigfootOS\nKILL\n"
+		"/tmp/tbox\nAuxiliaryOS\nKILL\n"
 		"PID STAT COMMAND\n"
 		"==> /tmp/tbox/a <==\nalpha\n\n"
 		"==> /tmp/tbox/clone/moved <==\nalpha\n"
@@ -4693,7 +4693,7 @@ static void test_toolbox_uname_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-uname; mkdir -p /tmp/tbox-uname || exit 1; "
 		"uname -pio > /tmp/tbox-uname/extra; "
-		"printf 'unknown unknown BigfootOS\\n' > /tmp/tbox-uname/extra.expected; "
+		"printf 'unknown unknown AuxiliaryOS\\n' > /tmp/tbox-uname/extra.expected; "
 		"cmp --silent /tmp/tbox-uname/extra /tmp/tbox-uname/extra.expected || exit 2; "
 		"uname -om > /tmp/tbox-uname/order; uname -mo > /tmp/tbox-uname/order.expected; "
 		"cmp --silent /tmp/tbox-uname/order /tmp/tbox-uname/order.expected || exit 3; "
@@ -4701,7 +4701,7 @@ static void test_toolbox_uname_options(void){
 		"> /tmp/tbox-uname/long; "
 		"cmp --silent /tmp/tbox-uname/long /tmp/tbox-uname/extra.expected || exit 4; "
 		"uname -a > /tmp/tbox-uname/all; "
-		"grep -F ' BigfootOS' /tmp/tbox-uname/all >/dev/null || exit 5; "
+		"grep -F ' AuxiliaryOS' /tmp/tbox-uname/all >/dev/null || exit 5; "
 		"grep -F unknown /tmp/tbox-uname/all >/dev/null; [ $? -eq 1 ] || exit 6; "
 		"uname -- -s >/dev/null 2>&1; [ $? -eq 1 ] || exit 7";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-uname",NULL};
@@ -6250,7 +6250,7 @@ static void test_toolbox_coreutils_help_and_version(void){
 		"grep -F 'NUL records' /tmp/tbox-core-help/tac >/dev/null || exit 18; "
 		"for cmd in cp mv ls date nl wc stat; do "
 		"$cmd --version > /tmp/tbox-core-help/version || exit 19; "
-		"grep -F 'BigfootOS toolbox' /tmp/tbox-core-help/version >/dev/null || exit 20; done";
+		"grep -F 'AuxiliaryOS toolbox' /tmp/tbox-core-help/version >/dev/null || exit 20; done";
 	run_toolbox_regression(script,"ktest-core-help",
 		"fork starts the coreutils help regression child",
 		"expanded coreutils help and version output match implemented options");
