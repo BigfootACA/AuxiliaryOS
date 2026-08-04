@@ -80,7 +80,7 @@ Implement the following in focused commits, in order:
   `[-1000, 1000]`, expose validated task accessors, incorporate the adjustment
   into scoring, and make `-1000`, PID 1, idle tasks, kernel tasks, and tasks
   without a releasable userspace address space ineligible.
-- [ ] **Kill a victim and wait for address-space release.** Deliver `SIGKILL`,
+- [x] **Kill a victim and wait for address-space release.** Deliver `SIGKILL`,
   mark one shared address space as the active OOM victim, wait boundedly for
   teardown to return pages, and retry the failed allocation.  Physical OOM in
   demand paging must no longer be misreported as an ordinary segmentation
