@@ -55,7 +55,8 @@
 #ifdef _ASM_FILE
 #define set_boot_status(val) \
 	dmb sy;\
-	adr x10, boot_status;\
+	adrp x10, boot_status;\
+	add x10, x10, :lo12:boot_status;\
 	mov x11, ##val;\
 	str x11, [x10];\
 	dmb sy
