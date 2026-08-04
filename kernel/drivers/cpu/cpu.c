@@ -39,8 +39,8 @@
 #include<kernel/driver/cpu.h>
 #include<platform.h>
 
-cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
-cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
+cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
+cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 static int cpu_errno[PAGE_SIZE/sizeof(cpu*)];
 
 #if defined(__arm__)
@@ -137,7 +137,6 @@ cpu*cpus_alloc_cpu(uintn_t cpu_id){
 	if(unlikely(phys==UINTN_MAX))phys=(uintn_t)c;
 	cpus_virt_map[index]=c;
 	cpus_phys_map[index]=(void*)phys;
-	cache_inv_data(cpus_virt_map,sizeof(cpus_virt_map));
 	return c;
 }
 
@@ -164,8 +163,7 @@ void cpus_init_secondary(cpu*cpu){
 		"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",
 		cpu_num,cpu_id
 	);
-	cpu->status=CPU_RUNNING;
-	mem_barrier();
+	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);
 }
 
 int cpus_probe_fdt(void){
@@ -260,6 +258,24 @@ static int cpus_do_start_all(size_t count,list_ext**starting){
 	cpu*c,*current=cpu_get_current();
 	if(unlikely(!current))RET(ENETDOWN);
 	WARN_IF(current->index!=0,"Can not start all cpu from Non-BootCPU");
+	/*
+	 * The secondary entry searches this physical map before enabling its
+	 * cache or MMU. Publish every object first and the pointer map last so a
+	 * non-coherent observer can never follow a pointer to stale startup data.
+	 */
+	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		c=cpus_virt_map[i];
+		if(!c)continue;
+		/*
+		 * setup_cpu saves its return frame through the physical alias before
+		 * enabling coherency. Do not leave the boot CPU's 0xCC stack fill
+		 * dirty, or it can overwrite that frame and return to 0xcccc....
+		 */
+		if(c->stack_virt_mem&&c->stack_size)
+			cache_wb_data(c->stack_virt_mem,c->stack_size);
+		cache_wb_data(c,sizeof(*c));
+	}
+	cache_wb_data(cpus_phys_map,sizeof(cpus_phys_map));
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
 		if(cnt>=count)break;
@@ -267,8 +283,9 @@ static int cpus_do_start_all(size_t count,list_ext**starting){
 		if(c->status!=CPU_STOPPED)continue;
 		if(unlikely(!c->ops[0]))continue;
 		if(unlikely(!(ops=cpu_ops_lookup(c->ops))))continue;
-		c->status=CPU_STARTING;
-		mem_barrier();
+		__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
+		/* CPU_STARTING shares a cache line with the physical stack pointer. */
+		cache_wb_data(c,sizeof(*c));
 		r=ops->cpu_on?ops->cpu_on(c):ENOTSUP;
 		if(unlikely(r!=0)){
 			log_error(
@@ -310,7 +327,8 @@ int cpus_start_all(void){
 			LIST_DATA_DECLARE(c,l,cpu*);
 			if(unlikely(!c))continue;
 			found=true;
-			if(c->status!=CPU_RUNNING)success=false;
+			if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING)
+				success=false;
 		}while((l=list_next_ext(l)));
 		if(!found)success=false;
 		if(success)break;
@@ -320,7 +338,8 @@ int cpus_start_all(void){
 	if((l=list_first_ext(starting)))do{
 		LIST_DATA_DECLARE(c,l,cpu*);
 		if(unlikely(!c))continue;
-		if(c->status==CPU_RUNNING)started++;
+		if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
+			started++;
 	}while((l=list_next_ext(l)));
 	log_info(
 		"started %"FMT_S"/%"FMT_S" secondary cpus",

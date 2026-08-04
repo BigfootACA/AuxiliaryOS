@@ -242,7 +242,6 @@ END_ASM_FUNC(do_relocations)
 
 DECL_ASM_FUNC(install_vectors)
 	push2(x0,x1)
-	stp x0, x1, [sp, #0x10]
 	adr_l x1, vector_table
 	msr vbar_el1, x1
 	msr daifclr, #DAIF_WR_ALL

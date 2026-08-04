@@ -120,6 +120,8 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	add x1, x1, #:lo12:arm64_default_mair
 	ldr x1, [x1]
 	msr mair_el1, x1
+	dsb sy
+	isb
 
 	// enable mmu
 	mrs x1, sctlr_el1
@@ -128,6 +130,7 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	orr x1, x1, #BIT(SCTLR_C_BIT_OFF)
 	orr x1, x1, #BIT(SCTLR_M_BIT_OFF)
 	msr sctlr_el1, x1
+	isb
 
 	// jump virtual kernel address
 	bl switch_to_virt

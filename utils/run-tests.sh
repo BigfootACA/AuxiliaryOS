@@ -163,6 +163,12 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
+	if [ "$cpus" -gt 1 ]&&
+	   ! grep -aq "started $((cpus-1))/$((cpus-1)) secondary cpus" "$log";then
+		echo "FAIL $name: not all $cpus CPUs came online"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
 	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
 	return 0
@@ -342,6 +348,7 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test
 # a batch which is already consuming several emulated CPUs. Run this short,
 # high-risk gate before the multi-minute userspace boot so an SMP regression
 # fails fast instead of wasting the expensive part of the suite.
+run_case "smp8-start" 8 yes "loglevel=6 kernel_only_test"
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
 # Build an exponential 32-process tree, dirty private pages in every process,
