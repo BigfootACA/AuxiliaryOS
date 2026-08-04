@@ -77,6 +77,10 @@ static const uint64_t kifs_ktool_target_len=sizeof(kifs_ktool_target)-1;
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	/* Static mount points needed before a writable initramfs is available. */
+	{"/proc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/proc/bus",     FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/proc/bus/pci", FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
 	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
 	KIFS_KTOOL("eeprog"),
@@ -121,6 +125,7 @@ static const kifs_node kifs_nodes[]={
 	KIFS_TOOL("cp"),
 	KIFS_TOOL("crc32"),
 	KIFS_TOOL("cut"),
+	KIFS_TOOL("df"),
 	KIFS_TOOL("dirname"),
 	KIFS_TOOL("echo"),
 	KIFS_TOOL("env"),
@@ -135,6 +140,8 @@ static const kifs_node kifs_nodes[]={
 	KIFS_TOOL("mkdir"),
 	KIFS_TOOL("mktemp"),
 	KIFS_TOOL("mknod"),
+	KIFS_TOOL("mount"),
+	KIFS_TOOL("mountpoint"),
 	KIFS_TOOL("mv"),
 	KIFS_TOOL("nl"),
 	KIFS_TOOL("nohup"),
@@ -159,6 +166,7 @@ static const kifs_node kifs_nodes[]={
 	KIFS_TOOL("tr"),
 	KIFS_TOOL("truncate"),
 	KIFS_TOOL("true"),
+	KIFS_TOOL("umount"),
 	KIFS_TOOL("uname"),
 	KIFS_TOOL("uniq"),
 	KIFS_TOOL("unlink"),
@@ -227,6 +235,7 @@ static int kifs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(unlikely(!(node=node_by_path(path))))RET(ENOENT);
 	if(unlikely(!(fo=file_new_child(parent,name,node->type))))RET(ENOMEM);
 	fo->mode=node->mode;
+	fo->ino=(uint64_t)(node-kifs_nodes)+1;
 	// the table lives in the kernel image, so there is nothing to release
 	fo->userdata=(void*)node;
 	*out=fo;
@@ -318,9 +327,25 @@ static int kifs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	return 0;
 }
 
+static int kifs_statfs(filesystem*fs,struct statfs*st){
+	size_t i,bytes=0;
+	(void)fs;
+	if(unlikely(!st))RET(EINVAL);
+	for(i=0;i<ARRAYLEN(kifs_nodes);i++)bytes+=node_size(&kifs_nodes[i]);
+	st->f_type=0x42494746;
+	st->f_bsize=PAGE_SIZE;
+	st->f_frsize=PAGE_SIZE;
+	st->f_blocks=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
+	st->f_files=ARRAYLEN(kifs_nodes);
+	st->f_namelen=FILE_NAME_MAX-1;
+	st->f_flags=ST_RDONLY;
+	return 0;
+}
+
 static fs_driver kifs_driver={
 	.name="kifs",
-	.sign=0,
+	.sign=0x42494746,
+	.fs_statfs=kifs_statfs,
 	.fs_open=kifs_open,
 	.fs_readlink=kifs_readlink,
 	.fs_close=kifs_close,
@@ -343,11 +368,12 @@ int kifs_init(void){
 	 * nothing to work from.
 	 */
 	if(unlikely(!(node=node_by_path("/")))){
-		filesystem_umount(root);
+		filesystem_replace_root(root);
 		RET(ENOENT);
 	}
 	root->userdata=(void*)node;
 	root->mode=node->mode;
+	root->ino=(uint64_t)(node-kifs_nodes)+1;
 	log_info(
 		"kifs: /init %"FMT_U64", /bin/ktest %"FMT_U64" bytes",
 		fs_kifs_object_init_len,fs_kifs_object_ktest_len
