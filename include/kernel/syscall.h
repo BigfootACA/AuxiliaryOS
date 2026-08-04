@@ -8,8 +8,8 @@
  *
  * The register ABI follows Linux for each architecture: AArch64 uses x8 and
  * x0-x5, while ARM uses r7 and r0-r5. Both enter through svc #0 and return a
- * value or negative errno in x0/r0. The kernel deliberately keeps one generic
- * syscall number table for both native builds.
+ * value or negative errno in x0/r0. These are internal asm-generic dispatch
+ * IDs; the ARM exception entry normalizes older EABI numbers before lookup.
  *
  */
 
@@ -30,6 +30,10 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_unlinkat     35
 #define SYS_symlinkat    36
 #define SYS_renameat     38
+#define SYS_umount2      39
+#define SYS_mount        40
+#define SYS_statfs       43
+#define SYS_fstatfs      44
 #define SYS_ftruncate    46
 #define SYS_chdir        49
 #define SYS_getcwd       17
@@ -45,6 +49,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_readlinkat   78
 #define SYS_newfstatat   79
 #define SYS_fstat        80
+#define SYS_sync         81
 #define SYS_exit         93
 #define SYS_exit_group   94
 #define SYS_set_tid_address 96
@@ -74,6 +79,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_mmap         222
 #define SYS_mprotect     226
 #define SYS_wait4        260
+#define SYS_statmount    457
+#define SYS_listmount    458
 
 /*
  * Not a Linux number. The userspace libc probes it and treats -ENOSYS as

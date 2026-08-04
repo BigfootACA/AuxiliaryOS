@@ -59,6 +59,7 @@ extern int unlink(const char*path);
 extern int symlink(const char*target,const char*path);
 extern ssize_t readlink(const char*path,char*buf,size_t len);
 extern int isatty(int fd);
+extern void sync(void);
 extern unsigned sleep(unsigned seconds);
 extern int usleep(unsigned usec);
 #endif

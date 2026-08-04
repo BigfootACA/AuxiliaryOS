@@ -8,9 +8,27 @@
 #include<fcntl.h>
 #include<unistd.h>
 #include<syscall.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 
+#if WORD_SIZE==4
+#define SYS_mknodat 324
+#define SYS_umount2 52
+#define SYS_mount   21
+#define SYS_statfs  266
+#define SYS_fstatfs 267
+#define SYS_sync    36
+#else
 #define SYS_mknodat 33
+#define SYS_umount2 39
+#define SYS_mount   40
+#define SYS_statfs  43
+#define SYS_fstatfs 44
+#define SYS_sync    81
+#endif
+#define SYS_statmount 457
+#define SYS_listmount 458
 
 static int syscall_result(intn_t result){
 	if(result<0){
@@ -33,6 +51,75 @@ int mknodat(int dirfd,const char*path,mode_t mode,dev_t dev){
 
 int mknod(const char*path,mode_t mode,dev_t dev){
 	return mknodat(AT_FDCWD,path,mode,dev);
+}
+
+int mount(
+	const char*source,const char*target,const char*filesystemtype,
+	unsigned long mountflags,const void*data
+){
+	return syscall_result(syscall(
+		SYS_mount,(uintn_t)source,(uintn_t)target,(uintn_t)filesystemtype,
+		(uintn_t)mountflags,(uintn_t)data
+	));
+}
+
+int umount2(const char*target,int flags){
+	return syscall_result(syscall(
+		SYS_umount2,(uintn_t)target,(uintn_t)(intn_t)flags
+	));
+}
+
+int umount(const char*target){
+	return umount2(target,0);
+}
+
+void sync(void){
+	(void)syscall(SYS_sync);
+}
+
+int statfs(const char*path,struct statfs*buf){
+	#if WORD_SIZE==4
+	return syscall_result(syscall(
+		SYS_statfs,(uintn_t)path,(uintn_t)sizeof(*buf),(uintn_t)buf
+	));
+	#else
+	return syscall_result(syscall(SYS_statfs,(uintn_t)path,(uintn_t)buf));
+	#endif
+}
+
+int fstatfs(int fd,struct statfs*buf){
+	#if WORD_SIZE==4
+	return syscall_result(syscall(
+		SYS_fstatfs,(uintn_t)(intn_t)fd,(uintn_t)sizeof(*buf),(uintn_t)buf
+	));
+	#else
+	return syscall_result(syscall(
+		SYS_fstatfs,(uintn_t)(intn_t)fd,(uintn_t)buf
+	));
+	#endif
+}
+
+int statmount(
+	const struct mnt_id_req*req,struct statmount*buf,
+	size_t bufsize,unsigned int flags
+){
+	return syscall_result(syscall(
+		SYS_statmount,(uintn_t)req,(uintn_t)buf,
+		(uintn_t)bufsize,(uintn_t)flags
+	));
+}
+
+ssize_t listmount(
+	const struct mnt_id_req*req,uint64_t*mnt_ids,
+	size_t nr_mnt_ids,unsigned int flags
+){
+	intn_t result=syscall(
+		SYS_listmount,(uintn_t)req,(uintn_t)mnt_ids,
+		(uintn_t)nr_mnt_ids,(uintn_t)flags
+	);
+	if(result<0){errno=(int)-result;return -1;}
+	errno=0;
+	return (ssize_t)result;
 }
 
 int truncate(const char*path,off_t len){

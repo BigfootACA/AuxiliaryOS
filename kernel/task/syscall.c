@@ -464,6 +464,28 @@ intn_t syscall_dispatch(
 	return r;
 }
 
+#if defined(HAVE_cpu_context_arm)
+/*
+ * The internal table deliberately uses asm-generic numbers so common syscall
+ * implementations have one registration site.  Linux ARM EABI predates that
+ * table; normalize the externally visible r7 numbers at the architecture
+ * boundary instead of duplicating every handler registration.
+ */
+static uintn_t arm_eabi_syscall_number(uintn_t nr){
+	switch(nr){
+		case 21:return SYS_mount;
+		case 36:return SYS_sync;
+		case 52:return SYS_umount2;
+		case 266:return SYS_statfs;
+		case 267:return SYS_fstatfs;
+		/* ARM's symlinkat is 331, avoiding EABI sync's number 36. */
+		case 331:return SYS_symlinkat;
+		case 324:return SYS_mknodat;
+		default:return nr;
+	}
+}
+#endif
+
 bool syscall_handle(cpu_context*ctx){
 	task*t;
 	if(unlikely(!ctx))return false;
@@ -502,7 +524,8 @@ bool syscall_handle(cpu_context*ctx){
 	#elif defined(HAVE_cpu_context_arm)
 	/* ARM EABI puts the number in r7 and the first six arguments in r0-r5. */
 	cpu->r0=(uint32_t)syscall_dispatch(
-		cpu->r7,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5
+		arm_eabi_syscall_number(cpu->r7),
+		cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5
 	);
 	#endif
 	if(t)t->trap_ctx=NULL;

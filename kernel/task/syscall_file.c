@@ -19,7 +19,9 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<fcntl.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<termios.h>
 #include<reference/esr.h>
 #include<context.h>
@@ -33,12 +35,28 @@
 #include<kernel/initdata.h>
 #include<kernel/syscall.h>
 #include<kernel/fd.h>
+#include<kernel/block.h>
 #include<kernel/pipe.h>
 
 // the address space of the calling task, NULL when it has none
 static mm_struct*syscall_mm(void){
 	task*t=task_current();
 	return t?t->mm:NULL;
+}
+
+/* Validate the whole writable userspace interval, including an unused tail. */
+static bool user_write_range(mm_struct*mm,uintn_t start,size_t len){
+	vm_area*area;
+	uintn_t end,cur;
+	if(!len)return true;
+	if(unlikely(!mm||start<VIRT_USER_START||len>UINTN_MAX-start))return false;
+	end=start+len;
+	if(unlikely(end>VIRT_USER_END))return false;
+	for(cur=start;cur<end;cur=MIN(end,area->end)){
+		if(unlikely(!(area=mm_find_area(mm,cur))||
+		   !has_bit(area->prot,VM_WRITE)||area->end<=cur))return false;
+	}
+	return true;
 }
 
 static int path_parent(uintn_t dirfd,char*path,file**parent,char**leaf);
@@ -133,6 +151,120 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	return 0;
 }
 
+#define MOUNT_KNOWN_FLAGS ( \
+	MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_SYNCHRONOUS|MS_REMOUNT| \
+	MS_MANDLOCK|MS_DIRSYNC|MS_NOSYMFOLLOW|MS_NOATIME|MS_NODIRATIME| \
+	MS_BIND|MS_MOVE|MS_REC|MS_SILENT|MS_POSIXACL|MS_UNBINDABLE| \
+	MS_PRIVATE|MS_SLAVE|MS_SHARED|MS_RELATIME|MS_KERNMOUNT| \
+	MS_I_VERSION|MS_STRICTATIME|MS_LAZYTIME|MS_SUBMOUNT| \
+	MS_NOREMOTELOCK|MS_NOSEC|MS_BORN|MS_ACTIVE|MS_NOUSER \
+)
+
+#define MOUNT_UNSUPPORTED_FLAGS ( \
+	MS_REMOUNT|MS_BIND|MS_MOVE|MS_REC|MS_UNBINDABLE|MS_PRIVATE|MS_SLAVE| \
+	MS_SHARED|MS_KERNMOUNT|MS_SUBMOUNT|MS_NOREMOTELOCK|MS_NOSEC| \
+	MS_BORN|MS_ACTIVE|MS_NOUSER|MS_MANDLOCK|MS_POSIXACL|MS_I_VERSION| \
+	MS_SYNCHRONOUS|MS_DIRSYNC|MS_RELATIME|MS_STRICTATIME|MS_LAZYTIME \
+)
+
+static int mount_flags_validate(unsigned long*value){
+	unsigned long flags;
+	if(unlikely(!value))RET(EINVAL);
+	flags=*value;
+	/* Linux still accepts the old magic prefix and removes it before use. */
+	if((flags&MS_MGC_MSK)==MS_MGC_VAL)flags&=~MS_MGC_MSK;
+	if(flags&~MOUNT_KNOWN_FLAGS)RET(EINVAL);
+	if(flags&MOUNT_UNSUPPORTED_FLAGS)RET(EOPNOTSUPP);
+	*value=flags;
+	return 0;
+}
+
+static intn_t sys_mount(
+	uintn_t source,uintn_t target,uintn_t type,uintn_t raw_flags,
+	uintn_t data,uintn_t a5
+){
+	int r;
+	unsigned long flags=(unsigned long)raw_flags;
+	char source_name[FILE_PATH_MAX],target_name[FILE_PATH_MAX];
+	char options[FILE_PATH_MAX];
+	char type_name[FILE_NAME_MAX];
+	file*base=NULL,*at=NULL,*device=NULL;
+	gendisk*disk=NULL;
+	bool block_backed;
+	mm_struct*mm=syscall_mm();
+	(void)a5;
+	if(!mm)return -EFAULT;
+	if(unlikely((r=mount_flags_validate(&flags))!=0))return -r;
+	if(!target||!type)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,target_name,target,sizeof(target_name)))!=0)
+		return -r;
+	if((r=mm_copy_str_from_user(mm,type_name,type,sizeof(type_name)))!=0)
+		return -r;
+	memzero(source_name,sizeof(source_name));
+	if(source&&(r=mm_copy_str_from_user(
+		mm,source_name,source,sizeof(source_name)
+	))!=0)return -r;
+	memzero(options,sizeof(options));
+	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
+		return -r;
+	/* No current driver parses filesystem-specific mount data. */
+	if(options[0])return -EOPNOTSUPP;
+	block_backed=!strcmp(type_name,"fat")||!strcmp(type_name,"vfat")||
+		!strcmp(type_name,"msdos")||!strcmp(type_name,"ext2")||
+		!strcmp(type_name,"ext3")||!strcmp(type_name,"ext4");
+	if(!strcmp(type_name,"vfat")||!strcmp(type_name,"msdos"))
+		strlcpy(type_name,"fat",sizeof(type_name));
+	if(strcmp(type_name,"tmpfs")&&!block_backed)
+		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
+	if((r=dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
+	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+	file_unref(base),base=NULL;
+	if(r!=0)return -r;
+	if(block_backed){
+		if(!source||!source_name[0]){r=ENODEV;goto done;}
+		if((r=dirfd_base(AT_FDCWD,source_name,&base))!=0)goto done;
+		r=file_open(base,&device,source_name,FILE_READ);
+		file_unref(base),base=NULL;
+		if(r!=0)goto done;
+		if(device->type!=FILE_BLOCK||!(disk=device->private)){
+			r=ENOTBLK;
+			goto done;
+		}
+		r=filesystem_mount_ex(
+			at,type_name,source_name,disk,flags,options[0]?options:NULL,NULL
+		);
+	}else r=filesystem_mount_ex(
+		at,"tmpfs",source_name[0]?source_name:"tmpfs",NULL,
+		flags,options[0]?options:NULL,NULL
+	);
+done:
+	if(base)file_unref(base);
+	if(device)file_unref(device);
+	file_unref(at);
+	return r==0?0:-r;
+}
+
+static intn_t sys_umount2(
+	uintn_t target,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*at=NULL;
+	mm_struct*mm=syscall_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(flags&~(MNT_FORCE|MNT_DETACH|MNT_EXPIRE|UMOUNT_NOFOLLOW))return -EINVAL;
+	if(flags)return -EOPNOTSUPP;
+	if(!mm||!target)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
+	if((r=dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&at,name,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(r!=0)return -r;
+	r=filesystem_umount(at);
+	file_unref(at);
+	return r==0?0:-r;
+}
+
 static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	char name[FILE_PATH_MAX],*leaf;
@@ -140,7 +272,7 @@ static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uin
 	mm_struct*mm=syscall_mm();
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
-	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
 	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	r=file_mkdir(parent,NULL,leaf,(mode_t)mode&07777);
 	file_unref(parent);
@@ -322,7 +454,8 @@ static int file_stat(file*fo,struct stat*st){
 	memzero(st,sizeof(*st));
 	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&
 	   file_get_size(fo,&size)!=0)size=0;
-	st->st_ino=1;
+	st->st_dev=fo->fs?fo->fs->dev:0;
+	st->st_ino=fo->ino;
 	st->st_mode=(uint32_t)file_get_mode(fo);
 	st->st_nlink=1;
 	st->st_rdev=fo->rdev;
@@ -330,6 +463,330 @@ static int file_stat(file*fo,struct stat*st){
 	st->st_blksize=PAGE_SIZE;
 	st->st_blocks=(int64_t)((size+511)/512);
 	return 0;
+}
+
+static intn_t statfs_copy(file*fo,uintn_t user){
+	int r;
+	struct statfs st;
+	mm_struct*mm=syscall_mm();
+	if(!mm||!user)return -EFAULT;
+	if((r=file_statfs(fo,&st))!=0)return -r;
+	return mm_copy_to_user(mm,user,&st,sizeof(st))==0?0:-EFAULT;
+}
+
+static intn_t sys_statfs(
+	uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	int r;
+	uintn_t statbuf;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*fo=NULL;
+	mm_struct*mm=syscall_mm();
+	(void)a3;(void)a4;(void)a5;
+	#if WORD_SIZE==4
+	/* Linux ARM's statfs64 wrapper accepts its historical 88-byte size too. */
+	if(a1!=sizeof(struct statfs)&&a1!=sizeof(struct statfs)+4)return -EINVAL;
+	statbuf=a2;
+	#else
+	statbuf=a1;
+	(void)a2;
+	#endif
+	if(!mm||!path)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
+	if((r=dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,FILE_PATH);
+	file_unref(base);
+	if(r!=0)return -r;
+	r=(int)statfs_copy(fo,statbuf);
+	file_unref(fo);
+	return r;
+}
+
+static intn_t sys_fstatfs(
+	uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	intn_t r;
+	uintn_t statbuf;
+	file*fo;
+	(void)a3;(void)a4;(void)a5;
+	#if WORD_SIZE==4
+	if(a1!=sizeof(struct statfs)&&a1!=sizeof(struct statfs)+4)return -EINVAL;
+	statbuf=a2;
+	#else
+	statbuf=a1;
+	(void)a2;
+	#endif
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	r=statfs_copy(fo,statbuf);
+	file_unref(fo);
+	return r;
+}
+
+#define MNT_UNIQUE_ID_OFFSET (ULL(1)<<31)
+#define STATMOUNT_SUPPORTED_LOCAL ( \
+	STATMOUNT_SB_BASIC|STATMOUNT_MNT_BASIC|STATMOUNT_MNT_ROOT| \
+	STATMOUNT_MNT_POINT|STATMOUNT_FS_TYPE|STATMOUNT_MNT_OPTS| \
+	STATMOUNT_SB_SOURCE| \
+	STATMOUNT_SUPPORTED_MASK \
+)
+#define STATMOUNT_STRING_REQ_LOCAL ( \
+	STATMOUNT_MNT_ROOT|STATMOUNT_MNT_POINT|STATMOUNT_FS_TYPE| \
+	STATMOUNT_MNT_OPTS|STATMOUNT_FS_SUBTYPE|STATMOUNT_SB_SOURCE| \
+	STATMOUNT_OPT_ARRAY|STATMOUNT_OPT_SEC_ARRAY|STATMOUNT_MNT_UIDMAP| \
+	STATMOUNT_MNT_GIDMAP \
+)
+
+static int mount_req_copy(
+	mm_struct*mm,uintn_t user,struct mnt_id_req*out
+){
+	uint32_t usize;
+	size_t off,take,i;
+	uint8_t extra[64];
+	if(unlikely(!mm||!user||!out))RET(EFAULT);
+	if(mm_copy_from_user(mm,&usize,user,sizeof(usize))!=0)RET(EFAULT);
+	if(usize>MNT_ID_REQ_SIZE_VER1&&usize>PAGE_SIZE)RET(E2BIG);
+	if(usize<MNT_ID_REQ_SIZE_VER0)RET(EINVAL);
+	memzero(out,sizeof(*out));
+	if(mm_copy_from_user(
+		mm,out,user,MIN((size_t)usize,sizeof(*out))
+	)!=0)RET(EFAULT);
+	for(off=sizeof(*out);off<usize;off+=take){
+		take=MIN((size_t)usize-off,sizeof(extra));
+		if(mm_copy_from_user(mm,extra,user+off,take)!=0)RET(EFAULT);
+		for(i=0;i<take;i++)if(extra[i])RET(E2BIG);
+	}
+	return 0;
+}
+
+static int mount_records_get(
+	filesystem_mount_record**out,size_t*count
+){
+	filesystem_mount_record*records=NULL;
+	size_t initial,written,total;
+	int r;
+	unsigned attempt;
+	if(unlikely(!out||!count))RET(EINVAL);
+	*out=NULL,*count=0;
+	for(attempt=0;attempt<4;attempt++){
+		initial=written=total=0;
+		if(unlikely((r=filesystem_mount_snapshot(
+			NULL,0,&written,&initial
+		))!=0))RET(r);
+		if(initial>SIZE_MAX/sizeof(*records))RET(EOVERFLOW);
+		if(initial&&unlikely(!(records=zalloc(initial*sizeof(*records)))))
+			RET(ENOMEM);
+		r=filesystem_mount_snapshot(records,initial,&written,&total);
+		if(unlikely(r!=0)){if(records)free(records);RET(r);}
+		if(total<=initial){*out=records,*count=written;return 0;}
+		if(records)free(records),records=NULL;
+	}
+	RET(EAGAIN);
+}
+
+static intn_t sys_sync(
+	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	(void)filesystem_sync_all();
+	/* Linux sync(2) does not report writeback errors to its caller. */
+	return 0;
+}
+
+static bool mount_record_contains(
+	const filesystem_mount_record*parent,
+	const filesystem_mount_record*child
+){
+	size_t len;
+	if(unlikely(!parent||!child))return false;
+	len=strlen(parent->target);
+	if(!len||strncmp(parent->target,child->target,len))return false;
+	if(len==1&&parent->target[0]=='/')return child->target[0]=='/';
+	return child->target[len]==0||child->target[len]=='/';
+}
+
+static uint64_t mount_attr_from_flags(uint64_t flags){
+	uint64_t attr=0;
+	if(flags&MS_RDONLY)attr|=MOUNT_ATTR_RDONLY;
+	if(flags&MS_NOSUID)attr|=MOUNT_ATTR_NOSUID;
+	if(flags&MS_NODEV)attr|=MOUNT_ATTR_NODEV;
+	if(flags&MS_NOEXEC)attr|=MOUNT_ATTR_NOEXEC;
+	if(flags&MS_NOATIME)attr|=MOUNT_ATTR_NOATIME;
+	else if(flags&MS_STRICTATIME)attr|=MOUNT_ATTR_STRICTATIME;
+	if(flags&MS_NODIRATIME)attr|=MOUNT_ATTR_NODIRATIME;
+	if(flags&MS_NOSYMFOLLOW)attr|=MOUNT_ATTR_NOSYMFOLLOW;
+	return attr;
+}
+
+static int statmount_string_add(
+	struct statmount*st,char*strings,size_t*used,size_t bufsize,
+	uint64_t mask,const char*value,uint32_t*offset
+){
+	size_t len;
+	if(unlikely(!st||!strings||!used||!value||!offset))RET(EINVAL);
+	if(!*used)strings[(*used)++]=0;
+	len=strlen(value)+1;
+	if(sizeof(*st)+*used+len>bufsize)RET(EOVERFLOW);
+	*offset=(uint32_t)*used;
+	memcpy(strings+*used,value,len);
+	*used+=len;
+	st->mask|=mask;
+	return 0;
+}
+
+static intn_t sys_statmount(
+	uintn_t request,uintn_t buffer,uintn_t bufsize,uintn_t flags,
+	uintn_t a4,uintn_t a5
+){
+	struct mnt_id_req req;
+	struct statmount st;
+	filesystem_mount_record*records=NULL,*record=NULL;
+	char*strings=NULL;
+	size_t count=0,i,used=0,copy;
+	uint64_t wanted;
+	int r=0;
+	mm_struct*mm=syscall_mm();
+	(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(flags&~STATMOUNT_BY_FD)return -EINVAL;
+	if(unlikely((r=mount_req_copy(mm,request,&req))!=0))return -r;
+	if(flags&STATMOUNT_BY_FD){
+		if(req.mnt_id||req.mnt_ns_id)return -EINVAL;
+		return -EOPNOTSUPP;
+	}
+	if(req.mnt_ns_fd&&req.mnt_ns_id)return -EINVAL;
+	if(req.mnt_id<=MNT_UNIQUE_ID_OFFSET)return -EINVAL;
+	if(req.mnt_ns_fd||req.mnt_ns_id)return -EOPNOTSUPP;
+	if(bufsize&&!user_write_range(mm,buffer,(size_t)bufsize))return -EFAULT;
+	if(unlikely((r=mount_records_get(&records,&count))!=0))return -r;
+	for(i=0;i<count;i++)if(records[i].mount_id==req.mnt_id){
+		record=&records[i];
+		break;
+	}
+	if(!record){r=ENOENT;goto done;}
+	memzero(&st,sizeof(st));
+	wanted=req.param;
+	if(wanted&STATMOUNT_STRING_REQ_LOCAL){
+		if(bufsize<=sizeof(st)){r=EOVERFLOW;goto done;}
+		if(unlikely(!(strings=zalloc(1+3*FILE_PATH_MAX+2*FILE_NAME_MAX)))){
+			r=ENOMEM;goto done;
+		}
+		/* Offset zero always names an empty string, even if no field is emitted. */
+		strings[0]=0,used=1;
+	}
+	if(wanted&STATMOUNT_SB_BASIC){
+		st.mask|=STATMOUNT_SB_BASIC;
+		st.sb_dev_major=major(record->dev);
+		st.sb_dev_minor=minor(record->dev);
+		st.sb_magic=record->magic;
+		st.sb_flags=(uint32_t)(record->flags&(
+			MS_RDONLY|MS_SYNCHRONOUS|MS_DIRSYNC|MS_LAZYTIME
+		));
+	}
+	if(wanted&STATMOUNT_MNT_BASIC){
+		st.mask|=STATMOUNT_MNT_BASIC;
+		st.mnt_id=record->mount_id;
+		st.mnt_parent_id=record->parent_id;
+		st.mnt_id_old=(uint32_t)(record->mount_id-MNT_UNIQUE_ID_OFFSET);
+		st.mnt_parent_id_old=(uint32_t)(record->parent_id-MNT_UNIQUE_ID_OFFSET);
+		st.mnt_attr=mount_attr_from_flags(record->flags);
+		st.mnt_propagation=MS_PRIVATE;
+	}
+	if(wanted&STATMOUNT_SUPPORTED_MASK){
+		st.mask|=STATMOUNT_SUPPORTED_MASK;
+		st.supported_mask=STATMOUNT_SUPPORTED_LOCAL;
+	}
+	if(wanted&(
+		STATMOUNT_FS_TYPE|STATMOUNT_MNT_ROOT|
+		STATMOUNT_MNT_POINT|STATMOUNT_MNT_OPTS|STATMOUNT_SB_SOURCE
+	)){
+		if((wanted&STATMOUNT_FS_TYPE)&&unlikely((r=statmount_string_add(
+			&st,strings,&used,bufsize,STATMOUNT_FS_TYPE,
+			record->type,&st.fs_type
+		))!=0))goto done;
+		if((wanted&STATMOUNT_MNT_ROOT)&&unlikely((r=statmount_string_add(
+			&st,strings,&used,bufsize,STATMOUNT_MNT_ROOT,
+			"/",&st.mnt_root
+		))!=0))goto done;
+		if((wanted&STATMOUNT_MNT_POINT)&&unlikely((r=statmount_string_add(
+			&st,strings,&used,bufsize,STATMOUNT_MNT_POINT,
+			record->target,&st.mnt_point
+		))!=0))goto done;
+		if((wanted&STATMOUNT_MNT_OPTS)&&record->options[0]&&
+		   unlikely((r=statmount_string_add(
+			&st,strings,&used,bufsize,STATMOUNT_MNT_OPTS,
+			record->options,&st.mnt_opts
+		))!=0))goto done;
+		if((wanted&STATMOUNT_SB_SOURCE)&&unlikely((r=statmount_string_add(
+			&st,strings,&used,bufsize,STATMOUNT_SB_SOURCE,
+			record->source,&st.sb_source
+		))!=0))goto done;
+	}
+	copy=MIN((size_t)bufsize,sizeof(st));
+	if(copy>UINT32_MAX-used){r=EOVERFLOW;goto done;}
+	st.size=(uint32_t)(copy+used);
+	if(used&&mm_copy_to_user(mm,buffer+sizeof(st),strings,used)!=0){
+		r=EFAULT;goto done;
+	}
+	if(copy&&mm_copy_to_user(mm,buffer,&st,copy)!=0)r=EFAULT;
+done:
+	if(strings)free(strings);
+	if(records)free(records);
+	return r==0?0:-r;
+}
+
+static intn_t sys_listmount(
+	uintn_t request,uintn_t buffer,uintn_t nr_ids,uintn_t flags,
+	uintn_t a4,uintn_t a5
+){
+	struct mnt_id_req req;
+	filesystem_mount_record*records=NULL,*parent=NULL;
+	uint64_t*ids=NULL;
+	size_t count=0,cap,used=0,i;
+	bool reverse=has_bit(flags,LISTMOUNT_REVERSE);
+	int r;
+	mm_struct*mm=syscall_mm();
+	(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(flags&~LISTMOUNT_REVERSE)return -EINVAL;
+	if(nr_ids>1000000)return -EOVERFLOW;
+	if(nr_ids>SIZE_MAX/sizeof(*ids))return -EOVERFLOW;
+	if(nr_ids&&!user_write_range(
+		mm,buffer,(size_t)nr_ids*sizeof(*ids)
+	))return -EFAULT;
+	if(unlikely((r=mount_req_copy(mm,request,&req))!=0))return -r;
+	if(req.mnt_ns_fd&&req.mnt_ns_id)return -EINVAL;
+	if(req.mnt_id!=LSMT_ROOT&&req.mnt_id<=MNT_UNIQUE_ID_OFFSET)return -EINVAL;
+	if(req.mnt_ns_fd||req.mnt_ns_id)return -EOPNOTSUPP;
+	if(req.param&&req.param<=MNT_UNIQUE_ID_OFFSET)return -EINVAL;
+	if(unlikely((r=mount_records_get(&records,&count))!=0))return -r;
+	if(req.mnt_id!=LSMT_ROOT){
+		for(i=0;i<count;i++)if(records[i].mount_id==req.mnt_id){
+			parent=&records[i];
+			break;
+		}
+		if(!parent){r=ENOENT;goto done;}
+	}
+	cap=MIN((size_t)nr_ids,count);
+	if(cap&&unlikely(!(ids=malloc(cap*sizeof(*ids))))){r=ENOMEM;goto done;}
+	if(reverse){
+		for(i=count;i-->0&&used<cap;){
+			filesystem_mount_record*entry=&records[i];
+			if(req.param&&entry->mount_id>=req.param)continue;
+			if(parent&&(entry==parent||!mount_record_contains(parent,entry)))continue;
+			ids[used++]=entry->mount_id;
+		}
+	}else for(i=0;i<count&&used<cap;i++){
+		filesystem_mount_record*entry=&records[i];
+		if(req.param&&entry->mount_id<=req.param)continue;
+		if(parent&&(entry==parent||!mount_record_contains(parent,entry)))continue;
+		ids[used++]=entry->mount_id;
+	}
+	if(used&&mm_copy_to_user(mm,buffer,ids,used*sizeof(*ids))!=0){r=EFAULT;goto done;}
+	r=0;
+done:
+	if(ids)free(ids);
+	if(records)free(records);
+	return r==0?(intn_t)used:-r;
 }
 
 static intn_t sys_fstat(uintn_t fd,uintn_t statbuf,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -751,6 +1208,10 @@ REGISTER_SYSCALL(chdir,SYS_chdir,"chdir",sys_chdir);
 REGISTER_SYSCALL(mkdirat,SYS_mkdirat,"mkdirat",sys_mkdirat);
 REGISTER_SYSCALL(unlinkat,SYS_unlinkat,"unlinkat",sys_unlinkat);
 REGISTER_SYSCALL(renameat,SYS_renameat,"renameat",sys_renameat);
+REGISTER_SYSCALL(umount2,SYS_umount2,"umount2",sys_umount2);
+REGISTER_SYSCALL(mount,SYS_mount,"mount",sys_mount);
+REGISTER_SYSCALL(statfs,SYS_statfs,"statfs",sys_statfs);
+REGISTER_SYSCALL(fstatfs,SYS_fstatfs,"fstatfs",sys_fstatfs);
 REGISTER_SYSCALL(mknodat,SYS_mknodat,"mknodat",sys_mknodat);
 REGISTER_SYSCALL(symlinkat,SYS_symlinkat,"symlinkat",sys_symlinkat);
 REGISTER_SYSCALL(close,SYS_close,"close",sys_close);
@@ -768,4 +1229,7 @@ REGISTER_SYSCALL(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
 REGISTER_SYSCALL(readlinkat,SYS_readlinkat,"readlinkat",sys_readlinkat);
 REGISTER_SYSCALL(newfstatat,SYS_newfstatat,"newfstatat",sys_newfstatat);
 REGISTER_SYSCALL(fstat,SYS_fstat,"fstat",sys_fstat);
+REGISTER_SYSCALL(sync,SYS_sync,"sync",sys_sync);
 REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);
+REGISTER_SYSCALL(statmount,SYS_statmount,"statmount",sys_statmount);
+REGISTER_SYSCALL(listmount,SYS_listmount,"listmount",sys_listmount);

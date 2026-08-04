@@ -46,7 +46,11 @@
 #define SYS_ioctl      29
 #define SYS_mkdirat    34
 #define SYS_unlinkat   35
+#if WORD_SIZE==4
+#define SYS_symlinkat 331
+#else
 #define SYS_symlinkat  36
+#endif
 #define SYS_renameat   38
 #define SYS_chdir      49
 #define SYS_readlinkat 78
