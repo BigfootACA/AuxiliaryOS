@@ -72,7 +72,7 @@ Implement the following in focused commits, in order:
   watermarks, allocation-context flags, bounded direct reclaim, and a shrinker
   registration API.  Reclaim callbacks must run without the buddy lock held,
   must not recurse indefinitely, and successful reclaim must retry allocation.
-- [ ] **OOM victim scoring and selection.** Score live user address spaces from
+- [x] **OOM victim scoring and selection.** Score live user address spaces from
   their resident memory and sharing, select a deterministic highest-scoring
   victim, and exclude kernel/idle/exiting tasks and the allocating task when it
   is protected.
