@@ -212,6 +212,18 @@ expect_in(){
 	fi
 }
 
+expect_count(){
+	local name="$1" log="$2" expected="$3" pattern="$4" what="$5" count
+	TESTS=$((TESTS+1))
+	count=$(grep -cE "$pattern" "$log")
+	if [ "$count" = "$expected" ];then
+		say "  ok   $name: $what"
+	else
+		echo "FAIL $name: $what (expected $expected, found $count)"
+		FAILURES=$((FAILURES+1))
+	fi
+}
+
 # ---------------------------------------------------------------- uefi boot
 #
 # The same image booted the other way round: as a PE application started by
@@ -420,9 +432,12 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
-expect_in "serial" "$LOGDIR/all-smp1.log" \
+expect_count "serial" "$LOGDIR/all-smp1.log" 1 \
 	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU 0 to scheduler[[:space:]]*$' \
-	"scheduler handoff logging remains an atomic line"
+	"scheduler handoff logging is emitted exactly once"
+expect_count "logger" "$LOGDIR/all-smp1.log" 1 \
+	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
+	"the boot serial probe record is replayed exactly once"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'all clock self-tests passed' \
 	"the clock framework selftest passes"

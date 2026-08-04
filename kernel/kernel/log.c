@@ -92,8 +92,16 @@ static uint64_t features=\
 	LOG_FEATURE_FAST_FLUSH|\
 	LOG_FEATURE_REFLUSH;
 
-#define LOG_RING_OFF(_p) ((size_t)((_p)%LOG_MAX_USAGE))
+#define LOG_RING_OFF(_p) ((size_t)((_p)%(LOG_MAX_USAGE)))
 #define LOG_RING_AT(_p)  ((log_rec*)(log_ring+LOG_RING_OFF(_p)))
+static_assert(
+	LOG_RING_OFF(LOG_MAX_USAGE-1)==LOG_MAX_USAGE-1,
+	"log ring offsets must span the whole buffer"
+);
+static_assert(
+	LOG_RING_OFF(LOG_MAX_USAGE)==0,
+	"log ring offsets must wrap at the buffer boundary"
+);
 
 REGISTER_EARLY_CMDLINE(loglevel){
 	.key="loglevel=",
