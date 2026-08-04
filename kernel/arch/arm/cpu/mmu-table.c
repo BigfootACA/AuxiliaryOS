@@ -15,13 +15,14 @@
 #include<stdint.h>
 #include<string.h>
 #include<limits.h>
-#include<stdlib.h>
+#include<list.h>
 #include<platform.h>
 #include<kernel/log.h>
 #include<kernel/cache.h>
 #include<kernel/spinlock.h>
 #include<kernel/memory.h>
 #include<kernel/kernel.h>
+#include<kernel/page.h>
 #include<mmu.h>
 
 static spinlock mmu_tbl_lock=spinlock_initiator;
@@ -68,7 +69,7 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 	return mmu_lookup_map_in((void*)mm_phys_to_virt(phys),virt,level);
 }
 
-mmu_table*mmu_alloc_tbl(void){
+static mmu_table*mmu_alloc_pool_tbl(void){
 	mmu_table*ret=NULL;
 	size_t i,tbl_cnt=mmu_tbl_size/sizeof(mmu_table);
 	size_t tbl_max=sizeof(mmu_tbl_usage)*8;
@@ -80,11 +81,20 @@ mmu_table*mmu_alloc_tbl(void){
 		break;
 	}
 	spinlock_unlock(&mmu_tbl_lock);
-	if(ret)goto found;
-	if(unlikely(!mm_heap_is_initialized()))EPRET(ENOMEM);
-	ret=memalign(PAGE_SIZE,PAGE_SIZE);
+	return ret;
+}
+
+mmu_table*mmu_alloc_tbl(void){
+	page*p;
+	mmu_table*ret=NULL;
+	/* Mapping callers can hold mm->lock, so allocation must not reclaim. */
+	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
+		ret=page_to_virt(p);
+	if(!ret)ret=mmu_alloc_pool_tbl();
+	if(!ret&&likely(mm_slab_is_ready())&&
+	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))
+		ret=page_to_virt(p);
 	if(unlikely(!ret))EPRET(ENOMEM);
-	found:
 	memzero(ret,PAGE_SIZE);
 	return ret;
 }

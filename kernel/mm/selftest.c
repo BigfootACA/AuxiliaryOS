@@ -37,6 +37,7 @@
 #include<kernel/oom.h>
 #include<kernel/swap.h>
 #include<kernel/memtest.h>
+#include<mmu.h>
 
 static size_t passed=0,failed=0;
 
@@ -266,6 +267,24 @@ static void test_reclaim_watermarks(void){
 	check(state.nested_suppressed,"nested direct reclaim is suppressed");
 	mm_shrinker_unregister(&shrinker);
 	check(!shrinker.registered,"a shrinker unregisters");
+}
+
+static void test_page_table_pages(void){
+	mmu_table*table;
+	size_t before,allocated,after;
+	bool used_buddy=false,returned=false;
+	before=mm_page_free_count();
+	table=mmu_alloc_tbl();
+	allocated=mm_page_free_count();
+	if(table){
+		used_buddy=before==allocated+1;
+		mmu_free_tbl(table);
+	}
+	after=mm_page_free_count();
+	returned=table&&after==before;
+	check(table!=NULL,"allocate a runtime page table");
+	check(used_buddy,"runtime page tables preserve the emergency pool");
+	check(returned,"freeing a page table returns its buddy page");
 }
 
 static void test_oom_selection(void){
@@ -1623,6 +1642,7 @@ void mm_self_test(void){
 	test_usage();
 	test_pages();
 	test_reclaim_watermarks();
+	test_page_table_pages();
 	test_oom_selection();
 	test_exit_releases_mm();
 	test_shared_mm_reclaim_pin();

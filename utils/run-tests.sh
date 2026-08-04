@@ -131,8 +131,12 @@ run_case(){
 	fi
 
 	local problems suites bad_suites
-	# a panic or an unhandled exception fails the run outright
-	problems=$(grep -cE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
+	# Fatal faults and exhausted page-table sources fail the run outright.
+	# Keep the kernel warning itself: reaching it means forward progress was
+	# already lost, and this gate makes that regression visible in CI.
+	problems=$(grep -cE \
+		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
+		"$log")
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE 'FAIL:' "$log")))
@@ -143,7 +147,8 @@ run_case(){
 
 	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
 		echo "FAIL $name (smp=$cpus initrd=$initrd)"
-		grep -E 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
+		grep -E 'PANIC|Unhandled CPU Exception|Alloc mmu table failed|FAIL' \
+			"$log"|head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -253,12 +258,15 @@ run_uefi_case(){
 	fi
 
 	local problems bad_suites
-	problems=$(grep -acE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
+	problems=$(grep -acE \
+		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
+		"$log")
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -acE 'FAIL:' "$log")))
 	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
 		echo "FAIL $name (uefi)"
-		grep -aE 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
+		grep -aE 'PANIC|Unhandled CPU Exception|Alloc mmu table failed|FAIL' \
+			"$log"|head -10|sed 's/^/      /'
 		FAILURES=$((FAILURES+1))
 		return
 	fi

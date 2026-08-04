@@ -17,7 +17,7 @@
 #include<stdint.h>
 #include<string.h>
 #include<limits.h>
-#include<stdlib.h>
+#include<list.h>
 #include<platform.h>
 #include<readable.h>
 #include<kernel/log.h>
@@ -25,6 +25,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/memory.h>
 #include<kernel/kernel.h>
+#include<kernel/page.h>
 #include<kernel/sections.h>
 #include<mmu.h>
 #include<reference/current_el.h>
@@ -164,7 +165,7 @@ table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level){
 	);
 }
 
-mmu_table*mmu_alloc_tbl(void){
+static mmu_table*mmu_alloc_pool_tbl(void){
 	mmu_table*ret=NULL;
 	size_t i,tbl_cnt,tbl_max;
 	tbl_cnt=mmu_tbl_size/sizeof(mmu_table);
@@ -178,11 +179,26 @@ mmu_table*mmu_alloc_tbl(void){
 		break;
 	}
 	spinlock_unlock(&mmu_tbl_lock);
-	if(ret)goto found;
-	if(unlikely(!mm_heap_is_initialized()))EPRET(ENOMEM);
-	ret=memalign(PAGE_SIZE,PAGE_SIZE);
+	return ret;
+}
+
+mmu_table*mmu_alloc_tbl(void){
+	page*p;
+	mmu_table*ret=NULL;
+	/*
+	 * Before the buddy allocator exists, the image-backed pool is the only
+	 * possible source. At runtime, use a non-reclaiming buddy fast path first:
+	 * mapping callers can hold mm->lock, so reclaim would be unsafe here. Keep
+	 * the image-backed tables as an emergency pool for low-memory progress.
+	 */
+	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
+		ret=page_to_virt(p);
+	if(!ret)ret=mmu_alloc_pool_tbl();
+	/* Page tables are required to reclaim and tear down address spaces. */
+	if(!ret&&likely(mm_slab_is_ready())&&
+	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))
+		ret=page_to_virt(p);
 	if(unlikely(!ret))EPRET(ENOMEM);
-	found:
 	memzero(ret,PAGE_SIZE);
 	return ret;
 }
