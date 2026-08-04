@@ -50,6 +50,7 @@ struct tmpfs_node{
 	file_type type;
 	mode_t mode;
 	dev_t rdev;
+	uint64_t ino;
 	// how many file handles and children point at this node
 	int refcnt;
 	// FILE_NORMAL: length in bytes, and the pages holding it
@@ -87,6 +88,7 @@ struct tmpfs_node{
 typedef struct tmpfs_super{
 	tmpfs_node*root;
 	spinlock lock;
+	uint64_t next_ino;
 	size_t nodes;
 	size_t bytes;
 }tmpfs_super;
@@ -132,12 +134,15 @@ static void node_unref(tmpfs_node*n){
 	node_free(n);
 }
 
-static tmpfs_node*node_new(const char*name,file_type type,mode_t mode){
+static tmpfs_node*node_new(
+	const char*name,file_type type,mode_t mode,uint64_t ino
+){
 	tmpfs_node*n;
 	if(unlikely(!(n=zalloc(sizeof(tmpfs_node)))))EPRET(ENOMEM);
 	strlcpy(n->name,name?:"",sizeof(n->name));
 	n->type=type;
 	n->mode=mode;
+	n->ino=ino;
 	n->refcnt=1;
 	return n;
 }
@@ -289,6 +294,7 @@ static void attach(file*fo,tmpfs_node*n){
 	fo->type=n->type;
 	fo->mode=n->mode;
 	fo->rdev=n->rdev;
+	fo->ino=n->ino;
 }
 
 static int tmpfs_mount(filesystem*fs,file*root){
@@ -299,11 +305,12 @@ static int tmpfs_mount(filesystem*fs,file*root){
 		if(unlikely(!(sb=zalloc(sizeof(tmpfs_super)))))RET(ENOMEM);
 		sb->lock=(spinlock)spinlock_initiator;
 		if(unlikely(!(sb->root=node_new("",FILE_FOLDER,
-			S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH
+			S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1
 		)))){
 			free(sb);
 			RET(ENOMEM);
 		}
+		sb->next_ino=2;
 		sb->nodes=1;
 		fs->userdata=sb;
 	}
@@ -363,10 +370,11 @@ static int tmpfs_create_typed(
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	if(unlikely(!(n=node_new(name,type,mode)))){
+	if(unlikely(!(n=node_new(name,type,mode,sb->next_ino++)))){
 		spinlock_unlock(&sb->lock);
 		RET(ENOMEM);
 	}
+	if(unlikely(sb->next_ino==0))sb->next_ino=2;
 	n->rdev=rdev;
 	if(target){
 		if(unlikely(!(n->target=strdup(target)))){
@@ -683,11 +691,33 @@ static int tmpfs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag)
 	return 0;
 }
 
+static int tmpfs_statfs(filesystem*fs,struct statfs*st){
+	tmpfs_super*sb;
+	size_t nodes,total,free;
+	if(unlikely(!fs||!st||!(sb=fs->userdata)))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	nodes=sb->nodes;
+	spinlock_unlock(&sb->lock);
+	total=mm_page_total_count();
+	free=mm_page_free_count();
+	st->f_type=0x01021994;
+	st->f_bsize=PAGE_SIZE;
+	st->f_frsize=PAGE_SIZE;
+	st->f_blocks=total;
+	st->f_bfree=free;
+	st->f_bavail=free;
+	st->f_files=(uint64_t)nodes+free;
+	st->f_ffree=free;
+	st->f_namelen=FILE_NAME_MAX-1;
+	return 0;
+}
+
 static fs_driver tmpfs_driver={
 	.name="tmpfs",
-	.sign=0,
+	.sign=0x01021994,
 	.fs_mount=tmpfs_mount,
 	.fs_umount=tmpfs_umount,
+	.fs_statfs=tmpfs_statfs,
 	.fs_open=tmpfs_open,
 	.fs_create=tmpfs_create,
 	.fs_mknod=tmpfs_mknod,
@@ -707,9 +737,10 @@ static fs_driver tmpfs_driver={
 
 static fs_driver devtmpfs_driver={
 	.name="devtmpfs",
-	.sign=0,
+	.sign=0x01021994,
 	.fs_mount=tmpfs_mount,
 	.fs_umount=tmpfs_umount,
+	.fs_statfs=tmpfs_statfs,
 	.fs_open=tmpfs_open,
 	.fs_create=tmpfs_create,
 	.fs_mknod=tmpfs_mknod,

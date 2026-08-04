@@ -147,6 +147,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		return ret;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	locked=file_has_generic_pos(fo);

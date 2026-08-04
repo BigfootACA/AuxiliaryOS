@@ -302,7 +302,13 @@ static void test_refcount(void){
 }
 
 static void test_mount(void){
-	file*d=NULL,*f=NULL;
+	file*d=NULL,*f=NULL,*again=NULL,*child=NULL;
+	struct statfs st;
+	filesystem_mount_record*mounts=NULL;
+	size_t written=0,total=0,i;
+	dev_t old_dev,mounted_dev=0;
+	uint64_t old_ino;
+	bool found=false;
 	/*
 	 * A mount is recorded against the resolved path, so mounting anywhere
 	 * is now visible to path resolution. This used to be refused because
@@ -312,12 +318,61 @@ static void test_mount(void){
 		check(false,"open /lib for the mount test");
 		return;
 	}
+	old_dev=d->fs->dev,old_ino=d->ino;
 	check(filesystem_mount(d,"tmpfs","scratch",NULL,NULL)==0,"mount on a non root folder");
+	check(
+		file_statfs(d,&st)==0&&st.f_type==0x01021994&&st.f_bsize==PAGE_SIZE,
+		"statfs reports the mounted tmpfs"
+	);
+	if(file_open(NULL,&f,"/lib",FILE_PATH)==0&&
+	   file_open(NULL,&again,"/lib",FILE_PATH)==0){
+		mounted_dev=f->fs->dev;
+		check(mounted_dev!=old_dev,"a mount gets a distinct st_dev identity");
+		check(f->ino!=0&&f->ino==again->ino,"the mounted root inode is stable");
+	}else check(false,"resolve the mounted root twice");
+	if(f)file_unref(f),f=NULL;
+	if(again)file_unref(again),again=NULL;
+	check(
+		filesystem_mount_snapshot(NULL,0,&written,&total)==0&&total>0,
+		"query the mount snapshot size"
+	);
+	if(total&&total<=SIZE_MAX/sizeof(*mounts))
+		mounts=zalloc(total*sizeof(*mounts));
+	if(mounts&&filesystem_mount_snapshot(mounts,total,&written,&total)==0){
+		for(i=0;i<written;i++)if(!strcmp(mounts[i].target,"/lib")){
+			found=mounts[i].mount_id>(UL(1)<<31)&&
+				mounts[i].dev==mounted_dev&&
+				!strcmp(mounts[i].source,"scratch")&&
+				!strcmp(mounts[i].type,"tmpfs");
+			break;
+		}
+	}
+	check(found,"the mount snapshot describes source, target, type, id, and device");
+	if(mounts)free(mounts);
 	// a second mount on the same path has to be refused
 	check(
 		filesystem_mount(d,"tmpfs","again",NULL,NULL)!=0,
 		"mounting over an existing mount is refused"
 	);
+	if(file_create(d,&child,"nested",FILE_DIR|FILE_READ,0755)==0){
+		check(
+			filesystem_mount(child,"tmpfs","nested",NULL,NULL)==0,
+			"mount a child below an existing mount"
+		);
+		check(
+			filesystem_umount(d)==EBUSY,
+			"a mount with a live child cannot be unmounted"
+		);
+		check(filesystem_umount(child)==0,"unmount the child before its parent");
+		file_unref(child),child=NULL;
+	}else check(false,"create a nested mount point");
+	if(file_create(d,&f,"busy",FILE_READ|FILE_WRITE,0644)==0){
+		check(
+			filesystem_umount(d)==EBUSY,
+			"an open file keeps a normal unmount busy"
+		);
+		file_unref(f),f=NULL;
+	}else check(false,"create a file for the busy unmount test");
 	// and the mount must be visible to a completely fresh resolution
 	check(
 		file_open(NULL,&f,"/lib/libc.so",FILE_READ)!=0,
@@ -330,11 +385,23 @@ static void test_mount(void){
 		"the original filesystem is back"
 	);
 	if(f)file_unref(f);
+	f=NULL;
+	if(file_open(NULL,&f,"/lib",FILE_PATH)==0){
+		check(
+			f->fs->dev==old_dev&&f->ino==old_ino,
+			"unmount restores the underlying stable file identity"
+		);
+		file_unref(f);
+	}else check(false,"resolve /lib after unmount for its identity");
 	file_unref(d);
 	// the root is already mounted, a second mount there has to fail too
 	check(
 		filesystem_mount(filesystem_get_root(),"kifs","x",NULL,NULL)!=0,
 		"mounting over the root is refused"
+	);
+	check(
+		filesystem_umount(filesystem_get_root())==EBUSY,
+		"the global root mount cannot be unmounted"
 	);
 	check(fs_driver_lookup("nosuchfs")==NULL,"looking up an unknown driver fails");
 	check(fs_driver_lookup("kifs")!=NULL,"looking up a known driver works");

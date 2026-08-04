@@ -10,6 +10,8 @@
 
 #include"fs.h"
 
+static uint64_t next_file_ino=1;
+
 file*file_ref(file*f){
 	if(unlikely(!f))return f;
 	spinlock_lock(&fs_lock);
@@ -55,6 +57,11 @@ file*file_new(void){
 	mutex_init(&f->pos_lock,"file-position");
 	f->type=FILE_NORMAL;
 	file_ref(f);
+	/* Drivers replace this with their backing inode identity when available. */
+	spinlock_lock(&fs_lock);
+	f->ino=next_file_ino++;
+	if(unlikely(next_file_ino==0))next_file_ino=1;
+	spinlock_unlock(&fs_lock);
 	return f;
 }
 

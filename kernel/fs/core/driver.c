@@ -86,10 +86,12 @@ typedef struct mount_entry{
 	char path[FILE_PATH_MAX];
 	filesystem*fs;
 	bool mounting;
+	bool unmounting;
 }mount_entry;
 
 static list*fs_mounts=NULL;
 static spinlock mount_lock=spinlock_initiator;
+static uint64_t next_mount_id=(UL(1)<<31)+1;
 
 static mount_entry*mount_lookup_locked(const char*path){
 	list*l;
@@ -114,6 +116,113 @@ filesystem*filesystem_lookup_mount(const char*path){
 	if((e=mount_lookup_locked(path))&&!e->mounting)fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	return fs;
+}
+
+static bool mount_path_contains(const char*parent,const char*path){
+	size_t len;
+	if(unlikely(!parent||!path))return false;
+	len=strlen(parent);
+	if(!len||strncmp(parent,path,len))return false;
+	if(len==1&&parent[0]=='/')return path[0]=='/';
+	return path[len]==0||path[len]=='/';
+}
+
+static bool mount_has_descendant_locked(mount_entry*entry){
+	list*l;
+	if(unlikely(!entry))return false;
+	if((l=list_first(fs_mounts)))do{
+		container_val(child,l,mount_entry,list);
+		if(child!=entry&&mount_path_contains(entry->path,child->path))
+			return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
+/*
+ * The table and the permanent mount-point handle account for the two base
+ * filesystem references.  The caller may be that permanent handle or a
+ * freshly resolved alias, and the unmount path optionally holds one private
+ * reference while it calls into the driver without the mount lock held.
+ */
+static bool mount_has_external_refs_locked(
+	mount_entry*entry,file*at,bool temporary
+){
+	int expected=1;
+	bool busy;
+	filesystem*fs=entry?entry->fs:NULL;
+	if(unlikely(!fs))return true;
+	if(fs->mount)expected++;
+	if(at&&at!=fs->mount&&at->fs==fs)expected++;
+	if(temporary)expected++;
+	spinlock_lock(&fs_lock);
+	busy=fs->refcnt>expected;
+	spinlock_unlock(&fs_lock);
+	return busy;
+}
+
+static bool mount_overlaps_unmount_locked(const char*path){
+	list*l;
+	if(unlikely(!path))return true;
+	if((l=list_first(fs_mounts)))do{
+		container_val(entry,l,mount_entry,list);
+		if(!entry->unmounting)continue;
+		if(mount_path_contains(entry->path,path)||
+		   mount_path_contains(path,entry->path))return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
+static uint64_t mount_parent_id_locked(mount_entry*entry){
+	list*l;
+	mount_entry*best=NULL;
+	size_t bestlen=0,len;
+	if(unlikely(!entry||!entry->fs))return 0;
+	if(!strcmp(entry->path,"/"))return entry->fs->mount_id;
+	if((l=list_first(fs_mounts)))do{
+		container_val(candidate,l,mount_entry,list);
+		if(candidate==entry||candidate->mounting||!candidate->fs)continue;
+		if(!mount_path_contains(candidate->path,entry->path))continue;
+		len=strlen(candidate->path);
+		if(len<=bestlen)continue;
+		best=candidate,bestlen=len;
+	}while((l=list_next(l)));
+	return best?best->fs->mount_id:entry->fs->mount_id;
+}
+
+int filesystem_mount_snapshot(
+	filesystem_mount_record*out,size_t cap,size_t*written,size_t*total
+){
+	list*l;
+	size_t n=0,copied=0;
+	if(unlikely(!written||!total||(!out&&cap)))RET(EINVAL);
+	*written=0,*total=0;
+	spinlock_lock(&mount_lock);
+	if((l=list_first(fs_mounts)))do{
+		container_val(e,l,mount_entry,list);
+		filesystem*fs=e->fs;
+		filesystem_mount_record*info;
+		if(e->mounting||!fs||!fs->drv)continue;
+		if(copied<cap){
+			info=&out[copied++];
+			memzero(info,sizeof(*info));
+			info->mount_id=fs->mount_id;
+			info->parent_id=mount_parent_id_locked(e);
+			info->dev=fs->dev;
+			info->flags=fs->mount_flags;
+			info->magic=fs->drv->sign;
+			strlcpy(
+				info->source,fs->source_name[0]?fs->source_name:fs->name,
+				sizeof(info->source)
+			);
+			strlcpy(info->target,e->path,sizeof(info->target));
+			strlcpy(info->type,fs->drv->name,sizeof(info->type));
+			strlcpy(info->options,fs->mount_options,sizeof(info->options));
+		}
+		n++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	*written=copied,*total=n;
+	return 0;
 }
 
 void filesystem_dump_mounts(void){
@@ -148,12 +257,37 @@ void filesystem_dump_mounts(void){
 	log_info("%"FMT_S" filesystems mounted",n);
 }
 
-int filesystem_mount(
-	file*at,
-	const char*driver,
-	const char*name,
-	void*userdata,
-	filesystem**out
+int filesystem_sync_all(void){
+	filesystem**mounted=NULL;
+	list*l;
+	size_t count=0,used=0,i;
+	int first=0,r;
+	spinlock_lock(&mount_lock);
+	if((l=list_first(fs_mounts)))do{
+		container_val(e,l,mount_entry,list);
+		if(!e->mounting&&e->fs)count++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	if(count&&unlikely(!(mounted=malloc(count*sizeof(*mounted)))))RET(ENOMEM);
+	spinlock_lock(&mount_lock);
+	if((l=list_first(fs_mounts)))do{
+		container_val(e,l,mount_entry,list);
+		if(e->mounting||!e->fs||used>=count)continue;
+		mounted[used++]=filesystem_ref(e->fs);
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	for(i=0;i<used;i++){
+		if(mounted[i]->drv&&mounted[i]->drv->fs_sync&&
+		   (r=mounted[i]->drv->fs_sync(mounted[i]))!=0&&!first)first=r;
+		filesystem_unref(mounted[i]);
+	}
+	free(mounted);
+	return first;
+}
+
+int filesystem_mount_ex(
+	file*at,const char*driver,const char*name,void*userdata,
+	uint64_t flags,const char*options,filesystem**out
 ){
 	int r;
 	filesystem*fs,*old;
@@ -183,15 +317,21 @@ int filesystem_mount(
 	fs->drv=drv;
 	fs->source=userdata;
 	fs->userdata=NULL;
+	fs->mount_flags=flags;
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
+	strlcpy(fs->source_name,name?:driver,sizeof(fs->source_name));
+	if(options)strlcpy(fs->mount_options,options,sizeof(fs->mount_options));
 	e->fs=fs,e->mounting=true;
 	spinlock_lock(&mount_lock);
-	if(unlikely(mount_lookup_locked(e->path))){
+	if(unlikely(mount_lookup_locked(e->path)||
+	   mount_overlaps_unmount_locked(e->path))){
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		free(e);
 		RET(EBUSY);
 	}
+	fs->mount_id=next_mount_id++;
+	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
 	list_obj_add(&fs_mounts,&e->list);
 	spinlock_unlock(&mount_lock);
 	/*
@@ -241,27 +381,54 @@ int filesystem_mount(
 	return 0;
 }
 
-int filesystem_umount(file*at){
+int filesystem_mount(
+	file*at,const char*driver,const char*name,void*userdata,filesystem**out
+){
+	return filesystem_mount_ex(at,driver,name,userdata,0,NULL,out);
+}
+
+static int filesystem_umount_ex(file*at,bool replace_root){
 	char path[FILE_PATH_MAX];
 	mount_entry*e;
 	filesystem*fs;
 	int r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path))))RET(EINVAL);
+	/* The global root object has no replacement to reveal after detachment. */
+	if(unlikely(!strcmp(path,"/")&&!replace_root))RET(EBUSY);
 	spinlock_lock(&mount_lock);
-	if(unlikely(!(e=mount_lookup_locked(path)))||e->mounting){
+	if(unlikely(!(e=mount_lookup_locked(path)))||e->mounting||e->unmounting){
 		spinlock_unlock(&mount_lock);
 		RET(e?EBUSY:EINVAL);
 	}
+	/* A parent cannot disappear while mounts below it remain reachable. */
+	if(unlikely(mount_has_descendant_locked(e)||
+	   mount_has_external_refs_locked(e,at,false))){
+		spinlock_unlock(&mount_lock);
+		RET(EBUSY);
+	}
+	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_locked(path);
+		if(e&&e->fs==fs)e->unmounting=false;
+		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		RET(r);
 	}
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_locked(path);
-	if(unlikely(!e||e->fs!=fs||e->mounting)){
+	if(unlikely(!e||e->fs!=fs||e->mounting||!e->unmounting)){
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		RET(EBUSY);
+	}
+	/* Opens may have raced with writeback; child insertion is rechecked too. */
+	if(unlikely(mount_has_descendant_locked(e)||
+	   mount_has_external_refs_locked(e,at,true))){
+		e->unmounting=false;
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		RET(EBUSY);
@@ -283,4 +450,13 @@ int filesystem_umount(file*at){
 	if(fs)filesystem_unref(fs);
 	free(e);
 	return 0;
+}
+
+int filesystem_umount(file*at){
+	return filesystem_umount_ex(at,false);
+}
+
+int filesystem_replace_root(file*root){
+	if(unlikely(!root||root!=filesystem_get_root()))RET(EINVAL);
+	return filesystem_umount_ex(root,true);
 }

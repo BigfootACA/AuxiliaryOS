@@ -20,6 +20,8 @@
 #ifndef FILESYSTEM_H
 #define FILESYSTEM_H
 #include<list.h>
+#include<sys/mount.h>
+#include<sys/statfs.h>
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
@@ -130,6 +132,8 @@ struct fs_driver{
 	int(*fs_umount)(filesystem*fs);
 	/* Write filesystem metadata and its backing store to stable storage. */
 	int(*fs_sync)(filesystem*fs);
+	/* Fill the Linux statfs fields which are meaningful for this driver. */
+	int(*fs_statfs)(filesystem*fs,struct statfs*st);
 	/*
 	 * Look one component up inside parent and hand back a new file.
 	 * The core never passes "", "." or ".." down, and never passes a
@@ -168,9 +172,17 @@ struct fs_driver{
 struct filesystem{
 	int refcnt;
 	fs_driver*drv;
+	/* Stable identities exported through stat(2), statfs(2), and snapshots. */
+	uint64_t mount_id;
+	dev_t dev;
+	uint64_t mount_flags;
 	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
 	char name[FILE_NAME_MAX];
+	/* Persistent display form; never points back into syscall scratch memory. */
+	char source_name[FILE_PATH_MAX];
+	/* Filesystem-specific option string supplied by the mount caller. */
+	char mount_options[FILE_PATH_MAX];
 	/* Immutable mount source/options supplied by filesystem_mount(). */
 	void*source;
 	/* Driver-owned superblock state. */
@@ -195,12 +207,27 @@ struct file{
 	file_type type;
 	mode_t mode;
 	dev_t rdev;
+	/* Stable within the lifetime of the containing filesystem. */
+	uint64_t ino;
 	// flags this handle was opened with
 	file_flag flags;
 	// generic position, used unless the driver implements fs_set_pos
 	off_t pos;
 };
 #define HAVE_file
+
+/* Kernel-internal mount table record; this is not a userspace ABI. */
+typedef struct filesystem_mount_record{
+	uint64_t mount_id;
+	uint64_t parent_id;
+	dev_t dev;
+	uint64_t flags;
+	uint64_t magic;
+	char source[FILE_PATH_MAX];
+	char target[FILE_PATH_MAX];
+	char type[FILE_NAME_MAX];
+	char options[FILE_PATH_MAX];
+}filesystem_mount_record;
 #endif
 
 #if defined(HAVE_file)
@@ -244,14 +271,35 @@ extern int filesystem_mount(
 	filesystem**out
 );
 
+/* Extended mount entry point used by mount(2); the legacy wrapper uses zero. */
+extern int filesystem_mount_ex(
+	file*at,const char*driver,const char*name,void*userdata,
+	uint64_t flags,const char*options,filesystem**out
+);
+
 // kernel/fs/core/driver.c: detach the filesystem mounted at a folder
 extern int filesystem_umount(file*at);
+
+/* Boot-only root replacement; ordinary unmount deliberately refuses "/". */
+extern int filesystem_replace_root(file*root);
 
 // kernel/fs/core/driver.c: the filesystem mounted at a path, or NULL
 extern filesystem*filesystem_lookup_mount(const char*path);
 
 // kernel/fs/core/driver.c: log every mount
 extern void filesystem_dump_mounts(void);
+
+/* Flush every currently mounted filesystem, continuing after an error. */
+extern int filesystem_sync_all(void);
+
+/*
+ * Take a coherent, read-only snapshot of the mount table.  The first cap
+ * entries are copied, written reports how many fitted, and total reports the
+ * complete table size.  Callers can query with a NULL output and cap zero.
+ */
+extern int filesystem_mount_snapshot(
+	filesystem_mount_record*out,size_t cap,size_t*written,size_t*total
+);
 #endif
 
 // kernel/fs/core/fs.c: allocate a child of parent, for driver use
@@ -293,6 +341,9 @@ extern int file_ioctl(
 	file*fo,uint64_t action,uint64_t value,
 	struct mm_struct*mm,intn_t*result
 );
+
+// kernel/fs/core/ops.c: filesystem statistics for the handle's mount
+extern int file_statfs(file*fo,struct statfs*st);
 
 // kernel/fs/core/map.c: read a whole file into a new zero terminated buffer
 extern int file_read_all(file*fo,void**data,size_t*len);

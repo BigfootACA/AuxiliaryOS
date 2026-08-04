@@ -11,6 +11,7 @@
 #include"fs.h"
 
 spinlock fs_lock=spinlock_initiator;
+static uint32_t next_anon_dev=1;
 
 filesystem*filesystem_ref(filesystem*f){
 	if(unlikely(!f))return f;
@@ -57,8 +58,15 @@ void filesystem_unref(filesystem*f){
 
 filesystem*filesystem_new(void){
 	filesystem*f;
+	uint32_t minor;
 	if(unlikely(!(f=mm_mem_alloc(sizeof(filesystem)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(filesystem));
 	filesystem_ref(f);
+	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */
+	spinlock_lock(&fs_lock);
+	minor=next_anon_dev++;
+	if(unlikely(next_anon_dev==0))next_anon_dev=1;
+	spinlock_unlock(&fs_lock);
+	f->dev=makedev(0,minor);
 	return f;
 }

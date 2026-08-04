@@ -15,6 +15,34 @@ bool file_has_flag(file*fo,file_flag flag){
 	return has_bit(fo->flags,flag);
 }
 
+int file_statfs(file*fo,struct statfs*st){
+	int r;
+	filesystem*fs;
+	fs_driver*drv;
+	if(unlikely(!fo||!st))RET(EINVAL);
+	if(unlikely(!(fs=fo->fs)||!(drv=fs->drv)))RET(EBADF);
+	memzero(st,sizeof(*st));
+	if(drv->fs_statfs&&unlikely((r=drv->fs_statfs(fs,st))!=0))RET(r);
+	if(!st->f_type)st->f_type=(statfs_word_t)drv->sign;
+	if(!st->f_bsize)st->f_bsize=PAGE_SIZE;
+	if(!st->f_frsize)st->f_frsize=st->f_bsize;
+	if(!st->f_namelen)st->f_namelen=FILE_NAME_MAX-1;
+	if(fs->mount_flags&MS_RDONLY)st->f_flags|=ST_RDONLY;
+	if(fs->mount_flags&MS_NOSUID)st->f_flags|=ST_NOSUID;
+	if(fs->mount_flags&MS_NODEV)st->f_flags|=ST_NODEV;
+	if(fs->mount_flags&MS_NOEXEC)st->f_flags|=ST_NOEXEC;
+	if(fs->mount_flags&MS_SYNCHRONOUS)st->f_flags|=ST_SYNCHRONOUS;
+	if(fs->mount_flags&MS_MANDLOCK)st->f_flags|=ST_MANDLOCK;
+	if(fs->mount_flags&MS_NOATIME)st->f_flags|=ST_NOATIME;
+	if(fs->mount_flags&MS_NODIRATIME)st->f_flags|=ST_NODIRATIME;
+	if(fs->mount_flags&MS_RELATIME)st->f_flags|=ST_RELATIME;
+	if(fs->mount_flags&MS_NOSYMFOLLOW)st->f_flags|=ST_NOSYMFOLLOW;
+	st->f_fsid.__val[0]=(int32_t)(uint32_t)fs->dev;
+	st->f_fsid.__val[1]=(int32_t)(uint32_t)(fs->dev>>32);
+	st->f_flags|=ST_VALID;
+	return 0;
+}
+
 int file_sync(file*fo){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
@@ -31,6 +59,7 @@ int file_remove(file*fo){
 	fs_driver*drv;
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
@@ -42,6 +71,7 @@ int file_move(file*fo,file*folder){
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_move))RET(ENOTSUP);
 	// a driver can only move within its own filesystem
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
@@ -56,6 +86,7 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
@@ -100,6 +131,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	*out=NULL;
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_create))RET(ENOTSUP);
 	// refuse rather than silently reopening something that already exists
 	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_READ)==0){
@@ -135,6 +167,7 @@ int file_mknod(
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
 	if(unlikely((r=drv->fs_mknod(parent,&fo,name,type,mode,rdev))!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
@@ -154,6 +187,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(strlen(target)>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
 	if(unlikely((r=drv->fs_symlink(parent,&fo,name,target))!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
@@ -196,6 +230,7 @@ int file_truncate(file*fo,size_t size){
 		return fo->ops->truncate(fo,size);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	return drv->fs_truncate(fo,size);

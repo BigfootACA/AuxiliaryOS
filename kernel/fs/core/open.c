@@ -90,6 +90,7 @@ static int file_lookup_mode(
 	if(r!=0){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
+		if(unlikely(parent->fs&&parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
 		r=drv->fs_create(parent,&fo,name,flag,mode&07777);
 		if(unlikely(r!=0))RET(r);
@@ -157,6 +158,12 @@ static int resolve(
 		if(unlikely((r=file_lookup_mode(
 			cur,&next,name,*p?FILE_READ:flag,mode
 		))!=0))goto fail;
+		if(next->type==FILE_SYMLINK&&next->fs&&
+		   (next->fs->mount_flags&MS_NOSYMFOLLOW)&&
+		   (*p||!has_bit(flag,FILE_NOFOLLOW))){
+			r=SETERR(ELOOP);
+			goto fail;
+		}
 		if(next->type==FILE_SYMLINK&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
 			size_t used=0;
 			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
@@ -217,6 +224,22 @@ int file_open_mode(
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);
 	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,0))!=0))RET(r);
+	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&
+	   (fo->fs->mount_flags&MS_RDONLY)&&
+	   fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
+		file_unref(fo);
+		RET(EROFS);
+	}
+	if(unlikely(has_bit(flag,FILE_EXEC)&&fo->fs&&
+	   (fo->fs->mount_flags&MS_NOEXEC))){
+		file_unref(fo);
+		RET(EACCES);
+	}
+	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&fo->fs&&
+	   (fo->fs->mount_flags&MS_NODEV)&&!has_bit(flag,FILE_PATH))){
+		file_unref(fo);
+		RET(EACCES);
+	}
 	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){
 		file_unref(fo);
 		RET(ENOTDIR);
