@@ -1,0 +1,34 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Out-of-memory victim scoring
+ *
+ */
+
+#ifndef _KERNEL_OOM_H
+#define _KERNEL_OOM_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#if defined(HAVE_task)&&defined(HAVE_size_t)&&defined(HAVE_uint64_t)&&defined(HAVE_bool)
+// true when killing t can release a userspace address space
+extern bool oom_task_eligible(task*t,task*requester);
+
+// resident-memory score; zero means the task is not a candidate
+extern uint64_t oom_task_score(task*t,size_t total_pages);
+
+// deterministic selection over a caller-owned vector, returns a borrowed task
+extern task*oom_select_from(task**tasks,size_t count,task*requester);
+
+// select from the scheduler task list, returning one reference to the caller
+extern task*oom_select_victim(task*requester);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif

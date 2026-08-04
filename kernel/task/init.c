@@ -31,6 +31,7 @@
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
+static spinlock task_ref_lock=spinlock_initiator;
 
 pid_t task_get_pid(task*t){
 	if(unlikely(!t))ERET(EINVAL);
@@ -69,6 +70,7 @@ static task*task_alloc(void){
 	// the context must be zeroed, arch_task_switch restores every field
 	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
 	t->state=TASK_NEW;
+	t->refs=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->exited=wait_queue_initiator("task-exit");
@@ -100,6 +102,49 @@ task*task_new_idle(void){
 	return t;
 }
 
+static void task_destroy(task*t){
+	/* The scheduler owner is gone, so only a final reference gets here. */
+	PANIC_IF(t->refs!=0,"destroying task with %d references",t->refs);
+	/*
+	 * Per process resources go here rather than in task_exit(), because
+	 * task_exit() is still running on this task's own stack and because
+	 * both task_join() and the reaper arrive here. Keeping them until the
+	 * final short-lived lookup reference is dropped also makes OOM victim
+	 * selection safe against a concurrent reap.
+	 */
+	if(t->files)fdtable_unref(t->files);
+	if(t->cwd)file_unref(t->cwd);
+	if(t->signals)signal_state_free(t->signals);
+	if(t->mm)mm_unref(t->mm);
+	t->files=NULL,t->cwd=NULL,t->mm=NULL,t->signals=NULL;
+	if(t->stack)mm_mem_free(t->stack);
+	if(t->name)free(t->name);
+	t->stack=NULL,t->name=NULL;
+	t->state=TASK_DEAD;
+	free(t);
+}
+
+task*task_get(task*t){
+	if(unlikely(!t))return NULL;
+	spinlock_lock(&task_ref_lock);
+	if(unlikely(t->refs<=0))t=NULL;
+	else t->refs++;
+	spinlock_unlock(&task_ref_lock);
+	return t;
+}
+
+void task_put(task*t){
+	bool destroy=false;
+	if(unlikely(!t))return;
+	spinlock_lock(&task_ref_lock);
+	if(likely(t->refs>0)){
+		t->refs--;
+		destroy=t->refs==0;
+	}
+	spinlock_unlock(&task_ref_lock);
+	if(destroy)task_destroy(t);
+}
+
 void task_free(task*t){
 	if(unlikely(!t))return;
 	if(WARN_WITH(
@@ -123,23 +168,7 @@ void task_free(task*t){
 		"releasing task %"FMT_64" (%s) while it is still on a queue",
 		t->pid,t->name?:"(unnamed)"
 	);
-	/*
-	 * Per process resources go here rather than in task_exit(), because
-	 * task_exit() is still running on this task's own stack and because
-	 * both task_join() and the reaper arrive here. The address space in
-	 * particular used to be released nowhere at all, so every user
-	 * process leaked its page tables and every page behind them.
-	 */
-	if(t->files)fdtable_unref(t->files);
-	if(t->cwd)file_unref(t->cwd);
-	if(t->signals)signal_state_free(t->signals);
-	if(t->mm)mm_unref(t->mm);
-	t->files=NULL,t->cwd=NULL,t->mm=NULL,t->signals=NULL;
-	if(t->stack)mm_mem_free(t->stack);
-	if(t->name)free(t->name);
-	t->stack=NULL,t->name=NULL;
-	t->state=TASK_DEAD;
-	free(t);
+	task_put(t);
 }
 
 /*

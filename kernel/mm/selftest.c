@@ -32,6 +32,8 @@
 #include<kernel/spinlock.h>
 #include<kernel/filesystem.h>
 #include<kernel/vma.h>
+#include<kernel/task.h>
+#include<kernel/oom.h>
 #include<kernel/memtest.h>
 
 static size_t passed=0,failed=0;
@@ -262,6 +264,57 @@ static void test_reclaim_watermarks(void){
 	check(state.nested_suppressed,"nested direct reclaim is suppressed");
 	mm_shrinker_unregister(&shrinker);
 	check(!shrinker.registered,"a shrinker unregisters");
+}
+
+static void test_oom_selection(void){
+	task*a=NULL,*b=NULL,*c=NULL,*v;
+	task*set[3];
+	mm_struct*ma=NULL,*mb=NULL,*mc=NULL;
+	if(!(a=task_new())||!(b=task_new())||!(c=task_new())||
+	   !(ma=mm_new())||!(mb=mm_new())||!(mc=mm_new())){
+		check(false,"create synthetic OOM candidates");
+		goto out;
+	}
+	a->scope=b->scope=c->scope=TASK_USER;
+	a->state=b->state=c->state=TASK_SLEEP;
+	a->mm=ma,b->mm=mb,c->mm=mc;
+	ma=mb=mc=NULL;
+	/* The score path only reads this accounting; no page-table lie is made. */
+	a->mm->mapped_pages=4;
+	b->mm->mapped_pages=12;
+	c->mm->mapped_pages=12;
+	a->signals=b->signals=c->signals=(struct signal_state*)a;
+	set[0]=a,set[1]=b,set[2]=c;
+	check(oom_task_score(b,mm_page_total_count())>
+		oom_task_score(a,mm_page_total_count()),
+		"OOM score follows resident memory");
+	v=oom_select_from(set,ARRAYLEN(set),NULL);
+	check(v==b,"OOM selection breaks equal scores by lower pid");
+	c->scope=TASK_KERN;
+	check(!oom_task_eligible(c,NULL),"kernel tasks are not OOM candidates");
+	c->scope=TASK_USER,c->is_idle=true;
+	check(!oom_task_eligible(c,NULL),"idle tasks are not OOM candidates");
+	c->is_idle=false,c->state=TASK_ZOMBIE;
+	check(!oom_task_eligible(c,NULL),"exiting tasks are not OOM candidates");
+	c->state=TASK_SLEEP,c->mm->refcnt=2;
+	check(oom_task_score(c,mm_page_total_count())<
+		oom_task_score(b,mm_page_total_count()),
+		"a shared address space is charged by its releasable share");
+	out:
+	/* The fake non-NULL signal marker is never owned by these test tasks. */
+	if(a)a->signals=NULL;
+	if(b)b->signals=NULL;
+	if(c)c->signals=NULL;
+	if(a&&a->mm)a->mm->mapped_pages=0;
+	if(b&&b->mm)b->mm->mapped_pages=0;
+	if(c&&c->mm)c->mm->mapped_pages=0;
+	if(c&&c->mm)c->mm->refcnt=1;
+	if(a)task_free(a);
+	if(b)task_free(b);
+	if(c)task_free(c);
+	if(ma)mm_unref(ma);
+	if(mb)mm_unref(mb);
+	if(mc)mm_unref(mc);
 }
 
 static void test_buddy_merge(void){
@@ -1190,6 +1243,7 @@ void mm_self_test(void){
 	test_usage();
 	test_pages();
 	test_reclaim_watermarks();
+	test_oom_selection();
 	test_buddy_merge();
 	test_slab();
 	test_page_align();

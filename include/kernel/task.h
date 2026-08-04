@@ -83,6 +83,8 @@ struct task{
 	// linkage into the global task list
 	list all;
 	pid_t pid;
+	// scheduler ownership plus short-lived lookup/snapshot references
+	int refs;
 	// process relationship and job-control identity
 	pid_t ppid;
 	pid_t pgid;
@@ -165,6 +167,10 @@ extern task*task_new(void);
 // kernel/task/task.c: release a task, its stack and its name
 extern void task_free(task*t);
 
+// hold/release a task object across a lookup or scheduler-list snapshot
+extern task*task_get(task*t);
+extern void task_put(task*t);
+
 // kernel/task/task.c: task running on the current cpu, NULL before sched_init_cpu
 extern task*task_current(void);
 
@@ -197,6 +203,12 @@ extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
 #if defined(HAVE_pid_t)
 // kernel/task/task.c: look up a task by pid
 extern task*task_find(pid_t pid);
+
+// the same lookup with a reference held for the caller
+extern task*task_find_get(pid_t pid);
+
+// take references to up to cap tasks from the global scheduler list
+extern size_t task_snapshot_get(task**out,size_t cap);
 
 // kernel/task/task.c: allocate a unique pid
 extern pid_t task_assign_pid(void);

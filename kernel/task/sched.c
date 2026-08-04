@@ -814,6 +814,35 @@ task*task_find(pid_t pid){
 	return found;
 }
 
+task*task_find_get(pid_t pid){
+	list*l;
+	task*found=NULL;
+	if(unlikely(pid<=0))return NULL;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid)continue;
+		found=task_get(t);
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return found;
+}
+
+size_t task_snapshot_get(task**out,size_t cap){
+	list*l;
+	size_t n=0;
+	if(unlikely(!out||cap==0))return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(n>=cap)break;
+		if(task_get(t))out[n++]=t;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return n;
+}
+
 void sched_dump(void){
 	list*l;
 	size_t n=0;
