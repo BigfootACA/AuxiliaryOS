@@ -24,6 +24,7 @@ extern "C"{
 #endif
 typedef struct page page;
 typedef struct kmem_cache kmem_cache;
+typedef struct mm_shrinker mm_shrinker;
 /*
  * The cache is opaque, so the type is complete enough to declare against as
  * soon as the typedef exists. Without this the three kmem_cache_* prototypes
@@ -40,6 +41,25 @@ typedef struct kmem_cache kmem_cache;
 #define PAGE_FLAG_SLAB   BIT(1) // backs a slab, cache and freelist are live
 #define PAGE_FLAG_HEAD   BIT(2) // first page of a multi page allocation
 #define PAGE_FLAG_VMALLOC BIT(3) // populated into the vmalloc window
+
+/*
+ * Physical-allocation context.
+ *
+ * Ordinary callers may reclaim and, once that exists, invoke the OOM path.
+ * A caller that cannot sleep or is itself reclaiming passes neither bit.  The
+ * reserve bit is deliberately separate: it permits use of the minimum
+ * watermark for forward progress, but does not make a blocking context safe.
+ */
+#define MM_ALLOC_RECLAIM BIT(0)
+#define MM_ALLOC_OOM     BIT(1)
+#define MM_ALLOC_RESERVE BIT(2)
+#define MM_ALLOC_DEFAULT (MM_ALLOC_RECLAIM|MM_ALLOC_OOM)
+
+enum mm_watermark_level{
+	MM_WMARK_MIN,
+	MM_WMARK_LOW,
+	MM_WMARK_HIGH,
+};
 
 #if defined(HAVE_list)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)
 struct page{
@@ -63,6 +83,25 @@ struct page{
 #define HAVE_page
 #endif
 
+#if defined(HAVE_list)&&defined(HAVE_size_t)&&defined(HAVE_bool)
+struct mm_shrinker{
+	list node;
+	const char*name;
+	size_t(*count)(void*private);
+	size_t(*scan)(void*private,size_t target);
+	void*private;
+	bool registered;
+};
+#define HAVE_mm_shrinker
+
+struct mm_page_watermarks{
+	size_t min;
+	size_t low;
+	size_t high;
+};
+#define HAVE_mm_page_watermarks
+#endif
+
 #if defined(HAVE_page)&&defined(HAVE_size_t)&&defined(HAVE_uintn_t)
 
 // kernel/mm/page_alloc.c: the frame array and the range it covers
@@ -78,6 +117,9 @@ extern void mm_page_add_range(uintn_t phys,size_t len);
 
 // kernel/mm/page_alloc.c: allocate 2^order contiguous pages, NULL on failure
 extern page*alloc_pages(unsigned order);
+
+// the same allocation with an explicit MM_ALLOC_* context
+extern page*alloc_pages_flags(unsigned order,uint32_t flags);
 
 // kernel/mm/page_alloc.c: release a block obtained from alloc_pages
 extern void free_pages(page*p,unsigned order);
@@ -98,6 +140,25 @@ extern size_t mm_page_free_count(void);
 
 // kernel/mm/page_alloc.c: how many pages the allocator manages in total
 extern size_t mm_page_total_count(void);
+
+#if defined(HAVE_mm_page_watermarks)
+// current min/low/high free-page reserves
+extern void mm_page_watermarks_get(struct mm_page_watermarks*out);
+
+// test whether a synthetic free count satisfies one watermark and order
+extern bool mm_page_watermark_ok(
+	size_t free,unsigned order,enum mm_watermark_level level,uint32_t flags
+);
+#endif
+
+#if defined(HAVE_mm_shrinker)
+// register a non-allocating reclaim callback; registrations are caller-owned
+extern int mm_shrinker_register(mm_shrinker*shrinker);
+extern void mm_shrinker_unregister(mm_shrinker*shrinker);
+
+// run bounded direct reclaim without holding the buddy lock
+extern size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags);
+#endif
 
 // kernel/mm/page_alloc.c: log every free list, for debugging
 extern void mm_page_dump(void);

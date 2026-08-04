@@ -194,6 +194,76 @@ static void test_pages(void){
 	check(after==before,"splitting and merging conserves pages");
 }
 
+struct reclaim_test_state{
+	page*held;
+	size_t scans;
+	bool nested_suppressed;
+};
+
+static size_t reclaim_test_count(void*private){
+	struct reclaim_test_state*s=private;
+	return s->held?1:0;
+}
+
+static size_t reclaim_test_scan(void*private,size_t target){
+	struct reclaim_test_state*s=private;
+	page*probe;
+	s->scans++;
+	/* This must return immediately instead of recursing into this callback. */
+	s->nested_suppressed=mm_direct_reclaim(1,MM_ALLOC_RECLAIM)==0;
+	/* Proves the callback is not running under the buddy lock. */
+	probe=alloc_pages_flags(0,MM_ALLOC_RESERVE);
+	if(probe)free_page(probe);
+	if(!target||!s->held)return 0;
+	free_page(s->held);
+	s->held=NULL;
+	return 1;
+}
+
+static void test_reclaim_watermarks(void){
+	struct mm_page_watermarks wm;
+	struct reclaim_test_state state={0};
+	mm_shrinker shrinker={
+		.name="selftest",
+		.count=reclaim_test_count,
+		.scan=reclaim_test_scan,
+		.private=&state,
+	};
+	size_t before,after,reclaimed;
+	mm_page_watermarks_get(&wm);
+	check(wm.min>0&&wm.min<wm.low&&wm.low<wm.high,
+		"page watermarks are ordered");
+	check(mm_page_watermark_ok(wm.low+1,0,MM_WMARK_LOW,0),
+		"low watermark accepts one allocatable page above it");
+	check(!mm_page_watermark_ok(wm.low,0,MM_WMARK_LOW,0),
+		"low watermark preserves its reserve");
+	check(mm_page_watermark_ok(1,0,MM_WMARK_HIGH,MM_ALLOC_RESERVE),
+		"reserve allocation bypasses watermarks");
+	check(!mm_page_watermark_ok(0,0,MM_WMARK_MIN,MM_ALLOC_RESERVE),
+		"reserve allocation still needs a real page");
+	check(mm_shrinker_register(NULL)==EINVAL,
+		"a null shrinker is rejected");
+	check(mm_shrinker_register(&shrinker)==0,
+		"a shrinker registers");
+	check(mm_shrinker_register(&shrinker)==EALREADY,
+		"a shrinker cannot register twice");
+	state.held=alloc_pages_flags(0,MM_ALLOC_RESERVE);
+	if(!state.held){
+		check(false,"hold a page for reclaim");
+		mm_shrinker_unregister(&shrinker);
+		return;
+	}
+	before=mm_page_free_count();
+	reclaimed=mm_direct_reclaim(1,MM_ALLOC_RECLAIM);
+	after=mm_page_free_count();
+	check(reclaimed==1&&after==before+1,
+		"direct reclaim returns a page to the buddy allocator");
+	check(state.scans==1,"direct reclaim invokes the registered callback");
+	check(state.nested_suppressed,"nested direct reclaim is suppressed");
+	mm_shrinker_unregister(&shrinker);
+	check(!shrinker.registered,"a shrinker unregisters");
+}
+
 static void test_buddy_merge(void){
 	page*a,*b,*big;
 	size_t after,before=mm_page_free_count();
@@ -1119,6 +1189,7 @@ void mm_self_test(void){
 	test_log_ring();
 	test_usage();
 	test_pages();
+	test_reclaim_watermarks();
 	test_buddy_merge();
 	test_slab();
 	test_page_align();

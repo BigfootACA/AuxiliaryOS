@@ -59,6 +59,31 @@ static size_t total_pages_count=0;
 static spinlock page_lock=spinlock_initiator;
 
 /*
+ * Keep a small minimum reserve for allocator and teardown progress.  The
+ * default is derived from managed RAM, while min_free_pages= overrides it for
+ * debugging and constrained systems.  Watermarks are updated whenever a new
+ * physical range is added because firmware may describe several banks.
+ */
+static struct mm_page_watermarks page_watermarks={0};
+static uint64_t min_free_pages=0;
+
+REGISTER_EARLY_CMDLINE(min_free_pages){
+	.key="min_free_pages=",
+	.type=cmd_cb_unsigned,
+	.target.ptr=&min_free_pages,
+	.val_len=sizeof(min_free_pages),
+	.min.uint64=0,
+	.max.uint64=UINT64_MAX,
+};
+
+/* Shrinkers are static subsystem objects and may not disappear while active. */
+#define MM_SHRINKER_SNAPSHOT_MAX 32
+#define MM_RECLAIM_PASSES 2
+static list*shrinkers=NULL;
+static spinlock shrinker_lock=spinlock_initiator;
+static spinlock reclaim_lock=spinlock_initiator;
+
+/*
  * Guards page->refcount only.
  *
  * A copy-on-write page is shared between address spaces that have different
@@ -96,11 +121,122 @@ int page_ref_read(page*p){
 }
 
 size_t mm_page_free_count(void){
-	return free_pages_count;
+	size_t n;
+	spinlock_lock(&page_lock);
+	n=free_pages_count;
+	spinlock_unlock(&page_lock);
+	return n;
 }
 
 size_t mm_page_total_count(void){
-	return total_pages_count;
+	size_t n;
+	spinlock_lock(&page_lock);
+	n=total_pages_count;
+	spinlock_unlock(&page_lock);
+	return n;
+}
+
+static void update_watermarks_locked(void){
+	size_t min;
+	if(unlikely(total_pages_count==0)){
+		memzero(&page_watermarks,sizeof(page_watermarks));
+		return;
+	}
+	if(min_free_pages)min=(size_t)MIN(min_free_pages,(uint64_t)SIZE_MAX);
+	else min=MAX((size_t)16,total_pages_count/256);
+	/* Never reserve more than one quarter of a very small machine. */
+	min=MIN(min,MAX((size_t)1,total_pages_count/4));
+	page_watermarks.min=min;
+	page_watermarks.low=MIN(total_pages_count,min+MAX((size_t)1,min/2));
+	page_watermarks.high=MIN(total_pages_count,min+MAX((size_t)2,min));
+}
+
+void mm_page_watermarks_get(struct mm_page_watermarks*out){
+	if(unlikely(!out))return;
+	spinlock_lock(&page_lock);
+	*out=page_watermarks;
+	spinlock_unlock(&page_lock);
+}
+
+bool mm_page_watermark_ok(
+	size_t free,unsigned order,enum mm_watermark_level level,uint32_t flags
+){
+	size_t need,mark;
+	struct mm_page_watermarks wm;
+	if(unlikely(order>=MAX_ORDER))return false;
+	need=UL(1)<<order;
+	if(has_bit(flags,MM_ALLOC_RESERVE))return free>=need;
+	mm_page_watermarks_get(&wm);
+	switch(level){
+		case MM_WMARK_MIN:mark=wm.min;break;
+		case MM_WMARK_LOW:mark=wm.low;break;
+		case MM_WMARK_HIGH:mark=wm.high;break;
+		default:return false;
+	}
+	return free>=need&&free-need>=mark;
+}
+
+int mm_shrinker_register(mm_shrinker*s){
+	list*l;
+	if(unlikely(!s||!s->name||!s->name[0]||!s->scan))RET(EINVAL);
+	spinlock_lock(&shrinker_lock);
+	if(unlikely(s->registered)){
+		spinlock_unlock(&shrinker_lock);
+		RET(EALREADY);
+	}
+	if((l=list_first(shrinkers)))do{
+		container_val(cur,l,mm_shrinker,node);
+		if(cur==s){
+			spinlock_unlock(&shrinker_lock);
+			RET(EALREADY);
+		}
+	}while((l=list_next(l)));
+	s->node.prev=s->node.next=NULL;
+	list_obj_add(&shrinkers,&s->node);
+	s->registered=true;
+	spinlock_unlock(&shrinker_lock);
+	return 0;
+}
+
+void mm_shrinker_unregister(mm_shrinker*s){
+	if(unlikely(!s))return;
+	spinlock_lock(&shrinker_lock);
+	if(s->registered){
+		list_obj_strip(&shrinkers,&s->node);
+		s->registered=false;
+	}
+	spinlock_unlock(&shrinker_lock);
+}
+
+size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
+	mm_shrinker*snap[MM_SHRINKER_SNAPSHOT_MAX];
+	size_t i,n=0,pass,before,after,goal,available;
+	list*l;
+	(void)alloc_flags;
+	if(unlikely(target==0))return 0;
+	/* A shrinker allocation may fail, but it must not recursively reclaim. */
+	if(spinlock_trylock(&reclaim_lock)!=0)return 0;
+	spinlock_lock(&shrinker_lock);
+	if((l=list_first(shrinkers)))do{
+		container_val(s,l,mm_shrinker,node);
+		if(s->registered&&n<ARRAYLEN(snap))snap[n++]=s;
+	}while((l=list_next(l)));
+	spinlock_unlock(&shrinker_lock);
+	before=mm_page_free_count();
+	for(pass=0;pass<MM_RECLAIM_PASSES;pass++){
+		for(i=0;i<n;i++){
+			after=mm_page_free_count();
+			if(after>=before&&after-before>=target)goto done;
+			goal=target-(after>=before?after-before:0);
+			available=snap[i]->count?snap[i]->count(snap[i]->private):goal;
+			if(!available)continue;
+			snap[i]->scan(snap[i]->private,MIN(goal,available));
+		}
+	}
+	done:
+	after=mm_page_free_count();
+	spinlock_unlock(&reclaim_lock);
+	return after>before?after-before:0;
 }
 
 /*
@@ -286,6 +422,7 @@ void mm_page_add_range(uintn_t phys,size_t len){
 		added+=UL(1)<<order;
 		pfn+=UL(1)<<order;
 	}
+	update_watermarks_locked();
 	spinlock_unlock(&page_lock);
 	log_verbose(
 		"added %"FMT_S" pages at 0x%"FMT_HN" - 0x%"FMT_HN,
@@ -293,19 +430,28 @@ void mm_page_add_range(uintn_t phys,size_t len){
 	);
 }
 
-page*alloc_pages(unsigned order){
+static page*alloc_pages_locked(
+	unsigned order,enum mm_watermark_level level,uint32_t flags
+){
 	unsigned cur;
 	page*p,*half;
 	list*l;
 	struct page_fault_report report={0};
 	bool bad=false;
-	if(unlikely(order>=MAX_ORDER))EPRET(EINVAL);
-	spinlock_lock(&page_lock);
+	size_t need=UL(1)<<order,mark;
+	if(!has_bit(flags,MM_ALLOC_RESERVE)){
+		switch(level){
+			case MM_WMARK_MIN:mark=page_watermarks.min;break;
+			case MM_WMARK_LOW:mark=page_watermarks.low;break;
+			case MM_WMARK_HIGH:mark=page_watermarks.high;break;
+			default:return NULL;
+		}
+		if(free_pages_count<need||free_pages_count-need<mark)return NULL;
+	}else if(free_pages_count<need)return NULL;
 	// find the smallest free block that can satisfy the request
 	for(cur=order;cur<MAX_ORDER;cur++)
 		if((l=free_area[cur].head))goto found;
-	spinlock_unlock(&page_lock);
-	EPRET(ENOMEM);
+	return NULL;
 	found:
 	p=container_of(l,page,node);
 	/*
@@ -351,8 +497,36 @@ page*alloc_pages(unsigned order){
 	p->inuse=0;
 	p->objects=0;
 	free_pages_count-=UL(1)<<order;
-	spinlock_unlock(&page_lock);
 	return p;
+}
+
+page*alloc_pages_flags(unsigned order,uint32_t flags){
+	page*p;
+	size_t free,target,need;
+	struct mm_page_watermarks wm;
+	if(unlikely(order>=MAX_ORDER))EPRET(EINVAL);
+	need=UL(1)<<order;
+	/* Above low, allocation is the one-lock fast path. */
+	spinlock_lock(&page_lock);
+	p=alloc_pages_locked(order,MM_WMARK_LOW,flags);
+	spinlock_unlock(&page_lock);
+	if(likely(p))return p;
+	if(has_bit(flags,MM_ALLOC_RECLAIM)){
+		mm_page_watermarks_get(&wm);
+		free=mm_page_free_count();
+		target=free<wm.high+need?wm.high+need-free:need;
+		mm_direct_reclaim(target,flags);
+	}
+	/* Reclaim was attempted once; preserve only the hard minimum now. */
+	spinlock_lock(&page_lock);
+	p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
+	spinlock_unlock(&page_lock);
+	if(likely(p))return p;
+	EPRET(ENOMEM);
+}
+
+page*alloc_pages(unsigned order){
+	return alloc_pages_flags(order,MM_ALLOC_DEFAULT);
 }
 
 void free_pages(page*p,unsigned order){
