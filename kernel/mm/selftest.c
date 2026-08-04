@@ -272,6 +272,8 @@ static void test_oom_selection(void){
 	mm_struct*ma=NULL,*mb=NULL,*mc=NULL;
 	pid_t saved_pid;
 	int adj;
+	uint64_t events=oom_event_count();
+	check(oom_event_count()==events,"OOM event accounting is stable without an event");
 	if(!(a=task_new())||!(b=task_new())||!(c=task_new())||
 	   !(ma=mm_new())||!(mb=mm_new())||!(mc=mm_new())){
 		check(false,"create synthetic OOM candidates");

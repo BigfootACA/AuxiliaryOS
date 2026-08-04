@@ -16,6 +16,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<string.h>
 #include<list.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
@@ -28,9 +29,25 @@
 #include<kernel/page.h>
 #include<kernel/signal.h>
 #include<kernel/oom.h>
+#include<platform.h>
 
 #define OOM_TASK_SNAPSHOT_MAX 128
 #define OOM_RELEASE_WAIT_MS 100
+#define OOM_CONTENDER_WAIT_MS 125
+
+static spinlock oom_event_lock=spinlock_initiator;
+static bool oom_event_active=false;
+static task*oom_event_owner=NULL;
+static task*oom_event_victim=NULL;
+static uint64_t oom_events=0;
+
+uint64_t oom_event_count(void){
+	uint64_t n;
+	spinlock_lock(&oom_event_lock);
+	n=oom_events;
+	spinlock_unlock(&oom_event_lock);
+	return n;
+}
 
 bool oom_task_eligible(task*t,task*requester){
 	int adj;
@@ -129,37 +146,116 @@ static bool oom_mm_release_pending(task*t){
 	return pending;
 }
 
+enum oom_begin_result{
+	OOM_BEGIN_OWNER,
+	OOM_BEGIN_RECURSIVE,
+	OOM_BEGIN_CONTENDER,
+};
+
+static enum oom_begin_result oom_begin_event(task*requester,uint64_t*event){
+	enum oom_begin_result result;
+	spinlock_lock(&oom_event_lock);
+	if(!oom_event_active){
+		oom_event_active=true;
+		oom_event_owner=requester;
+		*event=++oom_events;
+		result=OOM_BEGIN_OWNER;
+	}else if(oom_event_owner==requester||oom_event_victim==requester)
+		result=OOM_BEGIN_RECURSIVE;
+	else result=OOM_BEGIN_CONTENDER;
+	spinlock_unlock(&oom_event_lock);
+	return result;
+}
+
+static bool oom_wait_for_event(void){
+	uint64_t deadline=timer_read_milliseconds()+OOM_CONTENDER_WAIT_MS;
+	bool active;
+	for(;;){
+		spinlock_lock(&oom_event_lock);
+		active=oom_event_active;
+		spinlock_unlock(&oom_event_lock);
+		if(!active)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+}
+
+static void oom_end_event(void){
+	spinlock_lock(&oom_event_lock);
+	oom_event_owner=NULL;
+	oom_event_victim=NULL;
+	oom_event_active=false;
+	spinlock_unlock(&oom_event_lock);
+	cpu_send();
+}
+
 bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	task*victim,*requester=task_current();
-	uint64_t deadline;
-	size_t before,after;
-	bool self;
-	int r;
-	(void)order;
+	uint64_t deadline,event=0,score=0;
+	size_t before,after,total,mapped=0;
+	bool self=false,released=false,marked=false;
+	int r=0,adj=0;
+	pid_t pid=-1;
+	char name[64]="(none)";
+	const char*outcome="no-victim";
+	enum oom_begin_result begin;
 	if(unlikely(!has_bit(alloc_flags,MM_ALLOC_OOM)))return false;
 	if(unlikely(!sched_is_enabled()||!requester))return false;
 	before=mm_page_free_count();
-	if(unlikely(!(victim=oom_select_victim(requester))))return false;
+	begin=oom_begin_event(requester,&event);
+	if(begin==OOM_BEGIN_RECURSIVE)return false;
+	if(begin==OOM_BEGIN_CONTENDER)return oom_wait_for_event();
+	total=mm_page_total_count();
+	if(unlikely(!(victim=oom_select_victim(requester))))goto report;
+	pid=victim->pid;
+	strlcpy(name,victim->name?:"(unnamed)",sizeof(name));
+	if(victim->mm)mapped=victim->mm->mapped_pages;
+	score=oom_task_score(victim,total);
+	task_get_oom_score_adj(victim,&adj);
 	/* The reference returned by selection keeps task and mm fields readable. */
 	if(unlikely(!oom_mark_victim(victim))){
-		task_put(victim);
-		return false;
+		outcome="stale-victim";
+		goto put;
 	}
+	marked=true;
+	spinlock_lock(&oom_event_lock);
+	oom_event_victim=victim;
+	spinlock_unlock(&oom_event_lock);
 	r=signal_send(victim,SIGKILL,SI_KERNEL,0);
 	if(unlikely(r!=0)){
 		oom_unmark_failed_victim(victim);
-		task_put(victim);
-		return false;
+		marked=false;
+		outcome="signal-failed";
+		goto put;
 	}
 	/* The allocating task can only act on its SIGKILL after this returns. */
-	if(victim!=requester){
+	self=victim==requester;
+	if(!self){
 		deadline=timer_read_milliseconds()+OOM_RELEASE_WAIT_MS;
 		while(oom_mm_release_pending(victim)&&
 		      timer_read_milliseconds()<deadline)
 			task_msleep(1);
+		released=!oom_mm_release_pending(victim);
 	}
-	after=mm_page_free_count();
-	self=victim==requester;
+	outcome=self?"self-kill":released?"released":"release-timeout";
+	put:
 	task_put(victim);
-	return after>before||self;
+	report:
+	after=mm_page_free_count();
+	/*
+	 * One record per event. Logging is intentionally after allocator/mm/task
+	 * locks are gone. If its own allocation fails, owner detection above
+	 * refuses recursion instead of starting another OOM event.
+	 */
+	log_warn(
+		"event %"FMT_U64" order %u flags 0x%08"FMT_H32
+		" free %"FMT_S"/%"FMT_S" -> %"FMT_S
+		" victim %"FMT_64" (%s) rss %"FMT_S
+		" score %"FMT_U64" adj %d: %s",
+		event,order,alloc_flags,before,total,after,
+		pid,name,mapped,score,adj,outcome
+	);
+	oom_end_event();
+	/* Owner and contenders each get at most one post-event allocation retry. */
+	return marked||after>before;
 }

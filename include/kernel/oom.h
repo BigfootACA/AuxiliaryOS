@@ -32,6 +32,10 @@ extern task*oom_select_victim(task*requester);
 #if defined(HAVE_bool)&&defined(HAVE_uint32_t)
 /* Kill one selected address space and wait boundedly for its pages to leave. */
 extern bool oom_handle_allocation(unsigned order,uint32_t alloc_flags);
+
+#if defined(HAVE_uint64_t)
+extern uint64_t oom_event_count(void);
+#endif
 #endif
 
 #ifdef __cplusplus

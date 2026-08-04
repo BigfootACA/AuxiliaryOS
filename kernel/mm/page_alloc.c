@@ -80,6 +80,8 @@ REGISTER_EARLY_CMDLINE(min_free_pages){
 /* Shrinkers are static subsystem objects and may not disappear while active. */
 #define MM_SHRINKER_SNAPSHOT_MAX 32
 #define MM_RECLAIM_PASSES 2
+#define MM_ALLOC_RECLAIM_RETRIES 1
+#define MM_ALLOC_OOM_RETRIES 1
 static list*shrinkers=NULL;
 static spinlock shrinker_lock=spinlock_initiator;
 static spinlock reclaim_lock=spinlock_initiator;
@@ -512,7 +514,7 @@ page*alloc_pages_flags(unsigned order,uint32_t flags){
 	p=alloc_pages_locked(order,MM_WMARK_LOW,flags);
 	spinlock_unlock(&page_lock);
 	if(likely(p))return p;
-	if(has_bit(flags,MM_ALLOC_RECLAIM)){
+	if(MM_ALLOC_RECLAIM_RETRIES&&has_bit(flags,MM_ALLOC_RECLAIM)){
 		mm_page_watermarks_get(&wm);
 		free=mm_page_free_count();
 		target=free<wm.high+need?wm.high+need-free:need;
@@ -524,7 +526,8 @@ page*alloc_pages_flags(unsigned order,uint32_t flags){
 	spinlock_unlock(&page_lock);
 	if(likely(p))return p;
 	/* One OOM victim, one bounded release wait, and one final retry. */
-	if(has_bit(flags,MM_ALLOC_OOM)&&oom_handle_allocation(order,flags)){
+	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)&&
+	   oom_handle_allocation(order,flags)){
 		spinlock_lock(&page_lock);
 		p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
 		spinlock_unlock(&page_lock);
