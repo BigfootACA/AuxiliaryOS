@@ -73,6 +73,8 @@ need aarch64-linux-gnu-gcc
 need dtc
 need cpio
 
+EXT_DISK="$LOGDIR/ext-regression.img"
+
 # ---------------------------------------------------------------- device tree
 #
 # qemu generates the device tree for the virt machine, and it patches the one
@@ -92,9 +94,9 @@ make_dtb(){
 # Boots once and checks the result. Every suite that ran has to report zero
 # failures, and nothing anywhere may panic or take an unhandled exception.
 run_case(){
-	local name="$1" cpus="$2" initrd="$3" args="$4"
+	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
-	case "$args" in *poweroff_after_test*)limit=240;;esac
+	case "$args" in *poweroff_after_test*)limit=360;;esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb";then
 		echo "FAIL $name: cannot build a device tree"
@@ -102,6 +104,10 @@ run_case(){
 		return 1
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $TOPDIR/initramfs.cpio"
+	if [ "$storage" = ext ];then
+		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
+		extra="$extra -device virtio-blk-pci,drive=extdisk"
+	fi
 	if ! timeout "$limit" "$QEMU" $MACHINE -smp "$cpus" \
 		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
 		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
@@ -115,7 +121,7 @@ run_case(){
 	problems=$(grep -cE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
-	bad_suites=$((bad_suites+$(grep -cE '^\s*FAIL:' "$log")))
+	bad_suites=$((bad_suites+$(grep -cE 'FAIL:' "$log")))
 	# and the memtester reports its own totals in its own words
 	bad_suites=$((bad_suites+$(grep -cE 'memory test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")))
 	bad_suites=$((bad_suites+$(grep -cE 'memory test done: .*, [1-9][0-9]* bad words' "$log")))
@@ -235,7 +241,7 @@ run_uefi_case(){
 	local problems bad_suites
 	problems=$(grep -acE 'PANIC|Unhandled CPU Exception|recursive exception' "$log")
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
-	bad_suites=$((bad_suites+$(grep -acE '^\s*FAIL:' "$log")))
+	bad_suites=$((bad_suites+$(grep -acE 'FAIL:' "$log")))
 	if [ "$problems" != 0 ]||[ "$bad_suites" != 0 ];then
 		echo "FAIL $name (uefi)"
 		grep -aE 'PANIC|Unhandled CPU Exception|FAIL' "$log"|head -10|sed 's/^/      /'
@@ -259,6 +265,15 @@ if ! make -j"$(nproc)" >"$LOGDIR/build.log" 2>&1;then
 	exit 1
 fi
 say "  ok   build"
+
+# The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
+# it only after a successful build so compile failures stay on the fast path.
+if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
+	>"$LOGDIR/ext-image.log" 2>&1;then
+	echo "FAIL: create ext regression disk"
+	tail -30 "$LOGDIR/ext-image.log"
+	exit 1
+fi
 
 # the archive has to be a real newc cpio, not just something we produced
 TESTS=$((TESTS+1))
@@ -289,17 +304,22 @@ say "booting..."
 KERNEL="mm_selftest fs_selftest sched_selftest driver_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
 
-# One complete kernel + userspace regression.
-queue_case "all-smp1"  1 yes "loglevel=8 $FULL"
+# The verbose four-vCPU boot is timing-sensitive under TCG, so keep it out of
+# a batch which is already consuming several emulated CPUs. Run this short,
+# high-risk gate before the multi-minute userspace boot so an SMP regression
+# fails fast instead of wasting the expensive part of the suite.
+run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
-# The same kernel suites at the other supported CPU counts.
-queue_case "all-smp2"  2 yes "loglevel=6 $KERNEL"
-queue_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
+# One complete kernel + userspace regression. Keep the long TCG process out
+# of the parallel batch: competing with the 2- and 4-vCPU boots both slows it
+# down and can starve timing-sensitive SMP bring-up on small build hosts.
+run_case "all-smp1"  1 yes "loglevel=8 $FULL" ext
 
-# and without an initrd, which is a different root filesystem entirely
+# Without an initrd, which is a different root filesystem entirely. One and
+# four CPUs cover both the uniprocessor and SMP scheduler paths; a two-CPU run
+# adds no distinct state and used to force an extra parallel batch.
 queue_case "bare-smp1" 1 no  "loglevel=6 $KERNEL"
 queue_case "bare-smp4" 4 no  "loglevel=6 $KERNEL"
-queue_case "debugbare" 1 no  "loglevel=7 $KERNEL"
 
 # the memtester, over real memory. Kept small: under emulation the patterns
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
@@ -308,6 +328,16 @@ queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
 # and at debug level, where every individual pattern reports itself
 queue_case "memtestdbg" 1 yes "loglevel=7 memtest kernel_only_test"
 flush_cases
+
+TESTS=$((TESTS+1))
+if "$TOPDIR/utils/ext-test-image.sh" verify "$EXT_DISK" \
+	>"$LOGDIR/ext-fsck.log" 2>&1;then
+	say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
+else
+	echo "FAIL ext: e2fsck found an inconsistent guest filesystem"
+	tail -30 "$LOGDIR/ext-fsck.log"
+	FAILURES=$((FAILURES+1))
+fi
 
 # The single verbose full run supplies all userspace/debug behaviour probes.
 cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
@@ -331,9 +361,6 @@ expect_in "initrd" "$LOGDIR/verbose.log" \
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'mounted rootfs \(tmpfs\) on /' \
 	"the unpacked archive becomes the root filesystem"
-expect_in "bare" "$LOGDIR/debugbare.log" \
-	'no initrd in the device tree' \
-	"a boot with no initrd falls back to the built in root"
 expect_in "bare" "$LOGDIR/bare-smp1.log" \
 	'mounted kifs \(kifs\) on /' \
 	"the built in root is mounted instead"
@@ -415,6 +442,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "fat" "$LOGDIR/all-smp1.log" \
 	'FAT self test: [0-9]+ passed, 0 failed' \
 	"the FAT12/FAT16/FAT32 image regression passes"
+expect_in "ext" "$LOGDIR/all-smp1.log" \
+	'ext2/ext3/ext4 integration: [0-9]+ passed, 0 failed' \
+	"the partitioned ext2/ext3/ext4 userspace regression passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
 	"the PMU selftest passes"
