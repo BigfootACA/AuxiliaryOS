@@ -60,6 +60,25 @@ fs_driver*fs_driver_lookup(const char*name){
 	return drv;
 }
 
+int fs_driver_snapshot(
+	fs_driver**out,size_t cap,size_t*written,size_t*total
+){
+	list*l;
+	size_t count=0,copied=0;
+	if(unlikely(!written||!total||(!out&&cap)))RET(EINVAL);
+	*written=0,*total=0;
+	spinlock_lock(&drv_lock);
+	if((l=list_first(fs_drivers)))do{
+		container_val(e,l,fs_driver_entry,list);
+		if(unlikely(!e->drv))continue;
+		if(copied<cap)out[copied++]=e->drv;
+		count++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&drv_lock);
+	*written=copied,*total=count;
+	return 0;
+}
+
 void fs_driver_dump(void){
 	list*l;
 	size_t cnt=0;

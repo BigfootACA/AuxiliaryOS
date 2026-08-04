@@ -1152,6 +1152,7 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		// the only way to learn the type is to open it, so do that
 		if(file_open(fo,&child,name,FILE_PATH|FILE_NOFOLLOW)==0){
 			d->d_type=file_dtype(child->type);
+			d->d_ino=child->ino;
 			file_unref(child),child=NULL;
 		}
 		memcpy(d->d_name,name,nlen);

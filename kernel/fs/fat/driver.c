@@ -255,7 +255,7 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 }
 
 #define FAT_DRIVER(_name) { \
-	.name=_name,.sign=0x4d44, \
+	.name=_name,.sign=0x4d44,.requires_device=true, \
 	.fs_mount=fat_super_mount, \
 	.fs_umount=fat_super_umount, \
 	.fs_sync=fat_sync_cb, \

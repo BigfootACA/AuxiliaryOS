@@ -30,8 +30,8 @@ int file_pread(file*fo,off_t off,void*buff,size_t to_read){
 		saved=fo->pos;
 		if(off<0)r=EINVAL;
 		else{
-			fo->pos=off;
-			r=drv->fs_read(fo,buff,to_read,&reads);
+			r=file_set_pos(fo,off);
+			if(r==0)r=drv->fs_read(fo,buff,to_read,&reads);
 			fo->pos=saved;
 		}
 		mutex_unlock(&fo->pos_lock);
@@ -63,8 +63,8 @@ int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 		saved=fo->pos;
 		if(off<0)r=EINVAL;
 		else{
-			fo->pos=off;
-			r=drv->fs_write(fo,buff,to_write,&writes);
+			r=file_set_pos(fo,off);
+			if(r==0)r=drv->fs_write(fo,buff,to_write,&writes);
 			fo->pos=saved;
 		}
 		mutex_unlock(&fo->pos_lock);

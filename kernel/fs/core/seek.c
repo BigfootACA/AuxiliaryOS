@@ -34,8 +34,10 @@ int file_set_pos(file*fo,off_t pos){
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(pos<0))RET(EINVAL);
 	if(fo->ops&&fo->ops->set_pos)return fo->ops->set_pos(fo,pos);
-	if((drv=file_driver(fo))&&drv->fs_set_pos)
-		return drv->fs_set_pos(fo,pos);
+	if((drv=file_driver(fo))){
+		if(drv->fs_set_pos)return drv->fs_set_pos(fo,pos);
+		if(drv->fs_check_pos)CHKRET(drv->fs_check_pos(fo,pos));
+	}
 	fo->pos=pos;
 	return 0;
 }

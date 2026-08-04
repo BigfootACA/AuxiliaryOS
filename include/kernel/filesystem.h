@@ -117,6 +117,8 @@ struct file_operations{
 struct fs_driver{
 	char name[FILE_NAME_MAX];
 	uint64_t sign;
+	/* Device-backed formats omit Linux's "nodev" /proc/filesystems prefix. */
+	bool requires_device;
 	/*
 	 * Turn `root` into this filesystem's root directory: attach whatever
 	 * per file state the driver needs and set its type and mode. Called
@@ -163,6 +165,8 @@ struct fs_driver{
 	// set the file length, growing with zeroes or discarding the tail
 	int(*fs_truncate)(file*fo,size_t size);
 	// optional, the core keeps a position in file.pos when these are absent
+	/* Validate a generic position without taking ownership of its storage. */
+	int(*fs_check_pos)(file*fo,off_t pos);
 	int(*fs_set_pos)(file*fo,off_t pos);
 	int(*fs_get_pos)(file*fo,off_t*pos);
 	int(*fs_get_size)(file*fo,size_t*size);
@@ -249,6 +253,11 @@ extern file*file_new(void);
 #if defined(HAVE_fs_driver)
 // kernel/fs/core/driver.c: make a filesystem driver available for mounting
 extern int fs_driver_register(fs_driver*drv);
+
+/* Snapshot registered filesystem types; registry entries never unregister. */
+extern int fs_driver_snapshot(
+	fs_driver**out,size_t cap,size_t*written,size_t*total
+);
 
 // kernel/fs/core/driver.c: find a registered driver by name
 extern fs_driver*fs_driver_lookup(const char*name);
@@ -391,6 +400,9 @@ extern int file_seek(file*fo,off_t off,int whence,off_t*pos);
 
 // kernel/fs/core/selftest.c: exercise the filesystem core
 extern void fs_self_test(void);
+
+// kernel/fs/procfs/procfs.c: mount the kernel proc filesystem at /proc
+extern int procfs_init(void);
 
 // kernel/fs/kifs/kifs.c: register the in kernel filesystem and mount the root
 extern int kifs_init(void);
