@@ -525,8 +525,9 @@ static void test_tmpfs(void){
 static void test_initramfs(void){
 	file*fo=NULL;
 	size_t n=0,size=0;
-	char buff[64];
-	static const char motd[]="kernel initramfs\n";
+	char buff[64],motd[64];
+	bool motd_valid;
+	static const char passwd[]="root::0:0:root:/:/bin/sh\n";
 	/*
 	 * These files only exist when an initrd was unpacked, so a bare boot
 	 * skips the whole group rather than reporting failures.
@@ -535,19 +536,30 @@ static void test_initramfs(void){
 		log_info("no initramfs on this boot, skipping");
 		return;
 	}
-	check(file_get_size(fo,&size)==0&&size==sizeof(motd)-1,"the unpacked size matches");
-	memzero(buff,sizeof(buff));
-	check(file_read(fo,buff,size,&n)==0&&n==size,"read an unpacked file");
-	check(memcmp(buff,motd,sizeof(motd)-1)==0,"its contents survived the archive");
+	motd_valid=file_get_size(fo,&size)==0&&size>0&&size<sizeof(motd);
+	check(motd_valid,
+		"the unpacked message has a valid size");
+	memzero(motd,sizeof(motd));
+	check(motd_valid&&file_read(fo,motd,size,&n)==0&&n==size,
+		"read an unpacked file");
+	if(!motd_valid)size=0;
 	file_unref(fo),fo=NULL;
 	// a nested path from the archive has to resolve
-	check(file_open(NULL,&fo,"/etc/passwd",FILE_READ)==0,"a second file in the same directory");
+	check(file_open(NULL,&fo,"/etc/passwd",FILE_READ)==0,
+		"a second file in the same directory");
+	if(fo){
+		memzero(buff,sizeof(buff));
+		check(file_read(fo,buff,sizeof(passwd)-1,&n)==0&&
+		   n==sizeof(passwd)-1&&memcmp(buff,passwd,sizeof(passwd)-1)==0,
+			"stable file contents survived the archive");
+	}
 	if(fo)file_unref(fo),fo=NULL;
 	// a symbolic link in the archive must survive extraction as a link
 	check(file_open(NULL,&fo,"/etc/motd.link",FILE_READ)==0,"follow an unpacked symbolic link");
 	if(fo){
 		memzero(buff,sizeof(buff));
-		check(file_read(fo,buff,sizeof(motd)-1,&n)==0&&memcmp(buff,motd,sizeof(motd)-1)==0,
+		check(size>0&&file_read(fo,buff,size,&n)==0&&n==size&&
+		   memcmp(buff,motd,size)==0,
 			"the unpacked symbolic link reaches its target");
 		file_unref(fo),fo=NULL;
 	}
