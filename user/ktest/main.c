@@ -23,7 +23,10 @@
 #include<getopt.h>
 #include<regex.h>
 #include<fnmatch.h>
+#include<unistd.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
 #include<linux/gpio.h>
@@ -54,8 +57,21 @@ extern char**environ;
 #define SYS_DUP3     24
 #define SYS_FCNTL    25
 #define SYS_IOCTL    29
+#if WORD_SIZE==4
+#define SYS_MKNODAT  324
+#define SYS_SYMLINKAT 331
+#define SYS_UMOUNT2   52
+#define SYS_MOUNT     21
+#define SYS_STATFS    266
+#define SYS_FSTATFS   267
+#else
 #define SYS_MKNODAT  33
 #define SYS_SYMLINKAT 36
+#define SYS_UMOUNT2   39
+#define SYS_MOUNT     40
+#define SYS_STATFS    43
+#define SYS_FSTATFS   44
+#endif
 #define SYS_FTRUNCATE 46
 #define SYS_OPENAT   56
 #define SYS_CLOSE    57
@@ -65,6 +81,13 @@ extern char**environ;
 #define SYS_READLINKAT 78
 #define SYS_NEWFSTATAT 79
 #define SYS_FSTAT    80
+#define SYS_STATMOUNT 457
+#define SYS_LISTMOUNT 458
+#if WORD_SIZE==4
+#define SYS_SYNC 36
+#else
+#define SYS_SYNC 81
+#endif
 
 // fcntl.h, with the values the aarch64 Linux ABI uses
 #define O_RDONLY    00000000
@@ -716,6 +739,513 @@ static void test_fd(void){
 		}
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	}else check(false,"reopen the test file read only");
+}
+
+static intn_t raw_statfs(const char*path,struct statfs*st){
+	#if WORD_SIZE==4
+	return syscall(SYS_STATFS,(uintn_t)path,sizeof(*st),(uintn_t)st,0,0,0);
+	#else
+	return syscall(SYS_STATFS,(uintn_t)path,(uintn_t)st,0,0,0,0);
+	#endif
+}
+
+static intn_t raw_fstatfs(int fd,struct statfs*st){
+	#if WORD_SIZE==4
+	return syscall(SYS_FSTATFS,(uintn_t)(intn_t)fd,sizeof(*st),(uintn_t)st,0,0,0);
+	#else
+	return syscall(SYS_FSTATFS,(uintn_t)(intn_t)fd,(uintn_t)st,0,0,0,0);
+	#endif
+}
+
+static bool statmount_string_is(
+	const struct statmount*st,size_t capacity,uint32_t offset,
+	const char*expected
+){
+	size_t strings,available;
+	const char*value;
+	if(!st||!expected||st->size<sizeof(*st)||st->size>capacity)return false;
+	strings=st->size-sizeof(*st);
+	if(offset>=strings)return false;
+	value=st->str+offset,available=strings-offset;
+	if(strnlen(value,available)>=available)return false;
+	return strcmp(value,expected)==0;
+}
+
+static void test_mount_statfs(void){
+	static const char target[]="/tmp/ktest-mount-abi";
+	struct stat before,mounted,first,second,after;
+	struct statfs by_path,by_fd;
+	struct mnt_id_req mount_req;
+	struct statmount*mount_info=NULL;
+	uint64_t mount_ids[32],reverse_ids[32],paged_ids[32];
+	struct{
+		struct mnt_id_req req;
+		uint64_t tail;
+	}extended_req;
+	char*long_name=NULL;
+	int fd=-1;
+	intn_t n,reverse_n,paged_n;
+	size_t i;
+	bool found=false;
+
+	if(mkdir(target,0755)!=0&&errno!=EEXIST){
+		check(false,"create the mount syscall test directory");
+		return;
+	}
+	if(stat(target,&before)!=0){
+		check(false,"stat the mount point before mounting");
+		return;
+	}
+	check(
+		syscall(SYS_MOUNT,0,1,(uintn_t)"tmpfs",0,0,0)==-EFAULT,
+		"mount rejects an invalid target pointer"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,1,0,0,0)==-EFAULT,
+		"mount rejects an invalid filesystem type pointer"
+	);
+	check(
+		syscall(SYS_MOUNT,1,(uintn_t)target,(uintn_t)"tmpfs",0,0,0)==-EFAULT,
+		"mount validates a non-null source string"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",1UL<<9,0,0)==-EINVAL,
+		"mount rejects unknown flag bits"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",MS_BIND,0,0)==-EOPNOTSUPP,
+		"mount reports a known unsupported mount operation"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",0,1,0)==-EFAULT,
+		"mount validates a filesystem options string"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"kifs",0,0,0)==-EOPNOTSUPP,
+		"mount refuses a known kernel-only filesystem"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"missingfs",0,0,0)==-ENODEV,
+		"mount reports an unknown filesystem"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",MS_SILENT,0,0)==0,
+		"mount creates a tmpfs with the Linux syscall number"
+	);
+	check(
+		stat(target,&mounted)==0&&mounted.st_dev!=before.st_dev&&mounted.st_ino!=0,
+		"stat distinguishes the mounted filesystem"
+	);
+	fd=open("/tmp/ktest-mount-abi/file",O_RDWR|O_CREAT|O_TRUNC,0644);
+	check(fd>=0,"create a file through the user-mounted tmpfs");
+	if(fd>=0){
+		check(write(fd,"mounted",7)==7,"write through the user-mounted tmpfs");
+		close(fd),fd=-1;
+	}
+	check(
+		stat("/tmp/ktest-mount-abi/file",&first)==0&&
+		stat("/tmp/ktest-mount-abi/file",&second)==0&&
+		first.st_dev==mounted.st_dev&&first.st_ino!=0&&first.st_ino==second.st_ino,
+		"stat returns a stable inode for repeated path lookup"
+	);
+	check(
+		raw_statfs(target,&by_path)==0&&by_path.f_type==0x01021994&&
+		by_path.f_bsize==4096&&by_path.f_blocks>=by_path.f_bfree&&
+		(by_path.f_flags&ST_VALID),
+		"statfs exposes Linux-compatible tmpfs statistics"
+	);
+	errno=0;
+	check(
+		statfs(target,&by_path)==0&&errno==0&&by_path.f_type==0x01021994,
+		"libc statfs translates syscall success"
+	);
+	#if WORD_SIZE==4
+	check(
+		syscall(
+			SYS_STATFS,(uintn_t)target,sizeof(struct statfs)-1,
+			(uintn_t)&by_path,0,0,0
+		)==-EINVAL,
+		"ARM statfs64 validates the userspace structure size"
+	);
+	check(
+		syscall(
+			SYS_STATFS,(uintn_t)target,sizeof(struct statfs)+4,
+			(uintn_t)&by_path,0,0,0
+		)==0,
+		"ARM statfs64 accepts Linux's historical 88-byte size"
+	);
+	#endif
+	fd=open(target,O_RDONLY|O_DIRECTORY);
+	check(fd>=0,"open the mount point for fstatfs");
+	if(fd>=0){
+		check(
+			raw_fstatfs(fd,&by_fd)==0&&by_fd.f_type==by_path.f_type&&
+			by_fd.f_fsid.__val[0]==by_path.f_fsid.__val[0]&&
+			by_fd.f_fsid.__val[1]==by_path.f_fsid.__val[1],
+			"fstatfs agrees with statfs"
+		);
+		#if WORD_SIZE==4
+		check(
+			syscall(
+				SYS_FSTATFS,(uintn_t)(intn_t)fd,sizeof(struct statfs)+4,
+				(uintn_t)&by_fd,0,0,0
+			)==0,
+			"ARM fstatfs64 accepts Linux's historical 88-byte size"
+		);
+		#endif
+		errno=0;
+		check(
+			fstatfs(fd,&by_fd)==0&&errno==0&&by_fd.f_type==by_path.f_type,
+			"libc fstatfs translates syscall success"
+		);
+		close(fd),fd=-1;
+	}
+	check(raw_fstatfs(-1,&by_fd)==-EBADF,"fstatfs rejects an invalid descriptor");
+	check(syscall(SYS_SYNC,0,0,0,0,0,0)==0,"sync uses the native Linux syscall number");
+	check(raw_statfs((const char*)1,&by_path)==-EFAULT,"statfs rejects an invalid path");
+	check(raw_statfs(target,(struct statfs*)1)==-EFAULT,"statfs rejects an invalid result pointer");
+	long_name=malloc(1025);
+	if(long_name){
+		memset(long_name,'a',1024),long_name[1024]=0;
+		check(
+			syscall(SYS_MOUNT,0,(uintn_t)long_name,(uintn_t)"tmpfs",0,0,0)==
+				-ENAMETOOLONG,
+			"mount preserves ENAMETOOLONG from userspace string copying"
+		);
+		check(
+			raw_statfs(long_name,&by_path)==-ENAMETOOLONG,
+			"statfs preserves ENAMETOOLONG from userspace string copying"
+		);
+		check(
+			syscall(SYS_UMOUNT2,(uintn_t)long_name,0,0,0,0,0)==-ENAMETOOLONG,
+			"umount2 preserves ENAMETOOLONG from userspace string copying"
+		);
+		free(long_name),long_name=NULL;
+	}else check(false,"allocate an overlong path regression buffer");
+	memzero(&mount_req,sizeof(mount_req));
+	mount_req.size=MNT_ID_REQ_SIZE_VER1;
+	mount_req.mnt_id=LSMT_ROOT;
+	errno=0;
+	n=listmount(&mount_req,mount_ids,ARRAYLEN(mount_ids),0);
+	check(n>0&&errno==0,"libc listmount enumerates Linux mount IDs");
+	if(n>0)mount_info=calloc(1,4096);
+	for(i=0;mount_info&&i<(size_t)n;i++){
+		memzero(mount_info,4096);
+		mount_req.mnt_id=mount_ids[i];
+		mount_req.param=STATMOUNT_SB_BASIC|STATMOUNT_MNT_BASIC|
+			STATMOUNT_MNT_ROOT|STATMOUNT_MNT_POINT|STATMOUNT_FS_TYPE|
+			STATMOUNT_SB_SOURCE|STATMOUNT_SUPPORTED_MASK;
+		errno=0;
+		if(statmount(&mount_req,mount_info,4096,0)!=0)continue;
+		if(mount_info->size<sizeof(*mount_info)||mount_info->size>4096||
+		   !(mount_info->mask&STATMOUNT_MNT_POINT)||
+		   !statmount_string_is(mount_info,4096,mount_info->mnt_point,target))
+			continue;
+		found=errno==0&&
+			mount_info->mnt_id==mount_ids[i]&&
+			makedev(mount_info->sb_dev_major,mount_info->sb_dev_minor)==mounted.st_dev&&
+			mount_info->sb_magic==0x01021994&&
+			statmount_string_is(mount_info,4096,mount_info->mnt_root,"/")&&
+			statmount_string_is(mount_info,4096,mount_info->fs_type,"tmpfs")&&
+			statmount_string_is(mount_info,4096,mount_info->sb_source,"tmpfs")&&
+			(mount_info->supported_mask&STATMOUNT_MNT_POINT);
+		break;
+	}
+	check(found,"Linux listmount/statmount describe the mounted tmpfs");
+	mount_req.mnt_id=LSMT_ROOT;
+	mount_req.param=0;
+	reverse_n=syscall(
+		SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)reverse_ids,
+		ARRAYLEN(reverse_ids),LISTMOUNT_REVERSE,0,0
+	);
+	check(reverse_n==n&&n>0,"listmount reverse enumeration returns the same mounts");
+	if(reverse_n==n&&n>0){
+		bool reversed=true;
+		for(i=0;i<(size_t)n;i++)
+			if(reverse_ids[i]!=mount_ids[(size_t)n-i-1])reversed=false;
+		check(reversed,"listmount reverse enumeration reverses mount order");
+	}
+	if(n>1){
+		mount_req.mnt_id=LSMT_ROOT;
+		mount_req.param=mount_ids[0];
+		paged_n=syscall(
+			SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)paged_ids,
+			ARRAYLEN(paged_ids),0,0,0
+		);
+		check(
+			paged_n==n-1&&paged_ids[0]==mount_ids[1],
+			"listmount resumes after a last-mount-ID pagination cursor"
+		);
+	}
+	mount_req.mnt_id=LSMT_ROOT;
+	mount_req.param=0;
+	mount_req.size=MNT_ID_REQ_SIZE_VER0;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)paged_ids,
+			ARRAYLEN(paged_ids),0,0,0)==n,
+		"listmount accepts the 24-byte version-zero request"
+	);
+	memzero(&extended_req,sizeof(extended_req));
+	extended_req.req.size=sizeof(extended_req);
+	extended_req.req.mnt_id=LSMT_ROOT;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&extended_req,(uintn_t)paged_ids,
+			ARRAYLEN(paged_ids),0,0,0)==n,
+		"listmount accepts a zero extension tail"
+	);
+	extended_req.tail=1;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&extended_req,(uintn_t)paged_ids,
+			ARRAYLEN(paged_ids),0,0,0)==-E2BIG,
+		"listmount rejects a nonzero extension tail"
+	);
+	mount_req.size=MNT_ID_REQ_SIZE_VER1;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,1,1,0,0,0)==-EFAULT,
+		"listmount rejects an invalid result pointer"
+	);
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)mount_ids,
+			ARRAYLEN(mount_ids),2,0,0)==-EINVAL,
+		"listmount rejects unknown flags"
+	);
+	mount_req.size=MNT_ID_REQ_SIZE_VER0-1;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)mount_ids,
+			ARRAYLEN(mount_ids),0,0,0)==-EINVAL,
+		"listmount validates mnt_id_req size"
+	);
+	mount_req.size=MNT_ID_REQ_SIZE_VER1;
+	mount_req.mnt_ns_fd=1;
+	mount_req.mnt_ns_id=1;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)mount_ids,
+			ARRAYLEN(mount_ids),0,0,0)==-EINVAL,
+		"listmount rejects mutually exclusive namespace selectors"
+	);
+	mount_req.mnt_ns_fd=0;
+	check(
+		syscall(SYS_LISTMOUNT,(uintn_t)&mount_req,(uintn_t)mount_ids,
+			ARRAYLEN(mount_ids),0,0,0)==-EOPNOTSUPP,
+		"listmount explicitly reports unsupported namespace selection"
+	);
+	mount_req.mnt_ns_id=0;
+	if(mount_info&&n>0){
+		mount_req.mnt_id=mount_ids[0];
+		mount_req.param=STATMOUNT_MNT_POINT;
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				sizeof(*mount_info),0,0,0)==-EOVERFLOW,
+			"statmount reports a string buffer which is too small"
+		);
+		mount_req.param=STATMOUNT_FS_SUBTYPE;
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				sizeof(*mount_info),0,0,0)==-EOVERFLOW,
+			"statmount reserves string storage for an unsupported string field"
+		);
+		memzero(mount_info,4096);
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				sizeof(*mount_info)+1,0,0,0)==0&&
+			mount_info->size==sizeof(*mount_info)+1&&
+			!(mount_info->mask&STATMOUNT_FS_SUBTYPE),
+			"statmount returns the reserved empty string at 513 bytes"
+		);
+		mount_req.param=STATMOUNT_MNT_OPTS;
+		memzero(mount_info,4096);
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				sizeof(*mount_info)+1,0,0,0)==0&&
+			mount_info->size==sizeof(*mount_info)+1&&
+			!(mount_info->mask&STATMOUNT_MNT_OPTS),
+			"statmount preserves the empty mount-options string semantics"
+		);
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				4096,STATMOUNT_BY_FD,0,0)==-EINVAL,
+			"statmount validates the by-fd request fields"
+		);
+		mount_req.mnt_id=0;
+		check(
+			syscall(SYS_STATMOUNT,(uintn_t)&mount_req,(uintn_t)mount_info,
+				4096,STATMOUNT_BY_FD,0,0)==-EOPNOTSUPP,
+			"statmount explicitly reports unsupported by-fd lookup"
+		);
+	}
+	free(mount_info);
+	check(
+		syscall(SYS_UMOUNT2,(uintn_t)target,MNT_DETACH,0,0,0,0)==-EOPNOTSUPP,
+		"umount2 reports a known unsupported detach"
+	);
+	check(
+		syscall(SYS_UMOUNT2,(uintn_t)target,16,0,0,0,0)==-EINVAL,
+		"umount2 rejects unknown flag bits"
+	);
+	check(
+		syscall(SYS_MOUNT,0,(uintn_t)target,(uintn_t)"tmpfs",0,0,0)==-EBUSY,
+		"mount refuses a second filesystem on the same target"
+	);
+	fd=open("/tmp/ktest-mount-abi/file",O_RDONLY);
+	check(fd>=0,"keep a mounted file open for the busy unmount test");
+	if(fd>=0){
+		check(
+			syscall(SYS_UMOUNT2,(uintn_t)target,0,0,0,0,0)==-EBUSY,
+			"ordinary umount refuses a mounted filesystem with an open file"
+		);
+		close(fd),fd=-1;
+	}
+	check(
+		syscall(SYS_UMOUNT2,(uintn_t)target,0,0,0,0,0)==0,
+		"umount2 detaches the user-mounted tmpfs"
+	);
+	check(
+		stat(target,&after)==0&&after.st_dev==before.st_dev&&after.st_ino==before.st_ino,
+		"unmount reveals the original mount-point identity"
+	);
+	check(
+		syscall(SYS_UMOUNT2,(uintn_t)target,0,0,0,0,0)==-EINVAL,
+		"umount2 reports a path which is not a mount point"
+	);
+	errno=0;
+	check(mount(NULL,target,"tmpfs",0,NULL)==0&&errno==0,"libc mount translates syscall success");
+	errno=0;
+	check(umount(target)==0&&errno==0,"libc umount uses umount2 with zero flags");
+	errno=0;
+	check(
+		mount(NULL,target,"tmpfs",MS_RDONLY|MS_NOSYMFOLLOW,NULL)==0&&errno==0,
+		"libc mount accepts enforced Linux mount flags"
+	);
+	errno=0;
+	fd=open("/tmp/ktest-mount-abi/readonly",O_RDWR|O_CREAT,0644);
+	check(fd<0&&errno==EROFS,"a read-only mount refuses file creation");
+	if(fd>=0)close(fd);
+	check(
+		statfs(target,&by_path)==0&&(by_path.f_flags&ST_RDONLY),
+		"statfs exposes a read-only mount flag"
+	);
+	check(umount(target)==0,"unmount the read-only tmpfs");
+	errno=0;
+	check(
+		mount(NULL,target,"tmpfs",MS_SYNCHRONOUS,NULL)==-1&&errno==EOPNOTSUPP,
+		"mount rejects a policy which the VFS cannot enforce"
+	);
+	errno=0;
+	check(
+		mount(NULL,target,"tmpfs",0,"mode=0755")==-1&&errno==EOPNOTSUPP,
+		"mount rejects filesystem options which no driver parses"
+	);
+	errno=0;
+	check(
+		umount2(target,MNT_FORCE)==-1&&errno==EOPNOTSUPP,
+		"libc umount2 translates an unsupported flag into errno"
+	);
+	check(
+		syscall(SYS_UMOUNT2,1,0,0,0,0,0)==-EFAULT,
+		"umount2 rejects an invalid target pointer"
+	);
+	rmdir(target);
+}
+
+static void test_ext_filesystems(void){
+	static const char*const types[]={"ext2","ext3","ext4"};
+	static const char fixture[]="persistent ext filesystem fixture\n";
+	struct stat device,st;
+	struct statfs fsinfo;
+	char source[32],target[64],work[96],from[128],to[128],link[96];
+	char buffer[64];
+	int before_passed=passed,before_failed=failed;
+	int fd;
+
+	/* Ordinary boots do not carry the mutable regression disk. */
+	if(stat("/dev/vda1",&device)!=0){
+		printf("  skip: no ext regression disk on this boot\n");
+		return;
+	}
+	for(size_t index=0;index<ARRAYLEN(types);index++){
+		snprintf(source,sizeof(source),"/dev/vda%u",(unsigned)index+1);
+		snprintf(target,sizeof(target),"/tmp/ktest-%s",types[index]);
+		snprintf(work,sizeof(work),"%s/work",target);
+		snprintf(from,sizeof(from),"%s/sparse",work);
+		snprintf(to,sizeof(to),"%s/renamed",work);
+		snprintf(link,sizeof(link),"%s/fixture-link",target);
+
+		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
+		if(mount(source,target,types[index],0,NULL)!=0){
+			check(false,"mount an ext2/ext3/ext4 partition");
+			continue;
+		}
+		check(statfs(target,&fsinfo)==0&&fsinfo.f_type==0xef53&&
+			fsinfo.f_blocks>=fsinfo.f_bfree&&fsinfo.f_files>=fsinfo.f_ffree,
+			"ext statfs reports superblock allocation counts");
+
+		snprintf(from,sizeof(from),"%s/fixture.txt",target);
+		fd=open(from,O_RDONLY);
+		memset(buffer,0,sizeof(buffer));
+		check(fd>=0&&read(fd,buffer,sizeof(buffer)-1)==(ssize_t)sizeof(fixture)-1&&
+			!memcmp(buffer,fixture,sizeof(fixture)-1),
+			"read the host-created ext fixture");
+		if(fd>=0)close(fd);
+
+		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
+		memset(buffer,0,sizeof(buffer));
+		check(readlink(link,buffer,sizeof(buffer))==11&&!memcmp(buffer,"fixture.txt",11),
+			"read an ext symbolic link");
+
+		check(mkdir(work,0755)==0,"create an ext directory");
+		snprintf(from,sizeof(from),"%s/sparse",work);
+		fd=open(from,O_RDWR|O_CREAT|O_TRUNC,0644);
+		check(fd>=0,"create an ext regular file");
+		if(fd>=0){
+			check(write(fd,"begin",5)==5,"write the first ext file block");
+			check(lseek(fd,8192,SEEK_SET)==8192,"seek across an ext sparse hole");
+			check(write(fd,"end",3)==3,"write beyond an ext sparse hole");
+			check(lseek(fd,5,SEEK_SET)==5,"seek into the ext sparse hole");
+			memset(buffer,0xa5,16);
+			check(read(fd,buffer,16)==16,"read an ext sparse hole");
+			{
+				bool zero=true;
+				for(size_t i=0;i<16;i++)if(buffer[i])zero=false;
+				check(zero,"an ext sparse hole reads as zeroes");
+			}
+			check(ftruncate(fd,4098)==0,"truncate an ext file");
+			close(fd);
+		}
+		check(stat(from,&st)==0&&st.st_size==4098,"persist the truncated ext size");
+		snprintf(to,sizeof(to),"%s/renamed",work);
+		check(rename(from,to)==0,"rename an ext directory entry");
+		if(umount(target)!=0){
+			check(false,"cleanly unmount an ext partition before remount");
+			continue;
+		}
+		if(mount(source,target,types[index],0,NULL)!=0){
+			check(false,"remount an ext2/ext3/ext4 partition");
+			continue;
+		}
+		check(stat(to,&st)==0&&st.st_size==4098,
+			"the ext rename and truncated size survive remount");
+		fd=open(to,O_RDONLY);
+		memset(buffer,0xa5,sizeof(buffer));
+		check(fd>=0&&read(fd,buffer,21)==21&&!memcmp(buffer,"begin",5),
+			"ext file data survives unmount and remount");
+		if(fd>=0){
+			bool zero=true;
+			for(size_t i=5;i<21;i++)if(buffer[i])zero=false;
+			check(zero,"the truncated ext sparse hole survives remount");
+			close(fd);
+		}
+		memzero(buffer,sizeof(buffer));
+		check(readlink(link,buffer,sizeof(buffer))==11&&
+			!memcmp(buffer,"fixture.txt",11),
+			"an ext symbolic link survives remount");
+		check(unlink(link)==0,"remove an ext symbolic link after remount");
+		check(unlink(to)==0,"unlink an ext regular file");
+		check(rmdir(work)==0,"remove an empty ext directory");
+		check(umount(target)==0,"cleanly unmount the remounted ext partition");
+		check(rmdir(target)==0,"remove an ext mount point");
+	}
+	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
+		passed-before_passed,failed-before_failed);
 }
 
 static void test_dup(void){
@@ -4977,11 +5507,12 @@ static void test_toolbox_ps_fields(void){
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"dirname echo env false fold getty grep head kill killall ln login ls "
-		"mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree'; "
+		"df dirname echo env false fold getty grep head kill killall ln login ls "
+		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
+		"printenv ps pstree'; "
 		"applets2='pwd readlink rev rm rmdir seq setsid sleep sort stat strings "
-		"tac tail tee test [ touch tr truncate timeout true uname uniq unlink "
-		"uptime usleep wc which yes'; "
+		"tac tail tee test [ touch tr truncate timeout true umount uname uniq "
+		"unlink uptime usleep wc which yes'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "
 		"/bin/toolbox --help > /tmp/toolbox-main-help || exit 116; "
 		"/bin/toolbox --list > /tmp/toolbox-list || exit 117; "
@@ -4991,10 +5522,11 @@ static void test_toolbox_help(void){
 		"[ $? -ne 0 ] || exit 130; "
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
 		"for app in arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"dirname echo env false fold getty grep head kill killall ln login ls "
-		"mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree "
+		"df dirname echo env false fold getty grep head kill killall ln login ls "
+		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
+		"printenv ps pstree "
 		"pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail "
-		"tee test [ touch tr truncate timeout true uname uniq unlink uptime "
+		"tee test [ touch tr truncate timeout true umount uname uniq unlink uptime "
 		"usleep wc which yes; do "
 		"if [ \"$app\" = getty ]; then cmd=/sbin/getty; expected=../bin/toolbox; "
 		"else cmd=/bin/$app; expected=toolbox; fi; "
@@ -5010,9 +5542,10 @@ static void test_toolbox_help(void){
 		"grep -Ei 'unavailable|not available|unsupported|not supported|not implemented|"
 		"no effect|no-op|compatibility|currently|this build' "
 		"/tmp/toolbox-link-help >/dev/null && exit 128; "
-		"\"$cmd\" --help > /dev/full 2>/dev/null; "
-		"[ $? -ne 0 ] || exit 131; "
-		"done";
+		"done; "
+		"for cmd in /bin/arch /bin/ls /bin/mount; do "
+		"$cmd --help > /dev/full 2>/dev/null; "
+		"[ $? -ne 0 ] || exit 131; done";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-help",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -5502,6 +6035,61 @@ static void test_toolbox_coreutils_help_and_version(void){
 		"expanded coreutils help and version output match implemented options");
 }
 
+static void test_toolbox_mount_commands(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-mount; mkdir -p /tmp/tbox-mount/live || exit 1; "
+		"mount --help | grep -F -- '--onlyonce' >/dev/null || exit 2; "
+		"umount --help | grep -F -- '--all-targets' >/dev/null || exit 3; "
+		"mountpoint --help | grep -F -- '--nofollow' >/dev/null || exit 4; "
+		"df --help | grep -F -- '--output[=FIELD_LIST]' >/dev/null || exit 5; "
+		"mount tmpfs /tmp/tbox-mount/live --types tmpfs || exit 6; "
+		"mountpoint /tmp/tbox-mount/live -q || exit 7; "
+		"mount --onlyonce -f -t tmpfs tmpfs /tmp/tbox-mount/live >/dev/null 2>&1; "
+		"[ $? -ne 0 ] || exit 28; "
+		"mountpoint -q -d /tmp/tbox-mount/live | grep -E '^[0-9]+:[0-9]+$' >/dev/null || exit 8; "
+		"mountpoint --nofollow -q /tmp/tbox-mount/live/../live || exit 29; "
+		"mountpoint -d -x /tmp/tbox-mount/live >/dev/null 2>&1; "
+		"[ $? -eq 32 ] || exit 30; "
+		"mountpoint -x -d /tmp/tbox-mount/live | grep -E '^[0-9]+:[0-9]+$' >/dev/null || exit 38; "
+		"df /tmp/tbox-mount/live --output=source,fstype,target > /tmp/tbox-mount/df || exit 9; "
+		"grep -E '^Filesystem +Type +Mounted on$' /tmp/tbox-mount/df >/dev/null || exit 10; "
+		"grep -E '^tmpfs +tmpfs +/tmp/tbox-mount/live$' /tmp/tbox-mount/df >/dev/null || exit 11; "
+		"df -- /tmp/tbox-mount/live >/dev/null || exit 12; "
+		"df --output=source,source /tmp/tbox-mount/live >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 31; "
+		"df -t tmpfs -x tmpfs /tmp/tbox-mount/live >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 32; "
+		"df -BM /tmp/tbox-mount/live | head -1 | grep -F '1M-blocks' >/dev/null || exit 33; "
+		"df -t definitely-missing >/tmp/tbox-mount/df-none 2>/tmp/tbox-mount/df-none.err; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-mount/df-none ] || exit 34; "
+		"grep -F 'no file systems processed' /tmp/tbox-mount/df-none.err >/dev/null || exit 35; "
+		"df /tmp/tbox-mount/missing > /tmp/tbox-mount/df-missing 2>/tmp/tbox-mount/df-missing.err; "
+		"[ $? -eq 1 ] && [ ! -s /tmp/tbox-mount/df-missing ] || exit 39; "
+		"grep -F '/tmp/tbox-mount/missing' /tmp/tbox-mount/df-missing.err >/dev/null || exit 40; "
+		"umount --fake -q -O ro /tmp/tbox-mount/live; [ $? -eq 1 ] || exit 36; "
+		"umount --fake -O rw /tmp/tbox-mount/live || exit 37; "
+		"umount /tmp/tbox-mount/live --verbose > /tmp/tbox-mount/umount || exit 13; "
+		"grep -F 'unmounted' /tmp/tbox-mount/umount >/dev/null || exit 14; "
+		"mountpoint -q /tmp/tbox-mount/live; [ $? -eq 32 ] || exit 15; "
+		"printf 'tmpfs /tmp/tbox-mount/fstab-target tmpfs defaults 0 0\n' > /tmp/tbox-mount/fstab || exit 16; "
+		"mount -aFf -T /tmp/tbox-mount/fstab -v > /tmp/tbox-mount/fstab.out || exit 17; "
+		"grep -F 'tmpfs on /tmp/tbox-mount/fstab-target type tmpfs' /tmp/tbox-mount/fstab.out >/dev/null || exit 18; "
+		"head -c 54 /dev/zero > /tmp/tbox-mount/fat.img || exit 19; "
+		"printf 'FAT16   ' >> /tmp/tbox-mount/fat.img || exit 20; "
+		"head -c 36 /dev/zero >> /tmp/tbox-mount/fat.img || exit 21; "
+		"mount -f /tmp/tbox-mount/fat.img /tmp/tbox-mount/fat -v > /tmp/tbox-mount/fat.out || exit 22; "
+		"grep -F 'type fat' /tmp/tbox-mount/fat.out >/dev/null || exit 23; "
+		"head -c 1080 /dev/zero > /tmp/tbox-mount/ext.img || exit 24; "
+		"printf '\\123\\357' >> /tmp/tbox-mount/ext.img || exit 25; "
+		"mount /tmp/tbox-mount/ext.img /tmp/tbox-mount/ext -vf > /tmp/tbox-mount/ext.out || exit 26; "
+		"grep -F 'type ext4' /tmp/tbox-mount/ext.out >/dev/null || exit 27";
+	run_toolbox_regression(
+		script,"ktest-mount-tools",
+		"fork starts the mount-tool regression child",
+		"mount, umount, mountpoint, df, fstab and type probing work"
+	);
+}
+
 static void test_toolbox_help_operands(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-help-args; mkdir -p /tmp/tbox-help-args || exit 1; "
@@ -5570,6 +6158,8 @@ int main(int argc,char**argv){
 	test_mprotect();
 	test_patterns();
 	test_fd();
+	test_mount_statfs();
+	test_ext_filesystems();
 	test_dup();
 	test_fcntl();
 	test_getdents();
@@ -5639,6 +6229,7 @@ int main(int argc,char**argv){
 	test_toolbox_date_wc_nl_tac();
 	test_toolbox_stat_quoting();
 	test_toolbox_coreutils_help_and_version();
+	test_toolbox_mount_commands();
 	test_toolbox_help_operands();
 	test_fd_fork();
 	test_signal_basic();
