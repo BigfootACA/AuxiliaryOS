@@ -17,6 +17,7 @@ typedef enum task_scope task_scope;
 typedef enum task_state task_state;
 typedef struct task task;
 typedef struct wait_queue wait_queue;
+typedef struct task_info_snapshot task_info_snapshot;
 
 enum task_scope{
 	TASK_KERN,
@@ -47,6 +48,16 @@ enum task_state{
 	TASK_ZOMBIE,       // finished, waiting to be reaped
 	TASK_DEAD,         // reaped, about to be released
 };
+
+#if defined(HAVE_pid_t)
+struct task_info_snapshot{
+	pid_t pid,ppid,pgid,sid;
+	task_state state;
+	int priority;
+	char name[64];
+};
+#define HAVE_task_info_snapshot
+#endif
 
 // smaller value means higher priority
 #define TASK_PRIORITY_HIGHEST 0
@@ -95,6 +106,9 @@ struct task{
 	pid_t sid;
 	list_ext*mem;
 	char*name;
+	/* NUL-separated argv as exported through /proc/<pid>/cmdline. */
+	char*cmdline;
+	size_t cmdline_len;
 	void*stack;
 	size_t stack_len;
 	task_scope scope;
@@ -222,6 +236,19 @@ extern task*task_find_get(pid_t pid);
 
 // take references to up to cap tasks from the global scheduler list
 extern size_t task_snapshot_get(task**out,size_t cap);
+
+// coherently copy the current non-idle PID list
+extern int task_pid_snapshot(
+	pid_t*out,size_t cap,size_t*written,size_t*total
+);
+
+#if defined(HAVE_task_info_snapshot)
+// coherently copy the proc-visible identity and scheduler state of one task
+extern int task_info_get(pid_t pid,task_info_snapshot*out);
+
+/* Query or copy the current NUL-separated argv without exposing its pointer. */
+extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
+#endif
 
 /*
  * Keep a task's mm stable and prevent every task sharing it from entering

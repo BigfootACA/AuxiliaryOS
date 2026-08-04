@@ -873,6 +873,66 @@ size_t task_snapshot_get(task**out,size_t cap){
 	return n;
 }
 
+int task_pid_snapshot(
+	pid_t*out,size_t cap,size_t*written,size_t*total
+){
+	list*l;
+	size_t count=0,copied=0;
+	if(unlikely(!written||!total||(!out&&cap)))RET(EINVAL);
+	*written=0,*total=0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid<=0||t->is_idle)continue;
+		if(copied<cap)out[copied++]=t->pid;
+		count++;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	*written=copied,*total=count;
+	return 0;
+}
+
+int task_info_get(pid_t pid,task_info_snapshot*out){
+	list*l;
+	if(unlikely(pid<=0||!out))RET(EINVAL);
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid||t->is_idle)continue;
+		memzero(out,sizeof(*out));
+		out->pid=t->pid,out->ppid=t->ppid;
+		out->pgid=t->pgid,out->sid=t->sid;
+		out->state=t->state,out->priority=t->priority;
+		strlcpy(out->name,t->name?:"",sizeof(out->name));
+		sched_lock_release();
+		return 0;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	RET(ENOENT);
+}
+
+int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed){
+	list*l;
+	int r=ENOENT;
+	if(unlikely(pid<=0||!needed||(!out&&cap)))RET(EINVAL);
+	*needed=0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid||t->is_idle)continue;
+		*needed=t->cmdline_len;
+		if(!out&&cap==0)r=0;
+		else if(cap<t->cmdline_len)r=ENOSPC;
+		else{
+			if(t->cmdline_len)memcpy(out,t->cmdline,t->cmdline_len);
+			r=0;
+		}
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return r;
+}
+
 mm_struct*task_mm_reclaim_begin(task*t){
 	mm_struct*mm=NULL;
 	task*cur=task_current();

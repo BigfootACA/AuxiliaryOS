@@ -121,6 +121,26 @@ static char**copy_strings(char*const strings[]){
 	return copy;
 }
 
+static char*flatten_strings(char*const strings[],size_t*length){
+	size_t total=0,len,at=0;
+	char*out;
+	if(unlikely(!length))EPRET(EINVAL);
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		if(unlikely(len>SIZE_MAX-total))EPRET(E2BIG);
+		total+=len;
+	}
+	if(unlikely(!(out=malloc(total?:1))))return NULL;
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		memcpy(out+at,strings[i],len);
+		at+=len;
+	}
+	if(!total)out[0]=0;
+	*length=total;
+	return out;
+}
+
 static void user_start_info_free(user_start_info*info){
 	if(!info)return;
 	free_strings(info->argv);
@@ -134,6 +154,8 @@ static void user_start_info_free(user_start_info*info){
  */
 static int user_task_entry(void*arg){
 	int r;
+	char*task_cmdline=NULL;
+	size_t task_cmdline_len=0;
 	uintn_t entry=0,sp=0;
 	mm_struct*mm=NULL;
 	file*root=NULL;
@@ -154,6 +176,11 @@ static int user_task_entry(void*arg){
 	}
 	if(unlikely((r=elf_setup_stack_args(mm,&sp,info->argv,info->envp))!=0)){
 		log_error("cannot place the user stack: %s",strerror(r));
+		goto fail;
+	}
+	if(unlikely(!(task_cmdline=flatten_strings(info->argv,&task_cmdline_len)))){
+		r=SETERR(errno?:ENOMEM);
+		log_error("cannot preserve the process command line: %s",strerr);
 		goto fail;
 	}
 	// the trampoline a signal handler returns through, one page below the stack
@@ -192,6 +219,10 @@ static int user_task_entry(void*arg){
 		"%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,
 		info->path,entry,sp
 	);
+	sched_lock_acquire();
+	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
+	sched_lock_release();
+	task_cmdline=NULL;
 	mm_dump(mm);
 	user_start_info_free(info);
 	/*
@@ -202,6 +233,7 @@ static int user_task_entry(void*arg){
 	mm_activate(mm);
 	arch_enter_user(entry,sp);
 	fail:
+	free(task_cmdline);
 	if(t&&t->mm==mm)t->mm=NULL;
 	mm_unref(mm);
 	user_start_info_free(info);
@@ -210,7 +242,8 @@ static int user_task_entry(void*arg){
 
 intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	int r;
-	char*name;
+	char*name,*oldname,*cmdline=NULL,*oldcmdline;
+	size_t cmdline_len=0;
 	const char*base;
 	uintn_t entry=0,sp=0;
 	mm_struct*old,*mm=NULL;
@@ -220,6 +253,10 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	if(unlikely((r=elf_load_path(path,mm,&entry))!=0))goto fail;
 	if(unlikely((r=elf_setup_stack_args(mm,&sp,argv,envp))!=0))goto fail;
 	if(unlikely((r=signal_setup_mm(mm))!=0))goto fail;
+	if(unlikely(!(cmdline=flatten_strings(argv,&cmdline_len)))){
+		r=SETERR(errno?:ENOMEM);
+		goto fail;
+	}
 	base=strrchr(path,'/');
 	base=base&&base[1]?base+1:path;
 	if(unlikely(!(name=strdup(base)))){
@@ -229,11 +266,15 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	sched_lock_acquire();
 	old=t->mm;
 	t->mm=mm;
+	oldname=t->name;
+	t->name=name;
+	oldcmdline=t->cmdline;
+	t->cmdline=cmdline,t->cmdline_len=cmdline_len;
 	sched_lock_release();
 	t->user_entry=entry;
 	t->user_stack=sp;
-	free(t->name);
-	t->name=name;
+	free(oldname);
+	free(oldcmdline);
 	fdtable_close_exec(t->files);
 	signal_state_exec(t->signals);
 	/* The exec syscall returns into the new image, not to its old caller. */
@@ -243,6 +284,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,t->pid,path,entry);
 	return (intn_t)sp;
 	fail:
+	free(cmdline);
 	mm_unref(mm);
 	return -r;
 }
@@ -323,6 +365,7 @@ static int fork_child_entry(void*arg){
 
 intn_t task_fork(void){
 	int r;
+	char*cmdline;
 	pid_t pid;
 	task*parent=task_current(),*child;
 	cpu_context*saved;
@@ -330,7 +373,13 @@ intn_t task_fork(void){
 	if(unlikely(!parent||!parent->mm))return -EINVAL;
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
-	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context)))))return -ENOMEM;
+	if(unlikely(!(cmdline=malloc(parent->cmdline_len?:1))))return -ENOMEM;
+	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
+	else cmdline[0]=0;
+	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context))))){
+		free(cmdline);
+		return -ENOMEM;
+	}
 	/*
 	 * Only the part the exception vector actually built is meaningful.
 	 * cpu_context is padded out to 2 KiB, but an exception frame contains only
@@ -342,19 +391,22 @@ intn_t task_fork(void){
 	// this is what makes fork return 0 in the child and a pid in the parent
 	user_context_set_fork_result(saved);
 	if(unlikely(!(mm=mm_clone(parent->mm)))){
+		free(cmdline);
 		mm_mem_free(saved);
 		return -ENOMEM;
 	}
 	child=task_create_kernel_ex(
-		"forked",fork_child_entry,saved,
+		parent->name?:"forked",fork_child_entry,saved,
 		parent->priority,false
 	);
 	if(unlikely(!child)){
+		free(cmdline);
 		mm_unref(mm);
 		mm_mem_free(saved);
 		return -ENOMEM;
 	}
 	child->mm=mm;
+	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
 	child->scope=TASK_USER;
 	child->user_entry=parent->user_entry;
 	child->user_stack=parent->user_stack;
