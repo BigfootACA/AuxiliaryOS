@@ -19,6 +19,7 @@
 #include<kernel/block.h>
 #include<kernel/dma.h>
 #include<kernel/sync.h>
+#include<kernel/task.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/virtio.h>
@@ -122,12 +123,34 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	blk->pending=b;
 	completion_reinit(&blk->complete);
 	virtio_queue_kick(blk->vq);
-	r=wait_for_completion(&blk->complete);
-	if(unlikely(r!=0))goto out;
-	cookie=virtio_queue_get_buf(blk->vq,&used);
-	if(unlikely(cookie!=b)){r=EIO;goto out;}
+	/*
+	 * The block driver's probe registers the disk before its transport probe
+	 * has unmasked the shared IRQ. Partition discovery can therefore submit
+	 * the first request before either interrupts or the scheduler can wake a
+	 * completion. Poll the used ring for this boot-time request; ordinary I/O
+	 * continues to sleep on the interrupt-driven completion below.
+	 */
+	if(unlikely(!sched_is_enabled())){
+		while(!(cookie=virtio_queue_get_buf(blk->vq,&used)))cpu_relax();
+	}else{
+		r=wait_for_completion(&blk->complete);
+		if(unlikely(r!=0)){
+			log_debug("request completion failed: %s",strerror(r));
+			goto out;
+		}
+		cookie=virtio_queue_get_buf(blk->vq,&used);
+	}
+	if(unlikely(cookie!=b)){
+		log_debug("request completed with an invalid virtqueue cookie");
+		r=EIO;
+		goto out;
+	}
 	dma_sync_single_for_cpu(blk->vdev->dev,blk->status_dma,sizeof(*blk->status),DMA_FROM_DEVICE);
 	r=vblk_status(*blk->status);
+	if(unlikely(r!=0))log_debug(
+		"request type %u sector %"FMT_U64" failed with device status %u (used %u)",
+		type,b->sector,(unsigned)*blk->status,used
+	);
 	if(!r&&type==VIRTIO_BLK_T_IN){
 		dma_sync_single_for_cpu(blk->vdev->dev,blk->bounce_dma,b->bytes,DMA_FROM_DEVICE);
 		vblk_copy_from_bounce(blk,b);

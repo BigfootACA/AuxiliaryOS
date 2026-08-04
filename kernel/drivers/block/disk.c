@@ -8,7 +8,9 @@
  *
  */
 
+#define TAG "block"
 #include<kernel/block.h>
+#include<kernel/log.h>
 #include<kernel/vma.h>
 
 static int disk_open(file*fo,void*data){
@@ -125,10 +127,27 @@ static const file_operations disk_fops={
 };
 
 int add_disk(gendisk*d){
+	int r,partition_result;
 	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
 	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
 	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
 	if(!d->parent)spinlock_init(&d->claim_lock);
 	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
-	return devfs_register(d->name,FILE_BLOCK,d->dev,S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d);
+	r=devfs_register(
+		d->name,FILE_BLOCK,d->dev,
+		S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d
+	);
+	/*
+	 * Partition registration is best effort, just as it is on Linux: a
+	 * usable whole-disk node must not disappear merely because sector zero
+	 * has no valid partition table. Partitions call add_disk() recursively,
+	 * and their parent pointer keeps them out of the parser.
+	 */
+	if(r==0&&!d->parent){
+		partition_result=blk_parse_mbr(d);
+		if(partition_result!=0&&partition_result!=ENOENT)
+			log_debug("%s: partition scan failed: %s",d->name,
+				strerror(partition_result));
+	}
+	return r;
 }
