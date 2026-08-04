@@ -21,6 +21,7 @@
 
 #include"task.h"
 #include<kernel/irq.h>
+#include<kernel/tty.h>
 #include<platform.h>
 
 spinlock sched_lock=spinlock_initiator;
@@ -623,6 +624,8 @@ static noreturn void task_exit_common(int code,int sig){
 		t->pid,t->name?:"(unnamed)",code
 	);
 	sched_check_stack(t);
+	/* A new getty must be able to acquire a tty after this session ends. */
+	if(t->pid==t->sid)tty_release_session(t->sid);
 	/*
 	 * User pages must leave at process exit, not when the zombie is waited
 	 * for.  Besides matching normal process semantics, this is what lets an

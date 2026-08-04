@@ -35,10 +35,12 @@
 #include<kernel/tty.h>
 
 typedef struct tty_port{
+	list node;
 	device*backend;
 	struct termios termios;
 	struct winsize winsize;
 	spinlock lock;
+	pid_t session;
 	pid_t foreground;
 	char input[1024];
 	size_t input_len;
@@ -48,6 +50,8 @@ typedef struct tty_port{
 }tty_port;
 
 static bool initialized=false;
+static list*tty_ports=NULL;
+static spinlock tty_ports_lock=spinlock_initiator;
 
 static void tty_port_init(tty_port*port,device*backend){
 	memzero(port,sizeof(*port));
@@ -241,11 +245,25 @@ static int tty_ioctl(
 			spinlock_unlock(&port->lock);
 			return mm_copy_to_user(mm,value,&winsize,sizeof(winsize));
 		case TIOCSCTTY:
+		{
+			task*current=task_current();
+			if(!current||current->pid!=current->sid)RET(EPERM);
 			spinlock_lock(&port->lock);
-			if(task_current()&&!port->foreground)
-				port->foreground=task_current()->pgid;
+			/*
+			 * A live controlling session may only be stolen by the explicit
+			 * TIOCSCTTY(1) form. tty_release_session() clears the association
+			 * when its leader exits, which is what permits init to start a new
+			 * getty after the previous login session ends.
+			 */
+			if(port->session&&port->session!=current->sid&&value!=1){
+				spinlock_unlock(&port->lock);
+				RET(EPERM);
+			}
+			port->session=current->sid;
+			port->foreground=current->pgid;
 			spinlock_unlock(&port->lock);
 			return 0;
+		}
 		case TIOCSPGRP:
 			if(mm_copy_from_user(mm,&pgrp,value,sizeof(pgrp))!=0)RET(EFAULT);
 			if(pgrp<=0)RET(EINVAL);
@@ -317,7 +335,31 @@ static int tty_register(const char*name,unsigned major_no,unsigned minor_no,devi
 		&tty_ops,port
 	);
 	if(unlikely(r!=0))free(port);
+	else{
+		spinlock_lock(&tty_ports_lock);
+		list_obj_add(&tty_ports,&port->node);
+		spinlock_unlock(&tty_ports_lock);
+	}
 	return r;
+}
+
+void tty_release_session(pid_t sid){
+	list*l;
+	if(unlikely(sid<=0))return;
+	spinlock_lock(&tty_ports_lock);
+	if((l=list_first(tty_ports)))do{
+		container_val(port,l,tty_port,node);
+		spinlock_lock(&port->lock);
+		if(port->session==sid){
+			port->session=0;
+			port->foreground=0;
+			/* Input typed for the old session must not reach the next login. */
+			port->input_len=port->input_pos=0;
+			port->input_ready=false;
+		}
+		spinlock_unlock(&port->lock);
+	}while((l=list_next(l)));
+	spinlock_unlock(&tty_ports_lock);
 }
 
 static tty_class*tty_find_class(

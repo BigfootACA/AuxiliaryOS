@@ -3814,6 +3814,40 @@ static void test_toolbox_getty_options(void){
 	);
 }
 
+static int tty_session_probe(void){
+	intn_t fd;
+	pid_t foreground=0,pid;
+	if((fd=do_open("/dev/console",O_RDWR))<0)return 10;
+	if(setsid()<0)return 11;
+	pid=getpid();
+	if(syscall(SYS_IOCTL,fd,TIOCSCTTY,0,0,0,0)!=0)return 12;
+	if(syscall(
+		SYS_IOCTL,fd,TIOCGPGRP,(uintn_t)&foreground,0,0,0
+	)!=0)return 13;
+	return foreground==pid?0:14;
+}
+
+static void test_tty_session_restart(void){
+	int round,status=0;
+	intn_t pid,waited;
+	bool ok=true;
+	/*
+	 * The first short-lived session models a getty rejected on an empty login
+	 * name. Once it exits, the replacement must become the foreground group;
+	 * otherwise its first read receives SIGTTIN and stops forever.
+	 */
+	for(round=0;round<2;round++){
+		pid=syscall(SYS_CLONE,0,0,0,0,0);
+		if(pid==0)syscall(SYS_EXIT,tty_session_probe(),0,0,0,0,0);
+		if(pid<=0){ok=false;break;}
+		do waited=syscall(
+			SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0
+		);while(waited==-EINTR);
+		if(waited!=pid||status!=0)ok=false;
+	}
+	check(ok,"a replacement login session reacquires the controlling tty");
+}
+
 static void test_toolbox_clear_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-clear; mkdir -p /tmp/tbox-clear || exit 1; "
@@ -6365,6 +6399,7 @@ int main(int argc,char**argv){
 	test_toolbox_tail_follow();
 	test_toolbox_login_environment();
 	test_toolbox_getty_options();
+	test_tty_session_restart();
 	test_toolbox_clear_options();
 	test_toolbox_crc32_streaming();
 	test_toolbox_base64_validation();
