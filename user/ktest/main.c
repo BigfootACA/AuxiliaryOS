@@ -3064,6 +3064,11 @@ static void test_shell_toolbox(void){
 		"for x in 1 2 3; do echo \"$x\"; done | wc > /tmp/sh.out; "
 		"{ echo A; echo B; } > /tmp/sh-group; "
 		"seq 2 >> /tmp/sh.out; cat /tmp/sh-group >> /tmp/sh.out; "
+		":(){ echo punctuation >> /tmp/sh-functions; true&true; "
+		"wait >/dev/null; }; :; "
+		"emit(){ echo \"$1:$#\"; }; emit function two >> /tmp/sh.out; "
+		"cat /tmp/sh-functions >> /tmp/sh.out; "
+		"[ \"$2\" = \"two words\" ] || exit 15; "
 		"/bin/test -f /etc/profile || exit 14; "
 		"rm -rf /tmp/tbox; mkdir -p /tmp/tbox/dir/sub || exit 20; "
 		"printf 'alpha\\nbeta words\\n' > /tmp/tbox/a; "
@@ -3098,7 +3103,8 @@ static void test_shell_toolbox(void){
 		"/bin/test -f /tmp/tbox/touched -a -d /tmp/tbox/clone/sub || exit 26; "
 		"/bin/false; [ $? -eq 1 ] || exit 27; /bin/true || exit 28; "
 		"rm -r /tmp/tbox/clone/sub; rmdir /tmp/tbox/dir/sub";
-	static const char expected[]="      3       3       6\n1\n2\nA\nB\n";
+	static const char expected[]=
+		"      3       3       6\n1\n2\nA\nB\nfunction:2\npunctuation\n";
 	static const char toolbox_expected[]=
 		"b\n/a\nalpha\nbeta words\n2:beta words\n"
 		" 2  3 17 /tmp/tbox/a\n"

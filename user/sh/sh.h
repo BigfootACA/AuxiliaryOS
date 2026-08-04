@@ -25,6 +25,7 @@
 
 #define SH_ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define SH_MAX_VARS 128
+#define SH_MAX_FUNCTIONS 64
 
 typedef enum tok_type{
 	TOK_EOF,
@@ -72,6 +73,7 @@ typedef enum node_type{
 	NODE_WHILE,
 	NODE_UNTIL,
 	NODE_FOR,
+	NODE_FUNCTION,
 }node_type;
 
 typedef struct redir{
@@ -103,6 +105,11 @@ typedef struct variable{
 	bool exported;
 }variable;
 
+typedef struct shell_function{
+	char*name;
+	node*body;
+}shell_function;
+
 extern variable sh_vars[SH_MAX_VARS];
 extern size_t sh_var_count;
 extern int sh_last_status;
@@ -125,6 +132,8 @@ variable*sh_find_var(const char*name);
 const char*sh_get_var(const char*name);
 int sh_set_var(const char*name,const char*value,bool exported);
 void sh_unset_var(const char*name);
+shell_function*sh_find_function(const char*name);
+int sh_set_function(const char*name,const node*body);
 void sh_init_vars(char*argv0);
 int sh_set_positional(int argc,char*const argv[]);
 int sh_shift_positional(int count);
@@ -136,6 +145,7 @@ void sh_free_lexer(lexer*lex);
 node*sh_parse(lexer*lex);
 node*sh_parse_list(lexer*lex,const char**stop,size_t stop_count);
 node*sh_parse_pipeline(lexer*lex);
+node*sh_clone_node(const node*command);
 void sh_free_node(node*command);
 
 char*sh_expand_word(const char*raw);

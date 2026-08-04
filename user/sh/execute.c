@@ -6,17 +6,44 @@
 /* AST execution, process creation and pipelines. */
 #include"sh.h"
 
+static int run_function(shell_function*function,int argc,char**argv){
+	char**saved_argv=sh_argv;
+	int saved_argc=sh_argc;
+	node*body=sh_clone_node(function->body);
+	int status;
+	if(!body)return 1;
+	sh_argv=NULL;
+	sh_argc=0;
+	if(sh_set_positional(argc>1?argc-1:0,argc>1?argv+1:NULL)<0){
+		sh_argv=saved_argv;
+		sh_argc=saved_argc;
+		sh_free_node(body);
+		return 1;
+	}
+	status=sh_execute(body,false);
+	sh_free_argv(sh_argv);
+	sh_argv=saved_argv;
+	sh_argc=saved_argc;
+	sh_free_node(body);
+	return status;
+}
+
 static int run_simple_child(node*command,char**argv,size_t argc,size_t assignments){
 	bool found=false;
+	shell_function*function;
 	char**env;
 	int error,status;
 	sh_apply_assignments(argv,assignments,true);
 	if(sh_apply_redirs(command->redirs,NULL)<0)return 1;
+	if(argc==assignments)return 0;
+	if((function=sh_find_function(argv[assignments])))
+		return run_function(
+			function,(int)(argc-assignments),argv+assignments
+		);
 	status=sh_builtin(
 		(int)(argc-assignments),argv+assignments,sh_in_subshell,&found
 	);
 	if(found)return status;
-	if(argc==assignments)return 0;
 	env=sh_build_env();
 	sh_exec_external(argv[assignments],argv+assignments,env);
 	error=errno;
@@ -29,6 +56,7 @@ static int run_parent_builtin(
 	node*command,char**argv,size_t argc,size_t assignments
 ){
 	bool found=false;
+	shell_function*function;
 	int saved[10];
 	int status;
 	int i;
@@ -36,6 +64,10 @@ static int run_parent_builtin(
 	sh_apply_assignments(argv,assignments,false);
 	if(sh_apply_redirs(command->redirs,saved)<0)status=1;
 	else if(argc==assignments)status=0;
+	else if((function=sh_find_function(argv[assignments])))
+		status=run_function(
+			function,(int)(argc-assignments),argv+assignments
+		);
 	else status=sh_builtin(
 		(int)(argc-assignments),argv+assignments,sh_in_subshell,&found
 	);
@@ -46,6 +78,7 @@ static int run_parent_builtin(
 static int run_simple(node*command,bool child){
 	size_t argc,assignments;
 	char**argv=sh_expand_argv(command,&argc,&assignments);
+	shell_function*function;
 	pid_t pid;
 	int status;
 	if(!argv)return 1;
@@ -54,7 +87,8 @@ static int run_simple(node*command,bool child){
 		sh_free_argv(argv);
 		return status;
 	}
-	if(argc==assignments||sh_builtin_name(argv[assignments])){
+	function=argc>assignments?sh_find_function(argv[assignments]):NULL;
+	if(argc==assignments||function||sh_builtin_name(argv[assignments])){
 		status=run_parent_builtin(command,argv,argc,assignments);
 		sh_free_argv(argv);
 		return status;
@@ -240,6 +274,8 @@ static int execute_inner(node*command,bool child){
 			      !sh_should_exit)status=sh_execute(command->b,false);
 			return status;
 		case NODE_FOR:return execute_for(command);
+		case NODE_FUNCTION:
+			return sh_set_function(command->name,command->a)<0?1:0;
 	}
 	return status;
 }

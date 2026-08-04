@@ -18,6 +18,8 @@ int sh_argc;
 bool sh_in_subshell;
 bool sh_should_exit;
 int sh_exit_status;
+static shell_function sh_functions[SH_MAX_FUNCTIONS];
+static size_t sh_function_count;
 
 int sh_fdprintf(int fd,const char*fmt,...){
 	va_list args;
@@ -94,6 +96,34 @@ void sh_unset_var(const char*name){
 		sh_vars[i]=sh_vars[--sh_var_count];
 		return;
 	}
+}
+
+shell_function*sh_find_function(const char*name){
+	size_t i;
+	for(i=0;i<sh_function_count;i++)
+		if(!strcmp(sh_functions[i].name,name))return &sh_functions[i];
+	return NULL;
+}
+
+int sh_set_function(const char*name,const node*body){
+	shell_function*entry=sh_find_function(name);
+	node*copy;
+	char*copy_name=NULL;
+	if(!name||!body||!(copy=sh_clone_node(body)))return -1;
+	if(!entry){
+		if(sh_function_count>=SH_ARRAY_SIZE(sh_functions)){
+			sh_free_node(copy);
+			return -1;
+		}
+		if(!(copy_name=strdup(name))){
+			sh_free_node(copy);
+			return -1;
+		}
+		entry=&sh_functions[sh_function_count++];
+		entry->name=copy_name;
+	}else sh_free_node(entry->body);
+	entry->body=copy;
+	return 0;
 }
 
 void sh_free_argv(char**argv){

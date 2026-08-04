@@ -25,6 +25,39 @@ static node*new_node(node_type type){
 	return command;
 }
 
+static node*parse_command(lexer*lex);
+
+static bool function_start(lexer*lex){
+	size_t position=lex->position;
+	const char*name;
+	if(position+2>=lex->count||lex->tokens[position].type!=TOK_WORD||
+	   lex->tokens[position+1].type!=TOK_LP||
+	   lex->tokens[position+2].type!=TOK_RP)return false;
+	name=lex->tokens[position].text;
+	return !strcmp(name,":")||sh_name_ok(name,strlen(name));
+}
+
+static bool compound_start(lexer*lex){
+	return peek(lex)->type==TOK_LP||word_is(lex,"{")||
+		word_is(lex,"if")||word_is(lex,"while")||
+		word_is(lex,"until")||word_is(lex,"for");
+}
+
+static node*parse_function(lexer*lex){
+	node*command=new_node(NODE_FUNCTION);
+	if(!command)return NULL;
+	command->name=strdup(take(lex)->text);
+	take(lex);
+	take(lex);
+	while(peek(lex)->type==TOK_NL)take(lex);
+	if(!compound_start(lex)){
+		lex->error="expected function body";
+		return NULL;
+	}
+	command->a=parse_command(lex);
+	return command->a?command:NULL;
+}
+
 static bool is_redirection(tok_type type){
 	return type==TOK_IN||type==TOK_OUT||type==TOK_APPEND||
 		type==TOK_DUPIN||type==TOK_DUPOUT;
@@ -176,6 +209,7 @@ static node*parse_command(lexer*lex){
 	if(word_is(lex,"while"))return parse_loop(lex,false);
 	if(word_is(lex,"until"))return parse_loop(lex,true);
 	if(word_is(lex,"for"))return parse_for(lex);
+	if(function_start(lex))return parse_function(lex);
 	if(word_is(lex,"{")){
 		const char*end[]={"}"};
 		node*command=new_node(NODE_GROUP);
@@ -215,13 +249,16 @@ static int parse_trailing_redirs(lexer*lex,node*command){
 node*sh_parse_pipeline(lexer*lex){
 	bool invert=false;
 	node*first,*pipeline;
+	node*redir_target;
 	size_t capacity=0;
 	while(word_is(lex,"!")){
 		take(lex);
 		invert=!invert;
 	}
 	first=parse_command(lex);
-	if(!first||parse_trailing_redirs(lex,first)<0)return NULL;
+	if(!first)return NULL;
+	redir_target=first->type==NODE_FUNCTION?first->a:first;
+	if(parse_trailing_redirs(lex,redir_target)<0)return NULL;
 	if(peek(lex)->type!=TOK_PIPE){
 		if(!invert)return first;
 		pipeline=new_node(NODE_NOT);
@@ -240,7 +277,9 @@ node*sh_parse_pipeline(lexer*lex){
 		if(peek(lex)->type!=TOK_PIPE)break;
 		take(lex);
 		first=parse_command(lex);
-		if(!first||parse_trailing_redirs(lex,first)<0)return NULL;
+		if(!first)return NULL;
+		redir_target=first->type==NODE_FUNCTION?first->a:first;
+		if(parse_trailing_redirs(lex,redir_target)<0)return NULL;
 	}
 	if(invert){
 		first=new_node(NODE_NOT);

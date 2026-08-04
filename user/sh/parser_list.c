@@ -91,6 +91,70 @@ node*sh_parse(lexer*lex){
 	return sh_parse_list(lex,NULL,0);
 }
 
+static redir*clone_redirections(const redir*source){
+	redir*root=NULL;
+	redir**tail=&root;
+	while(source){
+		redir*copy=zalloc(sizeof(*copy));
+		if(!copy)goto fail;
+		copy->fd=source->fd;
+		copy->type=source->type;
+		if(source->word&&!(copy->word=strdup(source->word))){
+			free(copy);
+			goto fail;
+		}
+		*tail=copy;
+		tail=&copy->next;
+		source=source->next;
+	}
+	return root;
+	fail:
+	while(root){
+		redir*next=root->next;
+		free(root->word);
+		free(root);
+		root=next;
+	}
+	return NULL;
+}
+
+node*sh_clone_node(const node*command){
+	node*copy;
+	size_t i;
+	if(!command)return NULL;
+	if(!(copy=zalloc(sizeof(*copy))))return NULL;
+	copy->type=command->type;
+	if(command->a&&!(copy->a=sh_clone_node(command->a)))goto fail;
+	if(command->b&&!(copy->b=sh_clone_node(command->b)))goto fail;
+	if(command->c&&!(copy->c=sh_clone_node(command->c)))goto fail;
+	copy->count=command->count;
+	if(copy->count){
+		if(!(copy->items=zalloc(copy->count*sizeof(*copy->items))))goto fail;
+		for(i=0;i<copy->count;i++)
+			if(!(copy->items[i]=sh_clone_node(command->items[i])))goto fail;
+	}
+	copy->word_count=command->word_count;
+	if(copy->word_count){
+		if(!(copy->words=zalloc(copy->word_count*sizeof(*copy->words))))goto fail;
+		for(i=0;i<copy->word_count;i++)
+			if(!(copy->words[i]=strdup(command->words[i])))goto fail;
+	}
+	if(command->redirs&&!(copy->redirs=clone_redirections(command->redirs)))
+		goto fail;
+	if(command->name&&!(copy->name=strdup(command->name)))goto fail;
+	copy->value_count=command->value_count;
+	if(copy->value_count){
+		if(!(copy->values=zalloc(copy->value_count*sizeof(*copy->values))))
+			goto fail;
+		for(i=0;i<copy->value_count;i++)
+			if(!(copy->values[i]=strdup(command->values[i])))goto fail;
+	}
+	return copy;
+	fail:
+	sh_free_node(copy);
+	return NULL;
+}
+
 void sh_free_node(node*command){
 	redir*entry,*next;
 	size_t i;
