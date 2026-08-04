@@ -189,33 +189,23 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
 }
 
 static int tty_write(file*fo,const void*buff,size_t len,size_t*writes){
-	int r;
-	size_t done=0;
-	const uint8_t*src=buff;
+	ssize_t r;
+	uint32_t flags=0;
 	tcflag_t oflag;
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	if(unlikely(!fo||!buff||!writes||!port||!port->backend))RET(EINVAL);
 	*writes=0;
+	if(len==0)return 0;
 	spinlock_lock(&port->lock);
 	oflag=port->termios.c_oflag;
 	spinlock_unlock(&port->lock);
-	while(done<len){
-		if(src[done]=='\n'&&(oflag&OPOST)&&(oflag&ONLCR)){
-			r=serial_call_putc(port->backend,nonblock,'\r');
-			if(r<=0){
-				if(done==0&&r<0)RET(-r);
-				break;
-			}
-		}
-		r=serial_call_putc(port->backend,nonblock,src[done]);
-		if(r<=0){
-			if(done==0&&r<0)RET(-r);
-			break;
-		}
-		done++;
-	}
-	*writes=done;
+	if((oflag&OPOST)&&(oflag&ONLCR))flags|=SERIAL_WRITE_ONLCR;
+	r=serial_call_write_flags(
+		port->backend,nonblock,(uint8_t*)buff,len,flags
+	);
+	if(unlikely(r<0))RET(-r);
+	*writes=(size_t)r;
 	return 0;
 }
 

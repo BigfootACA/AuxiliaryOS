@@ -180,12 +180,13 @@ static bool log_flush_cb_name_cmp(list*l,void*d){
 static void log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
 	size_t len;
+	uintn_t irq_flags;
 	static char line[LOG_LINE_MAX];
 	static spinlock emit_lock=spinlock_initiator;
 	if(unlikely(!log_check_item(item)))return;
-	spinlock_lock(&emit_lock);
+	irq_flags=spinlock_lock_irqsave(&emit_lock);
 	if(unlikely(!(len=log_gen_string(item,line,sizeof(line))))){
-		spinlock_unlock(&emit_lock);
+		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 		return;
 	}
 	if(only){
@@ -195,7 +196,7 @@ static void log_emit(log_rec*item,log_backend*only){
 			only->cb(item->level,line,len,only->data);
 			if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 		}
-		spinlock_unlock(&emit_lock);
+		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 		return;
 	}
 	if(likely((l=list_first_ext(flush_cb))))do{
@@ -207,7 +208,7 @@ static void log_emit(log_rec*item,log_backend*only){
 		info->cb(item->level,line,len,info->data);
 		if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 	}while((l=list_next_ext(l)));
-	spinlock_unlock(&emit_lock);
+	spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 }
 
 /*

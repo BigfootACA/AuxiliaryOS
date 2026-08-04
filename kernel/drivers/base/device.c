@@ -117,6 +117,7 @@ device*device_create_by_driver(const driver*drv){
 	dev->driver=drv;
 	dev->status=DEVICE_STOPPED;
 	spinlock_init(&dev->lock);
+	spinlock_init(&dev->tx_lock);
 	if(drv->data_size>0){
 		dev->data=drv->data_init?
 			memdup(drv->data_init,drv->data_size):

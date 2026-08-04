@@ -140,8 +140,9 @@ struct device{
 	#endif
 	#if defined(HAVE_spinlock)
 	spinlock lock;
+	spinlock tx_lock;
 	#else
-	char resv2[sizeof(void*)*2];
+	char resv2[sizeof(void*)*4];
 	#endif
 	void*data;
 };

@@ -420,6 +420,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
+expect_in "serial" "$LOGDIR/all-smp1.log" \
+	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU 0 to scheduler[[:space:]]*$' \
+	"scheduler handoff logging remains an atomic line"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'all clock self-tests passed' \
 	"the clock framework selftest passes"

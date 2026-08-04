@@ -11,6 +11,8 @@ typedef size_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len);
 typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
 
+#define SERIAL_WRITE_ONLCR BIT(0)
+
 #if defined(HAVE_driver)
 struct serial_tty{
 	const char*name_prefix;
@@ -52,6 +54,12 @@ extern ssize_t serial_call_read(device*dev,bool nonblock,uint8_t*str,size_t len)
 extern ssize_t serial_call_read_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
 extern ssize_t serial_call_write(device*dev,bool nonblock,uint8_t*str,size_t len);
 extern ssize_t serial_call_write_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
+extern ssize_t serial_call_write_flags(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+);
+extern ssize_t serial_call_write_flags_locked(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+);
 #endif
 extern ssize_t serial_print(device*dev,const char*str);
 extern ssize_t serial_print_locked(device*dev,const char*str);
