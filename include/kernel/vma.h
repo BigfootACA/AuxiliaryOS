@@ -101,6 +101,8 @@ struct mm_struct{
 	uintn_t stack_top;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	// one OOM event already selected this shared address space
+	bool oom_victim;
 };
 #define HAVE_mm_struct
 #endif

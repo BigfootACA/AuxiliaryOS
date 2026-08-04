@@ -151,6 +151,10 @@ struct task{
 	bool need_resched;
 	// idle tasks never enter the run queue
 	bool is_idle;
+	// selected by an OOM event; prevents duplicate concurrent selection
+	bool oom_victim;
+	// exit detached mm but has not finished returning its pages yet
+	bool mm_releasing;
 	// detached tasks are released by the reaper instead of task_join
 	bool detached;
 	// keep the (large) cpu context last

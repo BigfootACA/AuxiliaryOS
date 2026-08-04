@@ -33,6 +33,7 @@
 #include<kernel/filesystem.h>
 #include<kernel/task.h>
 #include<kernel/vma.h>
+#include<kernel/signal.h>
 
 extern void arm_inv_tlb_el1(void);
 
@@ -466,6 +467,7 @@ bool mm_user_fault(fault_info*fi){
 	task*t;
 	mm_struct*mm;
 	vm_area*a;
+	int r;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
@@ -476,7 +478,13 @@ bool mm_user_fault(fault_info*fi){
 	switch(fi->kind){
 		case FAULT_TRANSLATION:
 			// the page has never been touched, back it now
-			return mm_populate_page(mm,a,fi->addr)==0;
+			r=mm_populate_page(mm,a,fi->addr);
+			if(unlikely(r==ENOMEM)){
+				/* OOM is not an address error: terminate without SIGSEGV. */
+				signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+				return true;
+			}
+			return r==0;
 		case FAULT_PERMISSION:
 			/*
 			 * The region allows the access but the descriptor does
@@ -485,7 +493,12 @@ bool mm_user_fault(fault_info*fi){
 			 */
 			if(!fi->write)return false;
 			if(!has_bit(a->flags,VM_COW))return false;
-			return mm_break_cow(mm,a,fi->addr)==0;
+			r=mm_break_cow(mm,a,fi->addr);
+			if(unlikely(r==ENOMEM)){
+				signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+				return true;
+			}
+			return r==0;
 		default:return false;
 	}
 }

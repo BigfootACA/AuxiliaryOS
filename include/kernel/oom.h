@@ -26,6 +26,12 @@ extern task*oom_select_from(task**tasks,size_t count,task*requester);
 
 // select from the scheduler task list, returning one reference to the caller
 extern task*oom_select_victim(task*requester);
+
+#endif
+
+#if defined(HAVE_bool)&&defined(HAVE_uint32_t)
+/* Kill one selected address space and wait boundedly for its pages to leave. */
+extern bool oom_handle_allocation(unsigned order,uint32_t alloc_flags);
 #endif
 
 #ifdef __cplusplus

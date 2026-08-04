@@ -303,6 +303,10 @@ static void test_oom_selection(void){
 		oom_task_score(b,mm_page_total_count()),
 		"a shared address space is charged by its releasable share");
 	c->mm->refcnt=1;
+	c->mm->oom_victim=true;
+	check(!oom_task_eligible(c,NULL),
+		"an address space already selected for OOM is skipped");
+	c->mm->oom_victim=false;
 	check(task_set_oom_score_adj(b,OOM_SCORE_ADJ_MIN)==0,
 		"set the unkillable OOM adjustment");
 	check(!oom_task_eligible(b,NULL),"oom_score_adj -1000 is unkillable");
@@ -338,6 +342,51 @@ static void test_oom_selection(void){
 	if(ma)mm_unref(ma);
 	if(mb)mm_unref(mb);
 	if(mc)mm_unref(mc);
+}
+
+static int mm_exit_test_worker(void*arg){
+	(void)arg;
+	return 0;
+}
+
+static void test_exit_releases_mm(void){
+	task*t;
+	mm_struct*mm;
+	uintn_t base=0x38000000;
+	size_t before,after,mapped;
+	unsigned char value=0x5a;
+	if(!(t=task_create_kernel_ex(
+		"mm-exit",mm_exit_test_worker,NULL,
+		TASK_PRIORITY_DEFAULT,false
+	))||!(mm=mm_new())){
+		check(false,"create a task address space for exit release");
+		if(t)task_free(t);
+		return;
+	}
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,
+	   VM_PRIVATE|VM_ANON,NULL,0)!=0||
+	   mm_write_user(mm,base,&value,sizeof(value))!=0){
+		check(false,"populate a task address space for exit release");
+		mm_unref(mm);
+		task_free(t);
+		return;
+	}
+	mapped=mm->mapped_pages;
+	t->mm=mm;
+	t->scope=TASK_USER;
+	before=mm_page_free_count();
+	if(task_start(t)!=0){
+		check(false,"start the address-space release task");
+		t->mm=NULL;
+		mm_unref(mm);
+		task_free(t);
+		return;
+	}
+	while(t->mm||t->mm_releasing)task_yield();
+	after=mm_page_free_count();
+	check(after>=before+mapped,
+		"task exit releases user pages before the zombie is joined");
+	check(task_join(t,NULL)==0,"join a task after its address space was released");
 }
 
 static void test_buddy_merge(void){
@@ -1267,6 +1316,7 @@ void mm_self_test(void){
 	test_pages();
 	test_reclaim_watermarks();
 	test_oom_selection();
+	test_exit_releases_mm();
 	test_buddy_merge();
 	test_slab();
 	test_page_align();

@@ -226,8 +226,10 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		r=SETERR(ENOMEM);
 		goto fail;
 	}
+	sched_lock_acquire();
 	old=t->mm;
 	t->mm=mm;
+	sched_lock_release();
 	t->user_entry=entry;
 	t->user_stack=sp;
 	free(t->name);

@@ -604,6 +604,7 @@ void task_sleep_interruptible(void){
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
 	task*parent;
+	mm_struct*mm;
 	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
@@ -612,7 +613,16 @@ static noreturn void task_exit_common(int code,int sig){
 		t->pid,t->name?:"(unnamed)",code
 	);
 	sched_check_stack(t);
+	/*
+	 * User pages must leave at process exit, not when the zombie is waited
+	 * for.  Besides matching normal process semantics, this is what lets an
+	 * OOM allocator wait for a killed address space to return physical pages.
+	 * TTBR0 can be dropped here: the kernel stack and text live in TTBR1.
+	 */
 	sched_lock_acquire();
+	mm=t->mm;
+	t->mm=NULL;
+	t->mm_releasing=mm!=NULL;
 	t->exit_code=code;
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
@@ -625,6 +635,13 @@ static noreturn void task_exit_common(int code,int sig){
 		c->detached=true;
 	}while((l=list_next(l)));
 	sched_lock_release();
+	if(mm){
+		mm_deactivate();
+		mm_unref(mm);
+		sched_lock_acquire();
+		t->mm_releasing=false;
+		sched_lock_release();
+	}
 	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",t->pid);

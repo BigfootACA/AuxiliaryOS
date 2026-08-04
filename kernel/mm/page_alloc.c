@@ -37,6 +37,7 @@
 #include<kernel/memory.h>
 #include<kernel/spinlock.h>
 #include<kernel/page.h>
+#include<kernel/oom.h>
 
 page*mem_map=NULL;
 uintn_t mem_map_start_pfn=0;
@@ -522,6 +523,13 @@ page*alloc_pages_flags(unsigned order,uint32_t flags){
 	p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
 	spinlock_unlock(&page_lock);
 	if(likely(p))return p;
+	/* One OOM victim, one bounded release wait, and one final retry. */
+	if(has_bit(flags,MM_ALLOC_OOM)&&oom_handle_allocation(order,flags)){
+		spinlock_lock(&page_lock);
+		p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
+		spinlock_unlock(&page_lock);
+		if(likely(p))return p;
+	}
 	EPRET(ENOMEM);
 }
 

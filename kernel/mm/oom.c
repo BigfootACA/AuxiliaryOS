@@ -21,21 +21,25 @@
 #include<kernel/kernel.h>
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
+#include<kernel/timer.h>
 #include<kernel/task.h>
 #include<kernel/filesystem.h>
 #include<kernel/vma.h>
 #include<kernel/page.h>
+#include<kernel/signal.h>
 #include<kernel/oom.h>
 
 #define OOM_TASK_SNAPSHOT_MAX 128
+#define OOM_RELEASE_WAIT_MS 100
 
 bool oom_task_eligible(task*t,task*requester){
 	int adj;
 	(void)requester;
-	if(unlikely(!t||t->is_idle||t->scope!=TASK_USER))return false;
+	if(unlikely(!t||t->is_idle||t->oom_victim||t->scope!=TASK_USER))return false;
 	/* PID 1 is the userspace recovery anchor and must never be selected. */
 	if(unlikely(t->pid<=1))return false;
 	if(unlikely(!t->mm||!t->signals))return false;
+	if(unlikely(t->mm->oom_victim))return false;
 	if(unlikely(t->state==TASK_NEW||t->state==TASK_ZOMBIE||
 	   t->state==TASK_DEAD))return false;
 	/* A declared but untouched address space releases no resident memory. */
@@ -94,4 +98,68 @@ task*oom_select_victim(task*requester){
 	best=oom_select_from(tasks,n,requester);
 	for(i=0;i<n;i++)if(tasks[i]!=best)task_put(tasks[i]);
 	return best;
+}
+
+static bool oom_mark_victim(task*t){
+	bool marked=false;
+	if(unlikely(!t))return false;
+	sched_lock_acquire();
+	if(t->mm&&!t->oom_victim&&!t->mm->oom_victim){
+		t->oom_victim=true;
+		t->mm->oom_victim=true;
+		marked=true;
+	}
+	sched_lock_release();
+	return marked;
+}
+
+static void oom_unmark_failed_victim(task*t){
+	if(unlikely(!t))return;
+	sched_lock_acquire();
+	t->oom_victim=false;
+	if(t->mm)t->mm->oom_victim=false;
+	sched_lock_release();
+}
+
+static bool oom_mm_release_pending(task*t){
+	bool pending;
+	sched_lock_acquire();
+	pending=t&&(t->mm||t->mm_releasing);
+	sched_lock_release();
+	return pending;
+}
+
+bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
+	task*victim,*requester=task_current();
+	uint64_t deadline;
+	size_t before,after;
+	bool self;
+	int r;
+	(void)order;
+	if(unlikely(!has_bit(alloc_flags,MM_ALLOC_OOM)))return false;
+	if(unlikely(!sched_is_enabled()||!requester))return false;
+	before=mm_page_free_count();
+	if(unlikely(!(victim=oom_select_victim(requester))))return false;
+	/* The reference returned by selection keeps task and mm fields readable. */
+	if(unlikely(!oom_mark_victim(victim))){
+		task_put(victim);
+		return false;
+	}
+	r=signal_send(victim,SIGKILL,SI_KERNEL,0);
+	if(unlikely(r!=0)){
+		oom_unmark_failed_victim(victim);
+		task_put(victim);
+		return false;
+	}
+	/* The allocating task can only act on its SIGKILL after this returns. */
+	if(victim!=requester){
+		deadline=timer_read_milliseconds()+OOM_RELEASE_WAIT_MS;
+		while(oom_mm_release_pending(victim)&&
+		      timer_read_milliseconds()<deadline)
+			task_msleep(1);
+	}
+	after=mm_page_free_count();
+	self=victim==requester;
+	task_put(victim);
+	return after>before||self;
 }
