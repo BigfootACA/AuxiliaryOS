@@ -19,5 +19,6 @@ typedef struct toolbox_help{
 extern const toolbox_help toolbox_help_a[];
 extern const toolbox_help toolbox_help_b[];
 extern const toolbox_help toolbox_help_c[];
+extern const toolbox_help toolbox_help_d[];
 
 #endif

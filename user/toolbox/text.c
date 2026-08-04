@@ -195,6 +195,56 @@ static int head_range(const char*buf,size_t len,const range_options*options){
 	return end>start?full_write(1,buf+start,end-start):0;
 }
 
+/*
+ * The common head forms have a finite prefix (or a simple prefix to skip),
+ * so they must not use read_all(): character devices such as /dev/zero and
+ * pipes need to produce their first N bytes without waiting for end of file.
+ * Keep the whole-file path only for the "all but the last N" forms, which
+ * inherently need a trailing window.
+ */
+static int head_stream(const char*path,const range_options*options){
+	unsigned long long left=options->count;
+	unsigned long long skip=options->from_start?(left?left-1:0):0;
+	char buffer[2048];
+	int fd=!path||!strcmp(path,"-")?0:open(path,O_RDONLY);
+	int result=0;
+	bool done=!options->from_start&&left==0;
+	if(fd<0)return -1;
+	while(!done){
+		char*output=buffer;
+		size_t length,start=0;
+		ssize_t got=read(fd,buffer,sizeof(buffer));
+		if(got<0&&errno==EINTR)continue;
+		if(got<0){result=-1;break;}
+		if(got==0)break;
+		length=(size_t)got;
+		if(options->bytes){
+			if(options->from_start){
+				start=(size_t)MIN((unsigned long long)length,skip);
+				skip-=start;
+				output+=start,length-=start;
+			}else{
+				length=(size_t)MIN((unsigned long long)length,left);
+				left-=length;
+				done=left==0;
+			}
+		}else if(options->from_start){
+			while(start<length&&skip){
+				if(buffer[start++]==options->delimiter)skip--;
+			}
+			output+=start,length-=start;
+		}else{
+			for(size_t at=0;at<length;at++)if(buffer[at]==options->delimiter&&!--left){
+				length=at+1,done=true;
+				break;
+			}
+		}
+		if(length&&full_write(1,output,length)<0){result=-2;break;}
+	}
+	if(fd!=0&&close(fd)<0&&result==0)result=-1;
+	return result;
+}
+
 static int tail_range(const char*buf,size_t len,const range_options*options){
 	size_t start;
 	if(options->bytes){
@@ -299,6 +349,14 @@ static int range_main(int argc,char**argv,bool head){
 		const char*path=files[at];
 		if(options.headers>0||(options.headers==0&&count>1))
 			if(tail_header(path,at!=0)<0){status=1;break;}
+		if(head&&!options.all_but_last){
+			int result=head_stream(path,&options);
+			if(result<0){
+				perror_msg(result==-2?"standard output":path);status=1;
+				if(result==-2)break;
+			}
+			continue;
+		}
 		buf=read_all(path,&len);
 		if(!buf){perror_msg(path);status=1;continue;}
 		if((head?head_range(buf,len,&options):tail_range(buf,len,&options))<0){

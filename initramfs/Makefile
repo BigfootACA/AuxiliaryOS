@@ -30,7 +30,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	done
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
-	@for app in arch base64 basename cat clear cmp comm cp crc32 cut date dirname echo env false fold grep head kill killall ln login ls mkdir mktemp mknod mv nl nohup paste pidof printf printenv ps pstree pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail tee test '[' timeout touch tr truncate true uname uniq unlink uptime usleep wc which yes;do \
+	@for app in arch base64 basename cat clear cmp comm cp crc32 cut date df dirname echo env false fold grep head kill killall ln login ls mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf printenv ps pstree pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail tee test '[' timeout touch tr truncate true umount uname uniq unlink uptime usleep wc which yes;do \
 		ln -s toolbox $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/getty

@@ -21,6 +21,7 @@ static const applet applets[]={
 	{"crc32",crc32_main},
 	{"cut",cut_main},
 	{"date",date_main},
+	{"df",df_main},
 	{"dirname",dirname_main},
 	{"echo",echo_main},
 	{"env",env_main},
@@ -37,6 +38,8 @@ static const applet applets[]={
 	{"mkdir",mkdir_main},
 	{"mktemp",mktemp_main},
 	{"mknod",mknod_main},
+	{"mount",mount_main},
+	{"mountpoint",mountpoint_main},
 	{"mv",mv_main},
 	{"nl",nl_main},
 	{"nohup",nohup_main},
@@ -67,6 +70,7 @@ static const applet applets[]={
 	{"truncate",truncate_main},
 	{"timeout",timeout_main},
 	{"true",true_main},
+	{"umount",umount_main},
 	{"uname",uname_main},
 	{"uniq",uniq_main},
 	{"unlink",unlink_main},
@@ -123,11 +127,12 @@ static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
+		!strcmp(name,"df")||!strcmp(name,"mount")||!strcmp(name,"mountpoint")||
 		!strcmp(name,"nohup")||
 		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"nl")||!strcmp(name,"printf")||
 		!strcmp(name,"setsid")||!strcmp(name,"pwd")||!strcmp(name,"ls")||
 		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"test")||
-		!strcmp(name,"timeout")||!strcmp(name,"wc")||
+		!strcmp(name,"timeout")||!strcmp(name,"umount")||!strcmp(name,"wc")||
 		!strcmp(name,"true")||!strcmp(name,"yes");
 }
 
