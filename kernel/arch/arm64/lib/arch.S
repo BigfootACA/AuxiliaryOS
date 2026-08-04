@@ -87,8 +87,11 @@ DECL_ASM_FUNC(arm_inv_ins_cache_to_pou_by_mva)
 END_ASM_FUNC(arm_inv_ins_cache_to_pou_by_mva)
 
 DECL_ASM_FUNC(cpu_freeze)
+	msr daifset, #(DAIF_WR_ALL)
+	isb
+	1:
 	wfi
-	b cpu_freeze
+	b 1b
 END_ASM_FUNC(cpu_freeze)
 
 DECL_ASM_FUNC(cpu_interrupt_enable)
@@ -135,8 +138,12 @@ END_ASM_FUNC(arch_spin_trylock)
 
 DECL_ASM_FUNC(arch_spin_lock)
 	mov x1, #1
+	adrp x3, panic_stop
+	add x3, x3, #:lo12:panic_stop
 	sevl
 1:	wfe
+	ldarb w4, [x3]
+	cbnz w4, cpu_freeze
 	ldaxr x2, [x0]
 	cbnz x2, 1b
 	stxr w2, x1, [x0]

@@ -143,6 +143,8 @@ void irq_handle(cpu_context*ctx){
 	unsigned irq;
 	struct irq_desc*d;
 	(void)ctx;
+	/* A panic CPU may freeze while owning locks. No other CPU may run on. */
+	if(unlikely(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)))cpu_freeze();
 	if(unlikely(!chip||!chip->ack)){
 		/*
 		 * An interrupt with no controller to acknowledge it would fire

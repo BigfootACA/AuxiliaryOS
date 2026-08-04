@@ -46,6 +46,10 @@ extern "C"{
 #define BOOT_STATUS_REC_PANIC        0xFE0B
 #ifndef _ASM_FILE
 extern volatile int kernel_running;
+#if defined(HAVE_bool)
+/* Published only after the panic CPU has finished its diagnostic output. */
+extern volatile bool panic_stop;
+#endif
 extern void arch_early_setup(void);
 extern void arch_cpu_setup(void);
 extern void cpu_disable_interrupt(void);

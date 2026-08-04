@@ -27,9 +27,11 @@
 #include<kernel/cmdline.h>
 #include<kernel/reboot.h>
 #include<kernel/debugging.h>
+#include<platform.h>
 
 cpu_context last_crash;
 bool panic_happen=false;
+volatile bool panic_stop=false;
 char panic_reason[PAGE_SIZE]={0};
 static int panic_reboot=0;
 static bool stack_chk_panic=true;
@@ -48,8 +50,15 @@ REGISTER_EARLY_CMDLINE(stack_chk){
 	.val_len=sizeof(stack_chk_panic),
 };
 
+static noreturn void panic_freeze_all(void){
+	kernel_running=false;
+	__atomic_store_n(&panic_stop,true,__ATOMIC_RELEASE);
+	/* Wake CPUs parked in wfe so spin waiters observe panic_stop. */
+	cpu_send();
+	cpu_freeze();
+}
+
 static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list va){
-	panic_happen=true;
 	log_feature_disable(LOG_FEATURE_FAST_FLUSH);
 	memzero(panic_reason,sizeof(panic_reason));
 	strcpy(panic_reason,"PANIC: ");
@@ -75,16 +84,18 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 			kern_reboot(REBOOT_REBOOT_COLD);
 		}else log_print(LOG_EMERG,"freeze cpu...");
 	}
-	kernel_running=false;
-	cpu_freeze();
+	panic_freeze_all();
 }
 
 noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va){
-	// prevent recursive panic
-	if(likely(!panic_happen))
+	/* The first CPU prints diagnostics; recursive entries stop immediately. */
+	if(likely(!panic_happen)){
+		panic_happen=true;
+		mem_barrier();
 		panic_internal(skip+1,stack,fmt,va);
+	}
 	arch_set_boot_status(BOOT_STATUS_REC_PANIC);
-	cpu_freeze();
+	panic_freeze_all();
 }
 
 noreturn void panic(const char*fmt,...){

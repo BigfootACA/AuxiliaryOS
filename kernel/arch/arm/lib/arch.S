@@ -299,7 +299,11 @@ END_ASM_FUNC(arch_spin_trylock)
 
 DECL_ASM_FUNC(arch_spin_lock)
 	mov r1, #1
-1:	ldrex r2, [r0]
+	ldr r3, =panic_stop
+1:	ldrb r12, [r3]
+	cmp r12, #0
+	bne cpu_freeze
+	ldrex r2, [r0]
 	cmp r2, #0
 	wfene
 	bne 1b
