@@ -61,6 +61,40 @@ alias for behavior the applet does not implement.
 - There is still no dentry cache, and path lookup walks the filesystem each
   time.
 
+## Out-of-memory handling task list
+
+The kernel currently returns `ENOMEM` immediately after buddy-allocation
+failure.  A failed demand-page allocation is consequently reported to an EL0
+task as `SIGSEGV`, and there is no coordinated reclaim or OOM-victim path.
+Implement the following in focused commits, in order:
+
+- [x] **Memory reclaim and low-watermark handling.** Add min/low/high free-page
+  watermarks, allocation-context flags, bounded direct reclaim, and a shrinker
+  registration API.  Reclaim callbacks must run without the buddy lock held,
+  must not recurse indefinitely, and successful reclaim must retry allocation.
+- [ ] **OOM victim scoring and selection.** Score live user address spaces from
+  their resident memory and sharing, select a deterministic highest-scoring
+  victim, and exclude kernel/idle/exiting tasks and the allocating task when it
+  is protected.
+- [ ] **`oom_score_adj` and unkillable-task protection.** Store the Linux range
+  `[-1000, 1000]`, expose validated task accessors, incorporate the adjustment
+  into scoring, and make `-1000`, PID 1, idle tasks, kernel tasks, and tasks
+  without a releasable userspace address space ineligible.
+- [ ] **Kill a victim and wait for address-space release.** Deliver `SIGKILL`,
+  mark one shared address space as the active OOM victim, wait boundedly for
+  teardown to return pages, and retry the failed allocation.  Physical OOM in
+  demand paging must no longer be misreported as an ordinary segmentation
+  fault.
+- [ ] **Concurrent OOM suppression, retry, and logging.** Serialize OOM
+  selection, let competing allocators wait for the active victim, cap reclaim
+  and allocation retries, and emit one allocation-context/victim/accounting
+  record per OOM event without logging while allocator locks are held.
+- [ ] **Swap, page-cache reclaim, and memory compaction.** Reclaim clean
+  file-backed cache first, provide a bounded anonymous-page swap path with
+  correct page-table/TLB handling, and compact movable pages for higher-order
+  requests.  Each backend needs accounting, failure rollback, and focused
+  tests; allocations that cannot safely enter these paths must fail normally.
+
 ## Remaining UEFI cleanup
 
 The earlier wrapper-project cleanup is complete and committed, but some likely
