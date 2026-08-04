@@ -738,6 +738,34 @@ static void test_slab(void){
 	check(true,"every size class allocates, writes and frees");
 }
 
+static void test_small_slab_capacity(void){
+	void*obj[256];
+	page*p;
+	size_t i,n=0;
+	bool saw_full=false,counted=true;
+	/*
+	 * The 16-byte class holds exactly 256 objects. Its live count must be
+	 * able to represent the full state: an 8-bit counter wrapped to zero,
+	 * causing the first free to return a slab that still had 255 users.
+	 */
+	for(i=0;i<ARRAYLEN(obj);i++){
+		if(!(obj[i]=mm_mem_alloc(1)))break;
+		*(unsigned char*)obj[i]=(unsigned char)i;
+		n++;
+	}
+	for(i=0;i<n;i++){
+		p=virt_to_page(obj[i]);
+		if(!p||p->objects!=256||p->freelist!=NULL)continue;
+		saw_full=true;
+		if(p->inuse!=256)counted=false;
+	}
+	for(i=0;i<n;i++)mm_mem_free(obj[i]);
+	check(
+		n==ARRAYLEN(obj)&&saw_full&&counted,
+		"the smallest slab tracks all 256 live objects"
+	);
+}
+
 static void test_page_align(void){
 	void*p;
 	size_t align;
@@ -1604,6 +1632,7 @@ void mm_self_test(void){
 	test_memory_compaction();
 	test_buddy_merge();
 	test_slab();
+	test_small_slab_capacity();
 	test_page_align();
 	test_vmalloc();
 	test_vzalloc();

@@ -72,11 +72,12 @@ struct page{
 	int32_t refcount;
 	// buddy order while free, allocation order while PAGE_FLAG_HEAD
 	uint8_t order;
+	uint8_t reserved8;
 	// slab: objects handed out
-	uint8_t inuse;
+	uint16_t inuse;
 	// slab: objects this page can hold
 	uint16_t objects;
-	uint32_t pad;
+	uint16_t reserved16;
 	// slab: the cache that owns this page, NULL for a plain page allocation
 	kmem_cache*cache;
 	// slab: first free object, threaded through the objects themselves
