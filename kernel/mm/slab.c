@@ -98,7 +98,8 @@ void mm_slab_init(void){
 	log_debug("slab caches ready, %d size classes",SLAB_CLASSES);
 }
 
-// carve a fresh page into objects, cache lock must be held
+// Allocate and publish a fresh slab. The buddy allocator may reclaim or invoke
+// OOM handling, so it must never run while the cache lock is held.
 static page*slab_grow(kmem_cache*c){
 	unsigned i;
 	void*base,*obj;
@@ -116,9 +117,11 @@ static page*slab_grow(kmem_cache*c){
 		*(void**)obj=base+(size_t)(i+1)*c->size;
 	}
 	*(void**)(base+(size_t)(c->objects-1)*c->size)=NULL;
+	spinlock_lock(&c->lock);
 	list_queue_push(&c->partial,&p->node);
 	c->nr_slabs++;
 	slab_bytes+=PAGE_SIZE;
+	spinlock_unlock(&c->lock);
 	return p;
 }
 
@@ -127,12 +130,12 @@ void*kmem_cache_alloc(kmem_cache*c){
 	page*p;
 	void*obj;
 	if(unlikely(!c))EPRET(EINVAL);
+	retry:
 	spinlock_lock(&c->lock);
 	if(!(l=c->partial.head)){
-		if(unlikely(!(p=slab_grow(c)))){
-			spinlock_unlock(&c->lock);
-			EPRET(ENOMEM);
-		}
+		spinlock_unlock(&c->lock);
+		if(unlikely(!slab_grow(c)))EPRET(ENOMEM);
+		goto retry;
 	}else p=container_of(l,page,node);
 	obj=p->freelist;
 	if(unlikely(!obj)){
