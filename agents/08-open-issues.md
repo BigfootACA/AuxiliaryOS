@@ -85,7 +85,7 @@ Implement the following in focused commits, in order:
   teardown to return pages, and retry the failed allocation.  Physical OOM in
   demand paging must no longer be misreported as an ordinary segmentation
   fault.
-- [ ] **Concurrent OOM suppression, retry, and logging.** Serialize OOM
+- [x] **Concurrent OOM suppression, retry, and logging.** Serialize OOM
   selection, let competing allocators wait for the active victim, cap reclaim
   and allocation retries, and emit one allocation-context/victim/accounting
   record per OOM event without logging while allocator locks are held.
