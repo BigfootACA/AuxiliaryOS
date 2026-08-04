@@ -79,8 +79,6 @@ static const kifs_node kifs_nodes[]={
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	/* Static mount points needed before a writable initramfs is available. */
 	{"/proc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/proc/bus",     FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/proc/bus/pci", FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
 	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
 	KIFS_KTOOL("eeprog"),

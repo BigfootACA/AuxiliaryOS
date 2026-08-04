@@ -939,6 +939,99 @@ static intn_t raw_fstatfs(int fd,struct statfs*st){
 	#endif
 }
 
+static ssize_t read_test_path(const char*path,char*buffer,size_t capacity){
+	ssize_t total=0,n;
+	int fd;
+	if(!path||!buffer||capacity<2)return -1;
+	if((fd=open(path,O_RDONLY))<0)return -1;
+	while((size_t)total<capacity-1){
+		n=read(fd,buffer+total,capacity-1-(size_t)total);
+		if(n<0){close(fd);return -1;}
+		if(n==0)break;
+		total+=n;
+	}
+	close(fd);
+	buffer[total]=0;
+	return total;
+}
+
+static void test_procfs(void){
+	struct statfs st;
+	struct stat self,numeric;
+	char*text=malloc(8192);
+	char target[64],path[64],pid_line[64],tiny;
+	ssize_t n;
+	pid_t pid=getpid();
+	int fd;
+	if(!text){check(false,"allocate the procfs test buffer");return;}
+	check(
+		statfs("/proc",&st)==0&&st.f_type==0x9fa0&&
+		(st.f_flags&(ST_NOSUID|ST_NODEV|ST_NOEXEC))==
+			(ST_NOSUID|ST_NODEV|ST_NOEXEC),
+		"procfs reports the Linux magic and virtual-filesystem flags"
+	);
+	n=readlink("/proc/self",target,sizeof(target)-1);
+	if(n>=0)target[n]=0;
+	check(n>0&&atoi(target)==pid,"/proc/self resolves to the calling process");
+	check(
+		readlink("/proc/self",&tiny,1)==1,
+		"procfs readlink truncates to a short Linux userspace buffer"
+	);
+	snprintf(path,sizeof(path),"/proc/%d",(int)pid);
+	check(
+		stat("/proc/self",&self)==0&&stat(path,&numeric)==0&&
+		self.st_dev==numeric.st_dev&&self.st_ino==numeric.st_ino,
+		"the self symlink reaches the numeric PID directory"
+	);
+	check(
+		read_test_path("/proc/cmdline",text,8192)>0,
+		"procfs exports the kernel command line"
+	);
+	check(
+		read_test_path("/proc/meminfo",text,8192)>0&&
+		strstr(text,"MemTotal:")&&strstr(text,"MemAvailable:"),
+		"procfs exports Linux-shaped memory information"
+	);
+	check(
+		read_test_path("/proc/filesystems",text,8192)>0&&
+		strstr(text,"nodev\tproc\n"),
+		"procfs enumerates the registered proc filesystem type"
+	);
+	check(
+		read_test_path("/proc/self/mountinfo",text,8192)>0&&
+		strstr(text," /proc ")&&strstr(text," - proc proc "),
+		"procfs mountinfo includes the proc mount"
+	);
+	check(
+		read_test_path("/proc/mounts",text,8192)>0&&
+		strstr(text,"proc /proc proc "),
+		"the /proc/mounts compatibility symlink is readable"
+	);
+	snprintf(pid_line,sizeof(pid_line),"Pid:\t%d\n",(int)pid);
+	check(
+		read_test_path("/proc/self/status",text,8192)>0&&
+		strstr(text,pid_line)&&strstr(text,"Name:\tktest\n"),
+		"procfs exports coherent process status metadata"
+	);
+	check(
+		read_test_path("/proc/self/stat",text,8192)>0&&
+		strstr(text," (ktest) "),
+		"procfs exports the Linux process stat record"
+	);
+	check(
+		read_test_path("/proc/self/cmdline",text,8192)>0&&
+		strcmp(text,"/bin/ktest")==0,
+		"procfs exports the real NUL-terminated process argv"
+	);
+	errno=0,fd=open("/proc/meminfo",O_WRONLY);
+	check(
+		fd<0&&errno==EACCES,
+		"read-only proc nodes reject write access"
+	);
+	if(fd>=0)close(fd);
+	free(text);
+}
+
 static bool statmount_string_is(
 	const struct statmount*st,size_t capacity,uint32_t offset,
 	const char*expected
@@ -1547,6 +1640,31 @@ static void test_getdents(void){
 		);
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	}else check(false,"reopen the listed file");
+	fd=do_open("/proc",O_RDONLY|O_DIRECTORY);
+	if(fd>=0){
+		char pid_name[32],pid_path[64];
+		bool found_self=false,found_pid=false,found_zero=false,inode_ok=false;
+		struct stat pid_stat;
+		snprintf(pid_name,sizeof(pid_name),"%d",(int)getpid());
+		snprintf(pid_path,sizeof(pid_path),"/proc/%s",pid_name);
+		while((n=syscall(SYS_GETDENTS64,fd,(uintn_t)buff,sizeof(buff),0,0,0))>0)
+			for(off=0;off<(size_t)n;){
+				struct dirent64*d=(struct dirent64*)(buff+off);
+				if(!d->d_reclen)break;
+				if(!strcmp(d->d_name,"self"))found_self=true;
+				if(!strcmp(d->d_name,"0"))found_zero=true;
+				if(!strcmp(d->d_name,pid_name)){
+					found_pid=true;
+					inode_ok=stat(pid_path,&pid_stat)==0&&
+						d->d_ino==(unsigned long)pid_stat.st_ino;
+				}
+				off+=d->d_reclen;
+			}
+		check(n==0&&found_self&&found_pid&&!found_zero,
+			"procfs readdir snapshots self and non-idle process IDs");
+		check(inode_ok,"getdents64 exports the proc child inode");
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}else check(false,"open procfs for PID enumeration");
 }
 
 // descriptors survive fork, and parent and child share one position
@@ -6381,6 +6499,7 @@ int main(int argc,char**argv){
 	test_mprotect();
 	test_patterns();
 	test_fd();
+	test_procfs();
 	test_mount_statfs();
 	test_ext_filesystems();
 	test_dup();

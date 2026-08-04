@@ -204,6 +204,12 @@ extern void pci_clear_master(pci_dev*dev);
 extern void*pci_iomap(pci_dev*dev,unsigned bar);
 extern uint64_t pci_resource_start(const pci_dev*dev,unsigned bar);
 extern uint64_t pci_resource_len(const pci_dev*dev,unsigned bar);
+extern int pci_user_config_read(
+	pci_dev*dev,size_t off,void*buffer,size_t count,size_t*done
+);
+extern int pci_user_config_write(
+	pci_dev*dev,size_t off,const void*buffer,size_t count,size_t*done
+);
 extern void pci_set_drvdata(pci_dev*dev,void*data);
 extern void*pci_get_drvdata(const pci_dev*dev);
 
@@ -214,7 +220,6 @@ extern int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned 
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);
 extern int pci_selftest(void);
-extern int pci_procfs_init(void);
 
 #define REGISTER_PCI_DRIVER(_driver) \
 	static void pci_register_##_driver(void){pci_register_driver(&_driver);} \

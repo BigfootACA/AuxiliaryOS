@@ -106,6 +106,10 @@ static void test_procfs(int*failed){
 		log_error("FAIL: open Linux PCI procfs root");
 		(*failed)++;
 	}else{
+		if(!root->fs||!root->fs->drv||strcmp(root->fs->drv->name,"proc")!=0){
+			log_error("FAIL: PCI entries belong to the unified proc filesystem");
+			(*failed)++;
+		}
 		for(size_t i=0;i<258&&file_readdir(root,i,entry,sizeof(entry))==0;i++)
 			if(strcmp(entry,bus_name)==0){bus_found=true;break;}
 		if(!bus_found){
@@ -149,7 +153,7 @@ int pci_selftest(void){
 	dev.cfg_size=PCI_CFG_SPACE_EXP_SIZE;
 	for(unsigned i=0;i<sizeof(bytes);i++)mock.config[0x101+i]=(uint8_t)(0xa0+i);
 	memzero(bytes,sizeof(bytes));
-	if(pci_proc_config_read(&dev,0x101,bytes,sizeof(bytes),&done)!=0||
+	if(pci_user_config_read(&dev,0x101,bytes,sizeof(bytes),&done)!=0||
 	   done!=sizeof(bytes)){
 		log_error("FAIL: procfs arbitrary-offset configuration read");
 		failed++;
@@ -159,23 +163,23 @@ int pci_selftest(void){
 		break;
 	}
 	for(unsigned i=0;i<sizeof(written);i++)written[i]=(uint8_t)(0x30+i);
-	if(pci_proc_config_write(&dev,0x101,written,sizeof(written),&done)!=0||
+	if(pci_user_config_write(&dev,0x101,written,sizeof(written),&done)!=0||
 	   done!=sizeof(written)||memcmp(mock.config+0x101,written,sizeof(written))!=0){
 		log_error("FAIL: procfs arbitrary-offset configuration write");
 		failed++;
 	}
-	if(pci_proc_config_read(&dev,4094,bytes,4,&done)!=0||done!=2||
-	   pci_proc_config_write(&dev,4094,written,4,&done)!=0||done!=2||
+	if(pci_user_config_read(&dev,4094,bytes,4,&done)!=0||done!=2||
+	   pci_user_config_write(&dev,4094,written,4,&done)!=0||done!=2||
 	   memcmp(mock.config+4094,written,2)!=0||
-	   pci_proc_config_write(&dev,4096,written,1,&done)!=0||done!=0){
+	   pci_user_config_write(&dev,4096,written,1,&done)!=0||done!=0){
 		log_error("FAIL: procfs 4096-byte configuration boundary");
 		failed++;
 	}
 	dev.cfg_size=PCI_CFG_SPACE_SIZE;
-	if(pci_proc_config_read(&dev,254,bytes,4,&done)!=0||done!=2||
-	   pci_proc_config_write(&dev,254,written,4,&done)!=0||done!=2||
+	if(pci_user_config_read(&dev,254,bytes,4,&done)!=0||done!=2||
+	   pci_user_config_write(&dev,254,written,4,&done)!=0||done!=2||
 	   memcmp(mock.config+254,written,2)!=0||
-	   pci_proc_config_read(&dev,256,bytes,1,&done)!=0||done!=0){
+	   pci_user_config_read(&dev,256,bytes,1,&done)!=0||done!=0){
 		log_error("FAIL: procfs 256-byte configuration boundary");
 		failed++;
 	}
