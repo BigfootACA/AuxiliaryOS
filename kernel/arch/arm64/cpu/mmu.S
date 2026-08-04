@@ -22,7 +22,8 @@ DECL_ASM_FUNC(switch_to_virt)
 
 	// calc virt offset
 	mov x2, #VIRT_KERNEL_START
-	adr x3, image_phy_start
+	adrp x3, image_phy_start
+	add x3, x3, #:lo12:image_phy_start
 	ldr x3, [x3]
 	sub x0, x2, x3
 
@@ -40,8 +41,10 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	set_boot_status(0x7510)
 
 	// do early relocations
-	adr x2, image_virt_start
-	adr x3, image_phy_start
+	adrp x2, image_virt_start
+	add x2, x2, #:lo12:image_virt_start
+	adrp x3, image_phy_start
+	add x3, x3, #:lo12:image_phy_start
 	ldr x0, [x2]
 	ldr x1, [x3]
 	str x1, [x2]
@@ -52,7 +55,9 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	bl mmu_early_init_table
 	set_boot_status(0x7530)
 	mov x20, #BOOT_STATUS_PRE_MMU_FAIL
-	cbnz w0, boot_failed
+	cbz w0, 1f
+	b boot_failed
+	1:
 	set_boot_status(0x7540)
 
 	// jump virtual kernel address
@@ -69,8 +74,10 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	set_boot_status(0x7560)
 
 	// do post relocations
-	adr x1, image_phy_start
-	adr x2, image_virt_start
+	adrp x1, image_phy_start
+	add x1, x1, #:lo12:image_phy_start
+	adrp x2, image_virt_start
+	add x2, x2, #:lo12:image_virt_start
 	ldr x0, [x1]
 	mov x1, #VIRT_KERNEL_START
 	str x1, [x2]
@@ -80,7 +87,9 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	// clean old mmu table
 	bl mmu_early_init_post_table
 	mov x20, #BOOT_STATUS_PRE_MMU_FAIL
-	cbnz w0, boot_failed
+	cbz w0, 1f
+	b boot_failed
+	1:
 	set_boot_status(0x7580)
 
 	// invalidate tlb
