@@ -1,0 +1,306 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Small ext2/ext3/ext4 disk-format driver.
+ */
+
+#ifndef _KERNEL_FS_EXT4_INTERNAL_H
+#define _KERNEL_FS_EXT4_INTERNAL_H
+#define TAG "ext4"
+#include<assert.h>
+#include<errno.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<list.h>
+#include<kernel/log.h>
+#include<kernel/kernel.h>
+#include<kernel/memory.h>
+#include<kernel/spinlock.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
+#include<kernel/filesystem.h>
+#include<kernel/block.h>
+
+#define EXT_MAGIC                 0xef53
+#define EXT_ROOT_INO              2U
+#define EXT_GOOD_OLD_INODE_SIZE   128U
+#define EXT_MIN_BLOCK_SIZE        1024U
+#define EXT_MAX_BLOCK_SIZE        65536U
+#define EXT_VALID_FS              0x0001
+#define EXT_ERROR_FS              0x0002
+
+#define EXT_COMPAT_HAS_JOURNAL    0x0004U
+#define EXT_COMPAT_RESIZE_INODE   0x0010U
+#define EXT_COMPAT_DIR_INDEX      0x0020U
+#define EXT_COMPAT_SPARSE_SUPER2  0x0200U
+#define EXT_COMPAT_ORPHAN_FILE    0x1000U
+
+#define EXT_RO_SPARSE_SUPER       0x0001U
+#define EXT_RO_LARGE_FILE         0x0002U
+#define EXT_RO_BTREE_DIR          0x0004U
+#define EXT_RO_HUGE_FILE          0x0008U
+#define EXT_RO_GDT_CSUM           0x0010U
+#define EXT_RO_DIR_NLINK          0x0020U
+#define EXT_RO_EXTRA_ISIZE        0x0040U
+#define EXT_RO_QUOTA              0x0100U
+#define EXT_RO_BIGALLOC           0x0200U
+#define EXT_RO_METADATA_CSUM      0x0400U
+#define EXT_RO_READONLY           0x1000U
+#define EXT_RO_PROJECT            0x2000U
+#define EXT_RO_VERITY             0x8000U
+#define EXT_RO_ORPHAN_PRESENT     0x10000U
+
+#define EXT_INCOMPAT_COMPRESSION  0x0001U
+#define EXT_INCOMPAT_FILETYPE     0x0002U
+#define EXT_INCOMPAT_RECOVER      0x0004U
+#define EXT_INCOMPAT_JOURNAL_DEV  0x0008U
+#define EXT_INCOMPAT_META_BG      0x0010U
+#define EXT_INCOMPAT_EXTENTS      0x0040U
+#define EXT_INCOMPAT_64BIT        0x0080U
+#define EXT_INCOMPAT_MMP          0x0100U
+#define EXT_INCOMPAT_FLEX_BG      0x0200U
+#define EXT_INCOMPAT_EA_INODE     0x0400U
+#define EXT_INCOMPAT_DIRDATA      0x1000U
+#define EXT_INCOMPAT_CSUM_SEED    0x2000U
+#define EXT_INCOMPAT_LARGEDIR     0x4000U
+#define EXT_INCOMPAT_INLINE_DATA  0x8000U
+#define EXT_INCOMPAT_ENCRYPT      0x10000U
+#define EXT_INCOMPAT_CASEFOLD     0x20000U
+
+#define EXT_EXTENTS_FL            0x00080000U
+#define EXT_INDEX_FL              0x00001000U
+#define EXT_HUGE_FILE_FL          0x00040000U
+#define EXT_INLINE_DATA_FL        0x10000000U
+#define EXT_ENCRYPT_FL            0x00000800U
+
+#define EXT_NDIR_BLOCKS           12U
+#define EXT_IND_BLOCK             12U
+#define EXT_DIND_BLOCK            13U
+#define EXT_TIND_BLOCK            14U
+#define EXT_N_BLOCKS              15U
+#define EXT_EXT_MAGIC             0xf30aU
+#define EXT_MAX_EXTENT_DEPTH      5U
+#define EXT_XATTR_MAGIC           0xea020000U
+
+#define EXT_FT_UNKNOWN            0U
+#define EXT_FT_REG_FILE           1U
+#define EXT_FT_DIR                2U
+#define EXT_FT_CHRDEV             3U
+#define EXT_FT_BLKDEV             4U
+#define EXT_FT_FIFO               5U
+#define EXT_FT_SOCK               6U
+#define EXT_FT_SYMLINK            7U
+
+typedef struct ext_super ext_super;
+typedef struct ext_node ext_node;
+typedef struct ext_group ext_group;
+typedef struct ext_dirloc ext_dirloc;
+
+struct ext_group{
+	uint64_t block_bitmap;
+	uint64_t inode_bitmap;
+	uint64_t inode_table;
+	uint32_t free_blocks;
+	uint32_t free_inodes;
+	uint32_t used_dirs;
+};
+
+struct ext_node{
+	ext_node*next;
+	ext_super*sb;
+	uint32_t ino;
+	unsigned refs;
+	bool unlinked;
+	uint16_t mode;
+	uint16_t links;
+	uint32_t flags;
+	uint64_t size;
+	uint64_t map_blocks;
+	uint64_t sectors;
+	uint64_t file_acl;
+	uint32_t block[EXT_N_BLOCKS];
+	uint32_t parent_ino;
+	char name[FILE_NAME_MAX];
+};
+
+struct ext_super{
+	gendisk*disk;
+	filesystem*fs;
+	mutex lock;
+	bool claimed;
+	bool read_only;
+	bool has_filetype;
+	bool has_extents;
+	bool has_64bit;
+	bool mounted_dirty;
+	uint32_t block_size;
+	uint32_t inode_size;
+	uint32_t desc_size;
+	uint32_t gdt_blocks;
+	uint16_t reserved_gdt_blocks;
+	uint32_t first_ino;
+	uint32_t first_data_block;
+	uint32_t blocks_per_group;
+	uint32_t inodes_per_group;
+	uint32_t group_count;
+	uint32_t inode_count;
+	uint64_t blocks_count;
+	uint64_t free_blocks;
+	uint64_t reserved_blocks;
+	uint32_t free_inodes;
+	uint32_t compat;
+	uint32_t incompat;
+	uint32_t ro_compat;
+	uint8_t raw_super[1024];
+	ext_group*groups;
+	ext_node*nodes;
+	ext_node*root;
+};
+
+struct ext_dirloc{
+	uint32_t ino;
+	uint32_t logical;
+	uint32_t offset;
+	uint32_t rec_len;
+	uint8_t name_len;
+	uint8_t file_type;
+	char name[FILE_NAME_MAX];
+};
+
+header_func uint16_t ext_get_le16(const void*p){
+	const uint8_t*b=p;
+	return (uint16_t)b[0]|((uint16_t)b[1]<<8);
+}
+
+header_func uint32_t ext_get_le32(const void*p){
+	const uint8_t*b=p;
+	return (uint32_t)b[0]|((uint32_t)b[1]<<8)|
+		((uint32_t)b[2]<<16)|((uint32_t)b[3]<<24);
+}
+
+header_func uint64_t ext_get_le64(const void*p){
+	return ext_get_le32(p)|((uint64_t)ext_get_le32((const uint8_t*)p+4)<<32);
+}
+
+header_func void ext_put_le16(void*p,uint16_t v){
+	uint8_t*b=p;b[0]=(uint8_t)v,b[1]=(uint8_t)(v>>8);
+}
+
+header_func void ext_put_le32(void*p,uint32_t v){
+	uint8_t*b=p;
+	b[0]=(uint8_t)v,b[1]=(uint8_t)(v>>8);
+	b[2]=(uint8_t)(v>>16),b[3]=(uint8_t)(v>>24);
+}
+
+header_func void ext_put_le64(void*p,uint64_t v){
+	ext_put_le32(p,(uint32_t)v);
+	ext_put_le32((uint8_t*)p+4,(uint32_t)(v>>32));
+}
+
+header_func uint16_t ext_dir_min_rec(unsigned len){
+	return (uint16_t)((8U+len+3U)&~3U);
+}
+
+header_func ext_super*ext_file_super(file*fo){
+	return fo&&fo->fs?fo->fs->userdata:NULL;
+}
+
+header_func ext_node*ext_file_node(file*fo){
+	return fo?fo->userdata:NULL;
+}
+
+header_func bool ext_node_is_dir(const ext_node*n){
+	return n&&(n->mode&S_IFMT)==S_IFDIR;
+}
+
+header_func bool ext_node_is_symlink(const ext_node*n){
+	return n&&(n->mode&S_IFMT)==S_IFLNK;
+}
+
+header_func bool ext_node_fast_symlink(const ext_node*n){
+	uint64_t acl_sectors;
+	if(!ext_node_is_symlink(n)||n->size>sizeof(n->block))return false;
+	acl_sectors=n->file_acl?n->sb->block_size/512U:0;
+	return n->sectors==acl_sectors;
+}
+
+header_func bool ext_power_of(uint32_t value,uint32_t base){
+	if(!value)return false;
+	while(value>1){
+		if(value%base)return false;
+		value/=base;
+	}
+	return true;
+}
+
+header_func bool ext_group_has_super(ext_super*sb,uint32_t group){
+	if(!group)return true;
+	if(sb->compat&EXT_COMPAT_SPARSE_SUPER2)
+		return group==ext_get_le32(sb->raw_super+588)||
+			group==ext_get_le32(sb->raw_super+592);
+	if(group<=1||!(sb->ro_compat&EXT_RO_SPARSE_SUPER))return true;
+	if(!(group&1U))return false;
+	return ext_power_of(group,3)||ext_power_of(group,5)||ext_power_of(group,7);
+}
+
+header_func bool ext_fixed_metadata_block(ext_super*sb,uint64_t block){
+	uint64_t rel,first,prefix;
+	uint32_t group;
+	if(block<sb->first_data_block||block>=sb->blocks_count)return true;
+	rel=block-sb->first_data_block;
+	group=(uint32_t)(rel/sb->blocks_per_group);
+	if(group>=sb->group_count||!ext_group_has_super(sb,group))return false;
+	first=(uint64_t)sb->first_data_block+(uint64_t)group*sb->blocks_per_group;
+	prefix=1+(uint64_t)sb->gdt_blocks+sb->reserved_gdt_blocks;
+	return block>=first&&block-first<prefix;
+}
+
+extern int ext_raw_read(ext_super*sb,uint64_t off,void*data,size_t len);
+extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
+extern int ext_block_read(ext_super*sb,uint64_t block,void*data);
+extern int ext_block_write(ext_super*sb,uint64_t block,const void*data);
+extern int ext_super_sync(ext_super*sb,bool clean);
+extern int ext_group_sync(ext_super*sb,uint32_t group);
+extern int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node);
+extern int ext_inode_sync(ext_node*node);
+extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,
+	const char*name,ext_node**out);
+extern int ext_inode_release(ext_node*node);
+extern ext_node*ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name);
+extern ext_node*ext_node_ref(ext_node*node);
+extern void ext_node_unref_locked(ext_node*node);
+extern void ext_attach(file*fo,ext_node*node);
+extern int ext_super_mount(filesystem*fs,file*root);
+extern int ext_super_umount(filesystem*fs);
+extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);
+
+extern int ext_block_alloc(ext_super*sb,uint64_t*block);
+extern int ext_block_free(ext_super*sb,uint64_t block);
+extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,
+	bool*unwritten);
+extern int ext_drop_blocks(ext_node*node,uint64_t first,bool all);
+extern int ext_file_read(file*fo,void*buff,size_t len,size_t*done);
+extern int ext_file_write(file*fo,const void*buff,size_t len,size_t*done);
+extern int ext_file_truncate(file*fo,size_t size);
+extern int ext_file_get_size(file*fo,size_t*size);
+
+extern int ext_dir_find(ext_node*dir,const char*name,ext_dirloc*out);
+extern int ext_dir_nth(ext_node*dir,size_t index,ext_dirloc*out);
+extern int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,
+	ext_dirloc*out);
+extern int ext_dir_delete(ext_node*dir,const ext_dirloc*loc);
+extern int ext_dir_replace(ext_node*dir,const ext_dirloc*loc,uint32_t ino,uint8_t type);
+extern int ext_dir_empty(ext_node*dir);
+extern int ext_dir_set_parent(ext_node*dir,uint32_t parent);
+
+extern fs_driver ext4_driver;
+
+#endif

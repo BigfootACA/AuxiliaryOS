@@ -5,5 +5,6 @@ include $(TOPDIR)/kernel/fs/devtmpfs/Makefile
 include $(TOPDIR)/kernel/fs/cpio/Makefile
 include $(TOPDIR)/kernel/fs/pipe/Makefile
 include $(TOPDIR)/kernel/fs/fat/Makefile
+include $(TOPDIR)/kernel/fs/ext4/Makefile
 $(O)/kernel/fs/builtin.a: $(target-kernel-fs)
 target-kernel += $(O)/kernel/fs/builtin.a
