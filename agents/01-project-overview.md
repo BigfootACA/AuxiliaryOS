@@ -92,9 +92,11 @@ make qemu QEMU_ACCEL=tcg QEMU_CPU=cortex-a710
 make ARCH=arm qemu
 ```
 
-On an AArch64 host with readable/writable `/dev/kvm`, `QEMU_ACCEL` defaults to
-`kvm` and `QEMU_CPU` to `host`; otherwise it defaults to TCG and
-`cortex-a710`.
+On an AArch64 host with readable/writable `/dev/kvm` and a QEMU binary that
+provides the KVM accelerator, `QEMU_ACCEL` defaults to `kvm` and `QEMU_CPU` to
+`host`; otherwise it defaults to TCG and `cortex-a710`. The same detection and
+the same `QEMU`, `QEMU_MACHINE`, `QEMU_ACCEL`, and `QEMU_CPU` environment
+overrides are used by `utils/run-tests.sh`.
 
 ### Device tree
 

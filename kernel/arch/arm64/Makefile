@@ -8,7 +8,7 @@ target-kernel-arch += $(O)/kernel/arch/arm64/builtin.a
 QEMU_MACHINE ?= virt,virtualization=off
 QEMU_SMP ?= 1
 QEMU_MEMORY ?= 128M
-QEMU_ACCEL ?= $(shell if [ "$$(uname -m)" = aarch64 ]&&[ -r /dev/kvm ]&&[ -w /dev/kvm ];then echo kvm;else echo tcg;fi)
+QEMU_ACCEL ?= $(shell $(TOPDIR)/utils/qemu-accel.sh "$(QEMU)")
 ifeq ($(QEMU_ACCEL),kvm)
 QEMU_CPU ?= host
 else

@@ -19,6 +19,11 @@ The harness requires `qemu-system-aarch64`, `aarch64-linux-gnu-gcc`, `dtc` and
 Direct boots have a 90-second timeout; UEFI has 300 seconds. Every boot must
 exit successfully and log `Powering off`.
 
+On an AArch64 host, the harness uses KVM automatically when `/dev/kvm` is
+readable and writable and the selected QEMU binary lists a KVM accelerator.
+Otherwise it uses TCG. `QEMU`, `QEMU_MACHINE`, `QEMU_ACCEL`, and `QEMU_CPU`
+can be set in the environment to override the automatic configuration.
+
 The last complete 88-check run was during the extended driver round, before
 the later ARM32, errno, signal and physical-zero mapping changes. It reported
 86 passes and two SMP-4 shutdown failures. Both affected guests completed all

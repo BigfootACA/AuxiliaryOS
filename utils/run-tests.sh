@@ -47,8 +47,20 @@ case "$JOBS" in
 esac
 [ "$JOBS" -ge 1 ]||{ echo "invalid job count: $JOBS" >&2;exit 2; }
 
-QEMU=qemu-system-aarch64
-MACHINE="-machine virt,virtualization=off -cpu cortex-a710 -display none -no-reboot"
+QEMU="${QEMU:-qemu-system-aarch64}"
+QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
+if [ -z "${QEMU_ACCEL+x}" ];then
+	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
+fi
+if [ -z "${QEMU_CPU+x}" ];then
+	if [ "$QEMU_ACCEL" = kvm ];then
+		QEMU_CPU=host
+	else
+		QEMU_CPU=cortex-a710
+	fi
+fi
+MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	-display none -no-reboot)
 LOGDIR="$(mktemp -d /tmp/kernel-tests.XXXXXX)"
 TESTS=0
 FAILURES=0
@@ -72,6 +84,7 @@ need "$QEMU"
 need aarch64-linux-gnu-gcc
 need dtc
 need cpio
+say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 
@@ -83,7 +96,7 @@ EXT_DISK="$LOGDIR/ext-regression.img"
 make_dtb(){
 	local cpus="$1" out="$2"
 	[ -f "$out" ]&&return 0
-	"$QEMU" $MACHINE -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
+	"$QEMU" "${MACHINE[@]}" -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
 	# round trip through dtc to trim the padding qemu leaves
 	dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
 	[ -s "$out" ]
@@ -108,7 +121,7 @@ run_case(){
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
-	if ! timeout "$limit" "$QEMU" $MACHINE -smp "$cpus" \
+	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
 		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
@@ -223,12 +236,12 @@ run_uefi_case(){
 	# Generate it with the same pflash setup as the real boot: QEMU omits
 	# firmware-owned devices (notably the PL061 power-button GPIO) in that
 	# configuration.
-	"$QEMU" $MACHINE -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" \
+	"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -machine dumpdtb="$esp/dtb.dtb" \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		>/dev/null 2>&1
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
-	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" $MACHINE -smp 1 -m 512 \
+	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw,media=disk \
