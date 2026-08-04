@@ -25,6 +25,7 @@ extern "C"{
 typedef struct page page;
 typedef struct kmem_cache kmem_cache;
 typedef struct mm_shrinker mm_shrinker;
+struct mm_struct;
 /*
  * The cache is opaque, so the type is complete enough to declare against as
  * soon as the typedef exists. Without this the three kmem_cache_* prototypes
@@ -41,6 +42,7 @@ typedef struct mm_shrinker mm_shrinker;
 #define PAGE_FLAG_SLAB   BIT(1) // backs a slab, cache and freelist are live
 #define PAGE_FLAG_HEAD   BIT(2) // first page of a multi page allocation
 #define PAGE_FLAG_VMALLOC BIT(3) // populated into the vmalloc window
+#define PAGE_FLAG_FREE_TAIL BIT(4) // non-head page inside a free buddy block
 
 /*
  * Physical-allocation context.
@@ -61,7 +63,7 @@ enum mm_watermark_level{
 	MM_WMARK_HIGH,
 };
 
-#if defined(HAVE_list)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)
+#if defined(HAVE_list)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&defined(HAVE_uintn_t)
 struct page{
 	// buddy free list, slab list, or caller list
 	list node;
@@ -79,6 +81,9 @@ struct page{
 	kmem_cache*cache;
 	// slab: first free object, threaded through the objects themselves
 	void*freelist;
+	// exclusive user mapping, NULL for kernel, free, or shared pages
+	struct mm_struct*owner_mm;
+	uintn_t owner_va;
 };
 #define HAVE_page
 #endif
@@ -135,6 +140,11 @@ extern int page_ref_inc(page*p);
 extern int page_ref_dec(page*p);
 extern int page_ref_read(page*p);
 
+/* Exclusive user mapping metadata used by safe physical compaction. */
+extern void page_owner_set(page*p,struct mm_struct*mm,uintn_t va);
+extern void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va);
+extern bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va);
+
 // kernel/mm/page_alloc.c: how many pages are free right now
 extern size_t mm_page_free_count(void);
 
@@ -159,6 +169,14 @@ extern void mm_shrinker_unregister(mm_shrinker*shrinker);
 // run bounded direct reclaim without holding the buddy lock
 extern size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags);
 #endif
+
+/* High-order compaction handshake used by kernel/mm/vma.c. */
+extern bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order);
+extern void mm_page_compact_abort(void);
+extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order);
+
+// migrate movable user pages and return an already allocated compacted block
+extern page*mm_compact_alloc(unsigned order,uint32_t alloc_flags);
 
 // kernel/mm/page_alloc.c: log every free list, for debugging
 extern void mm_page_dump(void);

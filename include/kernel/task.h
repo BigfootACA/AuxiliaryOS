@@ -155,6 +155,10 @@ struct task{
 	bool oom_victim;
 	// exit detached mm but has not finished returning its pages yet
 	bool mm_releasing;
+	// direct reclaim temporarily keeps this task off every cpu
+	bool mm_reclaiming;
+	bool reclaim_wake_pending;
+	bool reclaim_was_ready;
 	// detached tasks are released by the reaper instead of task_join
 	bool detached;
 	// keep the (large) cpu context last
@@ -218,6 +222,14 @@ extern task*task_find_get(pid_t pid);
 
 // take references to up to cap tasks from the global scheduler list
 extern size_t task_snapshot_get(task**out,size_t cap);
+
+/*
+ * Keep a task's mm stable and prevent every task sharing it from entering
+ * userspace while pages are reclaimed or migrated. Returns one mm reference,
+ * released by end.
+ */
+extern struct mm_struct*task_mm_reclaim_begin(task*t);
+extern void task_mm_reclaim_end(struct mm_struct*mm);
 
 // validated Linux-range OOM adjustment accessors
 extern int task_set_oom_score_adj(task*t,int value);

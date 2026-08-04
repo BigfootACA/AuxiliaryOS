@@ -26,6 +26,8 @@
 #include<mmu.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/page.h>
@@ -34,6 +36,7 @@
 #include<kernel/task.h>
 #include<kernel/vma.h>
 #include<kernel/signal.h>
+#include<kernel/swap.h>
 
 extern void arm_inv_tlb_el1(void);
 
@@ -88,8 +91,11 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	table_desc*d;
 	page*p;
 	for(va=a->start;va<a->end;va+=PAGE_SIZE){
-		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
-		if(!d->valid||lvl!=3)continue;
+		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
+			if(mm_swap_discard(mm,va)&&mm->swapped_pages>0)
+				mm->swapped_pages--;
+			continue;
+		}
 		p=phys_to_page(ADDR_FROM_PAGE(d->page));
 		mmu_unmap_virt(mm->root,va,PAGE_SIZE);
 		/*
@@ -98,6 +104,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 		 * itself goes when the last sharer lets go of it.
 		 */
 		if(likely(p)){
+			page_owner_clear(p,mm,va);
 			if(page_ref_dec(p)<=0)free_page(p);
 		}
 		if(mm->mapped_pages>0)mm->mapped_pages--;
@@ -127,6 +134,7 @@ void mm_unref(mm_struct*mm){
 	 * themselves. The hardware root level is architecture-defined.
 	 */
 	if(mm->root)mmu_free_tbl_rec(mm->root,MMU_ROOT_LEVEL);
+	mm_swap_drop_mm(mm);
 	// a full flush, the address space this ASID described is gone
 	arm_inv_tlb_el1();
 	free(mm);
@@ -309,13 +317,20 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	uintn_t va;
 	size_t off,got=0;
 	void*dst;
+	bool swapped;
 	if(unlikely(!mm||!a))RET(EINVAL);
 	va=round_down(addr,PAGE_SIZE);
 	if(unlikely(va<a->start||va>=a->end))RET(EINVAL);
 	if(unlikely(!(p=alloc_page())))RET(ENOMEM);
 	dst=page_to_virt(p);
-	memzero(dst,PAGE_SIZE);
-	if(a->backing){
+	swapped=mm_swap_contains(mm,va);
+	if(swapped){
+		if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
+			free_page(p);
+			RET(r);
+		}
+	}else memzero(dst,PAGE_SIZE);
+	if(!swapped&&a->backing){
 		off=(size_t)a->offset+(va-a->start);
 		/*
 		 * file_pread reports a short read as EIO, and the last page of
@@ -343,7 +358,10 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	}
 	arm_inv_tlb_page_el1(va);
 	spinlock_lock(&mm->lock);
+	page_owner_set(p,mm,va);
 	mm->mapped_pages++;
+	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
+		mm->swapped_pages--;
 	spinlock_unlock(&mm->lock);
 	return 0;
 }
@@ -532,6 +550,7 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 		);
 		if(unlikely(r!=0))RET(r);
 		arm_inv_tlb_page_el1(va);
+		page_owner_set(old,mm,va);
 		return 0;
 	}
 	if(unlikely(!(new=alloc_page())))RET(ENOMEM);
@@ -545,6 +564,8 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 		RET(r);
 	}
 	arm_inv_tlb_page_el1(va);
+	page_owner_set(new,mm,va);
+	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original
 	page_ref_dec(old);
 	return 0;
@@ -558,6 +579,7 @@ static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 		prot_to_type(a->prot),prot_to_ro_flags(a->prot)
 	);
 	if(unlikely(r!=0))RET(r);
+	page_owner_set(p,NULL,0);
 	page_ref_inc(p);
 	dst->mapped_pages++;
 	return 0;
@@ -572,6 +594,7 @@ mm_struct*mm_clone(mm_struct*src){
 	page*p;
 	vm_area*n;
 	mm_struct*dst;
+	bool failed=false;
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
 	dst->brk_start=src->brk_start;
@@ -580,7 +603,10 @@ mm_struct*mm_clone(mm_struct*src){
 	spinlock_lock(&src->lock);
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
-		if(unlikely(!(n=zalloc(sizeof(vm_area)))))continue;
+		if(unlikely(!(n=zalloc(sizeof(vm_area))))){
+			failed=true;
+			break;
+		}
 		n->start=a->start;
 		n->end=a->end;
 		n->prot=a->prot;
@@ -599,11 +625,15 @@ mm_struct*mm_clone(mm_struct*src){
 		insert_area_locked(dst,n);
 		// carry over every page that is already backed
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
-			if(!(d=mmu_lookup_map_in(src->root,va,&lvl)))continue;
-			if(!d->valid||lvl!=3)continue;
+			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=3){
+				r=mm_swap_clone_page(src,dst,va);
+				if(r==1)dst->swapped_pages++;
+				else if(r!=0){failed=true;break;}
+				continue;
+			}
 			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 			if(has_bit(n->flags,VM_COW)){
-				if(share_cow_page(dst,n,va,p)!=0)continue;
+				if(share_cow_page(dst,n,va,p)!=0){failed=true;break;}
 				/*
 				 * The parent has to lose write access too,
 				 * otherwise it could modify a page the child
@@ -619,13 +649,19 @@ mm_struct*mm_clone(mm_struct*src){
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
 					prot_to_type(a->prot),prot_to_flags(a->prot)
 				);
-				if(r!=0)continue;
+				if(r!=0){failed=true;break;}
+				page_owner_set(p,NULL,0);
 				page_ref_inc(p);
 				dst->mapped_pages++;
 			}
 		}
+		if(failed)break;
 	}while((l=list_next(l)));
 	spinlock_unlock(&src->lock);
+	if(failed){
+		mm_unref(dst);
+		EPRET(ENOMEM);
+	}
 	return dst;
 }
 
@@ -724,8 +760,10 @@ static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len
 	 */
 	bool cow=has_bit(a->flags,VM_COW);
 	for(off=0;off<len;off+=PAGE_SIZE){
-		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl)))continue;
-		if(!d->valid||lvl!=3)continue;
+		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=3){
+			mm_swap_move(mm,from+off,to+off);
+			continue;
+		}
 		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 		if(mmu_map_virt_to_phy(
 			mm->root,to+off,page_to_phys(p),PAGE_SIZE,
@@ -734,6 +772,13 @@ static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len
 		)!=0)continue;
 		// the page itself is reused, so only the old mapping goes
 		mmu_unmap_virt(mm->root,from+off,PAGE_SIZE);
+		{
+			mm_struct*owner=NULL;
+			uintn_t owner_va=0;
+			if(page_owner_read(p,&owner,&owner_va)&&
+			   owner==mm&&owner_va==from+off)
+				page_owner_set(p,mm,to+off);
+		}
 		arm_inv_tlb_page_el1(from+off);
 		arm_inv_tlb_page_el1(to+off);
 	}
@@ -781,6 +826,208 @@ uintn_t mm_remap_area(
 	if((a=mm_find_area(mm,old_addr)))move_pages(mm,a,old_addr,addr,old_len);
 	mm_unmap_area(mm,old_addr,old_len);
 	return addr;
+}
+
+static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
+	list*l;
+	uintn_t va;
+	uint8_t lvl;
+	table_desc*d;
+	page*p;
+	size_t reclaimed=0;
+	unsigned phase;
+	for(phase=0;phase<2&&reclaimed<target;phase++){
+		uint32_t mode=phase==0?MM_RECLAIM_FILE:MM_RECLAIM_SWAP;
+		if(!has_bit(modes,mode))continue;
+		if((l=list_first(mm->areas)))do{
+			container_val(a,l,vm_area,node);
+			if(mode==MM_RECLAIM_FILE){
+				if(!a->backing||has_bit(a->prot,VM_WRITE))continue;
+			}else if(!has_bit(a->flags,VM_ANON)||
+			         has_bit(a->flags,VM_SHARED))continue;
+			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){
+				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||
+				   !d->valid||lvl!=3)continue;
+				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+				if(page_ref_read(p)!=1)continue;
+				if(mode==MM_RECLAIM_SWAP&&
+				   mm_swap_store(mm,va,page_to_virt(p))!=0)continue;
+				if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0){
+					if(mode==MM_RECLAIM_SWAP)mm_swap_discard(mm,va);
+					continue;
+				}
+				arm_inv_tlb_page_el1(va);
+				page_owner_clear(p,mm,va);
+				if(page_ref_dec(p)<=0)free_page(p);
+				if(mm->mapped_pages>0)mm->mapped_pages--;
+				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
+				reclaimed++;
+			}
+		}while((l=list_next(l))&&reclaimed<target);
+	}
+	return reclaimed;
+}
+
+size_t mm_reclaim_address_space(mm_struct*mm,size_t target,uint32_t modes){
+	size_t reclaimed;
+	if(unlikely(!mm||!target))return 0;
+	spinlock_lock(&mm->lock);
+	reclaimed=reclaim_mm_locked(mm,target,modes);
+	spinlock_unlock(&mm->lock);
+	return reclaimed;
+}
+
+static size_t vma_shrinker_count(void*private){
+	size_t total,available;
+	(void)private;
+	/* File mappings are unbounded; swap slots provide the anonymous bound. */
+	total=mm_page_total_count();
+	available=mm_swap_capacity()-mm_swap_used();
+	return SIZE_MAX-total<available?SIZE_MAX:total+available;
+}
+
+static size_t vma_shrinker_scan(void*private,size_t target){
+	task*tasks[128];
+	mm_struct*mm;
+	size_t i,n,reclaimed=0;
+	unsigned phase;
+	(void)private;
+	n=task_snapshot_get(tasks,ARRAYLEN(tasks));
+	for(phase=0;phase<2&&reclaimed<target;phase++){
+		uint32_t mode=phase==0?MM_RECLAIM_FILE:MM_RECLAIM_SWAP;
+		for(i=0;i<n&&reclaimed<target;i++){
+			if(!(mm=task_mm_reclaim_begin(tasks[i])))continue;
+			reclaimed+=mm_reclaim_address_space(mm,target-reclaimed,mode);
+			task_mm_reclaim_end(mm);
+		}
+	}
+	for(i=0;i<n;i++)task_put(tasks[i]);
+	return reclaimed;
+}
+
+static mm_shrinker vma_shrinker={
+	.name="user-vma",
+	.count=vma_shrinker_count,
+	.scan=vma_shrinker_scan,
+};
+
+static void vma_reclaim_init(void){
+	int r=mm_shrinker_register(&vma_shrinker);
+	if(r!=0)log_warn("register VMA shrinker failed: %s",strerror(r));
+}
+KERNEL_CONSTRUCTOR(vma_reclaim_init);
+
+int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
+	uint8_t lvl;
+	table_desc*d;
+	vm_area*a;
+	page*old,*new;
+	mm_struct*owner=NULL;
+	uintn_t owner_va=0;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	int r;
+	if(unlikely(!mm))RET(EINVAL);
+	/* Active compaction makes the ordinary allocator avoid its target. */
+	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_RESERVE))))RET(ENOMEM);
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,va);
+	if(!a||!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3||
+	   !(old=phys_to_page(ADDR_FROM_PAGE(d->page)))||
+	   !page_owner_read(old,&owner,&owner_va)||owner!=mm||owner_va!=va){
+		spinlock_unlock(&mm->lock);
+		free_page(new);
+		RET(EAGAIN);
+	}
+	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	r=mmu_map_virt_to_phy(
+		mm->root,va,page_to_phys(new),PAGE_SIZE,
+		prot_to_type(a->prot),has_bit(a->flags,VM_COW)?
+			prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
+	);
+	if(unlikely(r!=0)){
+		spinlock_unlock(&mm->lock);
+		free_page(new);
+		RET(r);
+	}
+	page_owner_set(new,mm,va);
+	page_owner_clear(old,mm,va);
+	spinlock_unlock(&mm->lock);
+	arm_inv_tlb_page_el1(va);
+	if(page_ref_dec(old)<=0)free_page(old);
+	return 0;
+}
+
+static bool block_uses_mm(uintn_t start,unsigned order,mm_struct*mm){
+	uintn_t i,count=UL(1)<<order;
+	for(i=0;i<count;i++){
+		mm_struct*owner=NULL;
+		if(page_owner_read(pfn_to_page(start+i),&owner,NULL)&&owner==mm)
+			return true;
+	}
+	return false;
+}
+
+static bool block_mm_is_pinned(
+	uintn_t start,unsigned order,mm_struct**pins,size_t count
+){
+	uintn_t i,n=UL(1)<<order;
+	size_t j;
+	for(i=0;i<n;i++){
+		mm_struct*owner=NULL;
+		if(!page_owner_read(pfn_to_page(start+i),&owner,NULL))continue;
+		for(j=0;j<count;j++)if(pins[j]==owner)break;
+		if(j==count)return false;
+	}
+	return true;
+}
+
+page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
+	task*tasks[128];
+	mm_struct*pins[128];
+	uintn_t start,end,count,i;
+	size_t n,j,k,pin_count;
+	page*out=NULL;
+	bool isolated;
+	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
+	if(!mm_page_watermark_ok(
+		mm_page_free_count(),order,MM_WMARK_MIN,alloc_flags
+	))return NULL;
+	count=UL(1)<<order;
+	start=round_up(mem_map_start_pfn,count);
+	end=mem_map_end_pfn-count;
+	for(;start<=end;start+=count){
+		if(!mm_page_compact_candidate(start,order))continue;
+		isolated=true;
+		memzero(pins,sizeof(pins));
+		pin_count=0;
+		n=task_snapshot_get(tasks,ARRAYLEN(tasks));
+		for(j=0;j<n;j++){
+			if(!tasks[j]->mm||!block_uses_mm(start,order,tasks[j]->mm))
+				continue;
+			for(k=0;k<pin_count;k++)if(pins[k]==tasks[j]->mm)break;
+			if(k<pin_count)continue;
+			if(!(pins[pin_count]=task_mm_reclaim_begin(tasks[j])))break;
+			pin_count++;
+		}
+		if(j<n||!block_mm_is_pinned(start,order,pins,pin_count))goto release;
+		for(i=0;i<count;i++){
+			page*p=pfn_to_page(start+i);
+			mm_struct*owner=NULL;
+			uintn_t owner_va=0;
+			if(!page_owner_read(p,&owner,&owner_va))continue;
+			for(k=0;k<pin_count;k++)if(pins[k]==owner)break;
+			if(k==pin_count||mm_migrate_user_page(owner,owner_va)!=0)break;
+		}
+		if(i==count)out=mm_page_compact_finish(start,order);
+		else mm_page_compact_abort();
+		isolated=false;
+		release:
+		if(isolated)mm_page_compact_abort();
+		for(j=0;j<pin_count;j++)task_mm_reclaim_end(pins[j]);
+		for(j=0;j<n;j++)task_put(tasks[j]);
+		if(out)return out;
+	}
+	return NULL;
 }
 
 void mm_dump(mm_struct*mm){

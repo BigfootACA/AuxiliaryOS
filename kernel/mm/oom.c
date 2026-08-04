@@ -60,7 +60,7 @@ bool oom_task_eligible(task*t,task*requester){
 	if(unlikely(t->state==TASK_NEW||t->state==TASK_ZOMBIE||
 	   t->state==TASK_DEAD))return false;
 	/* A declared but untouched address space releases no resident memory. */
-	if(unlikely(t->mm->mapped_pages==0))return false;
+	if(unlikely(t->mm->mapped_pages==0&&t->mm->swapped_pages==0))return false;
 	if(unlikely(task_get_oom_score_adj(t,&adj)!=0))return false;
 	if(unlikely(adj==OOM_SCORE_ADJ_MIN))return false;
 	return true;
@@ -72,7 +72,7 @@ uint64_t oom_task_score(task*t,size_t total_pages){
 	int adj=0;
 	if(!oom_task_eligible(t,NULL))return 0;
 	if(task_get_oom_score_adj(t,&adj)!=0)return 0;
-	resident=(uint64_t)t->mm->mapped_pages;
+	resident=(uint64_t)t->mm->mapped_pages+(uint64_t)t->mm->swapped_pages;
 	/*
 	 * An mm reference can keep these pages alive after one task dies.  Charge
 	 * only the task's releasable share so a private address space wins an

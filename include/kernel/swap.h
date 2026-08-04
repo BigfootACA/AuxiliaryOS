@@ -1,0 +1,39 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Bounded anonymous-page swap storage
+ *
+ */
+
+#ifndef _KERNEL_SWAP_H
+#define _KERNEL_SWAP_H
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define MM_RECLAIM_FILE BIT(0)
+#define MM_RECLAIM_SWAP BIT(1)
+
+#if defined(HAVE_mm_struct)&&defined(HAVE_uintn_t)&&defined(HAVE_size_t)&&defined(HAVE_bool)
+extern size_t mm_swap_capacity(void);
+extern size_t mm_swap_used(void);
+extern bool mm_swap_contains(mm_struct*mm,uintn_t va);
+extern int mm_swap_store(mm_struct*mm,uintn_t va,const void*page_data);
+extern int mm_swap_read(mm_struct*mm,uintn_t va,void*page_data);
+extern bool mm_swap_discard(mm_struct*mm,uintn_t va);
+extern void mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end);
+extern void mm_swap_drop_mm(mm_struct*mm);
+extern int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va);
+extern bool mm_swap_move(mm_struct*mm,uintn_t from,uintn_t to);
+
+/* Reclaim resident pages from one address space; caller keeps it inactive. */
+extern size_t mm_reclaim_address_space(mm_struct*mm,size_t target,uint32_t modes);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif

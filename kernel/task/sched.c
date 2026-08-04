@@ -132,6 +132,11 @@ void sched_enqueue_locked(task*t){
 	if(t->wake_at&&sched_timed_count>0)sched_timed_count--;
 	t->wake_at=0;
 	t->waiting=NULL;
+	/* A reclaimer owns the address space; remember the wake for its release. */
+	if(unlikely(t->mm_reclaiming)){
+		t->reclaim_wake_pending=true;
+		return;
+	}
 	/*
 	 * oncpu is deliberately left alone. It says "this task's registers are
 	 * still live on a cpu", and only sched_post_switch() knows when that
@@ -360,7 +365,12 @@ int task_start(task*t){
 	priority=t->priority;
 	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
 	list_obj_add(&sched_tasks,&t->all);
-	sched_enqueue_locked(t);
+	if(t->mm&&t->mm->reclaiming){
+		/* Join an in-flight address-space pin without becoming runnable. */
+		t->state=TASK_READY;
+		t->mm_reclaiming=true;
+		t->reclaim_was_ready=true;
+	}else sched_enqueue_locked(t);
 	sched_lock_release();
 	log_verbose("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
 	// kick cpus parked in wfe
@@ -380,7 +390,7 @@ int task_set_priority(task*t,int priority){
 	 * priority. Take it out before the change and put it back after, or
 	 * the bitmap and the queues stop agreeing and the task is lost.
 	 */
-	queued=t->state==TASK_READY;
+	queued=t->state==TASK_READY&&!t->mm_reclaiming;
 	if(queued)sched_dequeue_locked(t);
 	t->priority=priority;
 	if(queued)sched_enqueue_locked(t);
@@ -858,6 +868,73 @@ size_t task_snapshot_get(task**out,size_t cap){
 	}while((l=list_next(l)));
 	sched_lock_release();
 	return n;
+}
+
+mm_struct*task_mm_reclaim_begin(task*t){
+	mm_struct*mm=NULL;
+	task*cur=task_current();
+	list*l;
+	if(unlikely(!t))return NULL;
+	sched_lock_acquire();
+	if(t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
+	mm=t->mm;
+	/*
+	 * Preflight every sharer before changing any state. One task still live
+	 * on another CPU makes the whole address space unsafe to reclaim.
+	 */
+	if((l=list_first(sched_tasks)))do{
+		container_val(peer,l,task,all);
+		if(peer->mm!=mm)continue;
+		if(peer->mm_reclaiming||peer->mm_releasing)goto fail;
+		/* A blocked task still owns its CPU until sched_post_switch(). */
+		if(peer!=cur&&peer->oncpu)goto fail;
+		if(peer->state==TASK_RUNNING){
+			if(peer!=cur)goto fail;
+		}else if(peer->state!=TASK_READY&&peer->state!=TASK_SLEEP&&
+		         peer->state!=TASK_UNINTERRUPT)goto fail;
+	}while((l=list_next(l)));
+	mm->reclaiming=true;
+	if((l=list_first(sched_tasks)))do{
+		container_val(peer,l,task,all);
+		if(peer->mm!=mm)continue;
+		if(peer->state==TASK_READY){
+			sched_dequeue_locked(peer);
+			peer->reclaim_was_ready=true;
+		}
+		peer->mm_reclaiming=true;
+	}while((l=list_next(l)));
+	mm_ref(mm);
+	goto out;
+	fail:
+	mm=NULL;
+	out:
+	sched_lock_release();
+	return mm;
+}
+
+void task_mm_reclaim_end(mm_struct*mm){
+	bool notify=false;
+	list*l;
+	if(unlikely(!mm))return;
+	sched_lock_acquire();
+	mm->reclaiming=false;
+	if((l=list_first(sched_tasks)))do{
+		bool ready,wake;
+		container_val(t,l,task,all);
+		if(t->mm!=mm||!t->mm_reclaiming)continue;
+		ready=t->reclaim_was_ready;
+		wake=t->reclaim_wake_pending;
+		t->reclaim_was_ready=false;
+		t->reclaim_wake_pending=false;
+		t->mm_reclaiming=false;
+		if(ready&&t->state==TASK_READY)sched_enqueue_locked(t);
+		else if(wake&&(t->state==TASK_SLEEP||t->state==TASK_UNINTERRUPT))
+			sched_enqueue_locked(t);
+		if(ready||wake)notify=true;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	mm_unref(mm);
+	if(notify)cpu_send();
 }
 
 void sched_dump(void){

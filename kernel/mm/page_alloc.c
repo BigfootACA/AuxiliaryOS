@@ -58,6 +58,8 @@ static list_queue free_area[MAX_ORDER];
 static size_t free_pages_count=0;
 static size_t total_pages_count=0;
 static spinlock page_lock=spinlock_initiator;
+static bool compact_active=false;
+static uintn_t compact_start_pfn=0,compact_end_pfn=0;
 
 /*
  * Keep a small minimum reserve for allocator and teardown progress.  The
@@ -121,6 +123,33 @@ int page_ref_read(page*p){
 	r=p->refcount;
 	spinlock_unlock(&refcount_lock);
 	return r;
+}
+
+void page_owner_set(page*p,struct mm_struct*mm,uintn_t va){
+	if(unlikely(!p))return;
+	spinlock_lock(&refcount_lock);
+	p->owner_mm=mm;
+	p->owner_va=mm?va:0;
+	spinlock_unlock(&refcount_lock);
+}
+
+void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va){
+	if(unlikely(!p))return;
+	spinlock_lock(&refcount_lock);
+	if(p->owner_mm==mm&&p->owner_va==va)
+		p->owner_mm=NULL,p->owner_va=0;
+	spinlock_unlock(&refcount_lock);
+}
+
+bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va){
+	bool owned;
+	if(unlikely(!p))return false;
+	spinlock_lock(&refcount_lock);
+	owned=p->refcount==1&&p->owner_mm!=NULL;
+	if(mm)*mm=owned?p->owner_mm:NULL;
+	if(va)*va=owned?p->owner_va:0;
+	spinlock_unlock(&refcount_lock);
+	return owned;
 }
 
 size_t mm_page_free_count(void){
@@ -370,6 +399,76 @@ static noreturn void page_report_panic(const struct page_fault_report*r){
 	);
 }
 
+static bool block_overlaps_compaction(page*p,unsigned order){
+	uintn_t start,end;
+	if(!compact_active)return false;
+	start=page_to_pfn(p),end=start+(UL(1)<<order);
+	return start<compact_end_pfn&&end>compact_start_pfn;
+}
+
+static bool page_is_free_locked(page*p){
+	return (p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL))!=0;
+}
+
+bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
+	uintn_t i,count;
+	page*p;
+	bool ok=true;
+	if(unlikely(order==0||order>=MAX_ORDER))return false;
+	count=UL(1)<<order;
+	if(unlikely(start_pfn&(count-1)))return false;
+	if(unlikely(start_pfn<mem_map_start_pfn||
+	   start_pfn+count>mem_map_end_pfn))return false;
+	spinlock_lock(&page_lock);
+	if(compact_active){
+		spinlock_unlock(&page_lock);
+		return false;
+	}
+	compact_active=true;
+	compact_start_pfn=start_pfn;
+	compact_end_pfn=start_pfn+count;
+	for(i=0;i<count;i++){
+		p=pfn_to_page(start_pfn+i);
+		if(page_is_free_locked(p))continue;
+		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||
+		   has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL)){
+			ok=false;
+			break;
+		}
+	}
+	if(!ok){
+		compact_active=false;
+		compact_start_pfn=compact_end_pfn=0;
+	}
+	spinlock_unlock(&page_lock);
+	return ok;
+}
+
+void mm_page_compact_abort(void){
+	spinlock_lock(&page_lock);
+	compact_active=false;
+	compact_start_pfn=compact_end_pfn=0;
+	spinlock_unlock(&page_lock);
+}
+
+// Stamp every page in a free block so compaction can classify tails in O(1).
+static void mark_free_block_locked(page*p,unsigned order){
+	size_t i,count=UL(1)<<order;
+	spinlock_lock(&refcount_lock);
+	for(i=0;i<count;i++){
+		p[i].flags=i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE;
+		p[i].refcount=0;
+		p[i].order=i?0:order;
+		p[i].cache=NULL;
+		p[i].freelist=NULL;
+		p[i].owner_mm=NULL;
+		p[i].owner_va=0;
+		p[i].inuse=0;
+		p[i].objects=0;
+	}
+	spinlock_unlock(&refcount_lock);
+}
+
 // put a block on its free list, merging upwards. page_lock must be held
 static void free_block_locked(page*p,unsigned order){
 	page*b;
@@ -384,11 +483,7 @@ static void free_block_locked(page*p,unsigned order){
 		if(bpfn<pfn)p=b;
 		order++;
 	}
-	p->order=order;
-	p->flags|=PAGE_FLAG_FREE;
-	p->refcount=0;
-	p->cache=NULL;
-	p->freelist=NULL;
+	mark_free_block_locked(p,order);
 	page_poison_fill(p,order);
 	list_queue_push(&free_area[order],&p->node);
 }
@@ -453,10 +548,13 @@ static page*alloc_pages_locked(
 	}else if(free_pages_count<need)return NULL;
 	// find the smallest free block that can satisfy the request
 	for(cur=order;cur<MAX_ORDER;cur++)
-		if((l=free_area[cur].head))goto found;
+		for(l=free_area[cur].head;l;l=list_next(l)){
+			p=container_of(l,page,node);
+			if(block_overlaps_compaction(p,cur))continue;
+			goto found;
+		}
 	return NULL;
 	found:
-	p=container_of(l,page,node);
 	/*
 	 * The head of a free list must be free. If it is not, the list and the
 	 * page flags disagree, which means a block was handed out twice or put
@@ -479,28 +577,93 @@ static page*alloc_pages_locked(
 	while(cur>order){
 		cur--;
 		half=p+(UL(1)<<cur);
-		half->order=cur;
-		/*
-		 * Assign rather than or: a half that was part of a slab or the
-		 * head of an earlier allocation still carries those bits, and
-		 * leaving them set makes it look like something it is not.
-		 */
-		half->flags=PAGE_FLAG_FREE;
-		half->refcount=0;
-		half->cache=NULL;
-		half->freelist=NULL;
+		mark_free_block_locked(half,cur);
 		page_poison_fill(half,cur);
 		list_queue_push(&free_area[cur],&half->node);
 	}
-	p->order=order;
-	p->flags=PAGE_FLAG_HEAD;
-	p->refcount=1;
-	p->cache=NULL;
-	p->freelist=NULL;
-	p->inuse=0;
-	p->objects=0;
+	spinlock_lock(&refcount_lock);
+	for(size_t i=0;i<(UL(1)<<order);i++){
+		p[i].flags=i?0:PAGE_FLAG_HEAD;
+		p[i].refcount=i?0:1;
+		p[i].order=i?0:order;
+		p[i].cache=NULL,p[i].freelist=NULL;
+		p[i].owner_mm=NULL,p[i].owner_va=0;
+		p[i].inuse=0,p[i].objects=0;
+	}
+	spinlock_unlock(&refcount_lock);
 	free_pages_count-=UL(1)<<order;
 	return p;
+}
+
+page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
+	unsigned cur;
+	uintn_t block_start,target=start_pfn;
+	page*p,*half;
+	list*l;
+	struct page_fault_report report={0};
+	bool bad=false;
+	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
+	spinlock_lock(&page_lock);
+	if(!compact_active||compact_start_pfn!=start_pfn||
+	   compact_end_pfn!=start_pfn+(UL(1)<<order))goto fail;
+	for(cur=order;cur<MAX_ORDER;cur++)
+		for(l=free_area[cur].head;l;l=list_next(l)){
+			p=container_of(l,page,node);
+			block_start=page_to_pfn(p);
+			if(target<block_start||
+			   target+(UL(1)<<order)>block_start+(UL(1)<<cur))continue;
+			goto found;
+		}
+	goto fail;
+	found:
+	if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE))){
+		report.what="was on a free list without being free";
+		report.phys=page_to_phys(p);
+		report.order=cur;
+		bad=true;
+	}else bad=!page_poison_check(p,cur,&report);
+	if(unlikely(bad)){
+		compact_active=false;
+		compact_start_pfn=compact_end_pfn=0;
+		spinlock_unlock(&page_lock);
+		page_report_panic(&report);
+	}
+	list_queue_remove(&free_area[cur],&p->node);
+	p->flags&=~PAGE_FLAG_FREE;
+	while(cur>order){
+		cur--;
+		half=p+(UL(1)<<cur);
+		if(target>=page_to_pfn(half)){
+			mark_free_block_locked(p,cur);
+			page_poison_fill(p,cur);
+			list_queue_push(&free_area[cur],&p->node);
+			p=half;
+		}else{
+			mark_free_block_locked(half,cur);
+			page_poison_fill(half,cur);
+			list_queue_push(&free_area[cur],&half->node);
+		}
+	}
+	spinlock_lock(&refcount_lock);
+	for(size_t i=0;i<(UL(1)<<order);i++){
+		p[i].flags=i?0:PAGE_FLAG_HEAD;
+		p[i].refcount=i?0:1;
+		p[i].order=i?0:order;
+		p[i].cache=NULL,p[i].freelist=NULL;
+		p[i].owner_mm=NULL,p[i].owner_va=0;
+		p[i].inuse=0,p[i].objects=0;
+	}
+	spinlock_unlock(&refcount_lock);
+	free_pages_count-=UL(1)<<order;
+	compact_active=false;
+	compact_start_pfn=compact_end_pfn=0;
+	spinlock_unlock(&page_lock);
+	return p;
+	fail:
+	compact_active=false;
+	compact_start_pfn=compact_end_pfn=0;
+	spinlock_unlock(&page_lock);
+	return NULL;
 }
 
 page*alloc_pages_flags(unsigned order,uint32_t flags){
@@ -525,6 +688,8 @@ page*alloc_pages_flags(unsigned order,uint32_t flags){
 	p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
 	spinlock_unlock(&page_lock);
 	if(likely(p))return p;
+	if(order>0&&has_bit(flags,MM_ALLOC_RECLAIM)&&
+	   (p=mm_compact_alloc(order,flags)))return p;
 	/* One OOM victim, one bounded release wait, and one final retry. */
 	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)&&
 	   oom_handle_allocation(order,flags)){

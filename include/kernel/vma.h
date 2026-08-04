@@ -101,6 +101,10 @@ struct mm_struct{
 	uintn_t stack_top;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	// anonymous pages currently held in the bounded swap backend
+	size_t swapped_pages;
+	// scheduler has stopped every user of this address space for reclaim
+	bool reclaiming;
 	// one OOM event already selected this shared address space
 	bool oom_victim;
 };
@@ -193,6 +197,9 @@ extern uintn_t mm_remap_area(
 
 // kernel/mm/vma.c: how many pages this address space has mapped
 extern size_t mm_mapped_pages(mm_struct*mm);
+
+// move one exclusive user mapping to another physical page
+extern int mm_migrate_user_page(mm_struct*mm,uintn_t addr);
 
 #if defined(HAVE_fault_info)
 // kernel/mm/vma.c: resolve a fault against the current address space
