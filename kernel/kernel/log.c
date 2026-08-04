@@ -31,6 +31,7 @@
 #include<kernel/debugging.h>
 #include<kernel/timer.h>
 #include<kernel/spinlock.h>
+#include<platform.h>
 
 #define LOG_ITEM_MAGIC 0xea0a334e
 
@@ -84,6 +85,9 @@ static uint64_t log_head=0,log_tail=0,log_flushed=0;
 // lines thrown away to make room before anything could flush them
 static uint64_t log_dropped=0;
 static spinlock log_lock=spinlock_initiator;
+static spinlock flush_lock=spinlock_initiator;
+static spinlock emit_lock=spinlock_initiator;
+static uintn_t emit_owner=UINTN_MAX;
 static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_DEBUG;
 static uint64_t features=\
@@ -190,20 +194,18 @@ static void log_emit(log_rec*item,log_backend*only){
 	size_t len;
 	uintn_t irq_flags;
 	static char line[LOG_LINE_MAX];
-	static spinlock emit_lock=spinlock_initiator;
 	if(unlikely(!log_check_item(item)))return;
 	irq_flags=spinlock_lock_irqsave(&emit_lock);
+	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
 	if(unlikely(!(len=log_gen_string(item,line,sizeof(line))))){
+		__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
 		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 		return;
 	}
 	if(only){
-		if(only->level==LOG_ALL||item->level<=only->level){
-			bool ff=has_flag(features,LOG_FEATURE_FAST_FLUSH);
-			if(ff)log_feature_disable(LOG_FEATURE_FAST_FLUSH);
+		if(only->level==LOG_ALL||item->level<=only->level)
 			only->cb(item->level,line,len,only->data);
-			if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
-		}
+		__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
 		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 		return;
 	}
@@ -211,11 +213,9 @@ static void log_emit(log_rec*item,log_backend*only){
 		LIST_DATA_DECLARE(info,l,log_backend*);
 		if(unlikely(!info||!info->name[0]||!info->cb))continue;
 		if(info->level!=LOG_ALL&&item->level>info->level)continue;
-		bool ff=has_flag(features,LOG_FEATURE_FAST_FLUSH);
-		if(ff)log_feature_disable(LOG_FEATURE_FAST_FLUSH);
 		info->cb(item->level,line,len,info->data);
-		if(ff)log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 	}while((l=list_next_ext(l)));
+	__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 }
 
@@ -313,13 +313,19 @@ int log_unregister_flush_cb_by_name(const char*name){
  */
 void log_flush_all(void){
 	uint64_t from,to;
+	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
+	/*
+	 * Keep claiming and emitting one ordered operation. Otherwise one CPU can
+	 * advance log_flushed, another CPU can observe an empty range and power
+	 * the machine off while the first CPU is still writing that range.
+	 */
+	spinlock_lock(&flush_lock);
 	spinlock_lock(&log_lock);
 	from=log_flushed,to=log_head;
-	// claim the range before emitting, so a concurrent caller takes the next
 	log_flushed=to;
 	spinlock_unlock(&log_lock);
-	if(from>=to)return;
-	log_emit_range(from,to,NULL);
+	if(from<to)log_emit_range(from,to,NULL);
+	spinlock_unlock(&flush_lock);
 }
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
