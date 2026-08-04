@@ -385,6 +385,7 @@ static int fat_test_lfn(file*root){
 	static const char payload[]="long-name-data";
 	file*fo=NULL,*again=NULL;
 	char listed[FILE_NAME_MAX];
+	uint64_t ino=0;
 	size_t i,done=0;
 	bool found=false;
 	int r=0;
@@ -394,6 +395,11 @@ static int fat_test_lfn(file*root){
 	file_unref(fo),fo=NULL;
 	fat_test_check(file_lookup(root,&again,name,FILE_READ)==0,
 		"look up a multi-slot VFAT long name");
+	if(again)ino=again->ino,file_unref(again),again=NULL;
+	fat_test_check(
+		ino&&file_lookup(root,&again,name,FILE_READ)==0&&again->ino==ino,
+		"FAT inode remains stable after the final handle is closed"
+	);
 	if(again)file_unref(again),again=NULL;
 	for(i=0;i<32;i++){
 		if(file_readdir(root,i,listed,sizeof(listed))!=0)break;
@@ -457,6 +463,8 @@ static int fat_test_rename(file*root){
 		"rename creates the new long name");
 	if(check_file){
 		memzero(data,sizeof(data));
+		fat_test_check(check_file->ino==fo->ino,
+			"FAT rename preserves the inode identity");
 		fat_test_check(file_read(check_file,data,sizeof(data),&done)==0&&
 			done==sizeof(data)&&!memcmp(data,payload,sizeof(data)),
 			"rename preserves file contents");
@@ -542,6 +550,7 @@ static int fat_test_repeated_claim(fat_test_disk*td,fat_test_mount*mount){
 static int fat_test_fat12_suite(void){
 	fat_test_disk td;
 	fat_test_mount mount,remount;
+	struct statfs st;
 	unsigned flushes;
 	int r=0,close_r;
 	memzero(&mount,sizeof(mount)),memzero(&remount,sizeof(remount));
@@ -549,6 +558,12 @@ static int fat_test_fat12_suite(void){
 	if(unlikely((r=fat_test_mount_open(&td,&mount))!=0))goto out;
 	fat_test_check(((fat_super*)mount.fs->userdata)->kind==FAT_KIND_12,
 		"mount a synthetic FAT12 BPB");
+	fat_test_check(
+		file_statfs(mount.root,&st)==0&&st.f_type==0x4d44&&
+		st.f_bsize==BLOCK_SECTOR_SIZE&&st.f_blocks>0&&
+		st.f_bfree<=st.f_blocks&&mount.root->ino==1,
+		"FAT statfs and root inode expose Linux-compatible identities"
+	);
 	if(unlikely((r=fat_test_repeated_claim(&td,&mount))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_fat12_entries(&mount))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_cross_cluster(mount.root))!=0))goto mounted_out;

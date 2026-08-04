@@ -274,7 +274,7 @@ static int chain_count(fat_node*node,uint32_t*count,uint32_t*tail){
 
 int fat_chain_resize(fat_node*node,uint32_t want){
 	fat_super*sb;
-	uint32_t have,tail=0,first_new=0,new_tail=0,c,next,keep;
+	uint32_t have=0,tail=0,first_new=0,new_tail=0,c,next,keep;
 	int r;
 	if(unlikely(!node||!(sb=node->sb)))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
@@ -325,6 +325,12 @@ static void node_unlink_cache(fat_node*node){
 
 void fat_node_unref_locked(fat_node*node){
 	if(!node||!node->refs||--node->refs)return;
+	/*
+	 * Keep live directory entries cached for the lifetime of the mount.  FAT
+	 * has no persistent inode number, so dropping the cache entry here would
+	 * assign a different st_ino on the next lookup of the same file.
+	 */
+	if(!node->unlinked&&!node->root)return;
 	node_unlink_cache(node);
 	if(node->unlinked&&node->start)fat_chain_free(node->sb,node->start);
 	free(node);
@@ -342,6 +348,8 @@ fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de){
 	n->start=de->start,n->size=de->size,n->dir_index=de->index;
 	n->lfn_count=de->lfn_count;
 	n->parent_cluster=de->parent_cluster;
+	n->ino=sb->next_ino++;
+	if(unlikely(sb->next_ino==0))sb->next_ino=2;
 	n->next=sb->nodes,sb->nodes=n;
 	return n;
 }
@@ -349,6 +357,7 @@ fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de){
 void fat_attach(file*fo,fat_node*node){
 	fo->userdata=fat_node_ref(node);
 	fo->type=node->directory?FILE_FOLDER:FILE_NORMAL;
+	fo->ino=node->ino;
 	fo->mode=S_IRUSR|S_IRGRP|S_IROTH;
 	if(node->directory)fo->mode|=S_IXUSR|S_IXGRP|S_IXOTH;
 	if(!node->sb->read_only&&!has_bit(node->attr,FAT_ATTR_READ_ONLY))
@@ -372,6 +381,7 @@ static int fat_mount_cb(filesystem*fs,file*root){
 		return 0;
 	}
 	if(unlikely(!(disk=fs->source)))RET(ENODEV);
+	fs->dev=disk->dev;
 	if(unlikely(disk->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk;
@@ -415,7 +425,8 @@ static int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(entries<clusters+2)){r=EINVAL;goto fail;}
 	disk_bytes=disk->capacity*BLOCK_SECTOR_SIZE;
 	if(unlikely((uint64_t)total*bps>disk_bytes)){r=EIO;goto fail;}
-	sb->read_only=disk->read_only;
+	sb->read_only=disk->read_only||has_bit(fs->mount_flags,MS_RDONLY);
+	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	sb->mirror_fats=sb->kind!=FAT_KIND_32||!(ext_flags&0x0080);
 	sb->active_fat=sb->mirror_fats?0:(uint8_t)(ext_flags&0x000f);
 	if(unlikely(sb->active_fat>=fats)){r=EINVAL;goto fail;}
@@ -449,6 +460,7 @@ static int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(!(sb->root=zalloc(sizeof(*sb->root))))){r=ENOMEM;goto fail;}
 	sb->root->sb=sb,sb->root->refs=1,sb->root->root=true;
 	sb->root->directory=true,sb->root->attr=FAT_ATTR_DIRECTORY;
+	sb->root->ino=1,sb->next_ino=2;
 	sb->root->start=root_cluster;
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
 	fs->userdata=sb;
@@ -478,7 +490,7 @@ static int fat_umount_cb(filesystem*fs){
 		if(!r&&(flush=blk_flush(sb->disk))!=0)r=flush;
 	}
 	fat_node_unref_locked(sb->root);
-	if(WARN_ON(sb->nodes!=NULL)){
+	if(sb->nodes){
 		fat_node*n=sb->nodes;
 		while(n){fat_node*next=n->next;free(n);n=next;}
 	}

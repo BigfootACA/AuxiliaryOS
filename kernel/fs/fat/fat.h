@@ -64,6 +64,7 @@ struct fat_node{
 	uint32_t parent_cluster;
 	uint32_t dir_index;
 	uint8_t lfn_count;
+	uint64_t ino;
 };
 
 struct fat_super{
@@ -93,6 +94,7 @@ struct fat_super{
 	uint32_t free_hint;
 	uint16_t fsinfo_sector;
 	uint64_t volume_bytes;
+	uint64_t next_ino;
 	fat_node*nodes;
 	fat_node*root;
 };

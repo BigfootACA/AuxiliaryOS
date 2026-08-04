@@ -363,7 +363,7 @@ static int dir_capacity(fat_node*dir,uint32_t*slots,uint32_t*clusters){
 
 static int find_slots(fat_node*dir,uint32_t needed,uint32_t*first){
 	uint8_t raw[32];
-	uint32_t slots,clusters,run=0,i,per,want;
+	uint32_t slots=0,clusters=0,run=0,i,per,want;
 	int r;
 	if(unlikely((r=dir_capacity(dir,&slots,&clusters))!=0))RET(r);
 	for(i=0;i<slots;i++){
@@ -399,7 +399,7 @@ static int write_new_entry(fat_node*dir,const char*name,uint8_t attr,
 	uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out){
 	uint16_t unicode[255];
 	uint8_t short_name[11],raw[32],lfn_count=0,checksum;
-	uint32_t first,i;
+	uint32_t first=0,i;
 	size_t units=0;
 	bool needs_lfn;
 	int r;

@@ -230,22 +230,52 @@ static int fat_sync_cb(filesystem*fs){
 	return r;
 }
 
-fs_driver fat_driver={
-	.name="fat",
-	.sign=0,
-	.fs_mount=fat_super_mount,
-	.fs_umount=fat_super_umount,
-	.fs_sync=fat_sync_cb,
-	.fs_open=fat_open_cb,
-	.fs_create=fat_create_cb,
-	.fs_close=fat_close_cb,
-	.fs_remove=fat_remove_cb,
-	.fs_move=fat_move_cb,
-	.fs_rename=fat_rename_cb,
-	.fs_read=fat_file_read,
-	.fs_write=fat_file_write,
-	.fs_readdir=fat_readdir_cb,
-	.fs_truncate=fat_file_truncate,
-	.fs_get_size=fat_file_get_size,
-};
+static int fat_statfs_cb(filesystem*fs,struct statfs*st){
+	fat_super*sb;
+	uint32_t cluster,value,free=0;
+	int r;
+	if(unlikely(!fs||!st||!(sb=fs->userdata)))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
+	for(cluster=2;cluster<=sb->max_cluster;cluster++){
+		if(unlikely((r=fat_entry_get(sb,cluster,&value))!=0))break;
+		if(value==0)free++;
+	}
+	if(!r){
+		st->f_type=0x4d44;
+		st->f_bsize=(statfs_word_t)sb->bytes_per_sector*sb->sectors_per_cluster;
+		st->f_frsize=st->f_bsize;
+		st->f_blocks=sb->data_clusters;
+		st->f_bfree=free;
+		st->f_bavail=free;
+		st->f_namelen=255;
+		if(sb->read_only)st->f_flags|=ST_RDONLY;
+	}
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+#define FAT_DRIVER(_name) { \
+	.name=_name,.sign=0x4d44, \
+	.fs_mount=fat_super_mount, \
+	.fs_umount=fat_super_umount, \
+	.fs_sync=fat_sync_cb, \
+	.fs_statfs=fat_statfs_cb, \
+	.fs_open=fat_open_cb, \
+	.fs_create=fat_create_cb, \
+	.fs_close=fat_close_cb, \
+	.fs_remove=fat_remove_cb, \
+	.fs_move=fat_move_cb, \
+	.fs_rename=fat_rename_cb, \
+	.fs_read=fat_file_read, \
+	.fs_write=fat_file_write, \
+	.fs_readdir=fat_readdir_cb, \
+	.fs_truncate=fat_file_truncate, \
+	.fs_get_size=fat_file_get_size, \
+}
+
+fs_driver fat_driver=FAT_DRIVER("fat");
+static fs_driver vfat_driver=FAT_DRIVER("vfat");
+static fs_driver msdos_driver=FAT_DRIVER("msdos");
 REGISTER_FILESYSTEM_DRIVER(fat_driver);
+REGISTER_FILESYSTEM_DRIVER(vfat_driver);
+REGISTER_FILESYSTEM_DRIVER(msdos_driver);
