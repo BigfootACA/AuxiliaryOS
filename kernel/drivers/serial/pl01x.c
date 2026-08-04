@@ -29,7 +29,6 @@
 
 #define UART01X_FR_TXFF      0x020
 #define UART01X_FR_RXFE      0x010
-#define UART01X_FR_BUSY      0x008
 
 struct pl01x_reg{
 	union{
@@ -77,10 +76,6 @@ struct pl01x_port{
 static int pl01x_tx_wait(device*dev,bool nonblock){
 	struct pl01x_port*port;
 	if(unlikely(!dev||!(port=dev->data)||!port->io.reg))RET(EINVAL);
-	while(mmio_read32(&port->io.reg->fr)&UART01X_FR_BUSY){
-		if(nonblock)RET(EAGAIN);
-		cpu_relax();
-	}
 	while(mmio_read32(&port->io.reg->fr)&UART01X_FR_TXFF){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
