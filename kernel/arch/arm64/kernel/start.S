@@ -69,6 +69,9 @@ DECL_ASM_FUNC(enter_kernel)
 END_ASM_FUNC(enter_kernel)
 
 DECL_ASM_FUNC(kernel_entry)
+	/* TPIDR_EL1 has an architecturally unknown reset value. */
+	msr tpidr_el1, xzr
+	isb
 	set_boot_status(0x7000)
 	bl check_cpu_id
 	set_boot_status(0x7100)
@@ -132,6 +135,9 @@ END_ASM_FUNC(efi_set_rwx)
 DECL_ASM_FUNC(efi_entry)
 	push4(x0,x1,x29,x30)
 	bl efi_set_rwx
+	/* Do not retain firmware's private thread pointer in kernel code. */
+	msr tpidr_el1, xzr
+	isb
 	bl clear_bss
 	mov x0, #0
 	adr x2, image_virt_start
@@ -214,6 +220,9 @@ END_ASM_FUNC(setup_cpu)
 
 /* Normalize a secondary before it reads shared state or installs its stack. */
 DECL_ASM_FUNC(setup_secondary_cpu)
+	/* A secondary may start with an arbitrary firmware-owned value. */
+	msr tpidr_el1, xzr
+	isb
 	CHECK_EL(x0)
 3:	/* Linux INIT_SCTLR_EL2_MMU_OFF; EL3 has the same RES1 layout. */
 	movz x0, #0x0830

@@ -35,6 +35,10 @@ END_ASM_FUNC(enter_kernel)
 
 DECL_ASM_FUNC(kernel_entry)
 	bl setup_stack
+	/* TPIDRPRW has an architecturally unknown reset value. */
+	mov r0, #0
+	mcr p15, 0, r0, c13, c0, 4
+	isb
 	bl clear_bss
 	bl relocate_image
 	bl primary_setup_mmu
@@ -44,6 +48,10 @@ END_ASM_FUNC(kernel_entry)
 
 DECL_ASM_FUNC(efi_entry)
 	push {r0,r1,r4,lr}
+	/* Do not retain firmware's private thread pointer in kernel code. */
+	mov r0, #0
+	mcr p15, 0, r0, c13, c0, 4
+	isb
 	bl clear_bss
 	bl relocate_image
 	pop {r0,r1,r4,lr}
