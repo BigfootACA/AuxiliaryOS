@@ -40,6 +40,8 @@
 
 extern void arm_inv_tlb_el1(void);
 
+static spinlock mm_ref_lock=spinlock_initiator;
+
 // turn region protection into the flags the mapping code understands
 static memory_map_flags prot_to_flags(uint32_t prot){
 	memory_map_flags f={.num=0};
@@ -80,7 +82,12 @@ mm_struct*mm_new(void){
 }
 
 mm_struct*mm_ref(mm_struct*mm){
-	if(likely(mm))mm->refcnt++;
+	if(likely(mm)){
+		spinlock_lock(&mm_ref_lock);
+		if(likely(mm->refcnt>0))mm->refcnt++;
+		else mm=NULL;
+		spinlock_unlock(&mm_ref_lock);
+	}
 	return mm;
 }
 
@@ -97,7 +104,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 			continue;
 		}
 		p=phys_to_page(ADDR_FROM_PAGE(d->page));
-		mmu_unmap_virt(mm->root,va,PAGE_SIZE);
+		if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
 		/*
 		 * A copy-on-write page is shared with another address space,
 		 * so dropping our mapping only drops one reference. The page
@@ -105,7 +112,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 		 */
 		if(likely(p)){
 			page_owner_clear(p,mm,va);
-			if(page_ref_dec(p)<=0)free_page(p);
+			if(page_ref_dec(p)==0)free_page(p);
 		}
 		if(mm->mapped_pages>0)mm->mapped_pages--;
 	}
@@ -120,7 +127,17 @@ static void free_area(mm_struct*mm,vm_area*a){
 void mm_unref(mm_struct*mm){
 	list*l,*n;
 	if(unlikely(!mm))return;
-	if(--mm->refcnt>0)return;
+	spinlock_lock(&mm_ref_lock);
+	if(unlikely(mm->refcnt<=0)){
+		spinlock_unlock(&mm_ref_lock);
+		return;
+	}
+	mm->refcnt--;
+	if(mm->refcnt>0){
+		spinlock_unlock(&mm_ref_lock);
+		return;
+	}
+	spinlock_unlock(&mm_ref_lock);
 	spinlock_lock(&mm->lock);
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
@@ -160,6 +177,9 @@ static vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
 	}while((l=list_next(l)));
 	return NULL;
 }
+
+static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr);
+static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
 vm_area*mm_find_area(mm_struct*mm,uintn_t addr){
 	vm_area*a;
@@ -311,7 +331,7 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
  * end of the file is zeroed, which is what an ELF bss inside the last page
  * of a segment needs.
  */
-int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
+static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
 	page*p;
 	uintn_t va;
@@ -357,13 +377,24 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 		RET(r);
 	}
 	arm_inv_tlb_page_el1(va);
-	spinlock_lock(&mm->lock);
 	page_owner_set(p,mm,va);
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
 		mm->swapped_pages--;
-	spinlock_unlock(&mm->lock);
 	return 0;
+}
+
+int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	vm_area*current;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm||!a))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||current!=a))r=EINVAL;
+	else r=populate_page_locked(mm,current,va);
+	spinlock_unlock(&mm->lock);
+	return r;
 }
 
 /*
@@ -374,35 +405,43 @@ int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
  * descriptor says, so writing through it without breaking copy-on-write
  * first would silently modify a page another address space still shares.
  */
-static void*user_page_kaddr(mm_struct*mm,uintn_t addr,bool write){
+static void*user_page_kaddr_locked(
+	mm_struct*mm,vm_area*a,uintn_t addr,bool write
+){
 	uint8_t lvl;
 	table_desc*d;
-	vm_area*a;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	a=mm_find_area(mm,va);
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)){
-			if(mm_break_cow(mm,a,va)!=0)return NULL;
+			if(break_cow_locked(mm,a,va)!=0)return NULL;
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
 				return NULL;
 		}
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
 	if(!a)return NULL;
-	if(mm_populate_page(mm,a,va)!=0)return NULL;
+	if(populate_page_locked(mm,a,va)!=0)return NULL;
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
 	return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 }
 
 int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 	size_t chunk,done=0;
+	vm_area*a;
 	void*k;
 	if(unlikely(!mm||!src))RET(EINVAL);
 	while(done<len){
-		if(unlikely(!(k=user_page_kaddr(mm,addr+done,true))))RET(EFAULT);
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,addr+done);
+		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memcpy(k+((addr+done)%PAGE_SIZE),src+done,chunk);
+		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
 	return 0;
@@ -410,12 +449,20 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 
 int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 	size_t chunk,done=0;
+	vm_area*a;
 	void*k;
 	if(unlikely(!mm))RET(EINVAL);
 	while(done<len){
-		if(unlikely(!(k=user_page_kaddr(mm,addr+done,true))))RET(EFAULT);
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,addr+done);
+		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memzero(k+((addr+done)%PAGE_SIZE),chunk);
+		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
 	return 0;
@@ -438,11 +485,17 @@ int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
 		// the source has to be inside a readable region
-		if(unlikely(!(a=mm_find_area(mm,src+done))))RET(EFAULT);
-		if(unlikely(!has_bit(a->prot,VM_READ)))RET(EFAULT);
-		if(unlikely(!(k=user_page_kaddr(mm,src+done,false))))RET(EFAULT);
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,src+done);
+		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;
+		else k=user_page_kaddr_locked(mm,a,src+done,false);
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
 		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
 		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
+		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
 	return 0;
@@ -456,11 +509,17 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	if(unlikely(dst<VIRT_USER_START||dst+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(dst+len<dst))RET(EFAULT);
 	while(done<len){
-		if(unlikely(!(a=mm_find_area(mm,dst+done))))RET(EFAULT);
-		if(unlikely(!has_bit(a->prot,VM_WRITE)))RET(EFAULT);
-		if(unlikely(!(k=user_page_kaddr(mm,dst+done,true))))RET(EFAULT);
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,dst+done);
+		if(unlikely(!a||!has_bit(a->prot,VM_WRITE)))k=NULL;
+		else k=user_page_kaddr_locked(mm,a,dst+done,true);
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
 		chunk=MIN(len-done,PAGE_SIZE-((dst+done)%PAGE_SIZE));
 		memcpy(k+((dst+done)%PAGE_SIZE),src+done,chunk);
+		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
 	return 0;
@@ -485,40 +544,40 @@ bool mm_user_fault(fault_info*fi){
 	task*t;
 	mm_struct*mm;
 	vm_area*a;
-	int r;
+	int r=EFAULT;
+	bool handled=false;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
-	if(!(a=mm_find_area(mm,fi->addr)))return false;
+	spinlock_lock(&mm->lock);
+	if(!(a=find_area_locked(mm,fi->addr)))goto out;
 	// a write to a region that is not writable is a real access violation
-	if(fi->write&&!has_bit(a->prot,VM_WRITE))return false;
-	if(fi->exec&&!has_bit(a->prot,VM_EXEC))return false;
+	if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
+	if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
 	switch(fi->kind){
 		case FAULT_TRANSLATION:
 			// the page has never been touched, back it now
-			r=mm_populate_page(mm,a,fi->addr);
-			if(unlikely(r==ENOMEM)){
-				/* OOM is not an address error: terminate without SIGSEGV. */
-				signal_raise(SIGKILL,SI_KERNEL,fi->addr);
-				return true;
-			}
-			return r==0;
+			r=populate_page_locked(mm,a,fi->addr);
+			handled=r==0||r==ENOMEM;
+			break;
 		case FAULT_PERMISSION:
 			/*
 			 * The region allows the access but the descriptor does
 			 * not, which is exactly what a copy-on-write page looks
 			 * like on its first write.
 			 */
-			if(!fi->write)return false;
-			if(!has_bit(a->flags,VM_COW))return false;
-			r=mm_break_cow(mm,a,fi->addr);
-			if(unlikely(r==ENOMEM)){
-				signal_raise(SIGKILL,SI_KERNEL,fi->addr);
-				return true;
-			}
-			return r==0;
-		default:return false;
+			if(!fi->write||!has_bit(a->flags,VM_COW))break;
+			r=break_cow_locked(mm,a,fi->addr);
+			handled=r==0||r==ENOMEM;
+			break;
+		default:break;
 	}
+	out:
+	spinlock_unlock(&mm->lock);
+	if(unlikely(r==ENOMEM))
+		/* OOM is not an address error: terminate without SIGSEGV. */
+		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+	return handled;
 }
 
 size_t mm_mapped_pages(mm_struct*mm){
@@ -532,7 +591,7 @@ size_t mm_mapped_pages(mm_struct*mm){
  * address space. When we are the last user there is nobody to be private
  * from, so the mapping is simply made writable again instead of copying.
  */
-int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
+static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
 	uint8_t lvl;
 	table_desc*d;
@@ -567,20 +626,37 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 	page_owner_set(new,mm,va);
 	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original
-	page_ref_dec(old);
+	if(page_ref_dec(old)==0)free_page(old);
 	return 0;
+}
+
+int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	vm_area*current;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm||!a))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||current!=a))r=EINVAL;
+	else r=break_cow_locked(mm,current,va);
+	spinlock_unlock(&mm->lock);
+	return r;
 }
 
 // map a page read only into both address spaces and count the extra sharer
 static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 	int r;
+	/* Hold the frame before publishing a second hardware-visible mapping. */
+	if(unlikely(page_ref_inc(p)<=1))RET(EFAULT);
 	r=mmu_map_virt_to_phy(
 		dst->root,va,page_to_phys(p),PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_ro_flags(a->prot)
 	);
-	if(unlikely(r!=0))RET(r);
+	if(unlikely(r!=0)){
+		page_ref_dec(p);
+		RET(r);
+	}
 	page_owner_set(p,NULL,0);
-	page_ref_inc(p);
 	dst->mapped_pages++;
 	return 0;
 }
@@ -639,19 +715,30 @@ mm_struct*mm_clone(mm_struct*src){
 				 * otherwise it could modify a page the child
 				 * is still sharing.
 				 */
-				mmu_map_virt_to_phy(
+				r=mmu_map_virt_to_phy(
 					src->root,va,page_to_phys(p),PAGE_SIZE,
 					prot_to_type(a->prot),prot_to_ro_flags(a->prot)
 				);
+				if(unlikely(r!=0)){
+					failed=true;
+					break;
+				}
 				arm_inv_tlb_page_el1(va);
 			}else{
+				if(unlikely(page_ref_inc(p)<=1)){
+					failed=true;
+					break;
+				}
 				r=mmu_map_virt_to_phy(
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
 					prot_to_type(a->prot),prot_to_flags(a->prot)
 				);
-				if(r!=0){failed=true;break;}
+				if(r!=0){
+					page_ref_dec(p);
+					failed=true;
+					break;
+				}
 				page_owner_set(p,NULL,0);
-				page_ref_inc(p);
 				dst->mapped_pages++;
 			}
 		}
@@ -765,13 +852,19 @@ static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len
 			continue;
 		}
 		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+		/* The destination mapping owns a reference before it becomes visible. */
+		if(unlikely(page_ref_inc(p)<=1))continue;
 		if(mmu_map_virt_to_phy(
 			mm->root,to+off,page_to_phys(p),PAGE_SIZE,
 			prot_to_type(a->prot),
 			cow?prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
-		)!=0)continue;
-		// the page itself is reused, so only the old mapping goes
-		mmu_unmap_virt(mm->root,from+off,PAGE_SIZE);
+		)!=0){
+			page_ref_dec(p);
+			continue;
+		}
+		/* Drop the source reference only after its PTE is really gone. */
+		if(mmu_unmap_virt(mm->root,from+off,PAGE_SIZE)==0)
+			page_ref_dec(p);
 		{
 			mm_struct*owner=NULL;
 			uintn_t owner_va=0;
@@ -858,7 +951,7 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				}
 				arm_inv_tlb_page_el1(va);
 				page_owner_clear(p,mm,va);
-				if(page_ref_dec(p)<=0)free_page(p);
+				if(page_ref_dec(p)==0)free_page(p);
 				if(mm->mapped_pages>0)mm->mapped_pages--;
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
 				reclaimed++;
@@ -953,7 +1046,7 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	page_owner_clear(old,mm,va);
 	spinlock_unlock(&mm->lock);
 	arm_inv_tlb_page_el1(va);
-	if(page_ref_dec(old)<=0)free_page(old);
+	if(page_ref_dec(old)==0)free_page(old);
 	return 0;
 }
 

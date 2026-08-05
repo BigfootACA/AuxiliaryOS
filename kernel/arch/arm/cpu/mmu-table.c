@@ -87,12 +87,15 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 mmu_table*mmu_alloc_tbl(void){
 	page*p;
 	mmu_table*ret=NULL;
-	/* Mapping callers can hold mm->lock, so allocation must not reclaim. */
+	/* Mapping callers can hold mm->lock; use non-blocking sources first. */
 	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
 		ret=page_to_virt(p);
 	if(!ret)ret=mmu_alloc_pool_tbl();
+	/* A final reclaim/OOM pass prevents the static table pool from exhausting. */
 	if(!ret&&likely(mm_slab_is_ready())&&
-	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))
+	   (p=alloc_pages_flags(
+		0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE
+	   )))
 		ret=page_to_virt(p);
 	if(unlikely(!ret))EPRET(ENOMEM);
 	memzero(ret,PAGE_SIZE);

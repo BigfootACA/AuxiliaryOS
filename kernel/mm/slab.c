@@ -68,6 +68,20 @@ static spinlock cache_list_lock=spinlock_initiator;
 static bool slab_ready=false;
 static size_t slab_bytes=0;
 
+static bool slab_object_index(
+	kmem_cache*c,page*p,void*obj,size_t*index
+){
+	uintn_t base,addr,off;
+	if(unlikely(!c||!p||!obj||!index))return false;
+	base=(uintn_t)page_to_virt(p);
+	addr=(uintn_t)obj;
+	if(unlikely(addr<base||addr>=base+PAGE_SIZE))return false;
+	off=addr-base;
+	if(unlikely(off%c->size!=0))return false;
+	*index=off/c->size;
+	return *index<c->objects&&*index<PAGE_SLAB_BITMAP_WORDS*64;
+}
+
 bool mm_slab_is_ready(void){
 	return slab_ready;
 }
@@ -110,6 +124,7 @@ static page*slab_grow(kmem_cache*c){
 	p->cache=c;
 	p->inuse=0;
 	p->objects=c->objects;
+	memzero(p->slab_bitmap,sizeof(p->slab_bitmap));
 	// thread every object onto the free list, in address order
 	p->freelist=base;
 	for(i=0;i+1<c->objects;i++){
@@ -129,6 +144,8 @@ void*kmem_cache_alloc(kmem_cache*c){
 	list*l;
 	page*p;
 	void*obj;
+	size_t index;
+	uintn_t bit;
 	if(unlikely(!c))EPRET(EINVAL);
 	retry:
 	spinlock_lock(&c->lock);
@@ -143,7 +160,17 @@ void*kmem_cache_alloc(kmem_cache*c){
 		spinlock_unlock(&c->lock);
 		EPRET(EFAULT);
 	}
+	if(unlikely(!slab_object_index(c,p,obj,&index))){
+		spinlock_unlock(&c->lock);
+		EPRET(EFAULT);
+	}
+	bit=ULL(1)<<(index%64);
+	if(unlikely(p->slab_bitmap[index/64]&bit)){
+		spinlock_unlock(&c->lock);
+		EPRET(EFAULT);
+	}
 	p->freelist=*(void**)obj;
+	p->slab_bitmap[index/64]|=bit;
 	p->inuse++;
 	c->nr_active++;
 	// a slab with nothing left moves off the partial list
@@ -158,15 +185,30 @@ void*kmem_cache_alloc(kmem_cache*c){
 void kmem_cache_free(kmem_cache*c,void*obj){
 	page*p;
 	bool was_full;
+	size_t index;
+	uintn_t bit;
 	if(unlikely(!c||!obj))return;
 	if(WARN_ON(!(p=virt_to_page(obj))))return;
-	if(WARN_ON(p->cache!=c))return;
 	spinlock_lock(&c->lock);
+	if(unlikely(p->cache!=c||!has_bit(p->flags,PAGE_FLAG_SLAB)||
+	   !slab_object_index(c,p,obj,&index))){
+		spinlock_unlock(&c->lock);
+		WARN_ON(true);
+		return;
+	}
+	bit=ULL(1)<<(index%64);
+	if(unlikely(!(p->slab_bitmap[index/64]&bit)||p->inuse==0||
+	   c->nr_active==0)){
+		spinlock_unlock(&c->lock);
+		WARN_ON(true);
+		return;
+	}
 	was_full=p->freelist==NULL;
 	*(void**)obj=p->freelist;
 	p->freelist=obj;
-	if(p->inuse>0)p->inuse--;
-	if(c->nr_active>0)c->nr_active--;
+	p->slab_bitmap[index/64]&=~bit;
+	p->inuse--;
+	c->nr_active--;
 	if(was_full){
 		list_queue_remove(&c->full,&p->node);
 		list_queue_push(&c->partial,&p->node);

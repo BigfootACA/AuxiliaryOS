@@ -1143,11 +1143,14 @@ static void test_page_refcount(void){
 	check(page_ref_read(p)==2,"the second reference is visible");
 	check(page_ref_dec(p)==1,"dropping a reference counts down");
 	/*
-	 * The last drop is what free_page() itself does, so let it do it: this
-	 * is the sequence copy-on-write uses when it unshares a page.
+	 * Direct owners return their allocation to the buddy allocator without a
+	 * reference drop. Once it is free, stale users may neither resurrect nor
+	 * decrement the frame.
 	 */
 	free_page(p);
-	check(page_ref_read(p)==0,"the last reference frees the page");
+	check(page_ref_read(p)==0,"returning a page clears its reference count");
+	check(page_ref_inc(p)==0,"a freed page cannot be resurrected");
+	check(page_ref_dec(p)<0,"a freed page cannot be dropped twice");
 }
 
 static void test_kmem_cache(void){

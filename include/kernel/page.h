@@ -44,6 +44,9 @@ struct mm_struct;
 #define PAGE_FLAG_VMALLOC BIT(3) // populated into the vmalloc window
 #define PAGE_FLAG_FREE_TAIL BIT(4) // non-head page inside a free buddy block
 
+/* A slab page has at most 256 objects (the 16-byte cache class). */
+#define PAGE_SLAB_BITMAP_WORDS 4
+
 /*
  * Physical-allocation context.
  *
@@ -82,6 +85,8 @@ struct page{
 	kmem_cache*cache;
 	// slab: first free object, threaded through the objects themselves
 	void*freelist;
+	// slab: one bit per object, set while the object is allocated
+	uint64_t slab_bitmap[PAGE_SLAB_BITMAP_WORDS];
 	// exclusive user mapping, NULL for kernel, free, or shared pages
 	struct mm_struct*owner_mm;
 	uintn_t owner_va;
@@ -134,8 +139,9 @@ extern void free_pages(page*p,unsigned order);
  * kernel/mm/page_alloc.c: reference counting for shared pages.
  *
  * A copy-on-write page is shared between address spaces with different locks,
- * so the count needs one of its own; these take it. page_ref_dec() returns
- * the new value, so the caller can free the page when it reaches zero.
+ * so the count needs one of its own; these take it. page_ref_inc() refuses a
+ * zero count, and page_ref_dec() returns the new value or -1 for an invalid
+ * drop. The caller frees the page only when a valid drop reaches zero.
  */
 extern int page_ref_inc(page*p);
 extern int page_ref_dec(page*p);

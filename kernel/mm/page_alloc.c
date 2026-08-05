@@ -102,16 +102,19 @@ int page_ref_inc(page*p){
 	int r;
 	if(unlikely(!p))return 0;
 	spinlock_lock(&refcount_lock);
-	r=++p->refcount;
+	/* A zero count belongs to the allocator and must not be resurrected. */
+	if(unlikely(p->refcount<=0))r=0;
+	else r=++p->refcount;
 	spinlock_unlock(&refcount_lock);
 	return r;
 }
 
 int page_ref_dec(page*p){
 	int r;
-	if(unlikely(!p))return 0;
+	if(unlikely(!p))return -1;
 	spinlock_lock(&refcount_lock);
-	r=--p->refcount;
+	if(unlikely(p->refcount<=0))r=-1;
+	else r=--p->refcount;
 	spinlock_unlock(&refcount_lock);
 	return r;
 }
@@ -461,6 +464,7 @@ static void mark_free_block_locked(page*p,unsigned order){
 		p[i].order=i?0:order;
 		p[i].cache=NULL;
 		p[i].freelist=NULL;
+		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL;
 		p[i].owner_va=0;
 		p[i].inuse=0;
@@ -587,6 +591,7 @@ static page*alloc_pages_locked(
 		p[i].refcount=i?0:1;
 		p[i].order=i?0:order;
 		p[i].cache=NULL,p[i].freelist=NULL;
+		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
 		p[i].inuse=0,p[i].objects=0;
 	}
@@ -650,6 +655,7 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		p[i].refcount=i?0:1;
 		p[i].order=i?0:order;
 		p[i].cache=NULL,p[i].freelist=NULL;
+		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
 		p[i].inuse=0,p[i].objects=0;
 	}
@@ -706,14 +712,27 @@ page*alloc_pages(unsigned order){
 }
 
 void free_pages(page*p,unsigned order){
+	uintn_t addr,start,end;
+	bool bad=false;
 	if(unlikely(!p))return;
 	if(WARN_ON(order>=MAX_ORDER))return;
-	if(WARN_ON(has_bit(p->flags,PAGE_FLAG_FREE)))return;
+	if(unlikely(!mem_map))return;
+	addr=(uintn_t)p,start=(uintn_t)mem_map;
+	end=start+(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
+	if(unlikely(addr<start||addr>=end)){
+		WARN_ON(true);
+		return;
+	}
 	spinlock_lock(&page_lock);
-	p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
-	free_block_locked(p,order);
-	free_pages_count+=UL(1)<<order;
+	if(has_bit(p->flags,PAGE_FLAG_FREE)||
+	   !has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
+	else{
+		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
+		free_block_locked(p,order);
+		free_pages_count+=UL(1)<<order;
+	}
 	spinlock_unlock(&page_lock);
+	if(bad)WARN_ON(true);
 }
 
 void mm_page_dump(void){

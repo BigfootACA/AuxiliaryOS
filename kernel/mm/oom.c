@@ -112,18 +112,30 @@ task*oom_select_from(task**tasks,size_t count,task*requester){
 task*oom_select_victim(task*requester){
 	task*tasks[OOM_TASK_SNAPSHOT_MAX],*best;
 	size_t i,n=task_snapshot_get(tasks,ARRAYLEN(tasks));
+	/* The task reference protects the object; sched_lock protects its mm. */
+	sched_lock_acquire();
 	best=oom_select_from(tasks,n,requester);
+	sched_lock_release();
 	for(i=0;i<n;i++)if(tasks[i]!=best)task_put(tasks[i]);
 	return best;
 }
 
-static bool oom_mark_victim(task*t){
+static bool oom_mark_victim(
+	task*t,size_t total,pid_t*pid,char*name,size_t name_len,
+	size_t*mapped,uint64_t*score,int*adj
+){
 	bool marked=false;
 	if(unlikely(!t))return false;
 	sched_lock_acquire();
-	if(t->mm&&!t->oom_victim&&!t->mm->oom_victim){
+	if(oom_task_eligible(t,NULL)&&!t->oom_victim&&!t->mm->oom_victim){
+		/* Capture the score before marking the victim ineligible. */
+		if(score)*score=oom_task_score(t,total);
+		if(adj)task_get_oom_score_adj(t,adj);
 		t->oom_victim=true;
 		t->mm->oom_victim=true;
+		if(pid)*pid=t->pid;
+		if(name&&name_len)strlcpy(name,t->name?:"(unnamed)",name_len);
+		if(mapped)*mapped=t->mm->mapped_pages;
 		marked=true;
 	}
 	sched_lock_release();
@@ -207,13 +219,10 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	if(begin==OOM_BEGIN_CONTENDER)return oom_wait_for_event();
 	total=mm_page_total_count();
 	if(unlikely(!(victim=oom_select_victim(requester))))goto report;
-	pid=victim->pid;
-	strlcpy(name,victim->name?:"(unnamed)",sizeof(name));
-	if(victim->mm)mapped=victim->mm->mapped_pages;
-	score=oom_task_score(victim,total);
-	task_get_oom_score_adj(victim,&adj);
-	/* The reference returned by selection keeps task and mm fields readable. */
-	if(unlikely(!oom_mark_victim(victim))){
+	/* Selection and metadata capture are serialized with task exit. */
+	if(unlikely(!oom_mark_victim(
+		victim,total,&pid,name,sizeof(name),&mapped,&score,&adj
+	))){
 		outcome="stale-victim";
 		goto put;
 	}

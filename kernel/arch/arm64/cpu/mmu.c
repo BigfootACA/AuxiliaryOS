@@ -194,9 +194,17 @@ mmu_table*mmu_alloc_tbl(void){
 	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
 		ret=page_to_virt(p);
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	/* Page tables are required to reclaim and tear down address spaces. */
+	/*
+	 * A table is reclaimable only after the caller has finished publishing the
+	 * descriptor that owns it. If the non-blocking paths are exhausted, let the
+	 * allocator reclaim other address spaces and run one OOM round before
+	 * returning failure. This is what keeps fork bursts from exhausting the
+	 * image pool while plenty of reclaimable user mappings still exist.
+	 */
 	if(!ret&&likely(mm_slab_is_ready())&&
-	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))
+	   (p=alloc_pages_flags(
+		0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE
+	   )))
 		ret=page_to_virt(p);
 	if(unlikely(!ret))EPRET(ENOMEM);
 	memzero(ret,PAGE_SIZE);
@@ -232,13 +240,18 @@ void mmu_free_tbl(mmu_table*tbl){
  * make dc cvac clean an unrelated line of the caller's frame.
  */
 void mmu_free_item_rec(table_desc*dsc,uint8_t level){
+	table_desc old;
 	mmu_table*next_tbl;
 	if(!dsc||!dsc->valid)return;
-	if(dsc->type==TABLE_DESC_TABLE&&level<3){
-		next_tbl=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(dsc->page));
-		if(!next_tbl||next_tbl==(void*)UINTN_MAX)return;
-		mmu_free_tbl_rec(next_tbl,level+1);
-	}
+	old.value=dsc->value;
+	next_tbl=old.type==TABLE_DESC_TABLE&&level<3?
+		(void*)mm_phys_to_virt(ADDR_FROM_PAGE(old.page)):NULL;
+	if(next_tbl==(void*)UINTN_MAX)next_tbl=NULL;
+	/*
+	 * Break the hardware walk before returning a child table to the page
+	 * allocator. Otherwise another CPU can follow the still-valid parent
+	 * descriptor after the child page has already been reused.
+	 */
 	dsc->value=0;
 	mem_barrier();
 	/*
@@ -249,6 +262,7 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	 */
 	cache_wb_data(dsc,sizeof(*dsc));
 	arm_inv_tlb_el1();
+	if(next_tbl)mmu_free_tbl_rec(next_tbl,level+1);
 }
 
 // release the subtree hanging off a descriptor we no longer own a slot for
