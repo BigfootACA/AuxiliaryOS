@@ -43,12 +43,13 @@
  */
 
 /*
- * Called by arch_task_switch() on the new stack before it returns to the
- * incoming task. It requeues (or abandons) the task we switched away from.
+ * Called by arch_task_switch() with its per-CPU transaction cookie on the new
+ * stack before it returns to the incoming task. It requeues (or abandons) the
+ * task we switched away from.
  * This can only run once the incoming task owns the cpu, otherwise another
  * cpu could pick the outgoing task up while its registers are still live.
  */
-extern void sched_post_switch(void);
+extern void sched_post_switch(void*cookie);
 
 // Put a runnable task on the run queue, sched_lock must be held.
 extern void sched_enqueue_locked(task*t);

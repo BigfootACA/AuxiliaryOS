@@ -15,19 +15,21 @@
 .section .text,"ax"
 
 /*
- * void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags)
+ * void arch_task_switch(
+ *     cpu_context*from,cpu_context*to,uintn_t irq_flags,void*cookie
+ * )
  *
  * The soft-float AAPCS makes r4-r11, sp and lr callee saved. The compiler is
  * already prepared for r0-r3 and r12 to be clobbered by this call. VFP state
  * is not part of the selected ABI and therefore cannot be live here.
  */
 DECL_ASM_FUNC(arch_task_switch)
-	mov r3, r2
+	mov r12, r3
+	str r2, [r0, #CTX_OFF_CPSR]
 	add r2, r0, #CTX_OFF_R(4)
 	stmia r2, {r4-r11}
 	str sp, [r0, #CTX_OFF_SP]
 	str lr, [r0, #CTX_OFF_LR]
-	str r3, [r0, #CTX_OFF_CPSR]
 
 	/*
 	 * Complete ownership transfer on the incoming stack before trusting its
@@ -38,6 +40,7 @@ DECL_ASM_FUNC(arch_task_switch)
 	ldr r3, [r1, #CTX_OFF_LR]
 	mov sp, r2
 	push {r1,r3}
+	mov r0, r12
 	bl sched_post_switch
 	pop {r1,r3}
 	add r2, r1, #CTX_OFF_R(4)

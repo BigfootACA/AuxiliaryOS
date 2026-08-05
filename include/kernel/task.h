@@ -386,7 +386,9 @@ extern int wait_queue_wake_all(wait_queue*wq);
 #if defined(HAVE_cpu_context)
 // kernel/arch/<arch>/kernel/switch.S: save into from, restore to
 /* Save the supplied interrupt state before restoring the incoming context. */
-extern void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags);
+extern void arch_task_switch(
+	cpu_context*from,cpu_context*to,uintn_t irq_flags,void*cookie
+);
 
 // Return the interrupt state carried by an architecture context.
 extern uintn_t arch_task_irq_flags(const cpu_context*ctx);

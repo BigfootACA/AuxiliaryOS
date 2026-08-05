@@ -15,7 +15,9 @@
 .section .text,"ax"
 
 /*
- * void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags)
+ * void arch_task_switch(
+ *     cpu_context*from,cpu_context*to,uintn_t irq_flags,void*cookie
+ * )
  *
  * Saves the state the AAPCS64 requires a callee to preserve into *from,
  * restores it from *to and returns into the restored lr. Caller saved
@@ -62,6 +64,7 @@ DECL_ASM_FUNC(arch_task_switch)
 	mov sp, x9
 	ldr x9, [x1, #CTX_OFF_X(30)]
 	stp x1, x9, [sp, #-16]!
+	mov x0, x3
 	bl sched_post_switch
 	ldp x1, x9, [sp], #16
 

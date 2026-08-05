@@ -74,6 +74,8 @@ static bool sched_enabled=false;
 #define SCHED_MAX_CPUS (PAGE_SIZE/sizeof(void*))
 
 typedef struct sched_cpu{
+	// immutable owner, also carried across the assembly switch as its cookie
+	cpu*owner;
 	// the task that runs when this cpu has nothing else to do
 	task*idle;
 	// task we switched away from, requeued by sched_post_switch
@@ -288,25 +290,25 @@ static void sched_check_stack(task*t){
 	);
 }
 
-void sched_post_switch(void){
+void sched_post_switch(void*cookie){
 	cpu*c;
-	sched_cpu*sc;
+	sched_cpu*sc=cookie;
 	task*prev,*next;
 	bool zombie;
 	uintn_t incoming_irq_flags;
-	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
+	PANIC_IF(!sc||!(c=sc->owner),"scheduler switch has no CPU owner");
 	next=sc->next;
-	PANIC_IF(sc->switching&&!next,
-		"CPU %"FMT_UN" completed a switch without an incoming task",c->index);
-	if(next){
-		PANIC_IF(next->oncpu!=c,
-			"incoming task %"FMT_64" lost CPU %"FMT_UN,
-			next->pid,c->index);
-		/* This is the first task publication performed on the new stack. */
-		c->task=next;
-		sc->next=NULL;
-	}
-	if(!(prev=sc->prev))return;
+	prev=sc->prev;
+	PANIC_IF(
+		!sc->switching||!prev||!next,
+		"CPU %"FMT_UN" completed an invalid scheduler switch",c->index
+	);
+	PANIC_IF(next->oncpu!=c,
+		"incoming task %"FMT_64" lost CPU %"FMT_UN,
+		next->pid,c->index);
+	/* This is the first task publication performed on the new stack. */
+	c->task=next;
+	sc->next=NULL;
 	sched_check_context(prev);
 	incoming_irq_flags=arch_task_irq_flags(&next->ctx);
 	sc->prev=NULL;
@@ -343,6 +345,7 @@ void schedule(void){
 	if(unlikely(!sched_is_enabled()))return;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(unlikely(!sc->idle))return;
+	PANIC_IF(sc->owner!=c,"CPU %"FMT_UN" has another scheduler owner",c->index);
 	PANIC_IF(sc->switching,"nested scheduler switch on CPU %"FMT_UN,c->index);
 	/*
 	 * These have to run on every pass through the scheduler, not only from
@@ -406,7 +409,7 @@ void schedule(void){
 		else mm_deactivate();
 	}
 	sched_check_context(next);
-	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags);
+	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags,sc);
 }
 
 void sched_tick(void){
@@ -1148,6 +1151,7 @@ int sched_init_cpu(void){
 	idle->stack=NULL;
 	idle->stack_len=0;
 	arch_task_init_context(&idle->ctx);
+	sc->owner=c;
 	sc->idle=idle;
 	sc->prev=NULL;
 	sc->next=NULL;
