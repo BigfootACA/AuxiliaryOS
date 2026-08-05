@@ -24,12 +24,15 @@ END_ASM_FUNC(secondary_setup_stack)
 
 DECL_ASM_FUNC(secondary_cpu_entry)
 	mrs x0, mpidr_el1
+	/* Reset cache/MMU state before consulting shared startup memory. */
+	mov x19, x0
+	bl setup_secondary_cpu
+	mov x0, x19
 	adrp x1, cpus_phys_map
 	add x1, x1, #:lo12:cpus_phys_map
 	bl cpu_get_by_id_nostack
 	cbz x0, cpu_freeze
 	bl secondary_setup_stack
-	bl setup_cpu
 	bl arm_el3_to_el2
 	bl hyp_init
 	bl secondary_setup_mmu

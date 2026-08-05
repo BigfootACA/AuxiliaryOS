@@ -212,6 +212,31 @@ DECL_ASM_FUNC(setup_cpu)
 	ret
 END_ASM_FUNC(setup_cpu)
 
+/* Normalize a secondary before it reads shared state or installs its stack. */
+DECL_ASM_FUNC(setup_secondary_cpu)
+	CHECK_EL(x0)
+3:	/* Linux INIT_SCTLR_EL2_MMU_OFF; EL3 has the same RES1 layout. */
+	movz x0, #0x0830
+	movk x0, #0x30c5, lsl #16
+	msr sctlr_el3, x0
+2:	/* Do not inherit firmware WXN, endianness, MTE or PAC policy. */
+	movz x0, #0x0830
+	movk x0, #0x30c5, lsl #16
+	msr sctlr_el2, x0
+1:	/* Linux INIT_SCTLR_EL1_MMU_OFF for a little-endian kernel. */
+	movz x0, #0x0800
+	movk x0, #0x3050, lsl #16
+	msr sctlr_el1, x0
+	isb
+	msr daifset, #DAIF_WR_ALL
+	mrs x0, cpacr_el1
+	orr x0, x0, #CPACR_VFP_BITS
+	msr cpacr_el1, x0
+	dsb sy
+	isb
+	ret
+END_ASM_FUNC(setup_secondary_cpu)
+
 DECL_ASM_FUNC(clear_bss)
 	push6(x0,x1,x2,x3,x29,x30)
 	adr_l x0, bss_start

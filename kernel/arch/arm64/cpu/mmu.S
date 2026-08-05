@@ -18,19 +18,21 @@
 
 // output: $x0 = (uint64_t)virt_offset
 DECL_ASM_FUNC(switch_to_virt)
-	push4(x1,x2,x3,x4)
-
-	// calc virt offset
-	mov x2, #VIRT_KERNEL_START
-	adrp x3, image_phy_start
-	add x3, x3, #:lo12:image_phy_start
-	ldr x3, [x3]
-	sub x0, x2, x3
+	/*
+	 * This helper is called immediately after SCTLR.M is enabled while SP
+	 * still contains a physical startup-stack address.  Do not touch the
+	 * stack until the caller has installed its virtual alias.  x16/x17 are
+	 * intra-procedure-call scratch registers, so the argument registers remain
+	 * intact for both primary and secondary callers.
+	 */
+	mov x16, #VIRT_KERNEL_START
+	adrp x17, image_phy_start
+	add x17, x17, #:lo12:image_phy_start
+	ldr x17, [x17]
+	sub x0, x16, x17
 
 	// fixup lr to virtual
 	add x30, x30, x0
-
-	pop4(x1,x2,x3,x4)
 	ret // goto virt
 END_ASM_FUNC(switch_to_virt)
 
@@ -134,13 +136,14 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 
 	// jump virtual kernel address
 	bl switch_to_virt
-	mov x3, x0
+	/* cpu_get_by_id_nostack only clobbers x0-x7. */
+	mov x8, x0
 
 	// load cpu virt address
 	mrs x0, mpidr_el1
 	adrp x1, cpus_virt_map
 	add x1, x1, #:lo12:cpus_virt_map
-	bl cpu_get_by_id
+	bl cpu_get_by_id_nostack
 	cbz x0, cpu_freeze
 
 	// fix sp and lr
@@ -151,7 +154,7 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	add x1, x1, x0
 	mov sp, x1
 	ldr x1, [sp, #0x8]
-	add x1, x1, x3
+	add x1, x1, x8
 	str x1, [sp, #0x8]
 
 	// clean old mmu table

@@ -21,7 +21,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<list.h>
 #include<libfdt.h>
 #include<kernel/fdt.h>
 #include<kernel/log.h>
@@ -251,13 +250,9 @@ static int cpus_pre_init(size_t*count,size_t*tostart){
 	RET(0);
 }
 
-static int cpus_do_start_all(size_t count,list_ext**starting){
-	int r;
-	cpu_ops*ops;
-	size_t i,cnt=0;
-	cpu*c,*current=cpu_get_current();
-	if(unlikely(!current))RET(ENETDOWN);
-	WARN_IF(current->index!=0,"Can not start all cpu from Non-BootCPU");
+static void cpus_publish_startup_state(void){
+	size_t i;
+	cpu*c;
 	/*
 	 * The secondary entry searches this physical map before enabling its
 	 * cache or MMU. Publish every object first and the pointer map last so a
@@ -267,46 +262,77 @@ static int cpus_do_start_all(size_t count,list_ext**starting){
 		c=cpus_virt_map[i];
 		if(!c)continue;
 		/*
-		 * setup_cpu saves its return frame through the physical alias before
+		 * The secondary uses this stack through its physical alias before
 		 * enabling coherency. Do not leave the boot CPU's 0xCC stack fill
-		 * dirty, or it can overwrite that frame and return to 0xcccc....
+		 * dirty, or a later eviction can overwrite its early call frames.
 		 */
 		if(c->stack_virt_mem&&c->stack_size)
 			cache_wb_data(c->stack_virt_mem,c->stack_size);
 		cache_wb_data(c,sizeof(*c));
 	}
 	cache_wb_data(cpus_phys_map,sizeof(cpus_phys_map));
+}
+
+static int cpu_start_one(cpu*c){
+	int r;
+	cpu_ops*ops;
+	size_t i;
+	if(unlikely(!c||!c->ops[0]))RET(EINVAL);
+	if(unlikely(!(ops=cpu_ops_lookup(c->ops))))RET(ENOTSUP);
+	__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
+	/* CPU_STARTING shares a cache line with the physical stack pointer. */
+	cache_wb_data(c,sizeof(*c));
+	r=ops->cpu_on?ops->cpu_on(c):ENOTSUP;
+	if(unlikely(r!=0)){
+		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
+		return r;
+	}
+	/*
+	 * Match Linux ARM64 bring-up ordering: do not issue CPU_ON for another
+	 * target until this one has acknowledged that it reached the kernel. This
+	 * keeps only one PSCI request and early boot handshake in flight at once.
+	 */
+	for(i=0;i<5000;i++){
+		if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
+			return 0;
+		msleep(1);
+	}
+	RET(ETIMEDOUT);
+}
+
+static int cpus_do_start_all(size_t count,size_t*started){
+	int r,last=0;
+	size_t i,attempted=0;
+	cpu*c,*current=cpu_get_current();
+	if(unlikely(!current||!started))RET(ENETDOWN);
+	WARN_IF(current->index!=0,"Can not start all cpu from Non-BootCPU");
+	*started=0;
+	cpus_publish_startup_state();
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
-		if(cnt>=count)break;
+		if(attempted>=count)break;
 		if(!c||c==current)continue;
 		if(c->status!=CPU_STOPPED)continue;
 		if(unlikely(!c->ops[0]))continue;
-		if(unlikely(!(ops=cpu_ops_lookup(c->ops))))continue;
-		__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
-		/* CPU_STARTING shares a cache line with the physical stack pointer. */
-		cache_wb_data(c,sizeof(*c));
-		r=ops->cpu_on?ops->cpu_on(c):ENOTSUP;
+		attempted++;
+		r=cpu_start_one(c);
 		if(unlikely(r!=0)){
-			log_error(
-				"start cpu %"FMT_UN" failed: %s",
+			log_warn(
+				"cpu %"FMT_UN" failed to come online: %s",
 				c->index,strerror(r)
 			);
-			c->status=CPU_FAILED;
+			last=r;
 			continue;
 		}
-		list_obj_add_new(starting,c);
-		cnt++;
+		(*started)++;
 	}
-	if(unlikely(cnt<=0))RET(ENODATA);
-	RET(0);
+	if(unlikely(*started<count))RET(last?:ETIMEDOUT);
+	return 0;
 }
 
 int cpus_start_all(void){
 	int r;
-	list_ext*starting=NULL,*l;
-	size_t i,count=0,tostart=0,started=0;
-	bool success=true,found=false;
+	size_t count=0,tostart=0,started=0;
 	if(WARN_WITH(
 		!timer_is_initialized(),
 		"Can not start all cpu when timer doese not initialized"
@@ -318,32 +344,11 @@ int cpus_start_all(void){
 		"starting %"FMT_S"/%"FMT_S" secondary cpus...",
 		count,tostart
 	);
-	r=cpus_do_start_all(tostart,&starting);
-	if(unlikely(r!=0))WARN_RET(r,"CPUs all start failed: %s",strerror(r));
-	if(unlikely(!starting))WARN_RET(r,"No any CPU started");
-	for(i=0;i<100;i++){
-		found=false,success=true;
-		if((l=list_first_ext(starting)))do{
-			LIST_DATA_DECLARE(c,l,cpu*);
-			if(unlikely(!c))continue;
-			found=true;
-			if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING)
-				success=false;
-		}while((l=list_next_ext(l)));
-		if(!found)success=false;
-		if(success)break;
-		msleep(50);
-	}
-	if(unlikely(!success))log_warning("timeout waiting for cpu start");
-	if((l=list_first_ext(starting)))do{
-		LIST_DATA_DECLARE(c,l,cpu*);
-		if(unlikely(!c))continue;
-		if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
-			started++;
-	}while((l=list_next_ext(l)));
+	r=cpus_do_start_all(tostart,&started);
 	log_info(
 		"started %"FMT_S"/%"FMT_S" secondary cpus",
 		started,tostart
 	);
-	RET(0);
+	if(unlikely(r!=0))WARN_RET(r,"CPUs all start failed: %s",strerror(r));
+	return 0;
 }
