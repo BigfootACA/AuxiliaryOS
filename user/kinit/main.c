@@ -47,6 +47,11 @@ int main(int argc,char**argv){
 	char*const test_argv[]={"/bin/ktest",NULL};
 	char*const stress_argv[]={"/bin/ktest","--fork-stress",NULL};
 	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
+	pid_t self=getpid();
+	if(self!=1){
+		printf("init: expected pid 1, got %d\n",(int)self);
+		return 125;
+	}
 	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
 	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
 		return run("/bin/ktest",stress_argv);

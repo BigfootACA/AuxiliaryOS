@@ -289,8 +289,9 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	return -r;
 }
 
-task*user_task_create_args(
-	const char*name,const char*path,char*const argv[],char*const envp[]
+static task*user_task_create_args_common(
+	const char*name,const char*path,char*const argv[],char*const envp[],
+	bool is_init
 ){
 	task*t;
 	user_start_info*info;
@@ -310,10 +311,33 @@ task*user_task_create_args(
 		user_start_info_free(info);
 		return NULL;
 	}
+	if(is_init){
+		/*
+		 * The normal allocator permanently skips PID 1. This task has not
+		 * entered the scheduler list yet, so its process identity can be
+		 * installed atomically before any other CPU can observe it.
+		 */
+		t->pid=1;
+		t->ppid=0;
+		t->pgid=1;
+		t->sid=1;
+	}
 	return t;
 	fail:
 	user_start_info_free(info);
 	return NULL;
+}
+
+task*user_task_create_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+){
+	return user_task_create_args_common(name,path,argv,envp,false);
+}
+
+task*user_task_create_init_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+){
+	return user_task_create_args_common(name,path,argv,envp,true);
 }
 
 task*user_task_create(const char*name,const char*path){

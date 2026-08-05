@@ -18,8 +18,8 @@
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #   fork_stress_test bounded fork/COW/scheduler pressure in userspace
 #
-# The kernel_main PID 1 task always starts /init. Test boots ask init to launch
-# /bin/ktest, which covers syscalls, memory mappings and fork with COW.
+# The PID 2 kernel_main task starts userspace /init as PID 1. Test boots ask
+# init to launch /bin/ktest, which covers syscalls, memory mappings and fork.
 #
 # Usage: utils/run-tests.sh [-q] [-k] [-j JOBS]
 #   -q  quiet, only the summary
@@ -422,8 +422,8 @@ expect_in "fork-stress" "$LOGDIR/fork-stress.log" \
 	'fork stress: 32 processes, 16384 KiB private memory passed' \
 	"the bounded process and COW pressure test passes"
 expect_in "init" "$LOGDIR/verbose.log" \
-	'task 1 \(kernel_main\) started' \
-	"kernel_main remains the first non-idle task"
+	'task 1 \(init\) started' \
+	"userspace init owns PID 1"
 expect_in "user" "$LOGDIR/all-smp1.log" \
 	'userspace init exited with 0' \
 	"the userspace init exits successfully"

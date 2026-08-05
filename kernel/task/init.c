@@ -39,7 +39,8 @@ pid_t task_get_pid(task*t){
 }
 
 pid_t task_assign_pid(void){
-	static pid_t last=0;
+	/* PID 1 is reserved for the dedicated userspace init task. */
+	static pid_t last=1;
 	pid_t use;
 	spinlock_lock(&pid_lock);
 	use=last+1;

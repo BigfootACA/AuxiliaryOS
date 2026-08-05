@@ -176,14 +176,14 @@ static int kernel_init_task(void*arg){
 		init_argv[1]="--test";
 		init_mode=" --test";
 	}
-	if(unlikely(!(init=user_task_create_args(
+	if(unlikely(!(init=user_task_create_init_args(
 		"init","/init",init_argv,init_envp
 	))))
 		panic("no userspace init could be created: %s",strerr);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
 	log_info("init: starting /init%s",init_mode);
-	/* PID 1 owns init for its whole lifetime, as Linux kernel_init does. */
+	/* Keep the task object until the system-wide userspace init exits. */
 	if(unlikely((r=task_join(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));
 	log_info("userspace init exited with %d",code);
@@ -208,7 +208,7 @@ void kernel_runner(cpu*c){
 cdecl_attr_used
 void kernel_main(void){
 	int r;
-	task*init;
+	task*runner;
 	spinlock_set_enabled(true);
 	kernel_running=true;
 
@@ -278,18 +278,18 @@ void kernel_main(void){
 	cpus_start_all();
 
 	/*
-	 * Reserve PID 1 before any constructor or device probe can create a
-	 * worker. CPU startup must finish first because the secondary CPUs begin
-	 * using their per-CPU stacks there. The task stays queued until
-	 * sched_start(), after all boot-time services it consumes are initialized.
+	 * Create the first kernel task before any constructor or device probe can
+	 * create a worker. PID 1 remains reserved for userspace init, so this task
+	 * receives PID 2. It stays queued until sched_start(), after all boot-time
+	 * services it consumes are initialized.
 	 */
-	init=task_create_kernel("kernel_main",kernel_init_task,NULL);
-	PANIC_IF(!init,"create kernel_main task failed: %s",strerr);
+	runner=task_create_kernel("kernel_main",kernel_init_task,NULL);
+	PANIC_IF(!runner,"create kernel_main task failed: %s",strerr);
 	PANIC_IF(
-		task_get_pid(init)!=1,
-		"kernel_main received pid %"FMT_64", expected 1",task_get_pid(init)
+		task_get_pid(runner)!=2,
+		"kernel_main received pid %"FMT_64", expected 2",task_get_pid(runner)
 	);
-	PANIC_IF((r=task_start(init))!=0,
+	PANIC_IF((r=task_start(runner))!=0,
 		"start kernel_main task failed: %s",strerror(r));
 
 	// call all kernel constructor

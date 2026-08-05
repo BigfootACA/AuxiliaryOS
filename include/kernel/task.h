@@ -392,6 +392,11 @@ extern task*user_task_create_args(
 	const char*name,const char*path,char*const argv[],char*const envp[]
 );
 
+// kernel/task/user.c: create the unique userspace init task with PID 1
+extern task*user_task_create_init_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+);
+
 // kernel/task/user.c: the same, started immediately
 extern int user_task_run(const char*name,const char*path);
 
