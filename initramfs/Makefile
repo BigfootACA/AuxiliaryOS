@@ -35,7 +35,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	done
 	@ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/getty
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
-	@printf 'kernel initramfs\n' > $(INITRAMFS_DIR)/etc/motd
+	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
 	@printf 'root::0:0:root:/:/bin/sh\n' > $(INITRAMFS_DIR)/etc/passwd
 	@printf '\\s \\r (\\n)\n\n' > $(INITRAMFS_DIR)/etc/issue

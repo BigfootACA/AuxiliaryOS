@@ -46,7 +46,7 @@ int fs_driver_register(fs_driver*drv){
 	e->drv=drv;
 	list_obj_add(&fs_drivers,&e->list);
 	spinlock_unlock(&drv_lock);
-	log_debug("registered filesystem driver %s",drv->name);
+	log_verb("registered filesystem driver %s",drv->name);
 	return 0;
 }
 

@@ -201,7 +201,7 @@ static int kernel_init_task(void*arg){
 }
 
 void kernel_runner(cpu*c){
-	log_info("switching CPU %"FMT_UN" to scheduler",c->index);
+	log_verb("switching CPU %"FMT_UN" to scheduler",c->index);
 	sched_idle_loop();
 }
 
