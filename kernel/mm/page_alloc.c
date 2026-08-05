@@ -704,6 +704,11 @@ page*alloc_pages_flags(unsigned order,uint32_t flags){
 		spinlock_unlock(&page_lock);
 		if(likely(p))return p;
 	}
+	/* Non-blocking callers commonly use failure as flow control under a lock. */
+	if(unlikely(!(flags&(MM_ALLOC_RECLAIM|MM_ALLOC_OOM)))){
+		errno=ENOMEM;
+		return NULL;
+	}
 	EPRET(ENOMEM);
 }
 

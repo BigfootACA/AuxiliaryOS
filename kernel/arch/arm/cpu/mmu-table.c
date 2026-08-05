@@ -84,15 +84,25 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 	return ret;
 }
 
-mmu_table*mmu_alloc_tbl(void){
+static mmu_table*mmu_alloc_tbl_noreclaim(void){
 	page*p;
 	mmu_table*ret=NULL;
-	/* Mapping callers can hold mm->lock; use non-blocking sources first. */
 	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
 		ret=page_to_virt(p);
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	/* A final reclaim/OOM pass prevents the static table pool from exhausting. */
 	if(!ret&&likely(mm_slab_is_ready())&&
+	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))ret=page_to_virt(p);
+	if(!ret)return NULL;
+	memzero(ret,PAGE_SIZE);
+	return ret;
+}
+
+mmu_table*mmu_alloc_tbl(void){
+	page*p;
+	mmu_table*ret=mmu_alloc_tbl_noreclaim();
+	if(ret)return ret;
+	/* Root-table callers may reclaim after non-blocking sources are exhausted. */
+	if(likely(mm_slab_is_ready())&&
 	   (p=alloc_pages_flags(
 		0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE
 	   )))
@@ -296,7 +306,10 @@ static int expand_block(table_desc*desc,uint8_t level){
 	size_t addend;
 	if(unlikely(!desc||level<MMU_ROOT_LEVEL||level>=MMU_LAST_LEVEL))RET(EINVAL);
 	if(unlikely(!desc->valid||desc->type!=TABLE_DESC_BLOCK))RET(EBADF);
-	if(WARN_WITH(!(next=mmu_alloc_tbl()),"Alloc mmu table failed"))RET(ENOMEM);
+	if(WARN_WITH(
+		!(next=mmu_alloc_tbl_noreclaim()),
+		"Alloc mmu table failed"
+	))RET(ENOMEM);
 	addend=ADDR_TO_PAGE(MMU_BLOCK_SIZE(next_level));
 	for(size_t i=0;i<ARRAYLEN(next->entry);i++){
 		item=&next->entry[i];
@@ -347,7 +360,10 @@ static int map_level(
 		if(desc->type==TABLE_DESC_TABLE){
 			if(!(next=table_from_desc(desc)))RET(EFAULT);
 		}else RET(ENOTSUP);
-	}else if(WARN_WITH(!(next=mmu_alloc_tbl()),"Alloc mmu table failed"))RET(ENOMEM);
+	}else if(WARN_WITH(
+		!(next=mmu_alloc_tbl_noreclaim()),
+		"Alloc mmu table failed"
+	))RET(ENOMEM);
 	else update=true;
 	while(*len>0&&virt_level_index(*virt,level)==index){
 		r=map_level(next,virt,phys,len,template,level+1);

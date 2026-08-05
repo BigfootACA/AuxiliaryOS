@@ -193,6 +193,7 @@ extern void mm_slab_init(void);
 
 // kernel/mm/slab.c: object allocation, the backend of mm_mem_alloc
 extern void*mm_slab_alloc(size_t size);
+extern void*mm_slab_alloc_flags(size_t size,uint32_t alloc_flags);
 extern void mm_slab_free(void*ptr);
 
 // kernel/mm/slab.c: usable size of an allocation, for realloc
@@ -208,6 +209,7 @@ extern void mm_slab_dump(void);
 // kernel/mm/slab.c: a dedicated cache for one fixed object size
 extern kmem_cache*kmem_cache_create(const char*name,size_t size,size_t align);
 extern void*kmem_cache_alloc(kmem_cache*cache);
+extern void*kmem_cache_alloc_flags(kmem_cache*cache,uint32_t alloc_flags);
 extern void kmem_cache_free(kmem_cache*cache,void*obj);
 #endif
 

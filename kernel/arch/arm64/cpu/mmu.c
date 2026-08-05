@@ -182,7 +182,7 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 	return ret;
 }
 
-mmu_table*mmu_alloc_tbl(void){
+static mmu_table*mmu_alloc_tbl_noreclaim(void){
 	page*p;
 	mmu_table*ret=NULL;
 	/*
@@ -194,14 +194,22 @@ mmu_table*mmu_alloc_tbl(void){
 	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
 		ret=page_to_virt(p);
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	/*
-	 * A table is reclaimable only after the caller has finished publishing the
-	 * descriptor that owns it. If the non-blocking paths are exhausted, let the
-	 * allocator reclaim other address spaces and run one OOM round before
-	 * returning failure. This is what keeps fork bursts from exhausting the
-	 * image pool while plenty of reclaimable user mappings still exist.
-	 */
 	if(!ret&&likely(mm_slab_is_ready())&&
+	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))ret=page_to_virt(p);
+	if(!ret)return NULL;
+	memzero(ret,PAGE_SIZE);
+	return ret;
+}
+
+mmu_table*mmu_alloc_tbl(void){
+	page*p;
+	mmu_table*ret=mmu_alloc_tbl_noreclaim();
+	if(ret)return ret;
+	/*
+	 * Root-table callers do not hold an address-space lock. They may reclaim
+	 * after all non-blocking sources have been exhausted.
+	 */
+	if(likely(mm_slab_is_ready())&&
 	   (p=alloc_pages_flags(
 		0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE
 	   )))
@@ -445,7 +453,7 @@ static int expand_block(table_desc*desc,uint8_t level){
 	uint8_t next_level=level+1;
 	if(unlikely(!desc||level<=0||level>=3))RET(EINVAL);
 	if(unlikely(!desc->valid||desc->type!=TABLE_DESC_BLOCK))RET(EBADF);
-	mmu_table*next=mmu_alloc_tbl();
+	mmu_table*next=mmu_alloc_tbl_noreclaim();
 	if(WARN_WITH(!next,"Alloc mmu table failed"))RET(ENOMEM);
 	size_t addend=ADDR_TO_PAGE(MMU_BLOCK_SIZE(next_level));
 	for(size_t i=0;i<ARRAYLEN(next->entry);i++){
@@ -491,7 +499,10 @@ static int map_level(
 				next=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc->page));
 				if(!next||next==(void*)UINTN_MAX)RET(EFAULT);
 			}else RET(ENOTSUP);
-		}else if(WARN_WITH(!(next=mmu_alloc_tbl()),"Alloc mmu table failed"))RET(ENOMEM);
+		}else if(WARN_WITH(
+			!(next=mmu_alloc_tbl_noreclaim()),
+			"Alloc mmu table failed"
+		))RET(ENOMEM);
 		else update=true;
 		while((*len)>0&&virt_level_index(*virt,level)==index){
 			r=map_level(next,virt,phys,len,template,level+1);

@@ -42,6 +42,13 @@ extern void arm_inv_tlb_el1(void);
 
 static spinlock mm_ref_lock=spinlock_initiator;
 
+/* mm->lock is a spinlock, so growing a slab here must never reclaim or sleep. */
+static vm_area*alloc_area_locked(void){
+	vm_area*a=mm_slab_alloc_flags(sizeof(*a),0);
+	if(a)memzero(a,sizeof(*a));
+	return a;
+}
+
 // turn region protection into the flags the mapping code understands
 static memory_map_flags prot_to_flags(uint32_t prot){
 	memory_map_flags f={.num=0};
@@ -281,7 +288,7 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 			 * becomes a region of its own and the original keeps
 			 * the head.
 			 */
-			if(unlikely(!(tail=zalloc(sizeof(vm_area))))){
+			if(unlikely(!(tail=alloc_area_locked()))){
 				/*
 				 * Reporting success here would tell the caller
 				 * its memory was released when the region is
@@ -341,7 +348,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	if(unlikely(!mm||!a))RET(EINVAL);
 	va=round_down(addr,PAGE_SIZE);
 	if(unlikely(va<a->start||va>=a->end))RET(EINVAL);
-	if(unlikely(!(p=alloc_page())))RET(ENOMEM);
+	if(unlikely(!(p=alloc_pages_flags(0,0))))return ENOMEM;
 	dst=page_to_virt(p);
 	swapped=mm_swap_contains(mm,va);
 	if(swapped){
@@ -612,7 +619,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		page_owner_set(old,mm,va);
 		return 0;
 	}
-	if(unlikely(!(new=alloc_page())))RET(ENOMEM);
+	if(unlikely(!(new=alloc_pages_flags(0,0))))return ENOMEM;
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(new),PAGE_SIZE,
@@ -679,7 +686,7 @@ mm_struct*mm_clone(mm_struct*src){
 	spinlock_lock(&src->lock);
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
-		if(unlikely(!(n=zalloc(sizeof(vm_area))))){
+		if(unlikely(!(n=alloc_area_locked()))){
 			failed=true;
 			break;
 		}
@@ -760,7 +767,7 @@ mm_struct*mm_clone(mm_struct*src){
 static int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	vm_area*tail;
 	if(addr<=a->start||addr>=a->end)return 0;
-	if(unlikely(!(tail=zalloc(sizeof(vm_area)))))return ENOMEM;
+	if(unlikely(!(tail=alloc_area_locked())))return ENOMEM;
 	tail->start=addr;
 	tail->end=a->end;
 	tail->prot=a->prot;

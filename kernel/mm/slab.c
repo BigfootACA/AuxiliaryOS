@@ -114,11 +114,11 @@ void mm_slab_init(void){
 
 // Allocate and publish a fresh slab. The buddy allocator may reclaim or invoke
 // OOM handling, so it must never run while the cache lock is held.
-static page*slab_grow(kmem_cache*c){
+static page*slab_grow(kmem_cache*c,uint32_t alloc_flags){
 	unsigned i;
 	void*base,*obj;
 	page*p;
-	if(unlikely(!(p=alloc_page())))return NULL;
+	if(unlikely(!(p=alloc_pages_flags(0,alloc_flags))))return NULL;
 	base=page_to_virt(p);
 	p->flags|=PAGE_FLAG_SLAB;
 	p->cache=c;
@@ -140,7 +140,7 @@ static page*slab_grow(kmem_cache*c){
 	return p;
 }
 
-void*kmem_cache_alloc(kmem_cache*c){
+void*kmem_cache_alloc_flags(kmem_cache*c,uint32_t alloc_flags){
 	list*l;
 	page*p;
 	void*obj;
@@ -151,7 +151,10 @@ void*kmem_cache_alloc(kmem_cache*c){
 	spinlock_lock(&c->lock);
 	if(!(l=c->partial.head)){
 		spinlock_unlock(&c->lock);
-		if(unlikely(!slab_grow(c)))EPRET(ENOMEM);
+		if(unlikely(!slab_grow(c,alloc_flags))){
+			errno=ENOMEM;
+			return NULL;
+		}
 		goto retry;
 	}else p=container_of(l,page,node);
 	obj=p->freelist;
@@ -180,6 +183,10 @@ void*kmem_cache_alloc(kmem_cache*c){
 	}
 	spinlock_unlock(&c->lock);
 	return obj;
+}
+
+void*kmem_cache_alloc(kmem_cache*c){
+	return kmem_cache_alloc_flags(c,MM_ALLOC_DEFAULT);
 }
 
 void kmem_cache_free(kmem_cache*c,void*obj){
@@ -259,17 +266,24 @@ static unsigned size_to_order(size_t size){
 	return order;
 }
 
-void*mm_slab_alloc(size_t size){
+void*mm_slab_alloc_flags(size_t size,uint32_t alloc_flags){
 	page*p;
 	unsigned order;
 	kmem_cache*c;
 	if(unlikely(size==0))EPRET(EINVAL);
-	if((c=size_to_cache(size)))return kmem_cache_alloc(c);
+	if((c=size_to_cache(size)))return kmem_cache_alloc_flags(c,alloc_flags);
 	// too big for a slab, hand out whole pages
 	order=size_to_order(size);
 	if(unlikely(order>=MAX_ORDER))EPRET(ENOMEM);
-	if(unlikely(!(p=alloc_pages(order))))EPRET(ENOMEM);
+	if(unlikely(!(p=alloc_pages_flags(order,alloc_flags)))){
+		errno=ENOMEM;
+		return NULL;
+	}
 	return page_to_virt(p);
+}
+
+void*mm_slab_alloc(size_t size){
+	return mm_slab_alloc_flags(size,MM_ALLOC_DEFAULT);
 }
 
 void mm_slab_free(void*ptr){
