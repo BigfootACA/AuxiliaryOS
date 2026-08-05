@@ -271,8 +271,6 @@ noreturn void task_entry_trampoline(void){
 	int ret=0;
 	task*t;
 	runnable_t*entry;
-	// the previous task can only be requeued once we own a stack again
-	sched_post_switch();
 	t=task_current();
 	PANIC_IF(!t,"task trampoline started without a current task");
 	log_verbose("task %"FMT_64" (%s) started",t->pid,t->name?:"(unnamed)");

@@ -43,10 +43,10 @@
  */
 
 /*
- * Called on the new stack right after arch_task_switch() handed the cpu over.
- * It requeues (or abandons) the task we switched away from. This can only run
- * once the incoming task owns the cpu, otherwise another cpu could pick the
- * outgoing task up while its registers are still live.
+ * Called by arch_task_switch() on the new stack before it returns to the
+ * incoming task. It requeues (or abandons) the task we switched away from.
+ * This can only run once the incoming task owns the cpu, otherwise another
+ * cpu could pick the outgoing task up while its registers are still live.
  */
 extern void sched_post_switch(void);
 

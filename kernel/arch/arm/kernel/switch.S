@@ -29,10 +29,20 @@ DECL_ASM_FUNC(arch_task_switch)
 	str lr, [r0, #CTX_OFF_LR]
 	str r3, [r0, #CTX_OFF_CPSR]
 
+	/*
+	 * Complete ownership transfer on the incoming stack before trusting its
+	 * saved return address. Save the context pointer and lr as an aligned pair
+	 * across the C call, then restore the callee-saved register set.
+	 */
+	ldr r2, [r1, #CTX_OFF_SP]
+	ldr r3, [r1, #CTX_OFF_LR]
+	mov sp, r2
+	push {r1,r3}
+	bl sched_post_switch
+	pop {r1,r3}
 	add r2, r1, #CTX_OFF_R(4)
 	ldmia r2, {r4-r11}
-	ldr sp, [r1, #CTX_OFF_SP]
-	ldr lr, [r1, #CTX_OFF_LR]
+	mov lr, r3
 
 	bx lr
 END_ASM_FUNC(arch_task_switch)

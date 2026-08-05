@@ -407,8 +407,6 @@ void schedule(void){
 	}
 	sched_check_context(next);
 	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags);
-	// we own a cpu again, deal with whoever we displaced this time
-	sched_post_switch();
 }
 
 void sched_tick(void){
