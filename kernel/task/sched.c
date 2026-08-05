@@ -78,6 +78,8 @@ typedef struct sched_cpu{
 	task*idle;
 	// task we switched away from, requeued by sched_post_switch
 	task*prev;
+	// task whose context is being restored; published on the new stack
+	task*next;
 	// true between publishing a switch and completing it on the new stack
 	bool switching;
 	uint64_t ticks;
@@ -296,13 +298,24 @@ static void sched_check_stack(task*t){
 void sched_post_switch(void){
 	cpu*c;
 	sched_cpu*sc;
-	task*prev;
+	task*prev,*next;
 	bool zombie;
 	uintn_t incoming_irq_flags;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
+	next=sc->next;
+	PANIC_IF(sc->switching&&!next,
+		"CPU %"FMT_UN" completed a switch without an incoming task",c->index);
+	if(next){
+		PANIC_IF(next->oncpu!=c,
+			"incoming task %"FMT_64" lost CPU %"FMT_UN,
+			next->pid,c->index);
+		/* This is the first task publication performed on the new stack. */
+		c->task=next;
+		sc->next=NULL;
+	}
 	if(!(prev=sc->prev))return;
 	sched_check_context(prev);
-	incoming_irq_flags=arch_task_irq_flags(&c->task->ctx);
+	incoming_irq_flags=arch_task_irq_flags(&next->ctx);
 	sc->prev=NULL;
 	sched_lock_acquire();
 	/*
@@ -384,6 +397,7 @@ void schedule(void){
 	next->need_resched=false;
 	next->switches++;
 	sc->prev=prev;
+	sc->next=next;
 	sc->switching=true;
 	/* Keep IRQs masked until arch_task_switch saves prev's real state. */
 	switch_irq_flags=sc->lock_irq_flags;
@@ -398,8 +412,6 @@ void schedule(void){
 		if(next->mm)mm_activate(next->mm);
 		else mm_deactivate();
 	}
-	/* Publish the incoming task only after all pre-switch kernel work is done. */
-	c->task=next;
 	sched_check_context(next);
 	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags);
 	// we own a cpu again, deal with whoever we displaced this time
@@ -1147,6 +1159,8 @@ int sched_init_cpu(void){
 	arch_task_init_context(&idle->ctx);
 	sc->idle=idle;
 	sc->prev=NULL;
+	sc->next=NULL;
+	sc->switching=false;
 	c->task=idle;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);

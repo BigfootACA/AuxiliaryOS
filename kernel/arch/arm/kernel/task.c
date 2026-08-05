@@ -22,6 +22,7 @@
 #include<kernel/kernel.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
+#include<platform.h>
 
 static_assert(offsetof(cpu_context,arm)==CTX_OFF_ARM,"cpu_context.arm offset mismatch");
 static_assert(offsetof(cpu_context,arm.r4)==CTX_OFF_R(4),"cpu_context.arm.r4 offset mismatch");
@@ -39,7 +40,9 @@ void arch_task_init_context(cpu_context*ctx){
 }
 
 uintn_t arch_task_irq_flags(const cpu_context*ctx){
-	return ctx?ctx->arm.cpsr:ARM_CPSR_MODE_SVC;
+	uintn_t current=arm_read_daif();
+	uintn_t saved=ctx?ctx->arm.cpsr:0;
+	return (current&~ARM_CPSR_AIF_MASK)|(saved&ARM_CPSR_AIF_MASK);
 }
 
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
