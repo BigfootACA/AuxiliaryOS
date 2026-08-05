@@ -343,10 +343,6 @@ void schedule(void){
 	task*prev,*next;
 	uintn_t switch_irq_flags;
 	if(unlikely(!sched_is_enabled()))return;
-	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
-	if(unlikely(!sc->idle))return;
-	PANIC_IF(sc->owner!=c,"CPU %"FMT_UN" has another scheduler owner",c->index);
-	PANIC_IF(sc->switching,"nested scheduler switch on CPU %"FMT_UN,c->index);
 	/*
 	 * These have to run on every pass through the scheduler, not only from
 	 * the idle loop. schedule() returns early below when nothing else is
@@ -357,11 +353,29 @@ void schedule(void){
 	 */
 	sched_wake_expired();
 	sched_reap();
+	/*
+	 * Reaping releases address spaces and emits diagnostics. Under memory
+	 * pressure either operation can sleep and resume this task on another CPU,
+	 * so no per-CPU pointer may survive across the housekeeping calls above.
+	 */
+	switch_irq_flags=irq_save();
+	if(unlikely(!(sc=cpu_sched((c=cpu_get_current()))))){
+		irq_restore(switch_irq_flags);
+		return;
+	}
+	if(unlikely(!sc->idle)){
+		irq_restore(switch_irq_flags);
+		return;
+	}
+	PANIC_IF(sc->owner!=c,"CPU %"FMT_UN" has another scheduler owner",c->index);
+	PANIC_IF(sc->switching,"nested scheduler switch on CPU %"FMT_UN,c->index);
 	prev=c->task?:sc->idle;
 	PANIC_IF(prev->oncpu!=c,
 		"CPU %"FMT_UN" task %"FMT_64" is owned by %p",
 		c->index,prev->pid,prev->oncpu);
-	sched_lock_acquire();
+	/* Keep this CPU identity stable until arch_task_switch changes stacks. */
+	sc->lock_irq_flags=switch_irq_flags;
+	spinlock_lock(&sched_lock);
 	next=sched_pick_locked();
 	if(!next){
 		// nothing else wants the cpu
@@ -395,8 +409,7 @@ void schedule(void){
 	sc->prev=prev;
 	sc->next=next;
 	sc->switching=true;
-	/* Keep IRQs masked until arch_task_switch saves prev's real state. */
-	switch_irq_flags=sc->lock_irq_flags;
+	/* IRQs stay masked until arch_task_switch saves prev's real state. */
 	spinlock_unlock(&sched_lock);
 	sched_check_stack(prev);
 	/*
