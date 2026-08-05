@@ -26,10 +26,24 @@
 void wait_queue_add_locked(wait_queue*wq,task*t){
 	if(unlikely(!wq||!t))return;
 	if(unlikely(t->is_idle))return;
+	/* A wake can race the caller between marking sleep and switching away. */
+	if(t->queue_kind==TASK_QUEUE_READY)sched_dequeue_locked(t);
+	else if(t->queue_kind==TASK_QUEUE_WAIT){
+		if(t->waiting==wq)return;
+		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
+		t->waiting=NULL;
+		t->queue_kind=TASK_QUEUE_NONE;
+	}
+	PANIC_IF(
+		t->node.prev||t->node.next,
+		"task %"FMT_64" (%s) has a stale wait link",
+		t->pid,t->name?:"(unnamed)"
+	);
 	t->state=TASK_SLEEP;
 	t->waiting=wq;
 	// at the tail, so waiters are woken in the order they blocked
 	list_queue_push(&wq->waiters,&t->node);
+	t->queue_kind=TASK_QUEUE_WAIT;
 }
 
 static int wake_locked(wait_queue*wq,bool all){
@@ -40,12 +54,17 @@ static int wake_locked(wait_queue*wq,bool all){
 	while((l=list_queue_pop(&wq->waiters))){
 		container_val(t,l,task,node);
 		t->waiting=NULL;
+		t->queue_kind=TASK_QUEUE_NONE;
 		// sched_enqueue_locked re-links task.node into the run queue
 		sched_enqueue_locked(t);
 		woken++;
 		if(!all)break;
 	}
 	return woken;
+}
+
+int wait_queue_wake_all_locked(wait_queue*wq){
+	return wake_locked(wq,true);
 }
 
 int wait_queue_wake_one(wait_queue*wq){
@@ -62,7 +81,7 @@ int wait_queue_wake_all(wait_queue*wq){
 	int woken;
 	if(unlikely(!wq))RET(EINVAL);
 	sched_lock_acquire();
-	woken=wake_locked(wq,true);
+	woken=wait_queue_wake_all_locked(wq);
 	sched_lock_release();
 	if(woken>0)cpu_send();
 	return woken;

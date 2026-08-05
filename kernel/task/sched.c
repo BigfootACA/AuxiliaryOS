@@ -78,6 +78,8 @@ typedef struct sched_cpu{
 	task*idle;
 	// task we switched away from, requeued by sched_post_switch
 	task*prev;
+	// true between publishing a switch and completing it on the new stack
+	bool switching;
 	uint64_t ticks;
 	// local interrupt state saved while this cpu owns sched_lock
 	uintn_t lock_irq_flags;
@@ -96,6 +98,31 @@ static sched_cpu*cpu_sched(cpu*c){
 	if(unlikely(!c))return NULL;
 	if(unlikely(c->index>=SCHED_MAX_CPUS))return NULL;
 	return &sched_cpus[c->index];
+}
+
+static uintn_t sched_context_sp(const task*t){
+	if(unlikely(!t))return 0;
+	#if defined(HAVE_cpu_context_aarch64)
+	return (uintn_t)t->ctx.arm64.sp;
+	#elif defined(HAVE_cpu_context_arm)
+	return (uintn_t)t->ctx.arm.sp;
+	#else
+	return 0;
+	#endif
+}
+
+static void sched_check_context(const task*t){
+	uintn_t lo,hi,sp;
+	if(unlikely(!t||!t->stack||t->stack_len==0))return;
+	lo=(uintn_t)t->stack;
+	hi=lo+t->stack_len;
+	sp=sched_context_sp(t);
+	PANIC_IF(
+		hi<lo||sp<lo||sp>hi||(sp&((sizeof(uintn_t)==8)?15:7)),
+		"task %"FMT_64" (%s) has context SP 0x%"FMT_HN
+		" outside stack [0x%"FMT_HN",0x%"FMT_HN"]",
+		t->pid,t->name?:"(unnamed)",sp,lo,hi
+	);
 }
 
 void sched_lock_acquire(void){
@@ -130,14 +157,34 @@ void sched_enqueue_locked(task*t){
 	if(unlikely(!t))return;
 	// the idle task is never queued, it is only used as a fallback
 	if(unlikely(t->is_idle))return;
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
 	if(t->wake_at&&sched_timed_count>0)sched_timed_count--;
 	t->wake_at=0;
-	t->waiting=NULL;
 	/* A reclaimer owns the address space; remember the wake for its release. */
 	if(unlikely(t->mm_reclaiming)){
 		t->reclaim_wake_pending=true;
 		return;
 	}
+	/*
+	 * A task may be woken just before the cpu that put it to sleep switches
+	 * away. Make the operation idempotent instead of linking the same node a
+	 * second time. A wait-queue link is removed before making the task ready.
+	 */
+	if(t->queue_kind==TASK_QUEUE_READY){
+		t->state=TASK_READY;
+		return;
+	}
+	if(t->queue_kind==TASK_QUEUE_WAIT){
+		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
+		t->waiting=NULL;
+		t->queue_kind=TASK_QUEUE_NONE;
+	}
+	PANIC_IF(
+		t->node.prev||t->node.next,
+		"task %"FMT_64" (%s) has a stale queue link",
+		t->pid,t->name?:"(unnamed)"
+	);
+	t->waiting=NULL;
 	/*
 	 * oncpu is deliberately left alone. It says "this task's registers are
 	 * still live on a cpu", and only sched_post_switch() knows when that
@@ -152,27 +199,31 @@ void sched_enqueue_locked(task*t){
 	 * where it was put.
 	 */
 	t->queued_priority=sched_priority_of(t);
-	PANIC_IF(
-		t->node.prev||t->node.next||
-		sched_ready[t->queued_priority].head==&t->node,
-		"task %"FMT_64" (%s) queued while already linked",
-		t->pid,t->name?:"(unnamed)"
-	);
 	list_queue_push(&sched_ready[t->queued_priority],&t->node);
+	t->queue_kind=TASK_QUEUE_READY;
 	sched_ready_map|=BIT(t->queued_priority);
 	sched_ready_count++;
 }
 
-void sched_dequeue_locked(task*t){
+static void sched_unlink_ready_locked(task*t){
 	unsigned p;
-	if(unlikely(!t))return;
-	// TASK_READY is the authority on run queue membership
-	if(t->state!=TASK_READY)return;
+	if(unlikely(!t||t->queue_kind!=TASK_QUEUE_READY))return;
 	p=t->queued_priority;
-	if(unlikely(p>=SCHED_PRIORITY_COUNT))return;
+	PANIC_IF(
+		p>=SCHED_PRIORITY_COUNT||
+		(!t->node.prev&&!t->node.next&&sched_ready[p].head!=&t->node),
+		"task %"FMT_64" (%s) is marked ready but is not linked",
+		t->pid,t->name?:"(unnamed)"
+	);
 	list_queue_remove(&sched_ready[p],&t->node);
 	if(list_queue_empty(&sched_ready[p]))sched_ready_map&=~BIT(p);
 	if(likely(sched_ready_count>0))sched_ready_count--;
+	t->queue_kind=TASK_QUEUE_NONE;
+}
+
+void sched_dequeue_locked(task*t){
+	if(unlikely(!t||t->state!=TASK_READY))return;
+	sched_unlink_ready_locked(t);
 }
 
 void sched_timed_add_locked(void){
@@ -202,11 +253,16 @@ static task*sched_pick_locked(void){
 			 * stack. Leave it queued until that cpu publishes that
 			 * it is done by clearing oncpu.
 			 */
-			if(likely(t->state==TASK_READY&&!t->oncpu)){
+			if(likely(
+				t->state==TASK_READY&&
+				t->queue_kind==TASK_QUEUE_READY&&
+				!t->oncpu
+			)){
 				list_queue_remove(&sched_ready[p],&t->node);
 				if(list_queue_empty(&sched_ready[p]))
 					sched_ready_map&=~BIT(p);
 				if(likely(sched_ready_count>0))sched_ready_count--;
+				t->queue_kind=TASK_QUEUE_NONE;
 				t->state=TASK_RUNNING;
 				return t;
 			}
@@ -242,8 +298,11 @@ void sched_post_switch(void){
 	sched_cpu*sc;
 	task*prev;
 	bool zombie;
+	uintn_t incoming_irq_flags;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(!(prev=sc->prev))return;
+	sched_check_context(prev);
+	incoming_irq_flags=arch_task_irq_flags(&c->task->ctx);
 	sc->prev=NULL;
 	sched_lock_acquire();
 	/*
@@ -254,31 +313,31 @@ void sched_post_switch(void){
 	if(prev->state==TASK_RUNNING&&!prev->is_idle)
 		sched_enqueue_locked(prev);
 	zombie=prev->state==TASK_ZOMBIE;
-	sched_lock_release();
 	/*
-	 * Waking joiners must happen after the switch, otherwise a joiner
-	 * could release the stack we were still running on.
+	 * The incoming task owns the CPU now, so joiners can be woken here. Keep
+	 * the oncpu publication under sched_lock with the reaper/joiner checks;
+	 * once this function unlocks, prev is no longer touched.
 	 */
-	if(zombie)wait_queue_wake_all(&prev->exited);
-	/*
-	 * Publishing that we are off prev must be the very last thing we do.
-	 * The reaper and task_join() both treat a cleared oncpu as permission
-	 * to free the task, so prev must not be touched below here.
-	 */
+	if(zombie)wait_queue_wake_all_locked(&prev->exited);
 	mem_barrier();
 	prev->oncpu=NULL;
 	mem_barrier();
+	sc->switching=false;
+	sched_lock_release();
 	// a cpu may have been waiting for exactly this before resuming prev
 	cpu_send();
+	irq_restore(incoming_irq_flags);
 }
 
 void schedule(void){
 	cpu*c;
 	sched_cpu*sc;
 	task*prev,*next;
+	uintn_t switch_irq_flags;
 	if(unlikely(!sched_is_enabled()))return;
 	if(unlikely(!(sc=cpu_sched((c=cpu_get_current())))))return;
 	if(unlikely(!sc->idle))return;
+	PANIC_IF(sc->switching,"nested scheduler switch on CPU %"FMT_UN,c->index);
 	/*
 	 * These have to run on every pass through the scheduler, not only from
 	 * the idle loop. schedule() returns early below when nothing else is
@@ -290,6 +349,9 @@ void schedule(void){
 	sched_wake_expired();
 	sched_reap();
 	prev=c->task?:sc->idle;
+	PANIC_IF(prev->oncpu!=c,
+		"CPU %"FMT_UN" task %"FMT_64" is owned by %p",
+		c->index,prev->pid,prev->oncpu);
 	sched_lock_acquire();
 	next=sched_pick_locked();
 	if(!next){
@@ -315,13 +377,17 @@ void schedule(void){
 		prev->need_resched=false;
 		return;
 	}
-	c->task=next;
+	PANIC_IF(next->oncpu&&next->oncpu!=c,
+		"task %"FMT_64" is owned by another CPU",next->pid);
 	next->oncpu=c;
 	next->slice=TASK_SLICE_DEFAULT;
 	next->need_resched=false;
 	next->switches++;
 	sc->prev=prev;
-	sched_lock_release();
+	sc->switching=true;
+	/* Keep IRQs masked until arch_task_switch saves prev's real state. */
+	switch_irq_flags=sc->lock_irq_flags;
+	spinlock_unlock(&sched_lock);
 	sched_check_stack(prev);
 	/*
 	 * Install the incoming task's address space before its first
@@ -332,7 +398,10 @@ void schedule(void){
 		if(next->mm)mm_activate(next->mm);
 		else mm_deactivate();
 	}
-	arch_task_switch(&prev->ctx,&next->ctx);
+	/* Publish the incoming task only after all pre-switch kernel work is done. */
+	c->task=next;
+	sched_check_context(next);
+	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags);
 	// we own a cpu again, deal with whoever we displaced this time
 	sched_post_switch();
 }
@@ -354,8 +423,14 @@ int task_start(task*t){
 	char name[64];
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
-	if(unlikely(t->state!=TASK_NEW))RET(EBUSY);
 	sched_lock_acquire();
+	if(unlikely(
+		t->state!=TASK_NEW||t->queue_kind!=TASK_QUEUE_NONE||
+		t->node.prev||t->node.next||t->all.prev||t->all.next
+	)){
+		sched_lock_release();
+		RET(EBUSY);
+	}
 	/*
 	 * Take a copy of everything worth logging while the task is still
 	 * ours. The moment the lock is dropped another cpu can run a detached
@@ -391,7 +466,8 @@ int task_set_priority(task*t,int priority){
 	 * priority. Take it out before the change and put it back after, or
 	 * the bitmap and the queues stop agreeing and the task is lost.
 	 */
-	queued=t->state==TASK_READY&&!t->mm_reclaiming;
+		queued=t->state==TASK_READY&&t->queue_kind==TASK_QUEUE_READY&&
+			!t->mm_reclaiming;
 	if(queued)sched_dequeue_locked(t);
 	t->priority=priority;
 	if(queued)sched_enqueue_locked(t);
@@ -465,7 +541,10 @@ void task_stop_current(int sig){
 	t->stop_reported=false;
 	t->state=TASK_STOPPED;
 	sched_lock_release();
-	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
+	if((parent=task_find_get(t->ppid))){
+		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_put(parent);
+	}
 	schedule();
 }
 
@@ -478,6 +557,7 @@ int task_wake(task*t){
 			if(t->waiting){
 				list_queue_remove(&t->waiting->waiters,&t->node);
 				t->waiting=NULL;
+				t->queue_kind=TASK_QUEUE_NONE;
 			}
 			sched_enqueue_locked(t);
 			break;
@@ -633,6 +713,15 @@ static noreturn void task_exit_common(int code,int sig){
 	 * TTBR0 can be dropped here: the kernel stack and text live in TTBR1.
 	 */
 	sched_lock_acquire();
+	/* An exiting task must never leave a stale run/wait queue link behind. */
+	if(t->queue_kind==TASK_QUEUE_READY){
+		sched_unlink_ready_locked(t);
+		t->waiting=NULL;
+	}else if(t->queue_kind==TASK_QUEUE_WAIT){
+		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
+		t->waiting=NULL;
+		t->queue_kind=TASK_QUEUE_NONE;
+	}
 	mm=t->mm;
 	t->mm=NULL;
 	t->mm_releasing=mm!=NULL;
@@ -655,7 +744,10 @@ static noreturn void task_exit_common(int code,int sig){
 		t->mm_releasing=false;
 		sched_lock_release();
 	}
-	if((parent=task_find(t->ppid)))signal_send(parent,SIGCHLD,SI_USER,0);
+	if((parent=task_find_get(t->ppid))){
+		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_put(parent);
+	}
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",t->pid);
 }
@@ -785,6 +877,7 @@ static void sched_wake_expired(void){
 		if(t->waiting){
 			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
+			t->queue_kind=TASK_QUEUE_NONE;
 		}
 		// clears wake_at and decrements sched_timed_count
 		sched_enqueue_locked(t);
@@ -814,7 +907,7 @@ static void sched_reap(void){
 		}while((l=n));
 		sched_lock_release();
 		if(!dead)break;
-		log_debug(
+		log_verb(
 			"reaped task %"FMT_64" (%s) exit code %d",
 			dead->pid,dead->name?:"(unnamed)",dead->exit_code
 		);
@@ -939,7 +1032,8 @@ mm_struct*task_mm_reclaim_begin(task*t){
 	list*l;
 	if(unlikely(!t))return NULL;
 	sched_lock_acquire();
-	if(t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
+	/* The current task may hold mm->lock or PTE pointers during allocation. */
+	if(t==cur||t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
 	mm=t->mm;
 	/*
 	 * Preflight every sharer before changing any state. One task still live
@@ -1057,7 +1151,7 @@ int sched_init_cpu(void){
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);
 	sched_lock_release();
-	log_debug("cpu %"FMT_UN" idle task is pid 0",c->index);
+	log_verb("cpu %"FMT_UN" idle task is pid 0",c->index);
 	return 0;
 }
 
@@ -1066,14 +1160,14 @@ void sched_start(void){
 	__atomic_store_n(&sched_enabled,true,__ATOMIC_RELEASE);
 	/* Wake secondary cpus parked in secondary_main()'s wfe loop. */
 	cpu_send();
-	log_info("scheduler enabled");
+	log_verb("scheduler enabled");
 }
 
 noreturn void sched_idle_loop(void){
 	cpu*c=cpu_get_current();
 	PANIC_IF(!c,"idle loop started on an unknown cpu");
 	PANIC_IF(sched_init_cpu()!=0,"cannot create the idle task: %s",strerr);
-	log_info("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
+	log_verb("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
 	while(kernel_running){
 		runnable_t*todo;
 		// cross cpu work item handoff, kept for the cpu bring up code

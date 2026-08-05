@@ -364,9 +364,8 @@ static int fork_child_entry(void*arg){
 	cpu_context ctx;
 	task*t=task_current();
 	if(unlikely(!arg))return -EINVAL;
-	// take a private copy so the heap block can go before we leave for user mode
+	/* The source lives in this task's kernel stack until the task is reaped. */
 	memcpy(&ctx,arg,sizeof(ctx));
-	free(arg);
 	if(unlikely(!t||!t->mm))return -EINVAL;
 	/*
 	 * Everything below drops to user mode with whatever this context says, so a
@@ -400,35 +399,32 @@ intn_t task_fork(void){
 	if(unlikely(!(cmdline=malloc(parent->cmdline_len?:1))))return -ENOMEM;
 	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
 	else cmdline[0]=0;
-	if(unlikely(!(saved=mm_mem_alloc(sizeof(cpu_context))))){
-		free(cmdline);
-		return -ENOMEM;
-	}
-	/*
-	 * Only the part the exception vector actually built is meaningful.
-	 * cpu_context is padded out to 2 KiB, but an exception frame contains only
-	 * its header and the active architecture's registers. Copying the padded
-	 * size would read beyond the frame into the kernel stack above it.
-	 */
-	memzero(saved,sizeof(cpu_context));
-	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
-	// this is what makes fork return 0 in the child and a pid in the parent
-	user_context_set_fork_result(saved);
 	if(unlikely(!(mm=mm_clone(parent->mm)))){
 		free(cmdline);
-		mm_mem_free(saved);
 		return -ENOMEM;
 	}
 	child=task_create_kernel_ex(
-		parent->name?:"forked",fork_child_entry,saved,
+		parent->name?:"forked",fork_child_entry,NULL,
 		parent->priority,false
 	);
 	if(unlikely(!child)){
 		free(cmdline);
 		mm_unref(mm);
-		mm_mem_free(saved);
 		return -ENOMEM;
 	}
+	/*
+	 * The initial user frame only has to survive until fork_child_entry()
+	 * copies it. Keep it in the child's already allocated kernel stack instead
+	 * of a separate slab object whose lifetime can become detached from the
+	 * task under OOM pressure. The low page is otherwise only a stack-overflow
+	 * guard; the running stack grows down from the opposite end.
+	 */
+	saved=(cpu_context*)((uintn_t)child->stack+PAGE_SIZE);
+	memzero(saved,sizeof(cpu_context));
+	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
+	// this is what makes fork return 0 in the child and a pid in the parent
+	user_context_set_fork_result(saved);
+	child->arg=saved;
 	child->mm=mm;
 	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
 	child->scope=TASK_USER;
@@ -447,7 +443,6 @@ intn_t task_fork(void){
 		child->mm=NULL;
 		mm_unref(mm);
 		task_free(child);
-		mm_mem_free(saved);
 		return -ENOMEM;
 	}
 	/*
@@ -458,7 +453,6 @@ intn_t task_fork(void){
 		child->mm=NULL;
 		mm_unref(mm);
 		task_free(child);
-		mm_mem_free(saved);
 		return -ENOMEM;
 	}
 	/*
@@ -472,7 +466,6 @@ intn_t task_fork(void){
 		child->mm=NULL;
 		mm_unref(mm);
 		task_free(child);
-		mm_mem_free(saved);
 		return -r;
 	}
 	log_verbose("task %"FMT_64" forked into %"FMT_64,parent->pid,pid);

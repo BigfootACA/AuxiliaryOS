@@ -15,7 +15,7 @@
 .section .text,"ax"
 
 /*
- * void arch_task_switch(cpu_context*from,cpu_context*to)
+ * void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags)
  *
  * Saves the state the AAPCS64 requires a callee to preserve into *from,
  * restores it from *to and returns into the restored lr. Caller saved
@@ -38,16 +38,11 @@ DECL_ASM_FUNC(arch_task_switch)
 	str x9, [x0, #CTX_OFF_SP]
 
 	/*
-	 * The interrupt mask travels with the task, because it is part of what
-	 * this task was doing. A task switched away from inside an exception
-	 * had interrupts masked by the hardware and must resume that way; the
-	 * idle task, whose context starts zeroed, resumes with them enabled.
-	 * Without this the mask would simply be whatever the previous occupant
-	 * of the cpu left behind, and an idle loop that inherited a masked
-	 * state would never see another timer interrupt.
+	 * The scheduler keeps IRQs masked between publishing the incoming task and
+	 * this call. x2 is the state captured before taking sched_lock; save it
+	 * instead of the temporarily masked DAIF.
 	 */
-	mrs x9, daif
-	str x9, [x0, #CTX_OFF_DAIF]
+	str x2, [x0, #CTX_OFF_DAIF]
 
 	// callee saved vector registers, saved in full rather than just d8-d15
 	stp q8,  q9,  [x0, #CTX_OFF_Q(8)]
@@ -63,8 +58,6 @@ DECL_ASM_FUNC(arch_task_switch)
 
 	ldr x9, [x1, #CTX_OFF_SP]
 	mov sp, x9
-	ldr x9, [x1, #CTX_OFF_DAIF]
-	msr daif, x9
 	ldp x19, x20, [x1, #CTX_OFF_X(19)]
 	ldp x21, x22, [x1, #CTX_OFF_X(21)]
 	ldp x23, x24, [x1, #CTX_OFF_X(23)]

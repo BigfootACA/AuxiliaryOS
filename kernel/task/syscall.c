@@ -65,29 +65,48 @@ static intn_t sys_getppid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 
 static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
+	bool held=false;
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
-	target=(pid==0||pid==(uintn_t)cur->pid)?cur:task_find((pid_t)pid);
+	if(pid==0||pid==(uintn_t)cur->pid)target=cur;
+	else target=task_find_get((pid_t)pid),held=true;
 	if(!target)return -ESRCH;
 	r=task_set_pgid(target,(pid_t)pgid);
+	if(held)task_put(target);
 	return r==0?0:-r;
 }
 
 static intn_t sys_getpgid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
+	bool held=false;
+	pid_t value;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
-	target=pid==0?cur:task_find((pid_t)pid);
-	return target?(intn_t)target->pgid:-ESRCH;
+	if(pid==0)target=cur;
+	else target=task_find_get((pid_t)pid),held=true;
+	if(!target)return -ESRCH;
+	sched_lock_acquire();
+	value=target->state==TASK_DEAD?-1:target->pgid;
+	sched_lock_release();
+	if(held)task_put(target);
+	return value<0?-ESRCH:(intn_t)value;
 }
 
 static intn_t sys_getsid(uintn_t pid,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*cur=task_current(),*target;
+	bool held=false;
+	pid_t value;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!cur)return -ESRCH;
-	target=pid==0?cur:task_find((pid_t)pid);
-	return target?(intn_t)target->sid:-ESRCH;
+	if(pid==0)target=cur;
+	else target=task_find_get((pid_t)pid),held=true;
+	if(!target)return -ESRCH;
+	sched_lock_acquire();
+	value=target->state==TASK_DEAD?-1:target->sid;
+	sched_lock_release();
+	if(held)task_put(target);
+	return value<0?-ESRCH:(intn_t)value;
 }
 
 static intn_t sys_setsid(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){

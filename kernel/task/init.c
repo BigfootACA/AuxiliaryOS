@@ -191,6 +191,7 @@ void task_free(task*t){
 		t->pid,t->name?:"(unnamed)"
 	);
 	PANIC_IF(
+		t->queue_kind!=TASK_QUEUE_NONE||
 		t->node.prev!=NULL||t->node.next!=NULL,
 		"releasing task %"FMT_64" (%s) while it is still on a queue",
 		t->pid,t->name?:"(unnamed)"

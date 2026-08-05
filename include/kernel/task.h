@@ -49,6 +49,13 @@ enum task_state{
 	TASK_DEAD,         // reaped, about to be released
 };
 
+/* A task.node is owned by exactly one scheduler or wait queue at a time. */
+enum task_queue_kind{
+	TASK_QUEUE_NONE,
+	TASK_QUEUE_READY,
+	TASK_QUEUE_WAIT,
+};
+
 #if defined(HAVE_pid_t)
 struct task_info_snapshot{
 	pid_t pid,ppid,pgid,sid;
@@ -95,6 +102,7 @@ struct wait_queue{
 struct task{
 	// linkage into the run queue or into a wait queue
 	list node;
+	enum task_queue_kind queue_kind;
 	// linkage into the global task list
 	list all;
 	pid_t pid;
@@ -377,7 +385,11 @@ extern int wait_queue_wake_all(wait_queue*wq);
 
 #if defined(HAVE_cpu_context)
 // kernel/arch/<arch>/kernel/switch.S: save into from, restore to
-extern void arch_task_switch(cpu_context*from,cpu_context*to);
+/* Save the supplied interrupt state before restoring the incoming context. */
+extern void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags);
+
+// Return the interrupt state carried by an architecture context.
+extern uintn_t arch_task_irq_flags(const cpu_context*ctx);
 
 // kernel/arch/<arch>/kernel/task.c: zero a context and tag it with the arch
 extern void arch_task_init_context(cpu_context*ctx);

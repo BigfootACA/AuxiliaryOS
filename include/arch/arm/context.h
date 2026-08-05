@@ -27,6 +27,7 @@
 #define CTX_OFF_VECTOR    (CTX_OFF_ARM+0x4c)
 
 #define ARM_CPSR_MODE_USR 0x10
+#define ARM_CPSR_MODE_SVC 0x13
 #define ARM_CPSR_MODE_MASK 0x1f
 #define ARM_CPSR_T        0x20
 #define ARM_CPSR_F        0x40

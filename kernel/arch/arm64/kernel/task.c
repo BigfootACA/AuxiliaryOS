@@ -30,6 +30,10 @@ void arch_task_init_context(cpu_context*ctx){
 	ctx->size=sizeof(cpu_context_aarch64);
 }
 
+uintn_t arch_task_irq_flags(const cpu_context*ctx){
+	return ctx?ctx->arm64.daif:0;
+}
+
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	uintn_t top;
 	(void)name;

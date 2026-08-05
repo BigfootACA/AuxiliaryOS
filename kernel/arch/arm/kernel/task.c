@@ -35,6 +35,11 @@ void arch_task_init_context(cpu_context*ctx){
 	memset(ctx,0,sizeof(cpu_context));
 	ctx->arch=ARCH_ARM;
 	ctx->size=sizeof(cpu_context_arm);
+	ctx->arm.cpsr=ARM_CPSR_MODE_SVC;
+}
+
+uintn_t arch_task_irq_flags(const cpu_context*ctx){
+	return ctx?ctx->arm.cpsr:ARM_CPSR_MODE_SVC;
 }
 
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){

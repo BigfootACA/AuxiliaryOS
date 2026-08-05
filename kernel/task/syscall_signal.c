@@ -216,10 +216,14 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 		r=signal_send_pgrp((pid_t)-who,(int)sig);
 		return r==0?0:-r;
 	}
-	if(!(target=task_find((pid_t)pid)))return -ESRCH;
+	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
-	if(sig==0)return 0;
+	if(sig==0){
+		task_put(target);
+		return 0;
+	}
 	r=signal_send(target,(int)sig,SI_USER,0);
+	task_put(target);
 	return r==0?0:-r;
 }
 

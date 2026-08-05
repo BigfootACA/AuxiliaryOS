@@ -114,6 +114,7 @@ static void signal_wake_up(task*t){
 		if(t->waiting){
 			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
+			t->queue_kind=TASK_QUEUE_NONE;
 		}
 		// clears wake_at and puts it back on the run queue
 		sched_enqueue_locked(t);
@@ -127,13 +128,19 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	bool wake=false;
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
 	if(unlikely(!t))RET(ESRCH);
+	sched_lock_acquire();
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)){
+		sched_lock_release();
+		RET(ESRCH);
+	}
+	s=t->signals;
+	sched_lock_release();
 	/*
 	 * A kernel task has no signal state and no way to run a handler, so
 	 * there is nothing to post to. Reporting success would tell the caller
 	 * its signal will arrive when it never can.
 	 */
-	if(unlikely(!(s=t->signals)))RET(EPERM);
-	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))RET(ESRCH);
+	if(unlikely(!s))RET(EPERM);
 	if(sig==SIGCONT)task_continue(t);
 	spinlock_lock(&s->lock);
 	/*
@@ -190,11 +197,12 @@ int signal_send_pgrp(int pgid,int sig){
 	}while((l=list_next(l)));
 	sched_lock_release();
 	for(i=0;i<n;i++){
-		task*t=task_find(pids[i]);
+		task*t=task_find_get(pids[i]);
 		int r;
 		if(!t)continue;
 		if(sig==0)r=0;
 		else r=signal_send(t,sig,SI_USER,0);
+		task_put(t);
 		if(r==0)sent++;
 		else last=r;
 	}
@@ -541,7 +549,18 @@ static intn_t signal_context_return_value(cpu_context*ctx){
  */
 static noreturn void signal_terminate(int sig){
 	task*t=task_current();
-	log_info(
+	log_level level=LOG_VERBOSE;
+	switch(sig) {
+		case SIGILL:
+		case SIGABRT:
+		case SIGBUS:
+		case SIGFPE:
+		case SIGSEGV:
+		case SIGSYS:
+			level=LOG_DEBUG;
+			break;
+	}
+	log_printf(level,
 		"task %"FMT_64" (%s) killed by signal %d",
 		t?t->pid:0,t&&t->name?t->name:"(unnamed)",sig
 	);
