@@ -77,6 +77,19 @@ DECL_ASM_FUNC(arm_write_daif)
 	bx lr
 END_ASM_FUNC(arm_write_daif)
 
+/* TPIDRPRW is privileged and remains local to the physical CPU. */
+DECL_ASM_FUNC(arm_read_tpidr_kernel)
+	mrc p15, 0, r0, c13, c0, 4
+	isb
+	bx lr
+END_ASM_FUNC(arm_read_tpidr_kernel)
+
+DECL_ASM_FUNC(arm_write_tpidr_kernel)
+	mcr p15, 0, r0, c13, c0, 4
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_tpidr_kernel)
+
 DECL_ASM_FUNC(arm_enable_vfp)
 	mrc p15, 0, r0, c1, c0, 2
 	orr r0, r0, #(0xf << 20)

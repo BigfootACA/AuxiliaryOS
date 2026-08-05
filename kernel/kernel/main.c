@@ -209,6 +209,8 @@ cdecl_attr_used
 void kernel_main(void){
 	int r;
 	task*runner;
+	/* TPIDR_EL1/TPIDRPRW has an unknown reset value. */
+	arm_write_tpidr_kernel(0);
 	spinlock_set_enabled(true);
 	kernel_running=true;
 
