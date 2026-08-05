@@ -34,6 +34,10 @@ uintn_t arch_task_irq_flags(const cpu_context*ctx){
 	return ctx?ctx->arm64.daif:0;
 }
 
+uintn_t arch_task_context_sp(const cpu_context*ctx){
+	return ctx?(uintn_t)ctx->arm64.sp:0;
+}
+
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	uintn_t top;
 	(void)name;

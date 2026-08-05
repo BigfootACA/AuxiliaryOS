@@ -103,14 +103,7 @@ static sched_cpu*cpu_sched(cpu*c){
 }
 
 static uintn_t sched_context_sp(const task*t){
-	if(unlikely(!t))return 0;
-	#if defined(HAVE_cpu_context_aarch64)
-	return (uintn_t)t->ctx.arm64.sp;
-	#elif defined(HAVE_cpu_context_arm)
-	return (uintn_t)t->ctx.arm.sp;
-	#else
-	return 0;
-	#endif
+	return t?arch_task_context_sp(&t->ctx):0;
 }
 
 static void sched_check_context(const task*t){

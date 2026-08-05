@@ -391,6 +391,9 @@ extern void arch_task_switch(cpu_context*from,cpu_context*to,uintn_t irq_flags);
 // Return the interrupt state carried by an architecture context.
 extern uintn_t arch_task_irq_flags(const cpu_context*ctx);
 
+// Return the kernel stack pointer carried by an architecture context.
+extern uintn_t arch_task_context_sp(const cpu_context*ctx);
+
 // kernel/arch/<arch>/kernel/task.c: zero a context and tag it with the arch
 extern void arch_task_init_context(cpu_context*ctx);
 #endif

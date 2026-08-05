@@ -45,6 +45,10 @@ uintn_t arch_task_irq_flags(const cpu_context*ctx){
 	return (current&~ARM_CPSR_AIF_MASK)|(saved&ARM_CPSR_AIF_MASK);
 }
 
+uintn_t arch_task_context_sp(const cpu_context*ctx){
+	return ctx?(uintn_t)ctx->arm.sp:0;
+}
+
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	uintn_t top;
 	(void)name;
