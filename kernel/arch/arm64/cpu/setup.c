@@ -13,12 +13,14 @@
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
+#include<stdbool.h>
 #include<limits.h>
 #include<platform.h>
 #include<kernel/log.h>
 #include<kernel/context.h>
 #include<kernel/kernel.h>
 #include<kernel/driver.h>
+#include<kernel/irq.h>
 #include<kernel/timer.h>
 #include<reference/current_el.h>
 
@@ -41,7 +43,6 @@ void arch_early_setup(void){
 }
 
 void arch_cpu_setup(void){
-	device*dev;
 	/*
 	 * The interrupt controller has to be running before the secondaries
 	 * are started. Its cpu interface is per cpu state, and by the time the
@@ -49,9 +50,8 @@ void arch_cpu_setup(void){
 	 * nothing left to initialise theirs, so they would idle forever with
 	 * their interface switched off.
 	 */
-	if(likely((dev=device_find_by_type(DRIVER_INTC)))){
-		if(dev->status!=DEVICE_STARTED)driver_call_probe(dev);
-	}else log_warn(
+	device_probe_type(DRIVER_INTC);
+	if(unlikely(!irq_is_ready()))log_warn(
 		"no interrupt controller found, "
 		"scheduling stays cooperative"
 	);

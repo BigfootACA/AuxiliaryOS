@@ -39,10 +39,8 @@ void arch_early_setup(void){
 }
 
 void arch_cpu_setup(void){
-	device*dev;
-	if(likely((dev=device_find_by_type(DRIVER_INTC)))){
-		if(dev->status!=DEVICE_STARTED)driver_call_probe(dev);
-	}else log_warn(
+	device_probe_type(DRIVER_INTC);
+	if(unlikely(!irq_is_ready()))log_warn(
 		"no interrupt controller found, "
 		"scheduling stays cooperative"
 	);

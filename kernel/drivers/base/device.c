@@ -258,6 +258,43 @@ size_t device_probe_all_locked(void){
 	log_info("started %zu devices",cnt);
 	return cnt;
 }
+
+static bool probe_with_parents(device*dev){
+	if(unlikely(!dev||!dev->driver))return false;
+	if(dev->status==DEVICE_STARTED)return true;
+	if(dev->parent&&dev->parent!=drv_system&&
+	   dev->parent->status!=DEVICE_STARTED&&
+	   !probe_with_parents(dev->parent))return false;
+	return driver_call_probe(dev)==0;
+}
+
+size_t device_probe_type_locked(driver_type type){
+	list_ext*l,*n;
+	size_t cnt=0;
+	if(type==DRIVER_NONE)return 0;
+	/* An interrupt controller commonly sits below /soc or /scb. Bring its
+	 * device-tree parent chain up first so an early type probe does not depend
+	 * on the later all-device traversal having visited those buses already. */
+	if((l=list_first_ext(drv_devices)))do{
+		n=list_next_ext(l);
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(!dev||!dev->driver||dev->driver->type!=type||
+		   dev->status==DEVICE_STARTED)continue;
+		if(probe_with_parents(dev))cnt++;
+	}while((l=n));
+	return cnt;
+}
+
+/* As with device_probe_all(), callbacks must run without devs_lock held:
+ * provider lookups performed by a probe take that registry lock themselves. */
+size_t device_probe_type(driver_type type){
+	if(type==DRIVER_NONE){
+		errno=EINVAL;
+		return 0;
+	}
+	errno=0;
+	return device_probe_type_locked(type);
+}
 /*
  * Deliberately does not hold devs_lock across the probe callbacks.
  *

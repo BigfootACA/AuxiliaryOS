@@ -19,6 +19,7 @@
 #include<kernel/log.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
+#include<kernel/irq.h>
 #include<kernel/spinlock.h>
 #include<kernel/driver.h>
 #include<kernel/sections.h>
@@ -102,6 +103,8 @@ const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 
 int driver_call_probe_locked(device*dev){
 	int r=0;
+	of_node parent;
+	device*provider;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	switch(dev->status){
 		case DEVICE_PROBING:
@@ -115,6 +118,20 @@ int driver_call_probe_locked(device*dev){
 	}
 	if(dev->parent&&dev->parent->status!=DEVICE_STARTED)
 		RET(EPROBE_DEFER);
+	if(dev->driver->features.irq){
+		/* IRQ consumers must not register against an uninitialised domain.
+		 * Resolve the DT parent to a device so probe order follows the actual
+		 * hardware topology rather than the FDT traversal order. */
+		r=of_irq_get_parent(&dev->of,&parent);
+		if(unlikely(r!=0))RET(r==ENOENT?ENODEV:r);
+		provider=device_find_by_node(
+			of_node_get_fdt(&parent),parent.node
+		);
+		if(unlikely(!provider||provider->driver->type!=DRIVER_INTC))
+			RET(EPROBE_DEFER);
+		if(unlikely(provider->status!=DEVICE_STARTED||!irq_is_ready()))
+			RET(EPROBE_DEFER);
+	}
 	device_retranslate_locked(dev);
 	dev->status=DEVICE_PROBING;
 	if(likely(dev->driver->probe))

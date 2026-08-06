@@ -62,6 +62,8 @@ union driver_feature{
 		bool console:1;
 		bool logger:1;
 		bool translatable:1;
+		/* Probe only after the DT interrupt controller is running. */
+		bool irq:1;
 		#endif
 	};
 };
@@ -169,6 +171,8 @@ extern device*device_find_by_node_locked(fdt fdt,int node);
 #if defined(HAVE_size_t)
 extern size_t device_probe_all(void);
 extern size_t device_probe_all_locked(void);
+extern size_t device_probe_type(driver_type type);
+extern size_t device_probe_type_locked(driver_type type);
 #endif
 extern int driver_call_probe(device*dev);
 extern int driver_call_probe_locked(device*dev);

@@ -99,6 +99,7 @@ extern int of_parse_phandle_with_args(of_node*node,const char*list_name,const ch
 extern int of_parse_phandle_with_fixed_args(of_node*node,const char*list_name,int cells_count,int index,of_phandle_args*out);
 extern int of_parse_phandle_with_args_by_name(of_node*node,const char*list_name,const char*cells_name,const char*names_name,const char*name,of_phandle_args*out);
 #if defined(HAVE_irq_type)
+extern int of_irq_get_parent(of_node*node,of_node*parent);
 extern int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type);
 #endif
 #endif
