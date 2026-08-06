@@ -120,7 +120,6 @@ static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,
 #define PERF_ATTR_DISABLED       (1ULL << 0)
 #define PERF_ATTR_INHERIT        (1ULL << 1)
 #define PERF_ATTR_PINNED         (1ULL << 2)
-#define PERF_ATTR_PINNED         (1ULL << 2)
 #define PERF_ATTR_EXCLUSIVE      (1ULL << 3)
 #define PERF_ATTR_EXCLUDE_USER   (1ULL << 4)
 #define PERF_ATTR_EXCLUDE_KERNEL (1ULL << 5)
@@ -130,6 +129,13 @@ static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,
 #define PERF_ATTR_TASK           (1ULL << 13)
 
 #define PERF_EVENT_FLAG_USER_READ_CNT (1U << 0)
+
+/* Internal PMU placement flags. These are deliberately separate from the
+ * public attr flags because a raw event may use the same numeric encoding as
+ * an architectural fixed counter event. */
+#define PERF_EVENT_HW_CYCLE      (1U << 0)
+#define PERF_EVENT_HW_COUNTER_64 (1U << 1)
+#define PERF_EVENT_HW_FILTER     (1U << 2)
 
 typedef struct perf_pmu perf_pmu;
 typedef struct perf_event perf_event;
@@ -154,6 +160,8 @@ struct perf_pmu {
 	const perf_pmu_ops *ops;
 	void *private;
 	spinlock lock;
+	unsigned active_events;
+	unsigned users;
 	bool registered;
 };
 

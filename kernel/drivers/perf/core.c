@@ -22,63 +22,80 @@ static unsigned perf_pmu_used;
 static spinlock perf_registry_lock = spinlock_initiator;
 
 int perf_pmu_register(perf_pmu *pmu){
+	uintn_t lock_flags;
 	unsigned i;
 	if(unlikely(!pmu||!pmu->name[0]||!pmu->ops))RET(EINVAL);
 	if(unlikely(!pmu->counter_count))RET(EINVAL);
-	spinlock_lock(&perf_registry_lock);
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(unlikely(pmu->registered)){
+		spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+		RET(EALREADY);
+	}
 	for(i=0;i<perf_pmu_used;i++)
 		if(perf_pmus[i]==pmu||!strcmp(perf_pmus[i]->name,pmu->name)){
-			spinlock_unlock(&perf_registry_lock);
+			spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 			RET(EEXIST);
 		}
 	if(unlikely(perf_pmu_used>=PERF_MAX_PMUS)){
-		spinlock_unlock(&perf_registry_lock);
+		spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 		RET(ENOSPC);
 	}
 	spinlock_init(&pmu->lock);
+	pmu->active_events=0;
+	pmu->users=0;
 	pmu->registered=true;
 	perf_pmus[perf_pmu_used++]=pmu;
-	spinlock_unlock(&perf_registry_lock);
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	log_info("registered PMU %s with %u counters",pmu->name,pmu->counter_count);
 	return 0;
 }
 
 int perf_pmu_unregister(perf_pmu *pmu){
+	uintn_t lock_flags;
 	unsigned i;
 	if(unlikely(!pmu))RET(EINVAL);
-	spinlock_lock(&perf_registry_lock);
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
 	for(i=0;i<perf_pmu_used;i++)if(perf_pmus[i]==pmu){
+		if(unlikely(pmu->active_events||pmu->users)){
+			spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+			RET(EBUSY);
+		}
 		for(;i+1<perf_pmu_used;i++)perf_pmus[i]=perf_pmus[i+1];
 		perf_pmus[--perf_pmu_used]=NULL;
 		pmu->registered=false;
-		spinlock_unlock(&perf_registry_lock);
+		spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 		return 0;
 	}
-	spinlock_unlock(&perf_registry_lock);
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	RET(ENOENT);
 }
 
 perf_pmu *perf_pmu_default(void){
 	perf_pmu *pmu;
-	spinlock_lock(&perf_registry_lock);
+	uintn_t lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
 	pmu=perf_pmu_used?perf_pmus[0]:NULL;
-	spinlock_unlock(&perf_registry_lock);
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	return pmu;
 }
 
 unsigned perf_pmu_count(void){
 	unsigned n;
-	spinlock_lock(&perf_registry_lock);
+	uintn_t lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
 	n=perf_pmu_used;
-	spinlock_unlock(&perf_registry_lock);
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	return n;
 }
 
 static int perf_attr_validate(const struct perf_event_attr *attr){
+	const uint64_t supported_flags=PERF_ATTR_DISABLED|PERF_ATTR_EXCLUDE_USER|
+		PERF_ATTR_EXCLUDE_KERNEL|PERF_ATTR_EXCLUDE_HV|PERF_ATTR_EXCLUDE_IDLE;
+	size_t size;
 	if(unlikely(!attr))RET(EINVAL);
 	if(unlikely(attr->type>=PERF_TYPE_MAX))RET(EINVAL);
-	if(unlikely(attr->size&&(
-		attr->size<PERF_ATTR_SIZE_VER0||attr->size>sizeof(*attr))))RET(EINVAL);
+	size=attr->size?attr->size:sizeof(*attr);
+	if(unlikely(size<PERF_ATTR_SIZE_VER0||size>sizeof(*attr)))RET(EINVAL);
+	if(unlikely(attr->flags&~supported_flags))RET(EOPNOTSUPP);
+	if(unlikely(attr->sample_type||attr->read_format))RET(EOPNOTSUPP);
 	if(unlikely(attr->type!=PERF_TYPE_HARDWARE&&
 		attr->type!=PERF_TYPE_HW_CACHE&&attr->type!=PERF_TYPE_RAW))
 		RET(EOPNOTSUPP);
@@ -94,16 +111,19 @@ int perf_event_init(perf_event *event,const struct perf_event_attr *attr,
 	perf_pmu *pmu){
 	int r;
 	cpu *current;
+	size_t attr_size;
 	if(unlikely(!event))RET(EINVAL);
 	if((r=perf_attr_validate(attr))!=0)return r;
 	if(!pmu)pmu=perf_pmu_default();
 	if(unlikely(!pmu||!pmu->registered||!pmu->ops))RET(ENODEV);
 	memzero(event,sizeof(*event));
 	event->pmu=pmu;
-	event->attr=*attr;
-	event->config=attr->config;
+	attr_size=attr->size?attr->size:sizeof(*attr);
+	memcpy(&event->attr,attr,attr_size);
+	if(!event->attr.size)event->attr.size=sizeof(*attr);
+	event->config=event->attr.config;
 	event->index=-1;
-	event->period=attr->sample_period;
+	event->period=event->attr.sample_period;
 	current=cpu_get_current();
 	event->cpu=current?current->index:0;
 	if(pmu->ops->event_init&&(r=pmu->ops->event_init(event))!=0)return r;
@@ -111,27 +131,55 @@ int perf_event_init(perf_event *event,const struct perf_event_attr *attr,
 }
 
 int perf_event_add(perf_event *event,unsigned flags){
+	uintn_t lock_flags;
 	int r;
 	if(unlikely(!event||!event->pmu||!event->pmu->ops))RET(EINVAL);
 	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(unlikely(event->added))RET(EALREADY);
 	if(unlikely(event->pmu->ops->add==NULL))RET(EOPNOTSUPP);
-	if((r=event->pmu->ops->add(event,flags))!=0)return r;
-	event->added=true;
+	/* Hold a short PMU reference while the backend reserves hardware. This
+	 * avoids taking registry_lock while holding the PMU's hardware lock. */
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(unlikely(!event->pmu->registered)){
+		spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+		RET(ENODEV);
+	}
+	event->pmu->users++;
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+	r=event->pmu->ops->add(event,flags);
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(event->pmu->users)event->pmu->users--;
+	if(unlikely(r==0&&event->pmu->registered)){
+		event->added=true;
+		event->pmu->active_events++;
+	}else if(r==0){
+		/* The PMU was unregistered while the backend was running. */
+		r=ENODEV;
+	}
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+	if(unlikely(r!=0)){
+		if(event->index>=0&&event->pmu->ops->del)
+			event->pmu->ops->del(event,flags);
+		return r;
+	}
 	if(!(event->attr.flags&PERF_ATTR_DISABLED)){
 		r=perf_event_start(event,flags);
-		if(r){event->added=false;event->pmu->ops->del(event,flags);return r;}
+		if(r){perf_event_del(event,flags);return r;}
 	}
 	return 0;
 }
 
 int perf_event_del(perf_event *event,unsigned flags){
+	uintn_t lock_flags;
 	if(unlikely(!event||!event->pmu||!event->added))RET(EINVAL);
 	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(event->enabled)perf_event_stop(event,flags);
 	if(event->pmu->ops->del)event->pmu->ops->del(event,flags);
 	event->added=false;
 	event->index=-1;
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(event->pmu->active_events)event->pmu->active_events--;
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	return 0;
 }
 
@@ -165,28 +213,47 @@ uint64_t perf_event_read(perf_event *event){
 
 int perf_event_reset(perf_event *event){
 	if(unlikely(!event))RET(EINVAL);
+	if(unlikely(event->added&&!perf_event_on_cpu(event)))RET(EXDEV);
 	event->count=0;
 	event->last_count=0;
 	event->overflow_count=0;
-	if(event->pmu&&event->pmu->ops->reset)event->pmu->ops->reset(event);
+	if(event->added&&event->pmu&&event->pmu->ops->reset)
+		event->pmu->ops->reset(event);
 	return 0;
 }
 
 void perf_event_set_overflow(perf_event *event,perf_overflow_fn fn,void *arg){
 	if(!event)return;
-	event->overflow=fn;
-	event->overflow_arg=arg;
+	__atomic_store_n(&event->overflow_arg,arg,__ATOMIC_RELAXED);
+	__atomic_store_n(&event->overflow,fn,__ATOMIC_RELEASE);
 }
 
 void perf_event_overflow(perf_event *event){
-	if(!event)return;
-	event->overflow_count++;
-	if(event->overflow)event->overflow(event,event->overflow_arg);
+	perf_overflow_fn fn;
+	void*arg;
+	if(!event||!event->added)return;
+	__atomic_add_fetch(&event->overflow_count,1,__ATOMIC_RELAXED);
+	fn=__atomic_load_n(&event->overflow,__ATOMIC_ACQUIRE);
+	arg=__atomic_load_n(&event->overflow_arg,__ATOMIC_RELAXED);
+	if(fn)fn(event,arg);
 }
 
 bool perf_pmu_handle_irq(perf_pmu *pmu){
-	return pmu&&pmu->registered&&pmu->ops&&pmu->ops->handle_irq?
-		pmu->ops->handle_irq(pmu):false;
+	uintn_t lock_flags;
+	bool handled;
+	if(!pmu||!pmu->ops||!pmu->ops->handle_irq)return false;
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(!pmu->registered){
+		spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+		return false;
+	}
+	pmu->users++;
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+	handled=pmu->ops->handle_irq(pmu);
+	lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
+	if(pmu->users)pmu->users--;
+	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
+	return handled;
 }
 
 struct perf_test_state {
@@ -245,10 +312,15 @@ int perf_selftest(void){
 		.ops=&perf_test_ops,
 		.private=&state,
 	};
-	perf_event event,other;
+	perf_event event,other,short_event;
+	struct perf_event_attr short_attr=attr,bad_attr=attr;
 	uint64_t before,after;
 	int r;
 	if((r=perf_pmu_register(&pmu))!=0)return r;
+	short_attr.size=PERF_ATTR_SIZE_VER0;
+	if((r=perf_event_init(&short_event,&short_attr,&pmu))!=0)goto unregister;
+	bad_attr.size=PERF_ATTR_SIZE_VER0-1;
+	if(perf_event_init(&short_event,&bad_attr,&pmu)!=EINVAL){r=EIO;goto unregister;}
 	if((r=perf_event_init(&event,&attr,&pmu))!=0)goto unregister;
 	if((r=perf_event_init(&other,&attr,&pmu))!=0)goto unregister;
 	if((r=perf_event_add(&event,0))!=0)goto unregister;
