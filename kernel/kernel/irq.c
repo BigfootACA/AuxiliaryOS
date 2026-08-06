@@ -243,6 +243,7 @@ void irq_handle(cpu_context*ctx){
 			log_warn("unclaimed irq %u, masking it",irq);
 		}
 		// nothing will ever service it, so stop it firing
+		d->enabled=false;
 		if(chip->disable)chip->disable(irq);
 	}
 	if(likely(chip->eoi))chip->eoi(irq);
