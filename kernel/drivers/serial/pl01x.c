@@ -21,6 +21,7 @@
 #include<kernel/log.h>
 #include<kernel/mmio.h>
 #include<kernel/irq.h>
+#include<kernel/task.h>
 #include<kernel/spinlock.h>
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
@@ -76,6 +77,7 @@ static const char*uart_pl011="ARM PrimeCell PL011 UART";
 
 struct pl01x_port{
 	uintn_t base;
+	device*dev;
 	bool mem32;
 	bool pl011;
 	bool irq_claimed;
@@ -89,6 +91,8 @@ struct pl01x_port{
 	serial_ring rx;
 	serial_ring tx;
 };
+
+static bool pl01x_irq_handler(unsigned irq,void*arg);
 
 static uint32_t pl01x_read(struct pl01x_port*port,size_t offset){
 	void*addr=(uint8_t*)port->base+offset;
@@ -115,9 +119,29 @@ static uint32_t pl01x_irq_mask_update(
 
 static bool pl01x_irq_start(struct pl01x_port*port){
 	uintn_t flags;
+	irq_type type;
+	unsigned irq;
 	int r;
-	if(unlikely(!port->irq_claimed||!irq_is_ready()))return false;
+	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
+	if(!port->irq_claimed){
+		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||
+		   irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")!=0){
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
+		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
+		if(port->pl011){
+			port->irq_mask=(pl01x_read(port,UART011_IMSC)&~UART011_IRQ_ALL)|
+				UART011_RX_IRQS;
+			pl01x_write(port,UART011_IMSC,port->irq_mask);
+		}else{
+			port->irq_mask=(pl01x_read(port,UART010_CR)&
+				~(UART010_CR_TIE|UART010_CR_MSIE))|
+				UART010_CR_RIE|UART010_CR_RTIE;
+			pl01x_write(port,UART010_CR,port->irq_mask);
+		}
+	}
 	if(!port->irq_armed){
 		r=irq_set_type(port->irq,port->irq_type);
 		if(unlikely(r!=0)){
@@ -304,15 +328,13 @@ static int pl01x_getc(device*dev,bool nonblock,uint8_t*c){
 }
 
 static int pl01x_probe(device*dev){
-	uint32_t mask,val=0;
-	irq_type type;
-	unsigned irq;
-	int r;
+	uint32_t val=0;
 	struct pl01x_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next))RET(ERANGE);
 	port->base=dev->res->base;
+	port->dev=dev;
 	if(unlikely(
 		dev->of.match->data!=&uart_pl010&&
 		dev->of.match->data!=&uart_pl011
@@ -329,23 +351,6 @@ static int pl01x_probe(device*dev){
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
 	port->irq=IRQ_SPURIOUS;
-	if((r=of_irq_get(&dev->of,0,&irq,&type))==0&&
-	   irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")==0){
-		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
-		if(port->pl011){
-			mask=pl01x_read(port,UART011_IMSC);
-			mask=(mask&~UART011_IRQ_ALL)|UART011_RX_IRQS;
-			port->irq_mask=mask;
-			pl01x_write(port,UART011_IMSC,mask);
-		}else{
-			mask=pl01x_read(port,UART010_CR);
-			mask=(mask&~(UART010_CR_TIE|UART010_CR_MSIE))|
-				UART010_CR_RIE|UART010_CR_RTIE;
-			port->irq_mask=mask;
-			pl01x_write(port,UART010_CR,mask);
-		}
-		(void)pl01x_irq_start(port);
-	}
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_H64" (0x%"FMT_HN") with %d-bit mode%s",
