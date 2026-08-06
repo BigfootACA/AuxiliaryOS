@@ -131,6 +131,13 @@ static bool pl01x_irq_start(struct pl01x_port*port){
 			return false;
 		}
 		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
+		r=irq_set_type(port->irq,port->irq_type);
+		if(unlikely(r!=0)){
+			irq_unregister_handler(port->irq,pl01x_irq_handler,port);
+			port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
 		if(port->pl011){
 			port->irq_mask=(pl01x_read(port,UART011_IMSC)&~UART011_IRQ_ALL)|
 				UART011_RX_IRQS;
@@ -143,11 +150,6 @@ static bool pl01x_irq_start(struct pl01x_port*port){
 		}
 	}
 	if(!port->irq_armed){
-		r=irq_set_type(port->irq,port->irq_type);
-		if(unlikely(r!=0)){
-			spinlock_unlock_irqrestore(&port->control_lock,flags);
-			return false;
-		}
 		irq_enable(port->irq);
 		port->irq_armed=true;
 	}
