@@ -454,12 +454,40 @@ REGISTER_SYSCALL(kernel_ident,SYS_kernel_ident,"kernel_ident",sys_kernel_ident);
 REGISTER_SYSCALL(kernel_tasks,SYS_kernel_tasks,"kernel_tasks",sys_kernel_tasks);
 REGISTER_SYSCALL(uname,SYS_uname,"uname",sys_uname);
 
-static const syscall_entry*lookup(uintn_t nr){
+/*
+ * The initdata list keeps syscall registration independent between
+ * subsystems, but walking it for every trap is needlessly expensive.  Linux
+ * syscall IDs used by this kernel are below 512; leave a little headroom for
+ * additions and retain the list lookup for larger/private IDs.
+ */
+#define SYSCALL_FAST_LIMIT 1024
+static const syscall_entry*syscall_fast_table[SYSCALL_FAST_LIMIT];
+static bool syscall_fast_ready;
+
+static const syscall_entry*lookup_linear(uintn_t nr){
 	FOREACH_INITDATA(INITDATA_SYSCALL,i){
 		const syscall_entry*e=i.data->value;
 		if(e&&e->number==nr)return e;
 	}
 	return NULL;
+}
+
+static void syscall_fast_init(void){
+	FOREACH_INITDATA(INITDATA_SYSCALL,i){
+		const syscall_entry*e=i.data->value;
+		/* Keep the first registration, matching lookup_linear(). */
+		if(e&&e->number<SYSCALL_FAST_LIMIT&&!syscall_fast_table[e->number])
+			syscall_fast_table[e->number]=e;
+	}
+	mem_barrier();
+	syscall_fast_ready=true;
+}
+KERNEL_CONSTRUCTOR(syscall_fast_init);
+
+static const syscall_entry*lookup(uintn_t nr){
+	if(likely(syscall_fast_ready&&nr<SYSCALL_FAST_LIMIT))
+		return syscall_fast_table[nr];
+	return lookup_linear(nr);
 }
 
 intn_t syscall_dispatch(
