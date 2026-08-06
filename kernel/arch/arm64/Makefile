@@ -22,6 +22,8 @@ default-qemu-flags += -m $(QEMU_MEMORY)
 default-ccflags += -march=armv8-a
 default-ccflags += -mtune=cortex-a53
 default-ccflags += -mstrict-align
+# GCC's freestanding outline-atomic helper pulls in glibc's __getauxval.
+default-ccflags += -mno-outline-atomics
 default-ccflags += -mcmodel=small
 default-ccflags += -mfix-cortex-a53-843419
 default-ccflags += -mfix-cortex-a53-835769
