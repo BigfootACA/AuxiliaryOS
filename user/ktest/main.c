@@ -30,6 +30,8 @@
 #include<termios.h>
 #include<linux/i2c-dev.h>
 #include<linux/gpio.h>
+#include<linux/perf_event.h>
+#include<sys/ioctl.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -53,6 +55,11 @@ extern char**environ;
 #define SYS_MMAP    222
 #define SYS_MPROTECT 226
 #define SYS_WAIT4   260
+#if WORD_SIZE==4
+#define SYS_PERF_EVENT_OPEN 364
+#else
+#define SYS_PERF_EVENT_OPEN 241
+#endif
 #define SYS_DUP      23
 #define SYS_DUP3     24
 #define SYS_FCNTL    25
@@ -229,6 +236,40 @@ static void test_basic(void){
 		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
 		"strtoll saturates overflow and consumes every digit"
 	);
+}
+
+static void test_perf_event(void){
+	struct perf_event_attr attr={
+		.type=PERF_TYPE_HARDWARE,
+		.size=sizeof(attr),
+		.config=PERF_COUNT_HW_CPU_CYCLES,
+		.flags=PERF_ATTR_DISABLED,
+	};
+	volatile uint64_t sink=0;
+	uint64_t count=0;
+	intn_t fd,r;
+	fd=syscall(
+		SYS_PERF_EVENT_OPEN,(uintn_t)&attr,0,(uintn_t)-1,
+		(uintn_t)-1,0,0
+	);
+	if(fd==-ENODEV||fd==-EOPNOTSUPP){
+		check(true,"perf_event_open reports an unavailable PMU cleanly");
+		return;
+	}
+	check(fd>=0,"perf_event_open creates a task counter descriptor");
+	if(fd<0)return;
+	r=syscall(SYS_IOCTL,(uintn_t)fd,PERF_EVENT_IOC_RESET,0,0,0,0);
+	r|=syscall(SYS_IOCTL,(uintn_t)fd,PERF_EVENT_IOC_ENABLE,0,0,0,0);
+	check(r==0,"perf event reset and enable ioctls succeed");
+	for(uint64_t i=0;i<100000;i++)sink+=i;
+	(void)sink;
+	check(
+		syscall(SYS_IOCTL,(uintn_t)fd,PERF_EVENT_IOC_DISABLE,0,0,0,0)==0,
+		"perf event disable ioctl succeeds"
+	);
+	r=syscall(SYS_READ,(uintn_t)fd,(uintn_t)&count,sizeof(count),0,0,0);
+	check(r==(intn_t)sizeof(count)&&count>0,"perf event read returns a cycle count");
+	check(syscall(SYS_CLOSE,(uintn_t)fd,0,0,0,0,0)==0,"perf event descriptor closes");
 }
 
 static void test_getopt(void){
@@ -6488,6 +6529,7 @@ int main(int argc,char**argv){
 		return run_fork_stress();
 	printf("ktest: userspace is running\n");
 	test_basic();
+	test_perf_event();
 	test_getopt();
 	test_regex();
 	test_clock();
