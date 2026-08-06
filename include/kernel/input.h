@@ -138,6 +138,7 @@ struct input_dev{
 	const char*phys;
 	struct device*dev;
 	void*driver_data;
+	void*evdev_data;
 	input_id id;
 	input_device_kind kind;
 	uint32_t properties;
