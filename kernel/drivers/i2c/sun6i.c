@@ -1,4 +1,4 @@
-/* Allwinner sun4i/sun6i I2C controller (polling master). */
+/* Allwinner sun4i/sun6i I2C controller. */
 
 #include<defines.h>
 #include<assert.h>
@@ -15,6 +15,8 @@
 #include<kernel/task.h>
 #include<kernel/sync.h>
 #include<kernel/log.h>
+#include<kernel/irq.h>
+#include<kernel/timer.h>
 #include<kernel/mmio.h>
 #include<kernel/pinctrl.h>
 #include<kernel/sections.h>
@@ -37,6 +39,7 @@
 #define SUNXI_CTL_STP       BIT(4)
 #define SUNXI_CTL_STA       BIT(5)
 #define SUNXI_CTL_TWIEN     BIT(6)
+#define SUNXI_CTL_INTEN     BIT(7)
 
 #define SUNXI_ST_START      0x08
 #define SUNXI_ST_RESTART    0x10
@@ -57,6 +60,19 @@ struct sunxi_i2c_data{
 	uint32_t input_hz;
 	uint32_t bus_hz;
 	clk*clock;
+	spinlock state_lock;
+	completion complete;
+	i2c_msg*msgs;
+	size_t pos;
+	int num_msgs;
+	int current;
+	int completed;
+	int result;
+	unsigned irq;
+	irq_type irq_type;
+	bool active;
+	bool irq_claimed;
+	bool irq_armed;
 	i2c_adapter adapter;
 };
 
@@ -69,6 +85,135 @@ static inline void sunxi_write(struct sunxi_i2c_data*d,unsigned reg,uint32_t v){
 
 static void sunxi_i2c_stop(struct sunxi_i2c_data*d){
 	sunxi_write(d,SUNXI_I2C_CTL,SUNXI_CTL_TWIEN|SUNXI_CTL_STP);
+}
+
+static uint32_t sunxi_i2c_ctl(bool interrupts){
+	return SUNXI_CTL_TWIEN|(interrupts?SUNXI_CTL_INTEN:0);
+}
+
+static void sunxi_i2c_finish_locked(struct sunxi_i2c_data*d,int result){
+	/* IFLG is write-one-to-clear on sun6i; leave INTEN clear while stopped. */
+	sunxi_write(d,SUNXI_I2C_CTL,SUNXI_CTL_TWIEN|SUNXI_CTL_STP|SUNXI_CTL_IFLG);
+	d->result=result;
+	d->active=false;
+}
+
+static void sunxi_i2c_restart_locked(struct sunxi_i2c_data*d){
+	d->completed++;
+	d->current++;
+	d->pos=0;
+	/* START is latched by the first write.  The second write clears the
+	 * previous interrupt flag, matching the sun6i irq_clear_inverted path in
+	 * the mainline mv64xxx driver. */
+	sunxi_write(d,SUNXI_I2C_CTL,sunxi_i2c_ctl(true)|SUNXI_CTL_IFLG);
+	sunxi_write(d,SUNXI_I2C_CTL,sunxi_i2c_ctl(true)|SUNXI_CTL_STA);
+}
+
+static void sunxi_i2c_start_current_locked(struct sunxi_i2c_data*d){
+	d->pos=0;
+	sunxi_write(d,SUNXI_I2C_CTL,sunxi_i2c_ctl(true)|SUNXI_CTL_STA);
+}
+
+static bool sun6i_i2c_irq(unsigned irq,void*arg){
+	struct sunxi_i2c_data*d=arg;
+	uint32_t ctl,status,next_ctl=sunxi_i2c_ctl(true)|SUNXI_CTL_IFLG;
+	bool handled=true,wake=false;
+	(void)irq;
+	if(unlikely(!d||!d->base))return false;
+	spinlock_lock(&d->state_lock);
+	ctl=sunxi_read(d,SUNXI_I2C_CTL);
+	if(unlikely(!d->active)){
+		if(ctl&SUNXI_CTL_IFLG)
+			sunxi_write(d,SUNXI_I2C_CTL,SUNXI_CTL_TWIEN|SUNXI_CTL_IFLG);
+		else handled=false;
+		goto out;
+	}
+	if(!(ctl&SUNXI_CTL_IFLG)){
+		handled=false;
+		goto out;
+	}
+	status=sunxi_read(d,SUNXI_I2C_STATUS)&0xff;
+	switch(status){
+		case SUNXI_ST_START:
+		case SUNXI_ST_RESTART:
+			sunxi_write(d,SUNXI_I2C_DATA,
+				((uint32_t)d->msgs[d->current].addr<<1)|
+				!!(d->msgs[d->current].flags&I2C_M_RD));
+			break;
+		case SUNXI_ST_WADDR_ACK:
+		case SUNXI_ST_WDATA_ACK:
+			if(d->pos<d->msgs[d->current].len){
+				sunxi_write(d,SUNXI_I2C_DATA,
+					d->msgs[d->current].buf[d->pos++]);
+				break;
+			}
+			if(d->current+1<d->num_msgs){
+				sunxi_i2c_restart_locked(d);
+				goto out;
+			}
+			d->completed++;
+			sunxi_i2c_finish_locked(d,0);
+			wake=true;
+			goto out;
+		case SUNXI_ST_RADDR_ACK:
+			if(!d->msgs[d->current].len){
+				if(d->current+1<d->num_msgs){
+					sunxi_i2c_restart_locked(d);
+					goto out;
+				}
+				d->completed++;
+				sunxi_i2c_finish_locked(d,0);
+				wake=true;
+				goto out;
+			}
+			if(d->msgs[d->current].len>1)next_ctl|=SUNXI_CTL_ACK;
+			break;
+		case SUNXI_ST_RDATA_ACK:
+			if(d->pos+1>=d->msgs[d->current].len){
+				sunxi_i2c_finish_locked(d,EIO);
+				wake=true;
+				goto out;
+			}
+			d->msgs[d->current].buf[d->pos++]=(uint8_t)
+				sunxi_read(d,SUNXI_I2C_DATA);
+			if(d->pos+1<d->msgs[d->current].len)next_ctl|=SUNXI_CTL_ACK;
+			break;
+		case SUNXI_ST_RDATA_NAK:
+			if(d->pos+1!=d->msgs[d->current].len){
+				sunxi_i2c_finish_locked(d,EIO);
+				wake=true;
+				goto out;
+			}
+			d->msgs[d->current].buf[d->pos++]=(uint8_t)
+				sunxi_read(d,SUNXI_I2C_DATA);
+			if(d->current+1<d->num_msgs){
+				sunxi_i2c_restart_locked(d);
+				goto out;
+			}
+			d->completed++;
+			sunxi_i2c_finish_locked(d,0);
+			wake=true;
+			goto out;
+		case SUNXI_ST_WADDR_NAK:
+		case SUNXI_ST_WDATA_NAK:
+		case SUNXI_ST_RADDR_NAK:
+			sunxi_i2c_finish_locked(d,ENXIO);
+			wake=true;
+			goto out;
+		case SUNXI_ST_ARB_LOST:
+			sunxi_i2c_finish_locked(d,EAGAIN);
+			wake=true;
+			goto out;
+		default:
+			sunxi_i2c_finish_locked(d,EIO);
+			wake=true;
+			goto out;
+	}
+	sunxi_write(d,SUNXI_I2C_CTL,next_ctl);
+	out:
+	spinlock_unlock(&d->state_lock);
+	if(wake)complete(&d->complete);
+	return handled;
 }
 
 static void sunxi_i2c_clock(struct sunxi_i2c_data*d){
@@ -150,7 +295,25 @@ static int sunxi_i2c_message(struct sunxi_i2c_data*d,i2c_msg*msg,bool last){
 	}
 }
 
-static int sunxi_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
+static int sunxi_i2c_validate(i2c_msg*msgs,int num){
+	if(!msgs||num<=0)return EINVAL;
+	for(int i=0;i<num;i++)
+		if(msgs[i].addr>0x7f||(msgs[i].len&&!msgs[i].buf))return EINVAL;
+	return 0;
+}
+
+static bool sunxi_i2c_irq_start(struct sunxi_i2c_data*d){
+	int r;
+	if(unlikely(!d->irq_claimed||!irq_is_ready()))return false;
+	if(!d->irq_armed){
+		if((r=irq_set_type(d->irq,d->irq_type))!=0)return false;
+		irq_enable(d->irq);
+		d->irq_armed=true;
+	}
+	return true;
+}
+
+static int sunxi_i2c_xfer_poll(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	struct sunxi_i2c_data*d;
 	int i,r;
 	if(!adapter||!(d=adapter->algo_data)||!msgs||num<=0||!done)return EINVAL;
@@ -160,6 +323,37 @@ static int sunxi_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 		(*done)++;
 	}
 	return 0;
+}
+
+static int sunxi_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
+	struct sunxi_i2c_data*d;
+	uintn_t flags;
+	unsigned timeout;
+	int r;
+	if(!adapter||!(d=adapter->algo_data)||!msgs||num<=0||!done)return EINVAL;
+	if((r=sunxi_i2c_validate(msgs,num))!=0)return r;
+	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()||
+	   !sunxi_i2c_irq_start(d))
+		return sunxi_i2c_xfer_poll(adapter,msgs,num,done);
+	*done=0;
+	completion_reinit(&d->complete);
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	d->msgs=msgs,d->num_msgs=num,d->current=0,d->completed=0;
+	d->result=0,d->active=true;
+	sunxi_write(d,SUNXI_I2C_SRST,0);
+	sunxi_i2c_start_current_locked(d);
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	timeout=adapter->timeout_ms?:1000;
+	r=wait_for_completion_timeout(&d->complete,timeout);
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	if(r&&d->active){
+		sunxi_i2c_finish_locked(d,r);
+		sunxi_write(d,SUNXI_I2C_SRST,0);
+	}else r=d->result;
+	*done=d->completed;
+	d->msgs=NULL,d->pos=0,d->num_msgs=0,d->current=0;
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	return r;
 }
 
 static uint32_t sunxi_i2c_functionality(i2c_adapter*adapter){
@@ -174,6 +368,8 @@ static const i2c_algorithm sunxi_i2c_algo={
 static int sunxi_i2c_probe(device*dev){
 	struct sunxi_i2c_data*d;
 	uint32_t rate=100000;
+	irq_type type;
+	unsigned irq;
 	int r;
 	if(!dev||!dev->data||!dev->res)return EINVAL;
 	d=dev->data;
@@ -189,6 +385,13 @@ static int sunxi_i2c_probe(device*dev){
 	sunxi_write(d,SUNXI_I2C_SRST,0);
 	sunxi_i2c_clock(d);
 	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)return r;
+	spinlock_init(&d->state_lock);
+	completion_init(&d->complete,"sun6i-i2c");
+	d->irq=IRQ_SPURIOUS;
+	sunxi_write(d,SUNXI_I2C_CTL,SUNXI_CTL_TWIEN|SUNXI_CTL_STP|SUNXI_CTL_IFLG);
+	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
+	if((r=irq_register(irq,sun6i_i2c_irq,d,"sun6i-i2c"))!=0)return r;
+	d->irq=irq,d->irq_type=type,d->irq_claimed=true;
 	memzero(&d->adapter,sizeof(d->adapter));
 	strlcpy(d->adapter.name,dev->id,sizeof(d->adapter.name));
 	d->adapter.nr=-1;
@@ -198,9 +401,17 @@ static int sunxi_i2c_probe(device*dev){
 	d->adapter.of_node=&dev->of;
 	d->adapter.retries=3;
 	d->adapter.timeout_ms=1000;
-	if((r=i2c_add_adapter(&d->adapter))!=0)return r;
-	dev_info(dev,"Allwinner sun6i I2C at 0x%"FMT_H64" (%u Hz)",
-		dev->res->real,d->bus_hz);
+	if((r=i2c_add_adapter(&d->adapter))!=0){
+		if(d->irq_claimed){
+			irq_unregister_handler(
+			d->irq,sun6i_i2c_irq,d
+			);
+		}
+		d->irq_claimed=false,d->irq=IRQ_SPURIOUS;
+		return r;
+	}
+	dev_info(dev,"Allwinner sun6i I2C at 0x%"FMT_H64" (%u Hz%s)",
+		dev->res->real,d->bus_hz,d->irq_claimed?", IRQ capable":"");
 	return 0;
 }
 
@@ -213,7 +424,7 @@ static driver sunxi_i2c_driver={
 		{"allwinner,sun6i-a31-i2c",NULL},
 		{NULL,NULL},
 	},
-	.features={.mmio=true,.translatable=true},
+	.features={.mmio=true,.translatable=true,.irq=true},
 };
 
 REGISTER_DRIVER(sunxi_i2c_driver);
