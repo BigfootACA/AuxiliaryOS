@@ -21,6 +21,7 @@
 #include<kernel/log.h>
 #include<kernel/mmio.h>
 #include<kernel/irq.h>
+#include<kernel/task.h>
 #include<kernel/spinlock.h>
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
@@ -74,6 +75,7 @@ static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
 
 struct ns16550_port{
 	uintn_t base;
+	device*dev;
 	size_t length;
 	uint32_t offset;
 	uint32_t shift;
@@ -89,6 +91,8 @@ struct ns16550_port{
 	serial_ring rx;
 	serial_ring tx;
 };
+
+static bool ns16550_irq_handler(unsigned irq,void*arg);
 
 static void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t value){
 	if(unlikely(!port))return;
@@ -133,9 +137,22 @@ static uint32_t ns16550_ier_update(
 
 static bool ns16550_irq_start(struct ns16550_port*port){
 	uintn_t flags;
+	irq_type type;
+	unsigned irq;
 	int r;
-	if(unlikely(!port->irq_claimed||!irq_is_ready()))return false;
+	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
+	if(!port->irq_claimed){
+		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||
+		   irq_register(irq,ns16550_irq_handler,port,"ns16550")!=0){
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
+		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
+		port->ier=(ns16550_read(port,NS16550_IER)&~NS16550_IER_THRI)|
+			NS16550_IER_RDI|NS16550_IER_RLSI;
+		ns16550_write(port,NS16550_IER,port->ier);
+	}
 	if(!port->irq_armed){
 		r=irq_set_type(port->irq,port->irq_type);
 		if(unlikely(r!=0)){
@@ -323,13 +340,12 @@ static int ns16550_getc(device*dev,bool nonblock,uint8_t*c){
 static int ns16550_probe(device*dev){
 	size_t last;
 	uint32_t lcr;
-	irq_type type;
-	unsigned irq;
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<1))RET(ERANGE);
 	port->base=dev->res->base,port->length=dev->res->length;
+	port->dev=dev;
 	if(unlikely(
 		dev->of.match->data!=&uart_jz4780&&
 		dev->of.match->data!=&uart_ns16550
@@ -350,17 +366,8 @@ static int ns16550_probe(device*dev){
 	spinlock_init(&port->tx_lock);
 	lcr=ns16550_read(port,NS16550_LCR);
 	if(unlikely(lcr&NS16550_LCR_DLAB))
-		ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
+		 ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
 	port->irq=IRQ_SPURIOUS;
-	if(of_irq_get(&dev->of,0,&irq,&type)==0&&
-	   irq_register(irq,ns16550_irq_handler,port,"ns16550")==0){
-		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
-		port->ier=ns16550_read(port,NS16550_IER);
-		port->ier=(port->ier&~NS16550_IER_THRI)|
-			NS16550_IER_RDI|NS16550_IER_RLSI;
-		ns16550_write(port,NS16550_IER,port->ier);
-		(void)ns16550_irq_start(port);
-	}
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_HN" with %d-bit mode%s",
