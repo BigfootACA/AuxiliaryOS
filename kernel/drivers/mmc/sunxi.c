@@ -165,7 +165,7 @@ static bool sunxi_mmc_irq(unsigned irq,void*arg){
 	if(!status&&!idstatus){spinlock_unlock(&d->lock);return false;}
 	if(status&SDXC_INTERRUPT_ERRORS)sunxi_mmc_finish_locked(d,ETIMEDOUT),done=true;
 	else if(r->data&&(status&SDXC_DATA_OVER)&&
-		(!(idstatus&SDXC_IDMA_NORMAL)||(idstatus&SDXC_IDMA_NORMAL)))
+		(!d->mapped||idstatus&SDXC_IDMA_NORMAL))
 		sunxi_mmc_finish_locked(d,0),done=true;
 	else if(!r->data&&(status&SDXC_COMMAND_DONE))
 		sunxi_mmc_finish_locked(d,0),done=true;
@@ -187,6 +187,9 @@ static int sunxi_mmc_request(mmc_host*host,mmc_request*r){
 	if(r->data){
 		if(!r->data->buf||r->data->blksz>4096||r->data->blocks>host->max_blk_count){
 			d->request=NULL;spinlock_unlock(&d->lock);RET(EINVAL);
+		}
+		if((uint64_t)r->data->blocks>SIZE_MAX/r->data->blksz){
+			d->request=NULL;spinlock_unlock(&d->lock);RET(EOVERFLOW);
 		}
 		d->data_len=r->data->blocks*r->data->blksz;
 		d->writing=(r->data->flags&MMC_DATA_WRITE)!=0;
