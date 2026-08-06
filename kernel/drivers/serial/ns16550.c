@@ -149,16 +149,18 @@ static bool ns16550_irq_start(struct ns16550_port*port){
 			return false;
 		}
 		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
+		r=irq_set_type(port->irq,port->irq_type);
+		if(unlikely(r!=0)){
+			irq_unregister_handler(port->irq,ns16550_irq_handler,port);
+			port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
 		port->ier=(ns16550_read(port,NS16550_IER)&~NS16550_IER_THRI)|
 			NS16550_IER_RDI|NS16550_IER_RLSI;
 		ns16550_write(port,NS16550_IER,port->ier);
 	}
 	if(!port->irq_armed){
-		r=irq_set_type(port->irq,port->irq_type);
-		if(unlikely(r!=0)){
-			spinlock_unlock_irqrestore(&port->control_lock,flags);
-			return false;
-		}
 		irq_enable(port->irq);
 		port->irq_armed=true;
 	}
