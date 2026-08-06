@@ -210,6 +210,18 @@ static int append_event(struct event_spec*events,size_t*count,const char*text){
 	return 0;
 }
 
+static bool event_supported(const char*name){
+	struct event_spec event;
+	size_t count=0;
+	int fd;
+	if(append_event(&event,&count,name)!=0||count!=1)return false;
+	/* A disabled event exercises PMU mapping without consuming a counter. */
+	fd=perf_event_open(&event.attr,0,-1,-1,0);
+	if(fd<0)return false;
+	close(fd);
+	return true;
+}
+
 static void print_list(const char*filter){
 	static const char*hardware[]={
 		"cpu-cycles", "instructions", "cache-references", "cache-misses",
@@ -227,11 +239,13 @@ static void print_list(const char*filter){
 	bool only_raw=filter&&!strcmp(filter,"raw");
 	if(!only_cache&&!only_raw){
 		puts("Hardware event names:");
-		for(size_t i=0;i<ARRAY_SIZE(hardware);i++)printf("  %-32s\n",hardware[i]);
+		for(size_t i=0;i<ARRAY_SIZE(hardware);i++)
+			if(event_supported(hardware[i]))printf("  %-32s\n",hardware[i]);
 	}
 	if(!only_hw&&!only_raw){
 		puts("Hardware cache event names:");
-		for(size_t i=0;i<ARRAY_SIZE(cache);i++)printf("  %-32s\n",cache[i]);
+		for(size_t i=0;i<ARRAY_SIZE(cache);i++)
+			if(event_supported(cache[i]))printf("  %-32s\n",cache[i]);
 	}
 	if(!only_hw&&!only_cache){
 		puts("Raw hardware event descriptor:");
