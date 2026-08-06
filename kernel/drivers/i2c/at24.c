@@ -13,6 +13,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
@@ -28,6 +29,7 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/at24.h>
+#include<kernel/eeprom.h>
 #include<platform.h>
 
 #define AT24_WRITE_TIMEOUT_MS 25
@@ -44,6 +46,8 @@ typedef struct at24_data{
 	i2c_client*client;
 	const at24_chip*chip;
 	mutex lock;
+	eeprom_device eeprom;
+	char eeprom_name[64];
 	bool readonly;
 }at24_data;
 
@@ -86,9 +90,34 @@ static const of_match at24_of_matches[]={
 
 static i2c_driver at24_driver;
 
+static int at24_read_raw(i2c_client*client,uint32_t offset,void*buf,size_t len);
+static int at24_write_raw(i2c_client*client,uint32_t offset,const void*buf,size_t len);
+
+static int at24_eeprom_read(eeprom_device*eeprom,uint32_t offset,
+	void*buf,size_t len){
+	at24_data*data=eeprom?eeprom->priv:NULL;
+	return data?at24_read_raw(data->client,offset,buf,len):ENODEV;
+}
+
+static int at24_eeprom_write(eeprom_device*eeprom,uint32_t offset,
+	const void*buf,size_t len){
+	at24_data*data=eeprom?eeprom->priv:NULL;
+	return data?at24_write_raw(data->client,offset,buf,len):ENODEV;
+}
+
+static const eeprom_ops at24_eeprom_ops={
+	.read=at24_eeprom_read,
+	.write=at24_eeprom_write,
+};
+
 static at24_data*at24_get(i2c_client*client){
 	if(unlikely(!client||client->driver!=&at24_driver||!client->data))return NULL;
 	return client->data;
+}
+
+static eeprom_device*at24_eeprom_get(i2c_client*client){
+	at24_data*data=at24_get(client);
+	return data?&data->eeprom:NULL;
 }
 
 static uint32_t at24_bank_size(const at24_data*data){
@@ -136,7 +165,7 @@ bool at24_is_readonly(i2c_client*client){
 	return !data||data->readonly;
 }
 
-int at24_read(i2c_client*client,uint32_t offset,void*buf,size_t len){
+static int at24_read_raw(i2c_client*client,uint32_t offset,void*buf,size_t len){
 	at24_data*data=at24_get(client);
 	uint8_t address[2]={0};
 	uint8_t*out=buf;
@@ -165,7 +194,7 @@ int at24_read(i2c_client*client,uint32_t offset,void*buf,size_t len){
 	return r;
 }
 
-int at24_write(i2c_client*client,uint32_t offset,const void*buf,size_t len){
+static int at24_write_raw(i2c_client*client,uint32_t offset,const void*buf,size_t len){
 	at24_data*data=at24_get(client);
 	const uint8_t*in=buf;
 	uint8_t packet[AT24_MAX_PAGE_SIZE+2];
@@ -195,11 +224,22 @@ int at24_write(i2c_client*client,uint32_t offset,const void*buf,size_t len){
 	return r;
 }
 
+int at24_read(i2c_client*client,uint32_t offset,void*buf,size_t len){
+	eeprom_device*eeprom=at24_eeprom_get(client);
+	return eeprom?eeprom_read(eeprom,offset,buf,len):ENODEV;
+}
+
+int at24_write(i2c_client*client,uint32_t offset,const void*buf,size_t len){
+	eeprom_device*eeprom=at24_eeprom_get(client);
+	return eeprom?eeprom_write(eeprom,offset,buf,len):ENODEV;
+}
+
 static int at24_probe(i2c_client*client,const i2c_device_id*id){
 	const at24_chip*chip=NULL;
 	at24_data*data;
 	fdt tree;
 	uint32_t banks;
+	int r;
 	if(unlikely(!client||client->data))RET(EINVAL);
 	if(client->of_match)chip=client->of_match->data;
 	else if(id)chip=(const at24_chip*)id->driver_data;
@@ -215,6 +255,20 @@ static int at24_probe(i2c_client*client,const i2c_device_id*id){
 	mutex_init(&data->lock,"at24");
 	tree=of_node_get_fdt(&client->of_node);
 	data->readonly=tree&&fdt_getprop(tree,client->of_node.node,"read-only",NULL);
+	snprintf(data->eeprom_name,sizeof(data->eeprom_name),"%s@%02x",
+		client->name,client->addr);
+	data->eeprom=(eeprom_device){
+		.name=data->eeprom_name,
+		.ops=&at24_eeprom_ops,
+		.priv=data,
+		.size=chip->size,
+		.write_size=chip->page_size,
+		.read_only=data->readonly,
+	};
+	if(unlikely((r=eeprom_register_device(&data->eeprom))!=0)){
+		free(data);
+		return r;
+	}
 	client->data=data;
 	log_info("%s at 0x%02x: %u bytes, %u-byte pages%s",client->name,
 		client->addr,chip->size,chip->page_size,data->readonly?", read-only":"");
@@ -225,6 +279,7 @@ static void at24_remove(i2c_client*client){
 	at24_data*data;
 	if(!client||(data=client->data)==NULL)return;
 	client->data=NULL;
+	eeprom_unregister_device(&data->eeprom);
 	free(data);
 }
 
