@@ -188,6 +188,10 @@ int cpus_probe_fdt(void){
 		str=fdt_stringlist_get(fdt_address,off,"device_type",0,&len);
 		if(!str||len<=0||strncmp(str,"cpu",len)!=0)continue;
 		if(!fdt_get_reg(fdt_address,off,0,&base,NULL))continue;
+		#if defined(__arm__)
+		/* ARM32's secondary entry is a holding loop until SMP is implemented. */
+		if((uintn_t)base!=cpu_get_number())continue;
+		#endif
 		if(!(c=cpus_alloc_cpu(base)))continue;
 		if(!(str=fdt_get_name(fdt_address,off,&len)))
 			str="unknown",len=strlen(str);
