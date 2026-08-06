@@ -62,6 +62,11 @@ extern int isatty(int fd);
 extern void sync(void);
 extern unsigned sleep(unsigned seconds);
 extern int usleep(unsigned usec);
+struct perf_event_attr;
+extern int perf_event_open(
+	const struct perf_event_attr*attr,pid_t pid,int cpu,
+	int group_fd,unsigned long flags
+);
 #endif
 #endif
 #if defined(HAVE_ssize_t)

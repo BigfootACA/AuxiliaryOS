@@ -71,6 +71,11 @@
 #define SYS_clone     220
 #define SYS_execve    221
 #define SYS_wait4     260
+#if WORD_SIZE==4
+#define SYS_perf_event_open 364
+#else
+#define SYS_perf_event_open 241
+#endif
 
 extern char**environ;
 
@@ -266,6 +271,17 @@ int ioctl(int fd,unsigned long action,...){
 	va_start(va,action);arg=va_arg(va,uintn_t);va_end(va);
 	return (int)sysret(syscall(SYS_ioctl,(uintn_t)(intn_t)fd,(uintn_t)action,arg));
 }
+
+int perf_event_open(
+	const struct perf_event_attr*attr,pid_t pid,int cpu,
+	int group_fd,unsigned long flags
+){
+	return (int)sysret(syscall(
+		SYS_perf_event_open,(uintn_t)attr,(uintn_t)pid,(uintn_t)cpu,
+		(uintn_t)group_fd,(uintn_t)flags
+	));
+}
+
 int tcgetattr(int fd,struct termios*t){ return ioctl(fd,TCGETS,t); }
 int tcsetattr(int fd,int action,const struct termios*t){
 	unsigned long cmd=action==TCSADRAIN?TCSETSW:(action==TCSAFLUSH?TCSETSF:TCSETS);
