@@ -90,6 +90,14 @@ static volatile bool armv7_cpu_ready[PAGE_SIZE/sizeof(cpu*)];
 static volatile uint64_t armv7_overflows;
 static perf_event *armv7_events[PAGE_SIZE/sizeof(cpu*)][ARMV7_PMU_CYCLE_INDEX+1];
 static uint32_t armv7_used[PAGE_SIZE/sizeof(cpu*)];
+static unsigned armv7_cpu_counters[PAGE_SIZE/sizeof(cpu*)];
+
+static unsigned armv7_current_counters(void){
+	cpu*c=cpu_get_current();
+	if(c&&c->index<ARRAYLEN(armv7_cpu_counters)&&armv7_cpu_counters[c->index])
+		return armv7_cpu_counters[c->index];
+	return armv7_counters;
+}
 
 static inline uint32_t armv7_read_pmcr(void){
 	uint32_t value;
@@ -133,6 +141,12 @@ static inline void armv7_write_type(unsigned index,uint32_t value){
 	__asm__ volatile("mcr p15, 0, %0, c9, c13, 1"::"r"(value):"memory");
 }
 
+static inline void armv7_write_cycle_filter(uint32_t value){
+	if(!armv7_has_filter)return;
+	value&=ARMV7_EXCLUDE_PL1|ARMV7_EXCLUDE_USER|ARMV7_INCLUDE_HYP;
+	__asm__ volatile("mcr p15, 0, %0, c14, c15, 7\nisb"::"r"(value):"memory");
+}
+
 static inline void armv7_enable_counter(unsigned index){
 	uint32_t mask=BIT(index);
 	__asm__ volatile("mcr p15, 0, %0, c9, c12, 1"::"r"(mask):"memory");
@@ -166,18 +180,30 @@ static inline void armv7_clear_overflow(unsigned index){
 }
 
 bool pmu_available(void){return armv7_present;}
-unsigned pmu_counter_count(void){return armv7_present?armv7_counters:0;}
+unsigned pmu_counter_count(void){return armv7_present?armv7_current_counters():0;}
 uint64_t pmu_cycle_read(void){return armv7_present?armv7_read_counter(ARMV7_PMU_CYCLE_INDEX):0;}
 
 void pmu_init_cpu(void){
-	unsigned i;
+	cpu*c;
+	uint32_t pmcr;
+	unsigned counters,i;
 	if(!armv7_present)return;
-	for(i=0;i<=ARMV7_PMU_CYCLE_INDEX;i++){
+	c=cpu_get_current();
+	pmcr=armv7_read_pmcr();
+	counters=(pmcr>>ARMV7_PMCR_N_SHIFT)&ARMV7_PMCR_N_MASK;
+	if(counters>ARMV7_PMU_MAX_GENERAL)counters=ARMV7_PMU_MAX_GENERAL;
+	if(c&&c->index<ARRAYLEN(armv7_cpu_counters))
+		armv7_cpu_counters[c->index]=counters;
+	for(i=0;i<counters;i++){
 		armv7_disable_counter(i);
 		armv7_disable_irq_counter(i);
 		armv7_clear_overflow(i);
 	}
+	armv7_disable_counter(ARMV7_PMU_CYCLE_INDEX);
+	armv7_disable_irq_counter(ARMV7_PMU_CYCLE_INDEX);
+	armv7_clear_overflow(ARMV7_PMU_CYCLE_INDEX);
 	armv7_write_pmcr(ARMV7_PMCR_P|ARMV7_PMCR_C);
+	armv7_write_cycle_filter(0);
 	armv7_write_pmcr(ARMV7_PMCR_E);
 	armv7_enable_counter(ARMV7_PMU_CYCLE_INDEX);
 	for(i=0;i<armv7_irq_count;i++)if(armv7_irqs[i].registered)
@@ -203,6 +229,10 @@ static int armv7_init_all_cpus(void){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		if(c->todo)return EBUSY;
+	}
+	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		c=cpus_virt_map[i];
+		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		c->todo=armv7_init_cpu_work;
 	}
 	armv7_init_cpu_work(current);
@@ -212,7 +242,13 @@ static int armv7_init_all_cpus(void){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
 		while(!armv7_cpu_ready[i]){
-			if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+			if(timer_read_milliseconds()>=deadline){
+				for(unsigned j=0;j<ARRAYLEN(cpus_virt_map);j++){
+					c=cpus_virt_map[j];
+					if(c&&c->todo==armv7_init_cpu_work)c->todo=NULL;
+				}
+				return ETIMEDOUT;
+			}
 			cpu_relax();
 		}
 	}
@@ -253,17 +289,37 @@ static uint32_t armv7_cache_event(unsigned cache,unsigned op,unsigned result){
 		result>=PERF_COUNT_HW_CACHE_RESULT_MAX)return 0;
 	switch(cache){
 		case PERF_COUNT_HW_CACHE_L1D:
-			if(op==PERF_COUNT_HW_CACHE_OP_PREFETCH)return 0;
+			if(op==PERF_COUNT_HW_CACHE_OP_PREFETCH){
+				if(armv7_model!=ARMV7_PMU_A5)return 0;
+				return result?0xc3:0xc2;
+			}
+			if(armv7_model==ARMV7_PMU_A12){
+				if(result)return ARMV7_EVENT_L1D_MISS;
+				return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x41:0x40;
+			}
+			if(armv7_model==ARMV7_PMU_A15){
+				if(result)return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x43:0x42;
+				return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x41:0x40;
+			}
 			return result?ARMV7_EVENT_L1D_MISS:ARMV7_EVENT_L1D_ACCESS;
 		case PERF_COUNT_HW_CACHE_L1I:
+			if(op==PERF_COUNT_HW_CACHE_OP_PREFETCH){
+				if(armv7_model!=ARMV7_PMU_A5)return 0;
+				return result?0xc3:0xc2;
+			}
 			if(op!=PERF_COUNT_HW_CACHE_OP_READ)return 0;
 			if(result)return ARMV7_EVENT_L1I_MISS;
+			if(armv7_model==ARMV7_PMU_A9)return 0;
 			return armv7_model==ARMV7_PMU_A8?0x50:ARMV7_EVENT_L1I_ACCESS;
 		case PERF_COUNT_HW_CACHE_LL:
 			if(op==PERF_COUNT_HW_CACHE_OP_PREFETCH)return 0;
 			if(armv7_model==ARMV7_PMU_A8)return result?0x44:0x43;
-			if(armv7_model==ARMV7_PMU_A12||armv7_model==ARMV7_PMU_A15||
-				armv7_model==ARMV7_PMU_A17){
+			if(armv7_model==ARMV7_PMU_A9||armv7_model==ARMV7_PMU_A5)return 0;
+			if(armv7_model==ARMV7_PMU_A12){
+				if(result)return ARMV7_EVENT_L2_MISS;
+				return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x51:0x50;
+			}
+			if(armv7_model==ARMV7_PMU_A15||armv7_model==ARMV7_PMU_A17){
 				if(result)return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x53:0x52;
 				return op==PERF_COUNT_HW_CACHE_OP_WRITE?0x51:0x50;
 			}
@@ -282,6 +338,7 @@ static uint32_t armv7_cache_event(unsigned cache,unsigned op,unsigned result){
 static int armv7_event_init(perf_event*event){
 	uint64_t config=event->attr.config;
 	uint32_t mapped;
+	event->hw_flags=0;
 	if(event->attr.flags&PERF_ATTR_EXCLUDE_IDLE)RET(EOPNOTSUPP);
 	if(event->attr.type==PERF_TYPE_RAW){
 		if(config>ARMV7_EVENT_MASK)RET(EINVAL);
@@ -289,6 +346,8 @@ static int armv7_event_init(perf_event*event){
 	}else if(event->attr.type==PERF_TYPE_HARDWARE){
 		if(config>=PERF_COUNT_HW_MAX||!(mapped=armv7_hw_event((unsigned)config)))
 			RET(EOPNOTSUPP);
+		if(config==PERF_COUNT_HW_CPU_CYCLES)
+			event->hw_flags|=PERF_EVENT_HW_CYCLE;
 	}else if(event->attr.type==PERF_TYPE_HW_CACHE){
 		mapped=armv7_cache_event((unsigned)(config&0xff),
 			(unsigned)((config>>8)&0xff),(unsigned)((config>>16)&0xff));
@@ -322,15 +381,20 @@ static uint64_t armv7_event_read(perf_event*event){
 static int armv7_event_add(perf_event*event,unsigned flags){
 	cpu*c=cpu_get_current();
 	uintn_t irq_flags;
-	unsigned i;
+	unsigned i,counters=armv7_current_counters();
 	(void)flags;
 	if(!c||c->index>=ARRAYLEN(armv7_events))RET(ENODEV);
 	irq_flags=spinlock_lock_irqsave(&armv7_perf.lock);
-	if((event->config&ARMV7_EVENT_MASK)==ARMV7_EVENT_CPU_CYCLES&&
-		!(armv7_used[c->index]&ARMV7_CYCLE_MASK))i=ARMV7_PMU_CYCLE_INDEX;
+	if(event->hw_flags&PERF_EVENT_HW_CYCLE){
+		if(armv7_used[c->index]&ARMV7_CYCLE_MASK){
+			spinlock_unlock_irqrestore(&armv7_perf.lock,irq_flags);
+			RET(EBUSY);
+		}
+		i=ARMV7_PMU_CYCLE_INDEX;
+	}
 	else{
-		for(i=0;i<armv7_counters;i++)if(!(armv7_used[c->index]&BIT(i)))break;
-		if(i==armv7_counters){
+		for(i=0;i<counters;i++)if(!(armv7_used[c->index]&BIT(i)))break;
+		if(i==counters){
 			spinlock_unlock_irqrestore(&armv7_perf.lock,irq_flags);
 			RET(EBUSY);
 		}
@@ -339,6 +403,9 @@ static int armv7_event_add(perf_event*event,unsigned flags){
 	armv7_events[c->index][i]=event;
 	event->index=(int)i;
 	event->cpu=c->index;
+	armv7_disable_counter(i);
+	armv7_disable_irq_counter(i);
+	armv7_clear_overflow(i);
 	armv7_write_type(i,(uint32_t)event->config);
 	armv7_write_counter(i,0);
 	event->last_count=0;
@@ -357,13 +424,17 @@ static void armv7_event_del(perf_event*event,unsigned flags){
 	armv7_clear_overflow((unsigned)event->index);
 	armv7_events[c->index][event->index]=NULL;
 	armv7_used[c->index]&=~BIT((unsigned)event->index);
+	if(event->index==ARMV7_PMU_CYCLE_INDEX)
+		armv7_enable_counter(ARMV7_PMU_CYCLE_INDEX);
 	spinlock_unlock_irqrestore(&armv7_perf.lock,irq_flags);
 }
 
 static void armv7_event_start(perf_event*event,unsigned flags){
 	uintn_t irq_flags=spinlock_lock_irqsave(&armv7_perf.lock);
 	(void)flags;
-	armv7_write_type((unsigned)event->index,(uint32_t)event->config);
+	if(event->index==ARMV7_PMU_CYCLE_INDEX)
+		armv7_write_cycle_filter((uint32_t)event->config);
+	else armv7_write_type((unsigned)event->index,(uint32_t)event->config);
 	if(event->period){
 		uint32_t preload=0-(uint32_t)event->period;
 		armv7_write_counter((unsigned)event->index,preload);
@@ -399,7 +470,7 @@ static bool armv7_perf_handle_irq(perf_pmu*pmu){
 	unsigned i,pending_count=0;
 	(void)pmu;
 	if(!status)return false;
-	armv7_overflows++;
+	__atomic_add_fetch(&armv7_overflows,1,__ATOMIC_RELAXED);
 	if(!c||c->index>=ARRAYLEN(armv7_events))return true;
 	spinlock_lock(&armv7_perf.lock);
 	for(i=0;i<=ARMV7_PMU_CYCLE_INDEX;i++){
@@ -435,12 +506,26 @@ static const perf_pmu_ops armv7_perf_ops={
 };
 
 int pmu_selftest(void){
+	struct perf_event_attr attr={
+		.type=PERF_TYPE_HARDWARE,
+		.size=sizeof(attr),
+		.config=PERF_COUNT_HW_CPU_CYCLES,
+		.flags=PERF_ATTR_DISABLED,
+	};
+	perf_event event;
 	uint64_t before,after;
+	int r;
 	if(!armv7_present)RET(ENODEV);
-	before=pmu_cycle_read();
+	if((r=perf_event_init(&event,&attr,&armv7_perf))!=0)return r;
+	if((r=perf_event_add(&event,0))!=0)return r;
+	if((r=perf_event_start(&event,0))!=0)goto delete;
+	before=perf_event_read(&event);
 	for(unsigned i=0;i<1000;i++)__asm__ volatile("nop");
-	after=pmu_cycle_read();
-	return (uint32_t)(after-before)>0?0:EIO;
+	after=perf_event_read(&event);
+	r=after>before?0:EIO;
+	perf_event_stop(&event,0);
+	delete:perf_event_del(&event,0);
+	return r;
 }
 
 static int armv7_irq_affinity(device*dev,unsigned index,unsigned irq){
@@ -519,6 +604,7 @@ static int armv7_probe(device*dev){
 	armv7_present=true;
 	memzero(armv7_events,sizeof(armv7_events));
 	memzero(armv7_used,sizeof(armv7_used));
+	memzero(armv7_cpu_counters,sizeof(armv7_cpu_counters));
 	memzero(armv7_irqs,sizeof(armv7_irqs));
 	memzero(&armv7_perf,sizeof(armv7_perf));
 	strncpy(armv7_perf.name,armv7_model_name(armv7_model),sizeof(armv7_perf.name)-1);
@@ -559,6 +645,7 @@ static driver armv7_driver={
 	.id="armv7-pmu",
 	.name="ARMv7 Performance Monitor Unit",
 	.type=DRIVER_GENERIC,
+	.features={.irq=true},
 	.probe=armv7_probe,
 	.of=armv7_of_match,
 };
