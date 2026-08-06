@@ -27,6 +27,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/wait.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
 #include<linux/gpio.h>
@@ -134,6 +135,8 @@ extern char**environ;
 #define CLOCK_BOOTTIME  7
 
 #define SIGUSR1 10
+#define SIGKILL 9
+#define SIGSTOP 19
 #define SIGSEGV 11
 #define SIGUSR2 12
 #define SIGTERM 15
@@ -1843,6 +1846,31 @@ static void test_signal_basic(void){
 	memset(&act,0,sizeof(act));
 	act.handler=SIG_DFL;
 	sigaction_raw(SIGUSR1,&act,NULL);
+}
+
+static void test_signal_kill_stopped(void){
+	int status=0;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid==0){
+		pid=syscall(SYS_GETPID);
+		syscall(SYS_KILL,(uintn_t)pid,SIGSTOP,0,0,0,0);
+		syscall(SYS_EXIT,99);
+	}
+	check(pid>0,"fork a child for stopped-task signal handling");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,WUNTRACED,0,0,0);
+	check(n==pid&&WIFSTOPPED(status),"wait reports the stopped child");
+	check(
+		syscall(SYS_KILL,(uintn_t)pid,SIGKILL,0,0,0,0)==0,
+		"SIGKILL reaches a stopped child"
+	);
+	status=0;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(
+		n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,
+		"SIGKILL wakes and terminates a stopped child"
+	);
 }
 
 /*
@@ -6525,6 +6553,10 @@ int main(int argc,char**argv){
 	}
 	if(argc==2&&!strcmp(argv[1],"--pending-exec-probe"))
 		return signal_pending_exec_probe();
+	if(argc==2&&!strcmp(argv[1],"--signal-stopped-probe")){
+		test_signal_kill_stopped();
+		return failed==0?0:1;
+	}
 	if(argc==2&&!strcmp(argv[1],"--fork-stress"))
 		return run_fork_stress();
 	printf("ktest: userspace is running\n");
@@ -6618,6 +6650,7 @@ int main(int argc,char**argv){
 	test_toolbox_help_operands();
 	test_fd_fork();
 	test_signal_basic();
+	test_signal_kill_stopped();
 	test_signal_registers();
 	test_signal_mask();
 	test_signal_exec();
