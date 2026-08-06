@@ -186,6 +186,10 @@ static bool vmmio_irq(unsigned irq,void*arg){
 	if((status&VIRTIO_MMIO_INT_VRING)&&vm->vdev.queues)
 		handled=virtio_queue_interrupt(vm->vdev.queues);
 	if(status&VIRTIO_MMIO_INT_CONFIG)handled=true;
+	/* A queue interrupt can arrive as soon as the transport is enabled,
+	 * before the child driver has installed its queue callback. Claim the
+	 * transport status so a shared IRQ is not masked as spurious. */
+	if(status&VIRTIO_MMIO_INT_VRING)handled=true;
 	return handled;
 }
 
@@ -215,10 +219,10 @@ static int vmmio_probe(device*dev){
 	if(unlikely((r=irq_register(vm->irq,vmmio_irq,vm,"virtio-mmio"))!=0))return r;
 	vm->irq_claimed=true;
 	if(unlikely((r=irq_set_type(vm->irq,type))!=0))goto fail_irq;
+	irq_enable(vm->irq);
 	dev_debug(dev,"virtio-mmio: registering device %u version %u features 0x%"FMT_H64,
 		vm->vdev.device_id,vmmio_read(vm,VIRTIO_MMIO_VERSION),vmmio_get_features(&vm->vdev));
 	if(unlikely((r=virtio_register_device(&vm->vdev))!=0))goto fail_irq;
-	irq_enable(vm->irq);
 	dev_info(dev,"VirtIO MMIO device %u vendor 0x%08x at 0x%"FMT_HN,
 		vm->vdev.device_id,vm->vdev.vendor_id,(uintn_t)vm->base);
 	return 0;

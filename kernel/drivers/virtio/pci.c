@@ -272,13 +272,13 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if(count!=1){r=count?:ENOSPC;goto disable;}
 	vp->irq=pci_irq_vector(pdev,0);
 	if((r=irq_register(vp->irq,vp_interrupt,vp,"virtio-pci"))!=0)goto vectors;
+	irq_enable(vp->irq);
 	vp->vdev.ops=&vp_ops;
 	vp->vdev.device_id=type;
 	vp->vdev.vendor_id=pdev->subsystem_vendor?:pdev->vendor;
 	vp->vdev.priv=vp;
 	pci_set_drvdata(pdev,vp);
 	if((r=virtio_register_device(&vp->vdev))!=0)goto irq;
-	irq_enable(vp->irq);
 	return 0;
 irq:
 	pci_set_drvdata(pdev,NULL);
