@@ -171,30 +171,33 @@ static void ns16550_rx_service(struct ns16550_port*port){
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 }
 
-static bool ns16550_tx_service(struct ns16550_port*port){
-	uint16_t value;
-	bool sent=false;
-	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
-	while((ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)&&
-	      serial_ring_get(&port->tx,&value)){
-		ns16550_write(port,NS16550_THR,value);
-		sent=true;
-	}
-	spinlock_unlock_irqrestore(&port->tx_lock,flags);
-	return sent;
-}
-
 static void ns16550_tx_irq(struct ns16550_port*port,bool enable){
 	ns16550_ier_update(
 		port,enable?NS16550_IER_THRI:0,enable?0:NS16550_IER_THRI
 	);
 }
 
-static void ns16550_tx_stop_if_empty(struct ns16550_port*port){
-	if(!serial_ring_empty(&port->tx))return;
-	ns16550_tx_irq(port,false);
-	/* Close the empty-observation/enqueue race with the task producer. */
-	if(!serial_ring_empty(&port->tx))ns16550_tx_irq(port,true);
+static bool ns16550_tx_drain_locked(struct ns16550_port*port){
+	uint16_t value;
+	while((ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)&&
+	      serial_ring_get(&port->tx,&value))
+		ns16550_write(port,NS16550_THR,value);
+	return !serial_ring_empty(&port->tx);
+}
+
+static void ns16550_tx_service(struct ns16550_port*port){
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	ns16550_tx_irq(port,ns16550_tx_drain_locked(port));
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+}
+
+static bool ns16550_tx_start(struct ns16550_port*port,uint8_t c){
+	bool queued;
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	queued=serial_ring_put(&port->tx,c);
+	if(queued)ns16550_tx_irq(port,ns16550_tx_drain_locked(port));
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return queued;
 }
 
 static void ns16550_tx_poll(struct ns16550_port*port,uint8_t c){
@@ -233,8 +236,7 @@ static bool ns16550_irq_handler(unsigned irq,void*arg){
 				ns16550_rx_service(port);
 				break;
 			case NS16550_IIR_THRI:
-				(void)ns16550_tx_service(port);
-				ns16550_tx_stop_if_empty(port);
+				ns16550_tx_service(port);
 				break;
 			case NS16550_IIR_MSI:
 				(void)ns16550_read(port,NS16550_MSR);
@@ -280,8 +282,7 @@ static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))ERET(EINVAL);
 	if(ns16550_irq_can_run(port)){
 		if(unlikely((r=ns16550_tx_wait(dev,nonblock))!=0))return -r;
-		if(unlikely(!serial_ring_put(&port->tx,c)))ERET(EAGAIN);
-		ns16550_tx_irq(port,true);
+		if(unlikely(!ns16550_tx_start(port,c)))ERET(EAGAIN);
 	}else{
 		if(unlikely(nonblock&&
 		   !(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)))ERET(EAGAIN);
