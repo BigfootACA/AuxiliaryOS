@@ -1,9 +1,15 @@
 include $(TOPDIR)/kernel/drivers/base/Makefile
+include $(TOPDIR)/kernel/drivers/dma/Makefile
 include $(TOPDIR)/kernel/drivers/bus/Makefile
 include $(TOPDIR)/kernel/drivers/cpu/Makefile
 include $(TOPDIR)/kernel/drivers/clock/Makefile
 include $(TOPDIR)/kernel/drivers/regulator/Makefile
 include $(TOPDIR)/kernel/drivers/pinctrl/Makefile
+include $(TOPDIR)/kernel/drivers/pwm/Makefile
+include $(TOPDIR)/kernel/drivers/watchdog/Makefile
+include $(TOPDIR)/kernel/drivers/eeprom/Makefile
+include $(TOPDIR)/kernel/drivers/mmc/Makefile
+include $(TOPDIR)/kernel/drivers/mailbox/Makefile
 include $(TOPDIR)/kernel/drivers/gpio/Makefile
 include $(TOPDIR)/kernel/drivers/i2c/Makefile
 include $(TOPDIR)/kernel/drivers/spi/Makefile
