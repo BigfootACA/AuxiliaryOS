@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_WATCHDOG_H
+#define _KERNEL_WATCHDOG_H
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<errno.h>
+#include<limits.h>
+#include<list.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
+
+typedef struct device device;
+typedef struct watchdog_device watchdog_device;
+typedef struct watchdog_ops watchdog_ops;
+
+#define WDOG_ACTIVE BIT(0)
+#define WDOG_NO_WAY_OUT BIT(1)
+
+struct watchdog_ops{
+	int(*start)(watchdog_device*wd);
+	int(*stop)(watchdog_device*wd);
+	int(*ping)(watchdog_device*wd);
+	int(*set_timeout)(watchdog_device*wd,uint32_t seconds);
+	int(*get_timeleft)(watchdog_device*wd,uint32_t*seconds);
+};
+struct watchdog_device{
+	const char*name;
+	device*dev;
+	const watchdog_ops*ops;
+	uint32_t timeout;
+	uint32_t min_timeout;
+	uint32_t max_timeout;
+	uint32_t options;
+	mutex lock;
+	watchdog_device*next;
+	bool registered;
+	bool running;
+};
+
+int watchdog_register(watchdog_device*wd);
+int watchdog_unregister(watchdog_device*wd);
+watchdog_device*watchdog_get(const char*name);
+int watchdog_start(watchdog_device*wd);
+int watchdog_stop(watchdog_device*wd);
+int watchdog_ping(watchdog_device*wd);
+int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds);
+int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds);
+
+#endif
