@@ -78,7 +78,7 @@ static int perf_attr_validate(const struct perf_event_attr *attr){
 	if(unlikely(!attr))RET(EINVAL);
 	if(unlikely(attr->type>=PERF_TYPE_MAX))RET(EINVAL);
 	if(unlikely(attr->size&&(
-		attr->size<24||attr->size>sizeof(*attr))))RET(EINVAL);
+		attr->size<PERF_ATTR_SIZE_VER0||attr->size>sizeof(*attr))))RET(EINVAL);
 	if(unlikely(attr->type!=PERF_TYPE_HARDWARE&&
 		attr->type!=PERF_TYPE_HW_CACHE&&attr->type!=PERF_TYPE_RAW))
 		RET(EOPNOTSUPP);
@@ -189,24 +189,79 @@ bool perf_pmu_handle_irq(perf_pmu *pmu){
 		pmu->ops->handle_irq(pmu):false;
 }
 
+struct perf_test_state {
+	bool used;
+	uint64_t value;
+};
+
+static int perf_test_event_init(perf_event*event){
+	return event->attr.type==PERF_TYPE_RAW?0:EOPNOTSUPP;
+}
+
+static int perf_test_add(perf_event*event,unsigned flags){
+	struct perf_test_state*state=event->pmu->private;
+	(void)flags;
+	if(state->used)return EBUSY;
+	state->used=true;
+	event->index=0;
+	return 0;
+}
+
+static void perf_test_del(perf_event*event,unsigned flags){
+	struct perf_test_state*state=event->pmu->private;
+	(void)flags;
+	state->used=false;
+}
+
+static uint64_t perf_test_read(perf_event*event){
+	struct perf_test_state*state=event->pmu->private;
+	return ++state->value;
+}
+
+static void perf_test_reset(perf_event*event){
+	struct perf_test_state*state=event->pmu->private;
+	state->value=0;
+}
+
+static const perf_pmu_ops perf_test_ops={
+	.event_init=perf_test_event_init,
+	.add=perf_test_add,
+	.del=perf_test_del,
+	.read=perf_test_read,
+	.reset=perf_test_reset,
+};
+
 int perf_selftest(void){
 	struct perf_event_attr attr={
-		.type=PERF_TYPE_HARDWARE,
+		.type=PERF_TYPE_RAW,
 		.size=sizeof(attr),
-		.config=PERF_COUNT_HW_CPU_CYCLES,
+		.config=0x11,
 		.flags=PERF_ATTR_DISABLED,
 	};
-	perf_event event;
-	perf_pmu *pmu=perf_pmu_default();
+	struct perf_test_state state={0};
+	perf_pmu pmu={
+		.name="perf-selftest",
+		.counter_count=1,
+		.ops=&perf_test_ops,
+		.private=&state,
+	};
+	perf_event event,other;
 	uint64_t before,after;
 	int r;
-	if(!pmu)return ENODEV;
-	if((r=perf_event_init(&event,&attr,pmu))!=0)return r;
-	if((r=perf_event_add(&event,0))!=0)return r;
-	if((r=perf_event_start(&event,0))!=0){perf_event_del(&event,0);return r;}
+	if((r=perf_pmu_register(&pmu))!=0)return r;
+	if((r=perf_event_init(&event,&attr,&pmu))!=0)goto unregister;
+	if((r=perf_event_init(&other,&attr,&pmu))!=0)goto unregister;
+	if((r=perf_event_add(&event,0))!=0)goto unregister;
+	if(perf_event_add(&other,0)!=EBUSY){r=EIO;goto delete;}
+	if((r=perf_event_start(&event,0))!=0)goto delete;
 	before=perf_event_read(&event);
-	for(volatile unsigned i=0;i<1000;i++){}
 	after=perf_event_read(&event);
-	perf_event_del(&event,0);
-	return after>=before?0:EIO;
+	if(after<=before){r=EIO;goto delete;}
+	if((r=perf_event_reset(&event))!=0)goto delete;
+	if(perf_event_read(&event)!=1){r=EIO;goto delete;}
+	r=0;
+	delete:perf_event_del(&event,0);
+	unregister:
+	perf_pmu_unregister(&pmu);
+	return r;
 }

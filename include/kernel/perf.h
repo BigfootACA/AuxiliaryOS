@@ -77,12 +77,19 @@ struct perf_event_attr {
 	uint64_t sample_type;
 	uint64_t read_format;
 	uint64_t flags;
-	uint32_t wakeup_events;
-	uint32_t wakeup_watermark;
+	union {
+		uint32_t wakeup_events;
+		uint32_t wakeup_watermark;
+	};
 	uint32_t bp_type;
-	uint32_t reserved0;
-	uint64_t bp_addr;
-	uint64_t bp_len;
+	union {
+		uint64_t bp_addr;
+		uint64_t config1;
+	};
+	union {
+		uint64_t bp_len;
+		uint64_t config2;
+	};
 	uint64_t branch_sample_type;
 	uint64_t sample_regs_user;
 	uint32_t sample_stack_user;
@@ -94,9 +101,20 @@ struct perf_event_attr {
 	uint32_t aux_sample_size;
 	uint32_t aux_action;
 	uint64_t sig_data;
-	uint64_t config2;
 	uint64_t config3;
 };
+
+#define PERF_ATTR_SIZE_VER0 64
+#define PERF_ATTR_SIZE_VER1 72
+#define PERF_ATTR_SIZE_VER2 80
+#define PERF_ATTR_SIZE_VER3 96
+#define PERF_ATTR_SIZE_VER4 104
+#define PERF_ATTR_SIZE_VER5 112
+#define PERF_ATTR_SIZE_VER6 120
+#define PERF_ATTR_SIZE_VER7 128
+#define PERF_ATTR_SIZE_VER8 136
+static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,
+	"perf_event_attr ABI size mismatch");
 
 /* Attribute flags used by the core and the ARM PMU drivers. */
 #define PERF_ATTR_DISABLED       (1ULL << 0)
