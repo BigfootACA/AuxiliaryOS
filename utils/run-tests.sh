@@ -31,6 +31,11 @@ set -u
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR" || exit 1
+BUILD_DIR="${O:-$TOPDIR}"
+case "$BUILD_DIR" in
+	/*);;
+	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
 
 QUIET=0
 KEEP=0
@@ -117,13 +122,13 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	[ "$initrd" = yes ]&&extra="-initrd $TOPDIR/initramfs.cpio"
+	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/initramfs.cpio"
 	if [ "$storage" = ext ];then
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
 	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
-		-dtb "$dtb" -kernel "$TOPDIR/kernel.kern" $extra \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
 		FAILURES=$((FAILURES+1))
@@ -252,8 +257,8 @@ run_uefi_case(){
 		return
 	fi
 	mkdir -p "$esp/EFI/BOOT"
-	cp "$TOPDIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
-	cp "$TOPDIR/initramfs.cpio" "$esp/initramfs.cpio"
+	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
+	cp "$BUILD_DIR/initramfs.cpio" "$esp/initramfs.cpio"
 	echo "$args" > "$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
 	# The firmware boots without a device tree, so ship the machine's own.
@@ -317,7 +322,7 @@ fi
 
 # the archive has to be a real newc cpio, not just something we produced
 TESTS=$((TESTS+1))
-if cpio -itv <"$TOPDIR/initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
+if cpio -itv <"$BUILD_DIR/initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
 	say "  ok   initramfs is a readable cpio archive"
 else
 	echo "FAIL: initramfs is not a readable cpio archive"
@@ -326,7 +331,7 @@ fi
 
 # kinit has to be a static executable, the kernel rejects an interpreter
 TESTS=$((TESTS+1))
-if aarch64-linux-gnu-readelf -l "$TOPDIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
+if aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
 	echo "FAIL: kinit.elf is dynamically linked"
 	FAILURES=$((FAILURES+1))
 else
@@ -440,7 +445,7 @@ expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
 expect_count "serial" "$LOGDIR/all-smp1.log" 1 \
-	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU 0 to scheduler[[:space:]]*$' \
+	'^\[[[:space:]0-9.]+\][[:space:]]+VERB: switching CPU 0 to scheduler[[:space:]]*$' \
 	"scheduler handoff logging is emitted exactly once"
 expect_count "logger" "$LOGDIR/all-smp1.log" 1 \
 	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
