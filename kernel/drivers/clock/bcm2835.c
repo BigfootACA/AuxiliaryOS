@@ -18,6 +18,8 @@
 #include<kernel/fdt.h>
 #include<kernel/of.h>
 #include<kernel/log.h>
+#include<kernel/mmio.h>
+#include<kernel/spinlock.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
@@ -30,11 +32,62 @@ struct bcm_clock_variant{
 	bool aux;
 };
 
+struct bcm_clock_data;
+
+struct bcm_aux_clock{
+	clk_hw hw;
+	struct bcm_clock_data*data;
+	unsigned id;
+};
+
 struct bcm_clock_data{
 	clk_fixed_rate fixed[BCM_CLOCK_COUNT];
 	clk_hw*hws[BCM_CLOCK_COUNT];
+	struct bcm_aux_clock aux_clocks[3];
+	clk*parent;
+	uintn_t base;
+	spinlock lock;
 	char names[BCM_CLOCK_COUNT][32];
 	clk_provider provider;
+};
+
+#define BCM2835_AUXENB 0x04
+
+static uint64_t bcm_aux_recalc_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)hw;
+	return parent_rate?:250000000;
+}
+
+static int bcm_aux_enable(clk_hw*hw){
+	struct bcm_aux_clock*c=hw?hw->private:NULL;
+	uint32_t value;
+	if(!c||!c->data)return EINVAL;
+	spinlock_lock(&c->data->lock);
+	value=mmio_read32((void*)(c->data->base+BCM2835_AUXENB));
+	mmio_write32((void*)(c->data->base+BCM2835_AUXENB),value|BIT(c->id));
+	spinlock_unlock(&c->data->lock);
+	return 0;
+}
+
+static void bcm_aux_disable(clk_hw*hw){
+	struct bcm_aux_clock*c=hw?hw->private:NULL;
+	uint32_t value;
+	if(!c||!c->data)return;
+	spinlock_lock(&c->data->lock);
+	value=mmio_read32((void*)(c->data->base+BCM2835_AUXENB));
+	mmio_write32((void*)(c->data->base+BCM2835_AUXENB),value&~BIT(c->id));
+	spinlock_unlock(&c->data->lock);
+}
+
+static int bcm_aux_is_enabled(clk_hw*hw){
+	struct bcm_aux_clock*c=hw?hw->private:NULL;
+	if(!c||!c->data)return EINVAL;
+	return !!(mmio_read32((void*)(c->data->base+BCM2835_AUXENB))&BIT(c->id));
+}
+
+static const clk_ops bcm_aux_ops={
+	.enable=bcm_aux_enable,.disable=bcm_aux_disable,
+	.is_enabled=bcm_aux_is_enabled,.recalc_rate=bcm_aux_recalc_rate,
 };
 
 static const struct bcm_clock_variant bcm_cprman={BCM_CLOCK_COUNT,false};
@@ -62,11 +115,29 @@ static int bcm_clock_probe(device*dev){
 	unsigned i;
 	if(unlikely(!dev||!(d=dev->data)||!dev->of.match||
 	   !(variant=dev->of.match->data)))RET(EINVAL);
+	spinlock_init(&d->lock);
+	if(variant->aux){
+		if(!dev->res||dev->res->length<BCM2835_AUXENB+sizeof(uint32_t))
+			RET(ERANGE);
+		d->base=dev->res->base;
+		d->parent=clk_get(dev,NULL);
+		if(!d->parent)return errno?:EPROBE_DEFER;
+	}
 	for(i=0;i<variant->count;i++){
 		snprintf(d->names[i],sizeof(d->names[i]),"%s-%u",dev->id,i);
-		d->hws[i]=clk_fixed_rate_init(
-			&d->fixed[i],d->names[i],bcm_clock_rate(variant,i)
-		);
+		if(variant->aux){
+			d->aux_clocks[i]=(struct bcm_aux_clock){
+				.data=d,.id=i,
+				.hw={.name=d->names[i],.ops=&bcm_aux_ops,
+					.parents=&d->parent->hw,.num_parents=1,
+					.private=&d->aux_clocks[i]},
+			};
+			d->hws[i]=&d->aux_clocks[i].hw;
+		}else{
+			d->hws[i]=clk_fixed_rate_init(
+				&d->fixed[i],d->names[i],bcm_clock_rate(variant,i)
+			);
+		}
 		if(!d->hws[i])return errno?:ENOMEM;
 		if(clk_hw_register(d->hws[i]))return errno?:EIO;
 	}
