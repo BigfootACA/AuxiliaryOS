@@ -85,6 +85,11 @@ static int perf_attr_validate(const struct perf_event_attr *attr){
 	return 0;
 }
 
+static bool perf_event_on_cpu(const perf_event *event){
+	cpu *current=cpu_get_current();
+	return current&&current->index==event->cpu;
+}
+
 int perf_event_init(perf_event *event,const struct perf_event_attr *attr,
 	perf_pmu *pmu){
 	int r;
@@ -108,6 +113,7 @@ int perf_event_init(perf_event *event,const struct perf_event_attr *attr,
 int perf_event_add(perf_event *event,unsigned flags){
 	int r;
 	if(unlikely(!event||!event->pmu||!event->pmu->ops))RET(EINVAL);
+	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(unlikely(event->added))RET(EALREADY);
 	if(unlikely(event->pmu->ops->add==NULL))RET(EOPNOTSUPP);
 	if((r=event->pmu->ops->add(event,flags))!=0)return r;
@@ -121,6 +127,7 @@ int perf_event_add(perf_event *event,unsigned flags){
 
 int perf_event_del(perf_event *event,unsigned flags){
 	if(unlikely(!event||!event->pmu||!event->added))RET(EINVAL);
+	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(event->enabled)perf_event_stop(event,flags);
 	if(event->pmu->ops->del)event->pmu->ops->del(event,flags);
 	event->added=false;
@@ -130,6 +137,7 @@ int perf_event_del(perf_event *event,unsigned flags){
 
 int perf_event_start(perf_event *event,unsigned flags){
 	if(unlikely(!event||!event->added))RET(EINVAL);
+	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(event->enabled)return 0;
 	if(event->pmu->ops->start)event->pmu->ops->start(event,flags);
 	event->enabled=true;
@@ -138,6 +146,7 @@ int perf_event_start(perf_event *event,unsigned flags){
 
 int perf_event_stop(perf_event *event,unsigned flags){
 	if(unlikely(!event||!event->added))RET(EINVAL);
+	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(!event->enabled)return 0;
 	if(event->pmu->ops->stop)event->pmu->ops->stop(event,flags);
 	event->enabled=false;
@@ -147,6 +156,7 @@ int perf_event_stop(perf_event *event,unsigned flags){
 uint64_t perf_event_read(perf_event *event){
 	uint64_t value;
 	if(unlikely(!event||!event->pmu||!event->added))return 0;
+	if(unlikely(!perf_event_on_cpu(event)))return event->count;
 	if(!event->pmu->ops->read)return event->count;
 	value=event->pmu->ops->read(event);
 	event->count=value;
