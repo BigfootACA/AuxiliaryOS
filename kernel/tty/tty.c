@@ -404,7 +404,7 @@ int tty_init(void){
 	list_ext*l;
 	tty_class classes[16];
 	size_t class_count=0;
-	device*first=NULL,*physical=NULL,*console;
+	device*first=NULL,*physical=NULL,*boot=NULL,*console;
 	if(initialized)return 0;
 	memzero(classes,sizeof(classes));
 	if((l=list_first_ext(drv_devices)))do{
@@ -412,14 +412,18 @@ int tty_init(void){
 		if(!serial_output(dev))continue;
 		if(!first)first=dev;
 		if(!physical&&dev->features.console)physical=dev;
+		if(!boot&&dev->features.console&&dev->features.early)boot=dev;
 		if(unlikely((r=tty_register_backend(
 			dev,classes,&class_count,ARRAYLEN(classes),&registered
 		))!=0))RET(r);
 	}while((l=list_next_ext(l)));
-	console=physical?:first;
+	console=boot?:physical?:first;
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register("console",5,1,console))!=0))RET(r);
 	initialized=true;
-	log_info("registered %u tty devices and /dev/console",registered);
+	log_info(
+		"registered %u tty devices, /dev/console uses %s",
+		registered,console->id
+	);
 	return 0;
 }
