@@ -38,7 +38,7 @@
 #define UART010_IIR         0x1c
 #define UART010_ICR         0x1c
 #define UART011_IMSC        0x38
-#define UART011_MIS         0x40
+#define UART011_RIS         0x3c
 #define UART011_ICR         0x44
 
 #define UART01X_FR_TXFF     BIT(5)
@@ -63,6 +63,7 @@
 #define UART011_TXIM        BIT(5)
 #define UART011_RXIM        BIT(4)
 #define UART011_IRQ_ALL     0x7ffU
+#define UART011_LEVEL_IRQS  (UART011_RTIM|UART011_TXIM|UART011_RXIM)
 #define UART011_RX_IRQS     (UART011_OEIM|UART011_BEIM|UART011_PEIM|\
 	UART011_FEIM|UART011_RTIM|UART011_RXIM)
 
@@ -155,29 +156,34 @@ static void pl01x_rx_service(struct pl01x_port*port){
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 }
 
-static bool pl01x_tx_service(struct pl01x_port*port){
-	bool sent=false;
-	uint16_t value;
-	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
-	while(!(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)&&
-	      serial_ring_get(&port->tx,&value)){
-		pl01x_write_char(port,value);
-		sent=true;
-	}
-	spinlock_unlock_irqrestore(&port->tx_lock,flags);
-	return sent;
-}
-
 static void pl01x_tx_irq(struct pl01x_port*port,bool enable){
 	uint32_t bit=port->pl011?UART011_TXIM:UART010_CR_TIE;
 	pl01x_irq_mask_update(port,enable?bit:0,enable?0:bit);
 }
 
-static void pl01x_tx_stop_if_empty(struct pl01x_port*port){
-	if(!serial_ring_empty(&port->tx))return;
-	pl01x_tx_irq(port,false);
-	/* Close the empty-observation/enqueue race with the task producer. */
-	if(!serial_ring_empty(&port->tx))pl01x_tx_irq(port,true);
+static bool pl01x_tx_drain_locked(struct pl01x_port*port){
+	uint16_t value;
+	while(!(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)&&
+	      serial_ring_get(&port->tx,&value)){
+		pl01x_write_char(port,value);
+	}
+	return !serial_ring_empty(&port->tx);
+}
+
+static void pl01x_tx_service(struct pl01x_port*port){
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	/* Empty level interrupts do not necessarily assert when first enabled. */
+	pl01x_tx_irq(port,pl01x_tx_drain_locked(port));
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+}
+
+static bool pl01x_tx_start(struct pl01x_port*port,uint8_t c){
+	bool queued;
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	queued=serial_ring_put(&port->tx,c);
+	if(queued)pl01x_tx_irq(port,pl01x_tx_drain_locked(port));
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return queued;
 }
 
 static void pl01x_tx_poll(struct pl01x_port*port,uint8_t c){
@@ -194,20 +200,22 @@ static void pl01x_tx_poll(struct pl01x_port*port,uint8_t c){
 
 static bool pl01x_irq_handler(unsigned irq,void*arg){
 	struct pl01x_port*port=arg;
-	uint32_t status;
+	uint32_t mask,status;
 	bool handled=false;
 	(void)irq;
 	if(unlikely(!port||!port->base))return false;
 	if(port->pl011){
-		status=pl01x_read(port,UART011_MIS)&UART011_IRQ_ALL;
-		if(!status)return false;
-		if(status&UART011_RX_IRQS)pl01x_rx_service(port);
-		if(status&UART011_TXIM){
-			(void)pl01x_tx_service(port);
-			pl01x_tx_stop_if_empty(port);
+		for(unsigned pass=0;pass<SERIAL_RING_SIZE;pass++){
+			mask=__atomic_load_n(&port->irq_mask,__ATOMIC_RELAXED);
+			status=pl01x_read(port,UART011_RIS)&mask&UART011_IRQ_ALL;
+			if(!status)break;
+			handled=true;
+			/* RX, timeout and TX are level conditions cleared by service. */
+			pl01x_write(port,UART011_ICR,status&~UART011_LEVEL_IRQS);
+			if(status&UART011_RX_IRQS)pl01x_rx_service(port);
+			if(status&UART011_TXIM)pl01x_tx_service(port);
 		}
-		pl01x_write(port,UART011_ICR,status);
-		return true;
+		return handled;
 	}
 	status=pl01x_read(port,UART010_IIR);
 	if(!status)return false;
@@ -216,8 +224,7 @@ static bool pl01x_irq_handler(unsigned irq,void*arg){
 		handled=true;
 	}
 	if(status&UART010_IIR_TIS){
-		(void)pl01x_tx_service(port);
-		pl01x_tx_stop_if_empty(port);
+		pl01x_tx_service(port);
 		handled=true;
 	}
 	if(status&UART010_IIR_MIS){
@@ -260,8 +267,7 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 	if(unlikely(!dev||!(port=dev->data)||!port->base))ERET(EINVAL);
 	if(pl01x_irq_can_run(port)){
 		if(unlikely((r=pl01x_tx_wait(dev,nonblock))!=0))return -r;
-		if(unlikely(!serial_ring_put(&port->tx,c)))ERET(EAGAIN);
-		pl01x_tx_irq(port,true);
+		if(unlikely(!pl01x_tx_start(port,c)))ERET(EAGAIN);
 	}else{
 		if(unlikely(nonblock&&
 		   (pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)))ERET(EAGAIN);
