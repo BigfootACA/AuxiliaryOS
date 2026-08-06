@@ -223,7 +223,7 @@ static int vmmio_probe(device*dev){
 		vm->vdev.device_id,vm->vdev.vendor_id,(uintn_t)vm->base);
 	return 0;
 fail_irq:
-	irq_unregister(vm->irq);
+	irq_unregister_handler(vm->irq,vmmio_irq,vm);
 	vm->irq_claimed=false;
 	return r;
 }
@@ -241,6 +241,7 @@ static driver vmmio_driver={
 	.features={
 		.mmio=true,
 		.translatable=true,
+		.irq=true,
 	},
 };
 

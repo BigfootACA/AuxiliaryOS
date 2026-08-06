@@ -257,6 +257,7 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	uint32_t type;
 	int count,r;
 	(void)id;
+	if(unlikely(!irq_is_ready()))RET(EPROBE_DEFER);
 	CHKRET(vp_device_type(pdev,&type));
 	if(unlikely(!(vp=zalloc(sizeof(*vp)))))RET(ENOMEM);
 	vp->pdev=pdev,vp->irq=-1;
@@ -281,8 +282,7 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	return 0;
 irq:
 	pci_set_drvdata(pdev,NULL);
-	irq_disable(vp->irq);
-	irq_unregister(vp->irq);
+	irq_unregister_handler(vp->irq,vp_interrupt,vp);
 vectors:
 	pci_free_irq_vectors(pdev);
 disable:
@@ -319,10 +319,9 @@ int virtio_pci_selftest(void){
 static void vp_remove(pci_dev*pdev){
 	struct virtio_pci*vp=pci_get_drvdata(pdev);
 	if(!vp)return;
-	if(vp->irq>=0)irq_disable(vp->irq);
 	virtio_unregister_device(&vp->vdev);
 	if(vp->irq>=0){
-		irq_unregister(vp->irq);
+		irq_unregister_handler(vp->irq,vp_interrupt,vp);
 	}
 	pci_free_irq_vectors(pdev);
 	pci_clear_master(pdev);
