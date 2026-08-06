@@ -57,6 +57,15 @@ static size_t add_heap(memory_map*item){
 	uintn_t base=round_up(item->base,PAGE_SIZE),off=base-item->base;
 	// off is trimmed off the front of the region, so it shrinks the length
 	size_t len=round_down(item->size-off,PAGE_SIZE);
+	/*
+	 * ARM32 keeps the allocator's page_to_virt() contract through the
+	 * linear map.  Physical RAM above that window may still be described by
+	 * the firmware, but it cannot be handed to the buddy allocator without a
+	 * highmem mapping path.
+	 */
+	if(base>=VIRT_MEMORY_SIZE)return 0;
+	if((uint64_t)base+len>VIRT_MEMORY_SIZE)
+		len=round_down(VIRT_MEMORY_SIZE-base,PAGE_SIZE);
 	if(len<=0)return 0;
 	uintn_t virt=mm_map_kernel_phy_block(base,len,item->type,item->flags);
 	if(virt==0)r_log_error(0,"remap available memory bank 0x%"FMT_HN" failed: %s",base,strerr);

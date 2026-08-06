@@ -42,6 +42,7 @@ mmu_table*mmu_virtual_table=NULL;
 void mm_mmu_update(memory_map*item){
 	int r;
 	uintn_t linear;
+	bool expected_highmem;
 	if(unlikely(!item))return;
 	if(unlikely(
 		item->base>UINTN_MAX||item->size>SIZE_MAX||
@@ -53,7 +54,11 @@ void mm_mmu_update(memory_map*item){
 	linear=mm_map_kernel_phy_block(
 		(uintn_t)item->base,(size_t)item->size,item->type,item->flags
 	);
-	if(linear==0)log_error(
+	expected_highmem=item->type==MEM_AVAILABLE&&(
+		item->base>=VIRT_MEMORY_SIZE||
+		item->size>VIRT_MEMORY_SIZE-item->base
+	);
+	if(linear==0&&!expected_highmem)log_error(
 		"map 0x%"FMT_H64" failed: %s",item->base,strerr
 	);
 	linear=mm_phys_to_virt((uintn_t)mmu_linear_table);
