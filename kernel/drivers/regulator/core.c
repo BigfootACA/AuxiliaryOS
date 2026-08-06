@@ -200,7 +200,6 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];
 	int r;
 	if(unlikely(!desc||!desc->name||!*desc->name||!config||!config->dev))EPRET(EINVAL);
-	if(unlikely(!desc->n_voltages))EPRET(EINVAL);
 	if(unlikely(!(rdev=zalloc(sizeof(*rdev)))))EPRET(ENOMEM);
 	rdev->desc=desc;
 	rdev->dev=config->dev;

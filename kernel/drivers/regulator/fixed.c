@@ -67,13 +67,16 @@ static const regulator_ops fixed_ops={
 static int fixed_probe(device*dev){
 	struct fixed_regulator_data*data;
 	regulator_config config;
-	uint32_t min,max;
+	uint32_t min=0,max=0;
+	int min_ret,max_ret;
 	if(unlikely(!dev||!(data=dev->data)))return EINVAL;
 	data->name=of_read_string(&dev->of,"regulator-name",NULL);
 	if(!data->name)data->name=strdup(dev->id);
 	if(unlikely(!data->name))return ENOMEM;
-	if(of_read_u32(&dev->of,"regulator-min-microvolt",&min)<0)return EINVAL;
-	if(of_read_u32(&dev->of,"regulator-max-microvolt",&max)<0)max=min;
+	min_ret=of_read_u32(&dev->of,"regulator-min-microvolt",&min);
+	max_ret=of_read_u32(&dev->of,"regulator-max-microvolt",&max);
+	if(min_ret<0&&max_ret>=0)min=max;
+	else if(min_ret>=0&&max_ret<0)max=min;
 	if(min!=max)return EINVAL;
 	data->supply_name=of_read_string(&dev->of,"regulator-supply-name",NULL);
 	if(!data->supply_name&&of_count_u32(&dev->of,"vin-supply")>=0)
@@ -82,7 +85,7 @@ static int fixed_probe(device*dev){
 		.name=data->name,
 		.supply_name=data->supply_name,
 		.ops=&fixed_ops,
-		.n_voltages=1,
+		.n_voltages=min_ret<0&&max_ret<0?0:1,
 		.fixed_uV=min,
 	};
 	memzero(&config,sizeof(config));

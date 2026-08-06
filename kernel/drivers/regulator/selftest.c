@@ -85,7 +85,7 @@ void regulator_selftest(void){
 	regulation_constraints constraints={.min_uV=950000,.max_uV=1150000};
 	struct test_data data;
 	device dev;
-	regulator_dev*rdev;
+	regulator_dev*rdev,*switch_rdev;
 	regulator*reg;
 	passed=failed=0;
 	memzero(&dev,sizeof(dev));
@@ -113,6 +113,19 @@ void regulator_selftest(void){
 	check(regulator_disable(reg)==0&&regulator_is_enabled(reg)==0,"last disable turns provider off");
 	regulator_put(reg);
 	unregister:check(regulator_unregister(rdev)==0,"unregister unused regulator");
+	desc.name="regulator-selftest-switch";
+	desc.n_voltages=0;
+	strlcpy(dev.id,"regulator-selftest-switch",sizeof(dev.id));
+	switch_rdev=regulator_register(&desc,&config);
+	check(switch_rdev!=NULL,"register an enable-only regulator");
+	if(switch_rdev){
+		reg=regulator_get(NULL,desc.name);
+		check(reg&&regulator_count_voltages(reg)==0,
+			"enable-only regulator has no voltage table");
+		if(reg)regulator_put(reg);
+		check(regulator_unregister(switch_rdev)==0,
+			"unregister an enable-only regulator");
+	}
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
 		passed,failed
