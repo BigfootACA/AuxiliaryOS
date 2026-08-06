@@ -92,11 +92,15 @@ spinlock_lock_func(
 
 int serial_call_putc_locked(device*dev,bool nonblock,uint8_t c){
 	int ret;
-	uintn_t flags;
 	if(unlikely(!dev))ERET(EINVAL);
-	flags=spinlock_lock_irqsave(&dev->tx_lock);
+	/*
+	 * Serial TX interrupts consume the driver's ring without taking this
+	 * task-context lock. Keep writers serialized, but leave local interrupts
+	 * enabled so a full ring can make progress on the current CPU.
+	 */
+	spinlock_lock(&dev->tx_lock);
 	ret=serial_call_putc_raw(dev,nonblock,c);
-	spinlock_unlock_irqrestore(&dev->tx_lock,flags);
+	spinlock_unlock(&dev->tx_lock);
 	return ret;
 }
 
@@ -146,11 +150,10 @@ ssize_t serial_call_write_flags_locked(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 ){
 	ssize_t ret;
-	uintn_t irq_flags;
 	if(unlikely(!dev))ERET(EINVAL);
-	irq_flags=spinlock_lock_irqsave(&dev->tx_lock);
+	spinlock_lock(&dev->tx_lock);
 	ret=serial_call_write_raw(dev,nonblock,str,len,flags);
-	spinlock_unlock_irqrestore(&dev->tx_lock,irq_flags);
+	spinlock_unlock(&dev->tx_lock);
 	return ret;
 }
 spinlock_lock_func(
