@@ -91,10 +91,14 @@ extern bool irq_is_ready(void);
 extern void irq_init_cpu(void);
 
 /*
- * kernel/kernel/irq.c: claim an interrupt id. Returns 0 or an errno. The
- * handler is not called until irq_enable().
+ * kernel/kernel/irq.c: claim an interrupt id. Multiple handlers may claim a
+ * shared line; each is called and the line is handled when at least one
+ * reports that it serviced the source. Returns 0 or an errno. Handlers are
+ * not called until irq_enable(), and registration requires an installed
+ * interrupt controller.
  */
 extern int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name);
+extern int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg);
 extern int irq_unregister(unsigned irq);
 extern void irq_enable(unsigned irq);
 extern void irq_disable(unsigned irq);

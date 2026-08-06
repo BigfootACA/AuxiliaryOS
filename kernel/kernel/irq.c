@@ -24,20 +24,33 @@
 #include<kernel/kernel.h>
 #include<kernel/context.h>
 #include<kernel/irq.h>
+#include<kernel/spinlock.h>
 #include<platform.h>
 
 // PSTATE.I, the interrupt mask bit inside DAIF
 #define DAIF_IRQ_BIT BIT(7)
 
-struct irq_desc{
+/* Keep registration allocation-free so it remains usable during bring-up. */
+#define IRQ_ACTION_COUNT 128
+
+struct irq_action{
 	irq_handler fn;
 	void*arg;
 	const char*name;
+	uint64_t count;
+	struct irq_action*next;
+	bool allocated;
+};
+
+struct irq_desc{
+	struct irq_action*actions;
 	uint64_t count;
 	bool enabled;
 };
 
 static struct irq_desc irqs[IRQ_COUNT];
+static struct irq_action irq_actions[IRQ_ACTION_COUNT];
+static spinlock irq_action_lock=spinlock_initiator;
 static irq_chip*chip=NULL;
 static uint64_t irqs_total=0;
 /*
@@ -89,30 +102,76 @@ void irq_init_cpu(void){
 }
 
 int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
+	struct irq_action*a,*free_action=NULL;
+	uintn_t flags;
 	if(unlikely(irq>=IRQ_COUNT||!fn))RET(EINVAL);
-	if(unlikely(irqs[irq].fn))RET(EBUSY);
-	irqs[irq].arg=arg;
-	irqs[irq].name=name;
-	irqs[irq].count=0;
-	irqs[irq].enabled=false;
-	// publish the handler last, it is what makes the entry live
-	mem_barrier();
-	irqs[irq].fn=fn;
+	if(unlikely(!irq_is_ready()))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&irq_action_lock);
+	for(a=irqs[irq].actions;a;a=a->next)if(a->fn==fn&&a->arg==arg){
+		spinlock_unlock_irqrestore(&irq_action_lock,flags);
+		RET(EEXIST);
+	}
+	for(unsigned i=0;i<ARRAYLEN(irq_actions);i++)if(!irq_actions[i].allocated){
+		free_action=&irq_actions[i];
+		break;
+	}
+	if(unlikely(!free_action)){
+		spinlock_unlock_irqrestore(&irq_action_lock,flags);
+		RET(ENOSPC);
+	}
+	free_action->arg=arg;
+	free_action->name=name;
+	free_action->count=0;
+	free_action->next=irqs[irq].actions;
+	free_action->allocated=true;
+	/* Publish fn before linking the immutable action into the live list. */
+	__atomic_store_n(&free_action->fn,fn,__ATOMIC_RELEASE);
+	__atomic_store_n(&irqs[irq].actions,free_action,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&irq_action_lock,flags);
 	log_debug("claimed irq %u for %s",irq,name?:"(unnamed)");
 	return 0;
 }
 
+int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg){
+	struct irq_action*a,*prev=NULL;
+	uintn_t flags;
+	bool last=false;
+	if(unlikely(irq>=IRQ_COUNT||!fn))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&irq_action_lock);
+	for(a=__atomic_load_n(&irqs[irq].actions,__ATOMIC_ACQUIRE);a;
+		prev=a,a=a->next){
+		if(a->fn!=fn||a->arg!=arg)continue;
+		/* Hide the callback before unlinking it from the live list. */
+		__atomic_store_n(&a->fn,NULL,__ATOMIC_RELEASE);
+		if(prev)__atomic_store_n(&prev->next,a->next,__ATOMIC_RELEASE);
+		else __atomic_store_n(&irqs[irq].actions,a->next,__ATOMIC_RELEASE);
+		last=__atomic_load_n(&irqs[irq].actions,__ATOMIC_ACQUIRE)==NULL;
+		spinlock_unlock_irqrestore(&irq_action_lock,flags);
+		if(last)irq_disable(irq);
+		return 0;
+	}
+	spinlock_unlock_irqrestore(&irq_action_lock,flags);
+	return ENOENT;
+}
+
 int irq_unregister(unsigned irq){
+	struct irq_action*a,*next;
+	uintn_t flags;
 	if(unlikely(irq>=IRQ_COUNT))RET(EINVAL);
 	irq_disable(irq);
-	irqs[irq].fn=NULL;
-	irqs[irq].arg=NULL;
-	irqs[irq].name=NULL;
+	flags=spinlock_lock_irqsave(&irq_action_lock);
+	a=__atomic_exchange_n(&irqs[irq].actions,NULL,__ATOMIC_ACQ_REL);
+	while(a){
+		next=a->next;
+		__atomic_store_n(&a->fn,NULL,__ATOMIC_RELEASE);
+		a=next;
+	}
+	spinlock_unlock_irqrestore(&irq_action_lock,flags);
 	return 0;
 }
 
 void irq_enable(unsigned irq){
-	if(unlikely(irq>=IRQ_COUNT))return;
+	if(unlikely(irq>=IRQ_COUNT||!irq_is_ready()))return;
 	irqs[irq].enabled=true;
 	if(likely(chip&&chip->enable))chip->enable(irq);
 }
@@ -142,6 +201,9 @@ uint64_t irq_count(void){
 void irq_handle(cpu_context*ctx){
 	unsigned irq;
 	struct irq_desc*d;
+	struct irq_action*a;
+	irq_handler fn;
+	bool handled=false;
 	(void)ctx;
 	/* A panic CPU may freeze while owning locks. No other CPU may run on. */
 	if(unlikely(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)))cpu_freeze();
@@ -164,9 +226,17 @@ void irq_handle(cpu_context*ctx){
 	irqs_total++;
 	d=&irqs[irq];
 	d->count++;
-	if(likely(d->fn&&d->enabled)){
-		d->fn(irq,d->arg);
-	}else{
+	if(likely(d->enabled)){
+		for(a=__atomic_load_n(&d->actions,__ATOMIC_ACQUIRE);a;
+			a=__atomic_load_n(&a->next,__ATOMIC_ACQUIRE)){
+			fn=__atomic_load_n(&a->fn,__ATOMIC_ACQUIRE);
+			if(fn&&fn(irq,a->arg)){
+				a->count++;
+				handled=true;
+			}
+		}
+	}
+	if(unlikely(!handled)){
 		irqs_spurious++;
 		if(!spurious_reported){
 			spurious_reported=true;
@@ -180,15 +250,16 @@ void irq_handle(cpu_context*ctx){
 
 void irq_dump(void){
 	unsigned i;
+	struct irq_action*a;
 	log_verb(
 		"%"FMT_U64" interrupts serviced, %"FMT_U64" spurious",
 		irqs_total,irqs_spurious
 	);
 	for(i=0;i<IRQ_COUNT;i++){
-		if(!irqs[i].fn)continue;
-		log_verb(
-			"  irq %u %s: %"FMT_U64" (%s)",
-			i,irqs[i].name?:"(unnamed)",irqs[i].count,
+		if(!(a=__atomic_load_n(&irqs[i].actions,__ATOMIC_ACQUIRE)))continue;
+		for(;a;a=__atomic_load_n(&a->next,__ATOMIC_ACQUIRE))log_verb(
+			"  irq %u %s: %"FMT_U64" handled / %"FMT_U64" total (%s)",
+			i,a->name?:"(unnamed)",a->count,irqs[i].count,
 			irqs[i].enabled?"enabled":"disabled"
 		);
 	}
