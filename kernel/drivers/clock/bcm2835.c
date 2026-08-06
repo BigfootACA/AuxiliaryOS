@@ -151,18 +151,20 @@ static int bcm_clock_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm_clock_of_match[]={
+	{"brcm,bcm2711-cprman",&bcm_cprman},
+	{"brcm,bcm2835-cprman",&bcm_cprman},
+	{"brcm,bcm2835-aux",&bcm_aux},
+	{NULL,NULL},
+};
+
 static driver bcm_clock_driver={
 	.id="bcm2835-cprman",
 	.name="Broadcom CPRMAN Clock",
 	.type=DRIVER_CLOCK,
 	.data_size=sizeof(struct bcm_clock_data),
 	.probe=bcm_clock_probe,
-	.of=(of_match[]){
-		{"brcm,bcm2711-cprman",&bcm_cprman},
-		{"brcm,bcm2835-cprman",&bcm_cprman},
-		{"brcm,bcm2835-aux",&bcm_aux},
-		{NULL,NULL},
-	},
+	.of=bcm_clock_of_match,
 	.features={.mmio=true,.translatable=true},
 };
 

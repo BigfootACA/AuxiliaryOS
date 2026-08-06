@@ -78,16 +78,18 @@ static int simple_bus_probe(device*dev){
 	RET(0);
 }
 
+static of_match simple_bus_of_match[]={
+	{"simple-bus",NULL},
+	{NULL,NULL},
+};
+
 static struct bus_driver simple_bus={
 	.driver = {
 		.id        = "simple-bus",
 		.name      = "Simple BUS",
 		.type      = DRIVER_BUS,
 		.probe     = simple_bus_probe,
-		.of        = (of_match[]){
-			{"simple-bus",NULL},
-			{NULL,NULL}
-		},
+		.of        = simple_bus_of_match,
 		.features  = {
 			.translatable = true,
 		},

@@ -403,15 +403,17 @@ static int sunxi_probe(device*dev){
 	return 0;
 }
 
+static of_match sunxi_pinctrl_of_match[]={
+	{"allwinner,sun8i-h3-pinctrl",NULL},
+	{"allwinner,sun8i-h3-r-pinctrl",NULL},
+	{NULL,NULL},
+};
+
 static driver sunxi_pinctrl_driver={
 	.id="sunxi-pinctrl",.name="Allwinner sunxi GPIO and pin controller",
 	.type=DRIVER_PINCTRL,.data_size=sizeof(struct sunxi_pinctrl_data),
 	.probe=sunxi_probe,.features={.mmio=true,.translatable=true},
-	.of=(of_match[]){
-		{"allwinner,sun8i-h3-pinctrl",NULL},
-		{"allwinner,sun8i-h3-r-pinctrl",NULL},
-		{NULL,NULL},
-	},
+	.of=sunxi_pinctrl_of_match,
 };
 
 REGISTER_DRIVER(sunxi_pinctrl_driver);

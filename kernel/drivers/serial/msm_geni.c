@@ -189,6 +189,13 @@ static int geni_probe(device*dev){
 	return 0;
 }
 
+static of_match msm_geni_of_match[]={
+	{"qcom,msm-geni-console",&uart_msm_geni_console},
+	{"qcom,geni-debug-uart",&uart_msm_geni_debug},
+	{"qcom,geni-uart",&uart_msm_geni_uart},
+	{NULL,NULL},
+};
+
 static serial_driver msm_geni={
 	.driver = {
 		.id        = "msm-geni",
@@ -196,12 +203,7 @@ static serial_driver msm_geni={
 		.type      = DRIVER_SERIAL,
 		.probe     = geni_probe,
 		.data_size = sizeof(struct geni_port),
-		.of        = (of_match[]){
-			{"qcom,msm-geni-console", &uart_msm_geni_console},
-			{"qcom,geni-debug-uart",  &uart_msm_geni_debug},
-			{"qcom,geni-uart",        &uart_msm_geni_uart},
-			{NULL,NULL}
-		},
+		.of        = msm_geni_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

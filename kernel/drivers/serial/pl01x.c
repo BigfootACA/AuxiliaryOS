@@ -363,6 +363,12 @@ static int pl01x_probe(device*dev){
 	RET(0);
 }
 
+static of_match pl01x_of_match[]={
+	{"arm,pl010",&uart_pl010},
+	{"arm,pl011",&uart_pl011},
+	{NULL,NULL},
+};
+
 static serial_driver pl01x={
 	.driver = {
 		.id        = "arm-pl01x",
@@ -370,11 +376,7 @@ static serial_driver pl01x={
 		.type      = DRIVER_SERIAL,
 		.probe     = pl01x_probe,
 		.data_size = sizeof(struct pl01x_port),
-		.of        = (of_match[]){
-			{"arm,pl010", &uart_pl010},
-			{"arm,pl011", &uart_pl011},
-			{NULL,NULL}
-		},
+		.of        = pl01x_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

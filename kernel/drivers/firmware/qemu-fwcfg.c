@@ -158,15 +158,17 @@ static int fwcfg_probe(device*dev){
 	return 0;
 }
 
+static of_match fwcfg_of_match[]={
+	{"qemu,fw-cfg-mmio",NULL},
+	{NULL,NULL},
+};
+
 static driver fwcfg_driver={
 	.id       = "qemu-fwcfg",
 	.name     = "QEMU Firmware Configuration",
 	.type     = DRIVER_GENERIC,
 	.probe    = fwcfg_probe,
-	.of       = (of_match[]){
-		{"qemu,fw-cfg-mmio",NULL},
-		{NULL,NULL}
-	},
+	.of       = fwcfg_of_match,
 	.features = {
 		.mmio = true,
 		.translatable = true,

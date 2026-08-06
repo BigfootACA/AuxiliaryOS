@@ -216,6 +216,14 @@ static int clk_sunxi_probe(device*dev){
 	return 0;
 }
 
+static of_match clk_sunxi_of_match[]={
+	{"allwinner,sun8i-h3-ccu",NULL},
+	{"allwinner,sun8i-h3-r-ccu",NULL},
+	{"allwinner,suniv-f1c100s-ccu",NULL},
+	{"allwinner,suniv-f1c200s-ccu",NULL},
+	{NULL,NULL},
+};
+
 static clock_driver clk_sunxi={
 	.driver = {
 		.id        = "clock-sunxi",
@@ -223,13 +231,7 @@ static clock_driver clk_sunxi={
 		.type      = DRIVER_CLOCK,
 		.probe     = clk_sunxi_probe,
 		.data_size = sizeof(struct clk_sunxi_data),
-		.of        = (of_match[]){
-			{ "allwinner,sun8i-h3-ccu", NULL },
-			{ "allwinner,sun8i-h3-r-ccu", NULL },
-			{ "allwinner,suniv-f1c100s-ccu", NULL/*&ccu_suniv_f1c100s*/ },
-			{ "allwinner,suniv-f1c200s-ccu", NULL/*&ccu_suniv_f1c100s*/ },
-			{NULL,NULL}
-		},
+		.of        = clk_sunxi_of_match,
 		.features  = {.mmio=true,.translatable=true},
 	},
 	.enable = clk_sunxi_enable,

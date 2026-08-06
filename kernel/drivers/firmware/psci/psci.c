@@ -75,20 +75,22 @@ static int psci_probe(device*dev){
 	RET(0);
 }
 
+static of_match psci_of_match[]={
+	{"arm,psci",&psci_0_1},
+	{"arm,psci-0.1",&psci_0_1},
+	{"arm,psci-0.2",&psci_0_2},
+	{"arm,psci-1.0",&psci_1_0},
+	{"arm,psci-1.1",&psci_1_0},
+	{NULL,NULL},
+};
+
 static struct driver psci={
 	.id        = "arm-psci",
 	.name      = "ARM Power State Coordination Interface (PSCI)",
 	.type      = DRIVER_GENERIC,
 	.probe     = psci_probe,
 	.data_size = sizeof(struct psci_ctx),
-	.of        = (of_match[]){
-		{"arm,psci",     &psci_0_1},
-		{"arm,psci-0.1", &psci_0_1},
-		{"arm,psci-0.2", &psci_0_2},
-		{"arm,psci-1.0", &psci_1_0},
-		{"arm,psci-1.1", &psci_1_0},
-		{NULL,NULL}
-	},
+	.of        = psci_of_match,
 };
 
 REGISTER_DRIVER(psci);

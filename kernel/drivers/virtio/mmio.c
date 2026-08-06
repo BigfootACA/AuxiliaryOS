@@ -232,16 +232,18 @@ fail_irq:
 	return r;
 }
 
+static of_match vmmio_of_match[]={
+	{"virtio,mmio",NULL},
+	{NULL,NULL},
+};
+
 static driver vmmio_driver={
 	.id="virtio-mmio",
 	.name="VirtIO MMIO transport",
 	.type=DRIVER_GENERIC,
 	.probe=vmmio_probe,
 	.data_size=sizeof(virtio_mmio),
-	.of=(of_match[]){
-		{"virtio,mmio",NULL},
-		{NULL,NULL},
-	},
+	.of=vmmio_of_match,
 	.features={
 		.mmio=true,
 		.translatable=true,

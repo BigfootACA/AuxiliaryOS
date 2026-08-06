@@ -107,17 +107,19 @@ static int virtual_probe(device*dev){
 	return 0;
 }
 
+static of_match virtual_regulator_of_match[]={
+	{"bigfoot,virtual-regulator",NULL},
+	{"regulator-virtual",NULL},
+	{NULL,NULL},
+};
+
 static driver virtual_regulator_driver={
 	.id="regulator-virtual",
 	.name="Adjustable Virtual Regulator",
 	.type=DRIVER_REG,
 	.data_size=sizeof(struct virtual_regulator_data),
 	.probe=virtual_probe,
-	.of=(of_match[]){
-		{"bigfoot,virtual-regulator",NULL},
-		{"regulator-virtual",NULL},
-		{NULL,NULL},
-	},
+	.of=virtual_regulator_of_match,
 };
 
 REGISTER_DRIVER(virtual_regulator_driver);

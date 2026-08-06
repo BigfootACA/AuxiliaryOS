@@ -150,6 +150,16 @@ static int uartdm_probe(device*dev){
 	return 0;
 }
 
+static of_match msm_uartdm_of_match[]={
+	{"qcom,msm-uartdm-v1.4",&uart_msm_uartdm},
+	{"qcom,msm-uartdm-v1.3",&uart_msm_uartdm},
+	{"qcom,msm-uartdm-v1.2",&uart_msm_uartdm},
+	{"qcom,msm-uartdm-v1.1",&uart_msm_uartdm},
+	{"qcom,msm-uartdm",&uart_msm_uartdm},
+	{"qcom,msm-uart",&uart_msm_uart},
+	{NULL,NULL},
+};
+
 static serial_driver msm_uartdm={
 	.driver = {
 		.id        = "msm-uartdm",
@@ -157,15 +167,7 @@ static serial_driver msm_uartdm={
 		.type      = DRIVER_SERIAL,
 		.probe     = uartdm_probe,
 		.data_size = sizeof(struct uartdm_port),
-		.of        = (of_match[]){
-			{"qcom,msm-uartdm-v1.4", &uart_msm_uartdm},
-			{"qcom,msm-uartdm-v1.3", &uart_msm_uartdm},
-			{"qcom,msm-uartdm-v1.2", &uart_msm_uartdm},
-			{"qcom,msm-uartdm-v1.1", &uart_msm_uartdm},
-			{"qcom,msm-uartdm",      &uart_msm_uartdm},
-			{"qcom,msm-uart",        &uart_msm_uart},
-			{NULL,NULL}
-		},
+		.of        = msm_uartdm_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

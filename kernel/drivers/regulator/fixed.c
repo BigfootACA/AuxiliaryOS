@@ -94,16 +94,18 @@ static int fixed_probe(device*dev){
 	return 0;
 }
 
+static of_match fixed_regulator_of_match[]={
+	{"regulator-fixed",NULL},
+	{NULL,NULL},
+};
+
 static driver fixed_regulator_driver={
 	.id="regulator-fixed",
 	.name="Fixed Voltage Regulator",
 	.type=DRIVER_REG,
 	.data_size=sizeof(struct fixed_regulator_data),
 	.probe=fixed_probe,
-	.of=(of_match[]){
-		{"regulator-fixed",NULL},
-		{NULL,NULL},
-	},
+	.of=fixed_regulator_of_match,
 };
 
 REGISTER_DRIVER(fixed_regulator_driver);

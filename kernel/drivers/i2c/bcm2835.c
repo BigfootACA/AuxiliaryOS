@@ -411,17 +411,19 @@ static int bcm2835_i2c_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm2835_i2c_of_match[]={
+	{"brcm,bcm2835-i2c",NULL},
+	{"brcm,bcm2711-i2c",NULL},
+	{NULL,NULL},
+};
+
 static driver bcm2835_i2c_driver={
 	.id="bcm2835-i2c",
 	.name="Broadcom BCM2835/2711 BSC I2C",
 	.type=DRIVER_I2C_BUS,
 	.data_size=sizeof(struct bcm2835_i2c_data),
 	.probe=bcm2835_i2c_probe,
-	.of=(of_match[]){
-		{"brcm,bcm2835-i2c",NULL},
-		{"brcm,bcm2711-i2c",NULL},
-		{NULL,NULL},
-	},
+	.of=bcm2835_i2c_of_match,
 	.features={.mmio=true,.translatable=true,.irq=true},
 };
 

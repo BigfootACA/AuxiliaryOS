@@ -62,16 +62,18 @@ static int msm_pshold_probe(device*dev){
 	RET(0);
 }
 
+static of_match msm_pshold_of_match[]={
+	{"qcom,pshold",NULL},
+	{NULL,NULL},
+};
+
 static struct driver msm_pshold={
 	.id        = "msm-pshold",
 	.name      = "Qualcomm MSM reboot and power-off driver",
 	.type      = DRIVER_GENERIC,
 	.probe     = msm_pshold_probe,
 	.data_size = sizeof(struct msm_pshold_ctx),
-	.of        = (of_match[]){
-		{"qcom,pshold", NULL},
-		{NULL,NULL}
-	},
+	.of        = msm_pshold_of_match,
 	.features  = {
 		.mmio = true,
 		.translatable = true,

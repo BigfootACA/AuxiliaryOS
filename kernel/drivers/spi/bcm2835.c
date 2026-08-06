@@ -362,13 +362,15 @@ static int bcm2835_spi_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm2835_spi_of_match[]={{"brcm,bcm2835-spi",NULL},{NULL,NULL}};
+
 static driver bcm2835_spi_driver={
 	.id="bcm2835-spi",
 	.name="Broadcom BCM2835/2711 SPI",
 	.type=DRIVER_SPI_BUS,
 	.data_size=sizeof(struct bcm2835_spi_data),
 	.probe=bcm2835_spi_probe,
-	.of=(of_match[]){{"brcm,bcm2835-spi",NULL},{NULL,NULL}},
+	.of=bcm2835_spi_of_match,
 	.features={.mmio=true,.translatable=true,.irq=true},
 };
 

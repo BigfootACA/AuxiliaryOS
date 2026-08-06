@@ -333,15 +333,17 @@ static int sun6i_probe(device*dev){
 	return 0;
 }
 
+static of_match sun6i_of_match[]={
+	{"allwinner,sun6i-a31-spi",NULL},
+	{"allwinner,sun8i-h3-spi",NULL},
+	{NULL,NULL},
+};
+
 static driver sun6i_driver={
 	.id="sun6i-spi",.name="Allwinner sun6i/sun8i SPI",
 	.type=DRIVER_SPI_BUS,.data_size=sizeof(struct sun6i_spi_data),
 	.probe=sun6i_probe,
-	.of=(of_match[]){
-		{"allwinner,sun6i-a31-spi",NULL},
-		{"allwinner,sun8i-h3-spi",NULL},
-		{NULL,NULL},
-	},
+	.of=sun6i_of_match,
 	.features={.mmio=true,.translatable=true,.irq=true},
 };
 

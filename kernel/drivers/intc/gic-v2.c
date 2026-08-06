@@ -235,19 +235,21 @@ static int gic_probe(device*dev){
 
 static const char*gic_v2="ARM GICv2";
 
+static of_match gic_of_match[]={
+	{"arm,cortex-a15-gic",&gic_v2},
+	{"arm,cortex-a7-gic",&gic_v2},
+	{"arm,cortex-a9-gic",&gic_v2},
+	{"arm,gic-400",&gic_v2},
+	{"arm,pl390",&gic_v2},
+	{NULL,NULL},
+};
+
 static driver gic_driver={
 	.id       = "arm-gic-v2",
 	.name     = "ARM Generic Interrupt Controller v2",
 	.type     = DRIVER_INTC,
 	.probe    = gic_probe,
-	.of       = (of_match[]){
-		{"arm,cortex-a15-gic", &gic_v2},
-		{"arm,cortex-a7-gic",  &gic_v2},
-		{"arm,cortex-a9-gic",  &gic_v2},
-		{"arm,gic-400",        &gic_v2},
-		{"arm,pl390",          &gic_v2},
-		{NULL,NULL}
-	},
+	.of       = gic_of_match,
 	.features = {
 		.mmio = true,
 		.early = true,

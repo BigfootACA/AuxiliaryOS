@@ -135,16 +135,18 @@ static int pl061_probe(device*dev){
 	return 0;
 }
 
+static of_match pl061_of_match[]={
+	{"arm,pl061",NULL},
+	{NULL,NULL},
+};
+
 static driver pl061_driver={
 	.id="arm-pl061",
 	.name="ARM PrimeCell PL061 GPIO",
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(struct pl061_data),
 	.probe=pl061_probe,
-	.of=(of_match[]){
-		{"arm,pl061",NULL},
-		{NULL,NULL},
-	},
+	.of=pl061_of_match,
 	.features={
 		.mmio=true,
 		.translatable=true,

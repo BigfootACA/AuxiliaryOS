@@ -84,13 +84,15 @@ static int gic_v2m_probe(device*dev){
 	return 0;
 }
 
+static of_match gic_v2m_of_match[]={{"arm,gic-v2m-frame",NULL},{NULL,NULL}};
+
 static driver gic_v2m_driver={
 	.id        = "gic-v2m",
 	.name      = "ARM GICv2m MSI frame",
 	.type      = DRIVER_INTC,
 	.data_size = sizeof(struct gic_v2m),
 	.probe     = gic_v2m_probe,
-	.of        = (of_match[]){{"arm,gic-v2m-frame",NULL},{NULL,NULL}},
+	.of        = gic_v2m_of_match,
 	.features  = {.mmio=true},
 };
 

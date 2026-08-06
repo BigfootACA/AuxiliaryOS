@@ -165,13 +165,15 @@ static int pci_ecam_probe(device*dev){
 	return 0;
 }
 
+static of_match pci_ecam_of_match[]={{"pci-host-ecam-generic",NULL},{NULL,NULL}};
+
 static driver pci_ecam_driver={
 	.id        = "pci-ecam",
 	.name      = "Generic PCI ECAM host bridge",
 	.type      = DRIVER_BUS,
 	.data_size = sizeof(struct pci_ecam),
 	.probe     = pci_ecam_probe,
-	.of        = (of_match[]){{"pci-host-ecam-generic",NULL},{NULL,NULL}},
+	.of        = pci_ecam_of_match,
 	.features  = {.mmio=true},
 };
 

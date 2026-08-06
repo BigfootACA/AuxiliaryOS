@@ -61,6 +61,11 @@ static int ramoops_probe(device*dev){
 	RET(0);
 }
 
+static of_match ramoops_of_match[]={
+	{"ramoops",NULL},
+	{NULL,NULL},
+};
+
 static serial_driver ramoops={
 	.driver = {
 		.id        = "ramoops",
@@ -68,10 +73,7 @@ static serial_driver ramoops={
 		.type      = DRIVER_SERIAL,
 		.probe     = ramoops_probe,
 		.data_size = sizeof(struct ramoops_port),
-		.of        = (of_match[]){
-			{"ramoops", NULL},
-			{NULL,NULL}
-		},
+		.of        = ramoops_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

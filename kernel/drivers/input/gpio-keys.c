@@ -157,16 +157,18 @@ static int gpio_keys_probe(device*dev){
 	return 0;
 }
 
+static of_match gpio_keys_of_match[]={
+	{"gpio-keys",NULL},
+	{NULL,NULL},
+};
+
 static driver gpio_keys_driver={
 	.id="gpio-keys",
 	.name="GPIO Keys",
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(struct gpio_keys_data),
 	.probe=gpio_keys_probe,
-	.of=(of_match[]){
-		{"gpio-keys",NULL},
-		{NULL,NULL},
-	},
+	.of=gpio_keys_of_match,
 };
 
 REGISTER_DRIVER(gpio_keys_driver);

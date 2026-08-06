@@ -78,16 +78,18 @@ static int simplefb_probe(device*dev){
 	RET(screen_clear(scr));
 }
 
+static of_match simplefb_of_match[]={
+	{"simple-framebuffer",NULL},
+	{NULL,NULL},
+};
+
 static driver simplefb={
 	.id        = "simplefb",
 	.name      = "Simple framebuffer",
 	.type      = DRIVER_DISPLAY,
 	.probe     = simplefb_probe,
 	.data_size = sizeof(screen),
-	.of        = (of_match[]){
-		{"simple-framebuffer", NULL},
-		{NULL,NULL}
-	},
+	.of        = simplefb_of_match,
 	.features  = {
 		.mmio = true,
 		.early = true,

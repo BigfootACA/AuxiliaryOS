@@ -292,17 +292,19 @@ static int bcm_pinctrl_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm_pinctrl_of_match[]={
+	{"brcm,bcm2711-gpio",&bcm2711_variant},
+	{"brcm,bcm2835-gpio",&bcm2835_variant},
+	{NULL,NULL},
+};
+
 static driver bcm_pinctrl_driver={
 	.id="bcm2835-pinctrl",
 	.name="Broadcom BCM2835/2711 GPIO and pin control",
 	.type=DRIVER_PINCTRL,
 	.data_size=sizeof(struct bcm2835_pinctrl_data),
 	.probe=bcm_pinctrl_probe,
-	.of=(of_match[]){
-		{"brcm,bcm2711-gpio",&bcm2711_variant},
-		{"brcm,bcm2835-gpio",&bcm2835_variant},
-		{NULL,NULL},
-	},
+	.of=bcm_pinctrl_of_match,
 	.features={.mmio=true,.translatable=true},
 };
 

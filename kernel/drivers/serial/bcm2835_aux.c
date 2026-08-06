@@ -149,6 +149,11 @@ static int bcm2835_aux_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm2835_aux_of_match[]={
+	{"brcm,bcm2835-aux-uart",NULL},
+	{NULL,NULL},
+};
+
 static serial_driver bcm2835_aux={
 	.driver = {
 		.id        = "bcm2835-aux-uart",
@@ -156,10 +161,7 @@ static serial_driver bcm2835_aux={
 		.type      = DRIVER_SERIAL,
 		.probe     = bcm2835_aux_probe,
 		.data_size = sizeof(struct bcm2835_aux_port),
-		.of        = (of_match[]){
-			{"brcm,bcm2835-aux-uart",NULL},
-			{NULL,NULL}
-		},
+		.of        = bcm2835_aux_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

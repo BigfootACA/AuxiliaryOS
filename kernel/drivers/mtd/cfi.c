@@ -240,16 +240,18 @@ static int cfi_probe(device*dev){
 	return 0;
 }
 
+static of_match cfi_of_match[]={
+	{"cfi-flash",NULL},
+	{NULL,NULL},
+};
+
 static driver cfi_driver={
 	.id        = "cfi-flash",
 	.name      = "Common Flash Interface NOR",
 	.type      = DRIVER_GENERIC,
 	.probe     = cfi_probe,
 	.data_size = sizeof(struct cfi_device),
-	.of        = (of_match[]){
-		{"cfi-flash",NULL},
-		{NULL,NULL}
-	},
+	.of        = cfi_of_match,
 	.features = {
 		.mmio = true,
 		.translatable = true,

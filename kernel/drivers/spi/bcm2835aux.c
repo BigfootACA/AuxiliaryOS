@@ -369,16 +369,18 @@ static int aux_probe(device*dev){
 	return 0;
 }
 
+static of_match bcm2835aux_of_match[]={
+	{"brcm,bcm2835-aux-spi",NULL},
+	{NULL,NULL},
+};
+
 static driver aux_driver={
 	.id="bcm2835-aux-spi",
 	.name="Broadcom BCM2835 auxiliary SPI",
 	.type=DRIVER_SPI_BUS,
 	.data_size=sizeof(struct bcm2835aux_spi_data),
 	.probe=aux_probe,
-	.of=(of_match[]){
-		{"brcm,bcm2835-aux-spi",NULL},
-		{NULL,NULL},
-	},
+	.of=bcm2835aux_of_match,
 	.features={.mmio=true,.translatable=true,.irq=true},
 };
 

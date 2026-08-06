@@ -415,15 +415,17 @@ static int sunxi_i2c_probe(device*dev){
 	return 0;
 }
 
+static of_match sunxi_i2c_of_match[]={
+	{"allwinner,sun4i-a10-i2c",NULL},
+	{"allwinner,sun6i-a31-i2c",NULL},
+	{NULL,NULL},
+};
+
 static driver sunxi_i2c_driver={
 	.id="sun6i-i2c",.name="Allwinner sun4i/sun6i I2C",
 	.type=DRIVER_I2C_BUS,.data_size=sizeof(struct sunxi_i2c_data),
 	.probe=sunxi_i2c_probe,
-	.of=(of_match[]){
-		{"allwinner,sun4i-a10-i2c",NULL},
-		{"allwinner,sun6i-a31-i2c",NULL},
-		{NULL,NULL},
-	},
+	.of=sunxi_i2c_of_match,
 	.features={.mmio=true,.translatable=true,.irq=true},
 };
 

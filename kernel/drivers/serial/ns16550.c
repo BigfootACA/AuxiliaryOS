@@ -380,6 +380,15 @@ static int ns16550_probe(device*dev){
 	RET(0);
 }
 
+static of_match ns16550_of_match[]={
+	{"ns16550",&uart_ns16550},
+	{"ns16550a",&uart_ns16550},
+	{"snps,dw-apb-uart",&uart_ns16550},
+	{"nvidia,tegra20-uart",&uart_ns16550},
+	{"ingenic,jz4780-uart",&uart_jz4780},
+	{NULL,NULL},
+};
+
 static serial_driver ns16550={
 	.driver = {
 		.id        = "ns16550",
@@ -387,14 +396,7 @@ static serial_driver ns16550={
 		.type      = DRIVER_SERIAL,
 		.probe     = ns16550_probe,
 		.data_size = sizeof(struct ns16550_port),
-		.of        = (of_match[]){
-			{"ns16550",             &uart_ns16550},
-			{"ns16550a",            &uart_ns16550},
-			{"snps,dw-apb-uart",    &uart_ns16550},
-			{"nvidia,tegra20-uart", &uart_ns16550},
-			{"ingenic,jz4780-uart", &uart_jz4780},
-			{NULL,NULL}
-		},
+		.of        = ns16550_of_match,
 		.features  = {
 			.mmio = true,
 			.early = true,

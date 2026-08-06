@@ -53,16 +53,18 @@ static int pl031_probe(device*dev){
 	RET(0);
 }
 
+static of_match pl031_of_match[]={
+	{"arm,pl031",NULL},
+	{NULL,NULL},
+};
+
 static struct driver pl031={
 	.id        = "arm-pl031",
 	.name      = "ARM PrimeCell PL031 RTC",
 	.type      = DRIVER_GENERIC,
 	.probe     = pl031_probe,
 	.data_size = sizeof(pl031_state),
-	.of        = (of_match[]){
-		{"arm,pl031",NULL},
-		{NULL,NULL}
-	},
+	.of        = pl031_of_match,
 	.features  = {
 		.mmio = true,
 		.translatable = true,

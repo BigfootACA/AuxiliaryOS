@@ -210,17 +210,19 @@ static int virtual_probe(device*dev){
 	return 0;
 }
 
+static of_match virtual_pinctrl_of_match[]={
+	{"bigfoot,virtual-gpio-pinctrl",NULL},
+	{"gpio-pinctrl-virtual",NULL},
+	{NULL,NULL},
+};
+
 static driver virtual_driver={
 	.id="gpio-pinctrl-virtual",
 	.name="Virtual GPIO and Pin Controller",
 	.type=DRIVER_PINCTRL,
 	.data_size=sizeof(struct virtual_pinctrl_data),
 	.probe=virtual_probe,
-	.of=(of_match[]){
-		{"bigfoot,virtual-gpio-pinctrl",NULL},
-		{"gpio-pinctrl-virtual",NULL},
-		{NULL,NULL},
-	},
+	.of=virtual_pinctrl_of_match,
 };
 
 REGISTER_DRIVER(virtual_driver);

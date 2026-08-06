@@ -86,6 +86,11 @@ static int clk_fixed_probe(device*dev){
 	return 0;
 }
 
+static of_match clk_fixed_of_match[]={
+	{"fixed-clock",NULL},
+	{NULL,NULL},
+};
+
 static clock_driver clk_fixed={
 	.driver = {
 		.id        = "clock-fixed",
@@ -93,10 +98,7 @@ static clock_driver clk_fixed={
 		.type      = DRIVER_CLOCK,
 		.probe     = clk_fixed_probe,
 		.data_size = sizeof(struct clk_fixed_data),
-		.of        = (of_match[]){
-			{"fixed-clock", NULL},
-			{NULL,NULL}
-		},
+		.of        = clk_fixed_of_match,
 	},
 	.enable = clk_fixed_enable,
 	.disable = clk_fixed_disable,
