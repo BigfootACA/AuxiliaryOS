@@ -108,9 +108,9 @@ bool signal_pending(task*t){
  * identically, and an uninterruptible sleep is exactly the one that must be
  * left alone.
  */
-static void signal_wake_up(task*t){
+static void signal_wake_up(task*t,bool stopped){
 	sched_lock_acquire();
-	if(t->state==TASK_SLEEP){
+	if(t->state==TASK_SLEEP||(stopped&&t->state==TASK_STOPPED)){
 		if(t->waiting){
 			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
@@ -179,7 +179,8 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
 	spinlock_unlock(&s->lock);
-	if(wake)signal_wake_up(t);
+	/* SIGKILL must also release a task stopped by SIGSTOP. */
+	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;
 }
 
@@ -603,6 +604,8 @@ bool signal_deliver(cpu_context*ctx){
 			if(signal_default_is_ignore(sig))return true;
 			if(sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU){
 				task_stop_current(sig);
+				/* A signal may have arrived while this task was stopped. */
+				if(signal_pending(task_current()))signal_deliver(ctx);
 				return true;
 			}
 			signal_terminate(sig);
