@@ -44,6 +44,7 @@ struct serial_match{
 
 static bool match_driver(const driver*drv,fdt*fdt,int off,struct serial_match*match){
 	char curr[256];
+	size_t curr_len;
 	if(unlikely(!drv||!fdt||!*fdt||off<0))return false;
 	if(drv->type==DRIVER_SERIAL){
 		if(!drv->features.logger)return false;
@@ -56,10 +57,9 @@ static bool match_driver(const driver*drv,fdt*fdt,int off,struct serial_match*ma
 	if(match->path.path){
 		if(match->path.len<=0)match->path.len=strlen(match->path.path);
 		if(fdt_get_path(fdt_address,off,curr,sizeof(curr))<0)return false;
-		if(strncmp(
-			match->path.path,curr,
-			MIN(sizeof(curr)-1,match->path.len)
-		)==0)return true;
+		curr_len=strlen(curr);
+		if(match->path.len==curr_len&&
+		   memcmp(match->path.path,curr,curr_len)==0)return true;
 	}
 	return false;
 }
@@ -107,19 +107,28 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,struct serial_mat
 }
 
 static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char*path,size_t len){
-	struct serial_match match;
-	char name[512];
+	struct serial_match match={.node.off=-1};
+	char spec[256],name[512];
+	const char*resolved;
+	char*options;
 	if(unlikely(!path||!*path||len<=0))return false;
-	memzero(name,sizeof(name));
-	strncpy(name,path,MIN(sizeof(name)-1,len));
-	if(path[0]!='/'){
-		if(!(path=fdt_get_alias(fdt_address,name)))
-			r_log_warn(false,"resolve %s %s failed",tag,name);
-		snlprintf(name,sizeof(name)-1," (%s)",path);
-		len=strlen(path);
-	}
+	memzero(spec,sizeof(spec));
+	strncpy(spec,path,MIN(sizeof(spec)-1,len));
+	/* stdout-path appends line settings after the node path or alias. */
+	if((options=strchr(spec,':')))*options=0;
+	if(unlikely(!spec[0]))return false;
+	resolved=spec;
+	if(spec[0]!='/'){
+		if(!(resolved=fdt_get_alias(fdt_address,spec))){
+			r_log_warn(false,"resolve %s %s failed",tag,spec);
+			return false;
+		}
+		snprintf(name,sizeof(name),"%s (%s)",spec,resolved);
+	}else strlcpy(name,spec,sizeof(name));
+	len=strlen(resolved);
+	if(unlikely(len==0))return false;
 	log_info("use stdout-path %s",name);
-	match.path.path=path,match.path.len=len;
+	match.path.path=resolved,match.path.len=len;
 	if(!scan_serial_driver(lst,&fdt_address,root,&match))
 		r_log_warn(false,"%s %s not found",tag,name);
 	return true;
