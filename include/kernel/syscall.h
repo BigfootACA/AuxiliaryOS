@@ -78,6 +78,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_execve       221
 #define SYS_mmap         222
 #define SYS_mprotect     226
+#define SYS_perf_event_open 241
 #define SYS_wait4        260
 #define SYS_statmount    457
 #define SYS_listmount    458

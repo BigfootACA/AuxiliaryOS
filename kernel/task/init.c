@@ -75,6 +75,7 @@ static task*task_alloc(void){
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->exited=wait_queue_initiator("task-exit");
+	spinlock_init(&t->perf_lock);
 	return t;
 }
 

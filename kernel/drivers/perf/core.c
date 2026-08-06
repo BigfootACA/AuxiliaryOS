@@ -104,7 +104,8 @@ static int perf_attr_validate(const struct perf_event_attr *attr){
 
 static bool perf_event_on_cpu(const perf_event *event){
 	cpu *current=cpu_get_current();
-	return current&&current->index==event->cpu;
+	/* An unplaced task event may be installed on whichever CPU schedules it. */
+	return current&&(!event->added||current->index==event->cpu);
 }
 
 int perf_event_init(perf_event *event,const struct perf_event_attr *attr,

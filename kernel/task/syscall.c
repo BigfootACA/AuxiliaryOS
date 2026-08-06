@@ -500,6 +500,7 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		/* ARM's symlinkat is 331, avoiding EABI sync's number 36. */
 		case 331:return SYS_symlinkat;
 		case 324:return SYS_mknodat;
+		case 364:return SYS_perf_event_open;
 		default:return nr;
 	}
 }

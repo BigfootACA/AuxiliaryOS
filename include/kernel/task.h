@@ -10,6 +10,7 @@
 
 #ifndef _KERNEL_TASK_H
 #define _KERNEL_TASK_H
+#include<kernel/spinlock.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -183,6 +184,10 @@ struct task{
 	bool reclaim_was_ready;
 	// detached tasks are released by the reaper instead of task_join
 	bool detached;
+	/* Task-scoped performance events are serialized independently of sched_lock. */
+	spinlock perf_lock;
+	struct perf_task_event*perf_events;
+	bool perf_exited;
 	// keep the (large) cpu context last
 	cpu_context ctx;
 };

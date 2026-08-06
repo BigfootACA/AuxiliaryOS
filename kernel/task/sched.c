@@ -21,6 +21,7 @@
 
 #include"task.h"
 #include<kernel/irq.h>
+#include<kernel/perf.h>
 #include<kernel/tty.h>
 #include<platform.h>
 
@@ -308,6 +309,7 @@ void sched_post_switch(void*cookie){
 		next->pid,c->index);
 	/* This is the first task publication performed on the new stack. */
 	c->task=next;
+	perf_task_sched_in(next);
 	sc->next=NULL;
 	sched_check_context(prev);
 	incoming_irq_flags=arch_task_irq_flags(&next->ctx);
@@ -412,6 +414,7 @@ void schedule(void){
 	/* IRQs stay masked until arch_task_switch saves prev's real state. */
 	spinlock_unlock(&sched_lock);
 	sched_check_stack(prev);
+	perf_task_sched_out(prev);
 	/*
 	 * Install the incoming task's address space before its first
 	 * instruction runs. A kernel task has none, so TTBR0 is emptied rather
@@ -725,6 +728,7 @@ static noreturn void task_exit_common(int code,int sig){
 	sched_check_stack(t);
 	/* A new getty must be able to acquire a tty after this session ends. */
 	if(t->pid==t->sid)tty_release_session(t->sid);
+	perf_task_exit(t);
 	/*
 	 * User pages must leave at process exit, not when the zombie is waited
 	 * for.  Besides matching normal process semantics, this is what lets an
