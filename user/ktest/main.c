@@ -140,6 +140,7 @@ extern char**environ;
 #define SIGSEGV 11
 #define SIGUSR2 12
 #define SIGTERM 15
+#define SIGCONT 18
 #define SA_SIGINFO   0x00000004
 #define SA_RESETHAND 0x80000000
 #define SIG_DFL 0
@@ -1849,8 +1850,10 @@ static void test_signal_basic(void){
 }
 
 static void test_signal_kill_stopped(void){
+	bool killed;
 	int status=0;
 	intn_t pid,n;
+	unsigned tries;
 	pid=syscall(SYS_CLONE,0,0,0,0,0);
 	if(pid==0){
 		pid=syscall(SYS_GETPID);
@@ -1866,9 +1869,24 @@ static void test_signal_kill_stopped(void){
 		"SIGKILL reaches a stopped child"
 	);
 	status=0;
-	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	n=0;
+	for(tries=0;tries<1000&&n==0;tries++){
+		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,WNOHANG,0,0,0);
+		if(n==0)syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
+	}
+	killed=n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
+	/* Leave no stopped child behind if the bounded wait found a regression. */
+	if(n!=pid){
+		syscall(SYS_KILL,(uintn_t)pid,SIGCONT,0,0,0,0);
+		syscall(SYS_KILL,(uintn_t)pid,SIGKILL,0,0,0,0);
+		n=0,status=0;
+		for(tries=0;tries<1000&&n==0;tries++){
+			n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,WNOHANG,0,0,0);
+			if(n==0)syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
+		}
+	}
 	check(
-		n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,
+		killed,
 		"SIGKILL wakes and terminates a stopped child"
 	);
 }
