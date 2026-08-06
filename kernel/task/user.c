@@ -419,7 +419,7 @@ intn_t task_fork(void){
 	 * task under OOM pressure. The low page is otherwise only a stack-overflow
 	 * guard; the running stack grows down from the opposite end.
 	 */
-	saved=(cpu_context*)((uintn_t)child->stack+PAGE_SIZE);
+	saved=(cpu_context*)((uint8_t*)child->stack+PAGE_SIZE);
 	memzero(saved,sizeof(cpu_context));
 	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
 	// this is what makes fork return 0 in the child and a pid in the parent
