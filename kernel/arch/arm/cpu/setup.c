@@ -44,6 +44,7 @@ void arch_cpu_setup(void){
 		"no interrupt controller found, "
 		"scheduling stays cooperative"
 	);
+	device_probe_type(DRIVER_TIMER);
 	arch_timer_irq_init();
 	if(irq_is_ready())arm_enable_irq();
 }

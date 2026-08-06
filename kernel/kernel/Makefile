@@ -13,6 +13,7 @@ target-kernel-kernel += $(O)/kernel/kernel/spinlock.c.o
 target-kernel-kernel += $(O)/kernel/kernel/irq.c.o
 target-kernel-kernel += $(O)/kernel/kernel/feature.c.o
 target-kernel-kernel += $(O)/kernel/kernel/sleep.c.o
+target-kernel-kernel += $(O)/kernel/kernel/clocksource.c.o
 target-kernel-kernel += $(O)/kernel/kernel/hello.cpp.o
 $(O)/kernel/kernel/builtin.a: $(target-kernel-kernel)
 target-kernel += $(O)/kernel/kernel/builtin.a

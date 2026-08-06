@@ -4,140 +4,162 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * ARM64 CPU Timer implements
+ * ARMv8 Generic Timer clocksource and clockevent driver
  *
  */
 
+#define TAG "arch_timer"
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
 #include<stdint.h>
 #include<stddef.h>
-#include<string.h>
 #include<stdbool.h>
 #include<limits.h>
-#include<time.h>
+#include<string.h>
+#include<libfdt.h>
 #include<readable.h>
 #include<platform.h>
 #include<kernel/log.h>
 #include<kernel/kernel.h>
-#include<kernel/timer.h>
-#include<kernel/task.h>
-#include<kernel/irq.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
-#include<kernel/mmio.h>
+#include<kernel/driver.h>
+#include<kernel/irq.h>
+#include<kernel/timer.h>
+#include<kernel/task.h>
+#include<kernel/clocksource.h>
+#include<kernel/clockevent.h>
 
-// how many scheduling ticks a second
 #define TIMER_HZ 100
+#define ARM_TIMER_VIRT_INDEX 2
 
-static bool arm_timer_initialized=false;
-static uint64_t timer_start=0;
+static clocksource arm_clocksource;
 
-uint64_t timer_read_freq(void){
-	if(!arm_timer_initialized)return 0;
-	return arm_read_cntfrq();
+static uint64_t arm_clocksource_read(clocksource*source){
+	(void)source;
+	return arm_read_cntpct();
 }
 
-uint64_t timer_read_tick(void){
-	if(!arm_timer_initialized)return 0;
-	uint64_t now=arm_read_cntpct();
-	if(now<timer_start)return 0;
-	return now-timer_start;
-}
-
-time_t timer_read_second(void){
-	if(!arm_timer_initialized)return 0;
-	uint64_t freq=timer_read_freq();
-	if(freq<=0)return 0;
-	// timer_read_tick() already subtracts timer_start
-	return timer_read_tick()/freq;
-}
-
-uint64_t timer_read_milliseconds(void){
-	if(!arm_timer_initialized)return 0;
-	uint64_t freq=timer_read_freq();
-	if(freq<=0)return 0;
-	// timer_read_tick() already subtracts timer_start
-	return (uint64_t)((uint128_t)timer_read_tick()*1000/freq);
-}
-
-bool timer_read_timespec(timespec*ts){
-	if(unlikely(!ts))return false;
-	memzero(ts,sizeof(timespec));
-	if(!arm_timer_initialized)return false;
-	uint64_t freq=timer_read_freq();
-	if(freq<=0)return 0;
-	uint64_t tick=timer_read_tick();
-	ts->tv_sec=(time_t)(tick/freq);
-	ts->tv_nsec=(int64_t)(
-		(uint128_t)(tick%freq)*1000000000ULL/freq
+static uint64_t arm_timer_dt_frequency(void){
+	int node;
+	uint32_t frequency=0;
+	if(unlikely(!fdt_address))return 0;
+	node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
+	if(node<0)node=fdt_node_offset_by_compatible(
+		fdt_address,-1,"arm,armv7-timer"
 	);
-	return true;
-}
-
-bool timer_is_initialized(void){
-	return arm_timer_initialized;
+	if(node<0||!fdt_is_enabled(fdt_address,node))return 0;
+	if(fdt_getprop_u32(fdt_address,node,"clock-frequency",0,&frequency)!=0)
+		return 0;
+	return frequency;
 }
 
 void arm_timer_init(void){
 	char buff[64];
-	if(arm_timer_initialized)return;
-	arm_timer_initialized=true;
-	uint64_t n=timer_read_freq();
-	timer_start=timer_read_tick();
-	log_info(
-		"arm64 timer frequency: %s",
-		readable_float_hz(buff,n)
-	);
+	uint64_t frequency;
+	int r;
+	if(clocksource_is_initialized())return;
+	frequency=arm_read_cntfrq();
+	if(!frequency)frequency=arm_timer_dt_frequency();
+	if(unlikely(!frequency)){
+		log_warn("CNTFRQ is zero, generic timer is unavailable");
+		return;
+	}
+	arm_clocksource=(clocksource){
+		.name="arch_sys_counter",
+		.read=arm_clocksource_read,
+		.frequency=frequency,
+		.rating=400,
+		.mask_bits=64,
+	};
+	r=clocksource_register(&arm_clocksource);
+	if(unlikely(r!=0)){
+		log_warn("register generic timer clocksource failed: %s",strerror(r));
+		return;
+	}
+	log_info("arm64 timer frequency: %s",readable_float_hz(buff,frequency));
 }
 
-/*
- * The scheduling tick.
- *
- * The virtual timer is used rather than the physical one because at EL1 it
- * is never trapped by an EL2 that may or may not be present, and because
- * CNTV_TVAL is a relative down counter, so CNTVOFF does not come into it.
- */
-#define ARM_TIMER_IRQ 27
-
-static uint64_t tick_interval=0;
-
-static void arm_timer_rearm(void){
-	arm_write_cntv_tval(tick_interval);
-	// enable, unmasked
+static int arm_timer_set_next_event(uint64_t cycles,clockevent_device*event){
+	(void)event;
+	if(!cycles)cycles=1;
+	arm_write_cntv_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
 	arm_write_cntv_ctl(1);
+	return 0;
 }
 
-static bool arm_timer_irq(unsigned irq,void*arg){
-	(void)irq;(void)arg;
-	/*
-	 * Rearm before the end of interrupt, not after. The timer PPI is
-	 * level triggered: it stays asserted for as long as the comparator
-	 * says it has expired, so an EOI issued while it is still expired
-	 * takes the same interrupt again immediately.
-	 */
-	arm_timer_rearm();
-	sched_tick();
-	return true;
+static void arm_timer_shutdown(clockevent_device*event){
+	(void)event;
+	arm_write_cntv_ctl(0);
 }
+
+struct arm_arch_timer_data{
+	clockevent_device event;
+};
+
+static int arm_timer_probe(device*dev){
+	struct arm_arch_timer_data*data;
+	unsigned irq=IRQ_SPURIOUS;
+	irq_type type=IRQ_TYPE_NONE;
+	uint32_t dt_frequency=0;
+	int r;
+	if(unlikely(!dev||!(data=dev->data)))RET(EINVAL);
+	if(unlikely(!clocksource_is_initialized()))RET(EPROBE_DEFER);
+	/* The standard ARM timer binding orders the virtual PPI third. */
+	r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
+	if(unlikely(r!=0))RET(r);
+	if(type!=IRQ_TYPE_NONE){
+		r=irq_set_type(irq,type);
+		/* Some GICs leave PPI polarity fixed by firmware. */
+		if(r&&r!=ENOTSUP)RET(r);
+	}
+	if(of_read_u32(&dev->of,"clock-frequency",&dt_frequency)==0&&dt_frequency)
+		clocksource_set_frequency(&arm_clocksource,dt_frequency);
+	data->event=(clockevent_device){
+		.name="arch_sys_timer",
+		.irq=irq,
+		.rating=450,
+		.frequency=clocksource_frequency(),
+		.tick_cycles=MAX(clocksource_frequency()/TIMER_HZ,1),
+		.min_delta=1,
+		.max_delta=UINT32_MAX,
+		.set_next_event=arm_timer_set_next_event,
+		.shutdown=arm_timer_shutdown,
+	};
+	return clockevent_register(&data->event);
+}
+
+static const char*arm_timer_desc="ARM Generic Timer";
+
+static of_match arm_arch_timer_of_match[]={
+	{"arm,armv8-timer",&arm_timer_desc},
+	{"arm,armv7-timer",&arm_timer_desc},
+	{NULL,NULL},
+};
+
+static driver arm_arch_timer_driver={
+	.id="arm-arch-timer",
+	.name="ARM Architected Generic Timer",
+	.type=DRIVER_TIMER,
+	.data_size=sizeof(struct arm_arch_timer_data),
+	.probe=arm_timer_probe,
+	.of=arm_arch_timer_of_match,
+	.features={.irq=true},
+};
+
+REGISTER_DRIVER(arm_arch_timer_driver);
 
 void arch_timer_irq_init(void){
-	if(unlikely(!arm_timer_initialized))return;
-	if(unlikely(!irq_is_ready()))return;
-	if(tick_interval==0){
-		uint64_t freq=arm_read_cntfrq();
-		if(unlikely(freq==0))return;
-		tick_interval=freq/TIMER_HZ;
-		if(tick_interval==0)tick_interval=1;
-		if(irq_register(
-			ARM_TIMER_IRQ,arm_timer_irq,NULL,"arm-timer"
-		)!=0)return;
-		log_info(
-			"scheduling tick at %d Hz (%"FMT_U64" ticks)",
-			TIMER_HZ,tick_interval
-		);
+	clockevent_device*event=clockevent_get_current();
+	if(unlikely(!event||!irq_is_ready()))return;
+	if(unlikely(!event->started)){
+		if(clockevent_start(event)!=0)return;
+		log_info("scheduling tick at %d Hz (%"FMT_U64" ticks)",
+			TIMER_HZ,event->tick_cycles);
+		return;
 	}
-	// the comparator and the enable bit are per cpu, like the interrupt
-	arm_timer_rearm();
-	irq_enable(ARM_TIMER_IRQ);
+	clockevent_start_current_cpu();
 }

@@ -55,7 +55,8 @@ void arch_cpu_setup(void){
 		"no interrupt controller found, "
 		"scheduling stays cooperative"
 	);
-	// and the tick, which needs the controller to exist first
+	/* The timer consumes the controller's PPI domain. */
+	device_probe_type(DRIVER_TIMER);
 	arch_timer_irq_init();
 }
 
