@@ -20,12 +20,15 @@
 #include<kernel/of.h>
 #include<kernel/log.h>
 #include<kernel/mmio.h>
+#include<kernel/irq.h>
+#include<kernel/spinlock.h>
 #include<kernel/kernel.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
 #include<platform.h>
+#include"ring.h"
 
 static const char*uart_ns16550="National Semiconductor NS16550 UART";
 static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
@@ -34,6 +37,7 @@ static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
 #define NS16550_THR      0x00
 #define NS16550_IER      0x01
 #define NS16550_FCR      0x02
+#define NS16550_IIR      0x02
 #define NS16550_LCR      0x03
 #define NS16550_MCR      0x04
 #define NS16550_LSR      0x05
@@ -43,6 +47,19 @@ static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
 #define NS16550_UASR     0x0f
 #define NS16550_SCR      0x10
 #define NS16550_SSR      0x11
+#define NS16550_USR      0x1f
+#define NS16550_IER_RDI  0x01
+#define NS16550_IER_THRI 0x02
+#define NS16550_IER_RLSI 0x04
+#define NS16550_IIR_NONE 0x01
+#define NS16550_IIR_ID   0x0e
+#define NS16550_IIR_MSI  0x00
+#define NS16550_IIR_THRI 0x02
+#define NS16550_IIR_RDI  0x04
+#define NS16550_IIR_RLSI 0x06
+#define NS16550_IIR_BUSY 0x07
+#define NS16550_IIR_RTO  0x0c
+#define NS16550_LCR_DLAB 0x80
 #define NS16550_LSR_DR   0x01
 #define NS16550_LSR_OE   0x02
 #define NS16550_LSR_PE   0x04
@@ -51,18 +68,32 @@ static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
 #define NS16550_LSR_THRE 0x20
 #define NS16550_LSR_TEMT 0x40
 #define NS16550_LSR_ERR  0x80
+#define NS16550_LSR_RXERR (NS16550_LSR_OE|NS16550_LSR_PE|\
+	NS16550_LSR_FE|NS16550_LSR_BI)
+#define NS16550_RX_ERROR BIT(8)
 
 struct ns16550_port{
 	uintn_t base;
+	size_t length;
 	uint32_t offset;
 	uint32_t shift;
 	uint32_t width;
+	bool irq_claimed;
+	bool irq_armed;
+	unsigned irq;
+	irq_type irq_type;
+	uint32_t ier;
+	spinlock control_lock;
+	spinlock rx_lock;
+	spinlock tx_lock;
+	serial_ring rx;
+	serial_ring tx;
 };
 
 static void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t value){
 	if(unlikely(!port))return;
-        offset*=1<<port->shift;
-        void*addr=(void*)port->base+offset+port->offset;
+	offset*=((size_t)1)<<port->shift;
+	void*addr=(uint8_t*)port->base+offset+port->offset;
 	switch(port->width){
 		case sizeof(uint8_t):mmio_write8(addr,value);break;
 		case sizeof(uint32_t):mmio_write32(addr,value);break;
@@ -71,8 +102,8 @@ static void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t value)
 
 static uint32_t ns16550_read(struct ns16550_port*port,size_t offset){
 	if(unlikely(!port))return 0;
-        offset*=1<<port->shift;
-        void*addr=(void*)port->base+offset+port->offset;
+	offset*=((size_t)1)<<port->shift;
+	void*addr=(uint8_t*)port->base+offset+port->offset;
 	switch(port->width){
 		case sizeof(uint8_t):return mmio_read8(addr);
 		case sizeof(uint32_t):return mmio_read32(addr);
@@ -80,10 +111,149 @@ static uint32_t ns16550_read(struct ns16550_port*port,size_t offset){
 	return 0;
 }
 
+static bool ns16550_has_reg(struct ns16550_port*port,size_t reg){
+	size_t offset;
+	if(unlikely(!port||port->offset>port->length))return false;
+	offset=reg<<port->shift;
+	return offset<=port->length-port->offset&&
+		port->width<=port->length-port->offset-offset;
+}
+
+static uint32_t ns16550_ier_update(
+	struct ns16550_port*port,uint32_t set,uint32_t clear
+){
+	uint32_t new;
+	uintn_t flags=spinlock_lock_irqsave(&port->control_lock);
+	new=(port->ier|set)&~clear;
+	port->ier=new;
+	ns16550_write(port,NS16550_IER,new);
+	spinlock_unlock_irqrestore(&port->control_lock,flags);
+	return new;
+}
+
+static bool ns16550_irq_start(struct ns16550_port*port){
+	uintn_t flags;
+	int r;
+	if(unlikely(!port->irq_claimed||!irq_is_ready()))return false;
+	flags=spinlock_lock_irqsave(&port->control_lock);
+	if(!port->irq_armed){
+		r=irq_set_type(port->irq,port->irq_type);
+		if(unlikely(r!=0)){
+			spinlock_unlock_irqrestore(&port->control_lock,flags);
+			return false;
+		}
+		irq_enable(port->irq);
+		port->irq_armed=true;
+	}
+	spinlock_unlock_irqrestore(&port->control_lock,flags);
+	return true;
+}
+
+static bool ns16550_irq_can_run(struct ns16550_port*port){
+	return ns16550_irq_start(port)&&irq_enabled();
+}
+
+static uint16_t ns16550_read_char(struct ns16550_port*port,uint32_t lsr){
+	uint16_t value=ns16550_read(port,NS16550_RBR);
+	if(lsr&NS16550_LSR_RXERR)value|=NS16550_RX_ERROR;
+	return value;
+}
+
+static void ns16550_rx_service(struct ns16550_port*port){
+	uint32_t lsr;
+	uintn_t flags=spinlock_lock_irqsave(&port->rx_lock);
+	unsigned count=SERIAL_RING_SIZE*2;
+	while(count--){
+		lsr=ns16550_read(port,NS16550_LSR);
+		if(!(lsr&NS16550_LSR_DR))break;
+		(void)serial_ring_put(&port->rx,ns16550_read_char(port,lsr));
+	}
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
+}
+
+static bool ns16550_tx_service(struct ns16550_port*port){
+	uint16_t value;
+	bool sent=false;
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	while((ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)&&
+	      serial_ring_get(&port->tx,&value)){
+		ns16550_write(port,NS16550_THR,value);
+		sent=true;
+	}
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return sent;
+}
+
+static void ns16550_tx_irq(struct ns16550_port*port,bool enable){
+	ns16550_ier_update(
+		port,enable?NS16550_IER_THRI:0,enable?0:NS16550_IER_THRI
+	);
+}
+
+static void ns16550_tx_stop_if_empty(struct ns16550_port*port){
+	if(!serial_ring_empty(&port->tx))return;
+	ns16550_tx_irq(port,false);
+	/* Close the empty-observation/enqueue race with the task producer. */
+	if(!serial_ring_empty(&port->tx))ns16550_tx_irq(port,true);
+}
+
+static void ns16550_tx_poll(struct ns16550_port*port,uint8_t c){
+	uint16_t value;
+	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	while(serial_ring_get(&port->tx,&value)){
+		while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE))cpu_relax();
+		ns16550_write(port,NS16550_THR,value);
+	}
+	while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE))cpu_relax();
+	ns16550_write(port,NS16550_THR,c);
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+}
+
+static bool ns16550_irq_handler(unsigned irq,void*arg){
+	struct ns16550_port*port=arg;
+	uint32_t id,iir;
+	bool handled=false;
+	(void)irq;
+	if(unlikely(!port||!port->base))return false;
+	for(unsigned pass=0;pass<SERIAL_RING_SIZE;pass++){
+		iir=ns16550_read(port,NS16550_IIR);
+		if((iir&0x0f)==NS16550_IIR_BUSY){
+			handled=true;
+			if(ns16550_has_reg(port,NS16550_USR))
+				(void)ns16550_read(port,NS16550_USR);
+			continue;
+		}
+		if(iir&NS16550_IIR_NONE)break;
+		handled=true;
+		id=iir&NS16550_IIR_ID;
+		switch(id){
+			case NS16550_IIR_RDI:
+			case NS16550_IIR_RLSI:
+			case NS16550_IIR_RTO:
+				ns16550_rx_service(port);
+				break;
+			case NS16550_IIR_THRI:
+				(void)ns16550_tx_service(port);
+				ns16550_tx_stop_if_empty(port);
+				break;
+			case NS16550_IIR_MSI:
+				(void)ns16550_read(port,NS16550_MSR);
+				break;
+			default:
+				(void)ns16550_read(port,NS16550_LSR);
+				break;
+		}
+	}
+	return handled;
+}
+
 static int ns16550_tx_wait(device*dev,bool nonblock){
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))RET(EINVAL);
-	while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)){
+	if(ns16550_irq_can_run(port))while(!serial_ring_has_space(&port->tx)){
+		if(nonblock)RET(EAGAIN);
+		cpu_relax();
+	}else while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
 	}
@@ -93,7 +263,11 @@ static int ns16550_tx_wait(device*dev,bool nonblock){
 static int ns16550_rx_wait(device*dev,bool nonblock){
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))RET(EINVAL);
-	while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_DR)){
+	if(!serial_ring_empty(&port->rx))RET(0);
+	if(ns16550_irq_can_run(port))while(serial_ring_empty(&port->rx)){
+		if(nonblock)RET(EAGAIN);
+		cpu_relax();
+	}else while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_DR)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
 	}
@@ -104,28 +278,57 @@ static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))ERET(EINVAL);
-	if(unlikely((r=ns16550_tx_wait(dev,nonblock))!=0))return -r;
-	ns16550_write(port,NS16550_THR,c);
+	if(ns16550_irq_can_run(port)){
+		if(unlikely((r=ns16550_tx_wait(dev,nonblock))!=0))return -r;
+		if(unlikely(!serial_ring_put(&port->tx,c)))ERET(EAGAIN);
+		ns16550_tx_irq(port,true);
+	}else{
+		if(unlikely(nonblock&&
+		   !(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)))ERET(EAGAIN);
+		ns16550_tx_poll(port,c);
+	}
+	errno=0;
 	return 1;
 }
 
 static int ns16550_getc(device*dev,bool nonblock,uint8_t*c){
 	int r;
+	uint16_t value;
+	uint32_t lsr;
+	uintn_t flags;
 	struct ns16550_port*port;
 	if(unlikely(!c))ERET(EINVAL);
 	*c=0;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))ERET(EINVAL);
+	retry:
 	if(unlikely((r=ns16550_rx_wait(dev,nonblock))!=0))return -r;
-	*c=ns16550_read(port,NS16550_RBR);
+	flags=spinlock_lock_irqsave(&port->rx_lock);
+	if(!serial_ring_get(&port->rx,&value)){
+		lsr=ns16550_read(port,NS16550_LSR);
+		if(unlikely(!(lsr&NS16550_LSR_DR))){
+			spinlock_unlock_irqrestore(&port->rx_lock,flags);
+			if(nonblock)ERET(EAGAIN);
+			goto retry;
+		}
+		value=ns16550_read_char(port,lsr);
+	}
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
+	if(unlikely(value&NS16550_RX_ERROR))ERET(EIO);
+	*c=value;
+	errno=0;
 	return 1;
 }
 
 static int ns16550_probe(device*dev){
+	size_t last;
+	uint32_t lcr;
+	irq_type type;
+	unsigned irq;
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<1))RET(ERANGE);
-	port->base=dev->res->base;
+	port->base=dev->res->base,port->length=dev->res->length;
 	if(unlikely(
 		dev->of.match->data!=&uart_jz4780&&
 		dev->of.match->data!=&uart_ns16550
@@ -137,11 +340,32 @@ static int ns16550_probe(device*dev){
 		case sizeof(uint8_t):case sizeof(uint32_t):break;
 		default:e_dev_warn(EINVAL,dev,"unsupported reg-io-width %d",port->width);
 	}
+	if(unlikely(port->shift>=sizeof(size_t)*CHAR_BIT-5))RET(ERANGE);
+	last=(size_t)NS16550_MSR<<port->shift;
+	if(unlikely(port->offset>port->length||last>port->length-port->offset||
+	   port->width>port->length-port->offset-last))RET(ERANGE);
+	spinlock_init(&port->control_lock);
+	spinlock_init(&port->rx_lock);
+	spinlock_init(&port->tx_lock);
+	lcr=ns16550_read(port,NS16550_LCR);
+	if(unlikely(lcr&NS16550_LCR_DLAB))
+		ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
+	port->irq=IRQ_SPURIOUS;
+	if(of_irq_get(&dev->of,0,&irq,&type)==0&&
+	   irq_register(irq,ns16550_irq_handler,port,"ns16550")==0){
+		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
+		port->ier=ns16550_read(port,NS16550_IER);
+		port->ier=(port->ier&~NS16550_IER_THRI)|
+			NS16550_IER_RDI|NS16550_IER_RLSI;
+		ns16550_write(port,NS16550_IER,port->ier);
+		(void)ns16550_irq_start(port);
+	}
 	dev_info(
 		dev,
-		"%s at 0x%"FMT_HN" with %d-bit mode",
+		"%s at 0x%"FMT_HN" with %d-bit mode%s",
 		*(const char**)dev->of.match->data,
-		port->base,port->width*8
+		port->base,port->width*8,
+		port->irq_claimed?" and interrupt support":""
 	);
 	RET(0);
 }
