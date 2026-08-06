@@ -13,6 +13,7 @@ include $(TOPDIR)/kernel/drivers/input/Makefile
 include $(TOPDIR)/kernel/drivers/scsi/Makefile
 include $(TOPDIR)/kernel/drivers/ata/Makefile
 include $(TOPDIR)/kernel/drivers/pmu/Makefile
+include $(TOPDIR)/kernel/drivers/perf/Makefile
 include $(TOPDIR)/kernel/drivers/block/Makefile
 include $(TOPDIR)/kernel/drivers/mtd/Makefile
 include $(TOPDIR)/kernel/drivers/display/Makefile

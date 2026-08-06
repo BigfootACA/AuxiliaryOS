@@ -56,6 +56,7 @@
 #include<kernel/regulator.h>
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
+#include<kernel/perf.h>
 #include<kernel/driver/clock.h>
 #include<kernel/driver/cpu.h>
 #include<kernel/driver/display.h>
@@ -150,6 +151,9 @@ static int kernel_init_task(void*arg){
 		r=pmu_selftest();
 		if(r&&r!=ENODEV&&r!=ENOTSUP)log_error("FAIL: PMU self test: %s",strerror(r));
 		else if(!r)log_info("PMU self test passed");
+		r=perf_selftest();
+		if(r&&r!=ENODEV)log_error("FAIL: perf self test: %s",strerror(r));
+		else if(!r)log_info("perf self test passed");
 	}
 	// and memtest=<size> to run the pattern tester over real memory
 	if(cmdline_lookup("memtest")>=0)memtest_main();
