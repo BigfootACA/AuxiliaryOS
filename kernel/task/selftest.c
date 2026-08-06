@@ -22,7 +22,9 @@
 #include<platform.h>
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
-static volatile int test_flag=0;
+static spinlock waiter_lock=spinlock_initiator;
+static bool test_flag=false;
+static unsigned waiters_ready=0,waiters_woken=0,waiters_done=0;
 static spinlock counter_lock=spinlock_initiator;
 static int counter=0;
 static int passed=0,failed=0;
@@ -86,9 +88,36 @@ static int worker_sleep(void*arg){
 static int worker_waiter(void*arg){
 	int n=(int)(intptr_t)arg;
 	log_info("waiter %d blocking on wait queue",n);
-	while(!test_flag)wait_queue_wait(&test_wq);
+	spinlock_lock(&waiter_lock);
+	waiters_ready++;
+	while(!test_flag){
+		wait_queue_wait_guarded(&test_wq,&waiter_lock);
+		waiters_woken++;
+	}
+	waiters_done++;
+	spinlock_unlock(&waiter_lock);
 	log_info("waiter %d released",n);
 	return 0;
+}
+
+static void reset_waiters(void){
+	spinlock_lock(&waiter_lock);
+	test_flag=false;
+	waiters_ready=waiters_woken=waiters_done=0;
+	spinlock_unlock(&waiter_lock);
+}
+
+static bool wait_for_waiters(unsigned*value,unsigned wanted,uint64_t timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	unsigned current;
+	for(;;){
+		spinlock_lock(&waiter_lock);
+		current=*value;
+		spinlock_unlock(&waiter_lock);
+		if(current>=wanted)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
 }
 
 static int worker_deep(void*arg){
@@ -111,9 +140,9 @@ static int worker_spinner(void*arg){
 }
 
 void sched_self_test(void){
-	int i,code=0;
+	int i,code=0,woken;
 	task*j,*t,*w[3];
-	pid_t tracked,waiter_pids[3];
+	pid_t tracked;
 	log_info("=== scheduler self test start ===");
 	passed=0,failed=0;
 
@@ -152,13 +181,16 @@ void sched_self_test(void){
 	check(task_join(task_current(),NULL)!=0,"joining yourself is refused");
 
 	// 4. wait queue wakes everything blocked on it
-	test_flag=0;
+	reset_waiters();
 	for(i=0;i<2;i++)
 		task_start(task_create_kernel("waiter",worker_waiter,(void*)(intptr_t)i));
-	task_msleep(20);
+	check(wait_for_waiters(&waiters_ready,2,100),"every waiter reached the wait queue");
+	spinlock_lock(&waiter_lock);
 	test_flag=1;
-	check(wait_queue_wake_all(&test_wq)==2,"wake every waiter on a queue");
-	task_msleep(20);
+	woken=wait_queue_wake_all(&test_wq);
+	spinlock_unlock(&waiter_lock);
+	check(woken==2,"wake every waiter on a queue");
+	check(wait_for_waiters(&waiters_done,2,100),"every woken waiter returned");
 	check(wait_queue_wake_all(&test_wq)==0,"an empty queue wakes nobody");
 
 	// 5. a task that uses a lot of stack must not trip the overflow guard
@@ -235,21 +267,22 @@ void sched_self_test(void){
 	}else check(false,"create a task to start twice");
 
 	// 13. waking one waiter leaves the others blocked
-	test_flag=0;
-	for(i=0;i<3;i++){
-		t=task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i);
-		waiter_pids[i]=t?task_get_pid(t):-1;
-		task_start(t);
-	}
-	task_msleep(20);
-	check(wait_queue_wake_one(&test_wq)==1,"waking one waiter wakes exactly one");
-	test_flag=1;
-	// that one re-checks the flag and exits; the rest still need releasing
-	task_msleep(20);
-	check(wait_queue_wake_all(&test_wq)>=2,"the rest are still blocked until woken");
-	task_msleep(20);
-	for(i=0;i<3;i++)if(waiter_pids[i]>0&&!wait_task_gone(waiter_pids[i],100))break;
-	check(i==3,"every waiter finished");
+	reset_waiters();
+	for(i=0;i<3;i++)
+		task_start(task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i));
+	check(wait_for_waiters(&waiters_ready,3,100),"every one-waiter reached the queue");
+	spinlock_lock(&waiter_lock);
+	woken=wait_queue_wake_one(&test_wq);
+	spinlock_unlock(&waiter_lock);
+	check(woken==1,"waking one waiter wakes exactly one");
+	/* The woken task increments this counter before blocking on the queue again. */
+	check(wait_for_waiters(&waiters_woken,1,100),"the first waiter blocks again");
+	spinlock_lock(&waiter_lock);
+	test_flag=true;
+	woken=wait_queue_wake_all(&test_wq);
+	spinlock_unlock(&waiter_lock);
+	check(woken==3,"all waiters remain blocked until the final wake");
+	check(wait_for_waiters(&waiters_done,3,100),"every waiter finished");
 
 	// 14. a wait with a deadline gives up on its own
 	{
