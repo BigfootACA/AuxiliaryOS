@@ -483,12 +483,17 @@ static int arm_pmu_probe(device*dev){
 	return 0;
 }
 
+static of_match arm_pmu_of_match[]={
+	{"arm,armv8-pmuv3",NULL},
+	{NULL,NULL},
+};
+
 static driver arm_pmu_driver={
 	.id="arm-pmuv3",
 	.name="ARM Performance Monitor Unit v3",
 	.type=DRIVER_GENERIC,
 	.probe=arm_pmu_probe,
-	.of=(of_match[]){{"arm,armv8-pmuv3",NULL},{NULL,NULL}},
+	.of=arm_pmu_of_match,
 };
 
 REGISTER_DRIVER(arm_pmu_driver);
