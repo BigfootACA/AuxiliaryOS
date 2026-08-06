@@ -192,8 +192,16 @@ static int lookup_desc(struct device*consumer,const char*id,unsigned index,
 	provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
 	if(!provider||provider->status!=DEVICE_STARTED)return EPROBE_DEFER;
 	if(!(chip=gpiochip_find_by_device(provider)))return errno==EINVAL?EINVAL:EPROBE_DEFER;
-	flags=requested_flags|(args.args_count>1?args.args[1]:0);
-	if(unlikely(!(*out=gpio_to_desc(chip,args.args[0],flags))))return errno?:ENOMEM;
+	if(chip->ops->of_xlate){
+		unsigned offset=0,dt_flags=0;
+		if((r=chip->ops->of_xlate(chip,args.args,(unsigned)args.args_count,
+			&offset,&dt_flags))!=0)return r;
+		flags=requested_flags|dt_flags;
+		if(unlikely(!(*out=gpio_to_desc(chip,offset,flags))))return errno?:ENOMEM;
+	}else{
+		flags=requested_flags|(args.args_count>1?args.args[1]:0);
+		if(unlikely(!(*out=gpio_to_desc(chip,args.args[0],flags))))return errno?:ENOMEM;
+	}
 	(*out)->consumer=consumer;
 	return 0;
 }

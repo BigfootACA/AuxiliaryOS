@@ -183,6 +183,8 @@ int pinctrl_apply_node(pinctrl_dev*p,of_node*node){
 	char*group;
 	int count,i,r;
 	if(unlikely(!p||!node))return EINVAL;
+	if(p->desc->ops->dt_node_apply)
+		return p->desc->ops->dt_node_apply(p,node);
 	count=of_count_string(node,"groups");
 	if(count<0){
 		group=of_read_string(node,"group",NULL);

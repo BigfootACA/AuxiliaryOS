@@ -40,6 +40,8 @@ struct gpio_ops{
 	int(*get)(gpio_chip*chip,unsigned offset);
 	int(*set)(gpio_chip*chip,unsigned offset,bool value);
 	int(*set_config)(gpio_chip*chip,unsigned offset,unsigned flags);
+	int(*of_xlate)(gpio_chip*chip,const uint32_t*args,unsigned count,
+		unsigned*offset,unsigned*flags);
 };
 
 struct gpio_chip{

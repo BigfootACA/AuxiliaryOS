@@ -43,6 +43,9 @@ struct pinctrl_ops{
 	int(*set_mux)(pinctrl_dev*pctldev,unsigned function,unsigned group);
 	int(*pin_config_set)(pinctrl_dev*pctldev,unsigned pin,enum pin_config_param param,uint32_t argument);
 	int(*group_config_set)(pinctrl_dev*pctldev,unsigned group,enum pin_config_param param,uint32_t argument);
+	/* Optional direct DT-state hook for bindings that do not use the
+	 * generic function/group string representation. */
+	int(*dt_node_apply)(pinctrl_dev*pctldev,of_node*node);
 };
 
 struct pinctrl_desc{
