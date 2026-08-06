@@ -1,4 +1,4 @@
-/* Broadcom BCM2835 auxiliary SPI controller (polling implementation). */
+/* Broadcom BCM2835 auxiliary SPI controller. */
 
 #include<defines.h>
 #include<assert.h>
@@ -7,11 +7,17 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
+#include<list.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
+#include<kernel/irq.h>
+#include<kernel/spinlock.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
 #include<kernel/log.h>
 #include<kernel/mmio.h>
 #include<kernel/pinctrl.h>
+#include<kernel/timer.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
@@ -37,9 +43,15 @@
 #define AUX_MSBF_IN BIT(1)
 #define AUX_CSHIGH_MASK 0x00000700U
 #define AUX_CS0 BIT(17)
+#define AUX_IRQ_TXEMPTY BIT(7)
+#define AUX_IRQ_IDLE BIT(6)
 #define AUX_TX_FULL BIT(10)
 #define AUX_BUSY BIT(6)
 #define AUX_TIMEOUT 1000000U
+#define AUX_IRQ_MIN_LEN 12U
+#define AUX_POLLING_LIMIT_US 30U
+#define AUX_CLOCKS_PER_BYTE 9U
+#define AUX_IRQ_TIMEOUT_MS 1000U
 
 struct bcm2835aux_spi_data{
 	uint8_t*base;
@@ -48,6 +60,20 @@ struct bcm2835aux_spi_data{
 	spi_controller controller;
 	uint32_t cntl0;
 	uint32_t cntl1;
+	uint32_t transfer_cntl1;
+	unsigned irq;
+	irq_type irq_type;
+	spinlock state_lock;
+	completion done;
+	const uint8_t*tx_buf;
+	uint8_t*rx_buf;
+	size_t tx_pos;
+	size_t rx_pos;
+	size_t pending;
+	size_t transfer_len;
+	bool irq_claimed;
+	bool irq_armed;
+	bool irq_active;
 };
 
 static inline uint32_t aux_read(struct bcm2835aux_spi_data*d,unsigned r){
@@ -64,6 +90,95 @@ static int aux_wait(struct bcm2835aux_spi_data*d,uint32_t mask,bool set){
 		cpu_relax();
 	}
 	return ETIMEDOUT;
+}
+
+static void aux_irq_read_fifo(struct bcm2835aux_spi_data*d){
+	uint32_t stat=aux_read(d,AUX_STAT);
+	while(d->rx_pos<d->transfer_len&&((stat>>16)&0xff)){
+		uint32_t value;
+		size_t count=MIN((size_t)3,d->transfer_len-d->rx_pos);
+		count=MIN(count,d->pending);
+		if(unlikely(!count))break;
+		value=aux_read(d,AUX_IO);
+		if(d->rx_buf){
+			if(count>0)d->rx_buf[d->rx_pos]=(uint8_t)(value>>16);
+			if(count>1)d->rx_buf[d->rx_pos+1]=(uint8_t)(value>>8);
+			if(count>2)d->rx_buf[d->rx_pos+2]=(uint8_t)value;
+		}
+		d->rx_pos+=count;
+		d->pending-=count;
+		stat=aux_read(d,AUX_STAT);
+	}
+}
+
+static void aux_irq_write_fifo(struct bcm2835aux_spi_data*d){
+	while(d->tx_pos<d->transfer_len&&d->pending<12&&
+	      !(aux_read(d,AUX_STAT)&AUX_TX_FULL)){
+		size_t count=MIN((size_t)3,d->transfer_len-d->tx_pos);
+		uint32_t value=(uint32_t)(count*8U)<<24;
+		for(size_t i=0;i<count;i++)
+			value|=(uint32_t)(d->tx_buf?d->tx_buf[d->tx_pos+i]:0)
+				<<(8*(2-i));
+		d->tx_pos+=count;
+		d->pending+=count;
+		aux_write(d,d->tx_pos<d->transfer_len?AUX_TXHOLD:AUX_IO,value);
+	}
+}
+
+static void aux_irq_service(struct bcm2835aux_spi_data*d){
+	aux_irq_read_fifo(d);
+	aux_irq_write_fifo(d);
+}
+
+static bool aux_irq_handler(unsigned irq,void*arg){
+	struct bcm2835aux_spi_data*d=arg;
+	uint32_t cntl1;
+	uintn_t flags;
+	bool finished=false;
+	(void)irq;
+	if(unlikely(!d||!d->base))return false;
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	cntl1=aux_read(d,AUX_CNTL1);
+	/* AUX interrupt lines are shared with the mini UART. */
+	if(!(cntl1&(AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE))||
+	   !__atomic_load_n(&d->irq_active,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&d->state_lock,flags);
+		return false;
+	}
+	aux_irq_service(d);
+	if(d->tx_pos==d->transfer_len)
+		aux_write(d,AUX_CNTL1,d->transfer_cntl1|AUX_IRQ_IDLE);
+	if(d->rx_pos==d->transfer_len){
+		aux_write(d,AUX_CNTL1,d->transfer_cntl1);
+		__atomic_store_n(&d->irq_active,false,__ATOMIC_RELEASE);
+		finished=true;
+	}
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	if(finished)complete(&d->done);
+	return true;
+}
+
+static bool aux_irq_start(struct bcm2835aux_spi_data*d){
+	int r;
+	if(unlikely(!d->irq_claimed||!irq_is_ready()))return false;
+	if(!d->irq_armed){
+		r=irq_set_type(d->irq,d->irq_type);
+		if(unlikely(r!=0))return false;
+		irq_enable(d->irq);
+		d->irq_armed=true;
+	}
+	return true;
+}
+
+static bool aux_use_irq(
+	struct bcm2835aux_spi_data*d,size_t len,uint32_t speed
+){
+	size_t limit;
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()))return false;
+	if(!aux_irq_start(d))return false;
+	limit=speed/(AUX_CLOCKS_PER_BYTE*1000000U/AUX_POLLING_LIMIT_US);
+	limit=MAX(limit,(size_t)AUX_IRQ_MIN_LEN);
+	return len>=limit;
 }
 
 static int aux_setup(spi_device*spi){
@@ -92,6 +207,42 @@ static void aux_set_cs(spi_device*spi,bool active){
 	aux_write(d,AUX_CNTL0,d->cntl0);
 }
 
+static int aux_transfer_irq(
+	struct bcm2835aux_spi_data*d,spi_transfer*t,uint32_t cntl
+){
+	uintn_t flags;
+	int r;
+	completion_reinit(&d->done);
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	d->tx_buf=t->tx_buf;
+	d->rx_buf=t->rx_buf;
+	d->tx_pos=0;
+	d->rx_pos=0;
+	d->pending=0;
+	d->transfer_len=t->len;
+	d->transfer_cntl1=d->cntl1&~(AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE);
+	__atomic_store_n(&d->irq_active,true,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	/* Fill the FIFO before enabling the empty and idle sources. */
+	aux_write(d,AUX_CNTL1,d->transfer_cntl1);
+	aux_write(d,AUX_CNTL0,cntl|AUX_CLEARFIFO|AUX_ENABLE);
+	aux_irq_write_fifo(d);
+	aux_write(d,AUX_CNTL1,
+		d->transfer_cntl1|AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE);
+	do r=wait_for_completion_timeout(&d->done,AUX_IRQ_TIMEOUT_MS);while(r==EINTR);
+	if(unlikely(r!=0)){
+		flags=spinlock_lock_irqsave(&d->state_lock);
+		aux_write(d,AUX_CNTL1,d->transfer_cntl1);
+		__atomic_store_n(&d->irq_active,false,__ATOMIC_RELEASE);
+		aux_write(d,AUX_CNTL0,cntl|AUX_CLEARFIFO);
+		spinlock_unlock_irqrestore(&d->state_lock,flags);
+		return r;
+	}
+	r=aux_wait(d,AUX_BUSY,false);
+	aux_write(d,AUX_CNTL0,cntl|AUX_CLEARFIFO);
+	return r;
+}
+
 static int aux_transfer_one(spi_controller*ctlr,spi_device*spi,spi_transfer*t){
 	struct bcm2835aux_spi_data*d;
 	const uint8_t*tx;
@@ -101,6 +252,7 @@ static int aux_transfer_one(spi_controller*ctlr,spi_device*spi,spi_transfer*t){
 	unsigned timeout=AUX_TIMEOUT;
 	int r=0;
 	if(!ctlr||!spi||!t||!(d=ctlr->data))return EINVAL;
+	if(!t->len)return 0;
 	tx=t->tx_buf,rx=t->rx_buf;
 	speed=t->speed_hz?:spi->max_speed_hz;
 	div=(d->core_hz+2*speed-1)/(2*speed);
@@ -114,6 +266,7 @@ static int aux_transfer_one(spi_controller*ctlr,spi_device*spi,spi_transfer*t){
 	 * sample on the rising edge; for CPOL=1 drive on the rising edge. */
 	if(spi->mode&SPI_CPOL)cntl|=AUX_OUT_RISING;
 	else cntl|=AUX_IN_RISING;
+	if(aux_use_irq(d,t->len,speed))return aux_transfer_irq(d,t,cntl);
 	aux_write(d,AUX_CNTL1,d->cntl1);
 	aux_write(d,AUX_CNTL0,cntl|AUX_CLEARFIFO|AUX_ENABLE);
 	while(rx_pos<t->len&&timeout--){
@@ -154,6 +307,8 @@ static int aux_probe(device*dev){
 	struct bcm2835aux_spi_data*d;
 	uint32_t hz=250000000;
 	uint64_t clock_hz;
+	unsigned irq;
+	irq_type type;
 	int r;
 	if(!dev||!dev->data||!dev->res)return EINVAL;
 	d=dev->data;
@@ -195,8 +350,22 @@ static int aux_probe(device*dev){
 	d->controller.data=d;
 	d->controller.dev=dev;
 	d->controller.of_node=&dev->of;
-	if((r=spi_register_controller(&d->controller))!=0)return r;
-	dev_info(dev,"Broadcom AUX SPI at 0x%"FMT_H64" (%u Hz core)",dev->res->real,d->core_hz);
+	spinlock_init(&d->state_lock);
+	completion_init(&d->done,"bcm2835-aux-spi");
+	d->irq=IRQ_SPURIOUS;
+	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
+	if((r=irq_register(irq,aux_irq_handler,d,"bcm2835-aux-spi"))!=0)return r;
+	d->irq=irq;
+	d->irq_type=type;
+	d->irq_claimed=true;
+	if((r=spi_register_controller(&d->controller))!=0){
+		if(d->irq_claimed)irq_unregister_handler(
+			d->irq,aux_irq_handler,d
+		);
+		return r;
+	}
+	dev_info(dev,"Broadcom AUX SPI at 0x%"FMT_H64" (%u Hz core%s)",
+		dev->res->real,d->core_hz,d->irq_claimed?", IRQ capable":"");
 	return 0;
 }
 
@@ -210,7 +379,7 @@ static driver aux_driver={
 		{"brcm,bcm2835-aux-spi",NULL},
 		{NULL,NULL},
 	},
-	.features={.mmio=true,.translatable=true},
+	.features={.mmio=true,.translatable=true,.irq=true},
 };
 
 REGISTER_DRIVER(aux_driver);
