@@ -372,6 +372,10 @@ extern int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard);
 extern int wait_queue_wait_guarded_irqsave(
 	wait_queue*wq,spinlock*guard,uintn_t*flags
 );
+/* Guarded IRQ-safe wait with a relative millisecond deadline. */
+extern int wait_queue_wait_guarded_irqsave_timeout(
+	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t ms
+);
 #endif
 // kernel/task/wait.c: block on a wait queue with a millisecond timeout
 extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);

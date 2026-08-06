@@ -46,6 +46,7 @@ extern void completion_reinit(completion*c);
 extern void complete(completion*c);
 extern void complete_all(completion*c);
 extern int wait_for_completion(completion*c);
+extern int wait_for_completion_timeout(completion*c,uint64_t ms);
 #endif
 
 #ifdef __cplusplus

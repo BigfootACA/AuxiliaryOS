@@ -19,6 +19,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
+#include<kernel/timer.h>
 
 void mutex_init(mutex*m,const char*name){
 	if(unlikely(!m))return;
@@ -128,4 +129,31 @@ static int completion_wait(completion*c){
 
 int wait_for_completion(completion*c){
 	return completion_wait(c);
+}
+
+int wait_for_completion_timeout(completion*c,uint64_t ms){
+	uint64_t elapsed,start;
+	uintn_t flags;
+	int r;
+	if(unlikely(!c||ms==0))return EINVAL;
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
+	start=timer_read_milliseconds();
+	flags=spinlock_lock_irqsave(&c->lock);
+	while(!c->all&&c->done==0){
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=ms){
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return ETIMEDOUT;
+		}
+		r=wait_queue_wait_guarded_irqsave_timeout(
+			&c->wait,&c->lock,&flags,ms-elapsed
+		);
+		if(r){
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return r;
+		}
+	}
+	if(!c->all)c->done--;
+	spinlock_unlock_irqrestore(&c->lock,flags);
+	return 0;
 }

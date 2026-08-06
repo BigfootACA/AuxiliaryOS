@@ -18,6 +18,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
+#include<kernel/sync.h>
 #include<kernel/irq.h>
 #include<platform.h>
 
@@ -292,7 +293,17 @@ void sched_self_test(void){
 		check(waited>=40,"a timed wait returns when nobody wakes it");
 	}
 
-	// 15. yielding with nothing else runnable has to come straight back
+	// 15. completion waits use the same bounded scheduler path
+	{
+		completion c=completion_initiator("schedtest-completion");
+		check(wait_for_completion_timeout(&c,40)==ETIMEDOUT,
+			"an incomplete completion times out");
+		complete(&c);
+		check(wait_for_completion_timeout(&c,40)==0,
+			"a completed completion returns immediately");
+	}
+
+	// 16. yielding with nothing else runnable has to come straight back
 	task_yield();
 	check(task_current()!=NULL,"yielding with an empty run queue returns");
 
