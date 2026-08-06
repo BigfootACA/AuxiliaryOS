@@ -194,6 +194,13 @@ int irq_set_type(unsigned irq,irq_type type){
 	return chip->set_type(irq,type);
 }
 
+int irq_set_affinity(unsigned irq,uint64_t cpu_mask){
+	if(unlikely(irq>=IRQ_COUNT||!cpu_mask))RET(EINVAL);
+	if(unlikely(!chip))RET(ENODEV);
+	if(unlikely(!chip->set_affinity))RET(ENOTSUP);
+	return chip->set_affinity(irq,cpu_mask);
+}
+
 uint64_t irq_count(void){
 	return irqs_total;
 }

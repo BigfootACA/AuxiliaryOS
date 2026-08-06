@@ -150,6 +150,16 @@ static int gic_set_type(unsigned irq,irq_type type){
 	RET(0);
 }
 
+static int gic_set_affinity(unsigned irq,uint64_t cpu_mask){
+	uintn_t flags;
+	if(unlikely(!gic.dist||irq<IRQ_SPI_BASE||irq>=gic.lines))RET(EINVAL);
+	if(unlikely(!cpu_mask||(cpu_mask&~0xffULL)))RET(ERANGE);
+	flags=irq_save();
+	gic_write_byte(GICD_ITARGETSR,irq,(uint8_t)cpu_mask);
+	irq_restore(flags);
+	return 0;
+}
+
 /*
  * Per cpu state: the SGI and PPI range is banked, so every cpu has to
  * disable, deprioritise and re-enable its own copy, then open the priority
@@ -177,6 +187,7 @@ static irq_chip gic_chip={
 	.enable   = gic_enable,
 	.disable  = gic_disable,
 	.set_type = gic_set_type,
+	.set_affinity = gic_set_affinity,
 	.init_cpu = gic_init_cpu,
 };
 

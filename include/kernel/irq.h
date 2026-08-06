@@ -76,6 +76,9 @@ struct irq_chip{
 	#if defined(HAVE_irq_type)
 	int(*set_type)(unsigned irq,irq_type type);
 	#endif
+	#if defined(HAVE_uint64_t)
+	int(*set_affinity)(unsigned irq,uint64_t cpu_mask);
+	#endif
 	// bring this cpu's part of the controller up, called on every cpu
 	void(*init_cpu)(void);
 };
@@ -104,6 +107,9 @@ extern void irq_enable(unsigned irq);
 extern void irq_disable(unsigned irq);
 #if defined(HAVE_irq_type)
 extern int irq_set_type(unsigned irq,irq_type type);
+#endif
+#if defined(HAVE_uint64_t)
+extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
 #endif
 
 // kernel/kernel/irq.c: log every claimed id and how often it has fired
