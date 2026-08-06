@@ -145,7 +145,7 @@ void*kmem_cache_alloc_flags(kmem_cache*c,uint32_t alloc_flags){
 	page*p;
 	void*obj;
 	size_t index;
-	uintn_t bit;
+	uint64_t bit;
 	if(unlikely(!c))EPRET(EINVAL);
 	retry:
 	spinlock_lock(&c->lock);
@@ -193,7 +193,7 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 	page*p;
 	bool was_full;
 	size_t index;
-	uintn_t bit;
+	uint64_t bit;
 	if(unlikely(!c||!obj))return;
 	if(WARN_ON(!(p=virt_to_page(obj))))return;
 	spinlock_lock(&c->lock);

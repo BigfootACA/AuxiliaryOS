@@ -761,7 +761,7 @@ static void test_small_slab_capacity(void){
 	void*obj[256];
 	page*p;
 	size_t i,n=0;
-	bool saw_full=false,counted=true;
+	bool saw_full=false,counted=true,tracked=true;
 	/*
 	 * The 16-byte class holds exactly 256 objects. Its live count must be
 	 * able to represent the full state: an 8-bit counter wrapped to zero,
@@ -777,11 +777,13 @@ static void test_small_slab_capacity(void){
 		if(!p||p->objects!=256||p->freelist!=NULL)continue;
 		saw_full=true;
 		if(p->inuse!=256)counted=false;
+		for(size_t word=0;word<PAGE_SLAB_BITMAP_WORDS;word++)
+			if(p->slab_bitmap[word]!=UINT64_MAX)tracked=false;
 	}
 	for(i=0;i<n;i++)mm_mem_free(obj[i]);
 	check(
-		n==ARRAYLEN(obj)&&saw_full&&counted,
-		"the smallest slab tracks all 256 live objects"
+		n==ARRAYLEN(obj)&&saw_full&&counted&&tracked,
+		"the smallest slab tracks all 256 live objects and allocation bits"
 	);
 }
 
