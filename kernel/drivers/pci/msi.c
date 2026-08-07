@@ -14,7 +14,9 @@
 #include<libfdt.h>
 #include<kernel/fdt.h>
 #include<kernel/spinlock.h>
+#include<kernel/mmio.h>
 #include<kernel/pci.h>
+#include<platform.h>
 
 struct msi_controller{
 	struct msi_controller*next;
@@ -126,6 +128,62 @@ static int program_msi(
 	return 0;
 }
 
+#define PCI_MSIX_FLAGS_QSIZE      0x07ffU
+#define PCI_MSIX_FLAGS_MASKALL    BIT(14)
+#define PCI_MSIX_FLAGS_ENABLE     BIT(15)
+#define PCI_MSIX_ENTRY_MASK       BIT(0)
+
+static int msix_info(
+	pci_dev*dev,int cap,unsigned*bar,uint64_t*offset,unsigned*count
+){
+	uint16_t control;
+	uint32_t table;
+	uint64_t length,bytes;
+	if(unlikely(!dev||cap<0||!bar||!offset||!count))RET(EINVAL);
+	CHKRET(pci_read_config_word(dev,cap+2,&control));
+	CHKRET(pci_read_config_dword(dev,cap+4,&table));
+	*bar=table&7U;
+	*offset=table&~7U;
+	*count=(control&PCI_MSIX_FLAGS_QSIZE)+1U;
+	if(*bar>=PCI_NUM_BARS||!*count)RET(EINVAL);
+	length=pci_resource_len(dev,*bar);
+	if(*offset>length||*count>SIZE_MAX/16U||
+		(bytes=(uint64_t)*count*16U)>length-*offset)RET(EFAULT);
+	if(!pci_iomap(dev,*bar))RET(EFAULT);
+	return 0;
+}
+
+static int program_msix(
+	pci_dev*dev,int cap,unsigned vector,uint64_t address,uint32_t message
+){
+	unsigned bar,count;
+	uint64_t offset,length;
+	uint16_t control;
+	uint8_t*table;
+	int r;
+	if((r=msix_info(dev,cap,&bar,&offset,&count))!=0)return r;
+	if(vector>=count)return ERANGE;
+	length=pci_resource_len(dev,bar);
+	if(offset>length||16>length-offset)return EFAULT;
+	table=(uint8_t*)pci_iomap(dev,bar)+offset+(size_t)vector*16U;
+	CHKRET(pci_read_config_word(dev,cap+2,&control));
+	/* Keep the function masked until the complete table entry is visible. */
+	control&=~PCI_MSIX_FLAGS_ENABLE;
+	control|=PCI_MSIX_FLAGS_MASKALL;
+	CHKRET(pci_write_config_word(dev,cap+2,control));
+	mmio_write32(table+0,(uint32_t)address);
+	mmio_write32(table+4,(uint32_t)(address>>32));
+	mmio_write32(table+8,message);
+	mmio_write32(table+12,PCI_MSIX_ENTRY_MASK);
+	mem_barrier();
+	mmio_write32(table+12,0);
+	control&=~PCI_MSIX_FLAGS_MASKALL;
+	control|=PCI_MSIX_FLAGS_ENABLE;
+	CHKRET(pci_write_config_word(dev,cap+2,control));
+	dev->irq=dev->msi_irq;
+	return 0;
+}
+
 int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 	struct msi_controller*c;
 	uint64_t address;
@@ -134,6 +192,35 @@ int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 	int cap,r;
 	if(unlikely(!dev||!min||min>max))RET(EINVAL);
 	if(dev->irq_mode)RET(EBUSY);
+	if((flags&PCI_IRQ_MSIX)&&min<=1){
+		cap=pci_find_capability(dev,PCI_CAP_ID_MSIX);
+		c=cap?resolve_msi(dev,&devid):NULL;
+		if(c){
+			unsigned count=0,bar=0;
+			uint64_t offset=0;
+			r=msix_info(dev,cap,&bar,&offset,&count);
+			if(!r&&count>=min){
+				if(c->ops->alloc_event)
+					r=c->ops->alloc_event(
+						c->data,devid,0,&irq,&address,&message
+					);
+				else r=c->ops->alloc(
+					c->data,devid,&irq,&address,&message
+				);
+				if(r==0){
+					dev->msi_irq=irq;
+					r=program_msix(dev,cap,0,address,message);
+					if(r==0){
+						dev->irq_mode=PCI_IRQ_MSIX;
+						dev->msi_controller=c;
+						return 1;
+					}
+					c->ops->free(c->data,irq);
+				}
+			}
+			if(!(flags&(PCI_IRQ_MSI|PCI_IRQ_LEGACY)))return r;
+		}
+	}
 	if((flags&PCI_IRQ_MSI)&&min<=1){
 		cap=pci_find_capability(dev,PCI_CAP_ID_MSI);
 		c=cap?resolve_msi(dev,&devid):NULL;
@@ -165,7 +252,16 @@ int pci_irq_vector(pci_dev*dev,unsigned vector){
 
 void pci_free_irq_vectors(pci_dev*dev){
 	if(!dev||!dev->irq_mode)return;
-	if(dev->irq_mode==PCI_IRQ_MSI){
+	if(dev->irq_mode==PCI_IRQ_MSIX){
+		int cap=pci_find_capability(dev,PCI_CAP_ID_MSIX);
+		uint16_t control;
+		struct msi_controller*c=dev->msi_controller;
+		if(cap&&pci_read_config_word(dev,cap+2,&control)==0)
+			pci_write_config_word(dev,cap+2,
+				(control&~PCI_MSIX_FLAGS_ENABLE)|PCI_MSIX_FLAGS_MASKALL
+			);
+		if(c)c->ops->free(c->data,dev->msi_irq);
+	}else if(dev->irq_mode==PCI_IRQ_MSI){
 		int cap=pci_find_capability(dev,PCI_CAP_ID_MSI);
 		uint16_t control;
 		struct msi_controller*c=dev->msi_controller;

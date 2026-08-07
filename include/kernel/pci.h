@@ -60,6 +60,7 @@ struct device;
 #define PCI_CLASS_BRIDGE_PCI       0x0604
 #define PCI_CAP_ID_MSI             0x05
 #define PCI_CAP_ID_EXP             0x10
+#define PCI_CAP_ID_MSIX            0x11
 
 #define PCI_RESOURCE_IO            (1U<<0)
 #define PCI_RESOURCE_MEM           (1U<<1)
@@ -69,6 +70,7 @@ struct device;
 
 #define PCI_IRQ_LEGACY             (1U<<0)
 #define PCI_IRQ_MSI                (1U<<1)
+#define PCI_IRQ_MSIX               (1U<<2)
 
 typedef int(*pci_cfg_read)(
 	pci_host_bridge*host,uint8_t bus,uint8_t devfn,
