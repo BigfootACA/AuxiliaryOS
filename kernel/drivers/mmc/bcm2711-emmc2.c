@@ -441,7 +441,7 @@ static int bcm2711_emmc2_probe(device *dev)
 	fdt tree;
 	int len;
 	uint64_t rate;
-	uint32_t hz = BCM2711_EMMC2_DEFAULT_HZ;
+	uint32_t dt_hz, hz = BCM2711_EMMC2_DEFAULT_HZ;
 	unsigned irq;
 	irq_type type;
 	int r;
@@ -458,7 +458,8 @@ static int bcm2711_emmc2_probe(device *dev)
 	}
 	if (d->clock && (rate = clk_get_rate(d->clock)) != 0 && rate <= UINT32_MAX)
 		hz = (uint32_t)rate;
-	(void)of_read_u32(&dev->of, "clock-frequency", &hz);
+	if (of_read_u32(&dev->of, "clock-frequency", &dt_hz) == 0 && dt_hz)
+		hz = dt_hz;
 	d->input_hz = hz;
 	tree = of_node_get_fdt(&dev->of);
 	d->broken_cd = tree && fdt_getprop(tree, dev->of.node, "broken-cd", &len);
