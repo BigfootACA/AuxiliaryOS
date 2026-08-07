@@ -592,6 +592,25 @@ static intn_t sys_sync(
 	return 0;
 }
 
+static intn_t sys_fsync(
+	uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	file*fo;
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	r=file_sync(fo);
+	file_unref(fo);
+	return r==0?0:-r;
+}
+
+static intn_t sys_fdatasync(
+	uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	/* The filesystem layer has no separate data-only writeback operation. */
+	return sys_fsync(fd,a1,a2,a3,a4,a5);
+}
+
 static bool mount_record_contains(
 	const filesystem_mount_record*parent,
 	const filesystem_mount_record*child
@@ -1231,6 +1250,8 @@ REGISTER_SYSCALL(readlinkat,SYS_readlinkat,"readlinkat",sys_readlinkat);
 REGISTER_SYSCALL(newfstatat,SYS_newfstatat,"newfstatat",sys_newfstatat);
 REGISTER_SYSCALL(fstat,SYS_fstat,"fstat",sys_fstat);
 REGISTER_SYSCALL(sync,SYS_sync,"sync",sys_sync);
+REGISTER_SYSCALL(fsync,SYS_fsync,"fsync",sys_fsync);
+REGISTER_SYSCALL(fdatasync,SYS_fdatasync,"fdatasync",sys_fdatasync);
 REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);
 REGISTER_SYSCALL(statmount,SYS_statmount,"statmount",sys_statmount);
 REGISTER_SYSCALL(listmount,SYS_listmount,"listmount",sys_listmount);

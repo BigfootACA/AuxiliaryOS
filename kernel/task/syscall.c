@@ -523,6 +523,8 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 21:return SYS_mount;
 		case 36:return SYS_sync;
 		case 52:return SYS_umount2;
+		case 118:return SYS_fsync;
+		case 148:return SYS_fdatasync;
 		case 266:return SYS_statfs;
 		case 267:return SYS_fstatfs;
 		/* ARM's symlinkat is 331, avoiding EABI sync's number 36. */

@@ -35,6 +35,13 @@
 #define SYS_dup3       24
 #define SYS_fcntl      25
 #define SYS_ftruncate  46
+#if WORD_SIZE==4
+#define SYS_fsync      118
+#define SYS_fdatasync  148
+#else
+#define SYS_fsync      82
+#define SYS_fdatasync  83
+#endif
 #define SYS_openat     56
 #define SYS_close      57
 #define SYS_pipe2      59
@@ -144,6 +151,14 @@ int ftruncate(int fd,off_t len){
 	return (int)sysret(syscall(
 		SYS_ftruncate,(uintn_t)(intn_t)fd,(uintn_t)len
 	));
+}
+
+int fsync(int fd){
+	return (int)sysret(syscall(SYS_fsync,(uintn_t)(intn_t)fd));
+}
+
+int fdatasync(int fd){
+	return (int)sysret(syscall(SYS_fdatasync,(uintn_t)(intn_t)fd));
 }
 
 int dup(int fd){

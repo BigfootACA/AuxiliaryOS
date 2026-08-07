@@ -50,6 +50,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_newfstatat   79
 #define SYS_fstat        80
 #define SYS_sync         81
+#define SYS_fsync        82
+#define SYS_fdatasync    83
 #define SYS_exit         93
 #define SYS_exit_group   94
 #define SYS_set_tid_address 96
