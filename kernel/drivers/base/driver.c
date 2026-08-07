@@ -127,7 +127,8 @@ int driver_call_probe_locked(device*dev){
 		provider=device_find_by_node(
 			of_node_get_fdt(&parent),parent.node
 		);
-		if(unlikely(!provider||provider->driver->type!=DRIVER_INTC))
+		if(unlikely(!provider||!provider->driver||
+			provider->driver->type!=DRIVER_INTC))
 			RET(EPROBE_DEFER);
 		if(unlikely(provider->status!=DEVICE_STARTED||!irq_is_ready()))
 			RET(EPROBE_DEFER);

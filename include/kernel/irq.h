@@ -1,28 +1,8 @@
 /*
- *
- * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
+ * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Interrupt dispatch
- *
- * One controller-agnostic layer between the exception vector and whatever
- * interrupt controller the machine has. A driver fills in an irq_chip and
- * calls irq_set_chip(); everything else talks to the functions below and
- * never knows which controller it is talking to.
- *
- * An interrupt handler runs with interrupts masked, on the stack of whatever
- * task happened to be running, and it must not:
- *
- *   - log, because the logger allocates
- *   - allocate or free, because the allocators take locks task context holds
- *   - take any lock that task context can hold without masking interrupts
- *   - call schedule(), because task context may be holding sched_lock
- *
- * That last one is why the kernel stays non preemptible: a handler that wants
- * a reschedule sets need_resched, and schedule() runs on the way back out to
- * user mode, where no lock is held by construction.
- *
+ * Linux-style interrupt chip and firmware-domain interfaces.
  */
 
 #ifndef _KERNEL_IRQ_H
@@ -30,19 +10,33 @@
 #ifdef __cplusplus
 extern "C"{
 #endif
+
 typedef struct irq_chip irq_chip;
+typedef struct irq_data irq_data;
+typedef struct irq_domain irq_domain;
+typedef struct irq_domain_ops irq_domain_ops;
+typedef struct irq_fwspec irq_fwspec;
 
 /*
- * Interrupt id numbering follows the GIC: 0-15 are software generated, 16-31
- * are per cpu (PPI), and 32 up are shared (SPI). A controller that numbers
- * its lines differently maps them into this space itself.
+ * Virtual IRQs are kernel-local identifiers. GIC SGIs, PPIs and SPIs retain
+ * identity mappings, while LPIs and child controllers may use the remaining
+ * descriptors. Keeping 16K descriptors covers the architected GICv3 LPI base
+ * without forcing a large direct map for 24-bit GICv5 interrupt identifiers.
  */
-#define IRQ_COUNT     1020
-#define IRQ_SPI_BASE  32
-#define IRQ_PPI_BASE  16
+#define IRQ_COUNT          16384U
+#define IRQ_SPI_BASE       32U
+#define IRQ_PPI_BASE       16U
+#define IRQ_LPI_BASE       8192U
+#define IRQ_SPURIOUS       1023U
+#define IRQ_DOMAIN_BUCKETS 64U
+#define IRQ_FWSPEC_CELLS   16U
 
-// the interrupt id the GIC returns when there was nothing to acknowledge
-#define IRQ_SPURIOUS  1023
+#define IRQ_DOMAIN_IDENTITY BIT(0)
+#define IRQ_DOMAIN_MSI      BIT(1)
+#define IRQ_DOMAIN_PRIMARY  BIT(2)
+#define IRQ_DATA_PER_CPU    BIT(0)
+#define IRQ_DATA_MSI        BIT(1)
+#define IRQ_DATA_HAS_CHILD  BIT(2)
 
 #if defined(UINT64_MAX)
 typedef enum irq_type{
@@ -57,49 +51,105 @@ typedef enum irq_type{
 #endif
 
 #if defined(HAVE_bool)
-/*
- * Returns true when the interrupt was handled. A handler that returns false
- * for every registered id makes the interrupt spurious, which is reported
- * once rather than every time so a stuck line cannot flood the log.
- */
 typedef bool(*irq_handler)(unsigned irq,void*arg);
 #define HAVE_irq_handler
 
+struct irq_fwspec{
+	void*fdt;
+	int node;
+	unsigned param_count;
+	uint32_t param[IRQ_FWSPEC_CELLS];
+};
+
+struct irq_data{
+	unsigned irq;
+	uint64_t hwirq;
+	irq_type type;
+	irq_chip*chip;
+	irq_domain*domain;
+	irq_data*parent_data;
+	void*chip_data;
+	irq_data*revmap_next;
+	unsigned flags;
+	bool allocating;
+	bool mapped;
+};
+
 struct irq_chip{
 	const char*name;
-	// acknowledge and return the id to service, IRQ_SPURIOUS when there is none
-	unsigned(*ack)(void);
-	// signal end of interrupt for an id previously returned by ack
-	void(*eoi)(unsigned irq);
-	void(*enable)(unsigned irq);
-	void(*disable)(unsigned irq);
+	void*data;
+	irq_domain*domain;
+	/* Return an implementation token. irq_to_hwirq extracts the hardware id. */
+	uint64_t(*ack)(irq_chip*chip);
+	uint64_t(*irq_to_hwirq)(irq_chip*chip,uint64_t token);
+	void(*eoi)(irq_data*data,uint64_t token);
+	void(*enable)(irq_data*data);
+	void(*disable)(irq_data*data);
 	#if defined(HAVE_irq_type)
-	int(*set_type)(unsigned irq,irq_type type);
+	int(*set_type)(irq_data*data,irq_type type);
 	#endif
 	#if defined(HAVE_uint64_t)
-	int(*set_affinity)(unsigned irq,uint64_t cpu_mask);
+	int(*set_affinity)(irq_data*data,uint64_t cpu_mask);
 	#endif
-	// bring this cpu's part of the controller up, called on every cpu
-	void(*init_cpu)(void);
+	int(*send_ipi)(irq_chip*chip,unsigned sgi,uint64_t cpu_mask);
+	void(*init_cpu)(irq_chip*chip);
 };
 #define HAVE_irq_chip
 
-// kernel/kernel/irq.c: install the controller, once, from its driver
+struct irq_domain_ops{
+	int(*translate)(irq_domain*domain,const irq_fwspec*spec,
+		uint64_t*hwirq,irq_type*type);
+	int(*map)(irq_domain*domain,irq_data*data);
+	void(*unmap)(irq_domain*domain,irq_data*data);
+};
+
+struct irq_domain{
+	const char*name;
+	void*fdt;
+	int node;
+	uint64_t hwirq_max;
+	unsigned flags,map_count;
+	const irq_domain_ops*ops;
+	irq_chip*chip;
+	void*host_data;
+	irq_domain*parent;
+	irq_domain*next;
+	irq_data*revmap[IRQ_DOMAIN_BUCKETS];
+};
+
+extern irq_domain*irq_domain_create(
+	const char*name,void*fdt,int node,uint64_t hwirq_max,
+	irq_chip*chip,const irq_domain_ops*ops,void*host_data,
+	irq_domain*parent,unsigned flags
+);
+extern int irq_domain_remove(irq_domain*domain);
+extern irq_domain*irq_domain_find(void*fdt,int node);
+extern unsigned irq_find_mapping(irq_domain*domain,uint64_t hwirq);
+extern unsigned irq_find_mapping_hierarchy(irq_domain*root,uint64_t hwirq);
+extern int irq_domain_create_mapping(
+	irq_domain*domain,uint64_t hwirq,irq_type type,unsigned*irq
+);
+extern int irq_domain_create_mappings(
+	irq_domain*domain,uint64_t first,uint64_t count
+);
+extern int irq_domain_dispose_mapping(unsigned irq);
+extern int irq_domain_dispose_mappings(irq_domain*domain);
+extern int irq_domain_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+);
+extern int irq_domain_resolve(const irq_fwspec*spec,unsigned*irq,irq_type*type);
+extern bool irq_dispatch_domain(irq_domain*domain,uint64_t hwirq,uint64_t token);
+extern int irq_set_primary_domain(irq_domain*domain);
+extern irq_domain*irq_get_primary_domain(void);
+extern irq_data*irq_get_data(unsigned irq);
+extern int irq_selftest(void);
+
+/* Compatibility entry point for controller drivers without a domain. */
 extern void irq_set_chip(irq_chip*chip);
-
-// kernel/kernel/irq.c: true once a controller exists
 extern bool irq_is_ready(void);
-
-// kernel/kernel/irq.c: bring the calling cpu's part of the controller up
 extern void irq_init_cpu(void);
+extern int irq_send_ipi(unsigned sgi,uint64_t cpu_mask);
 
-/*
- * kernel/kernel/irq.c: claim an interrupt id. Multiple handlers may claim a
- * shared line; each is called and the line is handled when at least one
- * reports that it serviced the source. Returns 0 or an errno. Handlers are
- * not called until irq_enable(), and registration requires an installed
- * interrupt controller.
- */
 extern int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name);
 extern int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg);
 extern int irq_unregister(unsigned irq);
@@ -112,29 +162,17 @@ extern int irq_set_type(unsigned irq,irq_type type);
 extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
 #endif
 
-// kernel/kernel/irq.c: log every claimed id and how often it has fired
 extern void irq_dump(void);
 #endif
 
 #if defined(HAVE_uint64_t)
-// kernel/kernel/irq.c: how many interrupts this kernel has serviced
 extern uint64_t irq_count(void);
 #endif
 
 #if defined(HAVE_cpu_context)
-/*
- * kernel/kernel/irq.c: service one interrupt, called from the exception
- * vector by way of trap_handler.
- */
 extern void irq_handle(cpu_context*ctx);
 #endif
 
-/*
- * Mask and unmask interrupts on the calling cpu. irq_save() returns the
- * previous DAIF so irq_restore() can put back exactly what was there rather
- * than unconditionally unmasking, which would enable interrupts inside a
- * region that had deliberately masked them.
- */
 #if defined(HAVE_uintn_t)
 extern uintn_t irq_save(void);
 extern void irq_restore(uintn_t flags);

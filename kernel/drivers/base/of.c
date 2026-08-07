@@ -360,7 +360,8 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 	fdt tree;
 	of_node parent;
 	of_phandle_args args;
-	uint32_t cells,spec[3];
+	irq_fwspec spec={0};
+	uint32_t cells;
 	int count,len,r;
 	if(irq)*irq=IRQ_SPURIOUS;
 	if(type_out)*type_out=IRQ_TYPE_NONE;
@@ -373,41 +374,26 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 		))!=0)return r;
 		parent=args.node;
 		cells=(uint32_t)args.args_count;
-		if(cells!=ARRAYLEN(spec))return ENOTSUP;
-		for(len=0;len<(int)ARRAYLEN(spec);len++)spec[len]=args.args[len];
+		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
+		for(len=0;len<(int)cells;len++)spec.param[len]=args.args[len];
 	}else{
 		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
 		if((r=of_irq_get_parent(node,&parent)))return r;
-	cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&len);
-	if(unlikely(!cell_prop||len!=(int)sizeof(*cell_prop)))return EINVAL;
-	cells=fdt32_to_cpu(*cell_prop);
-	if(cells!=ARRAYLEN(spec))return ENOTSUP;
-	count=of_count_u32(node,"interrupts");
-	if(count<0)return count==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
-	if(count%(int)cells!=0)return EINVAL;
-	if((size_t)index>=(size_t)count/cells)return ENOENT;
-	/*
-	 * Use the checked scalar reader rather than retaining a raw property
-	 * pointer. This keeps every fdt32 load behind property and index bounds.
-	 */
-	for(len=0;len<(int)ARRAYLEN(spec);len++){
-		r=of_read_u32_index(node,"interrupts",index*(int)cells+len,&spec[len]);
-		if(r<0)return EINVAL;
+		cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&len);
+		if(unlikely(!cell_prop||len!=(int)sizeof(*cell_prop)))return EINVAL;
+		cells=fdt32_to_cpu(*cell_prop);
+		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
+		count=of_count_u32(node,"interrupts");
+		if(count<0)return count==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
+		if(count%(int)cells!=0)return EINVAL;
+		if((size_t)index>=(size_t)count/cells)return ENOENT;
+		for(len=0;len<(int)cells;len++){
+			r=of_read_u32_index(
+				node,"interrupts",index*(int)cells+len,&spec.param[len]
+			);
+			if(r<0)return EINVAL;
+		}
 	}
-	}
-	if(spec[0]==0&&spec[1]<IRQ_COUNT-IRQ_SPI_BASE)*irq=IRQ_SPI_BASE+spec[1];
-	else if(spec[0]==1&&spec[1]<16)*irq=IRQ_PPI_BASE+spec[1];
-	else return EINVAL;
-	/*
-	 * The low nibble is the binding's trigger type. Bits above it are PPI
-	 * affinity data, so ignore them only for a PPI; they are reserved for an
-	 * SPI and accepting them would silently accept a malformed specifier.
-	 */
-	if(spec[0]==0&&spec[2]&~0xfU)return EINVAL;
-	spec[2]&=0xf;
-	if(spec[2]!=IRQ_TYPE_EDGE_RISING&&spec[2]!=IRQ_TYPE_EDGE_FALLING&&
-	   spec[2]!=IRQ_TYPE_EDGE_BOTH&&spec[2]!=IRQ_TYPE_LEVEL_HIGH&&
-	   spec[2]!=IRQ_TYPE_LEVEL_LOW)return EINVAL;
-	if(type_out)*type_out=(irq_type)spec[2];
-	return 0;
+	spec.fdt=tree,spec.node=parent.node,spec.param_count=cells;
+	return irq_domain_resolve(&spec,irq,type_out);
 }

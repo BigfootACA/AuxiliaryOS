@@ -1,19 +1,11 @@
 /*
- *
- * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
+ * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * ARM Generic Interrupt Controller, version 2
- *
- * The distributor is global and is set up once; the cpu interface is banked
- * per cpu and has to be set up on every cpu that wants to take interrupts.
- * So does the enable state of the per cpu interrupt range (SGIs 0-15 and
- * PPIs 16-31), which is why irq_init_cpu() replays it.
- *
+ * ARM Generic Interrupt Controller v1/v2, adapted from Linux irq-gic.c.
  */
 
-#define TAG "gic"
+#define TAG "gic-v2"
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
@@ -32,229 +24,212 @@
 #include<kernel/driver.h>
 #include<kernel/irq.h>
 #include<platform.h>
+#include"gic-common.h"
 
-// distributor
-#define GICD_CTLR        0x000
-#define GICD_TYPER       0x004
-#define GICD_IGROUPR     0x080
-#define GICD_ISENABLER   0x100
-#define GICD_ICENABLER   0x180
-#define GICD_ICPENDR     0x280
-#define GICD_IPRIORITYR  0x400
-#define GICD_ITARGETSR   0x800
-#define GICD_ICFGR       0xC00
+#define GICC_CTLR 0x00U
+#define GICC_PMR  0x04U
+#define GICC_BPR  0x08U
+#define GICC_IAR  0x0cU
+#define GICC_EOIR 0x10U
 
-// cpu interface
-#define GICC_CTLR        0x00
-#define GICC_PMR         0x04
-#define GICC_BPR         0x08
-#define GICC_IAR         0x0C
-#define GICC_EOIR        0x10
+typedef struct gic_v2{
+	gic_common common;
+	void*cpuif;
+	irq_chip chip;
+	irq_domain*domain;
+	bool cascaded;
+	unsigned parent_irq;
+}gic_v2;
 
-/*
- * Priorities are 8 bit but an implementation may ignore the low bits, so
- * only the top nibble is portable. Everything runs at one priority here:
- * this kernel has no use for interrupt nesting, and nesting is what a
- * priority scheme is for.
- */
-#define GIC_PRIORITY     0xA0
-#define GIC_PRIORITY_MASK 0xF0
+static uint64_t gic_v2_ack(irq_chip*chip);
+static uint64_t gic_v2_hwirq(irq_chip*chip,uint64_t token);
 
-// the id GICC_IAR returns when there was nothing to acknowledge
-#define GIC_SPURIOUS     1023
-#define GIC_ID_MASK      0x3FF
-
-struct gic_state{
-	void*dist;
-	void*cpu;
-	unsigned lines;
-};
-
-static struct gic_state gic;
-
-static void gicd_write(unsigned off,uint32_t val){
-	mmio_write32((uint8_t*)gic.dist+off,val);
+static bool gic_v2_cascade(unsigned irq,void*arg){
+	gic_v2*gic=arg;
+	(void)irq;
+	for(unsigned i=0;i<64;i++){
+		uint64_t token=gic_v2_ack(&gic->chip);
+		uint64_t hwirq=gic_v2_hwirq(&gic->chip,token);
+		if(hwirq==UINT64_MAX)break;
+		(void)irq_dispatch_domain(gic->domain,hwirq,token);
+	}
+	return true;
 }
 
-static uint32_t gicd_read(unsigned off){
-	return mmio_read32((uint8_t*)gic.dist+off);
+static uint32_t gicc_read(gic_v2*gic,unsigned offset){
+	return mmio_read32((uint8_t*)gic->cpuif+offset);
 }
 
-static void gicc_write(unsigned off,uint32_t val){
-	mmio_write32((uint8_t*)gic.cpu+off,val);
+static void gicc_write(gic_v2*gic,unsigned offset,uint32_t value){
+	mmio_write32((uint8_t*)gic->cpuif+offset,value);
 }
 
-static uint32_t gicc_read(unsigned off){
-	return mmio_read32((uint8_t*)gic.cpu+off);
+static uint64_t gic_v2_ack(irq_chip*chip){
+	gic_v2*gic=chip->data;
+	return gicc_read(gic,GICC_IAR);
 }
 
-// one byte per interrupt, four to a register
-static void gic_write_byte(unsigned base,unsigned irq,uint8_t val){
-	unsigned off=base+(irq&~3u);
-	uint32_t reg=gicd_read(off);
-	unsigned shift=(irq&3u)*8;
-	reg&=~(0xFFu<<shift);
-	reg|=(uint32_t)val<<shift;
-	gicd_write(off,reg);
+static uint64_t gic_v2_hwirq(irq_chip*chip,uint64_t token){
+	(void)chip;
+	return (token&0x3ffU)>=GIC_INTID_SPURIOUS?UINT64_MAX:token&0x3ffU;
 }
 
-static unsigned gic_ack(void){
-	uint32_t iar=gicc_read(GICC_IAR);
-	unsigned id=iar&GIC_ID_MASK;
-	if(unlikely(id>=GIC_SPURIOUS))return IRQ_SPURIOUS;
-	/*
-	 * The full IAR, not just the id, has to go back to EOIR for an SGI,
-	 * because it carries the sending cpu. Nothing sends SGIs yet, so the
-	 * id alone is enough and the caller does not have to carry the rest.
-	 */
-	return id;
+static void gic_v2_eoi(irq_data*data,uint64_t token){
+	gic_v2*gic=data->chip_data;
+	if((token&0x3ffU)<GIC_INTID_SPURIOUS)gicc_write(gic,GICC_EOIR,(uint32_t)token);
 }
 
-static void gic_eoi(unsigned irq){
-	if(unlikely(irq>=GIC_SPURIOUS))return;
-	gicc_write(GICC_EOIR,irq);
+static void gic_v2_enable(irq_data*data){
+	gic_v2*gic=data->chip_data;
+	if(data->hwirq<gic->common.lines)
+		gicd_write32(&gic->common,GICD_ISENABLER+(unsigned)(data->hwirq/32)*4,
+			BIT((unsigned)data->hwirq%32));
 }
 
-static void gic_enable(unsigned irq){
-	if(unlikely(!gic.dist||irq>=gic.lines))return;
-	gicd_write(GICD_ISENABLER+(irq/32)*4,BIT(irq%32));
+static void gic_v2_disable(irq_data*data){
+	gic_v2*gic=data->chip_data;
+	if(data->hwirq<gic->common.lines)
+		gicd_write32(&gic->common,GICD_ICENABLER+(unsigned)(data->hwirq/32)*4,
+			BIT((unsigned)data->hwirq%32));
 }
 
-static void gic_disable(unsigned irq){
-	if(unlikely(!gic.dist||irq>=gic.lines))return;
-	gicd_write(GICD_ICENABLER+(irq/32)*4,BIT(irq%32));
+static int gic_v2_set_type(irq_data*data,irq_type type){
+	gic_v2*gic=data->chip_data;
+	return gic_configure_irq(&gic->common,data->hwirq,type);
 }
 
-static int gic_set_type(unsigned irq,irq_type type){
+static int gic_v2_set_affinity(irq_data*data,uint64_t cpu_mask){
+	gic_v2*gic=data->chip_data;
+	uint32_t value;
+	unsigned offset,shift;
 	uintn_t flags;
-	uint32_t reg,mask;
-	unsigned off,shift;
-	if(unlikely(!gic.dist||irq>=gic.lines))RET(EINVAL);
-	/*
-	 * GICv2 exposes polarity as an implementation-specific signal property,
-	 * not in ICFGR. The generic interface therefore accepts only the two modes
-	 * every GICv2 can represent: rising edge and active-high level.
-	 */
-	if(unlikely(type!=IRQ_TYPE_EDGE_RISING&&type!=IRQ_TYPE_LEVEL_HIGH))
-		RET(ENOTSUP);
-	off=GICD_ICFGR+(irq/16)*4;
-	shift=(irq%16)*2;
-	mask=BIT(shift+1);
-	/* Protect the distributor read-modify-write from an interrupt user. */
-	flags=irq_save();
-	reg=gicd_read(off);
-	if(type==IRQ_TYPE_EDGE_RISING)reg|=mask;
-	else reg&=~mask;
-	gicd_write(off,reg);
-	irq_restore(flags);
-	RET(0);
-}
-
-static int gic_set_affinity(unsigned irq,uint64_t cpu_mask){
-	uintn_t flags;
-	if(unlikely(!gic.dist||irq<IRQ_SPI_BASE||irq>=gic.lines))RET(EINVAL);
-	if(unlikely(!cpu_mask||(cpu_mask&~0xffULL)))RET(ERANGE);
-	flags=irq_save();
-	gic_write_byte(GICD_ITARGETSR,irq,(uint8_t)cpu_mask);
-	irq_restore(flags);
+	if(data->hwirq<IRQ_SPI_BASE||data->hwirq>=gic->common.lines)return EINVAL;
+	if(!cpu_mask||(cpu_mask&~0xffULL))return ERANGE;
+	offset=GICD_ITARGETSR+(unsigned)(data->hwirq&~3ULL);
+	shift=(unsigned)(data->hwirq&3ULL)*8;
+	flags=spinlock_lock_irqsave(&gic->common.lock);
+	value=gicd_read32(&gic->common,offset);
+	value=(value&~(0xffU<<shift))|((uint32_t)cpu_mask<<shift);
+	gicd_write32(&gic->common,offset,value);
+	spinlock_unlock_irqrestore(&gic->common.lock,flags);
 	return 0;
 }
 
-/*
- * Per cpu state: the SGI and PPI range is banked, so every cpu has to
- * disable, deprioritise and re-enable its own copy, then open the priority
- * mask and switch its interface on.
- */
-static void gic_init_cpu(void){
-	unsigned i;
-	if(unlikely(!gic.dist||!gic.cpu))return;
-	// start from a known state, whatever firmware left behind
-	gicd_write(GICD_ICENABLER,0xFFFFFFFF);
-	gicd_write(GICD_ICPENDR,0xFFFFFFFF);
-	for(i=0;i<IRQ_SPI_BASE;i++)
-		gic_write_byte(GICD_IPRIORITYR,i,GIC_PRIORITY);
-	// let everything through: there is only one priority in use
-	gicc_write(GICC_PMR,GIC_PRIORITY_MASK);
-	// no preemption groups
-	gicc_write(GICC_BPR,0);
-	gicc_write(GICC_CTLR,1);
+static int gic_v2_send_ipi(irq_chip*chip,unsigned sgi,uint64_t cpu_mask){
+	gic_v2*gic=chip->data;
+	if(sgi>=16||!cpu_mask||(cpu_mask&~0xffULL))return EINVAL;
+	mem_barrier();
+	gicd_write32(&gic->common,GICD_SGIR,((uint32_t)cpu_mask<<16)|sgi);
+	mem_barrier();
+	return 0;
 }
 
-static irq_chip gic_chip={
-	.name     = "gic-v2",
-	.ack      = gic_ack,
-	.eoi      = gic_eoi,
-	.enable   = gic_enable,
-	.disable  = gic_disable,
-	.set_type = gic_set_type,
-	.set_affinity = gic_set_affinity,
-	.init_cpu = gic_init_cpu,
+static void gic_v2_init_cpu(irq_chip*chip){
+	gic_v2*gic=chip->data;
+	unsigned i;
+	gicd_write32(&gic->common,GICD_ICENABLER,UINT32_MAX);
+	gicd_write32(&gic->common,GICD_ICACTIVER,UINT32_MAX);
+	gicd_write32(&gic->common,GICD_ICPENDR,UINT32_MAX);
+	for(i=0;i<IRQ_SPI_BASE;i+=4)
+		gicd_write32(&gic->common,GICD_IPRIORITYR+i,0xa0a0a0a0U);
+	gicc_write(gic,GICC_PMR,GIC_PRIORITY_MASK);
+	gicc_write(gic,GICC_BPR,0);
+	gicc_write(gic,GICC_CTLR,1);
+	mem_barrier();
+}
+
+static int gic_v2_domain_map(irq_domain*domain,irq_data*data){
+	gic_v2*gic=domain->host_data;
+	if(data->hwirq>=gic->common.lines)return ERANGE;
+	data->chip=&gic->chip,data->chip_data=gic;
+	if(data->hwirq<IRQ_SPI_BASE)data->flags|=IRQ_DATA_PER_CPU;
+	return 0;
+}
+
+static const irq_domain_ops gic_v2_domain_ops={
+	.translate=gic_irq_domain_translate,
+	.map=gic_v2_domain_map,
 };
 
-static int gic_probe(device*dev){
-	unsigned i;
+static int gic_v2_probe(device*dev){
+	gic_v2*gic;
 	device_mem*dist,*cpuif;
-	if(unlikely(!dev||!dev->driver))RET(EINVAL);
-	// reg[0] is the distributor and reg[1] the cpu interface, in that order
-	if(unlikely(!(dist=dev->res)||!(cpuif=dist->next)))RET(ENODEV);
-	if(unlikely(dist->length<0x1000||cpuif->length<0x100))RET(ERANGE);
-	if(unlikely(gic.dist))RET(EBUSY);
-	gic.dist=(void*)(uintn_t)dist->base;
-	gic.cpu=(void*)(uintn_t)cpuif->base;
-	/*
-	 * TYPER.ITLinesNumber counts blocks of 32 lines minus one, so the
-	 * highest id the distributor implements is 32*(N+1)-1. Anything above
-	 * that reads as zero and writing to it does nothing.
-	 */
-	gic.lines=((gicd_read(GICD_TYPER)&0x1F)+1)*32;
-	if(gic.lines>IRQ_COUNT)gic.lines=IRQ_COUNT;
-	// distributor off while it is reconfigured
-	gicd_write(GICD_CTLR,0);
-	for(i=IRQ_SPI_BASE;i<gic.lines;i+=32){
-		gicd_write(GICD_ICENABLER+(i/32)*4,0xFFFFFFFF);
-		gicd_write(GICD_ICPENDR+(i/32)*4,0xFFFFFFFF);
+	int r;
+	unsigned parent_irq=IRQ_SPURIOUS;
+	irq_data*parent_data;
+	irq_domain*parent_domain=NULL;
+	if(unlikely(!dev||!(gic=dev->data)||(dist=dev->res)==NULL||
+	   (cpuif=dist->next)==NULL))return EINVAL;
+	if(dist->length<0x1000||cpuif->length<0x100)return ERANGE;
+	gic->common.dist=(void*)(uintn_t)dist->base;
+	gic->common.version=2;
+	spinlock_init(&gic->common.lock);
+	gic->cpuif=(void*)(uintn_t)cpuif->base;
+	gic->common.lines=((gicd_read32(&gic->common,GICD_TYPER)&0x1fU)+1U)*32U;
+	gic->common.lines=MIN(gic->common.lines,GIC_INTID_SPURIOUS);
+	gic->chip=(irq_chip){
+		.name="gic-v2",.data=gic,.ack=gic_v2_ack,.irq_to_hwirq=gic_v2_hwirq,
+		.eoi=gic_v2_eoi,.enable=gic_v2_enable,.disable=gic_v2_disable,
+		.set_type=gic_v2_set_type,.set_affinity=gic_v2_set_affinity,
+		.send_ipi=gic_v2_send_ipi,.init_cpu=gic_v2_init_cpu,
+	};
+	if(of_irq_get(&dev->of,0,&parent_irq,NULL)==0&&
+	   parent_irq<IRQ_COUNT&&(parent_data=irq_get_data(parent_irq))!=NULL){
+		parent_domain=parent_data->domain,gic->cascaded=true,
+		gic->parent_irq=parent_irq;
 	}
-	for(i=IRQ_SPI_BASE;i<gic.lines;i++){
-		gic_write_byte(GICD_IPRIORITYR,i,GIC_PRIORITY);
-		// every shared interrupt goes to cpu 0 until something says otherwise
-		gic_write_byte(GICD_ITARGETSR,i,1);
-	}
-	// shared interrupts default to level triggered
-	for(i=IRQ_SPI_BASE;i<gic.lines;i+=16)
-		gicd_write(GICD_ICFGR+(i/16)*4,0);
-	gicd_write(GICD_CTLR,1);
-	dev_info(
-		dev,"gic-v2 with %u lines, dist 0x%"FMT_HN" cpu 0x%"FMT_HN,
-		gic.lines,(uintn_t)dist->base,(uintn_t)cpuif->base
+	gic->domain=irq_domain_create(
+		"gic-v2",dev->of.fdt,dev->of.node,gic->common.lines,&gic->chip,
+		&gic_v2_domain_ops,gic,parent_domain,IRQ_DOMAIN_IDENTITY
 	);
-	irq_set_chip(&gic_chip);
-	// the cpu that probes the controller is the first that needs it
-	irq_init_cpu();
-	RET(0);
+	if(!gic->domain)return errno?:ENOMEM;
+	gic_dist_config(&gic->common,true);
+	gicd_write32(&gic->common,GICD_CTLR,1);
+	if((r=gic_wait_rwp(&gic->common,1000000))!=0)goto fail_domain;
+	if((r=irq_domain_create_mappings(gic->domain,0,gic->common.lines))!=0)
+		goto fail_domain;
+	if(gic->cascaded){
+		if((r=irq_register(gic->parent_irq,gic_v2_cascade,gic,"gic-v2-cascade"))!=0)
+			goto fail_mappings;
+		irq_enable(gic->parent_irq);
+		gic_v2_init_cpu(&gic->chip);
+	}else{
+		if((r=irq_set_primary_domain(gic->domain))!=0)goto fail_mappings;
+		irq_init_cpu();
+	}
+	dev_info(dev,"GICv2 with %u lines, dist 0x%"FMT_HN" cpu 0x%"FMT_HN,
+		gic->common.lines,(uintn_t)dist->base,(uintn_t)cpuif->base);
+	return 0;
+
+fail_mappings:
+	(void)irq_domain_dispose_mappings(gic->domain);
+fail_domain:
+	(void)irq_domain_remove(gic->domain);
+	gic->domain=NULL;
+	return r;
 }
 
-static const char*gic_v2="ARM GICv2";
-
-static of_match gic_of_match[]={
-	{"arm,cortex-a15-gic",&gic_v2},
-	{"arm,cortex-a7-gic",&gic_v2},
-	{"arm,cortex-a9-gic",&gic_v2},
-	{"arm,gic-400",&gic_v2},
-	{"arm,pl390",&gic_v2},
+static const char gic_v2_name[]="ARM GICv2";
+static const of_match gic_v2_of_match[]={
+	{"arm,gic-400",gic_v2_name},
+	{"arm,arm11mp-gic",gic_v2_name},
+	{"arm,arm1176jzf-devchip-gic",gic_v2_name},
+	{"arm,cortex-a15-gic",gic_v2_name},
+	{"arm,cortex-a9-gic",gic_v2_name},
+	{"arm,cortex-a7-gic",gic_v2_name},
+	{"qcom,msm-8660-qgic",gic_v2_name},
+	{"qcom,msm-qgic2",gic_v2_name},
+	{"arm,pl390",gic_v2_name},
+	{"arm,tc11mp-gic",gic_v2_name},
+	{"arm,eb11mp-gic",gic_v2_name},
 	{NULL,NULL},
 };
 
-static driver gic_driver={
-	.id       = "arm-gic-v2",
-	.name     = "ARM Generic Interrupt Controller v2",
-	.type     = DRIVER_INTC,
-	.probe    = gic_probe,
-	.of       = gic_of_match,
-	.features = {
-		.mmio = true,
-		.early = true,
-		.translatable = true,
-	},
+static driver gic_v2_driver={
+	.id="arm-gic-v2",.name="ARM Generic Interrupt Controller v2",
+	.type=DRIVER_INTC,.data_size=sizeof(gic_v2),.probe=gic_v2_probe,
+	.of=(of_match*)gic_v2_of_match,
+	.features={.mmio=true,.early=true,.translatable=true},
 };
 
-REGISTER_DRIVER(gic_driver);
+REGISTER_DRIVER(gic_v2_driver);
