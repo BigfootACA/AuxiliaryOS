@@ -242,7 +242,8 @@ static int gicv5_probe(device*dev){
 		.init_cpu=gicv5_init_cpu,
 	};
 	gic->domain=irq_domain_create(
-		"gic-v5",dev->of.fdt,dev->of.node,1ULL<<32,&gic->chip,
+		"gic-v5",of_node_get_fdt(&dev->of),dev->of.node,
+		1ULL<<32,&gic->chip,
 		&gicv5_domain_ops,gic,NULL,IRQ_DOMAIN_IDENTITY
 	);
 	if(!gic->domain)return errno?:ENOMEM;

@@ -179,7 +179,8 @@ static int gic_v2_probe(device*dev){
 		gic->parent_irq=parent_irq;
 	}
 	gic->domain=irq_domain_create(
-		"gic-v2",dev->of.fdt,dev->of.node,gic->common.lines,&gic->chip,
+		"gic-v2",of_node_get_fdt(&dev->of),dev->of.node,
+		gic->common.lines,&gic->chip,
 		&gic_v2_domain_ops,gic,parent_domain,IRQ_DOMAIN_IDENTITY
 	);
 	if(!gic->domain)return errno?:ENOMEM;

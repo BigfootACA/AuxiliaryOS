@@ -509,7 +509,8 @@ static int gic_v3_probe(device*dev){
 		.init_cpu=gic_v3_init_cpu,
 	};
 	gic->domain=irq_domain_create(
-		gic->chip.name,dev->of.fdt,dev->of.node,domain_max,&gic->chip,
+		gic->chip.name,of_node_get_fdt(&dev->of),dev->of.node,
+		domain_max,&gic->chip,
 		&gic_v3_domain_ops,gic,NULL,IRQ_DOMAIN_IDENTITY
 	);
 	if(!gic->domain)return errno?:ENOMEM;
