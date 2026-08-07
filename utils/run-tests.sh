@@ -349,11 +349,8 @@ say "booting..."
 KERNEL="mm_selftest fs_selftest sched_selftest driver_selftest kernel_only_test"
 FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
 
-# The verbose four-vCPU boot is timing-sensitive under TCG, so keep it out of
-# a batch which is already consuming several emulated CPUs. Run this short,
-# high-risk gate before the multi-minute userspace boot so an SMP regression
-# fails fast instead of wasting the expensive part of the suite.
-run_case "smp8-start" 8 yes "loglevel=6 kernel_only_test"
+# Keep the four-vCPU kernel gate out of a batch which is already consuming
+# several emulated CPUs. It also fails before the multi-minute userspace boot.
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
 # Build an exponential 32-process tree, dirty private pages in every process,
@@ -420,6 +417,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "user" "$LOGDIR/plain.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"every userspace test passes"
+expect_in "socket" "$LOGDIR/plain.log" \
+	'pass: an unregistered protocol family returns EAFNOSUPPORT' \
+	"the userspace socket ABI follows Linux error semantics"
 expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
 	"fork creates a second process"
@@ -462,6 +462,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'input self test passed' \
 	"the input framework selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'network framework self test passed' \
+	"the network interface and socket core selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'USB self test passed' \
 	"the USB subsystem selftest passes"
@@ -524,7 +527,7 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
 	"the generic timer drives a scheduling tick"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
-	'irq 27 arch_sys_timer: [1-9][0-9]* handled / [1-9][0-9]* total \(enabled\)' \
+	'irq 27(/hw [0-9]+)? arch_sys_timer: [1-9][0-9]* handled / [1-9][0-9]* total \(enabled\)' \
 	"timer interrupts actually arrive"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \

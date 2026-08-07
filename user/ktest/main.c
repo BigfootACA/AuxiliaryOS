@@ -33,6 +33,7 @@
 #include<linux/gpio.h>
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
+#include<sys/socket.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -246,6 +247,54 @@ static void test_basic(void){
 	check(
 		number==LONG_LONG_MAX&&errno==ERANGE&&*end=='x',
 		"strtoll saturates overflow and consumes every digit"
+	);
+}
+
+static void test_socket_abi(void){
+	struct sockaddr address={.sa_family=AF_INET};
+	int pair[2]={-1,-1};
+	int fd;
+	char byte=0;
+	errno=0;
+	check(
+		socket(AF_INET,SOCK_STREAM,0)<0&&errno==EAFNOSUPPORT,
+		"an unregistered protocol family returns EAFNOSUPPORT"
+	);
+	errno=0;
+	check(
+		socket(AF_INET,SOCK_STREAM|0x00100000,0)<0&&errno==EINVAL,
+		"socket rejects unknown type flags before protocol lookup"
+	);
+	errno=0;
+	check(
+		socket(AF_MAX,SOCK_STREAM,0)<0&&errno==EAFNOSUPPORT,
+		"socket rejects an out-of-range address family"
+	);
+	errno=0;
+	check(
+		socketpair(AF_UNIX,SOCK_STREAM,0,pair)<0&&
+		errno==EAFNOSUPPORT&&pair[0]==-1&&pair[1]==-1,
+		"socketpair leaves its output untouched when the family is absent"
+	);
+	fd=open("/dev/null",O_RDONLY);
+	check(fd>=0,"open an ordinary descriptor for socket ABI checks");
+	if(fd>=0){
+		errno=0;
+		check(
+			bind(fd,&address,sizeof(address))<0&&errno==ENOTSOCK,
+			"bind distinguishes an ordinary descriptor from a socket"
+		);
+		errno=0;
+		check(
+			send(fd,&byte,sizeof(byte),0)<0&&errno==ENOTSOCK,
+			"send distinguishes an ordinary descriptor from a socket"
+		);
+		close(fd);
+	}
+	errno=0;
+	check(
+		shutdown(-1,SHUT_RDWR)<0&&errno==EBADF,
+		"socket calls report EBADF for an invalid descriptor"
 	);
 }
 
@@ -6636,6 +6685,7 @@ int main(int argc,char**argv){
 		return run_fork_stress();
 	printf("ktest: userspace is running\n");
 	test_basic();
+	test_socket_abi();
 	test_perf_event();
 	test_getopt();
 	test_regex();
