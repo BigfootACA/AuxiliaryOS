@@ -54,5 +54,6 @@ target-user-toolbox += $(O)/user/toolbox/strings.c.o
 target-user-toolbox += $(O)/user/toolbox/tac.c.o
 target-user-toolbox += $(O)/user/toolbox/uptime.c.o
 target-user-toolbox += $(O)/user/toolbox/getty.c.o
+target-user-toolbox += $(O)/user/toolbox/dd.c.o
 $(O)/user/toolbox.elf: $(target-user-toolbox)
 target-user += $(O)/user/toolbox.stripped.elf

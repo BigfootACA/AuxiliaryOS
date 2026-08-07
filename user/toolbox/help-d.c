@@ -36,6 +36,26 @@ const toolbox_help toolbox_help_d[]={
 		"FIELD_LIST is comma-separated. Valid fields are source, fstype, itotal,\n"
 		"iused, iavail, ipcent, size, used, avail, pcent, file, and target."
 	},{
+		"dd","[OPERAND]...",
+		"Copy a file, converting and formatting according to the operands.",
+		"  if=FILE                   read from FILE instead of standard input\n"
+		"  of=FILE                   write to FILE instead of standard output\n"
+		"  ibs=BYTES                 read up to BYTES bytes at a time\n"
+		"  obs=BYTES                 write BYTES bytes at a time\n"
+		"  bs=BYTES                  read and write BYTES bytes at a time\n"
+		"  cbs=BYTES                 conversion block size\n"
+		"  count=N                   copy only N input blocks\n"
+		"  skip=N                    skip N input blocks\n"
+		"  seek=N                    skip N output blocks\n"
+		"  iseek=N, oseek=N          aliases for skip and seek\n"
+		"  conv=LIST                 sync,noerror,notrunc,excl,fsync,fdatasync,\n"
+		"                             sparse,swab,lcase,ucase\n"
+		"  iflag=LIST                fullblock,skip_bytes,count_bytes and file flags\n"
+		"  oflag=LIST                append and file flags\n"
+		"  status=LEVEL              default,none,noxfer,or progress\n",
+		"BYTES accepts c, w, b, kB, K, MB, M, GB, G and binary IEC suffixes.\n"
+		"A trailing B selects byte units for count, skip, and seek."
+	},{
 		"mount","[-hV]\n"
 		"       mount -a [options]\n"
 		"       mount [options] [--source] SOURCE | [--target] DIRECTORY\n"

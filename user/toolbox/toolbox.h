@@ -88,6 +88,7 @@ int crc32_main(int argc,char**argv);
 int cut_main(int argc,char**argv);
 int date_main(int argc,char**argv);
 int df_main(int argc,char**argv);
+int dd_main(int argc,char**argv);
 int dirname_main(int argc,char**argv);
 int echo_main(int argc,char**argv);
 int env_main(int argc,char**argv);

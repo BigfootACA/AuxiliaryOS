@@ -22,6 +22,7 @@ static const applet applets[]={
 	{"cut",cut_main},
 	{"date",date_main},
 	{"df",df_main},
+	{"dd",dd_main},
 	{"dirname",dirname_main},
 	{"echo",echo_main},
 	{"env",env_main},
@@ -126,6 +127,7 @@ static bool version_requested(int argc,char**argv){
 static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
+		!strcmp(name,"dd")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
 		!strcmp(name,"df")||!strcmp(name,"mount")||!strcmp(name,"mountpoint")||
 		!strcmp(name,"nohup")||
