@@ -240,6 +240,37 @@ bool ipv4_address_on_device(net_device*dev,uint32_t address){
 	return found;
 }
 
+void ipv4_device_cleanup(net_device*dev){
+	ipv4_address_entry**address_at,*address,*addresses=NULL;
+	ipv4_route_entry**route_at,*route,*routes=NULL;
+	if(!dev)return;
+	spinlock_lock(&ipv4_config_lock);
+	for(address_at=&ipv4_addresses;*address_at;){
+		if((*address_at)->dev!=dev){address_at=&(*address_at)->next;continue;}
+		address=*address_at,*address_at=address->next;
+		address->next=addresses,addresses=address;
+		ipv4_address_count--;
+	}
+	for(route_at=&ipv4_routes;*route_at;){
+		if((*route_at)->dev!=dev){route_at=&(*route_at)->next;continue;}
+		route=*route_at,*route_at=route->next;
+		route->next=routes,routes=route;
+		ipv4_route_count--;
+	}
+	spinlock_unlock(&ipv4_config_lock);
+	while(addresses){
+		address=addresses,addresses=address->next;
+		netdev_put(address->dev);
+		free(address);
+	}
+	while(routes){
+		route=routes,routes=route->next;
+		netdev_put(route->dev);
+		free(route);
+	}
+	ipv4_arp_flush_device(dev);
+}
+
 int ipv4_address_snapshot(
 	ipv4_address_info*out,size_t capacity,size_t*written,size_t*total
 ){

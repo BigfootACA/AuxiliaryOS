@@ -57,6 +57,7 @@ extern int ipv4_address_delete(net_device*dev,uint32_t address);
 extern int ipv4_address_get(net_device*dev,ipv4_address_info*info);
 extern bool ipv4_address_is_local(uint32_t address);
 extern bool ipv4_address_on_device(net_device*dev,uint32_t address);
+extern void ipv4_device_cleanup(net_device*dev);
 extern int ipv4_address_snapshot(
 	ipv4_address_info*out,size_t capacity,size_t*written,size_t*total
 );
@@ -81,6 +82,7 @@ extern int ipv4_arp_lookup(
 extern int ipv4_arp_snapshot(
 	ipv4_arp_info*out,size_t capacity,size_t*written,size_t*total
 );
+extern void ipv4_arp_flush_device(net_device*dev);
 extern int ipv4_arp_resolve(
 	net_device*dev,uint32_t source,uint32_t address,
 	uint8_t hardware[6],bool nonblock

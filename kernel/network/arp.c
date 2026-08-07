@@ -245,6 +245,23 @@ int ipv4_arp_snapshot(
 	return 0;
 }
 
+void ipv4_arp_flush_device(net_device*dev){
+	arp_entry**at,*entry,*removed=NULL;
+	if(!dev)return;
+	spinlock_lock(&arp_lock);
+	for(at=&arp_entries;*at;){
+		if((*at)->dev!=dev){at=&(*at)->next;continue;}
+		entry=*at,*at=entry->next;
+		entry->next=removed,removed=entry;
+		arp_entry_count--;
+	}
+	spinlock_unlock(&arp_lock);
+	while(removed){
+		entry=removed,removed=entry->next;
+		arp_entry_free(entry);
+	}
+}
+
 static int arp_send_request(
 	net_device*dev,uint32_t source,uint32_t target
 ){
