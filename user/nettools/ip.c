@@ -93,16 +93,19 @@ static void ip_print_link(int fd,const char *name){
 	if(net_get_ifreq(fd,SIOCGIFMTU,name,&request)==0)mtu=request.ifr_mtu;
 	if(net_get_ifreq(fd,SIOCGIFTXQLEN,name,&request)==0)qlen=request.ifr_qlen;
 	printf("%u: %s: <",if_nametoindex(name),name);
-	if(flags&IFF_LOOPBACK)ip_link_flag(flags,IFF_LOOPBACK,"LOOPBACK",&first);
-	if(flags&IFF_UP)ip_link_flag(flags,IFF_UP,"UP",&first);
-	if(flags&IFF_RUNNING)ip_link_flag(flags,IFF_RUNNING,"LOWER_UP",&first);
-	else if(flags&IFF_UP)ip_link_flag(flags,IFF_UP,"NO-CARRIER",&first);
+	if(!(flags&IFF_LOOPBACK)&&(flags&IFF_UP)&&!(flags&IFF_RUNNING))
+		ip_link_flag(flags,IFF_UP,"NO-CARRIER",&first);
+	ip_link_flag(flags,IFF_LOOPBACK,"LOOPBACK",&first);
 	ip_link_flag(flags,IFF_BROADCAST,"BROADCAST",&first);
+	ip_link_flag(flags,IFF_POINTOPOINT,"POINTOPOINT",&first);
 	ip_link_flag(flags,IFF_MULTICAST,"MULTICAST",&first);
 	ip_link_flag(flags,IFF_NOARP,"NOARP",&first);
 	ip_link_flag(flags,IFF_PROMISC,"PROMISC",&first);
-	printf("> mtu %d qdisc %s state %s group default qlen %d\n",
-		mtu,flags&IFF_LOOPBACK?"noqueue":"fq_codel",
+	ip_link_flag(flags,IFF_ALLMULTI,"ALLMULTI",&first);
+	ip_link_flag(flags,IFF_UP,"UP",&first);
+	ip_link_flag(flags,IFF_RUNNING,"LOWER_UP",&first);
+	printf("> mtu %d qdisc %s state %s mode DEFAULT group default qlen %d\n",
+		mtu,"noqueue",
 		flags&IFF_LOOPBACK?"UNKNOWN":(flags&IFF_RUNNING?"UP":"DOWN"),qlen);
 	if(net_get_ifreq(fd,SIOCGIFHWADDR,name,&request)!=0)return;
 	if(request.ifr_hwaddr.sa_family==ARPHRD_LOOPBACK){
@@ -152,16 +155,21 @@ static int ip_addr_show(int fd,int argc,char **argv){
 		if(net_get_names(&names)<0){net_perror("interfaces");return 1;}
 		for(size_t i=0;names[i].if_name;i++){
 			uint32_t address,mask=0,bcast=0;char text[INET_ADDRSTRLEN];short flags;
+			bool have_broadcast;
 			if(argc&&strcmp(argc?argv[0]:"",names[i].if_name))continue;
 			if(net_get_flags(fd,names[i].if_name,&flags)<0)continue;
 			ip_print_link(fd,names[i].if_name);
 			if(net_get_addr(fd,SIOCGIFADDR,names[i].if_name,&address)==0){
-				net_get_addr(fd,SIOCGIFNETMASK,names[i].if_name,&mask);net_get_addr(fd,SIOCGIFBRDADDR,names[i].if_name,&bcast);
+				net_get_addr(fd,SIOCGIFNETMASK,names[i].if_name,&mask);
+				have_broadcast=net_get_addr(
+					fd,SIOCGIFBRDADDR,names[i].if_name,&bcast
+				)==0;
 				unsigned prefix=0;uint32_t host=ntohl(mask);while(prefix<32&&(host&(0x80000000U>>prefix)))prefix++;
-				printf("    inet %s/%u scope %s",net_ipv4(address,text,sizeof(text))?:"?",prefix,
-					(flags&IFF_LOOPBACK)?"host":"global");
-				if(net_ipv4(bcast,text,sizeof(text)))printf(" brd %s",text);
-				putchar('\n');
+				printf("    inet %s/%u",net_ipv4(address,text,sizeof(text))?:"?",prefix);
+				if(!(flags&IFF_LOOPBACK)&&have_broadcast&&
+				   net_ipv4(bcast,text,sizeof(text)))printf(" brd %s",text);
+				printf(" scope %s %s\n",
+					(flags&IFF_LOOPBACK)?"host":"global",names[i].if_name);
 				puts("       valid_lft forever preferred_lft forever");
 			}
 		}
