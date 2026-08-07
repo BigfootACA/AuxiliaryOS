@@ -3,7 +3,7 @@
 
 static void ip_help(void){
 	puts("Usage: ip [OPTIONS] OBJECT COMMAND\n\n"
-	     "Objects: link, address, route, neigh\n"
+	     "Objects: link (l), address (a), route (r), neigh (n)\n"
 	     "  -4, --family inet  use IPv4\n"
 	     "  -h, --help         display this help and exit\n\n"
 	     "Use 'ip OBJECT help' for object-specific help.");
@@ -28,6 +28,30 @@ static bool ip_help_requested(int argc,char **argv){
 	for(int i=0;i<argc;i++)
 		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")||!strcmp(argv[i],"help"))return true;
 	return false;
+}
+
+static bool ip_word(const char*text,const char*word){
+	size_t length;
+	if(!text||!text[0]||!word)return false;
+	length=strlen(text);
+	return !strncmp(text,word,length);
+}
+
+enum ip_object_kind{IP_OBJECT_LINK,IP_OBJECT_ADDRESS,IP_OBJECT_ROUTE,IP_OBJECT_NEIGH};
+
+static int ip_object_parse(const char*text){
+	unsigned matches=0;
+	int result=-1;
+	if(!text||!text[0])return -1;
+	if(ip_word(text,"link")||ip_word(text,"l"))
+		matches++,result=IP_OBJECT_LINK;
+	if(ip_word(text,"address")||ip_word(text,"addr")||ip_word(text,"a"))
+		matches++,result=IP_OBJECT_ADDRESS;
+	if(ip_word(text,"route")||ip_word(text,"r"))
+		matches++,result=IP_OBJECT_ROUTE;
+	if(ip_word(text,"neigh")||ip_word(text,"neighbor")||ip_word(text,"n"))
+		matches++,result=IP_OBJECT_NEIGH;
+	return matches==1?result:-1;
 }
 
 static char *ip_next(char **at){
@@ -55,13 +79,39 @@ static void ip_route_addr(struct sockaddr *address,uint32_t value){
 	memcpy(address,&in,sizeof(in));
 }
 
+static void ip_link_flag(short flags,short bit,const char*name,bool*first){
+	if(!(flags&bit))return;
+	printf("%s%s",*first?"":",",name);
+	*first=false;
+}
+
 static void ip_print_link(int fd,const char *name){
 	struct ifreq request;short flags;char mac[32];
+	int mtu=0,qlen=1000;
+	bool first=true;
 	if(net_get_flags(fd,name,&flags)<0)return;
-	printf("%u: %s: <%s%s%s> mtu ",if_nametoindex(name),name,
-		(flags&IFF_UP)?"UP,":"",(flags&IFF_RUNNING)?"RUNNING,":"",(flags&IFF_LOOPBACK)?"LOOPBACK":"");
-	if(net_get_ifreq(fd,SIOCGIFMTU,name,&request)==0)printf("%d ",request.ifr_mtu);else put("0 ");
-	if(net_get_ifreq(fd,SIOCGIFHWADDR,name,&request)==0){net_mac((uint8_t*)request.ifr_hwaddr.sa_data,6,mac,sizeof(mac));printf("qdisc noop state %s mode DEFAULT group default qlen 1000\n    link/ether %s\n",(flags&IFF_RUNNING)?"UP":"DOWN",mac);}else putchar('\n');
+	if(net_get_ifreq(fd,SIOCGIFMTU,name,&request)==0)mtu=request.ifr_mtu;
+	if(net_get_ifreq(fd,SIOCGIFTXQLEN,name,&request)==0)qlen=request.ifr_qlen;
+	printf("%u: %s: <",if_nametoindex(name),name);
+	if(flags&IFF_LOOPBACK)ip_link_flag(flags,IFF_LOOPBACK,"LOOPBACK",&first);
+	if(flags&IFF_UP)ip_link_flag(flags,IFF_UP,"UP",&first);
+	if(flags&IFF_RUNNING)ip_link_flag(flags,IFF_RUNNING,"LOWER_UP",&first);
+	else if(flags&IFF_UP)ip_link_flag(flags,IFF_UP,"NO-CARRIER",&first);
+	ip_link_flag(flags,IFF_BROADCAST,"BROADCAST",&first);
+	ip_link_flag(flags,IFF_MULTICAST,"MULTICAST",&first);
+	ip_link_flag(flags,IFF_NOARP,"NOARP",&first);
+	ip_link_flag(flags,IFF_PROMISC,"PROMISC",&first);
+	printf("> mtu %d qdisc %s state %s group default qlen %d\n",
+		mtu,flags&IFF_LOOPBACK?"noqueue":"fq_codel",
+		flags&IFF_LOOPBACK?"UNKNOWN":(flags&IFF_RUNNING?"UP":"DOWN"),qlen);
+	if(net_get_ifreq(fd,SIOCGIFHWADDR,name,&request)!=0)return;
+	if(request.ifr_hwaddr.sa_family==ARPHRD_LOOPBACK){
+		strlcpy(mac,"00:00:00:00:00:00",sizeof(mac));
+		printf("    link/loopback %s brd %s\n",mac,mac);
+	}else{
+		net_mac((const uint8_t*)request.ifr_hwaddr.sa_data,6,mac,sizeof(mac));
+		printf("    link/ether %s brd ff:ff:ff:ff:ff:ff\n",mac);
+	}
 }
 
 static int ip_link_show(int fd,int argc,char **argv){
@@ -104,11 +154,15 @@ static int ip_addr_show(int fd,int argc,char **argv){
 			uint32_t address,mask=0,bcast=0;char text[INET_ADDRSTRLEN];short flags;
 			if(argc&&strcmp(argc?argv[0]:"",names[i].if_name))continue;
 			if(net_get_flags(fd,names[i].if_name,&flags)<0)continue;
-			printf("%u: %s\n",if_nametoindex(names[i].if_name),names[i].if_name);
+			ip_print_link(fd,names[i].if_name);
 			if(net_get_addr(fd,SIOCGIFADDR,names[i].if_name,&address)==0){
 				net_get_addr(fd,SIOCGIFNETMASK,names[i].if_name,&mask);net_get_addr(fd,SIOCGIFBRDADDR,names[i].if_name,&bcast);
 				unsigned prefix=0;uint32_t host=ntohl(mask);while(prefix<32&&(host&(0x80000000U>>prefix)))prefix++;
-				printf("    inet %s/%u",net_ipv4(address,text,sizeof(text))?:"?",prefix);if(net_ipv4(bcast,text,sizeof(text)))printf(" brd %s",text);putchar('\n');
+				printf("    inet %s/%u scope %s",net_ipv4(address,text,sizeof(text))?:"?",prefix,
+					(flags&IFF_LOOPBACK)?"host":"global");
+				if(net_ipv4(bcast,text,sizeof(text)))printf(" brd %s",text);
+				putchar('\n');
+				puts("       valid_lft forever preferred_lft forever");
 			}
 		}
 		net_free_names(names);
@@ -167,15 +221,39 @@ int ip_main(int argc,char **argv){
 	static const struct option options[]={
 		{"family",required_argument,NULL,IP_OPT_FAMILY},{"help",no_argument,NULL,'h'},{NULL,0,NULL,0},
 	};
-	int option,fd;const char *object;
+	int option,fd;const char *object;int object_kind;
 	net_reset_getopt();
 	while((option=getopt_long(argc,argv,"+4h",options,NULL))!=-1){if(option=='h'){ip_help();return 0;}if(option=='4')continue;if(option==IP_OPT_FAMILY){if(strcmp(optarg,"inet")){net_error("unsupported address family '%s'",optarg);return 2;}}else{ip_help();return 2;}}
-	if(optind>=argc){ip_help();return 2;}object=argv[optind++];fd=net_open_admin();if(fd<0){net_perror("socket");return 1;}
+	if(optind>=argc){ip_help();return 2;}
+	object=argv[optind++];
+	if((object_kind=ip_object_parse(object))<0){net_error("unknown or ambiguous object '%s'",object);return 2;}
+	fd=net_open_admin();if(fd<0){net_perror("socket");return 1;}
 	int result;
-	if(!strcmp(object,"link")){if(optind<argc&&!strcmp(argv[optind],"show")){result=ip_link_show(fd,argc-optind-1,argv+optind+1);}else if(optind<argc&&!strcmp(argv[optind],"set")){result=ip_link_set(fd,argc-optind-1,argv+optind+1);}else result=ip_link_show(fd,argc-optind,argv+optind);}
-	else if(!strcmp(object,"address")||!strcmp(object,"addr")){if(optind>=argc||!strcmp(argv[optind],"show")){result=ip_addr_show(fd,optind<argc?argc-optind-1:0,optind<argc?argv+optind+1:NULL);}else if(!strcmp(argv[optind],"add")||!strcmp(argv[optind],"del")){result=ip_addr_modify(fd,argc-optind-1,argv+optind+1,!strcmp(argv[optind],"del"));}else result=ip_addr_show(fd,argc-optind,argv+optind);}
-	else if(!strcmp(object,"route")){if(optind>=argc||!strcmp(argv[optind],"show")){result=ip_route_show(optind<argc?argc-optind-1:0,NULL);}else if(!strcmp(argv[optind],"add")||!strcmp(argv[optind],"del")){result=ip_route_modify(fd,argc-optind-1,argv+optind+1,!strcmp(argv[optind],"del"));}else if(!strcmp(argv[optind],"get")){if(optind+1>=argc){ip_route_help();result=2;}else result=ip_route_show(0,NULL);}else result=ip_route_show(0,NULL);}
-	else if(!strcmp(object,"neigh")||!strcmp(object,"neighbor")){result=ip_neigh(fd,argc-optind,argv+optind);}
-	else{net_error("unknown object '%s'",object);result=2;}
+	if(object_kind==IP_OBJECT_LINK){
+		if(optind<argc&&ip_word(argv[optind],"show")&&strlen(argv[optind])>=2)
+			result=ip_link_show(fd,argc-optind-1,argv+optind+1);
+		else if(optind<argc&&ip_word(argv[optind],"set")&&strlen(argv[optind])>=2)
+			result=ip_link_set(fd,argc-optind-1,argv+optind+1);
+		else result=ip_link_show(fd,argc-optind,argv+optind);
+	}else if(object_kind==IP_OBJECT_ADDRESS){
+		if(optind>=argc||(ip_word(argv[optind],"show")&&strlen(argv[optind])>=2))
+			result=ip_addr_show(fd,optind<argc?argc-optind-1:0,optind<argc?argv+optind+1:NULL);
+		else if(ip_word(argv[optind],"add")&&strlen(argv[optind])>=2)
+			result=ip_addr_modify(fd,argc-optind-1,argv+optind+1,false);
+		else if(ip_word(argv[optind],"del")&&strlen(argv[optind])>=2)
+			result=ip_addr_modify(fd,argc-optind-1,argv+optind+1,true);
+		else result=ip_addr_show(fd,argc-optind,argv+optind);
+	}else if(object_kind==IP_OBJECT_ROUTE){
+		if(optind>=argc||(ip_word(argv[optind],"show")&&strlen(argv[optind])>=2))
+			result=ip_route_show(optind<argc?argc-optind-1:0,NULL);
+		else if(ip_word(argv[optind],"add")&&strlen(argv[optind])>=2)
+			result=ip_route_modify(fd,argc-optind-1,argv+optind+1,false);
+		else if(ip_word(argv[optind],"del")&&strlen(argv[optind])>=2)
+			result=ip_route_modify(fd,argc-optind-1,argv+optind+1,true);
+		else if(ip_word(argv[optind],"get")&&strlen(argv[optind])>=2){
+			if(optind+1>=argc){ip_route_help();result=2;}
+			else result=ip_route_show(0,NULL);
+		}else result=ip_route_show(0,NULL);
+	}else result=ip_neigh(fd,argc-optind,argv+optind);
 	close(fd);return result;
 }
