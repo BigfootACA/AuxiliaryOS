@@ -30,6 +30,11 @@ static int loopback_stop(net_device*dev){
 	return netdev_set_carrier(dev,false);
 }
 
+static int loopback_set_mtu(net_device*dev,uint32_t mtu){
+	(void)dev;
+	return mtu>=ETH_MIN_MTU&&mtu<=UINT16_MAX?0:SETERR(EINVAL);
+}
+
 static int loopback_xmit(net_device*dev,const void*packet,size_t length){
 	/* Loopback delivers the payload without taking the transmit lock again. */
 	return netdev_receive(dev,ETH_P_IP,packet,length);
@@ -39,6 +44,7 @@ static const net_device_ops loopback_ops={
 	.open=loopback_open,
 	.stop=loopback_stop,
 	.start_xmit=loopback_xmit,
+	.set_mtu=loopback_set_mtu,
 };
 
 static void loopback_init(void){
@@ -50,6 +56,7 @@ static void loopback_init(void){
 	}
 	dev->type=ARPHRD_LOOPBACK;
 	dev->flags=NETDEV_F_LOOPBACK|NETDEV_F_NOARP;
+	dev->mtu=UINT16_MAX;
 	if((r=netdev_register(dev))!=0||(r=netdev_set_up(dev,true))!=0){
 		log_error("register loopback failed: %s",strerror(r));
 		if(dev->registered)netdev_unregister(dev);
