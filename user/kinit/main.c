@@ -46,6 +46,15 @@ static int run(const char*path,char*const argv[]){
 int main(int argc,char**argv){
 	char*const test_argv[]={"/bin/ktest",NULL};
 	char*const stress_argv[]={"/bin/ktest","--fork-stress",NULL};
+	char*const network_argv[]={
+		"/bin/sh","-c",
+		"ip link set dev eth0 up || exit 10; "
+		"ip address add 10.0.2.15/24 dev eth0 || exit 11; "
+		"arping -c 4 -w 10 -I eth0 10.0.2.2 || exit 12; "
+		"ping -c 4 -W 3 -I eth0 10.0.2.2 || exit 13; "
+		"echo 'network command test passed'",
+		"network-test",NULL,
+	};
 	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
 	pid_t self=getpid();
 	if(self!=1){
@@ -55,6 +64,8 @@ int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
 	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
 		return run("/bin/ktest",stress_argv);
+	if(argc>1&&!strcmp(argv[1],"--network-test"))
+		return run("/bin/sh",network_argv);
 	for(;;){
 		int status=run("/sbin/getty",getty_argv);
 		printf("init: getty exited with %d, restarting\n",status);

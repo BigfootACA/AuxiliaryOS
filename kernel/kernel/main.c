@@ -99,7 +99,7 @@ static void list_root(void){
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
-	bool poweroff,fork_stress;
+	bool poweroff,fork_stress,network_test;
 	const char*init_mode="";
 	char*init_argv[]={"/init",NULL,NULL};
 	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
@@ -181,10 +181,15 @@ static int kernel_init_task(void*arg){
 	 * so a test harness does not have to guess how long a boot takes.
 	 */
 	fork_stress=cmdline_lookup("fork_stress_test")>=0;
-	poweroff=fork_stress||cmdline_lookup("poweroff_after_test")>=0;
+	network_test=cmdline_lookup("network_test")>=0;
+	poweroff=fork_stress||network_test||
+		cmdline_lookup("poweroff_after_test")>=0;
 	if(fork_stress){
 		init_argv[1]="--fork-stress";
 		init_mode=" --fork-stress";
+	}else if(network_test){
+		init_argv[1]="--network-test";
+		init_mode=" --network-test";
 	}else if(poweroff){
 		init_argv[1]="--test";
 		init_mode=" --test";
