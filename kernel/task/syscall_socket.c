@@ -307,13 +307,17 @@ static intn_t accept_common(
 	socket_address peer;
 	user_address_output output;
 	mm_struct*mm=socket_syscall_mm();
-	int r,newfd;
+	int r,newfd,operation_flags;
 	if(unlikely(flags&~(SOCK_NONBLOCK|SOCK_CLOEXEC)))return -EINVAL;
 	if((r=socket_fd_get(fd,&fo,&sock))!=0)return -r;
 	if((r=address_output_prepare(mm,user_address,user_length,&output))!=0)
 		goto done;
-	r=socket_accept(sock,(int)flags,output.enabled?&peer:NULL,&accepted);
+	operation_flags=(int)flags;
+	if(has_bit(fo->flags,FILE_NONBLOCK))operation_flags|=SOCK_NONBLOCK;
+	r=socket_accept(sock,operation_flags,output.enabled?&peer:NULL,&accepted);
 	if(r)goto done;
+	/* Linux accept() does not inherit O_NONBLOCK from the listening socket. */
+	if(!has_bit(flags,SOCK_NONBLOCK))accepted->flags&=~FILE_NONBLOCK;
 	if(output.enabled&&(r=address_output_commit(mm,&output,&peer))!=0)goto done;
 	newfd=fd_install(accepted,0,has_bit(flags,SOCK_CLOEXEC)?FD_CLOEXEC:0);
 	if(newfd<0){r=-newfd;goto done;}

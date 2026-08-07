@@ -377,7 +377,7 @@ int socket_connect(socket*sock,const socket_address*address,int flags){
 	spinlock_unlock(&sock->lock);
 	r=sock->ops->connect(sock,address,flags);
 	spinlock_lock(&sock->lock);
-	if(!r)sock->state=SOCKET_CONNECTED;
+	if(!r&&sock->state==SOCKET_CONNECTING)sock->state=SOCKET_CONNECTED;
 	else if(r!=EINPROGRESS)sock->state=SOCKET_UNCONNECTED;
 	spinlock_unlock(&sock->lock);
 	return r?SETERR(r):0;
@@ -468,7 +468,8 @@ int socket_recvmsg(socket*sock,socket_message*message,size_t*received){
 	if((r=socket_message_validate(message))!=0)return r;
 	if(unlikely(!sock->ops||!sock->ops->recvmsg))RET(EOPNOTSUPP);
 	r=sock->ops->recvmsg(sock,message,&done);
-	if(unlikely(done>message->length))r=EIO,done=0;
+	if(unlikely(done>message->length&&
+	   !has_bit(message->flags,MSG_TRUNC)))r=EIO,done=0;
 	if(unlikely(message->has_name&&
 		message->name.length>sizeof(message->name.data)))r=EIO,done=0;
 	if(received)*received=done;

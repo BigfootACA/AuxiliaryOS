@@ -73,6 +73,8 @@ typedef struct socket_test_state{
 	size_t length;
 }socket_test_state;
 
+#define SOCKET_TEST_FAMILY AF_ALG
+
 static int socket_test_release(socket*sock){
 	socket_test_state*state=sock?sock->private:NULL;
 	if(!state)return 0;
@@ -136,7 +138,7 @@ static int socket_test_create(socket*sock,int protocol){
 }
 
 static socket_family socket_test_family={
-	.family=AF_UNIX,
+	.family=SOCKET_TEST_FAMILY,
 	.create=socket_test_create,
 };
 
@@ -198,7 +200,9 @@ int network_selftest(void){
 
 	check(socket_family_register(&socket_test_family)==0,
 		"register a socket family");
-	check(socket_create_file(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,7,&single)==0,
+	check(socket_create_file(
+		SOCKET_TEST_FAMILY,SOCK_STREAM|SOCK_NONBLOCK,7,&single
+	)==0,
 		"create an anonymous socket file");
 	if(single){
 		sock=socket_from_file(single);
@@ -221,7 +225,7 @@ int network_selftest(void){
 		file_unref(single),single=NULL;
 	}
 	check(socket_pair_files(
-		AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,&first,&second
+		SOCKET_TEST_FAMILY,SOCK_STREAM|SOCK_CLOEXEC,0,&first,&second
 	)==0,"create a protocol socket pair");
 	if(first&&second){
 		size_t written=0,read=0;
@@ -235,7 +239,9 @@ int network_selftest(void){
 	if(second)file_unref(second);
 	check(socket_family_unregister(&socket_test_family)==0,
 		"unregister an unused socket family");
-	check(socket_create_file(AF_UNIX,SOCK_STREAM,0,&single)==EAFNOSUPPORT,
+	check(socket_create_file(
+		SOCKET_TEST_FAMILY,SOCK_STREAM,0,&single
+	)==EAFNOSUPPORT,
 		"refuse a socket family that is not registered");
 	if(single)file_unref(single);
 	#undef check
