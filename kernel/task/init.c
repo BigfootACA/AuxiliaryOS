@@ -38,6 +38,10 @@ pid_t task_get_pid(task*t){
 	return t->pid;
 }
 
+file*task_get_cwd(task*t){
+	return t&&t->cwd?file_ref(t->cwd):NULL;
+}
+
 pid_t task_assign_pid(void){
 	/* PID 1 is reserved for the dedicated userspace init task. */
 	static pid_t last=1;

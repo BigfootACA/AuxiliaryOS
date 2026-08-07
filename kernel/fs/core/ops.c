@@ -162,7 +162,7 @@ int file_mknod(
 	file*fo=NULL;
 	fs_driver*drv;
 	if(unlikely(!parent||!name||!name[0]))RET(EINVAL);
-	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
+	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK&&type!=FILE_SOCKET))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);

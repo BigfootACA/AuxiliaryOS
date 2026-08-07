@@ -367,7 +367,7 @@ extern int file_create(file*parent,file**out,const char*name,file_flag flag,mode
 // kernel/fs/core/ops.c: convenience wrappers over file_create
 extern int file_mkdir(file*parent,file**out,const char*name,mode_t mode);
 
-// create a character or block special file
+// create a character, block, or socket special file
 extern int file_mknod(
 	file*parent,file**out,const char*name,
 	file_type type,mode_t mode,dev_t rdev

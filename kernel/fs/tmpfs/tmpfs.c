@@ -420,7 +420,7 @@ static int tmpfs_mknod(
 	file*parent,file**out,const char*name,
 	file_type type,mode_t mode,dev_t rdev
 ){
-	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
+	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK&&type!=FILE_SOCKET))RET(EINVAL);
 	return tmpfs_create_typed(parent,out,name,type,mode,rdev,NULL);
 }
 

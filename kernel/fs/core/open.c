@@ -244,6 +244,11 @@ int file_open_mode(
 		file_unref(fo);
 		RET(ENOTDIR);
 	}
+	/* Socket inodes are connection names, not openable data files. */
+	if(unlikely(fo->type==FILE_SOCKET&&!has_bit(flag,FILE_PATH))){
+		file_unref(fo);
+		RET(ENXIO);
+	}
 	if(unlikely((r=check_mode(fo,flag))!=0)){
 		file_unref(fo);
 		RET(r);

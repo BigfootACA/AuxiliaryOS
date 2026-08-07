@@ -19,6 +19,7 @@ typedef enum task_state task_state;
 typedef struct task task;
 typedef struct wait_queue wait_queue;
 typedef struct task_info_snapshot task_info_snapshot;
+struct file;
 
 enum task_scope{
 	TASK_KERN,
@@ -216,6 +217,9 @@ extern task*task_current(void);
 
 // kernel/task/task.c: pid of a task, or a negative errno
 extern pid_t task_get_pid(task*t);
+
+/* Return a referenced current-working-directory handle, or NULL. */
+extern struct file*task_get_cwd(task*t);
 
 // kernel/task/task.c: human readable name of a task state
 extern const char*task_state_to_str(task_state st,const char*def);
