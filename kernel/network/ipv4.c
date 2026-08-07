@@ -263,9 +263,15 @@ static bool ipv4_route_same(
 	uint32_t destination=htonl(
 		ntohl(route->destination)&ntohl(route->netmask)
 	);
-	return entry->destination==destination&&
-		entry->netmask==route->netmask&&entry->gateway==route->gateway&&
-		(!route->ifindex||entry->dev->ifindex==route->ifindex);
+	if(entry->destination!=destination||entry->netmask!=route->netmask||
+		entry->gateway!=route->gateway)return false;
+	if(route->ifindex)return entry->dev->ifindex==route->ifindex;
+	if(route->name[0]){
+		net_device_info info;
+		return netdev_get_info(entry->dev,&info)==0&&
+			!strcmp(info.name,route->name);
+	}
+	return true;
 }
 
 int ipv4_route_add(const ipv4_route_info*route){

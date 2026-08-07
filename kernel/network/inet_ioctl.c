@@ -43,7 +43,15 @@ static int copy_out(mm_struct*mm,uint64_t dst,const void*src,size_t length){
 
 static int copy_name(mm_struct*mm,char out[IFNAMSIZ],uint64_t src){
 	memzero(out,IFNAMSIZ);
-	if(copy_in(mm,out,src,IFNAMSIZ)!=0)RET(EFAULT);
+	if(!src)RET(EFAULT);
+	if(mm){
+		if(mm_copy_str_from_user(mm,out,(uintn_t)src,IFNAMSIZ)!=0)RET(EFAULT);
+	}else{
+		for(size_t i=0;i<IFNAMSIZ-1;i++){
+			out[i]=((const char*)(uintptr_t)src)[i];
+			if(!out[i])break;
+		}
+	}
 	out[IFNAMSIZ-1]=0;
 	if(!out[0])RET(ENODEV);
 	return 0;
@@ -222,11 +230,21 @@ int ipv4_ioctl(struct socket*sock,uint64_t action,uint64_t value,
 		netdev_put(dev);
 		return ifreq_write(mm,value,&request);
 	}
+	if(action==SIOCGIFCOUNT){
+		size_t total=0;
+		if(netdev_snapshot(NULL,0,NULL,&total)!=0)RET(EIO);
+		request.ifr_ifindex=(int)total;
+		return ifreq_write(mm,value,&request);
+	}
 	dev=ifreq_device(&request);
 	if(!dev)return errno?:ENODEV;
 	r=netdev_get_info(dev,&info);
 	if(r!=0)goto out;
 	switch(action){
+		case SIOCSIFNAME:
+			request.ifr_newname[IFNAMSIZ-1]=0;
+			r=netdev_set_name(dev,request.ifr_newname);
+			goto out;
 		case SIOCGIFFLAGS:
 			request.ifr_flags=(short)info.flags;
 			break;
