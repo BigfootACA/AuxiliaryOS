@@ -31,7 +31,9 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	adrp x1, cpus_phys_map
 	add x1, x1, #:lo12:cpus_phys_map
 	bl cpu_get_by_id_nostack
-	cbz x0, cpu_freeze
+	cbnz x0, .Lsecondary_cpu_found_phys
+	b cpu_freeze
+.Lsecondary_cpu_found_phys:
 	bl secondary_setup_stack
 	bl arm_el3_to_el2
 	bl hyp_init
@@ -41,7 +43,9 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	adrp x1, cpus_virt_map
 	add x1, x1, #:lo12:cpus_virt_map
 	bl cpu_get_by_id
-	cbz x0, cpu_freeze
+	cbnz x0, .Lsecondary_cpu_found_virt
+	b cpu_freeze
+.Lsecondary_cpu_found_virt:
 	bl secondary_main
 	b cpu_freeze
 END_ASM_FUNC(secondary_cpu_entry)

@@ -144,7 +144,9 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	adrp x1, cpus_virt_map
 	add x1, x1, #:lo12:cpus_virt_map
 	bl cpu_get_by_id_nostack
-	cbz x0, cpu_freeze
+	cbnz x0, .Lsecondary_mmu_cpu_found
+	b cpu_freeze
+.Lsecondary_mmu_cpu_found:
 
 	// fix sp and lr
 	ldr x1, [x0, #CPU_OFF_STACK_VIRT_START]
@@ -159,7 +161,9 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 
 	// clean old mmu table
 	bl mmu_early_init_post_table
-	cbnz w0, cpu_freeze
+	cbz w0, .Lsecondary_mmu_table_ready
+	b cpu_freeze
+.Lsecondary_mmu_table_ready:
 
 	bl arm_inv_tlb_local_el1
 
