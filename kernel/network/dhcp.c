@@ -51,6 +51,8 @@
 #define DHCP_MAX_ATTEMPTS 3U
 #define DHCP_DEFAULT_LEASE 3600U
 #define DHCP_SCAN_MS 1000U
+#define DHCP_CLIENT_MAX 32U
+#define DHCP_MIN_MESSAGE_SIZE 300U
 
 typedef struct dhcp_udp_header{
 	uint16_t source;
@@ -82,8 +84,17 @@ typedef enum dhcp_state{
 	DHCP_STATE_INIT,
 	DHCP_STATE_SELECTING,
 	DHCP_STATE_REQUESTING,
+	DHCP_STATE_CONFIGURING,
 	DHCP_STATE_BOUND,
 }dhcp_state;
+
+typedef enum dhcp_action_type{
+	DHCP_ACTION_NONE,
+	DHCP_ACTION_DISCOVER,
+	DHCP_ACTION_REQUEST,
+	DHCP_ACTION_CONFIGURE,
+	DHCP_ACTION_EXPIRE,
+}dhcp_action_type;
 
 typedef struct dhcp_client dhcp_client;
 struct dhcp_client{
@@ -102,10 +113,24 @@ struct dhcp_client{
 	bool event;
 };
 
+typedef struct dhcp_action{
+	dhcp_action_type type;
+	net_device*dev;
+	uint32_t xid;
+	uint8_t hardware[ETH_ALEN];
+	uint32_t offered_address;
+	uint32_t netmask;
+	uint32_t router;
+	uint32_t server;
+	uint32_t lease_seconds;
+}dhcp_action;
+
 static spinlock dhcp_lock=spinlock_initiator;
 static wait_queue dhcp_wait=wait_queue_initiator("dhcp");
 static dhcp_client*dhcp_clients;
+static size_t dhcp_client_count;
 static task*dhcp_worker_task;
+static net_device*dhcp_active_device;
 
 static dhcp_client*dhcp_find_locked(net_device*dev){
 	dhcp_client*client;
@@ -134,7 +159,7 @@ static int dhcp_append_option(
 }
 
 static int dhcp_send(
-	dhcp_client*client,uint8_t message_type,uint32_t requested,uint32_t server
+	const dhcp_action*action,uint8_t message_type
 ){
 	static const uint8_t broadcast[ETH_ALEN]={0xff,0xff,0xff,0xff,0xff,0xff};
 	static const uint8_t parameters[]={
@@ -146,24 +171,22 @@ static int dhcp_send(
 	dhcp_udp_header*udp=(dhcp_udp_header*)(packet+sizeof(*ip));
 	dhcp_header*dhcp=(dhcp_header*)(packet+sizeof(*ip)+sizeof(*udp));
 	net_device_info info;
-	size_t options=0,total=sizeof(*ip)+sizeof(*udp)+sizeof(*dhcp);
+	size_t options=0,total;
 	uint8_t type=message_type;
 	uint32_t value;
-	if(unlikely(!client||!client->dev))RET(EINVAL);
-	CHKRET(netdev_get_info(client->dev,&info));
+	if(unlikely(!action||!action->dev))RET(EINVAL);
+	CHKRET(netdev_get_info(action->dev,&info));
 	if(unlikely(info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN))
 		RET(EAFNOSUPPORT);
 	memzero(packet,sizeof(packet));
 	ip->version=IPVERSION;
 	ip->ihl=sizeof(*ip)/4;
-	ip->tot_len=htons((uint16_t)total);
-	ip->id=htons((uint16_t)client->xid);
+	ip->id=htons((uint16_t)action->xid);
 	ip->frag_off=htons(IP_DF);
 	ip->ttl=IPDEFTTL;
 	ip->protocol=IPPROTO_UDP;
 	ip->saddr=0;
 	ip->daddr=htonl(INADDR_BROADCAST);
-	ip->check=internet_checksum(ip,sizeof(*ip));
 	udp->source=htons(DHCP_CLIENT_PORT);
 	udp->destination=htons(DHCP_SERVER_PORT);
 	udp->length=htons((uint16_t)(sizeof(*udp)+sizeof(*dhcp)));
@@ -172,26 +195,29 @@ static int dhcp_send(
 	dhcp->operation=1;
 	dhcp->hardware_type=ARPHRD_ETHER;
 	dhcp->hardware_length=ETH_ALEN;
-	dhcp->xid=htonl(client->xid);
+	dhcp->xid=htonl(action->xid);
 	dhcp->flags=htons(0x8000U);
-	memcpy(dhcp->client_hardware,info.dev_addr,ETH_ALEN);
+	memcpy(dhcp->client_hardware,action->hardware,ETH_ALEN);
 	dhcp->cookie=htonl(DHCP_MAGIC_COOKIE);
 	CHKRET(dhcp_append_option(dhcp,&options,DHCP_OPTION_MESSAGE_TYPE,&type,1));
 	if(message_type==DHCP_REQUEST){
-		value=requested;
+		value=action->offered_address;
 		CHKRET(dhcp_append_option(dhcp,&options,DHCP_OPTION_REQUESTED_IP,
 			&value,sizeof(value)));
-		value=server;
+		value=action->server;
 		CHKRET(dhcp_append_option(dhcp,&options,DHCP_OPTION_SERVER_ID,
 			&value,sizeof(value)));
 	}
 	CHKRET(dhcp_append_option(dhcp,&options,DHCP_OPTION_PARAMETER_LIST,
 		parameters,sizeof(parameters)));
 	dhcp->options[options++]=DHCP_OPTION_END;
-	total=sizeof(*ip)+sizeof(*udp)+offsetof(dhcp_header,options)+options;
+	total=sizeof(*ip)+sizeof(*udp)+MAX(
+		offsetof(dhcp_header,options)+options,(size_t)DHCP_MIN_MESSAGE_SIZE
+	);
 	ip->tot_len=htons((uint16_t)total);
+	ip->check=internet_checksum(ip,sizeof(*ip));
 	udp->length=htons((uint16_t)(total-sizeof(*ip)));
-	return ethernet_xmit(client->dev,broadcast,ETH_P_IP,packet,total);
+	return ethernet_xmit(action->dev,broadcast,ETH_P_IP,packet,total);
 }
 
 static bool dhcp_option_find(
@@ -267,6 +293,7 @@ static int dhcp_packet_receive(
 	const dhcp_header*packet;
 	dhcp_client*client;
 	size_t header_length,total,udp_length,dhcp_length;
+	bool handled=false;
 	(void)protocol;(void)private;
 	if(!dev||!data||length<sizeof(*ip))return ENOPROTOOPT;
 	if(ip->version!=IPVERSION||ip->ihl<5||
@@ -285,13 +312,17 @@ static int dhcp_packet_receive(
 		dhcp_length>sizeof(*packet)||packet->operation!=2||
 		packet->hardware_type!=ARPHRD_ETHER||packet->hardware_length!=ETH_ALEN||
 		ntohl(packet->cookie)!=DHCP_MAGIC_COOKIE)return ENOPROTOOPT;
+	if(internet_checksum(ip,header_length)!=0)return ENOPROTOOPT;
 	spinlock_lock(&dhcp_lock);
 	client=dhcp_find_locked(dev);
 	if(client&&client->xid==ntohl(packet->xid)&&
-		!memcmp(client->hardware,packet->client_hardware,ETH_ALEN))
+		!memcmp(client->hardware,packet->client_hardware,ETH_ALEN)){
 		dhcp_client_packet(client,packet,dhcp_length);
+		handled=true;
+	}
 	spinlock_unlock(&dhcp_lock);
-	return client?0:ENOPROTOOPT;
+	if(handled)wait_queue_wake_all(&dhcp_wait);
+	return handled?0:ENOPROTOOPT;
 }
 
 static net_packet_handler dhcp_packet_handler={
@@ -312,167 +343,228 @@ static uint32_t dhcp_classful_mask(uint32_t address){
 	return htonl(0xffffff00U);
 }
 
-static void dhcp_configure(dhcp_client*client){
+static bool dhcp_action_copy_locked(
+	dhcp_client*client,dhcp_action_type type,dhcp_action*action
+){
+	memzero(action,sizeof(*action));
+	if(!(action->dev=netdev_get(client->dev)))return false;
+	dhcp_active_device=client->dev;
+	action->type=type;
+	action->xid=client->xid;
+	memcpy(action->hardware,client->hardware,ETH_ALEN);
+	action->offered_address=client->offered_address;
+	action->netmask=client->netmask;
+	action->router=client->router;
+	action->server=client->server;
+	action->lease_seconds=client->lease_seconds;
+	return true;
+}
+
+static bool dhcp_next_action(uint64_t now,dhcp_action*action){
+	dhcp_client*client;
+	bool ready=false;
+	spinlock_lock(&dhcp_lock);
+	if(dhcp_active_device){spinlock_unlock(&dhcp_lock);return false;}
+	for(client=dhcp_clients;client&&!ready;client=client->next){
+		dhcp_action_type type=DHCP_ACTION_NONE;
+		if(client->state==DHCP_STATE_BOUND){
+			if(client->deadline&&now>=client->deadline){
+				client->state=DHCP_STATE_INIT;
+				client->event=false;
+				type=DHCP_ACTION_EXPIRE;
+			}
+		}else if(client->state==DHCP_STATE_INIT){
+			client->xid=dhcp_new_xid(client->dev,client->hardware);
+			client->attempts=1;
+			client->deadline=now+DHCP_RETRY_MS;
+			client->state=DHCP_STATE_SELECTING;
+			type=DHCP_ACTION_DISCOVER;
+		}else if(client->state==DHCP_STATE_SELECTING){
+			if(client->event){
+				client->event=false;
+				client->attempts=1;
+				client->deadline=now+DHCP_RETRY_MS;
+				client->state=DHCP_STATE_REQUESTING;
+				type=DHCP_ACTION_REQUEST;
+			}else if(now>=client->deadline){
+				if(client->attempts<DHCP_MAX_ATTEMPTS){
+					client->attempts++;
+					client->deadline=now+DHCP_RETRY_MS;
+					type=DHCP_ACTION_DISCOVER;
+				}else client->state=DHCP_STATE_INIT;
+			}
+		}else if(client->state==DHCP_STATE_REQUESTING){
+			if(client->event){
+				client->event=false;
+				if(!client->netmask)
+					client->netmask=dhcp_classful_mask(client->offered_address);
+				client->state=DHCP_STATE_CONFIGURING;
+				type=DHCP_ACTION_CONFIGURE;
+			}else if(now>=client->deadline){
+				if(client->attempts<DHCP_MAX_ATTEMPTS){
+					client->attempts++;
+					client->deadline=now+DHCP_RETRY_MS;
+					type=DHCP_ACTION_REQUEST;
+				}else client->state=DHCP_STATE_INIT;
+			}
+		}
+		if(type!=DHCP_ACTION_NONE)
+			ready=dhcp_action_copy_locked(client,type,action);
+	}
+	spinlock_unlock(&dhcp_lock);
+	return ready;
+}
+
+static int dhcp_configure(const dhcp_action*action,ipv4_address_info*address){
 	ipv4_route_info route;
-	uint32_t mask=client->netmask?:dhcp_classful_mask(client->offered_address);
-	uint32_t broadcast=htonl(ntohl(client->offered_address)|~ntohl(mask));
-	client->netmask=mask;
-	if(ipv4_address_set(client->dev,client->offered_address,mask,broadcast)!=0)return;
+	uint32_t broadcast=htonl(
+		ntohl(action->offered_address)|~ntohl(action->netmask)
+	);
+	int r=ipv4_address_set(
+		action->dev,action->offered_address,action->netmask,broadcast
+	);
+	if(r)return r;
 	memzero(&route,sizeof(route));
-	route.ifindex=client->dev->ifindex;
-	route.destination=htonl(ntohl(client->offered_address)&ntohl(mask));
-	route.netmask=mask;
-	route.source=client->offered_address;
+	route.ifindex=action->dev->ifindex;
+	route.destination=htonl(
+		ntohl(action->offered_address)&ntohl(action->netmask)
+	);
+	route.netmask=action->netmask;
+	route.source=action->offered_address;
 	route.flags=RTF_UP;
 	(void)ipv4_route_add(&route);
-	if(client->router){
+	if(action->router){
 		memzero(&route,sizeof(route));
-		route.ifindex=client->dev->ifindex;
-		route.gateway=client->router;
-		route.source=client->offered_address;
-		route.netmask=0;
+		route.ifindex=action->dev->ifindex;
+		route.gateway=action->router;
+		route.source=action->offered_address;
 		route.flags=RTF_UP|RTF_GATEWAY;
 		(void)ipv4_route_add(&route);
 	}
+	return ipv4_address_get(action->dev,address);
 }
 
-static void dhcp_client_step(dhcp_client*client,uint64_t now){
+static void dhcp_expire(const dhcp_action*action){
+	ipv4_route_info route={
+		.ifindex=action->dev->ifindex,
+		.destination=htonl(
+			ntohl(action->offered_address)&ntohl(action->netmask)
+		),
+		.netmask=action->netmask,.source=action->offered_address,
+		.flags=RTF_UP,
+	};
+	(void)ipv4_route_delete(&route);
+	if(action->router){
+		memzero(&route,sizeof(route));
+		route.ifindex=action->dev->ifindex;
+		route.gateway=action->router;
+		route.source=action->offered_address;
+		route.flags=RTF_UP|RTF_GATEWAY;
+		(void)ipv4_route_delete(&route);
+	}
+	(void)ipv4_address_delete(action->dev,action->offered_address);
+}
+
+static void dhcp_execute_action(dhcp_action*action){
 	ipv4_address_info address;
-	if(client->state==DHCP_STATE_BOUND){
-		if(client->deadline&&now>=client->deadline){
-			ipv4_route_info route={
-				.ifindex=client->dev->ifindex,
-				.destination=htonl(ntohl(client->offered_address)&ntohl(client->netmask)),
-				.netmask=client->netmask,.source=client->offered_address,
-				.flags=RTF_UP,
-			};
-			(void)ipv4_route_delete(&route);
-			if(client->router){
-				memzero(&route,sizeof(route));
-				route.ifindex=client->dev->ifindex;
-				route.gateway=client->router;
-				route.source=client->offered_address;
-				route.flags=RTF_UP|RTF_GATEWAY;
-				(void)ipv4_route_delete(&route);
-			}
-			(void)ipv4_address_delete(client->dev,client->offered_address);
-			client->state=DHCP_STATE_INIT;
-			client->event=false;
+	int r=0;
+	if(action->type==DHCP_ACTION_DISCOVER)
+		r=dhcp_send(action,DHCP_DISCOVER);
+	else if(action->type==DHCP_ACTION_REQUEST)
+		r=dhcp_send(action,DHCP_REQUEST);
+	else if(action->type==DHCP_ACTION_CONFIGURE){
+		r=dhcp_configure(action,&address);
+		spinlock_lock(&dhcp_lock);
+		dhcp_client*client=dhcp_find_locked(action->dev);
+		if(client&&client->xid==action->xid&&
+			client->state==DHCP_STATE_CONFIGURING){
+			client->state=r?DHCP_STATE_INIT:DHCP_STATE_BOUND;
+			if(!r)client->deadline=timer_read_milliseconds()+
+				(uint64_t)action->lease_seconds*1000ULL;
 		}
-		return;
-	}
-	if(client->state==DHCP_STATE_INIT){
-		client->xid=dhcp_new_xid(client->dev,client->hardware);
-		client->attempts=1;
-		client->deadline=now+DHCP_RETRY_MS;
-		client->state=DHCP_STATE_SELECTING;
-		(void)dhcp_send(client,DHCP_DISCOVER,0,0);
-		return;
-	}
-	if(client->state==DHCP_STATE_SELECTING){
-		if(client->event){
-			client->event=false;
-			client->attempts=1;
-			client->deadline=now+DHCP_RETRY_MS;
-			client->state=DHCP_STATE_REQUESTING;
-			(void)dhcp_send(client,DHCP_REQUEST,
-				client->offered_address,client->server);
-		}else if(now>=client->deadline){
-			if(client->attempts++<DHCP_MAX_ATTEMPTS){
-				client->deadline=now+DHCP_RETRY_MS;
-				(void)dhcp_send(client,DHCP_DISCOVER,0,0);
-			}else client->state=DHCP_STATE_INIT;
-		}
-		return;
-	}
-	if(client->state==DHCP_STATE_REQUESTING){
-		if(client->event){
-			client->event=false;
-			dhcp_configure(client);
-			if(ipv4_address_get(client->dev,&address)==0){
-				client->state=DHCP_STATE_BOUND;
-				client->deadline=now+(uint64_t)client->lease_seconds*1000ULL;
-				log_info("%s: DHCP lease %u.%u.%u.%u/%u",
-					address.name,(unsigned)(ntohl(address.address)>>24),
-					(unsigned)((ntohl(address.address)>>16)&0xff),
-					(unsigned)((ntohl(address.address)>>8)&0xff),
-					(unsigned)(ntohl(address.address)&0xff),address.prefix_length);
-			}
-		}else if(now>=client->deadline){
-			if(client->attempts++<DHCP_MAX_ATTEMPTS){
-				client->deadline=now+DHCP_RETRY_MS;
-				(void)dhcp_send(client,DHCP_REQUEST,
-					client->offered_address,client->server);
-			}else client->state=DHCP_STATE_INIT;
-		}
-	}
+		spinlock_unlock(&dhcp_lock);
+		if(!r)log_info("%s: DHCP lease %u.%u.%u.%u/%u",
+			address.name,(unsigned)(ntohl(address.address)>>24),
+			(unsigned)((ntohl(address.address)>>16)&0xff),
+			(unsigned)((ntohl(address.address)>>8)&0xff),
+			(unsigned)(ntohl(address.address)&0xff),address.prefix_length);
+	}else if(action->type==DHCP_ACTION_EXPIRE)dhcp_expire(action);
+	(void)r;
+	spinlock_lock(&dhcp_lock);
+	if(dhcp_active_device==action->dev)dhcp_active_device=NULL;
+	spinlock_unlock(&dhcp_lock);
+	wait_queue_wake_all(&dhcp_wait);
+	netdev_put(action->dev);
+	action->dev=NULL;
 }
 
 static void dhcp_scan(void){
 	net_device_info*devices=NULL;
+	uint32_t*addresses=NULL;
 	size_t total=0,written=0;
 	dhcp_client*removed=NULL;
 	if(netdev_snapshot(NULL,0,NULL,&total)!=0)return;
 	if(total&&!(devices=calloc(total,sizeof(*devices))))return;
 	if(netdev_snapshot(devices,total,&written,NULL)!=0){free(devices);return;}
+	if(written&&!(addresses=calloc(written,sizeof(*addresses)))){
+		free(devices);return;
+	}
 	for(size_t i=0;i<written;i++){
-		net_device*dev;
+		net_device*dev=NULL;
+		dhcp_client*allocated=NULL;
 		ipv4_address_info address;
 		if(devices[i].type!=ARPHRD_ETHER||!(devices[i].flags&NETDEV_F_UP))continue;
-		if(!(dev=netdev_get_by_index(devices[i].ifindex))){continue;}
-		if(ipv4_address_get(dev,&address)==0){netdev_put(dev);continue;}
+		if(!(dev=netdev_get_by_index(devices[i].ifindex)))continue;
+		if(ipv4_address_get(dev,&address)==0){
+			addresses[i]=address.address;
+			netdev_put(dev);
+			continue;
+		}
+		if(!(allocated=zalloc(sizeof(*allocated)))){netdev_put(dev);continue;}
+		allocated->dev=dev;
+		memcpy(allocated->hardware,devices[i].dev_addr,ETH_ALEN);
+		allocated->state=DHCP_STATE_INIT;
 		spinlock_lock(&dhcp_lock);
-		if(!dhcp_find_locked(dev)){
-			dhcp_client*client=zalloc(sizeof(*client));
-			if(client){
-				net_device_info info;
-				if(netdev_get_info(dev,&info)==0){
-					client->dev=dev;
-					memcpy(client->hardware,info.dev_addr,ETH_ALEN);
-					client->state=DHCP_STATE_INIT;
-					client->next=dhcp_clients;
-					dhcp_clients=client;
-					dev=NULL;
-				}
-				if(client&&client->dev==NULL)free(client);
-			}
+		if(dhcp_client_count<DHCP_CLIENT_MAX&&!dhcp_find_locked(dev)){
+			allocated->next=dhcp_clients;
+			dhcp_clients=allocated;
+			dhcp_client_count++;
+			allocated=NULL;
 		}
 		spinlock_unlock(&dhcp_lock);
-		if(dev)netdev_put(dev);
+		dhcp_client_free(allocated);
 	}
 	spinlock_lock(&dhcp_lock);
 	for(dhcp_client**at=&dhcp_clients;*at;){
-		bool present=false;
+		bool keep=false;
 		for(size_t i=0;i<written;i++)if(
 			devices[i].ifindex==(*at)->dev->ifindex&&
 			devices[i].type==ARPHRD_ETHER&&
 			(devices[i].flags&NETDEV_F_UP)){
-			present=true;break;
+			if(addresses[i])keep=(*at)->state==DHCP_STATE_BOUND&&
+				addresses[i]==(*at)->offered_address;
+			else keep=(*at)->state!=DHCP_STATE_BOUND;
+			break;
 		}
-		if(present){
-			ipv4_address_info address;
-			if((*at)->state!=DHCP_STATE_BOUND||
-				ipv4_address_get((*at)->dev,&address)!=0||
-				address.address!=(*at)->offered_address)present=false;
-		}
-		if(present){at=&(*at)->next;continue;}
+		if(keep){at=&(*at)->next;continue;}
 		dhcp_client*client=*at;
 		*at=client->next,client->next=removed;
 		removed=client;
+		dhcp_client_count--;
 	}
 	spinlock_unlock(&dhcp_lock);
 	while(removed){dhcp_client*client=removed;removed=removed->next;dhcp_client_free(client);}
+	free(addresses);
 	free(devices);
 }
 
 static int dhcp_worker(void*arg){
+	dhcp_action action;
 	(void)arg;
 	for(;;){
 		dhcp_scan();
-		spinlock_lock(&dhcp_lock);
-		for(dhcp_client*client=dhcp_clients;client;client=client->next)
-			dhcp_client_step(client,timer_read_milliseconds());
-		spinlock_unlock(&dhcp_lock);
+		while(dhcp_next_action(timer_read_milliseconds(),&action))
+			dhcp_execute_action(&action);
 		(void)wait_queue_wait_timeout(&dhcp_wait,DHCP_SCAN_MS);
 	}
 	return 0;
@@ -480,6 +572,7 @@ static int dhcp_worker(void*arg){
 
 void ipv4_dhcp_device_cleanup(net_device*dev){
 	dhcp_client**at,*removed=NULL;
+	bool active;
 	if(!dev)return;
 	spinlock_lock(&dhcp_lock);
 	for(at=&dhcp_clients;*at;){
@@ -488,8 +581,15 @@ void ipv4_dhcp_device_cleanup(net_device*dev){
 		*at=client->next;
 		client->next=removed;
 		removed=client;
+		dhcp_client_count--;
 	}
 	spinlock_unlock(&dhcp_lock);
+	do{
+		spinlock_lock(&dhcp_lock);
+		active=dhcp_active_device==dev;
+		spinlock_unlock(&dhcp_lock);
+		if(active)task_yield();
+	}while(active);
 	while(removed){dhcp_client*client=removed;removed=removed->next;dhcp_client_free(client);}
 }
 
