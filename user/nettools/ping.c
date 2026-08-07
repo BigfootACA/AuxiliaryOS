@@ -53,6 +53,53 @@ static void sleep_ns(uint64_t ns){
 	(void)nanosleep(&request,NULL);
 }
 
+typedef struct ping_probe{
+	uint64_t sent_at;
+	uint16_t sequence;
+	bool active;
+}ping_probe;
+
+#define PING_MAX_PENDING 64
+
+static ping_probe *ping_probe_free(ping_probe probes[PING_MAX_PENDING]){
+	for(size_t i=0;i<PING_MAX_PENDING;i++)if(!probes[i].active)return &probes[i];
+	return NULL;
+}
+
+static ping_probe *ping_probe_find(
+	ping_probe probes[PING_MAX_PENDING],uint16_t sequence
+){
+	for(size_t i=0;i<PING_MAX_PENDING;i++)
+		if(probes[i].active&&probes[i].sequence==sequence)return &probes[i];
+	return NULL;
+}
+
+static bool ping_reply_valid(
+	const uint8_t *packet,size_t length,uint32_t destination,
+	uint16_t identifier,struct iphdr **ip_out,struct icmphdr **icmp_out,
+	size_t *icmp_length_out
+){
+	struct iphdr *ip;
+	struct icmphdr *icmp;
+	size_t header_length,total,icmp_length;
+	if(length<sizeof(*ip))return false;
+	ip=(struct iphdr*)packet;
+	if(ip->version!=IPVERSION||ip->ihl<5)return false;
+	header_length=(size_t)ip->ihl*4;
+	if(header_length>length||header_length>UINT16_MAX)return false;
+	total=ntohs(ip->tot_len);
+	if(total<header_length+sizeof(*icmp)||total>length||
+	   ip->protocol!=IPPROTO_ICMP||ip->saddr!=destination||
+	   ping_checksum(ip,header_length)!=0)return false;
+	icmp=(struct icmphdr*)(packet+header_length);
+	icmp_length=total-header_length;
+	if(icmp->type!=ICMP_ECHOREPLY||icmp->code!=0||
+	   ntohs(icmp->un.echo.id)!=identifier||
+	   ping_checksum(icmp,icmp_length)!=0)return false;
+	*ip_out=ip,*icmp_out=icmp,*icmp_length_out=icmp_length;
+	return true;
+}
+
 int ping_main(int argc,char **argv){
 	static const struct option options[]={
 		{"ipv4",no_argument,NULL,'4'},{"count",required_argument,NULL,'c'},
@@ -79,7 +126,10 @@ int ping_main(int argc,char **argv){
 		case 'I':interface=optarg;break;
 		case 'n':numeric=true;break;
 		case 'q':quiet=true;break;
-		case 's':if(!net_parse_u32(optarg,&size,10)||size<sizeof(struct icmphdr)){net_error("invalid packet size");return 2;}break;
+		case 's':if(!net_parse_u32(optarg,&size,10)||
+			size>UINT16_MAX-sizeof(struct iphdr)-sizeof(struct icmphdr)){
+			net_error("invalid payload size");return 2;
+		}break;
 		case 't':if(!net_parse_u32(optarg,&ttl,10)||ttl<1||ttl>255){net_error("invalid ttl");return 2;}break;
 		case 'W':timeout=parse_duration_ns(optarg,&ok);if(!ok||!timeout){net_error("invalid timeout");return 2;}break;
 		case 'h':ping_help();return 0;
@@ -98,44 +148,89 @@ int ping_main(int argc,char **argv){
 	receive_buffer=malloc(65536);
 	if(!receive_buffer){net_perror("malloc");close(fd);return 1;}
 	if(interface&&setsockopt(fd,SOL_SOCKET,SO_BINDTODEVICE,interface,(socklen_t)(strlen(interface)+1))<0){net_perror(interface);free(receive_buffer);close(fd);return 1;}
-	for(uint32_t sequence=0;!count||sequence<count;sequence++){
-		size_t packet_length=size;
+	if(setsockopt(fd,SOL_IP,IP_TTL,&ttl,sizeof(ttl))<0){
+		net_perror("IP_TTL");free(receive_buffer);close(fd);return 1;
+	}
+	{
+		ping_probe probes[PING_MAX_PENDING]={0};
+		struct sockaddr_in target={
+			.sin_family=AF_INET,.sin_addr={.s_addr=destination},
+		};
+		size_t packet_length=sizeof(struct icmphdr)+(size_t)size;
 		uint8_t *packet=calloc(1,packet_length);
-		struct icmphdr *icmp;
-		struct sockaddr_in target={.sin_family=AF_INET,.sin_addr={.s_addr=destination}};
-		uint64_t start,deadline;
-		bool got=false;
-		if(!packet){net_perror("calloc");status=1;break;}
-		icmp=(struct icmphdr*)packet;
-		icmp->type=ICMP_ECHO;icmp->code=0;icmp->un.echo.id=htons(identifier);icmp->un.echo.sequence=htons((uint16_t)sequence);
-		for(size_t i=sizeof(*icmp);i<packet_length;i++)packet[i]=(uint8_t)(i+sequence);
-		icmp->checksum=ping_checksum(packet,packet_length);
-		start=now_ns();
-		if(sendto(fd,packet,packet_length,0,(struct sockaddr*)&target,sizeof(target))<0){net_perror("sendto");free(packet);status=1;break;}
-		sent++;
-		deadline=start+timeout;
-		for(;;){
-			struct sockaddr_in source={0};socklen_t source_length=sizeof(source);
-			ssize_t length=recvfrom(fd,receive_buffer,65536,0,(struct sockaddr*)&source,&source_length);
+		uint64_t next_send=now_ns();
+		uint32_t sequence=0,pending=0;
+		if(!packet){net_perror("calloc");status=1;goto done;}
+		while(!count||sequence<count||pending){
 			uint64_t current=now_ns();
-			if(length>=((ssize_t)sizeof(struct iphdr)+sizeof(struct icmphdr))){
-				struct iphdr *ip=(struct iphdr*)receive_buffer;
-				struct icmphdr *reply=(struct icmphdr*)(receive_buffer+(size_t)ip->ihl*4);
-				if(ip->version==4&&reply->type==ICMP_ECHOREPLY&&ntohs(reply->un.echo.id)==identifier&&ntohs(reply->un.echo.sequence)==(uint16_t)sequence){
-					double elapsed=(double)(current-start)/1000000.0;
-					if(!quiet)printf("%zd bytes from %s: icmp_seq=%u ttl=%u time=%.3f ms\n",length,net_ipv4(source.sin_addr.s_addr,address_text,sizeof(address_text)),sequence,ip->ttl,elapsed);
-					received++;got=true;break;
+			ping_probe *probe=ping_probe_free(probes);
+			if((!count||sequence<count)&&probe&&current>=next_send){
+				struct icmphdr *icmp=(struct icmphdr*)packet;
+				memzero(packet,packet_length);
+				icmp->type=ICMP_ECHO;
+				icmp->un.echo.id=htons(identifier);
+				icmp->un.echo.sequence=htons((uint16_t)sequence);
+				for(size_t i=sizeof(*icmp);i<packet_length;i++)
+					packet[i]=(uint8_t)(i+sequence);
+				icmp->checksum=ping_checksum(packet,packet_length);
+				if(sendto(fd,packet,packet_length,MSG_DONTWAIT,
+					(const struct sockaddr*)&target,sizeof(target))<0){
+					if(errno!=EAGAIN&&errno!=EINTR){
+						net_perror("sendto");status=1;break;
+					}
+					next_send=current+1000000ULL;
+				}else{
+					probe->active=true;
+					probe->sequence=(uint16_t)sequence;
+					probe->sent_at=current;
+					pending++,sent++,sequence++;
+					next_send=current+interval;
 				}
 			}
-			if(length<0&&errno!=EAGAIN&&errno!=EINTR)break;
-			if(current>=deadline)break;
+			for(;;){
+				struct sockaddr_in source={0};
+				socklen_t source_length=sizeof(source);
+				struct iphdr *ip;
+				struct icmphdr *reply;
+				size_t icmp_length;
+				ssize_t length=recvfrom(
+					fd,receive_buffer,65536,MSG_DONTWAIT,
+					(struct sockaddr*)&source,&source_length
+				);
+				if(length<0){
+					if(errno!=EAGAIN&&errno!=EINTR){
+						net_perror("recvfrom");status=1;
+					}
+					break;
+				}
+				current=now_ns();
+				if(!ping_reply_valid(
+					receive_buffer,(size_t)length,destination,identifier,
+					&ip,&reply,&icmp_length
+				))continue;
+				probe=ping_probe_find(probes,ntohs(reply->un.echo.sequence));
+				if(!probe)continue;
+				if(!quiet){
+					double elapsed=(double)(current-probe->sent_at)/1000000.0;
+					printf("%zu bytes from %s: icmp_seq=%u ttl=%u time=%.3f ms\n",
+						icmp_length,net_ipv4(source.sin_addr.s_addr,address_text,
+						sizeof(address_text)),probe->sequence,ip->ttl,elapsed);
+				}
+				probe->active=false,pending--,received++;
+			}
+			current=now_ns();
+			for(size_t i=0;i<PING_MAX_PENDING;i++){
+				if(!probes[i].active||current-probes[i].sent_at<timeout)continue;
+				if(!quiet)printf("Request timeout for icmp_seq %u\n",probes[i].sequence);
+				probes[i].active=false,pending--;
+			}
+			if(status)break;
+			if(count&&sequence>=count&&!pending)break;
 			sleep_ns(1000000ULL);
 		}
-		if(!got&&!quiet)printf("Request timeout for icmp_seq %u\n",sequence);
 		free(packet);
-		if(count&&sequence+1>=count)break;
-		if(interval>0)sleep_ns(interval);
 	}
+	done:
 	if(!quiet)printf("--- %s ping statistics ---\n",address_text);
 	printf("%u packets transmitted, %u packets received, %u%% packet loss\n",sent,received,sent?(unsigned)((sent-received)*100/sent):100);
 	free(receive_buffer);
