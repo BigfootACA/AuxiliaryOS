@@ -52,6 +52,7 @@ enum file_type{
 	FILE_SYMLINK,
 	FILE_CHAR,
 	FILE_BLOCK,
+	FILE_SOCKET,
 };
 #define HAVE_file_type
 
