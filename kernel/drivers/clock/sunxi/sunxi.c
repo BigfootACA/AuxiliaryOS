@@ -190,7 +190,8 @@ static int clk_sunxi_probe(device*dev){
 	unsigned i;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	if(unlikely(!(data=dev->data)))RET(EINVAL);
-	if(unlikely(!device_get_fdt(dev)||!dev->res||dev->res->length<0x100))RET(ENODEV);
+	if(unlikely(!of_node_get_fdt(&dev->of)||!dev->res||dev->res->length<0x100))
+		RET(ENODEV);
 	data->base=dev->res->base;
 	spinlock_init(&data->lock);
 	data->rtc=dev->of.match&&dev->of.match->compatible&&
