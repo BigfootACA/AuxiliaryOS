@@ -14,5 +14,6 @@ extern void pci_publish_device(pci_dev*dev);
 extern void pci_unpublish_device(pci_dev*dev);
 extern void pci_bind_device(pci_dev*dev);
 extern void pci_bind_all(pci_driver*driver);
+extern int brcmstb_pcie_selftest(void);
 extern void pci_run_selftest(void);
 #endif

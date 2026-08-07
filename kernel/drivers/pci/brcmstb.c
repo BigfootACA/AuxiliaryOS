@@ -12,6 +12,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<libfdt.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
@@ -483,6 +484,40 @@ static int brcmstb_probe(device*dev){
 	dev_info(dev,"BCM2711 PCIe rev %x link up, gen %u x%u, domain %u",
 		revision,status&0xf,(status>>4)&0x3f,pcie->host.domain.number);
 	return 0;
+}
+
+int brcmstb_pcie_selftest(void){
+	struct brcmstb_pcie pcie={0};
+	void*address=NULL;
+	int failed=0;
+	pcie.mmio_size=0x9310;
+	pcie.host.bus_start=0,pcie.host.bus_end=1;
+	if(!(pcie.base=zalloc(pcie.mmio_size)))RET(ENOMEM);
+	if(encode_inbound_size(1ULL<<12)!=0x1c||
+	   encode_inbound_size(1ULL<<15)!=0x1f||
+	   encode_inbound_size(1ULL<<16)!=1||
+	   encode_inbound_size(1ULL<<32)!=17||
+	   encode_inbound_size(3ULL<<30)!=0)failed++;
+	if(config_address(&pcie,0,0,4092,4,&address)!=0||
+	   address!=pcie.base+4092||
+	   config_address(&pcie,0,1,0,4,&address)!=ENODEV||
+	   config_address(&pcie,0,0,3,2,&address)!=EINVAL||
+	   config_address(&pcie,2,0,0,4,&address)!=EINVAL||
+	   config_address(&pcie,1,0x10,4,4,&address)!=ENODEV)failed++;
+	mmio_write32(pcie.base+PCIE_MISC_PCIE_STATUS,
+		PCIE_STATUS_PHYLINKUP|PCIE_STATUS_DL_ACTIVE);
+	if(config_address(&pcie,1,0x10,4,4,&address)!=0||
+	   address!=pcie.base+PCIE_EXT_CFG_DATA+4||
+	   mmio_read32(pcie.base+PCIE_EXT_CFG_INDEX)!=
+		((1U<<20)|(0x10U<<12)))failed++;
+	pcie.dma_size=3ULL<<30;
+	if(program_inbound_window(&pcie)!=0||
+	   (mmio_read32(pcie.base+PCIE_MISC_RC_BAR1_CONFIG_LO+8)&
+		PCIE_RC_BAR_SIZE_MASK)!=17||
+	   (mmio_read32(pcie.base+PCIE_MISC_MISC_CTRL)&
+		PCIE_MISC_CTRL_SCB0_SIZE)!=(17U<<27))failed++;
+	free(pcie.base);
+	return failed?EIO:0;
 }
 
 static of_match brcmstb_pcie_of_match[]={

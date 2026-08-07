@@ -197,6 +197,10 @@ int pci_selftest(void){
 		failed++;
 	}
 	test_procfs(&failed);
+	if(brcmstb_pcie_selftest()!=0){
+		log_error("FAIL: BCM2711 PCIe controller logic");
+		failed++;
+	}
 	if(failed)log_error("PCI self-test: %d failures",failed);
 	else log_info("PCI self-test: all checks passed");
 	return failed?EIO:0;
