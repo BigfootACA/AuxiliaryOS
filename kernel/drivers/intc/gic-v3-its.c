@@ -276,14 +276,39 @@ static void its_eoi(irq_data*data,uint64_t token){
 	parent->chip->eoi(&p,token);
 }
 
+static int its_set_enabled(irq_data*data,bool enabled){
+	gic_its*its=data->chip_data;
+	its_device*dev;
+	its_cmd inv={0};
+	uintn_t flags;
+	int r;
+	flags=spinlock_lock_irqsave(&its->device_lock);
+	if(!(dev=its_find_device_by_lpi(its,(uint32_t)data->hwirq))){
+		spinlock_unlock_irqrestore(&its->device_lock,flags);
+		return ENOENT;
+	}
+	if((r=gic_v3_lpi_set_enabled(
+		its->gic,(uint32_t)data->hwirq,enabled))==0){
+		cmd_opcode(&inv,GITS_CMD_INV),cmd_devid(&inv,dev->devid);
+		cmd_event(&inv,dev->event);
+		r=its_send_sync(its,&inv,dev->collection);
+	}
+	spinlock_unlock_irqrestore(&its->device_lock,flags);
+	return r;
+}
+
 static void its_enable(irq_data*data){
 	gic_its*its=data->chip_data;
-	(void)gic_v3_lpi_set_enabled(its->gic,(uint32_t)data->hwirq,true);
+	int r=its_set_enabled(data,true);
+	if(r)dev_warn(its->dev,"cannot enable LPI %"FMT_U64": %s",
+		data->hwirq,strerror(r));
 }
 
 static void its_disable(irq_data*data){
 	gic_its*its=data->chip_data;
-	(void)gic_v3_lpi_set_enabled(its->gic,(uint32_t)data->hwirq,false);
+	int r=its_set_enabled(data,false);
+	if(r&&r!=ENOENT)dev_warn(its->dev,"cannot disable LPI %"FMT_U64": %s",
+		data->hwirq,strerror(r));
 }
 
 static int its_set_type(irq_data*data,irq_type type){
@@ -359,6 +384,7 @@ static int its_msi_alloc(void*data,uint32_t devid,unsigned*irq,
 	   (its->device_bits<32&&devid>=BIT(its->device_bits))))return EINVAL;
 	if((r=its_lpi_alloc(its,&lpi))!=0)return r;
 	if(!(dev=zalloc(sizeof(*dev)))){r=ENOMEM;goto fail_lpi;}
+	/* A single-vector MSI uses EventID 0, which is valid for MAPD size 0. */
 	dev->devid=devid,dev->event=0,dev->lpi=lpi;
 	dev->collection=cpu_get_current()?(unsigned)cpu_get_current()->index:0;
 	if((r=its_map_collection(its,dev->collection))!=0)goto fail_dev;

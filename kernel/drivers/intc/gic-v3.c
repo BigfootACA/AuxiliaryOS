@@ -22,6 +22,7 @@
 #include<kernel/log.h>
 #include<kernel/mmio.h>
 #include<kernel/kernel.h>
+#include<kernel/memory.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/context.h>
@@ -329,7 +330,7 @@ static int gic_v3_lpi_init_cpu(gic_v3*gic){
 	prop=gic->lpi_props_dma|GICR_BASER_SHAREABLE|GICR_BASER_CACHEABLE|
 		((gic->lpi_id_bits-1)&0x1fU);
 	pend=gic->lpi_pending_dma[index]|GICR_BASER_SHAREABLE|
-		GICR_BASER_CACHEABLE|GICR_PENDBASER_PTZ;
+		GICR_BASER_CACHEABLE;
 	mmio_write64((uint8_t*)rdist+GICR_PROPBASER,prop);
 	mmio_write64((uint8_t*)rdist+GICR_PENDBASER,pend);
 	mem_barrier();
@@ -413,14 +414,17 @@ int gic_v3_collection_target(
 int gic_v3_lpi_set_enabled(gic_v3*gic,uint32_t intid,bool enabled){
 	uintn_t flags;
 	uint8_t value;
+	unsigned offset;
 	if(unlikely(!gic||!gic->lpi_ready||intid<IRQ_LPI_BASE||
 	   intid>=BIT(gic->lpi_id_bits)))return EINVAL;
+	/* The property table starts at the architected LPI base (8192). */
+	offset=intid-IRQ_LPI_BASE;
 	flags=spinlock_lock_irqsave(&gic->lpi_lock);
-	value=gic->lpi_props[intid];
+	value=gic->lpi_props[offset];
 	if(enabled)value|=GIC_LPI_ENABLED;else value&=~GIC_LPI_ENABLED;
-	gic->lpi_props[intid]=value;
+	gic->lpi_props[offset]=value;
 	dma_sync_single_for_device(
-		gic->dev,gic->lpi_props_dma+intid,1,DMA_TO_DEVICE
+		gic->dev,gic->lpi_props_dma+offset,1,DMA_TO_DEVICE
 	);
 	spinlock_unlock_irqrestore(&gic->lpi_lock,flags);
 	return 0;
@@ -435,15 +439,26 @@ int gic_v3_lpi_prepare(gic_v3*gic){
 	if(!(gic->lpi_pending=zalloc(count*sizeof(*gic->lpi_pending)))||
 	   !(gic->lpi_pending_dma=zalloc(count*sizeof(*gic->lpi_pending_dma))))
 		goto nomem;
-	if(!(gic->lpi_props=dma_alloc_coherent(
-		gic->dev,prop_size,&gic->lpi_props_dma)))goto nomem;
+	/* Both redistributor tables require a 64 KiB aligned physical base. */
+	if(!(gic->lpi_props=mm_mem_alloc_align(
+		GIC_LPI_TABLE_ALIGN,prop_size)))goto nomem;
+	gic->lpi_props_dma=mm_virt_to_phys((uintn_t)gic->lpi_props);
+	if(gic->lpi_props_dma==UINTN_MAX)goto nomem;
 	memset(gic->lpi_props,GIC_PRIORITY|GIC_LPI_GROUP1,prop_size);
 	dma_sync_single_for_device(
 		gic->dev,gic->lpi_props_dma,prop_size,DMA_TO_DEVICE
 	);
 	for(unsigned i=0;i<count;i++)if(cpus_virt_map[i]){
-		if(!(gic->lpi_pending[i]=dma_alloc_coherent(
-			gic->dev,pend_size,&gic->lpi_pending_dma[i])))goto nomem;
+		if(!(gic->lpi_pending[i]=mm_mem_alloc_align(
+			GIC_LPI_TABLE_ALIGN,pend_size)))goto nomem;
+		gic->lpi_pending_dma[i]=mm_virt_to_phys(
+			(uintn_t)gic->lpi_pending[i]
+		);
+		if(gic->lpi_pending_dma[i]==UINTN_MAX)goto nomem;
+		memzero(gic->lpi_pending[i],pend_size);
+		dma_sync_single_for_device(
+			gic->dev,gic->lpi_pending_dma[i],pend_size,DMA_TO_DEVICE
+		);
 	}
 	gic->lpi_ready=true;
 	return gic_v3_lpi_init_cpu(gic);
