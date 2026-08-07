@@ -197,6 +197,10 @@ int pci_selftest(void){
 		failed++;
 	}
 	test_procfs(&failed);
+	if(pci_generic_host_selftest()!=0){
+		log_error("FAIL: generic PCI CAM/ECAM address mapping");
+		failed++;
+	}
 	if(brcmstb_pcie_selftest()!=0){
 		log_error("FAIL: BCM2711 PCIe controller logic");
 		failed++;

@@ -111,7 +111,7 @@ int pci_find_capability(pci_dev*dev,uint8_t capability){
 int pci_find_ext_capability(pci_dev*dev,uint16_t capability){
 	uint32_t header;
 	unsigned pos=0x100,ttl=256;
-	if(unlikely(!dev))return 0;
+	if(unlikely(!dev||dev->cfg_size<PCI_CFG_SPACE_EXP_SIZE))return 0;
 	while(ttl--){
 		if(pci_read_config_dword(dev,pos,&header)!=0)return 0;
 		if((header&0xffff)==0||(header&0xffff)==0xffff)return 0;

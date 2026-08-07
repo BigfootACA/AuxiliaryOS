@@ -160,6 +160,7 @@ struct pci_host_bridge{
 	struct pci_window windows[PCI_MAX_WINDOWS];
 	unsigned window_count,device_count;
 	uint8_t bus_start,bus_end,next_bus;
+	uint16_t cfg_size;
 	uint8_t bus_used[32];
 	void*of_fdt;
 	int of_node;

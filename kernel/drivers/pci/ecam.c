@@ -1,10 +1,10 @@
 /*
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
- * Generic Open Firmware PCI ECAM host bridge
+ * Generic Open Firmware PCI CAM/ECAM host bridge
  */
 
-#define TAG "pci-ecam"
+#define TAG "pci-host-generic"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -22,10 +22,25 @@
 #include<kernel/driver.h>
 #include<kernel/pci.h>
 
+struct pci_config_mode{
+	const char*name;
+	unsigned bus_shift;
+	unsigned config_size;
+};
+
 struct pci_ecam{
 	pci_host_bridge host;
+	const struct pci_config_mode*mode;
 	uint8_t*base;
 	uint64_t size;
+};
+
+static const struct pci_config_mode pci_cam_mode={
+	.name="CAM",.bus_shift=16,.config_size=PCI_CFG_SPACE_SIZE,
+};
+
+static const struct pci_config_mode pci_ecam_mode={
+	.name="ECAM",.bus_shift=20,.config_size=PCI_CFG_SPACE_EXP_SIZE,
 };
 
 static int ecam_address(
@@ -34,10 +49,15 @@ static int ecam_address(
 ){
 	struct pci_ecam*ecam=host->sysdata;
 	uint64_t offset;
-	if(unlikely(!ecam||!address||bus<host->bus_start||bus>host->bus_end))RET(EINVAL);
-	offset=((uint64_t)(bus-host->bus_start)<<20)|((uint64_t)devfn<<12)|where;
+	if(unlikely(!ecam||!ecam->mode||!address||
+		bus<host->bus_start||bus>host->bus_end))RET(EINVAL);
+	if(unlikely((size!=1&&size!=2&&size!=4)||(where&(size-1))||
+		where>=ecam->mode->config_size||
+		size>ecam->mode->config_size-where))RET(EINVAL);
+	offset=((uint64_t)(bus-host->bus_start)<<ecam->mode->bus_shift)|
+		((uint64_t)devfn<<(ecam->mode->bus_shift-8))|where;
 	if(unlikely(offset>ecam->size||size>ecam->size-offset))RET(EFAULT);
-	*address=ecam->base+offset;
+	*address=(void*)((uintptr_t)ecam->base+(uintptr_t)offset);
 	return 0;
 }
 
@@ -135,41 +155,78 @@ static int pci_ecam_probe(device*dev){
 	fdt tree;
 	const fdt32_t*p;
 	uint32_t domain=0;
-	uint64_t buses;
+	uint64_t bus_count;
+	unsigned bus_start=0,bus_end=255;
 	int len;
 	if(unlikely(!dev||!dev->data))RET(EINVAL);
 	ecam=dev->data,tree=of_node_get_fdt(&dev->of);
 	if(unlikely(!tree))RET(ENODEV);
+	ecam->mode=dev->of.match?dev->of.match->data:NULL;
+	if(unlikely(!ecam->mode||ecam->mode->bus_shift<8||
+		!ecam->mode->config_size))RET(EINVAL);
 	if(!dev->res)CHKRET(map_ecam_resource(dev,tree,dev->of.node));
 	ecam->base=(uint8_t*)(uintptr_t)dev->res->base;
 	ecam->size=dev->res->length;
-	if(!ecam->base||ecam->size<(1U<<20))RET(EINVAL);
+	if(!ecam->base||ecam->size<(1ULL<<ecam->mode->bus_shift))RET(EINVAL);
 	p=fdt_getprop(tree,dev->of.node,"bus-range",&len);
-	if(p&&len==8)buses=((uint64_t)fdt32_to_cpu(p[0])<<32)|fdt32_to_cpu(p[1]);
-	else buses=0xff;
-	ecam->host.bus_start=buses>>32,ecam->host.bus_end=buses;
-	if(ecam->host.bus_start>ecam->host.bus_end)RET(EINVAL);
-	if((uint64_t)(ecam->host.bus_end-ecam->host.bus_start+1)>(ecam->size>>20))
-		ecam->host.bus_end=ecam->host.bus_start+(ecam->size>>20)-1;
+	if(p){
+		if(len!=8)RET(EINVAL);
+		bus_start=fdt32_to_cpu(p[0]),bus_end=fdt32_to_cpu(p[1]);
+		if(bus_start>255||bus_end>255||bus_start>bus_end)RET(EINVAL);
+	}
+	bus_count=ecam->size>>ecam->mode->bus_shift;
+	if(!bus_count)RET(EINVAL);
+	if(bus_count>(uint64_t)(256-bus_start))bus_count=256-bus_start;
+	if(bus_end>=bus_start+bus_count)bus_end=bus_start+(unsigned)bus_count-1;
+	ecam->host.bus_start=(uint8_t)bus_start;
+	ecam->host.bus_end=(uint8_t)bus_end;
 	p=fdt_getprop(tree,dev->of.node,"linux,pci-domain",&len);
 	if(p&&len==4)domain=fdt32_to_cpu(*p);
 	if(domain>UINT16_MAX)RET(ERANGE);
 	ecam->host.dev=dev,ecam->host.sysdata=ecam;
+	ecam->host.cfg_size=ecam->mode->config_size;
 	ecam->host.domain.number=domain;
 	ecam->host.ops.read=ecam_read,ecam->host.ops.write=ecam_write;
 	ecam->host.of_fdt=tree,ecam->host.of_node=dev->of.node;
 	CHKRET(parse_ranges(ecam,tree,dev->of.node));
 	CHKRET(pci_register_host_bridge(&ecam->host));
-	dev_info(dev,"PCI ECAM domain %u, buses %u-%u",domain,
+	dev_info(dev,"PCI %s domain %u, buses %u-%u",ecam->mode->name,domain,
 		ecam->host.bus_start,ecam->host.bus_end);
 	return 0;
 }
 
-static of_match pci_ecam_of_match[]={{"pci-host-ecam-generic",NULL},{NULL,NULL}};
+int pci_generic_host_selftest(void){
+	struct pci_ecam ecam={0};
+	void*address=NULL;
+	uintptr_t base=0x10000000;
+	ecam.base=(uint8_t*)base;
+	ecam.host.sysdata=&ecam;
+	ecam.host.bus_start=2,ecam.host.bus_end=3;
+	ecam.mode=&pci_cam_mode,ecam.size=2ULL<<pci_cam_mode.bus_shift;
+	if(ecam_address(&ecam.host,3,0x11,0xfc,4,&address)!=0||
+		(uintptr_t)address!=base+(1U<<16)+(0x11U<<8)+0xfc||
+		ecam_address(&ecam.host,2,0,0x100,1,&address)!=EINVAL||
+		ecam_address(&ecam.host,2,0,3,2,&address)!=EINVAL||
+		ecam_address(&ecam.host,4,0,0,4,&address)!=EINVAL)RET(EIO);
+	ecam.mode=&pci_ecam_mode,ecam.size=2ULL<<pci_ecam_mode.bus_shift;
+	if(ecam_address(&ecam.host,3,0x11,0xabc,4,&address)!=0||
+		(uintptr_t)address!=base+(1U<<20)+(0x11U<<12)+0xabc||
+		ecam_address(&ecam.host,2,0,0xffc,4,&address)!=0||
+		ecam_address(&ecam.host,2,0,0x1000,1,&address)!=EINVAL)RET(EIO);
+	ecam.size=1ULL<<pci_ecam_mode.bus_shift;
+	if(ecam_address(&ecam.host,3,0,0,4,&address)!=EFAULT)RET(EIO);
+	return 0;
+}
+
+static of_match pci_ecam_of_match[]={
+	{"pci-host-cam-generic",(void*)&pci_cam_mode},
+	{"pci-host-ecam-generic",(void*)&pci_ecam_mode},
+	{NULL,NULL},
+};
 
 static driver pci_ecam_driver={
 	.id        = "pci-ecam",
-	.name      = "Generic PCI ECAM host bridge",
+	.name      = "Generic PCI CAM/ECAM host bridge",
 	.type      = DRIVER_BUS,
 	.data_size = sizeof(struct pci_ecam),
 	.probe     = pci_ecam_probe,
