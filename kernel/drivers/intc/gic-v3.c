@@ -253,18 +253,23 @@ static int gic_v3_set_type(irq_data*data,irq_type type){
 	uint32_t value,mask;
 	unsigned offset,shift;
 	uintn_t flags;
+	bool per_cpu;
 	if(type!=IRQ_TYPE_EDGE_RISING&&type!=IRQ_TYPE_LEVEL_HIGH)return ENOTSUP;
 	if(data->hwirq>=IRQ_LPI_BASE)
 		return type==IRQ_TYPE_EDGE_RISING?0:ENOTSUP;
+	if(data->hwirq<16)return type==IRQ_TYPE_EDGE_RISING?0:EINVAL;
 	base=gic_v3_irq_base(gic,data->hwirq,&offset,GICD_ICFGR,GICD_ICFGRNE);
 	if(!base)return EINVAL;
+	per_cpu=data->hwirq<IRQ_SPI_BASE||
+		(data->hwirq>=GIC_EPPI_BASE&&data->hwirq<GIC_EPPI_BASE+gic->eppis);
 	shift=(unsigned)(data->hwirq%16)*2,mask=BIT(shift+1);
 	flags=spinlock_lock_irqsave(&gic->common.lock);
 	value=mmio_read32((uint8_t*)base+offset);
 	if(type==IRQ_TYPE_EDGE_RISING)value|=mask;else value&=~mask;
 	mmio_write32((uint8_t*)base+offset,value);
 	spinlock_unlock_irqrestore(&gic->common.lock,flags);
-	return (mmio_read32((uint8_t*)base+offset)&mask)==(value&mask)?0:EIO;
+	if((mmio_read32((uint8_t*)base+offset)&mask)==(value&mask)||per_cpu)return 0;
+	return EIO;
 }
 
 static cpu*gic_v3_target_cpu(uint64_t mask){

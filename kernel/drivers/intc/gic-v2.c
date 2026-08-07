@@ -95,7 +95,12 @@ static void gic_v2_disable(irq_data*data){
 
 static int gic_v2_set_type(irq_data*data,irq_type type){
 	gic_v2*gic=data->chip_data;
-	return gic_configure_irq(&gic->common,data->hwirq,type);
+	int r;
+	if(data->hwirq<16)
+		return type==IRQ_TYPE_EDGE_RISING?0:EINVAL;
+	r=gic_configure_irq(&gic->common,data->hwirq,type);
+	/* PPI configuration is commonly fixed by firmware or the GIC itself. */
+	return r&&data->hwirq<IRQ_SPI_BASE?0:r;
 }
 
 static int gic_v2_set_affinity(irq_data*data,uint64_t cpu_mask){
