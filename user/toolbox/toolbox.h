@@ -93,6 +93,7 @@ int dirname_main(int argc,char**argv);
 int echo_main(int argc,char**argv);
 int env_main(int argc,char**argv);
 int false_main(int argc,char**argv);
+int fio_main(int argc,char**argv);
 int fold_main(int argc,char**argv);
 int getty_main(int argc,char**argv);
 int grep_main(int argc,char**argv);

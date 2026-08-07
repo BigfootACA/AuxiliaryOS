@@ -27,6 +27,7 @@ static const applet applets[]={
 	{"echo",echo_main},
 	{"env",env_main},
 	{"false",false_main},
+	{"fio",fio_main},
 	{"fold",fold_main},
 	{"getty",getty_main},
 	{"grep",grep_main},
@@ -127,7 +128,7 @@ static bool version_requested(int argc,char**argv){
 static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
-		!strcmp(name,"dd")||
+		!strcmp(name,"dd")||!strcmp(name,"fio")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
 		!strcmp(name,"df")||!strcmp(name,"mount")||!strcmp(name,"mountpoint")||
 		!strcmp(name,"nohup")||
