@@ -315,17 +315,31 @@ void log_flush_all(void){
 	uint64_t from,to;
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
 	/*
-	 * Keep claiming and emitting one ordered operation. Otherwise one CPU can
-	 * advance log_flushed, another CPU can observe an empty range and power
-	 * the machine off while the first CPU is still writing that range.
+	 * Only one CPU may drive a backend at a time.  A backend is allowed to
+	 * wait for hardware (the serial console does this), so other log callers
+	 * must not spin behind it and deadlock the system.
 	 */
-	spinlock_lock(&flush_lock);
-	spinlock_lock(&log_lock);
-	from=log_flushed,to=log_head;
-	log_flushed=to;
-	spinlock_unlock(&log_lock);
-	if(from<to)log_emit_range(from,to,NULL);
-	spinlock_unlock(&flush_lock);
+	if(spinlock_trylock(&flush_lock)!=0)return;
+	for(;;){
+		spinlock_lock(&log_lock);
+		from=log_flushed,to=log_head;
+		if(from>=to){
+			/*
+			 * Keep log_lock while handing off flush_lock.  A producer that
+			 * races this final snapshot can then claim flush_lock and wait
+			 * for log_lock, rather than observing both locks free and losing
+			 * the wake-up opportunity.
+			 */
+			spinlock_unlock(&flush_lock);
+			spinlock_unlock(&log_lock);
+			return;
+		}
+		/* Reserve this range before calling an arbitrary backend. */
+		log_flushed=to;
+		spinlock_unlock(&log_lock);
+		log_emit_range(from,to,NULL);
+		/* Backends may have allowed more records to arrive while emitting. */
+	}
 }
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader

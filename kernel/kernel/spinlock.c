@@ -33,7 +33,13 @@ int spinlock_locked(spinlock*s){
 }
 
 int spinlock_trylock(spinlock*s){
-	if(!lock_enabled)return 1;
+	/*
+	 * A lock is a real no-op before the scheduler/interrupt machinery is
+	 * enabled.  Keep trylock's normal contract (zero means acquired) in
+	 * that phase as well; callers must not silently skip protected work
+	 * during early boot.
+	 */
+	if(!lock_enabled)return 0;
 	mem_barrier();
 	int r=arch_spin_trylock(s);
 	mem_barrier();
