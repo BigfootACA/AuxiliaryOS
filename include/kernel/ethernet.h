@@ -1,0 +1,30 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef _KERNEL_ETHERNET_H
+#define _KERNEL_ETHERNET_H
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+
+struct net_device;
+
+typedef struct ethernet_header{
+	uint8_t destination[6];
+	uint8_t source[6];
+	uint16_t protocol;
+}__attribute__((packed))ethernet_header;
+
+extern bool ethernet_address_valid(const uint8_t address[6]);
+extern bool ethernet_address_broadcast(const uint8_t address[6]);
+extern int ethernet_xmit(
+	struct net_device*dev,const uint8_t destination[6],uint16_t protocol,
+	const void*payload,size_t length
+);
+extern int ethernet_receive(
+	struct net_device*dev,const void*frame,size_t length
+);
+
+#endif

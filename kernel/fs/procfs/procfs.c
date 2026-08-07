@@ -18,6 +18,7 @@
 #include<stdio.h>
 #include<ctype.h>
 #include<sys/stat.h>
+#include<netinet/in.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/filesystem.h>
@@ -27,6 +28,8 @@
 #include<kernel/page.h>
 #include<kernel/timer.h>
 #include<kernel/pci.h>
+#include<kernel/netdevice.h>
+#include<kernel/ipv4.h>
 #include<kernel/driver/cpu.h>
 #include<config.h>
 
@@ -38,6 +41,10 @@
 
 typedef enum proc_kind{
 	PROC_ROOT,
+	PROC_NET,
+	PROC_NET_DEV,
+	PROC_NET_ROUTE,
+	PROC_NET_ARP,
 	PROC_BUS,
 	PROC_PCI_ROOT,
 	PROC_PCI_DEVICES,
@@ -86,6 +93,7 @@ typedef struct proc_named_node{
 
 static const proc_named_node root_entries[]={
 	{"bus",PROC_BUS},
+	{"net",PROC_NET},
 	{"cmdline",PROC_CMDLINE},
 	{"cpuinfo",PROC_CPUINFO},
 	{"filesystems",PROC_FILESYSTEMS},
@@ -94,6 +102,11 @@ static const proc_named_node root_entries[]={
 	{"self",PROC_SELF_LINK},
 	{"uptime",PROC_UPTIME},
 	{"version",PROC_VERSION},
+};
+static const proc_named_node net_entries[]={
+	{"dev",PROC_NET_DEV},
+	{"route",PROC_NET_ROUTE},
+	{"arp",PROC_NET_ARP},
 };
 static const proc_named_node pid_entries[]={
 	{"cmdline",PROC_PID_CMDLINE},
@@ -404,6 +417,83 @@ static int build_pci_devices(text_buffer*b){
 	return 0;
 }
 
+static int append_ipv4(text_buffer*b,uint32_t address){
+	uint32_t host=ntohl(address);
+	return text_printf(b,"%u.%u.%u.%u",
+		(unsigned)((host>>24)&0xff),(unsigned)((host>>16)&0xff),
+		(unsigned)((host>>8)&0xff),(unsigned)(host&0xff));
+}
+
+static int build_net_dev(text_buffer*b){
+	net_device_info*devices=NULL;
+	size_t used=0,total=0;
+	if(unlikely(!(devices=calloc(64,sizeof(*devices)))))RET(ENOMEM);
+	if(netdev_snapshot(devices,64,&used,&total)!=0){free(devices);RET(EIO);}
+	if(text_puts(b,
+		"Inter-|   Receive                                                |  Transmit\n"
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n")){
+		free(devices);RET(ENOMEM);
+	}
+	for(size_t i=0;i<used;i++){
+		net_device_info*d=&devices[i];
+		if(text_printf(b,"%6s: %8llu %7llu %4llu %4llu %4u %5llu %10llu %9llu "
+			"%8llu %7llu %4llu %4llu %4u %5llu %7llu %10llu\n",d->name,
+			(unsigned long long)d->stats.rx_bytes,
+			(unsigned long long)d->stats.rx_packets,
+			(unsigned long long)d->stats.rx_errors,
+			(unsigned long long)d->stats.rx_dropped,0U,
+			(unsigned long long)0,(unsigned long long)0,(unsigned long long)0,
+			(unsigned long long)d->stats.tx_bytes,
+			(unsigned long long)d->stats.tx_packets,
+			(unsigned long long)d->stats.tx_errors,
+			(unsigned long long)d->stats.tx_dropped,0U,
+			(unsigned long long)0,(unsigned long long)0,(unsigned long long)0)){
+			free(devices);RET(ENOMEM);
+		}
+	}
+	free(devices);
+	return 0;
+}
+
+static int build_net_route(text_buffer*b){
+	ipv4_route_info*routes=NULL;
+	size_t used=0,total=0;
+	if(unlikely(!(routes=calloc(IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,sizeof(*routes)))))RET(ENOMEM);
+	if(text_puts(b,"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n")){
+		free(routes);RET(ENOMEM);
+	}
+	if(ipv4_route_snapshot(routes,IPV4_ROUTE_MAX+IPV4_ADDRESS_MAX,&used,&total)!=0){free(routes);RET(EIO);}
+	for(size_t i=0;i<used;i++){
+		ipv4_route_info*r=&routes[i];
+		if(text_printf(b,"%s\t%08x\t%08x\t%04x\t0\t0\t%u\t%08x\t%u\t0\t0\n",
+			r->name,(unsigned)r->destination,(unsigned)r->gateway,
+			(unsigned)r->flags,(unsigned)r->metric,(unsigned)r->netmask,
+			(unsigned)r->mtu)){free(routes);RET(ENOMEM);}
+	}
+	free(routes);
+	return 0;
+}
+
+static int build_net_arp(text_buffer*b){
+	ipv4_arp_info*entries=NULL;
+	size_t used=0,total=0;
+	if(unlikely(!(entries=calloc(IPV4_ARP_MAX,sizeof(*entries)))))RET(ENOMEM);
+	if(text_puts(b,"IP address       HW type     Flags       HW address            Mask     Device\n")){
+		free(entries);RET(ENOMEM);
+	}
+	if(ipv4_arp_snapshot(entries,IPV4_ARP_MAX,&used,&total)!=0){free(entries);RET(EIO);}
+	for(size_t i=0;i<used;i++){
+		ipv4_arp_info*e=&entries[i];
+		if(append_ipv4(b,e->address)||text_printf(b," %8u 0x%04x %02x:%02x:%02x:%02x:%02x:%02x        *        %s\n",
+			(unsigned)e->hardware_type,(unsigned)e->flags,e->hardware[0],e->hardware[1],
+			e->hardware[2],e->hardware[3],e->hardware[4],e->hardware[5],e->name)){
+			free(entries);RET(ENOMEM);
+		}
+	}
+	free(entries);
+	return 0;
+}
+
 static int build_text(text_buffer*b,const proc_node*n){
 	uint64_t ms;
 	const char*cmdline;
@@ -424,6 +514,9 @@ static int build_text(text_buffer*b,const proc_node*n){
 			return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",
 				CONFIG_VERSION,CONFIG_BUILD_FQDN,CONFIG_BUILD_DATE);
 		case PROC_PCI_DEVICES:return build_pci_devices(b);
+		case PROC_NET_DEV:return build_net_dev(b);
+		case PROC_NET_ROUTE:return build_net_route(b);
+		case PROC_NET_ARP:return build_net_arp(b);
 		case PROC_PID_CMDLINE:case PROC_PID_COMM:
 		case PROC_PID_MOUNTINFO:case PROC_PID_MOUNTS:
 		case PROC_PID_STAT:case PROC_PID_STATUS:
@@ -578,7 +671,7 @@ static int ensure_pids(proc_node*n){
 
 static file_type kind_type(proc_kind kind){
 	switch(kind){
-		case PROC_ROOT:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
+		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
 		case PROC_PID_DIR:return FILE_FOLDER;
 		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
@@ -653,6 +746,8 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			if(strcmp(name,"pci")!=0)RET(ENOENT);
 			n=new_node(PROC_PCI_ROOT,0,0,0,0);
 			break;
+		case PROC_NET:
+			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0);
 		case PROC_PCI_ROOT:
 			if(strcmp(name,"devices")==0){
 				n=new_node(PROC_PCI_DEVICES,0,0,0,0);
@@ -839,6 +934,8 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 			if(index>0)RET(ENOENT);
 			if(unlikely(strlcpy(name,"pci",len)>=len))RET(ENAMETOOLONG);
 			return 0;
+		case PROC_NET:
+			return named_readdir(net_entries,ARRAYLEN(net_entries),index,name,len);
 		case PROC_PCI_ROOT:return pci_root_readdir(index,name,len);
 		case PROC_PCI_BUS:return pci_bus_readdir(n,index,name,len);
 		case PROC_PID_DIR:

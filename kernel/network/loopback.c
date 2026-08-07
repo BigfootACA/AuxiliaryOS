@@ -1,0 +1,64 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Software loopback netdevice.
+ */
+
+#define TAG "loopback"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<string.h>
+#include<net/if_arp.h>
+#include<netinet/in.h>
+#include<linux/if_ether.h>
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/ipv4.h>
+#include<kernel/log.h>
+#include<kernel/netdevice.h>
+
+static int loopback_open(net_device*dev){
+	return netdev_set_carrier(dev,true);
+}
+
+static int loopback_stop(net_device*dev){
+	return netdev_set_carrier(dev,false);
+}
+
+static int loopback_xmit(net_device*dev,const void*packet,size_t length){
+	/* Loopback delivers the payload without taking the transmit lock again. */
+	return netdev_receive(dev,ETH_P_IP,packet,length);
+}
+
+static const net_device_ops loopback_ops={
+	.open=loopback_open,
+	.stop=loopback_stop,
+	.start_xmit=loopback_xmit,
+};
+
+static void loopback_init(void){
+	net_device*dev;
+	int r;
+	if(unlikely(!(dev=netdev_alloc(0,"lo",&loopback_ops)))){
+		log_error("allocate loopback failed: %s",strerror(errno?:ENOMEM));
+		return;
+	}
+	dev->type=ARPHRD_LOOPBACK;
+	dev->flags=NETDEV_F_LOOPBACK|NETDEV_F_NOARP;
+	if((r=netdev_register(dev))!=0||(r=netdev_set_up(dev,true))!=0){
+		log_error("register loopback failed: %s",strerror(r));
+		if(dev->registered)netdev_unregister(dev);
+		netdev_put(dev);
+		return;
+	}
+	if((r=ipv4_address_set(dev,htonl(INADDR_LOOPBACK),htonl(0xff000000U),
+		htonl(0x7fffffffU)))!=0)
+		log_error("configure loopback address failed: %s",strerror(r));
+	/* Keep the registry reference; loopback lives for the kernel lifetime. */
+}
+KERNEL_CONSTRUCTOR(loopback_init);
