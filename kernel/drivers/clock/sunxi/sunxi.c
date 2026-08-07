@@ -88,6 +88,8 @@ static void sunxi_clock_reset_deassert(struct clk_sunxi_data*d,unsigned id){
 		else if(id==7)offset=0xb0,bit=4;
 		else if(id==9)offset=0xb0,bit=6;
 	}else if(id>=20&&id<=40)offset=0x2c0,bit=ahb1_bits[id-20];
+	else if(id>=41&&id<=51)
+		offset=0x2c4,bit=(unsigned[]){0,3,4,5,8,9,11,12,20,21,22}[id-41];
 	else if(id==52)offset=0x2d0,bit=0;
 	else if(id==53)offset=0x2d0,bit=1;
 	else if(id==55)offset=0x2d0,bit=8;
