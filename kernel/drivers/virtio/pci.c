@@ -36,10 +36,12 @@
 #define COMMON_DF                   0x04
 #define COMMON_GFSELECT             0x08
 #define COMMON_GF                   0x0c
+#define COMMON_MSIX_CONFIG          0x10
 #define COMMON_STATUS               0x14
 #define COMMON_GENERATION           0x15
 #define COMMON_QSELECT              0x16
 #define COMMON_QSIZE                0x18
+#define COMMON_QMSIX                0x1a
 #define COMMON_QENABLE              0x1c
 #define COMMON_QNOFF                0x1e
 #define COMMON_QDESC                0x20
@@ -58,6 +60,7 @@ struct virtio_pci{
 	struct virtio_pci_region common,notify,isr,device;
 	uint32_t notify_multiplier;
 	int irq;
+	bool msix;
 };
 
 static int vp_device_type(const pci_dev*pdev,uint32_t*type){
@@ -178,6 +181,11 @@ static int vp_setup_queue(
 	maximum=mmio_read16(vp->common.base+COMMON_QSIZE);
 	if(!maximum||!size||size>maximum)RET(EINVAL);
 	if(mmio_read16(vp->common.base+COMMON_QENABLE))RET(EBUSY);
+	if(vp->msix){
+		/* All queue interrupts share the single vector allocated above. */
+		mmio_write16(vp->common.base+COMMON_QMSIX,0);
+		if(mmio_read16(vp->common.base+COMMON_QMSIX)==0xffff)RET(EIO);
+	}
 	mmio_write16(vp->common.base+COMMON_QSIZE,size);
 	mmio_write32(vp->common.base+COMMON_QDESC,(uint32_t)desc);
 	mmio_write32(vp->common.base+COMMON_QDESC+4,(uint32_t)(desc>>32));
@@ -268,8 +276,19 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 			log_warn("virtio-pci: %s capability parse failed: %s",pdev->name,strerror(r));
 		goto disable;
 	}
-	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
+	count=pci_alloc_irq_vectors(
+		pdev,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY
+	);
 	if(count!=1){r=count?:ENOSPC;goto disable;}
+	vp->msix=pdev->irq_mode==PCI_IRQ_MSIX;
+	if(vp->msix){
+		/* Route device configuration changes to the same interrupt vector. */
+		mmio_write16(vp->common.base+COMMON_MSIX_CONFIG,0);
+		if(mmio_read16(vp->common.base+COMMON_MSIX_CONFIG)==0xffff){
+			r=EIO;
+			goto vectors;
+		}
+	}
 	vp->irq=pci_irq_vector(pdev,0);
 	if((r=irq_register(vp->irq,vp_interrupt,vp,"virtio-pci"))!=0)goto vectors;
 	irq_enable(vp->irq);
