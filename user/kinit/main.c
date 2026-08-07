@@ -50,8 +50,15 @@ int main(int argc,char**argv){
 		"/bin/sh","-c",
 		"ip link set dev eth0 up || exit 10; "
 		"ip address add 10.0.2.15/24 dev eth0 || exit 11; "
-		"arping -c 4 -w 10 -I eth0 10.0.2.2 || exit 12; "
-		"ping -c 4 -W 3 -I eth0 10.0.2.2 || exit 13; "
+		"ip route show >/dev/null || exit 12; "
+		"ip route list dev eth0 >/dev/null || exit 13; "
+		"ip route show default >/dev/null || exit 14; "
+		"ip route get to 10.0.2.2 >/dev/null || exit 15; "
+		"ip route add 198.51.100.0/24 via 10.0.2.2 metric 77 || exit 16; "
+		"ip route show 198.51.100.0/24 >/dev/null || exit 17; "
+		"ip route del 198.51.100.0/24 via 10.0.2.2 metric 77 || exit 18; "
+		"arping -c 4 -w 10 -I eth0 10.0.2.2 || exit 19; "
+		"ping -c 4 -W 3 -I eth0 10.0.2.2 || exit 20; "
 		"echo 'network command test passed'",
 		"network-test",NULL,
 	};
