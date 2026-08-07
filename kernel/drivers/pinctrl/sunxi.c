@@ -344,7 +344,7 @@ static int sunxi_parse_groups(struct sunxi_pinctrl_data*d,device*dev){
 	if(!tree)return ENODEV;
 	child=fdt_first_subnode(tree,dev->of.node);
 	while(child>=0){
-		of_node node={.fdt=tree,.node=child};
+		of_node node={.fdt=dev->of.fdt,.node=child};
 		int count,i;
 		char*group;
 		if(d->group_count>=SUNXI_MAX_GROUPS){child=fdt_next_subnode(tree,child);continue;}
