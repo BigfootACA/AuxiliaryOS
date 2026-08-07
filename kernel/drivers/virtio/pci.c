@@ -253,6 +253,12 @@ static bool vp_interrupt(unsigned irq,void*arg){
 	uint8_t status;
 	bool handled=false;
 	(void)irq;
+	/* MSI-X vectors identify this device without the shared ISR status byte.
+	 * QEMU may leave that byte clear for a valid queue notification. */
+	if(vp->msix){
+		(void)virtio_interrupt_queues(&vp->vdev);
+		return true;
+	}
 	status=mmio_read8(vp->isr.base);
 	if(!(status&1))return status!=0;
 	handled=virtio_interrupt_queues(&vp->vdev);
@@ -314,6 +320,7 @@ fail:
 
 int virtio_pci_selftest(void){
 	pci_dev pdev={0};
+	struct virtio_pci vp={.msix=true};
 	uint32_t type=UINT32_MAX;
 	int failed=0;
 	#define check(c) do{if(!(c)){failed++;log_error("FAIL: %s",#c);}}while(0)
@@ -329,6 +336,7 @@ int virtio_pci_selftest(void){
 	check(vp_device_type(&pdev,&type)==ENODEV);
 	pdev.device=VIRTIO_PCI_DEVICE_MAX+1;
 	check(vp_device_type(&pdev,&type)==ENODEV);
+	check(vp_interrupt(0,&vp));
 	if(failed)log_error("VirtIO PCI self-test: %d failures",failed);
 	else log_info("VirtIO PCI self-test: all checks passed");
 	#undef check
