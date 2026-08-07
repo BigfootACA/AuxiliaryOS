@@ -1,5 +1,6 @@
 include $(TOPDIR)/kernel/arch/Makefile
 include $(TOPDIR)/kernel/drivers/Makefile
+include $(TOPDIR)/kernel/network/Makefile
 include $(TOPDIR)/kernel/video/Makefile
 include $(TOPDIR)/kernel/kernel/Makefile
 include $(TOPDIR)/kernel/lib/Makefile

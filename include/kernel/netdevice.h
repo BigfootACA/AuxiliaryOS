@@ -1,0 +1,146 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Protocol-independent network interface core.
+ */
+
+#ifndef _KERNEL_NETDEVICE_H
+#define _KERNEL_NETDEVICE_H
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/spinlock.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define NETDEV_NAME_LEN    16
+#define NETDEV_ADDR_LEN    32
+#define NETDEV_DEFAULT_MTU 1500
+#define NETDEV_RX_HANDLERS_MAX 16
+
+/* Linux-compatible interface flags used by net/if.h and SIOCGIFFLAGS. */
+#define NETDEV_F_UP          0x0001U
+#define NETDEV_F_BROADCAST   0x0002U
+#define NETDEV_F_DEBUG       0x0004U
+#define NETDEV_F_LOOPBACK    0x0008U
+#define NETDEV_F_POINTOPOINT 0x0010U
+#define NETDEV_F_NOTRAILERS  0x0020U
+#define NETDEV_F_RUNNING     0x0040U
+#define NETDEV_F_NOARP       0x0080U
+#define NETDEV_F_PROMISC     0x0100U
+#define NETDEV_F_ALLMULTI    0x0200U
+#define NETDEV_F_MASTER      0x0400U
+#define NETDEV_F_SLAVE       0x0800U
+#define NETDEV_F_MULTICAST   0x1000U
+#define NETDEV_F_PORTSEL     0x2000U
+#define NETDEV_F_AUTOMEDIA   0x4000U
+#define NETDEV_F_DYNAMIC     0x8000U
+
+/* A receive handler with this value observes every link-layer protocol. */
+#define NET_PROTOCOL_ALL 0U
+
+typedef struct net_device net_device;
+typedef struct net_device_ops net_device_ops;
+typedef struct net_device_stats net_device_stats;
+typedef struct net_device_info net_device_info;
+typedef struct net_packet_handler net_packet_handler;
+struct device;
+
+struct net_device_ops{
+	int(*open)(net_device*dev);
+	int(*stop)(net_device*dev);
+	int(*start_xmit)(net_device*dev,const void*packet,size_t length);
+	int(*set_mtu)(net_device*dev,uint32_t mtu);
+	int(*set_mac_address)(net_device*dev,const void*address,size_t length);
+	int(*set_rx_mode)(net_device*dev,uint32_t flags);
+};
+
+struct net_device_stats{
+	uint64_t rx_packets;
+	uint64_t tx_packets;
+	uint64_t rx_bytes;
+	uint64_t tx_bytes;
+	uint64_t rx_dropped;
+	uint64_t tx_dropped;
+	uint64_t rx_errors;
+	uint64_t tx_errors;
+};
+
+struct net_device{
+	spinlock lock;
+	spinlock tx_lock;
+	net_device*next;
+	const net_device_ops*ops;
+	struct device*parent;
+	void*private;
+	size_t private_size;
+	char name[NETDEV_NAME_LEN];
+	uint32_t ifindex;
+	uint32_t flags;
+	uint32_t mtu;
+	uint16_t type;
+	uint8_t addr_len;
+	uint8_t dev_addr[NETDEV_ADDR_LEN];
+	net_device_stats stats;
+	unsigned refcnt;
+	bool registered;
+};
+
+struct net_device_info{
+	char name[NETDEV_NAME_LEN];
+	uint32_t ifindex;
+	uint32_t flags;
+	uint32_t mtu;
+	uint16_t type;
+	uint8_t addr_len;
+	uint8_t dev_addr[NETDEV_ADDR_LEN];
+	net_device_stats stats;
+};
+
+struct net_packet_handler{
+	uint16_t protocol;
+	int(*receive)(
+		net_device*dev,uint16_t protocol,
+		const void*packet,size_t length,void*private
+	);
+	void*private;
+	net_packet_handler*next;
+	unsigned active;
+	bool registered;
+};
+
+extern net_device*netdev_alloc(
+	size_t private_size,const char*name,const net_device_ops*ops
+);
+extern net_device*netdev_get(net_device*dev);
+extern void netdev_put(net_device*dev);
+extern void*netdev_priv(net_device*dev);
+extern int netdev_register(net_device*dev);
+extern int netdev_unregister(net_device*dev);
+extern net_device*netdev_get_by_name(const char*name);
+extern net_device*netdev_get_by_index(uint32_t ifindex);
+extern int netdev_snapshot(
+	net_device_info*out,size_t capacity,size_t*written,size_t*total
+);
+extern int netdev_set_up(net_device*dev,bool up);
+extern int netdev_set_carrier(net_device*dev,bool carrier);
+extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
+extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
+extern int netdev_set_address(net_device*dev,const void*address,size_t length);
+extern int netdev_get_info(net_device*dev,net_device_info*info);
+extern int netdev_xmit(net_device*dev,const void*packet,size_t length);
+extern int netdev_receive(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length
+);
+extern int net_packet_handler_register(net_packet_handler*handler);
+extern int net_packet_handler_unregister(net_packet_handler*handler);
+extern int network_selftest(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
