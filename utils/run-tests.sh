@@ -524,7 +524,7 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
 	"the generic timer drives a scheduling tick"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
-	'irq 27 arm-timer: [1-9][0-9]* \(enabled\)' \
+	'irq 27 arch_sys_timer: [1-9][0-9]* handled / [1-9][0-9]* total \(enabled\)' \
 	"timer interrupts actually arrive"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \
