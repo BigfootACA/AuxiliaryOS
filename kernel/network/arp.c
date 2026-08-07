@@ -494,7 +494,8 @@ int ipv4_arp_resolve(
 }
 
 static int arp_packet_receive(
-	net_device*dev,uint16_t protocol,const void*data,size_t length,void*private
+	net_device*dev,uint16_t protocol,const void*data,size_t length,
+	const net_packet_info*packet_info,void*private
 ){
 	const arp_packet*packet=data;
 	net_device_info info;
@@ -502,7 +503,7 @@ static int arp_packet_receive(
 	arp_packet reply;
 	uint16_t operation;
 	int r;
-	(void)protocol;(void)private;
+	(void)protocol;(void)packet_info;(void)private;
 	if(unlikely(!dev||!data||length<sizeof(*packet)))RET(EINVAL);
 	if(unlikely((r=netdev_get_info(dev,&info))!=0))return r;
 	if(unlikely(ntohs(packet->hardware_type)!=ARPHRD_ETHER||

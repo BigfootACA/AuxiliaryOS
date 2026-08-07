@@ -16,6 +16,7 @@
 #include<netinet/in.h>
 #include<net/if_arp.h>
 #include<linux/if_ether.h>
+#include<linux/if_packet.h>
 #include<kernel/netdevice.h>
 #include<kernel/ethernet.h>
 
@@ -32,9 +33,9 @@ bool ethernet_address_valid(const uint8_t address[6]){
 		!(address[0]&1)&&!ethernet_address_broadcast(address);
 }
 
-int ethernet_xmit(
+int ethernet_xmit_from(
 	net_device*dev,const uint8_t destination[6],uint16_t protocol,
-	const void*payload,size_t length
+	const void*payload,size_t length,void*origin
 ){
 	net_device_info info;
 	ethernet_header*header;
@@ -53,12 +54,34 @@ int ethernet_xmit(
 	header->protocol=htons(protocol);
 	if(length)memcpy(frame+ETH_HLEN,payload,length);
 	r=netdev_xmit(dev,frame,padded);
+	if(!r){
+		net_packet_info packet_info={
+			.link_header=frame,
+			.link_header_length=ETH_HLEN,
+			.source_address=header->source,
+			.source_address_length=ETH_ALEN,
+			.packet_type=PACKET_OUTGOING,
+			.outgoing=true,
+			.origin=origin,
+		};
+		(void)netdev_packet_outgoing(
+			dev,protocol,frame+ETH_HLEN,length,&packet_info
+		);
+	}
 	free(frame);
 	return r;
 }
 
+int ethernet_xmit(
+	net_device*dev,const uint8_t destination[6],uint16_t protocol,
+	const void*payload,size_t length
+){
+	return ethernet_xmit_from(dev,destination,protocol,payload,length,NULL);
+}
+
 int ethernet_receive(net_device*dev,const void*frame,size_t length){
 	const ethernet_header*header=frame;
+	net_packet_info packet_info;
 	net_device_info info;
 	bool accepted;
 	if(unlikely(!dev||!frame||length<ETH_HLEN))RET(EINVAL);
@@ -69,8 +92,19 @@ int ethernet_receive(net_device*dev,const void*frame,size_t length){
 		ethernet_address_broadcast(header->destination)||
 		((header->destination[0]&1)&&has_bit(info.flags,NETDEV_F_MULTICAST));
 	if(!accepted)RET(EHOSTUNREACH);
-	return netdev_receive(
+	packet_info=(net_packet_info){
+		.link_header=frame,
+		.link_header_length=ETH_HLEN,
+		.source_address=header->source,
+		.source_address_length=ETH_ALEN,
+		.packet_type=ethernet_address_broadcast(header->destination)?
+			PACKET_BROADCAST:(header->destination[0]&1)?
+			PACKET_MULTICAST:memcmp(
+				header->destination,info.dev_addr,ETH_ALEN
+			)?PACKET_OTHERHOST:PACKET_HOST,
+	};
+	return netdev_receive_info(
 		dev,ntohs(header->protocol),(const uint8_t*)frame+ETH_HLEN,
-		length-ETH_HLEN
+		length-ETH_HLEN,&packet_info
 	);
 }

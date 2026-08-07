@@ -48,6 +48,7 @@ typedef struct net_device_ops net_device_ops;
 typedef struct net_device_stats net_device_stats;
 typedef struct net_device_info net_device_info;
 typedef struct net_packet_handler net_packet_handler;
+typedef struct net_packet_info net_packet_info;
 struct device;
 
 struct net_device_ops{
@@ -87,6 +88,9 @@ struct net_device{
 	uint8_t addr_len;
 	uint8_t dev_addr[NETDEV_ADDR_LEN];
 	net_device_stats stats;
+	uint32_t rx_user_flags;
+	unsigned promiscuity;
+	unsigned allmulti;
 	unsigned refcnt;
 	bool registered;
 };
@@ -103,15 +107,27 @@ struct net_device_info{
 	net_device_stats stats;
 };
 
+struct net_packet_info{
+	const void*link_header;
+	size_t link_header_length;
+	const uint8_t*source_address;
+	size_t source_address_length;
+	uint8_t packet_type;
+	bool outgoing;
+	void*origin;
+};
+
 struct net_packet_handler{
 	uint16_t protocol;
 	int(*receive)(
 		net_device*dev,uint16_t protocol,
-		const void*packet,size_t length,void*private
+		const void*packet,size_t length,const net_packet_info*info,
+		void*private
 	);
 	void*private;
 	net_packet_handler*next;
 	unsigned active;
+	bool receive_outgoing;
 	bool registered;
 };
 
@@ -134,11 +150,20 @@ extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
 extern int netdev_set_name(net_device*dev,const char*name);
 extern int netdev_set_tx_queue_len(net_device*dev,uint32_t length);
 extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
+extern int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta);
 extern int netdev_set_address(net_device*dev,const void*address,size_t length);
 extern int netdev_get_info(net_device*dev,net_device_info*info);
 extern int netdev_xmit(net_device*dev,const void*packet,size_t length);
 extern int netdev_receive(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
+);
+extern int netdev_receive_info(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info
+);
+extern int netdev_packet_outgoing(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info
 );
 extern int net_packet_handler_register(net_packet_handler*handler);
 extern int net_packet_handler_unregister(net_packet_handler*handler);

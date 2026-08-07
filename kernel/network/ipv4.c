@@ -24,6 +24,7 @@
 #include<netinet/ip.h>
 #include<netinet/ip_icmp.h>
 #include<linux/if_ether.h>
+#include<linux/if_packet.h>
 #include<kernel/atomic.h>
 #include<kernel/ethernet.h>
 #include<kernel/task.h>
@@ -487,8 +488,12 @@ static int ipv4_link_output(
 		0xff,0xff,0xff,0xff,0xff,0xff,
 	};
 	CHKRET(netdev_get_info(dev,&info));
-	if(info.type==ARPHRD_LOOPBACK||ipv4_destination_local(dev,destination))
-		return netdev_receive(dev,ETH_P_IP,packet,length);
+	if(info.type==ARPHRD_LOOPBACK||ipv4_destination_local(dev,destination)){
+		net_packet_info packet_info={.packet_type=PACKET_OUTGOING,.outgoing=true};
+		(void)netdev_packet_outgoing(dev,ETH_P_IP,packet,length,&packet_info);
+		packet_info.packet_type=PACKET_LOOPBACK,packet_info.outgoing=false;
+		return netdev_receive_info(dev,ETH_P_IP,packet,length,&packet_info);
+	}
 	if(info.type!=ARPHRD_ETHER)RET(EAFNOSUPPORT);
 	if(destination==htonl(INADDR_BROADCAST))memcpy(hardware,broadcast,ETH_ALEN);
 	else if(IN_MULTICAST(ntohl(destination))){
@@ -714,9 +719,10 @@ static int ipv4_input(
 
 static int ipv4_packet_receive(
 	net_device*dev,uint16_t protocol,
-	const void*packet,size_t length,void*private
+	const void*packet,size_t length,const net_packet_info*packet_info,
+	void*private
 ){
-	(void)protocol;(void)private;
+	(void)protocol;(void)packet_info;(void)private;
 	return ipv4_input(dev,packet,length);
 }
 

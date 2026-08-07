@@ -136,6 +136,7 @@ static inline struct cmsghdr*__cmsg_nxthdr(
 #define PF_VSOCK AF_VSOCK
 
 #define SOL_SOCKET 1
+#define SOL_PACKET 263
 #define SO_DEBUG       1
 #define SO_REUSEADDR   2
 #define SO_TYPE        3

@@ -22,9 +22,13 @@
 #include<netinet/in.h>
 #include<netinet/ip.h>
 #include<netinet/ip_icmp.h>
+#include<net/if_arp.h>
+#include<linux/if_ether.h>
+#include<linux/if_packet.h>
 #include<kernel/log.h>
 #include<kernel/cmdline.h>
 #include<kernel/filesystem.h>
+#include<kernel/ethernet.h>
 #include<kernel/ipv4.h>
 #include<kernel/netdevice.h>
 #include<kernel/socket.h>
@@ -63,10 +67,10 @@ static const net_device_ops netdev_test_ops={
 
 static int netdev_test_receive(
 	net_device*dev,uint16_t protocol,
-	const void*packet,size_t length,void*private
+	const void*packet,size_t length,const net_packet_info*info,void*private
 ){
 	netdev_test_state*state=private;
-	(void)dev;(void)protocol;(void)packet;(void)length;
+	(void)dev;(void)protocol;(void)packet;(void)length;(void)info;
 	state->received++;
 	return 0;
 }
@@ -166,6 +170,7 @@ int network_selftest(void){
 	int failed=0;
 	net_device*loop=NULL;
 	file*icmp_file=NULL;
+	file*cooked_file=NULL,*raw_file=NULL;
 	#define check(condition,message) do{ \
 		if(!(condition)){failed++;log_error("failed: %s",message);} \
 	}while(0)
@@ -175,6 +180,10 @@ int network_selftest(void){
 	check(dev&&duplicate,"allocate network interfaces");
 	if(dev&&duplicate){
 		state=netdev_priv(dev);
+		dev->type=ARPHRD_ETHER;
+		dev->addr_len=ETH_ALEN;
+		memcpy(dev->dev_addr,(uint8_t[]){0x02,0,0,0,0,0x41},ETH_ALEN);
+		dev->flags|=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 		handler.private=state;
 		check(netdev_register(dev)==0,"register an interface");
 		check(netdev_register(duplicate)==EEXIST,"reject a duplicate name");
@@ -184,16 +193,86 @@ int network_selftest(void){
 			"register a receive protocol");
 		check(netdev_set_up(dev,true)==0&&state->opened==1,
 			"open an interface");
+		{
+			static const uint16_t test_protocol=0x88b5;
+			static const uint8_t peer_mac[ETH_ALEN]={
+				0x02,0,0,0,0,0x42,
+			};
+			static const uint8_t payload[]={0x70,0x61,0x63,0x6b,0x65,0x74};
+			uint8_t frame[ETH_HLEN+sizeof(payload)];
+			struct sockaddr_ll bind_address={
+				.sll_family=AF_PACKET,
+				.sll_protocol=htons(test_protocol),
+				.sll_ifindex=0,
+			};
+			socket_address address={.length=sizeof(bind_address)};
+			socket_message message;
+			socket_iovec iov;
+			uint8_t output[sizeof(frame)];
+			size_t read=0,sent=0;
+			memcpy(address.data,&bind_address,sizeof(bind_address));
+			check(socket_create_file(
+				AF_PACKET,SOCK_DGRAM,htons(test_protocol),&cooked_file
+			)==0,"create a cooked packet socket");
+			check(socket_create_file(
+				AF_PACKET,SOCK_RAW,htons(ETH_P_ALL),&raw_file
+			)==0,"create a raw packet socket");
+			if(cooked_file&&raw_file){
+				bind_address.sll_ifindex=(int)dev->ifindex;
+				memcpy(address.data,&bind_address,sizeof(bind_address));
+				check(socket_bind(
+					socket_from_file(cooked_file),&address
+				)==0&&socket_bind(
+					socket_from_file(raw_file),&address
+				)==0,"bind packet sockets");
+				memcpy(frame,dev->dev_addr,ETH_ALEN);
+				memcpy(frame+ETH_ALEN,peer_mac,ETH_ALEN);
+				*(uint16_t*)(frame+12)=htons(test_protocol);
+				memcpy(frame+ETH_HLEN,payload,sizeof(payload));
+				check(ethernet_receive(dev,frame,sizeof(frame))==0,
+					"deliver a frame to packet sockets");
+				memzero(output,sizeof(output));read=0;
+				check(file_read(cooked_file,output,sizeof(output),&read)==0&&
+					read==sizeof(payload)&&!memcmp(output,payload,sizeof(payload)),
+					"strip Ethernet headers from cooked receive");
+				memzero(output,sizeof(output));read=0;
+				check(file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"preserve Ethernet headers for raw receive");
+				memzero(&message,sizeof(message));
+				iov=(socket_iovec){.base=(uintn_t)payload,.length=sizeof(payload)};
+				message=(socket_message){
+					.iov=&iov,.iov_count=1,.length=sizeof(payload),
+					.has_name=true,
+				};
+				bind_address.sll_halen=ETH_ALEN;
+				memcpy(bind_address.sll_addr,peer_mac,ETH_ALEN);
+				memcpy(message.name.data,&bind_address,sizeof(bind_address));
+				message.name.length=sizeof(bind_address);
+				check(socket_sendmsg(
+					socket_from_file(cooked_file),&message,&sent
+				)==0&&sent==sizeof(payload),"send a cooked packet");
+				memcpy(frame,peer_mac,ETH_ALEN);
+				memcpy(frame+ETH_ALEN,dev->dev_addr,ETH_ALEN);
+				memzero(output,sizeof(output));read=0;
+				check(file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"observe a cooked packet on the outgoing raw socket");
+			}
+			if(cooked_file)file_unref(cooked_file),cooked_file=NULL;
+			if(raw_file)file_unref(raw_file),raw_file=NULL;
+		}
 		check(netdev_xmit(dev,packet,sizeof(packet))==0&&
-			state->transmitted==1,"transmit through the driver");
+			state->transmitted==2,"transmit through the driver");
 		check(netdev_receive(dev,0x0800,packet,sizeof(packet))==0&&
 			state->received==1,"dispatch an incoming packet");
 		found=netdev_get_by_name("ntest0");
 		check(found==dev,"lookup an interface by name");
 		if(found)netdev_put(found),found=NULL;
 		check(netdev_snapshot(&info,1,&count,NULL)==0&&count==1&&
-			info.ifindex==dev->ifindex&&info.stats.tx_packets==1&&
-			info.stats.rx_packets==1,"snapshot interface state and counters");
+			info.ifindex==dev->ifindex&&info.stats.rx_packets==2&&
+			info.stats.tx_packets==2,
+			"snapshot interface state and counters");
 		check(net_packet_handler_unregister(&handler)==0,
 			"unregister a receive protocol");
 		check(netdev_unregister(dev)==0&&state->stopped==1,
@@ -202,6 +281,8 @@ int network_selftest(void){
 			"an unregistered interface is no longer visible");
 	}
 	if(duplicate)netdev_put(duplicate);
+	if(cooked_file)file_unref(cooked_file);
+	if(raw_file)file_unref(raw_file);
 	if(dev)netdev_put(dev);
 
 	check(socket_family_register(&socket_test_family)==0,

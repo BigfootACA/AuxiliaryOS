@@ -143,6 +143,9 @@ int netdev_register(net_device*dev){
 	dev->next=netdev_list;
 	netdev_list=dev;
 	spinlock_lock(&dev->lock);
+	dev->rx_user_flags=dev->flags&(
+		NETDEV_F_PROMISC|NETDEV_F_ALLMULTI|NETDEV_F_NOARP
+	);
 	dev->registered=true;
 	spinlock_unlock(&dev->lock);
 	dev->refcnt++; /* registry reference */
@@ -326,7 +329,7 @@ int netdev_set_tx_queue_len(net_device*dev,uint32_t length){
 
 int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){
 	uint32_t changeable=NETDEV_F_PROMISC|NETDEV_F_ALLMULTI|NETDEV_F_NOARP;
-	uint32_t old,next;
+	uint32_t old,next,user;
 	int r=0;
 	if(unlikely(!dev||has_bit(mask,NETDEV_F_UP)))RET(EINVAL);
 	if(unlikely(mask&~changeable))RET(EINVAL);
@@ -334,11 +337,49 @@ int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){
 	spinlock_lock(&dev->lock);
 	if(!dev->registered){spinlock_unlock(&dev->lock);r=ENODEV;goto done;}
 	old=dev->flags;
-	next=(old&~mask)|(flags&mask);
+	user=(dev->rx_user_flags&~mask)|(flags&mask);
+	next=(old&~changeable)|(user&changeable);
+	if(dev->promiscuity)next|=NETDEV_F_PROMISC;
+	if(dev->allmulti)next|=NETDEV_F_ALLMULTI;
 	spinlock_unlock(&dev->lock);
-	if(next==old)goto done;
+	if(next==old){
+		spinlock_lock(&dev->lock);
+		dev->rx_user_flags=user;
+		spinlock_unlock(&dev->lock);
+		goto done;
+	}
 	if(dev->ops->set_rx_mode&&(r=dev->ops->set_rx_mode(dev,next))!=0)goto done;
 	spinlock_lock(&dev->lock);
+	dev->rx_user_flags=user;
+	dev->flags=next;
+	spinlock_unlock(&dev->lock);
+	done:
+	spinlock_unlock(&dev->tx_lock);
+	return r?SETERR(r):0;
+}
+
+int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta){
+	unsigned current,next_count;
+	uint32_t old,next;
+	int r=0;
+	if(unlikely(!dev||(flag!=NETDEV_F_PROMISC&&flag!=NETDEV_F_ALLMULTI)||
+		(delta!=1&&delta!=-1)))RET(EINVAL);
+	spinlock_lock(&dev->tx_lock);
+	spinlock_lock(&dev->lock);
+	if(!dev->registered){spinlock_unlock(&dev->lock);r=ENODEV;goto done;}
+	current=flag==NETDEV_F_PROMISC?dev->promiscuity:dev->allmulti;
+	if(delta<0&&!current){spinlock_unlock(&dev->lock);r=ENOENT;goto done;}
+	if(delta>0&&current==UINT_MAX){spinlock_unlock(&dev->lock);r=EOVERFLOW;goto done;}
+	next_count=delta>0?current+1:current-1;
+	old=next=dev->flags;
+	if(next_count)next|=flag;
+	else if(!has_bit(dev->rx_user_flags,flag))next&=~flag;
+	spinlock_unlock(&dev->lock);
+	if(next!=old&&dev->ops->set_rx_mode&&
+	   (r=dev->ops->set_rx_mode(dev,next))!=0)goto done;
+	spinlock_lock(&dev->lock);
+	if(flag==NETDEV_F_PROMISC)dev->promiscuity=next_count;
+	else dev->allmulti=next_count;
 	dev->flags=next;
 	spinlock_unlock(&dev->lock);
 	done:
@@ -424,8 +465,9 @@ int net_packet_handler_unregister(net_packet_handler*handler){
 	return 0;
 }
 
-int netdev_receive(
-	net_device*dev,uint16_t protocol,const void*packet,size_t length
+static int netdev_dispatch_packet(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info,bool outgoing
 ){
 	net_packet_handler*selected[NETDEV_RX_HANDLERS_MAX];
 	net_packet_handler*handler;
@@ -435,13 +477,14 @@ int netdev_receive(
 	spinlock_lock(&dev->lock);
 	if(!dev->registered){spinlock_unlock(&dev->lock);RET(ENODEV);}
 	if(!has_bit(dev->flags,NETDEV_F_UP)){
-		dev->stats.rx_dropped++;
+		if(!outgoing)dev->stats.rx_dropped++;
 		spinlock_unlock(&dev->lock);
 		RET(ENETDOWN);
 	}
 	spinlock_unlock(&dev->lock);
 	spinlock_lock(&netdev_lock);
 	for(handler=packet_handlers;handler;handler=handler->next){
+		if(outgoing&&!handler->receive_outgoing)continue;
 		if(handler->protocol!=NET_PROTOCOL_ALL&&handler->protocol!=protocol)
 			continue;
 		handler->active++;
@@ -450,7 +493,7 @@ int netdev_receive(
 	spinlock_unlock(&netdev_lock);
 	for(i=0;i<count;i++){
 		handler=selected[i];
-		one=handler->receive(dev,protocol,packet,length,handler->private);
+		one=handler->receive(dev,protocol,packet,length,info,handler->private);
 		if(!one)r=0;
 		else if(r==ENOPROTOOPT)r=one;
 		spinlock_lock(&netdev_lock);
@@ -458,10 +501,36 @@ int netdev_receive(
 		if(handler->active)handler->active--;
 		spinlock_unlock(&netdev_lock);
 	}
-	spinlock_lock(&dev->lock);
-	if(!r)dev->stats.rx_packets++,dev->stats.rx_bytes+=length;
-	else if(r==ENOPROTOOPT)dev->stats.rx_dropped++;
-	else dev->stats.rx_errors++;
-	spinlock_unlock(&dev->lock);
+	if(!outgoing){
+		spinlock_lock(&dev->lock);
+		if(!r)dev->stats.rx_packets++,dev->stats.rx_bytes+=length;
+		else if(r==ENOPROTOOPT)dev->stats.rx_dropped++;
+		else dev->stats.rx_errors++;
+		spinlock_unlock(&dev->lock);
+	}
 	return r?SETERR(r):0;
+}
+
+int netdev_receive_info(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info
+){
+	return netdev_dispatch_packet(dev,protocol,packet,length,info,false);
+}
+
+int netdev_receive(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length
+){
+	return netdev_receive_info(dev,protocol,packet,length,NULL);
+}
+
+int netdev_packet_outgoing(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info
+){
+	net_packet_info outgoing={0};
+	if(info)outgoing=*info;
+	outgoing.outgoing=true;
+	(void)netdev_dispatch_packet(dev,protocol,packet,length,&outgoing,true);
+	return 0;
 }

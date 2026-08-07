@@ -286,7 +286,8 @@ static void dhcp_client_packet(
 }
 
 static int dhcp_packet_receive(
-	net_device*dev,uint16_t protocol,const void*data,size_t length,void*private
+	net_device*dev,uint16_t protocol,const void*data,size_t length,
+	const net_packet_info*packet_info,void*private
 ){
 	const struct iphdr*ip=data;
 	const dhcp_udp_header*udp;
@@ -294,7 +295,7 @@ static int dhcp_packet_receive(
 	dhcp_client*client;
 	size_t header_length,total,udp_length,dhcp_length;
 	bool handled=false;
-	(void)protocol;(void)private;
+	(void)protocol;(void)packet_info;(void)private;
 	if(!dev||!data||length<sizeof(*ip))return ENOPROTOOPT;
 	if(ip->version!=IPVERSION||ip->ihl<5||
 		(size_t)ip->ihl*4>length||ip->protocol!=IPPROTO_UDP)return ENOPROTOOPT;

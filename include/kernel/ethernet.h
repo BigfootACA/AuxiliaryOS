@@ -23,6 +23,10 @@ extern int ethernet_xmit(
 	struct net_device*dev,const uint8_t destination[6],uint16_t protocol,
 	const void*payload,size_t length
 );
+extern int ethernet_xmit_from(
+	struct net_device*dev,const uint8_t destination[6],uint16_t protocol,
+	const void*payload,size_t length,void*origin
+);
 extern int ethernet_receive(
 	struct net_device*dev,const void*frame,size_t length
 );

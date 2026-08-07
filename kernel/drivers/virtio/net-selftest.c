@@ -159,10 +159,11 @@ static void*vnet_test_desc_buffer(vnet_test_queue*queue,uint16_t head,size_t*len
 }
 
 static int vnet_test_receive(
-	net_device*dev,uint16_t protocol,const void*packet,size_t length,void*private
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	const net_packet_info*info,void*private
 ){
 	vnet_test_rx*rx=private;
-	(void)dev;
+	(void)dev;(void)info;
 	if(protocol!=TEST_PROTOCOL)RET(EPROTO);
 	rx->packets++;
 	rx->length=MIN(length,sizeof(rx->payload));

@@ -2,6 +2,7 @@ target-kernel-network += $(O)/kernel/network/netdevice.c.o
 target-kernel-network += $(O)/kernel/network/loopback.c.o
 target-kernel-network += $(O)/kernel/network/ethernet.c.o
 target-kernel-network += $(O)/kernel/network/socket.c.o
+target-kernel-network += $(O)/kernel/network/packet.c.o
 target-kernel-network += $(O)/kernel/network/ipv4.c.o
 target-kernel-network += $(O)/kernel/network/inet_ioctl.c.o
 target-kernel-network += $(O)/kernel/network/arp.c.o

@@ -16,6 +16,7 @@
 #include<net/if_arp.h>
 #include<netinet/in.h>
 #include<linux/if_ether.h>
+#include<linux/if_packet.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/ipv4.h>
@@ -36,8 +37,11 @@ static int loopback_set_mtu(net_device*dev,uint32_t mtu){
 }
 
 static int loopback_xmit(net_device*dev,const void*packet,size_t length){
+	net_packet_info info={.packet_type=PACKET_OUTGOING,.outgoing=true};
 	/* Loopback delivers the payload without taking the transmit lock again. */
-	return netdev_receive(dev,ETH_P_IP,packet,length);
+	(void)netdev_packet_outgoing(dev,ETH_P_IP,packet,length,&info);
+	info.packet_type=PACKET_LOOPBACK,info.outgoing=false;
+	return netdev_receive_info(dev,ETH_P_IP,packet,length,&info);
 }
 
 static const net_device_ops loopback_ops={
