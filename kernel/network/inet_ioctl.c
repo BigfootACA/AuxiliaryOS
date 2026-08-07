@@ -150,6 +150,9 @@ static int route_ioctl(mm_struct*mm,uint64_t value,bool remove){
 	route.gateway=in.sin_addr.s_addr;
 	route.flags=request.rt_flags;
 	if(!route.flags)route.flags=RTF_UP;
+	/* rt_pad3 is reserved by the Linux rtentry ABI; use it for the
+	 * optional source address without changing the structure layout. */
+	route.source=(uint32_t)request.rt_pad3;
 	route.metric=request.rt_metric<0?0:(uint32_t)request.rt_metric;
 	route.mtu=(uint32_t)request.rt_mtu;
 	if(request.rt_dev){

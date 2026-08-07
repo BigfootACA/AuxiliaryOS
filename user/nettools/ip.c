@@ -18,7 +18,11 @@ static void ip_addr_help(void){
 	     "  -h, --help  display this help and exit");
 }
 static void ip_route_help(void){
-	puts("Usage: ip route show\n       ip route add PREFIX [via GATEWAY] dev IFACE [metric N] [src ADDRESS]\n       ip route del PREFIX [via GATEWAY] dev IFACE\n       ip route get ADDRESS\n\n  -h, --help  display this help and exit");
+	puts("Usage: ip route { show | list } [PREFIX|default] [dev IFACE]\n"
+	     "       ip route get [to] ADDRESS [oif IFACE]\n"
+	     "       ip route { add | del } PREFIX [via GATEWAY] [dev IFACE] [metric N] [src ADDRESS]\n\n"
+	     "Show, resolve, add, or delete IPv4 routes.\n\n"
+	     "  -h, --help  display this help and exit");
 }
 static void ip_neigh_help(void){
 	puts("Usage: ip neigh show [dev IFACE]\n       ip neigh add|replace ADDRESS lladdr MAC dev IFACE\n       ip neigh del ADDRESS dev IFACE\n\n  -h, --help  display this help and exit");
@@ -192,25 +196,201 @@ static int ip_addr_modify(int fd,int argc,char **argv,bool deleting){
 	return 0;
 }
 
-static int ip_route_show(int argc,char **argv){
-	char *buffer,*line,*next;size_t length;
+typedef struct ip_route_record{
+	char iface[IFNAMSIZ];
+	uint32_t destination,gateway,netmask,flags,metric;
+}ip_route_record;
+
+static unsigned ip_route_prefix(uint32_t mask){
+	unsigned prefix=0;
+	uint32_t value=ntohl(mask);
+	while(prefix<32&&(value&(0x80000000U>>prefix)))prefix++;
+	return prefix;
+}
+
+static int ip_route_load(ip_route_record **out,size_t *count){
+	char *buffer,*line,*next;
+	const size_t capacity=256;
+	size_t length,used=0;
+	ip_route_record *records;
+	if(!out||!count){errno=EINVAL;return -1;}
+	*out=NULL,*count=0;
+	buffer=malloc(16384);
+	if(!buffer){net_perror("malloc");return -1;}
+	if(net_read_file("/proc/net/route",buffer,16384,&length)<0){
+		net_perror("/proc/net/route");free(buffer);return -1;
+	}
+	records=calloc(capacity,sizeof(*records));
+	if(!records){net_perror("calloc");free(buffer);return -1;}
+	line=buffer;
+	while(line&&*line&&used<capacity){
+		char *at=line,*iface,*destination,*gateway,*flags,*metric,*mask;
+		next=strchr(line,'\n');if(next)*next++=0;
+		iface=ip_next(&at);
+		if(!iface||!strcmp(iface,"Iface")){line=next;continue;}
+		destination=ip_next(&at);gateway=ip_next(&at);flags=ip_next(&at);
+		(void)ip_next(&at);(void)ip_next(&at);metric=ip_next(&at);mask=ip_next(&at);
+		if(!destination||!gateway||!flags||!metric||!mask){line=next;continue;}
+		strlcpy(records[used].iface,iface,sizeof(records[used].iface));
+		records[used].destination=(uint32_t)strtoul(destination,NULL,16);
+		records[used].gateway=(uint32_t)strtoul(gateway,NULL,16);
+		records[used].flags=(uint32_t)strtoul(flags,NULL,16);
+		records[used].metric=(uint32_t)strtoul(metric,NULL,10);
+		records[used].netmask=(uint32_t)strtoul(mask,NULL,16);
+		used++;
+		line=next;
+	}
+	free(buffer);*out=records;*count=used;return 0;
+}
+
+static void ip_route_print(int fd,const ip_route_record *route){
+	char destination[INET_ADDRSTRLEN],gateway[INET_ADDRSTRLEN],source[INET_ADDRSTRLEN];
+	uint32_t address;
+	unsigned prefix;
+	if(!route)return;
+	prefix=ip_route_prefix(route->netmask);
+	if(!prefix)printf("default");
+	else printf("%s/%u",net_ipv4(route->destination,destination,sizeof(destination))?:"?",prefix);
+	if(route->flags&RTF_GATEWAY)
+		printf(" via %s",net_ipv4(route->gateway,gateway,sizeof(gateway))?:"?");
+	printf(" dev %s",route->iface);
+	if(!(route->flags&RTF_GATEWAY)){
+		if(net_get_addr(fd,SIOCGIFADDR,route->iface,&address)==0)
+			printf(" proto kernel scope link src %s",net_ipv4(address,source,sizeof(source))?:"?");
+	}
+	if(route->metric)printf(" metric %u",(unsigned)route->metric);
+	putchar('\n');
+}
+
+static bool ip_route_contains(const ip_route_record *route,uint32_t address){
+	return route&&(ntohl(address)&ntohl(route->netmask))==ntohl(route->destination);
+}
+
+static int ip_route_select(const ip_route_record *routes,size_t count,uint32_t address,const char *device){
+	int selected=-1;
+	unsigned best_prefix=0;
+	uint32_t best_metric=UINT32_MAX;
+	for(size_t i=0;i<count;i++){
+		unsigned prefix;
+		if(!(routes[i].flags&RTF_UP)||!ip_route_contains(&routes[i],address))continue;
+		if(device&&strcmp(device,routes[i].iface))continue;
+		prefix=ip_route_prefix(routes[i].netmask);
+		if(selected<0||prefix>best_prefix||
+			(prefix==best_prefix&&routes[i].metric<best_metric))
+			selected=(int)i,best_prefix=prefix,best_metric=routes[i].metric;
+	}
+	return selected;
+}
+
+static int ip_route_show(int fd,int argc,char **argv){
+	ip_route_record *routes;
+	size_t count;
+	const char *device=NULL,*target=NULL;
+	bool contains=false;
+	uint32_t address=0,mask=0;
 	if(ip_help_requested(argc,argv)){ip_route_help();return 0;}
-	buffer=malloc(16384);if(!buffer){net_perror("malloc");return 1;}
-	if(net_read_file("/proc/net/route",buffer,16384,&length)<0){net_perror("/proc/net/route");free(buffer);return 1;}
-	line=buffer;while(line&&*line){char *at=line,*iface,*d,*g,*flags,*metric,*mask;next=strchr(line,'\n');if(next)*next++=0;iface=ip_next(&at);if(!iface||!strcmp(iface,"Iface")){line=next;continue;}d=ip_next(&at);g=ip_next(&at);flags=ip_next(&at);(void)ip_next(&at);(void)ip_next(&at);metric=ip_next(&at);mask=ip_next(&at);if(!d||!g||!flags||!metric||!mask){line=next;continue;}uint32_t dest=(uint32_t)strtoul(d,NULL,16),gw=(uint32_t)strtoul(g,NULL,16),m=(uint32_t)strtoul(mask,NULL,16),fl=(uint32_t)strtoul(flags,NULL,16);char text[INET_ADDRSTRLEN];printf("%s/%u",net_ipv4(dest,text,sizeof(text))?:"?",({unsigned p=0;uint32_t h=ntohl(m);while(p<32&&(h&(0x80000000U>>p)))p++;p;}));if(fl&RTF_GATEWAY)printf(" via %s",net_ipv4(gw,text,sizeof(text))?:"?");printf(" dev %s metric %u\n",iface,(unsigned)strtoul(metric,NULL,10));line=next;}
-	free(buffer);
-	return 0;
+	for(int i=0;i<argc;i++){
+		if(!strcmp(argv[i],"--"))continue;
+		if(!strcmp(argv[i],"dev")||!strcmp(argv[i],"oif")){
+			if(++i>=argc){net_error("%s: missing device",argv[i-1]);return 2;}
+			device=argv[i];continue;
+		}
+		if(!strcmp(argv[i],"to")||!strcmp(argv[i],"root")||!strcmp(argv[i],"match")||!strcmp(argv[i],"exact")){
+			if(++i>=argc){net_error("%s: missing prefix",argv[i-1]);return 2;}
+			target=argv[i];contains=!strcmp(argv[i-1],"to")||!strchr(target,'/');
+		}else if(!target)target=argv[i],contains=!strchr(target,'/');
+		else {net_error("unknown route selector '%s'",argv[i]);return 2;}
+	}
+	if(target){
+		if(!strcmp(target,"default")){address=0,mask=0;contains=false;}
+		else if(ip_parse_cidr(target,&address,&mask)<0){net_error("invalid route prefix '%s'",target);return 2;}
+	}
+	if(ip_route_load(&routes,&count)<0)return 1;
+	for(size_t i=0;i<count;i++){
+		bool match=true;
+		if(device&&strcmp(device,routes[i].iface))match=false;
+		if(target){
+			if(contains)match=ip_route_contains(&routes[i],address);
+			else match=routes[i].destination==address&&routes[i].netmask==mask;
+		}
+		if(match)ip_route_print(fd,&routes[i]);
+	}
+	free(routes);return 0;
+}
+
+static int ip_route_get(int fd,int argc,char **argv){
+	ip_route_record *routes;
+	size_t count;
+	const char *device=NULL,*target=NULL;
+	uint32_t address,source;
+	int selected;
+	char text[INET_ADDRSTRLEN],source_text[INET_ADDRSTRLEN];
+	if(ip_help_requested(argc,argv)){ip_route_help();return 0;}
+	for(int i=0;i<argc;i++){
+		if(!strcmp(argv[i],"--"))continue;
+		if(!strcmp(argv[i],"to")){if(++i>=argc){net_error("to: missing address");return 2;}target=argv[i];}
+		else if(!strcmp(argv[i],"oif")||!strcmp(argv[i],"dev")){
+			if(++i>=argc){net_error("%s: missing device",argv[i-1]);return 2;}
+			device=argv[i];
+		}else if(!strcmp(argv[i],"from")){if(++i>=argc){net_error("from: missing address");return 2;}}
+		else if(!target)target=argv[i];
+		else {net_error("unknown route get option '%s'",argv[i]);return 2;}
+	}
+	if(!target||net_parse_ipv4(target,&address)<0){net_error("invalid route address");return 2;}
+	if(ip_route_load(&routes,&count)<0)return 1;
+	selected=ip_route_select(routes,count,address,device);
+	if(selected<0){free(routes);errno=ENETUNREACH;net_perror("route get");return 1;}
+	printf("%s",net_ipv4(address,text,sizeof(text))?:"?");
+	if(routes[selected].flags&RTF_GATEWAY){
+		printf(" via %s",net_ipv4(routes[selected].gateway,text,sizeof(text))?:"?");
+	}
+	printf(" dev %s",routes[selected].iface);
+	if(net_get_addr(fd,SIOCGIFADDR,routes[selected].iface,&source)==0)
+		printf(" src %s",net_ipv4(source,source_text,sizeof(source_text))?:"?");
+	putchar('\n');free(routes);return 0;
 }
 
 static int ip_route_modify(int fd,int argc,char **argv,bool deleting){
-	struct rtentry entry={0};const char *device=NULL;uint32_t dest,mask,gw=0,source=0,metric=0;bool have_gw=false;char cidr[40];
+	struct rtentry entry={0};
+	const char *device=NULL,*target=NULL;
+	uint32_t dest=0,mask=0,gw=0,source=0,metric=0;
+	bool have_gw=false,have_source=false;
+	ip_route_record *routes=NULL;
+	size_t count=0;
 	if(ip_help_requested(argc,argv)){ip_route_help();return 0;}
-	if(argc<1||ip_parse_cidr(argv[0],&dest,&mask)<0){net_error("invalid route prefix");return 2;}strlcpy(cidr,argv[0],sizeof(cidr));argv++;argc--;
-	while(argc){const char *key=*argv++;argc--;if(!strcmp(key,"via")||!strcmp(key,"gw")){if(!argc||net_parse_ipv4(*argv++,&gw)<0){net_error("invalid gateway");return 2;}argc--;have_gw=true;}else if(!strcmp(key,"dev")){if(!argc){net_error("missing device");return 2;}device=*argv++;argc--;}else if(!strcmp(key,"metric")){if(!argc||!net_parse_u32(*argv++,&metric,10)){net_error("invalid metric");return 2;}argc--;}else if(!strcmp(key,"src")){if(!argc||net_parse_ipv4(*argv++,&source)<0){net_error("invalid source");return 2;}argc--;}else{net_error("unknown route option '%s'",key);return 2;}}
-	if(!device){net_error("missing device");return 2;}
-	(void)source;
-	entry.rt_flags=RTF_UP|(have_gw?RTF_GATEWAY:0);entry.rt_metric=(short)metric;entry.rt_dev=(char*)device;ip_route_addr(&entry.rt_dst,dest);ip_route_addr(&entry.rt_genmask,mask);ip_route_addr(&entry.rt_gateway,gw);
-	if(ioctl(fd,deleting?SIOCDELRT:SIOCADDRT,&entry)<0){net_perror("route");return 1;}return 0;
+	for(int i=0;i<argc;i++){
+		if(!strcmp(argv[i],"--"))continue;
+		const char *key=argv[i];
+		if(!target&&!strcmp(key,"default")){target=key;dest=mask=0;continue;}
+		if(!target&&strcmp(key,"via")&&strcmp(key,"gw")&&strcmp(key,"dev")&&strcmp(key,"metric")&&strcmp(key,"src")){
+			target=key;continue;
+		}
+		if(!strcmp(key,"via")||!strcmp(key,"gw")){
+			if(++i>=argc||net_parse_ipv4(argv[i],&gw)<0){net_error("%s: invalid gateway",key);return 2;}
+			have_gw=true;
+		}else if(!strcmp(key,"dev")){
+			if(++i>=argc){net_error("dev: missing device");return 2;}device=argv[i];
+		}else if(!strcmp(key,"metric")){
+			if(++i>=argc||!net_parse_u32(argv[i],&metric,10)){net_error("metric: invalid value");return 2;}
+		}else if(!strcmp(key,"src")){
+			if(++i>=argc||net_parse_ipv4(argv[i],&source)<0){net_error("src: invalid address");return 2;}
+			have_source=true;
+		}else {net_error("unknown route option '%s'",key);return 2;}
+	}
+	if(!target){net_error("missing route prefix");return 2;}
+	if(strcmp(target,"default")&&ip_parse_cidr(target,&dest,&mask)<0){net_error("invalid route prefix '%s'",target);return 2;}
+	if(!device){
+		if(ip_route_load(&routes,&count)<0)return 1;
+		int selected=ip_route_select(routes,count,have_gw?gw:dest,NULL);
+		if(selected>=0)device=routes[selected].iface;
+	}
+	if(!device){free(routes);net_error("missing device");return 2;}
+	entry.rt_flags=RTF_UP|(have_gw?RTF_GATEWAY:0);
+	entry.rt_metric=(short)metric;entry.rt_dev=(char*)device;
+	entry.rt_pad3=have_source?(unsigned long)source:0;
+	ip_route_addr(&entry.rt_dst,dest);ip_route_addr(&entry.rt_genmask,mask);ip_route_addr(&entry.rt_gateway,gw);
+	if(ioctl(fd,deleting?SIOCDELRT:SIOCADDRT,&entry)<0){net_perror("route");free(routes);return 1;}
+	free(routes);return 0;
 }
 
 static int ip_neigh(int fd,int argc,char **argv){
@@ -252,16 +432,21 @@ int ip_main(int argc,char **argv){
 			result=ip_addr_modify(fd,argc-optind-1,argv+optind+1,true);
 		else result=ip_addr_show(fd,argc-optind,argv+optind);
 	}else if(object_kind==IP_OBJECT_ROUTE){
-		if(optind>=argc||(ip_word(argv[optind],"show")&&strlen(argv[optind])>=2))
-			result=ip_route_show(optind<argc?argc-optind-1:0,NULL);
+		if(optind<argc&&!strcmp(argv[optind],"--"))optind++;
+		if(optind>=argc)
+			result=ip_route_show(fd,0,NULL);
+		else if((ip_word(argv[optind],"show")&&strlen(argv[optind])>=2)||
+			(ip_word(argv[optind],"list")&&strlen(argv[optind])>=2))
+			result=ip_route_show(fd,argc-optind-1,argv+optind+1);
 		else if(ip_word(argv[optind],"add")&&strlen(argv[optind])>=2)
 			result=ip_route_modify(fd,argc-optind-1,argv+optind+1,false);
 		else if(ip_word(argv[optind],"del")&&strlen(argv[optind])>=2)
 			result=ip_route_modify(fd,argc-optind-1,argv+optind+1,true);
 		else if(ip_word(argv[optind],"get")&&strlen(argv[optind])>=2){
-			if(optind+1>=argc){ip_route_help();result=2;}
-			else result=ip_route_show(0,NULL);
-		}else result=ip_route_show(0,NULL);
+			result=ip_route_get(fd,argc-optind-1,argv+optind+1);
+		}else {
+			result=ip_route_show(fd,argc-optind,argv+optind);
+		}
 	}else result=ip_neigh(fd,argc-optind,argv+optind);
 	close(fd);return result;
 }
