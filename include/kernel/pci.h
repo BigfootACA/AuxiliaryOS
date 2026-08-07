@@ -169,6 +169,8 @@ struct pci_host_bridge{
 struct pci_msi_ops{
 	int(*alloc)(void*data,uint32_t devid,unsigned*irq,
 		uint64_t*address,uint32_t*message);
+	int(*alloc_event)(void*data,uint32_t devid,uint32_t event,unsigned*irq,
+		uint64_t*address,uint32_t*message);
 	void(*free)(void*data,unsigned irq);
 };
 
@@ -217,6 +219,11 @@ extern void*pci_get_drvdata(const pci_dev*dev);
 extern int pci_msi_controller_register(
 	void*fdt,int node,const struct pci_msi_ops*ops,void*data
 );
+extern int pci_msi_controller_alloc(
+	void*fdt,int node,uint32_t devid,uint32_t event,unsigned*irq,
+	uint64_t*address,uint32_t*message
+);
+extern void pci_msi_controller_free(void*fdt,int node,unsigned irq);
 extern int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags);
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);

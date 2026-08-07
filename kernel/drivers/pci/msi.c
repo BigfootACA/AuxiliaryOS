@@ -55,6 +55,25 @@ static struct msi_controller*find_controller(fdt tree,int node){
 	return c;
 }
 
+int pci_msi_controller_alloc(
+	void*tree,int node,uint32_t devid,uint32_t event,unsigned*irq,
+	uint64_t*address,uint32_t*message
+){
+	struct msi_controller*c;
+	if(unlikely(!tree||node<0||!irq||!address||!message))RET(EINVAL);
+	if(!(c=find_controller(tree,node)))RET(EPROBE_DEFER);
+	if(c->ops->alloc_event)
+		return c->ops->alloc_event(c->data,devid,event,irq,address,message);
+	if(event)RET(ENOTSUP);
+	return c->ops->alloc(c->data,devid,irq,address,message);
+}
+
+void pci_msi_controller_free(void*tree,int node,unsigned irq){
+	struct msi_controller*c;
+	if(!tree||node<0)return;
+	if((c=find_controller(tree,node))&&c->ops->free)c->ops->free(c->data,irq);
+}
+
 static struct msi_controller*resolve_msi(pci_dev*dev,uint32_t*devid){
 	pci_host_bridge*host=dev->bus->domain->host;
 	fdt tree=host->of_fdt;
