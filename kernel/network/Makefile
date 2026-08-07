@@ -5,6 +5,7 @@ target-kernel-network += $(O)/kernel/network/socket.c.o
 target-kernel-network += $(O)/kernel/network/ipv4.c.o
 target-kernel-network += $(O)/kernel/network/inet_ioctl.c.o
 target-kernel-network += $(O)/kernel/network/arp.c.o
+target-kernel-network += $(O)/kernel/network/dhcp.c.o
 target-kernel-network += $(O)/kernel/network/unix.c.o
 target-kernel-network += $(O)/kernel/network/selftest.c.o
 $(O)/kernel/network/builtin.a: $(target-kernel-network)

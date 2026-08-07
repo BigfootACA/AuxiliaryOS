@@ -58,6 +58,7 @@ extern int ipv4_address_get(net_device*dev,ipv4_address_info*info);
 extern bool ipv4_address_is_local(uint32_t address);
 extern bool ipv4_address_on_device(net_device*dev,uint32_t address);
 extern void ipv4_device_cleanup(net_device*dev);
+extern void ipv4_dhcp_device_cleanup(net_device*dev);
 extern int ipv4_address_snapshot(
 	ipv4_address_info*out,size_t capacity,size_t*written,size_t*total
 );
