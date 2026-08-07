@@ -36,6 +36,14 @@ static uint64_t arping_now_ms(void){
 	return (uint64_t)ts.tv_sec*1000ULL+(uint64_t)ts.tv_nsec/1000000ULL;
 }
 
+static void arping_wait_until(uint64_t deadline){
+	uint64_t now;
+	while((now=arping_now_ms())<deadline){
+		uint64_t remaining=deadline-now;
+		usleep((unsigned)MIN(remaining,1ULL)*1000U);
+	}
+}
+
 static int arping_select_device(int fd,const char*requested,char out[IFNAMSIZ]){
 	struct if_nameindex*names;
 	if(requested){strlcpy(out,requested,IFNAMSIZ);return 0;}
@@ -115,9 +123,9 @@ int arping_main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	const char*device_arg=NULL,*source_arg=NULL,*destination_arg;
-	uint32_t count=1,timeout=5,interval=1,destination,source=0;
+	uint32_t count=1,timeout=0,interval=1,destination,source=0;
 	bool quit=false,quiet=false,broadcast=false,duplicate=false;
-	bool unsolicited=false,announce=false;
+	bool unsolicited=false,announce=false,timeout_set=false;
 	int option,admin,fd,status=1;
 	unsigned ifindex;
 	uint8_t source_mac[ETH_ALEN],destination_mac[ETH_ALEN],peer_mac[ETH_ALEN];
@@ -133,7 +141,7 @@ int arping_main(int argc,char**argv){
 		case 'U':unsolicited=true;break;
 		case 'A':announce=true;break;
 		case 'c':if(!net_parse_u32(optarg,&count,10)||!count){net_error("invalid count");return 2;}break;
-		case 'w':if(!net_parse_u32(optarg,&timeout,10)||!timeout){net_error("invalid timeout");return 2;}break;
+		case 'w':if(!net_parse_u32(optarg,&timeout,10)||!timeout){net_error("invalid timeout");return 2;}timeout_set=true;break;
 		case 'i':if(!net_parse_u32(optarg,&interval,10)){net_error("invalid interval");return 2;}break;
 		case 'I':device_arg=optarg;break;
 		case 's':source_arg=optarg;break;
@@ -171,13 +179,20 @@ int arping_main(int argc,char**argv){
 		}
 	}
 	{
-		uint64_t end=arping_now_ms()+(uint64_t)timeout*1000ULL;
-		for(unsigned sequence=0;sequence<count&&arping_now_ms()<end;sequence++){
-			uint64_t deadline=MIN(end,arping_now_ms()+1000ULL);
+		uint64_t end=timeout_set?
+			arping_now_ms()+(uint64_t)timeout*1000ULL:UINT64_MAX;
+		uint64_t next_send=arping_now_ms();
+		for(unsigned sequence=0;sequence<count;sequence++){
+			uint64_t deadline,started;
 			bool found=false;
-			uint64_t started=arping_now_ms();
 			uint16_t operation=announce?ARPOP_REPLY:ARPOP_REQUEST;
 			uint32_t request_target=unsolicited?source:destination;
+			if(next_send>=end)break;
+			arping_wait_until(MIN(next_send,end));
+			if(arping_now_ms()>=end)break;
+			started=arping_now_ms();
+			next_send=started+(uint64_t)interval*1000ULL;
+			deadline=MIN(end,interval?next_send:started+1);
 			if(!broadcast&&!found&&received_count)memcpy(destination_mac,peer_mac,ETH_ALEN);
 			if(arping_send(
 				fd,ifindex,destination_mac,source_mac,
@@ -191,7 +206,7 @@ int arping_main(int argc,char**argv){
 					fd,&packet,sizeof(packet),MSG_DONTWAIT,
 					(struct sockaddr*)&address,(socklen_t[]){sizeof(address)}
 				);
-				if(length<0){if(errno!=EAGAIN&&errno!=EINTR)break;usleep(10000);continue;}
+				if(length<0){if(errno!=EAGAIN&&errno!=EINTR)break;usleep(1000);continue;}
 				if((size_t)length<sizeof(packet)||
 					ntohs(packet.header.ar_op)!=ARPOP_REPLY||
 					packet.sender_protocol!=destination||
@@ -207,12 +222,10 @@ int arping_main(int argc,char**argv){
 						duplicate?" DUPLICATE":"");
 				}
 				found=true;received_count++;status=duplicate?1:0;
-				if(quit||duplicate)break;
+				break;
 			}
 			if(!found&&!quiet&&!announce)printf("Timeout waiting for %s\n",destination_text);
 			if(found&&(quit||duplicate))break;
-			if(sequence+1<count&&interval)
-				usleep((unsigned)MIN(interval,UINT_MAX/1000000U)*1000000U);
 		}
 	}
 	if(!quiet)printf("Sent %u probes, received %u replies\n",sent_count,received_count);
