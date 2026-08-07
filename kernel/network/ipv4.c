@@ -481,6 +481,7 @@ static int ipv4_link_output(
 ){
 	net_device_info info;
 	uint8_t hardware[ETH_ALEN];
+	int r;
 	static const uint8_t broadcast[ETH_ALEN]={
 		0xff,0xff,0xff,0xff,0xff,0xff,
 	};
@@ -498,7 +499,18 @@ static int ipv4_link_output(
 		ipv4_address_info address;
 		if(ipv4_address_get(dev,&address)==0&&address.broadcast==destination)
 			memcpy(hardware,broadcast,ETH_ALEN);
-		else CHKRET(ipv4_arp_resolve(dev,source,next_hop,hardware,nonblock));
+		else{
+			r=ipv4_arp_resolve(dev,source,next_hop,hardware,nonblock);
+			if(r==EAGAIN){
+				if((r=ipv4_arp_queue_packet(
+					dev,source,next_hop,packet,length
+				))==0)return 0;
+				if(r!=EALREADY)return r;
+				CHKRET(ipv4_arp_resolve(
+					dev,source,next_hop,hardware,true
+				));
+			}else if(r)return r;
+		}
 	}
 	return ethernet_xmit(dev,hardware,ETH_P_IP,packet,length);
 }

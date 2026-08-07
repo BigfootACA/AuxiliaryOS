@@ -87,6 +87,10 @@ extern int ipv4_arp_resolve(
 	net_device*dev,uint32_t source,uint32_t address,
 	uint8_t hardware[6],bool nonblock
 );
+extern int ipv4_arp_queue_packet(
+	net_device*dev,uint32_t source,uint32_t address,
+	const void*packet,size_t length
+);
 
 extern int ipv4_output(
 	uint8_t protocol,uint32_t source,uint32_t destination,
