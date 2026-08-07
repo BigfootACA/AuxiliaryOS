@@ -30,6 +30,7 @@
 #include<time.h>
 #include<sys/ioctl.h>
 #include<sys/utsname.h>
+#include<sys/uio.h>
 
 #define SYS_dup        23
 #define SYS_dup3       24
@@ -49,6 +50,13 @@
 #define SYS_lseek      62
 #define SYS_read       63
 #define SYS_write      64
+#if WORD_SIZE==4
+#define SYS_readv      145
+#define SYS_writev     146
+#else
+#define SYS_readv      65
+#define SYS_writev     66
+#endif
 #define SYS_getcwd     17
 #define SYS_ioctl      29
 #define SYS_mkdirat    34
@@ -138,6 +146,18 @@ ssize_t read(int fd,void*buf,size_t len){
 ssize_t write(int fd,const void*buf,size_t len){
 	return (ssize_t)sysret(syscall(
 		SYS_write,(uintn_t)(intn_t)fd,(uintn_t)buf,(uintn_t)len
+	));
+}
+
+ssize_t readv(int fd,const struct iovec*iov,int iovcnt){
+	return (ssize_t)sysret(syscall(
+		SYS_readv,(uintn_t)(intn_t)fd,(uintn_t)iov,(uintn_t)(intn_t)iovcnt
+	));
+}
+
+ssize_t writev(int fd,const struct iovec*iov,int iovcnt){
+	return (ssize_t)sysret(syscall(
+		SYS_writev,(uintn_t)(intn_t)fd,(uintn_t)iov,(uintn_t)(intn_t)iovcnt
 	));
 }
 

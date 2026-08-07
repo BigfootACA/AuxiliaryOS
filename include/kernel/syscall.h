@@ -73,6 +73,21 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_uname        160
 #define SYS_getpid       172
 #define SYS_getppid      173
+#define SYS_socket       198
+#define SYS_socketpair   199
+#define SYS_bind         200
+#define SYS_listen       201
+#define SYS_accept       202
+#define SYS_connect      203
+#define SYS_getsockname  204
+#define SYS_getpeername  205
+#define SYS_sendto       206
+#define SYS_recvfrom     207
+#define SYS_setsockopt   208
+#define SYS_getsockopt   209
+#define SYS_shutdown     210
+#define SYS_sendmsg      211
+#define SYS_recvmsg      212
 #define SYS_brk          214
 #define SYS_munmap       215
 #define SYS_mremap       216
@@ -81,6 +96,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_mmap         222
 #define SYS_mprotect     226
 #define SYS_perf_event_open 241
+#define SYS_accept4      242
 #define SYS_wait4        260
 #define SYS_statmount    457
 #define SYS_listmount    458
@@ -92,6 +108,8 @@ typedef struct syscall_entry syscall_entry;
  */
 #define SYS_kernel_ident 65536
 #define SYS_kernel_tasks 65537
+#define SYS_socket_send_compat 65538
+#define SYS_socket_recv_compat 65539
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(

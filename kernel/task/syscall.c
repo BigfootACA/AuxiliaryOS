@@ -524,13 +524,33 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 36:return SYS_sync;
 		case 52:return SYS_umount2;
 		case 118:return SYS_fsync;
+		case 145:return SYS_readv;
+		case 146:return SYS_writev;
 		case 148:return SYS_fdatasync;
 		case 266:return SYS_statfs;
 		case 267:return SYS_fstatfs;
+		case 281:return SYS_socket;
+		case 282:return SYS_bind;
+		case 283:return SYS_connect;
+		case 284:return SYS_listen;
+		case 285:return SYS_accept;
+		case 286:return SYS_getsockname;
+		case 287:return SYS_getpeername;
+		case 288:return SYS_socketpair;
+		case 289:return SYS_socket_send_compat;
+		case 290:return SYS_sendto;
+		case 291:return SYS_socket_recv_compat;
+		case 292:return SYS_recvfrom;
+		case 293:return SYS_shutdown;
+		case 294:return SYS_setsockopt;
+		case 295:return SYS_getsockopt;
+		case 296:return SYS_sendmsg;
+		case 297:return SYS_recvmsg;
 		/* ARM's symlinkat is 331, avoiding EABI sync's number 36. */
 		case 331:return SYS_symlinkat;
 		case 324:return SYS_mknodat;
 		case 364:return SYS_perf_event_open;
+		case 366:return SYS_accept4;
 		default:return nr;
 	}
 }
