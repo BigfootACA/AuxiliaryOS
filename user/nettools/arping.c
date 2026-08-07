@@ -1,14 +1,26 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
 #include<time.h>
+#include<linux/if_ether.h>
+#include<linux/if_packet.h>
+
+typedef struct arping_payload{
+	struct arphdr header;
+	uint8_t sender_hardware[ETH_ALEN];
+	uint32_t sender_protocol;
+	uint8_t target_hardware[ETH_ALEN];
+	uint32_t target_protocol;
+}__attribute__((packed)) arping_payload;
 
 static void arping_help(void){
 	puts("Usage: arping [OPTION...] DESTINATION\n\n"
 	     "Send ARP requests and report neighbor replies.\n\n"
 	     "  -f, --quit             exit after the first reply\n"
 	     "  -q, --quiet            suppress normal output\n"
-	     "  -b, --broadcast        use broadcast requests\n"
+	     "  -b, --broadcast        always use broadcast requests\n"
 	     "  -D, --duplicate        duplicate address detection mode\n"
+	     "  -U, --unsolicited      send an unsolicited ARP request\n"
+	     "  -A, --announce         send an unsolicited ARP reply\n"
 	     "  -c, --count N          stop after N requests\n"
 	     "  -w, --timeout SEC      stop after SEC seconds\n"
 	     "  -i, --interval SEC     wait SEC seconds between requests\n"
@@ -16,15 +28,6 @@ static void arping_help(void){
 	     "  -s, --source ADDRESS   use source IPv4 address\n"
 	     "  -h, --help             display this help and exit\n"
 	     "  -V, --version          display version information and exit");
-}
-
-static uint16_t arping_checksum(const void*data,size_t length){
-	const uint8_t*bytes=data;
-	uint32_t sum=0;
-	while(length>=2){sum+=((uint16_t)bytes[0]<<8)|bytes[1];bytes+=2;length-=2;}
-	if(length)sum+=(uint16_t)bytes[0]<<8;
-	while(sum>>16)sum=(sum&0xffffU)+(sum>>16);
-	return htons((uint16_t)~sum);
 }
 
 static uint64_t arping_now_ms(void){
@@ -53,30 +56,45 @@ static int arping_select_device(int fd,const char*requested,char out[IFNAMSIZ]){
 	return -1;
 }
 
-static int arping_send_probe(int fd,uint32_t destination,unsigned sequence){
-	struct icmphdr packet={0};
-	struct sockaddr_in target={
-		.sin_family=AF_INET,.sin_addr={.s_addr=destination},
-	};
-	packet.type=ICMP_ECHO;
-	packet.un.echo.id=htons((uint16_t)getpid());
-	packet.un.echo.sequence=htons((uint16_t)sequence);
-	packet.checksum=arping_checksum(&packet,sizeof(packet));
-	return (int)sendto(fd,&packet,sizeof(packet),MSG_DONTWAIT,
-		(const struct sockaddr*)&target,sizeof(target));
+static int arping_interface(int fd,const char*name,unsigned*ifindex,uint8_t mac[ETH_ALEN]){
+	struct ifreq request;
+	if(net_get_ifreq(fd,SIOCGIFINDEX,name,&request)<0)return -1;
+	if(request.ifr_ifindex<=0){errno=ENODEV;return -1;}
+	*ifindex=(unsigned)request.ifr_ifindex;
+	if(net_get_ifreq(fd,SIOCGIFHWADDR,name,&request)<0)return -1;
+	if(request.ifr_hwaddr.sa_family!=ARPHRD_ETHER){errno=EAFNOSUPPORT;return -1;}
+	memcpy(mac,request.ifr_hwaddr.sa_data,ETH_ALEN);
+	return 0;
 }
 
-static int arping_lookup(int fd,const char*device,uint32_t destination,
-	uint8_t hardware[6]){
-	struct arpreq request={0};
-	struct sockaddr_in address={
-		.sin_family=AF_INET,.sin_addr={.s_addr=destination},
+static int arping_send(
+	int fd,unsigned ifindex,const uint8_t destination[ETH_ALEN],
+	const uint8_t source_mac[ETH_ALEN],uint32_t source,uint32_t target,
+	uint16_t operation,bool announce
+){
+	arping_payload packet={0};
+	struct sockaddr_ll address={
+		.sll_family=AF_PACKET,
+		.sll_protocol=htons(ETH_P_ARP),
+		.sll_ifindex=(int)ifindex,
+		.sll_halen=ETH_ALEN,
 	};
-	memcpy(&request.arp_pa,&address,sizeof(address));
-	strlcpy(request.arp_dev,device,sizeof(request.arp_dev));
-	if(ioctl(fd,SIOCGARP,&request)<0)return -1;
-	memcpy(hardware,request.arp_ha.sa_data,6);
-	return 0;
+	packet.header.ar_hrd=htons(ARPHRD_ETHER);
+	packet.header.ar_pro=htons(ETH_P_IP);
+	packet.header.ar_hln=ETH_ALEN;
+	packet.header.ar_pln=sizeof(uint32_t);
+	packet.header.ar_op=htons(operation);
+	memcpy(packet.sender_hardware,source_mac,ETH_ALEN);
+	packet.sender_protocol=source;
+	memcpy(packet.target_hardware,destination,ETH_ALEN);
+	packet.target_protocol=target;
+	if(announce&&operation==ARPOP_REQUEST)
+		memzero(packet.target_hardware,ETH_ALEN);
+	memcpy(address.sll_addr,destination,ETH_ALEN);
+	return (int)sendto(
+		fd,&packet,sizeof(packet),MSG_DONTWAIT,
+		(const struct sockaddr*)&address,sizeof(address)
+	);
 }
 
 int arping_main(int argc,char**argv){
@@ -85,6 +103,8 @@ int arping_main(int argc,char**argv){
 		{"quiet",no_argument,NULL,'q'},
 		{"broadcast",no_argument,NULL,'b'},
 		{"duplicate",no_argument,NULL,'D'},
+		{"unsolicited",no_argument,NULL,'U'},
+		{"announce",no_argument,NULL,'A'},
 		{"count",required_argument,NULL,'c'},
 		{"timeout",required_argument,NULL,'w'},
 		{"interval",required_argument,NULL,'i'},
@@ -97,16 +117,21 @@ int arping_main(int argc,char**argv){
 	const char*device_arg=NULL,*source_arg=NULL,*destination_arg;
 	uint32_t count=1,timeout=5,interval=1,destination,source=0;
 	bool quit=false,quiet=false,broadcast=false,duplicate=false;
-	int option,fd,status=1;
+	bool unsolicited=false,announce=false;
+	int option,admin,fd,status=1;
+	unsigned ifindex;
+	uint8_t source_mac[ETH_ALEN],destination_mac[ETH_ALEN],peer_mac[ETH_ALEN];
 	char device[IFNAMSIZ],source_text[INET_ADDRSTRLEN],destination_text[INET_ADDRSTRLEN];
-	uint8_t hardware[6];
+	uint32_t sent_count=0,received_count=0;
 	net_reset_getopt();
-	while((option=getopt_long(argc,argv,"fqbDc:w:i:I:s:hV",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"fqbDUAc:w:i:I:s:hV",options,NULL))!=-1){
 		switch(option){
 		case 'f':quit=true;break;
 		case 'q':quiet=true;break;
 		case 'b':broadcast=true;break;
 		case 'D':duplicate=true;break;
+		case 'U':unsolicited=true;break;
+		case 'A':announce=true;break;
 		case 'c':if(!net_parse_u32(optarg,&count,10)||!count){net_error("invalid count");return 2;}break;
 		case 'w':if(!net_parse_u32(optarg,&timeout,10)||!timeout){net_error("invalid timeout");return 2;}break;
 		case 'i':if(!net_parse_u32(optarg,&interval,10)){net_error("invalid interval");return 2;}break;
@@ -122,48 +147,76 @@ int arping_main(int argc,char**argv){
 	if(optind<argc){net_error("unexpected argument '%s'",argv[optind]);return 2;}
 	if(net_parse_ipv4(destination_arg,&destination)<0){net_error("invalid destination '%s'",destination_arg);return 2;}
 	if(source_arg&&net_parse_ipv4(source_arg,&source)<0){net_error("invalid source '%s'",source_arg);return 2;}
-	fd=net_open_admin();
-	if(fd<0){net_perror("socket");return 1;}
-	if(arping_select_device(fd,device_arg,device)<0){net_perror("interface");close(fd);return 1;}
-	if(!source&&net_get_addr(fd,SIOCGIFADDR,device,&source)<0)source=0;
-	(void)broadcast;
-	if(!quiet){
-		net_ipv4(destination,destination_text,sizeof(destination_text));
-		if(source)net_ipv4(source,source_text,sizeof(source_text));
-		printf("ARPING %s from %s %s\n",destination_text,
-			source?source_text:"0.0.0.0",device);
+	if(unsolicited&&announce){net_error("--unsolicited and --announce are mutually exclusive");return 2;}
+	admin=net_open_admin();
+	if(admin<0){net_perror("socket");return 1;}
+	if(arping_select_device(admin,device_arg,device)<0){net_perror("interface");close(admin);return 1;}
+	if(arping_interface(admin,device,&ifindex,source_mac)<0){net_perror(device);close(admin);return 1;}
+	if(!source&&!duplicate&&net_get_addr(admin,SIOCGIFADDR,device,&source)<0)source=0;
+	if(duplicate)source=0;
+	memset(destination_mac,0xff,sizeof(destination_mac));
+	net_ipv4(destination,destination_text,sizeof(destination_text));
+	if(source)net_ipv4(source,source_text,sizeof(source_text));
+	if(!quiet)printf("ARPING %s from %s %s\n",destination_text,source?source_text:"0.0.0.0",device);
+	fd=socket(AF_PACKET,SOCK_DGRAM|SOCK_NONBLOCK,htons(ETH_P_ARP));
+	if(fd<0){net_perror("socket");close(admin);return 1;}
+	{
+		struct sockaddr_ll bind_address={
+			.sll_family=AF_PACKET,
+			.sll_protocol=htons(ETH_P_ARP),
+			.sll_ifindex=(int)ifindex,
+		};
+		if(bind(fd,(const struct sockaddr*)&bind_address,sizeof(bind_address))<0){
+			net_perror("bind");close(fd);close(admin);return 1;
+		}
 	}
 	{
-		int raw=socket(AF_INET,SOCK_RAW|SOCK_NONBLOCK,IPPROTO_ICMP);
 		uint64_t end=arping_now_ms()+(uint64_t)timeout*1000ULL;
-		if(raw<0){net_perror("socket");close(fd);return 1;}
-		if(setsockopt(raw,SOL_SOCKET,SO_BINDTODEVICE,device,
-			(socklen_t)(strlen(device)+1))<0){net_perror(device);close(raw);close(fd);return 1;}
-		if(source&&bind(raw,(const struct sockaddr*)&(struct sockaddr_in){
-			.sin_family=AF_INET,.sin_addr={.s_addr=source},
-		},sizeof(struct sockaddr_in))<0){net_perror("bind");close(raw);close(fd);return 1;}
 		for(unsigned sequence=0;sequence<count&&arping_now_ms()<end;sequence++){
 			uint64_t deadline=MIN(end,arping_now_ms()+1000ULL);
 			bool found=false;
-			if(arping_send_probe(raw,destination,sequence)<0){
-				if(errno!=EAGAIN){net_perror("sendto");status=1;break;}
-			}
+			uint64_t started=arping_now_ms();
+			uint16_t operation=announce?ARPOP_REPLY:ARPOP_REQUEST;
+			uint32_t request_target=unsolicited?source:destination;
+			if(!broadcast&&!found&&received_count)memcpy(destination_mac,peer_mac,ETH_ALEN);
+			if(arping_send(
+				fd,ifindex,destination_mac,source_mac,
+				source,request_target,operation,unsolicited
+			)<0&&errno!=EAGAIN){net_perror("sendto");status=1;break;}
+			sent_count++;
 			while(arping_now_ms()<deadline){
-				if(arping_lookup(fd,device,destination,hardware)==0){
-					char mac[32];net_mac(hardware,6,mac,sizeof(mac));
-					if(!quiet)printf("Unicast reply from %s [%s] %s\n",
-						destination_arg,mac,duplicate?"DUPLICATE":"");
-					found=true;status=duplicate?1:0;break;
+				arping_payload packet;
+				struct sockaddr_ll address;
+				ssize_t length=recvfrom(
+					fd,&packet,sizeof(packet),MSG_DONTWAIT,
+					(struct sockaddr*)&address,(socklen_t[]){sizeof(address)}
+				);
+				if(length<0){if(errno!=EAGAIN&&errno!=EINTR)break;usleep(10000);continue;}
+				if((size_t)length<sizeof(packet)||
+					ntohs(packet.header.ar_op)!=ARPOP_REPLY||
+					packet.sender_protocol!=destination||
+					!memcmp(packet.sender_hardware,source_mac,ETH_ALEN))continue;
+				memcpy(peer_mac,packet.sender_hardware,ETH_ALEN);
+				memcpy(destination_mac,packet.sender_hardware,ETH_ALEN);
+				if(!quiet){
+					char mac[32];
+					net_mac(packet.sender_hardware,ETH_ALEN,mac,sizeof(mac));
+					printf("Unicast reply from %s [%s] %llu ms%s\n",
+						destination_text,mac,
+						(unsigned long long)(arping_now_ms()-started),
+						duplicate?" DUPLICATE":"");
 				}
-				usleep(10000);
+				found=true;received_count++;status=duplicate?1:0;
+				if(quit||duplicate)break;
 			}
+			if(!found&&!quiet&&!announce)printf("Timeout waiting for %s\n",destination_text);
 			if(found&&(quit||duplicate))break;
-			if(!found&&!quiet)printf("Timeout waiting for %s\n",destination_arg);
 			if(sequence+1<count&&interval)
 				usleep((unsigned)MIN(interval,UINT_MAX/1000000U)*1000000U);
 		}
-		close(raw);
 	}
-	close(fd);
+	if(!quiet)printf("Sent %u probes, received %u replies\n",sent_count,received_count);
+	close(fd);close(admin);
+	if(duplicate)return received_count?1:0;
 	return status;
 }
