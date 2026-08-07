@@ -114,7 +114,8 @@ int virtio_selftest(void){
 	t.features=BIT(VIRTIO_F_VERSION_1)|BIT(1)|BIT(5);
 	t.qsize=8;
 	t.vdev.ops=&test_ops;
-	t.vdev.device_id=1;
+	/* Do not bind this transport-core fixture to a real device driver. */
+	t.vdev.device_id=0xfffe;
 	t.vdev.vendor_id=0x12345678;
 	check(virtio_register_device(&t.vdev)==0);
 	check((t.status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==
