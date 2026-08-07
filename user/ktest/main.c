@@ -81,6 +81,13 @@ extern char**environ;
 #define SYS_FSTATFS   44
 #endif
 #define SYS_FTRUNCATE 46
+#if WORD_SIZE==4
+#define SYS_FSYNC 118
+#define SYS_FDATASYNC 148
+#else
+#define SYS_FSYNC 82
+#define SYS_FDATASYNC 83
+#endif
 #define SYS_OPENAT   56
 #define SYS_CLOSE    57
 #define SYS_PIPE2    59
@@ -921,6 +928,10 @@ static void test_fd(void){
 		syscall(SYS_WRITE,fd,(uintn_t)text,sizeof(text))==(intn_t)sizeof(text),
 		"write to an opened file"
 	);
+	check(fsync((int)fd)==0,"fsync flushes an opened file");
+	check(fdatasync((int)fd)==0,"fdatasync flushes an opened file");
+	check(syscall(SYS_FSYNC,fd,0,0,0,0,0)==0,"fsync uses the Linux syscall number");
+	check(syscall(SYS_FDATASYNC,fd,0,0,0,0,0)==0,"fdatasync uses the Linux syscall number");
 	// the position advanced with the write, so seek back to read it
 	check(syscall(SYS_LSEEK,fd,0,SEEK_CUR)==(intn_t)sizeof(text),"lseek reports the position");
 	check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0,"seek back to the start");
@@ -3487,6 +3498,52 @@ static void test_toolbox_extended(void){
 	}
 }
 
+static void test_toolbox_io_tools(void){
+	static const char script[]=
+		"rm -rf /tmp/io-tools; mkdir -p /tmp/io-tools || exit 1; "
+		"printf 'AuxiliaryOS io regression\\n' > /tmp/io-tools/input; "
+		"dd of=/tmp/io-tools/copy if=/tmp/io-tools/input ibs=3 obs=5 "
+		"count=20 status=none conv=fsync || exit 2; "
+		"cmp -s /tmp/io-tools/input /tmp/io-tools/copy || exit 3; "
+		"dd if=/dev/zero of=/tmp/io-tools/sparse bs=4K count=3 "
+		"status=none conv=sparse || exit 4; "
+		"stat -c '%s' /tmp/io-tools/sparse > /tmp/io-tools/sparse-size; "
+		"printf '12288\\n' > /tmp/io-tools/sparse-size.expected; "
+		"cmp -s /tmp/io-tools/sparse-size /tmp/io-tools/sparse-size.expected || exit 5; "
+		"fio --name=writer --filename=/tmp/io-tools/fio-data --rw=write "
+		"--bs=4K --size=64K --end_fsync --output-format=json "
+		"> /tmp/io-tools/write.json || exit 6; "
+		"grep -F 'io_bytes' /tmp/io-tools/write.json >/dev/null || exit 7; "
+		"fio --name=reader --filename=/tmp/io-tools/fio-data --rw=read "
+		"--bs=4K --size=64K --verify=1 --output-format=terse "
+		"> /tmp/io-tools/read.terse || exit 8; "
+		"grep -F 'reader' /tmp/io-tools/read.terse >/dev/null || exit 9; "
+		"fio --parse-only filename=/tmp/io-tools/fio-data rw=read bs=4K "
+		"> /tmp/io-tools/parse.out || exit 10; "
+		"dd --help > /tmp/io-tools/dd-help || exit 11; "
+		"fio --help > /tmp/io-tools/fio-help || exit 12; "
+		"grep -F 'Usage: dd' /tmp/io-tools/dd-help >/dev/null || exit 13; "
+		"grep -F 'Usage: fio' /tmp/io-tools/fio-help >/dev/null || exit 14";
+	char*argv[]={(char*)"/bin/sh",(char*)"-c",(char*)script,(char*)"ktest-io-tools",NULL};
+	char*envp[]={(char*)"PATH=/bin:/sbin",(char*)"HOME=/",(char*)"TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	{
+		intn_t shell_fd=do_open("/bin/sh",O_RDONLY);
+		if(shell_fd<0)return;
+		syscall(SYS_CLOSE,shell_fd,0,0,0,0,0);
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the dd/fio regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"dd and fio copy, verify and report I/O successfully");
+}
+
 static void test_toolbox_mknod_options(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-mknod; mkdir -p /tmp/tbox-mknod || exit 1; "
@@ -5933,7 +5990,7 @@ static void test_toolbox_ps_fields(void){
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"df dirname echo env false fold getty grep head kill killall ln login ls "
+		"df dd dirname echo env false fio fold getty grep head kill killall ln login ls "
 		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
 		"printenv ps pstree'; "
 		"applets2='pwd readlink rev rm rmdir seq setsid sleep sort stat strings "
@@ -5948,7 +6005,7 @@ static void test_toolbox_help(void){
 		"[ $? -ne 0 ] || exit 130; "
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
 		"for app in arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"df dirname echo env false fold getty grep head kill killall ln login ls "
+		"df dd dirname echo env false fio fold getty grep head kill killall ln login ls "
 		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
 		"printenv ps pstree "
 		"pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail "
@@ -6606,6 +6663,7 @@ int main(int argc,char**argv){
 	test_ktools_mmio();
 	test_shell_toolbox();
 	test_toolbox_extended();
+	test_toolbox_io_tools();
 	test_toolbox_mknod_options();
 	test_toolbox_unlink_options();
 	test_toolbox_rm_options();
