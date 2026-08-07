@@ -34,6 +34,7 @@
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
+#include<sys/un.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -252,7 +253,6 @@ static void test_basic(void){
 
 static void test_socket_abi(void){
 	struct sockaddr address={.sa_family=AF_INET};
-	int pair[2]={-1,-1};
 	int fd;
 	char byte=0;
 	errno=0;
@@ -269,12 +269,6 @@ static void test_socket_abi(void){
 	check(
 		socket(AF_MAX,SOCK_STREAM,0)<0&&errno==EAFNOSUPPORT,
 		"socket rejects an out-of-range address family"
-	);
-	errno=0;
-	check(
-		socketpair(AF_UNIX,SOCK_STREAM,0,pair)<0&&
-		errno==EAFNOSUPPORT&&pair[0]==-1&&pair[1]==-1,
-		"socketpair leaves its output untouched when the family is absent"
 	);
 	fd=open("/dev/null",O_RDONLY);
 	check(fd>=0,"open an ordinary descriptor for socket ABI checks");
@@ -296,6 +290,297 @@ static void test_socket_abi(void){
 		shutdown(-1,SHUT_RDWR)<0&&errno==EBADF,
 		"socket calls report EBADF for an invalid descriptor"
 	);
+}
+
+static socklen_t unix_path_address(
+	struct sockaddr_un*address,const char*path
+){
+	memzero(address,sizeof(*address));
+	address->sun_family=AF_UNIX;
+	strlcpy(address->sun_path,path,sizeof(address->sun_path));
+	return (socklen_t)(
+		offsetof(struct sockaddr_un,sun_path)+strlen(address->sun_path)+1
+	);
+}
+
+static socklen_t unix_abstract_address(
+	struct sockaddr_un*address,const char*name
+){
+	size_t length=strlen(name);
+	memzero(address,sizeof(*address));
+	address->sun_family=AF_UNIX;
+	memcpy(address->sun_path+1,name,length);
+	return (socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+length);
+}
+
+static void test_unix_socketpair(void){
+	union{
+		struct cmsghdr align;
+		uint8_t data[CMSG_SPACE(sizeof(struct ucred))+CMSG_SPACE(sizeof(int))];
+	}control;
+	struct iovec send_iov={.iov_base=(void*)"rights",.iov_len=6};
+	struct iovec receive_iov;
+	struct msghdr send_header={0},receive_header={0};
+	struct cmsghdr*cmsg;
+	struct ucred credentials={0};
+	struct stat st;
+	char payload[16]={0},file_data[8]={0};
+	int pair[2]={-1,-1},passed=-1,source=-1,enabled=1;
+	int domain=0,type=0,protocol=-1;
+	socklen_t length;
+	ssize_t result;
+
+	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,
+		"create a Unix stream socketpair");
+	if(pair[0]<0||pair[1]<0)goto done;
+	check(fstat(pair[0],&st)==0&&S_ISSOCK(st.st_mode),
+		"Unix descriptors report S_IFSOCK");
+	length=sizeof(domain);
+	check(getsockopt(pair[0],SOL_SOCKET,SO_DOMAIN,&domain,&length)==0&&
+		domain==AF_UNIX&&length==sizeof(domain),
+		"SO_DOMAIN identifies AF_UNIX");
+	length=sizeof(type);
+	check(getsockopt(pair[0],SOL_SOCKET,SO_TYPE,&type,&length)==0&&
+		type==SOCK_STREAM,"SO_TYPE identifies a Unix stream");
+	length=sizeof(protocol);
+	check(getsockopt(pair[0],SOL_SOCKET,SO_PROTOCOL,&protocol,&length)==0&&
+		protocol==0,"SO_PROTOCOL reports the Unix default protocol");
+	length=sizeof(credentials);
+	check(getsockopt(
+		pair[0],SOL_SOCKET,SO_PEERCRED,&credentials,&length
+	)==0&&credentials.pid==getpid()&&credentials.uid==0&&credentials.gid==0,
+		"SO_PEERCRED reports peer credentials");
+	check(setsockopt(
+		pair[1],SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)
+	)==0,"enable Unix credential reception");
+
+	source=open("/tmp/ktest-unix-rights",O_RDWR|O_CREAT|O_TRUNC,0600);
+	check(source>=0&&write(source,"fd-data",7)==7&&lseek(source,0,SEEK_SET)==0,
+		"prepare a descriptor for SCM_RIGHTS");
+	if(source<0)goto done;
+	memzero(&control,sizeof(control));
+	send_header.msg_iov=&send_iov;
+	send_header.msg_iovlen=1;
+	send_header.msg_control=control.data;
+	send_header.msg_controllen=CMSG_SPACE(sizeof(int));
+	cmsg=CMSG_FIRSTHDR(&send_header);
+	cmsg->cmsg_len=CMSG_LEN(sizeof(int));
+	cmsg->cmsg_level=SOL_SOCKET;
+	cmsg->cmsg_type=SCM_RIGHTS;
+	memcpy(CMSG_DATA(cmsg),&source,sizeof(source));
+	check(sendmsg(pair[0],&send_header,0)==6,
+		"send a descriptor over a Unix stream");
+
+	memzero(&control,sizeof(control));
+	receive_iov=(struct iovec){.iov_base=payload,.iov_len=sizeof(payload)};
+	receive_header=(struct msghdr){
+		.msg_iov=&receive_iov,.msg_iovlen=1,
+		.msg_control=control.data,.msg_controllen=sizeof(control.data),
+	};
+	result=recvmsg(pair[1],&receive_header,MSG_CMSG_CLOEXEC);
+	for(cmsg=CMSG_FIRSTHDR(&receive_header);cmsg;
+	    cmsg=CMSG_NXTHDR(&receive_header,cmsg)){
+		if(cmsg->cmsg_level!=SOL_SOCKET)continue;
+		if(cmsg->cmsg_type==SCM_CREDENTIALS)
+			memcpy(&credentials,CMSG_DATA(cmsg),sizeof(credentials));
+		if(cmsg->cmsg_type==SCM_RIGHTS)
+			memcpy(&passed,CMSG_DATA(cmsg),sizeof(passed));
+	}
+	check(result==6&&!memcmp(payload,"rights",6),
+		"receive Unix stream payload with ancillary data");
+	check(credentials.pid==getpid()&&credentials.uid==0&&credentials.gid==0,
+		"SCM_CREDENTIALS carries sender credentials");
+	check(passed>=0&&syscall(SYS_FCNTL,passed,F_GETFD,0,0,0,0)==FD_CLOEXEC,
+		"MSG_CMSG_CLOEXEC marks a received descriptor");
+	if(passed>=0){
+		check(read(passed,file_data,7)==7&&!memcmp(file_data,"fd-data",7),
+			"SCM_RIGHTS preserves the open file description");
+	}
+	check(shutdown(pair[0],SHUT_WR)==0&&recv(pair[1],payload,1,0)==0,
+		"SHUT_WR delivers Unix stream EOF");
+	done:
+	if(passed>=0)close(passed);
+	if(source>=0)close(source);
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+	unlink("/tmp/ktest-unix-rights");
+}
+
+static void test_unix_path_stream(void){
+	static const char path[]="/tmp/ktest-unix.sock";
+	struct sockaddr_un address,peer;
+	struct stat st;
+	socklen_t address_length,peer_length;
+	char data[16]={0};
+	int server=-1,client=-1,accepted=-1,refused=-1;
+	int flags;
+	unlink(path);
+	address_length=unix_path_address(&address,path);
+	server=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+	check(server>=0,"create a pathname Unix listener");
+	if(server<0)goto done;
+	check(bind(server,(struct sockaddr*)&address,address_length)==0&&
+		stat(path,&st)==0&&S_ISSOCK(st.st_mode),
+		"bind creates a pathname socket inode");
+	errno=0;
+	check(open(path,O_RDONLY)<0&&errno==ENXIO,
+		"ordinary open rejects a pathname socket inode");
+	check(listen(server,2)==0,"listen on a pathname Unix socket");
+	errno=0;
+	check(accept(server,NULL,NULL)<0&&errno==EAGAIN,
+		"nonblocking Unix accept reports an empty queue");
+	client=socket(AF_UNIX,SOCK_STREAM,0);
+	check(client>=0&&connect(
+		client,(struct sockaddr*)&address,address_length
+	)==0,"connect to a pathname Unix listener");
+	peer_length=sizeof(peer);
+	accepted=accept(server,(struct sockaddr*)&peer,&peer_length);
+	check(accepted>=0,"accept a pathname Unix connection");
+	if(accepted>=0){
+		flags=(int)syscall(SYS_FCNTL,accepted,F_GETFL,0,0,0,0);
+		check(flags>=0&&!(flags&O_NONBLOCK),
+			"accept does not inherit listener O_NONBLOCK");
+		check(send(client,"pathname",8,0)==8&&recv(
+			accepted,data,sizeof(data),0
+		)==8&&!memcmp(data,"pathname",8),
+			"exchange data over a pathname Unix stream");
+		peer_length=sizeof(peer);
+		check(getsockname(
+			accepted,(struct sockaddr*)&peer,&peer_length
+		)==0&&peer_length==address_length&&
+			!memcmp(&peer,&address,address_length),
+			"accepted socket inherits the listener name");
+	}
+	if(accepted>=0)close(accepted),accepted=-1;
+	if(client>=0){
+		errno=0;
+		check(send(client,"x",1,MSG_NOSIGNAL)<0&&errno==EPIPE,
+			"a closed Unix stream peer reports EPIPE");
+	}
+	if(client>=0)close(client),client=-1;
+	close(server),server=-1;
+	refused=socket(AF_UNIX,SOCK_STREAM,0);
+	errno=0;
+	check(refused>=0&&connect(
+		refused,(struct sockaddr*)&address,address_length
+	)<0&&errno==ECONNREFUSED,
+		"a closed pathname socket refuses new connections");
+	done:
+	if(refused>=0)close(refused);
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(server>=0)close(server);
+	check(unlink(path)==0&&stat(path,&st)<0&&errno==ENOENT,
+		"pathname socket inode persists until unlink");
+}
+
+static void test_unix_datagram(void){
+	struct sockaddr_un first_address,second_address,source_address,unspec={0};
+	socklen_t first_length,second_length,source_length;
+	char data[8]={0};
+	int first=-1,second=-1;
+	ssize_t result;
+	first_length=unix_abstract_address(&first_address,"ktest-dgram-a");
+	second_length=unix_abstract_address(&second_address,"ktest-dgram-b");
+	first=socket(AF_UNIX,SOCK_DGRAM,0);
+	second=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK,0);
+	check(first>=0&&second>=0,"create Unix datagram sockets");
+	if(first<0||second<0)goto done;
+	check(bind(first,(struct sockaddr*)&first_address,first_length)==0&&
+		bind(second,(struct sockaddr*)&second_address,second_length)==0,
+		"bind abstract Unix datagram addresses");
+	check(sendto(
+		first,"abcdef",6,0,(struct sockaddr*)&second_address,second_length
+	)==6,"send an abstract Unix datagram");
+	source_length=sizeof(source_address);
+	result=recvfrom(
+		second,data,3,MSG_TRUNC,
+		(struct sockaddr*)&source_address,&source_length
+	);
+	check(result==6&&!memcmp(data,"abc",3),
+		"MSG_TRUNC returns the original Unix datagram length");
+	check(source_length==first_length&&
+		!memcmp(&source_address,&first_address,first_length),
+		"recvfrom returns the abstract sender address");
+	check(connect(
+		first,(struct sockaddr*)&second_address,second_length
+	)==0&&send(first,"one",3,0)==3&&send(first,"two",3,0)==3,
+		"connect and queue multiple Unix datagrams");
+	memzero(data,sizeof(data));
+	check(recv(second,data,sizeof(data),0)==3&&!memcmp(data,"one",3),
+		"Unix datagram receive preserves the first message boundary");
+	memzero(data,sizeof(data));
+	check(recv(second,data,sizeof(data),0)==3&&!memcmp(data,"two",3),
+		"Unix datagram receive preserves the second message boundary");
+	unspec.sun_family=AF_UNSPEC;
+	check(connect(
+		first,(struct sockaddr*)&unspec,sizeof(unspec.sun_family)
+	)==0,"AF_UNSPEC disconnects a Unix datagram socket");
+	errno=0;
+	check(send(first,"x",1,0)<0&&errno==EDESTADDRREQ,
+		"a disconnected Unix datagram requires a destination");
+	errno=0;
+	check(recv(second,data,sizeof(data),0)<0&&errno==EAGAIN,
+		"nonblocking Unix datagram receive reports an empty queue");
+	done:
+	if(first>=0)close(first);
+	if(second>=0)close(second);
+}
+
+static void test_unix_seqpacket(void){
+	int pair[2]={-1,-1};
+	char data[8]={0};
+	check(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair)==0,
+		"create a Unix seqpacket socketpair");
+	if(pair[0]<0||pair[1]<0)goto done;
+	check(send(pair[0],"first",5,0)==5&&send(pair[0],"next",4,0)==4,
+		"queue Unix seqpacket records");
+	check(recv(pair[1],data,3,0)==3&&!memcmp(data,"fir",3),
+		"a short seqpacket receive truncates one record");
+	memzero(data,sizeof(data));
+	check(recv(pair[1],data,sizeof(data),0)==4&&!memcmp(data,"next",4),
+		"seqpacket truncation preserves the following record");
+	close(pair[0]),pair[0]=-1;
+	check(recv(pair[1],data,sizeof(data),0)==0,
+		"a closed seqpacket peer delivers EOF");
+	done:
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+}
+
+static void test_unix_blocking(void){
+	int pair[2]={-1,-1},status=0;
+	char data[8]={0};
+	intn_t pid,waited;
+	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,
+		"create a blocking Unix stream socketpair");
+	if(pair[0]<0||pair[1]<0)goto done;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		close(pair[0]);
+		usleep(10000);
+		status=send(pair[1],"wake",4,0)==4?0:1;
+		close(pair[1]);
+		syscall(SYS_EXIT,(uintn_t)status,0,0,0,0,0);
+	}
+	check(pid>0,"fork a Unix socket wakeup sender");
+	if(pid<=0)goto done;
+	close(pair[1]),pair[1]=-1;
+	check(recv(pair[0],data,sizeof(data),0)==4&&!memcmp(data,"wake",4),
+		"blocking Unix recv wakes when its peer sends");
+	waited=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(waited==pid&&status==0,"reap the Unix socket wakeup sender");
+	done:
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+}
+
+static void test_unix_sockets(void){
+	test_unix_socketpair();
+	test_unix_path_stream();
+	test_unix_datagram();
+	test_unix_seqpacket();
+	test_unix_blocking();
 }
 
 static void test_perf_event(void){
@@ -6686,6 +6971,7 @@ int main(int argc,char**argv){
 	printf("ktest: userspace is running\n");
 	test_basic();
 	test_socket_abi();
+	test_unix_sockets();
 	test_perf_event();
 	test_getopt();
 	test_regex();

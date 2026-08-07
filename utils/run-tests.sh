@@ -420,6 +420,9 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "socket" "$LOGDIR/plain.log" \
 	'pass: an unregistered protocol family returns EAFNOSUPPORT' \
 	"the userspace socket ABI follows Linux error semantics"
+expect_in "socket" "$LOGDIR/plain.log" \
+	'pass: SCM_RIGHTS preserves the open file description' \
+	"Unix sockets transfer file descriptions and ancillary data"
 expect_in "user" "$LOGDIR/verbose.log" \
 	'forked into [0-9]+' \
 	"fork creates a second process"
