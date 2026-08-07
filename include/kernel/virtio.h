@@ -131,6 +131,7 @@ extern bool virtio_queue_interrupt(virtio_queue*vq);
 extern size_t virtio_queue_num_free(virtio_queue*vq);
 extern int virtio_selftest(void);
 extern int virtio_aux_selftest(void);
+extern int virtio_net_selftest(void);
 
 #ifdef __cplusplus
 }
