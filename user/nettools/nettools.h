@@ -56,5 +56,6 @@ int ifconfig_main(int argc,char **argv);
 int ping_main(int argc,char **argv);
 int route_main(int argc,char **argv);
 int arp_main(int argc,char **argv);
+int arping_main(int argc,char **argv);
 
 #endif

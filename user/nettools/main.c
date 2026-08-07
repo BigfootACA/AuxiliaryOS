@@ -5,8 +5,8 @@ typedef int(*net_command)(int,char**);
 typedef struct net_applet{const char *name;net_command fn;}net_applet;
 
 static const net_applet applets[]={
-	{"arp",arp_main},{"ifconfig",ifconfig_main},{"ip",ip_main},
-	{"ping",ping_main},{"route",route_main},{NULL,NULL},
+	{"arp",arp_main},{"arping",arping_main},{"ifconfig",ifconfig_main},
+	{"ip",ip_main},{"ping",ping_main},{"route",route_main},{NULL,NULL},
 };
 
 static const net_applet *find(const char *name){
@@ -17,7 +17,7 @@ static const net_applet *find(const char *name){
 static void help(void){
 	puts("Usage: nettools APPLET [ARGUMENT...]\n"
 	     "       nettools --help\n\n"
-	     "Network utilities: arp ifconfig ip ping route");
+	     "Network utilities: arp arping ifconfig ip ping route");
 }
 
 int main(int argc,char **argv){
