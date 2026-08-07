@@ -57,6 +57,7 @@
 #include<kernel/virtio.h>
 #include<kernel/pmu.h>
 #include<kernel/perf.h>
+#include<kernel/hwspinlock.h>
 #include<kernel/driver/clock.h>
 #include<kernel/driver/cpu.h>
 #include<kernel/driver/display.h>
@@ -157,6 +158,8 @@ static int kernel_init_task(void*arg){
 		r=perf_selftest();
 		if(r&&r!=ENODEV)log_error("FAIL: perf self test: %s",strerror(r));
 		else if(!r)log_info("perf self test passed");
+		r=hwspinlock_selftest();
+		if(r)log_error("FAIL: hwspinlock self test: %s",strerror(r));
 	}
 	// and memtest=<size> to run the pattern tester over real memory
 	if(cmdline_lookup("memtest")>=0)memtest_main();

@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "hwspinlock-test"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/log.h>
+#include<kernel/driver.h>
+#include<kernel/hwspinlock.h>
+#include<kernel/irq.h>
+
+#define TEST_BASE_ID 0x7f00
+
+struct mock_hwspinlock{
+	unsigned value;
+};
+
+static int mock_trylock(hwspinlock*lock){
+	struct mock_hwspinlock*mock=lock?lock->priv:NULL;
+	unsigned expected=0;
+	return mock&&__atomic_compare_exchange_n(&mock->value,&expected,1,false,
+		__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+
+static void mock_unlock(hwspinlock*lock){
+	struct mock_hwspinlock*mock=lock?lock->priv:NULL;
+	if(mock)__atomic_store_n(&mock->value,0,__ATOMIC_RELEASE);
+}
+
+static const hwspinlock_ops mock_ops={
+	.trylock=mock_trylock,.unlock=mock_unlock,
+};
+
+int hwspinlock_selftest(void){
+	uint64_t fdt_storage[256];
+	fdt tree=fdt_storage,holder=tree;
+	fdt32_t spec[2]={cpu_to_fdt32(1),cpu_to_fdt32(1)};
+	struct mock_hwspinlock mock[2]={{0}};
+	hwspinlock_device*bank=NULL,*overlap=NULL;
+	device provider={0};
+	hwspinlock*lock=NULL;
+	uintn_t irq_flags,outer_flags;
+	int root,provider_node,consumer_node,failed=0,r;
+	bool registered=false,overlap_registered=false;
+	#define check(c) do{if(!(c)){failed++;log_error("failed: %s",#c);}}while(0)
+	bank=zalloc(sizeof(*bank)+sizeof(hwspinlock)*ARRAYLEN(mock));
+	overlap=zalloc(sizeof(*overlap)+sizeof(hwspinlock));
+	if(!bank||!overlap){failed++;goto out;}
+	for(unsigned i=0;i<ARRAYLEN(mock);i++)bank->lock[i].priv=&mock[i];
+	if(fdt_create_empty_tree(tree,sizeof(fdt_storage))<0){failed++;goto out;}
+	root=fdt_path_offset(tree,"/");
+	provider_node=fdt_add_subnode(tree,root,"hwlock@1000");
+	consumer_node=fdt_add_subnode(tree,root,"consumer");
+	if(provider_node<0||consumer_node<0||
+		fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
+		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0||
+		fdt_setprop(tree,consumer_node,"hwlocks",spec,sizeof(spec))<0||
+		fdt_setprop_string(tree,consumer_node,"hwlock-names","test")<0){
+		failed++;goto out;
+	}
+	provider.of=(of_node){.fdt=&holder,.node=provider_node};
+	provider.status=DEVICE_STARTED;
+	r=hwspin_lock_register(bank,&provider,&mock_ops,TEST_BASE_ID,ARRAYLEN(mock));
+	check(r==0);
+	if(r)goto out;
+	registered=true;
+	check(hwspin_lock_register(overlap,&provider,&mock_ops,TEST_BASE_ID+1,1)==EEXIST);
+	check(of_hwspin_lock_get_id(&(of_node){.fdt=&holder,.node=consumer_node},0)==
+		TEST_BASE_ID+1);
+	check(of_hwspin_lock_get_id_by_name(
+		&(of_node){.fdt=&holder,.node=consumer_node},"test")==TEST_BASE_ID+1);
+	lock=hwspin_lock_request_specific(TEST_BASE_ID);
+	check(lock==&bank->lock[0]);
+	check(hwspin_lock_request_specific(TEST_BASE_ID)==NULL&&errno==EBUSY);
+	if(lock){
+		check(hwspin_trylock(lock)==0);
+		check(hwspin_trylock(lock)==EBUSY);
+		hwspin_unlock(lock);
+		mock[0].value=1;
+		check(hwspin_lock_timeout(lock,1)==ETIMEDOUT);
+		mock[0].value=0;
+		outer_flags=irq_save();
+		check(hwspin_lock_timeout_irqsave(lock,1,&irq_flags)==0);
+		if(spinlock_locked(&lock->lock))hwspin_unlock_irqrestore(lock,irq_flags);
+		check(!irq_enabled());
+		irq_restore(outer_flags);
+		check(hwspin_lock_unregister(bank)==EBUSY);
+		check(hwspin_lock_free(lock)==0);
+		lock=NULL;
+	}
+	check(hwspin_lock_unregister(bank)==0);
+	registered=false;
+	check(hwspin_lock_request_specific(TEST_BASE_ID)==NULL&&errno==ENOENT);
+	r=hwspin_lock_register(overlap,&provider,&mock_ops,-1,1);
+	check(r==0&&overlap->base_id>=0);
+	if(!r){
+		overlap_registered=true;
+		check(hwspin_lock_unregister(overlap)==0);
+		overlap_registered=false;
+	}
+	out:
+	if(lock&&spinlock_locked(&lock->lock))hwspin_unlock(lock);
+	if(lock)hwspin_lock_free(lock);
+	if(registered)hwspin_lock_unregister(bank);
+	if(overlap_registered)hwspin_lock_unregister(overlap);
+	free(overlap);
+	free(bank);
+	if(failed)log_error("hwspinlock self-test: %d failures",failed);
+	else log_info("hwspinlock self-test: all checks passed");
+	#undef check
+	return failed?EIO:0;
+}

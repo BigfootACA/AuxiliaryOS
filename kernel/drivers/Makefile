@@ -10,6 +10,7 @@ include $(TOPDIR)/kernel/drivers/watchdog/Makefile
 include $(TOPDIR)/kernel/drivers/eeprom/Makefile
 include $(TOPDIR)/kernel/drivers/mmc/Makefile
 include $(TOPDIR)/kernel/drivers/mailbox/Makefile
+include $(TOPDIR)/kernel/drivers/hwspinlock/Makefile
 include $(TOPDIR)/kernel/drivers/gpio/Makefile
 include $(TOPDIR)/kernel/drivers/i2c/Makefile
 include $(TOPDIR)/kernel/drivers/spi/Makefile
