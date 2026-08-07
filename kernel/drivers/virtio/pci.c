@@ -255,8 +255,7 @@ static bool vp_interrupt(unsigned irq,void*arg){
 	(void)irq;
 	status=mmio_read8(vp->isr.base);
 	if(!(status&1))return status!=0;
-	for(virtio_queue*vq=vp->vdev.queues;vq;vq=vq->next)
-		handled|=virtio_queue_interrupt(vq);
+	handled=virtio_interrupt_queues(&vp->vdev);
 	return handled||status!=0;
 }
 
@@ -302,6 +301,7 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 irq:
 	pci_set_drvdata(pdev,NULL);
 	irq_unregister_handler(vp->irq,vp_interrupt,vp);
+	virtio_synchronize_interrupts(&vp->vdev);
 vectors:
 	pci_free_irq_vectors(pdev);
 disable:
@@ -338,10 +338,11 @@ int virtio_pci_selftest(void){
 static void vp_remove(pci_dev*pdev){
 	struct virtio_pci*vp=pci_get_drvdata(pdev);
 	if(!vp)return;
-	virtio_unregister_device(&vp->vdev);
 	if(vp->irq>=0){
 		irq_unregister_handler(vp->irq,vp_interrupt,vp);
+		virtio_synchronize_interrupts(&vp->vdev);
 	}
+	virtio_unregister_device(&vp->vdev);
 	pci_free_irq_vectors(pdev);
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);

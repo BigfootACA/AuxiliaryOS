@@ -183,8 +183,8 @@ static bool vmmio_irq(unsigned irq,void*arg){
 	if(!status)return false;
 	vmmio_write(vm,VIRTIO_MMIO_INTERRUPT_ACK,status);
 	mem_barrier();
-	if((status&VIRTIO_MMIO_INT_VRING)&&vm->vdev.queues)
-		handled=virtio_queue_interrupt(vm->vdev.queues);
+	if(status&VIRTIO_MMIO_INT_VRING)
+		handled=virtio_interrupt_queues(&vm->vdev);
 	if(status&VIRTIO_MMIO_INT_CONFIG)handled=true;
 	/* A queue interrupt can arrive as soon as the transport is enabled,
 	 * before the child driver has installed its queue callback. Claim the
@@ -228,6 +228,7 @@ static int vmmio_probe(device*dev){
 	return 0;
 fail_irq:
 	irq_unregister_handler(vm->irq,vmmio_irq,vm);
+	virtio_synchronize_interrupts(&vm->vdev);
 	vm->irq_claimed=false;
 	return r;
 }

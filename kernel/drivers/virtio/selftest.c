@@ -119,6 +119,8 @@ int virtio_selftest(void){
 	check(virtio_register_device(&t.vdev)==0);
 	check((t.status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==
 		(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER));
+	check(virtio_interrupt_begin(&t.vdev));
+	virtio_interrupt_end(&t.vdev);
 	check(virtio_negotiate_features(&t.vdev,BIT(5))==0);
 	check((t.driver_features&(BIT(VIRTIO_F_VERSION_1)|BIT(5)))==
 		(BIT(VIRTIO_F_VERSION_1)|BIT(5)));
@@ -149,6 +151,7 @@ int virtio_selftest(void){
 		check(!t.queue_ready);
 	}
 	virtio_unregister_device(&t.vdev);
+	check(!virtio_interrupt_begin(&t.vdev));
 	check(virtio_pci_selftest()==0);
 	if(failed)log_error("VirtIO self-test: %d failures",failed);
 	else log_info("VirtIO self-test: all checks passed");

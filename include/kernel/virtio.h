@@ -87,6 +87,8 @@ struct virtio_device{
 	void*priv;
 	void*driver_data;
 	virtio_device*next;
+	unsigned interrupt_readers;
+	bool removing;
 };
 
 struct virtio_driver{
@@ -114,6 +116,10 @@ extern void virtio_unregister_driver(virtio_driver*vdrv);
 extern int virtio_negotiate_features(virtio_device*vdev,uint64_t wanted);
 extern int virtio_set_status(virtio_device*vdev,uint8_t status);
 extern void virtio_reset_device(virtio_device*vdev);
+extern bool virtio_interrupt_begin(virtio_device*vdev);
+extern void virtio_interrupt_end(virtio_device*vdev);
+extern void virtio_synchronize_interrupts(virtio_device*vdev);
+extern bool virtio_interrupt_queues(virtio_device*vdev);
 
 extern virtio_queue*virtio_queue_create(virtio_device*vdev,uint16_t index,uint16_t size);
 extern void virtio_queue_delete(virtio_queue*vq);

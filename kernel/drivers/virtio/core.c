@@ -15,6 +15,7 @@
 #include<kernel/log.h>
 #include<kernel/spinlock.h>
 #include<kernel/virtio.h>
+#include<platform.h>
 #include"virtio-internal.h"
 
 static spinlock virtio_lock=spinlock_initiator;
@@ -63,6 +64,34 @@ void virtio_reset_device(virtio_device*vdev){
 	vdev->status=0;
 }
 
+bool virtio_interrupt_begin(virtio_device*vdev){
+	if(unlikely(!vdev))return false;
+	__atomic_add_fetch(&vdev->interrupt_readers,1,__ATOMIC_ACQUIRE);
+	if(unlikely(__atomic_load_n(&vdev->removing,__ATOMIC_ACQUIRE))){
+		__atomic_sub_fetch(&vdev->interrupt_readers,1,__ATOMIC_RELEASE);
+		return false;
+	}
+	return true;
+}
+
+void virtio_interrupt_end(virtio_device*vdev){
+	if(vdev)__atomic_sub_fetch(&vdev->interrupt_readers,1,__ATOMIC_RELEASE);
+}
+
+void virtio_synchronize_interrupts(virtio_device*vdev){
+	if(!vdev)return;
+	while(__atomic_load_n(&vdev->interrupt_readers,__ATOMIC_ACQUIRE))cpu_relax();
+}
+
+bool virtio_interrupt_queues(virtio_device*vdev){
+	virtio_queue*vq;
+	bool handled=false;
+	if(!virtio_interrupt_begin(vdev))return false;
+	for(vq=vdev->queues;vq;vq=vq->next)handled|=virtio_queue_interrupt(vq);
+	virtio_interrupt_end(vdev);
+	return handled;
+}
+
 int virtio_negotiate_features(virtio_device*vdev,uint64_t wanted){
 	uint64_t features;
 	uint8_t status;
@@ -93,6 +122,7 @@ int virtio_register_device(virtio_device*vdev){
 	if(unlikely(!vdev||!vdev->ops||!vdev->ops->get_features||
 		!vdev->ops->set_features||!vdev->ops->setup_queue||
 		!vdev->ops->notify_queue))RET(EINVAL);
+	__atomic_store_n(&vdev->removing,false,__ATOMIC_RELEASE);
 	virtio_reset_device(vdev);
 	vdev->device_features=vdev->ops->get_features(vdev);
 	if(unlikely(!(vdev->device_features&BIT(VIRTIO_F_VERSION_1)))){
@@ -128,6 +158,8 @@ int virtio_register_device(virtio_device*vdev){
 void virtio_unregister_device(virtio_device*vdev){
 	virtio_device**it;
 	if(!vdev)return;
+	__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);
+	virtio_synchronize_interrupts(vdev);
 	if(vdev->driver&&vdev->driver->remove)vdev->driver->remove(vdev);
 	vdev->driver=NULL;
 	while(vdev->queues)virtio_queue_delete(vdev->queues);
@@ -165,8 +197,11 @@ void virtio_unregister_driver(virtio_driver*vdrv){
 	vdev=virtio_devices;
 	spinlock_unlock(&virtio_lock);
 	for(;vdev;vdev=vdev->next)if(vdev->driver==vdrv){
+		__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);
+		virtio_synchronize_interrupts(vdev);
 		if(vdrv->remove)vdrv->remove(vdev);
 		vdev->driver=NULL;
+		__atomic_store_n(&vdev->removing,false,__ATOMIC_RELEASE);
 	}
 	spinlock_lock(&virtio_lock);
 	for(it=&virtio_drivers;*it&&*it!=vdrv;it=&(*it)->next);
