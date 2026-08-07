@@ -109,6 +109,9 @@ static int kernel_init_task(void*arg){
 	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
 	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
 	if(cmdline_lookup("driver_selftest")>=0){
+		r=fdt_selftest();
+		if(r)log_error("FAIL: FDT self test: %s",strerror(r));
+		else log_info("FDT self test passed");
 		clock_selftest();
 		regulator_selftest();
 		gpio_pinctrl_selftest();

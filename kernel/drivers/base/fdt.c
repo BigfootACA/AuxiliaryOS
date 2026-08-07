@@ -25,7 +25,7 @@ int fdt_getprop_u8(fdt fdt,int off,const char*name,int id,uint8_t*val){
 	prop=fdt_getprop(fdt,off,name,&length);
 	if(length<0)return length;
 	if(length%sizeof(uint8_t)!=0)return -FDT_ERR_BADVALUE;
-	if(id>length/(int)sizeof(uint8_t))return -FDT_ERR_BADOFFSET;
+	if(id<0||id>=length/(int)sizeof(uint8_t))return -FDT_ERR_BADOFFSET;
 	if(val)*val=prop[id];
 	return 0;
 }
@@ -38,7 +38,7 @@ int fdt_getprop_u16(fdt fdt,int off,const char*name,int id,uint16_t*val){
 	prop=fdt_getprop(fdt,off,name,&length);
 	if(length<0)return length;
 	if(length%sizeof(uint16_t)!=0)return -FDT_ERR_BADVALUE;
-	if(id>length/(int)sizeof(uint16_t))return -FDT_ERR_BADOFFSET;
+	if(id<0||id>=length/(int)sizeof(uint16_t))return -FDT_ERR_BADOFFSET;
 	if(val)*val=fdt16_to_cpu(prop[id]);
 	return 0;
 }
@@ -51,7 +51,7 @@ int fdt_getprop_u32(fdt fdt,int off,const char*name,int id,uint32_t*val){
 	prop=fdt_getprop(fdt,off,name,&length);
 	if(length<0)return length;
 	if(length%sizeof(uint32_t)!=0)return -FDT_ERR_BADVALUE;
-	if(id>length/(int)sizeof(uint32_t))return -FDT_ERR_BADOFFSET;
+	if(id<0||id>=length/(int)sizeof(uint32_t))return -FDT_ERR_BADOFFSET;
 	if(val)*val=fdt32_to_cpu(prop[id]);
 	return 0;
 }
@@ -64,7 +64,7 @@ int fdt_getprop_u64(fdt fdt,int off,const char*name,int id,uint64_t*val){
 	prop=fdt_getprop(fdt,off,name,&length);
 	if(length<0)return length;
 	if(length%sizeof(uint64_t)!=0)return -FDT_ERR_BADVALUE;
-	if(id>length/(int)sizeof(uint64_t))return -FDT_ERR_BADOFFSET;
+	if(id<0||id>=length/(int)sizeof(uint64_t))return -FDT_ERR_BADOFFSET;
 	if(val)*val=fdt64_to_cpu(prop[id]);
 	return 0;
 }
@@ -122,14 +122,17 @@ static bool fdt_apply_cells(int32_t cell,uint64_t*out,const void*prop){
 
 bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	const void*prop;
-	int32_t ac=-1,sc=-1,item,len=0;
+	int parent;
+	int32_t ac,sc,item,len=0;
 	if(base)*base=0;
 	if(size)*size=0;
 	if(unlikely(!fdt||off<0||index<0))return false;
 
-	// load address cells and size cells
-	if(ac<=0)ac=fdt_get_address_cells(fdt,off);
-	if(sc<=0)sc=fdt_get_size_cells(fdt,off);
+	/* A reg tuple is encoded with its parent bus' cell widths.  The node's
+	 * own values describe the address space of its children instead. */
+	if((parent=fdt_parent_offset(fdt,off))<0)return false;
+	ac=fdt_get_address_cells(fdt,parent);
+	sc=fdt_get_size_cells(fdt,parent);
 
 	prop=fdt_getprop(fdt,off,"reg",&len);
 	item=(ac+sc)*sizeof(int32_t);

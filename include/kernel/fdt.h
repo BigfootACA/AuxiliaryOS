@@ -31,6 +31,7 @@ extern int fdt_getprop_un(fdt fdt,int off,const char*name,int id,uintn_t*val);
 #if defined(HAVE_bool)
 #if defined(HAVE_uint64_t)
 extern bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
+extern int fdt_selftest(void);
 extern bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size);
 extern bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size);
 #endif
