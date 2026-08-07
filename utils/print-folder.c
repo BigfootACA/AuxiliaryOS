@@ -3,12 +3,21 @@
 #include<stdlib.h>
 #include<limits.h>
 #include<string.h>
+#include<unistd.h>
 int main(int argc,char**argv){
 	size_t len,i,p;
-	char buff1[PATH_MAX],buff2[PATH_MAX];
+	char buff1[PATH_MAX],buff2[PATH_MAX],absolute[PATH_MAX];
 	if(argc>3||argc<2||!argv[1])
 		errx(1,"Usage: print-folder <OBJ> [PREFIX]");
 	char*path=argv[1],*c;
+	if(path[0]!='/'){
+		if(!getcwd(absolute,sizeof(absolute)))err(1,"getcwd");
+		len=strlen(absolute);
+		if(len+1+strlen(path)>=sizeof(absolute))errx(1,"object path too long");
+		absolute[len++]='/';
+		strcpy(absolute+len,path);
+		path=absolute;
+	}
 	const char*o=getenv("O");
 	if(o&&*o){
 		memset(buff1,0,sizeof(buff1));
