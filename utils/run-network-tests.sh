@@ -19,6 +19,7 @@ esac
 
 QEMU="${QEMU:-qemu-system-aarch64}"
 QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
+QEMU_SMP="${QEMU_SMP:-1}"
 if [ -z "${QEMU_ACCEL+x}" ];then
 	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
 fi
@@ -30,7 +31,7 @@ DTB="$BUILD_DIR/qemu-usernet-test.dtb"
 LOG="$BUILD_DIR/qemu-usernet-test.log"
 MACHINE=(
 	-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
-	-smp 1 -m 256M -display none -no-reboot
+	-smp "$QEMU_SMP" -m 256M -display none -no-reboot
 )
 NETWORK=(
 	-netdev user,id=nettest
