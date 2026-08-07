@@ -125,7 +125,8 @@ DECL_ASM_FUNC(hyp_call)
 	push8(x8, x9, x10,x11,x12,x13,x14,x15)
 	push8(x16,x17,x18,x19,x20,x21,x22,x23)
 	push8(x24,x25,x26,x27,x28,x29,x30,xzr)
-	adr x1, cpu_real_el
+	adrp x1, cpu_real_el
+	add x1, x1, #:lo12:cpu_real_el
 	ldr x1, [x1]
 	cmp x2, #AARCH64_EL1
 	beq 1f
