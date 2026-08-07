@@ -94,6 +94,7 @@ net_device*netdev_alloc(
 	strlcpy(dev->name,name,sizeof(dev->name));
 	dev->ops=ops;
 	dev->mtu=NETDEV_DEFAULT_MTU;
+	dev->tx_queue_len=1000;
 	dev->private_size=private_size;
 	dev->private=private_size?(void*)(dev+1):NULL;
 	dev->refcnt=1;
@@ -209,6 +210,7 @@ static void fill_info_locked(net_device*dev,net_device_info*info){
 	info->ifindex=dev->ifindex;
 	info->flags=dev->flags;
 	info->mtu=dev->mtu;
+	info->tx_queue_len=dev->tx_queue_len;
 	info->type=dev->type;
 	info->addr_len=dev->addr_len;
 	memcpy(info->dev_addr,dev->dev_addr,sizeof(info->dev_addr));
@@ -295,6 +297,31 @@ int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	done:
 	spinlock_unlock(&dev->tx_lock);
 	return r?SETERR(r):0;
+}
+
+int netdev_set_name(net_device*dev,const char*name){
+	int r=0;
+	if(unlikely(!dev||!name||!name[0]))RET(EINVAL);
+	if(unlikely(strlen(name)>=NETDEV_NAME_LEN||strchr(name,'%')))RET(EINVAL);
+	spinlock_lock(&netdev_lock);
+	if(!dev->registered)r=ENODEV;
+	else if(find_name_locked(name)&&strcmp(dev->name,name))r=EEXIST;
+	else{
+		spinlock_lock(&dev->lock);
+		strlcpy(dev->name,name,sizeof(dev->name));
+		spinlock_unlock(&dev->lock);
+	}
+	spinlock_unlock(&netdev_lock);
+	return r?SETERR(r):0;
+}
+
+int netdev_set_tx_queue_len(net_device*dev,uint32_t length){
+	if(unlikely(!dev))RET(EINVAL);
+	spinlock_lock(&dev->lock);
+	if(!dev->registered){spinlock_unlock(&dev->lock);RET(ENODEV);}
+	dev->tx_queue_len=length;
+	spinlock_unlock(&dev->lock);
+	return 0;
 }
 
 int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){

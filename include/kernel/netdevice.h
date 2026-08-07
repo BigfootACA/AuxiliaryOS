@@ -82,6 +82,7 @@ struct net_device{
 	uint32_t ifindex;
 	uint32_t flags;
 	uint32_t mtu;
+	uint32_t tx_queue_len;
 	uint16_t type;
 	uint8_t addr_len;
 	uint8_t dev_addr[NETDEV_ADDR_LEN];
@@ -95,6 +96,7 @@ struct net_device_info{
 	uint32_t ifindex;
 	uint32_t flags;
 	uint32_t mtu;
+	uint32_t tx_queue_len;
 	uint16_t type;
 	uint8_t addr_len;
 	uint8_t dev_addr[NETDEV_ADDR_LEN];
@@ -129,6 +131,8 @@ extern int netdev_snapshot(
 extern int netdev_set_up(net_device*dev,bool up);
 extern int netdev_set_carrier(net_device*dev,bool carrier);
 extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
+extern int netdev_set_name(net_device*dev,const char*name);
+extern int netdev_set_tx_queue_len(net_device*dev,uint32_t length);
 extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
 extern int netdev_set_address(net_device*dev,const void*address,size_t length);
 extern int netdev_get_info(net_device*dev,net_device_info*info);
