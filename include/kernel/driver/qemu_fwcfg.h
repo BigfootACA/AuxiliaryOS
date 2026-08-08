@@ -16,11 +16,18 @@ extern "C"{
 
 #define QEMU_FWCFG_NAME_LEN 56
 
+typedef struct device device;
+typedef struct qemu_fwcfg_client qemu_fwcfg_client;
 typedef struct qemu_fwcfg_file{
 	uint32_t size;
 	uint16_t selector;
 	char name[QEMU_FWCFG_NAME_LEN+1];
 }qemu_fwcfg_file;
+
+struct qemu_fwcfg_client{
+	int(*ready)(device*dev);
+	bool registered;
+};
 
 extern bool qemu_fwcfg_ready(void);
 extern uint32_t qemu_fwcfg_id(void);
@@ -29,6 +36,10 @@ extern const qemu_fwcfg_file*qemu_fwcfg_file_at(size_t index);
 extern const qemu_fwcfg_file*qemu_fwcfg_find(const char*name);
 extern int qemu_fwcfg_read(uint16_t selector,uint32_t offset,void*buffer,size_t length);
 extern int qemu_fwcfg_read_file(const char*name,uint32_t offset,void*buffer,size_t length);
+extern int qemu_fwcfg_write(uint16_t selector,const void*buffer,size_t length);
+/* Named writes replace the complete file from offset zero. */
+extern int qemu_fwcfg_write_file(const char*name,const void*buffer,size_t length);
+extern int qemu_fwcfg_client_register(qemu_fwcfg_client*client);
 
 #ifdef __cplusplus
 }
