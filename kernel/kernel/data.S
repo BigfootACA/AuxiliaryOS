@@ -28,5 +28,5 @@ END_ASM_VAR(setup_heap)
 // symbols table placeholder
 .section .symbols,"a"
 DECL_ASM_VAR(symbols)
-	.org 0x40000 // 256KiB
+	.org 0x80000 // 512KiB
 END_ASM_VAR(symbols)

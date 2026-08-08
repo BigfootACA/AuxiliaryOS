@@ -18,7 +18,7 @@
 #include"kernel/debugging.h"
 #include"stdc/crc.h"
 
-#define MAX_SIZE 0x40000
+#define MAX_SIZE 0x80000
 
 int main(int argc,char**argv){
 	if(argc!=3){
