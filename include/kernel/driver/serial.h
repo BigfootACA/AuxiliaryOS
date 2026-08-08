@@ -31,6 +31,7 @@ struct serial_driver{
 	serial_read read;
 	serial_write write;
 	serial_data_rx_wait rx_wait;
+	serial_data_rx_wait rx_event_wait;
 	serial_data_tx_wait tx_wait;
 	serial_data_tx_drain tx_drain;
 };
@@ -48,6 +49,7 @@ extern int serial_call_drain_locked(device*dev);
 extern void serial_drain_all(void);
 #if defined(HAVE_bool)
 #if defined(HAVE_uint8_t)
+extern int serial_call_rx_event_wait(device*dev,bool nonblock);
 extern int serial_call_getc(device*dev,bool nonblock,uint8_t*c);
 extern int serial_call_getc_locked(device*dev,bool nonblock,uint8_t*c);
 extern int serial_call_putc(device*dev,bool nonblock,uint8_t c);

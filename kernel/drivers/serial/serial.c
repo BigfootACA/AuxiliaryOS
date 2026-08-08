@@ -109,6 +109,27 @@ int serial_call_getc_locked(device*dev,bool nonblock,uint8_t*c){
 	if(likely(drv->read))return serial_call_read_locked(dev,nonblock,c,1);
 	ERET(ENOTSUP);
 }
+
+int serial_call_rx_event_wait(device*dev,bool nonblock){
+	serial_data_rx_wait wait;
+	if(unlikely(!dev))RET(EINVAL);
+	spinlock_lock(&dev->lock);
+	if(unlikely(!dev->driver)){
+		spinlock_unlock(&dev->lock);RET(EINVAL);
+	}
+	if(unlikely(dev->status!=DEVICE_STARTED)){
+		spinlock_unlock(&dev->lock);RET(ESRCH);
+	}
+	if(unlikely(dev->driver->type!=DRIVER_SERIAL)){
+		spinlock_unlock(&dev->lock);RET(EBADF);
+	}
+	wait=((serial_driver*)dev->driver)->rx_event_wait;
+	spinlock_unlock(&dev->lock);
+	if(unlikely(!wait))RET(ENOTSUP);
+	/* Devices are never unregistered. Do not retain dev->lock while a task
+	 * blocks, because console output uses the same device concurrently. */
+	return wait(dev,nonblock);
+}
 spinlock_lock_func(
 	serial_call_getc,int,
 	(device*dev,bool nonblock,uint8_t*c),

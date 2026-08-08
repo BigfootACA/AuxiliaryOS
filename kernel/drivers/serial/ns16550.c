@@ -16,6 +16,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<libfdt.h>
+#include<list.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
 #include<kernel/log.h>
@@ -88,6 +89,7 @@ struct ns16550_port{
 	spinlock control_lock;
 	spinlock rx_lock;
 	spinlock tx_lock;
+	wait_queue rx_event;
 	serial_ring rx;
 	serial_ring tx;
 };
@@ -179,14 +181,18 @@ static uint16_t ns16550_read_char(struct ns16550_port*port,uint32_t lsr){
 }
 
 static void ns16550_rx_service(struct ns16550_port*port){
+	bool received=false;
 	uint32_t lsr;
 	uintn_t flags=spinlock_lock_irqsave(&port->rx_lock);
 	unsigned count=SERIAL_RING_SIZE*2;
 	while(count--){
 		lsr=ns16550_read(port,NS16550_LSR);
 		if(!(lsr&NS16550_LSR_DR))break;
-		(void)serial_ring_put(&port->rx,ns16550_read_char(port,lsr));
+		if(serial_ring_put(
+			&port->rx,ns16550_read_char(port,lsr)
+		))received=true;
 	}
+	if(received)wait_queue_wake_all(&port->rx_event);
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 }
 
@@ -311,6 +317,23 @@ static int ns16550_rx_wait(device*dev,bool nonblock){
 	RET(0);
 }
 
+static int ns16550_rx_event_wait(device*dev,bool nonblock){
+	struct ns16550_port*port;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
+	if(unlikely(!ns16550_irq_can_run(port)))RET(ENOTSUP);
+	flags=spinlock_lock_irqsave(&port->rx_lock);
+	while(serial_ring_empty(&port->rx)){
+		if(nonblock){r=EAGAIN;break;}
+		if((r=wait_queue_wait_guarded_irqsave(
+			&port->rx_event,&port->rx_lock,&flags
+		))!=0)break;
+	}
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
+	return r;
+}
+
 static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
 	int r;
 	struct ns16550_port*port;
@@ -382,6 +405,7 @@ static int ns16550_probe(device*dev){
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
+	port->rx_event=(wait_queue)wait_queue_initiator("ns16550-rx");
 	lcr=ns16550_read(port,NS16550_LCR);
 	if(unlikely(lcr&NS16550_LCR_DLAB))
 		 ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
@@ -433,6 +457,7 @@ static serial_driver ns16550={
 	.tx_wait = ns16550_tx_wait,
 	.tx_drain = ns16550_tx_drain,
 	.rx_wait = ns16550_rx_wait,
+	.rx_event_wait = ns16550_rx_event_wait,
 };
 
 REGISTER_DRIVER(ns16550);
