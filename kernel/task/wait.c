@@ -177,7 +177,7 @@ int wait_queue_wait_guarded_irqsave_timeout(
 	wait_queue_add_locked(wq,t);
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
-	sched_timed_add_locked();
+	sched_timed_add_locked(t);
 	sched_lock_release();
 	spinlock_unlock_irqrestore(guard,*flags);
 	schedule();
@@ -199,7 +199,7 @@ int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms){
 	// the idle loop wakes us when the deadline passes, wake_at must not be 0
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
-	sched_timed_add_locked();
+	sched_timed_add_locked(t);
 	sched_lock_release();
 	schedule();
 	return 0;

@@ -23,6 +23,7 @@
 #include<kernel/irq.h>
 #include<kernel/perf.h>
 #include<kernel/tty.h>
+#include<kernel/clockevent.h>
 #include<platform.h>
 
 spinlock sched_lock=spinlock_initiator;
@@ -54,8 +55,10 @@ static unsigned sched_priority_of(task*t){
 	return (unsigned)p;
 }
 
-// number of tasks blocked with a wake up deadline
+// deadline ordered sleepers, independently linked from run and wait queues
+static list_queue sched_timed=list_queue_initiator;
 static size_t sched_timed_count=0;
+static uint64_t sched_next_wake=0;
 
 // number of tasks that have exited and not been released yet
 static size_t sched_zombie_count=0;
@@ -151,12 +154,29 @@ size_t sched_runnable_count(void){
 	return sched_ready_count;
 }
 
+static void sched_timed_publish_locked(void){
+	uint64_t next=0;
+	if(sched_timed.head){
+		task*t=container_of(sched_timed.head,task,timer_node);
+		next=t->wake_at;
+	}
+	__atomic_store_n(&sched_timed_count,sched_timed.count,__ATOMIC_RELEASE);
+	__atomic_store_n(&sched_next_wake,next,__ATOMIC_RELEASE);
+}
+
+static void sched_timed_remove_locked(task*t){
+	if(unlikely(!t)||!t->timed_queued)return;
+	list_queue_remove(&sched_timed,&t->timer_node);
+	t->timed_queued=false;
+	sched_timed_publish_locked();
+}
+
 void sched_enqueue_locked(task*t){
 	if(unlikely(!t))return;
 	// the idle task is never queued, it is only used as a fallback
 	if(unlikely(t->is_idle))return;
 	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
-	if(t->wake_at&&sched_timed_count>0)sched_timed_count--;
+	sched_timed_remove_locked(t);
 	t->wake_at=0;
 	/* A reclaimer owns the address space; remember the wake for its release. */
 	if(unlikely(t->mm_reclaiming)){
@@ -224,8 +244,25 @@ void sched_dequeue_locked(task*t){
 	sched_unlink_ready_locked(t);
 }
 
-void sched_timed_add_locked(void){
-	sched_timed_count++;
+void sched_timed_add_locked(task*t){
+	list*at;
+	if(unlikely(!t||!t->wake_at))return;
+	sched_timed_remove_locked(t);
+	for(at=sched_timed.head;at;at=at->next){
+		task*queued=container_of(at,task,timer_node);
+		if(t->wake_at<queued->wake_at)break;
+	}
+	if(!at)list_queue_push(&sched_timed,&t->timer_node);
+	else{
+		t->timer_node.prev=at->prev;
+		t->timer_node.next=at;
+		if(at->prev)at->prev->next=&t->timer_node;
+		else sched_timed.head=&t->timer_node;
+		at->prev=&t->timer_node;
+		sched_timed.count++;
+	}
+	t->timed_queued=true;
+	sched_timed_publish_locked();
 }
 
 /*
@@ -640,7 +677,7 @@ void task_msleep(uint64_t ms){
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
-	sched_timed_add_locked();
+	sched_timed_add_locked(t);
 	sched_lock_release();
 	schedule();
 }
@@ -678,7 +715,7 @@ int task_msleep_interruptible(uint64_t ms){
 		}
 		t->wake_at=deadline?:1;
 		t->state=TASK_SLEEP;
-		sched_timed_add_locked();
+		sched_timed_add_locked(t);
 		sched_lock_release();
 		schedule();
 		if(signal_pending(t))RET(EINTR);
@@ -709,7 +746,7 @@ void task_sleep_interruptible(void){
 	t->wake_at=timer_read_milliseconds()+10;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
-	sched_timed_add_locked();
+	sched_timed_add_locked(t);
 	sched_lock_release();
 	schedule();
 }
@@ -745,6 +782,8 @@ static noreturn void task_exit_common(int code,int sig){
 		t->waiting=NULL;
 		t->queue_kind=TASK_QUEUE_NONE;
 	}
+	sched_timed_remove_locked(t);
+	t->wake_at=0;
 	mm=t->mm;
 	t->mm=NULL;
 	t->mm_releasing=mm!=NULL;
@@ -887,25 +926,38 @@ int task_join(task*t,int*code){
 
 // move every task whose sleep deadline has expired back to the run queue
 static void sched_wake_expired(void){
-	list*l;
+	uint64_t next=__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE);
 	uint64_t now;
-	if(sched_timed_count==0)return;
+	bool woken=false;
+	if(!next)return;
 	now=timer_read_milliseconds();
+	if(now<next)return;
+	/* Only one CPU handles a published deadline. Other CPUs must not form a
+	 * lock convoy behind it when the same timer interrupt wakes all of them. */
+	if(!__atomic_compare_exchange_n(
+		&sched_next_wake,&next,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+	))return;
 	sched_lock_acquire();
-	if((l=list_first(sched_tasks)))do{
-		container_val(t,l,task,all);
-		if(t->wake_at==0)continue;
-		if(t->state!=TASK_SLEEP)continue;
-		if(now<t->wake_at)continue;
+	while(sched_timed.head){
+		task*t=container_of(sched_timed.head,task,timer_node);
+		if(now<t->wake_at)break;
+		(void)list_queue_pop(&sched_timed);
+		t->timed_queued=false;
+		if(t->state!=TASK_SLEEP&&t->state!=TASK_UNINTERRUPT){
+			t->wake_at=0;
+			continue;
+		}
 		if(t->waiting){
 			list_queue_remove(&t->waiting->waiters,&t->node);
 			t->waiting=NULL;
 			t->queue_kind=TASK_QUEUE_NONE;
 		}
-		// clears wake_at and decrements sched_timed_count
 		sched_enqueue_locked(t);
-	}while((l=list_next(l)));
+		woken=true;
+	}
+	sched_timed_publish_locked();
 	sched_lock_release();
+	if(woken)cpu_send();
 }
 
 // release detached tasks that already left their stack behind
@@ -1206,12 +1258,10 @@ noreturn void sched_idle_loop(void){
 		sched_reap();
 		schedule();
 		if(sched_ready_count>0)continue;
-		/*
-		 * Nothing is runnable. A timed sleeper needs us to keep polling
-		 * the counter, otherwise we can wait for an event: task_start
-		 * and task_wake both signal one.
-		 */
-		if(sched_timed_count>0)cpu_relax();
+		/* A periodic clockevent wakes WFE for deadline processing. Only early
+		 * boot platforms without one need to poll an outstanding deadline. */
+		if(__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE)&&
+		   !clockevent_is_initialized())cpu_relax();
 		else cpu_wait();
 	}
 	cpu_freeze();

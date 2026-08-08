@@ -67,8 +67,8 @@ extern void wait_queue_add_locked(wait_queue*wq,task*t);
 // Wake every waiter while sched_lock is already held.
 extern int wait_queue_wake_all_locked(wait_queue*wq);
 
-// Account one more task blocked on a deadline, sched_lock must be held.
-extern void sched_timed_add_locked(void);
+// Add a task to the deadline queue, sched_lock must be held.
+extern void sched_timed_add_locked(task*t);
 
 // The scheduler lock, protects the run queue, the task list and task states.
 extern spinlock sched_lock;

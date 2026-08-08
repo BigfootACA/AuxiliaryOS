@@ -105,6 +105,9 @@ struct task{
 	// linkage into the run queue or into a wait queue
 	list node;
 	enum task_queue_kind queue_kind;
+	// independent linkage for deadline ordered sleeps
+	list timer_node;
+	bool timed_queued;
 	// linkage into the global task list
 	list all;
 	pid_t pid;
