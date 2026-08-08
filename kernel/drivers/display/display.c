@@ -385,8 +385,11 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		CHKRET(display_snapshot_prepare(
 			display,&composed,snapshots,views,&count
 		));
-		if(driver->ops&&driver->ops->compose)
+		if(driver->ops&&driver->ops->compose){
 			r=driver->ops->compose(display->dev,views,count,&composed);
+			if(r==ENOTSUP)
+				r=display_software_compose(scr,views,count,&composed);
+		}
 		else if(display_direct_view(scr,views,count))r=0;
 		else r=display_software_compose(scr,views,count,&composed);
 		if(!r&&driver->ops&&driver->ops->flush)
