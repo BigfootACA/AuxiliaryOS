@@ -126,6 +126,8 @@ run_case(){
 	if [ "$storage" = ext ];then
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
+	elif [ "$storage" = gpu ];then
+		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	fi
 	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
@@ -352,6 +354,13 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test
 # Keep the four-vCPU kernel gate out of a batch which is already consuming
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
+
+# Exercise the 2D virtio-gpu control queue, resource backing, scanout and
+# initial damage upload without requiring a host windowing backend.
+run_case "virtio-gpu" 1 yes "loglevel=6 driver_selftest kernel_only_test" gpu
+expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
+	'VirtIO GPU scanout 0: 1024x768 BGRA8888' \
+	'a 2D scanout was registered with the display framework'
 
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.
