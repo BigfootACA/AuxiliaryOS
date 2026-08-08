@@ -6323,13 +6323,15 @@ static void test_toolbox_ps_fields(void){
 
 static void test_toolbox_help(void){
 	static const char script[]=
-		"applets1='arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"df dd dirname echo env false fio fold getty grep head kill killall ln login ls "
-		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
-		"printenv ps pstree'; "
-		"applets2='pwd readlink rev rm rmdir seq setsid sleep sort stat strings "
-		"tac tail tee test [ touch tr truncate timeout true umount uname uniq "
-		"unlink uptime usleep wc which yes'; "
+		"applets1='arch base32 base64 basename bits cal cat cksum clear colrm column "
+		"cmp comm cp crc32 cut date df dd dir dirname du echo env expand false "
+		"factor fio fold free getopt getty grep groups head hostid id join kill killall "
+		"ln login logname look ls mkdir mktemp mknod mount mountpoint mv namei'; "
+		"applets2='nl nohup nologin nproc paste pathchk pgrep pkill pidof printf "
+		"printenv prtstat ps pstree pwd readlink realpath rename rev rm rmdir seq "
+		"setsid sleep sort split stat strings sum sync tac tail tee test [ touch tr "
+		"truncate timeout true umount uname unexpand uniq unlink uptime usleep uuidgen "
+		"uuidparse vdir waitpid wc whereis which whoami yes'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "
 		"/bin/toolbox --help > /tmp/toolbox-main-help || exit 116; "
 		"/bin/toolbox --list > /tmp/toolbox-list || exit 117; "
@@ -6338,13 +6340,15 @@ static void test_toolbox_help(void){
 		"/bin/toolbox --list > /dev/full 2>/dev/null; "
 		"[ $? -ne 0 ] || exit 130; "
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
-		"for app in arch base64 basename cat clear cmp comm cp crc32 cut date "
-		"df dd dirname echo env false fio fold getty grep head kill killall ln login ls "
-		"mkdir mktemp mknod mount mountpoint mv nl nohup paste pidof printf "
-		"printenv ps pstree "
-		"pwd readlink rev rm rmdir seq setsid sleep sort stat strings tac tail "
-		"tee test [ touch tr truncate timeout true umount uname uniq unlink uptime "
-		"usleep wc which yes; do "
+		"for app in arch base32 base64 basename bits cal cat cksum clear cmp colrm "
+		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
+		"factor fio fold free getopt getty grep groups head hostid id join kill killall "
+		"ln login logname look ls mkdir mktemp mknod mount mountpoint mv namei "
+		"nl nohup nologin nproc paste pathchk pgrep pidof pkill printf printenv "
+		"prtstat ps pstree pwd readlink realpath rename rev rm rmdir seq setsid sleep "
+		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
+		"true umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir "
+		"waitpid wc whereis which whoami yes; do "
 		"if [ \"$app\" = getty ]; then cmd=/sbin/getty; expected=../bin/toolbox; "
 		"else cmd=/bin/$app; expected=toolbox; fi; "
 		"[ -L \"$cmd\" ] || { echo \"missing link: $app\" >&2; exit 118; }; "
@@ -6955,6 +6959,87 @@ static void test_toolbox_help_operands(void){
 	);
 }
 
+static void test_toolbox_more_coreutils(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-more-core; mkdir -p /tmp/tbox-more-core || exit 1; "
+		"printf foo | base32 -w 0 > /tmp/tbox-more-core/base32 || exit 2; "
+		"printf 'MZXW6===' > /tmp/tbox-more-core/base32.want; "
+		"cmp -s /tmp/tbox-more-core/base32 /tmp/tbox-more-core/base32.want || exit 3; "
+		"base32 -d /tmp/tbox-more-core/base32 > /tmp/tbox-more-core/base32.dec || exit 4; "
+		"printf foo > /tmp/tbox-more-core/foo; "
+		"cmp -s /tmp/tbox-more-core/foo /tmp/tbox-more-core/base32.dec || exit 5; "
+		"printf 123456789 | cksum > /tmp/tbox-more-core/cksum || exit 6; "
+		"grep -F '930766865 9' /tmp/tbox-more-core/cksum >/dev/null || exit 7; "
+		"factor 360 > /tmp/tbox-more-core/factor || exit 8; "
+		"grep -F '360: 2 2 2 3 3 5' /tmp/tbox-more-core/factor >/dev/null || exit 9; "
+		"printf 'a\\tb\\n' | expand -t 4 > /tmp/tbox-more-core/expand || exit 10; "
+		"printf 'a   b\\n' > /tmp/tbox-more-core/expand.want; "
+		"cmp -s /tmp/tbox-more-core/expand /tmp/tbox-more-core/expand.want || exit 11; "
+		"printf '    x\\n' | unexpand -a -t 4 | expand -t 4 > /tmp/tbox-more-core/unexpand || exit 12; "
+		"printf '    x\\n' > /tmp/tbox-more-core/unexpand.want; "
+		"cmp -s /tmp/tbox-more-core/unexpand /tmp/tbox-more-core/unexpand.want || exit 13; "
+		"printf 'a 1\\nb 2\\n' > /tmp/tbox-more-core/j1; "
+		"printf 'a x\\nc z\\n' > /tmp/tbox-more-core/j2; "
+		"join -a 1 -a 2 /tmp/tbox-more-core/j1 /tmp/tbox-more-core/j2 > /tmp/tbox-more-core/join || exit 14; "
+		"grep -F 'a 1 x' /tmp/tbox-more-core/join >/dev/null || exit 15; "
+		"grep -F 'b 2' /tmp/tbox-more-core/join >/dev/null || exit 16; "
+		"printf '1\\n2\\n3\\n' | split -l 2 -a 2 - /tmp/tbox-more-core/part || exit 17; "
+		"printf '1\\n2\\n' > /tmp/tbox-more-core/part.want; "
+		"cmp -s /tmp/tbox-more-core/partaa /tmp/tbox-more-core/part.want || exit 18; "
+		"realpath -m /tmp/tbox-more-core/missing/../leaf | grep -F '/tmp/tbox-more-core/leaf' >/dev/null || exit 19; "
+		"pathchk --portability 'portable-name' || exit 20; "
+		"pathchk --portability 'bad name' >/dev/null 2>&1 && exit 21; "
+		"id -u | grep -F '0' >/dev/null || exit 22; "
+		"whoami | grep -F 'root' >/dev/null || exit 23; "
+		"nproc | grep -E '^[1-9][0-9]*$' >/dev/null || exit 24; "
+		"du -s -b /tmp/tbox-more-core > /tmp/tbox-more-core/du || exit 25; "
+		"grep -F '/tmp/tbox-more-core' /tmp/tbox-more-core/du >/dev/null || exit 26; "
+		"dir --help | grep -F 'columns' >/dev/null || exit 27; "
+		"vdir --help | grep -F 'long format' >/dev/null || exit 28";
+	run_toolbox_regression(script,"ktest-more-core",
+		"fork starts the added coreutils regression child",
+		"added coreutils applets implement encoding, text, path and usage behavior");
+}
+
+static void test_toolbox_more_system_tools(void){
+	static const char script[]=
+		"rm -rf /tmp/tbox-more-util; mkdir -p /tmp/tbox-more-util || exit 1; "
+		"bits -l 0x2d | grep -F '0,2-3,5' >/dev/null || exit 2; "
+		"bits -m 0,2-3,5 | grep -F '0x2d' >/dev/null || exit 3; "
+		"cal 2 2024 > /tmp/tbox-more-util/cal || exit 4; "
+		"grep -F 'February 2024' /tmp/tbox-more-util/cal >/dev/null || exit 5; "
+		"grep -F '29' /tmp/tbox-more-util/cal >/dev/null || exit 6; "
+		"printf 'abcdef\\n' | colrm 3 4 > /tmp/tbox-more-util/colrm || exit 7; "
+		"printf 'abef\\n' > /tmp/tbox-more-util/colrm.want; "
+		"cmp -s /tmp/tbox-more-util/colrm /tmp/tbox-more-util/colrm.want || exit 8; "
+		"printf 'a:b\\nlong:c\\n' | column -t -s : > /tmp/tbox-more-util/column || exit 9; "
+		"grep -F 'long' /tmp/tbox-more-util/column >/dev/null || exit 10; "
+		"getopt -o ab: -l alpha,beta: -- -a --beta value tail > /tmp/tbox-more-util/getopt || exit 11; "
+		"grep -F -- '--beta' /tmp/tbox-more-util/getopt >/dev/null || exit 12; "
+		"printf 'alpha\\nalpine\\nbeta\\n' | look alp - > /tmp/tbox-more-util/look || exit 13; "
+		"grep -F 'alpha' /tmp/tbox-more-util/look >/dev/null || exit 14; "
+		"namei -m /tmp/tbox-more-util > /tmp/tbox-more-util/namei || exit 15; "
+		"grep -F 'tbox-more-util' /tmp/tbox-more-util/namei >/dev/null || exit 16; "
+		"touch /tmp/tbox-more-util/old-name; "
+		"rename -v old new /tmp/tbox-more-util/old-name > /tmp/tbox-more-util/rename || exit 17; "
+		"test -f /tmp/tbox-more-util/new-name || exit 18; "
+		"uuidgen -r > /tmp/tbox-more-util/uuid || exit 19; "
+		"uuidparse -n 550e8400-e29b-41d4-a716-446655440000 > /tmp/tbox-more-util/uuidparse || exit 20; "
+		"grep -F 'random' /tmp/tbox-more-util/uuidparse >/dev/null || exit 21; "
+		"free -b > /tmp/tbox-more-util/free || exit 22; "
+		"grep -F 'Mem:' /tmp/tbox-more-util/free >/dev/null || exit 23; "
+		"pgrep -x sh > /tmp/tbox-more-util/pgrep || exit 24; "
+		"prtstat -r 1 > /tmp/tbox-more-util/prtstat || exit 25; "
+		"grep -F 'Name:' /tmp/tbox-more-util/prtstat >/dev/null || exit 26; "
+		"whereis ls | grep -F '/bin/ls' >/dev/null || exit 27; "
+		"for cmd in base32 bits cal cksum colrm column dir du expand factor free getopt groups hostid id join logname look namei nologin nproc pathchk pgrep pkill prtstat realpath rename split sum sync unexpand uuidgen uuidparse vdir waitpid whereis whoami; do "
+		"$cmd --help > /tmp/tbox-more-util/help 2>&1 || exit 28; "
+		"grep -F 'Usage:' /tmp/tbox-more-util/help >/dev/null || exit 29; done";
+	run_toolbox_regression(script,"ktest-more-util",
+		"fork starts the util-linux and proc tools regression child",
+		"added util-linux, procps and psmisc applets implement options and help");
+}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);
@@ -7060,6 +7145,8 @@ int main(int argc,char**argv){
 	test_toolbox_coreutils_help_and_version();
 	test_toolbox_mount_commands();
 	test_toolbox_help_operands();
+	test_toolbox_more_coreutils();
+	test_toolbox_more_system_tools();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_kill_stopped();
