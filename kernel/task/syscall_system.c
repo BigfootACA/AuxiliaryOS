@@ -1,0 +1,159 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Linux-compatible reboot and kernel log system calls.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<stdbool.h>
+#include<string.h>
+#include<reference/esr.h>
+#include<context.h>
+#include"task.h"
+#include<kernel/sections.h>
+#include<kernel/initdata.h>
+#include<kernel/syscall.h>
+#include<kernel/reboot.h>
+#include<kernel/log.h>
+#include<kernel/spinlock.h>
+
+#define LINUX_REBOOT_MAGIC1       0xfee1deadU
+#define LINUX_REBOOT_MAGIC2       672274793U
+#define LINUX_REBOOT_MAGIC2A      85072278U
+#define LINUX_REBOOT_MAGIC2B      369367448U
+#define LINUX_REBOOT_MAGIC2C      537993216U
+#define LINUX_REBOOT_CMD_RESTART  0x01234567U
+#define LINUX_REBOOT_CMD_HALT     0xcdef0123U
+#define LINUX_REBOOT_CMD_CAD_ON   0x89abcdefU
+#define LINUX_REBOOT_CMD_CAD_OFF  0x00000000U
+#define LINUX_REBOOT_CMD_POWER_OFF 0x4321fedcU
+#define LINUX_REBOOT_CMD_RESTART2 0xa1b2c3d4U
+
+#define SYSLOG_ACTION_CLOSE       0
+#define SYSLOG_ACTION_OPEN        1
+#define SYSLOG_ACTION_READ        2
+#define SYSLOG_ACTION_READ_ALL    3
+#define SYSLOG_ACTION_READ_CLEAR  4
+#define SYSLOG_ACTION_CLEAR       5
+#define SYSLOG_ACTION_SIZE_UNREAD 9
+#define SYSLOG_ACTION_SIZE_BUFFER 10
+
+static spinlock syslog_cursor_lock=spinlock_initiator;
+static uint64_t syslog_cursor;
+static bool ctrl_alt_del_reboots=true;
+
+static mm_struct*system_mm(void){
+	task*current=task_current();
+	return current?current->mm:NULL;
+}
+
+static bool reboot_magic_valid(uint32_t first,uint32_t second){
+	return first==LINUX_REBOOT_MAGIC1&&(
+		second==LINUX_REBOOT_MAGIC2||second==LINUX_REBOOT_MAGIC2A||
+		second==LINUX_REBOOT_MAGIC2B||second==LINUX_REBOOT_MAGIC2C
+	);
+}
+
+static intn_t sys_reboot(
+	uintn_t magic1,uintn_t magic2,uintn_t command,uintn_t argument,
+	uintn_t a4,uintn_t a5
+){
+	char restart[256];
+	int r;
+	mm_struct*mm=system_mm();
+	(void)a4;(void)a5;
+	if(!reboot_magic_valid((uint32_t)magic1,(uint32_t)magic2))return -EINVAL;
+	switch((uint32_t)command){
+		case LINUX_REBOOT_CMD_CAD_ON:ctrl_alt_del_reboots=true;return 0;
+		case LINUX_REBOOT_CMD_CAD_OFF:ctrl_alt_del_reboots=false;return 0;
+		case LINUX_REBOOT_CMD_RESTART:r=kern_reboot(REBOOT_REBOOT_COLD);break;
+		case LINUX_REBOOT_CMD_HALT:r=kern_reboot(REBOOT_HALT);break;
+		case LINUX_REBOOT_CMD_POWER_OFF:r=kern_reboot(REBOOT_POWER_OFF);break;
+		case LINUX_REBOOT_CMD_RESTART2:
+			if(!mm||!argument)return -EFAULT;
+			r=mm_copy_str_from_user(mm,restart,argument,sizeof(restart));
+			if(r!=0)return -r;
+			r=kern_reboot_with(
+				REBOOT_REBOOT_COLD,restart,strlen(restart)+1
+			);
+			break;
+		default:return -EINVAL;
+	}
+	return r?-r:0;
+}
+
+static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
+	char line[LOG_LINE_MAX];
+	mm_struct*mm=system_mm();
+	size_t total=0,got;
+	int r;
+	if(!mm||(!destination&&length))return -EFAULT;
+	while(total<length){
+		r=log_read(cursor,line,MIN(sizeof(line),length-total),&got);
+		if(r==EAGAIN)break;
+		if(r!=0)return total?(int)total:-r;
+		if(got&&mm_copy_to_user(mm,destination+total,line,got)!=0)
+			return total?(int)total:-EFAULT;
+		total+=got;
+	}
+	return (int)total;
+}
+
+static intn_t sys_syslog(
+	uintn_t type,uintn_t buffer,uintn_t length,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	uint64_t cursor;
+	int result;
+	(void)a3;(void)a4;(void)a5;
+	if((intn_t)length<0)return -EINVAL;
+	switch((int)type){
+		case SYSLOG_ACTION_CLOSE:case SYSLOG_ACTION_OPEN:return 0;
+		case SYSLOG_ACTION_READ:
+			spinlock_lock(&syslog_cursor_lock);
+			cursor=syslog_cursor;
+			spinlock_unlock(&syslog_cursor_lock);
+			result=syslog_copy(&cursor,buffer,(size_t)length);
+			if(result>=0){
+				spinlock_lock(&syslog_cursor_lock);
+				if(cursor>syslog_cursor)syslog_cursor=cursor;
+				spinlock_unlock(&syslog_cursor_lock);
+			}
+			return result;
+		case SYSLOG_ACTION_READ_ALL:case SYSLOG_ACTION_READ_CLEAR:
+			cursor=0;
+			result=syslog_copy(&cursor,buffer,(size_t)length);
+			if((int)type==SYSLOG_ACTION_READ_CLEAR&&result>=0){
+				log_clear();
+				spinlock_lock(&syslog_cursor_lock);
+				syslog_cursor=log_stored_bytes();
+				spinlock_unlock(&syslog_cursor_lock);
+			}
+			return result;
+		case SYSLOG_ACTION_CLEAR:
+			log_clear();
+			spinlock_lock(&syslog_cursor_lock);
+			syslog_cursor=log_stored_bytes();
+			spinlock_unlock(&syslog_cursor_lock);
+			return 0;
+		case SYSLOG_ACTION_SIZE_UNREAD:
+			spinlock_lock(&syslog_cursor_lock);
+			cursor=syslog_cursor;
+			spinlock_unlock(&syslog_cursor_lock);
+			return (intn_t)MIN(
+				log_stored_bytes()>cursor?log_stored_bytes()-cursor:0,
+				(uint64_t)INT_MAX
+			);
+		case SYSLOG_ACTION_SIZE_BUFFER:return LOG_MAX_USAGE;
+		default:return -EINVAL;
+	}
+}
+
+REGISTER_SYSCALL(reboot,SYS_reboot,"reboot",sys_reboot);
+REGISTER_SYSCALL(syslog,SYS_syslog,"syslog",sys_syslog);

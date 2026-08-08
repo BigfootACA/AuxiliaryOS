@@ -43,6 +43,8 @@ extern void log_flush_all(void);
 extern void log_flush_sync(void);
 // kernel/kernel/log.c: discard the whole buffer
 extern void log_reset(void);
+// discard buffered records without resetting the monotonic reader sequence
+extern void log_clear(void);
 #if defined(HAVE_uint64_t)
 /*
  * kernel/kernel/log.c: how many lines the ring threw away to make room

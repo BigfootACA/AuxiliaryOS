@@ -51,6 +51,9 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		case REBOOT_POWER_OFF:
 			log_alert("Powering off...");
 		break;
+		case REBOOT_HALT:
+			log_alert("System halted");
+		break;
 		default:RET(ENOTSUP);
 	}
 	log_flush_sync();
@@ -71,6 +74,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	}while(np!=cp);
 	spinlock_unlock(&reboot_lock);
 	kernel_running=false;
+	if(mode==REBOOT_HALT)cpu_freeze();
 	sleep(5);
 	log_emerg("Reboot call failed");
 	cpu_freeze();

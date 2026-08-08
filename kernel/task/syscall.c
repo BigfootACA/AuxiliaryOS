@@ -523,6 +523,8 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 21:return SYS_mount;
 		case 36:return SYS_sync;
 		case 52:return SYS_umount2;
+		case 88:return SYS_reboot;
+		case 103:return SYS_syslog;
 		case 118:return SYS_fsync;
 		case 145:return SYS_readv;
 		case 146:return SYS_writev;

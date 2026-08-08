@@ -354,6 +354,13 @@ void log_reset(void){
 	spinlock_unlock(&log_lock);
 }
 
+void log_clear(void){
+	spinlock_lock(&log_lock);
+	log_tail=log_flushed=log_head;
+	log_dropped=0;
+	spinlock_unlock(&log_lock);
+}
+
 uint64_t log_dropped_count(void){
 	return log_dropped;
 }
