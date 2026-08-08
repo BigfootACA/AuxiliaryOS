@@ -26,6 +26,7 @@
 #include<kernel/video/font.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/console.h>
+#include<kernel/video/window.h>
 #include<kernel/driver/display.h>
 
 static size_t passed,failed;
@@ -441,6 +442,109 @@ static void test_display_hardware_layers(void){
 		"hardware-backed layers unregister cleanly");
 }
 
+static void test_window_compositor(void){
+	uint8_t output[64];
+	screen*bottom_screen,*top_screen,*resized_screen;
+	window_compositor*compositor=NULL,*duplicate=NULL;
+	window*bottom=NULL,*top=NULL,*duplicate_window=NULL;
+	window_info info;
+	display_test_state test={
+		.modes={{
+			.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,
+			.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config bottom_config={
+		.id=WINDOW_ID_AUTO,.x=0,.y=0,.width=4,.height=4,
+		.format=FORMAT_RGB888,.opacity=255,.visible=true,
+	};
+	window_config top_config={
+		.id=42,.x=1,.y=1,.width=2,.height=2,
+		.format=FORMAT_RGB888,.opacity=255,.visible=true,
+	};
+	area first={{0,0},{1,1}},third={{2,0},{3,1}},dirty;
+	check(display_device_init(
+		&test.display,&dev,output,sizeof(output),test.modes,1,0
+	)==0&&window_compositor_create(&dev,&compositor)==0&&
+	      window_compositor_create(&dev,&duplicate)==EEXIST&&!duplicate,
+		"one kernel window compositor owns each display");
+	check(window_create(compositor,&bottom_config,&bottom)==0&&
+	      window_create(compositor,&top_config,&top)==0&&
+	      window_compositor_count(compositor)==2&&
+	      window_compositor_destroy(compositor)==EBUSY,
+		"windows register with compositor lifetime protection");
+	check(window_create(compositor,&top_config,&duplicate_window)==EEXIST&&
+	      !duplicate_window,
+		"window identifiers are unique within a compositor");
+	bottom_screen=window_get_screen(bottom),top_screen=window_get_screen(top);
+	check(bottom_screen&&top_screen&&
+	      screen_fill_screen(bottom_screen,color_red)==0&&
+	      screen_fill_screen(top_screen,color_green)==0&&
+	      window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,0,0)[0]==255&&
+	      screen_pixel(&test.display.screen,1,1)[1]==255,
+		"window surfaces compose from bottom to top");
+	check(window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==42&&
+	      window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==1,
+		"window hit testing follows visible stacking order");
+	check(window_lower(top)==0&&window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,1,1)[0]==255&&
+	      window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
+		"lowering a window updates composition and hit testing");
+	check(window_raise(top)==0&&window_set_opacity(top,128)==0&&
+	      window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,1,1)[0]==127&&
+	      screen_pixel(&test.display.screen,1,1)[1]==128,
+		"raised windows apply global opacity");
+	check(window_set_visible(top,false)==0&&window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,1,1)[0]==255&&
+	      window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
+		"hidden windows neither render nor receive hit tests");
+	check(window_set_visible(top,true)==0&&window_set_opacity(top,255)==0&&
+	      window_move(top,1,1)==0&&window_resize(top,3,1)==0&&
+	      window_get_info(top,&info)==0&&info.config.width==3&&
+	      info.config.height==1&&info.config.x==1&&info.config.y==1&&
+	      window_get_screen(top)==top_screen&&
+	      screen_get_dirty(&test.display.screen,&dirty)&&
+	      dirty.s.x==1&&dirty.s.y==1&&dirty.d.x==4&&dirty.d.y==3,
+		"window resize keeps the screen object and damages old and new bounds");
+	resized_screen=window_get_screen(top);
+	check(window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,1,1)[1]==255&&
+	      screen_pixel(&test.display.screen,2,1)[1]==255&&
+	      screen_pixel(&test.display.screen,3,1)[0]==0&&
+	      screen_pixel(&test.display.screen,1,2)[0]==255,
+		"window resize preserves overlapping pixels and restores exposed pixels");
+	((uint8_t*)resized_screen->buffer)[6]=0;
+	((uint8_t*)resized_screen->buffer)[7]=0;
+	((uint8_t*)resized_screen->buffer)[8]=255;
+	check(window_present(top,&third)==0&&
+	      screen_pixel(&test.display.screen,3,1)[2]==255,
+		"window present translates local damage and commits one surface");
+	((uint8_t*)resized_screen->buffer)[0]=0;
+	((uint8_t*)resized_screen->buffer)[1]=0;
+	((uint8_t*)resized_screen->buffer)[2]=255;
+	test.fail_flush=true;
+	check(window_present(top,&first)==EIO&&screen_get_dirty(resized_screen,NULL),
+		"failed window presentation preserves surface damage");
+	test.fail_flush=false;
+	check(window_compositor_commit(compositor)==0&&
+	      !screen_get_dirty(resized_screen,NULL)&&
+	      screen_pixel(&test.display.screen,1,1)[2]==255,
+		"window compositor retries failed presentation");
+	check(window_destroy(top)==0&&window_compositor_commit(compositor)==0&&
+	      window_compositor_count(compositor)==1&&
+	      screen_pixel(&test.display.screen,1,1)[0]==255,
+		"destroying a window reveals the window below it");
+	check(window_destroy(bottom)==0&&window_compositor_commit(compositor)==0&&
+	      screen_pixel(&test.display.screen,0,0)[0]==0&&
+	      screen_pixel(&test.display.screen,0,0)[1]==0&&
+	      screen_pixel(&test.display.screen,0,0)[2]==0&&
+	      window_compositor_destroy(compositor)==0,
+		"destroying the final window clears and releases the compositor");
+}
+
 static void video_selftest_constructor(void){
 	if(cmdline_lookup("driver_selftest")<0)return;
 	passed=0,failed=0;
@@ -452,6 +556,7 @@ static void video_selftest_constructor(void){
 	test_display_framework();
 	test_display_software_layers();
 	test_display_hardware_layers();
+	test_window_compositor();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed);
 }
