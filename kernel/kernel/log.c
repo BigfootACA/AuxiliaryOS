@@ -155,6 +155,16 @@ static bool log_check_item(log_rec*item){
 	return true;
 }
 
+static bool log_record_size_valid(uint64_t pos,const log_rec*record){
+	size_t offset=LOG_RING_OFF(pos);
+	uint32_t size;
+	if(unlikely(!record||!(size=record->size)||size>LOG_MAX_USAGE||
+	   (size&(LOG_REC_ALIGN-1))))return false;
+	if(record->magic==LOG_ITEM_MAGIC)return size>=sizeof(log_rec);
+	/* A padding record is only the aligned fragment up to the ring end. */
+	return offset+size==LOG_MAX_USAGE;
+}
+
 /*
  * Format one record into a caller supplied buffer. This used to allocate,
  * which meant the logger called the slab allocator once per line on top of
@@ -238,7 +248,7 @@ static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 		}
 		r=LOG_RING_AT(pos);
 		size=r->size;
-		if(unlikely(size<sizeof(log_rec)||size>LOG_MAX_USAGE)){
+		if(unlikely(!log_record_size_valid(pos,r))){
 			spinlock_unlock(&log_lock);
 			return;
 		}
@@ -382,7 +392,7 @@ int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 	while(pos<log_head){
 		r=LOG_RING_AT(pos);
 		size=r->size;
-		if(unlikely(size<sizeof(log_rec)||size>LOG_MAX_USAGE)){
+		if(unlikely(!log_record_size_valid(pos,r))){
 			spinlock_unlock(&log_lock);
 			RET(EIO);
 		}
