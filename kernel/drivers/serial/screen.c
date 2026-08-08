@@ -21,10 +21,13 @@
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
+#include<kernel/spinlock.h>
 #include<kernel/video/color.h>
+#include<kernel/video/area.h>
 #include<kernel/video/font.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/console.h>
+#include<kernel/driver/display.h>
 
 struct screen_vconsole{
 	vconsole con;
@@ -56,7 +59,7 @@ static int screen_vconsole_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(con=dev->data)))RET(EINVAL);
 	if(unlikely(!(p=dev->parent)||!p->driver))RET(EINVAL);
 	if(unlikely(p->driver->type!=DRIVER_DISPLAY))RET(ENOTSUP);
-	if(unlikely(!screen_check((scr=p->data))))RET(ENOTSUP);
+	if(unlikely(!(scr=display_get_screen(p))||!screen_check(scr)))RET(ENOTSUP);
 	if((r=vconsole_init(&con->con,scr,font_new_by_id("thin-ascii")))!=0)return r;
 	dev_info(
 		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,

@@ -1,11 +1,7 @@
 /*
- *
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
  * SPDX-License-Identifier: LGPL-3.0-or-later
- *
- * Simple Framebuffer video console
- *
+ * EFI Framebuffer video console
  */
 
 #include<defines.h>
@@ -21,59 +17,66 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
+#include<kernel/spinlock.h>
+#include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 #include<kernel/driver/display.h>
 
+typedef struct efifb_device{
+	display_device display;
+	display_mode mode;
+}efifb_device;
+
 boot_screen efi_screen={.phys_base=0};
 
 static int efifb_probe(device*dev){
-	screen*scr;
-	size_t bits,bytes,min_stride,required;
+	int r;
+	efifb_device*fb;
+	size_t required;
 	device_mem*mem;
-	if(unlikely(!dev||!dev->driver||!(scr=dev->data)))RET(EINVAL);
+	if(unlikely(!dev||!dev->driver||!(fb=dev->data)))RET(EINVAL);
 	if(unlikely(!efi_screen.phys_base))RET(ENXIO);
-	bits=color_format_bits(efi_screen.format);
-	if(unlikely(bits==0))RET(ENOTSUP);
-	if(unlikely(bits%8))RET(ENOTSUP);
-	if(unlikely(efi_screen.width<=0||efi_screen.height<=0))
-		e_dev_err(EINVAL,dev,"invalid framebuffer size");
-	bytes=bits/8;
-	if(unlikely(efi_screen.width>SIZE_MAX/bytes))
-		e_dev_err(EOVERFLOW,dev,"framebuffer stride overflow");
-	min_stride=(size_t)efi_screen.width*bytes;
-	if(efi_screen.stride<min_stride)
-		e_dev_err(EINVAL,dev,"framebuffer stride too small");
-	if(unlikely(efi_screen.height>SIZE_MAX/efi_screen.stride))
-		e_dev_err(EOVERFLOW,dev,"framebuffer size overflow");
-	required=efi_screen.stride*efi_screen.height;
+	fb->mode=(display_mode){
+		.id=0,.width=efi_screen.width,.height=efi_screen.height,
+		.stride=efi_screen.stride,.format=efi_screen.format,
+		.flags=DISPLAY_MODE_PREFERRED,
+	};
+	if((r=display_mode_required_size(&fb->mode,&required))!=0)
+		e_dev_err(r,dev,"invalid framebuffer mode: %s",strerror(r));
+	fb->mode.buffer_length=required;
 	if(required>efi_screen.phys_len)
-		e_dev_err(EINVAL,dev,"framebuffer region too small");
+		e_dev_err(ENOSPC,dev,"framebuffer region too small");
 	if(!(mem=device_mem_add_locked(dev,efi_screen.phys_base,efi_screen.phys_len)))
 		e_dev_err(errno?:EFAULT,dev,"add framebuffer device memory failed: %s",strerr);
 	dev_info(
 		dev,"EFI framebuffer %"FMT_U32"x%"FMT_U32" at 0x%"FMT_H64" (0x%"FMT_HN")",
 		efi_screen.width,efi_screen.height,mem->real,(uintn_t)mem->base
 	);
-	scr->buffer=(void*)(uintptr_t)mem->base;
-	scr->buffer_size=required;
-	scr->stride=efi_screen.stride,scr->format=efi_screen.format;
-	scr->width=efi_screen.width,scr->height=efi_screen.height;
-	RET(screen_clear(scr));
+	CHKRET(display_device_init(
+		&fb->display,dev,(void*)(uintptr_t)mem->base,required,
+		&fb->mode,1,0
+	));
+	RET(screen_clear(&fb->display.screen));
 }
 
-static driver efifb={
-	.id        = "efifb",
-	.name      = "EFI framebuffer",
-	.type      = DRIVER_DISPLAY,
-	.probe     = efifb_probe,
-	.data_size = sizeof(screen),
-	.features  = {
-		.mmio = true,
-		.early = true,
-		.console = true,
-		.translatable = true,
+static const display_ops efifb_ops={0};
+
+static display_driver efifb_driver={
+	.driver = {
+		.id        = "efifb",
+		.name      = "EFI framebuffer",
+		.type      = DRIVER_DISPLAY,
+		.probe     = efifb_probe,
+		.data_size = sizeof(efifb_device),
+		.features  = {
+			.mmio = true,
+			.early = true,
+			.console = true,
+			.translatable = true,
+		},
 	},
+	.ops = &efifb_ops,
 };
 
-REGISTER_DRIVER(efifb);
+REGISTER_DRIVER(efifb_driver);

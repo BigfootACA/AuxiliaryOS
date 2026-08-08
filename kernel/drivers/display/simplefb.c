@@ -1,11 +1,7 @@
 /*
- *
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
  * SPDX-License-Identifier: LGPL-3.0-or-later
- *
  * Simple Framebuffer video console
- *
  */
 
 #include<defines.h>
@@ -22,10 +18,18 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
+#include<kernel/spinlock.h>
+#include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
+#include<kernel/driver/display.h>
 
-static struct{
+typedef struct simplefb_device{
+	display_device display;
+	display_mode mode;
+}simplefb_device;
+
+static const struct{
 	color_format fmt;
 	const char*name;
 }fmts[]={
@@ -45,12 +49,12 @@ static struct{
 static int simplefb_probe(device*dev){
 	int r;
 	char*format;
-	screen*scr;
-	color_format fmt;
+	simplefb_device*fb;
+	color_format fmt=FORMAT_NONE;
 	bool found=false;
 	uint32_t width,height,stride;
 	size_t bits,bytes,min_stride,required;
-	if(unlikely(!dev||!dev->driver||!(scr=dev->data)))RET(EINVAL);
+	if(unlikely(!dev||!dev->driver||!(fb=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<PAGE_SIZE))RET(ERANGE);
 	if((r=of_read_u32(&dev->of,"width",&width))!=0)
@@ -65,32 +69,35 @@ static int simplefb_probe(device*dev){
 		break;
 	}
 	if(!found)e_dev_err(EINVAL,dev,"unknown framebuffer format %s",format);
-	if(width<=0||height<=0)e_dev_err(EINVAL,dev,"invalid framebuffer size");
 	bits=color_format_bits(fmt);
 	if(unlikely(!bits||(bits%8)))e_dev_err(EINVAL,dev,"invalid framebuffer format");
 	bytes=bits/8;
-	if(unlikely(width>SIZE_MAX/bytes))
-		e_dev_err(EOVERFLOW,dev,"framebuffer stride overflow");
+	if(unlikely(!width||!height||width>SIZE_MAX/bytes))
+		e_dev_err(EOVERFLOW,dev,"invalid framebuffer dimensions");
 	min_stride=(size_t)width*bytes;
 	if((of_read_u32(&dev->of,"stride",&stride))!=0){
 		if(unlikely(min_stride>UINT32_MAX))
 			e_dev_err(EOVERFLOW,dev,"framebuffer stride overflow");
 		stride=(uint32_t)min_stride;
 	}
-	if(stride<min_stride)e_dev_err(EINVAL,dev,"framebuffer stride too small");
-	if(unlikely(height>SIZE_MAX/stride))
-		e_dev_err(EOVERFLOW,dev,"framebuffer size overflow");
-	required=(size_t)stride*height;
-	if(required>dev->res->length)e_dev_err(EINVAL,dev,"framebuffer region too small");
+	fb->mode=(display_mode){
+		.id=0,.width=width,.height=height,.stride=stride,.format=fmt,
+		.flags=DISPLAY_MODE_PREFERRED,
+	};
+	if((r=display_mode_required_size(&fb->mode,&required))!=0)
+		e_dev_err(r,dev,"invalid framebuffer mode: %s",strerror(r));
+	fb->mode.buffer_length=required;
+	if(required>dev->res->length)
+		e_dev_err(ENOSPC,dev,"framebuffer region too small");
 	dev_info(
 		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		width,height,format,dev->res->real,(uintn_t)dev->res->base
 	);
-	scr->buffer=(void*)(uintptr_t)dev->res->base;
-	scr->buffer_size=required;
-	scr->stride=stride,scr->format=fmt;
-	scr->width=width,scr->height=height;
-	RET(screen_clear(scr));
+	CHKRET(display_device_init(
+		&fb->display,dev,(void*)(uintptr_t)dev->res->base,required,
+		&fb->mode,1,0
+	));
+	RET(screen_clear(&fb->display.screen));
 }
 
 static of_match simplefb_of_match[]={
@@ -98,19 +105,24 @@ static of_match simplefb_of_match[]={
 	{NULL,NULL},
 };
 
-static driver simplefb={
-	.id        = "simplefb",
-	.name      = "Simple framebuffer",
-	.type      = DRIVER_DISPLAY,
-	.probe     = simplefb_probe,
-	.data_size = sizeof(screen),
-	.of        = simplefb_of_match,
-	.features  = {
-		.mmio = true,
-		.early = true,
-		.console = true,
-		.translatable = true,
+static const display_ops simplefb_ops={0};
+
+static display_driver simplefb_driver={
+	.driver = {
+		.id        = "simplefb",
+		.name      = "Simple framebuffer",
+		.type      = DRIVER_DISPLAY,
+		.probe     = simplefb_probe,
+		.data_size = sizeof(simplefb_device),
+		.of        = simplefb_of_match,
+		.features  = {
+			.mmio = true,
+			.early = true,
+			.console = true,
+			.translatable = true,
+		},
 	},
+	.ops = &simplefb_ops,
 };
 
-REGISTER_DRIVER(simplefb);
+REGISTER_DRIVER(simplefb_driver);
