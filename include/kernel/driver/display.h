@@ -154,6 +154,11 @@ extern int display_layer_set_state(
 extern int display_layer_refresh(display_layer*layer);
 extern int display_layer_refresh_area(display_layer*layer,const area*dirty);
 
+extern int display_software_compose(
+	screen*output,const display_layer_view*layers,
+	size_t layer_count,const area*dirty
+);
+
 #endif
 
 extern int console_populate(void);

@@ -277,7 +277,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		));
 		if(driver->ops&&driver->ops->compose)
 			r=driver->ops->compose(display->dev,views,count,&composed);
-		else r=ENOTSUP;
+		else r=display_software_compose(scr,views,count,&composed);
 		if(!r&&driver->ops&&driver->ops->flush)
 			r=driver->ops->flush(display->dev,&composed);
 		display_snapshot_release(display,snapshots,count,!r);
