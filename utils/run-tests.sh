@@ -361,6 +361,9 @@ run_case "virtio-gpu" 1 yes "loglevel=6 driver_selftest kernel_only_test" gpu
 expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
 	'VirtIO GPU scanout 0: 1024x768 BGRA8888' \
 	'a 2D scanout was registered with the display framework'
+expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
+	'registered /dev/fb0 \(1024x768, 32 bpp\)' \
+	'the scanout received a Linux framebuffer device'
 
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.

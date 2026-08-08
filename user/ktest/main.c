@@ -30,6 +30,7 @@
 #include<sys/wait.h>
 #include<termios.h>
 #include<linux/i2c-dev.h>
+#include<linux/fb.h>
 #include<linux/gpio.h>
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
@@ -42,6 +43,8 @@ extern char**environ;
 #define PROT_READ  0x1
 #define PROT_WRITE 0x2
 #define MAP_PRIVATE    0x02
+#define MAP_SHARED     0x01
+#define MAP_FILE       0x00
 #define MAP_ANONYMOUS  0x20
 #define MREMAP_MAYMOVE 1
 #define PAGE 4096
@@ -2687,8 +2690,6 @@ static void test_pipe_eintr(void){
  * reading the file, so this exercises the whole demand paging path with a
  * backing object rather than zeroes.
  */
-#define MAP_FILE 0x00
-
 static void test_mmap_file(void){
 	intn_t fd;
 	unsigned char*p;
@@ -2953,6 +2954,79 @@ static void test_linux_devices(void){
 		"stat reports the block device type and number"
 	);
 	check(do_open("/dev/ktest-block",O_RDONLY)<0,"an unregistered block device cannot be opened");
+}
+
+static void test_fbdev(void){
+	struct fb_fix_screeninfo fix;
+	struct fb_var_screeninfo var;
+	struct fb_vblank vblank;
+	struct stat st;
+	unsigned char pixel[4]={0x31,0x52,0x73,0};
+	unsigned char readback[4]={0};
+	unsigned char*mapped;
+	size_t map_length;
+	__u32 crtc=0;
+	intn_t fd;
+	fd=do_open("/dev/fb0",O_RDWR);
+	if(fd<0){
+		printf("  skip: no framebuffer device on this boot\n");
+		return;
+	}
+	memzero(&st,sizeof(st));
+	check(syscall(SYS_FSTAT,fd,(uintn_t)&st,0,0,0,0)==0&&
+	      S_ISCHR(st.st_mode)&&major(st.st_rdev)==29&&minor(st.st_rdev)==0,
+		"/dev/fb0 uses the Linux framebuffer device number");
+	memzero(&fix,sizeof(fix)),memzero(&var,sizeof(var));
+	check(syscall(SYS_IOCTL,fd,FBIOGET_FSCREENINFO,(uintn_t)&fix,0,0,0)==0&&
+	      fix.type==FB_TYPE_PACKED_PIXELS&&fix.visual==FB_VISUAL_TRUECOLOR&&
+	      fix.smem_len>0&&fix.line_length>0,
+		"FBIOGET_FSCREENINFO reports packed truecolor memory");
+	check(syscall(SYS_IOCTL,fd,FBIOGET_VSCREENINFO,(uintn_t)&var,0,0,0)==0&&
+	      var.xres>0&&var.yres>0&&var.xres_virtual==var.xres&&
+	      var.yres_virtual==var.yres&&var.bits_per_pixel>=16,
+		"FBIOGET_VSCREENINFO reports the display layer geometry");
+	check(syscall(SYS_IOCTL,fd,FBIOGET_VSCREENINFO,1,0,0,0)==-EFAULT,
+		"framebuffer info ioctls reject invalid user pointers");
+	check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0&&
+	      syscall(SYS_WRITE,fd,(uintn_t)pixel,sizeof(pixel))==(intn_t)sizeof(pixel)&&
+	      syscall(SYS_LSEEK,fd,0,SEEK_SET)==0&&
+	      syscall(SYS_READ,fd,(uintn_t)readback,sizeof(readback))==(intn_t)sizeof(readback)&&
+	      !memcmp(pixel,readback,sizeof(pixel)),
+		"framebuffer read and write round trip through its layer buffer");
+	map_length=(fix.smem_len+PAGE-1)&~(size_t)(PAGE-1);
+	mapped=(unsigned char*)syscall(
+		SYS_MMAP,0,map_length,PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_FILE,(uintn_t)fd,0
+	);
+	if((intn_t)mapped<0||!mapped)check(false,"mmap /dev/fb0 shared");
+	else{
+		mapped[0]=0xa6,mapped[1]=0x5b;
+		check(fsync((int)fd)==0&&syscall(SYS_LSEEK,fd,0,SEEK_SET)==0&&
+		      syscall(SYS_READ,fd,(uintn_t)readback,2)==2&&
+		      readback[0]==0xa6&&readback[1]==0x5b,
+			"MAP_SHARED writes update the fbdev backing buffer");
+		mapped[fix.smem_len-1]=0x9d;
+		check(syscall(SYS_LSEEK,fd,(intn_t)fix.smem_len-1,SEEK_SET)==
+		      (intn_t)fix.smem_len-1&&
+		      syscall(SYS_READ,fd,(uintn_t)readback,1)==1&&readback[0]==0x9d,
+			"the partial final fbdev page remains shared");
+		check(syscall(SYS_MUNMAP,(uintn_t)mapped,map_length)==0,
+			"unmap /dev/fb0");
+	}
+	check(syscall(SYS_IOCTL,fd,FBIOPUT_VSCREENINFO,(uintn_t)&var,0,0,0)==0&&
+	      syscall(SYS_IOCTL,fd,FBIOPAN_DISPLAY,(uintn_t)&var,0,0,0)==0,
+		"fbdev accepts its current mode and zero-offset pan");
+	check(syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_NORMAL,0,0,0)==0&&
+	      syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_UNBLANK,0,0,0)==0,
+		"FBIOBLANK hides and restores the fbdev layer");
+	memzero(&vblank,sizeof(vblank));
+	check(syscall(SYS_IOCTL,fd,FBIO_WAITFORVSYNC,(uintn_t)&crtc,0,0,0)==0&&
+	      syscall(SYS_IOCTL,fd,FBIOGET_VBLANK,(uintn_t)&vblank,0,0,0)==0&&
+	      (vblank.flags&FB_VBLANK_HAVE_COUNT),
+		"fbdev refresh and vblank ioctls expose completed frames");
+	check(syscall(SYS_IOCTL,fd,0xffff,0,0,0,0)==-ENOTTY,
+		"fbdev rejects unknown ioctls");
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
 }
 
 static void test_i2c_dev(void){
@@ -7199,6 +7273,7 @@ int main(int argc,char**argv){
 	test_fcntl();
 	test_getdents();
 	test_linux_devices();
+	test_fbdev();
 	test_i2c_dev();
 	test_gpio_dev();
 	test_ktools();
