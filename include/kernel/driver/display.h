@@ -144,12 +144,22 @@ extern int display_layer_create(
 	void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format
 );
+extern int display_layer_create_with_state(
+	device*dev,display_layer**layer,uint32_t id,
+	void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format,
+	const display_layer_state*state
+);
 extern int display_layer_destroy(display_layer*layer);
 extern size_t display_layer_count(device*dev);
 extern screen*display_layer_get_screen(display_layer*layer);
 extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
 extern int display_layer_set_state(
 	display_layer*layer,const display_layer_state*state
+);
+extern int display_layer_set_surface(
+	display_layer*layer,void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format,bool preserve
 );
 extern int display_layer_refresh(display_layer*layer);
 extern int display_layer_refresh_area(display_layer*layer,const area*dirty);
