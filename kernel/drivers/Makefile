@@ -3,6 +3,8 @@ include $(TOPDIR)/kernel/drivers/dma/Makefile
 include $(TOPDIR)/kernel/drivers/bus/Makefile
 include $(TOPDIR)/kernel/drivers/cpu/Makefile
 include $(TOPDIR)/kernel/drivers/clock/Makefile
+include $(TOPDIR)/kernel/drivers/reset/Makefile
+include $(TOPDIR)/kernel/drivers/phy/Makefile
 include $(TOPDIR)/kernel/drivers/regulator/Makefile
 include $(TOPDIR)/kernel/drivers/pinctrl/Makefile
 include $(TOPDIR)/kernel/drivers/pwm/Makefile
