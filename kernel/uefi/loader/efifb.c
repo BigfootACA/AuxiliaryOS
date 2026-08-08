@@ -15,6 +15,29 @@ struct args{
 	uint32_t w,h;
 };
 
+static bool gop_mode_format(
+	const efi_graphics_output_mode_information*info,color_format*format
+){
+	if(unlikely(!info||!format))return false;
+	switch(info->format){
+		case PIXEL_RGBA8888:*format=FORMAT_RGBA8888;return true;
+		case PIXEL_BGRA8888:*format=FORMAT_BGRA8888;return true;
+		case PIXEL_BIT_MASK:
+			if(info->mask.red_mask==0x000000ff&&
+			   info->mask.green_mask==0x0000ff00&&
+			   info->mask.blue_mask==0x00ff0000){
+				*format=FORMAT_RGBA8888;return true;
+			}
+			if(info->mask.red_mask==0x00ff0000&&
+			   info->mask.green_mask==0x0000ff00&&
+			   info->mask.blue_mask==0x000000ff){
+				*format=FORMAT_BGRA8888;return true;
+			}
+			return false;
+		default:return false;
+	}
+}
+
 static bool try_gop_mode(
 	struct args*a,uint32_t i,
 	efi_graphics_output_protocol*gop,
@@ -22,32 +45,46 @@ static bool try_gop_mode(
 ){
 	efi_status s;
 	boot_screen scr;
-	memzero(&scr,sizeof(boot_screen));
-	scr.phys_base=gop->mode->fb_base.uintn;
-	scr.phys_len=gop->mode->fb_size;
+	efi_graphics_output_mode_information*active;
+	size_t bytes,required;
+	if(unlikely(!a||!gop||!gop->mode||!info))return false;
 	if(a->w!=0&&info->width!=a->w)return false;
 	if(a->h!=0&&info->height!=a->h)return false;
-	scr.width=info->width,scr.height=info->height;
-	switch(info->format){
-		case PIXEL_RGBA8888:scr.format=FORMAT_RGBA8888;break;
-		case PIXEL_BGRA8888:scr.format=FORMAT_BGRA8888;break;
-		default:r_log_warn(false,"skip gop mode %"FMT_U32" because unsupported pixel format",i);
-	}
-	scr.stride=info->scan*color_format_bits(scr.format)/8;
+	if(unlikely(!gop_mode_format(info,&scr.format)))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because unsupported pixel format",i);
 	if(i!=gop->mode->mode){
 		s=gop->set_mode(gop,i);
 		if(efi_error(s))r_log_warn(
 			false,"skip gop mode %"FMT_U32" because set mode failed: %s",
 			i,efi_status_to_string(s)
-		);
+			);
 	}
+	if(unlikely(!gop->mode||gop->mode->mode!=i||
+	   !(active=gop->mode->info)||!gop->mode->fb_base.ptr||!gop->mode->fb_size))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because framebuffer is unavailable",i);
+	memzero(&scr,sizeof(scr));
+	if(unlikely(!gop_mode_format(active,&scr.format)))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because active pixel format is unsupported",i);
+	bytes=color_format_bits(scr.format)/8;
+	if(unlikely(!bytes||!active->width||!active->height||active->scan<active->width))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because geometry is invalid",i);
+	if(unlikely(active->scan>SIZE_MAX/bytes))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because stride overflows",i);
+	scr.stride=(size_t)active->scan*bytes;
+	if(unlikely(active->height>SIZE_MAX/scr.stride))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because size overflows",i);
+	required=scr.stride*active->height;
+	if(unlikely(required>gop->mode->fb_size))
+		r_log_warn(false,"skip gop mode %"FMT_U32" because framebuffer is too small",i);
+	scr.phys_base=gop->mode->fb_base.uintn;
+	scr.phys_len=gop->mode->fb_size;
+	scr.width=active->width,scr.height=active->height;
 	memcpy(&efi_screen,&scr,sizeof(boot_screen));
 	r_log_info(true,
 		"found Graphics Output mode %"FMT_U32
 		" display %"FMT_U32"x%"FMT_U32
 		" at 0x%"FMT_HN" as efi framebuffer",
-		i,info->width,info->height,
-		gop->mode->fb_base.uintn
+		i,scr.width,scr.height,scr.phys_base
 	);
 }
 static bool try_gop(struct args*a,efi_handle hand){
@@ -61,15 +98,18 @@ static bool try_gop(struct args*a,efi_handle hand){
 		false,"locate graphics output protocol failed: %s",
 		efi_status_to_string(s)
 	);
-	if(unlikely(!gop->mode||!gop->mode->info))gop->set_mode(gop,0);
-	if(unlikely(!gop->mode))r_log_warn(false,"skip gop %p because no mode",gop);
-	if(unlikely(!gop->mode->fb_base.ptr||gop->mode->fb_size<=0))
-		r_log_warn(false,"skip gop %p because no framebuffer",gop);
+	if(unlikely(!gop->mode||!gop->query_mode||!gop->set_mode))
+		r_log_warn(false,"skip gop %p because mode operations are unavailable",gop);
 	for(i=0;i<gop->mode->max_mode;i++,info=NULL){
 		size=sizeof(efi_graphics_output_mode_information);
 		s=gop->query_mode(gop,i,&size,&info);
-		if(efi_error(s)||!info)continue;
-		if(try_gop_mode(a,i,gop,info))return true;
+		if(efi_error(s)||!info){
+			if(info)a->bs->free_pool(info);
+			continue;
+		}
+		bool found=try_gop_mode(a,i,gop,info);
+		a->bs->free_pool(info);
+		if(found)return true;
 	}
 	return false;
 }
@@ -80,6 +120,7 @@ static bool try_protocol(
 ){
 	efi_status s;
 	uintn_t cnt=0,i;
+	bool found=false;
 	efi_handle*hands=NULL;
 	s=a->bs->locate_handle_buffer(
 		search_by_protocol,guid,NULL,&cnt,&hands
@@ -91,36 +132,40 @@ static bool try_protocol(
 	);
 	for(i=0;i<cnt;i++){
 		if(unlikely(!hands[i]))continue;
-		if(func(a,hands[i]))return true;
+		if(func(a,hands[i])){found=true;break;}
 	}
-	a->bs->free_pool(hands);
-	return false;
+	if(hands)a->bs->free_pool(hands);
+	return found;
 }
 
 static bool parse_mode(struct args*a,const char*mode){
 	unsigned long num;
+	size_t width_len,height_len;
 	char buff[128],*p,*end;
 	if(unlikely(!a||!mode||!*mode))return false;
 	if(unlikely(!(p=strchr(mode,'x'))))
 		r_log_warn(false,"bad mode: %s",mode);
-	size_t len=p-mode+1;
-	memzero(buff,sizeof(buff));
-	strncpy(buff,mode,MIN(sizeof(buff),len)-1);
+	width_len=p-mode,height_len=strlen(p+1);
+	if(unlikely(!width_len||width_len>=sizeof(buff)||
+	   !height_len||height_len>=sizeof(buff)))
+		r_log_warn(false,"bad mode: %s",mode);
+	memcpy(buff,mode,width_len),buff[width_len]=0;
 	errno=0,end=NULL,num=strtoul(buff,&end,0);
-	if(unlikely(errno!=0||end==buff||*end))
+	if(unlikely(errno!=0||end==buff||*end||!num||num>UINT32_MAX))
 		r_log_warn(false,"bad mode width: %s",mode);
-	strncpy(buff,p+1,sizeof(buff)-len-2);
-	a->w=num,errno=0,end=NULL,num=strtoul(buff,&end,0);
-	if(unlikely(errno!=0||end==buff||*end))
+	a->w=(uint32_t)num;
+	memcpy(buff,p+1,height_len),buff[height_len]=0;
+	errno=0,end=NULL,num=strtoul(buff,&end,0);
+	if(unlikely(errno!=0||end==buff||*end||!num||num>UINT32_MAX))
 		r_log_warn(false,"bad mode height: %s",mode);
-	a->h=num;
+	a->h=(uint32_t)num;
 	r_log_info(true,"use mode %"FMT_U32"x%"FMT_U32,a->w,a->h);
 }
 
 bool uefi_loader_find_efifb(efi_system_table*st){
 	char buff[256];
 	struct args a={NULL,0,0};
-	if(unlikely(!(a.bs=st->boot_services)))return false;
+	if(unlikely(!st||!(a.bs=st->boot_services)))return false;
 	if(cmdline_get_value(buff,sizeof(buff),"mode"))parse_mode(&a,buff);
 	if(try_protocol(&a,&gEfiGraphicsOutputProtocolGuid,try_gop))return true;
 	if(a.w!=0||a.h!=0){
