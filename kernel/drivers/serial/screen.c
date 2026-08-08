@@ -38,12 +38,12 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 	if(unlikely(!dev||!(con=dev->data)))RET(EINVAL);
 	r=vconsole_putchar(&con->con,c);
 	if(unlikely(r!=0)){
-		if(con->putc_fail!=r)dev_warn(
-			dev,"console putc %"FMT_U8" failed: %s",
-			c,strerror(r)
-		);
-		con->putc_fail=r;
+		int err=r<0?-r:r;
+		con->putc_fail=err;
+		errno=err;
+		return -err;
 	}
+	con->putc_fail=0;
 	errno=0;
 	return 1;
 }
