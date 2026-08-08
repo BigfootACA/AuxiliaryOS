@@ -3,6 +3,7 @@ target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/ring.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/mmio.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/pci.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/block.c.o
+target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/gpu.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/net.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/net-selftest.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/i2c.c.o
