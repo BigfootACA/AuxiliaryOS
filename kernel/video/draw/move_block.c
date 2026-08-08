@@ -13,37 +13,49 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 
-int screen_move_block(screen*scr,area*src,area*dest){
+int screen_move_block(screen*scr,area*input_src,area*input_dest){
+	int r=0;
 	uint64_t sw,sh,dw,dh;
 	size_t copy_width,copy_height,bp,line,y;
-	if(unlikely(!screen_check(scr)||!src||!dest))RET(EINVAL);
+	area src,dest,dirty;
+	uintn_t flags;
+	if(unlikely(!scr||!input_src||!input_dest))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(scr->changing||scr->flushing)){r=EBUSY;goto done;}
+	if(unlikely(!screen_check_locked(scr))){r=EINVAL;goto done;}
 	bp=color_format_bits(scr->format)/8;
-	if(unlikely(!bp))RET(EINVAL);
-	area_fix(src);
-	area_fix(dest);
-	if(unlikely(src->s.x>=scr->width||src->s.y>=scr->height||
-	   dest->s.x>=scr->width||dest->s.y>=scr->height))RET(ERANGE);
-	sw=area_get_width(src),sh=area_get_height(src);
-	dw=area_get_width(dest),dh=area_get_height(dest);
-	if(unlikely(!sw||!sh||!dw||!dh))RET(EINVAL);
-	if(unlikely(sw>dw||sh>dh))RET(ENOSPC);
-	copy_width=MIN(sw,scr->width-src->s.x);
-	copy_width=MIN(copy_width,scr->width-dest->s.x);
-	copy_height=MIN(sh,scr->height-src->s.y);
-	copy_height=MIN(copy_height,scr->height-dest->s.y);
-	if(unlikely(!copy_width||!copy_height||copy_width>SIZE_MAX/bp))RET(EOVERFLOW);
+	if(unlikely(!bp)){r=EINVAL;goto done;}
+	src=*input_src,dest=*input_dest;
+	area_fix(&src),area_fix(&dest);
+	if(unlikely(src.s.x>=scr->width||src.s.y>=scr->height||
+	   dest.s.x>=scr->width||dest.s.y>=scr->height)){r=ERANGE;goto done;}
+	sw=area_get_width(&src),sh=area_get_height(&src);
+	dw=area_get_width(&dest),dh=area_get_height(&dest);
+	if(unlikely(!sw||!sh||!dw||!dh)){r=EINVAL;goto done;}
+	if(unlikely(sw>dw||sh>dh)){r=ENOSPC;goto done;}
+	copy_width=MIN(sw,scr->width-src.s.x);
+	copy_width=MIN(copy_width,scr->width-dest.s.x);
+	copy_height=MIN(sh,scr->height-src.s.y);
+	copy_height=MIN(copy_height,scr->height-dest.s.y);
+	if(unlikely(!copy_width||!copy_height||copy_width>SIZE_MAX/bp)){
+		r=EOVERFLOW;goto done;
+	}
 	line=copy_width*bp;
-	if(dest->s.y>src->s.y){
+	if(dest.s.y>src.s.y){
 		for(y=copy_height;y>0;y--){
 			size_t row=y-1;
-			size_t soff=((row+src->s.y)*scr->stride)+(src->s.x*bp);
-			size_t doff=((row+dest->s.y)*scr->stride)+(dest->s.x*bp);
+			size_t soff=((row+src.s.y)*scr->stride)+(src.s.x*bp);
+			size_t doff=((row+dest.s.y)*scr->stride)+(dest.s.x*bp);
 			memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
 		}
 	}else for(y=0;y<copy_height;y++){
-		size_t soff=((y+src->s.y)*scr->stride)+(src->s.x*bp);
-		size_t doff=((y+dest->s.y)*scr->stride)+(dest->s.x*bp);
+		size_t soff=((y+src.s.y)*scr->stride)+(src.s.x*bp);
+		size_t doff=((y+dest.s.y)*scr->stride)+(dest.s.x*bp);
 		memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
 	}
-	RET(0);
+	dirty=(area){dest.s,{dest.s.x+copy_width,dest.s.y+copy_height}};
+	r=screen_mark_dirty_locked(scr,&dirty);
+	done:
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
 }

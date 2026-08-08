@@ -13,22 +13,147 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 
-bool screen_check(screen*scr){
+int screen_required_size(
+	size_t width,size_t height,size_t stride,
+	color_format format,size_t*required
+){
 	size_t bits,bytes,row_size;
-	if(unlikely(!scr||!scr->buffer||!scr->buffer_size||!scr->stride))return false;
-	if(unlikely(scr->width<=0||scr->height<=0))return false;
-	bits=color_format_bits(scr->format);
-	if(unlikely(!bits||(bits%8)))return false;
+	if(required)*required=0;
+	if(unlikely(!width||!height||!stride))RET(EINVAL);
+	bits=color_format_bits(format);
+	if(unlikely(!bits||(bits%8)))RET(EINVAL);
 	bytes=bits/8;
-	if(unlikely(scr->width>SIZE_MAX/bytes))return false;
-	row_size=scr->width*bytes;
-	if(unlikely(scr->stride<row_size))return false;
-	if(unlikely(scr->height>scr->buffer_size/scr->stride))return false;
-	return true;
+	if(unlikely(width>SIZE_MAX/bytes))RET(EOVERFLOW);
+	row_size=width*bytes;
+	if(unlikely(stride<row_size))RET(EINVAL);
+	if(unlikely(height>SIZE_MAX/stride))RET(EOVERFLOW);
+	if(required)*required=height*stride;
+	RET(0);
+}
+
+bool screen_check_locked(const screen*scr){
+	size_t required;
+	if(unlikely(!scr||!scr->buffer||!scr->buffer_size))return false;
+	if(screen_required_size(
+		scr->width,scr->height,scr->stride,scr->format,&required
+	)!=0)return false;
+	return required<=scr->buffer_size;
+}
+
+bool screen_check(screen*scr){
+	bool valid;
+	uintn_t flags;
+	if(unlikely(!scr))return false;
+	flags=spinlock_lock_irqsave(&scr->lock);
+	valid=screen_check_locked(scr);
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return valid;
+}
+
+int screen_mark_dirty_locked(screen*scr,const area*dirty){
+	area clipped;
+	if(unlikely(!screen_check_locked(scr)||!dirty))RET(EINVAL);
+	clipped=*dirty;
+	area_fix(&clipped);
+	if(unlikely(clipped.s.x>=scr->width||clipped.s.y>=scr->height))RET(ERANGE);
+	clipped.d.x=MIN(clipped.d.x,scr->width);
+	clipped.d.y=MIN(clipped.d.y,scr->height);
+	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
+	if(!scr->dirty_valid)scr->dirty=clipped,scr->dirty_valid=true;
+	else{
+		scr->dirty.s.x=MIN(scr->dirty.s.x,clipped.s.x);
+		scr->dirty.s.y=MIN(scr->dirty.s.y,clipped.s.y);
+		scr->dirty.d.x=MAX(scr->dirty.d.x,clipped.d.x);
+		scr->dirty.d.y=MAX(scr->dirty.d.y,clipped.d.y);
+	}
+	RET(0);
+}
+
+int screen_mark_dirty(screen*scr,const area*dirty){
+	int r;
+	uintn_t flags;
+	if(unlikely(!scr||!dirty))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else r=screen_mark_dirty_locked(scr,dirty);
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
+}
+
+bool screen_get_dirty(screen*scr,area*dirty){
+	bool valid;
+	uintn_t flags;
+	if(unlikely(!scr))return false;
+	flags=spinlock_lock_irqsave(&scr->lock);
+	valid=scr->dirty_valid;
+	if(valid&&dirty)*dirty=scr->dirty;
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return valid;
+}
+
+int screen_get_info(screen*scr,screen_info*info){
+	int r=0;
+	uintn_t flags;
+	if(unlikely(!scr||!info))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(!screen_check_locked(scr)))r=EINVAL;
+	else if(unlikely(scr->changing))r=EBUSY;
+	else *info=(screen_info){
+		.buffer_size=scr->buffer_size,
+		.width=scr->width,.height=scr->height,.stride=scr->stride,
+		.format=scr->format,.generation=scr->generation,.frame=scr->frame,
+	};
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
+}
+
+int screen_init(
+	screen*scr,void*buffer,size_t buffer_size,
+	size_t width,size_t height,size_t stride,color_format format
+){
+	size_t required;
+	area full;
+	if(unlikely(!scr||!buffer||!buffer_size))RET(EINVAL);
+	CHKRET(screen_required_size(width,height,stride,format,&required));
+	if(unlikely(required>buffer_size))RET(ENOSPC);
+	memzero(scr,sizeof(*scr));
+	spinlock_init(&scr->lock);
+	scr->buffer=buffer,scr->buffer_size=buffer_size;
+	scr->width=width,scr->height=height,scr->stride=stride,scr->format=format;
+	scr->generation=1;
+	full=(area){{0,0},{width,height}};
+	return screen_mark_dirty_locked(scr,&full);
 }
 
 int screen_flush(screen*scr){
-	if(unlikely(!screen_check(scr)))RET(EINVAL);
-	if(scr->flush)RET(scr->flush(scr));
-	RET(0);
+	int r=0;
+	area dirty;
+	uintn_t flags;
+	screen_flush_fn flush;
+	if(unlikely(!scr))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(!screen_check_locked(scr)))r=EINVAL;
+	else if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else if(!scr->dirty_valid)r=0;
+	else{
+		dirty=scr->dirty;
+		scr->dirty_valid=false;
+		scr->flushing=true;
+		flush=scr->flush;
+		spinlock_unlock_irqrestore(&scr->lock,flags);
+		r=flush?flush(scr,&dirty):0;
+		flags=spinlock_lock_irqsave(&scr->lock);
+		scr->flushing=false;
+		if(unlikely(r!=0))screen_mark_dirty_locked(scr,&dirty);
+		else scr->frame++;
+	}
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
+}
+
+int screen_refresh(screen*scr,const area*dirty){
+	int r;
+	if(unlikely(!scr))RET(EINVAL);
+	if(dirty&&(r=screen_mark_dirty(scr,dirty))!=0)return r;
+	return screen_flush(scr);
 }

@@ -12,31 +12,55 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 
-int screen_fill_block(screen*scr,area*a,color c){
+static int screen_fill_block_locked(screen*scr,const area*input,color c){
 	int r;
 	size_t ps,dx,dy,ex,ey;
+	area block;
 	char buff[128];
-	if(unlikely(!screen_check(scr)||!a))RET(EINVAL);
+	if(unlikely(!screen_check_locked(scr)||!input))RET(EINVAL);
 	if(unlikely(!color_image_size(scr->format,1,1,&ps)))RET(EINVAL);
 	if(unlikely(ps>sizeof(buff)))RET(ENOMEM);
 	if(unlikely((r=color_gen_pixel(scr->format,c,buff))!=0))return r;
-	area_fix(a);
-	if(unlikely(a->s.x>=scr->width||a->s.y>=scr->height))RET(ERANGE);
-	ex=MIN(a->d.x,scr->width),ey=MIN(a->d.y,scr->height);
-	if(unlikely(a->s.x>=ex||a->s.y>=ey))RET(EINVAL);
-	for(dy=a->s.y;dy<ey;dy++){
-		for(dx=a->s.x;dx<ex;dx++){
+	block=*input;
+	area_fix(&block);
+	if(unlikely(block.s.x>=scr->width||block.s.y>=scr->height))RET(ERANGE);
+	ex=MIN(block.d.x,scr->width),ey=MIN(block.d.y,scr->height);
+	if(unlikely(block.s.x>=ex||block.s.y>=ey))RET(EINVAL);
+	for(dy=block.s.y;dy<ey;dy++){
+		for(dx=block.s.x;dx<ex;dx++){
 			size_t pos=(dy*scr->stride)+(dx*ps);
 			memcpy((uint8_t*)scr->buffer+pos,buff,ps);
 		}
 	}
-	RET(0);
+	block.d.x=ex,block.d.y=ey;
+	return screen_mark_dirty_locked(scr,&block);
+}
+
+int screen_fill_block(screen*scr,area*a,color c){
+	int r;
+	uintn_t flags;
+	if(unlikely(!scr||!a))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else r=screen_fill_block_locked(scr,a,c);
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
 }
 
 int screen_fill_screen(screen*scr,color c){
-	if(unlikely(!screen_check(scr)))RET(EINVAL);
-	area a={.s={0,0},.d={scr->width,scr->height}};
-	return screen_fill_block(scr,&a,c);
+	int r;
+	area full;
+	uintn_t flags;
+	if(unlikely(!scr))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else if(unlikely(!screen_check_locked(scr)))r=EINVAL;
+	else{
+		full=(area){{0,0},{scr->width,scr->height}};
+		r=screen_fill_block_locked(scr,&full,c);
+	}
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
 }
 
 int screen_clear(screen*scr){

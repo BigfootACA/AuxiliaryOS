@@ -13,16 +13,17 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 
-int screen_draw_image(
-	screen*scr,point*p,
-	color_format fmt,void*img,
+int screen_draw_image_locked(
+	screen*scr,const point*p,
+	color_format fmt,const void*img,
 	uint64_t w,uint64_t h,
 	color_convertor_arg*arg
 ){
 	int r;
 	size_t dy,sps,dps,rw,rows,src_stride;
+	area dirty;
 	color_convertor*conv;
-	if(unlikely(!screen_check(scr)||!img||!p||w<=0||h<=0))RET(EINVAL);
+	if(unlikely(!screen_check_locked(scr)||!img||!p||!w||!h))RET(EINVAL);
 	if(unlikely(p->x>=scr->width||p->y>=scr->height))RET(ERANGE);
 	if(unlikely((sps=color_format_bits(fmt))<=0))RET(EINVAL);
 	if(unlikely((dps=color_format_bits(scr->format))<=0||(dps%8)))RET(EINVAL);
@@ -36,9 +37,27 @@ int screen_draw_image(
 	for(dy=0;dy<rows;dy++){
 		size_t spos=dy*src_stride;
 		size_t dpos=((dy+p->y)*scr->stride)+((p->x*dps)/8);
-		void*sb=(uint8_t*)img+spos,*db=(uint8_t*)scr->buffer+dpos;
+		const void*sb=(const uint8_t*)img+spos;
+		void*db=(uint8_t*)scr->buffer+dpos;
 		r=color_convertor_call(conv,rw,1,fmt,sb,scr->format,db,arg);
 		if(unlikely(r!=0))return r;
 	}
-	RET(0);
+	dirty=(area){*p,{p->x+rw,p->y+rows}};
+	return screen_mark_dirty_locked(scr,&dirty);
+}
+
+int screen_draw_image(
+	screen*scr,point*p,
+	color_format fmt,void*img,
+	uint64_t w,uint64_t h,
+	color_convertor_arg*arg
+){
+	int r;
+	uintn_t flags;
+	if(unlikely(!scr||!p||!img))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else r=screen_draw_image_locked(scr,p,fmt,img,w,h,arg);
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
 }
