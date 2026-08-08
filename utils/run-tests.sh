@@ -418,8 +418,8 @@ expect_in "user" "$LOGDIR/plain.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"every userspace test passes"
 expect_in "socket" "$LOGDIR/plain.log" \
-	'pass: an unregistered protocol family returns EAFNOSUPPORT' \
-	"the userspace socket ABI follows Linux error semantics"
+	'pass: registered AF_INET rejects unavailable stream sockets' \
+	"AF_INET distinguishes an unavailable socket type from an unknown family"
 expect_in "socket" "$LOGDIR/plain.log" \
 	'pass: SCM_RIGHTS preserves the open file description' \
 	"Unix sockets transfer file descriptions and ancillary data"

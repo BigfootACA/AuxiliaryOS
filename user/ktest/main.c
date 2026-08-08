@@ -257,8 +257,8 @@ static void test_socket_abi(void){
 	char byte=0;
 	errno=0;
 	check(
-		socket(AF_INET,SOCK_STREAM,0)<0&&errno==EAFNOSUPPORT,
-		"an unregistered protocol family returns EAFNOSUPPORT"
+		socket(AF_INET,SOCK_STREAM,0)<0&&errno==ESOCKTNOSUPPORT,
+		"registered AF_INET rejects unavailable stream sockets"
 	);
 	errno=0;
 	check(
