@@ -61,6 +61,9 @@ extern void arm_inv_tlb_asid_el1(uintn_t value);
 
 #if defined(header_func)&&defined(force_inline)
 header_func force_inline void cpu_wait(void){asm volatile("wfe");}
+header_func force_inline void cpu_wait_interrupt(void){
+	asm volatile("wfi":::"memory");
+}
 header_func force_inline void cpu_send(void){asm volatile("sev");}
 header_func force_inline void cpu_relax(void){asm volatile("yield");}
 header_func force_inline void mem_barrier(void){

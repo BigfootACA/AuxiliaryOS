@@ -39,6 +39,7 @@ list*sched_tasks=NULL;
  * that is exactly what __builtin_ctzll gives.
  */
 #define SCHED_PRIORITY_COUNT (TASK_PRIORITY_IDLE+1)
+#define SCHED_WAKE_SGI 1U
 static_assert(
 	SCHED_PRIORITY_COUNT<=64,
 	"the run queue bitmap is one word, so priorities must fit in it"
@@ -46,6 +47,10 @@ static_assert(
 static list_queue sched_ready[SCHED_PRIORITY_COUNT];
 static uint64_t sched_ready_map=0;
 static size_t sched_ready_count=0;
+static size_t sched_idle_count=0;
+static uint64_t sched_idle_mask=0;
+static bool sched_idle_dispatching=false;
+static bool sched_ipi_ready=false;
 
 // a priority that cannot index the array would corrupt whatever is next to it
 static unsigned sched_priority_of(task*t){
@@ -62,6 +67,7 @@ static uint64_t sched_next_wake=0;
 
 // number of tasks that have exited and not been released yet
 static size_t sched_zombie_count=0;
+static bool sched_reap_running=false;
 
 /*
  * This is also the secondary-cpu startup gate.  Publish it with release
@@ -151,7 +157,32 @@ bool sched_is_enabled(void){
 }
 
 size_t sched_runnable_count(void){
-	return sched_ready_count;
+	return __atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE);
+}
+
+void sched_notify(void){
+	uint64_t bit,mask;
+	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE)==0)return;
+	if(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE))for(;;){
+		mask=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
+		/* Every addressable idle CPU already has a wakeup pending. */
+		if(!mask)return;
+		bit=ULL(1)<<__builtin_ctzll(mask);
+		if(!__atomic_compare_exchange_n(
+			&sched_idle_mask,&mask,mask&~bit,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+		))continue;
+		if(irq_send_ipi(SCHED_WAKE_SGI,bit)==0)return;
+		__atomic_fetch_or(&sched_idle_mask,bit,__ATOMIC_RELEASE);
+		break;
+	}
+	/* Controllers without scheduler IPIs retain the broadcast WFE path. */
+	cpu_send();
+}
+
+static bool sched_wake_ipi(unsigned irq,void*arg){
+	(void)irq,(void)arg;
+	return true;
 }
 
 static void sched_timed_publish_locked(void){
@@ -220,7 +251,7 @@ void sched_enqueue_locked(task*t){
 	list_queue_push(&sched_ready[t->queued_priority],&t->node);
 	t->queue_kind=TASK_QUEUE_READY;
 	sched_ready_map|=BIT(t->queued_priority);
-	sched_ready_count++;
+	__atomic_add_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
 }
 
 static void sched_unlink_ready_locked(task*t){
@@ -235,7 +266,8 @@ static void sched_unlink_ready_locked(task*t){
 	);
 	list_queue_remove(&sched_ready[p],&t->node);
 	if(list_queue_empty(&sched_ready[p]))sched_ready_map&=~BIT(p);
-	if(likely(sched_ready_count>0))sched_ready_count--;
+	if(likely(__atomic_load_n(&sched_ready_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
 	t->queue_kind=TASK_QUEUE_NONE;
 }
 
@@ -296,7 +328,11 @@ static task*sched_pick_locked(void){
 				list_queue_remove(&sched_ready[p],&t->node);
 				if(list_queue_empty(&sched_ready[p]))
 					sched_ready_map&=~BIT(p);
-				if(likely(sched_ready_count>0))sched_ready_count--;
+				if(likely(__atomic_load_n(
+					&sched_ready_count,__ATOMIC_RELAXED
+				)>0))__atomic_sub_fetch(
+					&sched_ready_count,1,__ATOMIC_RELEASE
+				);
 				t->queue_kind=TASK_QUEUE_NONE;
 				t->state=TASK_RUNNING;
 				return t;
@@ -371,8 +407,8 @@ void sched_post_switch(void*cookie){
 	mem_barrier();
 	sc->switching=false;
 	sched_lock_release();
-	// a cpu may have been waiting for exactly this before resuming prev
-	cpu_send();
+	/* A queued task can become pickable only after its old CPU clears oncpu. */
+	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)sched_notify();
 	irq_restore(incoming_irq_flags);
 }
 
@@ -380,6 +416,7 @@ void schedule(void){
 	cpu*c;
 	sched_cpu*sc;
 	task*prev,*next;
+	bool idle_dispatch=false;
 	uintn_t switch_irq_flags;
 	if(unlikely(!sched_is_enabled()))return;
 	/*
@@ -392,6 +429,15 @@ void schedule(void){
 	 */
 	sched_wake_expired();
 	sched_reap();
+	/* The common idle-tick and single-runnable-task paths need no global
+	 * serialization. Runnable publication uses release ordering. */
+	prev=task_current();
+	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0&&prev&&
+	   prev->state==TASK_RUNNING){
+		prev->slice=TASK_SLICE_DEFAULT;
+		prev->need_resched=false;
+		return;
+	}
 	/*
 	 * Reaping releases address spaces and emits diagnostics. Under memory
 	 * pressure either operation can sleep and resume this task on another CPU,
@@ -412,6 +458,17 @@ void schedule(void){
 	PANIC_IF(prev->oncpu!=c,
 		"CPU %"FMT_UN" task %"FMT_64" is owned by %p",
 		c->index,prev->pid,prev->oncpu);
+	/* A broadcast event may wake dozens of idle CPUs. Let one of them wait
+	 * for the run-queue lock while the rest return to WFE. */
+	if(prev->is_idle&&!__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)){
+		if(__atomic_exchange_n(
+			&sched_idle_dispatching,true,__ATOMIC_ACQ_REL
+		)){
+			irq_restore(switch_irq_flags);
+			return;
+		}
+		idle_dispatch=true;
+	}
 	/* Keep this CPU identity stable until arch_task_switch changes stacks. */
 	sc->lock_irq_flags=switch_irq_flags;
 	spinlock_lock(&sched_lock);
@@ -419,6 +476,9 @@ void schedule(void){
 	if(!next){
 		// nothing else wants the cpu
 		if(prev->state==TASK_RUNNING){
+			if(idle_dispatch)__atomic_store_n(
+				&sched_idle_dispatching,false,__ATOMIC_RELEASE
+			);
 			sched_lock_release();
 			prev->slice=TASK_SLICE_DEFAULT;
 			prev->need_resched=false;
@@ -433,6 +493,9 @@ void schedule(void){
 	 * between task_block() and here. Switching to ourselves is a no-op.
 	 */
 	if(unlikely(next==prev)){
+		if(idle_dispatch)__atomic_store_n(
+			&sched_idle_dispatching,false,__ATOMIC_RELEASE
+		);
 		sched_lock_release();
 		prev->state=TASK_RUNNING;
 		prev->slice=TASK_SLICE_DEFAULT;
@@ -450,6 +513,9 @@ void schedule(void){
 	sc->switching=true;
 	/* IRQs stay masked until arch_task_switch saves prev's real state. */
 	spinlock_unlock(&sched_lock);
+	if(idle_dispatch)__atomic_store_n(
+		&sched_idle_dispatching,false,__ATOMIC_RELEASE
+	);
 	sched_check_stack(prev);
 	perf_task_sched_out(prev);
 	/*
@@ -508,8 +574,8 @@ int task_start(task*t){
 	}else sched_enqueue_locked(t);
 	sched_lock_release();
 	log_verbose("queued task %"FMT_64" (%s) at priority %d",pid,name,priority);
-	// kick cpus parked in wfe
-	cpu_send();
+	// kick a cpu parked in wfe
+	sched_notify();
 	return 0;
 }
 
@@ -581,14 +647,16 @@ int task_set_sid(task*t){
 }
 
 int task_continue(task*t){
+	bool woken=false;
 	if(unlikely(!t))RET(EINVAL);
 	sched_lock_acquire();
 	if(t->state==TASK_STOPPED){
 		t->stop_reported=false;
 		sched_enqueue_locked(t);
+		woken=true;
 	}
 	sched_lock_release();
-	cpu_send();
+	if(woken)sched_notify();
 	return 0;
 }
 
@@ -608,6 +676,7 @@ void task_stop_current(int sig){
 }
 
 int task_wake(task*t){
+	bool woken=false;
 	if(unlikely(!t))RET(EINVAL);
 	sched_lock_acquire();
 	switch(t->state){
@@ -619,13 +688,14 @@ int task_wake(task*t){
 				t->queue_kind=TASK_QUEUE_NONE;
 			}
 			sched_enqueue_locked(t);
+			woken=true;
 			break;
 		default:
 			// already runnable, running or gone
 			break;
 	}
 	sched_lock_release();
-	cpu_send();
+	if(woken)sched_notify();
 	return 0;
 }
 
@@ -790,7 +860,7 @@ static noreturn void task_exit_common(int code,int sig){
 	t->exit_code=code;
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
-	sched_zombie_count++;
+	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	/* PID 1 does not issue wait4, so orphaned descendants become reapable. */
 	if((l=list_first(sched_tasks)))do{
 		container_val(c,l,task,all);
@@ -849,7 +919,11 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			out=t->pid;
 			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
 			list_obj_strip(&sched_tasks,&t->all);
-			if(likely(sched_zombie_count>0))sched_zombie_count--;
+			if(likely(__atomic_load_n(
+				&sched_zombie_count,__ATOMIC_RELAXED
+			)>0))__atomic_sub_fetch(
+				&sched_zombie_count,1,__ATOMIC_RELEASE
+			);
 			dead=t;
 			break;
 		}while((l=list_next(l)));
@@ -918,7 +992,8 @@ int task_join(task*t,int*code){
 	}
 	if(code)*code=t->exit_code;
 	list_obj_strip(&sched_tasks,&t->all);
-	if(likely(sched_zombie_count>0))sched_zombie_count--;
+	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	sched_lock_release();
 	task_free(t);
 	return 0;
@@ -957,14 +1032,15 @@ static void sched_wake_expired(void){
 	}
 	sched_timed_publish_locked();
 	sched_lock_release();
-	if(woken)cpu_send();
+	if(woken)sched_notify();
 }
 
 // release detached tasks that already left their stack behind
 static void sched_reap(void){
 	list*l,*n;
 	task*dead;
-	if(sched_zombie_count==0)return;
+	if(__atomic_load_n(&sched_zombie_count,__ATOMIC_ACQUIRE)==0)return;
+	if(__atomic_exchange_n(&sched_reap_running,true,__ATOMIC_ACQ_REL))return;
 	for(;;){
 		dead=NULL;
 		sched_lock_acquire();
@@ -976,7 +1052,11 @@ static void sched_reap(void){
 			// still switching off its stack
 			if(t->oncpu)continue;
 			list_obj_strip(&sched_tasks,&t->all);
-			if(likely(sched_zombie_count>0))sched_zombie_count--;
+			if(likely(__atomic_load_n(
+				&sched_zombie_count,__ATOMIC_RELAXED
+			)>0))__atomic_sub_fetch(
+				&sched_zombie_count,1,__ATOMIC_RELEASE
+			);
 			dead=t;
 			break;
 		}while((l=n));
@@ -988,6 +1068,7 @@ static void sched_reap(void){
 		);
 		task_free(dead);
 	}
+	__atomic_store_n(&sched_reap_running,false,__ATOMIC_RELEASE);
 }
 
 /*
@@ -1166,7 +1247,7 @@ void task_mm_reclaim_end(mm_struct*mm){
 	}while((l=list_next(l)));
 	sched_lock_release();
 	mm_unref(mm);
-	if(notify)cpu_send();
+	if(notify)sched_notify();
 }
 
 void sched_dump(void){
@@ -1175,7 +1256,8 @@ void sched_dump(void){
 	sched_lock_acquire();
 	log_verb(
 		"%"FMT_S" runnable, %"FMT_S" timed sleepers",
-		sched_ready_count,sched_timed_count
+		__atomic_load_n(&sched_ready_count,__ATOMIC_RELAXED),
+		sched_timed_count
 	);
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
@@ -1234,7 +1316,15 @@ int sched_init_cpu(void){
 }
 
 void sched_start(void){
+	int r;
 	if(sched_is_enabled())return;
+	if(irq_is_ready()&&
+	   ((r=irq_register(
+		SCHED_WAKE_SGI,sched_wake_ipi,NULL,"scheduler-wakeup"
+	   ))==0||r==EEXIST)){
+		irq_enable(SCHED_WAKE_SGI);
+		__atomic_store_n(&sched_ipi_ready,true,__ATOMIC_RELEASE);
+	}
 	__atomic_store_n(&sched_enabled,true,__ATOMIC_RELEASE);
 	/* Wake secondary cpus parked in secondary_main()'s wfe loop. */
 	cpu_send();
@@ -1243,26 +1333,51 @@ void sched_start(void){
 
 noreturn void sched_idle_loop(void){
 	cpu*c=cpu_get_current();
+	uint64_t idle_bit;
 	PANIC_IF(!c,"idle loop started on an unknown cpu");
 	PANIC_IF(sched_init_cpu()!=0,"cannot create the idle task: %s",strerr);
 	log_verb("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
 	while(kernel_running){
 		runnable_t*todo;
+		uintn_t flags;
 		// cross cpu work item handoff, kept for the cpu bring up code
 		if(unlikely((todo=c->todo))){
 			c->todo=NULL;
 			todo(c);
 		}
-		sched_tick();
-		sched_wake_expired();
-		sched_reap();
 		schedule();
-		if(sched_ready_count>0)continue;
+		flags=irq_save();
+		__atomic_add_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+		idle_bit=c->index<64?ULL(1)<<c->index:0;
+		if(idle_bit)__atomic_fetch_or(
+			&sched_idle_mask,idle_bit,__ATOMIC_RELEASE
+		);
+		/* Pair runnable publication with the idle announcement. If another
+		 * idle CPU is already dispatching, wait for its follow-up event. */
+		if((__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0&&
+		    (__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)||
+		     !__atomic_load_n(&sched_idle_dispatching,__ATOMIC_ACQUIRE)))||
+		   c->todo){
+			if(idle_bit)__atomic_fetch_and(
+				&sched_idle_mask,~idle_bit,__ATOMIC_RELEASE
+			);
+			__atomic_sub_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+			irq_restore(flags);
+			continue;
+		}
 		/* A periodic clockevent wakes WFE for deadline processing. Only early
 		 * boot platforms without one need to poll an outstanding deadline. */
 		if(__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE)&&
 		   !clockevent_is_initialized())cpu_relax();
+		else if(idle_bit&&__atomic_load_n(
+			&sched_ipi_ready,__ATOMIC_ACQUIRE
+		))cpu_wait_interrupt();
 		else cpu_wait();
+		if(idle_bit)__atomic_fetch_and(
+			&sched_idle_mask,~idle_bit,__ATOMIC_RELEASE
+		);
+		__atomic_sub_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+		irq_restore(flags);
 	}
 	cpu_freeze();
 }

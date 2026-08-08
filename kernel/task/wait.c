@@ -73,7 +73,7 @@ int wait_queue_wake_one(wait_queue*wq){
 	sched_lock_acquire();
 	woken=wake_locked(wq,false);
 	sched_lock_release();
-	if(woken>0)cpu_send();
+	if(woken>0)sched_notify();
 	return woken;
 }
 
@@ -83,7 +83,7 @@ int wait_queue_wake_all(wait_queue*wq){
 	sched_lock_acquire();
 	woken=wait_queue_wake_all_locked(wq);
 	sched_lock_release();
-	if(woken>0)cpu_send();
+	if(woken>0)sched_notify();
 	return woken;
 }
 

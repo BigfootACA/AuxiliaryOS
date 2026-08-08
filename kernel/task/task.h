@@ -70,6 +70,9 @@ extern int wait_queue_wake_all_locked(wait_queue*wq);
 // Add a task to the deadline queue, sched_lock must be held.
 extern void sched_timed_add_locked(task*t);
 
+// Wake idle CPUs after publishing runnable work.
+extern void sched_notify(void);
+
 // The scheduler lock, protects the run queue, the task list and task states.
 extern spinlock sched_lock;
 

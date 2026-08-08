@@ -109,6 +109,7 @@ bool signal_pending(task*t){
  * left alone.
  */
 static void signal_wake_up(task*t,bool stopped){
+	bool woken=false;
 	sched_lock_acquire();
 	if(t->state==TASK_SLEEP||(stopped&&t->state==TASK_STOPPED)){
 		if(t->waiting){
@@ -118,9 +119,10 @@ static void signal_wake_up(task*t,bool stopped){
 		}
 		// clears wake_at and puts it back on the run queue
 		sched_enqueue_locked(t);
+		woken=true;
 	}
 	sched_lock_release();
-	cpu_send();
+	if(woken)sched_notify();
 }
 
 int signal_send(task*t,int sig,int code,uint64_t addr){

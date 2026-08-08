@@ -162,6 +162,9 @@ header_func uintn_t arm_ins_cache_line_length(void){return 4<<(arm_read_cache_in
 
 #if defined(header_func)&&defined(force_inline)
 header_func force_inline void cpu_wait(void){asm volatile("wfe");}
+header_func force_inline void cpu_wait_interrupt(void){
+	asm volatile("wfi":::"memory");
+}
 header_func force_inline void cpu_send(void){asm volatile("sev");}
 header_func force_inline void cpu_relax(void){asm volatile("yield");}
 header_func force_inline void mem_barrier(void){
