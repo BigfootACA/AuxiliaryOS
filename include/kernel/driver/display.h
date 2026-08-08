@@ -1,6 +1,25 @@
 #ifndef _KERNEL_DRIVER_DISPLAY_H
 #define _KERNEL_DRIVER_DISPLAY_H
 
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<string.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/spinlock.h>
+#include<kernel/task.h>
+#include<kernel/sync.h>
+#include<kernel/driver.h>
+#include<kernel/dma.h>
+#include<kernel/video/area.h>
+#include<kernel/video/color.h>
+#include<kernel/video/screen.h>
+
 typedef struct boot_screen boot_screen;
 #if \
 	defined(HAVE_color_format)&&\
@@ -224,7 +243,316 @@ extern int display_software_compose(
 	size_t layer_count,const area*dirty
 );
 
-#endif
+#define DISPLAY_PIPELINE_MAX_PLANES 8
+#define DISPLAY_PIPELINE_MAX_CRTCS 8
+#define DISPLAY_PIPELINE_MAX_ENCODERS 8
+#define DISPLAY_PIPELINE_MAX_CONNECTORS 8
+#define DISPLAY_PIPELINE_MAX_BRIDGES 8
+#define DISPLAY_PIPELINE_MAX_OUTPUTS 8
+#define DISPLAY_MAX_TIMINGS 16
+
+#define DISPLAY_TIMING_PHSYNC BIT(0)
+#define DISPLAY_TIMING_NHSYNC BIT(1)
+#define DISPLAY_TIMING_PVSYNC BIT(2)
+#define DISPLAY_TIMING_NVSYNC BIT(3)
+#define DISPLAY_TIMING_INTERLACE BIT(4)
+#define DISPLAY_TIMING_PREFERRED BIT(5)
+
+typedef struct display_pipeline display_pipeline;
+typedef struct display_timing display_timing;
+typedef struct display_plane display_plane;
+typedef struct display_crtc display_crtc;
+typedef struct display_encoder display_encoder;
+typedef struct display_connector display_connector;
+typedef struct display_bridge display_bridge;
+typedef struct display_output display_output;
+typedef struct display_plane_ops display_plane_ops;
+typedef struct display_crtc_ops display_crtc_ops;
+typedef struct display_encoder_ops display_encoder_ops;
+typedef struct display_connector_ops display_connector_ops;
+typedef struct display_bridge_ops display_bridge_ops;
+typedef struct display_mipi_dsi_host display_mipi_dsi_host;
+typedef struct display_mipi_dsi_host_ops display_mipi_dsi_host_ops;
+typedef struct display_dp_aux display_dp_aux;
+typedef struct display_dp_aux_ops display_dp_aux_ops;
+typedef struct display_dp_link display_dp_link;
+
+typedef enum display_connector_type{
+	DISPLAY_CONNECTOR_UNKNOWN,
+	DISPLAY_CONNECTOR_VGA,
+	DISPLAY_CONNECTOR_DVII,
+	DISPLAY_CONNECTOR_DVID,
+	DISPLAY_CONNECTOR_HDMIA,
+	DISPLAY_CONNECTOR_HDMIB,
+	DISPLAY_CONNECTOR_DISPLAYPORT,
+	DISPLAY_CONNECTOR_EDP,
+	DISPLAY_CONNECTOR_DSI,
+}display_connector_type;
+
+typedef enum display_connector_status{
+	DISPLAY_CONNECTOR_STATUS_UNKNOWN,
+	DISPLAY_CONNECTOR_STATUS_CONNECTED,
+	DISPLAY_CONNECTOR_STATUS_DISCONNECTED,
+}display_connector_status;
+
+typedef enum display_encoder_type{
+	DISPLAY_ENCODER_NONE,
+	DISPLAY_ENCODER_DAC,
+	DISPLAY_ENCODER_TMDS,
+	DISPLAY_ENCODER_DSI,
+	DISPLAY_ENCODER_DP,
+}display_encoder_type;
+
+typedef enum display_plane_type{
+	DISPLAY_PLANE_PRIMARY,
+	DISPLAY_PLANE_OVERLAY,
+	DISPLAY_PLANE_CURSOR,
+}display_plane_type;
+
+struct display_timing{
+	uint32_t id;
+	uint32_t clock_khz;
+	uint32_t hdisplay,hsync_start,hsync_end,htotal;
+	uint32_t vdisplay,vsync_start,vsync_end,vtotal;
+	uint32_t flags;
+};
+
+struct display_plane_ops{
+	int(*check)(display_plane*plane,display_crtc*crtc,
+		const display_timing*timing,const display_layer_view*layers,
+		size_t layer_count);
+	int(*commit)(display_plane*plane,display_crtc*crtc,
+		const display_timing*timing,const display_layer_view*layers,
+		size_t layer_count);
+	void(*disable)(display_plane*plane,display_crtc*crtc);
+};
+
+struct display_crtc_ops{
+	int(*mode_valid)(display_crtc*crtc,const display_timing*timing);
+	int(*atomic_enable)(display_crtc*crtc,const display_timing*timing);
+	void(*atomic_disable)(display_crtc*crtc);
+	int(*atomic_flush)(display_crtc*crtc);
+};
+
+struct display_encoder_ops{
+	int(*mode_valid)(display_encoder*encoder,const display_timing*timing);
+	int(*atomic_enable)(display_encoder*encoder,const display_timing*timing);
+	void(*atomic_disable)(display_encoder*encoder);
+};
+
+struct display_connector_ops{
+	display_connector_status(*detect)(display_connector*connector);
+	int(*get_modes)(display_connector*connector,display_timing*timings,
+		size_t capacity);
+	int(*mode_valid)(display_connector*connector,const display_timing*timing);
+};
+
+struct display_bridge_ops{
+	int(*attach)(display_bridge*bridge,display_encoder*encoder);
+	int(*mode_valid)(display_bridge*bridge,const display_timing*timing);
+	int(*atomic_pre_enable)(display_bridge*bridge,
+		const display_timing*timing);
+	int(*atomic_enable)(display_bridge*bridge,const display_timing*timing);
+	void(*atomic_disable)(display_bridge*bridge);
+	void(*atomic_post_disable)(display_bridge*bridge);
+};
+
+struct display_plane{
+	display_pipeline*pipeline;
+	device*dev;
+	const char*name;
+	const display_plane_ops*ops;
+	display_plane_type type;
+	uint32_t possible_crtcs;
+	unsigned max_layers;
+	void*private;
+};
+
+struct display_crtc{
+	display_pipeline*pipeline;
+	device*dev;
+	const char*name;
+	const display_crtc_ops*ops;
+	display_plane*primary;
+	uint32_t possible_encoders;
+	unsigned index,channel;
+	uint64_t vblank_count;
+	bool enabled;
+	void*private;
+};
+
+struct display_encoder{
+	display_pipeline*pipeline;
+	device*dev;
+	const char*name;
+	const display_encoder_ops*ops;
+	display_encoder_type type;
+	uint32_t possible_crtcs;
+	unsigned index;
+	bool enabled;
+	void*private;
+};
+
+struct display_connector{
+	display_pipeline*pipeline;
+	device*dev;
+	const char*name;
+	const display_connector_ops*ops;
+	display_connector_type type;
+	display_connector_status status;
+	display_encoder*encoder;
+	display_bridge*bridge;
+	unsigned index;
+	void*private;
+};
+
+struct display_bridge{
+	display_pipeline*pipeline;
+	device*dev;
+	const char*name;
+	const display_bridge_ops*ops;
+	display_bridge*next;
+	display_encoder*encoder;
+	void*private;
+};
+
+struct display_pipeline{
+	device*dev;
+	const char*name;
+	spinlock lock;
+	display_plane*planes[DISPLAY_PIPELINE_MAX_PLANES];
+	display_crtc*crtcs[DISPLAY_PIPELINE_MAX_CRTCS];
+	display_encoder*encoders[DISPLAY_PIPELINE_MAX_ENCODERS];
+	display_connector*connectors[DISPLAY_PIPELINE_MAX_CONNECTORS];
+	display_bridge*bridges[DISPLAY_PIPELINE_MAX_BRIDGES];
+	display_output*outputs[DISPLAY_PIPELINE_MAX_OUTPUTS];
+	size_t plane_count,crtc_count,encoder_count,connector_count;
+	size_t bridge_count,output_count;
+	bool initialized;
+	void*private;
+};
+
+/* Keep display first: display core recovers it directly from device::data. */
+struct display_output{
+	display_device display;
+	display_pipeline*pipeline;
+	device*dev;
+	display_plane*plane;
+	display_crtc*crtc;
+	display_encoder*encoder;
+	display_connector*connector;
+	display_timing timings[DISPLAY_MAX_TIMINGS];
+	display_mode modes[DISPLAY_MAX_TIMINGS];
+	size_t mode_count,current_mode;
+	void*scanout;
+	dma_addr_t scanout_dma;
+	size_t scanout_size;
+	mutex commit_lock;
+	bool active,hardware_composed;
+};
+
+extern const display_ops display_pipeline_ops;
+extern const display_timing display_default_timings[];
+extern const size_t display_default_timing_count;
+
+extern int display_pipeline_init(display_pipeline*pipeline,device*dev,
+	const char*name);
+extern int display_plane_register(display_pipeline*pipeline,
+	display_plane*plane);
+extern int display_crtc_register(display_pipeline*pipeline,display_crtc*crtc);
+extern int display_encoder_register(display_pipeline*pipeline,
+	display_encoder*encoder);
+extern int display_connector_register(display_pipeline*pipeline,
+	display_connector*connector);
+extern int display_bridge_register(display_pipeline*pipeline,
+	display_bridge*bridge);
+extern display_crtc*display_crtc_find_encoder(display_pipeline*pipeline,
+	unsigned encoder_index);
+extern display_plane*display_plane_find_crtc(display_pipeline*pipeline,
+	unsigned crtc_index);
+extern void display_crtc_handle_vblank(display_crtc*crtc);
+extern uint64_t display_crtc_vblank_count(const display_crtc*crtc);
+extern int display_bridge_attach(display_encoder*encoder,
+	display_bridge*bridge);
+extern int display_output_init(display_output*output,device*dev,
+	display_pipeline*pipeline,display_plane*plane,display_crtc*crtc,
+	display_encoder*encoder,display_connector*connector,
+	const display_timing*timings,size_t timing_count);
+extern int display_output_set_timing(display_output*output,size_t index);
+
+#define MIPI_DSI_MODE_VIDEO BIT(0)
+#define MIPI_DSI_MODE_VIDEO_BURST BIT(1)
+#define MIPI_DSI_MODE_VIDEO_SYNC_PULSE BIT(2)
+#define MIPI_DSI_MODE_LPM BIT(3)
+
+struct display_mipi_dsi_host_ops{
+	int(*attach)(display_mipi_dsi_host*host,unsigned lanes,uint32_t format,
+		uint32_t mode_flags);
+	void(*detach)(display_mipi_dsi_host*host);
+	int(*transfer)(display_mipi_dsi_host*host,uint8_t channel,uint8_t type,
+		const void*tx,size_t tx_len,void*rx,size_t rx_len);
+};
+
+struct display_mipi_dsi_host{
+	device*dev;
+	const display_mipi_dsi_host_ops*ops;
+	display_bridge*bridge;
+	display_mipi_dsi_host*next;
+	bool registered;
+	void*private;
+};
+
+extern int display_mipi_dsi_host_register(display_mipi_dsi_host*host);
+extern int display_mipi_dsi_host_unregister(display_mipi_dsi_host*host);
+extern display_mipi_dsi_host*display_mipi_dsi_host_find(of_node*node);
+
+#define DISPLAY_DP_AUX_NATIVE_WRITE 0x8
+#define DISPLAY_DP_AUX_NATIVE_READ 0x9
+#define DISPLAY_DP_AUX_I2C_WRITE 0x0
+#define DISPLAY_DP_AUX_I2C_READ 0x1
+
+struct display_dp_aux_ops{
+	int(*transfer)(display_dp_aux*aux,uint8_t request,uint32_t address,
+		void*buffer,size_t size);
+	int(*configure_link)(display_dp_aux*aux,uint32_t rate_khz,unsigned lanes,
+		bool enhanced_framing);
+	int(*enable_stream)(display_dp_aux*aux,const display_timing*timing);
+	void(*disable_stream)(display_dp_aux*aux);
+};
+
+struct display_dp_aux{
+	device*dev;
+	const char*name;
+	const display_dp_aux_ops*ops;
+	display_bridge*bridge;
+	display_dp_aux*next;
+	bool registered;
+	void*private;
+};
+
+struct display_dp_link{
+	uint8_t revision;
+	uint32_t max_rate_khz,current_rate_khz;
+	unsigned max_lanes,current_lanes;
+	bool enhanced_framing,tps3_supported,configured,stream_enabled;
+};
+
+extern int display_dp_aux_register(display_dp_aux*aux);
+extern int display_dp_aux_unregister(display_dp_aux*aux);
+extern int display_dp_aux_transfer(display_dp_aux*aux,uint8_t request,
+	uint32_t address,void*buffer,size_t size);
+extern int display_dp_dpcd_read(display_dp_aux*aux,uint32_t address,
+	void*buffer,size_t size);
+extern int display_dp_dpcd_write(display_dp_aux*aux,uint32_t address,
+	const void*buffer,size_t size);
+extern int display_dp_link_probe(display_dp_aux*aux,display_dp_link*link);
+extern int display_dp_link_configure(display_dp_aux*aux,display_dp_link*link,
+	uint32_t rate_khz,unsigned lanes);
+extern int display_dp_stream_enable(display_dp_aux*aux,display_dp_link*link,
+	const display_timing*timing);
+extern void display_dp_stream_disable(display_dp_aux*aux,
+	display_dp_link*link);
 
 extern int console_populate(void);
+#endif
 #endif
