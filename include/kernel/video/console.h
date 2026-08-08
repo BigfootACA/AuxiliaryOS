@@ -22,6 +22,7 @@ struct vconsole{
 	uint64_t cur_row,cur_col;
 	uint64_t rows_cnt,cols_cnt;
 	uint64_t char_width,char_height;
+	uint64_t screen_generation;
 	vconsole_scroll_type scroll;
 	font*f;
 	char buffer[64];
@@ -29,6 +30,7 @@ struct vconsole{
 };
 
 extern int vconsole_init(vconsole*con,screen*scr,font*f);
+extern int vconsole_sync_screen(vconsole*con);
 extern int vconsole_update(vconsole*con);
 extern int vconsole_scroll(vconsole*con);
 extern int vconsole_add_char(vconsole*con,uint64_t ch);

@@ -15,13 +15,16 @@
 
 int vconsole_scroll(vconsole*con){
 	int r;
+	screen_info info;
 	if(unlikely(!con||!con->screen))RET(EINVAL);
+	if(unlikely((r=vconsole_sync_screen(con))!=0))return r;
+	if(unlikely((r=screen_get_info(con->screen,&info))!=0))return r;
 	switch(con->scroll){
 		case SCROLL_MOVE:{
 			if(con->rows_cnt>con->cur_row)break;
 			size_t row=con->cur_row-con->rows_cnt+1;
-			uint64_t sw=con->screen->width;
-			uint64_t sh=con->screen->height;
+			uint64_t sw=info.width;
+			uint64_t sh=info.height;
 			uint64_t ms;
 			if(unlikely(!con->char_height||row>=sh/con->char_height)){
 				if(unlikely((r=screen_clear(con->screen))!=0))return r;
