@@ -442,6 +442,42 @@ static void test_display_hardware_layers(void){
 		"hardware-backed layers unregister cleanly");
 }
 
+static void test_display_owned_layer(void){
+	uint8_t output[4]={0},surface[4]={255,0,0,0};
+	display_layer*layer=NULL;
+	display_layer_info info;
+	display_layer_state state={
+		.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true,
+	};
+	display_test_state test={
+		.modes={{
+			.id=0,.width=1,.height=1,.stride=4,.buffer_length=4,
+			.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	int owner;
+	check(display_device_init(
+		&test.display,&dev,output,sizeof(output),test.modes,1,0
+	)==0&&display_layer_create_owned_with_state(
+		&dev,&layer,UINT32_MAX,surface,sizeof(surface),1,1,4,
+		FORMAT_RGBA8888,&state,&owner
+	)==0&&display_layer_get_info(layer,&info)==0&&
+	   info.state.z==INT32_MIN&&info.state.opaque,
+		"an owned layer registers at the requested bottom z order");
+	check(display_layer_get_screen(layer)==NULL&&
+	      display_layer_set_state(layer,&state)==EPERM&&
+	      display_layer_refresh(layer)==EPERM&&
+	      display_layer_destroy(layer)==EPERM,
+		"an owned layer rejects mutation without its owner token");
+	check(display_layer_get_owned_screen(layer,&owner)!=NULL&&
+	      display_layer_refresh_owned(layer,&owner)==0&&
+	      output[0]==255&&output[1]==0&&output[2]==0,
+		"an opaque owned layer ignores its surface alpha while composing");
+	check(display_layer_destroy_owned(layer,&owner)==0,
+		"the owner token can release its exclusive layer");
+}
+
 static void test_window_compositor(void){
 	uint8_t output[64];
 	screen*bottom_screen,*top_screen,*resized_screen;
@@ -556,6 +592,7 @@ static void video_selftest_constructor(void){
 	test_display_framework();
 	test_display_software_layers();
 	test_display_hardware_layers();
+	test_display_owned_layer();
 	test_window_compositor();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed);

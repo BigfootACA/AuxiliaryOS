@@ -25,8 +25,10 @@ typedef struct display_layer_view display_layer_view;
 typedef struct display_device display_device;
 typedef struct display_ops display_ops;
 typedef struct display_driver display_driver;
+typedef struct display_client display_client;
 
 #define DISPLAY_MAX_LAYERS 16
+#define DISPLAY_MAX_CLIENTS 16
 
 #if \
 	defined(HAVE_color_format)&&\
@@ -56,6 +58,8 @@ struct display_layer_state{
 	int32_t z;
 	uint8_t opacity;
 	bool visible;
+	/* Ignore any per-pixel alpha channel when composing this surface. */
+	bool opaque;
 };
 #define HAVE_display_layer_state
 #endif
@@ -107,6 +111,14 @@ struct display_driver{
 #define HAVE_display_driver
 #endif
 
+#if defined(HAVE_device)&&defined(HAVE_bool)
+struct display_client{
+	int(*added)(device*dev);
+	bool registered;
+};
+#define HAVE_display_client
+#endif
+
 #if defined(HAVE_screen)&&defined(HAVE_device)&&defined(HAVE_display_mode)
 struct display_device{
 	/* Keep screen first for compatibility with framebuffer console data. */
@@ -150,19 +162,45 @@ extern int display_layer_create_with_state(
 	size_t width,size_t height,size_t stride,color_format format,
 	const display_layer_state*state
 );
+extern int display_layer_create_owned_with_state(
+	device*dev,display_layer**layer,uint32_t id,
+	void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format,
+	const display_layer_state*state,const void*owner
+);
 extern int display_layer_destroy(display_layer*layer);
+extern int display_layer_destroy_owned(display_layer*layer,const void*owner);
 extern size_t display_layer_count(device*dev);
 extern screen*display_layer_get_screen(display_layer*layer);
+extern screen*display_layer_get_owned_screen(
+	display_layer*layer,const void*owner
+);
 extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
 extern int display_layer_set_state(
 	display_layer*layer,const display_layer_state*state
+);
+extern int display_layer_set_owned_state(
+	display_layer*layer,const display_layer_state*state,const void*owner
 );
 extern int display_layer_set_surface(
 	display_layer*layer,void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format,bool preserve
 );
+extern int display_layer_set_owned_surface(
+	display_layer*layer,void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format,bool preserve,
+	const void*owner
+);
 extern int display_layer_refresh(display_layer*layer);
+extern int display_layer_refresh_owned(display_layer*layer,const void*owner);
 extern int display_layer_refresh_area(display_layer*layer,const area*dirty);
+extern int display_layer_refresh_owned_area(
+	display_layer*layer,const area*dirty,const void*owner
+);
+
+#if defined(HAVE_display_client)
+extern int display_client_register(display_client*client);
+#endif
 
 extern int display_software_compose(
 	screen*output,const display_layer_view*layers,

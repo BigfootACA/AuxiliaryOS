@@ -111,7 +111,8 @@ static int compositor_blend_layer(
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
-	has_alpha=compositor_format_has_alpha(layer->info.format);
+	has_alpha=!layer->info.state.opaque&&
+		compositor_format_has_alpha(layer->info.format);
 	for(uint64_t row=0;row<height;row++){
 		const uint8_t*source_row=(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
