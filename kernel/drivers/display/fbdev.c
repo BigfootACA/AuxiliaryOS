@@ -40,7 +40,7 @@ struct fbdev{
 	device*display;
 	display_layer*layer;
 	screen*screen;
-	void*buffer;
+	void*allocation;
 	size_t size,map_size;
 	size_t width,height,stride;
 	color_format format;
@@ -50,6 +50,7 @@ struct fbdev{
 
 static fbdev*framebuffers[FB_MAX];
 static spinlock fbdev_registry_lock=spinlock_initiator;
+static const file_operations fbdev_fops;
 
 _Static_assert(sizeof(struct fb_bitfield)==12,"Linux fb bitfield ABI");
 _Static_assert(sizeof(struct fb_var_screeninfo)==160,"Linux fb variable ABI");
@@ -89,6 +90,7 @@ static int fbdev_lock(file*fo,fbdev**result){
 static int fbdev_read(file*fo,void*buffer,size_t length,size_t*done){
 	fbdev*fb;
 	size_t copy;
+	uintn_t flags;
 	int r;
 	if(unlikely(!buffer||!done))RET(EINVAL);
 	*done=0;
@@ -96,8 +98,13 @@ static int fbdev_read(file*fo,void*buffer,size_t length,size_t*done){
 	if(unlikely(fo->pos<0)){r=EINVAL;goto out;}
 	if((size_t)fo->pos>=fb->size){r=0;goto out;}
 	copy=MIN(length,fb->size-(size_t)fo->pos);
-	memcpy(buffer,(const uint8_t*)fb->buffer+(size_t)fo->pos,copy);
-	fo->pos+=(off_t)copy,*done=copy,r=0;
+	flags=spinlock_lock_irqsave(&fb->screen->lock);
+	if(unlikely(fb->screen->changing||fb->screen->flushing))r=EBUSY;
+	else{
+		memcpy(buffer,(const uint8_t*)fb->screen->buffer+(size_t)fo->pos,copy);
+		fo->pos+=(off_t)copy,*done=copy,r=0;
+	}
+	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 out:
 	mutex_unlock(&fb->lock);
 	return r;
@@ -123,7 +130,7 @@ static int fbdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	flags=spinlock_lock_irqsave(&fb->screen->lock);
 	if(unlikely(fb->screen->changing||fb->screen->flushing))r=EBUSY;
 	else{
-		memcpy((uint8_t*)fb->buffer+start,buffer,copy);
+		memcpy((uint8_t*)fb->screen->buffer+start,buffer,copy);
 		r=screen_mark_dirty_locked(fb->screen,&dirty);
 	}
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
@@ -162,11 +169,18 @@ static int fbdev_map(
 	file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag
 ){
 	fbdev*fb=fo?fo->private:NULL;
+	uintn_t flags;
 	if(unlikely(!fb||!address||!fb->registered))RET(EBADF);
 	if(unlikely(offset<0||(size_t)offset>fb->map_size||
 	   length>fb->map_size-(size_t)offset))RET(EINVAL);
 	if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))RET(EINVAL);
-	*address=(uintptr_t)fb->buffer+(size_t)offset;
+	flags=spinlock_lock_irqsave(&fb->screen->lock);
+	if(unlikely(fb->screen->changing||fb->screen->flushing)){
+		spinlock_unlock_irqrestore(&fb->screen->lock,flags);
+		RET(EBUSY);
+	}
+	*address=(uintptr_t)fb->screen->buffer+(size_t)offset;
+	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 	return 0;
 }
 
@@ -356,11 +370,23 @@ static int fbdev_ioctl(
 
 static int fbdev_sync(file*fo){
 	fbdev*fb;
+	area full;
 	int r;
 	CHKRET(fbdev_lock(fo,&fb));
-	r=display_layer_refresh_owned(fb->layer,fb);
+	full=(area){{0,0},{fb->width,fb->height}};
+	r=screen_mark_dirty(fb->screen,&full);
+	if(!r)r=display_layer_refresh_owned(fb->layer,fb);
 	mutex_unlock(&fb->lock);
 	return r;
+}
+
+static bool fbdev_mapping_matches(const file*fo,const void*data){
+	return fo&&fo->ops==&fbdev_fops&&fo->private==data;
+}
+
+static void fbdev_storage_changed(display_layer*layer,const void*owner){
+	(void)layer;
+	mm_invalidate_file_mappings(fbdev_mapping_matches,owner);
 }
 
 static const file_operations fbdev_fops={
@@ -402,13 +428,16 @@ static int fbdev_attach(device*display){
 		.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true,
 	};
 	display_mode mode;
+	screen*output;
 	fbdev*fb=NULL;
 	size_t required,map_size;
+	bool hardware;
 	unsigned index=0;
 	char name[16];
 	int r;
 	if(unlikely(!display||display->status!=DEVICE_PROBING))RET(ENODEV);
 	if((r=display_mode_current(display,NULL,&mode))!=0)return r;
+	if(unlikely(!(output=display_get_screen(display))))RET(ENODEV);
 	if(unlikely(mode.width>UINT32_MAX||mode.height>UINT32_MAX||
 	   mode.stride>UINT32_MAX))RET(EOVERFLOW);
 	CHKRET(display_mode_required_size(&mode,&required));
@@ -416,16 +445,29 @@ static int fbdev_attach(device*display){
 	map_size=round_up(required,PAGE_SIZE);
 	CHKRET(fbdev_reserve_index(&index));
 	if(unlikely(!(fb=zalloc(sizeof(*fb))))){r=ENOMEM;goto fail_index;}
-	if(unlikely(!(fb->buffer=vzalloc(map_size)))){r=ENOMEM;goto fail_fb;}
+	if(unlikely(!(fb->allocation=vzalloc(map_size)))){r=ENOMEM;goto fail_fb;}
 	mutex_init(&fb->lock,"fbdev");
 	fb->display=display,fb->size=required,fb->map_size=map_size;
 	fb->width=mode.width,fb->height=mode.height,fb->stride=mode.stride;
 	fb->format=mode.format,fb->index=index;
-	r=display_layer_create_owned_with_state(
-		display,&fb->layer,FBDEV_LAYER_ID_BASE+index,
-		fb->buffer,required,mode.width,mode.height,mode.stride,mode.format,
-		&state,fb
+	hardware=display_has_hardware_layers(display);
+	if(hardware)r=display_layer_create_owned_with_state(
+		display,&fb->layer,FBDEV_LAYER_ID_BASE+index,fb->allocation,map_size,
+		mode.width,mode.height,mode.stride,mode.format,&state,fb
 	);
+	else{
+		if(unlikely(output->width!=mode.width||output->height!=mode.height||
+		   output->stride!=mode.stride||output->format!=mode.format||
+		   !output->buffer||((uintptr_t)output->buffer%PAGE_SIZE)!=0)){
+			r=EINVAL;
+			goto fail_buffer;
+		}
+		r=display_layer_create_owned_primary(
+			display,&fb->layer,FBDEV_LAYER_ID_BASE+index,
+			fb->allocation,map_size,mode.width,mode.height,
+			mode.stride,mode.format,&state,fb,fbdev_storage_changed
+		);
+	}
 	if(r)goto fail_buffer;
 	if(unlikely(!(fb->screen=display_layer_get_owned_screen(fb->layer,fb)))){
 		r=ENODEV;
@@ -446,7 +488,7 @@ static int fbdev_attach(device*display){
 fail_layer:
 	(void)display_layer_destroy_owned(fb->layer,fb);
 fail_buffer:
-	vfree(fb->buffer);
+	vfree(fb->allocation);
 fail_fb:
 	free(fb);
 fail_index:

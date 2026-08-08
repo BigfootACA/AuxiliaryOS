@@ -26,6 +26,9 @@ typedef struct display_device display_device;
 typedef struct display_ops display_ops;
 typedef struct display_driver display_driver;
 typedef struct display_client display_client;
+typedef void(*display_layer_storage_changed_fn)(
+	display_layer*layer,const void*owner
+);
 
 #define DISPLAY_MAX_LAYERS 16
 #define DISPLAY_MAX_CLIENTS 16
@@ -94,6 +97,7 @@ struct display_layer_view{
 struct display_ops{
 	/* Callbacks may log, but must leave hardware unchanged on failure. */
 	int(*set_mode)(device*dev,const display_mode*mode);
+	/* compose consumes each view buffer directly; the core never stages it. */
 	int(*compose)(
 		device*dev,const display_layer_view*layers,
 		size_t layer_count,const area*dirty
@@ -150,6 +154,7 @@ extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
 extern int display_mode_set(device*dev,size_t index);
 extern int display_refresh(device*dev);
 extern int display_refresh_area(device*dev,const area*dirty);
+extern bool display_has_hardware_layers(device*dev);
 
 extern int display_layer_create(
 	device*dev,display_layer**layer,uint32_t id,
@@ -167,6 +172,18 @@ extern int display_layer_create_owned_with_state(
 	void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format,
 	const display_layer_state*state,const void*owner
+);
+/*
+ * Register a software-composed primary plane. While it is the only layer its
+ * screen aliases the scanout buffer. The fallback buffer preserves the plane
+ * while additional layers are composed into the scanout.
+ */
+extern int display_layer_create_owned_primary(
+	device*dev,display_layer**layer,uint32_t id,
+	void*fallback,size_t fallback_length,
+	size_t width,size_t height,size_t stride,color_format format,
+	const display_layer_state*state,const void*owner,
+	display_layer_storage_changed_fn storage_changed
 );
 extern int display_layer_destroy(display_layer*layer);
 extern int display_layer_destroy_owned(display_layer*layer,const void*owner);

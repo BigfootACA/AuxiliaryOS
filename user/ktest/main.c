@@ -3010,15 +3010,29 @@ static void test_fbdev(void){
 		      (intn_t)fix.smem_len-1&&
 		      syscall(SYS_READ,fd,(uintn_t)readback,1)==1&&readback[0]==0x9d,
 			"the partial final fbdev page remains shared");
-		check(syscall(SYS_MUNMAP,(uintn_t)mapped,map_length)==0,
-			"unmap /dev/fb0");
 	}
 	check(syscall(SYS_IOCTL,fd,FBIOPUT_VSCREENINFO,(uintn_t)&var,0,0,0)==0&&
 	      syscall(SYS_IOCTL,fd,FBIOPAN_DISPLAY,(uintn_t)&var,0,0,0)==0,
 		"fbdev accepts its current mode and zero-offset pan");
-	check(syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_NORMAL,0,0,0)==0&&
-	      syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_UNBLANK,0,0,0)==0,
-		"FBIOBLANK hides and restores the fbdev layer");
+	check(syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_NORMAL,0,0,0)==0,
+		"FBIOBLANK hides the fbdev layer");
+	if((intn_t)mapped>=0&&mapped){
+		mapped[0]=0x6c;
+		check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0&&
+		      syscall(SYS_READ,fd,(uintn_t)readback,1)==1&&readback[0]==0x6c,
+			"an existing fbdev mapping follows hidden composition storage");
+	}
+	check(syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_UNBLANK,0,0,0)==0,
+		"FBIOBLANK restores the fbdev layer");
+	if((intn_t)mapped>=0&&mapped){
+		mapped[1]=0xd3;
+		check(syscall(SYS_LSEEK,fd,0,SEEK_SET)==0&&
+		      syscall(SYS_READ,fd,(uintn_t)readback,2)==2&&
+		      readback[0]==0x6c&&readback[1]==0xd3,
+			"an existing fbdev mapping follows restored scanout storage");
+		check(syscall(SYS_MUNMAP,(uintn_t)mapped,map_length)==0,
+			"unmap /dev/fb0");
+	}
 	memzero(&vblank,sizeof(vblank));
 	check(syscall(SYS_IOCTL,fd,FBIO_WAITFORVSYNC,(uintn_t)&crtc,0,0,0)==0&&
 	      syscall(SYS_IOCTL,fd,FBIOGET_VBLANK,(uintn_t)&vblank,0,0,0)==0&&

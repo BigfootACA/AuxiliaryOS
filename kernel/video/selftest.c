@@ -176,10 +176,12 @@ typedef struct display_test_state{
 	area flushed;
 	area composed;
 	uint32_t layer_order[DISPLAY_MAX_LAYERS];
+	const void*layer_buffers[DISPLAY_MAX_LAYERS];
 	size_t composed_layers;
 	unsigned set_calls;
 	unsigned flush_calls;
 	unsigned compose_calls;
+	unsigned storage_changes;
 	bool fail_flush;
 	bool fail_compose;
 }display_test_state;
@@ -207,8 +209,19 @@ static int display_test_compose(
 	   (layer_count&&!layers)))RET(EINVAL);
 	state->compose_calls++,state->composed=*dirty;
 	state->composed_layers=layer_count;
-	for(size_t i=0;i<layer_count;i++)state->layer_order[i]=layers[i].info.id;
+	for(size_t i=0;i<layer_count;i++){
+		state->layer_order[i]=layers[i].info.id;
+		state->layer_buffers[i]=layers[i].buffer;
+	}
 	return state->fail_compose?EIO:0;
+}
+
+static void display_test_storage_changed(
+	display_layer*layer,const void*owner
+){
+	display_test_state*state=(display_test_state*)owner;
+	(void)layer;
+	if(state)state->storage_changes++;
 }
 
 static const display_ops display_test_ops={
@@ -425,6 +438,8 @@ static void test_display_hardware_layers(void){
 	)==0&&display_refresh(&dev)==0&&test.compose_calls==1&&
 	      test.composed_layers==2&&test.layer_order[0]==7&&test.layer_order[1]==8,
 		"hardware composition receives stable creation order for equal z values");
+	check(test.layer_buffers[0]==first_buffer&&test.layer_buffers[1]==second_buffer,
+		"hardware composition consumes layer storage without a core copy");
 	check(display_layer_set_state(second,&state)==0&&display_refresh(&dev)==0&&
 	      test.layer_order[0]==8&&test.layer_order[1]==7,
 		"hardware composition receives layers sorted from low to high z order");
@@ -440,6 +455,55 @@ static void test_display_hardware_layers(void){
 		"hardware composition retries and acknowledges layer damage");
 	check(display_layer_destroy(second)==0&&display_layer_destroy(first)==0,
 		"hardware-backed layers unregister cleanly");
+}
+
+static void test_display_primary_scanout(void){
+	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
+	display_layer*primary=NULL,*top=NULL;
+	screen*primary_screen;
+	display_layer_state primary_state={
+		.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true,
+	};
+	display_layer_state top_state={
+		.x=0,.y=0,.z=0,.opacity=255,.visible=true,.opaque=true,
+	};
+	display_test_state test={
+		.modes={{
+			.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,
+			.format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	area pixel={{0,0},{1,1}};
+	fallback[0]=255,fallback[3]=255;
+	check(display_device_init(
+		&test.display,&dev,output,sizeof(output),test.modes,1,0
+	)==0&&display_layer_create_owned_primary(
+		&dev,&primary,UINT32_MAX,fallback,sizeof(fallback),4,4,16,
+		FORMAT_RGBA8888,&primary_state,&test,display_test_storage_changed
+	)==0&&(primary_screen=display_layer_get_owned_screen(primary,&test))&&
+	   primary_screen->buffer==output&&output[0]==255,
+		"a sole software primary layer directly aliases scanout storage");
+	output[0]=17;
+	check(screen_mark_dirty(primary_screen,&pixel)==0&&
+	      display_layer_refresh_owned(primary,&test)==0&&fallback[0]==255,
+		"direct primary refresh avoids copying through fallback storage");
+	check(display_layer_create_with_state(
+		&dev,&top,1,top_buffer,sizeof(top_buffer),1,1,4,
+		FORMAT_RGBA8888,&top_state
+	)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
+	   display_refresh(&dev)==0&&output[1]==255,
+		"adding a software layer preserves the primary in composition storage");
+	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
+	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,
+		"software composition reads primary updates from fallback storage");
+	check(display_layer_destroy(top)==0&&primary_screen->buffer==output&&
+	      output[0]==42&&display_refresh(&dev)==0,
+		"removing the final overlay restores direct primary scanout");
+	check(test.storage_changes>=3,
+		"primary storage transitions notify mapped clients");
+	check(display_layer_destroy_owned(primary,&test)==0,
+		"the direct primary layer unregisters cleanly");
 }
 
 static void test_display_owned_layer(void){
@@ -592,6 +656,7 @@ static void video_selftest_constructor(void){
 	test_display_framework();
 	test_display_software_layers();
 	test_display_hardware_layers();
+	test_display_primary_scanout();
 	test_display_owned_layer();
 	test_window_compositor();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",
