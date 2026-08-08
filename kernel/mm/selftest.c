@@ -647,6 +647,37 @@ static void test_file_reclaim(void){
 	if(mm)mm_unref(mm);
 }
 
+static void test_shared_file_mapping(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a100000;
+	unsigned char initial=0x2a,updated=0x7c,tail=0x91,readback=0;
+	if(file_open(
+	   NULL,&fo,"/dev/mm-shared-map-test",FILE_RW|FILE_CREATE|FILE_EXCL
+	)!=0||file_truncate(fo,PAGE_SIZE+1)!=0||
+	   file_write(fo,&initial,sizeof(initial),NULL)!=0||!(mm=mm_new())||
+	   mm_map_area(
+		mm,base,PAGE_SIZE+1,VM_READ|VM_WRITE,VM_SHARED,fo,0
+	   )!=0){
+		check(false,"create a shared file mapping");
+		goto out;
+	}
+	check(mm_copy_to_user(mm,base,&updated,sizeof(updated))==0,
+		"write through a shared file mapping");
+	check(file_pread(fo,0,&readback,sizeof(readback))==0&&readback==updated,
+		"a shared mapped write reaches the backing file without a copy");
+	check(mm_copy_to_user(mm,base+PAGE_SIZE,&tail,sizeof(tail))==0&&
+	      file_pread(fo,PAGE_SIZE,&readback,sizeof(readback))==0&&
+	      readback==tail,
+		"a shared mapping aliases its partial final file page");
+	out:
+	if(mm)mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
 static void test_memory_compaction(void){
 	mm_struct*mm=NULL;
 	page*old,*new,*block;
@@ -809,10 +840,11 @@ static void test_page_align(void){
 
 static void test_vmalloc(void){
 	unsigned char*p;
-	size_t i,pages=8,free_before,cycle1,cycle2;
+	size_t i,pages=8,free_before,populated_before,cycle1,cycle2;
 	uint64_t faults_before,faults_after;
 	fault_info fi;
 	free_before=mm_page_free_count();
+	populated_before=vmalloc_populated();
 	faults_before=mm_fault_count();
 	if(!(p=vmalloc(pages*PAGE_SIZE))){
 		check(false,"vmalloc a multi page region");
@@ -829,7 +861,7 @@ static void test_vmalloc(void){
 	 * must be exactly zero is the number of *data* pages behind the range.
 	 * That is the whole point of a fault driven vmalloc.
 	 */
-	check(vmalloc_populated()==0,"reserving populates no pages");
+	check(vmalloc_populated()==populated_before,"reserving populates no pages");
 	// touch one byte per page, each has to take exactly one fault
 	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
 	faults_after=mm_fault_count();
@@ -838,7 +870,7 @@ static void test_vmalloc(void){
 		"one fault populated each page"
 	);
 	check(
-		vmalloc_populated()==pages*PAGE_SIZE,
+		vmalloc_populated()==populated_before+pages*PAGE_SIZE,
 		"exactly one page was populated per touched page"
 	);
 	/*
@@ -859,7 +891,8 @@ static void test_vmalloc(void){
 	p[0]=0x11;
 	check(mm_fault_count()==faults_before,"a populated page does not fault again");
 	vfree(p);
-	check(vmalloc_populated()==0,"vfree released every populated page");
+	check(vmalloc_populated()==populated_before,
+		"vfree released every populated page");
 	/*
 	 * Run two identical cycles back to back and compare. Both samples are
 	 * taken with no logging in between, because the logger allocates and
@@ -1654,6 +1687,7 @@ void mm_self_test(void){
 	test_swap_reclaim();
 	test_swap_remap_and_rollback();
 	test_file_reclaim();
+	test_shared_file_mapping();
 	test_memory_compaction();
 	test_buddy_merge();
 	test_slab();

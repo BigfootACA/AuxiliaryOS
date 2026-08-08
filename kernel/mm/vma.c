@@ -333,10 +333,54 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 }
 
 /*
+ * Install a page supplied directly by a file mapping. The file keeps its
+ * original reference; the user mapping takes one more and unmap_area_pages()
+ * drops it. This is used only for MAP_SHARED, so private mappings retain the
+ * ordinary copy/COW behavior.
+ */
+static int populate_shared_file_page_locked(
+	mm_struct*mm,vm_area*a,uintn_t va
+){
+	file_flag access;
+	uintptr_t source=0;
+	uintn_t phys;
+	size_t backing_size,length;
+	off_t offset;
+	page*p;
+	int r;
+	if(unlikely(!mm||!a||!a->backing||!has_bit(a->flags,VM_SHARED)))
+		RET(ENOTSUP);
+	offset=a->offset+(off_t)(va-a->start);
+	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
+	if(file_get_size(a->backing,&backing_size)==0){
+		if(unlikely(offset<0||(size_t)offset>=backing_size))RET(EFAULT);
+		length=MIN(length,backing_size-(size_t)offset);
+	}
+	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;
+	if((r=file_map(a->backing,&source,offset,length,access))!=0)return r;
+	if(unlikely(!source||(source%PAGE_SIZE)!=0))RET(ENOTSUP);
+	phys=mm_virt_to_phys((uintn_t)source);
+	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0||
+	   !(p=phys_to_page(phys))||page_ref_inc(p)<=1))RET(ENOTSUP);
+	r=mmu_map_virt_to_phy(
+		mm->root,va,phys,PAGE_SIZE,
+		prot_to_type(a->prot),prot_to_flags(a->prot)
+	);
+	if(unlikely(r!=0)){
+		page_ref_dec(p);
+		return r;
+	}
+	arm_inv_tlb_page_el1(va);
+	/* A direct file page remains shared with its kernel/file owner. */
+	page_owner_set(p,NULL,0);
+	mm->mapped_pages++;
+	return 0;
+}
+
+/*
  * Back one page of a region with real memory. Anonymous pages start as
- * zeroes; a file backed page is filled from the file, and the tail past the
- * end of the file is zeroed, which is what an ELF bss inside the last page
- * of a segment needs.
+ * zeroes; a private file backed page is filled from the file, and the tail
+ * past the end of the file is zeroed.
  */
 static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
@@ -348,9 +392,11 @@ static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	if(unlikely(!mm||!a))RET(EINVAL);
 	va=round_down(addr,PAGE_SIZE);
 	if(unlikely(va<a->start||va>=a->end))RET(EINVAL);
+	swapped=mm_swap_contains(mm,va);
+	if(!swapped&&a->backing&&has_bit(a->flags,VM_SHARED)&&
+	   populate_shared_file_page_locked(mm,a,va)==0)return 0;
 	if(unlikely(!(p=alloc_pages_flags(0,0))))return ENOMEM;
 	dst=page_to_virt(p);
-	swapped=mm_swap_contains(mm,va);
 	if(swapped){
 		if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
 			free_page(p);
