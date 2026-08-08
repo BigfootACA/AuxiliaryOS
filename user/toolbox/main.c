@@ -11,10 +11,16 @@ const char*applet_name="toolbox";
 
 static const applet applets[]={
 	{"arch",arch_main},
+	{"base32",base32_main},
 	{"base64",base64_main},
 	{"basename",basename_main},
+	{"bits",bits_main},
+	{"cal",cal_main},
 	{"cat",cat_main},
+	{"cksum",cksum_main},
 	{"clear",clear_main},
+	{"colrm",colrm_main},
+	{"column",column_main},
 	{"cmp",cmp_main},
 	{"comm",comm_main},
 	{"cp",cp_main},
@@ -23,19 +29,31 @@ static const applet applets[]={
 	{"date",date_main},
 	{"df",df_main},
 	{"dd",dd_main},
+	{"dir",dir_main},
 	{"dirname",dirname_main},
+	{"du",du_main},
 	{"echo",echo_main},
 	{"env",env_main},
+	{"expand",expand_main},
 	{"false",false_main},
+	{"factor",factor_main},
 	{"fio",fio_main},
 	{"fold",fold_main},
+	{"free",free_main},
+	{"getopt",getopt_main},
 	{"getty",getty_main},
 	{"grep",grep_main},
+	{"groups",groups_main},
 	{"head",head_main},
+	{"hostid",hostid_main},
+	{"id",id_main},
+	{"join",join_main},
 	{"kill",kill_main},
 	{"killall",killall_main},
 	{"ln",ln_main},
 	{"login",login_main},
+	{"logname",logname_main},
+	{"look",look_main},
 	{"ls",ls_main},
 	{"mkdir",mkdir_main},
 	{"mktemp",mktemp_main},
@@ -43,16 +61,25 @@ static const applet applets[]={
 	{"mount",mount_main},
 	{"mountpoint",mountpoint_main},
 	{"mv",mv_main},
+	{"namei",namei_main},
 	{"nl",nl_main},
 	{"nohup",nohup_main},
+	{"nologin",nologin_main},
+	{"nproc",nproc_main},
 	{"paste",paste_main},
+	{"pathchk",pathchk_main},
+	{"pgrep",pgrep_main},
+	{"pkill",pkill_main},
 	{"pidof",pidof_main},
 	{"printf",printf_main},
 	{"printenv",printenv_main},
+	{"prtstat",prtstat_main},
 	{"ps",ps_main},
 	{"pstree",pstree_main},
 	{"pwd",pwd_main},
 	{"readlink",readlink_main},
+	{"realpath",realpath_main},
+	{"rename",rename_main},
 	{"rev",rev_main},
 	{"rm",rm_main},
 	{"rmdir",rmdir_main},
@@ -60,8 +87,11 @@ static const applet applets[]={
 	{"setsid",setsid_main},
 	{"sleep",sleep_main},
 	{"sort",sort_main},
+	{"split",split_main},
 	{"stat",stat_main},
 	{"strings",strings_main},
+	{"sum",sum_main},
+	{"sync",sync_main},
 	{"tac",tac_main},
 	{"tail",tail_main},
 	{"tee",tee_main},
@@ -74,12 +104,19 @@ static const applet applets[]={
 	{"true",true_main},
 	{"umount",umount_main},
 	{"uname",uname_main},
+	{"unexpand",unexpand_main},
 	{"uniq",uniq_main},
 	{"unlink",unlink_main},
 	{"uptime",uptime_main},
 	{"usleep",usleep_main},
+	{"uuidgen",uuidgen_main},
+	{"uuidparse",uuidparse_main},
+	{"vdir",vdir_main},
+	{"waitpid",waitpid_main},
 	{"wc",wc_main},
+	{"whereis",whereis_main},
 	{"which",which_main},
+	{"whoami",whoami_main},
 	{"yes",yes_main},
 };
 
@@ -126,17 +163,29 @@ static bool version_requested(int argc,char**argv){
 }
 
 static bool owns_argument_boundary(const char*name){
-	return !strcmp(name,"[")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
+	return !strcmp(name,"[")||!strcmp(name,"base32")||!strcmp(name,"bits")||
+		!strcmp(name,"cal")||!strcmp(name,"cksum")||!strcmp(name,"colrm")||
+		!strcmp(name,"column")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
-		!strcmp(name,"dd")||!strcmp(name,"fio")||
+		!strcmp(name,"dd")||!strcmp(name,"dir")||!strcmp(name,"du")||
+		!strcmp(name,"expand")||!strcmp(name,"factor")||!strcmp(name,"fio")||
+		!strcmp(name,"free")||!strcmp(name,"getopt")||!strcmp(name,"groups")||
+		!strcmp(name,"hostid")||!strcmp(name,"id")||!strcmp(name,"join")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
 		!strcmp(name,"df")||!strcmp(name,"mount")||!strcmp(name,"mountpoint")||
-		!strcmp(name,"nohup")||
+		!strcmp(name,"logname")||!strcmp(name,"look")||
+		!strcmp(name,"namei")||!strcmp(name,"nohup")||!strcmp(name,"nologin")||
+		!strcmp(name,"nproc")||!strcmp(name,"pathchk")||!strcmp(name,"pgrep")||
+		!strcmp(name,"pkill")||!strcmp(name,"prtstat")||
 		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"nl")||!strcmp(name,"printf")||
-		!strcmp(name,"setsid")||!strcmp(name,"pwd")||!strcmp(name,"ls")||
-		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"test")||
+		!strcmp(name,"realpath")||!strcmp(name,"rename")||!strcmp(name,"setsid")||
+		!strcmp(name,"pwd")||!strcmp(name,"ls")||!strcmp(name,"split")||
+		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"sum")||
+		!strcmp(name,"sync")||!strcmp(name,"test")||
 		!strcmp(name,"timeout")||!strcmp(name,"umount")||!strcmp(name,"wc")||
-		!strcmp(name,"true")||!strcmp(name,"yes");
+		!strcmp(name,"true")||!strcmp(name,"unexpand")||!strcmp(name,"uuidgen")||
+		!strcmp(name,"uuidparse")||!strcmp(name,"vdir")||!strcmp(name,"waitpid")||
+		!strcmp(name,"whereis")||!strcmp(name,"whoami")||!strcmp(name,"yes");
 }
 
 static int dispatch(const char*name,int argc,char**argv){
