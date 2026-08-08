@@ -35,7 +35,7 @@ struct mm_struct;
 #define HAVE_kmem_cache
 
 // largest allocation the buddy allocator serves is 2^(MAX_ORDER-1) pages
-#define MAX_ORDER 11
+#define MAX_ORDER 12
 
 // page flags
 #define PAGE_FLAG_FREE   BIT(0) // on a buddy free list, order is meaningful
