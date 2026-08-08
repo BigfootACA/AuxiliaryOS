@@ -15,10 +15,10 @@
 static int conv_direct(color_convertor_ctx*ctx){
 	size_t slen,dlen;
 	if(unlikely(!ctx||!ctx->conv))RET(EINVAL);
-	slen=IMAGE_SIZE_BYTES(ctx->from,ctx->width,ctx->height);
-	dlen=IMAGE_SIZE_BYTES(ctx->to,ctx->width,ctx->height);
-	if(unlikely(slen<=0||dlen<=0||slen==dlen))RET(ENOTSUP);
-	memcpy(ctx->dest.ptr,ctx->src.ptr,dlen);
+	if(unlikely(!color_image_size(ctx->from,ctx->width,ctx->height,&slen)))RET(EOVERFLOW);
+	if(unlikely(!color_image_size(ctx->to,ctx->width,ctx->height,&dlen)))RET(EOVERFLOW);
+	if(unlikely(slen!=dlen))RET(ENOTSUP);
+	memmove(ctx->dest.ptr,ctx->src.ptr,dlen);
 	RET(0);
 }
 

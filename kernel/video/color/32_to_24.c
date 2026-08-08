@@ -18,8 +18,8 @@ static int conv_32_to_24(color_convertor_ctx*ctx){
 	if(unlikely(color_format_bits(ctx->conv->from)!=32))RET(EINVAL);
 	if(unlikely(color_format_bits(ctx->conv->to)!=24))RET(EINVAL);
 	uint8_t*src=ctx->src.ptr,*dst=ctx->dest.ptr;
-	if(ctx->conv->to==FORMAT_BGRA8888)ao=0;
-	if(ctx->conv->to==FORMAT_RGBA8888)ao=0;
+	if(ctx->conv->from==FORMAT_BGRA8888)ao=0;
+	if(ctx->conv->from==FORMAT_RGBA8888)ao=0;
 	for(size_t i=0;i<ctx->width*ctx->height;i++){
 		memcpy(dst,src+ao,3);
 		dst+=3,src+=4;

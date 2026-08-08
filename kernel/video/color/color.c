@@ -4,6 +4,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<limits.h>
 #include<kernel/video/color.h>
 
 int color_gen_pixel(color_format fmt,color color,void*buffer){
@@ -35,4 +36,16 @@ size_t color_format_bits(color_format format){
 		case FORMAT_BGRA1010102:return 32;
 		default:return 0;
 	}
+}
+
+bool color_image_size(color_format format,size_t width,size_t height,size_t*size){
+	size_t bits,pixels,total;
+	if(unlikely(!size||!width||!height))return false;
+	if(unlikely(!(bits=color_format_bits(format))))return false;
+	if(unlikely(width>SIZE_MAX/height))return false;
+	pixels=width*height;
+	if(unlikely(pixels>SIZE_MAX/bits))return false;
+	total=pixels*bits;
+	*size=total/8+!!(total%8);
+	return *size>0;
 }

@@ -29,8 +29,9 @@ static int mid_convertor(color_convertor_ctx*ctx){
 	if(unlikely(!mid||!mid->from||!mid->to))RET(EINVAL);
 	if(unlikely(mid->from->to!=mid->format))RET(EINVAL);
 	if(unlikely(mid->to->from!=mid->format))RET(EINVAL);
-	size_t mid_size=IMAGE_SIZE_BITS(mid->format,ctx->width,ctx->height);
-	if(unlikely(mid_size<=0))RET(ENODATA);
+	size_t mid_size;
+	if(unlikely(!color_image_size(mid->format,ctx->width,ctx->height,&mid_size)))
+		RET(EOVERFLOW);
 	if(!mid->buffer||unlikely(mid_size>mid->size)){
 		if(mid->buffer)free(mid->buffer);
 		mid->buffer=malloc(mid_size);

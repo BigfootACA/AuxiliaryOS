@@ -14,7 +14,7 @@
 
 static int conv_24_to_32(color_convertor_ctx*ctx){
 	size_t ao=1,ap=0;
-	uint16_t alpha=UINT16_MAX;
+	uint8_t alpha=0;
 	if(unlikely(!ctx||!ctx->conv))RET(EINVAL);
 	if(unlikely(color_format_bits(ctx->conv->from)!=24))RET(EINVAL);
 	if(unlikely(color_format_bits(ctx->conv->to)!=32))RET(EINVAL);
@@ -23,8 +23,7 @@ static int conv_24_to_32(color_convertor_ctx*ctx){
 	if(ctx->conv->to==FORMAT_RGBA8888)ao=0,ap=3;
 	if(ctx->arg&&ctx->arg->add_alpha)alpha=ctx->arg->alpha;
 	for(size_t i=0;i<ctx->width*ctx->height;i++){
-		if(alpha<=UINT8_MAX)
-			dst[ap]=ctx->arg->alpha;
+		dst[ap]=alpha;
 		memcpy(dst+ao,src,3);
 		dst+=4,src+=3;
 	}

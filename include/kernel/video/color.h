@@ -126,9 +126,10 @@ extern int color_convert(
 );
 
 extern size_t color_format_bits(color_format format);
+extern bool color_image_size(
+	color_format format,size_t width,size_t height,size_t*size
+);
 #define color_format_bytes(format) (color_format_bits(format)/8)
-#define IMAGE_SIZE_BITS(format,width,height) ((width)*(height)*color_format_bits(format))
-#define IMAGE_SIZE_BYTES(format,width,height) (IMAGE_SIZE_BITS(format,width,height)/8)
 
 #if defined(HAVE_color)&&defined(HAVE_uint8_t)&&defined(header_func)&&defined(force_inline)
 header_func force_inline color color_gen_argb(uint8_t a,uint8_t r,uint8_t g,uint8_t b){

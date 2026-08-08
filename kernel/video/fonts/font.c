@@ -65,8 +65,8 @@ static font_glyph_cache*font_get_bitmap_cache(
 	font_glyph_cache*c;
 	if(unlikely(!f))EPRET(EINVAL);
 	if(unlikely(!(c=lookup_cache(f,code,fmt))))EPRET(ENOENT);
-	size_t s=IMAGE_SIZE_BYTES(c->format,c->width,c->height);
-	if(unlikely(s!=c->size)){
+	size_t s;
+	if(unlikely(!color_image_size(c->format,c->width,c->height,&s)||s!=c->size)){
 		list_obj_del(&f->cache,&c->head,NULL);
 		EPRET(EILSEQ);
 	}
@@ -84,7 +84,7 @@ static font_glyph_cache*font_get_bitmap_new(
 	font_glyph_cache*c;
 	if(unlikely(!f||!f->font))EPRET(EINVAL);
 	if(unlikely(font_direct_get_size(f,code,&cw,&ch)!=0))return NULL;
-	if(unlikely((gl=IMAGE_SIZE_BYTES(fmt,cw,ch))<=0))EPRET(EILSEQ);
+	if(unlikely(!color_image_size(fmt,cw,ch,&gl)))EPRET(EOVERFLOW);
 	if(unlikely(font_direct_get_bitmap(f,code,&bitmap)!=0))return NULL;
 	len=sizeof(font_glyph_cache)+gl;
 	if(unlikely(!(c=zalloc(len))))EPRET(ENOMEM);
@@ -143,8 +143,7 @@ int font_load_bitmap(
 	if(unlikely(!f||!buffer))RET(EINVAL);
 	r=font_get_bitmap(f,code,&cw,&ch,fmt,&bitmap);
 	if(unlikely(r!=0))return r;
-	len=IMAGE_SIZE_BYTES(fmt,cw,ch);
-	if(unlikely(len<=0))RET(EILSEQ);
+	if(unlikely(!color_image_size(fmt,cw,ch,&len)))RET(EOVERFLOW);
 	if((w&&cw>*w)||(h&&ch>*h))RET(ENOSPC);
 	memcpy(buffer,bitmap,len);
 	if(w)*w=cw;
