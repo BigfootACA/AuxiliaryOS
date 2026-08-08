@@ -18,9 +18,15 @@ struct boot_screen{
 #endif
 
 typedef struct display_mode display_mode;
+typedef struct display_layer display_layer;
+typedef struct display_layer_state display_layer_state;
+typedef struct display_layer_info display_layer_info;
+typedef struct display_layer_view display_layer_view;
 typedef struct display_device display_device;
 typedef struct display_ops display_ops;
 typedef struct display_driver display_driver;
+
+#define DISPLAY_MAX_LAYERS 16
 
 #if \
 	defined(HAVE_color_format)&&\
@@ -40,10 +46,54 @@ struct display_mode{
 #define HAVE_display_mode
 #endif
 
-#if defined(HAVE_device)&&defined(HAVE_display_mode)&&defined(HAVE_area)
+#if \
+	defined(HAVE_bool)&&\
+	defined(HAVE_int32_t)&&\
+	defined(HAVE_int64_t)&&\
+	defined(HAVE_uint8_t)
+struct display_layer_state{
+	int64_t x,y;
+	int32_t z;
+	uint8_t opacity;
+	bool visible;
+};
+#define HAVE_display_layer_state
+#endif
+
+#if \
+	defined(HAVE_display_layer_state)&&\
+	defined(HAVE_color_format)&&\
+	defined(HAVE_size_t)&&\
+	defined(HAVE_uint32_t)&&\
+	defined(HAVE_uint64_t)
+struct display_layer_info{
+	uint32_t id;
+	display_layer_state state;
+	size_t buffer_size;
+	size_t width,height,stride;
+	color_format format;
+	uint64_t generation,frame;
+};
+struct display_layer_view{
+	display_layer_info info;
+	const void*buffer;
+};
+#define HAVE_display_layer_info
+#define HAVE_display_layer_view
+#endif
+
+#if \
+	defined(HAVE_device)&&\
+	defined(HAVE_display_mode)&&\
+	defined(HAVE_display_layer_view)&&\
+	defined(HAVE_area)
 struct display_ops{
 	/* Callbacks may log, but must leave hardware unchanged on failure. */
 	int(*set_mode)(device*dev,const display_mode*mode);
+	int(*compose)(
+		device*dev,const display_layer_view*layers,
+		size_t layer_count,const area*dirty
+	);
 	int(*flush)(device*dev,const area*dirty);
 };
 #define HAVE_display_ops
@@ -61,11 +111,17 @@ struct display_driver{
 struct display_device{
 	/* Keep screen first for compatibility with framebuffer console data. */
 	screen screen;
+	spinlock layer_lock;
 	device*dev;
 	const display_mode*modes;
+	display_layer*layers;
 	size_t mode_count;
 	size_t current_mode;
+	size_t layer_count;
+	uint64_t next_layer_sequence;
 	bool registered;
+	bool layers_managed;
+	bool composing;
 };
 #define HAVE_display_device
 
@@ -82,6 +138,22 @@ extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
 extern int display_mode_set(device*dev,size_t index);
 extern int display_refresh(device*dev);
 extern int display_refresh_area(device*dev,const area*dirty);
+
+extern int display_layer_create(
+	device*dev,display_layer**layer,uint32_t id,
+	void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format
+);
+extern int display_layer_destroy(display_layer*layer);
+extern size_t display_layer_count(device*dev);
+extern screen*display_layer_get_screen(display_layer*layer);
+extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
+extern int display_layer_set_state(
+	display_layer*layer,const display_layer_state*state
+);
+extern int display_layer_refresh(display_layer*layer);
+extern int display_layer_refresh_area(display_layer*layer,const area*dirty);
+
 #endif
 
 extern int console_populate(void);
