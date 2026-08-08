@@ -10,6 +10,7 @@ typedef size_t(*serial_read)(device*dev,bool nonblock,uint8_t*str,size_t len);
 typedef size_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len);
 typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
+typedef int(*serial_data_tx_drain)(device*dev);
 
 #define SERIAL_WRITE_ONLCR BIT(0)
 
@@ -31,6 +32,7 @@ struct serial_driver{
 	serial_write write;
 	serial_data_rx_wait rx_wait;
 	serial_data_tx_wait tx_wait;
+	serial_data_tx_drain tx_drain;
 };
 #endif
 #endif
@@ -41,6 +43,9 @@ extern int serial_logger_register_locked(device*dev,log_level level);
 #endif
 extern int serial_logger_unregister(device*dev);
 extern int serial_logger_unregister_locked(device*dev);
+extern int serial_call_drain(device*dev);
+extern int serial_call_drain_locked(device*dev);
+extern void serial_drain_all(void);
 #if defined(HAVE_bool)
 #if defined(HAVE_uint8_t)
 extern int serial_call_getc(device*dev,bool nonblock,uint8_t*c);

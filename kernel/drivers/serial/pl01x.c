@@ -44,6 +44,7 @@
 
 #define UART01X_FR_TXFF     BIT(5)
 #define UART01X_FR_RXFE     BIT(4)
+#define UART01X_FR_BUSY     BIT(3)
 #define UART01X_RSR_ERROR   0x0f
 #define UART011_DR_ERROR    0x0f00
 
@@ -273,6 +274,22 @@ static int pl01x_tx_wait(device*dev,bool nonblock){
 	RET(0);
 }
 
+static int pl01x_tx_drain(device*dev){
+	struct pl01x_port*port;
+	uint16_t value;
+	uintn_t flags;
+	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&port->tx_lock);
+	while(serial_ring_get(&port->tx,&value)){
+		while(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)cpu_relax();
+		pl01x_write_char(port,value);
+	}
+	pl01x_tx_irq(port,false);
+	while(pl01x_read(port,UART01X_FR)&UART01X_FR_BUSY)cpu_relax();
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return 0;
+}
+
 static int pl01x_rx_wait(device*dev,bool nonblock){
 	struct pl01x_port*port;
 	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
@@ -395,6 +412,7 @@ static serial_driver pl01x={
 	.putc = pl01x_putc,
 	.getc = pl01x_getc,
 	.tx_wait = pl01x_tx_wait,
+	.tx_drain = pl01x_tx_drain,
 	.rx_wait = pl01x_rx_wait,
 };
 

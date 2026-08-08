@@ -30,6 +30,32 @@ static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 );
 
+int serial_call_drain_locked(device*dev){
+	int ret=0;
+	serial_driver*drv;
+	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
+	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
+	drv=(serial_driver*)dev->driver;
+	spinlock_lock(&dev->tx_lock);
+	if(drv->tx_drain)ret=drv->tx_drain(dev);
+	spinlock_unlock(&dev->tx_lock);
+	return ret;
+}
+spinlock_lock_func(
+	serial_call_drain,int,(device*dev),(dev),
+	&dev->lock,dev&&dev->driver,ENUM(EINVAL)
+)
+
+void serial_drain_all(void){
+	list_ext*l;
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(!dev||!dev->driver||dev->driver->type!=DRIVER_SERIAL)continue;
+		(void)serial_call_drain(dev);
+	}while((l=list_next_ext(l)));
+}
+
 static bool serial_log_flush_cb(
 	log_level level cdecl_attr_unused,
 	const char*buff,

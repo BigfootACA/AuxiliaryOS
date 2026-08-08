@@ -311,7 +311,7 @@ int log_unregister_flush_cb_by_name(const char*name){
  * appended in order, so a single watermark says where the unflushed ones
  * begin, and the usual case walks exactly one.
  */
-void log_flush_all(void){
+static void log_flush(bool wait){
 	uint64_t from,to;
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
 	/*
@@ -319,7 +319,8 @@ void log_flush_all(void){
 	 * wait for hardware (the serial console does this), so other log callers
 	 * must not spin behind it and deadlock the system.
 	 */
-	if(spinlock_trylock(&flush_lock)!=0)return;
+	if(wait)spinlock_lock(&flush_lock);
+	else if(spinlock_trylock(&flush_lock)!=0)return;
 	for(;;){
 		spinlock_lock(&log_lock);
 		from=log_flushed,to=log_head;
@@ -341,6 +342,9 @@ void log_flush_all(void){
 		/* Backends may have allowed more records to arrive while emitting. */
 	}
 }
+
+void log_flush_all(void){log_flush(false);}
+void log_flush_sync(void){log_flush(true);}
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
 void log_reset(void){

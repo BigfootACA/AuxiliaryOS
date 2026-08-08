@@ -39,6 +39,8 @@ extern void log_backend_reflush(log_backend*backend);
 extern int log_unregister_flush_cb(log_backend*backend);
 extern int log_unregister_flush_cb_by_name(const char*name);
 extern void log_flush_all(void);
+/* Wait until every currently buffered record has reached its backend. */
+extern void log_flush_sync(void);
 // kernel/kernel/log.c: discard the whole buffer
 extern void log_reset(void);
 #if defined(HAVE_uint64_t)

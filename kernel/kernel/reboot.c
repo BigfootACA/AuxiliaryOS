@@ -23,6 +23,8 @@
 #include<kernel/kernel.h>
 #include<kernel/reboot.h>
 #include<kernel/spinlock.h>
+#include<kernel/driver.h>
+#include<kernel/driver/serial.h>
 
 struct reboot_notifier{
 	uint64_t priority;
@@ -51,6 +53,8 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		break;
 		default:RET(ENOTSUP);
 	}
+	log_flush_sync();
+	serial_drain_all();
 	d.mode=mode,d.arg=arg,d.len=len;
 	spinlock_lock(&reboot_lock);
 	if((f=list_first_ext(reboot_notify)))do{

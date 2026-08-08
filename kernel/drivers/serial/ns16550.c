@@ -281,6 +281,22 @@ static int ns16550_tx_wait(device*dev,bool nonblock){
 	RET(0);
 }
 
+static int ns16550_tx_drain(device*dev){
+	struct ns16550_port*port;
+	uint16_t value;
+	uintn_t flags;
+	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&port->tx_lock);
+	while(serial_ring_get(&port->tx,&value)){
+		while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE))cpu_relax();
+		ns16550_write(port,NS16550_THR,value);
+	}
+	ns16550_tx_irq(port,false);
+	while(!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_TEMT))cpu_relax();
+	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return 0;
+}
+
 static int ns16550_rx_wait(device*dev,bool nonblock){
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||port->base==0))RET(EINVAL);
@@ -415,6 +431,7 @@ static serial_driver ns16550={
 	.putc = ns16550_putc,
 	.getc = ns16550_getc,
 	.tx_wait = ns16550_tx_wait,
+	.tx_drain = ns16550_tx_drain,
 	.rx_wait = ns16550_rx_wait,
 };
 
