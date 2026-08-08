@@ -357,10 +357,11 @@ run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 # release them on four CPUs together, and require every descendant to be reaped.
 run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"
 
-# One complete kernel + userspace regression. Keep the long TCG process out
-# of the parallel batch: competing with the 2- and 4-vCPU boots both slows it
-# down and can starve timing-sensitive SMP bring-up on small build hosts.
-run_case "all-smp1"  1 yes "loglevel=8 $FULL" ext
+# One complete kernel + userspace regression. Keep it at debug level: verbose
+# syscall tracing emits well over one hundred thousand serial lines and can
+# dominate the test runtime on a busy host. The short SMP kernel-only run
+# above still captures the verbose boot diagnostics.
+run_case "all-smp1"  1 yes "loglevel=7 $FULL" ext
 
 # Without an initrd, which is a different root filesystem entirely. One and
 # four CPUs cover both the uniprocessor and SMP scheduler paths; a two-CPU run
@@ -386,10 +387,11 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
-# The single verbose full run supplies all userspace/debug behaviour probes.
+# The full run supplies userspace behaviour while the short SMP run supplies
+# debug and verbose kernel diagnostics without tracing every userspace syscall.
 cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
 cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
-cp "$LOGDIR/all-smp1.log" "$LOGDIR/verbose.log"
+cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
 
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
@@ -423,14 +425,14 @@ expect_in "socket" "$LOGDIR/plain.log" \
 expect_in "socket" "$LOGDIR/plain.log" \
 	'pass: SCM_RIGHTS preserves the open file description' \
 	"Unix sockets transfer file descriptions and ancillary data"
-expect_in "user" "$LOGDIR/verbose.log" \
-	'forked into [0-9]+' \
+expect_in "user" "$LOGDIR/plain.log" \
+	'pass: fork returns a pid to the parent' \
 	"fork creates a second process"
 expect_in "fork-stress" "$LOGDIR/fork-stress.log" \
 	'fork stress: 32 processes, 16384 KiB private memory passed' \
 	"the bounded process and COW pressure test passes"
-expect_in "init" "$LOGDIR/verbose.log" \
-	'task 1 \(init\) started' \
+expect_count "init" "$LOGDIR/plain.log" 0 \
+	'^init: expected pid 1' \
 	"userspace init owns PID 1"
 expect_in "user" "$LOGDIR/all-smp1.log" \
 	'userspace init exited with 0' \
@@ -447,8 +449,8 @@ expect_in "user" "$LOGDIR/plain.log" \
 expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
-expect_count "serial" "$LOGDIR/all-smp1.log" 1 \
-	'^\[[[:space:]0-9.]+\][[:space:]]+VERB: switching CPU 0 to scheduler[[:space:]]*$' \
+expect_count "serial" "$LOGDIR/verbose.log" 1 \
+	'^\[[[:space:]0-9.]+\][[:space:]]+VERB: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
 	"scheduler handoff logging is emitted exactly once"
 expect_count "logger" "$LOGDIR/all-smp1.log" 1 \
 	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
@@ -516,12 +518,12 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "mm" "$LOGDIR/debug.log" \
 	'mem_map covers pfn' \
 	"the page allocator builds its frame map"
-expect_in "mm" "$LOGDIR/verbose.log" \
-	'segment 0x[0-9a-f]+-0x[0-9a-f]+ r-x' \
-	"the ELF loader maps an executable segment"
-expect_in "mm" "$LOGDIR/verbose.log" \
-	'segment 0x[0-9a-f]+-0x[0-9a-f]+ rw-' \
-	"the ELF loader maps a writable segment"
+expect_in "exec" "$LOGDIR/plain.log" \
+	'pass: exec preserves a blocked pending signal and its info' \
+	"exec replaces a process while preserving required process state"
+expect_in "exec" "$LOGDIR/plain.log" \
+	'pass: env isolation, option boundaries and execution match host behavior' \
+	"the shell executes external ELF tools with the requested environment"
 
 expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'interrupt controller: gic-v2' \
