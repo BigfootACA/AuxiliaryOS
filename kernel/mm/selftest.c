@@ -678,6 +678,40 @@ static void test_shared_file_mapping(void){
 	}
 }
 
+static bool match_exact_file_mapping(const file*fo,const void*data){
+	return fo==data;
+}
+
+static void test_file_mapping_invalidation(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a200000;
+	unsigned char value=0x5a,readback=0;
+	if(file_open(
+	   NULL,&fo,"/dev/mm-map-invalidate-test",FILE_RW|FILE_CREATE|FILE_EXCL
+	)!=0||file_truncate(fo,PAGE_SIZE)!=0||
+	   file_write(fo,&value,sizeof(value),NULL)!=0||!(mm=mm_new())||
+	   mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)!=0||
+	   mm_copy_from_user(mm,&readback,base,sizeof(readback))!=0){
+		check(false,"create a shared mapping for invalidation");
+		goto out;
+	}
+	check(mm->mapped_pages==1&&
+	      mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&
+	      mm->mapped_pages==0,
+		"file mapping invalidation drops matching resident PTEs");
+	readback=0;
+	check(mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&
+	      readback==value&&mm->mapped_pages==1,
+		"an invalidated shared mapping refaults from current storage");
+	out:
+	if(mm)mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
 static void test_memory_compaction(void){
 	mm_struct*mm=NULL;
 	page*old,*new,*block;
@@ -1688,6 +1722,7 @@ void mm_self_test(void){
 	test_swap_remap_and_rollback();
 	test_file_reclaim();
 	test_shared_file_mapping();
+	test_file_mapping_invalidation();
 	test_memory_compaction();
 	test_buddy_merge();
 	test_slab();

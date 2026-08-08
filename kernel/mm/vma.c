@@ -41,6 +41,16 @@
 extern void arm_inv_tlb_el1(void);
 
 static spinlock mm_ref_lock=spinlock_initiator;
+static spinlock mm_registry_lock=spinlock_initiator;
+static list*mm_registry;
+
+static mm_struct*mm_registry_get_from_locked(list*l){
+	for(;l;l=list_next(l)){
+		container_val(mm,l,mm_struct,registry);
+		if(mm_ref(mm))return mm;
+	}
+	return NULL;
+}
 
 /* mm->lock is a spinlock, so growing a slab here must never reclaim or sleep. */
 static vm_area*alloc_area_locked(void){
@@ -85,6 +95,9 @@ mm_struct*mm_new(void){
 		EPRET(ENOMEM);
 	}
 	mm->stack_top=VIRT_USER_STACK_TOP;
+	spinlock_lock(&mm_registry_lock);
+	list_obj_insert(&mm_registry,&mm->registry);
+	spinlock_unlock(&mm_registry_lock);
 	return mm;
 }
 
@@ -110,7 +123,8 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 				mm->swapped_pages--;
 			continue;
 		}
-		p=phys_to_page(ADDR_FROM_PAGE(d->page));
+		p=has_bit(a->flags,VM_PFNMAP)?NULL:
+			phys_to_page(ADDR_FROM_PAGE(d->page));
 		if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
 		/*
 		 * A copy-on-write page is shared with another address space,
@@ -145,6 +159,9 @@ void mm_unref(mm_struct*mm){
 		return;
 	}
 	spinlock_unlock(&mm_ref_lock);
+	spinlock_lock(&mm_registry_lock);
+	list_obj_strip(&mm_registry,&mm->registry);
+	spinlock_unlock(&mm_registry_lock);
 	spinlock_lock(&mm->lock);
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
@@ -360,14 +377,23 @@ static int populate_shared_file_page_locked(
 	if((r=file_map(a->backing,&source,offset,length,access))!=0)return r;
 	if(unlikely(!source||(source%PAGE_SIZE)!=0))RET(ENOTSUP);
 	phys=mm_virt_to_phys((uintn_t)source);
-	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0||
-	   !(p=phys_to_page(phys))||page_ref_inc(p)<=1))RET(ENOTSUP);
+	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0))RET(ENOTSUP);
+	p=phys_to_page(phys);
+	if(p&&page_ref_inc(p)>1){
+		if(unlikely(has_bit(a->flags,VM_PFNMAP))){
+			page_ref_dec(p);
+			RET(EFAULT);
+		}
+	}else{
+		p=NULL;
+		a->flags|=VM_PFNMAP;
+	}
 	r=mmu_map_virt_to_phy(
 		mm->root,va,phys,PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_flags(a->prot)
 	);
 	if(unlikely(r!=0)){
-		page_ref_dec(p);
+		if(p)page_ref_dec(p);
 		return r;
 	}
 	arm_inv_tlb_page_el1(va);
@@ -375,6 +401,38 @@ static int populate_shared_file_page_locked(
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;
 	return 0;
+}
+
+size_t mm_invalidate_file_mappings(
+	mm_file_mapping_match_fn match,const void*data
+){
+	mm_struct*mm=NULL,*next=NULL;
+	list*l;
+	size_t invalidated=0;
+	if(unlikely(!match))return 0;
+	spinlock_lock(&mm_registry_lock);
+	mm=mm_registry_get_from_locked(list_first(mm_registry));
+	spinlock_unlock(&mm_registry_lock);
+	while(mm){
+		bool changed=false;
+		spinlock_lock(&mm_registry_lock);
+		next=mm_registry_get_from_locked(list_next(&mm->registry));
+		spinlock_unlock(&mm_registry_lock);
+		spinlock_lock(&mm->lock);
+		if((l=list_first(mm->areas)))do{
+			container_val(a,l,vm_area,node);
+			if(!a->backing||!has_bit(a->flags,VM_SHARED)||
+			   !match(a->backing,data))continue;
+			unmap_area_pages(mm,a);
+			a->flags&=~VM_PFNMAP;
+			invalidated++,changed=true;
+		}while((l=list_next(l)));
+		spinlock_unlock(&mm->lock);
+		if(changed)arm_inv_tlb_el1();
+		mm_unref(mm);
+		mm=next;
+	}
+	return invalidated;
 }
 
 /*
@@ -723,7 +781,7 @@ mm_struct*mm_clone(mm_struct*src){
 	page*p;
 	vm_area*n;
 	mm_struct*dst;
-	bool failed=false;
+	bool failed=false,pfnmap;
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
 	dst->brk_start=src->brk_start;
@@ -739,7 +797,9 @@ mm_struct*mm_clone(mm_struct*src){
 		n->start=a->start;
 		n->end=a->end;
 		n->prot=a->prot;
-		n->flags=a->flags;
+		pfnmap=has_bit(a->flags,VM_PFNMAP);
+		/* The child faults against whatever storage the file exposes now. */
+		n->flags=a->flags&~VM_PFNMAP;
 		n->offset=a->offset;
 		n->backing=a->backing?file_ref(a->backing):NULL;
 		/*
@@ -752,6 +812,8 @@ mm_struct*mm_clone(mm_struct*src){
 			a->flags|=VM_COW;
 		}
 		insert_area_locked(dst,n);
+		/* Device/PFN mappings are re-established lazily through file_map(). */
+		if(pfnmap)continue;
 		// carry over every page that is already backed
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=3){
@@ -827,7 +889,7 @@ static int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 
 int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	list*l,*n;
-	uintn_t va,end;
+	uintn_t va,end,phys;
 	uint8_t lvl;
 	table_desc*d;
 	page*p;
@@ -863,9 +925,11 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
 			if(!d->valid||lvl!=3)continue;
-			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+			phys=ADDR_FROM_PAGE(d->page);
+			p=phys_to_page(phys);
+			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
 			mmu_map_virt_to_phy(
-				mm->root,va,page_to_phys(p),PAGE_SIZE,
+				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,
 				prot_to_type(prot),
 				// a shared page stays read only whatever was asked for
 				has_bit(a->flags,VM_COW)?
@@ -899,6 +963,7 @@ static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len
 	 * a permission fault.
 	 */
 	bool cow=has_bit(a->flags,VM_COW);
+	if(has_bit(a->flags,VM_PFNMAP))return;
 	for(off=0;off<len;off+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=3){
 			mm_swap_move(mm,from+off,to+off);
@@ -988,7 +1053,8 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 		if((l=list_first(mm->areas)))do{
 			container_val(a,l,vm_area,node);
 			if(mode==MM_RECLAIM_FILE){
-				if(!a->backing||has_bit(a->prot,VM_WRITE))continue;
+				if(!a->backing||has_bit(a->prot,VM_WRITE)||
+				   has_bit(a->flags,VM_PFNMAP))continue;
 			}else if(!has_bit(a->flags,VM_ANON)||
 			         has_bit(a->flags,VM_SHARED))continue;
 			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){

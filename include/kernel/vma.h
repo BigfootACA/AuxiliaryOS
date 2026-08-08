@@ -57,6 +57,8 @@ typedef struct mm_struct mm_struct;
  * write takes a permission fault and gets a private copy.
  */
 #define VM_COW       BIT(13)
+/* Direct shared file mapping without a managed struct page. */
+#define VM_PFNMAP    BIT(14)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
@@ -84,6 +86,8 @@ struct vm_area{
 
 #if defined(HAVE_spinlock)
 struct mm_struct{
+	/* Linkage in the address-space registry used for mapping invalidation. */
+	list registry;
 	/*
 	 * The TTBR0 root, a kernel pointer; the hardware gets its physical
 	 * form. Declared through an incomplete struct so that a caller does
@@ -200,6 +204,14 @@ extern size_t mm_mapped_pages(mm_struct*mm);
 
 // move one exclusive user mapping to another physical page
 extern int mm_migrate_user_page(mm_struct*mm,uintn_t addr);
+
+#if defined(HAVE_file)
+typedef bool(*mm_file_mapping_match_fn)(const file*fo,const void*data);
+/* Drop mapped PTEs so future accesses ask the backing file for storage again. */
+extern size_t mm_invalidate_file_mappings(
+	mm_file_mapping_match_fn match,const void*data
+);
+#endif
 
 #if defined(HAVE_fault_info)
 // kernel/mm/vma.c: resolve a fault against the current address space
