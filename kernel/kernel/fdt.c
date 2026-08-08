@@ -25,12 +25,16 @@ void kernel_check_fdt(void){
 	const char*str;
 	int ret,len,i;
 	if(!fdt_virt_address&&fdt_phy_address){
+		uintn_t phys=(uintn_t)fdt_phy_address;
+		uintn_t base=round_down(phys,PAGE_SIZE);
+		size_t offset=phys-base;
+		size_t map_size=round_up(offset+SIZE_2MB,PAGE_SIZE);
 		uintn_t addr=mm_map_kernel_phy_block(
-			(uintn_t)fdt_phy_address,SIZE_2MB,MEM_KERNEL,
+			base,map_size,MEM_KERNEL,
 			(memory_map_flags){.num=MEM_FLAG_READABLE}
 		);
 		PANIC_IF(addr==0,"Remap fdt memory failed: %s",strerr);
-		fdt_virt_address=(void*)addr;
+		fdt_virt_address=(void*)(addr+offset);
 	}
 	PANIC_IF(!fdt_virt_address,"No valid device tree found");
 	ret=fdt_check_header(fdt_virt_address);
