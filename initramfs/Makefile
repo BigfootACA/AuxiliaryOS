@@ -37,10 +37,13 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	done
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh
 	@cp $(O)/user/toolbox.stripped.elf $(INITRAMFS_DIR)/bin/toolbox
-	@for app in arch base32 base64 basename bits cal cat cksum clear cmp colrm column comm cp crc32 cut date dd df dir dirname du echo env expand factor false fio fold free getopt grep groups head hostid id join kill killall ln login logname look ls mkdir mktemp mknod mount mountpoint mv namei nl nohup nologin nproc paste pathchk pgrep pidof pkill printf printenv prtstat ps pstree pwd readlink realpath rename rev rm rmdir seq setsid sleep sort split stat strings sum sync tac tail tee test '[' timeout touch tr truncate true umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir waitpid wc whereis which whoami yes;do \
+	@for app in arch base32 base64 basename bits cal cat cksum clear cmp colrm column comm cp crc32 cut date dd df dir dirname dmesg du echo env expand factor false fio fold free getopt grep groups halt head hostid id join kill killall ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setsid shutdown sleep sort split stat strings sum sync tac tail tee test '[' timeout touch tr truncate true tsort tty umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir waitpid wc whereis which whoami yes;do \
 		ln -s toolbox $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/getty
+	@for app in halt poweroff reboot shutdown;do \
+		ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/$$app; \
+	done
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link

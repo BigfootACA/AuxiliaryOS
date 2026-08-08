@@ -22,5 +22,6 @@ extern const toolbox_help toolbox_help_c[];
 extern const toolbox_help toolbox_help_d[];
 extern const toolbox_help toolbox_help_e[];
 extern const toolbox_help toolbox_help_f[];
+extern const toolbox_help toolbox_help_g[];
 
 #endif

@@ -9,6 +9,7 @@ static const toolbox_help*find_help(const char*name){
 	const toolbox_help*const groups[]={
 		toolbox_help_a,toolbox_help_b,toolbox_help_c,toolbox_help_d,
 		toolbox_help_e,toolbox_help_f,
+		toolbox_help_g,
 	};
 	for(size_t group=0;group<ARRAY_SIZE(groups);group++)
 		for(const toolbox_help*help=groups[group];help->name;help++)

@@ -31,6 +31,7 @@ static const applet applets[]={
 	{"dd",dd_main},
 	{"dir",dir_main},
 	{"dirname",dirname_main},
+	{"dmesg",dmesg_main},
 	{"du",du_main},
 	{"echo",echo_main},
 	{"env",env_main},
@@ -44,6 +45,7 @@ static const applet applets[]={
 	{"getty",getty_main},
 	{"grep",grep_main},
 	{"groups",groups_main},
+	{"halt",power_main},
 	{"head",head_main},
 	{"hostid",hostid_main},
 	{"id",id_main},
@@ -53,8 +55,11 @@ static const applet applets[]={
 	{"ln",ln_main},
 	{"login",login_main},
 	{"logname",logname_main},
+	{"logger",logger_main},
 	{"look",look_main},
 	{"ls",ls_main},
+	{"lscpu",lscpu_main},
+	{"mcookie",mcookie_main},
 	{"mkdir",mkdir_main},
 	{"mktemp",mktemp_main},
 	{"mknod",mknod_main},
@@ -69,8 +74,9 @@ static const applet applets[]={
 	{"paste",paste_main},
 	{"pathchk",pathchk_main},
 	{"pgrep",pgrep_main},
-	{"pkill",pkill_main},
 	{"pidof",pidof_main},
+	{"pkill",pkill_main},
+	{"poweroff",power_main},
 	{"printf",printf_main},
 	{"printenv",printenv_main},
 	{"prtstat",prtstat_main},
@@ -79,12 +85,14 @@ static const applet applets[]={
 	{"pwd",pwd_main},
 	{"readlink",readlink_main},
 	{"realpath",realpath_main},
+	{"reboot",power_main},
 	{"rename",rename_main},
 	{"rev",rev_main},
 	{"rm",rm_main},
 	{"rmdir",rmdir_main},
 	{"seq",seq_main},
 	{"setsid",setsid_main},
+	{"shutdown",shutdown_main},
 	{"sleep",sleep_main},
 	{"sort",sort_main},
 	{"split",split_main},
@@ -100,8 +108,10 @@ static const applet applets[]={
 	{"touch",touch_main},
 	{"tr",tr_main},
 	{"truncate",truncate_main},
+	{"tsort",tsort_main},
 	{"timeout",timeout_main},
 	{"true",true_main},
+	{"tty",tty_main},
 	{"umount",umount_main},
 	{"uname",uname_main},
 	{"unexpand",unexpand_main},
@@ -165,25 +175,28 @@ static bool version_requested(int argc,char**argv){
 static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"base32")||!strcmp(name,"bits")||
 		!strcmp(name,"cal")||!strcmp(name,"cksum")||!strcmp(name,"colrm")||
-		!strcmp(name,"column")||!strcmp(name,"cp")||!strcmp(name,"date")||!strcmp(name,"echo")||
+		!strcmp(name,"column")||!strcmp(name,"cp")||!strcmp(name,"date")||
+		!strcmp(name,"dmesg")||!strcmp(name,"echo")||
 		!strcmp(name,"false")||
 		!strcmp(name,"dd")||!strcmp(name,"dir")||!strcmp(name,"du")||
 		!strcmp(name,"expand")||!strcmp(name,"factor")||!strcmp(name,"fio")||
 		!strcmp(name,"free")||!strcmp(name,"getopt")||!strcmp(name,"groups")||
-		!strcmp(name,"hostid")||!strcmp(name,"id")||!strcmp(name,"join")||
+		!strcmp(name,"halt")||!strcmp(name,"hostid")||!strcmp(name,"id")||!strcmp(name,"join")||
 		!strcmp(name,"env")||!strcmp(name,"grep")||!strcmp(name,"kill")||
 		!strcmp(name,"df")||!strcmp(name,"mount")||!strcmp(name,"mountpoint")||
-		!strcmp(name,"logname")||!strcmp(name,"look")||
+		!strcmp(name,"logname")||!strcmp(name,"logger")||!strcmp(name,"look")||
+		!strcmp(name,"lscpu")||!strcmp(name,"mcookie")||
 		!strcmp(name,"namei")||!strcmp(name,"nohup")||!strcmp(name,"nologin")||
 		!strcmp(name,"nproc")||!strcmp(name,"pathchk")||!strcmp(name,"pgrep")||
-		!strcmp(name,"pkill")||!strcmp(name,"prtstat")||
+		!strcmp(name,"pkill")||!strcmp(name,"poweroff")||!strcmp(name,"prtstat")||
 		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"nl")||!strcmp(name,"printf")||
-		!strcmp(name,"realpath")||!strcmp(name,"rename")||!strcmp(name,"setsid")||
+		!strcmp(name,"realpath")||!strcmp(name,"reboot")||!strcmp(name,"rename")||
+		!strcmp(name,"setsid")||!strcmp(name,"shutdown")||
 		!strcmp(name,"pwd")||!strcmp(name,"ls")||!strcmp(name,"split")||
-		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"sum")||
+		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"sum")||!strcmp(name,"tsort")||
 		!strcmp(name,"sync")||!strcmp(name,"test")||
 		!strcmp(name,"timeout")||!strcmp(name,"umount")||!strcmp(name,"wc")||
-		!strcmp(name,"true")||!strcmp(name,"unexpand")||!strcmp(name,"uuidgen")||
+		!strcmp(name,"true")||!strcmp(name,"tty")||!strcmp(name,"unexpand")||!strcmp(name,"uuidgen")||
 		!strcmp(name,"uuidparse")||!strcmp(name,"vdir")||!strcmp(name,"waitpid")||
 		!strcmp(name,"whereis")||!strcmp(name,"whoami")||!strcmp(name,"yes");
 }
