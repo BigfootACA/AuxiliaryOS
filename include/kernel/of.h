@@ -86,6 +86,7 @@ extern bool of_get_reg(of_node*node,int index,uint64_t*base,uint64_t*size);
 extern bool of_get_ranges(of_node*node,int index,uint64_t*base,uint64_t*target,uint64_t*size);
 #endif
 extern bool of_is_enabled(of_node*node);
+extern bool of_is_compatible(of_node*node,const char*compatible);
 extern bool of_is_child_enabled(of_node*node,const char*child);
 extern bool of_is_child_compatible(of_node*node,const char*child,const char*compatible);
 #endif
@@ -94,6 +95,15 @@ extern fdt*of_node_get_fdt(of_node*node);
 #endif
 #if defined(HAVE_of_phandle_args)
 extern int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out);
+extern int of_graph_get_port_by_id(of_node*parent,uint32_t id,of_node*out);
+extern int of_graph_get_endpoint_by_id(
+	of_node*parent,uint32_t port_id,uint32_t endpoint_id,of_node*out
+);
+extern int of_graph_get_remote_endpoint(of_node*endpoint,of_node*out);
+extern int of_graph_get_remote_port_parent(of_node*endpoint,of_node*out);
+extern int of_graph_get_next_endpoint(
+	of_node*parent,const of_node*previous,of_node*out
+);
 extern int of_count_phandle_with_args(of_node*node,const char*list_name,const char*cells_name);
 extern int of_parse_phandle_with_args(of_node*node,const char*list_name,const char*cells_name,int index,of_phandle_args*out);
 extern int of_parse_phandle_with_fixed_args(of_node*node,const char*list_name,int cells_count,int index,of_phandle_args*out);

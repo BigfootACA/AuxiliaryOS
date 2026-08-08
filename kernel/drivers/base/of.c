@@ -194,7 +194,9 @@ bool of_is_enabled(of_node*node){
 
 bool of_is_compatible(of_node*node,const char*compatible){
 	if(unlikely(!of_node_get_fdt(node)||!compatible))return false;
-	return fdt_node_check_compatible(of_node_get_fdt(node),node->node,compatible);
+	return fdt_node_check_compatible(
+		of_node_get_fdt(node),node->node,compatible
+	)==0;
 }
 
 bool of_is_child_enabled(of_node*node,const char*child){
@@ -203,7 +205,7 @@ bool of_is_child_enabled(of_node*node,const char*child){
 	if(unlikely(!of_node_get_fdt(node)))return false;
 	memzero(path,sizeof(path));
 	r=fdt_get_path(of_node_get_fdt(node),node->node,path,sizeof(path)-1);
-	if(unlikely(r<0))return r;
+	if(unlikely(r<0))return false;
 	if(child)strlcat(path,child,sizeof(path)-1);
 	r=fdt_path_offset(of_node_get_fdt(node),path);
 	if(unlikely(r<0))return false;
@@ -216,11 +218,11 @@ bool of_is_child_compatible(of_node*node,const char*child,const char*compatible)
 	if(unlikely(!of_node_get_fdt(node)||!compatible))return false;
 	memzero(path,sizeof(path));
 	r=fdt_get_path(of_node_get_fdt(node),node->node,path,sizeof(path)-1);
-	if(unlikely(r<0))return r;
+	if(unlikely(r<0))return false;
 	if(child)strlcat(path,child,sizeof(path)-1);
 	r=fdt_path_offset(of_node_get_fdt(node),path);
 	if(unlikely(r<0))return false;
-	return fdt_node_check_compatible(of_node_get_fdt(node),r,compatible);
+	return fdt_node_check_compatible(of_node_get_fdt(node),r,compatible)==0;
 }
 
 fdt*of_node_get_fdt(of_node*node){
@@ -239,6 +241,109 @@ int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out){
 	out->fdt=holder;
 	out->node=node;
 	return 0;
+}
+
+static bool of_graph_name(fdt tree,int node,const char*prefix){
+	const char*name=fdt_get_name(tree,node,NULL);
+	size_t len;
+	if(unlikely(!name||!prefix))return false;
+	len=strlen(prefix);
+	return strncmp(name,prefix,len)==0&&(name[len]==0||name[len]=='@');
+}
+
+static int of_graph_ports_node(of_node*parent){
+	fdt tree;
+	int node;
+	if(unlikely(!parent||(tree=of_node_get_fdt(parent))==NULL))return -1;
+	fdt_for_each_subnode(node,tree,parent->node)
+		if(of_graph_name(tree,node,"ports"))return node;
+	return parent->node;
+}
+
+static uint32_t of_graph_reg(fdt tree,int node){
+	uint32_t value=0;
+	if(fdt_getprop_u32(tree,node,"reg",0,&value)<0)value=0;
+	return value;
+}
+
+int of_graph_get_port_by_id(of_node*parent,uint32_t id,of_node*out){
+	fdt tree;
+	int ports,node;
+	if(unlikely(!parent||!out||(tree=of_node_get_fdt(parent))==NULL))return EINVAL;
+	ports=of_graph_ports_node(parent);
+	fdt_for_each_subnode(node,tree,ports){
+		if(!of_graph_name(tree,node,"port")||of_graph_reg(tree,node)!=id)continue;
+		*out=(of_node){.fdt=parent->fdt,.node=node};
+		return 0;
+	}
+	return ENOENT;
+}
+
+int of_graph_get_endpoint_by_id(
+	of_node*parent,uint32_t port_id,uint32_t endpoint_id,of_node*out
+){
+	of_node port;
+	fdt tree;
+	int node,r;
+	if(unlikely(!out))return EINVAL;
+	if((r=of_graph_get_port_by_id(parent,port_id,&port))!=0)return r;
+	tree=of_node_get_fdt(&port);
+	fdt_for_each_subnode(node,tree,port.node){
+		if(!of_graph_name(tree,node,"endpoint")||
+		   of_graph_reg(tree,node)!=endpoint_id)continue;
+		*out=(of_node){.fdt=parent->fdt,.node=node};
+		return 0;
+	}
+	return ENOENT;
+}
+
+int of_graph_get_remote_endpoint(of_node*endpoint,of_node*out){
+	uint32_t phandle;
+	int r;
+	if(unlikely(!endpoint||!out))return EINVAL;
+	if((r=of_read_u32(endpoint,"remote-endpoint",&phandle))<0)return ENOENT;
+	return of_find_node_by_phandle(endpoint,phandle,out);
+}
+
+int of_graph_get_remote_port_parent(of_node*endpoint,of_node*out){
+	of_node remote;
+	fdt tree;
+	int parent,grandparent;
+	if(unlikely(!out))return EINVAL;
+	CHKRET(of_graph_get_remote_endpoint(endpoint,&remote));
+	tree=of_node_get_fdt(&remote);
+	parent=fdt_parent_offset(tree,remote.node);
+	if(parent<0||!of_graph_name(tree,parent,"port"))return ENOENT;
+	grandparent=fdt_parent_offset(tree,parent);
+	if(grandparent>=0&&of_graph_name(tree,grandparent,"ports"))
+		parent=fdt_parent_offset(tree,grandparent);
+	else parent=grandparent;
+	if(parent<0)return ENOENT;
+	*out=(of_node){.fdt=endpoint->fdt,.node=parent};
+	return 0;
+}
+
+int of_graph_get_next_endpoint(
+	of_node*parent,const of_node*previous,of_node*out
+){
+	fdt tree;
+	int ports,port,endpoint;
+	bool return_next=previous==NULL;
+	if(unlikely(!parent||!out||(tree=of_node_get_fdt(parent))==NULL))return EINVAL;
+	ports=of_graph_ports_node(parent);
+	fdt_for_each_subnode(port,tree,ports){
+		if(!of_graph_name(tree,port,"port"))continue;
+		fdt_for_each_subnode(endpoint,tree,port){
+			if(!of_graph_name(tree,endpoint,"endpoint"))continue;
+			if(return_next){
+				*out=(of_node){.fdt=parent->fdt,.node=endpoint};
+				return 0;
+			}
+			if(previous->fdt==parent->fdt&&previous->node==endpoint)
+				return_next=true;
+		}
+	}
+	return ENOENT;
 }
 
 static int phandle_cells(of_node*from,uint32_t phandle,const char*cells_name,of_node*provider){
