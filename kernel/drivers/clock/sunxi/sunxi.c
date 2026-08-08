@@ -26,6 +26,7 @@
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
 #include<kernel/driver/clock.h>
+#include<kernel/reset.h>
 #include<kernel/mmio.h>
 
 struct clk_sunxi_data;
@@ -48,6 +49,91 @@ struct clk_sunxi_data{
 	uint64_t rates[128];
 	bool enabled[128];
 	clk_provider provider;
+	reset_controller resets;
+	const struct sunxi_reset_map*reset_map;
+	unsigned reset_count;
+};
+
+struct sunxi_reset_map{
+	uint16_t offset;
+	uint8_t bit;
+	bool valid;
+};
+
+#define SUNXI_RESET(_offset,_bit) \
+	{.offset=(_offset),.bit=(_bit),.valid=true}
+
+static const struct sunxi_reset_map sun8i_h3_resets[]={
+	[0]=SUNXI_RESET(0x0cc,0),[1]=SUNXI_RESET(0x0cc,1),
+	[2]=SUNXI_RESET(0x0cc,2),[3]=SUNXI_RESET(0x0cc,3),
+	[4]=SUNXI_RESET(0x0fc,31),
+	[5]=SUNXI_RESET(0x2c0,5),[6]=SUNXI_RESET(0x2c0,6),
+	[7]=SUNXI_RESET(0x2c0,8),[8]=SUNXI_RESET(0x2c0,9),
+	[9]=SUNXI_RESET(0x2c0,10),[10]=SUNXI_RESET(0x2c0,13),
+	[11]=SUNXI_RESET(0x2c0,14),[12]=SUNXI_RESET(0x2c0,17),
+	[13]=SUNXI_RESET(0x2c0,18),[14]=SUNXI_RESET(0x2c0,19),
+	[15]=SUNXI_RESET(0x2c0,20),[16]=SUNXI_RESET(0x2c0,21),
+	[17]=SUNXI_RESET(0x2c0,23),[18]=SUNXI_RESET(0x2c0,24),
+	[19]=SUNXI_RESET(0x2c0,25),[20]=SUNXI_RESET(0x2c0,26),
+	[21]=SUNXI_RESET(0x2c0,27),[22]=SUNXI_RESET(0x2c0,28),
+	[23]=SUNXI_RESET(0x2c0,29),[24]=SUNXI_RESET(0x2c0,30),
+	[25]=SUNXI_RESET(0x2c0,31),[26]=SUNXI_RESET(0x2c4,0),
+	[27]=SUNXI_RESET(0x2c4,3),[28]=SUNXI_RESET(0x2c4,4),
+	[29]=SUNXI_RESET(0x2c4,5),[30]=SUNXI_RESET(0x2c4,8),
+	[31]=SUNXI_RESET(0x2c4,9),[32]=SUNXI_RESET(0x2c4,10),
+	[33]=SUNXI_RESET(0x2c4,11),[34]=SUNXI_RESET(0x2c4,12),
+	[35]=SUNXI_RESET(0x2c4,20),[36]=SUNXI_RESET(0x2c4,21),
+	[37]=SUNXI_RESET(0x2c4,22),[38]=SUNXI_RESET(0x2c4,31),
+	[39]=SUNXI_RESET(0x2c8,2),[40]=SUNXI_RESET(0x2d0,0),
+	[41]=SUNXI_RESET(0x2d0,1),[42]=SUNXI_RESET(0x2d0,8),
+	[43]=SUNXI_RESET(0x2d0,12),[44]=SUNXI_RESET(0x2d0,13),
+	[45]=SUNXI_RESET(0x2d0,14),[46]=SUNXI_RESET(0x2d8,0),
+	[47]=SUNXI_RESET(0x2d8,1),[48]=SUNXI_RESET(0x2d8,2),
+	[49]=SUNXI_RESET(0x2d8,16),[50]=SUNXI_RESET(0x2d8,17),
+	[51]=SUNXI_RESET(0x2d8,18),[52]=SUNXI_RESET(0x2d8,19),
+	[53]=SUNXI_RESET(0x2d8,20),
+};
+
+static const struct sunxi_reset_map sun8i_h3_r_resets[]={
+	[0]=SUNXI_RESET(0xb0,1),[1]=SUNXI_RESET(0xb0,2),
+	[3]=SUNXI_RESET(0xb0,4),[5]=SUNXI_RESET(0xb0,6),
+};
+
+static int sunxi_reset_update(reset_controller*controller,uint32_t id,bool asserted){
+	struct clk_sunxi_data*d=controller?controller->private:NULL;
+	const struct sunxi_reset_map*map;
+	uint32_t value;
+	if(unlikely(!d||id>=d->reset_count||!(map=&d->reset_map[id])->valid))
+		RET(EINVAL);
+	spinlock_lock(&d->lock);
+	value=mmio_read32((void*)(d->base+map->offset));
+	if(asserted)value&=~BIT(map->bit);
+	else value|=BIT(map->bit);
+	mmio_write32((void*)(d->base+map->offset),value);
+	spinlock_unlock(&d->lock);
+	return 0;
+}
+
+static int sunxi_reset_assert(reset_controller*c,uint32_t id){
+	return sunxi_reset_update(c,id,true);
+}
+
+static int sunxi_reset_deassert(reset_controller*c,uint32_t id){
+	return sunxi_reset_update(c,id,false);
+}
+
+static int sunxi_reset_status(reset_controller*controller,uint32_t id){
+	struct clk_sunxi_data*d=controller?controller->private:NULL;
+	const struct sunxi_reset_map*map;
+	if(unlikely(!d||id>=d->reset_count||!(map=&d->reset_map[id])->valid))
+		RET(EINVAL);
+	return !(mmio_read32((void*)(d->base+map->offset))&BIT(map->bit));
+}
+
+static const reset_controller_ops sunxi_reset_ops={
+	.assert_reset=sunxi_reset_assert,
+	.deassert_reset=sunxi_reset_deassert,
+	.status=sunxi_reset_status,
 };
 
 static bool sunxi_clock_gate(struct clk_sunxi_data*d,unsigned id,
@@ -198,6 +284,13 @@ static int clk_sunxi_probe(device*dev){
 	spinlock_init(&data->lock);
 	data->rtc=dev->of.match&&dev->of.match->compatible&&
 		strcmp(dev->of.match->compatible,"allwinner,sun8i-h3-r-ccu")==0;
+	if(data->rtc){
+		data->reset_map=sun8i_h3_r_resets;
+		data->reset_count=ARRAYLEN(sun8i_h3_r_resets);
+	}else if(of_is_compatible(&dev->of,"allwinner,sun8i-h3-ccu")){
+		data->reset_map=sun8i_h3_resets;
+		data->reset_count=ARRAYLEN(sun8i_h3_resets);
+	}
 	/* Expose each H3 CCU index through the generic clock framework.  The
 	 * provider deliberately models the gates as fixed-rate clocks until the
 	 * SoC-specific PLL table is needed by a consumer. */
@@ -216,6 +309,13 @@ static int clk_sunxi_probe(device*dev){
 		.clock_cells=1,.xlate=clk_provider_simple_xlate,
 	};
 	if(clk_provider_register(&data->provider))return errno?:EIO;
+	if(data->reset_map){
+		data->resets=(reset_controller){
+			.dev=dev,.ops=&sunxi_reset_ops,.count=data->reset_count,
+			.private=data,
+		};
+		if(reset_controller_register(&data->resets))return errno?:EIO;
+	}
 	return 0;
 }
 
