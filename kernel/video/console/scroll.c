@@ -14,6 +14,7 @@
 #include<kernel/video/console.h>
 
 int vconsole_scroll(vconsole*con){
+	int r;
 	if(unlikely(!con||!con->screen))RET(EINVAL);
 	switch(con->scroll){
 		case SCROLL_MOVE:{
@@ -21,18 +22,23 @@ int vconsole_scroll(vconsole*con){
 			size_t row=con->cur_row-con->rows_cnt+1;
 			uint64_t sw=con->screen->width;
 			uint64_t sh=con->screen->height;
-			uint64_t ms=con->char_height*row;
-			uint64_t me=con->char_height*(con->rows_cnt-row);
-			area src={{0,ms},{sw-1,sh-1}};
-			area dest={{0,0},{sw-1,me-1}};
-			area fill={{0,me},{sw-1,sh-1}};
-			screen_move_block(con->screen,&src,&dest);
-			screen_fill_block(con->screen,&fill,color_black);
+			uint64_t ms;
+			if(unlikely(!con->char_height||row>=sh/con->char_height)){
+				if(unlikely((r=screen_clear(con->screen))!=0))return r;
+				con->cur_row=0;
+				break;
+			}
+			ms=con->char_height*row;
+			area src={{0,ms},{sw,sh}};
+			area dest={{0,0},{sw,sh-ms}};
+			area fill={{0,sh-ms},{sw,sh}};
+			if(unlikely((r=screen_move_block(con->screen,&src,&dest))!=0))return r;
+			if(unlikely((r=screen_fill_block(con->screen,&fill,color_black))!=0))return r;
 			con->cur_row=con->rows_cnt-1;
 		}break;
 		case SCROLL_CLEAR:
 			if(con->cur_row<con->rows_cnt)break;
-			screen_clear(con->screen);
+			if(unlikely((r=screen_clear(con->screen))!=0))return r;
 			con->cur_row=0;
 		break;
 		case SCROLL_LINE:

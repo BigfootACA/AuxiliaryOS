@@ -50,18 +50,19 @@ uint64_t vconsole_get_pos_pixel(vconsole*con,uint64_t row,uint64_t col){
 }
 
 int vconsole_update(vconsole*con){
+	int r;
 	if(unlikely(!con||!con->screen))RET(EINVAL);
 	if(con->cur_col>=con->cols_cnt){
 		con->cur_col=0,con->cur_row++;
 		if(con->scroll==SCROLL_LINE){
 			area a;
-			a.s.x=0,a.s.y=vconsole_get_pos_pixel(con,con->cur_row,0);
+			if(con->cur_row>=con->rows_cnt)con->cur_row=0;
+			a.s.x=0,a.s.y=vconsole_get_row_pos_y(con,con->cur_row);
 			a.d.x=con->screen->width,a.d.y=a.s.y+con->char_height;
-			screen_fill_block(con->screen,&a,color_black);
+			if(unlikely((r=screen_fill_block(con->screen,&a,color_black))!=0))return r;
 		}
 	}
-	vconsole_scroll(con);
-	RET(0);
+	return vconsole_scroll(con);
 }
 
 int vconsole_add_char(vconsole*con,uint64_t ch){
@@ -77,9 +78,8 @@ int vconsole_add_char(vconsole*con,uint64_t ch){
 	p.y=con->cur_row*con->char_height;
 	r=screen_draw_char(con->screen,&p,con->f,ch);
 	if(unlikely(r!=0))return r;
-	con->cur_col+=MIN(1,w/con->char_width);
-	vconsole_update(con);
-	RET(0);
+	con->cur_col+=MAX(1,((uint64_t)w+con->char_width-1)/con->char_width);
+	return vconsole_update(con);
 }
 
 int vconsole_putchar(vconsole*con,uint64_t ch){

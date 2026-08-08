@@ -18,8 +18,8 @@ struct area{point s,d;};
 #if defined(header_func)&&defined(force_inline)
 #if defined(HAVE_uint64_t)
 header_func force_inline void num_swap(uint64_t*n1,uint64_t*n2){
-	uint64_t n;
-	n=*n1,*n2=*n1,*n1=n;
+	uint64_t n=*n1;
+	*n1=*n2,*n2=n;
 }
 #endif
 #if defined(HAVE_point)
@@ -36,16 +36,14 @@ header_func force_inline void area_fix(area*a){
 	if(a->s.x>a->d.x)num_swap(&a->s.x,&a->d.x);
 	if(a->s.y>a->d.y)num_swap(&a->s.y,&a->d.y);
 }
-#if defined(HAVE_size_t)
-header_func force_inline size_t area_get_width(area*a){
+header_func force_inline uint64_t area_get_width(area*a){
 	area_fix(a);
-	return a->d.x-a->s.x+1;
+	return a->d.x-a->s.x;
 }
-header_func force_inline size_t area_get_height(area*a){
+header_func force_inline uint64_t area_get_height(area*a){
 	area_fix(a);
-	return a->d.y-a->s.y+1;
+	return a->d.y-a->s.y;
 }
-#endif
 #if defined(HAVE_bool)
 #if defined(HAVE_point)
 header_func force_inline bool point_is_in_area(point*p,area*a){
@@ -58,10 +56,10 @@ header_func force_inline bool point_is_in_area(point*p,area*a){
 header_func force_inline bool area_is_cover_area(area*a1,area*a2){
 	area_fix(a1);
 	area_fix(a2);
-	return (a1->s.x<=a2->d.x)&&
-		(a1->d.x>=a2->s.x)&&
-		(a1->s.y<=a2->d.y)&&
-		(a1->d.y>=a2->s.y);
+	return (a1->s.x<a2->d.x)&&
+		(a1->d.x>a2->s.x)&&
+		(a1->s.y<a2->d.y)&&
+		(a1->d.y>a2->s.y);
 }
 #endif
 #endif

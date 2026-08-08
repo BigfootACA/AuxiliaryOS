@@ -12,13 +12,12 @@ typedef struct screen screen;
 #if defined(HAVE_size_t)&&defined(HAVE_color_format)
 struct screen{
 	void*buffer;
+	size_t buffer_size;
 	size_t width;
 	size_t height;
 	size_t stride;
 	color_format format;
 	runnable_t*flush;
-	void*draw_buff;
-	size_t buff_size;
 };
 #define HAVE_screen
 #endif
@@ -52,7 +51,8 @@ extern int screen_draw_ascii_string(screen*scr,point*p,font*f,const char*str);
 #endif
 #if defined(HAVE_screen)&&defined(color_format_bytes)&&defined(header_func)&&defined(force_inline)
 header_func force_inline void screen_set_default_stride(screen*scr){
-	scr->stride=scr->width*color_format_bytes(scr->format);
+	size_t bytes=color_format_bytes(scr->format);
+	scr->stride=bytes&&scr->width<=(size_t)-1/bytes?scr->width*bytes:0;
 }
 #endif
 

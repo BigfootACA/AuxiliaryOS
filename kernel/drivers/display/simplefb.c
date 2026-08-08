@@ -14,6 +14,7 @@
 #include<errno.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<limits.h>
 #include<libfdt.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
@@ -35,8 +36,8 @@ static struct{
 	{FORMAT_BGR888,      "r8g8b8"},
 	{FORMAT_BGRA8888,    "x8r8g8b8"},
 	{FORMAT_BGRA8888,    "a8r8g8b8"},
-	{FORMAT_BGRA8888,    "x8b8g8r8"},
-	{FORMAT_BGRA8888,    "a8b8g8r8"},
+	{FORMAT_RGBA8888,    "x8b8g8r8"},
+	{FORMAT_RGBA8888,    "a8b8g8r8"},
 	{FORMAT_BGRA1010102, "x2r10g10b10"},
 	{FORMAT_BGRA1010102, "a2r10g10b10"},
 };
@@ -47,7 +48,8 @@ static int simplefb_probe(device*dev){
 	screen*scr;
 	color_format fmt;
 	bool found=false;
-	uint32_t width,height,stride,min_stride;
+	uint32_t width,height,stride;
+	size_t bits,bytes,min_stride,required;
 	if(unlikely(!dev||!dev->driver||!(scr=dev->data)))RET(EINVAL);
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<PAGE_SIZE))RET(ERANGE);
@@ -64,15 +66,28 @@ static int simplefb_probe(device*dev){
 	}
 	if(!found)e_dev_err(EINVAL,dev,"unknown framebuffer format %s",format);
 	if(width<=0||height<=0)e_dev_err(EINVAL,dev,"invalid framebuffer size");
-	min_stride=width*color_format_bits(fmt)/8;
-	if((of_read_u32(&dev->of,"stride",&stride))!=0)stride=min_stride;
+	bits=color_format_bits(fmt);
+	if(unlikely(!bits||(bits%8)))e_dev_err(EINVAL,dev,"invalid framebuffer format");
+	bytes=bits/8;
+	if(unlikely(width>SIZE_MAX/bytes))
+		e_dev_err(EOVERFLOW,dev,"framebuffer stride overflow");
+	min_stride=(size_t)width*bytes;
+	if((of_read_u32(&dev->of,"stride",&stride))!=0){
+		if(unlikely(min_stride>UINT32_MAX))
+			e_dev_err(EOVERFLOW,dev,"framebuffer stride overflow");
+		stride=(uint32_t)min_stride;
+	}
 	if(stride<min_stride)e_dev_err(EINVAL,dev,"framebuffer stride too small");
-	if(stride*height>dev->res->length)e_dev_err(EINVAL,dev,"framebuffer region too small");
+	if(unlikely(height>SIZE_MAX/stride))
+		e_dev_err(EOVERFLOW,dev,"framebuffer size overflow");
+	required=(size_t)stride*height;
+	if(required>dev->res->length)e_dev_err(EINVAL,dev,"framebuffer region too small");
 	dev_info(
 		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		width,height,format,dev->res->real,(uintn_t)dev->res->base
 	);
 	scr->buffer=(void*)(uintptr_t)dev->res->base;
+	scr->buffer_size=required;
 	scr->stride=stride,scr->format=fmt;
 	scr->width=width,scr->height=height;
 	RET(screen_clear(scr));
