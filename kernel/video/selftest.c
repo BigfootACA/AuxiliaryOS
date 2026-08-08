@@ -18,11 +18,15 @@
 #include<kernel/cmdline.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
+#include<kernel/of.h>
+#include<kernel/spinlock.h>
+#include<kernel/driver.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/font.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/console.h>
+#include<kernel/driver/display.h>
 
 static size_t passed,failed;
 
@@ -104,16 +108,14 @@ static void test_drawing(void){
 		1,2,3,4,5,6,7,8,
 		9,10,11,12,13,14,15,16,
 	};
-	screen scr={
-		.buffer=storage+16,.buffer_size=64,
-		.width=4,.height=4,.stride=16,.format=FORMAT_RGBA8888,
-	};
+	screen scr;
 	point edge={3,3},outside={4,0};
 	area reversed={{3,3},{1,1}};
 	area src={{0,0},{4,3}},dest={{0,1},{4,4}};
 	bool moved=true;
 	memset(storage,0xa5,sizeof(storage));
-	check(screen_check(&scr)&&screen_clear(&scr)==0,
+	check(screen_init(&scr,storage+16,64,4,4,16,FORMAT_RGBA8888)==0&&
+	      screen_check(&scr)&&screen_clear(&scr)==0,
 		"a bounded in-memory screen validates and clears");
 	check(guard_is(storage,16,0xa5)&&guard_is(storage+80,16,0xa5),
 		"screen clear preserves framebuffer guards");
@@ -142,15 +144,14 @@ static void test_drawing(void){
 
 static void test_console_scroll(void){
 	uint8_t buffer[64];
-	screen scr={
-		.buffer=buffer,.buffer_size=sizeof(buffer),
-		.width=4,.height=4,.stride=16,.format=FORMAT_RGBA8888,
-	};
+	screen scr;
 	vconsole con={
 		.screen=&scr,.char_width=1,.char_height=1,
 		.cols_cnt=4,.rows_cnt=4,.cur_col=4,.scroll=SCROLL_LINE,
 	};
 	bool moved=true;
+	check(screen_init(&scr,buffer,sizeof(buffer),4,4,16,FORMAT_RGBA8888)==0,
+		"console test screen initializes");
 	screen_fill_screen(&scr,color_red);
 	check(vconsole_update(&con)==0&&con.cur_col==0&&con.cur_row==1&&
 	      screen_pixel(&scr,0,0)[0]==0xff&&screen_pixel(&scr,0,1)[0]==0,
@@ -168,6 +169,112 @@ static void test_console_scroll(void){
 	check(moved,"move scrolling copies all columns and clears the final row");
 }
 
+typedef struct display_test_state{
+	display_device display;
+	display_mode modes[3];
+	area flushed;
+	unsigned set_calls;
+	unsigned flush_calls;
+	bool fail_flush;
+}display_test_state;
+
+static int display_test_set_mode(device*dev,const display_mode*mode){
+	display_test_state*state=dev?dev->data:NULL;
+	if(unlikely(!state||!mode))RET(EINVAL);
+	state->set_calls++;
+	return mode->id==2?EIO:0;
+}
+
+static int display_test_flush(device*dev,const area*dirty){
+	display_test_state*state=dev?dev->data:NULL;
+	if(unlikely(!state||!dirty))RET(EINVAL);
+	state->flush_calls++,state->flushed=*dirty;
+	return state->fail_flush?EIO:0;
+}
+
+static const display_ops display_test_ops={
+	.set_mode=display_test_set_mode,
+	.flush=display_test_flush,
+};
+
+static display_driver display_test_driver={
+	.driver={.id="display-test",.name="Display self test",.type=DRIVER_DISPLAY},
+	.ops=&display_test_ops,
+};
+
+static void test_display_framework(void){
+	uint8_t buffer[64];
+	size_t index=SIZE_MAX,required=0;
+	uint64_t generation;
+	display_mode current,invalid={
+		.width=4,.height=4,.stride=16,.buffer_length=63,
+		.format=FORMAT_RGBA8888,
+	};
+	display_test_state state={
+		.modes={
+			{.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,
+			 .format=FORMAT_RGBA8888,.flags=DISPLAY_MODE_PREFERRED},
+			{.id=1,.width=2,.height=2,.stride=8,.buffer_length=16,
+			 .format=FORMAT_RGBA8888},
+			{.id=2,.width=3,.height=2,.stride=12,.buffer_length=24,
+			 .format=FORMAT_RGBA8888},
+		},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	area first={{1,1},{2,2}},second={{0,0},{8,1}},dirty;
+	screen short_screen;
+	check(screen_init(&short_screen,buffer,63,4,4,16,FORMAT_RGBA8888)==ENOSPC&&
+	      screen_required_size(4,4,15,FORMAT_RGBA8888,&required)==EINVAL&&
+	      display_mode_required_size(&invalid,&required)==EINVAL,
+		"stride and framebuffer length constraints are enforced");
+	check(display_device_init(
+		&state.display,&dev,buffer,sizeof(buffer),state.modes,3,0
+	)==0&&display_mode_count(&dev)==3&&
+	   display_mode_current(&dev,&index,&current)==0&&index==0&&current.id==0,
+		"display mode enumeration reports the initial mode");
+	check(screen_flush(&state.display.screen)==0&&state.flush_calls==1&&
+	      state.flushed.s.x==0&&state.flushed.s.y==0&&
+	      state.flushed.d.x==4&&state.flushed.d.y==4&&
+	      !screen_get_dirty(&state.display.screen,NULL),
+		"initial full-frame damage flushes and clears");
+	check(screen_mark_dirty(&state.display.screen,&first)==0&&
+	      screen_mark_dirty(&state.display.screen,&second)==0&&
+	      screen_get_dirty(&state.display.screen,&dirty)&&
+	      dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==2,
+		"multiple dirty rectangles merge into one clipped region");
+	state.fail_flush=true;
+	check(screen_flush(&state.display.screen)==EIO&&
+	      screen_get_dirty(&state.display.screen,&dirty)&&
+	      dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==2,
+		"failed refresh preserves pending damage");
+	state.fail_flush=false;
+	check(screen_flush(&state.display.screen)==0&&
+	      !screen_get_dirty(&state.display.screen,NULL),
+		"successful retry acknowledges pending damage");
+	generation=state.display.screen.generation;
+	check(display_mode_set(&dev,1)==0&&state.set_calls==1&&
+	      display_mode_current(&dev,&index,&current)==0&&index==1&&
+	      current.id==1&&state.display.screen.width==2&&
+	      state.display.screen.generation==generation+1&&
+	      screen_get_dirty(&state.display.screen,&dirty)&&
+	      dirty.d.x==2&&dirty.d.y==2,
+		"mode changes update geometry and damage the full frame");
+	generation=state.display.screen.generation;
+	check(display_mode_set(&dev,2)==EIO&&state.set_calls==2&&
+	      display_mode_current(&dev,&index,&current)==0&&index==1&&
+	      state.display.screen.generation==generation,
+		"failed mode changes preserve the active mode");
+	state.display.screen.flushing=true;
+	check(display_mode_set(&dev,0)==EBUSY&&
+	      screen_fill_block(&state.display.screen,&first,color_red)==EBUSY,
+		"refresh state serializes mode changes and drawing");
+	state.display.screen.flushing=false;
+	check(display_refresh_area(&dev,&first)==0&&state.flush_calls==4&&
+	      state.flushed.s.x==0&&state.flushed.s.y==0&&
+	      state.flushed.d.x==2&&state.flushed.d.y==2,
+		"device refresh consumes accumulated damage through unified ops");
+}
+
 static void video_selftest_constructor(void){
 	if(cmdline_lookup("driver_selftest")<0)return;
 	passed=0,failed=0;
@@ -176,6 +283,7 @@ static void video_selftest_constructor(void){
 	test_color();
 	test_drawing();
 	test_console_scroll();
+	test_display_framework();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed);
 }
