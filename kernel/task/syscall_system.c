@@ -106,6 +106,45 @@ static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
 	return (int)total;
 }
 
+/*
+ * READ_ALL is a snapshot of the newest text that fits in the caller's
+ * buffer. The binary ring can expand when timestamps and level prefixes are
+ * formatted, so copying from the oldest record may fill the output before
+ * reaching recent messages. Keep a sliding text window instead.
+ */
+static int syslog_copy_recent(uintn_t destination,size_t length){
+	char line[LOG_LINE_MAX];
+	mm_struct*mm=system_mm();
+	size_t capacity=MIN(length,(size_t)LOG_MAX_USAGE),formatted=0;
+	size_t total=0,got,skip,offset,copy;
+	uint64_t cursor=0,end;
+	int r;
+	if(!mm||(!destination&&length))return -EFAULT;
+	if(!capacity)return 0;
+	end=log_stored_bytes();
+	while(cursor<end){
+		r=log_read(&cursor,line,sizeof(line),&got);
+		if(r==EAGAIN)break;
+		if(unlikely(r!=0))return -r;
+		if(unlikely(formatted>SIZE_MAX-got))formatted=SIZE_MAX;
+		else formatted+=got;
+	}
+	skip=formatted>capacity?formatted-capacity:0;
+	cursor=0;
+	while(cursor<end&&total<capacity){
+		r=log_read(&cursor,line,sizeof(line),&got);
+		if(r==EAGAIN)break;
+		if(unlikely(r!=0))return total?(int)total:-r;
+		if(skip>=got){skip-=got;continue;}
+		offset=skip,skip=0;
+		copy=MIN(got-offset,capacity-total);
+		if(copy&&mm_copy_to_user(mm,destination+total,line+offset,copy)!=0)
+			return total?(int)total:-EFAULT;
+		total+=copy;
+	}
+	return (int)total;
+}
+
 static intn_t sys_syslog(
 	uintn_t type,uintn_t buffer,uintn_t length,uintn_t a3,uintn_t a4,uintn_t a5
 ){
@@ -127,8 +166,7 @@ static intn_t sys_syslog(
 			}
 			return result;
 		case SYSLOG_ACTION_READ_ALL:case SYSLOG_ACTION_READ_CLEAR:
-			cursor=0;
-			result=syslog_copy(&cursor,buffer,(size_t)length);
+			result=syslog_copy_recent(buffer,(size_t)length);
 			if((int)type==SYSLOG_ACTION_READ_CLEAR&&result>=0){
 				log_clear();
 				spinlock_lock(&syslog_cursor_lock);
