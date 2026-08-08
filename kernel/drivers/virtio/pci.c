@@ -298,6 +298,8 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if((r=irq_register(vp->irq,vp_interrupt,vp,"virtio-pci"))!=0)goto vectors;
 	irq_enable(vp->irq);
 	vp->vdev.ops=&vp_ops;
+	vp->vdev.dev=pdev->bus&&pdev->bus->domain&&pdev->bus->domain->host?
+		pdev->bus->domain->host->dev:NULL;
 	vp->vdev.device_id=type;
 	vp->vdev.vendor_id=pdev->subsystem_vendor?:pdev->vendor;
 	vp->vdev.priv=vp;
