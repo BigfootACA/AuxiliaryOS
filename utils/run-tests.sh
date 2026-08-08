@@ -128,6 +128,8 @@ run_case(){
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	elif [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
+	elif [ "$storage" = ramfb ];then
+		extra="$extra -device ramfb"
 	fi
 	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
@@ -364,6 +366,16 @@ expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
 expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
 	'registered /dev/fb0 \(1024x768, 32 bpp\)' \
 	'the scanout received a Linux framebuffer device'
+
+# RAMFB is described by the write-only etc/ramfb fw_cfg file rather than DT.
+# This covers dynamic discovery, the packed big-endian config and scanout.
+run_case "ramfb" 1 yes "loglevel=6 driver_selftest kernel_only_test" ramfb
+expect_in "ramfb" "$LOGDIR/ramfb.log" \
+	'QEMU RAM framebuffer 800x600 XRGB8888 at 0x' \
+	'the fw_cfg RAM framebuffer was configured'
+expect_in "ramfb" "$LOGDIR/ramfb.log" \
+	'registered /dev/fb0 \(800x600, 32 bpp\)' \
+	'the RAM framebuffer received a Linux framebuffer device'
 
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.
