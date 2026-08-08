@@ -428,7 +428,10 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 	__atomic_store_n(&free_action->fn,fn,__ATOMIC_RELEASE);
 	__atomic_store_n(&irqs[irq].actions,free_action,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&irq_action_lock,flags);
-	log_debug("claimed irq %u for %s",irq,name?:"(unnamed)");
+	/* IRQ registration may run while a device's TX lock is held.  The
+	 * synchronous debug flush can call that same device backend and recurse
+	 * into its lock, so defer emission to the normal log flush path. */
+	log_printf_noflush(LOG_DEBUG,"claimed irq %u for %s",irq,name?:"(unnamed)");
 	return 0;
 }
 
