@@ -23,6 +23,7 @@
 #include<platform.h>
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
+static wait_queue timed_test_wq=wait_queue_initiator("schedtest-timed");
 static spinlock waiter_lock=spinlock_initiator;
 static bool test_flag=false;
 static unsigned waiters_ready=0,waiters_woken=0,waiters_done=0;
@@ -84,6 +85,24 @@ static int worker_sleep(void*arg){
 		n,timer_read_milliseconds()-t0
 	);
 	return 0;
+}
+
+static int worker_timed_wait(void*arg){
+	uint64_t timeout=(uint64_t)(uintptr_t)arg;
+	return wait_queue_wait_timeout(&timed_test_wq,timeout);
+}
+
+static bool wait_for_timed_waiter(task*t,uint64_t timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	for(;;){
+		bool waiting;
+		sched_lock_acquire();
+		waiting=t&&t->waiting==&timed_test_wq&&t->timed_queued;
+		sched_lock_release();
+		if(waiting)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
 }
 
 static int worker_waiter(void*arg){
@@ -339,6 +358,25 @@ void sched_self_test(void){
 		task_msleep(50);
 		check(irq_count()>irqs,"interrupts arrive while a task sleeps");
 	}else check(false,"an interrupt controller is present");
+
+	/*
+	 * Waking a timed waiter early must unlink its independent deadline node.
+	 * Waiting past the old deadline catches both a stale timer reference and a
+	 * second enqueue of the already completed task.
+	 */
+	t=task_create_kernel_ex(
+		"timed-cancel",worker_timed_wait,(void*)(uintptr_t)80,16,false
+	);
+	check(t!=NULL,"create a cancellable timed waiter");
+	if(t){
+		check(task_start(t)==0,"start the cancellable timed waiter");
+		check(wait_for_timed_waiter(t,40),"the timed waiter entered both queues");
+		check(wait_queue_wake_one(&timed_test_wq)==1,
+			"wake the timed waiter before its deadline");
+		check(task_join(t,&code)==0&&code==0,"join the early-woken timed waiter");
+		task_msleep(100);
+		check(task_current()!=NULL,"the cancelled deadline left no stale task");
+	}
 
 	sched_dump();
 	log_info(
