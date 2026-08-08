@@ -24,6 +24,7 @@
 #include<kernel/filesystem.h>
 #include<kernel/devtmpfs.h>
 #include<kernel/context.h>
+#include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<platform.h>
 
@@ -31,13 +32,49 @@ typedef enum memdev_kind{
 	MEMDEV_NULL,
 	MEMDEV_ZERO,
 	MEMDEV_FULL,
+	MEMDEV_RANDOM,
 	MEMDEV_KMSG,
 }memdev_kind;
 
 static memdev_kind kind_null=MEMDEV_NULL;
 static memdev_kind kind_zero=MEMDEV_ZERO;
 static memdev_kind kind_full=MEMDEV_FULL;
+static memdev_kind kind_random=MEMDEV_RANDOM;
 static memdev_kind kind_kmsg=MEMDEV_KMSG;
+static spinlock random_lock=spinlock_initiator;
+static uint64_t random_state=UINT64_C(0x243f6a8885a308d3);
+
+static uint64_t random_word(void){
+	uint64_t value;
+	random_state^=(uint64_t)arm_read_cntpct()+UINT64_C(0x9e3779b97f4a7c15);
+	random_state+=UINT64_C(0x9e3779b97f4a7c15);
+	value=random_state;
+	value=(value^(value>>30))*UINT64_C(0xbf58476d1ce4e5b9);
+	value=(value^(value>>27))*UINT64_C(0x94d049bb133111eb);
+	return value^(value>>31);
+}
+
+static void random_fill(void*buffer,size_t length){
+	unsigned char*out=buffer;
+	spinlock_lock(&random_lock);
+	while(length){
+		uint64_t value=random_word();
+		size_t chunk=MIN(length,sizeof(value));
+		memcpy(out,&value,chunk),out+=chunk,length-=chunk;
+	}
+	spinlock_unlock(&random_lock);
+}
+
+static void random_mix(const void*buffer,size_t length){
+	const unsigned char*data=buffer;
+	spinlock_lock(&random_lock);
+	for(size_t i=0;i<length;i++){
+		random_state^=data[i];
+		random_state*=UINT64_C(0x100000001b3);
+		random_state^=random_state>>29;
+	}
+	spinlock_unlock(&random_lock);
+}
 
 static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
@@ -53,6 +90,11 @@ static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 			if(unlikely((r=task_msleep_interruptible(10))!=0))return r;
 		}
 	}
+	if(kind==MEMDEV_RANDOM){
+		random_fill(buff,len);
+		*reads=len;
+		return 0;
+	}
 	memzero(buff,len);
 	*reads=len;
 	return 0;
@@ -60,15 +102,26 @@ static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 
 static int simple_write(file*fo,const void*buff,size_t len,size_t*writes){
 	char line[513];
+	const char*message=line;
+	log_level level=LOG_NOTICE;
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
 	if(unlikely(!buff||!writes))RET(EINVAL);
 	*writes=0;
 	if(kind==MEMDEV_FULL)RET(ENOSPC);
+	if(kind==MEMDEV_RANDOM)random_mix(buff,len);
 	if(kind==MEMDEV_KMSG){
 		size_t n=MIN(len,sizeof(line)-1);
 		memcpy(line,buff,n),line[n]=0;
 		if(n&&line[n-1]=='\n')line[n-1]=0;
-		log_notice("%s",line);
+		/* Linux /dev/kmsg accepts an optional syslog <facility|level> prefix. */
+		if(line[0]=='<'){
+			char*end;
+			unsigned long priority=strtoul(line+1,&end,10);
+			if(end>line+1&&*end=='>'){
+				level=(log_level)(priority&7),message=end+1;
+			}
+		}
+		log_printf(level,"%s",message);
 	}
 	*writes=len;
 	return 0;
@@ -145,6 +198,8 @@ int memdev_init(void){
 	if(unlikely((r=devfs_register("null",FILE_CHAR,makedev(1,3),rw,&simple_ops,&kind_null))!=0))RET(r);
 	if(unlikely((r=devfs_register("zero",FILE_CHAR,makedev(1,5),rw,&simple_ops,&kind_zero))!=0))RET(r);
 	if(unlikely((r=devfs_register("full",FILE_CHAR,makedev(1,7),rw,&simple_ops,&kind_full))!=0))RET(r);
+	if(unlikely((r=devfs_register("random",FILE_CHAR,makedev(1,8),rw,&simple_ops,&kind_random))!=0))RET(r);
+	if(unlikely((r=devfs_register("urandom",FILE_CHAR,makedev(1,9),rw,&simple_ops,&kind_random))!=0))RET(r);
 	if(unlikely((r=devfs_register("kmsg",FILE_CHAR,makedev(1,11),rootrw,&simple_ops,&kind_kmsg))!=0))RET(r);
 	return 0;
 }
