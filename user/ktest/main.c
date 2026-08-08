@@ -138,6 +138,13 @@ extern char**environ;
 #define SYS_RT_SIGPENDING  136
 #define SYS_NANOSLEEP      101
 #define SYS_CLOCK_GETTIME  113
+#if WORD_SIZE==4
+#define SYS_REBOOT          88
+#define SYS_SYSLOG         103
+#else
+#define SYS_REBOOT         142
+#define SYS_SYSLOG         116
+#endif
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
@@ -204,6 +211,7 @@ static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction
 #define SYS_KERNEL_IDENT 65536
 
 static int passed=0,failed=0;
+static intn_t do_open(const char*path,int flags);
 
 static void check(bool ok,const char*what){
 	if(ok){
@@ -798,6 +806,61 @@ static void test_clock(void){
 		syscall(SYS_CLOCK_GETTIME,99,(uintn_t)&real,0,0,0,0)==-EINVAL,
 		"clock_gettime rejects an unknown clock id"
 	);
+}
+
+static void test_system_control_abi(void){
+	static const char marker[]="<6>ktest-syslog-abi-marker\n";
+	const uintn_t magic1=UINT32_C(0xfee1dead),magic2=UINT32_C(672274793);
+	const uintn_t restart2=UINT32_C(0xa1b2c3d4);
+	char*buffer;
+	intn_t fd,got;
+	check(
+		syscall(SYS_REBOOT,0,magic2,0,0,0,0)==-EINVAL,
+		"reboot rejects an invalid first magic value"
+	);
+	check(
+		syscall(SYS_REBOOT,magic1,magic2,UINT32_C(0x76543210),0,0,0)==-EINVAL,
+		"reboot rejects an unknown command"
+	);
+	check(
+		syscall(SYS_REBOOT,magic1,magic2,0,0,0,0)==0&&
+		syscall(SYS_REBOOT,magic1,magic2,UINT32_C(0x89abcdef),0,0,0)==0,
+		"reboot accepts Linux ctrl-alt-delete state commands"
+	);
+	check(
+		syscall(SYS_REBOOT,magic1,magic2,restart2,0,0,0)==-EFAULT&&
+		syscall(SYS_REBOOT,magic1,magic2,restart2,1,0,0)==-EFAULT,
+		"restart2 validates its userspace command string"
+	);
+	check(
+		syscall(SYS_SYSLOG,10,0,0,0,0,0)==65536,
+		"syslog reports the Linux-compatible log buffer size"
+	);
+	check(
+		syscall(SYS_SYSLOG,99,0,0,0,0,0)==-EINVAL&&
+		syscall(SYS_SYSLOG,3,0,(uintn_t)(intn_t)-1,0,0,0)==-EINVAL,
+		"syslog rejects unknown actions and negative lengths"
+	);
+	fd=do_open("/dev/kmsg",O_WRONLY);
+	check(fd>=0,"open /dev/kmsg for the syslog ABI test");
+	if(fd>=0){
+		check(
+			syscall(SYS_WRITE,fd,(uintn_t)marker,sizeof(marker)-1)==(intn_t)sizeof(marker)-1,
+			"write a marked record through /dev/kmsg"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
+	buffer=malloc(65537);
+	check(buffer!=NULL,"allocate the syslog read-all buffer");
+	if(buffer){
+		got=syscall(SYS_SYSLOG,3,(uintn_t)buffer,65536,0,0,0);
+		if(got>=0)buffer[got]=0;
+		check(
+			got>=0&&strstr(buffer,"ktest-syslog-abi-marker")!=NULL,
+			"syslog read-all returns records written through /dev/kmsg"
+		);
+		free(buffer);
+	}
 }
 
 static void test_heap(void){
@@ -2748,6 +2811,7 @@ static void test_linux_devices(void){
 	struct termios old,new;
 	struct winsize ws;
 	char buff[32];
+	unsigned char random1[32],random2[32];
 	bool zero=true;
 	size_t i;
 
@@ -2790,6 +2854,29 @@ static void test_linux_devices(void){
 		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==11,
 		"/dev/kmsg exposes Linux device 1:11"
 	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/random",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==8,
+		"/dev/random exposes Linux device 1:8"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/urandom",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==1&&minor(st.st_rdev)==9,
+		"/dev/urandom exposes Linux device 1:9"
+	);
+	fd=do_open("/dev/urandom",O_RDWR);
+	check(fd>=0,"open /dev/urandom");
+	if(fd>=0){
+		memzero(random1,sizeof(random1)),memzero(random2,sizeof(random2));
+		check(
+			syscall(SYS_READ,fd,(uintn_t)random1,sizeof(random1))==(intn_t)sizeof(random1)&&
+			syscall(SYS_WRITE,fd,(uintn_t)"ktest",5)==5&&
+			syscall(SYS_READ,fd,(uintn_t)random2,sizeof(random2))==(intn_t)sizeof(random2)&&
+			memcmp(random1,random2,sizeof(random1))!=0,
+			"/dev/urandom supplies changing data and accepts entropy writes"
+		);
+		syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	}
 
 	fd=do_open("/dev/console",O_RDWR);
 	check(fd>=0,"open /dev/console");
@@ -6324,13 +6411,13 @@ static void test_toolbox_ps_fields(void){
 static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base32 base64 basename bits cal cat cksum clear colrm column "
-		"cmp comm cp crc32 cut date df dd dir dirname du echo env expand false "
-		"factor fio fold free getopt getty grep groups head hostid id join kill killall "
-		"ln login logname look ls mkdir mktemp mknod mount mountpoint mv namei'; "
-		"applets2='nl nohup nologin nproc paste pathchk pgrep pkill pidof printf "
-		"printenv prtstat ps pstree pwd readlink realpath rename rev rm rmdir seq "
-		"setsid sleep sort split stat strings sum sync tac tail tee test [ touch tr "
-		"truncate timeout true umount uname unexpand uniq unlink uptime usleep uuidgen "
+		"cmp comm cp crc32 cut date df dd dir dirname dmesg du echo env expand false "
+		"factor fio fold free getopt getty grep groups halt head hostid id join kill killall "
+		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei'; "
+		"applets2='nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf "
+		"printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq "
+		"setsid shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
+		"truncate tsort timeout true tty umount uname unexpand uniq unlink uptime usleep uuidgen "
 		"uuidparse vdir waitpid wc whereis which whoami yes'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "
 		"/bin/toolbox --help > /tmp/toolbox-main-help || exit 116; "
@@ -6342,12 +6429,12 @@ static void test_toolbox_help(void){
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
 		"for app in arch base32 base64 basename bits cal cat cksum clear cmp colrm "
 		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
-		"factor fio fold free getopt getty grep groups head hostid id join kill killall "
-		"ln login logname look ls mkdir mktemp mknod mount mountpoint mv namei "
-		"nl nohup nologin nproc paste pathchk pgrep pidof pkill printf printenv "
-		"prtstat ps pstree pwd readlink realpath rename rev rm rmdir seq setsid sleep "
+		"dmesg factor fio fold free getopt getty grep groups halt head hostid id join kill killall "
+		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei "
+		"nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf printenv "
+		"prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setsid shutdown sleep "
 		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
-		"true umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir "
+		"tsort true tty umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir "
 		"waitpid wc whereis which whoami yes; do "
 		"if [ \"$app\" = getty ]; then cmd=/sbin/getty; expected=../bin/toolbox; "
 		"else cmd=/bin/$app; expected=toolbox; fi; "
@@ -7040,6 +7127,41 @@ static void test_toolbox_more_system_tools(void){
 		"added util-linux, procps and psmisc applets implement options and help");
 }
 
+static void test_toolbox_system_control_tools(void){
+	static const char script[]=
+		"rm -f /tmp/shutdown.pid; "
+		"halt -w || exit 1; poweroff -w || exit 2; reboot -w || exit 3; "
+		"shutdown -k --no-wall now || exit 4; "
+		"shutdown --show >/dev/null 2>&1; [ $? -eq 1 ] || exit 5; "
+		"logger -p info -t ktest-tools toolbox-system-marker || exit 6; "
+		"logger --no-act --priority=local0.debug priority-parse || exit 7; "
+		"dmesg | grep -F toolbox-system-marker >/dev/null || exit 8; "
+		"mcookie > /tmp/mcookie || exit 9; "
+		"grep -E '^[0-9a-f]{32}$' /tmp/mcookie >/dev/null || exit 10; "
+		"lscpu > /tmp/lscpu || exit 11; "
+		"grep -F 'Architecture:' /tmp/lscpu >/dev/null || exit 12; "
+		"grep -F 'CPU(s):' /tmp/lscpu >/dev/null || exit 13; "
+		"lscpu -J | grep -F '\"lscpu\"' >/dev/null || exit 14; "
+		"printf 'a b\nb c\n' | tsort > /tmp/tsort || exit 15; "
+		"printf 'a\nb\nc\n' > /tmp/tsort.want; "
+		"cmp -s /tmp/tsort /tmp/tsort.want || exit 16; "
+		"printf 'a b\nb a\n' | tsort >/dev/null 2>&1; [ $? -eq 1 ] || exit 17; "
+		"tty -s </dev/null; [ $? -eq 1 ] || exit 18; "
+		"for cmd in dmesg halt logger lscpu mcookie poweroff reboot shutdown tsort tty; do "
+		"$cmd --help > /tmp/system-help || exit 19; "
+		"grep -F \"Usage: $cmd\" /tmp/system-help >/dev/null || exit 20; done; "
+		"for cmd in dmesg logger lscpu mcookie tsort tty; do "
+		"$cmd --version | grep -F 'AuxiliaryOS toolbox' >/dev/null || exit 23; done; "
+		"for cmd in halt poweroff reboot shutdown; do "
+		"[ -L /sbin/$cmd ] || exit 21; "
+		"readlink /sbin/$cmd > /tmp/system-link || exit 22; "
+		"printf '../bin/toolbox\n' > /tmp/system-link.want; "
+		"cmp -s /tmp/system-link /tmp/system-link.want || exit 22; done";
+	run_toolbox_regression(script,"ktest-system-control",
+		"fork starts the system-control toolbox regression child",
+		"system control, logging, topology and terminal applets work");
+}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);
@@ -7061,6 +7183,7 @@ int main(int argc,char**argv){
 	test_getopt();
 	test_regex();
 	test_clock();
+	test_system_control_abi();
 	test_write();
 	test_ident();
 	test_heap();
@@ -7147,6 +7270,7 @@ int main(int argc,char**argv){
 	test_toolbox_help_operands();
 	test_toolbox_more_coreutils();
 	test_toolbox_more_system_tools();
+	test_toolbox_system_control_tools();
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_kill_stopped();
