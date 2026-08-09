@@ -19,7 +19,7 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
-#include<kernel/drm.h>
+#include<kernel/driver/display.h>
 #include<kernel/irq.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
@@ -43,6 +43,12 @@
 #define DSI_TX_FLAG      BIT(9)
 #define DSI_MAX_PAYLOAD  1020U
 
+typedef struct sun6i_dsi_variant{
+	bool has_module_clock;
+	bool set_module_clock;
+	const char*name;
+}sun6i_dsi_variant;
+
 typedef struct sun6i_dsi{
 	device*dev;
 	uint8_t*base;
@@ -55,7 +61,8 @@ typedef struct sun6i_dsi{
 	bool active;
 	unsigned lanes;
 	uint32_t format,mode_flags;
-	drm_mipi_dsi_host host;
+	display_mipi_dsi_host host;
+	const sun6i_dsi_variant*variant;
 }sun6i_dsi;
 
 static inline uint32_t dsi_read(sun6i_dsi*d,unsigned reg){
@@ -66,7 +73,7 @@ static inline void dsi_write(sun6i_dsi*d,unsigned reg,uint32_t value){
 	mmio_write32(d->base+reg,value);
 }
 
-static int sun6i_dsi_attach(drm_mipi_dsi_host*host,unsigned lanes,
+static int sun6i_dsi_attach(display_mipi_dsi_host*host,unsigned lanes,
 	uint32_t format,uint32_t mode_flags
 ){
 	sun6i_dsi*d=host?host->private:NULL;
@@ -79,7 +86,7 @@ static int sun6i_dsi_attach(drm_mipi_dsi_host*host,unsigned lanes,
 	return 0;
 }
 
-static void sun6i_dsi_detach(drm_mipi_dsi_host*host){
+static void sun6i_dsi_detach(display_mipi_dsi_host*host){
 	sun6i_dsi*d=host?host->private:NULL;
 	if(!d)return;
 	dsi_write(d,DSI_CTL,0),d->lanes=0;
@@ -106,7 +113,7 @@ static bool sun6i_dsi_irq(unsigned irq,void*arg){
 	return true;
 }
 
-static int sun6i_dsi_transfer(drm_mipi_dsi_host*host,uint8_t channel,
+static int sun6i_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
 	uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len
 ){
 	sun6i_dsi*d=host?host->private:NULL;
@@ -162,42 +169,57 @@ static int sun6i_dsi_transfer(drm_mipi_dsi_host*host,uint8_t channel,
 	return r?r:(int)(rx_len?:tx_len);
 }
 
-static const drm_mipi_dsi_host_ops sun6i_dsi_host_ops={
+static const display_mipi_dsi_host_ops sun6i_dsi_host_ops={
 	.attach=sun6i_dsi_attach,.detach=sun6i_dsi_detach,
 	.transfer=sun6i_dsi_transfer,
 };
 
 static int sun6i_dsi_probe(device*dev){
+	const sun6i_dsi_variant*variant;
 	sun6i_dsi*d;
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(d=dev->data)||!dev->res||dev->res->length<0x700))
+	if(unlikely(!dev||!(d=dev->data)||!dev->of.match||
+	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x700))
 		RET(ENODEV);
-	d->dev=dev,d->base=(uint8_t*)(uintptr_t)dev->res->base;
-	d->bus=clk_get(dev,"bus"),d->mod=clk_get(dev,"mod");
-	if(!d->bus||!d->mod)RET(errno?:EPROBE_DEFER);
+	d->dev=dev,d->base=(uint8_t*)(uintptr_t)dev->res->base,d->variant=variant;
+	d->bus=clk_get(dev,"bus");
+	if(variant->has_module_clock)d->mod=clk_get(dev,"mod");
+	if(!d->bus||(variant->has_module_clock&&!d->mod))RET(errno?:EPROBE_DEFER);
 	d->reset=reset_control_get_optional(dev,NULL);
 	if(!d->reset&&errno)RET(errno);
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
 	if(d->reset)CHKRET(reset_control_deassert(d->reset));
 	CHKRET(clk_prepare_enable(d->bus));
-	CHKRET(clk_prepare_enable(d->mod));
+	if(d->mod){
+		if(variant->set_module_clock)(void)clk_set_rate(d->mod,297000000);
+		CHKRET(clk_prepare_enable(d->mod));
+	}
 	spinlock_init(&d->lock),completion_init(&d->complete,"sun6i-dsi");
 	if((r=irq_register(irq,sun6i_dsi_irq,d,"sun6i-dsi"))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	d->irq=irq,irq_enable(irq);
-	d->host=(drm_mipi_dsi_host){
+	d->host=(display_mipi_dsi_host){
 		.dev=dev,.ops=&sun6i_dsi_host_ops,.private=d,
 	};
-	CHKRET(drm_mipi_dsi_host_register(&d->host));
-	dev_info(dev,"sun6i MIPI-DSI host on IRQ %u",irq);
+	CHKRET(display_mipi_dsi_host_register(&d->host));
+	dev_info(dev,"%s MIPI-DSI host on IRQ %u",variant->name,irq);
 	return 0;
 }
 
+static const sun6i_dsi_variant sun6i_a31_dsi={
+	.has_module_clock=true,.set_module_clock=true,.name="A31",
+};
+static const sun6i_dsi_variant sun50i_a64_dsi={.name="A64"};
+static const sun6i_dsi_variant sun50i_a100_dsi={
+	.has_module_clock=true,.name="A100",
+};
+
 static const of_match sun6i_dsi_of_match[]={
-	{"allwinner,sun6i-a31-mipi-dsi",NULL},
-	{"allwinner,sun50i-a64-mipi-dsi",NULL},
+	{"allwinner,sun6i-a31-mipi-dsi",&sun6i_a31_dsi},
+	{"allwinner,sun50i-a64-mipi-dsi",&sun50i_a64_dsi},
+	{"allwinner,sun50i-a100-mipi-dsi",&sun50i_a100_dsi},
 	{NULL,NULL},
 };
 

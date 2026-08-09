@@ -18,7 +18,7 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
-#include<kernel/drm.h>
+#include<kernel/driver/display.h>
 #include<kernel/irq.h>
 #include<kernel/driver/clock.h>
 #include<kernel/reset.h>
@@ -33,6 +33,8 @@
 #define TCON1_BASIC3    0x0a0
 #define TCON1_BASIC4    0x0a4
 #define TCON1_BASIC5    0x0a8
+#define TCON0_IO_POL    0x088
+#define TCON0_IO_TRI    0x08c
 #define TCON1_IO_POL    0x0f0
 #define TCON1_IO_TRI    0x0f4
 #define TCON_GCTL_ENABLE BIT(31)
@@ -44,15 +46,23 @@
 #define TCON_VBLANK_PENDING BIT(14)
 #define TCON_SIZE(w,h) ((((uint32_t)(w)-1U)<<16)|((uint32_t)(h)-1U))
 
+typedef struct sun4i_tcon_variant{
+	bool has_channel_1;
+	bool polarity_in_channel_0;
+	bool supported;
+	const char*name;
+}sun4i_tcon_variant;
+
 struct sun4i_tcon{
 	device*dev;
 	uint8_t*base;
 	clk*bus,*channel;
 	reset_control*reset;
 	unsigned irq;
-	drm_crtc crtc;
-	drm_mode mode;
-	sun4i_drm*master;
+	display_crtc crtc;
+	display_timing mode;
+	sun4i_display*master;
+	const sun4i_tcon_variant*variant;
 	bool channel_on;
 };
 
@@ -67,16 +77,16 @@ static inline void tcon_write(sun4i_tcon*t,unsigned reg,uint32_t value){
 }
 
 sun4i_tcon*sun4i_tcon_get(void){return active_tcon;}
-drm_crtc*sun4i_tcon_crtc(sun4i_tcon*tcon){return tcon?&tcon->crtc:NULL;}
+display_crtc*sun4i_tcon_crtc(sun4i_tcon*tcon){return tcon?&tcon->crtc:NULL;}
 
-static int tcon_mode_valid(drm_crtc*crtc,const drm_mode*mode){
+static int tcon_mode_valid(display_crtc*crtc,const display_timing*mode){
 	(void)crtc;
 	if(unlikely(!mode||mode->clock_khz<25000||mode->clock_khz>165000||
 	   mode->hdisplay>4096||mode->vdisplay>4096))RET(ERANGE);
 	return 0;
 }
 
-static int tcon_atomic_enable(drm_crtc*crtc,const drm_mode*mode){
+static int tcon_atomic_enable(display_crtc*crtc,const display_timing*mode){
 	sun4i_tcon*t=crtc?crtc->private:NULL;
 	uint32_t bp,pol=BIT(26),ctl;
 	unsigned hsync,vsync,vtotal,delay;
@@ -92,7 +102,7 @@ static int tcon_atomic_enable(drm_crtc*crtc,const drm_mode*mode){
 	delay=mode->vtotal>mode->vdisplay?
 		MIN(mode->vtotal-mode->vdisplay,31U):0;
 	ctl=TCON1_ENABLE|TCON1_CLK_DELAY(delay);
-	if(mode->flags&DRM_MODE_INTERLACE)ctl|=TCON1_INTERLACE;
+	if(mode->flags&DISPLAY_TIMING_INTERLACE)ctl|=TCON1_INTERLACE;
 	tcon_write(t,TCON1_CTL,ctl);
 	tcon_write(t,TCON1_BASIC0,TCON_SIZE(mode->hdisplay,mode->vdisplay));
 	tcon_write(t,TCON1_BASIC1,TCON_SIZE(mode->hdisplay,mode->vdisplay));
@@ -100,22 +110,22 @@ static int tcon_atomic_enable(drm_crtc*crtc,const drm_mode*mode){
 	bp=mode->htotal-mode->hsync_start;
 	tcon_write(t,TCON1_BASIC3,((mode->htotal-1U)<<16)|(bp-1U));
 	bp=mode->vtotal-mode->vsync_start;
-	vtotal=(mode->flags&DRM_MODE_INTERLACE)?mode->vtotal:mode->vtotal*2U;
+	vtotal=(mode->flags&DISPLAY_TIMING_INTERLACE)?mode->vtotal:mode->vtotal*2U;
 	tcon_write(t,TCON1_BASIC4,(vtotal<<16)|(bp-1U));
 	hsync=mode->hsync_end-mode->hsync_start;
 	vsync=mode->vsync_end-mode->vsync_start;
 	tcon_write(t,TCON1_BASIC5,((hsync-1U)<<16)|(vsync-1U));
-	if(mode->flags&DRM_MODE_PHSYNC)pol|=BIT(25);
-	if(mode->flags&DRM_MODE_PVSYNC)pol|=BIT(24);
-	tcon_write(t,TCON1_IO_POL,pol);
-	tcon_write(t,TCON1_IO_TRI,0);
+	if(mode->flags&DISPLAY_TIMING_PHSYNC)pol|=BIT(25);
+	if(mode->flags&DISPLAY_TIMING_PVSYNC)pol|=BIT(24);
+	tcon_write(t,t->variant->polarity_in_channel_0?TCON0_IO_POL:TCON1_IO_POL,pol);
+	tcon_write(t,t->variant->polarity_in_channel_0?TCON0_IO_TRI:TCON1_IO_TRI,0);
 	tcon_write(t,TCON_GCTL,TCON_GCTL_ENABLE|TCON_GCTL_TCON1);
 	tcon_write(t,TCON_GINT0,TCON_VBLANK_ENABLE);
 	t->mode=*mode;
 	return 0;
 }
 
-static void tcon_atomic_disable(drm_crtc*crtc){
+static void tcon_atomic_disable(display_crtc*crtc){
 	sun4i_tcon*t=crtc?crtc->private:NULL;
 	if(!t)return;
 	tcon_write(t,TCON_GINT0,0);
@@ -124,12 +134,12 @@ static void tcon_atomic_disable(drm_crtc*crtc){
 	if(t->channel_on)clk_disable_unprepare(t->channel),t->channel_on=false;
 }
 
-static int tcon_atomic_flush(drm_crtc*crtc){
+static int tcon_atomic_flush(display_crtc*crtc){
 	sun4i_tcon*t=crtc?crtc->private:NULL;
 	return t&&t->master?sun8i_mixer_flush(t->master->mixer,&t->mode):ENODEV;
 }
 
-static const drm_crtc_ops tcon_crtc_ops={
+static const display_crtc_ops tcon_crtc_ops={
 	.mode_valid=tcon_mode_valid,.atomic_enable=tcon_atomic_enable,
 	.atomic_disable=tcon_atomic_disable,.atomic_flush=tcon_atomic_flush,
 };
@@ -142,22 +152,26 @@ static bool tcon_irq(unsigned irq,void*arg){
 	value=tcon_read(t,TCON_GINT0);
 	if(!(value&TCON_VBLANK_PENDING))return false;
 	tcon_write(t,TCON_GINT0,value&~TCON_VBLANK_PENDING);
-	drm_crtc_handle_vblank(&t->crtc);
+	display_crtc_handle_vblank(&t->crtc);
 	return true;
 }
 
 static int sun4i_tcon_probe(device*dev){
+	const sun4i_tcon_variant*variant;
 	sun4i_tcon*t;
-	sun4i_drm*master;
+	sun4i_display*master;
 	sun8i_mixer*mixer;
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(t=dev->data)||!dev->res||dev->res->length<0x1000))
+	if(unlikely(!dev||!(t=dev->data)||!dev->of.match||
+	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x1000))
 		RET(ENODEV);
-	if(!(master=sun4i_drm_get())||!(mixer=sun8i_mixer_get()))RET(EPROBE_DEFER);
+	if(!variant->supported||!variant->has_channel_1)RET(ENOTSUP);
+	if(!(master=sun4i_display_get())||!(mixer=sun8i_mixer_get()))RET(EPROBE_DEFER);
 	if(active_tcon&&active_tcon!=t)RET(EBUSY);
-	t->dev=dev,t->base=(uint8_t*)(uintptr_t)dev->res->base,t->master=master;
+	t->dev=dev,t->base=(uint8_t*)(uintptr_t)dev->res->base;
+	t->master=master,t->variant=variant;
 	t->bus=clk_get(dev,"ahb"),t->channel=clk_get(dev,"tcon-ch1");
 	if(!t->bus||!t->channel)RET(errno?:EPROBE_DEFER);
 	t->reset=reset_control_get(dev,"lcd");
@@ -166,21 +180,57 @@ static int sun4i_tcon_probe(device*dev){
 	CHKRET(reset_control_deassert(t->reset));
 	CHKRET(clk_prepare_enable(t->bus));
 	tcon_write(t,TCON_GCTL,0),tcon_write(t,TCON_GINT0,0);
-	t->crtc=(drm_crtc){.dev=dev,.name="sun4i-tcon-tv",
+	t->crtc=(display_crtc){.dev=dev,.name="sun4i-tcon-tv",
 		.ops=&tcon_crtc_ops,.channel=1,.private=t};
-	CHKRET(drm_crtc_register(&master->drm,&t->crtc));
+	CHKRET(display_crtc_register(&master->pipeline,&t->crtc));
 	CHKRET(sun8i_mixer_bind_crtc(mixer,&t->crtc));
 	if((r=irq_register(irq,tcon_irq,t,"sun4i-tcon-vblank"))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	t->irq=irq,irq_enable(irq);
 	master->tcon=t,active_tcon=t;
-	dev_info(dev,"TCON-TV CRTC on IRQ %u",irq);
+	dev_info(dev,"%s CRTC on IRQ %u",variant->name,irq);
 	return 0;
 }
 
+static const sun4i_tcon_variant tcon_both={
+	.has_channel_1=true,.supported=true,.name="TCON channel 1",
+};
+static const sun4i_tcon_variant tcon_lcd={
+	.has_channel_1=false,.supported=false,.name="TCON LCD",
+};
+static const sun4i_tcon_variant tcon_tv={
+	.has_channel_1=true,.supported=true,.name="TCON TV",
+};
+static const sun4i_tcon_variant tcon_r40_tv={
+	.has_channel_1=true,.polarity_in_channel_0=true,
+	.supported=true,.name="R40 TCON TV",
+};
+static const sun4i_tcon_variant tcon_a80_tv={
+	.has_channel_1=true,.supported=false,.name="A80 TCON TV",
+};
+
 static const of_match sun4i_tcon_of_match[]={
-	{"allwinner,sun8i-h3-tcon-tv",NULL},
-	{"allwinner,sun8i-a83t-tcon-tv",NULL},
+	{"allwinner,sun4i-a10-tcon",&tcon_both},
+	{"allwinner,sun5i-a13-tcon",&tcon_both},
+	{"allwinner,sun6i-a31-tcon",&tcon_both},
+	{"allwinner,sun6i-a31s-tcon",&tcon_both},
+	{"allwinner,sun7i-a20-tcon",&tcon_both},
+	{"allwinner,sun7i-a20-tcon0",&tcon_both},
+	{"allwinner,sun7i-a20-tcon1",&tcon_both},
+	{"allwinner,sun8i-a23-tcon",&tcon_lcd},
+	{"allwinner,sun8i-a33-tcon",&tcon_lcd},
+	{"allwinner,sun8i-a83t-tcon-lcd",&tcon_lcd},
+	{"allwinner,sun8i-a83t-tcon-tv",&tcon_tv},
+	{"allwinner,sun8i-h3-tcon-tv",&tcon_tv},
+	{"allwinner,sun8i-r40-tcon-tv",&tcon_r40_tv},
+	{"allwinner,sun8i-v3s-tcon",&tcon_lcd},
+	{"allwinner,sun9i-a80-tcon-lcd",&tcon_lcd},
+	{"allwinner,sun9i-a80-tcon-tv",&tcon_a80_tv},
+	{"allwinner,sun20i-d1-tcon-lcd",&tcon_lcd},
+	{"allwinner,sun20i-d1-tcon-tv",&tcon_r40_tv},
+	{"allwinner,sun50i-a64-tcon-lcd",&tcon_lcd},
+	{"allwinner,sun50i-a64-tcon-tv",&tcon_tv},
+	{"allwinner,sun50i-h6-tcon-tv",&tcon_r40_tv},
 	{NULL,NULL},
 };
 
