@@ -12,6 +12,8 @@ extern "C"{
 typedef struct phy phy;
 typedef struct phy_ops phy_ops;
 typedef struct phy_provider phy_provider;
+typedef struct phy_configure_opts_hdmi phy_configure_opts_hdmi;
+typedef struct phy_hdmi_controller_ops phy_hdmi_controller_ops;
 
 typedef enum phy_mode{
 	PHY_MODE_INVALID,
@@ -19,6 +21,24 @@ typedef enum phy_mode{
 	PHY_MODE_MIPI_DPHY,
 	PHY_MODE_DP,
 }phy_mode;
+
+#if defined(HAVE_bool)&&defined(HAVE_uint8_t)&&defined(HAVE_uint16_t)&&\
+	defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)
+struct phy_hdmi_controller_ops{
+	int(*i2c_set_addr)(void*controller,uint8_t address);
+	int(*i2c_write)(void*controller,uint16_t data,uint8_t address);
+	void(*gen2_pddq)(void*controller,bool enable);
+	void(*gen2_txpwron)(void*controller,bool enable);
+	void(*gen2_reset)(void*controller);
+};
+
+struct phy_configure_opts_hdmi{
+	uint64_t pixel_clock;
+	uint32_t flags;
+	void*controller;
+	const phy_hdmi_controller_ops*controller_ops;
+};
+#endif
 
 #if defined(HAVE_device)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&defined(HAVE_bool)
 struct phy_ops{
