@@ -18,6 +18,7 @@ typedef enum task_scope task_scope;
 typedef enum task_state task_state;
 typedef struct task task;
 typedef struct wait_queue wait_queue;
+typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
 struct file;
 
@@ -51,7 +52,7 @@ enum task_state{
 	TASK_DEAD,         // reaped, about to be released
 };
 
-/* A task.node is owned by exactly one scheduler or wait queue at a time. */
+/* task.node belongs only to the scheduler; waits use wait_queue_entry. */
 enum task_queue_kind{
 	TASK_QUEUE_NONE,
 	TASK_QUEUE_READY,
@@ -88,9 +89,28 @@ struct task_info_snapshot{
 struct wait_queue{
 	list_queue waiters;
 	const char*name;
+	uint64_t generation;
 };
 #define HAVE_wait_queue
-#define wait_queue_initiator(_name) (wait_queue){.waiters=list_queue_initiator,.name=(_name)}
+#define wait_queue_initiator(_name) \
+	(wait_queue){.waiters=list_queue_initiator,.name=(_name),.generation=0}
+
+/*
+ * A waiter is separate from task.node because one sleeping task may need to
+ * subscribe to several independent event sources. sched_lock protects both
+ * links and guarantees that waking one entry detaches all of the task's
+ * other entries before the task becomes runnable.
+ */
+struct wait_queue_entry{
+	list queue_node;
+	list task_node;
+	wait_queue*queue;
+	task*owner;
+	bool exclusive;
+};
+#define HAVE_wait_queue_entry
+#define wait_queue_entry_initiator \
+	(wait_queue_entry){{NULL,NULL},{NULL,NULL},NULL,NULL,false}
 #endif
 
 #if \
@@ -149,8 +169,11 @@ struct task{
 	uint64_t switches;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
-	// wait queue this task is blocked on, NULL when not on one
+	// first wait queue this task is blocked on, retained for diagnostics
 	wait_queue*waiting;
+	// all active wait subscriptions, including the embedded legacy entry
+	list_queue wait_entries;
+	wait_queue_entry wait_entry;
 	// user address space, NULL for a kernel only task
 	struct mm_struct*mm;
 	/*
@@ -371,6 +394,22 @@ extern noreturn void sched_idle_loop(void);
 #if defined(HAVE_wait_queue)
 // kernel/task/wait.c: block the current task on a wait queue
 extern int wait_queue_wait(wait_queue*wq);
+/*
+ * Register the current task on several queues without sleeping yet. This
+ * lets a caller register, re-check all readiness conditions, then either
+ * cancel or sleep without a lost-wakeup window. Entries must remain alive
+ * until wait_queue_cancel_prepared() or wait_queue_sleep_prepared() returns.
+ */
+extern int wait_queue_prepare_many(
+	wait_queue_entry*entries,wait_queue*const*queues,size_t count,
+	uint64_t timeout_ms,bool timed
+);
+extern int wait_queue_prepare_many_exclusive(
+	wait_queue_entry*entries,wait_queue*const*queues,
+	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
+);
+extern void wait_queue_cancel_prepared(void);
+extern int wait_queue_sleep_prepared(void);
 #if defined(HAVE_spinlock)
 /*
  * Sleep on wq while holding a lock of the caller's own, releasing it for the
@@ -394,6 +433,13 @@ extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);
 
 // kernel/task/wait.c: wake the first task blocked on a wait queue
 extern int wait_queue_wake_one(wait_queue*wq);
+
+/*
+ * Wake every non-exclusive waiter and one exclusive waiter. Device event
+ * sources use this operation so EPOLLEXCLUSIVE avoids a thundering herd
+ * without changing the behavior of ordinary poll waiters.
+ */
+extern int wait_queue_wake(wait_queue*wq);
 
 // kernel/task/wait.c: wake every task blocked on a wait queue
 extern int wait_queue_wake_all(wait_queue*wq);

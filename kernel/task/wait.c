@@ -6,8 +6,9 @@
  *
  * Wait queues
  *
- * A wait queue holds tasks blocked on a condition, linked through the same
- * task.node used by the run queue (a task is on exactly one of them).
+ * A wait queue holds wait_queue_entry objects. A task has one embedded entry
+ * for the traditional single-queue API and may provide additional entries
+ * when it has to wait on several independent event sources at once.
  *
  * Wake ups can always be spurious, so a waiter must re-check its condition
  * in a loop:
@@ -23,55 +24,109 @@
 #include"task.h"
 #include<platform.h>
 
-void wait_queue_add_locked(wait_queue*wq,task*t){
-	if(unlikely(!wq||!t))return;
-	if(unlikely(t->is_idle))return;
+void wait_queue_remove_task_locked(task*t){
+	list*node;
+	if(unlikely(!t))return;
+	while((node=list_queue_pop(&t->wait_entries))){
+		wait_queue_entry*entry=container_of(node,wait_queue_entry,task_node);
+		if(entry->queue)
+			list_queue_remove(&entry->queue->waiters,&entry->queue_node);
+		entry->queue=NULL;
+		entry->owner=NULL;
+	}
+	t->waiting=NULL;
+	if(t->queue_kind==TASK_QUEUE_WAIT)t->queue_kind=TASK_QUEUE_NONE;
+}
+
+static void wait_queue_add_entry_mode_locked(
+	wait_queue*wq,wait_queue_entry*entry,task*t,bool exclusive
+){
+	wait_queue_add_entry_locked(wq,entry,t);
+	if(entry->owner==t)entry->exclusive=exclusive;
+}
+
+void wait_queue_add_entry_locked(
+	wait_queue*wq,wait_queue_entry*entry,task*t
+){
+	if(unlikely(!wq||!entry||!t||t->is_idle))return;
+	if(unlikely(entry->queue||entry->owner))return;
 	/* A wake can race the caller between marking sleep and switching away. */
 	if(t->queue_kind==TASK_QUEUE_READY)sched_dequeue_locked(t);
-	else if(t->queue_kind==TASK_QUEUE_WAIT){
-		if(t->waiting==wq)return;
-		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
-		t->waiting=NULL;
-		t->queue_kind=TASK_QUEUE_NONE;
-	}
 	PANIC_IF(
 		t->node.prev||t->node.next,
-		"task %"FMT_64" (%s) has a stale wait link",
+		"task %"FMT_64" (%s) has a stale scheduler link while waiting",
 		t->pid,t->name?:"(unnamed)"
 	);
+	entry->queue=wq;
+	entry->owner=t;
+	list_queue_push(&wq->waiters,&entry->queue_node);
+	list_queue_push(&t->wait_entries,&entry->task_node);
+	if(!t->waiting)t->waiting=wq;
 	t->state=TASK_SLEEP;
-	t->waiting=wq;
-	// at the tail, so waiters are woken in the order they blocked
-	list_queue_push(&wq->waiters,&t->node);
 	t->queue_kind=TASK_QUEUE_WAIT;
 }
 
-static int wake_locked(wait_queue*wq,bool all){
-	list*l;
+void wait_queue_add_locked(wait_queue*wq,task*t){
+	if(unlikely(!wq||!t))return;
+	if(t->wait_entry.queue==wq&&t->wait_entry.owner==t)return;
+	wait_queue_remove_task_locked(t);
+	wait_queue_add_entry_locked(wq,&t->wait_entry,t);
+}
+
+typedef enum wait_wake_mode{
+	WAIT_WAKE_ONE,
+	WAIT_WAKE_EVENT,
+	WAIT_WAKE_ALL,
+}wait_wake_mode;
+
+static int wake_locked(wait_queue*wq,wait_wake_mode mode){
+	list*node,*next;
+	bool exclusive_woken=false;
 	int woken=0;
 	if(unlikely(!wq))return 0;
+	__atomic_add_fetch(&wq->generation,1,__ATOMIC_RELEASE);
 	// from the head, which is the waiter that has been there longest
-	while((l=list_queue_pop(&wq->waiters))){
-		container_val(t,l,task,node);
-		t->waiting=NULL;
-		t->queue_kind=TASK_QUEUE_NONE;
+	for(node=wq->waiters.head;node;node=next){
+		wait_queue_entry*entry=container_of(
+			node,wait_queue_entry,queue_node
+		);
+		task*t=entry->owner;
+		next=node->next;
+		if(unlikely(!t)){
+			list_queue_remove(&wq->waiters,node);
+			entry->queue=NULL;
+			continue;
+		}
+		if(mode==WAIT_WAKE_EVENT&&entry->exclusive&&exclusive_woken)continue;
+		wait_queue_remove_task_locked(t);
 		// sched_enqueue_locked re-links task.node into the run queue
 		sched_enqueue_locked(t);
 		woken++;
-		if(!all)break;
+		if(entry->exclusive)exclusive_woken=true;
+		if(mode==WAIT_WAKE_ONE)break;
 	}
 	return woken;
 }
 
 int wait_queue_wake_all_locked(wait_queue*wq){
-	return wake_locked(wq,true);
+	return wake_locked(wq,WAIT_WAKE_ALL);
 }
 
 int wait_queue_wake_one(wait_queue*wq){
 	int woken;
 	if(unlikely(!wq))RET(EINVAL);
 	sched_lock_acquire();
-	woken=wake_locked(wq,false);
+	woken=wake_locked(wq,WAIT_WAKE_ONE);
+	sched_lock_release();
+	if(woken>0)sched_notify();
+	return woken;
+}
+
+int wait_queue_wake(wait_queue*wq){
+	int woken;
+	if(unlikely(!wq))RET(EINVAL);
+	sched_lock_acquire();
+	woken=wake_locked(wq,WAIT_WAKE_EVENT);
 	sched_lock_release();
 	if(woken>0)sched_notify();
 	return woken;
@@ -85,6 +140,84 @@ int wait_queue_wake_all(wait_queue*wq){
 	sched_lock_release();
 	if(woken>0)sched_notify();
 	return woken;
+}
+
+int wait_queue_prepare_many_exclusive(
+	wait_queue_entry*entries,wait_queue*const*queues,
+	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
+){
+	task*t;
+	size_t i,j;
+	if(unlikely(count&&(!entries||!queues)))RET(EINVAL);
+	if(unlikely(timed&&timeout_ms==0))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	for(i=0;i<count;i++){
+		if(unlikely(!queues[i]))RET(EINVAL);
+		for(j=0;j<i;j++)if(queues[j]==queues[i])RET(EEXIST);
+		entries[i]=wait_queue_entry_initiator;
+	}
+	sched_lock_acquire();
+	if(signal_pending(t)){
+		sched_lock_release();
+		return EINTR;
+	}
+	if(unlikely(t->queue_kind!=TASK_QUEUE_NONE||
+		!list_queue_empty(&t->wait_entries))){
+		sched_lock_release();
+		RET(EBUSY);
+	}
+	for(i=0;i<count;i++)wait_queue_add_entry_mode_locked(
+		queues[i],&entries[i],t,exclusive&&exclusive[i]
+	);
+	if(!count)t->state=TASK_SLEEP;
+	if(timed){
+		t->wake_at=timer_read_milliseconds()+timeout_ms;
+		if(unlikely(t->wake_at==0))t->wake_at=1;
+		sched_timed_add_locked(t);
+	}
+	sched_lock_release();
+	return 0;
+}
+
+int wait_queue_prepare_many(
+	wait_queue_entry*entries,wait_queue*const*queues,size_t count,
+	uint64_t timeout_ms,bool timed
+){
+	return wait_queue_prepare_many_exclusive(
+		entries,queues,NULL,count,timeout_ms,timed
+	);
+}
+
+void wait_queue_cancel_prepared(void){
+	task*t=task_current();
+	if(unlikely(!t||t->is_idle))return;
+	sched_lock_acquire();
+	if(t->queue_kind==TASK_QUEUE_READY)sched_dequeue_locked(t);
+	wait_queue_remove_task_locked(t);
+	/* Passing a zero deadline removes an existing timed-queue entry. */
+	t->wake_at=0;
+	sched_timed_add_locked(t);
+	t->state=TASK_RUNNING;
+	sched_lock_release();
+}
+
+int wait_queue_sleep_prepared(void){
+	task*t=task_current();
+	int ret;
+	if(unlikely(!t||t->is_idle))RET(EPERM);
+	schedule();
+	ret=signal_pending(t)?EINTR:0;
+	/* Every wake path must have detached all subscriptions and deadlines. */
+	sched_lock_acquire();
+	PANIC_IF(
+		!list_queue_empty(&t->wait_entries)||t->timed_queued,
+		"task %"FMT_64" (%s) returned with stale wait subscriptions",
+		t->pid,t->name?:"(unnamed)"
+	);
+	sched_lock_release();
+	return ret;
 }
 
 int wait_queue_wait(wait_queue*wq){

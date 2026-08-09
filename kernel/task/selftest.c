@@ -24,6 +24,9 @@
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
 static wait_queue timed_test_wq=wait_queue_initiator("schedtest-timed");
+static wait_queue multi_wait_a=wait_queue_initiator("schedtest-multi-a");
+static wait_queue multi_wait_b=wait_queue_initiator("schedtest-multi-b");
+static wait_queue multi_wait_c=wait_queue_initiator("schedtest-multi-c");
 static spinlock waiter_lock=spinlock_initiator;
 static bool test_flag=false;
 static unsigned waiters_ready=0,waiters_woken=0,waiters_done=0;
@@ -90,6 +93,48 @@ static int worker_sleep(void*arg){
 static int worker_timed_wait(void*arg){
 	uint64_t timeout=(uint64_t)(uintptr_t)arg;
 	return wait_queue_wait_timeout(&timed_test_wq,timeout);
+}
+
+typedef struct multi_wait_args{
+	wait_queue*queues[2];
+	bool exclusive[2];
+	uint64_t timeout_ms;
+	bool timed;
+	volatile unsigned*ready;
+	volatile unsigned*done;
+}multi_wait_args;
+
+static int worker_multi_wait(void*arg){
+	multi_wait_args*args=arg;
+	wait_queue_entry entries[2];
+	int r=wait_queue_prepare_many_exclusive(
+		entries,args->queues,args->exclusive,ARRAYLEN(entries),
+		args->timeout_ms,args->timed
+	);
+	if(r)return r;
+	__atomic_add_fetch(args->ready,1,__ATOMIC_RELEASE);
+	r=wait_queue_sleep_prepared();
+	__atomic_add_fetch(args->done,1,__ATOMIC_RELEASE);
+	return r;
+}
+
+static bool wait_for_atomic(
+	volatile unsigned*value,unsigned wanted,uint64_t timeout_ms
+){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	while(__atomic_load_n(value,__ATOMIC_ACQUIRE)<wanted){
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+	return true;
+}
+
+static bool wait_queue_is_empty(wait_queue*wq){
+	bool empty;
+	sched_lock_acquire();
+	empty=list_queue_empty(&wq->waiters);
+	sched_lock_release();
+	return empty;
 }
 
 static bool wait_for_timed_waiter(task*t,uint64_t timeout_ms){
@@ -376,6 +421,111 @@ void sched_self_test(void){
 		check(task_join(t,&code)==0&&code==0,"join the early-woken timed waiter");
 		task_msleep(100);
 		check(task_current()!=NULL,"the cancelled deadline left no stale task");
+	}
+
+	/*
+	 * A poll/epoll waiter subscribes to every device queue in one operation.
+	 * An event on any one of them must detach the task from all of the others
+	 * before publishing it on the run queue.
+	 */
+	{
+		volatile unsigned ready=0,done=0;
+		multi_wait_args args={
+			.queues={&multi_wait_a,&multi_wait_b},
+			.ready=&ready,.done=&done,
+		};
+		t=task_create_kernel_ex("multi-wait",worker_multi_wait,&args,16,false);
+		check(t!=NULL,"create a multi-queue waiter");
+		if(t){
+			check(task_start(t)==0,"start the multi-queue waiter");
+			check(wait_for_atomic(&ready,1,100),
+				"the task subscribed to every wait queue");
+			check(wait_queue_wake_one(&multi_wait_b)==1,
+				"an event on the second queue wakes the task");
+			check(task_join(t,&code)==0&&code==0,
+				"the multi-queue waiter returned");
+			check(done==1&&wait_queue_is_empty(&multi_wait_a)&&
+				wait_queue_is_empty(&multi_wait_b),
+				"waking one source detached every subscription");
+		}
+	}
+
+	/* A timeout uses the same all-subscription teardown path. */
+	{
+		volatile unsigned ready=0,done=0;
+		multi_wait_args args={
+			.queues={&multi_wait_a,&multi_wait_b},
+			.timeout_ms=40,.timed=true,.ready=&ready,.done=&done,
+		};
+		t=task_create_kernel_ex(
+			"multi-timeout",worker_multi_wait,&args,16,false
+		);
+		check(t!=NULL,"create a timed multi-queue waiter");
+		if(t){
+			check(task_start(t)==0,"start the timed multi-queue waiter");
+			check(wait_for_atomic(&ready,1,100),
+				"the timed task subscribed to every queue");
+			check(task_join(t,&code)==0&&code==0&&done==1,
+				"the multi-queue timeout expired");
+			check(wait_queue_is_empty(&multi_wait_a)&&
+				wait_queue_is_empty(&multi_wait_b),
+				"the timeout detached every subscription");
+		}
+	}
+
+	/* Event wakeups select one exclusive epoll waiter; wake_all remains exact. */
+	{
+		volatile unsigned ready=0,done=0;
+		multi_wait_args a={
+			.queues={&multi_wait_a,&multi_wait_b},
+			.exclusive={true,false},.ready=&ready,.done=&done,
+		};
+		multi_wait_args b={
+			.queues={&multi_wait_a,&multi_wait_c},
+			.exclusive={true,false},.ready=&ready,.done=&done,
+		};
+		task*ta=task_create_kernel_ex(
+			"multi-exclusive-a",worker_multi_wait,&a,16,false
+		);
+		task*tb=task_create_kernel_ex(
+			"multi-exclusive-b",worker_multi_wait,&b,16,false
+		);
+		check(ta&&tb,"create exclusive multi-queue waiters");
+		if(ta&&tb){
+			bool started_a=task_start(ta)==0;
+			bool started_b=task_start(tb)==0;
+			check(started_a&&started_b,
+				"start exclusive multi-queue waiters");
+			if(started_a&&started_b){
+				check(wait_for_atomic(&ready,2,100),
+					"both exclusive waiters subscribed");
+				check(wait_queue_wake(&multi_wait_a)==1,
+					"an event wakes one exclusive waiter");
+				check(wait_for_atomic(&done,1,100)&&done==1,
+					"only one exclusive waiter ran");
+				check(wait_queue_wake_all(&multi_wait_a)==1,
+					"wake_all releases the remaining exclusive waiter");
+				check(task_join(ta,NULL)==0&&task_join(tb,NULL)==0,
+					"join both exclusive waiters");
+				check(wait_queue_is_empty(&multi_wait_a)&&
+					wait_queue_is_empty(&multi_wait_b)&&
+					wait_queue_is_empty(&multi_wait_c),
+					"exclusive wakeups left no stale subscriptions");
+			}else{
+				unsigned started=(started_a?1U:0U)+(started_b?1U:0U);
+				if(started)wait_for_atomic(&ready,started,100);
+				wait_queue_wake_all(&multi_wait_a);
+				wait_queue_wake_all(&multi_wait_b);
+				wait_queue_wake_all(&multi_wait_c);
+				if(started_a)task_join(ta,NULL);
+				else task_free(ta);
+				if(started_b)task_join(tb,NULL);
+				else task_free(tb);
+			}
+		}else{
+			if(ta)task_free(ta);
+			if(tb)task_free(tb);
+		}
 	}
 
 	sched_dump();

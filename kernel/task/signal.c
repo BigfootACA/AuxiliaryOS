@@ -112,11 +112,7 @@ static void signal_wake_up(task*t,bool stopped){
 	bool woken=false;
 	sched_lock_acquire();
 	if(t->state==TASK_SLEEP||(stopped&&t->state==TASK_STOPPED)){
-		if(t->waiting){
-			list_queue_remove(&t->waiting->waiters,&t->node);
-			t->waiting=NULL;
-			t->queue_kind=TASK_QUEUE_NONE;
-		}
+		wait_queue_remove_task_locked(t);
 		// clears wake_at and puts it back on the run queue
 		sched_enqueue_locked(t);
 		woken=true;

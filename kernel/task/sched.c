@@ -223,11 +223,7 @@ void sched_enqueue_locked(task*t){
 		t->state=TASK_READY;
 		return;
 	}
-	if(t->queue_kind==TASK_QUEUE_WAIT){
-		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
-		t->waiting=NULL;
-		t->queue_kind=TASK_QUEUE_NONE;
-	}
+	if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
 	PANIC_IF(
 		t->node.prev||t->node.next,
 		"task %"FMT_64" (%s) has a stale queue link",
@@ -278,8 +274,9 @@ void sched_dequeue_locked(task*t){
 
 void sched_timed_add_locked(task*t){
 	list*at;
-	if(unlikely(!t||!t->wake_at))return;
+	if(unlikely(!t))return;
 	sched_timed_remove_locked(t);
+	if(unlikely(!t->wake_at))return;
 	for(at=sched_timed.head;at;at=at->next){
 		task*queued=container_of(at,task,timer_node);
 		if(t->wake_at<queued->wake_at)break;
@@ -682,11 +679,7 @@ int task_wake(task*t){
 	switch(t->state){
 		case TASK_SLEEP:
 		case TASK_UNINTERRUPT:
-			if(t->waiting){
-				list_queue_remove(&t->waiting->waiters,&t->node);
-				t->waiting=NULL;
-				t->queue_kind=TASK_QUEUE_NONE;
-			}
+			wait_queue_remove_task_locked(t);
 			sched_enqueue_locked(t);
 			woken=true;
 			break;
@@ -847,11 +840,7 @@ static noreturn void task_exit_common(int code,int sig){
 	if(t->queue_kind==TASK_QUEUE_READY){
 		sched_unlink_ready_locked(t);
 		t->waiting=NULL;
-	}else if(t->queue_kind==TASK_QUEUE_WAIT){
-		if(t->waiting)list_queue_remove(&t->waiting->waiters,&t->node);
-		t->waiting=NULL;
-		t->queue_kind=TASK_QUEUE_NONE;
-	}
+	}else if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
 	mm=t->mm;
@@ -1022,11 +1011,7 @@ static void sched_wake_expired(void){
 			t->wake_at=0;
 			continue;
 		}
-		if(t->waiting){
-			list_queue_remove(&t->waiting->waiters,&t->node);
-			t->waiting=NULL;
-			t->queue_kind=TASK_QUEUE_NONE;
-		}
+		wait_queue_remove_task_locked(t);
 		sched_enqueue_locked(t);
 		woken=true;
 	}

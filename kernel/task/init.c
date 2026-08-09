@@ -79,6 +79,8 @@ static task*task_alloc(void){
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->exited=wait_queue_initiator("task-exit");
+	t->wait_entries=list_queue_initiator;
+	t->wait_entry=wait_queue_entry_initiator;
 	spinlock_init(&t->perf_lock);
 	return t;
 }
@@ -197,7 +199,8 @@ void task_free(task*t){
 	);
 	PANIC_IF(
 		t->queue_kind!=TASK_QUEUE_NONE||
-		t->node.prev!=NULL||t->node.next!=NULL,
+		t->node.prev!=NULL||t->node.next!=NULL||
+		!list_queue_empty(&t->wait_entries),
 		"releasing task %"FMT_64" (%s) while it is still on a queue",
 		t->pid,t->name?:"(unnamed)"
 	);

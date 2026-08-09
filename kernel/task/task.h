@@ -64,6 +64,12 @@ extern void sched_dequeue_locked(task*t);
  */
 extern void wait_queue_add_locked(wait_queue*wq,task*t);
 
+/* Multi-queue wait primitives; sched_lock must be held. */
+extern void wait_queue_add_entry_locked(
+	wait_queue*wq,wait_queue_entry*entry,task*t
+);
+extern void wait_queue_remove_task_locked(task*t);
+
 // Wake every waiter while sched_lock is already held.
 extern int wait_queue_wake_all_locked(wait_queue*wq);
 
