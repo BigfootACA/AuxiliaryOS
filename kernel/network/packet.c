@@ -31,6 +31,7 @@
 #include<kernel/socket.h>
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
+#include<kernel/poll.h>
 #include<kernel/sync.h>
 
 #define PACKET_SOCKET_MAX 64U
@@ -199,7 +200,7 @@ static int packet_enqueue(
 		packet_ring_copy_in(endpoint,zero,padding);
 	}
 	endpoint->receive_used+=total;
-	wait_queue_wake_all(&endpoint->read_wait);
+	wait_queue_wake(&endpoint->read_wait);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
 }
@@ -296,7 +297,7 @@ static int packet_release(socket*sock){
 	spinlock_lock(&endpoint->lock);
 	endpoint->closed=true;
 	endpoint->receive_head=endpoint->receive_tail=endpoint->receive_used=0;
-	wait_queue_wake_all(&endpoint->read_wait);
+	wait_queue_wake(&endpoint->read_wait);
 	spinlock_unlock(&endpoint->lock);
 	packet_endpoint_remove(endpoint);
 	(void)mutex_lock(&endpoint->control_lock);
@@ -547,6 +548,19 @@ static int packet_recvmsg(socket*sock,socket_message*message,size_t*received){
 	return r?SETERR(r):0;
 }
 
+static uint32_t packet_poll(socket*sock,poll_table*table){
+	packet_endpoint*endpoint=sock?sock->private:NULL;
+	uint32_t mask=0;
+	if(unlikely(!endpoint))return POLLNVAL;
+	poll_wait(sock->file,&endpoint->read_wait,table);
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->receive_used)mask|=POLLIN|POLLRDNORM;
+	if(endpoint->closed)mask|=POLLHUP;
+	else mask|=POLLOUT|POLLWRNORM;
+	spinlock_unlock(&endpoint->lock);
+	return mask;
+}
+
 static int packet_option_read_int(const socket_buffer*value,int*out){
 	if(!value||!out||value->length<sizeof(*out))RET(EINVAL);
 	return socket_buffer_read(value,0,out,sizeof(*out));
@@ -784,6 +798,7 @@ static const socket_operations packet_operations={
 	.recvmsg=packet_recvmsg,
 	.setsockopt=packet_setsockopt,
 	.getsockopt=packet_getsockopt,
+	.poll=packet_poll,
 };
 
 static int packet_create(socket*sock,int protocol){

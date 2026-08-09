@@ -22,6 +22,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/context.h>
 #include<kernel/task.h>
+#include<kernel/poll.h>
 #include<kernel/sync.h>
 #include<kernel/timer.h>
 #include<kernel/rtc.h>
@@ -360,7 +361,7 @@ static int gpio_event_worker(void*data){
 			}
 			tail=(request->event_head+request->event_used)%request->event_capacity;
 			request->events[tail]=event,request->event_used++;
-			wait_queue_wake_all(&request->wait);
+			wait_queue_wake(&request->wait);
 			spinlock_unlock(&request->event_lock);
 		}
 		mutex_unlock(&request->io_lock);
@@ -428,9 +429,23 @@ static int gpio_line_read_user(file*fo,mm_struct*mm,uintn_t buf,
 static int gpio_line_set_pos(file*fo,off_t pos){(void)fo;(void)pos;RET(ESPIPE);}
 static int gpio_line_get_pos(file*fo,off_t*pos){(void)fo;(void)pos;RET(ESPIPE);}
 
+static uint32_t gpio_line_poll(file*fo,poll_table*table){
+	struct gpio_request*request=fo?fo->private:NULL;
+	uint32_t mask=0;
+	if(unlikely(!request))return POLLNVAL;
+	if(request->kind==GPIO_REQUEST_V1_HANDLE)return POLLERR;
+	poll_wait(fo,&request->wait,table);
+	spinlock_lock(&request->event_lock);
+	if(request->event_used)mask|=POLLIN|POLLRDNORM;
+	if(request->stopping)mask|=POLLHUP;
+	spinlock_unlock(&request->event_lock);
+	return mask;
+}
+
 static const file_operations gpio_line_fops={
 	.close=gpio_line_close,.read=gpio_line_read,.read_user=gpio_line_read_user,
 	.ioctl=gpio_line_ioctl,
+	.poll=gpio_line_poll,
 	.set_pos=gpio_line_set_pos,.get_pos=gpio_line_get_pos,
 };
 

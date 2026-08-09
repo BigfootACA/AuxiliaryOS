@@ -25,6 +25,7 @@
 #include<kernel/atomic.h>
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
+#include<kernel/poll.h>
 #include<kernel/sync.h>
 #include<kernel/signal.h>
 #include<kernel/filesystem.h>
@@ -236,6 +237,14 @@ static void unix_endpoint_put(unix_endpoint*endpoint){
 	free(endpoint);
 }
 
+static void*unix_poll_owner_get(void*owner){
+	return unix_get(owner);
+}
+
+static void unix_poll_owner_put(void*owner){
+	unix_endpoint_put(owner);
+}
+
 static unix_endpoint*unix_endpoint_new(int type){
 	unix_endpoint*endpoint;
 	if(unlikely(!(endpoint=zalloc(sizeof(*endpoint)))))return NULL;
@@ -407,8 +416,8 @@ static void unix_peer_notify_closed(unix_endpoint*peer){
 	if(!peer)return;
 	spinlock_lock(&peer->lock);
 	peer->peer_write_closed=true;
-	wait_queue_wake_all(&peer->read_wait);
-	wait_queue_wake_all(&peer->write_wait);
+	wait_queue_wake(&peer->read_wait);
+	wait_queue_wake(&peer->write_wait);
 	spinlock_unlock(&peer->lock);
 }
 
@@ -447,9 +456,9 @@ static void unix_endpoint_close(unix_endpoint*endpoint){
 	endpoint->receive=(list_queue)list_queue_initiator;
 	endpoint->pending=(list_queue)list_queue_initiator;
 	endpoint->queued_bytes=0;
-	wait_queue_wake_all(&endpoint->read_wait);
-	wait_queue_wake_all(&endpoint->write_wait);
-	wait_queue_wake_all(&endpoint->accept_wait);
+	wait_queue_wake(&endpoint->read_wait);
+	wait_queue_wake(&endpoint->write_wait);
+	wait_queue_wake(&endpoint->accept_wait);
 	spinlock_unlock(&endpoint->lock);
 	unix_registry_remove(endpoint);
 	unix_peer_disconnect(endpoint);
@@ -632,7 +641,7 @@ static int unix_enqueue(
 	if((r=unix_rights_link(packet,destination))!=0)goto done;
 	list_queue_push(&destination->receive,&packet->node);
 	destination->queued_bytes+=packet->charge;
-	wait_queue_wake_all(&destination->read_wait);
+	wait_queue_wake(&destination->read_wait);
 	done:
 	spinlock_unlock(&destination->lock);
 	return r?SETERR(r):0;
@@ -838,7 +847,7 @@ static int unix_recv_packet(
 		if(endpoint->queued_bytes>=packet->charge)
 			endpoint->queued_bytes-=packet->charge;
 		else endpoint->queued_bytes=0;
-		wait_queue_wake_all(&endpoint->write_wait);
+		wait_queue_wake(&endpoint->write_wait);
 		spinlock_unlock(&endpoint->lock);
 		unix_packet_free(packet);
 	}
@@ -908,7 +917,7 @@ static int unix_recv_stream(
 			packet->file_count=0;
 			packet->control_consumed=true;
 		}
-		wait_queue_wake_all(&endpoint->write_wait);
+		wait_queue_wake(&endpoint->write_wait);
 		spinlock_unlock(&endpoint->lock);
 		if(consumed_files)unix_rights_unlink(packet);
 		unix_file_array_free(consumed_files,consumed_count);
@@ -944,6 +953,43 @@ static int unix_recvmsg(
 	if(endpoint->type==SOCK_STREAM)
 		return unix_recv_stream(endpoint,message,received);
 	return unix_recv_packet(endpoint,message,received);
+}
+
+static uint32_t unix_poll(socket*sock,poll_table*table){
+	unix_endpoint*endpoint=sock?sock->private:NULL,*peer=NULL;
+	uint32_t mask=0;
+	bool listening,type_dgram;
+	if(unlikely(!endpoint))return POLLNVAL;
+	poll_wait(sock->file,&endpoint->read_wait,table);
+	poll_wait(sock->file,&endpoint->accept_wait,table);
+	spinlock_lock(&endpoint->lock);
+	listening=endpoint->listening;
+	type_dgram=endpoint->type==SOCK_DGRAM;
+	if((listening&&endpoint->pending.head)||
+	   (!listening&&endpoint->receive.head)||endpoint->read_shutdown||
+	   endpoint->peer_write_closed)
+		mask|=POLLIN|POLLRDNORM;
+	if(endpoint->peer_write_closed)mask|=POLLRDHUP;
+	if(endpoint->closed)mask|=POLLHUP;
+	if(!endpoint->closed&&!endpoint->write_shutdown&&!listening)
+		peer=unix_get(endpoint->peer);
+	if(type_dgram&&!endpoint->closed&&!endpoint->write_shutdown)
+		mask|=POLLOUT|POLLWRNORM;
+	spinlock_unlock(&endpoint->lock);
+	if(peer){
+		poll_wait_ref(
+			&peer->write_wait,table,peer,
+			unix_poll_owner_get,unix_poll_owner_put,false
+		);
+		spinlock_lock(&peer->lock);
+		if(!peer->closed&&!peer->read_shutdown&&
+		   peer->queued_bytes<UNIX_BUFFER_SIZE)
+			mask|=POLLOUT|POLLWRNORM;
+		else if(peer->closed||peer->read_shutdown)mask|=POLLERR;
+		spinlock_unlock(&peer->lock);
+		unix_endpoint_put(peer);
+	}
+	return mask;
 }
 
 static int unix_release(socket*sock){
@@ -1004,7 +1050,7 @@ static int unix_listen(socket*sock,int backlog){
 	endpoint->backlog=(unsigned)backlog;
 	endpoint->owner_credentials=unix_current_credentials();
 	endpoint->listening=true;
-	wait_queue_wake_all(&endpoint->write_wait);
+	wait_queue_wake(&endpoint->write_wait);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
 }
@@ -1054,7 +1100,7 @@ static int unix_connect_connection(
 	server->has_peer_credentials=true;
 	if((r=unix_peer_link(source,server,true))!=0)goto unlock;
 	list_queue_push(&listener->pending,&server->pending_node);
-	wait_queue_wake_all(&listener->accept_wait);
+	wait_queue_wake(&listener->accept_wait);
 	server=NULL; /* the pending queue owns its initial reference */
 	unlock:
 	spinlock_unlock(&listener->lock);
@@ -1157,7 +1203,7 @@ static int unix_accept(
 	child=found;
 	accepted->private=child; /* transfer pending ownership to the socket */
 	if(peer)*peer=child->peer_name;
-	wait_queue_wake_all(&listener->write_wait);
+	wait_queue_wake(&listener->write_wait);
 	done:
 	spinlock_unlock(&listener->lock);
 	return r?SETERR(r):0;
@@ -1246,8 +1292,8 @@ static int unix_shutdown(socket*sock,int how){
 		packets=endpoint->receive;
 		endpoint->receive=(list_queue)list_queue_initiator;
 		endpoint->queued_bytes=0;
-		wait_queue_wake_all(&endpoint->read_wait);
-		wait_queue_wake_all(&endpoint->write_wait);
+		wait_queue_wake(&endpoint->read_wait);
+		wait_queue_wake(&endpoint->write_wait);
 		spinlock_unlock(&endpoint->lock);
 		mutex_unlock(&endpoint->receive_lock);
 		while((l=list_queue_pop(&packets))){
@@ -1279,6 +1325,7 @@ static const socket_operations unix_operations={
 	.setsockopt=unix_setsockopt,
 	.getsockopt=unix_getsockopt,
 	.shutdown=unix_shutdown,
+	.poll=unix_poll,
 };
 
 static int unix_create(socket*sock,int protocol){

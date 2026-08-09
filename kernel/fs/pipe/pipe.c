@@ -40,6 +40,7 @@
 #include<kernel/signal.h>
 #include<kernel/fd.h>
 #include<kernel/pipe.h>
+#include<kernel/poll.h>
 
 // one page, the same as Linux's minimum and enough for PIPE_BUF atomicity
 #define PIPE_SIZE PAGE_SIZE
@@ -98,8 +99,8 @@ static int pipe_close(file*fo){
 	 * last reader left has to see EPIPE; neither will ever be woken by
 	 * data again.
 	 */
-	wait_queue_wake_all(&p->rwait);
-	wait_queue_wake_all(&p->wwait);
+	wait_queue_wake(&p->rwait);
+	wait_queue_wake(&p->wwait);
 	pipe_put_locked(p);
 	return 0;
 }
@@ -147,7 +148,7 @@ static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	done:
 	spinlock_unlock(&p->lock);
 	// space came free, so a blocked writer can make progress
-	if(got>0)wait_queue_wake_all(&p->wwait);
+	if(got>0)wait_queue_wake(&p->wwait);
 	if(reads)*reads=got;
 	// bytes that did reach the caller count, whatever happened after them
 	if(got>0)return 0;
@@ -189,7 +190,7 @@ static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		put+=chunk;
 	}
 	spinlock_unlock(&p->lock);
-	if(put>0)wait_queue_wake_all(&p->rwait);
+	if(put>0)wait_queue_wake(&p->rwait);
 	if(writes)*writes=put;
 	if(put>0)return 0;
 	if(r==EPIPE)signal_raise(SIGPIPE,SI_KERNEL,0);
@@ -214,6 +215,25 @@ static int pipe_get_size(file*fo,size_t*size){
 	RET(ESPIPE);
 }
 
+static uint32_t pipe_poll(file*fo,poll_table*table){
+	struct pipe*p=fo?fo->userdata:NULL;
+	uint32_t mask=0;
+	if(unlikely(!p))return POLLNVAL;
+	if(has_bit(fo->flags,FILE_READ))poll_wait(fo,&p->rwait,table);
+	if(has_bit(fo->flags,FILE_WRITE))poll_wait(fo,&p->wwait,table);
+	spinlock_lock(&p->lock);
+	if(has_bit(fo->flags,FILE_READ)){
+		if(p->used)mask|=POLLIN|POLLRDNORM;
+		if(!p->writers)mask|=POLLHUP;
+	}
+	if(has_bit(fo->flags,FILE_WRITE)){
+		if(!p->readers)mask|=POLLERR;
+		else if(p->used<PIPE_SIZE)mask|=POLLOUT|POLLWRNORM;
+	}
+	spinlock_unlock(&p->lock);
+	return mask;
+}
+
 static fs_driver pipe_driver={
 	.name       = "pipefs",
 	.fs_read    = pipe_read,
@@ -222,6 +242,7 @@ static fs_driver pipe_driver={
 	.fs_set_pos = pipe_set_pos,
 	.fs_get_pos = pipe_get_pos,
 	.fs_get_size = pipe_get_size,
+	.fs_poll     = pipe_poll,
 };
 
 void pipe_init(void){

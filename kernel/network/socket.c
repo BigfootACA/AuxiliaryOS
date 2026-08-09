@@ -19,6 +19,7 @@
 #include<sys/stat.h>
 #include<kernel/kernel.h>
 #include<kernel/filesystem.h>
+#include<kernel/poll.h>
 #include<kernel/vma.h>
 #include<kernel/socket.h>
 
@@ -261,6 +262,17 @@ static int socket_file_ioctl(
 	return sock->ops->ioctl(sock,action,value,mm,result);
 }
 
+static uint32_t socket_file_poll(file*fo,poll_table*table){
+	socket*sock=socket_from_file(fo);
+	uint32_t mask;
+	if(unlikely(!sock))return POLLNVAL;
+	spinlock_lock(&sock->lock);
+	mask=sock->error?POLLERR:0;
+	spinlock_unlock(&sock->lock);
+	if(sock->ops&&sock->ops->poll)return mask|sock->ops->poll(sock,table);
+	return mask|POLLIN|POLLRDNORM|POLLOUT|POLLWRNORM;
+}
+
 static int socket_file_set_pos(file*fo,off_t pos){
 	(void)fo;(void)pos;
 	RET(ESPIPE);
@@ -285,6 +297,7 @@ static const file_operations socket_file_operations={
 	.read_user=socket_file_read_user,
 	.write_user=socket_file_write_user,
 	.ioctl=socket_file_ioctl,
+	.poll=socket_file_poll,
 	.set_pos=socket_file_set_pos,
 	.get_pos=socket_file_get_pos,
 	.get_size=socket_file_get_size,

@@ -32,6 +32,7 @@
 #include<kernel/devtmpfs.h>
 #include<kernel/driver.h>
 #include<kernel/gpio.h>
+#include<kernel/poll.h>
 #include"gpio-internal.h"
 #include"gpio-cdev.h"
 
@@ -318,10 +319,22 @@ static int gpio_chip_read_user(file*fo,mm_struct*mm,uintn_t buf,
 static int gpio_chip_set_pos(file*fo,off_t pos){(void)fo;(void)pos;RET(ESPIPE);}
 static int gpio_chip_get_pos(file*fo,off_t*pos){(void)fo;(void)pos;RET(ESPIPE);}
 
+static uint32_t gpio_chip_poll(file*fo,poll_table*table){
+	struct gpio_chip_file*opened=fo?fo->private:NULL;
+	uint32_t mask=0;
+	if(unlikely(!opened||!opened->cdev))return POLLNVAL;
+	poll_wait(fo,&opened->wait,table);
+	spinlock_lock(&opened->cdev->lock);
+	if(opened->used)mask|=POLLIN|POLLRDNORM;
+	spinlock_unlock(&opened->cdev->lock);
+	return mask;
+}
+
 static const file_operations gpio_chip_fops={
 	.open=gpio_chip_open,.close=gpio_chip_close,.read=gpio_chip_read,
 	.read_user=gpio_chip_read_user,
-	.ioctl=gpio_chip_ioctl,.set_pos=gpio_chip_set_pos,.get_pos=gpio_chip_get_pos,
+	.ioctl=gpio_chip_ioctl,.poll=gpio_chip_poll,
+	.set_pos=gpio_chip_set_pos,.get_pos=gpio_chip_get_pos,
 };
 
 int gpio_cdev_add(gpio_chip*chip){
@@ -376,7 +389,7 @@ void gpio_cdev_notify(gpio_chip*chip,unsigned offset,unsigned type){
 		if(opened->used==GPIO_WATCH_EVENTS)continue;
 		tail=(opened->head+opened->used)%GPIO_WATCH_EVENTS;
 		opened->events[tail]=event,opened->used++;
-		wait_queue_wake_all(&opened->wait);
+		wait_queue_wake(&opened->wait);
 	}
 	spinlock_unlock(&cdev->lock);
 }

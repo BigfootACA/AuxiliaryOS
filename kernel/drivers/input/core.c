@@ -87,7 +87,10 @@ int input_register_device(input_dev*dev){
 	dev->event_head=dev->event_count=0;
 	dev->event_sequence=dev->dropped_events=0;
 	dev->evbit[EV_SYN/64U]|=BIT(EV_SYN%64U);
-	dev->next=input_devices,input_devices=dev,dev->registered=true;
+	spinlock_lock(&dev->event_lock);
+	dev->registered=true;
+	spinlock_unlock(&dev->event_lock);
+	dev->next=input_devices,input_devices=dev;
 	handler=input_handlers;
 	spinlock_unlock(&input_lock);
 	for(;handler;handler=handler->next)
@@ -109,13 +112,20 @@ int input_unregister_device(input_dev*dev){
 		spinlock_unlock(&input_lock);
 		RET(ENOENT);
 	}
-	*at=dev->next,dev->next=NULL,dev->registered=false;
+	*at=dev->next,dev->next=NULL;
 	handler=input_handlers;
-	events=dev->events,dev->events=NULL;
+	spinlock_lock(&dev->event_lock);
+	dev->registered=false;
+	events=dev->events;
+	spinlock_unlock(&dev->event_lock);
 	spinlock_unlock(&input_lock);
 	for(;handler;handler=handler->next)
 		if(handler_matches(handler,dev)&&handler->disconnect)
 			handler->disconnect(dev,handler->data);
+	spinlock_lock(&dev->event_lock);
+	dev->events=NULL;
+	dev->event_head=dev->event_count=0;
+	spinlock_unlock(&dev->event_lock);
 	free(events);
 	return 0;
 }
@@ -173,7 +183,7 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	input_event_data event;
 	input_handler*handler;
 	unsigned index;
-	if(unlikely(!dev||!dev->registered||!dev->events))return;
+	if(unlikely(!dev))return;
 	if(type!=EV_SYN&&!input_test_capability(dev,type,code))return;
 	event=(input_event_data){
 		.timestamp_ms=timer_read_milliseconds(),
@@ -182,6 +192,10 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 		.value=value,
 	};
 	spinlock_lock(&dev->event_lock);
+	if(unlikely(!dev->registered||!dev->events)){
+		spinlock_unlock(&dev->event_lock);
+		return;
+	}
 	event.sequence=dev->event_sequence++;
 	if(dev->event_count==INPUT_EVENT_QUEUE_LEN){
 		dev->event_head=(dev->event_head+1U)%INPUT_EVENT_QUEUE_LEN;

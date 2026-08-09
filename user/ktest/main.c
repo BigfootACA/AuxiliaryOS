@@ -35,7 +35,9 @@
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
+#include<sys/epoll.h>
 #include<sys/un.h>
+#include<poll.h>
 #include<syscall.h>
 
 extern char**environ;
@@ -162,6 +164,8 @@ extern char**environ;
 #define SIGCONT 18
 #define SA_SIGINFO   0x00000004
 #define SA_RESETHAND 0x80000000
+#undef SIG_DFL
+#undef SIG_IGN
 #define SIG_DFL 0
 #define SIG_IGN 1
 #define SIG_BLOCK   0
@@ -2683,6 +2687,59 @@ static void test_pipe_eintr(void){
 	sigaction_raw(SIGUSR1,&act,NULL);
 	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
 	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+}
+
+static void test_poll_epoll_multi_queue(void){
+	int first[2]={-1,-1},second[2]={-1,-1},epfd=-1;
+	struct pollfd fds[2];
+	struct epoll_event event,out;
+	char byte=0;
+	pid_t child=-1;
+	int r;
+	if(pipe(first)!=0||pipe(second)!=0){
+		check(false,"create pipes for poll and epoll");
+		goto done;
+	}
+	fds[0]=(struct pollfd){.fd=first[0],.events=POLLIN};
+	fds[1]=(struct pollfd){.fd=second[0],.events=POLLIN};
+	check(poll(fds,2,0)==0,"poll reports two empty queues as idle");
+	check(write(second[1],"p",1)==1,"write to the second poll queue");
+	r=poll(fds,2,100);
+	check(r==1&&fds[0].revents==0&&(fds[1].revents&POLLIN),
+		"poll wakes for the non-first device queue");
+	check(read(second[0],&byte,1)==1&&byte=='p',"drain the poll event");
+
+	epfd=epoll_create1(EPOLL_CLOEXEC);
+	check(epfd>=0,"create an epoll instance");
+	if(epfd<0)goto done;
+	event=(struct epoll_event){.events=EPOLLIN,.data.u64=0x1111};
+	check(epoll_ctl(epfd,EPOLL_CTL_ADD,first[0],&event)==0,
+		"add the first epoll source");
+	event=(struct epoll_event){.events=EPOLLIN,.data.u64=0x2222};
+	check(epoll_ctl(epfd,EPOLL_CTL_ADD,second[0],&event)==0,
+		"add the second epoll source");
+	child=fork();
+	if(child==0){
+		struct timespec delay={.tv_sec=0,.tv_nsec=30000000};
+		nanosleep(&delay,NULL);
+		exit(write(second[1],"e",1)==1?0:1);
+	}
+	check(child>0,"fork an epoll event producer");
+	if(child>0){
+		memset(&out,0,sizeof(out));
+		r=epoll_wait(epfd,&out,1,500);
+		check(r==1&&(out.events&EPOLLIN)&&out.data.u64==0x2222,
+			"epoll_wait wakes from the second subscribed queue");
+		waitpid(child,NULL,0);
+		child=-1;
+	}
+	done:
+	if(child>0)waitpid(child,NULL,0);
+	if(epfd>=0)close(epfd);
+	for(size_t i=0;i<2;i++){
+		if(first[i]>=0)close(first[i]);
+		if(second[i]>=0)close(second[i]);
+	}
 }
 
 /*
@@ -7373,6 +7430,7 @@ int main(int argc,char**argv){
 	test_pipe();
 	test_pipe_blocking();
 	test_pipe_eintr();
+	test_poll_epoll_multi_queue();
 	test_mmap_file();
 	test_fork();
 	test_cow_via_syscall();

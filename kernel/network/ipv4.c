@@ -39,6 +39,7 @@
 #include<kernel/spinlock.h>
 #include<kernel/sync.h>
 #include<kernel/task.h>
+#include<kernel/poll.h>
 
 #define IPV4_HEADER_LENGTH 20U
 #define IPV4_SOCKET_BUFFER (64U*1024U)
@@ -641,7 +642,7 @@ static int inet_enqueue(
 	}
 	list_queue_push(&endpoint->receive,&packet->node);
 	endpoint->queued_bytes+=length;
-	wait_queue_wake_all(&endpoint->read_wait);
+	wait_queue_wake(&endpoint->read_wait);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
 }
@@ -766,7 +767,7 @@ static int inet_release(socket*sock){
 	packets=endpoint->receive;
 	endpoint->receive=(list_queue)list_queue_initiator;
 	endpoint->queued_bytes=0;
-	wait_queue_wake_all(&endpoint->read_wait);
+	wait_queue_wake(&endpoint->read_wait);
 	spinlock_unlock(&endpoint->lock);
 	while((node=list_queue_pop(&packets))){
 		container_val(packet,node,inet_packet,node);
@@ -923,6 +924,19 @@ static int inet_recvmsg(
 	return r?SETERR(r):0;
 }
 
+static uint32_t inet_poll(socket*sock,poll_table*table){
+	inet_endpoint*endpoint=sock?sock->private:NULL;
+	uint32_t mask=0;
+	if(unlikely(!endpoint))return POLLNVAL;
+	poll_wait(sock->file,&endpoint->read_wait,table);
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
+	if(endpoint->closed)mask|=POLLHUP;
+	else mask|=POLLOUT|POLLWRNORM;
+	spinlock_unlock(&endpoint->lock);
+	return mask;
+}
+
 static int inet_option_read_int(const socket_buffer*value,int*out){
 	if(unlikely(!value||!out||value->length<sizeof(*out)))RET(EINVAL);
 	return socket_buffer_read(value,0,out,sizeof(*out));
@@ -1023,6 +1037,7 @@ static const socket_operations inet_operations={
 	.setsockopt=inet_setsockopt,
 	.getsockopt=inet_getsockopt,
 	.ioctl=ipv4_ioctl,
+	.poll=inet_poll,
 };
 
 static int inet_create(socket*sock,int protocol){

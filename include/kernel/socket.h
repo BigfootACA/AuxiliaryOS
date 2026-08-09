@@ -29,6 +29,7 @@ typedef struct socket_buffer socket_buffer;
 typedef struct socket_message socket_message;
 struct file;
 struct mm_struct;
+struct poll_table;
 
 typedef enum socket_state{
 	SOCKET_FREE=0,
@@ -89,6 +90,7 @@ struct socket_operations{
 		socket*sock,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
 	);
+	uint32_t(*poll)(socket*sock,struct poll_table*table);
 };
 
 struct socket_family{

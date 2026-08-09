@@ -33,6 +33,7 @@
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
 #include<kernel/tty.h>
+#include<kernel/poll.h>
 
 typedef struct tty_port{
 	list node;
@@ -113,7 +114,7 @@ static void tty_receive_char(tty_port*port,uint8_t ch){
 	}
 	ready=port->input_ready;
 	spinlock_unlock(&port->lock);
-	if(ready)wait_queue_wake_all(&port->wait);
+	if(ready)wait_queue_wake(&port->wait);
 	if(sig){if(echo)tty_echo_control(port,ch);if(pgid>0)signal_send_pgrp(pgid,sig);return;}
 	while(erased--){serial_call_putc(port->backend,false,'\b');serial_call_putc(port->backend,false,' ');serial_call_putc(port->backend,false,'\b');}
 	if(echo_char){if(ch=='\n')serial_call_putc(port->backend,false,'\r');serial_call_putc(port->backend,false,ch);}
@@ -195,7 +196,7 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
 		port->input_ready=false;
 	}
 	spinlock_unlock(&port->lock);
-	wait_queue_wake_all(&port->wait);
+	wait_queue_wake(&port->wait);
 	*reads=done;
 	return 0;
 }
@@ -300,11 +301,23 @@ static int tty_get_size(file*fo,size_t*size){
 	return 0;
 }
 
+static uint32_t tty_poll(file*fo,poll_table*table){
+	tty_port*port=fo?fo->private:NULL;
+	uint32_t mask=POLLOUT|POLLWRNORM;
+	if(unlikely(!port||!port->backend))return POLLNVAL;
+	poll_wait(fo,&port->wait,table);
+	spinlock_lock(&port->lock);
+	if(port->input_ready)mask|=POLLIN|POLLRDNORM;
+	spinlock_unlock(&port->lock);
+	return mask;
+}
+
 static const file_operations tty_ops={
 	.open=tty_open,
 	.read=tty_read,
 	.write=tty_write,
 	.ioctl=tty_ioctl,
+	.poll=tty_poll,
 	.set_pos=tty_set_pos,
 	.get_pos=tty_get_pos,
 	.get_size=tty_get_size,
