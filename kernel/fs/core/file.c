@@ -12,6 +12,9 @@
 
 static uint64_t next_file_ino=1;
 
+/* Implemented by the epoll core; removing a watch can drop file references. */
+extern void epoll_release_file(file*f);
+
 file*file_ref(file*f){
 	if(unlikely(!f))return f;
 	spinlock_lock(&fs_lock);
@@ -19,6 +22,26 @@ file*file_ref(file*f){
 	f->refcnt++;
 	spinlock_unlock(&fs_lock);
 	return f;
+}
+
+void file_fd_ref(file*f){
+	if(unlikely(!f))return;
+	spinlock_lock(&fs_lock);
+	f->fd_refs++;
+	spinlock_unlock(&fs_lock);
+}
+
+void file_fd_unref(file*f){
+	bool last=false;
+	if(unlikely(!f))return;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(!f->fd_refs)){
+		spinlock_unlock(&fs_lock);
+		return;
+	}
+	last=--f->fd_refs==0;
+	spinlock_unlock(&fs_lock);
+	if(last)epoll_release_file(f);
 }
 
 void file_unref(file*f){

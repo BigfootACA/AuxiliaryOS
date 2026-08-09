@@ -32,6 +32,7 @@ typedef struct file file;
 typedef struct filesystem filesystem;
 typedef struct fs_driver fs_driver;
 typedef struct file_operations file_operations;
+struct poll_table;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -106,6 +107,7 @@ struct file_operations{
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
 	);
+	uint32_t(*poll)(file*fo,struct poll_table*table);
 	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
 	int(*truncate)(file*fo,size_t size);
 	int(*sync)(file*fo);
@@ -161,6 +163,7 @@ struct fs_driver{
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
 	);
+	uint32_t(*fs_poll)(file*fo,struct poll_table*table);
 	// name of entry number index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len);
 	// set the file length, growing with zeroes or discarding the tail
@@ -197,6 +200,8 @@ struct filesystem{
 
 struct file{
 	int refcnt;
+	/* Number of installed descriptors, excluding kernel/epoll references. */
+	unsigned fd_refs;
 	/* Serializes the position of an open file description shared by fork/dup. */
 	mutex pos_lock;
 	// holds a reference, NULL only for the filesystem root
@@ -249,6 +254,8 @@ extern void filesystem_unref(filesystem*f);
 extern filesystem*filesystem_new(void);
 extern file*file_ref(file*f);
 extern void file_unref(file*f);
+extern void file_fd_ref(file*f);
+extern void file_fd_unref(file*f);
 extern file*file_new(void);
 
 #if defined(HAVE_fs_driver)
@@ -351,6 +358,7 @@ extern int file_ioctl(
 	file*fo,uint64_t action,uint64_t value,
 	struct mm_struct*mm,intn_t*result
 );
+extern uint32_t file_poll(file*fo,struct poll_table*table);
 
 // kernel/fs/core/ops.c: filesystem statistics for the handle's mount
 extern int file_statfs(file*fo,struct statfs*st);

@@ -73,7 +73,10 @@ void fdtable_unref(fd_table*t){
 	}
 	spinlock_unlock(&t->lock);
 	if(left!=0)return;
-	for(i=0;i<FD_MAX;i++)if(dead[i])file_unref(dead[i]);
+	for(i=0;i<FD_MAX;i++)if(dead[i]){
+		file_fd_unref(dead[i]);
+		file_unref(dead[i]);
+	}
 	free(t);
 }
 
@@ -90,7 +93,10 @@ void fdtable_close_exec(fd_table*t){
 		t->fds[i].dir_pos=0;
 	}
 	spinlock_unlock(&t->lock);
-	for(i=0;i<n;i++)file_unref(dead[i]);
+	for(i=0;i<n;i++){
+		file_fd_unref(dead[i]);
+		file_unref(dead[i]);
+	}
 }
 
 /*
@@ -108,6 +114,7 @@ fd_table*fdtable_clone(fd_table*src){
 	for(i=0;i<FD_MAX;i++){
 		if(!src->fds[i].f)continue;
 		t->fds[i].f=file_ref(src->fds[i].f);
+		file_fd_ref(t->fds[i].f);
 		t->fds[i].flags=src->fds[i].flags;
 		t->fds[i].dir_pos=src->fds[i].dir_pos;
 	}
@@ -155,6 +162,7 @@ int fd_install(file*f,int from,uint32_t flags){
 	}
 	// the caller's reference becomes the slot's
 	t->fds[i].f=f;
+	file_fd_ref(f);
 	t->fds[i].flags=flags;
 	t->fds[i].dir_pos=0;
 	spinlock_unlock(&t->lock);
@@ -170,11 +178,12 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	spinlock_lock(&t->lock);
 	old=t->fds[fd].f;
 	t->fds[fd].f=f;
+	file_fd_ref(f);
 	t->fds[fd].flags=flags;
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
 	// outside the lock, see the note at the top
-	if(old)file_unref(old);
+	if(old){file_fd_unref(old);file_unref(old);}
 	return fd;
 }
 
@@ -190,6 +199,7 @@ int fd_close(int fd){
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
 	if(unlikely(!f))RET(EBADF);
+	file_fd_unref(f);
 	file_unref(f);
 	return 0;
 }

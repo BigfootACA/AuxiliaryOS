@@ -529,6 +529,10 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 145:return SYS_readv;
 		case 146:return SYS_writev;
 		case 148:return SYS_fdatasync;
+		case 168:return SYS_poll_compat;
+		case 250:return SYS_epoll_create_compat;
+		case 251:return SYS_epoll_ctl;
+		case 252:return SYS_epoll_wait_compat;
 		case 266:return SYS_statfs;
 		case 267:return SYS_fstatfs;
 		case 281:return SYS_socket;
@@ -551,6 +555,9 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		/* ARM's symlinkat is 331, avoiding EABI sync's number 36. */
 		case 331:return SYS_symlinkat;
 		case 324:return SYS_mknodat;
+		case 336:return SYS_ppoll_time32_compat;
+		case 346:return SYS_epoll_pwait;
+		case 357:return SYS_epoll_create1;
 		case 364:return SYS_perf_event_open;
 		case 366:return SYS_accept4;
 		default:return nr;

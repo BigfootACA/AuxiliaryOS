@@ -37,6 +37,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_ftruncate    46
 #define SYS_chdir        49
 #define SYS_getcwd       17
+#define SYS_epoll_create1 20
+#define SYS_epoll_ctl    21
+#define SYS_epoll_pwait  22
 #define SYS_openat       56
 #define SYS_close        57
 #define SYS_pipe2        59
@@ -46,6 +49,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_write        64
 #define SYS_readv        65
 #define SYS_writev       66
+#define SYS_ppoll        73
 #define SYS_readlinkat   78
 #define SYS_newfstatat   79
 #define SYS_fstat        80
@@ -100,6 +104,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_perf_event_open 241
 #define SYS_accept4      242
 #define SYS_wait4        260
+#define SYS_ppoll_time64 414
+#define SYS_epoll_pwait2 441
 #define SYS_statmount    457
 #define SYS_listmount    458
 
@@ -112,6 +118,10 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_kernel_tasks 65537
 #define SYS_socket_send_compat 65538
 #define SYS_socket_recv_compat 65539
+#define SYS_poll_compat 65540
+#define SYS_ppoll_time32_compat 65541
+#define SYS_epoll_create_compat 65542
+#define SYS_epoll_wait_compat 65543
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(
