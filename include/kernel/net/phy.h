@@ -8,7 +8,9 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/fdt.h>
+#include<kernel/atomic.h>
 #include<kernel/spinlock.h>
+#include<kernel/irq.h>
 #include<kernel/of.h>
 #include<kernel/mdio.h>
 
@@ -94,45 +96,67 @@ struct phy_driver{
 	int(*config_init)(phy_device*phydev);
 	int(*config_aneg)(phy_device*phydev);
 	int(*read_status)(phy_device*phydev);
+	int(*config_intr)(phy_device*phydev,bool enable);
+	int(*handle_interrupt)(phy_device*phydev);
+	int(*suspend)(phy_device*phydev);
+	int(*resume)(phy_device*phydev);
 	phy_driver*next;
+	unsigned users;
 	bool registered;
 };
 
 struct phy_device{
-	spinlock lock;
+	mutex lock;
+	spinlock state_lock;
+	wait_queue state_wait;
+	atomic_t refs;
 	mii_bus*bus;
 	phy_driver*drv;
 	struct net_device*attached_dev;
 	void(*adjust_link)(struct net_device*dev,phy_device*phydev);
+	void*adjust_link_data;
 	void*private;
 	of_node of_node;
 	uint32_t phy_id;
+	uint32_t c45_devices;
 	uint64_t supported;
 	uint64_t advertising;
 	int addr;
 	int speed;
 	int duplex;
 	phy_interface_t interface;
+	unsigned irq;
+	irq_type irq_type;
 	bool link;
 	bool pause;
 	bool asym_pause;
 	bool autoneg;
 	bool autoneg_complete;
+	bool is_c45;
 	bool fixed;
 	bool started;
 	bool stopping;
+	bool suspended;
+	bool irq_registered;
+	bool interrupts_enabled;
+	bool irq_pending;
 	task*state_task;
 };
 
 extern int phy_driver_register(phy_driver*driver);
 extern int phy_driver_unregister(phy_driver*driver);
 extern phy_device*phy_device_create(mii_bus*bus,int addr,uint32_t phy_id);
+extern phy_device*phy_device_get(phy_device*phydev);
+extern void phy_device_put(phy_device*phydev);
 extern void phy_device_free(phy_device*phydev);
 extern int phy_read(phy_device*phydev,int reg);
 extern int phy_write(phy_device*phydev,int reg,uint16_t value);
 extern int phy_modify(phy_device*phydev,int reg,uint16_t clear,uint16_t set);
 extern int phy_read_mmd(phy_device*phydev,int devad,uint16_t reg);
 extern int phy_write_mmd(phy_device*phydev,int devad,uint16_t reg,uint16_t value);
+extern int phy_modify_mmd(
+	phy_device*phydev,int devad,uint16_t reg,uint16_t clear,uint16_t set
+);
 extern int genphy_soft_reset(phy_device*phydev);
 extern int genphy_config_aneg(phy_device*phydev);
 extern int genphy_read_status(phy_device*phydev);
@@ -140,12 +164,16 @@ extern int phy_connect_direct(
 	struct net_device*dev,phy_device*phydev,
 	void(*adjust_link)(struct net_device*,phy_device*),phy_interface_t interface
 );
+extern void phy_disconnect(phy_device*phydev);
 extern phy_device*of_phy_connect(
 	struct device*mac,struct net_device*dev,mii_bus*bus,
 	void(*adjust_link)(struct net_device*,phy_device*)
 );
 extern int phy_start(phy_device*phydev);
 extern int phy_stop(phy_device*phydev);
+extern int phy_suspend(phy_device*phydev);
+extern int phy_resume(phy_device*phydev);
+extern void phy_trigger_machine(phy_device*phydev);
 extern phy_interface_t phy_interface_by_name(const char*name);
 extern const char*phy_interface_name(phy_interface_t interface);
 extern phy_device*fixed_phy_create(

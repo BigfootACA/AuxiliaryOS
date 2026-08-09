@@ -17,7 +17,12 @@ phy_device*fixed_phy_create(
 	phy_device*phydev;
 	if(!dev||speed<=0){SETERR(EINVAL);return NULL;}
 	if(!(phydev=zalloc(sizeof(*phydev))))return NULL;
-	spinlock_init(&phydev->lock);
+	mutex_init(&phydev->lock,"fixed-phy-control");
+	spinlock_init(&phydev->state_lock);
+	phydev->state_wait=(wait_queue)wait_queue_initiator("fixed-phy-state");
+	atomic_set(&phydev->refs,1);
+	phydev->irq=IRQ_SPURIOUS;
+	phydev->irq_type=IRQ_TYPE_NONE;
 	phydev->fixed=true;
 	phydev->link=true;
 	phydev->speed=speed;
@@ -25,7 +30,11 @@ phy_device*fixed_phy_create(
 	phydev->pause=pause;
 	phydev->asym_pause=asym_pause;
 	phydev->autoneg=false;
-	phydev->attached_dev=dev;
+	if(!(phydev->attached_dev=netdev_get(dev))){
+		phy_device_put(phydev);
+		SETERR(ENODEV);
+		return NULL;
+	}
 	phydev->adjust_link=adjust_link;
 	return phydev;
 }

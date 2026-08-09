@@ -12,6 +12,7 @@
 #include<string.h>
 #include<list.h>
 #include<kernel/fdt.h>
+#include<kernel/atomic.h>
 #include<kernel/spinlock.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
@@ -22,12 +23,19 @@
 #define MDIO_ID_LEN 64
 #define MDIO_DEVAD_NONE (-1)
 
+#define MDIO_MMD_PMAPMD 1
+#define MDIO_DEVID1     2
+#define MDIO_DEVID2     3
+#define MDIO_DEVS1      5
+#define MDIO_DEVS2      6
+
 struct device;
 struct phy_device;
 typedef struct mii_bus mii_bus;
 
 struct mii_bus{
-	spinlock lock;
+	mutex lock;
+	atomic_t refs;
 	struct device*parent;
 	void*private;
 	char name[MDIO_NAME_LEN];
@@ -42,9 +50,12 @@ struct mii_bus{
 	struct phy_device*phy_map[PHY_MAX_ADDR];
 	mii_bus*next;
 	bool registered;
+	bool unregistering;
 };
 
 extern mii_bus*mdiobus_alloc(void);
+extern mii_bus*mdiobus_get(mii_bus*bus);
+extern void mdiobus_put(mii_bus*bus);
 extern void mdiobus_free(mii_bus*bus);
 extern int mdiobus_register(mii_bus*bus);
 extern int mdiobus_unregister(mii_bus*bus);
@@ -58,5 +69,6 @@ extern int mdiobus_modify(
 	mii_bus*bus,int addr,int reg,uint16_t clear,uint16_t set
 );
 extern mii_bus*mdiobus_find(const char*id);
+extern struct phy_device*mdiobus_find_phy_by_node(const of_node*node);
 
 #endif
