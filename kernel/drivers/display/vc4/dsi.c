@@ -18,7 +18,7 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
-#include<kernel/drm.h>
+#include<kernel/driver/display.h>
 #include<kernel/irq.h>
 #include<kernel/task.h>
 #include<kernel/sync.h>
@@ -62,7 +62,7 @@ typedef struct vc4_dsi{
 	uint32_t format,mode_flags;
 	int result;
 	bool active;
-	drm_mipi_dsi_host host;
+	display_mipi_dsi_host host;
 }vc4_dsi;
 
 static inline uint32_t dsi_read(vc4_dsi*d,unsigned reg){
@@ -100,7 +100,7 @@ static bool vc4_dsi_irq(unsigned irq,void*arg){
 	return true;
 }
 
-static int vc4_dsi_attach(drm_mipi_dsi_host*host,unsigned lanes,
+static int vc4_dsi_attach(display_mipi_dsi_host*host,unsigned lanes,
 	uint32_t format,uint32_t mode_flags
 ){
 	vc4_dsi*d=host?host->private:NULL;
@@ -120,7 +120,7 @@ fail_phy:
 	return r;
 }
 
-static void vc4_dsi_detach(drm_mipi_dsi_host*host){
+static void vc4_dsi_detach(display_mipi_dsi_host*host){
 	vc4_dsi*d=host?host->private:NULL;
 	if(!d||!d->lanes)return;
 	dsi_write(d,DSI_CTRL,0),d->lanes=0;
@@ -129,7 +129,7 @@ static void vc4_dsi_detach(drm_mipi_dsi_host*host){
 	clk_disable_unprepare(d->phy_clock);
 }
 
-static int vc4_dsi_transfer(drm_mipi_dsi_host*host,uint8_t channel,
+static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
 	uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len
 ){
 	vc4_dsi*d=host?host->private:NULL;
@@ -183,7 +183,7 @@ static int vc4_dsi_transfer(drm_mipi_dsi_host*host,uint8_t channel,
 	return r?r:(int)(rx_len?:tx_len);
 }
 
-static const drm_mipi_dsi_host_ops vc4_dsi_host_ops={
+static const display_mipi_dsi_host_ops vc4_dsi_host_ops={
 	.attach=vc4_dsi_attach,.detach=vc4_dsi_detach,.transfer=vc4_dsi_transfer,
 };
 
@@ -211,8 +211,8 @@ static int vc4_dsi_probe(device*dev){
 	dsi_write(d,vc4_dsi_int_en(d),(d->port?DSI1_DONE:DSI0_DONE)|
 		(d->port?DSI1_ERROR:DSI0_ERROR));
 	irq_enable(irq);
-	d->host=(drm_mipi_dsi_host){.dev=dev,.ops=&vc4_dsi_host_ops,.private=d};
-	CHKRET(drm_mipi_dsi_host_register(&d->host));
+	d->host=(display_mipi_dsi_host){.dev=dev,.ops=&vc4_dsi_host_ops,.private=d};
+	CHKRET(display_mipi_dsi_host_register(&d->host));
 	dev_info(dev,"VC4 DSI%u host, %u lanes, IRQ %u",
 		d->port,d->max_lanes,irq);
 	return 0;

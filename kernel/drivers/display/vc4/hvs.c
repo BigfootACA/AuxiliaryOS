@@ -19,7 +19,7 @@
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
 #include<kernel/driver.h>
-#include<kernel/drm.h>
+#include<kernel/driver/display.h>
 #include<kernel/irq.h>
 #include<kernel/driver/clock.h>
 #include<platform.h>
@@ -31,7 +31,6 @@
 #define HVS_DISPCTRLX(c)   (0x0040U+(c)*0x10U)
 #define HVS_DISPBKGND(c)   (0x0044U+(c)*0x10U)
 #define HVS_DISPBASE(c)    (0x004cU+(c)*0x10U)
-#define HVS_DLIST_START    0x4000U
 #define HVS_GLOBAL_ENABLE  BIT(31)
 #define HVS_CHANNEL_ENABLE BIT(31)
 #define HVS_BACKGROUND_FILL BIT(24)
@@ -46,10 +45,17 @@
 #define HVS_CHANNEL_WORDS  0x100U
 
 typedef struct vc4_hvs_channel{
-	dma_addr_t dma[DRM_MAX_PLANES];
-	size_t size[DRM_MAX_PLANES];
+	dma_addr_t dma[DISPLAY_PIPELINE_MAX_PLANES];
+	size_t size[DISPLAY_PIPELINE_MAX_PLANES];
 	size_t count;
 }vc4_hvs_channel;
+
+typedef struct vc4_hvs_variant{
+	vc4_generation generation;
+	unsigned dlist_start;
+	size_t minimum_length;
+	const char*name;
+}vc4_hvs_variant;
 
 struct vc4_hvs{
 	device*dev;
@@ -57,9 +63,10 @@ struct vc4_hvs{
 	clk*clock;
 	spinlock lock;
 	unsigned irq;
-	drm_plane planes[VC4_HVS_CHANNELS];
+	display_plane planes[VC4_HVS_CHANNELS];
 	vc4_hvs_channel channels[VC4_HVS_CHANNELS];
-	vc4_drm*master;
+	vc4_display*master;
+	const vc4_hvs_variant*variant;
 };
 
 static vc4_hvs*active_hvs;
@@ -74,24 +81,24 @@ static inline void hvs_write(vc4_hvs*hvs,unsigned reg,uint32_t value){
 
 vc4_hvs*vc4_hvs_get(void){return active_hvs;}
 
-drm_plane*vc4_hvs_plane(vc4_hvs*hvs,unsigned channel){
+display_plane*vc4_hvs_plane(vc4_hvs*hvs,unsigned channel){
 	return hvs&&channel<VC4_HVS_CHANNELS?&hvs->planes[channel]:NULL;
 }
 
-int vc4_hvs_bind_crtc(vc4_hvs*hvs,drm_crtc*crtc,unsigned channel){
+int vc4_hvs_bind_crtc(vc4_hvs*hvs,display_crtc*crtc,unsigned channel){
 	if(unlikely(!hvs||!crtc||channel>=VC4_HVS_CHANNELS||
-	   crtc->drm!=&hvs->master->drm))RET(EINVAL);
+	   crtc->pipeline!=&hvs->master->pipeline))RET(EINVAL);
 	hvs->planes[channel].possible_crtcs|=BIT(crtc->index);
 	crtc->primary=&hvs->planes[channel],crtc->channel=channel;
 	return 0;
 }
 
-static int vc4_hvs_check(drm_plane*plane,drm_crtc*crtc,
-	const drm_mode*mode,const display_layer_view*layers,size_t count
+static int vc4_hvs_check(display_plane*plane,display_crtc*crtc,
+	const display_timing*mode,const display_layer_view*layers,size_t count
 ){
 	(void)plane;(void)crtc;
 	if(unlikely(!mode||(!layers&&count)))RET(EINVAL);
-	if(count>DRM_MAX_PLANES)RET(ENOTSUP);
+	if(count>DISPLAY_PIPELINE_MAX_PLANES)RET(ENOTSUP);
 	for(size_t i=0;i<count;i++){
 		const display_layer_info*info=&layers[i].info;
 		if(!info->state.visible)continue;
@@ -112,12 +119,12 @@ static void vc4_hvs_unmap_channel(vc4_hvs*hvs,unsigned channel){
 	state->count=0;
 }
 
-static int vc4_hvs_commit(drm_plane*plane,drm_crtc*crtc,
-	const drm_mode*mode,const display_layer_view*layers,size_t count
+static int vc4_hvs_commit(display_plane*plane,display_crtc*crtc,
+	const display_timing*mode,const display_layer_view*layers,size_t count
 ){
 	vc4_hvs*hvs=plane?plane->private:NULL;
-	dma_addr_t mapped[DRM_MAX_PLANES];
-	size_t mapped_size[DRM_MAX_PLANES]={0};
+	dma_addr_t mapped[DISPLAY_PIPELINE_MAX_PLANES];
+	size_t mapped_size[DISPLAY_PIPELINE_MAX_PLANES]={0};
 	uint32_t words[HVS_CHANNEL_WORDS];
 	unsigned channel,used=0,word_count=0,start;
 	int r;
@@ -155,7 +162,7 @@ static int vc4_hvs_commit(drm_plane*plane,drm_crtc*crtc,
 	channel=crtc->channel,start=channel*HVS_CHANNEL_WORDS;
 	spinlock_lock(&hvs->lock);
 	for(unsigned i=0;i<word_count;i++)
-		hvs_write(hvs,HVS_DLIST_START+(start+i)*4U,words[i]);
+		hvs_write(hvs,hvs->variant->dlist_start+(start+i)*4U,words[i]);
 	hvs_write(hvs,HVS_DISPLIST(channel),start);
 	vc4_hvs_unmap_channel(hvs,channel);
 	for(unsigned i=0;i<used;i++){
@@ -171,23 +178,24 @@ fail_map:
 	return r;
 }
 
-static void vc4_hvs_plane_disable(drm_plane*plane,drm_crtc*crtc){
+static void vc4_hvs_plane_disable(display_plane*plane,display_crtc*crtc){
 	vc4_hvs*hvs=plane?plane->private:NULL;
 	unsigned channel;
 	if(!hvs||!crtc||crtc->channel>=VC4_HVS_CHANNELS)return;
 	channel=crtc->channel;
 	spinlock_lock(&hvs->lock);
-	hvs_write(hvs,HVS_DLIST_START+channel*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
+	hvs_write(hvs,hvs->variant->dlist_start+
+		channel*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
 	hvs_write(hvs,HVS_DISPLIST(channel),channel*HVS_CHANNEL_WORDS);
 	vc4_hvs_unmap_channel(hvs,channel);
 	spinlock_unlock(&hvs->lock);
 }
 
-static const drm_plane_ops vc4_hvs_plane_ops={
+static const display_plane_ops vc4_hvs_plane_ops={
 	.check=vc4_hvs_check,.commit=vc4_hvs_commit,.disable=vc4_hvs_plane_disable,
 };
 
-int vc4_hvs_channel_enable(vc4_hvs*hvs,unsigned channel,const drm_mode*mode){
+int vc4_hvs_channel_enable(vc4_hvs*hvs,unsigned channel,const display_timing*mode){
 	uint32_t base,top;
 	if(unlikely(!hvs||channel>=VC4_HVS_CHANNELS||!mode))RET(EINVAL);
 	base=channel*1024U,top=base+1020U;
@@ -222,43 +230,66 @@ static bool vc4_hvs_irq(unsigned irq,void*arg){
 }
 
 static int vc4_hvs_probe(device*dev){
+	const vc4_hvs_variant*variant;
 	vc4_hvs*hvs;
-	vc4_drm*master;
+	vc4_display*master;
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(hvs=dev->data)||!dev->res||dev->res->length<0x8000))
+	if(unlikely(!dev||!(hvs=dev->data)||!dev->of.match||
+	   !(variant=dev->of.match->data)||!dev->res||
+	   dev->res->length<variant->minimum_length))
 		RET(ENODEV);
-	if(!(master=vc4_drm_get()))RET(EPROBE_DEFER);
+	if(!(master=vc4_display_get()))RET(EPROBE_DEFER);
+	if(unlikely(master->generation!=variant->generation))RET(ENODEV);
+	/* VC6 uses a different per-channel register block and display-list ABI. */
+	if(variant->generation==VC4_GENERATION_6)RET(ENOTSUP);
 	if(active_hvs&&active_hvs!=hvs)RET(EBUSY);
-	hvs->dev=dev,hvs->base=(uint8_t*)(uintptr_t)dev->res->base,hvs->master=master;
+	hvs->dev=dev,hvs->base=(uint8_t*)(uintptr_t)dev->res->base;
+	hvs->master=master,hvs->variant=variant;
 	spinlock_init(&hvs->lock);
-	hvs->clock=clk_get(dev,NULL);
-	if(!hvs->clock)RET(errno?:EPROBE_DEFER);
+	if(variant->generation>=VC4_GENERATION_5){
+		hvs->clock=clk_get(dev,NULL);
+		if(!hvs->clock)RET(errno?:EPROBE_DEFER);
+	}
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
-	CHKRET(clk_prepare_enable(hvs->clock));
+	if(hvs->clock)CHKRET(clk_prepare_enable(hvs->clock));
 	hvs_write(hvs,HVS_DISPCTRL,hvs_read(hvs,HVS_DISPCTRL)|HVS_GLOBAL_ENABLE);
 	for(unsigned i=0;i<VC4_HVS_CHANNELS;i++){
-		hvs->planes[i]=(drm_plane){
+		hvs->planes[i]=(display_plane){
 			.dev=dev,.name="vc5-hvs-channel",.ops=&vc4_hvs_plane_ops,
-			.type=DRM_PLANE_PRIMARY,.max_layers=DRM_MAX_PLANES,.private=hvs,
+			.type=DISPLAY_PLANE_PRIMARY,.max_layers=DISPLAY_PIPELINE_MAX_PLANES,.private=hvs,
 		};
-		CHKRET(drm_plane_register(&master->drm,&hvs->planes[i]));
-		hvs_write(hvs,HVS_DLIST_START+i*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
+		CHKRET(display_plane_register(&master->pipeline,&hvs->planes[i]));
+		hvs_write(hvs,variant->dlist_start+i*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
 		hvs_write(hvs,HVS_DISPLIST(i),i*HVS_CHANNEL_WORDS);
 	}
 	if((r=irq_register(irq,vc4_hvs_irq,hvs,"vc4-hvs"))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	hvs->irq=irq,irq_enable(irq);
 	master->hvs=hvs,active_hvs=hvs;
-	dev_info(dev,"HVS5 compositor with %u channels on IRQ %u",
-		VC4_HVS_CHANNELS,irq);
+	dev_info(dev,"%s compositor with %u channels on IRQ %u",
+		variant->name,VC4_HVS_CHANNELS,irq);
 	return 0;
 }
 
+static const vc4_hvs_variant bcm2835_hvs={
+	.generation=VC4_GENERATION_4,.dlist_start=0x2000,
+	.minimum_length=0x6000,.name="HVS4",
+};
+static const vc4_hvs_variant bcm2711_hvs={
+	.generation=VC4_GENERATION_5,.dlist_start=0x4000,
+	.minimum_length=0x8000,.name="HVS5",
+};
+static const vc4_hvs_variant bcm2712_hvs={
+	.generation=VC4_GENERATION_6,.dlist_start=0x0000,
+	.minimum_length=0x1a000,.name="HVS6",
+};
+
 static const of_match vc4_hvs_of_match[]={
-	{"brcm,bcm2711-hvs",NULL},
-	{"brcm,bcm2835-hvs",NULL},
+	{"brcm,bcm2711-hvs",&bcm2711_hvs},
+	{"brcm,bcm2712-hvs",&bcm2712_hvs},
+	{"brcm,bcm2835-hvs",&bcm2835_hvs},
 	{NULL,NULL},
 };
 
