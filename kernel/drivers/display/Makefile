@@ -4,7 +4,6 @@ target-kernel-drivers-display += $(O)/kernel/drivers/display/fbdev.c.o
 target-kernel-drivers-display += $(O)/kernel/drivers/display/simplefb.c.o
 target-kernel-drivers-display += $(O)/kernel/drivers/display/efifb.c.o
 target-kernel-drivers-display += $(O)/kernel/drivers/display/qemu-ramfb.c.o
-include $(TOPDIR)/kernel/drivers/display/drm/Makefile
 target-kernel-drivers-display += $(O)/kernel/drivers/display/pipeline.c.o
 target-kernel-drivers-display += $(O)/kernel/drivers/display/output.c.o
 target-kernel-drivers-display += $(O)/kernel/drivers/display/link.c.o
