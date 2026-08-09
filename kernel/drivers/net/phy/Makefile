@@ -1,0 +1,4 @@
+target-kernel-drivers += $(O)/kernel/drivers/net/phy/builtin.a
+target-kernel-phy += $(O)/kernel/drivers/net/phy/core.c.o
+target-kernel-phy += $(O)/kernel/drivers/net/phy/fixed.c.o
+$(O)/kernel/drivers/net/phy/builtin.a: $(target-kernel-phy)

@@ -31,5 +31,6 @@ include $(TOPDIR)/kernel/drivers/pci/Makefile
 include $(TOPDIR)/kernel/drivers/serial/Makefile
 include $(TOPDIR)/kernel/drivers/rtc/Makefile
 include $(TOPDIR)/kernel/drivers/firmware/Makefile
+include $(TOPDIR)/kernel/drivers/net/Makefile
 $(O)/kernel/drivers/builtin.a: $(target-kernel-drivers)
 target-kernel += $(O)/kernel/drivers/builtin.a

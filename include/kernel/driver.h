@@ -31,6 +31,10 @@ enum driver_type{
 	DRIVER_I2C_BUS,           // i2c master host controller
 	DRIVER_SPI_DEV,           // spi slave device
 	DRIVER_I2C_DEV,           // i2c slave device
+	DRIVER_MDIO,              // management data bus
+	DRIVER_NET_PHY,           // Ethernet transceiver
+	DRIVER_NET,               // Ethernet MAC
+	DRIVER_SFP,               // pluggable transceiver cage
 	DRIVER_MAX = UINT64_MAX,
 };
 #define HAVE_driver_type
