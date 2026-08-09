@@ -215,7 +215,9 @@ static void mdio_scan_of(mii_bus*bus){
 int mdiobus_register(mii_bus*bus){
 	mii_bus*it;
 	int r=0;
-	if(unlikely(!bus||!bus->read||!bus->write))RET(EINVAL);
+	if(unlikely(!bus||
+	   ((!bus->read||!bus->write)&&(!bus->read_c45||!bus->write_c45))))
+		RET(EINVAL);
 	if(!bus->name[0])strlcpy(bus->name,"MDIO bus",sizeof(bus->name));
 	if(!bus->id[0])snprintf(bus->id,sizeof(bus->id),"mdio-%p",bus);
 	if(bus->unregistering)RET(ENODEV);

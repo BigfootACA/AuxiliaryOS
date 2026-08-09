@@ -160,6 +160,12 @@ extern int phy_modify_mmd(
 extern int genphy_soft_reset(phy_device*phydev);
 extern int genphy_config_aneg(phy_device*phydev);
 extern int genphy_read_status(phy_device*phydev);
+extern int genphy_c45_soft_reset(phy_device*phydev);
+extern int genphy_c45_config_aneg(phy_device*phydev);
+extern int genphy_c45_read_status(phy_device*phydev);
+extern int genphy_c45_read_devices(phy_device*phydev,uint32_t*devices);
+extern int genphy_suspend(phy_device*phydev);
+extern int genphy_resume(phy_device*phydev);
 extern int phy_connect_direct(
 	struct net_device*dev,phy_device*phydev,
 	void(*adjust_link)(struct net_device*,phy_device*),phy_interface_t interface
