@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _AUX_STMMAC_H
+#define _AUX_STMMAC_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<libfdt.h>
+#include<kernel/fdt.h>
+#include<kernel/of.h>
+#include<kernel/irq.h>
+#include<kernel/log.h>
+#include<kernel/spinlock.h>
+#include<kernel/dma.h>
+#include<kernel/driver.h>
+#include<kernel/driver/clock.h>
+#include<kernel/mdio.h>
+#include<kernel/mmio.h>
+#include<kernel/net/phy.h>
+#include<kernel/netdevice.h>
+#include<kernel/reset.h>
+#include<kernel/task.h>
+
+#define STMMAC_RX_RING_SIZE 64U
+#define STMMAC_TX_RING_SIZE 64U
+#define STMMAC_BUFFER_SIZE  2048U
+#define STMMAC_MDIO_TIMEOUT 100000U
+
+#define STMMAC_IRQ_RX    BIT(0)
+#define STMMAC_IRQ_TX    BIT(1)
+#define STMMAC_IRQ_FATAL BIT(2)
+
+typedef struct stmmac_desc{
+	uint32_t des0;
+	uint32_t des1;
+	uint32_t des2;
+	uint32_t des3;
+}cdecl_attr_packed stmmac_desc;
+
+typedef struct stmmac_buffer{
+	uint8_t*cpu;
+	dma_addr_t dma;
+}stmmac_buffer;
+
+typedef struct stmmac_priv stmmac_priv;
+typedef struct stmmac_hw_ops stmmac_hw_ops;
+typedef struct stmmac_platform_data stmmac_platform_data;
+
+struct stmmac_hw_ops{
+	const char*name;
+	bool descriptor_v4;
+	bool dma_64bit;
+	int(*reset)(stmmac_priv*priv);
+	int(*init)(stmmac_priv*priv);
+	void(*start)(stmmac_priv*priv);
+	void(*stop)(stmmac_priv*priv);
+	void(*kick_tx)(stmmac_priv*priv,dma_addr_t tail);
+	void(*kick_rx)(stmmac_priv*priv,dma_addr_t tail);
+	uint32_t(*irq_status)(stmmac_priv*priv);
+	void(*set_mac)(stmmac_priv*priv,const uint8_t mac[6]);
+	void(*set_filter)(stmmac_priv*priv,uint32_t flags);
+	void(*set_link)(stmmac_priv*priv,int speed,int duplex);
+	int(*mdio_read)(stmmac_priv*priv,int addr,int reg);
+	int(*mdio_write)(stmmac_priv*priv,int addr,int reg,uint16_t value);
+};
+
+struct stmmac_platform_data{
+	const stmmac_hw_ops*ops;
+	int(*setup)(stmmac_priv*priv);
+	void(*cleanup)(stmmac_priv*priv);
+	void*private;
+};
+
+struct stmmac_priv{
+	device*dev;
+	uint8_t*base;
+	const stmmac_platform_data*plat;
+	const stmmac_hw_ops*hw;
+	net_device*netdev;
+	clk*clock;
+	reset_control*reset;
+	mii_bus*mdiobus;
+	phy_device*phydev;
+	stmmac_desc*rx_desc;
+	stmmac_desc*tx_desc;
+	dma_addr_t rx_desc_dma;
+	dma_addr_t tx_desc_dma;
+	stmmac_buffer rx_buf[STMMAC_RX_RING_SIZE];
+	stmmac_buffer tx_buf[STMMAC_TX_RING_SIZE];
+	unsigned rx_cur;
+	unsigned tx_head;
+	unsigned tx_tail;
+	unsigned tx_used;
+	unsigned irq;
+	irq_type irq_type;
+	spinlock state_lock;
+	wait_queue rx_wait;
+	task*rx_worker;
+	void*glue;
+	bool irq_claimed;
+	bool opened;
+	bool rx_pending;
+	bool stopping;
+};
+
+extern int stmmac_probe(device*dev,const stmmac_platform_data*plat);
+extern const stmmac_hw_ops stmmac_dwmac1000_ops;
+extern const stmmac_hw_ops stmmac_dwmac4_ops;
+extern const stmmac_hw_ops stmmac_sun8i_ops;
+
+static inline uint32_t stmmac_read(stmmac_priv*priv,unsigned reg){
+	return mmio_read32(priv->base+reg);
+}
+
+static inline void stmmac_write(stmmac_priv*priv,unsigned reg,uint32_t value){
+	mmio_write32(priv->base+reg,value);
+}
+
+#endif
