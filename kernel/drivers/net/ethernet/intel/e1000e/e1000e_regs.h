@@ -1,0 +1,110 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _AUX_E1000E_REGS_H
+#define _AUX_E1000E_REGS_H
+
+#define E1000E_CTRL       0x00000U
+#define E1000E_STATUS     0x00008U
+#define E1000E_EERD       0x00014U
+#define E1000E_CTRL_EXT   0x00018U
+#define E1000E_MDIC       0x00020U
+#define E1000E_ICR        0x000c0U
+#define E1000E_ITR        0x000c4U
+#define E1000E_IMS        0x000d0U
+#define E1000E_IMC        0x000d8U
+#define E1000E_IVAR       0x000e4U
+#define E1000E_RCTL       0x00100U
+#define E1000E_TXCW       0x00178U
+#define E1000E_TCTL       0x00400U
+#define E1000E_TIPG       0x00410U
+#define E1000E_RDBAL      0x02800U
+#define E1000E_RDBAH      0x02804U
+#define E1000E_RDLEN      0x02808U
+#define E1000E_RDH        0x02810U
+#define E1000E_RDT        0x02818U
+#define E1000E_RDTR       0x02820U
+#define E1000E_RXDCTL     0x02828U
+#define E1000E_RADV       0x0282cU
+#define E1000E_TDBAL      0x03800U
+#define E1000E_TDBAH      0x03804U
+#define E1000E_TDLEN      0x03808U
+#define E1000E_TDH        0x03810U
+#define E1000E_TDT        0x03818U
+#define E1000E_TIDV       0x03820U
+#define E1000E_TXDCTL     0x03828U
+#define E1000E_TADV       0x0382cU
+#define E1000E_RXCSUM     0x05000U
+#define E1000E_RFCTL      0x05008U
+#define E1000E_MTA        0x05200U
+#define E1000E_RAL        0x05400U
+#define E1000E_RAH        0x05404U
+
+#define E1000E_CTRL_SLU          BIT(6)
+#define E1000E_CTRL_RST          BIT(26)
+#define E1000E_CTRL_EXT_DRV_LOAD BIT(28)
+#define E1000E_TXCW_FD           BIT(5)
+#define E1000E_TXCW_PAUSE        (BIT(7)|BIT(8))
+#define E1000E_TXCW_ANE          BIT(31)
+
+#define E1000E_STATUS_FD         BIT(0)
+#define E1000E_STATUS_LU         BIT(1)
+#define E1000E_STATUS_SPEED_MASK (BIT(6)|BIT(7))
+#define E1000E_STATUS_SPEED_100  BIT(6)
+#define E1000E_STATUS_SPEED_1000 BIT(7)
+
+#define E1000E_RCTL_EN    BIT(1)
+#define E1000E_RCTL_UPE   BIT(3)
+#define E1000E_RCTL_MPE   BIT(4)
+#define E1000E_RCTL_BAM   BIT(15)
+#define E1000E_RCTL_SECRC BIT(26)
+
+#define E1000E_TCTL_EN   BIT(1)
+#define E1000E_TCTL_PSP  BIT(3)
+#define E1000E_TCTL_RTLC BIT(24)
+#define E1000E_TCTL_CT(v)   (((uint32_t)(v)&0xffU)<<4)
+#define E1000E_TCTL_COLD(v) (((uint32_t)(v)&0x3ffU)<<12)
+
+#define E1000E_RXD_STAT_DD  BIT(0)
+#define E1000E_RXD_STAT_EOP BIT(1)
+#define E1000E_RXD_ERR_FRAME 0x97U
+
+#define E1000E_TXD_CMD_EOP  BIT(0)
+#define E1000E_TXD_CMD_IFCS BIT(1)
+#define E1000E_TXD_CMD_RS   BIT(3)
+#define E1000E_TXD_STAT_DD  BIT(0)
+#define E1000E_TXD_STAT_EC  BIT(1)
+#define E1000E_TXD_STAT_LC  BIT(2)
+#define E1000E_TXD_STAT_TU  BIT(3)
+
+#define E1000E_ICR_TXDW   BIT(0)
+#define E1000E_ICR_LSC    BIT(2)
+#define E1000E_ICR_RXSEQ  BIT(3)
+#define E1000E_ICR_RXDMT0 BIT(4)
+#define E1000E_ICR_RXO    BIT(6)
+#define E1000E_ICR_RXT0   BIT(7)
+#define E1000E_ICR_RXQ0   BIT(20)
+#define E1000E_ICR_TXQ0   BIT(22)
+#define E1000E_ICR_OTHER  BIT(24)
+#define E1000E_ICR_ASSERTED BIT(31)
+#define E1000E_LEGACY_IRQ_MASK (E1000E_ICR_TXDW|E1000E_ICR_LSC| \
+	E1000E_ICR_RXSEQ|E1000E_ICR_RXDMT0|E1000E_ICR_RXO|E1000E_ICR_RXT0)
+#define E1000E_MSIX_IRQ_MASK \
+	(E1000E_ICR_RXQ0|E1000E_ICR_TXQ0|E1000E_ICR_OTHER)
+
+#define E1000E_EERD_START      BIT(0)
+#define E1000E_EERD_DONE       BIT(1)
+#define E1000E_EERD_ADDR_SHIFT 2U
+#define E1000E_EERD_DATA_SHIFT 16U
+#define E1000E_NVM_CHECKSUM_REG 0x3fU
+#define E1000E_NVM_SUM          0xbabaU
+
+#define E1000E_MDIC_REG_SHIFT 16U
+#define E1000E_MDIC_PHY_SHIFT 21U
+#define E1000E_MDIC_OP_WRITE  BIT(26)
+#define E1000E_MDIC_OP_READ   BIT(27)
+#define E1000E_MDIC_READY     BIT(28)
+#define E1000E_MDIC_ERROR     BIT(30)
+
+#define E1000E_RAH_AV BIT(31)
+#define E1000E_IVAR_VALID 0x08U
+
+#endif

@@ -2,3 +2,4 @@
 include $(TOPDIR)/kernel/drivers/net/ethernet/broadcom/Makefile
 include $(TOPDIR)/kernel/drivers/net/ethernet/stmmac/Makefile
 include $(TOPDIR)/kernel/drivers/net/ethernet/intel/e1000/Makefile
+include $(TOPDIR)/kernel/drivers/net/ethernet/intel/e1000e/Makefile
