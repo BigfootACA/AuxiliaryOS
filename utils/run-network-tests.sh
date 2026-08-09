@@ -27,6 +27,7 @@ With no options, test virtio-net-pci to preserve the original behavior.
   -d, --device DEVICE  test one device (default: virtio)
       --all            test every known device supported by this QEMU
       --list           list device aliases, QEMU models, and availability
+      --no-build       reuse an existing ARM64 kernel and initramfs
   -h, --help           display this help and exit
 
 DEVICE is one of: virtio, e1000, e1000e, igb, vmxnet3, rtl8139, r8169.
@@ -52,6 +53,7 @@ ALL_DEVICES=(virtio e1000 e1000e igb vmxnet3 rtl8139 r8169)
 SELECTED_DEVICE=virtio
 SELECT_MODE=single
 SELECTION_SET=0
+SKIP_BUILD=0
 while [ "$#" -gt 0 ];do
 	case "$1" in
 		-d|--device)
@@ -79,6 +81,10 @@ while [ "$#" -gt 0 ];do
 			[ "$SELECTION_SET" = 0 ]||{ echo "--list cannot be combined with --device or --all" >&2;exit 2; }
 			SELECT_MODE=list
 			SELECTION_SET=1
+			shift
+			;;
+		--no-build)
+			SKIP_BUILD=1
 			shift
 			;;
 		-h|--help)
@@ -180,8 +186,15 @@ MACHINE=(
 	-smp "$QEMU_SMP" -m 256M -display none -no-reboot
 )
 
-make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 -j"$(nproc)" all||
-	fail "ARM64 build failed"
+if [ "$SKIP_BUILD" = 0 ];then
+	make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 -j"$(nproc)" all||
+		fail "ARM64 build failed"
+else
+	for artifact in kernel.kern initramfs.cpio;do
+		[ -s "$BUILD_DIR/$artifact" ]||
+			fail "missing existing build artifact: $BUILD_DIR/$artifact"
+	done
+fi
 
 "$QEMU" "${MACHINE[@]}" -machine dumpdtb="$DTB" \
 	>/dev/null 2>&1||fail "QEMU device-tree generation failed"
