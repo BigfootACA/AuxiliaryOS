@@ -39,6 +39,7 @@ struct irq_desc{
 	irq_data data;
 	struct irq_action*actions;
 	uint64_t count;
+	unsigned readers;
 	bool enabled;
 };
 
@@ -435,6 +436,10 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 	return 0;
 }
 
+static void irq_synchronize(unsigned irq){
+	while(__atomic_load_n(&irqs[irq].readers,__ATOMIC_ACQUIRE))cpu_relax();
+}
+
 int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg){
 	struct irq_action*a,*prev=NULL;
 	uintn_t flags;
@@ -451,6 +456,7 @@ int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg){
 		a->retired=true;
 		spinlock_unlock_irqrestore(&irq_action_lock,flags);
 		if(last)irq_disable(irq);
+		irq_synchronize(irq);
 		return 0;
 	}
 	spinlock_unlock_irqrestore(&irq_action_lock,flags);
@@ -472,6 +478,7 @@ int irq_unregister(unsigned irq){
 	}
 	irq_reap_actions_locked();
 	spinlock_unlock_irqrestore(&irq_action_lock,flags);
+	irq_synchronize(irq);
 	return 0;
 }
 
@@ -532,6 +539,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 		return false;
 	}
 	irqs_total++,d=&irqs[irq],d->count++;
+	__atomic_add_fetch(&d->readers,1,__ATOMIC_ACQUIRE);
 	__atomic_add_fetch(&irq_action_readers,1,__ATOMIC_ACQUIRE);
 	if(likely(d->enabled))for(a=__atomic_load_n(&d->actions,__ATOMIC_ACQUIRE);a;
 		a=__atomic_load_n(&a->next,__ATOMIC_ACQUIRE)){
@@ -549,6 +557,7 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 	}
 	if(likely(d->data.chip&&d->data.chip->eoi))d->data.chip->eoi(&d->data,token);
 	__atomic_sub_fetch(&irq_action_readers,1,__ATOMIC_RELEASE);
+	__atomic_sub_fetch(&d->readers,1,__ATOMIC_RELEASE);
 	__atomic_sub_fetch(&irq_domain_readers,1,__ATOMIC_RELEASE);
 	return handled;
 }
