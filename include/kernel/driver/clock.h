@@ -118,6 +118,7 @@ extern int clk_provider_register(clk_provider*provider);
 extern int clk_provider_unregister(clk_provider*provider);
 extern clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern clk*clk_get(device*consumer,const char*id);
+extern clk*clk_get_index(device*consumer,unsigned index);
 extern clk*clk_get_optional(device*consumer,const char*id);
 extern void clk_put(clk*clock);
 extern int clk_prepare(clk*clock);

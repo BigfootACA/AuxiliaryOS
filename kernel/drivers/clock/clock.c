@@ -13,6 +13,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -134,7 +135,9 @@ static clk_hw*provider_lookup(device*dev,const uint32_t*args,unsigned count){
 	return xlate?xlate(provider,args,count):NULL;
 }
 
-static clk*clk_get_internal(device*consumer,const char*id,bool optional){
+static clk*clk_get_internal(device*consumer,const char*id,unsigned index,
+	bool optional
+){
 	int r;
 	clk*clock;
 	clk_hw*hw;
@@ -142,7 +145,8 @@ static clk*clk_get_internal(device*consumer,const char*id,bool optional){
 	of_phandle_args args;
 	if(unlikely(!consumer))EPRET(EINVAL);
 	if(id)r=of_parse_phandle_with_args_by_name(&consumer->of,"clocks","#clock-cells","clock-names",id,&args);
-	else r=of_parse_phandle_with_args(&consumer->of,"clocks","#clock-cells",0,&args);
+	else r=of_parse_phandle_with_args(&consumer->of,"clocks","#clock-cells",
+		(int)index,&args);
 	if(r){
 		if(optional&&(r==ENOENT||r==ENODEV)){errno=0;return NULL;}
 		EPRET(r);
@@ -161,8 +165,16 @@ static clk*clk_get_internal(device*consumer,const char*id,bool optional){
 	return clock;
 }
 
-clk*clk_get(device*consumer,const char*id){return clk_get_internal(consumer,id,false);}
-clk*clk_get_optional(device*consumer,const char*id){return clk_get_internal(consumer,id,true);}
+clk*clk_get(device*consumer,const char*id){
+	return clk_get_internal(consumer,id,0,false);
+}
+clk*clk_get_index(device*consumer,unsigned index){
+	if(unlikely(index>INT_MAX))EPRET(EOVERFLOW);
+	return clk_get_internal(consumer,NULL,index,false);
+}
+clk*clk_get_optional(device*consumer,const char*id){
+	return clk_get_internal(consumer,id,0,true);
+}
 
 void clk_put(clk*clock){
 	clk**it;
