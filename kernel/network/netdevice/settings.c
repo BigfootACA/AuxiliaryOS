@@ -1,0 +1,310 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Network interface runtime configuration.
+ */
+
+#define TAG "netdev-settings"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/net/netdevice.h>
+
+static int netdev_callback_begin(net_device*dev){
+	uintn_t dev_flags,tx_flags;
+	int r;
+	if(unlikely(!dev))return EINVAL;
+	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+		return ENODEV;
+	}
+	dev->tx_blocked=true;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	while(dev->tx_active){
+		r=wait_queue_wait_guarded_irqsave(&dev->tx_wait,&dev->tx_lock,&tx_flags);
+		if(r){
+			dev_flags=spinlock_lock_irqsave(&dev->lock);
+			dev->tx_blocked=false;
+			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+			return r;
+		}
+	}
+	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	return 0;
+}
+
+static void netdev_callback_end(net_device*dev){
+	uintn_t flags;
+	if(unlikely(!dev))return;
+	flags=spinlock_lock_irqsave(&dev->tx_lock);
+	dev->tx_blocked=false;
+	spinlock_unlock_irqrestore(&dev->tx_lock,flags);
+}
+
+int netdev_set_up(net_device*dev,bool up){
+	bool current,pending,need_stop;
+	uintn_t dev_flags,tx_flags;
+	int r=0;
+	if(unlikely(!dev))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+		mutex_unlock(&dev->lifecycle_lock);
+		RET(ENODEV);
+	}
+	current=has_bit(dev->flags,NETDEV_F_UP);
+	pending=dev->stop_pending;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	need_stop=pending||(!up&&current);
+	if(current==up&&!need_stop){
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+		mutex_unlock(&dev->lifecycle_lock);
+		return 0;
+	}
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	dev->tx_blocked=true;
+	if(need_stop)dev->rx_blocked=true;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	while(dev->tx_active||(need_stop&&dev->rx_active)){
+		r=wait_queue_wait_guarded_irqsave(&dev->tx_wait,&dev->tx_lock,&tx_flags);
+		if(r){
+			dev_flags=spinlock_lock_irqsave(&dev->lock);
+			dev->tx_blocked=false;
+			if(need_stop)dev->rx_blocked=false;
+			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+			mutex_unlock(&dev->lifecycle_lock);
+			return SETERR(r);
+		}
+	}
+	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	if(need_stop){
+		dev_flags=spinlock_lock_irqsave(&dev->lock);
+		dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
+		dev->stop_pending=true;
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		if(dev->ops->stop&&(r=dev->ops->stop(dev))!=0){
+			if(r<0)r=-r;
+			dev_flags=spinlock_lock_irqsave(&dev->lock);
+			dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
+			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+			goto out;
+		}
+		dev_flags=spinlock_lock_irqsave(&dev->lock);
+		dev->stop_pending=false;
+		dev->rx_blocked=false;
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	}
+	if(up){
+		if(dev->ops->open&&(r=dev->ops->open(dev))!=0)goto out;
+		tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+		dev_flags=spinlock_lock_irqsave(&dev->lock);
+		if(dev->registered){
+			dev->flags|=NETDEV_F_UP;
+			dev->rx_blocked=false;
+		}
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		dev->tx_blocked=false;
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	}else{
+		tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+		dev->tx_blocked=false;
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	}
+	out:
+	if(r<0)r=-r;
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	pending=dev->stop_pending;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	if(r&&!pending){
+		tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+		dev->tx_blocked=false;
+		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+		dev_flags=spinlock_lock_irqsave(&dev->lock);
+		dev->rx_blocked=false;
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	}
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
+int netdev_set_carrier(net_device*dev,bool carrier){
+	uintn_t flags;
+	if(unlikely(!dev))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		RET(ENODEV);
+	}
+	if(carrier)dev->flags|=NETDEV_F_RUNNING;
+	else dev->flags&=~NETDEV_F_RUNNING;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	return 0;
+}
+
+int netdev_set_mtu(net_device*dev,uint32_t mtu){
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!dev||mtu==0))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	if((r=netdev_callback_begin(dev))!=0)goto out;
+	if(dev->ops->set_mtu&&(r=dev->ops->set_mtu(dev,mtu))!=0)goto unblock;
+	flags=spinlock_lock_irqsave(&dev->lock);
+	dev->mtu=mtu;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	unblock:
+	netdev_callback_end(dev);
+	out:
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
+int netdev_set_tx_queue_len(net_device*dev,uint32_t length){
+	uintn_t flags;
+	if(unlikely(!dev))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		RET(ENODEV);
+	}
+	dev->tx_queue_len=length;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	return 0;
+}
+
+int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){
+	uint32_t changeable=NETDEV_F_PROMISC|NETDEV_F_ALLMULTI|NETDEV_F_NOARP;
+	uint32_t old,next,user;
+	uintn_t lock_flags;
+	int r=0;
+	if(unlikely(!dev||has_bit(mask,NETDEV_F_UP)))RET(EINVAL);
+	if(unlikely(mask&~changeable))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	if((r=netdev_callback_begin(dev))!=0)goto done;
+	lock_flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+		r=ENODEV;
+		goto unblock;
+	}
+	old=dev->flags;
+	user=(dev->rx_user_flags&~mask)|(flags&mask);
+	next=(old&~changeable)|(user&changeable);
+	if(dev->promiscuity)next|=NETDEV_F_PROMISC;
+	if(dev->allmulti)next|=NETDEV_F_ALLMULTI;
+	spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+	if(next==old){
+		lock_flags=spinlock_lock_irqsave(&dev->lock);
+		dev->rx_user_flags=user;
+		spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+		goto unblock;
+	}
+	if(dev->ops->set_rx_mode&&(r=dev->ops->set_rx_mode(dev,next))!=0)goto unblock;
+	lock_flags=spinlock_lock_irqsave(&dev->lock);
+	dev->rx_user_flags=user;
+	dev->flags=next;
+	spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+	unblock:
+	netdev_callback_end(dev);
+	done:
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
+int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta){
+	unsigned current,next_count;
+	uint32_t old,next;
+	uintn_t lock_flags;
+	bool invalid;
+	int r=0;
+	invalid=!dev||(flag!=NETDEV_F_PROMISC&&flag!=NETDEV_F_ALLMULTI);
+	invalid=invalid||(delta!=1&&delta!=-1);
+	if(unlikely(invalid))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	if((r=netdev_callback_begin(dev))!=0)goto done;
+	lock_flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+		r=ENODEV;
+		goto unblock;
+	}
+	current=flag==NETDEV_F_PROMISC?dev->promiscuity:dev->allmulti;
+	if(delta<0&&!current){
+		spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+		r=ENOENT;
+		goto unblock;
+	}
+	if(delta>0&&current==UINT_MAX){
+		spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+		r=EOVERFLOW;
+		goto unblock;
+	}
+	next_count=delta>0?current+1:current-1;
+	old=next=dev->flags;
+	if(next_count)next|=flag;
+	else if(!has_bit(dev->rx_user_flags,flag))next&=~flag;
+	spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+	if(next!=old&&dev->ops->set_rx_mode&&(r=dev->ops->set_rx_mode(dev,next))!=0)goto unblock;
+	lock_flags=spinlock_lock_irqsave(&dev->lock);
+	if(flag==NETDEV_F_PROMISC)dev->promiscuity=next_count;
+	else dev->allmulti=next_count;
+	dev->flags=next;
+	spinlock_unlock_irqrestore(&dev->lock,lock_flags);
+	unblock:
+	netdev_callback_end(dev);
+	done:
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
+int netdev_set_address(net_device*dev,const void*address,size_t length){
+	int r=0;
+	bool registered;
+	uintn_t dev_flags,tx_flags;
+	if(unlikely(!dev||(!address&&length)||length>NETDEV_ADDR_LEN))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	registered=dev->registered;
+	dev->tx_blocked=true;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	while(dev->tx_active){
+		r=wait_queue_wait_guarded_irqsave(&dev->tx_wait,&dev->tx_lock,&tx_flags);
+		if(r){
+			dev->tx_blocked=false;
+			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+			mutex_unlock(&dev->lifecycle_lock);
+			return SETERR(r);
+		}
+	}
+	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	if(registered&&dev->ops->set_mac_address)r=dev->ops->set_mac_address(dev,address,length);
+	if(r)goto done;
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
+	memzero(dev->dev_addr,sizeof(dev->dev_addr));
+	if(length)memcpy(dev->dev_addr,address,length);
+	dev->addr_len=(uint8_t)length;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+	done:
+	netdev_callback_end(dev);
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
