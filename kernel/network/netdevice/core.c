@@ -401,6 +401,7 @@ int netdev_set_name(net_device*dev,const char*name){
 	int r=0;
 	uintn_t flags;
 	if(unlikely(!dev||!name_valid(name,false)))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
 	spinlock_lock(&netdev_lock);
 	if(!dev->registered)r=ENODEV;
 	else if(find_name_locked(name)&&strcmp(dev->name,name))r=EEXIST;
@@ -410,6 +411,7 @@ int netdev_set_name(net_device*dev,const char*name){
 		spinlock_unlock_irqrestore(&dev->lock,flags);
 	}
 	spinlock_unlock(&netdev_lock);
+	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	return 0;
 }
