@@ -28,12 +28,14 @@ static int netdev_callback_begin(net_device*dev){
 		return ENODEV;
 	}
 	dev->tx_blocked=true;
+	dev->rx_blocked=true;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
-	while(dev->tx_active){
+	while(dev->tx_active||dev->rx_active){
 		r=wait_queue_wait_guarded_irqsave(&dev->tx_wait,&dev->tx_lock,&tx_flags);
 		if(r){
 			dev_flags=spinlock_lock_irqsave(&dev->lock);
 			dev->tx_blocked=false;
+			dev->rx_blocked=false;
 			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 			return r;
@@ -44,10 +46,13 @@ static int netdev_callback_begin(net_device*dev){
 }
 
 static void netdev_callback_end(net_device*dev){
-	uintn_t flags;
+	uintn_t flags,dev_flags;
 	if(unlikely(!dev))return;
 	flags=spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	dev->tx_blocked=false;
+	dev->rx_blocked=false;
+	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&dev->tx_lock,flags);
 }
 
@@ -277,24 +282,15 @@ int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta){
 int netdev_set_address(net_device*dev,const void*address,size_t length){
 	int r=0;
 	bool registered;
-	uintn_t dev_flags,tx_flags;
+	bool blocked=false;
+	uintn_t dev_flags;
 	if(unlikely(!dev||(!address&&length)||length>NETDEV_ADDR_LEN))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
-	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	registered=dev->registered;
-	dev->tx_blocked=true;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
-	while(dev->tx_active){
-		r=wait_queue_wait_guarded_irqsave(&dev->tx_wait,&dev->tx_lock,&tx_flags);
-		if(r){
-			dev->tx_blocked=false;
-			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
-			mutex_unlock(&dev->lifecycle_lock);
-			return SETERR(r);
-		}
-	}
-	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	if(registered&&(r=netdev_callback_begin(dev))!=0)goto out;
+	blocked=registered;
 	if(registered&&dev->ops->set_mac_address)r=dev->ops->set_mac_address(dev,address,length);
 	if(r)goto done;
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
@@ -303,7 +299,8 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	dev->addr_len=(uint8_t)length;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	done:
-	netdev_callback_end(dev);
+	if(blocked)netdev_callback_end(dev);
+	out:
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	return 0;
