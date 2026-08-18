@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#define TAG "tulip"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/net/ethernet.h>
+#include<platform.h>
+#include"tulip.h"
+
+static uint16_t tulip_read_eeprom(tulip_private*p,unsigned location,unsigned address_bits){
+	uint32_t command=location|(TULIP_EE_READ_CMD<<address_bits);
+	uint16_t value=0;
+	tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE&~TULIP_EE_CS);
+	tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE);
+	for(uint32_t bit=1U<<(address_bits+3U);bit;bit>>=1U){
+		uint32_t data=command&bit?TULIP_EE_DATA_WRITE:0;
+		tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE|data);
+		(void)tulip_read32(p,TULIP_CSR9);
+		tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE|data|TULIP_EE_SHIFT_CLK);
+		(void)tulip_read32(p,TULIP_CSR9);
+	}
+	tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE);
+	for(unsigned bit=0;bit<16;bit++){
+		value=(uint16_t)((value<<1)|
+			(!!(tulip_read32(p,TULIP_CSR9)&TULIP_EE_DATA_READ)));
+		tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE|TULIP_EE_SHIFT_CLK);
+		(void)tulip_read32(p,TULIP_CSR9);
+		tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE);
+		(void)tulip_read32(p,TULIP_CSR9);
+	}
+	tulip_write32(p,TULIP_CSR9,TULIP_EE_ENABLE&~TULIP_EE_CS);
+	return value;
+}
+
+int tulip_read_mac(tulip_private*p,uint8_t*address){
+	uint16_t words[3];
+	if(unlikely(!p||!address))RET(EINVAL);
+	for(unsigned i=0;i<3;i++)words[i]=tulip_read_eeprom(p,i,6);
+	for(unsigned i=0;i<3;i++){
+		address[i*2]=(uint8_t)words[i];
+		address[i*2+1]=(uint8_t)(words[i]>>8);
+	}
+	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
+}
+
+int tulip_alloc_rings(tulip_private*p){
+	if(unlikely(!p))RET(EINVAL);
+	p->rx_ring=dma_alloc_coherent(
+		p->dma_dev,sizeof(*p->rx_ring)*TULIP_RX_RING_SIZE,&p->rx_ring_dma
+	);
+	p->tx_ring=dma_alloc_coherent(
+		p->dma_dev,sizeof(*p->tx_ring)*TULIP_TX_RING_SIZE,&p->tx_ring_dma
+	);
+	p->rx_buffers=dma_alloc_coherent(
+		p->dma_dev,TULIP_RX_RING_SIZE*TULIP_BUFFER_SIZE,&p->rx_buffers_dma
+	);
+	p->tx_buffers=dma_alloc_coherent(
+		p->dma_dev,TULIP_TX_RING_SIZE*TULIP_BUFFER_SIZE,&p->tx_buffers_dma
+	);
+	if(!p->rx_ring||!p->tx_ring||!p->rx_buffers||!p->tx_buffers){
+		tulip_free_rings(p);
+		RET(ENOMEM);
+	}
+	if(
+		(p->rx_ring_dma>>32)||(p->tx_ring_dma>>32)||
+		(p->rx_buffers_dma>>32)||(p->tx_buffers_dma>>32)
+	){
+		tulip_free_rings(p);
+		RET(ERANGE);
+	}
+	memzero(p->rx_ring,sizeof(*p->rx_ring)*TULIP_RX_RING_SIZE);
+	memzero(p->tx_ring,sizeof(*p->tx_ring)*TULIP_TX_RING_SIZE);
+	memzero(p->rx_buffers,TULIP_RX_RING_SIZE*TULIP_BUFFER_SIZE);
+	memzero(p->tx_buffers,TULIP_TX_RING_SIZE*TULIP_BUFFER_SIZE);
+	for(unsigned i=0;i<TULIP_RX_RING_SIZE;i++){
+		tulip_desc*d=&p->rx_ring[i];
+		d->length=tulip_cpu_to_le32(TULIP_BUFFER_SIZE|
+			(i==TULIP_RX_RING_SIZE-1?TULIP_DESC_RING_END:0));
+		d->buffer1=tulip_cpu_to_le32((uint32_t)(p->rx_buffers_dma+i*TULIP_BUFFER_SIZE));
+		d->buffer2=tulip_cpu_to_le32((uint32_t)(p->rx_ring_dma+
+			((i+1U)%TULIP_RX_RING_SIZE)*sizeof(*p->rx_ring)));
+		d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
+	}
+	for(unsigned i=0;i<TULIP_TX_RING_SIZE;i++){
+		tulip_desc*d=&p->tx_ring[i];
+		d->buffer2=tulip_cpu_to_le32((uint32_t)(p->tx_ring_dma+
+			((i+1U)%TULIP_TX_RING_SIZE)*sizeof(*p->tx_ring)));
+		d->length=tulip_cpu_to_le32(i==TULIP_TX_RING_SIZE-1?TULIP_DESC_RING_END:0);
+	}
+	p->rx_next=p->tx_next=p->tx_clean=p->tx_used=0;
+	dma_sync_single_for_device(p->dma_dev,p->rx_ring_dma,sizeof(*p->rx_ring)*TULIP_RX_RING_SIZE,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(p->dma_dev,p->tx_ring_dma,sizeof(*p->tx_ring)*TULIP_TX_RING_SIZE,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(p->dma_dev,p->rx_buffers_dma,TULIP_RX_RING_SIZE*TULIP_BUFFER_SIZE,DMA_FROM_DEVICE);
+	dma_sync_single_for_device(p->dma_dev,p->tx_buffers_dma,TULIP_TX_RING_SIZE*TULIP_BUFFER_SIZE,DMA_TO_DEVICE);
+	return 0;
+}
+
+void tulip_free_rings(tulip_private*p){
+	if(!p)return;
+	if(p->tx_buffers)dma_free_coherent(
+		p->dma_dev,TULIP_TX_RING_SIZE*TULIP_BUFFER_SIZE,p->tx_buffers,p->tx_buffers_dma
+	);
+	if(p->rx_buffers)dma_free_coherent(
+		p->dma_dev,TULIP_RX_RING_SIZE*TULIP_BUFFER_SIZE,p->rx_buffers,p->rx_buffers_dma
+	);
+	if(p->tx_ring)dma_free_coherent(
+		p->dma_dev,sizeof(*p->tx_ring)*TULIP_TX_RING_SIZE,p->tx_ring,p->tx_ring_dma
+	);
+	if(p->rx_ring)dma_free_coherent(
+		p->dma_dev,sizeof(*p->rx_ring)*TULIP_RX_RING_SIZE,p->rx_ring,p->rx_ring_dma
+	);
+	p->tx_buffers=p->rx_buffers=NULL;
+	p->tx_ring=p->rx_ring=NULL;
+	p->tx_buffers_dma=p->rx_buffers_dma=0;
+	p->tx_ring_dma=p->rx_ring_dma=0;
+}
+
+int tulip_hw_start(tulip_private*p){
+	uint32_t mode;
+	if(unlikely(!p||!p->rx_ring||!p->tx_ring))RET(EINVAL);
+	tulip_write32(p,TULIP_CSR0,1);
+	for(unsigned i=0;i<1000;i++){
+		if(tulip_read32(p,TULIP_CSR5)&TULIP_STATUS_NORMAL)break;
+		usleep(10);
+	}
+	tulip_write32(p,TULIP_CSR3,(uint32_t)p->rx_ring_dma);
+	tulip_write32(p,TULIP_CSR4,(uint32_t)p->tx_ring_dma);
+	tulip_write32(p,TULIP_CSR5,0xffffffff);
+	tulip_write32(p,TULIP_CSR7,TULIP_STATUS_IRQ_MASK);
+	mode=TULIP_MODE_RX_ON|TULIP_MODE_TX_ON|TULIP_MODE_ACCEPT_BCAST|TULIP_MODE_ACCEPT_PHYS;
+	tulip_write32(p,TULIP_CSR6,mode);
+	tulip_write32(p,TULIP_CSR2,0);
+	tulip_write32(p,TULIP_CSR1,0);
+	return 0;
+}
+
+void tulip_hw_stop(tulip_private*p){
+	if(!p||!p->io)return;
+	tulip_write32(p,TULIP_CSR7,0);
+	tulip_write32(p,TULIP_CSR6,0);
+	tulip_write32(p,TULIP_CSR5,0xffffffff);
+}
+
+int tulip_quiesce_dma(tulip_private*p){
+	uint16_t command;
+	if(unlikely(!p||!p->pdev))RET(EINVAL);
+	tulip_hw_stop(p);
+	pci_clear_master(p->pdev);
+	CHKRET(pci_read_config_word(p->pdev,PCI_COMMAND,&command));
+	return command&PCI_COMMAND_MASTER?EBUSY:0;
+}
+
+void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status){
+	while(p->tx_used){
+		tulip_desc*d=&p->tx_ring[p->tx_clean];
+		dma_sync_single_for_cpu(
+			p->dma_dev,p->tx_ring_dma+p->tx_clean*sizeof(*d),sizeof(*d),DMA_BIDIRECTIONAL
+		);
+		if(tulip_le32_to_cpu(d->status)&TULIP_DESC_OWN)break;
+		if(status&(TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER))
+			p->netdev->stats.tx_errors++;
+		else p->netdev->stats.tx_packets++;
+		d->status=tulip_cpu_to_le32(0);
+		d->buffer1=0;
+		dma_sync_single_for_device(
+			p->dma_dev,p->tx_ring_dma+p->tx_clean*sizeof(*d),sizeof(*d),DMA_BIDIRECTIONAL
+		);
+		p->tx_clean=(p->tx_clean+1U)%TULIP_TX_RING_SIZE;
+		p->tx_used--;
+	}
+}
+
+bool tulip_rx_process(tulip_private*p){
+	bool more=false;
+	for(unsigned budget=0;budget<TULIP_RX_BUDGET;budget++){
+		uint32_t status,length;
+		uint8_t*packet;
+		unsigned index;
+		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		if(!p->running){
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			break;
+		}
+		index=p->rx_next;
+		dma_sync_single_for_cpu(
+			p->dma_dev,p->rx_ring_dma+index*sizeof(*p->rx_ring),sizeof(*p->rx_ring),DMA_BIDIRECTIONAL
+		);
+		status=tulip_le32_to_cpu(p->rx_ring[index].status);
+		if(status&TULIP_DESC_OWN){
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			break;
+		}
+		length=(status&TULIP_DESC_RX_LENGTH_MASK)>>16;
+		packet=p->rx_buffers+index*TULIP_BUFFER_SIZE;
+		dma_sync_single_for_cpu(
+			p->dma_dev,p->rx_buffers_dma+index*TULIP_BUFFER_SIZE,TULIP_BUFFER_SIZE,DMA_FROM_DEVICE
+		);
+		if((status&TULIP_DESC_RX_ERROR)||length<18U||length-4U>p->netdev->mtu+TULIP_ETH_HLEN){
+			p->netdev->stats.rx_errors++;
+		}else{
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			(void)ethernet_receive(p->netdev,packet,length-4U);
+			flags=spinlock_lock_irqsave(&p->lock);
+			if(p->running){
+				p->netdev->stats.rx_packets++;
+				p->netdev->stats.rx_bytes+=length-4U;
+			}
+		}
+		p->rx_ring[index].status=tulip_cpu_to_le32(TULIP_DESC_OWN);
+		dma_sync_single_for_device(
+			p->dma_dev,p->rx_ring_dma+index*sizeof(*p->rx_ring),sizeof(*p->rx_ring),DMA_BIDIRECTIONAL
+		);
+		p->rx_next=(index+1U)%TULIP_RX_RING_SIZE;
+		spinlock_unlock_irqrestore(&p->lock,flags);
+	}
+	{
+		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		if(p->running){
+			dma_sync_single_for_cpu(
+				p->dma_dev,p->rx_ring_dma+p->rx_next*sizeof(*p->rx_ring),sizeof(*p->rx_ring),DMA_BIDIRECTIONAL
+			);
+			more=!(tulip_le32_to_cpu(p->rx_ring[p->rx_next].status)&TULIP_DESC_OWN);
+		}
+		spinlock_unlock_irqrestore(&p->lock,flags);
+	}
+	return more;
+}
+
+int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
+	size_t wire_length=length<60U?60U:length;
+	unsigned index;
+	tulip_desc*d;
+	if(unlikely(!p||!packet||length<TULIP_ETH_HLEN||length>p->netdev->mtu+TULIP_ETH_HLEN))RET(EINVAL);
+	if(p->tx_used>=TULIP_TX_RING_SIZE-1U)RET(ENOSPC);
+	index=p->tx_next;
+	d=&p->tx_ring[index];
+	memzero(p->tx_buffers+index*TULIP_BUFFER_SIZE,TULIP_BUFFER_SIZE);
+	memcpy(p->tx_buffers+index*TULIP_BUFFER_SIZE,packet,length);
+	dma_sync_single_for_device(
+		p->dma_dev,p->tx_buffers_dma+index*TULIP_BUFFER_SIZE,wire_length,DMA_TO_DEVICE
+	);
+	d->buffer1=tulip_cpu_to_le32((uint32_t)(p->tx_buffers_dma+index*TULIP_BUFFER_SIZE));
+	d->length=tulip_cpu_to_le32(TULIP_DESC_INTERRUPT|TULIP_DESC_FIRST|TULIP_DESC_LAST|wire_length|
+		(index==TULIP_TX_RING_SIZE-1U?TULIP_DESC_RING_END:0));
+	dma_sync_single_for_device(
+		p->dma_dev,p->tx_ring_dma+index*sizeof(*d),sizeof(*d),DMA_BIDIRECTIONAL
+	);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
+	p->tx_next=(index+1U)%TULIP_TX_RING_SIZE;
+	p->tx_used++;
+	tulip_write32(p,TULIP_CSR1,0);
+	return 0;
+}
