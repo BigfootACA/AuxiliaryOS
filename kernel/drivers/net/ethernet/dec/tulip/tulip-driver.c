@@ -110,7 +110,6 @@ static int tulip_start_xmit(net_device*dev,const void*packet,size_t length){
 		RET(ENETDOWN);
 	}
 	r=tulip_tx_start_locked(p,packet,length);
-	if(!r)dev->stats.tx_bytes+=length;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	return r;
 }

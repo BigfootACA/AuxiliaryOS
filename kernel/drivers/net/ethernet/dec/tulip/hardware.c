@@ -164,7 +164,6 @@ void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status){
 		if(tulip_le32_to_cpu(d->status)&TULIP_DESC_OWN)break;
 		if(status&(TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER))
 			p->netdev->stats.tx_errors++;
-		else p->netdev->stats.tx_packets++;
 		d->status=tulip_cpu_to_le32(0);
 		d->buffer1=0;
 		dma_sync_single_for_device(
@@ -206,10 +205,6 @@ bool tulip_rx_process(tulip_private*p){
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			(void)ethernet_receive(p->netdev,packet,length-4U);
 			flags=spinlock_lock_irqsave(&p->lock);
-			if(p->running){
-				p->netdev->stats.rx_packets++;
-				p->netdev->stats.rx_bytes+=length-4U;
-			}
 		}
 		p->rx_ring[index].status=tulip_cpu_to_le32(TULIP_DESC_OWN);
 		dma_sync_single_for_device(
