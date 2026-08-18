@@ -29,8 +29,8 @@ bool ethernet_address_broadcast(const uint8_t address[6]){
 
 bool ethernet_address_valid(const uint8_t address[6]){
 	static const uint8_t zero[ETH_ALEN]={0};
-	return address&&!memcmp(address,zero,sizeof(zero))?false:
-		!(address[0]&1)&&!ethernet_address_broadcast(address);
+	if(!address||!memcmp(address,zero,sizeof(zero)))return false;
+	return !(address[0]&1)&&!ethernet_address_broadcast(address);
 }
 
 int ethernet_xmit_from(
