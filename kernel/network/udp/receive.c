@@ -57,13 +57,17 @@ static void udp_endpoint_array_put(udp_endpoint**endpoints,size_t count){
 	for(size_t i=0;i<count;i++)udp_endpoint_put(endpoints[i]);
 }
 
-static int udp_fanout_collect(const inet_flow*flow,uint32_t ifindex,udp_endpoint***out,size_t*out_count){
-	udp_endpoint**selected=NULL,**grown;
+static int udp_fanout_collect(
+	const inet_flow*flow,uint32_t ifindex,
+	udp_endpoint**initial,size_t initial_capacity,
+	udp_endpoint***out,size_t*out_count
+){
+	udp_endpoint**selected=initial,**grown;
 	udp_endpoint*endpoint;
-	size_t capacity=0,count,used;
+	size_t capacity=initial_capacity,count,used;
 	bool overflow;
-	if(unlikely(!flow||!out||!out_count))RET(EINVAL);
-	*out=NULL;
+	if(unlikely(!flow||!initial||!initial_capacity||!out||!out_count))RET(EINVAL);
+	*out=initial;
 	*out_count=0;
 	for(;;){
 		count=0;
@@ -89,7 +93,7 @@ static int udp_fanout_collect(const inet_flow*flow,uint32_t ifindex,udp_endpoint
 		spinlock_unlock(&udp_table_lock);
 		if(unlikely(overflow)){
 			udp_endpoint_array_put(selected,used);
-			free(selected);
+			if(selected!=initial)free(selected);
 			RET(EOVERFLOW);
 		}
 		if(count<=capacity){
@@ -99,15 +103,15 @@ static int udp_fanout_collect(const inet_flow*flow,uint32_t ifindex,udp_endpoint
 		}
 		udp_endpoint_array_put(selected,used);
 		if(unlikely(count>SIZE_MAX/sizeof(*selected))){
-			free(selected);
+			if(selected!=initial)free(selected);
 			RET(EOVERFLOW);
 		}
 		grown=malloc(count*sizeof(*selected));
 		if(unlikely(!grown)){
-			free(selected);
+			if(selected!=initial)free(selected);
 			RET(ENOMEM);
 		}
-		free(selected);
+		if(selected!=initial)free(selected);
 		selected=grown;
 		capacity=count;
 	}
@@ -142,7 +146,9 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	data_length=udp_length-sizeof(header);
 	fanout=info->broadcast||info->multicast;
 	if(fanout){
-		CHKRET(udp_fanout_collect(&flow,info->ifindex,&selected,&count));
+		CHKRET(udp_fanout_collect(
+			&flow,info->ifindex,single,ARRAYLEN(single),&selected,&count
+		));
 		selected_heap=selected!=single;
 		goto deliver;
 	}
