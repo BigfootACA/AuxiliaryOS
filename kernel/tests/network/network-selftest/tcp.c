@@ -161,6 +161,18 @@ int network_selftest_tcp(void){
 			tcp_setsockopt(&owner,SOL_TCP,TCP_CORK,&option)==0&&endpoint->cork,
 			"enable TCP corking"
 		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_NODELAY,&option)==0&&
+			endpoint->nodelay&&endpoint->cork,
+			"enable TCP_NODELAY without clearing TCP_CORK"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_NODELAY,&option)==0&&
+			!endpoint->nodelay&&endpoint->cork,
+			"clear TCP_NODELAY without clearing TCP_CORK"
+		);
 		value=0;
 		option_length=sizeof(value);
 		check(

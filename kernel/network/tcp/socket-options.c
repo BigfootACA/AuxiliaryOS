@@ -190,7 +190,12 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		}
 	}else if(level==SOL_TCP){
 		switch(option){
-			case TCP_NODELAY:endpoint->nodelay=number!=0;break;
+			case TCP_NODELAY:
+				endpoint->nodelay=number!=0;
+				/* Linux pushes queued data when NODELAY is enabled, even
+				 * while TCP_CORK remains set for subsequent writes. */
+				flush_cork=number!=0;
+				break;
 			case TCP_MAXSEG:
 				if(number&&(number<(int)TCP_USER_MSS_MIN||number>(int)TCP_USER_MSS_MAX))r=EINVAL;
 				else{
