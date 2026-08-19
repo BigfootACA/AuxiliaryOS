@@ -33,6 +33,15 @@ bool ethernet_address_valid(const uint8_t address[6]){
 	return !(address[0]&1)&&!ethernet_address_broadcast(address);
 }
 
+typedef struct ethernet_vlan_header{
+	uint16_t tci;
+	uint16_t protocol;
+}__attribute__((packed))ethernet_vlan_header;
+
+static bool ethernet_vlan_protocol(uint16_t protocol){
+	return protocol==ETH_P_8021Q||protocol==ETH_P_8021AD||protocol==ETH_P_QINQ1;
+}
+
 int ethernet_xmit_from(
 	net_device*dev,const uint8_t destination[6],uint16_t protocol,
 	const void*payload,size_t length,void*origin
@@ -81,8 +90,11 @@ int ethernet_xmit(
 
 int ethernet_receive(net_device*dev,const void*frame,size_t length){
 	const ethernet_header*header=frame;
+	const uint8_t*payload=(const uint8_t*)frame+ETH_HLEN;
 	net_packet_info packet_info;
 	net_device_info info;
+	uint16_t protocol;
+	size_t header_length=ETH_HLEN;
 	bool accepted;
 	if(unlikely(!dev||!frame||length<ETH_HLEN))RET(EINVAL);
 	CHKRET(netdev_get_info(dev,&info));
@@ -92,9 +104,18 @@ int ethernet_receive(net_device*dev,const void*frame,size_t length){
 		ethernet_address_broadcast(header->destination)||
 		((header->destination[0]&1)&&has_bit(info.flags,NETDEV_F_MULTICAST));
 	if(!accepted)RET(EHOSTUNREACH);
+	protocol=ntohs(header->protocol);
+	while(ethernet_vlan_protocol(protocol)){
+		const ethernet_vlan_header*vlan;
+		if(unlikely(length-header_length<sizeof(*vlan)))RET(EPROTO);
+		vlan=(const ethernet_vlan_header*)((const uint8_t*)frame+header_length);
+		header_length+=sizeof(*vlan);
+		protocol=ntohs(vlan->protocol);
+	}
+	if(unlikely(length-header_length>info.mtu))RET(EMSGSIZE);
 	packet_info=(net_packet_info){
 		.link_header=frame,
-		.link_header_length=ETH_HLEN,
+		.link_header_length=header_length,
 		.source_address=header->source,
 		.source_address_length=ETH_ALEN,
 		.packet_type=ethernet_address_broadcast(header->destination)?
@@ -103,8 +124,6 @@ int ethernet_receive(net_device*dev,const void*frame,size_t length){
 				header->destination,info.dev_addr,ETH_ALEN
 			)?PACKET_OTHERHOST:PACKET_HOST,
 	};
-	return netdev_receive_info(
-		dev,ntohs(header->protocol),(const uint8_t*)frame+ETH_HLEN,
-		length-ETH_HLEN,&packet_info
-	);
+	payload=(const uint8_t*)frame+header_length;
+	return netdev_receive_info(dev,protocol,payload,length-header_length,&packet_info);
 }
