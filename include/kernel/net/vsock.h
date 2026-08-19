@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef _KERNEL_NET_VSOCK_H
+#define _KERNEL_NET_VSOCK_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<vm_sockets.h>
+#include<kernel/net/socket.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct vsock_transport_ops vsock_transport_ops;
+typedef struct vsock_transport_endpoint vsock_transport_endpoint;
+
+#define VSOCK_TRANSPORT_OP_RESPONSE 2U
+#define VSOCK_TRANSPORT_OP_RST 3U
+#define VSOCK_TRANSPORT_OP_SHUTDOWN 4U
+#define VSOCK_TRANSPORT_OP_RW 5U
+#define VSOCK_TRANSPORT_OP_CREDIT_UPDATE 6U
+#define VSOCK_TRANSPORT_SHUTDOWN_RCV 1U
+#define VSOCK_TRANSPORT_SHUTDOWN_SEND 2U
+
+struct vsock_transport_ops{
+	int(*connect)(vsock_transport_endpoint*endpoint);
+	int(*send)(vsock_transport_endpoint*endpoint,
+		const void*data,size_t length);
+	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
+	void(*close)(vsock_transport_endpoint*endpoint);
+};
+
+extern int vsock_transport_register(const vsock_transport_ops*ops);
+extern int vsock_transport_unregister(const vsock_transport_ops*ops);
+extern const sockaddr_vm*vsock_transport_local(
+	const vsock_transport_endpoint*endpoint
+);
+extern const sockaddr_vm*vsock_transport_peer(
+	const vsock_transport_endpoint*endpoint
+);
+extern uint16_t vsock_transport_type(
+	const vsock_transport_endpoint*endpoint
+);
+extern void*vsock_transport_private(vsock_transport_endpoint*endpoint);
+extern socket*vsock_transport_socket(vsock_transport_endpoint*endpoint);
+extern int vsock_transport_rx(
+	uint64_t src_cid,uint32_t src_port,uint64_t dst_cid,uint32_t dst_port,
+	uint16_t type,uint16_t op,uint32_t flags,const void*data,size_t length
+);
+extern int vsock_transport_set_connected(
+	vsock_transport_endpoint*endpoint,int error
+);
+extern int vsock_transport_set_shutdown(
+	vsock_transport_endpoint*endpoint,int how
+);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
