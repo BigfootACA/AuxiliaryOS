@@ -157,6 +157,19 @@ static int virtio_vsock_connect(vsock_transport_endpoint*endpoint){
 	);
 }
 
+static int virtio_vsock_accept(vsock_transport_endpoint*endpoint){
+	virtio_vsock*vs=virtio_vsock_active;
+	const sockaddr_vm*local,*peer;
+	if(unlikely(!vs||!endpoint))RET(ENETUNREACH);
+	local=vsock_transport_local(endpoint);
+	peer=vsock_transport_peer(endpoint);
+	if(unlikely(!local||!peer))RET(EINVAL);
+	return virtio_vsock_send_frame(
+		vs,vs->guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RESPONSE,0,NULL,0
+	);
+}
+
 static int virtio_vsock_send(
 	vsock_transport_endpoint*endpoint,const void*data,size_t length
 ){
@@ -218,6 +231,7 @@ static void virtio_vsock_close(vsock_transport_endpoint*endpoint){
 
 static const vsock_transport_ops virtio_vsock_transport={
 	.connect=virtio_vsock_connect,
+	.accept=virtio_vsock_accept,
 	.send=virtio_vsock_send,
 	.credit=virtio_vsock_credit,
 	.shutdown=virtio_vsock_shutdown,
@@ -270,7 +284,7 @@ static void virtio_vsock_process_rx(
 					virtio_le16_to_cpu(header.op),
 					virtio_le32_to_cpu(header.flags),payload,length
 				);
-				if(r==ENOENT&&virtio_le16_to_cpu(header.op)==VIRTIO_VSOCK_OP_REQUEST)
+				if(r&&virtio_le16_to_cpu(header.op)==VIRTIO_VSOCK_OP_REQUEST)
 					(void)virtio_vsock_send_frame(
 						vs,vs->guest_cid,virtio_le64_to_cpu(header.src_cid),
 						virtio_le32_to_cpu(header.dst_port),

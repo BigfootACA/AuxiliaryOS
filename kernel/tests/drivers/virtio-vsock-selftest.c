@@ -40,6 +40,8 @@ static int virtio_vsock_selftest(void){
 		VIRTIO_VSOCK_TYPE_SEQPACKET==2U&&
 		VIRTIO_VSOCK_OP_REQUEST==1U&&
 		VIRTIO_VSOCK_OP_RESPONSE==2U&&
+		VIRTIO_VSOCK_OP_RST==3U&&
+		VIRTIO_VSOCK_OP_SHUTDOWN==4U&&
 		VIRTIO_VSOCK_OP_RW==5U,
 		"protocol identifiers"
 	);
