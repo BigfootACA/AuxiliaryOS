@@ -8,6 +8,7 @@
 #include<errno.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<vm_sockets.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include"../../drivers/net/virtio/virtio-vsock-protocol.h"
@@ -48,6 +49,13 @@ static int virtio_vsock_selftest(void){
 		VIRTIO_VSOCK_SEQ_EOM==1U&&
 		VIRTIO_VSOCK_SEQ_EOR==2U,
 		"operation flags"
+	);
+	check(
+		sizeof(sockaddr_vm)==sizeof(struct sockaddr)&&
+		offsetof(sockaddr_vm,svm_port)==4&&
+		offsetof(sockaddr_vm,svm_cid)==8&&
+		offsetof(sockaddr_vm,svm_flags)==12,
+		"userspace address ABI"
 	);
 #undef check
 	return failed?EIO:0;
