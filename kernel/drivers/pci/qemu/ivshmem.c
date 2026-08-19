@@ -44,6 +44,7 @@ typedef struct ivshmem_device{
 	bool vectors_allocated;
 	bool irq_registered;
 	bool devfs_registered;
+	bool doorbell_only;
 	spinlock lock;
 	char name[32];
 }ivshmem_device;
@@ -57,6 +58,7 @@ static int ivshmem_read(file*fo,void*buffer,size_t length,size_t*done){
 	size_t offset,copy;
 	if(unlikely(!device||!buffer||!done))RET(EINVAL);
 	*done=0;
+	if(device->doorbell_only)return 0;
 	if(unlikely(fo->pos<0))RET(EINVAL);
 	offset=(size_t)fo->pos;
 	if(offset>=device->shared_size)return 0;
@@ -78,6 +80,14 @@ static int ivshmem_write(file*fo,const void*buffer,size_t length,size_t*done){
 	size_t offset,copy;
 	if(unlikely(!device||!buffer||!done))RET(EINVAL);
 	*done=0;
+	if(device->doorbell_only){
+		uint32_t vector;
+		if(length<sizeof(vector))RET(EINVAL);
+		memcpy(&vector,buffer,sizeof(vector));
+		mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,vector);
+		*done=sizeof(vector);
+		return 0;
+	}
 	if(unlikely(fo->pos<0))RET(EINVAL);
 	offset=(size_t)fo->pos;
 	if(offset>=device->shared_size)return length?ENOSPC:0;
@@ -117,6 +127,7 @@ static int ivshmem_get_size(file*fo,size_t*size){
 static int ivshmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
 	ivshmem_device*device=fo?fo->private:NULL;
 	if(unlikely(!device||!address||offset<0))RET(EBADF);
+	if(device->doorbell_only)RET(ENODEV);
 	if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))RET(EINVAL);
 	if(unlikely((uint64_t)offset>device->shared_size||length>device->shared_size-(size_t)offset))RET(EINVAL);
 	*address=(uintptr_t)(device->shared+(size_t)offset);
@@ -160,12 +171,13 @@ static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ivshmem_device*device;
 	uint32_t position=0;
 	unsigned index=0;
+	bool has_shared;
 	int count,r;
 	(void)id;
-	if(unlikely(!pdev||!(pdev->resource[IVSHMEM_MMIO_BAR].flags&PCI_RESOURCE_MEM)||
-		!(pdev->resource[IVSHMEM_SHARED_BAR].flags&PCI_RESOURCE_MEM)))RET(ENODEV);
-	if(unlikely(pci_resource_len(pdev,IVSHMEM_MMIO_BAR)<IVSHMEM_MMIO_SIZE||
-		!pci_resource_len(pdev,IVSHMEM_SHARED_BAR)))RET(ENODEV);
+	if(unlikely(!pdev||!(pdev->resource[IVSHMEM_MMIO_BAR].flags&PCI_RESOURCE_MEM)))RET(ENODEV);
+	if(unlikely(pci_resource_len(pdev,IVSHMEM_MMIO_BAR)<IVSHMEM_MMIO_SIZE))RET(ENODEV);
+	has_shared=!!(pdev->resource[IVSHMEM_SHARED_BAR].flags&PCI_RESOURCE_MEM)&&
+		pci_resource_len(pdev,IVSHMEM_SHARED_BAR)!=0;
 	if((r=ivshmem_alloc_index(&index))!=0)return r;
 	if((r=pci_enable_device(pdev))!=0)return r;
 	if(!(device=zalloc(sizeof(*device)))){
@@ -174,9 +186,10 @@ static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	device->pdev=pdev,device->index=index;
 	device->mmio=pci_iomap(pdev,IVSHMEM_MMIO_BAR);
-	device->shared=pci_iomap(pdev,IVSHMEM_SHARED_BAR);
-	device->shared_size=pci_resource_len(pdev,IVSHMEM_SHARED_BAR);
-	if(!device->mmio||!device->shared){
+	device->shared=has_shared?pci_iomap(pdev,IVSHMEM_SHARED_BAR):NULL;
+	device->shared_size=has_shared?pci_resource_len(pdev,IVSHMEM_SHARED_BAR):0;
+	device->doorbell_only=!has_shared;
+	if(!device->mmio||(!device->doorbell_only&&!device->shared)){
 		r=EFAULT;
 		goto fail;
 	}
@@ -206,8 +219,9 @@ static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 	device->devfs_registered=true;
 	pci_set_drvdata(pdev,device);
 	log_info(
-		"%s: ivshmem shared memory %s size 0x%zx position %u%s",
-		pdev->name,device->name,device->shared_size,position,
+		"%s: ivshmem %s %s size 0x%zx position %u%s",
+		pdev->name,device->doorbell_only?"doorbell":"shared memory",device->name,
+		device->shared_size,position,
 		device->irq_registered?" with IRQ":""
 	);
 	return 0;
