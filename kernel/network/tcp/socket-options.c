@@ -219,7 +219,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				else endpoint->syn_retries=(unsigned)number;
 				break;
 			case TCP_LINGER2:
-				if(number>INT_MAX/1000)number=INT_MAX/1000;
+				if(number>TCP_FIN_WAIT2_MAX_SECONDS)number=TCP_FIN_WAIT2_MAX_SECONDS;
 				endpoint->linger2=number;
 				break;
 			case TCP_CORK:

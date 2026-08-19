@@ -27,6 +27,9 @@ int network_selftest_tcp(void){
 	tcp_endpoint*endpoint=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
+	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
+	socket_buffer option;
+	socklen_t option_length;
 	list_queue retired=list_queue_initiator;
 	inet_flow flow={0},snapshot_flow={0};
 	uint8_t hop_limit=0;
@@ -41,6 +44,144 @@ int network_selftest_tcp(void){
 	endpoint=tcp_endpoint_new(NULL,AF_INET);
 	check(endpoint!=NULL,"allocate a TCP partial-ACK endpoint");
 	if(!endpoint)goto done;
+	owner.private=endpoint;
+	endpoint->owner=&owner;
+	spinlock_init(&owner.lock);
+	{
+		int value=3;
+		bool immediate;
+		struct linger linger={.l_onoff=1,.l_linger=2};
+		option=(socket_buffer){
+			.address=(uintn_t)&value,
+			.length=sizeof(value),
+		};
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_SYNCNT,&option)==0&&
+			endpoint->syn_retries==3,
+			"set the per-socket TCP SYN retry limit"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_SYNCNT,&option,&option_length
+			)==0&&value==3&&option_length==sizeof(value),
+			"read the per-socket TCP SYN retry limit"
+		);
+		option=(socket_buffer){
+			.address=(uintn_t)&linger,
+			.length=sizeof(linger),
+		};
+		check(
+			socket_setsockopt(&owner,SOL_SOCKET,SO_LINGER,&option)==0&&
+			owner.linger_on&&owner.linger_ms==2000,
+			"set generic SO_LINGER state"
+		);
+		memzero(&linger,sizeof(linger));
+		option_length=sizeof(linger);
+		check(
+			socket_getsockopt(
+				&owner,SOL_SOCKET,SO_LINGER,&option,&option_length
+			)==0&&linger.l_onoff==1&&linger.l_linger==2&&
+			option_length==sizeof(linger),
+			"read generic SO_LINGER state"
+		);
+		value=2500;
+		option=(socket_buffer){
+			.address=(uintn_t)&value,
+			.length=sizeof(value),
+		};
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_USER_TIMEOUT,&option)==0&&
+			endpoint->user_timeout_ms==2500,
+			"set the TCP user timeout in milliseconds"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_USER_TIMEOUT,&option,&option_length
+			)==0&&value==2500&&option_length==sizeof(value),
+			"read the TCP user timeout in milliseconds"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_USER_TIMEOUT,&option
+			)==EINVAL&&endpoint->user_timeout_ms==2500,
+			"reject a negative TCP user timeout"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_SYNCNT,&option)==EINVAL&&
+			endpoint->syn_retries==3,
+			"reject a zero TCP SYN retry limit"
+		);
+		value=17;
+		option=(socket_buffer){
+			.address=(uintn_t)&value,
+			.length=sizeof(value),
+		};
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&
+			endpoint->linger2==17,
+			"set the orphaned FIN-WAIT-2 lifetime"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_LINGER2,&option,&option_length
+			)==0&&value==17&&option_length==sizeof(value),
+			"read the orphaned FIN-WAIT-2 lifetime"
+		);
+		value=INT_MAX;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&
+			endpoint->linger2==TCP_FIN_WAIT2_MAX_SECONDS,
+			"clamp the orphaned FIN-WAIT-2 lifetime to Linux's maximum"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&endpoint->linger2==-1,
+			"expire orphaned FIN-WAIT-2 immediately for a negative lifetime"
+		);
+		spinlock_lock(&endpoint->lock);
+		immediate=tcp_fin_wait2_timeout_ms_locked(endpoint)==0;
+		spinlock_unlock(&endpoint->lock);
+		check(immediate,"honor the immediate orphaned FIN-WAIT-2 expiry");
+		value=17;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&
+			endpoint->linger2==17,
+			"restore the orphaned FIN-WAIT-2 lifetime"
+		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_CORK,&option)==0&&endpoint->cork,
+			"enable TCP corking"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_CORK,&option,&option_length
+			)==0&&!value&&option_length==sizeof(value),
+			"flush and disable TCP corking"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_QUICKACK,&option)==0&&
+			!endpoint->quickack,
+			"disable TCP quick acknowledgements"
+		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_QUICKACK,&option)==0&&
+			endpoint->quickack,
+			"reenable TCP quick acknowledgements"
+		);
+	}
 	segment=tcp_segment_new(
 		&flow,sequence,0,TH_ACK|TH_FIN,4096,0,payload,sizeof(payload)
 	);
@@ -54,6 +195,30 @@ int network_selftest_tcp(void){
 	endpoint->hop_limit=37;
 	endpoint->dont_route=false;
 	tcp_tx_queue_locked(endpoint,segment);
+	segment->transmit_started_ms=1000;
+	segment->retries=TCP_SYNCNT_MAX;
+	endpoint->state=TCP_SYN_SENT;
+	segment->transmitted=true;
+	check(
+		!tcp_retransmission_expired_locked(endpoint,segment,3499)&&
+		tcp_retransmission_expired_locked(endpoint,segment,3500),
+		"apply TCP_USER_TIMEOUT at the exact retransmission boundary"
+	);
+	endpoint->user_timeout_ms=0;
+	check(
+		tcp_retransmission_expired_locked(endpoint,segment,1001),
+		"restore the configured SYN retry limit when user timeout is disabled"
+	);
+	endpoint->user_timeout_ms=2500;
+	endpoint->state=TCP_ESTABLISHED;
+	endpoint->keepalive_probes=1;
+	endpoint->keepalive_last_activity_ms=5000;
+	check(
+		!tcp_keepalive_expired_locked(endpoint,7499)&&
+		tcp_keepalive_expired_locked(endpoint,7500),
+		"apply TCP_USER_TIMEOUT after the first keepalive probe"
+	);
+	endpoint->keepalive_probes=0;
 	tcp_tx_retire_locked(endpoint,sequence+32U,&retired);
 	check(
 		endpoint->retransmit.head==&segment->node&&segment->queued&&
