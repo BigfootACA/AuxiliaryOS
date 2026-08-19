@@ -89,6 +89,14 @@ int network_selftest_tcp(void){
 			endpoint->window_clamp==32768,
 			"reject a negative TCP receive window clamp"
 		);
+		endpoint->state=TCP_ESTABLISHED;
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==EINVAL&&
+			endpoint->window_clamp==32768,
+			"reject clearing the receive window clamp after connect"
+		);
+		endpoint->state=TCP_CLOSE;
 		value=0;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==0&&
