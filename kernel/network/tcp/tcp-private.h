@@ -46,6 +46,7 @@
 #define TCP_SEND_BUFFER      (256U*1024U)
 #define TCP_BUFFER_MIN       4096U
 #define TCP_BUFFER_MAX       (4U*1024U*1024U)
+#define TCP_WINDOW_CLAMP_MIN 128U
 #define TCP_INITIAL_RTO_MS   1000U
 #define TCP_MAX_RTO_MS       4000U
 #define TCP_RETRY_SCAN_MS    100U
@@ -135,6 +136,7 @@ struct tcp_endpoint{
 	size_t receive_bytes;
 	size_t receive_charge;
 	size_t receive_limit;
+	size_t window_clamp;
 	size_t send_bytes;
 	size_t send_limit;
 	size_t notsent_lowat;

@@ -351,6 +351,7 @@ uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint){
 	available=endpoint->receive_limit-endpoint->receive_charge;
 	if(available<=sizeof(tcp_rx_chunk))return 0;
 	available=MIN(payload_available,available-sizeof(tcp_rx_chunk));
+	if(endpoint->window_clamp)available=MIN(available,endpoint->window_clamp);
 	return (uint16_t)MIN(available,(size_t)TCP_MAXWIN);
 }
 

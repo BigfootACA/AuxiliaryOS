@@ -241,6 +241,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->peer_mss=MAX((size_t)1,peer_mss);
 	spinlock_lock(&listener->lock);
 	child->receive_limit=listener->receive_limit;
+	child->window_clamp=listener->window_clamp;
 	child->send_limit=listener->send_limit;
 	child->notsent_lowat=listener->notsent_lowat;
 	child->bound_ifindex=tcp_owner_ifindex(listener)?:listener->bound_ifindex;

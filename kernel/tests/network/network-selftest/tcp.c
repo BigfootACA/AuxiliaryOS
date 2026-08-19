@@ -68,6 +68,33 @@ int network_selftest_tcp(void){
 			)==0&&value==3&&option_length==sizeof(value),
 			"read the per-socket TCP SYN retry limit"
 		);
+		value=32768;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==0&&
+			endpoint->window_clamp==32768&&
+			tcp_receive_window_locked(endpoint)<=32768,
+			"bound the advertised TCP receive window"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option,&option_length
+			)==0&&value==32768&&option_length==sizeof(value),
+			"read the TCP receive window clamp"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==EINVAL&&
+			endpoint->window_clamp==32768,
+			"reject a negative TCP receive window clamp"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==0&&
+			endpoint->window_clamp==0,
+			"restore the automatic TCP receive window"
+		);
 		option=(socket_buffer){
 			.address=(uintn_t)&linger,
 			.length=sizeof(linger),

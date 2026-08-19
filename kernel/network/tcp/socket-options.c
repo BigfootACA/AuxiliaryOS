@@ -248,6 +248,10 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 					wait_queue_wake_all(&endpoint->write_wait);
 				}
 				break;
+			case TCP_WINDOW_CLAMP:
+				if(number<0)r=EINVAL;
+				else endpoint->window_clamp=number?(size_t)MAX(number,(int)TCP_WINDOW_CLAMP_MIN):0;
+				break;
 			default:r=ENOPROTOOPT;break;
 		}
 	}else if(level==SOL_IPV6&&sock->domain==AF_INET6){
