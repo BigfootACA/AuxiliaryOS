@@ -1,0 +1,35 @@
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hwspinlock-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-core-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-phy-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-ufs-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o
+include $(TOPDIR)/kernel/tests/drivers/usb-selftest/Makefile
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/at24-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/w25q-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtd-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/perf-selftest.c.o
+include $(TOPDIR)/kernel/tests/drivers/virtio-aux-selftest/Makefile
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-net-selftest.c.o

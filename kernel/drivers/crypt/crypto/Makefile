@@ -1,0 +1,9 @@
+include $(TOPDIR)/kernel/drivers/crypt/crypto/qcom-qce/Makefile
+include $(TOPDIR)/kernel/drivers/crypt/crypto/sun8i-ce/Makefile
+include $(TOPDIR)/kernel/drivers/crypt/crypto/rockchip-rk3288/Makefile
+
+target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/core.c.o
+target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/virtio-crypto.c.o
+target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/rockchip-rk3288/builtin.a
+$(O)/kernel/drivers/crypt/crypto/builtin.a: $(target-kernel-drivers-crypt-crypto)
+target-kernel-drivers-crypt += $(O)/kernel/drivers/crypt/crypto/builtin.a
