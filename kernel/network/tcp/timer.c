@@ -1,0 +1,489 @@
+#include "tcp-private.h"
+
+int tcp_getsockopt(
+	socket*sock,int level,int option,socket_buffer*value,socklen_t*length
+){
+	tcp_endpoint*endpoint=sock?sock->private:NULL;
+	struct tcp_info info;
+	inet_flow flow;
+	inet_route route;
+	bool need_mtu=false;
+	int number=0,r=0;
+	if(unlikely(!endpoint||!value||!length))RET(EINVAL);
+	if(level==SOL_TCP&&option==TCP_INFO){
+		spinlock_lock(&endpoint->lock);
+		tcp_info_snapshot_locked(endpoint,&info);
+		spinlock_unlock(&endpoint->lock);
+		return tcp_option_write_info(value,length,&info);
+	}
+	if(level==SOL_TCP&&option==TCP_CONGESTION)
+		return tcp_congestion_get(value,length);
+	spinlock_lock(&endpoint->lock);
+	if(level==SOL_SOCKET){
+		switch(option){
+			case SO_REUSEADDR:number=endpoint->reuse_address;break;
+			case SO_REUSEPORT:number=endpoint->reuse_port;break;
+			case SO_DONTROUTE:number=endpoint->dont_route;break;
+			case SO_KEEPALIVE:number=endpoint->keepalive;break;
+			case SO_RCVBUF:number=(int)MIN(endpoint->receive_limit,(size_t)INT_MAX);break;
+			case SO_SNDBUF:number=(int)MIN(endpoint->send_limit,(size_t)INT_MAX);break;
+			default:r=ENOPROTOOPT;break;
+		}
+	}else if(level==SOL_TCP){
+		switch(option){
+			case TCP_NODELAY:number=endpoint->nodelay;break;
+			case TCP_MAXSEG:
+				number=(int)MIN(
+					endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN?
+						(endpoint->user_mss?:endpoint->local_mss):
+						MIN(endpoint->local_mss,endpoint->peer_mss),
+					(size_t)INT_MAX
+				);
+				break;
+			case TCP_KEEPIDLE:number=(int)endpoint->keepalive_idle;break;
+			case TCP_KEEPINTVL:number=(int)endpoint->keepalive_interval;break;
+			case TCP_KEEPCNT:number=(int)endpoint->keepalive_count;break;
+			case TCP_SYNCNT:number=(int)endpoint->syn_retries;break;
+			case TCP_LINGER2:number=endpoint->linger2?:TCP_FIN_WAIT2_MS/1000U;break;
+			case TCP_CORK:number=endpoint->cork?1:0;break;
+			case TCP_QUICKACK:number=endpoint->quickack?1:0;break;
+			case TCP_USER_TIMEOUT:number=(int)endpoint->user_timeout_ms;break;
+			case TCP_NOTSENT_LOWAT:number=(int)(uint32_t)MIN(endpoint->notsent_lowat,(size_t)UINT_MAX);break;
+			default:r=ENOPROTOOPT;break;
+		}
+	}else if(level==SOL_IP&&sock->domain==AF_INET){
+		if(option==IP_TTL)number=endpoint->hop_limit;
+		else if(
+			option==IP_MTU&&endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN
+		){
+			flow=endpoint->flow;
+			need_mtu=true;
+		}
+		else r=option==IP_MTU?ENOTCONN:ENOPROTOOPT;
+	}else if(level==SOL_IPV6&&sock->domain==AF_INET6){
+		if(option==IPV6_UNICAST_HOPS)number=endpoint->hop_limit;
+		else if(option==IPV6_V6ONLY)number=endpoint->v6_only;
+		else if(
+			option==IPV6_MTU&&endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN
+		){
+			flow=endpoint->flow;
+			need_mtu=true;
+		}
+		else r=option==IPV6_MTU?ENOTCONN:ENOPROTOOPT;
+	}else r=ENOPROTOOPT;
+	spinlock_unlock(&endpoint->lock);
+	if(r)return SETERR(r);
+	if(need_mtu){
+		if((r=inet_flow_route(&flow,&route,false))!=0)return r;
+		number=(int)MIN(route.path_mtu,(size_t)INT_MAX);
+	}
+	return tcp_option_write_int(value,length,number);
+}
+
+static const socket_operations tcp_operations={
+	.release=tcp_release,
+	.set_bound_ifindex=tcp_set_bound_ifindex,
+	.bind=tcp_bind,
+	.connect=tcp_connect,
+	.listen=tcp_listen,
+	.accept=tcp_accept,
+	.getname=tcp_getname,
+	.sendmsg=tcp_sendmsg,
+	.recvmsg=tcp_recvmsg,
+	.setsockopt=tcp_setsockopt,
+	.getsockopt=tcp_getsockopt,
+	.shutdown=tcp_shutdown,
+	.ioctl=inet_socket_ioctl,
+	.poll=tcp_poll,
+};
+
+int tcp_socket_create(socket*sock,int protocol){
+	tcp_endpoint*endpoint;
+	if(unlikely(!sock||sock->type!=SOCK_STREAM||protocol!=IPPROTO_TCP))
+		RET(EPROTONOSUPPORT);
+	if(unlikely(!inet_network_get((sa_family_t)sock->domain)))
+		return errno?:EAFNOSUPPORT;
+	endpoint=tcp_endpoint_new(sock,(sa_family_t)sock->domain);
+	if(unlikely(!endpoint))return errno?:ENOMEM;
+	sock->private=endpoint;
+	sock->protocol=IPPROTO_TCP;
+	sock->ops=&tcp_operations;
+	return 0;
+}
+
+/* tcp_table_lock and endpoint->lock are held by the caller. */
+static bool tcp_timer_due_locked(const tcp_endpoint*endpoint,uint64_t now){
+	if(endpoint->closed)return endpoint->registered;
+	if(
+		endpoint->state==TCP_TIME_WAIT&&endpoint->state_deadline&&now>=endpoint->state_deadline
+	)return true;
+	if(
+		endpoint->state==TCP_FIN_WAIT2&&endpoint->released&&
+		endpoint->state_deadline&&now>=endpoint->state_deadline
+	)return true;
+	if(
+		endpoint->released&&endpoint->fin_pending&&endpoint->state_deadline&&
+		now>=endpoint->state_deadline
+	)return true;
+	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline)
+		return true;
+	if(
+		endpoint->fin_pending&&
+		(!endpoint->fin_retry_deadline||now>=endpoint->fin_retry_deadline)&&
+		tcp_send_window_allows_locked(endpoint,1)
+	)
+		return true;
+	if(endpoint->retransmit.head){
+		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
+		if(!oldest->transmitted)return false;
+		return now>=oldest->deadline||
+			(endpoint->user_timeout_ms&&
+			tcp_retransmission_expired_locked(endpoint,oldest,now));
+	}
+	if(
+		endpoint->persist_active&&endpoint->persist_deadline&&now>=endpoint->persist_deadline
+	)return true;
+	if(
+		endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&!endpoint->retransmit.head&&!endpoint->persist_active&&
+		endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline
+	)
+		return true;
+	return false;
+}
+
+static size_t tcp_timer_snapshot(
+	tcp_endpoint*items[TCP_WORK_BATCH],uint64_t now
+){
+	tcp_endpoint*endpoint;
+	size_t count=0;
+	spinlock_lock(&tcp_table_lock);
+	for(unsigned bucket=0;bucket<TCP_HASH_SIZE&&count<TCP_WORK_BATCH;bucket++){
+		for(
+			endpoint=tcp_table[bucket];endpoint&&count<TCP_WORK_BATCH;
+			endpoint=endpoint->table_next
+		){
+			bool due;
+			spinlock_lock(&endpoint->lock);
+			due=tcp_timer_due_locked(endpoint,now);
+			spinlock_unlock(&endpoint->lock);
+			if(due)items[count++]=tcp_endpoint_get(endpoint);
+		}
+	}
+	spinlock_unlock(&tcp_table_lock);
+	return count;
+}
+
+static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
+	tcp_tx_segment*segment=NULL;
+	inet_flow flow;
+	uint32_t probe_sequence=0,probe_acknowledgement=0;
+	uint16_t probe_window=0;
+	uint8_t hop_limit=0;
+	bool dont_route=false,expire=false,timeout=false,zero_window=false;
+	bool abort_output=false,probe=false,try_fin=false;
+	bool delayed_ack=false;
+	int output_error=0;
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->closed){
+		expire=endpoint->registered;
+		goto unlock;
+	}
+	if(((endpoint->state==TCP_TIME_WAIT)||
+		(endpoint->state==TCP_FIN_WAIT2&&endpoint->released)||
+		(endpoint->released&&endpoint->fin_pending))&&
+		endpoint->state_deadline&&now>=endpoint->state_deadline){
+		endpoint->state=TCP_CLOSE;
+		endpoint->closed=true;
+		endpoint->read_shutdown=true;
+		endpoint->write_shutdown=true;
+		endpoint->fin_pending=false;
+		endpoint->fin_retry_deadline=0;
+		endpoint->ack_deadline=0;
+		endpoint->ack_pending=false;
+		endpoint->keepalive_deadline=0;
+		endpoint->keepalive_probes=0;
+		tcp_persist_stop_locked(endpoint);
+		tcp_owner_state_locked(endpoint,SOCKET_DISCONNECTING);
+		tcp_wake_all_locked(endpoint);
+		expire=true;
+		goto unlock;
+	}
+	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline){
+		delayed_ack=true;
+		flow=endpoint->flow;
+		probe_sequence=endpoint->snd_nxt;
+		probe_acknowledgement=endpoint->rcv_nxt;
+		probe_window=tcp_receive_window_locked(endpoint);
+		hop_limit=endpoint->hop_limit;
+		dont_route=endpoint->dont_route;
+		endpoint->ack_pending=false;
+		endpoint->ack_deadline=0;
+	}
+	try_fin=endpoint->fin_pending&&
+		(!endpoint->fin_retry_deadline||now>=endpoint->fin_retry_deadline)&&
+		tcp_send_window_allows_locked(endpoint,1);
+	if(endpoint->retransmit.head){
+		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
+		if(oldest->transmitted&&
+			endpoint->user_timeout_ms&&
+			tcp_retransmission_expired_locked(endpoint,oldest,now)
+		)timeout=true;
+		else if(oldest->transmitted&&now>=oldest->deadline){
+			zero_window=!endpoint->snd_wnd&&
+				endpoint->state!=TCP_SYN_SENT&&endpoint->state!=TCP_SYN_RECV;
+			if(zero_window){
+				probe=true;
+				flow=endpoint->flow;
+				probe_sequence=endpoint->snd_una-1U;
+				probe_acknowledgement=endpoint->rcv_nxt;
+				probe_window=tcp_receive_window_locked(endpoint);
+				hop_limit=endpoint->hop_limit;
+				dont_route=endpoint->dont_route;
+				tcp_persist_start_locked(endpoint);
+				endpoint->persist_rto_ms=MIN(
+					endpoint->persist_rto_ms*2U,TCP_PERSIST_MAX_MS
+				);
+				endpoint->persist_deadline=now+endpoint->persist_rto_ms;
+				oldest->deadline=endpoint->persist_deadline;
+			}else{
+				if(tcp_retransmission_expired_locked(
+					endpoint,oldest,now
+				))timeout=true;
+				else{
+					segment=tcp_tx_get(oldest);
+				}
+			}
+		}
+	}else if(
+		!try_fin&&endpoint->persist_active&&endpoint->persist_deadline&&
+		now>=endpoint->persist_deadline
+	){
+		probe=true;
+		flow=endpoint->flow;
+		probe_sequence=endpoint->snd_una-1U;
+		probe_acknowledgement=endpoint->rcv_nxt;
+		probe_window=tcp_receive_window_locked(endpoint);
+		hop_limit=endpoint->hop_limit;
+		dont_route=endpoint->dont_route;
+		endpoint->persist_rto_ms=MIN(
+			endpoint->persist_rto_ms?endpoint->persist_rto_ms*2U:
+				TCP_PERSIST_MIN_MS,
+			TCP_PERSIST_MAX_MS
+		);
+		endpoint->persist_deadline=now+endpoint->persist_rto_ms;
+	}else if(!try_fin&&endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline){
+		if(tcp_keepalive_expired_locked(endpoint,now))timeout=true;
+		else{
+			probe=true;
+			flow=endpoint->flow;
+			probe_sequence=endpoint->snd_una-1U;
+			probe_acknowledgement=endpoint->rcv_nxt;
+			probe_window=tcp_receive_window_locked(endpoint);
+			hop_limit=endpoint->hop_limit;
+			dont_route=endpoint->dont_route;
+			endpoint->keepalive_probes++;
+			endpoint->keepalive_deadline=now+
+				(uint64_t)endpoint->keepalive_interval*1000U;
+		}
+	}
+	if(timeout){
+		/* Commit the timeout before ACK processing can observe a live socket. */
+		delayed_ack=false;
+		endpoint->closed=true;
+		endpoint->read_shutdown=true;
+		endpoint->write_shutdown=true;
+		tcp_owner_error_locked(endpoint,ETIMEDOUT);
+		tcp_wake_all_locked(endpoint);
+	}
+	unlock:
+	spinlock_unlock(&endpoint->lock);
+	if(timeout){
+		tcp_endpoint_abort(endpoint,ETIMEDOUT);
+		goto done;
+	}
+	if(expire){
+		(void)tcp_child_unlink(endpoint);
+		tcp_table_remove(endpoint);
+		goto done;
+	}
+	if(probe)(void)tcp_control_output(
+		&flow,probe_sequence,probe_acknowledgement,TH_ACK,probe_window,0,
+		hop_limit,dont_route
+	);
+	if(delayed_ack&&!probe)(void)tcp_control_output(
+		&flow,probe_sequence,probe_acknowledgement,TH_ACK,probe_window,0,
+		hop_limit,dont_route
+	);
+	if(segment){
+		uint64_t next=timer_read_milliseconds();
+		output_error=tcp_retransmit_output(endpoint,segment);
+		spinlock_lock(&endpoint->lock);
+		if(segment->queued&&!endpoint->closed){
+			if(!output_error){
+				tcp_congestion_timeout_locked(endpoint);
+				segment->retries++;
+				tcp_retransmit_account_locked(endpoint,segment);
+				segment->rto_ms=MIN(
+					segment->rto_ms*2U,TCP_MAX_RTO_MS
+				);
+				segment->deadline=next+segment->rto_ms;
+			}else if(tcp_output_error_retryable(output_error))
+				segment->deadline=next+TCP_RETRY_SCAN_MS;
+			else abort_output=true;
+		}
+		spinlock_unlock(&endpoint->lock);
+		if(abort_output)tcp_endpoint_abort(endpoint,output_error);
+	}
+	if(segment)tcp_tx_put(segment);
+	if(try_fin)(void)tcp_send_fin(endpoint);
+	done:
+	mutex_unlock(&endpoint->send_lock);
+}
+
+int tcp_timer_worker(void*arg){
+	(void)arg;
+	for(;;){
+		tcp_endpoint*items[TCP_WORK_BATCH];
+		size_t count;
+		uint64_t now=timer_read_milliseconds();
+		count=tcp_timer_snapshot(items,now);
+		for(size_t i=0;i<count;i++){
+			tcp_timer_process(items[i],now);
+			tcp_endpoint_put(items[i]);
+		}
+		(void)wait_queue_wait_timeout(
+			&tcp_timer_wait,count==TCP_WORK_BATCH?1U:TCP_RETRY_SCAN_MS
+		);
+	}
+	return 0;
+}
+
+int tcp_socket_snapshot(
+	sa_family_t family,tcp_socket_info*out,size_t capacity,
+	size_t*written,size_t*total
+){
+	size_t used=0,count=0;
+	if(unlikely(!written||!total||(capacity&&!out)))RET(EINVAL);
+	if(unlikely(family!=AF_UNSPEC&&family!=AF_INET&&family!=AF_INET6))
+		RET(EAFNOSUPPORT);
+	spinlock_lock(&tcp_table_lock);
+	for(unsigned bucket=0;bucket<TCP_HASH_SIZE;bucket++){
+		for(
+			tcp_endpoint*endpoint=tcp_table[bucket];endpoint;
+			endpoint=endpoint->table_next
+		){
+			tcp_socket_info info={0};
+			spinlock_lock(&endpoint->lock);
+			if(
+				!endpoint->registered||
+				(family!=AF_UNSPEC&&endpoint->family!=family)
+			){
+				spinlock_unlock(&endpoint->lock);
+				continue;
+			}
+			info.flow=endpoint->flow;
+			if(info.flow.remote.address.family==AF_UNSPEC)
+				info.flow.remote.address.family=endpoint->family;
+			inet_endpoint_present(endpoint->family,&info.flow.local);
+			inet_endpoint_present(endpoint->family,&info.flow.remote);
+			info.inode=endpoint->owner&&endpoint->owner->file?
+				endpoint->owner->file->ino:0;
+			info.transmit_queue=tcp_outstanding_locked(endpoint);
+			info.receive_queue=endpoint->receive_bytes;
+			info.state=endpoint->state;
+			if(endpoint->retransmit.head){
+				container_val(
+					oldest,endpoint->retransmit.head,tcp_tx_segment,node
+				);
+				info.timer_active=1;
+				info.timer_expires_ms=oldest->deadline;
+				info.retransmits=oldest->retries;
+			}else if(endpoint->state==TCP_TIME_WAIT){
+				info.timer_active=3;
+				info.timer_expires_ms=endpoint->state_deadline;
+			}else if(endpoint->persist_active){
+				info.timer_active=4;
+				info.timer_expires_ms=endpoint->persist_deadline;
+			}else if(endpoint->keepalive&&endpoint->keepalive_deadline){
+				info.timer_active=2;
+				info.timer_expires_ms=endpoint->keepalive_deadline;
+			}else if(endpoint->state_deadline){
+				info.timer_active=2;
+				info.timer_expires_ms=endpoint->state_deadline;
+			}
+			spinlock_unlock(&endpoint->lock);
+			if(used<capacity)out[used++]=info;
+			count++;
+		}
+	}
+	spinlock_unlock(&tcp_table_lock);
+	*written=used;
+	*total=count;
+	return 0;
+}
+
+int tcp_receive(
+	const inet_packet_info*info,const void*payload,size_t length
+){
+	const uint8_t*wire=payload,*data;
+	struct tcphdr header;
+	inet_flow wire_flow,flow;
+	tcp_endpoint*endpoint;
+	size_t header_length,data_length,sequence_length,peer_mss;
+	uint32_t sequence,acknowledgement;
+	uint16_t checksum,window;
+	uint8_t flags;
+	int r;
+	if(unlikely(!info||!payload||length<TCP_HEADER_MIN))RET(EINVAL);
+	if(info->broadcast||info->multicast)return 0;
+	memcpy(&header,payload,sizeof(header));
+	header_length=(size_t)(wire[12]>>4U)*4U;
+	flags=wire[13];
+	if(unlikely(header_length<TCP_HEADER_MIN||header_length>length||!header.source||!header.dest))RET(EPROTO);
+	memzero(&wire_flow,sizeof(wire_flow));
+	wire_flow.local.address=info->source;
+	wire_flow.local.port=header.source;
+	wire_flow.local.ifindex=info->ifindex;
+	wire_flow.remote.address=info->destination;
+	wire_flow.remote.port=header.dest;
+	wire_flow.remote.ifindex=info->ifindex;
+	CHKRET(inet_flow_checksum(
+		&wire_flow,IPPROTO_TCP,payload,length,&checksum
+	));
+	if(unlikely(checksum!=0))RET(EBADMSG);
+	inet_flow_reverse(&flow,&wire_flow);
+	sequence=ntohl(header.seq);
+	acknowledgement=ntohl(header.ack_seq);
+	window=ntohs(header.window);
+	data=wire+header_length;
+	data_length=length-header_length;
+	if(unlikely(data_length>UINT32_MAX-2U))RET(EMSGSIZE);
+	sequence_length=data_length+(has_bit(flags,TH_SYN)?1U:0U)+
+		(has_bit(flags,TH_FIN)?1U:0U);
+	peer_mss=tcp_parse_mss(
+		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN,
+		flow.local.address.family==AF_INET6?TCP_MSS_DESIRED:TCP_MSS_DEFAULT
+	);
+	if((endpoint=tcp_lookup_exact(&flow,info->ifindex))){
+		r=tcp_input_endpoint(
+			endpoint,sequence,acknowledgement,flags,window,peer_mss,
+			data,data_length
+		);
+		tcp_endpoint_put(endpoint);
+		return r;
+	}
+	if(has_bit(flags,TH_SYN)&&!has_bit(flags,TH_ACK)&&!has_bit(flags,TH_RST)&&(endpoint=tcp_lookup_listener(&flow,info->ifindex))){
+		/* RFC 9293 does not permit FIN while opening a connection. */
+		if(has_bit(flags,TH_FIN)){
+			tcp_endpoint_put(endpoint);
+			return 0;
+		}
+		r=tcp_passive_open(endpoint,&flow,sequence,window,peer_mss);
+		tcp_endpoint_put(endpoint);
+		return r;
+	}
+	return tcp_send_reset(
+		&flow,sequence,acknowledgement,flags,sequence_length
+	);
+}

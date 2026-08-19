@@ -1,0 +1,258 @@
+#include "tcp-private.h"
+
+int tcp_flush_corked(tcp_endpoint*endpoint){
+	int first_error=0;
+	if(!endpoint)return EINVAL;
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	for(;;){
+		tcp_tx_segment*segment=NULL;
+		inet_flow flow;
+		uint8_t hop_limit=0;
+		bool dont_route=false;
+		list*node;
+		int r;
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->closed)goto unlock;
+		for(node=endpoint->retransmit.head;node;node=node->next){
+			container_val(candidate,node,tcp_tx_segment,node);
+			if(candidate->transmitted)continue;
+			segment=tcp_tx_get(candidate);
+			candidate->transmitted=true;
+			flow=endpoint->flow;
+			hop_limit=endpoint->hop_limit;
+			dont_route=endpoint->dont_route;
+			break;
+		}
+		unlock:
+		spinlock_unlock(&endpoint->lock);
+		if(!segment)break;
+		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		tcp_tx_put(segment);
+		if(!r||tcp_output_error_retryable(r))continue;
+		first_error=r;
+		tcp_endpoint_abort(endpoint,r);
+		break;
+	}
+	mutex_unlock(&endpoint->send_lock);
+	return first_error;
+}
+
+static int tcp_option_read_int(const socket_buffer*value,int*out){
+	if(unlikely(!value||!out||value->length<sizeof(*out)))RET(EINVAL);
+	return socket_buffer_read(value,0,out,sizeof(*out));
+}
+
+static int tcp_option_read_hop_limit(const socket_buffer*value,int*out){
+	uint8_t byte;
+	if(unlikely(!value||!out||!value->length))RET(EINVAL);
+	if(value->length>=sizeof(*out))return socket_buffer_read(value,0,out,sizeof(*out));
+	if(socket_buffer_read(value,0,&byte,sizeof(byte))!=0)RET(EFAULT);
+	*out=byte;
+	return 0;
+}
+
+int tcp_option_write_int(socket_buffer*value,socklen_t*length,int number){
+	size_t copy;
+	if(unlikely(!value||!length))RET(EINVAL);
+	copy=MIN((size_t)*length,sizeof(number));
+	if(copy&&socket_buffer_write(value,0,&number,copy)!=0)RET(EFAULT);
+	*length=(socklen_t)copy;
+	return 0;
+}
+
+int tcp_option_write_info(socket_buffer*value,socklen_t*length,const struct tcp_info*info){
+	size_t copy;
+	if(unlikely(!value||!length||!info))RET(EINVAL);
+	copy=MIN((size_t)*length,sizeof(*info));
+	if(copy&&socket_buffer_write(value,0,info,copy)!=0)RET(EFAULT);
+	*length=(socklen_t)copy;
+	return 0;
+}
+
+static int tcp_congestion_set(const socket_buffer*value){
+	char name[TCP_CA_NAME_MAX];
+	size_t length,limit;
+	if(unlikely(!value||!value->length))RET(EINVAL);
+	limit=MIN(value->length,sizeof(name)-1);
+	for(length=0;length<limit;length++){
+		if(unlikely(socket_buffer_read(value,length,&name[length],1)!=0))RET(EFAULT);
+		if(!name[length])break;
+	}
+	name[length]=0;
+	if(!strcmp(name,"reno"))return 0;
+	return SETERR(ENOENT);
+}
+
+int tcp_congestion_get(socket_buffer*value,socklen_t*length){
+	static const char name[TCP_CA_NAME_MAX]="reno";
+	size_t copied;
+	if(unlikely(!value||!length))RET(EINVAL);
+	copied=MIN((size_t)*length,sizeof(name));
+	if(copied&&unlikely(socket_buffer_write(value,0,name,copied)!=0))RET(EFAULT);
+	*length=(socklen_t)copied;
+	return 0;
+}
+
+void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
+	const list*node;
+	size_t mss=tcp_effective_mss_locked(endpoint);
+	uint32_t unacked=0,current_retransmits=0;
+	unsigned rto_ms=TCP_INITIAL_RTO_MS;
+	memzero(info,sizeof(*info));
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(unacked<UINT32_MAX)unacked++;
+		current_retransmits=MAX(current_retransmits,segment->retries);
+		if(node==endpoint->retransmit.head)rto_ms=segment->rto_ms;
+	}
+	info->tcpi_state=endpoint->state;
+	info->tcpi_ca_state=endpoint->fast_recovery?TCP_CA_Recovery:TCP_CA_Open;
+	info->tcpi_retransmits=(uint8_t)MIN(current_retransmits,UINT8_MAX);
+	info->tcpi_probes=(uint8_t)MIN(endpoint->keepalive_probes,UINT8_MAX);
+	info->tcpi_backoff=info->tcpi_retransmits;
+	info->tcpi_rto=(uint32_t)MIN((uint64_t)rto_ms*1000U,UINT32_MAX);
+	info->tcpi_snd_mss=(uint32_t)MIN(mss,(size_t)UINT32_MAX);
+	info->tcpi_rcv_mss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
+	info->tcpi_unacked=unacked;
+	info->tcpi_retrans=current_retransmits;
+	info->tcpi_pmtu=(uint32_t)MIN(
+		endpoint->path_mss+TCP_HEADER_MIN+(endpoint->flow.local.address.family==AF_INET6?40U:20U),(size_t)UINT32_MAX
+	);
+	info->tcpi_rcv_ssthresh=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
+	info->tcpi_snd_ssthresh=endpoint->slow_start_threshold==SIZE_MAX?
+		UINT32_MAX:(uint32_t)MIN(endpoint->slow_start_threshold/mss,(size_t)UINT32_MAX);
+	info->tcpi_snd_cwnd=(uint32_t)MIN(MAX(endpoint->congestion_window/mss,(size_t)1),(size_t)UINT32_MAX);
+	info->tcpi_advmss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
+	info->tcpi_reordering=3;
+	info->tcpi_rcv_space=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
+	info->tcpi_total_retrans=endpoint->total_retransmits;
+	info->tcpi_bytes_acked=endpoint->bytes_acked_total;
+	info->tcpi_bytes_received=endpoint->bytes_received_total;
+	info->tcpi_segs_out=endpoint->segments_out;
+	info->tcpi_segs_in=endpoint->segments_in;
+	info->tcpi_notsent_bytes=(uint32_t)MIN(
+		tcp_notsent_bytes_locked(endpoint),(size_t)UINT32_MAX
+	);
+	info->tcpi_data_segs_in=endpoint->data_segments_in;
+	info->tcpi_data_segs_out=endpoint->data_segments_out;
+	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
+	info->tcpi_snd_wnd=endpoint->snd_wnd;
+	info->tcpi_rcv_wnd=tcp_receive_window_locked(endpoint);
+}
+
+static size_t tcp_buffer_size(int requested){
+	size_t size;
+	if(requested<0)return TCP_BUFFER_MAX;
+	if(!requested)return TCP_BUFFER_MIN;
+	size=(size_t)requested;
+	if(size>TCP_BUFFER_MAX/2U)return TCP_BUFFER_MAX;
+	return MAX((size_t)TCP_BUFFER_MIN,MIN(size*2U,(size_t)TCP_BUFFER_MAX));
+}
+
+int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
+	tcp_endpoint*endpoint=sock?sock->private:NULL;
+	int number,r;
+	bool flush_cork=false;
+	if(unlikely(!endpoint||!value))RET(EINVAL);
+	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TTL){
+		if((r=tcp_option_read_hop_limit(value,&number))!=0)return r;
+		if(number==-1)number=IPDEFTTL;
+		else if(number<1||number>255)RET(EINVAL);
+		spinlock_lock(&endpoint->lock);
+		endpoint->hop_limit=(uint8_t)number;
+		spinlock_unlock(&endpoint->lock);
+		return 0;
+	}
+	if(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_UNICAST_HOPS){
+		if((r=tcp_option_read_hop_limit(value,&number))!=0)return r;
+		if(number==-1)number=64;
+		else if(number<0||number>255)RET(EINVAL);
+		spinlock_lock(&endpoint->lock);
+		endpoint->hop_limit=(uint8_t)number;
+		spinlock_unlock(&endpoint->lock);
+		return 0;
+	}
+	if(level==SOL_TCP&&option==TCP_CONGESTION)return tcp_congestion_set(value);
+	if((r=tcp_option_read_int(value,&number))!=0)return r;
+	spinlock_lock(&endpoint->lock);
+	if(level==SOL_SOCKET){
+		switch(option){
+			case SO_REUSEADDR:endpoint->reuse_address=number!=0;break;
+			case SO_REUSEPORT:endpoint->reuse_port=number!=0;break;
+			case SO_DONTROUTE:endpoint->dont_route=number!=0;break;
+			case SO_KEEPALIVE:
+				endpoint->keepalive=number!=0;
+				tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+				break;
+			case SO_RCVBUF:endpoint->receive_limit=tcp_buffer_size(number);break;
+			case SO_SNDBUF:endpoint->send_limit=tcp_buffer_size(number);break;
+			default:r=ENOPROTOOPT;break;
+		}
+	}else if(level==SOL_TCP){
+		switch(option){
+			case TCP_NODELAY:endpoint->nodelay=number!=0;break;
+			case TCP_MAXSEG:
+				if(number&&(number<(int)TCP_USER_MSS_MIN||number>(int)TCP_USER_MSS_MAX))r=EINVAL;
+				else{
+					endpoint->user_mss=(size_t)number;
+					if(endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN)
+						endpoint->local_mss=number?MIN((size_t)number,endpoint->path_mss):endpoint->path_mss;
+				}
+				break;
+			case TCP_KEEPIDLE:
+				if(number<1||number>(int)TCP_KEEPIDLE_MAX)r=EINVAL;
+				else{
+					endpoint->keepalive_idle=(unsigned)number;
+					tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+				}
+				break;
+			case TCP_KEEPINTVL:
+				if(number<1||number>(int)TCP_KEEPINTVL_MAX)r=EINVAL;
+				else endpoint->keepalive_interval=(unsigned)number;
+				break;
+			case TCP_KEEPCNT:
+				if(number<1||number>(int)TCP_KEEPCNT_MAX)r=EINVAL;
+				else endpoint->keepalive_count=(unsigned)number;
+				break;
+			case TCP_SYNCNT:
+				if(number<1||number>(int)TCP_SYNCNT_MAX)r=EINVAL;
+				else endpoint->syn_retries=(unsigned)number;
+				break;
+			case TCP_LINGER2:
+				if(number>INT_MAX/1000)number=INT_MAX/1000;
+				endpoint->linger2=number;
+				break;
+			case TCP_CORK:
+				flush_cork=endpoint->cork&&number==0;
+				endpoint->cork=number!=0;
+				break;
+			case TCP_QUICKACK:
+				endpoint->quickack=number!=0;
+				break;
+			case TCP_USER_TIMEOUT:
+				if(number<0)r=EINVAL;
+				else{
+					endpoint->user_timeout_ms=(unsigned)number;
+					wait_queue_wake(&tcp_timer_wait);
+				}
+				break;
+			case TCP_NOTSENT_LOWAT:
+				if(number<0)r=EINVAL;
+				else{
+					endpoint->notsent_lowat=number?(size_t)number:SIZE_MAX;
+					wait_queue_wake_all(&endpoint->write_wait);
+				}
+				break;
+			default:r=ENOPROTOOPT;break;
+		}
+	}else if(level==SOL_IPV6&&sock->domain==AF_INET6){
+		if(option==IPV6_V6ONLY){
+			if(endpoint->bound)r=EINVAL;
+			else endpoint->v6_only=number!=0;
+		}else r=ENOPROTOOPT;
+	}else r=ENOPROTOOPT;
+	spinlock_unlock(&endpoint->lock);
+	if(r)return SETERR(r);
+	if(flush_cork&&(r=tcp_flush_corked(endpoint))!=0)return SETERR(r);
+	return 0;
+}
