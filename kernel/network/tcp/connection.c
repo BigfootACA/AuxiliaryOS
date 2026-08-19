@@ -75,6 +75,9 @@ bool tcp_child_accept_ready(tcp_endpoint*child){
 		list_queue_push(&listener->accept_queue,&child->listener_node);
 		listener->accept_count++;
 		child->on_accept_queue=true;
+		child->defer_accept_retries=0;
+		child->defer_accept_pending=false;
+		child->defer_deadline=0;
 		ready=true;
 	}else if(child->listener==listener&&(listener->closed||listener->state!=TCP_LISTEN))abort=true;
 	spinlock_unlock(&child->lock);
