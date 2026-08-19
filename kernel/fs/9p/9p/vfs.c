@@ -1,0 +1,481 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * The VFS side of the VirtIO 9P2000.L client.  Handles are represented by
+ * independent server fids, so the flat VFS model never shares file offsets.
+ */
+
+#define TAG "9p"
+#include"p9-private.h"
+#include<assert.h>
+#include<fcntl.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<sys/statfs.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+
+#define P9_VERSION "9P2000.L"
+#define P9_GETATTR_BASIC (UINT64_C(0x00000000000003ff))
+
+static uint32_t p9_min_msize(const p9_super*super){
+	return super&&super->msize>=1024?super->msize:P9_MAX_MSIZE;
+}
+
+static size_t p9_io_limit(const p9_file*file){
+	size_t limit=p9_min_msize(file?file->super:NULL)-24U;
+	if(file&&file->iounit)limit=MIN(limit,(size_t)file->iounit);
+	return limit;
+}
+
+static int p9_alloc_packet(
+	p9_super*super,uint8_t type,uint16_t tag,
+	uint8_t**request,p9_packet*packet
+){
+	size_t capacity=p9_min_msize(super);
+	if(unlikely(!request||!packet||capacity<64))RET(EINVAL);
+	*request=malloc(capacity);
+	if(unlikely(!*request))RET(ENOMEM);
+	if(unlikely(p9_packet_init(packet,*request,capacity,type,tag)!=0)){
+		free(*request),*request=NULL;
+		RET(EINVAL);
+	}
+	return 0;
+}
+
+static uint16_t p9_next_tag(p9_transport*transport){
+	uint16_t tag=__atomic_fetch_add(&transport->next_tag,1,__ATOMIC_RELAXED);
+	if(!tag||tag==P9_NOTAG)tag=__atomic_fetch_add(&transport->next_tag,1,__ATOMIC_RELAXED);
+	return tag;
+}
+
+static int p9_finish_rpc(
+	p9_transport*transport,p9_packet*packet,
+	uint8_t*response,size_t capacity,size_t*length
+){
+	CHKRET(p9_packet_finish(packet));
+	return p9_rpc(transport,packet->data,packet->length,response,capacity,length);
+}
+
+static int p9_version(p9_super*super){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7,version_length;
+	const uint8_t*version;
+	uint32_t msize;
+	int r;
+	if(unlikely(!super||!super->transport))RET(EINVAL);
+	if((r=p9_alloc_packet(super,P9_TVERSION,P9_NOTAG,&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,P9_MAX_MSIZE))==0)r=p9_packet_string(&packet,P9_VERSION);
+	if(r==0)r=p9_finish_rpc(super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&msize);
+	if(r==0)r=p9_packet_get_string(response,length,&offset,&version,&version_length);
+	if(r==0&&(
+		msize<1024||version_length!=sizeof(P9_VERSION)-1||
+		memcmp(version,P9_VERSION,sizeof(P9_VERSION)-1)
+	))r=ENOTSUP;
+	if(r==0)super->msize=MIN(msize,(uint32_t)P9_MAX_MSIZE);
+	free(response),free(request);
+	return r;
+}
+
+static int p9_attach(p9_super*super,uint32_t*fid,p9_qid*qid){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint32_t root;
+	int r;
+	if(unlikely(!super||!super->transport||!fid||!qid))RET(EINVAL);
+	root=p9_alloc_fid(super->transport);
+	if(unlikely(root==P9_NOFID))RET(EOVERFLOW);
+	if((r=p9_alloc_packet(super,P9_TATTACH,p9_next_tag(super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,root))==0)r=p9_packet_u32(&packet,P9_NOFID);
+	if(r==0)r=p9_packet_string(&packet,"root");
+	if(r==0)r=p9_packet_string(&packet,"");
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_finish_rpc(super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,qid);
+	if(r==0)*fid=root;
+	free(response),free(request);
+	return r;
+}
+
+static int p9_clunk(p9_super*super,uint32_t fid){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length;
+	int r;
+	if(unlikely(!super||!super->transport||fid==P9_NOFID))RET(EINVAL);
+	if((r=p9_alloc_packet(super,P9_TCLUNK,p9_next_tag(super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,fid))==0)
+		r=p9_finish_rpc(super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	free(response),free(request);
+	return r;
+}
+
+static int p9_walk(
+	p9_super*super,uint32_t parent,const char*name,uint32_t*fid,p9_qid*qid
+){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint16_t count;
+	uint32_t child;
+	int r;
+	if(unlikely(!super||!name||!fid||!qid))RET(EINVAL);
+	child=p9_alloc_fid(super->transport);
+	if(unlikely(child==P9_NOFID))RET(EOVERFLOW);
+	if((r=p9_alloc_packet(super,P9_TWALK,p9_next_tag(super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent))==0)r=p9_packet_u32(&packet,child);
+	if(r==0)r=p9_packet_u16(&packet,1);
+	if(r==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_finish_rpc(super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_u16(response,length,&offset,&count);
+	if(r==0&&count!=1)r=ENOENT;
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,qid);
+	if(r==0)*fid=child;
+	free(response),free(request);
+	return r;
+}
+
+static int p9_clone(p9_super*super,uint32_t parent,uint32_t*fid){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint16_t count;
+	uint32_t child;
+	int r;
+	if(unlikely(!super||!fid))RET(EINVAL);
+	child=p9_alloc_fid(super->transport);
+	if(unlikely(child==P9_NOFID))RET(EOVERFLOW);
+	if((r=p9_alloc_packet(super,P9_TWALK,p9_next_tag(super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent))==0)r=p9_packet_u32(&packet,child);
+	if(r==0)r=p9_packet_u16(&packet,0);
+	if(r==0)r=p9_finish_rpc(super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_u16(response,length,&offset,&count);
+	if(r==0&&count!=0)r=EPROTO;
+	if(r==0)*fid=child;
+	free(response),free(request);
+	return r;
+}
+
+static int p9_open(p9_file*file,file_flag flags){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint32_t open_flags;
+	uint32_t iounit;
+	p9_qid qid;
+	int r;
+	if(unlikely(!file||!file->super))RET(EINVAL);
+	if(has_bit(flags,FILE_WRITE)&&has_bit(flags,FILE_READ))open_flags=P9_ORDWR;
+	else if(has_bit(flags,FILE_WRITE))open_flags=P9_OWRITE;
+	else open_flags=P9_OREAD;
+	if((r=p9_alloc_packet(file->super,P9_TLOPEN,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,file->fid))==0)r=p9_packet_u32(&packet,open_flags);
+	if(r==0)r=p9_finish_rpc(file->super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,&qid);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&iounit);
+	if(r==0){
+		file->qid=qid;
+		file->iounit=iounit;
+	}
+	free(response),free(request);
+	return r;
+}
+
+static int p9_getattr(p9_file*file){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint64_t mask,size,ignored64;
+	uint32_t mode,ignored32;
+	p9_qid qid;
+	int r;
+	if(unlikely(!file||!file->super))RET(EINVAL);
+	if((r=p9_alloc_packet(file->super,P9_TGETATTR,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
+	response=malloc(P9_MAX_MSIZE);
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,file->fid))==0)r=p9_packet_u64(&packet,P9_GETATTR_BASIC);
+	if(r==0)r=p9_finish_rpc(file->super->transport,&packet,response,P9_MAX_MSIZE,&length);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&mask);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,&qid);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&mode);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&ignored32);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&ignored32);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&ignored64);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&ignored64);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&size);
+	if(r==0){
+		file->qid=qid;
+		file->size=size;
+	}
+	free(response),free(request);
+	return r;
+}
+
+static int p9_read(p9_file*file,off_t position,void*buffer,size_t count,size_t*done){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7,received;
+	uint32_t amount;
+	int r;
+	if(done)*done=0;
+	if(unlikely(!file||(!buffer&&count)||!done))RET(EINVAL);
+	amount=(uint32_t)MIN(count,p9_io_limit(file));
+	if((r=p9_alloc_packet(file->super,P9_TREAD,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(file->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,file->fid))==0)r=p9_packet_u64(&packet,(uint64_t)position);
+	if(r==0)r=p9_packet_u32(&packet,amount);
+	if(r==0)r=p9_finish_rpc(file->super->transport,&packet,response,p9_min_msize(file->super),&length);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&amount);
+	if(r==0&&amount>count)r=EOVERFLOW;
+	if(r==0&&amount>length-offset)r=EPROTO;
+	if(r==0){
+		received=amount;
+		memcpy(buffer,response+offset,received);
+		*done=received;
+	}
+	free(response),free(request);
+	return r;
+}
+
+static int p9_write(p9_file*file,off_t position,const void*buffer,size_t count,size_t*done){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint32_t amount;
+	int r;
+	if(done)*done=0;
+	if(unlikely(!file||(!buffer&&count)||!done))RET(EINVAL);
+	amount=(uint32_t)MIN(count,p9_io_limit(file));
+	if((r=p9_alloc_packet(file->super,P9_TWRITE,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(file->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,file->fid))==0)r=p9_packet_u64(&packet,(uint64_t)position);
+	if(r==0)r=p9_packet_u32(&packet,amount);
+	if(r==0)r=p9_packet_append(&packet,buffer,amount);
+	if(r==0)r=p9_finish_rpc(file->super->transport,&packet,response,p9_min_msize(file->super),&length);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&amount);
+	if(r==0&&amount>count)r=EOVERFLOW;
+	if(r==0)*done=amount;
+	free(response),free(request);
+	return r;
+}
+
+static int p9_readdir_one(p9_file*file,char*name,size_t length){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t response_length,offset=7,name_length,record_end;
+	uint32_t bytes;
+	uint64_t next_offset;
+	p9_qid qid;
+	uint8_t type;
+	const uint8_t*text;
+	int r;
+	if((r=p9_alloc_packet(file->super,P9_TREADDIR,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(file->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,file->fid))==0)r=p9_packet_u64(&packet,file->dir_offset);
+	if(r==0)r=p9_packet_u32(&packet,(uint32_t)p9_io_limit(file));
+	if(r==0)r=p9_finish_rpc(file->super->transport,&packet,response,p9_min_msize(file->super),&response_length);
+	if(r==0)r=p9_packet_get_u32(response,response_length,&offset,&bytes);
+	if(r==0&&bytes>response_length-offset)r=EPROTO;
+	if(r==0&&!bytes)r=ENOENT;
+	if(r==0){
+		record_end=offset+(size_t)bytes;
+		r=p9_packet_get_qid(response,record_end,&offset,&qid);
+	}
+	if(r==0)r=p9_packet_get_u64(response,record_end,&offset,&next_offset);
+	if(r==0)r=p9_packet_get_u8(response,record_end,&offset,&type);
+	if(r==0)r=p9_packet_get_string(response,record_end,&offset,&text,&name_length);
+	if(r==0&&name_length>=length)r=ENAMETOOLONG;
+	if(r==0){
+		memcpy(name,text,name_length),name[name_length]=0;
+		file->dir_offset=next_offset;
+	}
+	free(response),free(request);
+	return r;
+}
+
+static int p9_mount(filesystem*fs,file*root){
+	p9_super*super=fs?fs->userdata:NULL;
+	p9_file*state;
+	p9_qid qid;
+	int r;
+	if(unlikely(!fs||!root))RET(EINVAL);
+	if(super){
+		state=zalloc(sizeof(*state));
+		if(unlikely(!state))RET(ENOMEM);
+		state->super=super,state->fid=P9_NOFID,state->qid=(p9_qid){0},state->root=true;
+		if((r=p9_clone(super,super->root_fid,&state->fid))!=0){free(state);return r;}
+		state->qid.type=P9_QTDIR;
+		if((r=p9_open(state,FILE_READ))!=0){
+			(void)p9_clunk(super,state->fid);
+			free(state);
+			return r;
+		}
+		(void)p9_getattr(state);
+		root->userdata=state,root->type=FILE_FOLDER,root->mode=0555,root->ino=state->qid.path;
+		return 0;
+	}
+	super=zalloc(sizeof(*super));
+	if(unlikely(!super))RET(ENOMEM);
+	super->transport=p9_transport_find(fs->source_name);
+	if(unlikely(!super->transport)){free(super);RET(ENODEV);}
+	if((r=p9_version(super))!=0)goto fail;
+	if((r=p9_attach(super,&super->root_fid,&qid))!=0)goto fail;
+	state=zalloc(sizeof(*state));
+	if(unlikely(!state)){r=ENOMEM;goto fail_root;}
+	state->super=super,state->fid=super->root_fid,state->qid=qid,state->root=true;
+	if((r=p9_open(state,FILE_READ))!=0){free(state);goto fail_root;}
+	fs->userdata=super;
+	root->userdata=state,root->type=FILE_FOLDER,root->mode=0555,root->ino=qid.path;
+	return 0;
+fail_root:
+	(void)p9_clunk(super,super->root_fid);
+fail:
+	p9_transport_put(super->transport),free(super);
+	return r;
+}
+
+static int p9_umount(filesystem*fs){
+	p9_super*super=fs?fs->userdata:NULL;
+	if(unlikely(!super))RET(EINVAL);
+	fs->userdata=NULL;
+	(void)p9_clunk(super,super->root_fid);
+	p9_transport_put(super->transport);
+	free(super);
+	return 0;
+}
+
+static int p9_open_file(file*parent,file**out,const char*name,file_flag flags){
+	p9_file*source=parent?parent->userdata:NULL,*state;
+	file*child;
+	p9_qid qid={0};
+	uint32_t fid=P9_NOFID;
+	int r;
+	if(unlikely(!parent||!out||!name||!source))RET(EINVAL);
+	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
+	if((r=p9_walk(source->super,source->fid,name,&fid,&qid))!=0)return r;
+	state=zalloc(sizeof(*state));
+	if(unlikely(!state)){(void)p9_clunk(source->super,fid);RET(ENOMEM);}
+	state->super=source->super,state->fid=fid,state->qid=qid;
+	if((r=p9_open(state,flags))!=0)goto fail;
+	(void)p9_getattr(state);
+	if(unlikely(!(child=file_new_child(parent,name,qid.type&P9_QTDIR?FILE_FOLDER:FILE_NORMAL)))){
+		r=ENOMEM;
+		goto fail;
+	}
+	child->userdata=state,child->mode=qid.type&P9_QTDIR?0555:0666,child->ino=qid.path;
+	*out=child;
+	return 0;
+fail:
+	(void)p9_clunk(source->super,fid),free(state);
+	return r;
+}
+
+static int p9_close(file*fo){
+	p9_file*state=fo?fo->userdata:NULL;
+	if(!fo)return EINVAL;
+	fo->userdata=NULL;
+	if(!state)return 0;
+	if(!state->root)(void)p9_clunk(state->super,state->fid);
+	free(state);
+	return 0;
+}
+
+static int p9_read_file(file*fo,void*buffer,size_t count,size_t*done){
+	p9_file*state=fo?fo->userdata:NULL;
+	int r;
+	if(unlikely(!state))RET(EBADF);
+	r=p9_read(state,fo->pos,buffer,count,done);
+	if(!r&&done)fo->pos+=(off_t)*done;
+	return r;
+}
+
+static int p9_write_file(file*fo,const void*buffer,size_t count,size_t*done){
+	p9_file*state=fo?fo->userdata:NULL;
+	int r;
+	if(unlikely(!state))RET(EBADF);
+	r=p9_write(state,fo->pos,buffer,count,done);
+	if(!r&&done)fo->pos+=(off_t)*done;
+	return r;
+}
+
+static int p9_readdir(file*fo,size_t index,char*name,size_t length){
+	p9_file*state=fo?fo->userdata:NULL;
+	int r;
+	if(unlikely(!state||!(state->qid.type&P9_QTDIR)))RET(ENOTDIR);
+	if(index==0||index<state->dir_index){
+		state->dir_index=0,state->dir_offset=0;
+	}
+	while(state->dir_index<=index){
+		r=p9_readdir_one(state,name,length);
+		if(r)return r;
+		state->dir_index++;
+	}
+	return 0;
+}
+
+static int p9_size(file*fo,size_t*out){
+	p9_file*state=fo?fo->userdata:NULL;
+	if(unlikely(!state||!out))RET(EINVAL);
+	if((fo->type==FILE_FOLDER)||(p9_getattr(state)!=0)){
+		*out=fo->type==FILE_FOLDER?0:(size_t)state->size;
+		return 0;
+	}
+	*out=state->size>SIZE_MAX?SIZE_MAX:(size_t)state->size;
+	return 0;
+}
+
+static int p9_check_pos(file*fo,off_t pos){
+	(void)fo;
+	return pos<0?EINVAL:0;
+}
+
+static int p9_statfs(filesystem*fs,struct statfs*st){
+	(void)fs;
+	if(unlikely(!st))RET(EINVAL);
+	memzero(st,sizeof(*st));
+	st->f_type=0x01021997;
+	st->f_bsize=4096;
+	st->f_frsize=4096;
+	st->f_namelen=P9_MAX_NAME;
+	return 0;
+}
+
+static fs_driver p9_driver={
+	.name="9p",
+	.sign=0x9f,
+	.requires_device=true,
+	.fs_mount=p9_mount,
+	.fs_umount=p9_umount,
+	.fs_statfs=p9_statfs,
+	.fs_open=p9_open_file,
+	.fs_close=p9_close,
+	.fs_read=p9_read_file,
+	.fs_write=p9_write_file,
+	.fs_readdir=p9_readdir,
+	.fs_check_pos=p9_check_pos,
+	.fs_get_size=p9_size,
+};
+
+REGISTER_FILESYSTEM_DRIVER(p9_driver);
