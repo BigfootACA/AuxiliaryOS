@@ -17,6 +17,7 @@ extern "C"{
 typedef struct vsock_transport_ops vsock_transport_ops;
 typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 
+#define VSOCK_TRANSPORT_OP_REQUEST 1U
 #define VSOCK_TRANSPORT_OP_RESPONSE 2U
 #define VSOCK_TRANSPORT_OP_RST 3U
 #define VSOCK_TRANSPORT_OP_SHUTDOWN 4U
@@ -27,6 +28,7 @@ typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 
 struct vsock_transport_ops{
 	int(*connect)(vsock_transport_endpoint*endpoint);
+	int(*accept)(vsock_transport_endpoint*endpoint);
 	int(*send)(vsock_transport_endpoint*endpoint,
 		const void*data,size_t length);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
