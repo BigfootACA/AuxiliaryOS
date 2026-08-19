@@ -100,6 +100,8 @@ static void vsock_packet_header(
 	header->type=virtio_cpu_to_le16(type);
 	header->op=virtio_cpu_to_le16(op);
 	header->flags=virtio_cpu_to_le32(flags);
+	header->buf_alloc=virtio_cpu_to_le32(VSOCK_RX_SIZE);
+	header->fwd_cnt=0;
 }
 
 static int virtio_vsock_send_frame(
