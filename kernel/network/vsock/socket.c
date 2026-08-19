@@ -28,6 +28,7 @@
 
 #define VSOCK_LOCAL_NAME_OFFSET 1U
 #define VSOCK_LOCAL_NAME_SIZE (VSOCK_LOCAL_NAME_OFFSET+sizeof(uint32_t)+sizeof(uint32_t))
+#define VSOCK_HOST_BUFFER_SIZE (64U*1024U)
 
 typedef struct vsock_host_packet vsock_host_packet;
 
@@ -276,6 +277,16 @@ int vsock_transport_rx(
 		vsock_transport_endpoint_put(endpoint);
 		RET(EOVERFLOW);
 	}
+	spinlock_lock(&endpoint->lock);
+	if(
+		endpoint->queued_bytes>VSOCK_HOST_BUFFER_SIZE||
+		length>VSOCK_HOST_BUFFER_SIZE-endpoint->queued_bytes
+	){
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		RET(ENOBUFS);
+	}
+	spinlock_unlock(&endpoint->lock);
 	packet=malloc(sizeof(*packet)+length);
 	if(!packet){
 		vsock_transport_endpoint_put(endpoint);
@@ -480,6 +491,7 @@ static int vsock_host_recvmsg(
 		if((node=endpoint->receive.head))break;
 		if(endpoint->error){
 			r=endpoint->error;
+			endpoint->error=0;
 			break;
 		}
 		if(endpoint->read_shutdown||endpoint->closed)break;
