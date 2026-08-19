@@ -302,6 +302,15 @@ int vsock_transport_rx(
 		vsock_transport_endpoint_put(endpoint);
 		RET(ECONNRESET);
 	}
+	if(
+		endpoint->queued_bytes>VSOCK_HOST_BUFFER_SIZE||
+		length>VSOCK_HOST_BUFFER_SIZE-endpoint->queued_bytes
+	){
+		spinlock_unlock(&endpoint->lock);
+		vsock_host_packet_free(packet);
+		vsock_transport_endpoint_put(endpoint);
+		RET(ENOBUFS);
+	}
 	list_queue_push(&endpoint->receive,&packet->node);
 	endpoint->queued_bytes+=length;
 	vsock_host_wake(endpoint);
@@ -453,7 +462,10 @@ static int vsock_host_sendmsg(
 	spinlock_unlock(&endpoint->lock);
 	if(r)goto done;
 	if(message->length){
-		if(unlikely(!(data=malloc(message->length))))RET(ENOMEM);
+		if(unlikely(!(data=malloc(message->length)))){
+			r=ENOMEM;
+			goto done;
+		}
 		if((r=socket_message_read(message,0,data,message->length))!=0)goto done;
 	}
 	r=endpoint->ops->send(endpoint,data,message->length);
@@ -687,11 +699,12 @@ static int vsock_connect(
 static int vsock_getname(
 	socket*sock,socket_address*address,bool peer
 ){
-	vsock_transport_endpoint*transport=vsock_transport_socket_get(sock);
 	socket_address unix_address;
 	sockaddr_vm value;
+	vsock_transport_endpoint*transport;
 	int r;
 	if(unlikely(!address))RET(EINVAL);
+	transport=vsock_transport_socket_get(sock);
 	if(transport){
 		spinlock_lock(&transport->lock);
 		value=peer?transport->peer:transport->local;
