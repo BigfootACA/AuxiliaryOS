@@ -56,6 +56,8 @@
 #define TCP_FIN_WAIT2_MS     60000U
 #define TCP_FIN_WAIT2_MAX_SECONDS 120U
 #define TCP_ORPHAN_FIN_MS    60000U
+#define TCP_DEFER_ACCEPT_TIMEOUT_INIT 1U
+#define TCP_DEFER_ACCEPT_TIMEOUT_MAX  120U
 #define TCP_PERSIST_MIN_MS   1000U
 #define TCP_PERSIST_MAX_MS   60000U
 #define TCP_DELAYED_ACK_MS   40U
@@ -159,6 +161,7 @@ struct tcp_endpoint{
 	uint64_t fin_retry_deadline;
 	uint64_t persist_deadline;
 	uint64_t ack_deadline;
+	uint64_t defer_deadline;
 	uint64_t keepalive_deadline;
 	uint64_t keepalive_last_activity_ms;
 	unsigned backlog;
@@ -170,6 +173,7 @@ struct tcp_endpoint{
 	unsigned keepalive_count;
 	unsigned keepalive_probes;
 	unsigned syn_retries;
+	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
 	int linger2;
 	unsigned total_retransmits;
@@ -194,6 +198,7 @@ struct tcp_endpoint{
 	bool fin_sent;
 	bool fin_acked;
 	bool persist_active;
+	bool defer_accept_pending;
 	bool ack_pending;
 	bool fast_recovery;
 	bool on_syn_queue;
@@ -243,6 +248,8 @@ extern bool tcp_keepalive_expired_locked(
 	const tcp_endpoint*endpoint,uint64_t now
 );
 extern uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint);
+extern uint8_t tcp_defer_accept_retries(int seconds);
+extern unsigned tcp_defer_accept_seconds(uint8_t retries);
 extern unsigned tcp_port_hash(in_port_t port);
 extern uint32_t tcp_owner_ifindex(const tcp_endpoint*endpoint);
 extern int tcp_ifindex_merge(uint32_t first,uint32_t second,uint32_t*out);

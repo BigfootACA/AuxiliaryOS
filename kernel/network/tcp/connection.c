@@ -95,6 +95,8 @@ void tcp_endpoint_abort(tcp_endpoint*endpoint,int error){
 		endpoint->write_shutdown=true;
 		endpoint->fin_pending=false;
 		endpoint->fin_retry_deadline=0;
+		endpoint->defer_deadline=0;
+		endpoint->defer_accept_pending=false;
 		endpoint->ack_deadline=0;
 		endpoint->ack_pending=false;
 		endpoint->keepalive_deadline=0;
@@ -118,6 +120,8 @@ void tcp_enter_time_wait_locked(tcp_endpoint*endpoint){
 	endpoint->keepalive_probes=0;
 	endpoint->fin_pending=false;
 	endpoint->fin_retry_deadline=0;
+	endpoint->defer_deadline=0;
+	endpoint->defer_accept_pending=false;
 	endpoint->ack_deadline=0;
 	endpoint->ack_pending=false;
 	tcp_persist_stop_locked(endpoint);
@@ -244,6 +248,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->window_clamp=listener->window_clamp;
 	child->send_limit=listener->send_limit;
 	child->notsent_lowat=listener->notsent_lowat;
+	child->defer_accept_retries=listener->defer_accept_retries;
 	child->bound_ifindex=tcp_owner_ifindex(listener)?:listener->bound_ifindex;
 	child->path_mss=path_mss;
 	child->user_mss=user_mss;

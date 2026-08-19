@@ -45,6 +45,7 @@ int tcp_getsockopt(
 			case TCP_KEEPCNT:number=(int)endpoint->keepalive_count;break;
 			case TCP_SYNCNT:number=(int)endpoint->syn_retries;break;
 			case TCP_LINGER2:number=endpoint->linger2?:TCP_FIN_WAIT2_MS/1000U;break;
+			case TCP_DEFER_ACCEPT:number=(int)tcp_defer_accept_seconds(endpoint->defer_accept_retries);break;
 			case TCP_CORK:number=endpoint->cork?1:0;break;
 			case TCP_QUICKACK:number=endpoint->quickack?1:0;break;
 			case TCP_USER_TIMEOUT:number=(int)endpoint->user_timeout_ms;break;
@@ -126,6 +127,8 @@ static bool tcp_timer_due_locked(const tcp_endpoint*endpoint,uint64_t now){
 		endpoint->released&&endpoint->fin_pending&&endpoint->state_deadline&&
 		now>=endpoint->state_deadline
 	)return true;
+	if(endpoint->defer_accept_pending&&endpoint->defer_deadline&&now>=endpoint->defer_deadline)
+		return true;
 	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline)
 		return true;
 	if(
@@ -181,7 +184,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	uint16_t probe_window=0;
 	uint8_t hop_limit=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
-	bool abort_output=false,probe=false,try_fin=false;
+	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
 	bool delayed_ack=false;
 	int output_error=0;
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
@@ -209,6 +212,11 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		tcp_wake_all_locked(endpoint);
 		expire=true;
 		goto unlock;
+	}
+	if(endpoint->defer_accept_pending&&endpoint->defer_deadline&&now>=endpoint->defer_deadline){
+		endpoint->defer_accept_pending=false;
+		endpoint->defer_deadline=0;
+		defer_accept=true;
 	}
 	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline){
 		delayed_ack=true;
@@ -308,6 +316,13 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		tcp_table_remove(endpoint);
 		goto done;
 	}
+	if(defer_accept&&!tcp_child_accept_ready(endpoint)){
+		bool pending;
+		spinlock_lock(&endpoint->lock);
+		pending=endpoint->on_syn_queue;
+		spinlock_unlock(&endpoint->lock);
+		if(pending)tcp_endpoint_abort(endpoint,ECONNABORTED);
+	}
 	if(probe)(void)tcp_control_output(
 		&flow,probe_sequence,probe_acknowledgement,TH_ACK,probe_window,0,
 		hop_limit,dont_route
@@ -406,6 +421,9 @@ int tcp_socket_snapshot(
 			}else if(endpoint->persist_active){
 				info.timer_active=4;
 				info.timer_expires_ms=endpoint->persist_deadline;
+			}else if(endpoint->defer_accept_pending){
+				info.timer_active=2;
+				info.timer_expires_ms=endpoint->defer_deadline;
 			}else if(endpoint->keepalive&&endpoint->keepalive_deadline){
 				info.timer_active=2;
 				info.timer_expires_ms=endpoint->keepalive_deadline;

@@ -227,6 +227,11 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				if(number>TCP_FIN_WAIT2_MAX_SECONDS)number=TCP_FIN_WAIT2_MAX_SECONDS;
 				endpoint->linger2=number;
 				break;
+			case TCP_DEFER_ACCEPT:
+				endpoint->defer_accept_retries=tcp_defer_accept_retries(number);
+				endpoint->defer_deadline=0;
+				wait_queue_wake(&tcp_timer_wait);
+				break;
 			case TCP_CORK:
 				flush_cork=endpoint->cork&&number==0;
 				endpoint->cork=number!=0;

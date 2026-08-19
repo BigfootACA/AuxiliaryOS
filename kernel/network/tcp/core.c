@@ -1,0 +1,323 @@
+#include "tcp-private.h"
+
+static_assert(sizeof(struct tcphdr)==TCP_HEADER_MIN,"TCP header ABI mismatch");
+static_assert(
+	offsetof(tcp_tx_segment,packet)%4U==0,
+	"TCP packet storage must be 32-bit aligned"
+);
+
+spinlock tcp_table_lock=spinlock_initiator;
+tcp_endpoint*tcp_table[TCP_HASH_SIZE];
+uint16_t tcp_next_ephemeral=TCP_EPHEMERAL_FIRST;
+uint32_t tcp_sequence_seed;
+wait_queue tcp_timer_wait=wait_queue_initiator("tcp-timer");
+task*tcp_timer_task;
+
+/* Lock order: tcp_table_lock -> listener endpoint -> child endpoint. */
+
+bool tcp_seq_before(uint32_t first,uint32_t second){
+	return (int32_t)(first-second)<0;
+}
+
+bool tcp_seq_after(uint32_t first,uint32_t second){
+	return tcp_seq_before(second,first);
+}
+
+bool tcp_seq_between(
+	uint32_t value,uint32_t first,uint32_t last
+){
+	return !tcp_seq_before(value,first)&&!tcp_seq_after(value,last);
+}
+
+uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint){
+	return endpoint->snd_nxt-endpoint->snd_una;
+}
+
+size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint){
+	return MAX((size_t)1,MIN(endpoint->local_mss,endpoint->peer_mss));
+}
+
+void tcp_retransmit_account_locked(
+	tcp_endpoint*endpoint,const tcp_tx_segment*segment
+){
+	if(endpoint->total_retransmits<UINT_MAX)endpoint->total_retransmits++;
+	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
+	if(segment->payload_length&&endpoint->data_segments_out<UINT32_MAX)
+		endpoint->data_segments_out++;
+}
+
+bool tcp_output_error_retryable(int error){
+	return error==EAGAIN||error==EINTR||error==ENOMEM||error==ENOBUFS;
+}
+
+size_t tcp_initial_congestion_window(size_t mss){
+	mss=MAX(mss,(size_t)1);
+	return MIN(10U*mss,MAX(2U*mss,(size_t)14600U));
+}
+
+size_t tcp_recovery_add_locked(
+	const tcp_endpoint*endpoint,size_t value,size_t increase
+){
+	value=SIZE_MAX-increase<value?SIZE_MAX:value+increase;
+	return MIN(value,endpoint->send_limit);
+}
+
+void tcp_recovery_reset_locked(tcp_endpoint*endpoint){
+	endpoint->duplicate_acks=0;
+	endpoint->recovery_point=0;
+	endpoint->fast_recovery=false;
+}
+
+void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
+	endpoint->congestion_window=tcp_initial_congestion_window(
+		tcp_effective_mss_locked(endpoint)
+	);
+	endpoint->slow_start_threshold=SIZE_MAX;
+	endpoint->congestion_acked=0;
+	tcp_recovery_reset_locked(endpoint);
+}
+
+void tcp_congestion_ack_locked(tcp_endpoint*endpoint,uint32_t acked){
+	size_t mss=tcp_effective_mss_locked(endpoint),increase;
+	if(!acked||(endpoint->state!=TCP_ESTABLISHED&&
+		endpoint->state!=TCP_CLOSE_WAIT&&endpoint->state!=TCP_FIN_WAIT1&&
+		endpoint->state!=TCP_FIN_WAIT2))return;
+	if(endpoint->congestion_window<endpoint->slow_start_threshold){
+		increase=MIN((size_t)acked,mss);
+		endpoint->congestion_window=MIN(
+			SIZE_MAX-increase<endpoint->congestion_window?SIZE_MAX:
+				endpoint->congestion_window+increase,
+			endpoint->send_limit
+		);
+		return;
+	}
+	endpoint->congestion_acked=MIN(
+		SIZE_MAX-(size_t)acked<endpoint->congestion_acked?SIZE_MAX:
+			endpoint->congestion_acked+(size_t)acked,
+		endpoint->send_limit
+	);
+	if(endpoint->congestion_acked>=endpoint->congestion_window){
+		endpoint->congestion_acked-=endpoint->congestion_window;
+		endpoint->congestion_window=MIN(
+			SIZE_MAX-mss<endpoint->congestion_window?SIZE_MAX:
+				endpoint->congestion_window+mss,
+			endpoint->send_limit
+		);
+	}
+}
+
+void tcp_congestion_timeout_locked(tcp_endpoint*endpoint){
+	size_t mss=tcp_effective_mss_locked(endpoint);
+	size_t flight=(size_t)tcp_outstanding_locked(endpoint);
+	endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
+	endpoint->congestion_window=mss;
+	endpoint->congestion_acked=0;
+	tcp_recovery_reset_locked(endpoint);
+	wait_queue_wake_all(&endpoint->write_wait);
+}
+
+bool tcp_duplicate_ack_locked(
+	const tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t data_length
+){
+	if(
+		endpoint->state!=TCP_ESTABLISHED&&endpoint->state!=TCP_CLOSE_WAIT&&
+		endpoint->state!=TCP_FIN_WAIT1&&endpoint->state!=TCP_FIN_WAIT2
+	)
+		return false;
+	return has_bit(flags,TH_ACK)&&acknowledgement==endpoint->snd_una&&
+		endpoint->snd_una!=endpoint->snd_nxt&&endpoint->send_bytes&&
+		sequence==endpoint->rcv_nxt&&!data_length&&
+		!(flags&~(TH_ACK|TH_ECE|TH_CWR))&&window==endpoint->snd_wnd;
+}
+
+/* Return the oldest segment with a reference when fast retransmit starts. */
+tcp_tx_segment*tcp_duplicate_ack_update_locked(
+	tcp_endpoint*endpoint
+){
+	size_t mss=tcp_effective_mss_locked(endpoint),window;
+	if(endpoint->duplicate_acks<UINT_MAX)endpoint->duplicate_acks++;
+	if(endpoint->fast_recovery){
+		endpoint->congestion_window=tcp_recovery_add_locked(
+			endpoint,endpoint->congestion_window,mss
+		);
+		wait_queue_wake_all(&endpoint->write_wait);
+		return NULL;
+	}
+	if(endpoint->duplicate_acks!=3||!endpoint->retransmit.head)return NULL;
+	{
+		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
+		size_t flight=(size_t)tcp_outstanding_locked(endpoint);
+		endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
+		window=endpoint->slow_start_threshold;
+		for(unsigned i=0;i<3;i++)
+			window=tcp_recovery_add_locked(endpoint,window,mss);
+		endpoint->congestion_window=window;
+		endpoint->congestion_acked=0;
+		endpoint->recovery_point=endpoint->snd_nxt;
+		endpoint->fast_recovery=true;
+		oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
+		tcp_retransmit_account_locked(endpoint,oldest);
+		wait_queue_wake(&tcp_timer_wait);
+		wait_queue_wake_all(&endpoint->write_wait);
+		return tcp_tx_get(oldest);
+	}
+}
+
+/* Keep control packets inside a peer window that shrank below SND.NXT. */
+uint32_t tcp_acceptable_sequence_locked(const tcp_endpoint*endpoint){
+	uint32_t window_end=endpoint->snd_una+endpoint->snd_wnd;
+	return tcp_seq_before(window_end,endpoint->snd_nxt)?
+		window_end:endpoint->snd_nxt;
+}
+
+bool tcp_send_window_allows_locked(
+	const tcp_endpoint*endpoint,uint32_t sequence_length
+){
+	uint32_t outstanding=tcp_outstanding_locked(endpoint);
+	return outstanding<endpoint->snd_wnd&&
+		sequence_length<=endpoint->snd_wnd-outstanding;
+}
+
+void tcp_persist_stop_locked(tcp_endpoint*endpoint){
+	endpoint->persist_active=false;
+	endpoint->persist_deadline=0;
+	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
+}
+
+void tcp_persist_start_locked(tcp_endpoint*endpoint){
+	if(endpoint->persist_active)return;
+	endpoint->persist_active=true;
+	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
+	endpoint->persist_deadline=
+		timer_read_milliseconds()+endpoint->persist_rto_ms;
+	wait_queue_wake(&tcp_timer_wait);
+}
+
+bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint){
+	return endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT;
+}
+
+void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now){
+	endpoint->keepalive_probes=0;
+	endpoint->keepalive_last_activity_ms=now;
+	endpoint->keepalive_deadline=endpoint->keepalive&&
+		tcp_keepalive_state_locked(endpoint)?
+			now+(uint64_t)endpoint->keepalive_idle*1000U:0;
+}
+
+unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint){
+	return endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV?
+		endpoint->syn_retries:TCP_DATA_RETRIES;
+}
+
+bool tcp_retransmission_expired_locked(
+	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now
+){
+	if(endpoint->user_timeout_ms)
+		return now>=segment->transmit_started_ms&&
+			now-segment->transmit_started_ms>=endpoint->user_timeout_ms;
+	return segment->retries>=tcp_retransmit_limit_locked(endpoint);
+}
+
+bool tcp_keepalive_expired_locked(
+	const tcp_endpoint*endpoint,uint64_t now
+){
+	if(!endpoint->keepalive_probes)return false;
+	if(endpoint->user_timeout_ms)
+		return now>=endpoint->keepalive_last_activity_ms&&
+			now-endpoint->keepalive_last_activity_ms>=
+				endpoint->user_timeout_ms;
+	return endpoint->keepalive_probes>=endpoint->keepalive_count;
+}
+
+uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint){
+	uint64_t seconds;
+	if(!endpoint||endpoint->linger2<0)return 0;
+	seconds=endpoint->linger2?:TCP_FIN_WAIT2_MS/1000U;
+	return seconds>UINT64_MAX/1000U?UINT64_MAX:seconds*1000U;
+}
+
+uint8_t tcp_defer_accept_retries(int seconds){
+	uint64_t timeout=TCP_DEFER_ACCEPT_TIMEOUT_INIT;
+	uint64_t period=timeout;
+	uint8_t retries=1;
+	if(seconds<=0)return 0;
+	while((uint64_t)seconds>period&&retries<UINT8_MAX){
+		retries++;
+		timeout=MIN(timeout*2U,(uint64_t)TCP_DEFER_ACCEPT_TIMEOUT_MAX);
+		period=MIN(period+timeout,(uint64_t)UINT_MAX);
+	}
+	return retries;
+}
+
+unsigned tcp_defer_accept_seconds(uint8_t retries){
+	uint64_t timeout=TCP_DEFER_ACCEPT_TIMEOUT_INIT;
+	uint64_t period=0;
+	if(!retries)return 0;
+	period=timeout;
+	while(--retries){
+		timeout=MIN(timeout*2U,(uint64_t)TCP_DEFER_ACCEPT_TIMEOUT_MAX);
+		period=MIN(period+timeout,(uint64_t)UINT_MAX);
+	}
+	return (unsigned)period;
+}
+
+unsigned tcp_port_hash(in_port_t port){
+	return ntohs(port)&(TCP_HASH_SIZE-1U);
+}
+
+uint32_t tcp_owner_ifindex(const tcp_endpoint*endpoint){
+	socket*owner=endpoint?endpoint->owner:NULL;
+	return owner?__atomic_load_n(&owner->bound_ifindex,__ATOMIC_ACQUIRE):0;
+}
+
+int tcp_ifindex_merge(uint32_t first,uint32_t second,uint32_t*out){
+	if(unlikely(!out))RET(EINVAL);
+	if(first&&second&&first!=second)RET(EINVAL);
+	*out=first?:second;
+	return 0;
+}
+
+/* endpoint->lock is held by the caller. */
+int tcp_endpoint_ifindex_locked(
+	const tcp_endpoint*endpoint,uint32_t*out
+){
+	if(unlikely(!endpoint))RET(EINVAL);
+	return tcp_ifindex_merge(
+		tcp_owner_ifindex(endpoint),endpoint->bound_ifindex,out
+	);
+}
+
+bool tcp_address_overlap(
+	const inet_address*first,const inet_address*second
+){
+	if(!first||!second||first->family!=second->family)return false;
+	return inet_address_is_any(first)||inet_address_is_any(second)||
+		inet_address_equal(first,second);
+}
+
+/* A dual-stack wildcard or IPv4-mapped bind also occupies IPv4 space. */
+bool tcp_binding_ipv4_address(
+	const inet_address*address,bool v6_only,inet_address*ipv4
+){
+	uint32_t value;
+	if(!address)return false;
+	if(address->family==AF_INET){
+		if(ipv4)*ipv4=*address;
+		return true;
+	}
+	if(address->family!=AF_INET6||v6_only)return false;
+	if(inet_address_is_any(address))value=0;
+	else if(!inet_address_is_ipv4_mapped(address,&value))return false;
+	if(ipv4)inet_address_set_ipv4(ipv4,value);
+	return true;
+}
+
+bool tcp_binding_ipv6_address(
+	const inet_address*address,inet_address*ipv6
+){
+	if(!address||address->family!=AF_INET6||inet_address_is_ipv4_mapped(address,NULL))return false;
+	if(ipv6)*ipv6=*address;
+	return true;
+}

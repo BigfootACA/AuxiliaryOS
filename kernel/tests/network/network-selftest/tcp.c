@@ -191,6 +191,27 @@ int network_selftest_tcp(void){
 			endpoint->linger2==17,
 			"restore the orphaned FIN-WAIT-2 lifetime"
 		);
+		value=10;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DEFER_ACCEPT,&option)==0&&
+			endpoint->defer_accept_retries==tcp_defer_accept_retries(10),
+			"set the deferred TCP accept timeout"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_DEFER_ACCEPT,&option,&option_length
+			)==0&&value==tcp_defer_accept_seconds(endpoint->defer_accept_retries)&&
+			option_length==sizeof(value),
+			"read the deferred TCP accept timeout"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DEFER_ACCEPT,&option)==0&&
+			endpoint->defer_accept_retries==0,
+			"disable deferred TCP accept"
+		);
 		value=1;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_CORK,&option)==0&&endpoint->cork,
