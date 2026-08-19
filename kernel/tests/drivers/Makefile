@@ -21,6 +21,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/usb-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spi-selftest.c.o

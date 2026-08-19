@@ -1,0 +1,59 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * VirtIO vsock wire-format self test.
+ */
+
+#include<defines.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/core/log.h>
+#include"../../drivers/net/virtio/virtio-vsock-protocol.h"
+
+static int virtio_vsock_selftest(void){
+	int failed=0;
+#define check(_condition,_message) do{ \
+	if(!(_condition)){ \
+		failed++; \
+		log_error("virtio-vsock selftest: %s",(_message)); \
+	} \
+}while(0)
+	check(
+		sizeof(virtio_vsock_config)==8&&
+		offsetof(virtio_vsock_config,guest_cid)==0,
+		"configuration ABI"
+	);
+	check(
+		sizeof(virtio_vsock_hdr)==44&&
+		offsetof(virtio_vsock_hdr,src_port)==16&&
+		offsetof(virtio_vsock_hdr,dst_port)==20&&
+		offsetof(virtio_vsock_hdr,type)==28&&
+		offsetof(virtio_vsock_hdr,op)==30,
+		"packet header ABI"
+	);
+	check(
+		VIRTIO_ID_VSOCK==19U&&
+		VIRTIO_VSOCK_TYPE_STREAM==1U&&
+		VIRTIO_VSOCK_TYPE_SEQPACKET==2U&&
+		VIRTIO_VSOCK_OP_REQUEST==1U&&
+		VIRTIO_VSOCK_OP_RESPONSE==2U&&
+		VIRTIO_VSOCK_OP_RW==5U,
+		"protocol identifiers"
+	);
+	check(
+		VIRTIO_VSOCK_SHUTDOWN_RCV==1U&&
+		VIRTIO_VSOCK_SHUTDOWN_SEND==2U&&
+		VIRTIO_VSOCK_SEQ_EOM==1U&&
+		VIRTIO_VSOCK_SEQ_EOR==2U,
+		"operation flags"
+	);
+#undef check
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	virtio_vsock,"virtio-vsock","VirtIO vsock wire-format self test",
+	virtio_vsock_selftest,SELFTEST_DEFAULT
+);
