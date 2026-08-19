@@ -19,15 +19,23 @@
 #include<kernel/net/inet.h>
 #include "udp-private.h"
 
-static int udp_match_score_locked(const udp_endpoint*endpoint,const inet_flow*flow,uint32_t ifindex){
+static int udp_match_score_locked(
+	const udp_endpoint*endpoint,const inet_flow*flow,
+	net_device*dev,bool multicast
+){
 	inet_address bind_address;
 	uint32_t bound_ifindex;
+	uint32_t ifindex=dev?dev->ifindex:(flow?flow->local.ifindex:0);
 	int score=0;
 	if(
 		!endpoint||!flow||!endpoint->bound||endpoint->closed||endpoint->read_shutdown||
 		endpoint->flow.local.port!=flow->local.port
 	)return -1;
 	if(!udp_binding_wire_address(endpoint,flow->local.address.family,&bind_address))return -1;
+	if(
+		multicast&&
+		!udp_endpoint_multicast_match_locked(endpoint,dev,&flow->local.address)
+	)return -1;
 	if(!inet_address_is_any(&bind_address)){
 		if(!inet_address_equal(&bind_address,&flow->local.address))return -1;
 		score+=4;
@@ -58,7 +66,7 @@ static void udp_endpoint_array_put(udp_endpoint**endpoints,size_t count){
 }
 
 static int udp_fanout_collect(
-	const inet_flow*flow,uint32_t ifindex,
+	const inet_flow*flow,net_device*dev,bool multicast,
 	udp_endpoint**initial,size_t initial_capacity,
 	udp_endpoint***out,size_t*out_count
 ){
@@ -77,7 +85,7 @@ static int udp_fanout_collect(
 		for(endpoint=udp_table[udp_port_hash(flow->local.port)];endpoint;endpoint=endpoint->hash_next){
 			int score;
 			spinlock_lock(&endpoint->lock);
-			score=udp_match_score_locked(endpoint,flow,ifindex);
+			score=udp_match_score_locked(endpoint,flow,dev,multicast);
 			if(score>=0){
 				if(unlikely(count==SIZE_MAX))overflow=true;
 				else{
@@ -147,7 +155,8 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	fanout=info->broadcast||info->multicast;
 	if(fanout){
 		CHKRET(udp_fanout_collect(
-			&flow,info->ifindex,single,ARRAYLEN(single),&selected,&count
+			&flow,info->dev,info->multicast,
+			single,ARRAYLEN(single),&selected,&count
 		));
 		selected_heap=selected!=single;
 		goto deliver;
@@ -155,7 +164,9 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	spinlock_lock(&udp_table_lock);
 	for(endpoint=udp_table[udp_port_hash(header.dest)];endpoint;endpoint=endpoint->hash_next){
 		spinlock_lock(&endpoint->lock);
-		score=udp_match_score_locked(endpoint,&flow,info->ifindex);
+		score=udp_match_score_locked(
+			endpoint,&flow,info->dev,false
+		);
 		if(score>=0){
 			if(score>best_score){
 				best=endpoint;
@@ -175,7 +186,9 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 		count=0;
 		for(endpoint=udp_table[udp_port_hash(header.dest)];endpoint;endpoint=endpoint->hash_next){
 			spinlock_lock(&endpoint->lock);
-			score=udp_match_score_locked(endpoint,&flow,info->ifindex);
+			score=udp_match_score_locked(
+				endpoint,&flow,info->dev,false
+			);
 			spinlock_unlock(&endpoint->lock);
 			if(score==best_score&&count++==target){
 				best=endpoint;
@@ -207,7 +220,7 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 int udp_transport_error(const inet_flow*flow,const inet_transport_error_info*info){
 	udp_endpoint*endpoint;
 	if(unlikely(!flow||!info))RET(EINVAL);
-	if(info->error!=EMSGSIZE)return 0;
+	if(!info->error)return 0;
 	spinlock_lock(&udp_table_lock);
 	for(endpoint=udp_table[udp_port_hash(flow->local.port)];endpoint;endpoint=endpoint->hash_next){
 		uint32_t ifindex;
@@ -222,7 +235,7 @@ int udp_transport_error(const inet_flow*flow,const inet_transport_error_info*inf
 		)owner=endpoint->owner;
 		if(owner){
 			spinlock_lock(&owner->lock);
-			owner->error=EMSGSIZE;
+			owner->error=info->error;
 			spinlock_unlock(&owner->lock);
 			wait_queue_wake_all(&endpoint->read_wait);
 		}
