@@ -45,6 +45,7 @@ struct vsock_transport_endpoint{
 	const vsock_transport_ops*ops;
 	void*private;
 	size_t queued_bytes;
+	uint32_t forward_count;
 	int error;
 	bool connected;
 	bool read_shutdown;
@@ -233,6 +234,22 @@ int vsock_transport_set_shutdown(vsock_transport_endpoint*endpoint,int how){
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
+}
+
+int vsock_transport_forward(
+	vsock_transport_endpoint*endpoint,size_t length
+){
+	const vsock_transport_ops*ops;
+	uint32_t count;
+	int r=0;
+	if(unlikely(!endpoint))RET(EINVAL);
+	spinlock_lock(&endpoint->lock);
+	endpoint->forward_count+=(uint32_t)length;
+	count=endpoint->forward_count;
+	ops=endpoint->ops;
+	spinlock_unlock(&endpoint->lock);
+	if(ops&&ops->credit)r=ops->credit(endpoint,count);
+	return r;
 }
 
 int vsock_transport_rx(
@@ -539,6 +556,7 @@ static int vsock_host_recvmsg(
 	if(received)*received=has_bit(message->flags,MSG_TRUNC)?available:take;
 	if(!peek&&packet->offset==packet->length)vsock_host_packet_free(packet);
 	spinlock_unlock(&endpoint->lock);
+	if(!peek&&take)(void)vsock_transport_forward(endpoint,take);
 	vsock_transport_endpoint_put(endpoint);
 	return 0;
 }

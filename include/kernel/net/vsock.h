@@ -29,6 +29,7 @@ struct vsock_transport_ops{
 	int(*connect)(vsock_transport_endpoint*endpoint);
 	int(*send)(vsock_transport_endpoint*endpoint,
 		const void*data,size_t length);
+	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
 	void(*close)(vsock_transport_endpoint*endpoint);
 };
@@ -55,6 +56,9 @@ extern int vsock_transport_set_connected(
 );
 extern int vsock_transport_set_shutdown(
 	vsock_transport_endpoint*endpoint,int how
+);
+extern int vsock_transport_forward(
+	vsock_transport_endpoint*endpoint,size_t length
 );
 
 #ifdef __cplusplus
