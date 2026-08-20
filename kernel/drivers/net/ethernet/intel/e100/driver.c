@@ -138,12 +138,14 @@ static int e100_set_mac(net_device*dev,const void*address,size_t length){
 }
 
 static int e100_set_rx_mode(net_device*dev,uint32_t flags){
-	(void)dev;
-	(void)flags;
-	/* The basic 8255x configuration accepts unicast and broadcast frames.
-	 * Multicast filtering is optional and remains disabled until the full
-	 * Linux multi-command path is available. */
-	return 0;
+	e100_private*p=e100_from_netdev(dev);
+	uintn_t lock_flags;
+	bool running;
+	if(unlikely(!p))RET(ENODEV);
+	lock_flags=spinlock_lock_irqsave(&p->lock);
+	running=p->running;
+	spinlock_unlock_irqrestore(&p->lock,lock_flags);
+	return running?e100_program_rx_mode(p,flags):0;
 }
 
 static const net_device_ops e100_netdev_ops={
@@ -250,7 +252,7 @@ static int e100_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	p->vectors_allocated=true;
 	if((r=pci_irq_vector(pdev,0))<0){
-		r=ENXIO;
+		r=-r;
 		goto vectors;
 	}
 	p->irq=r;

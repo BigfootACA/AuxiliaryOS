@@ -172,6 +172,66 @@ static int e100_wait_cb(e100_private*p,e100_cb*cb){
 	RET(ETIMEDOUT);
 }
 
+static int e100_wait_tx_idle(e100_private*p){
+	for(unsigned i=0;i<E100_WAIT_CB_LOOPS;i++){
+		bool busy;
+		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		e100_tx_reclaim_locked(p);
+		busy=p->tx_used!=0;
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(!busy)return 0;
+		usleep(i>20?5:1);
+	}
+	RET(ETIMEDOUT);
+}
+
+static void e100_build_config(uint8_t config[24],uint32_t flags){
+	/* Byte layout from Linux e100_configure(), using the common 82557
+	 * baseline shared by QEMU's i8255x models. */
+	static const uint8_t baseline[22]={
+		0x16,0x08,0x00,0x00,0x00,0x00,0x32,0x07,
+		0x01,0x00,0x2e,0x00,0x60,0x00,0xf2,0x48,
+		0x00,0x40,0xf2,0x82,0x3f,0x05,
+	};
+	memzero(config,24);
+	memcpy(config,baseline,sizeof(baseline));
+	if(flags&NETDEV_F_PROMISC){
+		config[6]|=0x80U;
+		config[7]&=~0x01U;
+		config[15]|=0x01U;
+	}
+	if(flags&NETDEV_F_ALLMULTI)config[21]|=0x08U;
+}
+
+static int e100_program_rx_mode_command(e100_private*p,uint32_t flags){
+	e100_cb*cb;
+	dma_addr_t address;
+	uintn_t lock_flags;
+	int r;
+	if(unlikely(!p||!p->tx_ring))RET(EINVAL);
+	CHKRET(e100_wait_tx_idle(p));
+	lock_flags=spinlock_lock_irqsave(&p->lock);
+	cb=&p->tx_ring[p->tx_next];
+	address=p->tx_ring_dma+p->tx_next*sizeof(*cb);
+	memzero(cb,sizeof(*cb));
+	cb->link=e100_cpu_to_le32(UINT32_MAX);
+	e100_build_config(cb->u.config,flags);
+	cb->command=e100_cpu_to_le16(E100_CB_CONFIG|E100_CB_S);
+	dma_sync_single_for_device(p->dma_dev,address,sizeof(*cb),DMA_BIDIRECTIONAL);
+	r=e100_exec_cmd(p,E100_CUC_START,address);
+	spinlock_unlock_irqrestore(&p->lock,lock_flags);
+	if(!r)r=e100_wait_cb(p,cb);
+	if(r)e100_hw_reset(p);
+	lock_flags=spinlock_lock_irqsave(&p->lock);
+	memzero(cb,sizeof(*cb));
+	cb->link=e100_cpu_to_le32((uint32_t)(
+		p->tx_ring_dma+((p->tx_next+1U)%E100_TX_RING_SIZE)*sizeof(*cb)
+	));
+	dma_sync_single_for_device(p->dma_dev,address,sizeof(*cb),DMA_BIDIRECTIONAL);
+	spinlock_unlock_irqrestore(&p->lock,lock_flags);
+	return r;
+}
+
 int e100_program_mac(e100_private*p){
 	e100_cb*cb=&p->tx_ring[0];
 	memzero(cb,sizeof(*cb));
@@ -185,19 +245,40 @@ int e100_program_mac(e100_private*p){
 	return e100_wait_cb(p,cb);
 }
 
-int e100_hw_start(e100_private*p){
+static int e100_hw_start_flags(e100_private*p,uint32_t flags){
 	int r;
-	if(unlikely(!p||!p->rx_ring||!p->tx_ring))RET(EINVAL);
+	if(unlikely(!p||!p->netdev||!p->rx_ring||!p->tx_ring))RET(EINVAL);
 	e100_hw_reset(p);
 	e100_write8(p,E100_SCB_STAT_ACK,UINT8_MAX);
 	CHKRET(e100_exec_cmd(p,E100_CUC_LOAD_BASE,0));
 	CHKRET(e100_exec_cmd(p,E100_RUC_LOAD_BASE,0));
 	if((r=e100_program_mac(p))!=0)return r;
+	if((r=e100_program_rx_mode_command(p,flags))!=0)return r;
 	e100_init_rings(p);
 	CHKRET(e100_exec_cmd(p,E100_RUC_START,p->rx_ring_dma));
 	e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_ENABLE);
 	e100_flush(p);
 	return 0;
+}
+
+int e100_hw_start(e100_private*p){
+	return e100_hw_start_flags(p,p&&p->netdev?p->netdev->flags:0);
+}
+
+int e100_program_rx_mode(e100_private*p,uint32_t flags){
+	int r,recover;
+	if(unlikely(!p||!p->netdev||!p->tx_ring))RET(EINVAL);
+	r=e100_program_rx_mode_command(p,flags);
+	if(!r)return 0;
+	recover=e100_hw_start_flags(p,p->netdev->flags);
+	if(recover){
+		uintn_t lock_flags=spinlock_lock_irqsave(&p->lock);
+		p->running=false;
+		spinlock_unlock_irqrestore(&p->lock,lock_flags);
+		(void)netdev_set_carrier(p->netdev,false);
+		log_error("e100 receive-mode recovery failed: %s",strerror(recover));
+	}
+	return r;
 }
 
 int e100_quiesce_dma(e100_private*p){
