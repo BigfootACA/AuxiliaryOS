@@ -63,8 +63,9 @@ static int netdev_xmit_common(
 	if(protocol_aware&&dev->ops->start_xmit_protocol)r=dev->ops->start_xmit_protocol(dev,protocol,packet,length);
 	else r=dev->ops->start_xmit(dev,packet,length);
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
-	if(r&&r!=EAGAIN&&r!=ENOSPC)dev->stats.tx_errors++;
-	else{
+	if(r){
+		if(r!=EAGAIN&&r!=ENOSPC)dev->stats.tx_errors++;
+	}else{
 		dev->stats.tx_packets++;
 		dev->stats.tx_bytes+=length;
 	}
