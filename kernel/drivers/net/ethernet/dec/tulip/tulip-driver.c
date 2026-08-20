@@ -140,9 +140,11 @@ static int tulip_set_rx_mode(net_device*dev,uint32_t mode){
 	flags=spinlock_lock_irqsave(&p->lock);
 	if(p->running){
 		control=tulip_read32(p,TULIP_CSR6);
-		control&=~(TULIP_MODE_ACCEPT_PHYS|TULIP_MODE_ACCEPT_MCAST);
-		if(mode&NETDEV_F_PROMISC)control|=TULIP_MODE_PROMISC;
-		if(mode&NETDEV_F_ALLMULTI)control|=TULIP_MODE_ACCEPT_MCAST;
+		control&=~(TULIP_MODE_PROMISC|TULIP_MODE_ACCEPT_MCAST);
+		if(mode&NETDEV_F_PROMISC)
+			control|=TULIP_MODE_PROMISC|TULIP_MODE_ACCEPT_MCAST;
+		else if(mode&NETDEV_F_ALLMULTI)
+			control|=TULIP_MODE_ACCEPT_MCAST;
 		tulip_write32(p,TULIP_CSR6,control);
 	}
 	spinlock_unlock_irqrestore(&p->lock,flags);

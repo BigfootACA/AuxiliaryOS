@@ -48,6 +48,31 @@ int tulip_read_mac(tulip_private*p,uint8_t*address){
 	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
 }
 
+static void tulip_queue_setup_frame(tulip_private*p){
+	tulip_desc*d=&p->tx_ring[0];
+	uint8_t*frame=p->tx_buffers;
+	size_t offset=15U*12U;
+	memset(frame,0xff,TULIP_SETUP_FRAME_SIZE);
+	for(unsigned word=0;word<3;word++){
+		frame[offset+word*4U]=p->netdev->dev_addr[word*2U];
+		frame[offset+word*4U+1U]=p->netdev->dev_addr[word*2U+1U];
+		frame[offset+word*4U+2U]=p->netdev->dev_addr[word*2U];
+		frame[offset+word*4U+3U]=p->netdev->dev_addr[word*2U+1U];
+	}
+	dma_sync_single_for_device(
+		p->dma_dev,p->tx_buffers_dma,TULIP_SETUP_FRAME_SIZE,DMA_TO_DEVICE
+	);
+	d->buffer1=tulip_cpu_to_le32((uint32_t)p->tx_buffers_dma);
+	d->length=tulip_cpu_to_le32(TULIP_DESC_SETUP|TULIP_SETUP_FRAME_SIZE);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
+	dma_sync_single_for_device(
+		p->dma_dev,p->tx_ring_dma,sizeof(*d),DMA_BIDIRECTIONAL
+	);
+	p->tx_next=1;
+	p->tx_used=1;
+}
+
 int tulip_alloc_rings(tulip_private*p){
 	if(unlikely(!p))RET(EINVAL);
 	p->rx_ring=dma_alloc_coherent(
@@ -132,10 +157,16 @@ int tulip_hw_start(tulip_private*p){
 	tulip_write32(p,TULIP_CSR4,(uint32_t)p->tx_ring_dma);
 	tulip_write32(p,TULIP_CSR5,0xffffffff);
 	tulip_write32(p,TULIP_CSR7,TULIP_STATUS_IRQ_MASK);
-	mode=TULIP_MODE_RX_ON|TULIP_MODE_TX_ON|TULIP_MODE_ACCEPT_BCAST|TULIP_MODE_ACCEPT_PHYS;
-	tulip_write32(p,TULIP_CSR6,mode);
-	tulip_write32(p,TULIP_CSR2,0);
+	tulip_queue_setup_frame(p);
+	mode=TULIP_MODE_ACCEPT_BCAST;
+	if(p->netdev->flags&NETDEV_F_PROMISC)
+		mode|=TULIP_MODE_PROMISC|TULIP_MODE_ACCEPT_MCAST;
+	else if(p->netdev->flags&NETDEV_F_ALLMULTI)
+		mode|=TULIP_MODE_ACCEPT_MCAST;
+	tulip_write32(p,TULIP_CSR6,mode|TULIP_MODE_TX_ON);
 	tulip_write32(p,TULIP_CSR1,0);
+	tulip_write32(p,TULIP_CSR6,mode|TULIP_MODE_RX_ON|TULIP_MODE_TX_ON);
+	tulip_write32(p,TULIP_CSR2,0);
 	return 0;
 }
 
