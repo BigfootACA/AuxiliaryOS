@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#define TAG "ne2k"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/net/ethernet.h>
+#include<platform.h>
+#include"ne2k.h"
+
+static int ne2k_wait_reset(ne2k_private*p){
+	for(unsigned i=0;i<1000;i++){
+		if(ne2k_read8(p,NE2K_ISR)&NE2K_ISR_RESET)return 0;
+		usleep(10);
+	}
+	RET(ETIMEDOUT);
+}
+
+static int ne2k_remote_dma_locked(
+	ne2k_private*p,uint16_t address,void*buffer,size_t length,bool write
+){
+	uint8_t*bytes=buffer;
+	uint8_t command;
+	if(unlikely(!buffer||!length||length>UINT16_MAX||address>UINT16_MAX-(length-1U)))RET(EINVAL);
+	ne2k_write8(p,NE2K_RSAR0,(uint8_t)address);
+	ne2k_write8(p,NE2K_RSAR1,(uint8_t)(address>>8));
+	ne2k_write8(p,NE2K_RBCR0,(uint8_t)length);
+	ne2k_write8(p,NE2K_RBCR1,(uint8_t)(length>>8));
+	ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
+	command=(uint8_t)(NE2K_CMD_START|(write?NE2K_CMD_RWRITE:NE2K_CMD_RREAD));
+	ne2k_write8(p,NE2K_CMD,command);
+	for(size_t i=0;i<length;i+=2U){
+		if(write){
+			uint16_t value=bytes[i];
+			if(i+1U<length)value|=(uint16_t)bytes[i+1U]<<8;
+			mmio_write16(p->io+NE2K_DATA_PORT,value);
+		}else{
+			uint16_t value=mmio_read16(p->io+NE2K_DATA_PORT);
+			bytes[i]=(uint8_t)value;
+			if(i+1U<length)bytes[i+1U]=(uint8_t)(value>>8);
+		}
+	}
+	for(unsigned i=0;i<10000;i++){
+		if(ne2k_read8(p,NE2K_ISR)&NE2K_ISR_RDC){
+			ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
+			ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+			return 0;
+		}
+		cpu_relax();
+	}
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+	RET(ETIMEDOUT);
+}
+
+int ne2k_read_prom(ne2k_private*p,uint8_t*address){
+	uint8_t prom[32];
+	int r;
+	if(unlikely(!p||!address))RET(EINVAL);
+	ne2k_write8(p,NE2K_RESET,0);
+	if((r=ne2k_wait_reset(p))!=0)return r;
+	ne2k_select_page(p,0);
+	ne2k_write8(p,NE2K_DCR,NE2K_DCR_WORD|NE2K_DCR_FIFO_8);
+	ne2k_write8(p,NE2K_RBCR0,0);
+	ne2k_write8(p,NE2K_RBCR1,0);
+	ne2k_write8(p,NE2K_RCR,NE2K_RCR_MONITOR);
+	ne2k_write8(p,NE2K_TCR,NE2K_TCR_LOOPBACK);
+	ne2k_write8(p,NE2K_IMR,0);
+	ne2k_write8(p,NE2K_ISR,0xff);
+	if((r=ne2k_remote_dma_locked(p,0,prom,sizeof(prom),false))!=0)return r;
+	memcpy(address,prom,6);
+	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
+}
+
+int ne2k_hw_init(ne2k_private*p){
+	uint8_t mac[6];
+	if(unlikely(!p||!p->netdev))RET(EINVAL);
+	memcpy(mac,p->netdev->dev_addr,sizeof(mac));
+	ne2k_write8(p,NE2K_RESET,0);
+	CHKRET(ne2k_wait_reset(p));
+	ne2k_select_page(p,0);
+	ne2k_write8(p,NE2K_DCR,NE2K_DCR_WORD|NE2K_DCR_FIFO_8);
+	ne2k_write8(p,NE2K_IMR,0);
+	ne2k_write8(p,NE2K_ISR,0xff);
+	ne2k_write8(p,NE2K_RCR,NE2K_RCR_MONITOR);
+	ne2k_write8(p,NE2K_TCR,NE2K_TCR_LOOPBACK);
+	ne2k_write8(p,NE2K_PSTART,NE2K_RX_START_PAGE);
+	ne2k_write8(p,NE2K_PSTOP,NE2K_RX_STOP_PAGE);
+	ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
+	ne2k_select_page(p,NE2K_CMD_PAGE1);
+	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,mac[i]);
+	ne2k_write8(p,NE2K_CURR,NE2K_RX_PAGE_FIRST);
+	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,0);
+	ne2k_select_page(p,0);
+	ne2k_write8(p,NE2K_TCR,0);
+	ne2k_write8(p,NE2K_RCR,ne2k_rx_config(p->netdev->flags));
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+	p->tx_busy=false;
+	return 0;
+}
+
+void ne2k_hw_stop(ne2k_private*p){
+	if(!p||!p->io)return;
+	ne2k_write8(p,NE2K_IMR,0);
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_STOP|NE2K_CMD_NODMA);
+	ne2k_write8(p,NE2K_ISR,0xff);
+	p->tx_busy=false;
+}
+
+int ne2k_tx_start_locked(ne2k_private*p,const void*packet,size_t length){
+	uint8_t*copy=(uint8_t*)packet;
+	uint8_t command;
+	size_t wire_length=length<NE2K_MIN_FRAME?NE2K_MIN_FRAME:length;
+	wire_length=(wire_length+1U)&~1U;
+	if(unlikely(!p||!packet||length<14U||wire_length>p->netdev->mtu+14U))RET(EINVAL);
+	if(p->tx_busy){
+		(void)netdev_tx_stop(p->netdev);
+		RET(ENOSPC);
+	}
+	ne2k_write8(p,NE2K_TPSR,NE2K_TX_START_PAGE);
+	ne2k_write8(p,NE2K_TBCR0,(uint8_t)wire_length);
+	ne2k_write8(p,NE2K_TBCR1,(uint8_t)(wire_length>>8));
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+	ne2k_write8(p,NE2K_RSAR0,0);
+	ne2k_write8(p,NE2K_RSAR1,(uint8_t)NE2K_TX_START_PAGE);
+	ne2k_write8(p,NE2K_RBCR0,(uint8_t)wire_length);
+	ne2k_write8(p,NE2K_RBCR1,(uint8_t)(wire_length>>8));
+	ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
+	command=NE2K_CMD_START|NE2K_CMD_RWRITE;
+	ne2k_write8(p,NE2K_CMD,command);
+	for(size_t i=0;i<wire_length;i+=2U){
+		uint16_t value=i<length?copy[i]:0;
+		if(i+1U<length)value|=(uint16_t)copy[i+1U]<<8;
+		mmio_write16(p->io+NE2K_DATA_PORT,value);
+	}
+	{
+		bool done=false;
+		for(unsigned i=0;i<10000;i++)if(ne2k_read8(p,NE2K_ISR)&NE2K_ISR_RDC){
+			done=true;
+			break;
+		}
+		if(!done){
+			ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+			RET(ETIMEDOUT);
+		}
+	}
+	ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_TRANS);
+	p->tx_busy=true;
+	(void)netdev_tx_stop(p->netdev);
+	return 0;
+}
+
+static uint8_t ne2k_next_page(uint8_t page){
+	return page+1U>=NE2K_RX_STOP_PAGE?NE2K_RX_PAGE_FIRST:(uint8_t)(page+1U);
+}
+
+static bool ne2k_packet_available_locked(ne2k_private*p,uint8_t*page){
+	uint8_t boundary,current;
+	ne2k_select_page(p,0);
+	boundary=ne2k_read8(p,NE2K_BOUNDARY);
+	ne2k_select_page(p,NE2K_CMD_PAGE1);
+	current=ne2k_read8(p,NE2K_CURR);
+	ne2k_select_page(p,0);
+	*page=ne2k_next_page(boundary);
+	return *page!=current;
+}
+
+bool ne2k_rx_process(ne2k_private*p){
+	bool more=false;
+	uint8_t page=0;
+	for(unsigned budget=0;budget<NE2K_RX_BUDGET;budget++){
+		uint8_t header[4],page,next;
+		uint16_t count;
+		size_t length;
+		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		if(!p->running||!ne2k_packet_available_locked(p,&page)){
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			break;
+		}
+		if(ne2k_remote_dma_locked(p,(uint16_t)page<<8,header,sizeof(header),false)!=0){
+			p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			break;
+		}
+		next=header[1];
+		count=(uint16_t)header[2]|(uint16_t)header[3]<<8;
+		length=count>=4U?count-4U:0;
+		if(next<NE2K_RX_PAGE_FIRST||next>=NE2K_RX_STOP_PAGE||length<14U||length>NE2K_MAX_FRAME){
+			p->netdev->stats.rx_errors++;
+			ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			break;
+		}
+		{
+			uint16_t address=((uint16_t)page<<8)+4U;
+			size_t first=length;
+			if(address+first>(uint16_t)NE2K_RX_STOP_PAGE<<8)
+				first=((uint16_t)NE2K_RX_STOP_PAGE<<8)-address;
+			if(
+				ne2k_remote_dma_locked(p,address,p->rx_scratch,first,false)!=0||
+				(first<length&&ne2k_remote_dma_locked(
+					p,(uint16_t)NE2K_RX_PAGE_FIRST<<8,p->rx_scratch+first,length-first,false
+				)!=0)
+			){
+				p->netdev->stats.rx_errors++;
+				spinlock_unlock_irqrestore(&p->lock,flags);
+				break;
+			}
+		}
+		ne2k_write8(p,NE2K_BOUNDARY,next==NE2K_RX_PAGE_FIRST?NE2K_RX_STOP_PAGE-1U:next-1U);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)ethernet_receive(p->netdev,p->rx_scratch,length);
+		flags=spinlock_lock_irqsave(&p->lock);
+		if(p->running){
+			p->netdev->stats.rx_packets++;
+			p->netdev->stats.rx_bytes+=length;
+		}
+		spinlock_unlock_irqrestore(&p->lock,flags);
+	}
+	{
+		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		if(p->running)more=ne2k_packet_available_locked(p,&page);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+	}
+	return more;
+}
+
+void ne2k_tx_reclaim_locked(ne2k_private*p,uint16_t status){
+	if(!p->tx_busy)return;
+	p->tx_busy=false;
+	if(status&(NE2K_ISR_TX_ERR|NE2K_ISR_OVER))p->netdev->stats.tx_errors++;
+	(void)netdev_tx_wake(p->netdev);
+}
+
+int ne2k_quiesce_dma(ne2k_private*p){
+	uint16_t command;
+	if(unlikely(!p||!p->pdev))RET(EINVAL);
+	ne2k_hw_stop(p);
+	pci_clear_master(p->pdev);
+	CHKRET(pci_read_config_word(p->pdev,PCI_COMMAND,&command));
+	return command&PCI_COMMAND_MASTER?EBUSY:0;
+}
