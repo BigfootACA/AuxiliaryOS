@@ -328,7 +328,6 @@ int vsock_transport_rx(
 	vsock_transport_endpoint*endpoint;
 	vsock_host_packet*packet;
 	(void)dst_cid;
-	(void)type;
 	if(unlikely(length&& !data))RET(EINVAL);
 	endpoint=op==VSOCK_TRANSPORT_OP_REQUEST?
 		vsock_transport_listener_lookup(dst_port):
@@ -341,6 +340,13 @@ int vsock_transport_rx(
 		vsock_transport_endpoint_put(endpoint);
 		return request_result;
 	}
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->type!=type){
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		RET(EPROTOTYPE);
+	}
+	spinlock_unlock(&endpoint->lock);
 	if(op==VSOCK_TRANSPORT_OP_RESPONSE){
 		vsock_transport_set_connected(endpoint,0);
 		vsock_transport_endpoint_put(endpoint);
