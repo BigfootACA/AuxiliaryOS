@@ -376,7 +376,7 @@ static int vnet_probe(virtio_device*vdev){
 	vdev->config_changed=vnet_config_changed;
 	r=virtio_negotiate_features(
 		vdev,
-		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|
 		BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)
 	);
 	if(unlikely(r!=0))goto fail;
@@ -414,8 +414,9 @@ static int vnet_probe(virtio_device*vdev){
 		r=errno?:ENOMEM;
 		goto fail_queue;
 	}
-	net->header_length=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))?
-		VNET_MRG_HDR_LEN:VNET_HDR_LEN;
+	/* Mergeable RX buffers are intentionally not negotiated until the worker
+	 * can coalesce all descriptors belonging to one frame. */
+	net->header_length=VNET_HDR_LEN;
 	net->rx_count=rx_size;
 	net->tx_count=tx_size;
 	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
@@ -529,7 +530,7 @@ static const virtio_device_id vnet_ids[]={
 static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
-	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
+	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
