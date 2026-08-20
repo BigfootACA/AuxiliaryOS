@@ -161,11 +161,12 @@ static int pcnet_set_mtu(net_device*dev,uint32_t mtu){
 static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	pcnet_private*p=pcnet_from_netdev(dev);
 	uintn_t flags;
+	bool running;
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
-	memcpy(dev->dev_addr,address,length);
-	if(p->init)memcpy(p->init->phys_addr,address,length);
+	running=p->running;
 	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(running)RET(EBUSY);
 	return 0;
 }
 
