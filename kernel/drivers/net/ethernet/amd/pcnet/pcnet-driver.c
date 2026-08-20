@@ -231,7 +231,7 @@ static int pcnet_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=ENODEV;
 		goto disable;
 	}
-	(void)pcnet_io_read32(p,PCNET_RESET);
+	(void)pcnet_io_read16(p,PCNET_RESET);
 	for(unsigned i=0;i<6;i++)mac[i]=pcnet_io_read8(p,i);
 	if(!ethernet_address_valid(mac)){
 		r=EADDRNOTAVAIL;

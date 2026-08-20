@@ -102,12 +102,12 @@ void pcnet_free_buffers(pcnet_private*p){
 int pcnet_hw_start(pcnet_private*p){
 	uint16_t status;
 	if(unlikely(!p||!p->init||!p->rx_ring||!p->tx_ring))RET(EINVAL);
-	(void)pcnet_io_read32(p,PCNET_RESET);
+	(void)pcnet_io_read16(p,PCNET_RESET);
 	pcnet_write_bcr(p,PCNET_BCR20,PCNET_BCR20_32BIT);
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
 	pcnet_init_descriptor_state(p);
 	p->init->mode=0;
-	p->init->tlen_rlen=pcnet_cpu_to_le16((4U<<12)|(5U<<4));
+	p->init->tlen_rlen=pcnet_cpu_to_le16((2U<<12)|(4U<<4));
 	memcpy(p->init->phys_addr,p->netdev->dev_addr,6);
 	p->init->filter[0]=0;
 	p->init->filter[1]=0;

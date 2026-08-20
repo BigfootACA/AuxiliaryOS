@@ -27,9 +27,9 @@
 #define PCNET_RX_BUDGET        64U
 
 #define PCNET_RDP              0x10U
-#define PCNET_RAP              0x14U
-#define PCNET_RESET            0x18U
-#define PCNET_BDP              0x1cU
+#define PCNET_RAP              0x12U
+#define PCNET_RESET            0x14U
+#define PCNET_BDP              0x16U
 
 #define PCNET_CSR0             0U
 #define PCNET_CSR1             1U
@@ -154,20 +154,20 @@ static inline uint32_t pcnet_le32_to_cpu(uint32_t value){
 	return pcnet_cpu_to_le32(value);
 }
 
-static inline uint32_t pcnet_io_read32(pcnet_private*p,unsigned offset){
-	uint32_t value=mmio_read32(p->io+offset);
+static inline uint16_t pcnet_io_read16(pcnet_private*p,unsigned offset){
+	uint16_t value=mmio_read16(p->io+offset);
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-	return __builtin_bswap32(value);
+	return __builtin_bswap16(value);
 #else
 	return value;
 #endif
 }
 
-static inline void pcnet_io_write32(pcnet_private*p,unsigned offset,uint32_t value){
+static inline void pcnet_io_write16(pcnet_private*p,unsigned offset,uint16_t value){
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-	value=__builtin_bswap32(value);
+	value=__builtin_bswap16(value);
 #endif
-	mmio_write32(p->io+offset,value);
+	mmio_write16(p->io+offset,value);
 }
 
 static inline uint8_t pcnet_io_read8(pcnet_private*p,unsigned offset){
@@ -175,22 +175,22 @@ static inline uint8_t pcnet_io_read8(pcnet_private*p,unsigned offset){
 }
 
 static inline void pcnet_select_csr(pcnet_private*p,unsigned csr){
-	pcnet_io_write32(p,PCNET_RAP,csr);
+	pcnet_io_write16(p,PCNET_RAP,csr);
 }
 
 static inline uint16_t pcnet_read_csr(pcnet_private*p,unsigned csr){
 	pcnet_select_csr(p,csr);
-	return (uint16_t)pcnet_io_read32(p,PCNET_RDP);
+	return pcnet_io_read16(p,PCNET_RDP);
 }
 
 static inline void pcnet_write_csr(pcnet_private*p,unsigned csr,uint16_t value){
 	pcnet_select_csr(p,csr);
-	pcnet_io_write32(p,PCNET_RDP,value);
+	pcnet_io_write16(p,PCNET_RDP,value);
 }
 
 static inline void pcnet_write_bcr(pcnet_private*p,unsigned bcr,uint16_t value){
 	pcnet_select_csr(p,bcr);
-	pcnet_io_write32(p,PCNET_BDP,value);
+	pcnet_io_write16(p,PCNET_BDP,value);
 }
 
 extern int pcnet_alloc_buffers(pcnet_private*p);
