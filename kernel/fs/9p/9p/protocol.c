@@ -34,7 +34,10 @@ static uint64_t p9_le64(uint64_t value){
 }
 
 int p9_packet_append(p9_packet*packet,const void*data,size_t length){
-	if(unlikely(!packet||(!data&&length)||length>packet->capacity-packet->length))RET(EOVERFLOW);
+	if(unlikely(
+		!packet||(!data&&length)||packet->length>packet->capacity||
+		length>packet->capacity-packet->length
+	))RET(EOVERFLOW);
 	if(length)memcpy(packet->data+packet->length,data,length);
 	packet->length+=length;
 	return 0;
@@ -127,7 +130,7 @@ int p9_packet_get_string(
 	uint16_t string_length;
 	if(unlikely(!out||!size))RET(EINVAL);
 	CHKRET(p9_packet_get_u16(data,length,offset,&string_length));
-	if(unlikely(string_length>length-*offset))RET(EPROTO);
+	if(unlikely(*offset>length||string_length>length-*offset))RET(EPROTO);
 	*out=data+*offset,*size=string_length,*offset+=string_length;
 	return 0;
 }
