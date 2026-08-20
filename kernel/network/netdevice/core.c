@@ -106,6 +106,7 @@ net_device*netdev_alloc(
 	spinlock_init(&dev->tx_lock);
 	mutex_init(&dev->lifecycle_lock,"netdev-lifecycle");
 	dev->tx_wait=(wait_queue)wait_queue_initiator("netdev-tx");
+	dev->tx_ready_wait=(wait_queue)wait_queue_initiator("netdev-tx-ready");
 	strlcpy(dev->name,name,sizeof(dev->name));
 	dev->ops=ops;
 	dev->mtu=NETDEV_DEFAULT_MTU;
@@ -197,6 +198,7 @@ int netdev_register(net_device*dev){
 		NETDEV_F_PROMISC|NETDEV_F_ALLMULTI|NETDEV_F_NOARP
 	);
 	dev->tx_blocked=false;
+	dev->tx_stopped=false;
 	dev->rx_blocked=false;
 	dev->stop_pending=false;
 	dev->tx_active=dev->rx_active=0;
@@ -230,11 +232,13 @@ int netdev_unregister(net_device*dev){
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	stop=has_bit(dev->flags,NETDEV_F_UP)||dev->stop_pending;
 	dev->tx_blocked=true;
+	dev->tx_stopped=true;
 	dev->rx_blocked=true;
 	dev->stop_pending=stop;
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock(&netdev_lock);
+	(void)wait_queue_wake_all(&dev->tx_ready_wait);
 	/* The state is already down, so no new TX or RX callback can enter. Drain
 	 * callbacks before stopping the driver, but do not let a pending signal abort an
 	 * irreversible unregister operation. */

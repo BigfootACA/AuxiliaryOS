@@ -15,6 +15,7 @@
 #include<stdbool.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/time/timer.h>
 
 static spinlock packet_lock=spinlock_initiator;
 static net_packet_handler*packet_handlers;
@@ -46,6 +47,11 @@ static int netdev_xmit_common(
 		r=EBUSY;
 		goto done;
 	}
+	if(dev->tx_stopped){
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		r=EAGAIN;
+		goto done;
+	}
 	if(unlikely(dev->tx_active==UINT_MAX)){
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		r=EOVERFLOW;
@@ -57,7 +63,7 @@ static int netdev_xmit_common(
 	if(protocol_aware&&dev->ops->start_xmit_protocol)r=dev->ops->start_xmit_protocol(dev,protocol,packet,length);
 	else r=dev->ops->start_xmit(dev,packet,length);
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
-	if(r)dev->stats.tx_errors++;
+	if(r&&r!=EAGAIN&&r!=ENOSPC)dev->stats.tx_errors++;
 	else{
 		dev->stats.tx_packets++;
 		dev->stats.tx_bytes+=length;
@@ -75,12 +81,99 @@ static int netdev_xmit_common(
 	return 0;
 }
 
+int netdev_xmit_ex(
+	net_device*dev,const void*packet,size_t length,bool nonblock,
+	uint64_t timeout_ms
+){
+	int r;
+	for(;;){
+		r=netdev_xmit_common(dev,0,packet,length,false);
+		if(r!=EAGAIN&&r!=ENOSPC)return r;
+		if(nonblock)return SETERR(EAGAIN);
+		if((r=netdev_tx_wait(dev,timeout_ms))!=0)return SETERR(r);
+	}
+}
+
 int netdev_xmit(net_device*dev,const void*packet,size_t length){
-	return netdev_xmit_common(dev,0,packet,length,false);
+	return netdev_xmit_ex(dev,packet,length,true,0);
+}
+
+int netdev_xmit_protocol_ex(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	bool nonblock,uint64_t timeout_ms
+){
+	int r;
+	for(;;){
+		r=netdev_xmit_common(dev,protocol,packet,length,true);
+		if(r!=EAGAIN&&r!=ENOSPC)return r;
+		if(nonblock)return SETERR(EAGAIN);
+		if((r=netdev_tx_wait(dev,timeout_ms))!=0)return SETERR(r);
+	}
 }
 
 int netdev_xmit_protocol(net_device*dev,uint16_t protocol,const void*packet,size_t length){
-	return netdev_xmit_common(dev,protocol,packet,length,true);
+	return netdev_xmit_protocol_ex(dev,protocol,packet,length,true,0);
+}
+
+int netdev_tx_stop(net_device*dev){
+	uintn_t flags;
+	if(unlikely(!dev))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	if(!dev->registered){
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		RET(ENODEV);
+	}
+	dev->tx_stopped=true;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	return 0;
+}
+
+int netdev_tx_wake(net_device*dev){
+	uintn_t flags;
+	bool wake;
+	if(unlikely(!dev))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	wake=dev->tx_stopped;
+	dev->tx_stopped=false;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	if(wake)(void)wait_queue_wake_all(&dev->tx_ready_wait);
+	return 0;
+}
+
+int netdev_tx_wait(net_device*dev,uint64_t timeout_ms){
+	uint64_t deadline=0,now,remaining;
+	int r;
+	if(unlikely(!dev))RET(EINVAL);
+	if(timeout_ms){
+		now=timer_read_milliseconds();
+		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	}
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&dev->lock);
+		if(!dev->registered){
+			spinlock_unlock_irqrestore(&dev->lock,flags);
+			RET(ENODEV);
+		}
+		if(!dev->tx_stopped){
+			spinlock_unlock_irqrestore(&dev->lock,flags);
+			return 0;
+		}
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline){
+				spinlock_unlock_irqrestore(&dev->lock,flags);
+				RET(ETIMEDOUT);
+			}
+			remaining=deadline-now;
+			r=wait_queue_wait_guarded_irqsave_timeout(
+				&dev->tx_ready_wait,&dev->lock,&flags,remaining
+			);
+		}else r=wait_queue_wait_guarded_irqsave(
+			&dev->tx_ready_wait,&dev->lock,&flags
+		);
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		if(r)return SETERR(r);
+	}
 }
 
 int net_packet_handler_register(net_packet_handler*handler){

@@ -91,6 +91,8 @@ struct net_device{
 	/* Lifecycle callbacks block new transmitters and wait for active ones
 	 * without holding a spinlock across the driver's start_xmit callback. */
 	wait_queue tx_wait;
+	/* Driver-controlled backpressure for a full hardware TX ring. */
+	wait_queue tx_ready_wait;
 	net_device*next;
 	const net_device_ops*ops;
 	struct device*parent;
@@ -112,6 +114,8 @@ struct net_device{
 	bool registered;
 	/* Set while a lifecycle callback has quiesced the TX data path. */
 	bool tx_blocked;
+	/* Set by a driver while no TX descriptor is available. */
+	bool tx_stopped;
 	/* Set before unregister quiesces protocol receive callbacks. */
 	bool rx_blocked;
 	/* A failed stop leaves the interface administratively down and keeps the
@@ -196,9 +200,20 @@ extern int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta);
 extern int netdev_set_address(net_device*dev,const void*address,size_t length);
 extern int netdev_get_info(net_device*dev,net_device_info*info);
 extern int netdev_xmit(net_device*dev,const void*packet,size_t length);
+extern int netdev_xmit_ex(
+	net_device*dev,const void*packet,size_t length,bool nonblock,
+	uint64_t timeout_ms
+);
 extern int netdev_xmit_protocol(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
 );
+extern int netdev_xmit_protocol_ex(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length,
+	bool nonblock,uint64_t timeout_ms
+);
+extern int netdev_tx_stop(net_device*dev);
+extern int netdev_tx_wake(net_device*dev);
+extern int netdev_tx_wait(net_device*dev,uint64_t timeout_ms);
 extern int netdev_receive(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
 );

@@ -111,7 +111,9 @@ int netdev_set_up(net_device*dev,bool up){
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
 		dev->stop_pending=false;
 		dev->rx_blocked=false;
+		dev->tx_stopped=false;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		(void)wait_queue_wake_all(&dev->tx_ready_wait);
 	}
 	if(up){
 		if(dev->ops->open&&(r=dev->ops->open(dev))!=0)goto out;
@@ -120,8 +122,10 @@ int netdev_set_up(net_device*dev,bool up){
 		if(dev->registered){
 			dev->flags|=NETDEV_F_UP;
 			dev->rx_blocked=false;
+			dev->tx_stopped=false;
 		}
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		(void)wait_queue_wake_all(&dev->tx_ready_wait);
 		dev->tx_blocked=false;
 		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 	}else{

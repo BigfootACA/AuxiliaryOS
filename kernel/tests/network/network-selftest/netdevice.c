@@ -1,0 +1,431 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Network interface framework self-tests.
+ */
+
+#define TAG "network-selftest"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<netinet/in.h>
+#include<net/if_arp.h>
+#include<net/route.h>
+#include<linux/if_ether.h>
+#include<linux/if_packet.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/net/ethernet.h>
+#include<kernel/net/ipv4.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/net/socket.h>
+#include"network-selftest-private.h"
+
+typedef struct netdev_test_state{
+	unsigned opened;
+	unsigned stopped;
+	unsigned transmitted;
+	unsigned received;
+	size_t transmitted_length;
+	uint8_t transmitted_packet[ETH_ZLEN];
+}netdev_test_state;
+
+static int netdev_test_open(net_device*dev){
+	((netdev_test_state*)netdev_priv(dev))->opened++;
+	return netdev_set_carrier(dev,true);
+}
+
+static int netdev_test_stop(net_device*dev){
+	((netdev_test_state*)netdev_priv(dev))->stopped++;
+	return 0;
+}
+
+static int netdev_test_xmit(
+	net_device*dev,const void*packet,size_t length
+){
+	netdev_test_state*state=netdev_priv(dev);
+	state->transmitted++;
+	state->transmitted_length=MIN(length,sizeof(state->transmitted_packet));
+	memcpy(state->transmitted_packet,packet,state->transmitted_length);
+	return 0;
+}
+
+static const net_device_ops netdev_test_ops={
+	.open=netdev_test_open,
+	.stop=netdev_test_stop,
+	.start_xmit=netdev_test_xmit,
+};
+
+static bool netdev_test_name_rejected(const char*name){
+	net_device*dev;
+	errno=0;
+	dev=netdev_alloc(0,name,&netdev_test_ops);
+	if(dev)netdev_put(dev);
+	return !dev&&errno==EINVAL;
+}
+
+static int netdev_test_receive(
+	net_device*dev,uint16_t protocol,
+	const void*packet,size_t length,const net_packet_info*info,void*private
+){
+	netdev_test_state*state=private;
+	(void)dev;(void)protocol;(void)packet;(void)length;(void)info;
+	state->received++;
+	return 0;
+}
+
+int network_selftest_netdevice(void){
+	static const uint8_t packet[]={0xde,0xad,0xbe,0xef};
+	net_device*dev=NULL,*duplicate=NULL,*found=NULL;
+	netdev_test_state*state;
+	net_packet_handler handler={
+		.protocol=0x0800,
+		.receive=netdev_test_receive,
+	};
+	net_device_info info;
+	size_t count=0;
+	int failed=0;
+	file*cooked_file=NULL,*raw_file=NULL,*disabled_file=NULL;
+	ipv4_route_info test_route={0};
+	uint32_t test_primary=htonl(0xc0000201U);
+	uint32_t test_secondary=htonl(0xc0000202U);
+	uint32_t test_owned=htonl(0xc0000203U);
+	uint32_t test_mask=htonl(0xffffff00U);
+	uint32_t test_owned_mask=htonl(0xfffff000U);
+	uint32_t test_broadcast=htonl(0xc00002ffU);
+	uint32_t test_owned_broadcast=htonl(0xc0000fffU);
+	uint32_t test_neighbour=htonl(0xc00002feU);
+	uint8_t test_peer[ETH_ALEN]={0x02,0,0,0,0,0x42};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	check(
+		netdev_test_name_rejected("bad name")&&
+		netdev_test_name_rejected("bad/name")&&
+		netdev_test_name_rejected("bad:name")&&
+		netdev_test_name_rejected(".."),
+		"reject Linux-invalid network interface names"
+	);
+	dev=netdev_alloc(sizeof(*state),"ntest0",&netdev_test_ops);
+	duplicate=netdev_alloc(0,"ntest0",&netdev_test_ops);
+	check(dev&&duplicate,"allocate network interfaces");
+	if(dev&&duplicate){
+		state=netdev_priv(dev);
+		dev->type=ARPHRD_ETHER;
+		dev->addr_len=ETH_ALEN;
+		memcpy(dev->dev_addr,(uint8_t[]){0x02,0,0,0,0,0x41},ETH_ALEN);
+		dev->flags|=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+		handler.private=state;
+		check(netdev_register(dev)==0,"register an interface");
+		check(netdev_register(duplicate)==EEXIST,"reject a duplicate name");
+		check(
+			netdev_xmit(dev,packet,sizeof(packet))==ENETDOWN,
+			"reject transmit while down"
+		);
+		check(
+			net_packet_handler_register(&handler)==0,
+			"register a receive protocol"
+		);
+		check(
+			netdev_set_up(dev,true)==0&&state->opened==1,
+			"open an interface"
+		);
+		check(netdev_tx_stop(dev)==0,"stop a transmit queue");
+		check(
+			netdev_xmit(dev,packet,sizeof(packet))==EAGAIN,
+			"reject transmit while the hardware queue is stopped"
+		);
+		check(netdev_tx_wake(dev)==0,"wake a transmit queue");
+		check(
+			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==1,
+			"resume transmit after the hardware queue wakes"
+		);
+		{
+			struct ifreq ioctl_request={0};
+			strlcpy(ioctl_request.ifr_name,"ntest0",sizeof(ioctl_request.ifr_name));
+			check(
+				netdev_ioctl(NULL,SIOCGIFMETRIC,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==0&&
+				ioctl_request.ifr_metric==0,
+				"return the Linux default interface metric"
+			);
+			memzero(&ioctl_request.ifr_map,sizeof(ioctl_request.ifr_map));
+			check(
+				netdev_ioctl(NULL,SIOCGIFMAP,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==0&&
+				!ioctl_request.ifr_map.mem_start&&!ioctl_request.ifr_map.mem_end&&
+				!ioctl_request.ifr_map.base_addr&&!ioctl_request.ifr_map.irq&&
+				!ioctl_request.ifr_map.dma&&!ioctl_request.ifr_map.port,
+				"return zero mapping data for a software interface"
+			);
+			check(
+				netdev_ioctl(NULL,SIOCSIFMETRIC,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==EOPNOTSUPP&&
+				netdev_ioctl(NULL,SIOCSIFMAP,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==EOPNOTSUPP,
+				"reject unsupported interface metric and mapping updates"
+			);
+		}
+		{
+			static const uint16_t test_protocol=0x88b5;
+			static const uint8_t peer_mac[ETH_ALEN]={
+				0x02,0,0,0,0,0x42,
+			};
+			static const uint8_t payload[]={0x70,0x61,0x63,0x6b,0x65,0x74};
+			uint8_t frame[ETH_HLEN+sizeof(payload)];
+			struct sockaddr_ll bind_address={
+				.sll_family=AF_PACKET,
+				.sll_protocol=htons(test_protocol),
+				.sll_ifindex=0,
+			};
+			socket_address address={.length=sizeof(bind_address)};
+			socket_message message;
+			socket_iovec iov;
+			uint8_t output[sizeof(frame)];
+			size_t read=0,sent=0;
+			memcpy(address.data,&bind_address,sizeof(bind_address));
+			check(
+				socket_create_file(AF_PACKET,SOCK_DGRAM,htons(test_protocol),&cooked_file)==0,
+				"create a cooked packet socket"
+			);
+			check(
+				socket_create_file(AF_PACKET,SOCK_RAW,htons(ETH_P_ALL),&raw_file)==0,
+				"create a raw packet socket"
+			);
+			check(
+				socket_create_file(AF_PACKET,SOCK_RAW|SOCK_NONBLOCK,0,&disabled_file)==0,
+				"create a protocol-zero packet socket"
+			);
+			if(cooked_file&&raw_file&&disabled_file){
+				bind_address.sll_ifindex=(int)dev->ifindex;
+				memcpy(address.data,&bind_address,sizeof(bind_address));
+				check(
+					socket_bind(socket_from_file(cooked_file),&address)==0&&
+					socket_bind(socket_from_file(raw_file),&address)==0,
+					"bind packet sockets"
+				);
+				bind_address.sll_protocol=0;
+				memcpy(address.data,&bind_address,sizeof(bind_address));
+				check(
+					socket_bind(socket_from_file(disabled_file),&address)==0,
+					"bind protocol zero without enabling packet reception"
+				);
+				bind_address.sll_protocol=htons(test_protocol);
+				memcpy(frame,dev->dev_addr,ETH_ALEN);
+				memcpy(frame+ETH_ALEN,peer_mac,ETH_ALEN);
+				*(uint16_t*)(frame+12)=htons(test_protocol);
+				memcpy(frame+ETH_HLEN,payload,sizeof(payload));
+				check(
+					ethernet_receive(dev,frame,sizeof(frame))==0,
+					"deliver a frame to packet sockets"
+				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(cooked_file,output,sizeof(output),&read)==0&&
+					read==sizeof(payload)&&!memcmp(output,payload,sizeof(payload)),
+					"strip Ethernet headers from cooked receive"
+				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"preserve Ethernet headers for raw receive"
+				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(disabled_file,output,sizeof(output),&read)==EAGAIN&&read==0,
+					"protocol-zero packet bind suppresses receive delivery"
+				);
+				memzero(&message,sizeof(message));
+				iov=(socket_iovec){
+					.base=(uintn_t)payload,
+					.length=sizeof(payload),
+				};
+				message=(socket_message){
+					.iov=&iov,
+					.iov_count=1,
+					.length=sizeof(payload),
+					.has_name=true,
+				};
+				bind_address.sll_halen=ETH_ALEN;
+				memcpy(bind_address.sll_addr,peer_mac,ETH_ALEN);
+				memcpy(message.name.data,&bind_address,sizeof(bind_address));
+				message.name.length=sizeof(bind_address);
+				check(
+					socket_sendmsg(socket_from_file(cooked_file),&message,&sent)==0&&sent==sizeof(payload),
+					"send a cooked packet"
+				);
+				memcpy(frame,peer_mac,ETH_ALEN);
+				memcpy(frame+ETH_ALEN,dev->dev_addr,ETH_ALEN);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"observe a cooked packet on the outgoing raw socket"
+				);
+				message.has_name=false,sent=0;
+				check(
+					socket_sendmsg(socket_from_file(cooked_file),&message,&sent)==EINVAL&&sent==0,
+					"reject destination-free cooked Ethernet transmit"
+				);
+				check(
+					netdev_set_flags(dev,NETDEV_F_NOARP,NETDEV_F_NOARP)==0,
+					"enable NOARP for cooked packet transmit"
+				);
+				sent=0;
+				check(
+					socket_sendmsg(socket_from_file(cooked_file),&message,&sent)==0&&sent==sizeof(payload)&&
+					state->transmitted_length==ETH_ZLEN&&
+					!memcmp(state->transmitted_packet,(uint8_t[ETH_ALEN]){0},ETH_ALEN)&&
+					!memcmp(state->transmitted_packet+ETH_ALEN,dev->dev_addr,ETH_ALEN)&&
+					!memcmp(state->transmitted_packet+12,&(uint16_t){htons(test_protocol)},sizeof(uint16_t)),
+					"build a zero-destination frame for NOARP cooked transmit"
+				);
+				check(
+					netdev_set_flags(dev,0,NETDEV_F_NOARP)==0,
+					"restore Ethernet ARP mode after cooked transmit"
+				);
+			}
+			if(cooked_file)file_unref(cooked_file),cooked_file=NULL;
+			if(raw_file)file_unref(raw_file),raw_file=NULL;
+			if(disabled_file)file_unref(disabled_file),disabled_file=NULL;
+		}
+		check(
+			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==4,
+			"transmit through the driver"
+		);
+		check(
+			netdev_receive(dev,0x0800,packet,sizeof(packet))==0&&state->received==1,
+			"dispatch an incoming packet"
+		);
+		{
+			ipv4_address_info primary={0},secondary={0};
+			ipv4_address_info owned={0};
+			struct ifreq ioctl_request={0};
+			uint32_t destination=htonl(0xc0000204U);
+			uint8_t hardware[ETH_ALEN]={0};
+			uint16_t arp_flags=0;
+			check(
+				ipv4_address_add(dev,test_primary,test_mask,test_broadcast)==0&&
+				ipv4_address_add(dev,test_secondary,test_mask,test_broadcast)==0,
+				"add primary and secondary IPv4 addresses"
+			);
+			check(
+				ipv4_address_get(dev,&primary)==0&&
+				primary.address==test_primary&&
+				ipv4_address_get_exact(dev,test_secondary,&secondary)==0&&
+				secondary.address==test_secondary,
+				"preserve primary and exact secondary IPv4 lookup"
+			);
+			check(
+				primary.destination==test_primary&&
+				ipv4_address_update_destination(dev,destination)==0&&
+				ipv4_address_get(dev,&primary)==0&&primary.destination==destination,
+				"store and report an IPv4 interface destination address"
+			);
+			strlcpy(ioctl_request.ifr_name,"ntest0",sizeof(ioctl_request.ifr_name));
+			check(
+				ipv4_ioctl(NULL,SIOCGIFDSTADDR,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==0&&
+				((struct sockaddr_in*)&ioctl_request.ifr_dstaddr)->sin_addr.s_addr==destination,
+				"return the IPv4 destination through SIOCGIFDSTADDR"
+			);
+			memzero(&ioctl_request,sizeof(ioctl_request));
+			strlcpy(ioctl_request.ifr_name,"ntest0",sizeof(ioctl_request.ifr_name));
+			((struct sockaddr_in*)&ioctl_request.ifr_dstaddr)->sin_family=AF_INET;
+			((struct sockaddr_in*)&ioctl_request.ifr_dstaddr)->sin_addr.s_addr=htonl(0xc0000205U);
+			check(
+				ipv4_ioctl(NULL,SIOCSIFDSTADDR,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==0&&
+				ipv4_address_get(dev,&primary)==0&&
+				primary.destination==htonl(0xc0000205U),
+				"update the IPv4 destination through SIOCSIFDSTADDR"
+			);
+			memzero(&ioctl_request,sizeof(ioctl_request));
+			strlcpy(ioctl_request.ifr_name,"ntest0",sizeof(ioctl_request.ifr_name));
+			((struct sockaddr_in*)&ioctl_request.ifr_addr)->sin_family=AF_INET;
+			((struct sockaddr_in*)&ioctl_request.ifr_addr)->sin_addr.s_addr=test_secondary;
+			check(
+				ipv4_ioctl(NULL,SIOCDIFADDR,(uint64_t)(uintptr_t)&ioctl_request,NULL,NULL)==0&&
+				ipv4_address_get_exact(dev,test_secondary,&secondary)==EADDRNOTAVAIL&&
+				ipv4_address_add(dev,test_secondary,test_mask,test_broadcast)==0,
+				"delete and re-add an exact secondary IPv4 address through ioctl"
+			);
+			check(
+				ipv4_address_claim(dev,test_owned,test_mask,test_broadcast,0x1234)==0&&
+				ipv4_address_update_owned(
+					dev,test_owned,test_owned_mask,test_owned_broadcast,0x1234
+				)==0&&ipv4_address_get_exact(dev,test_owned,&owned)==0&&
+				owned.netmask==test_owned_mask&&
+				ipv4_address_update_owned(
+					dev,test_owned,test_mask,test_broadcast,0x5678
+				)==EPERM&&ipv4_address_delete_owned(dev,test_owned,0x1234)==0,
+				"update an owned IPv4 address without accepting a foreign owner"
+			);
+			test_route=(ipv4_route_info){
+				.ifindex=dev->ifindex,
+				.destination=htonl(0xc0000200U),
+				.netmask=test_mask,
+				.source=test_primary,
+				.metric=17,
+				.mtu=1200,
+				.flags=RTF_UP,
+			};
+			check(
+				ipv4_route_add(&test_route)==0,
+				"add a canonical IPv4 route with source, metric and MTU"
+			);
+			{
+				ipv4_route_info invalid=test_route;
+				invalid.destination=htonl(0xc0000207U);
+				check(
+					ipv4_route_add(&invalid)==EINVAL,
+					"reject an IPv4 route with host bits in its prefix"
+				);
+			}
+			check(
+				ipv4_arp_set(dev,test_neighbour,test_peer,ATF_COM|ATF_PERM)==0&&
+				ipv4_arp_lookup(dev,test_neighbour,hardware,&arp_flags)==0&&!memcmp(hardware,test_peer,sizeof(hardware))&&
+				(arp_flags&(ATF_COM|ATF_PERM))==(ATF_COM|ATF_PERM),
+				"store and retrieve a permanent ARP neighbour"
+			);
+		}
+		found=netdev_get_by_name("ntest0");
+		check(found==dev,"lookup an interface by name");
+		if(found)netdev_put(found),found=NULL;
+		check(
+			netdev_snapshot(&info,1,&count,NULL)==0&&count==1&&
+			info.ifindex==dev->ifindex&&info.stats.rx_packets==2&&
+			info.stats.tx_packets==2,
+			"snapshot interface state and counters"
+		);
+		check(
+			net_packet_handler_unregister(&handler)==0,
+			"unregister a receive protocol"
+		);
+		check(
+			netdev_unregister(dev)==0&&state->stopped==1,
+			"unregister and stop an interface"
+		);
+		check(
+			netdev_get_by_name("ntest0")==NULL,
+			"an unregistered interface is no longer visible"
+		);
+		{
+			ipv4_address_info address={0};
+			uint8_t hardware[ETH_ALEN];
+			uint16_t arp_flags=0;
+			check(
+				ipv4_address_get_exact(dev,test_primary,&address)==EADDRNOTAVAIL&&
+				ipv4_address_get_exact(dev,test_secondary,&address)==EADDRNOTAVAIL&&
+				ipv4_route_delete(&test_route)==ENOENT&&ipv4_arp_lookup(dev,test_neighbour,hardware,&arp_flags)==ENOENT,
+				"netdev unregister removes IPv4 addresses, routes and ARP state"
+			);
+		}
+	}
+	if(duplicate)netdev_put(duplicate);
+	if(cooked_file)file_unref(cooked_file);
+	if(raw_file)file_unref(raw_file);
+	if(disabled_file)file_unref(disabled_file);
+	if(dev)netdev_put(dev);
+
+	#undef check
+	return failed?EIO:0;
+}
