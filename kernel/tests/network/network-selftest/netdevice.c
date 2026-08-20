@@ -30,6 +30,7 @@ typedef struct netdev_test_state{
 	unsigned opened;
 	unsigned stopped;
 	unsigned transmitted;
+	unsigned retry_eagain;
 	unsigned received;
 	size_t transmitted_length;
 	uint8_t transmitted_packet[ETH_ZLEN];
@@ -49,6 +50,10 @@ static int netdev_test_xmit(
 	net_device*dev,const void*packet,size_t length
 ){
 	netdev_test_state*state=netdev_priv(dev);
+	if(state->retry_eagain){
+		state->retry_eagain--;
+		return EAGAIN;
+	}
 	state->transmitted++;
 	state->transmitted_length=MIN(length,sizeof(state->transmitted_packet));
 	memcpy(state->transmitted_packet,packet,state->transmitted_length);
@@ -142,6 +147,12 @@ int network_selftest_netdevice(void){
 		check(
 			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==1,
 			"resume transmit after the hardware queue wakes"
+		);
+		state->retry_eagain=1;
+		check(
+			netdev_xmit_ex(dev,packet,sizeof(packet),false,20)==0&&
+			state->transmitted==2,
+			"retry a transient transmit-full result within one deadline"
 		);
 		{
 			struct ifreq ioctl_request={0};

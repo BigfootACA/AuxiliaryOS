@@ -86,12 +86,22 @@ int netdev_xmit_ex(
 	net_device*dev,const void*packet,size_t length,bool nonblock,
 	uint64_t timeout_ms
 ){
+	uint64_t deadline=0,now,remaining;
 	int r;
+	if(timeout_ms){
+		now=timer_read_milliseconds();
+		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	}
 	for(;;){
 		r=netdev_xmit_common(dev,0,packet,length,false);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
-		if((r=netdev_tx_wait(dev,timeout_ms))!=0)return SETERR(r);
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline)RET(ETIMEDOUT);
+			remaining=deadline-now;
+		}else remaining=0;
+		if((r=netdev_tx_wait(dev,remaining))!=0)return SETERR(r);
 	}
 }
 
@@ -103,12 +113,22 @@ int netdev_xmit_protocol_ex(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length,
 	bool nonblock,uint64_t timeout_ms
 ){
+	uint64_t deadline=0,now,remaining;
 	int r;
+	if(timeout_ms){
+		now=timer_read_milliseconds();
+		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	}
 	for(;;){
 		r=netdev_xmit_common(dev,protocol,packet,length,true);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
-		if((r=netdev_tx_wait(dev,timeout_ms))!=0)return SETERR(r);
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline)RET(ETIMEDOUT);
+			remaining=deadline-now;
+		}else remaining=0;
+		if((r=netdev_tx_wait(dev,remaining))!=0)return SETERR(r);
 	}
 }
 
