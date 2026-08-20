@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* VirtIO balloon page management, based on Linux virtio_balloon.c. */
+
+#define TAG "virtio-balloon"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/page.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
+#include<kernel/virtio/virtio.h>
+#include<platform.h>
+
+#define VIRTIO_ID_BALLOON               5U
+#define VIRTIO_BALLOON_F_MUST_TELL_HOST 0U
+#define VIRTIO_BALLOON_F_STATS_VQ       1U
+#define VIRTIO_BALLOON_F_DEFLATE_ON_OOM 2U
+#define VIRTIO_BALLOON_PFN_SHIFT        12U
+#define VIRTIO_BALLOON_VQ_INFLATE       0U
+#define VIRTIO_BALLOON_VQ_DEFLATE       1U
+#define VIRTIO_BALLOON_PFNS_MAX         256U
+#define VIRTIO_BALLOON_POLL_MS          100U
+
+#if PAGE_SIZE_BITS<VIRTIO_BALLOON_PFN_SHIFT
+#error "VirtIO balloon requires a page size of at least 4 KiB"
+#endif
+
+#define VIRTIO_BALLOON_PFNS_PER_PAGE \
+	(1U<<(PAGE_SIZE_BITS-VIRTIO_BALLOON_PFN_SHIFT))
+
+typedef struct virtio_balloon virtio_balloon;
+
+struct virtio_balloon{
+	virtio_device*vdev;
+	virtio_queue*inflate;
+	virtio_queue*deflate;
+	completion completion;
+	wait_queue stop_wait;
+	task*worker;
+	list_queue pages;
+	uint32_t pfns[VIRTIO_BALLOON_PFNS_MAX];
+	uint32_t actual;
+	bool pending;
+	bool stopping;
+};
+
+static uint32_t vballoon_le32(uint32_t value){
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap32(value);
+#else
+	return value;
+#endif
+}
+
+static int vballoon_read_config(virtio_balloon*b,unsigned offset,uint32_t*value){
+	if(unlikely(!b||!value||!b->vdev->ops->read_config))RET(ENOTSUP);
+	CHKRET(b->vdev->ops->read_config(b->vdev,offset,value,sizeof(*value)));
+	*value=vballoon_le32(*value);
+	return 0;
+}
+
+static int vballoon_write_actual(virtio_balloon*b){
+	uint32_t value=vballoon_le32(b->actual);
+	if(unlikely(!b->vdev->ops->write_config))RET(ENOTSUP);
+	return b->vdev->ops->write_config(b->vdev,4,&value,sizeof(value));
+}
+
+static bool vballoon_queue_irq(virtio_queue*vq){
+	virtio_balloon*b=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	if(unlikely(!b||!b->pending))return false;
+	complete(&b->completion);
+	return true;
+}
+
+static int vballoon_wait(virtio_balloon*b,virtio_queue*queue,size_t length){
+	void*cookie;
+	uint32_t used=0;
+	int r;
+	if(!sched_is_enabled()){
+		while(!(cookie=virtio_queue_get_buf(queue,&used)))cpu_relax();
+	}else{
+		r=wait_for_completion(&b->completion);
+		if(r)return r;
+		cookie=virtio_queue_get_buf(queue,&used);
+	}
+	b->pending=false;
+	(void)used;
+	(void)length;
+	if(unlikely(cookie!=b))RET(EIO);
+	return 0;
+}
+
+static int vballoon_send_pfns(
+	virtio_balloon*b,virtio_queue*queue,page**pages,size_t count
+){
+	virtio_sg sg;
+	size_t pfn_count=0;
+	int r;
+	if(unlikely(!count||count>VIRTIO_BALLOON_PFNS_MAX/VIRTIO_BALLOON_PFNS_PER_PAGE))RET(EINVAL);
+	for(size_t i=0;i<count;i++){
+		uintn_t pfn=page_to_phys(pages[i])>>VIRTIO_BALLOON_PFN_SHIFT;
+		for(unsigned j=0;j<VIRTIO_BALLOON_PFNS_PER_PAGE;j++){
+			if(pfn>UINT32_MAX-j)RET(ERANGE);
+			b->pfns[pfn_count++]=vballoon_le32((uint32_t)(pfn+j));
+		}
+	}
+	sg=(virtio_sg){
+		.addr=b->pfns,
+		.length=pfn_count*sizeof(*b->pfns),
+		.device_writes=false,
+	};
+	completion_reinit(&b->completion);
+	b->pending=true;
+	if((r=virtio_queue_add(queue,&sg,1,b))!=0){
+		b->pending=false;
+		return r;
+	}
+	virtio_queue_kick(queue);
+	return vballoon_wait(b,queue,sg.length);
+}
+
+static int vballoon_inflate(virtio_balloon*b,uint32_t target){
+	page*pages[VIRTIO_BALLOON_PFNS_MAX/VIRTIO_BALLOON_PFNS_PER_PAGE];
+	uint32_t remaining=target-b->actual;
+	while(remaining>=VIRTIO_BALLOON_PFNS_PER_PAGE){
+		size_t count=MIN(
+			(size_t)(remaining/VIRTIO_BALLOON_PFNS_PER_PAGE),
+			ARRAY_SIZE(pages)
+		);
+		size_t allocated=0;
+		int r;
+		for(;allocated<count;allocated++){
+			if(!(pages[allocated]=alloc_pages_flags(0,MM_ALLOC_RECLAIM)))break;
+			list_queue_push(&b->pages,&pages[allocated]->node);
+		}
+		if(!allocated)RET(ENOMEM);
+		if((r=vballoon_send_pfns(b,b->inflate,pages,allocated))!=0){
+			for(size_t i=0;i<allocated;i++){
+				list_queue_remove(&b->pages,&pages[i]->node);
+				free_page(pages[i]);
+			}
+			return r;
+		}
+		b->actual+=(uint32_t)(allocated*VIRTIO_BALLOON_PFNS_PER_PAGE);
+		remaining=target-b->actual;
+		if(allocated<count)RET(ENOMEM);
+	}
+	return vballoon_write_actual(b);
+}
+
+static int vballoon_deflate(virtio_balloon*b,uint32_t target){
+	page*pages[VIRTIO_BALLOON_PFNS_MAX/VIRTIO_BALLOON_PFNS_PER_PAGE];
+	uint32_t excess=b->actual-target;
+	while(excess>=VIRTIO_BALLOON_PFNS_PER_PAGE&&!list_queue_empty(&b->pages)){
+		size_t count=MIN(
+			(size_t)(excess/VIRTIO_BALLOON_PFNS_PER_PAGE),
+			ARRAY_SIZE(pages)
+		);
+		int r;
+		for(size_t i=0;i<count;i++){
+			list*node=list_queue_pop(&b->pages);
+			if(!node){
+				count=i;
+				break;
+			}
+			pages[i]=container_of(node,page,node);
+		}
+		if(!count)break;
+		if((r=vballoon_send_pfns(b,b->deflate,pages,count))!=0){
+			for(size_t i=0;i<count;i++)list_queue_push(&b->pages,&pages[i]->node);
+			return r;
+		}
+		for(size_t i=0;i<count;i++)free_page(pages[i]);
+		b->actual-=(uint32_t)(count*VIRTIO_BALLOON_PFNS_PER_PAGE);
+		excess=b->actual-target;
+	}
+	return vballoon_write_actual(b);
+}
+
+static int vballoon_update(virtio_balloon*b){
+	uint32_t target;
+	int r;
+	if((r=vballoon_read_config(b,0,&target))!=0)return r;
+	if(target==b->actual)return 0;
+	if(target>b->actual)return vballoon_inflate(b,target);
+	return vballoon_deflate(b,target);
+}
+
+static int vballoon_worker(void*argument){
+	virtio_balloon*b=argument;
+	while(!__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE)){
+		int r=vballoon_update(b);
+		if(r&&r!=ENOMEM)log_warn("VirtIO balloon update failed: %s",strerror(r));
+		task_msleep(VIRTIO_BALLOON_POLL_MS);
+	}
+	wait_queue_wake_all(&b->stop_wait);
+	return 0;
+}
+
+static int vballoon_probe(virtio_device*vdev){
+	virtio_balloon*b;
+	uint16_t inflate_size,deflate_size;
+	uint32_t actual=0;
+	int r;
+	uint64_t wanted=BIT(VIRTIO_BALLOON_F_MUST_TELL_HOST)|
+		BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM);
+	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_BALLOON))RET(EINVAL);
+	if(unlikely(!(b=zalloc(sizeof(*b)))))RET(ENOMEM);
+	b->vdev=vdev;
+	b->pages=list_queue_initiator;
+	b->stop_wait=(wait_queue)wait_queue_initiator("virtio-balloon-stop");
+	vdev->driver_data=b;
+	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
+	if((r=vballoon_read_config(b,4,&actual))!=0)goto fail;
+	if(actual%VIRTIO_BALLOON_PFNS_PER_PAGE){
+		r=EINVAL;
+		goto fail;
+	}
+	b->actual=actual;
+	inflate_size=vdev->ops->get_queue_size(vdev,VIRTIO_BALLOON_VQ_INFLATE);
+	deflate_size=vdev->ops->get_queue_size(vdev,VIRTIO_BALLOON_VQ_DEFLATE);
+	if(!inflate_size||!deflate_size){
+		r=ENOSPC;
+		goto fail;
+	}
+	if(!(b->inflate=virtio_queue_create(vdev,VIRTIO_BALLOON_VQ_INFLATE,inflate_size))){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	if(!(b->deflate=virtio_queue_create(vdev,VIRTIO_BALLOON_VQ_DEFLATE,deflate_size))){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	completion_init(&b->completion,"virtio-balloon");
+	virtio_queue_set_callback(b->inflate,vballoon_queue_irq);
+	virtio_queue_set_callback(b->deflate,vballoon_queue_irq);
+	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)
+		goto fail;
+	if(!(b->worker=task_create_kernel_ex(
+		"virtio-balloon",vballoon_worker,b,TASK_PRIORITY_DEFAULT,false
+	))){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	if((r=task_start(b->worker))!=0){
+		task_free(b->worker);
+		b->worker=NULL;
+		goto fail;
+	}
+	log_info("VirtIO balloon: %"FMT_U32" pages currently assigned",b->actual);
+	return 0;
+fail:
+	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
+	if(b->worker){
+		(void)task_join(b->worker,NULL);
+		b->worker=NULL;
+	}
+	while(!list_queue_empty(&b->pages)){
+		list*node=list_queue_pop(&b->pages);
+		if(node)free_page(container_of(node,page,node));
+	}
+	if(b->deflate)virtio_queue_delete(b->deflate);
+	if(b->inflate)virtio_queue_delete(b->inflate);
+	virtio_reset_device(vdev);
+	vdev->driver_data=NULL;
+	free(b);
+	return r;
+}
+
+static void vballoon_remove(virtio_device*vdev){
+	virtio_balloon*b=vdev?vdev->driver_data:NULL;
+	if(!b)return;
+	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
+	if(b->worker){
+		(void)task_join(b->worker,NULL);
+		b->worker=NULL;
+	}
+	(void)vballoon_deflate(b,0);
+	while(!list_queue_empty(&b->pages)){
+		list*node=list_queue_pop(&b->pages);
+		if(node)free_page(container_of(node,page,node));
+	}
+	virtio_reset_device(vdev);
+	if(b->deflate)virtio_queue_delete(b->deflate);
+	if(b->inflate)virtio_queue_delete(b->inflate);
+	vdev->driver_data=NULL;
+	free(b);
+}
+
+static const virtio_device_id vballoon_ids[]={
+	{VIRTIO_ID_BALLOON,VIRTIO_VENDOR_ANY},
+	{VIRTIO_ID_NONE,0},
+};
+
+static virtio_driver vballoon_driver={
+	.name="virtio-balloon",
+	.ids=vballoon_ids,
+	.features=BIT(VIRTIO_BALLOON_F_MUST_TELL_HOST)|BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM),
+	.probe=vballoon_probe,
+	.remove=vballoon_remove,
+};
+
+static void vballoon_register(void){
+	int r=virtio_register_driver(&vballoon_driver);
+	if(r&&r!=EEXIST)log_warn("failed to register virtio-balloon: %s",strerror(r));
+}
+
+KERNEL_CONSTRUCTOR(vballoon_register);
