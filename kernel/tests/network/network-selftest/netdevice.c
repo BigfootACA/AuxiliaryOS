@@ -181,8 +181,12 @@ int network_selftest_netdevice(void){
 			static const uint8_t peer_mac[ETH_ALEN]={
 				0x02,0,0,0,0,0x42,
 			};
+			static const uint8_t multicast_mac[ETH_ALEN]={
+				0x01,0,0,0,0,1,
+			};
 			static const uint8_t payload[]={0x70,0x61,0x63,0x6b,0x65,0x74};
 			uint8_t frame[ETH_HLEN+sizeof(payload)];
+			uint8_t multicast_frame[ETH_HLEN+sizeof(payload)];
 			struct sockaddr_ll bind_address={
 				.sll_family=AF_PACKET,
 				.sll_protocol=htons(test_protocol),
@@ -228,6 +232,34 @@ int network_selftest_netdevice(void){
 				check(
 					ethernet_receive(dev,frame,sizeof(frame))==0,
 					"deliver a frame to packet sockets"
+				);
+				memcpy(multicast_frame,multicast_mac,ETH_ALEN);
+				memcpy(multicast_frame+ETH_ALEN,peer_mac,ETH_ALEN);
+				*(uint16_t*)(multicast_frame+12)=htons(test_protocol);
+				memcpy(multicast_frame+ETH_HLEN,payload,sizeof(payload));
+				check(
+					ethernet_receive(dev,multicast_frame,sizeof(multicast_frame))==EHOSTUNREACH,
+					"drop multicast without an active receive filter"
+				);
+				check(
+					netdev_change_rx_mode(dev,NETDEV_F_ALLMULTI,1)==0&&
+					ethernet_receive(dev,multicast_frame,sizeof(multicast_frame))==0&&
+					netdev_change_rx_mode(dev,NETDEV_F_ALLMULTI,-1)==0,
+					"receive multicast after enabling all-multicast"
+				);
+				memzero(output,sizeof(output));
+				read=0;
+				check(
+					file_read(cooked_file,output,sizeof(output),&read)==0&&
+					read==sizeof(payload),
+					"deliver filtered multicast to cooked packet sockets"
+				);
+				memzero(output,sizeof(output));
+				read=0;
+				check(
+					file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(multicast_frame),
+					"deliver filtered multicast to raw packet sockets"
 				);
 				memzero(output,sizeof(output));read=0;
 				check(

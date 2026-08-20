@@ -102,7 +102,9 @@ int ethernet_receive(net_device*dev,const void*frame,size_t length){
 	accepted=has_bit(info.flags,NETDEV_F_PROMISC)||
 		!memcmp(header->destination,info.dev_addr,ETH_ALEN)||
 		ethernet_address_broadcast(header->destination)||
-		((header->destination[0]&1)&&has_bit(info.flags,NETDEV_F_MULTICAST));
+		((header->destination[0]&1)&&(
+			has_bit(info.flags,NETDEV_F_ALLMULTI)
+	));
 	if(!accepted)RET(EHOSTUNREACH);
 	protocol=ntohs(header->protocol);
 	while(ethernet_vlan_protocol(protocol)){

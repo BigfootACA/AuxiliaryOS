@@ -30,6 +30,7 @@ static size_t packet_endpoint_count;
 
 uint32_t packet_membership_flag(unsigned short type){
 	if(type==PACKET_MR_PROMISC)return NETDEV_F_PROMISC;
+	if(type==PACKET_MR_MULTICAST)return NETDEV_F_ALLMULTI;
 	if(type==PACKET_MR_ALLMULTI)return NETDEV_F_ALLMULTI;
 	return 0;
 }
