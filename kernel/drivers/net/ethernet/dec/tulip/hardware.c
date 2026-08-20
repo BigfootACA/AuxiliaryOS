@@ -156,6 +156,7 @@ int tulip_quiesce_dma(tulip_private*p){
 }
 
 void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status){
+	bool freed=false;
 	while(p->tx_used){
 		tulip_desc*d=&p->tx_ring[p->tx_clean];
 		dma_sync_single_for_cpu(
@@ -171,7 +172,9 @@ void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status){
 		);
 		p->tx_clean=(p->tx_clean+1U)%TULIP_TX_RING_SIZE;
 		p->tx_used--;
+		freed=true;
 	}
+	if(freed)(void)netdev_tx_wake(p->netdev);
 }
 
 bool tulip_rx_process(tulip_private*p){
@@ -231,7 +234,10 @@ int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
 	unsigned index;
 	tulip_desc*d;
 	if(unlikely(!p||!packet||length<TULIP_ETH_HLEN||length>p->netdev->mtu+TULIP_ETH_HLEN))RET(EINVAL);
-	if(p->tx_used>=TULIP_TX_RING_SIZE-1U)RET(ENOSPC);
+	if(p->tx_used>=TULIP_TX_RING_SIZE-1U){
+		(void)netdev_tx_stop(p->netdev);
+		RET(ENOSPC);
+	}
 	index=p->tx_next;
 	d=&p->tx_ring[index];
 	memzero(p->tx_buffers+index*TULIP_BUFFER_SIZE,TULIP_BUFFER_SIZE);
@@ -249,6 +255,7 @@ int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
 	d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
 	p->tx_next=(index+1U)%TULIP_TX_RING_SIZE;
 	p->tx_used++;
+	if(p->tx_used>=TULIP_TX_RING_SIZE-1U)(void)netdev_tx_stop(p->netdev);
 	tulip_write32(p,TULIP_CSR1,0);
 	return 0;
 }

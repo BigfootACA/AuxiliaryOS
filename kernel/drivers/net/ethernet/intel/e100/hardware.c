@@ -210,6 +210,7 @@ int e100_quiesce_dma(e100_private*p){
 }
 
 void e100_tx_reclaim_locked(e100_private*p){
+	bool freed=false;
 	while(p->tx_used){
 		e100_cb*cb=&p->tx_ring[p->tx_clean];
 		uint16_t status;
@@ -228,7 +229,9 @@ void e100_tx_reclaim_locked(e100_private*p){
 		);
 		p->tx_clean=(p->tx_clean+1U)%E100_TX_RING_SIZE;
 		p->tx_used--;
+		freed=true;
 	}
+	if(freed)(void)netdev_tx_wake(p->netdev);
 }
 
 static void e100_rx_error(e100_private*p){
@@ -289,6 +292,7 @@ int e100_xmit(e100_private*p,const void*packet,size_t length){
 	}
 	e100_tx_reclaim_locked(p);
 	if(p->tx_used>=E100_TX_RING_SIZE-1U){
+		(void)netdev_tx_stop(p->netdev);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENOSPC);
 	}
@@ -330,6 +334,7 @@ int e100_xmit(e100_private*p,const void*packet,size_t length){
 	if(!r){
 		p->tx_next=(p->tx_next+1U)%E100_TX_RING_SIZE;
 		p->tx_used++;
+		if(p->tx_used>=E100_TX_RING_SIZE-1U)(void)netdev_tx_stop(p->netdev);
 	}else{
 		cb->command=0;
 		cb->status=0;
