@@ -9,5 +9,6 @@ target-kernel-network += $(O)/kernel/network/arp.c.o
 target-kernel-network += $(O)/kernel/network/dhcp.c.o
 target-kernel-network += $(O)/kernel/network/unix.c.o
 target-kernel-network += $(O)/kernel/network/selftest.c.o
+include $(TOPDIR)/kernel/network/can/Makefile
 $(O)/kernel/network/builtin.a: $(target-kernel-network)
 target-kernel += $(O)/kernel/network/builtin.a

@@ -1,0 +1,76 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _UAPI_LINUX_CAN_H
+#define _UAPI_LINUX_CAN_H
+
+#include<linux/types.h>
+#include<sys/socket.h>
+#include<stddef.h>
+
+#define CAN_EFF_FLAG 0x80000000U
+#define CAN_RTR_FLAG 0x40000000U
+#define CAN_ERR_FLAG 0x20000000U
+#define CAN_SFF_MASK 0x000007ffU
+#define CAN_EFF_MASK 0x1fffffffU
+#define CAN_ERR_MASK 0x1fffffffU
+
+typedef __u32 canid_t;
+typedef __u32 can_err_mask_t;
+
+#define CAN_SFF_ID_BITS 11
+#define CAN_EFF_ID_BITS 29
+#define CAN_MAX_DLC 8
+#define CAN_MAX_DLEN 8
+#define CANFD_MAX_DLC 15
+#define CANFD_MAX_DLEN 64
+
+struct can_frame{
+	canid_t can_id;
+	union{
+		__u8 len;
+		__u8 can_dlc;
+	}__attribute__((packed));
+	__u8 __pad;
+	__u8 __res0;
+	__u8 len8_dlc;
+	__u8 data[CAN_MAX_DLEN]__attribute__((aligned(8)));
+};
+
+#define CANFD_BRS 0x01
+#define CANFD_ESI 0x02
+#define CANFD_FDF 0x04
+
+struct canfd_frame{
+	canid_t can_id;
+	__u8 len;
+	__u8 flags;
+	__u8 __res0;
+	__u8 __res1;
+	__u8 data[CANFD_MAX_DLEN]__attribute__((aligned(8)));
+};
+
+#define CAN_MTU ((size_t)sizeof(struct can_frame))
+#define CANFD_MTU ((size_t)sizeof(struct canfd_frame))
+
+#define CAN_RAW 1
+#define CAN_BCM 2
+#define CAN_TP16 3
+#define CAN_TP20 4
+#define CAN_MCNET 5
+#define CAN_ISOTP 6
+#define CAN_J1939 7
+#define CAN_NPROTO 8
+#define SOL_CAN_BASE 100
+
+struct sockaddr_can{
+	sa_family_t can_family;
+	int can_ifindex;
+};
+
+struct can_filter{
+	canid_t can_id;
+	canid_t can_mask;
+};
+
+#define CAN_INV_FILTER 0x20000000U
+
+#endif
