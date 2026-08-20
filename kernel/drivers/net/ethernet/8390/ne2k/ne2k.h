@@ -110,7 +110,7 @@ static inline void ne2k_select_page(ne2k_private*p,uint8_t page){
 static inline uint8_t ne2k_rx_config(uint32_t mode){
 	if(mode&NETDEV_F_PROMISC)return NE2K_RCR_PROMISC;
 	return NE2K_RCR_BROADCAST|NE2K_RCR_PHYSICAL|
-		(mode&NETDEV_F_MULTICAST?NE2K_RCR_MULTICAST:0);
+		(mode&NETDEV_F_ALLMULTI?NE2K_RCR_MULTICAST:0);
 }
 
 extern int ne2k_read_prom(ne2k_private*p,uint8_t*address);

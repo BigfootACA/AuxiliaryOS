@@ -142,7 +142,7 @@ static int tulip_set_rx_mode(net_device*dev,uint32_t mode){
 		control=tulip_read32(p,TULIP_CSR6);
 		control&=~(TULIP_MODE_ACCEPT_PHYS|TULIP_MODE_ACCEPT_MCAST);
 		if(mode&NETDEV_F_PROMISC)control|=TULIP_MODE_PROMISC;
-		if(mode&NETDEV_F_MULTICAST)control|=TULIP_MODE_ACCEPT_MCAST;
+		if(mode&NETDEV_F_ALLMULTI)control|=TULIP_MODE_ACCEPT_MCAST;
 		tulip_write32(p,TULIP_CSR6,control);
 	}
 	spinlock_unlock_irqrestore(&p->lock,flags);
@@ -203,7 +203,7 @@ static int tulip_probe(pci_dev*pdev,const struct pci_device_id*id){
 	p->vectors_allocated=true;
 	r=pci_irq_vector(pdev,0);
 	if(r<0){
-		r=ENXIO;
+		r=-r;
 		goto vectors;
 	}
 	p->irq=(unsigned)r;

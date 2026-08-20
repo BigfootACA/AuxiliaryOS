@@ -177,7 +177,7 @@ static int pcnet_set_rx_mode(net_device*dev,uint32_t mode){
 	if(p->init){
 		p->init->mode=pcnet_cpu_to_le16(mode&NETDEV_F_PROMISC?0x8000U:0U);
 		p->init->filter[0]=pcnet_cpu_to_le32(
-			mode&(NETDEV_F_ALLMULTI|NETDEV_F_MULTICAST)?UINT32_MAX:0
+			mode&NETDEV_F_ALLMULTI?UINT32_MAX:0
 		);
 		p->init->filter[1]=p->init->filter[0];
 	}
