@@ -1,0 +1,486 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Minimal modern VirtIO network device.  The driver deliberately leaves
+ * checksum, GSO and mergeable-buffer features disabled: the network core
+ * currently consumes complete Ethernet frames and has no offload ABI.
+ */
+
+#define TAG "virtio-net"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<net/if_arp.h>
+#include<linux/if_ether.h>
+#include<kernel/soc/dma.h>
+#include<kernel/net/ethernet.h>
+#include<kernel/core/log.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/virtio/virtio.h>
+#include "virtio-net-private.h"
+
+virtio_net*vnet_from_dev(net_device*dev){
+	virtio_net**private=netdev_priv(dev);
+	return private?*private:NULL;
+}
+
+static int vnet_link_up(virtio_net*net,bool*up){
+	uint16_t status;
+	if(unlikely(!net||!up))RET(EINVAL);
+	*up=true;
+	if(!(net->vdev->features&BIT(VIRTIO_NET_F_STATUS)))return 0;
+	CHKRET(vnet_read_config(
+		net->vdev,VNET_CONFIG_STATUS,&status,sizeof(status)
+	));
+	*up=(vnet_le16(status)&VIRTIO_NET_S_LINK_UP)!=0;
+	return 0;
+}
+
+static void vnet_config_changed(virtio_device*vdev){
+	virtio_net*net=vdev?vdev->driver_data:NULL;
+	net_device*dev;
+	uintn_t flags;
+	bool admin_up,carrier,active;
+	if(!net)return;
+	flags=spinlock_lock_irqsave(&net->lock);
+	dev=net->netdev;
+	admin_up=net->admin_up&&!net->stopping;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(!dev||!admin_up)return;
+	carrier=vnet_link_up(net,&active)==0&&active;
+	flags=spinlock_lock_irqsave(&net->lock);
+	active=net->netdev==dev&&net->admin_up&&!net->stopping;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(!active)return;
+	(void)netdev_set_carrier(dev,carrier);
+}
+
+static int vnet_open(net_device*dev){
+	virtio_net*net=vnet_from_dev(dev);
+	uintn_t flags;
+	bool carrier;
+	int r;
+	if(unlikely(!net))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&net->lock);
+	if(net->stopping){
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		RET(ENODEV);
+	}
+	net->admin_up=true;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if((r=vnet_link_up(net,&carrier))!=0||
+		(r=netdev_set_carrier(dev,carrier))!=0){
+		flags=spinlock_lock_irqsave(&net->lock);
+		net->admin_up=false;
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		return r;
+	}
+	return 0;
+}
+
+static int vnet_stop(net_device*dev){
+	virtio_net*net=vnet_from_dev(dev);
+	uintn_t flags;
+	if(unlikely(!net))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&net->lock);
+	net->admin_up=false;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	return netdev_set_carrier(dev,false);
+}
+
+static int vnet_set_mtu(net_device*dev,uint32_t mtu){
+	virtio_net*net=vnet_from_dev(dev);
+	if(
+		unlikely(
+			!net||mtu<ETH_MIN_MTU||mtu>ETH_MAX_MTU||
+			mtu>net->buffer_size-VNET_HDR_LEN-ETH_HLEN
+		)
+	)RET(EINVAL);
+	uintn_t flags=spinlock_lock_irqsave(&net->lock);
+	net->mtu=(uint16_t)mtu;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	return 0;
+}
+
+static bool vnet_tx_reclaim(virtio_net*net){
+	void*cookie;
+	uint32_t used;
+	uintn_t flags;
+	bool handled=false;
+	while((cookie=virtio_queue_get_buf(net->txq,&used))!=NULL){
+		vnet_buffer*buffer=cookie;
+		(void)used;
+		flags=spinlock_lock_irqsave(&net->lock);
+		buffer->busy=false;
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		handled=true;
+	}
+	if(handled&&net->netdev)(void)netdev_tx_wake(net->netdev);
+	return handled;
+}
+
+static bool vnet_rx_complete(virtio_net*net){
+	void*cookie;
+	uint32_t used;
+	uintn_t flags;
+	bool handled=false;
+	while((cookie=virtio_queue_get_buf(net->rxq,&used))!=NULL){
+		vnet_buffer*buffer=cookie;
+		flags=spinlock_lock_irqsave(&net->lock);
+		buffer->used_length=used;
+		buffer->completed=true;
+		wait_queue_wake_all(&net->rx_wait);
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		handled=true;
+	}
+	return handled;
+}
+
+static vnet_buffer*vnet_rx_next_locked(virtio_net*net){
+	for(uint16_t i=0;i<net->rx_count;i++)if(net->rx[i].completed){
+		net->rx[i].completed=false;
+		return &net->rx[i];
+	}
+	return NULL;
+}
+
+static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
+	uintn_t flags;
+	int r;
+	bool warned=false;
+	for(;;){
+		flags=spinlock_lock_irqsave(&net->lock);
+		if(net->stopping){
+			spinlock_unlock_irqrestore(&net->lock,flags);
+			return ECANCELED;
+		}
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		r=virtio_queue_add(
+			net->rxq,
+			&(virtio_sg){
+				.addr=buffer->data,
+				.length=buffer->size,
+				.device_writes=true,
+			},
+			1,buffer
+		);
+		if(!r){
+			virtio_queue_kick(net->rxq);
+			return 0;
+		}
+		if(r!=ENOSPC)return r;
+		if(!warned){
+			log_warn(
+				"%s: RX refill delayed: %s",
+				net->netdev?net->netdev->name:"virtio-net",strerror(r)
+			);
+			warned=true;
+		}
+		(void)wait_queue_wait_timeout(&net->rx_wait,1);
+	}
+}
+
+static int vnet_rx_worker(void*arg){
+	virtio_net*net=arg;
+	vnet_buffer*buffer;
+	uint32_t used;
+	uint16_t mtu;
+	uintn_t flags;
+	bool deliver;
+	int r;
+	for(;;){
+		flags=spinlock_lock_irqsave(&net->lock);
+		while(!(buffer=vnet_rx_next_locked(net))&&!net->stopping)
+			if((r=wait_queue_wait_guarded_irqsave(
+				&net->rx_wait,&net->lock,&flags
+				))!=0){
+					spinlock_unlock_irqrestore(&net->lock,flags);
+					return r;
+				}
+		if(net->stopping){
+			spinlock_unlock_irqrestore(&net->lock,flags);
+			break;
+		}
+		used=buffer->used_length;
+		deliver=net->admin_up;
+		mtu=net->mtu;
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		if(deliver&&used>=VNET_HDR_LEN&&used<=buffer->size){
+			size_t length=(size_t)used-VNET_HDR_LEN;
+			if(length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
+				(void)ethernet_receive(net->netdev,buffer->data+VNET_HDR_LEN,length);
+		}
+		memzero(buffer->data,VNET_HDR_LEN);
+		flags=spinlock_lock_irqsave(&net->lock);
+		if(net->stopping){
+			spinlock_unlock_irqrestore(&net->lock,flags);
+			break;
+		}
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		r=vnet_rx_replenish(net,buffer);
+		if(r){
+			if(r!=ECANCELED){
+				flags=spinlock_lock_irqsave(&net->lock);
+				net->stopping=true;
+				net->admin_up=false;
+				wait_queue_wake_all(&net->rx_wait);
+				spinlock_unlock_irqrestore(&net->lock,flags);
+				(void)netdev_set_carrier(net->netdev,false);
+			}
+			break;
+		}
+	}
+	return 0;
+}
+
+static bool vnet_irq(virtio_queue*vq){
+	virtio_net*net=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	if(unlikely(!net))return false;
+	if(vq==net->rxq)return vnet_rx_complete(net);
+	if(vq==net->txq)return vnet_tx_reclaim(net);
+	return false;
+}
+
+static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
+	virtio_net*net=vnet_from_dev(dev);
+	vnet_buffer*selected=NULL;
+	virtio_net_hdr*header;
+	virtio_sg sg;
+	uintn_t flags;
+	int r;
+	if(
+		unlikely(
+			!net||!packet||length<ETH_HLEN||
+			length>(size_t)net->mtu+ETH_HLEN
+		)
+	)RET(EINVAL);
+	(void)vnet_tx_reclaim(net);
+	flags=spinlock_lock_irqsave(&net->lock);
+	if(net->stopping||!net->admin_up){
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		RET(ENETDOWN);
+	}
+	for(uint16_t i=0;i<net->tx_count;i++)if(!net->tx[i].busy){
+		selected=&net->tx[i];
+		break;
+	}
+	if(!selected){
+		(void)netdev_tx_stop(dev);
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		RET(EAGAIN);
+	}
+	selected->busy=true;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	header=(virtio_net_hdr*)selected->data;
+	memzero(header,sizeof(*header));
+	memcpy(selected->data+VNET_HDR_LEN,packet,length);
+	sg=(virtio_sg){
+		.addr=selected->data,
+		.length=VNET_HDR_LEN+length,
+		.device_writes=false,
+	};
+	r=virtio_queue_add(net->txq,&sg,1,selected);
+	if(!r)virtio_queue_kick(net->txq);
+	if(r){
+		flags=spinlock_lock_irqsave(&net->lock);
+		selected->busy=false;
+		if(r==ENOSPC)(void)netdev_tx_stop(dev);
+		spinlock_unlock_irqrestore(&net->lock,flags);
+	}
+	return r;
+}
+
+static const net_device_ops vnet_ops={
+	.open=vnet_open,
+	.stop=vnet_stop,
+	.start_xmit=vnet_start_xmit,
+	.set_mtu=vnet_set_mtu,
+	.set_mac_address=vnet_set_mac_address,
+	.set_rx_mode=vnet_set_rx_mode,
+};
+
+static int vnet_probe(virtio_device*vdev){
+	virtio_net*net;
+	net_device*dev=NULL;
+	uint8_t mac[ETH_ALEN];
+	uint16_t mtu=VNET_DEFAULT_MTU,rx_size,tx_size,ctrl_size=0;
+	int r;
+	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_NET))RET(EINVAL);
+	if(unlikely(!(net=zalloc(sizeof(*net)))))RET(ENOMEM);
+	spinlock_init(&net->lock);
+	mutex_init(&net->ctrl_lock,"virtio-net-control");
+	net->rx_wait=(wait_queue)wait_queue_initiator("virtio-net-rx");
+	net->vdev=vdev;
+	vdev->driver_data=net;
+	vdev->config_changed=vnet_config_changed;
+	r=virtio_negotiate_features(
+		vdev,
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|
+		BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)
+	);
+	if(unlikely(r!=0))goto fail;
+	memzero(mac,sizeof(mac));
+	if(vdev->features&BIT(VIRTIO_NET_F_MAC)){
+		if((r=vnet_read_config(vdev,0,mac,sizeof(mac)))!=0)goto fail;
+		if(!ethernet_address_valid(mac)){
+			log_warn("virtio-net: device supplied an invalid MAC address");
+			vnet_make_local_mac(mac);
+		}
+	}else vnet_make_local_mac(mac);
+	if(vdev->features&BIT(VIRTIO_NET_F_MTU)){
+		uint16_t configured;
+		if((r=vnet_read_config(vdev,10,&configured,sizeof(configured)))!=0)goto fail;
+		configured=vnet_le16(configured);
+		if(configured>=ETH_MIN_MTU&&configured<=ETH_MAX_MTU)mtu=configured;
+	}
+	rx_size=vnet_queue_size(vdev,0);
+	tx_size=vnet_queue_size(vdev,1);
+	if(vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))ctrl_size=vnet_queue_size(vdev,2);
+	if(
+		rx_size<2||tx_size<2||
+		((vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))&&(ctrl_size<3))
+	){
+		r=ENOSPC;
+		goto fail;
+	}
+	net->rxq=virtio_queue_create(vdev,0,rx_size);
+	if(net->rxq)net->txq=virtio_queue_create(vdev,1,tx_size);
+	if(net->txq&&ctrl_size)net->ctrlq=virtio_queue_create(vdev,2,ctrl_size);
+	if(
+		!net->rxq||!net->txq||
+		((vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))&&!net->ctrlq)
+	){
+		r=errno?:ENOMEM;
+		goto fail_queue;
+	}
+	net->rx_count=rx_size;
+	net->tx_count=tx_size;
+	net->buffer_size=VNET_HDR_LEN+(size_t)mtu+ETH_HLEN;
+	r=vnet_alloc_buffers(net,&net->rx,net->rx_count);
+	if(!r)r=vnet_alloc_buffers(net,&net->tx,net->tx_count);
+	if(r)goto fail_queue;
+	virtio_queue_set_callback(net->rxq,vnet_irq);
+	virtio_queue_set_callback(net->txq,vnet_irq);
+	for(uint16_t i=0;i<net->rx_count;i++){
+		virtio_sg sg={
+			.addr=net->rx[i].data,
+			.length=net->rx[i].size,
+			.device_writes=true,
+		};
+		memzero(net->rx[i].data,VNET_HDR_LEN);
+		if((r=virtio_queue_add(net->rxq,&sg,1,&net->rx[i]))!=0)goto fail_queue;
+	}
+	memcpy(net->mac,mac,sizeof(net->mac));
+	net->mtu=mtu;
+	if(unlikely(!(dev=netdev_alloc(sizeof(virtio_net*),"eth%d",&vnet_ops)))){
+		r=ENOMEM;
+		goto fail_queue;
+	}
+	*(virtio_net**)netdev_priv(dev)=net;
+	dev->parent=vdev->dev;
+	dev->type=ARPHRD_ETHER;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+	if((r=netdev_set_address(dev,mac,ETH_ALEN))!=0)goto fail_dev;
+	dev->mtu=mtu;
+	if((r=netdev_register(dev))!=0)goto fail_dev;
+	net->netdev=dev;
+	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_netdev;
+	if((r=netdev_set_up(dev,true))!=0)goto fail_netdev;
+	net->rx_worker=task_create_kernel_ex("virtio-net-rx",vnet_rx_worker,net,TASK_PRIORITY_DEFAULT,false);
+	if(unlikely(!net->rx_worker)){
+		r=errno?:ENOMEM;
+		goto fail_netdev;
+	}
+	if(unlikely((r=task_start(net->rx_worker))!=0)){
+		task_free(net->rx_worker);
+		net->rx_worker=NULL;
+		goto fail_netdev;
+	}
+	virtio_queue_kick(net->rxq);
+	log_info(
+		"%s: VirtIO network device %02x:%02x:%02x:%02x:%02x:%02x",
+		dev->name,mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]
+	);
+	return 0;
+fail_netdev:
+	if(dev->registered)netdev_unregister(dev);
+fail_dev:
+	netdev_put(dev);
+	net->netdev=NULL;
+fail_queue:
+	virtio_reset_device(vdev);
+	if(net->ctrlq)virtio_queue_delete(net->ctrlq);
+	if(net->txq)virtio_queue_delete(net->txq);
+	if(net->rxq)virtio_queue_delete(net->rxq);
+	vnet_free_buffers(net,net->tx,net->tx_count);
+	vnet_free_buffers(net,net->rx,net->rx_count);
+fail:
+	vdev->config_changed=NULL;
+	vdev->driver_data=NULL;
+	free(net);
+	return r;
+}
+
+static void vnet_remove(virtio_device*vdev){
+	virtio_net*net=vdev?vdev->driver_data:NULL;
+	uintn_t flags;
+	if(!net)return;
+	vdev->config_changed=NULL;
+	flags=spinlock_lock_irqsave(&net->lock);
+	net->stopping=true;
+		net->admin_up=false;
+		wait_queue_wake_all(&net->rx_wait);
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(net->rx_worker){
+		(void)task_join(net->rx_worker,NULL);
+		net->rx_worker=NULL;
+	}
+	if(net->netdev){
+		if(net->netdev->registered)netdev_unregister(net->netdev);
+	}
+	virtio_reset_device(vdev);
+	if(net->netdev){
+		netdev_put(net->netdev);
+		net->netdev=NULL;
+	}
+	if(net->ctrlq)virtio_queue_delete(net->ctrlq);
+	if(net->txq)virtio_queue_delete(net->txq);
+	if(net->rxq)virtio_queue_delete(net->rxq);
+	vnet_free_buffers(net,net->tx,net->tx_count);
+	vnet_free_buffers(net,net->rx,net->rx_count);
+	vdev->driver_data=NULL;
+	free(net);
+}
+
+static const virtio_device_id vnet_ids[]={
+	{VIRTIO_ID_NET,VIRTIO_VENDOR_ANY},
+	{VIRTIO_ID_NONE,0},
+};
+
+static virtio_driver vnet_driver={
+	.name="virtio-net",
+	.ids=vnet_ids,
+	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
+		BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
+	.probe=vnet_probe,
+	.remove=vnet_remove,
+};
+
+static void vnet_register(void){
+	int r=virtio_register_driver(&vnet_driver);
+	if(r&&r!=EEXIST)log_warn("failed to register virtio-net: %s",strerror(r));
+}
+
+KERNEL_CONSTRUCTOR(vnet_register);
