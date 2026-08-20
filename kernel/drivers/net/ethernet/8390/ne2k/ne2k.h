@@ -103,7 +103,8 @@ static inline void ne2k_write8(ne2k_private*p,unsigned offset,uint8_t value){
 }
 
 static inline void ne2k_select_page(ne2k_private*p,uint8_t page){
-	ne2k_write8(p,NE2K_CMD,(uint8_t)(NE2K_CMD_NODMA|NE2K_CMD_STOP|page));
+	uint8_t state=p->running?NE2K_CMD_START:NE2K_CMD_STOP;
+	ne2k_write8(p,NE2K_CMD,(uint8_t)(NE2K_CMD_NODMA|state|page));
 }
 
 static inline uint8_t ne2k_rx_config(uint32_t mode){
