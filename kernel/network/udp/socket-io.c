@@ -141,7 +141,7 @@ int udp_sendmsg(
 	uint16_t checksum;
 	uint8_t hop_limit;
 	uint32_t multicast_ifindex;
-	bool broadcast,multicast,no_check,dont_route,multicast_loop_disable,named;
+	bool broadcast,multicast,no_check,no_check6_tx,dont_route,multicast_loop_disable,named;
 	int r=0;
 	if(sent)*sent=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
@@ -214,6 +214,7 @@ int udp_sendmsg(
 			(multicast?endpoint->multicast_hop_limit:endpoint->hop_limit);
 		broadcast=endpoint->broadcast;
 		no_check=endpoint->no_check;
+		no_check6_tx=endpoint->no_check6_tx;
 		dont_route=endpoint->dont_route||
 			has_bit(message->flags,MSG_DONTROUTE);
 		if(total>endpoint->send_limit)r=EMSGSIZE;
@@ -250,7 +251,10 @@ int udp_sendmsg(
 	header->source=flow.local.port;
 	header->dest=flow.remote.port;
 	header->len=htons((uint16_t)total);
-	if(!(no_check&&flow.remote.address.family==AF_INET)){
+	if(!(
+		(no_check&&flow.remote.address.family==AF_INET)||
+		(no_check6_tx&&flow.remote.address.family==AF_INET6)
+	)){
 		if((r=inet_flow_checksum(
 			&flow,IPPROTO_UDP,datagram,total,&checksum
 		))!=0)goto unlock_state;
@@ -440,7 +444,14 @@ int udp_recvmsg(
 	if((r=udp_recv_control(
 		message,packet,(sa_family_t)sock->domain,
 		recv_pktinfo,recv_hop_limit
-	))!=0)goto finish;
+	))!=0){
+		/* Linux keeps a successfully copied payload when ancillary copyout
+		 * faults. The invalid control buffer contributes no output. */
+		if(r==EFAULT){
+			message->control_length=0;
+			r=0;
+		}else goto finish;
+	}
 	reported=has_bit(message->flags,MSG_TRUNC)?packet->length:copy;
 	finish:
 	if(!peek){

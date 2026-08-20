@@ -66,7 +66,7 @@ static void udp_endpoint_array_put(udp_endpoint**endpoints,size_t count){
 }
 
 static int udp_fanout_collect(
-	const inet_flow*flow,net_device*dev,bool multicast,
+	const inet_flow*flow,net_device*dev,bool multicast,bool zero_checksum,
 	udp_endpoint**initial,size_t initial_capacity,
 	udp_endpoint***out,size_t*out_count
 ){
@@ -86,6 +86,7 @@ static int udp_fanout_collect(
 			int score;
 			spinlock_lock(&endpoint->lock);
 			score=udp_match_score_locked(endpoint,flow,dev,multicast);
+			if(score>=0&&zero_checksum&&!endpoint->no_check6_rx)score=-1;
 			if(score>=0){
 				if(unlikely(count==SIZE_MAX))overflow=true;
 				else{
@@ -133,7 +134,7 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	size_t udp_length,data_length,count=0,best_count=0,target=0;
 	uint16_t checksum;
 	int best_score=-1,score,r;
-	bool fanout,best_reuse_port=true,selected_heap=false;
+	bool fanout,best_reuse_port=true,selected_heap=false,zero_checksum;
 	if(unlikely(!info||!payload||length<sizeof(header)))RET(EINVAL);
 	memcpy(&header,payload,sizeof(header));
 	udp_length=ntohs(header.len);
@@ -145,7 +146,8 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	flow.remote.address=info->source;
 	flow.remote.port=header.source;
 	flow.remote.ifindex=info->ifindex;
-	if(!header.check&&flow.local.address.family!=AF_INET)RET(EBADMSG);
+	zero_checksum=!header.check&&flow.local.address.family==AF_INET6;
+	if(!header.check&&flow.local.address.family!=AF_INET&&!zero_checksum)RET(EBADMSG);
 	if(header.check){
 		inet_flow_reverse(&checksum_flow,&flow);
 		CHKRET(inet_flow_checksum(&checksum_flow,IPPROTO_UDP,payload,udp_length,&checksum));
@@ -155,7 +157,7 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	fanout=info->broadcast||info->multicast;
 	if(fanout){
 		CHKRET(udp_fanout_collect(
-			&flow,info->dev,info->multicast,
+			&flow,info->dev,info->multicast,zero_checksum,
 			single,ARRAYLEN(single),&selected,&count
 		));
 		selected_heap=selected!=single;
@@ -167,6 +169,7 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 		score=udp_match_score_locked(
 			endpoint,&flow,info->dev,false
 		);
+		if(score>=0&&zero_checksum&&!endpoint->no_check6_rx)score=-1;
 		if(score>=0){
 			if(score>best_score){
 				best=endpoint;
@@ -189,6 +192,7 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 			score=udp_match_score_locked(
 				endpoint,&flow,info->dev,false
 			);
+			if(score>=0&&zero_checksum&&!endpoint->no_check6_rx)score=-1;
 			spinlock_unlock(&endpoint->lock);
 			if(score==best_score&&count++==target){
 				best=endpoint;
