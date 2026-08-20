@@ -172,17 +172,12 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 static int pcnet_set_rx_mode(net_device*dev,uint32_t mode){
 	pcnet_private*p=pcnet_from_netdev(dev);
 	uintn_t flags;
+	int r;
 	if(unlikely(!p))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(p->init){
-		p->init->mode=pcnet_cpu_to_le16(mode&NETDEV_F_PROMISC?0x8000U:0U);
-		p->init->filter[0]=pcnet_cpu_to_le32(
-			mode&NETDEV_F_ALLMULTI?UINT32_MAX:0
-		);
-		p->init->filter[1]=p->init->filter[0];
-	}
+	r=pcnet_program_rx_mode_locked(p,mode);
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	return 0;
+	return r;
 }
 
 static const net_device_ops pcnet_netdev_ops={
@@ -316,18 +311,19 @@ bool pcnet_interrupt(unsigned irq,void*arg){
 	(void)irq;
 	if(unlikely(!p))return false;
 	__atomic_add_fetch(&p->irq_active,1,__ATOMIC_ACQUIRE);
-	if(!__atomic_load_n(&p->running,__ATOMIC_ACQUIRE)||
-		__atomic_load_n(&p->removing,__ATOMIC_ACQUIRE)){
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(!p->running||p->removing){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
 	status=pcnet_read_csr(p,PCNET_CSR0);
 	if(!(status&PCNET_CSR0_IRQ_MASK)||status==UINT16_MAX){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
 	pcnet_write_csr(p,PCNET_CSR0,status&~(PCNET_CSR0_INTEN|0x004fU));
-	flags=spinlock_lock_irqsave(&p->lock);
 	p->pending|=status;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);

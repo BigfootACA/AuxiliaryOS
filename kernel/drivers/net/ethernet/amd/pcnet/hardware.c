@@ -13,6 +13,15 @@
 #include<kernel/soc/dma.h>
 #include"pcnet.h"
 
+#define PCNET_SUSPEND_RETRIES 1000U
+
+static void pcnet_store_rx_mode(pcnet_private*p,uint32_t flags){
+	uint32_t filter=flags&NETDEV_F_ALLMULTI?UINT32_MAX:0;
+	p->init->mode=pcnet_cpu_to_le16(flags&NETDEV_F_PROMISC?PCNET_CSR15_PROMISC:0);
+	p->init->filter[0]=pcnet_cpu_to_le32(filter);
+	p->init->filter[1]=pcnet_cpu_to_le32(filter);
+}
+
 static void pcnet_init_descriptor_state(pcnet_private*p){
 	for(unsigned i=0;i<PCNET_RX_RING_SIZE;i++){
 		pcnet_rx_desc*d=&p->rx_ring[i];
@@ -106,11 +115,9 @@ int pcnet_hw_start(pcnet_private*p){
 	pcnet_write_bcr(p,PCNET_BCR20,PCNET_BCR20_32BIT);
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
 	pcnet_init_descriptor_state(p);
-	p->init->mode=0;
 	p->init->tlen_rlen=pcnet_cpu_to_le16((2U<<12)|(4U<<4));
 	memcpy(p->init->phys_addr,p->netdev->dev_addr,6);
-	p->init->filter[0]=0;
-	p->init->filter[1]=0;
+	pcnet_store_rx_mode(p,p->netdev->flags);
 	p->init->rx_ring=pcnet_cpu_to_le32((uint32_t)p->rx_ring_dma);
 	p->init->tx_ring=pcnet_cpu_to_le32((uint32_t)p->tx_ring_dma);
 	pcnet_write_csr(p,PCNET_CSR3,0);
@@ -135,6 +142,37 @@ int pcnet_quiesce_dma(pcnet_private*p){
 	pci_clear_master(p->pdev);
 	CHKRET(pci_read_config_word(p->pdev,PCI_COMMAND,&command));
 	return command&PCI_COMMAND_MASTER?EBUSY:0;
+}
+
+int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags){
+	uint16_t csr5,csr15,filter;
+	bool resume=false;
+	unsigned retry;
+	if(unlikely(!p))return ENODEV;
+	if(!p->init)return 0;
+	pcnet_store_rx_mode(p,flags);
+	if(!p->running)return 0;
+	csr5=pcnet_read_csr(p,PCNET_CSR5);
+	if(!(csr5&PCNET_CSR5_SUSPEND)){
+		pcnet_write_csr(p,PCNET_CSR5,csr5|PCNET_CSR5_SUSPEND);
+		resume=true;
+	}
+	for(retry=0;retry<PCNET_SUSPEND_RETRIES;retry++){
+		if(pcnet_read_csr(p,PCNET_CSR5)&PCNET_CSR5_SUSPEND)break;
+		usleep(1);
+	}
+	if(retry==PCNET_SUSPEND_RETRIES){
+		if(resume)pcnet_write_csr(p,PCNET_CSR5,csr5&~PCNET_CSR5_SUSPEND);
+		return ETIMEDOUT;
+	}
+	csr15=pcnet_read_csr(p,PCNET_CSR15)&~PCNET_CSR15_PROMISC;
+	if(flags&NETDEV_F_PROMISC)csr15|=PCNET_CSR15_PROMISC;
+	pcnet_write_csr(p,PCNET_CSR15,csr15);
+	filter=flags&NETDEV_F_ALLMULTI?UINT16_MAX:0;
+	for(unsigned index=0;index<4;index++)
+		pcnet_write_csr(p,PCNET_CSR_MC_FILTER+index,filter);
+	if(resume)pcnet_write_csr(p,PCNET_CSR5,csr5&~PCNET_CSR5_SUSPEND);
+	return 0;
 }
 
 void pcnet_tx_reclaim_locked(pcnet_private*p){

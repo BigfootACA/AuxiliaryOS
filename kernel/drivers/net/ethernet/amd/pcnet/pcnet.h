@@ -36,6 +36,8 @@
 #define PCNET_CSR2             2U
 #define PCNET_CSR3             3U
 #define PCNET_CSR4             4U
+#define PCNET_CSR5             5U
+#define PCNET_CSR_MC_FILTER    8U
 #define PCNET_CSR15            15U
 
 #define PCNET_CSR0_INIT        0x0001U
@@ -53,6 +55,10 @@
 #define PCNET_CSR0_ERR         0x8000U
 #define PCNET_CSR0_IRQ_MASK    0x8f00U
 #define PCNET_CSR0_NORMAL      (PCNET_CSR0_START|PCNET_CSR0_INTEN)
+
+#define PCNET_CSR5_SUSPEND     0x0001U
+
+#define PCNET_CSR15_PROMISC    0x8000U
 
 #define PCNET_BCR20            20U
 #define PCNET_BCR20_32BIT      0x0002U
@@ -197,6 +203,7 @@ extern int pcnet_alloc_buffers(pcnet_private*p);
 extern void pcnet_free_buffers(pcnet_private*p);
 extern int pcnet_hw_start(pcnet_private*p);
 extern int pcnet_quiesce_dma(pcnet_private*p);
+extern int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags);
 extern void pcnet_tx_reclaim_locked(pcnet_private*p);
 extern bool pcnet_rx_process(pcnet_private*p);
 extern int pcnet_worker(void*arg);
