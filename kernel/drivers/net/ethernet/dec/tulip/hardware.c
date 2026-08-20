@@ -149,10 +149,11 @@ int tulip_hw_start(tulip_private*p){
 	uint32_t mode;
 	if(unlikely(!p||!p->rx_ring||!p->tx_ring))RET(EINVAL);
 	tulip_write32(p,TULIP_CSR0,1);
-	for(unsigned i=0;i<1000;i++){
-		if(tulip_read32(p,TULIP_CSR5)&TULIP_STATUS_NORMAL)break;
-		usleep(10);
-	}
+	(void)tulip_read32(p,TULIP_CSR0);
+	usleep(100);
+	tulip_write32(p,TULIP_CSR0,0);
+	(void)tulip_read32(p,TULIP_CSR0);
+	usleep(100);
 	tulip_write32(p,TULIP_CSR3,(uint32_t)p->rx_ring_dma);
 	tulip_write32(p,TULIP_CSR4,(uint32_t)p->tx_ring_dma);
 	tulip_write32(p,TULIP_CSR5,0xffffffff);
