@@ -208,9 +208,9 @@ static int dualstack_udp_selftest(void){
 			check(
 				socket_connect(socket_from_file(sender6),&address,0)==0&&
 				socket_getname(socket_from_file(sender6),&local,false)==0&&
-				dualstack_address_port(&local)==connected_port&&
+				dualstack_address_port(&local)==0&&
 				socket_getname(socket_from_file(sender6),&peer,true)==ENOTCONN,
-				"disconnect UDP without releasing the local port"
+				"disconnect UDP and release its automatic local port"
 			);
 		}
 	}

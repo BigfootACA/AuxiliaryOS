@@ -21,12 +21,19 @@
 int udp_release(socket*sock){
 	udp_endpoint*endpoint=sock?sock->private:NULL;
 	list_queue packets=list_queue_initiator;
+	udp_membership*memberships=NULL,*membership;
+	udp_endpoint**registry_at;
 	list*node;
 	if(!endpoint)return 0;
 	sock->private=NULL;
 	spinlock_lock(&udp_table_lock);
 	spinlock_lock(&endpoint->lock);
 	udp_table_remove_locked(endpoint);
+	for(registry_at=&udp_registry;*registry_at&&*registry_at!=endpoint;registry_at=&(*registry_at)->registry_next);
+	if(*registry_at)*registry_at=endpoint->registry_next;
+	endpoint->registry_next=NULL;
+	memberships=endpoint->memberships;
+	endpoint->memberships=NULL;
 	endpoint->closed=true;
 	endpoint->read_shutdown=true;
 	endpoint->write_shutdown=true;
@@ -45,6 +52,12 @@ int udp_release(socket*sock){
 	while((node=list_queue_pop(&packets))){
 		container_val(packet,node,udp_packet,node);
 		udp_packet_free(packet);
+	}
+	while((membership=memberships)){
+		memberships=membership->next;
+		(void)netdev_change_rx_mode(membership->dev,NETDEV_F_ALLMULTI,-1);
+		netdev_put(membership->dev);
+		free(membership);
 	}
 	udp_endpoint_put(endpoint);
 	return 0;
@@ -131,22 +144,26 @@ int udp_connect(socket*sock,const socket_address*address,int flags){
 	CHKRET(inet_address_parse((sa_family_t)sock->domain,address,true,&remote));
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	if(remote.address.family==AF_UNSPEC){
-		uint32_t owner_ifindex,effective_ifindex;
 		spinlock_lock(&udp_table_lock);
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->closed)r=EBADF;
 		else{
-			owner_ifindex=udp_endpoint_owner_ifindex(endpoint);
-			r=udp_ifindex_merge(
-				owner_ifindex,endpoint->bind_ifindex,&effective_ifindex
-			);
-			if(r)goto disconnect_unlock;
 			endpoint->connected=false;
 			memzero(&endpoint->flow.remote,sizeof(endpoint->flow.remote));
+			/* Linux drops the transient route selection and device binding
+			 * when AF_UNSPEC breaks a datagram association. Keep only an
+			 * explicitly bound local address. */
+			endpoint->source_address=endpoint->bind_address;
 			endpoint->flow.local.address=endpoint->source_address;
-			endpoint->flow.local.ifindex=effective_ifindex;
+			endpoint->flow.local.ifindex=0;
+			endpoint->bind_ifindex=0;
+			__atomic_store_n(&sock->bound_ifindex,0,__ATOMIC_RELEASE);
+			if(endpoint->bound&&!endpoint->explicit_port){
+				udp_table_remove_locked(endpoint);
+				endpoint->flow.local.port=0;
+			}
+			endpoint->connected_autobind=false;
 		}
-		disconnect_unlock:
 		spinlock_unlock(&endpoint->lock);
 		spinlock_unlock(&udp_table_lock);
 		if(r)goto done;
@@ -160,7 +177,18 @@ int udp_connect(socket*sock,const socket_address*address,int flags){
 		goto done;
 	}
 	ifindex=__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE);
-	if((r=udp_autobind(endpoint,ifindex))!=0)goto done;
+	{
+		bool was_bound;
+		spinlock_lock(&endpoint->lock);
+		was_bound=endpoint->bound;
+		spinlock_unlock(&endpoint->lock);
+		if((r=udp_autobind(endpoint,ifindex))!=0)goto done;
+		if(!was_bound){
+			spinlock_lock(&endpoint->lock);
+			endpoint->connected_autobind=true;
+			spinlock_unlock(&endpoint->lock);
+		}
+	}
 	spinlock_lock(&endpoint->lock);
 	flow=endpoint->flow;
 	flow.local.address=endpoint->source_address;
