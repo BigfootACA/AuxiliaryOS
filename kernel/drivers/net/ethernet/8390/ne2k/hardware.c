@@ -181,7 +181,9 @@ bool ne2k_rx_process(ne2k_private*p){
 			break;
 		}
 		if(ne2k_remote_dma_locked(p,(uint16_t)page<<8,header,sizeof(header),false)!=0){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			break;
 		}
@@ -189,7 +191,9 @@ bool ne2k_rx_process(ne2k_private*p){
 		count=(uint16_t)header[2]|(uint16_t)header[3]<<8;
 		length=count>=4U?count-4U:0;
 		if(next<NE2K_RX_PAGE_FIRST||next>=NE2K_RX_STOP_PAGE||length<14U||length>NE2K_MAX_FRAME){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
 			ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			break;
@@ -205,7 +209,9 @@ bool ne2k_rx_process(ne2k_private*p){
 					p,(uint16_t)NE2K_RX_PAGE_FIRST<<8,p->rx_scratch+first,length-first,false
 				)!=0)
 			){
+				uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 				p->netdev->stats.rx_errors++;
+				spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				break;
 			}
@@ -213,12 +219,6 @@ bool ne2k_rx_process(ne2k_private*p){
 		ne2k_write8(p,NE2K_BOUNDARY,next==NE2K_RX_PAGE_FIRST?NE2K_RX_STOP_PAGE-1U:next-1U);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		(void)ethernet_receive(p->netdev,p->rx_scratch,length);
-		flags=spinlock_lock_irqsave(&p->lock);
-		if(p->running){
-			p->netdev->stats.rx_packets++;
-			p->netdev->stats.rx_bytes+=length;
-		}
-		spinlock_unlock_irqrestore(&p->lock,flags);
 	}
 	{
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
@@ -231,7 +231,11 @@ bool ne2k_rx_process(ne2k_private*p){
 void ne2k_tx_reclaim_locked(ne2k_private*p,uint16_t status){
 	if(!p->tx_busy)return;
 	p->tx_busy=false;
-	if(status&(NE2K_ISR_TX_ERR|NE2K_ISR_OVER))p->netdev->stats.tx_errors++;
+	if(status&(NE2K_ISR_TX_ERR|NE2K_ISR_OVER)){
+		uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
+		p->netdev->stats.tx_errors++;
+		spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+	}
 	(void)netdev_tx_wake(p->netdev);
 }
 

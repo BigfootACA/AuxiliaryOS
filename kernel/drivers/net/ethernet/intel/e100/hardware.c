@@ -220,7 +220,11 @@ void e100_tx_reclaim_locked(e100_private*p){
 		);
 		status=e100_le16_to_cpu(cb->status);
 		if(!(status&E100_CB_COMPLETE))break;
-		if(!(status&E100_CB_OK))p->netdev->stats.tx_errors++;
+		if(!(status&E100_CB_OK)){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
+			p->netdev->stats.tx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+		}
 		cb->status=0;
 		cb->command=0;
 		dma_sync_single_for_device(

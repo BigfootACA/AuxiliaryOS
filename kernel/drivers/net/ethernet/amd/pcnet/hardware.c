@@ -143,7 +143,11 @@ void pcnet_tx_reclaim_locked(pcnet_private*p){
 		pcnet_tx_desc*d=&p->tx_ring[p->tx_clean];
 		uint16_t status=pcnet_le16_to_cpu(d->status);
 		if(status&PCNET_DESC_OWN)break;
-		if(status&PCNET_DESC_ERR)p->netdev->stats.tx_errors++;
+		if(status&PCNET_DESC_ERR){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
+			p->netdev->stats.tx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+		}
 		p->tx_clean=(p->tx_clean+1)%PCNET_TX_RING_SIZE;
 		p->tx_used--;
 		freed=true;
@@ -177,7 +181,9 @@ bool pcnet_rx_process(pcnet_private*p){
 			(status&PCNET_DESC_ERR)||!(status&PCNET_DESC_STP)||!(status&PCNET_DESC_ENP)||
 			length<14U||length>p->netdev->mtu+14U
 		){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
 			d->status=pcnet_cpu_to_le16(PCNET_DESC_OWN);
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 			spinlock_unlock_irqrestore(&p->lock,flags);
@@ -188,8 +194,6 @@ bool pcnet_rx_process(pcnet_private*p){
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
 			d->status=pcnet_cpu_to_le16(PCNET_DESC_OWN);
-			p->netdev->stats.rx_packets++;
-			p->netdev->stats.rx_bytes+=length;
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 		}
 		spinlock_unlock_irqrestore(&p->lock,flags);
