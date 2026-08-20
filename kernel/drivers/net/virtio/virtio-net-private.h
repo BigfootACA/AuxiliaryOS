@@ -41,6 +41,7 @@
 #define VNET_QUEUE_MAX 256U
 #define VNET_DEFAULT_MTU ETH_DATA_LEN
 #define VNET_CTRL_TIMEOUT_MS 1000U
+#define VNET_RX_KICK_BATCH 8U
 
 typedef struct virtio_net_hdr{
 	uint8_t flags;
@@ -80,6 +81,7 @@ typedef struct virtio_net{
 	uint16_t tx_count;
 	uint16_t rx_scan;
 	uint16_t tx_scan;
+	uint16_t rx_pending_kicks;
 	uint16_t mtu;
 	size_t header_length;
 	size_t buffer_size;

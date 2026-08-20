@@ -169,6 +169,7 @@ static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
 	uintn_t flags;
 	int r;
 	bool warned=false;
+	bool kick;
 	for(;;){
 		flags=spinlock_lock_irqsave(&net->lock);
 		if(net->stopping){
@@ -188,7 +189,12 @@ static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
 			1,buffer
 		);
 		if(!r){
-			virtio_queue_kick(net->rxq);
+			flags=spinlock_lock_irqsave(&net->lock);
+			net->rx_pending_kicks++;
+			kick=net->rx_pending_kicks>=VNET_RX_KICK_BATCH;
+			if(kick)net->rx_pending_kicks=0;
+			spinlock_unlock_irqrestore(&net->lock,flags);
+			if(kick)virtio_queue_kick(net->rxq);
 			return 0;
 		}
 		if(r!=ENOSPC)return r;
@@ -215,6 +221,13 @@ static int vnet_rx_worker(void*arg){
 	for(;;){
 		flags=spinlock_lock_irqsave(&net->lock);
 		while(!(buffer=vnet_rx_next_locked(net))&&!net->stopping){
+			if(net->rx_pending_kicks){
+				net->rx_pending_kicks=0;
+				spinlock_unlock_irqrestore(&net->lock,flags);
+				virtio_queue_kick(net->rxq);
+				flags=spinlock_lock_irqsave(&net->lock);
+				continue;
+			}
 			r=wait_queue_wait_guarded_irqsave_timeout(
 				&net->rx_wait,&net->lock,&flags,10
 			);
@@ -484,8 +497,8 @@ static void vnet_remove(virtio_device*vdev){
 	vdev->config_changed=NULL;
 	flags=spinlock_lock_irqsave(&net->lock);
 	net->stopping=true;
-		net->admin_up=false;
-		wait_queue_wake_all(&net->rx_wait);
+	net->admin_up=false;
+	wait_queue_wake_all(&net->rx_wait);
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	if(net->rx_worker){
 		(void)task_join(net->rx_worker,NULL);
