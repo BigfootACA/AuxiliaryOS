@@ -105,7 +105,7 @@ static int vnet_set_mtu(net_device*dev,uint32_t mtu){
 	if(
 		unlikely(
 			!net||mtu<ETH_MIN_MTU||mtu>ETH_MAX_MTU||
-			mtu>net->buffer_size-VNET_HDR_LEN-ETH_HLEN
+			mtu>net->buffer_size-net->header_length-ETH_HLEN
 		)
 	)RET(EINVAL);
 	uintn_t flags=spinlock_lock_irqsave(&net->lock);
@@ -119,14 +119,14 @@ static bool vnet_tx_reclaim(virtio_net*net){
 	uint32_t used;
 	uintn_t flags;
 	bool handled=false;
+	flags=spinlock_lock_irqsave(&net->lock);
 	while((cookie=virtio_queue_get_buf(net->txq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
 		(void)used;
-		flags=spinlock_lock_irqsave(&net->lock);
 		buffer->busy=false;
-		spinlock_unlock_irqrestore(&net->lock,flags);
 		handled=true;
 	}
+	spinlock_unlock_irqrestore(&net->lock,flags);
 	if(handled&&net->netdev)(void)netdev_tx_wake(net->netdev);
 	return handled;
 }
@@ -136,23 +136,32 @@ static bool vnet_rx_complete(virtio_net*net){
 	uint32_t used;
 	uintn_t flags;
 	bool handled=false;
+	flags=spinlock_lock_irqsave(&net->lock);
 	while((cookie=virtio_queue_get_buf(net->rxq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
-		flags=spinlock_lock_irqsave(&net->lock);
 		buffer->used_length=used;
 		buffer->completed=true;
-		wait_queue_wake_all(&net->rx_wait);
-		spinlock_unlock_irqrestore(&net->lock,flags);
 		handled=true;
 	}
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(handled)wait_queue_wake_all(&net->rx_wait);
 	return handled;
 }
 
 static vnet_buffer*vnet_rx_next_locked(virtio_net*net){
-	for(uint16_t i=0;i<net->rx_count;i++)if(net->rx[i].completed){
-		net->rx[i].completed=false;
-		return &net->rx[i];
+	uint16_t index=net->rx_scan;
+	if(index>=net->rx_count)index=0;
+	for(uint16_t i=0;i<net->rx_count;i++){
+		vnet_buffer*buffer=&net->rx[index];
+		index++;
+		if(index==net->rx_count)index=0;
+		if(buffer->completed){
+			buffer->completed=false;
+			net->rx_scan=index;
+			return buffer;
+		}
 	}
+	net->rx_scan=index;
 	return NULL;
 }
 
@@ -173,6 +182,8 @@ static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
 				.addr=buffer->data,
 				.length=buffer->size,
 				.device_writes=true,
+				.dma=buffer->dma,
+				.dma_mapped=true,
 			},
 			1,buffer
 		);
@@ -197,18 +208,30 @@ static int vnet_rx_worker(void*arg){
 	vnet_buffer*buffer;
 	uint32_t used;
 	uint16_t mtu;
+	size_t header_length;
 	uintn_t flags;
 	bool deliver;
 	int r;
 	for(;;){
 		flags=spinlock_lock_irqsave(&net->lock);
-		while(!(buffer=vnet_rx_next_locked(net))&&!net->stopping)
-			if((r=wait_queue_wait_guarded_irqsave(
-				&net->rx_wait,&net->lock,&flags
-				))!=0){
-					spinlock_unlock_irqrestore(&net->lock,flags);
-					return r;
-				}
+		while(!(buffer=vnet_rx_next_locked(net))&&!net->stopping){
+			r=wait_queue_wait_guarded_irqsave_timeout(
+				&net->rx_wait,&net->lock,&flags,10
+			);
+			if(r==ETIMEDOUT){
+				spinlock_unlock_irqrestore(&net->lock,flags);
+				/* A missed MSI-X notification must not strand completed RX
+				 * descriptors. Polling is only the recovery path; normal
+				 * traffic is still drained by vnet_irq(). */
+				(void)vnet_rx_complete(net);
+				flags=spinlock_lock_irqsave(&net->lock);
+				continue;
+			}
+			if(r){
+				spinlock_unlock_irqrestore(&net->lock,flags);
+				return r;
+			}
+		}
 		if(net->stopping){
 			spinlock_unlock_irqrestore(&net->lock,flags);
 			break;
@@ -216,13 +239,14 @@ static int vnet_rx_worker(void*arg){
 		used=buffer->used_length;
 		deliver=net->admin_up;
 		mtu=net->mtu;
+		header_length=net->header_length;
 		spinlock_unlock_irqrestore(&net->lock,flags);
-		if(deliver&&used>=VNET_HDR_LEN&&used<=buffer->size){
-			size_t length=(size_t)used-VNET_HDR_LEN;
+		if(deliver&&used>=header_length&&used<=buffer->size){
+			size_t length=(size_t)used-header_length;
 			if(length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
-				(void)ethernet_receive(net->netdev,buffer->data+VNET_HDR_LEN,length);
+				(void)ethernet_receive(net->netdev,buffer->data+header_length,length);
 		}
-		memzero(buffer->data,VNET_HDR_LEN);
+		memzero(buffer->data,header_length);
 		flags=spinlock_lock_irqsave(&net->lock);
 		if(net->stopping){
 			spinlock_unlock_irqrestore(&net->lock,flags);
@@ -258,6 +282,7 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	vnet_buffer*selected=NULL;
 	virtio_net_hdr*header;
 	virtio_sg sg;
+	size_t header_length;
 	uintn_t flags;
 	int r;
 	if(
@@ -272,9 +297,17 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&net->lock,flags);
 		RET(ENETDOWN);
 	}
-	for(uint16_t i=0;i<net->tx_count;i++)if(!net->tx[i].busy){
-		selected=&net->tx[i];
-		break;
+	uint16_t index=net->tx_scan;
+	if(index>=net->tx_count)index=0;
+	for(uint16_t i=0;i<net->tx_count;i++){
+		vnet_buffer*buffer=&net->tx[index];
+		index++;
+		if(index==net->tx_count)index=0;
+		if(!buffer->busy){
+			selected=buffer;
+			net->tx_scan=index;
+			break;
+		}
 	}
 	if(!selected){
 		(void)netdev_tx_stop(dev);
@@ -282,14 +315,17 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 		RET(EAGAIN);
 	}
 	selected->busy=true;
+	header_length=net->header_length;
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	header=(virtio_net_hdr*)selected->data;
-	memzero(header,sizeof(*header));
-	memcpy(selected->data+VNET_HDR_LEN,packet,length);
+	memzero(header,header_length);
+	memcpy(selected->data+header_length,packet,length);
 	sg=(virtio_sg){
 		.addr=selected->data,
-		.length=VNET_HDR_LEN+length,
+		.length=header_length+length,
 		.device_writes=false,
+		.dma=selected->dma,
+		.dma_mapped=true,
 	};
 	r=virtio_queue_add(net->txq,&sg,1,selected);
 	if(!r)virtio_queue_kick(net->txq);
@@ -327,7 +363,7 @@ static int vnet_probe(virtio_device*vdev){
 	vdev->config_changed=vnet_config_changed;
 	r=virtio_negotiate_features(
 		vdev,
-		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|
 		BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)
 	);
 	if(unlikely(r!=0))goto fail;
@@ -365,9 +401,11 @@ static int vnet_probe(virtio_device*vdev){
 		r=errno?:ENOMEM;
 		goto fail_queue;
 	}
+	net->header_length=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))?
+		VNET_MRG_HDR_LEN:VNET_HDR_LEN;
 	net->rx_count=rx_size;
 	net->tx_count=tx_size;
-	net->buffer_size=VNET_HDR_LEN+(size_t)mtu+ETH_HLEN;
+	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
 	r=vnet_alloc_buffers(net,&net->rx,net->rx_count);
 	if(!r)r=vnet_alloc_buffers(net,&net->tx,net->tx_count);
 	if(r)goto fail_queue;
@@ -378,10 +416,16 @@ static int vnet_probe(virtio_device*vdev){
 			.addr=net->rx[i].data,
 			.length=net->rx[i].size,
 			.device_writes=true,
+			.dma=net->rx[i].dma,
+			.dma_mapped=true,
 		};
-		memzero(net->rx[i].data,VNET_HDR_LEN);
+		memzero(net->rx[i].data,net->header_length);
 		if((r=virtio_queue_add(net->rxq,&sg,1,&net->rx[i]))!=0)goto fail_queue;
 	}
+	/* Make the initial receive buffers visible to the device.  Without this
+	 * notification a device may not inspect the available ring until the first
+	 * refill, leaving all host-to-guest traffic stranded. */
+	virtio_queue_kick(net->rxq);
 	memcpy(net->mac,mac,sizeof(net->mac));
 	net->mtu=mtu;
 	if(unlikely(!(dev=netdev_alloc(sizeof(virtio_net*),"eth%d",&vnet_ops)))){
@@ -472,7 +516,7 @@ static const virtio_device_id vnet_ids[]={
 static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
-	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
+	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
 	.probe=vnet_probe,
 	.remove=vnet_remove,

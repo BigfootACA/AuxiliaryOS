@@ -22,6 +22,7 @@
 #define VIRTIO_ID_NET 1
 #define VIRTIO_NET_F_MAC 5
 #define VIRTIO_NET_F_MTU 3
+#define VIRTIO_NET_F_MRG_RXBUF 15
 #define VIRTIO_NET_F_STATUS 16
 #define VIRTIO_NET_F_CTRL_VQ 17
 #define VIRTIO_NET_F_CTRL_RX 18
@@ -35,8 +36,9 @@
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
-#define VNET_HDR_LEN 12U
-#define VNET_QUEUE_MAX 64U
+#define VNET_HDR_LEN 10U
+#define VNET_MRG_HDR_LEN 12U
+#define VNET_QUEUE_MAX 256U
 #define VNET_DEFAULT_MTU ETH_DATA_LEN
 #define VNET_CTRL_TIMEOUT_MS 1000U
 
@@ -76,7 +78,10 @@ typedef struct virtio_net{
 	vnet_buffer*tx;
 	uint16_t rx_count;
 	uint16_t tx_count;
+	uint16_t rx_scan;
+	uint16_t tx_scan;
 	uint16_t mtu;
+	size_t header_length;
 	size_t buffer_size;
 	uint8_t mac[ETH_ALEN];
 	virtio_net_ctrl_hdr ctrl_header;
@@ -91,7 +96,7 @@ typedef struct virtio_net{
 	bool stopping;
 }virtio_net;
 
-static_assert(sizeof(virtio_net_hdr)==VNET_HDR_LEN,"VirtIO net header layout mismatch");
+static_assert(sizeof(virtio_net_hdr)==VNET_MRG_HDR_LEN,"VirtIO net header layout mismatch");
 static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout mismatch");
 
 extern virtio_net*vnet_from_dev(net_device*dev);
