@@ -94,6 +94,7 @@ struct pci_serial_controller{
 	unsigned count;
 	unsigned irq;
 	bool irq_registered;
+	bool interrupts_enabled;
 	bool vectors_allocated;
 	pci_serial_port*ports[PCI_SERIAL_MAX_PORTS];
 	device*backends[PCI_SERIAL_MAX_PORTS];
@@ -156,7 +157,7 @@ static bool pci_serial_irq(unsigned irq,void*argument){
 	if(unlikely(!controller))return false;
 	for(unsigned index=0;index<controller->count;index++){
 		pci_serial_port*port=controller->ports[index];
-		if(!port||!port->active)continue;
+		if(!port||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))continue;
 		for(unsigned pass=0;pass<SERIAL_RING_SIZE;pass++){
 			uint32_t iir=pci_serial_read(port,UART_IIR);
 			uint32_t id=iir&0x0eU;
@@ -180,17 +181,25 @@ static bool pci_serial_irq(unsigned irq,void*argument){
 	return handled;
 }
 
+static bool pci_serial_interrupts_active(pci_serial_port*port){
+	return port&&__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)&&port->controller&&
+		__atomic_load_n(&port->controller->interrupts_enabled,__ATOMIC_ACQUIRE)&&
+		port->controller->irq_registered;
+}
+
 static bool pci_serial_irq_can_run(pci_serial_port*port){
-	return port&&port->controller&&port->controller->irq_registered&&irq_enabled();
+	return pci_serial_interrupts_active(port)&&irq_enabled();
 }
 
 static int pci_serial_tx_wait(device*dev,bool nonblock){
 	pci_serial_port*port=dev?dev->data:NULL;
 	if(unlikely(!port||!port->active))RET(EINVAL);
-	if(pci_serial_irq_can_run(port))while(!serial_ring_has_space(&port->tx)){
+	while(pci_serial_irq_can_run(port)&&!serial_ring_has_space(&port->tx)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
-	}else while(!(pci_serial_read(port,UART_LSR)&UART_LSR_THRE)){
+	}
+	if(pci_serial_irq_can_run(port))RET(0);
+	while(!(pci_serial_read(port,UART_LSR)&UART_LSR_THRE)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
 	}
@@ -217,10 +226,12 @@ static int pci_serial_rx_wait(device*dev,bool nonblock){
 	pci_serial_port*port=dev?dev->data:NULL;
 	if(unlikely(!port||!port->active))RET(EINVAL);
 	if(!serial_ring_empty(&port->rx))RET(0);
-	if(pci_serial_irq_can_run(port))while(serial_ring_empty(&port->rx)){
+	while(pci_serial_irq_can_run(port)&&serial_ring_empty(&port->rx)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
-	}else while(!(pci_serial_read(port,UART_LSR)&UART_LSR_DR)){
+	}
+	if(!serial_ring_empty(&port->rx))RET(0);
+	while(!(pci_serial_read(port,UART_LSR)&UART_LSR_DR)){
 		if(nonblock)RET(EAGAIN);
 		cpu_relax();
 	}
@@ -235,6 +246,10 @@ static int pci_serial_rx_event_wait(device*dev,bool nonblock){
 	if(unlikely(!pci_serial_irq_can_run(port)))RET(ENOTSUP);
 	flags=spinlock_lock_irqsave(&port->rx_lock);
 	while(serial_ring_empty(&port->rx)){
+		if(!pci_serial_interrupts_active(port)){
+			r=ENOTSUP;
+			break;
+		}
 		if(nonblock){
 			r=EAGAIN;
 			break;
@@ -277,8 +292,8 @@ static int pci_serial_putc(device*dev,bool nonblock,uint8_t value){
 	pci_serial_port*port=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!port||!port->active))ERET(EINVAL);
+	if((r=pci_serial_tx_wait(dev,nonblock))!=0)return -r;
 	if(pci_serial_irq_can_run(port)){
-		if((r=pci_serial_tx_wait(dev,nonblock))!=0)return -r;
 		if(!pci_serial_tx_start(port,value))ERET(EAGAIN);
 	}else{
 		if(nonblock&&!(pci_serial_read(port,UART_LSR)&UART_LSR_THRE))ERET(EAGAIN);
@@ -331,14 +346,14 @@ static int pci_serial_backend_probe(device*dev){
 	pci_serial_write(port,UART_FCR,0xc7U);
 	pci_serial_write(port,UART_MCR,0x0bU);
 	port->ier=UART_IER_RDI|UART_IER_RLSI;
-	port->active=true;
+	__atomic_store_n(&port->active,true,__ATOMIC_RELEASE);
 	return 0;
 }
 
 static int pci_serial_backend_remove(device*dev){
 	pci_serial_port*port=dev?dev->data:NULL;
 	if(!port)return EINVAL;
-	port->active=false;
+	__atomic_store_n(&port->active,false,__ATOMIC_RELEASE);
 	pci_serial_write(port,UART_IER,0);
 	wait_queue_wake_all(&port->rx_event);
 	return 0;
@@ -440,6 +455,7 @@ static int pci_serial_probe(
 	}
 	pci_set_drvdata(pdev,controller);
 	irq_enable(controller->irq);
+	__atomic_store_n(&controller->interrupts_enabled,true,__ATOMIC_RELEASE);
 	dev_info(pci_dma_device(pdev),"QEMU PCI 16550 serial controller with %u port%s, IRQ %u",
 		count,count==1?"":"s",controller->irq);
 	return 0;
@@ -464,9 +480,15 @@ fail:
 static int pci_serial_quiesce(pci_dev*pdev){
 	pci_serial_controller*controller=pci_get_drvdata(pdev);
 	if(!controller)return 0;
+	__atomic_store_n(&controller->interrupts_enabled,false,__ATOMIC_RELEASE);
+	if(controller->irq_registered)irq_disable(controller->irq);
 	for(unsigned index=0;index<controller->count;index++){
 		pci_serial_port*port=controller->ports[index];
-		if(port)pci_serial_write(port,UART_IER,0);
+		if(port){
+			(void)pci_serial_tx_drain(port->dev);
+			pci_serial_write(port,UART_IER,0);
+			wait_queue_wake_all(&port->rx_event);
+		}
 	}
 	return 0;
 }
@@ -476,7 +498,6 @@ static void pci_serial_remove(pci_dev*pdev){
 	if(!controller)return;
 	(void)pci_serial_quiesce(pdev);
 	if(controller->irq_registered){
-		irq_disable(controller->irq);
 		(void)irq_unregister_handler(controller->irq,pci_serial_irq,controller);
 		controller->irq_registered=false;
 	}
