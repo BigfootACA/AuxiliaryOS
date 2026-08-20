@@ -9,6 +9,7 @@
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdlib.h>
@@ -16,9 +17,14 @@
 #include<sys/stat.h>
 #include<sys/socket.h>
 #include<netinet/in.h>
+#include<netinet/ip.h>
 #include<netinet/udp.h>
+#include<net/route.h>
+#include<linux/if_ether.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/inet.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/net/ipv4.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/udp.h>
 #include"network-selftest-private.h"
@@ -30,6 +36,36 @@ typedef struct socket_test_state{
 	uint8_t data[64];
 	size_t length;
 }socket_test_state;
+
+#define SOCKET_TEST_TRANSPORT_PROTOCOL 253
+
+static int socket_test_transport_unregister_result;
+static inet_transport_protocol socket_test_transport;
+
+static int socket_test_transport_create(socket*sock,int protocol){
+	(void)sock;
+	(void)protocol;
+	return EPROTONOSUPPORT;
+}
+
+static int socket_test_transport_receive(
+	const inet_packet_info*info,const void*payload,size_t length
+){
+	(void)info;
+	(void)payload;
+	(void)length;
+	socket_test_transport_unregister_result=inet_transport_unregister(
+		&socket_test_transport
+	);
+	return 0;
+}
+
+static inet_transport_protocol socket_test_transport={
+	.type=SOCK_SEQPACKET,
+	.protocol=SOCKET_TEST_TRANSPORT_PROTOCOL,
+	.create=socket_test_transport_create,
+	.receive=socket_test_transport_receive,
+};
 
 static int socket_test_release(socket*sock){
 	socket_test_state*state=sock?sock->private:NULL;
@@ -93,11 +129,254 @@ static socket_family socket_test_family={
 	.create=socket_test_create,
 };
 
+static int network_selftest_udp_multicast(void){
+	static const uint8_t text[]="multicast";
+	struct sockaddr_in bind_in={
+		.sin_family=AF_INET,
+		.sin_port=htons(40123),
+	};
+	struct ip_mreq request={
+		.imr_multiaddr={.s_addr=htonl(0xef010101U)},
+	};
+	struct{
+		struct iphdr ip;
+		struct udphdr udp;
+		uint8_t payload[sizeof(text)];
+	}packet;
+	inet_flow flow={0};
+	net_device*loop=NULL;
+	file*joined=NULL,*unjoined=NULL,*sender=NULL;
+	ipv4_route_info multicast_route={0};
+	socket_buffer option;
+	int one=1,failed=0;
+	bool multicast_route_added=false;
+	size_t received=0;
+	uint8_t output[sizeof(text)+4]={0};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	loop=netdev_get_by_name("lo");
+	check(loop!=NULL,"find loopback for UDP multicast");
+	check(
+		socket_create_file(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0,&joined)==0&&
+		socket_create_file(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0,&unjoined)==0,
+		"create UDP multicast sockets"
+	);
+	if(joined&&unjoined){
+		socket_address address={.length=sizeof(bind_in)};
+		option=(socket_buffer){
+			.address=(uintn_t)&one,
+			.length=sizeof(one),
+		};
+		{
+			int invalid_ifindex=INT_MAX,reported_ifindex=0;
+			socklen_t reported_length=sizeof(reported_ifindex);
+			socket_buffer ifindex_option={
+				.address=(uintn_t)&invalid_ifindex,
+				.length=sizeof(invalid_ifindex),
+			};
+			check(
+				socket_setsockopt(
+					socket_from_file(joined),SOL_SOCKET,SO_BINDTOIFINDEX,
+					&ifindex_option
+				)==0,
+				"store a socket interface index before the device exists"
+			);
+			ifindex_option.address=(uintn_t)&reported_ifindex;
+			check(
+				socket_getsockopt(
+					socket_from_file(joined),SOL_SOCKET,SO_BINDTOIFINDEX,
+					&ifindex_option,&reported_length
+				)==0&&reported_ifindex==invalid_ifindex&&
+				reported_length==sizeof(reported_ifindex),
+				"report a stored socket interface index"
+			);
+			reported_ifindex=0;
+			check(
+				socket_setsockopt(
+					socket_from_file(joined),SOL_SOCKET,SO_BINDTOIFINDEX,
+					&ifindex_option
+				)==0,
+				"clear the socket interface index"
+			);
+		}
+		memcpy(address.data,&bind_in,sizeof(bind_in));
+		check(
+			socket_setsockopt(
+				socket_from_file(joined),SOL_SOCKET,SO_REUSEADDR,&option
+			)==0&&socket_setsockopt(
+				socket_from_file(unjoined),SOL_SOCKET,SO_REUSEADDR,&option
+			)==0,
+			"enable UDP multicast port reuse"
+		);
+		check(
+			socket_bind(socket_from_file(joined),&address)==0&&
+			socket_bind(socket_from_file(unjoined),&address)==0,
+			"bind reusable UDP multicast sockets"
+		);
+		option=(socket_buffer){
+			.address=(uintn_t)&request,
+			.length=sizeof(request),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(joined),SOL_IP,IP_ADD_MEMBERSHIP,&option
+			)==0,
+			"join an IPv4 multicast group"
+		);
+		check(
+			socket_setsockopt(
+				socket_from_file(joined),SOL_IP,IP_ADD_MEMBERSHIP,&option
+			)==EADDRINUSE,
+			"reject joining an IPv4 multicast group twice"
+		);
+		memzero(&packet,sizeof(packet));
+		packet.ip.version=IPVERSION;
+		packet.ip.ihl=sizeof(packet.ip)/4;
+		packet.ip.tot_len=htons(sizeof(packet));
+		packet.ip.ttl=1;
+		packet.ip.protocol=IPPROTO_UDP;
+		packet.ip.saddr=htonl(INADDR_LOOPBACK);
+		packet.ip.daddr=request.imr_multiaddr.s_addr;
+		packet.udp.source=htons(40124);
+		packet.udp.dest=bind_in.sin_port;
+		packet.udp.len=htons(sizeof(packet.udp)+sizeof(text));
+		memcpy(packet.payload,text,sizeof(text));
+		flow.local.port=packet.udp.source;
+		flow.remote.port=packet.udp.dest;
+		inet_address_set_ipv4(&flow.local.address,packet.ip.saddr);
+		inet_address_set_ipv4(&flow.remote.address,packet.ip.daddr);
+		packet.udp.check=0;
+		check(
+			inet_flow_checksum(
+				&flow,IPPROTO_UDP,&packet.udp,
+				sizeof(packet.udp)+sizeof(text),&packet.udp.check
+			)==0,
+			"calculate a multicast UDP checksum"
+		);
+		packet.ip.check=internet_checksum(&packet.ip,sizeof(packet.ip));
+		check(
+			netdev_receive(loop,ETH_P_IP,&packet,sizeof(packet))==0,
+			"deliver an IPv4 multicast packet"
+		);
+		check(
+			file_read(unjoined,output,sizeof(output),&received)==EAGAIN,
+			"reject multicast on a socket without membership"
+		);
+		received=0;
+		check(
+			file_read(joined,output,sizeof(output),&received)==0&&
+			received==sizeof(text)&&!memcmp(output,text,sizeof(text)),
+			"deliver multicast only to the joined socket"
+		);
+		check(
+			socket_create_file(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0,&sender)==0,
+			"create a multicast sender"
+		);
+		if(sender){
+			struct sockaddr_in send_in={
+				.sin_family=AF_INET,
+				.sin_port=bind_in.sin_port,
+				.sin_addr=request.imr_multiaddr,
+			};
+			socket_address send_address={.length=sizeof(send_in)};
+			socket_iovec send_iov={
+				.base=(uintn_t)text,
+				.length=sizeof(text),
+			};
+			socket_message send_message={
+				.iov=&send_iov,
+				.iov_count=1,
+				.length=sizeof(text),
+				.name=send_address,
+				.has_name=true,
+				.flags=MSG_DONTWAIT,
+			};
+			memcpy(send_message.name.data,&send_in,sizeof(send_in));
+			multicast_route=(ipv4_route_info){
+				.ifindex=loop->ifindex,
+				.destination=request.imr_multiaddr.s_addr,
+				.netmask=htonl(UINT32_MAX),
+				.source=htonl(INADDR_LOOPBACK),
+				.flags=RTF_UP,
+			};
+			check(
+				(multicast_route_added=ipv4_route_add(&multicast_route)==0),
+				"install a temporary loopback multicast route"
+			);
+			if(multicast_route_added){
+				one=0;
+				option=(socket_buffer){
+					.address=(uintn_t)&one,
+					.length=sizeof(one),
+				};
+				check(
+					socket_setsockopt(
+						socket_from_file(sender),SOL_IP,IP_MULTICAST_LOOP,&option
+					)==0,
+					"disable IPv4 multicast loopback"
+				);
+				received=0;
+				check(
+					socket_sendmsg(
+						socket_from_file(sender),&send_message,&received
+					)==0&&received==sizeof(text)&&
+					file_read(joined,output,sizeof(output),&received)==EAGAIN,
+					"suppress a multicast copy when loopback is disabled"
+				);
+				one=1;
+				check(
+					socket_setsockopt(
+						socket_from_file(sender),SOL_IP,IP_MULTICAST_LOOP,&option
+					)==0,
+					"restore IPv4 multicast loopback"
+				);
+				received=0;
+				check(
+					socket_sendmsg(
+						socket_from_file(sender),&send_message,&received
+					)==0&&received==sizeof(text)&&
+					file_read(joined,output,sizeof(output),&received)==0&&
+					received==sizeof(text)&&!memcmp(output,text,sizeof(text)),
+					"deliver a multicast copy when loopback is enabled"
+				);
+				check(
+					ipv4_route_delete(&multicast_route)==0,
+					"remove the temporary loopback multicast route"
+				);
+				multicast_route_added=false;
+			}
+		}
+		option=(socket_buffer){
+			.address=(uintn_t)&request,
+			.length=sizeof(request),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(joined),SOL_IP,IP_DROP_MEMBERSHIP,&option
+			)==0,
+			"leave an IPv4 multicast group"
+		);
+		check(
+			socket_setsockopt(
+				socket_from_file(joined),SOL_IP,IP_DROP_MEMBERSHIP,&option
+			)==EADDRNOTAVAIL,
+			"reject leaving a group twice"
+		);
+	}
+	if(multicast_route_added)ipv4_route_delete(&multicast_route);
+	if(sender)file_unref(sender);
+	if(joined)file_unref(joined);
+	if(unjoined)file_unref(unjoined);
+	if(loop)netdev_put(loop);
+	#undef check
+	return failed?EIO:0;
+}
+
 int network_selftest_socket(void){
 	static const char payload[]="socket framework";
 	static const inet_transport_error_info transport_error={.error=ECONNREFUSED};
 	inet_flow transport_flow={0};
-	file*first=NULL,*second=NULL,*single=NULL;
+	file*first=NULL,*second=NULL,*single=NULL,*raw=NULL;
+	file*udp=NULL;
 	socket_buffer option;
 	socklen_t option_length;
 	char output[64]={0};
@@ -154,9 +433,121 @@ int network_selftest_socket(void){
 	);
 	if(single)file_unref(single);
 	check(
+		socket_create_file(AF_INET,SOCK_RAW|SOCK_NONBLOCK,IPPROTO_UDP,&raw)==0,
+		"create an IPv4 raw socket for route options"
+	);
+	if(raw){
+		option_value=1;
+		option=(socket_buffer){
+			.address=(uintn_t)&option_value,
+			.length=sizeof(option_value),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(raw),SOL_SOCKET,SO_DONTROUTE,&option
+			)==0,
+			"set SO_DONTROUTE on an IPv4 raw socket"
+		);
+		option_value=0;
+		option_length=sizeof(option_value);
+		check(
+			socket_getsockopt(
+				socket_from_file(raw),SOL_SOCKET,SO_DONTROUTE,&option,
+				&option_length
+			)==0&&option_value==1&&option_length==sizeof(option_value),
+			"read SO_DONTROUTE from an IPv4 raw socket"
+		);
+		option_value=0;
+		check(
+			socket_setsockopt(
+				socket_from_file(raw),SOL_SOCKET,SO_DONTROUTE,&option
+			)==0,
+			"clear SO_DONTROUTE on an IPv4 raw socket"
+		);
+		file_unref(raw),raw=NULL;
+	}
+	check(
 		inet_transport_error(IPPROTO_UDP,&transport_flow,&transport_error)==0,
 		"validate a legal IPv4 transport error flow"
 	);
+	check(
+		socket_create_file(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0,&udp)==0,
+		"create a UDP socket for asynchronous error delivery"
+	);
+	if(udp){
+		struct sockaddr_in local={
+			.sin_family=AF_INET,
+			.sin_port=transport_flow.local.port,
+			.sin_addr={.s_addr=transport_flow.local.address.addr.v4},
+		};
+		struct sockaddr_in peer={
+			.sin_family=AF_INET,
+			.sin_port=transport_flow.remote.port,
+			.sin_addr={.s_addr=transport_flow.remote.address.addr.v4},
+		};
+		socket_address local_address={.length=sizeof(local)};
+		socket_address peer_address={.length=sizeof(peer)};
+		uint8_t byte=0;
+		socket_iovec iov={.base=(uintn_t)&byte,.length=sizeof(byte)};
+		socket_message message={
+			.iov=&iov,
+			.iov_count=1,
+			.length=sizeof(byte),
+			.flags=MSG_DONTWAIT,
+		};
+		size_t received=0;
+		memcpy(local_address.data,&local,sizeof(local));
+		memcpy(peer_address.data,&peer,sizeof(peer));
+		check(
+			socket_bind(socket_from_file(udp),&local_address)==0&&
+			socket_connect(socket_from_file(udp),&peer_address,0)==0,
+			"bind and connect the UDP error socket"
+		);
+		check(
+			inet_transport_error(
+				IPPROTO_UDP,&transport_flow,
+				&(inet_transport_error_info){.error=EMSGSIZE}
+			)==0&&
+			socket_recvmsg(socket_from_file(udp),&message,&received)==EMSGSIZE,
+			"return an asynchronous UDP error from the receive path"
+		);
+		file_unref(udp),udp=NULL;
+	}
+	check(
+		network_selftest_udp_multicast()==0,
+		"exercise UDP multicast membership filtering"
+	);
+	{
+		inet_packet_info info={0};
+		uint8_t payload=0;
+		inet_address_set_ipv4(&info.source,htonl(0xc0000202U));
+		inet_address_set_ipv4(&info.destination,htonl(0xc0000201U));
+		socket_test_transport_unregister_result=0;
+		check(
+			inet_transport_register(&socket_test_transport)==0,
+			"register a transport protocol"
+		);
+		check(
+			inet_transport_register(&socket_test_transport)==EEXIST,
+			"reject a duplicate transport registration"
+		);
+		check(
+			inet_transport_receive(
+				SOCKET_TEST_TRANSPORT_PROTOCOL,&info,&payload,0
+			)==0&&socket_test_transport_unregister_result==EBUSY,
+			"hold a transport reference while dispatching receive"
+		);
+		check(
+			inet_transport_unregister(&socket_test_transport)==0,
+			"unregister an idle transport protocol"
+		);
+		check(
+			inet_transport_receive(
+				SOCKET_TEST_TRANSPORT_PROTOCOL,&info,&payload,0
+			)==ENOPROTOOPT,
+			"reject receive after transport removal"
+		);
+	}
 	{
 		struct udphdr broadcast_header={
 			.source=htons(40001),
