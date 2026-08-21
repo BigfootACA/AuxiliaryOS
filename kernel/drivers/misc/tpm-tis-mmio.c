@@ -138,26 +138,41 @@ static void tpm_tis_release_locality(tpm_tis_device*tpm,unsigned locality){
 	tpm_tis_write8(tpm,TPM_ACCESS(locality),TPM_ACCESS_ACTIVE_LOCALITY);
 }
 
+static int tpm_tis_get_burstcount(
+	tpm_tis_device*tpm,unsigned locality,unsigned*burst
+){
+	uint64_t deadline=timer_read_milliseconds()+TPM_TIS_TIMEOUT_MS;
+	while(timer_read_milliseconds()<=deadline){
+		uint32_t status=tpm_tis_read32(tpm,TPM_STS(locality));
+		*burst=(unsigned)((status>>8U)&0xffffU);
+		if(*burst)return 0;
+		task_msleep(1);
+	}
+	return ETIMEDOUT;
+}
+
 static int tpm_tis_fifo_write(
 	tpm_tis_device*tpm,unsigned locality,const uint8_t*command,size_t length
 ){
 	size_t offset=0;
-	while(offset<length){
-		uint32_t status;
+	uint8_t status;
+	int r;
+	if(unlikely(!length))RET(EINVAL);
+	while(offset+1U<length){
 		unsigned burst;
 		size_t count;
-		if(tpm_tis_wait_status(tpm,locality,TPM_STS_VALID|TPM_STS_DATA_EXPECT)!=0)
-			return ETIMEDOUT;
-		status=tpm_tis_read32(tpm,TPM_STS(locality));
-		burst=(unsigned)((status>>8U)&0xffffU);
-		if(!burst){
-			task_msleep(1);
-			continue;
-		}
-		count=MIN((size_t)burst,length-offset);
+		if((r=tpm_tis_get_burstcount(tpm,locality,&burst))!=0)return r;
+		count=MIN((size_t)burst,length-offset-1U);
 		for(size_t i=0;i<count;i++)
 			tpm_tis_write8(tpm,TPM_DATA_FIFO(locality),command[offset++]);
+		if((r=tpm_tis_wait_status(tpm,locality,TPM_STS_VALID))!=0)return r;
+		status=tpm_tis_read8(tpm,TPM_STS(locality));
+		if(!(status&TPM_STS_DATA_EXPECT))return EIO;
 	}
+	tpm_tis_write8(tpm,TPM_DATA_FIFO(locality),command[offset]);
+	if((r=tpm_tis_wait_status(tpm,locality,TPM_STS_VALID))!=0)return r;
+	status=tpm_tis_read8(tpm,TPM_STS(locality));
+	if(status&TPM_STS_DATA_EXPECT)return EIO;
 	return 0;
 }
 
@@ -166,17 +181,12 @@ static int tpm_tis_fifo_read(
 ){
 	size_t offset=0;
 	while(offset<length){
-		uint32_t status;
 		unsigned burst;
 		size_t count;
-		if(tpm_tis_wait_status(tpm,locality,TPM_STS_VALID|TPM_STS_DATA_AVAIL)!=0)
-			return ETIMEDOUT;
-		status=tpm_tis_read32(tpm,TPM_STS(locality));
-		burst=(unsigned)((status>>8U)&0xffffU);
-		if(!burst){
-			task_msleep(1);
-			continue;
-		}
+		int r;
+		if((r=tpm_tis_wait_status(tpm,locality,TPM_STS_VALID|TPM_STS_DATA_AVAIL))!=0)
+			return r;
+		if((r=tpm_tis_get_burstcount(tpm,locality,&burst))!=0)return r;
 		count=MIN((size_t)burst,length-offset);
 		for(size_t i=0;i<count;i++)
 			response[offset++]=mmio_read8(tpm->base+TPM_DATA_FIFO(locality));
@@ -189,6 +199,7 @@ static int tpm_tis_submit(
 	uint8_t*response,size_t*response_len
 ){
 	uint8_t header[10];
+	uint8_t status;
 	uint32_t reported;
 	int r;
 	if(unlikely(!tpm||!command||!response||!response_len||
@@ -197,7 +208,12 @@ static int tpm_tis_submit(
 	*response_len=0;
 	r=tpm_tis_request_locality(tpm,0);
 	if(r)goto out_unlock;
-	tpm_tis_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
+	status=tpm_tis_read8(tpm,TPM_STS(0));
+	if(!(status&TPM_STS_COMMAND_READY)){
+		tpm_tis_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
+		if((r=tpm_tis_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_COMMAND_READY))!=0)
+			goto out_release;
+	}
 	r=tpm_tis_fifo_write(tpm,0,command,command_len);
 	if(!r)tpm_tis_write8(tpm,TPM_STS(0),TPM_STS_GO);
 	if(!r)r=tpm_tis_fifo_read(tpm,0,header,sizeof(header));
@@ -214,6 +230,8 @@ static int tpm_tis_submit(
 			tpm,0,response+sizeof(header),reported-sizeof(header)
 		);
 	}
+	if(!r)r=tpm_tis_wait_status(tpm,0,TPM_STS_VALID);
+	if(!r&&tpm_tis_read8(tpm,TPM_STS(0))&TPM_STS_DATA_AVAIL)r=EIO;
 	if(!r)*response_len=(size_t)reported;
 out_release:
 	tpm_tis_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
