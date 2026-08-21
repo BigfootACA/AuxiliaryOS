@@ -253,6 +253,10 @@ static int vnet_rx_worker(void*arg){
 				 * descriptors. Polling is only the recovery path; normal
 				 * traffic is still drained by vnet_irq(). */
 				(void)vnet_rx_complete(net);
+				/* TX backpressure prevents callers from entering the driver
+				 * again, so also poll completions when its notification is
+				 * missing and wake a stopped queue. */
+				(void)vnet_tx_reclaim(net);
 				flags=spinlock_lock_irqsave(&net->lock);
 				continue;
 			}
