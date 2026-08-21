@@ -395,7 +395,8 @@ bool rocker_event_irq(unsigned irq,void*arg){
 		);
 		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
 			desc->tlv_size<=ring->data_size&&
-			owner->event_pending_count<ARRAYLEN(owner->event_pending)){
+			owner->event_pending_count<ARRAYLEN(owner->event_pending)&&
+			type&&rocker_tlv_payload_length(type)==sizeof(uint16_t)){
 			rocker_pending_event event={0};
 			switch(rocker_tlv_get_u16(type)){
 				case ROCKER_EVENT_TYPE_LINK_CHANGED:
@@ -441,7 +442,9 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 		const rocker_tlv*length_tlv=rocker_tlv_find_nested(
 			frag,ROCKER_TLV_TX_FRAG_ATTR_LEN
 		);
-		uint16_t length=rocker_tlv_get_u16(length_tlv);
+		uint16_t length=0;
+		if(length_tlv&&rocker_tlv_payload_length(length_tlv)==sizeof(length))
+			length=rocker_tlv_get_u16(length_tlv);
 		if(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN||
 			desc->tlv_size>ring->data_size||
 			rocker_tlv_payload_length(length_tlv)!=sizeof(length)||
