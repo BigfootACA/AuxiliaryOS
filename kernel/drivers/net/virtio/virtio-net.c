@@ -123,6 +123,7 @@ static bool vnet_tx_reclaim(virtio_net*net){
 	uint32_t used;
 	uintn_t flags;
 	bool handled=false;
+	bool kick=false;
 	flags=spinlock_lock_irqsave(&net->lock);
 	while((cookie=virtio_queue_get_buf(net->txq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
@@ -130,7 +131,14 @@ static bool vnet_tx_reclaim(virtio_net*net){
 		buffer->busy=false;
 		handled=true;
 	}
+	if(handled&&net->tx_pending_kicks&&!net->stopping){
+		net->tx_pending_kicks=0;
+		kick=true;
+	}
 	spinlock_unlock_irqrestore(&net->lock,flags);
+	/* A completion can race the producer after it stopped polling the
+	 * available ring. Flush the deferred batch before waking transmitters. */
+	if(kick)virtio_queue_kick(net->txq);
 	if(handled&&net->netdev)(void)netdev_tx_wake(net->netdev);
 	return handled;
 }
