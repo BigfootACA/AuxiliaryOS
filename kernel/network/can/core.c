@@ -147,8 +147,63 @@ static net_packet_handler can_packet_handler={
 	.receive_outgoing=true,
 };
 
+static void can_netdev_unregister(net_device*dev){
+	can_raw_endpoint*selected[CAN_SOCKET_QUEUE_MAX],*endpoint;
+	size_t count;
+	if(unlikely(!dev||dev->type!=ARPHRD_CAN))return;
+	for(;;){
+		count=0;
+		spinlock_lock(&can_lock);
+		for(endpoint=can_endpoints;endpoint&&count<ARRAY_SIZE(selected);endpoint=endpoint->next){
+			spinlock_lock(&endpoint->lock);
+			if(!endpoint->closed&&endpoint->bound_dev==dev){
+				endpoint->users++;
+				selected[count++]=endpoint;
+			}
+			spinlock_unlock(&endpoint->lock);
+		}
+		spinlock_unlock(&can_lock);
+		if(!count)break;
+		for(size_t i=0;i<count;i++){
+			can_raw_filter*filters=NULL;
+			net_device*bound=NULL;
+			endpoint=selected[i];
+			spinlock_lock(&endpoint->lock);
+			if(endpoint->bound_dev==dev){
+				bound=endpoint->bound_dev;
+				endpoint->bound_dev=NULL;
+				endpoint->ifindex=0;
+				endpoint->bound=false;
+				filters=endpoint->filters;
+				endpoint->filters=NULL;
+				endpoint->filter_count=0;
+				if(endpoint->owner){
+					spinlock_lock(&endpoint->owner->lock);
+					endpoint->owner->error=ENODEV;
+					spinlock_unlock(&endpoint->owner->lock);
+				}
+				wait_queue_wake_all(&endpoint->read_wait);
+			}
+			spinlock_unlock(&endpoint->lock);
+			if(bound)netdev_put(bound);
+			free(filters);
+			can_endpoint_users_put(endpoint);
+		}
+	}
+}
+
+static netdev_unregister_notifier can_netdev_notifier={
+	.notify=can_netdev_unregister,
+};
+
 int can_register_packet_handler(void){
-	return net_packet_handler_register(&can_packet_handler);
+	int r;
+	CHKRET(net_packet_handler_register(&can_packet_handler));
+	if((r=netdev_register_unregister_notifier(&can_netdev_notifier))!=0){
+		(void)net_packet_handler_unregister(&can_packet_handler);
+		return SETERR(r);
+	}
+	return 0;
 }
 
 int can_receive(net_device*dev,const void*frame,size_t length){
@@ -264,16 +319,21 @@ int can_raw_socket_create(socket*sock,int protocol){
 int can_raw_bind(socket*sock,const socket_address*address){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	struct sockaddr_can can;
-	net_device*dev=NULL,*old=NULL;
+	net_device*dev=NULL,*old=NULL,*locked=NULL;
 	int r=0;
 	if(!endpoint)RET(EINVAL);
 	CHKRET(can_address_read(address,&can));
 	if(can.can_ifindex){
 		dev=netdev_get_by_index((uint32_t)can.can_ifindex);
 		if(!dev)RET(ENODEV);
-		if(dev->type!=ARPHRD_CAN){
+		if((r=mutex_lock(&dev->lifecycle_lock))!=0){
 			netdev_put(dev);
-			RET(ENODEV);
+			return SETERR(r);
+		}
+		locked=dev;
+		if(!dev->registered||dev->type!=ARPHRD_CAN){
+			r=ENODEV;
+			goto done;
 		}
 	}
 	spinlock_lock(&endpoint->lock);
@@ -286,6 +346,8 @@ int can_raw_bind(socket*sock,const socket_address*address){
 		dev=NULL;
 	}
 	spinlock_unlock(&endpoint->lock);
+done:
+	if(locked)mutex_unlock(&locked->lifecycle_lock);
 	if(old)netdev_put(old);
 	if(dev)netdev_put(dev);
 	if(r)return SETERR(r);
