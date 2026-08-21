@@ -190,6 +190,7 @@ static int sym_queuecommand(scsi_command*command){
 	if(command->data_len){
 		direction=command->direction==SCSI_DATA_FROM_DEVICE?DMA_FROM_DEVICE:DMA_TO_DEVICE;
 		data_dma=dma_map_single(host->dma_dev,command->data,command->data_len,direction);
+		if(unlikely(data_dma==UINT64_MAX)){r=EFAULT;goto done;}
 		if(data_dma>UINT32_MAX){
 			dma_unmap_single(host->dma_dev,data_dma,command->data_len,direction);
 			r=EOVERFLOW;
