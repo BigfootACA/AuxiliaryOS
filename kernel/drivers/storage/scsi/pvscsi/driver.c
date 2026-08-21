@@ -119,9 +119,9 @@ static void pvs_drain(pvscsi_host*p){
 	uintn_t flags;
 	if(!p||!p->rings)return;
 	flags=spinlock_lock_irqsave(&p->completion_lock);
-	mem_barrier();
 	producer=pvscsi_le32_to_cpu(p->rings->completion_producer);
 	consumer=pvscsi_le32_to_cpu(p->rings->completion_consumer);
+	mem_barrier();
 	if(unlikely(producer-consumer>PVSCSI_COMPLETION_ENTRIES)){
 		p->command_error=EPROTO;
 		consumer=producer;
@@ -142,8 +142,8 @@ static void pvs_drain(pvscsi_host*p){
 			complete(&p->command_complete);
 		}
 	}
-	p->rings->completion_consumer=pvscsi_cpu_to_le32(consumer);
 	mem_barrier();
+	p->rings->completion_consumer=pvscsi_cpu_to_le32(consumer);
 	spinlock_unlock_irqrestore(&p->completion_lock,flags);
 }
 
