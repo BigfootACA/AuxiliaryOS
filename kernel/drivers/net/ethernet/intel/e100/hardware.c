@@ -29,10 +29,14 @@ static int e100_wait_scb(e100_private*p){
 	RET(ETIMEDOUT);
 }
 
-static int e100_exec_cmd(e100_private*p,uint8_t command,dma_addr_t address){
-	CHKRET(e100_wait_scb(p));
+static void e100_issue_cmd_ready(e100_private*p,uint8_t command,dma_addr_t address){
 	if(command!=E100_CUC_RESUME)e100_write32(p,E100_SCB_GEN_PTR,(uint32_t)address);
 	e100_write8(p,E100_SCB_CMD_LO,command);
+}
+
+static int e100_exec_cmd(e100_private*p,uint8_t command,dma_addr_t address){
+	CHKRET(e100_wait_scb(p));
+	e100_issue_cmd_ready(p,command,address);
 	return 0;
 }
 
@@ -421,6 +425,10 @@ int e100_xmit(e100_private*p,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENOSPC);
 	}
+	if((r=e100_wait_scb(p))!=0){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return r;
+	}
 	cb=&p->tx_ring[p->tx_next];
 	memcpy(p->tx_buffers+p->tx_next*E100_BUFFER_SIZE,packet,length);
 	cb->status=0;
@@ -454,16 +462,11 @@ int e100_xmit(e100_private*p,const void*packet,size_t length){
 			p->dma_dev,p->tx_ring_dma+((uint8_t*)previous-(uint8_t*)p->tx_ring),
 			sizeof(*previous),DMA_BIDIRECTIONAL
 		);
-		r=e100_exec_cmd(p,E100_CUC_RESUME,0);
-	}else r=e100_exec_cmd(p,E100_CUC_START,p->tx_ring_dma+p->tx_next*sizeof(*cb));
-	if(!r){
-		p->tx_next=(p->tx_next+1U)%E100_TX_RING_SIZE;
-		p->tx_used++;
-		if(p->tx_used>=E100_TX_RING_SIZE-1U)(void)netdev_tx_stop(p->netdev);
-	}else{
-		cb->command=0;
-		cb->status=0;
-	}
+		e100_issue_cmd_ready(p,E100_CUC_RESUME,0);
+	}else e100_issue_cmd_ready(p,E100_CUC_START,p->tx_ring_dma+p->tx_next*sizeof(*cb));
+	p->tx_next=(p->tx_next+1U)%E100_TX_RING_SIZE;
+	p->tx_used++;
+	if(p->tx_used>=E100_TX_RING_SIZE-1U)(void)netdev_tx_stop(p->netdev);
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	return r;
+	return 0;
 }
