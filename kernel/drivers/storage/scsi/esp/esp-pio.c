@@ -138,7 +138,8 @@ int esp_pio_queuecommand(scsi_command*command){
 	if(unlikely(command->device->target>=8||command->device->lun>=8||
 		!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||
-		(command->direction==SCSI_DATA_NONE&&command->data_len)))return EINVAL;
+		(command->direction==SCSI_DATA_NONE&&command->data_len)||
+		command->direction>SCSI_DATA_FROM_DEVICE))return EINVAL;
 	if(command->data_len>UINT32_MAX)return E2BIG;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
 	if(unlikely(!esp_is_online(h))){
@@ -159,6 +160,8 @@ int esp_pio_queuecommand(scsi_command*command){
 	for(;;){
 		phase=status&ESP_STAT_PMASK;
 		if(phase==ESP_PHASE_DATA_OUT||phase==ESP_PHASE_DATA_IN){
+			scsi_data_direction expected=phase==ESP_PHASE_DATA_IN?SCSI_DATA_FROM_DEVICE:SCSI_DATA_TO_DEVICE;
+			if(command->direction!=expected){r=EPROTO;goto done;}
 			if(offset>=command->data_len){r=EIO;goto done;}
 			chunk=MIN(command->data_len-offset,(size_t)ESP_FIFO_SIZE);
 			transferred=0;
