@@ -90,6 +90,7 @@ struct ne2k_private{
 	bool running;
 	bool stopping;
 	bool removing;
+	bool worker_active;
 	bool tx_busy;
 	bool irq_registered;
 	bool vectors_allocated;

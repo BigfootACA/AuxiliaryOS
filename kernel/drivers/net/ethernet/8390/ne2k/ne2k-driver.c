@@ -38,6 +38,17 @@ static ne2k_private*ne2k_from_netdev(net_device*dev){
 	return dev?*(ne2k_private**)netdev_priv(dev):NULL;
 }
 
+static void ne2k_wait_worker_idle(ne2k_private*p,uintn_t*flags){
+	while(p->worker_active){
+		int r=wait_queue_wait_guarded_irqsave(&p->worker_wait,&p->lock,flags);
+		if(r){
+			spinlock_unlock_irqrestore(&p->lock,*flags);
+			task_yield();
+			*flags=spinlock_lock_irqsave(&p->lock);
+		}
+	}
+}
+
 static int ne2k_open(net_device*dev){
 	ne2k_private*p=ne2k_from_netdev(dev);
 	uintn_t flags;
@@ -141,7 +152,12 @@ static int ne2k_set_mac(net_device*dev,const void*address,size_t length){
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
 	running=p->running;
-	if(running)p->running=false;
+	if(running){
+		p->running=false;
+		p->pending=0;
+		wait_queue_wake_all(&p->worker_wait);
+		ne2k_wait_worker_idle(p,&flags);
+	}
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if(!running)return 0;
 	while(__atomic_load_n(&p->irq_active,__ATOMIC_ACQUIRE))cpu_relax();
@@ -375,6 +391,7 @@ int ne2k_worker(void*arg){
 		}
 		pending=p->pending;
 		p->pending=0;
+		p->worker_active=true;
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		if(pending&(NE2K_ISR_TX|NE2K_ISR_TX_ERR)){
 			flags=spinlock_lock_irqsave(&p->lock);
@@ -389,6 +406,8 @@ int ne2k_worker(void*arg){
 			if(p->pending)wait_queue_wake_all(&p->worker_wait);
 			else ne2k_write8(p,NE2K_IMR,NE2K_ISR_MASK);
 		}
+		p->worker_active=false;
+		wait_queue_wake_all(&p->worker_wait);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 	}
 	return 0;
