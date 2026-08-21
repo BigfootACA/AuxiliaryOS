@@ -80,25 +80,37 @@ struct tpm_tis_i2c_device{
 	unsigned open_count;
 	bool online;
 	bool published;
+	bool indexed;
 	char name[32];
 	unsigned guard_us;
 	uint8_t io_buffer[TPM_TIS_I2C_CHUNK+1U];
 };
 
 static spinlock tpm_tis_i2c_index_lock=spinlock_initiator;
-static unsigned tpm_tis_i2c_next_index;
+static uint32_t tpm_tis_i2c_index_map;
 
 static int tpm_tis_i2c_alloc_index(unsigned*index){
 	uintn_t flags;
 	if(unlikely(!index))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&tpm_tis_i2c_index_lock);
-	if(tpm_tis_i2c_next_index>=32U){
+	for(unsigned candidate=0;candidate<32U;candidate++){
+		uint32_t mask=(uint32_t)BIT(candidate);
+		if(tpm_tis_i2c_index_map&mask)continue;
+		tpm_tis_i2c_index_map|=mask;
+		*index=candidate;
 		spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
-		RET(ENOSPC);
+		return 0;
 	}
-	*index=tpm_tis_i2c_next_index++;
 	spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
-	return 0;
+	return ENOSPC;
+}
+
+static void tpm_tis_i2c_free_index(unsigned index){
+	uintn_t flags;
+	if(unlikely(index>=32U))return;
+	flags=spinlock_lock_irqsave(&tpm_tis_i2c_index_lock);
+	tpm_tis_i2c_index_map&=~(uint32_t)BIT(index);
+	spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
 }
 
 static int tpm_tis_i2c_transfer(
@@ -506,7 +518,10 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	tpm->client=client;
 	tpm->guard_us=250U;
 	if((r=tpm_tis_i2c_read32(tpm,TPM_DID_VID(0),&did_vid))!=0)goto fail;
-	if(did_vid==0U||did_vid==UINT32_MAX){r=ENODEV;goto fail;}
+	if(did_vid==0U||did_vid==UINT32_MAX){
+		r=ENODEV;
+		goto fail;
+	}
 	{
 		uint32_t capabilities;
 		if(!tpm_tis_i2c_read32(tpm,TPM_I2C_INTERFACE_CAPABILITY,&capabilities)){
@@ -519,7 +534,12 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	if((r=tpm_tis_i2c_write8(tpm,TPM_I2C_DATA_CSUM_ENABLE,1))!=0)goto fail;
 	mutex_init(&tpm->command_lock,"tpm-tis-i2c-command");
 	if((r=tpm_tis_i2c_alloc_index(&tpm->index))!=0)goto fail;
-	if(snprintf(tpm->name,sizeof(tpm->name),"tpm-i2c%u",tpm->index)<0){r=EOVERFLOW;goto fail;}
+	tpm->indexed=true;
+	r=snprintf(tpm->name,sizeof(tpm->name),"tpm-i2c%u",tpm->index);
+	if(r<0||(size_t)r>=sizeof(tpm->name)){
+		r=EOVERFLOW;
+		goto fail;
+	}
 	r=devfs_register(tpm->name,FILE_CHAR,makedev(TPM_TIS_I2C_CHAR_MAJOR,tpm->index),
 		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&tpm_tis_i2c_fops,tpm);
 	if(r)goto fail;
@@ -529,6 +549,7 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 		did_vid,client->addr,tpm->name);
 	return 0;
 fail:
+	if(tpm->indexed)tpm_tis_i2c_free_index(tpm->index);
 	free(tpm);
 	return r;
 }
@@ -538,13 +559,20 @@ static int tpm_tis_i2c_remove(i2c_client*client){
 	int r;
 	if(!tpm)return 0;
 	mutex_lock(&tpm->command_lock);
-	if(tpm->open_count){mutex_unlock(&tpm->command_lock);return EBUSY;}
+	if(tpm->open_count){
+		mutex_unlock(&tpm->command_lock);
+		return EBUSY;
+	}
 	tpm->online=false;
 	mutex_unlock(&tpm->command_lock);
 	if(tpm->published){
 		r=devfs_unregister(tpm->name,FILE_CHAR,makedev(TPM_TIS_I2C_CHAR_MAJOR,tpm->index));
 		if(r&&r!=ENODEV)return r;
 		tpm->published=false;
+	}
+	if(tpm->indexed){
+		tpm_tis_i2c_free_index(tpm->index);
+		tpm->indexed=false;
 	}
 	client->data=NULL;
 	free(tpm);
