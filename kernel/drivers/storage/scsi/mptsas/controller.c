@@ -194,8 +194,6 @@ static int mptsas_initialize(mptsas_host*h){
 		offsetof(mptsas_ioc_facts_reply,max_buses)+sizeof(facts_reply.max_buses)
 	);
 	if(r!=0)return r;
-	h->reply_size=facts_reply.reply_frame_size?:MPTSAS_REPLY_SIZE;
-	h->reply_size=MIN(h->reply_size,MPTSAS_REPLY_SIZE);
 	h->max_devices=facts_reply.max_devices?:MPTSAS_MAX_TARGETS;
 	h->max_devices=MIN(h->max_devices,MPTSAS_MAX_TARGETS);
 	h->max_buses=facts_reply.max_buses?:1U;
