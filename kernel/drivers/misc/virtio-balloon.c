@@ -72,6 +72,7 @@ struct virtio_balloon{
 	bool pending;
 	bool stats_pending;
 	bool stopping;
+	bool preparing_remove;
 	bool reclaim_attached;
 	bool reclaim_removing;
 };
@@ -388,6 +389,10 @@ static int vballoon_update(virtio_balloon*b){
 		aligned=UINT32_MAX&~((uint32_t)VIRTIO_BALLOON_PFNS_PER_PAGE-1U);
 	target=(uint32_t)aligned;
 	mutex_lock_uninterruptible(&b->state_lock);
+	if(__atomic_load_n(&b->preparing_remove,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&b->state_lock);
+		return 0;
+	}
 	if(target==b->actual)r=0;
 	else if(target>b->actual)r=vballoon_inflate_locked(b,target);
 	else r=vballoon_deflate_locked(b,target);
@@ -511,16 +516,30 @@ fail:
 
 static int vballoon_prepare_remove(virtio_device*vdev){
 	virtio_balloon*b=vdev?vdev->driver_data:NULL;
+	bool reclaim;
+	int r=0;
 	if(!b)return 0;
-	if(!(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM)))return 0;
-	vballoon_reclaim_detach(b);
-	return 0;
+	reclaim=!!(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM));
+	__atomic_store_n(&b->preparing_remove,true,__ATOMIC_RELEASE);
+	complete(&b->worker_event);
+	if(reclaim)vballoon_reclaim_detach(b);
+	mutex_lock_uninterruptible(&b->state_lock);
+	if(b->actual)r=vballoon_deflate_locked(b,0);
+	if(!r&&(b->actual||!list_queue_empty(&b->pages)))r=EIO;
+	mutex_unlock(&b->state_lock);
+	if(!r)return 0;
+	__atomic_store_n(&b->preparing_remove,false,__ATOMIC_RELEASE);
+	if(reclaim)vballoon_reclaim_attach(b);
+	complete(&b->worker_event);
+	return r;
 }
 
 static void vballoon_cancel_remove(virtio_device*vdev){
 	virtio_balloon*b=vdev?vdev->driver_data:NULL;
-	if(b&&(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM)))
-		vballoon_reclaim_attach(b);
+	if(!b)return;
+	__atomic_store_n(&b->preparing_remove,false,__ATOMIC_RELEASE);
+	if(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM))vballoon_reclaim_attach(b);
+	complete(&b->worker_event);
 }
 
 static void vballoon_remove(virtio_device*vdev){
@@ -534,7 +553,6 @@ static void vballoon_remove(virtio_device*vdev){
 		b->worker=NULL;
 	}
 	mutex_lock_uninterruptible(&b->state_lock);
-	(void)vballoon_deflate_locked(b,0);
 	while(!list_queue_empty(&b->pages)){
 		list*node=list_queue_pop(&b->pages);
 		if(node)free_page(container_of(node,page,node));
