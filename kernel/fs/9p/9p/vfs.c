@@ -251,6 +251,22 @@ static int p9_mkdir_rpc(p9_file*parent,const char*name,mode_t mode,p9_qid*qid){
 	return r;
 }
 
+static int p9_unlinkat_rpc(p9_file*parent,const char*name,bool directory){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length;
+	int r;
+	if(unlikely(!parent||!parent->super||!name))RET(EINVAL);
+	if((r=p9_alloc_packet(parent->super,P9_TUNLINKAT,p9_next_tag(parent->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(parent->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent->fid))==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_packet_u32(&packet,directory?P9_AT_REMOVEDIR:0);
+	if(r==0)r=p9_finish_rpc(parent->super->transport,&packet,response,p9_min_msize(parent->super),&length);
+	free(response),free(request);
+	return r;
+}
+
 static int p9_getattr(p9_file*file){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -552,6 +568,15 @@ static int p9_close(file*fo){
 	return 0;
 }
 
+static int p9_remove(file*fo){
+	p9_file*state=fo?fo->userdata:NULL;
+	p9_file*parent=fo&&fo->parent?fo->parent->userdata:NULL;
+	if(unlikely(!fo||!state||!parent))RET(EINVAL);
+	if(unlikely(state->root))RET(EBUSY);
+	if(unlikely(state->super!=parent->super))RET(EXDEV);
+	return p9_unlinkat_rpc(parent,fo->name,fo->type==FILE_FOLDER);
+}
+
 static int p9_read_file(file*fo,void*buffer,size_t count,size_t*done){
 	p9_file*state=fo?fo->userdata:NULL;
 	int r;
@@ -702,6 +727,7 @@ static fs_driver p9_driver={
 	.fs_open=p9_open_file,
 	.fs_create=p9_create_file,
 	.fs_close=p9_close,
+	.fs_remove=p9_remove,
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,
 	.fs_readdir=p9_readdir,
