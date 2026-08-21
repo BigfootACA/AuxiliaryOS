@@ -424,7 +424,11 @@ static int pvs_quiesce(pci_dev*pdev){
 		r=pvs_adapter_reset(p);
 	}
 	mutex_unlock(&p->command_lock);
-	return r;
+	if(r)return r;
+	if(p->scsi&&(r=scsi_remove_host(p->scsi))!=0)return r;
+	pci_clear_master(pdev);
+	pvs_free_rings(p);
+	return 0;
 }
 
 static void pvs_release_hardware(pvscsi_host*p){
@@ -433,22 +437,6 @@ static void pvs_release_hardware(pvscsi_host*p){
 	pvs_free_rings(p);
 	pci_disable_device(p->pdev);
 	pci_set_drvdata(p->pdev,NULL);
-}
-
-static int pvs_deferred_release(void*argument){
-	pvscsi_host*p=argument;
-	int r;
-	if(!p||!p->scsi)return EINVAL;
-	while((r=scsi_remove_host(p->scsi))==EBUSY)task_msleep(100);
-	if(r){
-		log_warn("deferred PVSCSI host removal failed: %s",strerror(r));
-		return r;
-	}
-	scsi_host_free(p->scsi);
-	p->scsi=NULL;
-	pvs_release_hardware(p);
-	free(p);
-	return 0;
 }
 
 static void pvs_remove(pci_dev*pdev){
@@ -466,16 +454,6 @@ static void pvs_remove(pci_dev*pdev){
 		p->vectors_allocated=false;
 	}
 	if(p->scsi){
-		int r=scsi_remove_host(p->scsi);
-		if(r){
-			task*worker=task_create_kernel("pvscsi-remove",pvs_deferred_release,p);
-			if(worker&&task_start(worker)==0){
-				return;
-			}
-			if(worker)task_free(worker);
-			log_warn("%s SCSI host removal deferred but no worker is available: %s",pdev->name,strerror(r));
-			return;
-		}
 		scsi_host_free(p->scsi);
 		p->scsi=NULL;
 	}
