@@ -123,6 +123,7 @@ static int ctu_quiesce(pci_dev*pdev){
 		mmio_write32(card->cra+CTU_CRA_A2P_IE,0);
 		card->irq_gate_enabled=false;
 	}
+	pci_clear_master(pdev);
 	return 0;
 }
 
