@@ -44,7 +44,6 @@ typedef struct esb_watchdog{
 	char name[32];
 	bool reboot_registered;
 	bool previous_timeout;
-	bool initially_running;
 	watchdog_device watchdog;
 }esb_watchdog;
 
@@ -61,10 +60,14 @@ static void esb_reload(esb_watchdog*esb,uint16_t value){
 static int esb_start(watchdog_device*watchdog){
 	esb_watchdog*esb=container_of(watchdog,esb_watchdog,watchdog);
 	uint8_t lock=ESB_WDT_ENABLE;
+	uint8_t programmed;
 	int r;
 	esb_reload(esb,ESB_WDT_RELOAD);
 	if(watchdog->options&WDOG_NO_WAY_OUT)lock|=ESB_WDT_LOCK;
 	if((r=pci_write_config_byte(esb->pci,ESB_LOCK_REG,lock))!=0)return r;
+	if((r=pci_read_config_byte(esb->pci,ESB_LOCK_REG,&programmed))!=0)return r;
+	if(!(programmed&ESB_WDT_ENABLE))return EIO;
+	if((watchdog->options&WDOG_NO_WAY_OUT)&&!(programmed&ESB_WDT_LOCK))return EIO;
 	return 0;
 }
 
@@ -113,7 +116,6 @@ static int esb_initialize(esb_watchdog*esb){
 	if((r=pci_read_config_byte(esb->pci,ESB_LOCK_REG,&lock))!=0)return r;
 	if(lock&ESB_WDT_LOCK){
 		esb->watchdog.options|=WDOG_NO_WAY_OUT;
-		esb->initially_running=!!(lock&ESB_WDT_ENABLE);
 		log_warn("%s: watchdog configuration is locked",esb->pci->name);
 	}
 	if((r=pci_write_config_byte(esb->pci,ESB_LOCK_REG,0))!=0)return r;
@@ -164,7 +166,6 @@ static int esb_probe(pci_dev*pdev,const struct pci_device_id*id){
 		esb->reboot_registered=false;
 		goto disable;
 	}
-	esb->watchdog.running=esb->initially_running;
 	pci_set_drvdata(pdev,esb);
 	log_info(
 		"%s: Intel 6300ESB watchdog, heartbeat %u seconds%s%s",
