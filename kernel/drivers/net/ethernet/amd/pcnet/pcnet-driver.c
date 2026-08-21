@@ -393,6 +393,12 @@ int pcnet_worker(void*arg){
 		p->pending=0;
 		p->worker_active=true;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(pending&(PCNET_CSR0_BABL|PCNET_CSR0_MISS)){
+			flags=spinlock_lock_irqsave(&p->netdev->lock);
+			if(pending&PCNET_CSR0_BABL)p->netdev->stats.tx_errors++;
+			if(pending&PCNET_CSR0_MISS)p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,flags);
+		}
 		if(pending&(PCNET_CSR0_TINT|PCNET_CSR0_TXPOLL)){
 			flags=spinlock_lock_irqsave(&p->lock);
 			pcnet_tx_reclaim_locked(p);
