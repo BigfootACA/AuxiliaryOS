@@ -451,15 +451,59 @@ static int p9_check_pos(file*fo,off_t pos){
 	return pos<0?EINVAL:0;
 }
 
-static int p9_statfs(filesystem*fs,struct statfs*st){
-	(void)fs;
-	if(unlikely(!st))RET(EINVAL);
+static void p9_statfs_fallback(struct statfs*st){
 	memzero(st,sizeof(*st));
 	st->f_type=0x01021997;
 	st->f_bsize=4096;
 	st->f_frsize=4096;
 	st->f_namelen=P9_MAX_NAME;
-	return 0;
+}
+
+static int p9_statfs(filesystem*fs,struct statfs*st){
+	p9_super*super=fs?fs->userdata:NULL;
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint64_t blocks,bfree,bavail,files,ffree,fsid;
+	uint32_t type,bsize,namelen;
+	int r;
+	if(unlikely(!super||!st))RET(EINVAL);
+	if((r=p9_alloc_packet(super,P9_TSTATFS,p9_next_tag(super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,super->root_fid))==0)
+		r=p9_finish_rpc(super->transport,&packet,response,p9_min_msize(super),&length);
+	if(r==ENOSYS){
+		p9_statfs_fallback(st);
+		r=0;
+		goto done;
+	}
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&type);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&bsize);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&blocks);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&bfree);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&bavail);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&files);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&ffree);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&fsid);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&namelen);
+	if(r==0){
+		memzero(st,sizeof(*st));
+		st->f_type=type;
+		st->f_bsize=bsize;
+		st->f_frsize=bsize;
+		st->f_blocks=blocks;
+		st->f_bfree=bfree;
+		st->f_bavail=bavail;
+		st->f_files=files;
+		st->f_ffree=ffree;
+		st->f_fsid.__val[0]=(int32_t)(uint32_t)fsid;
+		st->f_fsid.__val[1]=(int32_t)(uint32_t)(fsid>>32);
+		st->f_namelen=namelen;
+	}
+done:
+	free(response),free(request);
+	return r;
 }
 
 static fs_driver p9_driver={
