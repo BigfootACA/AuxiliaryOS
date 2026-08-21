@@ -247,9 +247,12 @@ static int virtio_console_worker(void*argument){
 	for(;;){
 		int r;
 		do{
+			r=wait_for_completion_timeout(&controller->receive_event,VIRTIO_CONSOLE_WAIT_POLL_MS);
+		}while(r==EINTR);
+		if(r==ENOTSUP)do{
 			r=wait_for_completion(&controller->receive_event);
 		}while(r==EINTR);
-		if(r)return r;
+		if(r&&r!=ETIMEDOUT)return r;
 		if(__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE))break;
 		(void)virtio_console_drain_control(controller);
 		for(unsigned id=0;id<controller->max_ports;id++)if(controller->ports[id]){
