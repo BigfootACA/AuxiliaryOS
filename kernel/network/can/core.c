@@ -57,13 +57,14 @@ static bool can_endpoint_match_locked(
 	can_raw_endpoint*endpoint,net_device*dev,size_t length,
 	canid_t can_id,bool outgoing,void*origin
 ){
-	if(endpoint->closed||!endpoint->filter_count)return false;
+	if(endpoint->closed)return false;
 	if(endpoint->bound_dev&&endpoint->bound_dev!=dev)return false;
 	if(endpoint->ifindex&&endpoint->ifindex!=dev->ifindex)return false;
 	if(length==sizeof(struct canfd_frame)&&!endpoint->fd_frames)return false;
-	if((can_id&CAN_ERR_FLAG)&&endpoint->error_filter&&
-		!(can_id&endpoint->error_filter))return false;
 	if(outgoing&&origin==endpoint&&!endpoint->recv_own_msgs)return false;
+	if(can_id&CAN_ERR_FLAG)
+		return endpoint->error_filter&&(can_id&endpoint->error_filter);
+	if(!endpoint->filter_count)return false;
 	return can_filter_match(endpoint,can_id);
 }
 

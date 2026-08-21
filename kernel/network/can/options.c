@@ -71,7 +71,7 @@ int can_raw_setsockopt(
 		if(socket_buffer_read(value,0,&number,sizeof(uint32_t))!=0)RET(EFAULT);
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->closed)r=EBADF;
-		else endpoint->error_filter=(uint32_t)number;
+		else endpoint->error_filter=(uint32_t)number&CAN_ERR_MASK;
 		spinlock_unlock(&endpoint->lock);
 		if(r)return SETERR(r);
 		return 0;
