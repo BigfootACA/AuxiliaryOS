@@ -167,10 +167,16 @@ static int ne2k_set_mac(net_device*dev,const void*address,size_t length){
 
 static int ne2k_set_rx_mode(net_device*dev,uint32_t mode){
 	ne2k_private*p=ne2k_from_netdev(dev);
+	uint8_t multicast;
 	uintn_t flags;
 	if(unlikely(!p))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&p->lock);
 	if(p->running){
+		ne2k_select_page(p,0);
+		ne2k_write8(p,NE2K_RCR,NE2K_RCR_BROADCAST|NE2K_RCR_PHYSICAL);
+		ne2k_select_page(p,NE2K_CMD_PAGE1);
+		multicast=mode&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
+		for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
 		ne2k_select_page(p,0);
 		ne2k_write8(p,NE2K_RCR,ne2k_rx_config(mode));
 	}

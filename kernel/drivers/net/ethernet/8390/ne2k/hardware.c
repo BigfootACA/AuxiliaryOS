@@ -79,6 +79,7 @@ int ne2k_read_prom(ne2k_private*p,uint8_t*address){
 }
 
 int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
+	uint8_t multicast;
 	if(unlikely(!p||!p->netdev||!address))RET(EINVAL);
 	ne2k_reset(p);
 	CHKRET(ne2k_wait_reset(p));
@@ -94,7 +95,8 @@ int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
 	ne2k_select_page(p,NE2K_CMD_PAGE1);
 	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,address[i]);
 	ne2k_write8(p,NE2K_CURR,NE2K_RX_PAGE_FIRST);
-	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,0);
+	multicast=p->netdev->flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
+	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
 	ne2k_select_page(p,0);
 	ne2k_write8(p,NE2K_TCR,0);
 	ne2k_write8(p,NE2K_RCR,ne2k_rx_config(p->netdev->flags));
