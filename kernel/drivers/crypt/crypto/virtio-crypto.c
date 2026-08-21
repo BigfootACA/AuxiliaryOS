@@ -221,6 +221,7 @@ static int vc_submit(crypto_provider*provider,crypto_request*request){
 	virtio_crypto_op_data_req*data=NULL;
 	uint8_t*iv=NULL;
 	uint8_t status=VIRTIO_CRYPTO_ERR;
+	uint8_t decrypt_iv[CRYPTO_AES_BLOCK_SIZE]={0};
 	virtio_sg sg[5];
 	uint64_t session=0;
 	uint32_t algorithm,used;
@@ -242,6 +243,12 @@ static int vc_submit(crypto_provider*provider,crypto_request*request){
 			goto finish;
 		}
 		memcpy(iv,request->iv,CRYPTO_AES_BLOCK_SIZE);
+		if(!request->encrypt){
+			memcpy(
+				decrypt_iv,(const uint8_t*)request->src+request->length-CRYPTO_AES_BLOCK_SIZE,
+				CRYPTO_AES_BLOCK_SIZE
+			);
+		}
 	}
 	data->header.opcode=virtio_cpu_to_le32(
 		request->encrypt?VIRTIO_CRYPTO_CIPHER_ENCRYPT:VIRTIO_CRYPTO_CIPHER_DECRYPT
@@ -268,10 +275,11 @@ static int vc_submit(crypto_provider*provider,crypto_request*request){
 	if(!r&&iv){
 		const uint8_t*last=request->encrypt?
 			(uint8_t*)request->dst+request->length-CRYPTO_AES_BLOCK_SIZE:
-			(uint8_t*)request->src+request->length-CRYPTO_AES_BLOCK_SIZE;
+			decrypt_iv;
 		memcpy(request->iv,last,CRYPTO_AES_BLOCK_SIZE);
 	}
 finish:
+	memzero(decrypt_iv,sizeof(decrypt_iv));
 	if(iv){
 		memzero(iv,CRYPTO_AES_BLOCK_SIZE);
 		free(iv);
