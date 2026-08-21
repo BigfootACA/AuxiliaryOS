@@ -346,11 +346,11 @@ int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
 	d->buffer1=tulip_cpu_to_le32((uint32_t)(p->tx_buffers_dma+index*TULIP_BUFFER_SIZE));
 	d->length=tulip_cpu_to_le32(TULIP_DESC_INTERRUPT|TULIP_DESC_FIRST|TULIP_DESC_LAST|wire_length|
 		(index==TULIP_TX_RING_SIZE-1U?TULIP_DESC_RING_END:0));
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
 	dma_sync_single_for_device(
 		p->dma_dev,p->tx_ring_dma+index*sizeof(*d),sizeof(*d),DMA_BIDIRECTIONAL
 	);
-	__atomic_thread_fence(__ATOMIC_RELEASE);
-	d->status=tulip_cpu_to_le32(TULIP_DESC_OWN);
 	p->tx_next=(index+1U)%TULIP_TX_RING_SIZE;
 	p->tx_used++;
 	if(p->tx_used>=TULIP_TX_RING_SIZE-1U)(void)netdev_tx_stop(p->netdev);
