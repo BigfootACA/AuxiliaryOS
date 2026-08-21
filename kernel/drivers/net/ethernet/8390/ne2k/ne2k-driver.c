@@ -62,13 +62,13 @@ static int ne2k_open(net_device*dev){
 	}
 	if((r=irq_register(p->irq,ne2k_interrupt,p,"ne2k"))!=0)goto fail_worker;
 	p->irq_registered=true;
+	irq_enable(p->irq);
 	flags=spinlock_lock_irqsave(&p->lock);
 	p->pending=0;
 	p->stopping=false;
 	p->running=true;
 	ne2k_write8(p,NE2K_IMR,NE2K_ISR_MASK);
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	irq_enable(p->irq);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
 fail_worker:
