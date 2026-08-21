@@ -27,6 +27,10 @@ static pcnet_private*pcnet_from_netdev(net_device*dev){
 	return dev?*(pcnet_private**)netdev_priv(dev):NULL;
 }
 
+static void pcnet_enable_device_irq(pcnet_private*p){
+	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
+}
+
 static int pcnet_open(net_device*dev){
 	pcnet_private*p=pcnet_from_netdev(dev);
 	uintn_t flags;
@@ -59,6 +63,7 @@ static int pcnet_open(net_device*dev){
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if((r=pcnet_hw_start(p))!=0)goto fail_irq;
 	irq_enable(p->irq);
+	pcnet_enable_device_irq(p);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
 fail_irq:
@@ -174,12 +179,14 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	if(!r){
 		flags=spinlock_lock_irqsave(&p->lock);
 		p->running=true;
+		pcnet_enable_device_irq(p);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		return 0;
 	}
 	recover=pcnet_hw_start(p);
 	flags=spinlock_lock_irqsave(&p->lock);
 	p->running=!recover;
+	if(!recover)pcnet_enable_device_irq(p);
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if(recover){
 		(void)netdev_set_carrier(dev,false);

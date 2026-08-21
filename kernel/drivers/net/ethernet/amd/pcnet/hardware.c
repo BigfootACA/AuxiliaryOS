@@ -131,7 +131,7 @@ int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]){
 		usleep(10);
 	}
 	if(!(status&PCNET_CSR0_IDON))RET(ETIMEDOUT);
-	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
+	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_START);
 	return 0;
 }
 
