@@ -258,12 +258,12 @@ static int tpm_tis_i2c_request_locality(tpm_tis_i2c_device*tpm){
 	uint64_t deadline=timer_read_milliseconds()+TPM_TIS_I2C_TIMEOUT_MS;
 	uint8_t access;
 	if(tpm_tis_i2c_read8(tpm,TPM_ACCESS(0),&access)!=0)return EIO;
-	if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))==
+	if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY|TPM_ACCESS_REQUEST_USE))==
 		(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))return 0;
 	if(tpm_tis_i2c_write8(tpm,TPM_ACCESS(0),TPM_ACCESS_REQUEST_USE)!=0)return EIO;
 	while(timer_read_milliseconds()<=deadline){
 		if(tpm_tis_i2c_read8(tpm,TPM_ACCESS(0),&access)!=0)return EIO;
-		if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))==
+		if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY|TPM_ACCESS_REQUEST_USE))==
 			(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))return 0;
 		task_msleep(1);
 	}
