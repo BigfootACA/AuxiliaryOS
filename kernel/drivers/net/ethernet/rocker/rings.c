@@ -416,7 +416,7 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 		if(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN||
 			desc->tlv_size>ring->data_size||
 			rocker_tlv_payload_length(length_tlv)!=sizeof(length)||
-			!length||length>ring->packet_size
+			length<sizeof(ethernet_header)||length>ring->packet_size
 		)errors++;
 		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 		credits++;
@@ -452,7 +452,7 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
 			desc->tlv_size<=ring->data_size&&
 			rocker_tlv_payload_length(length_tlv)==sizeof(length)&&
-			length&&length<=ring->packet_size
+			length>=sizeof(ethernet_header)&&length<=ring->packet_size
 		){
 			(void)ethernet_receive(port->netdev,
 				ring->packets+index*ring->packet_size,length
