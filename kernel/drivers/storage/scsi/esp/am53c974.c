@@ -22,6 +22,7 @@ extern void esp_pio_stop(esp_pio_host*h);
 #define AM53C974_VENDOR 0x1022U
 #define AM53C974_DEVICE 0x2020U
 #define AM53C974_BAR 0U
+#define AM53C974_CORE_REG_SIZE 0x40U
 
 typedef struct am53c974_host{
 	esp_pio_host esp;
@@ -48,7 +49,8 @@ static int am53c974_probe(pci_dev*pdev,const struct pci_device_id*id){
 	int r;
 	(void)id;
 	if(unlikely(!pdev||(pdev->resource[AM53C974_BAR].flags&(
-		PCI_RESOURCE_IO|PCI_RESOURCE_MEM))==0))RET(ENODEV);
+		PCI_RESOURCE_IO|PCI_RESOURCE_MEM))==0||
+		pci_resource_len(pdev,AM53C974_BAR)<AM53C974_CORE_REG_SIZE))RET(ENODEV);
 	if((r=pci_enable_device(pdev))!=0)return r;
 	if(!(host=scsi_host_alloc(&am53c974_template,sizeof(*h)))){
 		r=ENOMEM;
