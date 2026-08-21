@@ -22,7 +22,7 @@
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
 
-#define SSD0303_COMMAND 0x80U
+#define SSD0303_COMMAND 0x00U
 #define SSD0303_DATA 0x40U
 #define SSD0303_DISPLAY_OFF 0xaeU
 #define SSD0303_DISPLAY_ON 0xafU
