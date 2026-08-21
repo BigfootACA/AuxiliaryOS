@@ -3,15 +3,15 @@
 #define _KERNEL_WATCHDOG_H
 #include<defines.h>
 #include<assert.h>
+#include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<errno.h>
 #include<limits.h>
-#include<list.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
+#include<kernel/task/sync.h>
 
 typedef struct device device;
+typedef struct task task;
 typedef struct watchdog_device watchdog_device;
 typedef struct watchdog_ops watchdog_ops;
 
@@ -35,17 +35,20 @@ struct watchdog_device{
 	uint32_t options;
 	mutex lock;
 	watchdog_device*next;
+	task*supervisor;
+	bool supervisor_stop;
+	bool supervisor_exited;
 	bool registered;
 	bool running;
 };
 
-int watchdog_register(watchdog_device*wd);
-int watchdog_unregister(watchdog_device*wd);
-watchdog_device*watchdog_get(const char*name);
-int watchdog_start(watchdog_device*wd);
-int watchdog_stop(watchdog_device*wd);
-int watchdog_ping(watchdog_device*wd);
-int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds);
-int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds);
+extern int watchdog_register(watchdog_device*wd);
+extern int watchdog_unregister(watchdog_device*wd);
+extern watchdog_device*watchdog_get(const char*name);
+extern int watchdog_start(watchdog_device*wd);
+extern int watchdog_stop(watchdog_device*wd);
+extern int watchdog_ping(watchdog_device*wd);
+extern int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds);
+extern int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds);
 
 #endif
