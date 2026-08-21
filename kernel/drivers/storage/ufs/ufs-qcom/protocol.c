@@ -546,7 +546,7 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	uint32_t residual;
 	uint16_t sense_length,data_segment,available;
-	uint8_t response,status;
+	uint8_t status;
 	bool invalid;
 	if(unlikely(!q||!q->response||!cmd||(!q->bounce&&cmd->data_len)))return EINVAL;
 	cmd->resid=cmd->data_len,cmd->sense_len=0;
@@ -554,14 +554,14 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	invalid=(q->response[0]&UFS_UPIU_TRANSACTION_MASK)!=UFS_UPIU_RESPONSE;
 	invalid|=q->response[3]!=0;
 	if(unlikely(invalid))return EPROTO;
-	response=q->response[6],status=q->response[7];
+	status=q->response[7];
 	memcpy(&residual,q->response+12,sizeof(residual));
 	residual=ufs_be32(residual);
 	if(unlikely((q->response[1]&UFS_UPIU_FLAG_OVERFLOW)||residual>cmd->data_len))return EOVERFLOW;
 	cmd->resid=residual;
 	if(cmd->direction==SCSI_DATA_FROM_DEVICE&&cmd->data_len)
 		memcpy(cmd->data,q->bounce,cmd->data_len-residual);
-	if(status==UFS_SCSI_STATUS_GOOD)return response?EIO:0;
+	if(status==UFS_SCSI_STATUS_GOOD)return 0;
 	memcpy(&data_segment,q->response+10,sizeof(data_segment));
 	data_segment=ufs_be16(data_segment);
 	if(data_segment){
