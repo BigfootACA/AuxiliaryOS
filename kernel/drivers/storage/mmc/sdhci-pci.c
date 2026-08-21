@@ -112,7 +112,8 @@
 #define SDHCI_INT_ERROR_MASK            0xffff8000U
 #define SDHCI_INT_REQUEST_MASK          (SDHCI_INT_RESPONSE|SDHCI_INT_DATA_END|\
 	SDHCI_INT_SPACE_AVAIL|SDHCI_INT_DATA_AVAIL|SDHCI_INT_ERROR_MASK)
-#define SDHCI_INT_CARD_MASK             (SDHCI_INT_CARD_INSERT|SDHCI_INT_CARD_REMOVE|SDHCI_INT_CARD_INT)
+#define SDHCI_INT_CARD_DETECT_MASK      (SDHCI_INT_CARD_INSERT|SDHCI_INT_CARD_REMOVE)
+#define SDHCI_INT_CARD_MASK             (SDHCI_INT_CARD_DETECT_MASK|SDHCI_INT_CARD_INT)
 #define SDHCI_INT_HANDLED_MASK          (SDHCI_INT_REQUEST_MASK|SDHCI_INT_CARD_MASK)
 
 #define SDHCI_CAP_8BIT                  BIT(18)
@@ -140,6 +141,7 @@ struct sdhci_pci_host{
 	bool irq_registered;
 	bool vectors_allocated;
 	bool writing;
+	bool sdio_irq_enabled;
 };
 
 static inline uint8_t sdhci_read8(sdhci_pci_host*host,unsigned offset){
@@ -266,7 +268,7 @@ static bool sdhci_pci_irq(unsigned irq,void*argument){
 		return false;
 	}
 	sdhci_write32(host,SDHCI_INT_STATUS,status&SDHCI_INT_HANDLED_MASK);
-	if(status&SDHCI_INT_CARD_INT)sdio=true;
+	if(host->sdio_irq_enabled&&(status&SDHCI_INT_CARD_INT))sdio=true;
 	if(host->request){
 		host->status_sum|=status&SDHCI_INT_REQUEST_MASK;
 		if(host->request->data)sdhci_pio(host);
@@ -334,9 +336,11 @@ static int sdhci_pci_request(mmc_host*mmc,mmc_request*request){
 	}else if(command->flags&MMC_RSP_BUSY){
 		interrupts|=SDHCI_INT_DATA_END;
 	}
+	interrupts|=SDHCI_INT_CARD_DETECT_MASK;
+	if(host->sdio_irq_enabled)interrupts|=SDHCI_INT_CARD_INT;
 	command_value=sdhci_command_value(command,request->data!=NULL);
-	sdhci_write32(host,SDHCI_INT_ENABLE,interrupts|SDHCI_INT_CARD_INT);
-	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,interrupts|SDHCI_INT_CARD_INT);
+	sdhci_write32(host,SDHCI_INT_ENABLE,interrupts);
+	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,interrupts);
 	sdhci_write32(host,SDHCI_ARGUMENT,command->arg);
 	sdhci_write16(host,SDHCI_TRANSFER_MODE,transfer);
 	sdhci_write16(host,SDHCI_COMMAND,command_value);
@@ -406,11 +410,33 @@ static int sdhci_pci_get_ro(mmc_host*mmc){
 	return !(sdhci_read32(host,SDHCI_PRESENT_STATE)&SDHCI_WRITE_PROTECT);
 }
 
+static int sdhci_pci_enable_sdio_irq(mmc_host*mmc,bool enable){
+	sdhci_pci_host*host=container_of(mmc,sdhci_pci_host,host);
+	uint32_t interrupt_enable;
+	uint32_t signal_enable;
+	uintn_t flags=spinlock_lock_irqsave(&host->lock);
+	interrupt_enable=sdhci_read32(host,SDHCI_INT_ENABLE);
+	signal_enable=sdhci_read32(host,SDHCI_SIGNAL_ENABLE);
+	if(enable){
+		interrupt_enable|=SDHCI_INT_CARD_INT;
+		signal_enable|=SDHCI_INT_CARD_INT;
+	}else{
+		interrupt_enable&=~SDHCI_INT_CARD_INT;
+		signal_enable&=~SDHCI_INT_CARD_INT;
+	}
+	host->sdio_irq_enabled=enable;
+	sdhci_write32(host,SDHCI_INT_ENABLE,interrupt_enable);
+	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,signal_enable);
+	spinlock_unlock_irqrestore(&host->lock,flags);
+	return 0;
+}
+
 static const mmc_host_ops sdhci_pci_ops={
 	.request=sdhci_pci_request,
 	.set_ios=sdhci_pci_set_ios,
 	.get_cd=sdhci_pci_get_cd,
 	.get_ro=sdhci_pci_get_ro,
+	.enable_sdio_irq=sdhci_pci_enable_sdio_irq,
 };
 
 static int sdhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
@@ -458,8 +484,8 @@ static int sdhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 		.bus_width=capabilities&SDHCI_CAP_8BIT?8U:4U,
 	};
 	if((r=mmc_add_host(&host->host))!=0)goto irq;
-	sdhci_write32(host,SDHCI_INT_ENABLE,SDHCI_INT_CARD_MASK);
-	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,SDHCI_INT_CARD_MASK);
+	sdhci_write32(host,SDHCI_INT_ENABLE,SDHCI_INT_CARD_DETECT_MASK);
+	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,SDHCI_INT_CARD_DETECT_MASK);
 	pci_set_drvdata(pdev,host);
 	irq_enable(host->irq);
 	dev_info(host->host.dev,"Generic PCI SDHCI v%u.%u at BAR%u, %u Hz, IRQ %u, PIO",
