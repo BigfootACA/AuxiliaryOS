@@ -196,6 +196,7 @@ static int tulip_probe(pci_dev*pdev,const struct pci_device_id*id){
 	spinlock_init(&p->lock);
 	p->worker_wait=(wait_queue)wait_queue_initiator("tulip-worker");
 	if((r=pci_enable_device(pdev))!=0)goto fail;
+	if((r=dma_set_mask_and_coherent(p->dma_dev,UINT32_MAX))!=0)goto disable;
 	if((r=tulip_find_bar(pdev,&bar))!=0)goto disable;
 	if(!(p->io=pci_iomap(pdev,bar))){
 		r=ENODEV;
