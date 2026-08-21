@@ -254,6 +254,26 @@ static int p9_mkdir_rpc(p9_file*parent,const char*name,mode_t mode,p9_qid*qid){
 	return r;
 }
 
+static int p9_mknod_rpc(p9_file*parent,const char*name,mode_t mode,dev_t rdev,p9_qid*qid){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	int r;
+	if(unlikely(!parent||!parent->super||!name||!qid))RET(EINVAL);
+	if((r=p9_alloc_packet(parent->super,P9_TMKNOD,p9_next_tag(parent->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(parent->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent->fid))==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_packet_u32(&packet,mode);
+	if(r==0)r=p9_packet_u32(&packet,major(rdev));
+	if(r==0)r=p9_packet_u32(&packet,minor(rdev));
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_finish_rpc(parent->super->transport,&packet,response,p9_min_msize(parent->super),&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,qid);
+	free(response),free(request);
+	return r;
+}
+
 static int p9_unlinkat_rpc(p9_file*parent,const char*name,bool directory){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -592,6 +612,40 @@ fail:
 	return r;
 }
 
+static int p9_mknod_file(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev){
+	p9_file*source=parent?parent->userdata:NULL,*state=NULL;
+	p9_qid created={0};
+	file*child=NULL;
+	mode_t disk_mode;
+	int r;
+	if(unlikely(!source||!out||!name))RET(EINVAL);
+	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
+	switch(type){
+		case FILE_CHAR:disk_mode=S_IFCHR;break;
+		case FILE_BLOCK:disk_mode=S_IFBLK;break;
+		case FILE_SOCKET:disk_mode=S_IFSOCK;break;
+		default:RET(EINVAL);
+	}
+	disk_mode|=mode&07777;
+	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
+	state->super=source->super,state->fid=P9_NOFID,state->mode=disk_mode,state->rdev=rdev;
+	if(unlikely(!(child=file_new_child(parent,name,type)))){
+		free(state);
+		RET(ENOMEM);
+	}
+	if((r=p9_mknod_rpc(source,name,disk_mode,rdev,&created))!=0)goto fail;
+	if((r=p9_walk(source->super,source->fid,name,&state->fid,&state->qid))!=0)goto fail;
+	if(unlikely(state->qid.path!=created.path)){r=EPROTO;goto fail;}
+	child->userdata=state,child->mode=mode&07777,child->rdev=rdev,child->ino=state->qid.path;
+	*out=child;
+	return 0;
+fail:
+	if(state->fid!=P9_NOFID)(void)p9_clunk(source->super,state->fid);
+	file_unref(child);
+	free(state);
+	return r;
+}
+
 static int p9_close(file*fo){
 	p9_file*state=fo?fo->userdata:NULL;
 	if(!fo)return EINVAL;
@@ -794,6 +848,7 @@ static fs_driver p9_driver={
 	.fs_statfs=p9_statfs,
 	.fs_open=p9_open_file,
 	.fs_create=p9_create_file,
+	.fs_mknod=p9_mknod_file,
 	.fs_close=p9_close,
 	.fs_remove=p9_remove,
 	.fs_move=p9_move_file,
