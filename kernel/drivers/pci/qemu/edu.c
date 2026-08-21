@@ -49,8 +49,10 @@ static bool qemu_edu_irq(unsigned irq,void*argument){
 	uint32_t status;
 	(void)irq;
 	if(unlikely(!edu||!edu->mmio))return false;
-	status=mmio_read32(edu->mmio+EDU_REG_IRQ_STATUS)&(EDU_IRQ_FACTORIAL|EDU_IRQ_DMA);
+	status=mmio_read32(edu->mmio+EDU_REG_IRQ_STATUS);
 	if(!status)return false;
+	/* Acknowledge the complete pending value, including bits introduced by
+	 * newer EDU revisions, so an unrecognised bit cannot retrigger forever. */
 	mmio_write32(edu->mmio+EDU_REG_IRQ_ACK,status);
 	return true;
 }
