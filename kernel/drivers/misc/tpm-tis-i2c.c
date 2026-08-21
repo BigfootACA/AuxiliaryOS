@@ -49,6 +49,8 @@
 #define TPM_I2C_DATA_CSUM_ENABLE     0x40U
 #define TPM_DATA_CSUM                0x44U
 #define TPM_LOC_SEL                  0x0fffU
+#define TPM_INT_ENABLE(_l)           (0x0008U+((_l)<<12U))
+#define TPM_INTF_CAPS(_l)            (0x0014U+((_l)<<12U))
 #define TPM_GUARD_TIME_RR_MASK       0x00100000U
 #define TPM_GUARD_TIME_RW_MASK       0x00080000U
 #define TPM_GUARD_TIME_WR_MASK       0x00040000U
@@ -69,6 +71,11 @@
 #define TPM_STS_GO                   BIT(5)
 #define TPM_STS_DATA_AVAIL           BIT(4)
 #define TPM_STS_DATA_EXPECT          BIT(3)
+#define TPM_ACCESS_READ_ZERO         0x48U
+#define TPM_INT_ENABLE_READ_ZERO     0x7fffff60U
+#define TPM_STS_READ_ZERO            0x23U
+#define TPM_INTF_CAPS_READ_ZERO      0x0ffff000U
+#define TPM_I2C_INTF_CAPS_READ_ZERO  0x80000000U
 
 typedef struct tpm_tis_i2c_device tpm_tis_i2c_device;
 typedef struct tpm_tis_i2c_file tpm_tis_i2c_file;
@@ -152,26 +159,49 @@ static unsigned tpm_tis_i2c_register(unsigned address){
 	return address;
 }
 
+static int tpm_tis_i2c_sanity_check(unsigned address,const uint8_t*buffer,size_t length){
+	uint32_t mask,value;
+	if(length==sizeof(uint8_t))value=buffer[0];
+	else if(length==sizeof(uint16_t))value=(uint32_t)buffer[0]|((uint32_t)buffer[1]<<8U);
+	else if(length==sizeof(uint32_t))value=(uint32_t)buffer[0]|((uint32_t)buffer[1]<<8U)|
+		((uint32_t)buffer[2]<<16U)|((uint32_t)buffer[3]<<24U);
+	else return 0;
+	switch(tpm_tis_i2c_register(address)){
+		case TPM_I2C_ACCESS:mask=TPM_ACCESS_READ_ZERO;break;
+		case TPM_INT_ENABLE(0):mask=TPM_INT_ENABLE_READ_ZERO;break;
+		case TPM_STS(0):mask=TPM_STS_READ_ZERO;break;
+		case TPM_INTF_CAPS(0):mask=TPM_INTF_CAPS_READ_ZERO;break;
+		case TPM_I2C_INTERFACE_CAPABILITY:mask=TPM_I2C_INTF_CAPS_READ_ZERO;break;
+		default:return 0;
+	}
+	return value&mask?EIO:0;
+}
+
 static int tpm_tis_i2c_read_reg(
 	tpm_tis_i2c_device*tpm,unsigned address,uint8_t*buffer,size_t length
 ){
 	i2c_msg message;
 	uint8_t reg;
-	size_t offset=0;
+	int r=EIO;
 	if(unlikely(!tpm||(!buffer&&length)||length>UINT16_MAX))RET(EINVAL);
 	reg=(uint8_t)tpm_tis_i2c_register(address);
-	while(offset<length){
-		size_t count=MIN(length-offset,(size_t)TPM_TIS_I2C_CHUNK);
-		message=(i2c_msg){.addr=tpm->client->addr,.flags=0,.len=1,.buf=&reg};
-		if(tpm_tis_i2c_transfer(tpm,&message,1)!=0)return EIO;
-		message=(i2c_msg){
-			.addr=tpm->client->addr,.flags=I2C_M_RD,
-			.len=(uint16_t)count,.buf=buffer+offset
-		};
-		if(tpm_tis_i2c_transfer(tpm,&message,1)!=0)return EIO;
-		offset+=count;
+	for(unsigned attempt=0;attempt<TPM_TIS_I2C_RETRIES;attempt++){
+		size_t offset=0;
+		while(offset<length){
+			size_t count=MIN(length-offset,(size_t)TPM_TIS_I2C_CHUNK);
+			message=(i2c_msg){.addr=tpm->client->addr,.flags=0,.len=1,.buf=&reg};
+			if((r=tpm_tis_i2c_transfer(tpm,&message,1))!=0)return r;
+			message=(i2c_msg){
+				.addr=tpm->client->addr,.flags=I2C_M_RD,
+				.len=(uint16_t)count,.buf=buffer+offset
+			};
+			if((r=tpm_tis_i2c_transfer(tpm,&message,1))!=0)return r;
+			offset+=count;
+		}
+		if((r=tpm_tis_i2c_sanity_check(address,buffer,length))==0)return 0;
+		if(attempt+1U<TPM_TIS_I2C_RETRIES)usleep(TPM_TIS_I2C_ERROR_GUARD_US);
 	}
-	return 0;
+	return r;
 }
 
 static int tpm_tis_i2c_write_reg(
