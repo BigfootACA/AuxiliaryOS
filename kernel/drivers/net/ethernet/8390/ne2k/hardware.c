@@ -91,10 +91,10 @@ int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
 	ne2k_write8(p,NE2K_TCR,NE2K_TCR_LOOPBACK);
 	ne2k_write8(p,NE2K_PSTART,NE2K_RX_START_PAGE);
 	ne2k_write8(p,NE2K_PSTOP,NE2K_RX_STOP_PAGE);
-	ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
+	ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_STOP_PAGE-1U);
 	ne2k_select_page(p,NE2K_CMD_PAGE1);
 	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,address[i]);
-	ne2k_write8(p,NE2K_CURR,NE2K_RX_PAGE_FIRST);
+	ne2k_write8(p,NE2K_CURR,NE2K_RX_START_PAGE);
 	multicast=p->netdev->flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
 	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
 	ne2k_select_page(p,0);
@@ -159,7 +159,12 @@ int ne2k_tx_start_locked(ne2k_private*p,const void*packet,size_t length){
 }
 
 static uint8_t ne2k_next_page(uint8_t page){
-	return page+1U>=NE2K_RX_STOP_PAGE?NE2K_RX_PAGE_FIRST:(uint8_t)(page+1U);
+	return page+1U>=NE2K_RX_STOP_PAGE?NE2K_RX_START_PAGE:(uint8_t)(page+1U);
+}
+
+static uint8_t ne2k_advance_page(uint8_t page,unsigned count){
+	while(count--)page=ne2k_next_page(page);
+	return page;
 }
 
 static bool ne2k_packet_available_locked(ne2k_private*p,uint8_t*page,uint8_t*current_page){
@@ -178,7 +183,7 @@ bool ne2k_rx_process(ne2k_private*p){
 	bool more=false;
 	uint8_t page=0;
 	for(unsigned budget=0;budget<NE2K_RX_BUDGET;budget++){
-		uint8_t header[4],page,next,current;
+		uint8_t header[4],page,next,current,expected;
 		uint16_t count;
 		size_t length;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
@@ -196,15 +201,28 @@ bool ne2k_rx_process(ne2k_private*p){
 		next=header[1];
 		count=(uint16_t)header[2]|(uint16_t)header[3]<<8;
 		length=count>=4U?count-4U:0;
-		if(next<NE2K_RX_PAGE_FIRST||next>=NE2K_RX_STOP_PAGE||length<14U||length>NE2K_MAX_FRAME){
+		expected=ne2k_advance_page(page,1U+(count>>8));
+		if(
+			next<NE2K_RX_START_PAGE||next>=NE2K_RX_STOP_PAGE||
+			length<14U||length>NE2K_MAX_FRAME||
+			(next!=expected&&next!=ne2k_next_page(expected))
+		){
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
 			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
-			if(current>=NE2K_RX_PAGE_FIRST&&current<NE2K_RX_STOP_PAGE)
-				ne2k_write8(p,NE2K_BOUNDARY,current==NE2K_RX_PAGE_FIRST?NE2K_RX_STOP_PAGE-1U:current-1U);
-			else ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
+			if(current>=NE2K_RX_START_PAGE&&current<NE2K_RX_STOP_PAGE)
+				ne2k_write8(p,NE2K_BOUNDARY,current==NE2K_RX_START_PAGE?NE2K_RX_STOP_PAGE-1U:current-1U);
+			else ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_STOP_PAGE-1U);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			break;
+		}
+		if((header[0]&0x0fU)!=NE2K_RSR_RX_OK){
+			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
+			p->netdev->stats.rx_errors++;
+			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+			ne2k_write8(p,NE2K_BOUNDARY,next==NE2K_RX_START_PAGE?NE2K_RX_STOP_PAGE-1U:next-1U);
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			continue;
 		}
 		{
 			uint16_t address=((uint16_t)page<<8)+4U;
@@ -214,7 +232,7 @@ bool ne2k_rx_process(ne2k_private*p){
 			if(
 				ne2k_remote_dma_locked(p,address,p->rx_scratch,first,false)!=0||
 				(first<length&&ne2k_remote_dma_locked(
-					p,(uint16_t)NE2K_RX_PAGE_FIRST<<8,p->rx_scratch+first,length-first,false
+					p,(uint16_t)NE2K_RX_START_PAGE<<8,p->rx_scratch+first,length-first,false
 				)!=0)
 			){
 				uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
@@ -224,7 +242,7 @@ bool ne2k_rx_process(ne2k_private*p){
 				break;
 			}
 		}
-		ne2k_write8(p,NE2K_BOUNDARY,next==NE2K_RX_PAGE_FIRST?NE2K_RX_STOP_PAGE-1U:next-1U);
+		ne2k_write8(p,NE2K_BOUNDARY,next==NE2K_RX_START_PAGE?NE2K_RX_STOP_PAGE-1U:next-1U);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		(void)ethernet_receive(p->netdev,p->rx_scratch,length);
 	}

@@ -19,7 +19,6 @@
 #define NE2K_TX_START_PAGE       0x40U
 #define NE2K_RX_START_PAGE       0x4cU
 #define NE2K_RX_STOP_PAGE        0x80U
-#define NE2K_RX_PAGE_FIRST       (NE2K_RX_START_PAGE+1U)
 #define NE2K_MAX_FRAME           1518U
 #define NE2K_MIN_FRAME           60U
 #define NE2K_RX_BUDGET           32U
@@ -62,6 +61,8 @@
 #define NE2K_ISR_RDC            0x40U
 #define NE2K_ISR_RESET          0x80U
 #define NE2K_ISR_MASK           0x3fU
+
+#define NE2K_RSR_RX_OK          0x01U
 
 #define NE2K_RCR_BROADCAST      0x04U
 #define NE2K_RCR_MULTICAST      0x08U
