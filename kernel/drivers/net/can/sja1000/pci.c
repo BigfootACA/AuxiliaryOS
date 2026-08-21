@@ -117,10 +117,11 @@ static int sja_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1){
-		r=count?:ENOSPC;
+		r=count<0?-count:ENOSPC;
 		goto disable;
 	}
 	if((r=pci_irq_vector(pdev,0))<0){
+		r=-r;
 		pci_free_irq_vectors(pdev);
 		goto disable;
 	}
