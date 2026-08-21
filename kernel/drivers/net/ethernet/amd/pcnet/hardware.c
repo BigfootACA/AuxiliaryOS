@@ -29,8 +29,7 @@ static void pcnet_init_descriptor_state(pcnet_private*p){
 		d->buf_length=pcnet_cpu_to_le16((uint16_t)(0U-PCNET_BUFFER_SIZE));
 		d->msg_length=0;
 		d->reserved=0;
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		d->status=pcnet_cpu_to_le16(PCNET_DESC_OWN);
+		__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_OWN),__ATOMIC_RELEASE);
 	}
 	for(unsigned i=0;i<PCNET_TX_RING_SIZE;i++){
 		pcnet_tx_desc*d=&p->tx_ring[i];
@@ -183,7 +182,7 @@ void pcnet_tx_reclaim_locked(pcnet_private*p){
 	bool freed=false;
 	while(p->tx_used){
 		pcnet_tx_desc*d=&p->tx_ring[p->tx_clean];
-		uint16_t status=pcnet_le16_to_cpu(d->status);
+		uint16_t status=pcnet_le16_to_cpu(__atomic_load_n(&d->status,__ATOMIC_ACQUIRE));
 		if(status&PCNET_DESC_OWN)break;
 		if(status&PCNET_DESC_ERR){
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
@@ -211,7 +210,7 @@ bool pcnet_rx_process(pcnet_private*p){
 			return false;
 		}
 		d=&p->rx_ring[p->rx_index];
-		status=pcnet_le16_to_cpu(d->status);
+		status=pcnet_le16_to_cpu(__atomic_load_n(&d->status,__ATOMIC_ACQUIRE));
 		if(status&PCNET_DESC_OWN){
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			return false;
@@ -226,7 +225,7 @@ bool pcnet_rx_process(pcnet_private*p){
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
 			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
-			d->status=pcnet_cpu_to_le16(PCNET_DESC_OWN);
+			__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_OWN),__ATOMIC_RELEASE);
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			continue;
@@ -235,7 +234,7 @@ bool pcnet_rx_process(pcnet_private*p){
 		(void)ethernet_receive(p->netdev,packet,length);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
-			d->status=pcnet_cpu_to_le16(PCNET_DESC_OWN);
+			__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_OWN),__ATOMIC_RELEASE);
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 		}
 		spinlock_unlock_irqrestore(&p->lock,flags);

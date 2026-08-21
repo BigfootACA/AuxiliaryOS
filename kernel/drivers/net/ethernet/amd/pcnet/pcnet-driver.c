@@ -160,8 +160,7 @@ static int pcnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	d->base=pcnet_cpu_to_le32((uint32_t)(p->tx_buffers_dma+index*PCNET_BUFFER_SIZE));
 	d->length=pcnet_cpu_to_le16((uint16_t)(0U-length));
 	d->misc=0;
-	__atomic_thread_fence(__ATOMIC_RELEASE);
-	d->status=pcnet_cpu_to_le16(PCNET_DESC_TX_DEFAULT);
+	__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_TX_DEFAULT),__ATOMIC_RELEASE);
 	p->tx_next=(index+1)%PCNET_TX_RING_SIZE;
 	p->tx_used++;
 	if(p->tx_used>=PCNET_TX_RING_SIZE)(void)netdev_tx_stop(dev);
