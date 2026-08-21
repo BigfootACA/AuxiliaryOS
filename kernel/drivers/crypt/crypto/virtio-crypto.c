@@ -359,9 +359,9 @@ static int vc_probe(virtio_device*vdev){
 		.priority=150,
 		.private=vc,
 	};
+	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail;
 	if((r=crypto_provider_register(&vc->provider))!=0)goto fail;
 	vc->provider_registered=true;
-	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail;
 	dev_info(vdev->dev,"VirtIO crypto AES provider ready (queues=%u)",vc->max_dataqueues);
 	return 0;
 fail:
