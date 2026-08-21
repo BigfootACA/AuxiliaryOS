@@ -228,6 +228,10 @@ static int pvs_queuecommand(scsi_command*command){
 	if(unlikely(__atomic_load_n(&p->stopping,__ATOMIC_ACQUIRE)))return ENODEV;
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if((r=mutex_lock(&p->command_lock))!=0)return r;
+	if(unlikely(__atomic_load_n(&p->stopping,__ATOMIC_ACQUIRE))){
+		mutex_unlock(&p->command_lock);
+		return ENODEV;
+	}
 	if(__atomic_load_n(&p->command_active,__ATOMIC_ACQUIRE)){
 		mutex_unlock(&p->command_lock);
 		return EBUSY;
