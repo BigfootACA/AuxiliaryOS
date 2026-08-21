@@ -217,6 +217,10 @@ static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
 			);
 			warned=true;
 		}
+		/* A missed queue interrupt can leave used buffers pending while the
+		 * available ring appears full.  Harvest completions before sleeping so
+		 * refill does not depend on a notification that may never arrive. */
+		(void)vnet_rx_complete(net);
 		(void)wait_queue_wait_timeout(&net->rx_wait,1);
 	}
 }
