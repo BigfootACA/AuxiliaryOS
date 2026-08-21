@@ -59,6 +59,10 @@ static int ne2k_open(net_device*dev){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		return 0;
 	}
+	/* A stopped instance leaves the worker's termination flag set. Clear it
+	 * before creating the replacement worker so it cannot exit during reopen. */
+	p->stopping=false;
+	p->pending=0;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if((r=ne2k_hw_init(p))!=0)return r;
 	p->worker=task_create_kernel_ex("ne2k-rx",ne2k_worker,p,TASK_PRIORITY_DEFAULT,false);
@@ -75,8 +79,6 @@ static int ne2k_open(net_device*dev){
 	p->irq_registered=true;
 	irq_enable(p->irq);
 	flags=spinlock_lock_irqsave(&p->lock);
-	p->pending=0;
-	p->stopping=false;
 	p->running=true;
 	ne2k_write8(p,NE2K_IMR,NE2K_ISR_MASK);
 	spinlock_unlock_irqrestore(&p->lock,flags);
