@@ -39,6 +39,8 @@
 #define TPM_TIS_I2C_TIMEOUT_MS       4000U
 #define TPM_TIS_I2C_RETRIES          3U
 #define TPM_TIS_I2C_CHUNK            32U
+#define TPM_TIS_I2C_DEFAULT_GUARD_US 300U
+#define TPM_TIS_I2C_ERROR_GUARD_US   300U
 
 #define TPM_I2C_LOC_SEL              0x00U
 #define TPM_I2C_ACCESS               0x04U
@@ -47,6 +49,12 @@
 #define TPM_I2C_DATA_CSUM_ENABLE     0x40U
 #define TPM_DATA_CSUM                0x44U
 #define TPM_LOC_SEL                  0x0fffU
+#define TPM_GUARD_TIME_RR_MASK       0x00100000U
+#define TPM_GUARD_TIME_RW_MASK       0x00080000U
+#define TPM_GUARD_TIME_WR_MASK       0x00040000U
+#define TPM_GUARD_TIME_WW_MASK       0x00020000U
+#define TPM_GUARD_TIME_MIN_MASK      0x0001fe00U
+#define TPM_GUARD_TIME_MIN_SHIFT     9U
 
 #define TPM_ACCESS(_l)               (0x0000U+((_l)<<12U))
 #define TPM_STS(_l)                  (0x0018U+((_l)<<12U))
@@ -81,6 +89,8 @@ struct tpm_tis_i2c_device{
 	bool online;
 	bool published;
 	bool indexed;
+	bool guard_read;
+	bool guard_write;
 	char name[32];
 	unsigned guard_us;
 	uint8_t io_buffer[TPM_TIS_I2C_CHUNK+1U];
@@ -124,11 +134,12 @@ static int tpm_tis_i2c_transfer(
 		done=0;
 		r=i2c_transfer(tpm->client->adapter,messages,count,&done);
 		if(!r&&done==count){
-			if(tpm->guard_us)usleep(tpm->guard_us);
+			bool guard=messages[count-1].flags&I2C_M_RD?tpm->guard_read:tpm->guard_write;
+			if(guard&&tpm->guard_us)usleep(tpm->guard_us);
 			return 0;
 		}
 		if(!r)r=EIO;
-		if(attempt+1U<TPM_TIS_I2C_RETRIES)usleep(250);
+		usleep(TPM_TIS_I2C_ERROR_GUARD_US);
 	}
 	return r;
 }
@@ -516,7 +527,9 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	if(unlikely(!client||!client->adapter))RET(ENODEV);
 	if(unlikely(!(tpm=zalloc(sizeof(*tpm)))))RET(ENOMEM);
 	tpm->client=client;
-	tpm->guard_us=250U;
+	tpm->guard_read=true;
+	tpm->guard_write=true;
+	tpm->guard_us=TPM_TIS_I2C_DEFAULT_GUARD_US;
 	if((r=tpm_tis_i2c_read32(tpm,TPM_DID_VID(0),&did_vid))!=0)goto fail;
 	if(did_vid==0U||did_vid==UINT32_MAX){
 		r=ENODEV;
@@ -524,10 +537,12 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	}
 	{
 		uint32_t capabilities;
-		if(!tpm_tis_i2c_read32(tpm,TPM_I2C_INTERFACE_CAPABILITY,&capabilities)){
-			unsigned minimum=(capabilities>>9U)&0x1ffU;
-			if(minimum)tpm->guard_us=minimum+(minimum/5U);
-		}
+		unsigned minimum;
+		if((r=tpm_tis_i2c_read32(tpm,TPM_I2C_INTERFACE_CAPABILITY,&capabilities))!=0)goto fail;
+		tpm->guard_read=capabilities&(TPM_GUARD_TIME_RR_MASK|TPM_GUARD_TIME_RW_MASK);
+		tpm->guard_write=capabilities&(TPM_GUARD_TIME_WR_MASK|TPM_GUARD_TIME_WW_MASK);
+		minimum=(capabilities&TPM_GUARD_TIME_MIN_MASK)>>TPM_GUARD_TIME_MIN_SHIFT;
+		tpm->guard_us=minimum+(minimum/5U);
 	}
 	/* Select locality zero before accessing the TIS FIFO. */
 	if((r=tpm_tis_i2c_write8(tpm,TPM_LOC_SEL,0))!=0)goto fail;
