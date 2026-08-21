@@ -222,7 +222,9 @@ int rocker_command(
 		mutex_unlock(&owner->command_lock);
 		return r==EINTR?r:ETIMEDOUT;
 	}
-	if(ring->desc[index].comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)r=EIO;
+	if(ring->desc[index].comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN||
+		ring->desc[index].tlv_size>ring->data_size
+	)r=EIO;
 	else if(process)r=process(
 		port,ring->data+index*ring->data_size,ring->desc[index].tlv_size,arg
 	);
