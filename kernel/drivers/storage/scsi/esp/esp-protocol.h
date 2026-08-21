@@ -31,6 +31,7 @@
 #define ESP_CMD_SMSG    0x20U
 #define ESP_CMD_RMSG    0x28U
 #define ESP_CMD_SELA    0x42U
+#define ESP_CMD_SELAS   0x43U
 #define ESP_CMD_ESEL    0x44U
 
 #define ESP_STAT_PIO    0x01U

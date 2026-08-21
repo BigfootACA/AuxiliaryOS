@@ -128,8 +128,9 @@ static int esp_finish_status(esp_pio_host*h,int*result){
 int esp_pio_queuecommand(scsi_command*command){
 	esp_pio_host*h;
 	uint8_t status,interrupt,phase;
-	size_t offset=0,transferred,chunk;
+	size_t offset=0,transferred,chunk,cdb_offset,selection_length;
 	uint8_t identify,cdb[SCSI_MAX_CDB_SIZE+1];
+	bool select_stopped;
 	int result=EIO,r;
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	h=command->device->host->hostdata;
@@ -149,11 +150,14 @@ int esp_pio_queuecommand(scsi_command*command){
 	identify=(uint8_t)(0x80U|(command->device->lun&7U));
 	cdb[0]=identify;
 	memcpy(cdb+1,command->cdb,command->cdb_len);
+	select_stopped=command->cdb_len!=6U&&command->cdb_len!=10U&&command->cdb_len!=12U;
+	selection_length=select_stopped?1U:command->cdb_len+1U;
+	cdb_offset=select_stopped?0U:command->cdb_len;
 	command->resid=command->data_len;
 	esp_flush(h);
 	esp_write(h,ESP_BUSID,(uint8_t)command->device->target);
-	for(size_t i=0;i<command->cdb_len+1U;i++)esp_write(h,ESP_FDATA,cdb[i]);
-	esp_command(h,ESP_CMD_SELA);
+	for(size_t i=0;i<selection_length;i++)esp_write(h,ESP_FDATA,cdb[i]);
+	esp_command(h,select_stopped?ESP_CMD_SELAS:ESP_CMD_SELA);
 	if((r=esp_wait_interrupt(h,&status,&interrupt))!=0)goto done;
 	if(interrupt&ESP_INTR_DC){r=ENODEV;goto done;}
 	if(interrupt&(ESP_INTR_SR|ESP_INTR_IC)||!(interrupt&(ESP_INTR_FDONE|ESP_INTR_BSERV))){r=EIO;goto done;}
@@ -184,11 +188,23 @@ int esp_pio_queuecommand(scsi_command*command){
 			continue;
 		}
 		if(phase==ESP_PHASE_MSG_OUT){
+			if(select_stopped){
+				esp_command(h,ESP_CMD_TI);
+				if((r=esp_wait_interrupt(h,&status,&interrupt))!=0)goto done;
+				select_stopped=false;
+				continue;
+			}
 			esp_flush(h),esp_write(h,ESP_FDATA,0),esp_command(h,ESP_CMD_TI);
 			if((r=esp_wait_interrupt(h,&status,&interrupt))!=0)goto done;
 			continue;
 		}
 		if(phase==ESP_PHASE_COMMAND){
+			if(cdb_offset>=command->cdb_len){r=EPROTO;goto done;}
+			chunk=MIN(command->cdb_len-cdb_offset,(size_t)ESP_FIFO_SIZE);
+			esp_flush(h);
+			for(size_t i=0;i<chunk;i++)esp_write(h,ESP_FDATA,command->cdb[cdb_offset+i]);
+			cdb_offset+=chunk;
+			esp_set_count(h,chunk);
 			esp_command(h,ESP_CMD_TI);
 			if((r=esp_wait_interrupt(h,&status,&interrupt))!=0)goto done;
 			continue;
