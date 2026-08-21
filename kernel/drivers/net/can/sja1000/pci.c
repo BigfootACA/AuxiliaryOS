@@ -163,7 +163,7 @@ static int sja_pci_quiesce(pci_dev*pdev){
 	for(unsigned i=0;i<card->channels;i++)if(
 		card->netdev[i]&&card->netdev[i]->registered
 	){
-		int r=netdev_set_up(card->netdev[i],false);
+		int r=netdev_unregister(card->netdev[i]);
 		if(r)return r;
 	}
 	return 0;
@@ -174,7 +174,6 @@ static void sja_pci_remove(pci_dev*pdev){
 	if(!card)return;
 	(void)sja_pci_quiesce(pdev);
 	for(unsigned i=0;i<card->channels;i++)if(card->netdev[i]){
-		(void)netdev_unregister(card->netdev[i]);
 		netdev_put(card->netdev[i]);
 	}
 	if(card->vectors_allocated)pci_free_irq_vectors(pdev);
