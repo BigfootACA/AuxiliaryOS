@@ -225,6 +225,7 @@ bool pcnet_rx_process(pcnet_private*p){
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.rx_errors++;
 			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+			d->buf_length=pcnet_cpu_to_le16((uint16_t)(0U-PCNET_BUFFER_SIZE));
 			__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_OWN),__ATOMIC_RELEASE);
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 			spinlock_unlock_irqrestore(&p->lock,flags);
@@ -234,6 +235,7 @@ bool pcnet_rx_process(pcnet_private*p){
 		(void)ethernet_receive(p->netdev,packet,length);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
+			d->buf_length=pcnet_cpu_to_le16((uint16_t)(0U-PCNET_BUFFER_SIZE));
 			__atomic_store_n(&d->status,pcnet_cpu_to_le16(PCNET_DESC_OWN),__ATOMIC_RELEASE);
 			p->rx_index=(p->rx_index+1)%PCNET_RX_RING_SIZE;
 		}
