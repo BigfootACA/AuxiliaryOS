@@ -221,14 +221,29 @@ static int mptsas_reply_frame(mptsas_host*h,uint32_t value,mptsas_scsi_reply**re
 	return 0;
 }
 
+static void mptsas_recycle_reply(mptsas_host*h,mptsas_scsi_reply*reply){
+	dma_addr_t address=h->replies_dma+(dma_addr_t)((uint8_t*)reply-h->replies);
+	mptsas_write(h,MPTSAS_REPLY_FIFO,(uint32_t)address);
+}
+
 static int mptsas_wait_reply(mptsas_host*h,uint32_t context,mptsas_scsi_reply**frame){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+MPTSAS_COMMAND_TIMEOUT_MS:0;
 	unsigned long spins=100000000UL;
 	for(;;){
 		uint32_t value=mptsas_read(h,MPTSAS_REPLY_FIFO);
 		if(value!=UINT32_MAX){
-			if(value==context)return 0;
-			return mptsas_reply_frame(h,value,frame);
+			mptsas_scsi_reply*reply;
+			int r;
+			if(!(value&MPTSAS_REPLY_ADDRESS_BIT)){
+				if(value==context)return 0;
+			}else{
+				if((r=mptsas_reply_frame(h,value,&reply))!=0)return r;
+				if(reply->context==context){
+					*frame=reply;
+					return 0;
+				}
+				mptsas_recycle_reply(h,reply);
+			}
 		}
 		if(deadline&&timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 		if(!deadline&&!spins--)return ETIMEDOUT;
@@ -326,7 +341,7 @@ static int mptsas_queuecommand(scsi_command*command){
 		if(data_mapped&&command->direction==SCSI_DATA_FROM_DEVICE)
 			dma_sync_single_for_cpu(h->dma_dev,data_dma,command->data_len,direction);
 		r=mptsas_scsi_status(command,reply);
-		mptsas_write(h,MPTSAS_REPLY_FIFO,(uint32_t)((uint8_t*)reply-h->replies+h->replies_dma));
+		mptsas_recycle_reply(h,reply);
 	}else if(data_mapped&&data_sync_safe&&command->direction==SCSI_DATA_FROM_DEVICE)
 		dma_sync_single_for_cpu(h->dma_dev,data_dma,command->data_len,direction);
 	command->resid=r?command->data_len:command->resid;
