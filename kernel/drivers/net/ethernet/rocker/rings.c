@@ -271,23 +271,6 @@ bool rocker_command_irq(unsigned irq,void*arg){
 	return credits!=0;
 }
 
-typedef enum rocker_pending_event_type{
-	ROCKER_PENDING_EVENT_LINK,
-	ROCKER_PENDING_EVENT_FDB,
-}rocker_pending_event_type;
-
-typedef struct rocker_pending_event{
-	rocker_pending_event_type type;
-	rocker_port*port;
-	union{
-		bool linkup;
-		struct{
-			uint8_t address[6];
-			uint16_t vid;
-		}fdb;
-	}data;
-}rocker_pending_event;
-
 static rocker_port*rocker_event_port(rocker*owner,uint32_t pport){
 	if(unlikely(!owner->ports||!pport))return NULL;
 	for(unsigned index=0;index<owner->port_count;index++)
@@ -359,14 +342,44 @@ static void rocker_event_publish(const rocker_pending_event*event){
 	}
 }
 
+int rocker_event_worker(void*arg){
+	rocker*owner=arg;
+	rocker_ring*ring;
+	if(unlikely(!owner))RET(EINVAL);
+	ring=&owner->event_ring;
+	for(;;){
+		rocker_pending_event event;
+		uintn_t flags;
+		int r;
+		flags=spinlock_lock_irqsave(&ring->lock);
+		while(!owner->event_worker_stopping&&!owner->event_pending_count){
+			r=wait_queue_wait_guarded_irqsave(
+				&owner->event_wait,&ring->lock,&flags
+			);
+			if(r){
+				spinlock_unlock_irqrestore(&ring->lock,flags);
+				return r;
+			}
+		}
+		if(owner->event_worker_stopping){
+			spinlock_unlock_irqrestore(&ring->lock,flags);
+			break;
+		}
+		event=owner->event_pending[owner->event_pending_tail];
+		owner->event_pending_tail=(owner->event_pending_tail+1U)%ARRAYLEN(owner->event_pending);
+		owner->event_pending_count--;
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		rocker_event_publish(&event);
+	}
+	return 0;
+}
+
 bool rocker_event_irq(unsigned irq,void*arg){
 	rocker*owner=arg;
 	rocker_ring*ring;
 	rocker_desc*desc;
-	rocker_pending_event pending[ROCKER_DMA_RING_EVENT_SIZE];
 	uint32_t index;
 	uint32_t credits=0;
-	uint32_t event_count=0;
 	(void)irq;
 	if(unlikely(!owner))return false;
 	ring=&owner->event_ring;
@@ -382,7 +395,7 @@ bool rocker_event_irq(unsigned irq,void*arg){
 		);
 		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
 			desc->tlv_size<=ring->data_size&&
-			event_count<ARRAYLEN(pending)){
+			owner->event_pending_count<ARRAYLEN(owner->event_pending)){
 			rocker_pending_event event={0};
 			switch(rocker_tlv_get_u16(type)){
 				case ROCKER_EVENT_TYPE_LINK_CHANGED:
@@ -392,7 +405,12 @@ bool rocker_event_irq(unsigned irq,void*arg){
 					rocker_event_collect_fdb(owner,info,&event);
 				break;
 			}
-			if(event.port)pending[event_count++]=event;
+			if(event.port){
+				owner->event_pending[owner->event_pending_head]=event;
+				owner->event_pending_head=(owner->event_pending_head+1U)%ARRAYLEN(owner->event_pending);
+				owner->event_pending_count++;
+				wait_queue_wake_all(&owner->event_wait);
+			}
 		}
 		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 		rocker_ring_prepare(ring,index);
@@ -400,8 +418,6 @@ bool rocker_event_irq(unsigned irq,void*arg){
 	}
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
-	for(uint32_t event=0;event<event_count;event++)
-		rocker_event_publish(&pending[event]);
 	return credits!=0;
 }
 

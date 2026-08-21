@@ -34,6 +34,23 @@ typedef struct rocker_wait{
 	bool nowait;
 }rocker_wait;
 
+typedef enum rocker_pending_event_type{
+	ROCKER_PENDING_EVENT_LINK,
+	ROCKER_PENDING_EVENT_FDB,
+}rocker_pending_event_type;
+
+typedef struct rocker_pending_event{
+	rocker_pending_event_type type;
+	rocker_port*port;
+	union{
+		bool linkup;
+		struct{
+			uint8_t address[6];
+			uint16_t vid;
+		}fdb;
+	}data;
+}rocker_pending_event;
+
 struct rocker_ring{
 	rocker*owner;
 	uint32_t type;
@@ -92,6 +109,13 @@ struct rocker{
 	mutex command_lock;
 	spinlock test_lock;
 	wait_queue test_wait;
+	wait_queue event_wait;
+	task*event_worker;
+	rocker_pending_event event_pending[ROCKER_DMA_RING_EVENT_SIZE];
+	unsigned event_pending_head;
+	unsigned event_pending_tail;
+	unsigned event_pending_count;
+	bool event_worker_stopping;
 	bool test_done;
 	bool test_irq_registered;
 	bool command_irq_registered;
@@ -139,6 +163,7 @@ extern int rocker_command(
 );
 extern bool rocker_command_irq(unsigned irq,void*arg);
 extern bool rocker_event_irq(unsigned irq,void*arg);
+extern int rocker_event_worker(void*arg);
 extern bool rocker_port_tx_irq(unsigned irq,void*arg);
 extern bool rocker_port_rx_irq(unsigned irq,void*arg);
 extern int rocker_port_rx_worker(void*arg);

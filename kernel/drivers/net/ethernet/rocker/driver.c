@@ -458,6 +458,17 @@ static void rocker_stop_event_irq(rocker*owner){
 	owner->event_irq_registered=false;
 }
 
+static void rocker_stop_event_worker(rocker*owner){
+	uintn_t flags;
+	if(!owner||!owner->event_worker)return;
+	flags=spinlock_lock_irqsave(&owner->event_ring.lock);
+	owner->event_worker_stopping=true;
+	wait_queue_wake_all(&owner->event_wait);
+	spinlock_unlock_irqrestore(&owner->event_ring.lock,flags);
+	(void)task_join(owner->event_worker,NULL);
+	owner->event_worker=NULL;
+}
+
 static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	rocker*owner;
 	int count;
@@ -470,6 +481,7 @@ static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	mutex_init(&owner->command_lock,"rocker-command");
 	spinlock_init(&owner->test_lock);
 	owner->test_wait=(wait_queue)wait_queue_initiator("rocker-test");
+	owner->event_wait=(wait_queue)wait_queue_initiator("rocker-event");
 	if((r=pci_enable_device(pdev)))goto fail_owner;
 	if(!(pdev->resource[0].flags&PCI_RESOURCE_MEM)||
 		pci_resource_len(pdev,0)<ROCKER_PCI_BAR0_SIZE){
@@ -508,6 +520,17 @@ static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	owner->command_irq_registered=true;
 	irq_enable(owner->irqs[ROCKER_MSIX_VEC_CMD]);
 	if((r=rocker_init_event_ring(owner)))goto fail_event_ring;
+	if(!(owner->event_worker=task_create_kernel_ex(
+		"rocker-event",rocker_event_worker,owner,TASK_PRIORITY_DEFAULT,false
+	))){
+		r=errno?:ENOMEM;
+		goto fail_event_ring;
+	}
+	if((r=task_start(owner->event_worker))!=0){
+		task_free(owner->event_worker);
+		owner->event_worker=NULL;
+		goto fail_event_ring;
+	}
 	if((r=irq_register(owner->irqs[ROCKER_MSIX_VEC_EVENT],rocker_event_irq,owner,"rocker-event")))goto fail_event_ring;
 	owner->event_irq_registered=true;
 	irq_enable(owner->irqs[ROCKER_MSIX_VEC_EVENT]);
@@ -527,6 +550,7 @@ fail_ports:
 fail_event_irq:
 	rocker_stop_event_irq(owner);
 fail_event_ring:
+	rocker_stop_event_worker(owner);
 	rocker_ring_destroy(&owner->event_ring);
 fail_cmd_irq:
 	irq_disable(owner->irqs[ROCKER_MSIX_VEC_CMD]);
@@ -568,6 +592,7 @@ static void rocker_remove(pci_dev*pdev){
 	if(!owner)return;
 	pci_set_drvdata(pdev,NULL);
 	rocker_stop_event_irq(owner);
+	rocker_stop_event_worker(owner);
 	rocker_destroy_ports(owner);
 	if(owner->ports)free(owner->ports);
 	if(owner->command_irq_registered)
