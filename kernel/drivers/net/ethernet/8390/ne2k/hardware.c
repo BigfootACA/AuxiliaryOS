@@ -236,7 +236,7 @@ bool ne2k_rx_process(ne2k_private*p){
 void ne2k_tx_reclaim_locked(ne2k_private*p,uint16_t status){
 	if(!p->tx_busy)return;
 	p->tx_busy=false;
-	if(status&(NE2K_ISR_TX_ERR|NE2K_ISR_OVER)){
+	if(status&NE2K_ISR_TX_ERR){
 		uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 		p->netdev->stats.tx_errors++;
 		spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
