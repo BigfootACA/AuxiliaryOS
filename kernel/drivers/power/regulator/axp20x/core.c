@@ -162,7 +162,10 @@ static int axp20x_list_voltage(regulator_dev*rdev,unsigned selector){
 	axp20x_rail*rail=axp20x_rdev_to_rail(rdev);
 	const axp20x_rail_info*info;
 	if(unlikely(!rail||!(info=rail->info)||selector>=info->n_voltages))return EINVAL;
-	if(info->fixed_uV)return selector?(int)EINVAL:(int)info->fixed_uV;
+	if(info->fixed_uV){
+		if(selector)return EINVAL;
+		return info->fixed_uV>INT_MAX?ERANGE:(int)info->fixed_uV;
+	}
 	if(info->ranges)for(unsigned i=0;i<info->range_count;i++){
 		const axp20x_voltage_range*range=&info->ranges[i];
 		if(selector<range->first||selector>range->last)continue;
@@ -355,7 +358,12 @@ int axp20x_register_adc(axp20x_data*data){
 		.channels=count,
 		.resolution=12,
 	};
-	if((r=adc_device_register(&data->adc))!=0)return r;
+	if((r=adc_device_register(&data->adc))!=0){
+		(void)axp20x_write(data,AXP20X_ADC_ENABLE_1,0);
+		if(data->variant==AXP20X_VARIANT_209)
+			(void)axp20x_write(data,AXP20X_ADC_ENABLE_2,0);
+		return r;
+	}
 	data->adc_registered=true;
 	return 0;
 }
@@ -364,6 +372,9 @@ int axp20x_unregister_adc(axp20x_data*data){
 	int r;
 	if(!data||!data->adc_registered)return 0;
 	if((r=adc_device_unregister(&data->adc))!=0)return r;
+	(void)axp20x_write(data,AXP20X_ADC_ENABLE_1,0);
+	if(data->variant==AXP20X_VARIANT_209)
+		(void)axp20x_write(data,AXP20X_ADC_ENABLE_2,0);
 	data->adc_registered=false;
 	return 0;
 }
