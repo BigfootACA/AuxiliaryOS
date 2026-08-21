@@ -253,10 +253,15 @@ static int mptsas_wait_reply(mptsas_host*h,uint32_t context,mptsas_scsi_reply**f
 }
 
 static int mptsas_scsi_status(scsi_command*command,mptsas_scsi_reply*reply){
-	uint32_t transferred=reply->transfer_count;
-	uint32_t sense_count=MIN(reply->sense_count,sizeof(command->sense));
-	uint16_t ioc_status=reply->ioc_status&MPTSAS_IOC_STATUS_MASK;
+	uint32_t transferred,sense_count=0;
+	uint16_t ioc_status;
+	if(unlikely(reply->function!=MPTSAS_FUNCTION_SCSI_IO||
+		(size_t)reply->message_length*4U<sizeof(*reply)))return EPROTO;
+	transferred=reply->transfer_count;
+	ioc_status=reply->ioc_status&MPTSAS_IOC_STATUS_MASK;
 	command->resid=transferred<=command->data_len?command->data_len-transferred:command->data_len;
+	if(reply->scsi_state&MPTSAS_SCSI_STATE_AUTOSENSE_VALID)
+		sense_count=MIN(reply->sense_count,sizeof(command->sense));
 	if(sense_count)memcpy(command->sense,((mptsas_host*)command->device->host->hostdata)->sense,sense_count);
 	command->sense_len=sense_count;
 	if(ioc_status==MPTSAS_IOC_BUSY)return EBUSY;
