@@ -42,6 +42,7 @@ typedef struct virtio_crypto{
 	uint64_t max_size;
 	uint32_t max_dataqueues;
 	bool provider_registered;
+	bool hw_ready;
 }virtio_crypto;
 
 static uint32_t vc_cipher_bit(crypto_algorithm algorithm){
@@ -70,6 +71,23 @@ static uint64_t vc_read64(virtio_device*vdev,size_t offset,int*result){
 	}
 	*result=vdev->ops->read_config(vdev,offset,&value,sizeof(value));
 	return *result?0:virtio_le64_to_cpu(value);
+}
+
+static int vc_refresh_ready(virtio_crypto*vc){
+	uint32_t status=0;
+	bool ready=false;
+	int r;
+	if(unlikely(!vc||!vc->vdev))return EINVAL;
+	status=vc_read32(vc->vdev,offsetof(virtio_crypto_config,status),&r);
+	if(!r&&(status&~VIRTIO_CRYPTO_S_HW_READY))r=EPROTO;
+	if(!r)ready=(status&VIRTIO_CRYPTO_S_HW_READY)!=0;
+	__atomic_store_n(&vc->hw_ready,ready,__ATOMIC_RELEASE);
+	return r;
+}
+
+static void vc_config_changed(virtio_device*vdev){
+	virtio_crypto*vc=vdev?vdev->driver_data:NULL;
+	if(vc)(void)vc_refresh_ready(vc);
 }
 
 static int vc_status_errno(uint8_t status){
@@ -209,6 +227,7 @@ static int vc_submit(crypto_provider*provider,crypto_request*request){
 	size_t count=0;
 	int r,destroy;
 	if(unlikely(!vc||!request))RET(EINVAL);
+	if(unlikely(!__atomic_load_n(&vc->hw_ready,__ATOMIC_ACQUIRE)))RET(ENODEV);
 	if(!request->length)return 0;
 	algorithm=vc_cipher_bit(request->algorithm);
 	if(unlikely(algorithm==UINT32_MAX))RET(ENOTSUP);
@@ -263,12 +282,17 @@ finish:
 	return r;
 }
 
-static bool vc_supports(crypto_provider*provider,crypto_algorithm algorithm){
-	virtio_crypto*vc=provider?provider->private:NULL;
+static bool vc_supports_cipher(virtio_crypto*vc,crypto_algorithm algorithm){
 	uint32_t bit=vc_cipher_bit(algorithm);
 	if(!vc||bit==UINT32_MAX||!(vc->crypto_services&BIT(VIRTIO_CRYPTO_SERVICE_CIPHER)))return false;
 	return bit<32U?(vc->cipher_algo_l&BIT(bit))!=0:
 		(vc->cipher_algo_h&BIT(bit-32U))!=0;
+}
+
+static bool vc_supports(crypto_provider*provider,crypto_algorithm algorithm){
+	virtio_crypto*vc=provider?provider->private:NULL;
+	if(!vc||!__atomic_load_n(&vc->hw_ready,__ATOMIC_ACQUIRE))return false;
+	return vc_supports_cipher(vc,algorithm);
 }
 
 static bool vc_accepts(crypto_provider*provider,const crypto_request*request){
@@ -297,6 +321,8 @@ static const crypto_provider_ops vc_ops={
 static void vc_stop(virtio_crypto*vc){
 	int r;
 	if(!vc||!vc->vdev)return;
+	vc->vdev->config_changed=NULL;
+	__atomic_store_n(&vc->hw_ready,false,__ATOMIC_RELEASE);
 	if(vc->provider_registered){
 		do{
 			r=crypto_provider_unregister(&vc->provider);
@@ -317,7 +343,7 @@ static void vc_stop(virtio_crypto*vc){
 
 static int vc_probe(virtio_device*vdev){
 	virtio_crypto*vc;
-	uint32_t status,max_dataqueues;
+	uint32_t max_dataqueues;
 	uint16_t data_size,ctrl_size;
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_CRYPTO))RET(EINVAL);
@@ -327,10 +353,7 @@ static int vc_probe(virtio_device*vdev){
 	completion_init(&vc->data_done,"virtio-crypto-data");
 	completion_init(&vc->ctrl_done,"virtio-crypto-control");
 	if((r=virtio_negotiate_features(vdev,0))!=0)goto fail;
-	status=vc_read32(vdev,offsetof(virtio_crypto_config,status),&r);
-	if(r)goto fail;
-	if(status&~VIRTIO_CRYPTO_S_HW_READY){r=EPROTO;goto fail;}
-	if(!(status&VIRTIO_CRYPTO_S_HW_READY)){r=ENODEV;goto fail;}
+	if((r=vc_refresh_ready(vc))!=0)goto fail;
 	vc->crypto_services=vc_read32(vdev,offsetof(virtio_crypto_config,crypto_services),&r);
 	if(r)goto fail;
 	vc->cipher_algo_l=vc_read32(vdev,offsetof(virtio_crypto_config,cipher_algo_l),&r);
@@ -349,8 +372,8 @@ static int vc_probe(virtio_device*vdev){
 	}
 	vc->max_dataqueues=max_dataqueues?:1U;
 	vc->provider.private=vc;
-	if(!vc_supports(&vc->provider,CRYPTO_ALGORITHM_AES_ECB)&&
-		!vc_supports(&vc->provider,CRYPTO_ALGORITHM_AES_CBC)){
+	if(!vc_supports_cipher(vc,CRYPTO_ALGORITHM_AES_ECB)&&
+		!vc_supports_cipher(vc,CRYPTO_ALGORITHM_AES_CBC)){
 		r=ENOTSUP;
 		goto fail;
 	}
@@ -374,10 +397,15 @@ static int vc_probe(virtio_device*vdev){
 		.priority=150,
 		.private=vc,
 	};
+	vdev->config_changed=vc_config_changed;
+	if((r=vc_refresh_ready(vc))!=0)goto fail;
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail;
 	if((r=crypto_provider_register(&vc->provider))!=0)goto fail;
 	vc->provider_registered=true;
-	dev_info(vdev->dev,"VirtIO crypto AES provider ready (queues=%u)",vc->max_dataqueues);
+	dev_info(
+		vdev->dev,"VirtIO crypto AES provider registered (queues=%u, hardware %s)",
+		vc->max_dataqueues,__atomic_load_n(&vc->hw_ready,__ATOMIC_ACQUIRE)?"ready":"not ready"
+	);
 	return 0;
 fail:
 	vc_stop(vc);
