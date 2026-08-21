@@ -31,7 +31,6 @@ static int tulip_open(net_device*dev){
 	if(unlikely(!p))RET(ENODEV);
 	if((r=tulip_alloc_rings(p))!=0)return r;
 	pci_set_master(p->pdev);
-	if((r=tulip_hw_start(p))!=0)goto fail_rings;
 	if(!(p->worker=task_create_kernel_ex(
 		"tulip-rx",tulip_worker,p,TASK_PRIORITY_DEFAULT,false
 	))){
@@ -45,16 +44,23 @@ static int tulip_open(net_device*dev){
 	}
 	if((r=irq_register(p->irq,tulip_interrupt,p,"tulip"))!=0)goto fail_worker;
 	p->irq_registered=true;
+	if((r=tulip_hw_start(p))!=0)goto fail_irq;
 	flags=spinlock_lock_irqsave(&p->lock);
 	p->pending=0;
 	p->stopping=false;
 	p->running=true;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	irq_enable(p->irq);
+	tulip_write32(p,TULIP_CSR7,TULIP_STATUS_IRQ_MASK);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
+fail_irq:
+	if(p->pdev->irq_mode!=PCI_IRQ_LEGACY)irq_disable(p->irq);
+	(void)irq_unregister_handler(p->irq,tulip_interrupt,p);
+	p->irq_registered=false;
 fail_worker:
 	flags=spinlock_lock_irqsave(&p->lock);
+	p->running=false;
 	p->stopping=true;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);

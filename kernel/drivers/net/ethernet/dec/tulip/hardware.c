@@ -189,7 +189,7 @@ int tulip_hw_start(tulip_private*p){
 	tulip_write32(p,TULIP_CSR3,(uint32_t)p->rx_ring_dma);
 	tulip_write32(p,TULIP_CSR4,(uint32_t)p->tx_ring_dma);
 	tulip_write32(p,TULIP_CSR5,0xffffffff);
-	tulip_write32(p,TULIP_CSR7,TULIP_STATUS_IRQ_MASK);
+	tulip_write32(p,TULIP_CSR7,0);
 	tulip_queue_setup_frame(p,p->netdev->dev_addr);
 	mode=TULIP_MODE_ACCEPT_BCAST;
 	if(p->netdev->flags&NETDEV_F_PROMISC)
