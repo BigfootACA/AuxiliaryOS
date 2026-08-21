@@ -52,8 +52,8 @@ typedef struct ivshmem_device{
 	char name[32];
 }ivshmem_device;
 
-static unsigned ivshmem_next_index;
 static spinlock ivshmem_index_lock=spinlock_initiator;
+static uint32_t ivshmem_index_map;
 
 static int ivshmem_open(file*fo,void*argument){
 	ivshmem_device*device=argument;
@@ -190,13 +190,24 @@ static int ivshmem_alloc_index(unsigned*index){
 	uintn_t flags;
 	if(unlikely(!index))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&ivshmem_index_lock);
-	if(ivshmem_next_index>=IVSHMEM_MAX_DEVICES){
+	for(unsigned candidate=0;candidate<IVSHMEM_MAX_DEVICES;candidate++){
+		uint32_t mask=(uint32_t)BIT(candidate);
+		if(ivshmem_index_map&mask)continue;
+		ivshmem_index_map|=mask;
+		*index=candidate;
 		spinlock_unlock_irqrestore(&ivshmem_index_lock,flags);
-		RET(ENOSPC);
+		return 0;
 	}
-	*index=ivshmem_next_index++;
 	spinlock_unlock_irqrestore(&ivshmem_index_lock,flags);
-	return 0;
+	return ENOSPC;
+}
+
+static void ivshmem_free_index(unsigned index){
+	uintn_t flags;
+	if(unlikely(index>=IVSHMEM_MAX_DEVICES))return;
+	flags=spinlock_lock_irqsave(&ivshmem_index_lock);
+	ivshmem_index_map&=~(uint32_t)BIT(index);
+	spinlock_unlock_irqrestore(&ivshmem_index_lock,flags);
 }
 
 static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
@@ -211,10 +222,10 @@ static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 	has_shared=!!(pdev->resource[IVSHMEM_SHARED_BAR].flags&PCI_RESOURCE_MEM)&&
 		pci_resource_len(pdev,IVSHMEM_SHARED_BAR)!=0;
 	if((r=ivshmem_alloc_index(&index))!=0)return r;
-	if((r=pci_enable_device(pdev))!=0)return r;
+	if((r=pci_enable_device(pdev))!=0)goto fail_index;
 	if(!(device=zalloc(sizeof(*device)))){
-		pci_disable_device(pdev);
-		RET(ENOMEM);
+		r=ENOMEM;
+		goto fail_disable;
 	}
 	device->pdev=pdev,device->index=index;
 	device->mmio=pci_iomap(pdev,IVSHMEM_MMIO_BAR);
@@ -265,7 +276,10 @@ fail_irq:
 	if(device->vectors_allocated)pci_free_irq_vectors(pdev);
 fail:
 	free(device);
+fail_disable:
 	pci_disable_device(pdev);
+fail_index:
+	ivshmem_free_index(index);
 	return r;
 }
 
@@ -303,6 +317,7 @@ static int ivshmem_quiesce(pci_dev*pdev){
 
 static void ivshmem_remove(pci_dev*pdev){
 	ivshmem_device*device=pci_get_drvdata(pdev);
+	unsigned index;
 	int r;
 	if(!device)return;
 	if((r=ivshmem_quiesce(pdev))!=0){
@@ -311,8 +326,10 @@ static void ivshmem_remove(pci_dev*pdev){
 	}
 	if(device->vectors_allocated)pci_free_irq_vectors(pdev);
 	pci_set_drvdata(pdev,NULL);
+	index=device->index;
 	free(device);
 	pci_disable_device(pdev);
+	ivshmem_free_index(index);
 }
 
 static const struct pci_device_id ivshmem_ids[]={
