@@ -42,6 +42,14 @@ struct dc390_host{
 	bool online;
 };
 
+static bool dc390_is_online(dc390_host*host){
+	return host&&__atomic_load_n(&host->online,__ATOMIC_ACQUIRE);
+}
+
+static void dc390_set_online(dc390_host*host,bool online){
+	__atomic_store_n(&host->online,online,__ATOMIC_RELEASE);
+}
+
 static uint8_t dc390_read8(dc390_host*host,unsigned offset){
 	return mmio_read8(host->base+offset);
 }
@@ -90,12 +98,16 @@ static int dc390_wait_interrupt(dc390_host*host,uint16_t*status,uint8_t*interrup
 	}
 }
 
-static int dc390_reset(dc390_host*host){
-	if(unlikely(!host||!host->base))RET(EINVAL);
+static void dc390_stop(dc390_host*host){
 	dc390_write8(host,DC390_SCSI_INTERRUPT_ENABLE,0);
 	dc390_write8(host,DC390_DMA_INTERRUPT_ENABLE,0);
 	dc390_write16(host,DC390_SCSI_CONTROL,DC390_DO_RESET_MODULE|DC390_DO_RESET_SCSI);
 	dc390_write8(host,DC390_DMA_CONTROL,DC390_DMA_RESET_MODULE|DC390_DMA_CLEAR_FIFO);
+}
+
+static int dc390_reset(dc390_host*host){
+	if(unlikely(!host||!host->base))RET(EINVAL);
+	dc390_stop(host);
 	usleep(1000);
 	dc390_clear_fifo(host);
 	dc390_write8(host,DC390_SCSI_CONFIG0,
@@ -194,12 +206,18 @@ static int dc390_queuecommand(scsi_command*command){
 	int r;
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	host=command->device->host->hostdata;
-	if(unlikely(!host||!host->online||!command->cdb_len||
+	if(unlikely(!host))return EINVAL;
+	if(unlikely(!dc390_is_online(host)))return ENODEV;
+	if(unlikely(!command->cdb_len||
 		command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||
 		(command->direction==SCSI_DATA_NONE&&command->data_len)))return EINVAL;
 	if(command->data_len>UINT32_MAX)return E2BIG;
 	if((r=mutex_lock(&host->command_lock))!=0)return r;
+	if(unlikely(!dc390_is_online(host))){
+		mutex_unlock(&host->command_lock);
+		return ENODEV;
+	}
 	command->resid=command->data_len;
 	if((r=dc390_start_selection(host,command))!=0)goto done;
 	for(;;){
@@ -276,8 +294,10 @@ static int dc390_host_reset(scsi_host*host){
 	dc390_host*dc=host?host->hostdata:NULL;
 	int r;
 	if(!dc)return EINVAL;
+	if(!dc390_is_online(dc))return ENODEV;
 	if((r=mutex_lock(&dc->command_lock))!=0)return r;
-	r=dc390_reset(dc);
+	if(dc390_is_online(dc))r=dc390_reset(dc);
+	else r=ENODEV;
 	mutex_unlock(&dc->command_lock);
 	return r;
 }
@@ -307,7 +327,7 @@ static int dc390_probe(pci_dev*pdev,const struct pci_device_id*id){
 	dc->pdev=pdev,dc->dma_dev=pci_dma_device(pdev);
 	mutex_init(&dc->command_lock,"dc390-command");
 	if(!(dc->base=pci_iomap(pdev,0))){r=EFAULT;goto free_host;}
-	dc->online=true;
+	dc390_set_online(dc,true);
 	if((r=dc390_reset(dc))!=0)goto stop;
 	host->max_id=16,host->max_lun=8,host->max_sectors=128;
 	if((r=scsi_add_host(host,pci_dma_device(pdev)))!=0)goto stop;
@@ -318,7 +338,7 @@ static int dc390_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: Tekram TRM-S1040 SCSI host %u",pdev->name,host->host_no);
 	return 0;
 stop:
-	dc->online=false;
+	dc390_set_online(dc,false);
 	scsi_host_free(host);
 	goto disable;
 free_host:
@@ -334,11 +354,10 @@ static void dc390_remove(pci_dev*pdev){
 	int r;
 	if(!host)return;
 	dc=host->hostdata;
-	if(dc)dc->online=false;
+	if(dc)dc390_set_online(dc,false);
 	r=scsi_remove_host(host);
 	if(r){
 		log_warn("%s SCSI host removal deferred: %s",pdev->name,strerror(r));
-		if(dc)dc->online=true;
 		return;
 	}
 	pci_set_drvdata(pdev,NULL);
@@ -347,10 +366,23 @@ static void dc390_remove(pci_dev*pdev){
 	scsi_host_free(host);
 }
 
+static int dc390_quiesce(pci_dev*pdev){
+	scsi_host*host=pci_get_drvdata(pdev);
+	dc390_host*dc=host?host->hostdata:NULL;
+	int r;
+	if(!dc)return 0;
+	dc390_set_online(dc,false);
+	if((r=mutex_lock_uninterruptible(&dc->command_lock))!=0)return r;
+	dc390_stop(dc);
+	mutex_unlock(&dc->command_lock);
+	return 0;
+}
+
 static pci_driver dc390_driver={
 	.name="dc390",
 	.id_table=dc390_ids,
 	.probe=dc390_probe,
+	.quiesce=dc390_quiesce,
 	.remove=dc390_remove,
 };
 
