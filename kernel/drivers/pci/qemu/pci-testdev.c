@@ -12,8 +12,8 @@
 #include<kernel/core/log.h>
 #include<kernel/pci/pci.h>
 
-#define PCI_TESTDEV_VENDOR_ID          0x1234U
-#define PCI_TESTDEV_DEVICE_ID          0x11e9U
+#define PCI_TESTDEV_VENDOR_ID          0x1b36U
+#define PCI_TESTDEV_DEVICE_ID          0x0005U
 
 typedef struct qemu_pci_testdev{
 	pci_dev*pdev;
