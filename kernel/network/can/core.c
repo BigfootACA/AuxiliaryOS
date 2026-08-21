@@ -307,6 +307,7 @@ int can_raw_getname(socket*sock,socket_address*address,bool peer){
 int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	struct sockaddr_can address;
+	net_device_info info;
 	net_device*dev=NULL;
 	uint8_t frame[CANFD_MTU];
 	uint32_t ifindex,bound;
@@ -343,10 +344,7 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			goto done;
 		}
 	}
-	if(dev->type!=ARPHRD_CAN){
-		r=EAFNOSUPPORT;
-		goto done;
-	}
+	if((r=netdev_get_info(dev,&info))!=0)goto done;
 	spinlock_lock(&endpoint->lock);
 	if(message->length==CAN_MTU||(endpoint->fd_frames&&message->length==CANFD_MTU)){
 		length=message->length;
@@ -365,6 +363,15 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		r=EINVAL;
 		goto done;
 	}
+	if(info.type!=ARPHRD_CAN){
+		r=EINVAL;
+		goto done;
+	}
+	if(length>info.mtu){
+		r=EMSGSIZE;
+		goto done;
+	}
+	if(length==CANFD_MTU)((struct canfd_frame*)frame)->flags|=CANFD_FDF;
 	r=netdev_xmit(dev,frame,length);
 	if(!r&&loopback)(void)can_receive_outgoing(dev,frame,length,endpoint);
 done:
