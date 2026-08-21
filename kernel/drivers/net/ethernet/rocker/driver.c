@@ -544,6 +544,7 @@ static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	return 0;
 fail_ports:
 	rocker_stop_event_irq(owner);
+	rocker_stop_event_worker(owner);
 	rocker_destroy_ports(owner);
 	free(owner->ports);
 	owner->ports=NULL;
