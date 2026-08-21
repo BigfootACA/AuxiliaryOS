@@ -63,23 +63,21 @@ static int ctu_open(net_device*dev){
 	priv->tx_head=0;
 	priv->tx_count=0;
 	ctu_write(priv,CTU_MODE,CTU_MODE_RST);
+	ctu_write(priv,CTU_INT_ENA_CLR,0xfffU);
 	ctu_write(priv,CTU_BTR,0x00031c00U);
 	ctu_write(priv,CTU_BTR_FD,0x00010c00U);
 	ctu_write(priv,CTU_COMMAND,CTU_COMMAND_RRB|BIT(5)|BIT(6));
-	ctu_write(priv,CTU_MODE,CTU_MODE_FDE|CTU_MODE_ENA);
 	ctu_write(priv,CTU_INT_STAT,0xfffU);
+	spinlock_unlock_irqrestore(&priv->lock,flags);
+	if((r=irq_register(priv->irq,ctucan_interrupt,priv,"ctucanfd"))!=0)return r;
+	priv->irq_registered=true;
+	irq_enable(priv->irq);
+	flags=spinlock_lock_irqsave(&priv->lock);
+	priv->running=true;
+	ctu_write(priv,CTU_MODE,CTU_MODE_FDE|CTU_MODE_ENA);
 	ctu_write(priv,CTU_INT_ENA_SET,CTU_INT_RXI|CTU_INT_TXI|CTU_INT_RBNEI);
 	ctu_write(priv,CTU_INT_MASK_CLR,CTU_INT_RXI|CTU_INT_TXI|CTU_INT_RBNEI);
-	priv->running=true;
 	spinlock_unlock_irqrestore(&priv->lock,flags);
-	if((r=irq_register(priv->irq,ctucan_interrupt,priv,"ctucanfd"))!=0){
-		flags=spinlock_lock_irqsave(&priv->lock);
-		priv->running=false;
-		spinlock_unlock_irqrestore(&priv->lock,flags);
-		return r;
-	}
-	priv->irq_registered=true;
-	if(priv->irq_mode!=PCI_IRQ_LEGACY)irq_enable(priv->irq);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
 }
@@ -95,7 +93,6 @@ static int ctu_stop(net_device*dev){
 	ctu_write(priv,CTU_MODE,CTU_MODE_RST);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
 	if(priv->irq_registered){
-		if(priv->irq_mode!=PCI_IRQ_LEGACY)irq_disable(priv->irq);
 		(void)irq_unregister_handler(priv->irq,ctucan_interrupt,priv);
 		priv->irq_registered=false;
 	}

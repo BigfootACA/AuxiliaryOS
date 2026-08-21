@@ -52,20 +52,18 @@ static int sja_open(net_device*dev){
 	for(unsigned reg=SJA1000_ACCC0;reg<=SJA1000_ACCC3;reg++)sja_write(priv,reg,0);
 	for(unsigned reg=SJA1000_ACCM0;reg<=SJA1000_ACCM3;reg++)sja_write(priv,reg,0xff);
 	(void)sja_read(priv,SJA1000_IR);
-	sja_write(priv,SJA1000_MOD,0);
-	sja_write(priv,SJA1000_IER,0xff);
-	priv->running=true;
 	spinlock_unlock_irqrestore(&priv->lock,flags);
-	if(priv->irq_gate)priv->irq_gate(priv,true);
 	if((r=irq_register(priv->irq,sja1000_interrupt,priv,"sja1000"))!=0){
-		if(priv->irq_gate)priv->irq_gate(priv,false);
-		flags=spinlock_lock_irqsave(&priv->lock);
-		priv->running=false;
-		spinlock_unlock_irqrestore(&priv->lock,flags);
 		return r;
 	}
 	priv->irq_registered=true;
-	if(priv->irq_mode!=PCI_IRQ_LEGACY)irq_enable(priv->irq);
+	irq_enable(priv->irq);
+	flags=spinlock_lock_irqsave(&priv->lock);
+	priv->running=true;
+	sja_write(priv,SJA1000_MOD,0);
+	sja_write(priv,SJA1000_IER,0xff);
+	spinlock_unlock_irqrestore(&priv->lock,flags);
+	if(priv->irq_gate)priv->irq_gate(priv,true);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
 }
@@ -79,12 +77,11 @@ static int sja_stop(net_device*dev){
 	sja_write(priv,SJA1000_IER,0);
 	sja_write(priv,SJA1000_MOD,SJA1000_MOD_RM);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
+	if(priv->irq_gate)priv->irq_gate(priv,false);
 	if(priv->irq_registered){
-		if(priv->irq_mode!=PCI_IRQ_LEGACY)irq_disable(priv->irq);
 		(void)irq_unregister_handler(priv->irq,sja1000_interrupt,priv);
 		priv->irq_registered=false;
 	}
-	if(priv->irq_gate)priv->irq_gate(priv,false);
 	(void)netdev_set_carrier(dev,false);
 	return 0;
 }
