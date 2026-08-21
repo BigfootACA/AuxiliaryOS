@@ -29,6 +29,16 @@ static int tulip_open(net_device*dev){
 	uintn_t flags;
 	int r;
 	if(unlikely(!p))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(p->running){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return 0;
+	}
+	/* Reopen must clear the previous worker's termination state before the
+	 * replacement task is allowed to run. */
+	p->stopping=false;
+	p->pending=0;
+	spinlock_unlock_irqrestore(&p->lock,flags);
 	if((r=tulip_alloc_rings(p))!=0)return r;
 	pci_set_master(p->pdev);
 	if(!(p->worker=task_create_kernel_ex(
@@ -46,8 +56,6 @@ static int tulip_open(net_device*dev){
 	p->irq_registered=true;
 	if((r=tulip_hw_start(p))!=0)goto fail_irq;
 	flags=spinlock_lock_irqsave(&p->lock);
-	p->pending=0;
-	p->stopping=false;
 	p->running=true;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	irq_enable(p->irq);
