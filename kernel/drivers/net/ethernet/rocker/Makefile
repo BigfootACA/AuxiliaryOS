@@ -1,5 +1,6 @@
 target-kernel-drivers-net-ethernet-rocker += \
 	$(O)/kernel/drivers/net/ethernet/rocker/driver.c.o \
+	$(O)/kernel/drivers/net/ethernet/rocker/ofdpa.c.o \
 	$(O)/kernel/drivers/net/ethernet/rocker/rings.c.o \
 	$(O)/kernel/drivers/net/ethernet/rocker/tlv.c.o
 

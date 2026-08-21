@@ -66,6 +66,8 @@ struct rocker_port{
 	bool tx_irq_registered;
 	bool rx_irq_registered;
 	bool running;
+	bool ofdpa_ready;
+	uint16_t internal_vlan;
 };
 
 struct rocker{
@@ -130,6 +132,9 @@ extern bool rocker_command_irq(unsigned irq,void*arg);
 extern bool rocker_event_irq(unsigned irq,void*arg);
 extern bool rocker_port_tx_irq(unsigned irq,void*arg);
 extern bool rocker_port_rx_irq(unsigned irq,void*arg);
+
+extern int rocker_ofdpa_port_init(rocker_port*port);
+extern void rocker_ofdpa_port_fini(rocker_port*port);
 
 extern int rocker_prepare_rx_desc(rocker_port*port,uint32_t index);
 extern bool rocker_ring_full(const rocker_ring*ring);

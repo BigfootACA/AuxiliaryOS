@@ -192,6 +192,8 @@ static int rocker_port_set_mtu(net_device*dev,uint32_t mtu){
 typedef struct rocker_settings{
 	uint8_t mac[6];
 	bool mac_valid;
+	uint8_t mode;
+	bool mode_valid;
 }rocker_settings;
 
 static int rocker_prepare_get_settings(
@@ -214,12 +216,17 @@ static int rocker_process_get_settings(
 	rocker_settings*settings=arg;
 	const rocker_tlv*info;
 	const rocker_tlv*mac;
+	const rocker_tlv*mode;
 	(void)port;
 	info=rocker_tlv_find(data,length,ROCKER_TLV_CMD_INFO);
 	mac=rocker_tlv_find_nested(info,ROCKER_TLV_PORT_SETTINGS_MACADDR);
-	if(!mac||rocker_tlv_payload_length(mac)!=sizeof(settings->mac))RET(EIO);
+	mode=rocker_tlv_find_nested(info,ROCKER_TLV_PORT_SETTINGS_MODE);
+	if(!mac||rocker_tlv_payload_length(mac)!=sizeof(settings->mac)||
+		!mode||rocker_tlv_payload_length(mode)!=sizeof(settings->mode))RET(EIO);
 	memcpy(settings->mac,rocker_tlv_payload(mac),sizeof(settings->mac));
 	settings->mac_valid=true;
+	settings->mode=rocker_tlv_get_u8(mode);
+	settings->mode_valid=true;
 	return 0;
 }
 
@@ -363,11 +370,15 @@ static int rocker_create_port(rocker*owner,unsigned number){
 	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	dev->mtu=1500;
 	r=rocker_command(port,rocker_prepare_get_settings,rocker_process_get_settings,&settings,100);
-	if(r||!settings.mac_valid){r=r?:EIO;goto fail_dev;}
+	if(r||!settings.mac_valid||!settings.mode_valid){r=r?:EIO;goto fail_dev;}
+	if(settings.mode!=ROCKER_PORT_MODE_OF_DPA){r=ENOTSUP;goto fail_dev;}
 	memcpy(dev->dev_addr,settings.mac,6);
 	if((r=netdev_register(dev)))goto fail_dev;
+	if((r=rocker_ofdpa_port_init(port)))goto fail_registered;
 	owner->ports[number]=port;
 	return 0;
+fail_registered:
+	(void)netdev_unregister(dev);
 fail_dev:
 	port->netdev=NULL;
 	netdev_put(dev);
@@ -383,6 +394,7 @@ static void rocker_destroy_ports(rocker*owner){
 		owner->ports[index-1]=NULL;
 		if(port->netdev){
 			(void)netdev_unregister(port->netdev);
+			rocker_ofdpa_port_fini(port);
 			netdev_put(port->netdev);
 		}
 		free(port);
