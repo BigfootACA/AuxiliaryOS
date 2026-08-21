@@ -98,10 +98,7 @@ static int qcom_ufs_setup_mcq(qcom_ufs*q){
 	config=(config&~UFS_MCQ_CFG_MAC_MASK)|((q->mcq_depth-1U)<<8);
 	qcom_ufs_write(q,UFS_REG_MCQ_CFG,config);
 	qcom_ufs_write(q,UFS_REG_MEM_CFG,qcom_ufs_read(q,UFS_REG_MEM_CFG)|UFS_MEM_CFG_MCQ_ENABLE);
-	qcom_ufs_write(
-		q,UFS_REG_INTERRUPT_ENABLE,
-		UFS_INT_UTP_TASK_COMPLETE|UFS_INT_MCQ_CQ_EVENT|UFS_INT_MCQ_IAG_EVENT|UFS_INT_FATAL_MASK
-	);
+	qcom_ufs_write(q,UFS_REG_INTERRUPT_ENABLE,0);
 	mem_barrier();
 	q->mcq_enabled=true;
 	return 0;
