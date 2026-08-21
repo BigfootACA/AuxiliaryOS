@@ -447,7 +447,11 @@ static int mptsas_quiesce(pci_dev*pdev){
 	mptsas_set_online(h,false);
 	r=mptsas_reset_controller(h);
 	mutex_unlock(&h->command_lock);
-	return r;
+	if(r)return r;
+	if((r=scsi_remove_host(host))!=0)return r;
+	pci_clear_master(pdev);
+	mptsas_free_dma(h);
+	return 0;
 }
 
 static void mptsas_release_hardware(mptsas_host*h){
@@ -457,35 +461,12 @@ static void mptsas_release_hardware(mptsas_host*h){
 	pci_set_drvdata(h->pdev,NULL);
 }
 
-static int mptsas_deferred_release(void*argument){
-	scsi_host*host=argument;
-	mptsas_host*h=host?host->hostdata:NULL;
-	int r;
-	if(!h)return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r)return r;
-	mptsas_free_dma(h);
-	mptsas_release_hardware(h);
-	scsi_host_free(host);
-	return 0;
-}
-
 static void mptsas_remove(pci_dev*pdev){
 	scsi_host*host=pci_get_drvdata(pdev);
 	mptsas_host*h;
-	int r;
 	if(!host)return;
 	h=host->hostdata;
 	(void)mptsas_quiesce(pdev);
-	r=scsi_remove_host(host);
-	if(r){
-		task*worker=task_create_kernel("mptsas-remove",mptsas_deferred_release,host);
-		if(worker&&task_start(worker)==0)return;
-		if(worker)task_free(worker);
-		log_warn("%s MPT host removal deferred: %s",pdev->name,strerror(r));
-		return;
-	}
-	mptsas_free_dma(h);
 	mptsas_release_hardware(h);
 	scsi_host_free(host);
 }
