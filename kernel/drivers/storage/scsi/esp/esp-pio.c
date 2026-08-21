@@ -18,6 +18,10 @@
 #include<platform.h>
 #include "esp-protocol.h"
 
+static bool esp_is_online(esp_pio_host*h){
+	return h&&__atomic_load_n(&h->online,__ATOMIC_ACQUIRE);
+}
+
 static uint8_t esp_read(esp_pio_host*h,unsigned reg){
 	return mmio_read8((uint8_t*)h->base+reg*4U);
 }
@@ -32,6 +36,12 @@ static void esp_command(esp_pio_host*h,uint8_t command){
 
 static void esp_flush(esp_pio_host*h){
 	esp_command(h,ESP_CMD_FLUSH);
+}
+
+void esp_pio_stop(esp_pio_host*h){
+	if(!h||!h->base)return;
+	esp_flush(h);
+	esp_command(h,ESP_CMD_RC);
 }
 
 static void esp_set_count(esp_pio_host*h,size_t count){
@@ -123,12 +133,18 @@ int esp_pio_queuecommand(scsi_command*command){
 	int result=EIO,r;
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	h=command->device->host->hostdata;
-	if(unlikely(!h||!h->online||command->device->target>=8||command->device->lun>=8||
+	if(unlikely(!h))return EINVAL;
+	if(unlikely(!esp_is_online(h)))return ENODEV;
+	if(unlikely(command->device->target>=8||command->device->lun>=8||
 		!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||
 		(command->direction==SCSI_DATA_NONE&&command->data_len)))return EINVAL;
 	if(command->data_len>UINT32_MAX)return E2BIG;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
+	if(unlikely(!esp_is_online(h))){
+		mutex_unlock(&h->command_lock);
+		return ENODEV;
+	}
 	identify=(uint8_t)(0x80U|(command->device->lun&7U));
 	cdb[0]=identify;
 	memcpy(cdb+1,command->cdb,command->cdb_len);
@@ -188,8 +204,10 @@ int esp_pio_host_reset(scsi_host*host){
 	esp_pio_host*h=host?host->hostdata:NULL;
 	int r;
 	if(!h)return EINVAL;
+	if(!esp_is_online(h))return ENODEV;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
-	r=esp_reset(h);
+	if(esp_is_online(h))r=esp_reset(h);
+	else r=ENODEV;
 	mutex_unlock(&h->command_lock);
 	return r;
 }
