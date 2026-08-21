@@ -245,7 +245,8 @@ static bool ctu_receive_frame(ctucan_priv*priv){
 			fd.data[i*4U+byte]=(uint8_t)(data>>(byte*8U));
 	}
 	ctu_write(priv,CTU_COMMAND,CTU_COMMAND_RRB);
-	return can_receive(priv->netdev,&fd,isfd?CANFD_MTU:CAN_MTU)==0;
+	(void)can_receive(priv->netdev,&fd,isfd?CANFD_MTU:CAN_MTU);
+	return true;
 }
 
 bool ctucan_interrupt(unsigned irq,void*arg){

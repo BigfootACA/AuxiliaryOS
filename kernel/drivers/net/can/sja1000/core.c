@@ -186,7 +186,8 @@ static bool sja_receive_frame(sja1000_priv*priv){
 	if(frame.len>CAN_MAX_DLEN)frame.len=CAN_MAX_DLEN;
 	for(unsigned i=0;i<frame.len;i++)frame.data[i]=sja_read(priv,reg+i);
 	sja_write(priv,SJA1000_CMR,SJA1000_CMD_RRB);
-	return can_receive(priv->netdev,&frame,sizeof(frame))==0;
+	(void)can_receive(priv->netdev,&frame,sizeof(frame));
+	return true;
 }
 
 bool sja1000_interrupt(unsigned irq,void*arg){
