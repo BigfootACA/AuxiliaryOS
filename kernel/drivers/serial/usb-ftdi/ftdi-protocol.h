@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#ifndef KERNEL_DRIVERS_SERIAL_USB_FTDI_PROTOCOL_H
+#define KERNEL_DRIVERS_SERIAL_USB_FTDI_PROTOCOL_H
+
+#define FTDI_VENDOR_ID             0x0403U
+#define FTDI_FT232_PRODUCT_ID      0x6001U
+#define FTDI_BRAILLE_PRODUCT_ID    0xfe72U
+
+#define FTDI_REQUEST_RESET         0x00U
+#define FTDI_REQUEST_MODEM_CONTROL 0x01U
+#define FTDI_REQUEST_SET_BAUD      0x03U
+#define FTDI_REQUEST_SET_DATA      0x04U
+#define FTDI_REQUEST_SET_LATENCY   0x09U
+
+#define FTDI_RESET_PORT            0x0000U
+#define FTDI_MODEM_DTR_HIGH        0x0101U
+#define FTDI_MODEM_RTS_HIGH        0x0202U
+#define FTDI_DATA_8N1              0x0008U
+
+#define FTDI_STATUS_SIZE           2U
+
+#endif
