@@ -363,6 +363,7 @@ bool e100_interrupt(unsigned irq,void*arg){
 int e100_worker(void*arg){
 	e100_private*p=arg;
 	for(;;){
+		bool lost=false;
 		uint16_t pending;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
@@ -390,12 +391,16 @@ int e100_worker(void*arg){
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running&&!p->stopping){
 			uint8_t status=e100_read8(p,E100_SCB_STAT_ACK);
-			if(status){
+			if(status==UINT8_MAX){
+				p->running=false;
+				lost=true;
+			}else if(status){
 				e100_write8(p,E100_SCB_STAT_ACK,status);
 				p->pending|=status;
 			}else e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_ENABLE);
 		}
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(lost)(void)netdev_set_carrier(p->netdev,false);
 	}
 	return 0;
 }
