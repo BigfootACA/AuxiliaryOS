@@ -87,7 +87,7 @@ static int vballoon_write_actual(virtio_balloon*b){
 
 static bool vballoon_queue_irq(virtio_queue*vq){
 	virtio_balloon*b=vq&&vq->vdev?vq->vdev->driver_data:NULL;
-	if(unlikely(!b||!b->pending))return false;
+	if(unlikely(!b||!__atomic_load_n(&b->pending,__ATOMIC_ACQUIRE)))return false;
 	complete(&b->completion);
 	return true;
 }
@@ -99,11 +99,13 @@ static int vballoon_wait(virtio_balloon*b,virtio_queue*queue,size_t length){
 	if(!sched_is_enabled()){
 		while(!(cookie=virtio_queue_get_buf(queue,&used)))cpu_relax();
 	}else{
-		r=wait_for_completion(&b->completion);
-		if(r)return r;
-		cookie=virtio_queue_get_buf(queue,&used);
+		while(!(cookie=virtio_queue_get_buf(queue,&used))){
+			r=wait_for_completion(&b->completion);
+			if(r&&r!=EINTR)return r;
+			if(r==EINTR)task_yield();
+		}
 	}
-	b->pending=false;
+	__atomic_store_n(&b->pending,false,__ATOMIC_RELEASE);
 	(void)used;
 	(void)length;
 	if(unlikely(cookie!=b))RET(EIO);
@@ -130,9 +132,9 @@ static int vballoon_send_pfns(
 		.device_writes=false,
 	};
 	completion_reinit(&b->completion);
-	b->pending=true;
+	__atomic_store_n(&b->pending,true,__ATOMIC_RELEASE);
 	if((r=virtio_queue_add(queue,&sg,1,b))!=0){
-		b->pending=false;
+		__atomic_store_n(&b->pending,false,__ATOMIC_RELEASE);
 		return r;
 	}
 	virtio_queue_kick(queue);
