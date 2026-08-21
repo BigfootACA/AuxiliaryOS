@@ -21,6 +21,9 @@
 
 #define P9_VERSION "9P2000.L"
 #define P9_GETATTR_BASIC (UINT64_C(0x00000000000003ff))
+#define P9_GETATTR_MODE UINT64_C(0x0000000000000001)
+#define P9_GETATTR_RDEV UINT64_C(0x0000000000000010)
+#define P9_GETATTR_SIZE UINT64_C(0x0000000000000200)
 
 static uint32_t p9_min_msize(const p9_super*super){
 	return super&&super->msize>=1024?super->msize:P9_MAX_MSIZE;
@@ -289,7 +292,7 @@ static int p9_getattr(p9_file*file){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
 	size_t length,offset=7;
-	uint64_t mask,size,ignored64;
+	uint64_t mask,size,rdev,ignored64;
 	uint32_t mode,ignored32;
 	p9_qid qid;
 	int r;
@@ -305,14 +308,26 @@ static int p9_getattr(p9_file*file){
 	if(r==0)r=p9_packet_get_u32(response,length,&offset,&ignored32);
 	if(r==0)r=p9_packet_get_u32(response,length,&offset,&ignored32);
 	if(r==0)r=p9_packet_get_u64(response,length,&offset,&ignored64);
-	if(r==0)r=p9_packet_get_u64(response,length,&offset,&ignored64);
+	if(r==0)r=p9_packet_get_u64(response,length,&offset,&rdev);
 	if(r==0)r=p9_packet_get_u64(response,length,&offset,&size);
 	if(r==0){
 		file->qid=qid;
-		file->size=size;
+		file->mode=mask&P9_GETATTR_MODE?mode:
+			qid.type&P9_QTDIR?S_IFDIR:qid.type&P9_QTSYMLINK?S_IFLNK:S_IFREG;
+		if(mask&P9_GETATTR_RDEV)file->rdev=(dev_t)rdev;
+		if(mask&P9_GETATTR_SIZE)file->size=size;
 	}
 	free(response),free(request);
 	return r;
+}
+
+static file_type p9_file_type(const p9_file*state){
+	if(state->qid.type&P9_QTDIR||S_ISDIR(state->mode))return FILE_FOLDER;
+	if(state->qid.type&P9_QTSYMLINK||S_ISLNK(state->mode))return FILE_SYMLINK;
+	if(S_ISCHR(state->mode))return FILE_CHAR;
+	if(S_ISBLK(state->mode))return FILE_BLOCK;
+	if(S_ISSOCK(state->mode))return FILE_SOCKET;
+	return FILE_NORMAL;
 }
 
 static int p9_read(p9_file*file,off_t position,void*buffer,size_t count,size_t*done){
@@ -507,14 +522,14 @@ static int p9_open_file(file*parent,file**out,const char*name,file_flag flags){
 	state=zalloc(sizeof(*state));
 	if(unlikely(!state)){(void)p9_clunk(source->super,fid);RET(ENOMEM);}
 	state->super=source->super,state->fid=fid,state->qid=qid;
-	if(!(qid.type&P9_QTSYMLINK)&&(r=p9_open(state,flags))!=0)goto fail;
-	(void)p9_getattr(state);
-	type=qid.type&P9_QTDIR?FILE_FOLDER:qid.type&P9_QTSYMLINK?FILE_SYMLINK:FILE_NORMAL;
+	if((r=p9_getattr(state))!=0)goto fail;
+	type=p9_file_type(state);
+	if((type==FILE_NORMAL||type==FILE_FOLDER)&&(r=p9_open(state,flags))!=0)goto fail;
 	if(unlikely(!(child=file_new_child(parent,name,type)))){
 		r=ENOMEM;
 		goto fail;
 	}
-	child->userdata=state,child->mode=type==FILE_FOLDER?0555:type==FILE_SYMLINK?0777:0666,child->ino=qid.path;
+	child->userdata=state,child->mode=state->mode&07777,child->rdev=state->rdev,child->ino=qid.path;
 	*out=child;
 	return 0;
 fail:

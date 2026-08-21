@@ -91,6 +91,8 @@ struct p9_file{
 	p9_super*super;
 	uint32_t fid;
 	p9_qid qid;
+	mode_t mode;
+	dev_t rdev;
 	uint32_t iounit;
 	uint64_t size;
 	uint64_t dir_offset;
