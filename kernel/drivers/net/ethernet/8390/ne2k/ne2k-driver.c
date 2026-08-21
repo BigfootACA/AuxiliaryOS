@@ -136,14 +136,33 @@ static int ne2k_set_mtu(net_device*dev,uint32_t mtu){
 static int ne2k_set_mac(net_device*dev,const void*address,size_t length){
 	ne2k_private*p=ne2k_from_netdev(dev);
 	uintn_t flags;
+	bool running;
+	int r,recover;
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(p->running){
-		spinlock_unlock_irqrestore(&p->lock,flags);
-		RET(EBUSY);
-	}
+	running=p->running;
+	if(running)p->running=false;
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	return 0;
+	if(!running)return 0;
+	while(__atomic_load_n(&p->irq_active,__ATOMIC_ACQUIRE))cpu_relax();
+	r=ne2k_hw_init_address(p,address);
+	if(!r){
+		flags=spinlock_lock_irqsave(&p->lock);
+		p->running=true;
+		ne2k_write8(p,NE2K_IMR,NE2K_ISR_MASK);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return 0;
+	}
+	recover=ne2k_hw_init(p);
+	flags=spinlock_lock_irqsave(&p->lock);
+	p->running=!recover;
+	if(!recover)ne2k_write8(p,NE2K_IMR,NE2K_ISR_MASK);
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(recover){
+		(void)netdev_set_carrier(dev,false);
+		log_error("ne2k MAC-address recovery failed: %s",strerror(recover));
+	}
+	return r;
 }
 
 static int ne2k_set_rx_mode(net_device*dev,uint32_t mode){

@@ -78,10 +78,8 @@ int ne2k_read_prom(ne2k_private*p,uint8_t*address){
 	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
 }
 
-int ne2k_hw_init(ne2k_private*p){
-	uint8_t mac[6];
-	if(unlikely(!p||!p->netdev))RET(EINVAL);
-	memcpy(mac,p->netdev->dev_addr,sizeof(mac));
+int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
+	if(unlikely(!p||!p->netdev||!address))RET(EINVAL);
 	ne2k_reset(p);
 	CHKRET(ne2k_wait_reset(p));
 	ne2k_select_page(p,0);
@@ -94,7 +92,7 @@ int ne2k_hw_init(ne2k_private*p){
 	ne2k_write8(p,NE2K_PSTOP,NE2K_RX_STOP_PAGE);
 	ne2k_write8(p,NE2K_BOUNDARY,NE2K_RX_START_PAGE);
 	ne2k_select_page(p,NE2K_CMD_PAGE1);
-	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,mac[i]);
+	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,address[i]);
 	ne2k_write8(p,NE2K_CURR,NE2K_RX_PAGE_FIRST);
 	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,0);
 	ne2k_select_page(p,0);
@@ -103,6 +101,10 @@ int ne2k_hw_init(ne2k_private*p){
 	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
 	p->tx_busy=false;
 	return 0;
+}
+
+int ne2k_hw_init(ne2k_private*p){
+	return ne2k_hw_init_address(p,p&&p->netdev?p->netdev->dev_addr:NULL);
 }
 
 void ne2k_hw_stop(ne2k_private*p){

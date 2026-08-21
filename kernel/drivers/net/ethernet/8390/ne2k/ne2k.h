@@ -115,6 +115,7 @@ static inline uint8_t ne2k_rx_config(uint32_t mode){
 
 extern int ne2k_read_prom(ne2k_private*p,uint8_t*address);
 extern int ne2k_hw_init(ne2k_private*p);
+extern int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]);
 extern void ne2k_hw_stop(ne2k_private*p);
 extern int ne2k_tx_start_locked(ne2k_private*p,const void*packet,size_t length);
 extern bool ne2k_rx_process(ne2k_private*p);
