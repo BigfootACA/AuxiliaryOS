@@ -176,7 +176,8 @@ static int sym_queuecommand(scsi_command*command){
 	if(unlikely(!sym_is_online(host)))return ENODEV;
 	if(unlikely(command->device->target>=command->device->host->max_id||command->device->lun>=SCSI_MAX_LUNS||
 		!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
-		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)))return EINVAL;
+		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)||
+		command->direction>SCSI_DATA_FROM_DEVICE))return EINVAL;
 	if(unlikely(command->data_len>SYM_SCRIPT_MOVE_MAX||command->data_len>UINT32_MAX))return E2BIG;
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if((r=mutex_lock(&host->command_lock))!=0)return r;
