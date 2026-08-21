@@ -101,6 +101,7 @@ static int sja_start_xmit(net_device*dev,const void*packet,size_t length){
 		RET(ENETDOWN);
 	}
 	if(!(sja_read(priv,SJA1000_SR)&SJA1000_SR_TBS)){
+		(void)netdev_tx_stop(dev);
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENOSPC);
 	}
@@ -121,6 +122,7 @@ static int sja_start_xmit(net_device*dev,const void*packet,size_t length){
 		sja_write(priv,reg++,(uint8_t)(id<<5));
 	}
 	for(unsigned i=0;i<frame->len;i++)sja_write(priv,reg++,frame->data[i]);
+	(void)netdev_tx_stop(dev);
 	sja_write(priv,SJA1000_CMR,SJA1000_CMD_TR);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
 	return 0;
