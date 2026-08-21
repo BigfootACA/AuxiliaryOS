@@ -445,6 +445,57 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 	return credits!=0;
 }
 
+int rocker_port_rx_worker(void*arg){
+	rocker_port*port=arg;
+	rocker_ring*ring;
+	for(;;){
+		uint32_t index;
+		uint16_t length;
+		uint32_t credits=0;
+		bool valid;
+		uintn_t flags;
+		int r;
+		if(unlikely(!port))RET(EINVAL);
+		ring=&port->rx_ring;
+		flags=spinlock_lock_irqsave(&ring->lock);
+		while(!port->rx_worker_stopping&&!port->rx_pending_count){
+			r=wait_queue_wait_guarded_irqsave(
+				&port->rx_wait,&ring->lock,&flags
+			);
+			if(r){
+				spinlock_unlock_irqrestore(&ring->lock,flags);
+				return r;
+			}
+		}
+		if(port->rx_worker_stopping){
+			spinlock_unlock_irqrestore(&ring->lock,flags);
+			break;
+		}
+		index=port->rx_pending[port->rx_pending_tail];
+		valid=port->rx_pending_valid[port->rx_pending_tail];
+		port->rx_pending_tail=(port->rx_pending_tail+1U)%ARRAYLEN(port->rx_pending);
+		port->rx_pending_count--;
+		port->rx_worker_active=true;
+		length=0;
+		if(valid)length=rocker_tlv_get_u16(rocker_tlv_find(
+			ring->data+index*ring->data_size,ring->data_size,
+			ROCKER_TLV_RX_FRAG_LEN
+		));
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		if(valid)(void)ethernet_receive(
+			port->netdev,ring->packets+index*ring->packet_size,length
+		);
+		flags=spinlock_lock_irqsave(&ring->lock);
+		if(!rocker_prepare_rx_desc(port,index)&&!rocker_ring_recycle(ring,index))
+			credits++;
+		port->rx_worker_active=false;
+		wait_queue_wake_all(&port->rx_wait);
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		rocker_ring_credit(ring,credits);
+	}
+	return 0;
+}
+
 bool rocker_port_rx_irq(unsigned irq,void*arg){
 	rocker_port*port=arg;
 	rocker_ring*ring;
@@ -452,26 +503,34 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 	uint32_t index;
 	uint32_t credits=0;
 	uint32_t errors=0;
+	bool handled=false;
 	(void)irq;
 	if(unlikely(!port))return false;
 	ring=&port->rx_ring;
 	spinlock_lock(&ring->lock);
 	while((desc=rocker_ring_complete(ring,&index))){
+		handled=true;
 		size_t metadata_length=MIN((size_t)desc->tlv_size,ring->data_size);
 		const rocker_tlv*length_tlv=rocker_tlv_find(
 			ring->data+index*ring->data_size,metadata_length,ROCKER_TLV_RX_FRAG_LEN
 		);
 		uint16_t length=rocker_tlv_get_u16(length_tlv);
-		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
+		bool valid=!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
 			desc->tlv_size<=ring->data_size&&
 			rocker_tlv_payload_length(length_tlv)==sizeof(length)&&
-			length>=sizeof(ethernet_header)&&length<=ring->packet_size
-		){
-			(void)ethernet_receive(port->netdev,
-				ring->packets+index*ring->packet_size,length
-			);
-		}else errors++;
-		if(!rocker_prepare_rx_desc(port,index)&&!rocker_ring_recycle(ring,index))credits++;
+			length>=sizeof(ethernet_header)&&length<=ring->packet_size;
+		if(port->rx_pending_count<ARRAYLEN(port->rx_pending)){
+			port->rx_pending[port->rx_pending_head]=index;
+			port->rx_pending_valid[port->rx_pending_head]=valid;
+			port->rx_pending_head=(port->rx_pending_head+1U)%ARRAYLEN(port->rx_pending);
+			port->rx_pending_count++;
+			if(!valid)errors++;
+			wait_queue_wake_all(&port->rx_wait);
+			continue;
+		}
+		errors++;
+		/* The fixed queue is sized for every descriptor the device can submit. */
+		break;
 	}
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
@@ -480,5 +539,5 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 		port->netdev->stats.rx_errors+=errors;
 		spinlock_unlock_irqrestore(&port->netdev->lock,flags);
 	}
-	return credits!=0;
+	return handled||credits!=0;
 }

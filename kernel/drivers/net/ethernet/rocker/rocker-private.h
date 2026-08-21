@@ -63,6 +63,15 @@ struct rocker_port{
 	rocker_ring tx_ring;
 	rocker_ring rx_ring;
 	spinlock lock;
+	wait_queue rx_wait;
+	task*rx_worker;
+	uint32_t rx_pending[ROCKER_DMA_RING_PORT_SIZE];
+	bool rx_pending_valid[ROCKER_DMA_RING_PORT_SIZE];
+	unsigned rx_pending_head;
+	unsigned rx_pending_tail;
+	unsigned rx_pending_count;
+	bool rx_worker_stopping;
+	bool rx_worker_active;
 	bool tx_irq_registered;
 	bool rx_irq_registered;
 	bool running;
@@ -132,6 +141,7 @@ extern bool rocker_command_irq(unsigned irq,void*arg);
 extern bool rocker_event_irq(unsigned irq,void*arg);
 extern bool rocker_port_tx_irq(unsigned irq,void*arg);
 extern bool rocker_port_rx_irq(unsigned irq,void*arg);
+extern int rocker_port_rx_worker(void*arg);
 
 extern int rocker_ofdpa_port_init(rocker_port*port);
 extern void rocker_ofdpa_port_fini(rocker_port*port);

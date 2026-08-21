@@ -70,6 +70,21 @@ static int rocker_port_open(net_device*dev){
 		if((r=rocker_prepare_rx_desc(port,index)))goto fail_rx;
 		if((r=rocker_ring_submit(&port->rx_ring,index)))goto fail_rx;
 	}
+	port->rx_worker_stopping=false;
+	port->rx_pending_head=0;
+	port->rx_pending_tail=0;
+	port->rx_pending_count=0;
+	if(!(port->rx_worker=task_create_kernel_ex(
+		"rocker-rx",rocker_port_rx_worker,port,TASK_PRIORITY_DEFAULT,false
+	))){
+		r=errno?:ENOMEM;
+		goto fail_rx;
+	}
+	if((r=task_start(port->rx_worker))!=0){
+		task_free(port->rx_worker);
+		port->rx_worker=NULL;
+		goto fail_rx;
+	}
 	if((r=irq_register(port->tx_irq,rocker_port_tx_irq,port,"rocker-tx")))goto fail_rx;
 	port->tx_irq_registered=true;
 	if((r=irq_register(port->rx_irq,rocker_port_rx_irq,port,"rocker-rx")))goto fail_tx_irq;
@@ -91,6 +106,14 @@ fail_tx_irq:
 	(void)irq_unregister_handler(port->tx_irq,rocker_port_tx_irq,port);
 	port->tx_irq_registered=false;
 fail_rx:
+	if(port->rx_worker){
+		spinlock_lock(&port->rx_ring.lock);
+		port->rx_worker_stopping=true;
+		wait_queue_wake_all(&port->rx_wait);
+		spinlock_unlock(&port->rx_ring.lock);
+		(void)task_join(port->rx_worker,NULL);
+		port->rx_worker=NULL;
+	}
 	rocker_ring_destroy(&port->rx_ring);
 fail_tx:
 	rocker_ring_destroy(&port->tx_ring);
@@ -116,6 +139,14 @@ static int rocker_port_stop(net_device*dev){
 		irq_disable(port->rx_irq);
 		(void)irq_unregister_handler(port->rx_irq,rocker_port_rx_irq,port);
 		port->rx_irq_registered=false;
+	}
+	if(port->rx_worker){
+		spinlock_lock(&port->rx_ring.lock);
+		port->rx_worker_stopping=true;
+		wait_queue_wake_all(&port->rx_wait);
+		spinlock_unlock(&port->rx_ring.lock);
+		(void)task_join(port->rx_worker,NULL);
+		port->rx_worker=NULL;
 	}
 	mutex_lock_uninterruptible(&owner->command_lock);
 	enabled=mmio_read64(owner->mmio+ROCKER_PORT_PHYS_ENABLE);
@@ -360,6 +391,7 @@ static int rocker_create_port(rocker*owner,unsigned number){
 	port->tx_irq=owner->irqs[ROCKER_MSIX_VEC_TX(number)];
 	port->rx_irq=owner->irqs[ROCKER_MSIX_VEC_RX(number)];
 	spinlock_init(&port->lock);
+	port->rx_wait=(wait_queue)wait_queue_initiator("rocker-rx");
 	dev=netdev_alloc(sizeof(rocker_port*),"swp%d",&rocker_netdev_ops);
 	if(!dev){r=errno?:ENOMEM;goto fail_port;}
 	*(rocker_port**)netdev_priv(dev)=port;
