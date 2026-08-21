@@ -202,6 +202,7 @@ static inline void pcnet_write_bcr(pcnet_private*p,unsigned bcr,uint16_t value){
 extern int pcnet_alloc_buffers(pcnet_private*p);
 extern void pcnet_free_buffers(pcnet_private*p);
 extern int pcnet_hw_start(pcnet_private*p);
+extern int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]);
 extern int pcnet_quiesce_dma(pcnet_private*p);
 extern int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags);
 extern void pcnet_tx_reclaim_locked(pcnet_private*p);

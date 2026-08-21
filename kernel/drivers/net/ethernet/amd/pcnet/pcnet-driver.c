@@ -162,12 +162,29 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	pcnet_private*p=pcnet_from_netdev(dev);
 	uintn_t flags;
 	bool running;
+	int r,recover;
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
 	running=p->running;
+	if(running)p->running=false;
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	if(running)RET(EBUSY);
-	return 0;
+	if(!running)return 0;
+	r=pcnet_hw_start_address(p,address);
+	if(!r){
+		flags=spinlock_lock_irqsave(&p->lock);
+		p->running=true;
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return 0;
+	}
+	recover=pcnet_hw_start(p);
+	flags=spinlock_lock_irqsave(&p->lock);
+	p->running=!recover;
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(recover){
+		(void)netdev_set_carrier(dev,false);
+		log_error("pcnet MAC-address recovery failed: %s",strerror(recover));
+	}
+	return r;
 }
 
 static int pcnet_set_rx_mode(net_device*dev,uint32_t mode){

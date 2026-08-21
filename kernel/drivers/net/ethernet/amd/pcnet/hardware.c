@@ -108,15 +108,15 @@ void pcnet_free_buffers(pcnet_private*p){
 	p->tx_buffers_dma=0;
 }
 
-int pcnet_hw_start(pcnet_private*p){
+int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]){
 	uint16_t status;
-	if(unlikely(!p||!p->init||!p->rx_ring||!p->tx_ring))RET(EINVAL);
+	if(unlikely(!p||!address||!p->init||!p->rx_ring||!p->tx_ring))RET(EINVAL);
 	(void)pcnet_io_read16(p,PCNET_RESET);
 	pcnet_write_bcr(p,PCNET_BCR20,PCNET_BCR20_32BIT);
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
 	pcnet_init_descriptor_state(p);
 	p->init->tlen_rlen=pcnet_cpu_to_le16((2U<<12)|(4U<<4));
-	memcpy(p->init->phys_addr,p->netdev->dev_addr,6);
+	memcpy(p->init->phys_addr,address,6);
 	pcnet_store_rx_mode(p,p->netdev->flags);
 	p->init->rx_ring=pcnet_cpu_to_le32((uint32_t)p->rx_ring_dma);
 	p->init->tx_ring=pcnet_cpu_to_le32((uint32_t)p->tx_ring_dma);
@@ -133,6 +133,10 @@ int pcnet_hw_start(pcnet_private*p){
 	if(!(status&PCNET_CSR0_IDON))RET(ETIMEDOUT);
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
 	return 0;
+}
+
+int pcnet_hw_start(pcnet_private*p){
+	return pcnet_hw_start_address(p,p&&p->netdev?p->netdev->dev_addr:NULL);
 }
 
 int pcnet_quiesce_dma(pcnet_private*p){
