@@ -255,6 +255,7 @@ static bool sdhci_pci_irq(unsigned irq,void*argument){
 	mmc_request*completed=NULL;
 	void(*done)(mmc_request*request)=NULL;
 	uint32_t status;
+	uint32_t required;
 	bool sdio=false;
 	(void)irq;
 	if(unlikely(!host||!host->base))return false;
@@ -269,11 +270,12 @@ static bool sdhci_pci_irq(unsigned irq,void*argument){
 	if(host->request){
 		host->status_sum|=status&SDHCI_INT_REQUEST_MASK;
 		if(host->request->data)sdhci_pio(host);
+		required=SDHCI_INT_RESPONSE;
+		if(host->request->data||(host->request->cmd->flags&MMC_RSP_BUSY))required|=SDHCI_INT_DATA_END;
 		if(host->status_sum&SDHCI_INT_ERROR_MASK)
 			sdhci_complete_locked(host,sdhci_status_error(host->status_sum),&completed);
-		else if((status&SDHCI_INT_DATA_END)&&(!host->request->data||host->pio_position==host->data_length))
-			sdhci_complete_locked(host,0,&completed);
-		else if((status&SDHCI_INT_RESPONSE)&&!host->request->data)
+		else if((host->status_sum&required)==required&&
+			(!host->request->data||host->pio_position==host->data_length))
 			sdhci_complete_locked(host,0,&completed);
 	}
 	if(completed)done=completed->done;
