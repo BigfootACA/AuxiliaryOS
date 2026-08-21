@@ -20,20 +20,20 @@
 #define EDU_VENDOR_ID                 0x1234U
 #define EDU_DEVICE_ID                 0x11e8U
 #define EDU_BAR                       0U
-#define EDU_REGISTER_SIZE             0x40U
+#define EDU_REGISTER_SIZE             0xa0U
 #define EDU_REG_IDENT                 0x00U
 #define EDU_REG_FACTORIAL             0x08U
-#define EDU_REG_STATUS                0x0cU
-#define EDU_REG_IRQ_STATUS            0x10U
-#define EDU_REG_IRQ_RAISE             0x14U
-#define EDU_REG_IRQ_ACK               0x18U
-#define EDU_REG_DMA_SOURCE            0x20U
-#define EDU_REG_DMA_DEST              0x28U
-#define EDU_REG_DMA_COUNT             0x30U
-#define EDU_REG_DMA_CMD               0x38U
+#define EDU_REG_STATUS                0x20U
+#define EDU_REG_IRQ_STATUS            0x24U
+#define EDU_REG_IRQ_RAISE             0x60U
+#define EDU_REG_IRQ_ACK               0x64U
+#define EDU_REG_DMA_SOURCE            0x80U
+#define EDU_REG_DMA_DEST              0x88U
+#define EDU_REG_DMA_COUNT             0x90U
+#define EDU_REG_DMA_CMD               0x98U
 #define EDU_STATUS_FACTORIAL          BIT(0)
 #define EDU_IRQ_FACTORIAL              BIT(0)
-#define EDU_IRQ_DMA                    BIT(1)
+#define EDU_IRQ_DMA                    BIT(8)
 
 typedef struct qemu_edu{
 	pci_dev*pdev;
