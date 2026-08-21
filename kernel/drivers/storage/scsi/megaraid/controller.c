@@ -196,16 +196,23 @@ static uint64_t megaraid_be64(const uint8_t*data){
 	return ((uint64_t)megaraid_be32(data)<<32)|megaraid_be32(data+4);
 }
 
-static bool megaraid_read_write_cdb(const uint8_t*cdb,uint64_t*lba,uint32_t*blocks){
-	if(!cdb||!lba||!blocks)return false;
+static bool megaraid_read_write_cdb(
+	const uint8_t*cdb,unsigned cdb_len,uint64_t*lba,uint32_t*blocks,
+	scsi_data_direction*direction
+){
+	if(!cdb||!lba||!blocks||!direction)return false;
 	switch(cdb[0]){
 		case SCSI_OP_READ_10:
 		case SCSI_OP_WRITE_10:
+			if(cdb_len<10U)return false;
 			*lba=megaraid_be32(cdb+2),*blocks=megaraid_be16(cdb+7);
-		return true;
+			*direction=cdb[0]==SCSI_OP_READ_10?SCSI_DATA_FROM_DEVICE:SCSI_DATA_TO_DEVICE;
+			return true;
 		case SCSI_OP_READ_16:
 		case SCSI_OP_WRITE_16:
+			if(cdb_len<16U)return false;
 			*lba=megaraid_be64(cdb+2),*blocks=megaraid_be32(cdb+10);
+			*direction=cdb[0]==SCSI_OP_READ_16?SCSI_DATA_FROM_DEVICE:SCSI_DATA_TO_DEVICE;
 			return *blocks!=0;
 		default:return false;
 	}
@@ -289,6 +296,7 @@ static int megaraid_queuecommand(scsi_command*command){
 	megaraid_header*header;
 	dma_addr_t data_dma=0;
 	dma_direction direction=DMA_TO_DEVICE;
+	scsi_data_direction cdb_direction=SCSI_DATA_NONE;
 	uint64_t lba=0;
 	uint32_t blocks=0;
 	uint8_t*sgl;
@@ -302,13 +310,15 @@ static int megaraid_queuecommand(scsi_command*command){
 	if(unlikely(command->device->target>=256U||command->device->lun>UINT8_MAX||
 		!h->logical_drive[command->device->target]||!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)||
-		command->data_len>UINT32_MAX||command->crypt_key||command->crypt_keyslot))return EINVAL;
+		command->direction>SCSI_DATA_FROM_DEVICE||command->data_len>UINT32_MAX||
+		command->crypt_key||command->crypt_keyslot))return EINVAL;
+	use_io=megaraid_read_write_cdb(command->cdb,command->cdb_len,&lba,&blocks,&cdb_direction);
+	if(use_io&&command->direction!=cdb_direction)return EINVAL;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
 	if(unlikely(!megaraid_is_online(h))){
 		mutex_unlock(&h->command_lock);
 		return ENODEV;
 	}
-	use_io=megaraid_read_write_cdb(command->cdb,&lba,&blocks);
 	if(use_io&&(
 		command->device->lun!=0||!blocks||!command->device->sector_size||
 		blocks>SIZE_MAX/command->device->sector_size||
