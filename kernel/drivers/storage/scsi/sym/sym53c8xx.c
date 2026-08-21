@@ -287,48 +287,33 @@ static int sym_quiesce(pci_dev*pdev){
 	if((r=mutex_lock_uninterruptible(&sym->command_lock))!=0)return r;
 	sym_abort(sym);
 	mutex_unlock(&sym->command_lock);
+	if((r=scsi_remove_host(host))!=0)return r;
+	pci_clear_master(pdev);
+	if(sym->script){
+		dma_free_coherent(sym->dma_dev,sizeof(*sym->script),sym->script,sym->script_dma);
+		sym->script=NULL;
+	}
 	return 0;
 }
 
 static void sym_release_hardware(sym_host*sym){
 	if(!sym)return;
 	pci_clear_master(sym->pdev);
-	if(sym->script)dma_free_coherent(sym->dma_dev,sizeof(*sym->script),sym->script,sym->script_dma);
+	if(sym->script){
+		dma_free_coherent(sym->dma_dev,sizeof(*sym->script),sym->script,sym->script_dma);
+		sym->script=NULL;
+	}
 	pci_disable_device(sym->pdev);
 	pci_set_drvdata(sym->pdev,NULL);
 	free(sym);
 }
 
-static int sym_deferred_release(void*argument){
-	scsi_host*host=argument;
-	sym_host*sym=host?host->hostdata:NULL;
-	int r;
-	if(!sym)return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("deferred Sym53C8xx host removal failed: %s",strerror(r));
-		return r;
-	}
-	sym_release_hardware(sym);
-	scsi_host_free(host);
-	return 0;
-}
-
 static void sym_remove(pci_dev*pdev){
 	scsi_host*host=pci_get_drvdata(pdev);
 	sym_host*sym;
-	int r;
 	if(!host)return;
 	sym=host->hostdata;
 	(void)sym_quiesce(pdev);
-	r=scsi_remove_host(host);
-	if(r){
-		task*worker=task_create_kernel("sym53c8xx-remove",sym_deferred_release,host);
-		if(worker&&task_start(worker)==0)return;
-		if(worker)task_free(worker);
-		log_warn("%s SCSI host removal deferred but no worker is available: %s",pdev->name,strerror(r));
-		return;
-	}
 	sym_release_hardware(sym);
 	scsi_host_free(host);
 }
