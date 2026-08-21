@@ -209,7 +209,6 @@ static int vballoon_worker(void*argument){
 static int vballoon_probe(virtio_device*vdev){
 	virtio_balloon*b;
 	uint16_t inflate_size,deflate_size;
-	uint32_t actual=0;
 	int r;
 	uint64_t wanted=BIT(VIRTIO_BALLOON_F_MUST_TELL_HOST)|
 		BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM);
@@ -220,12 +219,8 @@ static int vballoon_probe(virtio_device*vdev){
 	b->stop_wait=(wait_queue)wait_queue_initiator("virtio-balloon-stop");
 	vdev->driver_data=b;
 	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
-	if((r=vballoon_read_config(b,4,&actual))!=0)goto fail;
-	if(actual%VIRTIO_BALLOON_PFNS_PER_PAGE){
-		r=EINVAL;
-		goto fail;
-	}
-	b->actual=actual;
+	b->actual=0;
+	if((r=vballoon_write_actual(b))!=0)goto fail;
 	inflate_size=vdev->ops->get_queue_size(vdev,VIRTIO_BALLOON_VQ_INFLATE);
 	deflate_size=vdev->ops->get_queue_size(vdev,VIRTIO_BALLOON_VQ_DEFLATE);
 	if(!inflate_size||!deflate_size){
