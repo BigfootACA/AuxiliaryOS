@@ -291,11 +291,14 @@ static int pvs_queuecommand(scsi_command*command){
 	}
 	__atomic_store_n(&p->command_active,false,__ATOMIC_RELEASE);
 	if(__atomic_load_n(&p->command_done,__ATOMIC_ACQUIRE)){
+		uint16_t host_status=pvscsi_le16_to_cpu(p->result.host_status);
 		transferred=pvscsi_le64_to_cpu(p->result.data_length);
 		if(transferred>command->data_len){
 			command->resid=command->data_len;
 			if(!r)r=EPROTO;
-		}else command->resid=transferred?command->data_len-transferred:0;
+		}else if(host_status==PVSCSI_HOST_UNDERRUN||host_status==PVSCSI_HOST_DATA_RUN)
+			command->resid=command->data_len-transferred;
+		else command->resid=transferred?command->data_len-transferred:0;
 		command->sense_len=MIN((size_t)pvscsi_le32_to_cpu(p->result.sense_length),sizeof(command->sense));
 		if(command->sense_len)memcpy(command->sense,p->sense,command->sense_len);
 	}
