@@ -125,16 +125,25 @@ static int e100_set_mtu(net_device*dev,uint32_t mtu){
 static int e100_set_mac(net_device*dev,const void*address,size_t length){
 	e100_private*p=e100_from_netdev(dev);
 	uintn_t flags;
+	bool running;
+	int r,recover;
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))
 		RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(p->running){
-		spinlock_unlock_irqrestore(&p->lock,flags);
-		RET(EBUSY);
-	}
-	memcpy(dev->dev_addr,address,length);
+	running=p->running;
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	return 0;
+	if(!running)return 0;
+	r=e100_program_mac(p,address);
+	if(!r)return 0;
+	recover=e100_hw_start(p);
+	if(recover){
+		flags=spinlock_lock_irqsave(&p->lock);
+		p->running=false;
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)netdev_set_carrier(dev,false);
+		log_error("e100 MAC-address recovery failed: %s",strerror(recover));
+	}
+	return r;
 }
 
 static int e100_set_rx_mode(net_device*dev,uint32_t flags){

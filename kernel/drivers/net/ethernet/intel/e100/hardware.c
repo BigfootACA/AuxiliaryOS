@@ -232,17 +232,33 @@ static int e100_program_rx_mode_command(e100_private*p,uint32_t flags){
 	return r;
 }
 
-int e100_program_mac(e100_private*p){
-	e100_cb*cb=&p->tx_ring[0];
+int e100_program_mac(e100_private*p,const uint8_t address[6]){
+	e100_cb*cb;
+	dma_addr_t command_dma;
+	uintn_t flags;
+	int r;
+	if(unlikely(!p||!p->tx_ring||!address))RET(EINVAL);
+	CHKRET(e100_wait_tx_idle(p));
+	flags=spinlock_lock_irqsave(&p->lock);
+	cb=&p->tx_ring[p->tx_next];
+	command_dma=p->tx_ring_dma+p->tx_next*sizeof(*cb);
 	memzero(cb,sizeof(*cb));
 	cb->link=e100_cpu_to_le32(UINT32_MAX);
-	memcpy(cb->u.iaaddr,p->netdev->dev_addr,6);
-	cb->command=e100_cpu_to_le16(E100_CB_IAADDR|E100_CB_S|E100_CB_I);
-	dma_sync_single_for_device(
-		p->dma_dev,p->tx_ring_dma,sizeof(*cb),DMA_BIDIRECTIONAL
-	);
-	CHKRET(e100_exec_cmd(p,E100_CUC_START,p->tx_ring_dma));
-	return e100_wait_cb(p,cb);
+	memcpy(cb->u.iaaddr,address,6);
+	cb->command=e100_cpu_to_le16(E100_CB_IAADDR|E100_CB_S);
+	dma_sync_single_for_device(p->dma_dev,command_dma,sizeof(*cb),DMA_BIDIRECTIONAL);
+	r=e100_exec_cmd(p,E100_CUC_START,command_dma);
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(!r)r=e100_wait_cb(p,cb);
+	if(r)e100_hw_reset(p);
+	flags=spinlock_lock_irqsave(&p->lock);
+	memzero(cb,sizeof(*cb));
+	cb->link=e100_cpu_to_le32((uint32_t)(
+		p->tx_ring_dma+((p->tx_next+1U)%E100_TX_RING_SIZE)*sizeof(*cb)
+	));
+	dma_sync_single_for_device(p->dma_dev,command_dma,sizeof(*cb),DMA_BIDIRECTIONAL);
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	return r;
 }
 
 static int e100_hw_start_flags(e100_private*p,uint32_t flags){
@@ -252,7 +268,7 @@ static int e100_hw_start_flags(e100_private*p,uint32_t flags){
 	e100_write8(p,E100_SCB_STAT_ACK,UINT8_MAX);
 	CHKRET(e100_exec_cmd(p,E100_CUC_LOAD_BASE,0));
 	CHKRET(e100_exec_cmd(p,E100_RUC_LOAD_BASE,0));
-	if((r=e100_program_mac(p))!=0)return r;
+	if((r=e100_program_mac(p,p->netdev->dev_addr))!=0)return r;
 	if((r=e100_program_rx_mode_command(p,flags))!=0)return r;
 	e100_init_rings(p);
 	CHKRET(e100_exec_cmd(p,E100_RUC_START,p->rx_ring_dma));

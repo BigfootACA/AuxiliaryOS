@@ -206,7 +206,7 @@ extern void e100_free_buffers(e100_private*p);
 extern int e100_read_mac(e100_private*p,uint8_t mac[6]);
 extern int e100_hw_start(e100_private*p);
 extern int e100_quiesce_dma(e100_private*p);
-extern int e100_program_mac(e100_private*p);
+extern int e100_program_mac(e100_private*p,const uint8_t address[6]);
 extern int e100_program_rx_mode(e100_private*p,uint32_t flags);
 extern int e100_xmit(e100_private*p,const void*packet,size_t length);
 extern void e100_tx_reclaim_locked(e100_private*p);
