@@ -27,6 +27,8 @@
 #define PCM3680_VENDOR 0x13feU
 #define PCM3680_DEVICE 0xc002U
 #define SJA_PCI_MAX_CHANNELS 2U
+#define KVASER_S5920_INTCSR 0x38U
+#define KVASER_S5920_ADDON_IRQ_ENABLE 0x2000U
 
 typedef struct sja_pci_card{
 	pci_dev*pdev;
@@ -37,8 +39,14 @@ typedef struct sja_pci_card{
 }sja_pci_card;
 
 static void kvaser_irq_gate(sja1000_priv*priv,bool enable){
-	if(priv&&priv->irq_gate_data)
-		mmio_write32((uint8_t*)priv->irq_gate_data+0x38,enable?0x2000U:0);
+	uint8_t*reg;
+	uint32_t value;
+	if(!priv||!priv->irq_gate_data)return;
+	reg=(uint8_t*)priv->irq_gate_data+KVASER_S5920_INTCSR;
+	value=mmio_read32(reg);
+	if(enable)value|=KVASER_S5920_ADDON_IRQ_ENABLE;
+	else value&=~KVASER_S5920_ADDON_IRQ_ENABLE;
+	mmio_write32(reg,value);
 }
 
 static const struct pci_device_id sja_pci_ids[]={
