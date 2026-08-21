@@ -260,6 +260,7 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 		return false;
 	}
 	status=ctu_read(priv,CTU_INT_STAT);
+	ctu_write(priv,CTU_INT_STAT,status);
 	if(status&(CTU_INT_RXI|CTU_INT_RBNEI)){
 		while(ctu_read(priv,CTU_STATUS)&CTU_STATUS_RXNE)if(!ctu_receive_frame(priv))break;
 		handled=true;
@@ -268,7 +269,6 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 		if(ctu_complete_tx(priv))(void)netdev_tx_wake(priv->netdev);
 		handled=true;
 	}
-	ctu_write(priv,CTU_INT_STAT,status);
 	spinlock_unlock(&priv->lock);
 	return handled;
 }
