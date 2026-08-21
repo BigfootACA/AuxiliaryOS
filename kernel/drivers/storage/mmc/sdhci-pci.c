@@ -475,14 +475,28 @@ fail:
 	return r;
 }
 
+static int sdhci_pci_quiesce(pci_dev*pdev){
+	sdhci_pci_host*host=pci_get_drvdata(pdev);
+	int r;
+	if(!host)return 0;
+	if(host->host.registered&&(r=mmc_remove_host(&host->host))!=0)return r;
+	if(host->irq_registered){
+		sdhci_write32(host,SDHCI_SIGNAL_ENABLE,0);
+		sdhci_write32(host,SDHCI_INT_ENABLE,0);
+		irq_disable(host->irq);
+		if((r=irq_unregister_handler(host->irq,sdhci_pci_irq,host))!=0&&r!=ENOENT)return r;
+		host->irq_registered=false;
+	}
+	return 0;
+}
+
 static void sdhci_pci_remove(pci_dev*pdev){
 	sdhci_pci_host*host=pci_get_drvdata(pdev);
+	int r;
 	if(!host)return;
-	(void)mmc_remove_host(&host->host);
-	if(host->irq_registered){
-		irq_disable(host->irq);
-		(void)irq_unregister_handler(host->irq,sdhci_pci_irq,host);
-		host->irq_registered=false;
+	if((r=sdhci_pci_quiesce(pdev))!=0){
+		log_warn("%s: removal failed, retaining host: %s",pdev->name,strerror(r));
+		return;
 	}
 	if(host->vectors_allocated)pci_free_irq_vectors(pdev);
 	pci_set_drvdata(pdev,NULL);
@@ -506,6 +520,7 @@ static pci_driver sdhci_pci_driver={
 	.name="sdhci-pci",
 	.id_table=sdhci_pci_ids,
 	.probe=sdhci_pci_probe,
+	.quiesce=sdhci_pci_quiesce,
 	.remove=sdhci_pci_remove,
 };
 
