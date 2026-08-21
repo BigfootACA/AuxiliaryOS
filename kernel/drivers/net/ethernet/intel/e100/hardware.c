@@ -15,6 +15,8 @@
 #include<platform.h>
 #include"e100.h"
 
+#define E100_RUS_MASK 0x3cU
+
 static void e100_flush(e100_private*p){
 	(void)e100_read8(p,E100_SCB_STATUS);
 }
@@ -92,6 +94,7 @@ static void e100_init_rings(e100_private*p){
 		rfd->rbd=e100_cpu_to_le32(UINT32_MAX);
 		rfd->size=e100_cpu_to_le16(E100_BUFFER_SIZE);
 	}
+	e100_rx_rfd(p,E100_RX_RING_SIZE-1U)->command=e100_cpu_to_le16(E100_CB_EL);
 	for(unsigned i=0;i<E100_TX_RING_SIZE;i++){
 		e100_cb*cb=&p->tx_ring[i];
 		cb->link=e100_cpu_to_le32((uint32_t)(p->tx_ring_dma+
@@ -100,7 +103,7 @@ static void e100_init_rings(e100_private*p){
 	p->rx_next=p->tx_next=p->tx_clean=p->tx_used=0;
 	dma_sync_single_for_device(
 		p->dma_dev,p->rx_ring_dma,E100_RX_RING_SIZE*E100_RX_STRIDE,
-		DMA_FROM_DEVICE
+		DMA_BIDIRECTIONAL
 	);
 	dma_sync_single_for_device(
 		p->dma_dev,p->tx_ring_dma,sizeof(*p->tx_ring)*E100_TX_RING_SIZE,
@@ -342,11 +345,13 @@ static void e100_rx_error(e100_private*p){
 }
 
 void e100_rx_process(e100_private*p){
+	uintn_t flags;
+	int restart=0;
 	for(unsigned budget=0;budget<E100_RX_BUDGET;budget++){
 		e100_rfd*rfd=e100_rx_rfd(p,p->rx_next);
 		uint16_t status,length;
 		uint8_t*packet;
-		uintn_t flags=spinlock_lock_irqsave(&p->lock);
+		flags=spinlock_lock_irqsave(&p->lock);
 		if(!p->running){
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			break;
@@ -373,11 +378,23 @@ void e100_rx_process(e100_private*p){
 			rfd->actual_size=0;
 			dma_sync_single_for_device(
 				p->dma_dev,p->rx_ring_dma+p->rx_next*E100_RX_STRIDE,
-				E100_RX_STRIDE,DMA_FROM_DEVICE
+				E100_RX_STRIDE,DMA_BIDIRECTIONAL
 			);
 			p->rx_next=(p->rx_next+1U)%E100_RX_RING_SIZE;
 		}
 		spinlock_unlock_irqrestore(&p->lock,flags);
+	}
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(p->running&&(e100_read8(p,E100_SCB_STATUS)&E100_RUS_MASK)==E100_SCB_RUS_NO_RES){
+		restart=e100_exec_cmd(
+			p,E100_RUC_START,p->rx_ring_dma+p->rx_next*E100_RX_STRIDE
+		);
+		if(restart)p->running=false;
+	}
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(restart){
+		(void)netdev_set_carrier(p->netdev,false);
+		log_error("e100 receive-unit restart failed: %s",strerror(restart));
 	}
 }
 
