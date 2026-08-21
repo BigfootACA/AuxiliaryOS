@@ -417,6 +417,15 @@ static int rocker_init_event_ring(rocker*owner){
 	return 0;
 }
 
+static void rocker_stop_event_irq(rocker*owner){
+	if(!owner->event_irq_registered)return;
+	irq_disable(owner->irqs[ROCKER_MSIX_VEC_EVENT]);
+	(void)irq_unregister_handler(
+		owner->irqs[ROCKER_MSIX_VEC_EVENT],rocker_event_irq,owner
+	);
+	owner->event_irq_registered=false;
+}
+
 static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	rocker*owner;
 	int count;
@@ -479,13 +488,12 @@ static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 		(unsigned long long)mmio_read64(owner->mmio+ROCKER_SWITCH_ID),owner->port_count);
 	return 0;
 fail_ports:
+	rocker_stop_event_irq(owner);
 	rocker_destroy_ports(owner);
 	free(owner->ports);
 	owner->ports=NULL;
 fail_event_irq:
-	irq_disable(owner->irqs[ROCKER_MSIX_VEC_EVENT]);
-	(void)irq_unregister_handler(owner->irqs[ROCKER_MSIX_VEC_EVENT],rocker_event_irq,owner);
-	owner->event_irq_registered=false;
+	rocker_stop_event_irq(owner);
 fail_event_ring:
 	rocker_ring_destroy(&owner->event_ring);
 fail_cmd_irq:
@@ -526,12 +534,9 @@ static int rocker_quiesce(pci_dev*pdev){
 static void rocker_remove(pci_dev*pdev){
 	rocker*owner=pci_get_drvdata(pdev);
 	if(!owner)return;
+	rocker_stop_event_irq(owner);
 	rocker_destroy_ports(owner);
 	if(owner->ports)free(owner->ports);
-	if(owner->event_irq_registered)
-		irq_disable(owner->irqs[ROCKER_MSIX_VEC_EVENT]);
-	if(owner->event_irq_registered)
-		(void)irq_unregister_handler(owner->irqs[ROCKER_MSIX_VEC_EVENT],rocker_event_irq,owner);
 	if(owner->command_irq_registered)
 		irq_disable(owner->irqs[ROCKER_MSIX_VEC_CMD]);
 	if(owner->command_irq_registered)

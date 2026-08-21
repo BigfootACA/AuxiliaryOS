@@ -14,6 +14,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<netinet/in.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
@@ -255,37 +256,128 @@ bool rocker_command_irq(unsigned irq,void*arg){
 	return credits!=0;
 }
 
+typedef enum rocker_pending_event_type{
+	ROCKER_PENDING_EVENT_LINK,
+	ROCKER_PENDING_EVENT_FDB,
+}rocker_pending_event_type;
+
+typedef struct rocker_pending_event{
+	rocker_pending_event_type type;
+	rocker_port*port;
+	union{
+		bool linkup;
+		struct{
+			uint8_t address[6];
+			uint16_t vid;
+		}fdb;
+	}data;
+}rocker_pending_event;
+
+static rocker_port*rocker_event_port(rocker*owner,uint32_t pport){
+	if(unlikely(!owner->ports||!pport))return NULL;
+	for(unsigned index=0;index<owner->port_count;index++)
+		if(owner->ports[index]&&owner->ports[index]->pport==pport)
+			return owner->ports[index];
+	return NULL;
+}
+
+static void rocker_event_collect_link(
+	rocker*owner,const rocker_tlv*info,rocker_pending_event*event
+){
+	const rocker_tlv*pport=rocker_tlv_find_nested(
+		info,ROCKER_TLV_LINK_CHANGED_PPORT
+	);
+	const rocker_tlv*linkup=rocker_tlv_find_nested(
+		info,ROCKER_TLV_LINK_CHANGED_LINKUP
+	);
+	if(rocker_tlv_payload_length(pport)!=sizeof(uint32_t)||
+		rocker_tlv_payload_length(linkup)!=sizeof(uint8_t))return;
+	if(!(event->port=rocker_event_port(owner,rocker_tlv_get_u32(pport))))return;
+	event->type=ROCKER_PENDING_EVENT_LINK;
+	event->data.linkup=rocker_tlv_get_u8(linkup)!=0;
+}
+
+static void rocker_event_collect_fdb(
+	rocker*owner,const rocker_tlv*info,rocker_pending_event*event
+){
+	const rocker_tlv*pport=rocker_tlv_find_nested(
+		info,ROCKER_TLV_MAC_VLAN_PPORT
+	);
+	const rocker_tlv*mac=rocker_tlv_find_nested(
+		info,ROCKER_TLV_MAC_VLAN_MAC
+	);
+	const rocker_tlv*vlan=rocker_tlv_find_nested(
+		info,ROCKER_TLV_MAC_VLAN_VLAN_ID
+	);
+	uint16_t vid;
+	if(rocker_tlv_payload_length(pport)!=sizeof(uint32_t)||
+		rocker_tlv_payload_length(mac)!=sizeof(event->data.fdb.address)||
+		rocker_tlv_payload_length(vlan)!=sizeof(uint16_t))return;
+	if(!(event->port=rocker_event_port(owner,rocker_tlv_get_u32(pport))))return;
+	memcpy(
+		event->data.fdb.address,rocker_tlv_payload(mac),
+		sizeof(event->data.fdb.address)
+	);
+	if(!ethernet_address_valid(event->data.fdb.address)){
+		event->port=NULL;
+		return;
+	}
+	vid=ntohs(rocker_tlv_get_u16(vlan));
+	event->type=ROCKER_PENDING_EVENT_FDB;
+	event->data.fdb.vid=vid==event->port->internal_vlan?0:vid;
+}
+
+static void rocker_event_publish(const rocker_pending_event*event){
+	if(event->type==ROCKER_PENDING_EVENT_LINK){
+		(void)netdev_set_carrier(event->port->netdev,event->data.linkup);
+		return;
+	}
+	if(event->type==ROCKER_PENDING_EVENT_FDB){
+		switchdev_notifier_fdb_info info={
+			.info={.dev=event->port->netdev},
+			.addr=event->data.fdb.address,
+			.vid=event->data.fdb.vid,
+		};
+		(void)call_switchdev_notifiers(
+			SWITCHDEV_FDB_ADD_TO_BRIDGE,event->port->netdev,&info.info
+		);
+	}
+}
+
 bool rocker_event_irq(unsigned irq,void*arg){
 	rocker*owner=arg;
 	rocker_ring*ring;
 	rocker_desc*desc;
+	rocker_pending_event pending[ROCKER_DMA_RING_EVENT_SIZE];
 	uint32_t index;
 	uint32_t credits=0;
+	uint32_t event_count=0;
 	(void)irq;
 	if(unlikely(!owner))return false;
 	ring=&owner->event_ring;
 	spinlock_lock(&ring->lock);
 	while((desc=rocker_ring_complete(ring,&index))){
 		const uint8_t*data=ring->data+index*ring->data_size;
+		size_t length=MIN((size_t)desc->tlv_size,ring->data_size);
 		const rocker_tlv*type=rocker_tlv_find(
-			data,desc->tlv_size,ROCKER_TLV_EVENT_TYPE
+			data,length,ROCKER_TLV_EVENT_TYPE
 		);
 		const rocker_tlv*info=rocker_tlv_find(
-			data,desc->tlv_size,ROCKER_TLV_EVENT_INFO
+			data,length,ROCKER_TLV_EVENT_INFO
 		);
-		if(rocker_tlv_get_u16(type)==ROCKER_EVENT_TYPE_LINK_CHANGED){
-			const rocker_tlv*pport=rocker_tlv_find_nested(
-				info,ROCKER_TLV_LINK_CHANGED_PPORT
-			);
-			const rocker_tlv*linkup=rocker_tlv_find_nested(
-				info,ROCKER_TLV_LINK_CHANGED_LINKUP
-			);
-			unsigned port_number=rocker_tlv_get_u32(pport);
-			for(unsigned port=0;owner->ports&&port<owner->port_count;port++)
-				if(owner->ports[port]&&owner->ports[port]->pport==port_number)
-					(void)netdev_set_carrier(
-						owner->ports[port]->netdev,rocker_tlv_get_u8(linkup)
-					);
+		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
+			desc->tlv_size<=ring->data_size&&
+			event_count<ARRAYLEN(pending)){
+			rocker_pending_event event={0};
+			switch(rocker_tlv_get_u16(type)){
+				case ROCKER_EVENT_TYPE_LINK_CHANGED:
+					rocker_event_collect_link(owner,info,&event);
+				break;
+				case ROCKER_EVENT_TYPE_MAC_VLAN_SEEN:
+					rocker_event_collect_fdb(owner,info,&event);
+				break;
+			}
+			if(event.port)pending[event_count++]=event;
 		}
 		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 		rocker_ring_prepare(ring,index);
@@ -293,6 +385,8 @@ bool rocker_event_irq(unsigned irq,void*arg){
 	}
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
+	for(uint32_t event=0;event<event_count;event++)
+		rocker_event_publish(&pending[event]);
 	return credits!=0;
 }
 
