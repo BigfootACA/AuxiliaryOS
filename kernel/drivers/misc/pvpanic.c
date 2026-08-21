@@ -55,8 +55,8 @@ static void pvpanic_panic_notify(void*data,unsigned event){
 }
 
 static void pvpanic_reboot_notify(kern_reboot_notify_data*data){
-	(void)data;
-	pvpanic_send_event(PVPANIC_SHUTDOWN);
+	if(data&&data->mode==REBOOT_POWER_OFF)
+		pvpanic_send_event(PVPANIC_SHUTDOWN);
 }
 
 static void pvpanic_init(void){
