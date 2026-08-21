@@ -58,6 +58,7 @@ static bool can_endpoint_match_locked(
 	canid_t can_id,bool outgoing,void*origin
 ){
 	if(endpoint->closed)return false;
+	if(!endpoint->bound)return false;
 	if(endpoint->bound_dev&&endpoint->bound_dev!=dev)return false;
 	if(endpoint->ifindex&&endpoint->ifindex!=dev->ifindex)return false;
 	if(length==sizeof(struct canfd_frame)&&!endpoint->fd_frames)return false;
@@ -216,6 +217,7 @@ int can_raw_release(socket*sock){
 	dev=endpoint->bound_dev;
 	endpoint->bound_dev=NULL;
 	endpoint->ifindex=0;
+	endpoint->bound=false;
 	filters=endpoint->filters;
 	endpoint->filters=NULL;
 	endpoint->filter_count=0;
@@ -277,6 +279,7 @@ int can_raw_bind(socket*sock,const socket_address*address){
 		old=endpoint->bound_dev;
 		endpoint->bound_dev=dev;
 		endpoint->ifindex=(uint32_t)can.can_ifindex;
+		endpoint->bound=true;
 		dev=NULL;
 	}
 	spinlock_unlock(&endpoint->lock);

@@ -55,6 +55,7 @@ struct can_raw_endpoint{
 	bool recv_own_msgs;
 	bool fd_frames;
 	bool join_filters;
+	bool bound;
 	bool closed;
 };
 
