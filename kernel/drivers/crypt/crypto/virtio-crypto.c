@@ -308,15 +308,13 @@ static bool vc_accepts(crypto_provider*provider,const crypto_request*request){
 	size_t overhead;
 	if(!vc||!request||!vc_supports(provider,request->algorithm))return false;
 	if(request->key_length>UINT32_MAX)return false;
-	if(vc->max_cipher_key_len&&request->key_length>vc->max_cipher_key_len)return false;
+	if(request->key_length>vc->max_cipher_key_len)return false;
 	if(request->length>UINT32_MAX)return false;
-	if(vc->max_size){
-		overhead=sizeof(uint8_t)+
-			(request->algorithm==CRYPTO_ALGORITHM_AES_CBC?
-			CRYPTO_AES_BLOCK_SIZE:0U);
-		if(vc->max_size<overhead||
-			request->length>(vc->max_size-overhead)/2U)return false;
-	}
+	overhead=sizeof(uint8_t)+
+		(request->algorithm==CRYPTO_ALGORITHM_AES_CBC?
+		CRYPTO_AES_BLOCK_SIZE:0U);
+	if(vc->max_size<overhead||
+		request->length>(vc->max_size-overhead)/2U)return false;
 	return true;
 }
 
