@@ -10,6 +10,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<string.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
@@ -113,8 +114,12 @@ static int qemu_edu_quiesce(pci_dev*pdev){
 
 static void qemu_edu_remove(pci_dev*pdev){
 	qemu_edu*edu=pci_get_drvdata(pdev);
+	int r;
 	if(!edu)return;
-	(void)qemu_edu_quiesce(pdev);
+	if((r=qemu_edu_quiesce(pdev))!=0){
+		log_warn("%s: IRQ removal failed, retaining device: %s",pdev->name,strerror(r));
+		return;
+	}
 	if(edu->vectors_allocated)pci_free_irq_vectors(pdev);
 	pci_set_drvdata(pdev,NULL);
 	free(edu);
