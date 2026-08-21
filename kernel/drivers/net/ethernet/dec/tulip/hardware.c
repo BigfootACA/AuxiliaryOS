@@ -219,15 +219,22 @@ int tulip_quiesce_dma(tulip_private*p){
 	return command&PCI_COMMAND_MASTER?EBUSY:0;
 }
 
-void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status){
+void tulip_tx_reclaim_locked(tulip_private*p){
 	bool freed=false;
 	while(p->tx_used){
 		tulip_desc*d=&p->tx_ring[p->tx_clean];
+		uint32_t control;
+		uint32_t descriptor_status;
 		dma_sync_single_for_cpu(
 			p->dma_dev,p->tx_ring_dma+p->tx_clean*sizeof(*d),sizeof(*d),DMA_BIDIRECTIONAL
 		);
-		if(tulip_le32_to_cpu(d->status)&TULIP_DESC_OWN)break;
-		if(status&(TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER)){
+		descriptor_status=tulip_le32_to_cpu(d->status);
+		if(descriptor_status&TULIP_DESC_OWN)break;
+		control=tulip_le32_to_cpu(d->length);
+		if(descriptor_status&TULIP_DESC_TX_ERROR&&
+			(control&(TULIP_DESC_FIRST|TULIP_DESC_LAST))==
+				(TULIP_DESC_FIRST|TULIP_DESC_LAST)
+		){
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.tx_errors++;
 			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
@@ -253,7 +260,7 @@ int tulip_program_mac(tulip_private*p,const uint8_t address[6]){
 			spinlock_unlock_irqrestore(&p->lock,flags);
 			RET(ENETDOWN);
 		}
-		tulip_tx_reclaim_locked(p,0);
+		tulip_tx_reclaim_locked(p);
 		if(p->tx_used+required<TULIP_TX_RING_SIZE){
 			tulip_queue_setup_frame(p,address);
 			tulip_write32(p,TULIP_CSR1,0);

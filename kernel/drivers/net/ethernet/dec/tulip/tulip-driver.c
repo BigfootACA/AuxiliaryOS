@@ -319,7 +319,7 @@ int tulip_worker(void*arg){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		if(pending&(TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER)){
 			flags=spinlock_lock_irqsave(&p->lock);
-			tulip_tx_reclaim_locked(p,pending);
+			tulip_tx_reclaim_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 		}
 		if(pending&(TULIP_STATUS_RX|TULIP_STATUS_RX_ERROR|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP))

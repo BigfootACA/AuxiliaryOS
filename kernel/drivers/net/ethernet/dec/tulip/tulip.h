@@ -63,6 +63,7 @@
 #define TULIP_DESC_IC             0x80000000U
 #define TULIP_DESC_SETUP          0x08000000U
 #define TULIP_DESC_RING_END       0x02000000U
+#define TULIP_DESC_TX_ERROR       0x00008000U
 #define TULIP_DESC_RX_ERROR       0x00008000U
 #define TULIP_DESC_RX_LENGTH_MASK 0x3FFF0000U
 
@@ -143,7 +144,7 @@ extern int tulip_hw_start(tulip_private*p);
 extern int tulip_program_mac(tulip_private*p,const uint8_t address[6]);
 extern void tulip_hw_stop(tulip_private*p);
 extern int tulip_quiesce_dma(tulip_private*p);
-extern void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status);
+extern void tulip_tx_reclaim_locked(tulip_private*p);
 extern bool tulip_rx_process(tulip_private*p);
 extern int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length);
 extern int tulip_worker(void*arg);
