@@ -138,9 +138,10 @@ static int mptsas_handshake(mptsas_host*h,const void*request,size_t request_size
 	return 0;
 }
 
-static int mptsas_reply_status(const void*data,size_t size){
+static int mptsas_reply_status(const void*data,size_t size,uint8_t function,size_t minimum_size){
 	const mptsas_default_reply*reply=data;
-	if(unlikely(!data||size<sizeof(*reply)))return EPROTO;
+	if(unlikely(!data||minimum_size<sizeof(*reply)||size<minimum_size||reply->function!=function||
+		(size_t)reply->message_length*4U<minimum_size))return EPROTO;
 	return (reply->ioc_status&MPTSAS_IOC_STATUS_MASK)==MPTSAS_IOC_SUCCESS?0:EIO;
 }
 
@@ -181,12 +182,18 @@ static int mptsas_initialize(mptsas_host*h){
 	init.sense_buffer_high=(uint32_t)(h->sense_dma>>32);
 	memzero(&reply,sizeof(reply));
 	if((r=mptsas_handshake(h,&init,sizeof(init),&reply,sizeof(reply)))!=0)return r;
-	if((r=mptsas_reply_status(&reply,sizeof(reply)))!=0)return r;
+	if((r=mptsas_reply_status(&reply,sizeof(reply),MPTSAS_FUNCTION_IOC_INIT,sizeof(reply)))!=0)return r;
 	memzero(&facts,sizeof(facts));
 	facts.function=MPTSAS_FUNCTION_IOC_FACTS;
 	memzero(&facts_reply,sizeof(facts_reply));
 	if((r=mptsas_handshake(h,&facts,sizeof(facts),&facts_reply,sizeof(facts_reply)))!=0)return r;
-	if((r=mptsas_reply_status(&facts_reply,sizeof(facts_reply)))!=0)return r;
+	r=mptsas_reply_status(
+		&facts_reply,
+		sizeof(facts_reply),
+		MPTSAS_FUNCTION_IOC_FACTS,
+		offsetof(mptsas_ioc_facts_reply,max_buses)+sizeof(facts_reply.max_buses)
+	);
+	if(r!=0)return r;
 	h->reply_size=facts_reply.reply_frame_size?:MPTSAS_REPLY_SIZE;
 	h->reply_size=MIN(h->reply_size,MPTSAS_REPLY_SIZE);
 	h->max_devices=facts_reply.max_devices?:MPTSAS_MAX_TARGETS;
@@ -197,12 +204,12 @@ static int mptsas_initialize(mptsas_host*h){
 	port.port=0;
 	memzero(&reply,sizeof(reply));
 	if((r=mptsas_handshake(h,&port,sizeof(port),&reply,sizeof(reply)))!=0)return r;
-	if((r=mptsas_reply_status(&reply,sizeof(reply)))!=0)return r;
+	if((r=mptsas_reply_status(&reply,sizeof(reply),MPTSAS_FUNCTION_PORT_FACTS,sizeof(reply)))!=0)return r;
 	memzero(&enable,sizeof(enable));
 	enable.function=MPTSAS_FUNCTION_PORT_ENABLE;
 	memzero(&reply,sizeof(reply));
 	if((r=mptsas_handshake(h,&enable,sizeof(enable),&reply,sizeof(reply)))!=0)return r;
-	if((r=mptsas_reply_status(&reply,sizeof(reply)))!=0)return r;
+	if((r=mptsas_reply_status(&reply,sizeof(reply),MPTSAS_FUNCTION_PORT_ENABLE,sizeof(reply)))!=0)return r;
 	if((r=mptsas_setup_replies(h))!=0)return r;
 	if(mptsas_is_quiescing(h))return ECANCELED;
 	mptsas_set_online(h,true);
