@@ -14,6 +14,7 @@
 #include<stdio.h>
 #include<sys/stat.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
@@ -41,16 +42,45 @@ typedef struct ivshmem_device{
 	size_t shared_size;
 	unsigned index;
 	unsigned irq;
+	unsigned users;
 	bool vectors_allocated;
 	bool irq_registered;
 	bool devfs_registered;
 	bool doorbell_only;
+	bool removing;
 	spinlock lock;
 	char name[32];
 }ivshmem_device;
 
 static unsigned ivshmem_next_index;
 static spinlock ivshmem_index_lock=spinlock_initiator;
+
+static int ivshmem_open(file*fo,void*argument){
+	ivshmem_device*device=argument;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!fo||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&device->lock);
+	if(unlikely(device->removing||!device->mmio))r=ENODEV;
+	else if(unlikely(device->users==UINT_MAX))r=EOVERFLOW;
+	else device->users++;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if(r)return r;
+	fo->private=device;
+	return 0;
+}
+
+static int ivshmem_close(file*fo){
+	ivshmem_device*device=fo?fo->private:NULL;
+	uintn_t flags;
+	if(!device)return 0;
+	flags=spinlock_lock_irqsave(&device->lock);
+	if(unlikely(!device->users))WARN_ON(true);
+	else device->users--;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	fo->private=NULL;
+	return 0;
+}
 
 static int ivshmem_read(file*fo,void*buffer,size_t length,size_t*done){
 	ivshmem_device*device=fo?fo->private:NULL;
@@ -135,6 +165,8 @@ static int ivshmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file
 }
 
 static const file_operations ivshmem_fops={
+	.open=ivshmem_open,
+	.close=ivshmem_close,
 	.read=ivshmem_read,
 	.write=ivshmem_write,
 	.map=ivshmem_map,
@@ -239,10 +271,31 @@ fail:
 
 static int ivshmem_quiesce(pci_dev*pdev){
 	ivshmem_device*device=pci_get_drvdata(pdev);
+	uintn_t flags;
+	int r;
 	if(!device)return 0;
+	flags=spinlock_lock_irqsave(&device->lock);
+	if(device->users){
+		spinlock_unlock_irqrestore(&device->lock,flags);
+		return EBUSY;
+	}
+	device->removing=true;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if(device->devfs_registered){
+		r=devfs_unregister(
+			device->name,FILE_CHAR,makedev(IVSHMEM_CHAR_MAJOR,device->index)
+		);
+		if(r&&r!=ENODEV){
+			flags=spinlock_lock_irqsave(&device->lock);
+			device->removing=false;
+			spinlock_unlock_irqrestore(&device->lock,flags);
+			return r;
+		}
+		device->devfs_registered=false;
+	}
 	if(device->irq_registered){
 		irq_disable(device->irq);
-		if(irq_unregister_handler(device->irq,ivshmem_irq,device)!=0)return EBUSY;
+		if((r=irq_unregister_handler(device->irq,ivshmem_irq,device))!=0)return r;
 		device->irq_registered=false;
 	}
 	return 0;
@@ -250,13 +303,11 @@ static int ivshmem_quiesce(pci_dev*pdev){
 
 static void ivshmem_remove(pci_dev*pdev){
 	ivshmem_device*device=pci_get_drvdata(pdev);
+	int r;
 	if(!device)return;
-	(void)ivshmem_quiesce(pdev);
-	if(device->devfs_registered){
-		(void)devfs_unregister(
-			device->name,FILE_CHAR,makedev(IVSHMEM_CHAR_MAJOR,device->index)
-		);
-		device->devfs_registered=false;
+	if((r=ivshmem_quiesce(pdev))!=0){
+		log_warn("%s: removal failed, retaining device: %s",pdev->name,strerror(r));
+		return;
 	}
 	if(device->vectors_allocated)pci_free_irq_vectors(pdev);
 	pci_set_drvdata(pdev,NULL);
