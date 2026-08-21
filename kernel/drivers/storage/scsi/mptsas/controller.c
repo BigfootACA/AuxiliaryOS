@@ -266,7 +266,11 @@ static int mptsas_scsi_status(scsi_command*command,mptsas_scsi_reply*reply){
 		(size_t)reply->message_length*4U<sizeof(*reply)))return EPROTO;
 	transferred=reply->transfer_count;
 	ioc_status=reply->ioc_status&MPTSAS_IOC_STATUS_MASK;
-	command->resid=transferred<=command->data_len?command->data_len-transferred:command->data_len;
+	if(unlikely(transferred>command->data_len)){
+		command->resid=command->data_len;
+		return EPROTO;
+	}
+	command->resid=command->data_len-transferred;
 	if(reply->scsi_state&MPTSAS_SCSI_STATE_AUTOSENSE_VALID)
 		sense_count=MIN(reply->sense_count,sizeof(command->sense));
 	if(sense_count)memcpy(command->sense,((mptsas_host*)command->device->host->hostdata)->sense,sense_count);
