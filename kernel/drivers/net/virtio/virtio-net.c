@@ -102,10 +102,14 @@ static int vnet_stop(net_device*dev){
 
 static int vnet_set_mtu(net_device*dev,uint32_t mtu){
 	virtio_net*net=vnet_from_dev(dev);
+	size_t payload_capacity;
+	if(unlikely(!net))RET(ENODEV);
+	if(unlikely(net->header_length>net->buffer_size))RET(EINVAL);
+	payload_capacity=net->buffer_size-net->header_length;
 	if(
 		unlikely(
-			!net||mtu<ETH_MIN_MTU||mtu>ETH_MAX_MTU||
-			mtu>net->buffer_size-net->header_length-ETH_HLEN
+			payload_capacity<ETH_HLEN||mtu<ETH_MIN_MTU||mtu>ETH_MAX_MTU||
+			(size_t)mtu>payload_capacity-ETH_HLEN
 		)
 	)RET(EINVAL);
 	uintn_t flags=spinlock_lock_irqsave(&net->lock);
