@@ -25,6 +25,7 @@
 #define CTU_RX_DATA 0x6c
 #define CTU_TX_STATUS 0x70
 #define CTU_TX_COMMAND 0x74
+#define CTU_TX_PRIORITY 0x78
 
 #define CTU_MODE_RST BIT(0)
 #define CTU_MODE_FDE BIT(4)
@@ -35,7 +36,13 @@
 #define CTU_INT_TXI BIT(1)
 #define CTU_INT_RBNEI BIT(10)
 #define CTU_COMMAND_RRB BIT(2)
+#define CTU_TX_CMD_EMPTY 0x01U
 #define CTU_TX_CMD_READY 0x02U
+#define CTU_TX_BUFFER_COUNT 4U
+#define CTU_TX_STATUS_OK 0x04U
+#define CTU_TX_STATUS_ERROR 0x06U
+#define CTU_TX_STATUS_ABORTED 0x07U
+#define CTU_TX_STATUS_EMPTY 0x08U
 
 typedef struct ctucan_priv ctucan_priv;
 struct ctucan_priv{
@@ -46,7 +53,7 @@ struct ctucan_priv{
 	unsigned irq;
 	unsigned irq_mode;
 	unsigned tx_head;
-	unsigned tx_count;
+	unsigned tx_pending;
 	bool running;
 	bool irq_registered;
 	bool removing;

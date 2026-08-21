@@ -49,6 +49,42 @@ static size_t ctu_dlc_length(unsigned dlc,bool fd){
 	return fd_lengths[MIN(dlc-8U,7U)];
 }
 
+static unsigned ctu_tx_buffer_status(uint32_t status,unsigned buffer){
+	return (status>>(buffer*4U))&0xfU;
+}
+
+static unsigned ctu_find_empty_tx_buffer(ctucan_priv*priv){
+	uint32_t status=ctu_read(priv,CTU_TX_STATUS);
+	for(unsigned offset=0;offset<CTU_TX_BUFFER_COUNT;offset++){
+		unsigned buffer=(priv->tx_head+offset)%CTU_TX_BUFFER_COUNT;
+		if(!(priv->tx_pending&BIT(buffer))&&ctu_tx_buffer_status(status,buffer)==CTU_TX_STATUS_EMPTY)
+			return buffer;
+	}
+	return CTU_TX_BUFFER_COUNT;
+}
+
+static void ctu_rotate_tx_priority(ctucan_priv*priv){
+	uint32_t priority=ctu_read(priv,CTU_TX_PRIORITY);
+	priority=(priority<<4)|((priority>>12)&0xfU);
+	ctu_write(priv,CTU_TX_PRIORITY,priority);
+}
+
+static bool ctu_complete_tx(ctucan_priv*priv){
+	uint32_t status=ctu_read(priv,CTU_TX_STATUS);
+	bool completed=false;
+	for(unsigned buffer=0;buffer<CTU_TX_BUFFER_COUNT;buffer++){
+		unsigned state;
+		if(!(priv->tx_pending&BIT(buffer)))continue;
+		state=ctu_tx_buffer_status(status,buffer);
+		if(state!=CTU_TX_STATUS_OK&&state!=CTU_TX_STATUS_ERROR&&state!=CTU_TX_STATUS_ABORTED)continue;
+		ctu_rotate_tx_priority(priv);
+		ctu_write(priv,CTU_TX_COMMAND,CTU_TX_CMD_EMPTY|BIT(8U+buffer));
+		priv->tx_pending&=~BIT(buffer);
+		completed=true;
+	}
+	return completed;
+}
+
 static int ctu_open(net_device*dev){
 	ctucan_priv*priv=ctu_from_dev(dev);
 	uintn_t flags;
@@ -61,9 +97,10 @@ static int ctu_open(net_device*dev){
 	}
 	priv->removing=false;
 	priv->tx_head=0;
-	priv->tx_count=0;
+	priv->tx_pending=0;
 	ctu_write(priv,CTU_MODE,CTU_MODE_RST);
 	ctu_write(priv,CTU_INT_ENA_CLR,0xfffU);
+	ctu_write(priv,CTU_TX_PRIORITY,0x01234567U);
 	ctu_write(priv,CTU_BTR,0x00031c00U);
 	ctu_write(priv,CTU_BTR_FD,0x00010c00U);
 	ctu_write(priv,CTU_COMMAND,CTU_COMMAND_RRB|BIT(5)|BIT(6));
@@ -114,19 +151,23 @@ static int ctu_start_xmit(net_device*dev,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENETDOWN);
 	}
-	if(!(ctu_read(priv,CTU_STATUS)&CTU_STATUS_TXNF)||priv->tx_count>=4){
+	if(!(ctu_read(priv,CTU_STATUS)&CTU_STATUS_TXNF)){
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENOSPC);
 	}
-	buffer=priv->tx_head++%4U;
-	priv->tx_count++;
+	buffer=ctu_find_empty_tx_buffer(priv);
+	if(buffer>=CTU_TX_BUFFER_COUNT){
+		spinlock_unlock_irqrestore(&priv->lock,flags);
+		RET(ENOSPC);
+	}
+	priv->tx_head=(buffer+1U)%CTU_TX_BUFFER_COUNT;
+	priv->tx_pending|=BIT(buffer);
 	base=(buffer+1U)*0x100U;
 	dlc=ctu_dlc(frame->len);
 	words=(frame->len+3U)/4U;
 	ffw=dlc|(frame->can_id&CAN_RTR_FLAG?BIT(5):0)|
 		(frame->can_id&CAN_EFF_FLAG?BIT(6):0)|
-		(fd?BIT(7):0)|(fd&&(frame->flags&CANFD_BRS)?BIT(9):0)|
-		((3U+words+2U)<<11);
+		(fd?BIT(7):0)|(fd&&(frame->flags&CANFD_BRS)?BIT(9):0);
 	idw=frame->can_id&CAN_EFF_FLAG?
 		frame->can_id&CAN_EFF_MASK:(frame->can_id&CAN_SFF_MASK)<<18;
 	ctu_write(priv,base+0,ffw);
@@ -220,8 +261,7 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 		handled=true;
 	}
 	if(status&CTU_INT_TXI){
-		priv->tx_count=0;
-		(void)netdev_tx_wake(priv->netdev);
+		if(ctu_complete_tx(priv))(void)netdev_tx_wake(priv->netdev);
 		handled=true;
 	}
 	ctu_write(priv,CTU_INT_STAT,status);
