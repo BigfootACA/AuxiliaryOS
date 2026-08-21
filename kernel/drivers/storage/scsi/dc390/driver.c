@@ -348,24 +348,6 @@ disable:
 	return r;
 }
 
-static void dc390_remove(pci_dev*pdev){
-	scsi_host*host=pci_get_drvdata(pdev);
-	dc390_host*dc;
-	int r;
-	if(!host)return;
-	dc=host->hostdata;
-	if(dc)dc390_set_online(dc,false);
-	r=scsi_remove_host(host);
-	if(r){
-		log_warn("%s SCSI host removal deferred: %s",pdev->name,strerror(r));
-		return;
-	}
-	pci_set_drvdata(pdev,NULL);
-	pci_clear_master(pdev);
-	pci_disable_device(pdev);
-	scsi_host_free(host);
-}
-
 static int dc390_quiesce(pci_dev*pdev){
 	scsi_host*host=pci_get_drvdata(pdev);
 	dc390_host*dc=host?host->hostdata:NULL;
@@ -376,6 +358,47 @@ static int dc390_quiesce(pci_dev*pdev){
 	dc390_stop(dc);
 	mutex_unlock(&dc->command_lock);
 	return 0;
+}
+
+static void dc390_release_hardware(dc390_host*dc){
+	if(!dc)return;
+	pci_clear_master(dc->pdev);
+	pci_disable_device(dc->pdev);
+	pci_set_drvdata(dc->pdev,NULL);
+}
+
+static int dc390_deferred_release(void*argument){
+	scsi_host*host=argument;
+	dc390_host*dc=host?host->hostdata:NULL;
+	int r;
+	if(!dc)return EINVAL;
+	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
+	if(r){
+		log_warn("deferred DC390 host removal failed: %s",strerror(r));
+		return r;
+	}
+	dc390_release_hardware(dc);
+	scsi_host_free(host);
+	return 0;
+}
+
+static void dc390_remove(pci_dev*pdev){
+	scsi_host*host=pci_get_drvdata(pdev);
+	dc390_host*dc;
+	int r;
+	if(!host)return;
+	dc=host->hostdata;
+	(void)dc390_quiesce(pdev);
+	r=scsi_remove_host(host);
+	if(r){
+		task*worker=task_create_kernel("dc390-remove",dc390_deferred_release,host);
+		if(worker&&task_start(worker)==0)return;
+		if(worker)task_free(worker);
+		log_warn("%s SCSI host removal deferred but no worker is available: %s",pdev->name,strerror(r));
+		return;
+	}
+	dc390_release_hardware(dc);
+	scsi_host_free(host);
 }
 
 static pci_driver dc390_driver={
