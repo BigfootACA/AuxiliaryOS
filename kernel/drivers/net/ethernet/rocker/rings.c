@@ -170,14 +170,14 @@ static int rocker_command_prepare(
 static int rocker_command_error(uint16_t completion){
 	switch(completion&~ROCKER_DMA_DESC_COMP_ERR_GEN){
 		case ROCKER_OK:return 0;
-		case ROCKER_ENOENT:return ENOENT;
-		case ROCKER_ENXIO:return ENXIO;
-		case ROCKER_ENOMEM:return ENOMEM;
-		case ROCKER_EEXIST:return EEXIST;
-		case ROCKER_EINVAL:return EINVAL;
-		case ROCKER_EMSGSIZE:return EMSGSIZE;
-		case ROCKER_ENOTSUP:return EOPNOTSUPP;
-		case ROCKER_ENOBUFS:return ENOBUFS;
+		case (uint16_t)-ROCKER_ENOENT:return ENOENT;
+		case (uint16_t)-ROCKER_ENXIO:return ENXIO;
+		case (uint16_t)-ROCKER_ENOMEM:return ENOMEM;
+		case (uint16_t)-ROCKER_EEXIST:return EEXIST;
+		case (uint16_t)-ROCKER_EINVAL:return EINVAL;
+		case (uint16_t)-ROCKER_EMSGSIZE:return EMSGSIZE;
+		case (uint16_t)-ROCKER_ENOTSUP:return EOPNOTSUPP;
+		case (uint16_t)-ROCKER_ENOBUFS:return ENOBUFS;
 		default:return EIO;
 	}
 }
