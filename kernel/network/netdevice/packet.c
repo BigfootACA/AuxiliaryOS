@@ -199,15 +199,16 @@ int netdev_tx_wait(net_device*dev,uint64_t timeout_ms){
 
 int net_packet_handler_register(net_packet_handler*handler){
 	net_packet_handler*it;
+	uintn_t flags;
 	if(unlikely(!handler||!handler->receive))RET(EINVAL);
-	spinlock_lock(&packet_lock);
+	flags=spinlock_lock_irqsave(&packet_lock);
 	for(it=packet_handlers;it;it=it->next)if(it==handler)break;
 	if(it||handler->registered){
-		spinlock_unlock(&packet_lock);
+		spinlock_unlock_irqrestore(&packet_lock,flags);
 		RET(EEXIST);
 	}
 	if(packet_handler_count>=NETDEV_RX_HANDLERS_MAX){
-		spinlock_unlock(&packet_lock);
+		spinlock_unlock_irqrestore(&packet_lock,flags);
 		RET(ENOSPC);
 	}
 	handler->active=0;
@@ -215,28 +216,29 @@ int net_packet_handler_register(net_packet_handler*handler){
 	packet_handlers=handler;
 	handler->registered=true;
 	packet_handler_count++;
-	spinlock_unlock(&packet_lock);
+	spinlock_unlock_irqrestore(&packet_lock,flags);
 	return 0;
 }
 
 int net_packet_handler_unregister(net_packet_handler*handler){
 	net_packet_handler**at;
+	uintn_t flags;
 	if(unlikely(!handler))RET(EINVAL);
-	spinlock_lock(&packet_lock);
+	flags=spinlock_lock_irqsave(&packet_lock);
 	for(at=&packet_handlers;*at&&*at!=handler;at=&(*at)->next);
 	if(!*at){
-		spinlock_unlock(&packet_lock);
+		spinlock_unlock_irqrestore(&packet_lock,flags);
 		RET(ENOENT);
 	}
 	if(handler->active){
-		spinlock_unlock(&packet_lock);
+		spinlock_unlock_irqrestore(&packet_lock,flags);
 		RET(EBUSY);
 	}
 	*at=handler->next;
 	handler->next=NULL;
 	handler->registered=false;
 	packet_handler_count--;
-	spinlock_unlock(&packet_lock);
+	spinlock_unlock_irqrestore(&packet_lock,flags);
 	return 0;
 }
 
@@ -247,7 +249,7 @@ static int netdev_dispatch_packet(
 	net_packet_handler*selected[NETDEV_RX_HANDLERS_MAX];
 	net_packet_handler*handler;
 	size_t count=0,i;
-	uintn_t dev_flags,tx_flags;
+	uintn_t dev_flags,tx_flags,packet_flags;
 	int r=ENOPROTOOPT,one;
 	if(unlikely(!dev||(!packet&&length)||!length))RET(EINVAL);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
@@ -271,23 +273,23 @@ static int netdev_dispatch_packet(
 	dev->rx_active++;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
-	spinlock_lock(&packet_lock);
+	packet_flags=spinlock_lock_irqsave(&packet_lock);
 	for(handler=packet_handlers;handler;handler=handler->next){
 		if(outgoing&&!handler->receive_outgoing)continue;
 		if(handler->protocol!=NET_PROTOCOL_ALL&&handler->protocol!=protocol)continue;
 		handler->active++;
 		selected[count++]=handler;
 	}
-	spinlock_unlock(&packet_lock);
+	spinlock_unlock_irqrestore(&packet_lock,packet_flags);
 	for(i=0;i<count;i++){
 		handler=selected[i];
 		one=handler->receive(dev,protocol,packet,length,info,handler->private);
 		if(!one)r=0;
 		else if(r==ENOPROTOOPT)r=one;
-		spinlock_lock(&packet_lock);
+		packet_flags=spinlock_lock_irqsave(&packet_lock);
 		WARN_ON(!handler->active);
 		if(handler->active)handler->active--;
-		spinlock_unlock(&packet_lock);
+		spinlock_unlock_irqrestore(&packet_lock,packet_flags);
 	}
 	if(!outgoing){
 		dev_flags=spinlock_lock_irqsave(&dev->lock);
