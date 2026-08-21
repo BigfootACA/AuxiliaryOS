@@ -222,12 +222,14 @@ static int mptsas_reply_frame(mptsas_host*h,uint32_t value,mptsas_scsi_reply**re
 	if(address<h->replies_dma||address-h->replies_dma>=h->reply_count*h->reply_size)return EPROTO;
 	offset=(size_t)(address-h->replies_dma);
 	if(offset%h->reply_size)return EPROTO;
+	mem_barrier();
 	*reply=(mptsas_scsi_reply*)(h->replies+offset);
 	return 0;
 }
 
 static void mptsas_recycle_reply(mptsas_host*h,mptsas_scsi_reply*reply){
 	dma_addr_t address=h->replies_dma+(dma_addr_t)((uint8_t*)reply-h->replies);
+	mem_barrier();
 	mptsas_write(h,MPTSAS_REPLY_FIFO,(uint32_t)address);
 }
 
