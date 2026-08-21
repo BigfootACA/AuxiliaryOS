@@ -398,6 +398,7 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 	rocker_desc*desc;
 	uint32_t index;
 	uint32_t credits=0;
+	uint32_t errors=0;
 	(void)irq;
 	if(unlikely(!port))return false;
 	ring=&port->tx_ring;
@@ -416,16 +417,17 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 			desc->tlv_size>ring->data_size||
 			rocker_tlv_payload_length(length_tlv)!=sizeof(length)||
 			!length||length>ring->packet_size
-		)port->netdev->stats.tx_errors++;
-		else{
-			port->netdev->stats.tx_packets++;
-			port->netdev->stats.tx_bytes+=length;
-		}
+		)errors++;
 		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 		credits++;
 	}
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
+	if(errors){
+		uintn_t flags=spinlock_lock_irqsave(&port->netdev->lock);
+		port->netdev->stats.tx_errors+=errors;
+		spinlock_unlock_irqrestore(&port->netdev->lock,flags);
+	}
 	if(credits)netdev_tx_wake(port->netdev);
 	return credits!=0;
 }
@@ -436,6 +438,7 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 	rocker_desc*desc;
 	uint32_t index;
 	uint32_t credits=0;
+	uint32_t errors=0;
 	(void)irq;
 	if(unlikely(!port))return false;
 	ring=&port->rx_ring;
@@ -454,10 +457,15 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 			(void)ethernet_receive(port->netdev,
 				ring->packets+index*ring->packet_size,length
 			);
-		}else port->netdev->stats.rx_errors++;
+		}else errors++;
 		if(!rocker_prepare_rx_desc(port,index)&&!rocker_ring_recycle(ring,index))credits++;
 	}
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
+	if(errors){
+		uintn_t flags=spinlock_lock_irqsave(&port->netdev->lock);
+		port->netdev->stats.rx_errors+=errors;
+		spinlock_unlock_irqrestore(&port->netdev->lock,flags);
+	}
 	return credits!=0;
 }
