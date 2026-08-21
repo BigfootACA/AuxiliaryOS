@@ -53,6 +53,7 @@ static int pcnet_open(net_device*dev){
 		return 0;
 	}
 	p->stopping=false;
+	p->pending=0;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if((r=pcnet_alloc_buffers(p))!=0)return r;
 	pci_set_master(p->pdev);
