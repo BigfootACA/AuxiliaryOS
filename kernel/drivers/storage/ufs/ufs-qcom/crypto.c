@@ -1,0 +1,145 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#include"ufs-qcom.h"
+
+static bool qcom_ufs_range_valid(const qcom_ufs*q,size_t offset,size_t width){
+	return q&&offset<=q->length&&width<=q->length-offset;
+}
+
+static int qcom_ufs_crypto_program(
+	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	if(q&&q->ice)
+		return qcom_ice_program_key(q->ice,slot,key);
+	return ENODEV;
+}
+
+static int qcom_ufs_crypto_evict(
+	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	(void)key;
+	if(q&&q->ice)
+		return qcom_ice_evict_key(q->ice,slot);
+	return ENODEV;
+}
+
+static int qcom_ufs_crypto_derive(
+	blk_crypto_profile*profile,const uint8_t*ephemeral_key,size_t ephemeral_key_size,uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE]
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	if(q&&q->ice)
+		return qcom_ice_derive_sw_secret(q->ice,ephemeral_key,ephemeral_key_size,secret);
+	return ENODEV;
+}
+
+static int qcom_ufs_crypto_import(
+	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	if(q&&q->ice)
+		return qcom_ice_import_key(q->ice,raw_key,raw_key_size,long_term_key);
+	return ENODEV;
+}
+
+static int qcom_ufs_crypto_generate(
+	blk_crypto_profile*profile,uint8_t long_term_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	if(q&&q->ice)
+		return qcom_ice_generate_key(q->ice,long_term_key);
+	return ENODEV;
+}
+
+static int qcom_ufs_crypto_prepare(
+	blk_crypto_profile*profile,const uint8_t*long_term_key,size_t long_term_key_size,uint8_t ephemeral_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+){
+	qcom_ufs*q=profile?profile->private:NULL;
+	if(q&&q->ice)
+		return qcom_ice_prepare_key(q->ice,long_term_key,long_term_key_size,ephemeral_key);
+	return ENODEV;
+}
+
+static const blk_crypto_ll_ops qcom_ufs_crypto_ops={
+	.keyslot_program=qcom_ufs_crypto_program,
+	.keyslot_evict=qcom_ufs_crypto_evict,
+	.derive_sw_secret=qcom_ufs_crypto_derive,
+	.import_key=qcom_ufs_crypto_import,
+	.generate_key=qcom_ufs_crypto_generate,
+	.prepare_key=qcom_ufs_crypto_prepare,
+};
+
+int qcom_ufs_crypto_init(qcom_ufs*q){
+	uint32_t capabilities;
+	uint32_t entry;
+	unsigned count;
+	unsigned slots;
+	unsigned modes=0;
+	unsigned key_types;
+	bool invalid;
+	int r;
+	if(unlikely(!q))return EINVAL;
+	if(q->crypto_initialized||q->ice)return 0;
+	if(!(q->capabilities&UFS_CAP_CRYPTO))return 0;
+	errno=0,q->ice=qcom_ice_get(q->dev);
+	if(!q->ice){
+		r=errno?:ENOTSUP;
+		if(r==ENOTSUP||r==ENODEV||r==ENOENT){
+			dev_warn(q->dev,"inline encryption is unavailable");
+			return 0;
+		}
+		return r;
+	}
+	key_types=qcom_ice_get_supported_key_type(q->ice);
+	if(!key_types){
+		dev_warn(q->dev,"inline encryption key programming is unavailable");
+		return 0;
+	}
+	if(unlikely(!qcom_ufs_range_valid(q,UFS_REG_CRYPTO_CAPABILITIES,sizeof(uint32_t)))){
+		r=ERANGE;
+		goto fail_ice;
+	}
+	capabilities=qcom_ufs_read(q,UFS_REG_CRYPTO_CAPABILITIES);
+	count=capabilities&0xffU;
+	slots=((capabilities>>8)&0xffU)+1U;
+	invalid=!qcom_ufs_range_valid(q,UFS_REG_CRYPTO_CAPABILITY,sizeof(uint32_t));
+	invalid|=count>(q->length-UFS_REG_CRYPTO_CAPABILITY)/sizeof(uint32_t);
+	if(unlikely(count&&invalid)){
+		r=ERANGE;
+		goto fail_ice;
+	}
+	if((r=blk_crypto_profile_init(&q->crypto_profile,slots))!=0)goto fail_ice;
+	q->crypto_initialized=true;
+	q->crypto_profile.ll_ops=qcom_ufs_crypto_ops;
+	q->crypto_profile.private=q;
+	q->crypto_profile.max_dun_bytes_supported=8;
+	q->crypto_profile.key_types_supported=key_types;
+	for(unsigned i=0;i<count;i++){
+		entry=qcom_ufs_read(q,UFS_REG_CRYPTO_CAPABILITY+i*sizeof(uint32_t));
+		if((entry&0xffU)!=UFS_CRYPTO_ALGORITHM_AES_XTS||((entry>>16)&0xffU)!=UFS_CRYPTO_KEY_SIZE_256)continue;
+		modes|=((entry>>8)&0xffU)*512U;
+	}
+	if(!modes){
+		dev_warn(q->dev,"ICE does not advertise AES-256-XTS");
+		return qcom_ufs_crypto_release(q);
+	}
+	q->crypto_profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=modes;
+	dev_info(q->dev,"inline encryption has %u keyslots",slots);
+	return 0;
+fail_ice:
+	qcom_ice_put(q->ice),q->ice=NULL;
+	return r;
+}
+
+int qcom_ufs_crypto_release(qcom_ufs*q){
+	int suspend_error=0;
+	int r;
+	if(!q)return 0;
+	if(q->crypto_initialized){
+		if((r=blk_crypto_profile_destroy(&q->crypto_profile))!=0)return r;
+		q->crypto_initialized=false;
+	}
+	if(q->ice&&(suspend_error=qcom_ice_suspend(q->ice))==ENODEV)suspend_error=0;
+	qcom_ice_put(q->ice),q->ice=NULL;
+	return suspend_error;
+}

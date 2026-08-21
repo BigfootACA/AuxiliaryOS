@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+#include<kernel/tests/selftest.h>
+
+static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
+static qcom_ufs_utrd ufs_test_mcq_sq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
+static qcom_ufs_cqe ufs_test_mcq_cq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
+static uint8_t ufs_test_bounce[64];
+static uint8_t ufs_test_data[64];
+static uint8_t ufs_test_registers[0x1000];
+
+static void ufs_test_put_be16(uint8_t*destination,uint16_t value){
+	value=ufs_be16(value);
+	memcpy(destination,&value,sizeof(value));
+}
+
+static void ufs_test_put_be32(uint8_t*destination,uint32_t value){
+	value=ufs_be32(value);
+	memcpy(destination,&value,sizeof(value));
+}
+
+static int ufs_qcom_protocol_selftest(void){
+	static bool ran;
+	static int result;
+	qcom_ufs q={0};
+	scsi_command command={0};
+	bool flag=false;
+	unsigned passed=0,failed=0;
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	if(ran)return result;
+	ran=true;
+	q.descriptors=ufs_test_descriptors;
+	q.descriptors_dma=0x100000U;
+	q.base=ufs_test_registers;
+	q.length=sizeof(ufs_test_registers);
+	q.bounce=ufs_test_bounce;
+	q.bounce_dma=0x200000U;
+	q.utrd=(qcom_ufs_utrd*)ufs_test_descriptors;
+	q.request=ufs_test_descriptors+QCOM_UFS_UCD_OFFSET;
+	q.response=q.request+QCOM_UFS_RESPONSE_OFFSET;
+	q.prd=(qcom_ufs_prd*)(q.request+QCOM_UFS_PRDT_OFFSET);
+	q.mcq_sq=ufs_test_mcq_sq;
+	q.mcq_sq_dma=0x300000U;
+	q.mcq_cq=ufs_test_mcq_cq;
+	q.mcq_cq_dma=0x301000U;
+	check(qcom_ufs_setup_lists(NULL)==EINVAL,"reject missing UFS request-list state");
+	memzero(ufs_test_registers,sizeof(ufs_test_registers));
+	q.capabilities=UFS_CAP_MCQ;
+	qcom_ufs_write(&q,UFS_REG_MCQ_CAPABILITIES,7U|(2U<<16));
+	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_SQDAO,0x500U);
+	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_SQISAO,0x540U);
+	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_CQDAO,0x580U);
+	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_CQISAO,0x5c0U);
+	check(
+		qcom_ufs_setup_lists(&q)==0&&q.mcq_enabled&&
+		qcom_ufs_read(&q,2U*0x200U+UFS_MCQ_REG_SQLBA)==(uint32_t)q.mcq_sq_dma&&
+		qcom_ufs_read(&q,0x500U+sizeof(uint32_t))==0&&
+		qcom_ufs_read(&q,2U*0x200U+UFS_MCQ_REG_SQATTR)==
+		(UFS_MCQ_QUEUE_ENABLE|(QCOM_UFS_MCQ_DEPTH*QCOM_UFS_MCQ_ENTRY_DWORDS-1U)),
+		"configure one UFS MCQ submission and completion queue"
+	);
+	q.capabilities=0,q.mcq_enabled=false;
+	memzero(ufs_test_registers,sizeof(ufs_test_registers));
+	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
+	check(
+		qcom_ufs_setup_lists(&q)==0&&
+		qcom_ufs_read(&q,UFS_REG_UTRL_BASE_L)==0x100000U&&
+		qcom_ufs_read(&q,UFS_REG_UTMRL_BASE_L)==0x100400U&&
+		qcom_ufs_read(&q,UFS_REG_UTRL_RUN_STOP)==1U&&qcom_ufs_read(&q,UFS_REG_UTMRL_RUN_STOP)==1U,
+		"publish aligned UFS request lists before starting them"
+	);
+	check(ufs_uic_mib(UFS_PA_LOCAL_TX_LCC_ENABLE)==0x155e0000U,"encode PA local TX LCC with selector zero");
+	check(qcom_ufs_validate_freq_table_count(18,9)==0,"accept one min/max frequency pair per UFS clock");
+	check(qcom_ufs_validate_freq_table_count(-FDT_ERR_NOTFOUND,9)==0,"accept a missing optional UFS frequency table");
+	check(qcom_ufs_validate_freq_table_count(17,9)==EINVAL,"reject a truncated UFS frequency table");
+	check(qcom_ufs_validate_freq_table_count(-FDT_ERR_BADVALUE,9)==EINVAL,"reject a malformed UFS frequency table");
+	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,64,NULL,NULL)==0,"prepare one-entry UFS transfer descriptor");
+	check(q.utrd->header[3]==(UFS_UTP_CMD_SCSI<<4|UFS_UTP_DIR_DEVICE_TO_HOST<<1),"encode SCSI command type and direction");
+	check(ufs_le64(q.utrd->command_desc_base)==q.descriptors_dma+QCOM_UFS_UCD_OFFSET,"encode UFS command descriptor address");
+	check(ufs_le16(q.utrd->prdt_length)==1&&ufs_le16(q.utrd->prdt_offset)==QCOM_UFS_PRDT_OFFSET/4U,"encode one PRDT entry");
+	check(ufs_le64(q.prd->address)==q.bounce_dma&&ufs_le32(q.prd->size)==63,"encode PRDT address and byte count");
+	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==0,"prepare UFS device-management descriptor");
+	check(q.utrd->header[3]==UFS_UTP_CMD_DEVICE_MANAGEMENT<<4,"encode UFS device-management command type");
+	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT+1U,UFS_UTP_DIR_NONE,0,NULL,NULL)==EINVAL,"reject invalid UFS command type");
+	check(qcom_ufs_prepare_query_flag(q.request,UINT8_MAX)==EINVAL,"reject an invalid UFS flag query opcode");
+	check(
+		qcom_ufs_prepare_query_flag(q.request,UFS_QUERY_READ_FLAG)==0&&
+		q.request[0]==UFS_UPIU_QUERY_REQ&&q.request[5]==UFS_QUERY_FUNC_READ&&
+		q.request[12]==UFS_QUERY_READ_FLAG&&q.request[13]==UFS_QUERY_FDEVICEINIT,
+		"encode a read fDeviceInit query UPIU"
+	);
+	check(
+		qcom_ufs_prepare_query_flag(q.request,UFS_QUERY_SET_FLAG)==0&&
+		q.request[0]==UFS_UPIU_QUERY_REQ&&q.request[5]==UFS_QUERY_FUNC_WRITE&&
+		q.request[12]==UFS_QUERY_SET_FLAG&&q.request[13]==UFS_QUERY_FDEVICEINIT,
+		"encode a set fDeviceInit query UPIU"
+	);
+	memzero(q.response,QCOM_UFS_UPIU_SIZE);
+	q.response[0]=UFS_UPIU_QUERY_RSP;
+	ufs_test_put_be32(q.response+20,1);
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==0&&flag,"decode an asserted fDeviceInit flag");
+	ufs_test_put_be32(q.response+20,0);
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==0&&!flag,"decode a cleared fDeviceInit flag");
+	q.response[0]=UFS_UPIU_NOP_IN;
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==EPROTO,"reject a non-query UPIU response");
+	q.response[0]=UFS_UPIU_QUERY_RSP;
+	q.response[3]=1;
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==EPROTO,"reject a mismatched UFS query task tag");
+	q.response[3]=0;
+	q.response[6]=1;
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==EPROTO,"reject a failed UFS query response code");
+	q.response[6]=0;
+	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,NULL)==EINVAL,"require storage for a read-flag result");
+	command.data=ufs_test_data;
+	command.data_len=8;
+	command.direction=SCSI_DATA_FROM_DEVICE;
+	memzero(q.response,QCOM_UFS_UPIU_SIZE);
+	memcpy(ufs_test_bounce,"DATA",4);
+	q.response[0]=UFS_UPIU_RESPONSE;
+	q.response[1]=UFS_UPIU_FLAG_UNDERFLOW;
+	q.response[7]=UFS_SCSI_STATUS_GOOD;
+	ufs_test_put_be32(q.response+12,4);
+	check(qcom_ufs_scsi_complete(&q,&command)==0&&command.resid==4&&!memcmp(command.data,"DATA",4),"copy only completed read bytes");
+	q.response[6]=1;
+	check(qcom_ufs_scsi_complete(&q,&command)==EIO,"reject a failed UFS response paired with SCSI GOOD status");
+	q.response[6]=0;
+	q.response[1]=UFS_UPIU_FLAG_OVERFLOW;
+	check(qcom_ufs_scsi_complete(&q,&command)==EOVERFLOW&&command.resid==command.data_len,"reject an overflowing response");
+	memzero(q.response,QCOM_UFS_UPIU_SIZE);
+	q.response[0]=UFS_UPIU_RESPONSE;
+	q.response[6]=1;
+	q.response[7]=UFS_SCSI_STATUS_CHECK_CONDITION;
+	ufs_test_put_be16(q.response+10,6);
+	ufs_test_put_be16(q.response+QCOM_UFS_RESPONSE_DATA_OFFSET,4);
+	memcpy(q.response+QCOM_UFS_SENSE_DATA_OFFSET,"SENS",4);
+	check(
+		qcom_ufs_scsi_complete(&q,&command)==EIO&&command.sense_len==4&&!memcmp(command.sense,"SENS",4),
+		"accept a failed UFS response carrying valid SCSI CHECK CONDITION sense data"
+	);
+	ufs_test_put_be16(q.response+10,3);
+	check(qcom_ufs_scsi_complete(&q,&command)==EPROTO&&!command.sense_len,"reject a truncated UFS sense segment");
+	command.cdb[0]=SCSI_OP_INQUIRY;
+	ufs_test_put_be16(q.response+10,0);
+	check(qcom_ufs_scsi_complete(&q,&command)==ENODEV,"map absent-LUN inquiry response to ENODEV");
+	result=failed?EIO:0;
+	log_info("=== Qualcomm UFS protocol self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return result;
+}
+
+REGISTER_DRIVER_SELFTEST(ufs_qcom_protocol,"ufs-qcom-protocol","Qualcomm UFS protocol self test",ufs_qcom_protocol_selftest,SELFTEST_DEFAULT);

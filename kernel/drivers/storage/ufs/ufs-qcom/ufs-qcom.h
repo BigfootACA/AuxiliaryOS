@@ -1,0 +1,414 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Qualcomm UFS host controller, adapted from Linux mainline UFSHCI. */
+
+#ifndef KERNEL_DRIVERS_STORAGE_UFS_UFS_QCOM_H
+#define KERNEL_DRIVERS_STORAGE_UFS_UFS_QCOM_H
+
+#define TAG "ufs-qcom"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/dma.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/soc/phy.h>
+#include<kernel/power/regulator.h>
+#include<kernel/soc/reset.h>
+#include<kernel/storage/scsi.h>
+#include<kernel/soc/qcom/ice.h>
+#include<platform.h>
+
+#define UFS_REG_CAPABILITIES             0x00U
+#define UFS_REG_MCQ_CAPABILITIES         0x04U
+#define UFS_REG_VERSION                  0x08U
+#define UFS_REG_INTERRUPT_STATUS         0x20U
+#define UFS_REG_INTERRUPT_ENABLE         0x24U
+#define UFS_REG_CONTROLLER_STATUS        0x30U
+#define UFS_REG_CONTROLLER_ENABLE        0x34U
+#define UFS_REG_UTRL_BASE_L              0x50U
+#define UFS_REG_UTRL_BASE_H              0x54U
+#define UFS_REG_UTRL_DOORBELL            0x58U
+#define UFS_REG_UTRL_CLEAR               0x5cU
+#define UFS_REG_UTRL_RUN_STOP            0x60U
+#define UFS_REG_UTMRL_BASE_L             0x70U
+#define UFS_REG_UTMRL_BASE_H             0x74U
+#define UFS_REG_UTMRL_RUN_STOP           0x80U
+#define UFS_REG_UIC_COMMAND              0x90U
+#define UFS_REG_UIC_ARG1                 0x94U
+#define UFS_REG_UIC_ARG2                 0x98U
+#define UFS_REG_UIC_ARG3                 0x9cU
+#define UFS_REG_MEM_CFG                  0x300U
+#define UFS_REG_MCQ_CFG                  0x380U
+#define UFS_REG_CRYPTO_CAPABILITIES      0x100U
+#define UFS_REG_CRYPTO_CAPABILITY        0x104U
+
+#define QCOM_UFS_SYS1CLK_1US             0xc0U
+#define QCOM_UFS_PARAM0                  0xd0U
+#define QCOM_UFS_CFG0                    0xd8U
+#define QCOM_UFS_CFG1                    0xdcU
+#define QCOM_UFS_CFG2                    0xe0U
+#define QCOM_UFS_HW_VERSION              0xe4U
+
+#define UFS_CAP_64_ADDRESSING            BIT(24)
+#define UFS_CAP_MCQ                      BIT(30)
+#define UFS_CAP_CRYPTO                   BIT(28)
+#define UFS_HCS_DEVICE_PRESENT           BIT(0)
+#define UFS_HCS_UTRL_READY               BIT(1)
+#define UFS_HCS_UTMRL_READY              BIT(2)
+#define UFS_HCS_UIC_READY                BIT(3)
+#define UFS_HCE_ENABLE                   BIT(0)
+#define UFS_HCE_CRYPTO_GENERAL_ENABLE    BIT(1)
+#define UFS_MEM_CFG_MCQ_ENABLE           BIT(0)
+#define UFS_INT_UTP_TRANSFER_COMPLETE    BIT(0)
+#define UFS_INT_UTP_TASK_COMPLETE        BIT(9)
+#define UFS_INT_UIC_ERROR                BIT(2)
+#define UFS_INT_UIC_POWER_MODE           BIT(4)
+#define UFS_INT_UIC_LINK_LOST            BIT(7)
+#define UFS_INT_UIC_LINK_STARTUP         BIT(8)
+#define UFS_INT_UIC_COMMAND_COMPLETE     BIT(10)
+#define UFS_INT_DEVICE_FATAL             BIT(11)
+#define UFS_INT_UTP_ERROR                BIT(12)
+#define UFS_INT_CONTROLLER_FATAL         BIT(16)
+#define UFS_INT_SYSTEM_BUS_FATAL         BIT(17)
+#define UFS_INT_CRYPTO_FATAL             BIT(18)
+#define UFS_INT_MCQ_CQ_EVENT             BIT(20)
+#define UFS_INT_MCQ_IAG_EVENT            BIT(21)
+#define UFS_INT_FATAL_MASK               (UFS_INT_DEVICE_FATAL|UFS_INT_UTP_ERROR|\
+	UFS_INT_CONTROLLER_FATAL|UFS_INT_SYSTEM_BUS_FATAL|UFS_INT_CRYPTO_FATAL)
+
+#define QCOM_UFS_QUNIPRO_SEL             BIT(0)
+#define QCOM_UFS_PHY_SOFT_RESET          BIT(1)
+#define QCOM_UFS_QUNIPRO_G4_SEL          BIT(5)
+#define QCOM_UFS_DEV_REF_CLK_EN          BIT(26)
+#define QCOM_UFS_CFG2_CGC_EN_ALL         0xffU
+
+#define UFS_UIC_DME_GET                  0x01U
+#define UFS_UIC_DME_SET                  0x02U
+#define UFS_UIC_DME_PEER_GET             0x03U
+#define UFS_UIC_DME_LINK_STARTUP         0x16U
+#define UFS_UIC_RESULT_MASK              0xffU
+
+#define UFS_HCI_VERSION_10               0x00010000U
+#define UFS_HCI_VERSION_11               0x00010100U
+
+#define UFS_PA_LOCAL_TX_LCC_ENABLE       0x155eU
+#define UFS_PA_ACTIVE_TX_LANES           0x1560U
+#define UFS_PA_CONNECTED_TX_LANES        0x1561U
+#define UFS_PA_TX_GEAR                   0x1568U
+#define UFS_PA_TX_TERMINATION            0x1569U
+#define UFS_PA_HS_SERIES                 0x156aU
+#define UFS_PA_POWER_MODE                0x1571U
+#define UFS_PA_ACTIVE_RX_LANES           0x1580U
+#define UFS_PA_CONNECTED_RX_LANES        0x1581U
+#define UFS_PA_RX_GEAR                   0x1583U
+#define UFS_PA_RX_TERMINATION            0x1584U
+#define UFS_PA_MAX_RX_HS_GEAR            0x1587U
+#define UFS_PA_PWR_USER_DATA0            0x15b0U
+#define UFS_PA_PWR_USER_DATA1            0x15b1U
+#define UFS_PA_PWR_USER_DATA2            0x15b2U
+#define UFS_PA_PWR_USER_DATA3            0x15b3U
+#define UFS_PA_PWR_USER_DATA4            0x15b4U
+#define UFS_PA_PWR_USER_DATA5            0x15b5U
+#define UFS_DME_LOCAL_FC0_TIMEOUT        0xd041U
+#define UFS_DME_LOCAL_TC0_TIMEOUT        0xd042U
+#define UFS_DME_LOCAL_AFC0_TIMEOUT       0xd043U
+#define QCOM_UFS_PA_CORE_CLK_40NS        0x9007U
+#define QCOM_UFS_DME_CORE_CLK_CTRL       0xd002U
+#define QCOM_UFS_CORE_CLK_DIV_EN         BIT(8)
+#define QCOM_UFS_CORE_CLK_MASK           0xffU
+#define QCOM_UFS_CORE_CLK_MASK_V4        0x0fff0000U
+#define UFS_TIMEOUT_FC0                  8191U
+#define UFS_TIMEOUT_TC0                  65535U
+#define UFS_TIMEOUT_AFC0                 32767U
+#define UFS_HCS_PWR_LOCAL                1U
+
+static inline uint32_t ufs_uic_mib(uint32_t attribute){
+	return attribute<<16;
+}
+
+#define UFS_UPIU_NOP_OUT                 0x00U
+#define UFS_UPIU_COMMAND                 0x01U
+#define UFS_UPIU_QUERY_REQ               0x16U
+#define UFS_UPIU_NOP_IN                  0x20U
+#define UFS_UPIU_RESPONSE                0x21U
+#define UFS_UPIU_QUERY_RSP               0x36U
+#define UFS_UPIU_TRANSACTION_MASK        0x3fU
+#define UFS_UPIU_FLAG_WRITE              0x20U
+#define UFS_UPIU_FLAG_READ               0x40U
+#define UFS_UPIU_FLAG_UNDERFLOW          0x20U
+#define UFS_UPIU_FLAG_OVERFLOW           0x40U
+#define UFS_QUERY_FUNC_READ              0x01U
+#define UFS_QUERY_FUNC_WRITE             0x81U
+#define UFS_QUERY_READ_FLAG              0x05U
+#define UFS_QUERY_SET_FLAG               0x06U
+#define UFS_QUERY_FDEVICEINIT            0x01U
+#define UFS_SCSI_STATUS_GOOD             0x00U
+#define UFS_SCSI_STATUS_CHECK_CONDITION  0x02U
+
+#define UFS_UTP_CMD_SCSI                 0U
+#define UFS_UTP_CMD_NATIVE               1U
+#define UFS_UTP_CMD_DEVICE_MANAGEMENT    2U
+#define UFS_UTP_DIR_NONE                 0U
+#define UFS_UTP_DIR_HOST_TO_DEVICE       1U
+#define UFS_UTP_DIR_DEVICE_TO_HOST       2U
+#define UFS_OCS_SUCCESS                  0U
+#define UFS_OCS_INVALID                  0x0fU
+
+#define UFS_CRYPTO_ALGORITHM_AES_XTS     0U
+#define UFS_CRYPTO_KEY_SIZE_256          3U
+#define UFS_UTRD_CRYPTO_ENABLE           BIT(7)
+
+#define QCOM_UFS_MAX_CLOCKS              16U
+#define QCOM_UFS_MAX_LANE_CLOCKS         4U
+#define QCOM_UFS_MAX_SUPPLIES            5U
+#define QCOM_UFS_MAX_GEAR                5U
+#define QCOM_UFS_MAX_LANE                2U
+#define QCOM_UFS_DESC_SIZE               4096U
+#define QCOM_UFS_UTMRD_OFFSET            1024U
+#define QCOM_UFS_UCD_OFFSET              2048U
+#define QCOM_UFS_UPIU_SIZE               512U
+#define QCOM_UFS_RESPONSE_OFFSET         512U
+#define QCOM_UFS_PRDT_OFFSET             1024U
+#define QCOM_UFS_RESPONSE_DATA_OFFSET    32U
+#define QCOM_UFS_SENSE_DATA_OFFSET       34U
+#define QCOM_UFS_SENSE_SIZE              18U
+#define QCOM_UFS_BOUNCE_SIZE             (256U*1024U)
+#define QCOM_UFS_MCQ_DEPTH               8U
+#define QCOM_UFS_MCQ_ENTRY_DWORDS        8U
+#define QCOM_UFS_MCQ_QCFG_SIZE           0x40U
+#define UFS_MCQ_QUEUE_ENABLE              BIT(31)
+#define UFS_MCQ_QUEUE_ID_SHIFT            16U
+#define UFS_MCQ_QUEUE_SIZE_MASK           0x1ffU
+#define UFS_MCQ_CFG_MAC_MASK              0x1ff00U
+#define UFS_MCQ_REG_SQATTR                0x00U
+#define UFS_MCQ_REG_SQLBA                 0x04U
+#define UFS_MCQ_REG_SQUBA                 0x08U
+#define UFS_MCQ_REG_SQDAO                 0x0cU
+#define UFS_MCQ_REG_SQISAO                0x10U
+#define UFS_MCQ_REG_CQATTR                0x20U
+#define UFS_MCQ_REG_CQLBA                 0x24U
+#define UFS_MCQ_REG_CQUBA                 0x28U
+#define UFS_MCQ_REG_CQDAO                 0x2cU
+#define UFS_MCQ_REG_CQISAO                0x30U
+#define QCOM_UFS_COMMAND_TIMEOUT_MS      30000U
+#define QCOM_UFS_QUERY_RETRIES           3U
+
+typedef struct __attribute__((packed)) qcom_ufs_utrd{
+	uint8_t header[16];
+	uint64_t command_desc_base;
+	uint16_t response_upiu_length;
+	uint16_t response_upiu_offset;
+	uint16_t prdt_length;
+	uint16_t prdt_offset;
+}qcom_ufs_utrd;
+
+typedef struct __attribute__((packed)) qcom_ufs_prd{
+	uint64_t address;
+	uint32_t reserved;
+	uint32_t size;
+}qcom_ufs_prd;
+
+typedef struct __attribute__((packed)) qcom_ufs_cqe{
+	uint64_t command_desc_base;
+	uint16_t response_upiu_length;
+	uint16_t response_upiu_offset;
+	uint16_t prdt_length;
+	uint16_t prdt_offset;
+	uint8_t overall_status;
+	uint8_t extended_error_code;
+	uint16_t reserved1;
+	uint8_t task_tag;
+	uint8_t lun;
+	uint8_t iid;
+	uint8_t reserved2;
+	uint32_t reserved3[2];
+}qcom_ufs_cqe;
+
+static_assert(sizeof(qcom_ufs_utrd)==32,"UFS UTRD layout mismatch");
+static_assert(sizeof(qcom_ufs_prd)==16,"UFS PRDT layout mismatch");
+static_assert(sizeof(qcom_ufs_cqe)==32,"UFS MCQ completion layout mismatch");
+
+typedef struct qcom_ufs_cfg{
+	bool firmware_managed;
+	bool generic;
+}qcom_ufs_cfg;
+
+typedef enum qcom_ufs_bw_mode{
+	QCOM_UFS_BW_MIN,
+	QCOM_UFS_BW_PWM,
+	QCOM_UFS_BW_HS_RA,
+	QCOM_UFS_BW_HS_RB,
+	QCOM_UFS_BW_MAX,
+}qcom_ufs_bw_mode;
+
+typedef struct qcom_ufs_bw{
+	uint32_t mem;
+	uint32_t cfg;
+}qcom_ufs_bw;
+
+typedef struct qcom_ufs{
+	device*dev;
+	const qcom_ufs_cfg*cfg;
+	uint8_t*base;
+	size_t length;
+	clk*clocks[QCOM_UFS_MAX_CLOCKS];
+	unsigned clock_count;
+	uint8_t lane_clocks[QCOM_UFS_MAX_LANE_CLOCKS];
+	uint32_t enabled_clock_mask;
+	uint64_t core_rate;
+	uint64_t unipro_rate;
+	regulator*supplies[QCOM_UFS_MAX_SUPPLIES];
+	unsigned supply_count;
+	uint32_t supply_voltage_max[QCOM_UFS_MAX_SUPPLIES];
+	uint32_t configured_supply_voltage_mask;
+	icc_path*icc_ddr;
+	icc_path*icc_cpu;
+	uint32_t icc_mem_bw;
+	uint32_t icc_cfg_bw;
+	bool icc_legacy;
+	reset_control*core_reset;
+	reset_controller phy_reset;
+	phy*generic_phy;
+	gpio_desc*device_reset;
+	bool device_reset_pinctrl;
+	void*descriptors;
+	dma_addr_t descriptors_dma;
+	qcom_ufs_utrd*mcq_sq;
+	dma_addr_t mcq_sq_dma;
+	qcom_ufs_cqe*mcq_cq;
+	dma_addr_t mcq_cq_dma;
+	uint32_t mcq_capabilities;
+	uint32_t mcq_config_base;
+	uint32_t mcq_sq_head_reg;
+	uint32_t mcq_sq_tail_reg;
+	uint32_t mcq_cq_head_reg;
+	uint32_t mcq_cq_tail_reg;
+	unsigned mcq_depth;
+	unsigned mcq_sq_head_slot;
+	unsigned mcq_sq_tail;
+	unsigned mcq_cq_head;
+	unsigned mcq_cq_tail;
+	void*bounce;
+	dma_addr_t bounce_dma;
+	qcom_ufs_utrd*utrd;
+	uint8_t*request;
+	uint8_t*response;
+	qcom_ufs_prd*prd;
+	scsi_host*host;
+	qcom_ice*ice;
+	blk_crypto_profile crypto_profile;
+	uint32_t capabilities;
+	uint32_t hci_version;
+	uint32_t hw_version;
+	unsigned lanes;
+	unsigned gear;
+	unsigned rate;
+	uint32_t enabled_supply_mask;
+	bool reset_registered;
+	bool mmio_active;
+	bool phy_initialized;
+	bool phy_powered;
+	bool hs_mode;
+	bool online;
+	bool mcq_enabled;
+	bool mcq_inflight;
+	bool crypto_initialized;
+}qcom_ufs;
+
+static inline uint16_t ufs_le16(uint16_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap16(value);
+#else
+	return value;
+#endif
+}
+
+static inline uint32_t ufs_le32(uint32_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap32(value);
+#else
+	return value;
+#endif
+}
+
+static inline uint64_t ufs_le64(uint64_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap64(value);
+#else
+	return value;
+#endif
+}
+
+static inline uint16_t ufs_be16(uint16_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return value;
+#else
+	return __builtin_bswap16(value);
+#endif
+}
+
+static inline uint32_t ufs_be32(uint32_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return value;
+#else
+	return __builtin_bswap32(value);
+#endif
+}
+
+extern const qcom_ufs_bw qcom_ufs_bw_table[QCOM_UFS_BW_MAX+1][QCOM_UFS_MAX_GEAR+1][QCOM_UFS_MAX_LANE+1];
+extern uint32_t qcom_ufs_read(qcom_ufs*q,unsigned offset);
+extern void qcom_ufs_write(qcom_ufs*q,unsigned offset,uint32_t value);
+extern int qcom_ufs_update(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t value);
+extern int qcom_ufs_crypto_init(qcom_ufs*q);
+extern int qcom_ufs_crypto_release(qcom_ufs*q);
+extern int qcom_ufs_wait(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t expected,unsigned timeout_ms);
+extern int qcom_ufs_icc_set_bw(qcom_ufs*q,uint32_t mem_bw,uint32_t cfg_bw);
+extern int qcom_ufs_icc_update_bw(qcom_ufs*q);
+extern void qcom_ufs_icc_release(qcom_ufs*q);
+extern int qcom_ufs_icc_init(qcom_ufs*q);
+extern const reset_controller_ops qcom_ufs_phy_reset_ops;
+extern void qcom_ufs_disable_clocks(qcom_ufs*q);
+extern void qcom_ufs_disable_lane_clocks(qcom_ufs*q);
+extern int qcom_ufs_enable_lane_clocks(qcom_ufs*q);
+extern int qcom_ufs_get_enable_clocks(qcom_ufs*q);
+extern int qcom_ufs_validate_freq_table_count(int table_count,unsigned clock_count);
+extern int qcom_ufs_disable_supplies(qcom_ufs*q);
+extern int qcom_ufs_get_enable_supplies(qcom_ufs*q);
+extern int qcom_ufs_get_device_reset(qcom_ufs*q);
+extern int qcom_ufs_device_reset(qcom_ufs*q);
+extern int qcom_ufs_validate_dma(qcom_ufs*q);
+extern int qcom_ufs_alloc_dma(qcom_ufs*q);
+extern int qcom_ufs_uic(qcom_ufs*q,uint32_t command,uint32_t arg1,uint32_t arg2,uint32_t arg3,uint32_t*out);
+extern int qcom_ufs_setup_lists(qcom_ufs*q);
+extern int qcom_ufs_prepare_utrd(
+	qcom_ufs*q,unsigned command_type,unsigned direction,size_t length,
+	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
+);
+extern int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode);
+extern int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t opcode,bool*value);
+extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
+extern int qcom_ufs_quiesce(qcom_ufs*q);
+extern int qcom_ufs_hw_init(qcom_ufs*q);
+extern int qcom_ufs_start(qcom_ufs*q);
+extern int qcom_ufs_release(qcom_ufs*q);
+extern const scsi_host_template qcom_ufs_scsi_template;
+
+#endif
