@@ -298,7 +298,13 @@ static void vc_stop(virtio_crypto*vc){
 	int r;
 	if(!vc||!vc->vdev)return;
 	if(vc->provider_registered){
-		do r=crypto_provider_unregister(&vc->provider);while(r==EBUSY);
+		do{
+			r=crypto_provider_unregister(&vc->provider);
+			if(r==EBUSY){
+				if(sched_is_enabled())task_yield();
+				else cpu_relax();
+			}
+		}while(r==EBUSY);
 		vc->provider_registered=false;
 	}
 	if(vc->dataq)virtio_queue_set_callback(vc->dataq,NULL);
