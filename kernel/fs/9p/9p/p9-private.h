@@ -30,6 +30,7 @@ enum p9_message{
 	P9_TGETATTR=24,P9_RGETATTR,
 	P9_TREADDIR=40,P9_RREADDIR,
 	P9_TMKDIR=72,P9_RMKDIR,
+	P9_TRENAMEAT=74,P9_RRENAMEAT,
 	P9_TUNLINKAT=76,P9_RUNLINKAT,
 	P9_TVERSION=100,P9_RVERSION,
 	P9_TATTACH=104,P9_RATTACH,
@@ -81,6 +82,7 @@ struct p9_transport{
 
 struct p9_super{
 	p9_transport*transport;
+	mutex rename_lock;
 	uint32_t root_fid;
 	uint32_t msize;
 };

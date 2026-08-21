@@ -267,6 +267,24 @@ static int p9_unlinkat_rpc(p9_file*parent,const char*name,bool directory){
 	return r;
 }
 
+static int p9_renameat_rpc(p9_file*old_parent,const char*old_name,p9_file*new_parent,const char*new_name){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length;
+	int r;
+	if(unlikely(!old_parent||!old_parent->super||!old_name||!new_parent||!new_name))RET(EINVAL);
+	if(unlikely(old_parent->super!=new_parent->super))RET(EXDEV);
+	if((r=p9_alloc_packet(old_parent->super,P9_TRENAMEAT,p9_next_tag(old_parent->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(old_parent->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,old_parent->fid))==0)r=p9_packet_string(&packet,old_name);
+	if(r==0)r=p9_packet_u32(&packet,new_parent->fid);
+	if(r==0)r=p9_packet_string(&packet,new_name);
+	if(r==0)r=p9_finish_rpc(old_parent->super->transport,&packet,response,p9_min_msize(old_parent->super),&length);
+	free(response),free(request);
+	return r;
+}
+
 static int p9_getattr(p9_file*file){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -447,6 +465,7 @@ static int p9_mount(filesystem*fs,file*root){
 	}
 	super=zalloc(sizeof(*super));
 	if(unlikely(!super))RET(ENOMEM);
+	mutex_init(&super->rename_lock,"9p-rename");
 	super->transport=p9_transport_find(fs->source_name);
 	if(unlikely(!super->transport)){free(super);RET(ENODEV);}
 	if((r=p9_version(super))!=0)goto fail;
@@ -570,11 +589,45 @@ static int p9_close(file*fo){
 
 static int p9_remove(file*fo){
 	p9_file*state=fo?fo->userdata:NULL;
-	p9_file*parent=fo&&fo->parent?fo->parent->userdata:NULL;
-	if(unlikely(!fo||!state||!parent))RET(EINVAL);
+	p9_file*parent;
+	int r;
+	if(unlikely(!fo||!state))RET(EINVAL);
 	if(unlikely(state->root))RET(EBUSY);
-	if(unlikely(state->super!=parent->super))RET(EXDEV);
-	return p9_unlinkat_rpc(parent,fo->name,fo->type==FILE_FOLDER);
+	CHKRET(mutex_lock(&state->super->rename_lock));
+	parent=fo->parent?fo->parent->userdata:NULL;
+	if(unlikely(!parent))r=EINVAL;
+	else if(unlikely(state->super!=parent->super))r=EXDEV;
+	else r=p9_unlinkat_rpc(parent,fo->name,fo->type==FILE_FOLDER);
+	mutex_unlock(&state->super->rename_lock);
+	return r;
+}
+
+static int p9_rename_file(file*fo,file*folder,const char*name){
+	p9_file*state=fo?fo->userdata:NULL,*old_parent,*new_parent;
+	file*old_parent_file=NULL;
+	int r;
+	if(unlikely(!fo||!folder||!name||!state))RET(EINVAL);
+	if(unlikely(state->root))RET(EBUSY);
+	CHKRET(mutex_lock(&state->super->rename_lock));
+	old_parent=fo->parent?fo->parent->userdata:NULL;
+	new_parent=folder->userdata;
+	if(unlikely(!old_parent||!new_parent))r=EINVAL;
+	else if(unlikely(state->super!=old_parent->super||state->super!=new_parent->super))r=EXDEV;
+	else if((r=p9_renameat_rpc(old_parent,fo->name,new_parent,name))==0){
+		if(fo->parent!=folder){
+			old_parent_file=fo->parent;
+			fo->parent=file_ref(folder);
+		}
+		strlcpy(fo->name,name,sizeof(fo->name));
+	}
+	mutex_unlock(&state->super->rename_lock);
+	if(old_parent_file)file_unref(old_parent_file);
+	return r;
+}
+
+static int p9_move_file(file*fo,file*folder){
+	if(unlikely(!fo))RET(EINVAL);
+	return p9_rename_file(fo,folder,fo->name);
 }
 
 static int p9_read_file(file*fo,void*buffer,size_t count,size_t*done){
@@ -728,6 +781,8 @@ static fs_driver p9_driver={
 	.fs_create=p9_create_file,
 	.fs_close=p9_close,
 	.fs_remove=p9_remove,
+	.fs_move=p9_move_file,
+	.fs_rename=p9_rename_file,
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,
 	.fs_readdir=p9_readdir,
