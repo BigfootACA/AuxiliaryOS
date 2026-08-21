@@ -26,6 +26,7 @@
 #define VIRTIO_ID_CRYPTO 20U
 #define VIRTIO_CRYPTO_QUEUE_MIN 5U
 #define VIRTIO_CRYPTO_CTRL_QUEUE_MIN 3U
+#define VIRTIO_CRYPTO_WAIT_POLL_MS 1000U
 
 typedef struct virtio_crypto{
 	virtio_device*vdev;
@@ -99,12 +100,19 @@ static int vc_wait_queue(
 	uint32_t length=0;
 	int r;
 	if(unlikely(!vc||!vq||!done||!expected))RET(EINVAL);
-	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(vq,&length)))cpu_relax();
-	}else{
-		do r=wait_for_completion(done);while(r==EINTR);
-		if(r)return r;
-		cookie=virtio_queue_get_buf(vq,&length);
+	for(;;){
+		if((cookie=virtio_queue_get_buf(vq,&length)))break;
+		if(!sched_is_enabled()){
+			cpu_relax();
+			continue;
+		}
+		do{
+			r=wait_for_completion_timeout(done,VIRTIO_CRYPTO_WAIT_POLL_MS);
+		}while(r==EINTR);
+		if(r==ENOTSUP)do{
+			r=wait_for_completion(done);
+		}while(r==EINTR);
+		if(r&&r!=ETIMEDOUT)return r;
 	}
 	if(unlikely(cookie!=expected))RET(EIO);
 	if(used)*used=length;
