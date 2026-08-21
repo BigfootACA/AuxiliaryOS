@@ -173,6 +173,14 @@ static int p9_clone(p9_super*super,uint32_t parent,uint32_t*fid){
 	return r;
 }
 
+static uint32_t p9_open_flags(file_flag flags){
+	uint32_t result;
+	if(has_bit(flags,FILE_WRITE)&&has_bit(flags,FILE_READ))result=P9_ORDWR;
+	else if(has_bit(flags,FILE_WRITE))result=P9_OWRITE;
+	else result=P9_OREAD;
+	return result;
+}
+
 static int p9_open(p9_file*file,file_flag flags){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -182,9 +190,7 @@ static int p9_open(p9_file*file,file_flag flags){
 	p9_qid qid;
 	int r;
 	if(unlikely(!file||!file->super))RET(EINVAL);
-	if(has_bit(flags,FILE_WRITE)&&has_bit(flags,FILE_READ))open_flags=P9_ORDWR;
-	else if(has_bit(flags,FILE_WRITE))open_flags=P9_OWRITE;
-	else open_flags=P9_OREAD;
+	open_flags=p9_open_flags(flags);
 	if((r=p9_alloc_packet(file->super,P9_TLOPEN,p9_next_tag(file->super->transport),&request,&packet))!=0)return r;
 	response=malloc(P9_MAX_MSIZE);
 	if(unlikely(!response)){free(request);RET(ENOMEM);}
@@ -196,6 +202,33 @@ static int p9_open(p9_file*file,file_flag flags){
 		file->qid=qid;
 		file->iounit=iounit;
 	}
+	free(response),free(request);
+	return r;
+}
+
+static int p9_create_rpc(p9_file*state,const char*name,file_flag flags,mode_t mode){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	uint32_t open_flags,iounit;
+	p9_qid qid;
+	int r;
+	if(unlikely(!state||!state->super||!name))RET(EINVAL);
+	open_flags=p9_open_flags(flags)|O_CREAT;
+	if(has_bit(flags,FILE_EXCL))open_flags|=O_EXCL;
+	if(has_bit(flags,FILE_APPEND))open_flags|=O_APPEND;
+	if(has_bit(flags,FILE_NONBLOCK))open_flags|=O_NONBLOCK;
+	if((r=p9_alloc_packet(state->super,P9_TLCREATE,p9_next_tag(state->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(state->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,state->fid))==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_packet_u32(&packet,open_flags);
+	if(r==0)r=p9_packet_u32(&packet,S_IFREG|(mode&07777));
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_finish_rpc(state->super->transport,&packet,response,p9_min_msize(state->super),&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,&qid);
+	if(r==0)r=p9_packet_get_u32(response,length,&offset,&iounit);
+	if(r==0)state->qid=qid,state->iounit=iounit;
 	free(response),free(request);
 	return r;
 }
@@ -436,6 +469,32 @@ fail:
 	return r;
 }
 
+static int p9_create_file(file*parent,file**out,const char*name,file_flag flags,mode_t mode){
+	p9_file*source=parent?parent->userdata:NULL,*state=NULL;
+	file*child=NULL;
+	int r;
+	if(unlikely(!source||!out||!name))RET(EINVAL);
+	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
+	if(has_bit(flags,FILE_DIR))RET(ENOTSUP);
+	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
+	state->super=source->super,state->fid=P9_NOFID;
+	if(unlikely(!(child=file_new_child(parent,name,FILE_NORMAL)))){
+		free(state);
+		RET(ENOMEM);
+	}
+	if((r=p9_clone(source->super,source->fid,&state->fid))!=0)goto fail;
+	if((r=p9_create_rpc(state,name,flags,mode))!=0)goto fail;
+	state->size=0;
+	child->userdata=state,child->mode=mode&07777,child->ino=state->qid.path;
+	*out=child;
+	return 0;
+fail:
+	if(state->fid!=P9_NOFID)(void)p9_clunk(source->super,state->fid);
+	file_unref(child);
+	free(state);
+	return r;
+}
+
 static int p9_close(file*fo){
 	p9_file*state=fo?fo->userdata:NULL;
 	if(!fo)return EINVAL;
@@ -594,6 +653,7 @@ static fs_driver p9_driver={
 	.fs_umount=p9_umount,
 	.fs_statfs=p9_statfs,
 	.fs_open=p9_open_file,
+	.fs_create=p9_create_file,
 	.fs_close=p9_close,
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,
