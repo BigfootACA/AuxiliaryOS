@@ -14,7 +14,7 @@
 #include<kernel/net/can.h>
 
 static int can_option_read_int(const socket_buffer*value,int*result){
-	if(!value||!result||value->length<sizeof(*result))RET(EINVAL);
+	if(!value||!result||value->length!=sizeof(*result))RET(EINVAL);
 	return socket_buffer_read(value,0,result,sizeof(*result));
 }
 
@@ -37,11 +37,11 @@ int can_raw_setsockopt(
 	size_t count;
 	int number,r=0;
 	if(!endpoint||!value)RET(EINVAL);
-	if(level!=SOL_CAN_RAW)RET(ENOPROTOOPT);
+	if(level!=SOL_CAN_RAW)RET(EINVAL);
 	if(option==CAN_RAW_FILTER){
 		if(value->length%sizeof(struct can_filter))RET(EINVAL);
 		count=value->length/sizeof(struct can_filter);
-		if(count>CAN_RAW_FILTER_MAX)RET(ENOSPC);
+		if(count>CAN_RAW_FILTER_MAX)RET(EINVAL);
 		if(count){
 			filters=zalloc(count*sizeof(*filters));
 			if(!filters)RET(ENOMEM);
@@ -67,7 +67,7 @@ int can_raw_setsockopt(
 		return 0;
 	}
 	if(option==CAN_RAW_ERR_FILTER){
-		if(value->length<sizeof(uint32_t))RET(EINVAL);
+		if(value->length!=sizeof(uint32_t))RET(EINVAL);
 		if(socket_buffer_read(value,0,&number,sizeof(uint32_t))!=0)RET(EFAULT);
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->closed)r=EBADF;
@@ -80,7 +80,6 @@ int can_raw_setsockopt(
 		option!=CAN_RAW_FD_FRAMES&&option!=CAN_RAW_JOIN_FILTERS)
 		RET(ENOPROTOOPT);
 	CHKRET(can_option_read_int(value,&number));
-	if(number!=0&&number!=1)RET(EINVAL);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->closed)r=EBADF;
 	else if(option==CAN_RAW_LOOPBACK)endpoint->loopback=number!=0;
@@ -101,7 +100,7 @@ int can_raw_getsockopt(
 	uint32_t error_filter;
 	int number;
 	if(!endpoint||!value||!length)RET(EINVAL);
-	if(level!=SOL_CAN_RAW)RET(ENOPROTOOPT);
+	if(level!=SOL_CAN_RAW)RET(EINVAL);
 	if(option==CAN_RAW_FILTER){
 		spinlock_lock(&endpoint->lock);
 		count=endpoint->filter_count;
