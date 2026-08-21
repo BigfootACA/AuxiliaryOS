@@ -126,14 +126,15 @@ static int megaraid_wait(megaraid_host*h){
 	megaraid_header*header=(megaraid_header*)h->frame;
 	uint64_t deadline=0;
 	unsigned long spins=100000000UL;
+	uint8_t command_status;
 	if(timer_is_initialized())deadline=timer_read_milliseconds()+MEGARAID_COMMAND_TIMEOUT_MS;
-	while(header->command_status==MEGARAID_MFI_CMD_STATUS_INVALID){
+	while((command_status=__atomic_load_n(&header->command_status,__ATOMIC_ACQUIRE))==MEGARAID_MFI_CMD_STATUS_INVALID){
 		if(deadline&&timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 		if(!deadline&&!spins--)return ETIMEDOUT;
 		if(sched_is_enabled()&&timer_is_initialized())task_yield();
 		else cpu_relax();
 	}
-	if(header->command_status!=0)return EIO;
+	if(command_status!=0)return EIO;
 	if(header->scsi_status)return EIO;
 	return 0;
 }
