@@ -34,6 +34,7 @@
 #define SYM_DEVICE_810 0x0001U
 #define SYM_DEVICE_810A 0x0005U
 #define SYM_DEVICE_895A 0x0012U
+#define SYM_REGISTER_WINDOW_SIZE 0x44U
 
 static bool sym_is_online(sym_host*host){
 	return host&&__atomic_load_n(&host->online,__ATOMIC_ACQUIRE);
@@ -247,7 +248,8 @@ static int sym_probe(pci_dev*pdev,const struct pci_device_id*id){
 	scsi_host*host;
 	int r;
 	(void)id;
-	if(unlikely(!pdev||!(pdev->resource[0].flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM))))RET(ENODEV);
+	if(unlikely(!pdev||!(pdev->resource[0].flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM))||
+		pci_resource_len(pdev,0)<SYM_REGISTER_WINDOW_SIZE))RET(ENODEV);
 	if((r=pci_enable_device(pdev))!=0)return r;
 	if(unlikely(!(sym=zalloc(sizeof(*sym)))))goto disable_nomem;
 	sym->pdev=pdev,sym->dma_dev=pci_dma_device(pdev);
