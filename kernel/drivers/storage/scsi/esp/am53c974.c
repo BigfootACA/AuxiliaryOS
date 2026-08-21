@@ -90,7 +90,7 @@ static int am53c974_quiesce(pci_dev*pdev){
 	if((r=mutex_lock_uninterruptible(&h->esp.command_lock))!=0)return r;
 	esp_pio_stop(&h->esp);
 	mutex_unlock(&h->esp.command_lock);
-	return 0;
+	return scsi_remove_host(host);
 }
 
 static void am53c974_release_hardware(am53c974_host*h){
@@ -100,36 +100,12 @@ static void am53c974_release_hardware(am53c974_host*h){
 	pci_set_drvdata(h->pdev,NULL);
 }
 
-static int am53c974_deferred_release(void*argument){
-	scsi_host*host=argument;
-	am53c974_host*h=host?host->hostdata:NULL;
-	int r;
-	if(!h)return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("deferred Am53C974 host removal failed: %s",strerror(r));
-		return r;
-	}
-	am53c974_release_hardware(h);
-	scsi_host_free(host);
-	return 0;
-}
-
 static void am53c974_remove(pci_dev*pdev){
 	scsi_host*host=pci_get_drvdata(pdev);
 	am53c974_host*h;
-	int r;
 	if(!host)return;
 	h=host->hostdata;
 	(void)am53c974_quiesce(pdev);
-	r=scsi_remove_host(host);
-	if(r){
-		task*worker=task_create_kernel("am53c974-remove",am53c974_deferred_release,host);
-		if(worker&&task_start(worker)==0)return;
-		if(worker)task_free(worker);
-		log_warn("%s SCSI host removal deferred but no worker is available: %s",pdev->name,strerror(r));
-		return;
-	}
 	am53c974_release_hardware(h);
 	scsi_host_free(host);
 }
