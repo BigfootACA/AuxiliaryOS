@@ -111,8 +111,9 @@ int can_raw_getsockopt(
 			RET(EBADF);
 		}
 		if(*length<size){
+			*length=(socklen_t)size;
 			spinlock_unlock(&endpoint->lock);
-			RET(EINVAL);
+			RET(ERANGE);
 		}
 		filters=endpoint->filters;
 		for(size_t i=0;i<count;i++)if(socket_buffer_write(
