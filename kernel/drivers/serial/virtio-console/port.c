@@ -118,7 +118,31 @@ static int virtio_console_rx_wait(device*dev,bool nonblock){
 	return r;
 }
 
-static int virtio_console_send(virtio_console_port*port,const uint8_t*data,size_t length){
+static int virtio_console_host_wait(virtio_console_port*port,bool nonblock){
+	virtio_console_controller*controller=port?port->controller:NULL;
+	int r=0;
+	if(unlikely(!controller))return ENODEV;
+	spinlock_lock(&port->rx_lock);
+	while(
+		__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&port->host_open,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE)
+	){
+		if(nonblock){
+			r=EAGAIN;
+			break;
+		}
+		if((r=wait_queue_wait_guarded(&port->rx_wait,&port->rx_lock))!=0)break;
+	}
+	if(!r&&(
+		!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE)
+	))r=ENODEV;
+	spinlock_unlock(&port->rx_lock);
+	return r;
+}
+
+static int virtio_console_send(virtio_console_port*port,const uint8_t*data,size_t length,bool nonblock){
 	virtio_console_controller*controller=port?port->controller:NULL;
 	virtio_sg sg;
 	uint32_t used;
@@ -126,6 +150,7 @@ static int virtio_console_send(virtio_console_port*port,const uint8_t*data,size_
 	if(unlikely(!controller||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)||
 		__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE)||!port->output_queue))return ENODEV;
 	if(unlikely(!data||!length||length>sizeof(port->tx_transfer)))return EINVAL;
+	if((r=virtio_console_host_wait(port,nonblock))!=0)return r;
 	if(data!=port->tx_transfer)memcpy(port->tx_transfer,data,length);
 	sg=(virtio_sg){.addr=port->tx_transfer,.length=length};
 	completion_reinit(&port->tx_complete);
@@ -137,7 +162,6 @@ static int virtio_console_send(virtio_console_port*port,const uint8_t*data,size_
 static ssize_t virtio_console_write(device*dev,bool nonblock,uint8_t*data,size_t length,uint32_t flags){
 	virtio_console_port*port;
 	size_t done=0;
-	(void)nonblock;
 	if(unlikely(!dev||!(port=dev->data)||(!data&&length)))ERET(EINVAL);
 	while(done<length){
 		size_t start=done;
@@ -151,7 +175,7 @@ static ssize_t virtio_console_write(device*dev,bool nonblock,uint8_t*data,size_t
 			port->tx_transfer[used++]=data[done++];
 		}
 		if(!used)break;
-		r=virtio_console_send(port,port->tx_transfer,used);
+		r=virtio_console_send(port,port->tx_transfer,used,nonblock);
 		if(r)return start?(ssize_t)start:-r;
 	}
 	return (ssize_t)done;
@@ -230,7 +254,7 @@ int virtio_console_port_add(virtio_console_controller*controller,unsigned id){
 	if((port=controller->ports[id])){
 		if(__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))return 0;
 		port->rx_head=port->rx_tail=0;
-		port->host_open=false;
+		__atomic_store_n(&port->host_open,false,__ATOMIC_RELEASE);
 		__atomic_store_n(&port->active,true,__ATOMIC_RELEASE);
 		r=virtio_console_post_input(port);
 		if(r){
@@ -278,10 +302,12 @@ fail:
 void virtio_console_port_remove(virtio_console_controller*controller,unsigned id){
 	virtio_console_port*port;
 	if(!controller||id>=controller->max_ports||(port=controller->ports[id])==NULL)return;
+	spinlock_lock(&port->rx_lock);
 	__atomic_store_n(&port->active,false,__ATOMIC_RELEASE);
-	port->host_open=false;
-	complete_all(&port->tx_complete);
+	__atomic_store_n(&port->host_open,false,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&port->rx_wait);
+	spinlock_unlock(&port->rx_lock);
+	complete_all(&port->tx_complete);
 }
 
 void virtio_console_port_disconnect_all(virtio_console_controller*controller){

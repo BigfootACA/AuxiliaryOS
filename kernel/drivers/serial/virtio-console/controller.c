@@ -197,8 +197,10 @@ static int virtio_console_handle_control(virtio_console_controller*controller,co
 			port->backend->features.console=true;
 			return virtio_console_send_control(controller,id,VIRTIO_CONSOLE_PORT_OPEN,1U);
 		case VIRTIO_CONSOLE_PORT_OPEN:
-			port->host_open=value!=0;
+			spinlock_lock(&port->rx_lock);
+			__atomic_store_n(&port->host_open,value!=0,__ATOMIC_RELEASE);
 			wait_queue_wake_all(&port->rx_wait);
+			spinlock_unlock(&port->rx_lock);
 			return 0;
 		case VIRTIO_CONSOLE_RESIZE:
 		case VIRTIO_CONSOLE_PORT_NAME:return 0;
