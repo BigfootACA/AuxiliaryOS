@@ -34,7 +34,7 @@ int qcom_ufs_release(qcom_ufs*q){
 	q->mcq_config_base=0;
 	q->mcq_sq_head_reg=0,q->mcq_sq_tail_reg=0;
 	q->mcq_cq_head_reg=0,q->mcq_cq_tail_reg=0;
-	q->mcq_depth=0,q->mcq_sq_head_slot=0,q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
+	q->mcq_depth=0,q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
 	qcom_ufs_icc_release(q);
 	if(q->mcq_cq)dma_free_coherent(q->dev,sizeof(*q->mcq_cq)*QCOM_UFS_MCQ_DEPTH,q->mcq_cq,q->mcq_cq_dma),q->mcq_cq=NULL;
 	if(q->mcq_sq)dma_free_coherent(q->dev,sizeof(*q->mcq_sq)*QCOM_UFS_MCQ_DEPTH,q->mcq_sq,q->mcq_sq_dma),q->mcq_sq=NULL;

@@ -302,7 +302,6 @@ typedef struct qcom_ufs{
 	uint32_t mcq_cq_head_reg;
 	uint32_t mcq_cq_tail_reg;
 	unsigned mcq_depth;
-	unsigned mcq_sq_head_slot;
 	unsigned mcq_sq_tail;
 	unsigned mcq_cq_head;
 	unsigned mcq_cq_tail;

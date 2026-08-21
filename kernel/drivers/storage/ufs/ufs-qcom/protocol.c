@@ -50,7 +50,7 @@ static int qcom_ufs_setup_mcq(qcom_ufs*q){
 	if(unlikely(!q||!q->base||!q->mcq_sq||!q->mcq_cq))return EINVAL;
 	q->mcq_enabled=false,q->mcq_inflight=false;
 	q->mcq_capabilities=qcom_ufs_read(q,UFS_REG_MCQ_CAPABILITIES);
-	if(!(q->capabilities&UFS_CAP_MCQ)||!(q->mcq_capabilities&0xffU))return ENOTSUP;
+	if(!(q->capabilities&UFS_CAP_MCQ))return ENOTSUP;
 	qcfgptr=(q->mcq_capabilities>>16)&0xffU;
 	if(qcfgptr>UINT32_MAX/0x200U)return EOVERFLOW;
 	config_base=qcfgptr*0x200U;
@@ -74,7 +74,7 @@ static int qcom_ufs_setup_mcq(qcom_ufs*q){
 	q->mcq_sq_tail_reg=sqdao+sizeof(uint32_t);
 	q->mcq_cq_head_reg=cqdao;
 	q->mcq_cq_tail_reg=q->mcq_cq_head_reg+4U;
-	q->mcq_sq_head_slot=0,q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
+	q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
 	memzero(q->mcq_sq,sizeof(*q->mcq_sq)*q->mcq_depth);
 	memzero(q->mcq_cq,sizeof(*q->mcq_cq)*q->mcq_depth);
 	sq_dma=q->mcq_sq_dma,cq_dma=q->mcq_cq_dma;
