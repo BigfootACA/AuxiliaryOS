@@ -330,6 +330,7 @@ int tulip_worker(void*arg){
 		}
 		if(pending&(TULIP_STATUS_RX|TULIP_STATUS_RX_ERROR|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP))
 			more=tulip_rx_process(p);
+		if(pending&TULIP_STATUS_RX_NOBUF)tulip_write32(p,TULIP_CSR2,0);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
 			if(more)p->pending|=TULIP_STATUS_RX;
