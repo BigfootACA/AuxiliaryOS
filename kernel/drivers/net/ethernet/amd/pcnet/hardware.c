@@ -124,7 +124,7 @@ int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]){
 	pcnet_write_csr(p,PCNET_CSR4,0x0915);
 	pcnet_write_csr(p,PCNET_CSR1,(uint16_t)p->init_dma);
 	pcnet_write_csr(p,PCNET_CSR2,(uint16_t)(p->init_dma>>16));
-	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_INIT|PCNET_CSR0_INTEN);
+	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_INIT);
 	for(unsigned i=0;i<1000;i++){
 		status=pcnet_read_csr(p,PCNET_CSR0);
 		if(status&PCNET_CSR0_IDON)break;
