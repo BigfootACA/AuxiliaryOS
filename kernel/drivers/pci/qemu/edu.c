@@ -77,6 +77,7 @@ static int qemu_edu_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if(count==1){
 		r=pci_irq_vector(pdev,0);
 		if(r<0){
+			r=-r;
 			pci_free_irq_vectors(pdev);
 			goto fail_free;
 		}
