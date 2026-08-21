@@ -53,6 +53,14 @@ struct megaraid_host{
 	bool logical_drive[256];
 };
 
+static bool megaraid_is_online(megaraid_host*h){
+	return h&&__atomic_load_n(&h->online,__ATOMIC_ACQUIRE);
+}
+
+static void megaraid_set_online(megaraid_host*h,bool online){
+	__atomic_store_n(&h->online,online,__ATOMIC_RELEASE);
+}
+
 static uint32_t megaraid_read(megaraid_host*h,unsigned offset){
 	return mmio_read32(h->mmio+offset);
 }
@@ -254,11 +262,11 @@ static int megaraid_discover(megaraid_host*h){
 static int megaraid_recover(megaraid_host*h){
 	int r;
 	if(unlikely(!h))return EINVAL;
-	h->online=false;
+	megaraid_set_online(h,false);
 	if((r=megaraid_adapter_reset(h))!=0)return r;
 	if((r=megaraid_submit_init(h))!=0)return r;
 	if((r=megaraid_discover(h))!=0)return r;
-	h->online=true;
+	megaraid_set_online(h,true);
 	return 0;
 }
 
@@ -266,8 +274,10 @@ static int megaraid_host_reset(scsi_host*host){
 	megaraid_host*h=host?host->hostdata:NULL;
 	int r;
 	if(unlikely(!h))return EINVAL;
+	if(unlikely(!megaraid_is_online(h)))return ENODEV;
 	if((r=mutex_lock_uninterruptible(&h->command_lock))!=0)return r;
-	r=megaraid_recover(h);
+	if(megaraid_is_online(h))r=megaraid_recover(h);
+	else r=ENODEV;
 	mutex_unlock(&h->command_lock);
 	return r;
 }
@@ -287,11 +297,17 @@ static int megaraid_queuecommand(scsi_command*command){
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	command->sense_len=0,command->resid=0;
 	h=command->device->host->hostdata;
-	if(unlikely(!h||!h->online||command->device->target>=256U||command->device->lun>UINT8_MAX||
+	if(unlikely(!h))return EINVAL;
+	if(unlikely(!megaraid_is_online(h)))return ENODEV;
+	if(unlikely(command->device->target>=256U||command->device->lun>UINT8_MAX||
 		!h->logical_drive[command->device->target]||!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)||
 		command->data_len>UINT32_MAX||command->crypt_key||command->crypt_keyslot))return EINVAL;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
+	if(unlikely(!megaraid_is_online(h))){
+		mutex_unlock(&h->command_lock);
+		return ENODEV;
+	}
 	use_io=megaraid_read_write_cdb(command->cdb,&lba,&blocks);
 	if(use_io&&(
 		command->device->lun!=0||!blocks||!command->device->sector_size||
@@ -442,7 +458,7 @@ static int megaraid_probe(pci_dev*pdev,const struct pci_device_id*id){
 	*h->producer=0,*h->consumer=0;
 	if((r=megaraid_submit_init(h))!=0)goto free_host;
 	if((r=megaraid_discover(h))!=0)goto free_host;
-	h->online=true;
+	megaraid_set_online(h,true);
 	host->max_id=256,host->max_lun=SCSI_MAX_LUNS,host->max_sectors=128;
 	if((r=scsi_add_host(host,pci_dma_device(pdev)))!=0)goto disable_master;
 	pci_set_drvdata(pdev,host);
@@ -454,7 +470,7 @@ static int megaraid_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: MegaRAID MFI %s, %u logical drives",pdev->name,h->gen2?"Gen2":"1078",scanned);
 	return 0;
 disable_master:
-	h->online=false;
+	megaraid_set_online(h,false);
 	pci_clear_master(pdev);
 free_host:
 	if(host){
@@ -472,8 +488,9 @@ static int megaraid_quiesce(pci_dev*pdev){
 	megaraid_host*h=host?host->hostdata:NULL;
 	int r;
 	if(!h)return 0;
-	h->online=false;
+	megaraid_set_online(h,false);
 	if((r=mutex_lock_uninterruptible(&h->command_lock))!=0)return r;
+	megaraid_set_online(h,false);
 	megaraid_write(h,MEGARAID_REG_OUTBOUND_INTR_MASK,UINT32_MAX);
 	r=megaraid_adapter_reset(h);
 	mutex_unlock(&h->command_lock);
