@@ -379,6 +379,8 @@ static int virtio_vsock_requeue_rx(virtio_vsock*vs,virtio_vsock_rx_buffer*buffer
 		.addr=buffer->data,
 		.length=buffer->size,
 		.device_writes=true,
+		.dma=buffer->dma,
+		.dma_mapped=true,
 	};
 	int r=virtio_queue_add(vs->rxq,&sg,1,buffer);
 	if(!r)virtio_queue_kick(vs->rxq);
@@ -500,6 +502,8 @@ static bool virtio_vsock_event_complete(virtio_queue*vq){
 				.addr=event->data,
 				.length=event->size,
 				.device_writes=true,
+				.dma=event->dma,
+				.dma_mapped=true,
 			},1,event
 		)!=0){
 			flags=spinlock_lock_irqsave(&vs->lock);
@@ -603,6 +607,8 @@ static int virtio_vsock_probe(virtio_device*vdev){
 				.addr=vs->events[i].data,
 				.length=vs->events[i].size,
 				.device_writes=true,
+				.dma=vs->events[i].dma,
+				.dma_mapped=true,
 			},1,&vs->events[i]
 		);
 		if(r)goto fail;
