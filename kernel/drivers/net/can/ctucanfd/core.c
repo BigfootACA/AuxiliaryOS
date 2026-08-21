@@ -152,11 +152,13 @@ static int ctu_start_xmit(net_device*dev,const void*packet,size_t length){
 		RET(ENETDOWN);
 	}
 	if(!(ctu_read(priv,CTU_STATUS)&CTU_STATUS_TXNF)){
+		(void)netdev_tx_stop(dev);
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENOSPC);
 	}
 	buffer=ctu_find_empty_tx_buffer(priv);
 	if(buffer>=CTU_TX_BUFFER_COUNT){
+		(void)netdev_tx_stop(dev);
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENOSPC);
 	}
@@ -179,6 +181,8 @@ static int ctu_start_xmit(net_device*dev,const void*packet,size_t length){
 		ctu_write(priv,base+0x10U+i*4U,data);
 	}
 	ctu_write(priv,CTU_TX_COMMAND,CTU_TX_CMD_READY|BIT(8U+buffer));
+	if(priv->tx_pending==(BIT(CTU_TX_BUFFER_COUNT)-1U)||!(ctu_read(priv,CTU_STATUS)&CTU_STATUS_TXNF))
+		(void)netdev_tx_stop(dev);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
 	return 0;
 }
