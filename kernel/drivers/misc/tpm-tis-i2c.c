@@ -45,6 +45,7 @@
 #define TPM_I2C_INTERFACE_CAPABILITY 0x30U
 #define TPM_I2C_DID_VID              0x48U
 #define TPM_I2C_DATA_CSUM_ENABLE     0x40U
+#define TPM_LOC_SEL                  0x0fffU
 
 #define TPM_ACCESS(_l)               (0x0000U+((_l)<<12U))
 #define TPM_STS(_l)                  (0x0018U+((_l)<<12U))
@@ -121,6 +122,7 @@ static int tpm_tis_i2c_transfer(
 
 static unsigned tpm_tis_i2c_register(unsigned address){
 	address&=0x0fffU;
+	if(address==TPM_LOC_SEL)return TPM_I2C_LOC_SEL;
 	if(address==TPM_ACCESS(0))return TPM_I2C_ACCESS;
 	if(address==TPM_DID_VID(0))return TPM_I2C_DID_VID;
 	return address;
@@ -221,22 +223,40 @@ static int tpm_tis_i2c_request_locality(tpm_tis_i2c_device*tpm){
 	return ETIMEDOUT;
 }
 
+static int tpm_tis_i2c_get_burstcount(tpm_tis_i2c_device*tpm,unsigned*burst){
+	uint64_t deadline=timer_read_milliseconds()+TPM_TIS_I2C_TIMEOUT_MS;
+	while(timer_read_milliseconds()<=deadline){
+		uint32_t status;
+		int r=tpm_tis_i2c_read32(tpm,TPM_STS(0),&status);
+		if(r)return r;
+		*burst=(unsigned)((status>>8U)&0xffffU);
+		if(*burst)return 0;
+		task_msleep(1);
+	}
+	return ETIMEDOUT;
+}
+
 static int tpm_tis_i2c_fifo_write(
 	tpm_tis_i2c_device*tpm,const uint8_t*command,size_t length
 ){
 	size_t offset=0;
-	while(offset<length){
-		uint32_t status;
+	uint8_t status;
+	int r;
+	if(unlikely(!length))RET(EINVAL);
+	while(offset+1U<length){
 		unsigned burst;
-		if(tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_DATA_EXPECT)!=0)
-			return ETIMEDOUT;
-		if(tpm_tis_i2c_read32(tpm,TPM_STS(0),&status)!=0)return EIO;
-		burst=(unsigned)((status>>8U)&0xffffU);
-		if(!burst){task_msleep(1);continue;}
-		burst=MIN(burst,(unsigned)(length-offset));
+		if((r=tpm_tis_i2c_get_burstcount(tpm,&burst))!=0)return r;
+		burst=MIN(burst,(unsigned)(length-offset-1U));
 		if(tpm_tis_i2c_write_reg(tpm,TPM_DATA_FIFO(0),command+offset,burst)!=0)return EIO;
 		offset+=burst;
+		if((r=tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID))!=0)return r;
+		if((r=tpm_tis_i2c_read8(tpm,TPM_STS(0),&status))!=0)return r;
+		if(!(status&TPM_STS_DATA_EXPECT))return EIO;
 	}
+	if((r=tpm_tis_i2c_write8(tpm,TPM_DATA_FIFO(0),command[offset]))!=0)return r;
+	if((r=tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID))!=0)return r;
+	if((r=tpm_tis_i2c_read8(tpm,TPM_STS(0),&status))!=0)return r;
+	if(status&TPM_STS_DATA_EXPECT)return EIO;
 	return 0;
 }
 
@@ -245,13 +265,11 @@ static int tpm_tis_i2c_fifo_read(
 ){
 	size_t offset=0;
 	while(offset<length){
-		uint32_t status;
 		unsigned burst;
-		if(tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_DATA_AVAIL)!=0)
-			return ETIMEDOUT;
-		if(tpm_tis_i2c_read32(tpm,TPM_STS(0),&status)!=0)return EIO;
-		burst=(unsigned)((status>>8U)&0xffffU);
-		if(!burst){task_msleep(1);continue;}
+		int r;
+		if((r=tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_DATA_AVAIL))!=0)
+			return r;
+		if((r=tpm_tis_i2c_get_burstcount(tpm,&burst))!=0)return r;
 		burst=MIN(burst,(unsigned)(length-offset));
 		if(tpm_tis_i2c_read_reg(tpm,TPM_DATA_FIFO(0),response+offset,burst)!=0)return EIO;
 		offset+=burst;
@@ -264,6 +282,7 @@ static int tpm_tis_i2c_submit(
 	uint8_t*response,size_t*response_len
 ){
 	uint8_t header[10];
+	uint8_t status;
 	uint32_t reported;
 	int r;
 	if(unlikely(!tpm||!command||!response||!response_len||command_len<10U||
@@ -272,7 +291,12 @@ static int tpm_tis_i2c_submit(
 	*response_len=0;
 	r=tpm_tis_i2c_request_locality(tpm);
 	if(r)goto out;
-	r=tpm_tis_i2c_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
+	r=tpm_tis_i2c_read8(tpm,TPM_STS(0),&status);
+	if(r)goto release;
+	if(!(status&TPM_STS_COMMAND_READY)){
+		r=tpm_tis_i2c_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
+		if(!r)r=tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_COMMAND_READY);
+	}
 	if(!r)r=tpm_tis_i2c_fifo_write(tpm,command,command_len);
 	if(!r)r=tpm_tis_i2c_write8(tpm,TPM_STS(0),TPM_STS_GO);
 	if(!r)r=tpm_tis_i2c_fifo_read(tpm,header,sizeof(header));
@@ -283,6 +307,9 @@ static int tpm_tis_i2c_submit(
 	memcpy(response,header,sizeof(header));
 	if(reported>sizeof(header))r=tpm_tis_i2c_fifo_read(
 		tpm,response+sizeof(header),reported-sizeof(header));
+	if(!r)r=tpm_tis_i2c_wait_status(tpm,0,TPM_STS_VALID);
+	if(!r)r=tpm_tis_i2c_read8(tpm,TPM_STS(0),&status);
+	if(!r&&(status&TPM_STS_DATA_AVAIL))r=EIO;
 	if(!r)*response_len=(size_t)reported;
 release:
 	(void)tpm_tis_i2c_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
@@ -448,7 +475,7 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 		}
 	}
 	/* Select locality zero before accessing the TIS FIFO. */
-	if((r=tpm_tis_i2c_write8(tpm,TPM_I2C_LOC_SEL,0))!=0)goto fail;
+	if((r=tpm_tis_i2c_write8(tpm,TPM_LOC_SEL,0))!=0)goto fail;
 	mutex_init(&tpm->command_lock,"tpm-tis-i2c-command");
 	if((r=tpm_tis_i2c_alloc_index(&tpm->index))!=0)goto fail;
 	if(snprintf(tpm->name,sizeof(tpm->name),"tpm-i2c%u",tpm->index)<0){r=EOVERFLOW;goto fail;}
