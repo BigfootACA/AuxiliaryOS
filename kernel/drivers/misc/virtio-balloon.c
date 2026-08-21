@@ -44,6 +44,7 @@ struct virtio_balloon{
 	virtio_queue*inflate;
 	virtio_queue*deflate;
 	completion completion;
+	mutex state_lock;
 	wait_queue stop_wait;
 	task*worker;
 	list_queue pages;
@@ -128,7 +129,7 @@ static int vballoon_send_pfns(
 	return vballoon_wait(b,queue,sg.length);
 }
 
-static int vballoon_inflate(virtio_balloon*b,uint32_t target){
+static int vballoon_inflate_locked(virtio_balloon*b,uint32_t target){
 	page*pages[VIRTIO_BALLOON_PFNS_MAX/VIRTIO_BALLOON_PFNS_PER_PAGE];
 	uint32_t remaining=target-b->actual;
 	while(remaining>=VIRTIO_BALLOON_PFNS_PER_PAGE){
@@ -157,7 +158,7 @@ static int vballoon_inflate(virtio_balloon*b,uint32_t target){
 	return vballoon_write_actual(b);
 }
 
-static int vballoon_deflate(virtio_balloon*b,uint32_t target){
+static int vballoon_deflate_locked(virtio_balloon*b,uint32_t target){
 	page*pages[VIRTIO_BALLOON_PFNS_MAX/VIRTIO_BALLOON_PFNS_PER_PAGE];
 	uint32_t excess=b->actual-target;
 	while(excess>=VIRTIO_BALLOON_PFNS_PER_PAGE&&!list_queue_empty(&b->pages)){
@@ -187,12 +188,21 @@ static int vballoon_deflate(virtio_balloon*b,uint32_t target){
 }
 
 static int vballoon_update(virtio_balloon*b){
+	uint64_t aligned;
 	uint32_t target;
 	int r;
 	if((r=vballoon_read_config(b,0,&target))!=0)return r;
-	if(target==b->actual)return 0;
-	if(target>b->actual)return vballoon_inflate(b,target);
-	return vballoon_deflate(b,target);
+	aligned=((uint64_t)target+VIRTIO_BALLOON_PFNS_PER_PAGE-1U)&
+		~((uint64_t)VIRTIO_BALLOON_PFNS_PER_PAGE-1U);
+	if(aligned>UINT32_MAX)
+		aligned=UINT32_MAX&~((uint32_t)VIRTIO_BALLOON_PFNS_PER_PAGE-1U);
+	target=(uint32_t)aligned;
+	mutex_lock_uninterruptible(&b->state_lock);
+	if(target==b->actual)r=0;
+	else if(target>b->actual)r=vballoon_inflate_locked(b,target);
+	else r=vballoon_deflate_locked(b,target);
+	mutex_unlock(&b->state_lock);
+	return r;
 }
 
 static int vballoon_worker(void*argument){
@@ -217,6 +227,7 @@ static int vballoon_probe(virtio_device*vdev){
 	b->vdev=vdev;
 	b->pages=list_queue_initiator;
 	b->stop_wait=(wait_queue)wait_queue_initiator("virtio-balloon-stop");
+	mutex_init(&b->state_lock,"virtio-balloon-state");
 	vdev->driver_data=b;
 	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
 	b->actual=0;
@@ -259,10 +270,12 @@ fail:
 		(void)task_join(b->worker,NULL);
 		b->worker=NULL;
 	}
+	mutex_lock_uninterruptible(&b->state_lock);
 	while(!list_queue_empty(&b->pages)){
 		list*node=list_queue_pop(&b->pages);
 		if(node)free_page(container_of(node,page,node));
 	}
+	mutex_unlock(&b->state_lock);
 	if(b->deflate)virtio_queue_delete(b->deflate);
 	if(b->inflate)virtio_queue_delete(b->inflate);
 	virtio_reset_device(vdev);
@@ -279,11 +292,13 @@ static void vballoon_remove(virtio_device*vdev){
 		(void)task_join(b->worker,NULL);
 		b->worker=NULL;
 	}
-	(void)vballoon_deflate(b,0);
+	mutex_lock_uninterruptible(&b->state_lock);
+	(void)vballoon_deflate_locked(b,0);
 	while(!list_queue_empty(&b->pages)){
 		list*node=list_queue_pop(&b->pages);
 		if(node)free_page(container_of(node,page,node));
 	}
+	mutex_unlock(&b->state_lock);
 	virtio_reset_device(vdev);
 	if(b->deflate)virtio_queue_delete(b->deflate);
 	if(b->inflate)virtio_queue_delete(b->inflate);
