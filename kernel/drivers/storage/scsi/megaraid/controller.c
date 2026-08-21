@@ -503,7 +503,11 @@ static int megaraid_quiesce(pci_dev*pdev){
 	megaraid_write(h,MEGARAID_REG_OUTBOUND_INTR_MASK,UINT32_MAX);
 	r=megaraid_adapter_reset(h);
 	mutex_unlock(&h->command_lock);
-	return r;
+	if(r)return r;
+	if((r=scsi_remove_host(host))!=0)return r;
+	pci_clear_master(pdev);
+	megaraid_free_dma(h);
+	return 0;
 }
 
 static void megaraid_release_hardware(megaraid_host*h){
@@ -514,36 +518,12 @@ static void megaraid_release_hardware(megaraid_host*h){
 	pci_set_drvdata(h->pdev,NULL);
 }
 
-static int megaraid_deferred_release(void*argument){
-	scsi_host*host=argument;
-	megaraid_host*h;
-	int r;
-	if(unlikely(!host||!(h=host->hostdata)))return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("%s deferred MegaRAID host removal failed: %s",h->pdev->name,strerror(r));
-		return r;
-	}
-	megaraid_release_hardware(h);
-	scsi_host_free(host);
-	return 0;
-}
-
 static void megaraid_remove(pci_dev*pdev){
 	scsi_host*host=pci_get_drvdata(pdev);
 	megaraid_host*h;
-	int r;
 	if(!host)return;
 	h=host->hostdata;
 	(void)megaraid_quiesce(pdev);
-	r=scsi_remove_host(host);
-	if(r){
-		task*worker=task_create_kernel("megaraid-remove",megaraid_deferred_release,host);
-		if(worker&&task_start(worker)==0)return;
-		if(worker)task_free(worker);
-		log_warn("%s MegaRAID host removal deferred but no worker is available: %s",pdev->name,strerror(r));
-		return;
-	}
 	megaraid_release_hardware(h);
 	scsi_host_free(host);
 }
