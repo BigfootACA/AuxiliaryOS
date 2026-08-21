@@ -146,6 +146,7 @@ static int ctu_start_xmit(net_device*dev,const void*packet,size_t length){
 	uintn_t flags;
 	if(!priv||!packet||(length!=CAN_MTU&&length!=CANFD_MTU))RET(EINVAL);
 	if(frame->len>(fd?CANFD_MAX_DLEN:CAN_MAX_DLEN))RET(EINVAL);
+	if(fd&&(frame->can_id&CAN_RTR_FLAG))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&priv->lock);
 	if(!priv->running){
 		spinlock_unlock_irqrestore(&priv->lock,flags);
@@ -234,6 +235,7 @@ static bool ctu_receive_frame(ctucan_priv*priv){
 	if(!isfd&&(ffw&BIT(5)))fd.can_id|=CAN_RTR_FLAG;
 	if(isfd){
 		if(ffw&BIT(9))fd.flags|=CANFD_BRS;
+		if(ffw&BIT(10))fd.flags|=CANFD_ESI;
 		fd.len=(uint8_t)ctu_dlc_length(ffw&0xfU,true);
 	}else fd.len=(uint8_t)ctu_dlc_length(ffw&0xfU,false);
 	if(fd.len>words*4U-12U)fd.len=(uint8_t)(words*4U-12U);
