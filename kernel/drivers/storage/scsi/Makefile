@@ -11,3 +11,4 @@ target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/usb-stora
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/usb-uas/builtin.a
 $(O)/kernel/drivers/storage/scsi/builtin.a: $(target-kernel-drivers-storage-scsi)
 target-kernel-drivers-storage += $(O)/kernel/drivers/storage/scsi/builtin.a
+include $(TOPDIR)/kernel/drivers/storage/scsi/dc390/Makefile
