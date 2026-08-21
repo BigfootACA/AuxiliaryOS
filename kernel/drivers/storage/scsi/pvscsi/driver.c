@@ -201,8 +201,8 @@ static int pvs_recover(pvscsi_host*p){
 	memzero(p->completions,PAGE_SIZE);
 	if((r=pvs_setup_rings(p))!=0)return r;
 	pvs_write(p,PVSCSI_REG_INTR_STATUS,PVSCSI_INTR_CMPL_MASK);
-	pvs_write(p,PVSCSI_REG_INTR_MASK,PVSCSI_INTR_CMPL_MASK);
 	if(p->irq_registered)irq_enable(p->irq);
+	pvs_write(p,PVSCSI_REG_INTR_MASK,PVSCSI_INTR_CMPL_MASK);
 	return 0;
 }
 
@@ -321,6 +321,7 @@ static void pvs_free_rings(pvscsi_host*p){
 static int pvs_register_irq(pvscsi_host*p){
 	int count,r;
 	if(!irq_is_ready())return EPROBE_DEFER;
+	pvs_write(p,PVSCSI_REG_INTR_MASK,0);
 	count=pci_alloc_irq_vectors(p->pdev,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1)return count<0?-count:ENOSPC;
 	p->vectors_allocated=true;
@@ -337,8 +338,8 @@ static int pvs_register_irq(pvscsi_host*p){
 	}
 	p->irq_registered=true;
 	pvs_write(p,PVSCSI_REG_INTR_STATUS,PVSCSI_INTR_CMPL_MASK);
-	pvs_write(p,PVSCSI_REG_INTR_MASK,PVSCSI_INTR_CMPL_MASK);
 	irq_enable(p->irq);
+	pvs_write(p,PVSCSI_REG_INTR_MASK,PVSCSI_INTR_CMPL_MASK);
 	return 0;
 }
 
