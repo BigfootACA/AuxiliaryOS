@@ -341,18 +341,22 @@ bool e100_interrupt(unsigned irq,void*arg){
 	(void)irq;
 	if(unlikely(!p))return false;
 	__atomic_add_fetch(&p->irq_active,1,__ATOMIC_ACQUIRE);
+	flags=spinlock_lock_irqsave(&p->lock);
 	if(!__atomic_load_n(&p->running,__ATOMIC_ACQUIRE)||
 		__atomic_load_n(&p->removing,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
 	status=e100_read8(p,E100_SCB_STAT_ACK);
 	if(!status||status==UINT8_MAX){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
 	e100_write8(p,E100_SCB_STAT_ACK,status);
-	flags=spinlock_lock_irqsave(&p->lock);
+	e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_DISABLE);
+	(void)e100_read8(p,E100_SCB_STATUS);
 	p->pending|=status;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);
