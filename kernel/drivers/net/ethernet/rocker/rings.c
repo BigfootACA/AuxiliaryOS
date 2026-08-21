@@ -167,6 +167,21 @@ static int rocker_command_prepare(
 	return prepare?prepare(port,cursor,arg):0;
 }
 
+static int rocker_command_error(uint16_t completion){
+	switch(completion&~ROCKER_DMA_DESC_COMP_ERR_GEN){
+		case ROCKER_OK:return 0;
+		case ROCKER_ENOENT:return ENOENT;
+		case ROCKER_ENXIO:return ENXIO;
+		case ROCKER_ENOMEM:return ENOMEM;
+		case ROCKER_EEXIST:return EEXIST;
+		case ROCKER_EINVAL:return EINVAL;
+		case ROCKER_EMSGSIZE:return EMSGSIZE;
+		case ROCKER_ENOTSUP:return EOPNOTSUPP;
+		case ROCKER_ENOBUFS:return ENOBUFS;
+		default:return EIO;
+	}
+}
+
 int rocker_command(
 	rocker_port*port,int(*prepare)(rocker_port*,rocker_tlv_cursor*,void*),
 	int(*process)(rocker_port*,const uint8_t*,size_t,void*),
@@ -222,10 +237,8 @@ int rocker_command(
 		mutex_unlock(&owner->command_lock);
 		return r==EINTR?r:ETIMEDOUT;
 	}
-	if(ring->desc[index].comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN||
-		ring->desc[index].tlv_size>ring->data_size
-	)r=EIO;
-	else if(process)r=process(
+	if(ring->desc[index].tlv_size>ring->data_size)r=EIO;
+	else if(!(r=rocker_command_error(ring->desc[index].comp_err))&&process)r=process(
 		port,ring->data+index*ring->data_size,ring->desc[index].tlv_size,arg
 	);
 	ring->desc[index].comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
