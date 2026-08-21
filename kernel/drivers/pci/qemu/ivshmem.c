@@ -89,18 +89,21 @@ static int ivshmem_read(file*fo,void*buffer,size_t length,size_t*done){
 	if(unlikely(!device||!buffer||!done))RET(EINVAL);
 	*done=0;
 	if(device->doorbell_only)return 0;
-	if(unlikely(fo->pos<0))RET(EINVAL);
-	offset=(size_t)fo->pos;
-	if(offset>=device->shared_size)return 0;
-	copy=MIN(length,device->shared_size-offset);
+	if(unlikely(!device->shared))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(!device->shared)){
+	if(unlikely(fo->pos<0)){
 		spinlock_unlock_irqrestore(&device->lock,flags);
-		RET(ENODEV);
+		RET(EINVAL);
 	}
-	memcpy(buffer,device->shared+offset,copy);
-	spinlock_unlock_irqrestore(&device->lock,flags);
+	offset=(size_t)fo->pos;
+	if(offset>=device->shared_size){
+		spinlock_unlock_irqrestore(&device->lock,flags);
+		return 0;
+	}
+	copy=MIN(length,device->shared_size-offset);
 	fo->pos+=(off_t)copy,*done=copy;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	memcpy(buffer,device->shared+offset,copy);
 	return 0;
 }
 
@@ -118,32 +121,42 @@ static int ivshmem_write(file*fo,const void*buffer,size_t length,size_t*done){
 		*done=sizeof(vector);
 		return 0;
 	}
-	if(unlikely(fo->pos<0))RET(EINVAL);
-	offset=(size_t)fo->pos;
-	if(offset>=device->shared_size)return length?ENOSPC:0;
-	copy=MIN(length,device->shared_size-offset);
+	if(unlikely(!device->shared))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(!device->shared)){
+	if(unlikely(fo->pos<0)){
 		spinlock_unlock_irqrestore(&device->lock,flags);
-		RET(ENODEV);
+		RET(EINVAL);
 	}
+	offset=(size_t)fo->pos;
+	if(offset>=device->shared_size){
+		spinlock_unlock_irqrestore(&device->lock,flags);
+		return length?ENOSPC:0;
+	}
+	copy=MIN(length,device->shared_size-offset);
+	fo->pos+=(off_t)copy,*done=copy;
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	memcpy(device->shared+offset,buffer,copy);
 	if(device->mmio)mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,IVSHMEM_DOORBELL_VECTOR);
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	fo->pos+=(off_t)copy,*done=copy;
 	return 0;
 }
 
 static int ivshmem_set_pos(file*fo,off_t position){
 	ivshmem_device*device=fo?fo->private:NULL;
+	uintn_t flags;
 	if(unlikely(!device||position<0||(uint64_t)position>device->shared_size))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&device->lock);
 	fo->pos=position;
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return 0;
 }
 
 static int ivshmem_get_pos(file*fo,off_t*position){
-	if(unlikely(!fo||!position||!fo->private))RET(EBADF);
+	ivshmem_device*device=fo?fo->private:NULL;
+	uintn_t flags;
+	if(unlikely(!device||!position))RET(EBADF);
+	flags=spinlock_lock_irqsave(&device->lock);
 	*position=fo->pos;
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return 0;
 }
 
