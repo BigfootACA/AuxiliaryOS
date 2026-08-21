@@ -108,6 +108,7 @@ fail:
 	pci_free_irq_vectors(pdev);
 	free(card);
 disable:
+	pci_clear_master(pdev);
 	pci_disable_device(pdev);
 	return r;
 }
