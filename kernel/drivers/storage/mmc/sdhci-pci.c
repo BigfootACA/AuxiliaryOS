@@ -420,6 +420,7 @@ static int sdhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	(void)id;
 	if(unlikely(!pdev||!(pdev->resource[SDHCI_PCI_BAR].flags&PCI_RESOURCE_MEM)||
 		pci_resource_len(pdev,SDHCI_PCI_BAR)<SDHCI_PCI_MIN_REGS))RET(ENODEV);
+	if(unlikely(!irq_is_ready()))RET(EPROBE_DEFER);
 	if(unlikely(!(host=zalloc(sizeof(*host)))))RET(ENOMEM);
 	host->pdev=pdev,host->mmio_size=pci_resource_len(pdev,SDHCI_PCI_BAR);
 	if((r=pci_enable_device(pdev))!=0)goto fail;
@@ -436,7 +437,7 @@ static int sdhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	sdhci_write32(host,SDHCI_INT_STATUS,UINT32_MAX);
 	spinlock_init(&host->lock);
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY);
-	if(count!=1){r=count<0? -count:ENODEV;goto disable;}
+	if(count!=1){r=count?:ENOSPC;goto disable;}
 	host->vectors_allocated=true;
 	r=pci_irq_vector(pdev,0);
 	if(r<0){r=-r;goto vectors;}
