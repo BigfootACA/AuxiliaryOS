@@ -169,6 +169,7 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	if(running)p->running=false;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if(!running)return 0;
+	while(__atomic_load_n(&p->irq_active,__ATOMIC_ACQUIRE))cpu_relax();
 	r=pcnet_hw_start_address(p,address);
 	if(!r){
 		flags=spinlock_lock_irqsave(&p->lock);
