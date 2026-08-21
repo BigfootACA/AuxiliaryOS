@@ -483,15 +483,17 @@ static int sdhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 		.max_blk_count=UINT16_MAX,
 		.bus_width=capabilities&SDHCI_CAP_8BIT?8U:4U,
 	};
-	if((r=mmc_add_host(&host->host))!=0)goto irq;
+	irq_enable(host->irq);
 	sdhci_write32(host,SDHCI_INT_ENABLE,SDHCI_INT_CARD_DETECT_MASK);
 	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,SDHCI_INT_CARD_DETECT_MASK);
+	if((r=mmc_add_host(&host->host))!=0)goto irq;
 	pci_set_drvdata(pdev,host);
-	irq_enable(host->irq);
 	dev_info(host->host.dev,"Generic PCI SDHCI v%u.%u at BAR%u, %u Hz, IRQ %u, PIO",
 		(version>>8U)&0xffU,version&0xffU,SDHCI_PCI_BAR,host->clock_hz,host->irq);
 	return 0;
 irq:
+	sdhci_write32(host,SDHCI_SIGNAL_ENABLE,0);
+	sdhci_write32(host,SDHCI_INT_ENABLE,0);
 	irq_disable(host->irq);
 	(void)irq_unregister_handler(host->irq,sdhci_pci_irq,host);
 	host->irq_registered=false;
