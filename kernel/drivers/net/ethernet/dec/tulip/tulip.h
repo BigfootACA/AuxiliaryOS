@@ -20,6 +20,7 @@
 #define TULIP_BUFFER_SIZE         1536U
 #define TULIP_SETUP_FRAME_SIZE    192U
 #define TULIP_RX_BUDGET           32U
+#define TULIP_WAIT_TX_LOOPS       5000U
 #define TULIP_ETH_HLEN            14U
 #define TULIP_MIN_MTU             68U
 #define TULIP_MAX_MTU             1500U
@@ -59,6 +60,7 @@
 #define TULIP_DESC_FIRST          0x20000000U
 #define TULIP_DESC_LAST           0x40000000U
 #define TULIP_DESC_INTERRUPT      0xE0000000U
+#define TULIP_DESC_IC             0x80000000U
 #define TULIP_DESC_SETUP          0x08000000U
 #define TULIP_DESC_RING_END       0x02000000U
 #define TULIP_DESC_RX_ERROR       0x00008000U
@@ -138,6 +140,7 @@ extern int tulip_read_mac(tulip_private*p,uint8_t*address);
 extern int tulip_alloc_rings(tulip_private*p);
 extern void tulip_free_rings(tulip_private*p);
 extern int tulip_hw_start(tulip_private*p);
+extern int tulip_program_mac(tulip_private*p,const uint8_t address[6]);
 extern void tulip_hw_stop(tulip_private*p);
 extern int tulip_quiesce_dma(tulip_private*p);
 extern void tulip_tx_reclaim_locked(tulip_private*p,uint32_t status);
