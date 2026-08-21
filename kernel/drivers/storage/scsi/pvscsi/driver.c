@@ -47,6 +47,7 @@ struct pvscsi_host{
 	uint8_t*sense;
 	dma_addr_t sense_dma;
 	mutex command_lock;
+	spinlock completion_lock;
 	completion command_complete;
 	pvscsi_completion result;
 	uint64_t expected_context;
@@ -115,7 +116,9 @@ static int pvs_status_error(const pvscsi_completion*result){
 
 static void pvs_drain(pvscsi_host*p){
 	uint32_t producer,consumer;
+	uintn_t flags;
 	if(!p||!p->rings)return;
+	flags=spinlock_lock_irqsave(&p->completion_lock);
 	mem_barrier();
 	producer=pvscsi_le32_to_cpu(p->rings->completion_producer);
 	consumer=pvscsi_le32_to_cpu(p->rings->completion_consumer);
@@ -141,6 +144,7 @@ static void pvs_drain(pvscsi_host*p){
 	}
 	p->rings->completion_consumer=pvscsi_cpu_to_le32(consumer);
 	mem_barrier();
+	spinlock_unlock_irqrestore(&p->completion_lock,flags);
 }
 
 static bool pvs_irq(unsigned irq,void*argument){
@@ -344,6 +348,7 @@ static int pvs_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if(unlikely(!(p=zalloc(sizeof(*p)))))RET(ENOMEM);
 	p->pdev=pdev,p->dma_dev=pci_dma_device(pdev);
 	mutex_init(&p->command_lock,"pvscsi-command");
+	spinlock_init(&p->completion_lock);
 	completion_init(&p->command_complete,"pvscsi-command");
 	if((r=pci_enable_device(pdev))!=0)goto fail;
 	if(!(p->mmio=pci_iomap(pdev,0))){r=EFAULT;goto disable;}
