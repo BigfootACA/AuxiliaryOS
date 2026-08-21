@@ -1,0 +1,356 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Rocker DMA rings and command completion path adapted from Linux.
+ */
+
+#define TAG "rocker-rings"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/soc/dma.h>
+#include<kernel/task/task-api.h>
+#include"rocker-private.h"
+
+static uint32_t rocker_ring_next(const rocker_ring*ring,uint32_t index){
+	return index+1U==ring->size?0:index+1U;
+}
+
+bool rocker_ring_full(const rocker_ring*ring){
+	return rocker_ring_next(ring,ring->head)==ring->tail;
+}
+
+static void rocker_ring_program(rocker_ring*ring){
+	rocker*owner=ring->owner;
+	mmio_write32(owner->mmio+ROCKER_DMA_DESC_CTRL(ring->type),ROCKER_DMA_DESC_CTRL_RESET);
+	mmio_write64(owner->mmio+ROCKER_DMA_DESC_ADDR(ring->type),ring->desc_dma);
+	mmio_write32(owner->mmio+ROCKER_DMA_DESC_SIZE(ring->type),ring->size);
+	mmio_write32(owner->mmio+ROCKER_DMA_DESC_HEAD(ring->type),ring->head);
+	mmio_write32(owner->mmio+ROCKER_DMA_DESC_TAIL(ring->type),ring->tail);
+}
+
+int rocker_ring_create(
+	rocker*owner,rocker_ring*ring,uint32_t type,uint32_t size,
+	size_t data_size,size_t packet_size,bool consumer,bool waits
+){
+	if(unlikely(!owner||!ring||size<2||!data_size))RET(EINVAL);
+	memzero(ring,sizeof(*ring));
+	ring->owner=owner;
+	ring->type=type;
+	ring->size=size;
+	ring->consumer=consumer;
+	ring->data_size=data_size;
+	ring->packet_size=packet_size;
+	spinlock_init(&ring->lock);
+	ring->desc=dma_alloc_coherent(
+		owner->dma_dev,size*sizeof(*ring->desc),&ring->desc_dma
+	);
+	if(unlikely(!ring->desc))RET(ENOMEM);
+	ring->data=dma_alloc_coherent(
+		owner->dma_dev,size*data_size,&ring->data_dma
+	);
+	if(unlikely(!ring->data))goto fail_desc;
+	if(packet_size){
+		ring->packets=dma_alloc_coherent(
+			owner->dma_dev,size*packet_size,&ring->packets_dma
+		);
+		if(unlikely(!ring->packets))goto fail_data;
+	}
+	if(waits){
+		ring->waits=zalloc(size*sizeof(*ring->waits));
+		if(unlikely(!ring->waits))goto fail_packets;
+		for(unsigned index=0;index<size;index++)
+			ring->waits[index].queue=(wait_queue)wait_queue_initiator("rocker-cmd");
+	}
+	for(unsigned index=0;index<size;index++){
+		ring->desc[index].buf_addr=ring->data_dma+index*data_size;
+		ring->desc[index].buf_size=(uint16_t)MIN(data_size,UINT16_MAX);
+		ring->desc[index].cookie=index;
+	}
+	rocker_ring_program(ring);
+	return 0;
+fail_packets:
+	if(ring->packets)dma_free_coherent(
+		owner->dma_dev,size*packet_size,ring->packets,ring->packets_dma
+	);
+fail_data:
+	dma_free_coherent(owner->dma_dev,size*data_size,ring->data,ring->data_dma);
+fail_desc:
+	dma_free_coherent(owner->dma_dev,size*sizeof(*ring->desc),ring->desc,ring->desc_dma);
+	memzero(ring,sizeof(*ring));
+	RET(ENOMEM);
+}
+
+void rocker_ring_destroy(rocker_ring*ring){
+	rocker*owner;
+	if(unlikely(!ring||!ring->owner))return;
+	owner=ring->owner;
+	mmio_write64(owner->mmio+ROCKER_DMA_DESC_ADDR(ring->type),0);
+	if(ring->waits)free(ring->waits);
+	if(ring->packets)dma_free_coherent(
+		owner->dma_dev,ring->size*ring->packet_size,ring->packets,ring->packets_dma
+	);
+	if(ring->data)dma_free_coherent(
+		owner->dma_dev,ring->size*ring->data_size,ring->data,ring->data_dma
+	);
+	if(ring->desc)dma_free_coherent(
+		owner->dma_dev,ring->size*sizeof(*ring->desc),ring->desc,ring->desc_dma
+	);
+	memzero(ring,sizeof(*ring));
+}
+
+void rocker_ring_prepare(rocker_ring*ring,uint32_t index){
+	rocker_desc*desc;
+	if(unlikely(!ring||index>=ring->size))return;
+	desc=&ring->desc[index];
+	memzero(ring->data+index*ring->data_size,ring->data_size);
+	desc->tlv_size=0;
+	desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+}
+
+int rocker_ring_submit(rocker_ring*ring,uint32_t index){
+	uint32_t next;
+	if(unlikely(!ring||index>=ring->size||index!=ring->head))RET(EINVAL);
+	next=rocker_ring_next(ring,index);
+	if(unlikely(next==ring->tail))RET(ENOSPC);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	ring->head=next;
+	mmio_write32(ring->owner->mmio+ROCKER_DMA_DESC_HEAD(ring->type),next);
+	return 0;
+}
+
+int rocker_ring_recycle(rocker_ring*ring,uint32_t index){
+	uint32_t next;
+	if(unlikely(!ring||index>=ring->size))RET(EINVAL);
+	next=rocker_ring_next(ring,ring->head);
+	if(unlikely(index!=next||next==ring->tail))RET(ENOSPC);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	ring->head=next;
+	mmio_write32(ring->owner->mmio+ROCKER_DMA_DESC_HEAD(ring->type),next);
+	return 0;
+}
+
+rocker_desc*rocker_ring_complete(rocker_ring*ring,uint32_t*index){
+	rocker_desc*desc;
+	uint32_t current;
+	if(unlikely(!ring||ring->tail==ring->head))return NULL;
+	current=ring->tail;
+	desc=&ring->desc[current];
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if(!(desc->comp_err&ROCKER_DMA_DESC_COMP_ERR_GEN))return NULL;
+	ring->tail=rocker_ring_next(ring,current);
+	if(index)*index=current;
+	return desc;
+}
+
+void rocker_ring_credit(rocker_ring*ring,uint32_t credits){
+	if(credits)mmio_write32(
+		ring->owner->mmio+ROCKER_DMA_DESC_CREDITS(ring->type),credits
+	);
+}
+
+static int rocker_command_prepare(
+	rocker_port*port,rocker_tlv_cursor*cursor,
+	int(*prepare)(rocker_port*,rocker_tlv_cursor*,void*),void*arg
+){
+	return prepare?prepare(port,cursor,arg):0;
+}
+
+int rocker_command(
+	rocker_port*port,int(*prepare)(rocker_port*,rocker_tlv_cursor*,void*),
+	int(*process)(rocker_port*,const uint8_t*,size_t,void*),
+	void*arg,uint64_t timeout_ms
+){
+	rocker*owner;
+	rocker_ring*ring;
+	rocker_wait*wait;
+	rocker_tlv_cursor cursor;
+	uint32_t index;
+	uintn_t flags;
+	int r;
+	if(unlikely(!port||!port->owner))RET(EINVAL);
+	owner=port->owner;
+	ring=&owner->cmd_ring;
+	if((r=mutex_lock(&owner->command_lock))!=0)return r;
+	flags=spinlock_lock_irqsave(&ring->lock);
+	if(rocker_ring_full(ring)){
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		mutex_unlock(&owner->command_lock);
+		RET(EAGAIN);
+	}
+	index=ring->head;
+	wait=&ring->waits[index];
+	wait->done=false;
+	wait->nowait=false;
+	rocker_ring_prepare(ring,index);
+	cursor=(rocker_tlv_cursor){
+		.data=ring->data+index*ring->data_size,
+		.length=0,
+		.capacity=ring->data_size,
+	};
+	r=rocker_command_prepare(port,&cursor,prepare,arg);
+	if(!r){
+		ring->desc[index].tlv_size=(uint16_t)cursor.length;
+		r=rocker_ring_submit(ring,index);
+	}
+	spinlock_unlock_irqrestore(&ring->lock,flags);
+	if(r){
+		mutex_unlock(&owner->command_lock);
+		return r;
+	}
+	flags=spinlock_lock_irqsave(&ring->lock);
+	while(!wait->done){
+		r=wait_queue_wait_guarded_irqsave_timeout(
+			&wait->queue,&ring->lock,&flags,timeout_ms
+		);
+		if(r)break;
+	}
+	if(!wait->done){
+		wait->nowait=true;
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		mutex_unlock(&owner->command_lock);
+		return r==EINTR?r:ETIMEDOUT;
+	}
+	if(ring->desc[index].comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)r=EIO;
+	else if(process)r=process(
+		port,ring->data+index*ring->data_size,ring->desc[index].tlv_size,arg
+	);
+	ring->desc[index].comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+	spinlock_unlock_irqrestore(&ring->lock,flags);
+	mutex_unlock(&owner->command_lock);
+	return r;
+}
+
+bool rocker_command_irq(unsigned irq,void*arg){
+	rocker*owner=arg;
+	rocker_ring*ring;
+	rocker_desc*desc;
+	uint32_t index;
+	uint32_t credits=0;
+	(void)irq;
+	if(unlikely(!owner))return false;
+	ring=&owner->cmd_ring;
+	spinlock_lock(&ring->lock);
+	while((desc=rocker_ring_complete(ring,&index))){
+		rocker_wait*wait=&ring->waits[index];
+		if(wait->nowait)desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+		else{
+			wait->done=true;
+			wait_queue_wake_all(&wait->queue);
+		}
+		credits++;
+	}
+	spinlock_unlock(&ring->lock);
+	rocker_ring_credit(ring,credits);
+	return credits!=0;
+}
+
+bool rocker_event_irq(unsigned irq,void*arg){
+	rocker*owner=arg;
+	rocker_ring*ring;
+	rocker_desc*desc;
+	uint32_t index;
+	uint32_t credits=0;
+	(void)irq;
+	if(unlikely(!owner))return false;
+	ring=&owner->event_ring;
+	spinlock_lock(&ring->lock);
+	while((desc=rocker_ring_complete(ring,&index))){
+		const uint8_t*data=ring->data+index*ring->data_size;
+		const rocker_tlv*type=rocker_tlv_find(
+			data,desc->tlv_size,ROCKER_TLV_EVENT_TYPE
+		);
+		const rocker_tlv*info=rocker_tlv_find(
+			data,desc->tlv_size,ROCKER_TLV_EVENT_INFO
+		);
+		if(rocker_tlv_get_u16(type)==ROCKER_EVENT_TYPE_LINK_CHANGED){
+			const rocker_tlv*pport=rocker_tlv_find_nested(
+				info,ROCKER_TLV_LINK_CHANGED_PPORT
+			);
+			const rocker_tlv*linkup=rocker_tlv_find_nested(
+				info,ROCKER_TLV_LINK_CHANGED_LINKUP
+			);
+			unsigned port_number=rocker_tlv_get_u32(pport);
+			for(unsigned port=0;owner->ports&&port<owner->port_count;port++)
+				if(owner->ports[port]&&owner->ports[port]->pport==port_number)
+					(void)netdev_set_carrier(
+						owner->ports[port]->netdev,rocker_tlv_get_u8(linkup)
+					);
+		}
+		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+		rocker_ring_prepare(ring,index);
+		if(!rocker_ring_recycle(ring,index))credits++;
+	}
+	spinlock_unlock(&ring->lock);
+	rocker_ring_credit(ring,credits);
+	return credits!=0;
+}
+
+bool rocker_port_tx_irq(unsigned irq,void*arg){
+	rocker_port*port=arg;
+	rocker_ring*ring;
+	rocker_desc*desc;
+	uint32_t index;
+	uint32_t credits=0;
+	(void)irq;
+	if(unlikely(!port))return false;
+	ring=&port->tx_ring;
+	spinlock_lock(&ring->lock);
+	while((desc=rocker_ring_complete(ring,&index))){
+		const rocker_tlv*frags=rocker_tlv_find(
+			ring->data+index*ring->data_size,desc->tlv_size,ROCKER_TLV_TX_FRAGS
+		);
+		const rocker_tlv*frag=rocker_tlv_find_nested(frags,ROCKER_TLV_TX_FRAG);
+		const rocker_tlv*length_tlv=rocker_tlv_find_nested(
+			frag,ROCKER_TLV_TX_FRAG_ATTR_LEN
+		);
+		if(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)port->netdev->stats.tx_errors++;
+		else{
+			port->netdev->stats.tx_packets++;
+			port->netdev->stats.tx_bytes+=rocker_tlv_get_u16(length_tlv);
+		}
+		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+		credits++;
+	}
+	spinlock_unlock(&ring->lock);
+	rocker_ring_credit(ring,credits);
+	if(credits)netdev_tx_wake(port->netdev);
+	return credits!=0;
+}
+
+bool rocker_port_rx_irq(unsigned irq,void*arg){
+	rocker_port*port=arg;
+	rocker_ring*ring;
+	rocker_desc*desc;
+	uint32_t index;
+	uint32_t credits=0;
+	(void)irq;
+	if(unlikely(!port))return false;
+	ring=&port->rx_ring;
+	spinlock_lock(&ring->lock);
+	while((desc=rocker_ring_complete(ring,&index))){
+		const rocker_tlv*length_tlv=rocker_tlv_find(
+			ring->data+index*ring->data_size,desc->tlv_size,ROCKER_TLV_RX_FRAG_LEN
+		);
+		uint16_t length=rocker_tlv_get_u16(length_tlv);
+		if(length&&length<=ring->packet_size){
+			(void)ethernet_receive(port->netdev,
+				ring->packets+index*ring->packet_size,length
+			);
+		}
+		if(!rocker_prepare_rx_desc(port,index)&&!rocker_ring_recycle(ring,index))credits++;
+	}
+	spinlock_unlock(&ring->lock);
+	rocker_ring_credit(ring,credits);
+	return credits!=0;
+}
