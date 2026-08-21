@@ -84,6 +84,11 @@ struct tpacket_rollover_stats{
 	uint64_t tp_failed __attribute__((aligned(8)));
 };
 
+union tpacket_stats_u{
+	struct tpacket_stats stats1;
+	struct tpacket_stats_v3 stats3;
+};
+
 struct tpacket_auxdata{
 	uint32_t tp_status;
 	uint32_t tp_len;
@@ -155,6 +160,34 @@ struct tpacket3_hdr{
 	uint16_t tp_net;
 	union{struct tpacket_hdr_variant1 hv1;};
 	uint8_t tp_padding[8];
+};
+
+struct tpacket_bd_ts{
+	unsigned int ts_sec;
+	union{
+		unsigned int ts_usec;
+		unsigned int ts_nsec;
+	};
+};
+
+struct tpacket_hdr_v1{
+	uint32_t block_status;
+	uint32_t num_pkts;
+	uint32_t offset_to_first_pkt;
+	uint32_t blk_len;
+	uint64_t seq_num __attribute__((aligned(8)));
+	struct tpacket_bd_ts ts_first_pkt;
+	struct tpacket_bd_ts ts_last_pkt;
+};
+
+union tpacket_bd_header_u{
+	struct tpacket_hdr_v1 bh1;
+};
+
+struct tpacket_block_desc{
+	uint32_t version;
+	uint32_t offset_to_priv;
+	union tpacket_bd_header_u hdr;
 };
 
 #define TPACKET_ALIGNMENT 16
