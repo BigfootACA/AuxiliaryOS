@@ -333,19 +333,22 @@ bool ne2k_interrupt(unsigned irq,void*arg){
 	(void)irq;
 	if(unlikely(!p))return false;
 	__atomic_add_fetch(&p->irq_active,1,__ATOMIC_ACQUIRE);
+	flags=spinlock_lock_irqsave(&p->lock);
 	if(!__atomic_load_n(&p->running,__ATOMIC_ACQUIRE)||
 		__atomic_load_n(&p->removing,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
+	ne2k_select_page(p,0);
 	status=ne2k_read8(p,NE2K_ISR)&NE2K_ISR_MASK;
 	if(!status){
+		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
 	ne2k_write8(p,NE2K_IMR,0);
 	ne2k_write8(p,NE2K_ISR,status);
-	flags=spinlock_lock_irqsave(&p->lock);
 	p->pending|=status;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);
