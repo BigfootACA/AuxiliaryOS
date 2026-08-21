@@ -481,9 +481,9 @@ static int rocker_probe(pci_dev*pdev,const struct pci_device_id*id){
 	irq_enable(owner->irqs[ROCKER_MSIX_VEC_EVENT]);
 	owner->ports=zalloc(owner->port_count*sizeof(*owner->ports));
 	if(!owner->ports){r=ENOMEM;goto fail_event_irq;}
-	pci_set_drvdata(pdev,owner);
 	for(unsigned index=0;index<owner->port_count;index++)
 		if((r=rocker_create_port(owner,index)))goto fail_ports;
+	pci_set_drvdata(pdev,owner);
 	log_info("rocker: switch id 0x%llx with %u ports",
 		(unsigned long long)mmio_read64(owner->mmio+ROCKER_SWITCH_ID),owner->port_count);
 	return 0;
@@ -534,6 +534,7 @@ static int rocker_quiesce(pci_dev*pdev){
 static void rocker_remove(pci_dev*pdev){
 	rocker*owner=pci_get_drvdata(pdev);
 	if(!owner)return;
+	pci_set_drvdata(pdev,NULL);
 	rocker_stop_event_irq(owner);
 	rocker_destroy_ports(owner);
 	if(owner->ports)free(owner->ports);
@@ -554,7 +555,6 @@ static void rocker_remove(pci_dev*pdev){
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);
 	free(owner);
-	pci_set_drvdata(pdev,NULL);
 }
 
 static const struct pci_device_id rocker_pci_ids[]={
