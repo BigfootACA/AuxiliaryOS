@@ -337,11 +337,11 @@ static int mptsas_queuecommand(scsi_command*command){
 	mem_barrier();
 	mptsas_write(h,MPTSAS_REQUEST_POST_FIFO,(uint32_t)h->request_dma);
 	r=mptsas_wait_reply(h,context,&reply);
-	if(r==ETIMEDOUT){
+	if(r==ETIMEDOUT||r==EPROTO){
 		int recover=mptsas_reset_controller(h);
 		mptsas_set_online(h,false);
 		if(recover){
-			log_warn("%s MPT reset failed after timeout: %s",h->pdev->name,strerror(recover));
+			log_warn("%s MPT reset failed after completion error: %s",h->pdev->name,strerror(recover));
 			pci_clear_master(h->pdev);
 			data_sync_safe=false;
 		}else if(mptsas_initialize(h)!=0){
