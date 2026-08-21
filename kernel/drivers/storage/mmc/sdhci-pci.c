@@ -403,7 +403,7 @@ static int sdhci_pci_get_cd(mmc_host*mmc){
 
 static int sdhci_pci_get_ro(mmc_host*mmc){
 	sdhci_pci_host*host=container_of(mmc,sdhci_pci_host,host);
-	return !!(sdhci_read32(host,SDHCI_PRESENT_STATE)&SDHCI_WRITE_PROTECT);
+	return !(sdhci_read32(host,SDHCI_PRESENT_STATE)&SDHCI_WRITE_PROTECT);
 }
 
 static const mmc_host_ops sdhci_pci_ops={
