@@ -296,7 +296,9 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	virtio_net_hdr*header;
 	virtio_sg sg;
 	size_t header_length;
+	size_t free_count;
 	uintn_t flags;
+	bool kick=false;
 	int r;
 	if(
 		unlikely(
@@ -341,7 +343,16 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 		.dma_mapped=true,
 	};
 	r=virtio_queue_add(net->txq,&sg,1,selected);
-	if(!r)virtio_queue_kick(net->txq);
+	if(!r){
+		flags=spinlock_lock_irqsave(&net->lock);
+		net->tx_pending_kicks++;
+		free_count=virtio_queue_num_free(net->txq);
+		kick=net->tx_pending_kicks>=VNET_TX_KICK_BATCH||
+			free_count==(size_t)net->tx_count-1U||!free_count;
+		if(kick)net->tx_pending_kicks=0;
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		if(kick)virtio_queue_kick(net->txq);
+	}
 	if(r){
 		flags=spinlock_lock_irqsave(&net->lock);
 		selected->busy=false;
