@@ -90,7 +90,7 @@ static void vc_config_changed(virtio_device*vdev){
 	if(vc)(void)vc_refresh_ready(vc);
 }
 
-static int vc_status_errno(uint8_t status){
+static int vc_status_errno(uint32_t status){
 	switch(status){
 		case VIRTIO_CRYPTO_OK:return 0;
 		case VIRTIO_CRYPTO_BADMSG:return EBADMSG;
@@ -175,7 +175,7 @@ static int vc_create_session(
 		r=EIO;
 		goto done;
 	}
-	r=vc_status_errno((uint8_t)virtio_le32_to_cpu(input->status));
+	r=vc_status_errno(virtio_le32_to_cpu(input->status));
 	if(!r)*session=virtio_le64_to_cpu(input->session_id);
 done:
 	if(key_copy){
