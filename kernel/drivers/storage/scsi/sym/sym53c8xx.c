@@ -101,6 +101,7 @@ static int sym_wait_script(sym_host*host){
 			return EIO;
 		}
 		if(sist&(SYM_SIST_STO|SYM_SIST_UDC))return ENODEV;
+		if(sist&SYM_SIST_FATAL)return EIO;
 		if(deadline&&timer_read_milliseconds()>=deadline)RET(ETIMEDOUT);
 		if(!deadline&&!spins--)RET(ETIMEDOUT);
 		if(sched_is_enabled()&&timer_is_initialized())task_yield();
