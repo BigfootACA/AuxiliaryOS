@@ -233,6 +233,24 @@ static int p9_create_rpc(p9_file*state,const char*name,file_flag flags,mode_t mo
 	return r;
 }
 
+static int p9_mkdir_rpc(p9_file*parent,const char*name,mode_t mode,p9_qid*qid){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	int r;
+	if(unlikely(!parent||!parent->super||!name||!qid))RET(EINVAL);
+	if((r=p9_alloc_packet(parent->super,P9_TMKDIR,p9_next_tag(parent->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(parent->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent->fid))==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_packet_u32(&packet,S_IFDIR|(mode&07777));
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_finish_rpc(parent->super->transport,&packet,response,p9_min_msize(parent->super),&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,qid);
+	free(response),free(request);
+	return r;
+}
+
 static int p9_getattr(p9_file*file){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -469,13 +487,42 @@ fail:
 	return r;
 }
 
+static int p9_create_directory(file*parent,file**out,const char*name,mode_t mode){
+	p9_file*source=parent?parent->userdata:NULL,*state=NULL;
+	p9_qid created={0};
+	file*child=NULL;
+	int r;
+	if(unlikely(!source||!out||!name))RET(EINVAL);
+	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
+	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
+	state->super=source->super,state->fid=P9_NOFID;
+	if(unlikely(!(child=file_new_child(parent,name,FILE_FOLDER)))){
+		free(state);
+		RET(ENOMEM);
+	}
+	if((r=p9_mkdir_rpc(source,name,mode,&created))!=0)goto fail;
+	if(unlikely(!(created.type&P9_QTDIR))){r=EPROTO;goto fail;}
+	if((r=p9_walk(source->super,source->fid,name,&state->fid,&state->qid))!=0)goto fail;
+	if(unlikely(!(state->qid.type&P9_QTDIR)||state->qid.path!=created.path)){r=EPROTO;goto fail;}
+	if((r=p9_open(state,FILE_READ))!=0)goto fail;
+	state->size=0;
+	child->userdata=state,child->mode=mode&07777,child->ino=state->qid.path;
+	*out=child;
+	return 0;
+fail:
+	if(state->fid!=P9_NOFID)(void)p9_clunk(source->super,state->fid);
+	file_unref(child);
+	free(state);
+	return r;
+}
+
 static int p9_create_file(file*parent,file**out,const char*name,file_flag flags,mode_t mode){
 	p9_file*source=parent?parent->userdata:NULL,*state=NULL;
 	file*child=NULL;
 	int r;
 	if(unlikely(!source||!out||!name))RET(EINVAL);
 	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
-	if(has_bit(flags,FILE_DIR))RET(ENOTSUP);
+	if(has_bit(flags,FILE_DIR))return p9_create_directory(parent,out,name,mode);
 	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
 	state->super=source->super,state->fid=P9_NOFID;
 	if(unlikely(!(child=file_new_child(parent,name,FILE_NORMAL)))){
