@@ -25,6 +25,11 @@ static e100_private*e100_from_netdev(net_device*dev){
 	return dev?*(e100_private**)netdev_priv(dev):NULL;
 }
 
+static void e100_enable_device_irq(e100_private*p){
+	e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_ENABLE);
+	(void)e100_read8(p,E100_SCB_STATUS);
+}
+
 static int e100_open(net_device*dev){
 	e100_private*p=e100_from_netdev(dev);
 	uintn_t flags;
@@ -58,6 +63,7 @@ static int e100_open(net_device*dev){
 	p->pending=0;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	irq_enable(p->irq);
+	e100_enable_device_irq(p);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
 fail_irq:
@@ -142,6 +148,10 @@ static int e100_set_mac(net_device*dev,const void*address,size_t length){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		(void)netdev_set_carrier(dev,false);
 		log_error("e100 MAC-address recovery failed: %s",strerror(recover));
+	}else{
+		flags=spinlock_lock_irqsave(&p->lock);
+		if(p->running&&!p->stopping)e100_enable_device_irq(p);
+		spinlock_unlock_irqrestore(&p->lock,flags);
 	}
 	return r;
 }

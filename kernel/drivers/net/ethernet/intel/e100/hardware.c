@@ -275,7 +275,7 @@ static int e100_hw_start_flags(e100_private*p,uint32_t flags){
 	if((r=e100_program_rx_mode_command(p,flags))!=0)return r;
 	e100_init_rings(p);
 	CHKRET(e100_exec_cmd(p,E100_RUC_START,p->rx_ring_dma));
-	e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_ENABLE);
+	e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_DISABLE);
 	e100_flush(p);
 	return 0;
 }
@@ -296,6 +296,13 @@ int e100_program_rx_mode(e100_private*p,uint32_t flags){
 		spinlock_unlock_irqrestore(&p->lock,lock_flags);
 		(void)netdev_set_carrier(p->netdev,false);
 		log_error("e100 receive-mode recovery failed: %s",strerror(recover));
+	}else{
+		uintn_t lock_flags=spinlock_lock_irqsave(&p->lock);
+		if(p->running&&!p->stopping){
+			e100_write8(p,E100_SCB_CMD_HI,E100_IRQ_ENABLE);
+			e100_flush(p);
+		}
+		spinlock_unlock_irqrestore(&p->lock,lock_flags);
 	}
 	return r;
 }
