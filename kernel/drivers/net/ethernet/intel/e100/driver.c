@@ -262,7 +262,7 @@ static int e100_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	p->bar=bar;
 	p->mmio_size=pci_resource_len(pdev,bar);
-	if((r=dma_set_mask(p->dma_dev,UINT32_MAX))!=0)goto disable;
+	if((r=dma_set_mask_and_coherent(p->dma_dev,UINT32_MAX))!=0)goto disable;
 	if((r=e100_read_mac(p,mac))!=0)goto disable;
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1){
