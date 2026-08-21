@@ -46,7 +46,24 @@ struct mptsas_host{
 	uint32_t max_buses;
 	uint32_t context;
 	bool online;
+	bool quiescing;
 };
+
+static bool mptsas_is_online(mptsas_host*h){
+	return h&&__atomic_load_n(&h->online,__ATOMIC_ACQUIRE);
+}
+
+static void mptsas_set_online(mptsas_host*h,bool online){
+	__atomic_store_n(&h->online,online,__ATOMIC_RELEASE);
+}
+
+static bool mptsas_is_quiescing(mptsas_host*h){
+	return h&&__atomic_load_n(&h->quiescing,__ATOMIC_ACQUIRE);
+}
+
+static void mptsas_set_quiescing(mptsas_host*h,bool quiescing){
+	__atomic_store_n(&h->quiescing,quiescing,__ATOMIC_RELEASE);
+}
 
 static uint32_t mptsas_read(mptsas_host*h,unsigned offset){
 	return mmio_read32(h->mmio+offset);
@@ -152,6 +169,7 @@ static int mptsas_initialize(mptsas_host*h){
 	mptsas_default_reply reply;
 	mptsas_ioc_facts_reply facts_reply;
 	int r;
+	mptsas_set_online(h,false);
 	if((r=mptsas_reset_controller(h))!=0)return r;
 	memzero(&init,sizeof(init));
 	init.who_init=4U;
@@ -186,7 +204,8 @@ static int mptsas_initialize(mptsas_host*h){
 	if((r=mptsas_handshake(h,&enable,sizeof(enable),&reply,sizeof(reply)))!=0)return r;
 	if((r=mptsas_reply_status(&reply,sizeof(reply)))!=0)return r;
 	if((r=mptsas_setup_replies(h))!=0)return r;
-	h->online=true;
+	if(mptsas_is_quiescing(h))return ECANCELED;
+	mptsas_set_online(h,true);
 	return 0;
 }
 
@@ -246,12 +265,18 @@ static int mptsas_queuecommand(scsi_command*command){
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	command->sense_len=0,command->resid=0;
 	h=command->device->host->hostdata;
-	if(unlikely(!h||!h->online||command->device->target>=h->max_devices||command->device->lun||
+	if(unlikely(!h))return EINVAL;
+	if(unlikely(!mptsas_is_online(h)||mptsas_is_quiescing(h)))return ENODEV;
+	if(unlikely(command->device->target>=h->max_devices||command->device->lun||
 		!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)||
 		command->direction>SCSI_DATA_FROM_DEVICE||command->crypt_key||command->crypt_keyslot))return EINVAL;
 	if(unlikely(command->data_len>MPTSAS_SGE_LENGTH_MASK))return E2BIG;
 	if((r=mutex_lock(&h->command_lock))!=0)return r;
+	if(unlikely(!mptsas_is_online(h)||mptsas_is_quiescing(h))){
+		mutex_unlock(&h->command_lock);
+		return ENODEV;
+	}
 	request=(mptsas_scsi_request*)h->request;
 	memzero(h->request,MPTSAS_REQUEST_SIZE);
 	context=++h->context;
@@ -287,7 +312,7 @@ static int mptsas_queuecommand(scsi_command*command){
 	r=mptsas_wait_reply(h,context,&reply);
 	if(r==ETIMEDOUT){
 		int recover=mptsas_reset_controller(h);
-		h->online=false;
+		mptsas_set_online(h,false);
 		if(recover){
 			log_warn("%s MPT reset failed after timeout: %s",h->pdev->name,strerror(recover));
 			pci_clear_master(h->pdev);
@@ -317,9 +342,13 @@ static int mptsas_host_reset(scsi_host*host){
 	mptsas_host*h=host?host->hostdata:NULL;
 	int r;
 	if(!h)return EINVAL;
+	if(mptsas_is_quiescing(h))return ENODEV;
 	if((r=mutex_lock_uninterruptible(&h->command_lock))!=0)return r;
-	h->online=false;
-	r=mptsas_initialize(h);
+	if(mptsas_is_quiescing(h))r=ENODEV;
+	else{
+		pci_set_master(h->pdev);
+		r=mptsas_initialize(h);
+	}
 	mutex_unlock(&h->command_lock);
 	return r;
 }
@@ -368,7 +397,7 @@ static int mptsas_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: MPT SAS1068 host %u",pdev->name,host->host_no);
 	return 0;
 disable_master:
-	h->online=false;
+	mptsas_set_online(h,false);
 	pci_clear_master(pdev);
 free_host:
 	if(host){
@@ -386,8 +415,11 @@ static int mptsas_quiesce(pci_dev*pdev){
 	mptsas_host*h=host?host->hostdata:NULL;
 	int r;
 	if(!h)return 0;
-	h->online=false;
+	mptsas_set_quiescing(h,true);
+	mptsas_set_online(h,false);
 	if((r=mutex_lock_uninterruptible(&h->command_lock))!=0)return r;
+	mptsas_set_quiescing(h,true);
+	mptsas_set_online(h,false);
 	r=mptsas_reset_controller(h);
 	mutex_unlock(&h->command_lock);
 	return r;
