@@ -329,6 +329,7 @@ static int vc_probe(virtio_device*vdev){
 	if((r=virtio_negotiate_features(vdev,0))!=0)goto fail;
 	status=vc_read32(vdev,offsetof(virtio_crypto_config,status),&r);
 	if(r)goto fail;
+	if(status&~VIRTIO_CRYPTO_S_HW_READY){r=EPROTO;goto fail;}
 	if(!(status&VIRTIO_CRYPTO_S_HW_READY)){r=ENODEV;goto fail;}
 	vc->crypto_services=vc_read32(vdev,offsetof(virtio_crypto_config,crypto_services),&r);
 	if(r)goto fail;
