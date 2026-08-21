@@ -183,6 +183,7 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	flags=spinlock_lock_irqsave(&p->lock);
 	running=p->running;
 	if(running){
+		pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
 		p->running=false;
 		p->pending=0;
 		pcnet_wait_worker_idle(p,&flags);
