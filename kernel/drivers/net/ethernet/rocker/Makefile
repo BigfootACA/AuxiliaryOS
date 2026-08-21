@@ -8,6 +8,3 @@ $(O)/kernel/drivers/net/ethernet/rocker/builtin.a: \
 
 target-kernel-drivers-net-ethernet += \
 	$(O)/kernel/drivers/net/ethernet/rocker/builtin.a
-
-target-kernel-drivers += \
-	$(O)/kernel/drivers/net/ethernet/rocker/builtin.a
