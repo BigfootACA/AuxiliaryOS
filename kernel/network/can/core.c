@@ -265,10 +265,10 @@ int can_raw_bind(socket*sock,const socket_address*address){
 	CHKRET(can_address_read(address,&can));
 	if(can.can_ifindex){
 		dev=netdev_get_by_index((uint32_t)can.can_ifindex);
-		if(!dev)return errno?:ENODEV;
+		if(!dev)RET(ENODEV);
 		if(dev->type!=ARPHRD_CAN){
 			netdev_put(dev);
-			RET(EAFNOSUPPORT);
+			RET(ENODEV);
 		}
 	}
 	spinlock_lock(&endpoint->lock);
@@ -333,7 +333,7 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	if(!dev){
 		dev=netdev_get_by_index(ifindex);
 		if(!dev){
-			r=errno?:ENODEV;
+			r=ENXIO;
 			goto done;
 		}
 	}
