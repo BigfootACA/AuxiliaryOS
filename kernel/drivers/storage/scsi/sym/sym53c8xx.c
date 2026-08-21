@@ -35,6 +35,14 @@
 #define SYM_DEVICE_810A 0x0005U
 #define SYM_DEVICE_895A 0x0012U
 
+static bool sym_is_online(sym_host*host){
+	return host&&__atomic_load_n(&host->online,__ATOMIC_ACQUIRE);
+}
+
+static void sym_set_online(sym_host*host,bool online){
+	__atomic_store_n(&host->online,online,__ATOMIC_RELEASE);
+}
+
 static uint8_t sym_read8(sym_host*host,unsigned offset){
 	return mmio_read8((uint8_t*)host->base+offset);
 }
@@ -164,12 +172,18 @@ static int sym_queuecommand(scsi_command*command){
 	int result,r;
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	host=command->device->host->hostdata;
-	if(unlikely(!host||!host->online||command->device->target>=command->device->host->max_id||command->device->lun>=SCSI_MAX_LUNS||
+	if(unlikely(!host))return EINVAL;
+	if(unlikely(!sym_is_online(host)))return ENODEV;
+	if(unlikely(command->device->target>=command->device->host->max_id||command->device->lun>=SCSI_MAX_LUNS||
 		!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
 		(command->data_len&&!command->data)||(command->direction==SCSI_DATA_NONE&&command->data_len)))return EINVAL;
 	if(unlikely(command->data_len>SYM_SCRIPT_MOVE_MAX||command->data_len>UINT32_MAX))return E2BIG;
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if((r=mutex_lock(&host->command_lock))!=0)return r;
+	if(unlikely(!sym_is_online(host))){
+		mutex_unlock(&host->command_lock);
+		return ENODEV;
+	}
 	if(command->data_len){
 		direction=command->direction==SCSI_DATA_FROM_DEVICE?DMA_FROM_DEVICE:DMA_TO_DEVICE;
 		data_dma=dma_map_single(host->dma_dev,command->data,command->data_len,direction);
@@ -206,8 +220,10 @@ static int sym_host_reset(scsi_host*host){
 	sym_host*sym=host?host->hostdata:NULL;
 	int r;
 	if(!sym)return EINVAL;
+	if(!sym_is_online(sym))return ENODEV;
 	if((r=mutex_lock(&sym->command_lock))!=0)return r;
-	r=sym_reset(sym);
+	if(sym_is_online(sym))r=sym_reset(sym);
+	else r=ENODEV;
 	mutex_unlock(&sym->command_lock);
 	return r;
 }
@@ -243,7 +259,7 @@ static int sym_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if((r=sym_reset(sym))!=0)goto fail_script;
 	if(unlikely(!(host=scsi_host_alloc(&sym_template,0)))){r=ENOMEM;goto fail_script;}
 	host->hostdata=sym,host->max_id=8,host->max_lun=SCSI_MAX_LUNS,host->max_sectors=32;
-	sym->online=true;
+	sym_set_online(sym,true);
 	if((r=scsi_add_host(host,pci_dma_device(pdev)))!=0)goto fail_host;
 	pci_set_master(pdev),pci_set_drvdata(pdev,host);
 	r=scsi_scan_host(host);
@@ -251,7 +267,7 @@ static int sym_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: 53C8xx synchronous SCRIPTS host %u",pdev->name,host->host_no);
 	return 0;
 fail_host:
-	sym->online=false;
+	sym_set_online(sym,false);
 	scsi_host_free(host);
 fail_script:
 	if(sym->script)dma_free_coherent(sym->dma_dev,sizeof(*sym->script),sym->script,sym->script_dma);
@@ -268,7 +284,7 @@ static void sym_remove(pci_dev*pdev){
 	int r;
 	if(!host)return;
 	sym=host->hostdata;
-	if(sym)sym->online=false;
+	if(sym)sym_set_online(sym,false);
 	r=scsi_remove_host(host);
 	if(r){
 		log_warn("%s SCSI host removal deferred: %s",pdev->name,strerror(r));
@@ -289,7 +305,7 @@ static int sym_quiesce(pci_dev*pdev){
 	sym_host*sym=host?host->hostdata:NULL;
 	int r;
 	if(!sym)return 0;
-	sym->online=false;
+	sym_set_online(sym,false);
 	if((r=mutex_lock_uninterruptible(&sym->command_lock))!=0)return r;
 	sym_abort(sym);
 	mutex_unlock(&sym->command_lock);
