@@ -318,16 +318,17 @@ static int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	size_t header_length;
 	size_t free_count;
 	uintn_t flags;
+	uint16_t mtu;
 	bool kick=false;
 	int r;
-	if(
-		unlikely(
-			!net||!packet||length<ETH_HLEN||
-			length>(size_t)net->mtu+ETH_HLEN
-		)
-	)RET(EINVAL);
+	if(unlikely(!net||!packet||length<ETH_HLEN))RET(EINVAL);
 	(void)vnet_tx_reclaim(net);
 	flags=spinlock_lock_irqsave(&net->lock);
+	mtu=net->mtu;
+	if(unlikely(length>(size_t)mtu+ETH_HLEN)){
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		RET(EINVAL);
+	}
 	if(net->stopping||!net->admin_up){
 		spinlock_unlock_irqrestore(&net->lock,flags);
 		RET(ENETDOWN);
