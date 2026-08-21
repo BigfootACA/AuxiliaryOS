@@ -78,7 +78,7 @@ static void can_endpoint_users_put(can_raw_endpoint*endpoint){
 
 static int can_enqueue(
 	can_raw_endpoint*endpoint,net_device*dev,const void*data,size_t length,
-	bool outgoing
+	bool outgoing,bool own
 ){
 	can_raw_packet*packet;
 	if(length>CANFD_MTU||!can_frame_valid(data,length))RET(EINVAL);
@@ -89,6 +89,7 @@ static int can_enqueue(
 	};
 	packet->length=length;
 	packet->outgoing=outgoing;
+	packet->own=own;
 	memcpy(packet->data,data,length);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->closed){
@@ -134,7 +135,7 @@ static int can_packet_receive(
 	}
 	spinlock_unlock(&can_lock);
 	for(size_t i=0;i<count;i++){
-		if(can_enqueue(selected[i],dev,data,length,outgoing)==0)result=0;
+		if(can_enqueue(selected[i],dev,data,length,outgoing,outgoing&&origin==selected[i])==0)result=0;
 		can_endpoint_users_put(selected[i]);
 	}
 	return result;
@@ -409,6 +410,8 @@ int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 	container_val(packet,node,can_raw_packet,node);
 	copy=MIN(message->length,packet->length);
 	if(copy<packet->length)message->result_flags|=MSG_TRUNC;
+	if(packet->outgoing)message->result_flags|=MSG_DONTROUTE;
+	if(packet->own)message->result_flags|=MSG_CONFIRM;
 	if(message->has_name)can_address_store(&message->name,&packet->address);
 	if(copy&&socket_message_write(message,0,packet->data,copy)!=0){
 		r=EFAULT;

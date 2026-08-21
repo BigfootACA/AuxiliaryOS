@@ -34,6 +34,7 @@ struct can_raw_packet{
 	struct sockaddr_can address;
 	size_t length;
 	bool outgoing;
+	bool own;
 	uint8_t data[CANFD_MTU];
 };
 
