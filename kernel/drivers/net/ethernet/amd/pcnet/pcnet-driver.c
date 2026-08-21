@@ -27,6 +27,17 @@ static pcnet_private*pcnet_from_netdev(net_device*dev){
 	return dev?*(pcnet_private**)netdev_priv(dev):NULL;
 }
 
+static void pcnet_wait_worker_idle(pcnet_private*p,uintn_t*flags){
+	while(p->worker_active){
+		int r=wait_queue_wait_guarded_irqsave(&p->worker_wait,&p->lock,flags);
+		if(r){
+			spinlock_unlock_irqrestore(&p->lock,*flags);
+			task_yield();
+			*flags=spinlock_lock_irqsave(&p->lock);
+		}
+	}
+}
+
 static void pcnet_enable_device_irq(pcnet_private*p){
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
 }
@@ -171,7 +182,11 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	if(unlikely(!p||!address||length!=6||!ethernet_address_valid(address)))RET(EADDRNOTAVAIL);
 	flags=spinlock_lock_irqsave(&p->lock);
 	running=p->running;
-	if(running)p->running=false;
+	if(running){
+		p->running=false;
+		p->pending=0;
+		pcnet_wait_worker_idle(p,&flags);
+	}
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if(!running)return 0;
 	while(__atomic_load_n(&p->irq_active,__ATOMIC_ACQUIRE))cpu_relax();
@@ -375,6 +390,7 @@ int pcnet_worker(void*arg){
 		}
 		pending=p->pending;
 		p->pending=0;
+		p->worker_active=true;
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		if(pending&(PCNET_CSR0_TINT|PCNET_CSR0_TXPOLL)){
 			flags=spinlock_lock_irqsave(&p->lock);
@@ -391,6 +407,8 @@ int pcnet_worker(void*arg){
 				p->pending|=status;
 			}else pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
 		}
+		p->worker_active=false;
+		wait_queue_wake_all(&p->worker_wait);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 	}
 	return 0;

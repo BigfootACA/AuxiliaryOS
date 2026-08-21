@@ -132,6 +132,7 @@ struct pcnet_private{
 	bool running;
 	bool stopping;
 	bool removing;
+	bool worker_active;
 	bool irq_registered;
 	bool vectors_allocated;
 };
