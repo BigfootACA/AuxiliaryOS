@@ -61,21 +61,23 @@ disable:
 
 static int ufs_pci_quiesce(pci_dev*pdev){
 	qcom_ufs*q=pci_get_drvdata(pdev);
+	int r;
 	if(!q)return 0;
 	q->online=false;
-	return qcom_ufs_quiesce(q);
+	if((r=qcom_ufs_release(q))!=0)return r;
+	pci_clear_master(pdev);
+	return 0;
 }
 
 static void ufs_pci_remove(pci_dev*pdev){
 	qcom_ufs*q=pci_get_drvdata(pdev);
 	int r;
 	if(!q)return;
-	if((r=qcom_ufs_release(q))!=0){
+	if((r=ufs_pci_quiesce(pdev))!=0){
 		dev_error(q->dev,"UFS remove could not quiesce controller: %s",strerror(r));
 		return;
 	}
 	pci_set_drvdata(pdev,NULL);
-	pci_clear_master(pdev);
 	pci_disable_device(pdev);
 	free(q);
 }
