@@ -42,6 +42,7 @@ typedef struct esb_watchdog{
 	pci_dev*pci;
 	uint8_t*base;
 	char name[32];
+	bool watchdog_registered;
 	bool reboot_registered;
 	bool previous_timeout;
 	watchdog_device watchdog;
@@ -166,6 +167,7 @@ static int esb_probe(pci_dev*pdev,const struct pci_device_id*id){
 		esb->reboot_registered=false;
 		goto disable;
 	}
+	esb->watchdog_registered=true;
 	pci_set_drvdata(pdev,esb);
 	log_info(
 		"%s: Intel 6300ESB watchdog, heartbeat %u seconds%s%s",
@@ -181,16 +183,26 @@ fail:
 
 static int esb_quiesce(pci_dev*pdev){
 	esb_watchdog*esb=pci_get_drvdata(pdev);
-	if(!esb||!esb->watchdog.running)return 0;
+	if(!esb||!esb->watchdog_registered)return 0;
 	return watchdog_stop(&esb->watchdog);
 }
 
 static void esb_remove(pci_dev*pdev){
 	esb_watchdog*esb=pci_get_drvdata(pdev);
+	int r;
 	if(!esb)return;
-	if(esb->reboot_registered)
-		(void)kern_reboot_notify_unregister(REBOOT_PRIO_POST,esb_reboot,esb);
-	(void)watchdog_unregister(&esb->watchdog);
+	if(esb->watchdog_registered){
+		if((r=watchdog_unregister(&esb->watchdog))!=0){
+			log_warn("%s: watchdog removal blocked, retaining device: %s",pdev->name,strerror(r));
+			return;
+		}
+		esb->watchdog_registered=false;
+	}
+	if(esb->reboot_registered&&(r=kern_reboot_notify_unregister(REBOOT_PRIO_POST,esb_reboot,esb))!=0){
+		log_warn("%s: reboot notifier removal failed, retaining device: %s",pdev->name,strerror(r));
+		return;
+	}
+	esb->reboot_registered=false;
 	pci_set_drvdata(pdev,NULL);
 	pci_disable_device(pdev);
 	free(esb);
