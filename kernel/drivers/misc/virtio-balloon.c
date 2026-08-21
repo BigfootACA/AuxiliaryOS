@@ -395,6 +395,11 @@ static int vballoon_update(virtio_balloon*b){
 	return r;
 }
 
+static void vballoon_config_changed(virtio_device*vdev){
+	virtio_balloon*b=vdev?vdev->driver_data:NULL;
+	if(b)complete(&b->worker_event);
+}
+
 static int vballoon_worker(void*argument){
 	virtio_balloon*b=argument;
 	while(!__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE)){
@@ -405,8 +410,7 @@ static int vballoon_worker(void*argument){
 			if(r==EAGAIN)__atomic_store_n(&b->stats_pending,true,__ATOMIC_RELEASE);
 			else if(r)log_warn("VirtIO balloon statistics update failed: %s",strerror(r));
 		}
-		if(b->stats_queue)(void)wait_for_completion_timeout(&b->worker_event,VIRTIO_BALLOON_POLL_MS);
-		else task_msleep(VIRTIO_BALLOON_POLL_MS);
+		(void)wait_for_completion_timeout(&b->worker_event,VIRTIO_BALLOON_POLL_MS);
 	}
 	wait_queue_wake_all(&b->stop_wait);
 	return 0;
@@ -427,6 +431,7 @@ static int vballoon_probe(virtio_device*vdev){
 	completion_init(&b->reclaim_idle,"virtio-balloon-reclaim");
 	completion_init(&b->worker_event,"virtio-balloon-worker");
 	vdev->driver_data=b;
+	vdev->config_changed=vballoon_config_changed;
 	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
 	b->actual=0;
 	if((r=vballoon_write_actual(b))!=0)goto fail;
@@ -479,7 +484,12 @@ static int vballoon_probe(virtio_device*vdev){
 	log_info("VirtIO balloon: %"FMT_U32" pages currently assigned",b->actual);
 	return 0;
 fail:
+	__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);
+	vdev->config_changed=NULL;
+	virtio_reset_device(vdev);
+	virtio_synchronize_interrupts(vdev);
 	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
+	complete(&b->worker_event);
 	if(b->worker){
 		(void)task_join(b->worker,NULL);
 		b->worker=NULL;
@@ -493,8 +503,8 @@ fail:
 	if(b->stats_queue)virtio_queue_delete(b->stats_queue);
 	if(b->deflate)virtio_queue_delete(b->deflate);
 	if(b->inflate)virtio_queue_delete(b->inflate);
-	virtio_reset_device(vdev);
 	vdev->driver_data=NULL;
+	__atomic_store_n(&vdev->removing,false,__ATOMIC_RELEASE);
 	free(b);
 	return r;
 }
@@ -516,7 +526,9 @@ static void vballoon_cancel_remove(virtio_device*vdev){
 static void vballoon_remove(virtio_device*vdev){
 	virtio_balloon*b=vdev?vdev->driver_data:NULL;
 	if(!b)return;
+	vdev->config_changed=NULL;
 	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
+	complete(&b->worker_event);
 	if(b->worker){
 		(void)task_join(b->worker,NULL);
 		b->worker=NULL;
