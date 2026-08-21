@@ -24,6 +24,7 @@
 #define P9_GETATTR_MODE UINT64_C(0x0000000000000001)
 #define P9_GETATTR_RDEV UINT64_C(0x0000000000000010)
 #define P9_GETATTR_SIZE UINT64_C(0x0000000000000200)
+#define P9_SETATTR_SIZE 0x00000008U
 
 static uint32_t p9_min_msize(const p9_super*super){
 	return super&&super->msize>=1024?super->msize:P9_MAX_MSIZE;
@@ -304,6 +305,27 @@ static int p9_renameat_rpc(p9_file*old_parent,const char*old_name,p9_file*new_pa
 	if(r==0)r=p9_packet_u32(&packet,new_parent->fid);
 	if(r==0)r=p9_packet_string(&packet,new_name);
 	if(r==0)r=p9_finish_rpc(old_parent->super->transport,&packet,response,p9_min_msize(old_parent->super),&length);
+	free(response),free(request);
+	return r;
+}
+
+static int p9_truncate_rpc(p9_file*state,uint64_t size){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length;
+	int r;
+	if(unlikely(!state||!state->super))RET(EINVAL);
+	if((r=p9_alloc_packet(state->super,P9_TSETATTR,p9_next_tag(state->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(state->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,state->fid))==0)r=p9_packet_u32(&packet,P9_SETATTR_SIZE);
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_packet_u64(&packet,size);
+	for(unsigned i=0;r==0&&i<4;i++)r=p9_packet_u64(&packet,0);
+	if(r==0)r=p9_finish_rpc(state->super->transport,&packet,response,p9_min_msize(state->super),&length);
+	if(r==0)state->size=size;
 	free(response),free(request);
 	return r;
 }
@@ -717,6 +739,13 @@ static int p9_write_file(file*fo,const void*buffer,size_t count,size_t*done){
 	return r;
 }
 
+static int p9_truncate_file(file*fo,size_t size){
+	p9_file*state=fo?fo->userdata:NULL;
+	if(unlikely(!state))RET(EBADF);
+	if(unlikely(fo->type!=FILE_NORMAL))RET(EINVAL);
+	return p9_truncate_rpc(state,size);
+}
+
 static int p9_readdir(file*fo,size_t index,char*name,size_t length){
 	p9_file*state=fo?fo->userdata:NULL;
 	int r;
@@ -855,6 +884,7 @@ static fs_driver p9_driver={
 	.fs_rename=p9_rename_file,
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,
+	.fs_truncate=p9_truncate_file,
 	.fs_readdir=p9_readdir,
 	.fs_symlink=p9_symlink_file,
 	.fs_readlink=p9_readlink_file,
