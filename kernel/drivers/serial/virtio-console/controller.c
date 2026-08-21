@@ -209,7 +209,14 @@ static int virtio_console_handle_control(virtio_console_controller*controller,co
 }
 
 bool virtio_console_control_message_valid(const void*data,size_t length){
-	return data&&length==sizeof(virtio_console_control);
+	virtio_console_control control;
+	uint16_t event;
+	if(!data||length<sizeof(control)||length>VIRTIO_CONSOLE_CONTROL_SIZE)return false;
+	memcpy(&control,data,sizeof(control));
+	event=virtio_console_le16(control.event);
+	if(event==VIRTIO_CONSOLE_RESIZE)return length==sizeof(control)+2U*sizeof(uint16_t);
+	if(event==VIRTIO_CONSOLE_PORT_NAME)return true;
+	return length==sizeof(control);
 }
 
 static int virtio_console_drain_control(virtio_console_controller*controller){

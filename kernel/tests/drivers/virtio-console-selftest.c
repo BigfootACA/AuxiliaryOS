@@ -10,8 +10,17 @@
 #include<kernel/core/log.h>
 #include"../../drivers/serial/virtio-console/virtio-console.h"
 
+static uint16_t virtio_console_selftest_le16(uint16_t value){
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap16(value);
+#else
+	return value;
+#endif
+}
+
 static int virtio_console_selftest(void){
-	virtio_console_control control={0};
+	uint8_t message[sizeof(virtio_console_control)+8U]={0};
+	virtio_console_control*control=(virtio_console_control*)message;
 	int failed=0;
 #define check(_condition,_message) do{ \
 	if(!(_condition)){ \
@@ -37,9 +46,16 @@ static int virtio_console_selftest(void){
 		"control event identifiers"
 	);
 	check(!virtio_console_control_message_valid(NULL,0),"reject null control message");
-	check(!virtio_console_control_message_valid(&control,sizeof(control)-1),"reject short control message");
-	check(virtio_console_control_message_valid(&control,sizeof(control)),"accept control message");
-	check(!virtio_console_control_message_valid(&control,sizeof(control)+1),"reject long control message");
+	check(!virtio_console_control_message_valid(control,sizeof(*control)-1U),"reject short control message");
+	check(virtio_console_control_message_valid(control,sizeof(*control)),"accept control message");
+	check(!virtio_console_control_message_valid(control,sizeof(*control)+1U),"reject long control message");
+	control->event=virtio_console_selftest_le16(VIRTIO_CONSOLE_RESIZE);
+	check(!virtio_console_control_message_valid(control,sizeof(*control)),"reject resize without payload");
+	check(virtio_console_control_message_valid(control,sizeof(*control)+4U),"accept resize payload");
+	check(!virtio_console_control_message_valid(control,sizeof(*control)+5U),"reject oversized resize payload");
+	control->event=virtio_console_selftest_le16(VIRTIO_CONSOLE_PORT_NAME);
+	check(virtio_console_control_message_valid(control,sizeof(*control)),"accept empty port name");
+	check(virtio_console_control_message_valid(control,sizeof(message)),"accept port name payload");
 	check(virtio_console_queue_port(0)==0U,"queue zero port mapping");
 	check(virtio_console_queue_port(2)==0U,"control input port mapping");
 	check(virtio_console_queue_port(4)==1U,"port one input mapping");
