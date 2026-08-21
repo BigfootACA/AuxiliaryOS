@@ -342,7 +342,7 @@ static int pci_serial_backend_probe(device*dev){
 	port->rx_event=(wait_queue)wait_queue_initiator("pci-serial-rx");
 	lcr=pci_serial_read(port,UART_LCR);
 	if(lcr&UART_LCR_DLAB)pci_serial_write(port,UART_LCR,lcr&~UART_LCR_DLAB);
-	pci_serial_write(port,UART_IER,UART_IER_RDI|UART_IER_RLSI);
+	pci_serial_write(port,UART_IER,0);
 	pci_serial_write(port,UART_FCR,0xc7U);
 	pci_serial_write(port,UART_MCR,0x0bU);
 	port->ier=UART_IER_RDI|UART_IER_RLSI;
@@ -455,6 +455,8 @@ static int pci_serial_probe(
 	}
 	pci_set_drvdata(pdev,controller);
 	irq_enable(controller->irq);
+	for(unsigned index=0;index<count;index++)
+		pci_serial_ier_update(controller->ports[index],0,0);
 	__atomic_store_n(&controller->interrupts_enabled,true,__ATOMIC_RELEASE);
 	dev_info(pci_dma_device(pdev),"QEMU PCI 16550 serial controller with %u port%s, IRQ %u",
 		count,count==1?"":"s",controller->irq);
