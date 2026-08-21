@@ -38,13 +38,16 @@ static uint16_t tulip_read_eeprom(tulip_private*p,unsigned location,unsigned add
 }
 
 int tulip_read_mac(tulip_private*p,uint8_t*address){
-	uint16_t words[3];
+	uint8_t eeprom[26];
+	unsigned offset;
 	if(unlikely(!p||!address))RET(EINVAL);
-	for(unsigned i=0;i<3;i++)words[i]=tulip_read_eeprom(p,i,6);
-	for(unsigned i=0;i<3;i++){
-		address[i*2]=(uint8_t)words[i];
-		address[i*2+1]=(uint8_t)(words[i]>>8);
+	for(unsigned i=0;i<ARRAY_SIZE(eeprom)/2U;i++){
+		uint16_t word=tulip_read_eeprom(p,i,6);
+		eeprom[i*2U]=(uint8_t)word;
+		eeprom[i*2U+1U]=(uint8_t)(word>>8);
 	}
+	offset=memcmp(eeprom,eeprom+16,8)==0?0U:20U;
+	memcpy(address,eeprom+offset,6);
 	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
 }
 
