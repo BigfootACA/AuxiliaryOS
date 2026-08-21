@@ -68,6 +68,7 @@ static int vnet_control_command(
 		spinlock_unlock_irqrestore(&net->lock,flags);
 		r=ETIMEDOUT;
 	}else if(cookie!=&net->ctrl_header)r=EPROTO;
+	else if(used!=sizeof(net->ctrl_ack))r=EPROTO;
 	else if(net->ctrl_ack==VIRTIO_NET_OK)r=0;
 	else if(net->ctrl_ack==VIRTIO_NET_ERR)r=EIO;
 	else r=EPROTO;
