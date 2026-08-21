@@ -26,7 +26,6 @@ static const socket_operations can_raw_operations={
 
 static int can_family_create(socket*sock,int protocol){
 	int r;
-	if(!sock||sock->type!=SOCK_RAW)RET(ESOCKTNOSUPPORT);
 	r=can_raw_socket_create(sock,protocol);
 	if(!r)sock->ops=&can_raw_operations;
 	return r;

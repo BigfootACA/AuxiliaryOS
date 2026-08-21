@@ -236,8 +236,10 @@ int can_raw_release(socket*sock){
 
 int can_raw_socket_create(socket*sock,int protocol){
 	can_raw_endpoint*endpoint;
-	if(!sock||sock->type!=SOCK_RAW)RET(ESOCKTNOSUPPORT);
-	if(protocol&&protocol!=CAN_RAW)RET(EPROTONOSUPPORT);
+	if(!sock)RET(EINVAL);
+	if(protocol<0||protocol>=CAN_NPROTO)RET(EINVAL);
+	if(protocol!=CAN_RAW)RET(EPROTONOSUPPORT);
+	if(sock->type!=SOCK_RAW)RET(EPROTOTYPE);
 	if(!(endpoint=zalloc(sizeof(*endpoint))))RET(ENOMEM);
 	spinlock_init(&endpoint->lock);
 	mutex_init(&endpoint->receive_lock,"can-raw-receive");
