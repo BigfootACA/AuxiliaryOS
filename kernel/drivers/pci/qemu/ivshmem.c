@@ -21,6 +21,7 @@
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/pci/pci.h>
+#include<platform.h>
 
 #define IVSHMEM_VENDOR_ID              0x1af4U
 #define IVSHMEM_DEVICE_ID              0x1110U
@@ -136,7 +137,10 @@ static int ivshmem_write(file*fo,const void*buffer,size_t length,size_t*done){
 	fo->pos+=(off_t)copy,*done=copy;
 	spinlock_unlock_irqrestore(&device->lock,flags);
 	memcpy(device->shared+offset,buffer,copy);
-	if(device->mmio)mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,IVSHMEM_DOORBELL_VECTOR);
+	if(device->mmio){
+		mem_barrier();
+		mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,IVSHMEM_DOORBELL_VECTOR);
+	}
 	return 0;
 }
 
