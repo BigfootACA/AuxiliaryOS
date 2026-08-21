@@ -133,13 +133,13 @@ static int tpm_tis_request_locality(tpm_tis_device*tpm,unsigned locality){
 	uint8_t access;
 	if(unlikely(locality>=TPM_TIS_LOCALITY_COUNT))RET(EINVAL);
 	access=tpm_tis_read8(tpm,TPM_ACCESS(locality));
-	if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))==
+	if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY|TPM_ACCESS_REQUEST_USE))==
 		(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))return 0;
 	tpm_tis_write8(tpm,TPM_ACCESS(locality),TPM_ACCESS_REQUEST_USE);
 	deadline=timer_read_milliseconds()+TPM_TIS_TIMEOUT_MS;
 	while(timer_read_milliseconds()<=deadline){
 		access=tpm_tis_read8(tpm,TPM_ACCESS(locality));
-		if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))==
+		if((access&(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY|TPM_ACCESS_REQUEST_USE))==
 			(TPM_ACCESS_VALID|TPM_ACCESS_ACTIVE_LOCALITY))return 0;
 		task_msleep(1);
 	}
