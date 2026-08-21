@@ -285,6 +285,7 @@ static int pvs_queuecommand(scsi_command*command){
 		int recover=pvs_recover(p);
 		if(recover){
 			__atomic_store_n(&p->stopping,true,__ATOMIC_RELEASE);
+			pci_clear_master(p->pdev);
 			log_warn("%s recovery failed: %s",p->pdev->name,strerror(recover));
 		}
 	}
@@ -392,6 +393,7 @@ irq:
 	}
 rings:
 	pvs_adapter_reset(p);
+	pci_clear_master(pdev);
 	pvs_free_rings(p);
 disable:
 	pci_clear_master(pdev);
@@ -419,8 +421,8 @@ static int pvs_quiesce(pci_dev*pdev){
 
 static void pvs_release_hardware(pvscsi_host*p){
 	if(!p)return;
-	pvs_free_rings(p);
 	pci_clear_master(p->pdev);
+	pvs_free_rings(p);
 	pci_disable_device(p->pdev);
 	pci_set_drvdata(p->pdev,NULL);
 }
