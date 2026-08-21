@@ -401,17 +401,23 @@ bool rocker_port_tx_irq(unsigned irq,void*arg){
 	ring=&port->tx_ring;
 	spinlock_lock(&ring->lock);
 	while((desc=rocker_ring_complete(ring,&index))){
+		size_t metadata_length=MIN((size_t)desc->tlv_size,ring->data_size);
 		const rocker_tlv*frags=rocker_tlv_find(
-			ring->data+index*ring->data_size,desc->tlv_size,ROCKER_TLV_TX_FRAGS
+			ring->data+index*ring->data_size,metadata_length,ROCKER_TLV_TX_FRAGS
 		);
 		const rocker_tlv*frag=rocker_tlv_find_nested(frags,ROCKER_TLV_TX_FRAG);
 		const rocker_tlv*length_tlv=rocker_tlv_find_nested(
 			frag,ROCKER_TLV_TX_FRAG_ATTR_LEN
 		);
-		if(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)port->netdev->stats.tx_errors++;
+		uint16_t length=rocker_tlv_get_u16(length_tlv);
+		if(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN||
+			desc->tlv_size>ring->data_size||
+			rocker_tlv_payload_length(length_tlv)!=sizeof(length)||
+			!length||length>ring->packet_size
+		)port->netdev->stats.tx_errors++;
 		else{
 			port->netdev->stats.tx_packets++;
-			port->netdev->stats.tx_bytes+=rocker_tlv_get_u16(length_tlv);
+			port->netdev->stats.tx_bytes+=length;
 		}
 		desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 		credits++;
@@ -433,15 +439,20 @@ bool rocker_port_rx_irq(unsigned irq,void*arg){
 	ring=&port->rx_ring;
 	spinlock_lock(&ring->lock);
 	while((desc=rocker_ring_complete(ring,&index))){
+		size_t metadata_length=MIN((size_t)desc->tlv_size,ring->data_size);
 		const rocker_tlv*length_tlv=rocker_tlv_find(
-			ring->data+index*ring->data_size,desc->tlv_size,ROCKER_TLV_RX_FRAG_LEN
+			ring->data+index*ring->data_size,metadata_length,ROCKER_TLV_RX_FRAG_LEN
 		);
 		uint16_t length=rocker_tlv_get_u16(length_tlv);
-		if(length&&length<=ring->packet_size){
+		if(!(desc->comp_err&~ROCKER_DMA_DESC_COMP_ERR_GEN)&&
+			desc->tlv_size<=ring->data_size&&
+			rocker_tlv_payload_length(length_tlv)==sizeof(length)&&
+			length&&length<=ring->packet_size
+		){
 			(void)ethernet_receive(port->netdev,
 				ring->packets+index*ring->packet_size,length
 			);
-		}
+		}else port->netdev->stats.rx_errors++;
 		if(!rocker_prepare_rx_desc(port,index)&&!rocker_ring_recycle(ring,index))credits++;
 	}
 	spinlock_unlock(&ring->lock);
