@@ -72,23 +72,35 @@ struct tpm_tis_device{
 	unsigned open_count;
 	bool online;
 	bool published;
+	bool indexed;
 	char name[32];
 };
 
 static spinlock tpm_tis_index_lock=spinlock_initiator;
-static unsigned tpm_tis_next_index;
+static uint32_t tpm_tis_index_map;
 
 static int tpm_tis_alloc_index(unsigned*index){
 	uintn_t flags;
 	if(unlikely(!index))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&tpm_tis_index_lock);
-	if(tpm_tis_next_index>=32U){
+	for(unsigned candidate=0;candidate<32U;candidate++){
+		uint32_t mask=(uint32_t)BIT(candidate);
+		if(tpm_tis_index_map&mask)continue;
+		tpm_tis_index_map|=mask;
+		*index=candidate;
 		spinlock_unlock_irqrestore(&tpm_tis_index_lock,flags);
-		RET(ENOSPC);
+		return 0;
 	}
-	*index=tpm_tis_next_index++;
 	spinlock_unlock_irqrestore(&tpm_tis_index_lock,flags);
-	return 0;
+	return ENOSPC;
+}
+
+static void tpm_tis_free_index(unsigned index){
+	uintn_t flags;
+	if(unlikely(index>=32U))return;
+	flags=spinlock_lock_irqsave(&tpm_tis_index_lock);
+	tpm_tis_index_map&=~(uint32_t)BIT(index);
+	spinlock_unlock_irqrestore(&tpm_tis_index_lock,flags);
 }
 
 static uint8_t tpm_tis_read8(tpm_tis_device*tpm,unsigned offset){
@@ -417,15 +429,24 @@ static int tpm_tis_probe(device*dev){
 	if(did_vid==0U||did_vid==UINT32_MAX)RET(ENODEV);
 	mutex_init(&tpm->command_lock,"tpm-tis-command");
 	if((r=tpm_tis_alloc_index(&tpm->index))!=0)return r;
-	if(snprintf(tpm->name,sizeof(tpm->name),"tpm%u",tpm->index)<0)return EOVERFLOW;
+	tpm->indexed=true;
+	r=snprintf(tpm->name,sizeof(tpm->name),"tpm%u",tpm->index);
+	if(r<0||(size_t)r>=sizeof(tpm->name)){
+		r=EOVERFLOW;
+		goto fail_index;
+	}
 	if((r=devfs_register(
 		tpm->name,FILE_CHAR,makedev(TPM_TIS_CHAR_MAJOR,tpm->index),
 		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&tpm_tis_fops,tpm
-	))!=0)return r;
+	))!=0)goto fail_index;
 	tpm->online=true,tpm->published=true;
 	dev_info(dev,"TCG TIS TPM 0x%08x at 0x%"FMT_HN" as /dev/%s",did_vid,
 		(uintn_t)tpm->base,tpm->name);
 	return 0;
+fail_index:
+	tpm_tis_free_index(tpm->index);
+	tpm->indexed=false;
+	return r;
 }
 
 static int tpm_tis_remove(device*dev){
@@ -443,6 +464,10 @@ static int tpm_tis_remove(device*dev){
 		r=devfs_unregister(tpm->name,FILE_CHAR,makedev(TPM_TIS_CHAR_MAJOR,tpm->index));
 		if(r&&r!=ENODEV)return r;
 		tpm->published=false;
+	}
+	if(tpm->indexed){
+		tpm_tis_free_index(tpm->index);
+		tpm->indexed=false;
 	}
 	return 0;
 }
