@@ -24,6 +24,8 @@
 #include<platform.h>
 #include"virtio-console.h"
 
+#define VIRTIO_CONSOLE_WAIT_POLL_MS 1000U
+
 static spinlock virtio_console_instance_lock=spinlock_initiator;
 static unsigned virtio_console_next_instance;
 
@@ -66,9 +68,12 @@ int virtio_console_wait_used(
 			continue;
 		}
 		do{
+			r=wait_for_completion_timeout(event,VIRTIO_CONSOLE_WAIT_POLL_MS);
+		}while(r==EINTR);
+		if(r==ENOTSUP)do{
 			r=wait_for_completion(event);
 		}while(r==EINTR);
-		if(r)return r;
+		if(r&&r!=ETIMEDOUT)return r;
 	}
 }
 
