@@ -108,8 +108,13 @@ static int pvs_status_error(const pvscsi_completion*result){
 	uint16_t host_status=pvscsi_le16_to_cpu(result->host_status);
 	uint16_t scsi_status=pvscsi_le16_to_cpu(result->scsi_status);
 	if(host_status==PVSCSI_HOST_NO_TARGET)return ENODEV;
-	if(host_status!=PVSCSI_HOST_SUCCESS)return EIO;
+	if(
+		host_status!=PVSCSI_HOST_SUCCESS&&host_status!=PVSCSI_HOST_LINKED&&
+		host_status!=PVSCSI_HOST_LINKED_FLAG
+	)return EIO;
 	if(scsi_status==PVSCSI_SCSI_GOOD)return 0;
+	if(scsi_status==PVSCSI_SCSI_BUSY)return EBUSY;
+	if(scsi_status==PVSCSI_SCSI_RESERVATION)return EACCES;
 	if(scsi_status==PVSCSI_SCSI_CHECK)return EIO;
 	return EIO;
 }
