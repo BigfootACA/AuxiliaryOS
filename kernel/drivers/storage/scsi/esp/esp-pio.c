@@ -110,19 +110,23 @@ static int esp_transfer(
 }
 
 static int esp_finish_status(esp_pio_host*h,int*result){
-	uint8_t status,interrupt;
+	uint8_t status,interrupt,scsi_status;
 	size_t count=0;
+	int r;
 	esp_flush(h);
 	esp_command(h,ESP_CMD_ICCSEQ);
 	CHKRET(esp_wait_interrupt(h,&status,&interrupt));
 	if(interrupt&(ESP_INTR_SR|ESP_INTR_IC))RET(EIO);
 	count=esp_read(h,ESP_FFLAGS)&ESP_FF_FBYTES;
-	if(count)status=esp_read(h,ESP_FDATA);
+	scsi_status=count?esp_read(h,ESP_FDATA):0xffU;
 	if(count>1)(void)esp_read(h,ESP_FDATA);
-	if(result)*result=status?EIO:0;
 	esp_command(h,ESP_CMD_MOK);
+	r=esp_wait_interrupt(h,&status,&interrupt);
 	esp_command(h,ESP_CMD_ESEL);
-	return status?EIO:0;
+	if(r)return r;
+	if(interrupt&(ESP_INTR_SR|ESP_INTR_IC)||!(interrupt&ESP_INTR_DC))RET(EIO);
+	if(result)*result=scsi_status?EIO:0;
+	return scsi_status?EIO:0;
 }
 
 int esp_pio_queuecommand(scsi_command*command){
