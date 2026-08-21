@@ -481,13 +481,12 @@ static int megaraid_probe(pci_dev*pdev,const struct pci_device_id*id){
 	return 0;
 disable_master:
 	megaraid_set_online(h,false);
-	pci_clear_master(pdev);
 free_host:
+	pci_clear_master(pdev);
 	if(host){
 		megaraid_free_dma(h);
 		scsi_host_free(host);
 	}
-	pci_clear_master(pdev);
 disable:
 	pci_disable_device(pdev);
 	return r;
@@ -510,6 +509,7 @@ static int megaraid_quiesce(pci_dev*pdev){
 static void megaraid_release_hardware(megaraid_host*h){
 	if(!h)return;
 	pci_clear_master(h->pdev);
+	megaraid_free_dma(h);
 	pci_disable_device(h->pdev);
 	pci_set_drvdata(h->pdev,NULL);
 }
@@ -524,7 +524,6 @@ static int megaraid_deferred_release(void*argument){
 		log_warn("%s deferred MegaRAID host removal failed: %s",h->pdev->name,strerror(r));
 		return r;
 	}
-	megaraid_free_dma(h);
 	megaraid_release_hardware(h);
 	scsi_host_free(host);
 	return 0;
@@ -545,7 +544,6 @@ static void megaraid_remove(pci_dev*pdev){
 		log_warn("%s MegaRAID host removal deferred but no worker is available: %s",pdev->name,strerror(r));
 		return;
 	}
-	megaraid_free_dma(h);
 	megaraid_release_hardware(h);
 	scsi_host_free(host);
 }
