@@ -244,7 +244,6 @@ static bool ctu_receive_frame(ctucan_priv*priv){
 		for(unsigned byte=0;byte<4;byte++)if(i*4U+byte<fd.len)
 			fd.data[i*4U+byte]=(uint8_t)(data>>(byte*8U));
 	}
-	ctu_write(priv,CTU_COMMAND,CTU_COMMAND_RRB);
 	(void)can_receive(priv->netdev,&fd,isfd?CANFD_MTU:CAN_MTU);
 	return true;
 }
