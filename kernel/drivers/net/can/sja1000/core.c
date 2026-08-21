@@ -20,6 +20,9 @@
 #include<kernel/task/sync.h>
 #include "core.h"
 
+#define SJA1000_CMD_CDO 0x08
+#define SJA1000_IRQ_DOI 0x08
+
 static sja1000_priv*sja_from_dev(net_device*dev){
 	return dev?netdev_priv(dev):NULL;
 }
@@ -193,6 +196,7 @@ static bool sja_receive_frame(sja1000_priv*priv){
 bool sja1000_interrupt(unsigned irq,void*arg){
 	sja1000_priv*priv=arg;
 	uint8_t status;
+	uintn_t flags;
 	bool handled=false;
 	(void)irq;
 	if(!priv)return false;
@@ -208,6 +212,14 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 	}
 	if(status&SJA1000_IRQ_TI){
 		(void)netdev_tx_wake(priv->netdev);
+		handled=true;
+	}
+	if(status&SJA1000_IRQ_DOI){
+		sja_write(priv,SJA1000_CMR,SJA1000_CMD_CDO);
+		flags=spinlock_lock_irqsave(&priv->netdev->lock);
+		priv->netdev->stats.rx_errors++;
+		priv->netdev->stats.rx_dropped++;
+		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
 		handled=true;
 	}
 	spinlock_unlock(&priv->lock);
