@@ -116,8 +116,12 @@ static int ctu_quiesce(pci_dev*pdev){
 	ctu_card*card=pci_get_drvdata(pdev);
 	if(!card)return 0;
 	for(unsigned i=0;i<card->cores;i++)if(card->netdev[i]&&card->netdev[i]->registered){
-		int r=netdev_set_up(card->netdev[i],false);
+		int r=netdev_unregister(card->netdev[i]);
 		if(r)return r;
+	}
+	if(card->irq_gate_enabled){
+		mmio_write32(card->cra+CTU_CRA_A2P_IE,0);
+		card->irq_gate_enabled=false;
 	}
 	return 0;
 }
@@ -125,13 +129,8 @@ static int ctu_quiesce(pci_dev*pdev){
 static void ctu_remove(pci_dev*pdev){
 	ctu_card*card=pci_get_drvdata(pdev);
 	if(!card)return;
-	if(card->irq_gate_enabled){
-		mmio_write32(card->cra+CTU_CRA_A2P_IE,0);
-		card->irq_gate_enabled=false;
-	}
 	(void)ctu_quiesce(pdev);
 	for(unsigned i=0;i<card->cores;i++)if(card->netdev[i]){
-		(void)netdev_unregister(card->netdev[i]);
 		netdev_put(card->netdev[i]);
 	}
 	if(card->vectors_allocated)pci_free_irq_vectors(pdev);
