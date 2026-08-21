@@ -280,6 +280,48 @@ static int p9_write(p9_file*file,off_t position,const void*buffer,size_t count,s
 	return r;
 }
 
+static int p9_symlink_rpc(p9_file*parent,const char*name,const char*target){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	size_t length,offset=7;
+	p9_qid qid;
+	int r;
+	if(unlikely(!parent||!parent->super||!name||!target))RET(EINVAL);
+	if((r=p9_alloc_packet(parent->super,P9_TSYMLINK,p9_next_tag(parent->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(parent->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,parent->fid))==0)r=p9_packet_string(&packet,name);
+	if(r==0)r=p9_packet_string(&packet,target);
+	if(r==0)r=p9_packet_u32(&packet,0);
+	if(r==0)r=p9_finish_rpc(parent->super->transport,&packet,response,p9_min_msize(parent->super),&length);
+	if(r==0)r=p9_packet_get_qid(response,length,&offset,&qid);
+	free(response),free(request);
+	return r;
+}
+
+static int p9_readlink_rpc(p9_file*state,char*target,size_t capacity,size_t*used){
+	uint8_t*request=NULL,*response=NULL;
+	p9_packet packet;
+	const uint8_t*value;
+	size_t length,offset=7,value_length,copy;
+	int r;
+	if(used)*used=0;
+	if(unlikely(!state||!state->super||!target||!capacity))RET(EINVAL);
+	if((r=p9_alloc_packet(state->super,P9_TREADLINK,p9_next_tag(state->super->transport),&request,&packet))!=0)return r;
+	response=malloc(p9_min_msize(state->super));
+	if(unlikely(!response)){free(request);RET(ENOMEM);}
+	if((r=p9_packet_u32(&packet,state->fid))==0)
+		r=p9_finish_rpc(state->super->transport,&packet,response,p9_min_msize(state->super),&length);
+	if(r==0)r=p9_packet_get_string(response,length,&offset,&value,&value_length);
+	if(r==0){
+		copy=MIN(capacity,value_length);
+		memcpy(target,value,copy);
+		if(used)*used=copy;
+	}
+	free(response),free(request);
+	return r;
+}
+
 static int p9_readdir_one(p9_file*file,char*name,size_t length){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
@@ -369,6 +411,7 @@ static int p9_umount(filesystem*fs){
 static int p9_open_file(file*parent,file**out,const char*name,file_flag flags){
 	p9_file*source=parent?parent->userdata:NULL,*state;
 	file*child;
+	file_type type;
 	p9_qid qid={0};
 	uint32_t fid=P9_NOFID;
 	int r;
@@ -378,13 +421,14 @@ static int p9_open_file(file*parent,file**out,const char*name,file_flag flags){
 	state=zalloc(sizeof(*state));
 	if(unlikely(!state)){(void)p9_clunk(source->super,fid);RET(ENOMEM);}
 	state->super=source->super,state->fid=fid,state->qid=qid;
-	if((r=p9_open(state,flags))!=0)goto fail;
+	if(!(qid.type&P9_QTSYMLINK)&&(r=p9_open(state,flags))!=0)goto fail;
 	(void)p9_getattr(state);
-	if(unlikely(!(child=file_new_child(parent,name,qid.type&P9_QTDIR?FILE_FOLDER:FILE_NORMAL)))){
+	type=qid.type&P9_QTDIR?FILE_FOLDER:qid.type&P9_QTSYMLINK?FILE_SYMLINK:FILE_NORMAL;
+	if(unlikely(!(child=file_new_child(parent,name,type)))){
 		r=ENOMEM;
 		goto fail;
 	}
-	child->userdata=state,child->mode=qid.type&P9_QTDIR?0555:0666,child->ino=qid.path;
+	child->userdata=state,child->mode=type==FILE_FOLDER?0555:type==FILE_SYMLINK?0777:0666,child->ino=qid.path;
 	*out=child;
 	return 0;
 fail:
@@ -433,6 +477,42 @@ static int p9_readdir(file*fo,size_t index,char*name,size_t length){
 		state->dir_index++;
 	}
 	return 0;
+}
+
+static int p9_symlink_file(file*parent,file**out,const char*name,const char*target){
+	p9_file*source=parent?parent->userdata:NULL,*state=NULL;
+	uint32_t fid=P9_NOFID;
+	p9_qid qid={0};
+	file*child=NULL;
+	int r;
+	if(unlikely(!source||!out||!name||!target))RET(EINVAL);
+	if(!(source->qid.type&P9_QTDIR))RET(ENOTDIR);
+	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
+	if(unlikely(!(child=file_new_child(parent,name,FILE_SYMLINK)))){
+		free(state);
+		RET(ENOMEM);
+	}
+	if((r=p9_symlink_rpc(source,name,target))!=0)goto fail;
+	if((r=p9_walk(source->super,source->fid,name,&fid,&qid))!=0)goto fail;
+	if(unlikely(!(qid.type&P9_QTSYMLINK))){
+		r=EPROTO;
+		goto fail;
+	}
+	state->super=source->super,state->fid=fid,state->qid=qid;
+	child->userdata=state,child->mode=0777,child->ino=qid.path;
+	*out=child;
+	return 0;
+fail:
+	if(fid!=P9_NOFID)(void)p9_clunk(source->super,fid);
+	file_unref(child);
+	free(state);
+	return r;
+}
+
+static int p9_readlink_file(file*fo,char*target,size_t length,size_t*used){
+	p9_file*state=fo?fo->userdata:NULL;
+	if(unlikely(!state||fo->type!=FILE_SYMLINK))RET(EINVAL);
+	return p9_readlink_rpc(state,target,length,used);
 }
 
 static int p9_size(file*fo,size_t*out){
@@ -518,6 +598,8 @@ static fs_driver p9_driver={
 	.fs_read=p9_read_file,
 	.fs_write=p9_write_file,
 	.fs_readdir=p9_readdir,
+	.fs_symlink=p9_symlink_file,
+	.fs_readlink=p9_readlink_file,
 	.fs_check_pos=p9_check_pos,
 	.fs_get_size=p9_size,
 };
