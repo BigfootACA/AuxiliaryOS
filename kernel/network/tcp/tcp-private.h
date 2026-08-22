@@ -183,6 +183,7 @@ struct tcp_endpoint{
 	uint32_t snd_una;
 	uint32_t snd_nxt;
 	uint32_t rcv_nxt;
+	uint32_t receive_rtt_sequence;
 	uint32_t snd_wnd;
 	uint32_t snd_wl1;
 	uint32_t snd_wl2;
@@ -228,6 +229,7 @@ struct tcp_endpoint{
 	uint64_t last_data_sent_ms;
 	uint64_t last_data_received_ms;
 	uint64_t last_ack_received_ms;
+	uint64_t receive_rtt_started_ms;
 	uint64_t rto_recovery_started_ms;
 	uint64_t chrono_started_ms;
 	uint64_t chrono_time_ms[TCP_CHRONO_MAX-1];
@@ -263,6 +265,7 @@ struct tcp_endpoint{
 	uint32_t srtt_us;
 	uint32_t rttvar_us;
 	uint32_t min_rtt_us;
+	uint32_t receive_rtt_us;
 	int linger2;
 	unsigned total_retransmits;
 	uint16_t total_rto;
@@ -300,6 +303,7 @@ struct tcp_endpoint{
 	bool persist_active;
 	bool defer_accept_pending;
 	bool ack_pending;
+	bool receive_rtt_measure_active;
 	bool fast_recovery;
 	bool rto_recovery_active;
 	bool on_syn_queue;
@@ -449,6 +453,8 @@ extern void tcp_receive_mss_reset_locked(tcp_endpoint*endpoint);
 extern void tcp_receive_mss_update_locked(
 	tcp_endpoint*endpoint,size_t payload,uint8_t flags
 );
+extern void tcp_receive_rtt_reset_locked(tcp_endpoint*endpoint);
+extern void tcp_receive_rtt_measure_locked(tcp_endpoint*endpoint,uint64_t now);
 extern size_t tcp_rx_promote_locked(tcp_endpoint*endpoint);
 extern void tcp_dsack_record_locked(
 	tcp_endpoint*endpoint,uint32_t left,uint32_t right

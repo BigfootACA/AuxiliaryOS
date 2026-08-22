@@ -62,6 +62,37 @@ void tcp_receive_mss_update_locked(
 	}
 }
 
+void tcp_receive_rtt_reset_locked(tcp_endpoint*endpoint){
+	if(!endpoint)return;
+	endpoint->receive_rtt_sequence=0;
+	endpoint->receive_rtt_started_ms=0;
+	endpoint->receive_rtt_us=0;
+	endpoint->receive_rtt_measure_active=false;
+}
+
+void tcp_receive_rtt_measure_locked(tcp_endpoint*endpoint,uint64_t now){
+	uint64_t elapsed,sample;
+	size_t window;
+	if(!endpoint)return;
+	if(
+		endpoint->receive_rtt_measure_active&&
+		tcp_seq_before(endpoint->rcv_nxt,endpoint->receive_rtt_sequence)
+	)return;
+	if(endpoint->receive_rtt_measure_active){
+		elapsed=now>=endpoint->receive_rtt_started_ms?
+			now-endpoint->receive_rtt_started_ms:0;
+		sample=elapsed>UINT32_MAX/1000U?
+			UINT32_MAX:MAX(elapsed,UINT64_C(1))*1000U;
+		if(!endpoint->receive_rtt_us||sample<endpoint->receive_rtt_us)
+			endpoint->receive_rtt_us=(uint32_t)sample;
+	}
+	window=tcp_receive_window_bytes_locked(endpoint);
+	endpoint->receive_rtt_sequence=endpoint->rcv_nxt+
+		(uint32_t)MIN(window,(size_t)UINT32_MAX);
+	endpoint->receive_rtt_started_ms=now;
+	endpoint->receive_rtt_measure_active=true;
+}
+
 static void tcp_rx_advance_account_locked(tcp_endpoint*endpoint,size_t length){
 	endpoint->bytes_received_total=UINT64_MAX-length<endpoint->bytes_received_total?
 		UINT64_MAX:endpoint->bytes_received_total+length;
@@ -588,6 +619,7 @@ int tcp_input_endpoint(
 		endpoint->sack_enabled=peer_sack_permitted;
 		endpoint->state=TCP_ESTABLISHED;
 		tcp_receive_mss_reset_locked(endpoint);
+		tcp_receive_rtt_reset_locked(endpoint);
 		tcp_congestion_reset_locked(endpoint);
 		endpoint->last_data_sent_ms=now;
 		endpoint->last_data_received_ms=now;
@@ -629,6 +661,7 @@ int tcp_input_endpoint(
 		);
 		endpoint->state=TCP_ESTABLISHED;
 		tcp_receive_mss_reset_locked(endpoint);
+		tcp_receive_rtt_reset_locked(endpoint);
 		tcp_congestion_reset_locked(endpoint);
 		endpoint->last_data_sent_ms=now;
 		endpoint->last_ack_received_ms=now;
@@ -790,7 +823,10 @@ int tcp_input_endpoint(
 			endpoint->defer_deadline=0;
 			accept_child=true;
 		}
-		if(accepted_data&&!out_of_order)endpoint->last_data_received_ms=now;
+		if(accepted_data&&!out_of_order){
+			endpoint->last_data_received_ms=now;
+			tcp_receive_rtt_measure_locked(endpoint,now);
+		}
 		if(tcp_ack_schedule_locked(
 			endpoint,flags,accepted_data,out_of_order,promoted_data
 		))send_ack=true;

@@ -152,6 +152,30 @@ int network_selftest_tcp(void){
 		endpoint->receive_mss==1200&&info.tcpi_rcv_mss==1200,
 		"report the measured peer data-segment MSS through TCP_INFO"
 	);
+	endpoint->rcv_nxt=1000;
+	endpoint->receive_limit=100;
+	tcp_receive_rtt_reset_locked(endpoint);
+	tcp_receive_rtt_measure_locked(endpoint,100);
+	endpoint->rcv_nxt=1099;
+	tcp_receive_rtt_measure_locked(endpoint,105);
+	check(
+		!endpoint->receive_rtt_us&&endpoint->receive_rtt_sequence==1100,
+		"wait for a receive-window advance before sampling TCP receive RTT"
+	);
+	endpoint->rcv_nxt=1100;
+	tcp_receive_rtt_measure_locked(endpoint,110);
+	endpoint->rcv_nxt=1200;
+	tcp_receive_rtt_measure_locked(endpoint,130);
+	endpoint->rcv_nxt=1300;
+	tcp_receive_rtt_measure_locked(endpoint,135);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->receive_rtt_us==5000&&info.tcpi_rcv_rtt==5000,
+		"report the minimum window-derived receive RTT through TCP_INFO"
+	);
+	endpoint->rcv_nxt=0;
+	endpoint->receive_limit=TCP_RECEIVE_BUFFER;
+	tcp_receive_rtt_reset_locked(endpoint);
 	endpoint->local_mss=100;
 	tcp_receive_mss_reset_locked(endpoint);
 	endpoint->peer_mss=100;

@@ -199,6 +199,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_snd_ssthresh=endpoint->slow_start_threshold==SIZE_MAX?
 		UINT32_MAX:(uint32_t)MIN(endpoint->slow_start_threshold/mss,(size_t)UINT32_MAX);
 	info->tcpi_advmss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
+	info->tcpi_rcv_rtt=endpoint->receive_rtt_us;
 	info->tcpi_rcv_space=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
 	info->tcpi_total_retrans=endpoint->total_retransmits;
 	info->tcpi_bytes_acked=endpoint->bytes_acked_total;
