@@ -63,6 +63,7 @@ int network_selftest_tcp(void){
 	const uint32_t acknowledgement=UINT32_C(0x50607080);
 	tcp_endpoint*endpoint=NULL;
 	tcp_endpoint*reassembly=NULL;
+	tcp_endpoint*scoreboard=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
 	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL,*sack_segment=NULL;
@@ -812,8 +813,13 @@ int network_selftest_tcp(void){
 		if(sack_segment){
 			const struct tcphdr*header=(const struct tcphdr*)sack_segment->packet;
 			const uint8_t*options=sack_segment->packet+sizeof(*header);
+			tcp_sack_block parsed[TCP_SACK_BLOCK_MAX];
 			uint32_t left[2],right[2];
 			uint16_t checksum=UINT16_MAX;
+			size_t parsed_count=tcp_parse_sack_blocks(
+				options,(size_t)header->doff*4U-sizeof(*header),
+				parsed,ARRAY_SIZE(parsed)
+			);
 			for(size_t i=0;i<ARRAY_SIZE(blocks);i++){
 				memcpy(&left[i],options+4U+i*TCP_SACK_BLOCK_LENGTH,sizeof(left[i]));
 				memcpy(&right[i],options+8U+i*TCP_SACK_BLOCK_LENGTH,sizeof(right[i]));
@@ -824,6 +830,9 @@ int network_selftest_tcp(void){
 				options[3]==TCP_SACK_OPTION_BASE+2U*TCP_SACK_BLOCK_LENGTH&&
 				ntohl(left[0])==blocks[0].left&&ntohl(right[0])==blocks[0].right&&
 				ntohl(left[1])==blocks[1].left&&ntohl(right[1])==blocks[1].right&&
+				parsed_count==ARRAY_SIZE(blocks)&&
+				parsed[0].left==blocks[0].left&&parsed[0].right==blocks[0].right&&
+				parsed[1].left==blocks[1].left&&parsed[1].right==blocks[1].right&&
 				inet_flow_checksum(
 					&flow,IPPROTO_TCP,sack_segment->packet,
 					sack_segment->length,&checksum
@@ -833,6 +842,51 @@ int network_selftest_tcp(void){
 			tcp_tx_put(sack_segment);
 			sack_segment=NULL;
 		}
+	}
+	scoreboard=tcp_endpoint_new(NULL,AF_INET);
+	check(scoreboard!=NULL,"allocate a TCP SACK sender scoreboard endpoint");
+	if(scoreboard){
+		tcp_tx_segment*first=tcp_segment_new(
+			&flow,1000,acknowledgement,TH_ACK,4096,0,payload,8
+		);
+		tcp_tx_segment*second=tcp_segment_new(
+			&flow,1008,acknowledgement,TH_ACK,4096,0,payload+8,8
+		);
+		tcp_sack_block duplicate={.left=1000,.right=1008};
+		tcp_sack_block partial={.left=1010,.right=1016};
+		tcp_sack_block complete={.left=1008,.right=1016};
+		check(first&&second,"allocate TCP segments for SACK sender accounting");
+		if(first&&second){
+			spinlock_lock(&scoreboard->lock);
+			scoreboard->state=TCP_ESTABLISHED;
+			scoreboard->sack_enabled=true;
+			scoreboard->snd_una=1000;
+			tcp_tx_queue_locked(scoreboard,first);
+			tcp_tx_queue_locked(scoreboard,second);
+			check(
+				tcp_sack_update_locked(scoreboard,1000,&duplicate,1)==0&&
+				!first->sacked&&!second->sacked,
+				"ignore a duplicate SACK block at the cumulative acknowledgement"
+			);
+			check(
+				tcp_sack_update_locked(scoreboard,1000,&partial,1)==0&&
+				!first->sacked&&!second->sacked,
+				"ignore a SACK block that only partially covers a queued segment"
+			);
+			check(
+				tcp_sack_update_locked(scoreboard,1000,&complete,1)==1&&
+				!first->sacked&&second->sacked,
+				"mark only the fully selectively acknowledged TCP segment"
+			);
+			tcp_info_snapshot_locked(scoreboard,&info);
+			check(
+				info.tcpi_unacked==2&&info.tcpi_sacked==1,
+				"report the TCP sender SACK scoreboard through TCP_INFO"
+			);
+			spinlock_unlock(&scoreboard->lock);
+		}
+		if(first)tcp_tx_put(first);
+		if(second)tcp_tx_put(second);
 	}
 	message_segment=tcp_segment_new_message(
 		&flow,sequence,acknowledgement,TH_ACK,4096,0,
@@ -1218,6 +1272,7 @@ int network_selftest_tcp(void){
 	if(message_segment)tcp_tx_put(message_segment);
 	if(sack_segment)tcp_tx_put(sack_segment);
 	if(reassembly)tcp_endpoint_put(reassembly);
+	if(scoreboard)tcp_endpoint_put(scoreboard);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check
 	return failed?EIO:0;

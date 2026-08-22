@@ -134,6 +134,49 @@ bool tcp_parse_sack_permitted(const uint8_t*options,size_t length){
 	return false;
 }
 
+size_t tcp_parse_sack_blocks(
+	const uint8_t*options,size_t length,tcp_sack_block*blocks,size_t capacity
+){
+	size_t offset=0;
+	if(!options||!blocks||!capacity)return 0;
+	while(offset<length){
+		uint8_t kind=options[offset],option_length;
+		if(kind==TCPOPT_EOL)break;
+		if(kind==TCPOPT_NOP){
+			offset++;
+			continue;
+		}
+		if(length-offset<2||(option_length=options[offset+1])<2||option_length>length-offset)break;
+		if(
+			kind==TCPOPT_SACK&&option_length>=TCP_SACK_OPTION_BASE+TCP_SACK_BLOCK_LENGTH&&
+			!((option_length-TCP_SACK_OPTION_BASE)%TCP_SACK_BLOCK_LENGTH)
+		){
+			size_t count=MIN(
+				(size_t)(option_length-TCP_SACK_OPTION_BASE)/TCP_SACK_BLOCK_LENGTH,
+				capacity
+			);
+			for(size_t i=0;i<count;i++){
+				uint32_t left,right;
+				memcpy(
+					&left,options+offset+TCP_SACK_OPTION_BASE+
+						i*TCP_SACK_BLOCK_LENGTH,sizeof(left)
+				);
+				memcpy(
+					&right,options+offset+TCP_SACK_OPTION_BASE+
+						i*TCP_SACK_BLOCK_LENGTH+sizeof(left),sizeof(right)
+				);
+				blocks[i]=(tcp_sack_block){
+					.left=ntohl(left),
+					.right=ntohl(right),
+				};
+			}
+			return count;
+		}
+		offset+=option_length;
+	}
+	return 0;
+}
+
 size_t tcp_sack_blocks_locked(
 	const tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
 ){
@@ -159,6 +202,46 @@ size_t tcp_sack_blocks_locked(
 	return count;
 }
 
+size_t tcp_sack_update_locked(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,
+	const tcp_sack_block*blocks,size_t count
+){
+	size_t marked=0;
+	if(!endpoint||!blocks||!count||!endpoint->sack_enabled)return 0;
+	count=MIN(count,(size_t)TCP_SACK_BLOCK_MAX);
+	for(size_t i=0;i<count;i++){
+		const tcp_sack_block*block=&blocks[i];
+		list*node;
+		if(
+			!tcp_seq_after(block->left,acknowledgement)||
+			!tcp_seq_after(block->right,block->left)||
+			tcp_seq_after(block->right,endpoint->snd_nxt)
+		)continue;
+		for(node=endpoint->retransmit.head;node;node=node->next){
+			container_val(segment,node,tcp_tx_segment,node);
+			if(
+				!segment->payload_length||
+				segment->acknowledged_payload>=segment->payload_length||
+				segment->sacked
+			)continue;
+			size_t remaining=segment->payload_length-
+				segment->acknowledged_payload;
+			uint32_t left=segment->sequence+
+				(has_bit(segment->flags,TH_SYN)?1U:0U)+
+				(uint32_t)segment->acknowledged_payload;
+			uint32_t right=left+(uint32_t)remaining;
+			if(
+				!tcp_seq_after(block->left,left)&&
+				!tcp_seq_before(block->right,right)
+			){
+				segment->sacked=true;
+				marked++;
+			}
+		}
+	}
+	return marked;
+}
+
 int tcp_send_reset(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,size_t sequence_length
@@ -178,6 +261,7 @@ int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
+	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
 	const uint8_t*data,size_t data_length
 ){
 	tcp_rx_chunk*chunk=NULL;
@@ -320,6 +404,9 @@ int tcp_input_endpoint(
 	}
 	duplicate_ack=tcp_duplicate_ack_locked(
 		endpoint,sequence,acknowledgement,flags,window,data_length
+	);
+	(void)tcp_sack_update_locked(
+		endpoint,acknowledgement,peer_sack_blocks,peer_sack_count
 	);
 	tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
 	tcp_ack_update_locked(

@@ -121,6 +121,7 @@ struct tcp_tx_segment{
 	bool transmitted;
 	bool retransmitted;
 	bool rtt_sampled;
+	bool sacked;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
 
@@ -403,6 +404,13 @@ extern tcp_endpoint*tcp_lookup_listener(const inet_flow*flow,uint32_t ifindex);
 extern size_t tcp_parse_mss(const uint8_t*options,size_t length,size_t fallback);
 extern uint8_t tcp_parse_window_scale(const uint8_t*options,size_t length);
 extern bool tcp_parse_sack_permitted(const uint8_t*options,size_t length);
+extern size_t tcp_parse_sack_blocks(
+	const uint8_t*options,size_t length,tcp_sack_block*blocks,size_t capacity
+);
+extern size_t tcp_sack_update_locked(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,
+	const tcp_sack_block*blocks,size_t count
+);
 extern void tcp_tx_detach_all_locked(tcp_endpoint*endpoint,list_queue*detached);
 extern bool tcp_child_unlink(tcp_endpoint*child);
 extern bool tcp_child_accept_ready(tcp_endpoint*child);
@@ -426,6 +434,7 @@ extern int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
+	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
 	const uint8_t*data,size_t data_length
 );
 extern int tcp_segment_output(

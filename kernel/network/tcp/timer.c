@@ -481,6 +481,8 @@ int tcp_receive(
 	size_t header_length,data_length,sequence_length,peer_mss;
 	uint8_t peer_wscale;
 	bool peer_sack_permitted;
+	tcp_sack_block peer_sack_blocks[TCP_SACK_BLOCK_MAX];
+	size_t peer_sack_count;
 	uint32_t sequence,acknowledgement;
 	uint16_t checksum,window;
 	uint8_t flags;
@@ -521,10 +523,15 @@ int tcp_receive(
 	peer_sack_permitted=tcp_parse_sack_permitted(
 		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN
 	);
+	peer_sack_count=tcp_parse_sack_blocks(
+		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN,
+		peer_sack_blocks,ARRAY_SIZE(peer_sack_blocks)
+	);
 	if((endpoint=tcp_lookup_exact(&flow,info->ifindex))){
 		r=tcp_input_endpoint(
 			endpoint,sequence,acknowledgement,flags,window,peer_mss,peer_wscale,
 			peer_sack_permitted,
+			peer_sack_blocks,peer_sack_count,
 			data,data_length
 		);
 		tcp_endpoint_put(endpoint);
