@@ -92,6 +92,7 @@ typedef struct vnet_test_transport{
 	uint8_t last_ctrl_payload[TEST_CTRL_PAYLOAD_MAX];
 	size_t last_ctrl_payload_length;
 	unsigned ctrl_commands;
+	unsigned ctrl_interrupts;
 	uint8_t reject_class;
 	uint8_t reject_command;
 	bool reject_once;
@@ -299,7 +300,10 @@ static void vnet_test_notify_queue(virtio_device*vdev,uint16_t index){
 	vnet_test_transport*test=(vnet_test_transport*)vdev;
 	if(index<TEST_VNET_QUEUE_COUNT){
 		test->queue[index].notifications++;
-		if(index==TEST_VNET_CTRL_QUEUE)vnet_test_control(test);
+		if(index==TEST_VNET_CTRL_QUEUE){
+			vnet_test_control(test);
+			if(virtio_interrupt_queues(&test->vdev))test->ctrl_interrupts++;
+		}
 	}
 }
 
@@ -645,7 +649,7 @@ int virtio_net_selftest(void){
 		!memcmp(info.dev_addr,mac,ETH_ALEN)
 	);
 	ctrlq=vnet_test_find_queue(&test.vdev,TEST_VNET_CTRL_QUEUE);
-	check(ctrlq!=NULL);
+	check(ctrlq!=NULL&&ctrlq->callback!=NULL&&test.ctrl_interrupts!=0);
 	check(netdev_set_address(dev,changed_mac,ETH_ALEN)==0);
 	check(!memcmp(test.device_mac,changed_mac,ETH_ALEN));
 	check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));

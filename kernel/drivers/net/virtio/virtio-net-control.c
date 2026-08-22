@@ -31,6 +31,7 @@ static int vnet_control_command(
 	uint32_t used;
 	uintn_t flags;
 	unsigned sg_count;
+	bool queued=false;
 	int r=0;
 	if(
 		unlikely(
@@ -65,25 +66,54 @@ static int vnet_control_command(
 		.device_writes=true,
 	};
 	if((r=virtio_queue_add(net->ctrlq,sg,sg_count,&net->ctrl_header))!=0)goto done;
+	queued=true;
 	(void)virtio_queue_kick(net->ctrlq);
 	for(unsigned elapsed=0;elapsed<VNET_CTRL_TIMEOUT_MS;elapsed++){
-		if((cookie=virtio_queue_get_buf(net->ctrlq,&used))!=NULL)break;
-		task_msleep(1);
+		flags=spinlock_lock_irqsave(&net->lock);
+		cookie=virtio_queue_get_buf(net->ctrlq,&used);
+		if(cookie||net->stopping){
+			spinlock_unlock_irqrestore(&net->lock,flags);
+			if(!cookie)r=ENODEV;
+			break;
+		}
+		r=wait_queue_wait_guarded_irqsave_timeout(
+			&net->ctrl_wait,&net->lock,&flags,1
+		);
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		if(r==EINTR||r==ENOTSUP){
+			task_msleep(1);
+			r=0;
+		}else if(r==ETIMEDOUT)r=0;
+		else if(r)break;
 	}
 	if(!cookie){
-		flags=spinlock_lock_irqsave(&net->lock);
-		net->ctrl_broken=true;
-		spinlock_unlock_irqrestore(&net->lock,flags);
-		r=ETIMEDOUT;
+		if(!r)r=ETIMEDOUT;
 	}else if(cookie!=&net->ctrl_header)r=EPROTO;
 	else if(used!=sizeof(net->ctrl_ack))r=EPROTO;
 	else if(net->ctrl_ack==VIRTIO_NET_OK)r=0;
 	else if(net->ctrl_ack==VIRTIO_NET_ERR)r=EIO;
 	else r=EPROTO;
 done:
+	if(queued&&!cookie&&r!=ENODEV){
+		flags=spinlock_lock_irqsave(&net->lock);
+		net->ctrl_broken=true;
+		spinlock_unlock_irqrestore(&net->lock,flags);
+	}
 	mutex_unlock(&net->ctrl_lock);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+bool vnet_ctrl_irq(virtio_queue*vq){
+	virtio_net*net=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	uintn_t flags;
+	bool active;
+	if(!net)return false;
+	flags=spinlock_lock_irqsave(&net->lock);
+	active=net->ctrlq==vq;
+	if(active)wait_queue_wake_all(&net->ctrl_wait);
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	return active;
 }
 
 int vnet_ack_link_announce(virtio_net*net){

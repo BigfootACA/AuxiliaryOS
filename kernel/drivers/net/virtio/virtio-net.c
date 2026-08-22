@@ -195,6 +195,7 @@ static int vnet_probe(virtio_device*vdev){
 	if(unlikely(!(net=zalloc(sizeof(*net)))))RET(ENOMEM);
 	spinlock_init(&net->lock);
 	mutex_init(&net->ctrl_lock,"virtio-net-control");
+	net->ctrl_wait=(wait_queue)wait_queue_initiator("virtio-net-control");
 	net->config_wait=(wait_queue)wait_queue_initiator("virtio-net-config");
 	net->vdev=vdev;
 	vdev->driver_data=net;
@@ -252,9 +253,12 @@ static int vnet_probe(virtio_device*vdev){
 	}
 	for(uint16_t i=0;i<net->pair_count;i++)
 		if((r=vnet_create_pair(net,&net->pairs[i],i))!=0)goto fail_queue;
-	if(ctrl_size&&!(net->ctrlq=virtio_queue_create(vdev,ctrl_index,ctrl_size))){
-		r=errno?:ENOMEM;
-		goto fail_queue;
+	if(ctrl_size){
+		if(!(net->ctrlq=virtio_queue_create(vdev,ctrl_index,ctrl_size))){
+			r=errno?:ENOMEM;
+			goto fail_queue;
+		}
+		virtio_queue_set_callback(net->ctrlq,vnet_ctrl_irq);
 	}
 	memcpy(net->mac,mac,sizeof(net->mac));
 	if(unlikely(!(dev=netdev_alloc(sizeof(virtio_net*),"eth%d",&vnet_ops)))){

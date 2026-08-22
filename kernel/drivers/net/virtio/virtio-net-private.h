@@ -122,6 +122,7 @@ struct virtio_net{
 	net_device*netdev;
 	spinlock lock;
 	mutex ctrl_lock;
+	wait_queue ctrl_wait;
 	wait_queue config_wait;
 	vnet_queue_pair*pairs;
 	task*config_worker;
@@ -157,6 +158,7 @@ extern int vnet_set_rx_mode(net_device*dev,uint32_t flags);
 extern int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]);
 extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
 extern int vnet_ack_link_announce(virtio_net*net);
+extern bool vnet_ctrl_irq(virtio_queue*vq);
 extern int vnet_link_up(virtio_net*net,bool*up);
 extern void vnet_config_changed(virtio_device*vdev);
 extern int vnet_config_worker(void*arg);
