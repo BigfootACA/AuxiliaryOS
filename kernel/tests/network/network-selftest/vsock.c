@@ -177,6 +177,50 @@ static int network_selftest_vsock_transport_reset(void){
 			!memcmp(vsock_test_send_data,payload,sizeof(payload)),
 			"fragment an AF_VSOCK stream write at the transport payload limit"
 		);
+		{
+			static const uint8_t first_stream_fragment[]={'s','t'};
+			static const uint8_t last_stream_fragment[]={'r','e','a'};
+			uint8_t peek_output[5]={0},stream_output[5]={0};
+			socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
+			socket_iovec stream_iov={.base=(uintn_t)stream_output,.length=sizeof(stream_output)};
+			socket_message peek_message={
+				.iov=&peek_iov,
+				.iov_count=1,
+				.length=sizeof(peek_output),
+				.flags=MSG_PEEK,
+			};
+			socket_message stream_message={
+				.iov=&stream_iov,
+				.iov_count=1,
+				.length=sizeof(stream_output),
+				.flags=MSG_WAITALL,
+			};
+			check(
+				vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
+					first_stream_fragment,sizeof(first_stream_fragment)
+				)==0&&
+				vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
+					last_stream_fragment,sizeof(last_stream_fragment)
+				)==0&&
+				socket_recvmsg(
+					socket_from_file(client),&peek_message,&transferred
+				)==0&&transferred==sizeof(peek_output)&&
+				!memcmp(peek_output,"strea",sizeof(peek_output))&&
+				has_bit(file_poll(client,NULL),POLLIN)&&
+				socket_recvmsg(
+					socket_from_file(client),&stream_message,&transferred
+				)==0&&transferred==sizeof(stream_output)&&
+				!memcmp(stream_output,"strea",sizeof(stream_output))&&
+				!has_bit(file_poll(client,NULL),POLLIN),
+				"peek and consume an AF_VSOCK stream across transport frames"
+			);
+		}
 	}
 	check(
 		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
