@@ -366,6 +366,8 @@ extern bool tcp_ack_schedule_locked(
 	tcp_endpoint*endpoint,uint8_t flags,bool accepted_data,
 	bool out_of_order,bool promoted_data
 );
+extern uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now);
+extern unsigned tcp_timer_wait_delay_ms(uint64_t now,uint64_t next_deadline,size_t due_count);
 extern unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint);
 extern bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now

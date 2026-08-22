@@ -876,6 +876,17 @@ int network_selftest_tcp(void){
 			"delay the next ordinary TCP data acknowledgement"
 		);
 		check(
+			tcp_timer_deadline_locked(endpoint,0)==endpoint->ack_deadline,
+			"select the pending TCP delayed-ack deadline"
+		);
+		check(
+			tcp_timer_wait_delay_ms(100,140,0)==40&&
+			tcp_timer_wait_delay_ms(100,1000,0)==TCP_RETRY_SCAN_MS&&
+			tcp_timer_wait_delay_ms(100,UINT64_MAX,0)==TCP_RETRY_SCAN_MS&&
+			tcp_timer_wait_delay_ms(100,140,1)==1,
+			"sleep to the nearest TCP deadline with a bounded fallback"
+		);
+		check(
 			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
 			!endpoint->ack_pending&&!endpoint->ack_deadline,
 			"acknowledge every second ordinary TCP data segment"

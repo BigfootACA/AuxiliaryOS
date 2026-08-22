@@ -138,65 +138,91 @@ int tcp_socket_create(socket*sock,int protocol){
 	return 0;
 }
 
-/* tcp_table_lock and endpoint->lock are held by the caller. */
-static bool tcp_timer_due_locked(const tcp_endpoint*endpoint,uint64_t now){
-	if(endpoint->closed)return endpoint->registered;
+static uint64_t tcp_timer_after(uint64_t start,unsigned delay_ms){
+	return delay_ms>UINT64_MAX-start?UINT64_MAX:start+delay_ms;
+}
+
+/* endpoint->lock is held by the caller. */
+uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
+	uint64_t deadline=UINT64_MAX;
+	if(endpoint->closed)return endpoint->registered?now:UINT64_MAX;
 	if(
-		endpoint->state==TCP_TIME_WAIT&&endpoint->state_deadline&&now>=endpoint->state_deadline
-	)return true;
+		endpoint->state==TCP_TIME_WAIT&&endpoint->state_deadline
+	)deadline=MIN(deadline,endpoint->state_deadline);
 	if(
 		endpoint->state==TCP_FIN_WAIT2&&endpoint->released&&
-		endpoint->state_deadline&&now>=endpoint->state_deadline
-	)return true;
+		endpoint->state_deadline
+	)deadline=MIN(deadline,endpoint->state_deadline);
 	if(
-		endpoint->released&&endpoint->fin_pending&&endpoint->state_deadline&&
-		now>=endpoint->state_deadline
-	)return true;
-	if(endpoint->defer_accept_pending&&endpoint->defer_deadline&&now>=endpoint->defer_deadline)
-		return true;
-	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline)
-		return true;
+		endpoint->released&&endpoint->fin_pending&&endpoint->state_deadline
+	)deadline=MIN(deadline,endpoint->state_deadline);
+	if(endpoint->defer_accept_pending&&endpoint->defer_deadline)
+		deadline=MIN(deadline,endpoint->defer_deadline);
+	if(endpoint->ack_pending&&endpoint->ack_deadline)
+		deadline=MIN(deadline,endpoint->ack_deadline);
 	if(
 		endpoint->fin_pending&&
-		(!endpoint->fin_retry_deadline||now>=endpoint->fin_retry_deadline)&&
 		tcp_send_window_allows_locked(endpoint,1)
-	)
-		return true;
+	)deadline=MIN(deadline,endpoint->fin_retry_deadline?:now);
 	if(endpoint->retransmit.head){
 		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
-		if(!oldest->transmitted)return false;
-		return now>=oldest->deadline||
-			(endpoint->user_timeout_ms&&
-			tcp_retransmission_expired_locked(endpoint,oldest,now));
+		if(!oldest->transmitted)return deadline;
+		deadline=MIN(deadline,oldest->deadline);
+		if(endpoint->user_timeout_ms)deadline=MIN(
+			deadline,tcp_timer_after(
+				oldest->transmit_started_ms,endpoint->user_timeout_ms
+			)
+		);
+		if(endpoint->persist_active&&endpoint->user_timeout_ms)deadline=MIN(
+			deadline,tcp_timer_after(
+				endpoint->persist_started_ms,endpoint->user_timeout_ms
+			)
+		);
+		return deadline;
 	}
-	if(endpoint->persist_active&&(
-		tcp_persist_timeout_expired_locked(endpoint,now)||
-		(endpoint->persist_deadline&&now>=endpoint->persist_deadline)
-	))return true;
+	if(endpoint->persist_active){
+		if(endpoint->persist_deadline)
+			deadline=MIN(deadline,endpoint->persist_deadline);
+		if(endpoint->user_timeout_ms)deadline=MIN(
+			deadline,tcp_timer_after(
+				endpoint->persist_started_ms,endpoint->user_timeout_ms
+			)
+		);
+	}
 	if(
-		endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&!endpoint->retransmit.head&&!endpoint->persist_active&&
-		endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline
-	)
-		return true;
-	return false;
+		endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&
+		!endpoint->persist_active&&endpoint->keepalive_deadline
+	)deadline=MIN(deadline,endpoint->keepalive_deadline);
+	return deadline;
+}
+
+unsigned tcp_timer_wait_delay_ms(
+	uint64_t now,uint64_t next_deadline,size_t due_count
+){
+	if(due_count)return 1U;
+	if(next_deadline==UINT64_MAX)return TCP_RETRY_SCAN_MS;
+	if(next_deadline<=now)return 1U;
+	return (unsigned)MIN(next_deadline-now,(uint64_t)TCP_RETRY_SCAN_MS);
 }
 
 static size_t tcp_timer_snapshot(
-	tcp_endpoint*items[TCP_WORK_BATCH],uint64_t now
+	tcp_endpoint*items[TCP_WORK_BATCH],uint64_t now,uint64_t*next_deadline
 ){
 	tcp_endpoint*endpoint;
 	size_t count=0;
+	*next_deadline=UINT64_MAX;
 	spinlock_lock(&tcp_table_lock);
 	for(unsigned bucket=0;bucket<TCP_HASH_SIZE&&count<TCP_WORK_BATCH;bucket++){
 		for(
 			endpoint=tcp_table[bucket];endpoint&&count<TCP_WORK_BATCH;
 			endpoint=endpoint->table_next
 		){
-			bool due;
+			uint64_t deadline;
 			spinlock_lock(&endpoint->lock);
-			due=tcp_timer_due_locked(endpoint,now);
+			deadline=tcp_timer_deadline_locked(endpoint,now);
 			spinlock_unlock(&endpoint->lock);
-			if(due)items[count++]=tcp_endpoint_get(endpoint);
+			if(deadline<=now)items[count++]=tcp_endpoint_get(endpoint);
+			else *next_deadline=MIN(*next_deadline,deadline);
 		}
 	}
 	spinlock_unlock(&tcp_table_lock);
@@ -413,14 +439,16 @@ int tcp_timer_worker(void*arg){
 	for(;;){
 		tcp_endpoint*items[TCP_WORK_BATCH];
 		size_t count;
-		uint64_t now=timer_read_milliseconds();
-		count=tcp_timer_snapshot(items,now);
+		uint64_t now=timer_read_milliseconds(),next_deadline;
+		count=tcp_timer_snapshot(items,now,&next_deadline);
 		for(size_t i=0;i<count;i++){
 			tcp_timer_process(items[i],now);
 			tcp_endpoint_put(items[i]);
 		}
+		now=timer_read_milliseconds();
 		(void)wait_queue_wait_timeout(
-			&tcp_timer_wait,count==TCP_WORK_BATCH?1U:TCP_RETRY_SCAN_MS
+			&tcp_timer_wait,
+			tcp_timer_wait_delay_ms(now,next_deadline,count)
 		);
 	}
 	return 0;
