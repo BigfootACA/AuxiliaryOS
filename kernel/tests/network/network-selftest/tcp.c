@@ -116,6 +116,27 @@ int network_selftest_tcp(void){
 		"report zero TCP_INFO activity ages before their clocks"
 	);
 	spinlock_unlock(&endpoint->lock);
+	spinlock_lock(&endpoint->lock);
+	tcp_rto_account_locked(endpoint,100);
+	tcp_rto_account_locked(endpoint,250);
+	check(
+		endpoint->total_rto==2&&endpoint->total_rto_recoveries==1&&
+		endpoint->rto_recovery_active&&tcp_rto_time_locked(endpoint,400)==300,
+		"count repeated TCP RTO events in one recovery interval"
+	);
+	tcp_rto_recovery_finish_locked(endpoint,500);
+	tcp_rto_account_locked(endpoint,600);
+	tcp_rto_recovery_finish_locked(endpoint,900);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		info.tcpi_total_rto==3&&info.tcpi_total_rto_recoveries==2&&
+		info.tcpi_total_rto_time==700&&!endpoint->rto_recovery_active,
+		"report completed TCP RTO recovery time through TCP_INFO"
+	);
+	endpoint->total_rto=0;
+	endpoint->total_rto_recoveries=0;
+	endpoint->total_rto_time_ms=0;
+	spinlock_unlock(&endpoint->lock);
 	owner.receive_lowat=7;
 	check(
 		tcp_receive_target(&owner,20,false)==7&&
@@ -1269,9 +1290,12 @@ int network_selftest_tcp(void){
 	tcp_tx_queue_locked(endpoint,segment);
 	endpoint->last_data_sent_ms=UINT64_MAX;
 	tcp_tx_mark_transmitted_locked(endpoint,segment);
+	tcp_rto_account_locked(endpoint,timer_read_milliseconds());
 	check(
-		segment->transmitted&&endpoint->last_data_sent_ms!=UINT64_MAX,
-		"record the first transmission time of TCP payload"
+		segment->transmitted&&endpoint->last_data_sent_ms!=UINT64_MAX&&
+		endpoint->rto_recovery_active&&
+		endpoint->rto_recovery_point==segment->end_sequence,
+		"record TCP payload transmission and its RTO recovery boundary"
 	);
 	segment->transmit_started_ms=1000;
 	segment->retries=TCP_SYNCNT_MAX;
@@ -1317,7 +1341,8 @@ int network_selftest_tcp(void){
 	check(
 		endpoint->retransmit.head==&segment->node&&segment->queued&&
 		segment->acknowledged_payload==32U&&endpoint->send_bytes==32U&&
-		endpoint->bytes_acked_total==32U&&endpoint->snd_una==sequence+32U,
+		endpoint->bytes_acked_total==32U&&endpoint->snd_una==sequence+32U&&
+		endpoint->rto_recovery_active,
 		"account a partial cumulative TCP acknowledgement"
 	);
 	tcp_tx_retire_locked(endpoint,sequence+32U,&retired);
@@ -1388,7 +1413,8 @@ int network_selftest_tcp(void){
 	check(
 		list_queue_empty(&endpoint->retransmit)&&!segment->queued&&
 		endpoint->send_bytes==0&&
-		endpoint->bytes_acked_total==sizeof(payload),
+		endpoint->bytes_acked_total==sizeof(payload)&&
+		!endpoint->rto_recovery_active,
 		"retire FIN without counting it as acknowledged payload"
 	);
 	spinlock_unlock(&endpoint->lock);

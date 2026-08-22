@@ -194,6 +194,9 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_rcv_wnd=(uint32_t)MIN(
 		tcp_receive_window_bytes_locked(endpoint),(size_t)UINT32_MAX
 	);
+	info->tcpi_total_rto=endpoint->total_rto;
+	info->tcpi_total_rto_recoveries=endpoint->total_rto_recoveries;
+	info->tcpi_total_rto_time=tcp_rto_time_locked(endpoint,now);
 }
 
 static size_t tcp_buffer_size(int requested){

@@ -617,9 +617,10 @@ void tcp_tx_retire_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,list_queue*retired
 ){
 	list*node;
+	uint64_t now=timer_read_milliseconds();
 	bool advanced=tcp_seq_after(acknowledgement,endpoint->snd_una);
 	if(advanced&&(node=endpoint->retransmit.head)){
-		uint64_t now=timer_read_milliseconds(),elapsed,sample;
+		uint64_t elapsed,sample;
 		container_val(segment,node,tcp_tx_segment,node);
 		if(
 			segment->transmitted&&!segment->retransmitted&&!segment->rtt_sampled&&
@@ -674,11 +675,16 @@ void tcp_tx_retire_locked(
 	}
 	if(advanced){
 		endpoint->snd_una=acknowledgement;
+		if(
+			endpoint->rto_recovery_active&&
+			!tcp_seq_before(endpoint->snd_una,endpoint->rto_recovery_point)
+		)tcp_rto_recovery_finish_locked(endpoint,now);
 		tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
 		if(oldest){
 			oldest->retries=0;
 			oldest->rto_ms=endpoint->rto_ms;
-			oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
+			oldest->rto_retry_pending=false;
+			oldest->deadline=now+oldest->rto_ms;
 			wait_queue_wake(&tcp_timer_wait);
 		}
 	}

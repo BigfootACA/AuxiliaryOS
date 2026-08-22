@@ -125,6 +125,7 @@ struct tcp_tx_segment{
 	bool retransmitted;
 	bool rtt_sampled;
 	bool sacked;
+	bool rto_retry_pending;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
 
@@ -201,6 +202,7 @@ struct tcp_endpoint{
 	uint64_t last_data_sent_ms;
 	uint64_t last_data_received_ms;
 	uint64_t last_ack_received_ms;
+	uint64_t rto_recovery_started_ms;
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;
 	uint64_t persist_deadline;
@@ -223,11 +225,15 @@ struct tcp_endpoint{
 	unsigned rto_max_ms;
 	unsigned rto_min_ms;
 	unsigned delack_max_ms;
+	uint32_t rto_recovery_point;
+	uint32_t total_rto_time_ms;
 	uint32_t srtt_us;
 	uint32_t rttvar_us;
 	uint32_t min_rtt_us;
 	int linger2;
 	unsigned total_retransmits;
+	uint16_t total_rto;
+	uint16_t total_rto_recoveries;
 	uint16_t urgent_data;
 	int error;
 	uint8_t state;
@@ -261,6 +267,7 @@ struct tcp_endpoint{
 	bool defer_accept_pending;
 	bool ack_pending;
 	bool fast_recovery;
+	bool rto_recovery_active;
 	bool on_syn_queue;
 	bool on_accept_queue;
 	bool released;
@@ -294,6 +301,9 @@ extern void tcp_recovery_reset_locked(tcp_endpoint*endpoint);
 extern void tcp_congestion_reset_locked(tcp_endpoint*endpoint);
 extern void tcp_congestion_ack_locked(tcp_endpoint*endpoint,uint32_t acked);
 extern void tcp_congestion_timeout_locked(tcp_endpoint*endpoint);
+extern void tcp_rto_account_locked(tcp_endpoint*endpoint,uint64_t now);
+extern void tcp_rto_recovery_finish_locked(tcp_endpoint*endpoint,uint64_t now);
+extern uint32_t tcp_rto_time_locked(const tcp_endpoint*endpoint,uint64_t now);
 extern bool tcp_duplicate_ack_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t data_length

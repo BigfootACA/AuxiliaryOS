@@ -169,6 +169,34 @@ void tcp_congestion_timeout_locked(tcp_endpoint*endpoint){
 	wait_queue_wake_all(&endpoint->write_wait);
 }
 
+uint32_t tcp_rto_time_locked(const tcp_endpoint*endpoint,uint64_t now){
+	uint64_t elapsed=0;
+	uint32_t added;
+	if(endpoint->rto_recovery_active&&now>=endpoint->rto_recovery_started_ms)
+		elapsed=now-endpoint->rto_recovery_started_ms;
+	added=(uint32_t)MIN(elapsed,(uint64_t)UINT32_MAX);
+	return UINT32_MAX-added<endpoint->total_rto_time_ms?
+		UINT32_MAX:endpoint->total_rto_time_ms+added;
+}
+
+void tcp_rto_account_locked(tcp_endpoint*endpoint,uint64_t now){
+	if(endpoint->total_rto<UINT16_MAX)endpoint->total_rto++;
+	if(endpoint->rto_recovery_active)return;
+	if(endpoint->total_rto_recoveries<UINT16_MAX)
+		endpoint->total_rto_recoveries++;
+	endpoint->rto_recovery_started_ms=now;
+	endpoint->rto_recovery_point=endpoint->snd_nxt;
+	endpoint->rto_recovery_active=true;
+}
+
+void tcp_rto_recovery_finish_locked(tcp_endpoint*endpoint,uint64_t now){
+	if(!endpoint->rto_recovery_active)return;
+	endpoint->total_rto_time_ms=tcp_rto_time_locked(endpoint,now);
+	endpoint->rto_recovery_started_ms=0;
+	endpoint->rto_recovery_point=0;
+	endpoint->rto_recovery_active=false;
+}
+
 bool tcp_duplicate_ack_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t data_length

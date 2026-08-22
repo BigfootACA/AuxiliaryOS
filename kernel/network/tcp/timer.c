@@ -295,6 +295,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				))timeout=true;
 				else{
 					segment=tcp_tx_get(oldest);
+					if(!oldest->rto_retry_pending)
+						tcp_rto_account_locked(endpoint,now);
 				}
 			}
 		}
@@ -374,14 +376,16 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		spinlock_lock(&endpoint->lock);
 		if(segment->queued&&!endpoint->closed){
 			if(!output_error){
+				segment->rto_retry_pending=false;
 				tcp_congestion_timeout_locked(endpoint);
 				segment->retries++;
 				tcp_retransmit_account_locked(endpoint,segment);
 				segment->rto_ms=tcp_retransmit_rto_locked(endpoint,segment);
 				segment->deadline=next+segment->rto_ms;
-			}else if(tcp_output_error_retryable(output_error))
+			}else if(tcp_output_error_retryable(output_error)){
+				segment->rto_retry_pending=true;
 				segment->deadline=next+TCP_RETRY_SCAN_MS;
-			else abort_output=true;
+			}else abort_output=true;
 		}
 		spinlock_unlock(&endpoint->lock);
 		if(abort_output)tcp_endpoint_abort(endpoint,output_error);
