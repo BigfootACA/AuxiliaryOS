@@ -111,6 +111,8 @@ struct tcp_tx_segment{
 	uint8_t flags;
 	bool queued;
 	bool transmitted;
+	bool retransmitted;
+	bool rtt_sampled;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
 
@@ -193,9 +195,13 @@ struct tcp_endpoint{
 	unsigned syn_retries;
 	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
+	unsigned rto_ms;
 	unsigned rto_max_ms;
 	unsigned rto_min_ms;
 	unsigned delack_max_ms;
+	uint32_t srtt_us;
+	uint32_t rttvar_us;
+	uint32_t min_rtt_us;
 	int linger2;
 	unsigned total_retransmits;
 	int error;
@@ -250,7 +256,7 @@ extern bool tcp_seq_between(uint32_t value,uint32_t first,uint32_t last);
 extern uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint);
 extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);
 extern size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint);
-extern void tcp_retransmit_account_locked(tcp_endpoint*endpoint,const tcp_tx_segment*segment);
+extern void tcp_retransmit_account_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern bool tcp_output_error_retryable(int error);
 extern size_t tcp_initial_congestion_window(size_t mss);
 extern size_t tcp_recovery_add_locked(const tcp_endpoint*endpoint,size_t value,size_t increase);
@@ -272,6 +278,7 @@ extern void tcp_persist_start_locked(tcp_endpoint*endpoint);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
 extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);
+extern void tcp_rtt_sample_locked(tcp_endpoint*endpoint,uint32_t sample_us);
 extern unsigned tcp_retransmit_rto_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment
 );

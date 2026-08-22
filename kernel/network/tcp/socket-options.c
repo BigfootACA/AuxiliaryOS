@@ -111,7 +111,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
 	uint32_t unacked=0,current_retransmits=0;
-	unsigned rto_ms=TCP_INITIAL_RTO_MS;
+	unsigned rto_ms=endpoint->rto_ms;
 	memzero(info,sizeof(*info));
 	for(node=endpoint->retransmit.head;node;node=node->next){
 		container_val(segment,node,tcp_tx_segment,node);
@@ -138,6 +138,8 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_pmtu=(uint32_t)MIN(
 		endpoint->path_mss+TCP_HEADER_MIN+(endpoint->flow.local.address.family==AF_INET6?40U:20U),(size_t)UINT32_MAX
 	);
+	info->tcpi_rtt=endpoint->srtt_us;
+	info->tcpi_rttvar=endpoint->rttvar_us;
 	info->tcpi_rcv_ssthresh=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
 	info->tcpi_snd_ssthresh=endpoint->slow_start_threshold==SIZE_MAX?
 		UINT32_MAX:(uint32_t)MIN(endpoint->slow_start_threshold/mss,(size_t)UINT32_MAX);
@@ -153,6 +155,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_notsent_bytes=(uint32_t)MIN(
 		tcp_notsent_bytes_locked(endpoint),(size_t)UINT32_MAX
 	);
+	info->tcpi_min_rtt=endpoint->min_rtt_us;
 	info->tcpi_data_segs_in=endpoint->data_segments_in;
 	info->tcpi_data_segs_out=endpoint->data_segments_out;
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;

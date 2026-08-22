@@ -46,8 +46,9 @@ size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint){
 }
 
 void tcp_retransmit_account_locked(
-	tcp_endpoint*endpoint,const tcp_tx_segment*segment
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
+	segment->retransmitted=true;
 	if(endpoint->total_retransmits<UINT_MAX)endpoint->total_retransmits++;
 	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
 	if(segment->payload_length&&endpoint->data_segments_out<UINT32_MAX)
@@ -215,6 +216,35 @@ void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now){
 			now+(uint64_t)endpoint->keepalive_idle*1000U:0;
 }
 
+void tcp_rtt_sample_locked(tcp_endpoint*endpoint,uint32_t sample_us){
+	uint64_t deviation,rto_us;
+	if(!sample_us)sample_us=1;
+	if(!endpoint->srtt_us){
+		endpoint->srtt_us=sample_us;
+		endpoint->rttvar_us=MAX(sample_us/2U,1U);
+		endpoint->min_rtt_us=sample_us;
+	}else{
+		deviation=endpoint->srtt_us>sample_us?
+			endpoint->srtt_us-sample_us:sample_us-endpoint->srtt_us;
+		endpoint->rttvar_us=(uint32_t)MIN(
+			((uint64_t)endpoint->rttvar_us*3U+deviation)/4U,
+			(uint64_t)UINT32_MAX
+		);
+		endpoint->srtt_us=(uint32_t)(
+			((uint64_t)endpoint->srtt_us*7U+sample_us)/8U
+		);
+		endpoint->min_rtt_us=MIN(endpoint->min_rtt_us,sample_us);
+	}
+	rto_us=(uint64_t)endpoint->srtt_us+
+		MAX((uint64_t)endpoint->rttvar_us*4U,UINT64_C(1000));
+	endpoint->rto_ms=(unsigned)MIN(
+		(rto_us+999U)/1000U,(uint64_t)UINT_MAX
+	);
+	endpoint->rto_ms=MIN(
+		MAX(endpoint->rto_ms,endpoint->rto_min_ms),endpoint->rto_max_ms
+	);
+}
+
 unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint){
 	return endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV?
 		endpoint->syn_retries:TCP_DATA_RETRIES;
@@ -235,7 +265,7 @@ unsigned tcp_retransmit_rto_locked(
 			if(queued->transmitted&&++packets>=4U)break;
 		}
 		if(packets<4U)return MIN(
-			MAX(TCP_INITIAL_RTO_MS,endpoint->rto_min_ms),endpoint->rto_max_ms
+			MAX(endpoint->rto_ms,endpoint->rto_min_ms),endpoint->rto_max_ms
 		);
 	}
 	return tcp_rto_backoff_locked(endpoint,segment->rto_ms);

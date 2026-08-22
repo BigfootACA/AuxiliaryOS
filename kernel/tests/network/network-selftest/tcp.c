@@ -253,6 +253,31 @@ int network_selftest_tcp(void){
 			endpoint->rto_min_ms==TCP_RTO_MIN_DEFAULT_MS,
 			"accept and restore the Linux TCP retransmission timeout floor"
 		);
+		spinlock_lock(&endpoint->lock);
+		check(
+			endpoint->rto_ms==TCP_INITIAL_RTO_MS,
+			"initialize the RFC 6298 TCP retransmission timeout"
+		);
+		tcp_rtt_sample_locked(endpoint,100000);
+		check(
+			endpoint->srtt_us==100000&&endpoint->rttvar_us==50000&&
+			endpoint->min_rtt_us==100000&&endpoint->rto_ms==300,
+			"initialize TCP RTT state from the first sample"
+		);
+		tcp_rtt_sample_locked(endpoint,120000);
+		tcp_info_snapshot_locked(endpoint,&info);
+		check(
+			endpoint->srtt_us==102500&&endpoint->rttvar_us==42500&&
+			endpoint->min_rtt_us==100000&&endpoint->rto_ms==273&&
+			info.tcpi_rtt==102500&&info.tcpi_rttvar==42500&&
+			info.tcpi_min_rtt==100000&&info.tcpi_rto==273000,
+			"smooth and report TCP RTT and adaptive RTO state"
+		);
+		endpoint->srtt_us=0;
+		endpoint->rttvar_us=0;
+		endpoint->min_rtt_us=0;
+		endpoint->rto_ms=TCP_INITIAL_RTO_MS;
+		spinlock_unlock(&endpoint->lock);
 		check(
 			endpoint->delack_max_ms==TCP_DELACK_MAX_DEFAULT_MS,
 			"initialize the Linux TCP delayed ACK ceiling"

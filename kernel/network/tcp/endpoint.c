@@ -155,6 +155,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->keepalive_count=TCP_KEEPCNT_DEFAULT;
 	endpoint->keepalive_last_activity_ms=timer_read_milliseconds();
 	endpoint->syn_retries=TCP_SYN_RETRIES;
+	endpoint->rto_ms=TCP_INITIAL_RTO_MS;
 	endpoint->rto_max_ms=TCP_RTO_MAX_DEFAULT_MS;
 	endpoint->rto_min_ms=TCP_RTO_MIN_DEFAULT_MS;
 	endpoint->delack_max_ms=TCP_DELACK_MAX_DEFAULT_MS;
@@ -485,6 +486,7 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	uint64_t now=timer_read_milliseconds();
 	tcp_persist_stop_locked(endpoint);
 	segment->transmit_started_ms=now;
+	segment->rto_ms=endpoint->rto_ms;
 	segment->deadline=now+segment->rto_ms;
 	segment->queued=true;
 	list_queue_push(&endpoint->retransmit,&segment->node);
@@ -504,10 +506,16 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 
 void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	bool changed=false;
+	uint64_t now;
 	if(!endpoint||!segment)return;
 	spinlock_lock(&endpoint->lock);
-	if(segment->queued&&!segment->transmitted)
-		segment->transmitted=true,changed=true;
+	if(segment->queued&&!segment->transmitted){
+		now=timer_read_milliseconds();
+		segment->transmit_started_ms=now;
+		segment->deadline=now+segment->rto_ms;
+		segment->transmitted=true;
+		changed=true;
+	}
 	if(changed)wait_queue_wake_all(&endpoint->write_wait);
 	spinlock_unlock(&endpoint->lock);
 }
@@ -517,6 +525,23 @@ void tcp_tx_retire_locked(
 ){
 	list*node;
 	bool advanced=tcp_seq_after(acknowledgement,endpoint->snd_una);
+	if(advanced&&(node=endpoint->retransmit.head)){
+		uint64_t now=timer_read_milliseconds(),elapsed,sample;
+		container_val(segment,node,tcp_tx_segment,node);
+		if(
+			segment->transmitted&&!segment->retransmitted&&!segment->rtt_sampled&&
+			tcp_seq_after(acknowledgement,segment->sequence)
+		){
+			elapsed=now>=segment->transmit_started_ms?
+				now-segment->transmit_started_ms:0;
+			sample=elapsed>UINT32_MAX/1000U?
+				UINT32_MAX:MAX(elapsed,UINT64_C(1))*1000U;
+			segment->rtt_sampled=true;
+			tcp_rtt_sample_locked(
+				endpoint,(uint32_t)MIN(sample,(uint64_t)UINT32_MAX)
+			);
+		}
+	}
 	while((node=endpoint->retransmit.head)){
 		container_val(segment,node,tcp_tx_segment,node);
 		if(segment->payload_length){
@@ -561,7 +586,7 @@ void tcp_tx_retire_locked(
 				oldest,endpoint->retransmit.head,tcp_tx_segment,node
 			);
 			oldest->retries=0;
-			oldest->rto_ms=TCP_INITIAL_RTO_MS;
+			oldest->rto_ms=endpoint->rto_ms;
 			oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
 			wait_queue_wake(&tcp_timer_wait);
 		}
