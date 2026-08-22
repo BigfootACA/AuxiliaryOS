@@ -221,22 +221,34 @@ static int network_selftest_vsock_transport_reset(void){
 				"peek and consume an AF_VSOCK stream across transport frames"
 			);
 		}
-		check(
-			has_bit(file_poll(client,NULL),POLLOUT)&&
-			vsock_transport_rx(
-				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
-				VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
-				16U,10U,NULL,0
-			)==0&&!has_bit(file_poll(client,NULL),POLLOUT)&&
-			vsock_transport_rx(
-				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
-				VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_SEND,
-				16U,10U,NULL,0
-			)==0&&has_bit(file_poll(client,NULL),POLLRDHUP),
-			"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
-		);
+		{
+			socket_iovec shutdown_iov={.base=(uintn_t)payload,.length=1};
+			socket_message shutdown_message={
+				.iov=&shutdown_iov,
+				.iov_count=1,
+				.length=1,
+				.flags=MSG_NOSIGNAL,
+			};
+			check(
+				has_bit(file_poll(client,NULL),POLLOUT)&&
+				vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
+					16U,10U,NULL,0
+				)==0&&!has_bit(file_poll(client,NULL),POLLOUT)&&
+				socket_sendmsg(
+					socket_from_file(client),&shutdown_message,&transferred
+				)==EPIPE&&transferred==0&&
+				vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_SEND,
+					16U,10U,NULL,0
+				)==0&&has_bit(file_poll(client,NULL),POLLRDHUP),
+				"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
+			);
+		}
 	}
 	check(
 		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,

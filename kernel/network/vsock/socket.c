@@ -24,6 +24,7 @@
 #include<kernel/net/vsock.h>
 #include<kernel/net/unix.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/signal.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 
@@ -897,6 +898,8 @@ static int vsock_host_sendmsg(
 	vsock_transport_endpoint_put(endpoint);
 	if(sent&&(type==1U||done==message->length))*sent=done;
 	if(done&&(type==1U||done==message->length))return 0;
+	if(r==EPIPE&&!has_bit(message->flags,MSG_NOSIGNAL))
+		signal_raise(SIGPIPE,SI_KERNEL,0);
 	return r?SETERR(r):0;
 }
 
