@@ -34,6 +34,63 @@ bool tcp_send_cork_locked(
 	return pending||length<mss;
 }
 
+bool tcp_send_nagle_locked(
+	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
+	bool pending
+){
+	const list*node;
+	if(
+		!endpoint||pending||endpoint->nodelay||endpoint->cork||
+		(flags&(MSG_MORE|MSG_OOB))||length>=mss
+	)return false;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->transmitted)return true;
+	}
+	return false;
+}
+
+bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint){
+	const list*node;
+	bool pending=false;
+	if(!endpoint||endpoint->closed||endpoint->cork)return false;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->transmitted||segment->corked)return false;
+		if(!segment->nagle_pending)return false;
+		pending=true;
+	}
+	return pending;
+}
+
+int tcp_flush_nagle(tcp_endpoint*endpoint){
+	tcp_tx_segment*segment=NULL;
+	inet_flow flow;
+	uint8_t hop_limit=0;
+	bool dont_route=false;
+	int r=0;
+	if(!endpoint)return EINVAL;
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	spinlock_lock(&endpoint->lock);
+	if(tcp_nagle_flush_ready_locked(endpoint)&&endpoint->retransmit.head){
+		container_val(candidate,endpoint->retransmit.head,tcp_tx_segment,node);
+		segment=tcp_tx_get(candidate);
+		tcp_tx_mark_transmitted_locked(endpoint,candidate);
+		flow=endpoint->flow;
+		hop_limit=endpoint->hop_limit;
+		dont_route=endpoint->dont_route;
+	}
+	spinlock_unlock(&endpoint->lock);
+	if(segment){
+		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		tcp_tx_put(segment);
+		if(r&&tcp_output_error_retryable(r))r=0;
+		else if(r)tcp_endpoint_abort(endpoint,r);
+	}
+	mutex_unlock(&endpoint->send_lock);
+	return r;
+}
+
 /* endpoint->lock and send_lock are held; return with both held. */
 static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 	int r;
@@ -90,7 +147,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		uint32_t sequence,acknowledgement;
 		uint16_t receive_window;
 		uint8_t hop_limit,segment_flags=TH_ACK;
-		bool cork,dont_route,pending_corked,flushed_corked=false;
+		bool cork,dont_route,nagle,pending_corked,flushed_corked=false;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->state==TCP_ESTABLISHED)endpoint->connect_ready=false;
 		if(endpoint->error){
@@ -184,10 +241,15 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		cork=tcp_send_cork_locked(
 			endpoint,message->flags,take,mss,pending_corked
 		);
+		nagle=tcp_send_nagle_locked(
+			endpoint,message->flags,take,mss,pending_corked
+		);
+		segment->corked=cork;
+		segment->nagle_pending=nagle;
 		tcp_tx_queue_locked(endpoint,segment);
 		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
 		spinlock_unlock(&endpoint->lock);
-		if(cork)r=0;
+		if(cork||nagle)r=0;
 		else if(pending_corked){
 			flushed_corked=true;
 			r=tcp_flush_corked_locked(endpoint);

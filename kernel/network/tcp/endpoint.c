@@ -602,6 +602,8 @@ void tcp_tx_mark_transmitted_locked(
 		segment->transmit_started_ms=now;
 		segment->deadline=now+segment->rto_ms;
 		segment->transmitted=true;
+		segment->corked=false;
+		segment->nagle_pending=false;
 		if(segment->payload_length)endpoint->last_data_sent_ms=now;
 		wait_queue_wake_all(&endpoint->write_wait);
 	}

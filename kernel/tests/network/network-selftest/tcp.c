@@ -1436,6 +1436,40 @@ int network_selftest_tcp(void){
 	tcp_tx_queue_locked(endpoint,segment);
 	endpoint->last_data_sent_ms=UINT64_MAX;
 	tcp_tx_mark_transmitted_locked(endpoint,segment);
+	{
+		bool nodelay=endpoint->nodelay;
+		size_t mss=tcp_effective_mss_locked(endpoint);
+		endpoint->nodelay=false;
+		check(
+			tcp_send_nagle_locked(endpoint,0,mss-1U,mss,false)&&
+			!tcp_send_nagle_locked(endpoint,0,mss,mss,false),
+			"hold a partial TCP segment behind transmitted data with Nagle"
+		);
+		endpoint->nodelay=true;
+		check(
+			!tcp_send_nagle_locked(endpoint,0,mss-1U,mss,false),
+			"bypass Nagle when TCP_NODELAY is active"
+		);
+		endpoint->nodelay=nodelay;
+		segment->nagle_pending=true;
+		check(
+			!tcp_nagle_flush_ready_locked(endpoint),
+			"retain a Nagle tail behind transmitted data"
+		);
+		segment->transmitted=false;
+		segment->corked=true;
+		check(
+			!tcp_nagle_flush_ready_locked(endpoint),
+			"do not flush an explicit cork tail after an ACK"
+		);
+		segment->corked=false;
+		check(
+			tcp_nagle_flush_ready_locked(endpoint),
+			"flush a Nagle tail after its transmitted prefix is acknowledged"
+		);
+		segment->transmitted=true;
+		segment->nagle_pending=false;
+	}
 	tcp_rto_account_locked(endpoint,timer_read_milliseconds());
 	check(
 		segment->transmitted&&endpoint->last_data_sent_ms!=UINT64_MAX&&

@@ -136,6 +136,8 @@ struct tcp_tx_segment{
 	bool rtt_sampled;
 	bool sacked;
 	bool delivered;
+	bool corked;
+	bool nagle_pending;
 	bool rto_retry_pending;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
@@ -541,6 +543,12 @@ extern bool tcp_send_cork_locked(
 	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
 	bool pending
 );
+extern bool tcp_send_nagle_locked(
+	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
+	bool pending
+);
+extern bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint);
+extern int tcp_flush_nagle(tcp_endpoint*endpoint);
 extern size_t tcp_receive_target(socket*sock,size_t length,bool waitall);
 extern int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent);
 extern int tcp_recvmsg(socket*sock,socket_message*message,size_t*received);

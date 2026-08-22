@@ -397,7 +397,7 @@ int tcp_input_endpoint(
 	bool dont_route=false,send_ack=false,send_reset=false;
 	bool close_now=false,accept_child=false;
 	bool accepted_data=false,duplicate_ack=false,out_of_order=false;
-	bool promoted_data=false;
+	bool flush_nagle=false,promoted_data=false;
 	uint64_t now=timer_read_milliseconds();
 	int abort_error=0,r=0;
 	if(data_length){
@@ -657,6 +657,7 @@ int tcp_input_endpoint(
 		}
 	}
 	snapshot_ack:
+	flush_nagle=tcp_nagle_flush_ready_locked(endpoint);
 	if(send_ack){
 		endpoint->ack_pending=false;
 		endpoint->ack_deadline=0;
@@ -709,6 +710,7 @@ int tcp_input_endpoint(
 		r=tcp_retransmit_output(endpoint,retransmit);
 		tcp_tx_put(retransmit);
 	}
+	if(flush_nagle&&!r)r=tcp_flush_nagle(endpoint);
 	if(send_ack){
 		int ack_result=tcp_control_output_sack(
 			&flow,ack_send_sequence,ack_sequence,receive_window,
