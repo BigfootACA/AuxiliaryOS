@@ -686,6 +686,7 @@ int virtio_net_selftest(void){
 	vnet_test_transport test={0};
 	vnet_test_transport hash_only={0};
 	vnet_test_transport invalid={0};
+	vnet_test_transport invalid_mtu={0};
 	vnet_test_rx received={0};
 	net_packet_handler handler={
 		.protocol=TEST_PROTOCOL,
@@ -724,6 +725,7 @@ int virtio_net_selftest(void){
 	test.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	hash_only.ctrl_queue_index=2;
 	invalid.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
+	invalid_mtu.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	test.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
@@ -1053,7 +1055,7 @@ unregister:
 		);
 		virtio_unregister_device(&hash_only.vdev);
 	}
-	invalid.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_NET_F_MTU)|
+	invalid.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
 		BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS);
@@ -1062,23 +1064,25 @@ unregister:
 	invalid.vdev.device_id=TEST_VIRTIO_ID_NET;
 	invalid.vdev.vendor_id=0x554d4551;
 	r=virtio_register_device(&invalid.vdev);
+	check(r==EINVAL&&!invalid.vdev.driver&&!invalid.vdev.queues);
+	invalid_mtu.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_NET_F_MTU);
+	memcpy(invalid_mtu.config,mac,sizeof(mac));
+	invalid_mtu.vdev.ops=&vnet_test_ops;
+	invalid_mtu.vdev.device_id=TEST_VIRTIO_ID_NET;
+	invalid_mtu.vdev.vendor_id=0x554d4551;
+	r=virtio_register_device(&invalid_mtu.vdev);
 	check(r==0);
 	if(!r){
-		check(!(
-			invalid.driver_features&(
-				BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
-				BIT(TEST_VIRTIO_NET_F_MQ)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
-				BIT(TEST_VIRTIO_NET_F_RSS)
-			)
-		));
-		check(invalid.queue[0].ready&&invalid.queue[1].ready);
-		for(uint16_t i=2;i<TEST_VNET_QUEUE_COUNT;i++)check(!invalid.queue[i].ready);
-		virtio_unregister_device(&invalid.vdev);
+		check(!(invalid_mtu.driver_features&BIT(TEST_VIRTIO_NET_F_MTU)));
+		check(invalid_mtu.queue[0].ready&&invalid_mtu.queue[1].ready);
+		for(uint16_t i=2;i<TEST_VNET_QUEUE_COUNT;i++)check(!invalid_mtu.queue[i].ready);
+		virtio_unregister_device(&invalid_mtu.vdev);
 	}
 done:
 	if(test.vdev.driver||test.vdev.queues)virtio_unregister_device(&test.vdev);
 	if(hash_only.vdev.driver||hash_only.vdev.queues)virtio_unregister_device(&hash_only.vdev);
 	if(invalid.vdev.driver||invalid.vdev.queues)virtio_unregister_device(&invalid.vdev);
+	if(invalid_mtu.vdev.driver||invalid_mtu.vdev.queues)virtio_unregister_device(&invalid_mtu.vdev);
 	if(failed)log_error("VirtIO net self-test: %d failures",failed);
 	else log_info("VirtIO net self-test: all checks passed");
 	#undef check

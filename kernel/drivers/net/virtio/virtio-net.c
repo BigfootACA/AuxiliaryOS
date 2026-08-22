@@ -31,6 +31,13 @@
 #include<kernel/virtio/virtio.h>
 #include "virtio-net-private.h"
 
+#define VNET_CTRL_DEPENDENT_FEATURES ( \
+	BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
+	BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)| \
+	BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)| \
+	BIT(VIRTIO_NET_F_RSS) \
+)
+
 virtio_net*vnet_from_dev(net_device*dev){
 	virtio_net**private=netdev_priv(dev);
 	return private?*private:NULL;
@@ -203,6 +210,13 @@ static int vnet_probe(virtio_device*vdev){
 	net->vdev=vdev;
 	vdev->driver_data=net;
 	vdev->config_changed=vnet_config_changed;
+	if(
+		!(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))&&
+		(vdev->device_features&VNET_CTRL_DEPENDENT_FEATURES)
+	){
+		r=EINVAL;
+		goto fail;
+	}
 	wanted=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
