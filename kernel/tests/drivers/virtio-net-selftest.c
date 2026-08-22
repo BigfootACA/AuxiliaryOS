@@ -1003,8 +1003,12 @@ int virtio_net_selftest(void){
 			tx_base[i]=virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx);
 		for(unsigned i=0;i<TEST_VNET_QUEUE_SIZE;i++)
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-		if(queue_pairs>1)for(unsigned i=0;i<TEST_VNET_QUEUE_SIZE;i++)
-			check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
+		if(queue_pairs>1){
+			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
+			check(virtio_le16_to_cpu(second_tx->avail->idx)==tx_base[(second_tx-&test.queue[1])/2U]+1U);
+			for(unsigned i=1;i<TEST_VNET_QUEUE_SIZE;i++)
+				check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
+		}
 		for(uint16_t i=0;i<queue_pairs;i++)check(
 			virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx)==
 			tx_base[i]+TEST_VNET_QUEUE_SIZE

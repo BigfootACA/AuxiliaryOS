@@ -514,7 +514,6 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 
 int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	virtio_net*net=vnet_from_dev(dev);
-	vnet_queue_pair*pair;
 	uintn_t flags;
 	uint16_t count,start,mtu;
 	int r=EAGAIN;
@@ -530,12 +529,19 @@ int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	if(r)return SETERR(r);
 	start=vnet_tx_pair_index(packet,length,count);
-	pair=&net->pairs[start];
-	r=vnet_pair_xmit(pair,packet,length);
-	if(!r)return 0;
-	if(r!=EAGAIN&&r!=ENOSPC)return r;
+	for(uint16_t offset=0;offset<count;offset++){
+		vnet_queue_pair*pair=&net->pairs[(uint16_t)((start+offset)%count)];
+		r=vnet_pair_xmit(pair,packet,length);
+		if(!r)return 0;
+		if(r!=EAGAIN&&r!=ENOSPC)return r;
+	}
 	(void)netdev_tx_stop(dev);
-	(void)vnet_tx_reclaim(pair);
-	if(vnet_tx_available(pair))(void)netdev_tx_wake(dev);
+	for(uint16_t offset=0;offset<count;offset++)
+		(void)vnet_tx_reclaim(&net->pairs[(uint16_t)((start+offset)%count)]);
+	for(uint16_t offset=0;offset<count;offset++)
+		if(vnet_tx_available(&net->pairs[(uint16_t)((start+offset)%count)])){
+			(void)netdev_tx_wake(dev);
+			break;
+		}
 	RET(EAGAIN);
 }
