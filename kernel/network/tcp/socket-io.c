@@ -439,6 +439,22 @@ size_t tcp_receive_target(socket*sock,size_t length,bool waitall){
 	return MIN(lowat,length);
 }
 
+bool tcp_receive_window_update_locked(
+	tcp_endpoint*endpoint,uint16_t previous
+){
+	uint16_t current;
+	bool immediate;
+	if(!endpoint)return false;
+	current=tcp_receive_window_locked(endpoint);
+	immediate=endpoint->ack_pending||(
+		current&&(!previous||(uint32_t)current>=(uint32_t)previous*2U)
+	);
+	if(!immediate)return false;
+	endpoint->ack_pending=false;
+	endpoint->ack_deadline=0;
+	return true;
+}
+
 static int tcp_recv_urgent(
 	socket*sock,tcp_endpoint*endpoint,socket_message*message,size_t*received
 ){
@@ -485,6 +501,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	size_t peek_offset=0,done=0,target;
 	bool oob_inline,peek,peek_started=false,peek_at_end=false,truncate,waitall;
 	bool window_update=false;
+	uint16_t previous_window=0;
 	uint64_t timeout,deadline=0;
 	int r=0;
 	if(received)*received=0;
@@ -514,6 +531,9 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	}
 	CHKRET(mutex_lock(&endpoint->receive_lock));
+	spinlock_lock(&endpoint->lock);
+	previous_window=tcp_receive_window_locked(endpoint);
+	spinlock_unlock(&endpoint->lock);
 	while(done<message->length){
 		tcp_rx_chunk*chunk;
 		list*node;
@@ -645,20 +665,24 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		size_t sack_count;
 		uint16_t window;
 		uint8_t hop_limit;
-		bool dont_route,active;
+		bool dont_route,send_update;
 		spinlock_lock(&endpoint->lock);
-		active=!endpoint->closed&&endpoint->state!=TCP_CLOSE;
-		flow=endpoint->flow;
-		sequence=endpoint->snd_nxt;
-		acknowledgement=endpoint->rcv_nxt;
-		window=tcp_receive_window_locked(endpoint);
-		hop_limit=endpoint->hop_limit;
-		dont_route=endpoint->dont_route;
-		sack_count=tcp_sack_blocks_locked(
-			endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
-		);
+		send_update=!endpoint->closed&&!endpoint->read_shutdown&&
+			endpoint->state!=TCP_CLOSE&&
+			tcp_receive_window_update_locked(endpoint,previous_window);
+		if(send_update){
+			flow=endpoint->flow;
+			sequence=endpoint->snd_nxt;
+			acknowledgement=endpoint->rcv_nxt;
+			window=tcp_receive_window_locked(endpoint);
+			hop_limit=endpoint->hop_limit;
+			dont_route=endpoint->dont_route;
+			sack_count=tcp_sack_blocks_locked(
+				endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+			);
+		}
 		spinlock_unlock(&endpoint->lock);
-		if(active)(void)tcp_control_output_sack(
+		if(send_update)(void)tcp_control_output_sack(
 			&flow,sequence,acknowledgement,window,sack_blocks,sack_count,
 			hop_limit,dont_route
 		);

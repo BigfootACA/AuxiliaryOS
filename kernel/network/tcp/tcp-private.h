@@ -576,6 +576,9 @@ extern bool tcp_send_nagle_locked(
 extern bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint);
 extern int tcp_flush_nagle(tcp_endpoint*endpoint);
 extern size_t tcp_receive_target(socket*sock,size_t length,bool waitall);
+extern bool tcp_receive_window_update_locked(
+	tcp_endpoint*endpoint,uint16_t previous
+);
 extern int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent);
 extern int tcp_recvmsg(socket*sock,socket_message*message,size_t*received);
 

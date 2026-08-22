@@ -342,6 +342,35 @@ int network_selftest_tcp(void){
 		"apply the TCP receive low-water mark without overriding MSG_WAITALL"
 	);
 	owner.receive_lowat=1;
+	spinlock_lock(&endpoint->lock);
+	{
+		uint16_t current=tcp_receive_window_locked(endpoint);
+		endpoint->ack_pending=false;
+		endpoint->ack_deadline=0;
+		check(
+			current>=4&&
+			!tcp_receive_window_update_locked(
+				endpoint,(uint16_t)(current/2U+1U)
+			),
+			"defer an insignificant TCP receive-window update"
+		);
+		check(
+			tcp_receive_window_update_locked(endpoint,current/2U),
+			"send a doubled TCP receive-window update"
+		);
+		check(
+			tcp_receive_window_update_locked(endpoint,0),
+			"send a reopened TCP receive-window update"
+		);
+		endpoint->ack_pending=true;
+		endpoint->ack_deadline=123;
+		check(
+			tcp_receive_window_update_locked(endpoint,current)&&
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"fold a pending TCP acknowledgement into receive cleanup"
+		);
+	}
+	spinlock_unlock(&endpoint->lock);
 	{
 		int value=3;
 		int inq=-1;
