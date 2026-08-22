@@ -1305,7 +1305,8 @@ int network_selftest_tcp(void){
 			);
 			tcp_tx_retire_locked(scoreboard,1012,&retired);
 			check(
-				scoreboard->sacked_bytes==4&&tcp_inflight_locked(scoreboard)==1,
+				scoreboard->sacked_bytes==4&&scoreboard->notsent_bytes==4&&
+				tcp_inflight_locked(scoreboard)==1,
 				"shrink cached TCP SACK payload after a partial cumulative ACK"
 			);
 			spinlock_unlock(&scoreboard->lock);
@@ -1456,7 +1457,8 @@ int network_selftest_tcp(void){
 					coalesced->retransmit.tail==&replacement->node&&
 					coalesced->retransmit.count==1&&
 					coalesced->snd_nxt==syn_sequence+48U&&
-					coalesced->send_bytes==48&&coalesced->bytes_sent_total==48&&
+					coalesced->send_bytes==48&&coalesced->notsent_bytes==48&&
+					coalesced->bytes_sent_total==48&&
 					coalesced->segments_out==1&&coalesced->data_segments_out==1,
 					"replace an unsent TCP tail without duplicating queue accounting"
 				);
@@ -1528,7 +1530,8 @@ int network_selftest_tcp(void){
 			lowat->peer_mss=32;
 			tcp_tx_queue_locked(lowat,tail);
 			tail->corked=true;
-			default_ready=tcp_notsent_lowat_ready_locked(lowat);
+			default_ready=lowat->notsent_bytes==11&&
+				tcp_notsent_lowat_ready_locked(lowat);
 			lowat->notsent_lowat=11;
 			spinlock_unlock(&lowat->lock);
 			check(
@@ -1543,7 +1546,8 @@ int network_selftest_tcp(void){
 			if(lowat->retransmit.tail){
 				container_val(current,lowat->retransmit.tail,tcp_tx_segment,node);
 				combined=lowat->retransmit.count==1&&current->payload_length==16&&
-					current->corked&&!current->transmitted;
+					current->corked&&!current->transmitted&&
+					lowat->notsent_bytes==16;
 			}
 			lowat->local_mss=16;
 			lowat->peer_mss=16;
@@ -1932,6 +1936,7 @@ int network_selftest_tcp(void){
 	check(
 		!segment->transmitted&&segment->output_retry_pending&&
 		endpoint->output_retry_count==1&&
+		endpoint->notsent_bytes==sizeof(payload)&&
 		segment->deadline>1&&endpoint->last_data_sent_ms==UINT64_MAX&&
 		tcp_timer_deadline_locked(endpoint,0)==segment->deadline&&
 		!endpoint->rto_recovery_active&&!endpoint->total_rto&&!segment->retries,
@@ -1940,7 +1945,7 @@ int network_selftest_tcp(void){
 	tcp_tx_initial_output_result_locked(endpoint,segment,0);
 	check(
 		segment->transmitted&&!segment->output_retry_pending&&
-		!endpoint->output_retry_count&&
+		!endpoint->output_retry_count&&!endpoint->notsent_bytes&&
 		endpoint->last_data_sent_ms!=UINT64_MAX,
 		"start the TCP retransmission timer only after initial output succeeds"
 	);
@@ -1971,6 +1976,7 @@ int network_selftest_tcp(void){
 				tcp_timer_deadline_locked(retry_endpoint,0)==
 					retry_tail->deadline&&
 				retry_endpoint->output_retry_count==1&&
+				retry_endpoint->notsent_bytes==1&&
 				available&&!tcp_send_available_locked(retry_endpoint),
 				"select an initial-output retry behind transmitted TCP data"
 			);
@@ -2001,6 +2007,7 @@ int network_selftest_tcp(void){
 			"retain a Nagle tail behind transmitted data"
 		);
 		segment->transmitted=false;
+		endpoint->notsent_bytes+=segment->payload_length;
 		segment->corked=true;
 		check(
 			!tcp_nagle_flush_ready_locked(endpoint),
@@ -2012,6 +2019,7 @@ int network_selftest_tcp(void){
 			"flush a Nagle tail after its transmitted prefix is acknowledged"
 		);
 		segment->transmitted=true;
+		endpoint->notsent_bytes-=segment->payload_length;
 		segment->nagle_pending=false;
 	}
 	tcp_rto_account_locked(endpoint,timer_read_milliseconds());

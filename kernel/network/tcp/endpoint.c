@@ -606,6 +606,7 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	tcp_tx_get(segment);
 	endpoint->snd_nxt=segment->end_sequence;
 	endpoint->send_bytes+=segment->payload_length;
+	if(!segment->transmitted)endpoint->notsent_bytes+=segment->payload_length;
 	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
 	if(segment->payload_length){
 		endpoint->bytes_sent_total=UINT64_MAX-segment->payload_length<
@@ -649,6 +650,7 @@ bool tcp_tx_replace_tail_locked(
 	tcp_tx_get(replacement);
 	endpoint->snd_nxt=replacement->end_sequence;
 	endpoint->send_bytes+=appended;
+	endpoint->notsent_bytes+=appended;
 	endpoint->bytes_sent_total=UINT64_MAX-appended<endpoint->bytes_sent_total?
 		UINT64_MAX:endpoint->bytes_sent_total+appended;
 	tcp_tx_put(old_tail);
@@ -678,6 +680,8 @@ void tcp_tx_mark_transmitted_locked(
 		segment->transmitted=true;
 		segment->corked=false;
 		segment->nagle_pending=false;
+		endpoint->notsent_bytes=endpoint->notsent_bytes>=segment->payload_length?
+			endpoint->notsent_bytes-segment->payload_length:0;
 		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		if(segment->payload_length)endpoint->last_data_sent_ms=now;
 		wait_queue_wake_all(&endpoint->write_wait);
@@ -830,6 +834,9 @@ void tcp_tx_retire_locked(
 				if(segment->sacked)endpoint->sacked_bytes=
 					endpoint->sacked_bytes>=newly_acknowledged?
 						endpoint->sacked_bytes-newly_acknowledged:0;
+				if(!segment->transmitted)endpoint->notsent_bytes=
+					endpoint->notsent_bytes>=newly_acknowledged?
+						endpoint->notsent_bytes-newly_acknowledged:0;
 				segment->acknowledged_payload=acknowledged;
 				if(acknowledged==segment->payload_length)
 					tcp_segment_delivered_locked(endpoint,segment);
@@ -851,6 +858,9 @@ void tcp_tx_retire_locked(
 		if(segment->sacked)endpoint->sacked_bytes=
 			endpoint->sacked_bytes>=unaccounted?
 				endpoint->sacked_bytes-unaccounted:0;
+		if(!segment->transmitted)endpoint->notsent_bytes=
+			endpoint->notsent_bytes>=unaccounted?
+				endpoint->notsent_bytes-unaccounted:0;
 		if(endpoint->send_bytes>=unaccounted)
 			endpoint->send_bytes-=unaccounted;
 		else endpoint->send_bytes=0;

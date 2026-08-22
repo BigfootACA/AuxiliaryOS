@@ -17,16 +17,8 @@ size_t tcp_send_available_locked(const tcp_endpoint*endpoint){
 }
 
 size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
-	const list*node;
-	size_t total=0;
-	if(!endpoint)return 0;
-	for(node=endpoint->retransmit.head;node;node=node->next){
-		container_val(segment,node,tcp_tx_segment,node);
-		if(segment->transmitted||!segment->payload_length)continue;
-		total=SIZE_MAX-segment->payload_length<total?SIZE_MAX:
-			total+segment->payload_length;
-	}
-	return total;
+	if(!endpoint||!endpoint->retransmit.head)return 0;
+	return endpoint->notsent_bytes;
 }
 
 bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint){

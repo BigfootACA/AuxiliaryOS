@@ -197,6 +197,7 @@ struct tcp_endpoint{
 	size_t send_bytes;
 	size_t send_limit;
 	size_t notsent_lowat;
+	size_t notsent_bytes;
 	size_t sacked_bytes;
 	size_t path_mss;
 	size_t user_mss;
