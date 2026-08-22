@@ -50,6 +50,7 @@ int tcp_getsockopt(
 			case TCP_QUICKACK:number=endpoint->quickack?1:0;break;
 			case TCP_USER_TIMEOUT:number=(int)endpoint->user_timeout_ms;break;
 			case TCP_RTO_MAX_MS:number=(int)endpoint->rto_max_ms;break;
+			case TCP_DELACK_MAX_US:number=(int)(endpoint->delack_max_ms*1000U);break;
 			case TCP_NOTSENT_LOWAT:number=(int)(uint32_t)MIN(endpoint->notsent_lowat,(size_t)UINT_MAX);break;
 			case TCP_WINDOW_CLAMP:number=(int)MIN(endpoint->window_clamp,(size_t)INT_MAX);break;
 			default:r=ENOPROTOOPT;break;

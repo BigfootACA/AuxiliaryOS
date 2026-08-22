@@ -232,7 +232,8 @@ int tcp_input_endpoint(
 			endpoint->ack_deadline=0;
 		}else{
 			endpoint->ack_pending=true;
-			endpoint->ack_deadline=timer_read_milliseconds()+TCP_DELAYED_ACK_MS;
+			endpoint->ack_deadline=timer_read_milliseconds()+
+				tcp_delayed_ack_timeout_locked(endpoint);
 			wait_queue_wake(&tcp_timer_wait);
 		}
 	}

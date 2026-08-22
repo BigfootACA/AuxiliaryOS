@@ -74,6 +74,8 @@
 #define TCP_PERSIST_MIN_MS   1000U
 #define TCP_PERSIST_MAX_MS   60000U
 #define TCP_DELAYED_ACK_MS   40U
+#define TCP_DELACK_MAX_DEFAULT_MS 200U
+#define TCP_TIMEOUT_MIN_MS   2U
 #define TCP_KEEPIDLE_DEFAULT 7200U
 #define TCP_KEEPINTVL_DEFAULT 75U
 #define TCP_KEEPCNT_DEFAULT  9U
@@ -189,6 +191,7 @@ struct tcp_endpoint{
 	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
 	unsigned rto_max_ms;
+	unsigned delack_max_ms;
 	int linger2;
 	unsigned total_retransmits;
 	int error;
@@ -258,6 +261,7 @@ extern void tcp_persist_start_locked(tcp_endpoint*endpoint);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
 extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);
+extern unsigned tcp_delayed_ack_timeout_locked(const tcp_endpoint*endpoint);
 extern unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint);
 extern bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now

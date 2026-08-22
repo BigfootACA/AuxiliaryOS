@@ -49,7 +49,7 @@ int network_selftest_tcp(void){
 	spinlock_init(&owner.lock);
 	{
 		int value=3;
-		unsigned backed_off;
+		unsigned backed_off,delayed_ack;
 		bool immediate;
 		struct linger linger={.l_onoff=1,.l_linger=2};
 		option=(socket_buffer){
@@ -182,6 +182,46 @@ int network_selftest_tcp(void){
 			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MAX_MS,&option)==0&&
 			endpoint->rto_max_ms==TCP_RTO_MAX_DEFAULT_MS,
 			"accept and restore the Linux TCP retransmission timeout ceiling"
+		);
+		check(
+			endpoint->delack_max_ms==TCP_DELACK_MAX_DEFAULT_MS,
+			"initialize the Linux TCP delayed ACK ceiling"
+		);
+		value=1500;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DELACK_MAX_US,&option)==0&&
+			endpoint->delack_max_ms==TCP_TIMEOUT_MIN_MS,
+			"round and set the TCP delayed ACK ceiling"
+		);
+		spinlock_lock(&endpoint->lock);
+		delayed_ack=tcp_delayed_ack_timeout_locked(endpoint);
+		spinlock_unlock(&endpoint->lock);
+		check(delayed_ack==TCP_TIMEOUT_MIN_MS,"enforce the TCP delayed ACK ceiling");
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_DELACK_MAX_US,&option,&option_length
+			)==0&&value==2000&&option_length==sizeof(value),
+			"read the rounded TCP delayed ACK ceiling"
+		);
+		value=1000;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DELACK_MAX_US,&option)==EINVAL&&
+			endpoint->delack_max_ms==TCP_TIMEOUT_MIN_MS,
+			"reject a TCP delayed ACK ceiling below two timer ticks"
+		);
+		value=200001;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DELACK_MAX_US,&option)==EINVAL&&
+			endpoint->delack_max_ms==TCP_TIMEOUT_MIN_MS,
+			"reject a TCP delayed ACK ceiling above 200 milliseconds"
+		);
+		value=TCP_DELACK_MAX_DEFAULT_MS*1000U;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_DELACK_MAX_US,&option)==0&&
+			endpoint->delack_max_ms==TCP_DELACK_MAX_DEFAULT_MS,
+			"accept and restore the Linux TCP delayed ACK ceiling"
 		);
 		value=-1;
 		check(
