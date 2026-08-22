@@ -333,7 +333,7 @@ void inet_endpoint_remove(inet_endpoint*endpoint){
 
 static int inet_enqueue(
 	inet_endpoint*endpoint,uint32_t source,uint32_t local,uint32_t ifindex,
-	uint8_t ttl,const void*data,size_t length
+	uint8_t tos,uint8_t ttl,const void*data,size_t length
 ){
 	inet_packet*packet;
 	size_t charge;
@@ -347,6 +347,7 @@ static int inet_enqueue(
 	packet->source=source;
 	packet->local=local;
 	packet->ifindex=ifindex;
+	packet->tos=tos;
 	packet->ttl=ttl;
 	if(length)memcpy(packet->data,data,length);
 	spinlock_lock(&endpoint->lock);
@@ -392,11 +393,13 @@ static void ipv4_deliver_raw(
 		endpoint=selected[i];
 		if(endpoint->type==SOCK_RAW)
 			(void)inet_enqueue(
-				endpoint,header->saddr,header->daddr,dev->ifindex,header->ttl,
+				endpoint,header->saddr,header->daddr,dev->ifindex,
+				header->tos,header->ttl,
 				packet,total
 			);
 		else (void)inet_enqueue(
-			endpoint,header->saddr,header->daddr,dev->ifindex,header->ttl,
+			endpoint,header->saddr,header->daddr,dev->ifindex,
+			header->tos,header->ttl,
 			(const uint8_t*)packet+header_length,total-header_length
 		);
 		inet_endpoint_put(endpoint);

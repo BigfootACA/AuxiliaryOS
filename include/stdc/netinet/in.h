@@ -57,6 +57,7 @@ static inline uint32_t ntohl(uint32_t value){return value;}
 #define IP_PKTINFO 8
 #define IP_MTU_DISCOVER 10
 #define IP_RECVTTL 12
+#define IP_RECVTOS 13
 #define IP_MTU 14
 #define IP_UNICAST_IF 50
 

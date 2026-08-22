@@ -304,8 +304,8 @@ static int inet_recvmsg(
 	size_t copy,reported;
 	uint64_t timeout,deadline=0;
 	uint32_t local,ifindex;
-	uint8_t ttl;
-	bool recv_pktinfo,recv_ttl;
+	uint8_t tos,ttl;
+	bool recv_pktinfo,recv_ttl,recv_tos;
 	int r=0;
 	bool peek;
 	if(received)*received=0;
@@ -345,9 +345,11 @@ static int inet_recvmsg(
 	copy=MIN(message->length,packet->length);
 	local=packet->local;
 	ifindex=packet->ifindex;
+	tos=packet->tos;
 	ttl=packet->ttl;
 	recv_pktinfo=endpoint->recv_pktinfo;
 	recv_ttl=endpoint->recv_ttl;
+	recv_tos=endpoint->recv_tos;
 	if(copy<packet->length)message->result_flags|=MSG_TRUNC;
 	if(message->has_name)ipv4_raw_address_store(&message->name,packet->source);
 	spinlock_unlock(&endpoint->lock);
@@ -367,6 +369,11 @@ static int inet_recvmsg(
 	if(recv_ttl){
 		int value=ttl;
 		r=inet_control_append(message,IP_TTL,&value,sizeof(value));
+		if(r)goto unlocked;
+	}
+	if(recv_tos){
+		int value=tos;
+		r=inet_control_append(message,IP_TOS,&value,sizeof(value));
 		if(r)goto unlocked;
 	}
 	reported=has_bit(message->flags,MSG_TRUNC)?packet->length:copy;
@@ -449,11 +456,12 @@ static int inet_setsockopt(
 			spinlock_unlock(&endpoint->lock);
 			return 0;
 		}
-		if(option==IP_PKTINFO||option==IP_RECVTTL){
+		if(option==IP_PKTINFO||option==IP_RECVTTL||option==IP_RECVTOS){
 			if((r=inet_option_read_int(value,&number))!=0)return r;
 			spinlock_lock(&endpoint->lock);
 			if(option==IP_PKTINFO)endpoint->recv_pktinfo=number!=0;
-			else endpoint->recv_ttl=number!=0;
+			else if(option==IP_RECVTTL)endpoint->recv_ttl=number!=0;
+			else endpoint->recv_tos=number!=0;
 			spinlock_unlock(&endpoint->lock);
 			return 0;
 		}
@@ -490,6 +498,8 @@ static int inet_getsockopt(
 		number=endpoint->recv_pktinfo?1:0;
 	else if(level==SOL_IP&&option==IP_RECVTTL)
 		number=endpoint->recv_ttl?1:0;
+	else if(level==SOL_IP&&option==IP_RECVTOS)
+		number=endpoint->recv_tos?1:0;
 	else if(level==SOL_SOCKET&&option==SO_BROADCAST)number=endpoint->broadcast?1:0;
 	else if(level==SOL_SOCKET&&option==SO_DONTROUTE)number=endpoint->dont_route?1:0;
 	else{

@@ -60,6 +60,7 @@ typedef struct inet_packet{
 	uint32_t source;
 	uint32_t local;
 	uint32_t ifindex;
+	uint8_t tos;
 	uint8_t ttl;
 	uint8_t data[];
 }inet_packet;
@@ -78,6 +79,7 @@ struct inet_endpoint{
 	uint32_t peer;
 	bool recv_pktinfo;
 	bool recv_ttl;
+	bool recv_tos;
 	int type;
 	int protocol;
 	uint8_t ttl;
