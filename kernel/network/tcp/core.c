@@ -129,6 +129,14 @@ size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint){
 	return MAX((size_t)1,MIN(endpoint->local_mss,endpoint->peer_mss));
 }
 
+void tcp_output_account_locked(tcp_endpoint*endpoint,size_t payload){
+	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
+	if(!payload)return;
+	if(endpoint->data_segments_out<UINT32_MAX)endpoint->data_segments_out++;
+	endpoint->bytes_sent_total=UINT64_MAX-payload<endpoint->bytes_sent_total?
+		UINT64_MAX:endpoint->bytes_sent_total+payload;
+}
+
 void tcp_retransmit_account_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
@@ -136,9 +144,7 @@ void tcp_retransmit_account_locked(
 		segment->payload_length-segment->acknowledged_payload:0;
 	segment->retransmitted=true;
 	if(endpoint->total_retransmits<UINT_MAX)endpoint->total_retransmits++;
-	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
-	if(segment->payload_length&&endpoint->data_segments_out<UINT32_MAX)
-		endpoint->data_segments_out++;
+	tcp_output_account_locked(endpoint,payload);
 	endpoint->bytes_retrans_total=UINT64_MAX-payload<endpoint->bytes_retrans_total?
 		UINT64_MAX:endpoint->bytes_retrans_total+payload;
 }

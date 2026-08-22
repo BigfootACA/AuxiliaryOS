@@ -334,6 +334,7 @@ extern void tcp_reordering_record_locked(
 extern void tcp_sack_clear_locked(tcp_endpoint*endpoint);
 extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);
 extern size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint);
+extern void tcp_output_account_locked(tcp_endpoint*endpoint,size_t payload);
 extern void tcp_retransmit_account_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern bool tcp_output_error_retryable(int error);
 extern size_t tcp_initial_congestion_window(size_t mss);

@@ -606,14 +606,6 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	endpoint->snd_nxt=segment->end_sequence;
 	endpoint->send_bytes+=segment->payload_length;
 	if(!segment->transmitted)endpoint->notsent_bytes+=segment->payload_length;
-	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
-	if(segment->payload_length){
-		endpoint->bytes_sent_total=UINT64_MAX-segment->payload_length<
-			endpoint->bytes_sent_total?UINT64_MAX:
-			endpoint->bytes_sent_total+segment->payload_length;
-		if(endpoint->data_segments_out<UINT32_MAX)
-			endpoint->data_segments_out++;
-	}
 	tcp_chrono_refresh_locked(endpoint,now);
 	wait_queue_wake(&tcp_timer_wait);
 }
@@ -650,8 +642,6 @@ bool tcp_tx_replace_tail_locked(
 	endpoint->snd_nxt=replacement->end_sequence;
 	endpoint->send_bytes+=appended;
 	endpoint->notsent_bytes+=appended;
-	endpoint->bytes_sent_total=UINT64_MAX-appended<endpoint->bytes_sent_total?
-		UINT64_MAX:endpoint->bytes_sent_total+appended;
 	tcp_tx_put(old_tail);
 	tcp_chrono_refresh_locked(endpoint,now);
 	wait_queue_wake(&tcp_timer_wait);
@@ -681,6 +671,7 @@ void tcp_tx_mark_transmitted_locked(
 		segment->nagle_pending=false;
 		endpoint->notsent_bytes=endpoint->notsent_bytes>=segment->payload_length?
 			endpoint->notsent_bytes-segment->payload_length:0;
+		tcp_output_account_locked(endpoint,segment->payload_length);
 		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		if(segment->payload_length)endpoint->last_data_sent_ms=now;
 		wait_queue_wake_all(&endpoint->write_wait);

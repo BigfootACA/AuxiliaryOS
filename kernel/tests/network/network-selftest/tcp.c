@@ -1465,9 +1465,15 @@ int network_selftest_tcp(void){
 					coalesced->retransmit.count==1&&
 					coalesced->snd_nxt==syn_sequence+48U&&
 					coalesced->send_bytes==48&&coalesced->notsent_bytes==48&&
+					!coalesced->bytes_sent_total&&!coalesced->segments_out&&
+					!coalesced->data_segments_out,
+					"replace an unsent TCP tail without duplicating queue accounting"
+				);
+				tcp_tx_mark_transmitted_locked(coalesced,replacement);
+				check(
 					coalesced->bytes_sent_total==48&&
 					coalesced->segments_out==1&&coalesced->data_segments_out==1,
-					"replace an unsent TCP tail without duplicating queue accounting"
+					"account a coalesced TCP tail only after first output"
 				);
 				spinlock_unlock(&coalesced->lock);
 				check(
@@ -1516,14 +1522,18 @@ int network_selftest_tcp(void){
 			tcp_info_snapshot_locked(unsent,&info);
 			check(
 				tcp_first_unsent_locked(unsent)==segments[2]&&
-				info.tcpi_unacked==2&&info.tcpi_notsent_bytes==4,
+				info.tcpi_unacked==2&&info.tcpi_notsent_bytes==4&&
+				info.tcpi_segs_out==2&&info.tcpi_data_segs_out==2&&
+				info.tcpi_bytes_sent==8,
 				"exclude an unsent TCP suffix from packets in flight"
 			);
 			tcp_tx_mark_transmitted_locked(unsent,segments[2]);
 			tcp_info_snapshot_locked(unsent,&info);
 			check(
 				!tcp_first_unsent_locked(unsent)&&
-				info.tcpi_unacked==3&&!info.tcpi_notsent_bytes,
+				info.tcpi_unacked==3&&!info.tcpi_notsent_bytes&&
+				info.tcpi_segs_out==3&&info.tcpi_data_segs_out==3&&
+				info.tcpi_bytes_sent==12,
 				"report the complete transmitted TCP flight"
 			);
 			spinlock_unlock(&unsent->lock);
@@ -2268,6 +2278,8 @@ int network_selftest_tcp(void){
 	check(
 		endpoint->bytes_retrans_total==32U&&
 		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1&&
+		info.tcpi_bytes_sent==sizeof(payload)+32U&&
+		info.tcpi_segs_out==2&&info.tcpi_data_segs_out==2&&
 		!info.tcpi_retransmits&&info.tcpi_lost==1&&info.tcpi_retrans==1&&
 		!info.tcpi_delivered,
 		"distinguish current TCP retransmissions from timeout retry depth"
