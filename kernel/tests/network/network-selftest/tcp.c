@@ -349,6 +349,36 @@ int network_selftest_tcp(void){
 		option_length=sizeof(value);
 		check(
 			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN,&option,&option_length
+			)==0&&value==0&&option_length==sizeof(value),
+			"report server-side TCP Fast Open as disabled"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_FASTOPEN,&option)==0,
+			"allow disabling server-side TCP Fast Open"
+		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_FASTOPEN,&option)==EOPNOTSUPP,
+			"report unavailable server-side TCP Fast Open support"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_FASTOPEN,&option)==EINVAL,
+			"reject a negative server-side TCP Fast Open queue"
+		);
+		endpoint->state=TCP_ESTABLISHED;
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_FASTOPEN,&option)==EINVAL,
+			"reject changing server-side TCP Fast Open after connect"
+		);
+		endpoint->state=TCP_CLOSE;
+		value=-1;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
 				&owner,SOL_TCP,TCP_FASTOPEN_CONNECT,&option,&option_length
 			)==0&&value==0&&option_length==sizeof(value),
 			"report TCP Fast Open connect as disabled"
