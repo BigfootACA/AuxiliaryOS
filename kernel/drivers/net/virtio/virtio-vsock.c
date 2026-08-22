@@ -157,7 +157,7 @@ static int virtio_vsock_update_guest_cid(virtio_vsock*vs){
 static void vsock_packet_header(
 	virtio_vsock_hdr*header,uint64_t src_cid,uint64_t dst_cid,
 	uint32_t src_port,uint32_t dst_port,uint16_t type,uint16_t op,
-	uint32_t flags,uint32_t fwd_count,size_t length
+	uint32_t flags,uint32_t buf_alloc,uint32_t fwd_count,size_t length
 ){
 	memzero(header,sizeof(*header));
 	header->src_cid=virtio_cpu_to_le64(src_cid);
@@ -168,14 +168,15 @@ static void vsock_packet_header(
 	header->type=virtio_cpu_to_le16(type);
 	header->op=virtio_cpu_to_le16(op);
 	header->flags=virtio_cpu_to_le32(flags);
-	header->buf_alloc=virtio_cpu_to_le32(VSOCK_RX_SIZE);
+	header->buf_alloc=virtio_cpu_to_le32(buf_alloc);
 	header->fwd_cnt=virtio_cpu_to_le32(fwd_count);
 }
 
 static int virtio_vsock_send_frame_with_credit(
 	virtio_vsock*vs,uint64_t src_cid,uint64_t dst_cid,
 	uint32_t src_port,uint32_t dst_port,uint16_t type,uint16_t op,
-	uint32_t flags,uint32_t fwd_count,const void*payload,size_t length
+	uint32_t flags,uint32_t buf_alloc,uint32_t fwd_count,
+	const void*payload,size_t length
 ){
 	virtio_vsock_tx_packet*packet;
 	virtio_sg sg;
@@ -193,7 +194,7 @@ static int virtio_vsock_send_frame_with_credit(
 	packet->size=sizeof(virtio_vsock_hdr)+length;
 	vsock_packet_header(
 		(virtio_vsock_hdr*)packet->data,src_cid,dst_cid,src_port,dst_port,
-		type,op,flags,fwd_count,length
+		type,op,flags,buf_alloc,fwd_count,length
 	);
 	if(length)memcpy(packet->data+sizeof(virtio_vsock_hdr),payload,length);
 	sg=(virtio_sg){
@@ -218,10 +219,11 @@ static int virtio_vsock_send_frame_with_credit(
 static int virtio_vsock_send_frame(
 	virtio_vsock*vs,uint64_t src_cid,uint64_t dst_cid,
 	uint32_t src_port,uint32_t dst_port,uint16_t type,uint16_t op,
-	uint32_t flags,const void*payload,size_t length
+	uint32_t flags,uint32_t buf_alloc,const void*payload,size_t length
 ){
 	return virtio_vsock_send_frame_with_credit(
-		vs,src_cid,dst_cid,src_port,dst_port,type,op,flags,0,payload,length
+		vs,src_cid,dst_cid,src_port,dst_port,type,op,flags,
+		buf_alloc,0,payload,length
 	);
 }
 
@@ -243,7 +245,8 @@ static int virtio_vsock_connect(vsock_transport_endpoint*endpoint){
 	guest_cid=virtio_vsock_guest_cid(vs);
 	r=virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_REQUEST,0,NULL,0
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_REQUEST,0,
+		vsock_transport_buffer_size(endpoint),NULL,0
 	);
 	virtio_vsock_active_put(vs);
 	return r;
@@ -267,7 +270,8 @@ static int virtio_vsock_accept(vsock_transport_endpoint*endpoint){
 	guest_cid=virtio_vsock_guest_cid(vs);
 	r=virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RESPONSE,0,NULL,0
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RESPONSE,0,
+		vsock_transport_buffer_size(endpoint),NULL,0
 	);
 	virtio_vsock_active_put(vs);
 	return r;
@@ -294,7 +298,8 @@ static int virtio_vsock_send(
 	guest_cid=virtio_vsock_guest_cid(vs);
 	r=virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RW,flags,data,length
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RW,flags,
+		vsock_transport_buffer_size(endpoint),data,length
 	);
 	virtio_vsock_active_put(vs);
 	return r;
@@ -321,7 +326,7 @@ static int virtio_vsock_credit(
 	r=virtio_vsock_send_frame_with_credit(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
 		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_CREDIT_UPDATE,0,
-		fwd_count,NULL,0
+		vsock_transport_buffer_size(endpoint),fwd_count,NULL,0
 	);
 	virtio_vsock_active_put(vs);
 	return r;
@@ -348,7 +353,8 @@ static int virtio_vsock_shutdown(vsock_transport_endpoint*endpoint,int how){
 	guest_cid=virtio_vsock_guest_cid(vs);
 	r=virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_SHUTDOWN,flags,NULL,0
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_SHUTDOWN,flags,
+		vsock_transport_buffer_size(endpoint),NULL,0
 	);
 	virtio_vsock_active_put(vs);
 	return r;
@@ -367,7 +373,8 @@ static void virtio_vsock_close(vsock_transport_endpoint*endpoint){
 	guest_cid=virtio_vsock_guest_cid(vs);
 	if(local&&peer)(void)virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RST,0,NULL,0
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RST,0,
+		vsock_transport_buffer_size(endpoint),NULL,0
 	);
 	virtio_vsock_active_put(vs);
 }
@@ -484,7 +491,7 @@ static void virtio_vsock_process_rx(
 				vs,guest_cid,virtio_le64_to_cpu(header.src_cid),
 				virtio_le32_to_cpu(header.dst_port),
 				virtio_le32_to_cpu(header.src_port),type,VIRTIO_VSOCK_OP_RST,
-				0,NULL,0
+				0,0,NULL,0
 			);
 		}
 	}

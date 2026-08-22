@@ -35,8 +35,10 @@ static uint32_t vsock_test_transport_local_cid(void){
 	return VSOCK_TEST_LOCAL_CID;
 }
 
+static uint32_t vsock_test_accept_buffer_size;
+
 static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
-	(void)endpoint;
+	vsock_test_accept_buffer_size=vsock_transport_buffer_size(endpoint);
 	return 0;
 }
 
@@ -85,13 +87,14 @@ static int vsock_test_transport_send(
 
 static unsigned vsock_test_credit_updates;
 static uint32_t vsock_test_forward_count;
+static uint32_t vsock_test_credit_buffer_size;
 
 static int vsock_test_transport_credit(
 	vsock_transport_endpoint*endpoint,uint32_t fwd_count
 ){
-	(void)endpoint;
 	vsock_test_credit_updates++;
 	vsock_test_forward_count=fwd_count;
+	vsock_test_credit_buffer_size=vsock_transport_buffer_size(endpoint);
 	return 0;
 }
 
@@ -104,6 +107,109 @@ static const vsock_transport_ops vsock_test_transport={
 	.close=vsock_test_transport_close,
 	.max_payload=4U,
 };
+
+static int vsock_test_buffer_set(
+	file*fo,int option,uint64_t value,size_t length
+){
+	socket_buffer buffer={
+		.address=(uintn_t)&value,
+		.length=length,
+	};
+	return socket_setsockopt(socket_from_file(fo),AF_VSOCK,option,&buffer);
+}
+
+static bool vsock_test_buffer_equals(file*fo,int option,uint64_t expected){
+	uint64_t value=0;
+	socket_buffer buffer={
+		.address=(uintn_t)&value,
+		.length=sizeof(value),
+	};
+	socklen_t length=sizeof(value);
+	return socket_getsockopt(
+		socket_from_file(fo),AF_VSOCK,option,&buffer,&length
+	)==0&&length==sizeof(value)&&value==expected;
+}
+
+static int network_selftest_vsock_buffer_options(void){
+	file*options=NULL;
+	uint64_t value=0;
+	socket_buffer buffer={
+		.address=(uintn_t)&value,
+		.length=sizeof(value),
+	};
+	socklen_t length;
+	int failed=0;
+	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&options)==0,
+		"create an AF_VSOCK buffer option socket"
+	);
+	if(options){
+		check(
+			vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,256U*1024U
+			)&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_MIN_SIZE,128U
+			)&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_MAX_SIZE,256U*1024U
+			),
+			"read the Linux-compatible AF_VSOCK buffer defaults"
+		);
+		length=sizeof(value)-1U;
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,4096U,sizeof(value)-1U
+			)==EINVAL&&socket_getsockopt(
+				socket_from_file(options),AF_VSOCK,SO_VM_SOCKETS_BUFFER_SIZE,
+				&buffer,&length
+			)==EINVAL,
+			"require 64-bit AF_VSOCK buffer option payloads"
+		);
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,64U,sizeof(value)
+			)==0&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,128U
+			),
+			"clamp the AF_VSOCK buffer size to its minimum"
+		);
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_MIN_SIZE,4096U,sizeof(value)
+			)==0&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_MIN_SIZE,4096U
+			)&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,4096U
+			),
+			"reclamp the AF_VSOCK buffer after raising its minimum"
+		);
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_MAX_SIZE,2048U,sizeof(value)
+			)==0&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_MAX_SIZE,2048U
+			)&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,2048U
+			),
+			"reclamp the AF_VSOCK buffer after lowering its maximum"
+		);
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_MIN_SIZE,128U,sizeof(value)
+			)==0&&vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_MAX_SIZE,32768U,sizeof(value)
+			)==0&&vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,65536U,sizeof(value)
+			)==0&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,32768U
+			),
+			"clamp an AF_VSOCK buffer assignment to its maximum"
+		);
+		file_unref(options);
+	}
+	#undef check
+	return failed;
+}
 
 static int network_selftest_vsock_connect_timeout(
 	const socket_address*address,const sockaddr_vm*remote
@@ -322,6 +428,7 @@ static int network_selftest_vsock_transport_reset(void){
 	if(r)goto done;
 	registered=true;
 	memcpy(address.data,&remote_address,sizeof(remote_address));
+	failed+=network_selftest_vsock_buffer_options();
 	failed+=network_selftest_vsock_connect_timeout(&address,&remote_address);
 	check(file_open(NULL,&device,"/dev/vsock",FILE_READ)==0,"open the Linux-compatible VSOCK control device");
 	if(device){
@@ -387,6 +494,22 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			client_address.svm_cid==VSOCK_TEST_LOCAL_CID,
 			"publish the transport local CID for an AF_VSOCK connection"
+		);
+		vsock_test_credit_updates=0;
+		vsock_test_forward_count=UINT32_MAX;
+		vsock_test_credit_buffer_size=0;
+		check(
+			vsock_test_buffer_set(
+				client,SO_VM_SOCKETS_BUFFER_SIZE,4096U,sizeof(uint64_t)
+			)==0&&vsock_test_credit_updates==1U&&
+			vsock_test_forward_count==0U&&
+			vsock_test_credit_buffer_size==4096U&&
+			vsock_test_buffer_equals(
+				client,SO_VM_SOCKETS_BUFFER_SIZE,4096U
+			)&&vsock_test_buffer_set(
+				client,SO_VM_SOCKETS_BUFFER_SIZE,4096U,sizeof(uint64_t)
+			)==0&&vsock_test_credit_updates==1U,
+			"publish one AF_VSOCK credit update after changing the receive window"
 		);
 		vsock_test_send_reset();
 		check(
@@ -582,7 +705,14 @@ static int network_selftest_vsock_transport_reset(void){
 		socket_bind(socket_from_file(listener),&address)==0&&
 		socket_getname(socket_from_file(listener),&local,false)==0&&
 		local.length==sizeof(listener_address)&&
-		socket_listen(socket_from_file(listener),4)==0,
+		socket_listen(socket_from_file(listener),4)==0&&
+		vsock_test_buffer_set(
+			listener,SO_VM_SOCKETS_BUFFER_MIN_SIZE,1024U,sizeof(uint64_t)
+		)==0&&vsock_test_buffer_set(
+			listener,SO_VM_SOCKETS_BUFFER_MAX_SIZE,128U*1024U,sizeof(uint64_t)
+		)==0&&vsock_test_buffer_set(
+			listener,SO_VM_SOCKETS_BUFFER_SIZE,64U*1024U,sizeof(uint64_t)
+		)==0,
 		"create an AF_VSOCK transport listener"
 	);
 	if(listener&&local.length==sizeof(listener_address)){
@@ -613,11 +743,21 @@ static int network_selftest_vsock_transport_reset(void){
 			)==EAGAIN&&accepted==NULL,
 			"discard pending AF_VSOCK connections during transport reset"
 		);
+		vsock_test_accept_buffer_size=0;
 		check(
 			vsock_transport_rx(
 				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
-			)==0&&
+			)==0&&vsock_test_accept_buffer_size==64U*1024U,
+			"advertise a pending AF_VSOCK connection's inherited buffer"
+		);
+		check(
+			vsock_test_buffer_set(
+				listener,SO_VM_SOCKETS_BUFFER_SIZE,32U*1024U,sizeof(uint64_t)
+			)==0,
+			"change an AF_VSOCK listener buffer after queuing a connection"
+		);
+		check(
 			socket_accept(
 				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
 			)==0&&accepted!=NULL,
@@ -657,6 +797,18 @@ static int network_selftest_vsock_transport_reset(void){
 			.iov_count=1,
 			.length=sizeof(output),
 		};
+		check(
+			vsock_test_buffer_equals(
+				accepted,SO_VM_SOCKETS_BUFFER_SIZE,64U*1024U
+			)&&vsock_test_buffer_equals(
+				accepted,SO_VM_SOCKETS_BUFFER_MIN_SIZE,1024U
+			)&&vsock_test_buffer_equals(
+				accepted,SO_VM_SOCKETS_BUFFER_MAX_SIZE,128U*1024U
+			)&&vsock_test_buffer_equals(
+				listener,SO_VM_SOCKETS_BUFFER_SIZE,32U*1024U
+			),
+			"inherit an AF_VSOCK listener's request-time buffer options"
+		);
 		check(
 			socket_getname(socket_from_file(accepted),&accepted_local,false)==0&&
 			accepted_local.length==sizeof(accepted_address),

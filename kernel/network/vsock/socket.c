@@ -32,9 +32,11 @@
 
 #define VSOCK_LOCAL_NAME_OFFSET 1U
 #define VSOCK_LOCAL_NAME_SIZE (VSOCK_LOCAL_NAME_OFFSET+sizeof(uint32_t)+sizeof(uint32_t))
-#define VSOCK_HOST_BUFFER_SIZE (64U*1024U)
 #define VSOCK_ACCEPT_POLL_MS 10U
 #define VSOCK_DEFAULT_CONNECT_TIMEOUT_MS 2000U
+#define VSOCK_DEFAULT_BUFFER_SIZE (256U*1024U)
+#define VSOCK_DEFAULT_BUFFER_MIN_SIZE 128U
+#define VSOCK_DEFAULT_BUFFER_MAX_SIZE (256U*1024U)
 #define VSOCK_TIMER_BATCH 64U
 #define VSOCK_TIMER_IDLE_MS 1000U
 
@@ -63,6 +65,10 @@ struct vsock_transport_endpoint{
 	uint32_t tx_count;
 	uint32_t peer_fwd_count;
 	uint32_t peer_buf_alloc;
+	uint32_t receive_limit;
+	uint64_t accepted_connect_timeout_ms;
+	uint64_t accepted_buffer_min_size;
+	uint64_t accepted_buffer_max_size;
 	uint64_t connect_deadline;
 	int error;
 	bool connected;
@@ -81,6 +87,9 @@ struct vsock_socket_state{
 	vsock_socket_state*next;
 	socket*sock;
 	uint64_t connect_timeout_ms;
+	uint64_t buffer_size;
+	uint64_t buffer_min_size;
+	uint64_t buffer_max_size;
 };
 
 struct vsock_host_packet{
@@ -161,12 +170,28 @@ static vsock_transport_endpoint*vsock_transport_endpoint_get(
 
 static void vsock_transport_endpoint_put(vsock_transport_endpoint*endpoint);
 
+static vsock_transport_endpoint*vsock_transport_socket_get(socket*sock){
+	vsock_transport_endpoint*endpoint;
+	if(!sock)return NULL;
+	spinlock_lock(&vsock_transport_lock);
+	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next)
+		if(endpoint->sock==sock){
+			vsock_transport_endpoint_get(endpoint);
+			break;
+		}
+	spinlock_unlock(&vsock_transport_lock);
+	return endpoint;
+}
+
 static int vsock_socket_state_add(socket*sock){
 	vsock_socket_state*state;
 	if(unlikely(!sock))RET(EINVAL);
 	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
 	state->sock=sock;
 	state->connect_timeout_ms=VSOCK_DEFAULT_CONNECT_TIMEOUT_MS;
+	state->buffer_size=VSOCK_DEFAULT_BUFFER_SIZE;
+	state->buffer_min_size=VSOCK_DEFAULT_BUFFER_MIN_SIZE;
+	state->buffer_max_size=VSOCK_DEFAULT_BUFFER_MAX_SIZE;
 	spinlock_lock(&vsock_socket_lock);
 	state->next=vsock_socket_states;
 	vsock_socket_states=state;
@@ -207,17 +232,110 @@ static int vsock_socket_set_connect_timeout(socket*sock,uint64_t timeout){
 	return state?0:SETERR(EINVAL);
 }
 
-static vsock_transport_endpoint*vsock_transport_socket_get(socket*sock){
-	vsock_transport_endpoint*endpoint;
-	if(!sock)return NULL;
-	spinlock_lock(&vsock_transport_lock);
-	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next)
-		if(endpoint->sock==sock){
-			vsock_transport_endpoint_get(endpoint);
-			break;
+static int vsock_socket_buffer_get(socket*sock,int option,uint64_t*out){
+	vsock_socket_state*state;
+	if(unlikely(!sock||!out))RET(EINVAL);
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(state)switch(option){
+		case SO_VM_SOCKETS_BUFFER_SIZE:*out=state->buffer_size;break;
+		case SO_VM_SOCKETS_BUFFER_MIN_SIZE:*out=state->buffer_min_size;break;
+		case SO_VM_SOCKETS_BUFFER_MAX_SIZE:*out=state->buffer_max_size;break;
+		default:state=NULL;break;
+	}
+	spinlock_unlock(&vsock_socket_lock);
+	return state?0:SETERR(EINVAL);
+}
+
+static int vsock_socket_buffer_set(socket*sock,int option,uint64_t value){
+	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
+	const vsock_transport_ops*ops=NULL;
+	vsock_socket_state*state;
+	uint32_t forward_count=0;
+	uint64_t before;
+	bool notify=false;
+	int r=0;
+	if(unlikely(!sock))RET(EINVAL);
+	if(endpoint)spinlock_lock(&endpoint->lock);
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(!state){
+		r=EINVAL;
+		goto done;
+	}
+	before=state->buffer_size;
+	switch(option){
+		case SO_VM_SOCKETS_BUFFER_SIZE:state->buffer_size=value;break;
+		case SO_VM_SOCKETS_BUFFER_MIN_SIZE:state->buffer_min_size=value;break;
+		case SO_VM_SOCKETS_BUFFER_MAX_SIZE:state->buffer_max_size=value;break;
+		default:
+			r=EINVAL;
+			goto done;
+	}
+	if(state->buffer_size<state->buffer_min_size)
+		state->buffer_size=state->buffer_min_size;
+	if(state->buffer_size>state->buffer_max_size)
+		state->buffer_size=state->buffer_max_size;
+	if(state->buffer_size>UINT32_MAX)state->buffer_size=UINT32_MAX;
+	if(endpoint){
+		endpoint->receive_limit=(uint32_t)state->buffer_size;
+		if(before!=state->buffer_size&&!endpoint->closed&&!endpoint->listener){
+			ops=endpoint->ops;
+			forward_count=endpoint->forward_count;
+			notify=true;
 		}
-	spinlock_unlock(&vsock_transport_lock);
-	return endpoint;
+	}
+	done:
+	spinlock_unlock(&vsock_socket_lock);
+	if(endpoint)spinlock_unlock(&endpoint->lock);
+	if(notify&&ops&&ops->credit)(void)ops->credit(endpoint,forward_count);
+	vsock_transport_endpoint_put(endpoint);
+	return r?SETERR(r):0;
+}
+
+static int vsock_socket_state_snapshot(
+	socket*sock,uint64_t*connect_timeout,uint64_t*buffer_size,
+	uint64_t*buffer_min_size,uint64_t*buffer_max_size
+){
+	vsock_socket_state*state;
+	if(unlikely(
+		!sock||!connect_timeout||!buffer_size||!buffer_min_size||
+		!buffer_max_size
+	))RET(EINVAL);
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(state){
+		*connect_timeout=state->connect_timeout_ms;
+		*buffer_size=state->buffer_size;
+		*buffer_min_size=state->buffer_min_size;
+		*buffer_max_size=state->buffer_max_size;
+	}
+	spinlock_unlock(&vsock_socket_lock);
+	return state?0:SETERR(EINVAL);
+}
+
+static int vsock_socket_state_apply(
+	socket*sock,uint64_t connect_timeout,uint64_t buffer_size,
+	uint64_t buffer_min_size,uint64_t buffer_max_size
+){
+	vsock_socket_state*state;
+	if(unlikely(!sock))RET(EINVAL);
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(state){
+		state->connect_timeout_ms=connect_timeout;
+		state->buffer_size=buffer_size;
+		state->buffer_min_size=buffer_min_size;
+		state->buffer_max_size=buffer_max_size;
+	}
+	spinlock_unlock(&vsock_socket_lock);
+	return state?0:SETERR(EINVAL);
+}
+
+static uint32_t vsock_socket_receive_limit(socket*sock){
+	uint64_t size=VSOCK_DEFAULT_BUFFER_SIZE;
+	(void)vsock_socket_buffer_get(sock,SO_VM_SOCKETS_BUFFER_SIZE,&size);
+	return (uint32_t)MIN(size,(uint64_t)UINT32_MAX);
 }
 
 static bool vsock_transport_socket_present(socket*sock){
@@ -418,6 +536,15 @@ const sockaddr_vm*vsock_transport_peer(const vsock_transport_endpoint*endpoint){
 
 uint16_t vsock_transport_type(const vsock_transport_endpoint*endpoint){
 	return endpoint?endpoint->type:0U;
+}
+
+uint32_t vsock_transport_buffer_size(vsock_transport_endpoint*endpoint){
+	uint32_t size=0;
+	if(!endpoint)return 0;
+	spinlock_lock(&endpoint->lock);
+	size=endpoint->receive_limit;
+	spinlock_unlock(&endpoint->lock);
+	return size;
 }
 
 void*vsock_transport_private(vsock_transport_endpoint*endpoint){
@@ -765,8 +892,8 @@ int vsock_transport_rx(
 	}
 	spinlock_lock(&endpoint->lock);
 	if(
-		endpoint->queued_bytes>VSOCK_HOST_BUFFER_SIZE||
-		length>VSOCK_HOST_BUFFER_SIZE-endpoint->queued_bytes
+		endpoint->queued_bytes>endpoint->receive_limit||
+		length>endpoint->receive_limit-endpoint->queued_bytes
 	){
 		spinlock_unlock(&endpoint->lock);
 		vsock_transport_abort_endpoint(endpoint,ENOBUFS);
@@ -792,8 +919,8 @@ int vsock_transport_rx(
 		RET(ECONNRESET);
 	}
 	if(
-		endpoint->queued_bytes>VSOCK_HOST_BUFFER_SIZE||
-		length>VSOCK_HOST_BUFFER_SIZE-endpoint->queued_bytes
+		endpoint->queued_bytes>endpoint->receive_limit||
+		length>endpoint->receive_limit-endpoint->queued_bytes
 	){
 		spinlock_unlock(&endpoint->lock);
 		vsock_host_packet_free(packet);
@@ -864,6 +991,8 @@ static int vsock_host_endpoint_register(
 	endpoint->listener=listener;
 	endpoint->pending_accept=pending_accept;
 	endpoint->type=sock&&sock->type==SOCK_SEQPACKET?2U:1U;
+	endpoint->receive_limit=sock?
+		vsock_socket_receive_limit(sock):VSOCK_DEFAULT_BUFFER_SIZE;
 	spinlock_lock(&vsock_transport_lock);
 	for(it=vsock_transport_endpoints;it;it=it->next)
 		if(
@@ -905,6 +1034,7 @@ static int vsock_host_listener_request(
 	vsock_transport_endpoint*child;
 	sockaddr_vm local,peer;
 	const vsock_transport_ops*ops;
+	uint64_t connect_timeout,buffer_size,buffer_min_size,buffer_max_size;
 	int r;
 	if(unlikely(!listener))RET(EINVAL);
 	spinlock_lock(&listener->lock);
@@ -926,7 +1056,12 @@ static int vsock_host_listener_request(
 	}
 	local=listener->local;
 	ops=listener->ops;
+	r=vsock_socket_state_snapshot(
+		listener->sock,&connect_timeout,&buffer_size,
+		&buffer_min_size,&buffer_max_size
+	);
 	spinlock_unlock(&listener->lock);
+	if(r)return r;
 	peer=(sockaddr_vm){
 		.svm_family=AF_VSOCK,
 		.svm_cid=(uint32_t)src_cid,
@@ -939,6 +1074,10 @@ static int vsock_host_listener_request(
 	spinlock_lock(&child->lock);
 	child->connected=true;
 	child->type=type;
+	child->receive_limit=(uint32_t)MIN(buffer_size,(uint64_t)UINT32_MAX);
+	child->accepted_connect_timeout_ms=connect_timeout;
+	child->accepted_buffer_min_size=buffer_min_size;
+	child->accepted_buffer_max_size=buffer_max_size;
 	vsock_transport_update_credit_locked(child,buf_alloc,fwd_count);
 	spinlock_unlock(&child->lock);
 	if(!ops||!ops->accept){
@@ -1146,7 +1285,9 @@ static int vsock_host_sendmsg(
 	else if(!r){
 		type=endpoint->type;
 		seqpacket=type==2U;
-		if(seqpacket&&message->length>MIN((size_t)endpoint->peer_buf_alloc,(size_t)VSOCK_HOST_BUFFER_SIZE))r=EMSGSIZE;
+		if(seqpacket&&message->length>MIN(
+			(size_t)endpoint->peer_buf_alloc,(size_t)endpoint->receive_limit
+		))r=EMSGSIZE;
 	}
 	spinlock_unlock(&endpoint->lock);
 	if(r||!message->length)goto done;
@@ -1344,7 +1485,6 @@ static int vsock_host_recvmsg_stream(
 	target=vsock_host_receive_target(
 		sock,message->length,has_bit(message->flags,MSG_WAITALL)
 	);
-	if(target>=VSOCK_HOST_BUFFER_SIZE)RET(ENOMEM);
 	while(done<message->length){
 		spinlock_lock(&endpoint->lock);
 		while(!(node=endpoint->receive.head)){
@@ -1728,6 +1868,7 @@ static int vsock_host_accept_pending(
 	vsock_transport_endpoint*child;
 	list*node;
 	sockaddr_vm child_peer;
+	uint64_t connect_timeout,buffer_size,buffer_min_size,buffer_max_size;
 	if(unlikely(!listener||!accepted))RET(EINVAL);
 	spinlock_lock(&listener->lock);
 	if(!listener->listener||listener->closed){
@@ -1755,8 +1896,15 @@ static int vsock_host_accept_pending(
 	child->sock=accepted;
 	child->connected=true;
 	child_peer=child->peer;
+	connect_timeout=child->accepted_connect_timeout_ms;
+	buffer_size=child->receive_limit;
+	buffer_min_size=child->accepted_buffer_min_size;
+	buffer_max_size=child->accepted_buffer_max_size;
 	spinlock_unlock(&child->lock);
 	spinlock_unlock(&vsock_transport_lock);
+	if(vsock_socket_state_apply(
+		accepted,connect_timeout,buffer_size,buffer_min_size,buffer_max_size
+	)!=0)RET(EINVAL);
 	if(peer)return vsock_address_write(peer,&child_peer);
 	return 0;
 }
@@ -1843,7 +1991,24 @@ static int vsock_accept(
 	socket*sock,socket*accepted,int flags,socket_address*peer
 ){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
+	uint64_t connect_timeout,buffer_size,buffer_min_size,buffer_max_size;
 	int r;
+	if((r=vsock_socket_state_add(accepted))!=0){
+		vsock_transport_endpoint_put(endpoint);
+		return r;
+	}
+	if((r=vsock_socket_state_snapshot(
+		sock,&connect_timeout,&buffer_size,&buffer_min_size,&buffer_max_size
+	))!=0){
+		vsock_transport_endpoint_put(endpoint);
+		return r;
+	}
+	if((r=vsock_socket_state_apply(
+		accepted,connect_timeout,buffer_size,buffer_min_size,buffer_max_size
+	))!=0){
+		vsock_transport_endpoint_put(endpoint);
+		return r;
+	}
 	if(endpoint){
 		spinlock_lock(&endpoint->lock);
 		if(!endpoint->listener){
@@ -1878,6 +2043,22 @@ static int vsock_recvmsg(
 		unix_operations.recvmsg(sock,message,received):EOPNOTSUPP;
 }
 
+static int vsock_option_read_u64(const socket_buffer*value,uint64_t*out){
+	if(unlikely(!value||!out||value->length<sizeof(*out)))RET(EINVAL);
+	if(socket_buffer_read(value,0,out,sizeof(*out))!=0)RET(EFAULT);
+	return 0;
+}
+
+static int vsock_option_write_u64(
+	socket_buffer*value,socklen_t*length,uint64_t number
+){
+	if(unlikely(!value||!length||*length<sizeof(number)||value->length<sizeof(number)))
+		RET(EINVAL);
+	if(socket_buffer_write(value,0,&number,sizeof(number))!=0)RET(EFAULT);
+	*length=sizeof(number);
+	return 0;
+}
+
 static int vsock_setsockopt(
 	socket*sock,int level,int option,const socket_buffer*value
 ){
@@ -1893,6 +2074,14 @@ static int vsock_setsockopt(
 	uint64_t timeout;
 	int r;
 	if(level==AF_VSOCK){
+		if(
+			option==SO_VM_SOCKETS_BUFFER_SIZE||
+			option==SO_VM_SOCKETS_BUFFER_MIN_SIZE||
+			option==SO_VM_SOCKETS_BUFFER_MAX_SIZE
+		){
+			if((r=vsock_option_read_u64(value,&timeout))!=0)return r;
+			return vsock_socket_buffer_set(sock,option,timeout);
+		}
 		if(
 			option!=SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD&&
 			option!=SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW
@@ -1933,6 +2122,14 @@ static int vsock_getsockopt(
 	size_t size;
 	const void*data;
 	if(level==AF_VSOCK){
+		if(
+			option==SO_VM_SOCKETS_BUFFER_SIZE||
+			option==SO_VM_SOCKETS_BUFFER_MIN_SIZE||
+			option==SO_VM_SOCKETS_BUFFER_MAX_SIZE
+		){
+			if(vsock_socket_buffer_get(sock,option,&timeout)!=0)RET(EINVAL);
+			return vsock_option_write_u64(value,length,timeout);
+		}
 		if(
 			option!=SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD&&
 			option!=SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW

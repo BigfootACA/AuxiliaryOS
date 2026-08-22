@@ -55,6 +55,9 @@ extern const sockaddr_vm*vsock_transport_peer(
 extern uint16_t vsock_transport_type(
 	const vsock_transport_endpoint*endpoint
 );
+extern uint32_t vsock_transport_buffer_size(
+	vsock_transport_endpoint*endpoint
+);
 extern void*vsock_transport_private(vsock_transport_endpoint*endpoint);
 extern socket*vsock_transport_socket(vsock_transport_endpoint*endpoint);
 extern int vsock_transport_rx(
