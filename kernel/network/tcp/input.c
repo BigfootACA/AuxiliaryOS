@@ -1021,18 +1021,26 @@ int tcp_retransmit_snapshot(
 }
 
 int tcp_retransmit_output(
-	tcp_endpoint*endpoint,const tcp_tx_segment*segment
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
 	tcp_tx_segment*copy;
 	inet_flow flow;
+	uint64_t now;
 	uint8_t hop_limit;
 	bool dont_route;
 	int r=tcp_retransmit_snapshot(
 		endpoint,segment,&copy,&flow,&hop_limit,&dont_route
 	);
 	if(r||!copy)return r;
+	now=timer_read_milliseconds();
 	r=tcp_segment_output(&flow,copy,hop_limit,true,dont_route);
-	if(!r)tcp_segment_ack_sent(endpoint,copy);
+	if(!r){
+		spinlock_lock(&endpoint->lock);
+		if(segment->queued&&!segment->delivered)
+			tcp_rate_segment_sent_time_locked(endpoint,segment,now,false);
+		spinlock_unlock(&endpoint->lock);
+		tcp_segment_ack_sent(endpoint,copy);
+	}
 	tcp_tx_put(copy);
 	return r;
 }

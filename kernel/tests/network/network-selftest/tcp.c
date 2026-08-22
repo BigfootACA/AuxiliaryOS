@@ -178,16 +178,21 @@ int network_selftest_tcp(void){
 	tcp_receive_rtt_reset_locked(endpoint);
 	{
 		tcp_endpoint*rate=tcp_endpoint_new(NULL,AF_INET);
-		tcp_tx_segment*rate_segments[3]={
+		tcp_tx_segment*rate_segments[4]={
 			tcp_segment_new(&flow,2000,acknowledgement,TH_ACK,4096,0,payload,8),
 			tcp_segment_new(&flow,2008,acknowledgement,TH_ACK,4096,0,payload+8,8),
 			tcp_segment_new(&flow,2016,acknowledgement,TH_ACK,4096,0,payload+16,8),
+			tcp_segment_new(&flow,2024,acknowledgement,TH_ACK,4096,0,payload+24,8),
 		};
 		check(
-			rate&&rate_segments[0]&&rate_segments[1]&&rate_segments[2],
+			rate&&rate_segments[0]&&rate_segments[1]&&
+				rate_segments[2]&&rate_segments[3],
 			"allocate TCP delivery-rate sampling state"
 		);
-		if(rate&&rate_segments[0]&&rate_segments[1]&&rate_segments[2]){
+		if(
+			rate&&rate_segments[0]&&rate_segments[1]&&
+			rate_segments[2]&&rate_segments[3]
+		){
 			spinlock_lock(&rate->lock);
 			rate->state=TCP_ESTABLISHED;
 			rate->local_mss=1000;
@@ -195,7 +200,7 @@ int network_selftest_tcp(void){
 			rate_segments[0]->rate_snapshot_valid=true;
 			rate_segments[0]->rate_first_tx_ms=100;
 			rate_segments[0]->rate_delivered_ms=100;
-			rate_segments[0]->transmit_started_ms=105;
+			rate_segments[0]->rate_transmit_ms=105;
 			tcp_segment_delivered_time_locked(rate,rate_segments[0],120);
 			check(
 				rate->rate_delivered==1&&rate->rate_interval_us==20000&&
@@ -207,7 +212,7 @@ int network_selftest_tcp(void){
 			rate_segments[1]->rate_prior_delivered=1;
 			rate_segments[1]->rate_first_tx_ms=120;
 			rate_segments[1]->rate_delivered_ms=120;
-			rate_segments[1]->transmit_started_ms=125;
+			rate_segments[1]->rate_transmit_ms=125;
 			tcp_segment_delivered_time_locked(rate,rate_segments[1],160);
 			check(
 				rate->rate_delivered==1&&rate->rate_interval_us==20000&&
@@ -219,7 +224,7 @@ int network_selftest_tcp(void){
 			rate_segments[2]->rate_prior_delivered=2;
 			rate_segments[2]->rate_first_tx_ms=160;
 			rate_segments[2]->rate_delivered_ms=160;
-			rate_segments[2]->transmit_started_ms=165;
+			rate_segments[2]->rate_transmit_ms=165;
 			tcp_segment_delivered_time_locked(rate,rate_segments[2],170);
 			tcp_info_snapshot_locked(rate,&info);
 			check(
@@ -227,6 +232,22 @@ int network_selftest_tcp(void){
 				info.tcpi_delivery_rate==100000&&
 				info.tcpi_delivery_rate_app_limited&&info.tcpi_delivered==3,
 				"accept and report a faster application-limited TCP rate sample"
+			);
+			rate_segments[3]->transmitted=true;
+			rate_segments[3]->transmit_started_ms=150;
+			rate_segments[3]->rate_transmit_ms=175;
+			tcp_rate_segment_sent_time_locked(rate,rate_segments[3],200,false);
+			check(
+				rate_segments[3]->transmit_started_ms==150&&
+					rate_segments[3]->rate_transmit_ms==200&&
+					rate_segments[3]->rate_prior_delivered==3,
+				"refresh a retransmitted TCP rate snapshot without moving the original send time"
+			);
+			tcp_segment_delivered_time_locked(rate,rate_segments[3],240);
+			check(
+				rate->rate_delivered==1&&rate->rate_interval_us==70000&&
+					tcp_delivery_rate_locked(rate)==14285,
+				"sample TCP delivery from the successful retransmission timestamp"
 			);
 			spinlock_unlock(&rate->lock);
 		}

@@ -98,6 +98,22 @@ uint64_t tcp_delivery_rate_locked(const tcp_endpoint*endpoint){
 	return rate;
 }
 
+void tcp_rate_segment_sent_time_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now,bool restart
+){
+	if(!endpoint||!segment||!segment->payload_length)return;
+	if(!endpoint->rate_measure_active||restart){
+		endpoint->rate_first_tx_ms=now;
+		endpoint->rate_delivered_ms=now;
+		endpoint->rate_measure_active=true;
+	}
+	segment->rate_first_tx_ms=endpoint->rate_first_tx_ms;
+	segment->rate_delivered_ms=endpoint->rate_delivered_ms;
+	segment->rate_transmit_ms=now;
+	segment->rate_prior_delivered=endpoint->delivered_segments;
+	segment->rate_snapshot_valid=true;
+}
+
 void tcp_segment_delivered_time_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now
 ){
@@ -111,8 +127,8 @@ void tcp_segment_delivered_time_locked(
 	if(endpoint->delivered_segments<=segment->rate_prior_delivered)
 		goto timestamps;
 	delivered=endpoint->delivered_segments-segment->rate_prior_delivered;
-	send_elapsed=segment->transmit_started_ms>=segment->rate_first_tx_ms?
-		segment->transmit_started_ms-segment->rate_first_tx_ms:0;
+	send_elapsed=segment->rate_transmit_ms>=segment->rate_first_tx_ms?
+		segment->rate_transmit_ms-segment->rate_first_tx_ms:0;
 	ack_elapsed=now>=segment->rate_delivered_ms?
 		now-segment->rate_delivered_ms:0;
 	interval_ms=MAX(send_elapsed,ack_elapsed);
@@ -132,8 +148,8 @@ void tcp_segment_delivered_time_locked(
 	endpoint->rate_delivered_ms=now;
 	if(
 		!endpoint->rate_measure_active||
-		segment->transmit_started_ms>=endpoint->rate_first_tx_ms
-	)endpoint->rate_first_tx_ms=segment->transmit_started_ms;
+		segment->rate_transmit_ms>=endpoint->rate_first_tx_ms
+	)endpoint->rate_first_tx_ms=segment->rate_transmit_ms;
 	endpoint->rate_measure_active=true;
 }
 

@@ -666,20 +666,9 @@ void tcp_tx_mark_transmitted_locked(
 	if(!endpoint||!segment)return;
 	if(segment->queued&&!segment->transmitted){
 		now=timer_read_milliseconds();
-		if(segment->payload_length){
-			if(
-				!endpoint->rate_measure_active||
-				segment->sequence==endpoint->snd_una
-			){
-				endpoint->rate_first_tx_ms=now;
-				endpoint->rate_delivered_ms=now;
-				endpoint->rate_measure_active=true;
-			}
-			segment->rate_first_tx_ms=endpoint->rate_first_tx_ms;
-			segment->rate_delivered_ms=endpoint->rate_delivered_ms;
-			segment->rate_prior_delivered=endpoint->delivered_segments;
-			segment->rate_snapshot_valid=true;
-		}
+		tcp_rate_segment_sent_time_locked(
+			endpoint,segment,now,segment->sequence==endpoint->snd_una
+		);
 		segment->transmit_started_ms=now;
 		segment->deadline=segment->rto_ms>UINT64_MAX-now?
 			UINT64_MAX:now+segment->rto_ms;

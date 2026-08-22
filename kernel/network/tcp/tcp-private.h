@@ -128,6 +128,7 @@ struct tcp_tx_segment{
 	uint64_t deadline;
 	uint64_t rate_first_tx_ms;
 	uint64_t rate_delivered_ms;
+	uint64_t rate_transmit_ms;
 	unsigned retries;
 	unsigned rto_ms;
 	uint32_t rate_prior_delivered;
@@ -348,6 +349,9 @@ extern void tcp_segment_delivered_locked(
 );
 extern void tcp_segment_delivered_time_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now
+);
+extern void tcp_rate_segment_sent_time_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now,bool restart
 );
 extern uint64_t tcp_delivery_rate_locked(const tcp_endpoint*endpoint);
 extern void tcp_reordering_record_locked(
@@ -600,7 +604,7 @@ extern int tcp_retransmit_snapshot(
 	tcp_tx_segment**copy,inet_flow*flow,uint8_t*hop_limit,bool*dont_route
 );
 extern int tcp_retransmit_output(
-	tcp_endpoint*endpoint,const tcp_tx_segment*segment
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
 );
 extern int tcp_control_output(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
