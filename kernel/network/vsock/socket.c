@@ -69,6 +69,7 @@ struct vsock_host_packet{
 	list node;
 	size_t offset;
 	size_t length;
+	uint32_t flags;
 	uint8_t data[];
 };
 
@@ -459,6 +460,16 @@ int vsock_transport_rx(
 		vsock_transport_endpoint_put(endpoint);
 		RET(EOPNOTSUPP);
 	}
+	if(op==VSOCK_TRANSPORT_OP_RW&&(
+		(type==1U&&flags)||
+		(type==2U&&(
+			(flags&~(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR))||
+			((flags&VSOCK_TRANSPORT_SEQ_EOR)&&!(flags&VSOCK_TRANSPORT_SEQ_EOM))
+		))
+	)){
+		vsock_transport_endpoint_put(endpoint);
+		RET(EPROTO);
+	}
 	if(op==VSOCK_TRANSPORT_OP_CREDIT_UPDATE||!length){
 		vsock_transport_endpoint_put(endpoint);
 		return 0;
@@ -484,6 +495,7 @@ int vsock_transport_rx(
 	}
 	packet->offset=0;
 	packet->length=length;
+	packet->flags=flags;
 	memcpy(packet->data,data,length);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->closed||endpoint->read_shutdown){
@@ -730,6 +742,8 @@ static int vsock_host_sendmsg(
 	vsock_transport_endpoint*endpoint;
 	uint8_t*data=NULL;
 	uint64_t timeout,deadline=0,now;
+	uint32_t transport_flags=0;
+	uint16_t type=0;
 	bool reserved=false;
 	int r=0;
 	if(sent)*sent=0;
@@ -748,9 +762,16 @@ static int vsock_host_sendmsg(
 	if(endpoint->closed||endpoint->write_shutdown)r=EPIPE;
 	else if(endpoint->error)r=endpoint->error;
 	else if(!endpoint->connected)r=ENOTCONN;
-	else r=0;
+	else{
+		type=endpoint->type;
+		r=0;
+	}
 	spinlock_unlock(&endpoint->lock);
 	if(r||!message->length)goto done;
+	if(type==2U){
+		transport_flags|=VSOCK_TRANSPORT_SEQ_EOM;
+		if(has_bit(message->flags,MSG_EOR))transport_flags|=VSOCK_TRANSPORT_SEQ_EOR;
+	}
 	if(endpoint->ops->max_payload&&message->length>endpoint->ops->max_payload){
 		r=EMSGSIZE;
 		goto done;
@@ -795,7 +816,7 @@ static int vsock_host_sendmsg(
 	}
 	spinlock_unlock(&endpoint->lock);
 	if(r)goto done;
-	r=endpoint->ops->send(endpoint,data,message->length);
+	r=endpoint->ops->send(endpoint,data,message->length,transport_flags);
 	if(r&&reserved){
 		spinlock_lock(&endpoint->lock);
 		endpoint->tx_count-=(uint32_t)message->length;
@@ -809,15 +830,74 @@ static int vsock_host_sendmsg(
 	return r?SETERR(r):0;
 }
 
+static bool vsock_transport_seqpacket_ready_locked(
+	const vsock_transport_endpoint*endpoint,size_t*length,uint32_t*flags
+){
+	size_t total=0;
+	list*node;
+	if(length)*length=0;
+	if(flags)*flags=0;
+	if(unlikely(!endpoint))return false;
+	for(node=endpoint->receive.head;node;node=node->next){
+		container_val(packet,node,vsock_host_packet,node);
+		if(packet->length-packet->offset>SIZE_MAX-total)return false;
+		total+=packet->length-packet->offset;
+		if(packet->flags&VSOCK_TRANSPORT_SEQ_EOM){
+			if(length)*length=total;
+			if(flags)*flags=packet->flags;
+			return true;
+		}
+	}
+	return false;
+}
+
+static int vsock_host_recvmsg_seqpacket_locked(
+	vsock_transport_endpoint*endpoint,socket_message*message,size_t available,
+	uint32_t record_flags,bool peek,size_t*received,size_t*forwarded
+){
+	vsock_host_packet*packet;
+	size_t copied=0,consumed=0,take;
+	list*node;
+	bool complete;
+	if(forwarded)*forwarded=0;
+	for(node=endpoint->receive.head;node;node=node->next){
+		container_val(found,node,vsock_host_packet,node);
+		packet=found;
+		take=MIN(message->length-copied,packet->length-packet->offset);
+		if(take&&socket_message_write(
+			message,copied,packet->data+packet->offset,take
+		)!=0)RET(EFAULT);
+		copied+=take;
+		if(packet->flags&VSOCK_TRANSPORT_SEQ_EOM)break;
+	}
+	if(copied<available)message->result_flags|=MSG_TRUNC;
+	if(record_flags&VSOCK_TRANSPORT_SEQ_EOR)message->result_flags|=MSG_EOR;
+	if(!peek)do{
+		node=list_queue_pop(&endpoint->receive);
+		if(unlikely(!node))break;
+		container_val(found,node,vsock_host_packet,node);
+		packet=found;
+		consumed+=packet->length-packet->offset;
+		complete=has_bit(packet->flags,VSOCK_TRANSPORT_SEQ_EOM);
+		if(endpoint->queued_bytes>=packet->length)endpoint->queued_bytes-=packet->length;
+		else endpoint->queued_bytes=0;
+		vsock_host_packet_free(packet);
+	}while(!complete);
+	if(received)*received=has_bit(message->flags,MSG_TRUNC)?available:copied;
+	if(forwarded)*forwarded=consumed;
+	return 0;
+}
+
 static int vsock_host_recvmsg(
 	socket*sock,socket_message*message,size_t*received
 ){
 	vsock_transport_endpoint*endpoint;
 	vsock_host_packet*packet;
 	list*node;
-	size_t take,available;
+	size_t take,available=0,forwarded=0;
+	uint32_t record_flags=0;
 	int r=0;
-	bool peek;
+	bool peek,seqpacket;
 	if(received)*received=0;
 	if(unlikely(!message))RET(EINVAL);
 	endpoint=vsock_transport_socket_get(sock);
@@ -834,8 +914,12 @@ static int vsock_host_recvmsg(
 	}
 	peek=has_bit(message->flags,MSG_PEEK);
 	spinlock_lock(&endpoint->lock);
+	seqpacket=endpoint->type==2U;
 	for(;;){
-		if((node=endpoint->receive.head))break;
+		node=endpoint->receive.head;
+		if(node&&(!seqpacket||vsock_transport_seqpacket_ready_locked(
+			endpoint,&available,&record_flags
+		)))break;
 		if(endpoint->error){
 			r=endpoint->error;
 			endpoint->error=0;
@@ -853,11 +937,19 @@ static int vsock_host_recvmsg(
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
 	}
+	if(seqpacket){
+		r=vsock_host_recvmsg_seqpacket_locked(
+			endpoint,message,available,record_flags,peek,received,&forwarded
+		);
+		spinlock_unlock(&endpoint->lock);
+		if(!r&&!peek&&forwarded)(void)vsock_transport_forward(endpoint,forwarded);
+		vsock_transport_endpoint_put(endpoint);
+		return r?SETERR(r):0;
+	}
 	container_val(found,node,vsock_host_packet,node);
 	packet=found;
 	available=packet->length-packet->offset;
 	take=MIN(message->length,available);
-	if(take<available)message->result_flags|=MSG_TRUNC;
 	if((r=socket_message_write(message,0,packet->data+packet->offset,take))!=0){
 		spinlock_unlock(&endpoint->lock);
 		vsock_transport_endpoint_put(endpoint);
@@ -871,7 +963,7 @@ static int vsock_host_recvmsg(
 			else endpoint->queued_bytes=0;
 		}
 	}
-	if(received)*received=has_bit(message->flags,MSG_TRUNC)?available:take;
+	if(received)*received=take;
 	if(!peek&&packet->offset==packet->length)vsock_host_packet_free(packet);
 	spinlock_unlock(&endpoint->lock);
 	if(!peek&&take)(void)vsock_transport_forward(endpoint,take);
@@ -930,7 +1022,9 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 		poll_wait_ref(&endpoint->accept_wait,table,endpoint,vsock_host_poll_get,vsock_host_poll_put,false);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->error)mask|=POLLERR;
-	if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
+	if(endpoint->type==2U){
+		if(vsock_transport_seqpacket_ready_locked(endpoint,NULL,NULL))mask|=POLLIN|POLLRDNORM;
+	}else if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
 	if(endpoint->pending.head)mask|=POLLIN|POLLRDNORM;
 	if(endpoint->connected&&!endpoint->write_shutdown&&vsock_transport_credit_locked(endpoint))
 		mask|=POLLOUT|POLLWRNORM;

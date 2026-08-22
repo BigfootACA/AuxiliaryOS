@@ -272,7 +272,8 @@ static int virtio_vsock_accept(vsock_transport_endpoint*endpoint){
 }
 
 static int virtio_vsock_send(
-	vsock_transport_endpoint*endpoint,const void*data,size_t length
+	vsock_transport_endpoint*endpoint,const void*data,size_t length,
+	uint32_t flags
 ){
 	virtio_vsock*vs=virtio_vsock_active_get();
 	const sockaddr_vm*local,*peer;
@@ -291,7 +292,7 @@ static int virtio_vsock_send(
 	guest_cid=virtio_vsock_guest_cid(vs);
 	r=virtio_vsock_send_frame(
 		vs,guest_cid,peer->svm_cid,local->svm_port,peer->svm_port,
-		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RW,0,data,length
+		vsock_transport_type(endpoint),VIRTIO_VSOCK_OP_RW,flags,data,length
 	);
 	virtio_vsock_active_put(vs);
 	return r;

@@ -26,12 +26,16 @@ static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 	return 0;
 }
 
+static uint32_t vsock_test_send_flags;
+
 static int vsock_test_transport_send(
-	vsock_transport_endpoint*endpoint,const void*data,size_t length
+	vsock_transport_endpoint*endpoint,const void*data,size_t length,
+	uint32_t flags
 ){
 	(void)endpoint;
 	(void)data;
 	(void)length;
+	vsock_test_send_flags=flags;
 	return 0;
 }
 
@@ -147,7 +151,7 @@ static int network_selftest_vsock_transport_reset(void){
 	address=(socket_address){.length=sizeof(bind_address)};
 	memcpy(address.data,&bind_address,sizeof(bind_address));
 	check(
-		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&listener)==0&&
+		socket_create_file(AF_VSOCK,SOCK_SEQPACKET|SOCK_NONBLOCK,0,&listener)==0&&
 		socket_bind(socket_from_file(listener),&address)==0&&
 		socket_getname(socket_from_file(listener),&local,false)==0&&
 		local.length==sizeof(listener_address)&&
@@ -159,7 +163,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
-				1U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0,
 			"queue a pending AF_VSOCK transport connection"
 		);
@@ -173,12 +177,80 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
-				1U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0&&
 			socket_accept(
 				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
 			)==0&&accepted!=NULL,
 			"keep AF_VSOCK listeners active after transport reset"
+		);
+	}
+	if(accepted){
+		static const uint8_t first_fragment[]={'a','b'};
+		static const uint8_t last_fragment[]={'c','d'};
+		uint8_t peek_output[4]={0},output[3]={0};
+		socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
+		socket_iovec iov={.base=(uintn_t)output,.length=sizeof(output)};
+		socket_message peek_message={
+			.iov=&peek_iov,
+			.iov_count=1,
+			.length=sizeof(peek_output),
+			.flags=MSG_PEEK,
+		};
+		socket_message record_message={
+			.iov=&iov,
+			.iov_count=1,
+			.length=sizeof(output),
+		};
+		check(
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_RW,0,64U,0,
+				first_fragment,sizeof(first_fragment)
+			)==0&&!has_bit(file_poll(accepted,NULL),POLLIN),
+			"hide incomplete AF_VSOCK seqpacket messages from poll"
+		);
+		check(
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_RW,
+				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
+				last_fragment,sizeof(last_fragment)
+			)==0&&has_bit(file_poll(accepted,NULL),POLLIN),
+			"publish complete AF_VSOCK seqpacket messages to poll"
+		);
+		check(
+			socket_recvmsg(
+				socket_from_file(accepted),&peek_message,&transferred
+			)==0&&transferred==sizeof(peek_output)&&
+			!memcmp(peek_output,"abcd",sizeof(peek_output))&&
+			has_bit(peek_message.result_flags,MSG_EOR)&&
+			has_bit(file_poll(accepted,NULL),POLLIN),
+			"peek a fragmented AF_VSOCK seqpacket without consuming it"
+		);
+		check(
+			socket_recvmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==0&&transferred==sizeof(output)&&
+			!memcmp(output,"abc",sizeof(output))&&
+			has_bit(record_message.result_flags,MSG_TRUNC)&&
+			has_bit(record_message.result_flags,MSG_EOR)&&
+			!has_bit(file_poll(accepted,NULL),POLLIN),
+			"truncate and consume one complete AF_VSOCK seqpacket message"
+		);
+		record_message=(socket_message){
+			.iov=&iov,
+			.iov_count=1,
+			.length=1,
+			.flags=MSG_EOR,
+		};
+		vsock_test_send_flags=0;
+		check(
+			socket_sendmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==0&&transferred==1U&&
+			vsock_test_send_flags==(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR),
+			"mark the final AF_VSOCK seqpacket transmit fragment"
 		);
 	}
 	done:

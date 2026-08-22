@@ -26,12 +26,14 @@ typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 #define VSOCK_TRANSPORT_OP_CREDIT_REQUEST 7U
 #define VSOCK_TRANSPORT_SHUTDOWN_RCV 1U
 #define VSOCK_TRANSPORT_SHUTDOWN_SEND 2U
+#define VSOCK_TRANSPORT_SEQ_EOM 1U
+#define VSOCK_TRANSPORT_SEQ_EOR 2U
 
 struct vsock_transport_ops{
 	int(*connect)(vsock_transport_endpoint*endpoint);
 	int(*accept)(vsock_transport_endpoint*endpoint);
 	int(*send)(vsock_transport_endpoint*endpoint,
-		const void*data,size_t length);
+		const void*data,size_t length,uint32_t flags);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
 	void(*close)(vsock_transport_endpoint*endpoint);

@@ -11,6 +11,7 @@
 #include<vm_sockets.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/net/vsock.h>
 #include"../../drivers/net/virtio/virtio-vsock-protocol.h"
 
 static int virtio_vsock_selftest(void){
@@ -54,7 +55,9 @@ static int virtio_vsock_selftest(void){
 		VIRTIO_VSOCK_SHUTDOWN_RCV==1U&&
 		VIRTIO_VSOCK_SHUTDOWN_SEND==2U&&
 		VIRTIO_VSOCK_SEQ_EOM==1U&&
-		VIRTIO_VSOCK_SEQ_EOR==2U,
+		VIRTIO_VSOCK_SEQ_EOR==2U&&
+		VSOCK_TRANSPORT_SEQ_EOM==VIRTIO_VSOCK_SEQ_EOM&&
+		VSOCK_TRANSPORT_SEQ_EOR==VIRTIO_VSOCK_SEQ_EOR,
 		"operation flags"
 	);
 	check(
