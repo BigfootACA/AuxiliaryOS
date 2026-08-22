@@ -11,6 +11,7 @@
 #include<string.h>
 #include<poll.h>
 #include<sys/socket.h>
+#include<sys/time.h>
 #include<vm_sockets.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/socket.h>
@@ -237,6 +238,11 @@ static int network_selftest_vsock_transport_reset(void){
 		socket_iovec iov={.base=(uintn_t)output,.length=sizeof(output)};
 		socket_iovec send_iov={.base=(uintn_t)send_payload,.length=sizeof(send_payload)};
 		socket_iovec oversize_iov={.base=(uintn_t)oversize_payload,.length=sizeof(oversize_payload)};
+		struct timeval receive_timeout={.tv_usec=1000};
+		socket_buffer timeout_option={
+			.address=(uintn_t)&receive_timeout,
+			.length=sizeof(receive_timeout),
+		};
 		socket_message peek_message={
 			.iov=&peek_iov,
 			.iov_count=1,
@@ -255,6 +261,20 @@ static int network_selftest_vsock_transport_reset(void){
 				first_fragment,sizeof(first_fragment)
 			)==0&&!has_bit(file_poll(accepted,NULL),POLLIN),
 			"hide incomplete AF_VSOCK seqpacket messages from poll"
+		);
+		record_message=(socket_message){
+			.iov=&iov,
+			.iov_count=1,
+			.length=sizeof(output),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(accepted),SOL_SOCKET,SO_RCVTIMEO,&timeout_option
+			)==0&&
+			socket_recvmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==EAGAIN&&transferred==0,
+			"apply SO_RCVTIMEO while waiting for a complete AF_VSOCK seqpacket"
 		);
 		check(
 			vsock_transport_rx(

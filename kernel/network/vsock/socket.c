@@ -905,6 +905,7 @@ static int vsock_host_recvmsg(
 	vsock_host_packet*packet;
 	list*node;
 	size_t take,available=0,forwarded=0;
+	uint64_t timeout,deadline=0,now;
 	uint32_t record_flags=0;
 	int r=0;
 	bool peek,seqpacket;
@@ -923,6 +924,11 @@ static int vsock_host_recvmsg(
 		RET(EOPNOTSUPP);
 	}
 	peek=has_bit(message->flags,MSG_PEEK);
+	timeout=socket_receive_timeout_ms(sock);
+	if(timeout){
+		now=timer_read_milliseconds();
+		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
+	}
 	spinlock_lock(&endpoint->lock);
 	seqpacket=endpoint->type==2U;
 	for(;;){
@@ -940,7 +946,15 @@ static int vsock_host_recvmsg(
 			r=EAGAIN;
 			break;
 		}
-		if((r=wait_queue_wait_guarded(&endpoint->read_wait,&endpoint->lock))!=0)break;
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline)r=ETIMEDOUT;
+			else r=wait_queue_wait_guarded_timeout(
+				&endpoint->read_wait,&endpoint->lock,deadline-now
+			);
+			if(r==ETIMEDOUT)r=EAGAIN;
+		}else r=wait_queue_wait_guarded(&endpoint->read_wait,&endpoint->lock);
+		if(r)break;
 	}
 	if(r||!node){
 		spinlock_unlock(&endpoint->lock);
