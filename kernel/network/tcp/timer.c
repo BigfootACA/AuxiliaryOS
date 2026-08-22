@@ -54,7 +54,8 @@ int tcp_getsockopt(
 			default:r=ENOPROTOOPT;break;
 		}
 	}else if(level==SOL_IP&&sock->domain==AF_INET){
-		if(option==IP_TTL)number=endpoint->hop_limit;
+		if(option==IP_TOS)number=endpoint->tos;
+		else if(option==IP_TTL)number=endpoint->hop_limit;
 		else if(
 			option==IP_MTU&&endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN
 		){
@@ -63,7 +64,8 @@ int tcp_getsockopt(
 		}
 		else r=option==IP_MTU?ENOTCONN:ENOPROTOOPT;
 	}else if(level==SOL_IPV6&&sock->domain==AF_INET6){
-		if(option==IPV6_UNICAST_HOPS)number=endpoint->hop_limit;
+		if(option==IPV6_TCLASS)number=endpoint->traffic_class;
+		else if(option==IPV6_UNICAST_HOPS)number=endpoint->hop_limit;
 		else if(option==IPV6_V6ONLY)number=endpoint->v6_only;
 		else if(
 			option==IPV6_MTU&&endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN

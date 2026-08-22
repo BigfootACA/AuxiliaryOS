@@ -38,6 +38,10 @@
 #include<kernel/net/tcp.h>
 #include<kernel/time/timer.h>
 
+#ifndef IPV6_TCLASS
+#define IPV6_TCLASS 67
+#endif
+
 #define TCP_HASH_SIZE        256U
 #define TCP_EPHEMERAL_FIRST  32768U
 #define TCP_EPHEMERAL_LAST   60999U
@@ -180,6 +184,8 @@ struct tcp_endpoint{
 	int error;
 	uint8_t state;
 	uint8_t hop_limit;
+	uint8_t tos;
+	uint8_t traffic_class;
 	bool bound;
 	bool registered;
 	bool reuse_address;

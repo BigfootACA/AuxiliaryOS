@@ -154,12 +154,28 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	int number,r;
 	bool flush_cork=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
+	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
+		if((r=tcp_option_read_int(value,&number))!=0)return r;
+		if(number<0||number>UINT8_MAX)RET(EINVAL);
+		spinlock_lock(&endpoint->lock);
+		endpoint->tos=(uint8_t)number;
+		spinlock_unlock(&endpoint->lock);
+		return 0;
+	}
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TTL){
 		if((r=tcp_option_read_hop_limit(value,&number))!=0)return r;
 		if(number==-1)number=IPDEFTTL;
 		else if(number<1||number>255)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
 		endpoint->hop_limit=(uint8_t)number;
+		spinlock_unlock(&endpoint->lock);
+		return 0;
+	}
+	if(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_TCLASS){
+		if((r=tcp_option_read_int(value,&number))!=0)return r;
+		if(number<0||number>UINT8_MAX)RET(EINVAL);
+		spinlock_lock(&endpoint->lock);
+		endpoint->traffic_class=(uint8_t)number;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
 	}
