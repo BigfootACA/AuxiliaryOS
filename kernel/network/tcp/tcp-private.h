@@ -441,6 +441,7 @@ extern size_t tcp_rx_queue_out_of_order_locked(
 	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length,
 	tcp_sack_block*duplicate
 );
+extern void tcp_input_account_locked(tcp_endpoint*endpoint,size_t payload);
 extern size_t tcp_rx_promote_locked(tcp_endpoint*endpoint);
 extern void tcp_dsack_record_locked(
 	tcp_endpoint*endpoint,uint32_t left,uint32_t right

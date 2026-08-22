@@ -1918,6 +1918,8 @@ int network_selftest_tcp(void){
 		reassembly->rcv_nxt=1000;
 		reassembly->sack_enabled=true;
 		initial_window=tcp_receive_window_bytes_locked(reassembly);
+		for(size_t i=0;i<ARRAY_SIZE(chunks);i++)
+			tcp_input_account_locked(reassembly,chunks[i]?chunks[i]->length:0);
 		if(chunks[0])accepted[0]=tcp_rx_queue_out_of_order_locked(
 			reassembly,chunks[0],1010,10,&duplicates[0]
 		);
@@ -1955,10 +1957,10 @@ int network_selftest_tcp(void){
 		check(
 			reassembly->out_of_order_bytes==20&&
 			reassembly->receive_bytes==0&&
-			reassembly->bytes_received_total==20&&
-			reassembly->data_segments_in==3&&
+			!reassembly->bytes_received_total&&
+			reassembly->segments_in==4&&reassembly->data_segments_in==4&&
 			tcp_receive_window_bytes_locked(reassembly)<initial_window,
-			"account queued TCP ranges without exposing a receive gap"
+			"separate incoming data packets from contiguous receive bytes"
 		);
 		tcp_dsack_record_locked(
 			reassembly,duplicates[3].left,duplicates[3].right
@@ -2006,15 +2008,17 @@ int network_selftest_tcp(void){
 			promoted==20&&reassembly->rcv_nxt==1025&&
 			!reassembly->out_of_order.head&&
 			reassembly->out_of_order_bytes==0&&
-			reassembly->receive_bytes==20&&copied==20&&
+			reassembly->receive_bytes==20&&
+			reassembly->bytes_received_total==20&&copied==20&&
 			!memcmp(reassembled,payload+5,20),
-			"promote contiguous TCP ranges in sequence after closing a gap"
+			"account unique TCP bytes when promotion closes a receive gap"
 		);
 		tcp_info_snapshot_locked(reassembly,&info);
 		check(
 			reassembly->out_of_order_segments==4&&
-			info.tcpi_rcv_ooopack==4,
-			"report every queued or duplicate out-of-order TCP packet"
+			info.tcpi_rcv_ooopack==4&&info.tcpi_bytes_received==20&&
+			info.tcpi_segs_in==4&&info.tcpi_data_segs_in==4,
+			"report Linux TCP receive packet and unique-byte counters"
 		);
 		reassembly->state=TCP_ESTABLISHED;
 		reassembly->closed=true;

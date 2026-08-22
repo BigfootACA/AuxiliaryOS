@@ -24,10 +24,15 @@ static bool tcp_rx_room_locked(
 	return chunk->charge<=endpoint->receive_limit-charge;
 }
 
-static void tcp_rx_account_locked(tcp_endpoint*endpoint,size_t length){
+void tcp_input_account_locked(tcp_endpoint*endpoint,size_t payload){
+	if(endpoint->segments_in<UINT32_MAX)endpoint->segments_in++;
+	if(payload&&endpoint->data_segments_in<UINT32_MAX)
+		endpoint->data_segments_in++;
+}
+
+static void tcp_rx_advance_account_locked(tcp_endpoint*endpoint,size_t length){
 	endpoint->bytes_received_total=UINT64_MAX-length<endpoint->bytes_received_total?
 		UINT64_MAX:endpoint->bytes_received_total+length;
-	if(endpoint->data_segments_in<UINT32_MAX)endpoint->data_segments_in++;
 }
 
 static void tcp_rx_insert_before(
@@ -103,7 +108,6 @@ size_t tcp_rx_queue_out_of_order_locked(
 	if(!++endpoint->receive_sack_generation)
 		endpoint->receive_sack_generation=1;
 	chunk->sack_generation=endpoint->receive_sack_generation;
-	tcp_rx_account_locked(endpoint,length);
 	return length;
 }
 
@@ -134,6 +138,7 @@ static size_t tcp_rx_promote_limit_locked(
 		list_queue_push(&endpoint->receive,&chunk->node);
 		endpoint->receive_bytes+=length;
 		endpoint->receive_charge+=chunk->charge;
+		tcp_rx_advance_account_locked(endpoint,length);
 		endpoint->rcv_nxt+=(uint32_t)length;
 		promoted+=length;
 	}
@@ -509,7 +514,12 @@ int tcp_input_endpoint(
 	if(data_length){
 		if(unlikely(data_length>SIZE_MAX-sizeof(*chunk)))return SETERR(ENOMEM);
 		chunk=malloc(sizeof(*chunk)+data_length);
-		if(unlikely(!chunk))return SETERR(ENOMEM);
+		if(unlikely(!chunk)){
+			spinlock_lock(&endpoint->lock);
+			tcp_input_account_locked(endpoint,wire_data_length);
+			spinlock_unlock(&endpoint->lock);
+			return SETERR(ENOMEM);
+		}
 		chunk->charge=sizeof(*chunk)+data_length;
 		chunk->offset=0;
 		chunk->length=data_length;
@@ -519,7 +529,7 @@ int tcp_input_endpoint(
 	flow=endpoint->flow;
 	hop_limit=endpoint->hop_limit;
 	dont_route=endpoint->dont_route;
-	if(endpoint->segments_in<UINT32_MAX)endpoint->segments_in++;
+	tcp_input_account_locked(endpoint,wire_data_length);
 	if(
 		endpoint->closed||endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN
 	)goto unlock;
@@ -704,7 +714,7 @@ int tcp_input_endpoint(
 				list_queue_push(&endpoint->receive,&chunk->node);
 				endpoint->receive_bytes+=accepted_length;
 				endpoint->receive_charge+=chunk->charge;
-				tcp_rx_account_locked(endpoint,accepted_length);
+				tcp_rx_advance_account_locked(endpoint,accepted_length);
 				endpoint->rcv_nxt+=(uint32_t)accepted_length;
 				accepted_data=true;
 				chunk=NULL;
