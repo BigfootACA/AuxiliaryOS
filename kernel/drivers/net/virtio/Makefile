@@ -1,5 +1,6 @@
 target-kernel-drivers-net-virtio += $(O)/kernel/drivers/net/virtio/virtio-net.c.o
 target-kernel-drivers-net-virtio += $(O)/kernel/drivers/net/virtio/virtio-net-control.c.o
+target-kernel-drivers-net-virtio += $(O)/kernel/drivers/net/virtio/virtio-net-datapath.c.o
 target-kernel-drivers-net-virtio += $(O)/kernel/drivers/net/virtio/virtio-net-resources.c.o
 target-kernel-drivers-net-virtio += $(O)/kernel/drivers/net/virtio/virtio-vsock.c.o
 $(O)/kernel/drivers/net/virtio/builtin.a: $(target-kernel-drivers-net-virtio)

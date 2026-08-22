@@ -27,6 +27,7 @@
 #define VIRTIO_NET_F_STATUS 16
 #define VIRTIO_NET_F_CTRL_VQ 17
 #define VIRTIO_NET_F_CTRL_RX 18
+#define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
 #define VIRTIO_NET_S_LINK_UP 1U
 #define VIRTIO_NET_CTRL_RX 0U
@@ -34,6 +35,9 @@
 #define VIRTIO_NET_CTRL_RX_ALLMULTI 1U
 #define VIRTIO_NET_CTRL_MAC 1U
 #define VIRTIO_NET_CTRL_MAC_ADDR_SET 1U
+#define VIRTIO_NET_CTRL_MQ 4U
+#define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
+#define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX 0x8000U
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
@@ -70,14 +74,13 @@ typedef struct vnet_buffer{
 	bool busy;
 }vnet_buffer;
 
-typedef struct virtio_net{
-	virtio_device*vdev;
+typedef struct virtio_net virtio_net;
+
+typedef struct vnet_queue_pair{
+	virtio_net*net;
 	virtio_queue*rxq;
 	virtio_queue*txq;
-	virtio_queue*ctrlq;
-	net_device*netdev;
 	spinlock lock;
-	mutex ctrl_lock;
 	list_queue rx_completed;
 	vnet_buffer*rx;
 	vnet_buffer*tx;
@@ -88,6 +91,22 @@ typedef struct virtio_net{
 	uint16_t tx_scan;
 	uint16_t rx_pending_kicks;
 	uint16_t tx_pending_kicks;
+	uint16_t index;
+	wait_queue rx_wait;
+	task*rx_worker;
+	bool stopping;
+}vnet_queue_pair;
+
+struct virtio_net{
+	virtio_device*vdev;
+	virtio_queue*ctrlq;
+	net_device*netdev;
+	spinlock lock;
+	mutex ctrl_lock;
+	vnet_queue_pair*pairs;
+	uint16_t pair_count;
+	uint16_t max_pair_count;
+	uint16_t next_tx_pair;
 	uint16_t mtu;
 	size_t header_length;
 	size_t buffer_size;
@@ -95,15 +114,13 @@ typedef struct virtio_net{
 	virtio_net_ctrl_hdr ctrl_header;
 	uint8_t ctrl_payload[ETH_ALEN];
 	uint8_t ctrl_ack;
-	wait_queue rx_wait;
-	task*rx_worker;
 	bool ctrl_broken;
 	bool host_promisc;
 	bool host_allmulti;
 	bool admin_up;
 	bool mergeable_rx;
 	bool stopping;
-}virtio_net;
+};
 
 static_assert(sizeof(virtio_net_hdr)==VNET_MRG_HDR_LEN,"VirtIO net header layout mismatch");
 static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout mismatch");
@@ -111,6 +128,10 @@ static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout m
 extern virtio_net*vnet_from_dev(net_device*dev);
 extern int vnet_set_mac_address(net_device*dev,const void*address,size_t length);
 extern int vnet_set_rx_mode(net_device*dev,uint32_t flags);
+extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
+extern int vnet_start_xmit(net_device*dev,const void*packet,size_t length);
+extern int vnet_rx_worker(void*arg);
+extern bool vnet_irq(virtio_queue*vq);
 extern uint16_t vnet_le16(uint16_t value);
 extern void vnet_make_local_mac(uint8_t mac[ETH_ALEN]);
 extern uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index);

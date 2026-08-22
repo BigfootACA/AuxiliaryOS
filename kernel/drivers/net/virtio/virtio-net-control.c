@@ -125,3 +125,14 @@ int vnet_set_rx_mode(net_device*dev,uint32_t flags){
 	}
 	return 0;
 }
+
+int vnet_set_queue_pairs(virtio_net*net,uint16_t count){
+	uint16_t pairs;
+	if(unlikely(!net||!count||count>net->max_pair_count))RET(EINVAL);
+	if(!(net->vdev->features&BIT(VIRTIO_NET_F_MQ)))return count==1?0:EOPNOTSUPP;
+	pairs=vnet_le16(count);
+	return vnet_control_command(
+		net,VIRTIO_NET_CTRL_MQ,VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET,
+		&pairs,sizeof(pairs)
+	);
+}
