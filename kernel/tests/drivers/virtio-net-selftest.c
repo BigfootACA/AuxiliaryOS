@@ -415,7 +415,8 @@ static void*vnet_test_desc_buffer(vnet_test_queue*queue,uint16_t head,size_t*len
 static int vnet_test_inject_rx(
 	vnet_test_transport*test,vnet_test_queue*queue,
 	const uint8_t destination[ETH_ALEN],const uint8_t source[ETH_ALEN],
-	const void*payload,size_t length,uint16_t hash_report,uint32_t hash
+	const void*payload,size_t length,uint16_t num_buffers,
+	uint16_t hash_report,uint32_t hash
 ){
 	vnet_test_hash_hdr*header;
 	ethernet_header*ethernet;
@@ -432,7 +433,7 @@ static int vnet_test_inject_rx(
 	if(unlikely(!buffer||size<used))RET(ENOSPC);
 	memzero(buffer,used);
 	header=(vnet_test_hash_hdr*)buffer;
-	header->hdr.num_buffers=virtio_cpu_to_le16(1);
+	header->hdr.num_buffers=virtio_cpu_to_le16(num_buffers);
 	header->hash_value_lo=virtio_cpu_to_le16((uint16_t)hash);
 	header->hash_value_hi=virtio_cpu_to_le16((uint16_t)(hash>>16));
 	header->hash_report=virtio_cpu_to_le16(hash_report);
@@ -640,6 +641,16 @@ static bool vnet_test_wait_settings(
 			netdev_get_info(dev,&info)==0&&
 			info.speed==speed&&info.duplex==duplex
 		)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static bool vnet_test_wait_rx_errors(net_device*dev,uint64_t errors){
+	net_device_info info;
+	for(unsigned wait=0;wait<100;wait++){
+		if(netdev_get_info(dev,&info)==0&&info.stats.rx_errors==errors)
+			return true;
 		task_msleep(1);
 	}
 	return false;
@@ -915,22 +926,28 @@ int virtio_net_selftest(void){
 	}
 	check(vnet_test_inject_rx(
 		&test,rx,changed_mac,peer_mac,payload,sizeof(payload),
-		TEST_HASH_REPORT_IPV4,0x89abcdefU
+		1,TEST_HASH_REPORT_IPV4,0x89abcdefU
 	)==0);
 	check(wait_for_completion_timeout(&received.done,100)==0);
 	check(received.packets==2&&received.hash==0x89abcdefU&&received.hash_type==NET_PACKET_HASH_L3);
 	check(vnet_test_inject_rx(
 		&test,rx,changed_mac,peer_mac,payload,sizeof(payload),
-		TEST_HASH_REPORT_NONE,0x76543210U
+		1,TEST_HASH_REPORT_NONE,0x76543210U
 	)==0);
 	check(wait_for_completion_timeout(&received.done,100)==0);
 	check(received.packets==3&&received.hash==0&&received.hash_type==NET_PACKET_HASH_NONE);
 	check(vnet_test_inject_rx(
 		&test,rx,changed_mac,peer_mac,payload,sizeof(payload),
-		UINT16_MAX,0xfedcba98U
+		1,UINT16_MAX,0xfedcba98U
 	)==0);
 	check(wait_for_completion_timeout(&received.done,100)==0);
 	check(received.packets==4&&received.hash==0&&received.hash_type==NET_PACKET_HASH_NONE);
+	check(vnet_test_inject_rx(
+		&test,rx,changed_mac,peer_mac,payload,sizeof(payload),
+		0,TEST_HASH_REPORT_NONE,0
+	)==0);
+	check(vnet_test_wait_rx_errors(dev,1));
+	check(received.packets==4);
 
 	check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
 	for(uint16_t i=0;i<queue_pairs;i++)if(virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx)==1){

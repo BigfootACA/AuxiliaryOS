@@ -288,6 +288,7 @@ int vnet_rx_worker(void*arg){
 	unsigned count;
 	uintn_t flags;
 	bool deliver;
+	bool rx_error;
 	int r=0;
 	for(;;){
 		flags=spinlock_lock_irqsave(&pair->lock);
@@ -327,7 +328,11 @@ int vnet_rx_worker(void*arg){
 		if(!fragment_count||fragment_count>pair->rx_count){
 			fragment_count=1;
 			deliver=false;
-		}else deliver=true;
+			rx_error=true;
+		}else{
+			deliver=true;
+			rx_error=false;
+		}
 		fragments[0]=buffer;
 		count=1;
 		r=0;
@@ -346,19 +351,27 @@ int vnet_rx_worker(void*arg){
 		header_length=net->header_length;
 		spinlock_unlock_irqrestore(&net->lock,flags);
 		packet=buffer->data+header_length;
-		length=used>=header_length&&used<=buffer->size?
-			(size_t)used-header_length:0;
+		if(used>=header_length&&used<=buffer->size)
+			length=(size_t)used-header_length;
+		else{
+			length=0;
+			rx_error=true;
+		}
 		if(count>1){
 			if(length<=pair->rx_frame_size)
 				memcpy(pair->rx_frame,packet,length);
-			else deliver=false;
+			else{
+				deliver=false;
+				rx_error=true;
+			}
 			for(unsigned i=1;i<count;i++){
 				used=fragments[i]->used_length;
 				if(
-					used>fragments[i]->size||
+					used>fragments[i]->size||length>pair->rx_frame_size||
 					used>pair->rx_frame_size-length
 				){
 					deliver=false;
+					rx_error=true;
 					continue;
 				}
 				memcpy(pair->rx_frame+length,fragments[i]->data,used);
@@ -366,15 +379,22 @@ int vnet_rx_worker(void*arg){
 			}
 			packet=pair->rx_frame;
 		}
-		if(deliver&&vnet_complete_rx_checksum(net,header,packet,length)!=0)
+		if(deliver&&vnet_complete_rx_checksum(net,header,packet,length)!=0){
 			deliver=false;
-		if(deliver&&length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN){
+			rx_error=true;
+		}
+		if(deliver&&(length<ETH_HLEN||length>(size_t)mtu+ETH_HLEN)){
+			deliver=false;
+			rx_error=true;
+		}
+		if(deliver){
 			net_packet_info packet_info={0};
 			vnet_receive_hash_info(net,header,&packet_info);
 			(void)ethernet_receive_info(
 				net->netdev,packet,length,&packet_info
 			);
 		}
+		if(rx_error&&net->netdev)netdev_account_rx_error(net->netdev);
 		for(unsigned i=0;i<count;i++){
 			memzero(fragments[i]->data,header_length);
 			r=vnet_rx_replenish(pair,fragments[i]);
