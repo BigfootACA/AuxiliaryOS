@@ -601,6 +601,48 @@ static void qcom_ufs_log_scsi_failure(qcom_ufs*q,const scsi_command*cmd,const ch
 	);
 }
 
+static bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc){
+	unsigned response=cmd->sense[0]&0x7fU;
+	if(response==0x70U||response==0x71U){
+		if(cmd->sense_len<13U)return false;
+		*key=cmd->sense[2]&0x0fU,*asc=cmd->sense[12];
+	}else if(response==0x72U||response==0x73U){
+		if(cmd->sense_len<3U)return false;
+		*key=cmd->sense[1]&0x0fU,*asc=cmd->sense[2];
+	}else return false;
+	return true;
+}
+
+static bool qcom_ufs_report_luns_unsupported(const scsi_command*cmd){
+	unsigned key,asc;
+	return qcom_ufs_decode_sense(cmd,&key,&asc)&&key==0x05U&&asc==0x20U;
+}
+
+static bool qcom_ufs_report_luns_retry(const scsi_command*cmd){
+	unsigned key,asc;
+	return qcom_ufs_decode_sense(cmd,&key,&asc)&&key==0x06U;
+}
+
+int qcom_ufs_parse_report_luns(
+	const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask
+){
+	uint32_t list_length,mask=0;
+	if(unlikely(!data||!lun_mask||max_lun>SCSI_MAX_LUNS||received<QCOM_UFS_REPORT_LUN_SIZE))return EPROTO;
+	memcpy(&list_length,data,sizeof(list_length));
+	list_length=ufs_be32(list_length);
+	if(unlikely(list_length%QCOM_UFS_REPORT_LUN_SIZE||list_length>received-QCOM_UFS_REPORT_LUN_SIZE))return EPROTO;
+	for(size_t offset=QCOM_UFS_REPORT_LUN_SIZE;offset<QCOM_UFS_REPORT_LUN_SIZE+list_length;offset+=QCOM_UFS_REPORT_LUN_SIZE){
+		unsigned lun=data[offset+1U];
+		if(unlikely(data[offset]||lun>=max_lun))return EPROTO;
+		for(unsigned byte=2;byte<QCOM_UFS_REPORT_LUN_SIZE;byte++)
+			if(unlikely(data[offset+byte]))return EPROTO;
+		if(unlikely(mask&BIT(lun)))return EPROTO;
+		mask|=BIT(lun);
+	}
+	*lun_mask=mask;
+	return 0;
+}
+
 static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	qcom_ufs*q;
 	uint32_t expected=0;
@@ -611,7 +653,11 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		unlikely(
 			!cmd||!cmd->device||!cmd->device->host||
 			!(q=cmd->device->host->hostdata)||!q->online||
-			cmd->device->target||cmd->device->lun>=cmd->device->host->max_lun
+			cmd->device->target||
+			(
+				cmd->device->lun>=cmd->device->host->max_lun&&
+				(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN||cmd->cdb[0]!=SCSI_OP_REPORT_LUNS)
+			)
 		)
 	)
 		return ENODEV;
@@ -650,6 +696,37 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	r=qcom_ufs_scsi_complete(q,cmd);
 	if(r&&r!=ENODEV&&!(r==EIO&&cmd->sense_len))qcom_ufs_log_scsi_failure(q,cmd,"response",r);
 	return r;
+}
+
+int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask){
+	uint8_t data[QCOM_UFS_REPORT_LUNS_SIZE]={0};
+	uint8_t cdb[12]={SCSI_OP_REPORT_LUNS};
+	scsi_device device={0};
+	scsi_command cmd={0};
+	uint32_t allocation=ufs_be32(sizeof(data));
+	size_t received;
+	int r;
+	if(unlikely(!q||!q->host||!q->host->registered||!q->host->online||!lun_mask))return EINVAL;
+	*lun_mask=0;
+	memcpy(cdb+6,&allocation,sizeof(allocation));
+	device.host=q->host,device.lun=UFS_UPIU_REPORT_LUNS_WLUN,device.online=true;
+	cmd.device=&device,cmd.cdb_len=sizeof(cdb),cmd.data=data,cmd.data_len=sizeof(data);
+	cmd.direction=SCSI_DATA_FROM_DEVICE,cmd.resid=sizeof(data);
+	memcpy(cmd.cdb,cdb,sizeof(cdb));
+	for(unsigned attempt=0;attempt<QCOM_UFS_REPORT_LUNS_RETRIES;attempt++){
+		if(unlikely((r=mutex_lock(&q->host->lock))!=0))return r;
+		if(unlikely(!q->host->online))r=ENODEV;
+		else r=qcom_ufs_scsi_queue(&cmd);
+		mutex_unlock(&q->host->lock);
+		if(r!=EIO||!qcom_ufs_report_luns_retry(&cmd))break;
+		if(attempt+1U<QCOM_UFS_REPORT_LUNS_RETRIES)usleep(1000U<<attempt);
+	}
+	if(r){
+		if(r==EIO&&qcom_ufs_report_luns_unsupported(&cmd))return ENOTSUP;
+		return r;
+	}
+	received=sizeof(data)-cmd.resid;
+	return qcom_ufs_parse_report_luns(data,received,q->host->max_lun,lun_mask);
 }
 
 static int qcom_ufs_scsi_reset(scsi_host*host){

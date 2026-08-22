@@ -94,7 +94,18 @@ int qcom_ufs_alloc_dma(qcom_ufs*q){
 	return 0;
 }
 
+static int qcom_ufs_scan_reported_luns(scsi_host*host,uint32_t lun_mask){
+	int first=0;
+	for(unsigned lun=0;lun<host->max_lun;lun++)if(lun_mask&BIT(lun)){
+		int r=scsi_scan_target(host,0,lun,NULL);
+		if(r==ENODEV||r==ENOMEDIUM||r==EAGAIN||r==EEXIST)continue;
+		if(r&&!first)first=r;
+	}
+	return first;
+}
+
 int qcom_ufs_start(qcom_ufs*q){
+	uint32_t lun_mask;
 	int r;
 	if(unlikely(!q||!q->dev||!q->cfg||!q->base))return EINVAL;
 	if((r=qcom_ufs_hw_init(q))!=0)return r;
@@ -106,7 +117,9 @@ int qcom_ufs_start(qcom_ufs*q){
 	q->host->max_sectors=QCOM_UFS_BOUNCE_SIZE/512U;
 	q->host->crypto_profile=q->crypto_initialized?&q->crypto_profile:NULL;
 	if((r=scsi_add_host(q->host,q->dev))!=0)return r;
-	r=scsi_scan_host(q->host);
+	r=qcom_ufs_report_luns(q,&lun_mask);
+	if(r==ENOTSUP)r=scsi_scan_host(q->host);
+	else if(!r)r=qcom_ufs_scan_reported_luns(q->host,lun_mask);
 	if(r&&q->host->device_count)
 		dev_warn(q->dev,"some UFS logical units were not scanned: %s",strerror(r));
 	else if(r||!q->host->device_count)return r?:ENODEV;

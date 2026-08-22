@@ -7,6 +7,7 @@ static qcom_ufs_utrd ufs_test_mcq_sq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(
 static qcom_ufs_cqe ufs_test_mcq_cq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
 static uint8_t ufs_test_bounce[64];
 static uint8_t ufs_test_data[64];
+static uint8_t ufs_test_report_luns[QCOM_UFS_REPORT_LUNS_SIZE];
 static uint8_t ufs_test_registers[0x1000];
 
 static void ufs_test_put_be16(uint8_t*destination,uint16_t value){
@@ -25,6 +26,7 @@ static int ufs_qcom_protocol_selftest(void){
 	qcom_ufs q={0};
 	scsi_command command={0};
 	bool flag=false;
+	uint32_t lun_mask=0;
 	unsigned passed=0,failed=0;
 	#define check(c,w) do{ \
 		if(c){ \
@@ -119,6 +121,33 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,&flag)==EPROTO,"reject a failed UFS query response code");
 	q.response[6]=0;
 	check(qcom_ufs_parse_query_flag(q.response,UFS_QUERY_READ_FLAG,NULL)==EINVAL,"require storage for a read-flag result");
+	memzero(ufs_test_report_luns,sizeof(ufs_test_report_luns));
+	ufs_test_put_be32(ufs_test_report_luns,16);
+	ufs_test_report_luns[9]=0;
+	ufs_test_report_luns[17]=31;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==0&&lun_mask==(BIT(0)|BIT(31)),
+		"decode an underflow-sized REPORT LUNS response"
+	);
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,16,SCSI_MAX_LUNS,&lun_mask)==EPROTO,
+		"reject a truncated REPORT LUNS list"
+	);
+	ufs_test_report_luns[8]=1;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==EPROTO,
+		"reject a non-ordinary REPORT LUNS address"
+	);
+	ufs_test_report_luns[8]=0,ufs_test_report_luns[17]=SCSI_MAX_LUNS;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==EPROTO,
+		"reject an out-of-range reported LUN"
+	);
+	ufs_test_report_luns[17]=0;
+	check(
+		qcom_ufs_parse_report_luns(ufs_test_report_luns,24,SCSI_MAX_LUNS,&lun_mask)==EPROTO,
+		"reject a duplicate reported LUN"
+	);
 	command.data=ufs_test_data;
 	command.data_len=8;
 	command.direction=SCSI_DATA_FROM_DEVICE;

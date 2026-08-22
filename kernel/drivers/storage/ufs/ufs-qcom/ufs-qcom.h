@@ -162,6 +162,7 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_QUERY_FDEVICEINIT            0x01U
 #define UFS_SCSI_STATUS_GOOD             0x00U
 #define UFS_SCSI_STATUS_CHECK_CONDITION  0x02U
+#define UFS_UPIU_REPORT_LUNS_WLUN        0x81U
 
 #define UFS_UTP_CMD_SCSI                 0U
 #define UFS_UTP_CMD_NATIVE               1U
@@ -190,6 +191,8 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define QCOM_UFS_RESPONSE_DATA_OFFSET    32U
 #define QCOM_UFS_SENSE_DATA_OFFSET       34U
 #define QCOM_UFS_SENSE_SIZE              18U
+#define QCOM_UFS_REPORT_LUN_SIZE         8U
+#define QCOM_UFS_REPORT_LUNS_SIZE        ((SCSI_MAX_LUNS+1U)*QCOM_UFS_REPORT_LUN_SIZE)
 #define QCOM_UFS_BOUNCE_SIZE             (256U*1024U)
 #define QCOM_UFS_MCQ_DEPTH               8U
 #define QCOM_UFS_MCQ_ENTRY_DWORDS        8U
@@ -210,6 +213,7 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_MCQ_REG_CQISAO                0x30U
 #define QCOM_UFS_COMMAND_TIMEOUT_MS      30000U
 #define QCOM_UFS_QUERY_RETRIES           3U
+#define QCOM_UFS_REPORT_LUNS_RETRIES     3U
 
 typedef struct __attribute__((packed)) qcom_ufs_utrd{
 	uint8_t header[16];
@@ -404,6 +408,8 @@ extern int qcom_ufs_prepare_utrd(
 extern int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode);
 extern int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t opcode,bool*value);
 extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
+extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
+extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);
 extern int qcom_ufs_quiesce(qcom_ufs*q);
 extern int qcom_ufs_hw_init(qcom_ufs*q);
 extern int qcom_ufs_start(qcom_ufs*q);
