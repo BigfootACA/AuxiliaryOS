@@ -137,6 +137,26 @@ int network_selftest_tcp(void){
 	endpoint->total_rto_recoveries=0;
 	endpoint->total_rto_time_ms=0;
 	spinlock_unlock(&endpoint->lock);
+	spinlock_lock(&endpoint->lock);
+	endpoint->send_waiters=1;
+	endpoint->send_bytes=endpoint->send_limit;
+	tcp_chrono_refresh_locked(endpoint,100);
+	endpoint->send_bytes=0;
+	endpoint->snd_wnd=0;
+	tcp_chrono_refresh_locked(endpoint,200);
+	endpoint->send_waiters=0;
+	tcp_chrono_refresh_locked(endpoint,350);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->chrono_type==TCP_CHRONO_UNSPEC&&
+		info.tcpi_busy_time==250000&&
+		info.tcpi_rwnd_limited==150000&&
+		info.tcpi_sndbuf_limited==100000,
+		"report mutually exclusive TCP sender limitation times"
+	);
+	memzero(endpoint->chrono_time_ms,sizeof(endpoint->chrono_time_ms));
+	endpoint->snd_wnd=TCP_MAXWIN;
+	spinlock_unlock(&endpoint->lock);
 	owner.receive_lowat=7;
 	check(
 		tcp_receive_target(&owner,20,false)==7&&
@@ -1293,6 +1313,7 @@ int network_selftest_tcp(void){
 	tcp_rto_account_locked(endpoint,timer_read_milliseconds());
 	check(
 		segment->transmitted&&endpoint->last_data_sent_ms!=UINT64_MAX&&
+		endpoint->chrono_type==TCP_CHRONO_BUSY&&
 		endpoint->rto_recovery_active&&
 		endpoint->rto_recovery_point==segment->end_sequence,
 		"record TCP payload transmission and its RTO recovery boundary"
@@ -1414,7 +1435,8 @@ int network_selftest_tcp(void){
 		list_queue_empty(&endpoint->retransmit)&&!segment->queued&&
 		endpoint->send_bytes==0&&
 		endpoint->bytes_acked_total==sizeof(payload)&&
-		!endpoint->rto_recovery_active,
+		!endpoint->rto_recovery_active&&
+		endpoint->chrono_type==TCP_CHRONO_UNSPEC,
 		"retire FIN without counting it as acknowledged payload"
 	);
 	spinlock_unlock(&endpoint->lock);

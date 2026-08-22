@@ -197,6 +197,47 @@ void tcp_rto_recovery_finish_locked(tcp_endpoint*endpoint,uint64_t now){
 	endpoint->rto_recovery_active=false;
 }
 
+static void tcp_chrono_set_locked(
+	tcp_endpoint*endpoint,tcp_chrono_type type,uint64_t now
+){
+	tcp_chrono_type old=endpoint->chrono_type;
+	if(old==type)return;
+	if(old>TCP_CHRONO_UNSPEC&&old<TCP_CHRONO_MAX){
+		uint64_t elapsed=now>=endpoint->chrono_started_ms?
+			now-endpoint->chrono_started_ms:0;
+		uint64_t*total=&endpoint->chrono_time_ms[old-1];
+		*total=UINT64_MAX-elapsed<*total?UINT64_MAX:*total+elapsed;
+	}
+	endpoint->chrono_started_ms=now;
+	endpoint->chrono_type=type;
+}
+
+void tcp_chrono_refresh_locked(tcp_endpoint*endpoint,uint64_t now){
+	tcp_chrono_type type=TCP_CHRONO_UNSPEC;
+	if(!endpoint->closed&&endpoint->send_waiters&&endpoint->send_bytes>=endpoint->send_limit)
+		type=TCP_CHRONO_SNDBUF_LIMITED;
+	else if(
+		!endpoint->closed&&endpoint->send_waiters&&
+		tcp_outstanding_locked(endpoint)>=endpoint->snd_wnd
+	)type=TCP_CHRONO_RWND_LIMITED;
+	else if(!endpoint->closed&&endpoint->retransmit.head)type=TCP_CHRONO_BUSY;
+	tcp_chrono_set_locked(endpoint,type,now);
+}
+
+uint64_t tcp_chrono_time_us_locked(
+	const tcp_endpoint*endpoint,tcp_chrono_type type,uint64_t now
+){
+	uint64_t milliseconds,elapsed=0;
+	if(type<=TCP_CHRONO_UNSPEC||type>=TCP_CHRONO_MAX)return 0;
+	milliseconds=endpoint->chrono_time_ms[type-1];
+	if(endpoint->chrono_type==type&&now>=endpoint->chrono_started_ms)
+		elapsed=now-endpoint->chrono_started_ms;
+	milliseconds=UINT64_MAX-elapsed<milliseconds?
+		UINT64_MAX:milliseconds+elapsed;
+	return milliseconds>UINT64_MAX/1000U?
+		UINT64_MAX:milliseconds*1000U;
+}
+
 bool tcp_duplicate_ack_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t data_length

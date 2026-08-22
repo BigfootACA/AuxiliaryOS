@@ -107,6 +107,14 @@ typedef struct tcp_sack_block{
 	uint32_t right;
 }tcp_sack_block;
 
+typedef enum tcp_chrono_type{
+	TCP_CHRONO_UNSPEC,
+	TCP_CHRONO_BUSY,
+	TCP_CHRONO_RWND_LIMITED,
+	TCP_CHRONO_SNDBUF_LIMITED,
+	TCP_CHRONO_MAX,
+}tcp_chrono_type;
+
 struct tcp_tx_segment{
 	list node;
 	atomic_t refs;
@@ -203,6 +211,8 @@ struct tcp_endpoint{
 	uint64_t last_data_received_ms;
 	uint64_t last_ack_received_ms;
 	uint64_t rto_recovery_started_ms;
+	uint64_t chrono_started_ms;
+	uint64_t chrono_time_ms[TCP_CHRONO_MAX-1];
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;
 	uint64_t persist_deadline;
@@ -213,6 +223,7 @@ struct tcp_endpoint{
 	unsigned backlog;
 	unsigned syn_count;
 	unsigned accept_count;
+	unsigned send_waiters;
 	unsigned persist_rto_ms;
 	unsigned keepalive_idle;
 	unsigned keepalive_interval;
@@ -236,6 +247,7 @@ struct tcp_endpoint{
 	uint16_t total_rto_recoveries;
 	uint16_t urgent_data;
 	int error;
+	tcp_chrono_type chrono_type;
 	uint8_t state;
 	uint8_t hop_limit;
 	uint8_t tos;
@@ -304,6 +316,10 @@ extern void tcp_congestion_timeout_locked(tcp_endpoint*endpoint);
 extern void tcp_rto_account_locked(tcp_endpoint*endpoint,uint64_t now);
 extern void tcp_rto_recovery_finish_locked(tcp_endpoint*endpoint,uint64_t now);
 extern uint32_t tcp_rto_time_locked(const tcp_endpoint*endpoint,uint64_t now);
+extern void tcp_chrono_refresh_locked(tcp_endpoint*endpoint,uint64_t now);
+extern uint64_t tcp_chrono_time_us_locked(
+	const tcp_endpoint*endpoint,tcp_chrono_type type,uint64_t now
+);
 extern bool tcp_duplicate_ack_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t data_length

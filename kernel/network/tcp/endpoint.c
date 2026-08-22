@@ -588,6 +588,7 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 		if(endpoint->data_segments_out<UINT32_MAX)
 			endpoint->data_segments_out++;
 	}
+	tcp_chrono_refresh_locked(endpoint,now);
 	wait_queue_wake(&tcp_timer_wait);
 }
 
@@ -688,5 +689,6 @@ void tcp_tx_retire_locked(
 			wait_queue_wake(&tcp_timer_wait);
 		}
 	}
+	tcp_chrono_refresh_locked(endpoint,now);
 	wait_queue_wake_all(&endpoint->write_wait);
 }

@@ -126,6 +126,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
 	uint64_t now=timer_read_milliseconds();
+	uint64_t busy_time,rwnd_limited,sndbuf_limited;
 	uint32_t unacked=0,sacked=0,current_retransmits=0;
 	unsigned rto_ms=endpoint->rto_ms;
 	memzero(info,sizeof(*info));
@@ -186,6 +187,20 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_min_rtt=endpoint->min_rtt_us;
 	info->tcpi_data_segs_in=endpoint->data_segments_in;
 	info->tcpi_data_segs_out=endpoint->data_segments_out;
+	rwnd_limited=tcp_chrono_time_us_locked(
+		endpoint,TCP_CHRONO_RWND_LIMITED,now
+	);
+	sndbuf_limited=tcp_chrono_time_us_locked(
+		endpoint,TCP_CHRONO_SNDBUF_LIMITED,now
+	);
+	busy_time=tcp_chrono_time_us_locked(endpoint,TCP_CHRONO_BUSY,now);
+	busy_time=UINT64_MAX-rwnd_limited<busy_time?
+		UINT64_MAX:busy_time+rwnd_limited;
+	busy_time=UINT64_MAX-sndbuf_limited<busy_time?
+		UINT64_MAX:busy_time+sndbuf_limited;
+	info->tcpi_busy_time=busy_time;
+	info->tcpi_rwnd_limited=rwnd_limited;
+	info->tcpi_sndbuf_limited=sndbuf_limited;
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
 	info->tcpi_bytes_retrans=endpoint->bytes_retrans_total;
 	info->tcpi_dsack_dups=endpoint->dsack_dups;
@@ -275,7 +290,10 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
 				break;
 			case SO_RCVBUF:endpoint->receive_limit=tcp_buffer_size(number);break;
-			case SO_SNDBUF:endpoint->send_limit=tcp_buffer_size(number);break;
+			case SO_SNDBUF:
+				endpoint->send_limit=tcp_buffer_size(number);
+				tcp_chrono_refresh_locked(endpoint,timer_read_milliseconds());
+				break;
 			default:r=ENOPROTOOPT;break;
 		}
 	}else if(level==SOL_TCP){

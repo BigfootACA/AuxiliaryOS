@@ -29,6 +29,9 @@ size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
 static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 	int r;
 	uint64_t now,remaining;
+	now=timer_read_milliseconds();
+	if(endpoint->send_waiters<UINT_MAX)endpoint->send_waiters++;
+	tcp_chrono_refresh_locked(endpoint,now);
 	mutex_unlock(&endpoint->send_lock);
 	if(!deadline)r=wait_queue_wait_guarded(
 		&endpoint->write_wait,&endpoint->lock
@@ -47,6 +50,8 @@ static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 	spinlock_unlock(&endpoint->lock);
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
+	if(endpoint->send_waiters)endpoint->send_waiters--;
+	tcp_chrono_refresh_locked(endpoint,timer_read_milliseconds());
 	if(r==ETIMEDOUT)r=EAGAIN;
 	return r;
 }
