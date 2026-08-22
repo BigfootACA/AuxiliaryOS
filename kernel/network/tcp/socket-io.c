@@ -205,6 +205,56 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	return 0;
 }
 
+static int tcp_control_append_inq(socket_message*message,int value){
+	struct cmsghdr header;
+	size_t offset,space,cmsg_length,emitted,payload_offset,available,copy;
+	if(unlikely(!message))RET(EINVAL);
+	offset=message->control_length;
+	space=CMSG_SPACE(sizeof(value));
+	cmsg_length=CMSG_LEN(sizeof(value));
+	if(offset>message->control.length){
+		message->result_flags|=MSG_CTRUNC;
+		return 0;
+	}
+	available=message->control.length-offset;
+	if(available<sizeof(header)){
+		message->result_flags|=MSG_CTRUNC;
+		return 0;
+	}
+	emitted=MIN(cmsg_length,available);
+	header=(struct cmsghdr){
+		.cmsg_len=emitted,
+		.cmsg_level=SOL_TCP,
+		.cmsg_type=TCP_CM_INQ,
+	};
+	if(socket_buffer_write(&message->control,offset,&header,sizeof(header))!=0)
+		RET(EFAULT);
+	payload_offset=offset+CMSG_ALIGN(sizeof(header));
+	copy=emitted>payload_offset-offset?
+		MIN(sizeof(value),emitted-(payload_offset-offset)):0;
+	if(copy&&socket_buffer_write(
+		&message->control,payload_offset,&value,copy
+	)!=0)RET(EFAULT);
+	if(available<cmsg_length)message->result_flags|=MSG_CTRUNC;
+	message->control_length+=MIN(space,available);
+	return 0;
+}
+
+static int tcp_receive_inq(tcp_endpoint*endpoint,socket_message*message){
+	bool enabled,peer_fin;
+	size_t queued;
+	int value;
+	spinlock_lock(&endpoint->lock);
+	enabled=endpoint->recvmsg_inq;
+	queued=endpoint->receive_bytes;
+	peer_fin=endpoint->peer_fin;
+	spinlock_unlock(&endpoint->lock);
+	if(!enabled)return 0;
+	value=(int)MIN(queued,(size_t)INT_MAX);
+	if(!value&&peer_fin)value=1;
+	return tcp_control_append_inq(message,value);
+}
+
 int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	list*peek_node=NULL;
@@ -224,7 +274,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
 	if(message->has_name)message->name.length=0;
-	if(!message->length)return 0;
+	if(!message->length)return tcp_receive_inq(endpoint,message);
 	peek=has_bit(message->flags,MSG_PEEK);
 	truncate=has_bit(message->flags,MSG_TRUNC);
 	waitall=has_bit(message->flags,MSG_WAITALL);
@@ -333,6 +383,11 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		dont_route=endpoint->dont_route;
 		spinlock_unlock(&endpoint->lock);
 		if(active)(void)tcp_control_output(&flow,sequence,acknowledgement,TH_ACK,window,0,hop_limit,dont_route);
+	}
+	if(done||!r){
+		int control_error=tcp_receive_inq(endpoint,message);
+		if(control_error==EFAULT&&done)message->control_length=0;
+		else if(control_error&&!r)r=control_error;
 	}
 	if(received)*received=done;
 	if(done)return 0;

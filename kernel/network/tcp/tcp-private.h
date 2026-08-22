@@ -210,6 +210,7 @@ struct tcp_endpoint{
 	bool dont_route;
 	bool nodelay;
 	bool thin_lto;
+	bool recvmsg_inq;
 	bool cork;
 	bool quickack;
 	bool keepalive;

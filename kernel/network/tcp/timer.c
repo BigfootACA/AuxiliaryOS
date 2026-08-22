@@ -38,6 +38,7 @@ int tcp_getsockopt(
 			case TCP_NODELAY:number=endpoint->nodelay;break;
 			case TCP_THIN_DUPACK:number=0;break;
 			case TCP_THIN_LINEAR_TIMEOUTS:number=endpoint->thin_lto;break;
+			case TCP_INQ:number=endpoint->recvmsg_inq;break;
 			case TCP_MAXSEG:
 				number=(int)MIN(
 					endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN?

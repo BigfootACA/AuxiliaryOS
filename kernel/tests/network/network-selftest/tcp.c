@@ -50,9 +50,16 @@ int network_selftest_tcp(void){
 	spinlock_init(&owner.lock);
 	{
 		int value=3;
+		int inq=-1;
 		unsigned backed_off,delayed_ack;
 		bool immediate;
+		uint8_t control[CMSG_SPACE(sizeof(inq))]={0};
+		struct cmsghdr control_header;
 		struct linger linger={.l_onoff=1,.l_linger=2};
+		socket_message receive_message={
+			.control={.address=(uintn_t)control,.length=sizeof(control)},
+		};
+		size_t received=SIZE_MAX;
 		option=(socket_buffer){
 			.address=(uintn_t)&value,
 			.length=sizeof(value),
@@ -334,6 +341,60 @@ int network_selftest_tcp(void){
 			)==EINVAL&&endpoint->thin_lto,
 			"reject an oversized thin-stream linear timeout setting"
 		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_INQ,&option)==0&&
+			endpoint->recvmsg_inq,
+			"enable TCP receive-queue ancillary reporting"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_INQ,&option,&option_length
+			)==0&&value==1&&option_length==sizeof(value),
+			"read the TCP receive-queue ancillary setting"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_INQ,&option)==EINVAL&&
+			endpoint->recvmsg_inq,
+			"reject a negative TCP receive-queue ancillary setting"
+		);
+		value=2;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_INQ,&option)==EINVAL&&
+			endpoint->recvmsg_inq,
+			"reject an oversized TCP receive-queue ancillary setting"
+		);
+		endpoint->state=TCP_ESTABLISHED;
+		endpoint->receive_bytes=9;
+		check(
+			tcp_recvmsg(&owner,&receive_message,&received)==0&&received==0&&
+			receive_message.control_length==CMSG_SPACE(sizeof(inq)),
+			"emit TCP receive-queue ancillary data on a zero-length read"
+		);
+		memcpy(&control_header,control,sizeof(control_header));
+		memcpy(&inq,control+CMSG_ALIGN(sizeof(control_header)),sizeof(inq));
+		check(
+			control_header.cmsg_len==CMSG_LEN(sizeof(inq))&&
+			control_header.cmsg_level==SOL_TCP&&
+			control_header.cmsg_type==TCP_CM_INQ&&inq==9,
+			"report the queued TCP byte count through TCP_CM_INQ"
+		);
+		memzero(control,sizeof(control));
+		receive_message.control_length=0;
+		endpoint->receive_bytes=0;
+		endpoint->peer_fin=true;
+		check(
+			tcp_recvmsg(&owner,&receive_message,&received)==0&&
+			receive_message.control_length==CMSG_SPACE(sizeof(inq)),
+			"emit TCP receive-queue ancillary data after FIN"
+		);
+		memcpy(&inq,control+CMSG_ALIGN(sizeof(control_header)),sizeof(inq));
+		check(inq==1,"report the Linux TCP_INQ FIN sentinel");
+		endpoint->peer_fin=false;
+		endpoint->state=TCP_CLOSE;
 		value=-1;
 		check(
 			tcp_setsockopt(
