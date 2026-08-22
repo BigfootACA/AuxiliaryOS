@@ -112,6 +112,24 @@ void tcp_rate_segment_sent_time_locked(
 	segment->rate_transmit_ms=now;
 	segment->rate_prior_delivered=endpoint->delivered_segments;
 	segment->rate_snapshot_valid=true;
+	segment->rate_app_limited=endpoint->rate_app_limited_active;
+}
+
+void tcp_rate_check_app_limited_locked(tcp_endpoint*endpoint){
+	size_t mss,flight,send_window;
+	uint32_t until;
+	if(!endpoint||endpoint->notsent_bytes)return;
+	flight=(size_t)tcp_outstanding_locked(endpoint);
+	send_window=MIN(endpoint->congestion_window,(size_t)endpoint->snd_wnd);
+	if(!send_window||flight>=send_window)return;
+	mss=tcp_effective_mss_locked(endpoint);
+	flight=flight/mss+(flight%mss?1U:0U);
+	if(!endpoint->delivered_segments&&!flight)until=1;
+	else if(flight>UINT32_MAX-endpoint->delivered_segments)
+		until=UINT32_MAX;
+	else until=endpoint->delivered_segments+(uint32_t)flight;
+	endpoint->rate_app_limited_until=until;
+	endpoint->rate_app_limited_active=true;
 }
 
 void tcp_segment_delivered_time_locked(
@@ -123,6 +141,12 @@ void tcp_segment_delivered_time_locked(
 	segment->delivered=true;
 	if(endpoint->delivered_segments<UINT32_MAX)
 		endpoint->delivered_segments++;
+	if(
+		endpoint->rate_app_limited_active&&
+		tcp_seq_after(
+			endpoint->delivered_segments,endpoint->rate_app_limited_until
+		)
+	)endpoint->rate_app_limited_active=false;
 	if(!segment->rate_snapshot_valid)goto timestamps;
 	if(endpoint->delivered_segments<=segment->rate_prior_delivered)
 		goto timestamps;
@@ -253,8 +277,10 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->rate_delivered_ms=0;
 	endpoint->rate_delivered=0;
 	endpoint->rate_interval_us=0;
+	endpoint->rate_app_limited_until=0;
 	endpoint->rate_measure_active=false;
 	endpoint->rate_app_limited=false;
+	endpoint->rate_app_limited_active=true;
 	endpoint->reordering=TCP_REORDERING_DEFAULT;
 	endpoint->dsack_dups=0;
 	endpoint->reordering_events=0;

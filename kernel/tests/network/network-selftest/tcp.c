@@ -255,6 +255,65 @@ int network_selftest_tcp(void){
 			if(rate_segments[i])tcp_tx_put(rate_segments[i]);
 		if(rate)tcp_endpoint_put(rate);
 	}
+	{
+		tcp_endpoint*limited=tcp_endpoint_new(NULL,AF_INET);
+		tcp_tx_segment*limited_segments[4]={
+			tcp_segment_new(&flow,3000,acknowledgement,TH_ACK,4096,0,payload,8),
+			tcp_segment_new(&flow,3008,acknowledgement,TH_ACK,4096,0,payload+8,8),
+			tcp_segment_new(&flow,3016,acknowledgement,TH_ACK,4096,0,payload+16,8),
+			tcp_segment_new(&flow,3024,acknowledgement,TH_ACK,4096,0,payload+24,8),
+		};
+		check(
+			limited&&limited_segments[0]&&limited_segments[1]&&
+				limited_segments[2]&&limited_segments[3],
+			"allocate TCP application-limited sampling state"
+		);
+		if(
+			limited&&limited_segments[0]&&limited_segments[1]&&
+			limited_segments[2]&&limited_segments[3]
+		){
+			spinlock_lock(&limited->lock);
+			limited->state=TCP_ESTABLISHED;
+			limited->local_mss=1000;
+			limited->peer_mss=1000;
+			tcp_rate_segment_sent_time_locked(limited,limited_segments[0],100,false);
+			check(
+				limited_segments[0]->rate_app_limited,
+				"mark the initial TCP delivery sample application-limited"
+			);
+			tcp_segment_delivered_time_locked(limited,limited_segments[0],110);
+			limited->snd_una=4000;
+			limited->snd_nxt=4500;
+			limited->congestion_window=2000;
+			limited->snd_wnd=2000;
+			tcp_rate_check_app_limited_locked(limited);
+			tcp_rate_segment_sent_time_locked(limited,limited_segments[1],120,false);
+			check(
+				limited->rate_app_limited_active&&
+					limited->rate_app_limited_until==2&&
+					limited_segments[1]->rate_app_limited,
+				"carry a TCP application-limited marker across its flight"
+			);
+			tcp_segment_delivered_time_locked(limited,limited_segments[1],130);
+			tcp_rate_segment_sent_time_locked(limited,limited_segments[2],140,false);
+			check(
+				limited->rate_app_limited_active&&
+					limited_segments[2]->rate_app_limited,
+				"retain a TCP application-limited marker at its delivery boundary"
+			);
+			tcp_segment_delivered_time_locked(limited,limited_segments[2],150);
+			tcp_rate_segment_sent_time_locked(limited,limited_segments[3],160,false);
+			check(
+				!limited->rate_app_limited_active&&
+					!limited_segments[3]->rate_app_limited,
+				"clear a TCP application-limited marker after its flight"
+			);
+			spinlock_unlock(&limited->lock);
+		}
+		for(size_t i=0;i<ARRAY_SIZE(limited_segments);i++)
+			if(limited_segments[i])tcp_tx_put(limited_segments[i]);
+		if(limited)tcp_endpoint_put(limited);
+	}
 	endpoint->local_mss=100;
 	tcp_receive_mss_reset_locked(endpoint);
 	endpoint->peer_mss=100;

@@ -661,7 +661,6 @@ static void tcp_tx_output_retry_clear_locked(
 void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
-	size_t send_window;
 	uint64_t now;
 	if(!endpoint||!segment)return;
 	if(segment->queued&&!segment->transmitted){
@@ -677,13 +676,8 @@ void tcp_tx_mark_transmitted_locked(
 		segment->nagle_pending=false;
 		endpoint->notsent_bytes=endpoint->notsent_bytes>=segment->payload_length?
 			endpoint->notsent_bytes-segment->payload_length:0;
-		if(segment->payload_length){
-			send_window=MIN(
-				endpoint->congestion_window,(size_t)endpoint->snd_wnd
-			);
-			segment->rate_app_limited=!endpoint->notsent_bytes&&send_window&&
-				(size_t)tcp_outstanding_locked(endpoint)<send_window;
-		}
+		if(segment->payload_length)
+			tcp_rate_check_app_limited_locked(endpoint);
 		tcp_output_account_locked(endpoint,segment->payload_length);
 		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		if(segment->payload_length)endpoint->last_data_sent_ms=now;

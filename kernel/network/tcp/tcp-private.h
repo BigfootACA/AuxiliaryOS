@@ -232,6 +232,7 @@ struct tcp_endpoint{
 	uint32_t delivered_segments;
 	uint32_t rate_delivered;
 	uint32_t rate_interval_us;
+	uint32_t rate_app_limited_until;
 	uint32_t dsack_dups;
 	uint32_t reordering_events;
 	uint32_t out_of_order_segments;
@@ -316,6 +317,7 @@ struct tcp_endpoint{
 	bool receive_rtt_measure_active;
 	bool rate_measure_active;
 	bool rate_app_limited;
+	bool rate_app_limited_active;
 	bool fast_recovery;
 	bool rto_recovery_active;
 	bool on_syn_queue;
@@ -353,6 +355,7 @@ extern void tcp_segment_delivered_time_locked(
 extern void tcp_rate_segment_sent_time_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now,bool restart
 );
+extern void tcp_rate_check_app_limited_locked(tcp_endpoint*endpoint);
 extern uint64_t tcp_delivery_rate_locked(const tcp_endpoint*endpoint);
 extern void tcp_reordering_record_locked(
 	tcp_endpoint*endpoint,uint32_t low_sequence,uint32_t high_sequence
