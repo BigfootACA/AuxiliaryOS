@@ -127,13 +127,15 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	size_t mss=tcp_effective_mss_locked(endpoint);
 	uint64_t now=timer_read_milliseconds();
 	uint64_t busy_time,rwnd_limited,sndbuf_limited;
-	uint32_t unacked=0,sacked=0,current_retransmits=0;
+	uint32_t unacked=0,sacked=0,retransmitted=0,current_retransmits=0;
 	unsigned rto_ms=endpoint->rto_ms;
 	memzero(info,sizeof(*info));
 	for(node=endpoint->retransmit.head;node;node=node->next){
 		container_val(segment,node,tcp_tx_segment,node);
 		if(unacked<UINT32_MAX)unacked++;
 		if(segment->sacked&&sacked<UINT32_MAX)sacked++;
+		if(segment->retransmitted&&!segment->sacked&&retransmitted<UINT32_MAX)
+			retransmitted++;
 		current_retransmits=MAX(current_retransmits,segment->retries);
 		if(node==endpoint->retransmit.head)rto_ms=segment->rto_ms;
 	}
@@ -154,7 +156,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_rcv_mss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
 	info->tcpi_unacked=unacked;
 	info->tcpi_sacked=sacked;
-	info->tcpi_retrans=current_retransmits;
+	info->tcpi_retrans=retransmitted;
 	info->tcpi_last_data_sent=tcp_info_elapsed_ms(
 		now,endpoint->last_data_sent_ms
 	);

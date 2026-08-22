@@ -1439,8 +1439,9 @@ int network_selftest_tcp(void){
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->bytes_retrans_total==32U&&
-		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1,
-		"report retransmitted TCP payload bytes without acknowledged data"
+		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1&&
+		!info.tcpi_retransmits&&info.tcpi_retrans==1,
+		"distinguish current TCP retransmissions from timeout retry depth"
 	);
 	spinlock_unlock(&endpoint->lock);
 	check(
