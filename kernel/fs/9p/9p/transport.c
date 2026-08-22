@@ -61,7 +61,8 @@ p9_transport*p9_transport_find(const char*tag){
 	if(unlikely(!tag||!tag[0]))return NULL;
 	spinlock_lock(&p9_transports_lock);
 	for(transport=p9_transports;transport;transport=transport->next)
-		if(transport->online&&!strcmp(transport->tag,tag)){
+		if(__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)&&
+			!strcmp(transport->tag,tag)){
 			transport->refs++;
 			break;
 		}
@@ -75,7 +76,8 @@ void p9_transport_put(p9_transport*transport){
 	spinlock_lock(&p9_transports_lock);
 	if(WARN_ON(!transport->refs))transport->refs=0;
 	else transport->refs--;
-	if(!transport->online&&!transport->refs)release=true;
+	if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)&&!transport->refs)
+		release=true;
 	spinlock_unlock(&p9_transports_lock);
 	if(release)free(transport);
 }
@@ -117,7 +119,13 @@ int p9_rpc(
 	if(unlikely((r=virtio_queue_add(transport->vq,sg,2,&rpc))!=0))goto out_active;
 	virtio_queue_kick(transport->vq);
 	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(transport->vq,&used)))cpu_relax();
+		while(!(cookie=virtio_queue_get_buf(transport->vq,&used))){
+			if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
+				r=ENODEV;
+				goto out_active;
+			}
+			cpu_relax();
+		}
 		if(cookie!=&rpc){
 			r=EIO;
 			goto out_active;
@@ -126,6 +134,10 @@ int p9_rpc(
 	}else{
 		do r=wait_for_completion(&rpc.done);while(r==EINTR);
 		if(r)goto out_active;
+		if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
+			goto out_active;
+		}
 	}
 	used=rpc.length;
 	if(unlikely(used<7||used>response_capacity)){
@@ -205,7 +217,7 @@ static void p9_remove(virtio_device*vdev){
 	bool release;
 	if(!transport)return;
 	spinlock_lock(&p9_transports_lock);
-	transport->online=false;
+	__atomic_store_n(&transport->online,false,__ATOMIC_RELEASE);
 	for(at=&p9_transports;*at&&*at!=transport;at=&(*at)->next);
 	if(*at)*at=transport->next;
 	transport->next=NULL;
