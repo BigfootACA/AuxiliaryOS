@@ -208,6 +208,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	uint32_t probe_sequence=0,probe_acknowledgement=0;
 	uint16_t probe_window=0;
 	uint8_t hop_limit=0;
+	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
+	size_t sack_count=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
 	bool delayed_ack=false;
@@ -331,6 +333,9 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		tcp_owner_error_locked(endpoint,ETIMEDOUT);
 		tcp_wake_all_locked(endpoint);
 	}
+	if(probe||delayed_ack)sack_count=tcp_sack_blocks_locked(
+		endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+	);
 	unlock:
 	spinlock_unlock(&endpoint->lock);
 	if(timeout){
@@ -349,13 +354,13 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		spinlock_unlock(&endpoint->lock);
 		if(pending)tcp_endpoint_abort(endpoint,ECONNABORTED);
 	}
-	if(probe)(void)tcp_control_output(
-		&flow,probe_sequence,probe_acknowledgement,TH_ACK,probe_window,0,
-		hop_limit,dont_route
+	if(probe)(void)tcp_control_output_sack(
+		&flow,probe_sequence,probe_acknowledgement,probe_window,
+		sack_blocks,sack_count,hop_limit,dont_route
 	);
-	if(delayed_ack&&!probe)(void)tcp_control_output(
-		&flow,probe_sequence,probe_acknowledgement,TH_ACK,probe_window,0,
-		hop_limit,dont_route
+	if(delayed_ack&&!probe)(void)tcp_control_output_sack(
+		&flow,probe_sequence,probe_acknowledgement,probe_window,
+		sack_blocks,sack_count,hop_limit,dont_route
 	);
 	if(segment){
 		uint64_t next=timer_read_milliseconds();
@@ -475,6 +480,7 @@ int tcp_receive(
 	tcp_endpoint*endpoint;
 	size_t header_length,data_length,sequence_length,peer_mss;
 	uint8_t peer_wscale;
+	bool peer_sack_permitted;
 	uint32_t sequence,acknowledgement;
 	uint16_t checksum,window;
 	uint8_t flags;
@@ -512,9 +518,13 @@ int tcp_receive(
 	peer_wscale=tcp_parse_window_scale(
 		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN
 	);
+	peer_sack_permitted=tcp_parse_sack_permitted(
+		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN
+	);
 	if((endpoint=tcp_lookup_exact(&flow,info->ifindex))){
 		r=tcp_input_endpoint(
 			endpoint,sequence,acknowledgement,flags,window,peer_mss,peer_wscale,
+			peer_sack_permitted,
 			data,data_length
 		);
 		tcp_endpoint_put(endpoint);
@@ -526,7 +536,10 @@ int tcp_receive(
 			tcp_endpoint_put(endpoint);
 			return 0;
 		}
-		r=tcp_passive_open(endpoint,&flow,sequence,window,peer_mss,peer_wscale);
+		r=tcp_passive_open(
+			endpoint,&flow,sequence,window,peer_mss,peer_wscale,
+			peer_sack_permitted
+		);
 		tcp_endpoint_put(endpoint);
 		return r;
 	}

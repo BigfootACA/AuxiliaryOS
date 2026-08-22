@@ -369,7 +369,9 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	mutex_unlock(&endpoint->receive_lock);
 	if(window_update){
 		inet_flow flow;
+		tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
 		uint32_t sequence,acknowledgement;
+		size_t sack_count;
 		uint16_t window;
 		uint8_t hop_limit;
 		bool dont_route,active;
@@ -381,8 +383,14 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		window=tcp_receive_window_locked(endpoint);
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route;
+		sack_count=tcp_sack_blocks_locked(
+			endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+		);
 		spinlock_unlock(&endpoint->lock);
-		if(active)(void)tcp_control_output(&flow,sequence,acknowledgement,TH_ACK,window,0,hop_limit,dont_route);
+		if(active)(void)tcp_control_output_sack(
+			&flow,sequence,acknowledgement,window,sack_blocks,sack_count,
+			hop_limit,dont_route
+		);
 	}
 	if(done||!r){
 		int control_error=tcp_receive_inq(endpoint,message);

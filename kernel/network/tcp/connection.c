@@ -213,7 +213,7 @@ void tcp_ack_update_locked(
 
 int tcp_passive_open(
 	tcp_endpoint*listener,const inet_flow*flow,uint32_t sequence,uint16_t window,
-	size_t peer_mss,uint8_t peer_wscale
+	size_t peer_mss,uint8_t peer_wscale,bool peer_sack_permitted
 ){
 	tcp_endpoint*child=NULL,*other;
 	tcp_tx_segment*synack=NULL;
@@ -250,6 +250,7 @@ int tcp_passive_open(
 	child->snd_wnd=window;
 	child->snd_wscale=peer_wscale<=TCP_MAX_WINSHIFT?peer_wscale:0;
 	child->window_scale_enabled=peer_wscale<=TCP_MAX_WINSHIFT;
+	child->sack_enabled=peer_sack_permitted;
 	child->peer_mss=MAX((size_t)1,peer_mss);
 	spinlock_lock(&listener->lock);
 	child->receive_limit=listener->receive_limit;

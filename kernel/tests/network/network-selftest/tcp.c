@@ -55,6 +55,9 @@ int network_selftest_tcp(void){
 	static const uint8_t excessive_scale[]={
 		TCPOPT_WINDOW,TCPOLEN_WINDOW,UINT8_MAX,
 	};
+	static const uint8_t sack_permitted[]={
+		TCPOPT_SACK_PERMITTED,TCPOLEN_SACK_PERMITTED,
+	};
 	const uint32_t sequence=UINT32_MAX-31U;
 	const uint32_t syn_sequence=UINT32_C(0x10203040);
 	const uint32_t acknowledgement=UINT32_C(0x50607080);
@@ -62,7 +65,7 @@ int network_selftest_tcp(void){
 	tcp_endpoint*reassembly=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
-	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL;
+	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL,*sack_segment=NULL;
 	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
 	socket_iovec transmit_iov[]={
 		{.base=(uintn_t)payload,.length=19},
@@ -728,12 +731,23 @@ int network_selftest_tcp(void){
 		const struct tcphdr*header=(const struct tcphdr*)scaled_syn->packet;
 		const uint8_t*options=scaled_syn->packet+sizeof(*header);
 		check(
-			header->doff*4U==28U&&options[0]==TCPOPT_MAXSEG&&
-			options[1]==TCPOLEN_MAXSEG&&options[4]==TCPOPT_NOP&&
-			options[5]==TCPOPT_WINDOW&&options[6]==TCPOLEN_WINDOW&&
-			options[7]==5&&tcp_parse_mss(options,8,0)==1460&&
-			tcp_parse_window_scale(options,8)==5,
-			"encode and parse TCP MSS and Window Scale options"
+			header->doff*4U==32U&&options[0]==TCPOPT_MAXSEG&&
+			options[1]==TCPOLEN_MAXSEG&&
+			options[4]==TCPOPT_SACK_PERMITTED&&
+			options[5]==TCPOLEN_SACK_PERMITTED&&
+			options[6]==TCPOPT_NOP&&options[7]==TCPOPT_NOP&&
+			options[8]==TCPOPT_NOP&&options[9]==TCPOPT_WINDOW&&
+			options[10]==TCPOLEN_WINDOW&&options[11]==5&&
+			tcp_parse_mss(options,12,0)==1460&&
+			tcp_parse_window_scale(options,12)==5&&
+			tcp_parse_sack_permitted(options,12),
+			"encode and parse TCP MSS, SACK, and Window Scale options"
+		);
+		check(
+			tcp_parse_sack_permitted(
+				sack_permitted,sizeof(sack_permitted)
+			),
+			"parse a standalone TCP SACK-permitted option"
 		);
 		check(
 			tcp_parse_window_scale(excessive_scale,sizeof(excessive_scale))==
@@ -746,6 +760,7 @@ int network_selftest_tcp(void){
 		endpoint->rcv_wscale=tcp_receive_scale_locked(endpoint);
 		endpoint->window_scale_enabled=true;
 		endpoint->snd_wscale=3;
+		endpoint->sack_enabled=true;
 		tcp_info_snapshot_locked(endpoint,&info);
 		check(
 			endpoint->rcv_wscale==8&&
@@ -753,7 +768,8 @@ int network_selftest_tcp(void){
 			tcp_syn_receive_window_locked(endpoint)==TCP_MAXWIN&&
 			tcp_receive_window_bytes_locked(endpoint)>
 				tcp_receive_window_locked(endpoint)&&
-			(info.tcpi_options&TCPI_OPT_WSCALE)&&
+			(info.tcpi_options&(TCPI_OPT_WSCALE|TCPI_OPT_SACK))==
+				(TCPI_OPT_WSCALE|TCPI_OPT_SACK)&&
 			info.tcpi_snd_wscale==3&&info.tcpi_rcv_wscale==8,
 			"select, apply, and report TCP window scaling"
 		);
@@ -780,7 +796,43 @@ int network_selftest_tcp(void){
 		spinlock_lock(&endpoint->lock);
 		endpoint->window_scale_enabled=false;
 		endpoint->snd_wscale=0;
+		endpoint->sack_enabled=false;
 		spinlock_unlock(&endpoint->lock);
+	}
+	{
+		tcp_sack_block blocks[2]={
+			{.left=UINT32_C(0x10203040),.right=UINT32_C(0x10203140)},
+			{.left=UINT32_C(0x50607080),.right=UINT32_C(0x50607280)},
+		};
+		sack_segment=tcp_segment_new_sack(
+			&flow,sequence,acknowledgement,TH_ACK,4096,
+			blocks,ARRAY_SIZE(blocks)
+		);
+		check(sack_segment!=NULL,"build a TCP selective acknowledgement");
+		if(sack_segment){
+			const struct tcphdr*header=(const struct tcphdr*)sack_segment->packet;
+			const uint8_t*options=sack_segment->packet+sizeof(*header);
+			uint32_t left[2],right[2];
+			uint16_t checksum=UINT16_MAX;
+			for(size_t i=0;i<ARRAY_SIZE(blocks);i++){
+				memcpy(&left[i],options+4U+i*TCP_SACK_BLOCK_LENGTH,sizeof(left[i]));
+				memcpy(&right[i],options+8U+i*TCP_SACK_BLOCK_LENGTH,sizeof(right[i]));
+			}
+			check(
+				header->doff*4U==40U&&options[0]==TCPOPT_NOP&&
+				options[1]==TCPOPT_NOP&&options[2]==TCPOPT_SACK&&
+				options[3]==TCP_SACK_OPTION_BASE+2U*TCP_SACK_BLOCK_LENGTH&&
+				ntohl(left[0])==blocks[0].left&&ntohl(right[0])==blocks[0].right&&
+				ntohl(left[1])==blocks[1].left&&ntohl(right[1])==blocks[1].right&&
+				inet_flow_checksum(
+					&flow,IPPROTO_TCP,sack_segment->packet,
+					sack_segment->length,&checksum
+				)==0&&checksum==0,
+				"encode bounded TCP SACK blocks in network byte order"
+			);
+			tcp_tx_put(sack_segment);
+			sack_segment=NULL;
+		}
 	}
 	message_segment=tcp_segment_new_message(
 		&flow,sequence,acknowledgement,TH_ACK,4096,0,
@@ -833,10 +885,12 @@ int network_selftest_tcp(void){
 			.length=sizeof(drained),
 		};
 		uint8_t reassembled[20]={0};
+		tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
 		size_t accepted[4]={0},copied=0,promoted=0,received=0;
-		size_t initial_window;
+		size_t initial_window,sack_count;
 		spinlock_lock(&reassembly->lock);
 		reassembly->rcv_nxt=1000;
+		reassembly->sack_enabled=true;
 		initial_window=tcp_receive_window_bytes_locked(reassembly);
 		if(chunks[0])accepted[0]=tcp_rx_queue_out_of_order_locked(
 			reassembly,chunks[0],1010,10
@@ -876,6 +930,14 @@ int network_selftest_tcp(void){
 			reassembly->data_segments_in==3&&
 			tcp_receive_window_bytes_locked(reassembly)<initial_window,
 			"account queued TCP ranges without exposing a receive gap"
+		);
+		sack_count=tcp_sack_blocks_locked(
+			reassembly,sack_blocks,ARRAY_SIZE(sack_blocks)
+		);
+		check(
+			sack_count==1&&sack_blocks[0].left==1005&&
+			sack_blocks[0].right==1025,
+			"merge adjacent TCP out-of-order ranges into one SACK block"
 		);
 		reassembly->rcv_nxt=1005;
 		promoted=tcp_rx_promote_locked(reassembly);
@@ -1154,6 +1216,7 @@ int network_selftest_tcp(void){
 	if(fin_segment)tcp_tx_put(fin_segment);
 	if(scaled_syn)tcp_tx_put(scaled_syn);
 	if(message_segment)tcp_tx_put(message_segment);
+	if(sack_segment)tcp_tx_put(sack_segment);
 	if(reassembly)tcp_endpoint_put(reassembly);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check

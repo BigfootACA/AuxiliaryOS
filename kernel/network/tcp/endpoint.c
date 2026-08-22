@@ -433,6 +433,7 @@ tcp_tx_segment*tcp_segment_new(
 static tcp_tx_segment*tcp_segment_new_source(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
+	const tcp_sack_block*blocks,size_t sack_count,
 	const void*data,const socket_message*message,size_t message_offset,
 	size_t data_length
 ){
@@ -440,9 +441,15 @@ static tcp_tx_segment*tcp_segment_new_source(
 	struct tcphdr*header;
 	uint8_t*options;
 	int r;
+	bool syn=has_bit(flags,TH_SYN);
 	bool include_window_scale=window_scale<=TCP_MAX_WINSHIFT;
-	size_t option_length=has_bit(flags,TH_SYN)?TCPOLEN_MAXSEG:0;
-	if(has_bit(flags,TH_SYN)&&include_window_scale)option_length+=4U;
+	if(unlikely(
+		sack_count>TCP_SACK_BLOCK_MAX||
+		(sack_count&&(!blocks||syn||!has_bit(flags,TH_ACK)))
+	))EPRET(EINVAL);
+	size_t option_length=syn?TCPOLEN_MAXSEG+4U:0;
+	if(syn&&include_window_scale)option_length+=4U;
+	if(sack_count)option_length=4U+sack_count*TCP_SACK_BLOCK_LENGTH;
 	size_t header_length=sizeof(*header)+option_length;
 	size_t total;
 	uint16_t checksum;
@@ -457,7 +464,7 @@ static tcp_tx_segment*tcp_segment_new_source(
 	atomic_set(&segment->refs,1);
 	segment->sequence=sequence;
 	segment->end_sequence=sequence+(uint32_t)data_length+
-		(has_bit(flags,TH_SYN)?1U:0U)+(has_bit(flags,TH_FIN)?1U:0U);
+		(syn?1U:0U)+(has_bit(flags,TH_FIN)?1U:0U);
 	segment->rto_ms=TCP_INITIAL_RTO_MS;
 	segment->deadline=timer_read_milliseconds()+segment->rto_ms;
 	segment->length=total;
@@ -476,17 +483,32 @@ static tcp_tx_segment*tcp_segment_new_source(
 	header->ack=has_bit(flags,TH_ACK)?1:0;
 	header->urg=has_bit(flags,TH_URG)?1:0;
 	header->window=htons(window);
-	if(option_length){
+	if(syn){
 		options=segment->packet+sizeof(*header);
 		options[0]=TCPOPT_MAXSEG;
 		options[1]=TCPOLEN_MAXSEG;
 		uint16_t advertised=htons((uint16_t)MIN(mss,(size_t)UINT16_MAX));
 		memcpy(options+2,&advertised,sizeof(advertised));
+		options[TCPOLEN_MAXSEG]=TCPOPT_SACK_PERMITTED;
+		options[TCPOLEN_MAXSEG+1U]=TCPOLEN_SACK_PERMITTED;
+		options[TCPOLEN_MAXSEG+2U]=TCPOPT_NOP;
+		options[TCPOLEN_MAXSEG+3U]=TCPOPT_NOP;
 		if(include_window_scale){
-			options[TCPOLEN_MAXSEG]=TCPOPT_NOP;
-			options[TCPOLEN_MAXSEG+1U]=TCPOPT_WINDOW;
-			options[TCPOLEN_MAXSEG+2U]=TCPOLEN_WINDOW;
-			options[TCPOLEN_MAXSEG+3U]=window_scale;
+			options[TCPOLEN_MAXSEG+4U]=TCPOPT_NOP;
+			options[TCPOLEN_MAXSEG+5U]=TCPOPT_WINDOW;
+			options[TCPOLEN_MAXSEG+6U]=TCPOLEN_WINDOW;
+			options[TCPOLEN_MAXSEG+7U]=window_scale;
+		}
+	}else if(sack_count){
+		options=segment->packet+sizeof(*header);
+		options[0]=TCPOPT_NOP;
+		options[1]=TCPOPT_NOP;
+		options[2]=TCPOPT_SACK;
+		options[3]=(uint8_t)(TCP_SACK_OPTION_BASE+sack_count*TCP_SACK_BLOCK_LENGTH);
+		for(size_t i=0;i<sack_count;i++){
+			uint32_t left=htonl(blocks[i].left),right=htonl(blocks[i].right);
+			memcpy(options+4U+i*TCP_SACK_BLOCK_LENGTH,&left,sizeof(left));
+			memcpy(options+8U+i*TCP_SACK_BLOCK_LENGTH,&right,sizeof(right));
 		}
 	}
 	if(data_length&&data)
@@ -514,7 +536,7 @@ tcp_tx_segment*tcp_segment_new_scaled(
 ){
 	return tcp_segment_new_source(
 		flow,sequence,acknowledgement,flags,window,mss,window_scale,
-		data,NULL,0,data_length
+		NULL,0,data,NULL,0,data_length
 	);
 }
 
@@ -525,7 +547,17 @@ tcp_tx_segment*tcp_segment_new_message(
 ){
 	return tcp_segment_new_source(
 		flow,sequence,acknowledgement,flags,window,mss,
-		TCP_WINDOW_SCALE_NONE,NULL,message,message_offset,data_length
+		TCP_WINDOW_SCALE_NONE,NULL,0,NULL,message,message_offset,data_length
+	);
+}
+
+tcp_tx_segment*tcp_segment_new_sack(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,const tcp_sack_block*blocks,size_t count
+){
+	return tcp_segment_new_source(
+		flow,sequence,acknowledgement,flags,window,0,
+		TCP_WINDOW_SCALE_NONE,blocks,count,NULL,NULL,0,0
 	);
 }
 
