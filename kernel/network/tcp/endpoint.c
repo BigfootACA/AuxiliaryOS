@@ -418,23 +418,30 @@ tcp_tx_segment*tcp_segment_new(
 	);
 }
 
-tcp_tx_segment*tcp_segment_new_scaled(
+static tcp_tx_segment*tcp_segment_new_source(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
-	const void*data,size_t data_length
+	const void*data,const socket_message*message,size_t message_offset,
+	size_t data_length
 ){
 	tcp_tx_segment*segment;
 	struct tcphdr*header;
 	uint8_t*options;
+	int r;
 	bool include_window_scale=window_scale<=TCP_MAX_WINSHIFT;
 	size_t option_length=has_bit(flags,TH_SYN)?TCPOLEN_MAXSEG:0;
 	if(has_bit(flags,TH_SYN)&&include_window_scale)option_length+=4U;
 	size_t header_length=sizeof(*header)+option_length;
-	size_t total=header_length+data_length;
+	size_t total;
 	uint16_t checksum;
-	if(unlikely(!flow||(!data&&data_length)||total>UINT16_MAX))EPRET(EINVAL);
-	segment=zalloc(sizeof(*segment)+total);
+	if(unlikely(
+		!flow||(data&&message)||(!data&&!message&&data_length)||
+		data_length>UINT16_MAX-header_length
+	))EPRET(EINVAL);
+	total=header_length+data_length;
+	segment=malloc(sizeof(*segment)+total);
 	if(unlikely(!segment))return NULL;
+	memzero(segment,sizeof(*segment)+header_length);
 	atomic_set(&segment->refs,1);
 	segment->sequence=sequence;
 	segment->end_sequence=sequence+(uint32_t)data_length+
@@ -470,7 +477,14 @@ tcp_tx_segment*tcp_segment_new_scaled(
 			options[TCPOLEN_MAXSEG+3U]=window_scale;
 		}
 	}
-	if(data_length)memcpy(segment->packet+header_length,data,data_length);
+	if(data_length&&data)
+		memcpy(segment->packet+header_length,data,data_length);
+	else if(data_length&&(r=socket_message_read(
+		message,message_offset,segment->packet+header_length,data_length
+	))!=0){
+		tcp_tx_put(segment);
+		EPRET(r);
+	}
 	if(inet_flow_checksum(
 		flow,IPPROTO_TCP,segment->packet,total,&checksum
 	)!=0){
@@ -479,6 +493,28 @@ tcp_tx_segment*tcp_segment_new_scaled(
 	}
 	header->check=checksum;
 	return segment;
+}
+
+tcp_tx_segment*tcp_segment_new_scaled(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
+	const void*data,size_t data_length
+){
+	return tcp_segment_new_source(
+		flow,sequence,acknowledgement,flags,window,mss,window_scale,
+		data,NULL,0,data_length
+	);
+}
+
+tcp_tx_segment*tcp_segment_new_message(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t mss,const socket_message*message,
+	size_t message_offset,size_t data_length
+){
+	return tcp_segment_new_source(
+		flow,sequence,acknowledgement,flags,window,mss,
+		TCP_WINDOW_SCALE_NONE,NULL,message,message_offset,data_length
+	);
 }
 
 /* endpoint->lock is held by the caller; queue takes its own reference. */

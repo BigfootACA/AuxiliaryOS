@@ -351,6 +351,11 @@ extern tcp_tx_segment*tcp_segment_new_scaled(
 	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
 	const void*data,size_t data_length
 );
+extern tcp_tx_segment*tcp_segment_new_message(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t mss,const socket_message*message,
+	size_t message_offset,size_t data_length
+);
 extern void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern int tcp_flush_corked(tcp_endpoint*endpoint);

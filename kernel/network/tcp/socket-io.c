@@ -51,7 +51,6 @@ static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 
 int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
-	uint8_t*buffer=NULL;
 	size_t done=0;
 	uint64_t timeout,deadline=0;
 	bool cork;
@@ -125,23 +124,15 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route||has_bit(message->flags,MSG_DONTROUTE);
 		spinlock_unlock(&endpoint->lock);
-		buffer=malloc(take);
-		if(unlikely(!buffer)){
-			r=ENOMEM;
-			break;
-		}
-		if(socket_message_read(message,done,buffer,take)!=0){
-			r=EFAULT;
-			break;
-		}
 		if(done+take==message->length&&!has_bit(message->flags,MSG_MORE))segment_flags|=TH_PUSH;
-		segment=tcp_segment_new(&flow,sequence,acknowledgement,segment_flags,receive_window,0,buffer,take);
+		segment=tcp_segment_new_message(
+			&flow,sequence,acknowledgement,segment_flags,receive_window,0,
+			message,done,take
+		);
 		if(unlikely(!segment)){
 			r=errno?:ENOMEM;
 			break;
 		}
-		free(buffer);
-		buffer=NULL;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->error){
 			if(done||((r=tcp_take_error_locked(endpoint))!=0)){
@@ -196,7 +187,6 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		spinlock_unlock(&endpoint->lock);
 		break;
 	}
-	if(buffer)free(buffer);
 	mutex_unlock(&endpoint->send_lock);
 	if(sent)*sent=done;
 	if(done)return 0;

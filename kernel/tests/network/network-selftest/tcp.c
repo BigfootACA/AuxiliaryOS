@@ -47,8 +47,17 @@ int network_selftest_tcp(void){
 	tcp_endpoint*endpoint=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
-	tcp_tx_segment*scaled_syn=NULL;
+	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL;
 	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
+	socket_iovec transmit_iov[]={
+		{.base=(uintn_t)payload,.length=19},
+		{.base=(uintn_t)(payload+19),.length=sizeof(payload)-19},
+	};
+	socket_message transmit_message={
+		.iov=transmit_iov,
+		.iov_count=ARRAY_SIZE(transmit_iov),
+		.length=sizeof(payload),
+	};
 	struct tcp_info info;
 	socket_buffer option;
 	socklen_t option_length;
@@ -750,6 +759,27 @@ int network_selftest_tcp(void){
 		endpoint->snd_wscale=0;
 		spinlock_unlock(&endpoint->lock);
 	}
+	message_segment=tcp_segment_new_message(
+		&flow,sequence,acknowledgement,TH_ACK,4096,0,
+		&transmit_message,11,37
+	);
+	check(message_segment!=NULL,"build a TCP segment directly from an iovec message");
+	if(message_segment){
+		const struct tcphdr*header=(const struct tcphdr*)message_segment->packet;
+		uint16_t checksum=UINT16_MAX;
+		size_t header_length=(size_t)header->doff*4U;
+		check(
+			header_length==TCP_HEADER_MIN&&message_segment->payload_length==37&&
+			!memcmp(message_segment->packet+header_length,payload+11,37)&&
+			inet_flow_checksum(
+				&flow,IPPROTO_TCP,message_segment->packet,
+				message_segment->length,&checksum
+			)==0&&checksum==0,
+			"copy a cross-iovec payload once and finalize its TCP checksum"
+		);
+		tcp_tx_put(message_segment);
+		message_segment=NULL;
+	}
 	segment=tcp_segment_new(
 		&flow,sequence,0,TH_ACK|TH_FIN,4096,0,payload,sizeof(payload)
 	);
@@ -985,6 +1015,7 @@ int network_selftest_tcp(void){
 	if(wrap_segment)tcp_tx_put(wrap_segment);
 	if(fin_segment)tcp_tx_put(fin_segment);
 	if(scaled_syn)tcp_tx_put(scaled_syn);
+	if(message_segment)tcp_tx_put(message_segment);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check
 	return failed?EIO:0;
