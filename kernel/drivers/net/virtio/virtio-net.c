@@ -100,6 +100,20 @@ static int vnet_stop(net_device*dev){
 	return netdev_set_carrier(dev,false);
 }
 
+static void vnet_stop_worker(virtio_net*net){
+	uintn_t flags;
+	if(unlikely(!net))return;
+	flags=spinlock_lock_irqsave(&net->lock);
+	net->stopping=true;
+	net->admin_up=false;
+	wait_queue_wake_all(&net->rx_wait);
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(net->rx_worker){
+		(void)task_join(net->rx_worker,NULL);
+		net->rx_worker=NULL;
+	}
+}
+
 static int vnet_set_mtu(net_device*dev,uint32_t mtu){
 	virtio_net*net=vnet_from_dev(dev);
 	size_t payload_capacity;
@@ -486,8 +500,6 @@ static int vnet_probe(virtio_device*vdev){
 	dev->mtu=mtu;
 	if((r=netdev_register(dev))!=0)goto fail_dev;
 	net->netdev=dev;
-	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_netdev;
-	if((r=netdev_set_up(dev,true))!=0)goto fail_netdev;
 	net->rx_worker=task_create_kernel_ex("virtio-net-rx",vnet_rx_worker,net,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!net->rx_worker)){
 		r=errno?:ENOMEM;
@@ -498,6 +510,8 @@ static int vnet_probe(virtio_device*vdev){
 		net->rx_worker=NULL;
 		goto fail_netdev;
 	}
+	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_netdev;
+	if((r=netdev_set_up(dev,true))!=0)goto fail_netdev;
 	virtio_queue_kick(net->rxq);
 	log_info(
 		"%s: VirtIO network device %02x:%02x:%02x:%02x:%02x:%02x",
@@ -505,6 +519,12 @@ static int vnet_probe(virtio_device*vdev){
 	);
 	return 0;
 fail_netdev:
+	/* Probe failure is not routed through virtio_unregister_device(), so
+	 * quiesce transport callbacks before releasing the private state. */
+	vdev->config_changed=NULL;
+	__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);
+	vnet_stop_worker(net);
+	virtio_synchronize_interrupts(vdev);
 	if(dev->registered)netdev_unregister(dev);
 fail_dev:
 	netdev_put(dev);
@@ -525,18 +545,9 @@ fail:
 
 static void vnet_remove(virtio_device*vdev){
 	virtio_net*net=vdev?vdev->driver_data:NULL;
-	uintn_t flags;
 	if(!net)return;
 	vdev->config_changed=NULL;
-	flags=spinlock_lock_irqsave(&net->lock);
-	net->stopping=true;
-	net->admin_up=false;
-	wait_queue_wake_all(&net->rx_wait);
-	spinlock_unlock_irqrestore(&net->lock,flags);
-	if(net->rx_worker){
-		(void)task_join(net->rx_worker,NULL);
-		net->rx_worker=NULL;
-	}
+	vnet_stop_worker(net);
 	if(net->netdev){
 		if(net->netdev->registered)netdev_unregister(net->netdev);
 	}
