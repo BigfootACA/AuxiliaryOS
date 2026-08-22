@@ -37,6 +37,7 @@ struct vsock_transport_ops{
 	int(*send)(vsock_transport_endpoint*endpoint,
 		const void*data,size_t length,uint32_t flags);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
+	int(*unsent_bytes)(vsock_transport_endpoint*endpoint,size_t*out);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
 	void(*close)(vsock_transport_endpoint*endpoint);
 	uint32_t max_payload;

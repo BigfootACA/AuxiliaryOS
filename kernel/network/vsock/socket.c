@@ -8,11 +8,13 @@
 #define TAG "vsock"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<linux/sockios.h>
 #include<list.h>
 #include<sys/socket.h>
 #include<sys/un.h>
@@ -2173,6 +2175,61 @@ static int vsock_shutdown(socket*sock,int how){
 		unix_operations.shutdown(sock,how):EOPNOTSUPP;
 }
 
+static int vsock_ioctl_write_int(
+	uint64_t value,struct mm_struct*mm,int number,intn_t*result
+){
+	socket_buffer output={
+		.mm=mm,
+		.address=(uintn_t)value,
+		.length=sizeof(number),
+	};
+	int r;
+	if(unlikely(value>UINTN_MAX))RET(EFAULT);
+	if((r=socket_buffer_write(&output,0,&number,sizeof(number)))!=0)return r;
+	if(result)*result=0;
+	return 0;
+}
+
+static int vsock_host_ioctl(
+	vsock_transport_endpoint*endpoint,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
+	const vsock_transport_ops*ops;
+	size_t bytes=0;
+	bool listener;
+	int r=0;
+	if(unlikely(!endpoint))RET(EINVAL);
+	if(action!=SIOCINQ&&action!=SIOCOUTQ)RET(ENOTTY);
+	spinlock_lock(&endpoint->lock);
+	listener=endpoint->listener;
+	ops=endpoint->ops;
+	if(action==SIOCINQ)bytes=endpoint->queued_bytes;
+	spinlock_unlock(&endpoint->lock);
+	if(action==SIOCOUTQ&&(!ops||!ops->unsent_bytes))RET(EOPNOTSUPP);
+	if(listener)RET(EINVAL);
+	if(action==SIOCOUTQ&&(r=ops->unsent_bytes(endpoint,&bytes))!=0)return r;
+	return vsock_ioctl_write_int(
+		value,mm,(int)MIN(bytes,(size_t)INT_MAX),result
+	);
+}
+
+static int vsock_ioctl(
+	socket*sock,uint64_t action,uint64_t value,struct mm_struct*mm,
+	intn_t*result
+){
+	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
+	int r;
+	if(endpoint){
+		r=vsock_host_ioctl(endpoint,action,value,mm,result);
+		vsock_transport_endpoint_put(endpoint);
+		return r;
+	}
+	if(action==SIOCINQ||action==SIOCOUTQ)RET(EOPNOTSUPP);
+	if(unix_operations.ioctl)
+		return unix_operations.ioctl(sock,action,value,mm,result);
+	return ENOTTY;
+}
+
 static uint32_t vsock_poll(socket*sock,poll_table*table){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
 	uint32_t mask;
@@ -2207,6 +2264,7 @@ static const socket_operations vsock_operations={
 	.setsockopt=vsock_setsockopt,
 	.getsockopt=vsock_getsockopt,
 	.shutdown=vsock_shutdown,
+	.ioctl=vsock_ioctl,
 	.poll=vsock_poll,
 	.file_ref_changed=vsock_file_ref_changed,
 };

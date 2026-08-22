@@ -332,6 +332,58 @@ static int virtio_vsock_credit(
 	return r;
 }
 
+static int virtio_vsock_unsent_bytes(
+	vsock_transport_endpoint*endpoint,size_t*out
+){
+	virtio_vsock*vs=virtio_vsock_active_get();
+	const sockaddr_vm*local,*peer;
+	virtio_vsock_tx_packet*packet;
+	virtio_vsock_hdr header;
+	list*node;
+	size_t bytes=0,length;
+	uint16_t type;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!endpoint||!out)){
+		virtio_vsock_active_put(vs);
+		RET(EINVAL);
+	}
+	if(unlikely(!vs))RET(ENETUNREACH);
+	local=vsock_transport_local(endpoint);
+	peer=vsock_transport_peer(endpoint);
+	type=vsock_transport_type(endpoint);
+	if(unlikely(!local||!peer)){
+		virtio_vsock_active_put(vs);
+		RET(EINVAL);
+	}
+	flags=spinlock_lock_irqsave(&vs->tx_lock);
+	for(node=vs->tx_pending.head;node;node=node->next){
+		container_val(found,node,virtio_vsock_tx_packet,node);
+		packet=found;
+		if(packet->size<sizeof(header))continue;
+		memcpy(&header,packet->data,sizeof(header));
+		length=virtio_le32_to_cpu(header.length);
+		if(
+			virtio_le16_to_cpu(header.op)!=VIRTIO_VSOCK_OP_RW||
+			virtio_le16_to_cpu(header.type)!=type||
+			virtio_le32_to_cpu(header.src_port)!=local->svm_port||
+			virtio_le64_to_cpu(header.dst_cid)!=peer->svm_cid||
+			virtio_le32_to_cpu(header.dst_port)!=peer->svm_port
+		)continue;
+		if(length>packet->size-sizeof(header))continue;
+		if(length>SIZE_MAX-bytes){
+			r=EOVERFLOW;
+			break;
+		}
+		bytes+=length;
+	}
+	spinlock_unlock_irqrestore(&vs->tx_lock,flags);
+	virtio_vsock_active_put(vs);
+	if(r)return SETERR(r);
+	*out=bytes;
+	return 0;
+}
+
 static int virtio_vsock_shutdown(vsock_transport_endpoint*endpoint,int how){
 	virtio_vsock*vs=virtio_vsock_active_get();
 	const sockaddr_vm*local,*peer;
@@ -393,6 +445,7 @@ static const vsock_transport_ops virtio_vsock_transport={
 	.accept=virtio_vsock_accept,
 	.send=virtio_vsock_send,
 	.credit=virtio_vsock_credit,
+	.unsent_bytes=virtio_vsock_unsent_bytes,
 	.shutdown=virtio_vsock_shutdown,
 	.close=virtio_vsock_close,
 	.max_payload=VSOCK_RX_SIZE-sizeof(virtio_vsock_hdr),

@@ -10,6 +10,7 @@
 #include<stdint.h>
 #include<string.h>
 #include<poll.h>
+#include<sys/ioctl.h>
 #include<sys/socket.h>
 #include<sys/time.h>
 #include<vm_sockets.h>
@@ -56,6 +57,7 @@ static size_t vsock_test_send_lengths[VSOCK_TEST_MAX_SENDS];
 static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
 static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
 static size_t vsock_test_send_bytes;
+static size_t vsock_test_unsent_bytes;
 
 static void vsock_test_send_reset(void){
 	vsock_test_send_count=0;
@@ -98,12 +100,22 @@ static int vsock_test_transport_credit(
 	return 0;
 }
 
+static int vsock_test_transport_unsent_bytes(
+	vsock_transport_endpoint*endpoint,size_t*out
+){
+	(void)endpoint;
+	if(unlikely(!out))RET(EINVAL);
+	*out=vsock_test_unsent_bytes;
+	return 0;
+}
+
 static const vsock_transport_ops vsock_test_transport={
 	.get_local_cid=vsock_test_transport_local_cid,
 	.connect=vsock_test_transport_connect,
 	.accept=vsock_test_transport_accept,
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
+	.unsent_bytes=vsock_test_transport_unsent_bytes,
 	.close=vsock_test_transport_close,
 	.max_payload=4U,
 };
@@ -130,6 +142,14 @@ static bool vsock_test_buffer_equals(file*fo,int option,uint64_t expected){
 	)==0&&length==sizeof(value)&&value==expected;
 }
 
+static bool vsock_test_ioctl_equals(file*fo,uint64_t action,int expected){
+	int value=-1;
+	intn_t result=-1;
+	return file_ioctl(
+		fo,action,(uint64_t)(uintn_t)&value,NULL,&result
+	)==0&&result==0&&value==expected;
+}
+
 static int network_selftest_vsock_buffer_options(void){
 	file*options=NULL;
 	uint64_t value=0;
@@ -138,6 +158,8 @@ static int network_selftest_vsock_buffer_options(void){
 		.length=sizeof(value),
 	};
 	socklen_t length;
+	int queue_bytes=0;
+	intn_t ioctl_result=-1;
 	int failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
 	check(
@@ -145,6 +167,16 @@ static int network_selftest_vsock_buffer_options(void){
 		"create an AF_VSOCK buffer option socket"
 	);
 	if(options){
+		check(
+			file_ioctl(
+				options,SIOCINQ,(uint64_t)(uintn_t)&queue_bytes,
+				NULL,&ioctl_result
+			)==EOPNOTSUPP&&file_ioctl(
+				options,SIOCOUTQ,(uint64_t)(uintn_t)&queue_bytes,
+				NULL,&ioctl_result
+			)==EOPNOTSUPP,
+			"reject AF_VSOCK queue-length ioctls before transport assignment"
+		);
 		check(
 			vsock_test_buffer_equals(
 				options,SO_VM_SOCKETS_BUFFER_SIZE,256U*1024U
@@ -496,6 +528,13 @@ static int network_selftest_vsock_transport_reset(void){
 			client_address.svm_cid==VSOCK_TEST_LOCAL_CID,
 			"publish the transport local CID for an AF_VSOCK connection"
 		);
+		vsock_test_unsent_bytes=7U;
+		check(
+			vsock_test_ioctl_equals(client,SIOCINQ,0)&&
+			vsock_test_ioctl_equals(client,SIOCOUTQ,7)&&
+			file_ioctl(client,SIOCINQ,0,NULL,&ioctl_result)==EFAULT,
+			"report AF_VSOCK input and output queue lengths through ioctl"
+		);
 		vsock_test_credit_updates=0;
 		vsock_test_forward_count=UINT32_MAX;
 		vsock_test_credit_buffer_size=0;
@@ -598,13 +637,14 @@ static int network_selftest_vsock_transport_reset(void){
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
 					first_stream_fragment,sizeof(first_stream_fragment)
-				)==0&&!has_bit(file_poll(client,NULL),POLLIN)&&
+				)==0&&vsock_test_ioctl_equals(client,SIOCINQ,2)&&
+				!has_bit(file_poll(client,NULL),POLLIN)&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
 					last_stream_fragment,sizeof(last_stream_fragment)
-				)==0&&
+				)==0&&vsock_test_ioctl_equals(client,SIOCINQ,5)&&
 				socket_recvmsg(
 					socket_from_file(client),&peek_message,&transferred
 				)==0&&transferred==sizeof(peek_output)&&
@@ -614,6 +654,7 @@ static int network_selftest_vsock_transport_reset(void){
 					socket_from_file(client),&partial_message,&transferred
 				)==0&&transferred==sizeof(partial_output)&&
 				!memcmp(partial_output,"str",sizeof(partial_output))&&
+				vsock_test_ioctl_equals(client,SIOCINQ,2)&&
 				!has_bit(file_poll(client,NULL),POLLIN),
 				"apply SO_RCVLOWAT while peeking and partially consuming an AF_VSOCK stream"
 			);
@@ -626,6 +667,7 @@ static int network_selftest_vsock_transport_reset(void){
 					socket_from_file(client),&stream_message,&transferred
 				)==0&&transferred==sizeof(stream_output)&&
 				!memcmp(stream_output,"ea",sizeof(stream_output))&&
+				vsock_test_ioctl_equals(client,SIOCINQ,0)&&
 				!has_bit(file_poll(client,NULL),POLLIN),
 				"publish the AF_VSOCK stream remainder after lowering SO_RCVLOWAT"
 			);
@@ -757,6 +799,16 @@ static int network_selftest_vsock_transport_reset(void){
 			"publish the transport local CID for an AF_VSOCK listener"
 		);
 		check(
+			file_ioctl(
+				listener,SIOCINQ,(uint64_t)(uintn_t)&socket_error,
+				NULL,&ioctl_result
+			)==EINVAL&&file_ioctl(
+				listener,SIOCOUTQ,(uint64_t)(uintn_t)&socket_error,
+				NULL,&ioctl_result
+			)==EINVAL,
+			"reject AF_VSOCK queue-length ioctls on a listener"
+		);
+		check(
 			vsock_transport_rx(
 				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
@@ -861,7 +913,8 @@ static int network_selftest_vsock_transport_reset(void){
 				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,0,64U,0,
 				first_fragment,sizeof(first_fragment)
-			)==0&&!has_bit(file_poll(accepted,NULL),POLLIN),
+			)==0&&vsock_test_ioctl_equals(accepted,SIOCINQ,2)&&
+			!has_bit(file_poll(accepted,NULL),POLLIN),
 			"hide incomplete AF_VSOCK seqpacket messages from poll"
 		);
 		record_message=(socket_message){
@@ -884,7 +937,8 @@ static int network_selftest_vsock_transport_reset(void){
 				2U,VSOCK_TRANSPORT_OP_RW,
 				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
 				last_fragment,sizeof(last_fragment)
-			)==0&&has_bit(file_poll(accepted,NULL),POLLIN),
+			)==0&&vsock_test_ioctl_equals(accepted,SIOCINQ,4)&&
+			has_bit(file_poll(accepted,NULL),POLLIN),
 			"publish complete AF_VSOCK seqpacket messages to poll"
 		);
 		check(
@@ -909,6 +963,7 @@ static int network_selftest_vsock_transport_reset(void){
 			!memcmp(output,"abc",sizeof(output))&&
 			has_bit(record_message.result_flags,MSG_TRUNC)&&
 			has_bit(record_message.result_flags,MSG_EOR)&&
+			vsock_test_ioctl_equals(accepted,SIOCINQ,0)&&
 			!has_bit(file_poll(accepted,NULL),POLLIN),
 			"truncate and consume one complete AF_VSOCK seqpacket message"
 		);
