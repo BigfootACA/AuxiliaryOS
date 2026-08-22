@@ -1984,6 +1984,65 @@ int network_selftest_tcp(void){
 		owner.private=endpoint;
 		for(size_t i=0;i<ARRAY_SIZE(chunks);i++)if(chunks[i])tcp_rx_free(chunks[i]);
 	}
+	{
+		tcp_endpoint*sack_order=tcp_endpoint_new(NULL,AF_INET);
+		tcp_rx_chunk*older=network_selftest_tcp_chunk(payload,4);
+		tcp_rx_chunk*newer=network_selftest_tcp_chunk(payload+8,4);
+		tcp_rx_chunk*extension=network_selftest_tcp_chunk(payload+4,4);
+		tcp_sack_block blocks[TCP_SACK_BLOCK_MAX]={0};
+		tcp_sack_block duplicate={0};
+		uint32_t generation=UINT32_MAX;
+		size_t count=0;
+		check(
+			sack_order&&older&&newer&&extension,
+			"allocate TCP recent-SACK ordering state"
+		);
+		if(sack_order&&older&&newer&&extension){
+			spinlock_lock(&sack_order->lock);
+			sack_order->rcv_nxt=1000;
+			sack_order->sack_enabled=true;
+			if(tcp_rx_queue_out_of_order_locked(
+				sack_order,older,1010,4,&duplicate
+			))older=NULL;
+			if(tcp_rx_queue_out_of_order_locked(
+				sack_order,newer,1030,4,&duplicate
+			))newer=NULL;
+			count=tcp_sack_blocks_locked(
+				sack_order,blocks,ARRAY_SIZE(blocks),&generation
+			);
+			check(
+				count==2&&!generation&&
+				blocks[0].left==1030&&blocks[0].right==1034&&
+				blocks[1].left==1010&&blocks[1].right==1014,
+				"emit the most recently received ordinary SACK block first"
+			);
+			if(tcp_rx_queue_out_of_order_locked(
+				sack_order,extension,1014,4,&duplicate
+			))extension=NULL;
+			count=tcp_sack_blocks_locked(
+				sack_order,blocks,ARRAY_SIZE(blocks),&generation
+			);
+			check(
+				count==2&&!generation&&
+				blocks[0].left==1010&&blocks[0].right==1018&&
+				blocks[1].left==1030&&blocks[1].right==1034,
+				"prioritize the merged SACK block containing the newest range"
+			);
+			tcp_dsack_record_locked(sack_order,1002,1004);
+			count=tcp_sack_blocks_locked(sack_order,blocks,2,&generation);
+			check(
+				count==2&&generation==sack_order->duplicate_sack_generation&&
+				blocks[0].left==1002&&blocks[0].right==1004&&
+				blocks[1].left==1010&&blocks[1].right==1018,
+				"place DSACK before the most recent ordinary SACK at capacity"
+			);
+			spinlock_unlock(&sack_order->lock);
+		}
+		if(older)tcp_rx_free(older);
+		if(newer)tcp_rx_free(newer);
+		if(extension)tcp_rx_free(extension);
+		if(sack_order)tcp_endpoint_put(sack_order);
+	}
 	segment=tcp_segment_new(
 		&flow,sequence,0,TH_ACK|TH_FIN,4096,0,payload,sizeof(payload)
 	);

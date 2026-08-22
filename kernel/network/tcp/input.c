@@ -100,6 +100,11 @@ size_t tcp_rx_queue_out_of_order_locked(
 	tcp_rx_insert_before(&endpoint->out_of_order,node,&chunk->node);
 	endpoint->out_of_order_bytes+=length;
 	endpoint->out_of_order_charge+=chunk->charge;
+	endpoint->recent_sack=(tcp_sack_block){
+		.left=sequence,
+		.right=sequence+(uint32_t)length,
+	};
+	endpoint->recent_sack_valid=true;
 	tcp_rx_account_locked(endpoint,length);
 	return length;
 }
@@ -134,6 +139,8 @@ static size_t tcp_rx_promote_limit_locked(
 		endpoint->rcv_nxt+=(uint32_t)length;
 		promoted+=length;
 	}
+	if(endpoint&&!endpoint->out_of_order.head)
+		endpoint->recent_sack_valid=false;
 	if(promoted)wait_queue_wake_all(&endpoint->read_wait);
 	return promoted;
 }
@@ -212,35 +219,97 @@ void tcp_dsack_record_locked(
 	endpoint->duplicate_sack_valid=true;
 }
 
+static bool tcp_sack_block_contains(
+	const tcp_sack_block*outer,const tcp_sack_block*inner
+){
+	return outer&&inner&&tcp_seq_before(outer->left,outer->right)&&
+		tcp_seq_before(inner->left,inner->right)&&
+		!tcp_seq_after(outer->left,inner->left)&&
+		!tcp_seq_before(outer->right,inner->right);
+}
+
+static bool tcp_sack_recent_block_locked(
+	const tcp_endpoint*endpoint,tcp_sack_block*out
+){
+	const list*node;
+	tcp_sack_block current={0};
+	bool current_valid=false;
+	if(!endpoint||!out||!endpoint->recent_sack_valid)return false;
+	for(node=endpoint->out_of_order.head;node;node=node->next){
+		container_val(chunk,node,tcp_rx_chunk,node);
+		size_t length=tcp_rx_chunk_length(chunk);
+		uint32_t right=chunk->sequence+(uint32_t)length;
+		if(!length)continue;
+		if(!current_valid||tcp_seq_after(chunk->sequence,current.right)){
+			if(tcp_sack_block_contains(&current,&endpoint->recent_sack)){
+				*out=current;
+				return true;
+			}
+			current=(tcp_sack_block){
+				.left=chunk->sequence,
+				.right=right,
+			};
+			current_valid=true;
+		}else if(tcp_seq_after(right,current.right))current.right=right;
+	}
+	if(!tcp_sack_block_contains(&current,&endpoint->recent_sack))return false;
+	*out=current;
+	return true;
+}
+
+static bool tcp_sack_blocks_equal(
+	const tcp_sack_block*first,const tcp_sack_block*second
+){
+	return first&&second&&first->left==second->left&&first->right==second->right;
+}
+
 size_t tcp_sack_blocks_locked(
 	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity,
 	uint32_t*generation
 ){
 	const list*node;
-	size_t count=0,regular_start;
+	tcp_sack_block current={0},recent={0};
+	size_t count=0;
+	bool current_valid=false;
+	bool recent_valid;
 	if(generation)*generation=0;
 	if(!endpoint||!blocks||!capacity||!endpoint->sack_enabled)return 0;
 	if(endpoint->duplicate_sack_valid){
 		blocks[count++]=endpoint->duplicate_sack;
 		if(generation)*generation=endpoint->duplicate_sack_generation;
 	}
-	regular_start=count;
+	recent_valid=tcp_sack_recent_block_locked(endpoint,&recent);
+	if(recent_valid){
+		if(count==capacity)return count;
+		blocks[count++]=recent;
+	}
 	for(node=endpoint->out_of_order.head;node;node=node->next){
 		container_val(chunk,node,tcp_rx_chunk,node);
 		size_t length=tcp_rx_chunk_length(chunk);
 		uint32_t right=chunk->sequence+(uint32_t)length;
 		if(!length)continue;
-		if(count>regular_start&&!tcp_seq_after(chunk->sequence,blocks[count-1U].right)){
-			if(tcp_seq_after(right,blocks[count-1U].right))
-				blocks[count-1U].right=right;
+		if(current_valid&&!tcp_seq_after(chunk->sequence,current.right)){
+			if(tcp_seq_after(right,current.right))current.right=right;
 			continue;
 		}
-		if(count==capacity)break;
-		blocks[count++]=(tcp_sack_block){
+		if(
+			current_valid&&
+			(!recent_valid||!tcp_sack_blocks_equal(&current,&recent))
+		){
+			if(count==capacity)return count;
+			blocks[count++]=current;
+		}
+		current=(tcp_sack_block){
 			.left=chunk->sequence,
 			.right=right,
 		};
+		current_valid=true;
 	}
+	if(
+		current_valid&&
+		(!recent_valid||!tcp_sack_blocks_equal(&current,&recent))&&
+		count<capacity
+	)blocks[count++]=current;
 	return count;
 }
 
@@ -671,6 +740,7 @@ int tcp_input_endpoint(
 			endpoint->out_of_order=(list_queue)list_queue_initiator;
 			endpoint->out_of_order_bytes=0;
 			endpoint->out_of_order_charge=0;
+			endpoint->recent_sack_valid=false;
 			wait_queue_wake_all(&endpoint->read_wait);
 			switch(endpoint->state){
 				case TCP_ESTABLISHED:endpoint->state=TCP_CLOSE_WAIT;break;

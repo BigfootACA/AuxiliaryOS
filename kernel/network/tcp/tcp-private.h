@@ -189,6 +189,7 @@ struct tcp_endpoint{
 	uint32_t urgent_sequence;
 	uint32_t duplicate_sack_generation;
 	tcp_sack_block duplicate_sack;
+	tcp_sack_block recent_sack;
 	size_t receive_bytes;
 	size_t receive_charge;
 	size_t out_of_order_bytes;
@@ -304,6 +305,7 @@ struct tcp_endpoint{
 	bool window_scale_enabled;
 	bool sack_enabled;
 	bool duplicate_sack_valid;
+	bool recent_sack_valid;
 };
 
 extern spinlock tcp_table_lock;
