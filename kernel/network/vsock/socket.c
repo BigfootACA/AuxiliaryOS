@@ -1080,11 +1080,14 @@ static int vsock_host_release(socket*sock){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
 	bool was_closed;
 	if(!endpoint)return 0;
+	spinlock_lock(&vsock_transport_lock);
 	spinlock_lock(&endpoint->lock);
 	was_closed=endpoint->closed;
 	endpoint->closed=true;
+	endpoint->sock=NULL;
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock(&vsock_transport_lock);
 	if(endpoint->listener)vsock_host_listener_drop_pending(endpoint);
 	if(!endpoint->listener&&!was_closed&&endpoint->ops->close)
 		endpoint->ops->close(endpoint);

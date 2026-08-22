@@ -27,6 +27,12 @@ static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 	return 0;
 }
 
+static bool vsock_test_close_detached;
+
+static void vsock_test_transport_close(vsock_transport_endpoint*endpoint){
+	vsock_test_close_detached=vsock_transport_socket(endpoint)==NULL;
+}
+
 #define VSOCK_TEST_MAX_SENDS 8U
 #define VSOCK_TEST_SEND_DATA_SIZE 32U
 
@@ -81,6 +87,7 @@ static const vsock_transport_ops vsock_test_transport={
 	.accept=vsock_test_transport_accept,
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
+	.close=vsock_test_transport_close,
 	.max_payload=4U,
 };
 
@@ -349,7 +356,12 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 	}
 	done:
-	if(accepted)file_unref(accepted);
+	if(accepted){
+		vsock_test_close_detached=false;
+		file_unref(accepted);
+		accepted=NULL;
+		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
+	}
 	if(listener)file_unref(listener);
 	if(client)file_unref(client);
 	if(registered)check(
