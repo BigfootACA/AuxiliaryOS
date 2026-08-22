@@ -67,6 +67,14 @@ static int ide_wait_drq(const ide_pio_channel*c){
 	return ide_wait_status(c,IDE_STATUS_DRQ,IDE_STATUS_BSY,IDE_PIO_TIMEOUT_MS);
 }
 
+static void ide_select_packet(const ide_pio_channel*c,unsigned drive){
+	mmio_write8(c->command+IDE_REG_DEVICE,(uint8_t)(0xa0U|(drive<<4)));
+	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
+	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
+	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
+	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
+}
+
 static void ide_parse_string(char*out,size_t size,const uint16_t*words,size_t count){
 	size_t n=MIN(size-1,count*2),end;
 	for(size_t i=0;i<n;i++){
@@ -125,6 +133,115 @@ static int ide_identify(ide_pio_disk*d){
 		return ide_parse_identify(d,identify);
 	}
 	return r;
+}
+
+static int ide_identify_packet(ide_pio_disk*d){
+	ide_pio_channel*c=&d->controller->channels[d->channel];
+	uint16_t identify[IDE_PIO_IDENTIFY_WORDS];
+	uint8_t status;
+	int r;
+	ide_select_packet(c,d->drive);
+	mmio_write8(c->command+IDE_REG_SECTOR_COUNT,0);
+	mmio_write8(c->command+IDE_REG_LBA_LOW,0);
+	mmio_write8(c->command+IDE_REG_LBA_MID,0);
+	mmio_write8(c->command+IDE_REG_LBA_HIGH,0);
+	mmio_write8(c->command+IDE_REG_COMMAND,IDE_CMD_IDENTIFY_PACKET);
+	status=ide_read_status(c);
+	if(!status||status==0xffU)return ENODEV;
+	if((r=ide_wait_not_busy(c))!=0)return r;
+	if(!(ide_read_status(c)&IDE_STATUS_DRQ))return EIO;
+	for(unsigned i=0;i<IDE_PIO_IDENTIFY_WORDS;i++)identify[i]=mmio_read16(c->command+IDE_REG_DATA);
+	ide_parse_string(d->serial,sizeof(d->serial),identify+10,10);
+	ide_parse_string(d->revision,sizeof(d->revision),identify+23,4);
+	ide_parse_string(d->model,sizeof(d->model),identify+27,20);
+	if((identify[0]&3U)>1U)RET(ENOTSUP);
+	d->atapi=true,d->packet_size=(identify[0]&3U)?16U:12U,d->sector_size=2048U;
+	return 0;
+}
+
+static int ide_wait_packet_phase(const ide_pio_channel*c,bool*data_phase){
+	uint64_t deadline=timer_read_milliseconds()+IDE_PIO_TIMEOUT_MS;
+	unsigned spins=10000000;
+	for(;;){
+		uint8_t status=ide_read_status(c);
+		if(status&IDE_STATUS_ERR)RET(EIO);
+		if(status&IDE_STATUS_DRQ){
+			if(data_phase)*data_phase=true;
+			return 0;
+		}
+		if(!(status&IDE_STATUS_BSY)){
+			if(data_phase)*data_phase=false;
+			return 0;
+		}
+		if(timer_is_initialized()){
+			if(timer_read_milliseconds()>=deadline)RET(ETIMEDOUT);
+		}else if(!--spins)RET(ETIMEDOUT);
+		cpu_relax();
+	}
+}
+
+static int ide_atapi_packet(
+	ide_pio_disk*d,const uint8_t*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len
+){
+	ide_pio_channel*c;
+	uint8_t packet[SCSI_MAX_CDB_SIZE]={0};
+	uint8_t*bytes=data;
+	size_t done=0;
+	unsigned packet_bytes,overrun=0;
+	bool data_phase;
+	int r;
+	if(unlikely(!d||!d->atapi||!cdb||
+		!cdb_len||cdb_len>d->packet_size||
+		(data_len&&!data)||(!data_len&&direction!=SCSI_DATA_NONE)))RET(EINVAL);
+	packet_bytes=d->packet_size?d->packet_size:12U;
+	memcpy(packet,cdb,cdb_len);
+	c=&d->controller->channels[d->channel];
+	if((r=ide_wait_idle(c))!=0)return r;
+	ide_select_packet(c,d->drive);
+	mmio_write8(c->command+IDE_REG_FEATURES,0);
+	mmio_write8(c->command+IDE_REG_SECTOR_COUNT,0);
+	mmio_write8(c->command+IDE_REG_LBA_LOW,0);
+	mmio_write8(c->command+IDE_REG_LBA_MID,0xfeU);
+	mmio_write8(c->command+IDE_REG_LBA_HIGH,0xffU);
+	mmio_write8(c->command+IDE_REG_COMMAND,IDE_CMD_PACKET);
+	if((r=ide_wait_packet_phase(c,&data_phase))!=0)return r;
+	if(!data_phase)RET(EIO);
+	for(unsigned i=0;i<packet_bytes;i+=2){
+		uint16_t word;
+		memcpy(&word,packet+i,sizeof(word));
+		mmio_write16(c->command+IDE_REG_DATA,word);
+	}
+	for(;;){
+		uint16_t phase_bytes;
+		if((r=ide_wait_packet_phase(c,&data_phase))!=0)return r;
+		if(!data_phase)break;
+		phase_bytes=(uint16_t)mmio_read8(c->command+IDE_REG_LBA_MID)|
+			((uint16_t)mmio_read8(c->command+IDE_REG_LBA_HIGH)<<8);
+		if(!phase_bytes)RET(EIO);
+		if(direction==SCSI_DATA_FROM_DEVICE){
+			for(unsigned i=0;i<phase_bytes;i+=2){
+				uint16_t word=mmio_read16(c->command+IDE_REG_DATA);
+				if(done<data_len){
+					size_t take=MIN((size_t)2,data_len-done);
+					memcpy(bytes+done,&word,take),done+=take;
+				}else overrun=1;
+			}
+		}else if(direction==SCSI_DATA_TO_DEVICE){
+			for(unsigned i=0;i<phase_bytes;i+=2){
+				uint16_t word=0;
+				size_t take=done<data_len?MIN((size_t)2,data_len-done):0;
+				if(take)memcpy(&word,bytes+done,take),done+=take;
+				else overrun=1;
+				mmio_write16(c->command+IDE_REG_DATA,word);
+			}
+		}else{
+			for(unsigned i=0;i<phase_bytes;i+=2)(void)mmio_read16(c->command+IDE_REG_DATA);
+			overrun=1;
+		}
+	}
+	if(overrun||(direction==SCSI_DATA_TO_DEVICE&&done!=data_len))RET(EIO);
+	return ide_read_status(c)&(IDE_STATUS_ERR|IDE_STATUS_DF)?EIO:0;
 }
 
 static int ide_pio_transfer(
@@ -252,11 +369,40 @@ static int ide_scsi_queue(scsi_command*cmd){
 	ide_pio_controller*controller;
 	ide_pio_disk*d;
 	uint8_t*out;
+	int r;
 	if(unlikely(!cmd||!cmd->device||!cmd->device->host))RET(EINVAL);
 	controller=cmd->device->host->hostdata;
 	if(unlikely(!controller||cmd->device->target>=IDE_CHANNEL_COUNT*IDE_DRIVE_COUNT||cmd->device->lun))RET(ENODEV);
 	d=&controller->disks[cmd->device->target];
 	if(unlikely(!d->online))RET(ENODEV);
+	if(d->atapi){
+		switch(cmd->cdb[0]){
+			case SCSI_OP_WRITE_10:
+			case SCSI_OP_WRITE_16:
+				RET(EROFS);
+			case SCSI_OP_TEST_UNIT_READY:
+			case SCSI_OP_REQUEST_SENSE:
+			case SCSI_OP_INQUIRY:
+			case SCSI_OP_READ_CAPACITY_10:
+			case SCSI_OP_READ_10:
+			case SCSI_OP_READ_12:
+			case SCSI_OP_READ_16:
+			case SCSI_OP_MODE_SENSE_6:
+			case SCSI_OP_START_STOP_UNIT:
+			case SCSI_OP_PREVENT_ALLOW:
+			case SCSI_OP_READ_TOC:
+			case SCSI_OP_GET_CONFIGURATION:
+			case SCSI_OP_SERVICE_ACTION_IN:
+			case SCSI_OP_SYNCHRONIZE_CACHE:
+				r=ide_atapi_packet(
+					d,cmd->cdb,cmd->cdb_len,cmd->direction,cmd->data,cmd->data_len
+				);
+				if(r)RET(r);
+				cmd->resid=0;
+				return 0;
+			default:RET(ENOTSUP);
+		}
+	}
 	switch(cmd->cdb[0]){
 		case SCSI_OP_TEST_UNIT_READY:
 			return cmd->direction==SCSI_DATA_NONE?0:EINVAL;
@@ -307,7 +453,7 @@ static int ide_probe_disks(ide_pio_controller*controller){
 		for(unsigned drive=0;drive<IDE_DRIVE_COUNT;drive++){
 			ide_pio_disk*d=&controller->disks[channel*IDE_DRIVE_COUNT+drive];
 			d->controller=controller,d->channel=channel,d->drive=drive;
-			if(ide_identify(d)!=0)continue;
+			if(ide_identify(d)!=0&&ide_identify_packet(d)!=0)continue;
 			d->online=true,online++;
 			log_info("%s channel %u drive %u: %s (%llu sectors)",controller->pdev->name,channel,drive,d->model,(unsigned long long)d->sectors);
 		}

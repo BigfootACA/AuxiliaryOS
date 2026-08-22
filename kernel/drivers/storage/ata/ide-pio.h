@@ -34,6 +34,8 @@
 #define IDE_STATUS_BSY BIT(7)
 
 #define IDE_CMD_IDENTIFY 0xecU
+#define IDE_CMD_IDENTIFY_PACKET 0xa1U
+#define IDE_CMD_PACKET 0xa0U
 #define IDE_CMD_READ_PIO 0x20U
 #define IDE_CMD_READ_PIO_EXT 0x24U
 #define IDE_CMD_WRITE_PIO 0x30U
@@ -61,6 +63,8 @@ struct ide_pio_disk{
 	bool lba48;
 	bool flush;
 	bool flush_ext;
+	bool atapi;
+	unsigned packet_size;
 	uint64_t sectors;
 	uint32_t sector_size;
 	char model[41];
