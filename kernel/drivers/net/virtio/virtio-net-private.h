@@ -31,6 +31,7 @@
 #define VIRTIO_NET_F_CTRL_RX 18
 #define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
+#define VIRTIO_NET_F_RSS 60
 #define VIRTIO_NET_S_LINK_UP 1U
 #define VIRTIO_NET_CTRL_RX 0U
 #define VIRTIO_NET_CTRL_RX_PROMISC 0U
@@ -39,18 +40,27 @@
 #define VIRTIO_NET_CTRL_MAC_ADDR_SET 1U
 #define VIRTIO_NET_CTRL_MQ 4U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
+#define VIRTIO_NET_CTRL_MQ_RSS_CONFIG 1U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX 0x8000U
+#define VIRTIO_NET_RSS_HASH_TYPES 0x3fU
 #define VIRTIO_NET_HDR_F_NEEDS_CSUM 1U
 #define VIRTIO_NET_HDR_F_DATA_VALID 2U
 #define VIRTIO_NET_HDR_GSO_NONE 0U
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
+#define VNET_CONFIG_RSS_KEY_SIZE 17U
+#define VNET_CONFIG_RSS_TABLE_SIZE 18U
+#define VNET_CONFIG_RSS_HASH_TYPES 20U
 #define VNET_HDR_LEN 10U
 #define VNET_MRG_HDR_LEN 12U
 #define VNET_QUEUE_MAX 256U
 #define VNET_DEFAULT_MTU ETH_DATA_LEN
 #define VNET_CTRL_TIMEOUT_MS 1000U
+#define VNET_RSS_TABLE_MAX 128U
+#define VNET_RSS_KEY_MAX 40U
+#define VNET_RSS_CONFIG_MAX (11U+2U*VNET_RSS_TABLE_MAX+VNET_RSS_KEY_MAX)
+#define VNET_CTRL_PAYLOAD_MAX VNET_RSS_CONFIG_MAX
 #define VNET_RX_KICK_BATCH 8U
 #define VNET_TX_KICK_BATCH 8U
 
@@ -112,17 +122,22 @@ struct virtio_net{
 	uint16_t pair_count;
 	uint16_t max_pair_count;
 	uint16_t mtu;
+	uint16_t rss_table_size;
+	uint32_t rss_hash_types;
 	size_t header_length;
 	size_t buffer_size;
 	uint8_t mac[ETH_ALEN];
+	uint8_t rss_key[VNET_RSS_KEY_MAX];
+	uint8_t rss_key_size;
 	virtio_net_ctrl_hdr ctrl_header;
-	uint8_t ctrl_payload[ETH_ALEN];
+	uint8_t ctrl_payload[VNET_CTRL_PAYLOAD_MAX];
 	uint8_t ctrl_ack;
 	bool ctrl_broken;
 	bool host_promisc;
 	bool host_allmulti;
 	bool admin_up;
 	bool mergeable_rx;
+	bool rss_enabled;
 	bool stopping;
 };
 
@@ -132,6 +147,7 @@ static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout m
 extern virtio_net*vnet_from_dev(net_device*dev);
 extern int vnet_set_mac_address(net_device*dev,const void*address,size_t length);
 extern int vnet_set_rx_mode(net_device*dev,uint32_t flags);
+extern int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]);
 extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
 extern int vnet_start_xmit(net_device*dev,const void*packet,size_t length);
 extern int vnet_rx_worker(void*arg);
@@ -144,6 +160,7 @@ extern int vnet_complete_rx_checksum(
 	uint8_t*packet,size_t length
 );
 extern uint16_t vnet_le16(uint16_t value);
+extern uint32_t vnet_le32(uint32_t value);
 extern void vnet_make_local_mac(uint8_t mac[ETH_ALEN]);
 extern uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index);
 extern int vnet_alloc_buffers(virtio_net*net,vnet_buffer**out,uint16_t count);

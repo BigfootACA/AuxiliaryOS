@@ -228,7 +228,8 @@ static int vnet_probe(virtio_device*vdev){
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
-		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR);
+		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|
+			BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_RSS);
 	r=virtio_negotiate_features(vdev,wanted);
 	if(unlikely(r!=0))goto fail;
 	memzero(mac,sizeof(mac));
@@ -246,13 +247,14 @@ static int vnet_probe(virtio_device*vdev){
 		if(configured>=ETH_MIN_MTU&&configured<=ETH_MAX_MTU)mtu=configured;
 	}
 	net->max_pair_count=1;
-	if(vdev->features&BIT(VIRTIO_NET_F_MQ)){
+	if(vdev->features&(BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_RSS))){
 		uint16_t configured;
 		if((r=vnet_read_config(vdev,8,&configured,sizeof(configured)))!=0)goto fail;
 		configured=vnet_le16(configured);
 		if(configured&&configured<=VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX&&configured<=UINT16_MAX/2U)
 			net->max_pair_count=configured;
 	}
+	if((r=vnet_prepare_rss(net,mac))!=0)goto fail;
 	net->pair_count=MIN(net->max_pair_count,vnet_online_cpu_count());
 	ctrl_index=(uint16_t)(net->max_pair_count*2U);
 	if(vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ)){
@@ -365,7 +367,7 @@ static virtio_driver vnet_driver={
 	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
-		BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
+		BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_RSS),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
 };

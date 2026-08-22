@@ -25,6 +25,14 @@ uint16_t vnet_le16(uint16_t value){
 #endif
 }
 
+uint32_t vnet_le32(uint32_t value){
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap32(value);
+#else
+	return value;
+#endif
+}
+
 void vnet_make_local_mac(uint8_t mac[ETH_ALEN]){
 	static uint32_t sequence=1;
 	uint32_t value=__atomic_fetch_add(&sequence,1,__ATOMIC_RELAXED);

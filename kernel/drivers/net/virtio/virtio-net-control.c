@@ -16,6 +16,7 @@
 #include<linux/if_ether.h>
 #include<kernel/net/ethernet.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/crypt/hwrng.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/virtio/virtio.h>
@@ -126,9 +127,78 @@ int vnet_set_rx_mode(net_device*dev,uint32_t flags){
 	return 0;
 }
 
+int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]){
+	static const uint8_t default_key[VNET_RSS_KEY_MAX]={
+		0x6d,0x5a,0x56,0xda,0x25,0x5b,0x0e,0xc2,
+		0x41,0x67,0x25,0x3d,0x43,0xa3,0x8f,0xb0,
+		0xd0,0xca,0x2b,0xcb,0xae,0x7b,0x30,0xb4,
+		0x77,0xcb,0x2d,0xa3,0x80,0x30,0xf2,0x0c,
+		0x6a,0x42,0xb7,0x3b,0xbe,0xac,0x01,0xfa,
+	};
+	uint16_t table_limit,table_size=1;
+	uint32_t hash_types;
+	uint8_t key_size;
+	if(unlikely(!net||!mac))RET(EINVAL);
+	if(!(net->vdev->features&BIT(VIRTIO_NET_F_RSS)))return 0;
+	CHKRET(vnet_read_config(
+		net->vdev,VNET_CONFIG_RSS_KEY_SIZE,&key_size,sizeof(key_size)
+	));
+	CHKRET(vnet_read_config(
+		net->vdev,VNET_CONFIG_RSS_TABLE_SIZE,&table_limit,sizeof(table_limit)
+	));
+	CHKRET(vnet_read_config(
+		net->vdev,VNET_CONFIG_RSS_HASH_TYPES,&hash_types,sizeof(hash_types)
+	));
+	table_limit=MIN(vnet_le16(table_limit),(uint16_t)VNET_RSS_TABLE_MAX);
+	key_size=MIN(key_size,(uint8_t)VNET_RSS_KEY_MAX);
+	hash_types=vnet_le32(hash_types)&VIRTIO_NET_RSS_HASH_TYPES;
+	if(!table_limit||!key_size||!hash_types)RET(EPROTO);
+	while((uint16_t)(table_size<<1)<=table_limit)table_size<<=1;
+	net->rss_table_size=table_size;
+	net->rss_key_size=key_size;
+	net->rss_hash_types=hash_types;
+	if(hwrng_read_random(net->rss_key,key_size,true)!=0)
+		for(uint8_t i=0;i<key_size;i++)net->rss_key[i]=default_key[i]^mac[i%ETH_ALEN];
+	net->rss_enabled=true;
+	return 0;
+}
+
+static void vnet_rss_store_le16(uint8_t*buffer,uint16_t value){
+	buffer[0]=(uint8_t)value;
+	buffer[1]=(uint8_t)(value>>8);
+}
+
+static void vnet_rss_store_le32(uint8_t*buffer,uint32_t value){
+	buffer[0]=(uint8_t)value;
+	buffer[1]=(uint8_t)(value>>8);
+	buffer[2]=(uint8_t)(value>>16);
+	buffer[3]=(uint8_t)(value>>24);
+}
+
+static int vnet_set_rss(virtio_net*net,uint16_t count){
+	uint8_t config[VNET_RSS_CONFIG_MAX];
+	size_t trailer,length;
+	if(unlikely(!net->rss_table_size||!net->rss_key_size))RET(EINVAL);
+	memzero(config,sizeof(config));
+	vnet_rss_store_le32(config,net->rss_hash_types);
+	vnet_rss_store_le16(config+4,(uint16_t)(net->rss_table_size-1U));
+	for(uint16_t i=0;i<net->rss_table_size;i++)
+		vnet_rss_store_le16(config+8U+2U*i,(uint16_t)(i%count));
+	trailer=8U+2U*net->rss_table_size;
+	vnet_rss_store_le16(config+trailer,count);
+	config[trailer+2U]=net->rss_key_size;
+	memcpy(config+trailer+3U,net->rss_key,net->rss_key_size);
+	length=trailer+3U+net->rss_key_size;
+	return vnet_control_command(
+		net,VIRTIO_NET_CTRL_MQ,VIRTIO_NET_CTRL_MQ_RSS_CONFIG,
+		config,length
+	);
+}
+
 int vnet_set_queue_pairs(virtio_net*net,uint16_t count){
 	uint16_t pairs;
 	if(unlikely(!net||!count||count>net->max_pair_count))RET(EINVAL);
+	if(net->rss_enabled)return vnet_set_rss(net,count);
 	if(!(net->vdev->features&BIT(VIRTIO_NET_F_MQ)))return count==1?0:EOPNOTSUPP;
 	pairs=vnet_le16(count);
 	return vnet_control_command(
