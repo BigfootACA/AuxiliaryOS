@@ -59,6 +59,9 @@ int tcp_getsockopt(
 			case TCP_DEFER_ACCEPT:number=(int)tcp_defer_accept_seconds(endpoint->defer_accept_retries);break;
 			case TCP_CORK:number=endpoint->cork?1:0;break;
 			case TCP_QUICKACK:number=endpoint->quickack?1:0;break;
+			case TCP_TIMESTAMP:
+				number=(int)((uint32_t)timer_read_milliseconds()&~UINT32_C(1));
+				break;
 			case TCP_USER_TIMEOUT:number=(int)endpoint->user_timeout_ms;break;
 			case TCP_IS_MPTCP:number=0;break;
 			case TCP_RTO_MAX_MS:number=(int)endpoint->rto_max_ms;break;

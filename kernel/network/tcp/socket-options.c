@@ -296,6 +296,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			case TCP_QUICKACK:
 				endpoint->quickack=number!=0;
 				break;
+			case TCP_TIMESTAMP:r=EPERM;break;
 			case TCP_USER_TIMEOUT:
 				if(number<0)r=EINVAL;
 				else{

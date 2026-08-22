@@ -319,6 +319,19 @@ int network_selftest_tcp(void){
 		option_length=sizeof(value);
 		check(
 			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_TIMESTAMP,&option,&option_length
+			)==0&&!(value&1)&&option_length==sizeof(value),
+			"read the default millisecond TCP timestamp clock"
+		);
+		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_TIMESTAMP,&option)==EPERM,
+			"reject changing TCP timestamps without repair mode"
+		);
+		value=-1;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
 				&owner,SOL_TCP,TCP_THIN_DUPACK,&option,&option_length
 			)==0&&value==0&&option_length==sizeof(value),
 			"report TCP thin-stream duplicate ACK compatibility as disabled"
