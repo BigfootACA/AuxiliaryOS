@@ -150,9 +150,10 @@ static int network_selftest_vsock_transport_reset(void){
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pending_client)==0&&
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EINPROGRESS&&
+		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EALREADY&&
 		socket_getname(socket_from_file(pending_client),&pending_local,false)==0&&
 		pending_local.length==sizeof(pending_address),
-		"start a deferred AF_VSOCK connection"
+		"keep one endpoint for a deferred AF_VSOCK connection"
 	);
 	vsock_test_defer_connect=false;
 	if(pending_client&&pending_local.length==sizeof(pending_address)){
@@ -183,10 +184,11 @@ static int network_selftest_vsock_transport_reset(void){
 	}
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0&&
-		socket_connect(socket_from_file(client),&address,0)==0&&
+		socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==0&&
+		socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==EISCONN&&
 		socket_getname(socket_from_file(client),&client_local,false)==0&&
 		client_local.length==sizeof(client_address),
-		"connect through the AF_VSOCK reset test transport"
+		"complete a synchronous AF_VSOCK transport connection once"
 	);
 	if(client&&client_local.length==sizeof(client_address)){
 		memcpy(&client_address,client_local.data,sizeof(client_address));

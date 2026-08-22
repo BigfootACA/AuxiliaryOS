@@ -807,6 +807,22 @@ static int vsock_host_endpoint_ephemeral(
 	RET(EADDRINUSE);
 }
 
+static int vsock_host_connect_wait(vsock_transport_endpoint*endpoint){
+	int r=0;
+	spinlock_lock(&endpoint->lock);
+	while(
+		!endpoint->connected&&!endpoint->closed&&
+		!vsock_transport_error_pending_locked(endpoint)
+	){
+		r=wait_queue_wait_guarded(&endpoint->write_wait,&endpoint->lock);
+		if(r)break;
+	}
+	if(!r&&!endpoint->connected)
+		r=vsock_transport_error_pending_locked(endpoint)?endpoint->error:ECONNREFUSED;
+	spinlock_unlock(&endpoint->lock);
+	return r;
+}
+
 static int vsock_host_connect(
 	socket*sock,const sockaddr_vm*peer,int flags
 ){
@@ -816,6 +832,19 @@ static int vsock_host_connect(
 	socket_address current;
 	int r;
 	if(unlikely(!sock||!peer||flags&~SOCK_NONBLOCK))RET(EINVAL);
+	endpoint=vsock_transport_socket_get(sock);
+	if(endpoint){
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->closed)
+			r=vsock_transport_error_pending_locked(endpoint)?endpoint->error:ECONNREFUSED;
+		else if(endpoint->connected)r=EISCONN;
+		else if(vsock_transport_error_pending_locked(endpoint))r=endpoint->error;
+		else r=has_bit(flags,SOCK_NONBLOCK)?EALREADY:0;
+		spinlock_unlock(&endpoint->lock);
+		if(!r)r=vsock_host_connect_wait(endpoint);
+		vsock_transport_endpoint_put(endpoint);
+		return r?SETERR(r):0;
+	}
 	ops=vsock_transport_current();
 	if(!ops)RET(ENETUNREACH);
 	if(unix_operations.getname(sock,&current,false)==0){
@@ -836,14 +865,18 @@ static int vsock_host_connect(
 	}
 	r=ops->connect(endpoint);
 	if(r)goto fail;
-	if(has_bit(flags,SOCK_NONBLOCK))return SETERR(EINPROGRESS);
-	spinlock_lock(&endpoint->lock);
-	while(!endpoint->connected&&!endpoint->error&&!endpoint->closed){
-		r=wait_queue_wait_guarded(&endpoint->write_wait,&endpoint->lock);
-		if(r)break;
+	if(has_bit(flags,SOCK_NONBLOCK)){
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->connected)r=0;
+		else if(vsock_transport_error_pending_locked(endpoint))r=endpoint->error;
+		else if(endpoint->closed)r=ECONNREFUSED;
+		else r=EINPROGRESS;
+		spinlock_unlock(&endpoint->lock);
+		if(r==EINPROGRESS)return SETERR(r);
+		if(r)goto fail;
+		return 0;
 	}
-	if(!r&&!endpoint->connected)r=endpoint->error?:ECONNREFUSED;
-	spinlock_unlock(&endpoint->lock);
+	r=vsock_host_connect_wait(endpoint);
 	if(r)goto fail;
 	return 0;
 	fail:
