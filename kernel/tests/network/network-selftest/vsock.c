@@ -331,6 +331,14 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
+				64U,0,NULL,0
+			)==ENOENT&&!has_bit(file_poll(listener,NULL),POLLHUP),
+			"reject non-request transport packets without closing an AF_VSOCK listener"
+		);
+		check(
+			vsock_transport_rx(
+				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0,
 			"queue a pending AF_VSOCK transport connection"

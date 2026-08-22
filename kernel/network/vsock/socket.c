@@ -201,11 +201,9 @@ static vsock_transport_endpoint*vsock_transport_lookup(
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		if(
-			!endpoint->closed&&endpoint->local.svm_port==dst_port&&
-			(endpoint->listener||(
-				endpoint->peer.svm_cid==src_cid&&
-				endpoint->peer.svm_port==src_port
-			))
+			!endpoint->closed&&!endpoint->listener&&
+			endpoint->local.svm_port==dst_port&&
+			endpoint->peer.svm_cid==src_cid&&endpoint->peer.svm_port==src_port
 		){
 			vsock_transport_endpoint_get(endpoint);
 			spinlock_unlock(&endpoint->lock);
