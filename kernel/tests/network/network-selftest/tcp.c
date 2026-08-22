@@ -174,21 +174,42 @@ int network_selftest_tcp(void){
 	endpoint->total_rto=0;
 	endpoint->total_rto_recoveries=0;
 	endpoint->total_rto_time_ms=0;
+	endpoint->user_timeout_ms=5;
 	tcp_persist_start_locked(endpoint);
 	tcp_persist_probe_locked(endpoint);
 	tcp_persist_probe_locked(endpoint);
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->persist_active&&endpoint->persist_probes==2&&
+		endpoint->persist_deadline==endpoint->persist_started_ms+5U&&
 		info.tcpi_probes==2,
 		"report unanswered TCP zero-window probes through TCP_INFO"
 	);
 	tcp_persist_stop_locked(endpoint);
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
-		!endpoint->persist_active&&!endpoint->persist_probes&&
+		!endpoint->persist_active&&!endpoint->persist_started_ms&&
+		!endpoint->persist_probes&&
 		!info.tcpi_probes,
 		"clear TCP zero-window probe accounting when persistence stops"
+	);
+	endpoint->persist_active=true;
+	endpoint->persist_started_ms=1000;
+	endpoint->user_timeout_ms=2500;
+	check(
+		!tcp_persist_timeout_expired_locked(endpoint,3499)&&
+		tcp_persist_timeout_expired_locked(endpoint,3500),
+		"apply TCP_USER_TIMEOUT at the exact zero-window boundary"
+	);
+	check(
+		tcp_persist_clamp_deadline_locked(endpoint,1200,100)==1300&&
+		tcp_persist_clamp_deadline_locked(endpoint,1200,4000)==3500,
+		"clamp TCP zero-window probe deadlines to TCP_USER_TIMEOUT"
+	);
+	tcp_persist_stop_locked(endpoint);
+	check(
+		!tcp_persist_timeout_expired_locked(endpoint,UINT64_MAX),
+		"reset TCP_USER_TIMEOUT persistence state when the window reopens"
 	);
 	spinlock_unlock(&endpoint->lock);
 	spinlock_lock(&endpoint->lock);

@@ -223,6 +223,7 @@ struct tcp_endpoint{
 	uint64_t chrono_time_ms[TCP_CHRONO_MAX-1];
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;
+	uint64_t persist_started_ms;
 	uint64_t persist_deadline;
 	uint64_t ack_deadline;
 	uint64_t defer_deadline;
@@ -350,6 +351,8 @@ extern bool tcp_send_window_allows_locked(
 extern void tcp_persist_stop_locked(tcp_endpoint*endpoint);
 extern void tcp_persist_start_locked(tcp_endpoint*endpoint);
 extern void tcp_persist_probe_locked(tcp_endpoint*endpoint);
+extern bool tcp_persist_timeout_expired_locked(const tcp_endpoint*endpoint,uint64_t now);
+extern uint64_t tcp_persist_clamp_deadline_locked(const tcp_endpoint*endpoint,uint64_t now,unsigned delay_ms);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
 extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);

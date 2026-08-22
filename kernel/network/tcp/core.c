@@ -360,20 +360,44 @@ bool tcp_send_window_allows_locked(
 		sequence_length<=endpoint->snd_wnd-outstanding;
 }
 
+bool tcp_persist_timeout_expired_locked(
+	const tcp_endpoint*endpoint,uint64_t now
+){
+	return endpoint->persist_active&&endpoint->user_timeout_ms&&
+		now>=endpoint->persist_started_ms&&
+		now-endpoint->persist_started_ms>=endpoint->user_timeout_ms;
+}
+
+uint64_t tcp_persist_clamp_deadline_locked(
+	const tcp_endpoint*endpoint,uint64_t now,unsigned delay_ms
+){
+	uint64_t deadline=delay_ms>UINT64_MAX-now?UINT64_MAX:now+delay_ms;
+	uint64_t timeout_deadline;
+	if(!endpoint->persist_active||!endpoint->user_timeout_ms)return deadline;
+	timeout_deadline=endpoint->user_timeout_ms>UINT64_MAX-endpoint->persist_started_ms?
+		UINT64_MAX:endpoint->persist_started_ms+endpoint->user_timeout_ms;
+	return MIN(deadline,timeout_deadline);
+}
+
 void tcp_persist_stop_locked(tcp_endpoint*endpoint){
 	endpoint->persist_active=false;
+	endpoint->persist_started_ms=0;
 	endpoint->persist_deadline=0;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
 	endpoint->persist_probes=0;
 }
 
 void tcp_persist_start_locked(tcp_endpoint*endpoint){
+	uint64_t now;
 	if(endpoint->persist_active)return;
+	now=timer_read_milliseconds();
 	endpoint->persist_active=true;
+	endpoint->persist_started_ms=now;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
 	endpoint->persist_probes=0;
-	endpoint->persist_deadline=
-		timer_read_milliseconds()+endpoint->persist_rto_ms;
+	endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
+		endpoint,now,endpoint->persist_rto_ms
+	);
 	wait_queue_wake(&tcp_timer_wait);
 }
 

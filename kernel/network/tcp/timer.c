@@ -169,9 +169,10 @@ static bool tcp_timer_due_locked(const tcp_endpoint*endpoint,uint64_t now){
 			(endpoint->user_timeout_ms&&
 			tcp_retransmission_expired_locked(endpoint,oldest,now));
 	}
-	if(
-		endpoint->persist_active&&endpoint->persist_deadline&&now>=endpoint->persist_deadline
-	)return true;
+	if(endpoint->persist_active&&(
+		tcp_persist_timeout_expired_locked(endpoint,now)||
+		(endpoint->persist_deadline&&now>=endpoint->persist_deadline)
+	))return true;
 	if(
 		endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&!endpoint->retransmit.head&&!endpoint->persist_active&&
 		endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline
@@ -266,9 +267,10 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			oldest=first;
 			sack_reneging=true;
 		}
-		if(oldest->transmitted&&
-			endpoint->user_timeout_ms&&
-			tcp_retransmission_expired_locked(endpoint,oldest,now)
+		if(
+			oldest->transmitted&&
+			((endpoint->user_timeout_ms&&tcp_retransmission_expired_locked(endpoint,oldest,now))||
+			tcp_persist_timeout_expired_locked(endpoint,now))
 		)timeout=true;
 		else if(oldest->transmitted&&now>=oldest->deadline){
 			if(sack_reneging)tcp_sack_clear_locked(endpoint);
@@ -288,7 +290,9 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
 					TCP_PERSIST_MAX_MS
 				);
-				endpoint->persist_deadline=now+endpoint->persist_rto_ms;
+				endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
+					endpoint,now,endpoint->persist_rto_ms
+				);
 				oldest->deadline=endpoint->persist_deadline;
 			}else{
 				if(tcp_retransmission_expired_locked(
@@ -302,23 +306,29 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			}
 		}
 	}else if(
-		!try_fin&&endpoint->persist_active&&endpoint->persist_deadline&&
-		now>=endpoint->persist_deadline
+		!try_fin&&endpoint->persist_active&&
+		(tcp_persist_timeout_expired_locked(endpoint,now)||
+		(endpoint->persist_deadline&&now>=endpoint->persist_deadline))
 	){
-		probe=true;
-		flow=endpoint->flow;
-		probe_sequence=endpoint->snd_una-1U;
-		probe_acknowledgement=endpoint->rcv_nxt;
-		probe_window=tcp_receive_window_locked(endpoint);
-		hop_limit=endpoint->hop_limit;
-		dont_route=endpoint->dont_route;
-		tcp_persist_probe_locked(endpoint);
-		endpoint->persist_rto_ms=endpoint->persist_rto_ms?
-			MIN(
-				tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
-				TCP_PERSIST_MAX_MS
-			):TCP_PERSIST_MIN_MS;
-		endpoint->persist_deadline=now+endpoint->persist_rto_ms;
+		if(tcp_persist_timeout_expired_locked(endpoint,now))timeout=true;
+		else{
+			probe=true;
+			flow=endpoint->flow;
+			probe_sequence=endpoint->snd_una-1U;
+			probe_acknowledgement=endpoint->rcv_nxt;
+			probe_window=tcp_receive_window_locked(endpoint);
+			hop_limit=endpoint->hop_limit;
+			dont_route=endpoint->dont_route;
+			tcp_persist_probe_locked(endpoint);
+			endpoint->persist_rto_ms=endpoint->persist_rto_ms?
+				MIN(
+					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
+					TCP_PERSIST_MAX_MS
+				):TCP_PERSIST_MIN_MS;
+			endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
+				endpoint,now,endpoint->persist_rto_ms
+			);
+		}
 	}else if(!try_fin&&endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline){
 		if(tcp_keepalive_expired_locked(endpoint,now))timeout=true;
 		else{
