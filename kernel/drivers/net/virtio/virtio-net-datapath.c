@@ -26,6 +26,8 @@
 
 #define VNET_FNV_OFFSET 2166136261U
 #define VNET_FNV_PRIME 16777619U
+#define VNET_RX_FRAGMENT_POLL_MS 10U
+#define VNET_RX_FRAGMENT_TIMEOUT_MS 1000U
 
 static uint16_t vnet_read_be16(const uint8_t*data){
 	return (uint16_t)((uint16_t)data[0]<<8|data[1]);
@@ -162,11 +164,12 @@ static vnet_buffer*vnet_rx_next_locked(vnet_queue_pair*pair){
 static int vnet_rx_wait_fragment(
 	vnet_queue_pair*pair,vnet_buffer**buffer,uintn_t*flags
 ){
+	unsigned elapsed=0;
 	int r;
 	if(unlikely(!pair||!buffer||!flags))RET(EINVAL);
 	while(!(*buffer=vnet_rx_next_locked(pair))&&!pair->stopping){
 		r=wait_queue_wait_guarded_irqsave_timeout(
-			&pair->rx_wait,&pair->lock,flags,10
+			&pair->rx_wait,&pair->lock,flags,VNET_RX_FRAGMENT_POLL_MS
 		);
 		if(r==EINTR)continue;
 		if(r!=ETIMEDOUT){
@@ -176,6 +179,12 @@ static int vnet_rx_wait_fragment(
 		spinlock_unlock_irqrestore(&pair->lock,*flags);
 		(void)vnet_rx_complete(pair);
 		*flags=spinlock_lock_irqsave(&pair->lock);
+		elapsed+=VNET_RX_FRAGMENT_POLL_MS;
+		if(elapsed>=VNET_RX_FRAGMENT_TIMEOUT_MS){
+			*buffer=vnet_rx_next_locked(pair);
+			if(*buffer)return 0;
+			return pair->stopping?ECANCELED:ETIMEDOUT;
+		}
 	}
 	return *buffer?0:ECANCELED;
 }
@@ -339,11 +348,17 @@ int vnet_rx_worker(void*arg){
 		while(count<fragment_count){
 			if((r=vnet_rx_wait_fragment(pair,&fragments[count],&flags))!=0){
 				deliver=false;
+				rx_error=true;
 				break;
 			}
 			count++;
 		}
 		spinlock_unlock_irqrestore(&pair->lock,flags);
+		if(r==ETIMEDOUT)log_warn(
+			"%s: RX queue %u missing %u mergeable packet buffers",
+			net->netdev?net->netdev->name:"virtio-net",pair->index,
+			(unsigned)(fragment_count-count)
+		);
 		if(r&&r!=ECANCELED)vnet_stop_datapath(net);
 		flags=spinlock_lock_irqsave(&net->lock);
 		deliver=deliver&&net->admin_up&&!net->stopping;
