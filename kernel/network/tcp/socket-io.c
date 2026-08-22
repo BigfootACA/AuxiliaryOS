@@ -25,6 +25,15 @@ size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
 	return total;
 }
 
+bool tcp_send_cork_locked(
+	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
+	bool pending
+){
+	if(!endpoint||has_bit(flags,MSG_OOB))return false;
+	if(!endpoint->cork&&!has_bit(flags,MSG_MORE))return false;
+	return pending||length<mss;
+}
+
 /* endpoint->lock and send_lock are held; return with both held. */
 static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 	int r;
@@ -60,7 +69,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	size_t done=0;
 	uint64_t timeout,deadline=0;
-	bool cork,oob;
+	bool oob;
 	int r=0;
 	if(sent)*sent=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
@@ -81,7 +90,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		uint32_t sequence,acknowledgement;
 		uint16_t receive_window;
 		uint8_t hop_limit,segment_flags=TH_ACK;
-		bool dont_route;
+		bool cork,dont_route,pending_corked,flushed_corked=false;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->state==TCP_ESTABLISHED)endpoint->connect_ready=false;
 		if(endpoint->error){
@@ -171,11 +180,18 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			}
 			continue;
 		}
-		cork=endpoint->cork&&!oob;
+		pending_corked=tcp_notsent_bytes_locked(endpoint)!=0;
+		cork=tcp_send_cork_locked(
+			endpoint,message->flags,take,mss,pending_corked
+		);
 		tcp_tx_queue_locked(endpoint,segment);
 		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
 		spinlock_unlock(&endpoint->lock);
 		if(cork)r=0;
+		else if(pending_corked){
+			flushed_corked=true;
+			r=tcp_flush_corked_locked(endpoint);
+		}
 		else{
 			r=tcp_segment_output(
 				&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
@@ -186,7 +202,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			/* The segment is queued, but a deterministic link or route
 			 * failure makes this endpoint unusable.  Abort it now instead
 			 * of reporting bytes that can never be retransmitted. */
-			tcp_endpoint_abort(endpoint,r);
+			if(!flushed_corked)tcp_endpoint_abort(endpoint,r);
 			tcp_tx_put(segment);
 			if(!done)break;
 			r=0;

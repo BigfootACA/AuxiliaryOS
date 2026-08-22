@@ -118,6 +118,24 @@ int network_selftest_tcp(void){
 	endpoint->state=TCP_CLOSE;
 	endpoint->accept_count=0;
 	endpoint->backlog=0;
+	{
+		size_t mss=tcp_effective_mss_locked(endpoint);
+		check(
+			tcp_send_cork_locked(endpoint,MSG_MORE,mss-1U,mss,false)&&
+			!tcp_send_cork_locked(endpoint,MSG_MORE,mss,mss,false)&&
+			tcp_send_cork_locked(endpoint,MSG_MORE,mss,mss,true)&&
+			!tcp_send_cork_locked(endpoint,0,mss-1U,mss,true),
+			"cork only a partial MSG_MORE tail and preserve pending order"
+		);
+		endpoint->cork=true;
+		check(
+			tcp_send_cork_locked(endpoint,0,mss-1U,mss,false)&&
+			!tcp_send_cork_locked(endpoint,0,mss,mss,false)&&
+			tcp_send_cork_locked(endpoint,0,mss,mss,true),
+			"send full TCP_CORK segments until a partial tail is pending"
+		);
+		endpoint->cork=false;
+	}
 	spinlock_unlock(&endpoint->lock);
 	check(
 		tcp_info_elapsed_ms(105,100)==5&&
