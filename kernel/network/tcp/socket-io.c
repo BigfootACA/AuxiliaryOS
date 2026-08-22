@@ -684,10 +684,13 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 			);
 		}
 		spinlock_unlock(&endpoint->lock);
-		if(send_update)(void)tcp_control_output_sack(
-			&flow,sequence,acknowledgement,window,sack_blocks,sack_count,
-			hop_limit,dont_route
-		);
+		if(send_update){
+			int update_error=tcp_control_output_sack(
+				&flow,sequence,acknowledgement,window,sack_blocks,sack_count,
+				hop_limit,dont_route
+			);
+			tcp_ack_output_failed(endpoint,acknowledgement,update_error);
+		}
 	}
 	if(done||!r){
 		int control_error=tcp_receive_inq(endpoint,message);

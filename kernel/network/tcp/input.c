@@ -752,7 +752,10 @@ int tcp_input_endpoint(
 			&flow,ack_send_sequence,ack_sequence,receive_window,
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
-		if(!r)r=ack_result;
+		if(ack_result){
+			tcp_ack_output_failed(endpoint,ack_sequence,ack_result);
+			if(!r&&!tcp_output_error_retryable(ack_result))r=ack_result;
+		}
 	}
 	if(close_now){
 		(void)tcp_child_unlink(endpoint);

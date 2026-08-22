@@ -407,10 +407,13 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		);
 		if(!ack_error)tcp_ack_sent(endpoint,probe_acknowledgement);
 	}
-	if(delayed_ack&&!probe)(void)tcp_control_output_sack(
-		&flow,probe_sequence,probe_acknowledgement,probe_window,
-		sack_blocks,sack_count,hop_limit,dont_route
-	);
+	if(delayed_ack&&!probe){
+		int ack_error=tcp_control_output_sack(
+			&flow,probe_sequence,probe_acknowledgement,probe_window,
+			sack_blocks,sack_count,hop_limit,dont_route
+		);
+		tcp_ack_output_failed(endpoint,probe_acknowledgement,ack_error);
+	}
 	if(segment){
 		uint64_t next=timer_read_milliseconds();
 		output_error=tcp_retransmit_output(endpoint,segment);

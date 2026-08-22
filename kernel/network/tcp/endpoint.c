@@ -691,6 +691,33 @@ void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement){
 	spinlock_unlock(&endpoint->lock);
 }
 
+void tcp_ack_output_failed(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,int error
+){
+	uint64_t now,deadline;
+	bool changed=false;
+	if(!endpoint||!tcp_output_error_retryable(error))return;
+	spinlock_lock(&endpoint->lock);
+	if(
+		endpoint->closed||endpoint->state==TCP_CLOSE||
+		acknowledgement!=endpoint->rcv_nxt
+	)goto unlock;
+	now=timer_read_milliseconds();
+	deadline=now>UINT64_MAX-TCP_RETRY_SCAN_MS?
+		UINT64_MAX:now+TCP_RETRY_SCAN_MS;
+	if(!endpoint->ack_pending){
+		endpoint->ack_pending=true;
+		changed=true;
+	}
+	if(!endpoint->ack_deadline||deadline<endpoint->ack_deadline){
+		endpoint->ack_deadline=deadline;
+		changed=true;
+	}
+	unlock:
+	spinlock_unlock(&endpoint->lock);
+	if(changed)wait_queue_wake(&tcp_timer_wait);
+}
+
 void tcp_segment_ack_sent(
 	tcp_endpoint*endpoint,const tcp_tx_segment*segment
 ){

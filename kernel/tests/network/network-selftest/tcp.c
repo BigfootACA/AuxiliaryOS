@@ -1061,6 +1061,44 @@ int network_selftest_tcp(void){
 			"cancel a delayed TCP acknowledgement after current ACK output"
 		);
 		spinlock_unlock(&endpoint->lock);
+		spinlock_lock(&endpoint->lock);
+		endpoint->state=TCP_ESTABLISHED;
+		endpoint->rcv_nxt=acknowledgement;
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_output_failed(endpoint,acknowledgement,ENOMEM);
+		spinlock_lock(&endpoint->lock);
+		check(
+			endpoint->ack_pending&&endpoint->ack_deadline,
+			"retry a current TCP acknowledgement after transient output failure"
+		);
+		endpoint->ack_deadline=1;
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_output_failed(endpoint,acknowledgement,EAGAIN);
+		spinlock_lock(&endpoint->lock);
+		check(
+			endpoint->ack_pending&&endpoint->ack_deadline==1,
+			"preserve an earlier TCP acknowledgement retry deadline"
+		);
+		endpoint->ack_pending=false;
+		endpoint->ack_deadline=0;
+		endpoint->rcv_nxt=acknowledgement+1U;
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_output_failed(endpoint,acknowledgement,ENOBUFS);
+		spinlock_lock(&endpoint->lock);
+		check(
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"ignore a stale TCP acknowledgement output failure"
+		);
+		endpoint->rcv_nxt=acknowledgement;
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_output_failed(endpoint,acknowledgement,ENETUNREACH);
+		spinlock_lock(&endpoint->lock);
+		check(
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"do not retry a deterministic TCP acknowledgement output failure"
+		);
+		endpoint->state=TCP_CLOSE;
+		spinlock_unlock(&endpoint->lock);
 	}
 	scaled_syn=tcp_segment_new_scaled(
 		&flow,syn_sequence,0,TH_SYN,65535,1460,5,NULL,0

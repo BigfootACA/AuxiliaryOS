@@ -475,11 +475,16 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	}else r=ENOPROTOOPT;
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
-	if(flush_quickack)(void)tcp_control_output_sack(
-		&quickack_flow,quickack_sequence,quickack_acknowledgement,
-		quickack_window,quickack_blocks,quickack_sack_count,
-		quickack_hop_limit,quickack_dont_route
-	);
+	if(flush_quickack){
+		int quickack_error=tcp_control_output_sack(
+			&quickack_flow,quickack_sequence,quickack_acknowledgement,
+			quickack_window,quickack_blocks,quickack_sack_count,
+			quickack_hop_limit,quickack_dont_route
+		);
+		tcp_ack_output_failed(
+			endpoint,quickack_acknowledgement,quickack_error
+		);
+	}
 	if(flush_cork&&(r=tcp_flush_corked(endpoint))!=0)return SETERR(r);
 	return 0;
 }

@@ -472,6 +472,9 @@ extern void tcp_tx_mark_transmitted_locked(
 );
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement);
+extern void tcp_ack_output_failed(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,int error
+);
 extern void tcp_segment_ack_sent(
 	tcp_endpoint*endpoint,const tcp_tx_segment*segment
 );
