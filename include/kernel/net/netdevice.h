@@ -145,11 +145,19 @@ struct net_device_info{
 	net_device_stats stats;
 };
 
+typedef enum net_packet_hash_type{
+	NET_PACKET_HASH_NONE=0,
+	NET_PACKET_HASH_L3,
+	NET_PACKET_HASH_L4,
+}net_packet_hash_type;
+
 struct net_packet_info{
 	const void*link_header;
 	size_t link_header_length;
 	const uint8_t*source_address;
 	size_t source_address_length;
+	uint32_t hash;
+	net_packet_hash_type hash_type;
 	uint8_t packet_type;
 	bool outgoing;
 	void*origin;

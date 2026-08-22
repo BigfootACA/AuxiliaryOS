@@ -88,10 +88,13 @@ int ethernet_xmit(
 	return ethernet_xmit_from(dev,destination,protocol,payload,length,NULL);
 }
 
-int ethernet_receive(net_device*dev,const void*frame,size_t length){
+int ethernet_receive_info(
+	net_device*dev,const void*frame,size_t length,
+	const net_packet_info*metadata
+){
 	const ethernet_header*header=frame;
 	const uint8_t*payload=(const uint8_t*)frame+ETH_HLEN;
-	net_packet_info packet_info;
+	net_packet_info packet_info=metadata?*metadata:(net_packet_info){0};
 	net_device_info info;
 	uint16_t protocol;
 	size_t header_length=ETH_HLEN;
@@ -115,17 +118,21 @@ int ethernet_receive(net_device*dev,const void*frame,size_t length){
 		protocol=ntohs(vlan->protocol);
 	}
 	if(unlikely(length-header_length>info.mtu))RET(EMSGSIZE);
-	packet_info=(net_packet_info){
-		.link_header=frame,
-		.link_header_length=header_length,
-		.source_address=header->source,
-		.source_address_length=ETH_ALEN,
-		.packet_type=ethernet_address_broadcast(header->destination)?
-			PACKET_BROADCAST:(header->destination[0]&1)?
-			PACKET_MULTICAST:memcmp(
-				header->destination,info.dev_addr,ETH_ALEN
-			)?PACKET_OTHERHOST:PACKET_HOST,
-	};
+	packet_info.link_header=frame;
+	packet_info.link_header_length=header_length;
+	packet_info.source_address=header->source;
+	packet_info.source_address_length=ETH_ALEN;
+	packet_info.packet_type=ethernet_address_broadcast(header->destination)?
+		PACKET_BROADCAST:(header->destination[0]&1)?
+		PACKET_MULTICAST:memcmp(
+			header->destination,info.dev_addr,ETH_ALEN
+		)?PACKET_OTHERHOST:PACKET_HOST;
+	packet_info.outgoing=false;
+	packet_info.origin=NULL;
 	payload=(const uint8_t*)frame+header_length;
 	return netdev_receive_info(dev,protocol,payload,length-header_length,&packet_info);
+}
+
+int ethernet_receive(net_device*dev,const void*frame,size_t length){
+	return ethernet_receive_info(dev,frame,length,NULL);
 }

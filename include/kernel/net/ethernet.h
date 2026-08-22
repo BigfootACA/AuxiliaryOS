@@ -11,6 +11,7 @@
 #include<stdbool.h>
 
 struct net_device;
+struct net_packet_info;
 
 typedef struct ethernet_header{
 	uint8_t destination[6];
@@ -30,6 +31,10 @@ extern int ethernet_xmit_from(
 );
 extern int ethernet_receive(
 	struct net_device*dev,const void*frame,size_t length
+);
+extern int ethernet_receive_info(
+	struct net_device*dev,const void*frame,size_t length,
+	const struct net_packet_info*info
 );
 
 #endif
