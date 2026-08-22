@@ -126,9 +126,11 @@ void tcp_endpoint_put(tcp_endpoint*endpoint){
 
 tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	tcp_endpoint*endpoint;
+	uint64_t now;
 	if(unlikely(family<=AF_UNSPEC||family>=AF_MAX))EPRET(EAFNOSUPPORT);
 	endpoint=zalloc(sizeof(*endpoint));
 	if(unlikely(!endpoint))return NULL;
+	now=timer_read_milliseconds();
 	atomic_set(&endpoint->refs,1);
 	spinlock_init(&endpoint->lock);
 	mutex_init(&endpoint->state_lock,"tcp-state");
@@ -158,7 +160,10 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->keepalive_idle=TCP_KEEPIDLE_DEFAULT;
 	endpoint->keepalive_interval=TCP_KEEPINTVL_DEFAULT;
 	endpoint->keepalive_count=TCP_KEEPCNT_DEFAULT;
-	endpoint->keepalive_last_activity_ms=timer_read_milliseconds();
+	endpoint->keepalive_last_activity_ms=now;
+	endpoint->last_data_sent_ms=now;
+	endpoint->last_data_received_ms=now;
+	endpoint->last_ack_received_ms=now;
 	endpoint->syn_retries=TCP_SYN_RETRIES;
 	endpoint->rto_ms=TCP_INITIAL_RTO_MS;
 	endpoint->rto_max_ms=TCP_RTO_MAX_DEFAULT_MS;
@@ -586,19 +591,25 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	wait_queue_wake(&tcp_timer_wait);
 }
 
-void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment){
-	bool changed=false;
+void tcp_tx_mark_transmitted_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
+){
 	uint64_t now;
 	if(!endpoint||!segment)return;
-	spinlock_lock(&endpoint->lock);
 	if(segment->queued&&!segment->transmitted){
 		now=timer_read_milliseconds();
 		segment->transmit_started_ms=now;
 		segment->deadline=now+segment->rto_ms;
 		segment->transmitted=true;
-		changed=true;
+		if(segment->payload_length)endpoint->last_data_sent_ms=now;
+		wait_queue_wake_all(&endpoint->write_wait);
 	}
-	if(changed)wait_queue_wake_all(&endpoint->write_wait);
+}
+
+void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment){
+	if(!endpoint||!segment)return;
+	spinlock_lock(&endpoint->lock);
+	tcp_tx_mark_transmitted_locked(endpoint,segment);
 	spinlock_unlock(&endpoint->lock);
 }
 

@@ -99,6 +99,23 @@ int network_selftest_tcp(void){
 	owner.private=endpoint;
 	endpoint->owner=&owner;
 	spinlock_init(&owner.lock);
+	check(
+		tcp_info_elapsed_ms(105,100)==5&&
+		tcp_info_elapsed_ms(100,105)==0&&
+		tcp_info_elapsed_ms(UINT64_MAX,0)==UINT32_MAX,
+		"report bounded TCP activity ages in milliseconds"
+	);
+	spinlock_lock(&endpoint->lock);
+	endpoint->last_data_sent_ms=UINT64_MAX;
+	endpoint->last_data_received_ms=UINT64_MAX;
+	endpoint->last_ack_received_ms=UINT64_MAX;
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		!info.tcpi_last_data_sent&&!info.tcpi_last_data_recv&&
+		!info.tcpi_last_ack_recv&&!info.tcpi_last_ack_sent,
+		"report zero TCP_INFO activity ages before their clocks"
+	);
+	spinlock_unlock(&endpoint->lock);
 	owner.receive_lowat=7;
 	check(
 		tcp_receive_target(&owner,20,false)==7&&
@@ -1250,10 +1267,15 @@ int network_selftest_tcp(void){
 	endpoint->hop_limit=37;
 	endpoint->dont_route=false;
 	tcp_tx_queue_locked(endpoint,segment);
+	endpoint->last_data_sent_ms=UINT64_MAX;
+	tcp_tx_mark_transmitted_locked(endpoint,segment);
+	check(
+		segment->transmitted&&endpoint->last_data_sent_ms!=UINT64_MAX,
+		"record the first transmission time of TCP payload"
+	);
 	segment->transmit_started_ms=1000;
 	segment->retries=TCP_SYNCNT_MAX;
 	endpoint->state=TCP_SYN_SENT;
-	segment->transmitted=true;
 	check(
 		!tcp_retransmission_expired_locked(endpoint,segment,3499)&&
 		tcp_retransmission_expired_locked(endpoint,segment,3500),

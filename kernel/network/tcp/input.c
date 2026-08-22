@@ -382,6 +382,7 @@ int tcp_input_endpoint(
 	bool close_now=false,accept_child=false;
 	bool accepted_data=false,duplicate_ack=false,out_of_order=false;
 	bool promoted_data=false;
+	uint64_t now=timer_read_milliseconds();
 	int abort_error=0,r=0;
 	if(data_length){
 		if(unlikely(data_length>SIZE_MAX-sizeof(*chunk)))return SETERR(ENOMEM);
@@ -423,7 +424,10 @@ int tcp_input_endpoint(
 		endpoint->sack_enabled=peer_sack_permitted;
 		endpoint->state=TCP_ESTABLISHED;
 		tcp_congestion_reset_locked(endpoint);
-		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+		endpoint->last_data_sent_ms=now;
+		endpoint->last_data_received_ms=now;
+		endpoint->last_ack_received_ms=now;
+		tcp_keepalive_touch_locked(endpoint,now);
 		endpoint->connect_ready=true;
 		tcp_owner_state_locked(endpoint,SOCKET_CONNECTED);
 		tcp_wake_all_locked(endpoint);
@@ -460,7 +464,9 @@ int tcp_input_endpoint(
 		);
 		endpoint->state=TCP_ESTABLISHED;
 		tcp_congestion_reset_locked(endpoint);
-		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+		endpoint->last_data_sent_ms=now;
+		endpoint->last_ack_received_ms=now;
+		tcp_keepalive_touch_locked(endpoint,now);
 		if(endpoint->defer_accept_retries){
 			uint64_t timeout=(uint64_t)tcp_defer_accept_seconds(
 				endpoint->defer_accept_retries
@@ -512,6 +518,7 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
+	endpoint->last_ack_received_ms=now;
 	if(has_bit(flags,TH_URG))tcp_urgent_update_locked(
 		endpoint,sequence,urgent_pointer,data,wire_data_length
 	);
@@ -522,7 +529,7 @@ int tcp_input_endpoint(
 	(void)tcp_sack_update_locked(
 		endpoint,acknowledgement,peer_sack_blocks,peer_sack_count
 	);
-	tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+	tcp_keepalive_touch_locked(endpoint,now);
 	tcp_ack_update_locked(
 		endpoint,sequence,acknowledgement,window,&retired,&close_now,
 		&retransmit
@@ -617,6 +624,7 @@ int tcp_input_endpoint(
 			endpoint->defer_deadline=0;
 			accept_child=true;
 		}
+		if(accepted_data&&!out_of_order)endpoint->last_data_received_ms=now;
 		if(
 			has_bit(flags,TH_FIN)||!accepted_data||has_bit(flags,TH_PUSH)||
 			endpoint->quickack||endpoint->ack_pending||out_of_order||

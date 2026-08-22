@@ -198,6 +198,9 @@ struct tcp_endpoint{
 	uint32_t dsack_dups;
 	uint32_t out_of_order_segments;
 	unsigned duplicate_acks;
+	uint64_t last_data_sent_ms;
+	uint64_t last_data_received_ms;
+	uint64_t last_ack_received_ms;
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;
 	uint64_t persist_deadline;
@@ -399,6 +402,9 @@ extern tcp_tx_segment*tcp_segment_new_sack(
 	uint8_t flags,uint16_t window,const tcp_sack_block*blocks,size_t count
 );
 extern void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
+extern void tcp_tx_mark_transmitted_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
+);
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern int tcp_flush_corked(tcp_endpoint*endpoint);
 extern int tcp_flush_corked_locked(tcp_endpoint*endpoint);
@@ -512,6 +518,7 @@ extern int tcp_option_write_info(
 	socket_buffer*value,socklen_t*length,const struct tcp_info*info
 );
 extern int tcp_congestion_get(socket_buffer*value,socklen_t*length);
+extern uint32_t tcp_info_elapsed_ms(uint64_t now,uint64_t event);
 extern void tcp_info_snapshot_locked(
 	const tcp_endpoint*endpoint,struct tcp_info*info
 );

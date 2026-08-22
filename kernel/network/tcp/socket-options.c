@@ -19,7 +19,7 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 			container_val(candidate,node,tcp_tx_segment,node);
 			if(candidate->transmitted)continue;
 			segment=tcp_tx_get(candidate);
-			candidate->transmitted=true;
+			tcp_tx_mark_transmitted_locked(endpoint,candidate);
 			flow=endpoint->flow;
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
@@ -115,9 +115,17 @@ int tcp_congestion_get(socket_buffer*value,socklen_t*length){
 	return 0;
 }
 
+uint32_t tcp_info_elapsed_ms(uint64_t now,uint64_t event){
+	uint64_t elapsed;
+	if(now<event)return 0;
+	elapsed=now-event;
+	return (uint32_t)MIN(elapsed,(uint64_t)UINT32_MAX);
+}
+
 void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
+	uint64_t now=timer_read_milliseconds();
 	uint32_t unacked=0,sacked=0,current_retransmits=0;
 	unsigned rto_ms=endpoint->rto_ms;
 	memzero(info,sizeof(*info));
@@ -146,6 +154,15 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_unacked=unacked;
 	info->tcpi_sacked=sacked;
 	info->tcpi_retrans=current_retransmits;
+	info->tcpi_last_data_sent=tcp_info_elapsed_ms(
+		now,endpoint->last_data_sent_ms
+	);
+	info->tcpi_last_data_recv=tcp_info_elapsed_ms(
+		now,endpoint->last_data_received_ms
+	);
+	info->tcpi_last_ack_recv=tcp_info_elapsed_ms(
+		now,endpoint->last_ack_received_ms
+	);
 	info->tcpi_pmtu=(uint32_t)MIN(
 		endpoint->path_mss+TCP_HEADER_MIN+(endpoint->flow.local.address.family==AF_INET6?40U:20U),(size_t)UINT32_MAX
 	);
