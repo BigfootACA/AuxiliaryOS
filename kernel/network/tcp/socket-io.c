@@ -90,16 +90,11 @@ bool tcp_send_nagle_locked(
 	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
 	bool pending
 ){
-	const list*node;
 	if(
 		!endpoint||pending||endpoint->nodelay||endpoint->cork||
 		(flags&(MSG_MORE|MSG_OOB))||length>=mss
 	)return false;
-	for(node=endpoint->retransmit.head;node;node=node->next){
-		container_val(segment,node,tcp_tx_segment,node);
-		if(segment->transmitted)return true;
-	}
-	return false;
+	return endpoint->send_bytes>endpoint->notsent_bytes;
 }
 
 bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint){
