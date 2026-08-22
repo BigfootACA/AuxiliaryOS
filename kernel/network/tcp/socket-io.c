@@ -177,7 +177,10 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	int r=0;
 	if(sent)*sent=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_MORE|MSG_OOB)))RET(EOPNOTSUPP);
+	if(unlikely(message->flags&~(
+		MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_MORE|MSG_OOB|
+		MSG_EOR|MSG_CONFIRM|MSG_BATCH
+	)))RET(EOPNOTSUPP);
 	if(!message->length)return 0;
 	oob=has_bit(message->flags,MSG_OOB);
 	timeout=socket_send_timeout_ms(sock);

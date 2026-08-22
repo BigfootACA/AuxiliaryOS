@@ -1275,6 +1275,57 @@ int network_selftest_tcp(void){
 		if(tail)tcp_tx_put(tail);
 		if(lowat)tcp_endpoint_put(lowat);
 	}
+	{
+		tcp_endpoint*hints;
+		socket hint_owner={
+			.domain=AF_INET,
+			.type=SOCK_STREAM,
+			.protocol=IPPROTO_TCP,
+		};
+		socket_iovec hint_iov={
+			.base=(uintn_t)payload,
+			.length=3,
+		};
+		socket_message hint_message={
+			.iov=&hint_iov,
+			.iov_count=1,
+			.length=hint_iov.length,
+			.flags=MSG_DONTWAIT|MSG_MORE|MSG_EOR|MSG_CONFIRM|MSG_BATCH,
+		};
+		size_t sent=SIZE_MAX;
+		bool queued=false;
+		spinlock_init(&hint_owner.lock);
+		hints=tcp_endpoint_new(&hint_owner,AF_INET);
+		check(hints!=NULL,"allocate a TCP send-hint endpoint");
+		if(hints){
+			hint_owner.private=hints;
+			spinlock_lock(&hints->lock);
+			hints->state=TCP_ESTABLISHED;
+			hints->flow=flow;
+			hints->snd_una=syn_sequence;
+			hints->snd_nxt=syn_sequence;
+			spinlock_unlock(&hints->lock);
+			check(
+				tcp_sendmsg(&hint_owner,&hint_message,&sent)==0&&sent==3,
+				"accept Linux TCP end-of-record, confirm, and batch send hints"
+			);
+			spinlock_lock(&hints->lock);
+			if(hints->retransmit.tail){
+				container_val(current,hints->retransmit.tail,tcp_tx_segment,node);
+				queued=hints->retransmit.count==1&&current->payload_length==3&&
+					current->corked&&!current->transmitted;
+			}
+			spinlock_unlock(&hints->lock);
+			check(queued,"retain a hinted partial TCP message under MSG_MORE");
+			hint_message.flags=MSG_DONTWAIT|MSG_ZEROCOPY;
+			sent=SIZE_MAX;
+			check(
+				tcp_sendmsg(&hint_owner,&hint_message,&sent)==EOPNOTSUPP&&sent==0,
+				"reject TCP zerocopy until its completion ABI is implemented"
+			);
+			tcp_endpoint_put(hints);
+		}
+	}
 	urgent_segment=tcp_segment_new(
 		&flow,sequence,acknowledgement,TH_ACK|TH_URG,4096,0,payload,5
 	);
