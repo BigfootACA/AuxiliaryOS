@@ -23,7 +23,7 @@ extern "C"{
 #define SCSI_SENSE_SIZE 32
 #define SCSI_DISK_MAJOR 8
 #define SCSI_MAX_TARGETS 256
-#define SCSI_MAX_LUNS 8
+#define SCSI_MAX_LUNS 32
 
 #define SCSI_OP_TEST_UNIT_READY     0x00
 #define SCSI_OP_REQUEST_SENSE       0x03

@@ -102,7 +102,7 @@ int qcom_ufs_start(qcom_ufs*q){
 	if(!q->host)return errno?:ENOMEM;
 	q->host->hostdata=q;
 	q->host->max_id=1;
-	q->host->max_lun=8;
+	q->host->max_lun=SCSI_MAX_LUNS;
 	q->host->max_sectors=QCOM_UFS_BOUNCE_SIZE/512U;
 	q->host->crypto_profile=q->crypto_initialized?&q->crypto_profile:NULL;
 	if((r=scsi_add_host(q->host,q->dev))!=0)return r;

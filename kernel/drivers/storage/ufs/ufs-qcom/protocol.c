@@ -607,7 +607,13 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	unsigned direction;
 	bool invalid;
 	int r;
-	if(unlikely(!cmd||!cmd->device||!cmd->device->host||!(q=cmd->device->host->hostdata)||!q->online||cmd->device->target||cmd->device->lun>=8))
+	if(
+		unlikely(
+			!cmd||!cmd->device||!cmd->device->host||
+			!(q=cmd->device->host->hostdata)||!q->online||
+			cmd->device->target||cmd->device->lun>=cmd->device->host->max_lun
+		)
+	)
 		return ENODEV;
 	invalid=!cmd->cdb_len||cmd->cdb_len>SCSI_MAX_CDB_SIZE;
 	invalid|=cmd->direction>SCSI_DATA_FROM_DEVICE;
