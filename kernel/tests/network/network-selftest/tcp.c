@@ -224,6 +224,14 @@ int network_selftest_tcp(void){
 			"accept and restore the Linux TCP delayed ACK ceiling"
 		);
 		value=-1;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_IS_MPTCP,&option,&option_length
+			)==0&&value==0&&option_length==sizeof(value),
+			"report a regular TCP socket as non-MPTCP"
+		);
+		value=-1;
 		check(
 			tcp_setsockopt(
 				&owner,SOL_TCP,TCP_USER_TIMEOUT,&option
