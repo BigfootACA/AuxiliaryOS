@@ -187,8 +187,9 @@ static int network_selftest_vsock_transport_reset(void){
 			socket_getsockopt(
 				socket_from_file(client),SOL_SOCKET,SO_ERROR,
 				&option,&option_length
-			)==0&&socket_error==ECONNRESET,
-			"report ECONNRESET and hangup on a reset AF_VSOCK endpoint"
+			)==0&&socket_error==ECONNRESET&&
+			!has_bit(file_poll(client,NULL),POLLERR),
+			"report and consume ECONNRESET on a reset AF_VSOCK endpoint"
 		);
 	}
 	address=(socket_address){.length=sizeof(bind_address)};

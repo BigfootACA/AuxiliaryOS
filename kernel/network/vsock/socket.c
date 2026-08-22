@@ -89,6 +89,49 @@ static int vsock_host_listener_request(
 );
 static void vsock_host_wake(vsock_transport_endpoint*endpoint);
 
+/* endpoint->lock is held by the caller. */
+static void vsock_transport_set_error_locked(
+	vsock_transport_endpoint*endpoint,int error
+){
+	if(unlikely(!endpoint))return;
+	endpoint->error=error;
+	if(!endpoint->sock)return;
+	spinlock_lock(&endpoint->sock->lock);
+	endpoint->sock->error=error;
+	spinlock_unlock(&endpoint->sock->lock);
+}
+
+/* endpoint->lock is held; socket SO_ERROR and I/O consume one shared error. */
+static int vsock_transport_take_error_locked(
+	vsock_transport_endpoint*endpoint
+){
+	socket*sock=endpoint?endpoint->sock:NULL;
+	int error=endpoint?endpoint->error:0;
+	if(!error)return 0;
+	if(sock){
+		spinlock_lock(&sock->lock);
+		if(!sock->error)error=0;
+		else sock->error=0;
+		spinlock_unlock(&sock->lock);
+	}
+	endpoint->error=0;
+	return error;
+}
+
+/* endpoint->lock is held; drop a stale endpoint copy after SO_ERROR. */
+static bool vsock_transport_error_pending_locked(
+	vsock_transport_endpoint*endpoint
+){
+	socket*sock=endpoint?endpoint->sock:NULL;
+	bool pending=endpoint&&endpoint->error;
+	if(!pending||!sock)return pending;
+	spinlock_lock(&sock->lock);
+	pending=sock->error!=0;
+	spinlock_unlock(&sock->lock);
+	if(!pending)endpoint->error=0;
+	return pending;
+}
+
 static vsock_transport_endpoint*vsock_transport_endpoint_get(
 	vsock_transport_endpoint*endpoint
 ){
@@ -216,7 +259,8 @@ int vsock_transport_unregister(const vsock_transport_ops*ops){
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		endpoint->closed=true;
-		if(!endpoint->error)endpoint->error=ECONNRESET;
+		if(!vsock_transport_error_pending_locked(endpoint))
+			vsock_transport_set_error_locked(endpoint,ECONNRESET);
 		vsock_host_wake(endpoint);
 		spinlock_unlock(&endpoint->lock);
 	}
@@ -241,10 +285,9 @@ int vsock_transport_reset(const vsock_transport_ops*ops,int error){
 			endpoint->read_shutdown=true;
 			endpoint->write_shutdown=true;
 			endpoint->closed=true;
-			endpoint->error=error;
+			vsock_transport_set_error_locked(endpoint,error);
 			if(endpoint->sock){
 				spinlock_lock(&endpoint->sock->lock);
-				endpoint->sock->error=error;
 				endpoint->sock->state=SOCKET_UNCONNECTED;
 				spinlock_unlock(&endpoint->sock->lock);
 			}
@@ -355,11 +398,10 @@ int vsock_transport_set_connected(
 		spinlock_unlock(&endpoint->lock);
 		RET(ECANCELED);
 	}
-	endpoint->error=error;
+	vsock_transport_set_error_locked(endpoint,error);
 	endpoint->connected=!error;
 	if(endpoint->sock){
 		spinlock_lock(&endpoint->sock->lock);
-		endpoint->sock->error=error;
 		if(!error)endpoint->sock->state=SOCKET_CONNECTED;
 		spinlock_unlock(&endpoint->sock->lock);
 	}
@@ -766,10 +808,10 @@ static int vsock_host_sendmsg(
 	if((r=mutex_lock(&endpoint->send_lock))!=0)goto done;
 	send_locked=true;
 	spinlock_lock(&endpoint->lock);
-	if(endpoint->closed||endpoint->write_shutdown)r=EPIPE;
-	else if(endpoint->error)r=endpoint->error;
-	else if(!endpoint->connected)r=ENOTCONN;
-	else{
+	r=vsock_transport_take_error_locked(endpoint);
+	if(!r&&(endpoint->closed||endpoint->write_shutdown))r=EPIPE;
+	else if(!r&&!endpoint->connected)r=ENOTCONN;
+	else if(!r){
 		type=endpoint->type;
 		seqpacket=type==2U;
 		if(seqpacket&&message->length>MIN((size_t)endpoint->peer_buf_alloc,(size_t)VSOCK_HOST_BUFFER_SIZE))r=EMSGSIZE;
@@ -790,10 +832,10 @@ static int vsock_host_sendmsg(
 	while(done<message->length){
 		spinlock_lock(&endpoint->lock);
 		for(;;){
-			if(endpoint->closed||endpoint->write_shutdown)r=EPIPE;
-			else if(endpoint->error)r=endpoint->error;
-			else if(!endpoint->connected)r=ENOTCONN;
-			else if((credit=vsock_transport_credit_locked(endpoint))!=0){
+			r=vsock_transport_take_error_locked(endpoint);
+			if(!r&&(endpoint->closed||endpoint->write_shutdown))r=EPIPE;
+			else if(!r&&!endpoint->connected)r=ENOTCONN;
+			else if(!r&&(credit=vsock_transport_credit_locked(endpoint))!=0){
 				chunk=MIN(message->length-done,MIN(max_payload,(size_t)credit));
 				endpoint->tx_count+=(uint32_t)chunk;
 				r=0;
@@ -951,11 +993,7 @@ static int vsock_host_recvmsg(
 		if(node&&(!seqpacket||vsock_transport_seqpacket_ready_locked(
 			endpoint,&available,&record_flags
 		)))break;
-		if(endpoint->error){
-			r=endpoint->error;
-			endpoint->error=0;
-			break;
-		}
+		if((r=vsock_transport_take_error_locked(endpoint))!=0)break;
 		if(endpoint->read_shutdown||endpoint->closed)break;
 		if(has_bit(message->flags,MSG_DONTWAIT)){
 			r=EAGAIN;
@@ -1065,7 +1103,7 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 	if(endpoint->listener)
 		poll_wait_ref(&endpoint->accept_wait,table,endpoint,vsock_host_poll_get,vsock_host_poll_put,false);
 	spinlock_lock(&endpoint->lock);
-	if(endpoint->error)mask|=POLLERR;
+	if(vsock_transport_error_pending_locked(endpoint))mask|=POLLERR;
 	if(endpoint->type==2U){
 		if(vsock_transport_seqpacket_ready_locked(endpoint,NULL,NULL))mask|=POLLIN|POLLRDNORM;
 	}else if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
