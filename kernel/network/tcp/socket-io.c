@@ -350,7 +350,6 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 			}else spinlock_unlock(&endpoint->lock);
 		}
 		if(peek)spinlock_unlock(&endpoint->lock);
-		if(!waitall)break;
 	}
 	goto out;
 	eof:

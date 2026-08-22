@@ -804,8 +804,28 @@ int network_selftest_tcp(void){
 			network_selftest_tcp_chunk(payload+15,10),
 			network_selftest_tcp_chunk(payload+12,4),
 		};
+		uint8_t peeked[20]={0},drained[20]={0};
+		socket_iovec peek_iov={
+			.base=(uintn_t)peeked,
+			.length=sizeof(peeked),
+		};
+		socket_iovec drain_iov={
+			.base=(uintn_t)drained,
+			.length=sizeof(drained),
+		};
+		socket_message peek_message={
+			.iov=&peek_iov,
+			.iov_count=1,
+			.length=sizeof(peeked),
+			.flags=MSG_PEEK,
+		};
+		socket_message drain_message={
+			.iov=&drain_iov,
+			.iov_count=1,
+			.length=sizeof(drained),
+		};
 		uint8_t reassembled[20]={0};
-		size_t accepted[4]={0},copied=0,promoted=0;
+		size_t accepted[4]={0},copied=0,promoted=0,received=0;
 		size_t initial_window;
 		spinlock_lock(&reassembly->lock);
 		reassembly->rcv_nxt=1000;
@@ -865,7 +885,29 @@ int network_selftest_tcp(void){
 			!memcmp(reassembled,payload+5,20),
 			"promote contiguous TCP ranges in sequence after closing a gap"
 		);
+		reassembly->state=TCP_ESTABLISHED;
+		reassembly->closed=true;
 		spinlock_unlock(&reassembly->lock);
+		owner.private=reassembly;
+		reassembly->owner=&owner;
+		check(
+			tcp_recvmsg(&owner,&peek_message,&received)==0&&
+			received==sizeof(peeked)&&
+			!memcmp(peeked,payload+5,sizeof(peeked))&&
+			reassembly->receive_bytes==sizeof(peeked),
+			"peek across every immediately queued TCP receive chunk"
+		);
+		received=0;
+		check(
+			tcp_recvmsg(&owner,&drain_message,&received)==0&&
+			received==sizeof(drained)&&
+			!memcmp(drained,payload+5,sizeof(drained))&&
+			!reassembly->receive.head&&!reassembly->receive_bytes&&
+			!reassembly->receive_charge,
+			"drain every immediately queued TCP receive chunk in one call"
+		);
+		reassembly->owner=NULL;
+		owner.private=endpoint;
 		for(size_t i=0;i<ARRAY_SIZE(chunks);i++)if(chunks[i])tcp_rx_free(chunks[i]);
 	}
 	segment=tcp_segment_new(
