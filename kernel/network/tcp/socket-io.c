@@ -694,7 +694,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 				hop_limit,dont_route
 			);
 			if(!update_error)
-				tcp_ack_sent(endpoint,acknowledgement,sack_generation);
+				tcp_control_ack_sent(endpoint,acknowledgement,sack_generation);
 			else tcp_ack_output_failed(
 				endpoint,acknowledgement,update_error
 			);

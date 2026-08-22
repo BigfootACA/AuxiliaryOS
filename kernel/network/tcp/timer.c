@@ -438,7 +438,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
 		if(!ack_error)
-			tcp_ack_sent(endpoint,probe_acknowledgement,sack_generation);
+			tcp_control_ack_sent(endpoint,probe_acknowledgement,sack_generation);
 		else if(delayed_ack)
 			tcp_ack_output_failed(endpoint,probe_acknowledgement,ack_error);
 	}
@@ -448,7 +448,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
 		if(!ack_error)
-			tcp_ack_sent(endpoint,probe_acknowledgement,sack_generation);
+			tcp_control_ack_sent(endpoint,probe_acknowledgement,sack_generation);
 		else tcp_ack_output_failed(
 			endpoint,probe_acknowledgement,ack_error
 		);

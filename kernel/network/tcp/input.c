@@ -810,7 +810,7 @@ int tcp_input_endpoint(
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
 		if(!ack_result)
-			tcp_ack_sent(endpoint,ack_sequence,sack_generation);
+			tcp_control_ack_sent(endpoint,ack_sequence,sack_generation);
 		else{
 			tcp_ack_output_failed(endpoint,ack_sequence,ack_result);
 			if(!r&&!tcp_output_error_retryable(ack_result))r=ack_result;

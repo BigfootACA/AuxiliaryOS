@@ -719,11 +719,11 @@ void tcp_tx_initial_output_result(
 	spinlock_unlock(&endpoint->lock);
 }
 
-void tcp_ack_sent(
-	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+static void tcp_ack_sent_locked(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation,
+	bool control
 ){
-	if(!endpoint)return;
-	spinlock_lock(&endpoint->lock);
+	if(control)tcp_output_account_locked(endpoint,0);
 	if(
 		sack_generation&&endpoint->duplicate_sack_valid&&
 		endpoint->duplicate_sack_generation==sack_generation
@@ -732,6 +732,23 @@ void tcp_ack_sent(
 		endpoint->ack_pending=false;
 		endpoint->ack_deadline=0;
 	}
+}
+
+void tcp_ack_sent(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+){
+	if(!endpoint)return;
+	spinlock_lock(&endpoint->lock);
+	tcp_ack_sent_locked(endpoint,acknowledgement,sack_generation,false);
+	spinlock_unlock(&endpoint->lock);
+}
+
+void tcp_control_ack_sent(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+){
+	if(!endpoint)return;
+	spinlock_lock(&endpoint->lock);
+	tcp_ack_sent_locked(endpoint,acknowledgement,sack_generation,true);
 	spinlock_unlock(&endpoint->lock);
 }
 

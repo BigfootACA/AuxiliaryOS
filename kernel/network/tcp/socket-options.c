@@ -479,7 +479,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			quickack_hop_limit,quickack_dont_route
 		);
 		if(!quickack_error)
-			tcp_ack_sent(
+			tcp_control_ack_sent(
 				endpoint,quickack_acknowledgement,
 				quickack_sack_generation
 			);

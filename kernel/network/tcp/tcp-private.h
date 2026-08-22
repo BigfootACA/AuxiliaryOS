@@ -490,6 +490,9 @@ extern void tcp_tx_initial_output_result(
 extern void tcp_ack_sent(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
 );
+extern void tcp_control_ack_sent(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+);
 extern void tcp_ack_output_failed(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,int error
 );

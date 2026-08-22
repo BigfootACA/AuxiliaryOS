@@ -1977,17 +1977,21 @@ int network_selftest_tcp(void){
 		);
 		sack_acknowledgement=reassembly->rcv_nxt;
 		spinlock_unlock(&reassembly->lock);
-		tcp_ack_sent(reassembly,sack_acknowledgement,sack_generation-1U);
+		tcp_control_ack_sent(
+			reassembly,sack_acknowledgement,sack_generation-1U
+		);
 		spinlock_lock(&reassembly->lock);
 		check(
-			reassembly->duplicate_sack_valid,
+			reassembly->duplicate_sack_valid&&reassembly->segments_out==1,
 			"preserve a DSACK after an older ACK completes"
 		);
 		spinlock_unlock(&reassembly->lock);
-		tcp_ack_sent(reassembly,sack_acknowledgement,sack_generation);
+		tcp_control_ack_sent(
+			reassembly,sack_acknowledgement,sack_generation
+		);
 		spinlock_lock(&reassembly->lock);
 		check(
-			!reassembly->duplicate_sack_valid,
+			!reassembly->duplicate_sack_valid&&reassembly->segments_out==2,
 			"consume a DSACK after its matching ACK completes"
 		);
 		reassembly->rcv_nxt=1005;
