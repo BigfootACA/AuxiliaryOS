@@ -230,6 +230,10 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			case TCP_THIN_DUPACK:
 				if(number<0||number>1)r=EINVAL;
 				break;
+			case TCP_THIN_LINEAR_TIMEOUTS:
+				if(number<0||number>1)r=EINVAL;
+				else endpoint->thin_lto=number!=0;
+				break;
 			case TCP_MAXSEG:
 				if(number&&(number<(int)TCP_USER_MSS_MIN||number>(int)TCP_USER_MSS_MAX))r=EINVAL;
 				else{

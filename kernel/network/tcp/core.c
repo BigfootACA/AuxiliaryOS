@@ -211,6 +211,27 @@ unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint){
 		endpoint->syn_retries:TCP_DATA_RETRIES;
 }
 
+unsigned tcp_retransmit_rto_locked(
+	const tcp_endpoint*endpoint,const tcp_tx_segment*segment
+){
+	const list*node;
+	unsigned packets=0;
+	if(
+		endpoint->state==TCP_ESTABLISHED&&endpoint->thin_lto&&
+		endpoint->slow_start_threshold!=SIZE_MAX&&
+		segment->retries<=TCP_THIN_LINEAR_RETRIES
+	){
+		for(node=endpoint->retransmit.head;node;node=node->next){
+			container_val(queued,node,tcp_tx_segment,node);
+			if(queued->transmitted&&++packets>=4U)break;
+		}
+		if(packets<4U)return MIN(
+			MAX(TCP_INITIAL_RTO_MS,endpoint->rto_min_ms),endpoint->rto_max_ms
+		);
+	}
+	return tcp_rto_backoff_locked(endpoint,segment->rto_ms);
+}
+
 bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now
 ){

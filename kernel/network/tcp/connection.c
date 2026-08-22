@@ -268,6 +268,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->reuse_port=listener->reuse_port;
 	child->dont_route=listener->dont_route;
 	child->nodelay=listener->nodelay;
+	child->thin_lto=listener->thin_lto;
 	child->keepalive=listener->keepalive;
 	child->keepalive_idle=listener->keepalive_idle;
 	child->keepalive_interval=listener->keepalive_interval;

@@ -37,6 +37,7 @@ int tcp_getsockopt(
 		switch(option){
 			case TCP_NODELAY:number=endpoint->nodelay;break;
 			case TCP_THIN_DUPACK:number=0;break;
+			case TCP_THIN_LINEAR_TIMEOUTS:number=endpoint->thin_lto;break;
 			case TCP_MAXSEG:
 				number=(int)MIN(
 					endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN?
@@ -354,7 +355,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				tcp_congestion_timeout_locked(endpoint);
 				segment->retries++;
 				tcp_retransmit_account_locked(endpoint,segment);
-				segment->rto_ms=tcp_rto_backoff_locked(endpoint,segment->rto_ms);
+				segment->rto_ms=tcp_retransmit_rto_locked(endpoint,segment);
 				segment->deadline=next+segment->rto_ms;
 			}else if(tcp_output_error_retryable(output_error))
 				segment->deadline=next+TCP_RETRY_SCAN_MS;

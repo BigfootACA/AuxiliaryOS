@@ -305,6 +305,35 @@ int network_selftest_tcp(void){
 			tcp_setsockopt(&owner,SOL_TCP,TCP_THIN_DUPACK,&option)==EINVAL,
 			"reject an oversized TCP thin-stream duplicate ACK option"
 		);
+		value=1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_THIN_LINEAR_TIMEOUTS,&option
+			)==0&&endpoint->thin_lto,
+			"enable linear TCP timeouts for thin streams"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_THIN_LINEAR_TIMEOUTS,&option,&option_length
+			)==0&&value==1&&option_length==sizeof(value),
+			"read the thin-stream linear timeout setting"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_THIN_LINEAR_TIMEOUTS,&option
+			)==EINVAL&&endpoint->thin_lto,
+			"reject a negative thin-stream linear timeout setting"
+		);
+		value=2;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_THIN_LINEAR_TIMEOUTS,&option
+			)==EINVAL&&endpoint->thin_lto,
+			"reject an oversized thin-stream linear timeout setting"
+		);
 		value=-1;
 		check(
 			tcp_setsockopt(
@@ -445,6 +474,23 @@ int network_selftest_tcp(void){
 	);
 	endpoint->user_timeout_ms=2500;
 	endpoint->state=TCP_ESTABLISHED;
+	segment->rto_ms=4000;
+	segment->retries=1;
+	check(
+		tcp_retransmit_rto_locked(endpoint,segment)==8000,
+		"retain exponential TCP backoff during initial slow start"
+	);
+	endpoint->slow_start_threshold=2U*tcp_effective_mss_locked(endpoint);
+	segment->retries=TCP_THIN_LINEAR_RETRIES;
+	check(
+		tcp_retransmit_rto_locked(endpoint,segment)==TCP_INITIAL_RTO_MS,
+		"use the base retransmission timeout for a thin TCP stream"
+	);
+	segment->retries=TCP_THIN_LINEAR_RETRIES+1U;
+	check(
+		tcp_retransmit_rto_locked(endpoint,segment)==8000,
+		"restore exponential TCP backoff after six thin-stream retries"
+	);
 	endpoint->keepalive_probes=1;
 	endpoint->keepalive_last_activity_ms=5000;
 	check(
