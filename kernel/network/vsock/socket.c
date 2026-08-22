@@ -632,6 +632,14 @@ static const vsock_transport_ops*vsock_transport_current(void){
 	return ops;
 }
 
+uint32_t vsock_transport_local_cid(void){
+	uint32_t cid=VMADDR_CID_ANY;
+	spinlock_lock(&vsock_transport_lock);
+	if(vsock_transport)cid=vsock_transport->get_local_cid();
+	spinlock_unlock(&vsock_transport_lock);
+	return cid;
+}
+
 static int vsock_host_endpoint_register(
 	socket*sock,const sockaddr_vm*local,const sockaddr_vm*peer,bool listener,
 	bool pending_accept,vsock_transport_endpoint**out

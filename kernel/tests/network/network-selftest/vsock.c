@@ -111,13 +111,14 @@ static int network_selftest_vsock_transport_reset(void){
 	};
 	struct sockaddr_vm client_address,reset_client_address,listener_address,accepted_address;
 	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0},accepted_local={0};
-	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL;
+	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL,*device=NULL;
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
 	size_t transferred=0;
 	int socket_error=0;
-	uint32_t events;
+	uint32_t events,local_cid=VMADDR_CID_ANY;
+	intn_t ioctl_result=-1;
 	int failed=0,r;
 	bool registered=false;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
@@ -126,6 +127,21 @@ static int network_selftest_vsock_transport_reset(void){
 	check(r==0,"register the AF_VSOCK reset test transport");
 	if(r)goto done;
 	registered=true;
+	check(file_open(NULL,&device,"/dev/vsock",FILE_READ)==0,"open the Linux-compatible VSOCK control device");
+	if(device){
+		check(
+			file_ioctl(
+				device,IOCTL_VM_SOCKETS_GET_LOCAL_CID,
+				(uint64_t)(uintn_t)&local_cid,NULL,&ioctl_result
+			)==0&&ioctl_result==0&&local_cid==VSOCK_TEST_LOCAL_CID,
+			"read the active transport CID through /dev/vsock"
+		);
+		check(
+			file_ioctl(device,IOCTL_VM_SOCKETS_GET_LOCAL_CID,0,NULL,&ioctl_result)==EFAULT,
+			"reject an invalid /dev/vsock CID destination"
+		);
+		check(file_ioctl(device,0,0,NULL,&ioctl_result)==ENOTTY,"reject an unknown /dev/vsock ioctl");
+	}
 	memcpy(address.data,&remote_address,sizeof(remote_address));
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0&&
@@ -553,6 +569,7 @@ static int network_selftest_vsock_transport_reset(void){
 	if(listener)file_unref(listener);
 	if(reset_client)file_unref(reset_client);
 	if(client)file_unref(client);
+	if(device)file_unref(device);
 	if(registered)check(
 		vsock_transport_unregister(&vsock_test_transport)==0,
 		"unregister the AF_VSOCK reset test transport"

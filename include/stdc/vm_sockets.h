@@ -4,6 +4,7 @@
 #define _VM_SOCKETS_H
 
 #include<sys/socket.h>
+#include<sys/ioctl.h>
 
 #define VMADDR_CID_ANY 0xffffffffU
 #define VMADDR_PORT_ANY 0xffffffffU
@@ -25,6 +26,8 @@ typedef struct sockaddr_vm{
 		sizeof(sa_family_t)-sizeof(uint16_t)-
 		sizeof(uint32_t)-sizeof(uint32_t)-sizeof(uint8_t)];
 }sockaddr_vm;
+
+#define IOCTL_VM_SOCKETS_GET_LOCAL_CID _IO(7,0xb9)
 
 #define SO_VM_SOCKETS_BUFFER_SIZE 0
 #define SO_VM_SOCKETS_BUFFER_MIN_SIZE 1
