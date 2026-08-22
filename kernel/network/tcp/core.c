@@ -51,6 +51,18 @@ tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint){
 	return NULL;
 }
 
+tcp_tx_segment*tcp_first_unsent_locked(tcp_endpoint*endpoint){
+	list*node;
+	tcp_tx_segment*first=NULL;
+	if(!endpoint)return NULL;
+	for(node=endpoint->retransmit.tail;node;node=node->prev){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->transmitted)break;
+		first=segment;
+	}
+	return first;
+}
+
 bool tcp_highest_sacked_locked(
 	const tcp_endpoint*endpoint,uint32_t*sequence
 ){

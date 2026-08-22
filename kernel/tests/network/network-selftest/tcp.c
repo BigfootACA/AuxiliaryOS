@@ -1490,6 +1490,45 @@ int network_selftest_tcp(void){
 		if(coalesced)tcp_endpoint_put(coalesced);
 	}
 	{
+		tcp_endpoint*unsent=tcp_endpoint_new(NULL,AF_INET);
+		tcp_tx_segment*segments[3]={0};
+		bool ready=unsent!=NULL;
+		for(size_t i=0;i<ARRAY_SIZE(segments);i++){
+			segments[i]=tcp_segment_new(
+				&flow,sequence+(uint32_t)i*4U,acknowledgement,
+				TH_ACK,4096,0,payload+i*4U,4
+			);
+			if(!segments[i])ready=false;
+		}
+		check(ready,"allocate a TCP transmitted-prefix queue");
+		if(ready){
+			spinlock_lock(&unsent->lock);
+			unsent->snd_una=sequence;
+			unsent->snd_nxt=sequence;
+			for(size_t i=0;i<ARRAY_SIZE(segments);i++)
+				tcp_tx_queue_locked(unsent,segments[i]);
+			check(
+				tcp_first_unsent_locked(unsent)==segments[0],
+				"select the head of an entirely unsent TCP suffix"
+			);
+			tcp_tx_mark_transmitted_locked(unsent,segments[0]);
+			tcp_tx_mark_transmitted_locked(unsent,segments[1]);
+			check(
+				tcp_first_unsent_locked(unsent)==segments[2],
+				"skip a transmitted TCP prefix from the queue tail"
+			);
+			tcp_tx_mark_transmitted_locked(unsent,segments[2]);
+			check(
+				!tcp_first_unsent_locked(unsent),
+				"report no unsent TCP suffix after first output"
+			);
+			spinlock_unlock(&unsent->lock);
+		}
+		for(size_t i=0;i<ARRAY_SIZE(segments);i++)
+			if(segments[i])tcp_tx_put(segments[i]);
+		if(unsent)tcp_endpoint_put(unsent);
+	}
+	{
 		tcp_endpoint*lowat;
 		tcp_tx_segment*tail;
 		socket lowat_owner={

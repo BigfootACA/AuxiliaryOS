@@ -321,6 +321,7 @@ extern bool tcp_seq_between(uint32_t value,uint32_t first,uint32_t last);
 extern uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint);
 extern uint32_t tcp_inflight_locked(const tcp_endpoint*endpoint);
 extern tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint);
+extern tcp_tx_segment*tcp_first_unsent_locked(tcp_endpoint*endpoint);
 extern bool tcp_highest_sacked_locked(
 	const tcp_endpoint*endpoint,uint32_t*sequence
 );

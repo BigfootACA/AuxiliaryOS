@@ -11,20 +11,16 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 		inet_flow flow;
 		uint8_t hop_limit=0;
 		bool dont_route=false;
-		list*node;
 		int r;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->closed)goto unlock;
-		for(node=endpoint->retransmit.head;node;node=node->next){
-			container_val(candidate,node,tcp_tx_segment,node);
-			if(candidate->transmitted)continue;
-			if(candidate->output_retry_pending)goto unlock;
-			segment=tcp_tx_get(candidate);
+		segment=tcp_first_unsent_locked(endpoint);
+		if(segment&&!segment->output_retry_pending){
+			segment=tcp_tx_get(segment);
 			flow=endpoint->flow;
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
-			break;
-		}
+		}else segment=NULL;
 		unlock:
 		spinlock_unlock(&endpoint->lock);
 		if(!segment)break;
