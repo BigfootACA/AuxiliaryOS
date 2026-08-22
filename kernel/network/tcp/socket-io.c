@@ -60,14 +60,11 @@ static tcp_tx_segment*tcp_send_tail_get_locked(
 static bool tcp_notsent_before_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*stop
 ){
-	const list*node;
-	if(!endpoint)return false;
-	for(node=endpoint->retransmit.head;node;node=node->next){
-		container_val(segment,node,tcp_tx_segment,node);
-		if(segment==stop)break;
-		if(!segment->transmitted&&segment->payload_length)return true;
-	}
-	return false;
+	if(
+		!endpoint||!stop||stop->transmitted||
+		endpoint->retransmit.tail!=&stop->node
+	)return false;
+	return endpoint->notsent_bytes>stop->payload_length;
 }
 
 bool tcp_send_cork_locked(

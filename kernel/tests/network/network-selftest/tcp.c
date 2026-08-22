@@ -1236,6 +1236,7 @@ int network_selftest_tcp(void){
 		};
 		tcp_sack_block partial={.left=1010,.right=1016};
 		tcp_sack_block complete={.left=1008,.right=1016};
+		uint32_t highest=UINT32_MAX;
 		check(first&&second,"allocate TCP segments for SACK sender accounting");
 		if(first&&second){
 			spinlock_lock(&scoreboard->lock);
@@ -1244,6 +1245,11 @@ int network_selftest_tcp(void){
 			scoreboard->snd_una=1000;
 			tcp_tx_queue_locked(scoreboard,first);
 			tcp_tx_queue_locked(scoreboard,second);
+			check(
+				!tcp_highest_sacked_locked(scoreboard,&highest)&&
+				highest==UINT32_MAX,
+				"bypass TCP scoreboard scans without cached SACKed payload"
+			);
 			check(
 				tcp_sack_update_locked(scoreboard,1000,&duplicate,1)==0&&
 				!first->sacked&&!second->sacked,
@@ -1261,7 +1267,8 @@ int network_selftest_tcp(void){
 			);
 			check(
 				tcp_sack_update_locked(scoreboard,1000,&complete,1)==1&&
-				!first->sacked&&second->sacked&&scoreboard->sacked_bytes==8,
+				!first->sacked&&second->sacked&&scoreboard->sacked_bytes==8&&
+				tcp_highest_sacked_locked(scoreboard,&highest)&&highest==1016,
 				"mark only the fully selectively acknowledged TCP segment"
 			);
 			check(

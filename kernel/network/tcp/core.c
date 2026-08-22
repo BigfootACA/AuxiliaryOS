@@ -56,7 +56,7 @@ bool tcp_highest_sacked_locked(
 ){
 	const list*node;
 	bool found=false;
-	if(!endpoint||!sequence)return false;
+	if(!endpoint||!sequence||!endpoint->sacked_bytes)return false;
 	for(node=endpoint->retransmit.head;node;node=node->next){
 		container_val(segment,node,tcp_tx_segment,node);
 		uint32_t right=segment->sequence+
