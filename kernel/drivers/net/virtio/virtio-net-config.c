@@ -9,6 +9,7 @@
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
@@ -168,6 +169,30 @@ int vnet_link_up(virtio_net*net,bool*up){
 	return 0;
 }
 
+int vnet_update_link_settings(virtio_net*net){
+	uint32_t speed=NETDEV_SPEED_UNKNOWN,configured_speed;
+	uint8_t duplex=NETDEV_DUPLEX_UNKNOWN,configured_duplex;
+	int r;
+	if(unlikely(!net||!net->netdev))RET(ENODEV);
+	if(net->vdev->features&BIT(VIRTIO_NET_F_SPEED_DUPLEX)){
+		r=vnet_read_config(
+			net->vdev,VNET_CONFIG_SPEED,
+			&configured_speed,sizeof(configured_speed)
+		);
+		if(!r){
+			configured_speed=vnet_le32(configured_speed);
+			if(configured_speed<=INT_MAX)speed=configured_speed;
+		}
+		r=vnet_read_config(
+			net->vdev,VNET_CONFIG_DUPLEX,
+			&configured_duplex,sizeof(configured_duplex)
+		);
+		if(!r&&(configured_duplex==NETDEV_DUPLEX_HALF||
+			configured_duplex==NETDEV_DUPLEX_FULL))duplex=configured_duplex;
+	}
+	return netdev_set_link_settings(net->netdev,speed,duplex);
+}
+
 static void vnet_process_config(virtio_net*net){
 	net_device*dev;
 	uint16_t status;
@@ -191,6 +216,8 @@ static void vnet_process_config(virtio_net*net){
 	flags=spinlock_lock_irqsave(&net->lock);
 	active=active&&net->netdev==dev&&net->admin_up&&!net->stopping;
 	spinlock_unlock_irqrestore(&net->lock,flags);
+	if(active&&(status&VIRTIO_NET_S_LINK_UP)&&(r=vnet_update_link_settings(net))!=0)
+		log_warn("%s: update link settings failed: %s",dev->name,strerror(r));
 	if(active)(void)netdev_set_carrier(dev,(status&VIRTIO_NET_S_LINK_UP)!=0);
 }
 

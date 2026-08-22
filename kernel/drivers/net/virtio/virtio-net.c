@@ -50,6 +50,7 @@ static int vnet_open(net_device*dev){
 	net->admin_up=true;
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	if((r=vnet_link_up(net,&carrier))!=0||
+		(carrier&&(r=vnet_update_link_settings(net))!=0)||
 		(r=netdev_set_carrier(dev,carrier))!=0){
 		flags=spinlock_lock_irqsave(&net->lock);
 		net->admin_up=false;
@@ -202,7 +203,8 @@ static int vnet_probe(virtio_device*vdev){
 	vdev->config_changed=vnet_config_changed;
 	wanted=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
-		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ);
+		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
+		BIT(VIRTIO_NET_F_SPEED_DUPLEX);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|
 			BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|
@@ -363,7 +365,7 @@ static virtio_driver vnet_driver={
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
 		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
-		BIT(VIRTIO_NET_F_RSS),
+		BIT(VIRTIO_NET_F_RSS)|BIT(VIRTIO_NET_F_SPEED_DUPLEX),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
 };

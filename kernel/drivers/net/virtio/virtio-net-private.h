@@ -34,6 +34,7 @@
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
 #define VIRTIO_NET_F_HASH_REPORT 57
 #define VIRTIO_NET_F_RSS 60
+#define VIRTIO_NET_F_SPEED_DUPLEX 63
 #define VIRTIO_NET_S_LINK_UP 1U
 #define VIRTIO_NET_S_ANNOUNCE 2U
 #define VIRTIO_NET_CTRL_RX 0U
@@ -65,6 +66,8 @@
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
+#define VNET_CONFIG_SPEED 12U
+#define VNET_CONFIG_DUPLEX 16U
 #define VNET_CONFIG_RSS_KEY_SIZE 17U
 #define VNET_CONFIG_RSS_TABLE_SIZE 18U
 #define VNET_CONFIG_RSS_HASH_TYPES 20U
@@ -183,6 +186,7 @@ extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
 extern int vnet_ack_link_announce(virtio_net*net);
 extern bool vnet_ctrl_irq(virtio_queue*vq);
 extern int vnet_link_up(virtio_net*net,bool*up);
+extern int vnet_update_link_settings(virtio_net*net);
 extern void vnet_config_changed(virtio_device*vdev);
 extern int vnet_config_worker(void*arg);
 extern int vnet_start_xmit(net_device*dev,const void*packet,size_t length);

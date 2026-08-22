@@ -45,6 +45,7 @@
 #define TEST_VIRTIO_NET_F_CTRL_MAC_ADDR 23
 #define TEST_VIRTIO_NET_F_HASH_REPORT 57
 #define TEST_VIRTIO_NET_F_RSS 60
+#define TEST_VIRTIO_NET_F_SPEED_DUPLEX 63
 #define TEST_VNET_BASE_HDR_LEN 12U
 #define TEST_VNET_HDR_LEN 20U
 #define TEST_VNET_QUEUE_SIZE 8U
@@ -174,6 +175,13 @@ static uint16_t vnet_test_load_le16(const uint8_t*buffer){
 static uint32_t vnet_test_load_le32(const uint8_t*buffer){
 	return (uint32_t)buffer[0]|(uint32_t)buffer[1]<<8|
 		(uint32_t)buffer[2]<<16|(uint32_t)buffer[3]<<24;
+}
+
+static void vnet_test_store_le32(uint8_t*buffer,uint32_t value){
+	buffer[0]=(uint8_t)value;
+	buffer[1]=(uint8_t)(value>>8);
+	buffer[2]=(uint8_t)(value>>16);
+	buffer[3]=(uint8_t)(value>>24);
 }
 
 static void vnet_test_control(vnet_test_transport*test){
@@ -601,6 +609,20 @@ static bool vnet_test_wait_running(net_device*dev,bool running){
 	return false;
 }
 
+static bool vnet_test_wait_settings(
+	net_device*dev,uint32_t speed,uint8_t duplex
+){
+	net_device_info info;
+	for(unsigned wait=0;wait<100;wait++){
+		if(
+			netdev_get_info(dev,&info)==0&&
+			info.speed==speed&&info.duplex==duplex
+		)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
 int virtio_net_selftest(void){
 	static const uint8_t mac[ETH_ALEN]={
 		0x02,0x00,0x00,0x00,0x00,0x42,
@@ -675,7 +697,7 @@ int virtio_net_selftest(void){
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
-		BIT(TEST_VIRTIO_NET_F_RSS);
+		BIT(TEST_VIRTIO_NET_F_RSS)|BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX);
 	completion_init(&received.done,"virtio-net-test-rx");
 	memcpy(test.config,mac,sizeof(mac));
 	memcpy(test.device_mac,mac,sizeof(mac));
@@ -683,6 +705,8 @@ int virtio_net_selftest(void){
 	test.config[8]=TEST_VNET_QUEUE_PAIRS;
 	test.config[10]=(uint8_t)(ETH_DATA_LEN&0xff);
 	test.config[11]=(uint8_t)(ETH_DATA_LEN>>8);
+	vnet_test_store_le32(test.config+12,10000);
+	test.config[16]=NETDEV_DUPLEX_FULL;
 	test.config[17]=TEST_RSS_KEY_SIZE;
 	test.config[18]=TEST_RSS_TABLE_SIZE;
 	test.config[20]=TEST_RSS_HASH_TYPES;
@@ -698,14 +722,15 @@ int virtio_net_selftest(void){
 		BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
 		BIT(TEST_VIRTIO_NET_F_MQ)|BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|
-		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS)))==
+		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS)|
+		BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX)))==
 		(BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
-		BIT(TEST_VIRTIO_NET_F_RSS)));
+		BIT(TEST_VIRTIO_NET_F_RSS)|BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX)));
 	check((test.status&VIRTIO_STATUS_DRIVER_OK)!=0);
 	for(uint16_t i=0;i<queue_pairs;i++)check(
 		test.queue[i*2U].ready&&test.queue[i*2U+1U].ready&&
@@ -724,7 +749,8 @@ int virtio_net_selftest(void){
 	if(!dev)goto unregister;
 	check(
 		netdev_get_info(dev,&info)==0&&info.type==ARPHRD_ETHER&&info.mtu==ETH_DATA_LEN&&info.addr_len==ETH_ALEN&&
-		!memcmp(info.dev_addr,mac,ETH_ALEN)
+		!memcmp(info.dev_addr,mac,ETH_ALEN)&&info.speed==10000&&
+		info.duplex==NETDEV_DUPLEX_FULL
 	);
 	ctrlq=vnet_test_find_queue(&test.vdev,TEST_VNET_CTRL_QUEUE);
 	check(ctrlq!=NULL&&ctrlq->callback!=NULL&&test.ctrl_interrupts!=0);
@@ -762,6 +788,14 @@ int virtio_net_selftest(void){
 		check(test.ctrl_commands==commands);
 	}
 	check(vnet_test_wait_running(dev,true));
+	vnet_test_store_le32(test.config+12,UINT32_MAX);
+	test.config[16]=UINT8_MAX;
+	check(virtio_interrupt_config(&test.vdev));
+	check(vnet_test_wait_settings(dev,NETDEV_SPEED_UNKNOWN,NETDEV_DUPLEX_UNKNOWN));
+	vnet_test_store_le32(test.config+12,2500);
+	test.config[16]=NETDEV_DUPLEX_HALF;
+	check(virtio_interrupt_config(&test.vdev));
+	check(vnet_test_wait_settings(dev,2500,NETDEV_DUPLEX_HALF));
 	test.config[6]=0;
 	check(virtio_interrupt_config(&test.vdev));
 	check(vnet_test_wait_running(dev,false));
