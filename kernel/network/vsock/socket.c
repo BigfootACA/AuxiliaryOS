@@ -434,16 +434,13 @@ static void vsock_transport_set_peer_shutdown(
 	spinlock_unlock(&endpoint->lock);
 }
 
-static void vsock_transport_abort_receive(
+static void vsock_transport_abort_endpoint(
 	vsock_transport_endpoint*endpoint,int error
 ){
 	list_queue dropped=(list_queue)list_queue_initiator;
 	list*node;
 	if(unlikely(!endpoint))return;
-	mutex_lock_uninterruptible(&endpoint->receive_lock);
 	spinlock_lock(&endpoint->lock);
-	while((node=list_queue_pop(&endpoint->receive)))list_queue_push(&dropped,node);
-	endpoint->queued_bytes=0;
 	endpoint->connected=false;
 	endpoint->read_shutdown=true;
 	endpoint->write_shutdown=true;
@@ -455,6 +452,11 @@ static void vsock_transport_abort_receive(
 		spinlock_unlock(&endpoint->sock->lock);
 	}
 	vsock_host_wake(endpoint);
+	spinlock_unlock(&endpoint->lock);
+	mutex_lock_uninterruptible(&endpoint->receive_lock);
+	spinlock_lock(&endpoint->lock);
+	while((node=list_queue_pop(&endpoint->receive)))list_queue_push(&dropped,node);
+	endpoint->queued_bytes=0;
 	spinlock_unlock(&endpoint->lock);
 	mutex_unlock(&endpoint->receive_lock);
 	while((node=list_queue_pop(&dropped))){
@@ -517,8 +519,7 @@ int vsock_transport_rx(
 		return 0;
 	}
 	if(op==VSOCK_TRANSPORT_OP_RST){
-		vsock_transport_set_connected(endpoint,ECONNRESET);
-		vsock_transport_set_shutdown(endpoint,SHUT_RDWR);
+		vsock_transport_abort_endpoint(endpoint,ECONNRESET);
 		vsock_transport_endpoint_put(endpoint);
 		return 0;
 	}
@@ -568,14 +569,14 @@ int vsock_transport_rx(
 		length>VSOCK_HOST_BUFFER_SIZE-endpoint->queued_bytes
 	){
 		spinlock_unlock(&endpoint->lock);
-		vsock_transport_abort_receive(endpoint,ENOBUFS);
+		vsock_transport_abort_endpoint(endpoint,ENOBUFS);
 		vsock_transport_endpoint_put(endpoint);
 		RET(ENOBUFS);
 	}
 	spinlock_unlock(&endpoint->lock);
 	packet=malloc(sizeof(*packet)+length);
 	if(!packet){
-		vsock_transport_abort_receive(endpoint,ENOMEM);
+		vsock_transport_abort_endpoint(endpoint,ENOMEM);
 		vsock_transport_endpoint_put(endpoint);
 		RET(ENOMEM);
 	}
@@ -596,7 +597,7 @@ int vsock_transport_rx(
 	){
 		spinlock_unlock(&endpoint->lock);
 		vsock_host_packet_free(packet);
-		vsock_transport_abort_receive(endpoint,ENOBUFS);
+		vsock_transport_abort_endpoint(endpoint,ENOBUFS);
 		vsock_transport_endpoint_put(endpoint);
 		RET(ENOBUFS);
 	}

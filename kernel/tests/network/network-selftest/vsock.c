@@ -249,6 +249,26 @@ static int network_selftest_vsock_transport_reset(void){
 				"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
 			);
 		}
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
+			)==0&&has_bit(file_poll(client,NULL),POLLIN)&&
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_RST,0,16U,10U,NULL,0
+			)==0&&
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
+			)==ENOENT&&
+			(events=file_poll(client,NULL))&&has_bit(events,POLLERR)&&
+			has_bit(events,POLLHUP)&&!has_bit(events,POLLIN),
+			"close and purge an AF_VSOCK endpoint after peer reset"
+		);
 	}
 	check(
 		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
