@@ -16,6 +16,23 @@
 #define TAG "network-selftest"
 #include"network-selftest-private.h"
 
+_Static_assert(sizeof(struct tcp_repair_opt)==8,"Linux TCP repair option ABI");
+_Static_assert(sizeof(struct tcp_repair_window)==20,"Linux TCP repair window ABI");
+_Static_assert(sizeof(struct tcp_md5sig)==216,"Linux TCP MD5 signature ABI");
+_Static_assert(offsetof(struct tcp_md5sig,tcpm_key)==136,"Linux TCP MD5 key offset");
+_Static_assert(sizeof(struct tcp_diag_md5sig)==100,"Linux TCP diagnostic MD5 ABI");
+_Static_assert(sizeof(struct tcp_ao_add)==288,"Linux TCP-AO add-key ABI");
+_Static_assert(offsetof(struct tcp_ao_add,key)==208,"Linux TCP-AO add-key data offset");
+_Static_assert(sizeof(struct tcp_ao_del)==144,"Linux TCP-AO delete-key ABI");
+_Static_assert(offsetof(struct tcp_ao_del,keyflags)==143,"Linux TCP-AO delete-key flags offset");
+_Static_assert(sizeof(struct tcp_ao_info_opt)==48,"Linux TCP-AO info ABI");
+_Static_assert(offsetof(struct tcp_ao_info_opt,pkt_good)==8,"Linux TCP-AO info counter offset");
+_Static_assert(sizeof(struct tcp_ao_getsockopt)==304,"Linux TCP-AO key-list ABI");
+_Static_assert(offsetof(struct tcp_ao_getsockopt,ifindex)==284,"Linux TCP-AO key-list ifindex offset");
+_Static_assert(sizeof(struct tcp_ao_repair)==16,"Linux TCP-AO repair ABI");
+_Static_assert(sizeof(struct tcp_zerocopy_receive)==64,"Linux TCP zerocopy receive ABI");
+_Static_assert(offsetof(struct tcp_zerocopy_receive,msg_control)==40,"Linux TCP zerocopy control offset");
+
 int network_selftest_tcp(void){
 	static const uint8_t payload[64]={
 		0x54,0x43,0x50,0x20,0x70,0x61,0x72,0x74,
