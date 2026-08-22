@@ -102,9 +102,9 @@ static int network_selftest_vsock_transport_reset(void){
 		.svm_cid=VMADDR_CID_HOST,
 		.svm_port=52001U,
 	};
-	struct sockaddr_vm client_address,listener_address;
-	socket_address address={.length=sizeof(remote_address)},client_local={0},local={0};
-	file*client=NULL,*listener=NULL,*accepted=NULL;
+	struct sockaddr_vm client_address,reset_client_address,listener_address;
+	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0};
+	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL;
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
@@ -223,6 +223,7 @@ static int network_selftest_vsock_transport_reset(void){
 		}
 		{
 			socket_iovec shutdown_iov={.base=(uintn_t)payload,.length=1};
+			uint8_t shutdown_output=0;
 			socket_message shutdown_message={
 				.iov=&shutdown_iov,
 				.iov_count=1,
@@ -230,7 +231,11 @@ static int network_selftest_vsock_transport_reset(void){
 				.flags=MSG_NOSIGNAL,
 			};
 			check(
-				has_bit(file_poll(client,NULL),POLLOUT)&&
+				has_bit(file_poll(client,NULL),POLLOUT)&&vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
+				)==0&&has_bit(file_poll(client,NULL),POLLIN)&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
@@ -245,27 +250,47 @@ static int network_selftest_vsock_transport_reset(void){
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_SEND,
 					16U,10U,NULL,0
-				)==0&&has_bit(file_poll(client,NULL),POLLRDHUP),
+				)==0&&(events=file_poll(client,NULL))&&
+				has_bit(events,POLLRDHUP)&&has_bit(events,POLLHUP)&&
+				has_bit(events,POLLIN)&&!has_bit(events,POLLERR)&&
+				file_read(client,&shutdown_output,1U,&transferred)==0&&
+				transferred==1U&&shutdown_output==payload[0]&&
+				!has_bit(file_poll(client,NULL),POLLIN)&&
+				vsock_transport_rx(
+					remote_address.svm_cid,remote_address.svm_port,
+					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
+				)==ENOENT,
 				"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
 			);
 		}
+	}
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&reset_client)==0&&
+		socket_connect(socket_from_file(reset_client),&address,0)==0&&
+		socket_getname(socket_from_file(reset_client),&reset_local,false)==0&&
+		reset_local.length==sizeof(reset_client_address),
+		"connect a separate AF_VSOCK peer reset endpoint"
+	);
+	if(reset_client&&reset_local.length==sizeof(reset_client_address)){
+		memcpy(&reset_client_address,reset_local.data,sizeof(reset_client_address));
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
-			)==0&&has_bit(file_poll(client,NULL),POLLIN)&&
+			)==0&&has_bit(file_poll(reset_client,NULL),POLLIN)&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RST,0,16U,10U,NULL,0
 			)==0&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 			)==ENOENT&&
-			(events=file_poll(client,NULL))&&has_bit(events,POLLERR)&&
+			(events=file_poll(reset_client,NULL))&&has_bit(events,POLLERR)&&
 			has_bit(events,POLLHUP)&&!has_bit(events,POLLIN),
 			"close and purge an AF_VSOCK endpoint after peer reset"
 		);
@@ -274,8 +299,8 @@ static int network_selftest_vsock_transport_reset(void){
 		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
 		"reset connected AF_VSOCK transport endpoints"
 	);
-	if(client){
-		events=file_poll(client,NULL);
+	if(reset_client){
+		events=file_poll(reset_client,NULL);
 		option=(socket_buffer){
 			.address=(uintn_t)&socket_error,
 			.length=sizeof(socket_error),
@@ -284,10 +309,10 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
 			socket_getsockopt(
-				socket_from_file(client),SOL_SOCKET,SO_ERROR,
+				socket_from_file(reset_client),SOL_SOCKET,SO_ERROR,
 				&option,&option_length
 			)==0&&socket_error==ECONNRESET&&
-			!has_bit(file_poll(client,NULL),POLLERR),
+			!has_bit(file_poll(reset_client,NULL),POLLERR),
 			"report and consume ECONNRESET on a reset AF_VSOCK endpoint"
 		);
 	}
@@ -491,6 +516,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
 	}
 	if(listener)file_unref(listener);
+	if(reset_client)file_unref(reset_client);
 	if(client)file_unref(client);
 	if(registered)check(
 		vsock_transport_unregister(&vsock_test_transport)==0,

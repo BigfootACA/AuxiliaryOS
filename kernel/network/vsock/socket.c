@@ -430,6 +430,15 @@ static void vsock_transport_set_peer_shutdown(
 	spinlock_lock(&endpoint->lock);
 	if(flags&VSOCK_TRANSPORT_SHUTDOWN_RCV)endpoint->peer_receive_shutdown=true;
 	if(flags&VSOCK_TRANSPORT_SHUTDOWN_SEND)endpoint->peer_send_shutdown=true;
+	if(endpoint->peer_receive_shutdown&&endpoint->peer_send_shutdown){
+		endpoint->connected=false;
+		endpoint->closed=true;
+		if(endpoint->sock){
+			spinlock_lock(&endpoint->sock->lock);
+			endpoint->sock->state=SOCKET_UNCONNECTED;
+			spinlock_unlock(&endpoint->sock->lock);
+		}
+	}
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
 }
