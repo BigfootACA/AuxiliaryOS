@@ -49,6 +49,7 @@ int network_selftest_tcp(void){
 	spinlock_init(&owner.lock);
 	{
 		int value=3;
+		unsigned backed_off;
 		bool immediate;
 		struct linger linger={.l_onoff=1,.l_linger=2};
 		option=(socket_buffer){
@@ -138,6 +139,49 @@ int network_selftest_tcp(void){
 				&owner,SOL_TCP,TCP_USER_TIMEOUT,&option,&option_length
 			)==0&&value==2500&&option_length==sizeof(value),
 			"read the TCP user timeout in milliseconds"
+		);
+		check(
+			endpoint->rto_max_ms==TCP_RTO_MAX_DEFAULT_MS,
+			"initialize the Linux TCP retransmission timeout ceiling"
+		);
+		value=2000;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MAX_MS,&option)==0&&
+			endpoint->rto_max_ms==2000,
+			"set the per-socket TCP retransmission timeout ceiling"
+		);
+		spinlock_lock(&endpoint->lock);
+		backed_off=tcp_rto_backoff_locked(endpoint,1500);
+		spinlock_unlock(&endpoint->lock);
+		check(
+			backed_off==2000,
+			"enforce the per-socket TCP retransmission timeout ceiling"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_RTO_MAX_MS,&option,&option_length
+			)==0&&value==2000&&option_length==sizeof(value),
+			"read the TCP retransmission timeout ceiling"
+		);
+		value=(int)TCP_RTO_MAX_MIN_MS-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MAX_MS,&option)==EINVAL&&
+			endpoint->rto_max_ms==2000,
+			"reject a TCP retransmission timeout ceiling below one second"
+		);
+		value=(int)TCP_RTO_MAX_DEFAULT_MS+1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MAX_MS,&option)==EINVAL&&
+			endpoint->rto_max_ms==2000,
+			"reject a TCP retransmission timeout ceiling above two minutes"
+		);
+		value=(int)TCP_RTO_MAX_DEFAULT_MS;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MAX_MS,&option)==0&&
+			endpoint->rto_max_ms==TCP_RTO_MAX_DEFAULT_MS,
+			"accept and restore the Linux TCP retransmission timeout ceiling"
 		);
 		value=-1;
 		check(

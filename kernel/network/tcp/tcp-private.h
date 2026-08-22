@@ -60,7 +60,8 @@
 #define TCP_BUFFER_MAX       (4U*1024U*1024U)
 #define TCP_WINDOW_CLAMP_MIN 128U
 #define TCP_INITIAL_RTO_MS   1000U
-#define TCP_MAX_RTO_MS       4000U
+#define TCP_RTO_MAX_MIN_MS   1000U
+#define TCP_RTO_MAX_DEFAULT_MS 120000U
 #define TCP_RETRY_SCAN_MS    100U
 #define TCP_SYN_RETRIES      6U
 #define TCP_DATA_RETRIES     8U
@@ -187,6 +188,7 @@ struct tcp_endpoint{
 	unsigned syn_retries;
 	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
+	unsigned rto_max_ms;
 	int linger2;
 	unsigned total_retransmits;
 	int error;
@@ -255,6 +257,7 @@ extern void tcp_persist_stop_locked(tcp_endpoint*endpoint);
 extern void tcp_persist_start_locked(tcp_endpoint*endpoint);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
+extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);
 extern unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint);
 extern bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now

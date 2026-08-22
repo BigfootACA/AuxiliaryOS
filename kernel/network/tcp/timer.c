@@ -49,6 +49,7 @@ int tcp_getsockopt(
 			case TCP_CORK:number=endpoint->cork?1:0;break;
 			case TCP_QUICKACK:number=endpoint->quickack?1:0;break;
 			case TCP_USER_TIMEOUT:number=(int)endpoint->user_timeout_ms;break;
+			case TCP_RTO_MAX_MS:number=(int)endpoint->rto_max_ms;break;
 			case TCP_NOTSENT_LOWAT:number=(int)(uint32_t)MIN(endpoint->notsent_lowat,(size_t)UINT_MAX);break;
 			case TCP_WINDOW_CLAMP:number=(int)MIN(endpoint->window_clamp,(size_t)INT_MAX);break;
 			default:r=ENOPROTOOPT;break;
@@ -255,7 +256,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				dont_route=endpoint->dont_route;
 				tcp_persist_start_locked(endpoint);
 				endpoint->persist_rto_ms=MIN(
-					endpoint->persist_rto_ms*2U,TCP_PERSIST_MAX_MS
+					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
+					TCP_PERSIST_MAX_MS
 				);
 				endpoint->persist_deadline=now+endpoint->persist_rto_ms;
 				oldest->deadline=endpoint->persist_deadline;
@@ -279,11 +281,11 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		probe_window=tcp_receive_window_locked(endpoint);
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route;
-		endpoint->persist_rto_ms=MIN(
-			endpoint->persist_rto_ms?endpoint->persist_rto_ms*2U:
-				TCP_PERSIST_MIN_MS,
-			TCP_PERSIST_MAX_MS
-		);
+		endpoint->persist_rto_ms=endpoint->persist_rto_ms?
+			MIN(
+				tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
+				TCP_PERSIST_MAX_MS
+			):TCP_PERSIST_MIN_MS;
 		endpoint->persist_deadline=now+endpoint->persist_rto_ms;
 	}else if(!try_fin&&endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline){
 		if(tcp_keepalive_expired_locked(endpoint,now))timeout=true;
@@ -344,9 +346,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				tcp_congestion_timeout_locked(endpoint);
 				segment->retries++;
 				tcp_retransmit_account_locked(endpoint,segment);
-				segment->rto_ms=MIN(
-					segment->rto_ms*2U,TCP_MAX_RTO_MS
-				);
+				segment->rto_ms=tcp_rto_backoff_locked(endpoint,segment->rto_ms);
 				segment->deadline=next+segment->rto_ms;
 			}else if(tcp_output_error_retryable(output_error))
 				segment->deadline=next+TCP_RETRY_SCAN_MS;

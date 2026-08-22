@@ -276,6 +276,10 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 					wait_queue_wake(&tcp_timer_wait);
 				}
 				break;
+			case TCP_RTO_MAX_MS:
+				if(number<(int)TCP_RTO_MAX_MIN_MS||number>(int)TCP_RTO_MAX_DEFAULT_MS)r=EINVAL;
+				else endpoint->rto_max_ms=(unsigned)number;
+				break;
 			case TCP_NOTSENT_LOWAT:
 				if(number<0)r=EINVAL;
 				else{

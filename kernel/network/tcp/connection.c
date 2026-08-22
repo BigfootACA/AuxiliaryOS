@@ -274,6 +274,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->keepalive_count=listener->keepalive_count;
 		child->syn_retries=listener->syn_retries;
 		child->user_timeout_ms=listener->user_timeout_ms;
+	child->rto_max_ms=listener->rto_max_ms;
 		child->linger2=listener->linger2;
 		child->cork=listener->cork;
 		child->quickack=listener->quickack;
