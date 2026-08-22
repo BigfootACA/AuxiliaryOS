@@ -1519,7 +1519,7 @@ int network_selftest_tcp(void){
 		};
 		size_t sent=SIZE_MAX;
 		uint32_t poll_mask;
-		bool combined=false,default_ready=false,strict_boundary=false;
+		bool combined=false,default_ready=false,direct_ready=false,strict_boundary=false;
 		spinlock_init(&lowat_owner.lock);
 		lowat=tcp_endpoint_new(&lowat_owner,AF_INET);
 		tail=tcp_segment_new(
@@ -1572,10 +1572,19 @@ int network_selftest_tcp(void){
 			);
 			spinlock_lock(&lowat->lock);
 			lowat->notsent_lowat=17;
+			direct_ready=tcp_notsent_lowat_ready_locked(lowat);
+			spinlock_unlock(&lowat->lock);
+			check(
+				direct_ready&&
+				!(tcp_poll(&lowat_owner,NULL)&(POLLOUT|POLLWRNORM)),
+				"retain TCP poll hysteresis below the direct-write low-water limit"
+			);
+			spinlock_lock(&lowat->lock);
+			lowat->notsent_lowat=33;
 			spinlock_unlock(&lowat->lock);
 			check(
 				tcp_poll(&lowat_owner,NULL)&(POLLOUT|POLLWRNORM),
-				"restore TCP write readiness below the notsent low-water limit"
+				"restore TCP poll readiness below half the notsent low-water limit"
 			);
 		}
 		if(tail)tcp_tx_put(tail);

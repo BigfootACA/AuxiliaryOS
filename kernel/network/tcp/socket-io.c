@@ -27,6 +27,14 @@ bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint){
 	return tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat;
 }
 
+bool tcp_notsent_lowat_poll_ready_locked(const tcp_endpoint*endpoint){
+	if(!endpoint)return false;
+	if(endpoint->notsent_lowat==SIZE_MAX)return true;
+	if(!endpoint->notsent_lowat)return false;
+	return tcp_notsent_bytes_locked(endpoint)<=
+		(endpoint->notsent_lowat-1U)/2U;
+}
+
 static bool tcp_send_tail_appendable_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,size_t mss
 ){
