@@ -1513,14 +1513,18 @@ int network_selftest_tcp(void){
 			);
 			tcp_tx_mark_transmitted_locked(unsent,segments[0]);
 			tcp_tx_mark_transmitted_locked(unsent,segments[1]);
+			tcp_info_snapshot_locked(unsent,&info);
 			check(
-				tcp_first_unsent_locked(unsent)==segments[2],
-				"skip a transmitted TCP prefix from the queue tail"
+				tcp_first_unsent_locked(unsent)==segments[2]&&
+				info.tcpi_unacked==2&&info.tcpi_notsent_bytes==4,
+				"exclude an unsent TCP suffix from packets in flight"
 			);
 			tcp_tx_mark_transmitted_locked(unsent,segments[2]);
+			tcp_info_snapshot_locked(unsent,&info);
 			check(
-				!tcp_first_unsent_locked(unsent),
-				"report no unsent TCP suffix after first output"
+				!tcp_first_unsent_locked(unsent)&&
+				info.tcpi_unacked==3&&!info.tcpi_notsent_bytes,
+				"report the complete transmitted TCP flight"
 			);
 			spinlock_unlock(&unsent->lock);
 		}

@@ -131,7 +131,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	memzero(info,sizeof(*info));
 	for(node=endpoint->retransmit.head;node;node=node->next){
 		container_val(segment,node,tcp_tx_segment,node);
-		if(unacked<UINT32_MAX)unacked++;
+		if(segment->transmitted&&unacked<UINT32_MAX)unacked++;
 		if(segment->sacked&&sacked<UINT32_MAX)sacked++;
 		if(segment->retransmitted&&!segment->sacked&&retransmitted<UINT32_MAX)
 			retransmitted++;
