@@ -192,7 +192,7 @@ static int vnet_probe(virtio_device*vdev){
 	net_device*dev=NULL;
 	uint64_t wanted;
 	uint8_t mac[ETH_ALEN];
-	uint16_t mtu=VNET_DEFAULT_MTU,ctrl_index=2,ctrl_size=0;
+	uint16_t mtu=VNET_DEFAULT_MTU,configured_mtu,ctrl_index=2,ctrl_size=0;
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_NET))RET(EINVAL);
 	if(unlikely(!(net=zalloc(sizeof(*net)))))RET(ENOMEM);
@@ -212,6 +212,12 @@ static int vnet_probe(virtio_device*vdev){
 			BIT(VIRTIO_NET_F_MQ)|
 			BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|
 			BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS);
+	if(vdev->device_features&BIT(VIRTIO_NET_F_MTU)){
+		if((r=vnet_read_config(vdev,10,&configured_mtu,sizeof(configured_mtu)))!=0)goto fail;
+		configured_mtu=vnet_le16(configured_mtu);
+		if(configured_mtu<ETH_MIN_MTU||configured_mtu>ETH_MAX_MTU)
+			wanted&=~BIT(VIRTIO_NET_F_MTU);
+	}
 	r=virtio_negotiate_features(vdev,wanted);
 	if(unlikely(r!=0))goto fail;
 	memzero(mac,sizeof(mac));
@@ -223,10 +229,13 @@ static int vnet_probe(virtio_device*vdev){
 		}
 	}else vnet_make_local_mac(mac);
 	if(vdev->features&BIT(VIRTIO_NET_F_MTU)){
-		uint16_t configured;
-		if((r=vnet_read_config(vdev,10,&configured,sizeof(configured)))!=0)goto fail;
-		configured=vnet_le16(configured);
-		if(configured>=ETH_MIN_MTU&&configured<=ETH_MAX_MTU)mtu=configured;
+		if((r=vnet_read_config(vdev,10,&configured_mtu,sizeof(configured_mtu)))!=0)goto fail;
+		configured_mtu=vnet_le16(configured_mtu);
+		if(configured_mtu<ETH_MIN_MTU||configured_mtu>ETH_MAX_MTU){
+			r=EINVAL;
+			goto fail;
+		}
+		mtu=configured_mtu;
 	}
 	net->max_pair_count=1;
 	if(vdev->features&(BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_RSS))){
