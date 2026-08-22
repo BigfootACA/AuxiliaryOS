@@ -42,10 +42,25 @@ static void tcp_rx_insert_before(
 	queue->count++;
 }
 
+static void tcp_sack_block_extend(
+	tcp_sack_block*block,uint32_t left,uint32_t right
+){
+	if(!block||!tcp_seq_before(left,right))return;
+	if(!tcp_seq_before(block->left,block->right)){
+		*block=(tcp_sack_block){.left=left,.right=right};
+		return;
+	}
+	if(tcp_seq_after(left,block->right)||tcp_seq_after(block->left,right))return;
+	if(tcp_seq_before(left,block->left))block->left=left;
+	if(tcp_seq_after(right,block->right))block->right=right;
+}
+
 size_t tcp_rx_queue_out_of_order_locked(
-	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length
+	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length,
+	tcp_sack_block*duplicate
 ){
 	list*node;
+	if(duplicate)*duplicate=(tcp_sack_block){0};
 	if(unlikely(
 		!endpoint||!chunk||!length||length>UINT32_MAX||
 		chunk->offset>chunk->length||length>chunk->length-chunk->offset||
@@ -59,13 +74,21 @@ size_t tcp_rx_queue_out_of_order_locked(
 		if(!tcp_seq_before(sequence,existing_end))continue;
 		if(!tcp_seq_after(end,existing->sequence))break;
 		if(!tcp_seq_before(sequence,existing->sequence)){
-			size_t duplicate=(size_t)(existing_end-sequence);
-			if(duplicate>=length)return 0;
-			chunk->offset+=duplicate;
-			sequence+=(uint32_t)duplicate;
-			length-=duplicate;
+			size_t overlap=(size_t)(existing_end-sequence);
+			tcp_sack_block_extend(
+				duplicate,sequence,
+				tcp_seq_before(end,existing_end)?end:existing_end
+			);
+			if(overlap>=length)return 0;
+			chunk->offset+=overlap;
+			sequence+=(uint32_t)overlap;
+			length-=overlap;
 			continue;
 		}
+		tcp_sack_block_extend(
+			duplicate,existing->sequence,
+			tcp_seq_before(end,existing_end)?end:existing_end
+		);
 		length=(size_t)(existing->sequence-sequence);
 		break;
 	}
@@ -177,18 +200,29 @@ size_t tcp_parse_sack_blocks(
 	return 0;
 }
 
+void tcp_dsack_record_locked(
+	tcp_endpoint*endpoint,uint32_t left,uint32_t right
+){
+	if(!endpoint||!endpoint->sack_enabled||!tcp_seq_before(left,right))return;
+	endpoint->duplicate_sack=(tcp_sack_block){.left=left,.right=right};
+	endpoint->duplicate_sack_valid=true;
+}
+
 size_t tcp_sack_blocks_locked(
-	const tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
+	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
 ){
 	const list*node;
-	size_t count=0;
+	size_t count=0,regular_start;
 	if(!endpoint||!blocks||!capacity||!endpoint->sack_enabled)return 0;
+	if(endpoint->duplicate_sack_valid)
+		blocks[count++]=endpoint->duplicate_sack;
+	regular_start=count;
 	for(node=endpoint->out_of_order.head;node;node=node->next){
 		container_val(chunk,node,tcp_rx_chunk,node);
 		size_t length=tcp_rx_chunk_length(chunk);
 		uint32_t right=chunk->sequence+(uint32_t)length;
 		if(!length)continue;
-		if(count&&!tcp_seq_after(chunk->sequence,blocks[count-1U].right)){
+		if(count>regular_start&&!tcp_seq_after(chunk->sequence,blocks[count-1U].right)){
 			if(tcp_seq_after(right,blocks[count-1U].right))
 				blocks[count-1U].right=right;
 			continue;
@@ -199,7 +233,18 @@ size_t tcp_sack_blocks_locked(
 			.right=right,
 		};
 	}
+	endpoint->duplicate_sack_valid=false;
 	return count;
+}
+
+static bool tcp_sack_is_dsack(
+	uint32_t acknowledgement,const tcp_sack_block*blocks,size_t count
+){
+	if(!blocks||!count||!tcp_seq_before(blocks[0].left,blocks[0].right))
+		return false;
+	if(tcp_seq_before(blocks[0].left,acknowledgement))return true;
+	return count>1&&!tcp_seq_before(blocks[0].left,blocks[1].left)&&
+		!tcp_seq_after(blocks[0].right,blocks[1].right);
 }
 
 size_t tcp_sack_update_locked(
@@ -209,6 +254,14 @@ size_t tcp_sack_update_locked(
 	size_t marked=0;
 	if(!endpoint||!blocks||!count||!endpoint->sack_enabled)return 0;
 	count=MIN(count,(size_t)TCP_SACK_BLOCK_MAX);
+	if(tcp_sack_is_dsack(acknowledgement,blocks,count)){
+		uint32_t length=blocks[0].right-blocks[0].left;
+		size_t mss=tcp_effective_mss_locked(endpoint);
+		uint64_t duplicates=((uint64_t)length+mss-1U)/mss;
+		endpoint->dsack_dups=(uint32_t)MIN(
+			(uint64_t)endpoint->dsack_dups+duplicates,(uint64_t)UINT32_MAX
+		);
+	}
 	for(size_t i=0;i<count;i++){
 		const tcp_sack_block*block=&blocks[i];
 		list*node;
@@ -427,6 +480,7 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
+	endpoint->duplicate_sack_valid=false;
 	out_of_order=tcp_seq_after(sequence,endpoint->rcv_nxt);
 	if(out_of_order&&!tcp_sequence_in_receive_window_locked(endpoint,sequence)){
 		send_ack=true;
@@ -437,6 +491,10 @@ int tcp_input_endpoint(
 		size_t sequence_space=data_length+
 			(has_bit(flags,TH_FIN)?1U:0U);
 		uint32_t duplicate=endpoint->rcv_nxt-sequence;
+		size_t duplicate_data=MIN((size_t)duplicate,data_length);
+		if(duplicate_data)tcp_dsack_record_locked(
+			endpoint,sequence,sequence+(uint32_t)duplicate_data
+		);
 		if((size_t)duplicate>=sequence_space||duplicate>data_length){
 			send_ack=true;
 			goto snapshot_ack;
@@ -444,7 +502,10 @@ int tcp_input_endpoint(
 		if(chunk)chunk->offset+=(size_t)duplicate;
 		data_length-=(size_t)duplicate;
 	}
-	if(!has_bit(flags,TH_ACK))goto unlock;
+	if(!has_bit(flags,TH_ACK)){
+		endpoint->duplicate_sack_valid=false;
+		goto unlock;
+	}
 	if(tcp_seq_after(acknowledgement,endpoint->snd_nxt)){
 		send_ack=true;
 		goto snapshot_ack;
@@ -489,9 +550,13 @@ int tcp_input_endpoint(
 			goto snapshot_ack;
 		}
 		if(accepted_length&&out_of_order){
-			if(tcp_rx_queue_out_of_order_locked(
-				endpoint,chunk,sequence,accepted_length
-			)){
+			tcp_sack_block duplicate={0};
+			size_t queued=tcp_rx_queue_out_of_order_locked(
+				endpoint,chunk,sequence,accepted_length,&duplicate
+			);
+			if(tcp_seq_before(duplicate.left,duplicate.right))
+				tcp_dsack_record_locked(endpoint,duplicate.left,duplicate.right);
+			if(queued){
 				accepted_data=true;
 				chunk=NULL;
 			}

@@ -855,6 +855,11 @@ int network_selftest_tcp(void){
 			&flow,1008,acknowledgement,TH_ACK|TH_FIN,4096,0,payload+8,8
 		);
 		tcp_sack_block duplicate={.left=1000,.right=1008};
+		tcp_sack_block old_duplicate={.left=992,.right=1000};
+		tcp_sack_block out_of_order_duplicate[2]={
+			{.left=1009,.right=1011},
+			{.left=1008,.right=1016},
+		};
 		tcp_sack_block partial={.left=1010,.right=1016};
 		tcp_sack_block complete={.left=1008,.right=1016};
 		check(first&&second,"allocate TCP segments for SACK sender accounting");
@@ -871,6 +876,11 @@ int network_selftest_tcp(void){
 				"ignore a duplicate SACK block at the cumulative acknowledgement"
 			);
 			check(
+				tcp_sack_update_locked(scoreboard,1000,&old_duplicate,1)==0&&
+				scoreboard->dsack_dups==1,
+				"recognize a duplicate SACK block below the cumulative acknowledgement"
+			);
+			check(
 				tcp_sack_update_locked(scoreboard,1000,&partial,1)==0&&
 				!first->sacked&&!second->sacked,
 				"ignore a SACK block that only partially covers a queued segment"
@@ -880,9 +890,17 @@ int network_selftest_tcp(void){
 				!first->sacked&&second->sacked,
 				"mark only the fully selectively acknowledged TCP segment"
 			);
+			check(
+				tcp_sack_update_locked(
+					scoreboard,1000,out_of_order_duplicate,
+					ARRAY_SIZE(out_of_order_duplicate)
+				)==0&&scoreboard->dsack_dups==2,
+				"recognize a DSACK contained in a following out-of-order block"
+			);
 			tcp_info_snapshot_locked(scoreboard,&info);
 			check(
-				info.tcpi_unacked==2&&info.tcpi_sacked==1,
+				info.tcpi_unacked==2&&info.tcpi_sacked==1&&
+				info.tcpi_dsack_dups==2,
 				"report the TCP sender SACK scoreboard through TCP_INFO"
 			);
 			scoreboard->snd_wnd=33;
@@ -1110,6 +1128,7 @@ int network_selftest_tcp(void){
 		};
 		uint8_t reassembled[20]={0};
 		tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
+		tcp_sack_block duplicates[4]={0};
 		size_t accepted[4]={0},copied=0,promoted=0,received=0;
 		size_t initial_window,sack_count;
 		spinlock_lock(&reassembly->lock);
@@ -1117,7 +1136,7 @@ int network_selftest_tcp(void){
 		reassembly->sack_enabled=true;
 		initial_window=tcp_receive_window_bytes_locked(reassembly);
 		if(chunks[0])accepted[0]=tcp_rx_queue_out_of_order_locked(
-			reassembly,chunks[0],1010,10
+			reassembly,chunks[0],1010,10,&duplicates[0]
 		);
 		check(
 			chunks[0]&&accepted[0]==10,
@@ -1125,26 +1144,29 @@ int network_selftest_tcp(void){
 		);
 		if(accepted[0])chunks[0]=NULL;
 		if(chunks[1])accepted[1]=tcp_rx_queue_out_of_order_locked(
-			reassembly,chunks[1],1005,10
+			reassembly,chunks[1],1005,10,&duplicates[1]
 		);
 		check(
-			chunks[1]&&accepted[1]==5,
+			chunks[1]&&accepted[1]==5&&
+			duplicates[1].left==1010&&duplicates[1].right==1015,
 			"trim a TCP segment that overlaps the next queued range"
 		);
 		if(accepted[1])chunks[1]=NULL;
 		if(chunks[2])accepted[2]=tcp_rx_queue_out_of_order_locked(
-			reassembly,chunks[2],1015,10
+			reassembly,chunks[2],1015,10,&duplicates[2]
 		);
 		check(
-			chunks[2]&&accepted[2]==5,
+			chunks[2]&&accepted[2]==5&&
+			duplicates[2].left==1015&&duplicates[2].right==1020,
 			"trim a TCP segment that starts inside a queued range"
 		);
 		if(accepted[2])chunks[2]=NULL;
 		if(chunks[3])accepted[3]=tcp_rx_queue_out_of_order_locked(
-			reassembly,chunks[3],1012,4
+			reassembly,chunks[3],1012,4,&duplicates[3]
 		);
 		check(
-			chunks[3]&&!accepted[3],
+			chunks[3]&&!accepted[3]&&
+			duplicates[3].left==1012&&duplicates[3].right==1016,
 			"discard a fully duplicated TCP out-of-order range"
 		);
 		check(
@@ -1155,13 +1177,18 @@ int network_selftest_tcp(void){
 			tcp_receive_window_bytes_locked(reassembly)<initial_window,
 			"account queued TCP ranges without exposing a receive gap"
 		);
+		tcp_dsack_record_locked(
+			reassembly,duplicates[3].left,duplicates[3].right
+		);
 		sack_count=tcp_sack_blocks_locked(
 			reassembly,sack_blocks,ARRAY_SIZE(sack_blocks)
 		);
 		check(
-			sack_count==1&&sack_blocks[0].left==1005&&
-			sack_blocks[0].right==1025,
-			"merge adjacent TCP out-of-order ranges into one SACK block"
+			sack_count==2&&
+			sack_blocks[0].left==1012&&sack_blocks[0].right==1016&&
+			sack_blocks[1].left==1005&&sack_blocks[1].right==1025&&
+			!reassembly->duplicate_sack_valid,
+			"emit a DSACK before the merged out-of-order SACK block"
 		);
 		reassembly->rcv_nxt=1005;
 		promoted=tcp_rx_promote_locked(reassembly);

@@ -170,6 +170,7 @@ struct tcp_endpoint{
 	uint32_t snd_wl2;
 	uint32_t recovery_point;
 	uint32_t urgent_sequence;
+	tcp_sack_block duplicate_sack;
 	size_t receive_bytes;
 	size_t receive_charge;
 	size_t out_of_order_bytes;
@@ -193,6 +194,7 @@ struct tcp_endpoint{
 	uint32_t segments_out;
 	uint32_t data_segments_in;
 	uint32_t data_segments_out;
+	uint32_t dsack_dups;
 	unsigned duplicate_acks;
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;
@@ -260,6 +262,7 @@ struct tcp_endpoint{
 	bool closed;
 	bool window_scale_enabled;
 	bool sack_enabled;
+	bool duplicate_sack_valid;
 };
 
 extern spinlock tcp_table_lock;
@@ -365,11 +368,15 @@ extern bool tcp_sequence_in_receive_window_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence
 );
 extern size_t tcp_rx_queue_out_of_order_locked(
-	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length
+	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length,
+	tcp_sack_block*duplicate
 );
 extern size_t tcp_rx_promote_locked(tcp_endpoint*endpoint);
+extern void tcp_dsack_record_locked(
+	tcp_endpoint*endpoint,uint32_t left,uint32_t right
+);
 extern size_t tcp_sack_blocks_locked(
-	const tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
+	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
 );
 extern tcp_tx_segment*tcp_segment_new(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,

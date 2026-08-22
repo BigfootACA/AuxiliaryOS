@@ -170,6 +170,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_data_segs_in=endpoint->data_segments_in;
 	info->tcpi_data_segs_out=endpoint->data_segments_out;
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
+	info->tcpi_dsack_dups=endpoint->dsack_dups;
 	info->tcpi_snd_wnd=endpoint->snd_wnd;
 	info->tcpi_rcv_wnd=(uint32_t)MIN(
 		tcp_receive_window_bytes_locked(endpoint),(size_t)UINT32_MAX

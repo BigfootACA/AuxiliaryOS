@@ -118,6 +118,8 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	);
 	endpoint->slow_start_threshold=SIZE_MAX;
 	endpoint->congestion_acked=0;
+	endpoint->dsack_dups=0;
+	endpoint->duplicate_sack_valid=false;
 	tcp_recovery_reset_locked(endpoint);
 }
 
