@@ -36,6 +36,7 @@ int tcp_getsockopt(
 	}else if(level==SOL_TCP){
 		switch(option){
 			case TCP_NODELAY:number=endpoint->nodelay;break;
+			case TCP_THIN_DUPACK:number=0;break;
 			case TCP_MAXSEG:
 				number=(int)MIN(
 					endpoint->state==TCP_CLOSE||endpoint->state==TCP_LISTEN?

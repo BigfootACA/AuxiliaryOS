@@ -283,6 +283,29 @@ int network_selftest_tcp(void){
 			"report no private congestion-control data for TCP Reno"
 		);
 		value=-1;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_THIN_DUPACK,&option,&option_length
+			)==0&&value==0&&option_length==sizeof(value),
+			"report TCP thin-stream duplicate ACK compatibility as disabled"
+		);
+		value=1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_THIN_DUPACK,&option)==0,
+			"accept the legacy TCP thin-stream duplicate ACK option"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_THIN_DUPACK,&option)==EINVAL,
+			"reject a negative TCP thin-stream duplicate ACK option"
+		);
+		value=2;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_THIN_DUPACK,&option)==EINVAL,
+			"reject an oversized TCP thin-stream duplicate ACK option"
+		);
+		value=-1;
 		check(
 			tcp_setsockopt(
 				&owner,SOL_TCP,TCP_USER_TIMEOUT,&option
