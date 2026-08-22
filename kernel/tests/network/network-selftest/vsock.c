@@ -433,17 +433,23 @@ static int network_selftest_vsock_connect_timeout(
 static int network_selftest_vsock_transport_reset(void){
 	struct sockaddr_vm bind_address={
 		.svm_family=AF_VSOCK,
-		.svm_cid=VMADDR_CID_ANY,
+		.svm_cid=VSOCK_TEST_LOCAL_CID,
 		.svm_port=VMADDR_PORT_ANY,
+		.svm_flags=VMADDR_FLAG_TO_HOST,
 	};
 	struct sockaddr_vm remote_address={
 		.svm_family=AF_VSOCK,
 		.svm_cid=VMADDR_CID_HOST,
 		.svm_port=52001U,
+		.svm_flags=VMADDR_FLAG_TO_HOST,
 	};
-	struct sockaddr_vm client_address,reset_client_address,listener_address,accepted_address,pending_address;
-	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0},accepted_local={0},pending_local={0};
-	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL,*device=NULL,*pending_client=NULL;
+	struct sockaddr_vm client_address,client_peer_address,reset_client_address;
+	struct sockaddr_vm listener_address,accepted_address,pending_address;
+	socket_address address={.length=sizeof(remote_address)+8U};
+	socket_address client_local={0},client_peer={0},reset_local={0};
+	socket_address local={0},accepted_local={0},pending_local={0};
+	file*client=NULL,*routed_client=NULL,*reset_client=NULL,*listener=NULL;
+	file*accepted=NULL,*device=NULL,*pending_client=NULL;
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
@@ -519,15 +525,51 @@ static int network_selftest_vsock_transport_reset(void){
 		socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==0&&
 		socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==EISCONN&&
 		socket_getname(socket_from_file(client),&client_local,false)==0&&
-		client_local.length==sizeof(client_address),
+		client_local.length==sizeof(client_address)&&
+		socket_getname(socket_from_file(client),&client_peer,true)==0&&
+		client_peer.length==sizeof(client_peer_address),
 		"complete a synchronous AF_VSOCK transport connection once"
 	);
-	if(client&&client_local.length==sizeof(client_address)){
+	if(
+		client&&client_local.length==sizeof(client_address)&&
+		client_peer.length==sizeof(client_peer_address)
+	){
 		memcpy(&client_address,client_local.data,sizeof(client_address));
+		memcpy(&client_peer_address,client_peer.data,sizeof(client_peer_address));
 		check(
-			client_address.svm_cid==VSOCK_TEST_LOCAL_CID,
-			"publish the transport local CID for an AF_VSOCK connection"
+			client_address.svm_cid==VSOCK_TEST_LOCAL_CID&&
+			client_peer_address.svm_cid==remote_address.svm_cid&&
+			client_peer_address.svm_port==remote_address.svm_port&&
+			client_peer_address.svm_flags==VMADDR_FLAG_TO_HOST,
+			"accept an oversized AF_VSOCK address and preserve its routing flag"
 		);
+		{
+			sockaddr_vm invalid_value=remote_address;
+			socket_address invalid_address=address;
+			invalid_value.svm_flags=0x80U;
+			memcpy(invalid_address.data,&invalid_value,sizeof(invalid_value));
+			check(
+				socket_connect(
+					socket_from_file(client),&invalid_address,SOCK_NONBLOCK
+				)==EINVAL,
+				"reject unknown AF_VSOCK address flags"
+			);
+			invalid_address=address;
+			invalid_address.length=sizeof(sockaddr_vm)-1U;
+			check(
+				socket_connect(
+					socket_from_file(client),&invalid_address,SOCK_NONBLOCK
+				)==EINVAL,
+				"reject a short AF_VSOCK address"
+			);
+			invalid_address.length=sizeof(invalid_address.data)+1U;
+			check(
+				socket_connect(
+					socket_from_file(client),&invalid_address,SOCK_NONBLOCK
+				)==EINVAL,
+				"reject an AF_VSOCK address larger than socket storage"
+			);
+		}
 		vsock_test_unsent_bytes=7U;
 		check(
 			vsock_test_ioctl_equals(client,SIOCINQ,0)&&
@@ -719,6 +761,37 @@ static int network_selftest_vsock_transport_reset(void){
 			);
 		}
 	}
+	{
+		sockaddr_vm routed_value={
+			.svm_family=AF_VSOCK,
+			.svm_cid=VMADDR_CID_LOCAL,
+			.svm_port=63000U,
+			.svm_flags=VMADDR_FLAG_TO_HOST,
+		};
+		sockaddr_vm routed_peer_value;
+		socket_address routed_address={.length=sizeof(routed_value)};
+		socket_address routed_peer={0};
+		memcpy(routed_address.data,&routed_value,sizeof(routed_value));
+		check(
+			socket_create_file(
+				AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&routed_client
+			)==0&&socket_connect(
+				socket_from_file(routed_client),&routed_address,SOCK_NONBLOCK
+			)==0&&socket_getname(
+				socket_from_file(routed_client),&routed_peer,true
+			)==0&&routed_peer.length==sizeof(routed_peer_value),
+			"route VMADDR_FLAG_TO_HOST through the host transport"
+		);
+		if(routed_peer.length==sizeof(routed_peer_value)){
+			memcpy(&routed_peer_value,routed_peer.data,sizeof(routed_peer_value));
+			check(
+				routed_peer_value.svm_cid==VMADDR_CID_LOCAL&&
+				routed_peer_value.svm_port==routed_value.svm_port&&
+				routed_peer_value.svm_flags==VMADDR_FLAG_TO_HOST,
+				"publish the forced-host AF_VSOCK peer address"
+			);
+		}
+	}
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&reset_client)==0&&
 		socket_connect(socket_from_file(reset_client),&address,0)==0&&
@@ -795,8 +868,9 @@ static int network_selftest_vsock_transport_reset(void){
 	if(listener&&local.length==sizeof(listener_address)){
 		memcpy(&listener_address,local.data,sizeof(listener_address));
 		check(
-			listener_address.svm_cid==VSOCK_TEST_LOCAL_CID,
-			"publish the transport local CID for an AF_VSOCK listener"
+			listener_address.svm_cid==VSOCK_TEST_LOCAL_CID&&
+			listener_address.svm_flags==0,
+			"accept and clear an AF_VSOCK bind routing flag"
 		);
 		check(
 			file_ioctl(
@@ -1047,6 +1121,7 @@ static int network_selftest_vsock_transport_reset(void){
 	}
 	if(listener)file_unref(listener);
 	if(reset_client)file_unref(reset_client);
+	if(routed_client)file_unref(routed_client);
 	if(client)file_unref(client);
 	if(pending_client)file_unref(pending_client);
 	if(device)file_unref(device);

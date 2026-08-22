@@ -1718,13 +1718,14 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 static int vsock_address_read(
 	const socket_address*address,bool allow_unspec,sockaddr_vm*out
 ){
-	if(unlikely(!address||!out||address->length<sizeof(sa_family_t)))RET(EINVAL);
-	if(unlikely(address->length>sizeof(sockaddr_vm)))RET(EINVAL);
+	if(unlikely(
+		!address||!out||address->length<sizeof(*out)||
+		address->length>sizeof(address->data)
+	))RET(EINVAL);
 	memzero(out,sizeof(*out));
-	memcpy(out,address->data,address->length);
+	memcpy(out,address->data,sizeof(*out));
 	if(out->svm_family==AF_UNSPEC&&allow_unspec)return 0;
 	if(out->svm_family!=AF_VSOCK)RET(EAFNOSUPPORT);
-	if(address->length<sizeof(sockaddr_vm))RET(EINVAL);
 	if(out->svm_flags&~VMADDR_FLAG_TO_HOST)RET(EINVAL);
 	return 0;
 }
@@ -1772,11 +1773,15 @@ static int vsock_from_unix_address(
 static int vsock_bind(socket*sock,const socket_address*address){
 	sockaddr_vm value;
 	socket_address unix_address;
+	uint32_t local_cid;
 	int r;
 	if((r=vsock_address_read(address,false,&value))!=0)return r;
 	if(vsock_transport_socket_present(sock))RET(EINVAL);
-	if(value.svm_flags)RET(EOPNOTSUPP);
-	if(value.svm_cid!=VMADDR_CID_ANY&&value.svm_cid!=VMADDR_CID_LOCAL)
+	local_cid=vsock_transport_local_cid();
+	if(
+		value.svm_cid!=VMADDR_CID_ANY&&value.svm_cid!=VMADDR_CID_LOCAL&&
+		value.svm_cid!=local_cid
+	)
 		RET(EADDRNOTAVAIL);
 	if(value.svm_port==VMADDR_PORT_ANY){
 		for(uint32_t port=1024U;port<UINT16_MAX;port++){
@@ -1800,9 +1805,8 @@ static int vsock_connect(
 	socket_address unix_address;
 	int r;
 	if((r=vsock_address_read(address,false,&value))!=0)return r;
-	if(value.svm_flags)RET(EOPNOTSUPP);
 	if(value.svm_port==VMADDR_PORT_ANY)RET(EINVAL);
-	if(value.svm_cid!=VMADDR_CID_LOCAL)
+	if(value.svm_cid!=VMADDR_CID_LOCAL||has_bit(value.svm_flags,VMADDR_FLAG_TO_HOST))
 		return vsock_host_connect(sock,&value,flags);
 	{
 		socket_address local;
