@@ -53,6 +53,11 @@ static int virtio_vsock_selftest(void){
 		"operation flags"
 	);
 	check(
+		sizeof(virtio_vsock_event)==4U&&
+		VIRTIO_VSOCK_EVENT_TRANSPORT_RESET==0U,
+		"transport reset event ABI"
+	);
+	check(
 		sizeof(sockaddr_vm)==sizeof(struct sockaddr)&&
 		offsetof(sockaddr_vm,svm_port)==4&&
 		offsetof(sockaddr_vm,svm_cid)==8&&

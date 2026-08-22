@@ -38,6 +38,7 @@ struct vsock_transport_ops{
 
 extern int vsock_transport_register(const vsock_transport_ops*ops);
 extern int vsock_transport_unregister(const vsock_transport_ops*ops);
+extern int vsock_transport_reset(const vsock_transport_ops*ops,int error);
 extern const sockaddr_vm*vsock_transport_local(
 	const vsock_transport_endpoint*endpoint
 );

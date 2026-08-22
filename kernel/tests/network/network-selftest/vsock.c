@@ -6,13 +6,141 @@
 
 #include<defines.h>
 #include<errno.h>
+#include<stdbool.h>
 #include<stdint.h>
 #include<string.h>
+#include<poll.h>
 #include<sys/socket.h>
 #include<vm_sockets.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/socket.h>
+#include<kernel/net/vsock.h>
 #include"network-selftest-private.h"
+
+static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
+	return vsock_transport_set_connected(endpoint,0);
+}
+
+static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
+	(void)endpoint;
+	return 0;
+}
+
+static int vsock_test_transport_send(
+	vsock_transport_endpoint*endpoint,const void*data,size_t length
+){
+	(void)endpoint;
+	(void)data;
+	(void)length;
+	return 0;
+}
+
+static const vsock_transport_ops vsock_test_transport={
+	.connect=vsock_test_transport_connect,
+	.accept=vsock_test_transport_accept,
+	.send=vsock_test_transport_send,
+};
+
+static int network_selftest_vsock_transport_reset(void){
+	struct sockaddr_vm bind_address={
+		.svm_family=AF_VSOCK,
+		.svm_cid=VMADDR_CID_ANY,
+		.svm_port=VMADDR_PORT_ANY,
+	};
+	struct sockaddr_vm remote_address={
+		.svm_family=AF_VSOCK,
+		.svm_cid=VMADDR_CID_HOST,
+		.svm_port=52001U,
+	};
+	struct sockaddr_vm listener_address;
+	socket_address address={.length=sizeof(remote_address)},local={0};
+	file*client=NULL,*listener=NULL,*accepted=NULL;
+	socket_buffer option;
+	socklen_t option_length;
+	int socket_error=0;
+	uint32_t events;
+	int failed=0,r;
+	bool registered=false;
+	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	r=vsock_transport_register(&vsock_test_transport);
+	if(r==EEXIST)return 0;
+	check(r==0,"register the AF_VSOCK reset test transport");
+	if(r)goto done;
+	registered=true;
+	memcpy(address.data,&remote_address,sizeof(remote_address));
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM,0,&client)==0&&
+		socket_connect(socket_from_file(client),&address,0)==0,
+		"connect through the AF_VSOCK reset test transport"
+	);
+	check(
+		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
+		"reset connected AF_VSOCK transport endpoints"
+	);
+	if(client){
+		events=file_poll(client,NULL);
+		option=(socket_buffer){
+			.address=(uintn_t)&socket_error,
+			.length=sizeof(socket_error),
+		};
+		option_length=sizeof(socket_error);
+		check(
+			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
+			socket_getsockopt(
+				socket_from_file(client),SOL_SOCKET,SO_ERROR,
+				&option,&option_length
+			)==0&&socket_error==ECONNRESET,
+			"report ECONNRESET and hangup on a reset AF_VSOCK endpoint"
+		);
+	}
+	address=(socket_address){.length=sizeof(bind_address)};
+	memcpy(address.data,&bind_address,sizeof(bind_address));
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&listener)==0&&
+		socket_bind(socket_from_file(listener),&address)==0&&
+		socket_getname(socket_from_file(listener),&local,false)==0&&
+		local.length==sizeof(listener_address)&&
+		socket_listen(socket_from_file(listener),4)==0,
+		"create an AF_VSOCK transport listener"
+	);
+	if(listener&&local.length==sizeof(listener_address)){
+		memcpy(&listener_address,local.data,sizeof(listener_address));
+		check(
+			vsock_transport_rx(
+				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				1U,VSOCK_TRANSPORT_OP_REQUEST,0,NULL,0
+			)==0,
+			"queue a pending AF_VSOCK transport connection"
+		);
+		check(
+			vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0&&
+			socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
+			)==EAGAIN&&accepted==NULL,
+			"discard pending AF_VSOCK connections during transport reset"
+		);
+		check(
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				1U,VSOCK_TRANSPORT_OP_REQUEST,0,NULL,0
+			)==0&&
+			socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
+			)==0&&accepted!=NULL,
+			"keep AF_VSOCK listeners active after transport reset"
+		);
+	}
+	done:
+	if(accepted)file_unref(accepted);
+	if(listener)file_unref(listener);
+	if(client)file_unref(client);
+	if(registered)check(
+		vsock_transport_unregister(&vsock_test_transport)==0,
+		"unregister the AF_VSOCK reset test transport"
+	);
+	#undef check
+	return failed;
+}
 
 int network_selftest_vsock(void){
 	struct sockaddr_vm bind_address={
@@ -100,6 +228,7 @@ int network_selftest_vsock(void){
 	if(accepted)file_unref(accepted);
 	if(client)file_unref(client);
 	if(listener)file_unref(listener);
+	failed+=network_selftest_vsock_transport_reset();
 	#undef check
 	return failed?EIO:0;
 }
