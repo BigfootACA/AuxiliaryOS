@@ -74,6 +74,8 @@ struct net_device_ops{
 	int(*set_mtu)(net_device*dev,uint32_t mtu);
 	int(*set_mac_address)(net_device*dev,const void*address,size_t length);
 	int(*set_rx_mode)(net_device*dev,uint32_t flags);
+	int(*vlan_rx_add_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
+	int(*vlan_rx_kill_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
 };
 
 struct net_device_stats{
@@ -215,6 +217,12 @@ extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
 extern int netdev_set_name(net_device*dev,const char*name);
 extern int netdev_set_tx_queue_len(net_device*dev,uint32_t length);
 extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
+extern int netdev_vlan_rx_add_vid(
+	net_device*dev,uint16_t protocol,uint16_t vid
+);
+extern int netdev_vlan_rx_kill_vid(
+	net_device*dev,uint16_t protocol,uint16_t vid
+);
 extern int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta);
 extern int netdev_set_address(net_device*dev,const void*address,size_t length);
 extern int netdev_get_info(net_device*dev,net_device_info*info);

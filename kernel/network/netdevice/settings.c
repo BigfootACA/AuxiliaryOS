@@ -14,6 +14,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<string.h>
+#include<linux/if_ether.h>
 #include<kernel/net/netdevice.h>
 
 static int netdev_callback_begin(net_device*dev){
@@ -252,6 +253,45 @@ int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+static int netdev_vlan_rx_update(
+	net_device*dev,uint16_t protocol,uint16_t vid,bool add
+){
+	uintn_t flags;
+	bool registered;
+	int r;
+	if(
+		unlikely(
+			!dev||vid>0x0fffU||
+			(protocol!=ETH_P_8021Q&&protocol!=ETH_P_8021AD)
+		)
+	)RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	registered=dev->registered;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	if(!registered)r=ENODEV;
+	else if(add&&dev->ops->vlan_rx_add_vid)
+		r=dev->ops->vlan_rx_add_vid(dev,protocol,vid);
+	else if(!add&&dev->ops->vlan_rx_kill_vid)
+		r=dev->ops->vlan_rx_kill_vid(dev,protocol,vid);
+	else r=EOPNOTSUPP;
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
+int netdev_vlan_rx_add_vid(
+	net_device*dev,uint16_t protocol,uint16_t vid
+){
+	return netdev_vlan_rx_update(dev,protocol,vid,true);
+}
+
+int netdev_vlan_rx_kill_vid(
+	net_device*dev,uint16_t protocol,uint16_t vid
+){
+	return netdev_vlan_rx_update(dev,protocol,vid,false);
 }
 
 int netdev_change_rx_mode(net_device*dev,uint32_t flag,int delta){
