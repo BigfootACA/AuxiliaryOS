@@ -241,6 +241,7 @@ extern int netdev_xmit_protocol_ex(
 extern int netdev_tx_stop(net_device*dev);
 extern int netdev_tx_wake(net_device*dev);
 extern int netdev_tx_wait(net_device*dev,uint64_t timeout_ms);
+extern void netdev_account_rx_error(net_device*dev);
 extern int netdev_receive(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
 );

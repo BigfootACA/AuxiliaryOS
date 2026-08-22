@@ -197,6 +197,14 @@ int netdev_tx_wait(net_device*dev,uint64_t timeout_ms){
 	}
 }
 
+void netdev_account_rx_error(net_device*dev){
+	uintn_t flags;
+	if(unlikely(!dev))return;
+	flags=spinlock_lock_irqsave(&dev->lock);
+	dev->stats.rx_errors++;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+}
+
 int net_packet_handler_register(net_packet_handler*handler){
 	net_packet_handler*it;
 	uintn_t flags;
