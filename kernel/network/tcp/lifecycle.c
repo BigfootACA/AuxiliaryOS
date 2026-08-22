@@ -277,17 +277,23 @@ int tcp_shutdown(socket*sock,int how){
 uint32_t tcp_poll(socket*sock,poll_table*table){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	uint32_t mask=0;
+	size_t receive_lowat;
 	bool error;
 	if(unlikely(!endpoint))return POLLNVAL;
 	poll_wait_key(sock->file,&endpoint->read_wait,table,POLLIN|POLLRDNORM|POLLRDHUP|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->accept_wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->write_wait,table,POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->state_wait,table,POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
+	spinlock_lock(&sock->lock);
+	receive_lowat=sock->receive_lowat?:1;
+	error=sock->error!=0;
+	spinlock_unlock(&sock->lock);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->state==TCP_LISTEN){
 		if(endpoint->accept_queue.head)mask|=POLLIN|POLLRDNORM;
 	}else{
-		if(endpoint->receive.head||endpoint->peer_fin||endpoint->read_shutdown)mask|=POLLIN|POLLRDNORM;
+		if(endpoint->receive_bytes>=receive_lowat||endpoint->peer_fin||endpoint->read_shutdown)
+			mask|=POLLIN|POLLRDNORM;
 		if(endpoint->peer_fin||endpoint->read_shutdown)mask|=POLLRDHUP;
 		if(
 			endpoint->connect_ready||endpoint->write_shutdown||endpoint->closed||endpoint->state==TCP_CLOSE||
@@ -297,9 +303,6 @@ uint32_t tcp_poll(socket*sock,poll_table*table){
 		)mask|=POLLOUT|POLLWRNORM;
 	}
 	if(endpoint->closed||endpoint->state==TCP_CLOSE||endpoint->state==TCP_TIME_WAIT)mask|=POLLHUP;
-	spinlock_lock(&sock->lock);
-	error=sock->error!=0;
-	spinlock_unlock(&sock->lock);
 	if(error)mask|=POLLERR;
 	spinlock_unlock(&endpoint->lock);
 	return mask;

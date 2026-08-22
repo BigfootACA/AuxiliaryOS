@@ -112,6 +112,7 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 	sock->type=type;
 	sock->protocol=protocol;
 	sock->state=SOCKET_UNCONNECTED;
+	sock->receive_lowat=1;
 	if(!create)return sock;
 	r=family->create(sock,protocol);
 	if(unlikely(r!=0||!sock->ops)){
@@ -481,6 +482,9 @@ int socket_accept(socket*sock,int flags,socket_address*peer,file**accepted){
 	if(unlikely(!child))return errno?:ENOMEM;
 	child->ops=sock->ops;
 	spinlock_lock(&sock->lock);
+	child->priority=sock->priority;
+	child->receive_lowat=sock->receive_lowat;
+	child->oob_inline=sock->oob_inline;
 	child->receive_timeout_ms=sock->receive_timeout_ms;
 	child->send_timeout_ms=sock->send_timeout_ms;
 	child->linger_ms=sock->linger_ms;
