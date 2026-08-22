@@ -177,32 +177,34 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 }
 
 void tcp_congestion_ack_locked(tcp_endpoint*endpoint,uint32_t acked){
-	size_t mss=tcp_effective_mss_locked(endpoint),increase;
+	size_t mss=tcp_effective_mss_locked(endpoint),credit=(size_t)acked;
+	size_t increase,delta;
 	if(!acked||(endpoint->state!=TCP_ESTABLISHED&&
 		endpoint->state!=TCP_CLOSE_WAIT&&endpoint->state!=TCP_FIN_WAIT1&&
 		endpoint->state!=TCP_FIN_WAIT2))return;
 	if(endpoint->congestion_window<endpoint->slow_start_threshold){
-		increase=MIN((size_t)acked,mss);
-		endpoint->congestion_window=MIN(
-			SIZE_MAX-increase<endpoint->congestion_window?SIZE_MAX:
-				endpoint->congestion_window+increase,
-			endpoint->send_limit
+		credit=MIN(credit,mss>SIZE_MAX/2U?SIZE_MAX:2U*mss);
+		increase=MIN(
+			credit,
+			endpoint->slow_start_threshold-endpoint->congestion_window
 		);
-		return;
+		endpoint->congestion_window=tcp_recovery_add_locked(
+			endpoint,endpoint->congestion_window,increase
+		);
+		if(endpoint->congestion_window<endpoint->slow_start_threshold)return;
+		credit-=increase;
+		if(!credit)return;
 	}
-	endpoint->congestion_acked=MIN(
-		SIZE_MAX-(size_t)acked<endpoint->congestion_acked?SIZE_MAX:
-			endpoint->congestion_acked+(size_t)acked,
-		endpoint->send_limit
+	endpoint->congestion_acked=SIZE_MAX-credit<endpoint->congestion_acked?
+		SIZE_MAX:endpoint->congestion_acked+credit;
+	if(!endpoint->congestion_window)return;
+	delta=endpoint->congestion_acked/endpoint->congestion_window;
+	if(!delta)return;
+	endpoint->congestion_acked-=delta*endpoint->congestion_window;
+	increase=delta>SIZE_MAX/mss?SIZE_MAX:delta*mss;
+	endpoint->congestion_window=tcp_recovery_add_locked(
+		endpoint,endpoint->congestion_window,increase
 	);
-	if(endpoint->congestion_acked>=endpoint->congestion_window){
-		endpoint->congestion_acked-=endpoint->congestion_window;
-		endpoint->congestion_window=MIN(
-			SIZE_MAX-mss<endpoint->congestion_window?SIZE_MAX:
-				endpoint->congestion_window+mss,
-			endpoint->send_limit
-		);
-	}
 }
 
 void tcp_congestion_timeout_locked(tcp_endpoint*endpoint){

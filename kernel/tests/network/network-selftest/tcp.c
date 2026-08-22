@@ -136,6 +136,61 @@ int network_selftest_tcp(void){
 		);
 		endpoint->cork=false;
 	}
+	endpoint->state=TCP_ESTABLISHED;
+	endpoint->local_mss=100;
+	endpoint->peer_mss=100;
+	endpoint->send_limit=10000;
+	endpoint->congestion_window=1000;
+	endpoint->slow_start_threshold=2000;
+	endpoint->congestion_acked=0;
+	tcp_congestion_ack_locked(endpoint,200);
+	check(
+		endpoint->congestion_window==1200&&!endpoint->congestion_acked,
+		"grow the TCP slow-start window for both segments of a delayed ACK"
+	);
+	endpoint->congestion_window=1000;
+	endpoint->congestion_acked=0;
+	tcp_congestion_ack_locked(endpoint,400);
+	check(
+		endpoint->congestion_window==1200&&!endpoint->congestion_acked,
+		"bound TCP stretch-ACK slow-start growth to two segments"
+	);
+	endpoint->congestion_window=1000;
+	endpoint->slow_start_threshold=1100;
+	endpoint->congestion_acked=0;
+	tcp_congestion_ack_locked(endpoint,200);
+	check(
+		endpoint->congestion_window==1100&&endpoint->congestion_acked==100,
+		"carry TCP slow-start ACK credit across the threshold"
+	);
+	endpoint->congestion_window=400;
+	endpoint->slow_start_threshold=400;
+	endpoint->congestion_acked=50;
+	tcp_congestion_ack_locked(endpoint,1150);
+	check(
+		endpoint->congestion_window==700&&!endpoint->congestion_acked,
+		"apply every complete TCP additive-increase credit"
+	);
+	endpoint->congestion_window=400;
+	endpoint->congestion_acked=350;
+	tcp_congestion_ack_locked(endpoint,100);
+	check(
+		endpoint->congestion_window==500&&endpoint->congestion_acked==50,
+		"preserve partial TCP additive-increase credit"
+	);
+	endpoint->send_limit=550;
+	endpoint->congestion_window=400;
+	endpoint->congestion_acked=0;
+	tcp_congestion_ack_locked(endpoint,800);
+	check(
+		endpoint->congestion_window==550&&!endpoint->congestion_acked,
+		"clamp batched TCP congestion growth to the send limit"
+	);
+	endpoint->send_limit=TCP_SEND_BUFFER;
+	endpoint->local_mss=endpoint->path_mss;
+	endpoint->peer_mss=endpoint->local_mss;
+	endpoint->state=TCP_CLOSE;
+	tcp_congestion_reset_locked(endpoint);
 	spinlock_unlock(&endpoint->lock);
 	check(
 		tcp_info_elapsed_ms(105,100)==5&&
