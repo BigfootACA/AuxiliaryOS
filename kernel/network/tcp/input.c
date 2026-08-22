@@ -359,6 +359,32 @@ bool tcp_urgent_at_mark_locked(const tcp_endpoint*endpoint){
 		endpoint->urgent_sequence==tcp_receive_sequence_locked(endpoint);
 }
 
+bool tcp_reset_acceptable_locked(
+	const tcp_endpoint*endpoint,uint32_t sequence
+){
+	const list*node;
+	uint32_t rightmost=0;
+	bool found=false;
+	if(!endpoint)return false;
+	if(sequence==endpoint->rcv_nxt)return true;
+	if(
+		sequence==endpoint->rcv_nxt-1U&&
+		(endpoint->state==TCP_CLOSE_WAIT||endpoint->state==TCP_LAST_ACK||
+		endpoint->state==TCP_CLOSING)
+	)return true;
+	if(!endpoint->sack_enabled)return false;
+	for(node=endpoint->out_of_order.head;node;node=node->next){
+		container_val(chunk,node,tcp_rx_chunk,node);
+		size_t length=tcp_rx_chunk_length(chunk);
+		uint32_t right=chunk->sequence+(uint32_t)length;
+		if(length&&(!found||tcp_seq_after(right,rightmost))){
+			rightmost=right;
+			found=true;
+		}
+	}
+	return found&&sequence==rightmost;
+}
+
 int tcp_send_reset(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,size_t sequence_length
@@ -472,14 +498,14 @@ int tcp_input_endpoint(
 		goto snapshot_ack;
 	}
 	if(has_bit(flags,TH_RST)){
-		if(sequence!=endpoint->rcv_nxt){
-			if(tcp_sequence_in_receive_window_locked(endpoint,sequence)){
-				send_ack=true;
-				goto snapshot_ack;
-			}
+		if(tcp_reset_acceptable_locked(endpoint,sequence)){
+			abort_error=ECONNRESET;
 			goto unlock;
 		}
-		abort_error=ECONNRESET;
+		if(tcp_sequence_in_receive_window_locked(endpoint,sequence)){
+			send_ack=true;
+			goto snapshot_ack;
+		}
 		goto unlock;
 	}
 	if(endpoint->state==TCP_SYN_RECV){

@@ -186,6 +186,35 @@ int network_selftest_tcp(void){
 		endpoint->congestion_window==550&&!endpoint->congestion_acked,
 		"clamp batched TCP congestion growth to the send limit"
 	);
+	{
+		tcp_rx_chunk reset_sack={.sequence=1200,.length=8};
+		endpoint->rcv_nxt=1000;
+		endpoint->state=TCP_ESTABLISHED;
+		endpoint->sack_enabled=false;
+		check(
+			tcp_reset_acceptable_locked(endpoint,1000)&&
+			!tcp_reset_acceptable_locked(endpoint,999),
+			"accept only an exact synchronized TCP reset sequence"
+		);
+		endpoint->rcv_nxt=0;
+		endpoint->state=TCP_CLOSE_WAIT;
+		check(
+			tcp_reset_acceptable_locked(endpoint,UINT32_MAX),
+			"accept a FIN-adjacent TCP reset in a closing state"
+		);
+		endpoint->rcv_nxt=1000;
+		endpoint->state=TCP_ESTABLISHED;
+		endpoint->sack_enabled=true;
+		list_queue_push(&endpoint->out_of_order,&reset_sack.node);
+		check(
+			tcp_reset_acceptable_locked(endpoint,1208)&&
+			!tcp_reset_acceptable_locked(endpoint,1207),
+			"accept a TCP reset at the rightmost SACK boundary"
+		);
+		(void)list_queue_pop(&endpoint->out_of_order);
+		endpoint->rcv_nxt=0;
+		endpoint->sack_enabled=false;
+	}
 	endpoint->send_limit=TCP_SEND_BUFFER;
 	endpoint->local_mss=endpoint->path_mss;
 	endpoint->peer_mss=endpoint->local_mss;

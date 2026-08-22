@@ -505,6 +505,9 @@ extern void tcp_urgent_update_locked(
 	const uint8_t*data,size_t length
 );
 extern bool tcp_urgent_at_mark_locked(const tcp_endpoint*endpoint);
+extern bool tcp_reset_acceptable_locked(
+	const tcp_endpoint*endpoint,uint32_t sequence
+);
 extern void tcp_tx_detach_all_locked(tcp_endpoint*endpoint,list_queue*detached);
 extern bool tcp_child_unlink(tcp_endpoint*child);
 extern bool tcp_child_accept_ready(tcp_endpoint*child);
