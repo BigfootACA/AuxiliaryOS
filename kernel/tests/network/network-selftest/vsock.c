@@ -234,6 +234,7 @@ static int network_selftest_vsock_transport_reset(void){
 		static const uint8_t send_payload[]={'v','s','o','c','k'};
 		static const uint8_t oversize_payload[65]={0};
 		uint8_t peek_output[4]={0},output[3]={0};
+		socket_iovec fault_iov={.base=0,.length=sizeof(peek_output)};
 		socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
 		socket_iovec iov={.base=(uintn_t)output,.length=sizeof(output)};
 		socket_iovec send_iov={.base=(uintn_t)send_payload,.length=sizeof(send_payload)};
@@ -248,6 +249,11 @@ static int network_selftest_vsock_transport_reset(void){
 			.iov_count=1,
 			.length=sizeof(peek_output),
 			.flags=MSG_PEEK,
+		};
+		socket_message fault_message={
+			.iov=&fault_iov,
+			.iov_count=1,
+			.length=sizeof(peek_output),
 		};
 		socket_message record_message={
 			.iov=&iov,
@@ -284,6 +290,12 @@ static int network_selftest_vsock_transport_reset(void){
 				last_fragment,sizeof(last_fragment)
 			)==0&&has_bit(file_poll(accepted,NULL),POLLIN),
 			"publish complete AF_VSOCK seqpacket messages to poll"
+		);
+		check(
+			socket_recvmsg(
+				socket_from_file(accepted),&fault_message,&transferred
+			)==EFAULT&&transferred==0&&has_bit(file_poll(accepted,NULL),POLLIN),
+			"preserve an AF_VSOCK seqpacket when copying it to userspace fails"
 		);
 		check(
 			socket_recvmsg(

@@ -38,6 +38,7 @@ struct vsock_transport_endpoint{
 	atomic_t refs;
 	spinlock lock;
 	mutex send_lock;
+	mutex receive_lock;
 	wait_queue read_wait;
 	wait_queue write_wait;
 	wait_queue accept_wait;
@@ -552,6 +553,7 @@ static int vsock_host_endpoint_register(
 	atomic_set(&endpoint->refs,1);
 	spinlock_init(&endpoint->lock);
 	mutex_init(&endpoint->send_lock,"vsock-send");
+	mutex_init(&endpoint->receive_lock,"vsock-receive");
 	endpoint->read_wait=(wait_queue)wait_queue_initiator("vsock-read");
 	endpoint->write_wait=(wait_queue)wait_queue_initiator("vsock-write");
 	endpoint->accept_wait=(wait_queue)wait_queue_initiator("vsock-accept");
@@ -861,11 +863,12 @@ static bool vsock_transport_seqpacket_ready_locked(
 	return false;
 }
 
-static int vsock_host_recvmsg_seqpacket_locked(
+static int vsock_host_recvmsg_seqpacket(
 	vsock_transport_endpoint*endpoint,socket_message*message,size_t available,
 	uint32_t record_flags,bool peek,size_t*received,size_t*forwarded
 ){
 	vsock_host_packet*packet;
+	list_queue consumed_packets=(list_queue)list_queue_initiator;
 	size_t copied=0,consumed=0,take;
 	list*node;
 	bool complete;
@@ -882,17 +885,25 @@ static int vsock_host_recvmsg_seqpacket_locked(
 	}
 	if(copied<available)message->result_flags|=MSG_TRUNC;
 	if(record_flags&VSOCK_TRANSPORT_SEQ_EOR)message->result_flags|=MSG_EOR;
-	if(!peek)do{
-		node=list_queue_pop(&endpoint->receive);
-		if(unlikely(!node))break;
-		container_val(found,node,vsock_host_packet,node);
-		packet=found;
-		consumed+=packet->length-packet->offset;
-		complete=has_bit(packet->flags,VSOCK_TRANSPORT_SEQ_EOM);
-		if(endpoint->queued_bytes>=packet->length)endpoint->queued_bytes-=packet->length;
-		else endpoint->queued_bytes=0;
-		vsock_host_packet_free(packet);
-	}while(!complete);
+	if(!peek){
+		spinlock_lock(&endpoint->lock);
+		do{
+			node=list_queue_pop(&endpoint->receive);
+			if(unlikely(!node))break;
+			container_val(found,node,vsock_host_packet,node);
+			packet=found;
+			consumed+=packet->length-packet->offset;
+			complete=has_bit(packet->flags,VSOCK_TRANSPORT_SEQ_EOM);
+			if(endpoint->queued_bytes>=packet->length)endpoint->queued_bytes-=packet->length;
+			else endpoint->queued_bytes=0;
+			list_queue_push(&consumed_packets,node);
+		}while(!complete);
+		spinlock_unlock(&endpoint->lock);
+		while((node=list_queue_pop(&consumed_packets))){
+			container_val(found,node,vsock_host_packet,node);
+			vsock_host_packet_free(found);
+		}
+	}
 	if(received)*received=has_bit(message->flags,MSG_TRUNC)?available:copied;
 	if(forwarded)*forwarded=consumed;
 	return 0;
@@ -929,6 +940,10 @@ static int vsock_host_recvmsg(
 		now=timer_read_milliseconds();
 		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	}
+	if((r=mutex_lock(&endpoint->receive_lock))!=0){
+		vsock_transport_endpoint_put(endpoint);
+		return r;
+	}
 	spinlock_lock(&endpoint->lock);
 	seqpacket=endpoint->type==2U;
 	for(;;){
@@ -958,14 +973,16 @@ static int vsock_host_recvmsg(
 	}
 	if(r||!node){
 		spinlock_unlock(&endpoint->lock);
+		mutex_unlock(&endpoint->receive_lock);
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
 	}
 	if(seqpacket){
-		r=vsock_host_recvmsg_seqpacket_locked(
+		spinlock_unlock(&endpoint->lock);
+		r=vsock_host_recvmsg_seqpacket(
 			endpoint,message,available,record_flags,peek,received,&forwarded
 		);
-		spinlock_unlock(&endpoint->lock);
+		mutex_unlock(&endpoint->receive_lock);
 		if(!r&&!peek&&forwarded)(void)vsock_transport_forward(endpoint,forwarded);
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
@@ -974,22 +991,25 @@ static int vsock_host_recvmsg(
 	packet=found;
 	available=packet->length-packet->offset;
 	take=MIN(message->length,available);
+	spinlock_unlock(&endpoint->lock);
 	if((r=socket_message_write(message,0,packet->data+packet->offset,take))!=0){
-		spinlock_unlock(&endpoint->lock);
+		mutex_unlock(&endpoint->receive_lock);
 		vsock_transport_endpoint_put(endpoint);
 		return SETERR(EFAULT);
 	}
 	if(!peek){
+		spinlock_lock(&endpoint->lock);
 		packet->offset+=take;
 		if(packet->offset==packet->length){
 			list_queue_remove(&endpoint->receive,&packet->node);
 			if(endpoint->queued_bytes>=packet->length)endpoint->queued_bytes-=packet->length;
 			else endpoint->queued_bytes=0;
 		}
+		spinlock_unlock(&endpoint->lock);
 	}
 	if(received)*received=take;
 	if(!peek&&packet->offset==packet->length)vsock_host_packet_free(packet);
-	spinlock_unlock(&endpoint->lock);
+	mutex_unlock(&endpoint->receive_lock);
 	if(!peek&&take)(void)vsock_transport_forward(endpoint,take);
 	vsock_transport_endpoint_put(endpoint);
 	return 0;
