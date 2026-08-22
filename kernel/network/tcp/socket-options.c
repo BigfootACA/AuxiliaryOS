@@ -253,6 +253,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	inet_flow quickack_flow={0};
 	tcp_sack_block quickack_blocks[TCP_SACK_BLOCK_MAX]={0};
 	uint32_t quickack_sequence=0,quickack_acknowledgement=0;
+	uint32_t quickack_sack_generation=0;
 	size_t quickack_sack_count=0;
 	uint16_t quickack_window=0;
 	uint8_t quickack_hop_limit=0;
@@ -401,7 +402,8 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 					quickack_hop_limit=endpoint->hop_limit;
 					quickack_dont_route=endpoint->dont_route;
 					quickack_sack_count=tcp_sack_blocks_locked(
-						endpoint,quickack_blocks,ARRAY_SIZE(quickack_blocks)
+						endpoint,quickack_blocks,ARRAY_SIZE(quickack_blocks),
+						&quickack_sack_generation
 					);
 				}
 				break;
@@ -480,7 +482,12 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			quickack_window,quickack_blocks,quickack_sack_count,
 			quickack_hop_limit,quickack_dont_route
 		);
-		tcp_ack_output_failed(
+		if(!quickack_error)
+			tcp_ack_sent(
+				endpoint,quickack_acknowledgement,
+				quickack_sack_generation
+			);
+		else tcp_ack_output_failed(
 			endpoint,quickack_acknowledgement,quickack_error
 		);
 	}

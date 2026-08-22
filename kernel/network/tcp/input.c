@@ -206,18 +206,24 @@ void tcp_dsack_record_locked(
 	tcp_endpoint*endpoint,uint32_t left,uint32_t right
 ){
 	if(!endpoint||!endpoint->sack_enabled||!tcp_seq_before(left,right))return;
+	if(!++endpoint->duplicate_sack_generation)
+		endpoint->duplicate_sack_generation=1;
 	endpoint->duplicate_sack=(tcp_sack_block){.left=left,.right=right};
 	endpoint->duplicate_sack_valid=true;
 }
 
 size_t tcp_sack_blocks_locked(
-	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
+	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity,
+	uint32_t*generation
 ){
 	const list*node;
 	size_t count=0,regular_start;
+	if(generation)*generation=0;
 	if(!endpoint||!blocks||!capacity||!endpoint->sack_enabled)return 0;
-	if(endpoint->duplicate_sack_valid)
+	if(endpoint->duplicate_sack_valid){
 		blocks[count++]=endpoint->duplicate_sack;
+		if(generation)*generation=endpoint->duplicate_sack_generation;
+	}
 	regular_start=count;
 	for(node=endpoint->out_of_order.head;node;node=node->next){
 		container_val(chunk,node,tcp_rx_chunk,node);
@@ -235,7 +241,6 @@ size_t tcp_sack_blocks_locked(
 			.right=right,
 		};
 	}
-	endpoint->duplicate_sack_valid=false;
 	return count;
 }
 
@@ -435,7 +440,7 @@ int tcp_input_endpoint(
 	list_queue discarded=list_queue_initiator;
 	list*discarded_node;
 	inet_flow flow;
-	uint32_t ack_sequence=0,ack_send_sequence=0;
+	uint32_t ack_sequence=0,ack_send_sequence=0,sack_generation=0;
 	uint32_t fin_sequence=sequence+(uint32_t)data_length;
 	size_t wire_data_length=data_length;
 	uint16_t receive_window=0;
@@ -552,7 +557,6 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
-	endpoint->duplicate_sack_valid=false;
 	out_of_order=tcp_seq_after(sequence,endpoint->rcv_nxt);
 	if(out_of_order&&!tcp_sequence_in_receive_window_locked(endpoint,sequence)){
 		send_ack=true;
@@ -575,7 +579,6 @@ int tcp_input_endpoint(
 		data_length-=(size_t)duplicate;
 	}
 	if(!has_bit(flags,TH_ACK)){
-		endpoint->duplicate_sack_valid=false;
 		goto unlock;
 	}
 	if(tcp_seq_after(acknowledgement,endpoint->snd_nxt)){
@@ -705,7 +708,7 @@ int tcp_input_endpoint(
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route;
 		sack_count=tcp_sack_blocks_locked(
-			endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+			endpoint,sack_blocks,ARRAY_SIZE(sack_blocks),&sack_generation
 		);
 	}
 	unlock:
@@ -753,7 +756,9 @@ int tcp_input_endpoint(
 			&flow,ack_send_sequence,ack_sequence,receive_window,
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
-		if(ack_result){
+		if(!ack_result)
+			tcp_ack_sent(endpoint,ack_sequence,sack_generation);
+		else{
 			tcp_ack_output_failed(endpoint,ack_sequence,ack_result);
 			if(!r&&!tcp_output_error_retryable(ack_result))r=ack_result;
 		}

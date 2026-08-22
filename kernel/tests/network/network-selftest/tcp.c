@@ -1047,14 +1047,14 @@ int network_selftest_tcp(void){
 		endpoint->ack_pending=true;
 		endpoint->ack_deadline=123;
 		spinlock_unlock(&endpoint->lock);
-		tcp_ack_sent(endpoint,acknowledgement-1U);
+		tcp_ack_sent(endpoint,acknowledgement-1U,0);
 		spinlock_lock(&endpoint->lock);
 		check(
 			endpoint->ack_pending&&endpoint->ack_deadline==123,
 			"retain a delayed TCP acknowledgement after a stale ACK output"
 		);
 		spinlock_unlock(&endpoint->lock);
-		tcp_ack_sent(endpoint,acknowledgement);
+		tcp_ack_sent(endpoint,acknowledgement,0);
 		spinlock_lock(&endpoint->lock);
 		check(
 			!endpoint->ack_pending&&!endpoint->ack_deadline,
@@ -1860,6 +1860,7 @@ int network_selftest_tcp(void){
 		tcp_sack_block duplicates[4]={0};
 		size_t accepted[4]={0},copied=0,promoted=0,received=0;
 		size_t initial_window,sack_count;
+		uint32_t sack_generation=0,sack_acknowledgement;
 		spinlock_lock(&reassembly->lock);
 		reassembly->rcv_nxt=1000;
 		reassembly->sack_enabled=true;
@@ -1910,14 +1911,31 @@ int network_selftest_tcp(void){
 			reassembly,duplicates[3].left,duplicates[3].right
 		);
 		sack_count=tcp_sack_blocks_locked(
-			reassembly,sack_blocks,ARRAY_SIZE(sack_blocks)
+			reassembly,sack_blocks,ARRAY_SIZE(sack_blocks),
+			&sack_generation
 		);
 		check(
 			sack_count==2&&
 			sack_blocks[0].left==1012&&sack_blocks[0].right==1016&&
 			sack_blocks[1].left==1005&&sack_blocks[1].right==1025&&
+			sack_generation==reassembly->duplicate_sack_generation&&
+			reassembly->duplicate_sack_valid,
+			"retain a snapshotted DSACK until its ACK is sent"
+		);
+		sack_acknowledgement=reassembly->rcv_nxt;
+		spinlock_unlock(&reassembly->lock);
+		tcp_ack_sent(reassembly,sack_acknowledgement,sack_generation-1U);
+		spinlock_lock(&reassembly->lock);
+		check(
+			reassembly->duplicate_sack_valid,
+			"preserve a DSACK after an older ACK completes"
+		);
+		spinlock_unlock(&reassembly->lock);
+		tcp_ack_sent(reassembly,sack_acknowledgement,sack_generation);
+		spinlock_lock(&reassembly->lock);
+		check(
 			!reassembly->duplicate_sack_valid,
-			"emit a DSACK before the merged out-of-order SACK block"
+			"consume a DSACK after its matching ACK completes"
 		);
 		reassembly->rcv_nxt=1005;
 		promoted=tcp_rx_promote_locked(reassembly);

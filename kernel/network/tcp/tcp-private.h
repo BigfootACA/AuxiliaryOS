@@ -187,6 +187,7 @@ struct tcp_endpoint{
 	uint32_t recovery_point;
 	uint32_t reordering;
 	uint32_t urgent_sequence;
+	uint32_t duplicate_sack_generation;
 	tcp_sack_block duplicate_sack;
 	size_t receive_bytes;
 	size_t receive_charge;
@@ -441,7 +442,8 @@ extern void tcp_dsack_record_locked(
 	tcp_endpoint*endpoint,uint32_t left,uint32_t right
 );
 extern size_t tcp_sack_blocks_locked(
-	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity
+	tcp_endpoint*endpoint,tcp_sack_block*blocks,size_t capacity,
+	uint32_t*generation
 );
 extern tcp_tx_segment*tcp_segment_new(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
@@ -481,7 +483,9 @@ extern void tcp_tx_initial_output_result_locked(
 extern void tcp_tx_initial_output_result(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment,int error
 );
-extern void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement);
+extern void tcp_ack_sent(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+);
 extern void tcp_ack_output_failed(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,int error
 );

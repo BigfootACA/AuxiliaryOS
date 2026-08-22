@@ -353,7 +353,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			r=tcp_segment_output(
 				&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
 			);
-			if(!r)tcp_ack_sent(endpoint,acknowledgement);
+			if(!r)tcp_ack_sent(endpoint,acknowledgement,0);
 			tcp_tx_initial_output_result(endpoint,segment,r);
 		}
 		if(r&&!tcp_output_error_retryable(r)){
@@ -666,7 +666,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	if(window_update){
 		inet_flow flow;
 		tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
-		uint32_t sequence,acknowledgement;
+		uint32_t sequence,acknowledgement,sack_generation=0;
 		size_t sack_count;
 		uint16_t window;
 		uint8_t hop_limit;
@@ -683,7 +683,8 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
 			sack_count=tcp_sack_blocks_locked(
-				endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+				endpoint,sack_blocks,ARRAY_SIZE(sack_blocks),
+				&sack_generation
 			);
 		}
 		spinlock_unlock(&endpoint->lock);
@@ -692,7 +693,11 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 				&flow,sequence,acknowledgement,window,sack_blocks,sack_count,
 				hop_limit,dont_route
 			);
-			tcp_ack_output_failed(endpoint,acknowledgement,update_error);
+			if(!update_error)
+				tcp_ack_sent(endpoint,acknowledgement,sack_generation);
+			else tcp_ack_output_failed(
+				endpoint,acknowledgement,update_error
+			);
 		}
 	}
 	if(done||!r){

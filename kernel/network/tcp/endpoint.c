@@ -728,9 +728,15 @@ void tcp_tx_initial_output_result(
 	spinlock_unlock(&endpoint->lock);
 }
 
-void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement){
+void tcp_ack_sent(
+	tcp_endpoint*endpoint,uint32_t acknowledgement,uint32_t sack_generation
+){
 	if(!endpoint)return;
 	spinlock_lock(&endpoint->lock);
+	if(
+		sack_generation&&endpoint->duplicate_sack_valid&&
+		endpoint->duplicate_sack_generation==sack_generation
+	)endpoint->duplicate_sack_valid=false;
 	if(endpoint->ack_pending&&acknowledgement==endpoint->rcv_nxt){
 		endpoint->ack_pending=false;
 		endpoint->ack_deadline=0;
@@ -774,7 +780,7 @@ void tcp_segment_ack_sent(
 		segment->length<sizeof(header)
 	)return;
 	memcpy(&header,segment->packet,sizeof(header));
-	tcp_ack_sent(endpoint,ntohl(header.ack_seq));
+	tcp_ack_sent(endpoint,ntohl(header.ack_seq),0);
 }
 
 void tcp_tx_retire_locked(

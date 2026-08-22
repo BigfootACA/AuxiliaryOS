@@ -248,7 +248,7 @@ static size_t tcp_timer_snapshot(
 static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	tcp_tx_segment*segment=NULL;
 	inet_flow flow;
-	uint32_t probe_sequence=0,probe_acknowledgement=0;
+	uint32_t probe_sequence=0,probe_acknowledgement=0,sack_generation=0;
 	uint16_t probe_window=0;
 	uint8_t hop_limit=0;
 	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
@@ -412,7 +412,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		tcp_wake_all_locked(endpoint);
 	}
 	if(probe||delayed_ack)sack_count=tcp_sack_blocks_locked(
-		endpoint,sack_blocks,ARRAY_SIZE(sack_blocks)
+		endpoint,sack_blocks,ARRAY_SIZE(sack_blocks),&sack_generation
 	);
 	unlock:
 	spinlock_unlock(&endpoint->lock);
@@ -437,7 +437,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			&flow,probe_sequence,probe_acknowledgement,probe_window,
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
-		if(!ack_error)tcp_ack_sent(endpoint,probe_acknowledgement);
+		if(!ack_error)
+			tcp_ack_sent(endpoint,probe_acknowledgement,sack_generation);
 		else if(delayed_ack)
 			tcp_ack_output_failed(endpoint,probe_acknowledgement,ack_error);
 	}
@@ -446,7 +447,11 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			&flow,probe_sequence,probe_acknowledgement,probe_window,
 			sack_blocks,sack_count,hop_limit,dont_route
 		);
-		tcp_ack_output_failed(endpoint,probe_acknowledgement,ack_error);
+		if(!ack_error)
+			tcp_ack_sent(endpoint,probe_acknowledgement,sack_generation);
+		else tcp_ack_output_failed(
+			endpoint,probe_acknowledgement,ack_error
+		);
 	}
 	if(segment){
 		uint64_t next=timer_read_milliseconds();
