@@ -190,11 +190,13 @@ struct tcp_endpoint{
 	uint64_t bytes_acked_total;
 	uint64_t bytes_received_total;
 	uint64_t bytes_sent_total;
+	uint64_t bytes_retrans_total;
 	uint32_t segments_in;
 	uint32_t segments_out;
 	uint32_t data_segments_in;
 	uint32_t data_segments_out;
 	uint32_t dsack_dups;
+	uint32_t out_of_order_segments;
 	unsigned duplicate_acks;
 	uint64_t state_deadline;
 	uint64_t fin_retry_deadline;

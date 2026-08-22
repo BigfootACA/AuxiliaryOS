@@ -66,6 +66,8 @@ size_t tcp_rx_queue_out_of_order_locked(
 		chunk->offset>chunk->length||length>chunk->length-chunk->offset||
 		!tcp_seq_after(sequence,endpoint->rcv_nxt)
 	))return 0;
+	if(endpoint->out_of_order_segments<UINT32_MAX)
+		endpoint->out_of_order_segments++;
 	for(node=endpoint->out_of_order.head;node;node=node->next){
 		container_val(existing,node,tcp_rx_chunk,node);
 		size_t existing_length=tcp_rx_chunk_length(existing);

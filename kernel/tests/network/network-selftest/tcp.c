@@ -1206,6 +1206,12 @@ int network_selftest_tcp(void){
 			!memcmp(reassembled,payload+5,20),
 			"promote contiguous TCP ranges in sequence after closing a gap"
 		);
+		tcp_info_snapshot_locked(reassembly,&info);
+		check(
+			reassembly->out_of_order_segments==4&&
+			info.tcpi_rcv_ooopack==4,
+			"report every queued or duplicate out-of-order TCP packet"
+		);
 		reassembly->state=TCP_ESTABLISHED;
 		reassembly->closed=true;
 		spinlock_unlock(&reassembly->lock);
@@ -1297,6 +1303,15 @@ int network_selftest_tcp(void){
 		segment->acknowledged_payload==32U&&endpoint->send_bytes==32U&&
 		endpoint->bytes_acked_total==32U&&endpoint->snd_una==sequence+32U,
 		"ignore a repeated cumulative TCP acknowledgement"
+	);
+	endpoint->bytes_retrans_total=0;
+	endpoint->total_retransmits=0;
+	tcp_retransmit_account_locked(endpoint,segment);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->bytes_retrans_total==32U&&
+		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1,
+		"report retransmitted TCP payload bytes without acknowledged data"
 	);
 	spinlock_unlock(&endpoint->lock);
 	check(

@@ -83,11 +83,15 @@ size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint){
 void tcp_retransmit_account_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
+	size_t payload=segment->acknowledged_payload<segment->payload_length?
+		segment->payload_length-segment->acknowledged_payload:0;
 	segment->retransmitted=true;
 	if(endpoint->total_retransmits<UINT_MAX)endpoint->total_retransmits++;
 	if(endpoint->segments_out<UINT32_MAX)endpoint->segments_out++;
 	if(segment->payload_length&&endpoint->data_segments_out<UINT32_MAX)
 		endpoint->data_segments_out++;
+	endpoint->bytes_retrans_total=UINT64_MAX-payload<endpoint->bytes_retrans_total?
+		UINT64_MAX:endpoint->bytes_retrans_total+payload;
 }
 
 bool tcp_output_error_retryable(int error){
@@ -118,7 +122,9 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	);
 	endpoint->slow_start_threshold=SIZE_MAX;
 	endpoint->congestion_acked=0;
+	endpoint->bytes_retrans_total=0;
 	endpoint->dsack_dups=0;
+	endpoint->out_of_order_segments=0;
 	endpoint->duplicate_sack_valid=false;
 	tcp_recovery_reset_locked(endpoint);
 }
