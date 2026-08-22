@@ -33,6 +33,7 @@
 #define TEST_VIRTIO_ID_NET 1
 #define TEST_VIRTIO_NET_F_MTU 3
 #define TEST_VIRTIO_NET_F_MAC 5
+#define TEST_VIRTIO_NET_F_MRG_RXBUF 15
 #define TEST_VIRTIO_NET_F_STATUS 16
 #define TEST_VIRTIO_NET_F_CTRL_VQ 17
 #define TEST_VIRTIO_NET_F_CTRL_RX 18
@@ -334,7 +335,7 @@ int virtio_net_selftest(void){
 	}while(0)
 
 	test.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
-		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_STATUS)|
+		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR);
 	completion_init(&received.done,"virtio-net-test-rx");
@@ -351,10 +352,10 @@ int virtio_net_selftest(void){
 	if(r)goto done;
 	check((test.driver_features&(BIT(VIRTIO_F_VERSION_1)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_NET_F_MTU)|
-		BIT(TEST_VIRTIO_NET_F_STATUS)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
+		BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)))==
 		(BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
-		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_STATUS)|
+		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)));
 	check((test.status&VIRTIO_STATUS_DRIVER_OK)!=0);
@@ -421,24 +422,34 @@ int virtio_net_selftest(void){
 	buffer=vnet_test_desc_buffer(rx,head,&size);
 	check(buffer!=NULL&&size>=TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload));
 	if(buffer&&size>=TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)){
+		uint16_t second_head=virtio_le16_to_cpu(rx->avail->ring[1]);
+		size_t second_size;
+		uint8_t*second=vnet_test_desc_buffer(rx,second_head,&second_size);
 		ethernet_header*ethernet=(void*)(buffer+TEST_VNET_HDR_LEN);
-		memzero(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload));
+		check(second!=NULL&&second_size>=sizeof(payload)/2U);
+		memzero(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
 		memcpy(ethernet->destination,changed_mac,ETH_ALEN);
 		memcpy(ethernet->source,broadcast,ETH_ALEN);
 		ethernet->protocol=htons(TEST_PROTOCOL);
-		memcpy(buffer+TEST_VNET_HDR_LEN+ETH_HLEN,payload,sizeof(payload));
+		buffer[TEST_VNET_HDR_LEN-2U]=2;
+		buffer[TEST_VNET_HDR_LEN-1U]=0;
+		memcpy(buffer+TEST_VNET_HDR_LEN+ETH_HLEN,payload,sizeof(payload)/2U);
+		if(second)memcpy(second,payload+sizeof(payload)/2U,sizeof(payload)/2U);
 		rx->used->ring[0].id=virtio_cpu_to_le32(head);
 		rx->used->ring[0].len=virtio_cpu_to_le32(
-			TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload));
-		rx->used->idx=virtio_cpu_to_le16(1);
-		cache_wb_data(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload));
-		cache_wb_data(rx->used,sizeof(*rx->used)+sizeof(rx->used->ring[0]));
+			TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
+		rx->used->ring[1].id=virtio_cpu_to_le32(second_head);
+		rx->used->ring[1].len=virtio_cpu_to_le32(sizeof(payload)/2U);
+		rx->used->idx=virtio_cpu_to_le16(2);
+		cache_wb_data(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
+		if(second)cache_wb_data(second,sizeof(payload)/2U);
+		cache_wb_data(rx->used,sizeof(*rx->used)+2*sizeof(rx->used->ring[0]));
 		check(virtio_interrupt_queues(&test.vdev));
 		check(wait_for_completion_timeout(&received.done,100)==0);
 		check(received.packets==1&&received.length==sizeof(payload)&&!memcmp(received.payload,payload,sizeof(payload)));
-		for(unsigned wait=0;wait<100&&virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE;wait++)
+		for(unsigned wait=0;wait<100&&virtio_le16_to_cpu(rx->avail->idx)<TEST_VNET_QUEUE_SIZE+2U;wait++)
 			task_msleep(1);
-		check(virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE+1);
+		check(virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE+2U);
 	}
 
 	check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);

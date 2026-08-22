@@ -11,6 +11,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<list.h>
 #include<linux/if_ether.h>
 #include<kernel/soc/dma.h>
 #include<kernel/net/netdevice.h>
@@ -60,6 +61,7 @@ typedef struct virtio_net_ctrl_hdr{
 }cdecl_attr_packed virtio_net_ctrl_hdr;
 
 typedef struct vnet_buffer{
+	list node;
 	uint8_t*data;
 	dma_addr_t dma;
 	size_t size;
@@ -76,11 +78,13 @@ typedef struct virtio_net{
 	net_device*netdev;
 	spinlock lock;
 	mutex ctrl_lock;
+	list_queue rx_completed;
 	vnet_buffer*rx;
 	vnet_buffer*tx;
+	uint8_t*rx_frame;
+	size_t rx_frame_size;
 	uint16_t rx_count;
 	uint16_t tx_count;
-	uint16_t rx_scan;
 	uint16_t tx_scan;
 	uint16_t rx_pending_kicks;
 	uint16_t tx_pending_kicks;
@@ -97,6 +101,7 @@ typedef struct virtio_net{
 	bool host_promisc;
 	bool host_allmulti;
 	bool admin_up;
+	bool mergeable_rx;
 	bool stopping;
 }virtio_net;
 

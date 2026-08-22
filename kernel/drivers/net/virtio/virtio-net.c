@@ -2,9 +2,8 @@
  * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Minimal modern VirtIO network device.  The driver deliberately leaves
- * checksum, GSO and mergeable-buffer features disabled: the network core
- * currently consumes complete Ethernet frames and has no offload ABI.
+ * Modern VirtIO network device. Checksum and GSO features remain disabled
+ * until the network core has an offload ABI.
  */
 
 #define TAG "virtio-net"
@@ -165,8 +164,10 @@ static bool vnet_rx_complete(virtio_net*net){
 	flags=spinlock_lock_irqsave(&net->lock);
 	while((cookie=virtio_queue_get_buf(net->rxq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
+		if(buffer->completed)continue;
 		buffer->used_length=used;
 		buffer->completed=true;
+		list_queue_push(&net->rx_completed,&buffer->node);
 		handled=true;
 	}
 	spinlock_unlock_irqrestore(&net->lock,flags);
@@ -175,20 +176,11 @@ static bool vnet_rx_complete(virtio_net*net){
 }
 
 static vnet_buffer*vnet_rx_next_locked(virtio_net*net){
-	uint16_t index=net->rx_scan;
-	if(index>=net->rx_count)index=0;
-	for(uint16_t i=0;i<net->rx_count;i++){
-		vnet_buffer*buffer=&net->rx[index];
-		index++;
-		if(index==net->rx_count)index=0;
-		if(buffer->completed){
-			buffer->completed=false;
-			net->rx_scan=index;
-			return buffer;
-		}
-	}
-	net->rx_scan=index;
-	return NULL;
+	list*node=list_queue_pop(&net->rx_completed);
+	if(!node)return NULL;
+	container_val(buffer,node,vnet_buffer,node);
+	buffer->completed=false;
+	return buffer;
 }
 
 static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
@@ -241,10 +233,14 @@ static int vnet_rx_replenish(virtio_net*net,vnet_buffer*buffer){
 
 static int vnet_rx_worker(void*arg){
 	virtio_net*net=arg;
+	vnet_buffer*fragments[VNET_QUEUE_MAX];
 	vnet_buffer*buffer;
+	const uint8_t*packet;
 	uint32_t used;
-	uint16_t mtu;
+	uint16_t mtu,fragment_count;
 	size_t header_length;
+	size_t length;
+	unsigned count;
 	uintn_t flags;
 	bool deliver;
 	int r;
@@ -287,20 +283,57 @@ static int vnet_rx_worker(void*arg){
 		deliver=net->admin_up;
 		mtu=net->mtu;
 		header_length=net->header_length;
-		spinlock_unlock_irqrestore(&net->lock,flags);
-		if(deliver&&used>=header_length&&used<=buffer->size){
-			size_t length=(size_t)used-header_length;
-			if(length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
-				(void)ethernet_receive(net->netdev,buffer->data+header_length,length);
+		fragment_count=1;
+		if(net->mergeable_rx&&used>=header_length)
+			fragment_count=vnet_le16(((virtio_net_hdr*)buffer->data)->num_buffers);
+		if(!fragment_count||fragment_count>net->rx_count){
+			fragment_count=1;
+			deliver=false;
 		}
-		memzero(buffer->data,header_length);
-		flags=spinlock_lock_irqsave(&net->lock);
-		if(net->stopping){
+		fragments[0]=buffer;
+		count=1;
+		while(count<fragment_count){
+			if(!(fragments[count]=vnet_rx_next_locked(net))){
+				deliver=false;
+				break;
+			}
+			count++;
+		}
+		spinlock_unlock_irqrestore(&net->lock,flags);
+		packet=buffer->data+header_length;
+		length=used>=header_length&&used<=buffer->size?
+			(size_t)used-header_length:0;
+		if(count>1){
+			if(length<=net->rx_frame_size)
+				memcpy(net->rx_frame,packet,length);
+			else deliver=false;
+			for(unsigned i=1;i<count;i++){
+				used=fragments[i]->used_length;
+				if(
+					used>fragments[i]->size||
+					used>net->rx_frame_size-length
+				){
+					deliver=false;
+					continue;
+				}
+				memcpy(net->rx_frame+length,fragments[i]->data,used);
+				length+=used;
+			}
+			packet=net->rx_frame;
+		}
+		if(deliver&&length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
+			(void)ethernet_receive(net->netdev,packet,length);
+		for(unsigned i=0;i<count;i++){
+			memzero(fragments[i]->data,header_length);
+			flags=spinlock_lock_irqsave(&net->lock);
+			if(net->stopping){
+				spinlock_unlock_irqrestore(&net->lock,flags);
+				return 0;
+			}
 			spinlock_unlock_irqrestore(&net->lock,flags);
-			break;
+			r=vnet_rx_replenish(net,fragments[i]);
+			if(r)break;
 		}
-		spinlock_unlock_irqrestore(&net->lock,flags);
-		r=vnet_rx_replenish(net,buffer);
 		if(r){
 			if(r!=ECANCELED){
 				flags=spinlock_lock_irqsave(&net->lock);
@@ -417,12 +450,13 @@ static int vnet_probe(virtio_device*vdev){
 	spinlock_init(&net->lock);
 	mutex_init(&net->ctrl_lock,"virtio-net-control");
 	net->rx_wait=(wait_queue)wait_queue_initiator("virtio-net-rx");
+	net->rx_completed=(list_queue)list_queue_initiator;
 	net->vdev=vdev;
 	vdev->driver_data=net;
 	vdev->config_changed=vnet_config_changed;
 	r=virtio_negotiate_features(
 		vdev,
-		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|
 		BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)
 	);
 	if(unlikely(r!=0))goto fail;
@@ -460,12 +494,18 @@ static int vnet_probe(virtio_device*vdev){
 		r=errno?:ENOMEM;
 		goto fail_queue;
 	}
-	/* Mergeable RX buffers are intentionally not negotiated until the worker
-	 * can coalesce all descriptors belonging to one frame. */
-	net->header_length=VNET_HDR_LEN;
+	net->mergeable_rx=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))!=0;
+	net->header_length=net->mergeable_rx||
+		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
 	net->rx_count=rx_size;
 	net->tx_count=tx_size;
 	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
+	net->rx_frame_size=(size_t)mtu+ETH_HLEN;
+	net->rx_frame=malloc(net->rx_frame_size);
+	if(unlikely(!net->rx_frame)){
+		r=ENOMEM;
+		goto fail_queue;
+	}
 	r=vnet_alloc_buffers(net,&net->rx,net->rx_count);
 	if(!r)r=vnet_alloc_buffers(net,&net->tx,net->tx_count);
 	if(r)goto fail_queue;
@@ -536,6 +576,7 @@ fail_queue:
 	if(net->rxq)virtio_queue_delete(net->rxq);
 	vnet_free_buffers(net,net->tx,net->tx_count);
 	vnet_free_buffers(net,net->rx,net->rx_count);
+	free(net->rx_frame);
 fail:
 	vdev->config_changed=NULL;
 	vdev->driver_data=NULL;
@@ -561,6 +602,7 @@ static void vnet_remove(virtio_device*vdev){
 	if(net->rxq)virtio_queue_delete(net->rxq);
 	vnet_free_buffers(net,net->tx,net->tx_count);
 	vnet_free_buffers(net,net->rx,net->rx_count);
+	free(net->rx_frame);
 	vdev->driver_data=NULL;
 	free(net);
 }
@@ -573,7 +615,7 @@ static const virtio_device_id vnet_ids[]={
 static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
-	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
+	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
