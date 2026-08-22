@@ -303,6 +303,7 @@ size_t tcp_sack_update_locked(
 				}
 				tcp_segment_delivered_locked(endpoint,segment);
 				segment->sacked=true;
+				endpoint->sacked_bytes+=remaining;
 				marked++;
 			}
 		}

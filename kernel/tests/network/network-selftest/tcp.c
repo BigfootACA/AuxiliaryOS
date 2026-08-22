@@ -1261,7 +1261,7 @@ int network_selftest_tcp(void){
 			);
 			check(
 				tcp_sack_update_locked(scoreboard,1000,&complete,1)==1&&
-				!first->sacked&&second->sacked,
+				!first->sacked&&second->sacked&&scoreboard->sacked_bytes==8,
 				"mark only the fully selectively acknowledged TCP segment"
 			);
 			check(
@@ -1287,6 +1287,7 @@ int network_selftest_tcp(void){
 				"exclude SACKed payload from TCP congestion flight accounting"
 			);
 			first->sacked=true;
+			scoreboard->sacked_bytes+=first->payload_length;
 			check(
 				tcp_first_unsacked_locked(scoreboard)==second,
 				"retain an unsatisfied TCP FIN when its payload was SACKed"
@@ -1294,8 +1295,18 @@ int network_selftest_tcp(void){
 			tcp_congestion_timeout_locked(scoreboard);
 			check(
 				!first->sacked&&!second->sacked&&
-				tcp_inflight_locked(scoreboard)==17,
+				!scoreboard->sacked_bytes&&tcp_inflight_locked(scoreboard)==17,
 				"clear the TCP SACK scoreboard after a retransmission timeout"
+			);
+			check(
+				tcp_sack_update_locked(scoreboard,1000,&complete,1)==1&&
+				scoreboard->sacked_bytes==8,
+				"restore cached TCP SACK payload accounting after a timeout"
+			);
+			tcp_tx_retire_locked(scoreboard,1012,&retired);
+			check(
+				scoreboard->sacked_bytes==4&&tcp_inflight_locked(scoreboard)==1,
+				"shrink cached TCP SACK payload after a partial cumulative ACK"
 			);
 			spinlock_unlock(&scoreboard->lock);
 		}

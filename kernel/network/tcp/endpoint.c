@@ -827,6 +827,9 @@ void tcp_tx_retire_locked(
 				}
 				newly_acknowledged=
 					acknowledged-segment->acknowledged_payload;
+				if(segment->sacked)endpoint->sacked_bytes=
+					endpoint->sacked_bytes>=newly_acknowledged?
+						endpoint->sacked_bytes-newly_acknowledged:0;
 				segment->acknowledged_payload=acknowledged;
 				if(acknowledged==segment->payload_length)
 					tcp_segment_delivered_locked(endpoint,segment);
@@ -845,6 +848,9 @@ void tcp_tx_retire_locked(
 		segment->queued=false;
 		size_t unaccounted=segment->payload_length-
 			segment->acknowledged_payload;
+		if(segment->sacked)endpoint->sacked_bytes=
+			endpoint->sacked_bytes>=unaccounted?
+				endpoint->sacked_bytes-unaccounted:0;
 		if(endpoint->send_bytes>=unaccounted)
 			endpoint->send_bytes-=unaccounted;
 		else endpoint->send_bytes=0;

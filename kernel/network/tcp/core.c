@@ -34,19 +34,11 @@ uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint){
 }
 
 uint32_t tcp_inflight_locked(const tcp_endpoint*endpoint){
-	const list*node;
 	uint32_t inflight=tcp_outstanding_locked(endpoint);
-	for(node=endpoint->retransmit.head;node;node=node->next){
-		container_val(segment,node,tcp_tx_segment,node);
-		size_t remaining;
-		if(
-			!segment->sacked||
-			segment->acknowledged_payload>=segment->payload_length
-		)continue;
-		remaining=segment->payload_length-segment->acknowledged_payload;
-		inflight=remaining>=inflight?0:inflight-(uint32_t)remaining;
-	}
-	return inflight;
+	size_t sacked;
+	if(!endpoint->retransmit.head)return 0;
+	sacked=MIN(endpoint->sacked_bytes,(size_t)UINT32_MAX);
+	return sacked>=inflight?0:inflight-(uint32_t)sacked;
 }
 
 tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint){
@@ -110,6 +102,7 @@ void tcp_sack_clear_locked(tcp_endpoint*endpoint){
 		container_val(segment,node,tcp_tx_segment,node);
 		segment->sacked=false;
 	}
+	endpoint->sacked_bytes=0;
 }
 
 uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window){
