@@ -111,6 +111,8 @@ net_device*netdev_alloc(
 	dev->ops=ops;
 	dev->mtu=NETDEV_DEFAULT_MTU;
 	dev->tx_queue_len=1000;
+	dev->speed=NETDEV_SPEED_UNKNOWN;
+	dev->duplex=NETDEV_DUPLEX_UNKNOWN;
 	dev->private_size=private_size;
 	dev->private=private_size?(void*)(dev+1):NULL;
 	dev->refcnt=1;
@@ -364,8 +366,10 @@ static void fill_info_locked(net_device*dev,net_device_info*info){
 	info->flags=dev->flags;
 	info->mtu=dev->mtu;
 	info->tx_queue_len=dev->tx_queue_len;
+	info->speed=dev->speed;
 	info->type=dev->type;
 	info->addr_len=dev->addr_len;
+	info->duplex=dev->duplex;
 	memcpy(info->dev_addr,dev->dev_addr,sizeof(info->dev_addr));
 	info->stats=dev->stats;
 }

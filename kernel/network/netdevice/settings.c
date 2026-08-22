@@ -165,6 +165,24 @@ int netdev_set_carrier(net_device*dev,bool carrier){
 	return 0;
 }
 
+int netdev_set_link_settings(
+	net_device*dev,uint32_t speed,uint8_t duplex
+){
+	uintn_t flags;
+	if(
+		unlikely(
+			!dev||(speed!=NETDEV_SPEED_UNKNOWN&&speed>INT_MAX)||
+			(duplex!=NETDEV_DUPLEX_HALF&&duplex!=NETDEV_DUPLEX_FULL&&
+			 duplex!=NETDEV_DUPLEX_UNKNOWN)
+		)
+	)RET(EINVAL);
+	flags=spinlock_lock_irqsave(&dev->lock);
+	dev->speed=speed;
+	dev->duplex=duplex;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	return 0;
+}
+
 int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	uintn_t flags;
 	int r=0;
