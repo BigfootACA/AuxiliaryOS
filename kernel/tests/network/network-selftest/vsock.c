@@ -18,7 +18,10 @@
 #include<kernel/net/vsock.h>
 #include"network-selftest-private.h"
 
+static bool vsock_test_defer_connect;
+
 static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
+	if(vsock_test_defer_connect)return 0;
 	return vsock_transport_set_connected(endpoint,0);
 }
 
@@ -109,9 +112,9 @@ static int network_selftest_vsock_transport_reset(void){
 		.svm_cid=VMADDR_CID_HOST,
 		.svm_port=52001U,
 	};
-	struct sockaddr_vm client_address,reset_client_address,listener_address,accepted_address;
-	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0},accepted_local={0};
-	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL,*device=NULL;
+	struct sockaddr_vm client_address,reset_client_address,listener_address,accepted_address,pending_address;
+	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0},accepted_local={0},pending_local={0};
+	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL,*device=NULL,*pending_client=NULL;
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
@@ -143,6 +146,41 @@ static int network_selftest_vsock_transport_reset(void){
 		check(file_ioctl(device,0,0,NULL,&ioctl_result)==ENOTTY,"reject an unknown /dev/vsock ioctl");
 	}
 	memcpy(address.data,&remote_address,sizeof(remote_address));
+	vsock_test_defer_connect=true;
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pending_client)==0&&
+		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EINPROGRESS&&
+		socket_getname(socket_from_file(pending_client),&pending_local,false)==0&&
+		pending_local.length==sizeof(pending_address),
+		"start a deferred AF_VSOCK connection"
+	);
+	vsock_test_defer_connect=false;
+	if(pending_client&&pending_local.length==sizeof(pending_address)){
+		memcpy(&pending_address,pending_local.data,sizeof(pending_address));
+		option=(socket_buffer){
+			.address=(uintn_t)&socket_error,
+			.length=sizeof(socket_error),
+		};
+		option_length=sizeof(socket_error);
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,pending_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_RW,0,16U,0,payload,1U
+			)==EPROTO&&
+			has_bit(file_poll(pending_client,NULL),POLLERR)&&
+			has_bit(file_poll(pending_client,NULL),POLLHUP)&&
+			socket_getsockopt(
+				socket_from_file(pending_client),SOL_SOCKET,SO_ERROR,
+				&option,&option_length
+			)==0&&socket_error==EPROTO,
+			"abort a connecting AF_VSOCK endpoint on an invalid data packet"
+		);
+	}
+	if(pending_client){
+		file_unref(pending_client);
+		pending_client=NULL;
+	}
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0&&
 		socket_connect(socket_from_file(client),&address,0)==0&&
@@ -569,6 +607,7 @@ static int network_selftest_vsock_transport_reset(void){
 	if(listener)file_unref(listener);
 	if(reset_client)file_unref(reset_client);
 	if(client)file_unref(client);
+	if(pending_client)file_unref(pending_client);
 	if(device)file_unref(device);
 	if(registered)check(
 		vsock_transport_unregister(&vsock_test_transport)==0,

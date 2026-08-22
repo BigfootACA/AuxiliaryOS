@@ -17,6 +17,7 @@ extern "C"{
 typedef struct vsock_transport_ops vsock_transport_ops;
 typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 
+#define VSOCK_TRANSPORT_OP_INVALID 0U
 #define VSOCK_TRANSPORT_OP_REQUEST 1U
 #define VSOCK_TRANSPORT_OP_RESPONSE 2U
 #define VSOCK_TRANSPORT_OP_RST 3U

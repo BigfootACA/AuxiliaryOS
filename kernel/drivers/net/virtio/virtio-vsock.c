@@ -442,7 +442,7 @@ static int virtio_vsock_requeue_rx(virtio_vsock*vs,virtio_vsock_rx_buffer*buffer
 int virtio_vsock_reply_reset_required(uint16_t op,int result){
 	if(!result||op==VIRTIO_VSOCK_OP_RST)return false;
 	if(op==VIRTIO_VSOCK_OP_REQUEST)return true;
-	return result==ENOENT||result==EPROTOTYPE||result==ECONNRESET||
+	return result==ENOENT||result==EPROTO||result==EPROTOTYPE||result==ECONNRESET||
 		result==ENOBUFS||result==ENOMEM;
 }
 

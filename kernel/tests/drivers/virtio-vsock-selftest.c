@@ -68,6 +68,7 @@ static int virtio_vsock_selftest(void){
 	check(
 		!virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RST,ENOENT)&&
 		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,ENOENT)&&
+		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,EPROTO)&&
 		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,EPROTOTYPE)&&
 		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_REQUEST,EAGAIN)&&
 		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,ENOBUFS)&&

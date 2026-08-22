@@ -519,6 +519,17 @@ int vsock_transport_rx(
 		RET(EPROTOTYPE);
 	}
 	vsock_transport_update_credit_locked(endpoint,buf_alloc,fwd_count);
+	if(!endpoint->connected&&op==VSOCK_TRANSPORT_OP_INVALID){
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		return 0;
+	}
+	if(!endpoint->connected&&op!=VSOCK_TRANSPORT_OP_RESPONSE&&op!=VSOCK_TRANSPORT_OP_RST){
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_abort_endpoint(endpoint,EPROTO);
+		vsock_transport_endpoint_put(endpoint);
+		RET(EPROTO);
+	}
 	spinlock_unlock(&endpoint->lock);
 	if(op==VSOCK_TRANSPORT_OP_RESPONSE){
 		vsock_transport_set_connected(endpoint,0);
