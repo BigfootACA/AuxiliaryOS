@@ -357,6 +357,44 @@ int network_selftest_tcp(void){
 			)==EINVAL,
 			"reject an oversized TCP Fast Open connect setting"
 		);
+		value=1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_NO_COOKIE,&option
+			)==0&&endpoint->fastopen_no_cookie,
+			"enable no-cookie TCP Fast Open policy"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_NO_COOKIE,&option,&option_length
+			)==0&&value==1&&option_length==sizeof(value),
+			"read the no-cookie TCP Fast Open policy"
+		);
+		endpoint->state=TCP_ESTABLISHED;
+		value=0;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_NO_COOKIE,&option
+			)==EINVAL&&endpoint->fastopen_no_cookie,
+			"reject changing no-cookie TCP Fast Open policy after connect"
+		);
+		endpoint->state=TCP_CLOSE;
+		value=-1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_NO_COOKIE,&option
+			)==EINVAL&&endpoint->fastopen_no_cookie,
+			"reject a negative no-cookie TCP Fast Open policy"
+		);
+		value=2;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_NO_COOKIE,&option
+			)==EINVAL&&endpoint->fastopen_no_cookie,
+			"reject an oversized no-cookie TCP Fast Open policy"
+		);
 		value=-1;
 		option_length=sizeof(value);
 		check(

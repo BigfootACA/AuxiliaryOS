@@ -301,6 +301,11 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				if(number<0||number>1)r=EINVAL;
 				else r=EOPNOTSUPP;
 				break;
+			case TCP_FASTOPEN_NO_COOKIE:
+				if(number<0||number>1)r=EINVAL;
+				else if(endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN)r=EINVAL;
+				else endpoint->fastopen_no_cookie=number!=0;
+				break;
 			case TCP_USER_TIMEOUT:
 				if(number<0)r=EINVAL;
 				else{
