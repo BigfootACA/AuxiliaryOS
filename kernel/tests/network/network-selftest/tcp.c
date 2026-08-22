@@ -184,6 +184,46 @@ int network_selftest_tcp(void){
 			"accept and restore the Linux TCP retransmission timeout ceiling"
 		);
 		check(
+			endpoint->rto_min_ms==TCP_RTO_MIN_DEFAULT_MS,
+			"initialize the Linux TCP retransmission timeout floor"
+		);
+		value=1500;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MIN_US,&option)==0&&
+			endpoint->rto_min_ms==TCP_TIMEOUT_MIN_MS,
+			"round and set the TCP retransmission timeout floor"
+		);
+		spinlock_lock(&endpoint->lock);
+		backed_off=tcp_rto_backoff_locked(endpoint,0);
+		spinlock_unlock(&endpoint->lock);
+		check(backed_off==TCP_TIMEOUT_MIN_MS,"enforce the TCP retransmission timeout floor");
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_RTO_MIN_US,&option,&option_length
+			)==0&&value==2000&&option_length==sizeof(value),
+			"read the rounded TCP retransmission timeout floor"
+		);
+		value=1000;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MIN_US,&option)==EINVAL&&
+			endpoint->rto_min_ms==TCP_TIMEOUT_MIN_MS,
+			"reject a TCP retransmission timeout floor below two timer ticks"
+		);
+		value=200001;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MIN_US,&option)==EINVAL&&
+			endpoint->rto_min_ms==TCP_TIMEOUT_MIN_MS,
+			"reject a TCP retransmission timeout floor above 200 milliseconds"
+		);
+		value=TCP_RTO_MIN_DEFAULT_MS*1000U;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_RTO_MIN_US,&option)==0&&
+			endpoint->rto_min_ms==TCP_RTO_MIN_DEFAULT_MS,
+			"accept and restore the Linux TCP retransmission timeout floor"
+		);
+		check(
 			endpoint->delack_max_ms==TCP_DELACK_MAX_DEFAULT_MS,
 			"initialize the Linux TCP delayed ACK ceiling"
 		);

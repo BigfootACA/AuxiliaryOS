@@ -280,6 +280,17 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				if(number<(int)TCP_RTO_MAX_MIN_MS||number>(int)TCP_RTO_MAX_DEFAULT_MS)r=EINVAL;
 				else endpoint->rto_max_ms=(unsigned)number;
 				break;
+			case TCP_RTO_MIN_US:{
+				unsigned milliseconds;
+				if(number<0){
+					r=EINVAL;
+					break;
+				}
+				milliseconds=(unsigned)number/1000U+((unsigned)number%1000U?1U:0U);
+				if(milliseconds<TCP_TIMEOUT_MIN_MS||milliseconds>TCP_RTO_MIN_DEFAULT_MS)r=EINVAL;
+				else endpoint->rto_min_ms=milliseconds;
+				break;
+			}
 			case TCP_DELACK_MAX_US:{
 				unsigned milliseconds;
 				if(number<0){

@@ -156,6 +156,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->keepalive_last_activity_ms=timer_read_milliseconds();
 	endpoint->syn_retries=TCP_SYN_RETRIES;
 	endpoint->rto_max_ms=TCP_RTO_MAX_DEFAULT_MS;
+	endpoint->rto_min_ms=TCP_RTO_MIN_DEFAULT_MS;
 	endpoint->delack_max_ms=TCP_DELACK_MAX_DEFAULT_MS;
 	endpoint->linger2=TCP_FIN_WAIT2_MS/1000U;
 	endpoint->quickack=true;
@@ -352,9 +353,11 @@ uint32_t tcp_new_isn(const inet_flow*flow){
 }
 
 unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms){
+	unsigned next;
 	if(current_ms>=endpoint->rto_max_ms||current_ms>endpoint->rto_max_ms/2U)
 		return endpoint->rto_max_ms;
-	return current_ms*2U;
+	next=current_ms*2U;
+	return MAX(next,endpoint->rto_min_ms);
 }
 
 unsigned tcp_delayed_ack_timeout_locked(const tcp_endpoint*endpoint){

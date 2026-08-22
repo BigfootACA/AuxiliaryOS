@@ -62,6 +62,7 @@
 #define TCP_INITIAL_RTO_MS   1000U
 #define TCP_RTO_MAX_MIN_MS   1000U
 #define TCP_RTO_MAX_DEFAULT_MS 120000U
+#define TCP_RTO_MIN_DEFAULT_MS 200U
 #define TCP_RETRY_SCAN_MS    100U
 #define TCP_SYN_RETRIES      6U
 #define TCP_DATA_RETRIES     8U
@@ -191,6 +192,7 @@ struct tcp_endpoint{
 	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
 	unsigned rto_max_ms;
+	unsigned rto_min_ms;
 	unsigned delack_max_ms;
 	int linger2;
 	unsigned total_retransmits;
