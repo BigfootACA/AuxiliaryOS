@@ -205,6 +205,7 @@ struct tcp_endpoint{
 	uint32_t data_segments_in;
 	uint32_t data_segments_out;
 	uint32_t dsack_dups;
+	uint32_t reordering_events;
 	uint32_t out_of_order_segments;
 	unsigned duplicate_acks;
 	uint64_t last_data_sent_ms;
@@ -302,6 +303,9 @@ extern bool tcp_seq_between(uint32_t value,uint32_t first,uint32_t last);
 extern uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint);
 extern uint32_t tcp_inflight_locked(const tcp_endpoint*endpoint);
 extern tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint);
+extern bool tcp_highest_sacked_locked(
+	const tcp_endpoint*endpoint,uint32_t*sequence
+);
 extern void tcp_sack_clear_locked(tcp_endpoint*endpoint);
 extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);
 extern size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint);

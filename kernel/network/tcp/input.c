@@ -253,8 +253,11 @@ size_t tcp_sack_update_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,
 	const tcp_sack_block*blocks,size_t count
 ){
+	uint32_t highest_sacked=0;
 	size_t marked=0;
+	bool reordering=false;
 	if(!endpoint||!blocks||!count||!endpoint->sack_enabled)return 0;
+	bool had_sacked=tcp_highest_sacked_locked(endpoint,&highest_sacked);
 	count=MIN(count,(size_t)TCP_SACK_BLOCK_MAX);
 	if(tcp_sack_is_dsack(acknowledgement,blocks,count)){
 		uint32_t length=blocks[0].right-blocks[0].left;
@@ -289,11 +292,17 @@ size_t tcp_sack_update_locked(
 				!tcp_seq_after(block->left,left)&&
 				!tcp_seq_before(block->right,right)
 			){
+				if(
+					!segment->retransmitted&&had_sacked&&
+					tcp_seq_before(left,highest_sacked)
+				)reordering=true;
 				segment->sacked=true;
 				marked++;
 			}
 		}
 	}
+	if(reordering&&endpoint->reordering_events<UINT32_MAX)
+		endpoint->reordering_events++;
 	return marked;
 }
 

@@ -65,6 +65,7 @@ int network_selftest_tcp(void){
 	tcp_endpoint*endpoint=NULL;
 	tcp_endpoint*reassembly=NULL;
 	tcp_endpoint*scoreboard=NULL;
+	tcp_endpoint*reordering=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
 	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL,*sack_segment=NULL;
@@ -985,6 +986,66 @@ int network_selftest_tcp(void){
 		if(first)tcp_tx_put(first);
 		if(second)tcp_tx_put(second);
 	}
+	reordering=tcp_endpoint_new(NULL,AF_INET);
+	check(reordering!=NULL,"allocate a TCP sender reordering endpoint");
+	if(reordering){
+		tcp_tx_segment*segments[6]={0};
+		tcp_sack_block highest={.left=2040,.right=2048};
+		tcp_sack_block lower={.left=2032,.right=2040};
+		tcp_sack_block saturating={.left=2024,.right=2032};
+		bool ready=true;
+		for(size_t i=0;i<ARRAY_SIZE(segments);i++){
+			segments[i]=tcp_segment_new(
+				&flow,2000U+(uint32_t)i*8U,acknowledgement,
+				TH_ACK,4096,0,payload+i*8U,8
+			);
+			if(!segments[i])ready=false;
+		}
+		check(ready,"allocate TCP sender reordering segments");
+		if(ready){
+			spinlock_lock(&reordering->lock);
+			reordering->state=TCP_ESTABLISHED;
+			reordering->sack_enabled=true;
+			reordering->snd_una=2000;
+			for(size_t i=0;i<ARRAY_SIZE(segments);i++)
+				tcp_tx_queue_locked(reordering,segments[i]);
+			check(
+				tcp_sack_update_locked(reordering,2000,&highest,1)==1&&
+				reordering->reordering_events==0,
+				"do not infer sender reordering from an initial high SACK"
+			);
+			segments[0]->retransmitted=true;
+			tcp_tx_retire_locked(reordering,2008,&retired);
+			check(
+				reordering->reordering_events==0,
+				"exclude retransmitted holes from sender reordering evidence"
+			);
+			check(
+				tcp_sack_update_locked(reordering,2008,&lower,1)==1&&
+				reordering->reordering_events==1,
+				"record sender reordering when SACK fills an original hole"
+			);
+			tcp_tx_retire_locked(reordering,2016,&retired);
+			check(
+				reordering->reordering_events==2,
+				"record sender reordering when a cumulative ACK fills an original hole"
+			);
+			reordering->reordering_events=UINT32_MAX;
+			check(
+				tcp_sack_update_locked(reordering,2016,&saturating,1)==1&&
+				reordering->reordering_events==UINT32_MAX,
+				"saturate the TCP sender reordering event counter"
+			);
+			tcp_info_snapshot_locked(reordering,&info);
+			check(
+				info.tcpi_reord_seen==UINT32_MAX,
+				"report sender reordering events through TCP_INFO"
+			);
+			spinlock_unlock(&reordering->lock);
+		}
+		for(size_t i=0;i<ARRAY_SIZE(segments);i++)
+			if(segments[i])tcp_tx_put(segments[i]);
+	}
 	message_segment=tcp_segment_new_message(
 		&flow,sequence,acknowledgement,TH_ACK,4096,0,
 		&transmit_message,11,37
@@ -1556,6 +1617,7 @@ int network_selftest_tcp(void){
 	if(urgent_segment)tcp_tx_put(urgent_segment);
 	if(reassembly)tcp_endpoint_put(reassembly);
 	if(scoreboard)tcp_endpoint_put(scoreboard);
+	if(reordering)tcp_endpoint_put(reordering);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check
 	return failed?EIO:0;

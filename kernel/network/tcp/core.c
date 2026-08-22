@@ -59,6 +59,25 @@ tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint){
 	return NULL;
 }
 
+bool tcp_highest_sacked_locked(
+	const tcp_endpoint*endpoint,uint32_t*sequence
+){
+	const list*node;
+	bool found=false;
+	if(!endpoint||!sequence)return false;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		uint32_t right=segment->sequence+
+			(has_bit(segment->flags,TH_SYN)?1U:0U)+
+			(uint32_t)segment->payload_length;
+		if(segment->sacked&&(!found||tcp_seq_after(right,*sequence))){
+			*sequence=right;
+			found=true;
+		}
+	}
+	return found;
+}
+
 void tcp_sack_clear_locked(tcp_endpoint*endpoint){
 	list*node;
 	if(!endpoint)return;
@@ -124,6 +143,7 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->congestion_acked=0;
 	endpoint->bytes_retrans_total=0;
 	endpoint->dsack_dups=0;
+	endpoint->reordering_events=0;
 	endpoint->out_of_order_segments=0;
 	endpoint->duplicate_sack_valid=false;
 	tcp_recovery_reset_locked(endpoint);

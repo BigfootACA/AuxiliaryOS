@@ -618,8 +618,13 @@ void tcp_tx_retire_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,list_queue*retired
 ){
 	list*node;
+	uint32_t highest_sacked=0;
 	uint64_t now=timer_read_milliseconds();
 	bool advanced=tcp_seq_after(acknowledgement,endpoint->snd_una);
+	bool had_sacked=advanced&&tcp_highest_sacked_locked(
+		endpoint,&highest_sacked
+	);
+	bool reordering=false;
 	if(advanced&&(node=endpoint->retransmit.head)){
 		uint64_t elapsed,sample;
 		container_val(segment,node,tcp_tx_segment,node);
@@ -649,6 +654,12 @@ void tcp_tx_retire_locked(
 					segment->payload_length
 				);
 			if(acknowledged>segment->acknowledged_payload){
+				uint32_t first_new=payload_sequence+
+					(uint32_t)segment->acknowledged_payload;
+				if(
+					!segment->sacked&&!segment->retransmitted&&had_sacked&&
+					tcp_seq_before(first_new,highest_sacked)
+				)reordering=true;
 				newly_acknowledged=
 					acknowledged-segment->acknowledged_payload;
 				segment->acknowledged_payload=acknowledged;
@@ -674,6 +685,8 @@ void tcp_tx_retire_locked(
 			endpoint->bytes_acked_total+unaccounted;
 		list_queue_push(retired,&segment->node);
 	}
+	if(reordering&&endpoint->reordering_events<UINT32_MAX)
+		endpoint->reordering_events++;
 	if(advanced){
 		endpoint->snd_una=acknowledgement;
 		if(

@@ -204,6 +204,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
 	info->tcpi_bytes_retrans=endpoint->bytes_retrans_total;
 	info->tcpi_dsack_dups=endpoint->dsack_dups;
+	info->tcpi_reord_seen=endpoint->reordering_events;
 	info->tcpi_rcv_ooopack=endpoint->out_of_order_segments;
 	info->tcpi_snd_wnd=endpoint->snd_wnd;
 	info->tcpi_rcv_wnd=(uint32_t)MIN(
