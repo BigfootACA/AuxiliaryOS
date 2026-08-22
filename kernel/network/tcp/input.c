@@ -374,6 +374,27 @@ int tcp_send_reset(
 	);
 }
 
+bool tcp_ack_schedule_locked(
+	tcp_endpoint*endpoint,uint8_t flags,bool accepted_data,
+	bool out_of_order,bool promoted_data
+){
+	bool immediate=has_bit(flags,TH_FIN)||!accepted_data||
+		has_bit(flags,TH_PUSH)||endpoint->quickack||endpoint->ack_pending||
+		out_of_order||promoted_data||endpoint->out_of_order.head;
+	if(immediate){
+		if(endpoint->quickack&&accepted_data&&!out_of_order)
+			endpoint->quickack--;
+		endpoint->ack_pending=false;
+		endpoint->ack_deadline=0;
+		return true;
+	}
+	endpoint->ack_pending=true;
+	endpoint->ack_deadline=timer_read_milliseconds()+
+		tcp_delayed_ack_timeout_locked(endpoint);
+	wait_queue_wake(&tcp_timer_wait);
+	return false;
+}
+
 int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
@@ -641,20 +662,9 @@ int tcp_input_endpoint(
 			accept_child=true;
 		}
 		if(accepted_data&&!out_of_order)endpoint->last_data_received_ms=now;
-		if(
-			has_bit(flags,TH_FIN)||!accepted_data||has_bit(flags,TH_PUSH)||
-			endpoint->quickack||endpoint->ack_pending||out_of_order||
-			promoted_data||endpoint->out_of_order.head
-		){
-			send_ack=true;
-			endpoint->ack_pending=false;
-			endpoint->ack_deadline=0;
-		}else{
-			endpoint->ack_pending=true;
-			endpoint->ack_deadline=timer_read_milliseconds()+
-				tcp_delayed_ack_timeout_locked(endpoint);
-			wait_queue_wake(&tcp_timer_wait);
-		}
+		if(tcp_ack_schedule_locked(
+			endpoint,flags,accepted_data,out_of_order,promoted_data
+		))send_ack=true;
 	}
 	snapshot_ack:
 	flush_nagle=tcp_nagle_flush_ready_locked(endpoint);

@@ -170,7 +170,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->rto_min_ms=TCP_RTO_MIN_DEFAULT_MS;
 	endpoint->delack_max_ms=TCP_DELACK_MAX_DEFAULT_MS;
 	endpoint->linger2=TCP_FIN_WAIT2_MS/1000U;
-	endpoint->quickack=true;
+	endpoint->quickack=TCP_QUICKACK_INITIAL;
 	endpoint->rcv_wscale=tcp_receive_scale_locked(endpoint);
 	endpoint->snd_wscale=0;
 	endpoint->window_scale_enabled=false;

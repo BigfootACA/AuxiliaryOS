@@ -855,9 +855,32 @@ int network_selftest_tcp(void){
 		value=1;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_QUICKACK,&option)==0&&
-			endpoint->quickack,
+			endpoint->quickack==TCP_QUICKACK_INITIAL,
 			"reenable TCP quick acknowledgements"
 		);
+		spinlock_lock(&endpoint->lock);
+		check(
+			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
+			endpoint->quickack==TCP_QUICKACK_INITIAL-1U&&
+			!endpoint->ack_pending,
+			"consume one TCP quick-ack budget for new data"
+		);
+		check(
+			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
+			!endpoint->quickack&&!endpoint->ack_pending,
+			"leave TCP quick-ack mode after its bounded budget"
+		);
+		check(
+			!tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
+			endpoint->ack_pending&&endpoint->ack_deadline,
+			"delay the next ordinary TCP data acknowledgement"
+		);
+		check(
+			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"acknowledge every second ordinary TCP data segment"
+		);
+		spinlock_unlock(&endpoint->lock);
 	}
 	scaled_syn=tcp_segment_new_scaled(
 		&flow,syn_sequence,0,TH_SYN,65535,1460,5,NULL,0

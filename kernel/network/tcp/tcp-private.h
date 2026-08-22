@@ -77,6 +77,7 @@
 #define TCP_DELAYED_ACK_MS   40U
 #define TCP_DELACK_MAX_DEFAULT_MS 200U
 #define TCP_TIMEOUT_MIN_MS   2U
+#define TCP_QUICKACK_INITIAL 2U
 #define TCP_THIN_LINEAR_RETRIES 6U
 #define TCP_KEEPIDLE_DEFAULT 7200U
 #define TCP_KEEPINTVL_DEFAULT 75U
@@ -263,6 +264,7 @@ struct tcp_endpoint{
 	uint8_t tos;
 	uint8_t traffic_class;
 	uint8_t pmtudisc;
+	uint8_t quickack;
 	uint8_t snd_wscale;
 	uint8_t rcv_wscale;
 	bool bound;
@@ -275,7 +277,6 @@ struct tcp_endpoint{
 	bool recvmsg_inq;
 	bool fastopen_no_cookie;
 	bool cork;
-	bool quickack;
 	bool keepalive;
 	bool v6_only;
 	bool connect_ready;
@@ -361,6 +362,10 @@ extern unsigned tcp_retransmit_rto_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment
 );
 extern unsigned tcp_delayed_ack_timeout_locked(const tcp_endpoint*endpoint);
+extern bool tcp_ack_schedule_locked(
+	tcp_endpoint*endpoint,uint8_t flags,bool accepted_data,
+	bool out_of_order,bool promoted_data
+);
 extern unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint);
 extern bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now
