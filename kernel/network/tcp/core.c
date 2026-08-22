@@ -184,7 +184,7 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->reordering_events=0;
 	endpoint->out_of_order_segments=0;
 	endpoint->duplicate_sack_valid=false;
-	endpoint->recent_sack_valid=false;
+	endpoint->receive_sack_generation=0;
 	tcp_recovery_reset_locked(endpoint);
 }
 

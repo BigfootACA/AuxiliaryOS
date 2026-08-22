@@ -2041,19 +2041,21 @@ int network_selftest_tcp(void){
 		tcp_endpoint*sack_order=tcp_endpoint_new(NULL,AF_INET);
 		tcp_rx_chunk*older=network_selftest_tcp_chunk(payload,4);
 		tcp_rx_chunk*newer=network_selftest_tcp_chunk(payload+8,4);
+		tcp_rx_chunk*furthest=network_selftest_tcp_chunk(payload+12,4);
 		tcp_rx_chunk*extension=network_selftest_tcp_chunk(payload+4,4);
 		tcp_sack_block blocks[TCP_SACK_BLOCK_MAX]={0};
 		tcp_sack_block duplicate={0};
 		uint32_t generation=UINT32_MAX;
 		size_t count=0;
 		check(
-			sack_order&&older&&newer&&extension,
+			sack_order&&older&&newer&&furthest&&extension,
 			"allocate TCP recent-SACK ordering state"
 		);
-		if(sack_order&&older&&newer&&extension){
+		if(sack_order&&older&&newer&&furthest&&extension){
 			spinlock_lock(&sack_order->lock);
 			sack_order->rcv_nxt=1000;
 			sack_order->sack_enabled=true;
+			sack_order->receive_sack_generation=UINT32_MAX-1U;
 			if(tcp_rx_queue_out_of_order_locked(
 				sack_order,older,1010,4,&duplicate
 			))older=NULL;
@@ -2064,11 +2066,14 @@ int network_selftest_tcp(void){
 				sack_order,blocks,ARRAY_SIZE(blocks),&generation
 			);
 			check(
-				count==2&&!generation&&
+				count==2&&!generation&&sack_order->receive_sack_generation==1&&
 				blocks[0].left==1030&&blocks[0].right==1034&&
 				blocks[1].left==1010&&blocks[1].right==1014,
 				"emit the most recently received ordinary SACK block first"
 			);
+			if(tcp_rx_queue_out_of_order_locked(
+				sack_order,furthest,1050,4,&duplicate
+			))furthest=NULL;
 			if(tcp_rx_queue_out_of_order_locked(
 				sack_order,extension,1014,4,&duplicate
 			))extension=NULL;
@@ -2076,9 +2081,10 @@ int network_selftest_tcp(void){
 				sack_order,blocks,ARRAY_SIZE(blocks),&generation
 			);
 			check(
-				count==2&&!generation&&
+				count==3&&!generation&&
 				blocks[0].left==1010&&blocks[0].right==1018&&
-				blocks[1].left==1030&&blocks[1].right==1034,
+				blocks[1].left==1050&&blocks[1].right==1054&&
+				blocks[2].left==1030&&blocks[2].right==1034,
 				"prioritize the merged SACK block containing the newest range"
 			);
 			tcp_dsack_record_locked(sack_order,1002,1004);
@@ -2089,10 +2095,26 @@ int network_selftest_tcp(void){
 				blocks[1].left==1010&&blocks[1].right==1018,
 				"place DSACK before the most recent ordinary SACK at capacity"
 			);
+			sack_order->duplicate_sack_valid=false;
+			sack_order->rcv_nxt=1010;
+			check(
+				tcp_rx_promote_locked(sack_order)==8,
+				"promote the most recently reported ordinary SACK block"
+			);
+			count=tcp_sack_blocks_locked(
+				sack_order,blocks,ARRAY_SIZE(blocks),&generation
+			);
+			check(
+				count==2&&!generation&&
+				blocks[0].left==1050&&blocks[0].right==1054&&
+				blocks[1].left==1030&&blocks[1].right==1034,
+				"retain prior SACK recency after cumulative promotion"
+			);
 			spinlock_unlock(&sack_order->lock);
 		}
 		if(older)tcp_rx_free(older);
 		if(newer)tcp_rx_free(newer);
+		if(furthest)tcp_rx_free(furthest);
 		if(extension)tcp_rx_free(extension);
 		if(sack_order)tcp_endpoint_put(sack_order);
 	}

@@ -100,11 +100,9 @@ size_t tcp_rx_queue_out_of_order_locked(
 	tcp_rx_insert_before(&endpoint->out_of_order,node,&chunk->node);
 	endpoint->out_of_order_bytes+=length;
 	endpoint->out_of_order_charge+=chunk->charge;
-	endpoint->recent_sack=(tcp_sack_block){
-		.left=sequence,
-		.right=sequence+(uint32_t)length,
-	};
-	endpoint->recent_sack_valid=true;
+	if(!++endpoint->receive_sack_generation)
+		endpoint->receive_sack_generation=1;
+	chunk->sack_generation=endpoint->receive_sack_generation;
 	tcp_rx_account_locked(endpoint,length);
 	return length;
 }
@@ -139,8 +137,6 @@ static size_t tcp_rx_promote_limit_locked(
 		endpoint->rcv_nxt+=(uint32_t)length;
 		promoted+=length;
 	}
-	if(endpoint&&!endpoint->out_of_order.head)
-		endpoint->recent_sack_valid=false;
 	if(promoted)wait_queue_wake_all(&endpoint->read_wait);
 	return promoted;
 }
@@ -219,48 +215,35 @@ void tcp_dsack_record_locked(
 	endpoint->duplicate_sack_valid=true;
 }
 
-static bool tcp_sack_block_contains(
-	const tcp_sack_block*outer,const tcp_sack_block*inner
-){
-	return outer&&inner&&tcp_seq_before(outer->left,outer->right)&&
-		tcp_seq_before(inner->left,inner->right)&&
-		!tcp_seq_after(outer->left,inner->left)&&
-		!tcp_seq_before(outer->right,inner->right);
+typedef struct tcp_sack_candidate{
+	tcp_sack_block block;
+	uint32_t generation;
+}tcp_sack_candidate;
+
+static bool tcp_sack_generation_after(uint32_t first,uint32_t second){
+	return (int32_t)(first-second)>0;
 }
 
-static bool tcp_sack_recent_block_locked(
-	const tcp_endpoint*endpoint,tcp_sack_block*out
+static void tcp_sack_candidate_insert(
+	tcp_sack_candidate*candidates,size_t*count,size_t capacity,
+	const tcp_sack_block*block,uint32_t generation
 ){
-	const list*node;
-	tcp_sack_block current={0};
-	bool current_valid=false;
-	if(!endpoint||!out||!endpoint->recent_sack_valid)return false;
-	for(node=endpoint->out_of_order.head;node;node=node->next){
-		container_val(chunk,node,tcp_rx_chunk,node);
-		size_t length=tcp_rx_chunk_length(chunk);
-		uint32_t right=chunk->sequence+(uint32_t)length;
-		if(!length)continue;
-		if(!current_valid||tcp_seq_after(chunk->sequence,current.right)){
-			if(tcp_sack_block_contains(&current,&endpoint->recent_sack)){
-				*out=current;
-				return true;
-			}
-			current=(tcp_sack_block){
-				.left=chunk->sequence,
-				.right=right,
-			};
-			current_valid=true;
-		}else if(tcp_seq_after(right,current.right))current.right=right;
+	size_t current,position=0;
+	if(!candidates||!count||!capacity||!block)return;
+	current=*count;
+	while(position<current){
+		if(!tcp_sack_generation_after(candidates[position].generation,generation))break;
+		position++;
 	}
-	if(!tcp_sack_block_contains(&current,&endpoint->recent_sack))return false;
-	*out=current;
-	return true;
-}
-
-static bool tcp_sack_blocks_equal(
-	const tcp_sack_block*first,const tcp_sack_block*second
-){
-	return first&&second&&first->left==second->left&&first->right==second->right;
+	if(position>=capacity)return;
+	if(current<capacity)current++;
+	for(size_t index=current-1U;index>position;index--)
+		candidates[index]=candidates[index-1U];
+	candidates[position]=(tcp_sack_candidate){
+		.block=*block,
+		.generation=generation,
+	};
+	*count=current;
 }
 
 size_t tcp_sack_blocks_locked(
@@ -268,21 +251,21 @@ size_t tcp_sack_blocks_locked(
 	uint32_t*generation
 ){
 	const list*node;
-	tcp_sack_block current={0},recent={0};
-	size_t count=0;
+	tcp_sack_candidate candidates[TCP_SACK_BLOCK_MAX]={0};
+	tcp_sack_block current={0};
+	size_t candidate_count=0,count=0,ordinary_capacity;
+	uint32_t current_generation=0;
 	bool current_valid=false;
-	bool recent_valid;
 	if(generation)*generation=0;
 	if(!endpoint||!blocks||!capacity||!endpoint->sack_enabled)return 0;
 	if(endpoint->duplicate_sack_valid){
 		blocks[count++]=endpoint->duplicate_sack;
 		if(generation)*generation=endpoint->duplicate_sack_generation;
 	}
-	recent_valid=tcp_sack_recent_block_locked(endpoint,&recent);
-	if(recent_valid){
-		if(count==capacity)return count;
-		blocks[count++]=recent;
-	}
+	ordinary_capacity=MIN(
+		capacity-count,(size_t)TCP_SACK_BLOCK_MAX-count
+	);
+	if(!ordinary_capacity)return count;
 	for(node=endpoint->out_of_order.head;node;node=node->next){
 		container_val(chunk,node,tcp_rx_chunk,node);
 		size_t length=tcp_rx_chunk_length(chunk);
@@ -290,26 +273,27 @@ size_t tcp_sack_blocks_locked(
 		if(!length)continue;
 		if(current_valid&&!tcp_seq_after(chunk->sequence,current.right)){
 			if(tcp_seq_after(right,current.right))current.right=right;
+			if(tcp_sack_generation_after(chunk->sack_generation,current_generation))
+				current_generation=chunk->sack_generation;
 			continue;
 		}
-		if(
-			current_valid&&
-			(!recent_valid||!tcp_sack_blocks_equal(&current,&recent))
-		){
-			if(count==capacity)return count;
-			blocks[count++]=current;
-		}
+		if(current_valid)tcp_sack_candidate_insert(
+			candidates,&candidate_count,ordinary_capacity,
+			&current,current_generation
+		);
 		current=(tcp_sack_block){
 			.left=chunk->sequence,
 			.right=right,
 		};
+		current_generation=chunk->sack_generation;
 		current_valid=true;
 	}
-	if(
-		current_valid&&
-		(!recent_valid||!tcp_sack_blocks_equal(&current,&recent))&&
-		count<capacity
-	)blocks[count++]=current;
+	if(current_valid)tcp_sack_candidate_insert(
+		candidates,&candidate_count,ordinary_capacity,
+		&current,current_generation
+	);
+	for(size_t index=0;index<candidate_count;index++)
+		blocks[count++]=candidates[index].block;
 	return count;
 }
 
@@ -740,7 +724,6 @@ int tcp_input_endpoint(
 			endpoint->out_of_order=(list_queue)list_queue_initiator;
 			endpoint->out_of_order_bytes=0;
 			endpoint->out_of_order_charge=0;
-			endpoint->recent_sack_valid=false;
 			wait_queue_wake_all(&endpoint->read_wait);
 			switch(endpoint->state){
 				case TCP_ESTABLISHED:endpoint->state=TCP_CLOSE_WAIT;break;
