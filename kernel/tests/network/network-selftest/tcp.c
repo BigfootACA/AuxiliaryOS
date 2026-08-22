@@ -28,6 +28,7 @@ int network_selftest_tcp(void){
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
 	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
+	struct tcp_info info;
 	socket_buffer option;
 	socklen_t option_length;
 	list_queue retired=list_queue_initiator;
@@ -235,8 +236,10 @@ int network_selftest_tcp(void){
 		);
 		spinlock_lock(&endpoint->lock);
 		delayed_ack=tcp_delayed_ack_timeout_locked(endpoint);
+		tcp_info_snapshot_locked(endpoint,&info);
 		spinlock_unlock(&endpoint->lock);
 		check(delayed_ack==TCP_TIMEOUT_MIN_MS,"enforce the TCP delayed ACK ceiling");
+		check(info.tcpi_ato==2000,"report the effective delayed ACK timeout in TCP_INFO");
 		value=0;
 		option_length=sizeof(value);
 		check(

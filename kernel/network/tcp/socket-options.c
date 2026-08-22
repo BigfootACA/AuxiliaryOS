@@ -111,6 +111,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_probes=(uint8_t)MIN(endpoint->keepalive_probes,UINT8_MAX);
 	info->tcpi_backoff=info->tcpi_retransmits;
 	info->tcpi_rto=(uint32_t)MIN((uint64_t)rto_ms*1000U,UINT32_MAX);
+	info->tcpi_ato=tcp_delayed_ack_timeout_locked(endpoint)*1000U;
 	info->tcpi_snd_mss=(uint32_t)MIN(mss,(size_t)UINT32_MAX);
 	info->tcpi_rcv_mss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
 	info->tcpi_unacked=unacked;
