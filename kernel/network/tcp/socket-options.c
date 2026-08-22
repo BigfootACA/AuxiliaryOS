@@ -124,6 +124,8 @@ uint32_t tcp_info_elapsed_ms(uint64_t now,uint64_t event){
 void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
+	size_t receive_mss=endpoint->receive_mss?:
+		MIN(endpoint->local_mss,(size_t)TCP_MSS_DEFAULT);
 	uint64_t now=timer_read_milliseconds();
 	uint64_t busy_time,rwnd_limited,sndbuf_limited;
 	uint32_t unacked=0,sacked=0,retransmitted=0,current_retransmits=0;
@@ -171,7 +173,10 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_rto=(uint32_t)MIN((uint64_t)rto_ms*1000U,UINT32_MAX);
 	info->tcpi_ato=tcp_delayed_ack_timeout_locked(endpoint)*1000U;
 	info->tcpi_snd_mss=(uint32_t)MIN(mss,(size_t)UINT32_MAX);
-	info->tcpi_rcv_mss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
+	info->tcpi_rcv_mss=(uint32_t)MIN(
+		MAX((size_t)1,MIN(receive_mss,endpoint->local_mss)),
+		(size_t)UINT32_MAX
+	);
 	info->tcpi_unacked=unacked;
 	info->tcpi_sacked=sacked;
 	info->tcpi_lost=retransmitted;

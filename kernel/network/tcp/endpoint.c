@@ -154,6 +154,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->path_mss=family==AF_INET6?TCP_MSS_DESIRED:TCP_MSS_DEFAULT;
 	endpoint->local_mss=endpoint->path_mss;
 	endpoint->peer_mss=endpoint->local_mss;
+	tcp_receive_mss_reset_locked(endpoint);
 	endpoint->snd_wnd=TCP_MAXWIN;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
 	endpoint->keepalive_idle=TCP_KEEPIDLE_DEFAULT;

@@ -30,6 +30,38 @@ void tcp_input_account_locked(tcp_endpoint*endpoint,size_t payload){
 		endpoint->data_segments_in++;
 }
 
+void tcp_receive_mss_reset_locked(tcp_endpoint*endpoint){
+	if(!endpoint)return;
+	endpoint->receive_mss=MAX(
+		(size_t)1,MIN(endpoint->local_mss,(size_t)TCP_MSS_DEFAULT)
+	);
+	endpoint->receive_last_segment=0;
+}
+
+void tcp_receive_mss_update_locked(
+	tcp_endpoint*endpoint,size_t payload,uint8_t flags
+){
+	size_t previous,limit,minimum,measured;
+	if(!endpoint||!payload)return;
+	if(!endpoint->receive_mss)tcp_receive_mss_reset_locked(endpoint);
+	limit=MAX(endpoint->local_mss,(size_t)1);
+	minimum=MIN(limit,(size_t)TCP_RECEIVE_MSS_MIN);
+	measured=MIN(payload,limit);
+	previous=endpoint->receive_last_segment;
+	endpoint->receive_last_segment=0;
+	if(payload>=endpoint->receive_mss){
+		endpoint->receive_mss=measured;
+		return;
+	}
+	if(
+		payload>=minimum&&
+		!(flags&(TH_FIN|TH_URG|TH_SYN|TH_PUSH))
+	){
+		endpoint->receive_last_segment=payload;
+		if(payload==previous)endpoint->receive_mss=measured;
+	}
+}
+
 static void tcp_rx_advance_account_locked(tcp_endpoint*endpoint,size_t length){
 	endpoint->bytes_received_total=UINT64_MAX-length<endpoint->bytes_received_total?
 		UINT64_MAX:endpoint->bytes_received_total+length;
@@ -555,6 +587,7 @@ int tcp_input_endpoint(
 		endpoint->window_scale_enabled=peer_wscale<=TCP_MAX_WINSHIFT;
 		endpoint->sack_enabled=peer_sack_permitted;
 		endpoint->state=TCP_ESTABLISHED;
+		tcp_receive_mss_reset_locked(endpoint);
 		tcp_congestion_reset_locked(endpoint);
 		endpoint->last_data_sent_ms=now;
 		endpoint->last_data_received_ms=now;
@@ -595,6 +628,7 @@ int tcp_input_endpoint(
 			endpoint,sequence,acknowledgement,window,&retired,&close_now,NULL
 		);
 		endpoint->state=TCP_ESTABLISHED;
+		tcp_receive_mss_reset_locked(endpoint);
 		tcp_congestion_reset_locked(endpoint);
 		endpoint->last_data_sent_ms=now;
 		endpoint->last_ack_received_ms=now;
@@ -648,6 +682,8 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
+	if(wire_data_length)
+		tcp_receive_mss_update_locked(endpoint,wire_data_length,flags);
 	endpoint->last_ack_received_ms=now;
 	if(has_bit(flags,TH_URG))tcp_urgent_update_locked(
 		endpoint,sequence,urgent_pointer,data,wire_data_length

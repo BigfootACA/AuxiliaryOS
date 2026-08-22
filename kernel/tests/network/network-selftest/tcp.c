@@ -137,7 +137,23 @@ int network_selftest_tcp(void){
 		endpoint->cork=false;
 	}
 	endpoint->state=TCP_ESTABLISHED;
+	endpoint->local_mss=1460;
+	tcp_receive_mss_reset_locked(endpoint);
+	tcp_receive_mss_update_locked(endpoint,320,TH_ACK|TH_PUSH);
+	tcp_receive_mss_update_locked(endpoint,320,TH_ACK);
+	check(
+		endpoint->receive_mss==TCP_MSS_DEFAULT,
+		"retain the receive MSS after one small non-remnant segment"
+	);
+	tcp_receive_mss_update_locked(endpoint,320,TH_ACK);
+	tcp_receive_mss_update_locked(endpoint,1200,TH_ACK);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->receive_mss==1200&&info.tcpi_rcv_mss==1200,
+		"report the measured peer data-segment MSS through TCP_INFO"
+	);
 	endpoint->local_mss=100;
+	tcp_receive_mss_reset_locked(endpoint);
 	endpoint->peer_mss=100;
 	endpoint->send_limit=10000;
 	endpoint->congestion_window=1000;

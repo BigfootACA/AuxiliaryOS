@@ -91,6 +91,7 @@
 #define TCP_CA_NAME_MAX      16U
 #define TCP_WORK_BATCH       64U
 #define TCP_HEADER_MIN       20U
+#define TCP_RECEIVE_MSS_MIN  88U
 #define TCP_WINDOW_SCALE_NONE UINT8_MAX
 #define TCP_SACK_BLOCK_MAX   4U
 #define TCP_SACK_OPTION_BASE 2U
@@ -206,6 +207,8 @@ struct tcp_endpoint{
 	size_t user_mss;
 	size_t local_mss;
 	size_t peer_mss;
+	size_t receive_mss;
+	size_t receive_last_segment;
 	size_t congestion_window;
 	size_t slow_start_threshold;
 	size_t congestion_acked;
@@ -442,6 +445,10 @@ extern size_t tcp_rx_queue_out_of_order_locked(
 	tcp_sack_block*duplicate
 );
 extern void tcp_input_account_locked(tcp_endpoint*endpoint,size_t payload);
+extern void tcp_receive_mss_reset_locked(tcp_endpoint*endpoint);
+extern void tcp_receive_mss_update_locked(
+	tcp_endpoint*endpoint,size_t payload,uint8_t flags
+);
 extern size_t tcp_rx_promote_locked(tcp_endpoint*endpoint);
 extern void tcp_dsack_record_locked(
 	tcp_endpoint*endpoint,uint32_t left,uint32_t right
