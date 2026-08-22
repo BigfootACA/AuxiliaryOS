@@ -376,6 +376,7 @@ static const vsock_transport_ops virtio_vsock_transport={
 	.credit=virtio_vsock_credit,
 	.shutdown=virtio_vsock_shutdown,
 	.close=virtio_vsock_close,
+	.max_payload=VSOCK_RX_SIZE-sizeof(virtio_vsock_hdr),
 };
 
 static bool virtio_vsock_tx_complete(virtio_queue*vq){
@@ -456,7 +457,9 @@ static void virtio_vsock_process_rx(
 				virtio_le64_to_cpu(header.src_cid),
 				virtio_le32_to_cpu(header.src_port),dst_cid,
 				virtio_le32_to_cpu(header.dst_port),type,op,
-				virtio_le32_to_cpu(header.flags),payload,length
+				virtio_le32_to_cpu(header.flags),
+				virtio_le32_to_cpu(header.buf_alloc),
+				virtio_le32_to_cpu(header.fwd_cnt),payload,length
 			);
 			if(r&&op==VIRTIO_VSOCK_OP_REQUEST)(void)virtio_vsock_send_frame(
 				vs,guest_cid,virtio_le64_to_cpu(header.src_cid),

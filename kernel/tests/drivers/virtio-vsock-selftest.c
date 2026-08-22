@@ -46,6 +46,11 @@ static int virtio_vsock_selftest(void){
 		"protocol identifiers"
 	);
 	check(
+		VIRTIO_VSOCK_OP_CREDIT_UPDATE==6U&&
+		VIRTIO_VSOCK_OP_CREDIT_REQUEST==7U,
+		"credit operation identifiers"
+	);
+	check(
 		VIRTIO_VSOCK_SHUTDOWN_RCV==1U&&
 		VIRTIO_VSOCK_SHUTDOWN_SEND==2U&&
 		VIRTIO_VSOCK_SEQ_EOM==1U&&

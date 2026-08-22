@@ -35,10 +35,24 @@ static int vsock_test_transport_send(
 	return 0;
 }
 
+static unsigned vsock_test_credit_updates;
+static uint32_t vsock_test_forward_count;
+
+static int vsock_test_transport_credit(
+	vsock_transport_endpoint*endpoint,uint32_t fwd_count
+){
+	(void)endpoint;
+	vsock_test_credit_updates++;
+	vsock_test_forward_count=fwd_count;
+	return 0;
+}
+
 static const vsock_transport_ops vsock_test_transport={
 	.connect=vsock_test_transport_connect,
 	.accept=vsock_test_transport_accept,
 	.send=vsock_test_transport_send,
+	.credit=vsock_test_transport_credit,
+	.max_payload=4U,
 };
 
 static int network_selftest_vsock_transport_reset(void){
@@ -52,11 +66,13 @@ static int network_selftest_vsock_transport_reset(void){
 		.svm_cid=VMADDR_CID_HOST,
 		.svm_port=52001U,
 	};
-	struct sockaddr_vm listener_address;
-	socket_address address={.length=sizeof(remote_address)},local={0};
+	struct sockaddr_vm client_address,listener_address;
+	socket_address address={.length=sizeof(remote_address)},client_local={0},local={0};
 	file*client=NULL,*listener=NULL,*accepted=NULL;
 	socket_buffer option;
 	socklen_t option_length;
+	static const uint8_t payload[]={1U,2U,3U,4U,5U};
+	size_t transferred=0;
 	int socket_error=0;
 	uint32_t events;
 	int failed=0,r;
@@ -69,10 +85,45 @@ static int network_selftest_vsock_transport_reset(void){
 	registered=true;
 	memcpy(address.data,&remote_address,sizeof(remote_address));
 	check(
-		socket_create_file(AF_VSOCK,SOCK_STREAM,0,&client)==0&&
-		socket_connect(socket_from_file(client),&address,0)==0,
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0&&
+		socket_connect(socket_from_file(client),&address,0)==0&&
+		socket_getname(socket_from_file(client),&client_local,false)==0&&
+		client_local.length==sizeof(client_address),
 		"connect through the AF_VSOCK reset test transport"
 	);
+	if(client&&client_local.length==sizeof(client_address)){
+		memcpy(&client_address,client_local.data,sizeof(client_address));
+		check(
+			file_write(client,payload,sizeof(payload),&transferred)==EMSGSIZE&&
+			!has_bit(file_poll(client,NULL),POLLOUT)&&
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_CREDIT_UPDATE,0,4U,0,NULL,0
+			)==0&&has_bit(file_poll(client,NULL),POLLOUT),
+			"publish AF_VSOCK write readiness only after peer credit"
+		);
+		check(
+			file_write(client,payload,sizeof(payload)-1U,&transferred)==0&&
+			transferred==sizeof(payload)-1U&&
+			!has_bit(file_poll(client,NULL),POLLOUT)&&
+			file_write(client,payload,1U,&transferred)==EAGAIN,
+			"stop AF_VSOCK writes when peer credit is exhausted"
+		);
+		vsock_test_credit_updates=0;
+		vsock_test_forward_count=UINT32_MAX;
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_CREDIT_REQUEST,0,4U,4U,NULL,0
+			)==0&&vsock_test_credit_updates==1U&&
+			vsock_test_forward_count==0U&&
+			has_bit(file_poll(client,NULL),POLLOUT)&&
+			file_write(client,payload,1U,&transferred)==0&&transferred==1U,
+			"resume AF_VSOCK writes and answer peer credit requests"
+		);
+	}
 	check(
 		vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
 		"reset connected AF_VSOCK transport endpoints"
@@ -108,7 +159,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
-				1U,VSOCK_TRANSPORT_OP_REQUEST,0,NULL,0
+				1U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0,
 			"queue a pending AF_VSOCK transport connection"
 		);
@@ -122,7 +173,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
-				1U,VSOCK_TRANSPORT_OP_REQUEST,0,NULL,0
+				1U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0&&
 			socket_accept(
 				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted

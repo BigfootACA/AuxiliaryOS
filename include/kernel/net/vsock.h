@@ -23,6 +23,7 @@ typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 #define VSOCK_TRANSPORT_OP_SHUTDOWN 4U
 #define VSOCK_TRANSPORT_OP_RW 5U
 #define VSOCK_TRANSPORT_OP_CREDIT_UPDATE 6U
+#define VSOCK_TRANSPORT_OP_CREDIT_REQUEST 7U
 #define VSOCK_TRANSPORT_SHUTDOWN_RCV 1U
 #define VSOCK_TRANSPORT_SHUTDOWN_SEND 2U
 
@@ -34,6 +35,7 @@ struct vsock_transport_ops{
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
 	void(*close)(vsock_transport_endpoint*endpoint);
+	uint32_t max_payload;
 };
 
 extern int vsock_transport_register(const vsock_transport_ops*ops);
@@ -52,7 +54,8 @@ extern void*vsock_transport_private(vsock_transport_endpoint*endpoint);
 extern socket*vsock_transport_socket(vsock_transport_endpoint*endpoint);
 extern int vsock_transport_rx(
 	uint64_t src_cid,uint32_t src_port,uint64_t dst_cid,uint32_t dst_port,
-	uint16_t type,uint16_t op,uint32_t flags,const void*data,size_t length
+	uint16_t type,uint16_t op,uint32_t flags,uint32_t buf_alloc,
+	uint32_t fwd_count,const void*data,size_t length
 );
 extern int vsock_transport_set_connected(
 	vsock_transport_endpoint*endpoint,int error
