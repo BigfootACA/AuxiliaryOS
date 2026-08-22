@@ -663,6 +663,8 @@ void tcp_tx_retire_locked(
 				newly_acknowledged=
 					acknowledged-segment->acknowledged_payload;
 				segment->acknowledged_payload=acknowledged;
+				if(acknowledged==segment->payload_length)
+					tcp_segment_delivered_locked(endpoint,segment);
 				if(endpoint->send_bytes>=newly_acknowledged)
 					endpoint->send_bytes-=newly_acknowledged;
 				else endpoint->send_bytes=0;

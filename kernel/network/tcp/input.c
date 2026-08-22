@@ -296,6 +296,7 @@ size_t tcp_sack_update_locked(
 					!segment->retransmitted&&had_sacked&&
 					tcp_seq_before(left,highest_sacked)
 				)reordering=true;
+				tcp_segment_delivered_locked(endpoint,segment);
 				segment->sacked=true;
 				marked++;
 			}

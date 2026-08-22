@@ -210,6 +210,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_busy_time=busy_time;
 	info->tcpi_rwnd_limited=rwnd_limited;
 	info->tcpi_sndbuf_limited=sndbuf_limited;
+	info->tcpi_delivered=endpoint->delivered_segments;
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
 	info->tcpi_bytes_retrans=endpoint->bytes_retrans_total;
 	info->tcpi_dsack_dups=endpoint->dsack_dups;

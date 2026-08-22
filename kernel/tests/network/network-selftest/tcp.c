@@ -973,7 +973,7 @@ int network_selftest_tcp(void){
 			tcp_info_snapshot_locked(scoreboard,&info);
 			check(
 				info.tcpi_unacked==2&&info.tcpi_sacked==1&&
-				info.tcpi_dsack_dups==2,
+				info.tcpi_delivered==1&&info.tcpi_dsack_dups==2,
 				"report the TCP sender SACK scoreboard through TCP_INFO"
 			);
 			scoreboard->snd_wnd=33;
@@ -1454,7 +1454,8 @@ int network_selftest_tcp(void){
 	check(
 		endpoint->bytes_retrans_total==32U&&
 		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1&&
-		!info.tcpi_retransmits&&info.tcpi_retrans==1,
+		!info.tcpi_retransmits&&info.tcpi_retrans==1&&
+		!info.tcpi_delivered,
 		"distinguish current TCP retransmissions from timeout retry depth"
 	);
 	spinlock_unlock(&endpoint->lock);
@@ -1485,10 +1486,12 @@ int network_selftest_tcp(void){
 	tcp_tx_retire_locked(
 		endpoint,sequence+(uint32_t)sizeof(payload),&retired
 	);
+	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->retransmit.head==&segment->node&&segment->queued&&
 		endpoint->send_bytes==0&&segment->acknowledged_payload==sizeof(payload)&&
-		endpoint->bytes_acked_total==sizeof(payload),
+		endpoint->bytes_acked_total==sizeof(payload)&&
+		info.tcpi_delivered==1,
 		"retain FIN after all payload bytes are acknowledged"
 	);
 	spinlock_unlock(&endpoint->lock);

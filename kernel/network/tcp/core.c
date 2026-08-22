@@ -78,6 +78,15 @@ bool tcp_highest_sacked_locked(
 	return found;
 }
 
+void tcp_segment_delivered_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
+){
+	if(!endpoint||!segment||!segment->payload_length||segment->delivered)return;
+	segment->delivered=true;
+	if(endpoint->delivered_segments<UINT32_MAX)
+		endpoint->delivered_segments++;
+}
+
 void tcp_sack_clear_locked(tcp_endpoint*endpoint){
 	list*node;
 	if(!endpoint)return;
@@ -142,6 +151,7 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->slow_start_threshold=SIZE_MAX;
 	endpoint->congestion_acked=0;
 	endpoint->bytes_retrans_total=0;
+	endpoint->delivered_segments=0;
 	endpoint->dsack_dups=0;
 	endpoint->reordering_events=0;
 	endpoint->out_of_order_segments=0;

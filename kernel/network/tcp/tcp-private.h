@@ -133,6 +133,7 @@ struct tcp_tx_segment{
 	bool retransmitted;
 	bool rtt_sampled;
 	bool sacked;
+	bool delivered;
 	bool rto_retry_pending;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
@@ -204,6 +205,7 @@ struct tcp_endpoint{
 	uint32_t segments_out;
 	uint32_t data_segments_in;
 	uint32_t data_segments_out;
+	uint32_t delivered_segments;
 	uint32_t dsack_dups;
 	uint32_t reordering_events;
 	uint32_t out_of_order_segments;
@@ -305,6 +307,9 @@ extern uint32_t tcp_inflight_locked(const tcp_endpoint*endpoint);
 extern tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint);
 extern bool tcp_highest_sacked_locked(
 	const tcp_endpoint*endpoint,uint32_t*sequence
+);
+extern void tcp_segment_delivered_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
 );
 extern void tcp_sack_clear_locked(tcp_endpoint*endpoint);
 extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);
