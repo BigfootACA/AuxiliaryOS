@@ -1429,15 +1429,22 @@ static int vsock_host_recvmsg_seqpacket(
 	return 0;
 }
 
+static size_t vsock_socket_receive_lowat(socket*sock){
+	size_t lowat;
+	if(unlikely(!sock))return 1U;
+	spinlock_lock(&sock->lock);
+	lowat=sock->receive_lowat?:1;
+	spinlock_unlock(&sock->lock);
+	return lowat;
+}
+
 static size_t vsock_host_receive_target(
 	socket*sock,size_t length,bool waitall
 ){
 	size_t lowat;
 	if(unlikely(!sock)||!length)return 0;
 	if(waitall)return length;
-	spinlock_lock(&sock->lock);
-	lowat=sock->receive_lowat?:1;
-	spinlock_unlock(&sock->lock);
+	lowat=vsock_socket_receive_lowat(sock);
 	return MIN(lowat,length);
 }
 
@@ -1523,10 +1530,10 @@ static int vsock_host_recvmsg_stream(
 		if(forwarded)*forwarded+=take;
 		spinlock_lock(&endpoint->lock);
 		packet->offset+=take;
+		if(endpoint->queued_bytes>=take)endpoint->queued_bytes-=take;
+		else endpoint->queued_bytes=0;
 		if(packet->offset==packet->length){
 			list_queue_remove(&endpoint->receive,&packet->node);
-			if(endpoint->queued_bytes>=packet->length)endpoint->queued_bytes-=packet->length;
-			else endpoint->queued_bytes=0;
 		}
 		spinlock_unlock(&endpoint->lock);
 		if(packet->offset==packet->length)vsock_host_packet_free(packet);
@@ -1674,6 +1681,7 @@ static int vsock_host_release(socket*sock){
 
 static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
+	size_t receive_lowat=vsock_socket_receive_lowat(sock),available=0;
 	uint32_t mask=0;
 	if(!endpoint)return POLLNVAL;
 	poll_wait_ref(&endpoint->read_wait,table,endpoint,vsock_host_poll_get,vsock_host_poll_put,false);
@@ -1683,8 +1691,11 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 	spinlock_lock(&endpoint->lock);
 	if(vsock_transport_error_pending_locked(endpoint))mask|=POLLERR;
 	if(endpoint->type==2U){
-		if(vsock_transport_seqpacket_ready_locked(endpoint,NULL,NULL))mask|=POLLIN|POLLRDNORM;
-	}else if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
+		if(
+			vsock_transport_seqpacket_ready_locked(endpoint,&available,NULL)&&
+			available>=receive_lowat
+		)mask|=POLLIN|POLLRDNORM;
+	}else if(endpoint->queued_bytes>=receive_lowat)mask|=POLLIN|POLLRDNORM;
 	if(endpoint->pending.head)mask|=POLLIN|POLLRDNORM;
 	if(
 		endpoint->connected&&!endpoint->write_shutdown&&

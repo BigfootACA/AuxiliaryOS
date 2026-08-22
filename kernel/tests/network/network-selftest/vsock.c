@@ -562,14 +562,26 @@ static int network_selftest_vsock_transport_reset(void){
 		{
 			static const uint8_t first_stream_fragment[]={'s','t'};
 			static const uint8_t last_stream_fragment[]={'r','e','a'};
-			uint8_t peek_output[5]={0},stream_output[5]={0};
+			uint8_t peek_output[5]={0},partial_output[3]={0},stream_output[2]={0};
+			int receive_lowat=3;
 			socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
+			socket_iovec partial_iov={.base=(uintn_t)partial_output,.length=sizeof(partial_output)};
 			socket_iovec stream_iov={.base=(uintn_t)stream_output,.length=sizeof(stream_output)};
+			socket_buffer lowat_option={
+				.address=(uintn_t)&receive_lowat,
+				.length=sizeof(receive_lowat),
+			};
 			socket_message peek_message={
 				.iov=&peek_iov,
 				.iov_count=1,
 				.length=sizeof(peek_output),
 				.flags=MSG_PEEK,
+			};
+			socket_message partial_message={
+				.iov=&partial_iov,
+				.iov_count=1,
+				.length=sizeof(partial_output),
+				.flags=MSG_WAITALL,
 			};
 			socket_message stream_message={
 				.iov=&stream_iov,
@@ -578,12 +590,14 @@ static int network_selftest_vsock_transport_reset(void){
 				.flags=MSG_WAITALL,
 			};
 			check(
-				vsock_transport_rx(
+				socket_setsockopt(
+					socket_from_file(client),SOL_SOCKET,SO_RCVLOWAT,&lowat_option
+				)==0&&vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
 					first_stream_fragment,sizeof(first_stream_fragment)
-				)==0&&
+				)==0&&!has_bit(file_poll(client,NULL),POLLIN)&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
@@ -596,11 +610,23 @@ static int network_selftest_vsock_transport_reset(void){
 				!memcmp(peek_output,"strea",sizeof(peek_output))&&
 				has_bit(file_poll(client,NULL),POLLIN)&&
 				socket_recvmsg(
+					socket_from_file(client),&partial_message,&transferred
+				)==0&&transferred==sizeof(partial_output)&&
+				!memcmp(partial_output,"str",sizeof(partial_output))&&
+				!has_bit(file_poll(client,NULL),POLLIN),
+				"apply SO_RCVLOWAT while peeking and partially consuming an AF_VSOCK stream"
+			);
+			receive_lowat=1;
+			check(
+				socket_setsockopt(
+					socket_from_file(client),SOL_SOCKET,SO_RCVLOWAT,&lowat_option
+				)==0&&has_bit(file_poll(client,NULL),POLLIN)&&
+				socket_recvmsg(
 					socket_from_file(client),&stream_message,&transferred
 				)==0&&transferred==sizeof(stream_output)&&
-				!memcmp(stream_output,"strea",sizeof(stream_output))&&
+				!memcmp(stream_output,"ea",sizeof(stream_output))&&
 				!has_bit(file_poll(client,NULL),POLLIN),
-				"peek and consume an AF_VSOCK stream across transport frames"
+				"publish the AF_VSOCK stream remainder after lowering SO_RCVLOWAT"
 			);
 		}
 		{
