@@ -405,8 +405,8 @@ bool tcp_ack_schedule_locked(
 	bool out_of_order,bool promoted_data
 ){
 	bool immediate=has_bit(flags,TH_FIN)||!accepted_data||
-		has_bit(flags,TH_PUSH)||endpoint->quickack||endpoint->ack_pending||
-		out_of_order||promoted_data||endpoint->out_of_order.head;
+		endpoint->quickack||endpoint->ack_pending||out_of_order||
+		promoted_data||endpoint->out_of_order.head;
 	if(immediate){
 		if(endpoint->quickack&&accepted_data&&!out_of_order)
 			endpoint->quickack--;

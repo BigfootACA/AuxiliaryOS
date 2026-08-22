@@ -1022,6 +1022,17 @@ int network_selftest_tcp(void){
 			!endpoint->ack_pending&&!endpoint->ack_deadline,
 			"acknowledge every second ordinary TCP data segment"
 		);
+		check(
+			!tcp_ack_schedule_locked(
+				endpoint,TH_ACK|TH_PUSH,true,false,false
+			)&&endpoint->ack_pending&&endpoint->ack_deadline,
+			"delay the acknowledgement for in-order TCP PSH data"
+		);
+		check(
+			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"acknowledge the segment following in-order TCP PSH data"
+		);
 		spinlock_unlock(&endpoint->lock);
 	}
 	scaled_syn=tcp_segment_new_scaled(
