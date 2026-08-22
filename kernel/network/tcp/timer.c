@@ -22,6 +22,10 @@ int tcp_getsockopt(
 		*length=0;
 		return 0;
 	}
+	if(level==SOL_TCP&&option==TCP_ULP){
+		*length=0;
+		return 0;
+	}
 	spinlock_lock(&endpoint->lock);
 	if(level==SOL_SOCKET){
 		switch(option){

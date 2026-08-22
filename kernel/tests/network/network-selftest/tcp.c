@@ -56,6 +56,7 @@ int network_selftest_tcp(void){
 		uint8_t control[CMSG_SPACE(sizeof(inq))]={0};
 		struct cmsghdr control_header;
 		struct linger linger={.l_onoff=1,.l_linger=2};
+		char ulp_name[]="tls";
 		socket_message receive_message={
 			.control={.address=(uintn_t)control,.length=sizeof(control)},
 		};
@@ -289,6 +290,31 @@ int network_selftest_tcp(void){
 			)==0&&option_length==0&&value==0x12345678,
 			"report no private congestion-control data for TCP Reno"
 		);
+		value=0x12345678;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_ULP,&option,&option_length
+			)==0&&option_length==0&&value==0x12345678,
+			"report no attached TCP upper-layer protocol"
+		);
+		option=(socket_buffer){
+			.address=(uintn_t)ulp_name,
+			.length=sizeof(ulp_name),
+		};
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_ULP,&option)==ENOENT,
+			"reject an unavailable TCP upper-layer protocol"
+		);
+		option.length=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_ULP,&option)==EINVAL,
+			"reject an empty TCP upper-layer protocol option"
+		);
+		option=(socket_buffer){
+			.address=(uintn_t)&value,
+			.length=sizeof(value),
+		};
 		value=-1;
 		option_length=sizeof(value);
 		check(

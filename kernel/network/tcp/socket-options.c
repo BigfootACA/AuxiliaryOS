@@ -1,5 +1,7 @@
 #include "tcp-private.h"
 
+#define TCP_ULP_NAME_MAX 16U
+
 int tcp_flush_corked(tcp_endpoint*endpoint){
 	int first_error=0;
 	if(!endpoint)return EINVAL;
@@ -80,6 +82,18 @@ static int tcp_congestion_set(const socket_buffer*value){
 	}
 	name[length]=0;
 	if(!strcmp(name,"reno"))return 0;
+	return SETERR(ENOENT);
+}
+
+static int tcp_ulp_set(const socket_buffer*value){
+	char byte;
+	size_t length,limit;
+	if(unlikely(!value||!value->length))RET(EINVAL);
+	limit=MIN(value->length,(size_t)TCP_ULP_NAME_MAX-1U);
+	for(length=0;length<limit;length++){
+		if(unlikely(socket_buffer_read(value,length,&byte,1)!=0))RET(EFAULT);
+		if(!byte)break;
+	}
 	return SETERR(ENOENT);
 }
 
@@ -204,6 +218,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		return 0;
 	}
 	if(level==SOL_TCP&&option==TCP_CONGESTION)return tcp_congestion_set(value);
+	if(level==SOL_TCP&&option==TCP_ULP)return tcp_ulp_set(value);
 	if((r=tcp_option_read_int(value,&number))!=0)return r;
 	spinlock_lock(&endpoint->lock);
 	if(level==SOL_SOCKET){
