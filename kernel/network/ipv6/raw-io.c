@@ -226,7 +226,9 @@ static int ipv6_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 	int r=0;
 	if(received)*received=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC)))RET(EOPNOTSUPP);
+	if(unlikely(message->flags&~(
+		MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_CMSG_CLOEXEC
+	)))RET(EOPNOTSUPP);
 	peek=has_bit(message->flags,MSG_PEEK);
 	timeout=socket_receive_timeout_ms(sock);
 	if(timeout){

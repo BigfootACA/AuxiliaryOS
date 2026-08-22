@@ -451,7 +451,9 @@ int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 	int r=0;
 	if(received)*received=0;
 	if(!endpoint||!message)RET(EINVAL);
-	if(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC))RET(EOPNOTSUPP);
+	if(message->flags&~(
+		MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_CMSG_CLOEXEC
+	))RET(EOPNOTSUPP);
 	timeout=socket_receive_timeout_ms(sock);
 	if(timeout){
 		uint64_t now=timer_read_milliseconds();

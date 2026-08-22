@@ -310,7 +310,9 @@ static int inet_recvmsg(
 	bool peek;
 	if(received)*received=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC)))
+	if(unlikely(message->flags&~(
+		MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_CMSG_CLOEXEC
+	)))
 		RET(EOPNOTSUPP);
 	peek=has_bit(message->flags,MSG_PEEK);
 	timeout=socket_receive_timeout_ms(sock);

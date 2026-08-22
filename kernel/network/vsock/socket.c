@@ -690,7 +690,9 @@ static int vsock_host_recvmsg(
 		vsock_transport_endpoint_put(endpoint);
 		RET(EOPNOTSUPP);
 	}
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC))){
+	if(unlikely(message->flags&~(
+		MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_CMSG_CLOEXEC
+	))){
 		vsock_transport_endpoint_put(endpoint);
 		RET(EOPNOTSUPP);
 	}
