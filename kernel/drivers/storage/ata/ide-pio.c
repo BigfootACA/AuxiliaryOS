@@ -32,7 +32,7 @@ static uint8_t ide_read_status(const ide_pio_channel*c){
 }
 
 static void ide_select(const ide_pio_channel*c,unsigned drive,uint64_t lba){
-	mmio_write8(c->command+IDE_REG_DEVICE,(uint8_t)(0x40U|(drive<<4)|((lba>>24)&0x0fU)));
+	mmio_write8(c->command+IDE_REG_DEVICE,(uint8_t)(0xe0U|(drive<<4)|((lba>>24)&0x0fU)));
 	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
 	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
 	(void)mmio_read8(c->control+IDE_REG_ALT_STATUS);
