@@ -159,6 +159,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		if(number<0||number>UINT8_MAX)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
 		endpoint->tos=(uint8_t)number;
+		endpoint->flow.tos=endpoint->tos;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
 	}
@@ -176,6 +177,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		if(number<0||number>UINT8_MAX)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
 		endpoint->traffic_class=(uint8_t)number;
+		endpoint->flow.traffic_class=endpoint->traffic_class;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
 	}
@@ -187,6 +189,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		if(number<IP_PMTUDISC_DONT||number>IP_PMTUDISC_OMIT)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
 		endpoint->pmtudisc=(uint8_t)number;
+		endpoint->flow.pmtudisc=endpoint->pmtudisc;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
 	}

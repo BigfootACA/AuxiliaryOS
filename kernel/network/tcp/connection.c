@@ -219,7 +219,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	uint8_t hop_limit;
 	sa_family_t family;
 	bool dont_route,queued=false,duplicate=false;
-	inet_flow route_flow;
+	inet_flow route_flow,output_flow;
 	inet_route route;
 	size_t path_mss,user_mss;
 	int r=0;
@@ -260,6 +260,10 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->tos=listener->tos;
 	child->traffic_class=listener->traffic_class;
 	child->pmtudisc=listener->pmtudisc;
+	child->flow.tos=child->tos;
+	child->flow.traffic_class=child->traffic_class;
+	child->flow.pmtudisc=child->pmtudisc;
+	child->flow.output_options=true;
 	child->reuse_address=listener->reuse_address;
 	child->reuse_port=listener->reuse_port;
 	child->dont_route=listener->dont_route;
@@ -276,6 +280,11 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->v6_only=listener->v6_only;
 	spinlock_unlock(&listener->lock);
 	tcp_congestion_reset_locked(child);
+	output_flow=*flow;
+	output_flow.tos=child->tos;
+	output_flow.traffic_class=child->traffic_class;
+	output_flow.pmtudisc=child->pmtudisc;
+	output_flow.output_options=true;
 	iss=tcp_new_isn(flow);
 	child->iss=iss;
 	child->snd_una=iss;
@@ -315,7 +324,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	spinlock_unlock(&child->lock);
 	spinlock_unlock(&listener->lock);
 	spinlock_unlock(&tcp_table_lock);
-	r=tcp_segment_output(flow,synack,hop_limit,true,dont_route);
+	r=tcp_segment_output(&output_flow,synack,hop_limit,true,dont_route);
 	tcp_tx_mark_transmitted(child,synack);
 	if(r&&!tcp_output_error_retryable(r))
 		tcp_endpoint_abort(child,r);

@@ -162,6 +162,10 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->v6_only=false;
 	endpoint->hop_limit=family==AF_INET6?64:IPDEFTTL;
 	endpoint->pmtudisc=IP_PMTUDISC_WANT;
+	endpoint->flow.tos=endpoint->tos;
+	endpoint->flow.traffic_class=endpoint->traffic_class;
+	endpoint->flow.pmtudisc=endpoint->pmtudisc;
+	endpoint->flow.output_options=true;
 	endpoint->state=TCP_CLOSE;
 	return endpoint;
 }
