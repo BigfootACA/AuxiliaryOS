@@ -120,7 +120,7 @@ static const socket_operations tcp_operations={
 	.setsockopt=tcp_setsockopt,
 	.getsockopt=tcp_getsockopt,
 	.shutdown=tcp_shutdown,
-	.ioctl=inet_socket_ioctl,
+	.ioctl=tcp_ioctl,
 	.poll=tcp_poll,
 };
 
@@ -538,7 +538,7 @@ int tcp_receive(
 			endpoint,sequence,acknowledgement,flags,window,peer_mss,peer_wscale,
 			peer_sack_permitted,
 			peer_sack_blocks,peer_sack_count,
-			data,data_length
+			ntohs(header.urg_ptr),data,data_length
 		);
 		tcp_endpoint_put(endpoint);
 		return r;

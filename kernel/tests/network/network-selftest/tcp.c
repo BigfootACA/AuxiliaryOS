@@ -11,6 +11,7 @@
 #include<string.h>
 #include<netinet/in.h>
 #include<netinet/tcp.h>
+#include<sys/ioctl.h>
 #include"../../../network/tcp/tcp-private.h"
 #undef TAG
 #define TAG "network-selftest"
@@ -67,6 +68,7 @@ int network_selftest_tcp(void){
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
 	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL,*sack_segment=NULL;
+	tcp_tx_segment*urgent_segment=NULL;
 	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
 	socket_iovec transmit_iov[]={
 		{.base=(uintn_t)payload,.length=19},
@@ -925,8 +927,157 @@ int network_selftest_tcp(void){
 			)==0&&checksum==0,
 			"copy a cross-iovec payload once and finalize its TCP checksum"
 		);
-		tcp_tx_put(message_segment);
-		message_segment=NULL;
+			tcp_tx_put(message_segment);
+			message_segment=NULL;
+		}
+	urgent_segment=tcp_segment_new(
+		&flow,sequence,acknowledgement,TH_ACK|TH_URG,4096,0,payload,5
+	);
+	check(urgent_segment!=NULL,"build a TCP urgent-data segment");
+	if(urgent_segment){
+		const struct tcphdr*header=(const struct tcphdr*)urgent_segment->packet;
+		check(
+			header->urg&&ntohs(header->urg_ptr)==5,
+			"point a TCP urgent header at the final payload byte"
+		);
+		tcp_tx_put(urgent_segment);
+		urgent_segment=NULL;
+	}
+	{
+		static const uint8_t stream[]={0x61,0x62,0x63};
+		tcp_endpoint*urgent=NULL;
+		tcp_rx_chunk*chunk=NULL;
+		socket urgent_owner={
+			.domain=AF_INET,
+			.type=SOCK_STREAM,
+			.protocol=IPPROTO_TCP,
+		};
+		uint8_t normal_data[3]={0},oob_data=0;
+		socket_iovec normal_iov={
+			.base=(uintn_t)normal_data,
+			.length=sizeof(normal_data),
+		};
+		socket_iovec oob_iov={
+			.base=(uintn_t)&oob_data,
+			.length=sizeof(oob_data),
+		};
+		socket_message normal_message={
+			.iov=&normal_iov,
+			.iov_count=1,
+			.length=sizeof(normal_data),
+		};
+		socket_message oob_message={
+			.iov=&oob_iov,
+			.iov_count=1,
+			.length=sizeof(oob_data),
+			.flags=MSG_OOB|MSG_PEEK,
+		};
+		size_t received=0;
+		int at_mark=0;
+		intn_t ioctl_result=-1;
+		uint32_t poll_mask;
+		spinlock_init(&urgent_owner.lock);
+		urgent=tcp_endpoint_new(&urgent_owner,AF_INET);
+		check(urgent!=NULL,"allocate a TCP urgent-data endpoint");
+		if(urgent){
+			urgent_owner.private=urgent;
+			chunk=network_selftest_tcp_chunk(stream,sizeof(stream));
+			check(chunk!=NULL,"allocate a TCP urgent-data receive chunk");
+			spinlock_lock(&urgent->lock);
+			urgent->state=TCP_ESTABLISHED;
+			urgent->closed=true;
+			urgent->rcv_nxt=103;
+			if(chunk){
+				chunk->sequence=100;
+				list_queue_push(&urgent->receive,&chunk->node);
+				urgent->receive_bytes=sizeof(stream);
+				urgent->receive_charge=chunk->charge;
+				chunk=NULL;
+			}
+			tcp_urgent_update_locked(urgent,100,2,stream,sizeof(stream));
+			check(
+				urgent->urgent_sequence==101&&
+				urgent->urgent_data==(TCP_URG_VALID|stream[1])&&
+				!tcp_urgent_at_mark_locked(urgent),
+				"capture a TCP urgent byte without moving the stream mark"
+			);
+			spinlock_unlock(&urgent->lock);
+			check(
+				tcp_recvmsg(&urgent_owner,&oob_message,&received)==0&&
+				received==1&&oob_data==stream[1]&&
+				has_bit(oob_message.result_flags,MSG_OOB),
+				"peek the TCP urgent byte out of band"
+			);
+			received=0;
+			check(
+				tcp_recvmsg(&urgent_owner,&normal_message,&received)==0&&
+				received==1&&normal_data[0]==stream[0],
+				"stop ordinary TCP receive immediately before urgent data"
+			);
+			check(
+				tcp_ioctl(
+					&urgent_owner,SIOCATMARK,(uintn_t)&at_mark,NULL,
+					&ioctl_result
+				)==0&&at_mark==1&&ioctl_result==0,
+				"report the Linux TCP urgent-data mark"
+			);
+			poll_mask=tcp_poll(&urgent_owner,NULL);
+			check(has_bit(poll_mask,POLLPRI),"poll a valid TCP urgent byte as priority data");
+			oob_message.flags=MSG_OOB;
+			received=0;
+			check(
+				tcp_recvmsg(&urgent_owner,&oob_message,&received)==0&&
+				received==1&&oob_data==stream[1],
+				"consume the TCP urgent byte out of band"
+			);
+			check(
+				!has_bit(tcp_poll(&urgent_owner,NULL),POLLPRI),
+				"clear TCP priority readiness after consuming urgent data"
+			);
+			memzero(normal_data,sizeof(normal_data));
+			normal_iov.length=sizeof(normal_data);
+			normal_message.length=sizeof(normal_data);
+			received=0;
+			check(
+				tcp_recvmsg(&urgent_owner,&normal_message,&received)==0&&
+				received==1&&normal_data[0]==stream[2]&&
+				!urgent->receive_bytes&&!urgent->urgent_data,
+				"skip consumed out-of-band data in the ordinary TCP stream"
+			);
+			chunk=network_selftest_tcp_chunk(stream,sizeof(stream));
+			check(chunk!=NULL,"allocate an inline TCP urgent-data chunk");
+			spinlock_lock(&urgent_owner.lock);
+			urgent_owner.oob_inline=true;
+			spinlock_unlock(&urgent_owner.lock);
+			spinlock_lock(&urgent->lock);
+			urgent->rcv_nxt=203;
+			if(chunk){
+				chunk->sequence=200;
+				list_queue_push(&urgent->receive,&chunk->node);
+				urgent->receive_bytes=sizeof(stream);
+				urgent->receive_charge=chunk->charge;
+				chunk=NULL;
+			}
+			tcp_urgent_update_locked(urgent,200,2,stream,sizeof(stream));
+			spinlock_unlock(&urgent->lock);
+			oob_message.result_flags=0;
+			received=0;
+			check(
+				tcp_recvmsg(&urgent_owner,&oob_message,&received)==EINVAL&&
+				!received,
+				"reject out-of-band receive when SO_OOBINLINE is enabled"
+			);
+			memzero(normal_data,sizeof(normal_data));
+			received=0;
+			check(
+				tcp_recvmsg(&urgent_owner,&normal_message,&received)==0&&
+				received==sizeof(stream)&&!memcmp(normal_data,stream,sizeof(stream))&&
+				!urgent->receive_bytes&&!urgent->urgent_data,
+				"deliver TCP urgent data inline with the ordinary stream"
+			);
+		}
+		if(chunk)tcp_rx_free(chunk);
+		if(urgent)tcp_endpoint_put(urgent);
 	}
 	reassembly=tcp_endpoint_new(NULL,AF_INET);
 	check(reassembly!=NULL,"allocate a TCP out-of-order reassembly endpoint");
@@ -1290,6 +1441,7 @@ int network_selftest_tcp(void){
 	if(scaled_syn)tcp_tx_put(scaled_syn);
 	if(message_segment)tcp_tx_put(message_segment);
 	if(sack_segment)tcp_tx_put(sack_segment);
+	if(urgent_segment)tcp_tx_put(urgent_segment);
 	if(reassembly)tcp_endpoint_put(reassembly);
 	if(scoreboard)tcp_endpoint_put(scoreboard);
 	if(endpoint)tcp_endpoint_put(endpoint);

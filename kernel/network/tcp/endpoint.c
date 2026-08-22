@@ -445,7 +445,8 @@ static tcp_tx_segment*tcp_segment_new_source(
 	bool include_window_scale=window_scale<=TCP_MAX_WINSHIFT;
 	if(unlikely(
 		sack_count>TCP_SACK_BLOCK_MAX||
-		(sack_count&&(!blocks||syn||!has_bit(flags,TH_ACK)))
+		(sack_count&&(!blocks||syn||!has_bit(flags,TH_ACK)))||
+		(has_bit(flags,TH_URG)&&(syn||!data_length||data_length>UINT16_MAX))
 	))EPRET(EINVAL);
 	size_t option_length=syn?TCPOLEN_MAXSEG+4U:0;
 	if(syn&&include_window_scale)option_length+=4U;
@@ -482,6 +483,7 @@ static tcp_tx_segment*tcp_segment_new_source(
 	header->psh=has_bit(flags,TH_PUSH)?1:0;
 	header->ack=has_bit(flags,TH_ACK)?1:0;
 	header->urg=has_bit(flags,TH_URG)?1:0;
+	if(header->urg)header->urg_ptr=htons((uint16_t)data_length);
 	header->window=htons(window);
 	if(syn){
 		options=segment->packet+sizeof(*header);

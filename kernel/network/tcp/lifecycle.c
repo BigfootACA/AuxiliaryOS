@@ -1,4 +1,6 @@
 #include "tcp-private.h"
+#include<sys/ioctl.h>
+#include<kernel/mm/vma.h>
 
 int tcp_send_fin(tcp_endpoint*endpoint){
 	tcp_tx_segment*fin;
@@ -283,19 +285,39 @@ int tcp_shutdown(socket*sock,int how){
 	return 0;
 }
 
+int tcp_ioctl(
+	socket*sock,uint64_t action,uint64_t value,struct mm_struct*mm,
+	intn_t*result
+){
+	tcp_endpoint*endpoint=sock?sock->private:NULL;
+	int at_mark;
+	if(action!=SIOCATMARK)return inet_socket_ioctl(sock,action,value,mm,result);
+	if(unlikely(!endpoint||!value))RET(EFAULT);
+	spinlock_lock(&endpoint->lock);
+	at_mark=tcp_urgent_at_mark_locked(endpoint)?1:0;
+	spinlock_unlock(&endpoint->lock);
+	if(mm){
+		if(mm_copy_to_user(mm,(uintn_t)value,&at_mark,sizeof(at_mark))!=0)
+			RET(EFAULT);
+	}else memcpy((void*)(uintptr_t)value,&at_mark,sizeof(at_mark));
+	if(result)*result=0;
+	return 0;
+}
+
 uint32_t tcp_poll(socket*sock,poll_table*table){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	uint32_t mask=0;
 	size_t receive_lowat;
-	bool error;
+	bool error,oob_inline;
 	if(unlikely(!endpoint))return POLLNVAL;
-	poll_wait_key(sock->file,&endpoint->read_wait,table,POLLIN|POLLRDNORM|POLLRDHUP|POLLERR|POLLHUP);
+	poll_wait_key(sock->file,&endpoint->read_wait,table,POLLIN|POLLRDNORM|POLLPRI|POLLRDHUP|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->accept_wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->write_wait,table,POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
 	poll_wait_key(sock->file,&endpoint->state_wait,table,POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
 	spinlock_lock(&sock->lock);
 	receive_lowat=sock->receive_lowat?:1;
 	error=sock->error!=0;
+	oob_inline=sock->oob_inline;
 	spinlock_unlock(&sock->lock);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->state==TCP_LISTEN){
@@ -303,6 +325,12 @@ uint32_t tcp_poll(socket*sock,poll_table*table){
 	}else{
 		if(endpoint->receive_bytes>=receive_lowat||endpoint->peer_fin||endpoint->read_shutdown)
 			mask|=POLLIN|POLLRDNORM;
+		if(
+			!oob_inline&&tcp_urgent_at_mark_locked(endpoint)&&
+			endpoint->receive_bytes<=receive_lowat&&
+			!endpoint->peer_fin&&!endpoint->read_shutdown
+		)mask&=~(POLLIN|POLLRDNORM);
+		if(endpoint->urgent_data&TCP_URG_VALID)mask|=POLLPRI;
 		if(endpoint->peer_fin||endpoint->read_shutdown)mask|=POLLRDHUP;
 		if(
 			endpoint->connect_ready||endpoint->write_shutdown||endpoint->closed||endpoint->state==TCP_CLOSE||

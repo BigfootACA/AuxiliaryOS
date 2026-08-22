@@ -55,18 +55,20 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	size_t done=0;
 	uint64_t timeout,deadline=0;
-	bool cork;
+	bool cork,oob;
 	int r=0;
 	if(sent)*sent=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_MORE)))RET(EOPNOTSUPP);
+	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_MORE|MSG_OOB)))RET(EOPNOTSUPP);
 	if(!message->length)return 0;
+	oob=has_bit(message->flags,MSG_OOB);
 	timeout=socket_send_timeout_ms(sock);
 	if(timeout){
 		uint64_t now=timer_read_milliseconds();
 		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	}
 	CHKRET(mutex_lock(&endpoint->send_lock));
+	if(oob&&(r=tcp_flush_corked_locked(endpoint))!=0)goto unlock_send;
 	while(done<message->length){
 		inet_flow flow;
 		tcp_tx_segment*segment;
@@ -126,7 +128,10 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route||has_bit(message->flags,MSG_DONTROUTE);
 		spinlock_unlock(&endpoint->lock);
-		if(done+take==message->length&&!has_bit(message->flags,MSG_MORE))segment_flags|=TH_PUSH;
+		if(done+take==message->length){
+			if(!has_bit(message->flags,MSG_MORE)||oob)segment_flags|=TH_PUSH;
+			if(oob)segment_flags|=TH_URG;
+		}
 		segment=tcp_segment_new_message(
 			&flow,sequence,acknowledgement,segment_flags,receive_window,0,
 			message,done,take
@@ -161,7 +166,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			}
 			continue;
 		}
-		cork=endpoint->cork;
+		cork=endpoint->cork&&!oob;
 		tcp_tx_queue_locked(endpoint,segment);
 		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
 		spinlock_unlock(&endpoint->lock);
@@ -189,6 +194,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		spinlock_unlock(&endpoint->lock);
 		break;
 	}
+	unlock_send:
 	mutex_unlock(&endpoint->send_lock);
 	if(sent)*sent=done;
 	if(done)return 0;
@@ -257,17 +263,57 @@ size_t tcp_receive_target(socket*sock,size_t length,bool waitall){
 	return MIN(lowat,length);
 }
 
+static int tcp_recv_urgent(
+	socket*sock,tcp_endpoint*endpoint,socket_message*message,size_t*received
+){
+	uint16_t urgent_data;
+	bool inline_data,peek,truncate;
+	int r=0;
+	if(received)*received=0;
+	spinlock_lock(&sock->lock);
+	inline_data=sock->oob_inline;
+	spinlock_unlock(&sock->lock);
+	peek=has_bit(message->flags,MSG_PEEK);
+	truncate=has_bit(message->flags,MSG_TRUNC);
+	CHKRET(mutex_lock(&endpoint->receive_lock));
+	spinlock_lock(&endpoint->lock);
+	urgent_data=endpoint->urgent_data;
+	if(inline_data||!urgent_data||urgent_data==TCP_URG_READ)r=EINVAL;
+	else if(urgent_data&TCP_URG_VALID){
+		if(!peek)endpoint->urgent_data=TCP_URG_READ;
+	}else if(
+		endpoint->peer_fin||endpoint->read_shutdown||endpoint->closed||
+		endpoint->state==TCP_CLOSE
+	)r=0;
+	else r=EAGAIN;
+	spinlock_unlock(&endpoint->lock);
+	mutex_unlock(&endpoint->receive_lock);
+	if(r)return SETERR(r);
+	if(!(urgent_data&TCP_URG_VALID))return 0;
+	message->result_flags|=MSG_OOB;
+	if(!message->length){
+		message->result_flags|=MSG_TRUNC;
+		return 0;
+	}
+	if(!truncate){
+		uint8_t byte=(uint8_t)urgent_data;
+		if(socket_message_write(message,0,&byte,sizeof(byte))!=0)RET(EFAULT);
+	}
+	if(received)*received=1;
+	return 0;
+}
+
 int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	list*peek_node=NULL;
 	size_t peek_offset=0,done=0,target;
-	bool peek,peek_started=false,peek_at_end=false,truncate,waitall;
+	bool oob_inline,peek,peek_started=false,peek_at_end=false,truncate,waitall;
 	bool window_update=false;
 	uint64_t timeout,deadline=0;
 	int r=0;
 	if(received)*received=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_WAITALL|MSG_CMSG_CLOEXEC)))RET(EOPNOTSUPP);
+	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_WAITALL|MSG_CMSG_CLOEXEC|MSG_OOB)))RET(EOPNOTSUPP);
 	spinlock_lock(&endpoint->lock);
 	if(
 		endpoint->state==TCP_LISTEN||endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV||
@@ -276,7 +322,12 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
 	if(message->has_name)message->name.length=0;
+	if(has_bit(message->flags,MSG_OOB))
+		return tcp_recv_urgent(sock,endpoint,message,received);
 	if(!message->length)return tcp_receive_inq(endpoint,message);
+	spinlock_lock(&sock->lock);
+	oob_inline=sock->oob_inline;
+	spinlock_unlock(&sock->lock);
 	peek=has_bit(message->flags,MSG_PEEK);
 	truncate=has_bit(message->flags,MSG_TRUNC);
 	waitall=has_bit(message->flags,MSG_WAITALL);
@@ -291,6 +342,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		tcp_rx_chunk*chunk;
 		list*node;
 		size_t offset,take;
+		uint32_t sequence;
 		spinlock_lock(&endpoint->lock);
 		for(;;){
 			if(peek){
@@ -337,6 +389,42 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 		chunk=found;
 		offset=chunk->offset+(peek?peek_offset:0);
 		take=MIN(message->length-done,chunk->length-offset);
+		sequence=chunk->sequence+(uint32_t)(peek?peek_offset:0);
+		if(
+			endpoint->urgent_data&&!oob_inline&&
+			endpoint->urgent_sequence==sequence
+		){
+			if(done)goto eof;
+			if(peek){
+				peek_offset++;
+				if(chunk->offset+peek_offset>=chunk->length){
+					peek_offset=0;
+					peek_at_end=true;
+				}
+				spinlock_unlock(&endpoint->lock);
+			}else{
+				chunk->offset++;
+				chunk->sequence++;
+				if(endpoint->receive_bytes)endpoint->receive_bytes--;
+				endpoint->urgent_data=0;
+				window_update=true;
+				if(chunk->offset==chunk->length){
+					list_queue_remove(&endpoint->receive,&chunk->node);
+					endpoint->receive_charge=endpoint->receive_charge>=chunk->charge?
+						endpoint->receive_charge-chunk->charge:0;
+					spinlock_unlock(&endpoint->lock);
+					tcp_rx_free(chunk);
+				}else spinlock_unlock(&endpoint->lock);
+			}
+			continue;
+		}
+		if(
+			endpoint->urgent_data&&!oob_inline&&
+			tcp_seq_after(endpoint->urgent_sequence,sequence)&&
+			tcp_seq_before(
+				endpoint->urgent_sequence,sequence+(uint32_t)take
+			)
+		)take=(size_t)(endpoint->urgent_sequence-sequence);
 		spinlock_unlock(&endpoint->lock);
 		if(take&&!truncate&&socket_message_write(message,done,chunk->data+offset,take)!=0){
 			r=EFAULT;
@@ -352,8 +440,13 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 			}
 		}else{
 			chunk->offset+=take;
+			chunk->sequence+=(uint32_t)take;
 			if(endpoint->receive_bytes>=take)endpoint->receive_bytes-=take;
 			else endpoint->receive_bytes=0;
+			if(
+				endpoint->urgent_data&&
+				tcp_seq_after(chunk->sequence,endpoint->urgent_sequence)
+			)endpoint->urgent_data=0;
 			window_update=true;
 			if(chunk->offset==chunk->length){
 				list_queue_remove(&endpoint->receive,&chunk->node);

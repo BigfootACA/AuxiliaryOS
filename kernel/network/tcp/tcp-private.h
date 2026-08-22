@@ -94,6 +94,9 @@
 #define TCP_SACK_BLOCK_MAX   4U
 #define TCP_SACK_OPTION_BASE 2U
 #define TCP_SACK_BLOCK_LENGTH 8U
+#define TCP_URG_VALID        0x0100U
+#define TCP_URG_NOTYET       0x0200U
+#define TCP_URG_READ         0x0400U
 
 typedef struct tcp_endpoint tcp_endpoint;
 typedef struct tcp_tx_segment tcp_tx_segment;
@@ -166,6 +169,7 @@ struct tcp_endpoint{
 	uint32_t snd_wl1;
 	uint32_t snd_wl2;
 	uint32_t recovery_point;
+	uint32_t urgent_sequence;
 	size_t receive_bytes;
 	size_t receive_charge;
 	size_t out_of_order_bytes;
@@ -217,6 +221,7 @@ struct tcp_endpoint{
 	uint32_t min_rtt_us;
 	int linger2;
 	unsigned total_retransmits;
+	uint16_t urgent_data;
 	int error;
 	uint8_t state;
 	uint8_t hop_limit;
@@ -387,6 +392,7 @@ extern tcp_tx_segment*tcp_segment_new_sack(
 extern void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern int tcp_flush_corked(tcp_endpoint*endpoint);
+extern int tcp_flush_corked_locked(tcp_endpoint*endpoint);
 extern void tcp_tx_retire_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,list_queue*retired
 );
@@ -414,6 +420,11 @@ extern size_t tcp_sack_update_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,
 	const tcp_sack_block*blocks,size_t count
 );
+extern void tcp_urgent_update_locked(
+	tcp_endpoint*endpoint,uint32_t sequence,uint16_t pointer,
+	const uint8_t*data,size_t length
+);
+extern bool tcp_urgent_at_mark_locked(const tcp_endpoint*endpoint);
 extern void tcp_tx_detach_all_locked(tcp_endpoint*endpoint,list_queue*detached);
 extern bool tcp_child_unlink(tcp_endpoint*child);
 extern bool tcp_child_accept_ready(tcp_endpoint*child);
@@ -438,7 +449,7 @@ extern int tcp_input_endpoint(
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
 	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
-	const uint8_t*data,size_t data_length
+	uint16_t urgent_pointer,const uint8_t*data,size_t data_length
 );
 extern int tcp_segment_output(
 	const inet_flow*flow,const tcp_tx_segment*segment,uint8_t hop_limit,
@@ -478,6 +489,10 @@ extern int tcp_send_fin(tcp_endpoint*endpoint);
 extern int tcp_release(socket*sock);
 extern int tcp_shutdown(socket*sock,int how);
 extern uint32_t tcp_poll(socket*sock,poll_table*table);
+extern int tcp_ioctl(
+	socket*sock,uint64_t action,uint64_t value,struct mm_struct*mm,
+	intn_t*result
+);
 extern int tcp_setsockopt(
 	socket*sock,int level,int option,const socket_buffer*value
 );

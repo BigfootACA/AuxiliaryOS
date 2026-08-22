@@ -2,10 +2,10 @@
 
 #define TCP_ULP_NAME_MAX 16U
 
-int tcp_flush_corked(tcp_endpoint*endpoint){
+/* endpoint->send_lock is held by the caller. */
+int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 	int first_error=0;
 	if(!endpoint)return EINVAL;
-	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	for(;;){
 		tcp_tx_segment*segment=NULL;
 		inet_flow flow;
@@ -35,8 +35,16 @@ int tcp_flush_corked(tcp_endpoint*endpoint){
 		tcp_endpoint_abort(endpoint,r);
 		break;
 	}
-	mutex_unlock(&endpoint->send_lock);
 	return first_error;
+}
+
+int tcp_flush_corked(tcp_endpoint*endpoint){
+	int r;
+	if(!endpoint)return EINVAL;
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	r=tcp_flush_corked_locked(endpoint);
+	mutex_unlock(&endpoint->send_lock);
+	return r;
 }
 
 static int tcp_option_read_int(const socket_buffer*value,int*out){

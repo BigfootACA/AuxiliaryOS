@@ -242,6 +242,52 @@ size_t tcp_sack_update_locked(
 	return marked;
 }
 
+static uint32_t tcp_receive_sequence_locked(const tcp_endpoint*endpoint){
+	if(endpoint&&endpoint->receive.head){
+		container_val(chunk,endpoint->receive.head,tcp_rx_chunk,node);
+		return chunk->sequence;
+	}
+	return endpoint?endpoint->rcv_nxt:0;
+}
+
+static void tcp_urgent_capture_locked(
+	tcp_endpoint*endpoint,uint32_t sequence,const uint8_t*data,size_t length
+){
+	if(
+		!endpoint||endpoint->urgent_data!=TCP_URG_NOTYET||!data||!length||
+		tcp_seq_before(endpoint->urgent_sequence,sequence)||
+		!tcp_seq_before(endpoint->urgent_sequence,sequence+(uint32_t)length)
+	)return;
+	endpoint->urgent_data=TCP_URG_VALID|
+		data[(uint32_t)(endpoint->urgent_sequence-sequence)];
+	wait_queue_wake_all(&endpoint->read_wait);
+}
+
+void tcp_urgent_update_locked(
+	tcp_endpoint*endpoint,uint32_t sequence,uint16_t pointer,
+	const uint8_t*data,size_t length
+){
+	uint32_t copied,urgent_sequence;
+	bool newer;
+	if(unlikely(!endpoint))return;
+	urgent_sequence=sequence+(pointer?(uint32_t)pointer-1U:0U);
+	copied=tcp_receive_sequence_locked(endpoint);
+	newer=!tcp_seq_before(urgent_sequence,copied)&&
+		(!endpoint->urgent_data||tcp_seq_after(
+			urgent_sequence,endpoint->urgent_sequence
+		));
+	if(newer){
+		endpoint->urgent_sequence=urgent_sequence;
+		endpoint->urgent_data=TCP_URG_NOTYET;
+	}
+	tcp_urgent_capture_locked(endpoint,sequence,data,length);
+}
+
+bool tcp_urgent_at_mark_locked(const tcp_endpoint*endpoint){
+	return endpoint&&endpoint->urgent_data&&
+		endpoint->urgent_sequence==tcp_receive_sequence_locked(endpoint);
+}
+
 int tcp_send_reset(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,size_t sequence_length
@@ -262,7 +308,7 @@ int tcp_input_endpoint(
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
 	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
-	const uint8_t*data,size_t data_length
+	uint16_t urgent_pointer,const uint8_t*data,size_t data_length
 ){
 	tcp_rx_chunk*chunk=NULL;
 	tcp_tx_segment*retransmit=NULL;
@@ -272,6 +318,7 @@ int tcp_input_endpoint(
 	inet_flow flow;
 	uint32_t ack_sequence=0,ack_send_sequence=0;
 	uint32_t fin_sequence=sequence+(uint32_t)data_length;
+	size_t wire_data_length=data_length;
 	uint16_t receive_window=0;
 	uint8_t hop_limit=0;
 	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
@@ -402,6 +449,10 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
+	if(has_bit(flags,TH_URG))tcp_urgent_update_locked(
+		endpoint,sequence,urgent_pointer,data,wire_data_length
+	);
+	else tcp_urgent_capture_locked(endpoint,sequence,data,wire_data_length);
 	duplicate_ack=tcp_duplicate_ack_locked(
 		endpoint,sequence,acknowledgement,flags,window,data_length
 	);

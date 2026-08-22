@@ -5,6 +5,8 @@
 #ifndef _SYS_IOCTL_H
 #define _SYS_IOCTL_H
 
+#include<linux/sockios.h>
+
 /* Linux-compatible ioctl command encoding. */
 #define _IOC_NRBITS   8
 #define _IOC_TYPEBITS 8
