@@ -63,6 +63,7 @@ struct ide_pio_disk{
 	bool lba48;
 	bool flush;
 	bool flush_ext;
+	bool removable;
 	bool atapi;
 	unsigned packet_size;
 	uint64_t sectors;

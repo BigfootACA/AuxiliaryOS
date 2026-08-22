@@ -97,6 +97,7 @@ static int ide_parse_identify(ide_pio_disk*d,const uint16_t*id){
 	d->lba48=valid83&&!!(word83&BIT(10));
 	d->flush=valid83&&!!(word83&BIT(12));
 	d->flush_ext=valid83&&!!(word83&BIT(13));
+	d->removable=!!(id[0]&BIT(7));
 	if(d->lba48)sectors=(uint64_t)id[100]|((uint64_t)id[101]<<16)|
 		((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48);
 	else sectors=(uint32_t)id[60]|((uint32_t)id[61]<<16);
@@ -315,7 +316,8 @@ static int ide_inquiry(ide_pio_disk*d,scsi_command*cmd){
 	uint8_t response[36]={0};
 	if(unlikely(!cmd->data||cmd->direction!=SCSI_DATA_FROM_DEVICE||cmd->data_len<5||(cmd->cdb[1]&1)))RET(EINVAL);
 	memzero(cmd->data,cmd->data_len);
-	response[0]=SCSI_TYPE_DISK,response[2]=6,response[3]=2,response[4]=31;
+	response[0]=SCSI_TYPE_DISK,response[1]=d->removable?0x80U:0;
+	response[2]=6,response[3]=2,response[4]=31;
 	ide_inquiry_field(response+8,8,"ATA");
 	ide_inquiry_field(response+16,16,d->model);
 	ide_inquiry_field(response+32,4,d->revision);
