@@ -21,6 +21,8 @@
 #include<kernel/virtio/virtio.h>
 
 #define VIRTIO_ID_NET 1
+#define VIRTIO_NET_F_CSUM 0
+#define VIRTIO_NET_F_GUEST_CSUM 1
 #define VIRTIO_NET_F_MAC 5
 #define VIRTIO_NET_F_MTU 3
 #define VIRTIO_NET_F_MRG_RXBUF 15
@@ -38,6 +40,9 @@
 #define VIRTIO_NET_CTRL_MQ 4U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX 0x8000U
+#define VIRTIO_NET_HDR_F_NEEDS_CSUM 1U
+#define VIRTIO_NET_HDR_F_DATA_VALID 2U
+#define VIRTIO_NET_HDR_GSO_NONE 0U
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
@@ -131,6 +136,13 @@ extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
 extern int vnet_start_xmit(net_device*dev,const void*packet,size_t length);
 extern int vnet_rx_worker(void*arg);
 extern bool vnet_irq(virtio_queue*vq);
+extern void vnet_prepare_tx_checksum(
+	const virtio_net*net,virtio_net_hdr*header,uint8_t*packet,size_t length
+);
+extern int vnet_complete_rx_checksum(
+	const virtio_net*net,const virtio_net_hdr*header,
+	uint8_t*packet,size_t length
+);
 extern uint16_t vnet_le16(uint16_t value);
 extern void vnet_make_local_mac(uint8_t mac[ETH_ALEN]);
 extern uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index);

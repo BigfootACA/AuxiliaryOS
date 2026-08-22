@@ -2,8 +2,8 @@
  * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Modern VirtIO network device. Checksum and GSO features remain disabled
- * until the network core has an offload ABI.
+ * Modern VirtIO network device. Checksum offload is translated at the driver
+ * boundary; GSO remains disabled until the network core can consume it.
  */
 
 #define TAG "virtio-net"
@@ -224,7 +224,9 @@ static int vnet_probe(virtio_device*vdev){
 	net->vdev=vdev;
 	vdev->driver_data=net;
 	vdev->config_changed=vnet_config_changed;
-	wanted=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ);
+	wanted=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
+		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR);
 	r=virtio_negotiate_features(vdev,wanted);
@@ -360,8 +362,10 @@ static const virtio_device_id vnet_ids[]={
 static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
-	.features=BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
-		BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
+	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
+		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
+		BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
 };

@@ -226,9 +226,10 @@ static void vnet_stop_datapath(virtio_net*net){
 int vnet_rx_worker(void*arg){
 	vnet_queue_pair*pair=arg;
 	virtio_net*net=pair->net;
+	virtio_net_hdr*header;
 	vnet_buffer*fragments[VNET_QUEUE_MAX];
 	vnet_buffer*buffer;
-	const uint8_t*packet;
+	uint8_t*packet;
 	uint32_t used;
 	uint16_t mtu,fragment_count;
 	size_t header_length;
@@ -268,6 +269,7 @@ int vnet_rx_worker(void*arg){
 			break;
 		}
 		used=buffer->used_length;
+		header=(virtio_net_hdr*)buffer->data;
 		fragment_count=1;
 		if(net->mergeable_rx&&used>=net->header_length)
 			fragment_count=vnet_le16(((virtio_net_hdr*)buffer->data)->num_buffers);
@@ -311,6 +313,8 @@ int vnet_rx_worker(void*arg){
 			}
 			packet=pair->rx_frame;
 		}
+		if(deliver&&vnet_complete_rx_checksum(net,header,packet,length)!=0)
+			deliver=false;
 		if(deliver&&length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
 			(void)ethernet_receive(net->netdev,packet,length);
 		for(unsigned i=0;i<count;i++){
@@ -386,6 +390,9 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 	header=(virtio_net_hdr*)selected->data;
 	memzero(header,pair->net->header_length);
 	memcpy(selected->data+pair->net->header_length,packet,length);
+	vnet_prepare_tx_checksum(
+		pair->net,header,selected->data+pair->net->header_length,length
+	);
 	sg=(virtio_sg){
 		.addr=selected->data,
 		.length=pair->net->header_length+length,
