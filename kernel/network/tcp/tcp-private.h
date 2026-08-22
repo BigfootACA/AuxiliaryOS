@@ -90,6 +90,7 @@
 #define TCP_CA_NAME_MAX      16U
 #define TCP_WORK_BATCH       64U
 #define TCP_HEADER_MIN       20U
+#define TCP_WINDOW_SCALE_NONE UINT8_MAX
 
 typedef struct tcp_endpoint tcp_endpoint;
 typedef struct tcp_tx_segment tcp_tx_segment;
@@ -203,6 +204,8 @@ struct tcp_endpoint{
 	uint8_t tos;
 	uint8_t traffic_class;
 	uint8_t pmtudisc;
+	uint8_t snd_wscale;
+	uint8_t rcv_wscale;
 	bool bound;
 	bool registered;
 	bool reuse_address;
@@ -231,6 +234,7 @@ struct tcp_endpoint{
 	bool on_accept_queue;
 	bool released;
 	bool closed;
+	bool window_scale_enabled;
 };
 
 extern spinlock tcp_table_lock;
@@ -244,6 +248,7 @@ extern bool tcp_seq_before(uint32_t first,uint32_t second);
 extern bool tcp_seq_after(uint32_t first,uint32_t second);
 extern bool tcp_seq_between(uint32_t value,uint32_t first,uint32_t last);
 extern uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint);
+extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);
 extern size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint);
 extern void tcp_retransmit_account_locked(tcp_endpoint*endpoint,const tcp_tx_segment*segment);
 extern bool tcp_output_error_retryable(int error);
@@ -323,6 +328,9 @@ extern int tcp_bind_port_locked(
 );
 extern int tcp_autobind(tcp_endpoint*endpoint,uint32_t ifindex);
 extern uint32_t tcp_new_isn(const inet_flow*flow);
+extern uint8_t tcp_receive_scale_locked(const tcp_endpoint*endpoint);
+extern size_t tcp_receive_window_bytes_locked(const tcp_endpoint*endpoint);
+extern uint16_t tcp_syn_receive_window_locked(const tcp_endpoint*endpoint);
 extern uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint);
 extern bool tcp_sequence_in_receive_window_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence
@@ -330,6 +338,11 @@ extern bool tcp_sequence_in_receive_window_locked(
 extern tcp_tx_segment*tcp_segment_new(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t mss,const void*data,size_t data_length
+);
+extern tcp_tx_segment*tcp_segment_new_scaled(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
+	const void*data,size_t data_length
 );
 extern void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
@@ -352,6 +365,7 @@ extern bool tcp_listener_conflict_locked(const tcp_endpoint*endpoint);
 extern tcp_endpoint*tcp_lookup_exact(const inet_flow*flow,uint32_t ifindex);
 extern tcp_endpoint*tcp_lookup_listener(const inet_flow*flow,uint32_t ifindex);
 extern size_t tcp_parse_mss(const uint8_t*options,size_t length,size_t fallback);
+extern uint8_t tcp_parse_window_scale(const uint8_t*options,size_t length);
 extern void tcp_tx_detach_all_locked(tcp_endpoint*endpoint,list_queue*detached);
 extern bool tcp_child_unlink(tcp_endpoint*child);
 extern bool tcp_child_accept_ready(tcp_endpoint*child);
@@ -364,7 +378,7 @@ extern void tcp_ack_update_locked(
 );
 extern int tcp_passive_open(
 	tcp_endpoint*listener,const inet_flow*flow,uint32_t sequence,
-	uint16_t window,size_t peer_mss
+	uint16_t window,size_t peer_mss,uint8_t peer_wscale
 );
 
 extern int tcp_send_reset(
@@ -373,7 +387,7 @@ extern int tcp_send_reset(
 );
 extern int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
-	uint8_t flags,uint16_t window,size_t peer_mss,
+	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	const uint8_t*data,size_t data_length
 );
 extern int tcp_segment_output(

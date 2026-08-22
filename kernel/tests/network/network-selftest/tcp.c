@@ -38,12 +38,16 @@ int network_selftest_tcp(void){
 		0x54,0x43,0x50,0x20,0x70,0x61,0x72,0x74,
 		0x69,0x61,0x6c,0x20,0x41,0x43,0x4b,
 	};
+	static const uint8_t excessive_scale[]={
+		TCPOPT_WINDOW,TCPOLEN_WINDOW,UINT8_MAX,
+	};
 	const uint32_t sequence=UINT32_MAX-31U;
 	const uint32_t syn_sequence=UINT32_C(0x10203040);
 	const uint32_t acknowledgement=UINT32_C(0x50607080);
 	tcp_endpoint*endpoint=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
+	tcp_tx_segment*scaled_syn=NULL;
 	socket owner={.domain=AF_INET,.type=SOCK_STREAM,.protocol=IPPROTO_TCP};
 	struct tcp_info info;
 	socket_buffer option;
@@ -659,6 +663,68 @@ int network_selftest_tcp(void){
 			"reenable TCP quick acknowledgements"
 		);
 	}
+	scaled_syn=tcp_segment_new_scaled(
+		&flow,syn_sequence,0,TH_SYN,65535,1460,5,NULL,0
+	);
+	check(scaled_syn!=NULL,"allocate a scaled TCP SYN segment");
+	if(scaled_syn){
+		const struct tcphdr*header=(const struct tcphdr*)scaled_syn->packet;
+		const uint8_t*options=scaled_syn->packet+sizeof(*header);
+		check(
+			header->doff*4U==28U&&options[0]==TCPOPT_MAXSEG&&
+			options[1]==TCPOLEN_MAXSEG&&options[4]==TCPOPT_NOP&&
+			options[5]==TCPOPT_WINDOW&&options[6]==TCPOLEN_WINDOW&&
+			options[7]==5&&tcp_parse_mss(options,8,0)==1460&&
+			tcp_parse_window_scale(options,8)==5,
+			"encode and parse TCP MSS and Window Scale options"
+		);
+		check(
+			tcp_parse_window_scale(excessive_scale,sizeof(excessive_scale))==
+				TCP_MAX_WINSHIFT,
+			"clamp an excessive TCP Window Scale option"
+		);
+		spinlock_lock(&endpoint->lock);
+		endpoint->receive_limit=8U*1024U*1024U;
+		endpoint->window_clamp=0;
+		endpoint->rcv_wscale=tcp_receive_scale_locked(endpoint);
+		endpoint->window_scale_enabled=true;
+		endpoint->snd_wscale=3;
+		tcp_info_snapshot_locked(endpoint,&info);
+		check(
+			endpoint->rcv_wscale==8&&
+			tcp_peer_window_locked(endpoint,8192)==65536U&&
+			tcp_syn_receive_window_locked(endpoint)==TCP_MAXWIN&&
+			tcp_receive_window_bytes_locked(endpoint)>
+				tcp_receive_window_locked(endpoint)&&
+			(info.tcpi_options&TCPI_OPT_WSCALE)&&
+			info.tcpi_snd_wscale==3&&info.tcpi_rcv_wscale==8,
+			"select, apply, and report TCP window scaling"
+		);
+		endpoint->window_clamp=TCP_MAXWIN;
+		check(
+			tcp_receive_scale_locked(endpoint)==0,
+			"honor the receive-window clamp when selecting a scale"
+		);
+		endpoint->window_clamp=0;
+		endpoint->receive_limit=sizeof(tcp_rx_chunk)+7U;
+		endpoint->receive_bytes=0;
+		endpoint->receive_charge=0;
+		endpoint->rcv_wscale=3;
+		check(
+			tcp_receive_window_bytes_locked(endpoint)==7&&
+			tcp_receive_window_locked(endpoint)==0,
+			"avoid over-advertising a sub-scale receive window"
+		);
+		endpoint->receive_limit=TCP_RECEIVE_BUFFER;
+		endpoint->rcv_wscale=tcp_receive_scale_locked(endpoint);
+		spinlock_unlock(&endpoint->lock);
+		tcp_tx_put(scaled_syn);
+		scaled_syn=NULL;
+		spinlock_lock(&endpoint->lock);
+		endpoint->window_scale_enabled=false;
+		endpoint->snd_wscale=0;
+		spinlock_unlock(&endpoint->lock);
+	}
 	segment=tcp_segment_new(
 		&flow,sequence,0,TH_ACK|TH_FIN,4096,0,payload,sizeof(payload)
 	);
@@ -893,6 +959,7 @@ int network_selftest_tcp(void){
 	if(syn_segment)tcp_tx_put(syn_segment);
 	if(wrap_segment)tcp_tx_put(wrap_segment);
 	if(fin_segment)tcp_tx_put(fin_segment);
+	if(scaled_syn)tcp_tx_put(scaled_syn);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check
 	return failed?EIO:0;

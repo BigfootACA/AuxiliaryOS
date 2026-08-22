@@ -160,6 +160,9 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->delack_max_ms=TCP_DELACK_MAX_DEFAULT_MS;
 	endpoint->linger2=TCP_FIN_WAIT2_MS/1000U;
 	endpoint->quickack=true;
+	endpoint->rcv_wscale=tcp_receive_scale_locked(endpoint);
+	endpoint->snd_wscale=0;
+	endpoint->window_scale_enabled=false;
 	tcp_congestion_reset_locked(endpoint);
 	/* Linux defaults AF_INET6 stream sockets to dual-stack operation. */
 	endpoint->v6_only=false;
@@ -364,7 +367,15 @@ unsigned tcp_delayed_ack_timeout_locked(const tcp_endpoint*endpoint){
 	return MIN(TCP_DELAYED_ACK_MS,endpoint->delack_max_ms);
 }
 
-uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint){
+uint8_t tcp_receive_scale_locked(const tcp_endpoint*endpoint){
+	size_t available=endpoint->receive_limit;
+	uint8_t scale=0;
+	if(endpoint->window_clamp)available=MIN(available,endpoint->window_clamp);
+	while(scale<TCP_MAX_WINSHIFT&&(available>>scale)>TCP_MAXWIN)scale++;
+	return scale;
+}
+
+size_t tcp_receive_window_bytes_locked(const tcp_endpoint*endpoint){
 	size_t available,payload_available;
 	if(endpoint->receive_bytes>=endpoint->receive_limit||endpoint->receive_charge>=endpoint->receive_limit)return 0;
 	payload_available=endpoint->receive_limit-endpoint->receive_bytes;
@@ -372,13 +383,26 @@ uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint){
 	if(available<=sizeof(tcp_rx_chunk))return 0;
 	available=MIN(payload_available,available-sizeof(tcp_rx_chunk));
 	if(endpoint->window_clamp)available=MIN(available,endpoint->window_clamp);
-	return (uint16_t)MIN(available,(size_t)TCP_MAXWIN);
+	return available;
+}
+
+uint16_t tcp_syn_receive_window_locked(const tcp_endpoint*endpoint){
+	return (uint16_t)MIN(
+		tcp_receive_window_bytes_locked(endpoint),(size_t)TCP_MAXWIN
+	);
+}
+
+uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint){
+	size_t available=tcp_receive_window_bytes_locked(endpoint);
+	unsigned scale=endpoint->window_scale_enabled?endpoint->rcv_wscale:0;
+	size_t advertised=available>>scale;
+	return (uint16_t)MIN(advertised,(size_t)TCP_MAXWIN);
 }
 
 bool tcp_sequence_in_receive_window_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence
 ){
-	uint32_t window=tcp_receive_window_locked(endpoint);
+	uint32_t window=(uint32_t)tcp_receive_window_bytes_locked(endpoint);
 	return window&&!tcp_seq_before(sequence,endpoint->rcv_nxt)&&
 		tcp_seq_before(sequence,endpoint->rcv_nxt+window);
 }
@@ -387,10 +411,23 @@ tcp_tx_segment*tcp_segment_new(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t mss,const void*data,size_t data_length
 ){
+	return tcp_segment_new_scaled(
+		flow,sequence,acknowledgement,flags,window,mss,TCP_WINDOW_SCALE_NONE,
+		data,data_length
+	);
+}
+
+tcp_tx_segment*tcp_segment_new_scaled(
+	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
+	uint8_t flags,uint16_t window,size_t mss,uint8_t window_scale,
+	const void*data,size_t data_length
+){
 	tcp_tx_segment*segment;
 	struct tcphdr*header;
 	uint8_t*options;
+	bool include_window_scale=window_scale<=TCP_MAX_WINSHIFT;
 	size_t option_length=has_bit(flags,TH_SYN)?TCPOLEN_MAXSEG:0;
+	if(has_bit(flags,TH_SYN)&&include_window_scale)option_length+=4U;
 	size_t header_length=sizeof(*header)+option_length;
 	size_t total=header_length+data_length;
 	uint16_t checksum;
@@ -425,6 +462,12 @@ tcp_tx_segment*tcp_segment_new(
 		options[1]=TCPOLEN_MAXSEG;
 		uint16_t advertised=htons((uint16_t)MIN(mss,(size_t)UINT16_MAX));
 		memcpy(options+2,&advertised,sizeof(advertised));
+		if(include_window_scale){
+			options[TCPOLEN_MAXSEG]=TCPOPT_NOP;
+			options[TCPOLEN_MAXSEG+1U]=TCPOPT_WINDOW;
+			options[TCPOLEN_MAXSEG+2U]=TCPOLEN_WINDOW;
+			options[TCPOLEN_MAXSEG+3U]=window_scale;
+		}
 	}
 	if(data_length)memcpy(segment->packet+header_length,data,data_length);
 	if(inet_flow_checksum(

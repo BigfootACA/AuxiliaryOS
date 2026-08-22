@@ -17,7 +17,7 @@ int tcp_send_reset(
 
 int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
-	uint8_t flags,uint16_t window,size_t peer_mss,
+	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	const uint8_t*data,size_t data_length
 ){
 	tcp_rx_chunk*chunk=NULL;
@@ -66,6 +66,8 @@ int tcp_input_endpoint(
 		tcp_ack_update_locked(
 			endpoint,sequence,acknowledgement,window,&retired,&close_now,NULL
 		);
+		endpoint->snd_wscale=peer_wscale<=TCP_MAX_WINSHIFT?peer_wscale:0;
+		endpoint->window_scale_enabled=peer_wscale<=TCP_MAX_WINSHIFT;
 		endpoint->state=TCP_ESTABLISHED;
 		tcp_congestion_reset_locked(endpoint);
 		tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
@@ -158,7 +160,7 @@ int tcp_input_endpoint(
 	if(duplicate_ack)
 		retransmit=tcp_duplicate_ack_update_locked(endpoint);
 	if(data_length||has_bit(flags,TH_FIN)){
-		size_t receive_window=tcp_receive_window_locked(endpoint);
+		size_t receive_window=tcp_receive_window_bytes_locked(endpoint);
 		size_t accepted_length=MIN(data_length,receive_window);
 		bool fin_acceptable=has_bit(flags,TH_FIN)&&
 			accepted_length==data_length&&accepted_length<receive_window;
@@ -353,7 +355,7 @@ int tcp_retransmit_snapshot(
 	uint32_t sequence;
 	uint32_t acknowledgement;
 	uint16_t window;
-	uint8_t flags;
+	uint8_t flags,window_scale;
 	size_t header_length,payload_offset=0,payload_length,mss;
 	if(unlikely(
 		!endpoint||!segment||!copy||!flow||!hop_limit||!dont_route
@@ -393,14 +395,19 @@ int tcp_retransmit_snapshot(
 		return 0;
 	}
 	acknowledgement=endpoint->rcv_nxt;
-	window=tcp_receive_window_locked(endpoint);
+	window=has_bit(flags,TH_SYN)?tcp_syn_receive_window_locked(endpoint):
+		tcp_receive_window_locked(endpoint);
 	mss=has_bit(flags,TH_SYN)?endpoint->local_mss:0;
+	window_scale=TCP_WINDOW_SCALE_NONE;
+	if(has_bit(flags,TH_SYN)&&
+		(endpoint->state==TCP_SYN_SENT||endpoint->window_scale_enabled))
+		window_scale=endpoint->rcv_wscale;
 	*hop_limit=endpoint->hop_limit;
 	*dont_route=endpoint->dont_route;
 	data=segment->packet+header_length+payload_offset;
 	spinlock_unlock(&endpoint->lock);
-	*copy=tcp_segment_new(
-		flow,sequence,acknowledgement,flags,window,mss,
+	*copy=tcp_segment_new_scaled(
+		flow,sequence,acknowledgement,flags,window,mss,window_scale,
 		data,payload_length
 	);
 	if(unlikely(!*copy))return errno?:ENOMEM;

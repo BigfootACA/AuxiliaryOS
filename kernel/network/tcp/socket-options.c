@@ -124,6 +124,11 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_retransmits=(uint8_t)MIN(current_retransmits,UINT8_MAX);
 	info->tcpi_probes=(uint8_t)MIN(endpoint->keepalive_probes,UINT8_MAX);
 	info->tcpi_backoff=info->tcpi_retransmits;
+	if(endpoint->window_scale_enabled){
+		info->tcpi_options|=TCPI_OPT_WSCALE;
+		info->tcpi_snd_wscale=endpoint->snd_wscale;
+		info->tcpi_rcv_wscale=endpoint->rcv_wscale;
+	}
 	info->tcpi_rto=(uint32_t)MIN((uint64_t)rto_ms*1000U,UINT32_MAX);
 	info->tcpi_ato=tcp_delayed_ack_timeout_locked(endpoint)*1000U;
 	info->tcpi_snd_mss=(uint32_t)MIN(mss,(size_t)UINT32_MAX);
@@ -152,7 +157,9 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_data_segs_out=endpoint->data_segments_out;
 	info->tcpi_bytes_sent=endpoint->bytes_sent_total;
 	info->tcpi_snd_wnd=endpoint->snd_wnd;
-	info->tcpi_rcv_wnd=tcp_receive_window_locked(endpoint);
+	info->tcpi_rcv_wnd=(uint32_t)MIN(
+		tcp_receive_window_bytes_locked(endpoint),(size_t)UINT32_MAX
+	);
 }
 
 static size_t tcp_buffer_size(int requested){

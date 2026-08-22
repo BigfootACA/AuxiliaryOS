@@ -143,7 +143,7 @@ void tcp_ack_update_locked(
 	update_window=endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV||tcp_seq_after(sequence,endpoint->snd_wl1)||
 		(sequence==endpoint->snd_wl1&&!tcp_seq_before(acknowledgement,endpoint->snd_wl2));
 	if(update_window){
-		endpoint->snd_wnd=window;
+		endpoint->snd_wnd=tcp_peer_window_locked(endpoint,window);
 		endpoint->snd_wl1=sequence;
 		endpoint->snd_wl2=acknowledgement;
 	}
@@ -211,7 +211,10 @@ void tcp_ack_update_locked(
 	}
 }
 
-int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequence,uint16_t window,size_t peer_mss){
+int tcp_passive_open(
+	tcp_endpoint*listener,const inet_flow*flow,uint32_t sequence,uint16_t window,
+	size_t peer_mss,uint8_t peer_wscale
+){
 	tcp_endpoint*child=NULL,*other;
 	tcp_tx_segment*synack=NULL;
 	uint32_t iss;
@@ -245,10 +248,13 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->irs=sequence;
 	child->rcv_nxt=sequence+1U;
 	child->snd_wnd=window;
+	child->snd_wscale=peer_wscale<=TCP_MAX_WINSHIFT?peer_wscale:0;
+	child->window_scale_enabled=peer_wscale<=TCP_MAX_WINSHIFT;
 	child->peer_mss=MAX((size_t)1,peer_mss);
 	spinlock_lock(&listener->lock);
 	child->receive_limit=listener->receive_limit;
 	child->window_clamp=listener->window_clamp;
+	child->rcv_wscale=tcp_receive_scale_locked(child);
 	child->send_limit=listener->send_limit;
 	child->notsent_lowat=listener->notsent_lowat;
 	child->defer_accept_retries=listener->defer_accept_retries;
@@ -295,8 +301,11 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->iss=iss;
 	child->snd_una=iss;
 	child->snd_nxt=iss;
-	receive_window=tcp_receive_window_locked(child);
-	synack=tcp_segment_new(flow,iss,child->rcv_nxt,TH_SYN|TH_ACK,receive_window,child->local_mss,NULL,0);
+	receive_window=tcp_syn_receive_window_locked(child);
+	synack=tcp_segment_new_scaled(
+		flow,iss,child->rcv_nxt,TH_SYN|TH_ACK,receive_window,child->local_mss,
+		child->window_scale_enabled?child->rcv_wscale:TCP_WINDOW_SCALE_NONE,NULL,0
+	);
 	if(unlikely(!synack)){
 		r=errno?:ENOMEM;
 		goto done;

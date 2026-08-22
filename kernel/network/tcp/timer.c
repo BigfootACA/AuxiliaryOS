@@ -474,6 +474,7 @@ int tcp_receive(
 	inet_flow wire_flow,flow;
 	tcp_endpoint*endpoint;
 	size_t header_length,data_length,sequence_length,peer_mss;
+	uint8_t peer_wscale;
 	uint32_t sequence,acknowledgement;
 	uint16_t checksum,window;
 	uint8_t flags;
@@ -508,9 +509,12 @@ int tcp_receive(
 		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN,
 		flow.local.address.family==AF_INET6?TCP_MSS_DESIRED:TCP_MSS_DEFAULT
 	);
+	peer_wscale=tcp_parse_window_scale(
+		wire+TCP_HEADER_MIN,header_length-TCP_HEADER_MIN
+	);
 	if((endpoint=tcp_lookup_exact(&flow,info->ifindex))){
 		r=tcp_input_endpoint(
-			endpoint,sequence,acknowledgement,flags,window,peer_mss,
+			endpoint,sequence,acknowledgement,flags,window,peer_mss,peer_wscale,
 			data,data_length
 		);
 		tcp_endpoint_put(endpoint);
@@ -522,7 +526,7 @@ int tcp_receive(
 			tcp_endpoint_put(endpoint);
 			return 0;
 		}
-		r=tcp_passive_open(endpoint,&flow,sequence,window,peer_mss);
+		r=tcp_passive_open(endpoint,&flow,sequence,window,peer_mss,peer_wscale);
 		tcp_endpoint_put(endpoint);
 		return r;
 	}

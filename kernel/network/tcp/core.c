@@ -33,6 +33,14 @@ uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint){
 	return endpoint->snd_nxt-endpoint->snd_una;
 }
 
+uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window){
+	uint32_t value=window;
+	if(endpoint->window_scale_enabled&&endpoint->snd_wscale)
+		value=UINT32_MAX>>endpoint->snd_wscale<value?
+			UINT32_MAX:value<<endpoint->snd_wscale;
+	return value;
+}
+
 size_t tcp_effective_mss_locked(const tcp_endpoint*endpoint){
 	return MAX((size_t)1,MIN(endpoint->local_mss,endpoint->peer_mss));
 }
@@ -128,7 +136,8 @@ bool tcp_duplicate_ack_locked(
 	return has_bit(flags,TH_ACK)&&acknowledgement==endpoint->snd_una&&
 		endpoint->snd_una!=endpoint->snd_nxt&&endpoint->send_bytes&&
 		sequence==endpoint->rcv_nxt&&!data_length&&
-		!(flags&~(TH_ACK|TH_ECE|TH_CWR))&&window==endpoint->snd_wnd;
+		!(flags&~(TH_ACK|TH_ECE|TH_CWR))&&
+		tcp_peer_window_locked(endpoint,window)==endpoint->snd_wnd;
 }
 
 /* Return the oldest segment with a reference when fast retransmit starts. */
