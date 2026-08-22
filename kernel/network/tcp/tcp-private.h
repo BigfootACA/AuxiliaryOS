@@ -548,6 +548,7 @@ extern int tcp_listen(socket*sock,int backlog);
 extern int tcp_accept(socket*sock,socket*accepted,int flags,socket_address*peer);
 extern size_t tcp_send_available_locked(const tcp_endpoint*endpoint);
 extern size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint);
+extern bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint);
 extern bool tcp_send_cork_locked(
 	const tcp_endpoint*endpoint,int flags,size_t length,size_t mss,
 	bool pending

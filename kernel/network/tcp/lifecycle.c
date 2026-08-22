@@ -336,7 +336,7 @@ uint32_t tcp_poll(socket*sock,poll_table*table){
 			endpoint->connect_ready||endpoint->write_shutdown||endpoint->closed||endpoint->state==TCP_CLOSE||
 			((endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT)&&
 				tcp_send_available_locked(endpoint)&&
-				tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat)
+				tcp_notsent_lowat_ready_locked(endpoint))
 		)mask|=POLLOUT|POLLWRNORM;
 	}
 	if(endpoint->closed||endpoint->state==TCP_CLOSE||endpoint->state==TCP_TIME_WAIT)mask|=POLLHUP;

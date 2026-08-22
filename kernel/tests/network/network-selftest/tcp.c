@@ -1190,6 +1190,91 @@ int network_selftest_tcp(void){
 		if(replacement)tcp_tx_put(replacement);
 		if(coalesced)tcp_endpoint_put(coalesced);
 	}
+	{
+		tcp_endpoint*lowat;
+		tcp_tx_segment*tail;
+		socket lowat_owner={
+			.domain=AF_INET,
+			.type=SOCK_STREAM,
+			.protocol=IPPROTO_TCP,
+		};
+		socket_iovec append_iov={
+			.base=(uintn_t)(payload+11),
+			.length=5,
+		};
+		socket_message append_message={
+			.iov=&append_iov,
+			.iov_count=1,
+			.length=append_iov.length,
+			.flags=MSG_DONTWAIT|MSG_MORE,
+		};
+		socket_iovec blocked_iov={
+			.base=(uintn_t)(payload+16),
+			.length=1,
+		};
+		socket_message blocked_message={
+			.iov=&blocked_iov,
+			.iov_count=1,
+			.length=blocked_iov.length,
+			.flags=MSG_DONTWAIT|MSG_MORE,
+		};
+		size_t sent=SIZE_MAX;
+		uint32_t poll_mask;
+		bool combined=false,strict_boundary=false;
+		spinlock_init(&lowat_owner.lock);
+		lowat=tcp_endpoint_new(&lowat_owner,AF_INET);
+		tail=tcp_segment_new(
+			&flow,syn_sequence,acknowledgement,TH_ACK,4096,0,payload,11
+		);
+		check(lowat&&tail,"allocate a TCP notsent-low-water endpoint");
+		if(lowat&&tail){
+			lowat_owner.private=lowat;
+			spinlock_lock(&lowat->lock);
+			lowat->state=TCP_ESTABLISHED;
+			lowat->flow=flow;
+			lowat->snd_una=syn_sequence;
+			lowat->snd_nxt=syn_sequence;
+			lowat->local_mss=32;
+			lowat->peer_mss=32;
+			lowat->notsent_lowat=11;
+			tcp_tx_queue_locked(lowat,tail);
+			tail->corked=true;
+			spinlock_unlock(&lowat->lock);
+			check(
+				tcp_sendmsg(&lowat_owner,&append_message,&sent)==0&&sent==5,
+				"fill an appendable TCP tail at the notsent low-water limit"
+			);
+			spinlock_lock(&lowat->lock);
+			if(lowat->retransmit.tail){
+				container_val(current,lowat->retransmit.tail,tcp_tx_segment,node);
+				combined=lowat->retransmit.count==1&&current->payload_length==16&&
+					current->corked&&!current->transmitted;
+			}
+			lowat->local_mss=16;
+			lowat->peer_mss=16;
+			lowat->notsent_lowat=16;
+			strict_boundary=!tcp_notsent_lowat_ready_locked(lowat);
+			spinlock_unlock(&lowat->lock);
+			check(combined,"coalesce below-MSS TCP data without adding a queue node");
+			poll_mask=tcp_poll(&lowat_owner,NULL);
+			sent=SIZE_MAX;
+			check(
+				strict_boundary&&!(poll_mask&(POLLOUT|POLLWRNORM))&&
+				tcp_sendmsg(&lowat_owner,&blocked_message,&sent)==EAGAIN&&
+				sent==0,
+				"block TCP writes at the exact notsent low-water boundary"
+			);
+			spinlock_lock(&lowat->lock);
+			lowat->notsent_lowat=17;
+			spinlock_unlock(&lowat->lock);
+			check(
+				tcp_poll(&lowat_owner,NULL)&(POLLOUT|POLLWRNORM),
+				"restore TCP write readiness below the notsent low-water limit"
+			);
+		}
+		if(tail)tcp_tx_put(tail);
+		if(lowat)tcp_endpoint_put(lowat);
+	}
 	urgent_segment=tcp_segment_new(
 		&flow,sequence,acknowledgement,TH_ACK|TH_URG,4096,0,payload,5
 	);

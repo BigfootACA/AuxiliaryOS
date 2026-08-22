@@ -25,6 +25,11 @@ size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
 	return total;
 }
 
+bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint){
+	return endpoint&&
+		tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat;
+}
+
 static bool tcp_send_tail_appendable_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,size_t mss
 ){
@@ -37,7 +42,7 @@ static bool tcp_send_tail_appendable_locked(
 		endpoint->snd_nxt==segment->end_sequence;
 }
 
-static tcp_tx_segment*tcp_send_tail_get_locked(
+static tcp_tx_segment*tcp_send_tail_locked(
 	tcp_endpoint*endpoint,size_t mss
 ){
 	tcp_tx_segment*segment;
@@ -45,7 +50,13 @@ static tcp_tx_segment*tcp_send_tail_get_locked(
 	container_val(candidate,endpoint->retransmit.tail,tcp_tx_segment,node);
 	segment=candidate;
 	if(!tcp_send_tail_appendable_locked(endpoint,segment,mss))return NULL;
-	return tcp_tx_get(segment);
+	return segment;
+}
+
+static tcp_tx_segment*tcp_send_tail_get_locked(
+	tcp_endpoint*endpoint,size_t mss
+){
+	return tcp_tx_get(tcp_send_tail_locked(endpoint,mss));
 }
 
 static bool tcp_notsent_before_locked(
@@ -190,7 +201,15 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			if(done)goto locked;
 			if((r=tcp_take_error_locked(endpoint)))goto locked;
 		}
-		while(!(available=tcp_send_available_locked(endpoint))){
+		for(;;){
+			available=tcp_send_available_locked(endpoint);
+			mss=tcp_effective_mss_locked(endpoint);
+			if(
+				available&&(
+					tcp_notsent_lowat_ready_locked(endpoint)||
+					(!oob&&tcp_send_tail_locked(endpoint,mss))
+				)
+			)break;
 			if(endpoint->error){
 				if(done)goto locked;
 				if((r=tcp_take_error_locked(endpoint)))goto locked;
@@ -226,7 +245,6 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			r=ENOTCONN;
 			goto locked;
 		}
-		mss=tcp_effective_mss_locked(endpoint);
 		if(!oob)tail=tcp_send_tail_get_locked(endpoint,mss);
 		if(tail)take=MIN(
 			message->length-done,
