@@ -283,6 +283,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				hop_limit=endpoint->hop_limit;
 				dont_route=endpoint->dont_route;
 				tcp_persist_start_locked(endpoint);
+				tcp_persist_probe_locked(endpoint);
 				endpoint->persist_rto_ms=MIN(
 					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
 					TCP_PERSIST_MAX_MS
@@ -311,6 +312,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		probe_window=tcp_receive_window_locked(endpoint);
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route;
+		tcp_persist_probe_locked(endpoint);
 		endpoint->persist_rto_ms=endpoint->persist_rto_ms?
 			MIN(
 				tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),

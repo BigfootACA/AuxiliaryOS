@@ -174,6 +174,22 @@ int network_selftest_tcp(void){
 	endpoint->total_rto=0;
 	endpoint->total_rto_recoveries=0;
 	endpoint->total_rto_time_ms=0;
+	tcp_persist_start_locked(endpoint);
+	tcp_persist_probe_locked(endpoint);
+	tcp_persist_probe_locked(endpoint);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->persist_active&&endpoint->persist_probes==2&&
+		info.tcpi_probes==2,
+		"report unanswered TCP zero-window probes through TCP_INFO"
+	);
+	tcp_persist_stop_locked(endpoint);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		!endpoint->persist_active&&!endpoint->persist_probes&&
+		!info.tcpi_probes,
+		"clear TCP zero-window probe accounting when persistence stops"
+	);
 	spinlock_unlock(&endpoint->lock);
 	spinlock_lock(&endpoint->lock);
 	endpoint->send_waiters=1;

@@ -364,15 +364,22 @@ void tcp_persist_stop_locked(tcp_endpoint*endpoint){
 	endpoint->persist_active=false;
 	endpoint->persist_deadline=0;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
+	endpoint->persist_probes=0;
 }
 
 void tcp_persist_start_locked(tcp_endpoint*endpoint){
 	if(endpoint->persist_active)return;
 	endpoint->persist_active=true;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
+	endpoint->persist_probes=0;
 	endpoint->persist_deadline=
 		timer_read_milliseconds()+endpoint->persist_rto_ms;
 	wait_queue_wake(&tcp_timer_wait);
+}
+
+void tcp_persist_probe_locked(tcp_endpoint*endpoint){
+	if(endpoint&&endpoint->persist_active&&endpoint->persist_probes<UINT_MAX)
+		endpoint->persist_probes++;
 }
 
 bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint){
