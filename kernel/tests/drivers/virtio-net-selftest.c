@@ -40,6 +40,7 @@
 #define TEST_VIRTIO_NET_F_STATUS 16
 #define TEST_VIRTIO_NET_F_CTRL_VQ 17
 #define TEST_VIRTIO_NET_F_CTRL_RX 18
+#define TEST_VIRTIO_NET_F_CTRL_VLAN 19
 #define TEST_VIRTIO_NET_F_GUEST_ANNOUNCE 21
 #define TEST_VIRTIO_NET_F_MQ 22
 #define TEST_VIRTIO_NET_F_CTRL_MAC_ADDR 23
@@ -58,6 +59,9 @@
 #define TEST_CTRL_RX_ALLMULTI 1U
 #define TEST_CTRL_MAC 1U
 #define TEST_CTRL_MAC_ADDR_SET 1U
+#define TEST_CTRL_VLAN 2U
+#define TEST_CTRL_VLAN_ADD 0U
+#define TEST_CTRL_VLAN_DEL 1U
 #define TEST_CTRL_ANNOUNCE 3U
 #define TEST_CTRL_ANNOUNCE_ACK 0U
 #define TEST_CTRL_MQ 4U
@@ -110,7 +114,10 @@ typedef struct vnet_test_transport{
 	uint16_t device_rss_table_size;
 	uint32_t device_rss_hash_types;
 	uint8_t device_rss_key_size;
+	uint16_t device_vlan;
+	unsigned vlan_commands;
 	unsigned announce_acks;
+	bool device_vlan_present;
 	bool rss_configured;
 	bool hash_configured;
 }vnet_test_transport;
@@ -247,6 +254,21 @@ static void vnet_test_control(vnet_test_transport*test){
 			else if(header->command==TEST_CTRL_RX_ALLMULTI)test->device_allmulti=payload[0]!=0;
 		}else if(accepted&&header->class==TEST_CTRL_MAC&&header->command==TEST_CTRL_MAC_ADDR_SET&&payload_length==ETH_ALEN)
 			memcpy(test->device_mac,payload,ETH_ALEN);
+		else if(accepted&&header->class==TEST_CTRL_VLAN&&payload_length==2){
+			uint16_t vid=vnet_test_load_le16(payload);
+			valid=vid<=0x0fffU&&(
+				header->command==TEST_CTRL_VLAN_ADD||
+				header->command==TEST_CTRL_VLAN_DEL
+			);
+			if(valid&&header->command==TEST_CTRL_VLAN_ADD){
+				test->device_vlan=vid;
+				test->device_vlan_present=true;
+			}else if(valid&&test->device_vlan_present&&test->device_vlan==vid)
+				test->device_vlan_present=false;
+			else if(valid&&header->command==TEST_CTRL_VLAN_DEL)valid=false;
+			accepted=valid;
+			if(valid)test->vlan_commands++;
+		}
 		else if(accepted&&header->class==TEST_CTRL_ANNOUNCE&&header->command==TEST_CTRL_ANNOUNCE_ACK&&!payload_length){
 			test->config[6]&=(uint8_t)~TEST_VNET_STATUS_ANNOUNCE;
 			__atomic_add_fetch(&test->announce_acks,1,__ATOMIC_RELEASE);
@@ -694,7 +716,7 @@ int virtio_net_selftest(void){
 	test.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
-		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
 		BIT(TEST_VIRTIO_NET_F_RSS)|BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX);
@@ -720,14 +742,15 @@ int virtio_net_selftest(void){
 		BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_NET_F_MTU)|
 		BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
-		BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
+		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
 		BIT(TEST_VIRTIO_NET_F_MQ)|BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|
 		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS)|
 		BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX)))==
 		(BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
-		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
 		BIT(TEST_VIRTIO_NET_F_RSS)|BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX)));
@@ -782,6 +805,17 @@ int virtio_net_selftest(void){
 	test.vdev.features|=BIT(TEST_VIRTIO_NET_F_CTRL_RX);
 	check(netdev_set_flags(dev,0,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==0);
 	check(!test.device_promisc&&!test.device_allmulti);
+	check(netdev_vlan_rx_add_vid(dev,ETH_P_8021Q,42)==0);
+	check(test.device_vlan_present&&test.device_vlan==42&&test.vlan_commands==1);
+	test.reject_once=true;
+	test.reject_class=TEST_CTRL_VLAN;
+	test.reject_command=TEST_CTRL_VLAN_DEL;
+	check(netdev_vlan_rx_kill_vid(dev,ETH_P_8021Q,42)==EIO);
+	check(test.device_vlan_present&&test.vlan_commands==1);
+	check(netdev_vlan_rx_add_vid(dev,ETH_P_IP,42)==EINVAL);
+	check(netdev_vlan_rx_add_vid(dev,ETH_P_8021Q,0x1000)==EINVAL);
+	check(netdev_vlan_rx_kill_vid(dev,ETH_P_8021Q,42)==0);
+	check(!test.device_vlan_present&&test.vlan_commands==2);
 	{
 		unsigned commands=test.ctrl_commands;
 		check(netdev_set_flags(dev,NETDEV_F_NOARP,NETDEV_F_NOARP)==0);
@@ -997,7 +1031,8 @@ unregister:
 		virtio_unregister_device(&hash_only.vdev);
 	}
 	invalid.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
-		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
+		BIT(TEST_VIRTIO_NET_F_MQ)|
 		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS);
 	memcpy(invalid.config,mac,sizeof(mac));
 	invalid.vdev.ops=&vnet_test_ops;
@@ -1008,7 +1043,7 @@ unregister:
 	if(!r){
 		check(!(
 			invalid.driver_features&(
-				BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
+				BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
 				BIT(TEST_VIRTIO_NET_F_MQ)|BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|
 				BIT(TEST_VIRTIO_NET_F_RSS)
 			)

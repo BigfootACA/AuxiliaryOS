@@ -120,6 +120,8 @@ static const net_device_ops vnet_ops={
 	.set_mtu=vnet_set_mtu,
 	.set_mac_address=vnet_set_mac_address,
 	.set_rx_mode=vnet_set_rx_mode,
+	.vlan_rx_add_vid=vnet_vlan_rx_add_vid,
+	.vlan_rx_kill_vid=vnet_vlan_rx_kill_vid,
 };
 
 static uint16_t vnet_online_cpu_count(void){
@@ -206,7 +208,8 @@ static int vnet_probe(virtio_device*vdev){
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
-		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|
+		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
+			BIT(VIRTIO_NET_F_MQ)|
 			BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|
 			BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS);
 	r=virtio_negotiate_features(vdev,wanted);
@@ -363,6 +366,7 @@ static virtio_driver vnet_driver={
 	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
+		BIT(VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
 		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
 		BIT(VIRTIO_NET_F_RSS)|BIT(VIRTIO_NET_F_SPEED_DUPLEX),

@@ -171,6 +171,35 @@ int vnet_set_rx_mode(net_device*dev,uint32_t flags){
 	return 0;
 }
 
+static int vnet_vlan_rx_update(
+	net_device*dev,uint16_t protocol,uint16_t vid,uint8_t command
+){
+	virtio_net*net=vnet_from_dev(dev);
+	uint16_t value;
+	(void)protocol;
+	if(unlikely(!net))RET(ENODEV);
+	if(
+		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))||
+		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VLAN))
+	)RET(EOPNOTSUPP);
+	value=vnet_le16(vid);
+	return vnet_control_command(
+		net,VIRTIO_NET_CTRL_VLAN,command,&value,sizeof(value)
+	);
+}
+
+int vnet_vlan_rx_add_vid(net_device*dev,uint16_t protocol,uint16_t vid){
+	return vnet_vlan_rx_update(
+		dev,protocol,vid,VIRTIO_NET_CTRL_VLAN_ADD
+	);
+}
+
+int vnet_vlan_rx_kill_vid(net_device*dev,uint16_t protocol,uint16_t vid){
+	return vnet_vlan_rx_update(
+		dev,protocol,vid,VIRTIO_NET_CTRL_VLAN_DEL
+	);
+}
+
 int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]){
 	static const uint8_t default_key[VNET_RSS_KEY_MAX]={
 		0x6d,0x5a,0x56,0xda,0x25,0x5b,0x0e,0xc2,

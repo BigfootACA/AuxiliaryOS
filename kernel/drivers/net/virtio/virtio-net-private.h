@@ -29,6 +29,7 @@
 #define VIRTIO_NET_F_STATUS 16
 #define VIRTIO_NET_F_CTRL_VQ 17
 #define VIRTIO_NET_F_CTRL_RX 18
+#define VIRTIO_NET_F_CTRL_VLAN 19
 #define VIRTIO_NET_F_GUEST_ANNOUNCE 21
 #define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
@@ -42,6 +43,9 @@
 #define VIRTIO_NET_CTRL_RX_ALLMULTI 1U
 #define VIRTIO_NET_CTRL_MAC 1U
 #define VIRTIO_NET_CTRL_MAC_ADDR_SET 1U
+#define VIRTIO_NET_CTRL_VLAN 2U
+#define VIRTIO_NET_CTRL_VLAN_ADD 0U
+#define VIRTIO_NET_CTRL_VLAN_DEL 1U
 #define VIRTIO_NET_CTRL_ANNOUNCE 3U
 #define VIRTIO_NET_CTRL_ANNOUNCE_ACK 0U
 #define VIRTIO_NET_CTRL_MQ 4U
@@ -181,6 +185,8 @@ static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout m
 extern virtio_net*vnet_from_dev(net_device*dev);
 extern int vnet_set_mac_address(net_device*dev,const void*address,size_t length);
 extern int vnet_set_rx_mode(net_device*dev,uint32_t flags);
+extern int vnet_vlan_rx_add_vid(net_device*dev,uint16_t protocol,uint16_t vid);
+extern int vnet_vlan_rx_kill_vid(net_device*dev,uint16_t protocol,uint16_t vid);
 extern int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]);
 extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
 extern int vnet_ack_link_announce(virtio_net*net);
