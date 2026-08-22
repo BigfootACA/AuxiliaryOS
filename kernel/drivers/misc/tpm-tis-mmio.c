@@ -473,7 +473,9 @@ static int tpm_tis_remove(device*dev){
 }
 
 static of_match tpm_tis_of_match[]={
+	{"at97sc3201",NULL},
 	{"atmel,at97sc3204",NULL},
+	{"socionext,synquacer-tpm-mmio",NULL},
 	{"tcg,tpm-tis-mmio",NULL},
 	{NULL,NULL},
 };
