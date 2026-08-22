@@ -1,5 +1,122 @@
 #include "tcp-private.h"
 
+static size_t tcp_rx_chunk_length(const tcp_rx_chunk*chunk){
+	return chunk&&chunk->length>=chunk->offset?
+		chunk->length-chunk->offset:0;
+}
+
+static bool tcp_rx_room_locked(
+	const tcp_endpoint*endpoint,const tcp_rx_chunk*chunk,size_t length
+){
+	size_t bytes,charge;
+	if(unlikely(!endpoint||!chunk||!length))return false;
+	if(
+		endpoint->receive_bytes>endpoint->receive_limit||
+		endpoint->out_of_order_bytes>endpoint->receive_limit-endpoint->receive_bytes
+	)return false;
+	bytes=endpoint->receive_bytes+endpoint->out_of_order_bytes;
+	if(length>endpoint->receive_limit-bytes)return false;
+	if(
+		endpoint->receive_charge>endpoint->receive_limit||
+		endpoint->out_of_order_charge>endpoint->receive_limit-endpoint->receive_charge
+	)return false;
+	charge=endpoint->receive_charge+endpoint->out_of_order_charge;
+	return chunk->charge<=endpoint->receive_limit-charge;
+}
+
+static void tcp_rx_account_locked(tcp_endpoint*endpoint,size_t length){
+	endpoint->bytes_received_total=UINT64_MAX-length<endpoint->bytes_received_total?
+		UINT64_MAX:endpoint->bytes_received_total+length;
+	if(endpoint->data_segments_in<UINT32_MAX)endpoint->data_segments_in++;
+}
+
+static void tcp_rx_insert_before(
+	list_queue*queue,list*before,list*item
+){
+	item->next=before;
+	item->prev=before?before->prev:queue->tail;
+	if(item->prev)item->prev->next=item;
+	else queue->head=item;
+	if(before)before->prev=item;
+	else queue->tail=item;
+	queue->count++;
+}
+
+size_t tcp_rx_queue_out_of_order_locked(
+	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length
+){
+	list*node;
+	if(unlikely(
+		!endpoint||!chunk||!length||length>UINT32_MAX||
+		chunk->offset>chunk->length||length>chunk->length-chunk->offset||
+		!tcp_seq_after(sequence,endpoint->rcv_nxt)
+	))return 0;
+	for(node=endpoint->out_of_order.head;node;node=node->next){
+		container_val(existing,node,tcp_rx_chunk,node);
+		size_t existing_length=tcp_rx_chunk_length(existing);
+		uint32_t existing_end=existing->sequence+(uint32_t)existing_length;
+		uint32_t end=sequence+(uint32_t)length;
+		if(!tcp_seq_before(sequence,existing_end))continue;
+		if(!tcp_seq_after(end,existing->sequence))break;
+		if(!tcp_seq_before(sequence,existing->sequence)){
+			size_t duplicate=(size_t)(existing_end-sequence);
+			if(duplicate>=length)return 0;
+			chunk->offset+=duplicate;
+			sequence+=(uint32_t)duplicate;
+			length-=duplicate;
+			continue;
+		}
+		length=(size_t)(existing->sequence-sequence);
+		break;
+	}
+	if(!length||!tcp_rx_room_locked(endpoint,chunk,length))return 0;
+	chunk->sequence=sequence;
+	chunk->length=chunk->offset+length;
+	tcp_rx_insert_before(&endpoint->out_of_order,node,&chunk->node);
+	endpoint->out_of_order_bytes+=length;
+	endpoint->out_of_order_charge+=chunk->charge;
+	tcp_rx_account_locked(endpoint,length);
+	return length;
+}
+
+static size_t tcp_rx_promote_limit_locked(
+	tcp_endpoint*endpoint,bool limited,uint32_t limit
+){
+	size_t promoted=0;
+	while(endpoint&&endpoint->out_of_order.head){
+		tcp_rx_chunk*chunk;
+		size_t length,stored_length;
+		container_val(found,endpoint->out_of_order.head,tcp_rx_chunk,node);
+		chunk=found;
+		if(chunk->sequence!=endpoint->rcv_nxt)break;
+		stored_length=tcp_rx_chunk_length(chunk);
+		length=stored_length;
+		if(unlikely(!length))break;
+		if(limited){
+			if(!tcp_seq_before(chunk->sequence,limit))break;
+			if(tcp_seq_after(
+				chunk->sequence+(uint32_t)length,limit
+			))length=(size_t)(limit-chunk->sequence);
+		}
+		if(unlikely(!length))break;
+		list_queue_remove(&endpoint->out_of_order,&chunk->node);
+		endpoint->out_of_order_bytes-=stored_length;
+		endpoint->out_of_order_charge-=chunk->charge;
+		chunk->length=chunk->offset+length;
+		list_queue_push(&endpoint->receive,&chunk->node);
+		endpoint->receive_bytes+=length;
+		endpoint->receive_charge+=chunk->charge;
+		endpoint->rcv_nxt+=(uint32_t)length;
+		promoted+=length;
+	}
+	if(promoted)wait_queue_wake_all(&endpoint->read_wait);
+	return promoted;
+}
+
+size_t tcp_rx_promote_locked(tcp_endpoint*endpoint){
+	return tcp_rx_promote_limit_locked(endpoint,false,0);
+}
+
 int tcp_send_reset(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,size_t sequence_length
@@ -23,13 +140,17 @@ int tcp_input_endpoint(
 	tcp_rx_chunk*chunk=NULL;
 	tcp_tx_segment*retransmit=NULL;
 	list_queue retired=list_queue_initiator;
+	list_queue discarded=list_queue_initiator;
+	list*discarded_node;
 	inet_flow flow;
 	uint32_t ack_sequence=0,ack_send_sequence=0;
+	uint32_t fin_sequence=sequence+(uint32_t)data_length;
 	uint16_t receive_window=0;
 	uint8_t hop_limit=0;
 	bool dont_route=false,send_ack=false,send_reset=false;
 	bool close_now=false,accept_child=false;
-	bool accepted_data=false,duplicate_ack=false;
+	bool accepted_data=false,duplicate_ack=false,out_of_order=false;
+	bool promoted_data=false;
 	int abort_error=0,r=0;
 	if(data_length){
 		if(unlikely(data_length>SIZE_MAX-sizeof(*chunk)))return SETERR(ENOMEM);
@@ -129,11 +250,13 @@ int tcp_input_endpoint(
 		send_ack=true;
 		goto snapshot_ack;
 	}
-	if(tcp_seq_after(sequence,endpoint->rcv_nxt)){
+	out_of_order=tcp_seq_after(sequence,endpoint->rcv_nxt);
+	if(out_of_order&&!tcp_sequence_in_receive_window_locked(endpoint,sequence)){
 		send_ack=true;
 		goto snapshot_ack;
 	}
-	if(tcp_seq_before(sequence,endpoint->rcv_nxt)){
+	if(out_of_order)send_ack=true;
+	else if(tcp_seq_before(sequence,endpoint->rcv_nxt)){
 		size_t sequence_space=data_length+
 			(has_bit(flags,TH_FIN)?1U:0U);
 		uint32_t duplicate=endpoint->rcv_nxt-sequence;
@@ -161,8 +284,11 @@ int tcp_input_endpoint(
 		retransmit=tcp_duplicate_ack_update_locked(endpoint);
 	if(data_length||has_bit(flags,TH_FIN)){
 		size_t receive_window=tcp_receive_window_bytes_locked(endpoint);
-		size_t accepted_length=MIN(data_length,receive_window);
-		bool fin_acceptable=has_bit(flags,TH_FIN)&&
+		size_t sequence_offset=out_of_order?
+			(size_t)(sequence-endpoint->rcv_nxt):0;
+		size_t accepted_length=sequence_offset<receive_window?
+			MIN(data_length,receive_window-sequence_offset):0;
+		bool fin_acceptable=!out_of_order&&has_bit(flags,TH_FIN)&&
 			accepted_length==data_length&&accepted_length<receive_window;
 		bool receive_state=!endpoint->peer_fin&&(
 			endpoint->state==TCP_ESTABLISHED||
@@ -178,34 +304,48 @@ int tcp_input_endpoint(
 			send_ack=true;
 			goto snapshot_ack;
 		}
-		if(accepted_length){
-			if(
-				chunk->charge<=endpoint->receive_limit&&
-				endpoint->receive_charge<=
-				endpoint->receive_limit-chunk->charge&&
-				accepted_length<=endpoint->receive_limit&&
-				endpoint->receive_bytes<=
-				endpoint->receive_limit-accepted_length
-			){
+		if(accepted_length&&out_of_order){
+			if(tcp_rx_queue_out_of_order_locked(
+				endpoint,chunk,sequence,accepted_length
+			)){
+				accepted_data=true;
+				chunk=NULL;
+			}
+		}else if(accepted_length){
+			if(endpoint->out_of_order.head){
+				container_val(
+					first,endpoint->out_of_order.head,tcp_rx_chunk,node
+				);
+				accepted_length=MIN(
+					accepted_length,(size_t)(first->sequence-endpoint->rcv_nxt)
+				);
+			}
+			if(accepted_length&&tcp_rx_room_locked(endpoint,chunk,accepted_length)){
+				chunk->sequence=endpoint->rcv_nxt;
 				chunk->length=chunk->offset+accepted_length;
 				list_queue_push(&endpoint->receive,&chunk->node);
 				endpoint->receive_bytes+=accepted_length;
 				endpoint->receive_charge+=chunk->charge;
-				endpoint->bytes_received_total=
-					UINT64_MAX-accepted_length<endpoint->bytes_received_total?
-						UINT64_MAX:
-						endpoint->bytes_received_total+accepted_length;
-				if(endpoint->data_segments_in<UINT32_MAX)
-					endpoint->data_segments_in++;
+				tcp_rx_account_locked(endpoint,accepted_length);
 				endpoint->rcv_nxt+=(uint32_t)accepted_length;
 				accepted_data=true;
 				chunk=NULL;
+				promoted_data=tcp_rx_promote_limit_locked(
+					endpoint,has_bit(flags,TH_FIN),fin_sequence
+				)!=0;
 				wait_queue_wake_all(&endpoint->read_wait);
 			}
 		}
-		if(fin_acceptable&&(!data_length||accepted_data)){
+		if(
+			fin_acceptable&&(!data_length||accepted_data)&&
+			endpoint->rcv_nxt==fin_sequence
+		){
 			endpoint->rcv_nxt++;
 			endpoint->peer_fin=true;
+			discarded=endpoint->out_of_order;
+			endpoint->out_of_order=(list_queue)list_queue_initiator;
+			endpoint->out_of_order_bytes=0;
+			endpoint->out_of_order_charge=0;
 			wait_queue_wake_all(&endpoint->read_wait);
 			switch(endpoint->state){
 				case TCP_ESTABLISHED:endpoint->state=TCP_CLOSE_WAIT;break;
@@ -219,7 +359,8 @@ int tcp_input_endpoint(
 			}
 		}
 		if(
-			(endpoint->defer_accept_pending&&(accepted_data||endpoint->peer_fin))
+			endpoint->defer_accept_pending&&
+			((accepted_data&&!out_of_order)||endpoint->peer_fin)
 		){
 			endpoint->defer_accept_pending=false;
 			endpoint->defer_deadline=0;
@@ -227,7 +368,8 @@ int tcp_input_endpoint(
 		}
 		if(
 			has_bit(flags,TH_FIN)||!accepted_data||has_bit(flags,TH_PUSH)||
-			endpoint->quickack||endpoint->ack_pending
+			endpoint->quickack||endpoint->ack_pending||out_of_order||
+			promoted_data||endpoint->out_of_order.head
 		){
 			send_ack=true;
 			endpoint->ack_pending=false;
@@ -253,6 +395,10 @@ int tcp_input_endpoint(
 	unlock:
 	spinlock_unlock(&endpoint->lock);
 	if(chunk)free(chunk);
+	while((discarded_node=list_queue_pop(&discarded))){
+		container_val(discarded_chunk,discarded_node,tcp_rx_chunk,node);
+		tcp_rx_free(discarded_chunk);
+	}
 	tcp_tx_retired_put(&retired);
 	if(abort_error){
 		if(retransmit){

@@ -110,6 +110,10 @@ void tcp_endpoint_put(tcp_endpoint*endpoint){
 		container_val(chunk,node,tcp_rx_chunk,node);
 		tcp_rx_free(chunk);
 	}
+	while((node=list_queue_pop(&endpoint->out_of_order))){
+		container_val(chunk,node,tcp_rx_chunk,node);
+		tcp_rx_free(chunk);
+	}
 	while((node=list_queue_pop(&endpoint->retransmit))){
 		container_val(segment,node,tcp_tx_segment,node);
 		tcp_tx_put(segment);
@@ -135,6 +139,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->accept_wait=(wait_queue)wait_queue_initiator("tcp-accept");
 	endpoint->state_wait=(wait_queue)wait_queue_initiator("tcp-state");
 	endpoint->receive=(list_queue)list_queue_initiator;
+	endpoint->out_of_order=(list_queue)list_queue_initiator;
 	endpoint->retransmit=(list_queue)list_queue_initiator;
 	endpoint->syn_queue=(list_queue)list_queue_initiator;
 	endpoint->accept_queue=(list_queue)list_queue_initiator;
@@ -377,10 +382,17 @@ uint8_t tcp_receive_scale_locked(const tcp_endpoint*endpoint){
 }
 
 size_t tcp_receive_window_bytes_locked(const tcp_endpoint*endpoint){
-	size_t available,payload_available;
-	if(endpoint->receive_bytes>=endpoint->receive_limit||endpoint->receive_charge>=endpoint->receive_limit)return 0;
-	payload_available=endpoint->receive_limit-endpoint->receive_bytes;
-	available=endpoint->receive_limit-endpoint->receive_charge;
+	size_t available,payload_available,used_bytes,used_charge;
+	if(
+		endpoint->receive_bytes>=endpoint->receive_limit||
+		endpoint->out_of_order_bytes>endpoint->receive_limit-endpoint->receive_bytes||
+		endpoint->receive_charge>=endpoint->receive_limit||
+		endpoint->out_of_order_charge>endpoint->receive_limit-endpoint->receive_charge
+	)return 0;
+	used_bytes=endpoint->receive_bytes+endpoint->out_of_order_bytes;
+	used_charge=endpoint->receive_charge+endpoint->out_of_order_charge;
+	payload_available=endpoint->receive_limit-used_bytes;
+	available=endpoint->receive_limit-used_charge;
 	if(available<=sizeof(tcp_rx_chunk))return 0;
 	available=MIN(payload_available,available-sizeof(tcp_rx_chunk));
 	if(endpoint->window_clamp)available=MIN(available,endpoint->window_clamp);

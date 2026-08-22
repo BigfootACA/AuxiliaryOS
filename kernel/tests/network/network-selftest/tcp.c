@@ -33,6 +33,20 @@ _Static_assert(sizeof(struct tcp_ao_repair)==16,"Linux TCP-AO repair ABI");
 _Static_assert(sizeof(struct tcp_zerocopy_receive)==64,"Linux TCP zerocopy receive ABI");
 _Static_assert(offsetof(struct tcp_zerocopy_receive,msg_control)==40,"Linux TCP zerocopy control offset");
 
+static tcp_rx_chunk*network_selftest_tcp_chunk(
+	const uint8_t*data,size_t length
+){
+	tcp_rx_chunk*chunk;
+	if(unlikely(!data||!length||length>SIZE_MAX-sizeof(*chunk)))return NULL;
+	chunk=malloc(sizeof(*chunk)+length);
+	if(unlikely(!chunk))return NULL;
+	memzero(chunk,sizeof(*chunk));
+	chunk->charge=sizeof(*chunk)+length;
+	chunk->length=length;
+	memcpy(chunk->data,data,length);
+	return chunk;
+}
+
 int network_selftest_tcp(void){
 	static const uint8_t payload[64]={
 		0x54,0x43,0x50,0x20,0x70,0x61,0x72,0x74,
@@ -45,6 +59,7 @@ int network_selftest_tcp(void){
 	const uint32_t syn_sequence=UINT32_C(0x10203040);
 	const uint32_t acknowledgement=UINT32_C(0x50607080);
 	tcp_endpoint*endpoint=NULL;
+	tcp_endpoint*reassembly=NULL;
 	tcp_tx_segment*segment=NULL,*syn_segment=NULL,*wrap_segment=NULL;
 	tcp_tx_segment*fin_segment=NULL,*copy=NULL;
 	tcp_tx_segment*scaled_syn=NULL,*message_segment=NULL;
@@ -780,6 +795,79 @@ int network_selftest_tcp(void){
 		tcp_tx_put(message_segment);
 		message_segment=NULL;
 	}
+	reassembly=tcp_endpoint_new(NULL,AF_INET);
+	check(reassembly!=NULL,"allocate a TCP out-of-order reassembly endpoint");
+	if(reassembly){
+		tcp_rx_chunk*chunks[4]={
+			network_selftest_tcp_chunk(payload+10,10),
+			network_selftest_tcp_chunk(payload+5,10),
+			network_selftest_tcp_chunk(payload+15,10),
+			network_selftest_tcp_chunk(payload+12,4),
+		};
+		uint8_t reassembled[20]={0};
+		size_t accepted[4]={0},copied=0,promoted=0;
+		size_t initial_window;
+		spinlock_lock(&reassembly->lock);
+		reassembly->rcv_nxt=1000;
+		initial_window=tcp_receive_window_bytes_locked(reassembly);
+		if(chunks[0])accepted[0]=tcp_rx_queue_out_of_order_locked(
+			reassembly,chunks[0],1010,10
+		);
+		check(
+			chunks[0]&&accepted[0]==10,
+			"queue a TCP segment beyond a receive gap"
+		);
+		if(accepted[0])chunks[0]=NULL;
+		if(chunks[1])accepted[1]=tcp_rx_queue_out_of_order_locked(
+			reassembly,chunks[1],1005,10
+		);
+		check(
+			chunks[1]&&accepted[1]==5,
+			"trim a TCP segment that overlaps the next queued range"
+		);
+		if(accepted[1])chunks[1]=NULL;
+		if(chunks[2])accepted[2]=tcp_rx_queue_out_of_order_locked(
+			reassembly,chunks[2],1015,10
+		);
+		check(
+			chunks[2]&&accepted[2]==5,
+			"trim a TCP segment that starts inside a queued range"
+		);
+		if(accepted[2])chunks[2]=NULL;
+		if(chunks[3])accepted[3]=tcp_rx_queue_out_of_order_locked(
+			reassembly,chunks[3],1012,4
+		);
+		check(
+			chunks[3]&&!accepted[3],
+			"discard a fully duplicated TCP out-of-order range"
+		);
+		check(
+			reassembly->out_of_order_bytes==20&&
+			reassembly->receive_bytes==0&&
+			reassembly->bytes_received_total==20&&
+			reassembly->data_segments_in==3&&
+			tcp_receive_window_bytes_locked(reassembly)<initial_window,
+			"account queued TCP ranges without exposing a receive gap"
+		);
+		reassembly->rcv_nxt=1005;
+		promoted=tcp_rx_promote_locked(reassembly);
+		for(list*node=reassembly->receive.head;node;node=node->next){
+			container_val(chunk,node,tcp_rx_chunk,node);
+			size_t length=chunk->length-chunk->offset;
+			memcpy(reassembled+copied,chunk->data+chunk->offset,length);
+			copied+=length;
+		}
+		check(
+			promoted==20&&reassembly->rcv_nxt==1025&&
+			!reassembly->out_of_order.head&&
+			reassembly->out_of_order_bytes==0&&
+			reassembly->receive_bytes==20&&copied==20&&
+			!memcmp(reassembled,payload+5,20),
+			"promote contiguous TCP ranges in sequence after closing a gap"
+		);
+		spinlock_unlock(&reassembly->lock);
+		for(size_t i=0;i<ARRAY_SIZE(chunks);i++)if(chunks[i])tcp_rx_free(chunks[i]);
+	}
 	segment=tcp_segment_new(
 		&flow,sequence,0,TH_ACK|TH_FIN,4096,0,payload,sizeof(payload)
 	);
@@ -1016,6 +1104,7 @@ int network_selftest_tcp(void){
 	if(fin_segment)tcp_tx_put(fin_segment);
 	if(scaled_syn)tcp_tx_put(scaled_syn);
 	if(message_segment)tcp_tx_put(message_segment);
+	if(reassembly)tcp_endpoint_put(reassembly);
 	if(endpoint)tcp_endpoint_put(endpoint);
 	#undef check
 	return failed?EIO:0;

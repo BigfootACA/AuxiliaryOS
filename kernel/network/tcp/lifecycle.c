@@ -126,6 +126,7 @@ static void tcp_listener_drain(tcp_endpoint*listener){
 int tcp_release(socket*sock){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	list_queue receive=list_queue_initiator;
+	list_queue out_of_order=list_queue_initiator;
 	inet_flow reset_flow;
 	list*node;
 	uint32_t reset_sequence=0,reset_acknowledgement=0;
@@ -163,7 +164,7 @@ int tcp_release(socket*sock){
 	(void)mutex_lock_uninterruptible(&endpoint->receive_lock);
 	spinlock_lock(&endpoint->lock);
 	listener=endpoint->state==TCP_LISTEN;
-	active_reset=endpoint->receive_bytes&&(
+	active_reset=(endpoint->receive_bytes||endpoint->out_of_order_bytes)&&(
 		endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT||endpoint->state==TCP_FIN_WAIT1||
 		endpoint->state==TCP_FIN_WAIT2||endpoint->state==TCP_CLOSING||endpoint->state==TCP_LAST_ACK
 	);
@@ -222,8 +223,12 @@ int tcp_release(socket*sock){
 	endpoint->owner=NULL;
 	receive=endpoint->receive;
 	endpoint->receive=(list_queue)list_queue_initiator;
+	out_of_order=endpoint->out_of_order;
+	endpoint->out_of_order=(list_queue)list_queue_initiator;
 	endpoint->receive_bytes=0;
 	endpoint->receive_charge=0;
+	endpoint->out_of_order_bytes=0;
+	endpoint->out_of_order_charge=0;
 	if(listener){
 		endpoint->state=TCP_CLOSE;
 		endpoint->closed=true;
@@ -239,6 +244,10 @@ int tcp_release(socket*sock){
 	mutex_unlock(&endpoint->send_lock);
 	mutex_unlock(&endpoint->state_lock);
 	while((node=list_queue_pop(&receive))){
+		container_val(chunk,node,tcp_rx_chunk,node);
+		tcp_rx_free(chunk);
+	}
+	while((node=list_queue_pop(&out_of_order))){
 		container_val(chunk,node,tcp_rx_chunk,node);
 		tcp_rx_free(chunk);
 	}

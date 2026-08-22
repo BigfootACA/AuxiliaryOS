@@ -118,6 +118,7 @@ struct tcp_tx_segment{
 
 struct tcp_rx_chunk{
 	list node;
+	uint32_t sequence;
 	size_t charge;
 	size_t offset;
 	size_t length;
@@ -135,6 +136,7 @@ struct tcp_endpoint{
 	wait_queue accept_wait;
 	wait_queue state_wait;
 	list_queue receive;
+	list_queue out_of_order;
 	list_queue retransmit;
 	list_queue syn_queue;
 	list_queue accept_queue;
@@ -157,6 +159,8 @@ struct tcp_endpoint{
 	uint32_t recovery_point;
 	size_t receive_bytes;
 	size_t receive_charge;
+	size_t out_of_order_bytes;
+	size_t out_of_order_charge;
 	size_t receive_limit;
 	size_t window_clamp;
 	size_t send_bytes;
@@ -342,6 +346,10 @@ extern uint16_t tcp_receive_window_locked(const tcp_endpoint*endpoint);
 extern bool tcp_sequence_in_receive_window_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence
 );
+extern size_t tcp_rx_queue_out_of_order_locked(
+	tcp_endpoint*endpoint,tcp_rx_chunk*chunk,uint32_t sequence,size_t length
+);
+extern size_t tcp_rx_promote_locked(tcp_endpoint*endpoint);
 extern tcp_tx_segment*tcp_segment_new(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t mss,const void*data,size_t data_length
