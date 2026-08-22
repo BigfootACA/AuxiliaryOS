@@ -145,7 +145,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	);
 	info->tcpi_pacing_rate=UINT64_MAX;
 	info->tcpi_max_pacing_rate=UINT64_MAX;
-	info->tcpi_reordering=3;
+	info->tcpi_reordering=endpoint->reordering;
 	if(endpoint->state==TCP_LISTEN){
 		info->tcpi_unacked=(uint32_t)MIN(endpoint->accept_count,UINT32_MAX);
 		info->tcpi_sacked=(uint32_t)MIN(endpoint->backlog,UINT32_MAX);

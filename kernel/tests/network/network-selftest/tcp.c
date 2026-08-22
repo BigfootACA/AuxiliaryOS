@@ -1009,8 +1009,9 @@ int network_selftest_tcp(void){
 	check(reordering!=NULL,"allocate a TCP sender reordering endpoint");
 	if(reordering){
 		tcp_tx_segment*segments[6]={0};
+		tcp_tx_segment*adaptive=NULL;
 		tcp_sack_block highest={.left=2040,.right=2048};
-		tcp_sack_block lower={.left=2032,.right=2040};
+		tcp_sack_block lower={.left=2016,.right=2024};
 		tcp_sack_block saturating={.left=2024,.right=2032};
 		bool ready=true;
 		for(size_t i=0;i<ARRAY_SIZE(segments);i++){
@@ -1026,6 +1027,8 @@ int network_selftest_tcp(void){
 			reordering->state=TCP_ESTABLISHED;
 			reordering->sack_enabled=true;
 			reordering->snd_una=2000;
+			reordering->local_mss=8;
+			reordering->peer_mss=8;
 			for(size_t i=0;i<ARRAY_SIZE(segments);i++)
 				tcp_tx_queue_locked(reordering,segments[i]);
 			check(
@@ -1041,12 +1044,12 @@ int network_selftest_tcp(void){
 			);
 			check(
 				tcp_sack_update_locked(reordering,2008,&lower,1)==1&&
-				reordering->reordering_events==1,
+				reordering->reordering_events==1&&reordering->reordering==4,
 				"record sender reordering when SACK fills an original hole"
 			);
 			tcp_tx_retire_locked(reordering,2016,&retired);
 			check(
-				reordering->reordering_events==2,
+				reordering->reordering_events==2&&reordering->reordering==5,
 				"record sender reordering when a cumulative ACK fills an original hole"
 			);
 			reordering->reordering_events=UINT32_MAX;
@@ -1057,10 +1060,28 @@ int network_selftest_tcp(void){
 			);
 			tcp_info_snapshot_locked(reordering,&info);
 			check(
-				info.tcpi_reord_seen==UINT32_MAX,
+				info.tcpi_reord_seen==UINT32_MAX&&info.tcpi_reordering==5,
 				"report sender reordering events through TCP_INFO"
 			);
+			reordering->duplicate_acks=3;
+			adaptive=tcp_duplicate_ack_update_locked(reordering);
+			check(
+				!adaptive&&reordering->duplicate_acks==4&&
+				!reordering->fast_recovery,
+				"defer fast retransmit below the learned reordering threshold"
+			);
+			if(adaptive){
+				tcp_tx_put(adaptive);
+				adaptive=NULL;
+			}
+			adaptive=tcp_duplicate_ack_update_locked(reordering);
+			check(
+				adaptive&&reordering->duplicate_acks==5&&
+				reordering->fast_recovery,
+				"enter fast recovery at the learned reordering threshold"
+			);
 			spinlock_unlock(&reordering->lock);
+			if(adaptive)tcp_tx_put(adaptive);
 		}
 		for(size_t i=0;i<ARRAY_SIZE(segments);i++)
 			if(segments[i])tcp_tx_put(segments[i]);

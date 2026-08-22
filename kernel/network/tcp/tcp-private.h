@@ -94,6 +94,8 @@
 #define TCP_SACK_BLOCK_MAX   4U
 #define TCP_SACK_OPTION_BASE 2U
 #define TCP_SACK_BLOCK_LENGTH 8U
+#define TCP_REORDERING_DEFAULT 3U
+#define TCP_REORDERING_MAX     300U
 #define TCP_URG_VALID        0x0100U
 #define TCP_URG_NOTYET       0x0200U
 #define TCP_URG_READ         0x0400U
@@ -179,6 +181,7 @@ struct tcp_endpoint{
 	uint32_t snd_wl1;
 	uint32_t snd_wl2;
 	uint32_t recovery_point;
+	uint32_t reordering;
 	uint32_t urgent_sequence;
 	tcp_sack_block duplicate_sack;
 	size_t receive_bytes;
@@ -310,6 +313,9 @@ extern bool tcp_highest_sacked_locked(
 );
 extern void tcp_segment_delivered_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
+);
+extern void tcp_reordering_record_locked(
+	tcp_endpoint*endpoint,uint32_t low_sequence,uint32_t high_sequence
 );
 extern void tcp_sack_clear_locked(tcp_endpoint*endpoint);
 extern uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window);

@@ -87,6 +87,22 @@ void tcp_segment_delivered_locked(
 		endpoint->delivered_segments++;
 }
 
+void tcp_reordering_record_locked(
+	tcp_endpoint*endpoint,uint32_t low_sequence,uint32_t high_sequence
+){
+	size_t mss,metric;
+	uint32_t distance;
+	if(!endpoint||!tcp_seq_before(low_sequence,high_sequence))return;
+	mss=tcp_effective_mss_locked(endpoint);
+	distance=high_sequence-low_sequence;
+	metric=((uint64_t)distance+mss-1U)/mss;
+	endpoint->reordering=(uint32_t)MAX(
+		endpoint->reordering,MIN(metric,(size_t)TCP_REORDERING_MAX)
+	);
+	if(endpoint->reordering_events<UINT32_MAX)
+		endpoint->reordering_events++;
+}
+
 void tcp_sack_clear_locked(tcp_endpoint*endpoint){
 	list*node;
 	if(!endpoint)return;
@@ -152,6 +168,7 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->congestion_acked=0;
 	endpoint->bytes_retrans_total=0;
 	endpoint->delivered_segments=0;
+	endpoint->reordering=TCP_REORDERING_DEFAULT;
 	endpoint->dsack_dups=0;
 	endpoint->reordering_events=0;
 	endpoint->out_of_order_segments=0;
@@ -289,6 +306,7 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 	tcp_endpoint*endpoint
 ){
 	size_t mss=tcp_effective_mss_locked(endpoint),window;
+	unsigned threshold=MAX(endpoint->reordering,1U);
 	if(endpoint->duplicate_acks<UINT_MAX)endpoint->duplicate_acks++;
 	if(endpoint->fast_recovery){
 		endpoint->congestion_window=tcp_recovery_add_locked(
@@ -298,12 +316,12 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 		return NULL;
 	}
 	tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
-	if(endpoint->duplicate_acks!=3||!oldest)return NULL;
+	if(endpoint->duplicate_acks!=threshold||!oldest)return NULL;
 	{
 		size_t flight=(size_t)tcp_inflight_locked(endpoint);
 		endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
 		window=endpoint->slow_start_threshold;
-		for(unsigned i=0;i<3;i++)
+		for(unsigned i=0;i<threshold;i++)
 			window=tcp_recovery_add_locked(endpoint,window,mss);
 		endpoint->congestion_window=window;
 		endpoint->congestion_acked=0;
