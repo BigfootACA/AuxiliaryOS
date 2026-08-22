@@ -140,6 +140,15 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 		if(node==endpoint->retransmit.head)rto_ms=segment->rto_ms;
 	}
 	info->tcpi_state=endpoint->state;
+	info->tcpi_snd_cwnd=(uint32_t)MIN(
+		MAX(endpoint->congestion_window/mss,(size_t)1),(size_t)UINT32_MAX
+	);
+	info->tcpi_reordering=3;
+	if(endpoint->state==TCP_LISTEN){
+		info->tcpi_unacked=(uint32_t)MIN(endpoint->accept_count,UINT32_MAX);
+		info->tcpi_sacked=(uint32_t)MIN(endpoint->backlog,UINT32_MAX);
+		return;
+	}
 	info->tcpi_ca_state=endpoint->fast_recovery?TCP_CA_Recovery:TCP_CA_Open;
 	info->tcpi_retransmits=(uint8_t)MIN(current_retransmits,UINT8_MAX);
 	info->tcpi_probes=(uint8_t)MIN(endpoint->keepalive_probes,UINT8_MAX);
@@ -174,9 +183,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_rcv_ssthresh=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
 	info->tcpi_snd_ssthresh=endpoint->slow_start_threshold==SIZE_MAX?
 		UINT32_MAX:(uint32_t)MIN(endpoint->slow_start_threshold/mss,(size_t)UINT32_MAX);
-	info->tcpi_snd_cwnd=(uint32_t)MIN(MAX(endpoint->congestion_window/mss,(size_t)1),(size_t)UINT32_MAX);
 	info->tcpi_advmss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
-	info->tcpi_reordering=3;
 	info->tcpi_rcv_space=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
 	info->tcpi_total_retrans=endpoint->total_retransmits;
 	info->tcpi_bytes_acked=endpoint->bytes_acked_total;

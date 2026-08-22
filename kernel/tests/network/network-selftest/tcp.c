@@ -100,6 +100,20 @@ int network_selftest_tcp(void){
 	owner.private=endpoint;
 	endpoint->owner=&owner;
 	spinlock_init(&owner.lock);
+	spinlock_lock(&endpoint->lock);
+	endpoint->state=TCP_LISTEN;
+	endpoint->accept_count=7;
+	endpoint->backlog=23;
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		info.tcpi_state==TCP_LISTEN&&info.tcpi_unacked==7&&
+		info.tcpi_sacked==23&&info.tcpi_snd_cwnd&&info.tcpi_reordering==3,
+		"report Linux TCP_INFO aliases for a listening socket"
+	);
+	endpoint->state=TCP_CLOSE;
+	endpoint->accept_count=0;
+	endpoint->backlog=0;
+	spinlock_unlock(&endpoint->lock);
 	check(
 		tcp_info_elapsed_ms(105,100)==5&&
 		tcp_info_elapsed_ms(100,105)==0&&
