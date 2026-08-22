@@ -244,6 +244,7 @@ struct tcp_endpoint{
 	uint8_t defer_accept_retries;
 	unsigned user_timeout_ms;
 	unsigned rto_ms;
+	unsigned rto_backoff;
 	unsigned rto_max_ms;
 	unsigned rto_min_ms;
 	unsigned delack_max_ms;
@@ -358,8 +359,8 @@ extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
 extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);
 extern void tcp_rtt_sample_locked(tcp_endpoint*endpoint,uint32_t sample_us);
-extern unsigned tcp_retransmit_rto_locked(
-	const tcp_endpoint*endpoint,const tcp_tx_segment*segment
+extern unsigned tcp_retransmit_advance_rto_locked(
+	tcp_endpoint*endpoint,const tcp_tx_segment*segment
 );
 extern unsigned tcp_delayed_ack_timeout_locked(const tcp_endpoint*endpoint);
 extern bool tcp_ack_schedule_locked(

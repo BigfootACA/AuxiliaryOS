@@ -253,6 +253,7 @@ void tcp_rto_recovery_finish_locked(tcp_endpoint*endpoint,uint64_t now){
 	endpoint->total_rto_time_ms=tcp_rto_time_locked(endpoint,now);
 	endpoint->rto_recovery_started_ms=0;
 	endpoint->rto_recovery_point=0;
+	endpoint->rto_backoff=0;
 	endpoint->rto_recovery_active=false;
 }
 
@@ -454,8 +455,8 @@ unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint){
 		endpoint->syn_retries:TCP_DATA_RETRIES;
 }
 
-unsigned tcp_retransmit_rto_locked(
-	const tcp_endpoint*endpoint,const tcp_tx_segment*segment
+unsigned tcp_retransmit_advance_rto_locked(
+	tcp_endpoint*endpoint,const tcp_tx_segment*segment
 ){
 	const list*node;
 	unsigned packets=0;
@@ -468,10 +469,15 @@ unsigned tcp_retransmit_rto_locked(
 			container_val(queued,node,tcp_tx_segment,node);
 			if(queued->transmitted&&++packets>=4U)break;
 		}
-		if(packets<4U)return MIN(
-			MAX(endpoint->rto_ms,endpoint->rto_min_ms),endpoint->rto_max_ms
-		);
+		if(packets<4U){
+			endpoint->rto_backoff=0;
+			return MIN(
+				MAX(endpoint->rto_ms,endpoint->rto_min_ms),
+				endpoint->rto_max_ms
+			);
+		}
 	}
+	if(endpoint->rto_backoff<UINT_MAX)endpoint->rto_backoff++;
 	return tcp_rto_backoff_locked(endpoint,segment->rto_ms);
 }
 

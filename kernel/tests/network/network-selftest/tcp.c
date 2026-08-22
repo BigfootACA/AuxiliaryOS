@@ -226,11 +226,12 @@ int network_selftest_tcp(void){
 	endpoint->duplicate_acks=0;
 	tcp_rto_account_locked(endpoint,100);
 	tcp_rto_account_locked(endpoint,250);
+	endpoint->rto_backoff=3;
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->total_rto==2&&endpoint->total_rto_recoveries==1&&
 		endpoint->rto_recovery_active&&tcp_rto_time_locked(endpoint,400)==300&&
-		info.tcpi_ca_state==TCP_CA_Loss,
+		info.tcpi_ca_state==TCP_CA_Loss&&info.tcpi_backoff==3,
 		"count repeated TCP RTO events in one recovery interval"
 	);
 	tcp_rto_recovery_finish_locked(endpoint,500);
@@ -240,7 +241,7 @@ int network_selftest_tcp(void){
 	check(
 		info.tcpi_total_rto==3&&info.tcpi_total_rto_recoveries==2&&
 		info.tcpi_total_rto_time==700&&!endpoint->rto_recovery_active&&
-		info.tcpi_ca_state==TCP_CA_Open,
+		info.tcpi_ca_state==TCP_CA_Open&&!info.tcpi_backoff,
 		"report completed TCP RTO recovery time through TCP_INFO"
 	);
 	endpoint->total_rto=0;
@@ -254,7 +255,7 @@ int network_selftest_tcp(void){
 	check(
 		endpoint->persist_active&&endpoint->persist_probes==2&&
 		endpoint->persist_deadline==endpoint->persist_started_ms+5U&&
-		info.tcpi_probes==2,
+		info.tcpi_probes==2&&info.tcpi_backoff==2,
 		"report unanswered TCP zero-window probes through TCP_INFO"
 	);
 	tcp_persist_stop_locked(endpoint);
@@ -262,7 +263,7 @@ int network_selftest_tcp(void){
 	check(
 		!endpoint->persist_active&&!endpoint->persist_started_ms&&
 		!endpoint->persist_probes&&
-		!info.tcpi_probes,
+		!info.tcpi_probes&&!info.tcpi_backoff,
 		"clear TCP zero-window probe accounting when persistence stops"
 	);
 	endpoint->persist_active=true;
@@ -1833,19 +1834,23 @@ int network_selftest_tcp(void){
 	endpoint->state=TCP_ESTABLISHED;
 	segment->rto_ms=4000;
 	segment->retries=1;
+	endpoint->rto_backoff=0;
 	check(
-		tcp_retransmit_rto_locked(endpoint,segment)==8000,
+		tcp_retransmit_advance_rto_locked(endpoint,segment)==8000&&
+		endpoint->rto_backoff==1,
 		"retain exponential TCP backoff during initial slow start"
 	);
 	endpoint->slow_start_threshold=2U*tcp_effective_mss_locked(endpoint);
 	segment->retries=TCP_THIN_LINEAR_RETRIES;
 	check(
-		tcp_retransmit_rto_locked(endpoint,segment)==TCP_INITIAL_RTO_MS,
+		tcp_retransmit_advance_rto_locked(endpoint,segment)==TCP_INITIAL_RTO_MS&&
+		!endpoint->rto_backoff,
 		"use the base retransmission timeout for a thin TCP stream"
 	);
 	segment->retries=TCP_THIN_LINEAR_RETRIES+1U;
 	check(
-		tcp_retransmit_rto_locked(endpoint,segment)==8000,
+		tcp_retransmit_advance_rto_locked(endpoint,segment)==8000&&
+		endpoint->rto_backoff==1,
 		"restore exponential TCP backoff after six thin-stream retries"
 	);
 	endpoint->keepalive_probes=1;
@@ -1856,12 +1861,13 @@ int network_selftest_tcp(void){
 		"apply TCP_USER_TIMEOUT after the first keepalive probe"
 	);
 	endpoint->keepalive_probes=0;
+	endpoint->rto_backoff=3;
 	tcp_tx_retire_locked(endpoint,sequence+32U,&retired);
 	check(
 		endpoint->retransmit.head==&segment->node&&segment->queued&&
 		segment->acknowledged_payload==32U&&endpoint->send_bytes==32U&&
 		endpoint->bytes_acked_total==32U&&endpoint->snd_una==sequence+32U&&
-		endpoint->rto_recovery_active,
+		endpoint->rto_recovery_active&&!endpoint->rto_backoff,
 		"account a partial cumulative TCP acknowledgement"
 	);
 	tcp_tx_retire_locked(endpoint,sequence+32U,&retired);

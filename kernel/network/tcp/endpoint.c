@@ -764,6 +764,7 @@ void tcp_tx_retire_locked(
 	);
 	if(advanced){
 		endpoint->snd_una=acknowledgement;
+		endpoint->rto_backoff=0;
 		if(
 			endpoint->rto_recovery_active&&
 			!tcp_seq_before(endpoint->snd_una,endpoint->rto_recovery_point)

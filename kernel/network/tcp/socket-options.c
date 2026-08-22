@@ -159,7 +159,10 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_probes=(uint8_t)MIN(
 		MAX(endpoint->keepalive_probes,endpoint->persist_probes),UINT8_MAX
 	);
-	info->tcpi_backoff=info->tcpi_retransmits;
+	info->tcpi_backoff=(uint8_t)MIN(
+		endpoint->persist_active?endpoint->persist_probes:endpoint->rto_backoff,
+		UINT8_MAX
+	);
 	if(endpoint->window_scale_enabled){
 		info->tcpi_options|=TCPI_OPT_WSCALE;
 		info->tcpi_snd_wscale=endpoint->snd_wscale;

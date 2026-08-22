@@ -418,7 +418,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				tcp_congestion_timeout_locked(endpoint);
 				segment->retries++;
 				tcp_retransmit_account_locked(endpoint,segment);
-				segment->rto_ms=tcp_retransmit_rto_locked(endpoint,segment);
+				segment->rto_ms=tcp_retransmit_advance_rto_locked(endpoint,segment);
 				segment->deadline=next+segment->rto_ms;
 			}else if(tcp_output_error_retryable(output_error)){
 				segment->rto_retry_pending=true;
