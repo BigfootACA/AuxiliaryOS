@@ -66,6 +66,16 @@ static int virtio_vsock_selftest(void){
 		"transport reset event ABI"
 	);
 	check(
+		!virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RST,ENOENT)&&
+		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,ENOENT)&&
+		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,EPROTOTYPE)&&
+		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_REQUEST,EAGAIN)&&
+		virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,ENOBUFS)&&
+		!virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_CREDIT_REQUEST,EAGAIN)&&
+		!virtio_vsock_reply_reset_required(VIRTIO_VSOCK_OP_RW,0),
+		"reset reply policy"
+	);
+	check(
 		sizeof(sockaddr_vm)==sizeof(struct sockaddr)&&
 		offsetof(sockaddr_vm,svm_port)==4&&
 		offsetof(sockaddr_vm,svm_cid)==8&&

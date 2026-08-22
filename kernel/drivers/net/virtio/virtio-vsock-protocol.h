@@ -50,6 +50,8 @@ typedef struct virtio_vsock_hdr{
 #define VIRTIO_VSOCK_SEQ_EOM 1U
 #define VIRTIO_VSOCK_SEQ_EOR 2U
 
+extern int virtio_vsock_reply_reset_required(uint16_t op,int result);
+
 static_assert(sizeof(virtio_vsock_config)==8,"VirtIO vsock config mismatch");
 static_assert(sizeof(virtio_vsock_event)==4,"VirtIO vsock event mismatch");
 static_assert(sizeof(virtio_vsock_hdr)==44,"VirtIO vsock header mismatch");
