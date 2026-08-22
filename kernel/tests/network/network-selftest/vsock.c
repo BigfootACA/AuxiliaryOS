@@ -26,16 +26,40 @@ static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 	return 0;
 }
 
-static uint32_t vsock_test_send_flags;
+#define VSOCK_TEST_MAX_SENDS 8U
+#define VSOCK_TEST_SEND_DATA_SIZE 32U
+
+static unsigned vsock_test_send_count;
+static size_t vsock_test_send_lengths[VSOCK_TEST_MAX_SENDS];
+static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
+static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
+static size_t vsock_test_send_bytes;
+
+static void vsock_test_send_reset(void){
+	vsock_test_send_count=0;
+	vsock_test_send_bytes=0;
+	memzero(vsock_test_send_lengths,sizeof(vsock_test_send_lengths));
+	memzero(vsock_test_send_flags,sizeof(vsock_test_send_flags));
+	memzero(vsock_test_send_data,sizeof(vsock_test_send_data));
+}
 
 static int vsock_test_transport_send(
 	vsock_transport_endpoint*endpoint,const void*data,size_t length,
 	uint32_t flags
 ){
 	(void)endpoint;
-	(void)data;
-	(void)length;
-	vsock_test_send_flags=flags;
+	if(vsock_test_send_count<VSOCK_TEST_MAX_SENDS){
+		vsock_test_send_lengths[vsock_test_send_count]=length;
+		vsock_test_send_flags[vsock_test_send_count]=flags;
+	}
+	vsock_test_send_count++;
+	if(
+		data&&vsock_test_send_bytes<=VSOCK_TEST_SEND_DATA_SIZE&&
+		length<=VSOCK_TEST_SEND_DATA_SIZE-vsock_test_send_bytes
+	){
+		memcpy(vsock_test_send_data+vsock_test_send_bytes,data,length);
+		vsock_test_send_bytes+=length;
+	}
 	return 0;
 }
 
@@ -97,8 +121,10 @@ static int network_selftest_vsock_transport_reset(void){
 	);
 	if(client&&client_local.length==sizeof(client_address)){
 		memcpy(&client_address,client_local.data,sizeof(client_address));
+		vsock_test_send_reset();
 		check(
-			file_write(client,payload,sizeof(payload),&transferred)==EMSGSIZE&&
+			file_write(client,payload,sizeof(payload),&transferred)==EAGAIN&&
+			transferred==0&&vsock_test_send_count==0&&
 			!has_bit(file_poll(client,NULL),POLLOUT)&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
@@ -108,11 +134,13 @@ static int network_selftest_vsock_transport_reset(void){
 			"publish AF_VSOCK write readiness only after peer credit"
 		);
 		check(
-			file_write(client,payload,sizeof(payload)-1U,&transferred)==0&&
-			transferred==sizeof(payload)-1U&&
+			file_write(client,payload,sizeof(payload),&transferred)==0&&
+			transferred==sizeof(payload)-1U&&vsock_test_send_count==1U&&
+			vsock_test_send_lengths[0]==sizeof(payload)-1U&&
+			!memcmp(vsock_test_send_data,payload,sizeof(payload)-1U)&&
 			!has_bit(file_poll(client,NULL),POLLOUT)&&
 			file_write(client,payload,1U,&transferred)==EAGAIN,
-			"stop AF_VSOCK writes when peer credit is exhausted"
+			"return a partial nonblocking AF_VSOCK stream write at the credit limit"
 		);
 		vsock_test_credit_updates=0;
 		vsock_test_forward_count=UINT32_MAX;
@@ -126,6 +154,20 @@ static int network_selftest_vsock_transport_reset(void){
 			has_bit(file_poll(client,NULL),POLLOUT)&&
 			file_write(client,payload,1U,&transferred)==0&&transferred==1U,
 			"resume AF_VSOCK writes and answer peer credit requests"
+		);
+		vsock_test_send_reset();
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_CREDIT_UPDATE,0,16U,5U,NULL,0
+			)==0&&
+			file_write(client,payload,sizeof(payload),&transferred)==0&&
+			transferred==sizeof(payload)&&vsock_test_send_count==2U&&
+			vsock_test_send_lengths[0]==4U&&vsock_test_send_lengths[1]==1U&&
+			vsock_test_send_flags[0]==0&&vsock_test_send_flags[1]==0&&
+			!memcmp(vsock_test_send_data,payload,sizeof(payload)),
+			"fragment an AF_VSOCK stream write at the transport payload limit"
 		);
 	}
 	check(
@@ -188,9 +230,13 @@ static int network_selftest_vsock_transport_reset(void){
 	if(accepted){
 		static const uint8_t first_fragment[]={'a','b'};
 		static const uint8_t last_fragment[]={'c','d'};
+		static const uint8_t send_payload[]={'v','s','o','c','k'};
+		static const uint8_t oversize_payload[65]={0};
 		uint8_t peek_output[4]={0},output[3]={0};
 		socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
 		socket_iovec iov={.base=(uintn_t)output,.length=sizeof(output)};
+		socket_iovec send_iov={.base=(uintn_t)send_payload,.length=sizeof(send_payload)};
+		socket_iovec oversize_iov={.base=(uintn_t)oversize_payload,.length=sizeof(oversize_payload)};
 		socket_message peek_message={
 			.iov=&peek_iov,
 			.iov_count=1,
@@ -239,18 +285,34 @@ static int network_selftest_vsock_transport_reset(void){
 			"truncate and consume one complete AF_VSOCK seqpacket message"
 		);
 		record_message=(socket_message){
-			.iov=&iov,
+			.iov=&send_iov,
 			.iov_count=1,
-			.length=1,
+			.length=sizeof(send_payload),
 			.flags=MSG_EOR,
 		};
-		vsock_test_send_flags=0;
+		vsock_test_send_reset();
 		check(
 			socket_sendmsg(
 				socket_from_file(accepted),&record_message,&transferred
-			)==0&&transferred==1U&&
-			vsock_test_send_flags==(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR),
-			"mark the final AF_VSOCK seqpacket transmit fragment"
+			)==0&&transferred==sizeof(send_payload)&&
+			vsock_test_send_count==2U&&
+			vsock_test_send_lengths[0]==4U&&vsock_test_send_lengths[1]==1U&&
+			vsock_test_send_flags[0]==0&&
+			vsock_test_send_flags[1]==(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR)&&
+			!memcmp(vsock_test_send_data,send_payload,sizeof(send_payload)),
+			"fragment an AF_VSOCK seqpacket and mark only its final transport frame"
+		);
+		record_message=(socket_message){
+			.iov=&oversize_iov,
+			.iov_count=1,
+			.length=sizeof(oversize_payload),
+		};
+		vsock_test_send_reset();
+		check(
+			socket_sendmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==EMSGSIZE&&transferred==0&&vsock_test_send_count==0,
+			"reject an AF_VSOCK seqpacket larger than the peer receive window"
 		);
 	}
 	done:
