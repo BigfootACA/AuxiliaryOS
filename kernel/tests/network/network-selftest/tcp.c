@@ -1080,6 +1080,13 @@ int network_selftest_tcp(void){
 				reordering->fast_recovery,
 				"enter fast recovery at the learned reordering threshold"
 			);
+			reordering->fast_recovery=false;
+			tcp_congestion_timeout_locked(reordering);
+			check(
+				reordering->reordering==TCP_REORDERING_DEFAULT&&
+				!segments[2]->sacked&&!segments[3]->sacked&&!segments[5]->sacked,
+				"reduce an overestimated reordering threshold after timeout"
+			);
 			spinlock_unlock(&reordering->lock);
 			if(adaptive)tcp_tx_put(adaptive);
 		}

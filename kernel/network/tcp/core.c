@@ -206,8 +206,18 @@ void tcp_congestion_ack_locked(tcp_endpoint*endpoint,uint32_t acked){
 }
 
 void tcp_congestion_timeout_locked(tcp_endpoint*endpoint){
+	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
 	size_t flight=(size_t)tcp_inflight_locked(endpoint);
+	unsigned sacked=0;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->sacked&&sacked<UINT_MAX)sacked++;
+	}
+	if(!endpoint->fast_recovery&&sacked>=TCP_REORDERING_DEFAULT)
+		endpoint->reordering=MIN(
+			endpoint->reordering,(uint32_t)TCP_REORDERING_DEFAULT
+		);
 	tcp_sack_clear_locked(endpoint);
 	endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
 	endpoint->congestion_window=mss;
