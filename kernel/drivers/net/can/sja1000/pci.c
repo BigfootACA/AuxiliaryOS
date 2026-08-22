@@ -22,6 +22,8 @@
 
 #define KVASER_VENDOR 0x10e8U
 #define KVASER_DEVICE 0x8406U
+#define KVASER_VENDOR2 0x1a07U
+#define KVASER_DEVICE2 0x0008U
 #define MIOE3680_VENDOR 0x13feU
 #define MIOE3680_DEVICE 0xc302U
 #define PCM3680_VENDOR 0x13feU
@@ -51,10 +53,16 @@ static void kvaser_irq_gate(sja1000_priv*priv,bool enable){
 
 static const struct pci_device_id sja_pci_ids[]={
 	{.vendor=KVASER_VENDOR,.device=KVASER_DEVICE,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
+	{.vendor=KVASER_VENDOR2,.device=KVASER_DEVICE2,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
 	{.vendor=MIOE3680_VENDOR,.device=MIOE3680_DEVICE,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
 	{.vendor=PCM3680_VENDOR,.device=PCM3680_DEVICE,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
 	{},
 };
+
+static bool sja_is_kvaser(const pci_dev*pdev){
+	return pdev&&((pdev->vendor==KVASER_VENDOR&&pdev->device==KVASER_DEVICE)||
+		(pdev->vendor==KVASER_VENDOR2&&pdev->device==KVASER_DEVICE2));
+}
 
 static bool sja_bar_present(pci_dev*pdev,unsigned bar,uint64_t minimum){
 	return (pdev->resource[bar].flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM))&&
@@ -100,7 +108,7 @@ static int sja_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	int count,irq,r;
 	if(!pdev||!id||!irq_is_ready())RET(EPROBE_DEFER);
 	if((r=pci_enable_device(pdev))!=0)return r;
-	if(id->device==KVASER_DEVICE){
+	if(sja_is_kvaser(pdev)){
 		if(!sja_bar_present(pdev,1,0x20)||!sja_bar_present(pdev,0,0x40)){
 			r=ENODEV;
 			goto disable;
@@ -144,7 +152,7 @@ static int sja_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	card->irq=irq;
 	card->vectors_allocated=true;
 	if((r=sja_card_register_channel(
-		card,0,io0,stride,irq,id->device==KVASER_DEVICE?kvaser_irq_gate:NULL,
+		card,0,io0,stride,irq,sja_is_kvaser(pdev)?kvaser_irq_gate:NULL,
 		gate
 	))!=0)goto fail_card;
 	if(channels==2&&(r=sja_card_register_channel(card,1,io1,stride,irq,NULL,NULL))!=0)
