@@ -167,6 +167,7 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_rcv_mss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
 	info->tcpi_unacked=unacked;
 	info->tcpi_sacked=sacked;
+	info->tcpi_lost=retransmitted;
 	info->tcpi_retrans=retransmitted;
 	info->tcpi_last_data_sent=tcp_info_elapsed_ms(
 		now,endpoint->last_data_sent_ms

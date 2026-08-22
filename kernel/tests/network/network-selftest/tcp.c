@@ -1459,7 +1459,7 @@ int network_selftest_tcp(void){
 	check(
 		endpoint->bytes_retrans_total==32U&&
 		info.tcpi_bytes_retrans==32U&&info.tcpi_total_retrans==1&&
-		!info.tcpi_retransmits&&info.tcpi_retrans==1&&
+		!info.tcpi_retransmits&&info.tcpi_lost==1&&info.tcpi_retrans==1&&
 		!info.tcpi_delivered,
 		"distinguish current TCP retransmissions from timeout retry depth"
 	);
