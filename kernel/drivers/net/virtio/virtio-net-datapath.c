@@ -159,6 +159,27 @@ static vnet_buffer*vnet_rx_next_locked(vnet_queue_pair*pair){
 	return buffer;
 }
 
+static int vnet_rx_wait_fragment(
+	vnet_queue_pair*pair,vnet_buffer**buffer,uintn_t*flags
+){
+	int r;
+	if(unlikely(!pair||!buffer||!flags))RET(EINVAL);
+	while(!(*buffer=vnet_rx_next_locked(pair))&&!pair->stopping){
+		r=wait_queue_wait_guarded_irqsave_timeout(
+			&pair->rx_wait,&pair->lock,flags,10
+		);
+		if(r==EINTR)continue;
+		if(r!=ETIMEDOUT){
+			if(r)return r;
+			continue;
+		}
+		spinlock_unlock_irqrestore(&pair->lock,*flags);
+		(void)vnet_rx_complete(pair);
+		*flags=spinlock_lock_irqsave(&pair->lock);
+	}
+	return *buffer?0:ECANCELED;
+}
+
 static int vnet_rx_replenish(vnet_queue_pair*pair,vnet_buffer*buffer){
 	virtio_net*net=pair->net;
 	uintn_t flags;
@@ -309,14 +330,16 @@ int vnet_rx_worker(void*arg){
 		}else deliver=true;
 		fragments[0]=buffer;
 		count=1;
+		r=0;
 		while(count<fragment_count){
-			if(!(fragments[count]=vnet_rx_next_locked(pair))){
+			if((r=vnet_rx_wait_fragment(pair,&fragments[count],&flags))!=0){
 				deliver=false;
 				break;
 			}
 			count++;
 		}
 		spinlock_unlock_irqrestore(&pair->lock,flags);
+		if(r&&r!=ECANCELED)vnet_stop_datapath(net);
 		flags=spinlock_lock_irqsave(&net->lock);
 		deliver=deliver&&net->admin_up&&!net->stopping;
 		mtu=net->mtu;

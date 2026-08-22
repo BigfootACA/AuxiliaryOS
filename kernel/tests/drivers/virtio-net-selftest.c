@@ -889,12 +889,18 @@ int virtio_net_selftest(void){
 		rx->used->ring[0].id=virtio_cpu_to_le32(head);
 		rx->used->ring[0].len=virtio_cpu_to_le32(
 			TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
+		rx->device_used_idx=1;
+		rx->used->idx=virtio_cpu_to_le16(1);
+		cache_wb_data(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
+		if(second)cache_wb_data(second,sizeof(payload)/2U);
+		cache_wb_data(rx->used,sizeof(*rx->used)+sizeof(rx->used->ring[0]));
+		check(virtio_interrupt_queues(&test.vdev));
+		task_msleep(20);
+		check(received.packets==0&&virtio_le16_to_cpu(rx->avail->idx)==TEST_VNET_QUEUE_SIZE);
 		rx->used->ring[1].id=virtio_cpu_to_le32(second_head);
 		rx->used->ring[1].len=virtio_cpu_to_le32(sizeof(payload)/2U);
 		rx->device_used_idx=2;
 		rx->used->idx=virtio_cpu_to_le16(2);
-		cache_wb_data(buffer,TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload)/2U);
-		if(second)cache_wb_data(second,sizeof(payload)/2U);
 		cache_wb_data(rx->used,sizeof(*rx->used)+2*sizeof(rx->used->ring[0]));
 		check(virtio_interrupt_queues(&test.vdev));
 		check(wait_for_completion_timeout(&received.done,100)==0);
