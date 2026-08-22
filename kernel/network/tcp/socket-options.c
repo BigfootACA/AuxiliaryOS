@@ -143,6 +143,8 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_snd_cwnd=(uint32_t)MIN(
 		MAX(endpoint->congestion_window/mss,(size_t)1),(size_t)UINT32_MAX
 	);
+	info->tcpi_pacing_rate=UINT64_MAX;
+	info->tcpi_max_pacing_rate=UINT64_MAX;
 	info->tcpi_reordering=3;
 	if(endpoint->state==TCP_LISTEN){
 		info->tcpi_unacked=(uint32_t)MIN(endpoint->accept_count,UINT32_MAX);

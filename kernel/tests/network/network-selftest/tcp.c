@@ -110,6 +110,11 @@ int network_selftest_tcp(void){
 		info.tcpi_sacked==23&&info.tcpi_snd_cwnd&&info.tcpi_reordering==3,
 		"report Linux TCP_INFO aliases for a listening socket"
 	);
+	check(
+		info.tcpi_pacing_rate==UINT64_MAX&&
+		info.tcpi_max_pacing_rate==UINT64_MAX,
+		"report unlimited TCP pacing when no pacing policy is active"
+	);
 	endpoint->state=TCP_CLOSE;
 	endpoint->accept_count=0;
 	endpoint->backlog=0;
