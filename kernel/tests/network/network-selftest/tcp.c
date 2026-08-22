@@ -1499,7 +1499,7 @@ int network_selftest_tcp(void){
 		};
 		size_t sent=SIZE_MAX;
 		uint32_t poll_mask;
-		bool combined=false,strict_boundary=false;
+		bool combined=false,default_ready=false,strict_boundary=false;
 		spinlock_init(&lowat_owner.lock);
 		lowat=tcp_endpoint_new(&lowat_owner,AF_INET);
 		tail=tcp_segment_new(
@@ -1515,10 +1515,15 @@ int network_selftest_tcp(void){
 			lowat->snd_nxt=syn_sequence;
 			lowat->local_mss=32;
 			lowat->peer_mss=32;
-			lowat->notsent_lowat=11;
 			tcp_tx_queue_locked(lowat,tail);
 			tail->corked=true;
+			default_ready=tcp_notsent_lowat_ready_locked(lowat);
+			lowat->notsent_lowat=11;
 			spinlock_unlock(&lowat->lock);
+			check(
+				default_ready,
+				"keep default TCP notsent low-water readiness with queued data"
+			);
 			check(
 				tcp_sendmsg(&lowat_owner,&append_message,&sent)==0&&sent==5,
 				"fill an appendable TCP tail at the notsent low-water limit"

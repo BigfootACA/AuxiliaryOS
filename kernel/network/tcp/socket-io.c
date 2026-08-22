@@ -30,8 +30,9 @@ size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
 }
 
 bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint){
-	return endpoint&&
-		tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat;
+	if(!endpoint)return false;
+	if(endpoint->notsent_lowat==SIZE_MAX)return true;
+	return tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat;
 }
 
 static bool tcp_send_tail_appendable_locked(
