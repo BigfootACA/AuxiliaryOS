@@ -440,11 +440,20 @@ extern tcp_tx_segment*tcp_segment_new_message(
 	uint8_t flags,uint16_t window,size_t mss,const socket_message*message,
 	size_t message_offset,size_t data_length
 );
+extern tcp_tx_segment*tcp_segment_append_message(
+	const inet_flow*flow,const tcp_tx_segment*prefix,
+	uint32_t acknowledgement,uint8_t flags,uint16_t window,
+	const socket_message*message,size_t message_offset,size_t data_length
+);
 extern tcp_tx_segment*tcp_segment_new_sack(
 	const inet_flow*flow,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,const tcp_sack_block*blocks,size_t count
 );
 extern void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment);
+extern bool tcp_tx_replace_tail_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*old_tail,
+	tcp_tx_segment*replacement,size_t appended
+);
 extern void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 );

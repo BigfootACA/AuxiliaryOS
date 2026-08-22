@@ -1129,9 +1129,67 @@ int network_selftest_tcp(void){
 			)==0&&checksum==0,
 			"copy a cross-iovec payload once and finalize its TCP checksum"
 		);
-			tcp_tx_put(message_segment);
-			message_segment=NULL;
+		tcp_tx_put(message_segment);
+		message_segment=NULL;
+	}
+	{
+		tcp_endpoint*coalesced=tcp_endpoint_new(NULL,AF_INET);
+		tcp_tx_segment*tail=tcp_segment_new(
+			&flow,syn_sequence,acknowledgement,TH_ACK,4096,0,payload,11
+		);
+		tcp_tx_segment*replacement=NULL;
+		check(coalesced&&tail,"allocate a TCP cross-send coalescing queue");
+		if(coalesced&&tail){
+			bool replaced;
+			spinlock_lock(&coalesced->lock);
+			coalesced->snd_una=syn_sequence;
+			coalesced->snd_nxt=syn_sequence;
+			tcp_tx_queue_locked(coalesced,tail);
+			tail->corked=true;
+			spinlock_unlock(&coalesced->lock);
+			replacement=tcp_segment_append_message(
+				&flow,tail,acknowledgement,TH_ACK|TH_PUSH,4096,
+				&transmit_message,11,37
+			);
+			check(replacement!=NULL,"extend an unsent TCP tail across send messages");
+			if(replacement){
+				const struct tcphdr*header=(const struct tcphdr*)replacement->packet;
+				uint16_t checksum=UINT16_MAX;
+				size_t header_length=(size_t)header->doff*4U;
+				spinlock_lock(&coalesced->lock);
+				replaced=tcp_tx_replace_tail_locked(
+					coalesced,tail,replacement,37
+				);
+				check(
+					replaced&&!tail->queued&&replacement->queued&&
+					coalesced->retransmit.head==&replacement->node&&
+					coalesced->retransmit.tail==&replacement->node&&
+					coalesced->retransmit.count==1&&
+					coalesced->snd_nxt==syn_sequence+48U&&
+					coalesced->send_bytes==48&&coalesced->bytes_sent_total==48&&
+					coalesced->segments_out==1&&coalesced->data_segments_out==1,
+					"replace an unsent TCP tail without duplicating queue accounting"
+				);
+				spinlock_unlock(&coalesced->lock);
+				check(
+					header_length==TCP_HEADER_MIN&&header->psh&&
+					ntohl(header->seq)==syn_sequence&&
+					ntohl(header->ack_seq)==acknowledgement&&
+					ntohs(header->window)==4096&&
+					replacement->payload_length==48&&
+					!memcmp(replacement->packet+header_length,payload,48)&&
+					inet_flow_checksum(
+						&flow,IPPROTO_TCP,replacement->packet,
+						replacement->length,&checksum
+					)==0&&checksum==0,
+					"preserve TCP payload order, headers, and checksum while coalescing"
+				);
+			}
 		}
+		if(tail)tcp_tx_put(tail);
+		if(replacement)tcp_tx_put(replacement);
+		if(coalesced)tcp_endpoint_put(coalesced);
+	}
 	urgent_segment=tcp_segment_new(
 		&flow,sequence,acknowledgement,TH_ACK|TH_URG,4096,0,payload,5
 	);
