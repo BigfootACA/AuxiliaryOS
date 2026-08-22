@@ -30,8 +30,14 @@ static int vnet_control_command(
 	void*cookie=NULL;
 	uint32_t used;
 	uintn_t flags;
+	unsigned sg_count;
 	int r=0;
-	if(unlikely(!net||!net->ctrlq||!payload||!length||length>sizeof(net->ctrl_payload)))RET(EINVAL);
+	if(
+		unlikely(
+			!net||!net->ctrlq||(!payload&&length)||(payload&&!length)||
+			length>sizeof(net->ctrl_payload)
+		)
+	)RET(EINVAL);
 	if((r=mutex_lock(&net->ctrl_lock))!=0)return SETERR(r);
 	flags=spinlock_lock_irqsave(&net->lock);
 	if(net->stopping)r=ENODEV;
@@ -40,24 +46,25 @@ static int vnet_control_command(
 	if(r)goto done;
 	net->ctrl_header.class=class;
 	net->ctrl_header.command=command;
-	memcpy(net->ctrl_payload,payload,length);
+	if(length)memcpy(net->ctrl_payload,payload,length);
 	net->ctrl_ack=UINT8_MAX;
 	sg[0]=(virtio_sg){
 		.addr=&net->ctrl_header,
 		.length=sizeof(net->ctrl_header),
 		.device_writes=false,
 	};
-	sg[1]=(virtio_sg){
+	sg_count=1;
+	if(length)sg[sg_count++]=(virtio_sg){
 		.addr=net->ctrl_payload,
 		.length=length,
 		.device_writes=false,
 	};
-	sg[2]=(virtio_sg){
+	sg[sg_count++]=(virtio_sg){
 		.addr=&net->ctrl_ack,
 		.length=sizeof(net->ctrl_ack),
 		.device_writes=true,
 	};
-	if((r=virtio_queue_add(net->ctrlq,sg,ARRAY_SIZE(sg),&net->ctrl_header))!=0)goto done;
+	if((r=virtio_queue_add(net->ctrlq,sg,sg_count,&net->ctrl_header))!=0)goto done;
 	(void)virtio_queue_kick(net->ctrlq);
 	for(unsigned elapsed=0;elapsed<VNET_CTRL_TIMEOUT_MS;elapsed++){
 		if((cookie=virtio_queue_get_buf(net->ctrlq,&used))!=NULL)break;
@@ -77,6 +84,13 @@ done:
 	mutex_unlock(&net->ctrl_lock);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+int vnet_ack_link_announce(virtio_net*net){
+	return vnet_control_command(
+		net,VIRTIO_NET_CTRL_ANNOUNCE,
+		VIRTIO_NET_CTRL_ANNOUNCE_ACK,NULL,0
+	);
 }
 
 int vnet_set_mac_address(net_device*dev,const void*address,size_t length){

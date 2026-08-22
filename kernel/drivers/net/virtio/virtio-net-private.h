@@ -29,15 +29,19 @@
 #define VIRTIO_NET_F_STATUS 16
 #define VIRTIO_NET_F_CTRL_VQ 17
 #define VIRTIO_NET_F_CTRL_RX 18
+#define VIRTIO_NET_F_GUEST_ANNOUNCE 21
 #define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
 #define VIRTIO_NET_F_RSS 60
 #define VIRTIO_NET_S_LINK_UP 1U
+#define VIRTIO_NET_S_ANNOUNCE 2U
 #define VIRTIO_NET_CTRL_RX 0U
 #define VIRTIO_NET_CTRL_RX_PROMISC 0U
 #define VIRTIO_NET_CTRL_RX_ALLMULTI 1U
 #define VIRTIO_NET_CTRL_MAC 1U
 #define VIRTIO_NET_CTRL_MAC_ADDR_SET 1U
+#define VIRTIO_NET_CTRL_ANNOUNCE 3U
+#define VIRTIO_NET_CTRL_ANNOUNCE_ACK 0U
 #define VIRTIO_NET_CTRL_MQ 4U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
 #define VIRTIO_NET_CTRL_MQ_RSS_CONFIG 1U
@@ -118,7 +122,9 @@ struct virtio_net{
 	net_device*netdev;
 	spinlock lock;
 	mutex ctrl_lock;
+	wait_queue config_wait;
 	vnet_queue_pair*pairs;
+	task*config_worker;
 	uint16_t pair_count;
 	uint16_t max_pair_count;
 	uint16_t mtu;
@@ -138,6 +144,7 @@ struct virtio_net{
 	bool admin_up;
 	bool mergeable_rx;
 	bool rss_enabled;
+	bool config_pending;
 	bool stopping;
 };
 
@@ -149,6 +156,10 @@ extern int vnet_set_mac_address(net_device*dev,const void*address,size_t length)
 extern int vnet_set_rx_mode(net_device*dev,uint32_t flags);
 extern int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]);
 extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
+extern int vnet_ack_link_announce(virtio_net*net);
+extern int vnet_link_up(virtio_net*net,bool*up);
+extern void vnet_config_changed(virtio_device*vdev);
+extern int vnet_config_worker(void*arg);
 extern int vnet_start_xmit(net_device*dev,const void*packet,size_t length);
 extern int vnet_rx_worker(void*arg);
 extern bool vnet_irq(virtio_queue*vq);
