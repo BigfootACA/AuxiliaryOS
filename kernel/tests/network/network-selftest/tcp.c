@@ -850,7 +850,7 @@ int network_selftest_tcp(void){
 			&flow,1000,acknowledgement,TH_ACK,4096,0,payload,8
 		);
 		tcp_tx_segment*second=tcp_segment_new(
-			&flow,1008,acknowledgement,TH_ACK,4096,0,payload+8,8
+			&flow,1008,acknowledgement,TH_ACK|TH_FIN,4096,0,payload+8,8
 		);
 		tcp_sack_block duplicate={.left=1000,.right=1008};
 		tcp_sack_block partial={.left=1010,.right=1016};
@@ -882,6 +882,25 @@ int network_selftest_tcp(void){
 			check(
 				info.tcpi_unacked==2&&info.tcpi_sacked==1,
 				"report the TCP sender SACK scoreboard through TCP_INFO"
+			);
+			scoreboard->snd_wnd=33;
+			scoreboard->congestion_window=13;
+			check(
+				tcp_inflight_locked(scoreboard)==9&&
+				tcp_send_available_locked(scoreboard)==4&&
+				tcp_first_unsacked_locked(scoreboard)==first,
+				"exclude SACKed payload from TCP congestion flight accounting"
+			);
+			first->sacked=true;
+			check(
+				tcp_first_unsacked_locked(scoreboard)==second,
+				"retain an unsatisfied TCP FIN when its payload was SACKed"
+			);
+			tcp_congestion_timeout_locked(scoreboard);
+			check(
+				!first->sacked&&!second->sacked&&
+				tcp_inflight_locked(scoreboard)==17,
+				"clear the TCP SACK scoreboard after a retransmission timeout"
 			);
 			spinlock_unlock(&scoreboard->lock);
 		}

@@ -212,7 +212,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	size_t sack_count=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
-	bool delayed_ack=false;
+	bool delayed_ack=false,sack_reneging=false;
 	int output_error=0;
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
@@ -260,12 +260,18 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		(!endpoint->fin_retry_deadline||now>=endpoint->fin_retry_deadline)&&
 		tcp_send_window_allows_locked(endpoint,1);
 	if(endpoint->retransmit.head){
-		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
+		tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
+		if(!oldest){
+			container_val(first,endpoint->retransmit.head,tcp_tx_segment,node);
+			oldest=first;
+			sack_reneging=true;
+		}
 		if(oldest->transmitted&&
 			endpoint->user_timeout_ms&&
 			tcp_retransmission_expired_locked(endpoint,oldest,now)
 		)timeout=true;
 		else if(oldest->transmitted&&now>=oldest->deadline){
+			if(sack_reneging)tcp_sack_clear_locked(endpoint);
 			zero_window=!endpoint->snd_wnd&&
 				endpoint->state!=TCP_SYN_SENT&&endpoint->state!=TCP_SYN_RECV;
 			if(zero_window){

@@ -661,10 +661,8 @@ void tcp_tx_retire_locked(
 	}
 	if(advanced){
 		endpoint->snd_una=acknowledgement;
-		if(endpoint->retransmit.head){
-			container_val(
-				oldest,endpoint->retransmit.head,tcp_tx_segment,node
-			);
+		tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
+		if(oldest){
 			oldest->retries=0;
 			oldest->rto_ms=endpoint->rto_ms;
 			oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;

@@ -33,6 +33,41 @@ uint32_t tcp_outstanding_locked(const tcp_endpoint*endpoint){
 	return endpoint->snd_nxt-endpoint->snd_una;
 }
 
+uint32_t tcp_inflight_locked(const tcp_endpoint*endpoint){
+	const list*node;
+	uint32_t inflight=tcp_outstanding_locked(endpoint);
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		size_t remaining;
+		if(
+			!segment->sacked||
+			segment->acknowledged_payload>=segment->payload_length
+		)continue;
+		remaining=segment->payload_length-segment->acknowledged_payload;
+		inflight=remaining>=inflight?0:inflight-(uint32_t)remaining;
+	}
+	return inflight;
+}
+
+tcp_tx_segment*tcp_first_unsacked_locked(tcp_endpoint*endpoint){
+	list*node;
+	if(!endpoint)return NULL;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(!segment->sacked||(segment->flags&(TH_SYN|TH_FIN)))return segment;
+	}
+	return NULL;
+}
+
+void tcp_sack_clear_locked(tcp_endpoint*endpoint){
+	list*node;
+	if(!endpoint)return;
+	for(node=endpoint->retransmit.head;node;node=node->next){
+		container_val(segment,node,tcp_tx_segment,node);
+		segment->sacked=false;
+	}
+}
+
 uint32_t tcp_peer_window_locked(const tcp_endpoint*endpoint,uint16_t window){
 	uint32_t value=window;
 	if(endpoint->window_scale_enabled&&endpoint->snd_wscale)
@@ -117,7 +152,8 @@ void tcp_congestion_ack_locked(tcp_endpoint*endpoint,uint32_t acked){
 
 void tcp_congestion_timeout_locked(tcp_endpoint*endpoint){
 	size_t mss=tcp_effective_mss_locked(endpoint);
-	size_t flight=(size_t)tcp_outstanding_locked(endpoint);
+	size_t flight=(size_t)tcp_inflight_locked(endpoint);
+	tcp_sack_clear_locked(endpoint);
 	endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
 	endpoint->congestion_window=mss;
 	endpoint->congestion_acked=0;
@@ -141,7 +177,7 @@ bool tcp_duplicate_ack_locked(
 		tcp_peer_window_locked(endpoint,window)==endpoint->snd_wnd;
 }
 
-/* Return the oldest segment with a reference when fast retransmit starts. */
+/* Return the oldest unsacked segment with a reference for fast retransmit. */
 tcp_tx_segment*tcp_duplicate_ack_update_locked(
 	tcp_endpoint*endpoint
 ){
@@ -154,10 +190,10 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 		wait_queue_wake_all(&endpoint->write_wait);
 		return NULL;
 	}
-	if(endpoint->duplicate_acks!=3||!endpoint->retransmit.head)return NULL;
+	tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
+	if(endpoint->duplicate_acks!=3||!oldest)return NULL;
 	{
-		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
-		size_t flight=(size_t)tcp_outstanding_locked(endpoint);
+		size_t flight=(size_t)tcp_inflight_locked(endpoint);
 		endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
 		window=endpoint->slow_start_threshold;
 		for(unsigned i=0;i<3;i++)

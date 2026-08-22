@@ -164,8 +164,8 @@ void tcp_ack_update_locked(
 				if((size_t)acknowledged>=mss)recovery_window=tcp_recovery_add_locked(endpoint,recovery_window,mss);
 				else recovery_window=MIN(recovery_window,endpoint->send_limit);
 				endpoint->congestion_window=MAX(recovery_window,MIN(mss,endpoint->send_limit));
-				if(endpoint->retransmit.head){
-					container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
+				tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
+				if(oldest){
 					oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
 					wait_queue_wake(&tcp_timer_wait);
 					if(retransmit&&!*retransmit){

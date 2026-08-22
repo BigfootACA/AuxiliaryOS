@@ -1,13 +1,15 @@
 #include "tcp-private.h"
 
 size_t tcp_send_available_locked(const tcp_endpoint*endpoint){
-	size_t local_available,network_available;
+	size_t local_available,window_available,congestion_available;
 	uint32_t outstanding=tcp_outstanding_locked(endpoint);
+	uint32_t inflight=tcp_inflight_locked(endpoint);
 	if(endpoint->send_bytes>=endpoint->send_limit)return 0;
 	local_available=endpoint->send_limit-endpoint->send_bytes;
-	network_available=MIN((size_t)endpoint->snd_wnd,endpoint->congestion_window);
-	if((size_t)outstanding>=network_available)return 0;
-	return MIN(local_available,network_available-(size_t)outstanding);
+	if(outstanding>=endpoint->snd_wnd||(size_t)inflight>=endpoint->congestion_window)return 0;
+	window_available=(size_t)(endpoint->snd_wnd-outstanding);
+	congestion_available=endpoint->congestion_window-(size_t)inflight;
+	return MIN(local_available,MIN(window_available,congestion_available));
 }
 
 size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
