@@ -68,6 +68,27 @@ int64_t pmbus_scale_decimal(int64_t value,int exponent){
 	return value;
 }
 
+int64_t pmbus_scale_binary(int64_t value,int exponent){
+	uint64_t magnitude;
+	uint64_t limit;
+	bool negative=value<0;
+	if(exponent<0){
+		unsigned shift=(unsigned)-exponent;
+		if(shift>=64)return 0;
+		magnitude=negative?(uint64_t)(-(value+1))+1U:(uint64_t)value;
+		magnitude>>=shift;
+		if(negative&&magnitude==(uint64_t)INT64_MAX+1U)return INT64_MIN;
+		return negative?-(int64_t)magnitude:(int64_t)magnitude;
+	}
+	if(exponent>=64)return value?negative?INT64_MIN:INT64_MAX:0;
+	magnitude=negative?(uint64_t)(-(value+1))+1U:(uint64_t)value;
+	limit=negative?((uint64_t)INT64_MAX+1U):(uint64_t)INT64_MAX;
+	if(magnitude>(limit>>exponent))return negative?INT64_MIN:INT64_MAX;
+	magnitude<<=(unsigned)exponent;
+	if(negative&&magnitude==(uint64_t)INT64_MAX+1U)return INT64_MIN;
+	return negative?-(int64_t)magnitude:(int64_t)magnitude;
+}
+
 int pmbus_linear11_to_micro(uint16_t raw,int64_t*value){
 	int exponent=(int)(raw>>11);
 	int mantissa=(int)(raw&0x7ffU);
@@ -76,7 +97,7 @@ int pmbus_linear11_to_micro(uint16_t raw,int64_t*value){
 	if(exponent&0x10)exponent|=~0x1f;
 	if(mantissa&0x400)mantissa|=~0x7ff;
 	scaled=(int64_t)mantissa*1000000;
-	*value=pmbus_scale_decimal(scaled,exponent);
+	*value=pmbus_scale_binary(scaled,exponent);
 	return 0;
 }
 
@@ -84,6 +105,6 @@ int pmbus_linear16_to_micro(uint16_t raw,int exponent,int64_t*value){
 	int64_t scaled;
 	if(!value||exponent<-31||exponent>31)return EINVAL;
 	scaled=(int64_t)(int16_t)raw*1000000;
-	*value=pmbus_scale_decimal(scaled,exponent);
+	*value=pmbus_scale_binary(scaled,exponent);
 	return 0;
 }

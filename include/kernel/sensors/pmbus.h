@@ -44,6 +44,7 @@ extern int pmbus_write_byte(pmbus_device*pmbus,uint8_t command,uint8_t value);
 extern int pmbus_read_word(pmbus_device*pmbus,uint8_t command,uint16_t*value);
 extern int pmbus_write_word(pmbus_device*pmbus,uint8_t command,uint16_t value);
 extern int64_t pmbus_scale_decimal(int64_t value,int exponent);
+extern int64_t pmbus_scale_binary(int64_t value,int exponent);
 extern int pmbus_linear11_to_micro(uint16_t raw,int64_t*value);
 extern int pmbus_linear16_to_micro(uint16_t raw,int exponent,int64_t*value);
 
