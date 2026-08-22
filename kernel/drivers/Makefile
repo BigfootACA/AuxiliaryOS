@@ -28,6 +28,7 @@ include $(TOPDIR)/kernel/drivers/mtd/Makefile
 include $(TOPDIR)/kernel/drivers/display/Makefile
 include $(TOPDIR)/kernel/drivers/intc/Makefile
 include $(TOPDIR)/kernel/drivers/pci/Makefile
+include $(TOPDIR)/kernel/drivers/ipack/Makefile
 include $(TOPDIR)/kernel/drivers/serial/Makefile
 include $(TOPDIR)/kernel/drivers/rtc/Makefile
 include $(TOPDIR)/kernel/drivers/firmware/Makefile
