@@ -245,10 +245,20 @@ static int tcp_receive_inq(tcp_endpoint*endpoint,socket_message*message){
 	return tcp_control_append_inq(message,value);
 }
 
+size_t tcp_receive_target(socket*sock,size_t length,bool waitall){
+	size_t lowat;
+	if(unlikely(!sock)||!length)return 0;
+	if(waitall)return length;
+	spinlock_lock(&sock->lock);
+	lowat=sock->receive_lowat?:1;
+	spinlock_unlock(&sock->lock);
+	return MIN(lowat,length);
+}
+
 int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	list*peek_node=NULL;
-	size_t peek_offset=0,done=0;
+	size_t peek_offset=0,done=0,target;
 	bool peek,peek_started=false,peek_at_end=false,truncate,waitall;
 	bool window_update=false;
 	uint64_t timeout,deadline=0;
@@ -268,6 +278,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 	peek=has_bit(message->flags,MSG_PEEK);
 	truncate=has_bit(message->flags,MSG_TRUNC);
 	waitall=has_bit(message->flags,MSG_WAITALL);
+	target=tcp_receive_target(sock,message->length,waitall);
 	timeout=socket_receive_timeout_ms(sock);
 	if(timeout){
 		uint64_t now=timer_read_milliseconds();
@@ -303,7 +314,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 				goto eof;
 			}
 			if(endpoint->peer_fin||endpoint->read_shutdown||endpoint->closed||endpoint->state==TCP_CLOSE)goto eof;
-			if(done&&!waitall)goto eof;
+			if(done>=target)goto eof;
 			if(has_bit(message->flags,MSG_DONTWAIT)){
 				r=EAGAIN;
 				goto eof;

@@ -435,6 +435,7 @@ extern int tcp_listen(socket*sock,int backlog);
 extern int tcp_accept(socket*sock,socket*accepted,int flags,socket_address*peer);
 extern size_t tcp_send_available_locked(const tcp_endpoint*endpoint);
 extern size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint);
+extern size_t tcp_receive_target(socket*sock,size_t length,bool waitall);
 extern int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent);
 extern int tcp_recvmsg(socket*sock,socket_message*message,size_t*received);
 

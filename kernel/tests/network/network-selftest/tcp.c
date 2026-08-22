@@ -93,6 +93,14 @@ int network_selftest_tcp(void){
 	owner.private=endpoint;
 	endpoint->owner=&owner;
 	spinlock_init(&owner.lock);
+	owner.receive_lowat=7;
+	check(
+		tcp_receive_target(&owner,20,false)==7&&
+		tcp_receive_target(&owner,3,false)==3&&
+		tcp_receive_target(&owner,20,true)==20,
+		"apply the TCP receive low-water mark without overriding MSG_WAITALL"
+	);
+	owner.receive_lowat=1;
 	{
 		int value=3;
 		int inq=-1;
