@@ -237,7 +237,7 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 }
 
 int vsock_transport_register(const vsock_transport_ops*ops){
-	if(unlikely(!ops||!ops->connect||!ops->send))RET(EINVAL);
+	if(unlikely(!ops||!ops->get_local_cid||!ops->connect||!ops->send))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport){
 		spinlock_unlock(&vsock_transport_lock);
@@ -638,10 +638,13 @@ static int vsock_host_endpoint_register(
 ){
 	vsock_transport_endpoint*endpoint,*it;
 	const vsock_transport_ops*ops;
+	uint32_t local_cid;
 	if(unlikely(!local||!out||(!listener&&!peer)))RET(EINVAL);
 	*out=NULL;
 	ops=vsock_transport_current();
 	if(!ops)RET(ENETUNREACH);
+	local_cid=ops->get_local_cid();
+	if(local_cid==VMADDR_CID_ANY)RET(ENETUNREACH);
 	if(unlikely(!(endpoint=zalloc(sizeof(*endpoint)))))RET(ENOMEM);
 	atomic_set(&endpoint->refs,1);
 	spinlock_init(&endpoint->lock);
@@ -654,6 +657,7 @@ static int vsock_host_endpoint_register(
 	endpoint->pending=(list_queue)list_queue_initiator;
 	endpoint->sock=sock;
 	endpoint->local=*local;
+	endpoint->local.svm_cid=local_cid;
 	if(peer)endpoint->peer=*peer;
 	endpoint->ops=ops;
 	endpoint->listener=listener;

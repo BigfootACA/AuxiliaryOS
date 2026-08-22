@@ -22,6 +22,12 @@ static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
 	return vsock_transport_set_connected(endpoint,0);
 }
 
+#define VSOCK_TEST_LOCAL_CID 42U
+
+static uint32_t vsock_test_transport_local_cid(void){
+	return VSOCK_TEST_LOCAL_CID;
+}
+
 static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 	(void)endpoint;
 	return 0;
@@ -83,6 +89,7 @@ static int vsock_test_transport_credit(
 }
 
 static const vsock_transport_ops vsock_test_transport={
+	.get_local_cid=vsock_test_transport_local_cid,
 	.connect=vsock_test_transport_connect,
 	.accept=vsock_test_transport_accept,
 	.send=vsock_test_transport_send,
@@ -102,8 +109,8 @@ static int network_selftest_vsock_transport_reset(void){
 		.svm_cid=VMADDR_CID_HOST,
 		.svm_port=52001U,
 	};
-	struct sockaddr_vm client_address,reset_client_address,listener_address;
-	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0};
+	struct sockaddr_vm client_address,reset_client_address,listener_address,accepted_address;
+	socket_address address={.length=sizeof(remote_address)},client_local={0},reset_local={0},local={0},accepted_local={0};
 	file*client=NULL,*reset_client=NULL,*listener=NULL,*accepted=NULL;
 	socket_buffer option;
 	socklen_t option_length;
@@ -129,6 +136,10 @@ static int network_selftest_vsock_transport_reset(void){
 	);
 	if(client&&client_local.length==sizeof(client_address)){
 		memcpy(&client_address,client_local.data,sizeof(client_address));
+		check(
+			client_address.svm_cid==VSOCK_TEST_LOCAL_CID,
+			"publish the transport local CID for an AF_VSOCK connection"
+		);
 		vsock_test_send_reset();
 		check(
 			file_write(client,payload,sizeof(payload),&transferred)==EAGAIN&&
@@ -329,6 +340,10 @@ static int network_selftest_vsock_transport_reset(void){
 	if(listener&&local.length==sizeof(listener_address)){
 		memcpy(&listener_address,local.data,sizeof(listener_address));
 		check(
+			listener_address.svm_cid==VSOCK_TEST_LOCAL_CID,
+			"publish the transport local CID for an AF_VSOCK listener"
+		);
+		check(
 			vsock_transport_rx(
 				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
@@ -394,6 +409,18 @@ static int network_selftest_vsock_transport_reset(void){
 			.iov_count=1,
 			.length=sizeof(output),
 		};
+		check(
+			socket_getname(socket_from_file(accepted),&accepted_local,false)==0&&
+			accepted_local.length==sizeof(accepted_address),
+			"read the local address of an accepted AF_VSOCK connection"
+		);
+		if(accepted_local.length==sizeof(accepted_address)){
+			memcpy(&accepted_address,accepted_local.data,sizeof(accepted_address));
+			check(
+				accepted_address.svm_cid==VSOCK_TEST_LOCAL_CID,
+				"publish the transport local CID for an accepted AF_VSOCK connection"
+			);
+		}
 		check(
 			vsock_transport_rx(
 				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,

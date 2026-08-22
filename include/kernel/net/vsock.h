@@ -30,6 +30,7 @@ typedef struct vsock_transport_endpoint vsock_transport_endpoint;
 #define VSOCK_TRANSPORT_SEQ_EOR 2U
 
 struct vsock_transport_ops{
+	uint32_t(*get_local_cid)(void);
 	int(*connect)(vsock_transport_endpoint*endpoint);
 	int(*accept)(vsock_transport_endpoint*endpoint);
 	int(*send)(vsock_transport_endpoint*endpoint,

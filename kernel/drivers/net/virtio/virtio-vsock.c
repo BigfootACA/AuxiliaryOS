@@ -372,7 +372,16 @@ static void virtio_vsock_close(vsock_transport_endpoint*endpoint){
 	virtio_vsock_active_put(vs);
 }
 
+static uint32_t virtio_vsock_local_cid(void){
+	virtio_vsock*vs=virtio_vsock_active_get();
+	uint32_t cid=VMADDR_CID_ANY;
+	if(vs)cid=(uint32_t)virtio_vsock_guest_cid(vs);
+	virtio_vsock_active_put(vs);
+	return cid;
+}
+
 static const vsock_transport_ops virtio_vsock_transport={
+	.get_local_cid=virtio_vsock_local_cid,
 	.connect=virtio_vsock_connect,
 	.accept=virtio_vsock_accept,
 	.send=virtio_vsock_send,
@@ -477,7 +486,7 @@ static void virtio_vsock_process_rx(
 				virtio_le32_to_cpu(header.src_port),type,VIRTIO_VSOCK_OP_RST,
 				0,NULL,0
 			);
-			}
+		}
 	}
 	if(virtio_vsock_requeue_rx(vs,buffer)!=0){
 		flags=spinlock_lock_irqsave(&vs->lock);
