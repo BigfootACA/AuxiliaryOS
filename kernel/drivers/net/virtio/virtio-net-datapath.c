@@ -14,6 +14,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<list.h>
+#include<netinet/in.h>
 #include<linux/if_ether.h>
 #include<kernel/net/ethernet.h>
 #include<kernel/core/log.h>
@@ -22,6 +23,88 @@
 #include<kernel/task/task.h>
 #include<kernel/virtio/virtio.h>
 #include "virtio-net-private.h"
+
+#define VNET_FNV_OFFSET 2166136261U
+#define VNET_FNV_PRIME 16777619U
+
+static uint16_t vnet_read_be16(const uint8_t*data){
+	return (uint16_t)((uint16_t)data[0]<<8|data[1]);
+}
+
+static uint32_t vnet_hash_bytes(uint32_t hash,const void*data,size_t length){
+	const uint8_t*bytes=data;
+	for(size_t i=0;i<length;i++)hash=(hash^bytes[i])*VNET_FNV_PRIME;
+	return hash;
+}
+
+static uint32_t vnet_ipv4_hash(uint32_t hash,const uint8_t*packet,size_t length){
+	size_t header_length;
+	uint16_t fragments;
+	uint8_t protocol;
+	if(length<20||packet[0]>>4!=4)return hash;
+	header_length=(size_t)(packet[0]&0x0fU)*4U;
+	if(header_length<20||header_length>length)return hash;
+	hash=vnet_hash_bytes(hash,packet+12,8);
+	protocol=packet[9];
+	hash=vnet_hash_bytes(hash,&protocol,sizeof(protocol));
+	fragments=vnet_read_be16(packet+6);
+	if(fragments&0x3fffU)return vnet_hash_bytes(hash,packet+4,2);
+	if((protocol==IPPROTO_TCP||protocol==IPPROTO_UDP)&&length-header_length>=4)
+		hash=vnet_hash_bytes(hash,packet+header_length,4);
+	return hash;
+}
+
+static uint32_t vnet_ipv6_hash(uint32_t hash,const uint8_t*packet,size_t length){
+	size_t offset=40;
+	uint8_t protocol;
+	if(length<40||packet[0]>>4!=6)return hash;
+	hash=vnet_hash_bytes(hash,packet+1,3);
+	hash=vnet_hash_bytes(hash,packet+8,32);
+	protocol=packet[6];
+	for(unsigned depth=0;depth<8;depth++){
+		size_t header_length;
+		if(protocol==IPPROTO_FRAGMENT){
+			if(length-offset<8)return hash;
+			protocol=packet[offset];
+			hash=vnet_hash_bytes(hash,&protocol,sizeof(protocol));
+			return vnet_hash_bytes(hash,packet+offset+4,4);
+		}
+		if(protocol!=IPPROTO_HOPOPTS&&protocol!=IPPROTO_ROUTING&&protocol!=IPPROTO_DSTOPTS&&protocol!=IPPROTO_AH)
+			break;
+		if(length-offset<2)return hash;
+		header_length=protocol==IPPROTO_AH?
+			((size_t)packet[offset+1]+2U)*4U:((size_t)packet[offset+1]+1U)*8U;
+		if(header_length>length-offset)return hash;
+		protocol=packet[offset];
+		offset+=header_length;
+	}
+	hash=vnet_hash_bytes(hash,&protocol,sizeof(protocol));
+	if((protocol==IPPROTO_TCP||protocol==IPPROTO_UDP)&&length-offset>=4)
+		hash=vnet_hash_bytes(hash,packet+offset,4);
+	return hash;
+}
+
+static uint16_t vnet_tx_pair_index(const void*packet,size_t length,uint16_t count){
+	const uint8_t*frame=packet;
+	uint32_t hash=VNET_FNV_OFFSET;
+	uint16_t protocol;
+	size_t offset=ETH_HLEN;
+	uint8_t type[2];
+	hash=vnet_hash_bytes(hash,frame,12);
+	protocol=vnet_read_be16(frame+12);
+	while(protocol==ETH_P_8021Q||protocol==ETH_P_8021AD){
+		if(length-offset<4)return (uint16_t)(hash%count);
+		hash=vnet_hash_bytes(hash,frame+offset,2);
+		protocol=vnet_read_be16(frame+offset+2);
+		offset+=4;
+	}
+	type[0]=(uint8_t)(protocol>>8);
+	type[1]=(uint8_t)protocol;
+	hash=vnet_hash_bytes(hash,type,sizeof(type));
+	if(protocol==ETH_P_IP)hash=vnet_ipv4_hash(hash,frame+offset,length-offset);
+	else if(protocol==ETH_P_IPV6)hash=vnet_ipv6_hash(hash,frame+offset,length-offset);
+	return (uint16_t)(hash%count);
+}
 
 static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 	virtio_net*net=pair->net;
@@ -272,6 +355,18 @@ static vnet_buffer*vnet_tx_buffer(vnet_queue_pair*pair){
 	return selected;
 }
 
+static bool vnet_tx_available(vnet_queue_pair*pair){
+	uintn_t flags;
+	bool available=false;
+	flags=spinlock_lock_irqsave(&pair->lock);
+	if(!pair->stopping)for(uint16_t i=0;i<pair->tx_count;i++)if(!pair->tx[i].busy){
+		available=true;
+		break;
+	}
+	spinlock_unlock_irqrestore(&pair->lock,flags);
+	return available;
+}
+
 static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 	vnet_buffer*selected;
 	virtio_net_hdr*header;
@@ -319,6 +414,7 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 
 int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	virtio_net*net=vnet_from_dev(dev);
+	vnet_queue_pair*pair;
 	uintn_t flags;
 	uint16_t count,start,mtu;
 	int r=EAGAIN;
@@ -329,20 +425,17 @@ int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	else if(net->stopping||!net->admin_up)r=ENETDOWN;
 	else{
 		count=net->pair_count;
-		start=net->next_tx_pair;
-		if(start>=count)start=0;
-		net->next_tx_pair=(uint16_t)(start+1U);
-		if(net->next_tx_pair>=count)net->next_tx_pair=0;
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	if(r)return SETERR(r);
-	for(uint16_t i=0;i<count;i++){
-		vnet_queue_pair*pair=&net->pairs[(start+i)%count];
-		r=vnet_pair_xmit(pair,packet,length);
-		if(!r)return 0;
-		if(r!=EAGAIN&&r!=ENOSPC)return r;
-	}
+	start=vnet_tx_pair_index(packet,length,count);
+	pair=&net->pairs[start];
+	r=vnet_pair_xmit(pair,packet,length);
+	if(!r)return 0;
+	if(r!=EAGAIN&&r!=ENOSPC)return r;
 	(void)netdev_tx_stop(dev);
+	(void)vnet_tx_reclaim(pair);
+	if(vnet_tx_available(pair))(void)netdev_tx_wake(dev);
 	RET(EAGAIN);
 }

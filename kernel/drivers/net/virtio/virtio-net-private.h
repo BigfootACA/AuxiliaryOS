@@ -106,7 +106,6 @@ struct virtio_net{
 	vnet_queue_pair*pairs;
 	uint16_t pair_count;
 	uint16_t max_pair_count;
-	uint16_t next_tx_pair;
 	uint16_t mtu;
 	size_t header_length;
 	size_t buffer_size;

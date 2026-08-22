@@ -332,6 +332,9 @@ int virtio_net_selftest(void){
 	static const uint8_t broadcast[ETH_ALEN]={
 		0xff,0xff,0xff,0xff,0xff,0xff,
 	};
+	static const uint8_t alternate[ETH_ALEN]={
+		0xff,0xff,0xff,0xff,0xff,0xfe,
+	};
 	static const uint8_t peer_mac[ETH_ALEN]={
 		0x02,0x00,0x00,0x00,0x00,0x43,
 	};
@@ -351,15 +354,15 @@ int virtio_net_selftest(void){
 	net_device*dev=NULL;
 	net_device_info info;
 	virtio_queue*rxq;
-	virtio_queue*txq;
 	virtio_queue*ctrlq;
 	vnet_test_queue*rx;
-	vnet_test_queue*tx=&test.queue[1];
+	vnet_test_queue*tx=NULL;
 	vnet_test_queue*second_tx;
 	vnet_test_queue*ctrl=&test.queue[TEST_VNET_CTRL_QUEUE];
 	uint8_t*buffer;
 	uint16_t head;
 	uint16_t queue_pairs=vnet_test_online_cpus();
+	uint16_t tx_base[TEST_VNET_QUEUE_PAIRS]={0};
 	size_t size;
 	char name[NETDEV_NAME_LEN]={0};
 	int failed=0;
@@ -405,7 +408,6 @@ int virtio_net_selftest(void){
 		check(!test.queue[i*2U].ready&&!test.queue[i*2U+1U].ready);
 	check(ctrl->ready&&test.device_queue_pairs==queue_pairs);
 	rx=&test.queue[(queue_pairs-1U)*2U];
-	second_tx=queue_pairs>1?&test.queue[3]:tx;
 	dev=vnet_test_find_netdev(mac);
 	check(dev!=NULL);
 	if(!dev)goto unregister;
@@ -461,9 +463,8 @@ int virtio_net_selftest(void){
 	check(net_packet_handler_register(&handler)==0);
 
 	rxq=vnet_test_find_queue(&test.vdev,(uint16_t)((queue_pairs-1U)*2U));
-	txq=vnet_test_find_queue(&test.vdev,1);
-	check(rxq!=NULL&&txq!=NULL);
-	if(!rxq||!txq)goto handler_done;
+	check(rxq!=NULL);
+	if(!rxq)goto handler_done;
 	head=virtio_le16_to_cpu(rx->avail->ring[0]);
 	buffer=vnet_test_desc_buffer(rx,head,&size);
 	check(buffer!=NULL&&size>=TEST_VNET_HDR_LEN+ETH_HLEN+sizeof(payload));
@@ -499,7 +500,14 @@ int virtio_net_selftest(void){
 	}
 
 	check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-	check(virtio_le16_to_cpu(tx->avail->idx)==1&&tx->notifications!=0);
+	for(uint16_t i=0;i<queue_pairs;i++)if(virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx)==1){
+		check(tx==NULL);
+		tx=&test.queue[i*2U+1U];
+	}
+	check(tx!=NULL);
+	if(!tx)goto handler_done;
+	second_tx=queue_pairs>1?(tx==&test.queue[1]?&test.queue[3]:&test.queue[1]):tx;
+	check(tx->notifications!=0);
 	head=virtio_le16_to_cpu(tx->avail->ring[0]);
 	buffer=vnet_test_desc_buffer(tx,head,&size);
 	check(buffer!=NULL&&size==TEST_VNET_HDR_LEN+ETH_ZLEN);
@@ -509,15 +517,29 @@ int virtio_net_selftest(void){
 		check(!memcmp(buffer,zero,sizeof(zero))&&!memcmp(ethernet->destination,broadcast,ETH_ALEN)&&!memcmp(ethernet->source,changed_mac,ETH_ALEN));
 		check(vnet_test_complete_tx(tx));
 		check(virtio_interrupt_queues(&test.vdev));
+		uint16_t primary=virtio_le16_to_cpu(tx->avail->idx);
+		uint16_t secondary=virtio_le16_to_cpu(second_tx->avail->idx);
 		check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
-		check(virtio_le16_to_cpu(second_tx->avail->idx)==1U+(second_tx==tx));
+		check(virtio_le16_to_cpu(tx->avail->idx)==primary+1U);
+		check(second_tx==tx||virtio_le16_to_cpu(second_tx->avail->idx)==secondary);
+		check(vnet_test_complete_tx(tx));
+		check(virtio_interrupt_queues(&test.vdev));
+		primary=virtio_le16_to_cpu(tx->avail->idx);
+		secondary=virtio_le16_to_cpu(second_tx->avail->idx);
+		check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
+		check(virtio_le16_to_cpu(second_tx->avail->idx)==secondary+1U);
+		check(second_tx==tx||virtio_le16_to_cpu(tx->avail->idx)==primary);
 		check(vnet_test_complete_tx(second_tx));
 		check(virtio_interrupt_queues(&test.vdev));
-		for(unsigned i=0;i<queue_pairs*TEST_VNET_QUEUE_SIZE;i++)
+		for(uint16_t i=0;i<queue_pairs;i++)
+			tx_base[i]=virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx);
+		for(unsigned i=0;i<TEST_VNET_QUEUE_SIZE;i++)
 			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
+		if(queue_pairs>1)for(unsigned i=0;i<TEST_VNET_QUEUE_SIZE;i++)
+			check(ethernet_xmit(dev,alternate,TEST_PROTOCOL,payload,sizeof(payload))==0);
 		for(uint16_t i=0;i<queue_pairs;i++)check(
 			virtio_le16_to_cpu(test.queue[i*2U+1U].avail->idx)==
-			TEST_VNET_QUEUE_SIZE+(queue_pairs==1?2U:1U)
+			tx_base[i]+TEST_VNET_QUEUE_SIZE
 		);
 		check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==EAGAIN);
 		check(vnet_test_complete_tx(tx));
