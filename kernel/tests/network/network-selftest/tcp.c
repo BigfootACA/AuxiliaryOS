@@ -983,11 +983,20 @@ int network_selftest_tcp(void){
 			!endpoint->quickack,
 			"disable TCP quick acknowledgements"
 		);
+		spinlock_lock(&endpoint->lock);
+		endpoint->state=TCP_ESTABLISHED;
+		endpoint->flow=flow;
+		endpoint->snd_nxt=sequence;
+		endpoint->rcv_nxt=acknowledgement;
+		endpoint->ack_pending=true;
+		endpoint->ack_deadline=123;
+		spinlock_unlock(&endpoint->lock);
 		value=1;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_QUICKACK,&option)==0&&
-			endpoint->quickack==TCP_QUICKACK_INITIAL,
-			"reenable TCP quick acknowledgements"
+			endpoint->quickack==TCP_QUICKACK_INITIAL&&
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"reenable TCP quick acknowledgements and flush a delayed ACK"
 		);
 		spinlock_lock(&endpoint->lock);
 		check(
@@ -1033,6 +1042,7 @@ int network_selftest_tcp(void){
 			!endpoint->ack_pending&&!endpoint->ack_deadline,
 			"acknowledge the segment following in-order TCP PSH data"
 		);
+		endpoint->state=TCP_CLOSE;
 		spinlock_unlock(&endpoint->lock);
 	}
 	scaled_syn=tcp_segment_new_scaled(

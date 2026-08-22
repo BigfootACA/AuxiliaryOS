@@ -247,8 +247,15 @@ static size_t tcp_buffer_size(int requested){
 
 int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
+	inet_flow quickack_flow={0};
+	tcp_sack_block quickack_blocks[TCP_SACK_BLOCK_MAX]={0};
+	uint32_t quickack_sequence=0,quickack_acknowledgement=0;
+	size_t quickack_sack_count=0;
+	uint16_t quickack_window=0;
+	uint8_t quickack_hop_limit=0;
 	int number,r;
-	bool flush_cork=false;
+	bool flush_cork=false,flush_quickack=false;
+	bool quickack_dont_route=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
 		if((r=tcp_option_read_int(value,&number))!=0)return r;
@@ -379,6 +386,21 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				break;
 			case TCP_QUICKACK:
 				endpoint->quickack=number?TCP_QUICKACK_INITIAL:0;
+				flush_quickack=number&&!endpoint->closed&&endpoint->ack_pending&&
+					(endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT);
+				if(flush_quickack){
+					endpoint->ack_pending=false;
+					endpoint->ack_deadline=0;
+					quickack_flow=endpoint->flow;
+					quickack_sequence=endpoint->snd_nxt;
+					quickack_acknowledgement=endpoint->rcv_nxt;
+					quickack_window=tcp_receive_window_locked(endpoint);
+					quickack_hop_limit=endpoint->hop_limit;
+					quickack_dont_route=endpoint->dont_route;
+					quickack_sack_count=tcp_sack_blocks_locked(
+						endpoint,quickack_blocks,ARRAY_SIZE(quickack_blocks)
+					);
+				}
 				break;
 			case TCP_TIMESTAMP:r=EPERM;break;
 			case TCP_FASTOPEN:
@@ -452,6 +474,11 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	}else r=ENOPROTOOPT;
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
+	if(flush_quickack)(void)tcp_control_output_sack(
+		&quickack_flow,quickack_sequence,quickack_acknowledgement,
+		quickack_window,quickack_blocks,quickack_sack_count,
+		quickack_hop_limit,quickack_dont_route
+	);
 	if(flush_cork&&(r=tcp_flush_corked(endpoint))!=0)return SETERR(r);
 	return 0;
 }
