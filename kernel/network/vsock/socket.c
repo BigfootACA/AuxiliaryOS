@@ -1702,7 +1702,8 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 		!endpoint->peer_receive_shutdown&&vsock_transport_credit_locked(endpoint)
 	)
 		mask|=POLLOUT|POLLWRNORM;
-	if(endpoint->read_shutdown||endpoint->peer_send_shutdown)mask|=POLLRDHUP;
+	if(endpoint->read_shutdown||endpoint->peer_send_shutdown)
+		mask|=POLLIN|POLLRDNORM|POLLRDHUP;
 	if(
 		endpoint->closed||(endpoint->read_shutdown&&endpoint->write_shutdown)||
 		(endpoint->write_shutdown&&endpoint->peer_send_shutdown)

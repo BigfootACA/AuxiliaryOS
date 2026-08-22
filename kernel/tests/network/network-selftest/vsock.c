@@ -415,6 +415,7 @@ static int network_selftest_vsock_transport_reset(void){
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
+	uint8_t eof_output=0;
 	size_t transferred=0;
 	int socket_error=0;
 	uint32_t events,local_cid=VMADDR_CID_ANY;
@@ -663,7 +664,10 @@ static int network_selftest_vsock_transport_reset(void){
 				has_bit(events,POLLIN)&&!has_bit(events,POLLERR)&&
 				file_read(client,&shutdown_output,1U,&transferred)==0&&
 				transferred==1U&&shutdown_output==payload[0]&&
-				!has_bit(file_poll(client,NULL),POLLIN)&&
+				(events=file_poll(client,NULL))&&has_bit(events,POLLIN)&&
+				has_bit(events,POLLRDNORM)&&
+				file_read(client,&shutdown_output,1U,&transferred)==0&&
+				transferred==0&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
@@ -699,7 +703,8 @@ static int network_selftest_vsock_transport_reset(void){
 				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 			)==ENOENT&&
 			(events=file_poll(reset_client,NULL))&&has_bit(events,POLLERR)&&
-			has_bit(events,POLLHUP)&&!has_bit(events,POLLIN),
+			has_bit(events,POLLHUP)&&has_bit(events,POLLRDHUP)&&
+			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM),
 			"close and purge an AF_VSOCK endpoint after peer reset"
 		);
 	}
@@ -720,7 +725,11 @@ static int network_selftest_vsock_transport_reset(void){
 				socket_from_file(reset_client),SOL_SOCKET,SO_ERROR,
 				&option,&option_length
 			)==0&&socket_error==ECONNRESET&&
-			!has_bit(file_poll(reset_client,NULL),POLLERR),
+			(events=file_poll(reset_client,NULL))&&
+			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM)&&
+			!has_bit(events,POLLERR)&&
+			file_read(reset_client,&eof_output,1U,&transferred)==0&&
+			transferred==0,
 			"report and consume ECONNRESET on a reset AF_VSOCK endpoint"
 		);
 	}
@@ -952,7 +961,8 @@ static int network_selftest_vsock_transport_reset(void){
 			)==ENOBUFS&&
 			(events=file_poll(accepted,NULL))&&
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
-			!has_bit(events,POLLIN),
+			has_bit(events,POLLRDHUP)&&has_bit(events,POLLIN)&&
+			has_bit(events,POLLRDNORM),
 			"close an AF_VSOCK endpoint when received payload exceeds its buffer"
 		);
 		socket_error=0;
@@ -965,7 +975,11 @@ static int network_selftest_vsock_transport_reset(void){
 			socket_getsockopt(
 				socket_from_file(accepted),SOL_SOCKET,SO_ERROR,
 				&option,&option_length
-			)==0&&socket_error==ENOBUFS&&!has_bit(file_poll(accepted,NULL),POLLERR),
+			)==0&&socket_error==ENOBUFS&&
+			(events=file_poll(accepted,NULL))&&
+			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM)&&
+			!has_bit(events,POLLERR)&&
+			file_read(accepted,&eof_output,1U,&transferred)==0&&transferred==0,
 			"report and consume AF_VSOCK receive overflow through SO_ERROR"
 		);
 	}
