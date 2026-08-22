@@ -223,6 +223,36 @@ static void vnet_stop_datapath(virtio_net*net){
 	if(net->netdev)(void)netdev_set_carrier(net->netdev,false);
 }
 
+static void vnet_receive_hash_info(
+	const virtio_net*net,const virtio_net_hdr*header,
+	net_packet_info*info
+){
+	const virtio_net_hash_hdr*hash_header=(const virtio_net_hash_hdr*)header;
+	uint16_t report;
+	if(unlikely(!net||!header||!info||!net->hash_report))return;
+	report=vnet_le16(hash_header->hash_report);
+	switch(report){
+		case VIRTIO_NET_HASH_REPORT_IPV4:
+		case VIRTIO_NET_HASH_REPORT_IPV6:
+		case VIRTIO_NET_HASH_REPORT_IPV6_EX:
+			info->hash_type=NET_PACKET_HASH_L3;
+			break;
+		case VIRTIO_NET_HASH_REPORT_TCPV4:
+		case VIRTIO_NET_HASH_REPORT_UDPV4:
+		case VIRTIO_NET_HASH_REPORT_TCPV6:
+		case VIRTIO_NET_HASH_REPORT_UDPV6:
+		case VIRTIO_NET_HASH_REPORT_TCPV6_EX:
+		case VIRTIO_NET_HASH_REPORT_UDPV6_EX:
+			info->hash_type=NET_PACKET_HASH_L4;
+			break;
+		case VIRTIO_NET_HASH_REPORT_NONE:
+		default:
+			return;
+	}
+	info->hash=(uint32_t)vnet_le16(hash_header->hash_value_lo)|
+		(uint32_t)vnet_le16(hash_header->hash_value_hi)<<16;
+}
+
 int vnet_rx_worker(void*arg){
 	vnet_queue_pair*pair=arg;
 	virtio_net*net=pair->net;
@@ -315,8 +345,13 @@ int vnet_rx_worker(void*arg){
 		}
 		if(deliver&&vnet_complete_rx_checksum(net,header,packet,length)!=0)
 			deliver=false;
-		if(deliver&&length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN)
-			(void)ethernet_receive(net->netdev,packet,length);
+		if(deliver&&length>=ETH_HLEN&&length<=(size_t)mtu+ETH_HLEN){
+			net_packet_info packet_info={0};
+			vnet_receive_hash_info(net,header,&packet_info);
+			(void)ethernet_receive_info(
+				net->netdev,packet,length,&packet_info
+			);
+		}
 		for(unsigned i=0;i<count;i++){
 			memzero(fragments[i]->data,header_length);
 			r=vnet_rx_replenish(pair,fragments[i]);

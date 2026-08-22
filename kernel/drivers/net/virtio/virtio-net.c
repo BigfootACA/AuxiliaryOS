@@ -206,7 +206,7 @@ static int vnet_probe(virtio_device*vdev){
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_MQ)|
 			BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|
-			BIT(VIRTIO_NET_F_RSS);
+			BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS);
 	r=virtio_negotiate_features(vdev,wanted);
 	if(unlikely(r!=0))goto fail;
 	memzero(mac,sizeof(mac));
@@ -242,7 +242,8 @@ static int vnet_probe(virtio_device*vdev){
 		}
 	}
 	net->mergeable_rx=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))!=0;
-	net->header_length=net->mergeable_rx||
+	if(net->hash_report)net->header_length=VNET_HASH_HDR_LEN;
+	else net->header_length=net->mergeable_rx||
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
 	net->mtu=mtu;
 	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
@@ -361,7 +362,8 @@ static virtio_driver vnet_driver={
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
-		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_RSS),
+		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
+		BIT(VIRTIO_NET_F_RSS),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
 };

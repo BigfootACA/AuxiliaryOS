@@ -32,6 +32,7 @@
 #define VIRTIO_NET_F_GUEST_ANNOUNCE 21
 #define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
+#define VIRTIO_NET_F_HASH_REPORT 57
 #define VIRTIO_NET_F_RSS 60
 #define VIRTIO_NET_S_LINK_UP 1U
 #define VIRTIO_NET_S_ANNOUNCE 2U
@@ -45,11 +46,22 @@
 #define VIRTIO_NET_CTRL_MQ 4U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
 #define VIRTIO_NET_CTRL_MQ_RSS_CONFIG 1U
+#define VIRTIO_NET_CTRL_MQ_HASH_CONFIG 2U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX 0x8000U
 #define VIRTIO_NET_RSS_HASH_TYPES 0x3fU
 #define VIRTIO_NET_HDR_F_NEEDS_CSUM 1U
 #define VIRTIO_NET_HDR_F_DATA_VALID 2U
 #define VIRTIO_NET_HDR_GSO_NONE 0U
+#define VIRTIO_NET_HASH_REPORT_NONE 0U
+#define VIRTIO_NET_HASH_REPORT_IPV4 1U
+#define VIRTIO_NET_HASH_REPORT_TCPV4 2U
+#define VIRTIO_NET_HASH_REPORT_UDPV4 3U
+#define VIRTIO_NET_HASH_REPORT_IPV6 4U
+#define VIRTIO_NET_HASH_REPORT_TCPV6 5U
+#define VIRTIO_NET_HASH_REPORT_UDPV6 6U
+#define VIRTIO_NET_HASH_REPORT_IPV6_EX 7U
+#define VIRTIO_NET_HASH_REPORT_TCPV6_EX 8U
+#define VIRTIO_NET_HASH_REPORT_UDPV6_EX 9U
 #define VIRTIO_NET_OK 0U
 #define VIRTIO_NET_ERR 1U
 #define VNET_CONFIG_STATUS 6U
@@ -58,6 +70,7 @@
 #define VNET_CONFIG_RSS_HASH_TYPES 20U
 #define VNET_HDR_LEN 10U
 #define VNET_MRG_HDR_LEN 12U
+#define VNET_HASH_HDR_LEN 20U
 #define VNET_QUEUE_MAX 256U
 #define VNET_DEFAULT_MTU ETH_DATA_LEN
 #define VNET_CTRL_TIMEOUT_MS 1000U
@@ -77,6 +90,14 @@ typedef struct virtio_net_hdr{
 	uint16_t csum_offset;
 	uint16_t num_buffers;
 }cdecl_attr_packed virtio_net_hdr;
+
+typedef struct virtio_net_hash_hdr{
+	virtio_net_hdr hdr;
+	uint16_t hash_value_lo;
+	uint16_t hash_value_hi;
+	uint16_t hash_report;
+	uint16_t padding;
+}cdecl_attr_packed virtio_net_hash_hdr;
 
 typedef struct virtio_net_ctrl_hdr{
 	uint8_t class;
@@ -145,11 +166,13 @@ struct virtio_net{
 	bool admin_up;
 	bool mergeable_rx;
 	bool rss_enabled;
+	bool hash_report;
 	bool config_pending;
 	bool stopping;
 };
 
 static_assert(sizeof(virtio_net_hdr)==VNET_MRG_HDR_LEN,"VirtIO net header layout mismatch");
+static_assert(sizeof(virtio_net_hash_hdr)==VNET_HASH_HDR_LEN,"VirtIO net hash header layout mismatch");
 static_assert(sizeof(virtio_net_ctrl_hdr)==2,"VirtIO net control header layout mismatch");
 
 extern virtio_net*vnet_from_dev(net_device*dev);
