@@ -313,6 +313,7 @@ static int network_selftest_vsock_transport_reset(void){
 		static const uint8_t last_fragment[]={'c','d'};
 		static const uint8_t send_payload[]={'v','s','o','c','k'};
 		static const uint8_t oversize_payload[65]={0};
+		static const uint8_t receive_capacity_payload[(64U*1024U)/2U]={0};
 		uint8_t peek_output[4]={0},output[3]={0};
 		socket_iovec fault_iov={.base=0,.length=sizeof(peek_output)};
 		socket_iovec peek_iov={.base=(uintn_t)peek_output,.length=sizeof(peek_output)};
@@ -425,6 +426,41 @@ static int network_selftest_vsock_transport_reset(void){
 				socket_from_file(accepted),&record_message,&transferred
 			)==EMSGSIZE&&transferred==0&&vsock_test_send_count==0,
 			"reject an AF_VSOCK seqpacket larger than the peer receive window"
+		);
+		check(
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_RW,0,64U,0,
+				receive_capacity_payload,sizeof(receive_capacity_payload)
+			)==0&&
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_RW,VSOCK_TRANSPORT_SEQ_EOM,64U,0,
+				receive_capacity_payload,sizeof(receive_capacity_payload)
+			)==0&&
+			vsock_transport_rx(
+				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_RW,
+				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
+				receive_capacity_payload,1U
+			)==ENOBUFS&&
+			(events=file_poll(accepted,NULL))&&
+			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
+			!has_bit(events,POLLIN),
+			"close an AF_VSOCK endpoint when received payload exceeds its buffer"
+		);
+		socket_error=0;
+		option=(socket_buffer){
+			.address=(uintn_t)&socket_error,
+			.length=sizeof(socket_error),
+		};
+		option_length=sizeof(socket_error);
+		check(
+			socket_getsockopt(
+				socket_from_file(accepted),SOL_SOCKET,SO_ERROR,
+				&option,&option_length
+			)==0&&socket_error==ENOBUFS&&!has_bit(file_poll(accepted,NULL),POLLERR),
+			"report and consume AF_VSOCK receive overflow through SO_ERROR"
 		);
 	}
 	done:
