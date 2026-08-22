@@ -332,6 +332,35 @@ int network_selftest_tcp(void){
 		option_length=sizeof(value);
 		check(
 			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_CONNECT,&option,&option_length
+			)==0&&value==0&&option_length==sizeof(value),
+			"report TCP Fast Open connect as disabled"
+		);
+		value=1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_CONNECT,&option
+			)==EOPNOTSUPP,
+			"report unavailable TCP Fast Open connect support"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_CONNECT,&option
+			)==EINVAL,
+			"reject a negative TCP Fast Open connect setting"
+		);
+		value=2;
+		check(
+			tcp_setsockopt(
+				&owner,SOL_TCP,TCP_FASTOPEN_CONNECT,&option
+			)==EINVAL,
+			"reject an oversized TCP Fast Open connect setting"
+		);
+		value=-1;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
 				&owner,SOL_TCP,TCP_THIN_DUPACK,&option,&option_length
 			)==0&&value==0&&option_length==sizeof(value),
 			"report TCP thin-stream duplicate ACK compatibility as disabled"
