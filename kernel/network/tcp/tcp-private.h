@@ -42,6 +42,14 @@
 #define IPV6_TCLASS 67
 #endif
 
+#ifndef IP_PMTUDISC_DONT
+#define IP_PMTUDISC_DONT 0
+#define IP_PMTUDISC_WANT 1
+#define IP_PMTUDISC_DO 2
+#define IP_PMTUDISC_PROBE 3
+#define IP_PMTUDISC_INTERFACE 4
+#define IP_PMTUDISC_OMIT 5
+#endif
 #define TCP_HASH_SIZE        256U
 #define TCP_EPHEMERAL_FIRST  32768U
 #define TCP_EPHEMERAL_LAST   60999U
@@ -186,6 +194,7 @@ struct tcp_endpoint{
 	uint8_t hop_limit;
 	uint8_t tos;
 	uint8_t traffic_class;
+	uint8_t pmtudisc;
 	bool bound;
 	bool registered;
 	bool reuse_address;

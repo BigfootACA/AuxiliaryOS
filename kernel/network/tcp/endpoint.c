@@ -161,6 +161,7 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	/* Linux defaults AF_INET6 stream sockets to dual-stack operation. */
 	endpoint->v6_only=false;
 	endpoint->hop_limit=family==AF_INET6?64:IPDEFTTL;
+	endpoint->pmtudisc=IP_PMTUDISC_WANT;
 	endpoint->state=TCP_CLOSE;
 	return endpoint;
 }

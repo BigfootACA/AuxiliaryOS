@@ -259,6 +259,7 @@ int tcp_passive_open(tcp_endpoint*listener,const inet_flow*flow,uint32_t sequenc
 	child->hop_limit=listener->hop_limit;
 	child->tos=listener->tos;
 	child->traffic_class=listener->traffic_class;
+	child->pmtudisc=listener->pmtudisc;
 	child->reuse_address=listener->reuse_address;
 	child->reuse_port=listener->reuse_port;
 	child->dont_route=listener->dont_route;

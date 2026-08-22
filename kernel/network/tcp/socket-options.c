@@ -179,6 +179,17 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		spinlock_unlock(&endpoint->lock);
 		return 0;
 	}
+	if(
+		(level==SOL_IP&&sock->domain==AF_INET&&option==IP_MTU_DISCOVER)||
+		(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_MTU_DISCOVER)
+	){
+		if((r=tcp_option_read_int(value,&number))!=0)return r;
+		if(number<IP_PMTUDISC_DONT||number>IP_PMTUDISC_OMIT)RET(EINVAL);
+		spinlock_lock(&endpoint->lock);
+		endpoint->pmtudisc=(uint8_t)number;
+		spinlock_unlock(&endpoint->lock);
+		return 0;
+	}
 	if(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_UNICAST_HOPS){
 		if((r=tcp_option_read_hop_limit(value,&number))!=0)return r;
 		if(number==-1)number=64;
