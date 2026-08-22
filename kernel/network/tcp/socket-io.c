@@ -22,17 +22,19 @@ size_t tcp_notsent_bytes_locked(const tcp_endpoint*endpoint){
 }
 
 bool tcp_notsent_lowat_ready_locked(const tcp_endpoint*endpoint){
+	uint32_t lowat;
 	if(!endpoint)return false;
-	if(endpoint->notsent_lowat==SIZE_MAX)return true;
-	return tcp_notsent_bytes_locked(endpoint)<endpoint->notsent_lowat;
+	lowat=endpoint->notsent_lowat?:UINT32_MAX;
+	if(lowat==UINT32_MAX)return true;
+	return tcp_notsent_bytes_locked(endpoint)<lowat;
 }
 
 bool tcp_notsent_lowat_poll_ready_locked(const tcp_endpoint*endpoint){
+	uint32_t lowat;
 	if(!endpoint)return false;
-	if(endpoint->notsent_lowat==SIZE_MAX)return true;
-	if(!endpoint->notsent_lowat)return false;
-	return tcp_notsent_bytes_locked(endpoint)<=
-		(endpoint->notsent_lowat-1U)/2U;
+	lowat=endpoint->notsent_lowat?:UINT32_MAX;
+	if(lowat==UINT32_MAX)return true;
+	return tcp_notsent_bytes_locked(endpoint)<=(lowat-1U)/2U;
 }
 
 static bool tcp_send_tail_appendable_locked(

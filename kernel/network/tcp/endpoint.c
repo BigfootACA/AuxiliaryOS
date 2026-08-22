@@ -151,7 +151,6 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->flow.local.address=endpoint->bind_address;
 	endpoint->receive_limit=TCP_RECEIVE_BUFFER;
 	endpoint->send_limit=TCP_SEND_BUFFER;
-	endpoint->notsent_lowat=SIZE_MAX;
 	endpoint->path_mss=family==AF_INET6?TCP_MSS_DESIRED:TCP_MSS_DEFAULT;
 	endpoint->local_mss=endpoint->path_mss;
 	endpoint->peer_mss=endpoint->local_mss;

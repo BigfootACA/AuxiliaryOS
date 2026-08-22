@@ -454,11 +454,8 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				break;
 			}
 			case TCP_NOTSENT_LOWAT:
-				if(number<0)r=EINVAL;
-				else{
-					endpoint->notsent_lowat=number?(size_t)number:SIZE_MAX;
-					wait_queue_wake_all(&endpoint->write_wait);
-				}
+				endpoint->notsent_lowat=(uint32_t)number;
+				wait_queue_wake_all(&endpoint->write_wait);
 				break;
 			case TCP_WINDOW_CLAMP:
 				if(number<0)r=EINVAL;

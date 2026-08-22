@@ -1517,6 +1517,12 @@ int network_selftest_tcp(void){
 			.length=blocked_iov.length,
 			.flags=MSG_DONTWAIT|MSG_MORE,
 		};
+		int option_value=-1;
+		socket_buffer lowat_option={
+			.address=(uintn_t)&option_value,
+			.length=sizeof(option_value),
+		};
+		socklen_t lowat_length=sizeof(option_value);
 		size_t sent=SIZE_MAX;
 		uint32_t poll_mask;
 		bool combined=false,default_ready=false,direct_ready=false,strict_boundary=false;
@@ -1528,6 +1534,36 @@ int network_selftest_tcp(void){
 		check(lowat&&tail,"allocate a TCP notsent-low-water endpoint");
 		if(lowat&&tail){
 			lowat_owner.private=lowat;
+			check(
+				tcp_getsockopt(
+					&lowat_owner,SOL_TCP,TCP_NOTSENT_LOWAT,
+					&lowat_option,&lowat_length
+				)==0&&option_value==0&&lowat_length==sizeof(option_value),
+				"report the raw default TCP notsent low-water value"
+			);
+			option_value=-1;
+			check(
+				tcp_setsockopt(
+					&lowat_owner,SOL_TCP,TCP_NOTSENT_LOWAT,&lowat_option
+				)==0&&lowat->notsent_lowat==UINT32_MAX,
+				"preserve the TCP notsent low-water unsigned option bit pattern"
+			);
+			option_value=0;
+			lowat_length=sizeof(option_value);
+			check(
+				tcp_getsockopt(
+					&lowat_owner,SOL_TCP,TCP_NOTSENT_LOWAT,
+					&lowat_option,&lowat_length
+				)==0&&option_value==-1&&lowat_length==sizeof(option_value),
+				"return the raw TCP notsent low-water option bit pattern"
+			);
+			option_value=0;
+			check(
+				tcp_setsockopt(
+					&lowat_owner,SOL_TCP,TCP_NOTSENT_LOWAT,&lowat_option
+				)==0&&!lowat->notsent_lowat,
+				"restore the raw default TCP notsent low-water value"
+			);
 			spinlock_lock(&lowat->lock);
 			lowat->state=TCP_ESTABLISHED;
 			lowat->flow=flow;
