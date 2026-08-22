@@ -18,8 +18,8 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 		for(node=endpoint->retransmit.head;node;node=node->next){
 			container_val(candidate,node,tcp_tx_segment,node);
 			if(candidate->transmitted)continue;
+			if(candidate->output_retry_pending)goto unlock;
 			segment=tcp_tx_get(candidate);
-			tcp_tx_mark_transmitted_locked(endpoint,candidate);
 			flow=endpoint->flow;
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
@@ -30,8 +30,10 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 		if(!segment)break;
 		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
 		if(!r)tcp_segment_ack_sent(endpoint,segment);
+		tcp_tx_initial_output_result(endpoint,segment,r);
 		tcp_tx_put(segment);
-		if(!r||tcp_output_error_retryable(r))continue;
+		if(!r)continue;
+		if(tcp_output_error_retryable(r))break;
 		first_error=r;
 		tcp_endpoint_abort(endpoint,r);
 		break;

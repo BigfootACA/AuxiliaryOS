@@ -628,7 +628,7 @@ bool tcp_tx_replace_tail_locked(
 		!endpoint||!old_tail||!replacement||!appended||
 		endpoint->retransmit.tail!=&old_tail->node||!old_tail->queued||
 		old_tail->transmitted||old_tail->retransmitted||old_tail->sacked||
-		old_tail->acknowledged_payload||
+		old_tail->acknowledged_payload||old_tail->output_retry_pending||
 		(old_tail->flags&~(TH_ACK|TH_PUSH))||
 		(replacement->flags&~(TH_ACK|TH_PUSH))||
 		old_tail->payload_length>SIZE_MAX-appended||
@@ -657,6 +657,14 @@ bool tcp_tx_replace_tail_locked(
 	return true;
 }
 
+static void tcp_tx_output_retry_clear_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
+){
+	if(!endpoint||!segment||!segment->output_retry_pending)return;
+	segment->output_retry_pending=false;
+	if(endpoint->output_retry_count)endpoint->output_retry_count--;
+}
+
 void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
@@ -665,19 +673,55 @@ void tcp_tx_mark_transmitted_locked(
 	if(segment->queued&&!segment->transmitted){
 		now=timer_read_milliseconds();
 		segment->transmit_started_ms=now;
-		segment->deadline=now+segment->rto_ms;
+		segment->deadline=segment->rto_ms>UINT64_MAX-now?
+			UINT64_MAX:now+segment->rto_ms;
 		segment->transmitted=true;
 		segment->corked=false;
 		segment->nagle_pending=false;
+		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		if(segment->payload_length)endpoint->last_data_sent_ms=now;
 		wait_queue_wake_all(&endpoint->write_wait);
+		wait_queue_wake(&tcp_timer_wait);
 	}
+}
+
+void tcp_tx_initial_output_result_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,int error
+){
+	uint64_t now,deadline;
+	if(!endpoint||!segment||segment->transmitted)return;
+	if(!error){
+		tcp_tx_mark_transmitted_locked(endpoint,segment);
+		return;
+	}
+	if(
+		!tcp_output_error_retryable(error)||!segment->queued||endpoint->closed
+	)return;
+	now=timer_read_milliseconds();
+	deadline=TCP_RETRY_SCAN_MS>UINT64_MAX-now?
+		UINT64_MAX:now+TCP_RETRY_SCAN_MS;
+	if(!segment->output_retry_pending){
+		segment->output_retry_pending=true;
+		if(endpoint->output_retry_count<UINT_MAX)
+			endpoint->output_retry_count++;
+	}
+	segment->deadline=deadline;
+	wait_queue_wake(&tcp_timer_wait);
 }
 
 void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	if(!endpoint||!segment)return;
 	spinlock_lock(&endpoint->lock);
 	tcp_tx_mark_transmitted_locked(endpoint,segment);
+	spinlock_unlock(&endpoint->lock);
+}
+
+void tcp_tx_initial_output_result(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,int error
+){
+	if(!endpoint||!segment)return;
+	spinlock_lock(&endpoint->lock);
+	tcp_tx_initial_output_result_locked(endpoint,segment,error);
 	spinlock_unlock(&endpoint->lock);
 }
 
@@ -797,6 +841,7 @@ void tcp_tx_retire_locked(
 		}
 		if(tcp_seq_after(segment->end_sequence,acknowledgement))break;
 		(void)list_queue_pop(&endpoint->retransmit);
+		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		segment->queued=false;
 		size_t unaccounted=segment->payload_length-
 			segment->acknowledged_payload;

@@ -144,6 +144,7 @@ static uint64_t tcp_timer_after(uint64_t start,unsigned delay_ms){
 
 /* endpoint->lock is held by the caller. */
 uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
+	const list*node;
 	uint64_t deadline=UINT64_MAX;
 	if(endpoint->closed)return endpoint->registered?now:UINT64_MAX;
 	if(
@@ -164,9 +165,24 @@ uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
 		endpoint->fin_pending&&
 		tcp_send_window_allows_locked(endpoint,1)
 	)deadline=MIN(deadline,endpoint->fin_retry_deadline?:now);
+	for(
+		node=endpoint->output_retry_count?endpoint->retransmit.head:NULL;
+		node;node=node->next
+	){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->transmitted)continue;
+		if(
+			segment->output_retry_pending&&segment->deadline
+		)deadline=MIN(deadline,segment->deadline);
+		break;
+	}
 	if(endpoint->retransmit.head){
 		container_val(oldest,endpoint->retransmit.head,tcp_tx_segment,node);
-		if(!oldest->transmitted)return deadline;
+		if(!oldest->transmitted){
+			if(oldest->output_retry_pending&&oldest->deadline)
+				deadline=MIN(deadline,oldest->deadline);
+			return deadline;
+		}
 		deadline=MIN(deadline,oldest->deadline);
 		if(endpoint->user_timeout_ms)deadline=MIN(
 			deadline,tcp_timer_after(
@@ -239,7 +255,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	size_t sack_count=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
-	bool delayed_ack=false,sack_reneging=false;
+	bool continue_cork=false,delayed_ack=false,initial_output=false;
+	bool sack_reneging=false;
 	int output_error=0;
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
@@ -286,7 +303,22 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	try_fin=endpoint->fin_pending&&
 		(!endpoint->fin_retry_deadline||now>=endpoint->fin_retry_deadline)&&
 		tcp_send_window_allows_locked(endpoint,1);
-	if(endpoint->retransmit.head){
+	for(
+		list*node=endpoint->output_retry_count?endpoint->retransmit.head:NULL;
+		node;node=node->next
+	){
+		container_val(candidate,node,tcp_tx_segment,node);
+		if(candidate->transmitted)continue;
+		if(
+			candidate->output_retry_pending&&candidate->deadline&&
+			now>=candidate->deadline
+		){
+			segment=tcp_tx_get(candidate);
+			initial_output=true;
+		}
+		break;
+	}
+	if(endpoint->retransmit.head&&!initial_output){
 		tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
 		if(!oldest){
 			container_val(first,endpoint->retransmit.head,tcp_tx_segment,node);
@@ -421,7 +453,14 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		output_error=tcp_retransmit_output(endpoint,segment);
 		spinlock_lock(&endpoint->lock);
 		if(segment->queued&&!endpoint->closed){
-			if(!output_error){
+			if(initial_output&&!segment->transmitted){
+				continue_cork=!output_error&&segment->corked;
+				tcp_tx_initial_output_result_locked(
+					endpoint,segment,output_error
+				);
+				if(output_error&&!tcp_output_error_retryable(output_error))
+					abort_output=true;
+			}else if(!output_error){
 				segment->rto_retry_pending=false;
 				tcp_congestion_timeout_locked(endpoint);
 				segment->retries++;
@@ -437,6 +476,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		if(abort_output)tcp_endpoint_abort(endpoint,output_error);
 	}
 	if(segment)tcp_tx_put(segment);
+	if(continue_cork)(void)tcp_flush_corked_locked(endpoint);
 	if(try_fin)(void)tcp_send_fin(endpoint);
 	done:
 	mutex_unlock(&endpoint->send_lock);

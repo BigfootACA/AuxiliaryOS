@@ -1908,7 +1908,62 @@ int network_selftest_tcp(void){
 	endpoint->dont_route=false;
 	tcp_tx_queue_locked(endpoint,segment);
 	endpoint->last_data_sent_ms=UINT64_MAX;
-	tcp_tx_mark_transmitted_locked(endpoint,segment);
+	endpoint->rto_recovery_active=false;
+	endpoint->total_rto=0;
+	segment->retries=0;
+	segment->deadline=1;
+	tcp_tx_initial_output_result_locked(endpoint,segment,ENOBUFS);
+	check(
+		!segment->transmitted&&segment->output_retry_pending&&
+		endpoint->output_retry_count==1&&
+		segment->deadline>1&&endpoint->last_data_sent_ms==UINT64_MAX&&
+		tcp_timer_deadline_locked(endpoint,0)==segment->deadline&&
+		!endpoint->rto_recovery_active&&!endpoint->total_rto&&!segment->retries,
+		"retry initial TCP output without entering retransmission recovery"
+	);
+	tcp_tx_initial_output_result_locked(endpoint,segment,0);
+	check(
+		segment->transmitted&&!segment->output_retry_pending&&
+		!endpoint->output_retry_count&&
+		endpoint->last_data_sent_ms!=UINT64_MAX,
+		"start the TCP retransmission timer only after initial output succeeds"
+	);
+	{
+		tcp_endpoint*retry_endpoint=tcp_endpoint_new(NULL,AF_INET);
+		tcp_tx_segment*retry_head=retry_endpoint?tcp_segment_new(
+			&flow,100,0,TH_ACK,4096,0,payload,1
+		):NULL;
+		tcp_tx_segment*retry_tail=retry_endpoint?tcp_segment_new(
+			&flow,101,0,TH_ACK,4096,0,payload+1,1
+		):NULL;
+		check(
+			retry_endpoint&&retry_head&&retry_tail,
+			"allocate a TCP initial-output retry queue"
+		);
+		if(retry_endpoint&&retry_head&&retry_tail){
+			spinlock_lock(&retry_endpoint->lock);
+			tcp_tx_queue_locked(retry_endpoint,retry_head);
+			tcp_tx_mark_transmitted_locked(retry_endpoint,retry_head);
+			retry_head->deadline=UINT64_MAX;
+			tcp_tx_queue_locked(retry_endpoint,retry_tail);
+			retry_tail->deadline=1;
+			size_t available=tcp_send_available_locked(retry_endpoint);
+			tcp_tx_initial_output_result_locked(
+				retry_endpoint,retry_tail,ENOBUFS
+			);
+			check(
+				tcp_timer_deadline_locked(retry_endpoint,0)==
+					retry_tail->deadline&&
+				retry_endpoint->output_retry_count==1&&
+				available&&!tcp_send_available_locked(retry_endpoint),
+				"select an initial-output retry behind transmitted TCP data"
+			);
+			spinlock_unlock(&retry_endpoint->lock);
+		}
+		if(retry_head)tcp_tx_put(retry_head);
+		if(retry_tail)tcp_tx_put(retry_tail);
+		if(retry_endpoint)tcp_endpoint_put(retry_endpoint);
+	}
 	{
 		bool nodelay=endpoint->nodelay;
 		size_t mss=tcp_effective_mss_locked(endpoint);

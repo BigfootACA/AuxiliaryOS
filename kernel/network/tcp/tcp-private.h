@@ -139,6 +139,7 @@ struct tcp_tx_segment{
 	bool delivered;
 	bool corked;
 	bool nagle_pending;
+	bool output_retry_pending;
 	bool rto_retry_pending;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
@@ -234,6 +235,7 @@ struct tcp_endpoint{
 	unsigned syn_count;
 	unsigned accept_count;
 	unsigned send_waiters;
+	unsigned output_retry_count;
 	unsigned persist_rto_ms;
 	unsigned persist_probes;
 	unsigned keepalive_idle;
@@ -471,6 +473,12 @@ extern void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 );
 extern void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment);
+extern void tcp_tx_initial_output_result_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,int error
+);
+extern void tcp_tx_initial_output_result(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,int error
+);
 extern void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement);
 extern void tcp_ack_output_failed(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,int error

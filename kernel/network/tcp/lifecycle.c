@@ -86,7 +86,7 @@ int tcp_send_fin(tcp_endpoint*endpoint){
 	 * shutdown cannot leave an unsendable FIN in the retransmit queue. */
 	output_error=tcp_segment_output(&flow,fin,hop_limit,true,dont_route);
 	if(!output_error)tcp_ack_sent(endpoint,acknowledgement);
-	tcp_tx_mark_transmitted(endpoint,fin);
+	tcp_tx_initial_output_result(endpoint,fin,output_error);
 	if(output_error&&!tcp_output_error_retryable(output_error))
 		tcp_endpoint_abort(endpoint,output_error);
 	tcp_tx_put(fin);

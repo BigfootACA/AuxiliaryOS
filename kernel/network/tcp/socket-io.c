@@ -2,9 +2,13 @@
 
 size_t tcp_send_available_locked(const tcp_endpoint*endpoint){
 	size_t local_available,window_available,congestion_available;
-	uint32_t outstanding=tcp_outstanding_locked(endpoint);
-	uint32_t inflight=tcp_inflight_locked(endpoint);
-	if(endpoint->send_bytes>=endpoint->send_limit)return 0;
+	uint32_t outstanding,inflight;
+	if(
+		endpoint->send_bytes>=endpoint->send_limit||
+		endpoint->output_retry_count
+	)return 0;
+	outstanding=tcp_outstanding_locked(endpoint);
+	inflight=tcp_inflight_locked(endpoint);
 	local_available=endpoint->send_limit-endpoint->send_bytes;
 	if(outstanding>=endpoint->snd_wnd||(size_t)inflight>=endpoint->congestion_window)return 0;
 	window_available=(size_t)(endpoint->snd_wnd-outstanding);
@@ -36,6 +40,7 @@ static bool tcp_send_tail_appendable_locked(
 	return endpoint&&segment&&endpoint->retransmit.tail==&segment->node&&
 		segment->queued&&!segment->transmitted&&!segment->retransmitted&&
 		!segment->sacked&&!segment->acknowledged_payload&&
+		!segment->output_retry_pending&&
 		segment->payload_length&&segment->payload_length<mss&&
 		!(segment->flags&~(TH_ACK|TH_PUSH))&&
 		(segment->corked||segment->nagle_pending)&&
@@ -103,7 +108,10 @@ bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint){
 	if(!endpoint||endpoint->closed||endpoint->cork)return false;
 	for(node=endpoint->retransmit.head;node;node=node->next){
 		container_val(segment,node,tcp_tx_segment,node);
-		if(segment->transmitted||segment->corked)return false;
+		if(
+			segment->transmitted||segment->corked||
+			segment->output_retry_pending
+		)return false;
 		if(!segment->nagle_pending)return false;
 		pending=true;
 	}
@@ -122,7 +130,6 @@ int tcp_flush_nagle(tcp_endpoint*endpoint){
 	if(tcp_nagle_flush_ready_locked(endpoint)&&endpoint->retransmit.head){
 		container_val(candidate,endpoint->retransmit.head,tcp_tx_segment,node);
 		segment=tcp_tx_get(candidate);
-		tcp_tx_mark_transmitted_locked(endpoint,candidate);
 		flow=endpoint->flow;
 		hop_limit=endpoint->hop_limit;
 		dont_route=endpoint->dont_route;
@@ -131,6 +138,7 @@ int tcp_flush_nagle(tcp_endpoint*endpoint){
 	if(segment){
 		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
 		if(!r)tcp_segment_ack_sent(endpoint,segment);
+		tcp_tx_initial_output_result(endpoint,segment,r);
 		tcp_tx_put(segment);
 		if(r&&tcp_output_error_retryable(r))r=0;
 		else if(r)tcp_endpoint_abort(endpoint,r);
@@ -351,7 +359,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 				&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
 			);
 			if(!r)tcp_ack_sent(endpoint,acknowledgement);
-			tcp_tx_mark_transmitted(endpoint,segment);
+			tcp_tx_initial_output_result(endpoint,segment,r);
 		}
 		if(r&&!tcp_output_error_retryable(r)){
 			/* The segment is queued, but a deterministic link or route
