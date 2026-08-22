@@ -18,6 +18,10 @@ int tcp_getsockopt(
 	}
 	if(level==SOL_TCP&&option==TCP_CONGESTION)
 		return tcp_congestion_get(value,length);
+	if(level==SOL_TCP&&option==TCP_CC_INFO){
+		*length=0;
+		return 0;
+	}
 	spinlock_lock(&endpoint->lock);
 	if(level==SOL_SOCKET){
 		switch(option){

@@ -274,6 +274,14 @@ int network_selftest_tcp(void){
 			)==0&&value==0&&option_length==sizeof(value),
 			"report a regular TCP socket as non-MPTCP"
 		);
+		value=0x12345678;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(
+				&owner,SOL_TCP,TCP_CC_INFO,&option,&option_length
+			)==0&&option_length==0&&value==0x12345678,
+			"report no private congestion-control data for TCP Reno"
+		);
 		value=-1;
 		check(
 			tcp_setsockopt(
