@@ -151,7 +151,10 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 		info->tcpi_sacked=(uint32_t)MIN(endpoint->backlog,UINT32_MAX);
 		return;
 	}
-	info->tcpi_ca_state=endpoint->fast_recovery?TCP_CA_Recovery:TCP_CA_Open;
+	if(endpoint->fast_recovery)info->tcpi_ca_state=TCP_CA_Recovery;
+	else if(endpoint->rto_recovery_active)info->tcpi_ca_state=TCP_CA_Loss;
+	else if(endpoint->duplicate_acks||sacked)info->tcpi_ca_state=TCP_CA_Disorder;
+	else info->tcpi_ca_state=TCP_CA_Open;
 	info->tcpi_retransmits=(uint8_t)MIN(current_retransmits,UINT8_MAX);
 	info->tcpi_probes=(uint8_t)MIN(
 		MAX(endpoint->keepalive_probes,endpoint->persist_probes),UINT8_MAX

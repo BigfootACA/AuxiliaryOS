@@ -210,11 +210,27 @@ int network_selftest_tcp(void){
 	);
 	spinlock_unlock(&endpoint->lock);
 	spinlock_lock(&endpoint->lock);
+	endpoint->duplicate_acks=1;
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		info.tcpi_ca_state==TCP_CA_Disorder,
+		"report duplicate-ACK TCP congestion disorder"
+	);
+	endpoint->fast_recovery=true;
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		info.tcpi_ca_state==TCP_CA_Recovery,
+		"report TCP fast recovery congestion state"
+	);
+	endpoint->fast_recovery=false;
+	endpoint->duplicate_acks=0;
 	tcp_rto_account_locked(endpoint,100);
 	tcp_rto_account_locked(endpoint,250);
+	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->total_rto==2&&endpoint->total_rto_recoveries==1&&
-		endpoint->rto_recovery_active&&tcp_rto_time_locked(endpoint,400)==300,
+		endpoint->rto_recovery_active&&tcp_rto_time_locked(endpoint,400)==300&&
+		info.tcpi_ca_state==TCP_CA_Loss,
 		"count repeated TCP RTO events in one recovery interval"
 	);
 	tcp_rto_recovery_finish_locked(endpoint,500);
@@ -223,7 +239,8 @@ int network_selftest_tcp(void){
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		info.tcpi_total_rto==3&&info.tcpi_total_rto_recoveries==2&&
-		info.tcpi_total_rto_time==700&&!endpoint->rto_recovery_active,
+		info.tcpi_total_rto_time==700&&!endpoint->rto_recovery_active&&
+		info.tcpi_ca_state==TCP_CA_Open,
 		"report completed TCP RTO recovery time through TCP_INFO"
 	);
 	endpoint->total_rto=0;
@@ -1121,6 +1138,7 @@ int network_selftest_tcp(void){
 			);
 			tcp_info_snapshot_locked(scoreboard,&info);
 			check(
+				info.tcpi_ca_state==TCP_CA_Disorder&&
 				info.tcpi_unacked==2&&info.tcpi_sacked==1&&
 				info.tcpi_delivered==1&&info.tcpi_dsack_dups==2,
 				"report the TCP sender SACK scoreboard through TCP_INFO"
