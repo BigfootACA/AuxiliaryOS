@@ -82,13 +82,67 @@ bool tcp_highest_sacked_locked(
 	return found;
 }
 
-void tcp_segment_delivered_locked(
-	tcp_endpoint*endpoint,tcp_tx_segment*segment
+uint64_t tcp_delivery_rate_locked(const tcp_endpoint*endpoint){
+	uint64_t bytes,quotient,remainder,rate;
+	size_t mss;
+	if(!endpoint||!endpoint->rate_delivered||!endpoint->rate_interval_us)
+		return 0;
+	mss=tcp_effective_mss_locked(endpoint);
+	if(endpoint->rate_delivered>UINT64_MAX/mss)return UINT64_MAX;
+	bytes=(uint64_t)endpoint->rate_delivered*mss;
+	quotient=bytes/endpoint->rate_interval_us;
+	remainder=bytes%endpoint->rate_interval_us;
+	if(quotient>UINT64_MAX/UINT64_C(1000000))return UINT64_MAX;
+	rate=quotient*UINT64_C(1000000);
+	rate+=remainder*UINT64_C(1000000)/endpoint->rate_interval_us;
+	return rate;
+}
+
+void tcp_segment_delivered_time_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now
 ){
+	uint64_t send_elapsed,ack_elapsed,interval_ms;
+	uint32_t delivered,interval_us;
 	if(!endpoint||!segment||!segment->payload_length||segment->delivered)return;
 	segment->delivered=true;
 	if(endpoint->delivered_segments<UINT32_MAX)
 		endpoint->delivered_segments++;
+	if(!segment->rate_snapshot_valid)goto timestamps;
+	if(endpoint->delivered_segments<=segment->rate_prior_delivered)
+		goto timestamps;
+	delivered=endpoint->delivered_segments-segment->rate_prior_delivered;
+	send_elapsed=segment->transmit_started_ms>=segment->rate_first_tx_ms?
+		segment->transmit_started_ms-segment->rate_first_tx_ms:0;
+	ack_elapsed=now>=segment->rate_delivered_ms?
+		now-segment->rate_delivered_ms:0;
+	interval_ms=MAX(send_elapsed,ack_elapsed);
+	interval_us=interval_ms>UINT32_MAX/1000U?
+		UINT32_MAX:(uint32_t)(MAX(interval_ms,UINT64_C(1))*1000U);
+	if(endpoint->min_rtt_us&&interval_us<endpoint->min_rtt_us)
+		goto timestamps;
+	if(
+		segment->rate_app_limited&&endpoint->rate_delivered&&
+		(uint64_t)delivered*endpoint->rate_interval_us<
+			(uint64_t)endpoint->rate_delivered*interval_us
+	)goto timestamps;
+	endpoint->rate_delivered=delivered;
+	endpoint->rate_interval_us=interval_us;
+	endpoint->rate_app_limited=segment->rate_app_limited;
+	timestamps:
+	endpoint->rate_delivered_ms=now;
+	if(
+		!endpoint->rate_measure_active||
+		segment->transmit_started_ms>=endpoint->rate_first_tx_ms
+	)endpoint->rate_first_tx_ms=segment->transmit_started_ms;
+	endpoint->rate_measure_active=true;
+}
+
+void tcp_segment_delivered_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment
+){
+	tcp_segment_delivered_time_locked(
+		endpoint,segment,timer_read_milliseconds()
+	);
 }
 
 void tcp_reordering_record_locked(
@@ -179,6 +233,12 @@ void tcp_congestion_reset_locked(tcp_endpoint*endpoint){
 	endpoint->congestion_acked=0;
 	endpoint->bytes_retrans_total=0;
 	endpoint->delivered_segments=0;
+	endpoint->rate_first_tx_ms=0;
+	endpoint->rate_delivered_ms=0;
+	endpoint->rate_delivered=0;
+	endpoint->rate_interval_us=0;
+	endpoint->rate_measure_active=false;
+	endpoint->rate_app_limited=false;
 	endpoint->reordering=TCP_REORDERING_DEFAULT;
 	endpoint->dsack_dups=0;
 	endpoint->reordering_events=0;

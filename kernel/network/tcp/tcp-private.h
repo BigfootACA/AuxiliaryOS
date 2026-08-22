@@ -126,8 +126,11 @@ struct tcp_tx_segment{
 	uint32_t end_sequence;
 	uint64_t transmit_started_ms;
 	uint64_t deadline;
+	uint64_t rate_first_tx_ms;
+	uint64_t rate_delivered_ms;
 	unsigned retries;
 	unsigned rto_ms;
+	uint32_t rate_prior_delivered;
 	size_t length;
 	size_t payload_length;
 	size_t acknowledged_payload;
@@ -142,6 +145,8 @@ struct tcp_tx_segment{
 	bool nagle_pending;
 	bool output_retry_pending;
 	bool rto_retry_pending;
+	bool rate_snapshot_valid;
+	bool rate_app_limited;
 	uint8_t packet[] __attribute__((aligned(4)));
 };
 
@@ -217,11 +222,15 @@ struct tcp_endpoint{
 	uint64_t bytes_received_total;
 	uint64_t bytes_sent_total;
 	uint64_t bytes_retrans_total;
+	uint64_t rate_first_tx_ms;
+	uint64_t rate_delivered_ms;
 	uint32_t segments_in;
 	uint32_t segments_out;
 	uint32_t data_segments_in;
 	uint32_t data_segments_out;
 	uint32_t delivered_segments;
+	uint32_t rate_delivered;
+	uint32_t rate_interval_us;
 	uint32_t dsack_dups;
 	uint32_t reordering_events;
 	uint32_t out_of_order_segments;
@@ -304,6 +313,8 @@ struct tcp_endpoint{
 	bool defer_accept_pending;
 	bool ack_pending;
 	bool receive_rtt_measure_active;
+	bool rate_measure_active;
+	bool rate_app_limited;
 	bool fast_recovery;
 	bool rto_recovery_active;
 	bool on_syn_queue;
@@ -335,6 +346,10 @@ extern bool tcp_highest_sacked_locked(
 extern void tcp_segment_delivered_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 );
+extern void tcp_segment_delivered_time_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now
+);
+extern uint64_t tcp_delivery_rate_locked(const tcp_endpoint*endpoint);
 extern void tcp_reordering_record_locked(
 	tcp_endpoint*endpoint,uint32_t low_sequence,uint32_t high_sequence
 );

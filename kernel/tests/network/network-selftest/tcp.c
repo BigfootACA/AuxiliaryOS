@@ -176,6 +176,64 @@ int network_selftest_tcp(void){
 	endpoint->rcv_nxt=0;
 	endpoint->receive_limit=TCP_RECEIVE_BUFFER;
 	tcp_receive_rtt_reset_locked(endpoint);
+	{
+		tcp_endpoint*rate=tcp_endpoint_new(NULL,AF_INET);
+		tcp_tx_segment*rate_segments[3]={
+			tcp_segment_new(&flow,2000,acknowledgement,TH_ACK,4096,0,payload,8),
+			tcp_segment_new(&flow,2008,acknowledgement,TH_ACK,4096,0,payload+8,8),
+			tcp_segment_new(&flow,2016,acknowledgement,TH_ACK,4096,0,payload+16,8),
+		};
+		check(
+			rate&&rate_segments[0]&&rate_segments[1]&&rate_segments[2],
+			"allocate TCP delivery-rate sampling state"
+		);
+		if(rate&&rate_segments[0]&&rate_segments[1]&&rate_segments[2]){
+			spinlock_lock(&rate->lock);
+			rate->state=TCP_ESTABLISHED;
+			rate->local_mss=1000;
+			rate->peer_mss=1000;
+			rate_segments[0]->rate_snapshot_valid=true;
+			rate_segments[0]->rate_first_tx_ms=100;
+			rate_segments[0]->rate_delivered_ms=100;
+			rate_segments[0]->transmit_started_ms=105;
+			tcp_segment_delivered_time_locked(rate,rate_segments[0],120);
+			check(
+				rate->rate_delivered==1&&rate->rate_interval_us==20000&&
+				tcp_delivery_rate_locked(rate)==50000,
+				"derive TCP delivery rate from the longer ACK interval"
+			);
+			rate_segments[1]->rate_snapshot_valid=true;
+			rate_segments[1]->rate_app_limited=true;
+			rate_segments[1]->rate_prior_delivered=1;
+			rate_segments[1]->rate_first_tx_ms=120;
+			rate_segments[1]->rate_delivered_ms=120;
+			rate_segments[1]->transmit_started_ms=125;
+			tcp_segment_delivered_time_locked(rate,rate_segments[1],160);
+			check(
+				rate->rate_delivered==1&&rate->rate_interval_us==20000&&
+				!rate->rate_app_limited,
+				"reject a slower application-limited TCP rate sample"
+			);
+			rate_segments[2]->rate_snapshot_valid=true;
+			rate_segments[2]->rate_app_limited=true;
+			rate_segments[2]->rate_prior_delivered=2;
+			rate_segments[2]->rate_first_tx_ms=160;
+			rate_segments[2]->rate_delivered_ms=160;
+			rate_segments[2]->transmit_started_ms=165;
+			tcp_segment_delivered_time_locked(rate,rate_segments[2],170);
+			tcp_info_snapshot_locked(rate,&info);
+			check(
+				rate->rate_delivered==1&&rate->rate_interval_us==10000&&
+				info.tcpi_delivery_rate==100000&&
+				info.tcpi_delivery_rate_app_limited&&info.tcpi_delivered==3,
+				"accept and report a faster application-limited TCP rate sample"
+			);
+			spinlock_unlock(&rate->lock);
+		}
+		for(size_t i=0;i<ARRAY_SIZE(rate_segments);i++)
+			if(rate_segments[i])tcp_tx_put(rate_segments[i]);
+		if(rate)tcp_endpoint_put(rate);
+	}
 	endpoint->local_mss=100;
 	tcp_receive_mss_reset_locked(endpoint);
 	endpoint->peer_mss=100;

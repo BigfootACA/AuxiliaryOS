@@ -212,6 +212,8 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	info->tcpi_min_rtt=endpoint->min_rtt_us;
 	info->tcpi_data_segs_in=endpoint->data_segments_in;
 	info->tcpi_data_segs_out=endpoint->data_segments_out;
+	info->tcpi_delivery_rate_app_limited=endpoint->rate_app_limited;
+	info->tcpi_delivery_rate=tcp_delivery_rate_locked(endpoint);
 	rwnd_limited=tcp_chrono_time_us_locked(
 		endpoint,TCP_CHRONO_RWND_LIMITED,now
 	);
