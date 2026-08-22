@@ -681,6 +681,28 @@ void tcp_tx_mark_transmitted(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	spinlock_unlock(&endpoint->lock);
 }
 
+void tcp_ack_sent(tcp_endpoint*endpoint,uint32_t acknowledgement){
+	if(!endpoint)return;
+	spinlock_lock(&endpoint->lock);
+	if(endpoint->ack_pending&&acknowledgement==endpoint->rcv_nxt){
+		endpoint->ack_pending=false;
+		endpoint->ack_deadline=0;
+	}
+	spinlock_unlock(&endpoint->lock);
+}
+
+void tcp_segment_ack_sent(
+	tcp_endpoint*endpoint,const tcp_tx_segment*segment
+){
+	struct tcphdr header;
+	if(
+		!endpoint||!segment||!has_bit(segment->flags,TH_ACK)||
+		segment->length<sizeof(header)
+	)return;
+	memcpy(&header,segment->packet,sizeof(header));
+	tcp_ack_sent(endpoint,ntohl(header.ack_seq));
+}
+
 void tcp_tx_retire_locked(
 	tcp_endpoint*endpoint,uint32_t acknowledgement,list_queue*retired
 ){

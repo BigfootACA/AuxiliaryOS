@@ -400,10 +400,13 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		spinlock_unlock(&endpoint->lock);
 		if(pending)tcp_endpoint_abort(endpoint,ECONNABORTED);
 	}
-	if(probe)(void)tcp_control_output_sack(
-		&flow,probe_sequence,probe_acknowledgement,probe_window,
-		sack_blocks,sack_count,hop_limit,dont_route
-	);
+	if(probe){
+		int ack_error=tcp_control_output_sack(
+			&flow,probe_sequence,probe_acknowledgement,probe_window,
+			sack_blocks,sack_count,hop_limit,dont_route
+		);
+		if(!ack_error)tcp_ack_sent(endpoint,probe_acknowledgement);
+	}
 	if(delayed_ack&&!probe)(void)tcp_control_output_sack(
 		&flow,probe_sequence,probe_acknowledgement,probe_window,
 		sack_blocks,sack_count,hop_limit,dont_route

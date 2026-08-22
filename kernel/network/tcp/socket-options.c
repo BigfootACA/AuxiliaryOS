@@ -29,6 +29,7 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 		spinlock_unlock(&endpoint->lock);
 		if(!segment)break;
 		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		if(!r)tcp_segment_ack_sent(endpoint,segment);
 		tcp_tx_put(segment);
 		if(!r||tcp_output_error_retryable(r))continue;
 		first_error=r;

@@ -888,6 +888,7 @@ int tcp_retransmit_output(
 	);
 	if(r||!copy)return r;
 	r=tcp_segment_output(&flow,copy,hop_limit,true,dont_route);
+	if(!r)tcp_segment_ack_sent(endpoint,copy);
 	tcp_tx_put(copy);
 	return r;
 }

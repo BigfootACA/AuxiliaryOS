@@ -1043,6 +1043,23 @@ int network_selftest_tcp(void){
 			"acknowledge the segment following in-order TCP PSH data"
 		);
 		endpoint->state=TCP_CLOSE;
+		endpoint->rcv_nxt=acknowledgement;
+		endpoint->ack_pending=true;
+		endpoint->ack_deadline=123;
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_sent(endpoint,acknowledgement-1U);
+		spinlock_lock(&endpoint->lock);
+		check(
+			endpoint->ack_pending&&endpoint->ack_deadline==123,
+			"retain a delayed TCP acknowledgement after a stale ACK output"
+		);
+		spinlock_unlock(&endpoint->lock);
+		tcp_ack_sent(endpoint,acknowledgement);
+		spinlock_lock(&endpoint->lock);
+		check(
+			!endpoint->ack_pending&&!endpoint->ack_deadline,
+			"cancel a delayed TCP acknowledgement after current ACK output"
+		);
 		spinlock_unlock(&endpoint->lock);
 	}
 	scaled_syn=tcp_segment_new_scaled(

@@ -130,6 +130,7 @@ int tcp_flush_nagle(tcp_endpoint*endpoint){
 	spinlock_unlock(&endpoint->lock);
 	if(segment){
 		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		if(!r)tcp_segment_ack_sent(endpoint,segment);
 		tcp_tx_put(segment);
 		if(r&&tcp_output_error_retryable(r))r=0;
 		else if(r)tcp_endpoint_abort(endpoint,r);
@@ -349,6 +350,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			r=tcp_segment_output(
 				&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
 			);
+			if(!r)tcp_ack_sent(endpoint,acknowledgement);
 			tcp_tx_mark_transmitted(endpoint,segment);
 		}
 		if(r&&!tcp_output_error_retryable(r)){
