@@ -16,11 +16,15 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/vsock.h>
+#include<kernel/task/task.h>
 #include"network-selftest-private.h"
 
 static bool vsock_test_defer_connect;
+static uint32_t vsock_test_last_connect_port;
 
 static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
+	const sockaddr_vm*local=vsock_transport_local(endpoint);
+	vsock_test_last_connect_port=local?local->svm_port:VMADDR_PORT_ANY;
 	if(vsock_test_defer_connect)return 0;
 	return vsock_transport_set_connected(endpoint,0);
 }
@@ -101,6 +105,193 @@ static const vsock_transport_ops vsock_test_transport={
 	.max_payload=4U,
 };
 
+static int network_selftest_vsock_connect_timeout(
+	const socket_address*address,const sockaddr_vm*remote
+){
+	struct{
+		long tv_sec;
+		long tv_usec;
+	}old_timeout={.tv_usec=7000},old_result={0};
+	struct{
+		int64_t tv_sec;
+		int64_t tv_usec;
+	}new_timeout={.tv_usec=5000},new_result={0};
+	file*options=NULL,*blocking=NULL,*nonblocking=NULL;
+	socket_buffer value;
+	socklen_t length;
+	uint32_t blocking_port=VMADDR_PORT_ANY,nonblocking_port=VMADDR_PORT_ANY;
+	uint32_t events=0;
+	int socket_error=0,failed=0;
+	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&options)==0,
+		"create an AF_VSOCK timeout option socket"
+	);
+	if(options){
+		value=(socket_buffer){
+			.address=(uintn_t)&new_result,
+			.length=sizeof(new_result),
+		};
+		length=sizeof(new_result);
+		check(
+			socket_getsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT,&value,&length
+			)==0&&length==sizeof(new_result)&&new_result.tv_sec==2&&
+			new_result.tv_usec==0,
+			"read the default AF_VSOCK connection timeout"
+		);
+		value=(socket_buffer){
+			.address=(uintn_t)&old_timeout,
+			.length=sizeof(old_timeout),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD,&value
+			)==0,
+			"set the old-timeval AF_VSOCK connection timeout"
+		);
+		value=(socket_buffer){
+			.address=(uintn_t)&old_result,
+			.length=sizeof(old_result),
+		};
+		length=sizeof(old_result);
+		check(
+			socket_getsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT_OLD,&value,&length
+			)==0&&length==sizeof(old_result)&&old_result.tv_sec==0&&
+			old_result.tv_usec==7000,
+			"read the old-timeval AF_VSOCK connection timeout"
+		);
+		value=(socket_buffer){
+			.address=(uintn_t)&new_timeout,
+			.length=sizeof(new_timeout),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW,&value
+			)==0,
+			"set the time64 AF_VSOCK connection timeout"
+		);
+		value=(socket_buffer){
+			.address=(uintn_t)&new_result,
+			.length=sizeof(new_result),
+		};
+		length=sizeof(new_result);
+		check(
+			socket_getsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW,&value,&length
+			)==0&&length==sizeof(new_result)&&new_result.tv_sec==0&&
+			new_result.tv_usec==5000,
+			"read the time64 AF_VSOCK connection timeout"
+		);
+		new_timeout.tv_usec=1000000;
+		value=(socket_buffer){
+			.address=(uintn_t)&new_timeout,
+			.length=sizeof(new_timeout),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(options),AF_VSOCK,
+				SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW,&value
+			)==ERANGE,
+			"reject an invalid AF_VSOCK connection timeout"
+		);
+	}
+	new_timeout.tv_sec=0;
+	new_timeout.tv_usec=2000;
+	value=(socket_buffer){
+		.address=(uintn_t)&new_timeout,
+		.length=sizeof(new_timeout),
+	};
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM,0,&blocking)==0&&
+		socket_setsockopt(
+			socket_from_file(blocking),AF_VSOCK,
+			SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW,&value
+		)==0,
+		"configure a blocking AF_VSOCK connection timeout"
+	);
+	if(blocking){
+		vsock_test_defer_connect=true;
+		check(
+			socket_connect(socket_from_file(blocking),address,0)==ETIMEDOUT,
+			"expire a blocking AF_VSOCK connection"
+		);
+		blocking_port=vsock_test_last_connect_port;
+		check(
+			blocking_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
+				remote->svm_cid,remote->svm_port,VMADDR_CID_LOCAL,
+				blocking_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
+			)==ENOENT,
+			"reject a response after a blocking AF_VSOCK timeout"
+		);
+		vsock_test_defer_connect=false;
+		check(
+			socket_connect(socket_from_file(blocking),address,0)==0,
+			"retry a blocking AF_VSOCK socket after timeout"
+		);
+	}
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&nonblocking)==0&&
+		socket_setsockopt(
+			socket_from_file(nonblocking),AF_VSOCK,
+			SO_VM_SOCKETS_CONNECT_TIMEOUT_NEW,&value
+		)==0,
+		"configure a nonblocking AF_VSOCK connection timeout"
+	);
+	if(nonblocking){
+		vsock_test_defer_connect=true;
+		check(
+			socket_connect(
+				socket_from_file(nonblocking),address,SOCK_NONBLOCK
+			)==EINPROGRESS,
+			"start a nonblocking AF_VSOCK connection timeout"
+		);
+		nonblocking_port=vsock_test_last_connect_port;
+		for(unsigned attempt=0;attempt<100U&&!has_bit(events,POLLERR);attempt++){
+			task_msleep(1U);
+			events=file_poll(nonblocking,NULL);
+		}
+		value=(socket_buffer){
+			.address=(uintn_t)&socket_error,
+			.length=sizeof(socket_error),
+		};
+		length=sizeof(socket_error);
+		check(
+			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
+			socket_getsockopt(
+				socket_from_file(nonblocking),SOL_SOCKET,SO_ERROR,&value,&length
+			)==0&&socket_error==ETIMEDOUT,
+			"publish an asynchronous AF_VSOCK timeout through poll and SO_ERROR"
+		);
+		check(
+			nonblocking_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
+				remote->svm_cid,remote->svm_port,VMADDR_CID_LOCAL,
+				nonblocking_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
+			)==ENOENT,
+			"reject a response after a nonblocking AF_VSOCK timeout"
+		);
+		vsock_test_defer_connect=false;
+		check(
+			socket_connect(
+				socket_from_file(nonblocking),address,SOCK_NONBLOCK
+			)==0,
+			"retry a nonblocking AF_VSOCK socket after consuming its timeout"
+		);
+	}
+	vsock_test_defer_connect=false;
+	if(nonblocking)file_unref(nonblocking);
+	if(blocking)file_unref(blocking);
+	if(options)file_unref(options);
+	#undef check
+	return failed;
+}
+
 static int network_selftest_vsock_transport_reset(void){
 	struct sockaddr_vm bind_address={
 		.svm_family=AF_VSOCK,
@@ -130,6 +321,8 @@ static int network_selftest_vsock_transport_reset(void){
 	check(r==0,"register the AF_VSOCK reset test transport");
 	if(r)goto done;
 	registered=true;
+	memcpy(address.data,&remote_address,sizeof(remote_address));
+	failed+=network_selftest_vsock_connect_timeout(&address,&remote_address);
 	check(file_open(NULL,&device,"/dev/vsock",FILE_READ)==0,"open the Linux-compatible VSOCK control device");
 	if(device){
 		check(
@@ -145,7 +338,6 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 		check(file_ioctl(device,0,0,NULL,&ioctl_result)==ENOTTY,"reject an unknown /dev/vsock ioctl");
 	}
-	memcpy(address.data,&remote_address,sizeof(remote_address));
 	vsock_test_defer_connect=true;
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pending_client)==0&&
