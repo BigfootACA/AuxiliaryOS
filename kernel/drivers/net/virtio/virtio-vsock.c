@@ -812,10 +812,10 @@ fail_registered:
 	virtio_vsock_wait_callbacks(vs);
 fail:
 	virtio_reset_device(vdev);
-	virtio_vsock_release_pending_tx(vs);
 	if(vs->eventq)virtio_queue_delete(vs->eventq);
 	if(vs->txq)virtio_queue_delete(vs->txq);
 	if(vs->rxq)virtio_queue_delete(vs->rxq);
+	virtio_vsock_release_pending_tx(vs);
 	virtio_vsock_free_resources(vs);
 	vdev->driver_data=NULL;
 	free(vs);
@@ -837,10 +837,10 @@ static void virtio_vsock_remove(virtio_device*vdev){
 	}
 	virtio_vsock_wait_callbacks(vs);
 	virtio_reset_device(vdev);
-	virtio_vsock_release_pending_tx(vs);
 	if(vs->eventq)virtio_queue_delete(vs->eventq);
 	if(vs->txq)virtio_queue_delete(vs->txq);
 	if(vs->rxq)virtio_queue_delete(vs->rxq);
+	virtio_vsock_release_pending_tx(vs);
 	virtio_vsock_free_resources(vs);
 	vdev->driver_data=NULL;
 	free(vs);
