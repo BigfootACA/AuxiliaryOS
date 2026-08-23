@@ -36,6 +36,7 @@ extern "C"{
 #define NETDEV_FEATURE_TSO4        (UINT64_C(1)<<1)
 #define NETDEV_FEATURE_TSO6        (UINT64_C(1)<<2)
 #define NETDEV_FEATURE_TSO_ECN     (UINT64_C(1)<<3)
+#define NETDEV_FEATURE_USO         (UINT64_C(1)<<4)
 #define NETDEV_GSO_SOFTWARE_MAX_SEGMENTS 64U
 
 /* Linux-compatible interface flags used by net/if.h and SIOCGIFFLAGS. */

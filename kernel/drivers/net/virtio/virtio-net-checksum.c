@@ -236,6 +236,16 @@ int vnet_prepare_tx_offload(
 		}else if(offload->gso_type==NETDEV_GSO_TCPV6){
 			feature=BIT(VIRTIO_NET_F_HOST_TSO6);
 			gso_type=VIRTIO_NET_HDR_GSO_TCPV6;
+		}else if(
+			offload->gso_type==NETDEV_GSO_UDPV4||
+			offload->gso_type==NETDEV_GSO_UDPV6
+		){
+			if(
+				offload->ecn||offload->checksum_offset!=VNET_UDP_CHECKSUM_OFFSET||
+				offload->header_length!=offload->checksum_start+VNET_UDP_HEADER
+			)RET(EINVAL);
+			feature=BIT(VIRTIO_NET_F_HOST_USO);
+			gso_type=VIRTIO_NET_HDR_GSO_UDP_L4;
 		}else RET(EINVAL);
 		if(
 			!offload->gso_size||offload->header_length>=length||

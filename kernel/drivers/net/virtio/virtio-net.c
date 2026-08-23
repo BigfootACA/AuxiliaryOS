@@ -260,6 +260,7 @@ static int vnet_probe(virtio_device*vdev){
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CSUM)){
 		wanted|=vdev->device_features&VNET_HOST_TSO_FEATURES;
+		wanted|=vdev->device_features&BIT(VIRTIO_NET_F_HOST_USO);
 		if((wanted&VNET_HOST_TSO_FEATURES)&&
 			(vdev->device_features&BIT(VIRTIO_NET_F_HOST_ECN)))
 			wanted|=BIT(VIRTIO_NET_F_HOST_ECN);
@@ -336,7 +337,7 @@ static int vnet_probe(virtio_device*vdev){
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
 	net->mtu=mtu;
 	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
-	if(vdev->features&VNET_HOST_TSO_FEATURES)
+	if(vdev->features&(VNET_HOST_TSO_FEATURES|BIT(VIRTIO_NET_F_HOST_USO)))
 		net->gso_buffer_size=net->header_length+VNET_GSO_MAX_SIZE;
 	net->pairs=zalloc(sizeof(*net->pairs)*net->pair_count);
 	if(unlikely(!net->pairs)){
@@ -365,8 +366,9 @@ static int vnet_probe(virtio_device*vdev){
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_TSO4))dev->hw_features|=NETDEV_FEATURE_TSO4;
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_TSO6))dev->hw_features|=NETDEV_FEATURE_TSO6;
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_ECN))dev->hw_features|=NETDEV_FEATURE_TSO_ECN;
+	if(vdev->features&BIT(VIRTIO_NET_F_HOST_USO))dev->hw_features|=NETDEV_FEATURE_USO;
 	dev->features=dev->hw_features;
-	if(dev->features&(NETDEV_FEATURE_TSO4|NETDEV_FEATURE_TSO6)){
+	if(dev->features&(NETDEV_FEATURE_TSO4|NETDEV_FEATURE_TSO6|NETDEV_FEATURE_USO)){
 		dev->gso_max_size=VNET_GSO_MAX_SIZE;
 		dev->gso_max_segments=NETDEV_GSO_SOFTWARE_MAX_SEGMENTS;
 	}
@@ -473,7 +475,7 @@ static virtio_driver vnet_driver={
 		BIT(VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
 		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
-		BIT(VIRTIO_NET_F_GUEST_USO4)|BIT(VIRTIO_NET_F_GUEST_USO6)|
+		BIT(VIRTIO_NET_F_GUEST_USO4)|BIT(VIRTIO_NET_F_GUEST_USO6)|BIT(VIRTIO_NET_F_HOST_USO)|
 		BIT(VIRTIO_NET_F_GUEST_HDRLEN)|BIT(VIRTIO_NET_F_RSS)|
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX)|
 		BIT(VNET_F_ANY_LAYOUT),
