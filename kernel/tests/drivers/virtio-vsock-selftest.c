@@ -77,6 +77,17 @@ static int virtio_vsock_selftest(void){
 		"reset reply policy"
 	);
 	check(
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_REQUEST,ENOSPC)&&
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RESPONSE,ENOSPC)&&
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RST,ENOSPC)&&
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_SHUTDOWN,ENOSPC)&&
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_CREDIT_UPDATE,ENOSPC)&&
+		virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_CREDIT_REQUEST,ENOSPC)&&
+		!virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RW,ENOSPC)&&
+		!virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RST,EFAULT),
+		"control frame retry policy"
+	);
+	check(
 		sizeof(sockaddr_vm)==sizeof(struct sockaddr)&&
 		offsetof(sockaddr_vm,svm_port)==4&&
 		offsetof(sockaddr_vm,svm_cid)==8&&

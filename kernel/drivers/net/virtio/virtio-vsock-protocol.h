@@ -6,6 +6,7 @@
 #include<defines.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<stdbool.h>
 
 #define VIRTIO_ID_VSOCK 19U
 #define VIRTIO_VSOCK_F_SEQPACKET 1U
@@ -51,6 +52,7 @@ typedef struct virtio_vsock_hdr{
 #define VIRTIO_VSOCK_SEQ_EOR 2U
 
 extern int virtio_vsock_reply_reset_required(uint16_t op,int result);
+extern bool virtio_vsock_tx_defer_required(uint16_t op,int result);
 
 static_assert(sizeof(virtio_vsock_config)==8,"VirtIO vsock config mismatch");
 static_assert(sizeof(virtio_vsock_event)==4,"VirtIO vsock event mismatch");
