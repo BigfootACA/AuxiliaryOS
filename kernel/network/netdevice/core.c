@@ -372,6 +372,10 @@ static void fill_info_locked(net_device*dev,net_device_info*info){
 	info->duplex=dev->duplex;
 	memcpy(info->dev_addr,dev->dev_addr,sizeof(info->dev_addr));
 	info->stats=dev->stats;
+	info->hw_features=dev->hw_features;
+	info->features=dev->features;
+	info->gso_max_size=dev->gso_max_size;
+	info->gso_max_segments=dev->gso_max_segments;
 }
 
 int netdev_get_info(net_device*dev,net_device_info*info){

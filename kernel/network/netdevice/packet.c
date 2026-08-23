@@ -21,13 +21,74 @@ static spinlock packet_lock=spinlock_initiator;
 static net_packet_handler*packet_handlers;
 static size_t packet_handler_count;
 
+static bool netdev_offload_active(const net_packet_offload*offload){
+	return offload&&(
+		offload->checksum_state!=NETDEV_CHECKSUM_NONE||
+		offload->gso_type!=NETDEV_GSO_NONE
+	);
+}
+
+static int netdev_offload_validate_locked(
+	const net_device*dev,size_t length,const net_packet_offload*offload,
+	size_t*segments
+){
+	size_t payload;
+	uint64_t feature;
+	if(segments)*segments=1;
+	if(!offload)return 0;
+	if(
+		offload->checksum_state>NETDEV_CHECKSUM_VALIDATED||
+		offload->gso_type>NETDEV_GSO_TCPV6
+	)RET(EINVAL);
+	if(!netdev_offload_active(offload)){
+		if(
+			offload->checksum_start||offload->checksum_offset||
+			offload->header_length||offload->gso_size||offload->ecn
+		)RET(EINVAL);
+		return 0;
+	}
+	if(
+		offload->checksum_state!=NETDEV_CHECKSUM_PARTIAL||
+		offload->checksum_start>length||
+		offload->checksum_offset>length-offload->checksum_start||
+		length-offload->checksum_start-offload->checksum_offset<sizeof(uint16_t)
+	)RET(EINVAL);
+	if(!(dev->features&NETDEV_FEATURE_TX_CHECKSUM))RET(EOPNOTSUPP);
+	if(offload->gso_type==NETDEV_GSO_NONE){
+		if(offload->header_length||offload->gso_size||offload->ecn)RET(EINVAL);
+		return 0;
+	}
+	if(offload->gso_type==NETDEV_GSO_TCPV4)feature=NETDEV_FEATURE_TSO4;
+	else if(offload->gso_type==NETDEV_GSO_TCPV6)feature=NETDEV_FEATURE_TSO6;
+	else RET(EINVAL);
+	if(
+		!offload->gso_size||offload->header_length>=length||
+		offload->checksum_start>=offload->header_length||
+		offload->checksum_offset>offload->header_length-offload->checksum_start||
+		offload->header_length-offload->checksum_start-offload->checksum_offset<sizeof(uint16_t)
+	)RET(EINVAL);
+	if(
+		!(dev->features&feature)||(offload->ecn&&!(dev->features&NETDEV_FEATURE_TSO_ECN))||
+		!dev->gso_max_size||length>dev->gso_max_size||!dev->gso_max_segments
+	)RET(EOPNOTSUPP);
+	payload=length-offload->header_length;
+	payload=payload/offload->gso_size+(payload%offload->gso_size!=0);
+	if(!payload||payload>dev->gso_max_segments)RET(EOPNOTSUPP);
+	if(segments)*segments=payload;
+	return 0;
+}
+
 static int netdev_xmit_common(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length,
-	bool protocol_aware
+	bool protocol_aware,const net_packet_offload*offload
 ){
 	uintn_t tx_flags,dev_flags;
+	size_t packet_count=1;
+	uint64_t wire_bytes=length;
+	bool offload_active;
 	int r;
 	if(unlikely(!dev||(!packet&&length)||!length))RET(EINVAL);
+	offload_active=netdev_offload_active(offload);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	if(!dev->registered){
@@ -47,6 +108,15 @@ static int netdev_xmit_common(
 		r=EBUSY;
 		goto done;
 	}
+	if((r=netdev_offload_validate_locked(dev,length,offload,&packet_count))!=0){
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		goto done;
+	}
+	if(offload_active&&!dev->ops->start_xmit_offload){
+		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		r=EOPNOTSUPP;
+		goto done;
+	}
 	if(dev->tx_stopped){
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		r=EAGAIN;
@@ -60,14 +130,17 @@ static int netdev_xmit_common(
 	dev->tx_active++;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
-	if(protocol_aware&&dev->ops->start_xmit_protocol)r=dev->ops->start_xmit_protocol(dev,protocol,packet,length);
+	if(offload_active)r=dev->ops->start_xmit_offload(dev,packet,length,offload);
+	else if(protocol_aware&&dev->ops->start_xmit_protocol)r=dev->ops->start_xmit_protocol(dev,protocol,packet,length);
 	else r=dev->ops->start_xmit(dev,packet,length);
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	if(r){
 		if(r!=EAGAIN&&r!=ENOSPC)dev->stats.tx_errors++;
 	}else{
-		dev->stats.tx_packets++;
-		dev->stats.tx_bytes+=length;
+		if(packet_count>1)
+			wire_bytes+=(uint64_t)(packet_count-1U)*offload->header_length;
+		dev->stats.tx_packets+=packet_count;
+		dev->stats.tx_bytes+=wire_bytes;
 	}
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
@@ -93,7 +166,7 @@ int netdev_xmit_ex(
 		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	}
 	for(;;){
-		r=netdev_xmit_common(dev,0,packet,length,false);
+		r=netdev_xmit_common(dev,0,packet,length,false,NULL);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
 		if(deadline){
@@ -109,6 +182,36 @@ int netdev_xmit(net_device*dev,const void*packet,size_t length){
 	return netdev_xmit_ex(dev,packet,length,true,0);
 }
 
+int netdev_xmit_offload_ex(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload,bool nonblock,uint64_t timeout_ms
+){
+	uint64_t deadline=0,now,remaining;
+	int r;
+	if(timeout_ms){
+		now=timer_read_milliseconds();
+		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	}
+	for(;;){
+		r=netdev_xmit_common(dev,0,packet,length,false,offload);
+		if(r!=EAGAIN&&r!=ENOSPC)return r;
+		if(nonblock)return SETERR(EAGAIN);
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline)RET(ETIMEDOUT);
+			remaining=deadline-now;
+		}else remaining=0;
+		if((r=netdev_tx_wait(dev,remaining))!=0)return SETERR(r);
+	}
+}
+
+int netdev_xmit_offload(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload
+){
+	return netdev_xmit_offload_ex(dev,packet,length,offload,true,0);
+}
+
 int netdev_xmit_protocol_ex(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length,
 	bool nonblock,uint64_t timeout_ms
@@ -120,7 +223,7 @@ int netdev_xmit_protocol_ex(
 		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	}
 	for(;;){
-		r=netdev_xmit_common(dev,protocol,packet,length,true);
+		r=netdev_xmit_common(dev,protocol,packet,length,true,NULL);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
 		if(deadline){

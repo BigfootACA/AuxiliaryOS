@@ -32,6 +32,11 @@ extern "C"{
 #define NETDEV_DUPLEX_FULL 1U
 #define NETDEV_DUPLEX_UNKNOWN UINT8_MAX
 
+#define NETDEV_FEATURE_TX_CHECKSUM (UINT64_C(1)<<0)
+#define NETDEV_FEATURE_TSO4        (UINT64_C(1)<<1)
+#define NETDEV_FEATURE_TSO6        (UINT64_C(1)<<2)
+#define NETDEV_FEATURE_TSO_ECN     (UINT64_C(1)<<3)
+
 /* Linux-compatible interface flags used by net/if.h and SIOCGIFFLAGS. */
 #define NETDEV_F_UP          0x0001U
 #define NETDEV_F_BROADCAST   0x0002U
@@ -59,15 +64,42 @@ typedef struct net_device_stats net_device_stats;
 typedef struct net_device_info net_device_info;
 typedef struct net_packet_handler net_packet_handler;
 typedef struct net_packet_info net_packet_info;
+typedef struct net_packet_offload net_packet_offload;
 typedef struct netdev_unregister_notifier netdev_unregister_notifier;
 struct device;
 struct mm_struct;
 struct socket;
 
+typedef enum netdev_checksum_state{
+	NETDEV_CHECKSUM_NONE=0,
+	NETDEV_CHECKSUM_PARTIAL,
+	NETDEV_CHECKSUM_VALIDATED,
+}netdev_checksum_state;
+
+typedef enum netdev_gso_type{
+	NETDEV_GSO_NONE=0,
+	NETDEV_GSO_TCPV4,
+	NETDEV_GSO_TCPV6,
+}netdev_gso_type;
+
+struct net_packet_offload{
+	netdev_checksum_state checksum_state;
+	netdev_gso_type gso_type;
+	uint16_t checksum_start;
+	uint16_t checksum_offset;
+	uint16_t header_length;
+	uint16_t gso_size;
+	bool ecn;
+};
+
 struct net_device_ops{
 	int(*open)(net_device*dev);
 	int(*stop)(net_device*dev);
 	int(*start_xmit)(net_device*dev,const void*packet,size_t length);
+	int(*start_xmit_offload)(
+		net_device*dev,const void*packet,size_t length,
+		const net_packet_offload*offload
+	);
 	int(*start_xmit_protocol)(
 		net_device*dev,uint16_t protocol,const void*packet,size_t length
 	);
@@ -115,6 +147,10 @@ struct net_device{
 	uint8_t duplex;
 	uint8_t dev_addr[NETDEV_ADDR_LEN];
 	net_device_stats stats;
+	uint64_t hw_features;
+	uint64_t features;
+	uint32_t gso_max_size;
+	uint16_t gso_max_segments;
 	uint32_t rx_user_flags;
 	unsigned promiscuity;
 	unsigned allmulti;
@@ -153,6 +189,10 @@ struct net_device_info{
 	uint8_t duplex;
 	uint8_t dev_addr[NETDEV_ADDR_LEN];
 	net_device_stats stats;
+	uint64_t hw_features;
+	uint64_t features;
+	uint32_t gso_max_size;
+	uint16_t gso_max_segments;
 };
 
 typedef enum net_packet_hash_type{
@@ -171,6 +211,7 @@ struct net_packet_info{
 	uint8_t packet_type;
 	bool outgoing;
 	void*origin;
+	net_packet_offload offload;
 };
 
 struct net_packet_handler{
@@ -230,6 +271,14 @@ extern int netdev_xmit(net_device*dev,const void*packet,size_t length);
 extern int netdev_xmit_ex(
 	net_device*dev,const void*packet,size_t length,bool nonblock,
 	uint64_t timeout_ms
+);
+extern int netdev_xmit_offload(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload
+);
+extern int netdev_xmit_offload_ex(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload,bool nonblock,uint64_t timeout_ms
 );
 extern int netdev_xmit_protocol(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
