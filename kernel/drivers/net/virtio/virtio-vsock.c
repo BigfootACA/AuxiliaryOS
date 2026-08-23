@@ -884,6 +884,7 @@ static void virtio_vsock_free_resources(virtio_vsock*vs){
 
 static int virtio_vsock_probe(virtio_device*vdev){
 	virtio_vsock*vs;
+	uintn_t flags;
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_VSOCK))RET(EINVAL);
 	spinlock_lock(&virtio_vsock_active_lock);
@@ -966,10 +967,10 @@ static int virtio_vsock_probe(virtio_device*vdev){
 	log_info("virtio-vsock: guest CID %llu",(unsigned long long)virtio_vsock_guest_cid(vs));
 	return 0;
 fail_registered:
-	spinlock_lock(&vs->lock);
+	flags=spinlock_lock_irqsave(&vs->lock);
 	vs->stopping=true;
 	wait_queue_wake_all(&vs->rx_wait);
-	spinlock_unlock(&vs->lock);
+	spinlock_unlock_irqrestore(&vs->lock,flags);
 	virtio_vsock_deactivate(vs);
 	(void)vsock_transport_unregister(&virtio_vsock_transport);
 	if(vs->rx_worker){
@@ -991,11 +992,12 @@ fail:
 
 static void virtio_vsock_remove(virtio_device*vdev){
 	virtio_vsock*vs=vdev?vdev->driver_data:NULL;
+	uintn_t flags;
 	if(!vs)return;
-	spinlock_lock(&vs->lock);
+	flags=spinlock_lock_irqsave(&vs->lock);
 	vs->stopping=true;
 	wait_queue_wake_all(&vs->rx_wait);
-	spinlock_unlock(&vs->lock);
+	spinlock_unlock_irqrestore(&vs->lock,flags);
 	virtio_vsock_deactivate(vs);
 	(void)vsock_transport_unregister(&virtio_vsock_transport);
 	if(vs->rx_worker){
