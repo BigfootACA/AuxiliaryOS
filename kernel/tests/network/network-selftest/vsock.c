@@ -422,6 +422,7 @@ static int network_selftest_vsock_connect_timeout(
 		length=sizeof(socket_error);
 		check(
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
+			has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 			socket_getsockopt(
 				socket_from_file(nonblocking),SOL_SOCKET,SO_ERROR,&value,&length
 			)==0&&socket_error==ETIMEDOUT,
@@ -793,7 +794,8 @@ static int network_selftest_vsock_transport_reset(void){
 					VMADDR_CID_LOCAL,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
 					16U,10U,NULL,0
-				)==0&&!has_bit(file_poll(client,NULL),POLLOUT)&&
+				)==0&&(events=file_poll(client,NULL))&&
+				has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 				socket_sendmsg(
 					socket_from_file(client),&shutdown_message,&transferred
 				)==EPIPE&&transferred==0&&
@@ -804,7 +806,8 @@ static int network_selftest_vsock_transport_reset(void){
 					16U,10U,NULL,0
 				)==0&&(events=file_poll(client,NULL))&&
 				has_bit(events,POLLRDHUP)&&has_bit(events,POLLHUP)&&
-				has_bit(events,POLLIN)&&!has_bit(events,POLLERR)&&
+				has_bit(events,POLLIN)&&has_bit(events,POLLOUT)&&
+				has_bit(events,POLLWRNORM)&&!has_bit(events,POLLERR)&&
 				file_read(client,&shutdown_output,1U,&transferred)==0&&
 				transferred==1U&&shutdown_output==payload[0]&&
 				(events=file_poll(client,NULL))&&has_bit(events,POLLIN)&&
@@ -948,7 +951,8 @@ static int network_selftest_vsock_transport_reset(void){
 			socket_getname(
 				socket_from_file(shutdown_client),&shutdown_peer,true
 			)==ENOTCONN&&
-			has_bit(file_poll(shutdown_client,NULL),POLLHUP),
+			(events=file_poll(shutdown_client,NULL))&&
+			has_bit(events,POLLHUP)&&!has_bit(events,POLLOUT),
 			"publish local AF_VSOCK shutdown only after transport success"
 		);
 		file_unref(shutdown_client);
@@ -982,6 +986,7 @@ static int network_selftest_vsock_transport_reset(void){
 			(events=file_poll(reset_client,NULL))&&has_bit(events,POLLERR)&&
 			has_bit(events,POLLHUP)&&has_bit(events,POLLRDHUP)&&
 			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM)&&
+			has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 			socket_shutdown(
 				socket_from_file(reset_client),SHUT_RDWR
 			)==ENOTCONN,
@@ -1001,6 +1006,7 @@ static int network_selftest_vsock_transport_reset(void){
 		option_length=sizeof(socket_error);
 		check(
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
+			has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 			socket_getsockopt(
 				socket_from_file(reset_client),SOL_SOCKET,SO_ERROR,
 				&option,&option_length
@@ -1262,6 +1268,7 @@ static int network_selftest_vsock_transport_reset(void){
 			(events=file_poll(accepted,NULL))&&
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
 			has_bit(events,POLLRDHUP)&&has_bit(events,POLLIN)&&
+			has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 			has_bit(events,POLLRDNORM),
 			"close an AF_VSOCK endpoint when received payload exceeds its buffer"
 		);

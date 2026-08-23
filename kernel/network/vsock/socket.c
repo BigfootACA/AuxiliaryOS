@@ -77,6 +77,7 @@ struct vsock_transport_endpoint{
 	bool connected;
 	bool read_shutdown;
 	bool write_shutdown;
+	bool local_write_shutdown;
 	bool peer_receive_shutdown;
 	bool peer_send_shutdown;
 	bool closed;
@@ -664,7 +665,10 @@ int vsock_transport_set_shutdown(vsock_transport_endpoint*endpoint,int how){
 	if(unlikely(!endpoint||how<SHUT_RD||how>SHUT_RDWR))RET(EINVAL);
 	spinlock_lock(&endpoint->lock);
 	if(how==SHUT_RD||how==SHUT_RDWR)endpoint->read_shutdown=true;
-	if(how==SHUT_WR||how==SHUT_RDWR)endpoint->write_shutdown=true;
+	if(how==SHUT_WR||how==SHUT_RDWR){
+		endpoint->write_shutdown=true;
+		endpoint->local_write_shutdown=true;
+	}
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
@@ -1781,8 +1785,10 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 	if(endpoint->pending.head)mask|=POLLIN|POLLRDNORM;
 	if(
 		endpoint->connected&&!endpoint->write_shutdown&&
-		!endpoint->peer_receive_shutdown&&vsock_transport_credit_locked(endpoint)
+		vsock_transport_credit_locked(endpoint)
 	)
+		mask|=POLLOUT|POLLWRNORM;
+	if(endpoint->closed&&!endpoint->local_write_shutdown)
 		mask|=POLLOUT|POLLWRNORM;
 	if(endpoint->read_shutdown||endpoint->peer_send_shutdown)
 		mask|=POLLIN|POLLRDNORM|POLLRDHUP;
