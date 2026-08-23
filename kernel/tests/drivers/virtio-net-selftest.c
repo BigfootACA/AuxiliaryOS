@@ -381,6 +381,15 @@ static int vnet_test_read_config(
 	return 0;
 }
 
+static int vnet_test_write_config(
+	virtio_device*vdev,size_t off,const void*buffer,size_t length
+){
+	vnet_test_transport*test=(vnet_test_transport*)vdev;
+	if(unlikely(!buffer||off>sizeof(test->config)||length>sizeof(test->config)-off))RET(EINVAL);
+	memcpy(test->config+off,buffer,length);
+	return 0;
+}
+
 static const virtio_transport_ops vnet_test_ops={
 	.get_status=vnet_test_get_status,
 	.set_status=vnet_test_set_status,
@@ -392,6 +401,7 @@ static const virtio_transport_ops vnet_test_ops={
 	.notify_queue=vnet_test_notify_queue,
 	.reset=vnet_test_reset,
 	.read_config=vnet_test_read_config,
+	.write_config=vnet_test_write_config,
 };
 
 static virtio_queue*vnet_test_find_queue(virtio_device*vdev,uint16_t index){
@@ -1127,6 +1137,28 @@ unregister:
 	generated_mac.vdev.vendor_id=0x554d4551;
 	r=virtio_register_device(&generated_mac.vdev);
 	check(r==EADDRNOTAVAIL&&!generated_mac.vdev.driver&&!generated_mac.vdev.queues);
+
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
+	memzero(&generated_mac,sizeof(generated_mac));
+	generated_mac.features=BIT(TEST_VIRTIO_NET_F_MAC);
+	memcpy(generated_mac.config,mac,sizeof(mac));
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	generated_mac.vdev.legacy=true;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==0);
+	if(!r){
+		dev=vnet_test_find_netdev(mac);
+		check(dev!=NULL);
+		if(dev){
+			check(netdev_set_address(dev,changed_mac,ETH_ALEN)==0);
+			check(!memcmp(generated_mac.config,changed_mac,ETH_ALEN));
+			check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
+			netdev_put(dev),dev=NULL;
+		}
+		virtio_unregister_device(&generated_mac.vdev);
+	}
 
 	invalid.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|

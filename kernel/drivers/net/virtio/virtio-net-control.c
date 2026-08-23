@@ -129,10 +129,18 @@ int vnet_set_mac_address(net_device*dev,const void*address,size_t length){
 	int r;
 	if(unlikely(!net||!mac||length!=ETH_ALEN||!ethernet_address_valid(mac)))RET(EADDRNOTAVAIL);
 	if(
-		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))||
-		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_MAC_ADDR))
-	)RET(EOPNOTSUPP);
-	if((r=vnet_control_command(net,VIRTIO_NET_CTRL_MAC,VIRTIO_NET_CTRL_MAC_ADDR_SET,mac,length))!=0)return r;
+		(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))&&
+		(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_MAC_ADDR))
+	){
+		if((r=vnet_control_command(net,VIRTIO_NET_CTRL_MAC,VIRTIO_NET_CTRL_MAC_ADDR_SET,mac,length))!=0)return r;
+	}else if(
+		net->vdev->legacy&&(net->vdev->features&BIT(VIRTIO_NET_F_MAC))&&
+		net->vdev->ops->write_config
+	){
+		if((r=net->vdev->ops->write_config(net->vdev,0,mac,length))!=0)return r;
+	}else{
+		RET(EOPNOTSUPP);
+	}
 	memcpy(net->mac,mac,sizeof(net->mac));
 	return 0;
 }
