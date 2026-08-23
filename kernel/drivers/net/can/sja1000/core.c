@@ -12,6 +12,7 @@
 #include<stdbool.h>
 #include<net/if_arp.h>
 #include<linux/can.h>
+#include<linux/can/error.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/mmio.h>
@@ -46,6 +47,7 @@ static int sja_open(net_device*dev){
 		return 0;
 	}
 	priv->removing=false;
+	priv->bus_off=false;
 	sja_write(priv,SJA1000_IER,0);
 	sja_write(priv,SJA1000_MOD,SJA1000_MOD_RM);
 	sja_write(priv,SJA1000_CDR,0x88);
@@ -99,7 +101,7 @@ static int sja_start_xmit(net_device*dev,const void*packet,size_t length){
 	if(!priv||!packet||length!=CAN_MTU)RET(EINVAL);
 	if(frame->len>CAN_MAX_DLEN)RET(EINVAL);
 	flags=spinlock_lock_irqsave(&priv->lock);
-	if(!priv->running){
+	if(!priv->running||priv->bus_off){
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENETDOWN);
 	}
@@ -193,12 +195,70 @@ static bool sja_receive_frame(sja1000_priv*priv){
 	return true;
 }
 
+static bool sja_error_frame(
+	sja1000_priv*priv,uint8_t isrc,uint8_t status,struct can_frame*frame
+){
+	uint8_t rxerr=sja_read(priv,SJA1000_RXERR);
+	uint8_t txerr=sja_read(priv,SJA1000_TXERR);
+	bool error=false;
+	frame->can_id=CAN_ERR_FLAG;
+	frame->len=CAN_ERR_DLC;
+	if(isrc&SJA1000_IRQ_DOI){
+		frame->can_id|=CAN_ERR_CRTL;
+		frame->data[1]|=CAN_ERR_CRTL_RX_OVERFLOW;
+		sja_write(priv,SJA1000_CMR,SJA1000_CMD_CDO);
+		priv->netdev->stats.rx_errors++;
+		priv->netdev->stats.rx_dropped++;
+		error=true;
+	}
+	if(isrc&SJA1000_IRQ_BEI){
+		uint8_t ecc=sja_read(priv,SJA1000_ECC);
+		frame->can_id|=CAN_ERR_PROT|CAN_ERR_BUSERROR;
+		switch(ecc&SJA1000_ECC_MASK){
+			case SJA1000_ECC_BIT: frame->data[2]|=CAN_ERR_PROT_BIT; break;
+			case SJA1000_ECC_FORM: frame->data[2]|=CAN_ERR_PROT_FORM; break;
+			case SJA1000_ECC_STUFF: frame->data[2]|=CAN_ERR_PROT_STUFF; break;
+		}
+		frame->data[3]=ecc&SJA1000_ECC_SEG;
+		if(!(ecc&SJA1000_ECC_DIR)){
+			frame->data[2]|=CAN_ERR_PROT_TX;
+			priv->netdev->stats.tx_errors++;
+		}else priv->netdev->stats.rx_errors++;
+		error=true;
+	}
+	if(isrc&SJA1000_IRQ_ALI){
+		frame->can_id|=CAN_ERR_LOSTARB;
+		frame->data[0]=sja_read(priv,SJA1000_ALC)&0x1f;
+		priv->netdev->stats.tx_errors++;
+		error=true;
+	}
+	if(isrc&(SJA1000_IRQ_EI|SJA1000_IRQ_EPI)){
+		if(status&SJA1000_SR_BS){
+			frame->can_id|=CAN_ERR_BUSOFF;
+			priv->bus_off=true;
+		}else{
+			frame->can_id|=CAN_ERR_CRTL|CAN_ERR_CNT;
+			if(rxerr>=CAN_ERROR_PASSIVE_THRESHOLD)frame->data[1]|=CAN_ERR_CRTL_RX_PASSIVE;
+			else if(rxerr>=CAN_ERROR_WARNING_THRESHOLD)frame->data[1]|=CAN_ERR_CRTL_RX_WARNING;
+			if(txerr>=CAN_ERROR_PASSIVE_THRESHOLD)frame->data[1]|=CAN_ERR_CRTL_TX_PASSIVE;
+			else if(txerr>=CAN_ERROR_WARNING_THRESHOLD)frame->data[1]|=CAN_ERR_CRTL_TX_WARNING;
+			if(!frame->data[1])frame->data[1]=CAN_ERR_CRTL_ACTIVE;
+			frame->data[6]=txerr;
+			frame->data[7]=rxerr;
+		}
+		error=true;
+	}
+	return error;
+}
+
 bool sja1000_interrupt(unsigned irq,void*arg){
 	sja1000_priv*priv=arg;
-	uint8_t status;
-	uintn_t flags;
+	struct can_frame error_frame={0};
+	uint8_t isrc,status;
 	bool handled=false;
 	bool absent=false;
+	bool error=false;
+	bool bus_off=false;
 	(void)irq;
 	if(!priv)return false;
 	spinlock_lock(&priv->lock);
@@ -206,31 +266,33 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 		spinlock_unlock(&priv->lock);
 		return false;
 	}
-	status=sja_read(priv,SJA1000_IR);
-	if(sja_read(priv,SJA1000_SR)==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
+	isrc=sja_read(priv,SJA1000_IR);
+	status=sja_read(priv,SJA1000_SR);
+	if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
 		priv->running=false;
 		priv->removing=true;
 		absent=true;
 		goto done;
 	}
-	if(status&SJA1000_IRQ_RI){
+	if(isrc&SJA1000_IRQ_RI){
 		while(sja_read(priv,SJA1000_SR)&SJA1000_SR_RBS)if(!sja_receive_frame(priv))break;
 		handled=true;
 	}
-	if(status&SJA1000_IRQ_TI){
-		(void)netdev_tx_wake(priv->netdev);
+	if(isrc&SJA1000_IRQ_TI){
+		if(!priv->bus_off)(void)netdev_tx_wake(priv->netdev);
 		handled=true;
 	}
-	if(status&SJA1000_IRQ_DOI){
-		sja_write(priv,SJA1000_CMR,SJA1000_CMD_CDO);
-		flags=spinlock_lock_irqsave(&priv->netdev->lock);
-		priv->netdev->stats.rx_errors++;
-		priv->netdev->stats.rx_dropped++;
+	if(isrc&(SJA1000_IRQ_DOI|SJA1000_IRQ_EI|SJA1000_IRQ_BEI|SJA1000_IRQ_EPI|SJA1000_IRQ_ALI)){
+		uintn_t flags=spinlock_lock_irqsave(&priv->netdev->lock);
+		error=sja_error_frame(priv,isrc,status,&error_frame);
+		bus_off=priv->bus_off;
 		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
 		handled=true;
 	}
 	done:
 	spinlock_unlock(&priv->lock);
-	if(absent)(void)netdev_set_carrier(priv->netdev,false);
+	if(bus_off)(void)netdev_tx_stop(priv->netdev);
+	if(absent||bus_off)(void)netdev_set_carrier(priv->netdev,false);
+	if(error)(void)can_receive(priv->netdev,&error_frame,CAN_MTU);
 	return handled;
 }
