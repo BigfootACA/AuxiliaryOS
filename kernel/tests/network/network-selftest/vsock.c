@@ -1418,8 +1418,17 @@ static int network_selftest_vsock_transport_reset(void){
 		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
 	}
 	if(listener&&local.length==sizeof(listener_address)){
-		file*replacement=NULL;
+		sockaddr_vm late_bind_value={
+			.svm_family=AF_VSOCK,
+			.svm_cid=VMADDR_CID_ANY,
+			.svm_port=VMADDR_PORT_ANY,
+		};
+		sockaddr_vm late_listener_address;
+		socket_address late_bind={.length=sizeof(late_bind_value)};
+		socket_address late_local={0};
+		file*replacement=NULL,*late_listener=NULL,*late_accepted=NULL;
 		int lifecycle_result;
+		memcpy(late_bind.data,&late_bind_value,sizeof(late_bind_value));
 		check(
 			socket_listen(socket_from_file(listener),1)==0&&vsock_transport_rx(
 				46U,62003U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
@@ -1440,6 +1449,17 @@ static int network_selftest_vsock_transport_reset(void){
 				)==ENOENT,
 				"preserve the AF_VSOCK listener and discard its stale pending connection"
 			);
+			check(
+				socket_create_file(
+					AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&late_listener
+				)==0&&socket_bind(
+					socket_from_file(late_listener),&late_bind
+				)==0&&socket_getname(
+					socket_from_file(late_listener),&late_local,false
+				)==0&&late_local.length==sizeof(late_listener_address)&&
+				socket_listen(socket_from_file(late_listener),1)==0,
+				"create an AF_VSOCK listener without an active transport"
+			);
 			lifecycle_result=vsock_transport_register(&vsock_test_transport);
 			if(!lifecycle_result)registered=true;
 			check(lifecycle_result==0,"register a replacement AF_VSOCK transport");
@@ -1453,6 +1473,28 @@ static int network_selftest_vsock_transport_reset(void){
 			)==0&&replacement!=NULL,
 			"reuse an AF_VSOCK listener after transport replacement"
 		);
+		if(
+			registered&&late_listener&&
+			late_local.length==sizeof(late_listener_address)
+		){
+			memcpy(
+				&late_listener_address,late_local.data,
+				sizeof(late_listener_address)
+			);
+			check(
+				vsock_transport_rx(
+					48U,62005U,VSOCK_TEST_LOCAL_CID,
+					late_listener_address.svm_port,1U,
+					VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+				)==0&&socket_accept(
+					socket_from_file(late_listener),SOCK_NONBLOCK,NULL,
+					&late_accepted
+				)==0&&late_accepted!=NULL,
+				"activate a dormant AF_VSOCK listener after transport registration"
+			);
+		}
+		if(late_accepted)file_unref(late_accepted);
+		if(late_listener)file_unref(late_listener);
 		if(replacement)file_unref(replacement);
 	}
 	done:
