@@ -200,6 +200,7 @@ static int vnet_probe(virtio_device*vdev){
 	uint64_t wanted;
 	uint8_t mac[ETH_ALEN];
 	uint16_t mtu=VNET_DEFAULT_MTU,configured_mtu,ctrl_index=2,ctrl_size=0;
+	bool invalid_configured_mac=false;
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_NET))RET(EINVAL);
 	if(unlikely(!(net=zalloc(sizeof(*net)))))RET(ENOMEM);
@@ -239,7 +240,12 @@ static int vnet_probe(virtio_device*vdev){
 		if((r=vnet_read_config(vdev,0,mac,sizeof(mac)))!=0)goto fail;
 		if(!ethernet_address_valid(mac)){
 			log_warn("virtio-net: device supplied an invalid MAC address");
+			if(!(vdev->features&BIT(VIRTIO_NET_F_CTRL_MAC_ADDR))){
+				r=EADDRNOTAVAIL;
+				goto fail;
+			}
 			vnet_make_local_mac(mac);
+			invalid_configured_mac=true;
 		}
 	}else vnet_make_local_mac(mac);
 	if(vdev->features&BIT(VIRTIO_NET_F_MTU)){
@@ -331,7 +337,7 @@ static int vnet_probe(virtio_device*vdev){
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_netdev;
 	if((r=vnet_set_queue_pairs(net,net->pair_count))!=0)goto fail_netdev;
 	if(
-		!(vdev->features&BIT(VIRTIO_NET_F_MAC))&&
+		(!(vdev->features&BIT(VIRTIO_NET_F_MAC))||invalid_configured_mac)&&
 		(vdev->features&BIT(VIRTIO_NET_F_CTRL_MAC_ADDR))&&
 		(r=vnet_set_mac_address(dev,mac,sizeof(mac)))!=0
 	)goto fail_netdev;
