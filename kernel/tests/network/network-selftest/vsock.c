@@ -1114,6 +1114,7 @@ static int network_selftest_vsock_transport_reset(void){
 		{
 			socket_iovec shutdown_iov={.base=(uintn_t)payload,.length=1};
 			uint8_t shutdown_output=0;
+			unsigned close_before=vsock_test_close_count;
 			socket_message shutdown_message={
 				.iov=&shutdown_iov,
 				.iov_count=1,
@@ -1132,6 +1133,7 @@ static int network_selftest_vsock_transport_reset(void){
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
 					16U,10U,NULL,0
 				)==0&&(events=file_poll(client,NULL))&&
+				vsock_test_close_count==close_before&&
 				has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 				socket_sendmsg(
 					socket_from_file(client),&shutdown_message,&transferred
@@ -1142,6 +1144,7 @@ static int network_selftest_vsock_transport_reset(void){
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_SEND,
 					16U,10U,NULL,0
 				)==0&&(events=file_poll(client,NULL))&&
+				vsock_test_close_count==close_before+1U&&
 				has_bit(events,POLLRDHUP)&&has_bit(events,POLLHUP)&&
 				has_bit(events,POLLIN)&&has_bit(events,POLLOUT)&&
 				has_bit(events,POLLWRNORM)&&!has_bit(events,POLLERR)&&
@@ -1156,7 +1159,7 @@ static int network_selftest_vsock_transport_reset(void){
 					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 				)==ENOENT,
-				"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
+				"apply peer AF_VSOCK shutdown directions and complete full shutdown with RST"
 			);
 		}
 	}

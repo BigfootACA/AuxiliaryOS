@@ -796,14 +796,21 @@ int vsock_transport_set_shutdown(vsock_transport_endpoint*endpoint,int how){
 static void vsock_transport_set_peer_shutdown(
 	vsock_transport_endpoint*endpoint,uint32_t flags
 ){
+	const vsock_transport_ops*ops=NULL;
+	bool close=false;
 	if(unlikely(!endpoint))return;
 	spinlock_lock(&endpoint->lock);
 	if(flags&VSOCK_TRANSPORT_SHUTDOWN_RCV)endpoint->peer_receive_shutdown=true;
 	if(flags&VSOCK_TRANSPORT_SHUTDOWN_SEND)endpoint->peer_send_shutdown=true;
-	if(endpoint->peer_receive_shutdown&&endpoint->peer_send_shutdown){
+	if(
+		endpoint->peer_receive_shutdown&&endpoint->peer_send_shutdown&&
+		!endpoint->closed
+	){
 		endpoint->connected=false;
 		endpoint->connect_deadline=0;
 		endpoint->closed=true;
+		ops=endpoint->ops;
+		close=true;
 		if(endpoint->sock){
 			spinlock_lock(&endpoint->sock->lock);
 			endpoint->sock->state=SOCKET_UNCONNECTED;
@@ -812,6 +819,7 @@ static void vsock_transport_set_peer_shutdown(
 	}
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
+	if(close&&ops&&ops->close)ops->close(endpoint);
 }
 
 static void vsock_transport_abort_endpoint(
