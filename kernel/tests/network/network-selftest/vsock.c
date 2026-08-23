@@ -1550,8 +1550,9 @@ int network_selftest_vsock(void){
 			memcpy(repeat_address.data,&repeat_value,sizeof(repeat_value));
 			check(
 				listener_address.svm_cid==VMADDR_CID_LOCAL&&
+				listener_address.svm_port>UINT16_MAX&&
 				listener_address.svm_port!=VMADDR_PORT_ANY,
-				"assign a local CID and ephemeral port"
+				"assign a local CID and 32-bit ephemeral port"
 			);
 			check(
 				socket_bind(socket_from_file(listener),&repeat_address)==EINVAL,

@@ -39,6 +39,7 @@
 #define VSOCK_DEFAULT_BUFFER_SIZE (256U*1024U)
 #define VSOCK_DEFAULT_BUFFER_MIN_SIZE 128U
 #define VSOCK_DEFAULT_BUFFER_MAX_SIZE (256U*1024U)
+#define VSOCK_MAX_PORT_RETRIES 24U
 #define VSOCK_TIMER_BATCH 64U
 #define VSOCK_TIMER_IDLE_MS 1000U
 
@@ -111,6 +112,7 @@ static vsock_transport_endpoint*vsock_transport_endpoints;
 static vsock_socket_state*vsock_socket_states;
 static const vsock_transport_ops*vsock_transport;
 static task*vsock_timer_task;
+static atomic32 vsock_next_port=ATOMIC32_VALUE(UINT16_MAX+1U);
 
 static int vsock_from_unix_address(
 	const socket_address*address,sockaddr_vm*out
@@ -1863,6 +1865,14 @@ static int vsock_address_write(
 	return 0;
 }
 
+static uint32_t vsock_ephemeral_port(void){
+	uint32_t port;
+	do{
+		port=atomic32_inc(&vsock_next_port);
+	}while(port<=1023U||port==VMADDR_PORT_ANY);
+	return port;
+}
+
 static int vsock_unix_address(
 	const sockaddr_vm*value,socket_address*address
 ){
@@ -1912,14 +1922,14 @@ static int vsock_bind(socket*sock,const socket_address*address){
 	)
 		RET(EADDRNOTAVAIL);
 	if(value.svm_port==VMADDR_PORT_ANY){
-		for(uint32_t port=1024U;port<UINT16_MAX;port++){
+		for(unsigned attempt=0;attempt<VSOCK_MAX_PORT_RETRIES;attempt++){
 			value.svm_cid=VMADDR_CID_LOCAL;
-			value.svm_port=port;
+			value.svm_port=vsock_ephemeral_port();
 			vsock_unix_address(&value,&unix_address);
 			r=unix_operations.bind(sock,&unix_address);
 			if(r!=EADDRINUSE)return r;
 		}
-		RET(EADDRINUSE);
+		RET(EADDRNOTAVAIL);
 	}
 	value.svm_cid=VMADDR_CID_LOCAL;
 	vsock_unix_address(&value,&unix_address);
