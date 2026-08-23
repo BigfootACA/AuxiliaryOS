@@ -21,13 +21,14 @@
 #include"network-selftest-private.h"
 
 static bool vsock_test_defer_connect;
+static int vsock_test_connect_error;
 static uint32_t vsock_test_last_connect_port;
 
 static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
 	const sockaddr_vm*local=vsock_transport_local(endpoint);
 	vsock_test_last_connect_port=local?local->svm_port:VMADDR_PORT_ANY;
 	if(vsock_test_defer_connect)return 0;
-	return vsock_transport_set_connected(endpoint,0);
+	return vsock_transport_set_connected(endpoint,vsock_test_connect_error);
 }
 
 #define VSOCK_TEST_LOCAL_CID 42U
@@ -345,14 +346,16 @@ static int network_selftest_vsock_connect_timeout(
 		int64_t tv_sec;
 		int64_t tv_usec;
 	}new_timeout={.tv_usec=5000},new_result={0};
-	file*options=NULL,*blocking=NULL,*nonblocking=NULL;
+	file*options=NULL,*blocking=NULL,*nonblocking=NULL,*interrupted=NULL;
 	socket_buffer value;
 	socklen_t length;
 	uint32_t blocking_port=VMADDR_PORT_ANY,nonblocking_port=VMADDR_PORT_ANY;
+	uint32_t interrupted_port=VMADDR_PORT_ANY;
 	uint32_t events=0;
 	int socket_error=0,failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
 	vsock_test_cancel_count=0;
+	vsock_test_connect_error=0;
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&options)==0,
 		"create an AF_VSOCK timeout option socket"
@@ -516,7 +519,35 @@ static int network_selftest_vsock_connect_timeout(
 			"retry a nonblocking AF_VSOCK socket after consuming its timeout"
 		);
 	}
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM,0,&interrupted)==0,
+		"create an interruptible AF_VSOCK connection"
+	);
+	if(interrupted){
+		unsigned cancel_before=vsock_test_cancel_count;
+		vsock_test_connect_error=EINTR;
+		check(
+			socket_connect(socket_from_file(interrupted),address,0)==EINTR&&
+			vsock_test_cancel_count==cancel_before+1U,
+			"cancel an interrupted AF_VSOCK connection"
+		);
+		interrupted_port=vsock_test_last_connect_port;
+		check(
+			interrupted_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
+				remote->svm_cid,remote->svm_port,VSOCK_TEST_LOCAL_CID,
+				interrupted_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
+			)==ENOENT,
+			"reject a response after an interrupted AF_VSOCK connection"
+		);
+		vsock_test_connect_error=0;
+		check(
+			socket_connect(socket_from_file(interrupted),address,0)==0,
+			"retry an interrupted AF_VSOCK socket"
+		);
+	}
 	vsock_test_defer_connect=false;
+	vsock_test_connect_error=0;
+	if(interrupted)file_unref(interrupted);
 	if(nonblocking)file_unref(nonblocking);
 	if(blocking)file_unref(blocking);
 	if(options)file_unref(options);

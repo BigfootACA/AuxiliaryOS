@@ -1298,6 +1298,7 @@ static int vsock_host_connect(
 	socket_address current;
 	uint64_t timeout,now,deadline;
 	int r;
+	bool connect_started=false,was_closed;
 	if(unlikely(!sock||!peer||flags&~SOCK_NONBLOCK))RET(EINVAL);
 	retry:
 	endpoint=vsock_transport_socket_get(sock);
@@ -1364,6 +1365,7 @@ static int vsock_host_connect(
 	deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	r=ops->connect(endpoint);
 	if(r)goto fail;
+	connect_started=true;
 	spinlock_lock(&vsock_transport_lock);
 	spinlock_lock(&endpoint->lock);
 	if(!endpoint->connected&&!endpoint->closed&&
@@ -1388,10 +1390,12 @@ static int vsock_host_connect(
 	return 0;
 	fail:
 	spinlock_lock(&endpoint->lock);
+	was_closed=endpoint->closed;
 	endpoint->connect_deadline=0;
 	endpoint->closed=true;
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
+	if(connect_started&&!was_closed&&ops&&ops->cancel)(void)ops->cancel(endpoint);
 	vsock_transport_endpoint_remove(endpoint);
 	vsock_transport_endpoint_put(endpoint);
 	return SETERR(r);
