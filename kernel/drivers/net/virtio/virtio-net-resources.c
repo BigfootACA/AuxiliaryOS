@@ -13,7 +13,9 @@
 #include<stdlib.h>
 #include<string.h>
 #include<linux/if_ether.h>
+#include<kernel/crypt/hwrng.h>
 #include<kernel/soc/dma.h>
+#include<kernel/time/timer.h>
 #include<kernel/virtio/virtio.h>
 #include "virtio-net-private.h"
 
@@ -35,13 +37,17 @@ uint32_t vnet_le32(uint32_t value){
 
 void vnet_make_local_mac(uint8_t mac[ETH_ALEN]){
 	static uint32_t sequence=1;
-	uint32_t value=__atomic_fetch_add(&sequence,1,__ATOMIC_RELAXED);
-	mac[0]=0x02;
-	mac[1]=0x00;
-	mac[2]=0x00;
-	mac[3]=(uint8_t)(value>>16);
-	mac[4]=(uint8_t)(value>>8);
-	mac[5]=(uint8_t)value;
+	uint32_t value;
+	uint64_t seed;
+	if(hwrng_read_random(mac,ETH_ALEN,true)!=0){
+		value=__atomic_fetch_add(&sequence,1,__ATOMIC_RELAXED);
+		seed=timer_read_tick()^((uint64_t)value<<32)^value;
+		for(unsigned i=0;i<ETH_ALEN;i++){
+			seed=seed*UINT64_C(6364136223846793005)+UINT64_C(1442695040888963407);
+			mac[i]=(uint8_t)(seed>>56);
+		}
+	}
+	mac[0]=(mac[0]&0xfeU)|0x02U;
 }
 
 uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index){

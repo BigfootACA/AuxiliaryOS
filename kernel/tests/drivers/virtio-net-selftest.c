@@ -1126,7 +1126,8 @@ unregister:
 			generated_mac.ctrl_commands==1&&generated_mac.last_ctrl_class==TEST_CTRL_MAC&&
 			generated_mac.last_ctrl_command==TEST_CTRL_MAC_ADDR_SET&&
 			generated_mac.last_ctrl_payload_length==ETH_ALEN&&
-			ethernet_address_valid(generated_mac.device_mac)
+			ethernet_address_valid(generated_mac.device_mac)&&
+			(generated_mac.device_mac[0]&0x03U)==0x02U
 		);
 		dev=vnet_test_find_netdev(generated_mac.device_mac);
 		check(dev!=NULL);
