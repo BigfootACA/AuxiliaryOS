@@ -1094,10 +1094,10 @@ int network_selftest_tcp(void){
 			endpoint->linger2==TCP_FIN_WAIT2_MAX_SECONDS,
 			"clamp the orphaned FIN-WAIT-2 lifetime to Linux's maximum"
 		);
-		value=-1;
+		value=INT_MIN;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&endpoint->linger2==-1,
-			"expire orphaned FIN-WAIT-2 immediately for a negative lifetime"
+			"normalize a negative orphaned FIN-WAIT-2 lifetime"
 		);
 		spinlock_lock(&endpoint->lock);
 		immediate=tcp_fin_wait2_timeout_ms_locked(endpoint)==0;
