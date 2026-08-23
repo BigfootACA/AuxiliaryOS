@@ -1866,11 +1866,16 @@ static int vsock_from_unix_address(
 
 static int vsock_bind(socket*sock,const socket_address*address){
 	sockaddr_vm value;
-	socket_address unix_address;
+	socket_address current,unix_address;
 	uint32_t local_cid;
 	int r;
 	if((r=vsock_address_read(address,false,&value))!=0)return r;
 	if(vsock_transport_socket_present(sock))RET(EINVAL);
+	if(
+		unix_operations.getname&&
+		unix_operations.getname(sock,&current,false)==0&&
+		current.length>offsetof(struct sockaddr_un,sun_path)
+	)RET(EINVAL);
 	local_cid=vsock_transport_local_cid();
 	if(
 		value.svm_cid!=VMADDR_CID_ANY&&value.svm_cid!=VMADDR_CID_LOCAL&&

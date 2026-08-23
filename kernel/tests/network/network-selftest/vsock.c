@@ -1457,11 +1457,20 @@ int network_selftest_vsock(void){
 			"bind a local CID_ANY and report the assigned address"
 		);
 		if(local.length==sizeof(listener_address)){
+			sockaddr_vm repeat_value=bind_address;
+			socket_address repeat_address={.length=sizeof(repeat_value)};
 			memcpy(&listener_address,local.data,sizeof(listener_address));
+			repeat_value.svm_cid=VMADDR_CID_HOST;
+			repeat_value.svm_port=listener_address.svm_port;
+			memcpy(repeat_address.data,&repeat_value,sizeof(repeat_value));
 			check(
 				listener_address.svm_cid==VMADDR_CID_LOCAL&&
 				listener_address.svm_port!=VMADDR_PORT_ANY,
 				"assign a local CID and ephemeral port"
+			);
+			check(
+				socket_bind(socket_from_file(listener),&repeat_address)==EINVAL,
+				"prefer AF_VSOCK bound state over a replacement CID"
 			);
 		}
 		check(
