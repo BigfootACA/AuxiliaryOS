@@ -91,10 +91,12 @@ struct vsock_transport_endpoint{
 struct vsock_socket_state{
 	vsock_socket_state*next;
 	socket*sock;
+	sockaddr_vm local;
 	uint64_t connect_timeout_ms;
 	uint64_t buffer_size;
 	uint64_t buffer_min_size;
 	uint64_t buffer_max_size;
+	bool bound;
 };
 
 struct vsock_host_packet{
@@ -195,6 +197,9 @@ static int vsock_socket_state_add(socket*sock){
 	if(unlikely(!sock))RET(EINVAL);
 	if(unlikely(!(state=zalloc(sizeof(*state)))))RET(ENOMEM);
 	state->sock=sock;
+	state->local.svm_family=AF_VSOCK;
+	state->local.svm_cid=VMADDR_CID_ANY;
+	state->local.svm_port=VMADDR_PORT_ANY;
 	state->connect_timeout_ms=VSOCK_DEFAULT_CONNECT_TIMEOUT_MS;
 	state->buffer_size=VSOCK_DEFAULT_BUFFER_SIZE;
 	state->buffer_min_size=VSOCK_DEFAULT_BUFFER_MIN_SIZE;
@@ -204,6 +209,35 @@ static int vsock_socket_state_add(socket*sock){
 	vsock_socket_states=state;
 	spinlock_unlock(&vsock_socket_lock);
 	return 0;
+}
+
+static int vsock_socket_bound_set(socket*sock,uint32_t cid,uint32_t port){
+	vsock_socket_state*state;
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(state){
+		state->local.svm_family=AF_VSOCK;
+		state->local.svm_cid=cid;
+		state->local.svm_port=port;
+		state->local.svm_flags=0;
+		state->bound=true;
+	}
+	spinlock_unlock(&vsock_socket_lock);
+	return state?0:SETERR(EINVAL);
+}
+
+static bool vsock_socket_bound_get(socket*sock,sockaddr_vm*out){
+	vsock_socket_state*state;
+	bool bound=false;
+	if(unlikely(!sock||!out))return false;
+	spinlock_lock(&vsock_socket_lock);
+	for(state=vsock_socket_states;state&&state->sock!=sock;state=state->next);
+	if(state&&state->bound){
+		*out=state->local;
+		bound=true;
+	}
+	spinlock_unlock(&vsock_socket_lock);
+	return bound;
 }
 
 static void vsock_socket_state_remove(socket*sock){
@@ -1906,9 +1940,10 @@ static int vsock_from_unix_address(
 static int vsock_bind(socket*sock,const socket_address*address){
 	sockaddr_vm value;
 	socket_address current,unix_address;
-	uint32_t local_cid;
+	uint32_t bind_cid,local_cid;
 	int r;
 	if((r=vsock_address_read(address,false,&value))!=0)RET(EINVAL);
+	bind_cid=value.svm_cid;
 	if(vsock_transport_socket_present(sock))RET(EINVAL);
 	if(
 		unix_operations.getname&&
@@ -1927,13 +1962,18 @@ static int vsock_bind(socket*sock,const socket_address*address){
 			value.svm_port=vsock_ephemeral_port();
 			vsock_unix_address(&value,&unix_address);
 			r=unix_operations.bind(sock,&unix_address);
-			if(r!=EADDRINUSE)return r;
+			if(r!=EADDRINUSE){
+				if(!r)r=vsock_socket_bound_set(sock,bind_cid,value.svm_port);
+				return r;
+			}
 		}
 		RET(EADDRNOTAVAIL);
 	}
 	value.svm_cid=VMADDR_CID_LOCAL;
 	vsock_unix_address(&value,&unix_address);
-	return unix_operations.bind(sock,&unix_address);
+	r=unix_operations.bind(sock,&unix_address);
+	if(!r)r=vsock_socket_bound_set(sock,bind_cid,value.svm_port);
+	return r;
 }
 
 static int vsock_connect(
@@ -1998,6 +2038,8 @@ static int vsock_getname(
 		spinlock_unlock(&sock->lock);
 		if(!connected)RET(ENOTCONN);
 	}
+	if(!peer&&vsock_socket_bound_get(sock,&value))
+		return vsock_address_write(address,&value);
 	transport=vsock_transport_socket_get(sock);
 	if(transport){
 		spinlock_lock(&transport->lock);

@@ -1463,9 +1463,9 @@ int network_selftest_vsock(void){
 		.svm_cid=VMADDR_CID_ANY,
 		.svm_port=VMADDR_PORT_ANY,
 	};
-	struct sockaddr_vm unbound_address,listener_address,peer_address;
+	struct sockaddr_vm unbound_address,listener_address,client_address,peer_address;
 	socket_address address={.length=sizeof(bind_address)};
-	socket_address unbound={0},local={0},peer={0};
+	socket_address unbound={0},local={0},client_local={0},peer={0};
 	file*protocol=NULL,*invalid=NULL,*pair_first=NULL,*pair_second=NULL;
 	file*listener=NULL,*client=NULL,*accepted=NULL;
 	uint8_t output[sizeof("vsock")-1U]={0};
@@ -1549,10 +1549,10 @@ int network_selftest_vsock(void){
 			repeat_value.svm_port=listener_address.svm_port;
 			memcpy(repeat_address.data,&repeat_value,sizeof(repeat_value));
 			check(
-				listener_address.svm_cid==VMADDR_CID_LOCAL&&
+				listener_address.svm_cid==VMADDR_CID_ANY&&
 				listener_address.svm_port>UINT16_MAX&&
 				listener_address.svm_port!=VMADDR_PORT_ANY,
-				"assign a local CID and 32-bit ephemeral port"
+				"preserve a wildcard CID and assign a 32-bit ephemeral port"
 			);
 			check(
 				socket_bind(socket_from_file(listener),&repeat_address)==EINVAL,
@@ -1574,9 +1574,19 @@ int network_selftest_vsock(void){
 		memcpy(address.data,&connect_address,sizeof(connect_address));
 		check(
 			socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0&&
-			socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==0,
+			socket_connect(socket_from_file(client),&address,SOCK_NONBLOCK)==0&&
+			socket_getname(socket_from_file(client),&client_local,false)==0&&
+			client_local.length==sizeof(client_address),
 			"connect a local AF_VSOCK client"
 		);
+		if(client_local.length==sizeof(client_address)){
+			memcpy(&client_address,client_local.data,sizeof(client_address));
+			check(
+				client_address.svm_cid==VMADDR_CID_ANY&&
+				client_address.svm_port!=VMADDR_PORT_ANY,
+				"preserve the wildcard CID of an automatically bound AF_VSOCK client"
+			);
+		}
 	}
 	if(listener&&client){
 		check(
