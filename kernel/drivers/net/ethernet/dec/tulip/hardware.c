@@ -333,6 +333,7 @@ bool tulip_rx_process(tulip_private*p){
 
 int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
 	size_t wire_length=length<60U?60U:length;
+	uint8_t*buffer;
 	unsigned index;
 	tulip_desc*d;
 	if(unlikely(!p||!packet||length<TULIP_ETH_HLEN||length>p->netdev->mtu+TULIP_ETH_HLEN))RET(EINVAL);
@@ -342,8 +343,9 @@ int tulip_tx_start_locked(tulip_private*p,const void*packet,size_t length){
 	}
 	index=p->tx_next;
 	d=&p->tx_ring[index];
-	memzero(p->tx_buffers+index*TULIP_BUFFER_SIZE,TULIP_BUFFER_SIZE);
-	memcpy(p->tx_buffers+index*TULIP_BUFFER_SIZE,packet,length);
+	buffer=p->tx_buffers+index*TULIP_BUFFER_SIZE;
+	memcpy(buffer,packet,length);
+	if(wire_length>length)memzero(buffer+length,wire_length-length);
 	dma_sync_single_for_device(
 		p->dma_dev,p->tx_buffers_dma+index*TULIP_BUFFER_SIZE,wire_length,DMA_TO_DEVICE
 	);
