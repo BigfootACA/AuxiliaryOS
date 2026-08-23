@@ -59,8 +59,10 @@ static size_t vsock_test_send_lengths[VSOCK_TEST_MAX_SENDS];
 static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
 static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
 static size_t vsock_test_send_bytes;
+static int vsock_test_send_error;
 static size_t vsock_test_unsent_bytes;
 static unsigned vsock_test_unsent_count;
+static bool vsock_test_writable=true;
 static unsigned vsock_test_shutdown_count;
 static int vsock_test_shutdown_how;
 static int vsock_test_shutdown_error;
@@ -78,6 +80,7 @@ static int vsock_test_transport_send(
 	uint32_t flags
 ){
 	(void)endpoint;
+	if(vsock_test_send_error)return vsock_test_send_error;
 	if(vsock_test_send_count<VSOCK_TEST_MAX_SENDS){
 		vsock_test_send_lengths[vsock_test_send_count]=length;
 		vsock_test_send_flags[vsock_test_send_count]=flags;
@@ -123,6 +126,10 @@ static int vsock_test_transport_unsent_bytes(
 	return 0;
 }
 
+static bool vsock_test_transport_writable(void){
+	return vsock_test_writable;
+}
+
 static int vsock_test_linger_release(void*arg){
 	file_unref(arg);
 	return 0;
@@ -144,6 +151,7 @@ static const vsock_transport_ops vsock_test_transport={
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
 	.unsent_bytes=vsock_test_transport_unsent_bytes,
+	.writable=vsock_test_transport_writable,
 	.shutdown=vsock_test_transport_shutdown,
 	.close=vsock_test_transport_close,
 	.max_payload=4U,
@@ -556,6 +564,8 @@ static int network_selftest_vsock_transport_reset(void){
 	int failed=0,r;
 	bool registered=false;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	vsock_test_writable=true;
+	vsock_test_send_error=0;
 	r=vsock_transport_register(&vsock_test_transport);
 	if(r==EBUSY)return 0;
 	check(r==0,"register the AF_VSOCK reset test transport");
@@ -744,6 +754,28 @@ static int network_selftest_vsock_transport_reset(void){
 			)==0&&has_bit(file_poll(client,NULL),POLLOUT),
 			"publish AF_VSOCK write readiness only after peer credit"
 		);
+		vsock_test_writable=false;
+		vsock_test_send_reset();
+		check(
+			!has_bit(file_poll(client,NULL),POLLOUT)&&
+			file_write(client,payload,1U,&transferred)==EAGAIN&&
+			transferred==0&&vsock_test_send_count==0,
+			"apply AF_VSOCK transport queue backpressure"
+		);
+		vsock_test_writable=true;
+		vsock_transport_tx_complete(&vsock_test_transport);
+		check(
+			has_bit(file_poll(client,NULL),POLLOUT),
+			"restore AF_VSOCK write readiness after TX completion"
+		);
+		vsock_test_send_error=ENOSPC;
+		check(
+			file_write(client,payload,1U,&transferred)==EAGAIN&&
+			transferred==0&&vsock_test_send_count==0&&
+			has_bit(file_poll(client,NULL),POLLOUT),
+			"translate a raced AF_VSOCK transport queue exhaustion"
+		);
+		vsock_test_send_error=0;
 		check(
 			file_write(client,payload,sizeof(payload),&transferred)==0&&
 			transferred==sizeof(payload)-1U&&vsock_test_send_count==1U&&
@@ -988,7 +1020,6 @@ static int network_selftest_vsock_transport_reset(void){
 		"connect an AF_VSOCK linger test endpoint"
 	);
 	if(linger_client){
-		sockaddr_vm linger_address;
 		socket_address linger_local={0};
 		struct linger linger={.l_onoff=1,.l_linger=1};
 		socket_buffer linger_option={
@@ -1002,11 +1033,10 @@ static int network_selftest_vsock_transport_reset(void){
 				socket_from_file(linger_client),SOL_SOCKET,SO_LINGER,&linger_option
 			)==0&&socket_getname(
 				socket_from_file(linger_client),&linger_local,false
-			)==0&&linger_local.length==sizeof(linger_address),
+			)==0&&linger_local.length==sizeof(sockaddr_vm),
 			"enable AF_VSOCK close linger"
 		);
-		if(linger_local.length==sizeof(linger_address)){
-			memcpy(&linger_address,linger_local.data,sizeof(linger_address));
+		if(linger_local.length==sizeof(sockaddr_vm)){
 			__atomic_store_n(&vsock_test_unsent_bytes,1U,__ATOMIC_RELEASE);
 			__atomic_store_n(&vsock_test_unsent_count,0U,__ATOMIC_RELEASE);
 			linger_task=task_create_kernel_ex(
@@ -1024,10 +1054,7 @@ static int network_selftest_vsock_transport_reset(void){
 					task_msleep(1U);
 				}
 				__atomic_store_n(&vsock_test_unsent_bytes,0U,__ATOMIC_RELEASE);
-				vsock_transport_tx_complete(
-					remote_address.svm_cid,remote_address.svm_port,
-					linger_address.svm_port
-				);
+				vsock_transport_tx_complete(&vsock_test_transport);
 				check(
 					task_join(linger_task,NULL)==0&&
 					__atomic_load_n(

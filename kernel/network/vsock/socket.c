@@ -491,24 +491,18 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 	return NULL;
 }
 
-void vsock_transport_tx_complete(
-	uint64_t peer_cid,uint32_t peer_port,uint32_t local_port
-){
+void vsock_transport_tx_complete(const vsock_transport_ops*ops){
 	vsock_transport_endpoint*endpoint;
-	uintn_t flags=spinlock_lock_irqsave(&vsock_transport_lock);
+	uintn_t flags;
+	if(unlikely(!ops))return;
+	flags=spinlock_lock_irqsave(&vsock_transport_lock);
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		if(
-			!endpoint->closed&&!endpoint->listener&&
-			endpoint->local.svm_port==local_port&&
-			endpoint->peer.svm_cid==peer_cid&&
-			endpoint->peer.svm_port==peer_port
+			endpoint->ops==ops&&!endpoint->closed&&!endpoint->listener
 		){
 			endpoint->tx_completion_generation++;
 			wait_queue_wake_all(&endpoint->write_wait);
-			spinlock_unlock(&endpoint->lock);
-			spinlock_unlock_irqrestore(&vsock_transport_lock,flags);
-			return;
 		}
 		spinlock_unlock(&endpoint->lock);
 	}
@@ -700,6 +694,14 @@ static uint32_t vsock_transport_credit_locked(
 	outstanding=endpoint->tx_count-endpoint->peer_fwd_count;
 	if(outstanding>=endpoint->peer_buf_alloc)return 0;
 	return endpoint->peer_buf_alloc-outstanding;
+}
+
+/* endpoint->lock is held by the caller. */
+static bool vsock_transport_writable_locked(
+	const vsock_transport_endpoint*endpoint
+){
+	if(unlikely(!endpoint||!endpoint->ops))return false;
+	return !endpoint->ops->writable||endpoint->ops->writable();
 }
 
 static void vsock_transport_update_credit_locked(
@@ -1398,6 +1400,7 @@ static int vsock_host_sendmsg(
 	socket*sock,socket_message*message,size_t*sent
 ){
 	vsock_transport_endpoint*endpoint;
+	const vsock_transport_ops*ops=NULL;
 	uint8_t*data=NULL;
 	uint64_t timeout,deadline=0,now;
 	size_t done=0,chunk,max_payload;
@@ -1436,15 +1439,17 @@ static int vsock_host_sendmsg(
 	))r=EPIPE;
 	else if(!r&&!endpoint->connected)r=ENOTCONN;
 	else if(!r){
+		ops=endpoint->ops;
+		if(!ops)r=ENETUNREACH;
 		type=endpoint->type;
 		seqpacket=type==2U;
-		if(seqpacket&&message->length>MIN(
+		if(!r&&seqpacket&&message->length>MIN(
 			(size_t)endpoint->peer_buf_alloc,(size_t)endpoint->receive_limit
 		))r=EMSGSIZE;
 	}
 	spinlock_unlock(&endpoint->lock);
 	if(r||!message->length)goto done;
-	max_payload=endpoint->ops->max_payload?:message->length;
+	max_payload=ops->max_payload?:message->length;
 	max_payload=MIN(max_payload,message->length);
 	if(unlikely(!(data=malloc(max_payload)))){
 		r=ENOMEM;
@@ -1464,7 +1469,8 @@ static int vsock_host_sendmsg(
 				endpoint->peer_receive_shutdown
 			))r=EPIPE;
 			else if(!r&&!endpoint->connected)r=ENOTCONN;
-			else if(!r&&(credit=vsock_transport_credit_locked(endpoint))!=0){
+			else if(!r&&(credit=vsock_transport_credit_locked(endpoint))!=0&&
+				vsock_transport_writable_locked(endpoint)){
 				chunk=MIN(message->length-done,MIN(max_payload,(size_t)credit));
 				endpoint->tx_count+=(uint32_t)chunk;
 				r=0;
@@ -1493,13 +1499,21 @@ static int vsock_host_sendmsg(
 				transport_flags|=VSOCK_TRANSPORT_SEQ_EOM;
 				if(has_bit(message->flags,MSG_EOR))transport_flags|=VSOCK_TRANSPORT_SEQ_EOR;
 			}
-			r=endpoint->ops->send(endpoint,data,chunk,transport_flags);
+			r=ops->send(endpoint,data,chunk,transport_flags);
 		}
 		if(r){
+			bool retry;
 			spinlock_lock(&endpoint->lock);
 			endpoint->tx_count-=(uint32_t)chunk;
 			wait_queue_wake_all(&endpoint->write_wait);
+			retry=(r==EAGAIN||r==ENOSPC)&&
+				!has_bit(message->flags,MSG_DONTWAIT)&&!endpoint->closed;
 			spinlock_unlock(&endpoint->lock);
+			if(r==ENOSPC)r=EAGAIN;
+			if(retry){
+				r=0;
+				continue;
+			}
 			break;
 		}
 		done+=chunk;
@@ -1902,7 +1916,8 @@ static uint32_t vsock_host_poll(socket*sock,poll_table*table){
 	if(endpoint->pending.head)mask|=POLLIN|POLLRDNORM;
 	if(
 		endpoint->connected&&!endpoint->write_shutdown&&
-		vsock_transport_credit_locked(endpoint)
+		vsock_transport_credit_locked(endpoint)&&
+		vsock_transport_writable_locked(endpoint)
 	)
 		mask|=POLLOUT|POLLWRNORM;
 	if(endpoint->closed&&!endpoint->local_write_shutdown)

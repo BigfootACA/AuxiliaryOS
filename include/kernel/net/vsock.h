@@ -38,6 +38,7 @@ struct vsock_transport_ops{
 		const void*data,size_t length,uint32_t flags);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
 	int(*unsent_bytes)(vsock_transport_endpoint*endpoint,size_t*out);
+	bool(*writable)(void);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
 	void(*close)(vsock_transport_endpoint*endpoint);
 	uint32_t max_payload;
@@ -78,9 +79,7 @@ extern int vsock_transport_set_shutdown(
 extern int vsock_transport_forward(
 	vsock_transport_endpoint*endpoint,size_t length
 );
-extern void vsock_transport_tx_complete(
-	uint64_t peer_cid,uint32_t peer_port,uint32_t local_port
-);
+extern void vsock_transport_tx_complete(const vsock_transport_ops*ops);
 
 #ifdef __cplusplus
 }
