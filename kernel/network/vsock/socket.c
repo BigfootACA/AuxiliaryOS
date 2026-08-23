@@ -722,6 +722,8 @@ static void vsock_host_listener_drop_pending(
 	vsock_transport_endpoint*child;
 	if(!listener)return;
 	for(;;){
+		const vsock_transport_ops*ops;
+		bool was_closed;
 		spinlock_lock(&listener->lock);
 		node=list_queue_pop(&listener->pending);
 		if(node){
@@ -732,10 +734,14 @@ static void vsock_host_listener_drop_pending(
 		spinlock_unlock(&listener->lock);
 		if(!child)break;
 		spinlock_lock(&child->lock);
+		was_closed=child->closed;
+		ops=child->ops;
 		child->closed=true;
 		child->connect_deadline=0;
 		vsock_host_wake(child);
 		spinlock_unlock(&child->lock);
+		if(!was_closed&&ops&&ops->cancel)(void)ops->cancel(child);
+		if(!was_closed&&ops&&ops->close)ops->close(child);
 		vsock_transport_endpoint_remove(child);
 		vsock_transport_endpoint_put(child);
 	}

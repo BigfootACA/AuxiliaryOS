@@ -55,9 +55,11 @@ static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 
 static bool vsock_test_close_detached;
 static unsigned vsock_test_cancel_count;
+static unsigned vsock_test_close_count;
 
 static void vsock_test_transport_close(vsock_transport_endpoint*endpoint){
 	vsock_test_close_detached=vsock_transport_socket(endpoint)==NULL;
+	vsock_test_close_count++;
 }
 
 static int vsock_test_transport_cancel(vsock_transport_endpoint*endpoint){
@@ -1756,6 +1758,25 @@ static int network_selftest_vsock_transport_reset(void){
 		if(late_accepted)file_unref(late_accepted);
 		if(late_listener)file_unref(late_listener);
 		if(replacement)file_unref(replacement);
+	}
+	if(listener&&registered&&local.length==sizeof(listener_address)){
+		unsigned cancel_before=vsock_test_cancel_count;
+		unsigned close_before=vsock_test_close_count;
+		int drop_result=vsock_transport_rx(
+			50U,62007U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
+			2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+		);
+		vsock_test_close_detached=false;
+		if(!drop_result){
+			file_unref(listener);
+			listener=NULL;
+		}
+		check(
+			!drop_result&&vsock_test_cancel_count==cancel_before+1U&&
+			vsock_test_close_count==close_before+1U&&
+			vsock_test_close_detached,
+			"cancel and close an unaccepted AF_VSOCK child with its listener"
+		);
 	}
 	done:
 	if(accepted){
