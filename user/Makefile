@@ -3,6 +3,7 @@ include $(TOPDIR)/user/libc/Makefile
 include $(TOPDIR)/user/calculator/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/settings/Makefile
+include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/kinit/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile

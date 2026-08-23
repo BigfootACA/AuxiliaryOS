@@ -1,0 +1,371 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../system-monitor-private.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<linux/input-event-codes.h>
+#include<signal.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/mman.h>
+
+#define MOCK_WINDOW_FD 81
+#define MOCK_WIDTH 800U
+#define MOCK_HEIGHT 600U
+
+typedef struct system_monitor_mock_backend system_monitor_mock_backend;
+typedef struct system_monitor_mock_window system_monitor_mock_window;
+
+struct system_monitor_mock_backend{
+	system_monitor_snapshot samples[3];
+	system_monitor_identity identity;
+	size_t sample_count;
+	size_t sample_index;
+	uint64_t now_ms;
+	pid_t signalled_pid;
+	int signal_number;
+	unsigned signals;
+	int identity_error;
+};
+
+struct system_monitor_mock_window{
+	struct window_ioctl_caps caps;
+	struct window_ioctl_info info;
+	uint8_t pixels[MOCK_WIDTH*MOCK_HEIGHT*4];
+	unsigned opens;
+	unsigned closes;
+	unsigned titles;
+	unsigned creates;
+	unsigned destroys;
+	unsigned damages;
+	unsigned presents;
+	bool title_before_create;
+};
+
+static unsigned failures;
+static system_monitor_mock_backend backend;
+static system_monitor_mock_window window_mock;
+static system_monitor_app app;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static system_monitor_process mock_process(
+	pid_t pid,pid_t ppid,const char*name,uint64_t start,
+	uint64_t runtime,uint64_t rss,char state
+){
+	system_monitor_process process={
+		.identity={.pid=pid,.start_ticks=start,.runtime_ticks=runtime},
+		.ppid=ppid,
+		.state=state,
+		.rss_kib=rss,
+	};
+	strlcpy(process.identity.name,name,sizeof(process.identity.name));
+	strlcpy(process.command,name,sizeof(process.command));
+	return process;
+}
+
+static void mock_backend_reset(void){
+	memset(&backend,0,sizeof(backend));
+	backend.sample_count=2,backend.now_ms=1000;
+	backend.samples[0]=(system_monitor_snapshot){
+		.captured_ms=1000,
+		.uptime_ms=60000,
+		.memory_total_kib=1000,
+		.memory_available_kib=600,
+		.cpu_total_ticks=1000,
+		.cpu_busy_ticks=400,
+		.self_pid=99,
+		.cpu_count=2,
+		.runnable=2,
+		.cpu_ticks_valid=true,
+		.process_count=3,
+	};
+	backend.samples[0].processes[0]=mock_process(1,0,"init",1,20,100,'S');
+	backend.samples[0].processes[1]=mock_process(10,1,"alpha",10,100,200,'R');
+	backend.samples[0].processes[2]=mock_process(20,1,"beta",20,200,300,'R');
+	backend.samples[1]=backend.samples[0];
+	backend.samples[1].captured_ms=2000;
+	backend.samples[1].cpu_total_ticks=1100;
+	backend.samples[1].cpu_busy_ticks=450;
+	backend.samples[1].memory_available_kib=500;
+	backend.samples[1].processes[1].identity.runtime_ticks=105;
+	backend.samples[1].processes[2].identity.runtime_ticks=240;
+	backend.identity=backend.samples[1].processes[2].identity;
+}
+
+static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
+	system_monitor_mock_backend*state=opaque;
+	if(state->sample_index>=state->sample_count){errno=EIO;return -1;}
+	*snapshot=state->samples[state->sample_index++];
+	state->now_ms=snapshot->captured_ms;
+	return 0;
+}
+
+static int mock_identity(
+	void*opaque,pid_t pid,system_monitor_identity*identity
+){
+	system_monitor_mock_backend*state=opaque;
+	if(state->identity_error){errno=state->identity_error;return -1;}
+	if(pid!=state->identity.pid){errno=ESRCH;return -1;}
+	*identity=state->identity;
+	return 0;
+}
+
+static int mock_signal(void*opaque,pid_t pid,int signal_number){
+	system_monitor_mock_backend*state=opaque;
+	state->signalled_pid=pid,state->signal_number=signal_number,state->signals++;
+	return 0;
+}
+
+static int mock_now(void*opaque,uint64_t*milliseconds){
+	system_monitor_mock_backend*state=opaque;
+	*milliseconds=state->now_ms;
+	return 0;
+}
+
+static const system_monitor_backend_ops mock_backend_ops={
+	.snapshot=mock_snapshot,
+	.identity=mock_identity,
+	.send_signal=mock_signal,
+	.now_ms=mock_now,
+};
+
+static void test_model_refresh_and_view(void){
+	static system_monitor_model model;
+	const system_monitor_process*selected;
+	mock_backend_reset();
+	check(system_monitor_model_init(
+		&model,&mock_backend_ops,&backend,1000
+	)==0,"model initializes with an injectable backend");
+	check(system_monitor_model_refresh(&model,true)==1&&model.view_count==3,
+		"first snapshot creates a bounded process view");
+	check(system_monitor_model_refresh(&model,true)==1&&
+		model.cpu_basis_points==5000,"CPU utilization uses snapshot deltas");
+	selected=system_monitor_model_selected(&model);
+	check(selected&&selected->identity.pid==20&&selected->cpu_basis_points==8000,
+		"default CPU sort puts the busiest process first");
+	check(system_monitor_model_set_filter(&model,"ALP")==1&&model.view_count==1&&
+		system_monitor_model_selected(&model)->identity.pid==10,
+		"filtering is case insensitive and preserves a usable selection");
+	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3,
+		"clearing the filter restores all processes");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+		system_monitor_model_selected(&model)->identity.pid==10,
+		"sorting preserves the selected process identity");
+	check(system_monitor_model_set_visible_rows(&model,1)==1&&
+		system_monitor_model_select(&model,2)==1&&model.first_visible==2,
+		"selection movement reveals rows through the bounded viewport");
+	check(system_monitor_model_toggle_pause(&model)==1&&model.paused&&
+		system_monitor_model_refresh(&model,false)==0,
+		"pause suppresses automatic refresh without discarding data");
+}
+
+static void test_signal_confirmation(void){
+	static system_monitor_model model;
+	mock_backend_reset();
+	check(system_monitor_model_init(
+		&model,&mock_backend_ops,&backend,1000
+	)==0&&system_monitor_model_refresh(&model,true)==1,
+		"signal model has a snapshot");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+		system_monitor_model_select(&model,0)==1,
+		"PID sort exposes protected init first");
+	errno=0;
+	check(system_monitor_model_request_signal(
+		&model,SYSTEM_MONITOR_CONFIRM_KILL
+	)<0&&errno==EPERM,"PID 1 cannot enter signal confirmation");
+	check(system_monitor_model_select(&model,2)==1&&
+		system_monitor_model_request_signal(
+			&model,SYSTEM_MONITOR_CONFIRM_KILL
+	)==1,"KILL requires an explicit confirmation state");
+	backend.identity.start_ticks++;
+	errno=0;
+	check(system_monitor_model_confirm_signal(&model)<0&&errno==EAGAIN&&
+		backend.signals==0,"PID reuse cancels rather than signalling a new process");
+	backend.identity.start_ticks--;
+	check(system_monitor_model_request_signal(
+		&model,SYSTEM_MONITOR_CONFIRM_TERM
+	)==1&&system_monitor_model_confirm_signal(&model)==1&&
+		backend.signalled_pid==20&&backend.signal_number==SIGTERM,
+		"confirmed TERM revalidates identity and reaches the backend once");
+}
+
+static void test_confirmation_refresh_lifecycle(void){
+	static system_monitor_model model;
+	mock_backend_reset();
+	backend.samples[1].process_count=2;
+	check(system_monitor_model_init(
+		&model,&mock_backend_ops,&backend,1000
+	)==0&&system_monitor_model_refresh(&model,true)==1,
+		"confirmation lifecycle has an initial snapshot");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+		system_monitor_model_select(&model,2)==1&&
+		system_monitor_model_request_signal(
+			&model,SYSTEM_MONITOR_CONFIRM_TERM
+	)==1,"confirmation tracks the selected process identity");
+	check(system_monitor_model_refresh(&model,true)==1&&
+		model.confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&backend.signals==0,
+		"refresh clears confirmation when its process disappears");
+}
+
+static void mock_window_reset(void){
+	memset(&window_mock,0,sizeof(window_mock));
+	window_mock.caps=(struct window_ioctl_caps){
+		.version=WINDOW_ABI_VERSION,
+		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
+			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE,
+		.output_index=0,
+		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
+		.width=MOCK_WIDTH,
+		.height=MOCK_HEIGHT,
+		.preferred_format=WINDOW_FORMAT_ARGB8888,
+	};
+}
+
+static int mock_window_open(void*opaque,const char*path,int flags){
+	system_monitor_mock_window*state=opaque;
+	if(strcmp(path,"/dev/window0")||(flags&(O_RDWR|O_CLOEXEC))!=(O_RDWR|O_CLOEXEC)){
+		errno=EINVAL;
+		return -1;
+	}
+	state->opens++;
+	return MOCK_WINDOW_FD;
+}
+
+static int mock_window_close(void*opaque,int fd){
+	system_monitor_mock_window*state=opaque;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	state->closes++;
+	return 0;
+}
+
+static int mock_window_ioctl(
+	void*opaque,int fd,unsigned long action,void*value
+){
+	system_monitor_mock_window*state=opaque;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	switch(action){
+	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=state->caps;return 0;
+	case WINDOW_IOC_SET_TITLE:
+		state->titles++;
+		state->title_before_create=state->creates==0&&
+			!strcmp(((struct window_ioctl_title*)value)->title,"System Monitor");
+		return 0;
+	case WINDOW_IOC_CREATE:{
+		struct window_ioctl_create*request=value;
+		request->id=31,state->creates++;
+		state->info=(struct window_ioctl_info){
+			.version=WINDOW_ABI_VERSION,
+			.id=request->id,
+			.width=request->width,
+			.height=request->height,
+			.format=request->format,
+			.stride=(uint64_t)request->width*4,
+			.buffer_size=(uint64_t)request->width*request->height*4,
+			.map_size=(uint64_t)request->width*request->height*4,
+		};
+		return 0;
+	}
+	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
+	case WINDOW_IOC_DAMAGE:state->damages++;return 0;
+	case WINDOW_IOC_PRESENT:state->presents++;return 0;
+	case WINDOW_IOC_DESTROY:state->destroys++;return 0;
+	default:errno=ENOTTY;return -1;
+	}
+}
+
+static void*mock_window_map(void*opaque,int fd,size_t length){
+	system_monitor_mock_window*state=opaque;
+	if(fd!=MOCK_WINDOW_FD||length>sizeof(state->pixels)){errno=ENOMEM;return MAP_FAILED;}
+	return state->pixels;
+}
+
+static int mock_window_unmap(void*opaque,void*address,size_t length){
+	system_monitor_mock_window*state=opaque;
+	(void)length;
+	if(address!=state->pixels){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static ssize_t mock_window_read(
+	void*opaque,int fd,void*buffer,size_t length
+){
+	(void)opaque,(void)buffer,(void)length;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	errno=EAGAIN;
+	return -1;
+}
+
+static int mock_window_wait(void*opaque,int fd,int timeout_ms){
+	(void)opaque,(void)timeout_ms;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	return 0;
+}
+
+static const gui_window_client_ops mock_window_ops={
+	.open=mock_window_open,
+	.close=mock_window_close,
+	.ioctl=mock_window_ioctl,
+	.map=mock_window_map,
+	.unmap=mock_window_unmap,
+	.read=mock_window_read,
+	.wait=mock_window_wait,
+};
+
+static void test_layout_and_directed_input(void){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id=31,
+		.input={.input_type=EV_KEY,.input_code=KEY_P,.input_value=1},
+	};
+	mock_backend_reset(),mock_window_reset();
+	memset(&app,0,sizeof(app));
+	check(system_monitor_app_init(&app,&(system_monitor_config){
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&window_mock,
+		.interval_ms=1000,
+	})==0&&system_monitor_app_open(&app)==0,
+		"application opens through injected window and proc backends");
+	check(window_mock.title_before_create&&window_mock.creates==1&&
+		window_mock.presents==1,"window title is set before create and first frame is presented");
+	check(system_monitor_layout_compute(
+		&app.layout,360,640,&app.theme
+	)==0&&app.layout.narrow&&app.layout.pause_button.width>0,
+		"narrow layout keeps touch-accessible actions");
+	check(system_monitor_handle_event(&app,&event)==0&&!app.model.paused,
+		"undirected keyboard events are ignored");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+	check(system_monitor_handle_event(&app,&event)==0&&app.model.focused,
+		"undirected focus events cannot change application focus");
+	event.flags=WINDOW_EVENT_HAS_TARGET;
+	check(system_monitor_handle_event(&app,&event)==1&&!app.model.focused,
+		"directed focus loss resets application input state");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	check(system_monitor_handle_event(&app,&event)==1&&app.model.focused,
+		"directed focus gain restores keyboard input");
+	event.type=WINDOW_EVENT_KEYBOARD_KEY;
+	check(system_monitor_handle_event(&app,&event)==1&&app.model.paused,
+		"directed keyboard input reaches the focused model");
+	check(system_monitor_app_destroy(&app)==0&&window_mock.destroys==1&&
+		window_mock.closes==1,"application closes its window lifecycle exactly once");
+}
+
+int main(void){
+	test_model_refresh_and_view();
+	test_signal_confirmation();
+	test_confirmation_refresh_lifecycle();
+	test_layout_and_directed_input();
+	if(failures){
+		printf("system-monitor selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("system-monitor selftest: all tests passed");
+	return 0;
+}

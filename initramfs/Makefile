@@ -13,6 +13,7 @@ initramfs-deps := \
 	$(O)/user/calculator.stripped.elf \
 	$(O)/user/file-manager.stripped.elf \
 	$(O)/user/settings.stripped.elf \
+	$(O)/user/system-monitor.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
 	$(O)/user/libc.stripped.so
@@ -35,6 +36,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/calculator.stripped.elf $(INITRAMFS_DIR)/bin/calculator
 	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings
+	@cp $(O)/user/system-monitor.stripped.elf $(INITRAMFS_DIR)/bin/system-monitor
 	@for app in arp arping ifconfig ip ping route;do \
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
