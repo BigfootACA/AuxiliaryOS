@@ -485,8 +485,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				wait_queue_wake_all(&endpoint->write_wait);
 				break;
 			case TCP_WINDOW_CLAMP:
-				if(number<0)r=EINVAL;
-				else if(!number){
+				if(!number){
 					if(endpoint->state!=TCP_CLOSE)r=EINVAL;
 					else endpoint->window_clamp=0;
 				}else endpoint->window_clamp=(size_t)MAX(number,(int)TCP_WINDOW_CLAMP_MIN);

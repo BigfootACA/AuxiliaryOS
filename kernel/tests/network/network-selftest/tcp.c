@@ -704,15 +704,16 @@ int network_selftest_tcp(void){
 		);
 		value=-1;
 		check(
-			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==EINVAL&&
-			endpoint->window_clamp==32768,
-			"reject a negative TCP receive window clamp"
+			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==0&&
+			endpoint->window_clamp==TCP_WINDOW_CLAMP_MIN&&
+			tcp_receive_window_locked(endpoint)<=TCP_WINDOW_CLAMP_MIN,
+			"clamp a negative TCP receive window to the Linux minimum"
 		);
 		endpoint->state=TCP_ESTABLISHED;
 		value=0;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==EINVAL&&
-			endpoint->window_clamp==32768,
+			endpoint->window_clamp==TCP_WINDOW_CLAMP_MIN,
 			"reject clearing the receive window clamp after connect"
 		);
 		endpoint->state=TCP_CLOSE;
