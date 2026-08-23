@@ -39,6 +39,7 @@ static int settings_window_open(settings_app*app){
 	format=app->window.caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888)?
 		WINDOW_FORMAT_ARGB8888:WINDOW_FORMAT_RGB565;
 	if(!(app->window.caps.supported_formats&WINDOW_FORMAT_BIT(format))){errno=ENOTSUP;return -1;}
+	if(gui_window_client_set_title(&app->window,"Settings")<0)return -1;
 	width=app->window.caps.width>760?760:app->window.caps.width;
 	height=app->window.caps.height>560?560:app->window.caps.height;
 	options=(gui_window_create_options){

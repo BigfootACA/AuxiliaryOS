@@ -99,6 +99,10 @@ int main(int argc,char**argv){
 		fprintf(stderr,"file-manager: no supported pixel format\n");
 		goto out_close;
 	}
+	if(gui_window_client_set_title(&client,"Files")<0){
+		perror("file-manager: set window title");
+		goto out_close;
+	}
 	options=(gui_window_create_options){
 		.flags=WINDOW_CREATE_VISIBLE,
 		.id=WINDOW_UAPI_ID_AUTO,
