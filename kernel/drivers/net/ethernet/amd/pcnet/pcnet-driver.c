@@ -403,6 +403,7 @@ int pcnet_worker(void*arg){
 	uint64_t last_link_poll=timer_read_milliseconds();
 	for(;;){
 		uint16_t pending;
+		bool more=false;
 		bool poll_link=false;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
@@ -439,7 +440,7 @@ int pcnet_worker(void*arg){
 			spinlock_unlock_irqrestore(&p->lock,flags);
 		}
 		if(pending&(PCNET_CSR0_RINT|PCNET_CSR0_MISS))
-			(void)pcnet_rx_process(p);
+			more=pcnet_rx_process(p);
 		if(poll_link){
 			pcnet_update_link(p);
 			last_link_poll=timer_read_milliseconds();
@@ -447,6 +448,7 @@ int pcnet_worker(void*arg){
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running&&!p->stopping){
 			uint16_t status=pcnet_read_csr(p,PCNET_CSR0);
+			if(more)p->pending|=PCNET_CSR0_RINT;
 			if(status&PCNET_CSR0_IRQ_MASK){
 				pcnet_write_csr(p,PCNET_CSR0,status&~(PCNET_CSR0_INTEN|0x004fU));
 				p->pending|=status;
