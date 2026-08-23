@@ -31,6 +31,10 @@ static int tulip_open(net_device*dev){
 	int r;
 	if(unlikely(!p))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&p->lock);
+	if(__atomic_load_n(&p->removing,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		RET(ENODEV);
+	}
 	if(p->running){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		return 0;
@@ -85,6 +89,7 @@ fail_rings:
 
 static int tulip_stop(net_device*dev){
 	tulip_private*p=tulip_from_netdev(dev);
+	bool device_lost;
 	uintn_t flags;
 	int r;
 	if(!p)return 0;
@@ -95,7 +100,13 @@ static int tulip_stop(net_device*dev){
 	}
 	p->running=false;
 	p->stopping=true;
-	tulip_hw_stop(p);
+	device_lost=__atomic_load_n(&p->device_lost,__ATOMIC_ACQUIRE);
+	if(!device_lost&&tulip_read32(p,TULIP_CSR5)==UINT32_MAX){
+		device_lost=true;
+		__atomic_store_n(&p->device_lost,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&p->removing,true,__ATOMIC_RELEASE);
+	}
+	if(!device_lost)tulip_hw_stop(p);
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if(p->irq_registered){
@@ -108,8 +119,13 @@ static int tulip_stop(net_device*dev){
 		(void)task_join(p->worker,NULL);
 		p->worker=NULL;
 	}
-	r=tulip_quiesce_dma(p);
-	if(!r)tulip_free_rings(p);
+	if(device_lost){
+		tulip_free_rings(p);
+		r=0;
+	}else{
+		r=tulip_quiesce_dma(p);
+		if(!r)tulip_free_rings(p);
+	}
 	(void)netdev_set_carrier(dev,false);
 	return r;
 }
@@ -269,6 +285,7 @@ static int tulip_pci_quiesce(pci_dev*pdev){
 		int r=netdev_set_up(p->netdev,false);
 		if(r)return r;
 	}
+	if(__atomic_load_n(&p->device_lost,__ATOMIC_ACQUIRE))return 0;
 	return tulip_quiesce_dma(p);
 }
 
@@ -279,7 +296,8 @@ static void tulip_remove(pci_dev*pdev){
 	if(p->netdev&&p->netdev->registered)(void)netdev_unregister(p->netdev);
 	while(__atomic_load_n(&p->irq_active,__ATOMIC_ACQUIRE))cpu_relax();
 	if(p->vectors_allocated)pci_free_irq_vectors(pdev);
-	(void)tulip_quiesce_dma(p);
+	if(!__atomic_load_n(&p->device_lost,__ATOMIC_ACQUIRE))
+		(void)tulip_quiesce_dma(p);
 	pci_disable_device(pdev);
 	pci_set_drvdata(pdev,NULL);
 	if(p->netdev)netdev_put(p->netdev);
@@ -303,6 +321,7 @@ bool tulip_interrupt(unsigned irq,void*arg){
 		flags=spinlock_lock_irqsave(&p->lock);
 		p->running=false;
 		p->stopping=true;
+		__atomic_store_n(&p->device_lost,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&p->removing,true,__ATOMIC_RELEASE);
 		wait_queue_wake_all(&p->worker_wait);
 		spinlock_unlock_irqrestore(&p->lock,flags);

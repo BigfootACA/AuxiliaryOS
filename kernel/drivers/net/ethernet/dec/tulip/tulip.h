@@ -164,6 +164,7 @@ struct tulip_private{
 	bool running;
 	bool stopping;
 	bool removing;
+	bool device_lost;
 	bool irq_registered;
 	bool vectors_allocated;
 };
