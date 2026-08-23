@@ -806,6 +806,13 @@ int network_selftest_tcp(void){
 			tcp_receive_window_locked(endpoint)<=32768,
 			"bound the advertised TCP receive window"
 		);
+		spinlock_lock(&endpoint->lock);
+		tcp_info_snapshot_locked(endpoint,&info);
+		spinlock_unlock(&endpoint->lock);
+		check(
+			info.tcpi_rcv_ssthresh==32768&&info.tcpi_rcv_space==32768,
+			"report the clamped TCP receive space"
+		);
 		value=0;
 		option_length=sizeof(value);
 		check(

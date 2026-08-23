@@ -138,6 +138,9 @@ uint32_t tcp_info_elapsed_ms(uint64_t now,uint64_t event){
 void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	const list*node;
 	size_t mss=tcp_effective_mss_locked(endpoint);
+	size_t receive_space=endpoint->window_clamp?
+		MIN(endpoint->receive_limit,endpoint->window_clamp):
+		endpoint->receive_limit;
 	size_t receive_mss=endpoint->receive_mss?:
 		MIN(endpoint->local_mss,(size_t)TCP_MSS_DEFAULT);
 	uint64_t now=timer_read_milliseconds();
@@ -209,12 +212,12 @@ void tcp_info_snapshot_locked(const tcp_endpoint*endpoint,struct tcp_info*info){
 	);
 	info->tcpi_rtt=endpoint->srtt_us;
 	info->tcpi_rttvar=endpoint->rttvar_us;
-	info->tcpi_rcv_ssthresh=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
+	info->tcpi_rcv_ssthresh=(uint32_t)MIN(receive_space,(size_t)UINT32_MAX);
 	info->tcpi_snd_ssthresh=endpoint->slow_start_threshold==SIZE_MAX?
 		UINT32_MAX:(uint32_t)MIN(endpoint->slow_start_threshold/mss,(size_t)UINT32_MAX);
 	info->tcpi_advmss=(uint32_t)MIN(endpoint->local_mss,(size_t)UINT32_MAX);
 	info->tcpi_rcv_rtt=endpoint->receive_rtt_us;
-	info->tcpi_rcv_space=(uint32_t)MIN(endpoint->receive_limit,(size_t)UINT32_MAX);
+	info->tcpi_rcv_space=(uint32_t)MIN(receive_space,(size_t)UINT32_MAX);
 	info->tcpi_total_retrans=endpoint->total_retransmits;
 	info->tcpi_bytes_acked=endpoint->bytes_acked_total;
 	info->tcpi_bytes_received=endpoint->bytes_received_total;
