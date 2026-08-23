@@ -1201,6 +1201,7 @@ int network_selftest_vsock(void){
 	struct sockaddr_vm listener_address,peer_address;
 	socket_address address={.length=sizeof(bind_address)};
 	socket_address local={0},peer={0};
+	file*protocol=NULL,*invalid=NULL,*pair_first=NULL,*pair_second=NULL;
 	file*listener=NULL,*client=NULL,*accepted=NULL;
 	uint8_t output[sizeof("vsock")-1U]={0};
 	static const uint8_t payload[]="vsock";
@@ -1208,6 +1209,24 @@ int network_selftest_vsock(void){
 	int failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
 	memcpy(address.data,&bind_address,sizeof(bind_address));
+	check(
+		socket_create_file(
+			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,PF_VSOCK,&protocol
+		)==0,
+		"accept PF_VSOCK as the AF_VSOCK socket protocol"
+	);
+	check(
+		socket_create_file(
+			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,PF_VSOCK+1,&invalid
+		)==EPROTONOSUPPORT&&invalid==NULL,
+		"reject an unknown AF_VSOCK socket protocol"
+	);
+	check(
+		socket_pair_files(
+			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pair_first,&pair_second
+		)==EOPNOTSUPP&&pair_first==NULL&&pair_second==NULL,
+		"reject AF_VSOCK socketpair creation"
+	);
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&listener)==0,
 		"create AF_VSOCK listener"
@@ -1278,6 +1297,10 @@ int network_selftest_vsock(void){
 	if(accepted)file_unref(accepted);
 	if(client)file_unref(client);
 	if(listener)file_unref(listener);
+	if(pair_second)file_unref(pair_second);
+	if(pair_first)file_unref(pair_first);
+	if(invalid)file_unref(invalid);
+	if(protocol)file_unref(protocol);
 	failed+=network_selftest_vsock_transport_reset();
 	#undef check
 	return failed?EIO:0;

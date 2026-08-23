@@ -1867,10 +1867,10 @@ static int vsock_getname(
 
 static int vsock_create(socket*sock,int protocol){
 	int r;
-	if(unlikely(!sock||protocol))RET(EPROTONOSUPPORT);
+	if(unlikely(!sock||(protocol&&protocol!=PF_VSOCK)))RET(EPROTONOSUPPORT);
 	if(sock->type!=SOCK_STREAM&&sock->type!=SOCK_SEQPACKET)
 		RET(ESOCKTNOSUPPORT);
-	if((r=unix_socket_create(sock,protocol))!=0)return r;
+	if((r=unix_socket_create(sock,0))!=0)return r;
 	if((r=vsock_socket_state_add(sock))!=0)return r;
 	return 0;
 }
@@ -1882,8 +1882,9 @@ static int vsock_release(socket*sock){
 }
 
 static int vsock_socketpair(socket*first,socket*second){
-	return unix_operations.socketpair?
-		unix_operations.socketpair(first,second):EOPNOTSUPP;
+	(void)first;
+	(void)second;
+	return EOPNOTSUPP;
 }
 
 static int vsock_host_accept_pending(
