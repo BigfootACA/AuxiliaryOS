@@ -250,8 +250,8 @@ static int ne2k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	uint8_t mac[6];
 	unsigned bar=0;
 	int count,r;
-	(void)id;
 	if(unlikely(!pdev||!irq_is_ready()))RET(EPROBE_DEFER);
+	if(unlikely(!id))RET(ENODEV);
 	if(!(p=zalloc(sizeof(*p))))RET(ENOMEM);
 	p->pdev=pdev;
 	p->dma_dev=pci_dma_device(pdev);
@@ -268,6 +268,7 @@ static int ne2k_probe(pci_dev*pdev,const struct pci_device_id*id){
 		goto disable;
 	}
 	if((r=ne2k_read_prom(p,mac))!=0)goto scratch;
+	p->data_32=id->driver_data==NE2K_REALTEK;
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1){
 		r=count?:ENOSPC;

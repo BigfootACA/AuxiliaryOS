@@ -71,6 +71,7 @@
 #define NE2K_RCR_MONITOR        0x20U
 #define NE2K_TCR_LOOPBACK       0x02U
 #define NE2K_DCR_WORD           0x01U
+#define NE2K_DCR_NORMAL         0x08U
 #define NE2K_DCR_FIFO_8         0x40U
 
 typedef struct ne2k_private ne2k_private;
@@ -94,6 +95,7 @@ struct ne2k_private{
 	bool tx_busy;
 	bool irq_registered;
 	bool vectors_allocated;
+	bool data_32;
 };
 
 static inline uint8_t ne2k_read8(ne2k_private*p,unsigned offset){

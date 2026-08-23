@@ -24,16 +24,49 @@ static void ne2k_reset(ne2k_private*p){
 	(void)ne2k_read8(p,NE2K_RESET);
 }
 
-static void ne2k_data_read(ne2k_private*p,uint8_t*buffer,size_t length){
-	for(size_t i=0;i<length;i++)buffer[i]=mmio_read8(p->io+NE2K_DATA_PORT);
+static void ne2k_data_read(ne2k_private*p,uint8_t*buffer,size_t length,bool data_32){
+	size_t offset=0;
+	if(data_32){
+		for(;offset+sizeof(uint32_t)<=length;offset+=sizeof(uint32_t)){
+			uint32_t value=mmio_read32(p->io+NE2K_DATA_PORT);
+			buffer[offset]=(uint8_t)value;
+			buffer[offset+1U]=(uint8_t)(value>>8);
+			buffer[offset+2U]=(uint8_t)(value>>16);
+			buffer[offset+3U]=(uint8_t)(value>>24);
+		}
+		if(offset+sizeof(uint16_t)<=length){
+			uint16_t value=mmio_read16(p->io+NE2K_DATA_PORT);
+			buffer[offset++]=(uint8_t)value;
+			buffer[offset++]=(uint8_t)(value>>8);
+		}
+	}
+	for(;offset<length;offset++)buffer[offset]=mmio_read8(p->io+NE2K_DATA_PORT);
 }
 
-static void ne2k_data_write(ne2k_private*p,const uint8_t*buffer,size_t length){
-	for(size_t i=0;i<length;i++)mmio_write8(p->io+NE2K_DATA_PORT,buffer[i]);
+static uint32_t ne2k_data_value(const uint8_t*buffer,size_t length,size_t offset,unsigned width){
+	uint32_t value=0;
+	for(unsigned i=0;i<width&&offset+i<length;i++)value|=(uint32_t)buffer[offset+i]<<(i*8U);
+	return value;
 }
 
-static int ne2k_remote_dma_locked(
-	ne2k_private*p,uint16_t address,void*buffer,size_t length,bool write
+static void ne2k_data_write(
+	ne2k_private*p,const uint8_t*buffer,size_t length,size_t transfer_length,bool data_32
+){
+	size_t offset=0;
+	if(data_32){
+		for(;offset+sizeof(uint32_t)<=transfer_length;offset+=sizeof(uint32_t))
+			mmio_write32(p->io+NE2K_DATA_PORT,ne2k_data_value(buffer,length,offset,sizeof(uint32_t)));
+		if(offset+sizeof(uint16_t)<=transfer_length){
+			mmio_write16(p->io+NE2K_DATA_PORT,(uint16_t)ne2k_data_value(buffer,length,offset,sizeof(uint16_t)));
+			offset+=sizeof(uint16_t);
+		}
+	}
+	for(;offset<transfer_length;offset++)
+		mmio_write8(p->io+NE2K_DATA_PORT,offset<length?buffer[offset]:0);
+}
+
+static int ne2k_remote_dma_width_locked(
+	ne2k_private*p,uint16_t address,void*buffer,size_t length,bool write,bool data_32
 ){
 	uint8_t*bytes=buffer;
 	uint8_t command;
@@ -45,8 +78,8 @@ static int ne2k_remote_dma_locked(
 	ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
 	command=(uint8_t)(NE2K_CMD_START|(write?NE2K_CMD_RWRITE:NE2K_CMD_RREAD));
 	ne2k_write8(p,NE2K_CMD,command);
-	if(write)ne2k_data_write(p,bytes,length);
-	else ne2k_data_read(p,bytes,length);
+	if(write)ne2k_data_write(p,bytes,length,length,data_32);
+	else ne2k_data_read(p,bytes,length,data_32);
 	for(unsigned i=0;i<10000;i++){
 		if(ne2k_read8(p,NE2K_ISR)&NE2K_ISR_RDC){
 			ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
@@ -57,6 +90,12 @@ static int ne2k_remote_dma_locked(
 	}
 	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
 	RET(ETIMEDOUT);
+}
+
+static int ne2k_remote_dma_locked(
+	ne2k_private*p,uint16_t address,void*buffer,size_t length,bool write
+){
+	return ne2k_remote_dma_width_locked(p,address,buffer,length,write,p->data_32);
 }
 
 int ne2k_read_prom(ne2k_private*p,uint8_t*address){
@@ -73,7 +112,7 @@ int ne2k_read_prom(ne2k_private*p,uint8_t*address){
 	ne2k_write8(p,NE2K_TCR,NE2K_TCR_LOOPBACK);
 	ne2k_write8(p,NE2K_IMR,0);
 	ne2k_write8(p,NE2K_ISR,0xff);
-	if((r=ne2k_remote_dma_locked(p,0,prom,sizeof(prom),false))!=0)return r;
+	if((r=ne2k_remote_dma_width_locked(p,0,prom,sizeof(prom),false,false))!=0)return r;
 	for(unsigned i=0;i<6;i++)address[i]=prom[i*2U];
 	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
 }
@@ -84,7 +123,10 @@ int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
 	ne2k_reset(p);
 	CHKRET(ne2k_wait_reset(p));
 	ne2k_select_page(p,0);
-	ne2k_write8(p,NE2K_DCR,NE2K_DCR_FIFO_8);
+	ne2k_write8(
+		p,NE2K_DCR,
+		NE2K_DCR_FIFO_8|(p->data_32?NE2K_DCR_NORMAL|NE2K_DCR_WORD:0)
+	);
 	ne2k_write8(p,NE2K_IMR,0);
 	ne2k_write8(p,NE2K_ISR,0xff);
 	ne2k_write8(p,NE2K_RCR,NE2K_RCR_MONITOR);
@@ -138,8 +180,7 @@ int ne2k_tx_start_locked(ne2k_private*p,const void*packet,size_t length){
 	ne2k_write8(p,NE2K_ISR,NE2K_ISR_RDC);
 	command=NE2K_CMD_START|NE2K_CMD_RWRITE;
 	ne2k_write8(p,NE2K_CMD,command);
-	ne2k_data_write(p,copy,length);
-	for(size_t i=length;i<wire_length;i++)mmio_write8(p->io+NE2K_DATA_PORT,0);
+	ne2k_data_write(p,copy,length,wire_length,p->data_32);
 	{
 		bool done=false;
 		for(unsigned i=0;i<10000;i++)if(ne2k_read8(p,NE2K_ISR)&NE2K_ISR_RDC){
