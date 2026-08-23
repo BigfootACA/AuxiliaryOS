@@ -231,6 +231,17 @@ static const struct pci_device_id ne2k_pci_ids[]={
 	{},
 };
 
+static void ne2k_configure_clone(ne2k_private*p,enum ne2k_clone clone){
+	p->rx_stop_page=NE2K_RX_STOP_PAGE;
+	p->data_mode=NE2K_DATA_32;
+	p->prom_doubled=clone==NE2K_REALTEK;
+	if(clone==NE2K_VIA||clone==NE2K_HOLTEK)p->data_mode=NE2K_DATA_16;
+	else if(clone==NE2K_HOLTEK_32){
+		p->data_mode=NE2K_DATA_32_ONLY;
+		p->rx_stop_page=NE2K_RX_STOP_PAGE_HT80229;
+	}
+}
+
 static int ne2k_find_bar(pci_dev*pdev,unsigned*bar){
 	for(unsigned i=0;i<PCI_NUM_BARS;i++)if(
 		(pdev->resource[i].flags&PCI_RESOURCE_IO)&&pci_resource_len(pdev,i)>=NE2K_IO_SIZE
@@ -264,8 +275,8 @@ static int ne2k_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=ENOMEM;
 		goto disable;
 	}
+	ne2k_configure_clone(p,(enum ne2k_clone)id->driver_data);
 	if((r=ne2k_read_prom(p,mac))!=0)goto scratch;
-	p->data_32=id->driver_data==NE2K_REALTEK;
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1){
 		r=count?:ENOSPC;

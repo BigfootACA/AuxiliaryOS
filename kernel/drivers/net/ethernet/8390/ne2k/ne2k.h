@@ -19,6 +19,7 @@
 #define NE2K_TX_START_PAGE       0x40U
 #define NE2K_RX_START_PAGE       0x4cU
 #define NE2K_RX_STOP_PAGE        0x80U
+#define NE2K_RX_STOP_PAGE_HT80229 0x60U
 #define NE2K_MAX_FRAME           1518U
 #define NE2K_MIN_FRAME           60U
 #define NE2K_RX_BUDGET           32U
@@ -76,6 +77,13 @@
 
 typedef struct ne2k_private ne2k_private;
 
+typedef enum ne2k_data_mode{
+	NE2K_DATA_8,
+	NE2K_DATA_16,
+	NE2K_DATA_32,
+	NE2K_DATA_32_ONLY,
+}ne2k_data_mode;
+
 struct ne2k_private{
 	pci_dev*pdev;
 	device*dma_dev;
@@ -87,6 +95,8 @@ struct ne2k_private{
 	uint8_t*rx_scratch;
 	uint32_t rx_mode;
 	uint16_t pending;
+	uint8_t rx_stop_page;
+	ne2k_data_mode data_mode;
 	unsigned irq;
 	unsigned irq_active;
 	bool running;
@@ -97,7 +107,7 @@ struct ne2k_private{
 	bool tx_busy;
 	bool irq_registered;
 	bool vectors_allocated;
-	bool data_32;
+	bool prom_doubled;
 };
 
 static inline uint8_t ne2k_read8(ne2k_private*p,unsigned offset){
