@@ -667,10 +667,12 @@ bool tcp_keepalive_expired_locked(
 }
 
 uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint){
-	uint64_t seconds;
+	uint64_t seconds,timeout,minimum;
 	if(!endpoint||endpoint->linger2<0)return 0;
 	seconds=endpoint->linger2?:TCP_FIN_WAIT2_MS/1000U;
-	return seconds>UINT64_MAX/1000U?UINT64_MAX:seconds*1000U;
+	timeout=seconds>UINT64_MAX/1000U?UINT64_MAX:seconds*1000U;
+	minimum=(uint64_t)endpoint->rto_ms*4U-endpoint->rto_ms/2U;
+	return MAX(timeout,minimum);
 }
 
 uint8_t tcp_defer_accept_retries(int seconds){

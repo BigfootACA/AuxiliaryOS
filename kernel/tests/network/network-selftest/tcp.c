@@ -593,7 +593,7 @@ int network_selftest_tcp(void){
 		int value=3;
 		int inq=-1;
 		unsigned backed_off,delayed_ack;
-		bool immediate;
+		bool immediate,linger_set,lifetime_valid;
 		uint8_t control[CMSG_SPACE(sizeof(inq))]={0};
 		struct cmsghdr control_header;
 		struct linger linger={.l_onoff=1,.l_linger=2};
@@ -1307,6 +1307,19 @@ int network_selftest_tcp(void){
 		immediate=tcp_fin_wait2_timeout_ms_locked(endpoint)==0;
 		spinlock_unlock(&endpoint->lock);
 		check(immediate,"honor the immediate orphaned FIN-WAIT-2 expiry");
+		spinlock_lock(&endpoint->lock);
+		endpoint->rto_ms=10000;
+		spinlock_unlock(&endpoint->lock);
+		value=1;
+		linger_set=tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0;
+		spinlock_lock(&endpoint->lock);
+		lifetime_valid=tcp_fin_wait2_timeout_ms_locked(endpoint)==35000;
+		endpoint->rto_ms=TCP_INITIAL_RTO_MS;
+		spinlock_unlock(&endpoint->lock);
+		check(
+			linger_set&&lifetime_valid,
+			"bound orphaned FIN-WAIT-2 lifetime by retransmission time"
+		);
 		value=17;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_LINGER2,&option)==0&&
