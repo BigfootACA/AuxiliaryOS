@@ -566,6 +566,51 @@ int network_selftest_tcp(void){
 			.address=(uintn_t)&value,
 			.length=sizeof(value),
 		};
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_TOS,&option)==0&&
+			endpoint->tos==0xfc&&endpoint->flow.tos==0xfc,
+			"truncate TCP IP_TOS and reserve the ECN bits"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(&owner,SOL_IP,IP_TOS,&option,&option_length)==0&&
+			value==0xfc&&option_length==sizeof(value),
+			"read the normalized TCP IP_TOS value"
+		);
+		value=0;
+		check(tcp_setsockopt(&owner,SOL_IP,IP_TOS,&option)==0,"reset TCP IP_TOS");
+		owner.domain=AF_INET6;
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_IPV6,IPV6_TCLASS,&option)==0&&
+			!endpoint->traffic_class&&!endpoint->flow.traffic_class,
+			"reset TCP IPv6 traffic class with the RFC 3542 sentinel"
+		);
+		value=0xff;
+		check(
+			tcp_setsockopt(&owner,SOL_IPV6,IPV6_TCLASS,&option)==0&&
+			endpoint->traffic_class==0xfc&&endpoint->flow.traffic_class==0xfc,
+			"reserve the TCP IPv6 ECN traffic-class bits"
+		);
+		value=-2;
+		check(
+			tcp_setsockopt(&owner,SOL_IPV6,IPV6_TCLASS,&option)==EINVAL&&
+			endpoint->traffic_class==0xfc,
+			"reject an IPv6 traffic class below the reset sentinel"
+		);
+		value=0;
+		option_length=sizeof(value);
+		check(
+			tcp_getsockopt(&owner,SOL_IPV6,IPV6_TCLASS,&option,&option_length)==0&&
+			value==0xfc&&option_length==sizeof(value),
+			"read the normalized TCP IPv6 traffic class"
+		);
+		owner.domain=AF_INET;
+		value=0;
+		check(tcp_setsockopt(&owner,SOL_IP,IP_TOS,&option)==0,"restore the TCP IPv4 output class");
+		value=3;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_SYNCNT,&option)==0&&
 			endpoint->syn_retries==3,

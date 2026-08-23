@@ -1,5 +1,6 @@
 #include "tcp-private.h"
 
+#define TCP_ECN_MASK 0x03U
 #define TCP_ULP_NAME_MAX 16U
 
 /* endpoint->send_lock is held by the caller. */
@@ -267,9 +268,10 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
 		if((r=tcp_option_read_int(value,&number))!=0)return r;
-		if(number<0||number>UINT8_MAX)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
-		endpoint->tos=(uint8_t)number;
+		endpoint->tos=(uint8_t)(
+			((uint8_t)number&~TCP_ECN_MASK)|(endpoint->tos&TCP_ECN_MASK)
+		);
 		endpoint->flow.tos=endpoint->tos;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
@@ -285,9 +287,12 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	}
 	if(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_TCLASS){
 		if((r=tcp_option_read_int(value,&number))!=0)return r;
-		if(number<0||number>UINT8_MAX)RET(EINVAL);
+		if(number<-1||number>UINT8_MAX)RET(EINVAL);
+		if(number==-1)number=0;
 		spinlock_lock(&endpoint->lock);
-		endpoint->traffic_class=(uint8_t)number;
+		endpoint->traffic_class=(uint8_t)(
+			((uint8_t)number&~TCP_ECN_MASK)|(endpoint->traffic_class&TCP_ECN_MASK)
+		);
 		endpoint->flow.traffic_class=endpoint->traffic_class;
 		spinlock_unlock(&endpoint->lock);
 		return 0;
