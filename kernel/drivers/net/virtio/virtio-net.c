@@ -330,6 +330,11 @@ static int vnet_probe(virtio_device*vdev){
 	}
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_netdev;
 	if((r=vnet_set_queue_pairs(net,net->pair_count))!=0)goto fail_netdev;
+	if(
+		!(vdev->features&BIT(VIRTIO_NET_F_MAC))&&
+		(vdev->features&BIT(VIRTIO_NET_F_CTRL_MAC_ADDR))&&
+		(r=vnet_set_mac_address(dev,mac,sizeof(mac)))!=0
+	)goto fail_netdev;
 	if((r=netdev_set_up(dev,true))!=0)goto fail_netdev;
 	for(uint16_t i=0;i<net->pair_count;i++)virtio_queue_kick(net->pairs[i].rxq);
 	log_info(

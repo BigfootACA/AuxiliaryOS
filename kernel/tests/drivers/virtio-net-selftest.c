@@ -685,6 +685,7 @@ int virtio_net_selftest(void){
 	const uint32_t peer=htonl(0x0a000202);
 	vnet_test_transport test={0};
 	vnet_test_transport hash_only={0};
+	vnet_test_transport generated_mac={0};
 	vnet_test_transport invalid={0};
 	vnet_test_transport invalid_mtu={0};
 	vnet_test_rx received={0};
@@ -724,6 +725,7 @@ int virtio_net_selftest(void){
 	vnet_test_make_ipv6_tcp(ipv6_tcp);
 	test.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	hash_only.ctrl_queue_index=2;
+	generated_mac.ctrl_queue_index=2;
 	invalid.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	invalid_mtu.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	test.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|
@@ -1059,6 +1061,38 @@ unregister:
 		);
 		virtio_unregister_device(&hash_only.vdev);
 	}
+
+	generated_mac.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR);
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==0);
+	if(!r){
+		check(
+			!(generated_mac.driver_features&BIT(TEST_VIRTIO_NET_F_MAC))&&
+			(generated_mac.driver_features&BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR))!=0
+		);
+		check(
+			generated_mac.queue[0].ready&&generated_mac.queue[1].ready&&
+			generated_mac.queue[2].ready&&!generated_mac.queue[3].ready&&!generated_mac.queue[4].ready
+		);
+		check(
+			generated_mac.ctrl_commands==1&&generated_mac.last_ctrl_class==TEST_CTRL_MAC&&
+			generated_mac.last_ctrl_command==TEST_CTRL_MAC_ADDR_SET&&
+			generated_mac.last_ctrl_payload_length==ETH_ALEN&&
+			ethernet_address_valid(generated_mac.device_mac)
+		);
+		dev=vnet_test_find_netdev(generated_mac.device_mac);
+		check(dev!=NULL);
+		if(dev){
+			check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,generated_mac.device_mac,ETH_ALEN));
+			netdev_put(dev),dev=NULL;
+		}
+		virtio_unregister_device(&generated_mac.vdev);
+	}
+
 	invalid.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|
 		BIT(TEST_VIRTIO_NET_F_MQ)|
@@ -1085,6 +1119,7 @@ unregister:
 done:
 	if(test.vdev.driver||test.vdev.queues)virtio_unregister_device(&test.vdev);
 	if(hash_only.vdev.driver||hash_only.vdev.queues)virtio_unregister_device(&hash_only.vdev);
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
 	if(invalid.vdev.driver||invalid.vdev.queues)virtio_unregister_device(&invalid.vdev);
 	if(invalid_mtu.vdev.driver||invalid_mtu.vdev.queues)virtio_unregister_device(&invalid_mtu.vdev);
 	if(failed)log_error("VirtIO net self-test: %d failures",failed);
