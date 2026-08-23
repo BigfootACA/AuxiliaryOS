@@ -96,6 +96,7 @@ typedef struct vnet_test_transport{
 	uint8_t config[24];
 	vnet_test_queue queue[TEST_VNET_QUEUE_COUNT];
 	uint16_t ctrl_queue_index;
+	uint16_t queue_size;
 	uint16_t ctrl_avail_idx;
 	uint16_t ctrl_used_idx;
 	uint8_t device_mac[ETH_ALEN];
@@ -193,9 +194,10 @@ static void vnet_test_store_le32(uint8_t*buffer,uint32_t value){
 
 static void vnet_test_control(vnet_test_transport*test){
 	vnet_test_queue*queue=&test->queue[test->ctrl_queue_index];
+	uint16_t queue_size=test->queue_size?:TEST_VNET_QUEUE_SIZE;
 	while(test->ctrl_avail_idx!=virtio_le16_to_cpu(queue->avail->idx)){
 		uint16_t head=virtio_le16_to_cpu(
-			queue->avail->ring[test->ctrl_avail_idx%TEST_VNET_QUEUE_SIZE]
+			queue->avail->ring[test->ctrl_avail_idx%queue_size]
 		);
 		struct virtio_vring_desc*header_desc;
 		struct virtio_vring_desc*body_desc;
@@ -205,7 +207,7 @@ static void vnet_test_control(vnet_test_transport*test){
 		uint8_t*payload=NULL;
 		uint8_t*ack;
 		size_t payload_length=0;
-		bool valid=head<TEST_VNET_QUEUE_SIZE;
+		bool valid=head<queue_size;
 		if(valid){
 			header_desc=&queue->desc[head];
 			valid=virtio_le16_to_cpu(header_desc->flags)==VIRTIO_DESC_F_NEXT&&
@@ -213,7 +215,7 @@ static void vnet_test_control(vnet_test_transport*test){
 		}
 		if(valid){
 			uint16_t body_id=virtio_le16_to_cpu(header_desc->next);
-			valid=body_id<TEST_VNET_QUEUE_SIZE;
+			valid=body_id<queue_size;
 			body_desc=valid?&queue->desc[body_id]:NULL;
 			if(valid&&virtio_le16_to_cpu(body_desc->flags)==VIRTIO_DESC_F_WRITE)
 				ack_desc=body_desc;
@@ -224,7 +226,7 @@ static void vnet_test_control(vnet_test_transport*test){
 					virtio_le32_to_cpu(payload_desc->len)!=0;
 				if(valid){
 					uint16_t ack_id=virtio_le16_to_cpu(payload_desc->next);
-					valid=ack_id<TEST_VNET_QUEUE_SIZE;
+					valid=ack_id<queue_size;
 					ack_desc=valid?&queue->desc[ack_id]:NULL;
 				}
 			}
@@ -313,8 +315,8 @@ static void vnet_test_control(vnet_test_transport*test){
 		}
 		*ack=accepted?0U:1U;
 		cache_wb_data(ack,sizeof(*ack));
-		queue->used->ring[test->ctrl_used_idx%TEST_VNET_QUEUE_SIZE].id=virtio_cpu_to_le32(head);
-		queue->used->ring[test->ctrl_used_idx%TEST_VNET_QUEUE_SIZE].len=virtio_cpu_to_le32(1);
+		queue->used->ring[test->ctrl_used_idx%queue_size].id=virtio_cpu_to_le32(head);
+		queue->used->ring[test->ctrl_used_idx%queue_size].len=virtio_cpu_to_le32(1);
 		test->ctrl_used_idx++;
 		queue->used->idx=virtio_cpu_to_le16(test->ctrl_used_idx);
 		cache_wb_data(queue->used,sizeof(*queue->used)+sizeof(queue->used->ring[0]));
@@ -328,8 +330,8 @@ static int vnet_test_set_features(virtio_device*vdev,uint64_t features){
 }
 
 static uint16_t vnet_test_get_queue_size(virtio_device*vdev,uint16_t index){
-	(void)vdev;
-	return index<TEST_VNET_QUEUE_COUNT?TEST_VNET_QUEUE_SIZE:0;
+	vnet_test_transport*test=(vnet_test_transport*)vdev;
+	return index<TEST_VNET_QUEUE_COUNT?(test->queue_size?:TEST_VNET_QUEUE_SIZE):0;
 }
 
 static int vnet_test_setup_queue(
@@ -339,7 +341,8 @@ static int vnet_test_setup_queue(
 	vnet_test_transport*test=(vnet_test_transport*)vdev;
 	vnet_test_queue*queue;
 	uintn_t desc_virt,avail_virt,used_virt;
-	if(unlikely(index>=TEST_VNET_QUEUE_COUNT||size!=TEST_VNET_QUEUE_SIZE))RET(EINVAL);
+	uint16_t queue_size=test->queue_size?:TEST_VNET_QUEUE_SIZE;
+	if(unlikely(index>=TEST_VNET_QUEUE_COUNT||size!=queue_size))RET(EINVAL);
 	queue=&test->queue[index];
 	desc_virt=mm_phys_to_virt((uintn_t)desc);
 	avail_virt=mm_phys_to_virt((uintn_t)avail);
@@ -1157,6 +1160,39 @@ unregister:
 			check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
 			netdev_put(dev),dev=NULL;
 		}
+		virtio_unregister_device(&generated_mac.vdev);
+	}
+
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
+	memzero(&generated_mac,sizeof(generated_mac));
+	generated_mac.ctrl_queue_index=2;
+	generated_mac.queue_size=2;
+	generated_mac.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_STATUS)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE);
+	generated_mac.config[6]=TEST_VNET_STATUS_LINK_UP;
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==0);
+	if(!r){
+		check(
+			generated_mac.queue[0].ready&&generated_mac.queue[1].ready&&
+			generated_mac.queue[2].ready
+		);
+		generated_mac.config[6]=TEST_VNET_STATUS_LINK_UP|TEST_VNET_STATUS_ANNOUNCE;
+		check(virtio_interrupt_config(&generated_mac.vdev));
+		for(
+			unsigned wait=0;
+			wait<100&&!__atomic_load_n(&generated_mac.announce_acks,__ATOMIC_ACQUIRE);
+			wait++
+		)task_msleep(1);
+		check(
+			__atomic_load_n(&generated_mac.announce_acks,__ATOMIC_ACQUIRE)==1&&
+			generated_mac.ctrl_commands==1&&generated_mac.last_ctrl_class==TEST_CTRL_ANNOUNCE&&
+			generated_mac.last_ctrl_command==TEST_CTRL_ANNOUNCE_ACK&&
+			generated_mac.last_ctrl_payload_length==0
+		);
 		virtio_unregister_device(&generated_mac.vdev);
 	}
 

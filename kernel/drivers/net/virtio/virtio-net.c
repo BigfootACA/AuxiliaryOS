@@ -37,6 +37,11 @@
 	BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)| \
 	BIT(VIRTIO_NET_F_RSS) \
 )
+#define VNET_CTRL_PAYLOAD_FEATURES ( \
+	BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
+	BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)| \
+	BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS) \
+)
 
 virtio_net*vnet_from_dev(net_device*dev){
 	virtio_net**private=netdev_priv(dev);
@@ -199,7 +204,7 @@ static int vnet_probe(virtio_device*vdev){
 	net_device*dev=NULL;
 	uint64_t wanted;
 	uint8_t mac[ETH_ALEN];
-	uint16_t mtu=VNET_DEFAULT_MTU,configured_mtu,ctrl_index=2,ctrl_size=0;
+	uint16_t mtu=VNET_DEFAULT_MTU,configured_mtu,ctrl_index=2,ctrl_size=0,ctrl_min=2;
 	bool invalid_configured_mac=false;
 	int r;
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_NET))RET(EINVAL);
@@ -270,7 +275,8 @@ static int vnet_probe(virtio_device*vdev){
 	ctrl_index=(uint16_t)(net->max_pair_count*2U);
 	if(vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ)){
 		ctrl_size=vnet_queue_size(vdev,ctrl_index);
-		if(ctrl_size<3){
+		if(vdev->features&VNET_CTRL_PAYLOAD_FEATURES)ctrl_min=3;
+		if(ctrl_size<ctrl_min){
 			r=ENOSPC;
 			goto fail;
 		}
