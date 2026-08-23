@@ -2704,6 +2704,19 @@ int network_selftest_tcp(void){
 		tcp_keepalive_expired_locked(endpoint,7500),
 		"apply TCP_USER_TIMEOUT after the first keepalive probe"
 	);
+	endpoint->state=TCP_FIN_WAIT2;
+	endpoint->released=false;
+	check(
+		tcp_keepalive_state_locked(endpoint),
+		"retain TCP keepalive for an application-owned FIN-WAIT-2 socket"
+	);
+	endpoint->released=true;
+	check(
+		!tcp_keepalive_state_locked(endpoint),
+		"reserve released FIN-WAIT-2 sockets for linger expiry"
+	);
+	endpoint->released=false;
+	endpoint->state=TCP_ESTABLISHED;
 	endpoint->keepalive=true;
 	endpoint->keepalive_interval=75;
 	endpoint->keepalive_probes=2;

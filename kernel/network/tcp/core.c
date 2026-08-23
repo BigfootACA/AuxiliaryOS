@@ -553,7 +553,8 @@ bool tcp_persist_probe_result_locked(
 }
 
 bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint){
-	return endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT;
+	return endpoint->state==TCP_ESTABLISHED||endpoint->state==TCP_CLOSE_WAIT||
+		(endpoint->state==TCP_FIN_WAIT2&&!endpoint->released);
 }
 
 void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now){
