@@ -53,6 +53,10 @@ typedef struct virtio_vsock_hdr{
 
 extern int virtio_vsock_reply_reset_required(uint16_t op,int result);
 extern bool virtio_vsock_tx_defer_required(uint16_t op,int result);
+extern bool virtio_vsock_header_matches(
+	const virtio_vsock_hdr*header,uint64_t src_cid,uint32_t src_port,
+	uint64_t dst_cid,uint32_t dst_port,uint16_t type
+);
 
 static_assert(sizeof(virtio_vsock_config)==8,"VirtIO vsock config mismatch");
 static_assert(sizeof(virtio_vsock_event)==4,"VirtIO vsock event mismatch");

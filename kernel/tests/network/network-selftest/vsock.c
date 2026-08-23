@@ -46,9 +46,16 @@ static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 }
 
 static bool vsock_test_close_detached;
+static unsigned vsock_test_cancel_count;
 
 static void vsock_test_transport_close(vsock_transport_endpoint*endpoint){
 	vsock_test_close_detached=vsock_transport_socket(endpoint)==NULL;
+}
+
+static int vsock_test_transport_cancel(vsock_transport_endpoint*endpoint){
+	(void)endpoint;
+	vsock_test_cancel_count++;
+	return 0;
 }
 
 #define VSOCK_TEST_MAX_SENDS 8U
@@ -183,6 +190,7 @@ static const vsock_transport_ops vsock_test_transport={
 	.release=vsock_test_transport_release,
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
+	.cancel=vsock_test_transport_cancel,
 	.unsent_bytes=vsock_test_transport_unsent_bytes,
 	.writable=vsock_test_transport_writable,
 	.shutdown=vsock_test_transport_shutdown,
@@ -344,6 +352,7 @@ static int network_selftest_vsock_connect_timeout(
 	uint32_t events=0;
 	int socket_error=0,failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	vsock_test_cancel_count=0;
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&options)==0,
 		"create an AF_VSOCK timeout option socket"
@@ -440,7 +449,8 @@ static int network_selftest_vsock_connect_timeout(
 	if(blocking){
 		vsock_test_defer_connect=true;
 		check(
-			socket_connect(socket_from_file(blocking),address,0)==ETIMEDOUT,
+			socket_connect(socket_from_file(blocking),address,0)==ETIMEDOUT&&
+			vsock_test_cancel_count==1U,
 			"expire a blocking AF_VSOCK connection"
 		);
 		blocking_port=vsock_test_last_connect_port;
@@ -488,7 +498,7 @@ static int network_selftest_vsock_connect_timeout(
 			has_bit(events,POLLOUT)&&has_bit(events,POLLWRNORM)&&
 			socket_getsockopt(
 				socket_from_file(nonblocking),SOL_SOCKET,SO_ERROR,&value,&length
-			)==0&&socket_error==ETIMEDOUT,
+			)==0&&socket_error==ETIMEDOUT&&vsock_test_cancel_count==2U,
 			"publish an asynchronous AF_VSOCK timeout through poll and SO_ERROR"
 		);
 		check(

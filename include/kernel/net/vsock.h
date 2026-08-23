@@ -41,6 +41,7 @@ struct vsock_transport_ops{
 		uint32_t flags,bool reserved
 	);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
+	int(*cancel)(vsock_transport_endpoint*endpoint);
 	int(*unsent_bytes)(vsock_transport_endpoint*endpoint,size_t*out);
 	bool(*writable)(void);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);

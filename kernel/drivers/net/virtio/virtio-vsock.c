@@ -179,6 +179,18 @@ static void vsock_packet_header(
 	header->fwd_cnt=virtio_cpu_to_le32(fwd_count);
 }
 
+bool virtio_vsock_header_matches(
+	const virtio_vsock_hdr*header,uint64_t src_cid,uint32_t src_port,
+	uint64_t dst_cid,uint32_t dst_port,uint16_t type
+){
+	if(unlikely(!header))return false;
+	return virtio_le64_to_cpu(header->src_cid)==src_cid&&
+		virtio_le32_to_cpu(header->src_port)==src_port&&
+		virtio_le64_to_cpu(header->dst_cid)==dst_cid&&
+		virtio_le32_to_cpu(header->dst_port)==dst_port&&
+		virtio_le16_to_cpu(header->type)==type;
+}
+
 bool virtio_vsock_tx_defer_required(uint16_t op,int result){
 	if(result!=ENOSPC)return false;
 	return op==VIRTIO_VSOCK_OP_REQUEST||op==VIRTIO_VSOCK_OP_RESPONSE||
@@ -427,10 +439,10 @@ static int virtio_vsock_unsent_bytes(
 		length=virtio_le32_to_cpu(header.length);
 		if(
 			virtio_le16_to_cpu(header.op)!=VIRTIO_VSOCK_OP_RW||
-			virtio_le16_to_cpu(header.type)!=type||
-			virtio_le32_to_cpu(header.src_port)!=local->svm_port||
-			virtio_le64_to_cpu(header.dst_cid)!=peer->svm_cid||
-			virtio_le32_to_cpu(header.dst_port)!=peer->svm_port
+			!virtio_vsock_header_matches(
+				&header,local->svm_cid,local->svm_port,
+				peer->svm_cid,peer->svm_port,type
+			)
 		)continue;
 		if(length>packet->size-sizeof(header))continue;
 		if(length>SIZE_MAX-bytes){
@@ -443,6 +455,57 @@ static int virtio_vsock_unsent_bytes(
 	virtio_vsock_active_put(vs);
 	if(r)return SETERR(r);
 	*out=bytes;
+	return 0;
+}
+
+static int virtio_vsock_cancel(vsock_transport_endpoint*endpoint){
+	virtio_vsock*vs=virtio_vsock_active_get();
+	const sockaddr_vm*local,*peer;
+	list_queue dropped=(list_queue)list_queue_initiator;
+	virtio_vsock_tx_packet*packet;
+	virtio_vsock_hdr header;
+	list*node,*next;
+	uint16_t type;
+	uintn_t flags;
+	bool retry;
+	size_t canceled=0;
+	if(unlikely(!endpoint||!vs)){
+		virtio_vsock_active_put(vs);
+		RET(endpoint?ENETUNREACH:EINVAL);
+	}
+	local=vsock_transport_local(endpoint);
+	peer=vsock_transport_peer(endpoint);
+	type=vsock_transport_type(endpoint);
+	if(unlikely(!local||!peer)){
+		virtio_vsock_active_put(vs);
+		RET(EINVAL);
+	}
+	flags=spinlock_lock_irqsave(&vs->tx_lock);
+	for(node=vs->tx_deferred.head;node;node=next){
+		next=node->next;
+		container_val(found,node,virtio_vsock_tx_packet,node);
+		packet=found;
+		if(packet->size<sizeof(header))continue;
+		memcpy(&header,packet->data,sizeof(header));
+		if(!virtio_vsock_header_matches(
+			&header,local->svm_cid,local->svm_port,
+			peer->svm_cid,peer->svm_port,type
+		))continue;
+		list_queue_remove(&vs->tx_deferred,node);
+		list_queue_push(&dropped,node);
+		canceled++;
+	}
+	if(vs->tx_deferred.count<VSOCK_CONTROL_USER_MAX)
+		virtio_vsock_set_rx_control_blocked(vs,false);
+	retry=vs->tx_deferred.head!=NULL;
+	spinlock_unlock_irqrestore(&vs->tx_lock,flags);
+	while((node=list_queue_pop(&dropped))){
+		container_val(found,node,virtio_vsock_tx_packet,node);
+		free(found);
+	}
+	if(retry)virtio_vsock_schedule_tx_retry(vs);
+	if(canceled)vsock_transport_tx_complete(&virtio_vsock_transport);
+	virtio_vsock_active_put(vs);
 	return 0;
 }
 
@@ -544,6 +607,7 @@ static const vsock_transport_ops virtio_vsock_transport={
 	.release=virtio_vsock_release,
 	.send=virtio_vsock_send,
 	.credit=virtio_vsock_credit,
+	.cancel=virtio_vsock_cancel,
 	.unsent_bytes=virtio_vsock_unsent_bytes,
 	.writable=virtio_vsock_writable,
 	.shutdown=virtio_vsock_shutdown,

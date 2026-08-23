@@ -12,9 +12,17 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/net/vsock.h>
+#include<kernel/virtio/virtio-internal.h>
 #include"../../drivers/net/virtio/virtio-vsock-protocol.h"
 
 static int virtio_vsock_selftest(void){
+	virtio_vsock_hdr connection={
+		.src_cid=virtio_cpu_to_le64(3U),
+		.dst_cid=virtio_cpu_to_le64(42U),
+		.src_port=virtio_cpu_to_le32(5000U),
+		.dst_port=virtio_cpu_to_le32(6000U),
+		.type=virtio_cpu_to_le16(VIRTIO_VSOCK_TYPE_STREAM),
+	};
 	int failed=0;
 #define check(_condition,_message) do{ \
 	if(!(_condition)){ \
@@ -86,6 +94,16 @@ static int virtio_vsock_selftest(void){
 		!virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RW,ENOSPC)&&
 		!virtio_vsock_tx_defer_required(VIRTIO_VSOCK_OP_RST,EFAULT),
 		"control frame retry policy"
+	);
+	check(
+		virtio_vsock_header_matches(
+			&connection,3U,5000U,42U,6000U,VIRTIO_VSOCK_TYPE_STREAM
+		)&&!virtio_vsock_header_matches(
+			&connection,3U,5000U,42U,6001U,VIRTIO_VSOCK_TYPE_STREAM
+		)&&!virtio_vsock_header_matches(
+			&connection,3U,5000U,42U,6000U,VIRTIO_VSOCK_TYPE_SEQPACKET
+		),
+		"queued connection frame matching"
 	);
 	check(
 		sizeof(sockaddr_vm)==sizeof(struct sockaddr)&&

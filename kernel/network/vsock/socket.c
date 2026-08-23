@@ -855,6 +855,7 @@ static bool vsock_transport_expire_connect(
 		expired=true;
 	}
 	spinlock_unlock(&endpoint->lock);
+	if(expired&&ops&&ops->cancel)(void)ops->cancel(endpoint);
 	if(expired&&ops&&ops->close)ops->close(endpoint);
 	return expired;
 }
