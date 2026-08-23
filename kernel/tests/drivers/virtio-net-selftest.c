@@ -1239,6 +1239,31 @@ unregister:
 	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
 	memzero(&generated_mac,sizeof(generated_mac));
 	generated_mac.ctrl_queue_index=2;
+	generated_mac.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_MAC)|
+		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_MQ);
+	memcpy(generated_mac.config,mac,sizeof(mac));
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==0);
+	if(!r){
+		check(
+			generated_mac.queue[0].ready&&generated_mac.queue[1].ready&&
+			generated_mac.queue[2].ready&&!generated_mac.queue[3].ready&&!generated_mac.queue[4].ready
+		);
+		check(
+			generated_mac.device_queue_pairs==1&&generated_mac.ctrl_commands==1&&
+			generated_mac.last_ctrl_class==TEST_CTRL_MQ&&
+			generated_mac.last_ctrl_command==TEST_CTRL_MQ_VQ_PAIRS_SET&&
+			generated_mac.last_ctrl_payload_length==2
+		);
+		virtio_unregister_device(&generated_mac.vdev);
+	}
+
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
+	memzero(&generated_mac,sizeof(generated_mac));
+	generated_mac.ctrl_queue_index=2;
 	generated_mac.queue_size=2;
 	generated_mac.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE);
