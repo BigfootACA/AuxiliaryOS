@@ -23,6 +23,8 @@
 #include<kernel/task/task-api.h>
 #include"rocker-private.h"
 
+#define ROCKER_EVENT_POLL_MS 1000U
+
 static uint32_t rocker_ring_next(const rocker_ring*ring,uint32_t index){
 	return index+1U==ring->size?0:index+1U;
 }
@@ -352,48 +354,10 @@ static void rocker_event_publish(const rocker_pending_event*event){
 	}
 }
 
-int rocker_event_worker(void*arg){
-	rocker*owner=arg;
-	rocker_ring*ring;
-	if(unlikely(!owner))RET(EINVAL);
-	ring=&owner->event_ring;
-	for(;;){
-		rocker_pending_event event;
-		uintn_t flags;
-		int r;
-		flags=spinlock_lock_irqsave(&ring->lock);
-		while(!owner->event_worker_stopping&&!owner->event_pending_count){
-			r=wait_queue_wait_guarded_irqsave(
-				&owner->event_wait,&ring->lock,&flags
-			);
-			if(r){
-				spinlock_unlock_irqrestore(&ring->lock,flags);
-				return r;
-			}
-		}
-		if(owner->event_worker_stopping){
-			spinlock_unlock_irqrestore(&ring->lock,flags);
-			break;
-		}
-		event=owner->event_pending[owner->event_pending_tail];
-		owner->event_pending_tail=(owner->event_pending_tail+1U)%ARRAYLEN(owner->event_pending);
-		owner->event_pending_count--;
-		spinlock_unlock_irqrestore(&ring->lock,flags);
-		rocker_event_publish(&event);
-	}
-	return 0;
-}
-
-bool rocker_event_irq(unsigned irq,void*arg){
-	rocker*owner=arg;
-	rocker_ring*ring;
+static uint32_t rocker_event_drain_locked(rocker*owner,rocker_ring*ring){
 	rocker_desc*desc;
 	uint32_t index;
 	uint32_t credits=0;
-	(void)irq;
-	if(unlikely(!owner))return false;
-	ring=&owner->event_ring;
-	spinlock_lock(&ring->lock);
 	while((desc=rocker_ring_complete(ring,&index))){
 		const uint8_t*data=ring->data+index*ring->data_size;
 		size_t length=MIN((size_t)desc->tlv_size,ring->data_size);
@@ -427,6 +391,57 @@ bool rocker_event_irq(unsigned irq,void*arg){
 		rocker_ring_prepare(ring,index);
 		if(!rocker_ring_recycle(ring,index))credits++;
 	}
+	return credits;
+}
+
+int rocker_event_worker(void*arg){
+	rocker*owner=arg;
+	rocker_ring*ring;
+	if(unlikely(!owner))RET(EINVAL);
+	ring=&owner->event_ring;
+	for(;;){
+		rocker_pending_event event;
+		uintn_t flags;
+		int r;
+		flags=spinlock_lock_irqsave(&ring->lock);
+		while(!owner->event_worker_stopping&&!owner->event_pending_count){
+			r=wait_queue_wait_guarded_irqsave_timeout(
+				&owner->event_wait,&ring->lock,&flags,ROCKER_EVENT_POLL_MS
+			);
+			if(r==ETIMEDOUT){
+				uint32_t credits=rocker_event_drain_locked(owner,ring);
+				spinlock_unlock_irqrestore(&ring->lock,flags);
+				rocker_ring_credit(ring,credits);
+				flags=spinlock_lock_irqsave(&ring->lock);
+				continue;
+			}
+			if(r){
+				spinlock_unlock_irqrestore(&ring->lock,flags);
+				return r;
+			}
+		}
+		if(owner->event_worker_stopping){
+			spinlock_unlock_irqrestore(&ring->lock,flags);
+			break;
+		}
+		event=owner->event_pending[owner->event_pending_tail];
+		owner->event_pending_tail=(owner->event_pending_tail+1U)%ARRAYLEN(owner->event_pending);
+		owner->event_pending_count--;
+		spinlock_unlock_irqrestore(&ring->lock,flags);
+		rocker_event_publish(&event);
+	}
+	return 0;
+}
+
+bool rocker_event_irq(unsigned irq,void*arg){
+	rocker*owner=arg;
+	rocker_ring*ring;
+	uint32_t credits;
+	(void)irq;
+	if(unlikely(!owner))return false;
+	ring=&owner->event_ring;
+	spinlock_lock(&ring->lock);
+	credits=rocker_event_drain_locked(owner,ring);
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
 	return credits!=0;
