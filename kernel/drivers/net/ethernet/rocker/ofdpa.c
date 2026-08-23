@@ -43,6 +43,10 @@ static uint32_t rocker_ofdpa_cpu_group(const rocker_port*port){
 		ROCKER_GROUP_VLAN_MASK;
 }
 
+static uint32_t rocker_ofdpa_port_group(const rocker_port*port){
+	return rocker_ofdpa_cpu_group(port)|(port->pport&ROCKER_GROUP_PORT_MASK);
+}
+
 static int rocker_ofdpa_begin(
 	rocker_tlv_cursor*cursor,uint16_t command,size_t*info
 ){
@@ -169,16 +173,13 @@ static int rocker_ofdpa_prepare_acl(
 	return rocker_tlv_nest_end(cursor,info);
 }
 
-static int rocker_ofdpa_prepare_cpu_group(
-	rocker_port*port,rocker_tlv_cursor*cursor,void*arg
+static int rocker_ofdpa_prepare_l2_group(
+	rocker_tlv_cursor*cursor,uint32_t group,uint32_t out_pport
 ){
 	uint16_t command=ROCKER_CMD_TYPE_OF_DPA_GROUP_ADD;
-	uint32_t group=rocker_ofdpa_cpu_group(port);
-	uint32_t out_pport=0;
 	uint8_t pop_vlan=1;
 	size_t info;
 	int r;
-	(void)arg;
 	if((r=rocker_ofdpa_begin(cursor,command,&info)))return r;
 	if(rocker_tlv_put(cursor,ROCKER_TLV_OF_DPA_GROUP_ID,&group,sizeof(group)))
 		RET(EMSGSIZE);
@@ -189,6 +190,24 @@ static int rocker_ofdpa_prepare_cpu_group(
 		cursor,ROCKER_TLV_OF_DPA_POP_VLAN,&pop_vlan,sizeof(pop_vlan)
 	))RET(EMSGSIZE);
 	return rocker_tlv_nest_end(cursor,info);
+}
+
+static int rocker_ofdpa_prepare_cpu_group(
+	rocker_port*port,rocker_tlv_cursor*cursor,void*arg
+){
+	(void)arg;
+	return rocker_ofdpa_prepare_l2_group(
+		cursor,rocker_ofdpa_cpu_group(port),0
+	);
+}
+
+static int rocker_ofdpa_prepare_port_group(
+	rocker_port*port,rocker_tlv_cursor*cursor,void*arg
+){
+	(void)arg;
+	return rocker_ofdpa_prepare_l2_group(
+		cursor,rocker_ofdpa_port_group(port),port->pport
+	);
 }
 
 static int rocker_ofdpa_prepare_flow_delete(
@@ -237,8 +256,7 @@ static void rocker_ofdpa_delete_flow(
 	);
 }
 
-static void rocker_ofdpa_delete_group(rocker_port*port){
-	uint32_t group=rocker_ofdpa_cpu_group(port);
+static void rocker_ofdpa_delete_group(rocker_port*port,uint32_t group){
 	(void)rocker_command(
 		port,rocker_ofdpa_prepare_group_delete,NULL,&group,
 		ROCKER_OFDPA_COMMAND_TIMEOUT_MS
@@ -246,7 +264,8 @@ static void rocker_ofdpa_delete_group(rocker_port*port){
 }
 
 int rocker_ofdpa_port_init(rocker_port*port){
-	bool group=false;
+	bool cpu_group=false;
+	bool port_group=false;
 	bool acl=false;
 	bool vlan=false;
 	int r;
@@ -254,7 +273,9 @@ int rocker_ofdpa_port_init(rocker_port*port){
 	if(port->ofdpa_ready)return 0;
 	port->internal_vlan=ROCKER_OFDPA_INTERNAL_VLAN_BASE+(uint16_t)port->number;
 	if((r=rocker_ofdpa_command(port,rocker_ofdpa_prepare_cpu_group)))goto fail;
-	group=true;
+	cpu_group=true;
+	if((r=rocker_ofdpa_command(port,rocker_ofdpa_prepare_port_group)))goto fail;
+	port_group=true;
 	if((r=rocker_ofdpa_command(port,rocker_ofdpa_prepare_acl)))goto fail;
 	acl=true;
 	if((r=rocker_ofdpa_command(port,rocker_ofdpa_prepare_vlan)))goto fail;
@@ -265,7 +286,8 @@ int rocker_ofdpa_port_init(rocker_port*port){
 fail:
 	if(vlan)rocker_ofdpa_delete_flow(port,ROCKER_OFDPA_COOKIE_VLAN);
 	if(acl)rocker_ofdpa_delete_flow(port,ROCKER_OFDPA_COOKIE_ACL);
-	if(group)rocker_ofdpa_delete_group(port);
+	if(port_group)rocker_ofdpa_delete_group(port,rocker_ofdpa_port_group(port));
+	if(cpu_group)rocker_ofdpa_delete_group(port,rocker_ofdpa_cpu_group(port));
 	return r;
 }
 
@@ -275,5 +297,6 @@ void rocker_ofdpa_port_fini(rocker_port*port){
 	rocker_ofdpa_delete_flow(port,ROCKER_OFDPA_COOKIE_INGRESS);
 	rocker_ofdpa_delete_flow(port,ROCKER_OFDPA_COOKIE_VLAN);
 	rocker_ofdpa_delete_flow(port,ROCKER_OFDPA_COOKIE_ACL);
-	rocker_ofdpa_delete_group(port);
+	rocker_ofdpa_delete_group(port,rocker_ofdpa_port_group(port));
+	rocker_ofdpa_delete_group(port,rocker_ofdpa_cpu_group(port));
 }
