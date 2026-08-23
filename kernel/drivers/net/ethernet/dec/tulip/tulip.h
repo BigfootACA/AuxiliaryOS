@@ -15,8 +15,8 @@
 #include<kernel/task/task.h>
 
 #define TULIP_IO_SIZE             0x80U
-#define TULIP_RX_RING_SIZE        16U
-#define TULIP_TX_RING_SIZE        8U
+#define TULIP_RX_RING_SIZE        128U
+#define TULIP_TX_RING_SIZE        32U
 #define TULIP_BUFFER_SIZE         1536U
 #define TULIP_SETUP_FRAME_SIZE    192U
 #define TULIP_RX_BUDGET           32U
