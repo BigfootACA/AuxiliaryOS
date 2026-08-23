@@ -215,9 +215,26 @@ fail:
 	return r;
 }
 
+static int rocker_prepare_set_mtu(
+	rocker_port*port,rocker_tlv_cursor*cursor,void*arg
+){
+	uint16_t command=ROCKER_CMD_TYPE_SET_PORT_SETTINGS;
+	uint16_t mtu=(uint16_t)*(uint32_t*)arg;
+	uint32_t pport=port->pport;
+	size_t info;
+	if(rocker_tlv_put(cursor,ROCKER_TLV_CMD_TYPE,&command,sizeof(command)))RET(EMSGSIZE);
+	info=rocker_tlv_nest_start(cursor,ROCKER_TLV_CMD_INFO);
+	if(info==SIZE_MAX)RET(EMSGSIZE);
+	if(rocker_tlv_put(cursor,ROCKER_TLV_PORT_SETTINGS_PPORT,&pport,sizeof(pport)))RET(EMSGSIZE);
+	if(rocker_tlv_put(cursor,ROCKER_TLV_PORT_SETTINGS_MTU,&mtu,sizeof(mtu)))RET(EMSGSIZE);
+	return rocker_tlv_nest_end(cursor,info);
+}
+
 static int rocker_port_set_mtu(net_device*dev,uint32_t mtu){
-	(void)dev;
-	return mtu>=68U&&mtu<=9000U?0:EINVAL;
+	rocker_port*port=dev?*(rocker_port**)netdev_priv(dev):NULL;
+	if(unlikely(!port))RET(ENODEV);
+	if(mtu<68U||mtu>9000U)RET(EINVAL);
+	return rocker_command(port,rocker_prepare_set_mtu,NULL,&mtu,100);
 }
 
 typedef struct rocker_settings{
