@@ -181,7 +181,11 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	pair->tx_count=vnet_queue_size(net->vdev,tx_index);
 	if(
 		!pair->rx_count||!pair->tx_count||
-		(net->vdev->legacy&&pair->tx_count<2U)
+		(
+			net->vdev->legacy&&
+			!(net->vdev->features&BIT(VNET_F_ANY_LAYOUT))&&
+			pair->tx_count<2U
+		)
 	)RET(ENOSPC);
 	pair->rxq=virtio_queue_create(net->vdev,rx_index,pair->rx_count);
 	if(pair->rxq)pair->txq=virtio_queue_create(net->vdev,tx_index,pair->tx_count);
@@ -237,6 +241,7 @@ static int vnet_probe(virtio_device*vdev){
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX);
+	if(vdev->legacy)wanted|=BIT(VNET_F_ANY_LAYOUT);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
 			BIT(VIRTIO_NET_F_MQ)|
@@ -419,7 +424,8 @@ static virtio_driver vnet_driver={
 		BIT(VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
 		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
-		BIT(VIRTIO_NET_F_RSS)|BIT(VIRTIO_NET_F_SPEED_DUPLEX),
+		BIT(VIRTIO_NET_F_RSS)|BIT(VIRTIO_NET_F_SPEED_DUPLEX)|
+		BIT(VNET_F_ANY_LAYOUT),
 	.probe=vnet_probe,
 	.remove=vnet_remove,
 };

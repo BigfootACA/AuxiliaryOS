@@ -458,8 +458,12 @@ static vnet_buffer*vnet_tx_buffer(vnet_queue_pair*pair){
 	return selected;
 }
 
+static bool vnet_tx_contiguous(const virtio_net*net){
+	return !net->vdev->legacy||(net->vdev->features&BIT(VNET_F_ANY_LAYOUT));
+}
+
 static bool vnet_tx_available(vnet_queue_pair*pair){
-	size_t descriptors=pair->net->vdev->legacy?2U:1U;
+	size_t descriptors=vnet_tx_contiguous(pair->net)?1U:2U;
 	uintn_t flags;
 	bool available=false;
 	flags=spinlock_lock_irqsave(&pair->lock);
@@ -495,7 +499,7 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 	vnet_prepare_tx_checksum(
 		pair->net,header,selected->data+pair->net->header_length,length
 	);
-	if(pair->net->vdev->legacy){
+	if(!vnet_tx_contiguous(pair->net)){
 		sg[0]=(virtio_sg){
 			.addr=selected->data,
 			.length=pair->net->header_length,

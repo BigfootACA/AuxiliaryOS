@@ -44,6 +44,7 @@
 #define TEST_VIRTIO_NET_F_GUEST_ANNOUNCE 21
 #define TEST_VIRTIO_NET_F_MQ 22
 #define TEST_VIRTIO_NET_F_CTRL_MAC_ADDR 23
+#define TEST_VIRTIO_F_ANY_LAYOUT 27
 #define TEST_VIRTIO_NET_F_HASH_REPORT 57
 #define TEST_VIRTIO_NET_F_RSS 60
 #define TEST_VIRTIO_NET_F_SPEED_DUPLEX 63
@@ -1262,6 +1263,37 @@ unregister:
 	generated_mac.vdev.legacy=true;
 	r=virtio_register_device(&generated_mac.vdev);
 	check(r==ENOSPC&&!generated_mac.vdev.driver&&!generated_mac.vdev.queues);
+
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
+	memzero(&generated_mac,sizeof(generated_mac));
+	generated_mac.queue_size=1;
+	generated_mac.features=BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_F_ANY_LAYOUT);
+	memcpy(generated_mac.config,mac,sizeof(mac));
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	generated_mac.vdev.legacy=true;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==0);
+	if(!r){
+		vnet_test_queue*legacy_tx=&generated_mac.queue[1];
+		check((generated_mac.driver_features&BIT(TEST_VIRTIO_F_ANY_LAYOUT))!=0);
+		dev=vnet_test_find_netdev(mac);
+		check(dev!=NULL);
+		if(dev){
+			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
+			check(virtio_le16_to_cpu(legacy_tx->avail->idx)==1);
+			head=virtio_le16_to_cpu(legacy_tx->avail->ring[0]);
+			check(
+				head==0&&virtio_le16_to_cpu(legacy_tx->desc[head].flags)==0&&
+				virtio_le32_to_cpu(legacy_tx->desc[head].len)==TEST_VNET_LEGACY_HDR_LEN+ETH_ZLEN
+			);
+			check(vnet_test_complete_tx(legacy_tx));
+			check(virtio_interrupt_queues(&generated_mac.vdev));
+			netdev_put(dev),dev=NULL;
+		}
+		virtio_unregister_device(&generated_mac.vdev);
+	}
 
 	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
 	memzero(&generated_mac,sizeof(generated_mac));
