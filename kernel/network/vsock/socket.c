@@ -113,6 +113,7 @@ static wait_queue vsock_timer_wait=wait_queue_initiator("vsock-timer");
 static vsock_transport_endpoint*vsock_transport_endpoints;
 static vsock_socket_state*vsock_socket_states;
 static const vsock_transport_ops*vsock_transport;
+static uint64_t vsock_transport_generation;
 static task*vsock_timer_task;
 static atomic32 vsock_next_port=ATOMIC32_VALUE(UINT16_MAX+1U);
 
@@ -520,6 +521,7 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 		RET(EEXIST);
 	}
 	vsock_transport=ops;
+	vsock_transport_generation++;
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->listener&&!endpoint->closed)endpoint->ops=ops;
@@ -540,6 +542,7 @@ int vsock_transport_unregister(const vsock_transport_ops*ops){
 		RET(ENOENT);
 	}
 	vsock_transport=NULL;
+	vsock_transport_generation++;
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->ops!=ops){
@@ -1049,10 +1052,13 @@ static void vsock_host_poll_put(void*owner){
 	vsock_transport_endpoint_put(owner);
 }
 
-static const vsock_transport_ops*vsock_transport_current(void){
+static const vsock_transport_ops*vsock_transport_current(
+	uint64_t*generation
+){
 	const vsock_transport_ops*ops;
 	spinlock_lock(&vsock_transport_lock);
 	ops=vsock_transport;
+	if(generation)*generation=vsock_transport_generation;
 	spinlock_unlock(&vsock_transport_lock);
 	return ops;
 }
@@ -1071,10 +1077,11 @@ static int vsock_host_endpoint_register(
 ){
 	vsock_transport_endpoint*endpoint,*it;
 	const vsock_transport_ops*ops;
+	uint64_t generation;
 	uint32_t local_cid;
 	if(unlikely(!local||!out||(!listener&&!peer)))RET(EINVAL);
 	*out=NULL;
-	ops=vsock_transport_current();
+	ops=vsock_transport_current(&generation);
 	if(!ops)RET(ENETUNREACH);
 	local_cid=ops->get_local_cid();
 	if(local_cid==VMADDR_CID_ANY)RET(ENETUNREACH);
@@ -1099,6 +1106,11 @@ static int vsock_host_endpoint_register(
 	endpoint->receive_limit=sock?
 		vsock_socket_receive_limit(sock):VSOCK_DEFAULT_BUFFER_SIZE;
 	spinlock_lock(&vsock_transport_lock);
+	if(vsock_transport!=ops||vsock_transport_generation!=generation){
+		spinlock_unlock(&vsock_transport_lock);
+		free(endpoint);
+		RET(ENETUNREACH);
+	}
 	for(it=vsock_transport_endpoints;it;it=it->next)
 		if(
 			!it->closed&&
@@ -1283,7 +1295,7 @@ static int vsock_host_connect(
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
 	}
-	ops=vsock_transport_current();
+	ops=vsock_transport_current(NULL);
 	if(!ops)RET(ENETUNREACH);
 	if((r=unix_operations.getname(sock,&current,false))!=0)return r;
 	if(current.length<=offsetof(struct sockaddr_un,sun_path)){
@@ -1312,6 +1324,11 @@ static int vsock_host_connect(
 		r=vsock_host_endpoint_new(sock,&local,peer,&endpoint);
 		if(r)return r;
 	}
+	spinlock_lock(&endpoint->lock);
+	ops=endpoint->ops;
+	r=endpoint->closed||!ops?ENETUNREACH:0;
+	spinlock_unlock(&endpoint->lock);
+	if(r)goto fail;
 	timeout=vsock_socket_connect_timeout(sock);
 	now=timer_read_milliseconds();
 	deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
@@ -2194,7 +2211,7 @@ static int vsock_listen(socket*sock,int backlog){
 		if(r)return SETERR(r);
 	}
 	if((r=unix_operations.listen(sock,backlog))!=0)return r;
-	if(!vsock_transport_current())return 0;
+	if(!vsock_transport_current(NULL))return 0;
 	endpoint=vsock_transport_socket_get(sock);
 	if(endpoint){
 		spinlock_lock(&endpoint->lock);
