@@ -25,6 +25,7 @@
 #define PCNET_MAX_MTU          1500U
 #define PCNET_MIN_MTU          68U
 #define PCNET_RX_BUDGET        64U
+#define PCNET_LINK_POLL_MS     UINT64_C(2000)
 
 #define PCNET_RDP              0x10U
 #define PCNET_RAP              0x12U
@@ -60,6 +61,8 @@
 
 #define PCNET_CSR15_PROMISC    0x8000U
 
+#define PCNET_BCR4             4U
+#define PCNET_BCR4_LINK_DOWN   0x00c0U
 #define PCNET_BCR20            20U
 #define PCNET_BCR20_32BIT      0x0002U
 
@@ -133,6 +136,8 @@ struct pcnet_private{
 	bool stopping;
 	bool removing;
 	bool worker_active;
+	bool link_up;
+	bool link_known;
 	bool irq_registered;
 	bool vectors_allocated;
 };
@@ -200,12 +205,18 @@ static inline void pcnet_write_bcr(pcnet_private*p,unsigned bcr,uint16_t value){
 	pcnet_io_write16(p,PCNET_BDP,value);
 }
 
+static inline uint16_t pcnet_read_bcr(pcnet_private*p,unsigned bcr){
+	pcnet_select_csr(p,bcr);
+	return pcnet_io_read16(p,PCNET_BDP);
+}
+
 extern int pcnet_alloc_buffers(pcnet_private*p);
 extern void pcnet_free_buffers(pcnet_private*p);
 extern int pcnet_hw_start(pcnet_private*p);
 extern int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]);
 extern int pcnet_quiesce_dma(pcnet_private*p);
 extern int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags);
+extern bool pcnet_link_up_locked(pcnet_private*p);
 extern void pcnet_tx_reclaim_locked(pcnet_private*p);
 extern bool pcnet_rx_process(pcnet_private*p);
 extern int pcnet_worker(void*arg);

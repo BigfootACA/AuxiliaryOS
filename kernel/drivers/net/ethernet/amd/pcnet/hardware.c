@@ -178,6 +178,11 @@ int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags){
 	return 0;
 }
 
+bool pcnet_link_up_locked(pcnet_private*p){
+	if(unlikely(!p||!p->io))return false;
+	return pcnet_read_bcr(p,PCNET_BCR4)!=PCNET_BCR4_LINK_DOWN;
+}
+
 void pcnet_tx_reclaim_locked(pcnet_private*p){
 	bool freed=false;
 	while(p->tx_used){

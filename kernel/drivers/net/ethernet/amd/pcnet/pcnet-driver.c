@@ -20,6 +20,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 #include"pcnet.h"
 
@@ -42,6 +43,26 @@ static void pcnet_enable_device_irq(pcnet_private*p){
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
 }
 
+static void pcnet_update_link(pcnet_private*p){
+	bool changed,link;
+	uintn_t flags;
+	if(unlikely(!p||!p->netdev))return;
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(!p->running||p->stopping){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return;
+	}
+	link=pcnet_link_up_locked(p);
+	changed=!p->link_known||p->link_up!=link;
+	p->link_up=link;
+	p->link_known=true;
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	if(!changed)return;
+	(void)netdev_set_link_settings(p->netdev,NETDEV_SPEED_UNKNOWN,NETDEV_DUPLEX_UNKNOWN);
+	(void)netdev_set_carrier(p->netdev,link);
+	log_info("%s: link %s",p->netdev->name,link?"up":"down");
+}
+
 static int pcnet_open(net_device*dev){
 	pcnet_private*p=pcnet_from_netdev(dev);
 	uintn_t flags;
@@ -54,6 +75,8 @@ static int pcnet_open(net_device*dev){
 	}
 	p->stopping=false;
 	p->pending=0;
+	p->link_up=false;
+	p->link_known=false;
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	if((r=pcnet_alloc_buffers(p))!=0)return r;
 	pci_set_master(p->pdev);
@@ -76,7 +99,7 @@ static int pcnet_open(net_device*dev){
 	if((r=pcnet_hw_start(p))!=0)goto fail_irq;
 	irq_enable(p->irq);
 	pcnet_enable_device_irq(p);
-	(void)netdev_set_carrier(dev,true);
+	pcnet_update_link(p);
 	return 0;
 fail_irq:
 	if(p->pdev->irq_mode!=PCI_IRQ_LEGACY)irq_disable(p->irq);
@@ -143,7 +166,7 @@ static int pcnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	unsigned index;
 	if(unlikely(!p||!packet||length<14U||length>dev->mtu+14U))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(!p->running){
+	if(!p->running||!p->link_up){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENETDOWN);
 	}
@@ -197,6 +220,7 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 		p->running=true;
 		pcnet_enable_device_irq(p);
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		pcnet_update_link(p);
 		return 0;
 	}
 	recover=pcnet_hw_start(p);
@@ -204,7 +228,8 @@ static int pcnet_set_mac(net_device*dev,const void*address,size_t length){
 	p->running=!recover;
 	if(!recover)pcnet_enable_device_irq(p);
 	spinlock_unlock_irqrestore(&p->lock,flags);
-	if(recover){
+	if(!recover)pcnet_update_link(p);
+	else{
 		(void)netdev_set_carrier(dev,false);
 		log_error("pcnet MAC-address recovery failed: %s",strerror(recover));
 	}
@@ -376,11 +401,19 @@ bool pcnet_interrupt(unsigned irq,void*arg){
 
 int pcnet_worker(void*arg){
 	pcnet_private*p=arg;
+	uint64_t last_link_poll=timer_read_milliseconds();
 	for(;;){
 		uint16_t pending;
+		bool poll_link=false;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
-			int r=wait_queue_wait_guarded_irqsave(&p->worker_wait,&p->lock,&flags);
+			int r=wait_queue_wait_guarded_irqsave_timeout(
+				&p->worker_wait,&p->lock,&flags,PCNET_LINK_POLL_MS
+			);
+			if(r==ETIMEDOUT){
+				poll_link=true;
+				break;
+			}
 			if(r){
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				return r;
@@ -394,6 +427,7 @@ int pcnet_worker(void*arg){
 		p->pending=0;
 		p->worker_active=true;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(timer_read_milliseconds()-last_link_poll>=PCNET_LINK_POLL_MS)poll_link=true;
 		if(pending&(PCNET_CSR0_BABL|PCNET_CSR0_MISS)){
 			flags=spinlock_lock_irqsave(&p->netdev->lock);
 			if(pending&PCNET_CSR0_BABL)p->netdev->stats.tx_errors++;
@@ -407,6 +441,10 @@ int pcnet_worker(void*arg){
 		}
 		if(pending&(PCNET_CSR0_RINT|PCNET_CSR0_MISS))
 			(void)pcnet_rx_process(p);
+		if(poll_link){
+			pcnet_update_link(p);
+			last_link_poll=timer_read_milliseconds();
+		}
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running&&!p->stopping){
 			uint16_t status=pcnet_read_csr(p,PCNET_CSR0);
