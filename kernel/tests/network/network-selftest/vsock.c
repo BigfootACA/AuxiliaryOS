@@ -1298,7 +1298,18 @@ static int network_selftest_vsock_transport_reset(void){
 		"connect a separate AF_VSOCK peer reset endpoint"
 	);
 	if(reset_client&&reset_local.length==sizeof(reset_client_address)){
+		socket_address reset_peer={0};
 		memcpy(&reset_client_address,reset_local.data,sizeof(reset_client_address));
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VSOCK_TEST_LOCAL_CID,reset_client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_RESPONSE,0,16U,10U,NULL,0
+			)==EINVAL&&socket_getname(
+				socket_from_file(reset_client),&reset_peer,true
+			)==0&&reset_peer.length==sizeof(sockaddr_vm),
+			"reject a duplicate AF_VSOCK response without closing the connection"
+		);
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,

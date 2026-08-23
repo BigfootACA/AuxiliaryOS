@@ -752,15 +752,11 @@ static void vsock_host_listener_drop_pending(
 	}
 }
 
-int vsock_transport_set_connected(
+/* endpoint->lock is held by the caller. */
+static int vsock_transport_set_connected_locked(
 	vsock_transport_endpoint*endpoint,int error
 ){
-	if(unlikely(!endpoint))RET(EINVAL);
-	spinlock_lock(&endpoint->lock);
-	if(endpoint->closed){
-		spinlock_unlock(&endpoint->lock);
-		RET(ECANCELED);
-	}
+	if(endpoint->closed)return ECANCELED;
 	vsock_transport_set_error_locked(endpoint,error);
 	endpoint->connected=!error;
 	endpoint->connect_deadline=0;
@@ -770,8 +766,18 @@ int vsock_transport_set_connected(
 		spinlock_unlock(&endpoint->sock->lock);
 	}
 	vsock_host_wake(endpoint);
-	spinlock_unlock(&endpoint->lock);
 	return 0;
+}
+
+int vsock_transport_set_connected(
+	vsock_transport_endpoint*endpoint,int error
+){
+	int r;
+	if(unlikely(!endpoint))RET(EINVAL);
+	spinlock_lock(&endpoint->lock);
+	r=vsock_transport_set_connected_locked(endpoint,error);
+	spinlock_unlock(&endpoint->lock);
+	return r?SETERR(r):0;
 }
 
 int vsock_transport_set_shutdown(vsock_transport_endpoint*endpoint,int how){
@@ -975,6 +981,15 @@ int vsock_transport_rx(
 		RET(EPROTOTYPE);
 	}
 	vsock_transport_update_credit_locked(endpoint,buf_alloc,fwd_count);
+	if(op==VSOCK_TRANSPORT_OP_RESPONSE){
+		int response_result;
+		if(endpoint->closed)response_result=ECANCELED;
+		else if(endpoint->connected)response_result=EINVAL;
+		else response_result=vsock_transport_set_connected_locked(endpoint,0);
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		return response_result?SETERR(response_result):0;
+	}
 	if(!endpoint->connected&&op==VSOCK_TRANSPORT_OP_INVALID){
 		spinlock_unlock(&endpoint->lock);
 		vsock_transport_endpoint_put(endpoint);
@@ -987,11 +1002,6 @@ int vsock_transport_rx(
 		RET(EPROTO);
 	}
 	spinlock_unlock(&endpoint->lock);
-	if(op==VSOCK_TRANSPORT_OP_RESPONSE){
-		vsock_transport_set_connected(endpoint,0);
-		vsock_transport_endpoint_put(endpoint);
-		return 0;
-	}
 	if(op==VSOCK_TRANSPORT_OP_RST){
 		vsock_transport_abort_endpoint(endpoint,ECONNRESET);
 		vsock_transport_endpoint_put(endpoint);
