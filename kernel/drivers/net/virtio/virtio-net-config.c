@@ -197,12 +197,13 @@ static void vnet_process_config(virtio_net*net){
 	net_device*dev;
 	uint16_t status;
 	uintn_t flags;
-	bool active;
+	bool active,carrier;
 	int r;
 	if((r=vnet_read_status(net,&status))!=0){
 		log_warn("virtio-net: read device status failed: %s",strerror(r));
 		return;
 	}
+	carrier=(status&VIRTIO_NET_S_LINK_UP)!=0;
 	flags=spinlock_lock_irqsave(&net->lock);
 	dev=net->netdev;
 	active=dev&&net->admin_up&&!net->stopping;
@@ -216,9 +217,17 @@ static void vnet_process_config(virtio_net*net){
 	flags=spinlock_lock_irqsave(&net->lock);
 	active=active&&net->netdev==dev&&net->admin_up&&!net->stopping;
 	spinlock_unlock_irqrestore(&net->lock,flags);
-	if(active&&(status&VIRTIO_NET_S_LINK_UP)&&(r=vnet_update_link_settings(net))!=0)
+	if(active&&carrier&&(r=vnet_update_link_settings(net))!=0)
 		log_warn("%s: update link settings failed: %s",dev->name,strerror(r));
-	if(active)(void)netdev_set_carrier(dev,(status&VIRTIO_NET_S_LINK_UP)!=0);
+	flags=spinlock_lock_irqsave(&net->lock);
+	active=active&&net->netdev==dev&&net->admin_up&&!net->stopping;
+	if(active){
+		net->carrier_up=carrier;
+		if(carrier)(void)netdev_tx_wake(dev);
+		else (void)netdev_tx_stop(dev);
+		(void)netdev_set_carrier(dev,carrier);
+	}
+	spinlock_unlock_irqrestore(&net->lock,flags);
 }
 
 void vnet_config_changed(virtio_device*vdev){

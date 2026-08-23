@@ -61,15 +61,20 @@ static int vnet_open(net_device*dev){
 	}
 	net->admin_up=true;
 	spinlock_unlock_irqrestore(&net->lock,flags);
-	if((r=vnet_link_up(net,&carrier))!=0||
-		(carrier&&(r=vnet_update_link_settings(net))!=0)||
-		(r=netdev_set_carrier(dev,carrier))!=0){
-		flags=spinlock_lock_irqsave(&net->lock);
-		net->admin_up=false;
-		spinlock_unlock_irqrestore(&net->lock,flags);
-		return r;
+	if((r=vnet_link_up(net,&carrier))==0&&carrier)
+		r=vnet_update_link_settings(net);
+	flags=spinlock_lock_irqsave(&net->lock);
+	if(!r&&net->stopping)r=ENODEV;
+	if(!r){
+		net->carrier_up=carrier;
+		r=netdev_set_carrier(dev,carrier);
 	}
-	return 0;
+	if(r){
+		net->admin_up=false;
+		net->carrier_up=false;
+	}
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	return r;
 }
 
 static int vnet_stop(net_device*dev){
@@ -78,6 +83,7 @@ static int vnet_stop(net_device*dev){
 	if(unlikely(!net))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&net->lock);
 	net->admin_up=false;
+	net->carrier_up=false;
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	return netdev_set_carrier(dev,false);
 }
@@ -88,6 +94,7 @@ static void vnet_stop_workers(virtio_net*net){
 	flags=spinlock_lock_irqsave(&net->lock);
 	net->stopping=true;
 	net->admin_up=false;
+	net->carrier_up=false;
 	wait_queue_wake_all(&net->config_wait);
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	for(uint16_t i=0;i<net->pair_count;i++){

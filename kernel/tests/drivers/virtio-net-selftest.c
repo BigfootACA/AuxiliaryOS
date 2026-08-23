@@ -875,9 +875,11 @@ int virtio_net_selftest(void){
 	test.config[6]=0;
 	check(virtio_interrupt_config(&test.vdev));
 	check(vnet_test_wait_running(dev,false));
+	check(netdev_tx_wait(dev,1)==ETIMEDOUT);
 	test.config[6]=TEST_VNET_STATUS_LINK_UP;
 	check(virtio_interrupt_config(&test.vdev));
 	check(vnet_test_wait_running(dev,true));
+	check(netdev_tx_wait(dev,1)==0);
 	{
 		unsigned commands=test.ctrl_commands;
 		test.config[6]=TEST_VNET_STATUS_LINK_UP|TEST_VNET_STATUS_ANNOUNCE;

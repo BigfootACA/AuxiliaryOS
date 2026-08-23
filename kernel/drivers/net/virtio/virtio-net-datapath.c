@@ -130,7 +130,12 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 	/* A completion can race the producer after it stopped polling the
 	 * available ring. Flush the deferred batch before waking transmitters. */
 	if(kick)virtio_queue_kick(pair->txq);
-	if(handled&&net->netdev)(void)netdev_tx_wake(net->netdev);
+	if(handled){
+		flags=spinlock_lock_irqsave(&net->lock);
+		if(net->netdev&&net->admin_up&&net->carrier_up&&!net->stopping)
+			(void)netdev_tx_wake(net->netdev);
+		spinlock_unlock_irqrestore(&net->lock,flags);
+	}
 	return handled;
 }
 
@@ -242,6 +247,7 @@ static void vnet_stop_datapath(virtio_net*net){
 	flags=spinlock_lock_irqsave(&net->lock);
 	net->stopping=true;
 	net->admin_up=false;
+	net->carrier_up=false;
 	spinlock_unlock_irqrestore(&net->lock,flags);
 	for(uint16_t i=0;i<net->pair_count;i++){
 		vnet_queue_pair*pair=&net->pairs[i];
@@ -541,6 +547,10 @@ int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	mtu=net->mtu;
 	if(unlikely(length>(size_t)mtu+ETH_HLEN))r=EINVAL;
 	else if(net->stopping||!net->admin_up)r=ENETDOWN;
+	else if(!net->carrier_up){
+		(void)netdev_tx_stop(dev);
+		r=EAGAIN;
+	}
 	else{
 		count=net->pair_count;
 		r=0;

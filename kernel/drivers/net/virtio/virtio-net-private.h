@@ -171,6 +171,7 @@ struct virtio_net{
 	bool host_promisc;
 	bool host_allmulti;
 	bool admin_up;
+	bool carrier_up;
 	bool mergeable_rx;
 	bool rss_enabled;
 	bool hash_report;
