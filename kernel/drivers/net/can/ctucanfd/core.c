@@ -73,16 +73,23 @@ static void ctu_rotate_tx_priority(ctucan_priv*priv){
 
 static bool ctu_complete_tx(ctucan_priv*priv){
 	uint32_t status=ctu_read(priv,CTU_TX_STATUS);
+	unsigned dropped=0;
 	bool completed=false;
 	for(unsigned buffer=0;buffer<CTU_TX_BUFFER_COUNT;buffer++){
 		unsigned state;
 		if(!(priv->tx_pending&BIT(buffer)))continue;
 		state=ctu_tx_buffer_status(status,buffer);
 		if(state!=CTU_TX_STATUS_OK&&state!=CTU_TX_STATUS_ERROR&&state!=CTU_TX_STATUS_ABORTED)continue;
+		if(state!=CTU_TX_STATUS_OK)dropped++;
 		ctu_rotate_tx_priority(priv);
 		ctu_write(priv,CTU_TX_COMMAND,CTU_TX_CMD_EMPTY|BIT(8U+buffer));
 		priv->tx_pending&=~BIT(buffer);
 		completed=true;
+	}
+	if(dropped){
+		uintn_t flags=spinlock_lock_irqsave(&priv->netdev->lock);
+		priv->netdev->stats.tx_dropped+=dropped;
+		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
 	}
 	return completed;
 }
