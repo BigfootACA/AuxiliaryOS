@@ -474,6 +474,7 @@ static int network_selftest_vsock_transport_reset(void){
 	file*reset_client=NULL;
 	file*listener=NULL;
 	file*accepted=NULL,*device=NULL,*pending_client=NULL;
+	socket_message zero_message={0};
 	socket_buffer option;
 	socklen_t option_length;
 	static const uint8_t payload[]={1U,2U,3U,4U,5U};
@@ -512,6 +513,9 @@ static int network_selftest_vsock_transport_reset(void){
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pending_client)==0&&
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EINPROGRESS&&
+		socket_recvmsg(
+			socket_from_file(pending_client),&zero_message,&transferred
+		)==ENOTCONN&&transferred==0&&
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EALREADY&&
 		socket_getname(socket_from_file(pending_client),&pending_local,false)==0&&
 		pending_local.length==sizeof(pending_address)&&
@@ -1050,6 +1054,12 @@ static int network_selftest_vsock_transport_reset(void){
 			"reject AF_VSOCK shutdown on a listener without transport traffic"
 		);
 		check(
+			socket_recvmsg(
+				socket_from_file(listener),&zero_message,&transferred
+			)==ENOTCONN&&transferred==0,
+			"reject AF_VSOCK receive on a listener"
+		);
+		check(
 			file_ioctl(
 				listener,SIOCINQ,(uint64_t)(uintn_t)&socket_error,
 				NULL,&ioctl_result
@@ -1191,6 +1201,13 @@ static int network_selftest_vsock_transport_reset(void){
 			)==0&&vsock_test_ioctl_equals(accepted,SIOCINQ,4)&&
 			has_bit(file_poll(accepted,NULL),POLLIN),
 			"publish complete AF_VSOCK seqpacket messages to poll"
+		);
+		check(
+			socket_recvmsg(
+				socket_from_file(accepted),&zero_message,&transferred
+			)==0&&transferred==0&&vsock_test_ioctl_equals(accepted,SIOCINQ,4)&&
+			has_bit(file_poll(accepted,NULL),POLLIN),
+			"leave an AF_VSOCK seqpacket queued after a zero-length receive"
 		);
 		check(
 			socket_recvmsg(

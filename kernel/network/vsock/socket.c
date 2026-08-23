@@ -1610,6 +1610,13 @@ static int vsock_host_recvmsg(
 		vsock_transport_endpoint_put(endpoint);
 		RET(EOPNOTSUPP);
 	}
+	spinlock_lock(&endpoint->lock);
+	r=endpoint->listener||(!endpoint->connected&&!endpoint->closed)?ENOTCONN:0;
+	spinlock_unlock(&endpoint->lock);
+	if(r||!message->length){
+		vsock_transport_endpoint_put(endpoint);
+		return r?SETERR(r):0;
+	}
 	peek=has_bit(message->flags,MSG_PEEK);
 	timeout=socket_receive_timeout_ms(sock);
 	if(timeout){
