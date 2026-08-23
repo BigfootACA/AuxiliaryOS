@@ -728,6 +728,15 @@ int network_selftest_tcp(void){
 			"read the per-socket TCP SYN retry limit"
 		);
 		{
+			uint64_t generation=endpoint->write_wait.generation;
+			value=16384;
+			check(
+				tcp_setsockopt(&owner,SOL_SOCKET,SO_SNDBUF,&option)==0&&
+				endpoint->write_wait.generation==generation+1U,
+				"wake TCP senders after changing the send buffer"
+			);
+		}
+		{
 			uint64_t enable_before,enable_after,enable_deadline;
 			uint64_t now=timer_read_milliseconds();
 			uint64_t last_activity=now>=5000U?now-5000U:0;

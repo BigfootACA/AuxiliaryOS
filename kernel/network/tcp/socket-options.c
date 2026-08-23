@@ -289,6 +289,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	uint8_t quickack_hop_limit=0;
 	int number,r;
 	bool flush_cork=false,flush_quickack=false,wake_timer=false;
+	bool wake_write=false;
 	bool quickack_dont_route=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
@@ -373,6 +374,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			case SO_SNDBUF:
 				endpoint->send_limit=tcp_buffer_size(number);
 				tcp_chrono_refresh_locked(endpoint,timer_read_milliseconds());
+				wake_write=true;
 				break;
 			default:r=ENOPROTOOPT;break;
 		}
@@ -529,6 +531,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	}else r=ENOPROTOOPT;
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
+	if(wake_write)wait_queue_wake_all(&endpoint->write_wait);
 	if(wake_timer)wait_queue_wake(&tcp_timer_wait);
 	if(flush_quickack){
 		int quickack_error=tcp_control_output_sack(
