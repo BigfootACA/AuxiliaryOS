@@ -44,6 +44,9 @@
 #define VNET_HOST_TSO_FEATURES ( \
 	BIT(VIRTIO_NET_F_HOST_TSO4)|BIT(VIRTIO_NET_F_HOST_TSO6) \
 )
+#define VNET_GUEST_TSO_FEATURES ( \
+	BIT(VIRTIO_NET_F_GUEST_TSO4)|BIT(VIRTIO_NET_F_GUEST_TSO6) \
+)
 
 virtio_net*vnet_from_dev(net_device*dev){
 	virtio_net**private=netdev_priv(dev);
@@ -196,7 +199,7 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	if(!pair->rxq||!pair->txq)RET(errno?:ENOMEM);
 	virtio_queue_set_callback(pair->rxq,vnet_irq);
 	virtio_queue_set_callback(pair->txq,vnet_irq);
-	pair->rx_frame_size=(size_t)net->mtu+ETH_HLEN;
+	pair->rx_frame_size=net->guest_tso?VNET_GSO_MAX_SIZE:(size_t)net->mtu+ETH_HLEN;
 	pair->rx_frame=malloc(pair->rx_frame_size);
 	if(unlikely(!pair->rx_frame))RET(ENOMEM);
 	if((r=vnet_alloc_buffers(net,&pair->rx,pair->rx_count,net->buffer_size))!=0)return r;
@@ -257,6 +260,15 @@ static int vnet_probe(virtio_device*vdev){
 			(vdev->device_features&BIT(VIRTIO_NET_F_HOST_ECN)))
 			wanted|=BIT(VIRTIO_NET_F_HOST_ECN);
 	}
+	if(
+		(vdev->device_features&BIT(VIRTIO_NET_F_GUEST_CSUM))&&
+		(vdev->device_features&BIT(VIRTIO_NET_F_MRG_RXBUF))
+	){
+		wanted|=vdev->device_features&VNET_GUEST_TSO_FEATURES;
+		if((wanted&VNET_GUEST_TSO_FEATURES)&&
+			(vdev->device_features&BIT(VIRTIO_NET_F_GUEST_ECN)))
+			wanted|=BIT(VIRTIO_NET_F_GUEST_ECN);
+	}
 	if(vdev->legacy)wanted|=BIT(VNET_F_ANY_LAYOUT);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
@@ -313,6 +325,7 @@ static int vnet_probe(virtio_device*vdev){
 		}
 	}
 	net->mergeable_rx=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))!=0;
+	net->guest_tso=(vdev->features&VNET_GUEST_TSO_FEATURES)!=0;
 	if(net->hash_report)net->header_length=VNET_HASH_HDR_LEN;
 	else net->header_length=net->mergeable_rx||
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
@@ -446,6 +459,8 @@ static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
 	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(VIRTIO_NET_F_GUEST_TSO4)|BIT(VIRTIO_NET_F_GUEST_TSO6)|
+		BIT(VIRTIO_NET_F_GUEST_ECN)|
 		BIT(VIRTIO_NET_F_HOST_TSO4)|BIT(VIRTIO_NET_F_HOST_TSO6)|
 		BIT(VIRTIO_NET_F_HOST_ECN)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|

@@ -289,6 +289,21 @@ static void vnet_receive_hash_info(
 		(uint32_t)vnet_le16(hash_header->hash_value_hi)<<16;
 }
 
+typedef struct vnet_rx_segment_context{
+	net_device*dev;
+	net_packet_info info;
+}vnet_rx_segment_context;
+
+static int vnet_receive_segment(
+	const void*packet,size_t length,void*private
+){
+	vnet_rx_segment_context*context=private;
+	(void)ethernet_receive_info(
+		context->dev,packet,length,&context->info
+	);
+	return 0;
+}
+
 int vnet_rx_worker(void*arg){
 	vnet_queue_pair*pair=arg;
 	virtio_net*net=pair->net;
@@ -302,6 +317,7 @@ int vnet_rx_worker(void*arg){
 	size_t length;
 	unsigned count;
 	uintn_t flags;
+	bool gso;
 	bool deliver;
 	bool rx_error;
 	int r=0;
@@ -400,20 +416,43 @@ int vnet_rx_worker(void*arg){
 			}
 			packet=pair->rx_frame;
 		}
-		if(deliver&&vnet_complete_rx_checksum(net,header,packet,length)!=0){
-			deliver=false;
-			rx_error=true;
+		net_packet_offload offload={0};
+		gso=false;
+		if(deliver){
+			if(vnet_prepare_rx_offload(net,header,packet,length,&offload)!=0){
+				deliver=false;
+				rx_error=true;
+			}else gso=offload.gso_type!=NETDEV_GSO_NONE;
 		}
-		if(deliver&&(length<ETH_HLEN||length>(size_t)mtu+ETH_HLEN)){
+		if(
+			deliver&&(
+				length<ETH_HLEN||length>VNET_GSO_MAX_SIZE||
+				(!gso&&length>(size_t)mtu+ETH_HLEN)||
+				(gso&&(size_t)offload.header_length+offload.gso_size>
+					(size_t)mtu+ETH_HLEN)
+			)
+		){
 			deliver=false;
 			rx_error=true;
 		}
 		if(deliver){
 			net_packet_info packet_info={0};
 			vnet_receive_hash_info(net,header,&packet_info);
-			(void)ethernet_receive_info(
-				net->netdev,packet,length,&packet_info
-			);
+			if(gso){
+				vnet_rx_segment_context context={
+					.dev=net->netdev,
+					.info=packet_info,
+				};
+				context.info.offload.checksum_state=NETDEV_CHECKSUM_VALIDATED;
+				if(netdev_gso_segment_tcp(
+					packet,length,&offload,vnet_receive_segment,&context
+				)!=0)rx_error=true;
+			}else{
+				packet_info.offload=offload;
+				(void)ethernet_receive_info(
+					net->netdev,packet,length,&packet_info
+				);
+			}
 		}
 		if(rx_error&&net->netdev)netdev_account_rx_error(net->netdev);
 		for(unsigned i=0;i<count;i++){

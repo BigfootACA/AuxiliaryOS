@@ -25,6 +25,9 @@
 #define VIRTIO_NET_F_GUEST_CSUM 1
 #define VIRTIO_NET_F_MAC 5
 #define VIRTIO_NET_F_MTU 3
+#define VIRTIO_NET_F_GUEST_TSO4 7
+#define VIRTIO_NET_F_GUEST_TSO6 8
+#define VIRTIO_NET_F_GUEST_ECN 9
 #define VIRTIO_NET_F_HOST_TSO4 11
 #define VIRTIO_NET_F_HOST_TSO6 12
 #define VIRTIO_NET_F_HOST_ECN 13
@@ -186,6 +189,7 @@ struct virtio_net{
 	bool admin_up;
 	bool carrier_up;
 	bool mergeable_rx;
+	bool guest_tso;
 	bool rss_enabled;
 	bool hash_report;
 	bool config_pending;
@@ -222,6 +226,10 @@ extern void vnet_prepare_tx_checksum(
 extern int vnet_prepare_tx_offload(
 	const virtio_net*net,virtio_net_hdr*header,size_t length,
 	const net_packet_offload*offload
+);
+extern int vnet_prepare_rx_offload(
+	const virtio_net*net,const virtio_net_hdr*header,
+	uint8_t*packet,size_t length,net_packet_offload*offload
 );
 extern int vnet_complete_rx_checksum(
 	const virtio_net*net,const virtio_net_hdr*header,
