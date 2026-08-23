@@ -558,7 +558,12 @@ int network_selftest_tcp(void){
 		struct cmsghdr control_header;
 		struct linger linger={.l_onoff=1,.l_linger=2};
 		char ulp_name[]="tls";
+		uint8_t pmtu_byte=IP_PMTUDISC_DO;
 		uint8_t tos_byte=0xab;
+		socket_buffer pmtu_option={
+			.address=(uintn_t)&pmtu_byte,
+			.length=sizeof(pmtu_byte),
+		};
 		socket_buffer tos_option={
 			.address=(uintn_t)&tos_byte,
 			.length=sizeof(tos_byte),
@@ -596,6 +601,23 @@ int network_selftest_tcp(void){
 			tcp_setsockopt(&owner,SOL_IP,IP_TOS,&tos_option)==0&&
 			!endpoint->tos&&!endpoint->flow.tos,
 			"treat a zero-length TCP IP_TOS option as zero"
+		);
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_MTU_DISCOVER,&pmtu_option)==0&&
+			endpoint->pmtudisc==IP_PMTUDISC_DO&&endpoint->flow.pmtudisc==IP_PMTUDISC_DO,
+			"accept a one-byte TCP IPv4 PMTU policy"
+		);
+		pmtu_option.length=0;
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_MTU_DISCOVER,&pmtu_option)==0&&
+			endpoint->pmtudisc==IP_PMTUDISC_DONT&&endpoint->flow.pmtudisc==IP_PMTUDISC_DONT,
+			"treat a zero-length TCP IPv4 PMTU policy as zero"
+		);
+		value=IP_PMTUDISC_WANT;
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_MTU_DISCOVER,&option)==0&&
+			endpoint->pmtudisc==IP_PMTUDISC_WANT&&endpoint->flow.pmtudisc==IP_PMTUDISC_WANT,
+			"restore the default TCP IPv4 PMTU policy"
 		);
 		owner.domain=AF_INET6;
 		value=-1;

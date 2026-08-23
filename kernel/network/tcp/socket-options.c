@@ -52,7 +52,7 @@ static int tcp_option_read_int(const socket_buffer*value,int*out){
 	return socket_buffer_read(value,0,out,sizeof(*out));
 }
 
-static int tcp_option_read_tos(const socket_buffer*value,int*out){
+static int tcp_option_read_ip_int(const socket_buffer*value,int*out){
 	uint8_t byte;
 	if(unlikely(!value||!out))RET(EINVAL);
 	if(value->length>=sizeof(*out))return socket_buffer_read(value,0,out,sizeof(*out));
@@ -280,7 +280,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	bool quickack_dont_route=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
-		if((r=tcp_option_read_tos(value,&number))!=0)return r;
+		if((r=tcp_option_read_ip_int(value,&number))!=0)return r;
 		spinlock_lock(&endpoint->lock);
 		endpoint->tos=(uint8_t)(
 			((uint8_t)number&~TCP_ECN_MASK)|(endpoint->tos&TCP_ECN_MASK)
@@ -314,7 +314,9 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 		(level==SOL_IP&&sock->domain==AF_INET&&option==IP_MTU_DISCOVER)||
 		(level==SOL_IPV6&&sock->domain==AF_INET6&&option==IPV6_MTU_DISCOVER)
 	){
-		if((r=tcp_option_read_int(value,&number))!=0)return r;
+		if(level==SOL_IP)r=tcp_option_read_ip_int(value,&number);
+		else r=tcp_option_read_int(value,&number);
+		if(r)return r;
 		if(number<IP_PMTUDISC_DONT||number>IP_PMTUDISC_OMIT)RET(EINVAL);
 		spinlock_lock(&endpoint->lock);
 		endpoint->pmtudisc=(uint8_t)number;
