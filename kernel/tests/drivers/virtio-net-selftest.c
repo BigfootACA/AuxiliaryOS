@@ -532,9 +532,10 @@ static void vnet_test_make_ipv4_udp(uint8_t packet[48],bool fragment){
 }
 
 static void vnet_test_make_ipv4_udp_padded(uint8_t packet[46]){
+	uint16_t adjustment;
 	memzero(packet,46);
 	packet[0]=0x45;
-	packet[3]=28;
+	packet[3]=30;
 	packet[8]=64;
 	packet[9]=IPPROTO_UDP;
 	packet[12]=10;
@@ -547,8 +548,10 @@ static void vnet_test_make_ipv4_udp_padded(uint8_t packet[46]){
 	packet[21]=0x34;
 	packet[22]=0x56;
 	packet[23]=0x78;
-	packet[25]=8;
-	vnet_test_write_be16(packet+26,vnet_test_checksum(packet+20,8,0x182aU));
+	packet[25]=10;
+	adjustment=vnet_test_checksum(packet+20,10,0x182cU);
+	vnet_test_write_be16(packet+28,adjustment);
+	vnet_test_write_be16(packet+26,UINT16_MAX);
 }
 
 static void vnet_test_make_ipv6_tcp(uint8_t packet[64]){
@@ -1028,7 +1031,7 @@ int virtio_net_selftest(void){
 		)==0);
 		check(vnet_test_checksum_xmit(
 			&test,dev,broadcast,ETH_P_IP,ipv4_padded,sizeof(ipv4_padded),queue_pairs,
-			true,ETH_HLEN+20U,6U,0x182aU
+			true,ETH_HLEN+20U,6U,0x182cU
 		)==0);
 		check(vnet_test_checksum_xmit(
 			&test,dev,broadcast,ETH_P_IPV6,ipv6_tcp,sizeof(ipv6_tcp),queue_pairs,

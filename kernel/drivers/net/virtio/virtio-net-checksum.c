@@ -86,7 +86,7 @@ static bool vnet_checksum_transport(
 	}else return false;
 	if(start>UINT16_MAX||checksum_offset>length-2U)return false;
 	checksum=vnet_checksum_read_be16(packet+start+checksum_offset);
-	if(!checksum||checksum==UINT16_MAX)return false;
+	if(!checksum)return false;
 	layout->start=start;
 	layout->length=length;
 	layout->offset=checksum_offset;
