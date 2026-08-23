@@ -215,6 +215,34 @@ int netdev_set_tx_queue_len(net_device*dev,uint32_t length){
 	return 0;
 }
 
+int netdev_set_features(net_device*dev,uint64_t features){
+	uint64_t current,mutable;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!dev))RET(EINVAL);
+	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	if((r=netdev_callback_begin(dev))!=0)goto done;
+	flags=spinlock_lock_irqsave(&dev->lock);
+	current=dev->features;
+	mutable=dev->hw_features;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	if((features^current)&~mutable){
+		r=EOPNOTSUPP;
+		goto unblock;
+	}
+	if(features==current)goto unblock;
+	if(dev->ops->set_features&&(r=dev->ops->set_features(dev,features))!=0)goto unblock;
+	flags=spinlock_lock_irqsave(&dev->lock);
+	dev->features=features;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	unblock:
+	netdev_callback_end(dev);
+	done:
+	mutex_unlock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
+	return 0;
+}
+
 int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask){
 	uint32_t changeable=NETDEV_F_PROMISC|NETDEV_F_ALLMULTI|NETDEV_F_NOARP;
 	uint32_t old,next,user;

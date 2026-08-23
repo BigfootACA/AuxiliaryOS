@@ -37,6 +37,8 @@ extern "C"{
 #define NETDEV_FEATURE_TSO6        (UINT64_C(1)<<2)
 #define NETDEV_FEATURE_TSO_ECN     (UINT64_C(1)<<3)
 #define NETDEV_FEATURE_USO         (UINT64_C(1)<<4)
+#define NETDEV_FEATURE_RX_CHECKSUM (UINT64_C(1)<<5)
+#define NETDEV_FEATURE_GRO_HW      (UINT64_C(1)<<6)
 #define NETDEV_GSO_SOFTWARE_MAX_SEGMENTS 64U
 
 /* Linux-compatible interface flags used by net/if.h and SIOCGIFFLAGS. */
@@ -114,6 +116,7 @@ struct net_device_ops{
 	int(*set_mtu)(net_device*dev,uint32_t mtu);
 	int(*set_mac_address)(net_device*dev,const void*address,size_t length);
 	int(*set_rx_mode)(net_device*dev,uint32_t flags);
+	int(*set_features)(net_device*dev,uint64_t features);
 	int(*vlan_rx_add_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
 	int(*vlan_rx_kill_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
 };
@@ -265,6 +268,7 @@ extern int netdev_set_link_settings(
 extern int netdev_set_mtu(net_device*dev,uint32_t mtu);
 extern int netdev_set_name(net_device*dev,const char*name);
 extern int netdev_set_tx_queue_len(net_device*dev,uint32_t length);
+extern int netdev_set_features(net_device*dev,uint64_t features);
 extern int netdev_set_flags(net_device*dev,uint32_t flags,uint32_t mask);
 extern int netdev_vlan_rx_add_vid(
 	net_device*dev,uint16_t protocol,uint16_t vid
