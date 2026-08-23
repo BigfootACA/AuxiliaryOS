@@ -560,6 +560,7 @@ int network_selftest_tcp(void){
 		char ulp_name[]="tls";
 		uint8_t pmtu_byte=IP_PMTUDISC_DO;
 		uint8_t tos_byte=0xab;
+		uint8_t hop_byte=42;
 		socket_buffer pmtu_option={
 			.address=(uintn_t)&pmtu_byte,
 			.length=sizeof(pmtu_byte),
@@ -567,6 +568,10 @@ int network_selftest_tcp(void){
 		socket_buffer tos_option={
 			.address=(uintn_t)&tos_byte,
 			.length=sizeof(tos_byte),
+		};
+		socket_buffer hop_option={
+			.address=(uintn_t)&hop_byte,
+			.length=sizeof(hop_byte),
 		};
 		socket_message receive_message={
 			.control={.address=(uintn_t)control,.length=sizeof(control)},
@@ -620,6 +625,26 @@ int network_selftest_tcp(void){
 			"restore the default TCP IPv4 PMTU policy"
 		);
 		owner.domain=AF_INET6;
+		{
+			uint8_t previous=endpoint->hop_limit;
+			check(
+				tcp_setsockopt(&owner,SOL_IPV6,IPV6_UNICAST_HOPS,&hop_option)==EINVAL&&
+				endpoint->hop_limit==previous,
+				"reject a short TCP IPv6 unicast hop limit"
+			);
+		}
+		value=42;
+		check(
+			tcp_setsockopt(&owner,SOL_IPV6,IPV6_UNICAST_HOPS,&option)==0&&
+			endpoint->hop_limit==42,
+			"set a full-width TCP IPv6 unicast hop limit"
+		);
+		value=-1;
+		check(
+			tcp_setsockopt(&owner,SOL_IPV6,IPV6_UNICAST_HOPS,&option)==0&&
+			endpoint->hop_limit==64,
+			"restore the default TCP IPv6 unicast hop limit"
+		);
 		value=-1;
 		check(
 			tcp_setsockopt(&owner,SOL_IPV6,IPV6_TCLASS,&option)==0&&
