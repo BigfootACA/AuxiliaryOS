@@ -356,7 +356,7 @@ static void ne2k_remove(pci_dev*pdev){
 
 bool ne2k_interrupt(unsigned irq,void*arg){
 	ne2k_private*p=arg;
-	uint8_t status;
+	uint8_t raw,status;
 	uintn_t flags;
 	(void)irq;
 	if(unlikely(!p))return false;
@@ -369,7 +369,18 @@ bool ne2k_interrupt(unsigned irq,void*arg){
 		return false;
 	}
 	ne2k_select_page(p,0);
-	status=ne2k_read8(p,NE2K_ISR)&NE2K_ISR_MASK;
+	raw=ne2k_read8(p,NE2K_ISR);
+	if(raw==UINT8_MAX){
+		p->running=false;
+		p->stopping=true;
+		p->removing=true;
+		wait_queue_wake_all(&p->worker_wait);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)netdev_set_carrier(p->netdev,false);
+		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
+		return true;
+	}
+	status=raw&NE2K_ISR_MASK;
 	if(!status){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
