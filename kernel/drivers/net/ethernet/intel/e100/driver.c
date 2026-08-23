@@ -18,6 +18,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 #include"e100.h"
 
@@ -368,6 +369,7 @@ bool e100_interrupt(unsigned irq,void*arg){
 
 int e100_worker(void*arg){
 	e100_private*p=arg;
+	uint64_t last_watchdog=timer_read_milliseconds();
 	for(;;){
 		bool lost=false;
 		bool watchdog=false;
@@ -393,12 +395,15 @@ int e100_worker(void*arg){
 		pending=p->pending;
 		p->pending=0;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(timer_read_milliseconds()-last_watchdog>=E100_WATCHDOG_MS)
+			watchdog=true;
 		if(watchdog||pending&E100_SCB_STAT_RX)e100_rx_process(p);
 		if(watchdog||pending&E100_SCB_STAT_TX){
 			flags=spinlock_lock_irqsave(&p->lock);
 			e100_tx_reclaim_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 		}
+		if(watchdog)last_watchdog=timer_read_milliseconds();
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running&&!p->stopping){
 			uint8_t status=e100_read8(p,E100_SCB_STAT_ACK);
