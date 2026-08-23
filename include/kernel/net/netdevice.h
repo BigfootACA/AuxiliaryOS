@@ -36,6 +36,7 @@ extern "C"{
 #define NETDEV_FEATURE_TSO4        (UINT64_C(1)<<1)
 #define NETDEV_FEATURE_TSO6        (UINT64_C(1)<<2)
 #define NETDEV_FEATURE_TSO_ECN     (UINT64_C(1)<<3)
+#define NETDEV_GSO_SOFTWARE_MAX_SEGMENTS 64U
 
 /* Linux-compatible interface flags used by net/if.h and SIOCGIFFLAGS. */
 #define NETDEV_F_UP          0x0001U
@@ -66,6 +67,10 @@ typedef struct net_packet_handler net_packet_handler;
 typedef struct net_packet_info net_packet_info;
 typedef struct net_packet_offload net_packet_offload;
 typedef struct netdev_unregister_notifier netdev_unregister_notifier;
+/* The emitter must consume or copy each segment before returning. */
+typedef int(*netdev_segment_emit_fn)(
+	const void*packet,size_t length,void*private
+);
 struct device;
 struct mm_struct;
 struct socket;
@@ -279,6 +284,10 @@ extern int netdev_xmit_offload(
 extern int netdev_xmit_offload_ex(
 	net_device*dev,const void*packet,size_t length,
 	const net_packet_offload*offload,bool nonblock,uint64_t timeout_ms
+);
+extern int netdev_gso_segment_tcp(
+	const void*packet,size_t length,const net_packet_offload*offload,
+	netdev_segment_emit_fn emit,void*private
 );
 extern int netdev_xmit_protocol(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
