@@ -50,7 +50,7 @@ static int switchdev_register(
 		RET(ENOSPC);
 	}
 	for(switchdev_notifier*it=*head;it;it=it->next)
-		if(it==notifier||it->notify==notifier->notify){
+		if(it==notifier){
 			spinlock_unlock(&switchdev_lock);
 			RET(EEXIST);
 		}
