@@ -406,7 +406,17 @@ bool pcnet_interrupt(unsigned irq,void*arg){
 		return false;
 	}
 	status=pcnet_read_csr(p,PCNET_CSR0);
-	if(!(status&PCNET_CSR0_IRQ_MASK)||status==UINT16_MAX){
+	if(status==UINT16_MAX){
+		p->running=false;
+		p->stopping=true;
+		__atomic_store_n(&p->removing,true,__ATOMIC_RELEASE);
+		wait_queue_wake_all(&p->worker_wait);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)netdev_set_carrier(p->netdev,false);
+		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
+		return true;
+	}
+	if(!(status&PCNET_CSR0_IRQ_MASK)){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
