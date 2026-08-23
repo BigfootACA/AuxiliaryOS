@@ -2092,6 +2092,14 @@ static int vsock_listen(socket*sock,int backlog){
 	sockaddr_vm local;
 	int r;
 	if(!unix_operations.listen)return EOPNOTSUPP;
+	endpoint=vsock_transport_socket_get(sock);
+	if(endpoint){
+		spinlock_lock(&endpoint->lock);
+		r=endpoint->listener?0:EINVAL;
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		if(r)return SETERR(r);
+	}
 	if((r=unix_operations.listen(sock,backlog))!=0)return r;
 	if(!vsock_transport_current())return 0;
 	endpoint=vsock_transport_socket_get(sock);

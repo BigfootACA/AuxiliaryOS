@@ -451,6 +451,52 @@ static int network_selftest_vsock_connect_timeout(
 	return failed;
 }
 
+static int network_selftest_vsock_listen_state(const socket_address*remote){
+	sockaddr_vm bind_value={
+		.svm_family=AF_VSOCK,
+		.svm_cid=VMADDR_CID_ANY,
+		.svm_port=61050U,
+	};
+	sockaddr_vm probe_value={
+		.svm_family=AF_VSOCK,
+		.svm_cid=VMADDR_CID_LOCAL,
+		.svm_port=61050U,
+	};
+	socket_address bind_address={.length=sizeof(bind_value)};
+	socket_address probe_address={.length=sizeof(probe_value)};
+	file*client=NULL,*probe=NULL;
+	int failed=0,r=EINVAL;
+	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
+	memcpy(bind_address.data,&bind_value,sizeof(bind_value));
+	memcpy(probe_address.data,&probe_value,sizeof(probe_value));
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&client)==0,
+		"create a bound AF_VSOCK listen-state client"
+	);
+	if(client){
+		r=socket_bind(socket_from_file(client),&bind_address);
+		if(!r)r=socket_connect(socket_from_file(client),remote,SOCK_NONBLOCK);
+		check(!r,"bind and connect an AF_VSOCK listen-state client");
+		if(!r){
+			check(
+				socket_listen(socket_from_file(client),1)==EINVAL,
+				"reject listen on a connected AF_VSOCK endpoint"
+			);
+			check(
+				socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&probe)==0&&
+				socket_connect(
+					socket_from_file(probe),&probe_address,SOCK_NONBLOCK
+				)==ECONNREFUSED,
+				"preserve the non-listening local endpoint after rejected AF_VSOCK listen"
+			);
+		}
+	}
+	if(probe)file_unref(probe);
+	if(client)file_unref(client);
+	#undef check
+	return failed;
+}
+
 static int network_selftest_vsock_transport_reset(void){
 	struct sockaddr_vm bind_address={
 		.svm_family=AF_VSOCK,
@@ -496,6 +542,7 @@ static int network_selftest_vsock_transport_reset(void){
 	memcpy(address.data,&remote_address,sizeof(remote_address));
 	failed+=network_selftest_vsock_buffer_options();
 	failed+=network_selftest_vsock_connect_timeout(&address,&remote_address);
+	failed+=network_selftest_vsock_listen_state(&address);
 	check(file_open(NULL,&device,"/dev/vsock",FILE_READ)==0,"open the Linux-compatible VSOCK control device");
 	if(device){
 		check(
