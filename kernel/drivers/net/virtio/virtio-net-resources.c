@@ -47,6 +47,7 @@ void vnet_make_local_mac(uint8_t mac[ETH_ALEN]){
 uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index){
 	uint16_t size=vdev->ops->get_queue_size(vdev,index);
 	uint16_t selected=1;
+	if(!size)return 0;
 	if(size>VNET_QUEUE_MAX)size=VNET_QUEUE_MAX;
 	while((uint16_t)(selected<<1)<=size)selected<<=1;
 	return selected;
