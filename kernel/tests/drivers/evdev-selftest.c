@@ -1,0 +1,413 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "evdev-test"
+#include<defines.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/interaction/input/core/evdev-private.h"
+
+static size_t evdev_test_passed,evdev_test_failed;
+
+static void evdev_test_check(bool result,const char*message){
+	if(result){
+		evdev_test_passed++;
+		log_debug("pass: %s",message);
+	}else{
+		evdev_test_failed++;
+		log_error("FAIL: %s",message);
+	}
+}
+
+static evdev_event evdev_test_event(unsigned type,unsigned code,int value){
+	return (evdev_event){
+		.tv_sec=1,
+		.tv_usec=2,
+		.type=(uint16_t)type,
+		.code=(uint16_t)code,
+		.value=value,
+	};
+}
+
+static void evdev_test_packet_queues(void){
+	evdev_client*first=zalloc(sizeof(*first));
+	evdev_client*second=zalloc(sizeof(*second));
+	evdev_event event,events[4];
+	size_t count;
+	if(!first||!second){
+		evdev_test_check(false,"allocate independent evdev clients");
+		free(first);
+		free(second);
+		return;
+	}
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_test_check(
+		!evdev_client_queue_locked(first,&event)&&
+		!evdev_client_queue_locked(second,&event),
+		"hold partial packets until SYN_REPORT"
+	);
+	evdev_test_check(
+		evdev_client_read_locked(first,events,ARRAYLEN(events))==0,
+		"do not read an incomplete packet"
+	);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_test_check(
+		evdev_client_queue_locked(first,&event)&&
+		evdev_client_queue_locked(second,&event),
+		"publish a complete packet to every open client"
+	);
+	count=evdev_client_read_locked(first,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==2&&events[0].type==EV_KEY&&events[1].code==SYN_REPORT,
+		"read one client's complete packet"
+	);
+	count=evdev_client_read_locked(second,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==2&&events[0].code==KEY_A,
+		"keep a second client's queue independent"
+	);
+	free(first);
+	free(second);
+}
+
+static void evdev_test_overflow(void){
+	evdev_client*client=zalloc(sizeof(*client));
+	evdev_event event,events[4];
+	size_t count;
+	if(!client){
+		evdev_test_check(false,"allocate an overflowing evdev client");
+		return;
+	}
+	for(unsigned index=0;index<=EVDEV_CLIENT_QUEUE_LEN;index++){
+		event=evdev_test_event(EV_KEY,KEY_A,(int)index);
+		evdev_client_queue_locked(client,&event);
+	}
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_test_check(evdev_client_queue_locked(client,&event),"publish an overflow recovery packet");
+	count=evdev_client_read_locked(client,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==3&&events[0].type==EV_SYN&&events[0].code==SYN_DROPPED&&
+		events[1].value==(int)EVDEV_CLIENT_QUEUE_LEN&&events[2].code==SYN_REPORT&&
+		client->dropped_events==1,
+		"replace an overflowing stream with SYN_DROPPED and the newest event"
+	);
+	free(client);
+}
+
+static void evdev_test_state_flush(void){
+	evdev_client*client=zalloc(sizeof(*client));
+	evdev_event event,events[4];
+	size_t count;
+	if(!client){
+		evdev_test_check(false,"allocate an evdev state client");
+		return;
+	}
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		evdev_client_read_locked(client,events,ARRAYLEN(events))==0&&client->count==0,
+		"remove stale state events and their empty report frame"
+	);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	count=evdev_client_read_locked(client,events,1);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		count==1&&events[0].type==EV_KEY&&
+		evdev_client_read_locked(client,events,ARRAYLEN(events))==1&&
+		events[0].type==EV_SYN&&events[0].code==SYN_REPORT,
+		"preserve a leading report delimiter after a partial read"
+	);
+	free(client);
+}
+
+static void evdev_test_masks(void){
+	evdev_client client={0};
+	evdev_event event,events[4];
+	uint64_t keymask[INPUT_BITMAP_WORDS(KEY_MAX)]={0};
+	uint64_t typemask[INPUT_BITMAP_WORDS(EV_MAX)]={0};
+	size_t count;
+	keymask[KEY_ENTER/64U]|=BIT(KEY_ENTER%64U);
+	client.masks[EV_KEY]=keymask;
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_test_check(!evdev_client_queue_locked(&client,&event),"filter a masked key code");
+	event=evdev_test_event(EV_KEY,KEY_ENTER,1);
+	evdev_client_queue_locked(&client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_test_check(evdev_client_queue_locked(&client,&event),"publish an event allowed by the key mask");
+	count=evdev_client_read_locked(&client,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==2&&events[0].code==KEY_ENTER&&events[1].code==SYN_REPORT,
+		"apply a per-code mask without filtering synchronization"
+	);
+	client.masks[EV_SYN]=typemask;
+	typemask[EV_REL/64U]|=BIT(EV_REL%64U);
+	event=evdev_test_event(EV_KEY,KEY_ENTER,0);
+	evdev_test_check(!evdev_client_queue_locked(&client,&event),"filter an entire event type");
+	client.masks[EV_SYN]=NULL;
+	event=evdev_test_event(EV_KEY,KEY_MAX+1U,1);
+	evdev_client_queue_locked(&client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(&client,&event);
+	count=evdev_client_read_locked(&client,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==2&&events[0].code==KEY_MAX+1U,
+		"leave unknown event codes unfiltered for forward compatibility"
+	);
+	evdev_test_check(
+		evdev_mask_count(EV_SYN)==EV_CNT&&evdev_mask_count(EV_KEY)==KEY_MAX+1U,
+		"report Linux-compatible event mask geometry"
+	);
+}
+
+static void evdev_test_clock_switch(void){
+	evdev_device device={0};
+	evdev_client client={0};
+	evdev_event event,events[4];
+	size_t count;
+	spinlock_init(&device.lock);
+	spinlock_init(&client.lock);
+	client.device=&device;
+	client.clock_id=CLOCK_MONOTONIC;
+	client.wait=wait_queue_initiator("evdev-clock-test");
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(&client,&event);
+	evdev_test_check(
+		evdev_client_set_clock(&client,CLOCK_BOOTTIME)==0&&
+		client.clock_id==CLOCK_BOOTTIME&&client.count==1&&client.ready_count==0,
+		"switch clocks and replace pending data with SYN_DROPPED"
+	);
+	event=evdev_test_event(EV_KEY,KEY_ENTER,1);
+	evdev_client_queue_locked(&client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(&client,&event);
+	count=evdev_client_read_locked(&client,events,ARRAYLEN(events));
+	evdev_test_check(
+		count==3&&events[0].type==EV_SYN&&events[0].code==SYN_DROPPED&&
+		events[1].code==KEY_ENTER&&events[2].code==SYN_REPORT,
+		"publish clock discontinuity before subsequent input"
+	);
+	evdev_test_check(
+		evdev_client_set_clock(&client,(clockid_t)-1)==EINVAL&&
+		client.clock_id==CLOCK_BOOTTIME,
+		"reject an unsupported evdev timestamp clock"
+	);
+}
+
+static void evdev_test_repeat_keymap(void){
+	input_dev device={
+		.name="evdev-test-keyboard",
+		.kind=INPUT_DEVICE_KEYBOARD,
+	};
+	input_keymap_entry entry={
+		.len=sizeof(uint32_t),
+	};
+	uint32_t scancode=KEY_A;
+	bool registered=false;
+	int r;
+	memcpy(entry.scancode,&scancode,sizeof(scancode));
+	r=input_set_capability(&device,EV_KEY,KEY_A);
+	if(!r)r=input_register_device(&device);
+	registered=r==0;
+	evdev_test_check(registered,"register a keyboard for repeat and keymap tests");
+	if(!registered)return;
+	evdev_test_check(
+		device.rep[REP_DELAY]==250U&&device.rep[REP_PERIOD]==33U&&
+		input_test_capability(&device,EV_REP,REP_DELAY)&&
+		input_test_capability(&device,EV_REP,REP_PERIOD),
+		"install Linux software-repeat defaults"
+	);
+	evdev_test_check(
+		input_set_repeat(&device,400U,40U)==0&&
+		device.rep[REP_DELAY]==400U&&device.rep[REP_PERIOD]==40U,
+		"update repeat delay and period"
+	);
+	evdev_test_check(
+		input_get_keycode(&device,&entry)==0&&entry.keycode==KEY_A&&entry.index==KEY_A,
+		"translate a scalar scancode through the generic keymap"
+	);
+	entry.keycode=KEY_ENTER;
+	evdev_test_check(
+		input_set_keycode(&device,&entry)==0&&
+		input_test_capability(&device,EV_KEY,KEY_ENTER)&&
+		!input_test_capability(&device,EV_KEY,KEY_A),
+		"remap a key and update the advertised key bitmap"
+	);
+	entry.len=3;
+	evdev_test_check(input_get_keycode(&device,&entry)==EINVAL,"reject a non-scalar legacy scancode");
+	evdev_test_check(input_unregister_device(&device)==0,"unregister the repeat and keymap test device");
+}
+
+static void evdev_test_mt_slots(void){
+	input_dev device={
+		.name="evdev-test-multitouch",
+		.kind=INPUT_DEVICE_TOUCHSCREEN,
+	};
+	int values[3]={0};
+	unsigned copied=0;
+	bool registered=false;
+	int r=input_mt_init_slots(&device,3,INPUT_MT_DIRECT);
+	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_X,0,1024,0,0,1);
+	if(!r)r=input_register_device(&device);
+	registered=r==0;
+	evdev_test_check(registered,"register a multitouch slot device");
+	if(!registered)return;
+	input_mt_slot(&device,0);
+	input_report_abs(&device,ABS_MT_POSITION_X,120);
+	input_mt_report_slot_state(&device,MT_TOOL_FINGER,true);
+	input_mt_slot(&device,1);
+	input_report_abs(&device,ABS_MT_POSITION_X,640);
+	input_mt_report_slot_state(&device,MT_TOOL_PEN,true);
+	evdev_test_check(
+		input_mt_get_slots(&device,ABS_MT_POSITION_X,values,ARRAYLEN(values),&copied)==0&&
+		copied==3&&values[0]==120&&values[1]==640&&values[2]==0,
+		"snapshot all requested multitouch slot values"
+	);
+	evdev_test_check(
+		input_mt_get_slots(&device,ABS_X,values,ARRAYLEN(values),&copied)==EINVAL,
+		"reject a non-multitouch slot request"
+	);
+	evdev_test_check(input_unregister_device(&device)==0,"unregister the multitouch test device");
+}
+
+typedef struct evdev_ff_test_state{
+	unsigned uploads;
+	unsigned updates;
+	unsigned erases;
+	unsigned playbacks;
+	int last_value;
+	uint16_t gain;
+}evdev_ff_test_state;
+
+static int evdev_test_ff_upload(
+	input_dev*device,input_ff_effect*effect,const input_ff_effect*old
+){
+	evdev_ff_test_state*state=input_get_drvdata(device);
+	(void)effect;
+	state->uploads++;
+	if(old)state->updates++;
+	return 0;
+}
+
+static int evdev_test_ff_erase(input_dev*device,unsigned effect_id){
+	evdev_ff_test_state*state=input_get_drvdata(device);
+	(void)effect_id;
+	state->erases++;
+	return 0;
+}
+
+static int evdev_test_ff_playback(input_dev*device,unsigned effect_id,int value){
+	evdev_ff_test_state*state=input_get_drvdata(device);
+	(void)effect_id;
+	state->playbacks++;
+	state->last_value=value;
+	return 0;
+}
+
+static void evdev_test_ff_gain(input_dev*device,uint16_t value){
+	evdev_ff_test_state*state=input_get_drvdata(device);
+	state->gain=value;
+}
+
+static void evdev_test_force_feedback(void){
+	evdev_ff_test_state state={0};
+	input_dev device={
+		.name="evdev-test-force-feedback",
+		.driver_data=&state,
+	};
+	input_ff_effect effect={
+		.type=FF_RUMBLE,
+		.id=-1,
+		.u.rumble={
+			.strong_magnitude=0x4000,
+			.weak_magnitude=0x2000,
+		},
+	};
+	int first_owner,second_owner;
+	spinlock_init(&device.event_lock);
+	completion_init(&device.users_idle,"evdev-ff-test");
+	device.registered=true;
+	input_set_capability(&device,EV_FF,FF_RUMBLE);
+	input_set_capability(&device,EV_FF,FF_CONSTANT);
+	input_set_capability(&device,EV_FF,FF_GAIN);
+	evdev_test_check(input_ff_create(&device,2)==0,"create a force-feedback effect table");
+	if(!device.ff)return;
+	device.ff->upload=evdev_test_ff_upload;
+	device.ff->erase=evdev_test_ff_erase;
+	device.ff->playback=evdev_test_ff_playback;
+	device.ff->set_gain=evdev_test_ff_gain;
+	evdev_test_check(
+		input_ff_upload(&device,&effect,&first_owner)==0&&effect.id==0&&state.uploads==1,
+		"upload and allocate a force-feedback effect"
+	);
+	evdev_test_check(
+		input_ff_upload(&device,&effect,&second_owner)==EACCES,
+		"enforce per-client force-feedback ownership"
+	);
+	effect.u.rumble.strong_magnitude=0x6000;
+	evdev_test_check(
+		input_ff_upload(&device,&effect,&first_owner)==0&&state.updates==1,
+		"update a compatible owned force-feedback effect"
+	);
+	effect.type=FF_CONSTANT;
+	evdev_test_check(
+		input_ff_upload(&device,&effect,&first_owner)==EINVAL&&state.uploads==2,
+		"reject an incompatible force-feedback update"
+	);
+	effect.type=FF_RUMBLE;
+	evdev_test_check(
+		input_output_event(&device,EV_FF,0,3)==0&&state.playbacks==1&&state.last_value==3,
+		"play an uploaded effect through the input output path"
+	);
+	evdev_test_check(
+		input_output_event(&device,EV_FF,FF_GAIN,0x3456)==0&&state.gain==0x3456,
+		"apply force-feedback gain through its device hook"
+	);
+	evdev_test_check(
+		input_ff_erase(&device,0,&second_owner)==EACCES&&
+		input_ff_erase(&device,0,&first_owner)==0&&state.erases==1,
+		"erase only an effect owned by the requesting client"
+	);
+	effect.id=-1;
+	input_ff_upload(&device,&effect,&first_owner);
+	effect.id=-1;
+	input_ff_upload(&device,&effect,&second_owner);
+	input_ff_flush(&device,&first_owner);
+	evdev_test_check(
+		device.ff->owners[0]==NULL&&device.ff->owners[1]==&second_owner,
+		"flush only effects belonging to one evdev client"
+	);
+	device.registered=false;
+	input_ff_destroy(&device);
+	evdev_test_check(
+		device.ff==NULL&&!(device.evbit[EV_FF/64U]&BIT(EV_FF%64U))&&state.erases==3,
+		"destroy the force-feedback table and its remaining effects"
+	);
+}
+
+static int evdev_selftest(void){
+	evdev_test_passed=evdev_test_failed=0;
+	log_info("=== evdev self test start ===");
+	evdev_test_packet_queues();
+	evdev_test_overflow();
+	evdev_test_state_flush();
+	evdev_test_masks();
+	evdev_test_clock_switch();
+	evdev_test_repeat_keymap();
+	evdev_test_mt_slots();
+	evdev_test_force_feedback();
+	log_info(
+		"=== evdev self test done: %zu passed, %zu failed ===",
+		evdev_test_passed,evdev_test_failed
+	);
+	return evdev_test_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(evdev,"evdev","evdev client queue self test",evdev_selftest,SELFTEST_DEFAULT);

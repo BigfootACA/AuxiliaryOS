@@ -1,0 +1,509 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Generic input device and event interfaces
+ */
+
+#ifndef _KERNEL_INPUT_H
+#define _KERNEL_INPUT_H
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define EV_SYN 0x00
+#define EV_KEY 0x01
+#define EV_REL 0x02
+#define EV_ABS 0x03
+#define EV_MSC 0x04
+#define EV_SW  0x05
+#define EV_LED 0x11
+#define EV_SND 0x12
+#define EV_REP 0x14
+#define EV_FF  0x15
+#define EV_PWR 0x16
+#define EV_FF_STATUS 0x17
+#define EV_MAX 0x1f
+#define EV_CNT (EV_MAX+1U)
+
+#define SYN_REPORT  0
+#define SYN_DROPPED 3
+
+#define KEY_RESERVED   0
+#define KEY_ESC        1
+#define KEY_1          2
+#define KEY_A          30
+#define KEY_ENTER      28
+#define KEY_LEFTCTRL   29
+#define KEY_LEFTSHIFT  42
+#define KEY_RIGHTSHIFT 54
+#define KEY_LEFTALT    56
+#define KEY_SPACE      57
+#define KEY_RIGHTCTRL  97
+#define KEY_RIGHTALT   100
+#define KEY_LEFTMETA   125
+#define KEY_RIGHTMETA  126
+#define KEY_POWER      116
+#define KEY_VOLUMEUP   115
+#define KEY_VOLUMEDOWN 114
+#define KEY_SLEEP      142
+#define KEY_WAKEUP     143
+#define KEY_WWW        150
+#define KEY_COFFEE     152
+#define KEY_BOOKMARKS  156
+#define KEY_BACK       158
+#define KEY_FORWARD    159
+#define KEY_EJECTCD    161
+#define KEY_NEXTSONG   163
+#define KEY_PLAYPAUSE  164
+#define KEY_PREVIOUSSONG 165
+#define KEY_STOPCD     166
+#define KEY_RECORD     167
+#define KEY_REWIND     168
+#define KEY_HOMEPAGE   172
+#define KEY_REFRESH    173
+#define KEY_SCROLLUP   177
+#define KEY_SCROLLDOWN 178
+#define KEY_PLAY       207
+#define KEY_FASTFORWARD 208
+#define KEY_SEARCH     217
+#define KEY_BRIGHTNESSDOWN 224
+#define KEY_BRIGHTNESSUP 225
+#define KEY_KBDILLUMTOGGLE 228
+#define KEY_KBDILLUMDOWN 229
+#define KEY_KBDILLUMUP 230
+#define KEY_MUTE       113
+#define KEY_UNKNOWN    240
+#define KEY_MAX        0x2ff
+
+#define BTN_LEFT        0x110
+#define BTN_RIGHT       0x111
+#define BTN_MIDDLE      0x112
+#define BTN_SIDE        0x113
+#define BTN_EXTRA       0x114
+#define BTN_TOOL_PEN    0x140
+#define BTN_TOOL_RUBBER 0x141
+#define BTN_TOOL_FINGER 0x145
+#define BTN_TOUCH       0x14a
+#define BTN_STYLUS      0x14b
+
+#define REL_X      0x00
+#define REL_Y      0x01
+#define REL_WHEEL  0x08
+#define REL_HWHEEL 0x06
+#define REL_MAX    0x0f
+
+#define ABS_X              0x00
+#define ABS_Y              0x01
+#define ABS_PRESSURE       0x18
+#define ABS_VOLUME         0x20
+#define ABS_MISC           0x28
+#define ABS_MT_SLOT        0x2f
+#define ABS_MT_TOUCH_MAJOR 0x30
+#define ABS_MT_POSITION_X  0x35
+#define ABS_MT_POSITION_Y  0x36
+#define ABS_MT_TOOL_TYPE   0x37
+#define ABS_MT_BLOB_ID     0x38
+#define ABS_MT_TRACKING_ID 0x39
+#define ABS_MT_PRESSURE    0x3a
+#define ABS_MT_DISTANCE    0x3b
+#define ABS_MT_TOOL_X      0x3c
+#define ABS_MT_TOOL_Y      0x3d
+#define ABS_MAX            0x3f
+
+#define MT_TOOL_FINGER 0
+#define MT_TOOL_PEN    1
+#define MT_TOOL_PALM   2
+#define MT_TOOL_DIAL   0x0a
+#define MT_TOOL_MAX    0x0f
+
+#define SW_LID    0x00
+#define SW_TABLET_MODE 0x01
+#define SW_DOCK   0x05
+#define SW_MACHINE_COVER 0x10
+#define SW_MAX    0x11
+
+#define MSC_SCAN 0x04
+#define MSC_MAX  0x07
+
+#define LED_NUML    0x00
+#define LED_CAPSL   0x01
+#define LED_SCROLLL 0x02
+#define LED_MAX     0x0f
+
+#define SND_MAX 0x07
+#define REP_DELAY  0x00
+#define REP_PERIOD 0x01
+#define REP_MAX 0x01
+#define FF_STATUS_STOPPED 0x00
+#define FF_STATUS_PLAYING 0x01
+#define FF_HAPTIC      0x4f
+#define FF_RUMBLE      0x50
+#define FF_PERIODIC    0x51
+#define FF_CONSTANT    0x52
+#define FF_SPRING      0x53
+#define FF_FRICTION    0x54
+#define FF_DAMPER      0x55
+#define FF_INERTIA     0x56
+#define FF_RAMP        0x57
+#define FF_EFFECT_MIN  FF_HAPTIC
+#define FF_EFFECT_MAX  FF_RAMP
+#define FF_SQUARE      0x58
+#define FF_TRIANGLE    0x59
+#define FF_SINE        0x5a
+#define FF_SAW_UP      0x5b
+#define FF_SAW_DOWN    0x5c
+#define FF_CUSTOM      0x5d
+#define FF_WAVEFORM_MIN FF_SQUARE
+#define FF_WAVEFORM_MAX FF_CUSTOM
+#define FF_GAIN        0x60
+#define FF_AUTOCENTER  0x61
+#define FF_MAX_EFFECTS FF_GAIN
+#define FF_MAX  0x7f
+
+#define INPUT_PROP_POINTER  BIT(0)
+#define INPUT_PROP_DIRECT   BIT(1)
+#define INPUT_PROP_BUTTONPAD BIT(2)
+#define INPUT_PROP_SEMI_MT  BIT(3)
+#define INPUT_PROP_TOPBUTTONPAD BIT(4)
+#define INPUT_PROP_POINTING_STICK BIT(5)
+#define INPUT_PROP_ACCELEROMETER BIT(6)
+#define INPUT_PROP_PRESSUREPAD BIT(7)
+
+#define BUS_PCI     0x01
+#define BUS_USB     0x03
+#define BUS_VIRTUAL 0x06
+#define BUS_I2C     0x18
+#define BUS_HOST    0x19
+#define BUS_SPI     0x1c
+
+#define INPUT_EVENT_QUEUE_LEN 128
+#define INPUT_BITMAP_WORDS(max) (((max)+64U)/64U)
+#define INPUT_MT_MAX_SLOTS 32U
+#define INPUT_MT_VALUE_MIN ABS_MT_TOUCH_MAJOR
+#define INPUT_MT_VALUE_MAX ABS_MT_TOOL_Y
+#define INPUT_MT_VALUE_COUNT (INPUT_MT_VALUE_MAX-INPUT_MT_VALUE_MIN+1U)
+
+#define INPUT_MT_POINTER     BIT(0)
+#define INPUT_MT_DIRECT      BIT(1)
+#define INPUT_MT_DROP_UNUSED BIT(2)
+
+typedef struct input_dev input_dev;
+typedef struct input_handler input_handler;
+typedef struct input_id input_id;
+typedef struct input_absinfo input_absinfo;
+typedef struct input_keymap_entry input_keymap_entry;
+typedef struct input_ff_trigger input_ff_trigger;
+typedef struct input_ff_replay input_ff_replay;
+typedef struct input_ff_envelope input_ff_envelope;
+typedef struct input_ff_constant_effect input_ff_constant_effect;
+typedef struct input_ff_ramp_effect input_ff_ramp_effect;
+typedef struct input_ff_condition_effect input_ff_condition_effect;
+typedef struct input_ff_periodic_effect input_ff_periodic_effect;
+typedef struct input_ff_rumble_effect input_ff_rumble_effect;
+typedef struct input_ff_haptic_effect input_ff_haptic_effect;
+typedef struct input_ff_effect input_ff_effect;
+typedef struct input_ff_device input_ff_device;
+typedef struct input_event_data input_event_data;
+typedef enum input_device_kind input_device_kind;
+typedef struct touchscreen_properties touchscreen_properties;
+struct device;
+
+enum input_device_kind{
+	INPUT_DEVICE_GENERIC,
+	INPUT_DEVICE_KEYBOARD,
+	INPUT_DEVICE_MOUSE,
+	INPUT_DEVICE_TOUCHPAD,
+	INPUT_DEVICE_TOUCHSCREEN,
+	INPUT_DEVICE_TABLET,
+	INPUT_DEVICE_BUTTONS,
+	INPUT_DEVICE_REMOTE_CONTROL,
+};
+
+struct input_id{
+	uint16_t bustype;
+	uint16_t vendor;
+	uint16_t product;
+	uint16_t version;
+};
+
+struct input_absinfo{
+	int32_t value;
+	int32_t minimum;
+	int32_t maximum;
+	int32_t fuzz;
+	int32_t flat;
+	int32_t resolution;
+};
+
+struct input_keymap_entry{
+	uint8_t flags;
+	uint8_t len;
+	uint16_t index;
+	uint32_t keycode;
+	uint8_t scancode[32];
+};
+
+#define INPUT_KEYMAP_BY_INDEX BIT(0)
+
+struct input_ff_trigger{
+	uint16_t button;
+	uint16_t interval;
+};
+
+struct input_ff_replay{
+	uint16_t length;
+	uint16_t delay;
+};
+
+struct input_ff_envelope{
+	uint16_t attack_length;
+	uint16_t attack_level;
+	uint16_t fade_length;
+	uint16_t fade_level;
+};
+
+struct input_ff_constant_effect{
+	int16_t level;
+	input_ff_envelope envelope;
+};
+
+struct input_ff_ramp_effect{
+	int16_t start_level;
+	int16_t end_level;
+	input_ff_envelope envelope;
+};
+
+struct input_ff_condition_effect{
+	uint16_t right_saturation;
+	uint16_t left_saturation;
+	int16_t right_coeff;
+	int16_t left_coeff;
+	uint16_t deadband;
+	int16_t center;
+};
+
+struct input_ff_periodic_effect{
+	uint16_t waveform;
+	uint16_t period;
+	int16_t magnitude;
+	int16_t offset;
+	uint16_t phase;
+	input_ff_envelope envelope;
+	uint32_t custom_len;
+	int16_t*custom_data;
+};
+
+struct input_ff_rumble_effect{
+	uint16_t strong_magnitude;
+	uint16_t weak_magnitude;
+};
+
+struct input_ff_haptic_effect{
+	uint16_t hid_usage;
+	uint16_t vendor_id;
+	uint8_t vendor_waveform_page;
+	uint16_t intensity;
+	uint16_t repeat_count;
+	uint16_t retrigger_period;
+};
+
+struct input_ff_effect{
+	uint16_t type;
+	int16_t id;
+	uint16_t direction;
+	input_ff_trigger trigger;
+	input_ff_replay replay;
+	union{
+		input_ff_constant_effect constant;
+		input_ff_ramp_effect ramp;
+		input_ff_periodic_effect periodic;
+		input_ff_condition_effect condition[2];
+		input_ff_rumble_effect rumble;
+		input_ff_haptic_effect haptic;
+	}u;
+};
+
+typedef int(*input_get_keycode_fn)(input_dev*dev,input_keymap_entry*entry);
+typedef int(*input_set_keycode_fn)(input_dev*dev,const input_keymap_entry*entry,unsigned*old_keycode);
+typedef int(*input_ff_upload_fn)(input_dev*dev,input_ff_effect*effect,const input_ff_effect*old_effect);
+typedef int(*input_ff_erase_fn)(input_dev*dev,unsigned effect_id);
+typedef int(*input_ff_playback_fn)(input_dev*dev,unsigned effect_id,int value);
+typedef void(*input_ff_gain_fn)(input_dev*dev,uint16_t value);
+typedef void(*input_ff_destroy_fn)(input_ff_device*ff);
+
+struct input_ff_device{
+	mutex lock;
+	void*private;
+	input_ff_effect*effects;
+	void**owners;
+	uint64_t ffbit[INPUT_BITMAP_WORDS(FF_MAX)];
+	unsigned max_effects;
+	input_ff_upload_fn upload;
+	input_ff_erase_fn erase;
+	input_ff_playback_fn playback;
+	input_ff_gain_fn set_gain;
+	input_ff_gain_fn set_autocenter;
+	input_ff_destroy_fn destroy;
+};
+
+struct input_event_data{
+	uint64_t timestamp_ms;
+	uint64_t sequence;
+	uint16_t type;
+	uint16_t code;
+	int value;
+};
+
+struct touchscreen_properties{
+	uint32_t max_x;
+	uint32_t max_y;
+	bool invert_x;
+	bool invert_y;
+	bool swap_x_y;
+};
+
+struct input_dev{
+	const char*name;
+	const char*phys;
+	const char*uniq;
+	struct device*dev;
+	void*driver_data;
+	void*evdev_data;
+	input_handler*grab;
+	input_id id;
+	input_device_kind kind;
+	uint32_t properties;
+	uint64_t evbit[INPUT_BITMAP_WORDS(EV_MAX)];
+	uint64_t keybit[INPUT_BITMAP_WORDS(KEY_MAX)];
+	uint64_t relbit[INPUT_BITMAP_WORDS(REL_MAX)];
+	uint64_t absbit[INPUT_BITMAP_WORDS(ABS_MAX)];
+	uint64_t swbit[INPUT_BITMAP_WORDS(SW_MAX)];
+	uint64_t mscbit[INPUT_BITMAP_WORDS(MSC_MAX)];
+	uint64_t ledbit[INPUT_BITMAP_WORDS(LED_MAX)];
+	uint64_t sndbit[INPUT_BITMAP_WORDS(SND_MAX)];
+	uint64_t repbit[INPUT_BITMAP_WORDS(REP_MAX)];
+	uint64_t ffbit[INPUT_BITMAP_WORDS(FF_MAX)];
+	uint64_t keystate[INPUT_BITMAP_WORDS(KEY_MAX)];
+	uint64_t swstate[INPUT_BITMAP_WORDS(SW_MAX)];
+	uint64_t ledstate[INPUT_BITMAP_WORDS(LED_MAX)];
+	uint64_t sndstate[INPUT_BITMAP_WORDS(SND_MAX)];
+	input_absinfo absinfo[ABS_MAX+1];
+	unsigned rep[REP_MAX+1];
+	void*keycode;
+	unsigned keycodesize;
+	unsigned keycodemax;
+	bool keymap_owned;
+	input_get_keycode_fn getkeycode;
+	input_set_keycode_fn setkeycode;
+	input_ff_device*ff;
+	int(*output_event)(input_dev*dev,unsigned type,unsigned code,int value);
+	spinlock event_lock;
+	completion users_idle;
+	unsigned users;
+	unsigned mt_slot_count;
+	unsigned mt_slot;
+	unsigned mt_next_tracking_id;
+	unsigned mt_flags;
+	uint32_t mt_active;
+	uint32_t mt_seen;
+	int mt_tracking_id[INPUT_MT_MAX_SLOTS];
+	int mt_values[INPUT_MT_MAX_SLOTS][INPUT_MT_VALUE_COUNT];
+	input_event_data*events;
+	unsigned event_head;
+	unsigned event_count;
+	uint64_t event_sequence;
+	uint64_t dropped_events;
+	input_dev*next;
+	bool registered;
+};
+
+typedef bool(*input_match_fn)(input_dev*dev,void*data);
+typedef int(*input_connect_fn)(input_dev*dev,void*data);
+typedef void(*input_disconnect_fn)(input_dev*dev,void*data);
+typedef void(*input_event_fn)(
+	input_dev*dev,unsigned type,unsigned code,
+	int value,void*data
+);
+
+struct input_handler{
+	input_match_fn match;
+	input_connect_fn connect;
+	input_disconnect_fn disconnect;
+	input_event_fn event;
+	void*data;
+	input_handler*next;
+	bool registered;
+};
+
+extern int input_register_device(input_dev*dev);
+extern int input_unregister_device(input_dev*dev);
+extern int input_device_get(input_dev*dev);
+extern void input_device_put(input_dev*dev);
+extern input_dev*input_find_device(const char*name);
+extern int input_register_handler(input_handler*handler);
+extern int input_unregister_handler(input_handler*handler);
+extern int input_grab_device(input_dev*dev,input_handler*handler);
+extern int input_release_device(input_dev*dev,input_handler*handler);
+extern int input_set_capability(input_dev*dev,unsigned type,unsigned code);
+extern bool input_test_capability(input_dev*dev,unsigned type,unsigned code);
+extern int input_set_abs_params(
+	input_dev*dev,unsigned code,int minimum,
+	int maximum,int fuzz,int flat,int resolution
+);
+extern int input_get_keycode(input_dev*dev,input_keymap_entry*entry);
+extern int input_set_keycode(input_dev*dev,const input_keymap_entry*entry);
+extern int input_keymap_prepare(input_dev*dev);
+extern void input_keymap_release(input_dev*dev);
+extern int input_set_repeat(input_dev*dev,unsigned delay,unsigned period);
+extern void input_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern void input_report_key(input_dev*dev,unsigned code,bool pressed);
+extern void input_report_rel(input_dev*dev,unsigned code,int value);
+extern void input_report_abs(input_dev*dev,unsigned code,int value);
+extern void input_report_switch(input_dev*dev,unsigned code,bool enabled);
+extern void input_report_msc(input_dev*dev,unsigned code,int value);
+extern void input_sync(input_dev*dev);
+extern int input_mt_init_slots(input_dev*dev,unsigned slots,unsigned flags);
+extern void input_mt_slot(input_dev*dev,unsigned slot);
+extern void input_mt_report_slot_state(input_dev*dev,unsigned tool,bool active);
+extern void input_mt_report_slot_inactive(input_dev*dev);
+extern void input_mt_sync_frame(input_dev*dev);
+extern int input_mt_get_slots(
+	input_dev*dev,unsigned code,int*values,unsigned count,
+	unsigned*copied
+);
+extern int touchscreen_parse_properties(
+	input_dev*dev,bool multitouch,
+	touchscreen_properties*properties
+);
+extern void touchscreen_report_pos(
+	input_dev*dev,
+	const touchscreen_properties*properties,uint32_t x,uint32_t y,
+	bool multitouch
+);
+extern int input_output_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern int input_ff_create(input_dev*dev,unsigned max_effects);
+extern void input_ff_destroy(input_dev*dev);
+extern int input_ff_upload(input_dev*dev,input_ff_effect*effect,void*owner);
+extern int input_ff_erase(input_dev*dev,int effect_id,void*owner);
+extern void input_ff_flush(input_dev*dev,void*owner);
+extern int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern size_t input_fetch_events(input_dev*dev,input_event_data*events,size_t count);
+extern void input_flush_events(input_dev*dev);
+extern void*input_get_drvdata(input_dev*dev);
+extern int input_power_policy_init(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
