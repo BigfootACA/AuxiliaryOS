@@ -362,12 +362,13 @@ static int network_selftest_vsock_connect_timeout(
 		int64_t tv_sec;
 		int64_t tv_usec;
 	}new_timeout={.tv_usec=5000},new_result={0};
-	file*options=NULL,*blocking=NULL,*nonblocking=NULL,*interrupted=NULL,*reentered=NULL;
+	file*options=NULL,*blocking=NULL,*nonblocking=NULL,*interrupted=NULL,*reentered=NULL,*closing=NULL;
 	socket_buffer value;
 	socklen_t length;
 	uint32_t blocking_port=VMADDR_PORT_ANY,nonblocking_port=VMADDR_PORT_ANY;
 	uint32_t interrupted_port=VMADDR_PORT_ANY;
 	uint32_t reentered_port=VMADDR_PORT_ANY;
+	uint32_t closing_port=VMADDR_PORT_ANY;
 	uint32_t events=0;
 	int socket_error=0,failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
@@ -618,9 +619,39 @@ static int network_selftest_vsock_connect_timeout(
 			);
 		}
 	}
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&closing)==0,
+		"create an AF_VSOCK connection-close socket"
+	);
+	if(closing){
+		unsigned cancel_before=vsock_test_cancel_count;
+		unsigned close_before=vsock_test_close_count;
+		vsock_test_defer_connect=true;
+		check(
+			socket_connect(
+				socket_from_file(closing),address,SOCK_NONBLOCK
+			)==EINPROGRESS,
+			"start an AF_VSOCK connection before close"
+		);
+		closing_port=vsock_test_last_connect_port;
+		vsock_test_close_detached=false;
+		file_unref(closing);
+		closing=NULL;
+		check(
+			vsock_test_cancel_count==cancel_before+1U&&
+			vsock_test_close_count==close_before+1U&&
+			vsock_test_close_detached&&closing_port!=VMADDR_PORT_ANY&&
+			vsock_transport_rx(
+				remote->svm_cid,remote->svm_port,VSOCK_TEST_LOCAL_CID,
+				closing_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
+			)==ENOENT,
+			"cancel an AF_VSOCK connection when its socket closes"
+		);
+	}
 	vsock_test_defer_connect=false;
 	vsock_test_connect_error=0;
 	vsock_test_connect_endpoint=NULL;
+	if(closing)file_unref(closing);
 	if(reentered)file_unref(reentered);
 	if(interrupted)file_unref(interrupted);
 	if(nonblocking)file_unref(nonblocking);

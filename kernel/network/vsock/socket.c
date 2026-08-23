@@ -1980,12 +1980,15 @@ static void vsock_host_linger(
 
 static int vsock_host_release(socket*sock){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
-	bool was_closed;
+	const vsock_transport_ops*ops;
+	bool connecting,was_closed;
 	if(!endpoint)return 0;
 	vsock_host_linger(sock,endpoint);
 	spinlock_lock(&vsock_transport_lock);
 	spinlock_lock(&endpoint->lock);
 	was_closed=endpoint->closed;
+	connecting=!endpoint->listener&&!endpoint->connected&&!was_closed;
+	ops=endpoint->ops;
 	endpoint->closed=true;
 	endpoint->connect_deadline=0;
 	endpoint->sock=NULL;
@@ -1993,8 +1996,8 @@ static int vsock_host_release(socket*sock){
 	spinlock_unlock(&endpoint->lock);
 	spinlock_unlock(&vsock_transport_lock);
 	if(endpoint->listener)vsock_host_listener_drop_pending(endpoint);
-	if(!endpoint->listener&&!was_closed&&endpoint->ops->close)
-		endpoint->ops->close(endpoint);
+	if(connecting&&ops&&ops->cancel)(void)ops->cancel(endpoint);
+	if(!endpoint->listener&&!was_closed&&ops&&ops->close)ops->close(endpoint);
 	vsock_transport_endpoint_remove(endpoint);
 	vsock_transport_endpoint_put(endpoint);
 	vsock_transport_endpoint_put(endpoint); /* socket ownership */
