@@ -205,6 +205,58 @@ void vnet_prepare_tx_checksum(
 	header->csum_offset=vnet_le16(layout.offset);
 }
 
+int vnet_prepare_tx_offload(
+	const virtio_net*net,virtio_net_hdr*header,size_t length,
+	const net_packet_offload*offload
+){
+	uint64_t feature;
+	uint8_t gso_type=VIRTIO_NET_HDR_GSO_NONE;
+	if(
+		unlikely(
+			!net||!header||!offload||
+			offload->checksum_state!=NETDEV_CHECKSUM_PARTIAL||
+			offload->checksum_start>length||
+			offload->checksum_offset>length-offload->checksum_start||
+			length-offload->checksum_start-offload->checksum_offset<2U||
+			!(net->vdev->features&BIT(VIRTIO_NET_F_CSUM))
+		)
+	)RET(EINVAL);
+	if(offload->gso_type==NETDEV_GSO_NONE){
+		if(offload->header_length||offload->gso_size||offload->ecn)
+			RET(EINVAL);
+	}else{
+		if(offload->gso_type==NETDEV_GSO_TCPV4){
+			feature=BIT(VIRTIO_NET_F_HOST_TSO4);
+			gso_type=VIRTIO_NET_HDR_GSO_TCPV4;
+		}else if(offload->gso_type==NETDEV_GSO_TCPV6){
+			feature=BIT(VIRTIO_NET_F_HOST_TSO6);
+			gso_type=VIRTIO_NET_HDR_GSO_TCPV6;
+		}else RET(EINVAL);
+		if(
+			!offload->gso_size||offload->header_length>=length||
+			offload->checksum_start>=offload->header_length||
+			offload->checksum_offset>
+				offload->header_length-offload->checksum_start||
+			offload->header_length-offload->checksum_start-
+				offload->checksum_offset<2U||
+			length>VNET_GSO_MAX_SIZE||
+			!(net->vdev->features&feature)
+		)RET(EOPNOTSUPP);
+		if(offload->ecn){
+			if(!(net->vdev->features&BIT(VIRTIO_NET_F_HOST_ECN)))
+				RET(EOPNOTSUPP);
+			gso_type|=VIRTIO_NET_HDR_GSO_ECN;
+		}
+		header->hdr_len=vnet_le16(offload->header_length);
+		header->gso_size=vnet_le16(offload->gso_size);
+	}
+	header->flags=VIRTIO_NET_HDR_F_NEEDS_CSUM;
+	header->gso_type=gso_type;
+	header->csum_start=vnet_le16(offload->checksum_start);
+	header->csum_offset=vnet_le16(offload->checksum_offset);
+	return 0;
+}
+
 int vnet_complete_rx_checksum(
 	const virtio_net*net,const virtio_net_hdr*header,
 	uint8_t*packet,size_t length

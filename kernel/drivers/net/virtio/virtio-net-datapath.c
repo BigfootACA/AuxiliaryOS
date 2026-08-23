@@ -441,17 +441,21 @@ bool vnet_irq(virtio_queue*vq){
 	return false;
 }
 
-static vnet_buffer*vnet_tx_buffer(vnet_queue_pair*pair){
+static vnet_buffer*vnet_tx_buffer(vnet_queue_pair*pair,bool gso){
+	vnet_buffer*buffers=gso?pair->gso_tx:pair->tx;
+	uint16_t count=gso?pair->gso_tx_count:pair->tx_count;
+	uint16_t index=gso?pair->gso_tx_scan:pair->tx_scan;
 	vnet_buffer*selected=NULL;
-	uint16_t index=pair->tx_scan;
-	if(index>=pair->tx_count)index=0;
-	for(uint16_t i=0;i<pair->tx_count;i++){
-		vnet_buffer*buffer=&pair->tx[index];
+	if(!count)return NULL;
+	if(index>=count)index=0;
+	for(uint16_t i=0;i<count;i++){
+		vnet_buffer*buffer=&buffers[index];
 		index++;
-		if(index==pair->tx_count)index=0;
+		if(index==count)index=0;
 		if(!buffer->busy){
 			selected=buffer;
-			pair->tx_scan=index;
+			if(gso)pair->gso_tx_scan=index;
+			else pair->tx_scan=index;
 			break;
 		}
 	}
@@ -462,13 +466,15 @@ static bool vnet_tx_contiguous(const virtio_net*net){
 	return !net->vdev->legacy||(net->vdev->features&BIT(VNET_F_ANY_LAYOUT));
 }
 
-static bool vnet_tx_available(vnet_queue_pair*pair){
+static bool vnet_tx_available(vnet_queue_pair*pair,bool gso){
+	vnet_buffer*buffers=gso?pair->gso_tx:pair->tx;
+	uint16_t count=gso?pair->gso_tx_count:pair->tx_count;
 	size_t descriptors=vnet_tx_contiguous(pair->net)?1U:2U;
 	uintn_t flags;
 	bool available=false;
 	flags=spinlock_lock_irqsave(&pair->lock);
 	if(!pair->stopping&&virtio_queue_num_free(pair->txq)>=descriptors)
-		for(uint16_t i=0;i<pair->tx_count;i++)if(!pair->tx[i].busy){
+		for(uint16_t i=0;i<count;i++)if(!buffers[i].busy){
 			available=true;
 			break;
 		}
@@ -476,27 +482,38 @@ static bool vnet_tx_available(vnet_queue_pair*pair){
 	return available;
 }
 
-static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
+static int vnet_pair_xmit(
+	vnet_queue_pair*pair,const void*packet,size_t length,
+	const net_packet_offload*offload
+){
 	vnet_buffer*selected;
 	virtio_net_hdr*header;
 	virtio_sg sg[2];
 	size_t free_count;
 	size_t sg_count;
 	uintn_t flags;
+	bool gso=offload&&offload->gso_type!=NETDEV_GSO_NONE;
 	bool kick=false;
 	int r;
 	(void)vnet_tx_reclaim(pair);
 	flags=spinlock_lock_irqsave(&pair->lock);
-	if(pair->stopping||!(selected=vnet_tx_buffer(pair))){
+	if(pair->stopping||!(selected=vnet_tx_buffer(pair,gso))){
 		spinlock_unlock_irqrestore(&pair->lock,flags);
 		return EAGAIN;
 	}
 	selected->busy=true;
 	spinlock_unlock_irqrestore(&pair->lock,flags);
 	header=(virtio_net_hdr*)selected->data;
+	if(pair->net->header_length>selected->size||length>selected->size-pair->net->header_length){
+		r=EMSGSIZE;
+		goto release;
+	}
 	memzero(header,pair->net->header_length);
 	memcpy(selected->data+pair->net->header_length,packet,length);
-	vnet_prepare_tx_checksum(
+	if(offload){
+		if((r=vnet_prepare_tx_offload(pair->net,header,length,offload))!=0)
+			goto release;
+	}else vnet_prepare_tx_checksum(
 		pair->net,header,selected->data+pair->net->header_length,length
 	);
 	if(!vnet_tx_contiguous(pair->net)){
@@ -533,23 +550,29 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&pair->lock,flags);
 		if(kick)virtio_queue_kick(pair->txq);
 	}
-	if(r){
-		flags=spinlock_lock_irqsave(&pair->lock);
-		selected->busy=false;
-		spinlock_unlock_irqrestore(&pair->lock,flags);
-	}
+	if(!r)return 0;
+release:
+	flags=spinlock_lock_irqsave(&pair->lock);
+	selected->busy=false;
+	spinlock_unlock_irqrestore(&pair->lock,flags);
 	return r;
 }
 
-int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
+static int vnet_start_xmit_common(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload
+){
 	virtio_net*net=vnet_from_dev(dev);
 	uintn_t flags;
 	uint16_t count,start,mtu;
+	size_t max_length;
+	bool gso=offload&&offload->gso_type!=NETDEV_GSO_NONE;
 	int r=EAGAIN;
 	if(unlikely(!net||!packet||length<ETH_HLEN))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&net->lock);
 	mtu=net->mtu;
-	if(unlikely(length>(size_t)mtu+ETH_HLEN))r=EINVAL;
+	max_length=gso?VNET_GSO_MAX_SIZE:(size_t)mtu+ETH_HLEN;
+	if(unlikely(length>max_length))r=EMSGSIZE;
 	else if(net->stopping||!net->admin_up)r=ENETDOWN;
 	else if(!net->carrier_up){
 		(void)netdev_tx_stop(dev);
@@ -564,7 +587,7 @@ int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	start=vnet_tx_pair_index(packet,length,count);
 	for(uint16_t offset=0;offset<count;offset++){
 		vnet_queue_pair*pair=&net->pairs[(uint16_t)((start+offset)%count)];
-		r=vnet_pair_xmit(pair,packet,length);
+		r=vnet_pair_xmit(pair,packet,length,offload);
 		if(!r)return 0;
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 	}
@@ -572,9 +595,23 @@ int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	for(uint16_t offset=0;offset<count;offset++)
 		(void)vnet_tx_reclaim(&net->pairs[(uint16_t)((start+offset)%count)]);
 	for(uint16_t offset=0;offset<count;offset++)
-		if(vnet_tx_available(&net->pairs[(uint16_t)((start+offset)%count)])){
+		if(vnet_tx_available(
+			&net->pairs[(uint16_t)((start+offset)%count)],gso
+		)){
 			(void)netdev_tx_wake(dev);
 			break;
 		}
 	RET(EAGAIN);
+}
+
+int vnet_start_xmit(net_device*dev,const void*packet,size_t length){
+	return vnet_start_xmit_common(dev,packet,length,NULL);
+}
+
+int vnet_start_xmit_offload(
+	net_device*dev,const void*packet,size_t length,
+	const net_packet_offload*offload
+){
+	if(unlikely(!offload))RET(EINVAL);
+	return vnet_start_xmit_common(dev,packet,length,offload);
 }

@@ -13,10 +13,12 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<list.h>
 #include<net/if_arp.h>
 #include<netinet/in.h>
+#include<netinet/tcp.h>
 #include<linux/if_ether.h>
 #include<kernel/mm/cache.h>
 #include<kernel/net/ethernet.h>
@@ -36,6 +38,9 @@
 #define TEST_VIRTIO_NET_F_GUEST_CSUM 1
 #define TEST_VIRTIO_NET_F_MTU 3
 #define TEST_VIRTIO_NET_F_MAC 5
+#define TEST_VIRTIO_NET_F_HOST_TSO4 11
+#define TEST_VIRTIO_NET_F_HOST_TSO6 12
+#define TEST_VIRTIO_NET_F_HOST_ECN 13
 #define TEST_VIRTIO_NET_F_MRG_RXBUF 15
 #define TEST_VIRTIO_NET_F_STATUS 16
 #define TEST_VIRTIO_NET_F_CTRL_VQ 17
@@ -71,6 +76,8 @@
 #define TEST_CTRL_MQ_RSS_CONFIG 1U
 #define TEST_CTRL_MQ_HASH_CONFIG 2U
 #define TEST_VNET_HDR_F_NEEDS_CSUM 1U
+#define TEST_VNET_HDR_GSO_TCPV4 1U
+#define TEST_VNET_HDR_GSO_ECN 0x80U
 #define TEST_HASH_REPORT_NONE 0U
 #define TEST_HASH_REPORT_IPV4 1U
 #define TEST_HASH_REPORT_TCPV4 2U
@@ -629,6 +636,101 @@ static int vnet_test_checksum_xmit(
 	return 0;
 }
 
+static int vnet_test_gso_xmit(
+	vnet_test_transport*test,net_device*dev,
+	const uint8_t destination[ETH_ALEN],const uint8_t source[ETH_ALEN],
+	uint16_t pair_count
+){
+	const size_t payload_length=2000U;
+	const size_t tcp_offset=ETH_HLEN+20U;
+	const size_t header_length=tcp_offset+20U;
+	const size_t frame_length=header_length+payload_length;
+	uint16_t before[TEST_VNET_QUEUE_PAIRS];
+	vnet_test_queue*changed=NULL;
+	net_packet_offload offload={
+		.checksum_state=NETDEV_CHECKSUM_PARTIAL,
+		.gso_type=NETDEV_GSO_TCPV4,
+		.checksum_start=tcp_offset,
+		.checksum_offset=16,
+		.header_length=header_length,
+		.gso_size=1460,
+		.ecn=true,
+	};
+	vnet_test_hdr*header;
+	uint8_t pseudo[12];
+	uint8_t*frame,*buffer;
+	uint16_t seed,head;
+	size_t size;
+	int r;
+	if(
+		unlikely(
+			!test||!dev||!destination||!source||!pair_count||
+			pair_count>TEST_VNET_QUEUE_PAIRS
+		)
+	)RET(EINVAL);
+	if(unlikely(!(frame=zalloc(frame_length))))RET(ENOMEM);
+	memcpy(frame,destination,ETH_ALEN);
+	memcpy(frame+ETH_ALEN,source,ETH_ALEN);
+	vnet_test_write_be16(frame+12,ETH_P_IP);
+	frame[ETH_HLEN]=0x45;
+	vnet_test_write_be16(frame+ETH_HLEN+2,(uint16_t)(frame_length-ETH_HLEN));
+	frame[ETH_HLEN+8]=64;
+	frame[ETH_HLEN+9]=IPPROTO_TCP;
+	frame[ETH_HLEN+12]=10;
+	frame[ETH_HLEN+14]=2;
+	frame[ETH_HLEN+15]=15;
+	frame[ETH_HLEN+16]=10;
+	frame[ETH_HLEN+18]=2;
+	frame[ETH_HLEN+19]=2;
+	vnet_test_write_be16(
+		frame+ETH_HLEN+10,vnet_test_checksum(frame+ETH_HLEN,20,0)
+	);
+	frame[tcp_offset]=0x12;
+	frame[tcp_offset+1]=0x34;
+	frame[tcp_offset+2]=0x56;
+	frame[tcp_offset+3]=0x78;
+	frame[tcp_offset+12]=0x50;
+	frame[tcp_offset+13]=TH_ACK|TH_PUSH|TH_CWR;
+	for(size_t i=0;i<payload_length;i++)frame[header_length+i]=(uint8_t)i;
+	memcpy(pseudo,frame+ETH_HLEN+12,8);
+	pseudo[8]=0;
+	pseudo[9]=IPPROTO_TCP;
+	vnet_test_write_be16(pseudo+10,(uint16_t)(frame_length-tcp_offset));
+	seed=(uint16_t)~vnet_test_checksum(pseudo,sizeof(pseudo),0);
+	vnet_test_write_be16(frame+tcp_offset+16,seed);
+	for(uint16_t i=0;i<pair_count;i++)
+		before[i]=virtio_le16_to_cpu(test->queue[i*2U+1U].avail->idx);
+	r=netdev_xmit_offload(dev,frame,frame_length,&offload);
+	free(frame);
+	if(r)return r;
+	for(uint16_t i=0;i<pair_count;i++){
+		vnet_test_queue*queue=&test->queue[i*2U+1U];
+		uint16_t available=virtio_le16_to_cpu(queue->avail->idx);
+		if(available==before[i])continue;
+		if(changed||available!=before[i]+1U)RET(EIO);
+		changed=queue;
+	}
+	if(!changed)RET(EIO);
+	head=virtio_le16_to_cpu(
+		changed->avail->ring[(virtio_le16_to_cpu(changed->avail->idx)-1U)%TEST_VNET_QUEUE_SIZE]
+	);
+	buffer=vnet_test_desc_buffer(changed,head,&size);
+	if(unlikely(!buffer||size!=TEST_VNET_HDR_LEN+frame_length))RET(EIO);
+	header=(vnet_test_hdr*)buffer;
+	if(
+		header->flags!=TEST_VNET_HDR_F_NEEDS_CSUM||
+		header->gso_type!=(TEST_VNET_HDR_GSO_TCPV4|TEST_VNET_HDR_GSO_ECN)||
+		virtio_le16_to_cpu(header->hdr_len)!=header_length||
+		virtio_le16_to_cpu(header->gso_size)!=offload.gso_size||
+		virtio_le16_to_cpu(header->csum_start)!=tcp_offset||
+		virtio_le16_to_cpu(header->csum_offset)!=offload.checksum_offset||
+		buffer[TEST_VNET_HDR_LEN+tcp_offset+16]!=(uint8_t)(seed>>8)||
+		buffer[TEST_VNET_HDR_LEN+tcp_offset+17]!=(uint8_t)seed
+	)RET(EIO);
+	if(!vnet_test_complete_tx(changed)||!virtio_interrupt_queues(&test->vdev))RET(EIO);
+	return 0;
+}
+
 static int vnet_test_receive(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length,
 	const net_packet_info*info,void*private
@@ -769,6 +871,8 @@ int virtio_net_selftest(void){
 	invalid_mtu.ctrl_queue_index=TEST_VNET_CTRL_QUEUE;
 	test.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|BIT(TEST_VIRTIO_NET_F_MAC)|
+		BIT(TEST_VIRTIO_NET_F_HOST_TSO4)|BIT(TEST_VIRTIO_NET_F_HOST_TSO6)|
+		BIT(TEST_VIRTIO_NET_F_HOST_ECN)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(TEST_VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(TEST_VIRTIO_NET_F_MQ)|
@@ -794,6 +898,8 @@ int virtio_net_selftest(void){
 	if(r)goto done;
 	check((test.driver_features&(
 		BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(TEST_VIRTIO_NET_F_HOST_TSO4)|BIT(TEST_VIRTIO_NET_F_HOST_TSO6)|
+		BIT(TEST_VIRTIO_NET_F_HOST_ECN)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|BIT(TEST_VIRTIO_NET_F_MTU)|
 		BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
@@ -802,6 +908,8 @@ int virtio_net_selftest(void){
 		BIT(TEST_VIRTIO_NET_F_HASH_REPORT)|BIT(TEST_VIRTIO_NET_F_RSS)|
 		BIT(TEST_VIRTIO_NET_F_SPEED_DUPLEX)))==
 		(BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_CSUM)|BIT(TEST_VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(TEST_VIRTIO_NET_F_HOST_TSO4)|BIT(TEST_VIRTIO_NET_F_HOST_TSO6)|
+		BIT(TEST_VIRTIO_NET_F_HOST_ECN)|
 		BIT(TEST_VIRTIO_NET_F_MAC)|
 		BIT(TEST_VIRTIO_NET_F_MTU)|BIT(TEST_VIRTIO_NET_F_MRG_RXBUF)|BIT(TEST_VIRTIO_NET_F_STATUS)|
 		BIT(TEST_VIRTIO_NET_F_CTRL_VQ)|BIT(TEST_VIRTIO_NET_F_CTRL_RX)|BIT(TEST_VIRTIO_NET_F_CTRL_VLAN)|
@@ -827,7 +935,11 @@ int virtio_net_selftest(void){
 	check(
 		netdev_get_info(dev,&info)==0&&info.type==ARPHRD_ETHER&&info.mtu==ETH_DATA_LEN&&info.addr_len==ETH_ALEN&&
 		!memcmp(info.dev_addr,mac,ETH_ALEN)&&info.speed==10000&&
-		info.duplex==NETDEV_DUPLEX_FULL
+		info.duplex==NETDEV_DUPLEX_FULL&&
+		info.features==(NETDEV_FEATURE_TX_CHECKSUM|NETDEV_FEATURE_TSO4|
+			NETDEV_FEATURE_TSO6|NETDEV_FEATURE_TSO_ECN)&&
+		info.hw_features==info.features&&info.gso_max_size==UINT16_MAX&&
+		info.gso_max_segments==NETDEV_GSO_SOFTWARE_MAX_SEGMENTS
 	);
 	ctrlq=vnet_test_find_queue(&test.vdev,TEST_VNET_CTRL_QUEUE);
 	check(ctrlq!=NULL&&ctrlq->callback!=NULL&&test.ctrl_interrupts!=0);
@@ -1044,6 +1156,9 @@ int virtio_net_selftest(void){
 		check(vnet_test_checksum_xmit(
 			&test,dev,broadcast,ETH_P_IP,ipv4_invalid,sizeof(ipv4_invalid),queue_pairs,
 			false,0,0,0
+		)==0);
+		check(vnet_test_gso_xmit(
+			&test,dev,broadcast,changed_mac,queue_pairs
 		)==0);
 		uint16_t primary=virtio_le16_to_cpu(tx->avail->idx);
 		uint16_t secondary=virtio_le16_to_cpu(second_tx->avail->idx);

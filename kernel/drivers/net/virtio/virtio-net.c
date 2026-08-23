@@ -2,8 +2,7 @@
  * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Modern VirtIO network device. Checksum offload is translated at the driver
- * boundary; GSO remains disabled until the network core can consume it.
+ * Modern VirtIO network device lifecycle and feature negotiation.
  */
 
 #define TAG "virtio-net"
@@ -41,6 +40,9 @@
 	BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
 	BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)| \
 	BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS) \
+)
+#define VNET_HOST_TSO_FEATURES ( \
+	BIT(VIRTIO_NET_F_HOST_TSO4)|BIT(VIRTIO_NET_F_HOST_TSO6) \
 )
 
 virtio_net*vnet_from_dev(net_device*dev){
@@ -136,6 +138,7 @@ static const net_device_ops vnet_ops={
 	.open=vnet_open,
 	.stop=vnet_stop,
 	.start_xmit=vnet_start_xmit,
+	.start_xmit_offload=vnet_start_xmit_offload,
 	.set_mtu=vnet_set_mtu,
 	.set_mac_address=vnet_set_mac_address,
 	.set_rx_mode=vnet_set_rx_mode,
@@ -160,6 +163,7 @@ static void vnet_free_pairs(virtio_net*net){
 		if(pair->txq)virtio_queue_delete(pair->txq);
 		if(pair->rxq)virtio_queue_delete(pair->rxq);
 		vnet_free_buffers(net,pair->tx,pair->tx_count);
+		vnet_free_buffers(net,pair->gso_tx,pair->gso_tx_count);
 		vnet_free_buffers(net,pair->rx,pair->rx_count);
 		free(pair->rx_frame);
 	}
@@ -195,8 +199,14 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	pair->rx_frame_size=(size_t)net->mtu+ETH_HLEN;
 	pair->rx_frame=malloc(pair->rx_frame_size);
 	if(unlikely(!pair->rx_frame))RET(ENOMEM);
-	if((r=vnet_alloc_buffers(net,&pair->rx,pair->rx_count))!=0)return r;
-	if((r=vnet_alloc_buffers(net,&pair->tx,pair->tx_count))!=0)return r;
+	if((r=vnet_alloc_buffers(net,&pair->rx,pair->rx_count,net->buffer_size))!=0)return r;
+	if((r=vnet_alloc_buffers(net,&pair->tx,pair->tx_count,net->buffer_size))!=0)return r;
+	if(net->gso_buffer_size){
+		pair->gso_tx_count=MIN(pair->tx_count,(uint16_t)VNET_GSO_TX_BUFFERS);
+		if((r=vnet_alloc_buffers(
+			net,&pair->gso_tx,pair->gso_tx_count,net->gso_buffer_size
+		))!=0)return r;
+	}
 	for(uint16_t i=0;i<pair->rx_count;i++){
 		sg=(virtio_sg){
 			.addr=pair->rx[i].data,
@@ -241,6 +251,12 @@ static int vnet_probe(virtio_device*vdev){
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX);
+	if(vdev->device_features&BIT(VIRTIO_NET_F_CSUM)){
+		wanted|=vdev->device_features&VNET_HOST_TSO_FEATURES;
+		if((wanted&VNET_HOST_TSO_FEATURES)&&
+			(vdev->device_features&BIT(VIRTIO_NET_F_HOST_ECN)))
+			wanted|=BIT(VIRTIO_NET_F_HOST_ECN);
+	}
 	if(vdev->legacy)wanted|=BIT(VNET_F_ANY_LAYOUT);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
 		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
@@ -302,6 +318,8 @@ static int vnet_probe(virtio_device*vdev){
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
 	net->mtu=mtu;
 	net->buffer_size=net->header_length+(size_t)mtu+ETH_HLEN;
+	if(vdev->features&VNET_HOST_TSO_FEATURES)
+		net->gso_buffer_size=net->header_length+VNET_GSO_MAX_SIZE;
 	net->pairs=zalloc(sizeof(*net->pairs)*net->pair_count);
 	if(unlikely(!net->pairs)){
 		r=ENOMEM;
@@ -325,6 +343,15 @@ static int vnet_probe(virtio_device*vdev){
 	dev->parent=vdev->dev;
 	dev->type=ARPHRD_ETHER;
 	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+	if(vdev->features&BIT(VIRTIO_NET_F_CSUM))dev->hw_features|=NETDEV_FEATURE_TX_CHECKSUM;
+	if(vdev->features&BIT(VIRTIO_NET_F_HOST_TSO4))dev->hw_features|=NETDEV_FEATURE_TSO4;
+	if(vdev->features&BIT(VIRTIO_NET_F_HOST_TSO6))dev->hw_features|=NETDEV_FEATURE_TSO6;
+	if(vdev->features&BIT(VIRTIO_NET_F_HOST_ECN))dev->hw_features|=NETDEV_FEATURE_TSO_ECN;
+	dev->features=dev->hw_features;
+	if(dev->features&(NETDEV_FEATURE_TSO4|NETDEV_FEATURE_TSO6)){
+		dev->gso_max_size=VNET_GSO_MAX_SIZE;
+		dev->gso_max_segments=NETDEV_GSO_SOFTWARE_MAX_SEGMENTS;
+	}
 	if((r=netdev_set_address(dev,mac,ETH_ALEN))!=0)goto fail_dev;
 	dev->mtu=mtu;
 	if((r=netdev_register(dev))!=0)goto fail_dev;
@@ -419,6 +446,8 @@ static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
 	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(VIRTIO_NET_F_HOST_TSO4)|BIT(VIRTIO_NET_F_HOST_TSO6)|
+		BIT(VIRTIO_NET_F_HOST_ECN)|
 		BIT(VIRTIO_NET_F_MAC)|BIT(VIRTIO_NET_F_MTU)|BIT(VIRTIO_NET_F_MRG_RXBUF)|
 		BIT(VIRTIO_NET_F_STATUS)|BIT(VIRTIO_NET_F_CTRL_VQ)|BIT(VIRTIO_NET_F_CTRL_RX)|
 		BIT(VIRTIO_NET_F_CTRL_VLAN)|

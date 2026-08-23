@@ -59,13 +59,15 @@ uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index){
 	return selected;
 }
 
-int vnet_alloc_buffers(virtio_net*net,vnet_buffer**out,uint16_t count){
+int vnet_alloc_buffers(
+	virtio_net*net,vnet_buffer**out,uint16_t count,size_t size
+){
 	vnet_buffer*buffers;
-	if(unlikely(!out||!count))RET(EINVAL);
+	if(unlikely(!net||!out||!count||!size))RET(EINVAL);
 	buffers=zalloc(sizeof(*buffers)*count);
 	if(unlikely(!buffers))RET(ENOMEM);
 	for(uint16_t i=0;i<count;i++){
-		buffers[i].size=net->buffer_size;
+		buffers[i].size=size;
 		buffers[i].data=dma_alloc_coherent(net->vdev->dev,buffers[i].size,&buffers[i].dma);
 		if(!buffers[i].data){
 			for(uint16_t j=0;j<i;j++)
