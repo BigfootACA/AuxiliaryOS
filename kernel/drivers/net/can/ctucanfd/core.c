@@ -125,13 +125,13 @@ static int ctu_open(net_device*dev){
 	ctu_write(priv,CTU_MODE,CTU_MODE_FDE|CTU_MODE_ENA);
 	ctu_write(
 		priv,CTU_INT_ENA_SET,
-		CTU_INT_RXI|CTU_INT_TXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
-		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI
+		CTU_INT_RXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
+		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI|CTU_INT_TXBHCI
 	);
 	ctu_write(
 		priv,CTU_INT_MASK_CLR,
-		CTU_INT_RXI|CTU_INT_TXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
-		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI
+		CTU_INT_RXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
+		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI|CTU_INT_TXBHCI
 	);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
 	(void)netdev_set_carrier(dev,true);
@@ -361,7 +361,7 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
 		handled=true;
 	}
-	if(status&CTU_INT_TXI){
+	if(status&CTU_INT_TXBHCI){
 		if(ctu_complete_tx(priv)&&!priv->bus_off)(void)netdev_tx_wake(priv->netdev);
 		handled=true;
 	}
