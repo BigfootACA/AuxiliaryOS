@@ -142,16 +142,36 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	blk->request->sector=vblk_le64(b->sector);
 	*blk->status=0xff;
 	completion_reinit(&blk->complete);
-	dma_sync_single_for_device(blk->vdev->dev,blk->request_dma,sizeof(*blk->request),DMA_TO_DEVICE);
-	if(b->bytes)dma_sync_single_for_device(blk->vdev->dev,blk->bounce_dma,b->bytes,type==VIRTIO_BLK_T_IN?DMA_FROM_DEVICE:DMA_TO_DEVICE);
-	dma_sync_single_for_device(blk->vdev->dev,blk->status_dma,sizeof(*blk->status),DMA_FROM_DEVICE);
-	sg[0]=(virtio_sg){.addr=blk->request,.length=sizeof(*blk->request)};
+	sg[0]=(virtio_sg){
+		.addr=blk->request,
+		.length=sizeof(*blk->request),
+		.dma=blk->request_dma,
+		.dma_mapped=true,
+	};
 	if(type==VIRTIO_BLK_T_FLUSH){
-		sg[1]=(virtio_sg){.addr=blk->status,.length=1,.device_writes=true};
+		sg[1]=(virtio_sg){
+			.addr=blk->status,
+			.length=1,
+			.device_writes=true,
+			.dma=blk->status_dma,
+			.dma_mapped=true,
+		};
 		r=virtio_queue_add(blk->vq,sg,2,b);
 	}else{
-		sg[1]=(virtio_sg){.addr=blk->bounce,.length=b->bytes,.device_writes=type==VIRTIO_BLK_T_IN};
-		sg[2]=(virtio_sg){.addr=blk->status,.length=1,.device_writes=true};
+		sg[1]=(virtio_sg){
+			.addr=blk->bounce,
+			.length=b->bytes,
+			.device_writes=type==VIRTIO_BLK_T_IN,
+			.dma=blk->bounce_dma,
+			.dma_mapped=true,
+		};
+		sg[2]=(virtio_sg){
+			.addr=blk->status,
+			.length=1,
+			.device_writes=true,
+			.dma=blk->status_dma,
+			.dma_mapped=true,
+		};
 		r=virtio_queue_add(blk->vq,sg,3,b);
 	}
 	if(unlikely(r!=0))return r;
@@ -194,7 +214,6 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		r=ENODEV;
 		goto out;
 	}
-	dma_sync_single_for_cpu(blk->vdev->dev,blk->status_dma,sizeof(*blk->status),DMA_FROM_DEVICE);
 	if(unlikely(used<1U||
 		(type==VIRTIO_BLK_T_IN&&used>b->bytes+1U)||
 		(type!=VIRTIO_BLK_T_IN&&used!=1U))){
@@ -208,7 +227,6 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		type,b->sector,(unsigned)*blk->status,used
 	);
 	if(!r&&type==VIRTIO_BLK_T_IN){
-		dma_sync_single_for_cpu(blk->vdev->dev,blk->bounce_dma,b->bytes,DMA_FROM_DEVICE);
 		vblk_copy_from_bounce(blk,b);
 	}
 out:
