@@ -1895,9 +1895,21 @@ static int vsock_bind(socket*sock,const socket_address*address){
 static int vsock_connect(
 	socket*sock,const socket_address*address,int flags
 ){
+	vsock_transport_endpoint*endpoint;
 	sockaddr_vm value;
 	socket_address unix_address;
 	int r;
+	endpoint=vsock_transport_socket_get(sock);
+	if(endpoint){
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->listener)r=EINVAL;
+		else if(endpoint->connected)r=EISCONN;
+		else if(!endpoint->closed&&has_bit(flags,SOCK_NONBLOCK))r=EALREADY;
+		else r=0;
+		spinlock_unlock(&endpoint->lock);
+		vsock_transport_endpoint_put(endpoint);
+		if(r)return SETERR(r);
+	}
 	if((r=vsock_address_read(address,false,&value))!=0)return r;
 	if(value.svm_port==VMADDR_PORT_ANY)RET(EINVAL);
 	if(value.svm_cid!=VMADDR_CID_LOCAL||has_bit(value.svm_flags,VMADDR_FLAG_TO_HOST))

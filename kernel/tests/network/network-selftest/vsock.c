@@ -466,7 +466,9 @@ static int network_selftest_vsock_transport_reset(void){
 	};
 	struct sockaddr_vm client_address,client_peer_address,reset_client_address;
 	struct sockaddr_vm listener_address,accepted_address,pending_address;
+	struct sockaddr_vm pending_invalid_value=remote_address;
 	socket_address address={.length=sizeof(remote_address)+8U};
+	socket_address pending_invalid_address=address;
 	socket_address client_local={0},client_peer={0},reset_local={0};
 	socket_address pending_peer={0};
 	socket_address local={0},accepted_local={0},pending_local={0};
@@ -510,13 +512,21 @@ static int network_selftest_vsock_transport_reset(void){
 		check(file_ioctl(device,0,0,NULL,&ioctl_result)==ENOTTY,"reject an unknown /dev/vsock ioctl");
 	}
 	vsock_test_defer_connect=true;
+	pending_invalid_value.svm_flags=0x80U;
+	memcpy(
+		pending_invalid_address.data,&pending_invalid_value,
+		sizeof(pending_invalid_value)
+	);
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&pending_client)==0&&
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EINPROGRESS&&
 		socket_recvmsg(
 			socket_from_file(pending_client),&zero_message,&transferred
 		)==ENOTCONN&&transferred==0&&
-		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EALREADY&&
+		socket_connect(
+			socket_from_file(pending_client),&pending_invalid_address,
+			SOCK_NONBLOCK
+		)==EALREADY&&
 		socket_getname(socket_from_file(pending_client),&pending_local,false)==0&&
 		pending_local.length==sizeof(pending_address)&&
 		socket_getname(socket_from_file(pending_client),&pending_peer,true)==ENOTCONN,
@@ -580,16 +590,16 @@ static int network_selftest_vsock_transport_reset(void){
 			check(
 				socket_connect(
 					socket_from_file(client),&invalid_address,SOCK_NONBLOCK
-				)==EINVAL,
-				"reject unknown AF_VSOCK address flags"
+				)==EISCONN,
+				"prefer AF_VSOCK connected state over unknown address flags"
 			);
 			invalid_address=address;
 			invalid_address.length=sizeof(sockaddr_vm)-1U;
 			check(
 				socket_connect(
 					socket_from_file(client),&invalid_address,SOCK_NONBLOCK
-				)==EINVAL,
-				"reject a short AF_VSOCK address"
+				)==EISCONN,
+				"prefer AF_VSOCK connected state over a short address"
 			);
 			invalid_address.length=sizeof(invalid_address.data)+1U;
 			check(
