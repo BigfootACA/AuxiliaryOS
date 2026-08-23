@@ -688,12 +688,46 @@ int network_selftest_tcp(void){
 			"read the per-socket TCP SYN retry limit"
 		);
 		{
+			uint64_t enable_before,enable_after,enable_deadline;
 			uint64_t now=timer_read_milliseconds();
 			uint64_t last_activity=now>=5000U?now-5000U:0;
 			endpoint->state=TCP_ESTABLISHED;
-			endpoint->keepalive=true;
+			endpoint->keepalive=false;
+			endpoint->keepalive_idle=10;
 			endpoint->keepalive_probes=2;
 			endpoint->keepalive_last_activity_ms=last_activity;
+			value=1;
+			enable_before=timer_read_milliseconds();
+			check(
+				tcp_setsockopt(&owner,SOL_SOCKET,SO_KEEPALIVE,&option)==0&&
+				endpoint->keepalive,
+				"enable TCP keepalive"
+			);
+			enable_after=timer_read_milliseconds();
+			enable_deadline=endpoint->keepalive_deadline;
+			check(
+				enable_deadline>=enable_before+10000U&&
+				enable_deadline<=enable_after+10000U&&
+				endpoint->keepalive_last_activity_ms==last_activity&&
+				endpoint->keepalive_probes==2,
+				"schedule a full idle period when enabling TCP keepalive"
+			);
+			check(
+				tcp_setsockopt(&owner,SOL_SOCKET,SO_KEEPALIVE,&option)==0&&
+				endpoint->keepalive_deadline==enable_deadline&&
+				endpoint->keepalive_last_activity_ms==last_activity&&
+				endpoint->keepalive_probes==2,
+				"leave active TCP keepalive timing unchanged when reenabled"
+			);
+			value=0;
+			check(
+				tcp_setsockopt(&owner,SOL_SOCKET,SO_KEEPALIVE,&option)==0&&
+				!endpoint->keepalive&&!endpoint->keepalive_deadline&&
+				endpoint->keepalive_last_activity_ms==last_activity&&
+				endpoint->keepalive_probes==2,
+				"disable TCP keepalive without replacing activity state"
+			);
+			endpoint->keepalive=true;
 			value=10;
 			check(
 				tcp_setsockopt(&owner,SOL_TCP,TCP_KEEPIDLE,&option)==0&&

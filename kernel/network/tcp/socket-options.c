@@ -354,10 +354,21 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			case SO_REUSEADDR:endpoint->reuse_address=number!=0;break;
 			case SO_REUSEPORT:endpoint->reuse_port=number!=0;break;
 			case SO_DONTROUTE:endpoint->dont_route=number!=0;break;
-			case SO_KEEPALIVE:
-				endpoint->keepalive=number!=0;
-				tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+			case SO_KEEPALIVE:{
+				bool enabled=number!=0;
+				if(enabled==endpoint->keepalive)break;
+				endpoint->keepalive=enabled;
+				endpoint->keepalive_deadline=0;
+				if(!enabled)break;
+				if(tcp_keepalive_state_locked(endpoint)){
+					uint64_t now=timer_read_milliseconds();
+					uint64_t delay=(uint64_t)endpoint->keepalive_idle*1000U;
+					endpoint->keepalive_deadline=delay>UINT64_MAX-now?
+						UINT64_MAX:now+delay;
+					wake_timer=true;
+				}
 				break;
+			}
 			case SO_RCVBUF:endpoint->receive_limit=tcp_buffer_size(number);break;
 			case SO_SNDBUF:
 				endpoint->send_limit=tcp_buffer_size(number);
