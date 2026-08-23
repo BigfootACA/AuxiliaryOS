@@ -257,6 +257,19 @@ static int network_selftest_vsock_buffer_options(void){
 			),
 			"clamp an AF_VSOCK buffer assignment to its maximum"
 		);
+		check(
+			vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_MAX_SIZE,
+				(uint64_t)UINT32_MAX+4096U,sizeof(value)
+			)==0&&vsock_test_buffer_set(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,
+				(uint64_t)UINT32_MAX+4096U,sizeof(value)
+			)==0&&vsock_test_buffer_equals(
+				options,SO_VM_SOCKETS_BUFFER_SIZE,
+				(uint64_t)UINT32_MAX+4096U
+			),
+			"preserve a 64-bit AF_VSOCK buffer size before transport assignment"
+		);
 		file_unref(options);
 	}
 	#undef check

@@ -318,9 +318,13 @@ static int vsock_socket_buffer_set(socket*sock,int option,uint64_t value){
 		state->buffer_size=state->buffer_min_size;
 	if(state->buffer_size>state->buffer_max_size)
 		state->buffer_size=state->buffer_max_size;
-	if(state->buffer_size>UINT32_MAX)state->buffer_size=UINT32_MAX;
+	if(
+		endpoint&&!endpoint->listener&&state->buffer_size>UINT32_MAX
+	)state->buffer_size=UINT32_MAX;
 	if(endpoint){
-		endpoint->receive_limit=(uint32_t)state->buffer_size;
+		endpoint->receive_limit=(uint32_t)MIN(
+			state->buffer_size,(uint64_t)UINT32_MAX
+		);
 		if(before!=state->buffer_size&&!endpoint->closed&&!endpoint->listener){
 			ops=endpoint->ops;
 			forward_count=endpoint->forward_count;
