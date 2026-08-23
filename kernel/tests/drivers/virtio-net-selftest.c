@@ -826,6 +826,20 @@ static int vnet_test_gso_xmit(
 	if(unlikely(!destination||!source))RET(EINVAL);
 	if(unlikely(!(frame=zalloc(TEST_GSO_FRAME_LENGTH))))RET(ENOMEM);
 	seed=vnet_test_make_gso_frame(frame,destination,source);
+	{
+		net_packet_offload invalid=offload;
+		invalid.gso_size=TEST_GSO_PAYLOAD_SIZE;
+		if(netdev_xmit_offload(dev,frame,TEST_GSO_FRAME_LENGTH,&invalid)!=EINVAL){
+			free(frame);
+			RET(EIO);
+		}
+		invalid=offload;
+		invalid.checksum_offset=offsetof(struct udphdr,check);
+		if(netdev_xmit_offload(dev,frame,TEST_GSO_FRAME_LENGTH,&invalid)!=EINVAL){
+			free(frame);
+			RET(EIO);
+		}
+	}
 	r=vnet_test_offload_xmit(
 		test,dev,frame,TEST_GSO_FRAME_LENGTH,&offload,
 		TEST_VNET_HDR_GSO_TCPV4|TEST_VNET_HDR_GSO_ECN,seed,pair_count
