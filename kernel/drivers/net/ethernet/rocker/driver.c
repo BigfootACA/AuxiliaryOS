@@ -168,17 +168,18 @@ static int rocker_port_start_xmit(net_device*dev,const void*packet,size_t length
 	uint64_t address;
 	uint16_t wire_length;
 	uint32_t index;
+	uintn_t flags;
 	int r;
 	if(unlikely(!port||!packet||length<sizeof(ethernet_header)||length>dev->mtu+sizeof(ethernet_header)))RET(EINVAL);
 	ring=&port->tx_ring;
-	spinlock_lock(&ring->lock);
+	flags=spinlock_lock_irqsave(&ring->lock);
 	if(!port->running){
-		spinlock_unlock(&ring->lock);
+		spinlock_unlock_irqrestore(&ring->lock,flags);
 		RET(ENETDOWN);
 	}
 	if(rocker_ring_full(ring)){
 		(void)netdev_tx_stop(dev);
-		spinlock_unlock(&ring->lock);
+		spinlock_unlock_irqrestore(&ring->lock,flags);
 		RET(ENOSPC);
 	}
 	index=ring->head;
@@ -204,14 +205,14 @@ static int rocker_port_start_xmit(net_device*dev,const void*packet,size_t length
 	ring->desc[index].tlv_size=(uint16_t)cursor.length;
 	r=rocker_ring_submit(ring,index);
 	if(!r&&rocker_ring_full(ring))(void)netdev_tx_stop(dev);
-	spinlock_unlock(&ring->lock);
+	spinlock_unlock_irqrestore(&ring->lock,flags);
 	return r;
 fail_frag:
 	cursor.length=frag;
 fail_frags:
 	cursor.length=frags;
 fail:
-	spinlock_unlock(&ring->lock);
+	spinlock_unlock_irqrestore(&ring->lock,flags);
 	return r;
 }
 
