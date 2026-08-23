@@ -32,8 +32,10 @@ static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
 
 #define VSOCK_TEST_LOCAL_CID 42U
 
+static uint32_t vsock_test_local_cid=VSOCK_TEST_LOCAL_CID;
+
 static uint32_t vsock_test_transport_local_cid(void){
-	return VSOCK_TEST_LOCAL_CID;
+	return vsock_test_local_cid;
 }
 
 static uint32_t vsock_test_accept_buffer_size;
@@ -1435,6 +1437,30 @@ static int network_selftest_vsock_transport_reset(void){
 		file_unref(accepted);
 		accepted=NULL;
 		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
+	}
+	if(listener&&local.length==sizeof(listener_address)){
+		file*cid_accepted=NULL;
+		vsock_test_local_cid=VSOCK_TEST_LOCAL_CID+1U;
+		check(
+			vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0&&
+			vsock_transport_rx(
+				49U,62006U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+			)==ENOENT&&vsock_transport_rx(
+				49U,62006U,VSOCK_TEST_LOCAL_CID+1U,
+				listener_address.svm_port,2U,VSOCK_TRANSPORT_OP_REQUEST,
+				0,64U,0,NULL,0
+			)==0&&socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&cid_accepted
+			)==0&&cid_accepted!=NULL,
+			"move an AF_VSOCK listener to the replacement transport CID"
+		);
+		if(cid_accepted)file_unref(cid_accepted);
+		vsock_test_local_cid=VSOCK_TEST_LOCAL_CID;
+		check(
+			vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,
+			"restore the AF_VSOCK listener transport CID"
+		);
 	}
 	if(listener&&local.length==sizeof(listener_address)){
 		sockaddr_vm late_bind_value={

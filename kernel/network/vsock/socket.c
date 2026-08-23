@@ -596,15 +596,19 @@ int vsock_transport_reset(const vsock_transport_ops*ops,int error){
 	list_queue dropped=(list_queue)list_queue_initiator;
 	vsock_transport_endpoint*endpoint;
 	list*node,*next;
+	uint32_t local_cid;
 	if(unlikely(!ops||error<=0))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport!=ops){
 		spinlock_unlock(&vsock_transport_lock);
 		RET(ENOENT);
 	}
+	local_cid=ops->get_local_cid();
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
-		if(endpoint->ops==ops&&!endpoint->listener&&!endpoint->closed){
+		if(endpoint->ops==ops&&endpoint->listener&&!endpoint->closed)
+			endpoint->local.svm_cid=local_cid;
+		else if(endpoint->ops==ops&&!endpoint->closed){
 			endpoint->connected=false;
 			endpoint->connect_deadline=0;
 			endpoint->read_shutdown=true;
