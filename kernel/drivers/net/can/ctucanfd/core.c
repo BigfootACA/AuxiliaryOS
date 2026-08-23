@@ -227,7 +227,15 @@ static bool ctu_receive_frame(ctucan_priv*priv){
 	bool isfd;
 	ffw=ctu_read(priv,CTU_RX_DATA);
 	words=(ffw>>11)&0x1fU;
-	if(words<3||words>19)return false;
+	if(words<3||words>19){
+		uintn_t flags;
+		ctu_write(priv,CTU_COMMAND,CTU_COMMAND_RRB);
+		flags=spinlock_lock_irqsave(&priv->netdev->lock);
+		priv->netdev->stats.rx_errors++;
+		priv->netdev->stats.rx_dropped++;
+		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
+		return true;
+	}
 	idw=ctu_read(priv,CTU_RX_DATA);
 	isfd=(ffw&BIT(7))!=0;
 	if(ffw&BIT(6))fd.can_id=(idw&CAN_EFF_MASK)|CAN_EFF_FLAG;
