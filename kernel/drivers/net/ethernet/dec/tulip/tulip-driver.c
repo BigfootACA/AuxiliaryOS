@@ -60,7 +60,7 @@ static int tulip_open(net_device*dev){
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	irq_enable(p->irq);
 	tulip_write32(p,TULIP_CSR7,TULIP_STATUS_IRQ_MASK);
-	(void)netdev_set_carrier(dev,true);
+	tulip_media_update(p);
 	return 0;
 fail_irq:
 	if(p->pdev->irq_mode!=PCI_IRQ_LEGACY)irq_disable(p->irq);
@@ -119,7 +119,7 @@ static int tulip_start_xmit(net_device*dev,const void*packet,size_t length){
 	int r;
 	if(unlikely(!p||!packet||length<TULIP_ETH_HLEN||length>dev->mtu+TULIP_ETH_HLEN))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(!p->running){
+	if(!p->running||!p->link_up){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENETDOWN);
 	}
@@ -174,8 +174,8 @@ static const net_device_ops tulip_netdev_ops={
 };
 
 static const struct pci_device_id tulip_pci_ids[]={
-	{.vendor=0x1011,.device=0x0009,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
-	{.vendor=0x1011,.device=0x0019,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
+	{.vendor=0x1011,.device=0x0009,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID,.driver_data=TULIP_CHIP_DC21140},
+	{.vendor=0x1011,.device=0x0019,.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID,.driver_data=TULIP_CHIP_DC21143},
 	{},
 };
 
@@ -196,11 +196,11 @@ static int tulip_probe(pci_dev*pdev,const struct pci_device_id*id){
 	uint8_t mac[6];
 	unsigned bar=0;
 	int count,r;
-	(void)id;
-	if(unlikely(!pdev||!irq_is_ready()))RET(EPROBE_DEFER);
+	if(unlikely(!pdev||!id||!irq_is_ready()))RET(EPROBE_DEFER);
 	if(!(p=zalloc(sizeof(*p))))RET(ENOMEM);
 	p->pdev=pdev;
 	p->dma_dev=pci_dma_device(pdev);
+	p->chip=(tulip_chip)id->driver_data;
 	spinlock_init(&p->lock);
 	p->worker_wait=(wait_queue)wait_queue_initiator("tulip-worker");
 	if((r=pci_enable_device(pdev))!=0)goto fail;
@@ -305,7 +305,7 @@ bool tulip_interrupt(unsigned irq,void*arg){
 	tulip_write32(p,TULIP_CSR7,0);
 	tulip_write32(p,TULIP_CSR5,status);
 	flags=spinlock_lock_irqsave(&p->lock);
-	p->pending|=(uint16_t)status;
+	p->pending|=status;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
@@ -315,11 +315,18 @@ bool tulip_interrupt(unsigned irq,void*arg){
 int tulip_worker(void*arg){
 	tulip_private*p=arg;
 	for(;;){
-		uint16_t pending;
+		uint32_t pending;
 		bool more=false;
+		bool poll_link=false;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
-			int r=wait_queue_wait_guarded_irqsave(&p->worker_wait,&p->lock,&flags);
+			int r=wait_queue_wait_guarded_irqsave_timeout(
+				&p->worker_wait,&p->lock,&flags,TULIP_LINK_POLL_MS
+			);
+			if(r==ETIMEDOUT){
+				poll_link=true;
+				break;
+			}
 			if(r){
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				return r;
@@ -332,14 +339,17 @@ int tulip_worker(void*arg){
 		pending=p->pending;
 		p->pending=0;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		poll_link=poll_link||(pending&TULIP_STATUS_LINK_MASK)!=0;
 		if(pending&(TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER)){
 			flags=spinlock_lock_irqsave(&p->lock);
 			tulip_tx_reclaim_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 		}
-		if(pending&(TULIP_STATUS_RX|TULIP_STATUS_RX_ERROR|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP))
+		if(pending&(TULIP_STATUS_RX|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP)||
+			(p->chip==TULIP_CHIP_DC21140&&(pending&TULIP_STATUS_RX_ERROR)))
 			more=tulip_rx_process(p);
 		if(pending&TULIP_STATUS_RX_NOBUF)tulip_write32(p,TULIP_CSR2,0);
+		if(poll_link)tulip_media_update(p);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
 			if(more)p->pending|=TULIP_STATUS_RX;

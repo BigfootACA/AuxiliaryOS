@@ -35,27 +35,44 @@
 #define TULIP_CSR7                0x38U
 #define TULIP_CSR8                0x40U
 #define TULIP_CSR9                0x48U
+#define TULIP_CSR12               0x60U
+#define TULIP_CSR13               0x68U
+#define TULIP_CSR14               0x70U
+#define TULIP_CSR15               0x78U
 
 #define TULIP_STATUS_TX           0x00000001U
 #define TULIP_STATUS_TX_STOP      0x00000002U
 #define TULIP_STATUS_TX_NOBUF     0x00000004U
 #define TULIP_STATUS_TX_JABBER    0x00000008U
 #define TULIP_STATUS_RX_ERROR     0x00000010U
+#define TULIP_STATUS_LINK_PASS    0x00000010U
 #define TULIP_STATUS_RX           0x00000040U
 #define TULIP_STATUS_RX_NOBUF     0x00000080U
 #define TULIP_STATUS_RX_STOP      0x00000100U
+#define TULIP_STATUS_LINK_FAIL    0x00001000U
 #define TULIP_STATUS_ABNORMAL     0x00008000U
 #define TULIP_STATUS_NORMAL       0x00010000U
+#define TULIP_STATUS_LINK_CHANGED 0x08000000U
 #define TULIP_STATUS_IRQ_MASK     (TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|\
 	TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER|TULIP_STATUS_RX_ERROR|\
 	TULIP_STATUS_RX|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP|\
-	TULIP_STATUS_ABNORMAL|TULIP_STATUS_NORMAL)
+	TULIP_STATUS_LINK_FAIL|TULIP_STATUS_ABNORMAL|TULIP_STATUS_NORMAL|\
+	TULIP_STATUS_LINK_CHANGED)
+
+#define TULIP_STATUS_LINK_MASK (TULIP_STATUS_LINK_PASS|TULIP_STATUS_LINK_FAIL|TULIP_STATUS_LINK_CHANGED)
 
 #define TULIP_MODE_RX_ON          0x00000002U
 #define TULIP_MODE_TX_ON          0x00002000U
 #define TULIP_MODE_ACCEPT_BCAST   0x00000100U
 #define TULIP_MODE_ACCEPT_MCAST   0x00000080U
 #define TULIP_MODE_PROMISC        0x00000040U
+#define TULIP_MODE_FULL_DUPLEX    0x00000200U
+#define TULIP_MODE_TX_THRESHOLD   0x00400000U
+#define TULIP_MODE_MII            0x820E0000U
+#define TULIP_MODE_SIA_10         0x82420000U
+#define TULIP_MODE_SIA_100        0x838E0000U
+#define TULIP_MODE_MEDIA_MASK     (TULIP_MODE_MII|TULIP_MODE_SIA_10|TULIP_MODE_SIA_100|\
+	TULIP_MODE_FULL_DUPLEX|TULIP_MODE_TX_THRESHOLD)
 
 #define TULIP_DESC_OWN            0x80000000U
 #define TULIP_DESC_FIRST          0x20000000U
@@ -74,6 +91,13 @@
 #define TULIP_EE_DATA_READ       0x08U
 #define TULIP_EE_ENABLE          (0x4800U|TULIP_EE_CS)
 #define TULIP_EE_READ_CMD        6U
+
+#define TULIP_LINK_POLL_MS        1000U
+
+typedef enum tulip_chip{
+	TULIP_CHIP_DC21140=1,
+	TULIP_CHIP_DC21143,
+}tulip_chip;
 
 typedef struct tulip_desc tulip_desc;
 typedef struct tulip_private tulip_private;
@@ -120,9 +144,17 @@ struct tulip_private{
 	unsigned tx_next;
 	unsigned tx_clean;
 	unsigned tx_used;
-	uint16_t pending;
+	uint32_t pending;
+	uint32_t media_mode;
 	unsigned irq;
 	unsigned irq_active;
+	tulip_chip chip;
+	uint8_t phy_address;
+	uint32_t link_speed;
+	uint8_t link_duplex;
+	bool has_mii;
+	bool link_up;
+	bool link_known;
 	bool running;
 	bool stopping;
 	bool removing;
@@ -143,6 +175,8 @@ extern int tulip_alloc_rings(tulip_private*p);
 extern void tulip_free_rings(tulip_private*p);
 extern int tulip_hw_start(tulip_private*p);
 extern int tulip_program_mac(tulip_private*p,const uint8_t address[6]);
+extern int tulip_media_init(tulip_private*p);
+extern void tulip_media_update(tulip_private*p);
 extern void tulip_hw_stop(tulip_private*p);
 extern int tulip_quiesce_dma(tulip_private*p);
 extern void tulip_tx_reclaim_locked(tulip_private*p);
