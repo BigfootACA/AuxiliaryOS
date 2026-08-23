@@ -2636,6 +2636,12 @@ int network_selftest_tcp(void){
 		!tcp_retransmission_expired_locked(endpoint,segment,3500),
 		"allow an initial TCP retransmission before user timeout"
 	);
+	segment->rto_retry_pending=true;
+	check(
+		tcp_retransmission_expired_locked(endpoint,segment,3500),
+		"honor TCP user timeout after resource-blocked retransmission"
+	);
+	segment->rto_retry_pending=false;
 	segment->retries=TCP_SYNCNT_MAX;
 	check(
 		!tcp_retransmission_expired_locked(endpoint,segment,3499)&&
