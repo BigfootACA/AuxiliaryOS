@@ -136,6 +136,11 @@ static int ne2k_start_xmit(net_device*dev,const void*packet,size_t length){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENETDOWN);
 	}
+	if(p->recovering){
+		(void)netdev_tx_stop(dev);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		RET(ENOSPC);
+	}
 	r=ne2k_tx_start_locked(p,packet,length);
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	return r;
@@ -185,19 +190,11 @@ static int ne2k_set_mac(net_device*dev,const void*address,size_t length){
 
 static int ne2k_set_rx_mode(net_device*dev,uint32_t mode){
 	ne2k_private*p=ne2k_from_netdev(dev);
-	uint8_t multicast;
 	uintn_t flags;
 	if(unlikely(!p))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&p->lock);
-	if(p->running){
-		ne2k_select_page(p,0);
-		ne2k_write8(p,NE2K_RCR,NE2K_RCR_BROADCAST|NE2K_RCR_PHYSICAL);
-		ne2k_select_page(p,NE2K_CMD_PAGE1);
-		multicast=mode&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
-		for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
-		ne2k_select_page(p,0);
-		ne2k_write8(p,NE2K_RCR,ne2k_rx_config(mode));
-	}
+	p->rx_mode=mode;
+	if(p->running&&!p->recovering)ne2k_program_rx_mode_locked(p,mode);
 	spinlock_unlock_irqrestore(&p->lock,flags);
 	return 0;
 }
@@ -293,6 +290,7 @@ static int ne2k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	dev->mtu=1500;
 	dev->tx_queue_len=1;
 	p->netdev=dev;
+	p->rx_mode=dev->flags;
 	if((r=netdev_set_address(dev,mac,sizeof(mac)))!=0)goto netdev;
 	if((r=netdev_register(dev))!=0)goto netdev;
 	pci_set_drvdata(pdev,p);
@@ -367,7 +365,7 @@ bool ne2k_interrupt(unsigned irq,void*arg){
 		return false;
 	}
 	ne2k_write8(p,NE2K_IMR,0);
-	ne2k_write8(p,NE2K_ISR,status);
+	ne2k_write8(p,NE2K_ISR,status&~NE2K_ISR_OVER);
 	p->pending|=status;
 	wait_queue_wake_all(&p->worker_wait);
 	spinlock_unlock_irqrestore(&p->lock,flags);
@@ -396,13 +394,14 @@ int ne2k_worker(void*arg){
 		p->pending=0;
 		p->worker_active=true;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		more=false;
+		if(pending&NE2K_ISR_OVER)more=ne2k_rx_overrun(p,pending);
+		else if(pending&(NE2K_ISR_RX|NE2K_ISR_RX_ERR))more=ne2k_rx_process(p);
 		if(pending&(NE2K_ISR_TX|NE2K_ISR_TX_ERR)){
 			flags=spinlock_lock_irqsave(&p->lock);
 			ne2k_tx_reclaim_locked(p,pending);
 			spinlock_unlock_irqrestore(&p->lock,flags);
 		}
-		more=false;
-		if(pending&(NE2K_ISR_RX|NE2K_ISR_RX_ERR|NE2K_ISR_OVER))more=ne2k_rx_process(p);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
 			if(more)p->pending|=NE2K_ISR_RX;

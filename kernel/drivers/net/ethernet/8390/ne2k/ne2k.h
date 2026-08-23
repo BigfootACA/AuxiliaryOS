@@ -85,6 +85,7 @@ struct ne2k_private{
 	wait_queue worker_wait;
 	task*worker;
 	uint8_t*rx_scratch;
+	uint32_t rx_mode;
 	uint16_t pending;
 	unsigned irq;
 	unsigned irq_active;
@@ -92,6 +93,7 @@ struct ne2k_private{
 	bool stopping;
 	bool removing;
 	bool worker_active;
+	bool recovering;
 	bool tx_busy;
 	bool irq_registered;
 	bool vectors_allocated;
@@ -120,9 +122,11 @@ static inline uint8_t ne2k_rx_config(uint32_t mode){
 extern int ne2k_read_prom(ne2k_private*p,uint8_t*address);
 extern int ne2k_hw_init(ne2k_private*p);
 extern int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]);
+extern void ne2k_program_rx_mode_locked(ne2k_private*p,uint32_t mode);
 extern void ne2k_hw_stop(ne2k_private*p);
 extern int ne2k_tx_start_locked(ne2k_private*p,const void*packet,size_t length);
 extern bool ne2k_rx_process(ne2k_private*p);
+extern bool ne2k_rx_overrun(ne2k_private*p,uint16_t pending);
 extern void ne2k_tx_reclaim_locked(ne2k_private*p,uint16_t status);
 extern int ne2k_quiesce_dma(ne2k_private*p);
 extern int ne2k_worker(void*arg);

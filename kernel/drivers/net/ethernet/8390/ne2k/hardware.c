@@ -117,8 +117,20 @@ int ne2k_read_prom(ne2k_private*p,uint8_t*address){
 	return ethernet_address_valid(address)?0:EADDRNOTAVAIL;
 }
 
-int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
+void ne2k_program_rx_mode_locked(ne2k_private*p,uint32_t mode){
 	uint8_t multicast;
+	if(unlikely(!p))return;
+	p->rx_mode=mode;
+	ne2k_select_page(p,0);
+	ne2k_write8(p,NE2K_RCR,NE2K_RCR_BROADCAST|NE2K_RCR_PHYSICAL);
+	ne2k_select_page(p,NE2K_CMD_PAGE1);
+	multicast=mode&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
+	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
+	ne2k_select_page(p,0);
+	ne2k_write8(p,NE2K_RCR,ne2k_rx_config(mode));
+}
+
+int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
 	if(unlikely(!p||!p->netdev||!address))RET(EINVAL);
 	ne2k_reset(p);
 	CHKRET(ne2k_wait_reset(p));
@@ -137,11 +149,8 @@ int ne2k_hw_init_address(ne2k_private*p,const uint8_t address[6]){
 	ne2k_select_page(p,NE2K_CMD_PAGE1);
 	for(unsigned i=0;i<6;i++)ne2k_write8(p,NE2K_PAR+i,address[i]);
 	ne2k_write8(p,NE2K_CURR,NE2K_RX_START_PAGE);
-	multicast=p->netdev->flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)?UINT8_MAX:0;
-	for(unsigned i=0;i<8;i++)ne2k_write8(p,NE2K_MAR+i,multicast);
-	ne2k_select_page(p,0);
+	ne2k_program_rx_mode_locked(p,p->rx_mode);
 	ne2k_write8(p,NE2K_TCR,0);
-	ne2k_write8(p,NE2K_RCR,ne2k_rx_config(p->netdev->flags));
 	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
 	p->tx_busy=false;
 	return 0;
@@ -292,6 +301,52 @@ bool ne2k_rx_process(ne2k_private*p){
 		if(p->running)more=ne2k_packet_available_locked(p,&page,NULL);
 		spinlock_unlock_irqrestore(&p->lock,flags);
 	}
+	return more;
+}
+
+bool ne2k_rx_overrun(ne2k_private*p,uint16_t pending){
+	bool more=false,must_resend=false,was_txing;
+	uintn_t flags=spinlock_lock_irqsave(&p->lock);
+	if(!p->running||p->stopping){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		return false;
+	}
+	p->recovering=true;
+	(void)netdev_tx_stop(p->netdev);
+	was_txing=(ne2k_read8(p,NE2K_CMD)&NE2K_CMD_TRANS)!=0;
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_STOP|NE2K_CMD_NODMA);
+	{
+		uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
+		p->netdev->stats.rx_errors++;
+		spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+	}
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	msleep(10);
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(!p->running||p->stopping)goto done;
+	ne2k_write8(p,NE2K_RBCR0,0);
+	ne2k_write8(p,NE2K_RBCR1,0);
+	if(was_txing&&!(pending&(NE2K_ISR_TX|NE2K_ISR_TX_ERR))&&
+		!(ne2k_read8(p,NE2K_ISR)&(NE2K_ISR_TX|NE2K_ISR_TX_ERR)))
+		must_resend=true;
+	ne2k_write8(p,NE2K_TCR,NE2K_TCR_LOOPBACK);
+	ne2k_write8(p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA);
+	spinlock_unlock_irqrestore(&p->lock,flags);
+	more=ne2k_rx_process(p);
+	flags=spinlock_lock_irqsave(&p->lock);
+	if(p->running&&!p->stopping){
+		ne2k_write8(p,NE2K_ISR,NE2K_ISR_OVER);
+		ne2k_write8(p,NE2K_TCR,0);
+		ne2k_program_rx_mode_locked(p,p->rx_mode);
+		ne2k_write8(
+			p,NE2K_CMD,NE2K_CMD_START|NE2K_CMD_NODMA|(must_resend?NE2K_CMD_TRANS:0)
+		);
+		if(!p->tx_busy)(void)netdev_tx_wake(p->netdev);
+	}
+done:
+	p->recovering=false;
+	wait_queue_wake_all(&p->worker_wait);
+	spinlock_unlock_irqrestore(&p->lock,flags);
 	return more;
 }
 
