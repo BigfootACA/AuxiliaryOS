@@ -13,6 +13,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<netinet/udp.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/time/timer.h>
@@ -34,11 +35,12 @@ static int netdev_offload_validate_locked(
 ){
 	size_t payload;
 	uint64_t feature;
+	bool uso=false;
 	if(segments)*segments=1;
 	if(!offload)return 0;
 	if(
 		offload->checksum_state>NETDEV_CHECKSUM_VALIDATED||
-		offload->gso_type>NETDEV_GSO_TCPV6
+		offload->gso_type>NETDEV_GSO_UDPV6
 	)RET(EINVAL);
 	if(!netdev_offload_active(offload)){
 		if(
@@ -60,12 +62,24 @@ static int netdev_offload_validate_locked(
 	}
 	if(offload->gso_type==NETDEV_GSO_TCPV4)feature=NETDEV_FEATURE_TSO4;
 	else if(offload->gso_type==NETDEV_GSO_TCPV6)feature=NETDEV_FEATURE_TSO6;
-	else RET(EINVAL);
+	else if(
+		offload->gso_type==NETDEV_GSO_UDPV4||
+		offload->gso_type==NETDEV_GSO_UDPV6
+	){
+		feature=NETDEV_FEATURE_USO;
+		uso=true;
+	}else RET(EINVAL);
 	if(
 		!offload->gso_size||offload->header_length>=length||
 		offload->checksum_start>=offload->header_length||
 		offload->checksum_offset>offload->header_length-offload->checksum_start||
 		offload->header_length-offload->checksum_start-offload->checksum_offset<sizeof(uint16_t)
+	)RET(EINVAL);
+	if(
+		uso&&(
+			offload->ecn||offload->checksum_offset!=offsetof(struct udphdr,check)||
+			offload->header_length!=offload->checksum_start+sizeof(struct udphdr)
+		)
 	)RET(EINVAL);
 	if(
 		!(dev->features&feature)||(offload->ecn&&!(dev->features&NETDEV_FEATURE_TSO_ECN))||
