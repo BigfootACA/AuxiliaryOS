@@ -138,8 +138,6 @@ int vnet_set_mac_address(net_device*dev,const void*address,size_t length){
 		net->vdev->ops->write_config
 	){
 		if((r=net->vdev->ops->write_config(net->vdev,0,mac,length))!=0)return r;
-	}else{
-		RET(EOPNOTSUPP);
 	}
 	memcpy(net->mac,mac,sizeof(net->mac));
 	return 0;

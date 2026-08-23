@@ -814,7 +814,14 @@ int virtio_net_selftest(void){
 	check(netdev_set_address(dev,rejected_mac,ETH_ALEN)==EIO);
 	check(!memcmp(test.device_mac,changed_mac,ETH_ALEN));
 	test.vdev.features&=~BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR);
-	check(netdev_set_address(dev,rejected_mac,ETH_ALEN)==EOPNOTSUPP);
+	{
+		unsigned commands=test.ctrl_commands;
+		check(netdev_set_address(dev,rejected_mac,ETH_ALEN)==0);
+		check(test.ctrl_commands==commands&&!memcmp(test.device_mac,changed_mac,ETH_ALEN));
+		check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,rejected_mac,ETH_ALEN));
+		check(netdev_set_address(dev,changed_mac,ETH_ALEN)==0);
+		check(test.ctrl_commands==commands&&!memcmp(test.device_mac,changed_mac,ETH_ALEN));
+	}
 	test.vdev.features|=BIT(TEST_VIRTIO_NET_F_CTRL_MAC_ADDR);
 	check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
 	{
