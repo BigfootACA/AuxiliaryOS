@@ -260,6 +260,7 @@ struct tcp_endpoint{
 	unsigned output_retry_count;
 	unsigned persist_rto_ms;
 	unsigned persist_probes;
+	unsigned persist_backoff;
 	unsigned keepalive_idle;
 	unsigned keepalive_interval;
 	unsigned keepalive_count;
@@ -313,6 +314,7 @@ struct tcp_endpoint{
 	bool fin_sent;
 	bool fin_acked;
 	bool persist_active;
+	bool persist_probe_pending;
 	bool defer_accept_pending;
 	bool ack_pending;
 	bool receive_rtt_measure_active;
@@ -392,6 +394,9 @@ extern bool tcp_send_window_allows_locked(
 extern void tcp_persist_stop_locked(tcp_endpoint*endpoint);
 extern void tcp_persist_start_locked(tcp_endpoint*endpoint);
 extern void tcp_persist_probe_locked(tcp_endpoint*endpoint);
+extern bool tcp_persist_probe_result_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now,int error
+);
 extern bool tcp_persist_timeout_expired_locked(const tcp_endpoint*endpoint,uint64_t now);
 extern uint64_t tcp_persist_clamp_deadline_locked(const tcp_endpoint*endpoint,uint64_t now,unsigned delay_ms);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);

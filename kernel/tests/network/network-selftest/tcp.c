@@ -457,10 +457,17 @@ int network_selftest_tcp(void){
 	endpoint->user_timeout_ms=5;
 	tcp_persist_start_locked(endpoint);
 	tcp_persist_probe_locked(endpoint);
+	(void)tcp_persist_probe_result_locked(
+		endpoint,NULL,endpoint->persist_started_ms,0
+	);
 	tcp_persist_probe_locked(endpoint);
+	(void)tcp_persist_probe_result_locked(
+		endpoint,NULL,endpoint->persist_started_ms,0
+	);
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		endpoint->persist_active&&endpoint->persist_probes==2&&
+		endpoint->persist_backoff==2&&!endpoint->persist_probe_pending&&
 		endpoint->persist_deadline==endpoint->persist_started_ms+5U&&
 		info.tcpi_probes==2&&info.tcpi_backoff==2,
 		"report unanswered TCP zero-window probes through TCP_INFO"
@@ -469,9 +476,42 @@ int network_selftest_tcp(void){
 	tcp_info_snapshot_locked(endpoint,&info);
 	check(
 		!endpoint->persist_active&&!endpoint->persist_started_ms&&
-		!endpoint->persist_probes&&
+		!endpoint->persist_probes&&!endpoint->persist_backoff&&
+		!endpoint->persist_probe_pending&&
 		!info.tcpi_probes&&!info.tcpi_backoff,
 		"clear TCP zero-window probe accounting when persistence stops"
+	);
+	endpoint->user_timeout_ms=0;
+	tcp_persist_start_locked(endpoint);
+	tcp_persist_probe_locked(endpoint);
+	check(
+		tcp_persist_probe_result_locked(
+			endpoint,NULL,endpoint->persist_started_ms+1U,ENOBUFS
+		),
+		"commit a locally blocked TCP zero-window probe result"
+	);
+	tcp_info_snapshot_locked(endpoint,&info);
+	check(
+		endpoint->persist_probes==1&&!endpoint->persist_backoff&&
+		endpoint->persist_rto_ms==TCP_PERSIST_MIN_MS&&
+		endpoint->persist_deadline==
+			endpoint->persist_started_ms+1U+TCP_RESOURCE_PROBE_MS&&
+		info.tcpi_probes==1&&!info.tcpi_backoff,
+		"retry a locally blocked TCP zero-window probe without backoff"
+	);
+	tcp_persist_probe_locked(endpoint);
+	check(
+		tcp_persist_probe_result_locked(
+			endpoint,NULL,endpoint->persist_deadline,0
+		)&&endpoint->persist_probes==2&&endpoint->persist_backoff==1&&
+		endpoint->persist_rto_ms==2U*TCP_PERSIST_MIN_MS,
+		"advance TCP zero-window backoff after transmitted output"
+	);
+	tcp_persist_probe_locked(endpoint);
+	tcp_persist_stop_locked(endpoint);
+	check(
+		!tcp_persist_probe_result_locked(endpoint,NULL,UINT64_MAX,0),
+		"discard a stale TCP zero-window probe result"
 	);
 	endpoint->persist_active=true;
 	endpoint->persist_started_ms=1000;

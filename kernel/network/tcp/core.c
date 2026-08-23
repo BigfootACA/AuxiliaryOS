@@ -498,10 +498,12 @@ uint64_t tcp_persist_clamp_deadline_locked(
 
 void tcp_persist_stop_locked(tcp_endpoint*endpoint){
 	endpoint->persist_active=false;
+	endpoint->persist_probe_pending=false;
 	endpoint->persist_started_ms=0;
 	endpoint->persist_deadline=0;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
 	endpoint->persist_probes=0;
+	endpoint->persist_backoff=0;
 }
 
 void tcp_persist_start_locked(tcp_endpoint*endpoint){
@@ -509,9 +511,11 @@ void tcp_persist_start_locked(tcp_endpoint*endpoint){
 	if(endpoint->persist_active)return;
 	now=timer_read_milliseconds();
 	endpoint->persist_active=true;
+	endpoint->persist_probe_pending=false;
 	endpoint->persist_started_ms=now;
 	endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
 	endpoint->persist_probes=0;
+	endpoint->persist_backoff=0;
 	endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
 		endpoint,now,endpoint->persist_rto_ms
 	);
@@ -519,8 +523,33 @@ void tcp_persist_start_locked(tcp_endpoint*endpoint){
 }
 
 void tcp_persist_probe_locked(tcp_endpoint*endpoint){
-	if(endpoint&&endpoint->persist_active&&endpoint->persist_probes<UINT_MAX)
-		endpoint->persist_probes++;
+	if(!endpoint||!endpoint->persist_active)return;
+	if(endpoint->persist_probes<UINT_MAX)endpoint->persist_probes++;
+	endpoint->persist_probe_pending=true;
+}
+
+bool tcp_persist_probe_result_locked(
+	tcp_endpoint*endpoint,tcp_tx_segment*segment,uint64_t now,int error
+){
+	unsigned delay;
+	if(!endpoint||!endpoint->persist_active||!endpoint->persist_probe_pending)
+		return false;
+	endpoint->persist_probe_pending=false;
+	if(error&&tcp_output_error_retryable(error))delay=TCP_RESOURCE_PROBE_MS;
+	else{
+		if(endpoint->persist_backoff<UINT_MAX)endpoint->persist_backoff++;
+		if(endpoint->persist_rto_ms)endpoint->persist_rto_ms=MIN(
+			tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
+			TCP_PERSIST_MAX_MS
+		);
+		else endpoint->persist_rto_ms=TCP_PERSIST_MIN_MS;
+		delay=endpoint->persist_rto_ms;
+	}
+	endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
+		endpoint,now,delay
+	);
+	if(segment&&segment->queued)segment->deadline=endpoint->persist_deadline;
+	return true;
 }
 
 bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint){

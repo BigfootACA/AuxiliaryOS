@@ -247,6 +247,7 @@ static size_t tcp_timer_snapshot(
 
 static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	tcp_tx_segment*segment=NULL;
+	tcp_tx_segment*persist_segment=NULL;
 	inet_flow flow;
 	uint32_t probe_sequence=0,probe_acknowledgement=0,sack_generation=0;
 	uint64_t keepalive_activity=0,keepalive_deadline=0;
@@ -256,7 +257,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	size_t sack_count=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
-	bool keepalive_probe=false;
+	bool keepalive_probe=false,persist_probe=false;
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
 	bool sack_reneging=false;
 	int output_error=0;
@@ -346,14 +347,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				dont_route=endpoint->dont_route;
 				tcp_persist_start_locked(endpoint);
 				tcp_persist_probe_locked(endpoint);
-				endpoint->persist_rto_ms=MIN(
-					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
-					TCP_PERSIST_MAX_MS
-				);
-				endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
-					endpoint,now,endpoint->persist_rto_ms
-				);
-				oldest->deadline=endpoint->persist_deadline;
+				persist_probe=true;
+				persist_segment=tcp_tx_get(oldest);
 			}else{
 				if(tcp_retransmission_expired_locked(
 					endpoint,oldest,now
@@ -380,14 +375,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
 			tcp_persist_probe_locked(endpoint);
-			endpoint->persist_rto_ms=endpoint->persist_rto_ms?
-				MIN(
-					tcp_rto_backoff_locked(endpoint,endpoint->persist_rto_ms),
-					TCP_PERSIST_MAX_MS
-				):TCP_PERSIST_MIN_MS;
-			endpoint->persist_deadline=tcp_persist_clamp_deadline_locked(
-				endpoint,now,endpoint->persist_rto_ms
-			);
+			persist_probe=true;
 		}
 	}else if(!try_fin&&endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline){
 		if(tcp_keepalive_expired_locked(endpoint,now))timeout=true;
@@ -452,6 +440,15 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			);
 			spinlock_unlock(&endpoint->lock);
 		}
+		if(persist_probe){
+			uint64_t result_now=timer_read_milliseconds();
+			spinlock_lock(&endpoint->lock);
+			(void)tcp_persist_probe_result_locked(
+				endpoint,persist_segment,result_now,ack_error
+			);
+			spinlock_unlock(&endpoint->lock);
+		}
+		if(persist_segment)tcp_tx_put(persist_segment);
 	}
 	if(delayed_ack&&!probe){
 		int ack_error=tcp_control_output_sack(
