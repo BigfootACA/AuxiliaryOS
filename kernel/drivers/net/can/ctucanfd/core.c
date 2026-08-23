@@ -13,6 +13,7 @@
 #include<string.h>
 #include<net/if_arp.h>
 #include<linux/can.h>
+#include<linux/can/error.h>
 #include<kernel/core/irq.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/net/can.h>
@@ -105,6 +106,7 @@ static int ctu_open(net_device*dev){
 		return 0;
 	}
 	priv->removing=false;
+	priv->bus_off=false;
 	priv->tx_head=0;
 	priv->tx_pending=0;
 	ctu_write(priv,CTU_MODE,CTU_MODE_RST);
@@ -121,8 +123,16 @@ static int ctu_open(net_device*dev){
 	flags=spinlock_lock_irqsave(&priv->lock);
 	priv->running=true;
 	ctu_write(priv,CTU_MODE,CTU_MODE_FDE|CTU_MODE_ENA);
-	ctu_write(priv,CTU_INT_ENA_SET,CTU_INT_RXI|CTU_INT_TXI|CTU_INT_RBNEI);
-	ctu_write(priv,CTU_INT_MASK_CLR,CTU_INT_RXI|CTU_INT_TXI|CTU_INT_RBNEI);
+	ctu_write(
+		priv,CTU_INT_ENA_SET,
+		CTU_INT_RXI|CTU_INT_TXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
+		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI
+	);
+	ctu_write(
+		priv,CTU_INT_MASK_CLR,
+		CTU_INT_RXI|CTU_INT_TXI|CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|
+		CTU_INT_ALI|CTU_INT_BEI|CTU_INT_RBNEI
+	);
 	spinlock_unlock_irqrestore(&priv->lock,flags);
 	(void)netdev_set_carrier(dev,true);
 	return 0;
@@ -157,7 +167,7 @@ static int ctu_start_xmit(net_device*dev,const void*packet,size_t length){
 	if(frame->len>(fd?CANFD_MAX_DLEN:CAN_MAX_DLEN))RET(EINVAL);
 	if(fd&&(frame->can_id&CAN_RTR_FLAG))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&priv->lock);
-	if(!priv->running){
+	if(!priv->running||priv->bus_off){
 		spinlock_unlock_irqrestore(&priv->lock,flags);
 		RET(ENETDOWN);
 	}
@@ -267,10 +277,67 @@ static bool ctu_receive_frame(ctucan_priv*priv){
 	return true;
 }
 
+static bool ctu_error_frame(
+	ctucan_priv*priv,uint32_t isrc,struct can_frame*frame
+){
+	uint32_t counters=ctu_read(priv,CTU_REC);
+	unsigned rxerr=counters&CTU_REC_RX_MASK;
+	unsigned txerr=(counters>>CTU_REC_TX_SHIFT)&CTU_REC_TX_MASK;
+	bool error=false;
+	frame->can_id=CAN_ERR_FLAG;
+	frame->len=CAN_ERR_DLC;
+	if(isrc&CTU_INT_DOI){
+		frame->can_id|=CAN_ERR_CRTL;
+		frame->data[1]|=CAN_ERR_CRTL_RX_OVERFLOW;
+		ctu_write(priv,CTU_COMMAND,CTU_COMMAND_CDO);
+		priv->netdev->stats.rx_errors++;
+		priv->netdev->stats.rx_dropped++;
+		error=true;
+	}
+	if(isrc&CTU_INT_ALI){
+		uint32_t captured=ctu_read(priv,CTU_ERR_CAPT);
+		frame->can_id|=CAN_ERR_LOSTARB;
+		frame->data[0]=(captured>>CTU_ERR_CAPT_ALC_SHIFT)&CTU_ERR_CAPT_ALC_MASK;
+		error=true;
+	}
+	if(isrc&CTU_INT_BEI){
+		frame->can_id|=CAN_ERR_PROT|CAN_ERR_BUSERROR;
+		frame->data[2]|=CAN_ERR_PROT_UNSPEC;
+		frame->data[3]=CAN_ERR_PROT_LOC_UNSPEC;
+		priv->netdev->stats.rx_errors++;
+		error=true;
+	}
+	if(isrc&(CTU_INT_EWLI|CTU_INT_FCSI)){
+		uint32_t state=ctu_read(priv,CTU_EWL);
+		unsigned warning=state&CTU_EWL_LIMIT_MASK;
+		if(!warning)warning=CAN_ERROR_WARNING_THRESHOLD;
+		if(state&CTU_EWL_BUS_OFF){
+			frame->can_id|=CAN_ERR_BUSOFF;
+			priv->bus_off=true;
+		}else{
+			frame->can_id|=CAN_ERR_CRTL|CAN_ERR_CNT;
+			if(state&CTU_EWL_PASSIVE){
+				frame->data[1]|=rxerr>=CAN_ERROR_PASSIVE_THRESHOLD?
+					CAN_ERR_CRTL_RX_PASSIVE:CAN_ERR_CRTL_TX_PASSIVE;
+			}else if((state&CTU_EWL_ACTIVE)&&(rxerr>=warning||txerr>=warning)){
+				frame->data[1]|=rxerr>=txerr?
+					CAN_ERR_CRTL_RX_WARNING:CAN_ERR_CRTL_TX_WARNING;
+			}else frame->data[1]|=CAN_ERR_CRTL_ACTIVE;
+			frame->data[6]=(uint8_t)txerr;
+			frame->data[7]=(uint8_t)rxerr;
+		}
+		error=true;
+	}
+	return error;
+}
+
 bool ctucan_interrupt(unsigned irq,void*arg){
 	ctucan_priv*priv=arg;
+	struct can_frame error_frame={0};
 	uint32_t status;
 	bool handled=false;
+	bool error=false;
+	bool bus_off=false;
 	(void)irq;
 	if(!priv)return false;
 	spinlock_lock(&priv->lock);
@@ -287,10 +354,22 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 		}
 		handled=true;
 	}
+	if(status&(CTU_INT_EWLI|CTU_INT_DOI|CTU_INT_FCSI|CTU_INT_ALI|CTU_INT_BEI)){
+		uintn_t flags=spinlock_lock_irqsave(&priv->netdev->lock);
+		error=ctu_error_frame(priv,status,&error_frame);
+		bus_off=priv->bus_off;
+		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
+		handled=true;
+	}
 	if(status&CTU_INT_TXI){
-		if(ctu_complete_tx(priv))(void)netdev_tx_wake(priv->netdev);
+		if(ctu_complete_tx(priv)&&!priv->bus_off)(void)netdev_tx_wake(priv->netdev);
 		handled=true;
 	}
 	spinlock_unlock(&priv->lock);
+	if(bus_off){
+		(void)netdev_tx_stop(priv->netdev);
+		(void)netdev_set_carrier(priv->netdev,false);
+	}
+	if(error)(void)can_receive(priv->netdev,&error_frame,CAN_MTU);
 	return handled;
 }
