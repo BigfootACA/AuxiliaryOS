@@ -172,7 +172,10 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	pair->rx_completed=(list_queue)list_queue_initiator;
 	pair->rx_count=vnet_queue_size(net->vdev,rx_index);
 	pair->tx_count=vnet_queue_size(net->vdev,tx_index);
-	if(!pair->rx_count||!pair->tx_count)RET(ENOSPC);
+	if(
+		!pair->rx_count||!pair->tx_count||
+		(net->vdev->legacy&&pair->tx_count<2U)
+	)RET(ENOSPC);
 	pair->rxq=virtio_queue_create(net->vdev,rx_index,pair->rx_count);
 	if(pair->rxq)pair->txq=virtio_queue_create(net->vdev,tx_index,pair->tx_count);
 	if(!pair->rxq||!pair->txq)RET(errno?:ENOMEM);

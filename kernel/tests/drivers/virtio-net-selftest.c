@@ -1226,6 +1226,18 @@ unregister:
 
 	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
 	memzero(&generated_mac,sizeof(generated_mac));
+	generated_mac.queue_size=1;
+	generated_mac.features=BIT(TEST_VIRTIO_NET_F_MAC);
+	memcpy(generated_mac.config,mac,sizeof(mac));
+	generated_mac.vdev.ops=&vnet_test_ops;
+	generated_mac.vdev.device_id=TEST_VIRTIO_ID_NET;
+	generated_mac.vdev.vendor_id=0x554d4551;
+	generated_mac.vdev.legacy=true;
+	r=virtio_register_device(&generated_mac.vdev);
+	check(r==ENOSPC&&!generated_mac.vdev.driver&&!generated_mac.vdev.queues);
+
+	if(generated_mac.vdev.driver||generated_mac.vdev.queues)virtio_unregister_device(&generated_mac.vdev);
+	memzero(&generated_mac,sizeof(generated_mac));
 	generated_mac.ctrl_queue_index=2;
 	generated_mac.queue_size=2;
 	generated_mac.features=BIT(VIRTIO_F_VERSION_1)|BIT(TEST_VIRTIO_NET_F_STATUS)|
