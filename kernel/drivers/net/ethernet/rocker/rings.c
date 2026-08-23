@@ -182,6 +182,22 @@ static int rocker_command_error(uint16_t completion){
 	}
 }
 
+static uint32_t rocker_command_drain_locked(rocker_ring*ring){
+	rocker_desc*desc;
+	uint32_t index;
+	uint32_t credits=0;
+	while((desc=rocker_ring_complete(ring,&index))){
+		rocker_wait*wait=&ring->waits[index];
+		if(wait->nowait)desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
+		else{
+			wait->done=true;
+			wait_queue_wake_all(&wait->queue);
+		}
+		credits++;
+	}
+	return credits;
+}
+
 int rocker_command(
 	rocker_port*port,int(*prepare)(rocker_port*,rocker_tlv_cursor*,void*),
 	int(*process)(rocker_port*,const uint8_t*,size_t,void*),
@@ -192,6 +208,7 @@ int rocker_command(
 	rocker_wait*wait;
 	rocker_tlv_cursor cursor;
 	uint32_t index;
+	uint32_t credits=0;
 	uintn_t flags;
 	int r;
 	if(unlikely(!port||!port->owner))RET(EINVAL);
@@ -229,11 +246,13 @@ int rocker_command(
 		r=wait_queue_wait_guarded_irqsave_timeout(
 			&wait->queue,&ring->lock,&flags,timeout_ms
 		);
-		if(r)break;
+		credits+=rocker_command_drain_locked(ring);
+		if(r&&!wait->done)break;
 	}
 	if(!wait->done){
 		wait->nowait=true;
 		spinlock_unlock_irqrestore(&ring->lock,flags);
+		rocker_ring_credit(ring,credits);
 		mutex_unlock(&owner->command_lock);
 		return r==EINTR?r:ETIMEDOUT;
 	}
@@ -243,6 +262,7 @@ int rocker_command(
 	);
 	ring->desc[index].comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
 	spinlock_unlock_irqrestore(&ring->lock,flags);
+	rocker_ring_credit(ring,credits);
 	mutex_unlock(&owner->command_lock);
 	return r;
 }
@@ -250,22 +270,12 @@ int rocker_command(
 bool rocker_command_irq(unsigned irq,void*arg){
 	rocker*owner=arg;
 	rocker_ring*ring;
-	rocker_desc*desc;
-	uint32_t index;
-	uint32_t credits=0;
+	uint32_t credits;
 	(void)irq;
 	if(unlikely(!owner))return false;
 	ring=&owner->cmd_ring;
 	spinlock_lock(&ring->lock);
-	while((desc=rocker_ring_complete(ring,&index))){
-		rocker_wait*wait=&ring->waits[index];
-		if(wait->nowait)desc->comp_err&=~ROCKER_DMA_DESC_COMP_ERR_GEN;
-		else{
-			wait->done=true;
-			wait_queue_wake_all(&wait->queue);
-		}
-		credits++;
-	}
+	credits=rocker_command_drain_locked(ring);
 	spinlock_unlock(&ring->lock);
 	rocker_ring_credit(ring,credits);
 	return credits!=0;
