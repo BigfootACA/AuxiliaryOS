@@ -107,7 +107,7 @@ static bool vnet_checksum_ipv4(
 	packet_length=vnet_checksum_read_be16(ip+2);
 	if(
 		header_length<VNET_IPV4_MIN_HEADER||header_length>packet_length||
-		packet_length!=length-offset
+		packet_length>length-offset
 	)return false;
 	fragments=vnet_checksum_read_be16(ip+6);
 	if(fragments&0x3fffU)return false;
@@ -128,28 +128,28 @@ static bool vnet_checksum_ipv6(
 ){
 	uint8_t pseudo[8]={0};
 	uint8_t*ip=packet+offset;
-	size_t cursor=VNET_IPV6_HEADER,extension_length,transport_length;
+	size_t cursor=VNET_IPV6_HEADER,extension_length,packet_length,transport_length;
 	uint16_t payload_length;
 	uint8_t protocol;
 	uint32_t sum;
 	if(length-offset<VNET_IPV6_HEADER||ip[0]>>4!=6)return false;
 	payload_length=vnet_checksum_read_be16(ip+4);
-	if(!payload_length||length-offset!=VNET_IPV6_HEADER+payload_length)return false;
+	packet_length=VNET_IPV6_HEADER+(size_t)payload_length;
+	if(!payload_length||packet_length>length-offset)return false;
 	protocol=ip[6];
 	for(unsigned depth=0;depth<8;depth++){
 		if(protocol==IPPROTO_FRAGMENT)return false;
 		if(protocol!=IPPROTO_HOPOPTS&&protocol!=IPPROTO_ROUTING&&
 			protocol!=IPPROTO_DSTOPTS&&protocol!=IPPROTO_AH)
 			break;
-		if(length-offset-cursor<2)return false;
+		if(packet_length-cursor<2)return false;
 		extension_length=protocol==IPPROTO_AH?
 			((size_t)ip[cursor+1]+2U)*4U:((size_t)ip[cursor+1]+1U)*8U;
-		if(extension_length>length-offset-cursor)return false;
+		if(extension_length>packet_length-cursor)return false;
 		protocol=ip[cursor];
 		cursor+=extension_length;
 	}
-	if(cursor>VNET_IPV6_HEADER+payload_length)return false;
-	transport_length=VNET_IPV6_HEADER+payload_length-cursor;
+	transport_length=packet_length-cursor;
 	if(!vnet_checksum_transport(packet,offset+cursor,transport_length,protocol,layout))return false;
 	pseudo[0]=(uint8_t)(transport_length>>24);
 	pseudo[1]=(uint8_t)(transport_length>>16);
