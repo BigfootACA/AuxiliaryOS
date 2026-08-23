@@ -454,17 +454,36 @@ static const vsock_transport_ops virtio_vsock_transport={
 static bool virtio_vsock_tx_complete(virtio_queue*vq){
 	virtio_vsock*vs=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	virtio_vsock_tx_packet*packet;
+	virtio_vsock_hdr header;
 	void*cookie;
-	uint32_t length;
+	uint64_t peer_cid;
+	uint32_t length,local_port,peer_port,payload_length;
 	uintn_t flags;
-	bool handled=false;
+	bool handled=false,notify;
 	if(!vs)return false;
 	while((cookie=virtio_queue_get_buf(vq,&length))){
 		packet=cookie;
 		(void)length;
+		notify=false;
+		peer_cid=0;
+		local_port=peer_port=0;
+		if(packet->size>=sizeof(header)){
+			memcpy(&header,packet->data,sizeof(header));
+			payload_length=virtio_le32_to_cpu(header.length);
+			if(
+				virtio_le16_to_cpu(header.op)==VIRTIO_VSOCK_OP_RW&&
+				payload_length<=packet->size-sizeof(header)
+			){
+				notify=true;
+				peer_cid=virtio_le64_to_cpu(header.dst_cid);
+				local_port=virtio_le32_to_cpu(header.src_port);
+				peer_port=virtio_le32_to_cpu(header.dst_port);
+			}
+		}
 		flags=spinlock_lock_irqsave(&vs->tx_lock);
 		list_queue_remove(&vs->tx_pending,&packet->node);
 		spinlock_unlock_irqrestore(&vs->tx_lock,flags);
+		if(notify)vsock_transport_tx_complete(peer_cid,peer_port,local_port);
 		free(packet);
 		handled=true;
 	}

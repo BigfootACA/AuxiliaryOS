@@ -35,7 +35,6 @@
 #define VSOCK_LOCAL_NAME_OFFSET 1U
 #define VSOCK_LOCAL_NAME_SIZE (VSOCK_LOCAL_NAME_OFFSET+sizeof(uint32_t)+sizeof(uint32_t))
 #define VSOCK_ACCEPT_POLL_MS 10U
-#define VSOCK_LINGER_POLL_MS 10U
 #define VSOCK_DEFAULT_CONNECT_TIMEOUT_MS 2000U
 #define VSOCK_DEFAULT_BUFFER_SIZE (256U*1024U)
 #define VSOCK_DEFAULT_BUFFER_MIN_SIZE 128U
@@ -69,6 +68,7 @@ struct vsock_transport_endpoint{
 	uint32_t peer_fwd_count;
 	uint32_t peer_buf_alloc;
 	uint32_t receive_limit;
+	uint64_t tx_completion_generation;
 	uint64_t accepted_connect_timeout_ms;
 	uint64_t accepted_buffer_min_size;
 	uint64_t accepted_buffer_max_size;
@@ -443,6 +443,30 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 	}
 	spinlock_unlock(&vsock_transport_lock);
 	return NULL;
+}
+
+void vsock_transport_tx_complete(
+	uint64_t peer_cid,uint32_t peer_port,uint32_t local_port
+){
+	vsock_transport_endpoint*endpoint;
+	uintn_t flags=spinlock_lock_irqsave(&vsock_transport_lock);
+	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
+		spinlock_lock(&endpoint->lock);
+		if(
+			!endpoint->closed&&!endpoint->listener&&
+			endpoint->local.svm_port==local_port&&
+			endpoint->peer.svm_cid==peer_cid&&
+			endpoint->peer.svm_port==peer_port
+		){
+			endpoint->tx_completion_generation++;
+			wait_queue_wake_all(&endpoint->write_wait);
+			spinlock_unlock(&endpoint->lock);
+			spinlock_unlock_irqrestore(&vsock_transport_lock,flags);
+			return;
+		}
+		spinlock_unlock(&endpoint->lock);
+	}
+	spinlock_unlock_irqrestore(&vsock_transport_lock,flags);
 }
 
 int vsock_transport_register(const vsock_transport_ops*ops){
@@ -1677,7 +1701,9 @@ static void vsock_host_linger(
 ){
 	const vsock_transport_ops*ops;
 	uint64_t timeout,deadline,now;
+	uint64_t generation;
 	size_t bytes;
+	int r;
 	bool enabled,connected;
 	if(unlikely(!sock||!endpoint))return;
 	spinlock_lock(&sock->lock);
@@ -1694,11 +1720,21 @@ static void vsock_host_linger(
 	for(;;){
 		spinlock_lock(&endpoint->lock);
 		connected=endpoint->connected&&!endpoint->closed;
+		generation=endpoint->tx_completion_generation;
 		spinlock_unlock(&endpoint->lock);
 		if(!connected||ops->unsent_bytes(endpoint,&bytes)!=0||!bytes)return;
 		now=timer_read_milliseconds();
 		if(now>=deadline)return;
-		task_msleep(MIN(deadline-now,(uint64_t)VSOCK_LINGER_POLL_MS));
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->closed||endpoint->tx_completion_generation!=generation){
+			spinlock_unlock(&endpoint->lock);
+			continue;
+		}
+		r=wait_queue_wait_guarded_timeout(
+			&endpoint->write_wait,&endpoint->lock,deadline-now
+		);
+		spinlock_unlock(&endpoint->lock);
+		if(r)return;
 	}
 }
 

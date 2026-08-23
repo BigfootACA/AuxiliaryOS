@@ -75,6 +75,9 @@ extern int vsock_transport_set_shutdown(
 extern int vsock_transport_forward(
 	vsock_transport_endpoint*endpoint,size_t length
 );
+extern void vsock_transport_tx_complete(
+	uint64_t peer_cid,uint32_t peer_port,uint32_t local_port
+);
 
 #ifdef __cplusplus
 }

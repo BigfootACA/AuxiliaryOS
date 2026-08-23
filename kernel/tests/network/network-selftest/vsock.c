@@ -109,8 +109,13 @@ static int vsock_test_transport_unsent_bytes(
 ){
 	(void)endpoint;
 	if(unlikely(!out))RET(EINVAL);
-	vsock_test_unsent_count++;
-	*out=vsock_test_unsent_bytes;
+	__atomic_add_fetch(&vsock_test_unsent_count,1U,__ATOMIC_ACQ_REL);
+	*out=__atomic_load_n(&vsock_test_unsent_bytes,__ATOMIC_ACQUIRE);
+	return 0;
+}
+
+static int vsock_test_linger_release(void*arg){
+	file_unref(arg);
 	return 0;
 }
 
@@ -855,25 +860,57 @@ static int network_selftest_vsock_transport_reset(void){
 		"connect an AF_VSOCK linger test endpoint"
 	);
 	if(linger_client){
+		sockaddr_vm linger_address;
+		socket_address linger_local={0};
 		struct linger linger={.l_onoff=1,.l_linger=1};
 		socket_buffer linger_option={
 			.address=(uintn_t)&linger,
 			.length=sizeof(linger),
 		};
+		task*linger_task=NULL;
+		int start_result=EINVAL;
 		check(
 			socket_setsockopt(
 				socket_from_file(linger_client),SOL_SOCKET,SO_LINGER,&linger_option
-			)==0,
+			)==0&&socket_getname(
+				socket_from_file(linger_client),&linger_local,false
+			)==0&&linger_local.length==sizeof(linger_address),
 			"enable AF_VSOCK close linger"
 		);
-		vsock_test_unsent_bytes=0;
-		vsock_test_unsent_count=0;
-		file_unref(linger_client);
-		linger_client=NULL;
-		check(
-			vsock_test_unsent_count==1U,
-			"query AF_VSOCK transport bytes before a lingering close"
-		);
+		if(linger_local.length==sizeof(linger_address)){
+			memcpy(&linger_address,linger_local.data,sizeof(linger_address));
+			__atomic_store_n(&vsock_test_unsent_bytes,1U,__ATOMIC_RELEASE);
+			__atomic_store_n(&vsock_test_unsent_count,0U,__ATOMIC_RELEASE);
+			linger_task=task_create_kernel_ex(
+				"vsock-linger",vsock_test_linger_release,linger_client,
+				TASK_PRIORITY_DEFAULT,false
+			);
+			if(linger_task)start_result=task_start(linger_task);
+			check(linger_task&&start_result==0,"start an AF_VSOCK lingering close");
+			if(linger_task&&!start_result){
+				linger_client=NULL;
+				for(unsigned attempt=0;attempt<100U;attempt++){
+					if(__atomic_load_n(
+						&vsock_test_unsent_count,__ATOMIC_ACQUIRE
+					))break;
+					task_msleep(1U);
+				}
+				__atomic_store_n(&vsock_test_unsent_bytes,0U,__ATOMIC_RELEASE);
+				vsock_transport_tx_complete(
+					remote_address.svm_cid,remote_address.svm_port,
+					linger_address.svm_port
+				);
+				check(
+					task_join(linger_task,NULL)==0&&
+					__atomic_load_n(
+						&vsock_test_unsent_count,__ATOMIC_ACQUIRE
+					)>=2U,
+					"wake AF_VSOCK close linger after transport TX completion"
+				);
+			}else if(linger_task)task_free(linger_task);
+			if(linger_client)
+				__atomic_store_n(&vsock_test_unsent_bytes,0U,__ATOMIC_RELEASE);
+		}
 	}
 	vsock_test_shutdown_count=0;
 	vsock_test_shutdown_how=-1;
