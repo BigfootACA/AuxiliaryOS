@@ -1409,6 +1409,11 @@ int network_selftest_tcp(void){
 			"sleep to the nearest TCP deadline with a bounded fallback"
 		);
 		check(
+			tcp_resource_probe_deadline(100)==100U+TCP_RESOURCE_PROBE_MS&&
+			tcp_resource_probe_deadline(UINT64_MAX-100U)==UINT64_MAX,
+			"delay TCP retransmits after local resource pressure"
+		);
+		check(
 			tcp_ack_schedule_locked(endpoint,TH_ACK,true,false,false)&&
 			!endpoint->ack_pending&&!endpoint->ack_deadline,
 			"acknowledge every second ordinary TCP data segment"

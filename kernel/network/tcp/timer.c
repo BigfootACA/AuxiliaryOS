@@ -142,6 +142,10 @@ static uint64_t tcp_timer_after(uint64_t start,unsigned delay_ms){
 	return delay_ms>UINT64_MAX-start?UINT64_MAX:start+delay_ms;
 }
 
+uint64_t tcp_resource_probe_deadline(uint64_t now){
+	return tcp_timer_after(now,TCP_RESOURCE_PROBE_MS);
+}
+
 /* endpoint->lock is held by the caller. */
 uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
 	const list*node;
@@ -482,7 +486,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 				segment->deadline=next+segment->rto_ms;
 			}else if(tcp_output_error_retryable(output_error)){
 				segment->rto_retry_pending=true;
-				segment->deadline=next+TCP_RETRY_SCAN_MS;
+				segment->deadline=tcp_resource_probe_deadline(next);
 			}else abort_output=true;
 		}
 		spinlock_unlock(&endpoint->lock);
