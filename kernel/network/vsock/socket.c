@@ -1274,7 +1274,10 @@ static int vsock_host_sendmsg(
 		r=EOPNOTSUPP;
 		goto done;
 	}
-	if(unlikely(message->flags&~(MSG_DONTWAIT|MSG_NOSIGNAL|MSG_EOR))){
+	if(unlikely(message->flags&~(
+		MSG_DONTWAIT|MSG_NOSIGNAL|MSG_EOR|MSG_DONTROUTE|MSG_CONFIRM|
+		MSG_MORE|MSG_BATCH
+	))){
 		r=EOPNOTSUPP;
 		goto done;
 	}

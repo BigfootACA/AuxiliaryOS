@@ -656,6 +656,29 @@ static int network_selftest_vsock_transport_reset(void){
 			"fragment an AF_VSOCK stream write at the transport payload limit"
 		);
 		{
+			uint8_t hinted_payload=0x5aU;
+			socket_iovec hinted_iov={
+				.base=(uintn_t)&hinted_payload,
+				.length=sizeof(hinted_payload),
+			};
+			socket_message hinted_message={
+				.iov=&hinted_iov,
+				.iov_count=1,
+				.length=sizeof(hinted_payload),
+				.flags=MSG_DONTROUTE|MSG_CONFIRM|MSG_MORE|MSG_BATCH,
+			};
+			vsock_test_send_reset();
+			check(
+				socket_sendmsg(
+					socket_from_file(client),&hinted_message,&transferred
+				)==0&&transferred==sizeof(hinted_payload)&&
+				vsock_test_send_count==1U&&vsock_test_send_lengths[0]==1U&&
+				vsock_test_send_flags[0]==0&&
+				vsock_test_send_data[0]==hinted_payload,
+				"accept ignored AF_VSOCK stream send hints"
+			);
+		}
+		{
 			static const uint8_t first_stream_fragment[]={'s','t'};
 			static const uint8_t last_stream_fragment[]={'r','e','a'};
 			uint8_t peek_output[5]={0},partial_output[3]={0},stream_output[2]={0};
