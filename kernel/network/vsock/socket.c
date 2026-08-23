@@ -1846,14 +1846,16 @@ static int vsock_getname(
 	vsock_transport_endpoint*transport;
 	int r;
 	if(unlikely(!address))RET(EINVAL);
+	if(peer){
+		bool connected;
+		spinlock_lock(&sock->lock);
+		connected=sock->state==SOCKET_CONNECTED;
+		spinlock_unlock(&sock->lock);
+		if(!connected)RET(ENOTCONN);
+	}
 	transport=vsock_transport_socket_get(sock);
 	if(transport){
 		spinlock_lock(&transport->lock);
-		if(peer&&transport->listener){
-			spinlock_unlock(&transport->lock);
-			vsock_transport_endpoint_put(transport);
-			RET(ENOTCONN);
-		}
 		value=peer?transport->peer:transport->local;
 		spinlock_unlock(&transport->lock);
 		vsock_transport_endpoint_put(transport);
@@ -2192,9 +2194,15 @@ static int vsock_getsockopt(
 }
 
 static int vsock_shutdown(socket*sock,int how){
-	if(vsock_transport_socket_present(sock))return vsock_host_shutdown(sock,how);
-	return unix_operations.shutdown?
-		unix_operations.shutdown(sock,how):EOPNOTSUPP;
+	int r;
+	if(vsock_transport_socket_present(sock))r=vsock_host_shutdown(sock,how);
+	else if(unix_operations.shutdown)r=unix_operations.shutdown(sock,how);
+	else return EOPNOTSUPP;
+	if(r)return r;
+	spinlock_lock(&sock->lock);
+	sock->state=SOCKET_DISCONNECTING;
+	spinlock_unlock(&sock->lock);
+	return 0;
 }
 
 static int vsock_ioctl_write_int(

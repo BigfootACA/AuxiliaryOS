@@ -460,6 +460,7 @@ static int network_selftest_vsock_transport_reset(void){
 	struct sockaddr_vm listener_address,accepted_address,pending_address;
 	socket_address address={.length=sizeof(remote_address)+8U};
 	socket_address client_local={0},client_peer={0},reset_local={0};
+	socket_address pending_peer={0};
 	socket_address local={0},accepted_local={0},pending_local={0};
 	file*client=NULL,*routed_client=NULL,*shutdown_client=NULL,*reset_client=NULL;
 	file*listener=NULL;
@@ -504,7 +505,8 @@ static int network_selftest_vsock_transport_reset(void){
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EINPROGRESS&&
 		socket_connect(socket_from_file(pending_client),&address,SOCK_NONBLOCK)==EALREADY&&
 		socket_getname(socket_from_file(pending_client),&pending_local,false)==0&&
-		pending_local.length==sizeof(pending_address),
+		pending_local.length==sizeof(pending_address)&&
+		socket_getname(socket_from_file(pending_client),&pending_peer,true)==ENOTCONN,
 		"keep one endpoint for a deferred AF_VSOCK connection"
 	);
 	vsock_test_defer_connect=false;
@@ -853,11 +855,15 @@ static int network_selftest_vsock_transport_reset(void){
 		"connect an AF_VSOCK shutdown test endpoint"
 	);
 	if(shutdown_client){
+		socket_address shutdown_peer={0};
 		uint8_t shutdown_output=0;
 		vsock_test_shutdown_error=EIO;
 		check(
 			socket_shutdown(socket_from_file(shutdown_client),SHUT_RD)==EIO&&
 			vsock_test_shutdown_count==1U&&vsock_test_shutdown_how==SHUT_RD&&
+			socket_getname(
+				socket_from_file(shutdown_client),&shutdown_peer,true
+			)==0&&shutdown_peer.length==sizeof(sockaddr_vm)&&
 			!has_bit(file_poll(shutdown_client,NULL),POLLRDHUP),
 			"preserve AF_VSOCK state when transport shutdown fails"
 		);
@@ -870,6 +876,9 @@ static int network_selftest_vsock_transport_reset(void){
 			transferred==0&&
 			socket_shutdown(socket_from_file(shutdown_client),SHUT_WR)==0&&
 			vsock_test_shutdown_count==3U&&vsock_test_shutdown_how==SHUT_WR&&
+			socket_getname(
+				socket_from_file(shutdown_client),&shutdown_peer,true
+			)==ENOTCONN&&
 			has_bit(file_poll(shutdown_client,NULL),POLLHUP),
 			"publish local AF_VSOCK shutdown only after transport success"
 		);
