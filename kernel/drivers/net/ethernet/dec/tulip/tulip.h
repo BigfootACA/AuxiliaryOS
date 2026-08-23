@@ -46,6 +46,7 @@
 #define TULIP_STATUS_TX_JABBER    0x00000008U
 #define TULIP_STATUS_RX_ERROR     0x00000010U
 #define TULIP_STATUS_LINK_PASS    0x00000010U
+#define TULIP_STATUS_TX_UNDERFLOW 0x00000020U
 #define TULIP_STATUS_RX           0x00000040U
 #define TULIP_STATUS_RX_NOBUF     0x00000080U
 #define TULIP_STATUS_RX_STOP      0x00000100U
@@ -54,10 +55,13 @@
 #define TULIP_STATUS_NORMAL       0x00010000U
 #define TULIP_STATUS_LINK_CHANGED 0x08000000U
 #define TULIP_STATUS_IRQ_MASK     (TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|\
-	TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER|TULIP_STATUS_RX_ERROR|\
+	TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER|TULIP_STATUS_TX_UNDERFLOW|TULIP_STATUS_RX_ERROR|\
 	TULIP_STATUS_RX|TULIP_STATUS_RX_NOBUF|TULIP_STATUS_RX_STOP|\
 	TULIP_STATUS_LINK_FAIL|TULIP_STATUS_ABNORMAL|TULIP_STATUS_NORMAL|\
 	TULIP_STATUS_LINK_CHANGED)
+
+#define TULIP_STATUS_TX_STATE_MASK 0x00700000U
+#define TULIP_STATUS_RX_STATE_MASK 0x000E0000U
 
 #define TULIP_STATUS_LINK_MASK (TULIP_STATUS_LINK_PASS|TULIP_STATUS_LINK_FAIL|TULIP_STATUS_LINK_CHANGED)
 
@@ -67,6 +71,8 @@
 #define TULIP_MODE_ACCEPT_MCAST   0x00000080U
 #define TULIP_MODE_PROMISC        0x00000040U
 #define TULIP_MODE_FULL_DUPLEX    0x00000200U
+#define TULIP_MODE_TX_FIFO_MASK   0x0000C000U
+#define TULIP_MODE_TX_STORE       0x00200000U
 #define TULIP_MODE_TX_THRESHOLD   0x00400000U
 #define TULIP_MODE_MII            0x820E0000U
 #define TULIP_MODE_SIA_10         0x82420000U
@@ -178,6 +184,7 @@ extern int tulip_program_mac(tulip_private*p,const uint8_t address[6]);
 extern int tulip_media_init(tulip_private*p);
 extern void tulip_media_update(tulip_private*p);
 extern void tulip_hw_stop(tulip_private*p);
+extern void tulip_restart_rxtx_locked(tulip_private*p,bool underflow);
 extern int tulip_quiesce_dma(tulip_private*p);
 extern void tulip_tx_reclaim_locked(tulip_private*p);
 extern bool tulip_rx_process(tulip_private*p);

@@ -340,7 +340,10 @@ int tulip_worker(void*arg){
 		p->pending=0;
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		poll_link=poll_link||(pending&TULIP_STATUS_LINK_MASK)!=0;
-		if(pending&(TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|TULIP_STATUS_TX_JABBER)){
+		if(pending&(
+			TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|
+			TULIP_STATUS_TX_JABBER|TULIP_STATUS_TX_UNDERFLOW
+		)){
 			flags=spinlock_lock_irqsave(&p->lock);
 			tulip_tx_reclaim_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
@@ -349,6 +352,11 @@ int tulip_worker(void*arg){
 			(p->chip==TULIP_CHIP_DC21140&&(pending&TULIP_STATUS_RX_ERROR)))
 			more=tulip_rx_process(p);
 		if(pending&TULIP_STATUS_RX_NOBUF)tulip_write32(p,TULIP_CSR2,0);
+		if(pending&(TULIP_STATUS_TX_STOP|TULIP_STATUS_RX_STOP|TULIP_STATUS_TX_UNDERFLOW)){
+			flags=spinlock_lock_irqsave(&p->lock);
+			if(p->running)tulip_restart_rxtx_locked(p,(pending&TULIP_STATUS_TX_UNDERFLOW)!=0);
+			spinlock_unlock_irqrestore(&p->lock,flags);
+		}
 		if(poll_link)tulip_media_update(p);
 		flags=spinlock_lock_irqsave(&p->lock);
 		if(p->running){
