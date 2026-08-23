@@ -64,6 +64,7 @@
 #define TCP_RTO_MAX_DEFAULT_MS 120000U
 #define TCP_RTO_MIN_DEFAULT_MS 200U
 #define TCP_RETRY_SCAN_MS    100U
+#define TCP_RESOURCE_PROBE_MS 500U
 #define TCP_SYN_RETRIES      6U
 #define TCP_DATA_RETRIES     8U
 #define TCP_TIME_WAIT_MS     60000U
@@ -395,6 +396,10 @@ extern bool tcp_persist_timeout_expired_locked(const tcp_endpoint*endpoint,uint6
 extern uint64_t tcp_persist_clamp_deadline_locked(const tcp_endpoint*endpoint,uint64_t now,unsigned delay_ms);
 extern bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint);
 extern void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now);
+extern bool tcp_keepalive_probe_result_locked(
+	tcp_endpoint*endpoint,uint64_t expected_activity,
+	uint64_t expected_deadline,uint64_t now,int error
+);
 extern unsigned tcp_rto_backoff_locked(const tcp_endpoint*endpoint,unsigned current_ms);
 extern void tcp_rtt_sample_locked(tcp_endpoint*endpoint,uint32_t sample_us);
 extern unsigned tcp_retransmit_advance_rto_locked(

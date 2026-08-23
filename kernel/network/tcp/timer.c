@@ -249,12 +249,14 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	tcp_tx_segment*segment=NULL;
 	inet_flow flow;
 	uint32_t probe_sequence=0,probe_acknowledgement=0,sack_generation=0;
+	uint64_t keepalive_activity=0,keepalive_deadline=0;
 	uint16_t probe_window=0;
 	uint8_t hop_limit=0;
 	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
 	size_t sack_count=0;
 	bool dont_route=false,expire=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
+	bool keepalive_probe=false;
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
 	bool sack_reneging=false;
 	int output_error=0;
@@ -397,9 +399,9 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			probe_window=tcp_receive_window_locked(endpoint);
 			hop_limit=endpoint->hop_limit;
 			dont_route=endpoint->dont_route;
-			endpoint->keepalive_probes++;
-			endpoint->keepalive_deadline=now+
-				(uint64_t)endpoint->keepalive_interval*1000U;
+			keepalive_probe=true;
+			keepalive_activity=endpoint->keepalive_last_activity_ms;
+			keepalive_deadline=endpoint->keepalive_deadline;
 		}
 	}
 	if(timeout){
@@ -441,6 +443,15 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			tcp_control_ack_sent(endpoint,probe_acknowledgement,sack_generation);
 		else if(delayed_ack)
 			tcp_ack_output_failed(endpoint,probe_acknowledgement,ack_error);
+		if(keepalive_probe){
+			uint64_t result_now=timer_read_milliseconds();
+			spinlock_lock(&endpoint->lock);
+			(void)tcp_keepalive_probe_result_locked(
+				endpoint,keepalive_activity,keepalive_deadline,
+				result_now,ack_error
+			);
+			spinlock_unlock(&endpoint->lock);
+		}
 	}
 	if(delayed_ack&&!probe){
 		int ack_error=tcp_control_output_sack(

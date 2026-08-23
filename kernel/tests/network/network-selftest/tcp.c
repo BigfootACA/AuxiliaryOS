@@ -2627,6 +2627,33 @@ int network_selftest_tcp(void){
 		tcp_keepalive_expired_locked(endpoint,7500),
 		"apply TCP_USER_TIMEOUT after the first keepalive probe"
 	);
+	endpoint->keepalive=true;
+	endpoint->keepalive_interval=75;
+	endpoint->keepalive_probes=2;
+	endpoint->keepalive_deadline=6000;
+	check(
+		tcp_keepalive_probe_result_locked(
+			endpoint,5000,6000,6500,ENOBUFS
+		)&&endpoint->keepalive_probes==2&&
+		endpoint->keepalive_deadline==6500+TCP_RESOURCE_PROBE_MS,
+		"retry a locally blocked TCP keepalive probe without counting it"
+	);
+	check(
+		!tcp_keepalive_probe_result_locked(
+			endpoint,4999,endpoint->keepalive_deadline,7000,0
+		)&&endpoint->keepalive_probes==2&&
+		endpoint->keepalive_deadline==6500+TCP_RESOURCE_PROBE_MS,
+		"discard a stale TCP keepalive probe result"
+	);
+	check(
+		tcp_keepalive_probe_result_locked(
+			endpoint,5000,endpoint->keepalive_deadline,7500,0
+		)&&endpoint->keepalive_probes==3&&
+		endpoint->keepalive_deadline==82500,
+		"count a transmitted TCP keepalive probe"
+	);
+	endpoint->keepalive=false;
+	endpoint->keepalive_deadline=0;
 	endpoint->keepalive_probes=0;
 	endpoint->rto_backoff=3;
 	tcp_tx_retire_locked(endpoint,sequence+32U,&retired);

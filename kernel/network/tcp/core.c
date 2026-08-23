@@ -535,6 +535,27 @@ void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now){
 			now+(uint64_t)endpoint->keepalive_idle*1000U:0;
 }
 
+bool tcp_keepalive_probe_result_locked(
+	tcp_endpoint*endpoint,uint64_t expected_activity,
+	uint64_t expected_deadline,uint64_t now,int error
+){
+	uint64_t delay;
+	if(
+		!endpoint||!endpoint->keepalive||
+		!tcp_keepalive_state_locked(endpoint)||
+		endpoint->keepalive_last_activity_ms!=expected_activity||
+		endpoint->keepalive_deadline!=expected_deadline
+	)return false;
+	if(!error||!tcp_output_error_retryable(error)){
+		if(endpoint->keepalive_probes<UINT_MAX)
+			endpoint->keepalive_probes++;
+		delay=(uint64_t)endpoint->keepalive_interval*1000U;
+	}else delay=TCP_RESOURCE_PROBE_MS;
+	endpoint->keepalive_deadline=delay>UINT64_MAX-now?
+		UINT64_MAX:now+delay;
+	return true;
+}
+
 void tcp_rtt_sample_locked(tcp_endpoint*endpoint,uint32_t sample_us){
 	uint64_t deviation,rto_us;
 	if(!sample_us)sample_us=1;
