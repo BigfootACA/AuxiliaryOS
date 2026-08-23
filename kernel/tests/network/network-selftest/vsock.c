@@ -58,6 +58,7 @@ static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
 static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
 static size_t vsock_test_send_bytes;
 static size_t vsock_test_unsent_bytes;
+static unsigned vsock_test_unsent_count;
 static unsigned vsock_test_shutdown_count;
 static int vsock_test_shutdown_how;
 static int vsock_test_shutdown_error;
@@ -108,6 +109,7 @@ static int vsock_test_transport_unsent_bytes(
 ){
 	(void)endpoint;
 	if(unlikely(!out))RET(EINVAL);
+	vsock_test_unsent_count++;
 	*out=vsock_test_unsent_bytes;
 	return 0;
 }
@@ -462,7 +464,8 @@ static int network_selftest_vsock_transport_reset(void){
 	socket_address client_local={0},client_peer={0},reset_local={0};
 	socket_address pending_peer={0};
 	socket_address local={0},accepted_local={0},pending_local={0};
-	file*client=NULL,*routed_client=NULL,*shutdown_client=NULL,*reset_client=NULL;
+	file*client=NULL,*routed_client=NULL,*linger_client=NULL,*shutdown_client=NULL;
+	file*reset_client=NULL;
 	file*listener=NULL;
 	file*accepted=NULL,*device=NULL,*pending_client=NULL;
 	socket_buffer option;
@@ -842,6 +845,35 @@ static int network_selftest_vsock_transport_reset(void){
 				"publish the forced-host AF_VSOCK peer address"
 			);
 		}
+	}
+	check(
+		socket_create_file(
+			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&linger_client
+		)==0&&socket_connect(
+			socket_from_file(linger_client),&address,SOCK_NONBLOCK
+		)==0,
+		"connect an AF_VSOCK linger test endpoint"
+	);
+	if(linger_client){
+		struct linger linger={.l_onoff=1,.l_linger=1};
+		socket_buffer linger_option={
+			.address=(uintn_t)&linger,
+			.length=sizeof(linger),
+		};
+		check(
+			socket_setsockopt(
+				socket_from_file(linger_client),SOL_SOCKET,SO_LINGER,&linger_option
+			)==0,
+			"enable AF_VSOCK close linger"
+		);
+		vsock_test_unsent_bytes=0;
+		vsock_test_unsent_count=0;
+		file_unref(linger_client);
+		linger_client=NULL;
+		check(
+			vsock_test_unsent_count==1U,
+			"query AF_VSOCK transport bytes before a lingering close"
+		);
 	}
 	vsock_test_shutdown_count=0;
 	vsock_test_shutdown_how=-1;
@@ -1224,6 +1256,7 @@ static int network_selftest_vsock_transport_reset(void){
 	if(listener)file_unref(listener);
 	if(reset_client)file_unref(reset_client);
 	if(shutdown_client)file_unref(shutdown_client);
+	if(linger_client)file_unref(linger_client);
 	if(routed_client)file_unref(routed_client);
 	if(client)file_unref(client);
 	if(pending_client)file_unref(pending_client);

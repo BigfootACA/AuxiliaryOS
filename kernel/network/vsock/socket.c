@@ -35,6 +35,7 @@
 #define VSOCK_LOCAL_NAME_OFFSET 1U
 #define VSOCK_LOCAL_NAME_SIZE (VSOCK_LOCAL_NAME_OFFSET+sizeof(uint32_t)+sizeof(uint32_t))
 #define VSOCK_ACCEPT_POLL_MS 10U
+#define VSOCK_LINGER_POLL_MS 10U
 #define VSOCK_DEFAULT_CONNECT_TIMEOUT_MS 2000U
 #define VSOCK_DEFAULT_BUFFER_SIZE (256U*1024U)
 #define VSOCK_DEFAULT_BUFFER_MIN_SIZE 128U
@@ -1671,10 +1672,41 @@ static int vsock_host_shutdown(socket*sock,int how){
 	return r;
 }
 
+static void vsock_host_linger(
+	socket*sock,vsock_transport_endpoint*endpoint
+){
+	const vsock_transport_ops*ops;
+	uint64_t timeout,deadline,now;
+	size_t bytes;
+	bool enabled,connected;
+	if(unlikely(!sock||!endpoint))return;
+	spinlock_lock(&sock->lock);
+	enabled=sock->linger_on;
+	timeout=sock->linger_ms;
+	spinlock_unlock(&sock->lock);
+	spinlock_lock(&endpoint->lock);
+	connected=endpoint->connected&&!endpoint->listener&&!endpoint->closed;
+	ops=endpoint->ops;
+	spinlock_unlock(&endpoint->lock);
+	if(!enabled||!timeout||!connected||!ops||!ops->unsent_bytes)return;
+	now=timer_read_milliseconds();
+	deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
+	for(;;){
+		spinlock_lock(&endpoint->lock);
+		connected=endpoint->connected&&!endpoint->closed;
+		spinlock_unlock(&endpoint->lock);
+		if(!connected||ops->unsent_bytes(endpoint,&bytes)!=0||!bytes)return;
+		now=timer_read_milliseconds();
+		if(now>=deadline)return;
+		task_msleep(MIN(deadline-now,(uint64_t)VSOCK_LINGER_POLL_MS));
+	}
+}
+
 static int vsock_host_release(socket*sock){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
 	bool was_closed;
 	if(!endpoint)return 0;
+	vsock_host_linger(sock,endpoint);
 	spinlock_lock(&vsock_transport_lock);
 	spinlock_lock(&endpoint->lock);
 	was_closed=endpoint->closed;
