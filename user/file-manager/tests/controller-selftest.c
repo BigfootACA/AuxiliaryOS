@@ -1,0 +1,506 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"test.h"
+#include"../file-manager-private.h"
+#include<linux/input-event-codes.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+typedef struct file_manager_mock file_manager_mock;
+typedef struct file_manager_mock_handle file_manager_mock_handle;
+
+struct file_manager_mock_handle{
+	size_t index;
+};
+
+struct file_manager_mock{
+	gui_file_manager_entry entries[300];
+	size_t entry_count;
+	unsigned open_count;
+	unsigned close_count;
+	unsigned make_count;
+	unsigned rename_count;
+	unsigned copy_count;
+	unsigned remove_count;
+	unsigned launch_count;
+	int fail_read;
+	int fail_remove;
+	int rename_error;
+	char opened[GUI_FILE_MANAGER_PATH_MAX];
+	char source[GUI_FILE_MANAGER_PATH_MAX];
+	char destination[GUI_FILE_MANAGER_PATH_MAX];
+};
+
+static file_manager_mock mock;
+static gui_file_manager manager;
+
+static int mock_directory_open(void*opaque,const char*path,void**handle){
+	file_manager_mock*state=opaque;
+	file_manager_mock_handle*directory;
+	if(!strcmp(path,"/missing")){errno=ENOENT;return -1;}
+	if(!(directory=calloc(1,sizeof(*directory))))return -1;
+	state->open_count++;
+	strlcpy(state->opened,path,sizeof(state->opened));
+	*handle=directory;
+	return 0;
+}
+
+static int mock_directory_read(
+	void*opaque,void*handle,gui_file_manager_entry*entries,
+	size_t capacity,size_t*count,bool*done
+){
+	file_manager_mock*state=opaque;
+	file_manager_mock_handle*directory=handle;
+	size_t available;
+	if(state->fail_read){errno=state->fail_read;state->fail_read=0;return -1;}
+	available=state->entry_count-directory->index;
+	if(available>capacity)available=capacity;
+	memcpy(entries,state->entries+directory->index,available*sizeof(*entries));
+	directory->index+=available;
+	*count=available,*done=directory->index==state->entry_count;
+	return 0;
+}
+
+static int mock_directory_close(void*opaque,void*handle){
+	file_manager_mock*state=opaque;
+	state->close_count++;
+	free(handle);
+	return 0;
+}
+
+static int mock_make_directory(void*opaque,const char*path){
+	file_manager_mock*state=opaque;
+	state->make_count++;
+	strlcpy(state->destination,path,sizeof(state->destination));
+	return 0;
+}
+
+static int mock_rename(void*opaque,const char*source,const char*destination){
+	file_manager_mock*state=opaque;
+	state->rename_count++;
+	strlcpy(state->source,source,sizeof(state->source));
+	strlcpy(state->destination,destination,sizeof(state->destination));
+	if(state->rename_error){errno=state->rename_error;state->rename_error=0;return -1;}
+	return 0;
+}
+
+static int mock_copy(
+	void*opaque,const char*source,const char*destination,
+	gui_file_manager_entry_type type
+){
+	file_manager_mock*state=opaque;
+	(void)type;
+	state->copy_count++;
+	strlcpy(state->source,source,sizeof(state->source));
+	strlcpy(state->destination,destination,sizeof(state->destination));
+	return 0;
+}
+
+static int mock_remove(
+	void*opaque,const char*path,gui_file_manager_entry_type type
+){
+	file_manager_mock*state=opaque;
+	(void)type;
+	state->remove_count++;
+	strlcpy(state->source,path,sizeof(state->source));
+	if(state->fail_remove){errno=state->fail_remove;state->fail_remove=0;return -1;}
+	return 0;
+}
+
+static int mock_launch(
+	void*opaque,const char*path,gui_file_manager_entry_type type
+){
+	file_manager_mock*state=opaque;
+	(void)type;
+	state->launch_count++;
+	strlcpy(state->source,path,sizeof(state->source));
+	return 0;
+}
+
+static const gui_file_manager_backend_ops mock_ops={
+	.directory_open=mock_directory_open,
+	.directory_read=mock_directory_read,
+	.directory_close=mock_directory_close,
+	.make_directory=mock_make_directory,
+	.rename_path=mock_rename,
+	.copy_path=mock_copy,
+	.remove_path=mock_remove,
+	.open_path=mock_launch,
+};
+
+static void mock_entry(
+	gui_file_manager_entry*entry,const char*name,
+	gui_file_manager_entry_type type,uint64_t order
+){
+	*entry=(gui_file_manager_entry){
+		.type=type,
+		.size=order,
+		.modified=(int64_t)order,
+		.order=order,
+	};
+	strlcpy(entry->name,name,sizeof(entry->name));
+}
+
+static size_t manager_entry(const char*name){
+	for(size_t index=0;index<manager.model.count;index++)
+		if(!strcmp(manager.model.entries[index].name,name))return index;
+	return SIZE_MAX;
+}
+
+static int manager_action(
+	gui_file_manager_action action,size_t index,
+	gui_file_manager_selection_mode selection,const char*text,uint64_t token
+){
+	gui_file_manager_event event={
+		.action=action,
+		.index=index,
+		.selection_mode=selection,
+		.token=token,
+		.text=text,
+	};
+	return gui_file_manager_dispatch(&manager,&event);
+}
+
+static struct window_event manager_window_event(
+	uint32_t type,int64_t x,int64_t y,uint16_t code,int32_t value,
+	uint64_t timestamp
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=1,
+		.input={
+			.timestamp_ms=timestamp,
+			.local_x=x,
+			.local_y=y,
+			.input_type=type==WINDOW_EVENT_KEYBOARD_KEY||
+				type==WINDOW_EVENT_POINTER_BUTTON?EV_KEY:
+				type==WINDOW_EVENT_POINTER_AXIS?EV_REL:EV_ABS,
+			.input_code=code,
+			.input_value=value,
+		},
+	};
+}
+
+static int manager_window_key(uint16_t code,int32_t value){
+	struct window_event event=manager_window_event(
+		WINDOW_EVENT_KEYBOARD_KEY,0,0,code,value,0
+	);
+	return gui_file_manager_handle_window_event(&manager,&event,640,400);
+}
+
+static int manager_window_pointer(
+	uint32_t type,int64_t x,int64_t y,int32_t value,uint64_t timestamp
+){
+	struct window_event event=manager_window_event(
+		type,x,y,type==WINDOW_EVENT_POINTER_AXIS?REL_WHEEL:BTN_LEFT,
+		value,timestamp
+	);
+	return gui_file_manager_handle_window_event(&manager,&event,640,400);
+}
+
+static void setup_many_entries(void){
+	memset(&mock,0,sizeof(mock));
+	mock.entry_count=300;
+	mock_entry(&mock.entries[0],".secret",GUI_FILE_MANAGER_ENTRY_FILE,0);
+	for(size_t index=1;index<mock.entry_count;index++){
+		char name[32];
+		snprintf(name,sizeof(name),"file-%03zu",index);
+		mock_entry(&mock.entries[index],name,GUI_FILE_MANAGER_ENTRY_FILE,index);
+	}
+}
+
+static void test_paging_and_navigation(void){
+	gui_file_manager_event event={.action=GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN};
+	setup_many_entries();
+	file_manager_test_check(gui_file_manager_init(&manager,&mock_ops,&mock)==0&&
+		gui_file_manager_open_directory(&manager,"/many",true)==0&&
+		manager.model.count==GUI_FILE_MANAGER_PAGE_CAPACITY&&
+		!manager.model.source_done,"controller fills one bounded directory page");
+	file_manager_test_check(gui_file_manager_next_page(&manager)>0&&
+		manager.model.page_start==GUI_FILE_MANAGER_PAGE_CAPACITY&&
+		manager.model.count==43&&manager.model.source_done,
+		"next page consumes the remaining visible entries");
+	file_manager_test_check(gui_file_manager_previous_page(&manager)>0&&
+		!manager.model.page_start&&
+		manager.model.count==GUI_FILE_MANAGER_PAGE_CAPACITY,
+		"previous page reopens and seeks by visible entry count");
+	file_manager_test_check(gui_file_manager_dispatch(&manager,&event)>=0&&
+		manager.model.show_hidden&&manager.model.count==GUI_FILE_MANAGER_PAGE_CAPACITY&&
+		manager_entry(".secret")!=SIZE_MAX,
+		"hidden-file toggle reloads from the first page");
+	file_manager_test_check(gui_file_manager_open_directory(
+		&manager,"/other",true
+	)==0&&manager_action(GUI_FILE_MANAGER_ACTION_BACK,0,0,NULL,0)>0&&
+		!strcmp(manager.current_path,"/many")&&
+		manager_action(GUI_FILE_MANAGER_ACTION_FORWARD,0,0,NULL,0)>0&&
+		!strcmp(manager.current_path,"/other"),
+		"controller connects back and forward actions to bounded history");
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_UP,0,0,NULL,0
+	)>=0&&!strcmp(manager.current_path,"/"),
+		"up action navigates to the normalized parent");
+	gui_file_manager_destroy(&manager);
+}
+
+static void setup_operation_entries(void){
+	memset(&mock,0,sizeof(mock));
+	mock.entry_count=3;
+	mock_entry(&mock.entries[0],"alpha",GUI_FILE_MANAGER_ENTRY_FILE,0);
+	mock_entry(&mock.entries[1],"beta",GUI_FILE_MANAGER_ENTRY_FILE,1);
+	mock_entry(&mock.entries[2],"folder",GUI_FILE_MANAGER_ENTRY_DIRECTORY,2);
+	gui_file_manager_init(&manager,&mock_ops,&mock);
+	gui_file_manager_open_directory(&manager,"/ops",true);
+}
+
+static void select_name(const char*name,gui_file_manager_selection_mode mode){
+	size_t index=manager_entry(name);
+	file_manager_test_check(index!=SIZE_MAX&&manager_action(
+		GUI_FILE_MANAGER_ACTION_SELECT,index,mode,NULL,0
+	)>0,"controller selects a named mock entry");
+}
+
+static void test_file_operations(void){
+	uint64_t token;
+	setup_operation_entries();
+	file_manager_test_check(gui_file_manager_create_directory(&manager,"new")==0&&
+		mock.make_count==1&&!strcmp(mock.destination,"/ops/new"),
+		"create-directory action builds a bounded child path");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(gui_file_manager_rename_selection(
+		&manager,"renamed"
+	)==0&&mock.rename_count==1&&!strcmp(mock.source,"/ops/alpha")&&
+		!strcmp(mock.destination,"/ops/renamed"),
+		"rename action requires one selection and a leaf name");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	select_name("beta",GUI_FILE_MANAGER_SELECT_TOGGLE);
+	file_manager_test_check(gui_file_manager_copy_selection(
+		&manager,"/destination"
+	)==0&&mock.copy_count==2&&!strcmp(mock.destination,"/destination/beta"),
+		"copy action applies to every selected entry");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	mock.rename_error=EXDEV;
+	file_manager_test_check(gui_file_manager_move_selection(
+		&manager,"/other-device"
+	)==0&&mock.copy_count==3&&mock.remove_count==1,
+		"cross-device move falls back to copy followed by removal");
+	select_name("folder",GUI_FILE_MANAGER_SELECT_REPLACE);
+	errno=0;
+	file_manager_test_check(gui_file_manager_copy_selection(
+		&manager,"/ops/folder/subdirectory"
+	)<0&&errno==EINVAL,"copy rejects a directory destination inside its source");
+	gui_file_manager_clear_error(&manager);
+	select_name("folder",GUI_FILE_MANAGER_SELECT_REPLACE);
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_TOGGLE);
+	file_manager_test_check(gui_file_manager_request_delete(&manager)>0,
+		"delete request enters confirmation state");
+	token=manager.confirmation.token;
+	file_manager_test_check(token&&manager.confirmation.visible&&
+		manager.confirmation.count==2&&mock.remove_count==1,
+		"delete request captures selection without touching the backend");
+	errno=0;
+	file_manager_test_check(gui_file_manager_confirm_delete(
+		&manager,token+1
+	)<0&&errno==EINVAL&&mock.remove_count==1,
+		"delete confirmation rejects a stale token");
+	file_manager_test_check(gui_file_manager_confirm_delete(
+		&manager,token
+	)==0&&mock.remove_count==3&&!manager.confirmation.visible,
+		"matching delete confirmation removes the captured selection");
+	gui_file_manager_destroy(&manager);
+}
+
+static void test_dispatch_and_errors(void){
+	uint64_t token;
+	setup_operation_entries();
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_GRID_VIEW,0,0,NULL,0
+	)>0&&manager.model.view_mode==GUI_FILE_MANAGER_VIEW_GRID&&
+		manager_action(GUI_FILE_MANAGER_ACTION_LIST_VIEW,0,0,NULL,0)>0&&
+		manager.model.view_mode==GUI_FILE_MANAGER_VIEW_LIST,
+		"dispatch switches between list and grid view modes");
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_ACTIVATE,manager_entry("folder"),0,NULL,0
+	)==0&&!strcmp(manager.current_path,"/ops/folder"),
+		"activating a directory navigates into it");
+	gui_file_manager_open_directory(&manager,"/ops",false);
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_ACTIVATE,manager_entry("alpha"),0,NULL,0
+	)==0&&mock.launch_count==1&&!strcmp(mock.source,"/ops/alpha"),
+		"activating a file delegates to the backend association hook");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(gui_file_manager_request_delete(&manager)>0,
+		"error-path delete request enters confirmation state");
+	token=manager.confirmation.token;
+	mock.fail_remove=EACCES;
+	file_manager_test_check(gui_file_manager_confirm_delete(
+		&manager,token
+	)<0&&manager.error.visible&&manager.error.code==EACCES&&
+		!strcmp(manager.error.operation,"delete"),
+		"backend failures become explicit bounded error-dialog state");
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_CANCEL,0,0,NULL,0
+	)>0&&!manager.error.visible&&!manager.confirmation.visible,
+		"cancel dismisses confirmation and error state");
+	gui_file_manager_destroy(&manager);
+	setup_operation_entries();
+	mock.fail_read=EIO;
+	file_manager_test_check(gui_file_manager_reload(&manager)<0&&
+		manager.error.visible&&manager.error.code==EIO,
+		"directory read failures are retained for rendering");
+	gui_file_manager_destroy(&manager);
+}
+
+static void test_window_keyboard_input(void){
+	struct window_event event;
+	unsigned removed;
+	setup_operation_entries();
+	event=manager_window_event(
+		WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_DOWN,1,0
+	);
+	event.flags=0;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&!manager.model.selected_count,
+		"window events without a routed target are ignored");
+	event.flags=WINDOW_EVENT_HAS_TARGET,event.version=WINDOW_ABI_VERSION+1;
+	errno=0;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)<0&&errno==EPROTO,"window input rejects a mismatched ABI version");
+	file_manager_test_check(manager_window_key(KEY_DOWN,1)>0&&
+		manager.model.selection_cursor==manager_entry("folder")&&
+		manager_window_key(KEY_DOWN,1)>0&&
+		manager.model.selection_cursor==manager_entry("alpha"),
+		"keyboard arrows advance the independent selection cursor");
+	file_manager_test_check(manager_window_key(KEY_LEFTSHIFT,1)==0&&
+		manager_window_key(KEY_DOWN,1)>0&&manager.model.selected_count==2&&
+		manager.model.selection_cursor==manager_entry("beta")&&
+		manager_window_key(KEY_LEFTSHIFT,0)==0,
+		"Shift and arrow keys extend a stable selection range");
+	file_manager_test_check(manager_window_key(KEY_UP,1)>0&&
+		manager.model.selected_count==1&&
+		manager.model.selection_cursor==manager_entry("alpha")&&
+		manager_window_key(KEY_ENTER,1)>0&&mock.launch_count==1&&
+		!strcmp(mock.source,"/ops/alpha"),
+		"Enter activates the keyboard selection through the backend hook");
+	file_manager_test_check(manager_window_key(KEY_DELETE,1)>0&&
+		manager.confirmation.visible&&manager_window_key(KEY_ESC,1)>0&&
+		!manager.confirmation.visible,
+		"Delete and Escape enter and cancel modal confirmation");
+	removed=mock.remove_count;
+	file_manager_test_check(manager_window_key(KEY_DELETE,1)>0&&
+		manager.confirmation.visible&&manager_window_key(KEY_ENTER,1)>0&&
+		!manager.confirmation.visible&&mock.remove_count==removed+1,
+		"Enter accepts the current deletion confirmation token");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_H,1)>0&&manager.model.show_hidden&&
+		manager_window_key(KEY_LEFTCTRL,0)==0,
+		"Ctrl+H toggles hidden entries through the routed key stream");
+	gui_file_manager_destroy(&manager);
+}
+
+static void test_window_pointer_input(void){
+	size_t alpha;
+	int64_t row_y;
+	unsigned opened;
+	setup_operation_entries();
+	alpha=manager_entry("alpha");
+	row_y=FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
+		FILE_MANAGER_HEADER_HEIGHT+(int64_t)alpha*FILE_MANAGER_ROW_HEIGHT+4;
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,20,row_y,1,100
+	)>0&&manager.model.selection_cursor==alpha&&manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,20,row_y,0,100
+	)==0,"a routed primary-button press selects the hit list row");
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,20,row_y,1,300
+	)>0&&manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,20,row_y,0,300
+	)>0&&mock.launch_count==1,
+		"two completed clicks inside 500 ms activate the same entry");
+	opened=mock.open_count;
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,120,18,1,600
+	)==0&&manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,120,18,0,600
+	)>0&&mock.open_count==opened+1,
+		"toolbar hit testing dispatches refresh on release over the same button");
+	file_manager_test_check(manager_action(
+		GUI_FILE_MANAGER_ACTION_GRID_VIEW,0,0,NULL,0
+	)>0&&gui_scroll_set_extents(
+		&manager.model.scroll,640,FILE_MANAGER_TILE_HEIGHT,640,310
+	)==0,"grid input fixture establishes matching viewport extents");
+	alpha=manager_entry("alpha");
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,
+		(int64_t)(alpha%5)*FILE_MANAGER_TILE_WIDTH+8,
+		FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
+			(int64_t)(alpha/5)*FILE_MANAGER_TILE_HEIGHT+8,1,900
+	)>0&&manager.model.selection_cursor==alpha,
+		"grid hit testing maps a pointer press to the expected tile");
+	gui_file_manager_destroy(&manager);
+}
+
+static void test_window_scroll_and_touch(void){
+	struct window_event event;
+	uint64_t before;
+	setup_many_entries();
+	file_manager_test_check(gui_file_manager_init(&manager,&mock_ops,&mock)==0&&
+		gui_file_manager_open_directory(&manager,"/many",true)==0&&
+		gui_scroll_set_extents(
+			&manager.model.scroll,640,
+			(uint64_t)manager.model.count*FILE_MANAGER_ROW_HEIGHT,640,286
+		)==0&&gui_scroll_to(&manager.model.scroll,0,200)==0,
+		"scroll input fixture initializes a bounded directory viewport");
+	before=manager.model.scroll.offset_y;
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_AXIS,20,120,1,0
+	)>0&&manager.model.scroll.offset_y<before,
+		"positive vertical wheel input scrolls toward the directory start");
+	event=manager_window_event(
+		WINDOW_EVENT_TOUCH_DOWN,20,
+		FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
+			FILE_MANAGER_HEADER_HEIGHT+4,
+		BTN_TOUCH,1,1200
+	);
+	event.input.slot=3;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&manager.touch_active&&manager.model.selection_cursor!=SIZE_MAX,
+		"one routed touch contact selects its list row");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=4,event.input.input_value=0;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&manager.touch_active,
+		"an unrelated touch slot cannot release the active contact");
+	event.input.slot=3;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>=0&&!manager.touch_active,"the matching touch slot completes the contact");
+	event=manager_window_event(
+		WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_LEFTCTRL,1,0
+	);
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&manager.control_pressed,"modifier state is retained between routed events");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&!manager.control_pressed&&!manager.pointer_down,
+		"focus loss resets transient keyboard and pointer state");
+	gui_file_manager_destroy(&manager);
+}
+
+void file_manager_controller_selftest(void){
+	test_paging_and_navigation();
+	test_file_operations();
+	test_dispatch_and_errors();
+	test_window_keyboard_input();
+	test_window_pointer_input();
+	test_window_scroll_and_touch();
+}

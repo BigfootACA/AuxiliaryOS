@@ -10,6 +10,7 @@ initramfs-deps := \
 	$(O)/user/ktools.stripped.elf \
 	$(O)/user/perf.stripped.elf \
 	$(O)/user/nettools.stripped.elf \
+	$(O)/user/file-manager.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
 	$(O)/user/libc.stripped.so
@@ -29,6 +30,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
 	@cp $(O)/user/perf.stripped.elf $(INITRAMFS_DIR)/bin/perf
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
+	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager
 	@for app in arp arping ifconfig ip ping route;do \
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
