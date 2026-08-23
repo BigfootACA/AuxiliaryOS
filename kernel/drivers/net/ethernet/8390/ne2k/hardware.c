@@ -20,8 +20,8 @@ static int ne2k_wait_reset(ne2k_private*p){
 }
 
 static void ne2k_reset(ne2k_private*p){
-	ne2k_write8(p,NE2K_RESET,0);
-	(void)ne2k_read8(p,NE2K_RESET);
+	uint8_t latch=ne2k_read8(p,NE2K_RESET);
+	ne2k_write8(p,NE2K_RESET,latch);
 }
 
 static void ne2k_data_read(ne2k_private*p,uint8_t*buffer,size_t length,bool data_32){
