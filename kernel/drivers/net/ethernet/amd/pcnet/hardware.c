@@ -114,7 +114,7 @@ int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]){
 	pcnet_write_bcr(p,PCNET_BCR20,PCNET_BCR20_32BIT);
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
 	pcnet_init_descriptor_state(p);
-	p->init->tlen_rlen=pcnet_cpu_to_le16((2U<<12)|(4U<<4));
+	p->init->tlen_rlen=pcnet_cpu_to_le16((PCNET_TX_RING_ORDER<<12)|(PCNET_RX_RING_ORDER<<4));
 	memcpy(p->init->phys_addr,address,6);
 	pcnet_store_rx_mode(p,p->netdev->flags);
 	p->init->rx_ring=pcnet_cpu_to_le32((uint32_t)p->rx_ring_dma);

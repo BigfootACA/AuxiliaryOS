@@ -19,8 +19,10 @@
 #define PCNET_VENDOR_TRIDENT   0x1023U
 
 #define PCNET_IO_SIZE          0x20U
-#define PCNET_RX_RING_SIZE     16U
-#define PCNET_TX_RING_SIZE     4U
+#define PCNET_RX_RING_ORDER    5U
+#define PCNET_TX_RING_ORDER    4U
+#define PCNET_RX_RING_SIZE     (1U<<PCNET_RX_RING_ORDER)
+#define PCNET_TX_RING_SIZE     (1U<<PCNET_TX_RING_ORDER)
 #define PCNET_BUFFER_SIZE      1536U
 #define PCNET_MAX_MTU          1500U
 #define PCNET_MIN_MTU          68U
