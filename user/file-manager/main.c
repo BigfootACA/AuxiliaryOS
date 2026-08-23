@@ -3,6 +3,7 @@
 #include<gui/file-manager.h>
 #include<gui/window-client.h>
 #include<errno.h>
+#include<getopt.h>
 #include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -58,8 +59,44 @@ static int file_manager_draw(
 
 static void file_manager_usage(const char*name){
 	printf(
-		"Usage: %s [DIRECTORY]\n"
-		"Open a graphical file manager window.\n",name);
+		"Usage: %s [OPTION]... [DIRECTORY]\n"
+		"Open a graphical file manager window.\n\n"
+		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -h, --help           display this help and exit\n",
+		name
+	);
+}
+
+static int file_manager_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
+	char*end;
+	unsigned long value;
+	if(!text||!text[0]||text[0]=='-')return -1;
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end==text||*end||value>maximum)return -1;
+	*result=(unsigned)value;
+	return 0;
+}
+
+static int file_manager_parse_options(
+	int argc,char**argv,unsigned*output,const char**path
+){
+	static const struct option options[]={
+		{"display",required_argument,NULL,'d'},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
+	case 'd':
+		if(file_manager_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,output)<0)return -1;
+		break;
+	case 'h':file_manager_usage(argv[0]);return 1;
+	default:return -1;
+	}
+	if(argc-optind>1)return -1;
+	*path=optind<argc?argv[optind]:NULL;
+	return 0;
 }
 
 int main(int argc,char**argv){
@@ -69,19 +106,21 @@ int main(int argc,char**argv){
 	gui_theme theme;
 	gui_window_create_options options;
 	char*cwd=NULL;
-	const char*path;
+	const char*path=NULL;
+	unsigned output=0;
 	uint32_t format;
-	int result=1;
-	if(argc>2){file_manager_usage(argv[0]);return 2;}
-	if(argc==2&&!strcmp(argv[1],"--help")){file_manager_usage(argv[0]);return 0;}
-	if(argc==1){
+	int parsed,result=1;
+	parsed=file_manager_parse_options(argc,argv,&output,&path);
+	if(parsed>0)return 0;
+	if(parsed<0){file_manager_usage(argv[0]);return 2;}
+	if(!path){
 		if(!(cwd=malloc(GUI_FILE_MANAGER_PATH_MAX))){perror("file-manager");return 1;}
 		path=getcwd(cwd,GUI_FILE_MANAGER_PATH_MAX);
-	}else path=argv[1];
+	}
 	if(!path){perror("file-manager: getcwd");free(cwd);return 1;}
 	gui_theme_default(&theme);
 	gui_window_client_init(&client);
-	if(gui_window_client_open(&client,0,true)<0){
+	if(gui_window_client_open(&client,output,true)<0){
 		perror("file-manager: open window");
 		free(cwd);
 		return 1;
