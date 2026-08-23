@@ -21,6 +21,8 @@
 #include<platform.h>
 #include"e100.h"
 
+#define E100_WATCHDOG_MS 2000U
+
 static e100_private*e100_from_netdev(net_device*dev){
 	return dev?*(e100_private**)netdev_priv(dev):NULL;
 }
@@ -368,12 +370,17 @@ int e100_worker(void*arg){
 	e100_private*p=arg;
 	for(;;){
 		bool lost=false;
+		bool watchdog=false;
 		uint16_t pending;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
-			int r=wait_queue_wait_guarded_irqsave(
-				&p->worker_wait,&p->lock,&flags
+			int r=wait_queue_wait_guarded_irqsave_timeout(
+				&p->worker_wait,&p->lock,&flags,E100_WATCHDOG_MS
 			);
+			if(r==ETIMEDOUT){
+				watchdog=true;
+				break;
+			}
 			if(r){
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				return r;
@@ -386,8 +393,8 @@ int e100_worker(void*arg){
 		pending=p->pending;
 		p->pending=0;
 		spinlock_unlock_irqrestore(&p->lock,flags);
-		if(pending&E100_SCB_STAT_RX)e100_rx_process(p);
-		if(pending&E100_SCB_STAT_TX){
+		if(watchdog||pending&E100_SCB_STAT_RX)e100_rx_process(p);
+		if(watchdog||pending&E100_SCB_STAT_TX){
 			flags=spinlock_lock_irqsave(&p->lock);
 			e100_tx_reclaim_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
