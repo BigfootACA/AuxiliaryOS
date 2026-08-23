@@ -1433,6 +1433,29 @@ int network_selftest_vsock(void){
 			"publish wildcard CID and port for an unbound AF_VSOCK socket"
 		);
 	}
+	if(protocol){
+		sockaddr_vm invalid_value=bind_address;
+		socket_address invalid_address=address;
+		invalid_value.svm_family=AF_UNIX;
+		memcpy(invalid_address.data,&invalid_value,sizeof(invalid_value));
+		check(
+			socket_bind(socket_from_file(protocol),&invalid_address)==EINVAL,
+			"reject an AF_VSOCK bind address from another family"
+		);
+		invalid_value=bind_address;
+		invalid_value.svm_flags=0x80U;
+		memcpy(invalid_address.data,&invalid_value,sizeof(invalid_value));
+		check(
+			socket_bind(socket_from_file(protocol),&invalid_address)==EINVAL,
+			"reject unknown AF_VSOCK bind address flags"
+		);
+		invalid_address=address;
+		invalid_address.length=sizeof(sockaddr_vm)-1U;
+		check(
+			socket_bind(socket_from_file(protocol),&invalid_address)==EINVAL,
+			"reject a short AF_VSOCK bind address"
+		);
+	}
 	check(
 		socket_create_file(
 			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,PF_VSOCK+1,&invalid

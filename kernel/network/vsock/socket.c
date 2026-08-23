@@ -1869,7 +1869,7 @@ static int vsock_bind(socket*sock,const socket_address*address){
 	socket_address current,unix_address;
 	uint32_t local_cid;
 	int r;
-	if((r=vsock_address_read(address,false,&value))!=0)return r;
+	if((r=vsock_address_read(address,false,&value))!=0)RET(EINVAL);
 	if(vsock_transport_socket_present(sock))RET(EINVAL);
 	if(
 		unix_operations.getname&&
