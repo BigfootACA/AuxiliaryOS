@@ -44,6 +44,11 @@ static int virtio_vsock_selftest(void){
 		"packet header ABI"
 	);
 	check(
+		VIRTIO_VSOCK_MAX_PKT_BUF_SIZE==64U*1024U&&
+		VIRTIO_VSOCK_MAX_PKT_BUF_SIZE+sizeof(virtio_vsock_hdr)==65580U,
+		"maximum packet payload size"
+	);
+	check(
 		VIRTIO_ID_VSOCK==19U&&
 		VIRTIO_VSOCK_TYPE_STREAM==1U&&
 		VIRTIO_VSOCK_TYPE_SEQPACKET==2U&&

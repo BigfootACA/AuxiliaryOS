@@ -10,6 +10,7 @@
 
 #define VIRTIO_ID_VSOCK 19U
 #define VIRTIO_VSOCK_F_SEQPACKET 1U
+#define VIRTIO_VSOCK_MAX_PKT_BUF_SIZE (64U*1024U)
 
 typedef struct virtio_vsock_config{
 	uint64_t guest_cid;

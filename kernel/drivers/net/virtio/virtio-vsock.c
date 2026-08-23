@@ -26,7 +26,7 @@
 #include<kernel/virtio/virtio-internal.h>
 #include "virtio-vsock-protocol.h"
 
-#define VSOCK_RX_SIZE (64U*1024U)
+#define VSOCK_RX_FRAME_SIZE (sizeof(virtio_vsock_hdr)+VIRTIO_VSOCK_MAX_PKT_BUF_SIZE)
 #define VSOCK_QUEUE_MAX 128U
 #define VSOCK_RX_QUEUE 0U
 #define VSOCK_TX_QUEUE 1U
@@ -248,7 +248,7 @@ static int virtio_vsock_send_frame_with_credit(
 	uintn_t irq_flags;
 	bool deferred=false,reply;
 	int r;
-	if(unlikely(!vs||length>VSOCK_RX_SIZE-sizeof(virtio_vsock_hdr)))RET(EMSGSIZE);
+	if(unlikely(!vs||length>VIRTIO_VSOCK_MAX_PKT_BUF_SIZE))RET(EMSGSIZE);
 	if(op!=VIRTIO_VSOCK_OP_RST){
 		if(unlikely(type!=VIRTIO_VSOCK_TYPE_STREAM&&type!=VIRTIO_VSOCK_TYPE_SEQPACKET))RET(EPROTOTYPE);
 		if(unlikely(type==VIRTIO_VSOCK_TYPE_SEQPACKET&&!vs->seqpacket_allow))RET(EPROTONOSUPPORT);
@@ -615,7 +615,7 @@ static const vsock_transport_ops virtio_vsock_transport={
 	.writable=virtio_vsock_writable,
 	.shutdown=virtio_vsock_shutdown,
 	.close=virtio_vsock_close,
-	.max_payload=VSOCK_RX_SIZE-sizeof(virtio_vsock_hdr),
+	.max_payload=VIRTIO_VSOCK_MAX_PKT_BUF_SIZE,
 };
 
 static bool virtio_vsock_tx_complete(virtio_queue*vq){
@@ -856,7 +856,7 @@ static int virtio_vsock_alloc_resources(virtio_vsock*vs){
 	vs->events=zalloc(sizeof(*vs->events)*vs->event_count);
 	if(!vs->rx||!vs->events)RET(ENOMEM);
 	for(uint16_t i=0;i<vs->rx_count;i++){
-		vs->rx[i].size=VSOCK_RX_SIZE;
+		vs->rx[i].size=VSOCK_RX_FRAME_SIZE;
 		vs->rx[i].data=dma_alloc_coherent(
 			vs->vdev->dev,vs->rx[i].size,&vs->rx[i].dma
 		);
