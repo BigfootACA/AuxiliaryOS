@@ -1943,6 +1943,7 @@ static int vsock_connect(
 	sockaddr_vm value;
 	socket_address unix_address;
 	int r;
+	bool accepting;
 	endpoint=vsock_transport_socket_get(sock);
 	if(endpoint){
 		spinlock_lock(&endpoint->lock);
@@ -1954,6 +1955,12 @@ static int vsock_connect(
 		vsock_transport_endpoint_put(endpoint);
 		if(r)return SETERR(r);
 	}
+	spinlock_lock(&sock->lock);
+	accepting=sock->accepting;
+	spinlock_unlock(&sock->lock);
+	if(accepting)RET(EINVAL);
+	if(unix_operations.getname&&
+		unix_operations.getname(sock,&unix_address,true)==0)RET(EISCONN);
 	if((r=vsock_address_read(address,false,&value))!=0)return r;
 	if(value.svm_port==VMADDR_PORT_ANY)RET(EINVAL);
 	if(value.svm_cid!=VMADDR_CID_LOCAL||has_bit(value.svm_flags,VMADDR_FLAG_TO_HOST))

@@ -1586,6 +1586,12 @@ int network_selftest_vsock(void){
 		);
 	}
 	if(client&&accepted){
+		sockaddr_vm invalid_value={
+			.svm_family=AF_VSOCK,
+			.svm_cid=VMADDR_CID_LOCAL,
+			.svm_port=listener_address.svm_port,
+		};
+		socket_address invalid_address={.length=sizeof(invalid_value)};
 		socket_iovec receive_iov={.base=(uintn_t)output,.length=sizeof(output)};
 		socket_message receive_message={
 			.iov=&receive_iov,
@@ -1616,6 +1622,20 @@ int network_selftest_vsock(void){
 				"preserve the peer CID"
 			);
 		}
+		invalid_value.svm_flags=0x80U;
+		memcpy(invalid_address.data,&invalid_value,sizeof(invalid_value));
+		check(
+			socket_connect(
+				socket_from_file(client),&invalid_address,SOCK_NONBLOCK
+			)==EISCONN,
+			"prefer local AF_VSOCK connected state over replacement address flags"
+		);
+		check(
+			socket_connect(
+				socket_from_file(listener),&invalid_address,SOCK_NONBLOCK
+			)==EINVAL,
+			"prefer local AF_VSOCK listener state over replacement address flags"
+		);
 	}
 	if(accepted)file_unref(accepted);
 	if(client)file_unref(client);
