@@ -85,7 +85,7 @@ static virtio_vsock*virtio_vsock_active_get(void){
 	if(vs)vs->callback_refs++;
 	spinlock_unlock(&virtio_vsock_active_lock);
 	return vs;
-			}
+}
 
 static void virtio_vsock_active_put(virtio_vsock*vs){
 	if(!vs)return;
@@ -769,10 +769,18 @@ static int virtio_vsock_probe(virtio_device*vdev){
 		);
 		if(r)goto fail;
 	}
-	if((r=vsock_transport_register(&virtio_vsock_transport))!=0)goto fail;
 	spinlock_lock(&virtio_vsock_active_lock);
+	if(virtio_vsock_active){
+		spinlock_unlock(&virtio_vsock_active_lock);
+		r=EBUSY;
+		goto fail;
+	}
 	virtio_vsock_active=vs;
 	spinlock_unlock(&virtio_vsock_active_lock);
+	if((r=vsock_transport_register(&virtio_vsock_transport))!=0){
+		virtio_vsock_deactivate(vs);
+		goto fail;
+	}
 	vs->rx_worker=task_create_kernel_ex(
 		"virtio-vsock-rx",virtio_vsock_rx_worker,vs,TASK_PRIORITY_DEFAULT,false
 	);
