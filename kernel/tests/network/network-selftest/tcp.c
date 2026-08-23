@@ -558,6 +558,11 @@ int network_selftest_tcp(void){
 		struct cmsghdr control_header;
 		struct linger linger={.l_onoff=1,.l_linger=2};
 		char ulp_name[]="tls";
+		uint8_t tos_byte=0xab;
+		socket_buffer tos_option={
+			.address=(uintn_t)&tos_byte,
+			.length=sizeof(tos_byte),
+		};
 		socket_message receive_message={
 			.control={.address=(uintn_t)control,.length=sizeof(control)},
 		};
@@ -581,6 +586,17 @@ int network_selftest_tcp(void){
 		);
 		value=0;
 		check(tcp_setsockopt(&owner,SOL_IP,IP_TOS,&option)==0,"reset TCP IP_TOS");
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_TOS,&tos_option)==0&&
+			endpoint->tos==0xa8&&endpoint->flow.tos==0xa8,
+			"accept a one-byte TCP IP_TOS option"
+		);
+		tos_option.length=0;
+		check(
+			tcp_setsockopt(&owner,SOL_IP,IP_TOS,&tos_option)==0&&
+			!endpoint->tos&&!endpoint->flow.tos,
+			"treat a zero-length TCP IP_TOS option as zero"
+		);
 		owner.domain=AF_INET6;
 		value=-1;
 		check(

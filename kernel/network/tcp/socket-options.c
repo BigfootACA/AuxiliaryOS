@@ -52,6 +52,19 @@ static int tcp_option_read_int(const socket_buffer*value,int*out){
 	return socket_buffer_read(value,0,out,sizeof(*out));
 }
 
+static int tcp_option_read_tos(const socket_buffer*value,int*out){
+	uint8_t byte;
+	if(unlikely(!value||!out))RET(EINVAL);
+	if(value->length>=sizeof(*out))return socket_buffer_read(value,0,out,sizeof(*out));
+	if(!value->length){
+		*out=0;
+		return 0;
+	}
+	if(socket_buffer_read(value,0,&byte,sizeof(byte))!=0)RET(EFAULT);
+	*out=byte;
+	return 0;
+}
+
 static int tcp_option_read_hop_limit(const socket_buffer*value,int*out){
 	uint8_t byte;
 	if(unlikely(!value||!out||!value->length))RET(EINVAL);
@@ -267,7 +280,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	bool quickack_dont_route=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
-		if((r=tcp_option_read_int(value,&number))!=0)return r;
+		if((r=tcp_option_read_tos(value,&number))!=0)return r;
 		spinlock_lock(&endpoint->lock);
 		endpoint->tos=(uint8_t)(
 			((uint8_t)number&~TCP_ECN_MASK)|(endpoint->tos&TCP_ECN_MASK)
