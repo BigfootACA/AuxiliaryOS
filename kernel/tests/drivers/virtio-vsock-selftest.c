@@ -96,6 +96,12 @@ static int virtio_vsock_selftest(void){
 		"control frame retry policy"
 	);
 	check(
+		virtio_vsock_tx_retry_retains(ENOSPC)&&
+		virtio_vsock_tx_retry_retains(EFAULT)&&
+		!virtio_vsock_tx_retry_retains(0),
+		"queued control retry ownership"
+	);
+	check(
 		virtio_vsock_header_matches(
 			&connection,3U,5000U,42U,6000U,VIRTIO_VSOCK_TYPE_STREAM
 		)&&!virtio_vsock_header_matches(

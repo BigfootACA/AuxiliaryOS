@@ -198,6 +198,10 @@ bool virtio_vsock_tx_defer_required(uint16_t op,int result){
 		op==VIRTIO_VSOCK_OP_CREDIT_UPDATE||op==VIRTIO_VSOCK_OP_CREDIT_REQUEST;
 }
 
+bool virtio_vsock_tx_retry_retains(int result){
+	return result!=0;
+}
+
 static int virtio_vsock_submit_tx_locked(
 	virtio_vsock*vs,virtio_vsock_tx_packet*packet,bool reserved
 ){
@@ -305,15 +309,14 @@ static void virtio_vsock_retry_deferred_tx(virtio_vsock*vs){
 			list_queue_remove(&vs->tx_deferred,&packet->node);
 			list_queue_push(&vs->tx_pending,&packet->node);
 			added=true;
-		}else if(r!=ENOSPC)
-			list_queue_remove(&vs->tx_deferred,&packet->node);
+		}
 		if(vs->tx_deferred.count<VSOCK_CONTROL_USER_MAX)
 			virtio_vsock_set_rx_control_blocked(vs,false);
 		spinlock_unlock_irqrestore(&vs->tx_lock,flags);
-		if(r==ENOSPC)break;
-		if(r){
-			log_warn("virtio-vsock: failed to retry a control frame: %s",strerror(r));
-			free(packet);
+		if(virtio_vsock_tx_retry_retains(r)){
+			if(r!=ENOSPC)
+				log_warn("virtio-vsock: failed to retry a control frame: %s",strerror(r));
+			break;
 		}
 	}
 	if(added){
