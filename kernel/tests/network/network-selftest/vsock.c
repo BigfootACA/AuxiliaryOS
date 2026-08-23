@@ -1042,6 +1042,8 @@ static int network_selftest_vsock_transport_reset(void){
 	);
 	if(listener&&local.length==sizeof(listener_address)){
 		unsigned shutdown_count=vsock_test_shutdown_count;
+		socket_address listener_connect={.length=sizeof(remote_address)};
+		memcpy(listener_connect.data,&remote_address,sizeof(remote_address));
 		memcpy(&listener_address,local.data,sizeof(listener_address));
 		check(
 			listener_address.svm_cid==VSOCK_TEST_LOCAL_CID&&
@@ -1058,6 +1060,12 @@ static int network_selftest_vsock_transport_reset(void){
 				socket_from_file(listener),&zero_message,&transferred
 			)==ENOTCONN&&transferred==0,
 			"reject AF_VSOCK receive on a listener"
+		);
+		check(
+			socket_connect(
+				socket_from_file(listener),&listener_connect,SOCK_NONBLOCK
+			)==EINVAL,
+			"reject AF_VSOCK connect on a listener"
 		);
 		check(
 			file_ioctl(

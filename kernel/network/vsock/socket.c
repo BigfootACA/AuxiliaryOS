@@ -1208,7 +1208,8 @@ static int vsock_host_connect(
 	if(endpoint){
 		bool discard=false;
 		spinlock_lock(&endpoint->lock);
-		if(endpoint->closed){
+		if(endpoint->listener)r=EINVAL;
+		else if(endpoint->closed){
 			r=vsock_transport_error_pending_locked(endpoint)?
 				vsock_transport_take_error_locked(endpoint):0;
 			discard=true;
