@@ -675,6 +675,11 @@ uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint){
 	return MAX(timeout,minimum);
 }
 
+bool tcp_fin_wait2_reset_locked(const tcp_endpoint*endpoint){
+	return endpoint&&endpoint->state==TCP_FIN_WAIT2&&
+		endpoint->released&&endpoint->linger2<0;
+}
+
 uint8_t tcp_defer_accept_retries(int seconds){
 	uint64_t timeout=TCP_DEFER_ACCEPT_TIMEOUT_INIT;
 	uint64_t period=timeout;

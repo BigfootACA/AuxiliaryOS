@@ -252,14 +252,16 @@ static size_t tcp_timer_snapshot(
 static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	tcp_tx_segment*segment=NULL;
 	tcp_tx_segment*persist_segment=NULL;
-	inet_flow flow;
+	inet_flow flow,reset_flow;
 	uint32_t probe_sequence=0,probe_acknowledgement=0,sack_generation=0;
+	uint32_t reset_sequence=0,reset_acknowledgement=0;
 	uint64_t keepalive_activity=0,keepalive_deadline=0;
 	uint16_t probe_window=0;
-	uint8_t hop_limit=0;
+	uint8_t hop_limit=0,reset_hop_limit=0;
 	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
 	size_t sack_count=0;
-	bool dont_route=false,expire=false,timeout=false,zero_window=false;
+	bool dont_route=false,reset_dont_route=false;
+	bool expire=false,expire_reset=false,timeout=false,zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
 	bool keepalive_probe=false,persist_probe=false;
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
@@ -275,6 +277,14 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		(endpoint->state==TCP_FIN_WAIT2&&endpoint->released)||
 		(endpoint->released&&endpoint->fin_pending))&&
 		endpoint->state_deadline&&now>=endpoint->state_deadline){
+		expire_reset=tcp_fin_wait2_reset_locked(endpoint);
+		if(expire_reset){
+			reset_flow=endpoint->flow;
+			reset_sequence=tcp_acceptable_sequence_locked(endpoint);
+			reset_acknowledgement=endpoint->rcv_nxt;
+			reset_hop_limit=endpoint->hop_limit;
+			reset_dont_route=endpoint->dont_route;
+		}
 		endpoint->state=TCP_CLOSE;
 		endpoint->closed=true;
 		endpoint->read_shutdown=true;
@@ -417,6 +427,10 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	if(expire){
 		(void)tcp_child_unlink(endpoint);
 		tcp_table_remove(endpoint);
+		if(expire_reset)(void)tcp_control_output(
+			&reset_flow,reset_sequence,reset_acknowledgement,
+			TH_RST|TH_ACK,0,0,reset_hop_limit,reset_dont_route
+		);
 		goto done;
 	}
 	if(defer_accept&&!tcp_child_accept_ready(endpoint)){
