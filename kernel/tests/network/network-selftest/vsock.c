@@ -47,9 +47,16 @@ static uint32_t vsock_test_transport_local_cid(void){
 }
 
 static uint32_t vsock_test_accept_buffer_size;
+static file*vsock_test_accept_close_listener;
+static bool vsock_test_accept_closed_listener;
 
 static int vsock_test_transport_accept(vsock_transport_endpoint*endpoint){
 	vsock_test_accept_buffer_size=vsock_transport_buffer_size(endpoint);
+	if(vsock_test_accept_close_listener){
+		file_unref(vsock_test_accept_close_listener);
+		vsock_test_accept_close_listener=NULL;
+		vsock_test_accept_closed_listener=true;
+	}
 	return 0;
 }
 
@@ -1758,6 +1765,52 @@ static int network_selftest_vsock_transport_reset(void){
 		if(late_accepted)file_unref(late_accepted);
 		if(late_listener)file_unref(late_listener);
 		if(replacement)file_unref(replacement);
+	}
+	if(registered){
+		sockaddr_vm race_listener_address;
+		socket_address race_bind={.length=sizeof(bind_address)};
+		socket_address race_local={0};
+		file*race_listener=NULL;
+		unsigned cancel_before=vsock_test_cancel_count;
+		unsigned close_before=vsock_test_close_count;
+		int race_result=EINVAL;
+		memcpy(race_bind.data,&bind_address,sizeof(bind_address));
+		check(
+			socket_create_file(
+				AF_VSOCK,SOCK_SEQPACKET|SOCK_NONBLOCK,0,&race_listener
+			)==0&&socket_bind(socket_from_file(race_listener),&race_bind)==0&&
+			socket_getname(socket_from_file(race_listener),&race_local,false)==0&&
+			race_local.length==sizeof(race_listener_address)&&
+			socket_listen(socket_from_file(race_listener),1)==0,
+			"create an AF_VSOCK listener for the accept close race"
+		);
+		if(race_listener&&race_local.length==sizeof(race_listener_address)){
+			memcpy(
+				&race_listener_address,race_local.data,
+				sizeof(race_listener_address)
+			);
+			vsock_test_accept_closed_listener=false;
+			vsock_test_accept_close_listener=race_listener;
+			vsock_test_close_detached=false;
+			race_result=vsock_transport_rx(
+				51U,62008U,VSOCK_TEST_LOCAL_CID,race_listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+			);
+			if(vsock_test_accept_closed_listener)race_listener=NULL;
+			vsock_test_accept_close_listener=NULL;
+			check(
+				race_result==ECONNREFUSED&&vsock_test_accept_closed_listener&&
+				vsock_test_cancel_count==cancel_before+1U&&
+				vsock_test_close_count==close_before+1U&&
+				vsock_test_close_detached&&vsock_transport_rx(
+					51U,62008U,VSOCK_TEST_LOCAL_CID,
+					race_listener_address.svm_port,2U,VSOCK_TRANSPORT_OP_RW,
+					0,64U,0,NULL,0
+				)==ENOENT,
+				"cancel an AF_VSOCK response when its listener closes during accept"
+			);
+		}
+		if(race_listener)file_unref(race_listener);
 	}
 	if(listener&&registered&&local.length==sizeof(listener_address)){
 		unsigned cancel_before=vsock_test_cancel_count;

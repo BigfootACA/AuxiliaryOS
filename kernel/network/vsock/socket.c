@@ -686,6 +686,21 @@ static void vsock_host_wake(vsock_transport_endpoint*endpoint){
 	wait_queue_wake_all(&endpoint->accept_wait);
 }
 
+static void vsock_host_child_close(vsock_transport_endpoint*child){
+	const vsock_transport_ops*ops;
+	bool was_closed;
+	if(unlikely(!child))return;
+	spinlock_lock(&child->lock);
+	was_closed=child->closed;
+	ops=child->ops;
+	child->closed=true;
+	child->connect_deadline=0;
+	vsock_host_wake(child);
+	spinlock_unlock(&child->lock);
+	if(!was_closed&&ops&&ops->cancel)(void)ops->cancel(child);
+	if(!was_closed&&ops&&ops->close)ops->close(child);
+}
+
 static uint32_t vsock_transport_credit_locked(
 	const vsock_transport_endpoint*endpoint
 ){
@@ -722,8 +737,6 @@ static void vsock_host_listener_drop_pending(
 	vsock_transport_endpoint*child;
 	if(!listener)return;
 	for(;;){
-		const vsock_transport_ops*ops;
-		bool was_closed;
 		spinlock_lock(&listener->lock);
 		node=list_queue_pop(&listener->pending);
 		if(node){
@@ -733,15 +746,7 @@ static void vsock_host_listener_drop_pending(
 		}else child=NULL;
 		spinlock_unlock(&listener->lock);
 		if(!child)break;
-		spinlock_lock(&child->lock);
-		was_closed=child->closed;
-		ops=child->ops;
-		child->closed=true;
-		child->connect_deadline=0;
-		vsock_host_wake(child);
-		spinlock_unlock(&child->lock);
-		if(!was_closed&&ops&&ops->cancel)(void)ops->cancel(child);
-		if(!was_closed&&ops&&ops->close)ops->close(child);
+		vsock_host_child_close(child);
 		vsock_transport_endpoint_remove(child);
 		vsock_transport_endpoint_put(child);
 	}
@@ -1251,8 +1256,8 @@ static int vsock_host_listener_request(
 	if(child->closed||listener->closed||!listener->listener||
 		listener->pending.count>=listener->backlog){
 		spinlock_unlock(&listener->lock);
-		child->closed=true;
 		spinlock_unlock(&child->lock);
+		vsock_host_child_close(child);
 		vsock_transport_endpoint_remove(child);
 		vsock_transport_endpoint_put(child);
 		RET(ECONNREFUSED);
