@@ -425,6 +425,7 @@ extern bool tcp_retransmission_expired_locked(
 extern bool tcp_keepalive_expired_locked(
 	const tcp_endpoint*endpoint,uint64_t now
 );
+extern bool tcp_keepalive_reset_locked(const tcp_endpoint*endpoint,uint64_t now);
 extern uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint);
 extern bool tcp_fin_wait2_reset_locked(const tcp_endpoint*endpoint);
 extern uint8_t tcp_defer_accept_retries(int seconds);

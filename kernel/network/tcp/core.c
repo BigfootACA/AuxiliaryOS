@@ -667,6 +667,12 @@ bool tcp_keepalive_expired_locked(
 	return endpoint->keepalive_probes>=endpoint->keepalive_count;
 }
 
+bool tcp_keepalive_reset_locked(const tcp_endpoint*endpoint,uint64_t now){
+	return endpoint&&endpoint->keepalive&&
+		tcp_keepalive_state_locked(endpoint)&&
+		tcp_keepalive_expired_locked(endpoint,now);
+}
+
 uint64_t tcp_fin_wait2_timeout_ms_locked(const tcp_endpoint*endpoint){
 	uint64_t seconds,timeout,minimum;
 	if(!endpoint||endpoint->linger2<0)return 0;

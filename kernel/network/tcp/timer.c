@@ -261,7 +261,8 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	tcp_sack_block sack_blocks[TCP_SACK_BLOCK_MAX];
 	size_t sack_count=0;
 	bool dont_route=false,reset_dont_route=false;
-	bool expire=false,expire_reset=false,timeout=false,zero_window=false;
+	bool expire=false,expire_reset=false,timeout=false,timeout_reset=false;
+	bool zero_window=false;
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
 	bool keepalive_probe=false,persist_probe=false;
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
@@ -392,8 +393,15 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 			persist_probe=true;
 		}
 	}else if(!try_fin&&endpoint->keepalive&&tcp_keepalive_state_locked(endpoint)&&endpoint->keepalive_deadline&&now>=endpoint->keepalive_deadline){
-		if(tcp_keepalive_expired_locked(endpoint,now))timeout=true;
-		else{
+		if(tcp_keepalive_reset_locked(endpoint,now)){
+			timeout=true;
+			timeout_reset=true;
+			reset_flow=endpoint->flow;
+			reset_sequence=tcp_acceptable_sequence_locked(endpoint);
+			reset_acknowledgement=endpoint->rcv_nxt;
+			reset_hop_limit=endpoint->hop_limit;
+			reset_dont_route=endpoint->dont_route;
+		}else{
 			probe=true;
 			flow=endpoint->flow;
 			probe_sequence=endpoint->snd_una-1U;
@@ -422,6 +430,10 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	spinlock_unlock(&endpoint->lock);
 	if(timeout){
 		tcp_endpoint_abort(endpoint,ETIMEDOUT);
+		if(timeout_reset)(void)tcp_control_output(
+			&reset_flow,reset_sequence,reset_acknowledgement,
+			TH_RST|TH_ACK,0,0,reset_hop_limit,reset_dont_route
+		);
 		goto done;
 	}
 	if(expire){

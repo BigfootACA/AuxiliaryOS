@@ -2697,11 +2697,13 @@ int network_selftest_tcp(void){
 		endpoint->rto_backoff==1,
 		"restore exponential TCP backoff after six thin-stream retries"
 	);
+	endpoint->keepalive=true;
 	endpoint->keepalive_probes=1;
 	endpoint->keepalive_last_activity_ms=5000;
 	check(
 		!tcp_keepalive_expired_locked(endpoint,7499)&&
-		tcp_keepalive_expired_locked(endpoint,7500),
+		tcp_keepalive_expired_locked(endpoint,7500)&&
+		tcp_keepalive_reset_locked(endpoint,7500),
 		"apply TCP_USER_TIMEOUT after the first keepalive probe"
 	);
 	endpoint->state=TCP_FIN_WAIT2;
