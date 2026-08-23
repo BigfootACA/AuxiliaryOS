@@ -649,7 +649,7 @@ bool tcp_retransmission_expired_locked(
 	const tcp_endpoint*endpoint,const tcp_tx_segment*segment,uint64_t now
 ){
 	if(endpoint->user_timeout_ms)
-		return now>=segment->transmit_started_ms&&
+		return segment->retries&&now>=segment->transmit_started_ms&&
 			now-segment->transmit_started_ms>=endpoint->user_timeout_ms;
 	return segment->retries>=tcp_retransmit_limit_locked(endpoint);
 }

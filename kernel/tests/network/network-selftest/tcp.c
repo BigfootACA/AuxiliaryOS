@@ -2630,8 +2630,13 @@ int network_selftest_tcp(void){
 		"record TCP payload transmission and its RTO recovery boundary"
 	);
 	segment->transmit_started_ms=1000;
-	segment->retries=TCP_SYNCNT_MAX;
 	endpoint->state=TCP_SYN_SENT;
+	segment->retries=0;
+	check(
+		!tcp_retransmission_expired_locked(endpoint,segment,3500),
+		"allow an initial TCP retransmission before user timeout"
+	);
+	segment->retries=TCP_SYNCNT_MAX;
 	check(
 		!tcp_retransmission_expired_locked(endpoint,segment,3499)&&
 		tcp_retransmission_expired_locked(endpoint,segment,3500),
