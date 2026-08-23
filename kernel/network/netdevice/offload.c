@@ -2,7 +2,7 @@
  * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Bounded Ethernet TCP software segmentation.
+ * Bounded Ethernet transport software segmentation.
  */
 
 #define TAG "netdev-offload"
@@ -18,6 +18,7 @@
 #include<netinet/in.h>
 #include<netinet/ip.h>
 #include<netinet/tcp.h>
+#include<netinet/udp.h>
 #include<linux/if_ether.h>
 #include<linux/ipv6.h>
 #include<kernel/net/inet.h>
@@ -70,7 +71,7 @@ static int netdev_gso_parse_ethernet(
 
 static int netdev_gso_parse_ipv4(
 	const uint8_t*packet,size_t length,const net_packet_offload*offload,
-	netdev_gso_layout*layout
+	uint8_t transport_protocol,netdev_gso_layout*layout
 ){
 	struct iphdr ip;
 	size_t ip_length,transport_offset;
@@ -87,7 +88,7 @@ static int netdev_gso_parse_ipv4(
 	if(unlikely(ntohs(ip.tot_len)!=length-layout->network_offset))RET(EPROTO);
 	fragment=ntohs(ip.frag_off);
 	if(unlikely(fragment&(IP_MF|IP_OFFMASK)))RET(EOPNOTSUPP);
-	if(unlikely(ip.protocol!=IPPROTO_TCP))RET(EPROTONOSUPPORT);
+	if(unlikely(ip.protocol!=transport_protocol))RET(EPROTONOSUPPORT);
 	transport_offset=layout->network_offset+ip_length;
 	if(unlikely(offload->checksum_start!=transport_offset))RET(EINVAL);
 	layout->transport_offset=transport_offset;
@@ -115,7 +116,7 @@ static int netdev_gso_ipv6_option_length(
 
 static int netdev_gso_parse_ipv6(
 	const uint8_t*packet,size_t length,const net_packet_offload*offload,
-	netdev_gso_layout*layout
+	uint8_t transport_protocol,netdev_gso_layout*layout
 ){
 	struct ipv6hdr ip;
 	size_t offset,extension_length;
@@ -128,7 +129,7 @@ static int netdev_gso_parse_ipv6(
 		RET(EPROTO);
 	offset=layout->network_offset+sizeof(ip);
 	protocol=ip.nexthdr;
-	while(protocol!=IPPROTO_TCP){
+	while(protocol!=transport_protocol){
 		if(unlikely(++extensions>NETDEV_GSO_MAX_IPV6_EXTENSIONS))RET(E2BIG);
 		if(
 			protocol==IPPROTO_FRAGMENT||protocol==IPPROTO_ROUTING||
@@ -192,11 +193,54 @@ static int netdev_gso_parse(
 		packet,length,&layout->network_offset,&protocol
 	));
 	if(protocol==ETH_P_IP&&offload->gso_type==NETDEV_GSO_TCPV4)
-		CHKRET(netdev_gso_parse_ipv4(packet,length,offload,layout));
+		CHKRET(netdev_gso_parse_ipv4(packet,length,offload,IPPROTO_TCP,layout));
 	else if(protocol==ETH_P_IPV6&&offload->gso_type==NETDEV_GSO_TCPV6)
-		CHKRET(netdev_gso_parse_ipv6(packet,length,offload,layout));
+		CHKRET(netdev_gso_parse_ipv6(packet,length,offload,IPPROTO_TCP,layout));
 	else RET(EPROTONOSUPPORT);
 	return netdev_gso_parse_tcp(packet,length,offload,layout,segments);
+}
+
+static int netdev_gso_parse_udp(
+	const uint8_t*packet,size_t length,const net_packet_offload*offload,
+	netdev_gso_layout*layout,size_t*segments
+){
+	struct udphdr udp;
+	size_t payload_length;
+	uint16_t protocol;
+	if(
+		unlikely(
+			!packet||!offload||!layout||!segments||
+			offload->checksum_state!=NETDEV_CHECKSUM_PARTIAL||
+			!offload->gso_size||offload->header_length>=length||offload->ecn
+		)
+	)RET(EINVAL);
+	memzero(layout,sizeof(*layout));
+	CHKRET(netdev_gso_parse_ethernet(
+		packet,length,&layout->network_offset,&protocol
+	));
+	if(protocol==ETH_P_IP&&offload->gso_type==NETDEV_GSO_UDPV4)
+		CHKRET(netdev_gso_parse_ipv4(packet,length,offload,IPPROTO_UDP,layout));
+	else if(protocol==ETH_P_IPV6&&offload->gso_type==NETDEV_GSO_UDPV6)
+		CHKRET(netdev_gso_parse_ipv6(packet,length,offload,IPPROTO_UDP,layout));
+	else RET(EPROTONOSUPPORT);
+	if(
+		unlikely(
+			layout->transport_offset>length||
+			length-layout->transport_offset<sizeof(udp)||
+			offload->header_length!=layout->transport_offset+sizeof(udp)||
+			offload->checksum_offset!=offsetof(struct udphdr,check)
+		)
+	)RET(EINVAL);
+	memcpy(&udp,packet+layout->transport_offset,sizeof(udp));
+	if(unlikely(ntohs(udp.len)!=length-layout->transport_offset))RET(EPROTO);
+	payload_length=length-offload->header_length;
+	if(unlikely(payload_length<=offload->gso_size))RET(EINVAL);
+	*segments=payload_length/offload->gso_size+
+		(payload_length%offload->gso_size!=0);
+	if(unlikely(*segments>NETDEV_GSO_SOFTWARE_MAX_SEGMENTS))RET(E2BIG);
+	layout->header_length=offload->header_length;
+	layout->payload_length=payload_length;
+	return 0;
 }
 
 static uint16_t netdev_gso_tcp_checksum_ipv4(
@@ -253,6 +297,60 @@ static uint16_t netdev_gso_tcp_checksum_ipv6(
 	);
 }
 
+static uint16_t netdev_gso_udp_checksum_ipv4(
+	const uint8_t*segment,size_t segment_length,
+	const netdev_gso_layout*layout
+){
+	struct ipv4_pseudo_header{
+		uint32_t source;
+		uint32_t destination;
+		uint8_t zero;
+		uint8_t protocol;
+		uint16_t length;
+	}__attribute__((packed))pseudo;
+	struct iphdr ip;
+	size_t udp_length=segment_length-layout->transport_offset;
+	uint32_t sum;
+	memcpy(&ip,segment+layout->network_offset,sizeof(ip));
+	pseudo=(struct ipv4_pseudo_header){
+		.source=ip.saddr,
+		.destination=ip.daddr,
+		.protocol=IPPROTO_UDP,
+		.length=htons((uint16_t)udp_length),
+	};
+	sum=inet_checksum_partial(&pseudo,sizeof(pseudo),0);
+	return inet_checksum_finish(
+		inet_checksum_partial(segment+layout->transport_offset,udp_length,sum)
+	);
+}
+
+static uint16_t netdev_gso_udp_checksum_ipv6(
+	const uint8_t*segment,size_t segment_length,
+	const netdev_gso_layout*layout
+){
+	struct ipv6_pseudo_header{
+		struct in6_addr source;
+		struct in6_addr destination;
+		uint32_t length;
+		uint8_t zero[3];
+		uint8_t next_header;
+	}__attribute__((packed))pseudo;
+	struct ipv6hdr ip;
+	size_t udp_length=segment_length-layout->transport_offset;
+	uint32_t sum;
+	memcpy(&ip,segment+layout->network_offset,sizeof(ip));
+	pseudo=(struct ipv6_pseudo_header){
+		.source=ip.saddr,
+		.destination=ip.daddr,
+		.length=htonl((uint32_t)udp_length),
+		.next_header=IPPROTO_UDP,
+	};
+	sum=inet_checksum_partial(&pseudo,sizeof(pseudo),0);
+	return inet_checksum_finish(
+		inet_checksum_partial(segment+layout->transport_offset,udp_length,sum)
+	);
+}
+
 static void netdev_gso_update_network_header(
 	uint8_t*segment,size_t segment_length,const netdev_gso_layout*layout,
 	size_t index
@@ -297,6 +395,22 @@ static void netdev_gso_update_tcp_header(
 	memcpy(segment+layout->transport_offset+offsetof(struct tcphdr,check),&checksum,sizeof(checksum));
 }
 
+static void netdev_gso_update_udp_header(
+	uint8_t*segment,size_t segment_length,const netdev_gso_layout*layout
+){
+	struct udphdr udp;
+	uint16_t checksum;
+	memcpy(&udp,segment+layout->transport_offset,sizeof(udp));
+	udp.len=htons((uint16_t)(segment_length-layout->transport_offset));
+	udp.check=0;
+	memcpy(segment+layout->transport_offset,&udp,sizeof(udp));
+	if(layout->ipv6)
+		checksum=netdev_gso_udp_checksum_ipv6(segment,segment_length,layout);
+	else checksum=netdev_gso_udp_checksum_ipv4(segment,segment_length,layout);
+	if(!checksum)checksum=UINT16_MAX;
+	memcpy(segment+layout->transport_offset+offsetof(struct udphdr,check),&checksum,sizeof(checksum));
+}
+
 int netdev_gso_segment_tcp(
 	const void*packet,size_t length,const net_packet_offload*offload,
 	netdev_segment_emit_fn emit,void*private
@@ -325,6 +439,42 @@ int netdev_gso_segment_tcp(
 		netdev_gso_update_tcp_header(
 			segment,segment_length,&layout,payload_offset,index+1U==segments
 		);
+		if((r=emit(segment,segment_length,private))!=0){
+			free(segment);
+			return SETERR(r);
+		}
+		payload_offset+=payload;
+	}
+	free(segment);
+	return 0;
+}
+
+int netdev_gso_segment_udp(
+	const void*packet,size_t length,const net_packet_offload*offload,
+	netdev_segment_emit_fn emit,void*private
+){
+	const uint8_t*source=packet;
+	netdev_gso_layout layout;
+	uint8_t*segment;
+	size_t segments,payload_offset=0,capacity,index;
+	int r;
+	if(unlikely(!emit))RET(EINVAL);
+	CHKRET(netdev_gso_parse_udp(source,length,offload,&layout,&segments));
+	if(unlikely(layout.header_length>SIZE_MAX-offload->gso_size))RET(EOVERFLOW);
+	capacity=layout.header_length+offload->gso_size;
+	if(unlikely(!(segment=malloc(capacity))))RET(ENOMEM);
+	for(index=0;index<segments;index++){
+		size_t payload=MIN(
+			(size_t)offload->gso_size,layout.payload_length-payload_offset
+		);
+		size_t segment_length=layout.header_length+payload;
+		memcpy(segment,source,layout.header_length);
+		memcpy(
+			segment+layout.header_length,
+			source+layout.header_length+payload_offset,payload
+		);
+		netdev_gso_update_network_header(segment,segment_length,&layout,index);
+		netdev_gso_update_udp_header(segment,segment_length,&layout);
 		if((r=emit(segment,segment_length,private))!=0){
 			free(segment);
 			return SETERR(r);

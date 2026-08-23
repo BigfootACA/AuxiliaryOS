@@ -85,6 +85,8 @@ typedef enum netdev_gso_type{
 	NETDEV_GSO_NONE=0,
 	NETDEV_GSO_TCPV4,
 	NETDEV_GSO_TCPV6,
+	NETDEV_GSO_UDPV4,
+	NETDEV_GSO_UDPV6,
 }netdev_gso_type;
 
 struct net_packet_offload{
@@ -286,6 +288,10 @@ extern int netdev_xmit_offload_ex(
 	const net_packet_offload*offload,bool nonblock,uint64_t timeout_ms
 );
 extern int netdev_gso_segment_tcp(
+	const void*packet,size_t length,const net_packet_offload*offload,
+	netdev_segment_emit_fn emit,void*private
+);
+extern int netdev_gso_segment_udp(
 	const void*packet,size_t length,const net_packet_offload*offload,
 	netdev_segment_emit_fn emit,void*private
 );
