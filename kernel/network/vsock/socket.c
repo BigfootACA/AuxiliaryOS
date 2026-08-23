@@ -1858,7 +1858,8 @@ static int vsock_getname(
 	if(!peer&&unix_address.length<=offsetof(struct sockaddr_un,sun_path)){
 		memzero(&value,sizeof(value));
 		value.svm_family=AF_VSOCK;
-		value.svm_cid=VMADDR_CID_LOCAL;
+		value.svm_cid=VMADDR_CID_ANY;
+		value.svm_port=VMADDR_PORT_ANY;
 		return vsock_address_write(address,&value);
 	}
 	if((r=vsock_from_unix_address(&unix_address,&value))!=0)return r;

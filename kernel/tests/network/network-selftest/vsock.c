@@ -1198,9 +1198,9 @@ int network_selftest_vsock(void){
 		.svm_cid=VMADDR_CID_ANY,
 		.svm_port=VMADDR_PORT_ANY,
 	};
-	struct sockaddr_vm listener_address,peer_address;
+	struct sockaddr_vm unbound_address,listener_address,peer_address;
 	socket_address address={.length=sizeof(bind_address)};
-	socket_address local={0},peer={0};
+	socket_address unbound={0},local={0},peer={0};
 	file*protocol=NULL,*invalid=NULL,*pair_first=NULL,*pair_second=NULL;
 	file*listener=NULL,*client=NULL,*accepted=NULL;
 	uint8_t output[sizeof("vsock")-1U]={0};
@@ -1215,6 +1215,21 @@ int network_selftest_vsock(void){
 		)==0,
 		"accept PF_VSOCK as the AF_VSOCK socket protocol"
 	);
+	check(
+		protocol&&socket_getname(
+			socket_from_file(protocol),&unbound,false
+		)==0&&unbound.length==sizeof(unbound_address),
+		"read an unbound AF_VSOCK local address"
+	);
+	if(unbound.length==sizeof(unbound_address)){
+		memcpy(&unbound_address,unbound.data,sizeof(unbound_address));
+		check(
+			unbound_address.svm_family==AF_VSOCK&&
+			unbound_address.svm_cid==VMADDR_CID_ANY&&
+			unbound_address.svm_port==VMADDR_PORT_ANY,
+			"publish wildcard CID and port for an unbound AF_VSOCK socket"
+		);
+	}
 	check(
 		socket_create_file(
 			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,PF_VSOCK+1,&invalid
