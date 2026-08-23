@@ -518,7 +518,7 @@ static int network_selftest_vsock_transport_reset(void){
 	socket_address client_local={0},client_peer={0},reset_local={0};
 	socket_address pending_peer={0};
 	socket_address local={0},accepted_local={0},pending_local={0};
-	file*client=NULL,*routed_client=NULL,*linger_client=NULL,*shutdown_client=NULL;
+	file*client=NULL,*bind_probe=NULL,*routed_client=NULL,*linger_client=NULL,*shutdown_client=NULL;
 	file*reset_client=NULL;
 	file*listener=NULL;
 	file*accepted=NULL,*device=NULL,*pending_client=NULL;
@@ -629,6 +629,23 @@ static int network_selftest_vsock_transport_reset(void){
 			client_peer_address.svm_flags==VMADDR_FLAG_TO_HOST,
 			"accept an oversized AF_VSOCK address and preserve its routing flag"
 		);
+		{
+			sockaddr_vm probe_value={
+				.svm_family=AF_VSOCK,
+				.svm_cid=VMADDR_CID_ANY,
+				.svm_port=client_address.svm_port,
+			};
+			socket_address probe_address={.length=sizeof(probe_value)};
+			memcpy(probe_address.data,&probe_value,sizeof(probe_value));
+			check(
+				socket_create_file(
+					AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&bind_probe
+				)==0&&socket_bind(
+					socket_from_file(bind_probe),&probe_address
+				)==EADDRINUSE,
+				"reserve an automatically bound AF_VSOCK transport source port"
+			);
+		}
 		{
 			sockaddr_vm invalid_value=remote_address;
 			socket_address invalid_address=address;
@@ -1428,6 +1445,7 @@ static int network_selftest_vsock_transport_reset(void){
 	if(shutdown_client)file_unref(shutdown_client);
 	if(linger_client)file_unref(linger_client);
 	if(routed_client)file_unref(routed_client);
+	if(bind_probe)file_unref(bind_probe);
 	if(client)file_unref(client);
 	if(pending_client)file_unref(pending_client);
 	if(device)file_unref(device);

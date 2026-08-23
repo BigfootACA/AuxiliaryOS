@@ -115,6 +115,7 @@ static task*vsock_timer_task;
 static int vsock_from_unix_address(
 	const socket_address*address,sockaddr_vm*out
 );
+static int vsock_bind(socket*sock,const socket_address*address);
 
 static int vsock_host_listener_request(
 	vsock_transport_endpoint*listener,uint64_t src_cid,uint32_t src_port,
@@ -1179,23 +1180,6 @@ static int vsock_host_listener_request(
 	return 0;
 }
 
-static int vsock_host_endpoint_ephemeral(
-	socket*sock,const sockaddr_vm*peer,vsock_transport_endpoint**out
-){
-	sockaddr_vm local={
-		.svm_family=AF_VSOCK,
-		.svm_cid=VMADDR_CID_LOCAL,
-		.svm_port=VMADDR_PORT_ANY,
-	};
-	int r;
-	for(uint32_t port=1024U;port<UINT16_MAX;port++){
-		local.svm_port=port;
-		r=vsock_host_endpoint_new(sock,&local,peer,out);
-		if(r!=EADDRINUSE)return r;
-	}
-	RET(EADDRINUSE);
-}
-
 static int vsock_host_connect_wait(vsock_transport_endpoint*endpoint){
 	uint64_t deadline,now;
 	int r=0;
@@ -1265,14 +1249,25 @@ static int vsock_host_connect(
 	}
 	ops=vsock_transport_current();
 	if(!ops)RET(ENETUNREACH);
-	if(unix_operations.getname(sock,&current,false)==0){
-		sockaddr_vm local;
-		if(vsock_from_unix_address(&current,&local)==0)local_port=local.svm_port;
+	if((r=unix_operations.getname(sock,&current,false))!=0)return r;
+	if(current.length<=offsetof(struct sockaddr_un,sun_path)){
+		sockaddr_vm bind_value={
+			.svm_family=AF_VSOCK,
+			.svm_cid=VMADDR_CID_ANY,
+			.svm_port=VMADDR_PORT_ANY,
+		};
+		socket_address bind_address={.length=sizeof(bind_value)};
+		memcpy(bind_address.data,&bind_value,sizeof(bind_value));
+		if((r=vsock_bind(sock,&bind_address))!=0)return r;
+		if((r=unix_operations.getname(sock,&current,false))!=0)return r;
 	}
-	if(local_port==VMADDR_PORT_ANY){
-		r=vsock_host_endpoint_ephemeral(sock,peer,&endpoint);
-		if(r)return r;
-	}else{
+	{
+		sockaddr_vm local;
+		if((r=vsock_from_unix_address(&current,&local))!=0)return r;
+		local_port=local.svm_port;
+	}
+	if(local_port==VMADDR_PORT_ANY)RET(EADDRNOTAVAIL);
+	{
 		sockaddr_vm local={
 			.svm_family=AF_VSOCK,
 			.svm_cid=VMADDR_CID_LOCAL,
