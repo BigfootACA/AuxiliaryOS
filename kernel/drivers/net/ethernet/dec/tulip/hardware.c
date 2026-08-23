@@ -214,8 +214,17 @@ void tulip_hw_stop(tulip_private*p){
 	tulip_write32(p,TULIP_CSR5,0xffffffff);
 }
 
+static bool tulip_wait_rxtx_stopped(tulip_private*p){
+	for(unsigned retry=0;retry<130U;retry++){
+		uint32_t status=tulip_read32(p,TULIP_CSR5);
+		if(!(status&(TULIP_STATUS_TX_STATE_MASK|TULIP_STATUS_RX_STATE_MASK)))return true;
+		usleep(10);
+	}
+	return false;
+}
+
 void tulip_restart_rxtx_locked(tulip_private*p,bool underflow){
-	uint32_t control,status;
+	uint32_t control;
 	if(unlikely(!p||!p->io))return;
 	control=tulip_read32(p,TULIP_CSR6);
 	if(underflow){
@@ -225,11 +234,7 @@ void tulip_restart_rxtx_locked(tulip_private*p,bool underflow){
 	}
 	tulip_write32(p,TULIP_CSR6,control&~(TULIP_MODE_RX_ON|TULIP_MODE_TX_ON));
 	(void)tulip_read32(p,TULIP_CSR6);
-	for(unsigned retry=0;retry<130U;retry++){
-		status=tulip_read32(p,TULIP_CSR5);
-		if(!(status&(TULIP_STATUS_TX_STATE_MASK|TULIP_STATUS_RX_STATE_MASK)))break;
-		usleep(10);
-	}
+	(void)tulip_wait_rxtx_stopped(p);
 	usleep(5);
 	tulip_write32(p,TULIP_CSR6,control|TULIP_MODE_RX_ON);
 	(void)tulip_read32(p,TULIP_CSR6);
@@ -240,12 +245,15 @@ void tulip_restart_rxtx_locked(tulip_private*p,bool underflow){
 }
 
 int tulip_quiesce_dma(tulip_private*p){
+	bool stopped;
 	uint16_t command;
 	if(unlikely(!p||!p->pdev))RET(EINVAL);
 	tulip_hw_stop(p);
+	stopped=tulip_wait_rxtx_stopped(p);
 	pci_clear_master(p->pdev);
 	CHKRET(pci_read_config_word(p->pdev,PCI_COMMAND,&command));
-	return command&PCI_COMMAND_MASTER?EBUSY:0;
+	if(command&PCI_COMMAND_MASTER)RET(EBUSY);
+	return stopped?0:ETIMEDOUT;
 }
 
 void tulip_tx_reclaim_locked(tulip_private*p){
