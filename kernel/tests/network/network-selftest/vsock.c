@@ -23,12 +23,19 @@
 static bool vsock_test_defer_connect;
 static int vsock_test_connect_error;
 static uint32_t vsock_test_last_connect_port;
+static vsock_transport_endpoint*vsock_test_connect_endpoint;
 
 static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
 	const sockaddr_vm*local=vsock_transport_local(endpoint);
 	vsock_test_last_connect_port=local?local->svm_port:VMADDR_PORT_ANY;
+	vsock_test_connect_endpoint=endpoint;
 	if(vsock_test_defer_connect)return 0;
 	return vsock_transport_set_connected(endpoint,vsock_test_connect_error);
+}
+
+static int vsock_test_interrupt_connect(void*arg){
+	task_msleep(1U);
+	return vsock_transport_set_connected(arg,EINTR);
 }
 
 #define VSOCK_TEST_LOCAL_CID 42U
@@ -346,16 +353,18 @@ static int network_selftest_vsock_connect_timeout(
 		int64_t tv_sec;
 		int64_t tv_usec;
 	}new_timeout={.tv_usec=5000},new_result={0};
-	file*options=NULL,*blocking=NULL,*nonblocking=NULL,*interrupted=NULL;
+	file*options=NULL,*blocking=NULL,*nonblocking=NULL,*interrupted=NULL,*reentered=NULL;
 	socket_buffer value;
 	socklen_t length;
 	uint32_t blocking_port=VMADDR_PORT_ANY,nonblocking_port=VMADDR_PORT_ANY;
 	uint32_t interrupted_port=VMADDR_PORT_ANY;
+	uint32_t reentered_port=VMADDR_PORT_ANY;
 	uint32_t events=0;
 	int socket_error=0,failed=0;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
 	vsock_test_cancel_count=0;
 	vsock_test_connect_error=0;
+	vsock_test_connect_endpoint=NULL;
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&options)==0,
 		"create an AF_VSOCK timeout option socket"
@@ -545,8 +554,65 @@ static int network_selftest_vsock_connect_timeout(
 			"retry an interrupted AF_VSOCK socket"
 		);
 	}
+	check(
+		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&reentered)==0,
+		"create a repeated AF_VSOCK connection"
+	);
+	if(reentered){
+		task*interrupt_task=NULL;
+		unsigned cancel_before=vsock_test_cancel_count;
+		int start_result=EINVAL;
+		bool started=false;
+		vsock_test_defer_connect=true;
+		check(
+			socket_connect(
+				socket_from_file(reentered),address,SOCK_NONBLOCK
+			)==EINPROGRESS&&vsock_test_connect_endpoint!=NULL,
+			"start a repeated AF_VSOCK connection"
+		);
+		reentered_port=vsock_test_last_connect_port;
+		if(vsock_test_connect_endpoint){
+			interrupt_task=task_create_kernel_ex(
+				"vsock-connect-error",vsock_test_interrupt_connect,
+				vsock_test_connect_endpoint,TASK_PRIORITY_DEFAULT,false
+			);
+			if(interrupt_task)start_result=task_start(interrupt_task);
+		}
+		check(
+			interrupt_task&&start_result==0,
+			"start an AF_VSOCK connect-error worker"
+		);
+		if(interrupt_task&&!start_result){
+			started=true;
+			check(
+				socket_connect(socket_from_file(reentered),address,0)==EINTR&&
+				vsock_test_cancel_count==cancel_before+1U,
+				"cancel a repeated interrupted AF_VSOCK connection"
+			);
+			check(
+				task_join(interrupt_task,NULL)==0,
+				"join an AF_VSOCK connect-error worker"
+			);
+		}else if(interrupt_task)task_free(interrupt_task);
+		vsock_test_defer_connect=false;
+		if(started){
+			check(
+				reentered_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
+					remote->svm_cid,remote->svm_port,VSOCK_TEST_LOCAL_CID,
+					reentered_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
+				)==ENOENT,
+				"reject a response after a repeated interrupted AF_VSOCK connection"
+			);
+			check(
+				socket_connect(socket_from_file(reentered),address,0)==0,
+				"retry a repeated interrupted AF_VSOCK socket"
+			);
+		}
+	}
 	vsock_test_defer_connect=false;
 	vsock_test_connect_error=0;
+	vsock_test_connect_endpoint=NULL;
+	if(reentered)file_unref(reentered);
 	if(interrupted)file_unref(interrupted);
 	if(nonblocking)file_unref(nonblocking);
 	if(blocking)file_unref(blocking);

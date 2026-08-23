@@ -1303,7 +1303,8 @@ static int vsock_host_connect(
 	retry:
 	endpoint=vsock_transport_socket_get(sock);
 	if(endpoint){
-		bool discard=false;
+		const vsock_transport_ops*cancel_ops=NULL;
+		bool cancel=false,cleanup=false,discard=false;
 		spinlock_lock(&endpoint->lock);
 		if(endpoint->listener)r=EINVAL;
 		else if(endpoint->closed){
@@ -1312,9 +1313,35 @@ static int vsock_host_connect(
 			discard=true;
 		}
 		else if(endpoint->connected)r=EISCONN;
-		else if(vsock_transport_error_pending_locked(endpoint))r=endpoint->error;
+		else if(vsock_transport_error_pending_locked(endpoint)){
+			r=vsock_transport_take_error_locked(endpoint);
+			cleanup=true;
+		}
 		else r=has_bit(flags,SOCK_NONBLOCK)?EALREADY:0;
 		spinlock_unlock(&endpoint->lock);
+		if(!r&&!discard){
+			r=vsock_host_connect_wait(endpoint);
+			cleanup=r!=0;
+		}
+		if(cleanup){
+			spinlock_lock(&endpoint->lock);
+			if(endpoint->connected)r=0;
+			else{
+				if(!endpoint->closed){
+					endpoint->closed=true;
+					endpoint->connect_deadline=0;
+					cancel_ops=endpoint->ops;
+					cancel=true;
+					spinlock_lock(&sock->lock);
+					sock->state=SOCKET_UNCONNECTED;
+					spinlock_unlock(&sock->lock);
+					vsock_host_wake(endpoint);
+				}
+				discard=true;
+			}
+			spinlock_unlock(&endpoint->lock);
+		}
+		if(cancel&&cancel_ops&&cancel_ops->cancel)(void)cancel_ops->cancel(endpoint);
 		if(discard){
 			bool detached=vsock_transport_endpoint_detach_closed(endpoint,sock);
 			vsock_transport_endpoint_put(endpoint);
@@ -1322,7 +1349,6 @@ static int vsock_host_connect(
 			if(r)return SETERR(r);
 			goto retry;
 		}
-		if(!r)r=vsock_host_connect_wait(endpoint);
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
 	}
