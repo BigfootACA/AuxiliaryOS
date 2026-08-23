@@ -677,6 +677,15 @@ static int network_selftest_vsock_transport_reset(void){
 				vsock_test_send_data[0]==hinted_payload,
 				"accept ignored AF_VSOCK stream send hints"
 			);
+			hinted_message.has_name=true;
+			hinted_message.name.length=sizeof(sockaddr_vm);
+			vsock_test_send_reset();
+			check(
+				socket_sendmsg(
+					socket_from_file(client),&hinted_message,&transferred
+				)==EISCONN&&transferred==0&&vsock_test_send_count==0,
+				"reject a destination on a connected AF_VSOCK stream"
+			);
 		}
 		{
 			static const uint8_t first_stream_fragment[]={'s','t'};
@@ -707,6 +716,8 @@ static int network_selftest_vsock_transport_reset(void){
 				.iov_count=1,
 				.length=sizeof(stream_output),
 				.flags=MSG_WAITALL,
+				.name={.length=sizeof(sockaddr_vm)},
+				.has_name=true,
 			};
 			check(
 				socket_setsockopt(
@@ -745,6 +756,7 @@ static int network_selftest_vsock_transport_reset(void){
 				socket_recvmsg(
 					socket_from_file(client),&stream_message,&transferred
 				)==0&&transferred==sizeof(stream_output)&&
+				stream_message.name.length==0&&
 				!memcmp(stream_output,"ea",sizeof(stream_output))&&
 				vsock_test_ioctl_equals(client,SIOCINQ,0)&&
 				!has_bit(file_poll(client,NULL),POLLIN),
@@ -1311,12 +1323,22 @@ int network_selftest_vsock(void){
 		);
 	}
 	if(client&&accepted){
+		socket_iovec receive_iov={.base=(uintn_t)output,.length=sizeof(output)};
+		socket_message receive_message={
+			.iov=&receive_iov,
+			.iov_count=1,
+			.length=sizeof(output),
+			.name={.length=sizeof(sockaddr_vm)},
+			.has_name=true,
+		};
 		check(
 			file_write(client,payload,sizeof(payload)-1U,&transferred)==0&&
 			transferred==sizeof(payload)-1U&&
-			file_read(accepted,output,sizeof(output),&transferred)==0&&
+			socket_recvmsg(
+				socket_from_file(accepted),&receive_message,&transferred
+			)==0&&receive_message.name.length==0&&
 			transferred==sizeof(output)&&!memcmp(output,payload,sizeof(output)),
-			"transfer data through a local AF_VSOCK stream"
+			"transfer local AF_VSOCK data without exposing its AF_UNIX address"
 		);
 		check(
 			socket_getname(socket_from_file(accepted),&peer,true)==0&&

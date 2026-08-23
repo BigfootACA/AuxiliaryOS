@@ -1270,8 +1270,14 @@ static int vsock_host_sendmsg(
 	if(unlikely(!message))RET(EINVAL);
 	endpoint=vsock_transport_socket_get(sock);
 	if(unlikely(!endpoint))RET(EINVAL);
-	if(unlikely(message->has_name||message->length>UINT32_MAX)){
+	if(unlikely(message->length>UINT32_MAX)){
 		r=EOPNOTSUPP;
+		goto done;
+	}
+	if(unlikely(message->has_name)){
+		spinlock_lock(&endpoint->lock);
+		r=endpoint->connected&&!endpoint->closed?EISCONN:EOPNOTSUPP;
+		spinlock_unlock(&endpoint->lock);
 		goto done;
 	}
 	if(unlikely(message->flags&~(
@@ -1569,10 +1575,6 @@ static int vsock_host_recvmsg(
 	if(unlikely(!message))RET(EINVAL);
 	endpoint=vsock_transport_socket_get(sock);
 	if(unlikely(!endpoint))RET(EINVAL);
-	if(unlikely(message->has_name)){
-		vsock_transport_endpoint_put(endpoint);
-		RET(EOPNOTSUPP);
-	}
 	if(unlikely(message->flags&~(
 		MSG_DONTWAIT|MSG_PEEK|MSG_TRUNC|MSG_WAITALL|MSG_CMSG_CLOEXEC
 	))){
@@ -2067,10 +2069,14 @@ static int vsock_sendmsg(
 static int vsock_recvmsg(
 	socket*sock,socket_message*message,size_t*received
 ){
+	int r;
+	if(message&&message->has_name)message->name.length=0;
 	if(vsock_transport_socket_present(sock))
 		return vsock_host_recvmsg(sock,message,received);
-	return unix_operations.recvmsg?
-		unix_operations.recvmsg(sock,message,received):EOPNOTSUPP;
+	if(!unix_operations.recvmsg)return EOPNOTSUPP;
+	r=unix_operations.recvmsg(sock,message,received);
+	if(!r&&message&&message->has_name)message->name.length=0;
+	return r;
 }
 
 static int vsock_option_read_u64(const socket_buffer*value,uint64_t*out){
