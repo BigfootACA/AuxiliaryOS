@@ -667,6 +667,17 @@ uint32_t vsock_transport_buffer_size(vsock_transport_endpoint*endpoint){
 	return size;
 }
 
+int vsock_transport_credit_state(
+	vsock_transport_endpoint*endpoint,uint32_t*buf_alloc,uint32_t*fwd_count
+){
+	if(unlikely(!endpoint||!buf_alloc||!fwd_count))RET(EINVAL);
+	spinlock_lock(&endpoint->lock);
+	*buf_alloc=endpoint->receive_limit;
+	*fwd_count=endpoint->forward_count;
+	spinlock_unlock(&endpoint->lock);
+	return 0;
+}
+
 void*vsock_transport_private(vsock_transport_endpoint*endpoint){
 	return endpoint?endpoint->private:NULL;
 }

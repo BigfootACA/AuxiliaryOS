@@ -59,6 +59,9 @@ extern uint16_t vsock_transport_type(
 extern uint32_t vsock_transport_buffer_size(
 	vsock_transport_endpoint*endpoint
 );
+extern int vsock_transport_credit_state(
+	vsock_transport_endpoint*endpoint,uint32_t*buf_alloc,uint32_t*fwd_count
+);
 extern void*vsock_transport_private(vsock_transport_endpoint*endpoint);
 extern socket*vsock_transport_socket(vsock_transport_endpoint*endpoint);
 extern int vsock_transport_rx(

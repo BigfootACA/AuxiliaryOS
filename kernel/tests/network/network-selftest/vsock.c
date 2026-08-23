@@ -96,13 +96,20 @@ static int vsock_test_transport_send(
 static unsigned vsock_test_credit_updates;
 static uint32_t vsock_test_forward_count;
 static uint32_t vsock_test_credit_buffer_size;
+static uint32_t vsock_test_credit_state_forward_count;
 
 static int vsock_test_transport_credit(
 	vsock_transport_endpoint*endpoint,uint32_t fwd_count
 ){
 	vsock_test_credit_updates++;
 	vsock_test_forward_count=fwd_count;
-	vsock_test_credit_buffer_size=vsock_transport_buffer_size(endpoint);
+	if(vsock_transport_credit_state(
+		endpoint,&vsock_test_credit_buffer_size,
+		&vsock_test_credit_state_forward_count
+	)!=0){
+		vsock_test_credit_buffer_size=UINT32_MAX;
+		vsock_test_credit_state_forward_count=UINT32_MAX;
+	}
 	return 0;
 }
 
@@ -710,12 +717,14 @@ static int network_selftest_vsock_transport_reset(void){
 		vsock_test_credit_updates=0;
 		vsock_test_forward_count=UINT32_MAX;
 		vsock_test_credit_buffer_size=0;
+		vsock_test_credit_state_forward_count=UINT32_MAX;
 		check(
 			vsock_test_buffer_set(
 				client,SO_VM_SOCKETS_BUFFER_SIZE,4096U,sizeof(uint64_t)
 			)==0&&vsock_test_credit_updates==1U&&
 			vsock_test_forward_count==0U&&
 			vsock_test_credit_buffer_size==4096U&&
+			vsock_test_credit_state_forward_count==0U&&
 			vsock_test_buffer_equals(
 				client,SO_VM_SOCKETS_BUFFER_SIZE,4096U
 			)&&vsock_test_buffer_set(
@@ -835,6 +844,10 @@ static int network_selftest_vsock_transport_reset(void){
 				.name={.length=sizeof(sockaddr_vm)},
 				.has_name=true,
 			};
+			vsock_test_credit_updates=0;
+			vsock_test_forward_count=UINT32_MAX;
+			vsock_test_credit_buffer_size=0;
+			vsock_test_credit_state_forward_count=UINT32_MAX;
 			check(
 				socket_setsockopt(
 					socket_from_file(client),SOL_SOCKET,SO_RCVLOWAT,&lowat_option
@@ -861,6 +874,10 @@ static int network_selftest_vsock_transport_reset(void){
 				)==0&&transferred==sizeof(partial_output)&&
 				!memcmp(partial_output,"str",sizeof(partial_output))&&
 				vsock_test_ioctl_equals(client,SIOCINQ,2)&&
+				vsock_test_credit_updates==1U&&
+				vsock_test_forward_count==3U&&
+				vsock_test_credit_buffer_size==4096U&&
+				vsock_test_credit_state_forward_count==3U&&
 				!has_bit(file_poll(client,NULL),POLLIN),
 				"apply SO_RCVLOWAT while peeking and partially consuming an AF_VSOCK stream"
 			);
@@ -874,6 +891,9 @@ static int network_selftest_vsock_transport_reset(void){
 				)==0&&transferred==sizeof(stream_output)&&
 				stream_message.name.length==0&&
 				!memcmp(stream_output,"ea",sizeof(stream_output))&&
+				vsock_test_credit_updates==2U&&
+				vsock_test_forward_count==5U&&
+				vsock_test_credit_state_forward_count==5U&&
 				vsock_test_ioctl_equals(client,SIOCINQ,0)&&
 				!has_bit(file_poll(client,NULL),POLLIN),
 				"publish the AF_VSOCK stream remainder after lowering SO_RCVLOWAT"
