@@ -23,6 +23,7 @@
 
 #define SJA1000_CMD_CDO 0x08
 #define SJA1000_IRQ_DOI 0x08
+#define SJA1000_RX_BUDGET 64U
 
 static sja1000_priv*sja_from_dev(net_device*dev){
 	return dev?netdev_priv(dev):NULL;
@@ -275,7 +276,16 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 		goto done;
 	}
 	if(isrc&SJA1000_IRQ_RI){
-		while(sja_read(priv,SJA1000_SR)&SJA1000_SR_RBS)if(!sja_receive_frame(priv))break;
+		for(unsigned budget=0;budget<SJA1000_RX_BUDGET&&(status&SJA1000_SR_RBS);budget++){
+			if(!sja_receive_frame(priv))break;
+			status=sja_read(priv,SJA1000_SR);
+			if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
+				priv->running=false;
+				priv->removing=true;
+				absent=true;
+				goto done;
+			}
+		}
 		handled=true;
 	}
 	if(isrc&SJA1000_IRQ_TI){
