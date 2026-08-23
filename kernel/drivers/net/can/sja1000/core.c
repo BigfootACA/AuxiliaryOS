@@ -198,6 +198,7 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 	uint8_t status;
 	uintn_t flags;
 	bool handled=false;
+	bool absent=false;
 	(void)irq;
 	if(!priv)return false;
 	spinlock_lock(&priv->lock);
@@ -206,6 +207,12 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 		return false;
 	}
 	status=sja_read(priv,SJA1000_IR);
+	if(sja_read(priv,SJA1000_SR)==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
+		priv->running=false;
+		priv->removing=true;
+		absent=true;
+		goto done;
+	}
 	if(status&SJA1000_IRQ_RI){
 		while(sja_read(priv,SJA1000_SR)&SJA1000_SR_RBS)if(!sja_receive_frame(priv))break;
 		handled=true;
@@ -222,6 +229,8 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
 		handled=true;
 	}
+	done:
 	spinlock_unlock(&priv->lock);
+	if(absent)(void)netdev_set_carrier(priv->netdev,false);
 	return handled;
 }
