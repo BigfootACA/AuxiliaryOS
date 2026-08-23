@@ -687,6 +687,27 @@ int network_selftest_tcp(void){
 			)==0&&value==3&&option_length==sizeof(value),
 			"read the per-socket TCP SYN retry limit"
 		);
+		{
+			uint64_t now=timer_read_milliseconds();
+			uint64_t last_activity=now>=5000U?now-5000U:0;
+			endpoint->state=TCP_ESTABLISHED;
+			endpoint->keepalive=true;
+			endpoint->keepalive_probes=2;
+			endpoint->keepalive_last_activity_ms=last_activity;
+			value=10;
+			check(
+				tcp_setsockopt(&owner,SOL_TCP,TCP_KEEPIDLE,&option)==0&&
+				endpoint->keepalive_idle==10&&
+				endpoint->keepalive_last_activity_ms==last_activity&&
+				endpoint->keepalive_probes==2&&
+				endpoint->keepalive_deadline==last_activity+10000U,
+				"preserve elapsed idle time when changing TCP_KEEPIDLE"
+			);
+			endpoint->state=TCP_CLOSE;
+			endpoint->keepalive=false;
+			endpoint->keepalive_deadline=0;
+			endpoint->keepalive_probes=0;
+		}
 		value=32768;
 		check(
 			tcp_setsockopt(&owner,SOL_TCP,TCP_WINDOW_CLAMP,&option)==0&&

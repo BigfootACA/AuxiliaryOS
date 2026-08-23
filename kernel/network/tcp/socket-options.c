@@ -266,6 +266,18 @@ static size_t tcp_buffer_size(int requested){
 	return MAX((size_t)TCP_BUFFER_MIN,MIN(size*2U,(size_t)TCP_BUFFER_MAX));
 }
 
+/* endpoint->lock is held by the caller. */
+static uint64_t tcp_keepalive_idle_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
+	uint64_t delay=(uint64_t)endpoint->keepalive_idle*1000U;
+	uint64_t elapsed,remaining;
+	if(!endpoint->keepalive||!tcp_keepalive_state_locked(endpoint))return 0;
+	if(now<endpoint->keepalive_last_activity_ms)elapsed=0;
+	else elapsed=now-endpoint->keepalive_last_activity_ms;
+	if(elapsed>=delay)return now;
+	remaining=delay-elapsed;
+	return remaining>UINT64_MAX-now?UINT64_MAX:now+remaining;
+}
+
 int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	inet_flow quickack_flow={0};
@@ -276,7 +288,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	uint16_t quickack_window=0;
 	uint8_t quickack_hop_limit=0;
 	int number,r;
-	bool flush_cork=false,flush_quickack=false;
+	bool flush_cork=false,flush_quickack=false,wake_timer=false;
 	bool quickack_dont_route=false;
 	if(unlikely(!endpoint||!value))RET(EINVAL);
 	if(level==SOL_IP&&sock->domain==AF_INET&&option==IP_TOS){
@@ -383,8 +395,14 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 			case TCP_KEEPIDLE:
 				if(number<1||number>(int)TCP_KEEPIDLE_MAX)r=EINVAL;
 				else{
+					uint64_t old_deadline=endpoint->keepalive_deadline;
 					endpoint->keepalive_idle=(unsigned)number;
-					tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+					endpoint->keepalive_deadline=tcp_keepalive_idle_deadline_locked(
+						endpoint,timer_read_milliseconds()
+					);
+					wake_timer=endpoint->keepalive_deadline&&(
+						!old_deadline||endpoint->keepalive_deadline<old_deadline
+					);
 				}
 				break;
 			case TCP_KEEPINTVL:
@@ -500,6 +518,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 	}else r=ENOPROTOOPT;
 	spinlock_unlock(&endpoint->lock);
 	if(r)return SETERR(r);
+	if(wake_timer)wait_queue_wake(&tcp_timer_wait);
 	if(flush_quickack){
 		int quickack_error=tcp_control_output_sack(
 			&quickack_flow,quickack_sequence,quickack_acknowledgement,
