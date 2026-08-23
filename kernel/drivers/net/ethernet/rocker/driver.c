@@ -612,6 +612,7 @@ static void rocker_remove(pci_dev*pdev){
 	rocker_stop_event_irq(owner);
 	rocker_stop_event_worker(owner);
 	rocker_destroy_ports(owner);
+	mmio_write32(owner->mmio+ROCKER_CONTROL,ROCKER_CONTROL_RESET);
 	if(owner->ports)free(owner->ports);
 	if(owner->command_irq_registered)
 		irq_disable(owner->irqs[ROCKER_MSIX_VEC_CMD]);
