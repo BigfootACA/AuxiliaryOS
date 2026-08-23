@@ -19,6 +19,8 @@
 #include<kernel/net/netdevice.h>
 #include "core.h"
 
+#define CTU_RX_BUDGET 64U
+
 static ctucan_priv*ctu_from_dev(net_device*dev){
 	return dev?netdev_priv(dev):NULL;
 }
@@ -272,7 +274,10 @@ bool ctucan_interrupt(unsigned irq,void*arg){
 	status=ctu_read(priv,CTU_INT_STAT);
 	ctu_write(priv,CTU_INT_STAT,status);
 	if(status&(CTU_INT_RXI|CTU_INT_RBNEI)){
-		while(ctu_read(priv,CTU_STATUS)&CTU_STATUS_RXNE)if(!ctu_receive_frame(priv))break;
+		for(unsigned budget=0;budget<CTU_RX_BUDGET;budget++){
+			if(!(ctu_read(priv,CTU_STATUS)&CTU_STATUS_RXNE))break;
+			if(!ctu_receive_frame(priv))break;
+		}
 		handled=true;
 	}
 	if(status&CTU_INT_TXI){
