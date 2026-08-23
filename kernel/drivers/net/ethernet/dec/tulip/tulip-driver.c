@@ -17,6 +17,7 @@
 #include<kernel/pci/pci.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 #include"tulip.h"
 
@@ -314,10 +315,12 @@ bool tulip_interrupt(unsigned irq,void*arg){
 
 int tulip_worker(void*arg){
 	tulip_private*p=arg;
+	uint64_t last_periodic=timer_read_milliseconds();
 	for(;;){
 		uint32_t pending;
 		bool more=false;
 		bool poll_link=false;
+		bool poll_tx=false;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
 			int r=wait_queue_wait_guarded_irqsave_timeout(
@@ -325,6 +328,7 @@ int tulip_worker(void*arg){
 			);
 			if(r==ETIMEDOUT){
 				poll_link=true;
+				poll_tx=true;
 				break;
 			}
 			if(r){
@@ -339,6 +343,10 @@ int tulip_worker(void*arg){
 		pending=p->pending;
 		p->pending=0;
 		spinlock_unlock_irqrestore(&p->lock,flags);
+		if(timer_read_milliseconds()-last_periodic>=TULIP_LINK_POLL_MS){
+			poll_link=true;
+			poll_tx=true;
+		}
 		poll_link=poll_link||(pending&TULIP_STATUS_LINK_MASK)!=0;
 		if(pending&(
 			TULIP_STATUS_TX|TULIP_STATUS_TX_STOP|TULIP_STATUS_TX_NOBUF|
@@ -356,6 +364,13 @@ int tulip_worker(void*arg){
 			flags=spinlock_lock_irqsave(&p->lock);
 			if(p->running)tulip_restart_rxtx_locked(p,(pending&TULIP_STATUS_TX_UNDERFLOW)!=0);
 			spinlock_unlock_irqrestore(&p->lock,flags);
+		}
+		if(poll_tx){
+			flags=spinlock_lock_irqsave(&p->lock);
+			tulip_tx_reclaim_locked(p);
+			if(p->running&&p->tx_used)tulip_write32(p,TULIP_CSR1,0);
+			spinlock_unlock_irqrestore(&p->lock,flags);
+			last_periodic=timer_read_milliseconds();
 		}
 		if(poll_link)tulip_media_update(p);
 		flags=spinlock_lock_irqsave(&p->lock);
