@@ -23,6 +23,7 @@
 
 #define SJA1000_CMD_CDO 0x08
 #define SJA1000_IRQ_DOI 0x08
+#define SJA1000_IRQ_BUDGET 20U
 #define SJA1000_RX_BUDGET 64U
 
 static sja1000_priv*sja_from_dev(net_device*dev){
@@ -254,11 +255,12 @@ static bool sja_error_frame(
 
 bool sja1000_interrupt(unsigned irq,void*arg){
 	sja1000_priv*priv=arg;
-	struct can_frame error_frame={0};
+	struct can_frame error_frames[SJA1000_IRQ_BUDGET]={0};
 	uint8_t isrc,status;
+	unsigned error_count=0;
+	unsigned rx_budget=SJA1000_RX_BUDGET;
 	bool handled=false;
 	bool absent=false;
-	bool error=false;
 	bool bus_off=false;
 	(void)irq;
 	if(!priv)return false;
@@ -267,42 +269,51 @@ bool sja1000_interrupt(unsigned irq,void*arg){
 		spinlock_unlock(&priv->lock);
 		return false;
 	}
-	isrc=sja_read(priv,SJA1000_IR);
-	status=sja_read(priv,SJA1000_SR);
-	if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
-		priv->running=false;
-		priv->removing=true;
-		absent=true;
-		goto done;
-	}
-	if(isrc&SJA1000_IRQ_RI){
-		for(unsigned budget=0;budget<SJA1000_RX_BUDGET&&(status&SJA1000_SR_RBS);budget++){
-			if(!sja_receive_frame(priv))break;
-			status=sja_read(priv,SJA1000_SR);
-			if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
-				priv->running=false;
-				priv->removing=true;
-				absent=true;
-				goto done;
+	for(unsigned pass=0;pass<SJA1000_IRQ_BUDGET;pass++){
+		isrc=sja_read(priv,SJA1000_IR);
+		if(!isrc)break;
+		handled=true;
+		status=sja_read(priv,SJA1000_SR);
+		if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
+			priv->running=false;
+			priv->removing=true;
+			absent=true;
+			goto done;
+		}
+		if(isrc&SJA1000_IRQ_RI){
+			while(rx_budget&&(status&SJA1000_SR_RBS)){
+				if(!sja_receive_frame(priv))break;
+				rx_budget--;
+				status=sja_read(priv,SJA1000_SR);
+				if(status==UINT8_MAX&&sja_read(priv,SJA1000_MOD)==UINT8_MAX){
+					priv->running=false;
+					priv->removing=true;
+					absent=true;
+					goto done;
+				}
 			}
 		}
-		handled=true;
-	}
-	if(isrc&SJA1000_IRQ_TI){
-		if(!priv->bus_off)(void)netdev_tx_wake(priv->netdev);
-		handled=true;
-	}
-	if(isrc&(SJA1000_IRQ_DOI|SJA1000_IRQ_EI|SJA1000_IRQ_BEI|SJA1000_IRQ_EPI|SJA1000_IRQ_ALI)){
-		uintn_t flags=spinlock_lock_irqsave(&priv->netdev->lock);
-		error=sja_error_frame(priv,isrc,status,&error_frame);
-		bus_off=priv->bus_off;
-		spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
-		handled=true;
+		if((isrc&SJA1000_IRQ_TI)&&!priv->bus_off)
+			(void)netdev_tx_wake(priv->netdev);
+		if(
+			isrc&(SJA1000_IRQ_DOI|SJA1000_IRQ_EI|SJA1000_IRQ_BEI|
+			SJA1000_IRQ_EPI|SJA1000_IRQ_ALI)
+		){
+			uintn_t flags=spinlock_lock_irqsave(&priv->netdev->lock);
+			if(
+				error_count<ARRAY_SIZE(error_frames)&&
+				sja_error_frame(priv,isrc,status,&error_frames[error_count])
+			)error_count++;
+			bus_off=priv->bus_off;
+			spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
+		}
+		if(!rx_budget&&(status&SJA1000_SR_RBS))break;
 	}
 	done:
 	spinlock_unlock(&priv->lock);
 	if(bus_off)(void)netdev_tx_stop(priv->netdev);
 	if(absent||bus_off)(void)netdev_set_carrier(priv->netdev,false);
-	if(error)(void)can_receive(priv->netdev,&error_frame,CAN_MTU);
+	for(unsigned index=0;index<error_count;index++)
+		(void)can_receive(priv->netdev,&error_frames[index],CAN_MTU);
 	return handled;
 }
