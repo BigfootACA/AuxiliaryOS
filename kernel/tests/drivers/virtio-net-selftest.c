@@ -835,8 +835,14 @@ int virtio_net_selftest(void){
 	}
 	check(netdev_set_flags(dev,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==0);
 	check(test.device_promisc&&test.device_allmulti);
-	test.vdev.features&=~BIT(TEST_VIRTIO_NET_F_CTRL_RX);
-	check(netdev_set_flags(dev,0,NETDEV_F_PROMISC)==EOPNOTSUPP);
+	{
+		unsigned commands=test.ctrl_commands;
+		test.vdev.features&=~BIT(TEST_VIRTIO_NET_F_CTRL_RX);
+		check(netdev_set_flags(dev,0,NETDEV_F_PROMISC)==0);
+		check(test.ctrl_commands==commands&&test.device_promisc&&test.device_allmulti);
+		check(netdev_get_info(dev,&info)==0&&
+			(info.flags&(NETDEV_F_PROMISC|NETDEV_F_ALLMULTI))==NETDEV_F_ALLMULTI);
+	}
 	test.vdev.features|=BIT(TEST_VIRTIO_NET_F_CTRL_RX);
 	check(netdev_set_flags(dev,0,NETDEV_F_PROMISC|NETDEV_F_ALLMULTI)==0);
 	check(!test.device_promisc&&!test.device_allmulti);

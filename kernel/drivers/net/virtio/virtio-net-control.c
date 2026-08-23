@@ -161,7 +161,7 @@ int vnet_set_rx_mode(net_device*dev,uint32_t flags){
 	if(
 		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))||
 		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_RX))
-	)RET(EOPNOTSUPP);
+	)return 0;
 	if(promisc!=old_promisc){
 		if((r=vnet_set_rx_control(net,VIRTIO_NET_CTRL_RX_PROMISC,promisc))!=0)return r;
 		net->host_promisc=promisc;
