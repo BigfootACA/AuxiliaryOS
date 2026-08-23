@@ -433,7 +433,8 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 	spinlock_lock(&vsock_transport_lock);
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
-		if(!endpoint->closed&&endpoint->listener&&
+		if(vsock_transport&&endpoint->ops==vsock_transport&&
+			!endpoint->closed&&endpoint->listener&&
 			endpoint->local.svm_port==dst_port){
 			vsock_transport_endpoint_get(endpoint);
 			spinlock_unlock(&endpoint->lock);
@@ -471,6 +472,7 @@ void vsock_transport_tx_complete(
 }
 
 int vsock_transport_register(const vsock_transport_ops*ops){
+	vsock_transport_endpoint*endpoint;
 	if(unlikely(
 		!ops||!ops->get_local_cid||!ops->connect||!ops->send||
 		!ops->shutdown
@@ -481,12 +483,19 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 		RET(EEXIST);
 	}
 	vsock_transport=ops;
+	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
+		spinlock_lock(&endpoint->lock);
+		if(endpoint->listener&&!endpoint->closed)endpoint->ops=ops;
+		spinlock_unlock(&endpoint->lock);
+	}
 	spinlock_unlock(&vsock_transport_lock);
 	return 0;
 }
 
 int vsock_transport_unregister(const vsock_transport_ops*ops){
+	list_queue dropped=(list_queue)list_queue_initiator;
 	vsock_transport_endpoint*endpoint;
+	list*node,*next;
 	if(unlikely(!ops))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport!=ops){
@@ -496,14 +505,39 @@ int vsock_transport_unregister(const vsock_transport_ops*ops){
 	vsock_transport=NULL;
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
-		endpoint->closed=true;
-		endpoint->connect_deadline=0;
-		if(!vsock_transport_error_pending_locked(endpoint))
-			vsock_transport_set_error_locked(endpoint,ECONNRESET);
+		if(endpoint->ops!=ops){
+			spinlock_unlock(&endpoint->lock);
+			continue;
+		}
+		if(endpoint->listener)endpoint->ops=NULL;
+		else{
+			endpoint->closed=true;
+			endpoint->connect_deadline=0;
+			if(!vsock_transport_error_pending_locked(endpoint))
+				vsock_transport_set_error_locked(endpoint,ECONNRESET);
+		}
 		vsock_host_wake(endpoint);
 		spinlock_unlock(&endpoint->lock);
 	}
+	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
+		if(!endpoint->listener)continue;
+		spinlock_lock(&endpoint->lock);
+		for(node=endpoint->pending.head;node;node=next){
+			next=node->next;
+			container_val(child,node,vsock_transport_endpoint,pending_node);
+			if(child->ops!=ops||!child->closed)continue;
+			list_queue_remove(&endpoint->pending,node);
+			child->pending_accept=false;
+			list_queue_push(&dropped,node);
+		}
+		spinlock_unlock(&endpoint->lock);
+	}
 	spinlock_unlock(&vsock_transport_lock);
+	while((node=list_queue_pop(&dropped))){
+		container_val(child,node,vsock_transport_endpoint,pending_node);
+		vsock_transport_endpoint_remove(child);
+		vsock_transport_endpoint_put(child);
+	}
 	return 0;
 }
 

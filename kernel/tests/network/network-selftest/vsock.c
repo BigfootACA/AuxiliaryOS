@@ -1372,6 +1372,50 @@ static int network_selftest_vsock_transport_reset(void){
 			"report and consume AF_VSOCK receive overflow through SO_ERROR"
 		);
 	}
+	if(accepted){
+		vsock_test_close_detached=false;
+		file_unref(accepted);
+		accepted=NULL;
+		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
+	}
+	if(listener&&local.length==sizeof(listener_address)){
+		file*replacement=NULL;
+		int lifecycle_result;
+		check(
+			socket_listen(socket_from_file(listener),1)==0&&vsock_transport_rx(
+				46U,62003U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+			)==0,
+			"queue an AF_VSOCK connection before transport unregister"
+		);
+		lifecycle_result=vsock_transport_unregister(&vsock_test_transport);
+		if(!lifecycle_result)registered=false;
+		check(lifecycle_result==0,"unregister a transport with an active AF_VSOCK listener");
+		if(!lifecycle_result){
+			check(
+				!(file_poll(listener,NULL)&(POLLERR|POLLHUP))&&socket_accept(
+					socket_from_file(listener),SOCK_NONBLOCK,NULL,&replacement
+				)==EAGAIN&&replacement==NULL&&vsock_transport_rx(
+					47U,62004U,VMADDR_CID_LOCAL,listener_address.svm_port,
+					2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+				)==ENOENT,
+				"preserve the AF_VSOCK listener and discard its stale pending connection"
+			);
+			lifecycle_result=vsock_transport_register(&vsock_test_transport);
+			if(!lifecycle_result)registered=true;
+			check(lifecycle_result==0,"register a replacement AF_VSOCK transport");
+		}
+		if(registered)check(
+			vsock_transport_rx(
+				47U,62004U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+			)==0&&socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&replacement
+			)==0&&replacement!=NULL,
+			"reuse an AF_VSOCK listener after transport replacement"
+		);
+		if(replacement)file_unref(replacement);
+	}
 	done:
 	if(accepted){
 		vsock_test_close_detached=false;
