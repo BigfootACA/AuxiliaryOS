@@ -1194,6 +1194,7 @@ static int vsock_host_listener_request(
 	r=vsock_host_endpoint_register(
 		NULL,&local,&peer,false,true,&child
 	);
+	if(r==EADDRINUSE)return 0;
 	if(r)return r;
 	spinlock_lock(&child->lock);
 	child->connected=true;

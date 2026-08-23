@@ -1200,8 +1200,12 @@ static int network_selftest_vsock_transport_reset(void){
 			vsock_transport_rx(
 				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
-			)==0&&vsock_test_accept_buffer_size==64U*1024U,
-			"advertise a pending AF_VSOCK connection's inherited buffer"
+			)==0&&vsock_test_accept_buffer_size==64U*1024U&&
+			vsock_transport_rx(
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
+				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
+			)==0,
+			"ignore a duplicate pending AF_VSOCK request without sending reset"
 		);
 		check(
 			vsock_test_buffer_set(
@@ -1212,8 +1216,10 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			socket_accept(
 				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
-			)==0&&accepted!=NULL,
-			"keep AF_VSOCK listeners active after transport reset"
+			)==0&&accepted!=NULL&&socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&pending_client
+			)==EAGAIN&&pending_client==NULL,
+			"accept one child for duplicate AF_VSOCK transport requests"
 		);
 	}
 	if(accepted){
