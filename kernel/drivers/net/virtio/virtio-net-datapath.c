@@ -444,9 +444,16 @@ int vnet_rx_worker(void*arg){
 					.info=packet_info,
 				};
 				context.info.offload.checksum_state=NETDEV_CHECKSUM_VALIDATED;
-				if(netdev_gso_segment_tcp(
+				if(
+					offload.gso_type==NETDEV_GSO_UDPV4||
+					offload.gso_type==NETDEV_GSO_UDPV6
+				)r=netdev_gso_segment_udp(
 					packet,length,&offload,vnet_receive_segment,&context
-				)!=0)rx_error=true;
+				);
+				else r=netdev_gso_segment_tcp(
+					packet,length,&offload,vnet_receive_segment,&context
+				);
+				if(r)rx_error=true;
 			}else{
 				packet_info.offload=offload;
 				(void)ethernet_receive_info(

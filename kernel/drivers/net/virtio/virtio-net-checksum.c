@@ -28,6 +28,8 @@ typedef struct vnet_checksum_layout{
 	size_t length;
 	uint32_t pseudo_sum;
 	uint16_t offset;
+	uint8_t protocol;
+	bool ipv6;
 }vnet_checksum_layout;
 
 static uint16_t vnet_checksum_read_be16(const uint8_t*data){
@@ -90,6 +92,7 @@ static bool vnet_checksum_transport(
 	layout->start=start;
 	layout->length=length;
 	layout->offset=checksum_offset;
+	layout->protocol=protocol;
 	return true;
 }
 
@@ -120,6 +123,7 @@ static bool vnet_checksum_ipv4(
 	pseudo[3]=(uint8_t)transport_length;
 	sum=vnet_checksum_partial(ip+12,8,0);
 	layout->pseudo_sum=vnet_checksum_partial(pseudo,sizeof(pseudo),sum);
+	layout->ipv6=false;
 	return true;
 }
 
@@ -158,6 +162,7 @@ static bool vnet_checksum_ipv6(
 	pseudo[7]=protocol;
 	sum=vnet_checksum_partial(ip+8,32,0);
 	layout->pseudo_sum=vnet_checksum_partial(pseudo,sizeof(pseudo),sum);
+	layout->ipv6=true;
 	return true;
 }
 
@@ -290,6 +295,17 @@ int vnet_prepare_rx_offload(
 	}else if(gso_type==VIRTIO_NET_HDR_GSO_TCPV6){
 		feature=BIT(VIRTIO_NET_F_GUEST_TSO6);
 		offload->gso_type=NETDEV_GSO_TCPV6;
+	}else if(gso_type==VIRTIO_NET_HDR_GSO_UDP_L4){
+		if(
+			ecn||!(flags&VIRTIO_NET_HDR_F_NEEDS_CSUM)||
+			!(net->vdev->features&BIT(VIRTIO_NET_F_GUEST_CSUM))||
+			!vnet_checksum_parse(packet,length,&layout)||
+			layout.protocol!=IPPROTO_UDP
+		)RET(EPROTO);
+		feature=BIT(
+			layout.ipv6?VIRTIO_NET_F_GUEST_USO6:VIRTIO_NET_F_GUEST_USO4
+		);
+		offload->gso_type=layout.ipv6?NETDEV_GSO_UDPV6:NETDEV_GSO_UDPV4;
 	}else RET(EPROTO);
 	if(!(net->vdev->features&feature))RET(EPROTO);
 	if(ecn&&!(net->vdev->features&BIT(VIRTIO_NET_F_GUEST_ECN)))RET(EPROTO);
@@ -316,6 +332,10 @@ int vnet_prepare_rx_offload(
 	offload->header_length=header_length;
 	offload->gso_size=gso_size;
 	offload->ecn=ecn;
+	if(
+		(offload->gso_type==NETDEV_GSO_UDPV4||offload->gso_type==NETDEV_GSO_UDPV6)&&
+		(start!=layout.start||offset!=layout.offset||header_length!=start+VNET_UDP_HEADER)
+	)RET(EPROTO);
 	return 0;
 }
 

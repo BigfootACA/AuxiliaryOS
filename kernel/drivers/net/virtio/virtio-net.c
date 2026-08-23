@@ -47,6 +47,9 @@
 #define VNET_GUEST_TSO_FEATURES ( \
 	BIT(VIRTIO_NET_F_GUEST_TSO4)|BIT(VIRTIO_NET_F_GUEST_TSO6) \
 )
+#define VNET_GUEST_USO_FEATURES ( \
+	BIT(VIRTIO_NET_F_GUEST_USO4)|BIT(VIRTIO_NET_F_GUEST_USO6) \
+)
 
 virtio_net*vnet_from_dev(net_device*dev){
 	virtio_net**private=netdev_priv(dev);
@@ -199,7 +202,7 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	if(!pair->rxq||!pair->txq)RET(errno?:ENOMEM);
 	virtio_queue_set_callback(pair->rxq,vnet_irq);
 	virtio_queue_set_callback(pair->txq,vnet_irq);
-	pair->rx_frame_size=net->guest_tso?VNET_GSO_MAX_SIZE:(size_t)net->mtu+ETH_HLEN;
+	pair->rx_frame_size=net->guest_gso?VNET_GSO_MAX_SIZE:(size_t)net->mtu+ETH_HLEN;
 	pair->rx_frame=malloc(pair->rx_frame_size);
 	if(unlikely(!pair->rx_frame))RET(ENOMEM);
 	if((r=vnet_alloc_buffers(net,&pair->rx,pair->rx_count,net->buffer_size))!=0)return r;
@@ -266,6 +269,7 @@ static int vnet_probe(virtio_device*vdev){
 		(vdev->device_features&BIT(VIRTIO_NET_F_MRG_RXBUF))
 	){
 		wanted|=vdev->device_features&VNET_GUEST_TSO_FEATURES;
+		wanted|=vdev->device_features&VNET_GUEST_USO_FEATURES;
 		if((wanted&VNET_GUEST_TSO_FEATURES)&&
 			(vdev->device_features&BIT(VIRTIO_NET_F_GUEST_ECN)))
 			wanted|=BIT(VIRTIO_NET_F_GUEST_ECN);
@@ -326,7 +330,7 @@ static int vnet_probe(virtio_device*vdev){
 		}
 	}
 	net->mergeable_rx=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))!=0;
-	net->guest_tso=(vdev->features&VNET_GUEST_TSO_FEATURES)!=0;
+	net->guest_gso=(vdev->features&(VNET_GUEST_TSO_FEATURES|VNET_GUEST_USO_FEATURES))!=0;
 	if(net->hash_report)net->header_length=VNET_HASH_HDR_LEN;
 	else net->header_length=net->mergeable_rx||
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
@@ -469,6 +473,7 @@ static virtio_driver vnet_driver={
 		BIT(VIRTIO_NET_F_CTRL_VLAN)|
 		BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)|
 		BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)|
+		BIT(VIRTIO_NET_F_GUEST_USO4)|BIT(VIRTIO_NET_F_GUEST_USO6)|
 		BIT(VIRTIO_NET_F_GUEST_HDRLEN)|BIT(VIRTIO_NET_F_RSS)|
 		BIT(VIRTIO_NET_F_SPEED_DUPLEX)|
 		BIT(VNET_F_ANY_LAYOUT),

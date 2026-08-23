@@ -40,6 +40,8 @@
 #define VIRTIO_NET_F_MQ 22
 #define VIRTIO_NET_F_CTRL_MAC_ADDR 23
 #define VNET_F_ANY_LAYOUT 27
+#define VIRTIO_NET_F_GUEST_USO4 54
+#define VIRTIO_NET_F_GUEST_USO6 55
 #define VIRTIO_NET_F_HASH_REPORT 57
 #define VIRTIO_NET_F_GUEST_HDRLEN 59
 #define VIRTIO_NET_F_RSS 60
@@ -67,6 +69,7 @@
 #define VIRTIO_NET_HDR_GSO_NONE 0U
 #define VIRTIO_NET_HDR_GSO_TCPV4 1U
 #define VIRTIO_NET_HDR_GSO_TCPV6 4U
+#define VIRTIO_NET_HDR_GSO_UDP_L4 5U
 #define VIRTIO_NET_HDR_GSO_ECN 0x80U
 #define VIRTIO_NET_HASH_REPORT_NONE 0U
 #define VIRTIO_NET_HASH_REPORT_IPV4 1U
@@ -190,7 +193,7 @@ struct virtio_net{
 	bool admin_up;
 	bool carrier_up;
 	bool mergeable_rx;
-	bool guest_tso;
+	bool guest_gso;
 	bool rss_enabled;
 	bool hash_report;
 	bool config_pending;
