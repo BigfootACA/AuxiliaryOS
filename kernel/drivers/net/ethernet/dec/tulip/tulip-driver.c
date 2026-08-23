@@ -288,7 +288,7 @@ static void tulip_remove(pci_dev*pdev){
 
 bool tulip_interrupt(unsigned irq,void*arg){
 	tulip_private*p=arg;
-	uint32_t status;
+	uint32_t raw,status;
 	uintn_t flags;
 	(void)irq;
 	if(unlikely(!p))return false;
@@ -298,7 +298,19 @@ bool tulip_interrupt(unsigned irq,void*arg){
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
 	}
-	status=tulip_read32(p,TULIP_CSR5)&TULIP_STATUS_IRQ_MASK;
+	raw=tulip_read32(p,TULIP_CSR5);
+	if(raw==UINT32_MAX){
+		flags=spinlock_lock_irqsave(&p->lock);
+		p->running=false;
+		p->stopping=true;
+		__atomic_store_n(&p->removing,true,__ATOMIC_RELEASE);
+		wait_queue_wake_all(&p->worker_wait);
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)netdev_set_carrier(p->netdev,false);
+		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
+		return true;
+	}
+	status=raw&TULIP_STATUS_IRQ_MASK;
 	if(!status){
 		__atomic_sub_fetch(&p->irq_active,1,__ATOMIC_RELEASE);
 		return false;
