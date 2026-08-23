@@ -1,0 +1,243 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"test.h"
+#include"../text-editor-private.h"
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<string.h>
+
+static text_editor_test_backend backend;
+static gui_text_editor editor;
+static uint8_t pixels[640*400*4];
+
+static struct window_event input_event(
+	uint32_t type,int64_t x,int64_t y,uint16_t code,int32_t value
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=1,
+		.input={
+			.local_x=x,
+			.local_y=y,
+			.input_type=type==WINDOW_EVENT_KEYBOARD_KEY||
+				type==WINDOW_EVENT_POINTER_BUTTON?EV_KEY:
+				type==WINDOW_EVENT_POINTER_AXIS?EV_REL:EV_ABS,
+			.input_code=code,
+			.input_value=value,
+		},
+	};
+}
+
+static int editor_event(struct window_event*event){
+	return gui_text_editor_handle_window_event(
+		&editor,event,640,400,gui_font_builtin()
+	);
+}
+
+static int editor_key(uint16_t code,int32_t value){
+	struct window_event event=input_event(
+		WINDOW_EVENT_KEYBOARD_KEY,0,0,code,value
+	);
+	return editor_event(&event);
+}
+
+static void setup_input(void){
+	text_editor_test_backend_reset(&backend);
+	text_editor_test_check(gui_text_editor_init(
+		&editor,&text_editor_test_backend_ops,&backend
+	)==0,"input fixture initializes the editor");
+}
+
+static void test_routed_keyboard(void){
+	struct window_event event;
+	setup_input();
+	event=input_event(WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_A,1);
+	event.flags=0;
+	text_editor_test_check(editor_event(&event)==0&&!editor.document.length,
+		"keyboard input without a routed target is ignored");
+	event.flags=WINDOW_EVENT_HAS_TARGET,event.version++;
+	errno=0;
+	text_editor_test_check(editor_event(&event)<0&&errno==EPROTO,
+		"routed input rejects a mismatched Window ABI version");
+	text_editor_test_check(editor_key(KEY_A,1)>0&&editor_key(KEY_LEFTSHIFT,1)==0&&
+		editor_key(KEY_B,1)>0&&editor_key(KEY_LEFTSHIFT,0)==0&&
+		!strcmp(editor.document.text,"aB"),
+		"keyboard mapping inserts printable text and tracks Shift state");
+	text_editor_test_check(editor_key(KEY_LEFTCTRL,1)==0&&editor_key(KEY_Z,1)>0&&
+		editor_key(KEY_LEFTCTRL,0)==0&&!strcmp(editor.document.text,"a"),
+		"Ctrl+Z dispatches undo through the routed keyboard stream");
+	event=input_event(WINDOW_EVENT_KEYBOARD_FOCUS_OUT,0,0,0,0);
+	editor_key(KEY_LEFTCTRL,1);
+	text_editor_test_check(editor_event(&event)>0&&!editor.control_pressed&&!editor.focused,
+		"focus loss clears transient modifier and pointer state");
+	gui_text_editor_destroy(&editor);
+}
+
+static void test_prompts_and_confirmation(void){
+	setup_input();
+	memcpy(backend.load_data,"opened",7),backend.load_length=6;
+	editor_key(KEY_LEFTCTRL,1);
+	text_editor_test_check(editor_key(KEY_O,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_OPEN,"Ctrl+O opens the modal path input");
+	editor_key(KEY_LEFTCTRL,0);
+	editor_key(KEY_SLASH,1),editor_key(KEY_F,1),editor_key(KEY_I,1);
+	editor_key(KEY_L,1),editor_key(KEY_E,1);
+	text_editor_test_check(editor_key(KEY_ENTER,1)>0&&
+		!strcmp(backend.loaded_path,"/file")&&!strcmp(editor.document.text,"opened"),
+		"the path prompt accepts routed text and submits an open operation");
+	editor_key(KEY_X,1);
+	editor_key(KEY_LEFTCTRL,1);
+	text_editor_test_check(editor_key(KEY_N,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD,
+		"dirty keyboard new enters the unsaved confirmation state");
+	editor_key(KEY_LEFTCTRL,0);
+	text_editor_test_check(editor_key(KEY_ESC,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!strcmp(editor.document.text,"openedx"),
+		"Escape cancels unsaved confirmation without changing the document");
+	gui_text_editor_destroy(&editor);
+}
+
+static void test_recoverable_open_failure(void){
+	setup_input();
+	backend.load_error=EACCES;
+	editor_key(KEY_LEFTCTRL,1);
+	text_editor_test_check(editor_key(KEY_O,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_OPEN,
+		"open failure fixture enters the path prompt");
+	editor_key(KEY_LEFTCTRL,0);
+	editor_key(KEY_SLASH,1),editor_key(KEY_B,1);
+	editor_key(KEY_A,1),editor_key(KEY_D,1);
+	errno=0;
+	text_editor_test_check(editor_key(KEY_ENTER,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_OPEN&&editor.status_code==EACCES&&
+		!strcmp(backend.loaded_path,"/bad")&&!editor.document.length,
+		"recoverable open errors remain in the GUI event loop and preserve the document");
+	text_editor_test_check(editor_key(KEY_ESC,1)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT,
+		"a failed open prompt remains cancellable");
+	gui_text_editor_destroy(&editor);
+}
+
+static void test_pointer_regions_and_toolbar(void){
+	struct window_event event;
+	setup_input();
+	gui_text_editor_insert(&editor,"abc",3);
+	gui_text_edit_set_selection(&editor.document,1,0);
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		TEXT_EDITOR_GUTTER_WIDTH+TEXT_EDITOR_TEXT_PADDING,
+		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+
+			TEXT_EDITOR_TEXT_PADDING,
+		BTN_LEFT,1
+	);
+	text_editor_test_check(editor_event(&event)>0&&
+		!gui_text_edit_has_selection(&editor.document),
+		"clicking the selected cursor position reports selection clearing");
+	event.input.input_value=0;
+	editor_event(&event);
+	gui_text_editor_set_cursor(&editor,2,false);
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,100,TEXT_EDITOR_TOOLBAR_HEIGHT+2,
+		BTN_LEFT,1
+	);
+	text_editor_test_check(editor_event(&event)==0&&editor.document.cursor==2&&
+		!editor.pointer_down&&!editor.pointer_selecting,
+		"path-bar clicks cannot reposition the document cursor");
+	event.input.local_y=399;
+	text_editor_test_check(editor_event(&event)==0&&editor.document.cursor==2&&
+		!editor.pointer_down&&!editor.pointer_selecting,
+		"status-bar clicks cannot reposition the document cursor");
+	event=input_event(WINDOW_EVENT_POINTER_BUTTON,60,10,BTN_LEFT,1);
+	text_editor_test_check(editor_event(&event)==0&&editor.pointer_down&&
+		editor.pointer_toolbar&&editor.pointer_action==GUI_TEXT_EDITOR_ACTION_OPEN,
+		"toolbar press records its pending action");
+	event.input.input_value=0;
+	text_editor_test_check(editor_event(&event)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_OPEN&&!editor.pointer_down&&
+		!editor.pointer_toolbar&&!editor.pointer_selecting&&
+		editor.pointer_action==(gui_text_editor_action)-1,
+		"toolbar release clears transient pointer state before dispatch");
+	gui_text_editor_destroy(&editor);
+}
+
+static void test_pointer_touch_and_scroll(void){
+	struct window_event event;
+	gui_canvas canvas;
+	gui_theme theme;
+	gui_rect frame={0,0,640,400};
+	uint64_t before;
+	char lines[256];
+	size_t length=0;
+	setup_input();
+	for(unsigned line=0;line<80;line++)lines[length++]='x',lines[length++]='\n';
+	gui_text_editor_insert(&editor,lines,length);
+	gui_theme_default(&theme);
+	text_editor_test_check(gui_canvas_init(
+		&canvas,pixels,sizeof(pixels),640,400,640*4,GUI_PIXEL_ARGB8888
+	)==0&&gui_text_editor_render(
+		&editor,&canvas,&frame,gui_font_builtin(),&theme
+	)==0,"editor renders its toolbar, document, status, selection, and caret");
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		TEXT_EDITOR_GUTTER_WIDTH+TEXT_EDITOR_TEXT_PADDING+1,
+		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+
+			TEXT_EDITOR_TEXT_PADDING+1,
+		BTN_LEFT,1
+	);
+	text_editor_test_check(editor_event(&event)>=0&&editor.document.cursor<=1,
+		"pointer hit testing places the cursor in the visible document line");
+	event.type=WINDOW_EVENT_POINTER_MOTION;
+	event.input.input_type=EV_ABS;
+	event.input.local_x+=gui_font_builtin()->advance;
+	text_editor_test_check(editor_event(&event)>=0&&
+		gui_text_edit_has_selection(&editor.document),
+		"pointer drag extends a text selection from its stable anchor");
+	event.type=WINDOW_EVENT_POINTER_BUTTON,event.input.input_type=EV_KEY;
+	event.input.input_value=0;
+	text_editor_test_check(editor_event(&event)>=0&&!editor.pointer_selecting,
+		"primary-button release completes pointer selection");
+	event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,TEXT_EDITOR_GUTTER_WIDTH+8,
+		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+8,BTN_TOUCH,1
+	);
+	event.input.slot=4;
+	text_editor_test_check(editor_event(&event)>=0&&editor.touch_active,
+		"one routed touch contact begins caret selection");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=5,event.input.input_value=0;
+	text_editor_test_check(editor_event(&event)==0&&editor.touch_active,
+		"a different touch slot cannot release the active contact");
+	event.input.slot=4;
+	text_editor_test_check(editor_event(&event)>=0&&!editor.touch_active,
+		"the matching touch slot completes selection");
+	gui_scroll_to(&editor.scroll,0,gui_scroll_max_offset(
+		&editor.scroll,GUI_SCROLL_VERTICAL
+	));
+	before=editor.scroll.offset_y;
+	event=input_event(WINDOW_EVENT_POINTER_AXIS,100,100,REL_WHEEL,1);
+	text_editor_test_check(editor_event(&event)>0&&editor.scroll.offset_y<before,
+		"wheel input scrolls the bounded document viewport");
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_FIND,NULL
+	)>0,"find opens a modal prompt for scroll isolation");
+	before=editor.scroll.offset_y;
+	text_editor_test_check(editor_event(&event)==0&&editor.scroll.offset_y==before,
+		"wheel input cannot move the document behind a modal prompt");
+	gui_text_editor_dispatch(&editor,GUI_TEXT_EDITOR_ACTION_CANCEL,NULL);
+	gui_text_edit_set_selection(&editor.document,0,editor.document.length);
+	text_editor_test_check(gui_text_editor_delete(&editor,false)>0&&
+		gui_text_editor_render(
+			&editor,&canvas,&frame,gui_font_builtin(),&theme
+		)==0&&editor.scroll.offset_y==0,
+		"rendering clamps stale scrolling after the document becomes shorter");
+	gui_text_editor_destroy(&editor);
+}
+
+void text_editor_input_selftest(void){
+	test_routed_keyboard();
+	test_prompts_and_confirmation();
+	test_recoverable_open_failure();
+	test_pointer_regions_and_toolbar();
+	test_pointer_touch_and_scroll();
+}

@@ -12,6 +12,7 @@ initramfs-deps := \
 	$(O)/user/nettools.stripped.elf \
 	$(O)/user/calculator.stripped.elf \
 	$(O)/user/file-manager.stripped.elf \
+	$(O)/user/text-editor.stripped.elf \
 	$(O)/user/settings.stripped.elf \
 	$(O)/user/system-monitor.stripped.elf \
 	$(O)/user/sh.stripped.elf \
@@ -35,6 +36,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
 	@cp $(O)/user/calculator.stripped.elf $(INITRAMFS_DIR)/bin/calculator
 	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager
+	@cp $(O)/user/text-editor.stripped.elf $(INITRAMFS_DIR)/bin/text-editor
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings
 	@cp $(O)/user/system-monitor.stripped.elf $(INITRAMFS_DIR)/bin/system-monitor
 	@for app in arp arping ifconfig ip ping route;do \
