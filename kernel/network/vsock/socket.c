@@ -514,7 +514,7 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 	uint32_t local_cid;
 	if(unlikely(
 		!ops||!ops->get_local_cid||!ops->connect||!ops->send||
-		!ops->shutdown
+		!ops->shutdown||(!ops->reserve!=!ops->release)
 	))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport){
@@ -1396,6 +1396,44 @@ static int vsock_host_connect(
 	return SETERR(r);
 }
 
+static int vsock_host_reserve_seqpacket(
+	vsock_transport_endpoint*endpoint,const vsock_transport_ops*ops,
+	size_t length,size_t frames,uint32_t flags,uint64_t deadline
+){
+	uint64_t now;
+	int r=0;
+	if(unlikely(!endpoint||!ops||!ops->reserve||!ops->release||!length||!frames))RET(EOPNOTSUPP);
+	spinlock_lock(&endpoint->lock);
+	for(;;){
+		r=vsock_transport_take_error_locked(endpoint);
+		if(!r&&(
+			endpoint->closed||endpoint->write_shutdown||
+			endpoint->peer_receive_shutdown
+		))r=EPIPE;
+		else if(!r&&!endpoint->connected)r=ENOTCONN;
+		else if(!r&&vsock_transport_credit_locked(endpoint)>=length){
+			r=ops->reserve(frames);
+			if(!r){
+				endpoint->tx_count+=(uint32_t)length;
+				break;
+			}
+			if(r==ENOSPC)r=EAGAIN;
+		}else if(!r)r=EAGAIN;
+		if(r!=EAGAIN||has_bit(flags,MSG_DONTWAIT))break;
+		if(deadline){
+			now=timer_read_milliseconds();
+			if(now>=deadline)break;
+			r=wait_queue_wait_guarded_timeout(
+				&endpoint->write_wait,&endpoint->lock,deadline-now
+			);
+			if(r==ETIMEDOUT)r=EAGAIN;
+		}else r=wait_queue_wait_guarded(&endpoint->write_wait,&endpoint->lock);
+		if(r)break;
+	}
+	spinlock_unlock(&endpoint->lock);
+	return r;
+}
+
 static int vsock_host_sendmsg(
 	socket*sock,socket_message*message,size_t*sent
 ){
@@ -1403,10 +1441,10 @@ static int vsock_host_sendmsg(
 	const vsock_transport_ops*ops=NULL;
 	uint8_t*data=NULL;
 	uint64_t timeout,deadline=0,now;
-	size_t done=0,chunk,max_payload;
+	size_t done=0,chunk,max_payload,frame_count=0,reserved_frames=0;
 	uint32_t credit,transport_flags;
 	uint16_t type=0;
-	bool seqpacket=false,send_locked=false;
+	bool seqpacket=false,send_locked=false,seqpacket_credit=false;
 	int r=0;
 	if(sent)*sent=0;
 	if(unlikely(!message))RET(EINVAL);
@@ -1451,64 +1489,81 @@ static int vsock_host_sendmsg(
 	if(r||!message->length)goto done;
 	max_payload=ops->max_payload?:message->length;
 	max_payload=MIN(max_payload,message->length);
-	if(unlikely(!(data=malloc(max_payload)))){
+	frame_count=1U+(message->length-1U)/max_payload;
+	if(unlikely(!(data=malloc(seqpacket?message->length:max_payload)))){
 		r=ENOMEM;
 		goto done;
 	}
+	if(seqpacket&&(r=socket_message_read(message,0,data,message->length))!=0)goto done;
 	timeout=socket_send_timeout_ms(sock);
 	if(timeout){
 		now=timer_read_milliseconds();
 		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	}
+	if(seqpacket){
+		r=vsock_host_reserve_seqpacket(
+			endpoint,ops,message->length,frame_count,message->flags,deadline
+		);
+		if(r)goto done;
+		reserved_frames=frame_count;
+		seqpacket_credit=true;
+	}
 	while(done<message->length){
-		spinlock_lock(&endpoint->lock);
-		for(;;){
-			r=vsock_transport_take_error_locked(endpoint);
-			if(!r&&(
-				endpoint->closed||endpoint->write_shutdown||
-				endpoint->peer_receive_shutdown
-			))r=EPIPE;
-			else if(!r&&!endpoint->connected)r=ENOTCONN;
-			else if(!r&&(credit=vsock_transport_credit_locked(endpoint))!=0&&
-				vsock_transport_writable_locked(endpoint)){
-				chunk=MIN(message->length-done,MIN(max_payload,(size_t)credit));
-				endpoint->tx_count+=(uint32_t)chunk;
-				r=0;
-			}else if(has_bit(message->flags,MSG_DONTWAIT))r=EAGAIN;
-			else{
-				if(deadline){
-					now=timer_read_milliseconds();
-					if(now>=deadline){
-						r=EAGAIN;
-						break;
-					}
-					r=wait_queue_wait_guarded_timeout(
-						&endpoint->write_wait,&endpoint->lock,deadline-now
-					);
-					if(r==ETIMEDOUT)r=EAGAIN;
-				}else r=wait_queue_wait_guarded(&endpoint->write_wait,&endpoint->lock);
-				if(!r)continue;
-			}
-			break;
-		}
-		spinlock_unlock(&endpoint->lock);
-		if(r)break;
-		if((r=socket_message_read(message,done,data,chunk))==0){
-			transport_flags=0;
-			if(seqpacket&&done+chunk==message->length){
-				transport_flags|=VSOCK_TRANSPORT_SEQ_EOM;
-				if(has_bit(message->flags,MSG_EOR))transport_flags|=VSOCK_TRANSPORT_SEQ_EOR;
-			}
-			r=ops->send(endpoint,data,chunk,transport_flags);
-		}
-		if(r){
-			bool retry;
+		chunk=MIN(message->length-done,max_payload);
+		if(!seqpacket){
 			spinlock_lock(&endpoint->lock);
-			endpoint->tx_count-=(uint32_t)chunk;
-			wait_queue_wake_all(&endpoint->write_wait);
-			retry=(r==EAGAIN||r==ENOSPC)&&
-				!has_bit(message->flags,MSG_DONTWAIT)&&!endpoint->closed;
+			for(;;){
+				r=vsock_transport_take_error_locked(endpoint);
+				if(!r&&(
+					endpoint->closed||endpoint->write_shutdown||
+					endpoint->peer_receive_shutdown
+				))r=EPIPE;
+				else if(!r&&!endpoint->connected)r=ENOTCONN;
+				else if(!r&&(credit=vsock_transport_credit_locked(endpoint))!=0&&
+					vsock_transport_writable_locked(endpoint)){
+					chunk=MIN(chunk,(size_t)credit);
+					endpoint->tx_count+=(uint32_t)chunk;
+					r=0;
+				}else if(has_bit(message->flags,MSG_DONTWAIT))r=EAGAIN;
+				else{
+					if(deadline){
+						now=timer_read_milliseconds();
+						if(now>=deadline){
+							r=EAGAIN;
+							break;
+						}
+						r=wait_queue_wait_guarded_timeout(
+							&endpoint->write_wait,&endpoint->lock,deadline-now
+						);
+						if(r==ETIMEDOUT)r=EAGAIN;
+					}else r=wait_queue_wait_guarded(&endpoint->write_wait,&endpoint->lock);
+					if(!r)continue;
+				}
+				break;
+			}
 			spinlock_unlock(&endpoint->lock);
+			if(r)break;
+			r=socket_message_read(message,done,data,chunk);
+		}
+		if(r)break;
+		transport_flags=0;
+		if(seqpacket&&done+chunk==message->length){
+			transport_flags|=VSOCK_TRANSPORT_SEQ_EOM;
+			if(has_bit(message->flags,MSG_EOR))transport_flags|=VSOCK_TRANSPORT_SEQ_EOR;
+		}
+		r=ops->send(
+			endpoint,data+(seqpacket?done:0),chunk,transport_flags,seqpacket
+		);
+		if(r){
+			bool retry=false;
+			if(!seqpacket){
+				spinlock_lock(&endpoint->lock);
+				endpoint->tx_count-=(uint32_t)chunk;
+				wait_queue_wake_all(&endpoint->write_wait);
+				retry=(r==EAGAIN||r==ENOSPC)&&
+					!has_bit(message->flags,MSG_DONTWAIT)&&!endpoint->closed;
+				spinlock_unlock(&endpoint->lock);
+			}
 			if(r==ENOSPC)r=EAGAIN;
 			if(retry){
 				r=0;
@@ -1516,9 +1571,17 @@ static int vsock_host_sendmsg(
 			}
 			break;
 		}
+		if(seqpacket)reserved_frames--;
 		done+=chunk;
 	}
 	done:
+	if(seqpacket_credit&&done<message->length){
+		spinlock_lock(&endpoint->lock);
+		endpoint->tx_count-=(uint32_t)(message->length-done);
+		wait_queue_wake_all(&endpoint->write_wait);
+		spinlock_unlock(&endpoint->lock);
+	}
+	if(reserved_frames&&ops&&ops->release)ops->release(reserved_frames);
 	if(send_locked)mutex_unlock(&endpoint->send_lock);
 	free(data);
 	vsock_transport_endpoint_put(endpoint);

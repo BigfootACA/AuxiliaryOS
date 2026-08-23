@@ -34,8 +34,12 @@ struct vsock_transport_ops{
 	uint32_t(*get_local_cid)(void);
 	int(*connect)(vsock_transport_endpoint*endpoint);
 	int(*accept)(vsock_transport_endpoint*endpoint);
-	int(*send)(vsock_transport_endpoint*endpoint,
-		const void*data,size_t length,uint32_t flags);
+	int(*reserve)(size_t frames);
+	void(*release)(size_t frames);
+	int(*send)(
+		vsock_transport_endpoint*endpoint,const void*data,size_t length,
+		uint32_t flags,bool reserved
+	);
 	int(*credit)(vsock_transport_endpoint*endpoint,uint32_t fwd_count);
 	int(*unsent_bytes)(vsock_transport_endpoint*endpoint,size_t*out);
 	bool(*writable)(void);

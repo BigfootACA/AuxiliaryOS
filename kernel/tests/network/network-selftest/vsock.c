@@ -57,9 +57,16 @@ static void vsock_test_transport_close(vsock_transport_endpoint*endpoint){
 static unsigned vsock_test_send_count;
 static size_t vsock_test_send_lengths[VSOCK_TEST_MAX_SENDS];
 static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
+static bool vsock_test_send_reserved[VSOCK_TEST_MAX_SENDS];
 static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
 static size_t vsock_test_send_bytes;
 static int vsock_test_send_error;
+static int vsock_test_reserve_error;
+static size_t vsock_test_reserved_frames;
+static size_t vsock_test_reserve_calls;
+static size_t vsock_test_reserve_requested;
+static size_t vsock_test_release_calls;
+static size_t vsock_test_released_frames;
 static size_t vsock_test_unsent_bytes;
 static unsigned vsock_test_unsent_count;
 static bool vsock_test_writable=true;
@@ -72,18 +79,42 @@ static void vsock_test_send_reset(void){
 	vsock_test_send_bytes=0;
 	memzero(vsock_test_send_lengths,sizeof(vsock_test_send_lengths));
 	memzero(vsock_test_send_flags,sizeof(vsock_test_send_flags));
+	memzero(vsock_test_send_reserved,sizeof(vsock_test_send_reserved));
 	memzero(vsock_test_send_data,sizeof(vsock_test_send_data));
+	vsock_test_reserve_calls=0;
+	vsock_test_reserve_requested=0;
+	vsock_test_release_calls=0;
+	vsock_test_released_frames=0;
+}
+
+static int vsock_test_transport_reserve(size_t frames){
+	vsock_test_reserve_calls++;
+	vsock_test_reserve_requested=frames;
+	if(vsock_test_reserve_error)return vsock_test_reserve_error;
+	vsock_test_reserved_frames+=frames;
+	return 0;
+}
+
+static void vsock_test_transport_release(size_t frames){
+	vsock_test_release_calls++;
+	vsock_test_released_frames+=frames;
+	vsock_test_reserved_frames-=MIN(frames,vsock_test_reserved_frames);
 }
 
 static int vsock_test_transport_send(
 	vsock_transport_endpoint*endpoint,const void*data,size_t length,
-	uint32_t flags
+	uint32_t flags,bool reserved
 ){
 	(void)endpoint;
 	if(vsock_test_send_error)return vsock_test_send_error;
+	if(reserved){
+		if(!vsock_test_reserved_frames)RET(EINVAL);
+		vsock_test_reserved_frames--;
+	}
 	if(vsock_test_send_count<VSOCK_TEST_MAX_SENDS){
 		vsock_test_send_lengths[vsock_test_send_count]=length;
 		vsock_test_send_flags[vsock_test_send_count]=flags;
+		vsock_test_send_reserved[vsock_test_send_count]=reserved;
 	}
 	vsock_test_send_count++;
 	if(
@@ -148,6 +179,8 @@ static const vsock_transport_ops vsock_test_transport={
 	.get_local_cid=vsock_test_transport_local_cid,
 	.connect=vsock_test_transport_connect,
 	.accept=vsock_test_transport_accept,
+	.reserve=vsock_test_transport_reserve,
+	.release=vsock_test_transport_release,
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
 	.unsent_bytes=vsock_test_transport_unsent_bytes,
@@ -1414,12 +1447,40 @@ static int network_selftest_vsock_transport_reset(void){
 			.flags=MSG_EOR,
 		};
 		vsock_test_send_reset();
+		vsock_test_reserve_error=ENOSPC;
+		record_message.flags=MSG_EOR|MSG_DONTWAIT;
+		check(
+			socket_sendmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==EAGAIN&&transferred==0&&vsock_test_send_count==0&&
+			vsock_test_reserve_calls==1U&&vsock_test_reserve_requested==2U&&
+			vsock_test_reserved_frames==0&&vsock_test_release_calls==0,
+			"reserve every AF_VSOCK seqpacket frame before nonblocking output"
+		);
+		vsock_test_reserve_error=0;
+		record_message.flags=MSG_EOR;
+		vsock_test_send_reset();
+		vsock_test_send_error=ENOMEM;
+		check(
+			socket_sendmsg(
+				socket_from_file(accepted),&record_message,&transferred
+			)==ENOMEM&&transferred==0&&vsock_test_send_count==0&&
+			vsock_test_reserve_calls==1U&&vsock_test_reserve_requested==2U&&
+			vsock_test_reserved_frames==0&&vsock_test_release_calls==1U&&
+			vsock_test_released_frames==2U,
+			"release an AF_VSOCK seqpacket reservation after transport failure"
+		);
+		vsock_test_send_error=0;
+		vsock_test_send_reset();
 		check(
 			socket_sendmsg(
 				socket_from_file(accepted),&record_message,&transferred
 			)==0&&transferred==sizeof(send_payload)&&
+			vsock_test_reserve_calls==1U&&vsock_test_reserve_requested==2U&&
+			vsock_test_reserved_frames==0&&vsock_test_release_calls==0&&
 			vsock_test_send_count==2U&&
 			vsock_test_send_lengths[0]==4U&&vsock_test_send_lengths[1]==1U&&
+			vsock_test_send_reserved[0]&&vsock_test_send_reserved[1]&&
 			vsock_test_send_flags[0]==0&&
 			vsock_test_send_flags[1]==(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR)&&
 			!memcmp(vsock_test_send_data,send_payload,sizeof(send_payload)),
