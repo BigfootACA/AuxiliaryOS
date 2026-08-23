@@ -1581,9 +1581,18 @@ int network_selftest_vsock(void){
 	if(listener&&client){
 		check(
 			socket_accept(socket_from_file(listener),SOCK_NONBLOCK,&peer,&accepted)==0&&
-			accepted!=NULL,
+			accepted!=NULL&&peer.length==sizeof(peer_address),
 			"accept a local AF_VSOCK connection"
 		);
+		if(peer.length==sizeof(peer_address)){
+			memcpy(&peer_address,peer.data,sizeof(peer_address));
+			check(
+				peer_address.svm_family==AF_VSOCK&&
+				peer_address.svm_cid==VMADDR_CID_LOCAL&&
+				peer_address.svm_port!=VMADDR_PORT_ANY,
+				"report a sockaddr_vm peer from local AF_VSOCK accept"
+			);
+		}
 	}
 	if(client&&accepted){
 		sockaddr_vm invalid_value={

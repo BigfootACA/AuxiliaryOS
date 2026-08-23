@@ -2179,6 +2179,8 @@ static int vsock_accept(
 ){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
 	uint64_t connect_timeout,buffer_size,buffer_min_size,buffer_max_size;
+	socket_address unix_peer;
+	sockaddr_vm value;
 	int r;
 	if((r=vsock_socket_state_add(accepted))!=0){
 		vsock_transport_endpoint_put(endpoint);
@@ -2208,8 +2210,11 @@ static int vsock_accept(
 		vsock_transport_endpoint_put(endpoint);
 		return r?SETERR(r):0;
 	}
-	return unix_operations.accept?
-		unix_operations.accept(sock,accepted,flags,peer):EOPNOTSUPP;
+	if(!unix_operations.accept)return EOPNOTSUPP;
+	r=unix_operations.accept(sock,accepted,flags,peer?&unix_peer:NULL);
+	if(r||!peer)return r;
+	if((r=vsock_from_unix_address(&unix_peer,&value))!=0)return r;
+	return vsock_address_write(peer,&value);
 }
 
 static int vsock_sendmsg(
