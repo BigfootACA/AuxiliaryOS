@@ -442,7 +442,7 @@ static bool vsock_transport_endpoint_detach_closed(
 }
 
 static vsock_transport_endpoint*vsock_transport_lookup(
-	uint64_t src_cid,uint32_t src_port,uint32_t dst_port
+	uint64_t src_cid,uint32_t src_port,uint64_t dst_cid,uint32_t dst_port
 ){
 	vsock_transport_endpoint*endpoint;
 	spinlock_lock(&vsock_transport_lock);
@@ -450,6 +450,7 @@ static vsock_transport_endpoint*vsock_transport_lookup(
 		spinlock_lock(&endpoint->lock);
 		if(
 			!endpoint->closed&&!endpoint->listener&&
+			endpoint->local.svm_cid==dst_cid&&
 			endpoint->local.svm_port==dst_port&&
 			endpoint->peer.svm_cid==src_cid&&endpoint->peer.svm_port==src_port
 		){
@@ -465,7 +466,7 @@ static vsock_transport_endpoint*vsock_transport_lookup(
 }
 
 static vsock_transport_endpoint*vsock_transport_listener_lookup(
-	uint32_t dst_port
+	uint64_t dst_cid,uint32_t dst_port
 ){
 	vsock_transport_endpoint*endpoint;
 	spinlock_lock(&vsock_transport_lock);
@@ -473,6 +474,7 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 		spinlock_lock(&endpoint->lock);
 		if(vsock_transport&&endpoint->ops==vsock_transport&&
 			!endpoint->closed&&endpoint->listener&&
+			endpoint->local.svm_cid==dst_cid&&
 			endpoint->local.svm_port==dst_port){
 			vsock_transport_endpoint_get(endpoint);
 			spinlock_unlock(&endpoint->lock);
@@ -916,11 +918,10 @@ int vsock_transport_rx(
 ){
 	vsock_transport_endpoint*endpoint;
 	vsock_host_packet*packet;
-	(void)dst_cid;
 	if(unlikely(length&& !data))RET(EINVAL);
 	endpoint=op==VSOCK_TRANSPORT_OP_REQUEST?
-		vsock_transport_listener_lookup(dst_port):
-		vsock_transport_lookup(src_cid,src_port,dst_port);
+		vsock_transport_listener_lookup(dst_cid,dst_port):
+		vsock_transport_lookup(src_cid,src_port,dst_cid,dst_port);
 	if(!endpoint)RET(ENOENT);
 	if(op==VSOCK_TRANSPORT_OP_REQUEST){
 		int request_result=vsock_host_listener_request(

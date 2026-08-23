@@ -383,7 +383,7 @@ static int network_selftest_vsock_connect_timeout(
 		blocking_port=vsock_test_last_connect_port;
 		check(
 			blocking_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
-				remote->svm_cid,remote->svm_port,VMADDR_CID_LOCAL,
+				remote->svm_cid,remote->svm_port,VSOCK_TEST_LOCAL_CID,
 				blocking_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
 			)==ENOENT,
 			"reject a response after a blocking AF_VSOCK timeout"
@@ -430,7 +430,7 @@ static int network_selftest_vsock_connect_timeout(
 		);
 		check(
 			nonblocking_port!=VMADDR_PORT_ANY&&vsock_transport_rx(
-				remote->svm_cid,remote->svm_port,VMADDR_CID_LOCAL,
+				remote->svm_cid,remote->svm_port,VSOCK_TEST_LOCAL_CID,
 				nonblocking_port,1U,VSOCK_TRANSPORT_OP_RESPONSE,0,16U,0,NULL,0
 			)==ENOENT,
 			"reject a response after a nonblocking AF_VSOCK timeout"
@@ -594,7 +594,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,pending_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,pending_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RW,0,16U,0,payload,1U
 			)==EPROTO&&
 			has_bit(file_poll(pending_client,NULL),POLLERR)&&
@@ -632,6 +632,14 @@ static int network_selftest_vsock_transport_reset(void){
 			client_peer_address.svm_port==remote_address.svm_port&&
 			client_peer_address.svm_flags==VMADDR_FLAG_TO_HOST,
 			"accept an oversized AF_VSOCK address and preserve its routing flag"
+		);
+		check(
+			vsock_transport_rx(
+				remote_address.svm_cid,remote_address.svm_port,
+				VSOCK_TEST_LOCAL_CID+1U,client_address.svm_port,1U,
+				VSOCK_TRANSPORT_OP_CREDIT_UPDATE,0,16U,0,NULL,0
+			)==ENOENT&&!has_bit(file_poll(client,NULL),POLLOUT),
+			"reject an AF_VSOCK connected packet for another destination CID"
 		);
 		{
 			sockaddr_vm probe_value={
@@ -707,7 +715,7 @@ static int network_selftest_vsock_transport_reset(void){
 			!has_bit(file_poll(client,NULL),POLLOUT)&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_CREDIT_UPDATE,0,4U,0,NULL,0
 			)==0&&has_bit(file_poll(client,NULL),POLLOUT),
 			"publish AF_VSOCK write readiness only after peer credit"
@@ -726,7 +734,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_CREDIT_REQUEST,0,4U,4U,NULL,0
 			)==0&&vsock_test_credit_updates==1U&&
 			vsock_test_forward_count==0U&&
@@ -738,7 +746,7 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_CREDIT_UPDATE,0,16U,5U,NULL,0
 			)==0&&
 			file_write(client,payload,sizeof(payload),&transferred)==0&&
@@ -817,14 +825,14 @@ static int network_selftest_vsock_transport_reset(void){
 					socket_from_file(client),SOL_SOCKET,SO_RCVLOWAT,&lowat_option
 				)==0&&vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
 					first_stream_fragment,sizeof(first_stream_fragment)
 				)==0&&vsock_test_ioctl_equals(client,SIOCINQ,2)&&
 				!has_bit(file_poll(client,NULL),POLLIN)&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,5U,
 					last_stream_fragment,sizeof(last_stream_fragment)
 				)==0&&vsock_test_ioctl_equals(client,SIOCINQ,5)&&
@@ -868,12 +876,12 @@ static int network_selftest_vsock_transport_reset(void){
 			check(
 				has_bit(file_poll(client,NULL),POLLOUT)&&vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 				)==0&&has_bit(file_poll(client,NULL),POLLIN)&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
 					16U,10U,NULL,0
 				)==0&&(events=file_poll(client,NULL))&&
@@ -883,7 +891,7 @@ static int network_selftest_vsock_transport_reset(void){
 				)==EPIPE&&transferred==0&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_SEND,
 					16U,10U,NULL,0
 				)==0&&(events=file_poll(client,NULL))&&
@@ -898,7 +906,7 @@ static int network_selftest_vsock_transport_reset(void){
 				transferred==0&&
 				vsock_transport_rx(
 					remote_address.svm_cid,remote_address.svm_port,
-					VMADDR_CID_LOCAL,client_address.svm_port,1U,
+					VSOCK_TEST_LOCAL_CID,client_address.svm_port,1U,
 					VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 				)==ENOENT,
 				"apply peer AF_VSOCK receive and send shutdown to local write and read directions"
@@ -1052,17 +1060,17 @@ static int network_selftest_vsock_transport_reset(void){
 		check(
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 			)==0&&has_bit(file_poll(reset_client,NULL),POLLIN)&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RST,0,16U,10U,NULL,0
 			)==0&&
 			vsock_transport_rx(
 				remote_address.svm_cid,remote_address.svm_port,
-				VMADDR_CID_LOCAL,reset_client_address.svm_port,1U,
+				VSOCK_TEST_LOCAL_CID,reset_client_address.svm_port,1U,
 				VSOCK_TRANSPORT_OP_RW,0,16U,10U,payload,1U
 			)==ENOENT&&
 			(events=file_poll(reset_client,NULL))&&has_bit(events,POLLERR)&&
@@ -1157,7 +1165,17 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 		check(
 			vsock_transport_rx(
-				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				44U,62001U,VSOCK_TEST_LOCAL_CID+1U,
+				listener_address.svm_port,2U,VSOCK_TRANSPORT_OP_REQUEST,
+				0,64U,0,NULL,0
+			)==ENOENT&&socket_accept(
+				socket_from_file(listener),SOCK_NONBLOCK,NULL,&accepted
+			)==EAGAIN&&accepted==NULL,
+			"reject an AF_VSOCK listener request for another destination CID"
+		);
+		check(
+			vsock_transport_rx(
+				44U,62001U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_SHUTDOWN,VSOCK_TRANSPORT_SHUTDOWN_RCV,
 				64U,0,NULL,0
 			)==ENOENT&&!has_bit(file_poll(listener,NULL),POLLHUP),
@@ -1165,7 +1183,7 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 		check(
 			vsock_transport_rx(
-				44U,62001U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				44U,62001U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0,
 			"queue a pending AF_VSOCK transport connection"
@@ -1180,7 +1198,7 @@ static int network_selftest_vsock_transport_reset(void){
 		vsock_test_accept_buffer_size=0;
 		check(
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0&&vsock_test_accept_buffer_size==64U*1024U,
 			"advertise a pending AF_VSOCK connection's inherited buffer"
@@ -1257,7 +1275,7 @@ static int network_selftest_vsock_transport_reset(void){
 		}
 		check(
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,0,64U,0,
 				first_fragment,sizeof(first_fragment)
 			)==0&&vsock_test_ioctl_equals(accepted,SIOCINQ,2)&&
@@ -1280,7 +1298,7 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 		check(
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,
 				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
 				last_fragment,sizeof(last_fragment)
@@ -1353,17 +1371,17 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 		check(
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,0,64U,0,
 				receive_capacity_payload,sizeof(receive_capacity_payload)
 			)==0&&
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,VSOCK_TRANSPORT_SEQ_EOM,64U,0,
 				receive_capacity_payload,sizeof(receive_capacity_payload)
 			)==0&&
 			vsock_transport_rx(
-				45U,62002U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_RW,
 				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
 				receive_capacity_payload,1U
@@ -1404,7 +1422,7 @@ static int network_selftest_vsock_transport_reset(void){
 		int lifecycle_result;
 		check(
 			socket_listen(socket_from_file(listener),1)==0&&vsock_transport_rx(
-				46U,62003U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				46U,62003U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0,
 			"queue an AF_VSOCK connection before transport unregister"
@@ -1417,7 +1435,7 @@ static int network_selftest_vsock_transport_reset(void){
 				!(file_poll(listener,NULL)&(POLLERR|POLLHUP))&&socket_accept(
 					socket_from_file(listener),SOCK_NONBLOCK,NULL,&replacement
 				)==EAGAIN&&replacement==NULL&&vsock_transport_rx(
-					47U,62004U,VMADDR_CID_LOCAL,listener_address.svm_port,
+					47U,62004U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 					2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 				)==ENOENT,
 				"preserve the AF_VSOCK listener and discard its stale pending connection"
@@ -1428,7 +1446,7 @@ static int network_selftest_vsock_transport_reset(void){
 		}
 		if(registered)check(
 			vsock_transport_rx(
-				47U,62004U,VMADDR_CID_LOCAL,listener_address.svm_port,
+				47U,62004U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
 				2U,VSOCK_TRANSPORT_OP_REQUEST,0,64U,0,NULL,0
 			)==0&&socket_accept(
 				socket_from_file(listener),SOCK_NONBLOCK,NULL,&replacement
