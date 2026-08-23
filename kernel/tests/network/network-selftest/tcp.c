@@ -727,6 +727,14 @@ int network_selftest_tcp(void){
 			)==0&&value==3&&option_length==sizeof(value),
 			"read the per-socket TCP SYN retry limit"
 		);
+		value=TCP_RECEIVE_BUFFER/2U;
+		check(
+			tcp_setsockopt(&owner,SOL_SOCKET,SO_RCVBUF,&option)==0&&
+			endpoint->receive_limit==TCP_RECEIVE_BUFFER&&
+			endpoint->window_clamp==TCP_RECEIVE_BUFFER/2U,
+			"derive the TCP receive window clamp from the user buffer"
+		);
+		endpoint->window_clamp=0;
 		{
 			uint64_t generation=endpoint->write_wait.generation;
 			value=16384;

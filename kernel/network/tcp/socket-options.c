@@ -370,7 +370,12 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 				}
 				break;
 			}
-			case SO_RCVBUF:endpoint->receive_limit=tcp_buffer_size(number);break;
+			case SO_RCVBUF:
+				endpoint->receive_limit=tcp_buffer_size(number);
+				endpoint->window_clamp=MAX(
+					endpoint->receive_limit/2U,(size_t)TCP_WINDOW_CLAMP_MIN
+				);
+				break;
 			case SO_SNDBUF:
 				endpoint->send_limit=tcp_buffer_size(number);
 				tcp_chrono_refresh_locked(endpoint,timer_read_milliseconds());
