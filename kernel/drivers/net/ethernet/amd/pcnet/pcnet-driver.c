@@ -178,7 +178,6 @@ static int pcnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	}
 	index=p->tx_next;
 	d=&p->tx_ring[index];
-	memzero(p->tx_buffers+index*PCNET_BUFFER_SIZE,PCNET_BUFFER_SIZE);
 	memcpy(p->tx_buffers+index*PCNET_BUFFER_SIZE,packet,length);
 	d->base=pcnet_cpu_to_le32((uint32_t)(p->tx_buffers_dma+index*PCNET_BUFFER_SIZE));
 	d->length=pcnet_cpu_to_le16((uint16_t)(0U-length));
