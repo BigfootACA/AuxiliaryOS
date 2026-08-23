@@ -288,7 +288,7 @@ static int network_selftest_udp_multicast(void){
 				.length=sizeof(text),
 				.name=send_address,
 				.has_name=true,
-				.flags=MSG_DONTWAIT,
+				.flags=MSG_DONTWAIT|MSG_EOR|MSG_BATCH,
 			};
 			memcpy(send_message.name.data,&send_in,sizeof(send_in));
 			multicast_route=(ipv4_route_info){

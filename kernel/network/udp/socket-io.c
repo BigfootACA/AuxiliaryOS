@@ -146,7 +146,8 @@ int udp_sendmsg(
 	if(sent)*sent=0;
 	if(unlikely(!endpoint||!message))RET(EINVAL);
 	if(unlikely(message->flags&~(
-		MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_CONFIRM
+		MSG_DONTWAIT|MSG_DONTROUTE|MSG_NOSIGNAL|MSG_CONFIRM|
+		MSG_EOR|MSG_BATCH
 	)))RET(EOPNOTSUPP);
 	if(unlikely(message->length>UDP_DATAGRAM_MAX-sizeof(*header)))
 		RET(EMSGSIZE);
