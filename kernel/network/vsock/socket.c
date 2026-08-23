@@ -445,7 +445,10 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 }
 
 int vsock_transport_register(const vsock_transport_ops*ops){
-	if(unlikely(!ops||!ops->get_local_cid||!ops->connect||!ops->send))RET(EINVAL);
+	if(unlikely(
+		!ops||!ops->get_local_cid||!ops->connect||!ops->send||
+		!ops->shutdown
+	))RET(EINVAL);
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport){
 		spinlock_unlock(&vsock_transport_lock);
@@ -1638,21 +1641,25 @@ static int vsock_host_recvmsg(
 
 static int vsock_host_shutdown(socket*sock,int how){
 	vsock_transport_endpoint*endpoint=vsock_transport_socket_get(sock);
+	const vsock_transport_ops*ops;
 	int r;
 	if(unlikely(!endpoint))RET(EINVAL);
 	spinlock_lock(&endpoint->lock);
-	if(endpoint->closed){
+	if(endpoint->listener||endpoint->closed){
 		spinlock_unlock(&endpoint->lock);
 		vsock_transport_endpoint_put(endpoint);
-		RET(ECONNRESET);
+		RET(ENOTCONN);
 	}
+	ops=endpoint->ops;
 	spinlock_unlock(&endpoint->lock);
-	if(endpoint->ops->shutdown){
-		r=endpoint->ops->shutdown(endpoint,how);
-		if(r){
-			vsock_transport_endpoint_put(endpoint);
-			return r;
-		}
+	if(unlikely(!ops||!ops->shutdown)){
+		vsock_transport_endpoint_put(endpoint);
+		RET(EOPNOTSUPP);
+	}
+	r=ops->shutdown(endpoint,how);
+	if(r){
+		vsock_transport_endpoint_put(endpoint);
+		return r;
 	}
 	r=vsock_transport_set_shutdown(endpoint,how);
 	vsock_transport_endpoint_put(endpoint);

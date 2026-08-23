@@ -58,6 +58,9 @@ static uint32_t vsock_test_send_flags[VSOCK_TEST_MAX_SENDS];
 static uint8_t vsock_test_send_data[VSOCK_TEST_SEND_DATA_SIZE];
 static size_t vsock_test_send_bytes;
 static size_t vsock_test_unsent_bytes;
+static unsigned vsock_test_shutdown_count;
+static int vsock_test_shutdown_how;
+static int vsock_test_shutdown_error;
 
 static void vsock_test_send_reset(void){
 	vsock_test_send_count=0;
@@ -109,6 +112,15 @@ static int vsock_test_transport_unsent_bytes(
 	return 0;
 }
 
+static int vsock_test_transport_shutdown(
+	vsock_transport_endpoint*endpoint,int how
+){
+	(void)endpoint;
+	vsock_test_shutdown_count++;
+	vsock_test_shutdown_how=how;
+	return vsock_test_shutdown_error;
+}
+
 static const vsock_transport_ops vsock_test_transport={
 	.get_local_cid=vsock_test_transport_local_cid,
 	.connect=vsock_test_transport_connect,
@@ -116,6 +128,7 @@ static const vsock_transport_ops vsock_test_transport={
 	.send=vsock_test_transport_send,
 	.credit=vsock_test_transport_credit,
 	.unsent_bytes=vsock_test_transport_unsent_bytes,
+	.shutdown=vsock_test_transport_shutdown,
 	.close=vsock_test_transport_close,
 	.max_payload=4U,
 };
@@ -448,7 +461,8 @@ static int network_selftest_vsock_transport_reset(void){
 	socket_address address={.length=sizeof(remote_address)+8U};
 	socket_address client_local={0},client_peer={0},reset_local={0};
 	socket_address local={0},accepted_local={0},pending_local={0};
-	file*client=NULL,*routed_client=NULL,*reset_client=NULL,*listener=NULL;
+	file*client=NULL,*routed_client=NULL,*shutdown_client=NULL,*reset_client=NULL;
+	file*listener=NULL;
 	file*accepted=NULL,*device=NULL,*pending_client=NULL;
 	socket_buffer option;
 	socklen_t option_length;
@@ -792,6 +806,41 @@ static int network_selftest_vsock_transport_reset(void){
 			);
 		}
 	}
+	vsock_test_shutdown_count=0;
+	vsock_test_shutdown_how=-1;
+	vsock_test_shutdown_error=0;
+	check(
+		socket_create_file(
+			AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&shutdown_client
+		)==0&&socket_connect(
+			socket_from_file(shutdown_client),&address,SOCK_NONBLOCK
+		)==0,
+		"connect an AF_VSOCK shutdown test endpoint"
+	);
+	if(shutdown_client){
+		uint8_t shutdown_output=0;
+		vsock_test_shutdown_error=EIO;
+		check(
+			socket_shutdown(socket_from_file(shutdown_client),SHUT_RD)==EIO&&
+			vsock_test_shutdown_count==1U&&vsock_test_shutdown_how==SHUT_RD&&
+			!has_bit(file_poll(shutdown_client,NULL),POLLRDHUP),
+			"preserve AF_VSOCK state when transport shutdown fails"
+		);
+		vsock_test_shutdown_error=0;
+		check(
+			socket_shutdown(socket_from_file(shutdown_client),SHUT_RD)==0&&
+			vsock_test_shutdown_count==2U&&vsock_test_shutdown_how==SHUT_RD&&
+			has_bit(file_poll(shutdown_client,NULL),POLLRDHUP)&&
+			file_read(shutdown_client,&shutdown_output,1U,&transferred)==0&&
+			transferred==0&&
+			socket_shutdown(socket_from_file(shutdown_client),SHUT_WR)==0&&
+			vsock_test_shutdown_count==3U&&vsock_test_shutdown_how==SHUT_WR&&
+			has_bit(file_poll(shutdown_client,NULL),POLLHUP),
+			"publish local AF_VSOCK shutdown only after transport success"
+		);
+		file_unref(shutdown_client);
+		shutdown_client=NULL;
+	}
 	check(
 		socket_create_file(AF_VSOCK,SOCK_STREAM|SOCK_NONBLOCK,0,&reset_client)==0&&
 		socket_connect(socket_from_file(reset_client),&address,0)==0&&
@@ -819,7 +868,10 @@ static int network_selftest_vsock_transport_reset(void){
 			)==ENOENT&&
 			(events=file_poll(reset_client,NULL))&&has_bit(events,POLLERR)&&
 			has_bit(events,POLLHUP)&&has_bit(events,POLLRDHUP)&&
-			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM),
+			has_bit(events,POLLIN)&&has_bit(events,POLLRDNORM)&&
+			socket_shutdown(
+				socket_from_file(reset_client),SHUT_RDWR
+			)==ENOTCONN,
 			"close and purge an AF_VSOCK endpoint after peer reset"
 		);
 	}
@@ -866,11 +918,17 @@ static int network_selftest_vsock_transport_reset(void){
 		"create an AF_VSOCK transport listener"
 	);
 	if(listener&&local.length==sizeof(listener_address)){
+		unsigned shutdown_count=vsock_test_shutdown_count;
 		memcpy(&listener_address,local.data,sizeof(listener_address));
 		check(
 			listener_address.svm_cid==VSOCK_TEST_LOCAL_CID&&
 			listener_address.svm_flags==0,
 			"accept and clear an AF_VSOCK bind routing flag"
+		);
+		check(
+			socket_shutdown(socket_from_file(listener),SHUT_RDWR)==ENOTCONN&&
+			vsock_test_shutdown_count==shutdown_count,
+			"reject AF_VSOCK shutdown on a listener without transport traffic"
 		);
 		check(
 			file_ioctl(
@@ -1121,6 +1179,7 @@ static int network_selftest_vsock_transport_reset(void){
 	}
 	if(listener)file_unref(listener);
 	if(reset_client)file_unref(reset_client);
+	if(shutdown_client)file_unref(shutdown_client);
 	if(routed_client)file_unref(routed_client);
 	if(client)file_unref(client);
 	if(pending_client)file_unref(pending_client);
