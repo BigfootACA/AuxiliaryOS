@@ -70,10 +70,10 @@ static bool can_endpoint_match_locked(
 }
 
 static void can_endpoint_users_put(can_raw_endpoint*endpoint){
-	spinlock_lock(&endpoint->lock);
+	uintn_t flags=spinlock_lock_irqsave(&endpoint->lock);
 	WARN_ON(!endpoint->users);
 	if(endpoint->users)endpoint->users--;
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 }
 
 static int can_enqueue(
@@ -81,6 +81,7 @@ static int can_enqueue(
 	bool outgoing,bool own
 ){
 	can_raw_packet*packet;
+	uintn_t flags;
 	if(length>CANFD_MTU||!can_frame_valid(data,length))RET(EINVAL);
 	if(!(packet=zalloc(sizeof(*packet))))RET(ENOMEM);
 	packet->address=(struct sockaddr_can){
@@ -91,21 +92,21 @@ static int can_enqueue(
 	packet->outgoing=outgoing;
 	packet->own=own;
 	memcpy(packet->data,data,length);
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(endpoint->closed){
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		free(packet);
 		RET(EBADF);
 	}
 	if(endpoint->receive_count>=CAN_SOCKET_QUEUE_MAX){
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		free(packet);
 		RET(ENOBUFS);
 	}
 	list_queue_push(&endpoint->receive,&packet->node);
 	endpoint->receive_count++;
 	wait_queue_wake(&endpoint->read_wait);
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	return 0;
 }
 
@@ -119,21 +120,22 @@ static int can_packet_receive(
 	bool outgoing=info&&info->outgoing;
 	void*origin=info?info->origin:NULL;
 	size_t count=0;
+	uintn_t can_flags,endpoint_flags;
 	int result=ENOPROTOOPT;
 	(void)private;
 	if(protocol!=CAN_NET_PROTOCOL||dev->type!=ARPHRD_CAN)return ENOPROTOOPT;
 	if(!can_frame_valid(data,length))return EPROTO;
 	memcpy(&can_id,data,sizeof(can_id));
-	spinlock_lock(&can_lock);
+	can_flags=spinlock_lock_irqsave(&can_lock);
 	for(endpoint=can_endpoints;endpoint&&count<ARRAY_SIZE(selected);endpoint=endpoint->next){
-		spinlock_lock(&endpoint->lock);
+		endpoint_flags=spinlock_lock_irqsave(&endpoint->lock);
 		if(can_endpoint_match_locked(endpoint,dev,length,can_id,outgoing,origin)){
 			endpoint->users++;
 			selected[count++]=endpoint;
 		}
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,endpoint_flags);
 	}
-	spinlock_unlock(&can_lock);
+	spinlock_unlock_irqrestore(&can_lock,can_flags);
 	for(size_t i=0;i<count;i++){
 		if(can_enqueue(selected[i],dev,data,length,outgoing,outgoing&&origin==selected[i])==0)result=0;
 		can_endpoint_users_put(selected[i]);
@@ -150,25 +152,26 @@ static net_packet_handler can_packet_handler={
 static void can_netdev_unregister(net_device*dev){
 	can_raw_endpoint*selected[CAN_SOCKET_QUEUE_MAX],*endpoint;
 	size_t count;
+	uintn_t can_flags,endpoint_flags;
 	if(unlikely(!dev||dev->type!=ARPHRD_CAN))return;
 	for(;;){
 		count=0;
-		spinlock_lock(&can_lock);
+		can_flags=spinlock_lock_irqsave(&can_lock);
 		for(endpoint=can_endpoints;endpoint&&count<ARRAY_SIZE(selected);endpoint=endpoint->next){
-			spinlock_lock(&endpoint->lock);
+			endpoint_flags=spinlock_lock_irqsave(&endpoint->lock);
 			if(!endpoint->closed&&endpoint->bound_dev==dev){
 				endpoint->users++;
 				selected[count++]=endpoint;
 			}
-			spinlock_unlock(&endpoint->lock);
+			spinlock_unlock_irqrestore(&endpoint->lock,endpoint_flags);
 		}
-		spinlock_unlock(&can_lock);
+		spinlock_unlock_irqrestore(&can_lock,can_flags);
 		if(!count)break;
 		for(size_t i=0;i<count;i++){
 			can_raw_filter*filters=NULL;
 			net_device*bound=NULL;
 			endpoint=selected[i];
-			spinlock_lock(&endpoint->lock);
+			endpoint_flags=spinlock_lock_irqsave(&endpoint->lock);
 			if(endpoint->bound_dev==dev){
 				bound=endpoint->bound_dev;
 				endpoint->bound_dev=NULL;
@@ -184,7 +187,7 @@ static void can_netdev_unregister(net_device*dev){
 				}
 				wait_queue_wake_all(&endpoint->read_wait);
 			}
-			spinlock_unlock(&endpoint->lock);
+			spinlock_unlock_irqrestore(&endpoint->lock,endpoint_flags);
 			if(bound)netdev_put(bound);
 			free(filters);
 			can_endpoint_users_put(endpoint);
@@ -243,18 +246,18 @@ static void can_address_store(
 
 static void can_endpoint_detach(can_raw_endpoint*endpoint){
 	can_raw_endpoint**at;
-	spinlock_lock(&can_lock);
+	uintn_t flags=spinlock_lock_irqsave(&can_lock);
 	for(at=&can_endpoints;*at&&*at!=endpoint;at=&(*at)->next);
 	if(*at){
 		*at=endpoint->next;
 		endpoint->next=NULL;
 	}
-	spinlock_unlock(&can_lock);
+	spinlock_unlock_irqrestore(&can_lock,flags);
 	for(;;){
 		unsigned users;
-		spinlock_lock(&endpoint->lock);
+		flags=spinlock_lock_irqsave(&endpoint->lock);
 		users=endpoint->users;
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		if(!users)break;
 		cpu_relax();
 	}
@@ -265,10 +268,11 @@ int can_raw_release(socket*sock){
 	list*node;
 	net_device*dev;
 	can_raw_filter*filters;
+	uintn_t flags;
 	if(!endpoint)return 0;
 	sock->private=NULL;
 	can_endpoint_detach(endpoint);
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	endpoint->closed=true;
 	dev=endpoint->bound_dev;
 	endpoint->bound_dev=NULL;
@@ -278,7 +282,7 @@ int can_raw_release(socket*sock){
 	endpoint->filters=NULL;
 	endpoint->filter_count=0;
 	wait_queue_wake_all(&endpoint->read_wait);
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	if(dev)netdev_put(dev);
 	free(filters);
 	while((node=list_queue_pop(&endpoint->receive))){
@@ -291,6 +295,7 @@ int can_raw_release(socket*sock){
 
 int can_raw_socket_create(socket*sock,int protocol){
 	can_raw_endpoint*endpoint;
+	uintn_t flags;
 	if(!sock)RET(EINVAL);
 	if(protocol<0||protocol>=CAN_NPROTO)RET(EINVAL);
 	if(protocol!=CAN_RAW)RET(EPROTONOSUPPORT);
@@ -308,10 +313,10 @@ int can_raw_socket_create(socket*sock,int protocol){
 		RET(ENOMEM);
 	}
 	endpoint->filter_count=1;
-	spinlock_lock(&can_lock);
+	flags=spinlock_lock_irqsave(&can_lock);
 	endpoint->next=can_endpoints;
 	can_endpoints=endpoint;
-	spinlock_unlock(&can_lock);
+	spinlock_unlock_irqrestore(&can_lock,flags);
 	sock->private=endpoint;
 	return 0;
 }
@@ -320,6 +325,7 @@ int can_raw_bind(socket*sock,const socket_address*address){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	struct sockaddr_can can;
 	net_device*dev=NULL,*old=NULL,*locked=NULL;
+	uintn_t flags;
 	int r=0;
 	if(!endpoint)RET(EINVAL);
 	CHKRET(can_address_read(address,&can));
@@ -336,7 +342,7 @@ int can_raw_bind(socket*sock,const socket_address*address){
 			goto done;
 		}
 	}
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(endpoint->closed)r=EBADF;
 	else{
 		old=endpoint->bound_dev;
@@ -345,7 +351,7 @@ int can_raw_bind(socket*sock,const socket_address*address){
 		endpoint->bound=true;
 		dev=NULL;
 	}
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 done:
 	if(locked)mutex_unlock(&locked->lifecycle_lock);
 	if(old)netdev_put(old);
@@ -357,11 +363,12 @@ done:
 int can_raw_getname(socket*sock,socket_address*address,bool peer){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	struct sockaddr_can can={.can_family=AF_CAN};
+	uintn_t flags;
 	if(!endpoint||!address)RET(EINVAL);
 	if(peer)RET(EOPNOTSUPP);
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	can.can_ifindex=(int)endpoint->ifindex;
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	can_address_store(address,&can);
 	return 0;
 }
@@ -374,6 +381,7 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	uint8_t frame[CANFD_MTU];
 	uint32_t ifindex,bound;
 	size_t length;
+	uintn_t flags;
 	bool loopback;
 	int r;
 	if(sent)*sent=0;
@@ -384,10 +392,10 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		ifindex=(uint32_t)address.can_ifindex;
 	}else{
 		memzero(&address,sizeof(address));
-		spinlock_lock(&endpoint->lock);
+		flags=spinlock_lock_irqsave(&endpoint->lock);
 		ifindex=endpoint->ifindex;
 		dev=netdev_get(endpoint->bound_dev);
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	}
 	bound=__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE);
 	if(bound&&ifindex&&bound!=ifindex){
@@ -407,16 +415,16 @@ int can_raw_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		}
 	}
 	if((r=netdev_get_info(dev,&info))!=0)goto done;
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(message->length==CAN_MTU||(endpoint->fd_frames&&message->length==CANFD_MTU)){
 		length=message->length;
 		loopback=endpoint->loopback;
 	}else{
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		r=EINVAL;
 		goto done;
 	}
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	if(socket_message_read(message,0,frame,length)!=0){
 		r=EFAULT;
 		goto done;
@@ -445,9 +453,14 @@ done:
 
 int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
+	can_raw_packet*packet,*consumed=NULL;
+	struct sockaddr_can packet_address;
+	uint8_t data[CANFD_MTU];
 	list*node;
 	uint64_t timeout,deadline=0;
-	size_t copy,reported;
+	size_t copy,packet_length,reported;
+	uintn_t flags;
+	bool outgoing,own;
 	int r=0;
 	if(received)*received=0;
 	if(!endpoint||!message)RET(EINVAL);
@@ -460,48 +473,64 @@ int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 		deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
 	}
 	CHKRET(mutex_lock(&endpoint->receive_lock));
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	while(!endpoint->receive.head){
 		if(endpoint->closed){
 			r=ENETDOWN;
-			goto done;
+			goto done_locked;
 		}
 		if(has_bit(message->flags,MSG_DONTWAIT)){
 			r=EAGAIN;
-			goto done;
+			goto done_locked;
 		}
 		if(deadline){
 			uint64_t now=timer_read_milliseconds();
 			if(now>=deadline)r=EAGAIN;
-			else r=wait_queue_wait_guarded_timeout(
-				&endpoint->read_wait,&endpoint->lock,deadline-now
+			else r=wait_queue_wait_guarded_irqsave_timeout(
+				&endpoint->read_wait,&endpoint->lock,&flags,deadline-now
 			);
-		}else r=wait_queue_wait_guarded(&endpoint->read_wait,&endpoint->lock);
-		if(r)goto done;
+		}else r=wait_queue_wait_guarded_irqsave(
+			&endpoint->read_wait,&endpoint->lock,&flags
+		);
+		if(r)goto done_locked;
 	}
 	node=endpoint->receive.head;
-	container_val(packet,node,can_raw_packet,node);
-	copy=MIN(message->length,packet->length);
-	if(copy<packet->length)message->result_flags|=MSG_TRUNC;
-	if(packet->outgoing)message->result_flags|=MSG_DONTROUTE;
-	if(packet->own)message->result_flags|=MSG_CONFIRM;
-	if(message->has_name)can_address_store(&message->name,&packet->address);
-	if(copy&&socket_message_write(message,0,packet->data,copy)!=0){
+	packet=(can_raw_packet*)((uint8_t*)node-offsetof(can_raw_packet,node));
+	packet_length=packet->length;
+	copy=MIN(message->length,packet_length);
+	memcpy(data,packet->data,copy);
+	packet_address=packet->address;
+	outgoing=packet->outgoing;
+	own=packet->own;
+	reported=has_bit(message->flags,MSG_TRUNC)?packet_length:copy;
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
+	if(copy<packet_length)message->result_flags|=MSG_TRUNC;
+	if(outgoing)message->result_flags|=MSG_DONTROUTE;
+	if(own)message->result_flags|=MSG_CONFIRM;
+	if(message->has_name)can_address_store(&message->name,&packet_address);
+	if(copy&&socket_message_write(message,0,data,copy)!=0){
 		r=EFAULT;
-		goto done;
+		goto done_unlocked;
 	}
-	reported=has_bit(message->flags,MSG_TRUNC)?packet->length:copy;
-	if(received)*received=reported;
 	if(!has_bit(message->flags,MSG_PEEK)){
+		flags=spinlock_lock_irqsave(&endpoint->lock);
+		if(endpoint->receive.head!=node){
+			spinlock_unlock_irqrestore(&endpoint->lock,flags);
+			r=EIO;
+			goto done_unlocked;
+		}
 		list_queue_pop(&endpoint->receive);
 		if(endpoint->receive_count)endpoint->receive_count--;
-		free(packet);
+		consumed=packet;
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	}
-	spinlock_unlock(&endpoint->lock);
+	free(consumed);
+	if(received)*received=reported;
 	mutex_unlock(&endpoint->receive_lock);
 	return 0;
-done:
-	spinlock_unlock(&endpoint->lock);
+	done_locked:
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
+	done_unlocked:
 	mutex_unlock(&endpoint->receive_lock);
 	if(r)return SETERR(r);
 	return 0;
@@ -510,15 +539,16 @@ done:
 uint32_t can_raw_poll(socket*sock,poll_table*table){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	uint32_t mask=0;
+	uintn_t flags;
 	if(!endpoint)return POLLNVAL;
 	poll_wait_key(
 		sock->file,&endpoint->read_wait,table,
 		POLLIN|POLLRDNORM|POLLERR|POLLHUP
 	);
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(endpoint->receive.head)mask|=POLLIN|POLLRDNORM;
 	if(endpoint->closed)mask|=POLLHUP;
 	else mask|=POLLOUT|POLLWRNORM;
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	return mask;
 }

@@ -34,7 +34,9 @@ int can_raw_setsockopt(
 ){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
 	can_raw_filter*filters=NULL;
+	can_raw_filter*old_filters=NULL;
 	size_t count;
+	uintn_t flags;
 	int number,r=0;
 	if(!endpoint||!value)RET(EINVAL);
 	if(level!=SOL_CAN_RAW)RET(EINVAL);
@@ -53,15 +55,16 @@ int can_raw_setsockopt(
 				RET(EFAULT);
 			}
 		}
-		spinlock_lock(&endpoint->lock);
+		flags=spinlock_lock_irqsave(&endpoint->lock);
 		if(endpoint->closed)r=EBADF;
 		else{
-			free(endpoint->filters);
+			old_filters=endpoint->filters;
 			endpoint->filters=filters;
 			endpoint->filter_count=count;
 			filters=NULL;
 		}
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
+		free(old_filters);
 		free(filters);
 		if(r)return SETERR(r);
 		return 0;
@@ -69,10 +72,10 @@ int can_raw_setsockopt(
 	if(option==CAN_RAW_ERR_FILTER){
 		if(value->length!=sizeof(uint32_t))RET(EINVAL);
 		if(socket_buffer_read(value,0,&number,sizeof(uint32_t))!=0)RET(EFAULT);
-		spinlock_lock(&endpoint->lock);
+		flags=spinlock_lock_irqsave(&endpoint->lock);
 		if(endpoint->closed)r=EBADF;
 		else endpoint->error_filter=(uint32_t)number&CAN_ERR_MASK;
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		if(r)return SETERR(r);
 		return 0;
 	}
@@ -80,13 +83,13 @@ int can_raw_setsockopt(
 		option!=CAN_RAW_FD_FRAMES&&option!=CAN_RAW_JOIN_FILTERS)
 		RET(ENOPROTOOPT);
 	CHKRET(can_option_read_int(value,&number));
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(endpoint->closed)r=EBADF;
 	else if(option==CAN_RAW_LOOPBACK)endpoint->loopback=number!=0;
 	else if(option==CAN_RAW_RECV_OWN_MSGS)endpoint->recv_own_msgs=number!=0;
 	else if(option==CAN_RAW_FD_FRAMES)endpoint->fd_frames=number!=0;
 	else endpoint->join_filters=number!=0;
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	if(r)return SETERR(r);
 	return 0;
 }
@@ -98,45 +101,68 @@ int can_raw_getsockopt(
 	can_raw_filter*filters;
 	size_t count,size;
 	uint32_t error_filter;
+	uintn_t flags;
 	int number;
 	if(!endpoint||!value||!length)RET(EINVAL);
 	if(level!=SOL_CAN_RAW)RET(EINVAL);
 	if(option==CAN_RAW_FILTER){
-		spinlock_lock(&endpoint->lock);
-		count=endpoint->filter_count;
-		size=count*sizeof(struct can_filter);
-		if(endpoint->closed){
-			spinlock_unlock(&endpoint->lock);
-			RET(EBADF);
+		for(;;){
+			flags=spinlock_lock_irqsave(&endpoint->lock);
+			count=endpoint->filter_count;
+			size=count*sizeof(struct can_filter);
+			if(endpoint->closed){
+				spinlock_unlock_irqrestore(&endpoint->lock,flags);
+				RET(EBADF);
+			}
+			if(*length<size){
+				*length=(socklen_t)size;
+				spinlock_unlock_irqrestore(&endpoint->lock,flags);
+				RET(ERANGE);
+			}
+			spinlock_unlock_irqrestore(&endpoint->lock,flags);
+			if(!count){
+				*length=0;
+				return 0;
+			}
+			filters=malloc(count*sizeof(*filters));
+			if(!filters)RET(ENOMEM);
+			flags=spinlock_lock_irqsave(&endpoint->lock);
+			if(endpoint->closed){
+				spinlock_unlock_irqrestore(&endpoint->lock,flags);
+				free(filters);
+				RET(EBADF);
+			}
+			if(endpoint->filter_count==count){
+				memcpy(filters,endpoint->filters,count*sizeof(*filters));
+				spinlock_unlock_irqrestore(&endpoint->lock,flags);
+				break;
+			}
+			spinlock_unlock_irqrestore(&endpoint->lock,flags);
+			free(filters);
+			filters=NULL;
 		}
-		if(*length<size){
-			*length=(socklen_t)size;
-			spinlock_unlock(&endpoint->lock);
-			RET(ERANGE);
-		}
-		filters=endpoint->filters;
 		for(size_t i=0;i<count;i++)if(socket_buffer_write(
 			value,i*sizeof(struct can_filter),&filters[i].filter,
 			sizeof(filters[i].filter)
 		)!=0){
-			spinlock_unlock(&endpoint->lock);
+			free(filters);
 			RET(EFAULT);
 		}
-		spinlock_unlock(&endpoint->lock);
+		free(filters);
 		*length=(socklen_t)size;
 		return 0;
 	}
-	spinlock_lock(&endpoint->lock);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
 	if(option==CAN_RAW_ERR_FILTER)error_filter=endpoint->error_filter;
 	else if(option==CAN_RAW_LOOPBACK)number=endpoint->loopback;
 	else if(option==CAN_RAW_RECV_OWN_MSGS)number=endpoint->recv_own_msgs;
 	else if(option==CAN_RAW_FD_FRAMES)number=endpoint->fd_frames;
 	else if(option==CAN_RAW_JOIN_FILTERS)number=endpoint->join_filters;
 	else{
-		spinlock_unlock(&endpoint->lock);
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 		RET(ENOPROTOOPT);
 	}
-	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	if(option==CAN_RAW_ERR_FILTER)
 		return can_option_write(value,length,&error_filter,sizeof(error_filter));
 	return can_option_write(value,length,&number,sizeof(number));
