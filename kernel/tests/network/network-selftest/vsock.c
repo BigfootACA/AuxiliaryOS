@@ -535,10 +535,14 @@ static int network_selftest_vsock_transport_reset(void){
 	bool registered=false;
 	#define check(_condition,_message) NETWORK_SELFTEST_CHECK(failed,_condition,_message)
 	r=vsock_transport_register(&vsock_test_transport);
-	if(r==EEXIST)return 0;
+	if(r==EBUSY)return 0;
 	check(r==0,"register the AF_VSOCK reset test transport");
 	if(r)goto done;
 	registered=true;
+	check(
+		vsock_transport_register(&vsock_test_transport)==EBUSY,
+		"reject a second AF_VSOCK transport registration as busy"
+	);
 	memcpy(address.data,&remote_address,sizeof(remote_address));
 	failed+=network_selftest_vsock_buffer_options();
 	failed+=network_selftest_vsock_connect_timeout(&address,&remote_address);

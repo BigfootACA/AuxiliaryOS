@@ -518,7 +518,7 @@ int vsock_transport_register(const vsock_transport_ops*ops){
 	spinlock_lock(&vsock_transport_lock);
 	if(vsock_transport){
 		spinlock_unlock(&vsock_transport_lock);
-		RET(EEXIST);
+		RET(EBUSY);
 	}
 	vsock_transport=ops;
 	vsock_transport_generation++;
