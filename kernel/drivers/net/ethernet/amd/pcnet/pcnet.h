@@ -73,6 +73,7 @@
 #define PCNET_DESC_STP         0x0200U
 #define PCNET_DESC_ENP         0x0100U
 #define PCNET_DESC_TX_DEFAULT  0x8300U
+#define PCNET_DESC_TX_UFLO     0x40000000U
 
 typedef struct pcnet_rx_desc pcnet_rx_desc;
 typedef struct pcnet_tx_desc pcnet_tx_desc;
@@ -219,7 +220,7 @@ extern int pcnet_hw_start_address(pcnet_private*p,const uint8_t address[6]);
 extern int pcnet_quiesce_dma(pcnet_private*p);
 extern int pcnet_program_rx_mode_locked(pcnet_private*p,uint32_t flags);
 extern bool pcnet_link_up_locked(pcnet_private*p);
-extern void pcnet_tx_reclaim_locked(pcnet_private*p);
+extern bool pcnet_tx_reclaim_locked(pcnet_private*p);
 extern bool pcnet_rx_process(pcnet_private*p);
 extern int pcnet_worker(void*arg);
 extern bool pcnet_interrupt(unsigned irq,void*arg);

@@ -43,6 +43,21 @@ static void pcnet_enable_device_irq(pcnet_private*p){
 	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_NORMAL);
 }
 
+static int pcnet_recover_tx_locked(pcnet_private*p){
+	int r;
+	pcnet_write_csr(p,PCNET_CSR0,PCNET_CSR0_STOP);
+	p->pending=0;
+	if((r=pcnet_hw_start(p))!=0){
+		p->running=false;
+		p->link_up=false;
+		p->link_known=true;
+		return r;
+	}
+	pcnet_enable_device_irq(p);
+	(void)netdev_tx_wake(p->netdev);
+	return 0;
+}
+
 static void pcnet_update_link(pcnet_private*p){
 	bool changed,link;
 	uintn_t flags;
@@ -164,13 +179,19 @@ static int pcnet_start_xmit(net_device*dev,const void*packet,size_t length){
 	pcnet_tx_desc*d;
 	uintn_t flags;
 	unsigned index;
+	int r;
 	if(unlikely(!p||!packet||length<14U||length>dev->mtu+14U))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&p->lock);
 	if(!p->running||!p->link_up){
 		spinlock_unlock_irqrestore(&p->lock,flags);
 		RET(ENETDOWN);
 	}
-	pcnet_tx_reclaim_locked(p);
+	if(pcnet_tx_reclaim_locked(p)&&(r=pcnet_recover_tx_locked(p))!=0){
+		spinlock_unlock_irqrestore(&p->lock,flags);
+		(void)netdev_set_carrier(dev,false);
+		log_error("%s: TX FIFO-underflow recovery failed: %s",dev->name,strerror(r));
+		return r;
+	}
 	if(p->tx_used>=PCNET_TX_RING_SIZE){
 		(void)netdev_tx_stop(dev);
 		spinlock_unlock_irqrestore(&p->lock,flags);
@@ -405,6 +426,7 @@ int pcnet_worker(void*arg){
 		uint16_t pending;
 		bool more=false;
 		bool poll_link=false;
+		int recovery=0;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
 			int r=wait_queue_wait_guarded_irqsave_timeout(
@@ -436,8 +458,12 @@ int pcnet_worker(void*arg){
 		}
 		if(pending&(PCNET_CSR0_TINT|PCNET_CSR0_TXPOLL)){
 			flags=spinlock_lock_irqsave(&p->lock);
-			pcnet_tx_reclaim_locked(p);
+			if(pcnet_tx_reclaim_locked(p))recovery=pcnet_recover_tx_locked(p);
 			spinlock_unlock_irqrestore(&p->lock,flags);
+			if(recovery){
+				(void)netdev_set_carrier(p->netdev,false);
+				log_error("%s: TX FIFO-underflow recovery failed: %s",p->netdev->name,strerror(recovery));
+			}
 		}
 		if(pending&(PCNET_CSR0_RINT|PCNET_CSR0_MISS))
 			more=pcnet_rx_process(p);

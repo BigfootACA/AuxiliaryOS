@@ -183,22 +183,25 @@ bool pcnet_link_up_locked(pcnet_private*p){
 	return pcnet_read_bcr(p,PCNET_BCR4)!=PCNET_BCR4_LINK_DOWN;
 }
 
-void pcnet_tx_reclaim_locked(pcnet_private*p){
-	bool freed=false;
+bool pcnet_tx_reclaim_locked(pcnet_private*p){
+	bool freed=false,restart=false;
 	while(p->tx_used){
 		pcnet_tx_desc*d=&p->tx_ring[p->tx_clean];
 		uint16_t status=pcnet_le16_to_cpu(__atomic_load_n(&d->status,__ATOMIC_ACQUIRE));
 		if(status&PCNET_DESC_OWN)break;
 		if(status&PCNET_DESC_ERR){
+			uint32_t misc=pcnet_le32_to_cpu(d->misc);
 			uintn_t stat_flags=spinlock_lock_irqsave(&p->netdev->lock);
 			p->netdev->stats.tx_errors++;
 			spinlock_unlock_irqrestore(&p->netdev->lock,stat_flags);
+			if(misc&PCNET_DESC_TX_UFLO)restart=true;
 		}
 		p->tx_clean=(p->tx_clean+1)%PCNET_TX_RING_SIZE;
 		p->tx_used--;
 		freed=true;
 	}
-	if(freed)(void)netdev_tx_wake(p->netdev);
+	if(freed&&!restart)(void)netdev_tx_wake(p->netdev);
+	return restart;
 }
 
 bool pcnet_rx_process(pcnet_private*p){
