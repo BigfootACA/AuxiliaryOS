@@ -123,6 +123,26 @@ int vnet_ack_link_announce(virtio_net*net){
 	);
 }
 
+int vnet_set_guest_offloads(virtio_net*net,uint64_t offloads){
+	uint64_t value;
+	uintn_t flags;
+	int r;
+	if(unlikely(!net||offloads&~net->guest_offloads_capable))RET(EINVAL);
+	if(
+		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_VQ))||
+		!(net->vdev->features&BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS))
+	)RET(EOPNOTSUPP);
+	value=vnet_le64(offloads);
+	if((r=vnet_control_command(
+		net,VIRTIO_NET_CTRL_GUEST_OFFLOADS,
+		VIRTIO_NET_CTRL_GUEST_OFFLOADS_SET,&value,sizeof(value)
+	))!=0)return r;
+	flags=spinlock_lock_irqsave(&net->lock);
+	net->guest_offloads=offloads;
+	spinlock_unlock_irqrestore(&net->lock,flags);
+	return 0;
+}
+
 int vnet_set_mac_address(net_device*dev,const void*address,size_t length){
 	virtio_net*net=vnet_from_dev(dev);
 	const uint8_t*mac=address;

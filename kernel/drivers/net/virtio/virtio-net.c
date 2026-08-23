@@ -31,13 +31,13 @@
 #include "virtio-net-private.h"
 
 #define VNET_CTRL_DEPENDENT_FEATURES ( \
-	BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
+	BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
 	BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_MQ)| \
 	BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|BIT(VIRTIO_NET_F_HASH_REPORT)| \
 	BIT(VIRTIO_NET_F_RSS) \
 )
 #define VNET_CTRL_PAYLOAD_FEATURES ( \
-	BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
+	BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)| \
 	BIT(VIRTIO_NET_F_MQ)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)| \
 	BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS) \
 )
@@ -49,6 +49,12 @@
 )
 #define VNET_GUEST_USO_FEATURES ( \
 	BIT(VIRTIO_NET_F_GUEST_USO4)|BIT(VIRTIO_NET_F_GUEST_USO6) \
+)
+#define VNET_GUEST_GRO_FEATURES ( \
+	VNET_GUEST_TSO_FEATURES|VNET_GUEST_USO_FEATURES|BIT(VIRTIO_NET_F_GUEST_ECN) \
+)
+#define VNET_GUEST_OFFLOAD_FEATURES ( \
+	BIT(VIRTIO_NET_F_GUEST_CSUM)|VNET_GUEST_GRO_FEATURES|BIT(VIRTIO_NET_F_GUEST_HDRLEN) \
 )
 
 virtio_net*vnet_from_dev(net_device*dev){
@@ -140,6 +146,16 @@ static int vnet_set_mtu(net_device*dev,uint32_t mtu){
 	return 0;
 }
 
+static int vnet_set_features(net_device*dev,uint64_t features){
+	virtio_net*net=vnet_from_dev(dev);
+	uint64_t offloads;
+	if(unlikely(!net))RET(ENODEV);
+	if(!((dev->features^features)&NETDEV_FEATURE_GRO_HW))return 0;
+	offloads=net->guest_offloads_capable;
+	if(!(features&NETDEV_FEATURE_GRO_HW))offloads&=~VNET_GUEST_GRO_FEATURES;
+	return vnet_set_guest_offloads(net,offloads);
+}
+
 static const net_device_ops vnet_ops={
 	.open=vnet_open,
 	.stop=vnet_stop,
@@ -148,6 +164,7 @@ static const net_device_ops vnet_ops={
 	.set_mtu=vnet_set_mtu,
 	.set_mac_address=vnet_set_mac_address,
 	.set_rx_mode=vnet_set_rx_mode,
+	.set_features=vnet_set_features,
 	.vlan_rx_add_vid=vnet_vlan_rx_add_vid,
 	.vlan_rx_kill_vid=vnet_vlan_rx_kill_vid,
 };
@@ -277,7 +294,7 @@ static int vnet_probe(virtio_device*vdev){
 	}
 	if(vdev->legacy)wanted|=BIT(VNET_F_ANY_LAYOUT);
 	if(vdev->device_features&BIT(VIRTIO_NET_F_CTRL_VQ))
-		wanted|=BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
+		wanted|=BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS)|BIT(VIRTIO_NET_F_CTRL_RX)|BIT(VIRTIO_NET_F_CTRL_VLAN)|
 			BIT(VIRTIO_NET_F_MQ)|
 			BIT(VIRTIO_NET_F_GUEST_ANNOUNCE)|BIT(VIRTIO_NET_F_CTRL_MAC_ADDR)|
 			BIT(VIRTIO_NET_F_HASH_REPORT)|BIT(VIRTIO_NET_F_RSS);
@@ -331,7 +348,9 @@ static int vnet_probe(virtio_device*vdev){
 		}
 	}
 	net->mergeable_rx=(vdev->features&BIT(VIRTIO_NET_F_MRG_RXBUF))!=0;
-	net->guest_gso=(vdev->features&(VNET_GUEST_TSO_FEATURES|VNET_GUEST_USO_FEATURES))!=0;
+	net->guest_offloads_capable=vdev->features&VNET_GUEST_OFFLOAD_FEATURES;
+	net->guest_offloads=net->guest_offloads_capable;
+	net->guest_gso=(net->guest_offloads_capable&VNET_GUEST_GRO_FEATURES)!=0;
 	if(net->hash_report)net->header_length=VNET_HASH_HDR_LEN;
 	else net->header_length=net->mergeable_rx||
 		(vdev->features&BIT(VIRTIO_F_VERSION_1))?VNET_MRG_HDR_LEN:VNET_HDR_LEN;
@@ -367,7 +386,12 @@ static int vnet_probe(virtio_device*vdev){
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_TSO6))dev->hw_features|=NETDEV_FEATURE_TSO6;
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_ECN))dev->hw_features|=NETDEV_FEATURE_TSO_ECN;
 	if(vdev->features&BIT(VIRTIO_NET_F_HOST_USO))dev->hw_features|=NETDEV_FEATURE_USO;
-	dev->features=dev->hw_features;
+	if(
+		(vdev->features&BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS))&&
+		(net->guest_offloads_capable&VNET_GUEST_GRO_FEATURES)
+	)dev->hw_features|=NETDEV_FEATURE_GRO_HW;
+	dev->features=dev->hw_features|NETDEV_FEATURE_RX_CHECKSUM;
+	if(net->guest_gso)dev->features|=NETDEV_FEATURE_GRO_HW;
 	if(dev->features&(NETDEV_FEATURE_TSO4|NETDEV_FEATURE_TSO6|NETDEV_FEATURE_USO)){
 		dev->gso_max_size=VNET_GSO_MAX_SIZE;
 		dev->gso_max_segments=NETDEV_GSO_SOFTWARE_MAX_SEGMENTS;
@@ -466,6 +490,7 @@ static virtio_driver vnet_driver={
 	.name="virtio-net",
 	.ids=vnet_ids,
 	.features=BIT(VIRTIO_NET_F_CSUM)|BIT(VIRTIO_NET_F_GUEST_CSUM)|
+		BIT(VIRTIO_NET_F_CTRL_GUEST_OFFLOADS)|
 		BIT(VIRTIO_NET_F_GUEST_TSO4)|BIT(VIRTIO_NET_F_GUEST_TSO6)|
 		BIT(VIRTIO_NET_F_GUEST_ECN)|
 		BIT(VIRTIO_NET_F_HOST_TSO4)|BIT(VIRTIO_NET_F_HOST_TSO6)|

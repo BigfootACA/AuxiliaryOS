@@ -23,6 +23,7 @@
 #define VIRTIO_ID_NET 1
 #define VIRTIO_NET_F_CSUM 0
 #define VIRTIO_NET_F_GUEST_CSUM 1
+#define VIRTIO_NET_F_CTRL_GUEST_OFFLOADS 2
 #define VIRTIO_NET_F_MAC 5
 #define VIRTIO_NET_F_MTU 3
 #define VIRTIO_NET_F_GUEST_TSO4 7
@@ -63,6 +64,8 @@
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_SET 0U
 #define VIRTIO_NET_CTRL_MQ_RSS_CONFIG 1U
 #define VIRTIO_NET_CTRL_MQ_HASH_CONFIG 2U
+#define VIRTIO_NET_CTRL_GUEST_OFFLOADS 5U
+#define VIRTIO_NET_CTRL_GUEST_OFFLOADS_SET 0U
 #define VIRTIO_NET_CTRL_MQ_VQ_PAIRS_MAX 0x8000U
 #define VIRTIO_NET_RSS_HASH_TYPES 0x3fU
 #define VIRTIO_NET_HDR_F_NEEDS_CSUM 1U
@@ -179,6 +182,8 @@ struct virtio_net{
 	uint16_t mtu;
 	uint16_t rss_table_size;
 	uint32_t rss_hash_types;
+	uint64_t guest_offloads;
+	uint64_t guest_offloads_capable;
 	size_t header_length;
 	size_t buffer_size;
 	size_t gso_buffer_size;
@@ -212,6 +217,7 @@ extern int vnet_vlan_rx_add_vid(net_device*dev,uint16_t protocol,uint16_t vid);
 extern int vnet_vlan_rx_kill_vid(net_device*dev,uint16_t protocol,uint16_t vid);
 extern int vnet_prepare_rss(virtio_net*net,const uint8_t mac[ETH_ALEN]);
 extern int vnet_set_queue_pairs(virtio_net*net,uint16_t count);
+extern int vnet_set_guest_offloads(virtio_net*net,uint64_t offloads);
 extern int vnet_ack_link_announce(virtio_net*net);
 extern bool vnet_ctrl_irq(virtio_queue*vq);
 extern int vnet_link_up(virtio_net*net,bool*up);
@@ -242,6 +248,7 @@ extern int vnet_complete_rx_checksum(
 );
 extern uint16_t vnet_le16(uint16_t value);
 extern uint32_t vnet_le32(uint32_t value);
+extern uint64_t vnet_le64(uint64_t value);
 extern void vnet_make_local_mac(uint8_t mac[ETH_ALEN]);
 extern uint16_t vnet_queue_size(virtio_device*vdev,uint16_t index);
 extern int vnet_alloc_buffers(

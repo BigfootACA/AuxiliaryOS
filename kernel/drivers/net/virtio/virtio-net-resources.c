@@ -35,6 +35,14 @@ uint32_t vnet_le32(uint32_t value){
 #endif
 }
 
+uint64_t vnet_le64(uint64_t value){
+#if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap64(value);
+#else
+	return value;
+#endif
+}
+
 void vnet_make_local_mac(uint8_t mac[ETH_ALEN]){
 	static uint32_t sequence=1;
 	uint32_t value;
