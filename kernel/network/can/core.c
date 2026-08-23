@@ -81,9 +81,20 @@ static int can_enqueue(
 	bool outgoing,bool own
 ){
 	can_raw_packet*packet;
+	list*node;
 	uintn_t flags;
 	if(length>CANFD_MTU||!can_frame_valid(data,length))RET(EINVAL);
-	if(!(packet=zalloc(sizeof(*packet))))RET(ENOMEM);
+	flags=spinlock_lock_irqsave(&endpoint->lock);
+	if(endpoint->closed){
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
+		RET(EBADF);
+	}
+	if(endpoint->receive_count>=CAN_SOCKET_QUEUE_MAX||
+		!(node=list_queue_pop(&endpoint->free_packets))){
+		spinlock_unlock_irqrestore(&endpoint->lock,flags);
+		RET(ENOBUFS);
+	}
+	packet=(can_raw_packet*)((uint8_t*)node-offsetof(can_raw_packet,node));
 	packet->address=(struct sockaddr_can){
 		.can_family=AF_CAN,
 		.can_ifindex=(int)dev->ifindex,
@@ -92,17 +103,6 @@ static int can_enqueue(
 	packet->outgoing=outgoing;
 	packet->own=own;
 	memcpy(packet->data,data,length);
-	flags=spinlock_lock_irqsave(&endpoint->lock);
-	if(endpoint->closed){
-		spinlock_unlock_irqrestore(&endpoint->lock,flags);
-		free(packet);
-		RET(EBADF);
-	}
-	if(endpoint->receive_count>=CAN_SOCKET_QUEUE_MAX){
-		spinlock_unlock_irqrestore(&endpoint->lock,flags);
-		free(packet);
-		RET(ENOBUFS);
-	}
 	list_queue_push(&endpoint->receive,&packet->node);
 	endpoint->receive_count++;
 	wait_queue_wake(&endpoint->read_wait);
@@ -265,7 +265,6 @@ static void can_endpoint_detach(can_raw_endpoint*endpoint){
 
 int can_raw_release(socket*sock){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
-	list*node;
 	net_device*dev;
 	can_raw_filter*filters;
 	uintn_t flags;
@@ -285,10 +284,6 @@ int can_raw_release(socket*sock){
 	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	if(dev)netdev_put(dev);
 	free(filters);
-	while((node=list_queue_pop(&endpoint->receive))){
-		container_val(packet,node,can_raw_packet,node);
-		free(packet);
-	}
 	free(endpoint);
 	return 0;
 }
@@ -305,6 +300,9 @@ int can_raw_socket_create(socket*sock,int protocol){
 	mutex_init(&endpoint->receive_lock,"can-raw-receive");
 	endpoint->read_wait=(wait_queue)wait_queue_initiator("can-raw-read");
 	endpoint->receive=(list_queue)list_queue_initiator;
+	endpoint->free_packets=(list_queue)list_queue_initiator;
+	for(size_t i=0;i<ARRAY_SIZE(endpoint->packets);i++)
+		list_queue_push(&endpoint->free_packets,&endpoint->packets[i].node);
 	endpoint->owner=sock;
 	endpoint->loopback=true;
 	endpoint->filters=zalloc(sizeof(*endpoint->filters));
@@ -453,7 +451,7 @@ done:
 
 int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 	can_raw_endpoint*endpoint=sock?sock->private:NULL;
-	can_raw_packet*packet,*consumed=NULL;
+	can_raw_packet*packet;
 	struct sockaddr_can packet_address;
 	uint8_t data[CANFD_MTU];
 	list*node;
@@ -521,10 +519,9 @@ int can_raw_recvmsg(socket*sock,socket_message*message,size_t*received){
 		}
 		list_queue_pop(&endpoint->receive);
 		if(endpoint->receive_count)endpoint->receive_count--;
-		consumed=packet;
+		list_queue_push(&endpoint->free_packets,&packet->node);
 		spinlock_unlock_irqrestore(&endpoint->lock,flags);
 	}
-	free(consumed);
 	if(received)*received=reported;
 	mutex_unlock(&endpoint->receive_lock);
 	return 0;

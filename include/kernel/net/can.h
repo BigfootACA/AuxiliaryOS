@@ -43,6 +43,7 @@ struct can_raw_endpoint{
 	mutex receive_lock;
 	wait_queue read_wait;
 	list_queue receive;
+	list_queue free_packets;
 	socket*owner;
 	can_raw_endpoint*next;
 	net_device*bound_dev;
@@ -58,6 +59,7 @@ struct can_raw_endpoint{
 	bool join_filters;
 	bool bound;
 	bool closed;
+	can_raw_packet packets[CAN_SOCKET_QUEUE_MAX];
 };
 
 extern int can_receive(
