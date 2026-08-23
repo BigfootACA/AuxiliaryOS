@@ -453,13 +453,15 @@ static vnet_buffer*vnet_tx_buffer(vnet_queue_pair*pair){
 }
 
 static bool vnet_tx_available(vnet_queue_pair*pair){
+	size_t descriptors=pair->net->vdev->legacy?2U:1U;
 	uintn_t flags;
 	bool available=false;
 	flags=spinlock_lock_irqsave(&pair->lock);
-	if(!pair->stopping)for(uint16_t i=0;i<pair->tx_count;i++)if(!pair->tx[i].busy){
-		available=true;
-		break;
-	}
+	if(!pair->stopping&&virtio_queue_num_free(pair->txq)>=descriptors)
+		for(uint16_t i=0;i<pair->tx_count;i++)if(!pair->tx[i].busy){
+			available=true;
+			break;
+		}
 	spinlock_unlock_irqrestore(&pair->lock,flags);
 	return available;
 }
@@ -467,8 +469,9 @@ static bool vnet_tx_available(vnet_queue_pair*pair){
 static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 	vnet_buffer*selected;
 	virtio_net_hdr*header;
-	virtio_sg sg;
+	virtio_sg sg[2];
 	size_t free_count;
+	size_t sg_count;
 	uintn_t flags;
 	bool kick=false;
 	int r;
@@ -486,20 +489,36 @@ static int vnet_pair_xmit(vnet_queue_pair*pair,const void*packet,size_t length){
 	vnet_prepare_tx_checksum(
 		pair->net,header,selected->data+pair->net->header_length,length
 	);
-	sg=(virtio_sg){
-		.addr=selected->data,
-		.length=pair->net->header_length+length,
-		.device_writes=false,
-		.dma=selected->dma,
-		.dma_mapped=true,
-	};
-	r=virtio_queue_add(pair->txq,&sg,1,selected);
+	if(pair->net->vdev->legacy){
+		sg[0]=(virtio_sg){
+			.addr=selected->data,
+			.length=pair->net->header_length,
+			.dma=selected->dma,
+			.dma_mapped=true,
+		};
+		sg[1]=(virtio_sg){
+			.addr=selected->data+pair->net->header_length,
+			.length=length,
+			.dma=selected->dma+pair->net->header_length,
+			.dma_mapped=true,
+		};
+		sg_count=2;
+	}else{
+		sg[0]=(virtio_sg){
+			.addr=selected->data,
+			.length=pair->net->header_length+length,
+			.dma=selected->dma,
+			.dma_mapped=true,
+		};
+		sg_count=1;
+	}
+	r=virtio_queue_add(pair->txq,sg,sg_count,selected);
 	if(!r){
 		flags=spinlock_lock_irqsave(&pair->lock);
 		pair->tx_pending_kicks++;
 		free_count=virtio_queue_num_free(pair->txq);
 		kick=pair->tx_pending_kicks>=VNET_TX_KICK_BATCH||
-			free_count==(size_t)pair->tx_count-1U||!free_count;
+			free_count==(size_t)pair->tx_count-sg_count||!free_count;
 		if(kick)pair->tx_pending_kicks=0;
 		spinlock_unlock_irqrestore(&pair->lock,flags);
 		if(kick)virtio_queue_kick(pair->txq);

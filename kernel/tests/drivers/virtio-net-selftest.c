@@ -49,6 +49,7 @@
 #define TEST_VIRTIO_NET_F_SPEED_DUPLEX 63
 #define TEST_VNET_BASE_HDR_LEN 12U
 #define TEST_VNET_HDR_LEN 20U
+#define TEST_VNET_LEGACY_HDR_LEN 10U
 #define TEST_VNET_QUEUE_SIZE 8U
 #define TEST_VNET_QUEUE_PAIRS 2U
 #define TEST_VNET_QUEUE_COUNT (TEST_VNET_QUEUE_PAIRS*2U+1U)
@@ -1193,9 +1194,31 @@ unregister:
 		dev=vnet_test_find_netdev(mac);
 		check(dev!=NULL);
 		if(dev){
+			vnet_test_queue*legacy_tx=&generated_mac.queue[1];
+			unsigned notifications=legacy_tx->notifications;
 			check(netdev_set_address(dev,changed_mac,ETH_ALEN)==0);
 			check(!memcmp(generated_mac.config,changed_mac,ETH_ALEN));
 			check(netdev_get_info(dev,&info)==0&&!memcmp(info.dev_addr,changed_mac,ETH_ALEN));
+			check(ethernet_xmit(dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload))==0);
+			check(legacy_tx->notifications==notifications+1U);
+			head=virtio_le16_to_cpu(legacy_tx->avail->ring[0]);
+			check(head<TEST_VNET_QUEUE_SIZE);
+			if(head<TEST_VNET_QUEUE_SIZE){
+				struct virtio_vring_desc*header_desc=&legacy_tx->desc[head];
+				uint16_t data_head=virtio_le16_to_cpu(header_desc->next);
+				check(data_head<TEST_VNET_QUEUE_SIZE);
+				if(data_head<TEST_VNET_QUEUE_SIZE){
+					struct virtio_vring_desc*data_desc=&legacy_tx->desc[data_head];
+					check(
+						virtio_le16_to_cpu(header_desc->flags)==VIRTIO_DESC_F_NEXT&&
+						virtio_le32_to_cpu(header_desc->len)==TEST_VNET_LEGACY_HDR_LEN&&
+						virtio_le16_to_cpu(data_desc->flags)==0&&
+						virtio_le32_to_cpu(data_desc->len)==ETH_ZLEN
+					);
+				}
+			}
+			check(vnet_test_complete_tx(legacy_tx));
+			check(virtio_interrupt_queues(&generated_mac.vdev));
 			netdev_put(dev),dev=NULL;
 		}
 		virtio_unregister_device(&generated_mac.vdev);
