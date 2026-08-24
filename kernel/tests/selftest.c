@@ -1,0 +1,169 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Initdata-backed kernel self-test dispatcher. */
+
+#define TAG "selftest"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<value.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/tests/selftest.h>
+
+#define SELFTEST_SELECTOR_MAX 1024U
+
+static char driver_selectors[SELFTEST_SELECTOR_MAX];
+static char memtest_argument[64];
+static bool driver_selftest_requested;
+static bool mm_selftest_requested;
+static bool fs_selftest_requested;
+static bool sched_selftest_requested;
+static bool memtest_requested;
+
+static void driver_selftest_cmdline(cmdline_argument*argument){
+	(void)argument;
+	driver_selftest_requested=true;
+}
+
+REGISTER_CMDLINE(driver_selftest){
+	.key="driver_selftest=",
+	.type=cmd_cb_str,
+	.callback.func=driver_selftest_cmdline,
+	.target.ptr=driver_selectors,
+	.val_len=sizeof(driver_selectors),
+};
+
+REGISTER_CMDLINE(mm_selftest){
+	.key="mm_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&mm_selftest_requested,
+	.val_len=sizeof(mm_selftest_requested),
+};
+
+REGISTER_CMDLINE(fs_selftest){
+	.key="fs_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&fs_selftest_requested,
+	.val_len=sizeof(fs_selftest_requested),
+};
+
+REGISTER_CMDLINE(sched_selftest){
+	.key="sched_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&sched_selftest_requested,
+	.val_len=sizeof(sched_selftest_requested),
+};
+
+static void memtest_cmdline(cmdline_argument*argument){
+	(void)argument;
+	memtest_requested=true;
+}
+
+REGISTER_CMDLINE(memtest){
+	.key="memtest=",
+	.type=cmd_cb_str,
+	.callback.func=memtest_cmdline,
+	.target.ptr=memtest_argument,
+	.val_len=sizeof(memtest_argument),
+};
+
+static bool selftest_token_equal(
+	const char*token,size_t length,const char*selector
+){
+	return selector&&strlen(selector)==length&&
+		strncmp(token,selector,length)==0;
+}
+
+static bool selftest_selector_has(const char*value,const char*selector){
+	const char*token=value,*end;
+	if(unlikely(!value||!selector||!*selector))return false;
+	while(*token){
+		while(*token==',')token++;
+		if(!*token)break;
+		end=strchr(token,',');
+		if(!end)end=token+strlen(token);
+		if(selftest_token_equal(token,(size_t)(end-token),selector))return true;
+		token=end;
+	}
+	return false;
+}
+
+static bool selftest_command_requested(const char*command){
+	if(!strcmp(command,"mm_selftest"))return mm_selftest_requested;
+	if(!strcmp(command,"fs_selftest"))return fs_selftest_requested;
+	if(!strcmp(command,"sched_selftest"))return sched_selftest_requested;
+	if(!strcmp(command,"memtest"))return memtest_requested;
+	return false;
+}
+
+const char*selftest_get_argument(const char*command){
+	if(!command)return NULL;
+	if(!strcmp(command,"memtest")&&memtest_requested)return memtest_argument;
+	return NULL;
+}
+
+static bool selftest_is_registered_driver(const char*token,size_t length){
+	FOREACH_INITDATA(INITDATA_SELFTEST,item){
+		const selftest_entry*entry=item.data->value;
+		if(entry&&(entry->flags&SELFTEST_DRIVER)&&selftest_token_equal(token,length,entry->selector))return true;
+	}
+	return false;
+}
+
+static void selftest_warn_unknown(const char*value){
+	const char*token=value,*end;
+	while(token&&*token){
+		while(*token==',')token++;
+		if(!*token)break;
+		end=strchr(token,',');
+		if(!end)end=token+strlen(token);
+		if(!selftest_is_registered_driver(token,(size_t)(end-token)))
+			log_warn("unknown driver self test: %.*s",(int)(end-token),token);
+		token=end;
+	}
+}
+
+static int selftest_run_one(const selftest_entry*entry){
+	int r;
+	if(unlikely(!entry||!entry->run||!entry->description))return EINVAL;
+	r=entry->run();
+	if(!r){
+		log_info("%s passed",entry->description);
+		return 0;
+	}
+	if((r==ENODEV&&(entry->flags&SELFTEST_ALLOW_ENODEV))||(r==ENOTSUP&&(entry->flags&SELFTEST_ALLOW_ENOTSUP))){
+		log_info("%s skipped: %s",entry->description,strerror(r));
+		return 0;
+	}
+	log_error("FAIL: %s: %s",entry->description,strerror(r));
+	return r;
+}
+
+static void selftest_run_requested(void){
+	bool have_drivers=driver_selftest_requested&&driver_selectors[0]!=0;
+	bool all_drivers=!strcmp(driver_selectors,"all");
+
+	if(driver_selftest_requested&&!have_drivers)
+		log_warn("driver_selftest requires '=all' or a comma-separated list");
+	else if(have_drivers&&!all_drivers)selftest_warn_unknown(driver_selectors);
+
+	FOREACH_INITDATA(INITDATA_SELFTEST,item){
+		const selftest_entry*entry=item.data->value;
+		bool selected;
+		if(unlikely(!entry||!entry->selector||!entry->command))continue;
+		if(entry->flags&SELFTEST_DRIVER)
+			selected=have_drivers&&(all_drivers||
+				selftest_selector_has(driver_selectors,entry->selector));
+		else selected=selftest_command_requested(entry->command);
+		if(selected)(void)selftest_run_one(entry);
+	}
+}
+
+REGISTER_TASK_INIT(selftest_run_requested);

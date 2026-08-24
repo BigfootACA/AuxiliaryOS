@@ -9,6 +9,7 @@ include $(TOPDIR)/kernel/tty/Makefile
 include $(TOPDIR)/kernel/task/Makefile
 include $(TOPDIR)/kernel/exec/Makefile
 include $(TOPDIR)/kernel/mm/Makefile
+include $(TOPDIR)/kernel/tests/Makefile
 include $(TOPDIR)/kernel/uefi/Makefile
 
 kernel-ldflags := $(LDFLAGS) \
