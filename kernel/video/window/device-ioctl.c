@@ -35,6 +35,12 @@ _Static_assert(sizeof(struct window_ioctl_value)==16,"window value ABI");
 _Static_assert(sizeof(struct window_ioctl_damage)==32,"window damage ABI");
 _Static_assert(sizeof(struct window_ioctl_present)==24,"window present ABI");
 _Static_assert(sizeof(struct window_ioctl_desktop)==32,"window desktop ABI");
+_Static_assert(sizeof(struct window_accessibility_node)==128,"window accessibility node ABI");
+_Static_assert(sizeof(struct window_ioctl_accessibility_set)==64,"window accessibility set ABI");
+_Static_assert(sizeof(struct window_ioctl_accessibility_owner)==48,"window accessibility owner ABI");
+_Static_assert(sizeof(struct window_ioctl_accessibility_window)==64,"window accessibility window ABI");
+_Static_assert(sizeof(struct window_ioctl_accessibility_read)==96,"window accessibility read ABI");
+_Static_assert(sizeof(struct window_ioctl_accessibility_action)==64,"window accessibility action ABI");
 
 typedef struct window_staging{
 	void*buffer;
@@ -341,7 +347,7 @@ int window_device_ioctl(
 					WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 					WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_INPUT|
 					WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
-					WINDOW_FEATURE_CLIPBOARD,
+					WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
 				.output_index=opened->device->index,
 			};
 			display_mode mode;
@@ -507,6 +513,15 @@ int window_device_ioctl(
 		case WINDOW_IOC_CLIPBOARD_QUERY:
 		case WINDOW_IOC_CLIPBOARD_READ:
 			r=window_device_clipboard_ioctl(opened,action,value,mm);
+			break;
+		case WINDOW_IOC_ACCESSIBILITY_SET:
+		case WINDOW_IOC_ACCESSIBILITY_CLAIM:
+		case WINDOW_IOC_ACCESSIBILITY_RELEASE:
+		case WINDOW_IOC_ACCESSIBILITY_STATUS:
+		case WINDOW_IOC_ACCESSIBILITY_WINDOW:
+		case WINDOW_IOC_ACCESSIBILITY_READ:
+		case WINDOW_IOC_ACCESSIBILITY_ACTION:
+			r=window_device_accessibility_ioctl(opened,action,value,mm);
 			break;
 		default:r=ENOTTY;break;
 	}

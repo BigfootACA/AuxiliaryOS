@@ -33,6 +33,7 @@ struct window_device{
 	window_file*files;
 	window_file*retired;
 	window_file*manager;
+	window_file*accessibility_owner;
 	window_file*clipboard_owner;
 	void*clipboard_data;
 	size_t clipboard_length;
@@ -41,6 +42,7 @@ struct window_device{
 	uint32_t clipboard_owner_window_id;
 	int32_t clipboard_owner_pid;
 	uint64_t manager_generation;
+	uint64_t accessibility_generation;
 	unsigned input_users;
 	unsigned index;
 	size_t open_count;
@@ -77,6 +79,12 @@ struct window_file{
 	bool listed;
 	bool has_window;
 	bool manager;
+	bool accessibility_owner;
+	struct window_accessibility_node*accessibility_nodes;
+	char*accessibility_text;
+	size_t accessibility_node_count;
+	size_t accessibility_text_length;
+	uint64_t accessibility_snapshot_generation;
 	bool closing;
 	bool closed;
 };
@@ -124,6 +132,11 @@ extern void window_device_manager_emit(
 );
 extern void window_device_manager_notify(window_file*opened,uint32_t type);
 extern void window_device_manager_scene_changed(window_device*windowdev);
+extern int window_device_accessibility_ioctl(
+	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
+);
+extern void window_device_accessibility_release_owner(window_file*opened);
+extern void window_device_accessibility_destroy(window_file*opened,bool notify);
 extern void window_device_clipboard_init(window_device*windowdev);
 extern void window_device_clipboard_destroy(window_device*windowdev);
 extern void window_device_clipboard_release_owner(window_file*opened);

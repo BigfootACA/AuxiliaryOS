@@ -214,6 +214,7 @@ int window_file_destroy_surface(window_file*opened,bool event){
 			return r;
 		}
 		opened->win=NULL;
+		window_device_accessibility_destroy(opened,event);
 	}
 	flags=spinlock_lock_irqsave(&opened->mapping_lock);
 	staging=opened->staging;
@@ -319,6 +320,8 @@ static int window_device_close(file*fo){
 	opened->listed=false;
 	opened->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	window_device_accessibility_release_owner(opened);
+	window_device_accessibility_destroy(opened,true);
 	window_device_clipboard_release_owner(opened);
 	spinlock_lock(&opened->event_lock);
 	opened->closed=true;
@@ -472,6 +475,7 @@ static int window_device_attach(device*display){
 	}
 	windowdev->display=display,windowdev->index=index;
 	windowdev->manager_generation=1;
+	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
 	window_device_clipboard_init(windowdev);
 	spinlock_init(&windowdev->files_lock);

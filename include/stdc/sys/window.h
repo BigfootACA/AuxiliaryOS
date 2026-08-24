@@ -16,6 +16,8 @@
 #define WINDOW_TITLE_MAX 64U
 #define WINDOW_EVENT_TITLE_MAX 48U
 #define WINDOW_CLIPBOARD_MAX_SIZE UINT32_C(1048576)
+#define WINDOW_ACCESSIBILITY_NODE_MAX UINT32_C(1024)
+#define WINDOW_ACCESSIBILITY_TEXT_MAX UINT32_C(262144)
 
 #define WINDOW_UAPI_ID_AUTO         UINT32_C(0xffffffff)
 #define WINDOW_UAPI_DESKTOP_ACTIVE  UINT32_C(0xffffffff)
@@ -46,6 +48,7 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_TITLE      UINT32_C(0x00000100)
 #define WINDOW_FEATURE_MANAGER    UINT32_C(0x00000200)
 #define WINDOW_FEATURE_CLIPBOARD  UINT32_C(0x00000400)
+#define WINDOW_FEATURE_ACCESSIBILITY UINT32_C(0x00000800)
 
 #define WINDOW_CREATE_VISIBLE UINT32_C(0x00000001)
 
@@ -77,6 +80,8 @@ enum window_pixel_format{
 #define WINDOW_EVENT_MANAGER_REMOVED     0x41U
 #define WINDOW_EVENT_MANAGER_CHANGED     0x42U
 #define WINDOW_EVENT_CLIPBOARD_CHANGED   0x43U
+#define WINDOW_EVENT_ACCESSIBILITY_CHANGED 0x44U
+#define WINDOW_EVENT_ACCESSIBILITY_ACTION  0x45U
 
 #define WINDOW_EVENT_OVERFLOW   UINT32_C(0x00000001)
 #define WINDOW_EVENT_HAS_SOURCE UINT32_C(0x00000002)
@@ -109,6 +114,56 @@ enum window_pixel_format{
 
 #define WINDOW_CLIPBOARD_STATUS_OWNED UINT32_C(0x00000001)
 #define WINDOW_CLIPBOARD_READ_TRUNCATE UINT32_C(0x00000001)
+
+#define WINDOW_ACCESSIBILITY_OWNER_CLAIMED UINT32_C(0x00000001)
+#define WINDOW_ACCESSIBILITY_QUERY_BY_ID   UINT32_C(0x00000001)
+#define WINDOW_ACCESSIBILITY_NODE_NUMERIC  UINT32_C(0x00000001)
+
+#define WINDOW_ACCESSIBILITY_STATE_DISABLED  UINT32_C(0x00000001)
+#define WINDOW_ACCESSIBILITY_STATE_FOCUSED   UINT32_C(0x00000002)
+#define WINDOW_ACCESSIBILITY_STATE_SELECTED  UINT32_C(0x00000004)
+#define WINDOW_ACCESSIBILITY_STATE_CHECKED   UINT32_C(0x00000008)
+#define WINDOW_ACCESSIBILITY_STATE_EXPANDED  UINT32_C(0x00000010)
+#define WINDOW_ACCESSIBILITY_STATE_BUSY      UINT32_C(0x00000020)
+#define WINDOW_ACCESSIBILITY_STATE_READ_ONLY UINT32_C(0x00000040)
+#define WINDOW_ACCESSIBILITY_STATE_MULTILINE UINT32_C(0x00000080)
+#define WINDOW_ACCESSIBILITY_STATE_HIDDEN    UINT32_C(0x00000100)
+
+#define WINDOW_ACCESSIBILITY_ACTION_BIT(_action) (UINT32_C(1)<<(_action))
+
+#define WINDOW_ACCESSIBILITY_CHANGE_ADDED   1U
+#define WINDOW_ACCESSIBILITY_CHANGE_REMOVED 2U
+#define WINDOW_ACCESSIBILITY_CHANGE_UPDATED 3U
+
+enum window_accessibility_role{
+	WINDOW_ACCESSIBILITY_ROLE_APPLICATION,
+	WINDOW_ACCESSIBILITY_ROLE_WINDOW,
+	WINDOW_ACCESSIBILITY_ROLE_GROUP,
+	WINDOW_ACCESSIBILITY_ROLE_LABEL,
+	WINDOW_ACCESSIBILITY_ROLE_BUTTON,
+	WINDOW_ACCESSIBILITY_ROLE_CHECKBOX,
+	WINDOW_ACCESSIBILITY_ROLE_SLIDER,
+	WINDOW_ACCESSIBILITY_ROLE_PROGRESS,
+	WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD,
+	WINDOW_ACCESSIBILITY_ROLE_LIST,
+	WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM,
+	WINDOW_ACCESSIBILITY_ROLE_MENU,
+	WINDOW_ACCESSIBILITY_ROLE_MENU_ITEM,
+	WINDOW_ACCESSIBILITY_ROLE_DIALOG,
+	WINDOW_ACCESSIBILITY_ROLE_TERMINAL,
+	WINDOW_ACCESSIBILITY_ROLE_IMAGE,
+	WINDOW_ACCESSIBILITY_ROLE_COUNT,
+};
+
+enum window_accessibility_action{
+	WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+	WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
+	WINDOW_ACCESSIBILITY_ACTION_TOGGLE,
+	WINDOW_ACCESSIBILITY_ACTION_INCREMENT,
+	WINDOW_ACCESSIBILITY_ACTION_DECREMENT,
+	WINDOW_ACCESSIBILITY_ACTION_SET_VALUE,
+	WINDOW_ACCESSIBILITY_ACTION_COUNT,
+};
 
 #define WINDOW_INPUT_SOURCE_GENERIC        0U
 #define WINDOW_INPUT_SOURCE_KEYBOARD       1U
@@ -320,6 +375,92 @@ struct window_ioctl_clipboard_read{
 	__aligned_u64 reserved[2];
 };
 
+struct window_accessibility_node{
+	__aligned_u64 id;
+	__aligned_u64 parent_id;
+	__u32 role;
+	__u32 state;
+	__u32 actions;
+	__u32 flags;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__aligned_u64 width;
+	__aligned_u64 height;
+	__aligned_s64 value_now;
+	__aligned_s64 value_minimum;
+	__aligned_s64 value_maximum;
+	__aligned_s64 value_step;
+	__u32 name_offset;
+	__u32 name_length;
+	__u32 value_offset;
+	__u32 value_length;
+	__u32 description_offset;
+	__u32 description_length;
+	__u32 reserved[2];
+};
+
+struct window_ioctl_accessibility_set{
+	__u32 version;
+	__u32 flags;
+	__aligned_u64 nodes;
+	__u32 node_count;
+	__u32 reserved0;
+	__aligned_u64 text;
+	__aligned_u64 text_length;
+	__aligned_u64 generation;
+	__aligned_u64 reserved[2];
+};
+
+struct window_ioctl_accessibility_owner{
+	__u32 version;
+	__u32 flags;
+	__aligned_u64 generation;
+	__u32 window_count;
+	__u32 reserved0;
+	__aligned_u64 reserved[3];
+};
+
+struct window_ioctl_accessibility_window{
+	__u32 version;
+	__u32 flags;
+	__u32 index;
+	__u32 id;
+	__s32 owner_pid;
+	__u32 reserved0;
+	__aligned_u64 generation;
+	__aligned_u64 snapshot_generation;
+	__aligned_u64 node_count;
+	__aligned_u64 text_length;
+	__aligned_u64 reserved1;
+};
+
+struct window_ioctl_accessibility_read{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 reserved0;
+	__aligned_u64 generation;
+	__aligned_u64 nodes;
+	__aligned_u64 node_capacity;
+	__aligned_u64 node_count;
+	__aligned_u64 text;
+	__aligned_u64 text_capacity;
+	__aligned_u64 text_length;
+	__aligned_u64 reserved[3];
+};
+
+struct window_ioctl_accessibility_action{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 action;
+	__aligned_u64 generation;
+	__aligned_u64 node_id;
+	__aligned_s64 value;
+	__aligned_u64 cookie;
+	__aligned_u64 reserved[2];
+};
+
 struct window_event_input{
 	__aligned_u64 timestamp_ms;
 	__aligned_u64 sequence;
@@ -364,6 +505,19 @@ struct window_event_clipboard{
 	__aligned_u64 reserved[8];
 };
 
+struct window_event_accessibility{
+	__aligned_u64 generation;
+	__aligned_u64 snapshot_generation;
+	__aligned_u64 node_id;
+	__aligned_s64 value;
+	__u32 action;
+	__u32 change;
+	__u32 node_count;
+	__u32 reserved0;
+	__aligned_u64 text_length;
+	__aligned_u64 reserved[5];
+};
+
 struct window_event{
 	__u32 version;
 	__u32 type;
@@ -383,6 +537,7 @@ struct window_event{
 		struct window_event_input input;
 		struct window_event_manager manager;
 		struct window_event_clipboard clipboard;
+		struct window_event_accessibility accessibility;
 		__aligned_u64 payload[12];
 	};
 };
@@ -415,5 +570,12 @@ struct window_event{
 #define WINDOW_IOC_CLIPBOARD_SET   _IOWR(WINDOW_IOC_MAGIC,0x30,struct window_ioctl_clipboard_set)
 #define WINDOW_IOC_CLIPBOARD_QUERY _IOWR(WINDOW_IOC_MAGIC,0x31,struct window_ioctl_clipboard_status)
 #define WINDOW_IOC_CLIPBOARD_READ  _IOWR(WINDOW_IOC_MAGIC,0x32,struct window_ioctl_clipboard_read)
+#define WINDOW_IOC_ACCESSIBILITY_SET _IOWR(WINDOW_IOC_MAGIC,0x40,struct window_ioctl_accessibility_set)
+#define WINDOW_IOC_ACCESSIBILITY_CLAIM _IOWR(WINDOW_IOC_MAGIC,0x41,struct window_ioctl_accessibility_owner)
+#define WINDOW_IOC_ACCESSIBILITY_RELEASE _IOW(WINDOW_IOC_MAGIC,0x42,struct window_ioctl_accessibility_owner)
+#define WINDOW_IOC_ACCESSIBILITY_STATUS _IOR(WINDOW_IOC_MAGIC,0x43,struct window_ioctl_accessibility_owner)
+#define WINDOW_IOC_ACCESSIBILITY_WINDOW _IOWR(WINDOW_IOC_MAGIC,0x44,struct window_ioctl_accessibility_window)
+#define WINDOW_IOC_ACCESSIBILITY_READ _IOWR(WINDOW_IOC_MAGIC,0x45,struct window_ioctl_accessibility_read)
+#define WINDOW_IOC_ACCESSIBILITY_ACTION _IOW(WINDOW_IOC_MAGIC,0x46,struct window_ioctl_accessibility_action)
 
 #endif

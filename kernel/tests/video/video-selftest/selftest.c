@@ -18,6 +18,7 @@ static int video_selftest(void){
 	test_window_dynamic_layers();
 	test_window_desktops();
 	test_window_clipboard();
+	test_window_accessibility();
 	test_window_device_input();
 	test_window_seat_routing();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
