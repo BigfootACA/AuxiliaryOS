@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_WINDOW_CLIENT_H
+#define AUXILIARYOS_GUI_WINDOW_CLIENT_H
+
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<sys/types.h>
+#include<sys/window.h>
+#include<gui/geometry.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct gui_window_client_ops gui_window_client_ops;
+typedef struct gui_window_create_options gui_window_create_options;
+typedef struct gui_window_client gui_window_client;
+
+struct gui_window_client_ops{
+	int(*open)(void*opaque,const char*path,int flags);
+	int(*close)(void*opaque,int fd);
+	int(*ioctl)(void*opaque,int fd,unsigned long action,void*value);
+	void*(*map)(void*opaque,int fd,size_t length);
+	int(*unmap)(void*opaque,void*address,size_t length);
+	ssize_t(*read)(void*opaque,int fd,void*buffer,size_t length);
+	int(*wait)(void*opaque,int fd,int timeout_ms);
+};
+
+struct gui_window_create_options{
+	uint32_t flags;
+	uint32_t id;
+	uint32_t desktop_id;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t border_width;
+	uint32_t format;
+	uint32_t border_argb;
+	uint32_t opacity;
+	uint64_t cookie;
+};
+
+struct gui_window_client{
+	const gui_window_client_ops*ops;
+	void*opaque;
+	int fd;
+	bool nonblocking;
+	bool caps_valid;
+	bool created;
+	bool info_valid;
+	bool manager_claimed;
+	struct window_ioctl_caps caps;
+	struct window_ioctl_info info;
+	void*mapping;
+	size_t mapping_size;
+	uint8_t event_partial[sizeof(struct window_event)];
+	size_t event_partial_size;
+};
+
+extern void gui_window_client_init(gui_window_client*client);
+extern int gui_window_client_set_ops(
+	gui_window_client*client,const gui_window_client_ops*ops,void*opaque
+);
+extern int gui_window_client_open(gui_window_client*client,unsigned output,bool nonblocking);
+extern int gui_window_client_open_path(
+	gui_window_client*client,const char*path,bool nonblocking
+);
+extern int gui_window_client_close(gui_window_client*client);
+extern bool gui_window_client_is_open(const gui_window_client*client);
+extern int gui_window_client_get_caps(
+	gui_window_client*client,struct window_ioctl_caps*caps
+);
+extern int gui_window_client_create(
+	gui_window_client*client,const gui_window_create_options*options,uint32_t*id
+);
+extern int gui_window_client_destroy(gui_window_client*client);
+extern int gui_window_client_get_info(
+	gui_window_client*client,struct window_ioctl_info*info
+);
+extern int gui_window_client_map(gui_window_client*client);
+extern int gui_window_client_unmap(gui_window_client*client);
+extern int gui_window_client_remap(gui_window_client*client);
+extern void*gui_window_client_pixels(const gui_window_client*client);
+extern size_t gui_window_client_mapping_size(const gui_window_client*client);
+extern int gui_window_client_move(
+	gui_window_client*client,int64_t x,int64_t y,uint64_t cookie
+);
+extern int gui_window_client_resize(
+	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
+);
+extern int gui_window_client_set_border(
+	gui_window_client*client,uint32_t width,uint32_t argb,uint64_t cookie
+);
+extern int gui_window_client_set_visible(
+	gui_window_client*client,bool visible,uint64_t cookie
+);
+extern int gui_window_client_set_opacity(
+	gui_window_client*client,uint8_t opacity,uint64_t cookie
+);
+extern int gui_window_client_restack(
+	gui_window_client*client,uint32_t operation,uint64_t cookie
+);
+extern int gui_window_client_damage(
+	gui_window_client*client,const gui_rect*rect,uint64_t cookie
+);
+extern int gui_window_client_present(
+	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
+);
+extern int gui_window_client_next_event(
+	gui_window_client*client,struct window_event*event
+);
+extern int gui_window_client_wait_event(
+	gui_window_client*client,struct window_event*event,int timeout_ms
+);
+extern int gui_window_client_desktop_create(
+	gui_window_client*client,uint32_t requested,struct window_ioctl_desktop*desktop
+);
+extern int gui_window_client_desktop_destroy(gui_window_client*client,uint32_t id);
+extern int gui_window_client_desktop_get(
+	gui_window_client*client,uint32_t id,struct window_ioctl_desktop*desktop
+);
+extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
+extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
+extern int gui_window_client_set_title(gui_window_client*client,const char*title);
+extern int gui_window_client_clipboard_set_text(
+	gui_window_client*client,const char*text,size_t length,uint64_t*generation
+);
+extern int gui_window_client_clipboard_query(
+	gui_window_client*client,struct window_ioctl_clipboard_status*status
+);
+extern int gui_window_client_clipboard_read_text(
+	gui_window_client*client,uint64_t generation,char*text,size_t capacity,
+	bool truncate,struct window_ioctl_clipboard_read*result
+);
+extern int gui_window_client_manager_claim(
+	gui_window_client*client,struct window_ioctl_manager*status
+);
+extern int gui_window_client_manager_release(gui_window_client*client);
+extern int gui_window_client_manager_status(
+	gui_window_client*client,struct window_ioctl_manager*status
+);
+extern int gui_window_client_manager_window(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,struct window_ioctl_window*window
+);
+extern int gui_window_client_manager_action(
+	gui_window_client*client,const struct window_ioctl_manager_action*action
+);
+extern int gui_window_client_manager_activate(
+	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
+);
+extern int gui_window_client_manager_move(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
+);
+extern int gui_window_client_manager_resize(
+	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,
+	uint64_t cookie
+);
+extern int gui_window_client_manager_set_desktop(
+	gui_window_client*client,uint32_t id,uint32_t desktop_id,uint64_t cookie
+);
+extern int gui_window_client_manager_restack(
+	gui_window_client*client,uint32_t id,uint32_t operation,uint64_t cookie
+);
+extern int gui_window_client_manager_set_visible(
+	gui_window_client*client,uint32_t id,bool visible,uint64_t cookie
+);
+extern int gui_window_client_manager_close_window(
+	gui_window_client*client,uint32_t id
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

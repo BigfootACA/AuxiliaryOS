@@ -12,6 +12,7 @@ target-user-gui += $(O)/user/gui/dialog.c.o
 target-user-gui += $(O)/user/gui/terminal.c.o
 target-user-gui += $(O)/user/gui/terminal-parser.c.o
 target-user-gui += $(O)/user/gui/terminal-render.c.o
+target-user-gui += $(O)/user/gui/window-client.c.o
 
 $(O)/user/gui/builtin.a: $(target-user-gui)
 target-user += $(O)/user/gui/builtin.a
@@ -23,6 +24,12 @@ $(O)/user/gui-selftest.elf: $(target-user-gui-selftest) $(O)/user/gui/builtin.a
 
 gui-selftest: $(O)/user/gui-selftest.elf
 .PHONY: gui-selftest
+
+target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
+$(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selftest) $(O)/user/gui/builtin.a
+
+gui-window-client-selftest: $(O)/user/gui-window-client-selftest.elf
+.PHONY: gui-window-client-selftest
 
 target-user-gui-terminal-protocol-selftest += $(O)/user/gui/tests/terminal-protocol.c.o
 $(O)/user/gui-terminal-protocol-selftest.elf: $(target-user-gui-terminal-protocol-selftest) $(O)/user/gui/builtin.a
