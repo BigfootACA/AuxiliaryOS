@@ -1,0 +1,233 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"image-viewer-private.h"
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+
+static const char*const image_viewer_accessibility_toolbar_names[]={
+	"Previous","Next","Zoom out","Zoom in","Fit","Actual size","Rotate",
+};
+
+static const gui_image_viewer_action image_viewer_accessibility_toolbar_actions[]={
+	GUI_IMAGE_VIEWER_ACTION_PREVIOUS,
+	GUI_IMAGE_VIEWER_ACTION_NEXT,
+	GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,
+	GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,
+	GUI_IMAGE_VIEWER_ACTION_FIT,
+	GUI_IMAGE_VIEWER_ACTION_ACTUAL,
+	GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,
+};
+
+static const char*image_viewer_accessibility_name(
+	const gui_image_viewer*viewer
+){
+	const char*path,*slash;
+	if(!viewer||!viewer->path[0])return "No image";
+	path=viewer->path;
+	slash=strrchr(path,'/');
+	return slash&&slash[1]?slash+1:path;
+}
+
+static int image_viewer_accessibility_add(
+	image_viewer_accessibility*accessibility,
+	const gui_accessibility_node*node
+){
+	return gui_accessibility_upsert(&accessibility->tree,node);
+}
+
+static uint32_t image_viewer_accessibility_button_state(
+	const gui_image_viewer*viewer,size_t index
+){
+	if((index==4&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT)||
+		(index==5&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL))
+		return GUI_ACCESSIBILITY_STATE_SELECTED;
+	return 0;
+}
+
+int image_viewer_accessibility_init(
+	image_viewer_accessibility*accessibility
+){
+	if(!accessibility){errno=EINVAL;return -1;}
+	memset(accessibility,0,sizeof(*accessibility));
+	accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+	return 0;
+}
+
+void image_viewer_accessibility_destroy(
+	image_viewer_accessibility*accessibility
+){
+	if(!accessibility)return;
+	accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+	accessibility->tree=(gui_accessibility_tree){0};
+}
+
+int image_viewer_accessibility_build(
+	image_viewer_accessibility*accessibility,
+	const gui_image_viewer*viewer,uint32_t width,uint32_t height
+){
+	image_viewer_layout layout;
+	gui_accessibility_node node;
+	const char*name;
+	int length;
+	if(!accessibility||!viewer||!width||!height){errno=EINVAL;return -1;}
+	if(image_viewer_layout_compute(&layout,width,height)<0)return -1;
+	if(gui_accessibility_tree_init(
+		&accessibility->tree,accessibility->nodes,
+		IMAGE_VIEWER_ACCESSIBILITY_NODE_CAPACITY
+	)<0)return -1;
+	name=image_viewer_accessibility_name(viewer);
+	if(viewer->image.pixels)length=snprintf(
+		accessibility->image_value,sizeof(accessibility->image_value),
+		"%ux%u %s",viewer->image.width,viewer->image.height,
+		gui_image_viewer_format_name(viewer->image.format)
+	);
+	else length=snprintf(
+		accessibility->image_value,sizeof(accessibility->image_value),"No image"
+	);
+	if(length<0)accessibility->image_value[0]='\0';
+	else if((size_t)length>=sizeof(accessibility->image_value))
+		accessibility->image_value[sizeof(accessibility->image_value)-1]='\0';
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_ROOT_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
+		.frame=(gui_rect){0,0,width,height},
+		.name="Image Viewer",
+		.name_length=sizeof("Image Viewer")-1,
+	};
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
+		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_ROOT_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
+		.frame=(gui_rect){0,0,width,height},
+		.name="Image Viewer",
+		.name_length=sizeof("Image Viewer")-1,
+	};
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_ID,
+		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
+		.frame=layout.toolbar,
+		.name="Image actions",
+		.name_length=sizeof("Image actions")-1,
+	};
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_PATH_ID,
+		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
+		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
+		.frame=layout.status,
+		.name="File",
+		.name_length=sizeof("File")-1,
+		.value=viewer->path[0]?viewer->path:name,
+		.value_length=strlen(viewer->path[0]?viewer->path:name),
+	};
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID,
+		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_IMAGE,
+		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		.frame=layout.content,
+		.name="Image",
+		.name_length=sizeof("Image")-1,
+		.value=accessibility->image_value,
+		.value_length=strlen(accessibility->image_value),
+		.description=viewer->status,
+		.description_length=strlen(viewer->status),
+	};
+	if(accessibility->focused_id==node.id)
+		node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=IMAGE_VIEWER_ACCESSIBILITY_STATUS_ID,
+		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
+		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
+		.frame=layout.status,
+		.name="Status",
+		.name_length=sizeof("Status")-1,
+		.value=viewer->status,
+		.value_length=strlen(viewer->status),
+	};
+	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	for(size_t index=0;index<sizeof(image_viewer_accessibility_toolbar_actions)/
+		sizeof(image_viewer_accessibility_toolbar_actions[0]);index++){
+		node=(gui_accessibility_node){
+			.id=IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+index,
+			.parent_id=IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+			.state=image_viewer_accessibility_button_state(viewer,index),
+			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+			.frame=layout.buttons[index],
+			.name=image_viewer_accessibility_toolbar_names[index],
+			.name_length=strlen(image_viewer_accessibility_toolbar_names[index]),
+		};
+		if(accessibility->focused_id==node.id)
+			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+		if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
+	}
+	return 0;
+}
+
+int image_viewer_accessibility_publish(
+	image_viewer_accessibility*accessibility,
+	const gui_image_viewer*viewer,gui_window_client*client,
+	uint32_t width,uint32_t height
+){
+	uint64_t generation;
+	if(!accessibility||!viewer||!client){errno=EINVAL;return -1;}
+	if(!(client->caps.features&WINDOW_FEATURE_ACCESSIBILITY))return 0;
+	if(image_viewer_accessibility_build(accessibility,viewer,width,height)<0)return -1;
+	return gui_window_client_accessibility_set(
+		client,&accessibility->tree,&generation
+	);
+}
+
+int image_viewer_accessibility_handle_event(
+	image_viewer_accessibility*accessibility,gui_image_viewer*viewer,
+	const struct window_event*event,uint32_t width,uint32_t height
+){
+	uint64_t id;
+	size_t index;
+	int result;
+	if(!accessibility||!viewer||!event){errno=EINVAL;return -1;}
+	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
+	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	id=event->accessibility.node_id;
+	if(id==IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID){
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id,viewer->focused=true;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(id<IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE||
+		id>=IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+
+			sizeof(image_viewer_accessibility_toolbar_actions)/
+			sizeof(image_viewer_accessibility_toolbar_actions[0])){
+		errno=ENOENT;
+		return -1;
+	}
+	index=(size_t)(id-IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE);
+	if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+		accessibility->focused_id=id,viewer->focused=true;
+		return 1;
+	}
+	if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+		result=gui_image_viewer_dispatch(
+			viewer,image_viewer_accessibility_toolbar_actions[index],width,height
+		);
+		if(result<0)return -1;
+		accessibility->focused_id=id,viewer->focused=true;
+		return result?:1;
+	}
+	errno=ENOTSUP;
+	return -1;
+}

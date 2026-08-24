@@ -26,5 +26,6 @@ extern void image_viewer_decoder_selftest(void);
 extern void image_viewer_model_selftest(void);
 extern void image_viewer_input_selftest(void);
 extern void image_viewer_render_selftest(void);
+extern void image_viewer_accessibility_selftest(void);
 
 #endif
