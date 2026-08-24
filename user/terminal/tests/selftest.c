@@ -467,6 +467,7 @@ static void test_runtime(void){
 	terminal_config config=mock_config(arguments);
 	terminal_app app;
 	const gui_terminal_cell*cell;
+	struct window_event event;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
 		"runtime opens, maps, renders, and spawns a shell on a PTY");
@@ -482,6 +483,23 @@ static void test_runtime(void){
 		"ANSI and split-safe UTF-8 output reach the GUI terminal view");
 	check(gui_terminal_cell_at(&app.screen,0,1)->foreground.red>150,
 		"ANSI SGR color state is retained in rendered cells");
+	check(terminal_accessibility_build(&app)==0&&
+		app.accessibility_tree.count==3&&
+		strstr(app.accessibility_text,"hello")&&
+		(gui_accessibility_find(&app.accessibility_tree,
+			TERMINAL_ACCESSIBILITY_TERMINAL_ID)->state&GUI_ACCESSIBILITY_STATE_MULTILINE),
+		"terminal semantics expose bounded multiline output text");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=TERMINAL_ACCESSIBILITY_TERMINAL_ID,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	app.focused=false;
+	check(terminal_app_handle_event(&app,&event)==1&&app.focused,
+		"accessibility focus restores terminal input focus");
 	mock_queue_key(KEY_LEFTSHIFT,1);
 	mock_queue_key(KEY_A,1);
 	mock_queue_key(KEY_LEFTSHIFT,0);

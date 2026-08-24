@@ -5,6 +5,7 @@ target-user-terminal-core += $(O)/user/terminal/keyboard.c.o
 target-user-terminal-core += $(O)/user/terminal/pointer.c.o
 target-user-terminal-core += $(O)/user/terminal/backend-posix.c.o
 target-user-terminal-core += $(O)/user/terminal/application.c.o
+target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
 
 target-user-terminal += $(O)/user/terminal/main.c.o
 target-user-terminal += $(target-user-terminal-core)

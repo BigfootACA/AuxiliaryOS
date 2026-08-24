@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"terminal-private.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+static void terminal_accessibility_append_codepoint(
+	terminal_app*app,uint32_t code,size_t*length,bool*truncated
+){
+	char encoded[4];
+	size_t count;
+	if(*truncated)return;
+	if(code>0x10ffffU||(code>=0xd800U&&code<=0xdfffU))code=0xfffdU;
+	if(code<=0x7fU){encoded[0]=(char)code;count=1;}
+	else if(code<=0x7ffU){
+		encoded[0]=(char)(0xc0U|(code>>6));
+		encoded[1]=(char)(0x80U|(code&0x3fU));
+		count=2;
+	}else if(code<=0xffffU){
+		encoded[0]=(char)(0xe0U|(code>>12));
+		encoded[1]=(char)(0x80U|((code>>6)&0x3fU));
+		encoded[2]=(char)(0x80U|(code&0x3fU));
+		count=3;
+	}else{
+		encoded[0]=(char)(0xf0U|(code>>18));
+		encoded[1]=(char)(0x80U|((code>>12)&0x3fU));
+		encoded[2]=(char)(0x80U|((code>>6)&0x3fU));
+		encoded[3]=(char)(0x80U|(code&0x3fU));
+		count=4;
+	}
+	if(*length>app->accessibility_text_capacity-count-1){
+		*truncated=true;
+		return;
+	}
+	memcpy(app->accessibility_text+*length,encoded,count);
+	*length+=count;
+}
+
+static void terminal_accessibility_append_text(
+	terminal_app*app,size_t*length,bool*truncated
+){
+	uint64_t top=app->history_sequence-app->view_offset;
+	for(size_t row=0;row<app->screen.rows&&!*truncated;row++){
+		const gui_terminal_cell*line=terminal_line_at(app,top+row);
+		size_t last=0;
+		if(!line)continue;
+		for(size_t column=0;column<app->screen.columns;column++)
+			if(line[column].code&&line[column].code!=' ')last=column+1;
+		for(size_t column=0;column<last&&!*truncated;column++)
+			terminal_accessibility_append_codepoint(
+				app,line[column].code?:' ',length,truncated
+			);
+		if(row+1<app->screen.rows&&!*truncated)
+			terminal_accessibility_append_codepoint(app,'\n',length,truncated);
+	}
+}
+
+int terminal_accessibility_build(terminal_app*app){
+	gui_accessibility_node node;
+	size_t length=0;
+	bool truncated=false;
+	if(!app||!app->window_alive||!app->screen_cells){errno=EINVAL;return -1;}
+	if(!app->accessibility_text){
+		app->accessibility_text=malloc(TERMINAL_ACCESSIBILITY_TEXT_MAX);
+		if(!app->accessibility_text)return -1;
+		app->accessibility_text_capacity=TERMINAL_ACCESSIBILITY_TEXT_MAX;
+	}
+	terminal_accessibility_append_text(app,&length,&truncated);
+	app->accessibility_text_length=length;
+	app->accessibility_text[length]=0;
+	if(gui_accessibility_tree_init(
+		&app->accessibility_tree,app->accessibility_nodes,3
+	)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_ROOT_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
+		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
+		.name=app->title,
+		.name_length=strlen(app->title),
+	};
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
+		.parent_id=TERMINAL_ACCESSIBILITY_ROOT_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
+		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
+		.name=app->title,
+		.name_length=strlen(app->title),
+	};
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_TERMINAL_ID,
+		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_TERMINAL,
+		.state=GUI_ACCESSIBILITY_STATE_MULTILINE,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		.frame=app->terminal_frame,
+		.name="Terminal output",
+		.name_length=sizeof("Terminal output")-1,
+		.value=app->accessibility_text,
+		.value_length=app->accessibility_text_length,
+	};
+	if(app->focused)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+	return gui_accessibility_upsert(&app->accessibility_tree,&node);
+}
+
+int terminal_accessibility_publish(terminal_app*app){
+	uint64_t generation;
+	if(!app||!app->window_alive){errno=EINVAL;return -1;}
+	if(!(app->window.caps.features&WINDOW_FEATURE_ACCESSIBILITY))return 0;
+	if(terminal_accessibility_build(app)<0)return -1;
+	return gui_window_client_accessibility_set(
+		&app->window,&app->accessibility_tree,&generation
+	);
+}
+
+int terminal_accessibility_handle_event(
+	terminal_app*app,const struct window_event*event
+){
+	if(!app||!event||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
+	if(event->accessibility.node_id!=TERMINAL_ACCESSIBILITY_TERMINAL_ID){
+		errno=ENOENT;
+		return -1;
+	}
+	if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+		app->focused=true;
+		app->dirty=true;
+		return 1;
+	}
+	errno=ENOTSUP;
+	return -1;
+}

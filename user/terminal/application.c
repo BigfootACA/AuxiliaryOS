@@ -159,6 +159,8 @@ int terminal_app_handle_event(
 ){
 	if(!app||!event){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		return terminal_accessibility_handle_event(app,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		terminal_app_keyboard_reset(app);
 		terminal_app_selection_cancel(app);
@@ -373,10 +375,11 @@ int terminal_app_destroy(terminal_app*app){
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
 	free(app->screen_cells),free(app->alternate_cells),free(app->view_cells);
 	free(app->history_cells);
-	free(app->input_buffer),free(app->clipboard);
+	free(app->input_buffer),free(app->clipboard),free(app->accessibility_text);
 	app->screen_cells=NULL,app->alternate_cells=NULL,app->view_cells=NULL;
 	app->history_cells=NULL;
-	app->input_buffer=NULL,app->clipboard=NULL;
+	app->input_buffer=NULL,app->clipboard=NULL,app->accessibility_text=NULL;
+	app->accessibility_text_capacity=0,app->accessibility_text_length=0;
 	app->initialized=false,app->running=false,app->window_alive=false;
 	if(saved){errno=saved;return -1;}
 	return 0;

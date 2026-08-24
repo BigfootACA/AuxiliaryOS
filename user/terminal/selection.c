@@ -137,6 +137,7 @@ int terminal_app_render(terminal_app*app){
 	if(terminal_build_view(app,&view)<0||
 		gui_canvas_clear(&app->canvas,app->screen.default_background)<0||
 		gui_terminal_draw(&app->canvas,&view,&app->terminal_frame,app->font)<0)return -1;
+	if(terminal_accessibility_publish(app)<0)return -1;
 	(void)gui_terminal_take_damage(&app->screen,NULL,NULL);
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){
 		app->dirty=false;

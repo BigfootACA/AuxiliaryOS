@@ -22,6 +22,10 @@
 #define TERMINAL_MAX_SCROLLBACK 65536U
 #define TERMINAL_PADDING 8U
 #define TERMINAL_INPUT_LIMIT 65536U
+#define TERMINAL_ACCESSIBILITY_TEXT_MAX 65536U
+#define TERMINAL_ACCESSIBILITY_ROOT_ID UINT64_C(1)
+#define TERMINAL_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
+#define TERMINAL_ACCESSIBILITY_TERMINAL_ID UINT64_C(3)
 
 typedef struct terminal_backend_ops terminal_backend_ops;
 typedef struct terminal_config terminal_config;
@@ -72,6 +76,11 @@ struct terminal_app{
 	gui_terminal_cell*alternate_cells;
 	gui_terminal_cell*view_cells;
 	gui_terminal_cell*history_cells;
+	gui_accessibility_node accessibility_nodes[3];
+	gui_accessibility_tree accessibility_tree;
+	char*accessibility_text;
+	size_t accessibility_text_capacity;
+	size_t accessibility_text_length;
 	size_t history_capacity;
 	size_t history_start;
 	size_t history_count;
@@ -133,6 +142,11 @@ extern int terminal_app_feed_output(
 	terminal_app*app,const void*data,size_t length
 );
 extern int terminal_app_render(terminal_app*app);
+extern int terminal_accessibility_build(terminal_app*app);
+extern int terminal_accessibility_publish(terminal_app*app);
+extern int terminal_accessibility_handle_event(
+	terminal_app*app,const struct window_event*event
+);
 extern int terminal_app_scroll(terminal_app*app,int64_t rows);
 extern int terminal_app_selection_begin(
 	terminal_app*app,int64_t x,int64_t y,uint32_t slot,bool touch
