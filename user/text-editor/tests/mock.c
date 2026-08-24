@@ -35,9 +35,39 @@ static int text_editor_test_save(
 	return 0;
 }
 
+static int text_editor_test_clipboard_set(void*opaque,const char*text,size_t length){
+	text_editor_test_backend*backend=opaque;
+	if(backend->clipboard_error){errno=backend->clipboard_error;return -1;}
+	if(length>=sizeof(backend->clipboard_data)){errno=EFBIG;return -1;}
+	if(length)memcpy(backend->clipboard_data,text,length);
+	backend->clipboard_data[length]='\0';
+	backend->clipboard_length=length,backend->clipboard_sets++;
+	return 0;
+}
+
+static int text_editor_test_clipboard_get(
+	void*opaque,char**text,size_t*length,size_t limit
+){
+	text_editor_test_backend*backend=opaque;
+	char*copy;
+	if(!text||!length){errno=EINVAL;return -1;}
+	if(backend->clipboard_error){errno=backend->clipboard_error;return -1;}
+	if(backend->clipboard_length>limit){errno=E2BIG;return -1;}
+	if(!(copy=malloc(backend->clipboard_length+1)))return -1;
+	if(backend->clipboard_length)memcpy(
+		copy,backend->clipboard_data,backend->clipboard_length
+	);
+	copy[backend->clipboard_length]='\0';
+	*text=copy,*length=backend->clipboard_length;
+	backend->clipboard_gets++;
+	return 0;
+}
+
 const gui_text_editor_backend_ops text_editor_test_backend_ops={
 	.load=text_editor_test_load,
 	.save=text_editor_test_save,
+	.clipboard_set=text_editor_test_clipboard_set,
+	.clipboard_get=text_editor_test_clipboard_get,
 };
 
 void text_editor_test_backend_reset(text_editor_test_backend*backend){

@@ -11,6 +11,82 @@
 
 static gui_text_editor text_editor_main_editor;
 
+static int text_editor_window_load(
+	void*opaque,const char*path,char**data,size_t*length,size_t limit
+){
+	return gui_text_editor_posix_backend()->load(opaque,path,data,length,limit);
+}
+
+static int text_editor_window_save(
+	void*opaque,const char*path,const char*data,size_t length
+){
+	return gui_text_editor_posix_backend()->save(opaque,path,data,length);
+}
+
+static int text_editor_window_clipboard_set(void*opaque,const char*text,size_t length){
+	return gui_window_client_clipboard_set_text(
+		(gui_window_client*)opaque,text,length,NULL
+	);
+}
+
+static int text_editor_window_clipboard_get(
+	void*opaque,char**text,size_t*length,size_t limit
+){
+	gui_window_client*client=opaque;
+	struct window_ioctl_clipboard_status status;
+	char*buffer=NULL;
+	if(!client||!text||!length){errno=EINVAL;return -1;}
+	*text=NULL,*length=0;
+	if(gui_window_client_clipboard_query(client,&status)<0)return -1;
+	if(!(status.flags&WINDOW_CLIPBOARD_STATUS_OWNED)){
+		errno=ENODATA;
+		return -1;
+	}
+	if(status.length>limit||status.length>WINDOW_CLIPBOARD_MAX_SIZE||
+		status.length==SIZE_MAX){
+		errno=E2BIG;
+		return -1;
+	}
+	if(status.length&&(buffer=malloc((size_t)status.length+1))==NULL)return -1;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		struct window_ioctl_clipboard_read result;
+		if(gui_window_client_clipboard_read_text(
+			client,status.generation,buffer,(size_t)status.length,false,&result
+		)==0){
+			if(result.copied>status.length){
+				free(buffer);
+				errno=EPROTO;
+				return -1;
+			}
+			if(buffer)buffer[result.copied]='\0';
+			*text=buffer,*length=(size_t)result.copied;
+			return 0;
+		}
+		if(errno!=EAGAIN)break;
+		free(buffer),buffer=NULL;
+		if(gui_window_client_clipboard_query(client,&status)<0)break;
+		if(!(status.flags&WINDOW_CLIPBOARD_STATUS_OWNED)){
+			errno=ENODATA;
+			break;
+		}
+		if(status.length>limit||status.length>WINDOW_CLIPBOARD_MAX_SIZE||
+			status.length==SIZE_MAX){
+			errno=E2BIG;
+			break;
+		}
+		if(status.length&&(buffer=malloc((size_t)status.length+1))==NULL)break;
+	}
+	free(buffer);
+	return -1;
+}
+
+static const gui_text_editor_backend_ops text_editor_window_backend={
+	.load=text_editor_window_load,
+	.save=text_editor_window_save,
+	.clipboard_set=text_editor_window_clipboard_set,
+	.clipboard_get=text_editor_window_clipboard_get,
+};
+
 static void text_editor_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [FILE]\n"
@@ -141,7 +217,7 @@ int main(int argc,char**argv){
 	if(parsed<0){text_editor_usage(argv[0]);return 2;}
 	gui_window_client_init(&client);
 	gui_theme_default(&theme);
-	if(gui_text_editor_init(editor,NULL,NULL)<0){saved=errno;goto out;}
+	if(gui_text_editor_init(editor,&text_editor_window_backend,&client)<0){saved=errno;goto out;}
 	editor_initialized=true;
 	if(!(accessibility=calloc(1,sizeof(*accessibility)))||
 		text_editor_accessibility_init(accessibility)<0){saved=errno?:ENOMEM;goto out;}

@@ -20,6 +20,11 @@ struct text_editor_test_backend{
 	char saved_path[GUI_TEXT_EDITOR_PATH_MAX];
 	unsigned load_count;
 	unsigned save_count;
+	char clipboard_data[TEXT_EDITOR_TEST_DATA_MAX];
+	size_t clipboard_length;
+	unsigned clipboard_sets;
+	unsigned clipboard_gets;
+	int clipboard_error;
 	int load_error;
 	int save_error;
 };

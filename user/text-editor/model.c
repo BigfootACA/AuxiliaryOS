@@ -289,6 +289,14 @@ int gui_text_editor_copy(gui_text_editor*editor){
 		&editor->document,editor->clipboard,editor->clipboard_capacity,&length
 	)<0)return -1;
 	editor->clipboard_length=length;
+	if(editor->backend->clipboard_set&&editor->backend->clipboard_set(
+		editor->backend_opaque,editor->clipboard,editor->clipboard_length
+	)<0){
+		int saved=errno;
+		text_editor_set_status(editor,"Copied locally; system clipboard unavailable",saved);
+		errno=saved;
+		return 1;
+	}
 	text_editor_set_status(editor,"Copied selection",0);
 	return 1;
 }
@@ -300,7 +308,31 @@ int gui_text_editor_cut(gui_text_editor*editor){
 }
 
 int gui_text_editor_paste(gui_text_editor*editor){
+	char*clipboard=NULL;
+	size_t length=0;
+	int saved;
 	if(!editor){errno=EINVAL;return -1;}
+	if(editor->backend->clipboard_get&&editor->backend->clipboard_get(
+		editor->backend_opaque,&clipboard,&length,GUI_TEXT_EDITOR_CLIPBOARD_MAX
+	)<0){
+		saved=errno;
+		free(clipboard);
+		if(saved!=ENODATA&&saved!=ENOTSUP&&saved!=ENOSYS&&!editor->clipboard_length){
+			errno=saved;
+			return -1;
+		}
+	}else{
+		if(length>GUI_TEXT_EDITOR_CLIPBOARD_MAX||(!clipboard&&length)){
+			free(clipboard);
+			errno=E2BIG;
+			return -1;
+		}
+		if(clipboard)clipboard[length]='\0';
+		free(editor->clipboard);
+		editor->clipboard=clipboard;
+		editor->clipboard_length=length;
+		editor->clipboard_capacity=length+1;
+	}
 	if(!editor->clipboard_length)return 0;
 	return gui_text_editor_insert(editor,editor->clipboard,editor->clipboard_length);
 }

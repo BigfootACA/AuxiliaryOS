@@ -48,16 +48,18 @@ static void test_clipboard_and_branching(void){
 	gui_text_editor_insert(&editor,"alpha beta",10);
 	gui_text_edit_set_selection(&editor.document,0,5);
 	text_editor_test_check(gui_text_editor_copy(&editor)>0&&
-		editor.clipboard_length==5&&!memcmp(editor.clipboard,"alpha",5),
-		"copy stores the selected bytes in the bounded process clipboard");
+		editor.clipboard_length==5&&!memcmp(editor.clipboard,"alpha",5)&&
+		backend.clipboard_sets==1&&backend.clipboard_length==5&&
+		!memcmp(backend.clipboard_data,"alpha",5),
+		"copy stores the selected bytes in local and system clipboards");
 	text_editor_test_check(gui_text_editor_cut(&editor)>0&&
 		!strcmp(editor.document.text," beta")&&gui_text_editor_undo(&editor)>0&&
 		!strcmp(editor.document.text,"alpha beta"),
 		"cut participates in operation history");
 	gui_text_editor_set_cursor(&editor,editor.document.length,false);
 	text_editor_test_check(gui_text_editor_paste(&editor)>0&&
-		!strcmp(editor.document.text,"alpha betaalpha"),
-		"paste inserts the process clipboard at the cursor");
+		!strcmp(editor.document.text,"alpha betaalpha")&&backend.clipboard_gets==1,
+		"paste refreshes the system clipboard before inserting text");
 	text_editor_test_check(gui_text_editor_undo(&editor)>0&&
 		gui_text_editor_insert(&editor,"!",1)>0&&
 		editor.history.index==editor.history.count&&gui_text_editor_redo(&editor)==0,

@@ -77,6 +77,10 @@ struct gui_text_editor_backend_ops{
 	int(*save)(
 		void*opaque,const char*path,const char*data,size_t length
 	);
+	int(*clipboard_set)(void*opaque,const char*text,size_t length);
+	int(*clipboard_get)(
+		void*opaque,char**text,size_t*length,size_t limit
+	);
 };
 
 struct gui_text_editor_history_entry{
