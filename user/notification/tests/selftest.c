@@ -399,6 +399,7 @@ static struct window_event test_close_event(notification_output*output,uint32_t 
 static void test_window_stack(void){
 	notification_message message=test_message("Window one");
 	notification_output*output;
+	const gui_accessibility_node*item_node;
 	struct window_event event;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,0)==0,"window test model initializes");
@@ -412,6 +413,29 @@ static void test_window_stack(void){
 		test_window.creates==1&&test_window.damages==1&&test_window.presents==1,
 		"one stacked output window maps, damages, and presents two notifications");
 	output=&test_daemon.outputs[0];
+	check(notification_accessibility_build(
+		&output->accessibility,&test_daemon,output
+	)==0&&output->accessibility.tree.count==5,
+		"notification output publishes its window, list, and visible cards");
+	item_node=gui_accessibility_find(
+		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ITEM_BASE
+	);
+	check(item_node&&item_node->role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM&&
+		item_node->name_length>0,
+		"notification semantic cards expose their title and dismiss action");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=output->window.info.id,
+		.accessibility={
+			.node_id=NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		output->accessibility.focused_id==NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
+		"notification semantic focus selects a visible card");
 	event=test_close_event(output,WINDOW_EVENT_POINTER_BUTTON,0,1);
 	check(notification_output_handle(&test_daemon,output,&event)==1,
 		"directed pointer press captures a close target without keyboard focus");

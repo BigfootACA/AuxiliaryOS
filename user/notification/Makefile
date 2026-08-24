@@ -1,6 +1,7 @@
 target-user-notification-core += $(O)/user/notification/protocol.c.o
 target-user-notification-core += $(O)/user/notification/model.c.o
 target-user-notification-core += $(O)/user/notification/transport.c.o
+target-user-notification-core += $(O)/user/notification/accessibility.c.o
 
 target-user-notification-daemon += $(O)/user/notification/daemon-main.c.o
 target-user-notification-daemon += $(O)/user/notification/daemon.c.o

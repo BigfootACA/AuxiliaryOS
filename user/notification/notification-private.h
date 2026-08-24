@@ -24,6 +24,11 @@
 #define NOTIFICATION_WINDOW_GAP 8U
 #define NOTIFICATION_CLOSE_SIZE 20U
 #define NOTIFICATION_ID_NONE 0U
+#define NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY (NOTIFICATION_QUEUE_MAX+8U)
+#define NOTIFICATION_ACCESSIBILITY_ROOT_ID UINT64_C(1)
+#define NOTIFICATION_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
+#define NOTIFICATION_ACCESSIBILITY_LIST_ID UINT64_C(3)
+#define NOTIFICATION_ACCESSIBILITY_ITEM_BASE UINT64_C(100)
 
 typedef struct notification_item notification_item;
 typedef struct notification_model notification_model;
@@ -33,6 +38,7 @@ typedef struct notification_connection notification_connection;
 typedef struct notification_output notification_output;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
+typedef struct notification_accessibility notification_accessibility;
 
 struct notification_item{
 	notification_message message;
@@ -75,6 +81,13 @@ struct notification_connection{
 	bool replying;
 };
 
+struct notification_accessibility{
+	gui_accessibility_node nodes[NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY];
+	gui_accessibility_tree tree;
+	uint64_t focused_id;
+	char values[NOTIFICATION_QUEUE_MAX][32];
+};
+
 struct notification_output{
 	gui_window_client window;
 	gui_canvas canvas;
@@ -84,6 +97,7 @@ struct notification_output{
 	uint64_t cookie;
 	uint32_t pressed_id;
 	uint32_t touch_slot;
+	notification_accessibility accessibility;
 	unsigned index;
 	bool active;
 	bool touch_active;
@@ -146,6 +160,18 @@ extern int notification_client_submit(
 );
 
 extern int notification_output_render(notification_daemon*daemon,notification_output*output);
+extern int notification_accessibility_build(
+	notification_accessibility*accessibility,notification_daemon*daemon,
+	notification_output*output
+);
+extern int notification_accessibility_publish(
+	notification_accessibility*accessibility,notification_daemon*daemon,
+	notification_output*output
+);
+extern int notification_accessibility_handle_event(
+	notification_accessibility*accessibility,notification_daemon*daemon,
+	notification_output*output,const struct window_event*event
+);
 extern int notification_output_prepare(notification_daemon*daemon,unsigned index);
 extern int notification_output_disconnect(
 	notification_daemon*daemon,notification_output*output

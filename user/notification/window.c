@@ -227,10 +227,13 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		card=(gui_rect){0,(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
 			output->canvas.width,NOTIFICATION_CARD_HEIGHT};
 		if(card.y+(int64_t)card.height>output->canvas.height)card.height=output->canvas.height-(uint32_t)card.y;
-		if(notification_draw_card(output,item,&card,slot)<0)return -1;
+	if(notification_draw_card(output,item,&card,slot)<0)return -1;
 		slot++;
 	}
 	output->item_count=slot;
+	if(notification_accessibility_publish(
+		&output->accessibility,daemon,output
+	)<0)return -1;
 	if(!gui_canvas_take_damage(&output->canvas,&damage))return 0;
 	if(gui_window_client_damage(&output->window,&damage,++output->cookie)<0||
 		gui_window_client_present(&output->window,false,output->cookie,NULL)<0)return -1;
@@ -254,6 +257,10 @@ int notification_output_handle(
 	uint32_t hit;
 	if(!daemon||!output||!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if((event->flags&WINDOW_EVENT_HAS_TARGET)&&event->window_id!=output->window.info.id)return 0;
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		return notification_accessibility_handle_event(
+			&output->accessibility,daemon,output,event
+		);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		output->pressed_id=NOTIFICATION_ID_NONE;
 		output->touch_active=false;
