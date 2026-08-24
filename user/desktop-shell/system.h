@@ -54,6 +54,7 @@ struct desktop_shell_input_device{
 	gui_desktop_shell_input state;
 	uint8_t partial[sizeof(struct input_event)];
 	size_t partial_size;
+	size_t display_index;
 	int fd;
 	bool active;
 };

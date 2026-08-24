@@ -11,6 +11,7 @@
 #include<string.h>
 
 typedef struct desktop_shell_options desktop_shell_options;
+typedef struct desktop_shell_input_option desktop_shell_input_option;
 typedef struct desktop_shell_poll_entry desktop_shell_poll_entry;
 
 enum desktop_shell_poll_kind{
@@ -18,11 +19,17 @@ enum desktop_shell_poll_kind{
 	DESKTOP_SHELL_POLL_INPUT,
 };
 
+struct desktop_shell_input_option{
+	const char*path;
+	unsigned output;
+	bool output_selected;
+};
+
 struct desktop_shell_options{
 	gui_desktop_shell_mode mode;
 	gui_desktop_shell_theme theme;
 	unsigned displays[DESKTOP_SHELL_MAX_DISPLAYS];
-	const char*inputs[DESKTOP_SHELL_MAX_INPUTS];
+	desktop_shell_input_option inputs[DESKTOP_SHELL_MAX_INPUTS];
 	gui_desktop_shell_app apps[GUI_DESKTOP_SHELL_MAX_APPS];
 	size_t display_count;
 	size_t input_count;
@@ -53,6 +60,8 @@ static void desktop_shell_usage(void){
 	     "\n"
 	     "  -d, --display INDEX       use a display index (repeatable)\n"
 	     "  -i, --input DEVICE        use an evdev device (repeatable)\n"
+	     "      --input-display DISPLAY:DEVICE\n"
+	     "                             bind an evdev device to one display\n"
 	     "  -m, --mode MODE           auto, desktop, or mobile\n"
 	     "  -t, --theme THEME         dark, light, or high-contrast\n"
 	     "  -a, --app NAME=COMMAND    add an application launcher\n"
@@ -108,6 +117,30 @@ static int desktop_shell_parse_app(desktop_shell_options*options,const char*text
 	return 0;
 }
 
+static int desktop_shell_parse_input_display(
+	desktop_shell_options*options,const char*text
+){
+	const char*separator;
+	char output_text[16];
+	size_t length;
+	unsigned output;
+	if(!text||options->input_count>=DESKTOP_SHELL_MAX_INPUTS)return -1;
+	separator=strchr(text,':');
+	if(!separator||separator==text||!separator[1])return -1;
+	length=(size_t)(separator-text);
+	if(length>=sizeof(output_text))return -1;
+	memcpy(output_text,text,length),output_text[length]=0;
+	if(desktop_shell_parse_unsigned(
+		output_text,WINDOW_DEVICE_MAX-1,&output
+	)<0)return -1;
+	options->inputs[options->input_count++]=(desktop_shell_input_option){
+		.path=separator+1,
+		.output=output,
+		.output_selected=true,
+	};
+	return 0;
+}
+
 static bool desktop_shell_has_display(
 	const desktop_shell_options*options,unsigned output
 ){
@@ -123,10 +156,12 @@ static int desktop_shell_parse_options(
 		DESKTOP_SHELL_OPT_NO_DISCOVERY=256,
 		DESKTOP_SHELL_OPT_DISCOVERY,
 		DESKTOP_SHELL_OPT_ONCE,
+		DESKTOP_SHELL_OPT_INPUT_DISPLAY,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
 		{"input",required_argument,NULL,'i'},
+		{"input-display",required_argument,NULL,DESKTOP_SHELL_OPT_INPUT_DISPLAY},
 		{"mode",required_argument,NULL,'m'},
 		{"theme",required_argument,NULL,'t'},
 		{"app",required_argument,NULL,'a'},
@@ -153,7 +188,10 @@ static int desktop_shell_parse_options(
 	}
 	case 'i':
 		if(options->input_count>=DESKTOP_SHELL_MAX_INPUTS)return -1;
-		options->inputs[options->input_count++]=optarg;
+		options->inputs[options->input_count++]=(desktop_shell_input_option){.path=optarg};
+		break;
+	case DESKTOP_SHELL_OPT_INPUT_DISPLAY:
+		if(desktop_shell_parse_input_display(options,optarg)<0)return -1;
 		break;
 	case 'm':if(desktop_shell_parse_mode(optarg,&options->mode)<0)return -1;break;
 	case 't':if(desktop_shell_parse_theme(optarg,&options->theme)<0)return -1;break;
@@ -221,24 +259,48 @@ static void desktop_shell_close_inputs(
 
 static int desktop_shell_open_inputs(
 	const desktop_shell_options*options,desktop_shell_input_device*inputs,
-	size_t*input_count,uint32_t width,uint32_t height
+	size_t*input_count,desktop_shell_display*displays,size_t display_count
 ){
 	char paths[DESKTOP_SHELL_MAX_INPUTS][32];
-	const char*candidates[DESKTOP_SHELL_MAX_INPUTS];
-	size_t candidate_count=0,count=0;
-	for(size_t index=0;index<options->input_count;index++)
-		candidates[candidate_count++]=options->inputs[index];
+	size_t candidate_count=options->input_count,count=0;
 	if(!candidate_count&&options->discover_inputs)
 		for(unsigned index=0;index<DESKTOP_SHELL_MAX_INPUTS;index++){
 			(void)snprintf(paths[index],sizeof(paths[index]),"/dev/input/event%u",index);
-			candidates[candidate_count++]=paths[index];
+			candidate_count++;
 		}
 	for(size_t index=0;index<candidate_count;index++){
-		if(desktop_shell_input_open(&inputs[count],candidates[index],width,height)<0){
-			if(options->input_count||errno!=ENOENT)
-				fprintf(stderr,"desktop-shell: %s: %s\n",candidates[index],strerror(errno));
+		const char*path=options->input_count?options->inputs[index].path:paths[index];
+		unsigned requested=options->input_count?options->inputs[index].output:0;
+		size_t target=SIZE_MAX;
+		if(options->input_count&&options->inputs[index].output_selected){
+			for(size_t display=0;display<display_count;display++)if(
+				displays[display].active&&displays[display].output==requested
+			){
+				target=display;
+				break;
+			}
+		}else{
+			for(size_t display=0;display<display_count;display++)if(displays[display].active){
+				target=display;
+				break;
+			}
+		}
+		if(target==SIZE_MAX){
+			if(options->input_count&&options->inputs[index].output_selected){
+				desktop_shell_close_inputs(inputs,count);
+				errno=ENODEV;
+				return -1;
+			}
 			continue;
 		}
+		if(desktop_shell_input_open(
+			&inputs[count],path,displays[target].shell.width,displays[target].shell.height
+		)<0){
+			if(options->input_count||errno!=ENOENT)
+				fprintf(stderr,"desktop-shell: %s: %s\n",path,strerror(errno));
+			continue;
+		}
+		inputs[count].display_index=target;
 		count++;
 	}
 	*input_count=count;
@@ -301,7 +363,10 @@ static void desktop_shell_poll_dispatch(
 			}
 		}else if(entries[item].kind==DESKTOP_SHELL_POLL_INPUT){
 			desktop_shell_input_device*input=&inputs[entries[item].index];
-			desktop_shell_display*display=desktop_shell_primary_display(displays,display_count);
+			desktop_shell_display*display=NULL;
+			if(input->display_index<display_count&&displays[input->display_index].active)
+				display=&displays[input->display_index];
+			else display=desktop_shell_primary_display(displays,display_count);
 			if(!display)continue;
 			if((events&(POLLERR|POLLHUP|POLLNVAL))||
 				(events&POLLIN&&desktop_shell_input_events(input,&display->shell)<0)){
@@ -357,8 +422,7 @@ int main(int argc,char**argv){
 	}
 	if(desktop_shell_open_inputs(
 		&desktop_shell_main_options,desktop_shell_main_inputs,&input_count,
-		desktop_shell_main_displays[0].shell.width,
-		desktop_shell_main_displays[0].shell.height
+		desktop_shell_main_displays,display_count
 	)<0){
 		saved=errno;
 		desktop_shell_close_displays(desktop_shell_main_displays,display_count);
