@@ -3,6 +3,7 @@ target-user-calculator-core += $(O)/user/calculator/layout.c.o
 target-user-calculator-core += $(O)/user/calculator/render.c.o
 target-user-calculator-core += $(O)/user/calculator/input.c.o
 target-user-calculator-core += $(O)/user/calculator/application.c.o
+target-user-calculator-core += $(O)/user/calculator/accessibility.c.o
 
 target-user-calculator += $(O)/user/calculator/main.c.o
 target-user-calculator += $(target-user-calculator-core)

@@ -67,6 +67,7 @@ static int calculator_draw_buttons(calculator_app*app){
 		control->state=0;
 		if(app->hover_button==index)control->state|=GUI_CONTROL_HOVER;
 		if(app->pressed_button==index)control->state|=GUI_CONTROL_PRESSED;
+		if(app->accessibility_focused_button==index)control->state|=GUI_CONTROL_FOCUSED;
 		if(calculator_operator_button(action))theme.surface=theme.surface_alt;
 		if(action==CALCULATOR_ACTION_EQUALS)
 			theme.surface=theme.accent,theme.foreground=theme.accent_text;
@@ -91,6 +92,7 @@ int calculator_render(calculator_app*app){
 	if(calculator_draw_text(
 		app,&title,"Calculator",app->theme.foreground,false
 	)<0||calculator_draw_readout(app)<0||calculator_draw_buttons(app)<0)return -1;
+	if(calculator_accessibility_publish(app)<0)return -1;
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){
 		app->model.dirty=false;
 		return 0;

@@ -73,6 +73,7 @@ int calculator_app_init(calculator_app*app,const calculator_config*config){
 	app->output=config->output;
 	app->hover_button=CALCULATOR_BUTTON_NONE;
 	app->pressed_button=CALCULATOR_BUTTON_NONE;
+	app->accessibility_focused_button=CALCULATOR_BUTTON_NONE;
 	for(unsigned index=0;index<CALCULATOR_BUTTON_COUNT;index++)
 		gui_control_init(
 			&app->controls[index],GUI_CONTROL_BUTTON,

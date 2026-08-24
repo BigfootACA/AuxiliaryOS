@@ -20,6 +20,12 @@
 #define CALCULATOR_BUTTON_ROWS 5U
 #define CALCULATOR_BUTTON_COUNT (CALCULATOR_BUTTON_COLUMNS*CALCULATOR_BUTTON_ROWS)
 #define CALCULATOR_BUTTON_NONE UINT32_MAX
+#define CALCULATOR_ACCESSIBILITY_ROOT_ID UINT64_C(1)
+#define CALCULATOR_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
+#define CALCULATOR_ACCESSIBILITY_READOUT_ID UINT64_C(3)
+#define CALCULATOR_ACCESSIBILITY_DISPLAY_ID UINT64_C(4)
+#define CALCULATOR_ACCESSIBILITY_BUTTON_BASE UINT64_C(100)
+#define CALCULATOR_ACCESSIBILITY_NODE_COUNT (4U+CALCULATOR_BUTTON_COUNT)
 
 typedef enum calculator_action calculator_action;
 typedef enum calculator_error calculator_error;
@@ -95,10 +101,13 @@ struct calculator_app{
 	gui_window_client window;
 	gui_canvas canvas;
 	gui_control controls[CALCULATOR_BUTTON_COUNT];
+	gui_accessibility_node accessibility_nodes[CALCULATOR_ACCESSIBILITY_NODE_COUNT];
+	gui_accessibility_tree accessibility_tree;
 	gui_theme theme;
 	uint64_t cookie;
 	uint32_t hover_button;
 	uint32_t pressed_button;
+	uint32_t accessibility_focused_button;
 	uint32_t touch_slot;
 	unsigned output;
 	bool initialized;
@@ -120,6 +129,11 @@ extern int calculator_layout_compute(calculator_layout*layout,uint32_t width,uin
 extern uint32_t calculator_layout_hit(const calculator_layout*layout,gui_point point);
 
 extern int calculator_render(calculator_app*app);
+extern int calculator_accessibility_build(calculator_app*app);
+extern int calculator_accessibility_publish(calculator_app*app);
+extern int calculator_accessibility_handle_event(
+	calculator_app*app,const struct window_event*event
+);
 extern int calculator_handle_event(calculator_app*app,const struct window_event*event);
 extern int calculator_app_reconfigure(calculator_app*app);
 

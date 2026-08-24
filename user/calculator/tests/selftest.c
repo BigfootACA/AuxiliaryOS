@@ -230,6 +230,39 @@ static void calculator_test_events(void){
 		!strcmp(calculator_test_mock.title,"Calculator"),
 		"configure title before creation and present the initial frame"
 	);
+	calculator_test_check(
+		calculator_accessibility_build(&app)==0&&app.accessibility_tree.count==
+		CALCULATOR_ACCESSIBILITY_NODE_COUNT&&
+		gui_accessibility_find(&app.accessibility_tree,
+			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->role==GUI_ACCESSIBILITY_ROLE_BUTTON,
+		"build a semantic tree for the calculator window"
+	);
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	calculator_test_check(
+		calculator_handle_event(&app,&event)==1&&
+		app.accessibility_focused_button==12,
+		"focus a keypad button from an accessibility action"
+	);
+	calculator_test_check(
+		calculator_accessibility_build(&app)==0&&
+		(gui_accessibility_find(&app.accessibility_tree,
+			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->state&
+			GUI_ACCESSIBILITY_STATE_FOCUSED),
+		"publish the focused keypad button in the semantic tree"
+	);
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
+	calculator_test_check(
+		calculator_handle_event(&app,&event)==1&&!strcmp(app.model.expression,"1"),
+		"activate a keypad button from an accessibility action"
+	);
+	calculator_model_apply(&app.model,CALCULATOR_ACTION_CLEAR);
 	event.input.local_x=app.layout.buttons[12].x+1;
 	event.input.local_y=app.layout.buttons[12].y+1;
 	calculator_test_check(calculator_handle_event(&app,&event)==1,"press a keypad button");

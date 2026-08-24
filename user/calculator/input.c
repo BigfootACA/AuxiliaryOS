@@ -34,6 +34,12 @@ static int calculator_activate(calculator_app*app,uint32_t index){
 	return calculator_model_apply(&app->model,calculator_buttons[index].action);
 }
 
+static void calculator_focus_button(calculator_app*app,uint32_t index){
+	if(index>=CALCULATOR_BUTTON_COUNT)return;
+	if(app->accessibility_focused_button!=index)app->model.dirty=true;
+	app->accessibility_focused_button=index;
+}
+
 static int calculator_key_action(calculator_app*app,calculator_action action){
 	return calculator_model_apply(&app->model,action);
 }
@@ -99,6 +105,7 @@ static int calculator_pointer_button(calculator_app*app,const struct window_even
 	if(event->input.input_code!=BTN_LEFT)return 0;
 	hit=calculator_event_hit(app,event);
 	if(event->input.input_value){
+		calculator_focus_button(app,hit);
 		app->pressed_button=hit;
 		app->hover_button=hit;
 		app->model.dirty=true;
@@ -120,6 +127,7 @@ static int calculator_touch(calculator_app*app,const struct window_event*event){
 		if(app->touch_pressed)return 0;
 		app->touch_pressed=true;
 		app->touch_slot=event->input.slot;
+		calculator_focus_button(app,hit);
 		app->pressed_button=hit;
 		app->hover_button=hit;
 		app->model.dirty=true;
@@ -144,6 +152,8 @@ static int calculator_touch(calculator_app*app,const struct window_event*event){
 
 int calculator_handle_event(calculator_app*app,const struct window_event*event){
 	if(!app||!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		return calculator_accessibility_handle_event(app,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		calculator_keyboard_reset(app);
 		calculator_cancel_press(app,true);
