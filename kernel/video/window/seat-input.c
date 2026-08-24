@@ -1,0 +1,540 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Linux input-event translation and routing for kernel window seats.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/video/screen.h>
+#include<kernel/video/seat.h>
+#include"window-private.h"
+#include"seat-private.h"
+
+static int64_t window_seat_add_saturated(int64_t value,int64_t increment){
+	if(increment>0&&value>INT64_MAX-increment)return INT64_MAX;
+	if(increment<0&&value<INT64_MIN-increment)return INT64_MIN;
+	return value+increment;
+}
+
+static int window_seat_output_info(window_seat*seat,screen_info*info){
+	screen*output=display_get_screen(seat->compositor->display);
+	if(unlikely(!output||!info))RET(ENODEV);
+	CHKRET(screen_get_info(output,info));
+	if(unlikely(!info->width||!info->height||info->width-1>(size_t)INT64_MAX||info->height-1>(size_t)INT64_MAX))RET(ERANGE);
+	return 0;
+}
+
+static int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t extent){
+	input_absinfo*info=&device->absinfo[code];
+	uint64_t delta,range,span,result;
+	int64_t clamped=value;
+	if(extent<=1)return 0;
+	span=extent-1;
+	if(info->minimum>=info->maximum)return MIN(MAX(clamped,0),(int64_t)span);
+	clamped=MAX((int64_t)info->minimum,MIN((int64_t)info->maximum,clamped));
+	delta=(uint64_t)(clamped-(int64_t)info->minimum);
+	range=(uint64_t)((int64_t)info->maximum-(int64_t)info->minimum);
+	result=delta*(span/range)+(delta*(span%range))/range;
+	return (int64_t)MIN(result,span);
+}
+
+static int64_t window_seat_apply_relative(int64_t coordinate,int64_t maximum,int64_t delta){
+	uint64_t magnitude;
+	if(delta>=0){
+		if(delta>maximum-coordinate)return maximum;
+		return coordinate+delta;
+	}
+	magnitude=(uint64_t)(-(delta+1))+1U;
+	if(magnitude>(uint64_t)coordinate)return 0;
+	return coordinate-(int64_t)magnitude;
+}
+
+static bool window_seat_source_is_pointer(const window_seat_source*source){
+	input_dev*device=source->device;
+	if(source->direct)return false;
+	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||device->kind==INPUT_DEVICE_TABLET||
+		(device->properties&INPUT_PROP_POINTER)||input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_ABS,ABS_X);
+}
+
+static bool window_seat_source_is_keyboard(const window_seat_source*source){
+	input_dev*device=source->device;
+	return device->kind==INPUT_DEVICE_KEYBOARD||device->kind==INPUT_DEVICE_BUTTONS||
+		device->kind==INPUT_DEVICE_REMOTE_CONTROL||
+		(device->kind==INPUT_DEVICE_GENERIC&&!source->direct&&!window_seat_source_is_pointer(source));
+}
+
+static int window_seat_pointer_button_index(const window_seat_source*source,unsigned code){
+	if(code>=BTN_LEFT&&code<=BTN_EXTRA)return (int)(code-BTN_LEFT);
+	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_TOUCH)return 5;
+	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_STYLUS)return 6;
+	return -1;
+}
+
+static window_seat_source*window_seat_find_source_locked(window_seat*seat,input_dev*device,bool create){
+	window_seat_source*available=NULL;
+	for(unsigned index=0;index<ARRAY_SIZE(seat->sources);index++){
+		window_seat_source*source=&seat->sources[index];
+		if(source->used&&source->device==device)return source;
+		if(!source->used&&!available)available=source;
+	}
+	if(!create||!available)return NULL;
+	available->device=device;
+	available->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	available->multitouch=available->direct&&input_test_capability(device,EV_ABS,ABS_MT_SLOT);
+	available->used=true;
+	for(unsigned slot=0;slot<ARRAY_SIZE(available->touches);slot++){
+		available->touches[slot].tracking_id=-1;
+		available->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
+	}
+	seat->input_count++;
+	return available;
+}
+
+static void window_seat_touch_event_locked(
+	window_seat*seat,window_seat_source*source,window_seat_touch*touch,
+	unsigned slot,window_seat_event_type type,window_seat_batch*batch
+){
+	window_seat_event event=window_seat_event_create(seat,type,source->device,&touch->change);
+	event.slot=slot;
+	window_seat_fill_target(
+		&event,&touch->target_info,
+		touch->x_valid?touch->global_x:seat->pointer_x,
+		touch->y_valid?touch->global_y:seat->pointer_y,touch->region
+	);
+	(void)window_seat_batch_add(batch,&event);
+}
+
+static void window_seat_touch_flush_locked(
+	window_seat*seat,window_seat_source*source,
+	window_seat_batch*batch
+){
+	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
+		window_seat_touch*touch=&source->touches[slot];
+		window_hit_info hit;
+		if(touch->cancel_pending){
+			bool restart=touch->active;
+			window_seat_cancel_touch_locked(seat,source,slot,&touch->change,batch);
+			touch->cancel_pending=false;
+			if(restart){
+				touch->active=true;
+				touch->down_pending=true;
+			}
+		}
+		if(touch->down_pending&&touch->active&&touch->x_valid&&touch->y_valid){
+			if(window_hit_test_locked(seat->compositor,touch->global_x,touch->global_y,NULL,&hit)==0){
+				touch->target_info=hit.window;
+				touch->target_id=hit.window.config.id;
+				touch->region=hit.region;
+				touch->target_valid=true;
+				touch->delivered=true;
+				seat->active_touches++;
+				window_seat_focus_locked(seat,&hit.window,source->device,&touch->change,batch);
+				window_seat_touch_event_locked(seat,source,touch,slot,WINDOW_SEAT_EVENT_TOUCH_DOWN,batch);
+			}
+		}else if(touch->active&&touch->delivered&&touch->position_changed)
+			window_seat_touch_event_locked(seat,source,touch,slot,WINDOW_SEAT_EVENT_TOUCH_MOTION,batch);
+		if(touch->up_pending){
+			if(touch->delivered){
+				window_seat_touch_event_locked(seat,source,touch,slot,WINDOW_SEAT_EVENT_TOUCH_UP,batch);
+				if(seat->active_touches)seat->active_touches--;
+			}
+			touch->active=false;
+			touch->delivered=false;
+			touch->target_valid=false;
+			touch->target_id=WINDOW_SEAT_TARGET_NONE;
+			touch->tracking_id=-1;
+			touch->x_valid=false;
+			touch->y_valid=false;
+		}
+		touch->down_pending=false;
+		touch->up_pending=false;
+		touch->position_changed=false;
+	}
+}
+
+static void window_seat_pointer_focus_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_info*target=seat->pointer_focus_valid?&seat->pointer_focus_info:NULL;
+	window_seat_focus_locked(seat,target,source->device,input,batch);
+}
+
+static void window_seat_pointer_button_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_seat_event event;
+	window_info*target;
+	unsigned button=(unsigned)window_seat_pointer_button_index(source,input->code);
+	uint32_t bit=(uint32_t)BIT(button);
+	if(input->value==1){
+		if(source->pressed_buttons&bit)return;
+		if(!seat->pointer_button_count){
+			window_seat_pointer_update_locked(
+				seat,seat->pointer_x,seat->pointer_y,
+				source->device,input,false,batch
+			);
+			if(seat->pointer_focus_valid){
+				seat->pointer_grab_info=seat->pointer_focus_info;
+				seat->pointer_grab_id=seat->pointer_focus_id;
+				seat->pointer_grab_region=seat->pointer_focus_region;
+				seat->pointer_grab_valid=true;
+			}
+			window_seat_pointer_focus_locked(seat,source,input,batch);
+		}
+		source->pressed_buttons|=bit;
+		seat->pointer_button_count++;
+	}else{
+		if(!(source->pressed_buttons&bit))return;
+		source->pressed_buttons&=~bit;
+		if(seat->pointer_button_count)seat->pointer_button_count--;
+	}
+	target=seat->pointer_grab_valid?&seat->pointer_grab_info:(seat->pointer_focus_valid?&seat->pointer_focus_info:NULL);
+	if(target){
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_POINTER_BUTTON,source->device,input);
+		window_seat_fill_target(
+			&event,target,seat->pointer_x,seat->pointer_y,
+			seat->pointer_grab_valid?seat->pointer_grab_region:seat->pointer_focus_region
+		);
+		(void)window_seat_batch_add(batch,&event);
+	}
+	if(input->value==0&&!seat->pointer_button_count){
+		seat->pointer_grab_valid=false;
+		seat->pointer_grab_id=WINDOW_SEAT_TARGET_NONE;
+		window_seat_pointer_update_locked(
+			seat,seat->pointer_x,seat->pointer_y,
+			source->device,input,false,batch
+		);
+	}
+}
+
+static int window_seat_axis_value(int64_t value){
+	return (int)MIN(MAX(value,(int64_t)INT_MIN),(int64_t)INT_MAX);
+}
+
+static void window_seat_pointer_axis_locked(
+	window_seat*seat,window_seat_source*source,int64_t value,
+	input_event_data input,window_seat_batch*batch
+){
+	window_info*target=seat->pointer_grab_valid?&seat->pointer_grab_info:(seat->pointer_focus_valid?&seat->pointer_focus_info:NULL);
+	window_seat_event event;
+	if(!value||!target)return;
+	input.value=window_seat_axis_value(value);
+	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_POINTER_AXIS,source->device,&input);
+	window_seat_fill_target(
+		&event,target,seat->pointer_x,seat->pointer_y,
+		seat->pointer_grab_valid?seat->pointer_grab_region:seat->pointer_focus_region
+	);
+	(void)window_seat_batch_add(batch,&event);
+}
+
+static int window_seat_pointer_flush_locked(
+	window_seat*seat,window_seat_source*source,
+	window_seat_batch*batch
+){
+	screen_info output;
+	int64_t x=seat->pointer_x,y=seat->pointer_y;
+	int r;
+	if((r=window_seat_output_info(seat,&output))!=0)return r;
+	if(source->absolute_x_changed)x=window_seat_map_axis(source->device,ABS_X,source->absolute_x,output.width);
+	if(source->absolute_y_changed)y=window_seat_map_axis(source->device,ABS_Y,source->absolute_y,output.height);
+	x=window_seat_apply_relative(x,(int64_t)output.width-1,source->relative_x);
+	y=window_seat_apply_relative(y,(int64_t)output.height-1,source->relative_y);
+	if(source->pointer_changed)
+		window_seat_pointer_update_locked(seat,x,y,source->device,&source->pointer_change,true,batch);
+	else if(source->button_count||source->vertical_axis||source->horizontal_axis)
+		window_seat_pointer_update_locked(seat,x,y,source->device,NULL,false,batch);
+	for(unsigned index=0;index<source->button_count;index++)
+		window_seat_pointer_button_locked(seat,source,&source->buttons[index],batch);
+	window_seat_pointer_axis_locked(seat,source,source->vertical_axis,source->vertical_axis_change,batch);
+	window_seat_pointer_axis_locked(seat,source,source->horizontal_axis,source->horizontal_axis_change,batch);
+	source->relative_x=0;
+	source->relative_y=0;
+	source->vertical_axis=0;
+	source->horizontal_axis=0;
+	source->button_count=0;
+	source->absolute_x_changed=false;
+	source->absolute_y_changed=false;
+	source->pointer_changed=false;
+	return 0;
+}
+
+static void window_seat_keyboard_key_locked(
+	window_seat*seat,input_dev*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_seat_event event;
+	if(!seat->keyboard_focus_valid)return;
+	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,source,input);
+	window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
+	(void)window_seat_batch_add(batch,&event);
+}
+
+static void window_seat_touch_position_locked(
+	window_seat*seat,window_seat_source*source,
+	unsigned code,const input_event_data*input
+){
+	window_seat_touch*touch=&source->touches[source->multitouch?source->current_slot:0];
+	screen_info output;
+	unsigned axis=source->multitouch?(code==ABS_MT_POSITION_X?ABS_MT_POSITION_X:ABS_MT_POSITION_Y):(code==ABS_X?ABS_X:ABS_Y);
+	if(window_seat_output_info(seat,&output)!=0)return;
+	if(code==ABS_X||code==ABS_MT_POSITION_X){
+		touch->global_x=window_seat_map_axis(source->device,axis,input->value,output.width);
+		touch->x_valid=true;
+	}else{
+		touch->global_y=window_seat_map_axis(source->device,axis,input->value,output.height);
+		touch->y_valid=true;
+	}
+	touch->position_changed=true;
+	touch->change=*input;
+}
+
+static void window_seat_touch_tracking_locked(
+	window_seat_source*source,const input_event_data*input
+){
+	window_seat_touch*touch=&source->touches[source->multitouch?source->current_slot:0];
+	if(input->value>=0){
+		if(touch->active&&touch->tracking_id!=input->value){
+			touch->cancel_pending=touch->delivered;
+			touch->down_pending=true;
+		}else if(!touch->active)touch->down_pending=true;
+		touch->active=true;
+		touch->tracking_id=input->value;
+	}else if(touch->active){
+		touch->active=false;
+		touch->up_pending=true;
+	}
+	touch->change=*input;
+}
+
+static void window_seat_source_reset_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_seat_event event;
+	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
+		window_seat_cancel_touch_locked(seat,source,slot,input,batch);
+		memzero(&source->touches[slot],sizeof(source->touches[slot]));
+		source->touches[slot].tracking_id=-1;
+		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
+	}
+	if(source->pressed_buttons||source->button_count){
+		window_seat_pointer_cancel_locked(seat,source->device,input,batch);
+		window_seat_pointer_update_locked(
+			seat,seat->pointer_x,seat->pointer_y,
+			source->device,input,false,batch
+		);
+	}
+	if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_RESET,source->device,input);
+		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
+		(void)window_seat_batch_add(batch,&event);
+	}
+	source->relative_x=0;
+	source->relative_y=0;
+	source->vertical_axis=0;
+	source->horizontal_axis=0;
+	source->button_count=0;
+	source->absolute_x_changed=false;
+	source->absolute_y_changed=false;
+	source->pointer_changed=false;
+}
+
+static int window_seat_route_abs_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input
+){
+	if(source->direct){
+		if(source->multitouch&&input->code==ABS_MT_SLOT){
+			if(input->value<0||input->value>=(int)ARRAY_SIZE(source->touches))RET(ERANGE);
+			source->current_slot=(unsigned)input->value;
+		}else if(source->multitouch&&input->code==ABS_MT_TRACKING_ID)
+			window_seat_touch_tracking_locked(source,input);
+		else if(
+			(source->multitouch&&(input->code==ABS_MT_POSITION_X||input->code==ABS_MT_POSITION_Y))||
+			(!source->multitouch&&(input->code==ABS_X||input->code==ABS_Y))
+		)window_seat_touch_position_locked(seat,source,input->code,input);
+		return 0;
+	}
+	if(!window_seat_source_is_pointer(source))return 0;
+	if(input->code==ABS_X){
+		source->absolute_x=input->value;
+		source->absolute_x_changed=true;
+		source->pointer_changed=true;
+		source->pointer_change=*input;
+	}else if(input->code==ABS_Y){
+		source->absolute_y=input->value;
+		source->absolute_y_changed=true;
+		source->pointer_changed=true;
+		source->pointer_change=*input;
+	}
+	return 0;
+}
+
+static int window_seat_route_key_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	if(source->direct){
+		if(!source->multitouch&&input->code==BTN_TOUCH&&(input->value==0||input->value==1))
+			window_seat_touch_tracking_locked(source,input);
+		return 0;
+	}
+	if(window_seat_source_is_pointer(source)){
+		if(window_seat_pointer_button_index(source,input->code)>=0&&(input->value==0||input->value==1)){
+			if(source->button_count>=ARRAY_SIZE(source->buttons))RET(EOVERFLOW);
+			source->buttons[source->button_count++]=*input;
+		}
+		return 0;
+	}
+	if(window_seat_source_is_keyboard(source))window_seat_keyboard_key_locked(seat,source->device,input,batch);
+	return 0;
+}
+
+static void window_seat_route_rel_locked(
+	window_seat_source*source,const input_event_data*input
+){
+	if(!window_seat_source_is_pointer(source))return;
+	switch(input->code){
+		case REL_X:
+			source->relative_x=window_seat_add_saturated(source->relative_x,input->value);
+			source->pointer_change=*input;
+			source->pointer_changed=true;
+		break;
+		case REL_Y:
+			source->relative_y=window_seat_add_saturated(source->relative_y,input->value);
+			source->pointer_change=*input;
+			source->pointer_changed=true;
+		break;
+		case REL_WHEEL:
+			source->vertical_axis=window_seat_add_saturated(source->vertical_axis,input->value);
+			source->vertical_axis_change=*input;
+		break;
+		case REL_HWHEEL:
+			source->horizontal_axis=window_seat_add_saturated(source->horizontal_axis,input->value);
+			source->horizontal_axis_change=*input;
+		break;
+	}
+}
+
+int window_seat_route_input(
+	window_seat*seat,input_dev*device,const input_event_data*input
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	window_seat_source*source;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!device||!input||input->type>EV_MAX))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(unlikely(compositor->updating))r=EBUSY;
+	else if(unlikely(!(source=window_seat_find_source_locked(seat,device,true))))r=ENOSPC;
+	else{
+		window_seat_validate_targets_locked(seat,device,input,&batch);
+		switch(input->type){
+			case EV_SYN:
+				if(input->code==SYN_DROPPED)window_seat_source_reset_locked(seat,source,input,&batch);
+				else if(input->code==SYN_REPORT){
+					if(source->direct)window_seat_touch_flush_locked(seat,source,&batch);
+					else r=window_seat_pointer_flush_locked(seat,source,&batch);
+				}
+			break;
+			case EV_KEY:r=window_seat_route_key_locked(seat,source,input,&batch);break;
+			case EV_REL:window_seat_route_rel_locked(source,input);break;
+			case EV_ABS:r=window_seat_route_abs_locked(seat,source,input);break;
+		}
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
+int window_seat_remove_input(window_seat*seat,input_dev*device){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	window_seat_source*source;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!(source=window_seat_find_source_locked(seat,device,false)))r=ENOENT;
+	else{
+		window_seat_validate_targets_locked(seat,device,NULL,&batch);
+		window_seat_source_reset_locked(seat,source,NULL,&batch);
+		memzero(source,sizeof(*source));
+		seat->input_count--;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
+int window_seat_depart_pointer(
+	window_seat*seat,input_dev*device,const input_event_data*input
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else{
+		window_seat_validate_targets_locked(seat,device,input,&batch);
+		window_seat_pointer_cancel_locked(seat,device,input,&batch);
+		window_seat_pointer_leave_locked(seat,device,input,&batch);
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
+int window_seat_shutdown(window_seat*seat){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)))r=ENODEV;
+	else if(!seat->stopping){
+		seat->stopping=true;
+		window_seat_focus_locked(seat,NULL,NULL,NULL,&batch);
+		window_seat_pointer_cancel_locked(seat,NULL,NULL,&batch);
+		window_seat_pointer_leave_locked(seat,NULL,NULL,&batch);
+		for(unsigned index=0;index<ARRAY_SIZE(seat->sources);index++){
+			window_seat_source*source=&seat->sources[index];
+			if(!source->used)continue;
+			window_seat_source_reset_locked(seat,source,NULL,&batch);
+			memzero(source,sizeof(*source));
+		}
+		seat->active_touches=0;
+		seat->input_count=0;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}

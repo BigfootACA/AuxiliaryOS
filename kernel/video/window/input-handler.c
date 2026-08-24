@@ -1,0 +1,593 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Ordered input-core routing across horizontally arranged window outputs.
+ */
+
+#define TAG "window-input"
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<string.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/time/timer.h>
+#include<kernel/video/screen.h>
+#include<kernel/video/seat.h>
+#include"device-private.h"
+#include"seat-private.h"
+
+#define WINDOW_INPUT_MAX_SOURCES 32U
+#define WINDOW_INPUT_FRAME_EVENTS 32U
+#define WINDOW_INPUT_FRAME_QUEUE 64U
+#define WINDOW_INPUT_OUTPUT_NONE UINT_MAX
+
+typedef struct window_input_source window_input_source;
+typedef struct window_input_frame window_input_frame;
+
+struct window_input_source{
+	input_dev*device;
+	input_event_data pending[WINDOW_INPUT_FRAME_EVENTS];
+	unsigned pending_count;
+	unsigned output_index;
+	unsigned preferred_index;
+	unsigned current_slot;
+	uint32_t active_slots;
+	bool pending_overflow;
+	bool lost;
+	bool direct;
+	bool pointer;
+	bool relative;
+	bool keyboard;
+	bool explicit_binding;
+	bool blocked;
+	bool used;
+};
+
+struct window_input_frame{
+	input_dev*device;
+	input_event_data events[WINDOW_INPUT_FRAME_EVENTS];
+	unsigned count;
+	bool relative;
+	bool suppress;
+	bool dropped;
+};
+
+static spinlock window_input_lock=spinlock_initiator;
+static window_input_source window_input_sources[WINDOW_INPUT_MAX_SOURCES];
+static window_input_frame window_input_frames[WINDOW_INPUT_FRAME_QUEUE];
+static unsigned window_input_frame_head;
+static unsigned window_input_frame_count;
+static unsigned window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
+static unsigned window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
+static uint64_t window_input_generation;
+static bool window_input_draining;
+
+static bool window_input_match(input_dev*source,void*data){
+	(void)data;
+	if(unlikely(!source))return false;
+	if(source->kind!=INPUT_DEVICE_GENERIC)return true;
+	return (source->properties&(INPUT_PROP_POINTER|INPUT_PROP_DIRECT))||
+		input_test_capability(source,EV_KEY,KEY_ENTER)||
+		input_test_capability(source,EV_KEY,BTN_LEFT)||
+		input_test_capability(source,EV_REL,REL_X)||
+		input_test_capability(source,EV_ABS,ABS_X)||
+		input_test_capability(source,EV_ABS,ABS_MT_POSITION_X);
+}
+
+static bool window_input_is_pointer(input_dev*device,bool direct){
+	if(direct)return false;
+	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
+		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
+		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
+		input_test_capability(device,EV_ABS,ABS_X)||input_test_capability(device,EV_ABS,ABS_Y);
+}
+
+static bool window_input_is_keyboard(input_dev*device,bool direct,bool pointer){
+	if(direct||pointer)return false;
+	return device->kind==INPUT_DEVICE_KEYBOARD||device->kind==INPUT_DEVICE_BUTTONS||
+		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GENERIC;
+}
+
+static window_input_source*window_input_find_source_locked(input_dev*device,bool create){
+	window_input_source*available=NULL;
+	for(unsigned index=0;index<ARRAY_SIZE(window_input_sources);index++){
+		window_input_source*source=&window_input_sources[index];
+		if(source->used&&source->device==device)return source;
+		if(!source->used&&!available)available=source;
+	}
+	if(!create||!available)return NULL;
+	available->device=device;
+	available->output_index=WINDOW_INPUT_OUTPUT_NONE;
+	available->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
+	available->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	available->pointer=window_input_is_pointer(device,available->direct);
+	available->relative=available->pointer&&
+		(input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y));
+	available->keyboard=window_input_is_keyboard(device,available->direct,available->pointer);
+	available->used=true;
+	return available;
+}
+
+static input_event_data window_input_snapshot(
+	input_dev*source,unsigned type,unsigned code,int value
+){
+	input_event_data event={
+		.timestamp_ms=timer_read_milliseconds(),
+		.type=(uint16_t)type,
+		.code=(uint16_t)code,
+		.value=value,
+	};
+	spinlock_lock(&source->event_lock);
+	if(source->event_count){
+		unsigned index=(source->event_head+source->event_count-1U)%INPUT_EVENT_QUEUE_LEN;
+		const input_event_data*queued=&source->events[index];
+		if(queued->type==type&&queued->code==code&&queued->value==value)event=*queued;
+		else event.sequence=source->event_sequence?source->event_sequence-1U:0;
+	}
+	spinlock_unlock(&source->event_lock);
+	return event;
+}
+
+static void window_input_update_contacts_locked(
+	window_input_source*source,const input_event_data*event
+){
+	if(!source->direct)return;
+	if(event->type==EV_SYN&&event->code==SYN_DROPPED){
+		source->active_slots=0;
+	}else if(event->type==EV_ABS&&event->code==ABS_MT_SLOT){
+		if(event->value>=0&&event->value<32)source->current_slot=(unsigned)event->value;
+	}else if(event->type==EV_ABS&&event->code==ABS_MT_TRACKING_ID){
+		uint32_t bit=(uint32_t)BIT(source->current_slot);
+		if(event->value>=0)source->active_slots|=bit;
+		else source->active_slots&=~bit;
+	}else if(event->type==EV_KEY&&event->code==BTN_TOUCH&&(event->value==0||event->value==1)){
+		if(event->value)source->active_slots|=1U;
+		else source->active_slots&=~1U;
+	}
+}
+
+static bool window_input_enqueue_locked(
+	window_input_source*source,const input_event_data*events,unsigned count,
+	bool relative,bool suppress,bool dropped,bool*drain
+){
+	window_input_frame*frame;
+	unsigned index;
+	if(unlikely(!source||!count||count>WINDOW_INPUT_FRAME_EVENTS))return false;
+	if(unlikely(window_input_frame_count>=ARRAY_SIZE(window_input_frames)))return false;
+	if(input_device_get(source->device)!=0)return false;
+	index=(window_input_frame_head+window_input_frame_count)%ARRAY_SIZE(window_input_frames);
+	frame=&window_input_frames[index];
+	memzero(frame,sizeof(*frame));
+	frame->device=source->device;
+	frame->count=count;
+	frame->relative=relative;
+	frame->suppress=suppress;
+	frame->dropped=dropped;
+	memcpy(frame->events,events,count*sizeof(events[0]));
+	window_input_frame_count++;
+	if(!window_input_draining){
+		window_input_draining=true;
+		if(drain)*drain=true;
+	}
+	return true;
+}
+
+static bool window_input_submit_relative_locked(
+	window_input_source*source,const input_event_data*event
+){
+	bool drain=false;
+	if(event->type==EV_SYN&&event->code==SYN_DROPPED){
+		source->pending_count=0;
+		source->pending_overflow=false;
+		if(window_input_enqueue_locked(source,event,1,true,false,true,&drain))
+			source->lost=false;
+		else source->lost=true;
+		return drain;
+	}
+	if(source->pending_count<ARRAY_SIZE(source->pending))
+		source->pending[source->pending_count++]=*event;
+	else source->pending_overflow=true;
+	if(event->type!=EV_SYN||event->code!=SYN_REPORT)return false;
+	if(source->pending_count){
+		bool dropped=source->pending_overflow||source->lost;
+		if(window_input_enqueue_locked(
+			source,source->pending,source->pending_count,true,false,dropped,&drain
+		))source->lost=false;
+		else source->lost=true;
+	}
+	source->pending_count=0;
+	source->pending_overflow=false;
+	return drain;
+}
+
+static bool window_input_submit_event_locked(
+	window_input_source*source,const input_event_data*event
+){
+	bool suppress=source->blocked;
+	bool drain=false;
+	uint32_t active_before=source->active_slots;
+	window_input_update_contacts_locked(source,event);
+	if(source->blocked&&!active_before){
+		source->blocked=false;
+		source->output_index=WINDOW_INPUT_OUTPUT_NONE;
+		suppress=false;
+		window_input_generation++;
+	}
+	if(window_input_enqueue_locked(source,event,1,false,suppress,source->lost,&drain))
+		source->lost=false;
+	else source->lost=true;
+	return drain;
+}
+
+static window_device*window_input_acquire_target(input_dev*device,bool relative){
+	window_device*target,*confirmed;
+	for(unsigned attempt=0;attempt<3;attempt++){
+		window_input_source*source;
+		unsigned index,preferred;
+		uint64_t generation;
+		bool keyboard,blocked;
+		spinlock_lock(&window_input_lock);
+		source=window_input_find_source_locked(device,false);
+		if(!source){
+			spinlock_unlock(&window_input_lock);
+			return NULL;
+		}
+		blocked=source->blocked;
+		keyboard=source->keyboard;
+		preferred=source->preferred_index;
+		if(keyboard)index=window_input_focus_output;
+		else if(relative&&window_input_pointer_output!=WINDOW_INPUT_OUTPUT_NONE)
+			index=window_input_pointer_output;
+		else index=source->output_index;
+		generation=window_input_generation;
+		spinlock_unlock(&window_input_lock);
+		if(blocked)return NULL;
+		target=index!=WINDOW_INPUT_OUTPUT_NONE?window_device_acquire_output(index):NULL;
+		if(!target&&preferred!=WINDOW_INPUT_OUTPUT_NONE)
+			target=window_device_acquire_output(preferred);
+		if(!target)target=window_device_acquire_first_output();
+		if(!target)return NULL;
+		spinlock_lock(&window_input_lock);
+		source=window_input_find_source_locked(device,false);
+		confirmed=window_device_acquire_output(target->index);
+		if(
+			source&&!source->blocked&&generation==window_input_generation&&
+			confirmed==target
+		){
+			if(relative)window_input_pointer_output=target->index;
+			if(!keyboard)source->output_index=target->index;
+			spinlock_unlock(&window_input_lock);
+			window_device_release_output(confirmed);
+			return target;
+		}
+		spinlock_unlock(&window_input_lock);
+		if(confirmed)window_device_release_output(confirmed);
+		window_device_release_output(target);
+	}
+	return NULL;
+}
+
+static int64_t window_input_add_saturated(int64_t value,int64_t increment){
+	if(increment>0&&value>INT64_MAX-increment)return INT64_MAX;
+	if(increment<0&&value<INT64_MIN-increment)return INT64_MIN;
+	return value+increment;
+}
+
+static int window_input_output_info(window_device*windowdev,screen_info*info){
+	screen*output;
+	if(unlikely(!windowdev||!windowdev->display||!info))RET(ENODEV);
+	if(unlikely(!(output=display_get_screen(windowdev->display))))RET(ENODEV);
+	CHKRET(screen_get_info(output,info));
+	if(unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))RET(ERANGE);
+	return 0;
+}
+
+static void window_input_update_pointer_output(input_dev*device,window_device*target){
+	window_input_source*source;
+	window_device*confirmed;
+	spinlock_lock(&window_input_lock);
+	source=window_input_find_source_locked(device,false);
+	confirmed=target?window_device_acquire_output(target->index):NULL;
+	if(source&&!source->blocked&&confirmed==target){
+		source->output_index=target->index;
+		window_input_pointer_output=target->index;
+	}
+	spinlock_unlock(&window_input_lock);
+	if(confirmed)window_device_release_output(confirmed);
+}
+
+static void window_input_route_dropped(window_device*target,input_dev*device,const input_event_data*source){
+	input_event_data dropped=*source;
+	dropped.type=EV_SYN;
+	dropped.code=SYN_DROPPED;
+	dropped.value=0;
+	(void)window_seat_route_input(target->seat,device,&dropped);
+}
+
+static void window_input_process_relative(window_input_frame*frame){
+	window_device*target,*next;
+	window_seat_state state;
+	screen_info output,next_output;
+	input_event_data motion={0};
+	int64_t dx=0,dy=0,x,y;
+	bool moved=false;
+	int r;
+	if(unlikely(!(target=window_input_acquire_target(frame->device,true))))return;
+	if(frame->dropped){
+		window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
+		window_device_release_output(target);
+		return;
+	}
+	for(unsigned index=0;index<frame->count;index++){
+		input_event_data*event=&frame->events[index];
+		if(event->type!=EV_REL||(event->code!=REL_X&&event->code!=REL_Y))continue;
+		if(event->code==REL_X)dx=window_input_add_saturated(dx,event->value);
+		else dy=window_input_add_saturated(dy,event->value);
+		motion=*event;
+		moved=true;
+	}
+	if(!moved)goto replay;
+	if(window_seat_get_state(target->seat,&state)!=0||window_input_output_info(target,&output)!=0)goto replay;
+	x=window_input_add_saturated(state.pointer_x,dx);
+	y=window_input_add_saturated(state.pointer_y,dy);
+	for(unsigned crossed=0;crossed<WINDOW_DEVICE_MAX;crossed++){
+		if(x<0){
+			next=window_device_acquire_adjacent_output(target->index,false);
+			if(!next||window_input_output_info(next,&next_output)!=0){
+				if(next)window_device_release_output(next);
+				x=0;
+				break;
+			}
+			(void)window_seat_depart_pointer(target->seat,frame->device,&motion);
+			window_device_release_output(target);
+			target=next,output=next_output;
+			x=window_input_add_saturated(x,(int64_t)output.width);
+			continue;
+		}
+		if(x>=(int64_t)output.width){
+			int64_t overshoot=x-(int64_t)output.width;
+			next=window_device_acquire_adjacent_output(target->index,true);
+			if(!next||window_input_output_info(next,&next_output)!=0){
+				if(next)window_device_release_output(next);
+				x=(int64_t)output.width-1;
+				break;
+			}
+			(void)window_seat_depart_pointer(target->seat,frame->device,&motion);
+			window_device_release_output(target);
+			target=next,output=next_output,x=overshoot;
+			continue;
+		}
+		break;
+	}
+	y=MIN(MAX(y,0),(int64_t)output.height-1);
+	window_input_update_pointer_output(frame->device,target);
+	(void)window_seat_route_pointer_position(target->seat,x,y,frame->device,&motion,true);
+	replay:
+	for(unsigned index=0;index<frame->count;index++){
+		input_event_data*event=&frame->events[index];
+		if(event->type==EV_REL&&(event->code==REL_X||event->code==REL_Y))continue;
+		r=window_seat_route_input(target->seat,frame->device,event);
+		if(r==ENODEV)break;
+	}
+	window_device_release_output(target);
+}
+
+static void window_input_process_frame(window_input_frame*frame){
+	window_device*target;
+	if(unlikely(!frame||!frame->device||!frame->count||frame->suppress))return;
+	if(frame->relative){
+		window_input_process_relative(frame);
+		return;
+	}
+	if(unlikely(!(target=window_input_acquire_target(frame->device,false))))return;
+	if(frame->dropped)window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
+	else for(unsigned index=0;index<frame->count;index++)
+		(void)window_seat_route_input(target->seat,frame->device,&frame->events[index]);
+	window_device_release_output(target);
+}
+
+static void window_input_drain(void){
+	window_input_frame frame;
+	for(;;){
+		spinlock_lock(&window_input_lock);
+		if(!window_input_frame_count){
+			window_input_draining=false;
+			spinlock_unlock(&window_input_lock);
+			return;
+		}
+		frame=window_input_frames[window_input_frame_head];
+		memzero(&window_input_frames[window_input_frame_head],sizeof(window_input_frames[0]));
+		window_input_frame_head=(window_input_frame_head+1U)%ARRAY_SIZE(window_input_frames);
+		window_input_frame_count--;
+		spinlock_unlock(&window_input_lock);
+		window_input_process_frame(&frame);
+		input_device_put(frame.device);
+	}
+}
+
+static void window_input_event(
+	input_dev*device,unsigned type,unsigned code,int value,void*data
+){
+	input_event_data event;
+	window_input_source*source;
+	bool drain=false;
+	(void)data;
+	if(unlikely(!device))return;
+	event=window_input_snapshot(device,type,code,value);
+	spinlock_lock(&window_input_lock);
+	if((source=window_input_find_source_locked(device,true))){
+		if(source->relative)drain=window_input_submit_relative_locked(source,&event);
+		else drain=window_input_submit_event_locked(source,&event);
+	}
+	spinlock_unlock(&window_input_lock);
+	if(drain)window_input_drain();
+}
+
+static void window_input_remove_source_from_outputs(input_dev*device){
+	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
+		window_device*target=window_device_acquire_output(index);
+		if(!target)continue;
+		(void)window_seat_remove_input(target->seat,device);
+		window_device_release_output(target);
+	}
+}
+
+static void window_input_disconnect(input_dev*device,void*data){
+	window_input_source*source;
+	(void)data;
+	window_input_remove_source_from_outputs(device);
+	spinlock_lock(&window_input_lock);
+	if((source=window_input_find_source_locked(device,false))){
+		if(source->relative&&source->output_index==window_input_pointer_output)
+			window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
+		memzero(source,sizeof(*source));
+		window_input_generation++;
+	}
+	spinlock_unlock(&window_input_lock);
+}
+
+void window_input_remove_output(window_device*windowdev){
+	if(unlikely(!windowdev))return;
+	spinlock_lock(&window_input_lock);
+	if(window_input_pointer_output==windowdev->index)
+		window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
+	if(window_input_focus_output==windowdev->index)
+		window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
+	for(unsigned index=0;index<ARRAY_SIZE(window_input_sources);index++){
+		window_input_source*source=&window_input_sources[index];
+		if(!source->used)continue;
+		if(source->preferred_index==windowdev->index){
+			source->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
+			source->explicit_binding=false;
+		}
+		if(source->output_index!=windowdev->index)continue;
+		source->output_index=WINDOW_INPUT_OUTPUT_NONE;
+		if(source->direct&&source->active_slots)source->blocked=true;
+	}
+	window_input_generation++;
+	spinlock_unlock(&window_input_lock);
+}
+
+void window_input_focus_changed(window_device*windowdev,bool focused){
+	window_device*current,*old=NULL;
+	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
+	if(unlikely(!windowdev))return;
+	current=window_device_acquire_output(windowdev->index);
+	if(current!=windowdev){
+		if(current)window_device_release_output(current);
+		return;
+	}
+	spinlock_lock(&window_input_lock);
+	if(focused){
+		if(window_input_focus_output!=windowdev->index){
+			old_index=window_input_focus_output;
+			window_input_focus_output=windowdev->index;
+			window_input_generation++;
+		}
+	}else if(window_input_focus_output==windowdev->index){
+		window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
+		window_input_generation++;
+	}
+	spinlock_unlock(&window_input_lock);
+	if(old_index!=WINDOW_INPUT_OUTPUT_NONE&&(old=window_device_acquire_output(old_index))){
+		(void)window_seat_clear_keyboard_focus(old->seat);
+		window_device_release_output(old);
+	}
+	window_device_release_output(current);
+}
+
+int window_input_bind_output(input_dev*device,unsigned output_index){
+	window_device*target,*confirmed,*old=NULL;
+	window_input_source*source;
+	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
+	bool pointer=false;
+	int r=0;
+	if(unlikely(!device||output_index>=WINDOW_DEVICE_MAX))RET(EINVAL);
+	if((r=input_device_get(device))!=0)return r;
+	if(unlikely(!(target=window_device_acquire_output(output_index)))){
+		input_device_put(device);
+		RET(ENODEV);
+	}
+	spinlock_lock(&window_input_lock);
+	confirmed=window_device_acquire_output(output_index);
+	if(unlikely(confirmed!=target))r=ENODEV;
+	else if(unlikely(!(source=window_input_find_source_locked(device,true))))r=ENOSPC;
+	else if(unlikely(!source->pointer&&!source->direct))r=EINVAL;
+	else if(unlikely(source->direct&&source->active_slots))r=EBUSY;
+	else{
+		old_index=source->output_index;
+		pointer=source->pointer;
+		source->preferred_index=output_index;
+		source->output_index=output_index;
+		source->explicit_binding=true;
+		source->blocked=false;
+		if(source->relative)window_input_pointer_output=output_index;
+		window_input_generation++;
+	}
+	spinlock_unlock(&window_input_lock);
+	if(confirmed)window_device_release_output(confirmed);
+	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE&&old_index!=output_index)
+		old=window_device_acquire_output(old_index);
+	if(old){
+		(void)window_seat_depart_pointer(old->seat,device,NULL);
+		window_device_release_output(old);
+	}
+	window_device_release_output(target);
+	input_device_put(device);
+	return r;
+}
+
+int window_input_unbind_output(input_dev*device){
+	window_device*old=NULL;
+	window_input_source*source;
+	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
+	bool pointer=false,relative=false;
+	int r;
+	if(unlikely(!device))RET(EINVAL);
+	if((r=input_device_get(device))!=0)return r;
+	spinlock_lock(&window_input_lock);
+	if(unlikely(!(source=window_input_find_source_locked(device,false))))r=ENOENT;
+	else if(unlikely(!source->explicit_binding))r=ENOENT;
+	else if(unlikely(source->direct&&source->active_slots))r=EBUSY;
+	else{
+		old_index=source->output_index;
+		pointer=source->pointer;
+		relative=source->relative;
+		source->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
+		source->output_index=WINDOW_INPUT_OUTPUT_NONE;
+		source->explicit_binding=false;
+		source->blocked=false;
+		if(relative&&window_input_pointer_output==old_index)
+			window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
+		window_input_generation++;
+		r=0;
+	}
+	spinlock_unlock(&window_input_lock);
+	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE)
+		old=window_device_acquire_output(old_index);
+	if(old){
+		(void)window_seat_depart_pointer(old->seat,device,NULL);
+		window_device_release_output(old);
+	}
+	input_device_put(device);
+	return r;
+}
+
+static input_handler window_input_handler={
+	.match=window_input_match,
+	.disconnect=window_input_disconnect,
+	.event=window_input_event,
+};
+
+static void window_input_init(void){
+	int r=input_register_handler(&window_input_handler);
+	if(r&&r!=EEXIST)log_warn("failed to register window input handler: %s",strerror(r));
+}
+
+KERNEL_CONSTRUCTOR(window_input_init);
