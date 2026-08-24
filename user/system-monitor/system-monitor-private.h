@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<sys/types.h>
+#include<gui/accessibility.h>
 #include<gui/canvas.h>
 #include<gui/font.h>
 #include<gui/theme.h>
@@ -34,6 +35,20 @@
 #define SYSTEM_MONITOR_HIT_KILL 12U
 #define SYSTEM_MONITOR_HIT_CANCEL 13U
 #define SYSTEM_MONITOR_HIT_CONFIRM 14U
+#define SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY \
+	(SYSTEM_MONITOR_PROCESS_MAX+32U)
+#define SYSTEM_MONITOR_ACCESSIBILITY_ROOT_ID UINT64_C(1)
+#define SYSTEM_MONITOR_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
+#define SYSTEM_MONITOR_ACCESSIBILITY_SUMMARY_ID UINT64_C(3)
+#define SYSTEM_MONITOR_ACCESSIBILITY_TOOLBAR_ID UINT64_C(4)
+#define SYSTEM_MONITOR_ACCESSIBILITY_FILTER_ID UINT64_C(5)
+#define SYSTEM_MONITOR_ACCESSIBILITY_TABLE_ID UINT64_C(6)
+#define SYSTEM_MONITOR_ACCESSIBILITY_DETAILS_ID UINT64_C(7)
+#define SYSTEM_MONITOR_ACCESSIBILITY_TOOLBAR_BASE UINT64_C(100)
+#define SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE UINT64_C(1000)
+#define SYSTEM_MONITOR_ACCESSIBILITY_DIALOG_ID UINT64_C(2000)
+#define SYSTEM_MONITOR_ACCESSIBILITY_CANCEL_ID UINT64_C(2001)
+#define SYSTEM_MONITOR_ACCESSIBILITY_CONFIRM_ID UINT64_C(2002)
 
 typedef enum system_monitor_sort system_monitor_sort;
 typedef enum system_monitor_confirmation system_monitor_confirmation;
@@ -46,6 +61,7 @@ typedef struct system_monitor_model system_monitor_model;
 typedef struct system_monitor_layout system_monitor_layout;
 typedef struct system_monitor_config system_monitor_config;
 typedef struct system_monitor_app system_monitor_app;
+typedef struct system_monitor_accessibility system_monitor_accessibility;
 
 enum system_monitor_sort{
 	SYSTEM_MONITOR_SORT_CPU,
@@ -173,6 +189,15 @@ struct system_monitor_config{
 	uint32_t interval_ms;
 };
 
+struct system_monitor_accessibility{
+	gui_accessibility_node*nodes;
+	char(*values)[32];
+	char summary[128];
+	char details[192];
+	gui_accessibility_tree tree;
+	uint64_t focused_id;
+};
+
 struct system_monitor_app{
 	system_monitor_model model;
 	gui_window_client window;
@@ -191,6 +216,7 @@ struct system_monitor_app{
 	bool shift_pressed;
 	bool control_pressed;
 	bool filter_editing;
+	system_monitor_accessibility accessibility;
 };
 
 extern const system_monitor_backend_ops system_monitor_proc_backend;
@@ -242,6 +268,22 @@ extern size_t system_monitor_layout_row(
 extern int system_monitor_render(system_monitor_app*app);
 extern int system_monitor_handle_event(
 	system_monitor_app*app,const struct window_event*event
+);
+extern int system_monitor_accessibility_init(
+	system_monitor_accessibility*accessibility
+);
+extern void system_monitor_accessibility_destroy(
+	system_monitor_accessibility*accessibility
+);
+extern int system_monitor_accessibility_build(
+	system_monitor_accessibility*accessibility,system_monitor_app*app
+);
+extern int system_monitor_accessibility_publish(
+	system_monitor_accessibility*accessibility,system_monitor_app*app
+);
+extern int system_monitor_accessibility_handle_event(
+	system_monitor_accessibility*accessibility,system_monitor_app*app,
+	const struct window_event*event
 );
 
 extern int system_monitor_app_init(

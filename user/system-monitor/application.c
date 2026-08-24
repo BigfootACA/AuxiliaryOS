@@ -81,6 +81,7 @@ int system_monitor_app_init(
 		&app->window,config->window_ops,config->window_opaque
 	)<0)return -1;
 	gui_theme_default(&app->theme);
+	if(system_monitor_accessibility_init(&app->accessibility)<0)return -1;
 	app->output=config->output;
 	app->pressed_hit=SYSTEM_MONITOR_HIT_NONE;
 	app->initialized=true;
@@ -155,6 +156,7 @@ int system_monitor_app_destroy(system_monitor_app*app){
 	if(app->window.created&&gui_window_client_destroy(&app->window)<0)saved=errno;
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
 	app->initialized=false,app->running=false,app->window_alive=false;
+	system_monitor_accessibility_destroy(&app->accessibility);
 	if(saved){errno=saved;return -1;}
 	return 0;
 }

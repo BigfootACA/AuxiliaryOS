@@ -3,6 +3,7 @@ target-user-system-monitor-core += $(O)/user/system-monitor/backend-proc.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/render.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/input.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/application.c.o
+target-user-system-monitor-core += $(O)/user/system-monitor/accessibility.c.o
 
 target-user-system-monitor += $(O)/user/system-monitor/main.c.o
 target-user-system-monitor += $(target-user-system-monitor-core)

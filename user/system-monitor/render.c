@@ -473,6 +473,9 @@ int system_monitor_render(system_monitor_app*app){
 		},text,app->theme.focus,false)<0)return -1;
 	}
 	if(system_monitor_draw_confirmation(app)<0)return -1;
+	if(system_monitor_accessibility_publish(
+		&app->accessibility,app
+	)<0)return -1;
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){
 		app->model.dirty=false;
 		return 0;

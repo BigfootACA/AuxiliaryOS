@@ -236,6 +236,10 @@ int system_monitor_handle_event(
 	const struct window_event_input*input;
 	if(!app||!event){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		return system_monitor_accessibility_handle_event(
+			&app->accessibility,app,event
+		);
 	if(system_monitor_input_event(event->type)&&
 		!system_monitor_directed_input(app,event))return 0;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)system_monitor_input_reset(app);

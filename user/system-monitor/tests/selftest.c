@@ -323,6 +323,8 @@ static void test_layout_and_directed_input(void){
 		.window_id=31,
 		.input={.input_type=EV_KEY,.input_code=KEY_P,.input_value=1},
 	};
+	const gui_accessibility_node*summary;
+	const gui_accessibility_node*process;
 	mock_backend_reset(),mock_window_reset();
 	memset(&app,0,sizeof(app));
 	check(system_monitor_app_init(&app,&(system_monitor_config){
@@ -335,6 +337,30 @@ static void test_layout_and_directed_input(void){
 		"application opens through injected window and proc backends");
 	check(window_mock.title_before_create&&window_mock.creates==1&&
 		window_mock.presents==1,"window title is set before create and first frame is presented");
+	check(system_monitor_accessibility_build(
+		&app.accessibility,&app
+	)==0&&app.accessibility.tree.count>=18,
+		"accessibility publishes monitor summary, actions, and process rows");
+	summary=gui_accessibility_find(
+		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_SUMMARY_ID
+	);
+	process=gui_accessibility_find(
+		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE
+	);
+	check(summary&&summary->value&&strstr(summary->value,"processes")&&
+		process&&process->role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+		"summary and process nodes expose live monitor data");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	check(system_monitor_handle_event(&app,&event)==1&&
+		app.accessibility.focused_id==SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE,
+		"accessibility focus selects a process row");
 	check(system_monitor_layout_compute(
 		&app.layout,360,640,&app.theme
 	)==0&&app.layout.narrow&&app.layout.pause_button.width>0,
