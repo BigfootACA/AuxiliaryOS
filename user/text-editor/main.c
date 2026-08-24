@@ -53,7 +53,8 @@ static int text_editor_window_clipboard_get(
 		if(gui_window_client_clipboard_read_text(
 			client,status.generation,buffer,(size_t)status.length,false,&result
 		)==0){
-			if(result.copied>status.length){
+			if(result.generation!=status.generation||result.length!=status.length||
+				result.copied!=status.length){
 				free(buffer);
 				errno=EPROTO;
 				return -1;
@@ -62,7 +63,7 @@ static int text_editor_window_clipboard_get(
 			*text=buffer,*length=(size_t)result.copied;
 			return 0;
 		}
-		if(errno!=EAGAIN)break;
+		if(errno!=EAGAIN&&errno!=ENOSPC)break;
 		free(buffer),buffer=NULL;
 		if(gui_window_client_clipboard_query(client,&status)<0)break;
 		if(!(status.flags&WINDOW_CLIPBOARD_STATUS_OWNED)){
