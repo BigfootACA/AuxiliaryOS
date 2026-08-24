@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "video-selftest-private.h"
+
+static int video_selftest(void){
+	passed=0,failed=0;
+	log_info("=== video self test start ===");
+	test_area();
+	test_color();
+	test_drawing();
+	test_console_scroll();
+	test_display_framework();
+	test_display_software_layers();
+	test_display_hardware_layers();
+	test_display_primary_scanout();
+	test_display_owned_layer();
+	test_window_compositor();
+	test_window_borders();
+	test_window_dynamic_layers();
+	test_window_desktops();
+	test_window_clipboard();
+	test_window_device_input();
+	test_window_seat_routing();
+	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(video,"video","video self test",video_selftest,SELFTEST_DEFAULT);

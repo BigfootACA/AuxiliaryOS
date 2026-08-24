@@ -1,0 +1,554 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "video-selftest-private.h"
+#include "../../../video/window/window-private.h"
+
+void test_display_primary_scanout(void){
+	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
+	display_layer*primary=NULL,*top=NULL;
+	screen*primary_screen=NULL;
+	display_layer_state primary_state={
+		.z=INT32_MIN,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_layer_state top_state={
+		.x=0,
+		.y=0,
+		.z=0,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	area pixel={{0,0},{1,1}};
+	fallback[0]=255,fallback[3]=255;
+	check(
+		display_device_init(
+			&test.display,&dev,output,sizeof(output),test.modes,1,0
+		)==0&&display_layer_create_owned_primary(
+			&dev,&primary,UINT32_MAX,fallback,sizeof(fallback),4,4,16,
+			FORMAT_RGBA8888,&primary_state,&test,display_test_storage_changed
+		)==0&&(primary_screen=display_layer_get_owned_screen(primary,&test))&&
+			primary_screen->buffer==output&&output[0]==255,
+		"a sole software primary layer directly aliases scanout storage");
+	output[0]=17;
+	check(
+		screen_mark_dirty(primary_screen,&pixel)==0&&display_layer_refresh_owned(primary,&test)==0&&fallback[0]==255,
+		"direct primary refresh avoids copying through fallback storage"
+	);
+	check(
+		display_layer_create_with_state(
+			&dev,&top,1,top_buffer,sizeof(top_buffer),1,1,4,
+			FORMAT_RGBA8888,&top_state
+		)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
+			display_refresh(&dev)==0&&output[1]==255,
+		"adding a software layer preserves the primary in composition storage");
+	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
+	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
+	check(
+		display_layer_destroy(top)==0&&primary_screen->buffer==output&&output[0]==42&&display_refresh(&dev)==0,
+		"removing the final overlay restores direct primary scanout"
+	);
+	check(test.storage_changes>=3,"primary storage transitions notify mapped clients");
+	check(display_layer_destroy_owned(primary,&test)==0,"the direct primary layer unregisters cleanly");
+}
+
+void test_display_owned_layer(void){
+	uint8_t output[4]={0},surface[4]={255,0,0,0};
+	display_layer*layer=NULL;
+	display_layer_info info;
+	display_layer_state state={
+		.z=INT32_MIN,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=1,
+			.height=1,
+			.stride=4,
+			.buffer_length=4,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	int owner;
+	check(
+		display_device_init(
+			&test.display,&dev,output,sizeof(output),test.modes,1,0
+		)==0&&display_layer_create_owned_with_state(
+			&dev,&layer,UINT32_MAX,surface,sizeof(surface),1,1,4,
+			FORMAT_RGBA8888,&state,&owner
+		)==0&&display_layer_get_info(layer,&info)==0&&
+			info.state.z==INT32_MIN&&info.state.opaque,
+		"an owned layer registers at the requested bottom z order");
+	check(
+		display_layer_get_screen(layer)==NULL&&display_layer_set_state(layer,&state)==EPERM&&
+			display_layer_refresh(layer)==EPERM&&
+			display_layer_destroy(layer)==EPERM,
+		"an owned layer rejects mutation without its owner token"
+	);
+	check(
+		display_layer_get_owned_screen(layer,&owner)!=NULL&&display_layer_refresh_owned(layer,&owner)==0&&
+		output[0]==255&&output[1]==0&&output[2]==0,
+		"an opaque owned layer ignores its surface alpha while composing"
+	);
+	check(display_layer_destroy_owned(layer,&owner)==0,"the owner token can release its exclusive layer");
+}
+
+void test_window_compositor(void){
+	uint8_t output[64];
+	screen*bottom_screen,*top_screen,*resized_screen;
+	window_compositor*compositor=NULL,*duplicate=NULL;
+	window*bottom=NULL,*top=NULL,*duplicate_window=NULL;
+	window_info info;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config bottom_config={
+		.id=WINDOW_ID_AUTO,
+		.x=0,
+		.y=0,
+		.width=4,
+		.height=4,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	window_config top_config={
+		.id=42,
+		.x=1,
+		.y=1,
+		.width=2,
+		.height=2,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	area first={{0,0},{1,1}},third={{2,0},{3,1}},dirty;
+	check(
+		display_device_init(
+			&test.display,&dev,output,sizeof(output),test.modes,1,0
+		)==0&&window_compositor_create(&dev,&compositor)==0&&
+			window_compositor_create(&dev,&duplicate)==EEXIST&&!duplicate,
+		"one kernel window compositor owns each display");
+	check(
+		window_create(compositor,&bottom_config,&bottom)==0&&window_create(compositor,&top_config,&top)==0&&
+			window_compositor_count(compositor)==2&&
+			window_compositor_destroy(compositor)==EBUSY,
+		"windows register with compositor lifetime protection"
+	);
+	{
+		uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->windows=top->next;
+		compositor->count--;
+		top->desktop->window_count--;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(
+			window_destroy(top)==EFAULT&&top->registered&&top->layer&&top->buffer,
+			"failed window destruction preserves its owned surface"
+		);
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		top->next=compositor->windows;
+		compositor->windows=top;
+		compositor->count++;
+		top->desktop->window_count++;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+	}
+	check(window_create(compositor,&top_config,&duplicate_window)==EEXIST&&!duplicate_window,"window identifiers are unique within a compositor");
+	bottom_screen=window_get_screen(bottom),top_screen=window_get_screen(top);
+	check(
+		bottom_screen&&top_screen&&screen_fill_screen(bottom_screen,color_red)==0&&
+			screen_fill_screen(top_screen,color_green)==0&&
+			window_compositor_commit(compositor)==0&&
+			screen_pixel(&test.display.screen,0,0)[0]==255&&
+			screen_pixel(&test.display.screen,1,1)[1]==255,
+		"window surfaces compose from bottom to top"
+	);
+	check(
+		window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==42&&
+		window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==1,
+		"window hit testing follows visible stacking order"
+	);
+	check(
+		window_lower(top)==0&&window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,1,1)[0]==255&&
+		window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
+		"lowering a window updates composition and hit testing"
+	);
+	check(
+		window_raise(top)==0&&window_set_opacity(top,128)==0&&window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,1,1)[0]==127&&screen_pixel(&test.display.screen,1,1)[1]==128,
+		"raised windows apply global opacity"
+	);
+	check(
+		window_set_visible(top,false)==0&&window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,1,1)[0]==255&&
+		window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
+		"hidden windows neither render nor receive hit tests"
+	);
+	check(
+		window_set_visible(top,true)==0&&window_set_opacity(top,255)==0&&window_move(top,1,1)==0&&window_resize(top,3,1)==0&&
+			window_get_info(top,&info)==0&&info.config.width==3&&
+			info.config.height==1&&info.config.x==1&&info.config.y==1&&
+			window_get_screen(top)==top_screen&&
+			screen_get_dirty(&test.display.screen,&dirty)&&
+			dirty.s.x==1&&dirty.s.y==1&&dirty.d.x==4&&dirty.d.y==3,
+		"window resize keeps the screen object and damages old and new bounds"
+	);
+	resized_screen=window_get_screen(top);
+	check(
+		window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,1,1)[1]==255&&
+			screen_pixel(&test.display.screen,2,1)[1]==255&&
+			screen_pixel(&test.display.screen,3,1)[0]==0&&
+			screen_pixel(&test.display.screen,1,2)[0]==255,
+		"window resize preserves overlapping pixels and restores exposed pixels"
+	);
+	((uint8_t*)resized_screen->buffer)[6]=0;
+	((uint8_t*)resized_screen->buffer)[7]=0;
+	((uint8_t*)resized_screen->buffer)[8]=255;
+	check(window_present(top,&third)==0&&screen_pixel(&test.display.screen,3,1)[2]==255,"window present translates local damage and commits one surface");
+	((uint8_t*)resized_screen->buffer)[0]=0;
+	((uint8_t*)resized_screen->buffer)[1]=0;
+	((uint8_t*)resized_screen->buffer)[2]=255;
+	test.fail_flush=true;
+	check(window_present(top,&first)==EIO&&screen_get_dirty(resized_screen,NULL),"failed window presentation preserves surface damage");
+	test.fail_flush=false;
+	check(
+		window_compositor_commit(compositor)==0&&!screen_get_dirty(resized_screen,NULL)&&screen_pixel(&test.display.screen,1,1)[2]==255,
+		"window compositor retries failed presentation"
+	);
+	check(
+		window_destroy(top)==0&&window_compositor_commit(compositor)==0&&window_compositor_count(compositor)==1&&
+		screen_pixel(&test.display.screen,1,1)[0]==255,
+		"destroying a window reveals the window below it"
+	);
+	check(
+		window_destroy(bottom)==0&&window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,0,0)[0]==0&&
+			screen_pixel(&test.display.screen,0,0)[1]==0&&
+			screen_pixel(&test.display.screen,0,0)[2]==0&&
+			window_compositor_destroy(compositor)==0,
+		"destroying the final window clears and releases the compositor"
+	);
+}
+
+void test_window_borders(void){
+	uint8_t output[400]={0};
+	uint8_t upload[24]={0};
+	uint8_t*pixel;
+	screen*content;
+	window_compositor*compositor=NULL;
+	window_desktop*first_desktop=NULL,*second_desktop=NULL;
+	window*first=NULL,*second=NULL;
+	window_info info;
+	window_hit_info hit;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=10,
+			.height=10,
+			.stride=40,
+			.buffer_length=400,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config first_config={
+		.id=301,
+		.x=1,
+		.y=1,
+		.width=3,
+		.height=2,
+		.border_width=1,
+		.format=FORMAT_RGB888,
+		.border_color=color_blue,
+		.opacity=255,
+		.visible=true,
+	};
+	window_config second_config={
+		.id=302,
+		.x=2,
+		.y=2,
+		.width=2,
+		.height=2,
+		.border_width=1,
+		.format=FORMAT_RGB888,
+		.border_color=color_blue,
+		.opacity=255,
+		.visible=true,
+	};
+	area origin={{0,0},{1,1}};
+	area upload_pixel={{1,0},{2,1}};
+	area last={{2,1},{3,2}};
+	check(
+		display_device_init(
+			&test.display,&dev,output,sizeof(output),test.modes,1,0
+		)==0&&window_compositor_create(&dev,&compositor)==0&&
+		window_compositor_active_desktop(compositor,&first_desktop)==0&&
+		window_create(compositor,&first_config,&first)==0&&
+		(content=window_get_screen(first))!=NULL&&
+		screen_fill_screen(content,color_red)==0&&
+		window_compositor_commit(compositor)==0,
+		"decorated windows initialize a kernel-owned frame around the client"
+	);
+	check(
+		window_get_info(first,&info)==0&&info.config.width==3&&
+		info.config.height==2&&info.config.border_width==1&&
+		info.frame_width==5&&info.frame_height==4&&info.stride==15&&
+		screen_pixel(&test.display.screen,1,1)[2]==255&&
+		screen_pixel(&test.display.screen,2,2)[0]==255,
+		"window information separates client geometry from the outer frame"
+	);
+	upload[3]=0,upload[4]=255,upload[5]=0;
+	check(
+		window_upload(first,upload,sizeof(upload),12,&upload_pixel)==0&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,1,1)[2]==255&&
+		screen_pixel(&test.display.screen,2,2)[0]==255&&
+		screen_pixel(&test.display.screen,3,2)[1]==255,
+		"partial staging uploads honor source stride without overwriting borders or untouched clients"
+	);
+	check(
+		window_upload(first,upload,23,12,&upload_pixel)==EFAULT,
+		"staging uploads reject buffers shorter than their declared geometry"
+	);
+	check(
+		window_compositor_hit_test_detailed(compositor,1,1,&hit)==0&&
+		hit.window.config.id==301&&hit.local_x==-1&&hit.local_y==-1&&
+		hit.region==(WINDOW_HIT_BORDER_LEFT|WINDOW_HIT_BORDER_TOP)&&
+		window_compositor_hit_test_detailed(compositor,2,2,&hit)==0&&
+		hit.local_x==0&&hit.local_y==0&&hit.region==WINDOW_HIT_CLIENT&&
+		window_compositor_hit_test_detailed(compositor,5,4,&hit)==0&&
+		hit.local_x==3&&hit.local_y==2&&
+		hit.region==(WINDOW_HIT_BORDER_RIGHT|WINDOW_HIT_BORDER_BOTTOM)&&
+		window_compositor_hit_test_detailed(compositor,6,1,&hit)==ENOENT,
+		"detailed hit testing distinguishes client, edge, and corner regions"
+	);
+	pixel=(uint8_t*)content->buffer+content->stride+2*3;
+	pixel[0]=0,pixel[1]=255,pixel[2]=0;
+	check(
+		window_damage(first,&last)==0&&window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,4,3)[1]==255,
+		"scene commits translate client damage through the frame offset"
+	);
+	pixel=content->buffer;
+	pixel[0]=255,pixel[1]=255,pixel[2]=0;
+	check(
+		window_present(first,&origin)==0&&
+		screen_pixel(&test.display.screen,2,2)[0]==255&&
+		screen_pixel(&test.display.screen,2,2)[1]==255,
+		"single-window presentation translates client damage immediately"
+	);
+	check(
+		window_set_border(first,2,color_purple)==0&&
+		window_get_screen(first)==content&&window_get_info(first,&info)==0&&
+		info.config.width==3&&info.config.height==2&&
+		info.config.border_width==2&&info.frame_width==7&&
+		info.frame_height==6&&info.stride==21&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,1,1)[0]==255&&
+		screen_pixel(&test.display.screen,1,1)[2]==255&&
+		screen_pixel(&test.display.screen,3,3)[0]==255&&
+		screen_pixel(&test.display.screen,3,3)[1]==255,
+		"changing a border preserves client pixels and regenerates the frame"
+	);
+	check(
+		window_resize(first,4,3)==0&&window_get_info(first,&info)==0&&
+		info.config.width==4&&info.config.height==3&&
+		info.frame_width==8&&info.frame_height==7&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,3,3)[0]==255&&
+		screen_pixel(&test.display.screen,3,3)[1]==255&&
+		screen_pixel(&test.display.screen,5,4)[1]==255,
+		"resizing a decorated window retains overlapping client contents"
+	);
+	check(
+		window_desktop_create(compositor,9,&second_desktop)==0&&
+		window_create_on_desktop(second_desktop,&second_config,&second)==0&&
+		screen_fill_screen(window_get_screen(second),color_green)==0&&
+		window_desktop_activate(second_desktop)==0&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,2,2)[2]==255&&
+		screen_pixel(&test.display.screen,3,3)[1]==255&&
+		window_compositor_hit_test_detailed(compositor,2,2,&hit)==0&&
+		hit.window.config.id==302&&
+		hit.region==(WINDOW_HIT_BORDER_LEFT|WINDOW_HIT_BORDER_TOP),
+		"desktop activation switches decorated window frames atomically"
+	);
+	check(
+		window_desktop_activate(first_desktop)==0&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,1,1)[0]==255&&
+		screen_pixel(&test.display.screen,1,1)[2]==255&&
+		window_destroy(second)==0&&
+		window_desktop_destroy(second_desktop)==0&&
+		window_destroy(first)==0,
+		"decorated windows and their desktops detach cleanly"
+	);
+	window_desktop_put(first_desktop);
+	check(
+		window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
+		"decorated window resources release after caller references"
+	);
+}
+
+void test_window_dynamic_layers(void){
+#define WINDOW_STRESS_COUNT 64
+	uint8_t output[64]={0};
+	window*windows[WINDOW_STRESS_COUNT]={0};
+	window_compositor*compositor=NULL;
+	window_info info;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config config={
+		.x=0,
+		.y=0,
+		.width=1,
+		.height=1,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	size_t created=0;
+	bool destroyed=true;
+	if(display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&window_compositor_create(&dev,&compositor)==0)
+		for(;created<WINDOW_STRESS_COUNT;created++){
+			config.id=1000+(uint32_t)created;
+			if(window_create(compositor,&config,&windows[created])!=0)break;
+			screen_fill_screen(window_get_screen(windows[created]),created+1==WINDOW_STRESS_COUNT?color_green:color_red);
+		}
+	check(
+		created==WINDOW_STRESS_COUNT&&window_compositor_count(compositor)==WINDOW_STRESS_COUNT&&
+			display_layer_count(&dev)==WINDOW_STRESS_COUNT&&window_compositor_commit(compositor)==0&&
+			window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==1000+WINDOW_STRESS_COUNT-1&&
+			screen_pixel(&test.display.screen,0,0)[1]==255,
+		"window composition is memory bounded rather than limited to sixteen layers"
+	);
+	while(created)if(window_destroy(windows[--created])!=0)destroyed=false;
+	check(
+		destroyed&&compositor&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
+		"dynamic window layers release cleanly"
+	);
+#undef WINDOW_STRESS_COUNT
+}
+
+void test_window_desktops(void){
+	uint8_t output[64]={0};
+	window_compositor*compositor=NULL;
+	window_desktop*first=NULL,*second=NULL,*active=NULL,*held=NULL;
+	window*first_window=NULL,*second_window=NULL;
+	window_desktop_info desktop_info;
+	window_info info;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config first_config={
+		.id=101,
+		.width=4,
+		.height=4,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	window_config second_config={
+		.id=202,
+		.width=4,
+		.height=4,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	check(
+		display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&
+			window_compositor_create(&dev,&compositor)==0&&
+			window_compositor_active_desktop(compositor,&first)==0&&
+			window_desktop_get_info(first,&desktop_info)==0&&
+			desktop_info.id==WINDOW_DESKTOP_ID_DEFAULT&&desktop_info.active&&
+			window_desktop_create(compositor,7,&second)==0&&window_compositor_desktop_count(compositor)==2,
+		"a compositor starts with a default desktop and accepts additional desktops"
+	);
+	check(
+		window_create(compositor,&first_config,&first_window)==0&&
+			window_create_on_desktop(second,&second_config,&second_window)==0&&
+			window_get_desktop(first_window)==first&&window_get_desktop(second_window)==second&&
+			screen_fill_screen(window_get_screen(first_window),color_red)==0&&
+			screen_fill_screen(window_get_screen(second_window),color_green)==0&&
+			window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,0,0)[0]==255&&
+			window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==101,
+		"inactive desktop windows keep surfaces without appearing in composition or hit testing"
+	);
+	check(
+		window_desktop_activate(second)==0&&window_compositor_active_desktop(compositor,&active)==0&&active==second&&
+			window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,0,0)[1]==255&&
+			window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==202&&
+			window_get_info(first_window,&info)==0&&info.config.visible,
+		"desktop activation atomically changes effective visibility while preserving logical window state"
+	);
+	window_desktop_put(active);
+	active=NULL;
+	check(
+		window_set_visible(second_window,false)==0&&window_compositor_commit(compositor)==0&&
+			screen_pixel(&test.display.screen,0,0)[0]==0&&screen_pixel(&test.display.screen,0,0)[1]==0&&
+			window_compositor_hit_test(compositor,0,0,&info)==ENOENT&&window_set_visible(second_window,true)==0,
+		"window visibility remains local to its desktop"
+	);
+	check(
+		window_desktop_destroy(second)==EBUSY&&window_desktop_activate(first)==0&&window_compositor_commit(compositor)==0&&
+			screen_pixel(&test.display.screen,0,0)[0]==255&&window_destroy(second_window)==0&&
+			window_compositor_find_desktop(compositor,7,&held)==0&&held==second&&
+			window_desktop_destroy(second)==EBUSY,
+		"active, populated, or concurrently referenced desktops cannot be destroyed"
+	);
+	window_desktop_put(held);
+	check(
+		window_desktop_destroy(second)==0&&window_compositor_desktop_count(compositor)==1,
+		"an inactive empty desktop releases after its transient references"
+	);
+	window_desktop_put(first);
+	check(
+		window_destroy(first_window)==0&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
+		"the default desktop follows compositor lifetime"
+	);
+}
