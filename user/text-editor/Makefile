@@ -7,6 +7,7 @@ target-user-text-editor += $(O)/user/text-editor/keyboard.c.o
 target-user-text-editor += $(O)/user/text-editor/input.c.o
 target-user-text-editor += $(O)/user/text-editor/render.c.o
 target-user-text-editor += $(O)/user/text-editor/posix-backend.c.o
+target-user-text-editor += $(O)/user/text-editor/accessibility.c.o
 
 $(O)/user/text-editor/builtin.a: $(target-user-text-editor)
 
@@ -22,6 +23,7 @@ target-user-text-editor-selftest += $(O)/user/text-editor/tests/mock.c.o
 target-user-text-editor-selftest += $(O)/user/text-editor/tests/model-selftest.c.o
 target-user-text-editor-selftest += $(O)/user/text-editor/tests/document-selftest.c.o
 target-user-text-editor-selftest += $(O)/user/text-editor/tests/input-selftest.c.o
+target-user-text-editor-selftest += $(O)/user/text-editor/tests/accessibility-selftest.c.o
 $(O)/user/text-editor-selftest.elf: \
 	$(target-user-text-editor-selftest) \
 	$(O)/user/text-editor/builtin.a \

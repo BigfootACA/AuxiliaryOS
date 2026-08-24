@@ -98,11 +98,15 @@ static int text_editor_set_window_title(
 
 static int text_editor_draw(
 	gui_text_editor*editor,gui_window_client*client,gui_canvas*canvas,
-	const gui_font*font,const gui_theme*theme
+	const gui_font*font,const gui_theme*theme,
+	text_editor_accessibility*accessibility
 ){
 	gui_rect frame={0,0,canvas->width,canvas->height};
 	if(gui_text_editor_render(editor,canvas,&frame,font,theme)<0||
 		text_editor_set_window_title(client,editor)<0)return -1;
+	if(accessibility&&text_editor_accessibility_publish(
+		accessibility,editor,client,canvas->width,canvas->height
+	)<0)return -1;
 	return text_editor_present(client,canvas);
 }
 
@@ -130,6 +134,7 @@ int main(int argc,char**argv){
 	uint32_t format;
 	int parsed,result=1,saved=0;
 	bool editor_initialized=false,window_open=false;
+	text_editor_accessibility*accessibility=NULL;
 	gui_text_editor*editor=&text_editor_main_editor;
 	parsed=text_editor_parse_options(argc,argv,&output,&path);
 	if(parsed>0)return 0;
@@ -138,6 +143,8 @@ int main(int argc,char**argv){
 	gui_theme_default(&theme);
 	if(gui_text_editor_init(editor,NULL,NULL)<0){saved=errno;goto out;}
 	editor_initialized=true;
+	if(!(accessibility=calloc(1,sizeof(*accessibility)))||
+		text_editor_accessibility_init(accessibility)<0){saved=errno?:ENOMEM;goto out;}
 	if(text_editor_open_initial(editor,path)<0){saved=errno;goto out;}
 	if(gui_window_client_open(&client,output,true)<0){saved=errno;goto out;}
 	window_open=true;
@@ -169,7 +176,7 @@ int main(int argc,char**argv){
 	)<0||gui_window_client_map(&client)<0||text_editor_canvas_init(
 		&client,&canvas
 	)<0||text_editor_draw(
-		editor,&client,&canvas,font,&theme
+		editor,&client,&canvas,font,&theme,accessibility
 	)<0){saved=errno?:ENOTSUP;goto out;}
 	while(!editor->quit_requested){
 		struct window_event event;
@@ -180,6 +187,16 @@ int main(int argc,char**argv){
 			break;
 		}
 		if(!event_result)continue;
+		event_result=text_editor_accessibility_handle_event(
+			accessibility,editor,&event,canvas.width,canvas.height
+		);
+		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
+			if(event_result<0){saved=errno;break;}
+			if(event_result>0&&!editor->quit_requested&&text_editor_draw(
+				editor,&client,&canvas,font,&theme,accessibility
+			)<0){saved=errno;break;}
+			continue;
+		}
 		if(event.type==WINDOW_EVENT_CONFIGURE){
 			if(gui_window_client_remap(&client)<0||
 				text_editor_canvas_init(&client,&canvas)<0){saved=errno;break;}
@@ -189,13 +206,17 @@ int main(int argc,char**argv){
 		);
 		if(event_result<0){saved=errno;break;}
 		if(event_result>0&&!editor->quit_requested&&text_editor_draw(
-			editor,&client,&canvas,font,&theme
+			editor,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno;break;}
 	}
 	if(!saved)result=0;
 out:
 	if(client.created&&gui_window_client_destroy(&client)<0&&!saved)saved=errno;
 	if(window_open&&gui_window_client_close(&client)<0&&!saved)saved=errno;
+	if(accessibility){
+		text_editor_accessibility_destroy(accessibility);
+		free(accessibility);
+	}
 	if(editor_initialized&&gui_text_editor_destroy(editor)<0&&!saved)saved=errno;
 	if(saved){fprintf(stderr,"text-editor: %s\n",strerror(saved));result=1;}
 	return result;
