@@ -62,6 +62,11 @@ void test_window_seat_routing(void){
 		.kind=INPUT_DEVICE_MOUSE,
 		.properties=INPUT_PROP_POINTER,
 	};
+	input_dev second_mouse={
+		.name="seat-test-second-mouse",
+		.kind=INPUT_DEVICE_MOUSE,
+		.properties=INPUT_PROP_POINTER,
+	};
 	input_dev keyboard={
 		.name="seat-test-keyboard",
 		.kind=INPUT_DEVICE_KEYBOARD,
@@ -116,6 +121,9 @@ void test_window_seat_routing(void){
 		input_set_capability(&mouse,EV_REL,REL_Y)==0&&
 		input_set_capability(&mouse,EV_REL,REL_WHEEL)==0&&
 		input_set_capability(&mouse,EV_KEY,BTN_LEFT)==0&&
+		input_set_capability(&second_mouse,EV_REL,REL_X)==0&&
+		input_set_capability(&second_mouse,EV_REL,REL_Y)==0&&
+		input_set_capability(&second_mouse,EV_KEY,BTN_LEFT)==0&&
 		input_set_capability(&keyboard,EV_KEY,KEY_A)==0&&
 		input_set_capability(&touch,EV_KEY,BTN_TOUCH)==0&&
 		input_set_abs_params(&touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
@@ -239,6 +247,32 @@ void test_window_seat_routing(void){
 		routed.events[2].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_focus_id==601,
 		"releasing the final button ends the grab and retargets pointer focus"
+	);
+	window_seat_test_reset(&routed);
+	check(
+		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_test_input(seat,&second_mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,&second_mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_get_state(seat,&state)==0&&state.pointer_grab_id==601&&
+		state.pointer_button_count==2,
+		"buttons from two pointer devices contribute independently to one seat grab"
+	);
+	window_seat_test_reset(&routed);
+	check(
+		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_DROPPED,0)==0&&
+		routed.count==0&&window_seat_get_state(seat,&state)==0&&
+		state.pointer_grab_id==601&&state.pointer_button_count==1,
+		"resetting one pointer source preserves another source's active button and grab"
+	);
+	window_seat_test_reset(&routed);
+	check(
+		window_seat_test_input(seat,&second_mouse,&routed,EV_KEY,BTN_LEFT,0)==0&&
+		window_seat_test_input(seat,&second_mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		window_seat_get_state(seat,&state)==0&&state.pointer_button_count==0&&
+		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE,
+		"the remaining pointer source releases the shared grab normally"
 	);
 	window_seat_test_reset(&routed);
 	check(

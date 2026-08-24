@@ -221,6 +221,41 @@ static void window_seat_pointer_button_locked(
 	}
 }
 
+static unsigned window_seat_pressed_button_count(uint32_t buttons){
+	unsigned count=0;
+	while(buttons)count+=buttons&1U,buttons>>=1;
+	return count;
+}
+
+static void window_seat_source_buttons_reset_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	unsigned pressed=window_seat_pressed_button_count(source->pressed_buttons);
+	window_seat_event event;
+	source->pressed_buttons=0;
+	source->button_count=0;
+	if(!pressed)return;
+	if(pressed>=seat->pointer_button_count)seat->pointer_button_count=0;
+	else seat->pointer_button_count-=pressed;
+	if(seat->pointer_button_count)return;
+	if(seat->pointer_grab_valid){
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_POINTER_CANCEL,source->device,input);
+		window_seat_fill_target(
+			&event,&seat->pointer_grab_info,
+			seat->pointer_x,seat->pointer_y,seat->pointer_grab_region
+		);
+		(void)window_seat_batch_add(batch,&event);
+	}
+	seat->pointer_grab_valid=false;
+	seat->pointer_grab_id=WINDOW_SEAT_TARGET_NONE;
+	seat->pointer_grab_region=0;
+	window_seat_pointer_update_locked(
+		seat,seat->pointer_x,seat->pointer_y,
+		source->device,input,false,batch
+	);
+}
+
 static int window_seat_axis_value(int64_t value){
 	return (int)MIN(MAX(value,(int64_t)INT_MIN),(int64_t)INT_MAX);
 }
@@ -331,13 +366,7 @@ static void window_seat_source_reset_locked(
 		source->touches[slot].tracking_id=-1;
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
-	if(source->pressed_buttons||source->button_count){
-		window_seat_pointer_cancel_locked(seat,source->device,input,batch);
-		window_seat_pointer_update_locked(
-			seat,seat->pointer_x,seat->pointer_y,
-			source->device,input,false,batch
-		);
-	}
+	window_seat_source_buttons_reset_locked(seat,source,input,batch);
 	if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_RESET,source->device,input);
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
@@ -347,7 +376,6 @@ static void window_seat_source_reset_locked(
 	source->relative_y=0;
 	source->vertical_axis=0;
 	source->horizontal_axis=0;
-	source->button_count=0;
 	source->absolute_x_changed=false;
 	source->absolute_y_changed=false;
 	source->pointer_changed=false;
