@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_TERMINAL_H
+#define AUXILIARYOS_GUI_TERMINAL_H
+
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<gui/font.h>
+#include<gui/theme.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define GUI_TERMINAL_CSI_PARAMETERS 16
+#define GUI_TERMINAL_TITLE_MAX 64
+
+typedef enum gui_terminal_attribute gui_terminal_attribute;
+typedef enum gui_terminal_mouse_mode gui_terminal_mouse_mode;
+typedef struct gui_terminal_cell gui_terminal_cell;
+typedef struct gui_terminal_buffer_state gui_terminal_buffer_state;
+typedef struct gui_terminal gui_terminal;
+
+enum gui_terminal_attribute{
+	GUI_TERMINAL_BOLD=1U<<0,
+	GUI_TERMINAL_UNDERLINE=1U<<1,
+	GUI_TERMINAL_INVERSE=1U<<2,
+};
+
+enum gui_terminal_mouse_mode{
+	GUI_TERMINAL_MOUSE_DISABLED,
+	GUI_TERMINAL_MOUSE_X10,
+	GUI_TERMINAL_MOUSE_BUTTON,
+	GUI_TERMINAL_MOUSE_DRAG,
+	GUI_TERMINAL_MOUSE_ANY,
+};
+
+struct gui_terminal_cell{
+	uint32_t code;
+	gui_color foreground;
+	gui_color background;
+	uint16_t attributes;
+};
+
+struct gui_terminal_buffer_state{
+	size_t row_origin;
+	size_t cursor_column;
+	size_t cursor_row;
+	size_t saved_column;
+	size_t saved_row;
+	gui_color saved_foreground;
+	gui_color saved_background;
+	uint16_t saved_attributes;
+	bool saved_origin_mode;
+	bool saved_autowrap;
+};
+
+struct gui_terminal{
+	gui_terminal_cell*cells;
+	size_t cell_count;
+	gui_terminal_cell*primary_cells;
+	size_t primary_cell_count;
+	gui_terminal_cell*alternate_cells;
+	size_t alternate_cell_count;
+	gui_terminal_buffer_state primary_state;
+	gui_terminal_buffer_state alternate_state;
+	size_t columns;
+	size_t rows;
+	size_t row_origin;
+	size_t cursor_column;
+	size_t cursor_row;
+	size_t saved_column;
+	size_t saved_row;
+	gui_color default_foreground;
+	gui_color default_background;
+	gui_color foreground;
+	gui_color background;
+	gui_color saved_foreground;
+	gui_color saved_background;
+	uint16_t attributes;
+	uint16_t saved_attributes;
+	gui_terminal_mouse_mode mouse_mode;
+	uint8_t parser_state;
+	uint8_t utf8_length;
+	uint8_t utf8_expected;
+	uint8_t utf8[4];
+	uint8_t csi_count;
+	uint32_t csi_parameters[GUI_TERMINAL_CSI_PARAMETERS];
+	uint32_t osc_command;
+	size_t osc_length;
+	char osc_buffer[GUI_TERMINAL_TITLE_MAX];
+	char title[GUI_TERMINAL_TITLE_MAX];
+	bool csi_private;
+	bool osc_has_command;
+	bool osc_command_complete;
+	bool osc_overflow;
+	bool title_changed;
+	bool cursor_visible;
+	bool application_cursor_keys;
+	bool origin_mode;
+	bool autowrap;
+	bool saved_origin_mode;
+	bool saved_autowrap;
+	bool focus_reporting;
+	bool bracketed_paste;
+	bool alternate_active;
+	bool mouse_sgr;
+	bool damage_valid;
+	size_t damage_first;
+	size_t damage_last;
+};
+
+extern int gui_terminal_init(
+	gui_terminal*terminal,gui_terminal_cell*cells,size_t cell_count,
+	size_t columns,size_t rows
+);
+extern int gui_terminal_reset(gui_terminal*terminal);
+extern int gui_terminal_set_alternate_buffer(
+	gui_terminal*terminal,gui_terminal_cell*cells,size_t cell_count
+);
+extern int gui_terminal_feed(gui_terminal*terminal,const void*data,size_t length);
+extern const gui_terminal_cell*gui_terminal_cell_at(
+	const gui_terminal*terminal,size_t column,size_t row
+);
+extern int gui_terminal_set_cursor(gui_terminal*terminal,size_t column,size_t row);
+extern void gui_terminal_set_cursor_visible(gui_terminal*terminal,bool visible);
+extern bool gui_terminal_take_title(gui_terminal*terminal,const char**title);
+extern bool gui_terminal_take_damage(gui_terminal*terminal,size_t*first,size_t*count);
+extern int gui_terminal_draw(
+	gui_canvas*canvas,const gui_terminal*terminal,
+	const gui_rect*frame,const gui_font*font
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

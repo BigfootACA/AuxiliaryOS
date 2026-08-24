@@ -9,6 +9,23 @@ target-user-gui += $(O)/user/gui/scroll.c.o
 target-user-gui += $(O)/user/gui/list.c.o
 target-user-gui += $(O)/user/gui/menu.c.o
 target-user-gui += $(O)/user/gui/dialog.c.o
+target-user-gui += $(O)/user/gui/terminal.c.o
+target-user-gui += $(O)/user/gui/terminal-parser.c.o
+target-user-gui += $(O)/user/gui/terminal-render.c.o
 
 $(O)/user/gui/builtin.a: $(target-user-gui)
 target-user += $(O)/user/gui/builtin.a
+
+target-user-gui-selftest += $(O)/user/gui/tests/selftest.c.o
+target-user-gui-selftest += $(O)/user/gui/tests/advanced.c.o
+target-user-gui-selftest += $(O)/user/gui/tests/complex.c.o
+$(O)/user/gui-selftest.elf: $(target-user-gui-selftest) $(O)/user/gui/builtin.a
+
+gui-selftest: $(O)/user/gui-selftest.elf
+.PHONY: gui-selftest
+
+target-user-gui-terminal-protocol-selftest += $(O)/user/gui/tests/terminal-protocol.c.o
+$(O)/user/gui-terminal-protocol-selftest.elf: $(target-user-gui-terminal-protocol-selftest) $(O)/user/gui/builtin.a
+
+gui-terminal-protocol-selftest: $(O)/user/gui-terminal-protocol-selftest.elf
+.PHONY: gui-terminal-protocol-selftest
