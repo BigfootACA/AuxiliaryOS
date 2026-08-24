@@ -10,6 +10,7 @@
 #include<gui/layout.h>
 #include<gui/theme.h>
 #include<gui/control.h>
+#include<gui/accessibility.h>
 #include<gui/text-edit.h>
 #include<gui/scroll.h>
 #include<gui/list.h>

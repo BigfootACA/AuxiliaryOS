@@ -4,6 +4,7 @@ target-user-gui += $(O)/user/gui/font.c.o
 target-user-gui += $(O)/user/gui/layout.c.o
 target-user-gui += $(O)/user/gui/theme.c.o
 target-user-gui += $(O)/user/gui/control.c.o
+target-user-gui += $(O)/user/gui/accessibility.c.o
 target-user-gui += $(O)/user/gui/text-edit.c.o
 target-user-gui += $(O)/user/gui/scroll.c.o
 target-user-gui += $(O)/user/gui/list.c.o
@@ -36,3 +37,11 @@ $(O)/user/gui-terminal-protocol-selftest.elf: $(target-user-gui-terminal-protoco
 
 gui-terminal-protocol-selftest: $(O)/user/gui-terminal-protocol-selftest.elf
 .PHONY: gui-terminal-protocol-selftest
+
+target-user-gui-accessibility-selftest += $(O)/user/gui/tests/accessibility-selftest.c.o
+$(O)/user/gui-accessibility-selftest.elf: \
+	$(target-user-gui-accessibility-selftest) \
+	$(O)/user/gui/builtin.a
+
+gui-accessibility-selftest: $(O)/user/gui-accessibility-selftest.elf
+.PHONY: gui-accessibility-selftest
