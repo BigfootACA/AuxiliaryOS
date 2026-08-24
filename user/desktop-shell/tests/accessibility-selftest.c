@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../desktop-shell-private.h"
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+
+struct accessibility_mock{
+	unsigned launches;
+	unsigned task_activations;
+	unsigned closes;
+	uint32_t next_owner;
+};
+
+static gui_desktop_shell test_shell;
+static desktop_shell_accessibility test_accessibility;
+static struct accessibility_mock test_mock;
+static unsigned failures;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static int mock_launch(
+	void*opaque,const gui_desktop_shell_app*app,uint32_t*task_id
+){
+	struct accessibility_mock*mock=opaque;
+	(void)app;
+	mock->launches++;
+	*task_id=mock->next_owner++;
+	return 0;
+}
+
+static int mock_activate_task(
+	void*opaque,const gui_desktop_shell_task*task
+){
+	struct accessibility_mock*mock=opaque;
+	(void)task;
+	mock->task_activations++;
+	return 0;
+}
+
+static int mock_close_task(
+	void*opaque,const gui_desktop_shell_task*task
+){
+	struct accessibility_mock*mock=opaque;
+	(void)task;
+	mock->closes++;
+	return 0;
+}
+
+static int mock_desktop(void*opaque,uint32_t desktop){
+	(void)opaque;
+	(void)desktop;
+	return 0;
+}
+
+static const gui_desktop_shell_backend test_backend={
+	.launch=mock_launch,
+	.activate_task=mock_activate_task,
+	.close_task=mock_close_task,
+	.activate_desktop=mock_desktop,
+};
+
+static struct window_event action_event(
+	uint64_t id,enum window_accessibility_action action
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={.node_id=id,.action=action},
+	};
+}
+
+static void reset_shell(
+	uint32_t width,uint32_t height,gui_desktop_shell_mode mode
+){
+	gui_desktop_shell_destroy(&test_shell);
+	desktop_shell_accessibility_destroy(&test_accessibility);
+	memset(&test_mock,0,sizeof(test_mock));
+	test_mock.next_owner=100;
+	gui_desktop_shell_init(&test_shell);
+	desktop_shell_accessibility_init(&test_accessibility);
+	gui_desktop_shell_set_backend(&test_shell,&test_backend,&test_mock);
+	check(gui_desktop_shell_configure(&test_shell,width,height,mode)==0,
+		"shell configures for accessibility");
+}
+
+static void test_desktop_tree(void){
+	const gui_accessibility_node*node;
+	struct window_event event;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_add_app(
+		&test_shell,1,"Terminal","/bin/terminal"
+	)==0,"desktop app fixture installs");
+	check(desktop_shell_accessibility_build(
+		&test_accessibility,&test_shell
+	)==0,"desktop accessibility tree builds");
+	check(test_accessibility.tree.count>=10&&
+		gui_accessibility_find(&test_accessibility.tree,
+			DESKTOP_SHELL_ACCESSIBILITY_ROOT_ID)!=NULL&&
+		gui_accessibility_find(&test_accessibility.tree,
+			DESKTOP_SHELL_ACCESSIBILITY_TASKS_ID)!=NULL,
+		"desktop tree contains application and task hierarchy");
+	node=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_APP_BASE);
+	check(node&&node->state&GUI_ACCESSIBILITY_STATE_HIDDEN&&node->actions==0,
+		"closed desktop launcher hides application entries");
+	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_shell.launcher_open,"launcher activation routes through the shell");
+	check(desktop_shell_accessibility_build(
+		&test_accessibility,&test_shell
+	)==0,"desktop tree rebuilds after launcher activation");
+	node=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_APP_BASE);
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		node->actions&GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+		"open desktop launcher exposes application activation");
+	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_APP_BASE,
+		WINDOW_ACCESSIBILITY_ACTION_FOCUS);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_accessibility.focused_id==
+		DESKTOP_SHELL_ACCESSIBILITY_APP_BASE,"application focus is retained");
+	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_APP_BASE,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_mock.launches==1&&test_shell.task_count==1,
+		"application activation launches through the backend");
+}
+
+static void test_tasks_and_mobile(void){
+	const gui_accessibility_node*node;
+	struct window_event event;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_add_task(
+		&test_shell,77,0,"Terminal"
+	)==0,"task fixture installs");
+	check(desktop_shell_accessibility_build(
+		&test_accessibility,&test_shell
+	)==0,"task tree builds");
+	node=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE);
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"visible task is exposed as a list item");
+	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_mock.closes==1&&test_shell.tasks[0].close_requested,
+		"task close activation reaches the backend");
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	check(gui_desktop_shell_add_app(
+		&test_shell,1,"Terminal","/bin/terminal"
+	)==0,"mobile app fixture installs");
+	check(desktop_shell_accessibility_build(
+		&test_accessibility,&test_shell
+	)==0,"mobile accessibility tree builds");
+	node=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE+2);
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"mobile task navigation is exposed");
+	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE+2,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_TASKS,
+		"mobile task navigation activates the matching view");
+}
+
+int main(void){
+	test_desktop_tree();
+	test_tasks_and_mobile();
+	desktop_shell_accessibility_destroy(&test_accessibility);
+	gui_desktop_shell_destroy(&test_shell);
+	if(failures){
+		printf("desktop-shell accessibility selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("desktop-shell accessibility selftest: all checks passed");
+	return 0;
+}

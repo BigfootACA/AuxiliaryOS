@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include"desktop-shell-private.h"
 #include<gui/desktop-shell.h>
 #include<gui/window-client.h>
 
@@ -37,6 +38,7 @@ typedef struct desktop_shell_drag{
 struct desktop_shell_display{
 	gui_window_client client;
 	gui_desktop_shell shell;
+	desktop_shell_accessibility accessibility;
 	gui_desktop_shell_input input;
 	gui_canvas canvas;
 	desktop_shell_drag drag;

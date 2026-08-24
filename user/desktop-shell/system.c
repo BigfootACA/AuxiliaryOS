@@ -254,6 +254,10 @@ int desktop_shell_display_open(
 	display->output=output;
 	gui_window_client_init(&display->client);
 	gui_desktop_shell_init(&display->shell);
+	if(desktop_shell_accessibility_init(&display->accessibility)<0){
+		desktop_shell_accessibility_destroy(&display->accessibility);
+		return -1;
+	}
 	if(gui_window_client_open(&display->client,output,true)<0)return -1;
 	if((display->client.caps.features&(WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MMAP|
 		WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
@@ -311,6 +315,7 @@ void desktop_shell_display_close(desktop_shell_display*display){
 	if(display->client.created)(void)gui_window_client_destroy(&display->client);
 	if(display->manager)(void)gui_window_client_manager_release(&display->client);
 	(void)gui_window_client_close(&display->client);
+	desktop_shell_accessibility_destroy(&display->accessibility);
 	gui_desktop_shell_destroy(&display->shell);
 	display->manager=false,display->active=false;
 }
@@ -470,6 +475,12 @@ int desktop_shell_display_events(desktop_shell_display*display){
 	if(!display||!display->active){errno=EINVAL;return -1;}
 	while((result=gui_window_client_next_event(&display->client,&event))>0){
 		count++;
+		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
+			if(desktop_shell_accessibility_handle_event(
+				&display->accessibility,&display->shell,&event
+			)<0)display->shell.last_error=errno;
+			continue;
+		}
 		if(event.type==WINDOW_EVENT_MANAGER_ADDED||event.type==WINDOW_EVENT_MANAGER_REMOVED||
 			event.type==WINDOW_EVENT_MANAGER_CHANGED){
 			if(desktop_shell_display_manager_event(display,&event)<0)
@@ -501,7 +512,13 @@ int desktop_shell_display_events(desktop_shell_display*display){
 }
 
 int desktop_shell_display_flush(desktop_shell_display*display){
+	bool accessibility_update;
 	if(!display||!display->active){errno=EINVAL;return -1;}
+	accessibility_update=display->shell.dirty||display->accessibility.dirty||
+		!display->accessibility.published;
+	if(accessibility_update&&desktop_shell_accessibility_publish(
+		&display->accessibility,&display->shell,&display->client
+	)<0)return -1;
 	return gui_desktop_shell_flush(&display->shell,&display->canvas);
 }
 
