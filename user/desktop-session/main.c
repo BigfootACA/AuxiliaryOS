@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"session.h"
+#include<errno.h>
+#include<signal.h>
+#include<stdio.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<sys/wait.h>
+
+static volatile int desktop_session_received_signal;
+
+static void desktop_session_signal_handler(int signal_number){
+	desktop_session_received_signal=signal_number;
+}
+
+static pid_t desktop_session_posix_spawn(
+	void*opaque,const char*path,char*const argv[]
+){
+	pid_t child;
+	(void)opaque;
+	child=fork();
+	if(child<0)return -1;
+	if(!child){
+		execv(path,argv);
+		_exit(127);
+	}
+	return child;
+}
+
+static pid_t desktop_session_posix_wait(
+	void*opaque,pid_t pid,int*status,int options
+){
+	(void)opaque;
+	return waitpid(pid,status,options);
+}
+
+static int desktop_session_posix_signal(
+	void*opaque,pid_t pid,int signal_number
+){
+	(void)opaque;
+	return kill(pid,signal_number);
+}
+
+static int desktop_session_posix_now(void*opaque,uint64_t*value){
+	struct timespec time;
+	(void)opaque;
+	if(!value||clock_gettime(CLOCK_MONOTONIC,&time)<0)return -1;
+	if(time.tv_sec<0||(uint64_t)time.tv_sec>UINT64_MAX/1000){errno=EOVERFLOW;return -1;}
+	*value=(uint64_t)time.tv_sec*1000+(uint64_t)time.tv_nsec/1000000;
+	return 0;
+}
+
+static int desktop_session_posix_sleep(void*opaque,unsigned milliseconds){
+	struct timespec request,remaining;
+	(void)opaque;
+	request=(struct timespec){
+		.tv_sec=(time_t)(milliseconds/1000),
+		.tv_nsec=(int64_t)(milliseconds%1000)*1000000,
+	};
+	while(nanosleep(&request,&remaining)<0){
+		if(errno!=EINTR)return -1;
+		request=remaining;
+	}
+	return 0;
+}
+
+static const desktop_session_process_ops desktop_session_posix_process={
+	.spawn=desktop_session_posix_spawn,
+	.wait=desktop_session_posix_wait,
+	.signal=desktop_session_posix_signal,
+};
+
+static const desktop_session_clock_ops desktop_session_posix_clock={
+	.now_ms=desktop_session_posix_now,
+	.sleep_ms=desktop_session_posix_sleep,
+};
+
+int main(int argc,char**argv){
+	static desktop_session_options options;
+	static desktop_session session;
+	int parsed,result;
+	desktop_session_options_init(&options);
+	parsed=desktop_session_options_parse(argc,argv,&options);
+	if(parsed>0)return 0;
+	if(parsed<0){
+		fprintf(stderr,"desktop-session: invalid options\n");
+		desktop_session_options_usage(argv[0]);
+		return 2;
+	}
+	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
+		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||
+		signal(SIGHUP,desktop_session_signal_handler)==SIG_ERR){
+		fprintf(stderr,"desktop-session: signal: %s\n",strerror(errno));
+		return 1;
+	}
+	if(desktop_session_init(
+		&session,&options,&desktop_session_posix_process,
+		&desktop_session_posix_clock,NULL
+	)<0||desktop_session_start(&session)<0){
+		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
+		(void)desktop_session_shutdown(&session);
+		return 1;
+	}
+	while(desktop_session_running(&session)){
+		if(desktop_session_received_signal){
+			desktop_session_request_stop(&session,desktop_session_received_signal);
+			desktop_session_received_signal=0;
+		}
+		if(desktop_session_step(&session)<0){
+			fprintf(stderr,"desktop-session: supervise: %s\n",strerror(errno));
+			desktop_session_request_stop(&session,SIGTERM);
+			break;
+		}
+		if(session.stopping)break;
+		if(desktop_session_running(&session)&&desktop_session_posix_sleep(
+			NULL,DESKTOP_SESSION_POLL_MS
+		)<0){
+			fprintf(stderr,"desktop-session: sleep: %s\n",strerror(errno));
+			desktop_session_request_stop(&session,SIGTERM);
+			break;
+		}
+	}
+	result=desktop_session_shutdown(&session);
+	return result<0?1:result;
+}

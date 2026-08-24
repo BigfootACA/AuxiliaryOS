@@ -1,0 +1,105 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_DESKTOP_SESSION_H
+#define AUXILIARYOS_USER_DESKTOP_SESSION_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<sys/types.h>
+
+#define DESKTOP_SESSION_MAX_DISPLAYS 16U
+#define DESKTOP_SESSION_MAX_INPUTS 32U
+#define DESKTOP_SESSION_INPUT_MAX 128U
+#define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
+#define DESKTOP_SESSION_MAX_CHILD_ARGS \
+	(7U+2U*DESKTOP_SESSION_MAX_DISPLAYS+2U*DESKTOP_SESSION_MAX_INPUTS)
+#define DESKTOP_SESSION_RESTART_LIMIT 3U
+#define DESKTOP_SESSION_RESTART_WINDOW_MS 10000U
+#define DESKTOP_SESSION_RESTART_BASE_MS 100U
+#define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
+#define DESKTOP_SESSION_POLL_MS 50U
+#define DESKTOP_SESSION_STOP_GRACE_MS 1000U
+
+typedef struct desktop_session_options desktop_session_options;
+typedef struct desktop_session_process_ops desktop_session_process_ops;
+typedef struct desktop_session_clock_ops desktop_session_clock_ops;
+typedef struct desktop_session_service desktop_session_service;
+typedef struct desktop_session desktop_session;
+
+enum desktop_session_service_id{
+	DESKTOP_SESSION_SERVICE_NOTIFICATIONS,
+	DESKTOP_SESSION_SERVICE_SHELL,
+	DESKTOP_SESSION_SERVICE_COUNT,
+};
+
+struct desktop_session_options{
+	char displays[DESKTOP_SESSION_MAX_DISPLAYS][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+	char inputs[DESKTOP_SESSION_MAX_INPUTS][DESKTOP_SESSION_INPUT_MAX];
+	char mode[16];
+	char theme[24];
+	size_t display_count;
+	size_t input_count;
+	bool once;
+	bool no_notifications;
+};
+
+struct desktop_session_process_ops{
+	pid_t(*spawn)(
+		void*opaque,const char*path,char*const argv[]
+	);
+	pid_t(*wait)(void*opaque,pid_t pid,int*status,int options);
+	int(*signal)(void*opaque,pid_t pid,int signal_number);
+};
+
+struct desktop_session_clock_ops{
+	int(*now_ms)(void*opaque,uint64_t*value);
+	int(*sleep_ms)(void*opaque,unsigned milliseconds);
+};
+
+struct desktop_session_service{
+	const char*name;
+	const char*path;
+	pid_t pid;
+	uint64_t restart_window_start;
+	uint64_t next_restart;
+	unsigned restart_count;
+	int last_status;
+	bool enabled;
+	bool running;
+	bool failed;
+};
+
+struct desktop_session{
+	const desktop_session_options*options;
+	const desktop_session_process_ops*process;
+	const desktop_session_clock_ops*clock;
+	void*backend_opaque;
+	desktop_session_service services[DESKTOP_SESSION_SERVICE_COUNT];
+	uint64_t stop_deadline;
+	int stop_signal;
+	int result;
+	bool stopping;
+	bool started;
+	bool finished;
+};
+
+extern void desktop_session_options_init(desktop_session_options*options);
+extern int desktop_session_options_parse(
+	int argc,char**argv,desktop_session_options*options
+);
+extern void desktop_session_options_usage(const char*name);
+
+extern int desktop_session_init(
+	desktop_session*session,const desktop_session_options*options,
+	const desktop_session_process_ops*process,
+	const desktop_session_clock_ops*clock,void*opaque
+);
+extern int desktop_session_start(desktop_session*session);
+extern int desktop_session_reap(desktop_session*session);
+extern int desktop_session_step(desktop_session*session);
+extern void desktop_session_request_stop(desktop_session*session,int signal_number);
+extern int desktop_session_shutdown(desktop_session*session);
+extern bool desktop_session_running(const desktop_session*session);
+
+#endif
