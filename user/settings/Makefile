@@ -3,6 +3,7 @@ target-user-settings-core += $(O)/user/settings/backend-posix.c.o
 target-user-settings-core += $(O)/user/settings/render.c.o
 target-user-settings-core += $(O)/user/settings/input.c.o
 target-user-settings-core += $(O)/user/settings/application.c.o
+target-user-settings-core += $(O)/user/settings/accessibility.c.o
 
 target-user-settings += $(O)/user/settings/main.c.o
 target-user-settings += $(target-user-settings-core)

@@ -28,13 +28,19 @@ static void settings_cancel_press(settings_app*app){
 	app->touch_pressed=false;
 }
 
+static void settings_focus_hit(settings_app*app,uint32_t hit){
+	if(hit==SETTINGS_HIT_NONE)return;
+	if(app->accessibility_focused_hit!=hit)app->model.dirty=true;
+	app->accessibility_focused_hit=hit;
+}
+
 static void settings_refresh_current(settings_app*app){
 	if(app->model.page==SETTINGS_PAGE_NETWORK||
 		app->model.page==SETTINGS_PAGE_SYSTEM)
 		(void)settings_model_refresh(&app->model,app->model.page);
 }
 
-static int settings_activate_hit(settings_app*app,uint32_t hit){
+int settings_activate_hit(settings_app*app,uint32_t hit){
 	if(hit>=SETTINGS_HIT_PAGE_BASE&&
 		hit<SETTINGS_HIT_PAGE_BASE+SETTINGS_PAGE_COUNT){
 		settings_page page=(settings_page)(hit-SETTINGS_HIT_PAGE_BASE);
@@ -115,6 +121,7 @@ static int settings_pointer_button(settings_app*app,const struct window_event*ev
 		&app->layout,(gui_point){(int32_t)event->input.local_x,(int32_t)event->input.local_y}
 	);
 	if(event->input.input_value){
+		settings_focus_hit(app,hit);
 		app->pressed_hit=hit,app->hover_hit=hit,app->model.dirty=true;
 		return 1;
 	}
@@ -132,6 +139,7 @@ static int settings_touch(settings_app*app,const struct window_event*event){
 		&app->layout,(gui_point){(int32_t)event->input.local_x,(int32_t)event->input.local_y}
 	);
 	if(event->type==WINDOW_EVENT_TOUCH_DOWN){
+		settings_focus_hit(app,hit);
 		app->touch_pressed=true,app->touch_slot=event->input.slot;
 		app->pressed_hit=hit,app->hover_hit=hit,app->model.dirty=true;
 		return 1;
@@ -155,6 +163,8 @@ int settings_handle_event(
 	settings_app*app,const struct window_event*event
 ){
 	if(!app||!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		return settings_accessibility_handle_event(app,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW)settings_cancel_press(app);
 	if(settings_source_event(event->type)&&
 		settings_model_observe_input(&app->model,event)<0)return -1;

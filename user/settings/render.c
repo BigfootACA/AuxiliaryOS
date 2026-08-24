@@ -460,6 +460,7 @@ int settings_render(settings_app*app){
 	default:errno=EINVAL;return -1;
 	}
 	if(result<0)return -1;
+	if(settings_accessibility_publish(app)<0)return -1;
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){
 		app->model.dirty=false;
 		return 0;

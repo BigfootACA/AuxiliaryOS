@@ -303,6 +303,32 @@ static void test_window_lifecycle(void){
 		window_mock.damages==1&&window_mock.presents==1&&app.model.display_valid&&
 		app.model.network_valid&&app.model.system_valid,
 		"initial window and read-only information state are complete");
+	check(settings_accessibility_build(&app)==0&&
+		(gui_accessibility_find(&app.accessibility_tree,
+			SETTINGS_ACCESSIBILITY_PAGE_BASE+SETTINGS_PAGE_DISPLAY)->state&
+			GUI_ACCESSIBILITY_STATE_SELECTED)&&
+		(gui_accessibility_find(&app.accessibility_tree,
+			SETTINGS_ACCESSIBILITY_REFRESH_ID)->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"settings semantics expose the selected page and hide inactive controls");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=SETTINGS_ACCESSIBILITY_PAGE_BASE+SETTINGS_PAGE_NETWORK,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	check(settings_handle_event(&app,&event)==1&&
+		app.accessibility_focused_hit==SETTINGS_HIT_PAGE_BASE+SETTINGS_PAGE_NETWORK,
+		"accessibility focus selects a settings navigation control");
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
+	check(settings_handle_event(&app,&event)==1&&app.model.page==SETTINGS_PAGE_NETWORK,
+		"accessibility activation changes the selected settings page");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_type=EV_KEY,.input_code=KEY_2,.input_value=1},
+	};
 	check(settings_handle_event(&app,&event)==1&&settings_render(&app)==1&&
 		app.model.page==SETTINGS_PAGE_INPUT&&window_mock.presents==2,
 		"directed keyboard navigation redraws the selected page");

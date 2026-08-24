@@ -25,6 +25,19 @@
 #define SETTINGS_HIT_THEME_BASE 16U
 #define SETTINGS_HIT_DENSITY_BASE 24U
 #define SETTINGS_HIT_REFRESH 32U
+#define SETTINGS_ACCESSIBILITY_ROOT_ID UINT64_C(1)
+#define SETTINGS_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
+#define SETTINGS_ACCESSIBILITY_NAVIGATION_ID UINT64_C(3)
+#define SETTINGS_ACCESSIBILITY_CONTENT_ID UINT64_C(4)
+#define SETTINGS_ACCESSIBILITY_TITLE_ID UINT64_C(5)
+#define SETTINGS_ACCESSIBILITY_PAGE_BASE UINT64_C(100)
+#define SETTINGS_ACCESSIBILITY_THEME_BASE UINT64_C(200)
+#define SETTINGS_ACCESSIBILITY_DENSITY_BASE UINT64_C(300)
+#define SETTINGS_ACCESSIBILITY_REFRESH_ID UINT64_C(400)
+#define SETTINGS_ACCESSIBILITY_INPUT_BASE UINT64_C(500)
+#define SETTINGS_ACCESSIBILITY_NETWORK_BASE UINT64_C(600)
+#define SETTINGS_ACCESSIBILITY_SYSTEM_BASE UINT64_C(700)
+#define SETTINGS_ACCESSIBILITY_NODE_COUNT 64U
 
 typedef enum settings_page settings_page;
 typedef enum settings_theme_mode settings_theme_mode;
@@ -143,10 +156,13 @@ struct settings_app{
 	settings_model model;
 	gui_window_client window;
 	gui_canvas canvas;
+	gui_accessibility_node accessibility_nodes[SETTINGS_ACCESSIBILITY_NODE_COUNT];
+	gui_accessibility_tree accessibility_tree;
 	settings_layout layout;
 	uint64_t cookie;
 	uint32_t hover_hit;
 	uint32_t pressed_hit;
+	uint32_t accessibility_focused_hit;
 	uint32_t touch_slot;
 	unsigned output;
 	bool initialized;
@@ -180,6 +196,12 @@ extern int settings_layout_compute(
 );
 extern uint32_t settings_layout_hit(
 	const settings_layout*layout,gui_point point
+);
+extern int settings_activate_hit(settings_app*app,uint32_t hit);
+extern int settings_accessibility_build(settings_app*app);
+extern int settings_accessibility_publish(settings_app*app);
+extern int settings_accessibility_handle_event(
+	settings_app*app,const struct window_event*event
 );
 extern int settings_render(
 	settings_app*app

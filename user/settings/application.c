@@ -81,6 +81,7 @@ int settings_app_init(settings_app*app,const settings_config*config){
 	)<0)return -1;
 	app->output=config->output;
 	app->hover_hit=SETTINGS_HIT_NONE,app->pressed_hit=SETTINGS_HIT_NONE;
+	app->accessibility_focused_hit=SETTINGS_HIT_NONE;
 	app->initialized=true;
 	return 0;
 }
