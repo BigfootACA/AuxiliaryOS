@@ -1,0 +1,660 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/desktop-shell.h>
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+
+typedef struct shell_mock shell_mock;
+
+struct shell_mock{
+	uint32_t next_task;
+	uint32_t desktop;
+	uint32_t task;
+	uint32_t closed_window;
+	gui_rect damage;
+	unsigned launches;
+	unsigned task_activations;
+	unsigned task_closes;
+	unsigned desktop_activations;
+	unsigned presents;
+	unsigned clock_reads;
+	bool fail_launch;
+	bool fail_close;
+};
+
+static unsigned failures;
+static gui_desktop_shell test_shell;
+static shell_mock test_mock;
+static uint8_t test_pixels[800*480*4];
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static int mock_launch(
+	void*opaque,const gui_desktop_shell_app*app,uint32_t*task_id
+){
+	shell_mock*mock=opaque;
+	(void)app;
+	mock->launches++;
+	if(mock->fail_launch){errno=EIO;return -1;}
+	*task_id=mock->next_task++;
+	return 0;
+}
+
+static int mock_activate_task(
+	void*opaque,const gui_desktop_shell_task*task
+){
+	shell_mock*mock=opaque;
+	mock->task_activations++,mock->task=task->id;
+	return 0;
+}
+
+static int mock_close_task(
+	void*opaque,const gui_desktop_shell_task*task
+){
+	shell_mock*mock=opaque;
+	mock->task_closes++,mock->closed_window=task->window_id;
+	if(mock->fail_close){errno=EIO;return -1;}
+	return 0;
+}
+
+static int mock_activate_desktop(void*opaque,uint32_t desktop){
+	shell_mock*mock=opaque;
+	mock->desktop_activations++,mock->desktop=desktop;
+	return 0;
+}
+
+static int mock_present(void*opaque,const gui_rect*damage){
+	shell_mock*mock=opaque;
+	mock->presents++,mock->damage=*damage;
+	return 0;
+}
+
+static int mock_clock(void*opaque,char*buffer,size_t length){
+	shell_mock*mock=opaque;
+	static const char value[]="12:34:56";
+	mock->clock_reads++;
+	if(length<sizeof(value)){errno=ENOSPC;return -1;}
+	memcpy(buffer,value,sizeof(value));
+	return 0;
+}
+
+static const gui_desktop_shell_backend mock_backend={
+	.launch=mock_launch,
+	.activate_task=mock_activate_task,
+	.close_task=mock_close_task,
+	.activate_desktop=mock_activate_desktop,
+	.present=mock_present,
+	.clock_text=mock_clock,
+};
+
+static void reset_shell(uint32_t width,uint32_t height,gui_desktop_shell_mode mode){
+	memset(&test_mock,0,sizeof(test_mock));
+	test_mock.next_task=100;
+	gui_desktop_shell_destroy(&test_shell);
+	gui_desktop_shell_init(&test_shell);
+	check(gui_desktop_shell_set_backend(&test_shell,&mock_backend,&test_mock)==0,
+		"backend installs");
+	check(gui_desktop_shell_configure(&test_shell,width,height,mode)==0,
+		"shell configures");
+}
+
+static gui_point rect_center(const gui_rect*rect){
+	return (gui_point){
+		rect->x+(int32_t)(rect->width/2),
+		rect->y+(int32_t)(rect->height/2),
+	};
+}
+
+static int click_rect(const gui_rect*rect){
+	gui_point point=rect_center(rect);
+	if(gui_desktop_shell_pointer(&test_shell,point,true)<0)return -1;
+	return gui_desktop_shell_pointer(&test_shell,point,false);
+}
+
+static void test_desktop_model(void){
+	static const uint32_t desktops[]={0,1,2,3};
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_AUTO);
+	check(test_shell.mode==GUI_DESKTOP_SHELL_MODE_DESKTOP,
+		"wide auto layout selects desktop mode");
+	check(gui_desktop_shell_set_desktops(&test_shell,desktops,4,0)==0,
+		"desktop model accepts virtual desktops");
+	check(gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh")==0&&
+		gui_desktop_shell_add_app(&test_shell,2,"Files","/bin/ls")==0,
+		"desktop launcher accepts applications");
+	check(!gui_rect_empty(&test_shell.layout.top_panel)&&
+		!gui_rect_empty(&test_shell.layout.bottom_panel)&&
+		!gui_rect_empty(&test_shell.layout.workspace),
+		"desktop layout reserves two panels and a workspace");
+	check(click_rect(&test_shell.layout.launcher)==0&&test_shell.launcher_open,
+		"launcher button opens the application grid");
+	check(!gui_rect_empty(&test_shell.layout.apps[0])&&
+		click_rect(&test_shell.layout.apps[0])==0&&test_mock.launches==1&&
+		test_shell.task_count==1&&test_shell.active_task==0&&!test_shell.launcher_open,
+		"application hit launches and activates a tracked task");
+	check(gui_desktop_shell_add_task(&test_shell,200,0,"Editor")==0&&
+		click_rect(&test_shell.layout.tasks[1])==0&&test_mock.task==200&&
+		test_shell.active_task==1,
+		"task button activates the selected task");
+	check(click_rect(&test_shell.layout.desktops[1])==0&&
+		test_mock.desktop==1&&test_shell.active_desktop==1&&
+		test_shell.active_task==GUI_DESKTOP_SHELL_NO_INDEX,
+		"desktop switch updates backend and active model");
+	check(gui_desktop_shell_add_task(&test_shell,201,1,"Monitor")==0&&
+		!gui_rect_empty(&test_shell.layout.tasks[2]),
+		"task bar only lays out tasks on the active desktop");
+	check(gui_desktop_shell_remove_task(&test_shell,201)==0&&
+		test_shell.task_count==2,"exited task is removed from the task list");
+}
+
+static void test_mobile_model(void){
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_AUTO);
+	check(test_shell.mode==GUI_DESKTOP_SHELL_MODE_MOBILE,
+		"narrow auto layout selects mobile mode");
+	check(gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh")==0&&
+		!gui_rect_empty(&test_shell.layout.apps[0]),
+		"mobile home screen lays out applications");
+	check(click_rect(&test_shell.layout.apps[0])==0&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_APP,
+		"mobile launcher enters the full-screen application view");
+	check(click_rect(&test_shell.layout.nav_tasks)==0&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_TASKS&&
+		!gui_rect_empty(&test_shell.layout.tasks[0]),
+		"mobile task navigation opens the application switcher");
+	check(click_rect(&test_shell.layout.tasks[0])==0&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_APP,
+		"mobile switcher returns to the selected application");
+	check(click_rect(&test_shell.layout.nav_home)==0&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_HOME,
+		"mobile home navigation returns to the application grid");
+	check(click_rect(&test_shell.layout.nav_back)==0,
+		"mobile back navigation is safe at the home screen");
+}
+
+static void test_launcher_search(void){
+	char bounded[GUI_DESKTOP_SHELL_QUERY_MAX];
+	char overflow[GUI_DESKTOP_SHELL_QUERY_MAX+1];
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/terminal")==0&&
+		gui_desktop_shell_add_app(&test_shell,2,"Files","/bin/file-manager")==0&&
+		gui_desktop_shell_add_app(&test_shell,3,"Settings","/bin/settings")==0&&
+		gui_desktop_shell_add_app(&test_shell,4,"System Monitor","/bin/system-monitor")==0,
+		"launcher search fixture accepts applications");
+	check(gui_desktop_shell_key(&test_shell,KEY_MENU,1)==0&&test_shell.launcher_open,
+		"keyboard opens the searchable launcher");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"MON")==0&&
+		test_shell.launcher_match_count==1&&test_shell.launcher_matches[0]==3,
+		"launcher filtering is ASCII case insensitive");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"missing")==0&&
+		!test_shell.launcher_match_count&&
+		test_shell.launcher_selection==GUI_DESKTOP_SHELL_NO_INDEX,
+		"launcher exposes an empty no-match result");
+	check(gui_desktop_shell_key(&test_shell,KEY_ENTER,1)==0&&!test_mock.launches,
+		"Enter is inert when launcher search has no matches");
+	errno=0;
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"\xc3\xa9")==-1&&
+		errno==EILSEQ&&!strcmp(test_shell.launcher_query,"missing"),
+		"launcher rejects unsupported UTF-8 without changing its query");
+	memset(bounded,'a',sizeof(bounded)-1),bounded[sizeof(bounded)-1]=0;
+	check(gui_desktop_shell_set_launcher_query(&test_shell,bounded)==0,
+		"launcher accepts the maximum bounded ASCII query");
+	memset(overflow,'a',sizeof(overflow)-1),overflow[sizeof(overflow)-1]=0;
+	errno=0;
+	check(gui_desktop_shell_set_launcher_query(&test_shell,overflow)==-1&&errno==ENAMETOOLONG,
+		"launcher rejects a query beyond its storage bound");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"")==0&&
+		test_shell.launcher_match_count==4&&test_shell.launcher_selection==0,
+		"clearing launcher search restores every application");
+	check(gui_desktop_shell_key(&test_shell,KEY_DOWN,1)==0&&
+		test_shell.launcher_selection==3&&
+		gui_desktop_shell_key(&test_shell,KEY_UP,1)==0&&
+		test_shell.launcher_selection==0,
+		"vertical launcher navigation follows the computed grid columns");
+	check(gui_desktop_shell_key(&test_shell,KEY_S,1)==0&&
+		!strcmp(test_shell.launcher_query,"s")&&test_shell.launcher_match_count==3,
+		"printable keyboard input filters the launcher");
+	check(gui_desktop_shell_key(&test_shell,KEY_RIGHT,1)==0&&test_shell.launcher_selection==1&&
+		gui_desktop_shell_key(&test_shell,KEY_ENTER,1)==0&&test_mock.launches==1&&
+		test_shell.tasks[0].owner_pid==100&&!strcmp(test_shell.tasks[0].title,"Settings"),
+		"arrow navigation and Enter launch the selected filtered application");
+	check(!test_shell.launcher_open&&!test_shell.launcher_query_length,
+		"launching resets and closes desktop search");
+	check(gui_desktop_shell_key(&test_shell,KEY_MENU,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_LEFTSHIFT,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_S,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_LEFTSHIFT,0)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_Y,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_S,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_T,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_E,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_M,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_SPACE,1)==0&&
+		gui_desktop_shell_key(&test_shell,KEY_M,1)==0&&
+		!strcmp(test_shell.launcher_query,"System m")&&test_shell.launcher_match_count==1,
+		"launcher keyboard search accepts shifted letters and spaces");
+	check(gui_desktop_shell_key(&test_shell,KEY_BACKSPACE,1)==0&&
+		!strcmp(test_shell.launcher_query,"System ")&&
+		gui_desktop_shell_key(&test_shell,KEY_ESC,1)==0&&
+		!test_shell.launcher_query_length&&test_shell.launcher_open&&
+		gui_desktop_shell_key(&test_shell,KEY_ESC,1)==0&&!test_shell.launcher_open,
+		"Backspace edits search while Escape resets then closes it");
+}
+
+static void send_event(
+	gui_desktop_shell_input*input,uint16_t type,uint16_t code,int32_t value
+){
+	struct input_event event={.type=type,.code=code,.value=value};
+	check(gui_desktop_shell_handle_evdev(&test_shell,input,&event)==0,
+		"evdev event is accepted");
+}
+
+static void test_filtered_touch(void){
+	gui_desktop_shell_input input;
+	gui_point target;
+	int32_t raw_x,raw_y;
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/terminal");
+	gui_desktop_shell_add_app(&test_shell,2,"Files","/bin/file-manager");
+	gui_desktop_shell_add_app(&test_shell,3,"Settings","/bin/settings");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"fi")==0&&
+		gui_rect_empty(&test_shell.layout.apps[0])&&
+		!gui_rect_empty(&test_shell.layout.apps[1]),
+		"mobile filtered layout retains original application indices");
+	gui_desktop_shell_input_init(&input,test_shell.width,test_shell.height);
+	gui_desktop_shell_input_set_absolute(&input,0,1000,0,1000);
+	target=rect_center(&test_shell.layout.apps[1]);
+	raw_x=(int32_t)(((int64_t)target.x*1000)/(test_shell.width-1));
+	raw_y=(int32_t)(((int64_t)target.y*1000)/(test_shell.height-1));
+	send_event(&input,EV_ABS,ABS_MT_POSITION_X,raw_x);
+	send_event(&input,EV_ABS,ABS_MT_POSITION_Y,raw_y);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,4);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,-1);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_mock.launches==1&&!strcmp(test_shell.tasks[0].title,"Files"),
+		"touch activates the application represented by a filtered frame");
+}
+
+static void test_evdev_input(void){
+	static const uint32_t desktops[]={0,1};
+	gui_desktop_shell_input input;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	gui_desktop_shell_set_desktops(&test_shell,desktops,2,0);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh");
+	gui_desktop_shell_input_init(&input,test_shell.width,test_shell.height);
+	send_event(&input,EV_KEY,KEY_MENU,1);
+	check(test_shell.launcher_open,"keyboard menu key toggles the desktop launcher");
+	send_event(&input,EV_KEY,KEY_F2,1);
+	check(test_shell.active_desktop==1&&test_mock.desktop==1,
+		"function key switches a virtual desktop");
+	send_event(&input,EV_REL,REL_X,INT32_MAX);
+	send_event(&input,EV_REL,REL_Y,INT32_MAX);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_shell.pointer.x==(int32_t)test_shell.width-1&&
+		test_shell.pointer.y==(int32_t)test_shell.height-1,
+		"relative pointer input clamps to display bounds");
+	check(gui_desktop_shell_input_set_absolute(&input,0,1000,0,1000)==0,
+		"absolute input calibration is accepted");
+	send_event(&input,EV_ABS,ABS_X,0);
+	send_event(&input,EV_ABS,ABS_Y,1000);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_shell.pointer.x==0&&test_shell.pointer.y==(int32_t)test_shell.height-1,
+		"touch coordinates map through the evdev absolute range");
+	send_event(&input,EV_KEY,KEY_LEFTCTRL,1);
+	send_event(&input,EV_KEY,KEY_LEFTALT,1);
+	send_event(&input,EV_KEY,KEY_Q,1);
+	check(!test_shell.running,"keyboard exit chord requests graceful shutdown");
+}
+
+static void test_touch_input(void){
+	gui_desktop_shell_input input;
+	gui_point target;
+	int32_t raw_x,raw_y;
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh");
+	gui_desktop_shell_input_init(&input,test_shell.width,test_shell.height);
+	gui_desktop_shell_input_set_absolute(&input,0,1000,0,1000);
+	target=rect_center(&test_shell.layout.apps[0]);
+	raw_x=(int32_t)(((int64_t)target.x*1000)/(test_shell.width-1));
+	raw_y=(int32_t)(((int64_t)target.y*1000)/(test_shell.height-1));
+	send_event(&input,EV_ABS,ABS_MT_SLOT,3);
+	send_event(&input,EV_ABS,ABS_MT_POSITION_X,raw_x);
+	send_event(&input,EV_ABS,ABS_MT_POSITION_Y,raw_y);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,7);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	send_event(&input,EV_ABS,ABS_MT_SLOT,4);
+	send_event(&input,EV_ABS,ABS_MT_POSITION_X,0);
+	send_event(&input,EV_ABS,ABS_MT_POSITION_Y,0);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,8);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,-1);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(input.touch_active&&test_shell.pointer_pressed&&!test_mock.launches,
+		"a secondary evdev touch slot cannot move or release the captured contact");
+	send_event(&input,EV_ABS,ABS_MT_SLOT,3);
+	send_event(&input,EV_ABS,ABS_MT_TRACKING_ID,-1);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_mock.launches==1&&test_shell.task_count==1&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_APP,
+		"multitouch tracking events launch the touched home-screen app");
+}
+
+static struct window_event shell_window_event(
+	uint32_t type,int64_t x,int64_t y,uint16_t code,int32_t value
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=1,
+		.input={
+			.local_x=x,
+			.local_y=y,
+			.input_code=code,
+			.input_value=value,
+		},
+	};
+}
+
+static void test_window_input(void){
+	gui_desktop_shell_input input;
+	struct window_event event;
+	gui_point target;
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh");
+	gui_desktop_shell_input_init(&input,test_shell.width,test_shell.height);
+	target=rect_center(&test_shell.layout.apps[0]);
+	event=shell_window_event(WINDOW_EVENT_TOUCH_DOWN,target.x,target.y,BTN_TOUCH,1);
+	event.input.slot=3;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.pointer_pressed&&input.touch_active,"window touch down starts one routed contact");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=4,event.input.input_value=0;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		input.touch_active&&test_shell.pointer_pressed,
+		"a different window touch slot cannot cancel the captured contact");
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.flags|=WINDOW_EVENT_OVERFLOW;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		!input.touch_active&&!test_shell.pointer_pressed,
+		"window event overflow clears stale shell input capture");
+	event=shell_window_event(WINDOW_EVENT_TOUCH_DOWN,target.x,target.y,BTN_TOUCH,1);
+	event.input.slot=3;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0,
+		"window touch capture restarts after overflow recovery");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		!test_shell.pointer_pressed&&!input.touch_active&&test_mock.launches==1,
+		"window touch release activates the hit application");
+	event=shell_window_event(WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_LEFTCTRL,1);
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.ctrl_pressed,"window keyboard events update modifier state");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		!test_shell.ctrl_pressed,"window focus loss releases shell input state");
+	event.version++;
+	errno=0;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)<0&&errno==EPROTO,
+		"window input rejects an incompatible ABI version");
+}
+
+static void test_managed_windows(void){
+	static const uint32_t desktops[]={0,1};
+	struct window_ioctl_window window={
+		.version=WINDOW_ABI_VERSION,
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+		.id=77,
+		.desktop_id=0,
+		.owner_pid=500,
+		.width=640,
+		.height=400,
+		.generation=5,
+	};
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_set_desktops(&test_shell,desktops,2,0)==0&&
+		gui_desktop_shell_add_task(&test_shell,500,0,"Launching") ==0,
+		"manager model accepts a pending launched process");
+	strcpy(window.title,"Terminal");
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		test_shell.task_count==1&&test_shell.tasks[0].id==500&&
+		test_shell.tasks[0].window_id==77&&test_shell.tasks[0].owner_pid==500&&
+		test_shell.active_task==0&&!strcmp(test_shell.tasks[0].title,"Terminal"),
+		"manager enumeration binds a child PID to its directed window id");
+	window.flags=WINDOW_STATE_VISIBLE;
+	for(uint32_t index=0;index<80;index++){
+		window.id=1000+index,window.owner_pid=(int32_t)(1000+index);
+		(void)snprintf(window.title,sizeof(window.title),"Window %u",index);
+		check(gui_desktop_shell_update_window(&test_shell,&window)==0,
+			"dynamic manager window inserts without a fixed task limit");
+	}
+	check(test_shell.task_count==81&&
+		test_shell.task_capacity>GUI_DESKTOP_SHELL_INITIAL_TASKS,
+		"task storage grows beyond the historical fixed-capacity limit");
+	check(test_shell.task_page_count>1&&test_shell.task_page_size>0&&
+		!gui_rect_empty(&test_shell.layout.task_next),
+		"large desktop task sets expose bounded pagination controls");
+	for(size_t index=0;index<test_shell.task_count;index++)if(!gui_rect_empty(&test_shell.layout.tasks[index]))
+		check(test_shell.layout.tasks[index].width>0&&test_shell.layout.tasks[index].height>0,
+			"every visible paged task keeps a nonzero stable frame");
+	check(click_rect(&test_shell.layout.task_next)==0&&test_shell.task_page==1&&
+		gui_rect_empty(&test_shell.layout.tasks[0]),
+		"task pagination reaches windows beyond the first bounded page");
+	check(click_rect(&test_shell.layout.task_previous)==0&&test_shell.task_page==0,
+		"task pagination returns to the preceding page");
+	check(gui_desktop_shell_set_active_window(&test_shell,1079)==0&&
+		test_shell.active_task==80&&test_shell.task_page>0&&
+		!gui_rect_empty(&test_shell.layout.tasks[80]),
+		"focusing a paged window reveals its task on the matching page");
+	check(gui_desktop_shell_clear_active_window(&test_shell,1000)==0&&
+		test_shell.active_task==80,
+		"a stale focus-out event cannot clear a newer active window");
+	check(gui_desktop_shell_clear_active_window(&test_shell,1079)==0&&
+		test_shell.active_task==GUI_DESKTOP_SHELL_NO_INDEX&&test_shell.task_page==0,
+		"focus loss clears the matching active window and resets pagination");
+	check(gui_desktop_shell_remove_window(&test_shell,1000)==0&&
+		test_shell.task_count==80,"manager removal drops exactly one directed window");
+	check(gui_desktop_shell_remove_owner(&test_shell,500)==0&&
+		test_shell.task_count==80,"child reaping preserves manager-owned windows");
+	check(gui_desktop_shell_remove_window(&test_shell,77)==0&&
+		test_shell.task_count==79,"manager removal event removes the bound window");
+}
+
+static void test_task_close(void){
+	gui_desktop_shell_backend without_close=mock_backend;
+	struct window_ioctl_window window={
+		.version=WINDOW_ABI_VERSION,
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+		.id=77,
+		.desktop_id=0,
+		.owner_pid=500,
+		.width=640,
+		.height=400,
+		.generation=5,
+	};
+	gui_desktop_shell_hit hit;
+	strcpy(window.title,"Terminal");
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		!gui_rect_empty(&test_shell.layout.task_closes[0]),
+		"manager task receives a distinct close control");
+	hit=gui_desktop_shell_hit_test(&test_shell,rect_center(&test_shell.layout.task_closes[0]));
+	check(hit.kind==GUI_DESKTOP_SHELL_HIT_TASK_CLOSE&&hit.index==0,
+		"task close hit target takes precedence over task activation");
+	check(click_rect(&test_shell.layout.task_closes[0])==0&&
+		test_mock.task_closes==1&&test_mock.closed_window==77&&
+		test_shell.task_count==1&&test_shell.tasks[0].close_requested,
+		"close requests reach the backend without removing manager state");
+	errno=0;
+	check(click_rect(&test_shell.layout.task_closes[0])==-1&&errno==EALREADY&&
+		test_shell.task_count==1,
+		"duplicate task close requests are rejected while removal is pending");
+	errno=0;
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK,0}
+	)==-1&&errno==EBUSY,"a close-pending task cannot be reactivated");
+	window.generation++;
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		test_shell.tasks[0].close_requested,
+		"manager updates preserve the close-pending state");
+	check(gui_desktop_shell_remove_window(&test_shell,77)==0&&!test_shell.task_count,
+		"only manager removal completes task closure");
+
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	window.id=88,window.generation++;
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0,
+		"close failure fixture creates a managed task");
+	test_mock.fail_close=true,errno=0;
+	check(gui_desktop_shell_close_task(&test_shell,0)==-1&&errno==EIO&&
+		test_mock.task_closes==1&&!test_shell.tasks[0].close_requested&&
+		test_shell.task_count==1,
+		"backend close failure leaves the task available for retry");
+	without_close.close_task=NULL;
+	check(gui_desktop_shell_set_backend(&test_shell,&without_close,&test_mock)==0,
+		"task close test can disable backend support");
+	errno=0;
+	check(gui_desktop_shell_close_task(&test_shell,0)==-1&&errno==ENOSYS,
+		"missing backend close support reports ENOSYS");
+	errno=0;
+	check(gui_desktop_shell_close_task(&test_shell,2)==-1&&errno==ENOENT,
+		"stale task indices report ENOENT");
+
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_add_task(&test_shell,900,0,"Launching")==0,
+		"pending close fixture creates an unbound task");
+	errno=0;
+	check(gui_desktop_shell_close_task(&test_shell,0)==-1&&errno==ENOENT,
+		"unbound launched tasks cannot issue manager close requests");
+
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	window.id=99,window.generation++;
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		gui_desktop_shell_activate(
+			&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_NAV_TASKS,0}
+		)==0&&!gui_rect_empty(&test_shell.layout.task_closes[0])&&
+		click_rect(&test_shell.layout.task_closes[0])==0&&test_mock.closed_window==99,
+		"mobile task switcher exposes the same close request control");
+
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	window.id=100,window.generation++;
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		gui_desktop_shell_global_key(&test_shell,KEY_LEFTMETA,1)==0&&
+		gui_desktop_shell_global_key(&test_shell,KEY_Q,1)==0&&
+		test_mock.task_closes==1&&test_mock.closed_window==100&&
+		test_shell.tasks[0].close_requested,
+		"Meta-Q deliberately requests closure of the active managed task");
+}
+
+static void test_global_shortcuts(void){
+	static const uint32_t desktops[]={0,1};
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	gui_desktop_shell_set_desktops(&test_shell,desktops,2,0);
+	gui_desktop_shell_add_task(&test_shell,200,0,"Editor");
+	check(gui_desktop_shell_global_key(&test_shell,KEY_F2,1)==0&&
+		test_shell.active_desktop==0,"global input leaves unmodified application function keys alone");
+	check(gui_desktop_shell_global_key(&test_shell,KEY_LEFTMETA,1)==0&&
+		gui_desktop_shell_global_key(&test_shell,KEY_2,1)==0&&
+		test_shell.active_desktop==1&&test_mock.desktop==1,
+		"global Meta-number shortcut switches the requested desktop");
+	check(gui_desktop_shell_global_key(&test_shell,KEY_1,1)==0&&
+		test_shell.active_desktop==0,"global shortcut can return to a task's desktop");
+	gui_desktop_shell_global_key(&test_shell,KEY_LEFTMETA,0);
+	gui_desktop_shell_global_key(&test_shell,KEY_LEFTALT,1);
+	check(gui_desktop_shell_global_key(&test_shell,KEY_TAB,1)==0&&
+		test_mock.task_activations==1,"global Alt-Tab activates a tracked task");
+	gui_desktop_shell_global_reset(&test_shell);
+	check(!test_shell.alt_pressed&&!test_shell.ctrl_pressed&&!test_shell.meta_pressed,
+		"global input reset releases manager shortcut modifiers");
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	gui_desktop_shell_add_task(&test_shell,300,0,"Terminal");
+	test_shell.mobile_view=GUI_DESKTOP_SHELL_MOBILE_APP;
+	check(gui_desktop_shell_global_key(&test_shell,KEY_MENU,1)==0&&
+		test_shell.mobile_view==GUI_DESKTOP_SHELL_MOBILE_HOME,
+		"global mobile menu input returns to the visible home view");
+}
+
+static void test_render_theme_and_clock(void){
+	gui_canvas canvas;
+	gui_color pixel;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh");
+	check(gui_desktop_shell_set_theme(
+		&test_shell,GUI_DESKTOP_SHELL_THEME_LIGHT
+	)==0&&test_shell.theme.background.red>200,
+		"light theme installs a distinct palette");
+	check(gui_desktop_shell_tick(&test_shell)==1&&
+		!strcmp(test_shell.clock,"12:34:56")&&test_mock.clock_reads==1,
+		"clock backend updates visible shell state");
+	memset(test_pixels,0,sizeof(test_pixels));
+	check(gui_canvas_init(
+		&canvas,test_pixels,sizeof(test_pixels),800,480,800*4,GUI_PIXEL_ARGB8888
+	)==0,"render canvas initializes");
+	check(gui_desktop_shell_flush(&test_shell,&canvas)==1&&
+		test_mock.presents==1&&test_mock.damage.width==800&&
+		test_mock.damage.height==480,
+		"flush renders and presents complete damage");
+	check(gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&pixel.alpha==255,
+		"shell renderer produces visible pixels");
+	check(gui_desktop_shell_flush(&test_shell,&canvas)==0&&test_mock.presents==1,
+		"clean shell skips redundant presentation");
+	check(gui_desktop_shell_set_theme(
+		&test_shell,GUI_DESKTOP_SHELL_THEME_HIGH_CONTRAST
+	)==0&&test_shell.theme.high_contrast&&test_shell.dirty,
+		"high-contrast theme marks the display dirty");
+}
+
+static void test_error_paths(void){
+	struct window_ioctl_window window={
+		.version=WINDOW_ABI_VERSION,
+		.id=100,
+		.desktop_id=0,
+		.owner_pid=500,
+		.generation=1,
+	};
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/sh");
+	test_mock.fail_launch=true;
+	errno=0;
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,0}
+	)<0&&errno==EIO&&test_shell.last_error==EIO&&test_shell.task_count==0,
+		"launcher preserves backend failure without adding a task");
+	errno=0;
+	check(gui_desktop_shell_configure(
+		&test_shell,32,32,GUI_DESKTOP_SHELL_MODE_AUTO
+	)<0&&errno==ERANGE,"invalid display dimensions are rejected");
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	strcpy(window.title,"Existing");
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/terminal")==0,
+		"task ID collision fixture creates an existing managed window");
+	test_mock.next_task=100;
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,0}
+	)==0&&test_shell.task_count==2&&test_shell.tasks[1].id!=100&&
+		test_shell.tasks[1].owner_pid==100,
+		"launcher keeps a child tracked when its process ID collides with a window task ID");
+}
+
+int main(void){
+	test_desktop_model();
+	test_mobile_model();
+	test_launcher_search();
+	test_evdev_input();
+	test_filtered_touch();
+	test_touch_input();
+	test_window_input();
+	test_managed_windows();
+	test_task_close();
+	test_global_shortcuts();
+	test_render_theme_and_clock();
+	test_error_paths();
+	gui_desktop_shell_destroy(&test_shell);
+	if(failures){
+		printf("desktop-shell selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("desktop-shell selftest: all checks passed");
+	return 0;
+}

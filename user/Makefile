@@ -8,6 +8,7 @@ include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
 include $(TOPDIR)/user/image-viewer/Makefile
 include $(TOPDIR)/user/notification/Makefile
+include $(TOPDIR)/user/desktop-shell/Makefile
 include $(TOPDIR)/user/desktop-session/Makefile
 include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/system-monitor/Makefile
