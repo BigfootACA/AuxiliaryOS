@@ -5,3 +5,6 @@ target-kernel-video-window += $(O)/kernel/video/window/surface.c.o
 target-kernel-video-window += $(O)/kernel/video/window/seat.c.o
 target-kernel-video-window += $(O)/kernel/video/window/seat-input.c.o
 target-kernel-video-window += $(O)/kernel/video/window/input-handler.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device-input.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device-ioctl.c.o

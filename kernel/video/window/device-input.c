@@ -1,0 +1,108 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Translate compositor-seat input into per-window userspace events.
+ */
+
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<sys/window.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/video/seat.h>
+#include"device-private.h"
+
+static uint32_t window_device_input_type(window_seat_event_type type){
+	switch(type){
+		case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN:return WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+		case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT:return WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+		case WINDOW_SEAT_EVENT_KEYBOARD_KEY:return WINDOW_EVENT_KEYBOARD_KEY;
+		case WINDOW_SEAT_EVENT_KEYBOARD_RESET:return WINDOW_EVENT_KEYBOARD_RESET;
+		case WINDOW_SEAT_EVENT_POINTER_ENTER:return WINDOW_EVENT_POINTER_ENTER;
+		case WINDOW_SEAT_EVENT_POINTER_LEAVE:return WINDOW_EVENT_POINTER_LEAVE;
+		case WINDOW_SEAT_EVENT_POINTER_MOTION:return WINDOW_EVENT_POINTER_MOTION;
+		case WINDOW_SEAT_EVENT_POINTER_BUTTON:return WINDOW_EVENT_POINTER_BUTTON;
+		case WINDOW_SEAT_EVENT_POINTER_AXIS:return WINDOW_EVENT_POINTER_AXIS;
+		case WINDOW_SEAT_EVENT_POINTER_CANCEL:return WINDOW_EVENT_POINTER_CANCEL;
+		case WINDOW_SEAT_EVENT_TOUCH_DOWN:return WINDOW_EVENT_TOUCH_DOWN;
+		case WINDOW_SEAT_EVENT_TOUCH_MOTION:return WINDOW_EVENT_TOUCH_MOTION;
+		case WINDOW_SEAT_EVENT_TOUCH_UP:return WINDOW_EVENT_TOUCH_UP;
+		case WINDOW_SEAT_EVENT_TOUCH_CANCEL:return WINDOW_EVENT_TOUCH_CANCEL;
+	}
+	return 0;
+}
+
+static struct window_event window_device_translate_input(const window_seat_event*source){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=window_device_input_type(source->type),
+		.window_id=WINDOW_UAPI_ID_AUTO,
+		.input={
+			.timestamp_ms=source->input.timestamp_ms,
+			.sequence=source->input.sequence,
+			.local_x=source->local_x,
+			.local_y=source->local_y,
+			.global_x=source->global_x,
+			.global_y=source->global_y,
+			.region=source->region,
+			.slot=source->slot,
+			.source_kind=source->source_kind,
+			.input_type=source->input.type,
+			.input_code=source->input.code,
+			.input_value=source->input.value,
+			.target_frame=source->target.frame,
+			.seat_serial=source->serial,
+		},
+	};
+	if(source->has_source){
+		event.flags|=WINDOW_EVENT_HAS_SOURCE;
+		event.input.source_bustype=source->source_id.bustype;
+		event.input.source_vendor=source->source_id.vendor;
+		event.input.source_product=source->source_id.product;
+		event.input.source_version=source->source_id.version;
+	}
+	if(source->has_target){
+		event.flags|=WINDOW_EVENT_HAS_TARGET;
+		event.window_id=source->target.config.id;
+	}
+	return event;
+}
+
+void window_device_seat_event(
+	window_seat*seat,const window_seat_event*source,void*data
+){
+	window_device*windowdev=data;
+	window_file*target=NULL,*manager=NULL;
+	struct window_event event;
+	uintn_t flags;
+	(void)seat;
+	if(unlikely(!windowdev||!source))return;
+	if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||
+		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT)
+		window_input_focus_changed(
+			windowdev,source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN
+		);
+	event=window_device_translate_input(source);
+	if(unlikely(!event.type))return;
+	flags=spinlock_lock_irqsave(&windowdev->files_lock);
+	for(window_file*opened=windowdev->files;opened;opened=opened->next)
+		if(opened->has_window&&opened->window_id==event.window_id&&
+			window_file_event_get_locked(opened)){target=opened;break;}
+	if(windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
+		windowdev->manager->listed&&window_file_event_get_locked(windowdev->manager))
+		manager=windowdev->manager;
+	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	if(target){
+		window_file_queue_event_data(target,&event);
+		window_file_event_put(target);
+	}
+	if(manager){
+		event.flags|=WINDOW_EVENT_GLOBAL;
+		window_file_queue_event_data(manager,&event);
+		window_file_event_put(manager);
+	}
+	if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||
+		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT)
+		window_device_manager_scene_changed(windowdev);
+}
