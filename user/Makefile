@@ -6,6 +6,7 @@ include $(TOPDIR)/user/calculator/Makefile
 include $(TOPDIR)/user/terminal/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
+include $(TOPDIR)/user/image-viewer/Makefile
 include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/kinit/Makefile

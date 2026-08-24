@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"image-viewer-private.h"
+#include<errno.h>
+#include<limits.h>
+#include<stdio.h>
+#include<string.h>
+
+static int image_viewer_draw_text(
+	gui_canvas*canvas,const gui_font*font,const gui_rect*clip,
+	gui_point origin,const char*text,gui_color color
+){
+	gui_rect saved,intersection;
+	size_t length;
+	int result=0;
+	if(!text)return 0;
+	length=strlen(text);
+	if(!length)return 0;
+	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
+	if(gui_rect_intersect(&saved,clip,&intersection)){
+		if(gui_canvas_set_clip(canvas,&intersection)<0)return -1;
+		if(gui_font_draw(
+			canvas,origin,font,text,length,color,GUI_COLOR_TRANSPARENT
+		)<0)result=-1;
+	}
+	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
+	return result;
+}
+
+static int image_viewer_draw_button(
+	gui_canvas*canvas,const gui_font*font,const gui_theme*theme,
+	const gui_rect*rect,const char*label,bool active
+){
+	gui_size measured={0};
+	gui_color foreground=active?theme->accent_text:theme->foreground;
+	gui_color background=active?theme->accent:theme->surface_alt;
+	gui_point origin;
+	if(gui_canvas_fill_rect(canvas,rect,background)<0||
+		gui_canvas_stroke_rect(canvas,rect,theme->border_width?:1,theme->border)<0||
+		gui_font_measure(font,label,strlen(label),&measured)<0)return -1;
+	origin=(gui_point){
+		.x=rect->x+(int32_t)(rect->width>measured.width?
+			(rect->width-measured.width)/2U:0U),
+		.y=rect->y+(int32_t)(rect->height>measured.height?
+			(rect->height-measured.height)/2U:0U),
+	};
+	return image_viewer_draw_text(canvas,font,rect,origin,label,foreground);
+}
+
+static int image_viewer_draw_toolbar(
+	gui_image_viewer*viewer,gui_canvas*canvas,const image_viewer_layout*layout,
+	const gui_font*font,const gui_theme*theme
+){
+	static const char*labels[IMAGE_VIEWER_BUTTON_COUNT]={
+		"Prev","Next","-","+","Fit","1:1","Rotate",
+	};
+	if(gui_canvas_fill_rect(canvas,&layout->toolbar,theme->surface)<0)return -1;
+	for(size_t index=0;index<IMAGE_VIEWER_BUTTON_COUNT;index++){
+		bool active=(index==4&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT)||
+			(index==5&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL);
+		if(image_viewer_draw_button(
+			canvas,font,theme,&layout->buttons[index],labels[index],active
+		)<0)return -1;
+	}
+	return 0;
+}
+
+static int image_viewer_source_pixel(
+	const gui_image_viewer*viewer,uint32_t x,uint32_t y,gui_color*color
+){
+	uint32_t source_x,source_y,width=viewer->image.width,height=viewer->image.height;
+	if(!color){errno=EINVAL;return -1;}
+	switch(viewer->rotation){
+	case 0:source_x=x,source_y=y;break;
+	case 90:source_x=y,source_y=height-1U-x;break;
+	case 180:source_x=width-1U-x,source_y=height-1U-y;break;
+	case 270:source_x=width-1U-y,source_y=x;break;
+	default:errno=EINVAL;return -1;
+	}
+	if(source_x>=width||source_y>=height){errno=EINVAL;return -1;}
+	*color=viewer->image.pixels[(size_t)source_y*width+source_x];
+	return 0;
+}
+
+static int image_viewer_draw_image(
+	gui_image_viewer*viewer,gui_canvas*canvas,const gui_rect*content
+){
+	image_viewer_geometry geometry;
+	gui_rect visible,old_clip,draw_clip;
+	if(gui_canvas_fill_rect(canvas,content,GUI_COLOR(20,20,24,255))<0)return -1;
+	if(!viewer->image.pixels)return 0;
+	if(image_viewer_geometry_compute(
+		viewer,content->width,content->height,&geometry
+	)<0)return -1;
+	visible=(gui_rect){
+		geometry.x+content->x<INT32_MIN?INT32_MIN:
+			(geometry.x+content->x>INT32_MAX?INT32_MAX:(int32_t)(geometry.x+content->x)),
+		geometry.y+content->y<INT32_MIN?INT32_MIN:
+			(geometry.y+content->y>INT32_MAX?INT32_MAX:(int32_t)(geometry.y+content->y)),
+		geometry.width>UINT32_MAX?UINT32_MAX:(uint32_t)geometry.width,
+		geometry.height>UINT32_MAX?UINT32_MAX:(uint32_t)geometry.height,
+	};
+	if(gui_canvas_get_clip(canvas,&old_clip)<0)return -1;
+	if(!gui_rect_intersect(&old_clip,content,&draw_clip)||
+		!gui_rect_intersect(&draw_clip,&visible,&visible))return 0;
+	if(gui_canvas_set_clip(canvas,&draw_clip)<0)return -1;
+	for(uint32_t y=0;y<visible.height;y++)for(uint32_t x=0;x<visible.width;x++){
+		int64_t destination_x=(int64_t)visible.x+x;
+		int64_t destination_y=(int64_t)visible.y+y;
+		uint64_t local_x=(uint64_t)(destination_x-content->x-geometry.x);
+		uint64_t local_y=(uint64_t)(destination_y-content->y-geometry.y);
+		uint32_t source_x=(uint32_t)(local_x*1000U/geometry.zoom_milli);
+		uint32_t source_y=(uint32_t)(local_y*1000U/geometry.zoom_milli);
+		gui_color color;
+		if(source_x>=geometry.source_width)source_x=geometry.source_width-1U;
+		if(source_y>=geometry.source_height)source_y=geometry.source_height-1U;
+		if(image_viewer_source_pixel(viewer,source_x,source_y,&color)<0){
+			(void)gui_canvas_set_clip(canvas,&old_clip);
+			return -1;
+		}
+		if(gui_canvas_put_pixel(canvas,(int32_t)destination_x,(int32_t)destination_y,color)<0){
+			(void)gui_canvas_set_clip(canvas,&old_clip);
+			return -1;
+		}
+	}
+	return gui_canvas_set_clip(canvas,&old_clip);
+}
+
+static int image_viewer_draw_status(
+	const gui_image_viewer*viewer,gui_canvas*canvas,const image_viewer_layout*layout,
+	const gui_font*font,const gui_theme*theme
+){
+	char message[GUI_IMAGE_VIEWER_STATUS_MAX+64];
+	const gui_rect*status=&layout->status;
+	uint32_t zoom=image_viewer_effective_zoom(
+		viewer,layout->content.width,layout->content.height
+	);
+	if(viewer->image.pixels)snprintf(
+		message,sizeof(message),"%zu/%zu  %ux%u  %u.%u%%  %.80s",
+		viewer->current+1,viewer->path_count,viewer->image.width,
+		viewer->image.height,zoom/10U,zoom%10U,
+		viewer->status
+	);
+	else snprintf(message,sizeof(message),"%zu/%zu  %.120s",
+		viewer->path_count?viewer->current+1:0,viewer->path_count,viewer->status);
+	if(gui_canvas_fill_rect(canvas,status,theme->surface_alt)<0)return -1;
+	return image_viewer_draw_text(
+		canvas,font,status,(gui_point){status->x+8,status->y+6},message,
+		viewer->status_code?GUI_COLOR(230,90,90,255):theme->muted
+	);
+}
+
+int gui_image_viewer_render(
+	gui_image_viewer*viewer,gui_canvas*canvas,const gui_rect*frame,
+	const gui_font*font,const gui_theme*theme
+){
+	image_viewer_layout layout;
+	gui_rect saved,clip;
+	int result=0;
+	if(!viewer||!gui_canvas_valid(canvas)||!frame||!theme||
+		frame->width<200U||frame->height<IMAGE_VIEWER_TOOLBAR_HEIGHT+
+		IMAGE_VIEWER_STATUS_HEIGHT+48U){errno=EINVAL;return -1;}
+	font=font?:gui_font_builtin();
+	if(!font||!font->glyph||!font->advance){errno=EINVAL;return -1;}
+	if(image_viewer_layout_compute(&layout,frame->width,frame->height)<0)return -1;
+	layout.toolbar.x+=frame->x,layout.toolbar.y+=frame->y;
+	layout.content.x+=frame->x,layout.content.y+=frame->y;
+	layout.status.x+=frame->x,layout.status.y+=frame->y;
+	for(size_t index=0;index<IMAGE_VIEWER_BUTTON_COUNT;index++){
+		layout.buttons[index].x+=frame->x;
+		layout.buttons[index].y+=frame->y;
+	}
+	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
+	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
+	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
+	if(gui_canvas_fill_rect(canvas,frame,theme->background)<0||
+		image_viewer_draw_toolbar(viewer,canvas,&layout,font,theme)<0||
+		image_viewer_draw_image(viewer,canvas,&layout.content)<0||
+		image_viewer_draw_status(viewer,canvas,&layout,font,theme)<0)result=-1;
+	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
+	return result;
+}

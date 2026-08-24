@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"test.h"
+#include"../image-viewer-private.h"
+#include<errno.h>
+#include<string.h>
+
+static const uint8_t model_image[]={
+	'P','6','\n','2',' ','1','\n','2','5','5','\n',255,0,0,0,255,0,
+};
+static image_viewer_test_backend model_backend;
+static gui_image_viewer model_viewer;
+
+static void test_file_model(void){
+	const char*paths[]={"first.ppm","second.ppm"};
+	image_viewer_test_backend*backend=&model_backend;
+	gui_image_viewer*viewer=&model_viewer;
+	*backend=(image_viewer_test_backend){
+		.data=model_image,
+		.length=sizeof(model_image),
+	};
+	gui_color*loaded;
+	image_viewer_test_check(gui_image_viewer_init(
+		viewer,&image_viewer_test_backend_ops,backend
+	)==0,"viewer initializes with an injected backend");
+	image_viewer_test_check(gui_image_viewer_set_files(
+		viewer,paths,2,0
+	)==0&&!strcmp(viewer->paths[0],paths[0])&&viewer->paths[0]!=paths[0],
+		"file selection stores an owned path list");
+	image_viewer_test_check(gui_image_viewer_load_current(viewer)>0&&
+		backend->loads==1&&!strcmp(backend->path,"first.ppm")&&viewer->image.width==2&&
+		viewer->current==0,"current image loads through the injected backend");
+	loaded=viewer->image.pixels;
+	backend->error=EACCES;
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_load_index(viewer,1)<0&&
+		errno==EACCES&&viewer->current==0&&viewer->image.pixels==loaded&&
+		viewer->status_code==EACCES,"failed navigation preserves the visible image and index");
+	backend->error=0;
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
+	)>0&&viewer->current==1&&!strcmp(viewer->path,"second.ppm"),
+		"next navigation wraps backend loading into the model action");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
+	)>0&&viewer->current==0,"next navigation wraps from the final file");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_LAST,640,400
+	)>0&&viewer->current==1&&gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_FIRST,640,400
+	)>0&&viewer->current==0,"first and last navigation select their bounded endpoints");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_geometry_and_actions(void){
+	gui_image_viewer*viewer=&model_viewer;
+	image_viewer_geometry geometry;
+	image_viewer_layout layout;
+	image_viewer_test_check(gui_image_viewer_init(viewer,NULL,NULL)==0&&
+		gui_image_viewer_image_allocate(
+			&viewer->image,400,200,GUI_IMAGE_VIEWER_FORMAT_PPM
+		)==0,"geometry fixture allocates a bounded image");
+	image_viewer_test_check(image_viewer_layout_compute(&layout,640,400)==0&&
+		image_viewer_geometry_compute(
+			viewer,layout.content.width,layout.content.height,&geometry
+		)==0&&geometry.source_width==400&&geometry.source_height==200&&
+		geometry.zoom_milli==1600&&geometry.width==640&&geometry.height==320,
+		"fit geometry preserves aspect ratio inside the content viewport");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,640,400
+	)>0&&viewer->rotation==90&&image_viewer_geometry_compute(
+		viewer,layout.content.width,layout.content.height,&geometry
+	)==0&&geometry.source_width==200&&geometry.source_height==400&&
+		geometry.height<=layout.content.height,"rotation swaps effective source dimensions and refits");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,640,400
+	)>0&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL&&viewer->zoom_milli==1000,
+		"actual-size action selects one-to-one rendering");
+	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
+	viewer->zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MAX;
+	image_viewer_test_check(gui_image_viewer_pan(
+		viewer,INT64_MAX,INT64_MIN,640,400
+	)>0&&viewer->pan_x>0&&viewer->pan_y<0,
+		"panning saturates arithmetic and clamps both axes to the scaled image");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,640,400
+	)==0&&viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MAX,
+		"zoom-in is a no-op at the configured maximum");
+	viewer->zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MIN,viewer->pan_x=viewer->pan_y=0;
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,640,400
+	)==0&&viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MIN,
+		"zoom-out is a no-op at the configured minimum");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_QUIT,640,400
+	)>0&&viewer->quit_requested,"quit action records event-loop termination");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_model_bounds(void){
+	gui_image_viewer*viewer=&model_viewer;
+	const char*empty="";
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_init(viewer,NULL,NULL)==0,
+		"bounded model fixture initializes");
+	image_viewer_test_check(gui_image_viewer_set_files(
+		viewer,&empty,1,0
+	)<0&&errno==EINVAL,"file selection rejects empty pathnames");
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_set_files(
+		viewer,NULL,GUI_IMAGE_VIEWER_FILE_COUNT_MAX+1U,0
+	)<0&&errno==EINVAL,"file selection rejects counts beyond the public bound");
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_pan(viewer,1,1,0,400)<0&&
+		errno==EINVAL,"panning rejects an invalid viewport");
+	gui_image_viewer_destroy(viewer);
+}
+
+void image_viewer_model_selftest(void){
+	test_file_model();
+	test_geometry_and_actions();
+	test_model_bounds();
+}
