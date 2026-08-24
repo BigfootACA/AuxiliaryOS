@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include<gui/file-manager.h>
+#include"file-manager-private.h"
 #include<gui/window-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
 static gui_pixel_format file_manager_canvas_format(uint32_t format){
@@ -102,6 +103,7 @@ static int file_manager_parse_options(
 int main(int argc,char**argv){
 	gui_window_client client;
 	gui_file_manager*manager=NULL;
+	file_manager_posix_context backend_context;
 	gui_canvas canvas;
 	gui_theme theme;
 	gui_window_create_options options;
@@ -118,6 +120,7 @@ int main(int argc,char**argv){
 		path=getcwd(cwd,GUI_FILE_MANAGER_PATH_MAX);
 	}
 	if(!path){perror("file-manager: getcwd");free(cwd);return 1;}
+	file_manager_posix_context_init(&backend_context,output);
 	gui_theme_default(&theme);
 	gui_window_client_init(&client);
 	if(gui_window_client_open(&client,output,true)<0){
@@ -158,7 +161,7 @@ int main(int argc,char**argv){
 		goto out_destroy;
 	}
 	if(!(manager=calloc(1,sizeof(*manager)))||gui_file_manager_init(
-		manager,gui_file_manager_posix_backend(),NULL
+		manager,gui_file_manager_posix_backend(),&backend_context
 	)<0||gui_file_manager_open_directory(manager,path,true)<0){
 		perror("file-manager: open directory");
 		goto out_manager;
@@ -170,6 +173,7 @@ int main(int argc,char**argv){
 	}
 	for(;;){
 		struct window_event event;
+		while(waitpid(-1,NULL,WNOHANG)>0);
 		int event_result=gui_window_client_wait_event(&client,&event,1000);
 		if(event_result<0){
 			if(errno==EINTR)continue;

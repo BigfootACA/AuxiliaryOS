@@ -12,6 +12,7 @@ target-user-file-manager-app += $(O)/user/file-manager/main.c.o
 $(O)/user/file-manager.elf: \
 	$(target-user-file-manager-app) \
 	$(O)/user/file-manager/builtin.a \
+	$(O)/user/app-launcher/builtin.a \
 	$(O)/user/gui/builtin.a
 target-user += $(O)/user/file-manager.stripped.elf
 
@@ -22,6 +23,7 @@ target-user-file-manager-selftest += $(O)/user/file-manager/tests/controller-sel
 $(O)/user/file-manager-selftest.elf: \
 	$(target-user-file-manager-selftest) \
 	$(O)/user/file-manager/builtin.a \
+	$(O)/user/app-launcher/builtin.a \
 	$(O)/user/gui/builtin.a
 
 file-manager-selftest: $(O)/user/file-manager-selftest.elf

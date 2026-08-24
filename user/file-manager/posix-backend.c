@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include<gui/file-manager.h>
+#include"file-manager-private.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<stddef.h>
@@ -9,6 +9,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 
 #define FILE_MANAGER_DIRECTORY_BUFFER 4096U
 #define FILE_MANAGER_COPY_BUFFER      65536U
@@ -346,9 +347,46 @@ static int file_manager_posix_remove(
 static int file_manager_posix_open_path(
 	void*opaque,const char*path,gui_file_manager_entry_type type
 ){
-	(void)opaque,(void)path,(void)type;
-	errno=EOPNOTSUPP;
+	const file_manager_posix_context*context=opaque;
+	gui_app_launcher_options defaults={0};
+	int report[2],child_error=0,saved;
+	ssize_t length;
+	pid_t child;
+	(void)type;
+	if(pipe2(report,O_CLOEXEC)<0)return -1;
+	child=fork();
+	if(child<0){saved=errno;close(report[0]),close(report[1]);errno=saved;return -1;}
+	if(!child){
+		const gui_app_launcher_options*options=context?&context->launcher:&defaults;
+		close(report[0]);
+		if(gui_app_launcher_open(path,options)<0){
+			child_error=errno?:EIO;
+			do length=write(report[1],&child_error,sizeof(child_error));
+			while(length<0&&errno==EINTR);
+		}
+		_exit(127);
+	}
+	close(report[1]);
+	do length=read(report[0],&child_error,sizeof(child_error));while(length<0&&errno==EINTR);
+	saved=errno;
+	(void)close(report[0]);
+	if(!length)return 0;
+	do child=waitpid(child,NULL,0);while(child<0&&errno==EINTR);
+	if(length==(ssize_t)sizeof(child_error)){errno=child_error?:EIO;return -1;}
+	errno=length<0?saved:EIO;
 	return -1;
+}
+
+void file_manager_posix_context_init(
+	file_manager_posix_context*context,unsigned output
+){
+	if(!context)return;
+	*context=(file_manager_posix_context){
+		.launcher={
+			.display=output,
+			.pass_display=true,
+		},
+	};
 }
 
 const gui_file_manager_backend_ops*gui_file_manager_posix_backend(void){
