@@ -1,0 +1,109 @@
+/*
+ * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"display-core.h"
+
+int display_mode_get(device*dev,size_t index,display_mode*mode){
+	int r=0;
+	uintn_t flags;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!mode))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(unlikely(!display->registered))r=ENODEV;
+	else if(unlikely(index>=display->mode_count))r=ERANGE;
+	else *mode=display->modes[index];
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+int display_mode_current(device*dev,size_t*index,display_mode*mode){
+	int r=0;
+	uintn_t flags;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||(!index&&!mode)))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(unlikely(!display->registered||display->current_mode>=display->mode_count))r=ENODEV;
+	else{
+		if(index)*index=display->current_mode;
+		if(mode)*mode=display->modes[display->current_mode];
+	}
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+int display_mode_set(device*dev,size_t index){
+	int r=0;
+	bool switch_mode=false;
+	area full;
+	size_t required;
+	uintn_t flags,layer_flags;
+	const display_mode*mode;
+	const display_driver*driver;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display))RET(EINVAL);
+	driver=(const display_driver*)dev->driver;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(unlikely(!display->registered))r=ENODEV;
+	else if(unlikely(index>=display->mode_count))r=ERANGE;
+	else if(index==display->current_mode)r=0;
+	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
+	else if(unlikely(!driver->ops||!driver->ops->set_mode))r=ENOTSUP;
+	else{
+		mode=&display->modes[index];
+		r=display_mode_required_size(mode,&required);
+		if(!r&&required>display->screen.buffer_size)r=ENOSPC;
+		if(!r)display->screen.changing=true,switch_mode=true;
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(!switch_mode)return r;
+	r=driver->ops->set_mode(dev,mode);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(!r){
+		display->screen.width=mode->width,display->screen.height=mode->height;
+		display->screen.stride=mode->stride,display->screen.format=mode->format;
+		display->current_mode=index,display->screen.generation++;
+		display->screen.dirty_valid=false;
+		full=(area){{0,0},{mode->width,mode->height}};
+		r=screen_mark_dirty_locked(&display->screen,&full);
+	}
+	display->screen.changing=false;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+int display_refresh(device*dev){
+	int r=0;
+	area mapped;
+	uintn_t flags,layer_flags,screen_flags;
+	display_layer*layer;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
+	else for(layer=display->layers;layer;layer=layer->next){
+		screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+		if(unlikely(!screen_check_locked(&layer->screen)))r=EINVAL;
+		else if(layer->screen.dirty_valid&&!layer->screen.flushing){
+			if(layer->state.visible&&display_layer_map_area(display,layer,&layer->screen.dirty,&mapped))
+				r=screen_mark_dirty_locked(&display->screen,&mapped);
+			else layer->screen.dirty_valid=false,layer->screen.frame++;
+		}
+		spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+		if(r)break;
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(r)return r;
+	return screen_flush(&display->screen);
+}
+
+int display_refresh_area(device*dev,const area*dirty){
+	screen*scr=display_get_screen(dev);
+	if(unlikely(!scr||!dirty))RET(EINVAL);
+	return screen_refresh(scr,dirty);
+}

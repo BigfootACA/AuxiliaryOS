@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_BACKLIGHT_H
+#define _KERNEL_BACKLIGHT_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+
+typedef struct device device;
+typedef union of_node of_node;
+typedef struct backlight_device backlight_device;
+typedef struct backlight_ops backlight_ops;
+
+struct backlight_ops{
+	int(*set_brightness)(backlight_device*backlight,unsigned brightness);
+	int(*get_brightness)(backlight_device*backlight,unsigned*brightness);
+};
+
+struct backlight_device{
+	const char*name;
+	device*dev;
+	const backlight_ops*ops;
+	void*private;
+	unsigned brightness;
+	unsigned max_brightness;
+	unsigned users;
+	mutex lock;
+	backlight_device*next;
+	bool registered;
+	bool enabled;
+	bool unregistering;
+};
+
+extern int backlight_device_register(backlight_device*backlight);
+extern int backlight_device_unregister(backlight_device*backlight);
+extern backlight_device*backlight_find_by_node(const of_node*node);
+extern backlight_device*backlight_get_by_phandle(
+	device*consumer,const char*property
+);
+extern int backlight_put(backlight_device*backlight);
+extern int backlight_set_brightness(backlight_device*backlight,unsigned brightness);
+extern int backlight_get_brightness(backlight_device*backlight,unsigned*brightness);
+extern int backlight_enable(backlight_device*backlight);
+extern int backlight_disable(backlight_device*backlight);
+
+#endif

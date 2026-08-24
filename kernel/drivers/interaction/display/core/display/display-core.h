@@ -1,0 +1,66 @@
+/*
+ * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_CORE_DISPLAY_DISPLAY_CORE_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_CORE_DISPLAY_DISPLAY_CORE_H
+
+#define TAG "display"
+
+#include<defines.h>
+#include<assert.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<limits.h>
+#include<string.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<libfdt.h>
+#include<errno.h>
+#include<list.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/video/area.h>
+#include<kernel/video/color.h>
+#include<kernel/video/screen.h>
+#include<kernel/interaction/display/display.h>
+
+struct display_layer{
+	/* Keep screen first so its flush callback can recover the layer. */
+	screen screen;
+	display_device*display;
+	display_layer*next;
+	display_layer_state state;
+	const void*owner;
+	void*scanout_buffer;
+	void*fallback_buffer;
+	size_t scanout_length;
+	size_t fallback_length;
+	display_layer_storage_changed_fn storage_changed;
+	uint64_t sequence;
+	uint32_t id;
+	bool registered;
+	bool primary;
+	bool direct;
+};
+
+extern display_device*display_from_device(device*dev);
+extern display_layer*display_layer_valid(display_layer*layer);
+extern bool display_layer_owner_matches(const display_layer*layer,const void*owner);
+extern bool display_hardware_layers(const display_device*display);
+extern display_layer*display_primary_locked(display_device*display);
+extern bool display_primary_eligible_locked(
+	const display_device*display,const display_layer*layer,const display_layer_state*state,size_t layer_count
+);
+extern void display_primary_switch_locked(display_device*display,display_layer*layer,bool direct);
+extern bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest);
+extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
+extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);
+extern int display_layer_screen_flush(screen*scr,const area*dirty);
+
+#endif
