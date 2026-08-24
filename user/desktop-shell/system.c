@@ -258,7 +258,7 @@ int desktop_shell_display_open(
 		desktop_shell_accessibility_destroy(&display->accessibility);
 		return -1;
 	}
-	if(gui_window_client_open(&display->client,output,true)<0)return -1;
+	if(gui_window_client_open(&display->client,output,true)<0)goto fail;
 	if((display->client.caps.features&(WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MMAP|
 		WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
 		(WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
