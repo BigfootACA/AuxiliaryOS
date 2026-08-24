@@ -185,7 +185,7 @@ int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
 	size_t stride,const area*dirty
 ){
-	area clipped;
+	area clipped,frame;
 	size_t bytes,row_bytes,source_offset,destination_offset;
 	uintn_t flags,layer_flags;
 	screen*layer_screen;
@@ -199,6 +199,7 @@ int window_surface_upload(
 	clipped.d.x=MIN(clipped.d.x,win->content.width);
 	clipped.d.y=MIN(clipped.d.y,win->content.height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(ERANGE);
+	CHKRET(window_content_map_area(win,&clipped,&frame));
 	if(unlikely(clipped.s.x>SIZE_MAX/bytes||clipped.d.x>SIZE_MAX/bytes))RET(EOVERFLOW);
 	row_bytes=(clipped.d.x-clipped.s.x)*bytes;
 	if(unlikely(clipped.d.y>SIZE_MAX/stride))RET(EOVERFLOW);
@@ -224,6 +225,7 @@ int window_surface_upload(
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	out_layer:
 	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
+	if(!r)r=screen_mark_dirty_locked(layer_screen,&frame);
 	layer_screen->changing=false;
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 	return r;

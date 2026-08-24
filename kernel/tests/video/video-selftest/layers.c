@@ -322,10 +322,13 @@ void test_window_borders(void){
 		screen_pixel(&test.display.screen,2,2)[0]==255,
 		"window information separates client geometry from the outer frame"
 	);
+	test.flushed=(area){{0,0},{0,0}};
 	upload[3]=0,upload[4]=255,upload[5]=0;
 	check(
 		window_upload(first,upload,sizeof(upload),12,&upload_pixel)==0&&
 		window_compositor_commit(compositor)==0&&
+		test.flushed.s.x==3&&test.flushed.s.y==2&&
+		test.flushed.d.x==4&&test.flushed.d.y==3&&
 		screen_pixel(&test.display.screen,1,1)[2]==255&&
 		screen_pixel(&test.display.screen,2,2)[0]==255&&
 		screen_pixel(&test.display.screen,3,2)[1]==255,
