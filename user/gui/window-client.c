@@ -6,6 +6,7 @@
 #include<limits.h>
 #include<poll.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/ioctl.h>
@@ -77,6 +78,7 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->fd=-1,client->nonblocking=false;
 	client->caps_valid=false,client->created=false,client->info_valid=false;
 	client->manager_claimed=false;
+	client->accessibility_claimed=false;
 	client->caps=(struct window_ioctl_caps){0};
 	client->info=(struct window_ioctl_info){0};
 	client->mapping=NULL,client->mapping_size=0;
@@ -759,4 +761,225 @@ int gui_window_client_manager_close_window(
 		.id=id,
 	};
 	return gui_window_client_manager_action(client,&action);
+}
+
+static int gui_window_client_require_accessibility(gui_window_client*client){
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_ACCESSIBILITY)){
+		errno=ENOTSUP;
+		return -1;
+	}
+	return 0;
+}
+
+static int gui_window_accessibility_add_text(
+	const char*value,size_t length,size_t*total
+){
+	if(length&&!value){errno=EINVAL;return -1;}
+	if(length>UINT32_MAX||length>WINDOW_ACCESSIBILITY_TEXT_MAX||
+		*total>WINDOW_ACCESSIBILITY_TEXT_MAX-length){
+		errno=E2BIG;
+		return -1;
+	}
+	*total+=length;
+	return 0;
+}
+
+static int gui_window_accessibility_copy_text(
+	char*text,size_t capacity,size_t*offset,const char*value,size_t length,
+	uint32_t*start
+){
+	if(*offset>capacity||*offset>UINT32_MAX||length>capacity-*offset){errno=EOVERFLOW;return -1;}
+	*start=(uint32_t)*offset;
+	if(length)memcpy(text+*offset,value,length);
+	*offset+=length;
+	return 0;
+}
+
+int gui_window_client_accessibility_set(
+	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation
+){
+	struct window_accessibility_node*packed_nodes=NULL;
+	char*packed_text=NULL;
+	struct window_ioctl_accessibility_set request;
+	size_t text_length=0,offset=0;
+	int r;
+	if(!tree||tree->count>tree->capacity||tree->count>WINDOW_ACCESSIBILITY_NODE_MAX||
+		(tree->count&&!tree->nodes)){errno=EINVAL;return -1;}
+	if(gui_window_client_require_window(client)<0||
+		gui_window_client_require_accessibility(client)<0)return -1;
+	for(size_t index=0;index<tree->count;index++){
+		const gui_accessibility_node*node=&tree->nodes[index];
+		if(node->id==GUI_ACCESSIBILITY_ID_NONE||node->role>=GUI_ACCESSIBILITY_ROLE_COUNT||
+			node->state&~UINT32_C(0x000001ff)||
+			node->actions&~((UINT32_C(1)<<GUI_ACCESSIBILITY_ACTION_COUNT)-1U)||
+			(node->numeric&&(node->value_minimum>node->value_maximum||
+				node->value_now<node->value_minimum||node->value_now>node->value_maximum||
+				node->value_step<=0))||
+			(!node->numeric&&(node->value_now||node->value_minimum||node->value_maximum||node->value_step))){
+			errno=EINVAL;
+			return -1;
+		}
+		if(gui_window_accessibility_add_text(node->name,node->name_length,&text_length)<0||
+			gui_window_accessibility_add_text(node->value,node->value_length,&text_length)<0||
+			gui_window_accessibility_add_text(
+				node->description,node->description_length,&text_length
+			)<0)return -1;
+	}
+	if(tree->count&&!(packed_nodes=calloc(tree->count,sizeof(*packed_nodes))))return -1;
+	if(text_length&&!(packed_text=malloc(text_length))){free(packed_nodes);return -1;}
+	for(size_t index=0;index<tree->count;index++){
+		const gui_accessibility_node*source=&tree->nodes[index];
+		struct window_accessibility_node*node=&packed_nodes[index];
+		node->id=source->id,node->parent_id=source->parent_id;
+		node->role=(uint32_t)source->role,node->state=source->state;
+		node->actions=source->actions,node->flags=source->numeric?WINDOW_ACCESSIBILITY_NODE_NUMERIC:0;
+		node->x=source->frame.x,node->y=source->frame.y;
+		node->width=source->frame.width,node->height=source->frame.height;
+		node->value_now=source->value_now,node->value_minimum=source->value_minimum;
+		node->value_maximum=source->value_maximum,node->value_step=source->value_step;
+		r=gui_window_accessibility_copy_text(
+			packed_text,text_length,&offset,source->name,source->name_length,&node->name_offset
+		);
+		if(r<0)goto out;
+		node->name_length=(uint32_t)source->name_length;
+		r=gui_window_accessibility_copy_text(
+			packed_text,text_length,&offset,source->value,source->value_length,&node->value_offset
+		);
+		if(r<0)goto out;
+		node->value_length=(uint32_t)source->value_length;
+		r=gui_window_accessibility_copy_text(
+			packed_text,text_length,&offset,source->description,source->description_length,
+			&node->description_offset
+		);
+		if(r<0)goto out;
+		node->description_length=(uint32_t)source->description_length;
+	}
+	request=(struct window_ioctl_accessibility_set){
+		.version=WINDOW_ABI_VERSION,
+		.nodes=(uintptr_t)packed_nodes,
+		.node_count=(uint32_t)tree->count,
+		.text=(uintptr_t)packed_text,
+		.text_length=text_length,
+	};
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_SET,&request)<0){r=-1;goto out;}
+	if(request.version!=WINDOW_ABI_VERSION||request.generation==0||request.node_count!=tree->count||
+		request.text_length!=text_length){errno=EPROTO;r=-1;goto out;}
+	if(generation)*generation=request.generation;
+	r=0;
+out:
+	free(packed_nodes);
+	free(packed_text);
+	return r;
+}
+
+int gui_window_client_accessibility_claim(
+	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+){
+	struct window_ioctl_accessibility_owner request={.version=WINDOW_ABI_VERSION};
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_CLAIM,&request)<0)return -1;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_OWNER_CLAIMED||
+		!request.generation){errno=EPROTO;return -1;}
+	client->accessibility_claimed=true;
+	if(status)*status=request;
+	return 0;
+}
+
+int gui_window_client_accessibility_release(gui_window_client*client){
+	struct window_ioctl_accessibility_owner request={.version=WINDOW_ABI_VERSION};
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_RELEASE,&request)<0)return -1;
+	client->accessibility_claimed=false;
+	return 0;
+}
+
+int gui_window_client_accessibility_status(
+	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+){
+	struct window_ioctl_accessibility_owner request={0};
+	if(!status){errno=EINVAL;return -1;}
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_STATUS,&request)<0)return -1;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_OWNER_CLAIMED||
+		!request.generation){errno=EPROTO;return -1;}
+	client->accessibility_claimed=(request.flags&WINDOW_ACCESSIBILITY_OWNER_CLAIMED)!=0;
+	*status=request;
+	return 0;
+}
+
+int gui_window_client_accessibility_window(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,struct window_ioctl_accessibility_window*window
+){
+	struct window_ioctl_accessibility_window request={
+		.version=WINDOW_ABI_VERSION,
+		.flags=flags,
+		.index=index,
+		.id=id,
+		.generation=generation,
+	};
+	if(!window||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID){errno=EINVAL;return -1;}
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_WINDOW,&request)<0)return -1;
+	if(request.version!=WINDOW_ABI_VERSION||request.generation==0||
+		request.node_count>WINDOW_ACCESSIBILITY_NODE_MAX||
+		request.text_length>WINDOW_ACCESSIBILITY_TEXT_MAX){errno=EPROTO;return -1;}
+	*window=request;
+	return 0;
+}
+
+int gui_window_client_accessibility_read(
+	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
+	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
+	size_t text_capacity,struct window_ioctl_accessibility_read*result
+){
+	struct window_ioctl_accessibility_read request={
+		.version=WINDOW_ABI_VERSION,
+		.flags=flags,
+		.id=id,
+		.generation=generation,
+		.nodes=(uintptr_t)nodes,
+		.node_capacity=node_capacity,
+		.text=(uintptr_t)text,
+		.text_capacity=text_capacity,
+	};
+	int saved=0;
+	if(!result||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||!generation||
+		node_capacity>WINDOW_ACCESSIBILITY_NODE_MAX||text_capacity>WINDOW_ACCESSIBILITY_TEXT_MAX||
+		(node_capacity&&!nodes)||(text_capacity&&!text)){errno=EINVAL;return -1;}
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_READ,&request)<0){
+		saved=errno;
+		if(saved!=ENOSPC&&saved!=EAGAIN)return -1;
+	}
+	if(request.version!=WINDOW_ABI_VERSION||request.id!=id||
+		request.nodes!=(uintptr_t)nodes||request.node_capacity!=node_capacity||
+		request.text!=(uintptr_t)text||request.text_capacity!=text_capacity||
+		request.node_count>WINDOW_ACCESSIBILITY_NODE_MAX||
+		request.text_length>WINDOW_ACCESSIBILITY_TEXT_MAX||!request.generation){
+		errno=EPROTO;
+		return -1;
+	}
+	*result=request;
+	if(saved){errno=saved;return -1;}
+	return 0;
+}
+
+int gui_window_client_accessibility_action(
+	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,
+	gui_accessibility_action action,int64_t value,uint64_t cookie
+){
+	struct window_ioctl_accessibility_action request={
+		.version=WINDOW_ABI_VERSION,
+		.id=id,
+		.action=(uint32_t)action,
+		.generation=generation,
+		.node_id=node_id,
+		.value=value,
+		.cookie=cookie,
+	};
+	if(action>=GUI_ACCESSIBILITY_ACTION_COUNT||!generation||!node_id){errno=EINVAL;return -1;}
+	if(gui_window_client_require_accessibility(client)<0)return -1;
+	return gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_ACTION,&request);
 }

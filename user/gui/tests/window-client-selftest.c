@@ -34,7 +34,15 @@ struct window_mock{
 	uint64_t next_frame;
 	bool created;
 	bool manager;
+	bool accessibility_owner;
 	bool clipboard_owned;
+	struct window_accessibility_node accessibility_nodes[4];
+	char accessibility_text[128];
+	size_t accessibility_node_count;
+	size_t accessibility_text_length;
+	uint64_t accessibility_generation;
+	uint64_t accessibility_snapshot_generation;
+	struct window_ioctl_accessibility_action last_accessibility_action;
 	bool fail_resize;
 	uint8_t event_bytes[sizeof(struct window_event)];
 	size_t event_offset;
@@ -182,6 +190,67 @@ static int mock_clipboard_read(
 	return 0;
 }
 
+static int mock_accessibility_set(
+	window_mock*state,struct window_ioctl_accessibility_set*request
+){
+	if(request->version!=WINDOW_ABI_VERSION||request->node_count>4||
+		request->text_length>sizeof(state->accessibility_text)){errno=EINVAL;return -1;}
+	if(request->node_count)memcpy(
+		state->accessibility_nodes,(const void*)(uintptr_t)request->nodes,
+		request->node_count*sizeof(state->accessibility_nodes[0])
+	);
+	if(request->text_length)memcpy(
+		state->accessibility_text,(const void*)(uintptr_t)request->text,request->text_length
+	);
+	state->accessibility_node_count=request->node_count;
+	state->accessibility_text_length=request->text_length;
+	state->accessibility_snapshot_generation++;
+	if(!state->accessibility_snapshot_generation)state->accessibility_snapshot_generation++;
+	state->accessibility_generation++;
+	if(!state->accessibility_generation)state->accessibility_generation++;
+	request->generation=state->accessibility_snapshot_generation;
+	return 0;
+}
+
+static int mock_accessibility_window(
+	window_mock*state,struct window_ioctl_accessibility_window*request
+){
+	bool by_id=(request->flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0;
+	if(request->version!=WINDOW_ABI_VERSION||(!by_id&&request->index>0)||
+		(by_id&&request->id!=17)){errno=ENOENT;return -1;}
+	if(request->generation&&request->generation!=state->accessibility_generation){errno=EAGAIN;return -1;}
+	request->index=0,request->id=17,request->owner_pid=123;
+	request->generation=state->accessibility_generation;
+	request->snapshot_generation=state->accessibility_snapshot_generation;
+	request->node_count=state->accessibility_node_count;
+	request->text_length=state->accessibility_text_length;
+	return 0;
+}
+
+static int mock_accessibility_read(
+	window_mock*state,struct window_ioctl_accessibility_read*request
+){
+	bool by_id=(request->flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0;
+	uint64_t expected=request->generation;
+	if(request->version!=WINDOW_ABI_VERSION||!by_id||request->id!=17){errno=ENOENT;return -1;}
+	request->node_count=state->accessibility_node_count;
+	request->text_length=state->accessibility_text_length;
+	request->generation=state->accessibility_snapshot_generation;
+	if(expected!=state->accessibility_snapshot_generation){errno=EAGAIN;return -1;}
+	if(request->node_capacity<request->node_count||request->text_capacity<request->text_length){
+		errno=ENOSPC;
+		return -1;
+	}
+	if(request->node_count)memcpy(
+		(void*)(uintptr_t)request->nodes,state->accessibility_nodes,
+		request->node_count*sizeof(state->accessibility_nodes[0])
+	);
+	if(request->text_length)memcpy(
+		(void*)(uintptr_t)request->text,state->accessibility_text,request->text_length
+	);
+	return 0;
+}
+
 static int mock_ioctl(
 	void*opaque,int fd,unsigned long action,void*value
 ){
@@ -195,7 +264,7 @@ static int mock_ioctl(
 				.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
-						WINDOW_FEATURE_CLIPBOARD,
+						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
 			.output_index=2,
 			.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 			.width=1920,
@@ -283,6 +352,34 @@ static int mock_ioctl(
 			case WINDOW_IOC_CLIPBOARD_SET:return mock_clipboard_set(state,value);
 			case WINDOW_IOC_CLIPBOARD_QUERY:return mock_clipboard_query(state,value);
 			case WINDOW_IOC_CLIPBOARD_READ:return mock_clipboard_read(state,value);
+			case WINDOW_IOC_ACCESSIBILITY_SET:return mock_accessibility_set(state,value);
+			case WINDOW_IOC_ACCESSIBILITY_CLAIM:{
+				struct window_ioctl_accessibility_owner*owner=value;
+				state->accessibility_owner=true;
+				*owner=(struct window_ioctl_accessibility_owner){
+					.version=WINDOW_ABI_VERSION,
+					.flags=WINDOW_ACCESSIBILITY_OWNER_CLAIMED,
+					.generation=state->accessibility_generation,
+					.window_count=1,
+				};
+				return 0;
+			}
+			case WINDOW_IOC_ACCESSIBILITY_RELEASE:state->accessibility_owner=false;return 0;
+			case WINDOW_IOC_ACCESSIBILITY_STATUS:{
+				struct window_ioctl_accessibility_owner*owner=value;
+				*owner=(struct window_ioctl_accessibility_owner){
+					.version=WINDOW_ABI_VERSION,
+					.flags=state->accessibility_owner?WINDOW_ACCESSIBILITY_OWNER_CLAIMED:0,
+					.generation=state->accessibility_generation,
+					.window_count=1,
+				};
+				return 0;
+			}
+			case WINDOW_IOC_ACCESSIBILITY_WINDOW:return mock_accessibility_window(state,value);
+			case WINDOW_IOC_ACCESSIBILITY_READ:return mock_accessibility_read(state,value);
+			case WINDOW_IOC_ACCESSIBILITY_ACTION:
+				state->last_accessibility_action=*(struct window_ioctl_accessibility_action*)value;
+				return 0;
 		default:errno=ENOTTY;return -1;
 	}
 }
@@ -520,6 +617,61 @@ static void test_manager(gui_window_client*client){
 		"manager release clears client and kernel ownership state");
 }
 
+static void test_accessibility(gui_window_client*client){
+	gui_accessibility_node nodes[2]={0};
+	gui_accessibility_tree tree;
+	struct window_ioctl_accessibility_owner owner;
+	struct window_ioctl_accessibility_window window;
+	struct window_ioctl_accessibility_read read;
+	struct window_accessibility_node published[2]={0};
+	char text[32]={0};
+	uint64_t generation=0;
+	check(gui_accessibility_tree_init(&tree,nodes,2)==0,"accessibility test creates a bounded semantic tree");
+	nodes[0]=(gui_accessibility_node){
+		.id=7,
+		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+		.frame={4,5,80,32},
+		.name="Launch",
+		.name_length=sizeof("Launch")-1,
+	};
+	check(gui_accessibility_upsert(&tree,&nodes[0])==0&&tree.count==1,
+		"accessibility test inserts an actionable button node");
+	check(gui_window_client_accessibility_set(client,&tree,&generation)==0&&generation==2&&
+		mock.accessibility_node_count==1&&!strcmp(mock.accessibility_text,"Launch"),
+		"window client packs semantic nodes and publishes a generation-stamped snapshot");
+	check(gui_window_client_accessibility_claim(client,&owner)==0&&client->accessibility_claimed&&
+		owner.flags==WINDOW_ACCESSIBILITY_OWNER_CLAIMED,
+		"window client claims the independent accessibility owner role");
+	check(gui_window_client_accessibility_status(client,&owner)==0&&owner.window_count==1&&
+		owner.generation==mock.accessibility_generation,
+		"accessibility owner status returns the current scene generation");
+	check(gui_window_client_accessibility_window(
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,17,owner.generation,&window
+	)==0&&window.id==17&&window.snapshot_generation==generation&&window.node_count==1,
+		"accessibility enumeration returns the target snapshot generation and node count");
+	check(gui_window_client_accessibility_read(
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,generation,published,2,text,sizeof(text),&read
+	)==0&&read.node_count==1&&published[0].id==7&&published[0].name_length==6&&
+		!memcmp(text,"Launch",6),
+		"accessibility read copies the immutable node array and packed text");
+	check(gui_window_client_accessibility_action(
+		client,17,generation,7,GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,55
+	)==0&&mock.last_accessibility_action.node_id==7&&
+		mock.last_accessibility_action.action==GUI_ACCESSIBILITY_ACTION_ACTIVATE&&
+		mock.last_accessibility_action.cookie==55,
+		"accessibility action forwards the node, action, generation, and cookie");
+	check(gui_window_client_accessibility_set(client,&tree,&generation)==0&&generation==3,
+		"republishing a semantic tree advances its snapshot generation");
+	errno=0;
+	check(gui_window_client_accessibility_read(
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,2,published,2,text,sizeof(text),&read
+	)<0&&errno==EAGAIN&&read.generation==generation,
+		"stale accessibility reads return the replacement generation for retry");
+	check(gui_window_client_accessibility_release(client)==0&&!client->accessibility_claimed,
+		"accessibility release clears the client owner state");
+}
+
 static void test_events(gui_window_client*client){
 	struct window_event expected={
 		.version=WINDOW_ABI_VERSION,
@@ -560,6 +712,8 @@ int main(void){
 	gui_window_client client;
 	memset(&mock,0,sizeof(mock));
 	mock.clipboard_generation=1;
+	mock.accessibility_generation=1;
+	mock.accessibility_snapshot_generation=1;
 	gui_window_client_init(&client);
 	check(gui_window_client_set_ops(&client,&mock_ops,&mock)==0,
 		"window client accepts a complete transport implementation");
@@ -568,6 +722,7 @@ int main(void){
 	test_controls(&client);
 	test_clipboard(&client);
 	test_manager(&client);
+	test_accessibility(&client);
 	test_events(&client);
 	test_destroy_close(&client);
 	if(failures){

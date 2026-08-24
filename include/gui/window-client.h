@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<sys/types.h>
 #include<sys/window.h>
+#include<gui/accessibility.h>
 #include<gui/geometry.h>
 
 #ifdef __cplusplus
@@ -52,6 +53,7 @@ struct gui_window_client{
 	bool created;
 	bool info_valid;
 	bool manager_claimed;
+	bool accessibility_claimed;
 	struct window_ioctl_caps caps;
 	struct window_ioctl_info info;
 	void*mapping;
@@ -170,6 +172,29 @@ extern int gui_window_client_manager_set_visible(
 );
 extern int gui_window_client_manager_close_window(
 	gui_window_client*client,uint32_t id
+);
+extern int gui_window_client_accessibility_set(
+	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation
+);
+extern int gui_window_client_accessibility_claim(
+	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+);
+extern int gui_window_client_accessibility_release(gui_window_client*client);
+extern int gui_window_client_accessibility_status(
+	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+);
+extern int gui_window_client_accessibility_window(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,struct window_ioctl_accessibility_window*window
+);
+extern int gui_window_client_accessibility_read(
+	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
+	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
+	size_t text_capacity,struct window_ioctl_accessibility_read*result
+);
+extern int gui_window_client_accessibility_action(
+	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,
+	gui_accessibility_action action,int64_t value,uint64_t cookie
 );
 
 #ifdef __cplusplus
