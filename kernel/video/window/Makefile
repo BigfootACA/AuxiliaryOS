@@ -9,3 +9,4 @@ target-kernel-video-window += $(O)/kernel/video/window/device.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-input.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-ioctl.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-manager.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device-clipboard.c.o
