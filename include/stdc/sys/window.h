@@ -1,0 +1,419 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * AuxiliaryOS versioned userspace window ABI.
+ */
+
+#ifndef _SYS_WINDOW_H
+#define _SYS_WINDOW_H
+
+#include<linux/types.h>
+#include<sys/ioctl.h>
+
+#define WINDOW_ABI_VERSION 2U
+#define WINDOW_DEVICE_MAX  32U
+#define WINDOW_TITLE_MAX 64U
+#define WINDOW_EVENT_TITLE_MAX 48U
+#define WINDOW_CLIPBOARD_MAX_SIZE UINT32_C(1048576)
+
+#define WINDOW_UAPI_ID_AUTO         UINT32_C(0xffffffff)
+#define WINDOW_UAPI_DESKTOP_ACTIVE  UINT32_C(0xffffffff)
+#define WINDOW_UAPI_DESKTOP_DEFAULT 0U
+
+enum window_pixel_format{
+	WINDOW_FORMAT_NONE=0,
+	WINDOW_FORMAT_RGB565=1,
+	WINDOW_FORMAT_BGR565=2,
+	WINDOW_FORMAT_RGB888=3,
+	WINDOW_FORMAT_BGR888=4,
+	WINDOW_FORMAT_ARGB8888=5,
+	WINDOW_FORMAT_ABGR8888=6,
+	WINDOW_FORMAT_BGRA8888=7,
+	WINDOW_FORMAT_RGBA8888=8,
+};
+
+#define WINDOW_FORMAT_BIT(_format) (UINT32_C(1)<<(_format))
+
+#define WINDOW_FEATURE_MMAP       UINT32_C(0x00000001)
+#define WINDOW_FEATURE_DAMAGE     UINT32_C(0x00000002)
+#define WINDOW_FEATURE_EVENTS     UINT32_C(0x00000004)
+#define WINDOW_FEATURE_BORDER     UINT32_C(0x00000008)
+#define WINDOW_FEATURE_OPACITY    UINT32_C(0x00000010)
+#define WINDOW_FEATURE_RESTACK    UINT32_C(0x00000020)
+#define WINDOW_FEATURE_DESKTOPS   UINT32_C(0x00000040)
+#define WINDOW_FEATURE_INPUT      UINT32_C(0x00000080)
+#define WINDOW_FEATURE_TITLE      UINT32_C(0x00000100)
+#define WINDOW_FEATURE_MANAGER    UINT32_C(0x00000200)
+#define WINDOW_FEATURE_CLIPBOARD  UINT32_C(0x00000400)
+
+#define WINDOW_CREATE_VISIBLE UINT32_C(0x00000001)
+
+#define WINDOW_RESTACK_RAISE 1U
+#define WINDOW_RESTACK_LOWER 2U
+
+#define WINDOW_DAMAGE_FULL UINT32_C(0x00000001)
+#define WINDOW_PRESENT_UPLOAD_FULL UINT32_C(0x00000001)
+
+#define WINDOW_EVENT_CONFIGURE 1U
+#define WINDOW_EVENT_FRAME     2U
+#define WINDOW_EVENT_DESTROYED 3U
+
+#define WINDOW_EVENT_KEYBOARD_FOCUS_IN  0x10U
+#define WINDOW_EVENT_KEYBOARD_FOCUS_OUT 0x11U
+#define WINDOW_EVENT_KEYBOARD_KEY       0x12U
+#define WINDOW_EVENT_KEYBOARD_RESET     0x13U
+#define WINDOW_EVENT_POINTER_ENTER      0x20U
+#define WINDOW_EVENT_POINTER_LEAVE      0x21U
+#define WINDOW_EVENT_POINTER_MOTION     0x22U
+#define WINDOW_EVENT_POINTER_BUTTON     0x23U
+#define WINDOW_EVENT_POINTER_AXIS       0x24U
+#define WINDOW_EVENT_POINTER_CANCEL     0x25U
+#define WINDOW_EVENT_TOUCH_DOWN         0x30U
+#define WINDOW_EVENT_TOUCH_MOTION       0x31U
+#define WINDOW_EVENT_TOUCH_UP           0x32U
+#define WINDOW_EVENT_TOUCH_CANCEL       0x33U
+#define WINDOW_EVENT_MANAGER_ADDED       0x40U
+#define WINDOW_EVENT_MANAGER_REMOVED     0x41U
+#define WINDOW_EVENT_MANAGER_CHANGED     0x42U
+#define WINDOW_EVENT_CLIPBOARD_CHANGED   0x43U
+
+#define WINDOW_EVENT_OVERFLOW   UINT32_C(0x00000001)
+#define WINDOW_EVENT_HAS_SOURCE UINT32_C(0x00000002)
+#define WINDOW_EVENT_HAS_TARGET UINT32_C(0x00000004)
+#define WINDOW_EVENT_GLOBAL     UINT32_C(0x00000008)
+
+#define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
+
+#define WINDOW_QUERY_BY_ID UINT32_C(0x00000001)
+
+#define WINDOW_STATE_VISIBLE UINT32_C(0x00000001)
+#define WINDOW_STATE_FOCUSED UINT32_C(0x00000002)
+#define WINDOW_STATE_MANAGER UINT32_C(0x00000004)
+
+#define WINDOW_MANAGER_ACTIVATE    1U
+#define WINDOW_MANAGER_MOVE        2U
+#define WINDOW_MANAGER_RESIZE      3U
+#define WINDOW_MANAGER_SET_DESKTOP 4U
+#define WINDOW_MANAGER_RAISE       5U
+#define WINDOW_MANAGER_LOWER       6U
+#define WINDOW_MANAGER_SET_VISIBLE 7U
+#define WINDOW_MANAGER_CLOSE       8U
+
+#define WINDOW_MANAGER_ACTIVATE_DESKTOP UINT32_C(0x00000001)
+
+#define WINDOW_SELECTION_CLIPBOARD 1U
+
+#define WINDOW_CLIPBOARD_FORMAT_NONE 0U
+#define WINDOW_CLIPBOARD_FORMAT_UTF8 1U
+
+#define WINDOW_CLIPBOARD_STATUS_OWNED UINT32_C(0x00000001)
+#define WINDOW_CLIPBOARD_READ_TRUNCATE UINT32_C(0x00000001)
+
+#define WINDOW_INPUT_SOURCE_GENERIC        0U
+#define WINDOW_INPUT_SOURCE_KEYBOARD       1U
+#define WINDOW_INPUT_SOURCE_MOUSE          2U
+#define WINDOW_INPUT_SOURCE_TOUCHPAD       3U
+#define WINDOW_INPUT_SOURCE_TOUCHSCREEN    4U
+#define WINDOW_INPUT_SOURCE_TABLET         5U
+#define WINDOW_INPUT_SOURCE_BUTTONS        6U
+#define WINDOW_INPUT_SOURCE_REMOTE_CONTROL 7U
+
+#define WINDOW_INPUT_REGION_CLIENT        UINT32_C(0x00000001)
+#define WINDOW_INPUT_REGION_BORDER_LEFT   UINT32_C(0x00000002)
+#define WINDOW_INPUT_REGION_BORDER_RIGHT  UINT32_C(0x00000004)
+#define WINDOW_INPUT_REGION_BORDER_TOP    UINT32_C(0x00000008)
+#define WINDOW_INPUT_REGION_BORDER_BOTTOM UINT32_C(0x00000010)
+
+struct window_ioctl_caps{
+	__u32 version;
+	__u32 features;
+	__u32 output_index;
+	__u32 supported_formats;
+	__u32 width;
+	__u32 height;
+	__u32 preferred_format;
+	__u32 reserved0;
+	__aligned_u64 output_generation;
+	__u64 reserved[3];
+};
+
+struct window_ioctl_create{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 desktop_id;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__u32 width;
+	__u32 height;
+	__u32 border_width;
+	__u32 format;
+	__u32 border_argb;
+	__u32 opacity;
+	__aligned_u64 cookie;
+};
+
+struct window_ioctl_info{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 desktop_id;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__u32 width;
+	__u32 height;
+	__u32 frame_width;
+	__u32 frame_height;
+	__u32 border_width;
+	__u32 format;
+	__u32 border_argb;
+	__u32 opacity;
+	__s32 z;
+	__u32 reserved0;
+	__aligned_u64 stride;
+	__aligned_u64 buffer_size;
+	__aligned_u64 map_size;
+	__aligned_u64 generation;
+	__aligned_u64 frame;
+};
+
+struct window_ioctl_position{
+	__u32 version;
+	__u32 reserved0;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__aligned_u64 cookie;
+};
+
+struct window_ioctl_resize{
+	__u32 version;
+	__u32 flags;
+	__u32 width;
+	__u32 height;
+	__aligned_u64 cookie;
+	__u64 reserved0;
+};
+
+struct window_ioctl_border{
+	__u32 version;
+	__u32 width;
+	__u32 argb;
+	__u32 reserved0;
+	__aligned_u64 cookie;
+};
+
+struct window_ioctl_value{
+	__u32 version;
+	__u32 value;
+	__aligned_u64 cookie;
+};
+
+struct window_ioctl_damage{
+	__u32 version;
+	__u32 flags;
+	__u32 x;
+	__u32 y;
+	__u32 width;
+	__u32 height;
+	__aligned_u64 cookie;
+};
+
+struct window_ioctl_present{
+	__u32 version;
+	__u32 flags;
+	__aligned_u64 cookie;
+	__aligned_u64 frame;
+};
+
+struct window_ioctl_desktop{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 window_count;
+	__aligned_u64 generation;
+	__u32 active;
+	__u32 reserved0;
+};
+
+struct window_ioctl_title{
+	__u32 version;
+	__u32 flags;
+	char title[WINDOW_TITLE_MAX];
+};
+
+struct window_ioctl_manager{
+	__u32 version;
+	__u32 flags;
+	__aligned_u64 generation;
+	__u32 window_count;
+	__u32 focused_id;
+	__u64 reserved0;
+};
+
+struct window_ioctl_window{
+	__u32 version;
+	__u32 flags;
+	__u32 index;
+	__u32 id;
+	__u32 desktop_id;
+	__s32 owner_pid;
+	__u32 width;
+	__u32 height;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__s32 z;
+	__u32 border_width;
+	__u32 format;
+	__u32 opacity;
+	__aligned_u64 generation;
+	__aligned_u64 frame;
+	char title[WINDOW_TITLE_MAX];
+};
+
+struct window_ioctl_manager_action{
+	__u32 version;
+	__u32 action;
+	__u32 id;
+	__u32 value;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__u32 width;
+	__u32 height;
+	__aligned_u64 cookie;
+	__u64 reserved[2];
+};
+
+struct window_ioctl_clipboard_set{
+	__u32 version;
+	__u32 flags;
+	__u32 selection;
+	__u32 format;
+	__aligned_u64 data;
+	__aligned_u64 length;
+	__aligned_u64 generation;
+	__aligned_u64 reserved[3];
+};
+
+struct window_ioctl_clipboard_status{
+	__u32 version;
+	__u32 flags;
+	__u32 selection;
+	__u32 format;
+	__aligned_u64 generation;
+	__aligned_u64 length;
+	__u32 owner_window_id;
+	__s32 owner_pid;
+	__aligned_u64 reserved[3];
+};
+
+struct window_ioctl_clipboard_read{
+	__u32 version;
+	__u32 flags;
+	__u32 selection;
+	__u32 format;
+	__aligned_u64 generation;
+	__aligned_u64 data;
+	__aligned_u64 capacity;
+	__aligned_u64 length;
+	__aligned_u64 copied;
+	__aligned_u64 reserved[2];
+};
+
+struct window_event_input{
+	__aligned_u64 timestamp_ms;
+	__aligned_u64 sequence;
+	__aligned_s64 local_x;
+	__aligned_s64 local_y;
+	__aligned_s64 global_x;
+	__aligned_s64 global_y;
+	__u32 region;
+	__u32 slot;
+	__u32 source_kind;
+	__u16 source_bustype;
+	__u16 source_vendor;
+	__u16 source_product;
+	__u16 source_version;
+	__u16 input_type;
+	__u16 input_code;
+	__s32 input_value;
+	__aligned_u64 target_frame;
+	__aligned_u64 seat_serial;
+};
+
+struct window_event_manager{
+	__aligned_u64 generation;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__u32 desktop_id;
+	__s32 owner_pid;
+	__u32 width;
+	__u32 height;
+	__s32 z;
+	__u32 window_flags;
+	char title[WINDOW_EVENT_TITLE_MAX];
+};
+
+struct window_event_clipboard{
+	__aligned_u64 generation;
+	__aligned_u64 length;
+	__u32 selection;
+	__u32 format;
+	__u32 owner_window_id;
+	__s32 owner_pid;
+	__aligned_u64 reserved[8];
+};
+
+struct window_event{
+	__u32 version;
+	__u32 type;
+	__u32 flags;
+	__u32 window_id;
+	__aligned_u64 serial;
+	__aligned_u64 cookie;
+	union{
+		struct{
+			__aligned_s64 x;
+			__aligned_s64 y;
+			__u32 width;
+			__u32 height;
+			__aligned_u64 frame;
+			__aligned_u64 reserved1[8];
+		};
+		struct window_event_input input;
+		struct window_event_manager manager;
+		struct window_event_clipboard clipboard;
+		__aligned_u64 payload[12];
+	};
+};
+
+#define WINDOW_IOC_MAGIC 'W'
+
+#define WINDOW_IOC_GET_CAPS        _IOR(WINDOW_IOC_MAGIC,0x00,struct window_ioctl_caps)
+#define WINDOW_IOC_CREATE          _IOWR(WINDOW_IOC_MAGIC,0x01,struct window_ioctl_create)
+#define WINDOW_IOC_DESTROY         _IO(WINDOW_IOC_MAGIC,0x02)
+#define WINDOW_IOC_GET_INFO        _IOR(WINDOW_IOC_MAGIC,0x03,struct window_ioctl_info)
+#define WINDOW_IOC_MOVE            _IOW(WINDOW_IOC_MAGIC,0x04,struct window_ioctl_position)
+#define WINDOW_IOC_RESIZE          _IOWR(WINDOW_IOC_MAGIC,0x05,struct window_ioctl_resize)
+#define WINDOW_IOC_SET_BORDER      _IOW(WINDOW_IOC_MAGIC,0x06,struct window_ioctl_border)
+#define WINDOW_IOC_SET_VISIBLE     _IOW(WINDOW_IOC_MAGIC,0x07,struct window_ioctl_value)
+#define WINDOW_IOC_SET_OPACITY     _IOW(WINDOW_IOC_MAGIC,0x08,struct window_ioctl_value)
+#define WINDOW_IOC_RESTACK         _IOW(WINDOW_IOC_MAGIC,0x09,struct window_ioctl_value)
+#define WINDOW_IOC_DAMAGE          _IOW(WINDOW_IOC_MAGIC,0x0a,struct window_ioctl_damage)
+#define WINDOW_IOC_PRESENT         _IOWR(WINDOW_IOC_MAGIC,0x0b,struct window_ioctl_present)
+#define WINDOW_IOC_DESKTOP_CREATE  _IOWR(WINDOW_IOC_MAGIC,0x10,struct window_ioctl_desktop)
+#define WINDOW_IOC_DESKTOP_DESTROY _IOW(WINDOW_IOC_MAGIC,0x11,struct window_ioctl_desktop)
+#define WINDOW_IOC_DESKTOP_GET     _IOWR(WINDOW_IOC_MAGIC,0x12,struct window_ioctl_desktop)
+#define WINDOW_IOC_DESKTOP_ACTIVATE _IOW(WINDOW_IOC_MAGIC,0x13,struct window_ioctl_desktop)
+#define WINDOW_IOC_SET_DESKTOP     _IOW(WINDOW_IOC_MAGIC,0x14,struct window_ioctl_desktop)
+#define WINDOW_IOC_SET_TITLE       _IOW(WINDOW_IOC_MAGIC,0x15,struct window_ioctl_title)
+#define WINDOW_IOC_MANAGER_CLAIM   _IOWR(WINDOW_IOC_MAGIC,0x20,struct window_ioctl_manager)
+#define WINDOW_IOC_MANAGER_RELEASE _IOW(WINDOW_IOC_MAGIC,0x21,struct window_ioctl_manager)
+#define WINDOW_IOC_MANAGER_STATUS  _IOR(WINDOW_IOC_MAGIC,0x22,struct window_ioctl_manager)
+#define WINDOW_IOC_MANAGER_WINDOW  _IOWR(WINDOW_IOC_MAGIC,0x23,struct window_ioctl_window)
+#define WINDOW_IOC_MANAGER_ACTION  _IOW(WINDOW_IOC_MAGIC,0x24,struct window_ioctl_manager_action)
+#define WINDOW_IOC_CLIPBOARD_SET   _IOWR(WINDOW_IOC_MAGIC,0x30,struct window_ioctl_clipboard_set)
+#define WINDOW_IOC_CLIPBOARD_QUERY _IOWR(WINDOW_IOC_MAGIC,0x31,struct window_ioctl_clipboard_status)
+#define WINDOW_IOC_CLIPBOARD_READ  _IOWR(WINDOW_IOC_MAGIC,0x32,struct window_ioctl_clipboard_read)
+
+#endif
