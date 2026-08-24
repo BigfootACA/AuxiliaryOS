@@ -134,6 +134,7 @@ int desktop_shell_accessibility_build(
 	const bool mobile_home=mobile&&shell->mobile_view==GUI_DESKTOP_SHELL_MOBILE_HOME;
 	const bool mobile_tasks=mobile&&shell->mobile_view==GUI_DESKTOP_SHELL_MOBILE_TASKS;
 	const bool app_list_visible=shell&&((desktop&&shell->launcher_open)||mobile_home);
+	const bool desktop_app_list_visible=shell&&desktop&&!shell->launcher_open;
 	const bool task_list_visible=shell&&(desktop||mobile_tasks);
 	const size_t visible_tasks=shell?desktop_shell_accessibility_visible_tasks(shell):0;
 	size_t task_nodes,required;
@@ -209,7 +210,8 @@ int desktop_shell_accessibility_build(
 	if(desktop_shell_accessibility_control(
 		accessibility,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_APPS_ID,
 		DESKTOP_SHELL_ACCESSIBILITY_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LIST,
-		shell->layout.workspace,"Desktop applications",NULL,NULL,0,desktop,false
+		shell->layout.workspace,"Desktop applications",NULL,NULL,0,
+		desktop_app_list_visible,false
 	)<0)return -1;
 	if(desktop_shell_accessibility_control(
 		accessibility,DESKTOP_SHELL_ACCESSIBILITY_QUERY_ID,
