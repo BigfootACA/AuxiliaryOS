@@ -106,8 +106,10 @@ static void test_desktop_tree(void){
 		"desktop tree contains application and task hierarchy");
 	node=gui_accessibility_find(&test_accessibility.tree,
 		DESKTOP_SHELL_ACCESSIBILITY_APP_BASE);
-	check(node&&node->state&GUI_ACCESSIBILITY_STATE_HIDDEN&&node->actions==0,
-		"closed desktop launcher hides application entries");
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		node->parent_id==DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_APPS_ID&&
+		node->frame.width==test_shell.layout.desktop_apps[0].width,
+		"desktop application icons are exposed with their workspace frames");
 	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_ID,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
 	check(desktop_shell_accessibility_handle_event(
@@ -119,6 +121,7 @@ static void test_desktop_tree(void){
 	node=gui_accessibility_find(&test_accessibility.tree,
 		DESKTOP_SHELL_ACCESSIBILITY_APP_BASE);
 	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		node->parent_id==DESKTOP_SHELL_ACCESSIBILITY_APPS_ID&&
 		node->actions&GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 		"open desktop launcher exposes application activation");
 	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_APP_BASE,

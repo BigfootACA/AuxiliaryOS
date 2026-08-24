@@ -105,6 +105,7 @@ struct gui_desktop_shell_layout{
 	gui_rect task_previous;
 	gui_rect task_next;
 	gui_rect apps[GUI_DESKTOP_SHELL_MAX_APPS];
+	gui_rect desktop_apps[GUI_DESKTOP_SHELL_MAX_APPS];
 	gui_rect*tasks;
 	gui_rect*task_closes;
 	gui_rect desktops[GUI_DESKTOP_SHELL_MAX_DESKTOPS];

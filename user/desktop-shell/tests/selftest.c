@@ -130,6 +130,14 @@ static void test_desktop_model(void){
 		!gui_rect_empty(&test_shell.layout.bottom_panel)&&
 		!gui_rect_empty(&test_shell.layout.workspace),
 		"desktop layout reserves two panels and a workspace");
+	check(!gui_rect_empty(&test_shell.layout.desktop_apps[0])&&
+		gui_desktop_shell_hit_test(&test_shell,rect_center(
+			&test_shell.layout.desktop_apps[0]
+		)).kind==GUI_DESKTOP_SHELL_HIT_APP&&
+		gui_desktop_shell_hit_test(&test_shell,rect_center(
+			&test_shell.layout.desktop_apps[0]
+		)).index==0,
+		"desktop workspace lays out clickable application icons");
 	check(click_rect(&test_shell.layout.launcher)==0&&test_shell.launcher_open,
 		"launcher button opens the application grid");
 	check(!gui_rect_empty(&test_shell.layout.apps[0])&&

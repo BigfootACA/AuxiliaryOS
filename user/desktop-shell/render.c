@@ -107,11 +107,23 @@ static int shell_draw_task_close(
 	);
 }
 
+static int shell_draw_desktop_apps(
+	const gui_desktop_shell*shell,gui_canvas*canvas
+){
+	for(size_t index=0;index<shell->app_count;index++)if(
+		!gui_rect_empty(&shell->layout.desktop_apps[index])&&shell_draw_button(
+			shell,canvas,&shell->layout.desktop_apps[index],shell->apps[index].name,
+			(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index},false
+		)<0)return -1;
+	return 0;
+}
+
 static int shell_draw_desktop(
 	const gui_desktop_shell*shell,gui_canvas*canvas
 ){
 	char label[24];
 	if(shell_draw_wallpaper(shell,canvas)<0)return -1;
+	if(shell_draw_desktop_apps(shell,canvas)<0)return -1;
 	if(gui_canvas_fill_rect(canvas,&shell->layout.top_panel,shell->theme.surface)<0||
 		gui_canvas_fill_rect(canvas,&shell->layout.bottom_panel,shell->theme.surface)<0)
 		return -1;

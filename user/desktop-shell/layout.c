@@ -162,6 +162,14 @@ static void shell_layout_desktop(gui_desktop_shell*shell){
 			task_count++;
 		}
 	}else (void)shell_layout_page(shell,0,1);
+	if(shell->app_count){
+		gui_rect app_area=shell_rect_inset_xy(&layout->workspace,padding,padding);
+		uint32_t columns=shell->width>=1024?6:shell->width>=600?4:2;
+		uint32_t preferred=button_height*3+padding*2;
+		shell_layout_grid(
+			&app_area,layout->desktop_apps,NULL,shell->app_count,columns,gap,preferred
+		);
+	}
 	if(shell->launcher_open){
 		gui_rect popup_area;
 		uint32_t popup_width=shell_min_u32(440,shell->width>padding*2?shell->width-padding*2:shell->width);
@@ -302,11 +310,16 @@ gui_desktop_shell_hit gui_desktop_shell_hit_test(
 ){
 	gui_desktop_shell_hit none={GUI_DESKTOP_SHELL_HIT_NONE,GUI_DESKTOP_SHELL_NO_INDEX};
 	if(!shell||!shell_hit_rect(&shell->layout.bounds,point))return none;
-	for(size_t match=0;match<shell->launcher_match_count;match++){
-		size_t index=shell->launcher_matches[match];
-		if(shell_hit_rect(&shell->layout.apps[index],point))
-			return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index};
-	}
+	if(shell->mode==GUI_DESKTOP_SHELL_MODE_MOBILE||shell->launcher_open)
+		for(size_t match=0;match<shell->launcher_match_count;match++){
+			size_t index=shell->launcher_matches[match];
+			if(shell_hit_rect(&shell->layout.apps[index],point))
+				return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index};
+		}
+	if(shell->mode==GUI_DESKTOP_SHELL_MODE_DESKTOP)
+		for(size_t index=0;index<shell->app_count;index++)
+			if(shell_hit_rect(&shell->layout.desktop_apps[index],point))
+				return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index};
 	for(size_t index=0;index<shell->task_count;index++)
 		if(shell_hit_rect(&shell->layout.task_closes[index],point))
 			return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK_CLOSE,index};

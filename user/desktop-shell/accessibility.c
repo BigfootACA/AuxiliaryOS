@@ -97,9 +97,15 @@ static int desktop_shell_accessibility_control(
 static bool desktop_shell_accessibility_app_visible(
 	const gui_desktop_shell*shell,size_t index
 ){
-	return shell->launcher_match_count&&
-		!gui_rect_empty(&shell->layout.apps[index])&&
-		(shell->mode==GUI_DESKTOP_SHELL_MODE_MOBILE||shell->launcher_open);
+	bool desktop=shell->mode==GUI_DESKTOP_SHELL_MODE_DESKTOP;
+	bool launcher_apps=desktop&&shell->launcher_open;
+	bool mobile_home=shell->mode==GUI_DESKTOP_SHELL_MODE_MOBILE&&
+		shell->mobile_view==GUI_DESKTOP_SHELL_MOBILE_HOME;
+	if(index>=shell->app_count)return false;
+	if(desktop&&!shell->launcher_open)
+		return !gui_rect_empty(&shell->layout.desktop_apps[index]);
+	return (launcher_apps||mobile_home)&&shell->launcher_match_count&&
+		!gui_rect_empty(&shell->layout.apps[index]);
 }
 
 static bool desktop_shell_accessibility_task_visible(
@@ -134,7 +140,7 @@ int desktop_shell_accessibility_build(
 	if(!accessibility||!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
 	task_nodes=shell->task_count<DESKTOP_SHELL_ACCESSIBILITY_TASK_MAX?
 		shell->task_count:DESKTOP_SHELL_ACCESSIBILITY_TASK_MAX;
-	required=16+shell->desktop_count+shell->app_count+task_nodes+visible_tasks;
+	required=17+shell->desktop_count+shell->app_count+task_nodes+visible_tasks;
 	if(desktop_shell_accessibility_reserve(accessibility,required)<0)return -1;
 	if(accessibility->focused_id>=DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE&&
 		accessibility->focused_id<DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE+task_nodes&&
@@ -201,6 +207,11 @@ int desktop_shell_accessibility_build(
 			shell->layout.workspace,"Applications",NULL,NULL,0,app_list_visible,false
 	)<0)return -1;
 	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_APPS_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+		shell->layout.workspace,"Desktop applications",NULL,NULL,0,desktop,false
+	)<0)return -1;
+	if(desktop_shell_accessibility_control(
 		accessibility,DESKTOP_SHELL_ACCESSIBILITY_QUERY_ID,
 		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
 		shell->layout.launcher_query,"Application search",shell->launcher_query,
@@ -221,12 +232,16 @@ int desktop_shell_accessibility_build(
 	}
 	for(size_t index=0;index<shell->app_count;index++){
 		bool visible=desktop_shell_accessibility_app_visible(shell,index);
-		bool selected=shell->launcher_selection<shell->launcher_match_count&&
+		bool desktop_icon=desktop&&!shell->launcher_open&&
+			!gui_rect_empty(&shell->layout.desktop_apps[index]);
+		uint64_t parent=desktop_icon?DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_APPS_ID:
+			DESKTOP_SHELL_ACCESSIBILITY_APPS_ID;
+		gui_rect frame=desktop_icon?shell->layout.desktop_apps[index]:shell->layout.apps[index];
+		bool selected=app_list_visible&&shell->launcher_selection<shell->launcher_match_count&&
 			shell->launcher_matches[shell->launcher_selection]==index;
 		if(desktop_shell_accessibility_control(
 			accessibility,DESKTOP_SHELL_ACCESSIBILITY_APP_BASE+index,
-			DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
-			shell->layout.apps[index],shell->apps[index].name,
+			parent,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,frame,shell->apps[index].name,
 			NULL,shell->apps[index].command,
 			selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,visible,true
 		)<0)return -1;
