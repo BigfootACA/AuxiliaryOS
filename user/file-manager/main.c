@@ -49,11 +49,14 @@ static int file_manager_present(
 
 static int file_manager_draw(
 	gui_file_manager*manager,gui_window_client*client,gui_canvas*canvas,
-	const gui_theme*theme
+	const gui_theme*theme,file_manager_accessibility*accessibility
 ){
 	gui_rect frame={0,0,canvas->width,canvas->height};
 	if(gui_file_manager_render(
 		manager,canvas,&frame,gui_font_builtin(),theme
+	)<0)return -1;
+	if(accessibility&&file_manager_accessibility_publish(
+		accessibility,manager,client,canvas
 	)<0)return -1;
 	return file_manager_present(client,canvas);
 }
@@ -107,6 +110,7 @@ int main(int argc,char**argv){
 	gui_canvas canvas;
 	gui_theme theme;
 	gui_window_create_options options;
+	file_manager_accessibility*accessibility=NULL;
 	char*cwd=NULL;
 	const char*path=NULL;
 	unsigned output=0;
@@ -166,8 +170,13 @@ int main(int argc,char**argv){
 		perror("file-manager: open directory");
 		goto out_manager;
 	}
+	if(!(accessibility=calloc(1,sizeof(*accessibility)))||
+		file_manager_accessibility_init(accessibility)<0){
+		perror("file-manager: accessibility");
+		goto out_manager;
+	}
 	free(cwd),cwd=NULL;
-	if(file_manager_draw(manager,&client,&canvas,&theme)<0){
+	if(file_manager_draw(manager,&client,&canvas,&theme,accessibility)<0){
 		perror("file-manager: draw");
 		goto out_manager;
 	}
@@ -184,21 +193,28 @@ int main(int argc,char**argv){
 		if(event.type==WINDOW_EVENT_CONFIGURE){
 			if(gui_window_client_remap(&client)<0||
 				file_manager_canvas_init(&client,&canvas)<0||
-				file_manager_draw(manager,&client,&canvas,&theme)<0)break;
+				file_manager_draw(manager,&client,&canvas,&theme,accessibility)<0)break;
 			continue;
 		}
 		{
-			int handled=gui_file_manager_handle_window_event(
-				manager,&event,canvas.width,canvas.height
-			);
+			int handled=event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION?
+				file_manager_accessibility_handle_event(
+					accessibility,manager,&event
+				):gui_file_manager_handle_window_event(
+					manager,&event,canvas.width,canvas.height
+				);
 			if(handled<0&&errno==EPROTO)break;
 			if(handled!=0&&file_manager_draw(
-				manager,&client,&canvas,&theme
+				manager,&client,&canvas,&theme,accessibility
 			)<0)break;
 		}
 	}
 	result=0;
 out_manager:
+	if(accessibility){
+		file_manager_accessibility_destroy(accessibility);
+		free(accessibility);
+	}
 	if(manager){
 		(void)gui_file_manager_destroy(manager);
 		free(manager);

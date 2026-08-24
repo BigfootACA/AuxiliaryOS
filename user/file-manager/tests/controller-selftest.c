@@ -36,6 +36,7 @@ struct file_manager_mock{
 
 static file_manager_mock mock;
 static gui_file_manager manager;
+static uint8_t accessibility_pixels[640*400*4];
 
 static int mock_directory_open(void*opaque,const char*path,void**handle){
 	file_manager_mock*state=opaque;
@@ -496,6 +497,48 @@ static void test_window_scroll_and_touch(void){
 	gui_file_manager_destroy(&manager);
 }
 
+static void test_accessibility(void){
+	file_manager_accessibility accessibility;
+	gui_canvas canvas;
+	struct window_event event;
+	size_t alpha;
+	setup_operation_entries();
+	file_manager_test_check(
+		file_manager_accessibility_init(&accessibility)==0&&
+		gui_canvas_init(
+			&canvas,accessibility_pixels,sizeof(accessibility_pixels),640,400,
+			640*4,GUI_PIXEL_ARGB8888
+		)==0&&file_manager_accessibility_build(
+			&accessibility,&manager,&canvas
+		)==0&&gui_accessibility_find(
+			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_CONTENT_ID
+		)!=NULL,
+		"file manager publishes bounded directory semantics");
+	alpha=manager_entry("alpha");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE+alpha,
+			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+		},
+	};
+	file_manager_test_check(
+		alpha!=SIZE_MAX&&file_manager_accessibility_handle_event(
+			&accessibility,&manager,&event
+		)==1&&accessibility.focused_id==
+			FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE+alpha,
+		"file manager focuses a directory entry through accessibility");
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
+	file_manager_test_check(
+		file_manager_accessibility_handle_event(
+			&accessibility,&manager,&event
+		)==1&&mock.launch_count==1,
+		"file manager activates an entry through accessibility");
+	file_manager_accessibility_destroy(&accessibility);
+	gui_file_manager_destroy(&manager);
+}
+
 void file_manager_controller_selftest(void){
 	test_paging_and_navigation();
 	test_file_operations();
@@ -503,4 +546,5 @@ void file_manager_controller_selftest(void){
 	test_window_keyboard_input();
 	test_window_pointer_input();
 	test_window_scroll_and_touch();
+	test_accessibility();
 }

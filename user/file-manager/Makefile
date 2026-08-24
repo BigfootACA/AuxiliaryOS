@@ -5,6 +5,7 @@ target-user-file-manager += $(O)/user/file-manager/operations.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-backend.c.o
 target-user-file-manager += $(O)/user/file-manager/render.c.o
 target-user-file-manager += $(O)/user/file-manager/input.c.o
+target-user-file-manager += $(O)/user/file-manager/accessibility.c.o
 
 $(O)/user/file-manager/builtin.a: $(target-user-file-manager)
 
