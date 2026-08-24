@@ -1,0 +1,105 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_NOTIFICATION_PROTOCOL_H
+#define AUXILIARYOS_USER_NOTIFICATION_PROTOCOL_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+#define NOTIFICATION_PROTOCOL_MAGIC UINT32_C(0x4e544659)
+#define NOTIFICATION_PROTOCOL_VERSION 1U
+#define NOTIFICATION_PROTOCOL_SUBMIT 1U
+#define NOTIFICATION_PROTOCOL_REPLY 2U
+
+#define NOTIFICATION_TITLE_MAX 128U
+#define NOTIFICATION_BODY_MAX 512U
+#define NOTIFICATION_APP_MAX 64U
+#define NOTIFICATION_CATEGORY_MAX 64U
+#define NOTIFICATION_HINT_MAX 96U
+#define NOTIFICATION_OUTPUT_DEFAULT UINT32_MAX
+#define NOTIFICATION_TIMEOUT_DEFAULT (-1)
+#define NOTIFICATION_TIMEOUT_MAX 86400000
+
+#define NOTIFICATION_FLAG_TRANSIENT UINT32_C(0x00000001)
+#define NOTIFICATION_FLAGS_VALID NOTIFICATION_FLAG_TRANSIENT
+
+typedef enum notification_urgency notification_urgency;
+typedef struct notification_message notification_message;
+typedef struct notification_wire_header notification_wire_header;
+typedef struct notification_wire_reply notification_wire_reply;
+
+enum notification_urgency{
+	NOTIFICATION_URGENCY_LOW,
+	NOTIFICATION_URGENCY_NORMAL,
+	NOTIFICATION_URGENCY_CRITICAL,
+};
+
+struct notification_message{
+	uint32_t flags;
+	notification_urgency urgency;
+	int32_t timeout_ms;
+	uint32_t output;
+	uint32_t replace_id;
+	char title[NOTIFICATION_TITLE_MAX+1];
+	char body[NOTIFICATION_BODY_MAX+1];
+	char app[NOTIFICATION_APP_MAX+1];
+	char category[NOTIFICATION_CATEGORY_MAX+1];
+	char hint[NOTIFICATION_HINT_MAX+1];
+};
+
+struct notification_wire_header{
+	uint32_t magic;
+	uint16_t version;
+	uint16_t type;
+	uint32_t size;
+	uint32_t flags;
+	uint32_t urgency;
+	int32_t timeout_ms;
+	uint32_t output;
+	uint32_t replace_id;
+	uint16_t title_length;
+	uint16_t body_length;
+	uint16_t app_length;
+	uint16_t category_length;
+	uint16_t hint_length;
+	uint16_t reserved16;
+	uint32_t reserved[5];
+};
+
+struct notification_wire_reply{
+	uint32_t magic;
+	uint16_t version;
+	uint16_t type;
+	uint32_t size;
+	int32_t status;
+	uint32_t id;
+	uint32_t reserved[3];
+};
+
+#define NOTIFICATION_FRAME_MAX \
+	(sizeof(notification_wire_header)+NOTIFICATION_TITLE_MAX+NOTIFICATION_BODY_MAX+\
+	 NOTIFICATION_APP_MAX+NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX)
+
+_Static_assert(sizeof(notification_wire_header)==64,"notification header ABI size mismatch");
+_Static_assert(sizeof(notification_wire_reply)==32,"notification reply ABI size mismatch");
+
+extern void notification_message_init(notification_message*message);
+extern int notification_message_validate(const notification_message*message);
+extern int notification_protocol_frame_length(
+	const void*frame,size_t available,size_t*length
+);
+extern int notification_protocol_encode(
+	const notification_message*message,void*frame,size_t capacity,size_t*length
+);
+extern int notification_protocol_decode(
+	const void*frame,size_t length,notification_message*message
+);
+extern int notification_protocol_reply_encode(
+	int status,uint32_t id,notification_wire_reply*reply
+);
+extern int notification_protocol_reply_decode(
+	const notification_wire_reply*reply,int*status,uint32_t*id
+);
+
+#endif

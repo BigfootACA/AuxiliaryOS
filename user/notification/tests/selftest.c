@@ -1,0 +1,463 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../notification-private.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<linux/input-event-codes.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/mman.h>
+
+#define TEST_WINDOW_FD 70
+#define TEST_WINDOW_WIDTH 480U
+#define TEST_WINDOW_HEIGHT 320U
+
+typedef struct notification_test_stream notification_test_stream;
+typedef struct notification_test_window notification_test_window;
+
+struct notification_test_stream{
+	uint8_t input[NOTIFICATION_FRAME_MAX];
+	uint8_t output[NOTIFICATION_FRAME_MAX];
+	size_t input_size;
+	size_t input_offset;
+	size_t output_size;
+	size_t chunk;
+	unsigned opens;
+	unsigned closes;
+	short wait_revents;
+	bool read_again;
+};
+
+struct notification_test_window{
+	struct window_ioctl_caps caps;
+	struct window_ioctl_info info;
+	uint8_t pixels[TEST_WINDOW_WIDTH*TEST_WINDOW_HEIGHT*4];
+	unsigned opens;
+	unsigned closes;
+	unsigned creates;
+	unsigned destroys;
+	unsigned maps;
+	unsigned unmaps;
+	unsigned damages;
+	unsigned presents;
+	unsigned resizes;
+	unsigned moves;
+};
+
+static unsigned failures;
+static notification_model test_model;
+static notification_test_stream test_stream;
+static notification_test_window test_window;
+static notification_daemon test_daemon;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static notification_message test_message(const char*title){
+	notification_message message;
+	notification_message_init(&message);
+	(void)snprintf(message.title,sizeof(message.title),"%s",title);
+	(void)snprintf(message.body,sizeof(message.body),"A bounded body");
+	(void)snprintf(message.app,sizeof(message.app),"selftest");
+	(void)snprintf(message.category,sizeof(message.category),"test.category");
+	(void)snprintf(message.hint,sizeof(message.hint),"source=unit");
+	return message;
+}
+
+static void test_protocol(void){
+	uint8_t frame[NOTIFICATION_FRAME_MAX];
+	uint8_t unaligned[NOTIFICATION_FRAME_MAX+1];
+	notification_message source=test_message("Protocol title"),decoded;
+	notification_wire_header*header=(notification_wire_header*)frame;
+	notification_wire_reply reply;
+	size_t length,expected;
+	int status;
+	uint32_t id;
+	source.flags=NOTIFICATION_FLAG_TRANSIENT;
+	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	source.timeout_ms=1234,source.output=3,source.replace_id=9;
+	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0&&
+		notification_protocol_frame_length(frame,sizeof(*header),&expected)==0&&expected==length&&
+		notification_protocol_decode(frame,length,&decoded)==0&&
+		!strcmp(decoded.title,source.title)&&!strcmp(decoded.body,source.body)&&
+		decoded.flags==source.flags&&decoded.output==3&&decoded.replace_id==9,
+		"versioned notification frame round-trips all metadata");
+	header->reserved[2]=1;
+	errno=0;
+	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
+		"nonzero reserved header fields are rejected");
+	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
+		"protocol frame is rebuilt after corruption");
+	header->version++;
+	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
+		"foreign protocol versions are rejected");
+	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
+		"protocol frame is rebuilt after version corruption");
+	memcpy(unaligned+1,frame,length);
+	check(notification_protocol_frame_length(unaligned+1,length,&expected)==0&&
+		expected==length&&notification_protocol_decode(unaligned+1,length,&decoded)==0&&
+		!strcmp(decoded.title,source.title),"unaligned protocol frames decode without typed accesses");
+	frame[sizeof(*header)]=0;
+	errno=0;
+	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
+		"embedded NUL payload bytes are rejected");
+	errno=0;
+	check(notification_protocol_frame_length(frame,sizeof(*header)-1,&expected)<0&&errno==EAGAIN,
+		"partial headers remain incomplete instead of being accepted");
+	check(notification_protocol_reply_encode(0,42,&reply)==0&&
+		notification_protocol_reply_decode(&reply,&status,&id)==0&&status==0&&id==42,
+		"reply frame carries a validated assigned ID");
+	reply.reserved[0]=1;
+	check(notification_protocol_reply_decode(&reply,&status,&id)<0&&errno==EPROTO,
+		"reply reserved fields are validated");
+}
+
+static bool test_model_has(uint32_t id){
+	for(size_t index=0;index<test_model.count;index++)if(test_model.items[index].id==id)return true;
+	return false;
+}
+
+static void test_queue(void){
+	notification_message message=test_message("First");
+	uint32_t first,replacement,transient;
+	int timeout;
+	check(notification_model_init(&test_model,2)==0&&
+		notification_model_submit(&test_model,&message,100,&first)==0&&
+		test_model.count==1&&test_model.items[0].message.output==2&&
+		notification_model_timeout(&test_model,100,&timeout)==0&&timeout==5000,
+		"queue resolves the default output and default timeout");
+	message=test_message("Replacement"),message.replace_id=first,message.timeout_ms=100;
+	check(notification_model_submit(&test_model,&message,200,&replacement)==0&&
+		replacement==first&&test_model.count==1&&!strcmp(test_model.items[0].message.title,"Replacement"),
+		"replace-id updates an active item in place");
+	check(notification_model_expire(&test_model,299)==0&&
+		notification_model_expire(&test_model,300)==1&&test_model.count==0,
+		"queue expiration occurs at the exact monotonic deadline");
+	check(notification_model_init(&test_model,0)==0,"queue resets for eviction test");
+	message=test_message("Transient"),message.flags=NOTIFICATION_FLAG_TRANSIENT,message.timeout_ms=0;
+	check(notification_model_submit(&test_model,&message,1,&transient)==0,
+		"transient eviction candidate is queued");
+	for(size_t index=1;index<NOTIFICATION_QUEUE_MAX;index++){
+		message=test_message("Critical"),message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+		message.timeout_ms=0;
+		check(notification_model_submit(&test_model,&message,index+1,NULL)==0,
+			"persistent critical item fills the bounded queue");
+	}
+	message=test_message("Newest"),message.urgency=NOTIFICATION_URGENCY_CRITICAL,message.timeout_ms=0;
+	check(notification_model_submit(&test_model,&message,100,NULL)==0&&
+		test_model.count==NOTIFICATION_QUEUE_MAX&&!test_model_has(transient),
+		"full queue deterministically evicts the oldest transient item first");
+}
+
+static int test_stream_open_client(void*opaque,const char*path){
+	notification_test_stream*stream=opaque;
+	if(strcmp(path,"/tmp/test-notification.sock")){errno=EINVAL;return -1;}
+	stream->opens++;
+	return 55;
+}
+
+static int test_stream_open_server(void*opaque,const char*path){
+	(void)opaque,(void)path;
+	errno=ENOTSUP;
+	return -1;
+}
+
+static int test_stream_accept(void*opaque,int fd){
+	(void)opaque,(void)fd;
+	errno=EAGAIN;
+	return -1;
+}
+
+static ssize_t test_stream_read(void*opaque,int fd,void*buffer,size_t length){
+	notification_test_stream*stream=opaque;
+	size_t available,amount;
+	if(fd!=55){errno=EBADF;return -1;}
+	if(stream->read_again){stream->read_again=false;errno=EAGAIN;return -1;}
+	if(stream->input_offset>=stream->input_size)return 0;
+	available=stream->input_size-stream->input_offset;
+	amount=length<available?length:available;
+	if(amount>stream->chunk)amount=stream->chunk;
+	memcpy(buffer,stream->input+stream->input_offset,amount);
+	stream->input_offset+=amount;
+	return (ssize_t)amount;
+}
+
+static ssize_t test_stream_write(void*opaque,int fd,const void*buffer,size_t length){
+	notification_test_stream*stream=opaque;
+	size_t amount=length;
+	if(fd!=55){errno=EBADF;return -1;}
+	if(amount>stream->chunk)amount=stream->chunk;
+	if(amount>sizeof(stream->output)-stream->output_size){errno=ENOSPC;return -1;}
+	memcpy(stream->output+stream->output_size,buffer,amount),stream->output_size+=amount;
+	return (ssize_t)amount;
+}
+
+static int test_stream_close(void*opaque,int fd){
+	notification_test_stream*stream=opaque;
+	if(fd!=55){errno=EBADF;return -1;}
+	stream->closes++;
+	return 0;
+}
+
+static int test_stream_wait(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms){
+	notification_test_stream*stream=opaque;
+	(void)timeout_ms;
+	for(nfds_t index=0;index<count;index++)
+		fds[index].revents=stream->wait_revents?:fds[index].events;
+	return count?1:0;
+}
+
+static int test_stream_remove(void*opaque,const char*path){
+	(void)opaque,(void)path;
+	return 0;
+}
+
+static const notification_transport_ops test_transport={
+	.open_server=test_stream_open_server,
+	.open_client=test_stream_open_client,
+	.accept=test_stream_accept,
+	.read=test_stream_read,
+	.write=test_stream_write,
+	.close=test_stream_close,
+	.wait=test_stream_wait,
+	.remove=test_stream_remove,
+};
+
+static void test_partial_transport(void){
+	notification_message message=test_message("Transport");
+	notification_wire_reply reply;
+	notification_message decoded;
+	size_t frame_length;
+	uint32_t id=0;
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=3;
+	check(notification_protocol_reply_encode(0,77,&reply)==0,"mock reply encodes");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	check(notification_client_submit(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",&message,&id
+	)==0&&id==77&&test_stream.opens==1&&test_stream.closes==1&&
+		notification_protocol_frame_length(
+			test_stream.output,test_stream.output_size,&frame_length
+		)==0&&frame_length==test_stream.output_size&&
+		notification_protocol_decode(test_stream.output,frame_length,&decoded)==0&&
+		!strcmp(decoded.title,"Transport"),
+		"client transport handles repeated short reads and writes");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=2,test_stream.input_size=4;
+	errno=0;
+	check(notification_stream_read_all(
+		&test_transport,&test_stream,55,&reply,sizeof(reply)
+	)<0&&errno==EPIPE,"peer disconnect during a partial reply is reported");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
+	check(notification_protocol_reply_encode(0,91,&reply)==0,"readable-hangup reply encodes");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	test_stream.read_again=true,test_stream.wait_revents=POLLIN|POLLHUP;
+	check(notification_stream_read_all(
+		&test_transport,&test_stream,55,&reply,sizeof(reply)
+	)==0,"readable data is consumed before a simultaneous stream hangup");
+}
+
+static void test_window_reset(void){
+	memset(&test_window,0,sizeof(test_window));
+	test_window.caps=(struct window_ioctl_caps){
+		.version=WINDOW_ABI_VERSION,
+		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
+			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK,
+		.output_index=0,
+		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
+		.width=TEST_WINDOW_WIDTH,
+		.height=TEST_WINDOW_HEIGHT,
+		.preferred_format=WINDOW_FORMAT_ARGB8888,
+	};
+}
+
+static int test_window_open(void*opaque,const char*path,int flags){
+	notification_test_window*window=opaque;
+	if(strcmp(path,"/dev/window0")||(flags&(O_RDWR|O_CLOEXEC|O_NONBLOCK))!=
+		(O_RDWR|O_CLOEXEC|O_NONBLOCK)){errno=EINVAL;return -1;}
+	window->opens++;
+	return TEST_WINDOW_FD;
+}
+
+static int test_window_close(void*opaque,int fd){
+	notification_test_window*window=opaque;
+	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
+	window->closes++;
+	return 0;
+}
+
+static void test_window_size(notification_test_window*window,uint32_t width,uint32_t height){
+	window->info.width=width,window->info.height=height;
+	window->info.frame_width=width+2,window->info.frame_height=height+2;
+	window->info.stride=(uint64_t)width*4;
+	window->info.buffer_size=(uint64_t)width*height*4;
+	window->info.map_size=window->info.buffer_size;
+}
+
+static int test_window_ioctl(void*opaque,int fd,unsigned long action,void*value){
+	notification_test_window*window=opaque;
+	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
+	switch(action){
+	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=window->caps;return 0;
+	case WINDOW_IOC_SET_TITLE:return 0;
+	case WINDOW_IOC_CREATE:{
+		struct window_ioctl_create*create=value;
+		create->id=31;
+		window->info=(struct window_ioctl_info){
+			.version=WINDOW_ABI_VERSION,
+			.flags=create->flags,
+			.id=create->id,
+			.desktop_id=create->desktop_id,
+			.x=create->x,
+			.y=create->y,
+			.border_width=create->border_width,
+			.format=create->format,
+			.border_argb=create->border_argb,
+			.opacity=create->opacity,
+		};
+		test_window_size(window,create->width,create->height),window->creates++;
+		return 0;
+	}
+	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=window->info;return 0;
+	case WINDOW_IOC_RESIZE:{
+		struct window_ioctl_resize*resize=value;
+		test_window_size(window,resize->width,resize->height),window->resizes++;
+		return 0;
+	}
+	case WINDOW_IOC_MOVE:{
+		struct window_ioctl_position*position=value;
+		window->info.x=position->x,window->info.y=position->y,window->moves++;
+		return 0;
+	}
+	case WINDOW_IOC_DAMAGE:window->damages++;return 0;
+	case WINDOW_IOC_PRESENT:
+		window->presents++;
+		((struct window_ioctl_present*)value)->frame=window->presents;
+		return 0;
+	case WINDOW_IOC_RESTACK:return 0;
+	case WINDOW_IOC_DESTROY:window->destroys++;return 0;
+	default:errno=ENOTTY;return -1;
+	}
+}
+
+static void*test_window_map(void*opaque,int fd,size_t length){
+	notification_test_window*window=opaque;
+	if(fd!=TEST_WINDOW_FD||length>sizeof(window->pixels)){errno=ENOMEM;return MAP_FAILED;}
+	window->maps++;
+	return window->pixels;
+}
+
+static int test_window_unmap(void*opaque,void*address,size_t length){
+	notification_test_window*window=opaque;
+	(void)length;
+	if(address!=window->pixels){errno=EINVAL;return -1;}
+	window->unmaps++;
+	return 0;
+}
+
+static ssize_t test_window_read(void*opaque,int fd,void*buffer,size_t length){
+	(void)opaque,(void)buffer,(void)length;
+	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
+	errno=EAGAIN;
+	return -1;
+}
+
+static int test_window_wait(void*opaque,int fd,int timeout_ms){
+	(void)opaque,(void)timeout_ms;
+	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
+	return 0;
+}
+
+static const gui_window_client_ops test_window_ops={
+	.open=test_window_open,
+	.close=test_window_close,
+	.ioctl=test_window_ioctl,
+	.map=test_window_map,
+	.unmap=test_window_unmap,
+	.read=test_window_read,
+	.wait=test_window_wait,
+};
+
+static struct window_event test_close_event(notification_output*output,uint32_t type,uint32_t slot,int value){
+	gui_rect close=output->close_rects[output->item_count-1];
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=output->window.info.id,
+		.input={
+			.local_x=close.x+1,
+			.local_y=close.y+1,
+			.slot=slot,
+			.input_code=BTN_LEFT,
+			.input_value=value,
+		},
+	};
+}
+
+static void test_window_stack(void){
+	notification_message message=test_message("Window one");
+	notification_output*output;
+	struct window_event event;
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
+	check(notification_model_init(&test_daemon.model,0)==0,"window test model initializes");
+	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
+	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)test_daemon.outputs[index].index=index;
+	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0,
+		"first window notification queues");
+	message=test_message("Window two");
+	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0&&test_window.opens==1&&
+		test_window.creates==1&&test_window.damages==1&&test_window.presents==1,
+		"one stacked output window maps, damages, and presents two notifications");
+	output=&test_daemon.outputs[0];
+	event=test_close_event(output,WINDOW_EVENT_POINTER_BUTTON,0,1);
+	check(notification_output_handle(&test_daemon,output,&event)==1,
+		"directed pointer press captures a close target without keyboard focus");
+	event.input.input_value=0;
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		test_daemon.model.count==1&&notification_outputs_refresh(&test_daemon)==0,
+		"matching directed pointer release dismisses and relayouts the stack");
+	event=test_close_event(output,WINDOW_EVENT_TOUCH_DOWN,4,1);
+	check(notification_output_handle(&test_daemon,output,&event)==1&&output->touch_active,
+		"first directed touch slot captures a close target");
+	event.input.slot=5;
+	check(notification_output_handle(&test_daemon,output,&event)==0&&output->touch_slot==4,
+		"a second touch slot cannot steal an active close gesture");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL;
+	check(notification_output_handle(&test_daemon,output,&event)==0&&output->touch_active,
+		"cancellation from a non-owning touch slot leaves the active gesture intact");
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.flags|=WINDOW_EVENT_OVERFLOW;
+	check(notification_output_handle(&test_daemon,output,&event)==0&&!output->touch_active&&
+		output->pressed_id==NOTIFICATION_ID_NONE,
+		"event overflow clears stale notification input captures");
+	event.flags=WINDOW_EVENT_HAS_TARGET,event.type=WINDOW_EVENT_TOUCH_DOWN,event.input.slot=4;
+	check(notification_output_handle(&test_daemon,output,&event)==1&&output->touch_active,
+		"touch input can be captured again after overflow recovery");
+	event.input.slot=5;
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	check(notification_output_handle(&test_daemon,output,&event)==0&&test_daemon.model.count==1,
+		"release from a non-owning touch slot is ignored");
+	event.input.slot=4;
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		test_daemon.model.count==0&&notification_outputs_refresh(&test_daemon)==0&&
+		test_window.destroys==1&&test_window.closes==1,
+		"owning touch release dismisses the last item and closes the empty output window");
+}
+
+int main(void){
+	notification_daemon empty={0};
+	test_protocol();
+	test_queue();
+	test_partial_transport();
+	test_window_stack();
+	check(notification_daemon_destroy(&empty)==0,
+		"destroying an uninitialized daemon is a no-op");
+	if(failures){
+		printf("notification selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	printf("notification selftest: all checks passed\n");
+	return 0;
+}

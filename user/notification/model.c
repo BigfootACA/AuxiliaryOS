@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"notification-private.h"
+#include<errno.h>
+#include<limits.h>
+#include<string.h>
+
+static uint32_t notification_default_timeout(notification_urgency urgency){
+	switch(urgency){
+	case NOTIFICATION_URGENCY_LOW:return 4000;
+	case NOTIFICATION_URGENCY_NORMAL:return 5000;
+	case NOTIFICATION_URGENCY_CRITICAL:return 0;
+	}
+	return 5000;
+}
+
+int notification_model_init(notification_model*model,uint32_t default_output){
+	if(!model||default_output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	memset(model,0,sizeof(*model));
+	model->next_id=1,model->default_output=default_output;
+	return 0;
+}
+
+static void notification_model_remove(notification_model*model,size_t index){
+	if(index+1<model->count)
+		memmove(&model->items[index],&model->items[index+1],
+			(model->count-index-1)*sizeof(model->items[0]));
+	model->count--;
+	memset(&model->items[model->count],0,sizeof(model->items[0]));
+}
+
+size_t notification_model_expire(notification_model*model,uint64_t now_ms){
+	size_t removed=0,index=0;
+	if(!model)return 0;
+	while(index<model->count){
+		uint64_t expiry=model->items[index].expires_ms;
+		if(expiry!=UINT64_MAX&&expiry<=now_ms){
+			notification_model_remove(model,index),removed++;
+			continue;
+		}
+		index++;
+	}
+	return removed;
+}
+
+static size_t notification_model_find(const notification_model*model,uint32_t id){
+	for(size_t index=0;index<model->count;index++)if(model->items[index].id==id)return index;
+	return SIZE_MAX;
+}
+
+static unsigned notification_eviction_class(const notification_item*item){
+	if(item->message.flags&NOTIFICATION_FLAG_TRANSIENT)return 0;
+	if(item->message.urgency!=NOTIFICATION_URGENCY_CRITICAL)return 1;
+	return 2;
+}
+
+static size_t notification_model_eviction(const notification_model*model){
+	size_t candidate=0;
+	for(size_t index=1;index<model->count;index++){
+		unsigned current_class=notification_eviction_class(&model->items[index]);
+		unsigned candidate_class=notification_eviction_class(&model->items[candidate]);
+		if(current_class<candidate_class||
+			(current_class==candidate_class&&
+			 model->items[index].sequence<model->items[candidate].sequence))candidate=index;
+	}
+	return candidate;
+}
+
+static uint32_t notification_model_allocate_id(notification_model*model){
+	for(size_t attempt=0;attempt<=NOTIFICATION_QUEUE_MAX;attempt++){
+		uint32_t id=model->next_id++;
+		if(!model->next_id)model->next_id=1;
+		if(id&&notification_model_find(model,id)==SIZE_MAX)return id;
+	}
+	return 0;
+}
+
+static uint64_t notification_expiry(const notification_message*message,uint64_t now_ms){
+	uint32_t timeout=message->timeout_ms==NOTIFICATION_TIMEOUT_DEFAULT?
+		notification_default_timeout(message->urgency):(uint32_t)message->timeout_ms;
+	if(!timeout)return UINT64_MAX;
+	if(now_ms>UINT64_MAX-timeout)return UINT64_MAX-1;
+	return now_ms+timeout;
+}
+
+int notification_model_submit(
+	notification_model*model,const notification_message*message,
+	uint64_t now_ms,uint32_t*id
+){
+	notification_item item;
+	size_t index=SIZE_MAX;
+	uint32_t assigned;
+	if(!model||notification_message_validate(message)<0)return -1;
+	(void)notification_model_expire(model,now_ms);
+	if(message->replace_id)index=notification_model_find(model,message->replace_id);
+	assigned=index==SIZE_MAX?notification_model_allocate_id(model):message->replace_id;
+	if(!assigned){errno=ENOSPC;return -1;}
+	item=(notification_item){
+		.message=*message,
+		.created_ms=now_ms,
+		.expires_ms=notification_expiry(message,now_ms),
+		.sequence=++model->sequence,
+		.id=assigned,
+	};
+	if(item.message.output==NOTIFICATION_OUTPUT_DEFAULT)item.message.output=model->default_output;
+	if(index!=SIZE_MAX)model->items[index]=item;
+	else if(model->count<NOTIFICATION_QUEUE_MAX)model->items[model->count++]=item;
+	else model->items[notification_model_eviction(model)]=item;
+	if(id)*id=assigned;
+	return 0;
+}
+
+int notification_model_dismiss(notification_model*model,uint32_t id){
+	size_t index;
+	if(!model||!id){errno=EINVAL;return -1;}
+	index=notification_model_find(model,id);
+	if(index==SIZE_MAX){errno=ENOENT;return -1;}
+	notification_model_remove(model,index);
+	return 1;
+}
+
+int notification_model_timeout(
+	const notification_model*model,uint64_t now_ms,int*timeout_ms
+){
+	uint64_t nearest=UINT64_MAX;
+	if(!model||!timeout_ms){errno=EINVAL;return -1;}
+	for(size_t index=0;index<model->count;index++)
+		if(model->items[index].expires_ms<nearest)nearest=model->items[index].expires_ms;
+	if(nearest==UINT64_MAX){*timeout_ms=-1;return 0;}
+	if(nearest<=now_ms){*timeout_ms=0;return 0;}
+	nearest-=now_ms;
+	*timeout_ms=nearest>INT_MAX?INT_MAX:(int)nearest;
+	return 0;
+}
