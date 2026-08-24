@@ -240,8 +240,10 @@ int window_desktop_activate(window_desktop*desktop){
 		old->generation++;
 		desktop->generation++;
 		if(compositor->seat){
+			int seat_result;
 			batch.seat=compositor->seat;
-			(void)window_seat_refresh_locked(compositor->seat,&batch);
+			seat_result=window_seat_refresh_locked(compositor->seat,&batch);
+			if(seat_result)r=seat_result;
 			window_seat_batch_arm_locked(compositor->seat,&batch);
 		}
 	}
@@ -279,15 +281,17 @@ int window_set_desktop(window*win,window_desktop*desktop){
 		if(old!=desktop){
 			old->window_count--;
 			old->generation++;
-				desktop->window_count++;
-				desktop->generation++;
-				win->desktop=desktop;
-				if(compositor->seat){
-					batch.seat=compositor->seat;
-					(void)window_seat_refresh_locked(compositor->seat,&batch);
-					window_seat_batch_arm_locked(compositor->seat,&batch);
-				}
+			desktop->window_count++;
+			desktop->generation++;
+			win->desktop=desktop;
+			if(compositor->seat){
+				int seat_result;
+				batch.seat=compositor->seat;
+				seat_result=window_seat_refresh_locked(compositor->seat,&batch);
+				if(seat_result)r=seat_result;
+				window_seat_batch_arm_locked(compositor->seat,&batch);
 			}
+		}
 	}else if(!r)r=EFAULT;
 	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);

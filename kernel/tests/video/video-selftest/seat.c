@@ -56,7 +56,9 @@ void test_window_seat_routing(void){
 	window_seat*seat=NULL,*duplicate=NULL;
 	window_desktop*primary=NULL,*alternate=NULL;
 	window*bottom=NULL,*top=NULL,*alternate_window=NULL;
+	window*overflow_window=NULL;
 	window_seat_state state;
+	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
 	input_dev mouse={
 		.name="seat-test-mouse",
 		.kind=INPUT_DEVICE_MOUSE,
@@ -368,6 +370,33 @@ void test_window_seat_routing(void){
 		window_seat_set_keyboard_focus(seat,bottom)==0,
 		"explicit keyboard focus prepares a live target for shutdown cleanup"
 	);
+	check(
+		window_desktop_create(compositor,2,&overflow_desktop)==0&&
+		window_create_on_desktop(overflow_desktop,&alternate_config,&overflow_window)==0,
+		"desktop activation test creates an inactive scene with a live seat target"
+	);
+	spinlock_lock(&compositor->lock);
+	seat->event_tail=0;
+	seat->event_count=WINDOW_SEAT_MAX_QUEUED_EVENTS;
+	spinlock_unlock(&compositor->lock);
+	check(
+		window_desktop_activate(overflow_desktop)==EOVERFLOW,
+		"desktop activation reports seat event queue overflow after changing visibility"
+	);
+	spinlock_lock(&compositor->lock);
+	seat->event_tail=0;
+	seat->event_count=0;
+	spinlock_unlock(&compositor->lock);
+	check(
+		window_compositor_find_desktop(compositor,WINDOW_DESKTOP_ID_DEFAULT,&default_desktop)==0&&
+		window_desktop_activate(default_desktop)==0&&window_destroy(overflow_window)==0&&
+		window_desktop_destroy(overflow_desktop)==0,
+		"a desktop with a reported seat overflow can still be restored and destroyed"
+	);
+	window_desktop_put(default_desktop);
+	default_desktop=NULL;
+	overflow_window=NULL;
+	overflow_desktop=NULL;
 	window_seat_test_reset(&routed);
 	check(
 		window_seat_shutdown(seat)==0&&routed.count==2&&
