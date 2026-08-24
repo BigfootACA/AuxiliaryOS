@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_TASK_API_H
+#define _KERNEL_TASK_API_H
+
+#include<kernel/task/task.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#if defined(HAVE_bool)&&defined(HAVE_size_t)&&defined(HAVE_uint64_t)&&defined(HAVE_pid_t)
+extern task*task_new(void);
+extern void task_free(task*t);
+extern task*task_get(task*t);
+extern void task_put(task*t);
+extern task*task_current(void);
+extern pid_t task_get_pid(task*t);
+extern struct file*task_get_cwd(task*t);
+extern const char*task_state_to_str(task_state st,const char*def);
+
+#if defined(HAVE_runnable_t)
+extern int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
+extern task*task_create_kernel(const char*name,runnable_t*entry,void*arg);
+extern task*task_create_kernel_ex(
+	const char*name,runnable_t*entry,void*arg,int priority,bool detached
+);
+extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
+#endif
+
+#if defined(HAVE_pid_t)
+extern task*task_find(pid_t pid);
+extern task*task_find_get(pid_t pid);
+extern size_t task_snapshot_get(task**out,size_t cap);
+extern int task_pid_snapshot(
+	pid_t*out,size_t cap,size_t*written,size_t*total
+);
+#if defined(HAVE_task_info_snapshot)
+extern int task_info_get(pid_t pid,task_info_snapshot*out);
+extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
+#endif
+extern struct mm_struct*task_mm_reclaim_begin(task*t);
+extern void task_mm_reclaim_end(struct mm_struct*mm);
+extern int task_set_oom_score_adj(task*t,int value);
+extern int task_get_oom_score_adj(task*t,int*out);
+extern pid_t task_assign_pid(void);
+#endif
+
+extern int task_start(task*t);
+extern int task_set_priority(task*t,int priority);
+extern int task_set_nice(task*t,int nice_value);
+extern int task_get_nice(task*t,int*out);
+extern uint64_t task_runtime_milliseconds(task*t);
+extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
+extern int task_detach(task*t);
+extern noreturn void task_exit(int code);
+extern noreturn void task_exit_group(int code);
+extern noreturn void task_exit_signal(int sig);
+extern int task_join(task*t,int*code);
+extern intn_t task_wait4(pid_t pid,int*status,int options);
+extern int task_set_pgid(task*t,pid_t pgid);
+extern int task_set_sid(task*t);
+extern int task_continue(task*t);
+extern void task_stop_current(int sig);
+extern int task_wake(task*t);
+extern void task_yield(void);
+extern void task_block(task_state state);
+extern void task_msleep(uint64_t ms);
+extern int task_msleep_interruptible(uint64_t ms);
+extern void task_sleep_interruptible(void);
+extern void schedule(void);
+extern void sched_tick(void);
+extern int sched_init_cpu(void);
+extern void sched_start(void);
+extern bool sched_is_enabled(void);
+extern void sched_lock_acquire(void);
+extern void sched_lock_release(void);
+extern size_t sched_runnable_count(void);
+extern void sched_dump(void);
+extern noreturn void sched_idle_loop(void);
+
+#if defined(HAVE_wait_queue)
+extern int wait_queue_wait(wait_queue*wq);
+extern int wait_queue_prepare_many(
+	wait_queue_entry*entries,wait_queue*const*queues,size_t count,
+	uint64_t timeout_ms,bool timed
+);
+extern int wait_queue_prepare_many_exclusive(
+	wait_queue_entry*entries,wait_queue*const*queues,
+	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
+);
+extern void wait_queue_cancel_prepared(void);
+extern int wait_queue_sleep_prepared(void);
+#if defined(HAVE_spinlock)
+extern int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard);
+extern int wait_queue_wait_guarded_timeout(
+	wait_queue*wq,spinlock*guard,uint64_t ms
+);
+extern int wait_queue_wait_guarded_irqsave(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+);
+extern int wait_queue_wait_guarded_irqsave_timeout(
+	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t ms
+);
+#endif
+extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);
+extern int wait_queue_wake_one(wait_queue*wq);
+extern int wait_queue_wake(wait_queue*wq);
+extern int wait_queue_wake_all(wait_queue*wq);
+#endif
+
+#if defined(HAVE_cpu_context)
+extern void arch_task_switch(
+	cpu_context*from,cpu_context*to,uintn_t irq_flags,void*cookie
+);
+extern uintn_t arch_task_irq_flags(const cpu_context*ctx);
+extern uintn_t arch_task_context_sp(const cpu_context*ctx);
+extern void arch_task_init_context(cpu_context*ctx);
+extern void arch_task_switch_user_tls(const task*t);
+#endif
+
+extern noreturn void task_entry_trampoline(void);
+extern task*user_task_create(const char*name,const char*path);
+extern task*user_task_create_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+);
+extern task*user_task_create_init_args(
+	const char*name,const char*path,char*const argv[],char*const envp[]
+);
+extern int user_task_run(const char*name,const char*path);
+extern intn_t task_fork(void);
+extern intn_t task_clone(
+	uintn_t flags,uintn_t stack,uintn_t parent_tid,
+	uintn_t tls,uintn_t child_tid
+);
+extern void futex_task_exit(task*t);
+extern intn_t task_execve(const char*path,char*const argv[],char*const envp[]);
+extern noreturn void arch_enter_user(uintn_t entry,uintn_t stack);
+#endif
+
+#if defined(HAVE_cpu_context)
+extern noreturn void arch_user_return(cpu_context*ctx);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif

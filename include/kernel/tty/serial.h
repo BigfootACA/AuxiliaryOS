@@ -1,0 +1,85 @@
+#ifndef _KERNEL_DRIVER_SERIAL_H
+#define _KERNEL_DRIVER_SERIAL_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/log.h>
+
+typedef struct serial_driver serial_driver;
+typedef struct serial_tty serial_tty;
+#if defined(HAVE_bool)
+typedef int(*serial_getc)(device*dev,bool nonblock,uint8_t*c);
+typedef int(*serial_putc)(device*dev,bool nonblock,uint8_t c);
+typedef size_t(*serial_read)(device*dev,bool nonblock,uint8_t*str,size_t len);
+typedef ssize_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags);
+typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
+typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
+typedef int(*serial_data_tx_drain)(device*dev);
+
+#define SERIAL_WRITE_ONLCR BIT(0)
+
+#if defined(HAVE_driver)
+struct serial_tty{
+	const char*name_prefix;
+	unsigned index;
+	unsigned major;
+	unsigned minor;
+	unsigned count;
+};
+
+struct serial_driver{
+	driver driver;
+	serial_tty tty;
+	serial_getc getc;
+	serial_putc putc;
+	serial_read read;
+	serial_write write;
+	serial_data_rx_wait rx_wait;
+	serial_data_rx_wait rx_event_wait;
+	serial_data_tx_wait tx_wait;
+	serial_data_tx_drain tx_drain;
+};
+#endif
+#endif
+
+#if defined(HAVE_log_level)
+extern int serial_logger_register(device*dev,log_level level);
+extern int serial_logger_register_locked(device*dev,log_level level);
+#endif
+extern int serial_logger_unregister(device*dev);
+extern int serial_logger_unregister_locked(device*dev);
+extern int serial_call_drain(device*dev);
+extern int serial_call_drain_locked(device*dev);
+extern void serial_drain_all(void);
+#if defined(HAVE_bool)
+#if defined(HAVE_uint8_t)
+extern int serial_call_rx_event_wait(device*dev,bool nonblock);
+extern int serial_call_getc(device*dev,bool nonblock,uint8_t*c);
+extern int serial_call_getc_locked(device*dev,bool nonblock,uint8_t*c);
+extern int serial_call_putc(device*dev,bool nonblock,uint8_t c);
+extern int serial_call_putc_locked(device*dev,bool nonblock,uint8_t c);
+#endif
+#if defined(HAVE_ssize_t)
+#if defined(HAVE_size_t)
+extern ssize_t serial_call_read(device*dev,bool nonblock,uint8_t*str,size_t len);
+extern ssize_t serial_call_read_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
+extern ssize_t serial_call_write(device*dev,bool nonblock,uint8_t*str,size_t len);
+extern ssize_t serial_call_write_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
+extern ssize_t serial_call_write_flags(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+);
+extern ssize_t serial_call_write_flags_locked(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+);
+#endif
+extern ssize_t serial_print(device*dev,const char*str);
+extern ssize_t serial_print_locked(device*dev,const char*str);
+extern ssize_t serial_print_first(const char*str);
+#if defined(cdecl_attr_printf)
+extern ssize_t serial_printf(device*dev,const char*fmt,...) cdecl_attr_printf(2,3);
+#endif
+#endif
+#endif
+#endif

@@ -1,0 +1,404 @@
+#ifndef _KERNEL_DRIVER_H
+#define _KERNEL_DRIVER_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdarg.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct driver driver;
+typedef struct device device;
+typedef struct device_mem device_mem;
+typedef union device_feature device_feature;
+typedef union driver_feature driver_feature;
+typedef enum driver_type driver_type;
+typedef enum device_status device_status;
+typedef int(*driver_probe)(device*dev);
+typedef int(*driver_remove)(device*dev);
+#define HAVE_driver_probe
+#define HAVE_driver_remove
+
+#if defined(UINT64_MAX)
+enum driver_type{
+	DRIVER_NONE,
+	DRIVER_SYSTEM,            // root device
+	DRIVER_GENERIC,           // generic device
+	DRIVER_BUS,               // system bus
+	DRIVER_CLOCK,             // clock
+	DRIVER_TIMER,             // timer
+	DRIVER_REG,               // regulator
+	DRIVER_PINCTRL,           // pin controller
+	DRIVER_INTC,              // interrupt controller
+	DRIVER_SERIAL,            // uart / serial
+	DRIVER_WATCHDOG,          // watchdog timer
+	DRIVER_DISPLAY,           // frame buffer display
+	DRIVER_SPI_BUS,           // spi master host controller
+	DRIVER_I2C_BUS,           // i2c master host controller
+	DRIVER_MDIO,              // management data bus
+	DRIVER_NET_PHY,           // Ethernet transceiver
+	DRIVER_NET,               // Ethernet MAC
+	DRIVER_MAX = UINT64_MAX,
+};
+#define HAVE_driver_type
+
+enum device_status{
+	DEVICE_NONE,
+	DEVICE_STOPPED,
+	DEVICE_PROBING,
+	DEVICE_STARTED,
+	DEVICE_REMOVING,
+	DEVICE_FAILED,
+	DEVICE_DEFERRED,
+	DEVICE_MAX = UINT64_MAX,
+};
+#define HAVE_device_status
+#endif
+
+union driver_feature{
+	char pad[16];
+	struct{
+		#if defined(HAVE_uint64_t)
+		uint64_t num1;
+		#endif
+	};
+	struct{
+		#if defined(HAVE_bool)
+		bool mmio:1;
+		bool early:1;
+		bool console:1;
+		bool logger:1;
+		bool translatable:1;
+		/* Probe only after the DT interrupt controller is running. */
+		bool irq:1;
+		/* The DRIVER_BUS object embeds bus_driver and supplies translate. */
+		bool bus_translate:1;
+		#endif
+	};
+};
+#define HAVE_driver_feature
+
+union device_feature{
+	char pad[16];
+	struct{
+		#if defined(HAVE_uint64_t)
+		uint64_t num1;
+		#endif
+	};
+	struct{
+		#if defined(HAVE_bool)
+		bool console:1;
+		bool logger:1;
+		bool early:1;
+		#endif
+	};
+};
+#define HAVE_device_feature
+
+#if defined(HAVE_uintptr_t)&&defined(HAVE_uintn_t)
+struct device_mem{
+	device_mem*next;
+	uint64_t base;
+	uint64_t real;
+	uint64_t length;
+};
+#define HAVE_device_mem
+#endif
+
+#if \
+	defined(HAVE_driver_type)&&\
+	defined(HAVE_size_t)&&\
+	defined(HAVE_driver_feature)&&\
+	defined(HAVE_driver_probe)
+struct driver{
+	char id[64];
+	char name[256];
+	driver_type type;
+	size_t data_size;
+	void*data_init;
+	#if defined(HAVE_of_match)
+	of_match*of;
+	#else
+	void*of;
+	#endif
+	driver_feature features;
+	driver_probe probe;
+	driver_remove remove;
+};
+#define HAVE_driver
+#endif
+
+#if \
+	defined(HAVE_device_mem)&&\
+	defined(HAVE_driver)&&\
+	defined(HAVE_device_feature)&&\
+	defined(HAVE_device_status)
+struct device{
+	char id[64];
+	#if defined(HAVE_of_node)
+	of_node of;
+	#else
+	char of[24];
+	#endif
+	device_mem*res;
+	const driver*driver;
+	device_feature features;
+	device_status status;
+	device*parent;
+	#if defined(HAVE_list)
+	list_ext*children;
+	#else
+	void*resv1;
+	#endif
+	#if defined(HAVE_spinlock)
+	spinlock lock;
+	spinlock tx_lock;
+	#else
+	char resv2[sizeof(void*)*4];
+	#endif
+	void*data;
+	uint64_t dma_mask;
+	uint64_t coherent_dma_mask;
+	uint32_t dma_requester_id;
+	bool dma_requester_valid;
+	bool unregistering;
+	bool remove_pending;
+};
+#define HAVE_device
+#endif
+
+extern device*drv_system;
+#if defined(HAVE_list)
+extern list_ext*drv_devices;
+#endif
+extern const driver*driver_find_by_id(const char*id);
+#if defined(HAVE_of_match)
+extern const driver*driver_find_by_compatible(const char*comp,int len,of_match**match);
+#endif
+#if defined(HAVE_fdt)&&defined(HAVE_of_match)
+extern const driver*driver_find_by_node(fdt fdt,int off,of_match**match);
+#endif
+#if defined(HAVE_fdt)
+extern fdt device_get_fdt(device*dev);
+extern fdt device_get_fdt_locked(device*dev);
+extern device*device_find_by_node(fdt fdt,int node);
+extern device*device_find_by_node_locked(fdt fdt,int node);
+#endif
+#if defined(HAVE_size_t)
+extern size_t device_probe_all(void);
+extern size_t device_probe_all_locked(void);
+extern size_t device_probe_type(driver_type type);
+extern size_t device_probe_type_locked(driver_type type);
+#endif
+extern int driver_call_probe(device*dev);
+extern int driver_call_probe_locked(device*dev);
+extern int driver_call_remove(device*dev);
+extern device*device_find_by_type(driver_type type);
+extern device*device_find_by_type_locked(driver_type type);
+extern device*device_find_by_id(const char*id);
+extern device*device_find_by_id_locked(const char*id);
+extern device*device_find_by_driver_id(const char*id);
+extern device*device_find_by_driver_id_locked(const char*id);
+extern void device_mem_free_all(device*dev);
+extern device*device_init_model(void);
+#if defined(HAVE_uintptr_t)
+extern device_mem*device_mem_get(device*dev,uintptr_t base);
+extern device_mem*device_mem_get_locked(device*dev,uintptr_t base);
+#if defined(HAVE_uintn_t)
+extern device_mem*device_mem_add(device*dev,uintptr_t base,uintn_t length);
+extern device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length);
+#endif
+extern int device_mem_remove(device*dev,uintptr_t base);
+extern int device_mem_remove_locked(device*dev,uintptr_t base);
+#endif
+#if defined(HAVE_of_node)
+extern int device_fill_of_node(device*dev,of_node*info);
+extern int device_fill_of_node_locked(device*dev,of_node*info);
+extern int device_fill_of_node_with_parent(device*dev,of_node*info,int parent_node);
+extern int device_fill_of_node_with_parent_locked(device*dev,of_node*info,int parent_node);
+#endif
+extern device*device_create_by_driver(const driver*drv);
+extern int device_register_locked(device*parent,device*dev);
+extern int device_register(device*parent,device*dev);
+/* Unpublish and stop a device. The allocation remains caller-owned because
+ * device_find_*() currently returns non-refcounted pointers. */
+extern int device_unregister(device*dev);
+extern void device_retranslate(device*dev);
+extern void device_retranslate_locked(device*dev);
+extern void driver_scan_all(void);
+extern void driver_scan_all_locked(void);
+#if defined(HAVE_log_level)
+#if defined(HAVE_va_list)
+extern void dev_vprintf(const device*dev,log_level level,const char*fmt,va_list va);
+#endif
+extern void dev_print(const device*dev,log_level level,const char*str);
+#define r_dev_print(r,dev,level,str) do{\
+	dev_print(dev,level,str);\
+	return r;\
+}while(0)
+#define e_dev_print(r,dev,level,str) do{\
+	dev_print(dev,level,str);\
+	RET(r);\
+}while(0)
+#if defined(cdecl_attr_printf)
+extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdecl_attr_printf(3,4);
+#define r_dev_printf(r,dev,level,fmt...) do{\
+	dev_printf(dev,level,fmt);\
+	return r;\
+}while(0)
+#define e_dev_printf(r,dev,level,fmt...) do{\
+	dev_printf(dev,level,fmt);\
+	RET(r);\
+}while(0)
+#define dev_verb(dev,fmt...)           dev_printf(dev,LOG_VERBOSE,fmt)
+#define dev_verbose(dev,fmt...)        dev_printf(dev,LOG_VERBOSE,fmt)
+#define dev_dbg(dev,fmt...)            dev_printf(dev,LOG_DEBUG,fmt)
+#define dev_debug(dev,fmt...)          dev_printf(dev,LOG_DEBUG,fmt)
+#define dev_info(dev,fmt...)           dev_printf(dev,LOG_INFO,fmt)
+#define dev_notice(dev,fmt...)         dev_printf(dev,LOG_NOTICE,fmt)
+#define dev_warn(dev,fmt...)           dev_printf(dev,LOG_WARNING,fmt)
+#define dev_warning(dev,fmt...)        dev_printf(dev,LOG_WARNING,fmt)
+#define dev_err(dev,fmt...)            dev_printf(dev,LOG_ERROR,fmt)
+#define dev_error(dev,fmt...)          dev_printf(dev,LOG_ERROR,fmt)
+#define dev_crit(dev,fmt...)           dev_printf(dev,LOG_CRITIAL,fmt)
+#define dev_critical(dev,fmt...)       dev_printf(dev,LOG_CRITIAL,fmt)
+#define dev_alert(dev,fmt...)          dev_printf(dev,LOG_ALERT,fmt)
+#define dev_emerg(dev,fmt...)          dev_printf(dev,LOG_EMERG,fmt)
+#define dev_emergency(dev,fmt...)      dev_printf(dev,LOG_EMERG,fmt)
+#define r_dev_verb(r,dev,fmt...) do{\
+	dev_verb(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_verbose(r,dev,fmt...) do{\
+	dev_verbose(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_dbg(r,dev,fmt...) do{\
+	dev_dbg(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_debug(r,dev,fmt...) do{\
+	dev_debug(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_info(r,dev,fmt...) do{\
+	dev_info(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_notice(r,dev,fmt...) do{\
+	dev_notice(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_warn(r,dev,fmt...) do{\
+	dev_warn(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_warning(r,dev,fmt...) do{\
+	dev_warning(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_err(r,dev,fmt...) do{\
+	dev_err(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_error(r,dev,fmt...) do{\
+	dev_error(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_crit(r,dev,fmt...) do{\
+	dev_crit(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_critical(r,dev,fmt...) do{\
+	dev_critical(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_alert(r,dev,fmt...) do{\
+	dev_alert(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_emerg(r,dev,fmt...) do{\
+	dev_emerg(dev,fmt);\
+	return r;\
+}while(0)
+#define r_dev_emergency(r,dev,fmt...) do{\
+	dev_emergency(dev,fmt);\
+	return r;\
+}while(0)
+#define e_dev_verb(r,dev,fmt...) do{\
+	dev_verb(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_verbose(r,dev,fmt...) do{\
+	dev_verbose(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_dbg(r,dev,fmt...) do{\
+	dev_dbg(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_debug(r,dev,fmt...) do{\
+	dev_debug(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_info(r,dev,fmt...) do{\
+	dev_info(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_notice(r,dev,fmt...) do{\
+	dev_notice(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_warn(r,dev,fmt...) do{\
+	dev_warn(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_warning(r,dev,fmt...) do{\
+	dev_warning(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_err(r,dev,fmt...) do{\
+	dev_err(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_error(r,dev,fmt...) do{\
+	dev_error(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_crit(r,dev,fmt...) do{\
+	dev_crit(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_critical(r,dev,fmt...) do{\
+	dev_critical(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_alert(r,dev,fmt...) do{\
+	dev_alert(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_emerg(r,dev,fmt...) do{\
+	dev_emerg(dev,fmt);\
+	RET(r);\
+}while(0)
+#define e_dev_emergency(r,dev,fmt...) do{\
+	dev_emergency(dev,fmt);\
+	RET(r);\
+}while(0)
+#endif
+#endif
+#if defined(INITDATA)&&defined(HAVE_initdata_type)
+#define REGISTER_DRIVER(_driver) INITDATA(driver_##_driver,INITDATA_DRIVER,&_driver)
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif

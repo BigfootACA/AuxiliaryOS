@@ -1,0 +1,245 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Task (thread) description and scheduler interface
+ *
+ */
+
+#ifndef _KERNEL_TASK_H
+#define _KERNEL_TASK_H
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef enum task_scope task_scope;
+typedef enum task_state task_state;
+typedef struct task task;
+typedef struct wait_queue wait_queue;
+typedef struct wait_queue_entry wait_queue_entry;
+typedef struct task_info_snapshot task_info_snapshot;
+struct file;
+
+enum task_scope{
+	TASK_KERN,
+	TASK_USER,
+};
+
+/*
+ * Task life cycle:
+ *
+ *   task_new / task_init_kernel      -> TASK_NEW
+ *   task_start                       -> TASK_READY   (on the run queue)
+ *   schedule picks it                -> TASK_RUNNING (owns a cpu)
+ *   task_block / task_msleep         -> TASK_SLEEP / TASK_UNINTERRUPT
+ *   task_wake                        -> TASK_READY
+ *   task_exit                        -> TASK_ZOMBIE  (exit code readable)
+ *   reaped by task_join / the reaper -> TASK_DEAD    (memory released)
+ *
+ * TASK_RUNNING is kept as value 0 so that a zeroed task looks running
+ * instead of accidentally looking runnable.
+ */
+enum task_state{
+	TASK_RUNNING,      // currently executing on a cpu
+	TASK_UNINTERRUPT,  // blocked, will not be woken by signals
+	TASK_SLEEP,        // blocked, interruptible
+	TASK_NEW,          // initialized, never scheduled yet
+	TASK_READY,        // runnable, waiting on the run queue
+	TASK_STOPPED,      // stopped by a job-control signal
+	TASK_ZOMBIE,       // finished, waiting to be reaped
+	TASK_DEAD,         // reaped, about to be released
+};
+
+/* task.node belongs only to the scheduler; waits use wait_queue_entry. */
+enum task_queue_kind{
+	TASK_QUEUE_NONE,
+	TASK_QUEUE_READY,
+	TASK_QUEUE_WAIT,
+};
+
+#if defined(HAVE_pid_t)
+struct task_info_snapshot{
+	pid_t pid;
+	pid_t ppid;
+	pid_t pgid;
+	pid_t sid;
+	task_state state;
+	int priority;
+	char name[64];
+};
+#define HAVE_task_info_snapshot
+#endif
+
+// smaller value means higher priority
+#define TASK_PRIORITY_HIGHEST 0
+#define TASK_PRIORITY_DEFAULT 16
+#define TASK_PRIORITY_LOWEST  31
+#define TASK_PRIORITY_IDLE    32
+
+// how many scheduler ticks a task may run before being preempted
+#define TASK_SLICE_DEFAULT 10
+
+// Linux-compatible OOM adjustment range; the minimum disables selection
+#define OOM_SCORE_ADJ_MIN (-1000)
+#define OOM_SCORE_ADJ_MAX 1000
+
+// written at the lowest address of a kernel stack to detect overflow
+#define TASK_STACK_MAGIC ULL(0x5453544B4E52454B)
+
+#if defined(HAVE_list)
+struct wait_queue{
+	list_queue waiters;
+	const char*name;
+	uint64_t generation;
+};
+#define HAVE_wait_queue
+#define wait_queue_initiator(_name) \
+	(wait_queue){.waiters=list_queue_initiator,.name=(_name),.generation=0}
+
+/*
+ * A waiter is separate from task.node because one sleeping task may need to
+ * subscribe to several independent event sources. sched_lock protects both
+ * links and guarantees that waking one entry detaches all of the task's
+ * other entries before the task becomes runnable.
+ */
+struct wait_queue_entry{
+	list queue_node;
+	list task_node;
+	wait_queue*queue;
+	task*owner;
+	bool exclusive;
+};
+#define HAVE_wait_queue_entry
+#define wait_queue_entry_initiator \
+	(wait_queue_entry){{NULL,NULL},{NULL,NULL},NULL,NULL,false}
+#endif
+
+#if \
+	defined(HAVE_pid_t)&&\
+	defined(HAVE_size_t)&&\
+	defined(HAVE_bool)&&\
+	defined(HAVE_uint64_t)&&\
+	defined(HAVE_list)&&\
+	defined(HAVE_wait_queue)&&\
+	defined(HAVE_cpu_context)
+struct task{
+	// linkage into the run queue or into a wait queue
+	list node;
+	enum task_queue_kind queue_kind;
+	// independent linkage for deadline ordered sleeps
+	list timer_node;
+	bool timed_queued;
+	// linkage into the global task list
+	list all;
+	pid_t pid;
+	/* Linux thread-group id. Process leaders have tgid == pid. */
+	pid_t tgid;
+	// scheduler ownership plus short-lived lookup/snapshot references
+	int refs;
+	// process relationship and job-control identity
+	pid_t ppid;
+	pid_t pgid;
+	pid_t sid;
+	list_ext*mem;
+	char*name;
+	/* NUL-separated argv as exported through /proc/<pid>/cmdline. */
+	char*cmdline;
+	size_t cmdline_len;
+	void*stack;
+	size_t stack_len;
+	task_scope scope;
+	task_state state;
+	void*entrypoint;
+	void*arg;
+	// scheduling parameters
+	int priority;
+	/* POSIX nice value retained exactly; priority is the scheduler mapping. */
+	int nice_value;
+	/*
+	 * Which run queue this task was put in. Priority can change while a
+	 * task is queued, so the queue it is actually in has to be recorded
+	 * rather than recomputed, or it would be taken out of the wrong one.
+	 */
+	unsigned queued_priority;
+	int slice;
+	// exit status, valid once the state is TASK_ZOMBIE
+	int exit_code;
+	int exit_signal;
+	int oom_score_adj;
+	int stop_signal;
+	bool stop_reported;
+	// wake up deadline in milliseconds, 0 when not sleeping on time
+	uint64_t wake_at;
+	// number of times this task was switched in
+	uint64_t switches;
+	uint64_t runtime_ms;
+	uint64_t run_started_ms;
+	// cpu currently running this task, NULL when not running
+	struct cpu*oncpu;
+	// first wait queue this task is blocked on, retained for diagnostics
+	wait_queue*waiting;
+	// all active wait subscriptions, including the embedded legacy entry
+	list_queue wait_entries;
+	wait_queue_entry wait_entry;
+	// user address space, NULL for a kernel only task
+	struct mm_struct*mm;
+	/*
+	 * Open file descriptors, NULL for a kernel only task. Declared through
+	 * an incomplete struct so that holding a task does not require the
+	 * descriptor header, the same way mm_struct is handled.
+	 */
+	struct fd_table*files;
+	// current working directory, held by reference
+	struct file*cwd;
+	// pending and blocked signals, and what to do with them
+	struct signal_state*signals;
+	// entry point and stack of the user image, once one has been loaded
+	uintn_t user_entry;
+	uintn_t user_stack;
+	/* User thread pointer restored into TPIDR_EL0/TPIDRURW on each switch. */
+	uintn_t user_tls;
+	/* CLONE_CHILD_CLEARTID address, cleared and futex-woken at thread exit. */
+	uintn_t clear_child_tid;
+	/*
+	 * The trap frame of the syscall currently being serviced, or NULL.
+	 * fork needs it: the child has to resume from exactly where its parent
+	 * trapped, with a different value in x0.
+	 */
+	cpu_context*trap_ctx;
+	// tasks blocked in task_join waiting for this one to exit
+	wait_queue exited;
+	// set by the scheduler tick to ask for a reschedule
+	bool need_resched;
+	// idle tasks never enter the run queue
+	bool is_idle;
+	// selected by an OOM event; prevents duplicate concurrent selection
+	bool oom_victim;
+	// exit detached mm but has not finished returning its pages yet
+	bool mm_releasing;
+	// direct reclaim temporarily keeps this task off every cpu
+	bool mm_reclaiming;
+	bool reclaim_wake_pending;
+	bool reclaim_was_ready;
+	// detached tasks are released by the reaper instead of task_join
+	bool detached;
+	/* Task-scoped performance events are serialized independently of sched_lock. */
+	spinlock perf_lock;
+	struct perf_task_event*perf_events;
+	bool perf_exited;
+	// keep the (large) cpu context last
+	cpu_context ctx;
+};
+#define HAVE_task
+#endif
+
+#include<kernel/task/task-api.h>
+#ifdef __cplusplus
+}
+#endif
+#endif
