@@ -1,0 +1,559 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include"output-private.h"
+#include<kernel/core/log.h>
+
+const display_timing display_default_timings[]={
+	{
+		.id=0,
+		.clock_khz=25175,
+		.hdisplay=640,
+		.hsync_start=656,
+		.hsync_end=752,
+		.htotal=800,
+		.vdisplay=480,
+		.vsync_start=490,
+		.vsync_end=492,
+		.vtotal=525,
+		.flags=DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC,
+	},{
+		.id=1,
+		.clock_khz=40000,
+		.hdisplay=800,
+		.hsync_start=840,
+		.hsync_end=968,
+		.htotal=1056,
+		.vdisplay=600,
+		.vsync_start=601,
+		.vsync_end=605,
+		.vtotal=628,
+		.flags=DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC,
+	},{
+		.id=2,
+		.clock_khz=65000,
+		.hdisplay=1024,
+		.hsync_start=1048,
+		.hsync_end=1184,
+		.htotal=1344,
+		.vdisplay=768,
+		.vsync_start=771,
+		.vsync_end=777,
+		.vtotal=806,
+		.flags=DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC|DISPLAY_TIMING_PREFERRED,
+	},{
+		.id=3,
+		.clock_khz=74250,
+		.hdisplay=1280,
+		.hsync_start=1390,
+		.hsync_end=1430,
+		.htotal=1650,
+		.vdisplay=720,
+		.vsync_start=725,
+		.vsync_end=730,
+		.vtotal=750,
+		.flags=DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC,
+	},{
+		.id=4,
+		.clock_khz=148500,
+		.hdisplay=1920,
+		.hsync_start=2008,
+		.hsync_end=2052,
+		.htotal=2200,
+		.vdisplay=1080,
+		.vsync_start=1084,
+		.vsync_end=1089,
+		.vtotal=1125,
+		.flags=DISPLAY_TIMING_PHSYNC|DISPLAY_TIMING_PVSYNC,
+	},
+};
+
+const size_t display_default_timing_count=ARRAYLEN(display_default_timings);
+
+int display_output_timing_check(const display_timing*mode){
+	bool invalid;
+	invalid=!mode||!mode->clock_khz||!mode->hdisplay||!mode->vdisplay||
+		mode->hdisplay>mode->hsync_start||mode->hsync_start>mode->hsync_end||
+		mode->hsync_end>mode->htotal||mode->vdisplay>mode->vsync_start||
+		mode->vsync_start>mode->vsync_end||mode->vsync_end>mode->vtotal;
+	if(unlikely(invalid))RET(EINVAL);
+	return 0;
+}
+
+int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*mode){
+	unsigned depth=0;
+	int r;
+	for(;bridge;bridge=bridge->next){
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES))RET(ELOOP);
+		if(bridge->ops&&bridge->ops->mode_valid){
+			r=bridge->ops->mode_valid(bridge,mode);
+			if(r)return r;
+		}
+	}
+	return 0;
+}
+
+static int display_bridge_pre_enable(display_bridge*bridge,const display_timing*mode){
+	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGES];
+	size_t count=0;
+	int r;
+	for(;bridge;bridge=bridge->next){
+		if(unlikely(count>=ARRAYLEN(chain)))RET(ELOOP);
+		chain[count++]=bridge;
+	}
+	while(count--)if(chain[count]->ops&&chain[count]->ops->atomic_pre_enable){
+		r=chain[count]->ops->atomic_pre_enable(chain[count],mode);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static int display_bridge_enable(display_bridge*bridge,const display_timing*mode){
+	unsigned depth=0;
+	int r;
+	for(;bridge;bridge=bridge->next){
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES))RET(ELOOP);
+		if(bridge->ops&&bridge->ops->atomic_enable){
+			r=bridge->ops->atomic_enable(bridge,mode);
+			if(r)return r;
+		}
+	}
+	return 0;
+}
+
+static void display_bridge_disable(display_bridge*bridge){
+	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGES];
+	size_t count=0;
+	for(;bridge&&count<ARRAYLEN(chain);bridge=bridge->next)chain[count++]=bridge;
+	for(size_t i=0;i<count;i++)if(chain[i]->ops&&chain[i]->ops->atomic_disable)
+		chain[i]->ops->atomic_disable(chain[i]);
+	while(count--)if(chain[count]->ops&&chain[count]->ops->atomic_post_disable)
+		chain[count]->ops->atomic_post_disable(chain[count]);
+}
+
+void display_output_disable_locked(display_output*output){
+	display_bridge*bridge;
+	bool changed;
+	if(unlikely(!output))return;
+	bridge=output->connector?output->connector->bridge:NULL;
+	changed=output->active||output->hardware_composed||
+		(output->crtc&&output->crtc->enabled)||
+		(output->encoder&&output->encoder->enabled);
+	if(output->active&&output->plane&&output->plane->ops&&output->plane->ops->disable)
+		output->plane->ops->disable(output->plane,output->crtc);
+	if(output->active)display_bridge_disable(bridge);
+	if(output->crtc&&output->crtc->enabled&&output->crtc->ops&&output->crtc->ops->atomic_disable)
+		output->crtc->ops->atomic_disable(output->crtc);
+	if(output->encoder&&output->encoder->enabled&&output->encoder->ops&&output->encoder->ops->atomic_disable)
+		output->encoder->ops->atomic_disable(output->encoder);
+	output->active=false,output->hardware_composed=false;
+	if(output->crtc)output->crtc->enabled=false;
+	if(output->encoder)output->encoder->enabled=false;
+	if(changed)output->generation++;
+}
+
+static int display_output_detect_locked(
+	display_output*output,display_connector_status*status
+){
+	display_connector_status detected;
+	if(unlikely(!output||!output->connector))RET(EINVAL);
+	detected=output->connector->status;
+	if(output->connector->ops&&output->connector->ops->detect)
+		detected=output->connector->ops->detect(output->connector);
+	if(unlikely(detected>DISPLAY_CONNECTOR_STATUS_DISCONNECTED))RET(EINVAL);
+	if(output->connector->status!=detected){
+		output->connector->status=detected;
+		output->generation++;
+	}
+	if(detected==DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
+		display_output_disable_locked(output);
+	if(status)*status=detected;
+	return 0;
+}
+
+int display_output_detect(display_output*output,display_connector_status*status){
+	int r;
+	if(unlikely(!output))RET(EINVAL);
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(unlikely(!output->registered||output->unregistering))r=ENODEV;
+	else r=display_output_detect_locked(output,status);
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_disable(display_output*output){
+	int r=0;
+	if(unlikely(!output))RET(EINVAL);
+	CHKRET(mutex_lock(&output->commit_lock));
+	if(unlikely(!output->registered||output->unregistering))r=ENODEV;
+	else display_output_disable_locked(output);
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_enable_locked(display_output*output,size_t index){
+	const display_timing*mode=&output->timings[index];
+	display_bridge*bridge=output->connector->bridge;
+	int r;
+	if((r=display_bridge_pre_enable(bridge,mode))!=0){
+		display_bridge_disable(bridge);
+		return r;
+	}
+	if(output->encoder->ops&&output->encoder->ops->atomic_enable){
+		r=output->encoder->ops->atomic_enable(output->encoder,mode);
+		if(r)goto fail_bridge;
+	}
+	output->encoder->enabled=true;
+	if(output->crtc->ops&&output->crtc->ops->atomic_enable){
+		r=output->crtc->ops->atomic_enable(output->crtc,mode);
+		if(r)goto fail_encoder;
+	}
+	output->crtc->enabled=true;
+	if((r=display_bridge_enable(bridge,mode))!=0)goto fail_crtc;
+	output->current_mode=index;
+	output->active=true;
+	output->generation++;
+	return 0;
+fail_crtc:
+	if(output->crtc->ops&&output->crtc->ops->atomic_disable)
+		output->crtc->ops->atomic_disable(output->crtc);
+	output->crtc->enabled=false;
+fail_encoder:
+	if(output->encoder->ops&&output->encoder->ops->atomic_disable)
+		output->encoder->ops->atomic_disable(output->encoder);
+	output->encoder->enabled=false;
+fail_bridge:
+	display_bridge_disable(bridge);
+	return r;
+}
+
+int display_output_set_timing(display_output*output,size_t index){
+	const display_timing*mode;
+	display_bridge*bridge;
+	display_connector_status status;
+	size_t previous;
+	bool restore;
+	bool invalid;
+	int r,rollback;
+	if(unlikely(!output))RET(EINVAL);
+	CHKRET(mutex_lock(&output->commit_lock));
+	invalid=!output->pipeline||!output->crtc||!output->encoder||!output->connector||
+		!output->registered||output->unregistering||index>=output->mode_count;
+	if(unlikely(invalid)){
+		r=ENODEV;
+		goto out;
+	}
+	mode=&output->timings[index],bridge=output->connector->bridge;
+	if((r=display_output_timing_check(mode))!=0)goto out;
+	if((r=display_output_detect_locked(output,&status))!=0)goto out;
+	if(status==DISPLAY_CONNECTOR_STATUS_DISCONNECTED){
+		r=ENODEV;
+		goto out;
+	}
+	if(output->connector->ops&&output->connector->ops->mode_valid){
+		r=output->connector->ops->mode_valid(output->connector,mode);
+		if(r)goto out;
+	}
+	if(output->encoder->ops&&output->encoder->ops->mode_valid){
+		r=output->encoder->ops->mode_valid(output->encoder,mode);
+		if(r)goto out;
+	}
+	if(output->crtc->ops&&output->crtc->ops->mode_valid){
+		r=output->crtc->ops->mode_valid(output->crtc,mode);
+		if(r)goto out;
+	}
+	if((r=display_output_bridge_mode_valid(bridge,mode))!=0)goto out;
+	if(output->active&&output->current_mode==index){
+		r=0;
+		goto out;
+	}
+	previous=output->current_mode;
+	restore=output->active&&previous<output->mode_count;
+	if(output->active)display_output_disable_locked(output);
+	r=display_output_enable_locked(output,index);
+	if(r&&restore){
+		rollback=display_output_enable_locked(output,previous);
+		if(rollback)dev_error(
+			output->dev,"failed to restore display mode %zu: %s",
+			previous,strerror(rollback)
+		);
+	}
+out:
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+static int display_pipeline_set_mode(device*dev,const display_mode*mode){
+	display_output*output=dev?dev->data:NULL;
+	if(unlikely(!output||!mode))RET(EINVAL);
+	for(size_t i=0;i<output->mode_count;i++)
+		if(output->modes[i].id==mode->id)return display_output_set_timing(output,i);
+	RET(ENOENT);
+}
+
+static int display_pipeline_compose(device*dev,const display_layer_view*layers,size_t layer_count,const area*dirty){
+	display_output*output=dev?dev->data:NULL;
+	const display_timing*mode;
+	bool composed;
+	bool invalid;
+	int r;
+	(void)dirty;
+	if(unlikely(!output))RET(ENODEV);
+	CHKRET(mutex_lock(&output->commit_lock));
+	invalid=!output->plane||!output->active||output->current_mode>=output->mode_count;
+	if(unlikely(invalid)){
+		r=ENODEV;
+		goto out;
+	}
+	mode=&output->timings[output->current_mode];
+	if(layer_count>output->plane->max_layers){
+		if(output->hardware_composed)output->generation++;
+		output->hardware_composed=false;
+		r=ENOTSUP;
+		goto out;
+	}
+	if(output->plane->ops->check){
+		r=output->plane->ops->check(output->plane,output->crtc,mode,layers,layer_count);
+		if(r){
+			if(output->hardware_composed)output->generation++;
+			output->hardware_composed=false;
+			goto out;
+		}
+	}
+	r=output->plane->ops->commit(output->plane,output->crtc,mode,layers,layer_count);
+	composed=r==0;
+	if(output->hardware_composed!=composed)output->generation++;
+	output->hardware_composed=composed;
+out:
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+static int display_pipeline_flush(device*dev,const area*dirty){
+	display_output*output=dev?dev->data:NULL;
+	display_layer_view view;
+	screen*scr;
+	const display_timing*mode;
+	bool invalid;
+	int r;
+	(void)dirty;
+	if(unlikely(!output))RET(ENODEV);
+	CHKRET(mutex_lock(&output->commit_lock));
+	scr=display_get_screen(dev);
+	invalid=!output->active||!output->plane||!scr||output->current_mode>=output->mode_count;
+	if(unlikely(invalid)){
+		r=ENODEV;
+		goto out;
+	}
+	mode=&output->timings[output->current_mode];
+	if(!output->display.layers_managed||!output->hardware_composed){
+		view=(display_layer_view){
+			.info={
+				.id=0,
+				.state={
+					.opacity=255,
+					.visible=true,
+					.opaque=true,
+				},
+				.buffer_size=scr->buffer_size,
+				.width=scr->width,
+				.height=scr->height,
+				.stride=scr->stride,
+				.format=scr->format,
+			},
+			.buffer=scr->buffer,
+		};
+		r=output->plane->ops->commit(output->plane,output->crtc,mode,&view,1);
+		if(r)goto out;
+	}
+	dma_sync_single_for_device(dev,output->scanout_dma,output->scanout_size,DMA_TO_DEVICE);
+	if(output->crtc->ops&&output->crtc->ops->atomic_flush)
+		r=output->crtc->ops->atomic_flush(output->crtc);
+	else r=0;
+out:
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+const display_ops display_pipeline_ops={
+	.set_mode=display_pipeline_set_mode,
+	.compose=display_pipeline_compose,
+	.flush=display_pipeline_flush,
+};
+
+int display_output_deinit(display_output*output){
+	display_pipeline*pipeline;
+	device*dev;
+	void*scanout;
+	dma_addr_t scanout_dma;
+	size_t scanout_size;
+	bool display_registered;
+	int r=0;
+	if(unlikely(!output))RET(EINVAL);
+	pipeline=output->pipeline,dev=output->dev;
+	if(unlikely(!pipeline||!dev))RET(EINVAL);
+	CHKRET(mutex_lock(&output->commit_lock));
+	if((r=display_output_begin_unregister_locked(output))!=0){
+		mutex_unlock(&output->commit_lock);
+		return r;
+	}
+	display_registered=output->display.registered;
+	mutex_unlock(&output->commit_lock);
+	if(display_registered&&(r=display_device_unregister(&output->display))!=0){
+		(void)mutex_lock_uninterruptible(&output->commit_lock);
+		display_output_cancel_unregister_locked(output);
+		mutex_unlock(&output->commit_lock);
+		return r;
+	}
+	(void)mutex_lock_uninterruptible(&output->commit_lock);
+	display_output_disable_locked(output);
+	if((r=display_output_unregister_locked(output))!=0){
+		if(!display_registered)display_output_cancel_unregister_locked(output);
+		goto out;
+	}
+	scanout=output->scanout,scanout_dma=output->scanout_dma;
+	scanout_size=output->scanout_size;
+	output->scanout=NULL,output->scanout_dma=UINT64_MAX,output->scanout_size=0;
+	output->mode_count=0,output->current_mode=0;
+	output->registered=false,output->unregistering=false;
+	atomic_set(&output->references,0);
+	output->plane=NULL,output->crtc=NULL,output->encoder=NULL;
+	output->connector=NULL,output->pipeline=NULL,output->dev=NULL;
+	output->display.dev=NULL,output->display.modes=NULL;
+	output->display.screen.buffer=NULL,output->display.screen.buffer_size=0;
+	if(scanout)dma_free_coherent(dev,scanout_size,scanout,scanout_dma);
+out:
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+int display_output_init(
+	display_output*output,device*dev,display_pipeline*pipeline,
+	display_plane*plane,display_crtc*crtc,display_encoder*encoder,
+	display_connector*connector,const display_timing*modes,size_t mode_count
+){
+	display_timing detected[DISPLAY_MAX_TIMINGS];
+	size_t count=0,preferred=0,max_size=0,required;
+	uint64_t refresh;
+	bool bridge_attached_here=false,invalid,preferred_found=false;
+	int r;
+	invalid=!output||!dev||dev->data!=output||!pipeline||!pipeline->initialized||
+		!plane||!crtc||!encoder||!connector||output->pipeline||output->registered;
+	if(unlikely(invalid))RET(EINVAL);
+	if(connector->ops&&connector->ops->get_modes){
+		r=connector->ops->get_modes(connector,detected,ARRAYLEN(detected));
+		if(r>0){
+			modes=detected;
+			mode_count=(size_t)r;
+		}
+		else if(r!=0&&r!=ENODEV)return r;
+	}
+	if(!modes||!mode_count){
+		modes=display_default_timings;
+		mode_count=display_default_timing_count;
+	}
+	if(unlikely(mode_count>DISPLAY_MAX_TIMINGS))RET(E2BIG);
+	output->pipeline=pipeline,output->dev=dev,output->plane=plane,output->crtc=crtc;
+	output->encoder=encoder,output->connector=connector;
+	output->scanout_dma=UINT64_MAX;
+	output->active=false,output->hardware_composed=false;
+	output->registered=false,output->unregistering=false;
+	atomic_set(&output->references,0);
+	mutex_init(&output->commit_lock,"pipeline-output-commit");
+	for(size_t i=0;i<mode_count;i++){
+		if((r=display_output_timing_check(&modes[i]))!=0)goto fail_uninitialized;
+		if(unlikely(modes[i].hdisplay>SIZE_MAX/4U)){
+			r=EOVERFLOW;
+			goto fail_uninitialized;
+		}
+		for(size_t j=0;j<i;j++)if(modes[j].id==modes[i].id){
+			r=EEXIST;
+			goto fail_uninitialized;
+		}
+		output->timings[count]=modes[i];
+		refresh=(uint64_t)modes[i].clock_khz*1000000ULL/
+			((uint64_t)modes[i].htotal*modes[i].vtotal);
+		if(modes[i].flags&DISPLAY_TIMING_INTERLACE)refresh*=2;
+		output->modes[count]=(display_mode){
+			.id=modes[i].id,
+			.refresh_millihz=(uint32_t)MIN(refresh,UINT32_MAX),
+			.width=modes[i].hdisplay,
+			.height=modes[i].vdisplay,
+			.stride=(size_t)modes[i].hdisplay*4,
+			.format=FORMAT_BGRA8888,
+			.flags=(modes[i].flags&DISPLAY_TIMING_PREFERRED)?
+				DISPLAY_MODE_PREFERRED:0,
+		};
+		if((r=display_mode_required_size(&output->modes[count],&required))!=0)
+			goto fail_uninitialized;
+		output->modes[count].buffer_length=required;
+		if(required>max_size)max_size=required;
+		if(!preferred_found&&(modes[i].flags&DISPLAY_TIMING_PREFERRED)){
+			preferred=count;
+			preferred_found=true;
+		}
+		count++;
+	}
+	output->mode_count=count,output->scanout_size=max_size;
+	output->current_mode=preferred;
+	output->scanout=dma_alloc_coherent(dev,max_size,&output->scanout_dma);
+	if(unlikely(!output->scanout)){
+		r=errno?:ENOMEM;
+		dev_error(dev,"failed to allocate %zu-byte coherent scanout: %s",max_size,strerror(r));
+		goto fail_uninitialized;
+	}
+	encoder->possible_crtcs|=BIT(crtc->index);
+	crtc->possible_encoders|=BIT(encoder->index);
+	if(connector->ops&&connector->ops->detect)
+		connector->status=connector->ops->detect(connector);
+	if(connector->bridge){
+		for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next)
+			if(bridge->encoder){
+				r=EBUSY;
+				goto fail_dma;
+			}
+		if((r=display_bridge_attach(encoder,connector->bridge))!=0)goto fail_dma;
+		bridge_attached_here=true;
+	}
+	if((r=display_output_register(output))!=0)goto fail_dma;
+	if(connector->status!=DISPLAY_CONNECTOR_STATUS_DISCONNECTED){
+		r=display_output_set_timing(output,preferred);
+		if(r)goto fail_output;
+	}
+	r=display_device_init(&output->display,dev,output->scanout,max_size,output->modes,count,preferred);
+	if(r)goto fail_output;
+	return 0;
+fail_output:
+	(void)display_output_deinit(output);
+	return r;
+fail_dma:
+	dma_free_coherent(dev,max_size,output->scanout,output->scanout_dma);
+	output->scanout=NULL,output->scanout_dma=UINT64_MAX;
+	if(bridge_attached_here)for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next)
+		if(bridge->encoder==encoder)bridge->encoder=NULL;
+	goto fail_uninitialized;
+fail_uninitialized:
+	output->pipeline=NULL;
+	output->dev=NULL;
+	output->plane=NULL;
+	output->crtc=NULL;
+	output->encoder=NULL;
+	output->connector=NULL;
+	output->scanout=NULL;
+	output->scanout_dma=UINT64_MAX;
+	output->scanout_size=0;
+	output->mode_count=0;
+	output->registered=false;
+	output->unregistering=false;
+	atomic_set(&output->references,0);
+	return r;
+}
