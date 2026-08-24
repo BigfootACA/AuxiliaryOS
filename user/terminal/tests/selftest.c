@@ -1,0 +1,727 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../terminal-private.h"
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/mman.h>
+#include<sys/wait.h>
+
+#define MOCK_WINDOW_FD 100
+#define MOCK_PTY_FD 200
+#define MOCK_CHILD 77
+#define MOCK_PIXEL_WIDTH 640U
+#define MOCK_PIXEL_HEIGHT 480U
+#define MOCK_EVENT_CAPACITY 32U
+#define MOCK_IO_CAPACITY 16384U
+
+typedef struct terminal_mock terminal_mock;
+
+struct terminal_mock{
+	struct window_ioctl_caps caps;
+	struct window_ioctl_info info;
+	uint8_t pixels[MOCK_PIXEL_WIDTH*MOCK_PIXEL_HEIGHT*4];
+	uint8_t clipboard[256];
+	size_t clipboard_length;
+	uint64_t clipboard_generation;
+	unsigned clipboard_sets;
+	unsigned clipboard_queries;
+	unsigned clipboard_reads;
+	int clipboard_error;
+	bool clipboard_owned;
+	bool clipboard_stale_read;
+	uint8_t events[MOCK_EVENT_CAPACITY*sizeof(struct window_event)];
+	size_t event_read;
+	size_t event_length;
+	uint8_t pty_output[MOCK_IO_CAPACITY];
+	size_t pty_output_read;
+	size_t pty_output_length;
+	uint8_t pty_input[MOCK_IO_CAPACITY];
+	size_t pty_input_length;
+	char title[WINDOW_TITLE_MAX];
+	struct winsize spawn_size;
+	struct winsize resize_size;
+	unsigned opens;
+	unsigned closes;
+	unsigned maps;
+	unsigned unmaps;
+	unsigned creates;
+	unsigned destroys;
+	unsigned damages;
+	unsigned presents;
+	unsigned titles;
+	unsigned spawns;
+	unsigned resizes;
+	unsigned pty_closes;
+	unsigned waits;
+	int signals[4];
+	size_t signal_count;
+	int child_status;
+	bool window_created;
+	bool child_exited;
+	bool child_reaped;
+	bool pty_hup;
+};
+
+static terminal_mock mock;
+static unsigned failures;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static void mock_reset(void){
+	memset(&mock,0,sizeof(mock));
+	mock.caps=(struct window_ioctl_caps){
+		.version=WINDOW_ABI_VERSION,
+		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
+			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT,
+		.output_index=0,
+		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
+		.width=MOCK_PIXEL_WIDTH,
+		.height=MOCK_PIXEL_HEIGHT,
+		.preferred_format=WINDOW_FORMAT_ARGB8888,
+	};
+	mock.clipboard_generation=1;
+}
+
+static int mock_window_open(void*opaque,const char*path,int flags){
+	terminal_mock*state=opaque;
+	(void)flags;
+	if(strcmp(path,"/dev/window0")){errno=ENOENT;return -1;}
+	state->opens++;
+	return MOCK_WINDOW_FD;
+}
+
+static int mock_window_close(void*opaque,int fd){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	state->closes++;
+	return 0;
+}
+
+static int mock_window_create(terminal_mock*state,struct window_ioctl_create*request){
+	request->id=42;
+	state->info=(struct window_ioctl_info){
+		.version=WINDOW_ABI_VERSION,
+		.flags=request->flags,
+		.id=request->id,
+		.desktop_id=request->desktop_id,
+		.x=request->x,
+		.y=request->y,
+		.width=request->width,
+		.height=request->height,
+		.frame_width=request->width+request->border_width*2,
+		.frame_height=request->height+request->border_width*2,
+		.border_width=request->border_width,
+		.format=request->format,
+		.border_argb=request->border_argb,
+		.opacity=request->opacity,
+		.stride=(uint64_t)request->width*4,
+		.buffer_size=(uint64_t)request->width*request->height*4,
+		.map_size=(uint64_t)request->width*request->height*4,
+		.generation=1,
+	};
+	state->window_created=true,state->creates++;
+	return 0;
+}
+
+static int mock_window_ioctl(
+	void*opaque,int fd,unsigned long action,void*value
+){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	switch(action){
+	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=state->caps;return 0;
+	case WINDOW_IOC_CREATE:return mock_window_create(state,value);
+	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
+	case WINDOW_IOC_DAMAGE:state->damages++;return 0;
+	case WINDOW_IOC_PRESENT:
+		state->presents++;
+		((struct window_ioctl_present*)value)->frame=state->presents;
+		return 0;
+	case WINDOW_IOC_SET_TITLE:
+		memcpy(state->title,((struct window_ioctl_title*)value)->title,sizeof(state->title));
+		state->title[sizeof(state->title)-1]=0,state->titles++;
+		return 0;
+	case WINDOW_IOC_CLIPBOARD_SET:{
+		struct window_ioctl_clipboard_set*request=value;
+		if(state->clipboard_error){errno=state->clipboard_error;return -1;}
+		if(request->length>sizeof(state->clipboard)||
+			(request->length&&!request->data)){errno=EINVAL;return -1;}
+		if(request->length)memcpy(
+			state->clipboard,(const void*)(uintptr_t)request->data,(size_t)request->length
+		);
+		state->clipboard_length=(size_t)request->length;
+		state->clipboard_owned=true,state->clipboard_sets++;
+		state->clipboard_generation++;
+		if(!state->clipboard_generation)state->clipboard_generation++;
+		request->generation=state->clipboard_generation;
+		return 0;
+	}
+	case WINDOW_IOC_CLIPBOARD_QUERY:{
+		struct window_ioctl_clipboard_status*status=value;
+		if(state->clipboard_error){errno=state->clipboard_error;return -1;}
+		state->clipboard_queries++;
+		*status=(struct window_ioctl_clipboard_status){
+			.version=WINDOW_ABI_VERSION,
+			.selection=WINDOW_SELECTION_CLIPBOARD,
+			.format=state->clipboard_owned?WINDOW_CLIPBOARD_FORMAT_UTF8:WINDOW_CLIPBOARD_FORMAT_NONE,
+			.flags=state->clipboard_owned?WINDOW_CLIPBOARD_STATUS_OWNED:0,
+			.generation=state->clipboard_generation,
+			.length=state->clipboard_length,
+			.owner_window_id=state->clipboard_owned?42:WINDOW_UAPI_ID_AUTO,
+			.owner_pid=state->clipboard_owned?MOCK_CHILD:0,
+		};
+		return 0;
+	}
+	case WINDOW_IOC_CLIPBOARD_READ:{
+		struct window_ioctl_clipboard_read*request=value;
+		if(state->clipboard_error){errno=state->clipboard_error;return -1;}
+		state->clipboard_reads++;
+		request->format=state->clipboard_owned?WINDOW_CLIPBOARD_FORMAT_UTF8:WINDOW_CLIPBOARD_FORMAT_NONE;
+		request->generation=state->clipboard_generation;
+		request->length=state->clipboard_length;
+		request->copied=0;
+		if(!state->clipboard_owned){errno=ENODATA;return -1;}
+		if(state->clipboard_stale_read){
+			state->clipboard_stale_read=false;
+			state->clipboard_generation++;
+			if(!state->clipboard_generation)state->clipboard_generation++;
+			errno=EAGAIN;
+			return -1;
+		}
+		if(request->generation&&request->generation!=state->clipboard_generation){
+			request->generation=state->clipboard_generation;
+			errno=EAGAIN;
+			return -1;
+		}
+		if(request->capacity<state->clipboard_length&&
+			!(request->flags&WINDOW_CLIPBOARD_READ_TRUNCATE)){errno=ENOSPC;return -1;}
+		request->copied=request->capacity<state->clipboard_length?
+			request->capacity:state->clipboard_length;
+		if(request->copied)memcpy(
+			(void*)(uintptr_t)request->data,state->clipboard,(size_t)request->copied
+		);
+		return 0;
+	}
+	case WINDOW_IOC_DESTROY:state->destroys++,state->window_created=false;return 0;
+	default:errno=ENOTTY;return -1;
+	}
+}
+
+static void*mock_window_map(void*opaque,int fd,size_t length){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_WINDOW_FD||length>sizeof(state->pixels)){errno=ENOMEM;return MAP_FAILED;}
+	state->maps++;
+	return state->pixels;
+}
+
+static int mock_window_unmap(void*opaque,void*address,size_t length){
+	terminal_mock*state=opaque;
+	(void)length;
+	if(address!=state->pixels){errno=EINVAL;return -1;}
+	state->unmaps++;
+	return 0;
+}
+
+static ssize_t mock_window_read(
+	void*opaque,int fd,void*buffer,size_t length
+){
+	terminal_mock*state=opaque;
+	size_t available;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	available=state->event_length-state->event_read;
+	if(!available){errno=EAGAIN;return -1;}
+	if(length>19)length=19;
+	if(length>available)length=available;
+	memcpy(buffer,state->events+state->event_read,length);
+	state->event_read+=length;
+	return (ssize_t)length;
+}
+
+static int mock_window_wait(void*opaque,int fd,int timeout_ms){
+	terminal_mock*state=opaque;
+	(void)timeout_ms;
+	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
+	return state->event_read<state->event_length;
+}
+
+static const gui_window_client_ops mock_window_ops={
+	.open=mock_window_open,
+	.close=mock_window_close,
+	.ioctl=mock_window_ioctl,
+	.map=mock_window_map,
+	.unmap=mock_window_unmap,
+	.read=mock_window_read,
+	.wait=mock_window_wait,
+};
+
+static pid_t mock_spawn(
+	void*opaque,int*master,const struct winsize*winsize,
+	const char*path,char*const argv[]
+){
+	terminal_mock*state=opaque;
+	if(!path||!argv||!argv[0]){errno=EINVAL;return -1;}
+	state->spawns++,state->spawn_size=*winsize;
+	*master=MOCK_PTY_FD;
+	return MOCK_CHILD;
+}
+
+static ssize_t mock_pty_read(
+	void*opaque,int fd,void*buffer,size_t length
+){
+	terminal_mock*state=opaque;
+	size_t available;
+	if(fd!=MOCK_PTY_FD){errno=EBADF;return -1;}
+	available=state->pty_output_length-state->pty_output_read;
+	if(!available){
+		if(state->pty_hup)return 0;
+		errno=EAGAIN;
+		return -1;
+	}
+	if(length>available)length=available;
+	memcpy(buffer,state->pty_output+state->pty_output_read,length);
+	state->pty_output_read+=length;
+	return (ssize_t)length;
+}
+
+static ssize_t mock_pty_write(
+	void*opaque,int fd,const void*buffer,size_t length
+){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_PTY_FD){errno=EBADF;return -1;}
+	if(length>7)length=7;
+	if(length>sizeof(state->pty_input)-state->pty_input_length){errno=ENOSPC;return -1;}
+	memcpy(state->pty_input+state->pty_input_length,buffer,length);
+	state->pty_input_length+=length;
+	return (ssize_t)length;
+}
+
+static int mock_resize(void*opaque,int fd,const struct winsize*winsize){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_PTY_FD){errno=EBADF;return -1;}
+	state->resize_size=*winsize,state->resizes++;
+	return 0;
+}
+
+static int mock_pty_close(void*opaque,int fd){
+	terminal_mock*state=opaque;
+	if(fd!=MOCK_PTY_FD){errno=EBADF;return -1;}
+	state->pty_closes++;
+	return 0;
+}
+
+static int mock_poll(
+	void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms
+){
+	terminal_mock*state=opaque;
+	int ready=0;
+	(void)timeout_ms;
+	for(nfds_t index=0;index<count;index++){
+		fds[index].revents=0;
+		if(fds[index].fd==MOCK_WINDOW_FD&&state->event_read<state->event_length)
+			fds[index].revents|=POLLIN;
+		if(fds[index].fd==MOCK_PTY_FD){
+			if(state->pty_output_read<state->pty_output_length)fds[index].revents|=POLLIN;
+			if(state->pty_hup)fds[index].revents|=POLLHUP;
+			if(fds[index].events&POLLOUT)fds[index].revents|=POLLOUT;
+		}
+		if(fds[index].revents)ready++;
+	}
+	return ready;
+}
+
+static pid_t mock_wait(void*opaque,pid_t child,int*status,int options){
+	terminal_mock*state=opaque;
+	if(child!=MOCK_CHILD){errno=ECHILD;return -1;}
+	state->waits++;
+	if(state->child_reaped){errno=ECHILD;return -1;}
+	if(!state->child_exited){
+		if(options&WNOHANG)return 0;
+		errno=EAGAIN;
+		return -1;
+	}
+	state->child_reaped=true;
+	if(status)*status=state->child_status;
+	return child;
+}
+
+static int mock_signal_group(void*opaque,pid_t group,int signal_number){
+	terminal_mock*state=opaque;
+	if(group!=MOCK_CHILD){errno=ESRCH;return -1;}
+	if(state->signal_count<sizeof(state->signals)/sizeof(state->signals[0]))
+		state->signals[state->signal_count++]=signal_number;
+	if(signal_number==SIGKILL)
+		state->child_exited=true,state->child_status=SIGKILL;
+	return 0;
+}
+
+static const terminal_backend_ops mock_backend={
+	.spawn=mock_spawn,
+	.read=mock_pty_read,
+	.write=mock_pty_write,
+	.resize=mock_resize,
+	.close=mock_pty_close,
+	.poll=mock_poll,
+	.wait=mock_wait,
+	.signal_group=mock_signal_group,
+};
+
+static terminal_config mock_config(char*const arguments[]){
+	return (terminal_config){
+		.backend=&mock_backend,
+		.backend_opaque=&mock,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&mock,
+		.command="/bin/sh",
+		.arguments=arguments,
+		.columns=20,
+		.rows=4,
+		.scrollback_rows=8,
+	};
+}
+
+static void mock_queue_event(const struct window_event*event){
+	check(mock.event_length+sizeof(*event)<=sizeof(mock.events),
+		"mock window event queue has capacity");
+	if(mock.event_length+sizeof(*event)>sizeof(mock.events))return;
+	memcpy(mock.events+mock.event_length,event,sizeof(*event));
+	mock.event_length+=sizeof(*event);
+}
+
+static void mock_queue_key(uint16_t code,int32_t value){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id=42,
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=value},
+	};
+	mock_queue_event(&event);
+}
+
+static struct window_event mock_pointer_event(
+	uint32_t type,int64_t x,int64_t y,uint16_t code,int32_t value
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.window_id=42,
+		.input={
+			.local_x=x,
+			.local_y=y,
+			.input_type=type==WINDOW_EVENT_POINTER_AXIS?EV_REL:EV_KEY,
+			.input_code=code,
+			.input_value=value,
+		},
+	};
+}
+
+static void terminal_test_clear_input(terminal_app*app){
+	app->input_offset=0,app->input_length=0;
+}
+
+static void mock_queue_output(const void*data,size_t length){
+	check(length<=sizeof(mock.pty_output)-mock.pty_output_length,
+		"mock PTY output queue has capacity");
+	if(length>sizeof(mock.pty_output)-mock.pty_output_length)return;
+	memcpy(mock.pty_output+mock.pty_output_length,data,length);
+	mock.pty_output_length+=length;
+}
+
+static void test_scrollback_and_selection(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const char output[]="one\r\ntwo\r\nthree\r\nfour";
+	config.columns=8,config.rows=3,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,8,3)==0,
+		"terminal screen initializes independently of a real window");
+	app.terminal_frame=(gui_rect){0,0,48,27};
+	check(terminal_app_feed_output(&app,output,sizeof(output)-1)==0&&
+		app.history_count==1&&app.history_sequence==1,
+		"line output leaving the viewport enters bounded scrollback");
+	check(terminal_app_scroll(&app,1)==0&&app.view_offset==1,
+		"scrollback view moves away from the live bottom");
+	check(terminal_app_selection_begin(&app,1,1,0,false)==0&&
+		terminal_app_selection_end(&app,2*app.font->advance+1,1,0,false)==0&&
+		app.clipboard_length==3&&!strcmp(app.clipboard,"one"),
+		"pointer selection extracts UTF-8 text from historical rows");
+	check(terminal_app_resize_screen(&app,5,2)==0&&app.history_count>=2,
+		"screen shrink preserves removed live rows in scrollback");
+	check(terminal_app_destroy(&app)==0,
+		"standalone terminal screen tears down cleanly");
+}
+
+static void test_runtime(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
+	static const uint8_t expected_input[]={'A',3,0x1b,'[','A'};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*cell;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
+		"runtime opens, maps, renders, and spawns a shell on a PTY");
+	check(mock.creates==1&&mock.maps==1&&mock.presents==1&&mock.spawns==1&&
+		mock.spawn_size.ws_col==20&&mock.spawn_size.ws_row==4&&!mock.titles,
+		"initial geometry is correct and an unsupported title ioctl is not attempted");
+	mock_queue_output(output,sizeof(output)-1);
+	check(terminal_app_step(&app,0)==1,
+		"poll loop drains PTY output and presents changed terminal cells");
+	cell=gui_terminal_cell_at(&app.screen,0,0);
+	check(cell&&cell->code=='h'&&gui_terminal_cell_at(&app.screen,0,1)->code=='R'&&
+		gui_terminal_cell_at(&app.screen,2,1)->code==0x20ac,
+		"ANSI and split-safe UTF-8 output reach the GUI terminal view");
+	check(gui_terminal_cell_at(&app.screen,0,1)->foreground.red>150,
+		"ANSI SGR color state is retained in rendered cells");
+	mock_queue_key(KEY_LEFTSHIFT,1);
+	mock_queue_key(KEY_A,1);
+	mock_queue_key(KEY_LEFTSHIFT,0);
+	mock_queue_key(KEY_LEFTCTRL,1);
+	mock_queue_key(KEY_C,1);
+	mock_queue_key(KEY_LEFTCTRL,0);
+	mock_queue_key(KEY_UP,1);
+	check(terminal_app_step(&app,0)==1&&terminal_app_step(&app,0)==1&&
+		mock.pty_input_length==sizeof(expected_input)&&
+		!memcmp(mock.pty_input,expected_input,sizeof(expected_input)),
+		"targeted window key events translate to printable, control, and ANSI input");
+	mock.info.width+=app.font->advance;
+	mock.info.height+=(uint32_t)app.font->glyph_height+app.font->line_gap;
+	mock.info.stride=(uint64_t)mock.info.width*4;
+	mock.info.buffer_size=(uint64_t)mock.info.width*mock.info.height*4;
+	mock.info.map_size=mock.info.buffer_size;
+	mock.info.generation++;
+	mock_queue_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.window_id=42,
+	});
+	check(terminal_app_step(&app,0)==1&&mock.unmaps==1&&mock.maps==2&&
+		app.screen.columns==21&&app.screen.rows==5&&mock.resizes==1&&
+		mock.resize_size.ws_col==21&&mock.resize_size.ws_row==5,
+		"configure remaps the staging buffer and propagates PTY size with SIGWINCH semantics");
+	mock_queue_output("bye",3);
+	mock.pty_hup=true,mock.child_exited=true,mock.child_status=7<<8;
+	check(terminal_app_step(&app,0)==0&&!app.running&&
+		terminal_app_exit_status(&app)==7&&mock.presents>=3,
+		"PTY tail output is rendered before an exited shell closes the event loop");
+	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1&&
+		mock.destroys==1&&mock.closes==1&&!mock.signal_count,
+		"normally reaped shell and window release every owned resource once");
+}
+
+static void test_title_protocol(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_TITLE;
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
+		mock.titles==1&&!strcmp(mock.title,"Terminal"),
+		"title-capable windows receive the initial terminal title");
+	check(terminal_app_feed_output(
+		&app,"\033]2;Build shell\033\\",sizeof("\033]2;Build shell\033\\")-1
+	)==0&&mock.titles==2&&!strcmp(mock.title,"Build shell")&&
+		!strcmp(app.title,"Build shell"),"OSC titles propagate through the window title ioctl");
+	check(terminal_app_destroy(&app)==0,"title-capable terminal tears down cleanly");
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,3)==0&&
+		terminal_app_feed_output(
+			&app,"\033]0;Retained\a",sizeof("\033]0;Retained\a")-1
+		)==0&&!strcmp(app.title,"Retained")&&!mock.titles,
+		"OSC title state is retained when the window title capability is absent");
+	check(terminal_app_destroy(&app)==0,"title fallback fixture tears down cleanly");
+}
+
+static void test_input_protocols(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const uint8_t x10_press[]={0x1b,'[','M',32,35,34};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	struct window_event event;
+	uint32_t line_height;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,10,4)==0,
+		"terminal input-protocol fixture initializes");
+	app.pty_fd=MOCK_PTY_FD;
+	line_height=(uint32_t)app.font->glyph_height+app.font->line_gap;
+	app.terminal_frame=(gui_rect){0,0,(uint32_t)(10*app.font->advance),4*line_height};
+	check(terminal_app_feed_output(&app,"\033[?9h",sizeof("\033[?9h")-1)==0,
+		"X10 mouse tracking enables");
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_LEFT,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof(x10_press)&&!memcmp(app.input_buffer,x10_press,sizeof(x10_press)),
+		"X10 button presses use one-based cell coordinates and legacy encoding");
+	event.input.input_value=0;
+	check(terminal_app_handle_event(&app,&event)==0&&app.input_length==sizeof(x10_press),
+		"X10 mode suppresses button-release reports");
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(
+		&app,"\033[?1000;1006h",sizeof("\033[?1000;1006h")-1
+	)==0,"normal SGR mouse tracking enables");
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_RIGHT,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof("\033[<2;3;2M")-1&&
+		!memcmp(app.input_buffer,"\033[<2;3;2M",sizeof("\033[<2;3;2M")-1),
+		"SGR mouse presses encode the reported button");
+	event.input.input_value=0;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		!memcmp(
+			app.input_buffer+sizeof("\033[<2;3;2M")-1,
+			"\033[<2;3;2m",sizeof("\033[<2;3;2m")-1
+		),"SGR mouse releases use the lower-case terminator");
+	terminal_test_clear_input(&app);
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_AXIS,2*app.font->advance+1,line_height+1,REL_WHEEL,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof("\033[<64;3;2M")-1&&
+		!memcmp(app.input_buffer,"\033[<64;3;2M",sizeof("\033[<64;3;2M")-1),
+		"SGR wheel reports use the xterm wheel button range");
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(&app,"\033[?1002h",sizeof("\033[?1002h")-1)==0,
+		"drag mouse tracking enables");
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_MOTION,3*app.font->advance+1,2*line_height+1,REL_X,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&!app.input_length,
+		"drag tracking filters motion while no button is pressed");
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_LEFT,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0,"drag fixture presses the primary button");
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_MOTION,3*app.font->advance+1,2*line_height+1,REL_X,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length>=sizeof("\033[<32;4;3M")-1&&
+		!memcmp(
+			app.input_buffer+app.input_length-(sizeof("\033[<32;4;3M")-1),
+			"\033[<32;4;3M",sizeof("\033[<32;4;3M")-1
+		),"drag tracking reports motion only while a button is held");
+	terminal_test_clear_input(&app);
+	free(app.clipboard);
+	app.clipboard=malloc(sizeof("paste"));
+	check(app.clipboard!=NULL,"bracketed-paste fixture allocates clipboard text");
+	if(app.clipboard){
+		memcpy(app.clipboard,"paste",sizeof("paste"));
+		app.clipboard_length=sizeof("paste")-1;
+	}
+	check(terminal_app_feed_output(&app,"\033[?2004h",sizeof("\033[?2004h")-1)==0&&
+		terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_V,1)==0&&
+		app.input_length==sizeof("\033[200~paste\033[201~")-1&&
+		!memcmp(app.input_buffer,"\033[200~paste\033[201~",sizeof("\033[200~paste\033[201~")-1),
+		"clipboard paste is framed atomically when bracketed paste is enabled");
+	terminal_app_keyboard_reset(&app);
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(&app,"\033[?1h",sizeof("\033[?1h")-1)==0&&
+		terminal_app_key(&app,KEY_UP,1)==0&&app.input_length==3&&
+		!memcmp(app.input_buffer,"\033OA",3),"application cursor mode selects SS3 arrow sequences");
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(&app,"\033[?1004h",sizeof("\033[?1004h")-1)==0,
+		"focus reporting enables");
+	event=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT};
+	check(terminal_app_handle_event(&app,&event)==0,"focus-out report queues");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	check(terminal_app_handle_event(&app,&event)==0&&app.input_length==6&&
+		!memcmp(app.input_buffer,"\033[O\033[I",6),"focus changes emit xterm focus reports");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=1,.local_y=1,.slot=7},
+	};
+	check(terminal_app_handle_event(&app,&event)==0&&app.selecting&&
+		app.touch_selecting&&app.selection_slot==7,
+		"touch selection captures its initiating contact");
+	event.input.slot=8;
+	check(terminal_app_handle_event(&app,&event)==0&&app.selection_slot==7,
+		"another touch contact cannot replace an active selection");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL;
+	check(terminal_app_handle_event(&app,&event)==0&&app.selecting,
+		"touch cancellation from another slot is ignored");
+	event.input.slot=7;
+	check(terminal_app_handle_event(&app,&event)==0&&!app.selecting&&!app.selection_valid,
+		"touch cancellation releases the matching selection contact");
+	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1,
+		"input-protocol fixture releases its PTY and buffers");
+}
+
+static void test_system_clipboard(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_CLIPBOARD;
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
+		"system clipboard fixture opens a clipboard-capable window");
+	check(terminal_app_feed_output(&app,"copy",4)==0&&
+		terminal_app_selection_begin(&app,1,1,0,false)==0&&
+		terminal_app_selection_end(
+			&app,4*(int64_t)app.font->advance+1,1,0,false
+		)==0&&mock.clipboard_sets==1&&mock.clipboard_length==4&&
+		!memcmp(mock.clipboard,"copy",4)&&app.clipboard_generation==2,
+		"selection copy publishes UTF-8 text and records its generation");
+	memcpy(mock.clipboard,"remote",6);
+	mock.clipboard_length=6,mock.clipboard_owned=true,mock.clipboard_generation++;
+	terminal_test_clear_input(&app);
+	check(terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_V,1)==0&&
+		app.input_length==6&&!memcmp(app.input_buffer,"remote",6)&&
+		app.clipboard_generation==3,
+		"paste prefers the current system selection over the local snapshot");
+	terminal_app_keyboard_reset(&app),terminal_test_clear_input(&app);
+	mock.clipboard_stale_read=true;
+	check(terminal_app_paste(&app)==0&&app.input_length==6&&
+		mock.clipboard_reads>=3,
+		"paste retries a stale generation before using the refreshed selection");
+	terminal_test_clear_input(&app),mock.clipboard_error=EIO;
+	check(terminal_app_paste(&app)==0&&app.input_length==6&&
+		!memcmp(app.input_buffer,"remote",6),
+		"paste falls back to its local snapshot when the clipboard ioctl fails");
+	terminal_test_clear_input(&app),mock.clipboard_error=0;
+	mock.clipboard_owned=false,mock.clipboard_length=0,mock.clipboard_generation++;
+	check(terminal_app_paste(&app)==0&&!app.input_length&&!app.clipboard_length,
+		"an explicitly empty system selection clears the local fallback");
+	check(terminal_app_destroy(&app)==0,"system clipboard fixture releases its window");
+}
+
+static void test_forced_teardown(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
+		"forced-teardown fixture starts a live shell");
+	check(terminal_app_destroy(&app)==0&&mock.signal_count==3&&
+		mock.signals[0]==SIGHUP&&mock.signals[1]==SIGTERM&&mock.signals[2]==SIGKILL&&
+		mock.child_reaped&&mock.pty_closes==1&&mock.destroys==1,
+		"teardown signals the PTY process group, escalates, reaps, and closes deterministically");
+}
+
+int main(void){
+	test_scrollback_and_selection();
+	test_runtime();
+	test_title_protocol();
+	test_input_protocols();
+	test_system_clipboard();
+	test_forced_teardown();
+	if(failures){
+		printf("Terminal selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	printf("Terminal selftest: all checks passed\n");
+	return 0;
+}

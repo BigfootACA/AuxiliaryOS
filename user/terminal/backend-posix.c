@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"terminal-private.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<pty.h>
+#include<signal.h>
+#include<sys/ioctl.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+static pid_t terminal_posix_spawn(
+	void*opaque,int*master,const struct winsize*winsize,
+	const char*path,char*const argv[]
+){
+	pid_t child;
+	int flags,saved;
+	(void)opaque;
+	child=forkpty(master,NULL,NULL,winsize);
+	if(child<0)return -1;
+	if(!child){
+		execvp(path,argv);
+		_exit(127);
+	}
+	flags=fcntl(*master,F_GETFL);
+	if(flags>=0&&fcntl(*master,F_SETFL,flags|O_NONBLOCK)>=0)return child;
+	saved=errno;
+	(void)kill(child,SIGKILL);
+	while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	(void)close(*master),*master=-1;
+	errno=saved;
+	return -1;
+}
+
+static ssize_t terminal_posix_read(
+	void*opaque,int fd,void*buffer,size_t length
+){
+	(void)opaque;
+	return read(fd,buffer,length);
+}
+
+static ssize_t terminal_posix_write(
+	void*opaque,int fd,const void*buffer,size_t length
+){
+	(void)opaque;
+	return write(fd,buffer,length);
+}
+
+static int terminal_posix_resize(
+	void*opaque,int fd,const struct winsize*winsize
+){
+	(void)opaque;
+	return ioctl(fd,TIOCSWINSZ,winsize);
+}
+
+static int terminal_posix_close(void*opaque,int fd){
+	(void)opaque;
+	return close(fd);
+}
+
+static int terminal_posix_poll(
+	void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms
+){
+	(void)opaque;
+	return poll(fds,count,timeout_ms);
+}
+
+static pid_t terminal_posix_wait(
+	void*opaque,pid_t child,int*status,int options
+){
+	(void)opaque;
+	return waitpid(child,status,options);
+}
+
+static int terminal_posix_signal_group(
+	void*opaque,pid_t group,int signal_number
+){
+	(void)opaque;
+	if(group<=0){errno=EINVAL;return -1;}
+	return kill(-group,signal_number);
+}
+
+const terminal_backend_ops terminal_posix_backend={
+	.spawn=terminal_posix_spawn,
+	.read=terminal_posix_read,
+	.write=terminal_posix_write,
+	.resize=terminal_posix_resize,
+	.close=terminal_posix_close,
+	.poll=terminal_posix_poll,
+	.wait=terminal_posix_wait,
+	.signal_group=terminal_posix_signal_group,
+};
