@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_VIDEO_WINDOW_WINDOW_PRIVATE_H
+#define KERNEL_VIDEO_WINDOW_WINDOW_PRIVATE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/core/atomic.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/video/window.h>
+
+struct window_seat;
+
+struct window{
+	screen content;
+	window_compositor*compositor;
+	window_desktop*desktop;
+	window*next;
+	display_layer*layer;
+	void*buffer;
+	size_t buffer_size;
+	size_t border_width;
+	color border_color;
+	uint64_t sequence;
+	uint32_t id;
+	bool registered;
+	bool visible;
+};
+
+struct window_desktop{
+	window_compositor*compositor;
+	window_desktop*next;
+	atomic_t references;
+	size_t window_count;
+	uint32_t id;
+	uint64_t generation;
+	bool registered;
+};
+
+struct window_compositor{
+	spinlock lock;
+	device*display;
+	window*windows;
+	window_desktop*desktops;
+	window_desktop*active_desktop;
+	struct window_seat*seat;
+	window_compositor*registry_next;
+	size_t count;
+	size_t desktop_count;
+	uint64_t next_sequence;
+	uint32_t next_id;
+	uint32_t next_desktop_id;
+	int64_t next_top_z;
+	int64_t next_bottom_z;
+	uint64_t generation;
+	bool registered;
+	bool updating;
+	bool committing;
+};
+
+extern bool window_valid_locked(window*win,window_compositor*compositor);
+extern bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compositor);
+extern int window_begin_update(window*win,window_compositor**result);
+extern void window_end_update(window_compositor*compositor);
+extern void window_end_scene_update(window_compositor*compositor);
+extern int window_begin_commit(
+	window_compositor*compositor,window*win,display_layer**layer
+);
+extern void window_end_commit(window_compositor*compositor);
+extern int window_info_from_layer(window*win,const display_layer_info*layer,window_info*info);
+extern int window_hit_test_locked(
+	window_compositor*compositor,int64_t x,int64_t y,
+	window**target,window_hit_info*info
+);
+extern int window_surface_create(window*win,const window_config*config,const display_layer_state*state);
+extern int window_surface_destroy(window*win);
+extern int window_surface_upload(
+	window*win,const void*buffer,size_t buffer_size,
+	size_t stride,const area*dirty
+);
+extern int window_surfaces_prepare(window_compositor*compositor,window***windows,size_t*count);
+extern void window_surfaces_finish(window**windows,size_t count,bool committed);
+
+#endif

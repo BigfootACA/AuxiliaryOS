@@ -1,0 +1,414 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Framed window surfaces and client-area presentation.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/video/area.h>
+#include<kernel/video/color.h>
+#include<kernel/video/screen.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/video/window.h>
+#include"window-private.h"
+
+typedef struct window_surface_layout{
+	size_t width;
+	size_t height;
+	size_t stride;
+	size_t size;
+	size_t allocation_size;
+	size_t content_offset;
+	size_t bytes;
+}window_surface_layout;
+
+static int window_surface_calculate(
+	size_t width,size_t height,size_t border,color_format format,
+	window_surface_layout*layout
+){
+	size_t frame_width,frame_height,bytes,stride,size;
+	size_t border_rows,border_columns,offset;
+	if(unlikely(!width||!height||!layout))RET(EINVAL);
+	bytes=color_format_bytes(format);
+	if(unlikely(!bytes||width>INT64_MAX||height>INT64_MAX))RET(EINVAL);
+	if(unlikely(border>(SIZE_MAX-width)/2||border>(SIZE_MAX-height)/2))RET(EOVERFLOW);
+	frame_width=width+border*2;
+	frame_height=height+border*2;
+	if(unlikely(frame_width>INT64_MAX||frame_height>INT64_MAX||frame_width>SIZE_MAX/bytes))RET(EOVERFLOW);
+	stride=frame_width*bytes;
+	CHKRET(screen_required_size(frame_width,frame_height,stride,format,&size));
+	if(unlikely(size>SIZE_MAX-(PAGE_SIZE-1)))RET(EOVERFLOW);
+	if(unlikely(border>SIZE_MAX/stride||border>SIZE_MAX/bytes))RET(EOVERFLOW);
+	border_rows=border*stride;
+	border_columns=border*bytes;
+	if(unlikely(border_rows>SIZE_MAX-border_columns))RET(EOVERFLOW);
+	offset=border_rows+border_columns;
+	*layout=(window_surface_layout){
+		.width=frame_width,
+		.height=frame_height,
+		.stride=stride,
+		.size=size,
+		.allocation_size=round_up(size,PAGE_SIZE),
+		.content_offset=offset,
+		.bytes=bytes,
+	};
+	RET(0);
+}
+
+static void window_surface_fill_span(uint8_t*row,size_t start,size_t end,size_t bytes,const uint8_t*pixel){
+	for(size_t x=start;x<end;x++)memcpy(row+x*bytes,pixel,bytes);
+}
+
+static int window_surface_draw_border(
+	void*buffer,const window_surface_layout*layout,size_t border,
+	color_format format,color border_color
+){
+	uint8_t pixel[4];
+	if(!border)RET(0);
+	if(unlikely(!buffer||!layout||layout->bytes>sizeof(pixel)))RET(EINVAL);
+	CHKRET(color_gen_pixel(format,border_color,pixel));
+	for(size_t y=0;y<layout->height;y++){
+		uint8_t*row=(uint8_t*)buffer+y*layout->stride;
+		if(y<border||y>=layout->height-border)
+			window_surface_fill_span(row,0,layout->width,layout->bytes,pixel);
+		else{
+			window_surface_fill_span(row,0,border,layout->bytes,pixel);
+			window_surface_fill_span(row,layout->width-border,layout->width,layout->bytes,pixel);
+		}
+	}
+	RET(0);
+}
+
+static int window_content_map_area(window*win,const area*source,area*frame){
+	area clipped;
+	if(unlikely(!win||!source||!frame))RET(EINVAL);
+	clipped=*source;
+	area_fix(&clipped);
+	clipped.d.x=MIN(clipped.d.x,win->content.width);
+	clipped.d.y=MIN(clipped.d.y,win->content.height);
+	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(ERANGE);
+	*frame=(area){
+		{clipped.s.x+win->border_width,clipped.s.y+win->border_width},
+		{clipped.d.x+win->border_width,clipped.d.y+win->border_width},
+	};
+	RET(0);
+}
+
+static int window_content_flush(screen*scr,const area*dirty){
+	int r;
+	area frame;
+	display_layer*layer;
+	window*win=(window*)scr;
+	window_compositor*compositor=win?win->compositor:NULL;
+	if(unlikely(!win||&win->content!=scr||!dirty))RET(EINVAL);
+	if((r=window_begin_commit(compositor,win,&layer))!=0)return r;
+	if((r=window_content_map_area(win,dirty,&frame))==0){
+		r=screen_mark_dirty(display_layer_get_screen(layer),&frame);
+		if(!r)r=display_layer_refresh(layer);
+	}
+	window_end_commit(compositor);
+	return r;
+}
+
+int window_surface_create(window*win,const window_config*config,const display_layer_state*state){
+	int r;
+	void*buffer;
+	window_surface_layout layout;
+	if(unlikely(!win||!config||!state||!win->compositor))RET(EINVAL);
+	CHKRET(window_surface_calculate(config->width,config->height,config->border_width,config->format,&layout));
+	if(unlikely(!(buffer=memalign(PAGE_SIZE,layout.allocation_size))))RET(ENOMEM);
+	memzero(buffer,layout.allocation_size);
+	if((r=window_surface_draw_border(buffer,&layout,config->border_width,config->format,config->border_color))!=0)goto fail;
+	r=screen_init(
+		&win->content,(uint8_t*)buffer+layout.content_offset,
+		layout.allocation_size-layout.content_offset,
+		config->width,config->height,
+		layout.stride,config->format
+	);
+	if(r)goto fail;
+	win->content.flush=window_content_flush;
+	r=display_layer_create_with_state(
+		win->compositor->display,&win->layer,DISPLAY_LAYER_ID_AUTO,
+		buffer,layout.allocation_size,layout.width,layout.height,
+		layout.stride,
+		config->format,state
+	);
+	if(r)goto fail;
+	win->buffer=buffer;
+	win->buffer_size=layout.allocation_size;
+	win->border_width=config->border_width;
+	win->border_color=config->border_color;
+	RET(0);
+fail:
+	memzero(&win->content,sizeof(win->content));
+	free(buffer);
+	return r;
+}
+
+int window_surface_destroy(window*win){
+	int r;
+	uintn_t flags;
+	if(unlikely(!win||!win->layer||!win->buffer))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else{
+		win->content.changing=true;
+		r=0;
+	}
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)return r;
+	r=display_layer_destroy(win->layer);
+	if(r){
+		flags=spinlock_lock_irqsave(&win->content.lock);
+		win->content.changing=false;
+		spinlock_unlock_irqrestore(&win->content.lock,flags);
+		return r;
+	}
+	free(win->buffer);
+	win->layer=NULL;
+	win->buffer=NULL;
+	win->buffer_size=0;
+	return 0;
+}
+
+int window_surface_upload(
+	window*win,const void*buffer,size_t buffer_size,
+	size_t stride,const area*dirty
+){
+	area clipped;
+	size_t bytes,row_bytes,source_offset,destination_offset;
+	uintn_t flags,layer_flags;
+	screen*layer_screen;
+	int r=0;
+	if(unlikely(!win||!buffer||!dirty))RET(EINVAL);
+	bytes=color_format_bytes(win->content.format);
+	if(unlikely(!bytes||win->content.width>SIZE_MAX/bytes||stride<win->content.width*bytes))RET(EINVAL);
+	if(unlikely(win->content.height>SIZE_MAX/stride||buffer_size<win->content.height*stride))RET(EFAULT);
+	clipped=*dirty;
+	area_fix(&clipped);
+	clipped.d.x=MIN(clipped.d.x,win->content.width);
+	clipped.d.y=MIN(clipped.d.y,win->content.height);
+	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(ERANGE);
+	if(unlikely(clipped.s.x>SIZE_MAX/bytes||clipped.d.x>SIZE_MAX/bytes))RET(EOVERFLOW);
+	row_bytes=(clipped.d.x-clipped.s.x)*bytes;
+	if(unlikely(clipped.d.y>SIZE_MAX/stride))RET(EOVERFLOW);
+	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
+	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
+	if(unlikely(layer_screen->changing||layer_screen->flushing))r=EBUSY;
+	else layer_screen->changing=true;
+	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
+	if(r)return r;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else win->content.changing=true;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)goto out_layer;
+	for(size_t y=clipped.s.y;y<clipped.d.y;y++){
+		source_offset=y*stride+clipped.s.x*bytes;
+		destination_offset=y*win->content.stride+clipped.s.x*bytes;
+		memcpy((uint8_t*)win->content.buffer+destination_offset,(const uint8_t*)buffer+source_offset,row_bytes);
+	}
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	r=screen_mark_dirty_locked(&win->content,&clipped);
+	win->content.changing=false;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	out_layer:
+	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
+	layer_screen->changing=false;
+	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
+	return r;
+}
+
+screen*window_get_screen(window*win){
+	screen*scr=NULL;
+	uintn_t flags;
+	window_compositor*compositor=win?win->compositor:NULL;
+	if(unlikely(!compositor))return NULL;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(window_valid_locked(win,compositor))scr=&win->content;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return scr;
+}
+
+static int window_surface_replace_locked(
+	window*win,size_t width,size_t height,size_t border,
+	color border_color
+){
+	int r;
+	void*buffer=NULL,*old_buffer;
+	area full={{0,0},{width,height}};
+	size_t copy_width,copy_height;
+	uintn_t flags;
+	window_surface_layout layout;
+	if((r=window_surface_calculate(
+		width,height,border,win->content.format,&layout
+	))!=0)return r;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else win->content.changing=true;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)return r;
+	if(unlikely(!(buffer=memalign(PAGE_SIZE,layout.allocation_size)))){
+		r=ENOMEM;
+		goto restore;
+	}
+	memzero(buffer,layout.allocation_size);
+	if((r=window_surface_draw_border(buffer,&layout,border,win->content.format,border_color))!=0)goto restore;
+	copy_width=MIN(width,win->content.width)*layout.bytes;
+	copy_height=MIN(height,win->content.height);
+	for(size_t y=0;y<copy_height;y++)
+		memcpy(
+			(uint8_t*)buffer+layout.content_offset+y*layout.stride,
+			(const uint8_t*)win->content.buffer+y*win->content.stride,
+			copy_width
+		);
+	r=display_layer_set_surface(
+		win->layer,buffer,layout.allocation_size,
+		layout.width,layout.height,
+		layout.stride,win->content.format,false
+	);
+	if(r)goto restore;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	old_buffer=win->buffer;
+	win->buffer=buffer;
+	win->buffer_size=layout.allocation_size;
+	win->border_width=border;
+	win->border_color=border_color;
+	win->content.buffer=(uint8_t*)buffer+layout.content_offset;
+	win->content.buffer_size=layout.allocation_size-
+		layout.content_offset;
+	win->content.width=width;
+	win->content.height=height;
+	win->content.stride=layout.stride;
+	win->content.dirty_valid=false;
+	win->content.generation++;
+	r=screen_mark_dirty_locked(&win->content,&full);
+	win->content.changing=false;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	free(old_buffer);
+	buffer=NULL;
+	goto out;
+restore:
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	win->content.changing=false;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+out:
+	free(buffer);
+	return r;
+}
+
+int window_resize(window*win,size_t width,size_t height){
+	int r;
+	window_compositor*compositor;
+	if(unlikely(!win||!width||!height))RET(EINVAL);
+	if((r=window_begin_update(win,&compositor))!=0)return r;
+	r=window_surface_replace_locked(
+		win,width,height,win->border_width,win->border_color
+	);
+	if(r)window_end_update(compositor);
+	else window_end_scene_update(compositor);
+	return r;
+}
+
+int window_set_border(window*win,size_t width,color border_color){
+	int r;
+	window_compositor*compositor;
+	if(unlikely(!win))RET(EINVAL);
+	if((r=window_begin_update(win,&compositor))!=0)return r;
+	r=window_surface_replace_locked(
+		win,win->content.width,win->content.height,width,border_color
+	);
+	if(r)window_end_update(compositor);
+	else window_end_scene_update(compositor);
+	return r;
+}
+
+static int window_surface_prepare(window*win){
+	int r=0;
+	area dirty,frame;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else if(!win->content.dirty_valid)r=ENOENT;
+	else{
+		dirty=win->content.dirty;
+		win->content.flushing=true;
+	}
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)return r;
+	if((r=window_content_map_area(win,&dirty,&frame))==0)
+		r=screen_mark_dirty(display_layer_get_screen(win->layer),&frame);
+	if(r){
+		flags=spinlock_lock_irqsave(&win->content.lock);
+		win->content.flushing=false;
+		spinlock_unlock_irqrestore(&win->content.lock,flags);
+	}
+	return r;
+}
+
+int window_surfaces_prepare(window_compositor*compositor,window***result,size_t*count){
+	int r=0;
+	size_t capacity,current=0;
+	uintn_t flags;
+	window**windows=NULL;
+	if(result)*result=NULL;
+	if(count)*count=0;
+	if(unlikely(!compositor||!result||!count))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered||!compositor->committing||!compositor->active_desktop))r=ENODEV;
+	else capacity=compositor->active_desktop->window_count;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)return r;
+	if(capacity>SIZE_MAX/sizeof(*windows))RET(EOVERFLOW);
+	if(capacity&&unlikely(!(windows=zalloc(capacity*sizeof(*windows)))))RET(ENOMEM);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	for(window*win=compositor->windows;!r&&win;win=win->next)
+		if(win->registered&&win->desktop==compositor->active_desktop){
+			if(unlikely(current>=capacity))r=EFAULT;
+			else windows[current++]=win;
+		}
+	if(!r&&unlikely(current!=capacity))r=EFAULT;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)goto fail;
+	current=0;
+	for(size_t i=0;i<capacity;i++){
+		r=window_surface_prepare(windows[i]);
+		if(r==ENOENT){
+			r=0;
+			continue;
+		}
+		if(r)goto fail_prepared;
+		windows[current++]=windows[i];
+	}
+	*result=windows,*count=current;
+	return 0;
+fail_prepared:
+	window_surfaces_finish(windows,current,false);
+fail:
+	free(windows);
+	return r;
+}
+
+void window_surfaces_finish(window**windows,size_t count,bool committed){
+	uintn_t flags;
+	for(size_t i=0;i<count;i++){
+		window*win=windows[i];
+		flags=spinlock_lock_irqsave(&win->content.lock);
+		if(committed&&win->content.dirty_valid){
+			win->content.dirty_valid=false;
+			win->content.frame++;
+		}
+		win->content.flushing=false;
+		spinlock_unlock_irqrestore(&win->content.lock,flags);
+	}
+}

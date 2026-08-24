@@ -1,0 +1,184 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Window commit, presentation, and hit-testing operations.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/video/area.h>
+#include<kernel/video/screen.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/video/window.h>
+#include"window-private.h"
+
+int window_damage(window*win,const area*dirty){
+	screen*scr=window_get_screen(win);
+	if(unlikely(!scr||!dirty))RET(EINVAL);
+	return screen_mark_dirty(scr,dirty);
+}
+
+int window_upload(
+	window*win,const void*buffer,size_t buffer_size,
+	size_t stride,const area*dirty
+){
+	window_compositor*compositor;
+	int r;
+	if((r=window_begin_update(win,&compositor))!=0)return r;
+	r=window_surface_upload(win,buffer,buffer_size,stride,dirty);
+	window_end_update(compositor);
+	return r;
+}
+
+int window_begin_commit(
+	window_compositor*compositor,window*win,display_layer**layer
+){
+	int r=0;
+	uintn_t flags;
+	if(layer)*layer=NULL;
+	if(unlikely(!compositor))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered))r=ENODEV;
+	else if(win&&!window_valid_locked(win,compositor))r=ENODEV;
+	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
+	else{
+		compositor->committing=true;
+		if(layer&&win)*layer=win->layer;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+void window_end_commit(window_compositor*compositor){
+	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+}
+
+int window_compositor_commit(window_compositor*compositor){
+	int r;
+	size_t count=0;
+	window**windows=NULL;
+	if((r=window_begin_commit(compositor,NULL,NULL))!=0)return r;
+	r=window_surfaces_prepare(compositor,&windows,&count);
+	if(!r)r=display_refresh(compositor->display);
+	window_surfaces_finish(windows,count,!r);
+	free(windows);
+	window_end_commit(compositor);
+	return r;
+}
+
+int window_present(window*win,const area*dirty){
+	screen*scr=window_get_screen(win);
+	area full;
+	if(unlikely(!scr))RET(ENODEV);
+	if(!dirty){
+		full=(area){{0,0},{scr->width,scr->height}};
+		dirty=&full;
+	}
+	return screen_refresh(scr,dirty);
+}
+
+static bool window_contains(
+	const window_info*info,int64_t x,int64_t y,
+	uint64_t*local_x,uint64_t*local_y
+){
+	uint64_t offset_x;
+	uint64_t offset_y;
+	if(
+		!info->config.visible||!info->config.opacity||
+		x<info->config.x||y<info->config.y
+	)return false;
+	offset_x=(uint64_t)x-(uint64_t)info->config.x;
+	offset_y=(uint64_t)y-(uint64_t)info->config.y;
+	if(offset_x>=info->frame_width||offset_y>=info->frame_height)return false;
+	if(local_x)*local_x=offset_x;
+	if(local_y)*local_y=offset_y;
+	return true;
+}
+
+static uint32_t window_hit_region(
+	const window_info*info,uint64_t x,uint64_t y
+){
+	uint32_t region=0;
+	size_t border=info->config.border_width;
+	if(x<border)region|=WINDOW_HIT_BORDER_LEFT;
+	else if(x>=info->frame_width-border)region|=WINDOW_HIT_BORDER_RIGHT;
+	if(y<border)region|=WINDOW_HIT_BORDER_TOP;
+	else if(y>=info->frame_height-border)region|=WINDOW_HIT_BORDER_BOTTOM;
+	return region?:WINDOW_HIT_CLIENT;
+}
+
+int window_hit_test_locked(
+	window_compositor*compositor,int64_t x,int64_t y,
+	window**target,window_hit_info*info
+){
+	int r=ENOENT;
+	int32_t best_z=INT32_MIN;
+	uint64_t best_sequence=0;
+	uint64_t local_x,local_y;
+	display_layer_info layer;
+	window_info current;
+	if(target)*target=NULL;
+	if(unlikely(!compositor||!info))RET(EINVAL);
+	for(window*win=compositor->windows;win;win=win->next){
+		if(
+			!win->registered||win->desktop!=compositor->active_desktop||
+			display_layer_get_info(win->layer,&layer)!=0
+		)continue;
+		window_info_from_layer(win,&layer,&current);
+		if(!window_contains(&current,x,y,&local_x,&local_y))continue;
+		if(
+			r==ENOENT||current.z>best_z||
+			(current.z==best_z&&win->sequence>best_sequence)
+		){
+			*info=(window_hit_info){
+				.window=current,
+				.local_x=(int64_t)local_x-
+					(int64_t)current.config.border_width,
+				.local_y=(int64_t)local_y-
+					(int64_t)current.config.border_width,
+				.region=window_hit_region(&current,local_x,local_y),
+			};
+			if(target)*target=win;
+			r=0;
+			best_z=current.z;
+			best_sequence=win->sequence;
+		}
+	}
+	return r;
+}
+
+int window_compositor_hit_test_detailed(
+	window_compositor*compositor,int64_t x,int64_t y,
+	window_hit_info*info
+){
+	int r;
+	uintn_t flags;
+	if(unlikely(!compositor||!info))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered))r=ENODEV;
+	else if(unlikely(compositor->updating))r=EBUSY;
+	else r=window_hit_test_locked(compositor,x,y,NULL,info);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+int window_compositor_hit_test(
+	window_compositor*compositor,int64_t x,int64_t y,window_info*info
+){
+	int r;
+	window_hit_info hit;
+	if(unlikely(!info))RET(EINVAL);
+	if((r=window_compositor_hit_test_detailed(
+		compositor,x,y,&hit
+	))==0)*info=hit.window;
+	return r;
+}

@@ -1,0 +1,160 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_VIDEO_WINDOW_SEAT_PRIVATE_H
+#define KERNEL_VIDEO_WINDOW_SEAT_PRIVATE_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/video/seat.h>
+#include"window-private.h"
+
+#define WINDOW_SEAT_MAX_INPUTS 16U
+#define WINDOW_SEAT_MAX_TOUCH_SLOTS INPUT_MT_MAX_SLOTS
+#define WINDOW_SEAT_MAX_BUTTON_EVENTS 16U
+#define WINDOW_SEAT_MAX_QUEUED_EVENTS 640U
+
+typedef struct window_seat_touch window_seat_touch;
+typedef struct window_seat_source window_seat_source;
+typedef struct window_seat_batch window_seat_batch;
+
+struct window_seat_touch{
+	window_info target_info;
+	input_event_data change;
+	int64_t global_x;
+	int64_t global_y;
+	int tracking_id;
+	uint32_t target_id;
+	uint32_t region;
+	bool active;
+	bool delivered;
+	bool target_valid;
+	bool x_valid;
+	bool y_valid;
+	bool position_changed;
+	bool down_pending;
+	bool up_pending;
+	bool cancel_pending;
+};
+
+struct window_seat_source{
+	input_dev*device;
+	window_seat_touch touches[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
+	input_event_data pointer_change;
+	input_event_data vertical_axis_change;
+	input_event_data horizontal_axis_change;
+	int64_t relative_x;
+	int64_t relative_y;
+	int64_t vertical_axis;
+	int64_t horizontal_axis;
+	int absolute_x;
+	int absolute_y;
+	uint32_t pressed_buttons;
+	unsigned button_count;
+	unsigned current_slot;
+	bool absolute_x_changed;
+	bool absolute_y_changed;
+	bool pointer_changed;
+	bool direct;
+	bool multitouch;
+	bool used;
+};
+
+struct window_seat{
+	window_compositor*compositor;
+	window_desktop*desktop;
+	window_seat_event_fn event;
+	void*data;
+	window_seat_event events[WINDOW_SEAT_MAX_QUEUED_EVENTS];
+	window_seat_source sources[WINDOW_SEAT_MAX_INPUTS];
+	window_info keyboard_focus_info;
+	window_info pointer_focus_info;
+	window_info pointer_grab_info;
+	int64_t pointer_x;
+	int64_t pointer_y;
+	uint32_t keyboard_focus_id;
+	uint32_t pointer_focus_id;
+	uint32_t pointer_grab_id;
+	uint32_t pointer_focus_region;
+	uint32_t pointer_grab_region;
+	unsigned pointer_button_count;
+	unsigned active_touches;
+	unsigned input_count;
+	unsigned event_tail;
+	unsigned event_count;
+	uint64_t next_serial;
+	bool keyboard_focus_valid;
+	bool pointer_focus_valid;
+	bool pointer_grab_valid;
+	bool dispatching;
+	bool stopping;
+	bool registered;
+};
+
+struct window_seat_batch{
+	window_seat*seat;
+	size_t count;
+	bool overflow;
+	bool dispatch;
+};
+
+extern bool window_seat_valid_locked(window_seat*seat);
+extern int window_seat_window_info_locked(
+	window_seat*seat,uint32_t id,window_info*info
+);
+extern bool window_seat_batch_add(
+	window_seat_batch*batch,const window_seat_event*event
+);
+extern window_seat_event window_seat_event_create(
+	window_seat*seat,window_seat_event_type type,input_dev*source,
+	const input_event_data*input
+);
+extern void window_seat_fill_target(
+	window_seat_event*event,const window_info*target,
+	int64_t global_x,int64_t global_y,uint32_t region
+);
+extern void window_seat_batch_arm_locked(
+	window_seat*seat,window_seat_batch*batch
+);
+extern void window_seat_dispatch(window_seat*seat,window_seat_batch*batch);
+extern void window_seat_focus_locked(
+	window_seat*seat,const window_info*target,
+	input_dev*source,const input_event_data*input,window_seat_batch*batch
+);
+extern void window_seat_validate_targets_locked(
+	window_seat*seat,input_dev*source,
+	const input_event_data*input,window_seat_batch*batch
+);
+extern int window_seat_refresh_locked(
+	window_seat*seat,window_seat_batch*batch
+);
+extern void window_seat_pointer_update_locked(
+	window_seat*seat,int64_t x,int64_t y,
+	input_dev*source,const input_event_data*input,
+	bool motion,window_seat_batch*batch
+);
+extern void window_seat_pointer_cancel_locked(
+	window_seat*seat,input_dev*source,
+	const input_event_data*input,window_seat_batch*batch
+);
+extern void window_seat_pointer_leave_locked(
+	window_seat*seat,input_dev*source,
+	const input_event_data*input,window_seat_batch*batch
+);
+extern void window_seat_cancel_touch_locked(
+	window_seat*seat,window_seat_source*source,unsigned slot,
+	const input_event_data*input,window_seat_batch*batch
+);
+extern int window_seat_route_pointer_position(
+	window_seat*seat,int64_t x,int64_t y,input_dev*source,
+	const input_event_data*input,bool motion
+);
+extern int window_seat_depart_pointer(
+	window_seat*seat,input_dev*source,const input_event_data*input
+);
+extern int window_seat_shutdown(window_seat*seat);
+
+#endif
