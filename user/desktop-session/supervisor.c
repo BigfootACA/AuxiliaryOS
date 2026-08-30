@@ -7,6 +7,7 @@
 #include<limits.h>
 #include<stdio.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
 
@@ -31,16 +32,16 @@ static int session_now(desktop_session*session,uint64_t*value){
 }
 
 static size_t session_add_arg(
-	char**arguments,size_t count,const char*argument
+	char**arguments,size_t capacity,size_t count,const char*argument
 ){
-	if(count>=DESKTOP_SESSION_MAX_CHILD_ARGS-1)return SIZE_MAX;
+	if(count>=capacity-1U)return SIZE_MAX;
 	arguments[count]=(char*)argument;
 	return count+1;
 }
 
 static size_t session_build_argv(
 	const desktop_session*session,const desktop_session_service*service,
-	char**arguments
+	char**arguments,size_t capacity
 ){
 	const desktop_session_options*options=session->options;
 	const char*display=options->display_count?
@@ -49,94 +50,94 @@ static size_t session_build_argv(
 		options->display_ids[service->display_index]:0;
 	size_t count=0;
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
-		count=session_add_arg(arguments,count,"/bin/window-manager");
+		count=session_add_arg(arguments,capacity,count,"/bin/window-manager");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--display");
+		count=session_add_arg(arguments,capacity,count,"--display");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,display);
+		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--socket");
+		count=session_add_arg(arguments,capacity,count,"--socket");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,service->socket_path);
+		count=session_add_arg(arguments,capacity,count,service->socket_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--mode");
+		count=session_add_arg(arguments,capacity,count,"--mode");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->mode);
+		count=session_add_arg(arguments,capacity,count,options->mode);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--nav");
+		count=session_add_arg(arguments,capacity,count,"--nav");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->nav);
+		count=session_add_arg(arguments,capacity,count,options->nav);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--dpi");
+		count=session_add_arg(arguments,capacity,count,"--dpi");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->dpi);
+		count=session_add_arg(arguments,capacity,count,options->dpi);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		if(options->cutout[0]){
-			count=session_add_arg(arguments,count,"--cutout");
+			count=session_add_arg(arguments,capacity,count,"--cutout");
 			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->cutout);
+			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 	}else if(service->id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
-		count=session_add_arg(arguments,count,"/bin/notificationd");
+		count=session_add_arg(arguments,capacity,count,"/bin/notificationd");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--display");
+		count=session_add_arg(arguments,capacity,count,"--display");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,display);
+		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
 	}else if(service->id==DESKTOP_SESSION_SERVICE_ASSISTIVE){
-		count=session_add_arg(arguments,count,"/bin/assistive");
+		count=session_add_arg(arguments,capacity,count,"/bin/assistive");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--display");
+		count=session_add_arg(arguments,capacity,count,"--display");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,display);
+		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
 	}else{
-		count=session_add_arg(arguments,count,"/bin/desktop-shell");
+		count=session_add_arg(arguments,capacity,count,"/bin/desktop-shell");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--display");
+		count=session_add_arg(arguments,capacity,count,"--display");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,display);
+		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--socket");
+		count=session_add_arg(arguments,capacity,count,"--socket");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,service->socket_path);
+		count=session_add_arg(arguments,capacity,count,service->socket_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		for(size_t index=0;index<options->input_count;index++){
-			if(options->input_display_bound[index]&&
-				options->input_display_ids[index]!=display_id)continue;
+			const desktop_session_input*input=&options->inputs[index];
+			if(input->display_bound&&input->display_id!=display_id)continue;
 			count=session_add_arg(
-				arguments,count,
-				options->input_display_bound[index]?"--input-display":"--input"
+				arguments,capacity,count,
+				input->display_bound?"--input-display":"--input"
 			);
 			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->inputs[index]);
+			count=session_add_arg(arguments,capacity,count,input->path);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		count=session_add_arg(arguments,count,"--mode");
+		count=session_add_arg(arguments,capacity,count,"--mode");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->mode);
+		count=session_add_arg(arguments,capacity,count,options->mode);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--theme");
+		count=session_add_arg(arguments,capacity,count,"--theme");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->theme);
+		count=session_add_arg(arguments,capacity,count,options->theme);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--nav");
+		count=session_add_arg(arguments,capacity,count,"--nav");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->nav);
+		count=session_add_arg(arguments,capacity,count,options->nav);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,"--dpi");
+		count=session_add_arg(arguments,capacity,count,"--dpi");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,count,options->dpi);
+		count=session_add_arg(arguments,capacity,count,options->dpi);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		if(options->cutout[0]){
-			count=session_add_arg(arguments,count,"--cutout");
+			count=session_add_arg(arguments,capacity,count,"--cutout");
 			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->cutout);
+			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 		if(options->once){
-			count=session_add_arg(arguments,count,"--once");
+			count=session_add_arg(arguments,capacity,count,"--once");
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 	}
@@ -174,14 +175,21 @@ static int session_schedule_restart(
 static int session_spawn(
 	desktop_session*session,desktop_session_service*service
 ){
-	char*arguments[DESKTOP_SESSION_MAX_CHILD_ARGS];
-	size_t count;
+	char**arguments;
+	size_t capacity,count;
 	pid_t pid;
-	count=session_build_argv(session,service,arguments);
-	if(count==SIZE_MAX){errno=E2BIG;return -1;}
+	int saved;
+	if(session->options->input_count>(SIZE_MAX-24U)/2U){errno=EOVERFLOW;return -1;}
+	capacity=24U+2U*session->options->input_count;
+	if(!(arguments=calloc(capacity,sizeof(*arguments))))return -1;
+	count=session_build_argv(session,service,arguments,capacity);
+	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}
 	pid=session->process->spawn(
 		session->backend_opaque,service->path,arguments
 	);
+	saved=errno;
+	free(arguments);
+	errno=saved;
 	if(pid<=0){
 		if(!errno)errno=EAGAIN;
 		return -1;
@@ -230,17 +238,19 @@ static int session_add_service(
 
 static bool session_options_valid(const desktop_session_options*options){
 	if(options->display_count>DESKTOP_SESSION_MAX_DISPLAYS||
-		options->input_count>DESKTOP_SESSION_MAX_INPUTS)return false;
+		options->input_count>options->input_capacity||
+		(options->input_count&&!options->inputs))return false;
 	for(size_t index=0;index<options->display_count;index++){
 		if(options->display_ids[index]>=WINDOW_DEVICE_MAX)return false;
 		for(size_t previous=0;previous<index;previous++)
 			if(options->display_ids[previous]==options->display_ids[index])return false;
 	}
 	for(size_t input=0;input<options->input_count;input++){
-		bool found=!options->display_count&&options->input_display_ids[input]==0;
-		if(!options->input_display_bound[input])continue;
+		bool found=!options->display_count&&options->inputs[input].display_id==0;
+		if(!options->inputs[input].path[0])return false;
+		if(!options->inputs[input].display_bound)continue;
 		for(size_t display=0;display<options->display_count;display++)
-			if(options->display_ids[display]==options->input_display_ids[input])found=true;
+			if(options->display_ids[display]==options->inputs[input].display_id)found=true;
 		if(!found)return false;
 	}
 	return true;

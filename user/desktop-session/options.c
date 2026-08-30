@@ -3,11 +3,14 @@
 #include"session.h"
 #include<errno.h>
 #include<getopt.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
 #include<unistd.h>
+
+#define DESKTOP_SESSION_INPUT_INITIAL_CAPACITY 8U
 
 static int session_copy(char*destination,size_t capacity,const char*source){
 	size_t length;
@@ -25,6 +28,12 @@ void desktop_session_options_init(desktop_session_options*options){
 	memcpy(options->theme,"dark",sizeof("dark"));
 	memcpy(options->nav,"buttons",sizeof("buttons"));
 	memcpy(options->dpi,"130",sizeof("130"));
+}
+
+void desktop_session_options_destroy(desktop_session_options*options){
+	if(!options)return;
+	free(options->inputs);
+	memset(options,0,sizeof(*options));
 }
 
 void desktop_session_options_usage(const char*name){
@@ -73,14 +82,25 @@ static int session_parse_display(
 static int session_parse_input(
 	desktop_session_options*options,const char*text
 ){
-	if(options->input_count>=DESKTOP_SESSION_MAX_INPUTS){errno=EINVAL;return -1;}
-	if(
-		session_copy(
-			options->inputs[options->input_count],
-			sizeof(options->inputs[0]),text
-		)<0)return -1;
-	options->input_display_bound[options->input_count]=false;
-	options->input_display_ids[options->input_count]=0;
+	desktop_session_input*inputs;
+	size_t capacity;
+	if(options->input_count==SIZE_MAX){errno=EOVERFLOW;return -1;}
+	if(options->input_count==options->input_capacity){
+		capacity=options->input_capacity?:DESKTOP_SESSION_INPUT_INITIAL_CAPACITY;
+		if(capacity<=options->input_count){
+			if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
+			capacity*=2U;
+		}
+		if(capacity>SIZE_MAX/sizeof(*inputs)){errno=EOVERFLOW;return -1;}
+		inputs=realloc(options->inputs,capacity*sizeof(*inputs));
+		if(!inputs)return -1;
+		options->inputs=inputs,options->input_capacity=capacity;
+	}
+	options->inputs[options->input_count]=(desktop_session_input){0};
+	if(session_copy(
+		options->inputs[options->input_count].path,
+		sizeof(options->inputs[0].path),text
+	)<0)return -1;
 	options->input_count++;
 	return 0;
 }
@@ -91,23 +111,15 @@ static int session_parse_input_display(
 	const char*colon;
 	char*end;
 	unsigned long value;
-	if(!text||!text[0]||options->input_count>=DESKTOP_SESSION_MAX_INPUTS){
-		errno=EINVAL;
-		return -1;
-	}
+	if(!text||!text[0]){errno=EINVAL;return -1;}
 	colon=strchr(text,':');
 	if(!colon||colon==text||!colon[1]||colon[1]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
 	if(errno||end!=colon||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
-	if(
-		session_copy(
-			options->inputs[options->input_count],
-			sizeof(options->inputs[0]),text
-	)<0)return -1;
-	options->input_display_bound[options->input_count]=true;
-	options->input_display_ids[options->input_count]=(unsigned)value;
-	options->input_count++;
+	if(session_parse_input(options,text)<0)return -1;
+	options->inputs[options->input_count-1U].display_bound=true;
+	options->inputs[options->input_count-1U].display_id=(unsigned)value;
 	return 0;
 }
 
@@ -186,6 +198,7 @@ int desktop_session_options_parse(
 	};
 	int option;
 	if(!options||argc<0||!argv){errno=EINVAL;return -1;}
+	desktop_session_options_destroy(options);
 	desktop_session_options_init(options);
 	optind=1,optreset=1,opterr=0;
 	while((option=getopt_long(argc,argv,"d:i:m:t:nh",long_options,NULL))!=-1)
@@ -214,8 +227,8 @@ int desktop_session_options_parse(
 		}
 	if(optind!=argc){errno=EINVAL;return -1;}
 	for(size_t index=0;index<options->input_count;index++)
-		if(options->input_display_bound[index]&&!session_has_display(
-			options,options->input_display_ids[index]
+		if(options->inputs[index].display_bound&&!session_has_display(
+			options,options->inputs[index].display_id
 		)){errno=EINVAL;return -1;}
 	return 0;
 }

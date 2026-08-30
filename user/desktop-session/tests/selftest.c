@@ -4,10 +4,13 @@
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
 
 #define SESSION_MOCK_CHILDREN DESKTOP_SESSION_MAX_SERVICES
+#define SESSION_MANY_INPUTS 64U
+#define SESSION_MOCK_ARGUMENTS (32U+2U*SESSION_MANY_INPUTS)
 
 typedef struct session_mock_child session_mock_child;
 typedef struct session_mock session_mock;
@@ -24,7 +27,7 @@ struct session_mock{
 	pid_t next_pid;
 	session_mock_child children[SESSION_MOCK_CHILDREN];
 	char paths[SESSION_MOCK_CHILDREN][DESKTOP_SESSION_INPUT_MAX];
-	char arguments[SESSION_MOCK_CHILDREN][DESKTOP_SESSION_MAX_CHILD_ARGS][
+	char arguments[SESSION_MOCK_CHILDREN][SESSION_MOCK_ARGUMENTS][
 		DESKTOP_SESSION_INPUT_MAX
 	];
 	size_t argument_counts[SESSION_MOCK_CHILDREN];
@@ -63,7 +66,7 @@ static pid_t mock_spawn(void*opaque,const char*path,char*const argv[]){
 	strcpy(state->paths[index],path);
 	while(argv[state->argument_counts[index]]){
 		size_t argument=state->argument_counts[index];
-		if(argument>=DESKTOP_SESSION_MAX_CHILD_ARGS||
+		if(argument>=SESSION_MOCK_ARGUMENTS||
 			strlen(argv[argument])>=sizeof(state->arguments[index][argument])){
 			errno=E2BIG;
 			return -1;
@@ -143,8 +146,35 @@ static void mark_exit(pid_t pid,int status){
 	}
 }
 
+static void reset_options(desktop_session_options*value){
+	desktop_session_options_destroy(value);
+	desktop_session_options_init(value);
+}
+
+static int add_fixture_input(
+	desktop_session_options*value,const char*path,
+	unsigned display,bool display_bound
+){
+	desktop_session_input*inputs;
+	size_t capacity=value->input_capacity?:8U;
+	if(value->input_count==value->input_capacity){
+		while(capacity<=value->input_count)capacity*=2U;
+		inputs=realloc(value->inputs,capacity*sizeof(*inputs));
+		if(!inputs)return -1;
+		value->inputs=inputs,value->input_capacity=capacity;
+	}
+	if(strlen(path)>=sizeof(value->inputs[0].path)){errno=ENAMETOOLONG;return -1;}
+	value->inputs[value->input_count]=(desktop_session_input){
+		.display_id=display,
+		.display_bound=display_bound,
+	};
+	strcpy(value->inputs[value->input_count].path,path);
+	value->input_count++;
+	return 0;
+}
+
 static int start_session(bool once,bool no_notifications,bool no_assistive){
-	desktop_session_options_init(&options);
+	reset_options(&options);
 	options.once=once;
 	options.no_notifications=no_notifications;
 	options.no_assistive=no_assistive;
@@ -152,7 +182,7 @@ static int start_session(bool once,bool no_notifications,bool no_assistive){
 	options.display_ids[0]=2;
 	strcpy(options.displays[1],"7"),options.display_count=2;
 	options.display_ids[1]=7;
-	strcpy(options.inputs[0],"/dev/input/event3"),options.input_count=1;
+	if(add_fixture_input(&options,"/dev/input/event3",0,false)<0)return -1;
 	strcpy(options.mode,"mobile"),strcpy(options.theme,"light");
 	mock_reset();
 	if(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)<0)return -1;
@@ -172,18 +202,20 @@ static void test_options(void){
 		(char*)"--once",
 		(char*)"--",
 	};
+	reset_options(&options);
 	check(desktop_session_options_parse(
 		(int)(sizeof(argv)/sizeof(argv[0])),argv,&options
 	)==0&&options.display_count==1&&!strcmp(options.displays[0],"03")&&
-		options.input_count==2&&!strcmp(options.inputs[0],"/dev/input/event0")&&
-		!options.input_display_bound[0]&&
-		!strcmp(options.inputs[1],"2:/dev/input/event1")&&
-		options.input_display_bound[1]&&options.input_display_ids[1]==2&&
+		options.input_count==2&&!strcmp(options.inputs[0].path,"/dev/input/event0")&&
+		!options.inputs[0].display_bound&&
+		!strcmp(options.inputs[1].path,"2:/dev/input/event1")&&
+		options.inputs[1].display_bound&&options.inputs[1].display_id==2&&
 		!strcmp(options.mode,"desktop")&&!strcmp(options.theme,"high-contrast")&&
 		options.no_notifications&&options.no_assistive&&options.once,
 		"session parser accepts interspersed long options and --");
 	{
 		char*invalid[]={(char*)"desktop-session",(char*)"--display","99",NULL};
+		reset_options(&options);
 		errno=0;
 		check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
 			"session parser rejects an out-of-range display");
@@ -193,6 +225,7 @@ static void test_options(void){
 			(char*)"desktop-session",(char*)"--display",(char*)"2",
 			(char*)"--display",(char*)"02",NULL,
 		};
+		reset_options(&options);
 		errno=0;
 		check(desktop_session_options_parse(5,duplicate,&options)<0&&errno==EEXIST,
 			"session parser rejects duplicate display devices");
@@ -202,9 +235,28 @@ static void test_options(void){
 			(char*)"desktop-session",(char*)"--display",(char*)"1",
 			(char*)"--input-display",(char*)"2:/dev/input/event1",NULL,
 		};
+		reset_options(&options);
 		errno=0;
 		check(desktop_session_options_parse(5,unmatched,&options)<0&&errno==EINVAL,
 			"session parser rejects input bound to a disabled display");
+	}
+	{
+		static char paths[SESSION_MANY_INPUTS][DESKTOP_SESSION_INPUT_MAX];
+		static char*many[2U*SESSION_MANY_INPUTS+2U];
+		size_t argc=1;
+		many[0]=(char*)"desktop-session";
+		for(size_t index=0;index<SESSION_MANY_INPUTS;index++){
+			(void)snprintf(paths[index],sizeof(paths[index]),"/dev/input/event%zu",index);
+			many[argc++]=(char*)"--input";
+			many[argc++]=paths[index];
+		}
+		many[argc]=NULL;
+		reset_options(&options);
+		check(desktop_session_options_parse((int)argc,many,&options)==0&&
+			options.input_count==SESSION_MANY_INPUTS&&
+			options.input_capacity>=options.input_count&&
+			!strcmp(options.inputs[SESSION_MANY_INPUTS-1U].path,"/dev/input/event63"),
+			"session parser grows beyond the former 32-input limit");
 	}
 }
 
@@ -246,14 +298,13 @@ static void test_argv_and_optional_service(void){
 	desktop_session_shutdown(&session);
 	{
 		static desktop_session_options bound;
-		desktop_session_options_init(&bound);
+		reset_options(&bound);
 		strcpy(bound.displays[0],"1"),bound.display_count=1;
 		bound.display_ids[0]=1;
 		strcpy(bound.displays[1],"2"),bound.display_count=2;
 		bound.display_ids[1]=2;
-		strcpy(bound.inputs[0],"2:/dev/input/event2"),bound.input_count=1;
-		bound.input_display_bound[0]=true;
-		bound.input_display_ids[0]=2;
+		check(add_fixture_input(&bound,"2:/dev/input/event2",2,true)==0,
+			"bound input fixture allocates its dynamic entry");
 		strcpy(bound.mode,"desktop"),strcpy(bound.theme,"dark");
 		bound.no_notifications=true;
 		bound.no_assistive=true;
@@ -266,6 +317,7 @@ static void test_argv_and_optional_service(void){
 			!strcmp(mock.arguments[3][6],"2:/dev/input/event2"),
 			"session forwards display-bound input only to the matching shell");
 		desktop_session_shutdown(&session);
+		desktop_session_options_destroy(&bound);
 	}
 	check(start_session(false,true,false)==0&&mock.spawn_count==6&&
 		!strcmp(mock.paths[0],"/bin/window-manager")&&
@@ -283,7 +335,7 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.paths[3],"/bin/desktop-shell"),
 		"disabled optional services leave one manager and shell per display");
 	desktop_session_shutdown(&session);
-	desktop_session_options_init(&options);
+	reset_options(&options);
 	options.no_notifications=true,options.no_assistive=true;
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
@@ -293,23 +345,26 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[1][4],"/tmp/wm.sock"),
 		"omitting display creates one default output zero service pair");
 	desktop_session_shutdown(&session);
-	desktop_session_options_init(&options);
+	reset_options(&options);
 	options.once=true,options.no_notifications=true,options.no_assistive=true;
 	for(size_t index=0;index<DESKTOP_SESSION_MAX_DISPLAYS;index++){
 		(void)snprintf(options.displays[index],sizeof(options.displays[index]),"%zu",index);
 		options.display_ids[index]=(unsigned)index;
 	}
 	options.display_count=DESKTOP_SESSION_MAX_DISPLAYS;
-	for(size_t index=0;index<DESKTOP_SESSION_MAX_INPUTS;index++)
-		(void)snprintf(options.inputs[index],sizeof(options.inputs[index]),"/dev/input/event%zu",index);
-	options.input_count=DESKTOP_SESSION_MAX_INPUTS;
+	for(size_t index=0;index<SESSION_MANY_INPUTS;index++){
+		char path[DESKTOP_SESSION_INPUT_MAX];
+		(void)snprintf(path,sizeof(path),"/dev/input/event%zu",index);
+		check(add_fixture_input(&options,path,0,false)==0,
+			"large input fixture grows dynamically");
+	}
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
 		mock.spawn_count==DESKTOP_SESSION_MAX_DISPLAYS*2U&&
-		mock.argument_counts[1]==78&&
+		mock.argument_counts[1]==14U+2U*SESSION_MANY_INPUTS&&
 		!strcmp(mock.arguments[DESKTOP_SESSION_MAX_DISPLAYS*2U-1U][4],"/tmp/wm.sock.15"),
-		"maximum displays and inputs fit per-output child argument vectors");
+		"all displays receive dynamically sized child argument vectors");
 	desktop_session_shutdown(&session);
 }
 
@@ -368,6 +423,7 @@ int main(void){
 	test_argv_and_optional_service();
 	test_restart_limit();
 	test_signals_and_once();
+	desktop_session_options_destroy(&options);
 	if(failures){
 		printf("desktop-session selftest: %u failure(s)\n",failures);
 		return 1;

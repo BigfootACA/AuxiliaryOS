@@ -9,12 +9,9 @@
 #include<sys/types.h>
 
 #define DESKTOP_SESSION_MAX_DISPLAYS 16U
-#define DESKTOP_SESSION_MAX_INPUTS 32U
 #define DESKTOP_SESSION_INPUT_MAX 128U
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
 #define DESKTOP_SESSION_SOCKET_MAX 108U
-#define DESKTOP_SESSION_MAX_CHILD_ARGS \
-	(24U+2U*DESKTOP_SESSION_MAX_DISPLAYS+2U*DESKTOP_SESSION_MAX_INPUTS)
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
 #define DESKTOP_SESSION_RESTART_WINDOW_MS 10000U
 #define DESKTOP_SESSION_RESTART_BASE_MS 100U
@@ -25,6 +22,7 @@
 typedef struct desktop_session_options desktop_session_options;
 typedef struct desktop_session_process_ops desktop_session_process_ops;
 typedef struct desktop_session_clock_ops desktop_session_clock_ops;
+typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
 typedef struct desktop_session desktop_session;
 
@@ -39,12 +37,16 @@ enum desktop_session_service_id{
 #define DESKTOP_SESSION_MAX_SERVICES \
 	(DESKTOP_SESSION_SERVICE_TYPE_COUNT*DESKTOP_SESSION_MAX_DISPLAYS)
 
+struct desktop_session_input{
+	char path[DESKTOP_SESSION_INPUT_MAX];
+	unsigned display_id;
+	bool display_bound;
+};
+
 struct desktop_session_options{
 	char displays[DESKTOP_SESSION_MAX_DISPLAYS][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	unsigned display_ids[DESKTOP_SESSION_MAX_DISPLAYS];
-	char inputs[DESKTOP_SESSION_MAX_INPUTS][DESKTOP_SESSION_INPUT_MAX];
-	bool input_display_bound[DESKTOP_SESSION_MAX_INPUTS];
-	unsigned input_display_ids[DESKTOP_SESSION_MAX_INPUTS];
+	desktop_session_input*inputs;
 	char mode[16];
 	char theme[24];
 	char nav[16];
@@ -52,6 +54,7 @@ struct desktop_session_options{
 	char cutout[64];
 	size_t display_count;
 	size_t input_count;
+	size_t input_capacity;
 	bool once;
 	bool no_notifications;
 	bool no_assistive;
@@ -102,6 +105,7 @@ struct desktop_session{
 };
 
 extern void desktop_session_options_init(desktop_session_options*options);
+extern void desktop_session_options_destroy(desktop_session_options*options);
 extern int desktop_session_options_parse(
 	int argc,char**argv,desktop_session_options*options
 );

@@ -85,17 +85,20 @@ int main(int argc,char**argv){
 	parsed=desktop_session_options_parse(argc,argv,&options);
 	if(parsed>0){
 		desktop_session_options_usage(argv[0]);
+		desktop_session_options_destroy(&options);
 		return 0;
 	}
 	if(parsed<0){
 		fprintf(stderr,"desktop-session: invalid options\n");
 		desktop_session_options_usage(argv[0]);
+		desktop_session_options_destroy(&options);
 		return 2;
 	}
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGHUP,desktop_session_signal_handler)==SIG_ERR){
 		fprintf(stderr,"desktop-session: signal: %s\n",strerror(errno));
+		desktop_session_options_destroy(&options);
 		return 1;
 	}
 	if(desktop_session_init(
@@ -104,6 +107,7 @@ int main(int argc,char**argv){
 	)<0||desktop_session_start(&session)<0){
 		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
 		(void)desktop_session_shutdown(&session);
+		desktop_session_options_destroy(&options);
 		return 1;
 	}
 	while(desktop_session_running(&session)){
@@ -126,5 +130,6 @@ int main(int argc,char**argv){
 		}
 	}
 	result=desktop_session_shutdown(&session);
+	desktop_session_options_destroy(&options);
 	return result<0?1:result;
 }
