@@ -86,6 +86,16 @@ static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Pointer Cursor");
 }
 
+static bool wm_is_global_chrome(const struct window_ioctl_window*window){
+	if(!window)return false;
+	return !strcmp(window->title,"Desktop Shell")||
+		!strcmp(window->title,"Notifications")||
+		!strcmp(window->title,"Lock Screen")||
+		!strcmp(window->title,"System IME")||
+		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Pointer Cursor");
+}
+
 static void wm_recompute_layout(wm_state*state){
 	if(!state)return;
 	state->mobile_layout=shell_prefs_mode_is_mobile(
@@ -664,6 +674,23 @@ static int wm_remove_client(wm_state*state,uint32_t client_id){
 	return 0;
 }
 
+static int wm_sync_global_chrome(
+	wm_state*state,struct window_ioctl_window*windows,uint32_t count
+){
+	struct window_ioctl_desktop active;
+	if(!(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS))return 0;
+	if(gui_window_client_desktop_get(
+		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
+	)<0)return -1;
+	for(uint32_t index=0;index<count;index++){
+		struct window_ioctl_window*window=&windows[index];
+		if(!wm_is_global_chrome(window)||window->desktop_id==active.id)continue;
+		if(wm_manager_set_desktop(state,window->id,active.id)<0)return -1;
+		window->desktop_id=active.id;
+	}
+	return 0;
+}
+
 static int wm_sync_all(wm_state*state){
 	struct window_ioctl_manager before,after;
 	struct window_ioctl_window*windows;
@@ -702,6 +729,10 @@ static int wm_sync_all(wm_state*state){
 		{
 			free(windows);
 			continue;
+		}
+		if(wm_sync_global_chrome(state,windows,count)<0){
+			free(windows);
+			return -1;
 		}
 		/*
 		 * Decorating and insetting emit manager events. Requiring the
