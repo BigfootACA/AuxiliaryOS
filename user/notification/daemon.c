@@ -203,11 +203,7 @@ static size_t notification_poll_build(
 static int notification_output_drain(
 	notification_daemon*daemon,notification_output*output
 ){
-	struct window_event event;
-	int result;
-	while((result=gui_window_client_next_event(&output->window,&event))>0)
-		if(notification_output_handle(daemon,output,&event)<0)return -1;
-	return result;
+	return notification_output_poll(daemon,output);
 }
 
 static int notification_poll_dispatch(

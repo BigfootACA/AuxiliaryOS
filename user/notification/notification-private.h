@@ -101,6 +101,8 @@ struct notification_output{
 	unsigned index;
 	bool active;
 	bool touch_active;
+	void*lv_window;
+	void*lv_list;
 };
 
 struct notification_daemon_config{
@@ -159,6 +161,7 @@ extern int notification_client_submit(
 	const notification_message*message,uint32_t*id
 );
 
+extern int notification_output_prepare(notification_daemon*daemon,unsigned index);
 extern int notification_output_render(notification_daemon*daemon,notification_output*output);
 extern int notification_accessibility_build(
 	notification_accessibility*accessibility,notification_daemon*daemon,
@@ -172,13 +175,15 @@ extern int notification_accessibility_handle_event(
 	notification_accessibility*accessibility,notification_daemon*daemon,
 	notification_output*output,const struct window_event*event
 );
-extern int notification_output_prepare(notification_daemon*daemon,unsigned index);
 extern int notification_output_disconnect(
 	notification_daemon*daemon,notification_output*output
 );
 extern int notification_output_handle(
 	notification_daemon*daemon,notification_output*output,
 	const struct window_event*event
+);
+extern int notification_output_poll(
+	notification_daemon*daemon,notification_output*output
 );
 extern int notification_outputs_refresh(notification_daemon*daemon);
 extern void notification_outputs_destroy(notification_daemon*daemon);

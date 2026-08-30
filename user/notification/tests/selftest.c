@@ -471,7 +471,7 @@ static void test_window_stack(void){
 }
 
 int main(void){
-	notification_daemon empty={0};
+	static notification_daemon empty;
 	test_protocol();
 	test_queue();
 	test_partial_transport();

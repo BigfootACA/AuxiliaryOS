@@ -96,7 +96,7 @@ static int notification_output_open(
 		.y=y,
 		.width=width,
 		.height=height,
-		.border_width=1,
+	.border_width=0,
 		.format=format,
 		.border_argb=0xff565e6c,
 		.opacity=UINT8_MAX,
@@ -227,7 +227,7 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		card=(gui_rect){0,(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
 			output->canvas.width,NOTIFICATION_CARD_HEIGHT};
 		if(card.y+(int64_t)card.height>output->canvas.height)card.height=output->canvas.height-(uint32_t)card.y;
-	if(notification_draw_card(output,item,&card,slot)<0)return -1;
+		if(notification_draw_card(output,item,&card,slot)<0)return -1;
 		slot++;
 	}
 	output->item_count=slot;
@@ -236,7 +236,10 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	)<0)return -1;
 	if(!gui_canvas_take_damage(&output->canvas,&damage))return 0;
 	if(gui_window_client_damage(&output->window,&damage,++output->cookie)<0||
-		gui_window_client_present(&output->window,false,output->cookie,NULL)<0)return -1;
+		gui_window_client_present(&output->window,false,output->cookie,NULL)<0){
+		(void)gui_canvas_restore_damage(&output->canvas,&damage);
+		return -1;
+	}
 	if(output->window.caps.features&WINDOW_FEATURE_RESTACK)
 		if(gui_window_client_restack(&output->window,WINDOW_RESTACK_RAISE,++output->cookie)<0)return -1;
 	return 1;
@@ -248,6 +251,17 @@ static uint32_t notification_output_hit(const notification_output*output,int64_t
 		if(gui_rect_contains(&output->close_rects[index],(gui_point){(int32_t)x,(int32_t)y}))
 			return output->item_ids[index];
 	return NOTIFICATION_ID_NONE;
+}
+
+int notification_output_poll(
+	notification_daemon*daemon,notification_output*output
+){
+	struct window_event event;
+	int result;
+	if(!daemon||!output){errno=EINVAL;return -1;}
+	while((result=gui_window_client_next_event(&output->window,&event))>0)
+		if(notification_output_handle(daemon,output,&event)<0)return -1;
+	return result<0&&errno!=EAGAIN?-1:0;
 }
 
 int notification_output_handle(
