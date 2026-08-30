@@ -26,7 +26,6 @@
 #include<unistd.h>
 
 #define SHELL_MAX_APPS 16U
-#define SHELL_MAX_TASKS 32U
 #define SHELL_MAX_INPUTS 8U
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS 8U
@@ -200,6 +199,32 @@ static uint32_t shell_color_bgra(lv_color_t color){
 	return 0xFF000000U|(lv_color_to_u32(color)&0x00FFFFFFU);
 }
 
+static int shell_list_windows(
+	const char*socket_path,struct wm_window_info**windows,size_t*count
+){
+	struct wm_window_info*list=NULL;
+	size_t capacity=0,found=0;
+	if(!windows||!count){errno=EINVAL;return -1;}
+	*windows=NULL,*count=0;
+	if(gui_wm_client_list(socket_path,NULL,0,&found)<0)return -1;
+	while(found){
+		if(found>SIZE_MAX/sizeof(*list)){errno=EOVERFLOW;return -1;}
+		if(capacity<found){
+			struct wm_window_info*resized=realloc(list,found*sizeof(*list));
+			if(!resized){free(list);return -1;}
+			list=resized;
+			capacity=found;
+		}
+		if(gui_wm_client_list(socket_path,list,capacity,&found)<0){
+			free(list);
+			return -1;
+		}
+		if(found<=capacity)break;
+	}
+	*windows=list,*count=found;
+	return 0;
+}
+
 static void shell_fill_rect(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
 	int32_t x,int32_t y,int32_t width,int32_t height,uint32_t pixel
@@ -225,13 +250,12 @@ static void shell_stop_display_refresh(lv_obj_t*screen){
 }
 
 static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
-	struct wm_window_info windows[SHELL_MAX_TASKS];
+	struct wm_window_info*windows=NULL;
 	size_t count=0,index;
 	int32_t x=88;
 	lv_color_t white=lv_color_hex(0xffffff);
 	if(!fb||!shell_main.socket_path)return;
-	if(gui_wm_client_list(shell_main.socket_path,windows,SHELL_MAX_TASKS,&count)<0)return;
-	if(count>SHELL_MAX_TASKS)count=SHELL_MAX_TASKS;
+	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return;
 	for(index=0;index<count;index++){
 		const char*title=windows[index].title[0]?windows[index].title:"App";
 		size_t n;
@@ -244,15 +268,16 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		aux_lv_blit_ttf_text(fb,fb_w,fb_h,x,10,aux_lv_font_small(),title,white);
 		x+=step;
 	}
+	free(windows);
 }
 
 static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
-	struct wm_window_info windows[SHELL_MAX_TASKS];
+	struct wm_window_info*windows=NULL;
 	size_t count=0,index;
 	int32_t x=88;
+	uint32_t result=0;
 	if(pointer_y<6||pointer_y>=34||pointer_x<x||!shell_main.socket_path)return 0;
-	if(gui_wm_client_list(shell_main.socket_path,windows,SHELL_MAX_TASKS,&count)<0)return 0;
-	if(count>SHELL_MAX_TASKS)count=SHELL_MAX_TASKS;
+	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return 0;
 	for(index=0;index<count;index++){
 		const char*title=windows[index].title[0]?windows[index].title:"App";
 		size_t n;
@@ -262,10 +287,11 @@ static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
 		step=(int32_t)n*7+20;
 		if(step<72)step=72;
 		if(x+step>(int32_t)shell_main.width-80)break;
-		if(pointer_x<x+step)return windows[index].id;
+		if(pointer_x<x+step){result=windows[index].id;break;}
 		x+=step;
 	}
-	return 0;
+	free(windows);
+	return result;
 }
 
 static char shell_clock_text[8]="--:--";
@@ -1664,14 +1690,13 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 }
 
 static void shell_build_mobile_tasks(shell_state*state){
-	struct wm_window_info windows[SHELL_MAX_TASKS];
+	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	lv_obj_t*grid;
 	uint32_t card_h=shell_prefs_scale(72,state->prefs.dpi);
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
-	if(gui_wm_client_list(state->socket_path,windows,SHELL_MAX_TASKS,&count)<0)
-		count=0;
+	if(shell_list_windows(state->socket_path,&windows,&count)<0)count=0;
 	grid=lv_obj_create(state->mobile_workspace);
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
@@ -1745,6 +1770,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_label_set_text(empty,gui_i18n_tr("No open applications"));
 		lv_obj_center(empty);
 	}
+	free(windows);
 }
 
 static void shell_build_mobile_app(shell_state*state){
