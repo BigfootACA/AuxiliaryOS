@@ -9,17 +9,12 @@ target-user-file-manager += $(O)/user/file-manager/accessibility.c.o
 
 $(O)/user/file-manager/builtin.a: $(target-user-file-manager)
 
-target-flags-user-file-manager += \
-	-DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE \
-	-I$(TOPDIR)/libs/lvgl \
-	-I$(TOPDIR)/libs/lvgl/src
-
-target-user-file-manager-app += $(O)/user/file-manager/lvgl-main.c.o
+target-user-file-manager-app += $(O)/user/file-manager/main.c.o
 $(O)/user/file-manager.elf: \
 	$(target-user-file-manager-app) \
-	$(O)/user/libgui.so \
-	$(O)/user/liblvgl.so
+	$(O)/user/file-manager/builtin.a \
+	$(O)/user/app-launcher/builtin.a \
+	$(O)/user/gui/builtin.a
 target-user += $(O)/user/file-manager.stripped.elf
 
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/main.c.o
