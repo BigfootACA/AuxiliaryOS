@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<lvgl.h>
+#include<linux/input-event-codes.h>
 
 typedef struct mock_state mock_state;
 
@@ -22,11 +23,22 @@ struct mock_state{
 
 static mock_state mock;
 static unsigned failures;
+static unsigned button_clicks;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static void button_clicked(lv_event_t*event){
+	(void)event;
+	button_clicks++;
+}
+
+static void mock_input_event(const struct window_event*event){
+	mock.event=*event;
+	mock.event_pending=true;
 }
 
 static int mock_open(void*opaque,const char*path,int flags){
@@ -165,10 +177,57 @@ int main(void){
 	lv_obj_t*label=lv_label_create(button);
 	lv_label_set_text(label,"OK");
 	lv_obj_center(label);
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&mock.present_count>=1,
 		"LVGL flush path damages and presents through window-client");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
+		"LVGL dispatch accepts a pointer press");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_CANCEL,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
+		"LVGL dispatch accepts a pointer cancellation");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending&&button_clicks==0,
+		"cancelled pointer presses do not activate a stale LVGL control");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==1,
+		"a fresh pointer press still activates the LVGL control");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_code=KEY_A,.input_value=1},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
+		"LVGL dispatch accepts a keyboard press");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_RESET,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
+		"LVGL dispatch releases keypad state on keyboard reset");
 	mock.event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_DESTROYED,

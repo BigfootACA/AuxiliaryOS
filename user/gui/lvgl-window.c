@@ -40,6 +40,10 @@ struct aux_lv_window{
 static bool aux_lv_ready;
 static uint32_t aux_lv_millis;
 
+static void aux_lv_dispatch_input_event(
+	aux_lv_window*window,const struct window_event*event
+);
+
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	size_t stride;
 	if(!width||!height||!size){errno=EINVAL;return -1;}
@@ -244,6 +248,11 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 			window->key_pressed=window->last_key!=0;
 			window->key_active=window->key_pressed;
 		}else window->key_pressed=false;
+		break;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+		window->key_pressed=false;
+		window->key_active=false;
 		break;
 	case WINDOW_EVENT_CONFIGURE:
 		if(event->width&&event->height&&
@@ -536,7 +545,7 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	while((ready=gui_window_client_next_event(&window->client,&event))>0){
-		aux_lv_handle_event(window,&event);
+		aux_lv_dispatch_input_event(window,&event);
 		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
@@ -561,9 +570,17 @@ static bool aux_lv_event_needs_indev_sync(uint32_t type){
 		type==WINDOW_EVENT_POINTER_ENTER||
 		type==WINDOW_EVENT_POINTER_BUTTON||
 		type==WINDOW_EVENT_POINTER_LEAVE||
+		type==WINDOW_EVENT_POINTER_CANCEL||
 		type==WINDOW_EVENT_TOUCH_DOWN||
 		type==WINDOW_EVENT_TOUCH_MOTION||
-		type==WINDOW_EVENT_TOUCH_UP;
+		type==WINDOW_EVENT_TOUCH_UP||
+		type==WINDOW_EVENT_TOUCH_CANCEL;
+}
+
+static bool aux_lv_event_needs_keypad_sync(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_KEY||
+		type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		type==WINDOW_EVENT_KEYBOARD_RESET;
 }
 
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
@@ -572,16 +589,33 @@ static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
 	lv_indev_read(window->pointer);
 }
 
-static void aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
+static void aux_lv_sync_keypad(aux_lv_window*window){
+	if(window&&window->keypad)lv_indev_read(window->keypad);
+}
+
+static void aux_lv_dispatch_input_event(
+	aux_lv_window*window,const struct window_event*event
+){
 	bool down;
-	if(event->type==WINDOW_EVENT_FRAME)return;
+	if(!window||!event)return;
 	aux_lv_handle_event(window,event);
-	if(!window->pointer||!aux_lv_event_needs_indev_sync(event->type))return;
-	down=window->pointer_pressed;
-	if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_DOWN){
-		aux_lv_sync_pointer(window,false);
-		if(down)aux_lv_sync_pointer(window,true);
-	}else aux_lv_sync_pointer(window,down);
+	if(!window->alive)return;
+	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
+		down=window->pointer_pressed;
+		if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_DOWN){
+			aux_lv_sync_pointer(window,false);
+			if(down)aux_lv_sync_pointer(window,true);
+		}else aux_lv_sync_pointer(window,down);
+	}
+	if(window->keypad&&aux_lv_event_needs_keypad_sync(event->type))
+		aux_lv_sync_keypad(window);
+}
+
+static void aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
+	if(event->type==WINDOW_EVENT_FRAME)return;
+	aux_lv_dispatch_input_event(window,event);
+	if(!window->alive)return;
+	if(!window->pointer&&!window->keypad)return;
 	aux_lv_tick(1);
 	aux_lv_timer_handler();
 }
@@ -615,15 +649,8 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 			if(++skipped>=128U)break;
 			continue;
 		}
-		aux_lv_handle_event(window,&event);
+		aux_lv_dispatch_input_event(window,&event);
 		if(!window->alive)break;
-		if(window->pointer&&aux_lv_event_needs_indev_sync(event.type)){
-			bool down=window->pointer_pressed;
-			if(event.type==WINDOW_EVENT_POINTER_BUTTON||event.type==WINDOW_EVENT_TOUCH_DOWN){
-				aux_lv_sync_pointer(window,false);
-				if(down)aux_lv_sync_pointer(window,true);
-			}else aux_lv_sync_pointer(window,down);
-		}
 		if(++drained>=128U)break;
 	}
 	if(ready<0&&errno!=EAGAIN)return -1;
@@ -714,15 +741,7 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
 			if(event.type!=WINDOW_EVENT_FRAME){
-				aux_lv_handle_event(window,&event);
-				if(window->pointer&&aux_lv_event_needs_indev_sync(event.type)){
-					bool down=window->pointer_pressed;
-					if(event.type==WINDOW_EVENT_POINTER_BUTTON||
-						event.type==WINDOW_EVENT_TOUCH_DOWN){
-						aux_lv_sync_pointer(window,false);
-						if(down)aux_lv_sync_pointer(window,true);
-					}else aux_lv_sync_pointer(window,down);
-				}
+				aux_lv_dispatch_input_event(window,&event);
 			}
 			if(!window->alive)return 0;
 			if(aux_lv_window_dispatch_input(window)<0)return -1;
