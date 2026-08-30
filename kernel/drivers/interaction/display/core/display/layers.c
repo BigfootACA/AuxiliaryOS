@@ -278,6 +278,39 @@ int display_layer_set_state(display_layer*layer,const display_layer_state*state)
 	return display_layer_set_owned_state(layer,state,NULL);
 }
 
+int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
+	int r=0;
+	area full,old_mapped,new_mapped;
+	uintn_t flags,layer_flags,screen_flags;
+	display_device*display;
+	if(unlikely(!display_layer_valid(layer)))RET(EINVAL);
+	display=layer->display;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+	if(unlikely(!layer->registered))r=ENODEV;
+	else if(unlikely(
+		display->composing||display->screen.changing||layer->screen.changing||
+		(!layer->state.overlay&&display->screen.flushing)
+	))r=EBUSY;
+	else if(layer->state.x!=x||layer->state.y!=y){
+		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
+		if(!layer->state.overlay&&display_layer_map_area(display,layer,&full,&old_mapped))
+			r=screen_mark_dirty_locked(&display->screen,&old_mapped);
+		if(r)goto out;
+		layer->state.x=x;
+		layer->state.y=y;
+		layer->screen.generation++;
+		if(!layer->state.overlay&&display_layer_map_area(display,layer,&full,&new_mapped))
+			r=screen_mark_dirty_locked(&display->screen,&new_mapped);
+	}
+	out:
+	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
 static void display_visibility_merge(area*dirty,const area*mapped,bool*valid){
 	if(!*valid){
 		*dirty=*mapped;

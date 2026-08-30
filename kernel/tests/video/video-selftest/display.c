@@ -471,6 +471,16 @@ void test_display_software_layers(void){
 		display_refresh(&dev)==0&&screen_pixel(&test.display.screen,0,0)[2]==255&&screen_pixel(&test.display.screen,2,2)[1]==255,
 		"moving a layer recomposes exposed and newly covered pixels"
 	);
+	check(
+		display_layer_set_position(top,0,0)==0&&screen_get_dirty(&test.display.screen,&dirty)&&
+		dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==4,
+		"direct layer position changes damage old and new display bounds"
+	);
+	check(
+		display_refresh(&dev)==0&&screen_pixel(&test.display.screen,0,0)[1]==255&&
+		screen_pixel(&test.display.screen,2,2)[2]==255,
+		"direct layer position changes recompose the scanout"
+	);
 	base_buffer[0]=255,base_buffer[1]=0,base_buffer[2]=0;
 	check(
 		screen_mark_dirty(display_layer_get_screen(base),&pixel)==0&&display_layer_refresh(base)==0&&
