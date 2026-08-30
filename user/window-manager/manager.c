@@ -179,9 +179,8 @@ static int wm_show_desktop(wm_state*state){
 		)<0)continue;
 		if(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_MANAGER))continue;
 		if(wm_is_frame_window(state,window.id))continue;
-		(void)gui_window_client_manager_set_visible(
-			&state->manager,window.id,false,++state->cookie
-		);
+		if(wm_manager_set_visible(state,window.id,false)<0&&errno!=ENOENT)
+			return -1;
 	}
 	return 0;
 }
