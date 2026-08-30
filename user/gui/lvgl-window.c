@@ -40,6 +40,17 @@ struct aux_lv_window{
 static bool aux_lv_ready;
 static uint32_t aux_lv_millis;
 
+static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
+	size_t stride;
+	if(!width||!height||!size){errno=EINVAL;return -1;}
+	if((size_t)width>SIZE_MAX/4U){errno=EOVERFLOW;return -1;}
+	stride=(size_t)width*4U;
+	if((size_t)height>SIZE_MAX/stride){errno=EOVERFLOW;return -1;}
+	*size=(size_t)height*stride;
+	if(*size>UINT32_MAX){errno=EOVERFLOW;return -1;}
+	return 0;
+}
+
 int aux_lv_init(void){
 	if(aux_lv_ready)return 0;
 	lv_init();
@@ -237,13 +248,14 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 	case WINDOW_EVENT_CONFIGURE:
 		if(event->width&&event->height&&
 			(event->width!=window->width||event->height!=window->height)){
+			size_t need;
+			if(aux_lv_buffer_size(event->width,event->height,&need)<0)return;
 			/*
 			 * Remap first. Updating LVGL resolution before a successful map
 			 * leaves DIRECT-mode drawing past the old buffer and clips glyphs
 			 * and the right edge of app chrome.
 			 */
 			if(gui_window_client_remap(&window->client)==0){
-				size_t need=(size_t)event->width*(size_t)event->height*4U;
 				if(gui_window_client_mapping_size(&window->client)>=need){
 					window->width=event->width;
 					window->height=event->height;
@@ -252,20 +264,22 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 					);
 					if(window->partial){
 						uint32_t rows=window->height<32U?window->height:32U;
-						size_t bytes=(size_t)window->width*(size_t)rows*4U;
-						void*next=realloc(window->partial,bytes);
-						if(next){
-							window->partial=next;
-							window->partial_bytes=(uint32_t)bytes;
-							lv_display_set_buffers(
-								window->display,window->partial,NULL,
-								window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
-							);
+						size_t bytes;
+						if(aux_lv_buffer_size(window->width,rows,&bytes)==0){
+							void*next=realloc(window->partial,bytes);
+							if(next){
+								window->partial=next;
+								window->partial_bytes=(uint32_t)bytes;
+								lv_display_set_buffers(
+									window->display,window->partial,NULL,
+									window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
+								);
+							}
 						}
 					}else{
 						lv_display_set_buffers(
 							window->display,gui_window_client_pixels(&window->client),NULL,
-							need,LV_DISPLAY_RENDER_MODE_DIRECT
+							(uint32_t)need,LV_DISPLAY_RENDER_MODE_DIRECT
 						);
 					}
 					lv_obj_invalidate(
@@ -290,8 +304,10 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	gui_window_create_options create;
 	uint32_t format,id=0;
 	struct window_ioctl_caps caps;
+	size_t buffer_bytes;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
+	if(aux_lv_buffer_size(options->width,options->height,&buffer_bytes)<0)return NULL;
 	if(aux_lv_init()<0)return NULL;
 	window=calloc(1,sizeof(*window));
 	if(!window)return NULL;
@@ -333,7 +349,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	if(gui_window_client_map(&window->client)<0)goto fail;
 	{
 		uint32_t*pixels=(uint32_t*)gui_window_client_pixels(&window->client);
-		size_t count=(size_t)options->width*(size_t)options->height;
+		size_t count=buffer_bytes/sizeof(*pixels);
 		/*
 		 * Fill staging in CPU. blit2d_fill waits on virtio-gpu; a second
 		 * framed app create could hold that lock and freeze the desktop.
@@ -365,7 +381,9 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->partial_flush=options->partial_flush;
 	if(options->partial_flush){
 		uint32_t rows=options->height<32U?options->height:32U;
-		window->partial_bytes=options->width*rows*4U;
+		size_t partial_bytes;
+		if(aux_lv_buffer_size(options->width,rows,&partial_bytes)<0)goto fail;
+		window->partial_bytes=(uint32_t)partial_bytes;
 		window->partial=malloc(window->partial_bytes);
 		if(!window->partial){errno=ENOMEM;goto fail;}
 		lv_display_set_buffers(
@@ -375,7 +393,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	}else{
 		lv_display_set_buffers(
 			window->display,gui_window_client_pixels(&window->client),NULL,
-			options->width*options->height*4,LV_DISPLAY_RENDER_MODE_DIRECT
+			(uint32_t)buffer_bytes,LV_DISPLAY_RENDER_MODE_DIRECT
 		);
 	}
 	if(options->start_hidden)aux_lv_window_set_refresh(window,false);
