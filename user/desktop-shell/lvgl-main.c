@@ -1118,14 +1118,22 @@ static void shell_activate_task(lv_event_t*event){
 	lv_obj_t*target=lv_event_get_target(event);
 	lv_obj_t*label=target?lv_obj_get_child(target,0):NULL;
 	const char*title=label?lv_label_get_text(label):"App";
-	(void)gui_wm_client_activate(shell_main.socket_path,(uint32_t)id);
+	if(gui_wm_client_activate(shell_main.socket_path,(uint32_t)id)<0){
+		fprintf(stderr,"desktop-shell: activate window %u: %s\n",
+			(unsigned)id,strerror(errno));
+		return;
+	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE)
 		shell_go_app(&shell_main,(uint32_t)id,title);
 }
 
 static void shell_close_task(lv_event_t*event){
 	uintptr_t id=(uintptr_t)lv_event_get_user_data(event);
-	(void)gui_wm_client_close(shell_main.socket_path,(uint32_t)id);
+	if(gui_wm_client_close(shell_main.socket_path,(uint32_t)id)<0){
+		fprintf(stderr,"desktop-shell: close window %u: %s\n",
+			(unsigned)id,strerror(errno));
+		return;
+	}
 	if(shell_main.active_window_id==(uint32_t)id){
 		shell_main.active_window_id=0;
 		shell_main.active_title[0]=0;
