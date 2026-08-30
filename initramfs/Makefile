@@ -24,7 +24,11 @@ initramfs-deps := \
 	$(O)/user/system-monitor.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
-	$(O)/user/libc.stripped.so
+	$(O)/user/ldso.stripped.elf \
+	$(O)/user/libc.stripped.so \
+	$(O)/user/liblvgl.stripped.so \
+	$(O)/user/libgui.stripped.so \
+	$(TOPDIR)/libs/mbedtls/cacert.pem
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $$(dirname $@)
@@ -68,7 +72,10 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@for app in halt poweroff reboot shutdown;do \
 		ln -s ../bin/toolbox $(INITRAMFS_DIR)/sbin/$$app; \
 	done
+	@cp $(O)/user/ldso.stripped.elf $(INITRAMFS_DIR)/lib/ld.so
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
+	@cp $(O)/user/liblvgl.stripped.so $(INITRAMFS_DIR)/lib/liblvgl.so
+	@cp $(O)/user/libgui.stripped.so $(INITRAMFS_DIR)/lib/libgui.so
 	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
 	@printf 'root::0:0:root:/:/bin/sh\n' > $(INITRAMFS_DIR)/etc/passwd
