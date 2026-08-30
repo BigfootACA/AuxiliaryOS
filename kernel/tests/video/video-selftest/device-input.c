@@ -107,6 +107,23 @@ void test_window_device_input(void){
 		windowdev.manager_generation==9&&other.events[newest].manager.generation==9,
 		"keyboard focus-out invalidates manager snapshots in the same event transaction"
 	);
+	target.event_tail=target.event_count=0;
+	other.event_tail=other.event_count=0;
+	source.type=WINDOW_SEAT_EVENT_KEYBOARD_KEY;
+	source.input.type=EV_KEY;
+	source.input.code=KEY_A;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target.event_count==1&&other.event_count==1&&
+		(target.events[target.event_tail].flags&WINDOW_EVENT_HAS_TARGET)&&
+		target.events[target.event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
+		(other.events[other.event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		other.events[other.event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
+		other.events[other.event_tail].input.input_code==KEY_A&&
+		other.events[other.event_tail].input.input_value==1,
+		"keyboard keys reach both the focused window and the manager global-input stream"
+	);
 	windowdev.manager=NULL;
 	other.manager=false;
 	target.event_tail=target.event_count=0;

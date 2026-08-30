@@ -35,7 +35,9 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 
 static bool window_device_mirror_input_to_manager(const window_seat_event*source){
 	return source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||
-		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT;
+		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
+		source->type==WINDOW_SEAT_EVENT_KEYBOARD_KEY||
+		source->type==WINDOW_SEAT_EVENT_KEYBOARD_RESET;
 }
 
 static struct window_event window_device_translate_input(const window_seat_event*source){
