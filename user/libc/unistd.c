@@ -299,11 +299,26 @@ int mkdir(const char*path,mode_t mode){ return (int)sysret(syscall(SYS_mkdirat,(
 int unlink(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,0)); }
 int rmdir(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,AT_REMOVEDIR)); }
 int symlink(const char*target,const char*path){ return (int)sysret(syscall(SYS_symlinkat,(uintn_t)target,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path)); }
-ssize_t readlink(const char*path,char*buf,size_t len){ return (ssize_t)sysret(syscall(SYS_readlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)buf,(uintn_t)len)); }
-int rename(const char*old,const char*new){ return (int)sysret(syscall(SYS_renameat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)old,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)new)); }
+ssize_t readlink(const char*path,char*buf,size_t len){
+	return (ssize_t)sysret(syscall(
+		SYS_readlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,
+		(uintn_t)buf,(uintn_t)len
+	));
+}
+int rename(const char*old,const char*new){
+	return (int)sysret(syscall(
+		SYS_renameat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)old,
+		(uintn_t)(intn_t)AT_FDCWD,(uintn_t)new
+	));
+}
 int fstat(int fd,struct stat*st){ return (int)sysret(syscall(SYS_fstat,(uintn_t)(intn_t)fd,(uintn_t)st)); }
 int stat(const char*path,struct stat*st){ return (int)sysret(syscall(SYS_newfstatat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)st,0)); }
-int lstat(const char*path,struct stat*st){ return (int)sysret(syscall(SYS_newfstatat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)st,AT_SYMLINK_NOFOLLOW)); }
+int lstat(const char*path,struct stat*st){
+	return (int)sysret(syscall(
+		SYS_newfstatat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,
+		(uintn_t)st,AT_SYMLINK_NOFOLLOW
+	));
+}
 
 int ioctl(int fd,unsigned long action,...){
 	va_list va;uintn_t arg;
