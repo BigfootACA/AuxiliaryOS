@@ -1,5 +1,6 @@
 #ifndef _UNISTD_H
 #define _UNISTD_H
+#include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -11,6 +12,7 @@ extern "C"{
 #define SEEK_END 2
 extern int usleep(unsigned);
 extern unsigned sleep(unsigned);
+extern void _exit(int status) __attribute__((__noreturn__));
 extern int pause(void);
 extern char*optarg;
 extern int optind;

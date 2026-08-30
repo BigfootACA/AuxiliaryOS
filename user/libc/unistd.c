@@ -68,8 +68,13 @@
 #endif
 #define SYS_renameat   38
 #define SYS_chdir      49
+#if WORD_SIZE==4
+#define SYS_readlinkat 332
+#define SYS_newfstatat 327
+#else
 #define SYS_readlinkat 78
 #define SYS_newfstatat 79
+#endif
 #define SYS_fstat      80
 #define SYS_nanosleep 101
 #define SYS_kill      129
@@ -100,7 +105,6 @@ static intn_t sysret(intn_t r){
 		errno=(int)-r;
 		return -1;
 	}
-	errno=0;
 	return r;
 }
 
@@ -317,6 +321,39 @@ int perf_event_open(
 	));
 }
 
+speed_t cfgetispeed(const struct termios*t){
+	return t?(speed_t)(t->c_cflag&CBAUD):B0;
+}
+
+speed_t cfgetospeed(const struct termios*t){
+	return cfgetispeed(t);
+}
+
+int cfsetispeed(struct termios*t,speed_t speed){
+	if(!t||speed>CBAUD){errno=EINVAL;return -1;}
+	t->c_cflag=(t->c_cflag&~CBAUD)|speed;
+	return 0;
+}
+
+int cfsetospeed(struct termios*t,speed_t speed){
+	return cfsetispeed(t,speed);
+}
+
+int cfsetspeed(struct termios*t,speed_t speed){
+	return cfsetispeed(t,speed);
+}
+
+void cfmakeraw(struct termios*t){
+	if(!t)return;
+	t->c_iflag&=~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF|IXANY);
+	t->c_oflag&=~OPOST;
+	t->c_cflag&=~(CSIZE|PARENB);
+	t->c_cflag|=CS8;
+	t->c_lflag&=~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
+	t->c_cc[VMIN]=1;
+	t->c_cc[VTIME]=0;
+}
+
 int tcgetattr(int fd,struct termios*t){ return ioctl(fd,TCGETS,t); }
 int tcsetattr(int fd,int action,const struct termios*t){
 	unsigned long cmd=action==TCSADRAIN?TCSETSW:(action==TCSAFLUSH?TCSETSF:TCSETS);
@@ -324,6 +361,7 @@ int tcsetattr(int fd,int action,const struct termios*t){
 }
 pid_t tcgetpgrp(int fd){ pid_t pgid;if(ioctl(fd,TIOCGPGRP,&pgid)<0)return -1;return pgid; }
 int tcsetpgrp(int fd,pid_t pgid){ return ioctl(fd,TIOCSPGRP,&pgid); }
+int tcflush(int fd,int queue){ return ioctl(fd,TCFLSH,(uintn_t)(intn_t)queue); }
 int isatty(int fd){ struct termios t;return tcgetattr(fd,&t)==0; }
 
 int kill(pid_t pid,int sig){ return (int)sysret(syscall(SYS_kill,(uintn_t)pid,(uintn_t)sig)); }
