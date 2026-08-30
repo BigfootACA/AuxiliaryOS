@@ -825,10 +825,15 @@ static void shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 
 static void shell_start_app(const char*program){
 	char command[256];
+	int length;
 	pid_t child;
 	if(!program)return;
 	fprintf(stderr,"desktop-shell: launch %s\n",program);
-	if(snprintf(command,sizeof(command),"%s --display %u",program,shell_main.output)<0)return;
+	length=snprintf(command,sizeof(command),"%s --display %u",program,shell_main.output);
+	if(length<0||(size_t)length>=sizeof(command)){
+		fprintf(stderr,"desktop-shell: launch %s: command too long\n",program);
+		return;
+	}
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.launcher_open){
 		shell_set_launcher_open(&shell_main,false);
 		shell_launcher_want=false;
