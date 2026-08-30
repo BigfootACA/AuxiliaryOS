@@ -651,6 +651,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	if(display->layers_managed){
 		uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
 		size_t base_count=0;
+		bool direct_scanout=false;
 		CHKRET(display_snapshot_prepare(
 			display,&composed,&snapshots,&views,&count,
 			driver->ops&&driver->ops->compose
@@ -660,7 +661,10 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			bool try_blit2d=true;
 			for(size_t i=0;i<count;i++){
 				if(views[i].info.state.overlay)continue;
-				if(views[i].buffer==scr->buffer)continue;
+				if(views[i].buffer==scr->buffer){
+					if(display_direct_view(scr,&views[i],1))direct_scanout=true;
+					continue;
+				}
 				if(base_count!=i)views[base_count]=views[i];
 				if(views[base_count].info.format!=scr->format||
 					!views[base_count].info.state.opaque||
@@ -680,7 +684,8 @@ static int display_screen_flush(screen*scr,const area*dirty){
 					if(r==ENODEV||r==ENOTSUP||r==EBUSY)
 						r=display_software_compose(scr,views,base_count,&composed);
 				}else r=display_software_compose(scr,views,base_count,&composed);
-			}else r=display_software_compose(scr,NULL,0,&composed);
+			}else if(direct_scanout)r=0;
+			else r=display_software_compose(scr,NULL,0,&composed);
 		}
 		{
 			int stamp=display_overlay_stamp_all(display,snapshots,count,&composed);
