@@ -5,5 +5,6 @@
 #include<kernel/interaction/display/display-core.h>
 #include<kernel/interaction/display/display-pipeline.h>
 #include<kernel/interaction/display/display-links.h>
+#include<kernel/interaction/display/blit2d.h>
 
 #endif

@@ -85,6 +85,7 @@ struct display_layer_state{
 	uint8_t opacity;
 	bool visible;
 	bool opaque;
+	bool overlay;
 };
 #define HAVE_display_layer_state
 #endif
@@ -218,6 +219,7 @@ extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
 extern int display_layer_set_state(
 	display_layer*layer,const display_layer_state*state
 );
+extern int display_layer_set_position(display_layer*layer,int64_t x,int64_t y);
 extern int display_layers_set_visibility(
 	const display_layer_visibility*updates,size_t count
 );
@@ -246,6 +248,11 @@ extern int display_software_compose(
 	screen*output,const display_layer_view*layers,
 	size_t layer_count,const area*dirty
 );
+extern int display_software_blend(
+	screen*output,const display_layer_view*layer,const area*dirty
+);
+extern int display_overlay_paint(display_layer*layer);
+extern int display_overlay_move(display_layer*layer,int64_t x,int64_t y);
 #endif
 
 #endif

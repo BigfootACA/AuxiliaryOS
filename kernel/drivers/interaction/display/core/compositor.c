@@ -3,6 +3,11 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * Generic damage-bounded software display compositor.
+ *
+ * One hardware scanout is not enough planes for a desktop. This path decides
+ * what to draw into that scanout: skip layers that miss the dirty rect, paint
+ * opaque coverage front-to-back so each pixel is copied once, and leave the
+ * overlay cursor to the stamp path. Layer count is not a product limit.
  */
 
 #include<defines.h>
@@ -11,6 +16,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<limits.h>
 #include<string.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
@@ -69,22 +75,133 @@ static bool compositor_axis_clip(
 	return true;
 }
 
+static bool compositor_area_contains(const area*outer,const area*inner){
+	return outer&&inner&&
+		inner->s.x>=outer->s.x&&inner->s.y>=outer->s.y&&
+		inner->d.x<=outer->d.x&&inner->d.y<=outer->d.y;
+}
+
+static bool compositor_layer_opaque(const display_layer_view*layer){
+	return layer&&layer->info.state.visible&&layer->info.state.opaque&&
+		layer->info.state.opacity==255&&!layer->info.state.overlay;
+}
+
+static bool compositor_layer_dest(
+	const screen*output,const display_layer_view*layer,const area*clip,area*dest
+){
+	uint64_t source_x,source_y,dest_x,dest_y,width,height;
+	if(!layer||!layer->info.state.visible||!layer->info.state.opacity||!layer->buffer)
+		return false;
+	if(!compositor_axis_clip(
+		layer->info.state.x,layer->info.width,output->width,
+		clip->s.x,clip->d.x,&source_x,&dest_x,&width
+	))return false;
+	if(!compositor_axis_clip(
+		layer->info.state.y,layer->info.height,output->height,
+		clip->s.y,clip->d.y,&source_y,&dest_y,&height
+	))return false;
+	if(dest)*dest=(area){{dest_x,dest_y},{dest_x+width,dest_y+height}};
+	return true;
+}
+
+static bool compositor_bswap32_pair(color_format from,color_format to){
+	return (from==FORMAT_ARGB8888&&to==FORMAT_BGRA8888)||
+		(from==FORMAT_BGRA8888&&to==FORMAT_ARGB8888)||
+		(from==FORMAT_RGBA8888&&to==FORMAT_ABGR8888)||
+		(from==FORMAT_ABGR8888&&to==FORMAT_RGBA8888);
+}
+
 static int compositor_clear(screen*output,const area*dirty){
 	size_t bytes=color_format_bytes(output->format);
 	uint8_t pixel[4];
+	uint64_t width;
+	size_t row_bytes;
 	color black=color_gen_argb(255,0,0,0);
 	if(unlikely(!bytes||bytes>sizeof(pixel)))RET(ENOTSUP);
+	width=dirty->d.x-dirty->s.x;
+	if(unlikely(width>SIZE_MAX/bytes))RET(EOVERFLOW);
+	row_bytes=(size_t)width*bytes;
 	CHKRET(color_gen_pixel(output->format,black,pixel));
 	for(uint64_t y=dirty->s.y;y<dirty->d.y;y++){
 		uint8_t*dest=(uint8_t*)output->buffer+y*output->stride+dirty->s.x*bytes;
-		for(uint64_t x=dirty->s.x;x<dirty->d.x;x++,dest+=bytes)
-			memcpy(dest,pixel,bytes);
+		size_t filled=bytes;
+		memcpy(dest,pixel,bytes);
+		while(filled<row_bytes){
+			size_t copy=MIN(filled,row_bytes-filled);
+			memcpy(dest+filled,dest,copy);
+			filled+=copy;
+		}
 	}
 	RET(0);
 }
 
 static uint8_t compositor_blend_channel(uint8_t source,uint8_t dest,uint16_t alpha){
 	return (uint8_t)(((uint32_t)source*alpha+(uint32_t)dest*(255-alpha)+127)/255);
+}
+
+static int compositor_copy_opaque(
+	screen*output,const display_layer_view*layer,const area*dirty
+){
+	uint64_t source_x,source_y,dest_x,dest_y,width,height;
+	size_t source_bytes,output_bytes;
+	bool x_visible,y_visible;
+	source_bytes=color_format_bytes(layer->info.format);
+	output_bytes=color_format_bytes(output->format);
+	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
+	x_visible=compositor_axis_clip(
+		layer->info.state.x,layer->info.width,output->width,
+		dirty->s.x,dirty->d.x,&source_x,&dest_x,&width
+	);
+	y_visible=compositor_axis_clip(
+		layer->info.state.y,layer->info.height,output->height,
+		dirty->s.y,dirty->d.y,&source_y,&dest_y,&height
+	);
+	if(!x_visible||!y_visible)RET(0);
+	if(layer->info.format==output->format&&source_bytes==output_bytes){
+		size_t copy;
+		if(unlikely(width>SIZE_MAX/source_bytes))RET(EOVERFLOW);
+		copy=(size_t)width*source_bytes;
+		for(uint64_t row=0;row<height;row++){
+			const uint8_t*source_row=(const uint8_t*)layer->buffer+
+				(source_y+row)*layer->info.stride+source_x*source_bytes;
+			uint8_t*dest_row=(uint8_t*)output->buffer+
+				(dest_y+row)*output->stride+dest_x*output_bytes;
+			memcpy(dest_row,source_row,copy);
+		}
+		RET(0);
+	}
+	if(source_bytes==4&&output_bytes==4&&compositor_bswap32_pair(layer->info.format,output->format)){
+		for(uint64_t row=0;row<height;row++){
+			const uint8_t*source_row=(const uint8_t*)layer->buffer+
+				(source_y+row)*layer->info.stride+source_x*source_bytes;
+			uint8_t*dest_row=(uint8_t*)output->buffer+
+				(dest_y+row)*output->stride+dest_x*output_bytes;
+			if(((uintptr_t)source_row|(uintptr_t)dest_row)&3U){
+				for(uint64_t column=0;column<width;column++){
+					uint32_t pixel;
+					memcpy(&pixel,source_row+column*4U,4);
+					pixel=__builtin_bswap32(pixel);
+					memcpy(dest_row+column*4U,&pixel,4);
+				}
+			}else{
+				const uint32_t*source=(const uint32_t*)source_row;
+				uint32_t*dest=(uint32_t*)dest_row;
+				for(uint64_t column=0;column<width;column++)
+					dest[column]=__builtin_bswap32(source[column]);
+			}
+		}
+		RET(0);
+	}
+	for(uint64_t row=0;row<height;row++){
+		const uint8_t*source_row=(const uint8_t*)layer->buffer+
+			(source_y+row)*layer->info.stride+source_x*source_bytes;
+		uint8_t*dest_row=(uint8_t*)output->buffer+
+			(dest_y+row)*output->stride+dest_x*output_bytes;
+		CHKRET(color_convert(
+			(size_t)width,1,layer->info.format,source_row,output->format,dest_row,NULL
+		));
+	}
+	RET(0);
 }
 
 static int compositor_blend_layer(
@@ -99,6 +216,7 @@ static int compositor_blend_layer(
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
 	if(unlikely(r||required>layer->info.buffer_size))RET(EINVAL);
+	if(compositor_layer_opaque(layer))return compositor_copy_opaque(output,layer,dirty);
 	x_visible=compositor_axis_clip(layer->info.state.x,layer->info.width,output->width,dirty->s.x,dirty->d.x,&source_x,&dest_x,&width);
 	y_visible=compositor_axis_clip(layer->info.state.y,layer->info.height,output->height,dirty->s.y,dirty->d.y,&source_y,&dest_y,&height);
 	if(!x_visible||!y_visible)RET(0);
@@ -129,16 +247,55 @@ static int compositor_blend_layer(
 	RET(0);
 }
 
+int display_software_blend(screen*output,const display_layer_view*layer,const area*dirty){
+	area clipped;
+	if(unlikely(!output||!layer||!dirty||!screen_check(output)))RET(EINVAL);
+	clipped=*dirty,area_fix(&clipped);
+	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
+	clipped.d.x=MIN(clipped.d.x,output->width);
+	clipped.d.y=MIN(clipped.d.y,output->height);
+	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
+	return compositor_blend_layer(output,layer,&clipped);
+}
+
 int display_software_compose(screen*output,const display_layer_view*layers,size_t layer_count,const area*dirty){
 	area clipped;
+	size_t start;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);
 	clipped.d.y=MIN(clipped.d.y,output->height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
-	CHKRET(compositor_clear(output,&clipped));
-	for(size_t i=0;i<layer_count;i++)
+	if(!layer_count)return compositor_clear(output,&clipped);
+	start=SIZE_MAX;
+	for(size_t i=layer_count;i>0;i--){
+		area mapped;
+		if(!compositor_layer_opaque(&layers[i-1]))continue;
+		if(!compositor_layer_dest(output,&layers[i-1],&clipped,&mapped))continue;
+		if(compositor_area_contains(&mapped,&clipped)){
+			start=i-1;
+			break;
+		}
+	}
+	if(start==SIZE_MAX){
+		CHKRET(compositor_clear(output,&clipped));
+		start=0;
+	}
+	for(size_t i=start;i<layer_count;i++){
+		area dest,cover;
+		bool hidden=false;
+		if(!compositor_layer_dest(output,&layers[i],&clipped,&dest))continue;
+		for(size_t above=i+1;above<layer_count;above++){
+			if(!compositor_layer_opaque(&layers[above]))continue;
+			if(!compositor_layer_dest(output,&layers[above],&clipped,&cover))continue;
+			if(compositor_area_contains(&cover,&dest)){
+				hidden=true;
+				break;
+			}
+		}
+		if(hidden)continue;
 		CHKRET(compositor_blend_layer(output,&layers[i],&clipped));
+	}
 	RET(0);
 }
