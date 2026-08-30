@@ -181,15 +181,18 @@ int gui_desktop_shell_pointer(
 
 static int shell_cycle_task(gui_desktop_shell*shell){
 	size_t start=shell->active_task<shell->task_count?shell->active_task+1:0;
+	size_t index=start;
 	uint32_t desktop=shell->desktops[shell->active_desktop];
+	if(start==shell->task_count)index=0;
 	for(size_t offset=0;offset<shell->task_count;offset++){
-		size_t index=(start+offset)%shell->task_count;
-		if(shell->tasks[index].close_requested)continue;
-		if(shell->mode==GUI_DESKTOP_SHELL_MODE_MOBILE||
-			shell->tasks[index].desktop_id==desktop)
+		if(!shell->tasks[index].close_requested&&
+			(shell->mode==GUI_DESKTOP_SHELL_MODE_MOBILE||
+			shell->tasks[index].desktop_id==desktop))
 			return gui_desktop_shell_activate(
 				shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK,index}
 			);
+		if(index+1==shell->task_count)index=0;
+		else index++;
 	}
 	return 0;
 }
