@@ -804,7 +804,10 @@ static void shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 	shell_push_view(state,SHELL_MOBILE_APP);
 	state->active_window_id=window_id;
 	state->active_title[0]=0;
-	if(title)strncpy(state->active_title,title,sizeof(state->active_title)-1);
+	if(title){
+		strncpy(state->active_title,title,sizeof(state->active_title)-1);
+		state->active_title[sizeof(state->active_title)-1]=0;
+	}
 	shell_set_shade_open(state,false);
 	shell_refresh_mobile_workspace(state);
 	(void)shell_present_blit(state->window);
