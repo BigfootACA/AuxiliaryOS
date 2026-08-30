@@ -286,6 +286,8 @@ int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
 	area full,old_mapped,new_mapped;
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
+	display_layer_state state;
+	bool notify=false,want_direct;
 	if(unlikely(!display_layer_valid(layer)))RET(EINVAL);
 	display=layer->display;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
@@ -301,8 +303,15 @@ int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
 		if(!layer->state.overlay&&display_layer_map_area(display,layer,&full,&old_mapped))
 			r=screen_mark_dirty_locked(&display->screen,&old_mapped);
 		if(r)goto out;
-		layer->state.x=x;
-		layer->state.y=y;
+		state=layer->state;
+		state.x=x;
+		state.y=y;
+		want_direct=display_primary_eligible_locked(display,layer,&state,display->layer_count);
+		if(layer->primary&&layer->direct!=want_direct){
+			display_primary_switch_locked(display,layer,want_direct);
+			notify=true;
+		}
+		layer->state=state;
 		layer->screen.generation++;
 		if(!layer->state.overlay&&display_layer_map_area(display,layer,&full,&new_mapped))
 			r=screen_mark_dirty_locked(&display->screen,&new_mapped);
@@ -311,6 +320,8 @@ int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(notify&&layer->storage_changed)
+		layer->storage_changed(layer,layer->owner);
 	return r;
 }
 
