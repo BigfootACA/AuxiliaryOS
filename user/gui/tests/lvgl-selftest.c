@@ -15,6 +15,9 @@ struct mock_state{
 	bool created;
 	unsigned present_count;
 	unsigned damage_count;
+	unsigned unmap_count;
+	struct window_event event;
+	bool event_pending;
 };
 
 static mock_state mock;
@@ -42,18 +45,28 @@ static void*mock_map(void*opaque,int fd,size_t length){
 }
 
 static int mock_unmap(void*opaque,void*address,size_t length){
-	(void)opaque;(void)address;(void)length;
+	mock_state*state=opaque;
+	(void)address;(void)length;
+	state->unmap_count++;
 	return 0;
 }
 
 static ssize_t mock_read(void*opaque,int fd,void*buffer,size_t length){
-	(void)opaque;(void)fd;(void)buffer;(void)length;
+	mock_state*state=opaque;
+	if(state->event_pending&&length>=sizeof(state->event)){
+		memcpy(buffer,&state->event,sizeof(state->event));
+		state->event_pending=false;
+		return sizeof(state->event);
+	}
+	(void)fd;(void)buffer;(void)length;
 	errno=EAGAIN;
 	return -1;
 }
 
 static int mock_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque;(void)fd;(void)timeout_ms;
+	mock_state*state=opaque;
+	(void)fd;(void)timeout_ms;
+	if(state->event_pending)return 1;
 	errno=EAGAIN;
 	return 0;
 }
@@ -156,7 +169,17 @@ int main(void){
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&mock.present_count>=1,
 		"LVGL flush path damages and presents through window-client");
+	mock.event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_DESTROYED,
+	};
+	mock.event_pending=true;
+	check(aux_lv_window_poll(window,50)==0&&!mock.event_pending&&mock.created&&
+		!aux_lv_window_client(window)->created,
+		"LVGL poll stops cleanly after an external window destroy event");
 	aux_lv_window_destroy(window);
+	check(mock.unmap_count==1,
+		"LVGL destroy releases the mapping after an external destroy event");
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

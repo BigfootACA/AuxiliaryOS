@@ -537,6 +537,7 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	while((ready=gui_window_client_next_event(&window->client,&event))>0){
 		aux_lv_handle_event(window,&event);
+		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
 	if(ready<0&&errno!=EAGAIN)return -1;
@@ -596,6 +597,7 @@ static int aux_lv_drain_window_events(aux_lv_window*window){
 			continue;
 		}
 		aux_lv_dispatch_window_event(window,&event);
+		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
 	if(ready<0&&errno!=EAGAIN)return -1;
@@ -614,6 +616,7 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 			continue;
 		}
 		aux_lv_handle_event(window,&event);
+		if(!window->alive)break;
 		if(window->pointer&&aux_lv_event_needs_indev_sync(event.type)){
 			bool down=window->pointer_pressed;
 			if(event.type==WINDOW_EVENT_POINTER_BUTTON||event.type==WINDOW_EVENT_TOUCH_DOWN){
@@ -642,6 +645,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	for(;;){
 		clock_gettime(CLOCK_MONOTONIC,&iter_at);
 		if(aux_lv_drain_window_events(window)<0)return -1;
+		if(!window->alive)return 0;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&tick_at,&now);
 		if(dt<1)dt=1;
@@ -678,7 +682,9 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(ready>0){
 			if(event.type!=WINDOW_EVENT_FRAME)
 				aux_lv_dispatch_window_event(window,&event);
+			if(!window->alive)return 0;
 			if(aux_lv_drain_window_events(window)<0)return -1;
+			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
 		if(timeout_ms!=0){
 			clock_gettime(CLOCK_MONOTONIC,&now);
@@ -718,7 +724,9 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 					}else aux_lv_sync_pointer(window,down);
 				}
 			}
+			if(!window->alive)return 0;
 			if(aux_lv_window_dispatch_input(window)<0)return -1;
+			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
 		aux_lv_sleep_ms(8);
 		if(timeout_ms>0){
