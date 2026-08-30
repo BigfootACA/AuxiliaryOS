@@ -1680,6 +1680,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0);
 	state->active_task=SIZE_MAX;
+	state->active_window_id=0;
+	state->active_title[0]=0;
 	for(size_t index=0;index<count;index++){
 		lv_obj_t*task_row=lv_obj_create(grid);
 		lv_obj_t*card=lv_obj_create(task_row);
@@ -1725,15 +1727,18 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_add_event_cb(
 			close,shell_close_task,LV_EVENT_CLICKED,(void*)(uintptr_t)windows[index].id
 		);
-		if(state->active_task==SIZE_MAX){
+		if(state->active_task==SIZE_MAX&&(windows[index].flags&WINDOW_STATE_FOCUSED))
 			state->active_task=index;
-			strncpy(
-				state->active_title,
-				windows[index].title[0]?windows[index].title:"App",
-				sizeof(state->active_title)-1
-			);
-			state->active_window_id=windows[index].id;
-		}
+	}
+	if(state->active_task==SIZE_MAX&&count)state->active_task=0;
+	if(state->active_task<count){
+		const struct wm_window_info*active=&windows[state->active_task];
+		strncpy(
+			state->active_title,active->title[0]?active->title:"App",
+			sizeof(state->active_title)-1
+		);
+		state->active_title[sizeof(state->active_title)-1]=0;
+		state->active_window_id=active->id;
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
