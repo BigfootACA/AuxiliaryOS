@@ -55,6 +55,9 @@ extern void aux_lv_window_skip_flush_ioctl(aux_lv_window*window,bool skip);
 extern void aux_lv_window_inject_pointer(
 	aux_lv_window*window,int32_t x,int32_t y,bool pressed
 );
+extern void aux_lv_window_inject_pointer_axis(
+	aux_lv_window*window,uint16_t code,int32_t value
+);
 extern void aux_lv_window_get_pointer(
 	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
 );

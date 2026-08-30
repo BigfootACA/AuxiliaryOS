@@ -83,12 +83,62 @@ static void aux_lv_evdev_rel_y(aux_lv_evdev*input,int32_t value){
 	input->pending=true;
 }
 
-static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
-	if(!input->pending)return 0;
-	aux_lv_window_inject_pointer(
-		window,input->pending_x,input->pending_y,input->pending_pressed
-	);
+static int64_t aux_lv_evdev_add_saturated(int64_t current,int32_t value){
+	if(value>0&&current>INT64_MAX-value)return INT64_MAX;
+	if(value<0&&current<INT64_MIN-value)return INT64_MIN;
+	return current+value;
+}
+
+static int32_t aux_lv_evdev_axis_value(int64_t value){
+	if(value>INT32_MAX)return INT32_MAX;
+	if(value<INT32_MIN)return INT32_MIN;
+	return (int32_t)value;
+}
+
+static void aux_lv_evdev_axis(aux_lv_evdev*input,uint16_t code,int32_t value){
+	int64_t*pending;
+	switch(code){
+	case REL_WHEEL:pending=&input->pending_wheel;break;
+	case REL_WHEEL_HI_RES:pending=&input->pending_wheel_hi_res;break;
+	case REL_HWHEEL:pending=&input->pending_hwheel;break;
+	case REL_HWHEEL_HI_RES:pending=&input->pending_hwheel_hi_res;break;
+	default:return;
+	}
+	*pending=aux_lv_evdev_add_saturated(*pending,value);
+}
+
+static void aux_lv_evdev_reset_frame(aux_lv_evdev*input){
 	input->pending=false;
+	input->pending_wheel=0;
+	input->pending_wheel_hi_res=0;
+	input->pending_hwheel=0;
+	input->pending_hwheel_hi_res=0;
+}
+
+static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
+	if(input->pending)
+		aux_lv_window_inject_pointer(
+			window,input->pending_x,input->pending_y,input->pending_pressed
+		);
+	if(input->pending_wheel_hi_res)
+		aux_lv_window_inject_pointer_axis(
+			window,REL_WHEEL_HI_RES,
+			aux_lv_evdev_axis_value(input->pending_wheel_hi_res)
+		);
+	else if(input->pending_wheel)
+		aux_lv_window_inject_pointer_axis(
+			window,REL_WHEEL,aux_lv_evdev_axis_value(input->pending_wheel)
+		);
+	if(input->pending_hwheel_hi_res)
+		aux_lv_window_inject_pointer_axis(
+			window,REL_HWHEEL_HI_RES,
+			aux_lv_evdev_axis_value(input->pending_hwheel_hi_res)
+		);
+	else if(input->pending_hwheel)
+		aux_lv_window_inject_pointer_axis(
+			window,REL_HWHEEL,aux_lv_evdev_axis_value(input->pending_hwheel)
+		);
+	aux_lv_evdev_reset_frame(input);
 	return 0;
 }
 
@@ -99,7 +149,7 @@ static int aux_lv_evdev_handle(
 	case EV_SYN:
 		if(event->code==SYN_REPORT)return aux_lv_evdev_sync(input,window);
 		if(event->code==SYN_DROPPED){
-			input->pending=false;
+			aux_lv_evdev_reset_frame(input);
 			input->pending_pressed=false;
 			input->touch_active=false;
 			aux_lv_window_inject_pointer(window,input->pending_x,input->pending_y,false);
@@ -137,6 +187,7 @@ static int aux_lv_evdev_handle(
 		if(!input->has_rel)return 0;
 		if(event->code==REL_X)aux_lv_evdev_rel_x(input,event->value);
 		else if(event->code==REL_Y)aux_lv_evdev_rel_y(input,event->value);
+		else aux_lv_evdev_axis(input,event->code,event->value);
 		return 0;
 	case EV_KEY:
 		if(event->code==BTN_LEFT||event->code==BTN_TOUCH){
@@ -172,7 +223,11 @@ int aux_lv_evdev_open(
 		input->has_rel=aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_REL)&&
 			ioctl(input->fd,EVIOCGBIT(EV_REL,sizeof(rel_bits)),rel_bits)>=0&&
 			(aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_X)||
-			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_Y));
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_Y)||
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_WHEEL)||
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_WHEEL_HI_RES)||
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_HWHEEL)||
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_HWHEEL_HI_RES));
 		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_ABS)&&
 			ioctl(input->fd,EVIOCGBIT(EV_ABS,sizeof(abs_bits)),abs_bits)>=0){
 			if(
@@ -214,7 +269,7 @@ int aux_lv_evdev_open(
 		input->abs_y_max=y.maximum;
 	}
 	if(!capabilities)input->has_rel=!input->has_abs;
-	if(input->has_rel){
+	if(input->has_rel&&!input->has_abs){
 		input->pending_x=(int32_t)(width/2U);
 		input->pending_y=(int32_t)(height/2U);
 	}

@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-window.h>
+#include<gui/lvgl-evdev.h>
 #include<gui/window-client.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 #include<lvgl.h>
 #include<linux/input-event-codes.h>
 
@@ -29,6 +32,45 @@ static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static void test_direct_evdev_wheel(
+	aux_lv_window*window,lv_obj_t*scroll,int32_t expected_step
+){
+	struct input_event events[]={
+		{.type=EV_REL,.code=REL_WHEEL,.value=-1},
+		{.type=EV_REL,.code=REL_WHEEL_HI_RES,.value=-120},
+		{.type=EV_SYN,.code=SYN_REPORT},
+	};
+	aux_lv_evdev input={
+		.fd=-1,
+		.width=320,
+		.height=240,
+		.pending_x=20,
+		.pending_y=20,
+		.has_rel=true,
+	};
+	int pipes[2],flags;
+	ssize_t written;
+
+	lv_obj_scroll_to_y(scroll,0,LV_ANIM_OFF);
+	aux_lv_window_inject_pointer(window,20,20,false);
+	if(pipe(pipes)<0){check(false,"direct evdev wheel test creates an event pipe");return;}
+	flags=fcntl(pipes[0],F_GETFL,0);
+	if(flags<0||fcntl(pipes[0],F_SETFL,flags|O_NONBLOCK)<0){
+		check(false,"direct evdev wheel test configures nonblocking input");
+		close(pipes[0]);
+		close(pipes[1]);
+		return;
+	}
+	input.fd=pipes[0];
+	written=write(pipes[1],events,sizeof(events));
+	check(written==(ssize_t)sizeof(events),"direct evdev wheel test queues one input frame");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(events)/sizeof(events[0]))&&
+		lv_obj_get_scroll_y(scroll)==expected_step,
+		"direct evdev prefers high-resolution wheel data without double scrolling");
+	aux_lv_evdev_close(&input);
+	close(pipes[1]);
 }
 
 static void button_clicked(lv_event_t*event){
@@ -152,6 +194,9 @@ int main(void){
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*button;
+	lv_obj_t*scroll;
+	lv_obj_t*scroll_content;
+	int32_t wheel_step=0;
 	struct aux_lv_window_create options={
 		.output=0,
 		.x=10,
@@ -178,6 +223,13 @@ int main(void){
 	lv_label_set_text(label,"OK");
 	lv_obj_center(label);
 	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	scroll=lv_obj_create(screen);
+	lv_obj_set_pos(scroll,8,8);
+	lv_obj_set_size(scroll,120,100);
+	lv_obj_set_scroll_dir(scroll,LV_DIR_ALL);
+	scroll_content=lv_obj_create(scroll);
+	lv_obj_set_size(scroll_content,360,360);
+	lv_obj_update_layout(screen);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&mock.present_count>=1,
@@ -286,6 +338,38 @@ int main(void){
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
 		"LVGL dispatch releases keypad state on keyboard reset");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_AXIS,
+		.input={
+			.local_x=20,.local_y=20,.input_type=EV_REL,
+			.input_code=REL_WHEEL,.input_value=-1,
+		},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending&&
+		(wheel_step=lv_obj_get_scroll_y(scroll))>0,
+		"window pointer wheel scrolls the LVGL object under the pointer");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_AXIS,
+		.input={
+			.local_x=20,.local_y=20,.input_type=EV_REL,
+			.input_code=REL_WHEEL_HI_RES,.input_value=120,
+		},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_y(scroll)==0,
+		"high-resolution window wheel input uses Linux 120-unit detents");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_AXIS,
+		.input={
+			.local_x=20,.local_y=20,.input_type=EV_REL,
+			.input_code=REL_HWHEEL,.input_value=-1,
+		},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_x(scroll)>0,
+		"horizontal window wheel input scrolls the LVGL object under the pointer");
+	test_direct_evdev_wheel(window,scroll,wheel_step);
 	mock.event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_DESTROYED,

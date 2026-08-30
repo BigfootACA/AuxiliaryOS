@@ -24,6 +24,10 @@ struct aux_lv_evdev{
 	int32_t pending_y;
 	bool pending_pressed;
 	bool pending;
+	int64_t pending_wheel;
+	int64_t pending_wheel_hi_res;
+	int64_t pending_hwheel;
+	int64_t pending_hwheel_hi_res;
 	bool touch_active;
 	uint32_t touch_slot;
 	uint32_t current_slot;

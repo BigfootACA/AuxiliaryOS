@@ -11,6 +11,9 @@
 #include<sys/window.h>
 #include<linux/input-event-codes.h>
 
+#define AUX_LV_WHEEL_STEP 32
+#define AUX_LV_WHEEL_HI_RES_UNITS 120
+
 typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_NONE,
 	AUX_LV_PRESS_POINTER,
@@ -51,6 +54,7 @@ static uint32_t aux_lv_millis;
 static void aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 );
+static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	size_t stride;
@@ -234,6 +238,17 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 			window->pointer_pressed=down;
 			if(!down)window->press_kind=AUX_LV_PRESS_NONE;
 		}
+		break;
+	case WINDOW_EVENT_POINTER_AXIS:
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
+		if(event->input.input_type&&event->input.input_type!=EV_REL)return false;
+		if(event->input.input_code!=REL_WHEEL&&
+			event->input.input_code!=REL_WHEEL_HI_RES&&
+			event->input.input_code!=REL_HWHEEL&&
+			event->input.input_code!=REL_HWHEEL_HI_RES)return false;
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_CANCEL:
 		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
@@ -530,6 +545,58 @@ void aux_lv_window_inject_pointer(
 	window->pointer_active=true;
 }
 
+static lv_obj_t*aux_lv_window_pointer_object(aux_lv_window*window){
+	lv_point_t point={.x=window->pointer_x,.y=window->pointer_y};
+	lv_obj_t*object;
+	if((object=lv_indev_search_obj(lv_display_get_layer_sys(window->display),&point)))return object;
+	if((object=lv_indev_search_obj(lv_display_get_layer_top(window->display),&point)))return object;
+	if((object=lv_indev_search_obj(lv_display_get_screen_active(window->display),&point)))return object;
+	return lv_indev_search_obj(lv_display_get_layer_bottom(window->display),&point);
+}
+
+static int32_t aux_lv_window_axis_pixels(uint16_t code,int32_t value){
+	int64_t pixels=(int64_t)value*AUX_LV_WHEEL_STEP;
+	if(code==REL_WHEEL_HI_RES||code==REL_HWHEEL_HI_RES){
+		pixels/=AUX_LV_WHEEL_HI_RES_UNITS;
+		if(!pixels&&value)pixels=value>0?1:-1;
+	}
+	if(pixels>INT32_MAX)return INT32_MAX;
+	if(pixels<INT32_MIN)return INT32_MIN;
+	return (int32_t)pixels;
+}
+
+void aux_lv_window_inject_pointer_axis(
+	aux_lv_window*window,uint16_t code,int32_t value
+){
+	lv_obj_t*object;
+	lv_dir_t direction;
+	int32_t pixels,before;
+	bool horizontal;
+	if(!window||!window->alive||!window->pointer||!value||
+		window->press_kind==AUX_LV_PRESS_TOUCH)return;
+	horizontal=code==REL_HWHEEL||code==REL_HWHEEL_HI_RES;
+	if(!horizontal&&code!=REL_WHEEL&&code!=REL_WHEEL_HI_RES)return;
+	pixels=aux_lv_window_axis_pixels(code,value);
+	if(!pixels)return;
+	window->pointer_active=true;
+	aux_lv_sync_pointer(window,window->pointer_pressed);
+	for(object=aux_lv_window_pointer_object(window);object;object=lv_obj_get_parent(object)){
+		if(!lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))continue;
+		direction=lv_obj_get_scroll_dir(object);
+		if(horizontal){
+			if(!(direction&LV_DIR_HOR))continue;
+			before=lv_obj_get_scroll_x(object);
+			lv_obj_scroll_by_bounded(object,pixels,0,LV_ANIM_OFF);
+			if(lv_obj_get_scroll_x(object)!=before)return;
+		}else{
+			if(!(direction&LV_DIR_VER))continue;
+			before=lv_obj_get_scroll_y(object);
+			lv_obj_scroll_by_bounded(object,0,pixels,LV_ANIM_OFF);
+			if(lv_obj_get_scroll_y(object)!=before)return;
+		}
+	}
+}
+
 void aux_lv_window_get_pointer(
 	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
 ){
@@ -634,6 +701,12 @@ static void aux_lv_dispatch_input_event(
 	}
 	if(!aux_lv_handle_event(window,event))return;
 	if(!window->alive)return;
+	if(event->type==WINDOW_EVENT_POINTER_AXIS){
+		aux_lv_window_inject_pointer_axis(
+			window,event->input.input_code,event->input.input_value
+		);
+		return;
+	}
 	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
 		down=window->pointer_pressed;
 		if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_DOWN){
