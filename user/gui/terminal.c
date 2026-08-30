@@ -15,7 +15,8 @@ bool gui_terminal_valid(const gui_terminal*terminal){
 }
 
 static size_t gui_terminal_physical_row(const gui_terminal*terminal,size_t row){
-	return (terminal->row_origin+row)%terminal->rows;
+	size_t remaining=terminal->rows-terminal->row_origin;
+	return row<remaining?terminal->row_origin+row:row-remaining;
 }
 
 static gui_terminal_cell*gui_terminal_cell_mutable(
@@ -142,7 +143,7 @@ void gui_terminal_scroll_up(gui_terminal*terminal){
 }
 
 void gui_terminal_scroll_down(gui_terminal*terminal){
-	terminal->row_origin=(terminal->row_origin+terminal->rows-1)%terminal->rows;
+	terminal->row_origin=terminal->row_origin?terminal->row_origin-1:terminal->rows-1;
 	gui_terminal_clear_columns(terminal,0,0,terminal->columns);
 	gui_terminal_damage(terminal,0,terminal->rows);
 }
