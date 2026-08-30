@@ -262,6 +262,18 @@ static void shell_stop_display_refresh(lv_obj_t*screen){
 	if(lv_display_get_refr_timer(display))lv_display_delete_refr_timer(display);
 }
 
+static bool shell_is_shell_surface(const char*title){
+	return title&&(
+		!strcmp(title,"Desktop Shell")||
+		!strcmp(title,"Notifications")||
+		!strcmp(title,"Window Frame")||
+		!strcmp(title,"Lock Screen")||
+		!strcmp(title,"System IME")||
+		!strcmp(title,"Apps Launcher")||
+		!strcmp(title,"Pointer Cursor")
+	);
+}
+
 static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,index;
@@ -273,7 +285,7 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		const char*title=windows[index].title[0]?windows[index].title:"App";
 		size_t n;
 		int32_t step;
-		if(!strcmp(title,SHELL_LAUNCHER_TITLE)||!strcmp(title,"Desktop Shell"))continue;
+		if(shell_is_shell_surface(title))continue;
 		n=strlen(title);
 		step=(int32_t)n*7+20;
 		if(step<72)step=72;
@@ -295,7 +307,7 @@ static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
 		const char*title=windows[index].title[0]?windows[index].title:"App";
 		size_t n;
 		int32_t step;
-		if(!strcmp(title,SHELL_LAUNCHER_TITLE)||!strcmp(title,"Desktop Shell"))continue;
+		if(shell_is_shell_surface(title))continue;
 		n=strlen(title);
 		step=(int32_t)n*7+20;
 		if(step<72)step=72;
@@ -1306,7 +1318,7 @@ static int shell_cycle_window(shell_state*state){
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
 	for(size_t index=0;index<count;index++){
 		const char*title=windows[index].title;
-		if(!title[0]||!strcmp(title,SHELL_LAUNCHER_TITLE)||!strcmp(title,"Desktop Shell"))
+		if(!title[0]||shell_is_shell_surface(title))
 			continue;
 		if(first==SIZE_MAX)first=index;
 		if(windows[index].id==state->active_window_id)current=index;
@@ -1319,7 +1331,7 @@ static int shell_cycle_window(shell_state*state){
 	else for(size_t offset=1;offset<=count;offset++){
 		size_t index=(current+offset)%count;
 		const char*title=windows[index].title;
-		if(title[0]&&strcmp(title,SHELL_LAUNCHER_TITLE)&&strcmp(title,"Desktop Shell")){
+		if(title[0]&&!shell_is_shell_surface(title)){
 			next=index;
 			break;
 		}
@@ -1908,13 +1920,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		size_t visible=0;
 		for(size_t index=0;index<count;index++){
 			const char*title=windows[index].title;
-			if(!strcmp(title,"Desktop Shell")||
-				!strcmp(title,"Notifications")||
-				!strcmp(title,"Window Frame")||
-				!strcmp(title,"Lock Screen")||
-				!strcmp(title,"System IME")||
-				!strcmp(title,"Apps Launcher")||
-				!strcmp(title,"Pointer Cursor"))continue;
+			if(shell_is_shell_surface(title))continue;
 			windows[visible++]=windows[index];
 		}
 		count=visible;
