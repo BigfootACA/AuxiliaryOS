@@ -627,12 +627,22 @@ static int shell_open_inputs(shell_state*state){
 		if(aux_lv_evdev_open(
 			&shell_inputs[state->input_count++],option->path,
 			state->width,state->height
-		)<0)return -1;
+		)<0){
+			state->input_count--;
+			return -1;
+		}
 		aux_lv_evdev_set_key_handler(
 			&shell_inputs[state->input_count-1],shell_evdev_key,state
 		);
 	}
 	return 0;
+}
+
+static void shell_close_inputs(shell_state*state){
+	if(!state)return;
+	for(size_t index=0;index<state->input_count;index++)
+		aux_lv_evdev_close(&shell_inputs[index]);
+	state->input_count=0;
 }
 
 static void shell_apply_theme(shell_state*state){
@@ -2404,7 +2414,7 @@ int main(int argc,char**argv){
 	shell_theme_kind theme=SHELL_THEME_DARK;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
 	shell_prefs cutout_prefs;
-	int option,result=1;
+	int option,result=1,saved;
 	uint64_t last_refresh=0;
 	memset(&shell_main,0,sizeof(shell_main));
 	setvbuf(stderr,NULL,_IONBF,0);
@@ -2512,7 +2522,12 @@ int main(int argc,char**argv){
 	 */
 	aux_lv_window_become_default(shell_main.window);
 	if(shell_open_inputs(&shell_main)<0){
+		saved=errno;
 		fprintf(stderr,"desktop-shell: input: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		aux_lv_window_destroy(shell_main.window);
+		shell_main.window=NULL;
+		errno=saved;
 		return 1;
 	}
 	shell_main.last_input_ms=shell_now_ms();
@@ -2572,8 +2587,7 @@ int main(int argc,char**argv){
 		}
 		result=0;
 	}
-	for(size_t index=0;index<shell_main.input_count;index++)
-		aux_lv_evdev_close(&shell_inputs[index]);
+	shell_close_inputs(&shell_main);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
 	shell_destroy_desktop_launcher(&shell_main);
