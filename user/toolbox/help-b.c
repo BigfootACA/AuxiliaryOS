@@ -17,6 +17,7 @@ const toolbox_help toolbox_help_b[]={
 		"  -i, --ignore-case           ignore case distinctions\n"
 		"      --no-ignore-case        do not ignore case distinctions\n"
 		"  -v, --invert-match          select nonmatching lines\n"
+		"  -x, --line-regexp          select only complete-line matches\n"
 		"  -n, --line-number           prefix output with line numbers\n"
 		"  -c, --count                 print only selected-line counts\n"
 		"  -H, --with-filename         always print file name prefixes\n"

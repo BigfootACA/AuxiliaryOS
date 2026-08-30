@@ -159,7 +159,8 @@ static int read_login_name(char*name,size_t size){
 	ssize_t got;
 	char*start,*end;
 	do got=read(0,name,size-1);while(got<0&&errno==EINTR);
-	if(got<=0)return -1;
+	if(got<0)return -1;
+	if(got==0){errno=EIO;return -1;}
 	name[got]=0;
 	start=name;
 	while(*start&&isspace((unsigned char)*start))start++;
@@ -172,6 +173,16 @@ static int read_login_name(char*name,size_t size){
 		errno=EINVAL;return -1;
 	}
 	return 0;
+}
+
+static int prompt_login_name(const char*prompt,char*name,size_t size){
+	int r;
+	for(;;){
+		if(prompt)full_write(1,prompt,strlen(prompt));
+		r=read_login_name(name,size);
+		if(r==0)return 0;
+		if(errno!=EINVAL)return r;
+	}
 }
 
 static int parse_getty(
@@ -213,6 +224,7 @@ int getty_main(int argc,char**argv){
 	getty_options options={0};
 	struct utsname uts;
 	char name[128],term_env[160];
+	char prompt[256];
 	char**operands;
 	char*login_argv[3];
 	char*envp[]={"PATH=/bin:/sbin","HOME=/",term_env,NULL};
@@ -242,8 +254,11 @@ int getty_main(int argc,char**argv){
 	if(!options.no_issue)show_issue(options.issue,operands[1],&uts);
 	if(options.no_prompt)name[0]=0;
 	else{
-		printf("%s login: ",uts.nodename[0]?uts.nodename:"localhost");
-		if(read_login_name(name,sizeof(name))<0)return 1;
+		snprintf(
+			prompt,sizeof(prompt),"%s login: ",
+			uts.nodename[0]?uts.nodename:"localhost"
+		);
+		if(prompt_login_name(prompt,name,sizeof(name))<0)return 1;
 	}
 	snprintf(term_env,sizeof(term_env),"TERM=%s",term);
 	login_argv[0]=(char*)base_name(options.login);
@@ -339,8 +354,7 @@ int login_main(int argc,char**argv){
 	}
 	if(requested){strlcpy(username,requested,sizeof(username));}
 	else{
-		put("login: ");
-		if(read_login_name(username,sizeof(username))<0)return 1;
+		if(prompt_login_name("login: ",username,sizeof(username))<0)return 1;
 	}
 	file=read_all("/etc/passwd",&len);
 	if(!file){perror_msg("/etc/passwd");return 1;}

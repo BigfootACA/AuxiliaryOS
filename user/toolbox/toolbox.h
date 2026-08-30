@@ -28,8 +28,6 @@
 #include<sys/wait.h>
 #include<syscall.h>
 
-#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
-
 typedef int(*applet_fn)(int,char**);
 typedef struct applet{
 	const char*name;

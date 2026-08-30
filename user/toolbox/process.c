@@ -198,16 +198,19 @@ typedef struct test_parser{
 
 static bool test_unary(const char*op,const char*value,bool*known){
 	struct stat st;
-	bool exists=lstat(value,&st)==0;
+	bool exists=stat(value,&st)==0;
 	*known=true;
 	if(!strcmp(op,"-n"))return *value!=0;
 	if(!strcmp(op,"-z"))return *value==0;
-	if(!strcmp(op,"-e"))return stat(value,&st)==0;
+	if(!strcmp(op,"-e"))return exists;
 	if(!strcmp(op,"-b"))return exists&&S_ISBLK(st.st_mode);
 	if(!strcmp(op,"-c"))return exists&&S_ISCHR(st.st_mode);
 	if(!strcmp(op,"-d"))return exists&&S_ISDIR(st.st_mode);
 	if(!strcmp(op,"-f"))return exists&&S_ISREG(st.st_mode);
-	if(!strcmp(op,"-h")||!strcmp(op,"-L"))return exists&&S_ISLNK(st.st_mode);
+	if(!strcmp(op,"-h")||!strcmp(op,"-L")){
+		exists=lstat(value,&st)==0;
+		return exists&&S_ISLNK(st.st_mode);
+	}
 	if(!strcmp(op,"-p"))return exists&&S_ISFIFO(st.st_mode);
 	if(!strcmp(op,"-r"))return exists&&(st.st_mode&0444);
 	if(!strcmp(op,"-s"))return exists&&st.st_size>0;

@@ -15,6 +15,7 @@ typedef struct grep_options{
 	bool quiet;
 	bool no_messages;
 	bool fixed;
+	bool line_regexp;
 	bool extended;
 	bool with_name;
 	bool no_name;
@@ -34,6 +35,17 @@ static bool fixed_match(const char*pattern,const char*text,bool ignore_case){
 		if(i==n)return true;
 	}
 	return false;
+}
+
+static bool fixed_line_match(
+	const char*pattern,const char*text,bool ignore_case
+){
+	size_t length=strlen(pattern);
+	if(strlen(text)!=length)return false;
+	for(size_t at=0;at<length;at++)if(!char_equal(
+		pattern[at],text[at],ignore_case
+	))return false;
+	return true;
 }
 
 static int grep_output(const char*format,...){
@@ -70,11 +82,16 @@ static int grep_file(
 			for(pattern_at=0;pattern_at<pattern_count&&!hit;pattern_at++){
 				int result;
 				if(options->fixed){
-					hit=fixed_match(patterns[pattern_at],line,options->ignore_case);
+					hit=options->line_regexp?
+					fixed_line_match(patterns[pattern_at],line,options->ignore_case):
+					fixed_match(patterns[pattern_at],line,options->ignore_case);
 					continue;
 				}
-				result=regexec(&expressions[pattern_at],line,0,NULL,0);
-				if(result==REG_OK)hit=true;
+				regmatch_t match;
+				result=regexec(&expressions[pattern_at],line,1,&match,0);
+				if(result==REG_OK&&!options->line_regexp)hit=true;
+				else if(result==REG_OK&&match.rm_so==0&&
+					match.rm_eo==(regoff_t)strlen(line))hit=true;
 				else if(result!=REG_NOMATCH){
 					*match_error=result;free(buf);return -3;
 				}
@@ -115,6 +132,7 @@ int grep_main(int argc,char**argv){
 		{"help",no_argument,NULL,1},
 		{"ignore-case",no_argument,NULL,'i'},
 		{"invert-match",no_argument,NULL,'v'},
+		{"line-regexp",no_argument,NULL,'x'},
 		{"line-number",no_argument,NULL,'n'},
 		{"no-filename",no_argument,NULL,'h'},
 		{"no-ignore-case",no_argument,NULL,2},
@@ -134,7 +152,7 @@ int grep_main(int argc,char**argv){
 	int i,option,status=0,files,match_error=REG_OK;
 	optind=0;
 	while((option=getopt_long(
-		argc,argv,"EFGce:Hhinqsv",long_options,NULL
+		argc,argv,"EFGce:Hhinqsvx",long_options,NULL
 	))!=-1)switch(option){
 		case 'E':options.extended=true;options.fixed=false;break;
 		case 'F':options.fixed=true;options.extended=false;break;
@@ -153,6 +171,7 @@ int grep_main(int argc,char**argv){
 		case 'q':options.quiet=true;break;
 		case 's':options.no_messages=true;break;
 		case 'v':options.invert=true;break;
+		case 'x':options.line_regexp=true;break;
 		case 1:return toolbox_print_help("grep")<0?1:0;
 		case 2:options.ignore_case=false;break;
 		default:return 2;
@@ -163,7 +182,7 @@ int grep_main(int argc,char**argv){
 		patterns[pattern_count++]=argv[i++];
 	}
 	if(!options.fixed){
-		int flags=REG_NOSUB|(options.extended?REG_EXTENDED:0)|
+		int flags=(options.extended?REG_EXTENDED:0)|
 			(options.ignore_case?REG_ICASE:0);
 		expressions=calloc(pattern_count,sizeof(*expressions));
 		if(!expressions){perror_msg(NULL);return 2;}
