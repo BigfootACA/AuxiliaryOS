@@ -38,6 +38,12 @@ struct wm_frame{
 	bool alive;
 };
 
+struct wm_ipc_client{
+	int fd;
+	struct wm_request request;
+	size_t received;
+};
+
 struct wm_state{
 	unsigned output;
 	char socket_path[108];
@@ -59,7 +65,7 @@ struct wm_state{
 	size_t frame_count;
 	size_t frame_capacity;
 	int listen_fd;
-	int ipc_fds[WM_MAX_IPC_CLIENTS];
+	struct wm_ipc_client ipc_clients[WM_MAX_IPC_CLIENTS];
 	size_t ipc_count;
 	aux_lv_window*cursor_window;
 	uint32_t cursor_id;

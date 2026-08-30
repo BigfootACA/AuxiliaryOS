@@ -818,26 +818,39 @@ static int wm_ipc_send_err(int fd,int err){
 	return wm_ipc_write_all(fd,&reply,sizeof(reply));
 }
 
-static int wm_ipc_handle_client(wm_state*state,int fd){
+static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	struct wm_request request,reply;
-	ssize_t got=read(fd,&request,sizeof(request));
-	if(got<0){
-		if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)return 0;
+	unsigned char*bytes;
+	ssize_t got;
+	if(!state||!client){errno=EINVAL;return -1;}
+	bytes=(unsigned char*)&client->request;
+	while(client->received<sizeof(client->request)){
+		got=read(
+			client->fd,bytes+client->received,
+			sizeof(client->request)-client->received
+		);
+		if(got>0){
+			client->received+=(size_t)got;
+			continue;
+		}
+		if(got==0)return 1;
+		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
+		if(errno==EINTR)continue;
 		return -1;
 	}
-	if(got==0)return 1;
-	if(got!=(ssize_t)sizeof(request))return -1;
+	request=client->request;
+	client->received=0;
 	if(request.type==WM_MSG_LIST){
 		struct window_ioctl_manager status;
 		struct window_ioctl_window window;
 		if(gui_window_client_manager_status(&state->manager,&status)<0)
-			return wm_ipc_send_err(fd,errno);
+			return wm_ipc_send_err(client->fd,errno);
 		for(uint32_t index=0;index<status.window_count;index++){
 			struct wm_window_info info;
 			if(gui_window_client_manager_window(
 				&state->manager,0,index,0,status.generation,&window
 			)<0){
-				if(errno==EAGAIN)return wm_ipc_send_err(fd,EAGAIN);
+				if(errno==EAGAIN)return wm_ipc_send_err(client->fd,EAGAIN);
 				continue;
 			}
 			if(!wm_should_decorate(state,&window)&&
@@ -860,51 +873,51 @@ static int wm_ipc_handle_client(wm_state*state,int fd){
 			info.height=window.height;
 			strlcpy(info.title,window.title,sizeof(info.title));
 			reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-			if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0||
-				wm_ipc_write_all(fd,&info,sizeof(info))<0)return -1;
+			if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0||
+				wm_ipc_write_all(client->fd,&info,sizeof(info))<0)return -1;
 		}
 		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_ACTIVATE){
 		wm_frame*frame;
 		if(gui_window_client_manager_set_visible(
 			&state->manager,request.window_id,true,++state->cookie
-		)<0)return wm_ipc_send_err(fd,errno);
+		)<0)return wm_ipc_send_err(client->fd,errno);
 		if(gui_window_client_manager_activate(
 			&state->manager,request.window_id,true,++state->cookie
-		)<0)return wm_ipc_send_err(fd,errno);
+		)<0)return wm_ipc_send_err(client->fd,errno);
 		frame=wm_find_frame(state,request.window_id);
 		if(frame&&wm_restack_frame(state,frame)==0)
 			state->raised_focus_id=frame->client_id;
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_CLOSE){
 		if(gui_window_client_manager_close_window(
 			&state->manager,request.window_id
-		)<0)return wm_ipc_send_err(fd,errno);
+		)<0)return wm_ipc_send_err(client->fd,errno);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_SHOW_DESKTOP){
-		if(wm_show_desktop(state)<0)return wm_ipc_send_err(fd,errno);
+		if(wm_show_desktop(state)<0)return wm_ipc_send_err(client->fd,errno);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_RELOAD_PREFS){
-		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(fd,errno);
+		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(client->fd,errno);
 		(void)wm_sync_all(state);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_IME_SHOW){
 		state->ime_visible=true;
@@ -912,9 +925,9 @@ static int wm_ipc_handle_client(wm_state*state,int fd){
 		wm_recompute_layout(state);
 		if(state->mobile_layout)(void)wm_sync_all(state);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_IME_HIDE){
 		state->ime_visible=false;
@@ -922,9 +935,9 @@ static int wm_ipc_handle_client(wm_state*state,int fd){
 		wm_recompute_layout(state);
 		if(state->mobile_layout)(void)wm_sync_all(state);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_IME_STATUS){
 		reply=(struct wm_request){
@@ -932,19 +945,19 @@ static int wm_ipc_handle_client(wm_state*state,int fd){
 			.window_id=state->ime_target,
 			.reserved={state->ime_visible?1U:0U,0},
 		};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
 	if(request.type==WM_MSG_INJECT_KEY){
 		if(wm_inject_key(state,request.reserved[0],request.reserved[1]!=0)<0)
-			return wm_ipc_send_err(fd,errno);
+			return wm_ipc_send_err(client->fd,errno);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(fd,&reply,sizeof(reply))<0)return -1;
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(fd,&reply,sizeof(reply));
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
-	return wm_ipc_send_err(fd,EINVAL);
+	return wm_ipc_send_err(client->fd,EINVAL);
 }
 
 static void wm_ipc_accept(wm_state*state){
@@ -952,13 +965,13 @@ static void wm_ipc_accept(wm_state*state){
 		int fd=accept4(state->listen_fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
 		if(fd<0)return;
 		if(state->ipc_count>=WM_MAX_IPC_CLIENTS){(void)close(fd);continue;}
-		state->ipc_fds[state->ipc_count++]=fd;
+		state->ipc_clients[state->ipc_count++]=(struct wm_ipc_client){.fd=fd};
 	}
 }
 
 static void wm_ipc_drop(wm_state*state,size_t index){
-	(void)close(state->ipc_fds[index]);
-	state->ipc_fds[index]=state->ipc_fds[state->ipc_count-1];
+	(void)close(state->ipc_clients[index].fd);
+	state->ipc_clients[index]=state->ipc_clients[state->ipc_count-1];
 	state->ipc_count--;
 }
 
@@ -1177,7 +1190,8 @@ void wm_state_close(wm_state*state){
 	state->frames=NULL;
 	state->frame_capacity=0;
 	state->frame_count=0;
-	for(size_t index=0;index<state->ipc_count;index++)(void)close(state->ipc_fds[index]);
+	for(size_t index=0;index<state->ipc_count;index++)
+		(void)close(state->ipc_clients[index].fd);
 	state->ipc_count=0;
 	if(state->listen_fd>=0){
 		(void)close(state->listen_fd);
@@ -1224,13 +1238,13 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		};
 	}
 	for(size_t index=0;index<state->ipc_count;index++)
-		fds[count++]=(struct pollfd){.fd=state->ipc_fds[index],.events=POLLIN};
+		fds[count++]=(struct pollfd){.fd=state->ipc_clients[index].fd,.events=POLLIN};
 	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
 	free(fds);
 	if(ready<0)return -1;
 	if(state->listen_fd>=0)wm_ipc_accept(state);
 	for(size_t index=0;index<state->ipc_count;){
-		if(wm_ipc_handle_client(state,state->ipc_fds[index])!=0)
+		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
 			wm_ipc_drop(state,index);
 		else index++;
 	}
