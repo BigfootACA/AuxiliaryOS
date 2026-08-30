@@ -230,8 +230,11 @@ int can_receive_outgoing(
 static int can_address_read(
 	const socket_address*address,struct sockaddr_can*out
 ){
-	if(!address||!out||address->length<sizeof(*out))RET(EINVAL);
-	memcpy(out,address->data,sizeof(*out));
+	size_t minimum=offsetof(struct sockaddr_can,can_ifindex)+
+		sizeof(((struct sockaddr_can*)0)->can_ifindex);
+	if(!address||!out||address->length<minimum)RET(EINVAL);
+	memzero(out,sizeof(*out));
+	memcpy(out,address->data,MIN(address->length,sizeof(*out)));
 	if(out->can_family!=AF_CAN||out->can_ifindex<0)RET(EINVAL);
 	return 0;
 }
