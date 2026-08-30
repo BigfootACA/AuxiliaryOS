@@ -11,6 +11,12 @@
 #include<sys/window.h>
 #include<linux/input-event-codes.h>
 
+typedef enum aux_lv_press_kind{
+	AUX_LV_PRESS_NONE,
+	AUX_LV_PRESS_POINTER,
+	AUX_LV_PRESS_TOUCH,
+}aux_lv_press_kind;
+
 struct aux_lv_window{
 	gui_window_client client;
 	lv_display_t*display;
@@ -23,6 +29,8 @@ struct aux_lv_window{
 	int32_t pointer_y;
 	int32_t click_x;
 	int32_t click_y;
+	aux_lv_press_kind press_kind;
+	uint32_t touch_slot;
 	bool pointer_pressed;
 	bool pointer_active;
 	bool click_pending;
@@ -128,6 +136,7 @@ static void aux_lv_flush_wait(lv_display_t*display){
 
 static void aux_lv_pointer_park(aux_lv_window*window){
 	if(!window)return;
+	window->press_kind=AUX_LV_PRESS_NONE;
 	window->pointer_pressed=false;
 	window->pointer_active=false;
 }
@@ -192,47 +201,64 @@ static uint32_t aux_lv_map_key(uint32_t code){
 	}
 }
 
-static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
+static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_ENTER:
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_LEAVE:
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
 		aux_lv_pointer_park(window);
 		break;
 	case WINDOW_EVENT_POINTER_BUTTON:
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
 		if(event->input.input_code==BTN_LEFT||event->input.input_code==BTN_TOUCH){
 			bool down=event->input.input_value!=0;
+			if(down){
+				if(window->press_kind!=AUX_LV_PRESS_NONE&&
+					window->press_kind!=AUX_LV_PRESS_POINTER)return false;
+				window->press_kind=AUX_LV_PRESS_POINTER;
+			}else if(window->press_kind!=AUX_LV_PRESS_POINTER)return false;
 			if(window->pointer_pressed&&!down){
 				window->click_pending=true;
 				window->click_x=window->pointer_x;
 				window->click_y=window->pointer_y;
 			}
 			window->pointer_pressed=down;
+			if(!down)window->press_kind=AUX_LV_PRESS_NONE;
 		}
 		break;
 	case WINDOW_EVENT_POINTER_CANCEL:
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
 		aux_lv_pointer_park(window);
 		break;
 	case WINDOW_EVENT_TOUCH_DOWN:
+		if(window->press_kind!=AUX_LV_PRESS_NONE)return false;
+		window->press_kind=AUX_LV_PRESS_TOUCH;
+		window->touch_slot=event->input.slot;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_pressed=true;
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_TOUCH_MOTION:
+		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
+			window->touch_slot!=event->input.slot)return false;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
+		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
+			window->touch_slot!=event->input.slot)return false;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP){
@@ -240,6 +266,7 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 			window->click_x=window->pointer_x;
 			window->click_y=window->pointer_y;
 		}
+		window->press_kind=AUX_LV_PRESS_NONE;
 		window->pointer_pressed=false;
 		window->pointer_active=false;
 		break;
@@ -259,7 +286,7 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 		if(event->width&&event->height&&
 			(event->width!=window->width||event->height!=window->height)){
 			size_t need;
-			if(aux_lv_buffer_size(event->width,event->height,&need)<0)return;
+			if(aux_lv_buffer_size(event->width,event->height,&need)<0)return true;
 			/*
 			 * Remap first. Updating LVGL resolution before a successful map
 			 * leaves DIRECT-mode drawing past the old buffer and clips glyphs
@@ -307,6 +334,7 @@ static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 		break;
 	default:break;
 	}
+	return true;
 }
 
 aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
@@ -497,6 +525,7 @@ void aux_lv_window_inject_pointer(
 	else if((uint32_t)y>=window->height)y=(int32_t)window->height-1;
 	window->pointer_x=x;
 	window->pointer_y=y;
+	window->press_kind=pressed?AUX_LV_PRESS_POINTER:AUX_LV_PRESS_NONE;
 	window->pointer_pressed=pressed;
 	window->pointer_active=true;
 }
@@ -599,7 +628,11 @@ static void aux_lv_dispatch_input_event(
 ){
 	bool down;
 	if(!window||!event)return;
-	aux_lv_handle_event(window,event);
+	if(event->flags&WINDOW_EVENT_OVERFLOW){
+		aux_lv_pointer_park(window);
+		aux_lv_sync_pointer(window,false);
+	}
+	if(!aux_lv_handle_event(window,event))return;
 	if(!window->alive)return;
 	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
 		down=window->pointer_pressed;

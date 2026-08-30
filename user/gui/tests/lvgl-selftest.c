@@ -217,6 +217,64 @@ int main(void){
 		"a fresh pointer press still activates the LVGL control");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=10,.local_y=10,.slot=5,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_CANCEL,
+		.input={.local_x=10,.local_y=10,.slot=5,.input_code=BTN_TOUCH},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_UP,
+		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==2,
+		"secondary touch slots do not cancel the active LVGL press");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=160,.local_y=120,.slot=7,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_MOTION,
+		.flags=WINDOW_EVENT_OVERFLOW,
+		.input={.local_x=160,.local_y=120,.slot=7},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_UP,
+		.input={.local_x=160,.local_y=120,.slot=7,.input_code=BTN_TOUCH},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==2,
+		"overflow cancels an incomplete LVGL touch press");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=160,.local_y=120,.slot=8,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_UP,
+		.input={.local_x=160,.local_y=120,.slot=8,.input_code=BTN_TOUCH},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
+		"a fresh LVGL touch press works after overflow recovery");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
 		.input={.input_code=KEY_A,.input_value=1},
 	});
