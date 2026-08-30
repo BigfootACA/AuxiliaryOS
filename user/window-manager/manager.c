@@ -369,13 +369,16 @@ static int wm_sync_client_into_frame(
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
 	struct window_ioctl_window frame_info;
+	int r;
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
 	wm_frame_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
-	if(gui_window_client_manager_window(
+	r=gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
-	)==0)have_frame=true;
+	);
+	if(r<0)return -1;
+	have_frame=true;
 	if(!have_frame||frame_info.desktop_id!=client->desktop_id){
 		if(gui_window_client_manager_set_desktop(
 			&state->manager,frame->frame_id,client->desktop_id,++state->cookie
@@ -469,6 +472,7 @@ static int wm_create_frame(
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
 	size_t index;
+	int saved;
 	if(wm_find_client(state,client->id))return 0;
 	frame=calloc(1,sizeof(*frame));
 	if(!frame)return -1;
@@ -508,7 +512,10 @@ static int wm_create_frame(
 	}
 	frame->frame_id=aux_lv_window_id(frame->window);
 	if(wm_build_chrome(state,frame)<0||wm_sync_client_into_frame(state,frame,client)<0){
+		saved=errno;
 		wm_destroy_frame(state,frame);
+		if(saved==ENOENT)saved=EAGAIN;
+		errno=saved;
 		return -1;
 	}
 	/*
@@ -539,6 +546,7 @@ static int wm_update_frame(
 	wm_state*state,const struct window_ioctl_window*client
 ){
 	wm_frame*frame=wm_find_client(state,client->id);
+	int r;
 	if(!frame)return wm_should_decorate(state,client)?wm_create_frame(state,client):0;
 	if(!wm_should_decorate(state,client)){
 		wm_destroy_frame(state,frame);
@@ -557,7 +565,12 @@ static int wm_update_frame(
 		);
 		(void)wm_present_frame_chrome(frame);
 	}
-	return wm_sync_client_into_frame(state,frame,client);
+	r=wm_sync_client_into_frame(state,frame,client);
+	if(r<0&&errno==ENOENT){
+		wm_destroy_frame(state,frame);
+		return wm_create_frame(state,client);
+	}
+	return r;
 }
 
 static int wm_remove_client(wm_state*state,uint32_t client_id){
