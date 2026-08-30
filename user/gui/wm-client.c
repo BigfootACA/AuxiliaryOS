@@ -105,6 +105,7 @@ static int wm_transact(
 	struct wm_request reply;
 	int fd,saved;
 	size_t filled=0;
+	bool single_reply_seen=false;
 	if(count)*count=0;
 	fd=wm_connect(path?path:WM_SOCKET_DEFAULT);
 	if(fd<0)return -1;
@@ -127,6 +128,11 @@ static int wm_transact(
 			return -1;
 		}
 		if(reply.type==WM_MSG_REPLY_END){
+			if(request->type!=WM_MSG_LIST&&!single_reply_seen){
+				(void)close(fd);
+				errno=EPROTO;
+				return -1;
+			}
 			if(count)*count=filled;
 			(void)close(fd);
 			return 0;
@@ -147,9 +153,12 @@ static int wm_transact(
 			if(windows&&filled<capacity)windows[filled]=info;
 			filled++;
 		}else{
-			if(count)*count=0;
-			(void)close(fd);
-			return 0;
+			if(single_reply_seen){
+				(void)close(fd);
+				errno=EPROTO;
+				return -1;
+			}
+			single_reply_seen=true;
 		}
 	}
 }
