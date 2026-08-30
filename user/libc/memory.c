@@ -47,6 +47,21 @@ _Static_assert(sizeof(block)%HEAP_ALIGN==0,"block header breaks payload alignmen
 
 static block*heap_head=NULL;
 static uintptr_t heap_end=0;
+static volatile int heap_lock;
+
+extern void __pthread_cancel_unsafe_enter(void);
+extern void __pthread_cancel_unsafe_leave(void);
+
+static void heap_lock_acquire(void){
+	__pthread_cancel_unsafe_enter();
+	while(__atomic_exchange_n(&heap_lock,1,__ATOMIC_ACQUIRE))
+		syscall(124,0,0,0,0,0,0);
+}
+
+static void heap_lock_release(void){
+	__atomic_store_n(&heap_lock,0,__ATOMIC_RELEASE);
+	__pthread_cancel_unsafe_leave();
+}
 
 static size_t align_up(size_t v,size_t a){
 	return (v+a-1)&~(a-1);
@@ -91,7 +106,7 @@ static void block_split(block*b,size_t want){
 	b->size=want;
 }
 
-void*malloc(size_t size){
+static void*malloc_unlocked(size_t size){
 	block*b,*last=NULL;
 	if(size==0)return NULL;
 	size=align_up(size,HEAP_ALIGN);
@@ -110,6 +125,14 @@ void*malloc(size_t size){
 	return (char*)b+sizeof(block);
 }
 
+void*malloc(size_t size){
+	void*result;
+	heap_lock_acquire();
+	result=malloc_unlocked(size);
+	heap_lock_release();
+	return result;
+}
+
 void*calloc(size_t nmemb,size_t size){
 	void*p;
 	size_t total=nmemb*size;
@@ -122,7 +145,7 @@ void*zalloc(size_t size){
 	return calloc(1,size);
 }
 
-void free(void*buffer){
+static void free_unlocked(void*buffer){
 	block*b,*n;
 	if(!buffer)return;
 	b=(block*)((char*)buffer-sizeof(block));
@@ -135,7 +158,7 @@ void free(void*buffer){
 	if(b->host){
 		block*host=b->host;
 		b->magic=0;
-		free((char*)host+sizeof(block));
+		free_unlocked((char*)host+sizeof(block));
 		return;
 	}
 	b->used=0;
@@ -147,6 +170,12 @@ void free(void*buffer){
 	}
 }
 
+void free(void*buffer){
+	heap_lock_acquire();
+	free_unlocked(buffer);
+	heap_lock_release();
+}
+
 void*realloc(void*buffer,size_t size){
 	void*p;
 	block*b;
@@ -155,12 +184,23 @@ void*realloc(void*buffer,size_t size){
 		free(buffer);
 		return NULL;
 	}
+	heap_lock_acquire();
 	b=(block*)((char*)buffer-sizeof(block));
-	if(b->magic!=HEAP_MAGIC)return NULL;
-	if(b->size>=size)return buffer;
-	if(!(p=malloc(size)))return NULL;
+	if(b->magic!=HEAP_MAGIC){
+		heap_lock_release();
+		return NULL;
+	}
+	if(b->size>=size){
+		heap_lock_release();
+		return buffer;
+	}
+	if(!(p=malloc_unlocked(size))){
+		heap_lock_release();
+		return NULL;
+	}
 	memcpy(p,buffer,b->size);
-	free(buffer);
+	free_unlocked(buffer);
+	heap_lock_release();
 	return p;
 }
 
@@ -169,19 +209,27 @@ void*memalign(size_t align,size_t size){
 	block*b;
 	if(align<=HEAP_ALIGN)return malloc(size);
 	if(align&(align-1))return NULL;
+	heap_lock_acquire();
 	/*
 	 * Over allocate and place the payload on the boundary, keeping a whole
 	 * header directly in front of it so free() still finds a block. That
 	 * header records the real allocation so free() can release it all.
 	 */
-	if(!(raw=(uintptr_t)malloc(size+align+sizeof(block))))return NULL;
+	if(!(raw=(uintptr_t)malloc_unlocked(size+align+sizeof(block)))){
+		heap_lock_release();
+		return NULL;
+	}
 	aligned=align_up(raw+sizeof(block),align);
-	if(aligned==raw)return (void*)raw;
+	if(aligned==raw){
+		heap_lock_release();
+		return (void*)raw;
+	}
 	b=(block*)(aligned-sizeof(block));
 	b->magic=HEAP_MAGIC;
 	b->used=1;
 	b->size=size;
 	b->next=NULL;
 	b->host=(block*)(raw-sizeof(block));
+	heap_lock_release();
 	return (void*)aligned;
 }

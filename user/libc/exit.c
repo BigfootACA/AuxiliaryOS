@@ -12,3 +12,8 @@ noreturn void exit(int status){
 	syscall(93,(intn_t)status);
 	while(1);
 }
+
+noreturn void _exit(int status){
+	syscall(93,(intn_t)status);
+	while(1);
+}
