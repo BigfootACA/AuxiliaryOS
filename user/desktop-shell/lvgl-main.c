@@ -246,6 +246,28 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	}
 }
 
+static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
+	struct wm_window_info windows[SHELL_MAX_TASKS];
+	size_t count=0,index;
+	int32_t x=88;
+	if(pointer_y<6||pointer_y>=34||pointer_x<x||!shell_main.socket_path)return 0;
+	if(gui_wm_client_list(shell_main.socket_path,windows,SHELL_MAX_TASKS,&count)<0)return 0;
+	if(count>SHELL_MAX_TASKS)count=SHELL_MAX_TASKS;
+	for(index=0;index<count;index++){
+		const char*title=windows[index].title[0]?windows[index].title:"App";
+		size_t n;
+		int32_t step;
+		if(!strcmp(title,SHELL_LAUNCHER_TITLE)||!strcmp(title,"Desktop Shell"))continue;
+		n=strlen(title);
+		step=(int32_t)n*7+20;
+		if(step<72)step=72;
+		if(x+step>(int32_t)shell_main.width-80)break;
+		if(pointer_x<x+step)return windows[index].id;
+		x+=step;
+	}
+	return 0;
+}
+
 static char shell_clock_text[8]="--:--";
 static char shell_clock_shown[8];
 static bool shell_chrome_dirty=true;
@@ -821,6 +843,11 @@ static void shell_panel_handle_event(const struct window_event*event){
 				fprintf(
 					stderr,"desktop-shell: panel Apps click want=%d open=%d\n",
 					shell_launcher_want?1:0,shell_main.launcher_open?1:0
+				);
+			}else if(x>=88){
+				uint32_t window_id=shell_task_at(x,y);
+				if(window_id)(void)gui_wm_client_activate(
+					shell_main.socket_path,window_id
 				);
 			}
 		}
