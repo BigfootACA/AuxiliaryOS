@@ -186,6 +186,12 @@ typedef struct shell_launcher_tile{
 	char caption[32];
 }shell_launcher_tile;
 
+typedef enum shell_launcher_press_kind{
+	SHELL_LAUNCHER_PRESS_NONE,
+	SHELL_LAUNCHER_PRESS_POINTER,
+	SHELL_LAUNCHER_PRESS_TOUCH,
+}shell_launcher_press_kind;
+
 typedef struct shell_taskbar_layout{
 	int32_t x;
 	int32_t previous_x;
@@ -203,9 +209,10 @@ typedef struct shell_taskbar_layout{
 static shell_launcher_tile shell_launcher_tiles[SHELL_LAUNCHER_TILES];
 static size_t shell_launcher_tile_count;
 static bool shell_launcher_painted;
-static bool shell_launcher_pointer_down;
-static int32_t shell_launcher_pointer_x;
-static int32_t shell_launcher_pointer_y;
+static shell_launcher_press_kind shell_launcher_press;
+static uint32_t shell_launcher_touch_slot;
+static int32_t shell_launcher_press_x;
+static int32_t shell_launcher_press_y;
 static shell_state shell_main;
 static aux_lv_evdev shell_inputs[SHELL_MAX_INPUTS];
 
@@ -1341,6 +1348,40 @@ static void shell_launcher_try_hit(int32_t x,int32_t y){
 	}
 }
 
+static void shell_launcher_press_reset(void){
+	shell_launcher_press=SHELL_LAUNCHER_PRESS_NONE;
+}
+
+static void shell_launcher_press_begin(
+	shell_launcher_press_kind kind,uint32_t slot,int32_t x,int32_t y
+){
+	if(shell_launcher_press!=SHELL_LAUNCHER_PRESS_NONE)return;
+	shell_launcher_press=kind;
+	shell_launcher_touch_slot=slot;
+	shell_launcher_press_x=x;
+	shell_launcher_press_y=y;
+}
+
+static void shell_launcher_press_end(
+	shell_launcher_press_kind kind,uint32_t slot,int32_t x,int32_t y
+){
+	int32_t dx,dy;
+	if(shell_launcher_press!=kind||
+		(kind==SHELL_LAUNCHER_PRESS_TOUCH&&shell_launcher_touch_slot!=slot))return;
+	dx=x-shell_launcher_press_x;
+	dy=y-shell_launcher_press_y;
+	shell_launcher_press_reset();
+	if(dx>-16&&dx<16&&dy>-16&&dy<16)shell_launcher_try_hit(x,y);
+}
+
+static void shell_launcher_press_cancel(
+	shell_launcher_press_kind kind,uint32_t slot
+){
+	if(shell_launcher_press==kind&&
+		(kind!=SHELL_LAUNCHER_PRESS_TOUCH||shell_launcher_touch_slot==slot))
+		shell_launcher_press_reset();
+}
+
 static int shell_dispatch_launcher(aux_lv_window*window){
 	gui_window_client*client;
 	struct window_event event;
@@ -1354,19 +1395,24 @@ static int shell_dispatch_launcher(aux_lv_window*window){
 			(event.input.input_code==BTN_LEFT||event.input.input_code==BTN_TOUCH)){
 			int32_t x=(int32_t)event.input.local_x;
 			int32_t y=(int32_t)event.input.local_y;
-			if(event.input.input_value){
-				shell_launcher_pointer_down=true;
-				shell_launcher_pointer_x=x;
-				shell_launcher_pointer_y=y;
-			}else if(shell_launcher_pointer_down){
-				int32_t dx=x-shell_launcher_pointer_x;
-				int32_t dy=y-shell_launcher_pointer_y;
-				shell_launcher_pointer_down=false;
-				if(dx>-16&&dx<16&&dy>-16&&dy<16)shell_launcher_try_hit(x,y);
-			}
+			if(event.input.input_value)
+				shell_launcher_press_begin(SHELL_LAUNCHER_PRESS_POINTER,0,x,y);
+			else shell_launcher_press_end(SHELL_LAUNCHER_PRESS_POINTER,0,x,y);
 		}else if(event.type==WINDOW_EVENT_POINTER_LEAVE||
 			event.type==WINDOW_EVENT_POINTER_CANCEL)
-			shell_launcher_pointer_down=false;
+			shell_launcher_press_cancel(SHELL_LAUNCHER_PRESS_POINTER,0);
+		else if(event.type==WINDOW_EVENT_TOUCH_DOWN)
+			shell_launcher_press_begin(
+				SHELL_LAUNCHER_PRESS_TOUCH,event.input.slot,
+				(int32_t)event.input.local_x,(int32_t)event.input.local_y
+			);
+		else if(event.type==WINDOW_EVENT_TOUCH_UP)
+			shell_launcher_press_end(
+				SHELL_LAUNCHER_PRESS_TOUCH,event.input.slot,
+				(int32_t)event.input.local_x,(int32_t)event.input.local_y
+			);
+		else if(event.type==WINDOW_EVENT_TOUCH_CANCEL)
+			shell_launcher_press_cancel(SHELL_LAUNCHER_PRESS_TOUCH,event.input.slot);
 		if(++drained>=128U)break;
 	}
 	if(ready<0&&errno!=EAGAIN)return -1;
@@ -1431,6 +1477,7 @@ static void shell_apply_pending_launcher(shell_state*state){
 
 static void shell_destroy_desktop_launcher(shell_state*state){
 	if(!state)return;
+	shell_launcher_press_reset();
 	state->search_field=NULL;
 	state->search_hint=NULL;
 	state->launcher=NULL;
@@ -1504,6 +1551,7 @@ static int shell_set_launcher_visible(shell_state*state,bool visible){
 
 static void shell_set_launcher_open(shell_state*state,bool open){
 	if(!state)return;
+	if(!open)shell_launcher_press_reset();
 	state->launcher_open=open;
 	if(open){
 		shell_ensure_desktop_launcher(state);
