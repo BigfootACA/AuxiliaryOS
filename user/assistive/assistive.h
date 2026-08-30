@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_ASSISTIVE_H
+#define AUXILIARYOS_USER_ASSISTIVE_H
+
+#include<gui/window-client.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdio.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct assistive_consumer assistive_consumer;
+typedef void(*assistive_announce_fn)(void*opaque,const char*line);
+
+struct assistive_consumer{
+	gui_window_client client;
+	assistive_announce_fn announce;
+	void*announce_opaque;
+	struct window_accessibility_node*nodes;
+	char*text;
+	size_t node_capacity;
+	size_t text_capacity;
+	unsigned output;
+	bool claimed;
+	bool stop;
+};
+
+extern void assistive_consumer_init(assistive_consumer*consumer);
+extern int assistive_consumer_set_announce(
+	assistive_consumer*consumer,assistive_announce_fn announce,void*opaque
+);
+extern int assistive_consumer_open(
+	assistive_consumer*consumer,unsigned output,bool nonblocking
+);
+extern int assistive_consumer_close(assistive_consumer*consumer);
+extern int assistive_consumer_claim(assistive_consumer*consumer);
+extern int assistive_consumer_release(assistive_consumer*consumer);
+extern int assistive_consumer_dump(assistive_consumer*consumer);
+extern int assistive_consumer_handle_event(
+	assistive_consumer*consumer,const struct window_event*event
+);
+extern int assistive_consumer_activate(
+	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	uint64_t node_id,uint64_t cookie
+);
+extern int assistive_consumer_poll(assistive_consumer*consumer,int timeout_ms);
+extern void assistive_consumer_request_stop(assistive_consumer*consumer);
+extern void assistive_announce_stdio(void*opaque,const char*line);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

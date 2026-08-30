@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"assistive.h"
+#include<errno.h>
+#include<getopt.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/window.h>
+
+static assistive_consumer assistive_main;
+static volatile int assistive_stopping;
+
+static void assistive_signal(int signal_number){
+	(void)signal_number;
+	assistive_stopping=1;
+	assistive_consumer_request_stop(&assistive_main);
+}
+
+static void assistive_usage(const char*name){
+	printf(
+		"Usage: %s [OPTION]...\n"
+		"Claim the window accessibility owner role and announce semantic trees.\n\n"
+		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"      --once           dump once and exit\n"
+		"  -h, --help           display this help and exit\n",
+		name
+	);
+}
+
+static int assistive_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
+	char*end;
+	unsigned long value;
+
+	if(!text||!text[0]||text[0]=='-')return -1;
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end==text||*end||value>maximum)return -1;
+	*result=(unsigned)value;
+	return 0;
+}
+
+static int assistive_parse_options(
+	int argc,char**argv,unsigned*output,bool*once
+){
+	enum{ASSISTIVE_OPT_ONCE=256};
+	static const struct option options[]={
+		{"display",required_argument,NULL,'d'},
+		{"once",no_argument,NULL,ASSISTIVE_OPT_ONCE},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	int option;
+
+	*output=0;
+	*once=false;
+	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
+	case 'd':
+		if(assistive_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,output)<0)return -1;
+		break;
+	case ASSISTIVE_OPT_ONCE:*once=true;break;
+	case 'h':assistive_usage(argv[0]);return 1;
+	default:return -1;
+	}
+	return optind==argc?0:-1;
+}
+
+int main(int argc,char**argv){
+	unsigned output=0;
+	bool once=false;
+	int parsed,result=1;
+
+	parsed=assistive_parse_options(argc,argv,&output,&once);
+	if(parsed>0)return 0;
+	if(parsed<0){assistive_usage(argv[0]);return 2;}
+	if(signal(SIGINT,assistive_signal)==SIG_ERR||
+		signal(SIGTERM,assistive_signal)==SIG_ERR){
+		fprintf(stderr,"assistive: signal: %s\n",strerror(errno));
+		return 1;
+	}
+	assistive_consumer_init(&assistive_main);
+	if(assistive_consumer_open(&assistive_main,output,true)<0||
+		assistive_consumer_claim(&assistive_main)<0||
+		assistive_consumer_dump(&assistive_main)<0){
+		fprintf(stderr,"assistive: %s\n",strerror(errno));
+		assistive_consumer_close(&assistive_main);
+		return 1;
+	}
+	result=0;
+	if(!once)while(!assistive_stopping&&!assistive_main.stop){
+		int ready=assistive_consumer_poll(&assistive_main,250);
+		if(ready==0)continue;
+		if(ready<0){
+			if(errno==EAGAIN||errno==ETIMEDOUT||errno==ECANCELED)continue;
+			fprintf(stderr,"assistive: %s\n",strerror(errno));
+			result=1;
+			break;
+		}
+	}
+	if(assistive_consumer_close(&assistive_main)<0&&result==0){
+		fprintf(stderr,"assistive: %s\n",strerror(errno));
+		result=1;
+	}
+	return result;
+}
