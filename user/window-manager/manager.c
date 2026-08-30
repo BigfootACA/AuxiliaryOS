@@ -1,0 +1,1041 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"wm-private.h"
+#include<gui/lvgl-fonts.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<sys/un.h>
+#include<time.h>
+#include<unistd.h>
+
+static uint64_t wm_now_ms(void);
+static void wm_sleep_ms(int milliseconds);
+static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
+static int wm_restack_frame(wm_state*state,wm_frame*frame);
+
+static wm_frame*wm_find_client(wm_state*state,uint32_t client_id){
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index].alive&&state->frames[index].client_id==client_id)
+			return &state->frames[index];
+	return NULL;
+}
+
+static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
+	wm_frame*frame=wm_find_client(state,id);
+	if(frame)return frame;
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index].alive&&state->frames[index].frame_id==id)
+			return &state->frames[index];
+	return NULL;
+}
+
+static bool wm_is_frame_window(const wm_state*state,uint32_t id){
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index].alive&&state->frames[index].frame_id==id)return true;
+	return false;
+}
+
+static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
+	if(!window)return false;
+	return !strcmp(window->title,"Desktop Shell")||
+		!strcmp(window->title,"Notifications")||
+		!strcmp(window->title,"Window Frame")||
+		!strcmp(window->title,"Lock Screen")||
+		!strcmp(window->title,"System IME")||
+		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Pointer Cursor");
+}
+
+static void wm_recompute_layout(wm_state*state){
+	if(!state)return;
+	state->mobile_layout=shell_prefs_mode_is_mobile(
+		state->prefs.mode,state->output_width,state->output_height
+	);
+	if(state->mobile_layout){
+		shell_prefs_safe_area(
+			&state->prefs,state->output_width,state->output_height,
+			&state->status_h,&state->nav_h
+		);
+		if(state->ime_visible)
+			state->ime_h=shell_prefs_scale(220,state->prefs.dpi);
+		else state->ime_h=0;
+	}else{
+		state->status_h=0;
+		state->nav_h=0;
+		state->ime_h=0;
+	}
+}
+
+int wm_state_reload_prefs(wm_state*state){
+	if(!state){errno=EINVAL;return -1;}
+	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
+	wm_recompute_layout(state);
+	return 0;
+}
+
+void wm_state_apply_layout(wm_state*state){
+	wm_recompute_layout(state);
+}
+
+static bool wm_should_decorate(
+	const wm_state*state,const struct window_ioctl_window*window
+){
+	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
+	if(wm_is_frame_window(state,window->id))return false;
+	if(wm_is_shell_chrome(window))return false;
+	if(state->mobile_layout)return false;
+	if(window->width>=state->output_width&&window->height>=state->output_height)
+		return false;
+	return true;
+}
+
+static int wm_apply_mobile_inset(
+	wm_state*state,const struct window_ioctl_window*window
+){
+	uint32_t bottom,width,height,max_h;
+	int64_t x,y;
+	bool moved=false,resized=false;
+	if(!state->mobile_layout||!window||wm_is_shell_chrome(window))return 0;
+	if(window->flags&WINDOW_STATE_MANAGER)return 0;
+	bottom=state->nav_h+state->ime_h;
+	if(state->output_height<=state->status_h+bottom)return 0;
+	/*
+	 * Keep apps inside the shell workspace. Only shrink oversized clients —
+	 * expanding to full scanout previously desynced LVGL DIRECT maps and
+	 * clipped the right edge of app chrome.
+	 */
+	width=window->width;
+	height=window->height;
+	if(!width||width>state->output_width)width=state->output_width;
+	max_h=state->output_height-state->status_h-bottom;
+	if(height>max_h&&max_h>=160U){
+		height=max_h;
+		resized=true;
+	}
+	x=(int64_t)((state->output_width-width)/2U);
+	y=(int64_t)state->status_h;
+	if(resized){
+		if(gui_window_client_manager_resize(
+			&state->manager,window->id,width,height,++state->cookie
+		)<0)return -1;
+	}
+	if(window->x!=x||window->y!=y){
+		if(gui_window_client_manager_move(
+			&state->manager,window->id,x,y,++state->cookie
+		)<0)return -1;
+		moved=true;
+	}
+	(void)moved;
+	return 0;
+}
+
+static int wm_show_desktop(wm_state*state){
+	struct window_ioctl_manager status;
+	struct window_ioctl_window window;
+	if(state->locked)return 0;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	for(uint32_t index=0;index<status.window_count;index++){
+		if(gui_window_client_manager_window(
+			&state->manager,0,index,0,status.generation,&window
+		)<0)continue;
+		if(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_MANAGER))continue;
+		if(wm_is_frame_window(state,window.id))continue;
+		(void)gui_window_client_manager_set_visible(
+			&state->manager,window.id,false,++state->cookie
+		);
+	}
+	return 0;
+}
+
+static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
+	struct window_ioctl_manager status;
+	uint32_t id=state->ime_target?state->ime_target:state->shell_window_id;
+	if(!id){
+		if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+		id=status.focused_id;
+	}
+	if(!id){errno=ENOENT;return -1;}
+	return gui_window_client_manager_inject_key(
+		&state->manager,id,keycode,pressed,++state->cookie
+	);
+}
+
+static void wm_frame_geometry(
+	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
+	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
+){
+	*fw=client->width;
+	*fh=WM_TITLEBAR_HEIGHT;
+	*fx=client->x;
+	*fy=client->y-(int64_t)WM_TITLEBAR_HEIGHT;
+	*cx=client->x;
+	*cy=client->y;
+}
+
+static void wm_desktop_keep_below_panel(
+	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
+){
+	int64_t dy;
+	(void)fx;
+	(void)cx;
+	if(!state||state->mobile_layout||*fy>=(int64_t)WM_DESKTOP_PANEL_HEIGHT)return;
+	dy=(int64_t)WM_DESKTOP_PANEL_HEIGHT-*fy;
+	*fy+=dy;
+	*cy+=dy;
+}
+
+static void wm_close_clicked(lv_event_t*event){
+	wm_frame*frame=lv_event_get_user_data(event);
+	wm_state*state;
+	if(!frame||!frame->alive||!frame->window)return;
+	state=lv_obj_get_user_data((lv_obj_t*)aux_lv_window_screen(frame->window));
+	if(!state)return;
+	(void)gui_window_client_manager_close_window(&state->manager,frame->client_id);
+}
+
+static void wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
+	int64_t fx,fy,cx,cy;
+	if(!state||!frame)return;
+	fx=nx;
+	fy=ny-(int64_t)WM_TITLEBAR_HEIGHT;
+	cx=nx;
+	cy=ny;
+	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
+	(void)wm_manager_move(state,frame->frame_id,fx,fy);
+	(void)wm_manager_move(state,frame->client_id,cx,cy);
+	frame->client_x=cx;
+	frame->client_y=cy;
+}
+
+static void wm_frame_pointer(wm_state*state,wm_frame*frame){
+	int32_t lx,ly;
+	bool pressed;
+	struct window_ioctl_manager status;
+	bool in_title,in_close;
+	if(!state||!frame||!frame->alive||!frame->window)return;
+	aux_lv_window_get_pointer(frame->window,&lx,&ly,&pressed);
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
+	in_title=lx>=0&&ly>=0&&
+		lx<(int32_t)frame->client_width&&ly<(int32_t)WM_TITLEBAR_HEIGHT;
+	in_close=in_title&&lx>=(int32_t)frame->client_width-26;
+	if(pressed){
+		if(!frame->pressing){
+			frame->pressing=true;
+			if(wm_restack_frame(state,frame)==0&&
+				status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO)
+				state->raised_focus_id=status.focused_id;
+			if(in_title&&!in_close){
+				frame->dragging=true;
+				frame->drag_pointer_x=status.pointer_x;
+				frame->drag_pointer_y=status.pointer_y;
+				frame->drag_origin_x=frame->client_x;
+				frame->drag_origin_y=frame->client_y;
+			}
+		}else if(frame->dragging){
+			int64_t nx=frame->drag_origin_x+(status.pointer_x-frame->drag_pointer_x);
+			int64_t ny=frame->drag_origin_y+(status.pointer_y-frame->drag_pointer_y);
+			if(nx!=frame->client_x||ny!=frame->client_y)
+				wm_move_frame(state,frame,nx,ny);
+		}
+	}else{
+		frame->pressing=false;
+		frame->dragging=false;
+	}
+}
+
+static void wm_stop_lv_refresh(aux_lv_window*window){
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(window);
+	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
+	lv_indev_t*indev;
+	if(!display)return;
+	lv_display_enable_invalidation(display,false);
+	if(lv_display_get_refr_timer(display))lv_display_delete_refr_timer(display);
+	indev=lv_indev_get_next(NULL);
+	while(indev){
+		if(lv_indev_get_display(indev)==display){
+			lv_timer_t*timer=lv_indev_get_read_timer(indev);
+			if(timer)lv_timer_pause(timer);
+		}
+		indev=lv_indev_get_next(indev);
+	}
+}
+
+static int wm_present_frame_chrome(wm_frame*frame){
+	gui_window_client*client;
+	struct window_ioctl_info info;
+	uint32_t*pixels;
+	size_t count,index;
+	lv_color_t white=lv_color_hex(0xffffff);
+	const char*title;
+	int32_t x0,row,col;
+	if(!frame||!frame->window){errno=EINVAL;return -1;}
+	(void)aux_lv_fonts_init();
+	client=aux_lv_window_client(frame->window);
+	pixels=(uint32_t*)gui_window_client_pixels(client);
+	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
+		return -1;
+	count=(size_t)info.width*(size_t)info.height;
+	for(index=0;index<count;index++)pixels[index]=0xFF3F4A5AU;
+	x0=(int32_t)info.width-26;
+	if(x0<0)x0=0;
+	for(row=4;row<24&&(uint32_t)row<info.height;row++){
+		for(col=0;col<22&&(uint32_t)(x0+col)<info.width;col++)
+			pixels[(uint32_t)row*info.width+(uint32_t)(x0+col)]=0xFF5A6575U;
+	}
+	title=frame->title[0]?frame->title:"Window";
+	aux_lv_blit_ttf_text(pixels,info.width,info.height,8,6,aux_lv_font_small(),title,white);
+	aux_lv_blit_ttf_text(
+		pixels,info.width,info.height,x0+6,6,aux_lv_font_small(),"X",white
+	);
+	wm_stop_lv_refresh(frame->window);
+	return aux_lv_window_present_full(frame->window);
+}
+
+static int wm_build_chrome(wm_state*state,wm_frame*frame){
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(frame->window);
+	lv_obj_t*bar,*label,*close_btn,*close_label;
+	uint32_t frame_w,title_w;
+	if(!screen){errno=EINVAL;return -1;}
+	lv_obj_set_user_data(screen,state);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x3f4a5a),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	frame_w=frame->client_width;
+	title_w=frame_w>36U?frame_w-36U:8U;
+	bar=lv_obj_create(screen);
+	lv_obj_set_size(bar,(int32_t)frame_w,(int32_t)WM_TITLEBAR_HEIGHT);
+	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
+	lv_obj_set_style_bg_color(bar,lv_color_hex(0x3f4a5a),0);
+	lv_obj_set_style_border_width(bar,0,0);
+	lv_obj_set_style_radius(bar,0,0);
+	lv_obj_set_style_pad_all(bar,4,0);
+	label=lv_label_create(bar);
+	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
+	lv_obj_set_style_text_color(label,lv_color_hex(0xffffff),0);
+	aux_lv_label_setup_ttf(
+		label,NULL,(int32_t)title_w,frame->title[0]?frame->title:"Window"
+	);
+	close_btn=lv_button_create(bar);
+	lv_obj_set_size(close_btn,22,20);
+	lv_obj_align(close_btn,LV_ALIGN_RIGHT_MID,0,0);
+	lv_obj_add_event_cb(close_btn,wm_close_clicked,LV_EVENT_CLICKED,frame);
+	close_label=lv_label_create(close_btn);
+	aux_lv_label_setup_ttf(close_label,NULL,22,"X");
+	lv_obj_center(close_label);
+	frame->title_label=label;
+	frame->close_btn=close_btn;
+	wm_stop_lv_refresh(frame->window);
+	return wm_present_frame_chrome(frame);
+}
+
+static int wm_sync_client_into_frame(
+	wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
+){
+	int64_t fx,fy,cx,cy;
+	uint32_t fw,fh;
+	struct window_ioctl_window frame_info;
+	bool have_frame=false;
+	if(!client){errno=EINVAL;return -1;}
+	wm_frame_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
+	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
+	)==0)have_frame=true;
+	if(!have_frame||frame_info.x!=fx||frame_info.y!=fy){
+		if(wm_manager_move(state,frame->frame_id,fx,fy)<0&&
+			errno!=EBUSY&&errno!=EAGAIN)return -1;
+	}
+	if(!have_frame||frame_info.width!=fw||frame_info.height!=fh){
+		if(gui_window_client_manager_resize(
+			&state->manager,frame->frame_id,fw,fh,++state->cookie
+		)<0&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+	}
+	if(client->x!=cx||client->y!=cy){
+		if(wm_manager_move(state,frame->client_id,cx,cy)<0&&
+			errno!=EBUSY&&errno!=EAGAIN)return -1;
+	}
+	frame->client_x=cx;
+	frame->client_y=cy;
+	return 0;
+}
+
+static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_move(
+			&state->manager,id,x,y,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
+static int wm_restack_frame(wm_state*state,wm_frame*frame){
+	int r=0;
+	/*
+	 * Client first, then the titlebar. Compose paints higher z last, so the
+	 * frame must be the higher of the pair. Adjacent strips still need this:
+	 * a later raise of another client would otherwise sit over this chrome.
+	 */
+	if(gui_window_client_manager_restack(
+		&state->manager,frame->client_id,WINDOW_RESTACK_RAISE,++state->cookie
+	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
+	if(gui_window_client_manager_restack(
+		&state->manager,frame->frame_id,WINDOW_RESTACK_RAISE,++state->cookie
+	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
+	if(state->cursor_id&&gui_window_client_manager_restack(
+		&state->manager,state->cursor_id,WINDOW_RESTACK_RAISE,++state->cookie
+	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
+	state->cursor_restack_ms=wm_now_ms();
+	return r;
+}
+
+static void wm_raise_if_focus_changed(wm_state*state){
+	struct window_ioctl_manager status;
+	wm_frame*frame;
+	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
+	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return;
+	if(status.focused_id==state->raised_focus_id)return;
+	frame=wm_find_frame(state,status.focused_id);
+	if(!frame){
+		state->raised_focus_id=status.focused_id;
+		return;
+	}
+	if(wm_restack_frame(state,frame)==0)
+		state->raised_focus_id=status.focused_id;
+}
+
+static void wm_destroy_frame(wm_state*state,wm_frame*frame){
+	if(!frame||!frame->alive)return;
+	if(frame->window)aux_lv_window_destroy(frame->window);
+	memset(frame,0,sizeof(*frame));
+	(void)state;
+}
+
+static int wm_create_frame(
+	wm_state*state,const struct window_ioctl_window*client
+){
+	wm_frame*frame=NULL;
+	struct aux_lv_window_create options;
+	int64_t fx,fy,cx,cy;
+	uint32_t fw,fh;
+	if(wm_find_client(state,client->id))return 0;
+	for(size_t index=0;index<WM_MAX_FRAMES;index++)
+		if(!state->frames[index].alive){frame=&state->frames[index];break;}
+	if(!frame){errno=ENOMEM;return -1;}
+	wm_frame_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
+	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
+	memset(frame,0,sizeof(*frame));
+	frame->client_id=client->id;
+	frame->client_x=cx;
+	frame->client_y=cy;
+	frame->client_width=client->width;
+	frame->client_height=client->height;
+	strlcpy(frame->title,client->title,sizeof(frame->title));
+	options=(struct aux_lv_window_create){
+		.output=state->output,
+		.x=fx,
+		.y=fy,
+		.width=fw,
+		.height=fh,
+		.title="Window Frame",
+		.decorated=false,
+		.fullscreen=false,
+	};
+	frame->window=aux_lv_window_create(&options);
+	if(!frame->window)return -1;
+	frame->frame_id=aux_lv_window_id(frame->window);
+	frame->alive=true;
+	if(frame==&state->frames[state->frame_count])state->frame_count++;
+	else if((size_t)(frame-state->frames)>=state->frame_count)
+		state->frame_count=(size_t)(frame-state->frames)+1;
+	if(wm_build_chrome(state,frame)<0||wm_sync_client_into_frame(state,frame,client)<0){
+		wm_destroy_frame(state,frame);
+		return -1;
+	}
+	/*
+	 * Kernel focus stays on the previous client until a click. Raising the
+	 * focused window every step then restacks that older client over this
+	 * frame. Activate the new client and remember it so it stays on top.
+	 */
+	(void)gui_window_client_manager_activate(
+		&state->manager,frame->client_id,true,++state->cookie
+	);
+	(void)wm_restack_frame(state,frame);
+	state->raised_focus_id=frame->client_id;
+	return 0;
+}
+
+static int wm_update_frame(
+	wm_state*state,const struct window_ioctl_window*client
+){
+	wm_frame*frame=wm_find_client(state,client->id);
+	if(!frame)return wm_should_decorate(state,client)?wm_create_frame(state,client):0;
+	if(!wm_should_decorate(state,client)){
+		wm_destroy_frame(state,frame);
+		return 0;
+	}
+	frame->client_width=client->width;
+	frame->client_height=client->height;
+	frame->client_x=client->x;
+	frame->client_y=client->y;
+	if(strcmp(frame->title,client->title)){
+		uint32_t title_w=frame->client_width>36U?frame->client_width-36U:8U;
+		strlcpy(frame->title,client->title,sizeof(frame->title));
+		if(frame->title_label)aux_lv_label_setup_ttf(
+			frame->title_label,NULL,(int32_t)title_w,
+			frame->title[0]?frame->title:"Window"
+		);
+		(void)wm_present_frame_chrome(frame);
+	}
+	return wm_sync_client_into_frame(state,frame,client);
+}
+
+static int wm_remove_client(wm_state*state,uint32_t client_id){
+	wm_frame*frame=wm_find_client(state,client_id);
+	if(frame)wm_destroy_frame(state,frame);
+	return 0;
+}
+
+static int wm_sync_all(wm_state*state){
+	struct window_ioctl_manager before,after;
+	static struct window_ioctl_window windows[WM_MAX_WINDOWS];
+	uint32_t count;
+	for(unsigned attempt=0;attempt<8;attempt++){
+		bool stale=false;
+		if(gui_window_client_manager_status(&state->manager,&before)<0)return -1;
+		count=before.window_count;
+		if(count>WM_MAX_WINDOWS)count=WM_MAX_WINDOWS;
+		for(uint32_t index=0;index<count;index++){
+			if(gui_window_client_manager_window(
+				&state->manager,0,index,0,before.generation,&windows[index]
+			)<0){
+				if(errno==EAGAIN||errno==ENOENT){
+					stale=true;
+					break;
+				}
+				return -1;
+			}
+		}
+		if(stale)continue;
+		if(gui_window_client_manager_status(&state->manager,&after)<0)return -1;
+		if(after.generation!=before.generation||after.window_count!=before.window_count)
+			continue;
+		/*
+		 * Decorating and insetting emit manager events. Requiring the
+		 * generation to stay frozen after those mutations made the first
+		 * framed client (Terminal) fail open with EAGAIN forever.
+		 */
+		for(uint32_t index=0;index<count;index++){
+			struct window_ioctl_window*window=&windows[index];
+			if(wm_should_decorate(state,window)){
+				if(wm_update_frame(state,window)<0&&errno!=EBUSY&&errno!=EAGAIN)
+					return -1;
+			}else{
+				wm_remove_client(state,window->id);
+				if(!strcmp(window->title,"Desktop Shell"))
+					state->shell_window_id=window->id;
+				if(wm_apply_mobile_inset(state,window)<0)return -1;
+			}
+		}
+		if(gui_window_client_manager_status(&state->manager,&after)<0)return -1;
+		state->manager_generation=after.generation;
+		return 0;
+	}
+	errno=EAGAIN;
+	return -1;
+}
+
+static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
+	struct window_ioctl_window window;
+	if(state->cursor_id&&event->window_id==state->cursor_id){
+		if(event->manager.generation)
+			state->manager_generation=event->manager.generation;
+		return 0;
+	}
+	if((event->flags&WINDOW_EVENT_OVERFLOW)||
+		!event->manager.generation||
+		event->manager.generation!=state->manager_generation+1||
+		event->window_id==WINDOW_UAPI_ID_AUTO)
+		return wm_sync_all(state);
+	if(event->type==WINDOW_EVENT_MANAGER_REMOVED){
+		(void)wm_remove_client(state,event->window_id);
+		state->manager_generation=event->manager.generation;
+		return 0;
+	}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,
+		event->manager.generation,&window
+	)<0){
+		if(errno==EAGAIN||errno==ENOENT)return wm_sync_all(state);
+		return -1;
+	}
+	if(wm_should_decorate(state,&window)){
+		if(wm_update_frame(state,&window)<0&&errno!=EBUSY&&errno!=EAGAIN)
+			return -1;
+	}else{
+		(void)wm_remove_client(state,window.id);
+		if(wm_apply_mobile_inset(state,&window)<0)return -1;
+	}
+	state->manager_generation=event->manager.generation;
+	return 0;
+}
+
+static int wm_ipc_open(wm_state*state){
+	struct sockaddr_un address;
+	int fd;
+	(void)unlink(state->socket_path);
+	memset(&address,0,sizeof(address));
+	address.sun_family=AF_UNIX;
+	if(strlen(state->socket_path)>=sizeof(address.sun_path)){errno=ENAMETOOLONG;return -1;}
+	memcpy(address.sun_path,state->socket_path,strlen(state->socket_path)+1);
+	fd=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+	if(fd<0)return -1;
+	if(bind(fd,(const struct sockaddr*)&address,sizeof(address))<0||
+		listen(fd,WM_MAX_IPC_CLIENTS)<0){
+		int saved=errno;
+		(void)close(fd);
+		(void)unlink(state->socket_path);
+		errno=saved;
+		return -1;
+	}
+	state->listen_fd=fd;
+	return 0;
+}
+
+static int wm_ipc_send_err(int fd,int err){
+	struct wm_request reply={.type=WM_MSG_REPLY_ERR,.window_id=(uint32_t)err};
+	return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+}
+
+static int wm_ipc_handle_client(wm_state*state,int fd){
+	struct wm_request request,reply;
+	ssize_t got=read(fd,&request,sizeof(request));
+	if(got<0){
+		if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)return 0;
+		return -1;
+	}
+	if(got==0)return 1;
+	if(got!=(ssize_t)sizeof(request))return -1;
+	if(request.type==WM_MSG_LIST){
+		struct window_ioctl_manager status;
+		struct window_ioctl_window window;
+		if(gui_window_client_manager_status(&state->manager,&status)<0)
+			return wm_ipc_send_err(fd,errno);
+		for(uint32_t index=0;index<status.window_count;index++){
+			struct wm_window_info info;
+			if(gui_window_client_manager_window(
+				&state->manager,0,index,0,status.generation,&window
+			)<0){
+				if(errno==EAGAIN)return wm_ipc_send_err(fd,EAGAIN);
+				continue;
+			}
+			if(!wm_should_decorate(state,&window)&&
+				(window.flags&WINDOW_STATE_MANAGER))continue;
+			if(wm_is_frame_window(state,window.id))continue;
+			if(!strcmp(window.title,"Desktop Shell")||
+				!strcmp(window.title,"Window Frame")||
+				!strcmp(window.title,"Lock Screen")||
+				!strcmp(window.title,"System IME")||
+				!strcmp(window.title,"Apps Launcher")||
+				!strcmp(window.title,"Pointer Cursor"))continue;
+			memset(&info,0,sizeof(info));
+			info.id=window.id;
+			info.desktop_id=window.desktop_id;
+			info.flags=window.flags;
+			info.owner_pid=window.owner_pid;
+			info.x=window.x;
+			info.y=window.y;
+			info.width=window.width;
+			info.height=window.height;
+			strlcpy(info.title,window.title,sizeof(info.title));
+			reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+			if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply)||
+				write(fd,&info,sizeof(info))!=(ssize_t)sizeof(info))return -1;
+		}
+		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_ACTIVATE){
+		wm_frame*frame;
+		if(gui_window_client_manager_set_visible(
+			&state->manager,request.window_id,true,++state->cookie
+		)<0)return wm_ipc_send_err(fd,errno);
+		if(gui_window_client_manager_activate(
+			&state->manager,request.window_id,true,++state->cookie
+		)<0)return wm_ipc_send_err(fd,errno);
+		frame=wm_find_frame(state,request.window_id);
+		if(frame&&wm_restack_frame(state,frame)==0)
+			state->raised_focus_id=frame->client_id;
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_CLOSE){
+		if(gui_window_client_manager_close_window(
+			&state->manager,request.window_id
+		)<0)return wm_ipc_send_err(fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_SHOW_DESKTOP){
+		if(wm_show_desktop(state)<0)return wm_ipc_send_err(fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_RELOAD_PREFS){
+		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(fd,errno);
+		(void)wm_sync_all(state);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_IME_SHOW){
+		state->ime_visible=true;
+		state->ime_target=request.window_id;
+		wm_recompute_layout(state);
+		if(state->mobile_layout)(void)wm_sync_all(state);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_IME_HIDE){
+		state->ime_visible=false;
+		state->ime_target=0;
+		wm_recompute_layout(state);
+		if(state->mobile_layout)(void)wm_sync_all(state);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_IME_STATUS){
+		reply=(struct wm_request){
+			.type=WM_MSG_REPLY_OK,
+			.window_id=state->ime_target,
+			.reserved={state->ime_visible?1U:0U,0},
+		};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	if(request.type==WM_MSG_INJECT_KEY){
+		if(wm_inject_key(state,request.reserved[0],request.reserved[1]!=0)<0)
+			return wm_ipc_send_err(fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(write(fd,&reply,sizeof(reply))!=(ssize_t)sizeof(reply))return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return write(fd,&reply,sizeof(reply))==(ssize_t)sizeof(reply)?0:-1;
+	}
+	return wm_ipc_send_err(fd,EINVAL);
+}
+
+static void wm_ipc_accept(wm_state*state){
+	for(;;){
+		int fd=accept4(state->listen_fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+		if(fd<0)return;
+		if(state->ipc_count>=WM_MAX_IPC_CLIENTS){(void)close(fd);continue;}
+		state->ipc_fds[state->ipc_count++]=fd;
+	}
+}
+
+static void wm_ipc_drop(wm_state*state,size_t index){
+	(void)close(state->ipc_fds[index]);
+	state->ipc_fds[index]=state->ipc_fds[state->ipc_count-1];
+	state->ipc_count--;
+}
+
+#define WM_CURSOR_WIDTH 12U
+#define WM_CURSOR_HEIGHT 18U
+#define WM_CURSOR_TITLE "Pointer Cursor"
+
+static uint8_t wm_cursor_map[WM_CURSOR_WIDTH*WM_CURSOR_HEIGHT*4U];
+static lv_image_dsc_t wm_cursor_dsc;
+static bool wm_cursor_bitmap_ready;
+
+static void wm_cursor_prepare_bitmap(void){
+	static const char mask[]=
+		"#..........."
+		"##.........."
+		"#*#........."
+		"#**#........"
+		"#***#......."
+		"#****#......"
+		"#*****#....."
+		"#******#...."
+		"#*******#..."
+		"#********#.."
+		"#******#...."
+		"#***##*#...."
+		"#**#..#*#..."
+		"#*#...#*#..."
+		"##.....#*#.."
+		"#......#*#.."
+		"........##.."
+		"............";
+	if(wm_cursor_bitmap_ready)return;
+	for(unsigned index=0;index<WM_CURSOR_WIDTH*WM_CURSOR_HEIGHT;index++){
+		uint8_t*pixel=&wm_cursor_map[index*4U];
+		char cell=mask[index];
+		if(cell=='#'){
+			pixel[0]=0x00;
+			pixel[1]=0x00;
+			pixel[2]=0x00;
+			pixel[3]=0xff;
+		}else if(cell=='*'){
+			pixel[0]=0xff;
+			pixel[1]=0xff;
+			pixel[2]=0xff;
+			pixel[3]=0xff;
+		}else{
+			pixel[0]=0x00;
+			pixel[1]=0x00;
+			pixel[2]=0x00;
+			pixel[3]=0x00;
+		}
+	}
+	wm_cursor_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
+	wm_cursor_dsc.header.cf=LV_COLOR_FORMAT_ARGB8888;
+	wm_cursor_dsc.header.flags=0;
+	wm_cursor_dsc.header.w=WM_CURSOR_WIDTH;
+	wm_cursor_dsc.header.h=WM_CURSOR_HEIGHT;
+	wm_cursor_dsc.header.stride=WM_CURSOR_WIDTH*4U;
+	wm_cursor_dsc.header.reserved_2=0;
+	wm_cursor_dsc.data_size=sizeof(wm_cursor_map);
+	wm_cursor_dsc.data=wm_cursor_map;
+	wm_cursor_bitmap_ready=true;
+}
+
+static int wm_cursor_open(wm_state*state){
+	struct aux_lv_window_create options;
+	lv_obj_t*screen,*image;
+	int64_t x=0,y=0;
+	if(!state||state->cursor_window)return 0;
+	wm_cursor_prepare_bitmap();
+	if(state->output_width>WM_CURSOR_WIDTH)
+		x=(int64_t)((state->output_width-WM_CURSOR_WIDTH)/2U);
+	if(state->output_height>WM_CURSOR_HEIGHT)
+		y=(int64_t)((state->output_height-WM_CURSOR_HEIGHT)/2U);
+	options=(struct aux_lv_window_create){
+		.output=state->output,
+		.x=x,
+		.y=y,
+		.width=WM_CURSOR_WIDTH,
+		.height=WM_CURSOR_HEIGHT,
+		.title=WM_CURSOR_TITLE,
+		.decorated=false,
+		.disable_keypad=true,
+		.disable_cursor=true,
+		.no_input=true,
+	};
+	state->cursor_window=aux_lv_window_create(&options);
+	if(!state->cursor_window)return -1;
+	state->cursor_id=aux_lv_window_id(state->cursor_window);
+	screen=(lv_obj_t*)aux_lv_window_screen(state->cursor_window);
+	if(!screen){
+		aux_lv_window_destroy(state->cursor_window);
+		state->cursor_window=NULL;
+		state->cursor_id=0;
+		errno=EINVAL;
+		return -1;
+	}
+	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x000000),0);
+	lv_obj_set_style_border_width(screen,0,0);
+	lv_obj_set_style_pad_all(screen,0,0);
+	image=lv_image_create(screen);
+	lv_image_set_src(image,&wm_cursor_dsc);
+	lv_obj_align(image,LV_ALIGN_TOP_LEFT,0,0);
+	{
+		lv_display_t*display=lv_obj_get_display(screen);
+		lv_timer_t*timer=display?lv_display_get_refr_timer(display):NULL;
+		if(timer){
+			lv_timer_resume(timer);
+			lv_refr_now(display);
+			lv_display_delete_refr_timer(display);
+		}
+	}
+	(void)aux_lv_window_present_full(state->cursor_window);
+	state->cursor_ready=true;
+	state->cursor_x=x;
+	state->cursor_y=y;
+	return gui_window_client_manager_restack(
+		&state->manager,state->cursor_id,WINDOW_RESTACK_RAISE,++state->cookie
+	);
+}
+
+static void wm_cursor_close(wm_state*state){
+	if(!state||!state->cursor_window)return;
+	aux_lv_window_destroy(state->cursor_window);
+	state->cursor_window=NULL;
+	state->cursor_id=0;
+	state->cursor_ready=false;
+}
+
+static uint64_t wm_now_ms(void){
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000L);
+}
+
+static void wm_sleep_ms(int milliseconds){
+	struct timespec pause;
+	if(milliseconds<=0)return;
+	pause.tv_sec=milliseconds/1000;
+	pause.tv_nsec=(long)(milliseconds%1000)*1000000L;
+	(void)nanosleep(&pause,NULL);
+}
+
+static void wm_cursor_move(wm_state*state,int64_t x,int64_t y){
+	int64_t max_x,max_y;
+	if(!state||!state->cursor_window||!state->cursor_id)return;
+	max_x=(int64_t)state->output_width>0?(int64_t)state->output_width-1:0;
+	max_y=(int64_t)state->output_height>0?(int64_t)state->output_height-1:0;
+	if(x<0)x=0;
+	else if(x>max_x)x=max_x;
+	if(y<0)y=0;
+	else if(y>max_y)y=max_y;
+	if(state->cursor_ready&&state->cursor_x==x&&state->cursor_y==y)return;
+	if(gui_window_client_manager_move(
+		&state->manager,state->cursor_id,x,y,++state->cookie
+	)<0)return;
+	state->cursor_x=x;
+	state->cursor_y=y;
+	state->cursor_ready=true;
+}
+
+static void wm_cursor_sync(wm_state*state){
+	struct window_ioctl_manager status;
+	if(!state||!state->cursor_window||!state->cursor_id)return;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
+	if(!(status.flags&WINDOW_MANAGER_POINTER))return;
+	wm_cursor_move(state,status.pointer_x,status.pointer_y);
+}
+
+int wm_state_open(
+	wm_state*state,unsigned output,const char*socket_path,bool once
+){
+	struct window_ioctl_manager manager;
+	struct window_ioctl_caps caps;
+	int saved;
+	if(!state||output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	memset(state,0,sizeof(*state));
+	state->output=output;
+	state->once=once;
+	state->listen_fd=-1;
+	strlcpy(
+		state->socket_path,socket_path&&socket_path[0]?socket_path:WM_SOCKET_DEFAULT,
+		sizeof(state->socket_path)
+	);
+	if(aux_lv_init()<0)return -1;
+	gui_window_client_init(&state->manager);
+	if(gui_window_client_open(&state->manager,output,true)<0)goto fail;
+	if(gui_window_client_get_caps(&state->manager,&caps)<0)goto fail;
+	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
+	state->output_width=caps.width;
+	state->output_height=caps.height;
+	shell_prefs_init(&state->prefs);
+	(void)shell_prefs_load(&state->prefs,NULL);
+	wm_recompute_layout(state);
+	if(gui_window_client_manager_claim(&state->manager,&manager)<0)goto fail;
+	state->manager_generation=manager.generation;
+	if(wm_ipc_open(state)<0)goto fail;
+	if(wm_sync_all(state)<0&&errno!=EAGAIN)goto fail;
+	if(wm_cursor_open(state)<0)goto fail;
+	state->running=true;
+	return 0;
+fail:
+	saved=errno;
+	wm_state_close(state);
+	errno=saved;
+	return -1;
+}
+
+void wm_state_close(wm_state*state){
+	if(!state)return;
+	wm_cursor_close(state);
+	for(size_t index=0;index<WM_MAX_FRAMES;index++)wm_destroy_frame(state,&state->frames[index]);
+	for(size_t index=0;index<state->ipc_count;index++)(void)close(state->ipc_fds[index]);
+	state->ipc_count=0;
+	if(state->listen_fd>=0){
+		(void)close(state->listen_fd);
+		(void)unlink(state->socket_path);
+		state->listen_fd=-1;
+	}
+	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
+	(void)gui_window_client_close(&state->manager);
+	state->running=false;
+}
+
+int wm_state_step(wm_state*state,int timeout_ms){
+	struct pollfd fds[2+WM_MAX_FRAMES+WM_MAX_IPC_CLIENTS];
+	nfds_t count=0;
+	struct window_event event;
+	int ready,result=0;
+	uint64_t started;
+	if(!state||!state->running){errno=EINVAL;return -1;}
+	started=wm_now_ms();
+	fds[count++]=(struct pollfd){.fd=state->manager.fd,.events=POLLIN};
+	if(state->listen_fd>=0)
+		fds[count++]=(struct pollfd){.fd=state->listen_fd,.events=POLLIN};
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=&state->frames[index];
+		if(!frame->alive||!frame->window)continue;
+		fds[count++]=(struct pollfd){
+			.fd=aux_lv_window_client(frame->window)->fd,.events=POLLIN
+		};
+	}
+	for(size_t index=0;index<state->ipc_count;index++)
+		fds[count++]=(struct pollfd){.fd=state->ipc_fds[index],.events=POLLIN};
+	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
+	if(ready<0)return -1;
+	if(state->listen_fd>=0)wm_ipc_accept(state);
+	for(size_t index=0;index<state->ipc_count;){
+		if(wm_ipc_handle_client(state,state->ipc_fds[index])!=0)
+			wm_ipc_drop(state,index);
+		else index++;
+	}
+	{
+		unsigned drained=0;
+		while((result=gui_window_client_next_event(&state->manager,&event))>0){
+			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
+				event.type==WINDOW_EVENT_MANAGER_REMOVED||
+				event.type==WINDOW_EVENT_MANAGER_CHANGED){
+				if(wm_handle_manager_event(state,&event)<0){
+					if(errno==EAGAIN)break;
+					return -1;
+				}
+			}
+			if(++drained>=256U)break;
+		}
+	}
+	if(result<0&&errno!=EAGAIN)return -1;
+	wm_cursor_sync(state);
+	wm_raise_if_focus_changed(state);
+	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=&state->frames[index];
+		if(!frame->alive||!frame->window)continue;
+		(void)aux_lv_window_dispatch_input(frame->window);
+		wm_frame_pointer(state,frame);
+	}
+	if(timeout_ms!=0){
+		uint64_t elapsed=wm_now_ms()-started;
+		if(elapsed<8U)wm_sleep_ms((int)(8U-elapsed));
+	}
+	if(state->once)state->running=false;
+	return 0;
+}
