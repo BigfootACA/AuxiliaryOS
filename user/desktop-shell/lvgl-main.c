@@ -772,6 +772,10 @@ static void shell_start_app(const char*program){
 		shell_launcher_want_valid=false;
 	}
 	child=fork();
+	if(child<0){
+		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
+		return;
+	}
 	if(child==0){
 		char*const argv[]={"/bin/sh","-c",command,NULL};
 		execv(argv[0],argv);
