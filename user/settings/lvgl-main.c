@@ -1,0 +1,422 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-app-host.h>
+#include<gui/i18n.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/shell-prefs.h>
+#include<gui/wm-client.h>
+#include<errno.h>
+#include<getopt.h>
+#include<lvgl.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+typedef struct settings_ctx{
+	shell_prefs prefs;
+	lv_obj_t*screen;
+	int32_t row_y;
+	unsigned output;
+}settings_ctx;
+
+typedef struct settings_row{
+	char text[96];
+	int32_t y;
+	void(*action)(void*user);
+	void*user;
+}settings_row;
+
+static settings_ctx settings_main;
+static settings_row settings_rows[16];
+static size_t settings_row_count;
+
+static void settings_save_notify(void){
+	(void)shell_prefs_save(&settings_main.prefs,NULL);
+	(void)gui_wm_client_reload_prefs(NULL);
+}
+
+static void settings_show_home(void);
+
+static void settings_back(void*user){
+	(void)user;
+	settings_show_home();
+}
+
+static void settings_set_mode(void*user){
+	settings_main.prefs.mode=(shell_prefs_mode)(uintptr_t)user;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_theme(void*user){
+	settings_main.prefs.theme=(shell_prefs_theme)(uintptr_t)user;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_wallpaper(void*user){
+	settings_main.prefs.wallpaper=(shell_prefs_wallpaper)(uintptr_t)user;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_nav(void*user){
+	settings_main.prefs.nav=(shell_prefs_nav)(uintptr_t)user;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_language(void*user){
+	const char*locale=(const char*)user;
+	if(!locale||!locale[0])return;
+	if(strlen(locale)>=sizeof(settings_main.prefs.language))return;
+	memcpy(settings_main.prefs.language,locale,strlen(locale)+1);
+	(void)gui_i18n_set_locale(locale);
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_dpi_dec(void*user){
+	(void)user;
+	if(settings_main.prefs.dpi>72)settings_main.prefs.dpi-=10;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_dpi_inc(void*user){
+	(void)user;
+	if(settings_main.prefs.dpi<480)settings_main.prefs.dpi+=10;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_toggle_lock(void*user){
+	(void)user;
+	settings_main.prefs.lock_enabled=!settings_main.prefs.lock_enabled;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_pin(void*user){
+	(void)user;
+	(void)shell_prefs_hash_pin("1234",settings_main.prefs.lock_pin_hash,
+		sizeof(settings_main.prefs.lock_pin_hash));
+	settings_main.prefs.lock_enabled=true;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_clear_pin(void*user){
+	(void)user;
+	settings_main.prefs.lock_pin_hash[0]=0;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_set_cutout(void*user){
+	(void)user;
+	settings_main.prefs.cutout_x=120;
+	settings_main.prefs.cutout_y=0;
+	settings_main.prefs.cutout_w=80;
+	settings_main.prefs.cutout_h=32;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_clear_cutout(void*user){
+	(void)user;
+	settings_main.prefs.cutout_x=0;
+	settings_main.prefs.cutout_y=0;
+	settings_main.prefs.cutout_w=0;
+	settings_main.prefs.cutout_h=0;
+	settings_save_notify();
+	settings_show_home();
+}
+
+static void settings_reset_rows(void){
+	settings_row_count=0;
+	settings_main.row_y=12;
+}
+
+static void settings_add_button(
+	lv_obj_t*parent,const char*label,void(*cb)(void*user),void*user
+){
+	settings_row*row;
+	(void)parent;
+	if(!label||settings_row_count>=sizeof(settings_rows)/sizeof(settings_rows[0]))
+		return;
+	row=&settings_rows[settings_row_count++];
+	memset(row,0,sizeof(*row));
+	snprintf(row->text,sizeof(row->text),"%s",label);
+	row->y=settings_main.row_y;
+	row->action=cb;
+	row->user=user;
+	settings_main.row_y+=32;
+}
+
+static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque){
+	size_t index,count;
+	lv_color_t white=lv_color_hex(0xffffff);
+	(void)opaque;
+	if(!fb||!width||!height||width>2048U||height>2048U)return;
+	(void)aux_lv_fonts_init();
+	count=(size_t)width*(size_t)height;
+	for(index=0;index<count;index++)fb[index]=0xFF1E2430U;
+	for(index=0;index<settings_row_count;index++)
+		aux_lv_blit_ttf_text(
+			fb,width,height,20,settings_rows[index].y,
+			aux_lv_font_normal(),settings_rows[index].text,white
+		);
+}
+
+static bool settings_click(int32_t x,int32_t y,void*opaque){
+	size_t index;
+	void(*action)(void*user);
+	void*user;
+	(void)opaque;
+	for(index=0;index<settings_row_count;index++){
+		if(x<16||x>=464)continue;
+		if(y<settings_rows[index].y||y>=settings_rows[index].y+32)continue;
+		action=settings_rows[index].action;
+		user=settings_rows[index].user;
+		if(!action)return false;
+		fprintf(stderr,"settings: click %d,%d row %zu\n",x,y,index);
+		action(user);
+		return true;
+	}
+	return false;
+}
+
+static void settings_page_display(void*user){
+	char dpi_text[32];
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Mode: Auto"),settings_set_mode,
+		(void*)(uintptr_t)SHELL_PREFS_MODE_AUTO
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Mode: Desktop"),settings_set_mode,
+		(void*)(uintptr_t)SHELL_PREFS_MODE_DESKTOP
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Mode: Mobile"),settings_set_mode,
+		(void*)(uintptr_t)SHELL_PREFS_MODE_MOBILE
+	);
+	snprintf(dpi_text,sizeof(dpi_text),"DPI %u (-)",(unsigned)settings_main.prefs.dpi);
+	settings_add_button(NULL,dpi_text,settings_dpi_dec,NULL);
+	snprintf(dpi_text,sizeof(dpi_text),"DPI %u (+)",(unsigned)settings_main.prefs.dpi);
+	settings_add_button(NULL,dpi_text,settings_dpi_inc,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Cutout demo 120,0,80,32"),settings_set_cutout,NULL
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Clear cutout"),settings_clear_cutout,NULL
+	);
+}
+
+static void settings_page_theme(void*user){
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Dark"),settings_set_theme,
+		(void*)(uintptr_t)SHELL_PREFS_THEME_DARK
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Light"),settings_set_theme,
+		(void*)(uintptr_t)SHELL_PREFS_THEME_LIGHT
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("High contrast"),settings_set_theme,
+		(void*)(uintptr_t)SHELL_PREFS_THEME_HIGH_CONTRAST
+	);
+}
+
+static const char*settings_wallpaper_label(shell_prefs_wallpaper wallpaper){
+	switch(wallpaper){
+	case SHELL_PREFS_WALLPAPER_AURORA:return gui_i18n_tr("Aurora");
+	case SHELL_PREFS_WALLPAPER_DUSK:return gui_i18n_tr("Dusk");
+	case SHELL_PREFS_WALLPAPER_MIST:return gui_i18n_tr("Mist");
+	case SHELL_PREFS_WALLPAPER_SOLID:return gui_i18n_tr("Solid");
+	default:return gui_i18n_tr("Auto");
+	}
+}
+
+static void settings_page_wallpaper(void*user){
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Auto"),settings_set_wallpaper,
+		(void*)(uintptr_t)SHELL_PREFS_WALLPAPER_AUTO
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Aurora"),settings_set_wallpaper,
+		(void*)(uintptr_t)SHELL_PREFS_WALLPAPER_AURORA
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Dusk"),settings_set_wallpaper,
+		(void*)(uintptr_t)SHELL_PREFS_WALLPAPER_DUSK
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Mist"),settings_set_wallpaper,
+		(void*)(uintptr_t)SHELL_PREFS_WALLPAPER_MIST
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Solid"),settings_set_wallpaper,
+		(void*)(uintptr_t)SHELL_PREFS_WALLPAPER_SOLID
+	);
+}
+
+static void settings_page_nav(void*user){
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Bottom buttons"),settings_set_nav,
+		(void*)(uintptr_t)SHELL_PREFS_NAV_BUTTONS
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Fullscreen gestures"),settings_set_nav,
+		(void*)(uintptr_t)SHELL_PREFS_NAV_GESTURES
+	);
+}
+
+static void settings_page_language(void*user){
+	size_t index;
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	for(index=0;index<gui_i18n_locale_count();index++){
+		const gui_i18n_locale_info*locale=gui_i18n_locale_at(index);
+		if(!locale)continue;
+		settings_add_button(
+			NULL,locale->name,settings_set_language,(void*)locale->code
+		);
+	}
+}
+
+static void settings_page_lock(void*user){
+	char text[64];
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	snprintf(
+		text,sizeof(text),"%s: %s",gui_i18n_tr("Lock"),
+		settings_main.prefs.lock_enabled?
+			gui_i18n_tr("Lock enabled"):gui_i18n_tr("Lock disabled")
+	);
+	settings_add_button(NULL,text,settings_toggle_lock,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("Set PIN 1234"),settings_set_pin,NULL
+	);
+	settings_add_button(NULL,gui_i18n_tr("Clear PIN"),settings_clear_pin,NULL);
+}
+
+static void settings_page_about(void*user){
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr("AuxiliaryOS Settings"),NULL,NULL
+	);
+	settings_add_button(
+		NULL,gui_i18n_tr("Mobile + desktop shell prefs"),NULL,NULL
+	);
+}
+
+static void settings_show_home(void){
+	char line[96];
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Settings"),NULL,NULL);
+	snprintf(
+		line,sizeof(line),"%s (%s, dpi %u)",
+		gui_i18n_tr("Display"),
+		shell_prefs_mode_name(settings_main.prefs.mode),
+		(unsigned)settings_main.prefs.dpi
+	);
+	settings_add_button(NULL,line,settings_page_display,NULL);
+	snprintf(
+		line,sizeof(line),"%s (%s)",
+		gui_i18n_tr("Theme"),
+		shell_prefs_theme_name(settings_main.prefs.theme)
+	);
+	settings_add_button(NULL,line,settings_page_theme,NULL);
+	snprintf(
+		line,sizeof(line),"%s (%s)",
+		gui_i18n_tr("Wallpaper"),
+		settings_wallpaper_label(settings_main.prefs.wallpaper)
+	);
+	settings_add_button(NULL,line,settings_page_wallpaper,NULL);
+	snprintf(
+		line,sizeof(line),"%s (%s)",
+		gui_i18n_tr("Navigation"),
+		shell_prefs_nav_name(settings_main.prefs.nav)
+	);
+	settings_add_button(NULL,line,settings_page_nav,NULL);
+	snprintf(
+		line,sizeof(line),"%s (%s)",
+		gui_i18n_tr("Language"),
+		gui_i18n_locale_label(settings_main.prefs.language)
+	);
+	settings_add_button(NULL,line,settings_page_language,NULL);
+	settings_add_button(NULL,gui_i18n_tr("Lock"),settings_page_lock,NULL);
+	settings_add_button(NULL,gui_i18n_tr("About"),settings_page_about,NULL);
+}
+
+static void settings_build(lv_obj_t*screen,void*opaque){
+	(void)opaque;
+	settings_main.screen=screen;
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	settings_show_home();
+}
+
+static void usage(const char*name){
+	printf("Usage: %s [--display INDEX] [--once] [--help]\n",name);
+}
+
+static int parse_u(const char*text,unsigned max,unsigned*out){
+	char*end;unsigned long v;
+	if(!text||!*text||*text=='-')return -1;
+	errno=0;v=strtoul(text,&end,10);
+	if(errno||end==text||*end||v>max)return -1;
+	*out=(unsigned)v;return 0;
+}
+
+int main(int argc,char**argv){
+	enum{OPT_ONCE=256};
+	static const struct option opts[]={
+		{"display",required_argument,NULL,'d'},
+		{"once",no_argument,NULL,OPT_ONCE},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	struct aux_lv_app_host host={
+		.width=480,.height=520,.x=80,.y=200,.title="Settings",
+		.build=settings_build,
+		.blit=settings_blit,
+		.click=settings_click,
+	};
+	int opt,rc;
+	shell_prefs_init(&settings_main.prefs);
+	(void)shell_prefs_load(&settings_main.prefs,NULL);
+	gui_i18n_init_from_prefs(&settings_main.prefs);
+	host.dpi=settings_main.prefs.dpi;
+	while((opt=getopt_long(argc,argv,"d:h",opts,NULL))!=-1)switch(opt){
+	case 'd':if(parse_u(optarg,WINDOW_DEVICE_MAX-1,&host.output)<0){usage(argv[0]);return 2;}break;
+	case OPT_ONCE:host.once=true;break;
+	case 'h':usage(argv[0]);return 0;
+	default:usage(argv[0]);return 2;
+	}
+	if(optind!=argc){usage(argv[0]);return 2;}
+	settings_main.output=host.output;
+	rc=aux_lv_app_run(&host);
+	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}
+	return rc;
+}

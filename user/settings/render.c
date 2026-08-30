@@ -466,7 +466,10 @@ int settings_render(settings_app*app){
 		return 0;
 	}
 	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0||
-		gui_window_client_present(&app->window,false,app->cookie,NULL)<0)return -1;
+		gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
+		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		return -1;
+	}
 	app->model.dirty=false;
 	return 1;
 }
