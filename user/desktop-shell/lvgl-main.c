@@ -1150,16 +1150,9 @@ static void shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 }
 
 static void shell_start_app(const char*program){
-	char command[256];
-	int length;
 	pid_t child;
 	if(!program)return;
 	fprintf(stderr,"desktop-shell: launch %s\n",program);
-	length=snprintf(command,sizeof(command),"%s --display %u",program,shell_main.output);
-	if(length<0||(size_t)length>=sizeof(command)){
-		fprintf(stderr,"desktop-shell: launch %s: command too long\n",program);
-		return;
-	}
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.launcher_open){
 		shell_set_launcher_open(&shell_main,false);
 		shell_launcher_want=false;
@@ -1171,8 +1164,18 @@ static void shell_start_app(const char*program){
 		return;
 	}
 	if(child==0){
-		char*const argv[]={"/bin/sh","-c",command,NULL};
-		execv(argv[0],argv);
+		char output[16];
+		int length;
+		char*arguments[]={
+			(char*)program,"--display",output,NULL,NULL,NULL,
+		};
+		length=snprintf(output,sizeof(output),"%u",shell_main.output);
+		if(length<0||(size_t)length>=sizeof(output))_exit(127);
+		if(!strcmp(program,"/bin/settings")){
+			arguments[3]="--socket";
+			arguments[4]=(char*)shell_main.socket_path;
+		}
+		execv(program,arguments);
 		_exit(127);
 	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){

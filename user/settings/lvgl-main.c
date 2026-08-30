@@ -17,6 +17,7 @@
 typedef struct settings_ctx{
 	shell_prefs prefs;
 	lv_obj_t*screen;
+	const char*socket_path;
 	int32_t row_y;
 	unsigned output;
 }settings_ctx;
@@ -34,7 +35,7 @@ static size_t settings_row_count;
 
 static void settings_save_notify(void){
 	(void)shell_prefs_save(&settings_main.prefs,NULL);
-	(void)gui_wm_client_reload_prefs(NULL);
+	(void)gui_wm_client_reload_prefs(settings_main.socket_path);
 }
 
 static void settings_show_home(void);
@@ -378,7 +379,10 @@ static void settings_build(lv_obj_t*screen,void*opaque){
 }
 
 static void usage(const char*name){
-	printf("Usage: %s [--display INDEX] [--once] [--help]\n",name);
+	printf(
+		"Usage: %s [--display INDEX] [--socket PATH] [--once] [--help]\n",
+		name
+	);
 }
 
 static int parse_u(const char*text,unsigned max,unsigned*out){
@@ -393,6 +397,7 @@ int main(int argc,char**argv){
 	enum{OPT_ONCE=256};
 	static const struct option opts[]={
 		{"display",required_argument,NULL,'d'},
+		{"socket",required_argument,NULL,'s'},
 		{"once",no_argument,NULL,OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -408,8 +413,10 @@ int main(int argc,char**argv){
 	(void)shell_prefs_load(&settings_main.prefs,NULL);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	host.dpi=settings_main.prefs.dpi;
-	while((opt=getopt_long(argc,argv,"d:h",opts,NULL))!=-1)switch(opt){
+	settings_main.socket_path=WM_SOCKET_DEFAULT;
+	while((opt=getopt_long(argc,argv,"d:s:h",opts,NULL))!=-1)switch(opt){
 	case 'd':if(parse_u(optarg,WINDOW_DEVICE_MAX-1,&host.output)<0){usage(argv[0]);return 2;}break;
+	case 's':if(!optarg[0]){usage(argv[0]);return 2;}settings_main.socket_path=optarg;break;
 	case OPT_ONCE:host.once=true;break;
 	case 'h':usage(argv[0]);return 0;
 	default:usage(argv[0]);return 2;
