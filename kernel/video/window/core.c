@@ -385,7 +385,8 @@ window_desktop*window_get_desktop(window*win){
 	window_compositor*compositor=win?win->compositor:NULL;
 	if(unlikely(!compositor))return NULL;
 	flags=spinlock_lock_irqsave(&compositor->lock);
-	if(window_valid_locked(win,compositor))desktop=win->desktop;
+	if(window_valid_locked(win,compositor))
+		desktop=window_desktop_get_locked(win->desktop,compositor);
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	return desktop;
 }

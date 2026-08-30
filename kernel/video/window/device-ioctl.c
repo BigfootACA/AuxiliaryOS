@@ -149,7 +149,9 @@ int window_file_fill_info(window_file*opened,struct window_ioctl_info*result){
 	))RET(EOVERFLOW);
 	desktop=window_get_desktop(opened->win);
 	if(unlikely(!desktop))RET(ENODEV);
-	if((r=window_desktop_get_info(desktop,&desktop_info))!=0)return r;
+	r=window_desktop_get_info(desktop,&desktop_info);
+	window_desktop_put(desktop);
+	if(r)return r;
 	memzero(result,sizeof(*result));
 	result->version=WINDOW_ABI_VERSION;
 	if(info.config.visible)result->flags|=WINDOW_CREATE_VISIBLE;

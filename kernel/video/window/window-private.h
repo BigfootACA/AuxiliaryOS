@@ -66,6 +66,9 @@ struct window_compositor{
 
 extern bool window_valid_locked(window*win,window_compositor*compositor);
 extern bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compositor);
+extern window_desktop*window_desktop_get_locked(
+	window_desktop*desktop,window_compositor*compositor
+);
 extern int window_begin_update(window*win,window_compositor**result);
 extern void window_end_update(window_compositor*compositor);
 extern void window_end_scene_update(window_compositor*compositor);

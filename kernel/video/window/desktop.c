@@ -24,7 +24,7 @@ bool window_desktop_valid_locked(window_desktop*desktop,window_compositor*compos
 	return desktop&&desktop->registered&&desktop->compositor==compositor;
 }
 
-static window_desktop*window_desktop_get_locked(window_desktop*desktop,window_compositor*compositor){
+window_desktop*window_desktop_get_locked(window_desktop*desktop,window_compositor*compositor){
 	if(!window_desktop_valid_locked(desktop,compositor))return NULL;
 	atomic_inc(&desktop->references);
 	return desktop;

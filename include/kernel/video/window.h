@@ -104,6 +104,7 @@ extern int window_create_on_desktop(
 	window_desktop*desktop,const window_config*config,window**result
 );
 extern int window_destroy(window*win);
+/* Returned desktop references must be released with window_desktop_put(). */
 extern window_desktop*window_get_desktop(window*win);
 extern screen*window_get_screen(window*win);
 extern int window_get_info(window*win,window_info*info);

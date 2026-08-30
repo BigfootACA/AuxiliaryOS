@@ -363,6 +363,7 @@ static int window_manager_activate(
 	if(request->value&WINDOW_MANAGER_ACTIVATE_DESKTOP){
 		if(unlikely(!(desktop=window_get_desktop(target->win))))RET(ENODEV);
 		r=window_desktop_activate(desktop);
+		window_desktop_put(desktop);
 	}
 	if(!r)r=window_raise(target->win);
 	if(!r)r=window_seat_set_keyboard_focus(target->device->seat,target->win);

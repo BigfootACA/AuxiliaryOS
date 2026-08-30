@@ -499,6 +499,7 @@ void test_window_desktops(void){
 	window_compositor*compositor=NULL;
 	window_desktop*first=NULL,*second=NULL,*active=NULL,*held=NULL;
 	window*first_window=NULL,*second_window=NULL;
+	window_desktop*first_window_desktop=NULL,*second_window_desktop=NULL;
 	window_desktop_info desktop_info;
 	window_info info;
 	display_test_state test={
@@ -541,13 +542,22 @@ void test_window_desktops(void){
 	check(
 		window_create(compositor,&first_config,&first_window)==0&&
 			window_create_on_desktop(second,&second_config,&second_window)==0&&
-			window_get_desktop(first_window)==first&&window_get_desktop(second_window)==second&&
 			screen_fill_screen(window_get_screen(first_window),color_red)==0&&
 			screen_fill_screen(window_get_screen(second_window),color_green)==0&&
 			window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,0,0)[0]==255&&
 			window_compositor_hit_test(compositor,0,0,&info)==0&&info.config.id==101,
 		"inactive desktop windows keep surfaces without appearing in composition or hit testing"
 	);
+	first_window_desktop=window_get_desktop(first_window);
+	second_window_desktop=window_get_desktop(second_window);
+	check(
+		first_window_desktop==first&&second_window_desktop==second,
+		"window desktop lookup returns a caller-owned reference"
+	);
+	window_desktop_put(first_window_desktop);
+	window_desktop_put(second_window_desktop);
+	first_window_desktop=NULL;
+	second_window_desktop=NULL;
 	check(
 		window_desktop_activate(second)==0&&window_compositor_active_desktop(compositor,&active)==0&&active==second&&
 			window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,0,0)[1]==255&&
