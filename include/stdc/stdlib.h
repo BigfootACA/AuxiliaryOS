@@ -1,5 +1,7 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
+#include<stddef.h>
+#include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -8,10 +10,8 @@ extern "C"{
 #include<defines.h>
 #include<stdint.h>
 #endif
-#if defined(noreturn)
-extern noreturn void exit(int status);
-extern noreturn void abort(void);
-#endif
+extern _Noreturn void exit(int status);
+extern _Noreturn void abort(void);
 extern int atoi(const char*);
 extern long atol(const char*);
 extern long long atoll(const char*);
@@ -23,14 +23,27 @@ extern long strtol(const char*,char**,int);
 extern long long strtoll(const char*,char**,int);
 extern unsigned long strtoul(const char*str,char**end,int base);
 extern unsigned long long strtoull(const char*str,char**end,int base);
+extern char*getenv(const char*name);
+#ifdef USER
+extern int mkstemp(char*template);
+extern int mkostemp(char*template,int flags);
+#endif
 extern int rand(void);
 extern void srand(unsigned);
 #if defined(HAVE_size_t)
+#ifdef USER
+extern int posix_openpt(int flags);
+extern int grantpt(int fd);
+extern int unlockpt(int fd);
+extern int ptsname_r(int fd,char*buffer,size_t length);
+extern char*ptsname(int fd);
+#endif
 extern void*malloc(size_t size);
 extern void*zalloc(size_t size);
 extern void*calloc(size_t nmemb,size_t size);
 extern void*memalign(size_t align,size_t size);
 extern void*realloc(void*buffer,size_t size);
+extern void qsort(void*base,size_t nmemb,size_t size,int(*compar)(const void*,const void*));
 #define MB_CUR_MAX 4
 #define MB_LEN_MAX 4
 extern int mblen(const char*s,size_t n);
