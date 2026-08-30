@@ -41,6 +41,26 @@ static void aux_lv_evdev_abs_y(aux_lv_evdev*input,int32_t value){
 	input->pending=true;
 }
 
+static void aux_lv_evdev_rel_x(aux_lv_evdev*input,int32_t value){
+	int64_t position;
+	if(!input->width)return;
+	position=(int64_t)input->pending_x+value;
+	if(position<0)position=0;
+	if(position>=(int64_t)input->width)position=(int64_t)input->width-1;
+	input->pending_x=(int32_t)position;
+	input->pending=true;
+}
+
+static void aux_lv_evdev_rel_y(aux_lv_evdev*input,int32_t value){
+	int64_t position;
+	if(!input->height)return;
+	position=(int64_t)input->pending_y+value;
+	if(position<0)position=0;
+	if(position>=(int64_t)input->height)position=(int64_t)input->height-1;
+	input->pending_y=(int32_t)position;
+	input->pending=true;
+}
+
 static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
 	if(!input->pending)return 0;
 	aux_lv_window_inject_pointer(
@@ -91,6 +111,11 @@ static int aux_lv_evdev_handle(
 			}
 		}
 		return 0;
+	case EV_REL:
+		if(!input->has_rel)return 0;
+		if(event->code==REL_X)aux_lv_evdev_rel_x(input,event->value);
+		else if(event->code==REL_Y)aux_lv_evdev_rel_y(input,event->value);
+		return 0;
 	case EV_KEY:
 		if(event->code==BTN_LEFT||event->code==BTN_TOUCH){
 			input->pending_pressed=event->value!=0;
@@ -129,6 +154,11 @@ int aux_lv_evdev_open(
 		input->abs_y_min=y.minimum;
 		input->abs_y_max=y.maximum;
 		input->has_abs=true;
+	}
+	input->has_rel=!input->has_abs;
+	if(input->has_rel){
+		input->pending_x=(int32_t)(width/2U);
+		input->pending_y=(int32_t)(height/2U);
 	}
 	return 0;
 }

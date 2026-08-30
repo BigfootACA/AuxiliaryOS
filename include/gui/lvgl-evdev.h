@@ -19,6 +19,7 @@ struct aux_lv_evdev{
 	int32_t abs_y_min;
 	int32_t abs_y_max;
 	bool has_abs;
+	bool has_rel;
 	int32_t pending_x;
 	int32_t pending_y;
 	bool pending_pressed;
