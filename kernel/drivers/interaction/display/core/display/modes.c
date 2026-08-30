@@ -41,6 +41,7 @@ int display_mode_set(device*dev,size_t index){
 	uintn_t flags,layer_flags;
 	const display_mode*mode;
 	const display_driver*driver;
+	display_layer*primary=NULL,*notify=NULL;
 	display_device*display=display_from_device(dev);
 	if(unlikely(!display))RET(EINVAL);
 	driver=(const display_driver*)dev->driver;
@@ -62,16 +63,29 @@ int display_mode_set(device*dev,size_t index){
 	if(!switch_mode)return r;
 	r=driver->ops->set_mode(dev,mode);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(!r){
 		display->screen.width=mode->width,display->screen.height=mode->height;
 		display->screen.stride=mode->stride,display->screen.format=mode->format;
 		display->current_mode=index,display->screen.generation++;
 		display->screen.dirty_valid=false;
+		primary=display_primary_locked(display);
+		if(primary&&primary->direct&&!display_primary_eligible_locked(
+			display,primary,&primary->state,display->layer_count
+		)){
+			uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+			display_primary_switch_locked(display,primary,false);
+			spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+			notify=primary;
+		}
 		full=(area){{0,0},{mode->width,mode->height}};
 		r=screen_mark_dirty_locked(&display->screen,&full);
 	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	display->screen.changing=false;
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(notify&&notify->storage_changed)
+		notify->storage_changed(notify,notify->owner);
 	return r;
 }
 
