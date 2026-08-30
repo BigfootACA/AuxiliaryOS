@@ -229,18 +229,30 @@ static void wm_close_clicked(lv_event_t*event){
 	(void)gui_window_client_manager_close_window(&state->manager,frame->client_id);
 }
 
-static void wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
-	int64_t fx,fy,cx,cy;
-	if(!state||!frame)return;
+static int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
+	int64_t fx,fy,cx,cy,old_fx,old_fy,old_cx,old_cy;
+	int r,saved;
+	if(!state||!frame){errno=EINVAL;return -1;}
 	fx=nx;
 	fy=ny-(int64_t)WM_TITLEBAR_HEIGHT;
 	cx=nx;
 	cy=ny;
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
-	(void)wm_manager_move(state,frame->frame_id,fx,fy);
-	(void)wm_manager_move(state,frame->client_id,cx,cy);
+	old_fx=frame->client_x;
+	old_fy=frame->client_y-(int64_t)WM_TITLEBAR_HEIGHT;
+	old_cx=frame->client_x;
+	old_cy=frame->client_y;
+	wm_desktop_keep_below_panel(state,&old_fx,&old_fy,&old_cx,&old_cy);
+	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;
+	if((r=wm_manager_move(state,frame->client_id,cx,cy))<0){
+		saved=errno;
+		(void)wm_manager_move(state,frame->frame_id,old_fx,old_fy);
+		errno=saved;
+		return r;
+	}
 	frame->client_x=cx;
 	frame->client_y=cy;
+	return 0;
 }
 
 static void wm_frame_pointer(wm_state*state,wm_frame*frame){
