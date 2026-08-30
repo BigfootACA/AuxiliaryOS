@@ -292,9 +292,9 @@ void window_seat_pointer_update_locked(
 		window_seat_fill_target(&event,target,x,y,region);
 		(void)window_seat_batch_add(batch,&event);
 	}else if(target)seat->pointer_focus_info=*target,seat->pointer_focus_region=region;
-	if(motion&&target){
+	if(motion){
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_POINTER_MOTION,source,input);
-		window_seat_fill_target(&event,target,x,y,region);
+		if(target)window_seat_fill_target(&event,target,x,y,region);
 		(void)window_seat_batch_add(batch,&event);
 	}
 }
@@ -362,6 +362,7 @@ int window_seat_get_state(window_seat*seat,window_seat_state*state){
 		.pointer_button_count=seat->pointer_button_count,
 		.active_touches=seat->active_touches,
 		.input_count=seat->input_count,
+		.pointer_placed=seat->pointer_placed,
 	};
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	return r;
@@ -371,6 +372,7 @@ int window_seat_refresh_locked(window_seat*seat,window_seat_batch*batch){
 	if(unlikely(!window_seat_valid_locked(seat)||!batch||batch->seat!=seat))return ENODEV;
 	if(unlikely(seat->stopping))return ENODEV;
 	window_seat_validate_targets_locked(seat,NULL,NULL,batch);
+	if(!seat->pointer_placed)return batch->overflow?EOVERFLOW:0;
 	window_seat_pointer_update_locked(
 		seat,seat->pointer_x,seat->pointer_y,NULL,NULL,false,batch
 	);
@@ -417,6 +419,35 @@ int window_seat_set_keyboard_focus(window_seat*seat,window*win){
 
 int window_seat_clear_keyboard_focus(window_seat*seat){
 	return window_seat_set_keyboard_focus(seat,NULL);
+}
+
+int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	input_event_data input={
+		.type=EV_KEY,
+		.code=(uint16_t)keycode,
+		.value=pressed?1:0,
+	};
+	window_seat_event event;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||keycode>UINT16_MAX))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!seat->keyboard_focus_valid)r=ENOENT;
+	else{
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,NULL,&input);
+		window_seat_fill_target(
+			&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0
+		);
+		if(!window_seat_batch_add(&batch,&event))r=EOVERFLOW;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
 }
 
 int window_seat_route_pointer_position(

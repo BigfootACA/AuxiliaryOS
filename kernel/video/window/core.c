@@ -20,12 +20,15 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
+#define TAG "window"
+#include<kernel/core/log.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
+#include<kernel/task/task.h>
 #include"seat-private.h"
 #include"window-private.h"
 
@@ -295,6 +298,8 @@ static int window_create_internal(
 		.z=z,
 		.opacity=config->opacity,
 		.visible=config->visible&&active,
+		.opaque=config->opacity==255&&!config->input_ignore,
+		.overlay=config->input_ignore,
 	};
 	r=window_surface_create(win,config,&state);
 	if(r){
@@ -306,6 +311,7 @@ static int window_create_internal(
 	win->desktop=desktop;
 	win->sequence=sequence;
 	win->visible=config->visible;
+	win->input_ignore=config->input_ignore;
 	win->registered=true;
 	win->next=compositor->windows;
 	compositor->windows=win;
@@ -315,6 +321,12 @@ static int window_create_internal(
 	compositor->updating=false;
 	*result=win;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	log_info(
+		"window-create: id=%u vis=%d ignore=%d opaque=%d %zux%zu @%lld,%lld z=%d",
+		id,config->visible?1:0,config->input_ignore?1:0,state.opaque?1:0,
+		config->width,config->height,
+		(long long)config->x,(long long)config->y,z
+	);
 	RET(0);
 fail:
 	free(win);
@@ -402,41 +414,201 @@ static int window_read_layer_state(window*win,display_layer_state*state){
 	RET(0);
 }
 
-int window_move(window*win,int64_t x,int64_t y){
+static int window_layer_mapped_area(window*win,area*mapped){
+	display_layer_info info;
 	int r;
-	display_layer_state state;
-	window_compositor*compositor;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_read_layer_state(win,&state);
-	if(!r){
-		state.x=x;
-		state.y=y;
-		r=display_layer_set_state(win->layer,&state);
-	}
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
+	if(unlikely(!win||!mapped||!win->layer))RET(EINVAL);
+	if((r=display_layer_get_info(win->layer,&info))!=0)return r;
+	*mapped=(area){
+		{info.state.x,info.state.y},
+		{
+			info.state.x+(int64_t)info.width,
+			info.state.y+(int64_t)info.height
+		}
+	};
+	RET(0);
+}
+
+static void window_area_join(area*into,const area*extra){
+	if(!into||!extra)return;
+	if(extra->s.x<into->s.x)into->s.x=extra->s.x;
+	if(extra->s.y<into->s.y)into->s.y=extra->s.y;
+	if(extra->d.x>into->d.x)into->d.x=extra->d.x;
+	if(extra->d.y>into->d.y)into->d.y=extra->d.y;
+}
+
+static int window_flush_area(window_compositor*compositor,const area*mapped){
+	screen*scr;
+	unsigned spins=0;
+	int r;
+	if(unlikely(!compositor||!mapped))RET(EINVAL);
+	scr=display_get_screen(compositor->display);
+	if(!scr)RET(ENODEV);
+	do{
+		r=screen_refresh_replace(scr,mapped);
+		if(r==EBUSY&&sched_is_enabled()&&spins<40U){
+			task_msleep(1);
+			spins++;
+		}else break;
+	}while(r==EBUSY);
 	return r;
 }
 
-int window_set_visible(window*win,bool visible){
+static int window_refresh_mapped(
+	window_compositor*compositor,const area*mapped,bool required
+){
+	(void)required;
+	return window_flush_area(compositor,mapped);
+}
+
+int window_move(window*win,int64_t x,int64_t y){
 	int r;
-	uintn_t flags;
+	unsigned spins=0;
 	display_layer_state state;
-	window_compositor*compositor;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_read_layer_state(win,&state);
-	if(!r){
-		state.visible=visible&&win->desktop==compositor->active_desktop;
-		r=display_layer_set_state(win->layer,&state);
+	window_compositor*compositor=win?win->compositor:NULL;
+	area old_area,new_area,dirty;
+	bool have_old=false;
+	if(unlikely(!win||!compositor))RET(EINVAL);
+	/*
+	 * The overlay cursor must move while a client present holds updating.
+	 * begin_update would return EBUSY and leave the sprite parked.
+	 */
+	if(win->input_ignore){
+		display_layer_info info;
+		if((r=display_layer_get_info(win->layer,&info))!=0)return r;
+		{
+			static unsigned moves;
+			if(__atomic_fetch_add(&moves,1,__ATOMIC_RELAXED)<8U)
+				log_info(
+					"overlay-move: layer=%lld,%lld content=%zux%zu info=%zux%zu -> %lld,%lld",
+					(long long)info.state.x,(long long)info.state.y,
+					win->content.width,win->content.height,info.width,info.height,
+					(long long)x,(long long)y
+				);
+		}
+		return display_overlay_move(win->layer,x,y);
 	}
+	have_old=window_layer_mapped_area(win,&old_area)==0;
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_read_layer_state(win,&state);
+			if(!r&&state.x==x&&state.y==y){
+				window_end_update(compositor);
+				return 0;
+			}
+			if(!r){
+				state.x=x;
+				state.y=y;
+				r=display_layer_set_state(win->layer,&state);
+			}
+			if(r)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		task_msleep(1);
+		spins++;
+	}
+	if(r){
+		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
+		return r;
+	}
+	if((r=window_layer_mapped_area(win,&new_area))!=0)return r;
+	dirty=new_area;
+	if(have_old)window_area_join(&dirty,&old_area);
+	r=window_refresh_mapped(compositor,&dirty,false);
+	if(r){
+		log_warn("window-move: id=%u flush r=%d",win->id,r);
+		return 0;
+	}
+	{
+		static unsigned moves;
+		if(__atomic_fetch_add(&moves,1,__ATOMIC_RELAXED)<16U)
+			log_info(
+				"window-move: id=%u -> %lld,%lld",
+				win->id,(long long)x,(long long)y
+			);
+	}
+	return 0;
+}
+
+int window_set_visible(window*win,bool visible){
+	int r=0;
+	uintn_t flags;
+	unsigned spins;
+	bool need_flush=false;
+	display_layer_state state;
+	display_layer_info info;
+	window_compositor*compositor=win?win->compositor:NULL;
+	if(unlikely(!win||!compositor))RET(EINVAL);
+	/*
+	 * Hit testing uses win->visible. Apply that before the scene update so a
+	 * hidden fullscreen chrome window cannot steal grabs if compose is EBUSY.
+	 */
 	flags=spinlock_lock_irqsave(&compositor->lock);
-	if(!r&&win->visible!=visible){
+	if(unlikely(!compositor->registered||!window_valid_locked(win,compositor)))r=ENODEV;
+	else if(win->visible!=visible){
 		win->visible=visible;
 		win->desktop->generation++;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
+	if(r)return r;
+	/*
+	 * begin_update and display_layer_set_state both return EBUSY while the
+	 * output is composing. Returning 0 without applying the layer left the
+	 * overlay on screen while hit-testing already treated it as hidden.
+	 */
+	spins=0;
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_read_layer_state(win,&state);
+			if(!r){
+				need_flush=state.visible!=(visible&&win->desktop==compositor->active_desktop);
+				state.visible=visible&&win->desktop==compositor->active_desktop;
+				r=display_layer_set_state(win->layer,&state);
+				if(r)need_flush=false;
+			}
+			if(r)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		task_msleep(1);
+		spins++;
+	}
+	if(r){
+		log_warn(
+			"window-visible: id=%u vis=%d update r=%d spins=%u",
+			win->id,visible?1:0,r,spins
+		);
+		return r;
+	}
+	if(!need_flush){
+		log_info("window-visible: id=%u vis=%d",win->id,visible?1:0);
+		return 0;
+	}
+	r=display_layer_get_info(win->layer,&info);
+	if(r)return r;
+	/*
+	 * Force a compose of this window's mapped rect. Relying on leftover
+	 * output dirty misses hides after an earlier full-screen flush.
+	 */
+	{
+		area mapped;
+		mapped=(area){
+			{info.state.x,info.state.y},
+			{
+				info.state.x+(int64_t)info.width,
+				info.state.y+(int64_t)info.height
+			}
+		};
+		r=window_flush_area(compositor,&mapped);
+	}
+	if(r)log_warn(
+		"window-visible: id=%u vis=%d flush r=%d",
+		win->id,visible?1:0,r
+	);
+	else log_info("window-visible: id=%u vis=%d",win->id,visible?1:0);
 	return r;
 }
 
@@ -448,6 +620,7 @@ int window_set_opacity(window*win,uint8_t opacity){
 	r=window_read_layer_state(win,&state);
 	if(!r){
 		state.opacity=opacity;
+		state.opaque=opacity==255&&!win->input_ignore;
 		r=display_layer_set_state(win->layer,&state);
 	}
 	if(r)window_end_update(compositor);
@@ -457,24 +630,59 @@ int window_set_opacity(window*win,uint8_t opacity){
 
 static int window_restack(window*win,bool raise){
 	int r=0;
-	int64_t z;
+	int64_t z=0;
 	uintn_t flags;
+	unsigned spins=0;
 	display_layer_state state;
-	window_compositor*compositor;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	flags=spinlock_lock_irqsave(&compositor->lock);
-	z=raise?compositor->next_top_z:compositor->next_bottom_z;
-	if(z>INT32_MAX||z<INT32_MIN)r=EOVERFLOW;
-	else if(raise)compositor->next_top_z++;
-	else compositor->next_bottom_z--;
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(!r)r=window_read_layer_state(win,&state);
-	if(!r){
-		state.z=(int32_t)z;
-		r=display_layer_set_state(win->layer,&state);
+	window_compositor*compositor=NULL;
+	area mapped;
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_read_layer_state(win,&state);
+			if(!r)r=window_layer_mapped_area(win,&mapped);
+			if(!r){
+				flags=spinlock_lock_irqsave(&compositor->lock);
+				z=raise?compositor->next_top_z:compositor->next_bottom_z;
+				if(z>INT32_MAX||z<INT32_MIN)r=EOVERFLOW;
+				else if(raise)compositor->next_top_z++;
+				else compositor->next_bottom_z--;
+				spinlock_unlock_irqrestore(&compositor->lock,flags);
+			}
+			if(!r){
+				state.z=(int32_t)z;
+				r=display_layer_set_state(win->layer,&state);
+			}
+			if(r)window_end_update(compositor);
+			else if(win->input_ignore)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		task_msleep(1);
+		spins++;
 	}
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
+	if(r||win->input_ignore)return r;
+	if(!compositor)RET(ENODEV);
+	/*
+	 * Hit testing already uses the new z. Scanout stays stale until this
+	 * mapped rect is composed. Do not window_compositor_commit: that
+	 * restacks every app surface and livelocks virtio-gpu.
+	 */
+	if((r=window_layer_mapped_area(win,&mapped))!=0)return r;
+	r=window_refresh_mapped(compositor,&mapped,false);
+	if(r){
+		log_warn("window-restack: id=%u flush r=%d",win->id,r);
+		/*
+		 * z already changed. Failing the ioctl makes the WM retry raise
+		 * and can exit the manager. Hit-testing is already correct.
+		 */
+		return 0;
+	}
+	else{
+		static unsigned restacks;
+		if(__atomic_fetch_add(&restacks,1,__ATOMIC_RELAXED)<16U)
+			log_info("window-restack: id=%u raise=%d",win->id,raise?1:0);
+	}
 	return r;
 }
 
@@ -484,4 +692,8 @@ int window_raise(window*win){
 
 int window_lower(window*win){
 	return window_restack(win,false);
+}
+
+bool window_ignores_input(const window*win){
+	return win&&win->input_ignore;
 }

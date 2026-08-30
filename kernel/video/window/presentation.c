@@ -16,6 +16,8 @@
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
+#define TAG "window"
+#include<kernel/core/log.h>
 #include<kernel/video/window.h>
 #include"window-private.h"
 
@@ -83,6 +85,22 @@ int window_present(window*win,const area*dirty){
 		full=(area){{0,0},{scr->width,scr->height}};
 		dirty=&full;
 	}
+	{
+		static unsigned presents;
+		uint64_t w=dirty->d.x>dirty->s.x?dirty->d.x-dirty->s.x:0;
+		uint64_t h=dirty->d.y>dirty->s.y?dirty->d.y-dirty->s.y:0;
+		if(presents<24U||w>64U||h>64U){
+			if(presents<40U)
+				log_info(
+					"window-present: id=%u ignore=%d %llux%llu dirty=%llu,%llu %llux%llu",
+					win->id,win->input_ignore?1:0,
+					(unsigned long long)scr->width,(unsigned long long)scr->height,
+					(unsigned long long)dirty->s.x,(unsigned long long)dirty->s.y,
+					(unsigned long long)w,(unsigned long long)h
+				);
+			presents++;
+		}
+	}
 	return screen_refresh(scr,dirty);
 }
 
@@ -130,7 +148,8 @@ int window_hit_test_locked(
 	if(unlikely(!compositor||!info))RET(EINVAL);
 	for(window*win=compositor->windows;win;win=win->next){
 		if(
-			!win->registered||win->desktop!=compositor->active_desktop||
+			!win->registered||win->input_ignore||
+			win->desktop!=compositor->active_desktop||
 			display_layer_get_info(win->layer,&layer)!=0
 		)continue;
 		window_info_from_layer(win,&layer,&current);

@@ -49,8 +49,11 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_MANAGER    UINT32_C(0x00000200)
 #define WINDOW_FEATURE_CLIPBOARD  UINT32_C(0x00000400)
 #define WINDOW_FEATURE_ACCESSIBILITY UINT32_C(0x00000800)
+#define WINDOW_FEATURE_BLIT2D        UINT32_C(0x00001000)
 
-#define WINDOW_CREATE_VISIBLE UINT32_C(0x00000001)
+#define WINDOW_CREATE_VISIBLE  UINT32_C(0x00000001)
+#define WINDOW_CREATE_NO_INPUT UINT32_C(0x00000002)
+#define WINDOW_CREATE_FLAGS (WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_INPUT)
 
 #define WINDOW_RESTACK_RAISE 1U
 #define WINDOW_RESTACK_LOWER 2U
@@ -89,6 +92,7 @@ enum window_pixel_format{
 #define WINDOW_EVENT_GLOBAL     UINT32_C(0x00000008)
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
+#define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)
 
 #define WINDOW_QUERY_BY_ID UINT32_C(0x00000001)
 
@@ -104,6 +108,7 @@ enum window_pixel_format{
 #define WINDOW_MANAGER_LOWER       6U
 #define WINDOW_MANAGER_SET_VISIBLE 7U
 #define WINDOW_MANAGER_CLOSE       8U
+#define WINDOW_MANAGER_INJECT_KEY  9U
 
 #define WINDOW_MANAGER_ACTIVATE_DESKTOP UINT32_C(0x00000001)
 
@@ -281,6 +286,32 @@ struct window_ioctl_present{
 	__aligned_u64 frame;
 };
 
+#define WINDOW_BLIT2D_FILL_FULL UINT32_C(0x00000001)
+#define WINDOW_BLIT2D_ENGINE_NAME_MAX 32U
+#define WINDOW_BLIT2D_ENGINE_AVAILABLE UINT32_C(0x00000001)
+
+struct window_ioctl_blit2d{
+	__u32 version;
+	__u32 flags;
+	__u32 x;
+	__u32 y;
+	__u32 width;
+	__u32 height;
+	__u32 argb;
+	__u32 reserved0;
+	__aligned_u64 cookie;
+	__u32 reserved1;
+	__u32 reserved2;
+};
+
+struct window_ioctl_blit2d_status{
+	__u32 version;
+	__u32 flags;
+	char engine[WINDOW_BLIT2D_ENGINE_NAME_MAX];
+	__u32 reserved0;
+	__u32 reserved1;
+};
+
 struct window_ioctl_desktop{
 	__u32 version;
 	__u32 flags;
@@ -304,6 +335,8 @@ struct window_ioctl_manager{
 	__u32 window_count;
 	__u32 focused_id;
 	__u64 reserved0;
+	__aligned_s64 pointer_x;
+	__aligned_s64 pointer_y;
 };
 
 struct window_ioctl_window{
@@ -577,5 +610,7 @@ struct window_event{
 #define WINDOW_IOC_ACCESSIBILITY_WINDOW _IOWR(WINDOW_IOC_MAGIC,0x44,struct window_ioctl_accessibility_window)
 #define WINDOW_IOC_ACCESSIBILITY_READ _IOWR(WINDOW_IOC_MAGIC,0x45,struct window_ioctl_accessibility_read)
 #define WINDOW_IOC_ACCESSIBILITY_ACTION _IOW(WINDOW_IOC_MAGIC,0x46,struct window_ioctl_accessibility_action)
+#define WINDOW_IOC_BLIT2D_FILL          _IOW(WINDOW_IOC_MAGIC,0x50,struct window_ioctl_blit2d)
+#define WINDOW_IOC_BLIT2D_STATUS        _IOR(WINDOW_IOC_MAGIC,0x51,struct window_ioctl_blit2d_status)
 
 #endif

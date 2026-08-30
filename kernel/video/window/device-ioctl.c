@@ -41,6 +41,8 @@ _Static_assert(sizeof(struct window_ioctl_accessibility_owner)==48,"window acces
 _Static_assert(sizeof(struct window_ioctl_accessibility_window)==64,"window accessibility window ABI");
 _Static_assert(sizeof(struct window_ioctl_accessibility_read)==96,"window accessibility read ABI");
 _Static_assert(sizeof(struct window_ioctl_accessibility_action)==64,"window accessibility action ABI");
+_Static_assert(sizeof(struct window_ioctl_blit2d)==48,"window blit2d ABI");
+_Static_assert(sizeof(struct window_ioctl_blit2d_status)==48,"window blit2d status ABI");
 
 typedef struct window_staging{
 	void*buffer;
@@ -209,10 +211,10 @@ static int window_file_create(
 	window_desktop*desktop=NULL;
 	window*win=NULL;
 	window_staging staging;
-	color_format format;
+	color_format format=FORMAT_NONE;
 	int r;
 	if(unlikely(!opened||!request||!window_uapi_version(request->version)))RET(EINVAL);
-	if(unlikely(request->flags&~WINDOW_CREATE_VISIBLE))RET(EINVAL);
+	if(unlikely(request->flags&~WINDOW_CREATE_FLAGS))RET(EINVAL);
 	if((r=window_uapi_format(request->format,&format))!=0)return r;
 	if(unlikely(!request->width||!request->height||request->opacity>UINT8_MAX))RET(EINVAL);
 	if(opened->win)RET(EBUSY);
@@ -228,6 +230,7 @@ static int window_file_create(
 		.border_color=window_uapi_color(request->border_argb),
 		.opacity=(uint8_t)request->opacity,
 		.visible=(request->flags&WINDOW_CREATE_VISIBLE)!=0,
+		.input_ignore=(request->flags&WINDOW_CREATE_NO_INPUT)!=0,
 	};
 	if((r=window_file_alloc_staging(config.width,config.height,format,&staging))!=0){
 		window_desktop_put(desktop);
@@ -298,7 +301,19 @@ static int window_file_present(window_file*opened,struct window_ioctl_present*re
 		dirty=(area){{0,0},{info.config.width,info.config.height}};
 		r=window_upload(opened->win,opened->staging,opened->buffer_size,opened->stride,&dirty);
 		if(!r)r=window_present(opened->win,&dirty);
-	}else r=window_compositor_commit(opened->device->compositor);
+	}else{
+		screen*scr;
+		/*
+		 * Present this window into the one scanout. window_compositor_commit
+		 * restacks every surface and display_refresh's leftover fullscreen
+		 * dirty; that is a full-scene present, not a window flip, and it is
+		 * what made the sixth client look like a product limit.
+		 */
+		scr=window_get_screen(opened->win);
+		if(scr&&screen_get_dirty(scr,&dirty))
+			r=window_present(opened->win,&dirty);
+		else r=window_present(opened->win,NULL);
+	}
 	if(!r){
 		r=window_get_info(opened->win,&info);
 		if(!r){
@@ -347,7 +362,8 @@ int window_device_ioctl(
 					WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 					WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_INPUT|
 					WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
-					WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
+					WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
+					WINDOW_FEATURE_BLIT2D,
 				.output_index=opened->device->index,
 			};
 			display_mode mode;
@@ -396,7 +412,8 @@ int window_device_ioctl(
 				else if(!opened->win)r=ENODEV;
 				else r=window_move(opened->win,request.x,request.y);
 				if(!r)r=window_file_queue_configure(opened,request.cookie);
-				if(!r)window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
+				if(!r&&!window_ignores_input(opened->win))
+					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
 			break;
 		}
@@ -416,7 +433,8 @@ int window_device_ioctl(
 				else if(!opened->win)r=ENODEV;
 				else r=window_set_border(opened->win,request.width,window_uapi_color(request.argb));
 				if(!r)r=window_file_queue_configure(opened,request.cookie);
-				if(!r)window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
+				if(!r&&!window_ignores_input(opened->win))
+					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
 			break;
 		}
@@ -435,7 +453,8 @@ int window_device_ioctl(
 				else if(request.value==WINDOW_RESTACK_LOWER)r=window_lower(opened->win);
 				else r=EINVAL;
 				if(!r)r=window_file_queue_configure(opened,request.cookie);
-				if(!r)window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
+				if(!r&&!window_ignores_input(opened->win))
+					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
 			break;
 		}
@@ -523,6 +542,18 @@ int window_device_ioctl(
 		case WINDOW_IOC_ACCESSIBILITY_ACTION:
 			r=window_device_accessibility_ioctl(opened,action,value,mm);
 			break;
+		case WINDOW_IOC_BLIT2D_FILL:{
+			struct window_ioctl_blit2d request;
+			if((r=window_uapi_copy_from(mm,&request,value,sizeof(request)))==0)
+				r=window_file_blit2d_fill(opened,&request);
+			break;
+		}
+		case WINDOW_IOC_BLIT2D_STATUS:{
+			struct window_ioctl_blit2d_status status;
+			if((r=window_file_blit2d_status(opened,&status))==0&&
+				window_uapi_copy_to(mm,value,&status,sizeof(status))!=0)r=EFAULT;
+			break;
+		}
 		default:r=ENOTTY;break;
 	}
 	mutex_unlock(&opened->control_lock);

@@ -41,6 +41,7 @@ struct window_config{
 	color border_color;
 	uint8_t opacity;
 	bool visible;
+	bool input_ignore;
 };
 
 struct window_info{
@@ -113,6 +114,7 @@ extern int window_set_visible(window*win,bool visible);
 extern int window_set_opacity(window*win,uint8_t opacity);
 extern int window_raise(window*win);
 extern int window_lower(window*win);
+extern bool window_ignores_input(const window*win);
 extern int window_damage(window*win,const area*dirty);
 extern int window_present(window*win,const area*dirty);
 extern int window_upload(

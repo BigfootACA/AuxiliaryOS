@@ -89,6 +89,7 @@ struct window_seat{
 	bool keyboard_focus_valid;
 	bool pointer_focus_valid;
 	bool pointer_grab_valid;
+	bool pointer_placed;
 	bool dispatching;
 	bool stopping;
 	bool registered;

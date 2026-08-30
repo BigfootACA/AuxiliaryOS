@@ -148,6 +148,12 @@ extern int window_device_clipboard_read_text(
 	window_file*opened,uint64_t generation,void*text,size_t capacity,bool truncate,
 	struct window_ioctl_clipboard_read*result
 );
+extern int window_file_blit2d_fill(
+	window_file*opened,struct window_ioctl_blit2d*request
+);
+extern int window_file_blit2d_status(
+	window_file*opened,struct window_ioctl_blit2d_status*result
+);
 extern int window_device_clipboard_ioctl(
 	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
 );

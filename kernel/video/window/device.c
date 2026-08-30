@@ -124,6 +124,15 @@ void window_device_release_output(window_device*windowdev){
 	__atomic_sub_fetch(&windowdev->input_users,1U,__ATOMIC_RELEASE);
 }
 
+static bool window_event_should_replace(uint32_t type,uint32_t flags){
+	if(
+		type==WINDOW_EVENT_POINTER_MOTION||
+		type==WINDOW_EVENT_POINTER_ENTER||
+		type==WINDOW_EVENT_TOUCH_MOTION
+	)return true;
+	return (flags&WINDOW_EVENT_GLOBAL)!=0&&type==WINDOW_EVENT_TOUCH_DOWN;
+}
+
 void window_file_queue_event_data(
 	window_file*opened,const struct window_event*source
 ){
@@ -137,6 +146,18 @@ void window_file_queue_event_data(
 		return;
 	}
 	event.serial=++opened->next_serial;
+	if(opened->event_count){
+		unsigned last=(opened->event_tail+opened->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+		if(
+			opened->events[last].type==source->type&&
+			window_event_should_replace(source->type,source->flags)
+		){
+			opened->events[last]=event;
+			spinlock_unlock(&opened->event_lock);
+			(void)wait_queue_wake_all(&opened->event_wait);
+			return;
+		}
+	}
 	if(unlikely(opened->event_count==WINDOW_EVENT_QUEUE_SIZE)){
 		opened->event_tail=(opened->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
 		opened->event_count--;

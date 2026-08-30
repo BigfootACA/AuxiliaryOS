@@ -385,7 +385,13 @@ static void window_input_process_frame(window_input_frame*frame){
 		window_input_process_relative(frame);
 		return;
 	}
-	if(unlikely(!(target=window_input_acquire_target(frame->device,false))))return;
+	if(unlikely(!(target=window_input_acquire_target(frame->device,false)))){
+		static unsigned missed;
+		if(__atomic_fetch_add(&missed,1,__ATOMIC_RELAXED)<8U)
+			log_info("window-input: drop %s frame type=%u (no output)",
+				frame->device->name?:"?",frame->events[0].type);
+		return;
+	}
 	if(frame->dropped)window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
 	else for(unsigned index=0;index<frame->count;index++)
 		(void)window_seat_route_input(target->seat,frame->device,&frame->events[index]);

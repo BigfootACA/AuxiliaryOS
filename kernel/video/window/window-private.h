@@ -30,6 +30,7 @@ struct window{
 	uint32_t id;
 	bool registered;
 	bool visible;
+	bool input_ignore;
 };
 
 struct window_desktop{

@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/video/screen.h>
@@ -176,7 +177,7 @@ static void window_seat_pointer_button_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
 ){
-	window_seat_event event;
+	window_seat_event event={0};
 	window_info*target;
 	unsigned button=(unsigned)window_seat_pointer_button_index(source,input->code);
 	uint32_t bit=(uint32_t)BIT(button);
@@ -210,6 +211,18 @@ static void window_seat_pointer_button_locked(
 			seat->pointer_grab_valid?seat->pointer_grab_region:seat->pointer_focus_region
 		);
 		(void)window_seat_batch_add(batch,&event);
+	}
+	{
+		static unsigned buttons;
+		if(__atomic_fetch_add(&buttons,1,__ATOMIC_RELAXED)<8U)
+			log_info(
+				"window-seat: button code=%u value=%d target=%u vis=%d z=%d local=%"FMT_64",%"FMT_64,
+				input->code,input->value,
+				target?target->config.id:0U,
+				target&&target->config.visible?1:0,
+				target?target->z:0,
+				target?event.local_x:0,target?event.local_y:0
+			);
 	}
 	if(input->value==0&&!seat->pointer_button_count){
 		seat->pointer_grab_valid=false;
@@ -288,9 +301,17 @@ static int window_seat_pointer_flush_locked(
 	if(source->absolute_y_changed)y=window_seat_map_axis(source->device,ABS_Y,source->absolute_y,output.height);
 	x=window_seat_apply_relative(x,(int64_t)output.width-1,source->relative_x);
 	y=window_seat_apply_relative(y,(int64_t)output.height-1,source->relative_y);
-	if(source->pointer_changed)
+	if(source->pointer_changed){
+		static unsigned placed;
+		seat->pointer_placed=true;
+		if(__atomic_fetch_add(&placed,1,__ATOMIC_RELAXED)<8U)
+			log_info(
+				"window-seat: pointer %s -> %"FMT_64",%"FMT_64,
+				source->device->name?:"?",(int64_t)x,(int64_t)y
+			);
 		window_seat_pointer_update_locked(seat,x,y,source->device,&source->pointer_change,true,batch);
-	else if(source->button_count||source->vertical_axis||source->horizontal_axis)
+	}else if(seat->pointer_placed&&
+		(source->button_count||source->vertical_axis||source->horizontal_axis))
 		window_seat_pointer_update_locked(seat,x,y,source->device,NULL,false,batch);
 	for(unsigned index=0;index<source->button_count;index++)
 		window_seat_pointer_button_locked(seat,source,&source->buttons[index],batch);
@@ -417,8 +438,11 @@ static int window_seat_route_key_locked(
 	const input_event_data*input,window_seat_batch*batch
 ){
 	if(source->direct){
-		if(!source->multitouch&&input->code==BTN_TOUCH&&(input->value==0||input->value==1))
-			window_seat_touch_tracking_locked(source,input);
+		if(
+			!source->multitouch&&
+			(input->code==BTN_TOUCH||input->code==BTN_LEFT)&&
+			(input->value==0||input->value==1)
+		)window_seat_touch_tracking_locked(source,input);
 		return 0;
 	}
 	if(window_seat_source_is_pointer(source)){
@@ -469,7 +493,10 @@ int window_seat_route_input(
 	if(unlikely(!compositor||!device||!input||input->type>EV_MAX))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
-	else if(unlikely(compositor->updating))r=EBUSY;
+	/*
+	 * Do not skip routing while compositor->updating. Present holds that flag
+	 * across the GPU upload; dropping ABS/SYN there freezes the pointer.
+	 */
 	else if(unlikely(!(source=window_seat_find_source_locked(seat,device,true))))r=ENOSPC;
 	else{
 		window_seat_validate_targets_locked(seat,device,input,&batch);

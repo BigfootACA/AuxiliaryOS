@@ -23,7 +23,7 @@
 #include"device-private.h"
 
 _Static_assert(sizeof(struct window_ioctl_title)==72,"window title ABI");
-_Static_assert(sizeof(struct window_ioctl_manager)==32,"window manager ABI");
+_Static_assert(sizeof(struct window_ioctl_manager)==48,"window manager ABI");
 _Static_assert(sizeof(struct window_ioctl_window)==144,"window query ABI");
 _Static_assert(sizeof(struct window_ioctl_manager_action)==64,"window manager action ABI");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
@@ -88,8 +88,12 @@ static void window_manager_fill_status(
 		if(entry->has_window&&!entry->closing)status->window_count++;
 	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
 	status->focused_id=WINDOW_UAPI_ID_AUTO;
-	if(windowdev->seat&&window_seat_get_state(windowdev->seat,&seat)==0)
+	if(windowdev->seat&&window_seat_get_state(windowdev->seat,&seat)==0){
 		status->focused_id=seat.keyboard_focus_id;
+		status->pointer_x=seat.pointer_x;
+		status->pointer_y=seat.pointer_y;
+		if(seat.pointer_placed)status->flags|=WINDOW_MANAGER_POINTER;
+	}
 }
 
 int window_device_manager_snapshot(
@@ -166,7 +170,8 @@ static int window_manager_claim(
 	int r;
 	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
 	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||
-		request.window_count||request.focused_id||request.reserved0)RET(EINVAL);
+		request.window_count||request.focused_id||request.reserved0||
+		request.pointer_x||request.pointer_y)RET(EINVAL);
 	flags=spinlock_lock_irqsave(&windowdev->files_lock);
 	if(windowdev->manager&&windowdev->manager!=opened)r=EBUSY;
 	else{
@@ -189,7 +194,8 @@ static int window_manager_release(
 	int r;
 	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
 	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||
-		request.window_count||request.focused_id||request.reserved0)RET(EINVAL);
+		request.window_count||request.focused_id||request.reserved0||
+		request.pointer_x||request.pointer_y)RET(EINVAL);
 	flags=spinlock_lock_irqsave(&windowdev->files_lock);
 	if(!window_manager_is_owner_locked(opened))r=EPERM;
 	else{
@@ -391,7 +397,8 @@ static int window_manager_perform(
 		case WINDOW_MANAGER_MOVE:
 			if(request->value||request->width||request->height)RET(EINVAL);
 			r=window_move(target->win,request->x,request->y);
-			if(!r)r=window_file_queue_configure(target,request->cookie);
+			if(!r&&!window_ignores_input(target->win))
+				r=window_file_queue_configure(target,request->cookie);
 			return r;
 		case WINDOW_MANAGER_RESIZE:
 			if(request->value||request->x||request->y||!request->width||!request->height)RET(EINVAL);
@@ -411,6 +418,13 @@ static int window_manager_perform(
 		case WINDOW_MANAGER_CLOSE:
 			if(request->value||request->x||request->y||request->width||request->height||request->cookie)RET(EINVAL);
 			return window_file_destroy_surface(target,true);
+		case WINDOW_MANAGER_INJECT_KEY:
+			if(request->width||request->height||request->y)RET(EINVAL);
+			if(request->x!=0&&request->x!=1)RET(EINVAL);
+			if(!target->device||!target->device->seat)RET(ENODEV);
+			return window_seat_inject_key(
+				target->device->seat,request->value,request->x!=0
+			);
 		default:RET(EINVAL);
 	}
 }
@@ -433,12 +447,28 @@ static int window_manager_action(
 		locked=true;
 	}
 	if(target->closing||!target->has_window||!target->win)r=ENOENT;
-	else r=window_manager_perform(target,&request);
-	if(!r&&request.action!=WINDOW_MANAGER_CLOSE&&window_device_manager_snapshot(
-		target,WINDOW_EVENT_MANAGER_CHANGED,&event
-	)==0){
-		event.cookie=request.cookie;
-		window_device_manager_emit(target->device,&event);
+	else{
+		window_info before,after;
+		bool have_before=window_get_info(target->win,&before)==0;
+		r=window_manager_perform(target,&request);
+		if(!r&&request.action!=WINDOW_MANAGER_CLOSE&&
+			request.action!=WINDOW_MANAGER_INJECT_KEY&&
+			!window_ignores_input(target->win)){
+			bool changed=true;
+			if(have_before&&window_get_info(target->win,&after)==0)
+				changed=before.config.x!=after.config.x||before.config.y!=after.config.y||
+					before.config.width!=after.config.width||
+					before.config.height!=after.config.height||
+					before.config.visible!=after.config.visible||
+					before.config.opacity!=after.config.opacity||
+					before.z!=after.z;
+			if(changed&&window_device_manager_snapshot(
+				target,WINDOW_EVENT_MANAGER_CHANGED,&event
+			)==0){
+				event.cookie=request.cookie;
+				window_device_manager_emit(target->device,&event);
+			}
+		}
 	}
 	if(locked)mutex_unlock(&target->control_lock);
 out:
