@@ -77,6 +77,14 @@ static void test_canvas(void){
 	check(gui_canvas_draw_line(&canvas,(gui_point){0,11},(gui_point){15,11},GUI_COLOR_WHITE)==0&&
 		gui_canvas_get_pixel(&canvas,8,11,&pixel)==0&&color_equal(pixel,GUI_COLOR_WHITE),
 		"line rasterization covers intermediate pixels");
+	gui_canvas_clear(&canvas,GUI_COLOR_TRANSPARENT);
+	gui_canvas_take_damage(&canvas,NULL);
+	check(gui_canvas_fill_round_rect(
+		&canvas,&(gui_rect){0,0,10,10},4,GUI_COLOR(255,0,0,255)
+	)==0&&
+		gui_canvas_get_pixel(&canvas,5,5,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT),
+		"rounded fill covers the interior and skips sharp corners");
 	errno=0;
 	check(gui_canvas_init(&source,source_buffer,4,4,4,16,GUI_PIXEL_ARGB8888)<0&&errno==ENOSPC,
 		"canvas rejects undersized storage");
@@ -100,6 +108,18 @@ static void test_font(void){
 		"bitmap glyph produces visible pixels");
 	check(gui_utf8_decode("\xe2\x82\xac",3,&used,&code)==0&&used==3&&code==0x20ac,
 		"UTF-8 decoder accepts a valid scalar");
+	{
+		const char latin1[]="caf\xc3\xa9 \xc2\xb0""C";
+		gui_canvas_clear(&canvas,GUI_COLOR_TRANSPARENT);
+		check(gui_font_measure(font,latin1,sizeof(latin1)-1,&size)==0&&size.width>0,
+			"font measures Latin-1 Supplement text");
+		check(gui_font_draw(
+			&canvas,(gui_point){0,0},font,latin1,sizeof(latin1)-1,
+			GUI_COLOR_WHITE,GUI_COLOR_TRANSPARENT
+		)==0,"font draws Latin-1 Supplement glyphs");
+		check(gui_canvas_get_pixel(&canvas,0,1,&pixel)==0&&pixel.alpha==255,
+			"Latin-1 glyph rasterization is visible");
+	}
 	errno=0;
 	check(gui_utf8_decode("\xc0\x80",2,&used,&code)<0&&errno==EILSEQ,
 		"UTF-8 decoder rejects overlong sequences");

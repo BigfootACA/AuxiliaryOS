@@ -140,9 +140,19 @@ static int gui_control_draw_inner(
 	case GUI_CONTROL_LABEL:
 		return gui_control_draw_text(canvas,control,theme,control->frame,theme->background);
 	case GUI_CONTROL_BUTTON:
-		if(gui_canvas_fill_rect(canvas,&control->frame,background)<0)return -1;
-		if(gui_canvas_stroke_rect(canvas,&control->frame,theme->border_width,
-			control->state&GUI_CONTROL_FOCUSED?theme->focus:theme->border)<0)return -1;
+		if(theme->radius){
+			if(gui_canvas_fill_round_rect(
+				canvas,&control->frame,theme->radius,background
+			)<0)return -1;
+			if(gui_canvas_stroke_round_rect(
+				canvas,&control->frame,theme->radius,theme->border_width,
+				control->state&GUI_CONTROL_FOCUSED?theme->focus:theme->border
+			)<0)return -1;
+		}else{
+			if(gui_canvas_fill_rect(canvas,&control->frame,background)<0)return -1;
+			if(gui_canvas_stroke_rect(canvas,&control->frame,theme->border_width,
+				control->state&GUI_CONTROL_FOCUSED?theme->focus:theme->border)<0)return -1;
+		}
 		return gui_control_draw_text(canvas,control,theme,content,background);
 	case GUI_CONTROL_CHECKBOX:
 		value=(uint8_t)(content.height>16?16:content.height);

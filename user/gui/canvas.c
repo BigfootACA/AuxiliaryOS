@@ -170,6 +170,10 @@ bool gui_canvas_take_damage(gui_canvas*canvas,gui_rect*rect){
 	return true;
 }
 
+int gui_canvas_restore_damage(gui_canvas*canvas,const gui_rect*rect){
+	return gui_canvas_mark_damage(canvas,rect);
+}
+
 int gui_canvas_put_pixel(gui_canvas*canvas,int32_t x,int32_t y,gui_color color){
 	gui_rect damage={x,y,1,1};
 	if(!gui_canvas_valid(canvas)){errno=EINVAL;return -1;}
@@ -233,6 +237,114 @@ int gui_canvas_stroke_rect(
 	if(gui_canvas_fill_box(canvas,left,bottom-width,right,bottom,color)<0)return -1;
 	if(gui_canvas_fill_box(canvas,left,top+width,left+width,bottom-width,color)<0)return -1;
 	return gui_canvas_fill_box(canvas,right-width,top+width,right,bottom-width,color);
+}
+
+static uint32_t gui_canvas_clamp_radius(const gui_rect*rect,uint32_t radius){
+	uint32_t limit;
+	if(!radius||gui_rect_empty(rect))return 0;
+	limit=rect->width<rect->height?rect->width/2:rect->height/2;
+	return radius>limit?limit:radius;
+}
+
+static bool gui_canvas_in_disk(
+	int64_t x,int64_t y,int64_t center_x,int64_t center_y,uint32_t radius
+){
+	int64_t dx=x-center_x,dy=y-center_y;
+	return dx*dx+dy*dy<=(int64_t)radius*(int64_t)radius;
+}
+
+static bool gui_canvas_in_round_rect(
+	int64_t x,int64_t y,int64_t left,int64_t top,int64_t right,int64_t bottom,
+	uint32_t radius
+){
+	if(x<left||x>=right||y<top||y>=bottom)return false;
+	if(x>=left+(int64_t)radius&&x<right-(int64_t)radius)return true;
+	if(y>=top+(int64_t)radius&&y<bottom-(int64_t)radius)return true;
+	if(x<left+(int64_t)radius&&y<top+(int64_t)radius)
+		return gui_canvas_in_disk(x,y,left+radius,top+radius,radius);
+	if(x>=right-(int64_t)radius&&y<top+(int64_t)radius)
+		return gui_canvas_in_disk(x,y,right-1-radius,top+radius,radius);
+	if(x<left+(int64_t)radius&&y>=bottom-(int64_t)radius)
+		return gui_canvas_in_disk(x,y,left+radius,bottom-1-radius,radius);
+	return gui_canvas_in_disk(x,y,right-1-radius,bottom-1-radius,radius);
+}
+
+int gui_canvas_fill_round_rect(
+	gui_canvas*canvas,const gui_rect*rect,uint32_t radius,gui_color color
+){
+	uint32_t clamped;
+	int64_t left,top,right,bottom,x,y;
+	gui_rect clipped;
+	int64_t clip_left,clip_top,clip_right,clip_bottom;
+
+	if(!gui_canvas_valid(canvas)||!rect){errno=EINVAL;return -1;}
+	clamped=gui_canvas_clamp_radius(rect,radius);
+	if(!clamped)return gui_canvas_fill_rect(canvas,rect,color);
+	left=rect->x,top=rect->y,right=left+rect->width,bottom=top+rect->height;
+	clip_left=canvas->clip.x;
+	clip_top=canvas->clip.y;
+	clip_right=(int64_t)canvas->clip.x+canvas->clip.width;
+	clip_bottom=(int64_t)canvas->clip.y+canvas->clip.height;
+	if(left<clip_left)left=clip_left;
+	if(top<clip_top)top=clip_top;
+	if(right>clip_right)right=clip_right;
+	if(bottom>clip_bottom)bottom=clip_bottom;
+	if(right<=left||bottom<=top)return 0;
+	for(y=top;y<bottom;y++)for(x=left;x<right;x++){
+		if(!gui_canvas_in_round_rect(
+			x,y,rect->x,rect->y,(int64_t)rect->x+rect->width,
+			(int64_t)rect->y+rect->height,clamped
+		))continue;
+		gui_canvas_write(canvas,(uint32_t)x,(uint32_t)y,color);
+	}
+	clipped=(gui_rect){(int32_t)left,(int32_t)top,
+		(uint32_t)(right-left),(uint32_t)(bottom-top)};
+	return gui_canvas_mark_damage(canvas,&clipped);
+}
+
+int gui_canvas_stroke_round_rect(
+	gui_canvas*canvas,const gui_rect*rect,uint32_t radius,uint32_t width,
+	gui_color color
+){
+	uint32_t outer_radius,inner_radius;
+	int64_t left,top,right,bottom,x,y,inner_left,inner_top,inner_right,inner_bottom;
+	gui_rect clipped,inner;
+	int64_t clip_left,clip_top,clip_right,clip_bottom;
+
+	if(!gui_canvas_valid(canvas)||!rect){errno=EINVAL;return -1;}
+	if(!width||gui_rect_empty(rect))return 0;
+	outer_radius=gui_canvas_clamp_radius(rect,radius);
+	if(!outer_radius)return gui_canvas_stroke_rect(canvas,rect,width,color);
+	if((uint64_t)width*2>=rect->width||(uint64_t)width*2>=rect->height)
+		return gui_canvas_fill_round_rect(canvas,rect,outer_radius,color);
+	inner=gui_rect_inset(rect,(int32_t)width);
+	inner_radius=outer_radius>width?outer_radius-width:0;
+	inner_radius=gui_canvas_clamp_radius(&inner,inner_radius);
+	left=rect->x,top=rect->y,right=left+rect->width,bottom=top+rect->height;
+	inner_left=inner.x,inner_top=inner.y;
+	inner_right=inner_left+inner.width,inner_bottom=inner_top+inner.height;
+	clip_left=canvas->clip.x;
+	clip_top=canvas->clip.y;
+	clip_right=(int64_t)canvas->clip.x+canvas->clip.width;
+	clip_bottom=(int64_t)canvas->clip.y+canvas->clip.height;
+	if(left<clip_left)left=clip_left;
+	if(top<clip_top)top=clip_top;
+	if(right>clip_right)right=clip_right;
+	if(bottom>clip_bottom)bottom=clip_bottom;
+	if(right<=left||bottom<=top)return 0;
+	for(y=top;y<bottom;y++)for(x=left;x<right;x++){
+		if(!gui_canvas_in_round_rect(
+			x,y,rect->x,rect->y,(int64_t)rect->x+rect->width,
+			(int64_t)rect->y+rect->height,outer_radius
+		))continue;
+		if(gui_canvas_in_round_rect(
+			x,y,inner_left,inner_top,inner_right,inner_bottom,inner_radius
+		))continue;
+		gui_canvas_write(canvas,(uint32_t)x,(uint32_t)y,color);
+	}
+	clipped=(gui_rect){(int32_t)left,(int32_t)top,
+		(uint32_t)(right-left),(uint32_t)(bottom-top)};
+	return gui_canvas_mark_damage(canvas,&clipped);
 }
 
 static int gui_canvas_clip_blit(

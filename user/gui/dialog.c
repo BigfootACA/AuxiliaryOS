@@ -455,7 +455,17 @@ int gui_dialog_draw(
 	if(gui_canvas_fill_rect(canvas,&dialog->bounds,overlay)<0){result=-1;goto out;}
 	if(gui_rect_intersect(&saved,&dialog->frame,&clip)){
 		if(gui_canvas_set_clip(canvas,&clip)<0){result=-1;goto out;}
-		if(gui_canvas_fill_rect(canvas,&dialog->frame,theme->surface)<0||
+		if(theme->radius){
+			if(gui_canvas_fill_round_rect(
+				canvas,&dialog->frame,theme->radius,theme->surface
+			)<0||
+				gui_canvas_stroke_round_rect(
+					canvas,&dialog->frame,theme->radius,theme->border_width,theme->focus
+				)<0){
+				result=-1;
+				goto out;
+			}
+		}else if(gui_canvas_fill_rect(canvas,&dialog->frame,theme->surface)<0||
 			gui_canvas_stroke_rect(canvas,&dialog->frame,theme->border_width,theme->focus)<0){
 			result=-1;
 			goto out;
@@ -473,7 +483,15 @@ int gui_dialog_draw(
 			else if(index==dialog->hovered)fill=gui_theme_blend(theme->surface_alt,theme->surface,128);
 			if(index==dialog->pressed)fill=gui_theme_blend(fill,theme->background,180);
 			if(dialog->buttons[index].flags&GUI_DIALOG_BUTTON_DISABLED)color=theme->muted;
-			if(gui_canvas_fill_rect(canvas,&button,fill)<0||
+			if(theme->radius){
+				if(gui_canvas_fill_round_rect(canvas,&button,theme->radius,fill)<0||
+					gui_canvas_stroke_round_rect(
+						canvas,&button,theme->radius,theme->border_width,
+						index==dialog->focused?theme->focus:theme->border
+					)<0||
+					gui_dialog_draw_button_text(canvas,&button,font,dialog->buttons[index].label,
+						dialog->buttons[index].label_length,color)<0){result=-1;goto out;}
+			}else if(gui_canvas_fill_rect(canvas,&button,fill)<0||
 				gui_canvas_stroke_rect(canvas,&button,theme->border_width,
 					index==dialog->focused?theme->focus:theme->border)<0||
 				gui_dialog_draw_button_text(canvas,&button,font,dialog->buttons[index].label,
