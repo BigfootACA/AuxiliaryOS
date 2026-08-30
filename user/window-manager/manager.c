@@ -415,6 +415,19 @@ static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y){
 	}
 }
 
+static int wm_manager_restack(wm_state*state,uint32_t id){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_restack(
+			&state->manager,id,WINDOW_RESTACK_RAISE,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
 static int wm_restack_frame(wm_state*state,wm_frame*frame){
 	int r=0;
 	/*
@@ -422,16 +435,10 @@ static int wm_restack_frame(wm_state*state,wm_frame*frame){
 	 * frame must be the higher of the pair. Adjacent strips still need this:
 	 * a later raise of another client would otherwise sit over this chrome.
 	 */
-	if(gui_window_client_manager_restack(
-		&state->manager,frame->client_id,WINDOW_RESTACK_RAISE,++state->cookie
-	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
-	if(gui_window_client_manager_restack(
-		&state->manager,frame->frame_id,WINDOW_RESTACK_RAISE,++state->cookie
-	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
-	if(state->cursor_id&&gui_window_client_manager_restack(
-		&state->manager,state->cursor_id,WINDOW_RESTACK_RAISE,++state->cookie
-	)<0&&errno!=EBUSY&&errno!=EAGAIN)r=-1;
-	state->cursor_restack_ms=wm_now_ms();
+	if(wm_manager_restack(state,frame->client_id)<0)r=-1;
+	if(wm_manager_restack(state,frame->frame_id)<0)r=-1;
+	if(state->cursor_id&&wm_manager_restack(state,state->cursor_id)<0)r=-1;
+	if(!r)state->cursor_restack_ms=wm_now_ms();
 	return r;
 }
 
