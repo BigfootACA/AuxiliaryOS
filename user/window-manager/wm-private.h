@@ -12,8 +12,8 @@
 #include<stdint.h>
 #include<sys/window.h>
 
-#define WM_MAX_FRAMES 64U
 #define WM_MAX_IPC_CLIENTS 8U
+#define WM_INITIAL_FRAME_CAPACITY 8U
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -55,8 +55,9 @@ struct wm_state{
 	uint32_t ime_target;
 	uint32_t shell_window_id;
 	bool locked;
-	wm_frame frames[WM_MAX_FRAMES];
+	wm_frame**frames;
 	size_t frame_count;
+	size_t frame_capacity;
 	int listen_fd;
 	int ipc_fds[WM_MAX_IPC_CLIENTS];
 	size_t ipc_count;

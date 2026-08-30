@@ -18,10 +18,39 @@ static void wm_sleep_ms(int milliseconds);
 static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 static int wm_restack_frame(wm_state*state,wm_frame*frame);
 
+static int wm_frame_reserve(wm_state*state,size_t needed){
+	size_t old_capacity,next_capacity;
+	wm_frame**frames;
+	if(needed<=state->frame_capacity)return 0;
+	old_capacity=state->frame_capacity;
+	next_capacity=old_capacity?old_capacity:WM_INITIAL_FRAME_CAPACITY;
+	while(next_capacity<needed){
+		if(next_capacity>SIZE_MAX/2U){
+			next_capacity=needed;
+			break;
+		}
+		next_capacity*=2U;
+	}
+	if(next_capacity>SIZE_MAX/sizeof(*frames)){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	frames=realloc(state->frames,next_capacity*sizeof(*frames));
+	if(!frames)return -1;
+	memset(
+		frames+old_capacity,0,
+		(next_capacity-old_capacity)*sizeof(*frames)
+	);
+	state->frames=frames;
+	state->frame_capacity=next_capacity;
+	return 0;
+}
+
 static wm_frame*wm_find_client(wm_state*state,uint32_t client_id){
 	for(size_t index=0;index<state->frame_count;index++)
-		if(state->frames[index].alive&&state->frames[index].client_id==client_id)
-			return &state->frames[index];
+		if(state->frames[index]&&state->frames[index]->alive&&
+			state->frames[index]->client_id==client_id)
+			return state->frames[index];
 	return NULL;
 }
 
@@ -29,14 +58,16 @@ static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
 	wm_frame*frame=wm_find_client(state,id);
 	if(frame)return frame;
 	for(size_t index=0;index<state->frame_count;index++)
-		if(state->frames[index].alive&&state->frames[index].frame_id==id)
-			return &state->frames[index];
+		if(state->frames[index]&&state->frames[index]->alive&&
+			state->frames[index]->frame_id==id)
+			return state->frames[index];
 	return NULL;
 }
 
 static bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	for(size_t index=0;index<state->frame_count;index++)
-		if(state->frames[index].alive&&state->frames[index].frame_id==id)return true;
+		if(state->frames[index]&&state->frames[index]->alive&&
+			state->frames[index]->frame_id==id)return true;
 	return false;
 }
 
@@ -412,10 +443,17 @@ static void wm_raise_if_focus_changed(wm_state*state){
 }
 
 static void wm_destroy_frame(wm_state*state,wm_frame*frame){
-	if(!frame||!frame->alive)return;
+	size_t index;
+	if(!state||!frame||!frame->alive)return;
 	if(frame->window)aux_lv_window_destroy(frame->window);
-	memset(frame,0,sizeof(*frame));
-	(void)state;
+	for(index=0;index<state->frame_count;index++)
+		if(state->frames[index]==frame){
+			state->frames[index]=NULL;
+			break;
+		}
+	free(frame);
+	while(state->frame_count&&!state->frames[state->frame_count-1])
+		state->frame_count--;
 }
 
 static int wm_create_frame(
@@ -425,13 +463,23 @@ static int wm_create_frame(
 	struct aux_lv_window_create options;
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
+	size_t index;
 	if(wm_find_client(state,client->id))return 0;
-	for(size_t index=0;index<WM_MAX_FRAMES;index++)
-		if(!state->frames[index].alive){frame=&state->frames[index];break;}
-	if(!frame){errno=ENOMEM;return -1;}
+	frame=calloc(1,sizeof(*frame));
+	if(!frame)return -1;
+	for(index=0;index<state->frame_count;index++)
+		if(!state->frames[index])break;
+	if(index==state->frame_count){
+		if(wm_frame_reserve(state,index+1)<0){
+			free(frame);
+			return -1;
+		}
+		state->frame_count++;
+	}
+	state->frames[index]=frame;
+	frame->alive=true;
 	wm_frame_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
-	memset(frame,0,sizeof(*frame));
 	frame->client_id=client->id;
 	frame->client_x=cx;
 	frame->client_y=cy;
@@ -449,12 +497,11 @@ static int wm_create_frame(
 		.fullscreen=false,
 	};
 	frame->window=aux_lv_window_create(&options);
-	if(!frame->window)return -1;
+	if(!frame->window){
+		wm_destroy_frame(state,frame);
+		return -1;
+	}
 	frame->frame_id=aux_lv_window_id(frame->window);
-	frame->alive=true;
-	if(frame==&state->frames[state->frame_count])state->frame_count++;
-	else if((size_t)(frame-state->frames)>=state->frame_count)
-		state->frame_count=(size_t)(frame-state->frames)+1;
 	if(wm_build_chrome(state,frame)<0||wm_sync_client_into_frame(state,frame,client)<0){
 		wm_destroy_frame(state,frame);
 		return -1;
@@ -505,13 +552,18 @@ static int wm_remove_client(wm_state*state,uint32_t client_id){
 
 static int wm_sync_all(wm_state*state){
 	struct window_ioctl_manager before,after;
-	static struct window_ioctl_window windows[WM_MAX_WINDOWS];
+	struct window_ioctl_window*windows;
 	uint32_t count;
 	for(unsigned attempt=0;attempt<8;attempt++){
 		bool stale=false;
 		if(gui_window_client_manager_status(&state->manager,&before)<0)return -1;
 		count=before.window_count;
-		if(count>WM_MAX_WINDOWS)count=WM_MAX_WINDOWS;
+		if((size_t)count>SIZE_MAX/sizeof(*windows)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		windows=count?calloc(count,sizeof(*windows)):NULL;
+		if(count&&!windows)return -1;
 		for(uint32_t index=0;index<count;index++){
 			if(gui_window_client_manager_window(
 				&state->manager,0,index,0,before.generation,&windows[index]
@@ -520,13 +572,23 @@ static int wm_sync_all(wm_state*state){
 					stale=true;
 					break;
 				}
+				free(windows);
 				return -1;
 			}
 		}
-		if(stale)continue;
-		if(gui_window_client_manager_status(&state->manager,&after)<0)return -1;
-		if(after.generation!=before.generation||after.window_count!=before.window_count)
+		if(stale){
+			free(windows);
 			continue;
+		}
+		if(gui_window_client_manager_status(&state->manager,&after)<0){
+			free(windows);
+			return -1;
+		}
+		if(after.generation!=before.generation||after.window_count!=before.window_count)
+		{
+			free(windows);
+			continue;
+		}
 		/*
 		 * Decorating and insetting emit manager events. Requiring the
 		 * generation to stay frozen after those mutations made the first
@@ -535,17 +597,26 @@ static int wm_sync_all(wm_state*state){
 		for(uint32_t index=0;index<count;index++){
 			struct window_ioctl_window*window=&windows[index];
 			if(wm_should_decorate(state,window)){
-				if(wm_update_frame(state,window)<0&&errno!=EBUSY&&errno!=EAGAIN)
+				if(wm_update_frame(state,window)<0&&errno!=EBUSY&&errno!=EAGAIN){
+					free(windows);
 					return -1;
+				}
 			}else{
 				wm_remove_client(state,window->id);
 				if(!strcmp(window->title,"Desktop Shell"))
 					state->shell_window_id=window->id;
-				if(wm_apply_mobile_inset(state,window)<0)return -1;
+				if(wm_apply_mobile_inset(state,window)<0){
+					free(windows);
+					return -1;
+				}
 			}
 		}
-		if(gui_window_client_manager_status(&state->manager,&after)<0)return -1;
+		if(gui_window_client_manager_status(&state->manager,&after)<0){
+			free(windows);
+			return -1;
+		}
 		state->manager_generation=after.generation;
+		free(windows);
 		return 0;
 	}
 	errno=EAGAIN;
@@ -967,7 +1038,12 @@ fail:
 void wm_state_close(wm_state*state){
 	if(!state)return;
 	wm_cursor_close(state);
-	for(size_t index=0;index<WM_MAX_FRAMES;index++)wm_destroy_frame(state,&state->frames[index]);
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index])wm_destroy_frame(state,state->frames[index]);
+	free(state->frames);
+	state->frames=NULL;
+	state->frame_capacity=0;
+	state->frame_count=0;
 	for(size_t index=0;index<state->ipc_count;index++)(void)close(state->ipc_fds[index]);
 	state->ipc_count=0;
 	if(state->listen_fd>=0){
@@ -981,19 +1057,35 @@ void wm_state_close(wm_state*state){
 }
 
 int wm_state_step(wm_state*state,int timeout_ms){
-	struct pollfd fds[2+WM_MAX_FRAMES+WM_MAX_IPC_CLIENTS];
+	struct pollfd*fds;
+	size_t capacity;
 	nfds_t count=0;
 	struct window_event event;
 	int ready,result=0;
 	uint64_t started;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
+	if(state->frame_count>SIZE_MAX-2U-WM_MAX_IPC_CLIENTS){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	capacity=2U+state->frame_count+WM_MAX_IPC_CLIENTS;
+	if(capacity>SIZE_MAX/sizeof(*fds)){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	if(capacity>(size_t)((nfds_t)-1)){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	fds=calloc(capacity,sizeof(*fds));
+	if(!fds)return -1;
 	fds[count++]=(struct pollfd){.fd=state->manager.fd,.events=POLLIN};
 	if(state->listen_fd>=0)
 		fds[count++]=(struct pollfd){.fd=state->listen_fd,.events=POLLIN};
 	for(size_t index=0;index<state->frame_count;index++){
-		wm_frame*frame=&state->frames[index];
-		if(!frame->alive||!frame->window)continue;
+		wm_frame*frame=state->frames[index];
+		if(!frame||!frame->alive||!frame->window)continue;
 		fds[count++]=(struct pollfd){
 			.fd=aux_lv_window_client(frame->window)->fd,.events=POLLIN
 		};
@@ -1001,6 +1093,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	for(size_t index=0;index<state->ipc_count;index++)
 		fds[count++]=(struct pollfd){.fd=state->ipc_fds[index],.events=POLLIN};
 	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
+	free(fds);
 	if(ready<0)return -1;
 	if(state->listen_fd>=0)wm_ipc_accept(state);
 	for(size_t index=0;index<state->ipc_count;){
@@ -1027,8 +1120,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_raise_if_focus_changed(state);
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
 	for(size_t index=0;index<state->frame_count;index++){
-		wm_frame*frame=&state->frames[index];
-		if(!frame->alive||!frame->window)continue;
+		wm_frame*frame=state->frames[index];
+		if(!frame||!frame->alive||!frame->window)continue;
 		(void)aux_lv_window_dispatch_input(frame->window);
 		wm_frame_pointer(state,frame);
 	}
