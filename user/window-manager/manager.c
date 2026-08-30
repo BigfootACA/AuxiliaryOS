@@ -50,6 +50,32 @@ static int wm_frame_reserve(wm_state*state,size_t needed){
 	return 0;
 }
 
+int wm_ipc_client_reserve(wm_state*state,size_t needed){
+	struct wm_ipc_client*clients;
+	size_t old_capacity,next_capacity;
+	if(!state){errno=EINVAL;return -1;}
+	if(needed<=state->ipc_capacity)return 0;
+	old_capacity=state->ipc_capacity;
+	next_capacity=old_capacity?:WM_INITIAL_IPC_CAPACITY;
+	while(next_capacity<needed){
+		if(next_capacity>SIZE_MAX/2U){
+			next_capacity=needed;
+			break;
+		}
+		next_capacity*=2U;
+	}
+	if(next_capacity>SIZE_MAX/sizeof(*clients)){errno=EOVERFLOW;return -1;}
+	clients=realloc(state->ipc_clients,next_capacity*sizeof(*clients));
+	if(!clients)return -1;
+	memset(
+		clients+old_capacity,0,
+		(next_capacity-old_capacity)*sizeof(*clients)
+	);
+	state->ipc_clients=clients;
+	state->ipc_capacity=next_capacity;
+	return 0;
+}
+
 static wm_frame*wm_find_client(wm_state*state,uint32_t client_id){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index]&&state->frames[index]->alive&&
@@ -825,7 +851,7 @@ static int wm_ipc_open(wm_state*state){
 	fd=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
 	if(fd<0)return -1;
 	if(bind(fd,(const struct sockaddr*)&address,sizeof(address))<0||
-		listen(fd,WM_MAX_IPC_CLIENTS)<0){
+		listen(fd,WM_IPC_LISTEN_BACKLOG)<0){
 		int saved=errno;
 		(void)close(fd);
 		(void)unlink(state->socket_path);
@@ -1005,11 +1031,25 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	return wm_ipc_send_err(client->fd,EINVAL);
 }
 
-static void wm_ipc_accept(wm_state*state){
+static int wm_ipc_accept(wm_state*state){
 	for(;;){
 		int fd=accept4(state->listen_fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
-		if(fd<0)return;
-		if(state->ipc_count>=WM_MAX_IPC_CLIENTS){(void)close(fd);continue;}
+		if(fd<0){
+			if(errno==EINTR)continue;
+			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
+			return -1;
+		}
+		if(state->ipc_count==SIZE_MAX){
+			(void)close(fd);
+			errno=EOVERFLOW;
+			return -1;
+		}
+		if(wm_ipc_client_reserve(state,state->ipc_count+1U)<0){
+			int saved=errno;
+			(void)close(fd);
+			errno=saved;
+			return -1;
+		}
 		state->ipc_clients[state->ipc_count++]=(struct wm_ipc_client){.fd=fd};
 	}
 }
@@ -1237,7 +1277,10 @@ void wm_state_close(wm_state*state){
 	state->frame_count=0;
 	for(size_t index=0;index<state->ipc_count;index++)
 		(void)close(state->ipc_clients[index].fd);
+	free(state->ipc_clients);
+	state->ipc_clients=NULL;
 	state->ipc_count=0;
+	state->ipc_capacity=0;
 	if(state->listen_fd>=0){
 		(void)close(state->listen_fd);
 		(void)unlink(state->socket_path);
@@ -1257,11 +1300,12 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
-	if(state->frame_count>SIZE_MAX-2U-WM_MAX_IPC_CLIENTS){
+	if(state->ipc_count>SIZE_MAX-2U||
+		state->frame_count>SIZE_MAX-2U-state->ipc_count){
 		errno=EOVERFLOW;
 		return -1;
 	}
-	capacity=2U+state->frame_count+WM_MAX_IPC_CLIENTS;
+	capacity=2U+state->frame_count+state->ipc_count;
 	if(capacity>SIZE_MAX/sizeof(*fds)){
 		errno=EOVERFLOW;
 		return -1;
@@ -1287,7 +1331,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
 	free(fds);
 	if(ready<0)return -1;
-	if(state->listen_fd>=0)wm_ipc_accept(state);
+	if(state->listen_fd>=0&&wm_ipc_accept(state)<0)return -1;
 	for(size_t index=0;index<state->ipc_count;){
 		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
 			wm_ipc_drop(state,index);

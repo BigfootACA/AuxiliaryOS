@@ -11,3 +11,15 @@ target-user-window-manager += $(O)/user/liblvgl.so
 
 $(O)/user/window-manager.elf: $(target-user-window-manager)
 target-user += $(O)/user/window-manager.stripped.elf
+
+target-user-window-manager-selftest += \
+	$(O)/user/window-manager/tests/selftest.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/manager.c.o
+target-user-window-manager-selftest += $(O)/user/libgui.so
+target-user-window-manager-selftest += $(O)/user/liblvgl.so
+
+$(O)/user/window-manager-selftest.elf: \
+	$(target-user-window-manager-selftest)
+
+window-manager-selftest: $(O)/user/window-manager-selftest.elf
+.PHONY: window-manager-selftest

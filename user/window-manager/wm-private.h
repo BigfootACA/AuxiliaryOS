@@ -12,8 +12,9 @@
 #include<stdint.h>
 #include<sys/window.h>
 
-#define WM_MAX_IPC_CLIENTS 8U
 #define WM_INITIAL_FRAME_CAPACITY 8U
+#define WM_INITIAL_IPC_CAPACITY 8U
+#define WM_IPC_LISTEN_BACKLOG 128
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -65,8 +66,9 @@ struct wm_state{
 	size_t frame_count;
 	size_t frame_capacity;
 	int listen_fd;
-	struct wm_ipc_client ipc_clients[WM_MAX_IPC_CLIENTS];
+	struct wm_ipc_client*ipc_clients;
 	size_t ipc_count;
+	size_t ipc_capacity;
 	aux_lv_window*cursor_window;
 	uint32_t cursor_id;
 	int64_t cursor_x;
@@ -83,5 +85,6 @@ extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_apply_layout(wm_state*state);
+extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
 
 #endif
