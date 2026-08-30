@@ -352,9 +352,11 @@ static void test_signals_and_once(void){
 	check(desktop_session_shutdown(&session)==0&&mock.signal_count==7,
 		"children exiting on SIGTERM are reaped without SIGKILL");
 	check(start_session(true,true,true)==0,"once fixture starts shell");
+	session.services[3].running=false;
 	mark_exit(mock.children[1].pid,7);
 	check(desktop_session_step(&session)==0&&!session.stopping&&session.result==7&&
-		mock.spawn_count==4,"once mode waits for every display shell");
+		mock.spawn_count==4,"once mode waits for a pending output shell");
+	session.services[3].running=true;
 	mark_exit(mock.children[3].pid,0);
 	check(desktop_session_step(&session)==0&&session.stopping&&session.result==7&&
 		mock.spawn_count==4,"once mode stops after the final display shell exits");
