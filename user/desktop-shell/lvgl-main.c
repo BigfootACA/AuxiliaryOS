@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ime-host.h"
+#include"input-options.h"
 #include"lock.h"
 #include"icons.h"
 #include"wallpaper.h"
@@ -26,7 +27,6 @@
 #include<unistd.h>
 
 #define SHELL_MAX_APPS 16U
-#define SHELL_MAX_INPUTS 8U
 #define SHELL_MAX_DESKTOPS 8U
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS 8U
@@ -79,12 +79,6 @@ typedef struct shell_theme{
 	lv_color_t accent;
 	lv_color_t accent_text;
 }shell_theme;
-
-typedef struct shell_input_option{
-	const char*path;
-	unsigned output;
-	bool output_bound;
-}shell_input_option;
 
 typedef struct shell_notif{
 	char title[64];
@@ -151,6 +145,7 @@ typedef struct shell_state{
 	bool shade_dragging;
 	int32_t shade_press_y;
 	int32_t shade_height;
+	aux_lv_evdev*inputs;
 	size_t input_count;
 	uint32_t width;
 	uint32_t height;
@@ -163,8 +158,7 @@ typedef struct shell_state{
 	bool shift_pressed;
 	shell_app apps[SHELL_MAX_APPS];
 	size_t app_count;
-	shell_input_option pending_inputs[SHELL_MAX_INPUTS];
-	size_t pending_input_count;
+	desktop_shell_input_specs pending_inputs;
 }shell_state;
 
 static volatile int shell_stopping;
@@ -214,7 +208,6 @@ static uint32_t shell_launcher_touch_slot;
 static int32_t shell_launcher_press_x;
 static int32_t shell_launcher_press_y;
 static shell_state shell_main;
-static aux_lv_evdev shell_inputs[SHELL_MAX_INPUTS];
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
@@ -911,7 +904,7 @@ static int shell_parse_input_display(shell_state*state,const char*text){
 	char output_text[16];
 	size_t length;
 	unsigned output;
-	if(!state||!text||state->pending_input_count>=SHELL_MAX_INPUTS)return -1;
+	if(!state||!text)return -1;
 	colon=strchr(text,':');
 	if(!colon||colon==text||!colon[1])return -1;
 	length=(size_t)(colon-text);
@@ -919,12 +912,9 @@ static int shell_parse_input_display(shell_state*state,const char*text){
 	memcpy(output_text,text,length);
 	output_text[length]=0;
 	if(shell_parse_unsigned(output_text,WINDOW_DEVICE_MAX-1,&output)<0)return -1;
-	state->pending_inputs[state->pending_input_count++]=(shell_input_option){
-		.path=colon+1,
-		.output=output,
-		.output_bound=true,
-	};
-	return 0;
+	return desktop_shell_input_specs_add(
+		&state->pending_inputs,colon+1,output,true
+	);
 }
 
 static uint64_t shell_now_ms(void){
@@ -933,33 +923,50 @@ static uint64_t shell_now_ms(void){
 	return (uint64_t)now.tv_sec*1000ULL+(uint64_t)now.tv_nsec/1000000ULL;
 }
 
-static int shell_open_inputs(shell_state*state){
-	/* Window seat already delivers pointer/keyboard. Auto-opening /dev/input
-	 * duplicated the same tablet click into LVGL and cancelled the next Apps toggle. */
-	if(state->pending_input_count==0)return 0;
-	for(size_t index=0;index<state->pending_input_count;index++){
-		const shell_input_option*option=&state->pending_inputs[index];
-		if(option->output_bound&&option->output!=state->output)continue;
-		if(state->input_count>=SHELL_MAX_INPUTS)return -1;
-		if(aux_lv_evdev_open(
-			&shell_inputs[state->input_count++],option->path,
-			state->width,state->height
-		)<0){
-			state->input_count--;
-			return -1;
-		}
-		aux_lv_evdev_set_key_handler(
-			&shell_inputs[state->input_count-1],shell_evdev_key,state
-		);
-	}
-	return 0;
-}
-
 static void shell_close_inputs(shell_state*state){
 	if(!state)return;
 	for(size_t index=0;index<state->input_count;index++)
-		aux_lv_evdev_close(&shell_inputs[index]);
+		aux_lv_evdev_close(&state->inputs[index]);
+	free(state->inputs);
+	state->inputs=NULL;
 	state->input_count=0;
+	desktop_shell_input_specs_clear(&state->pending_inputs);
+}
+
+static int shell_open_inputs(shell_state*state){
+	size_t count=0;
+	/* Window seat already delivers pointer/keyboard. Auto-opening /dev/input
+	 * duplicated the same tablet click into LVGL and cancelled the next Apps toggle. */
+	if(!state){errno=EINVAL;return -1;}
+	if(state->inputs||state->input_count){errno=EBUSY;return -1;}
+	for(size_t index=0;index<state->pending_inputs.count;index++){
+		const desktop_shell_input_spec*option=&state->pending_inputs.items[index];
+		if(option->output_bound&&option->output!=state->output)continue;
+		if(count==SIZE_MAX){errno=EOVERFLOW;return -1;}
+		count++;
+	}
+	if(count>SIZE_MAX/sizeof(*state->inputs)){errno=EOVERFLOW;return -1;}
+	if(count&&!(state->inputs=calloc(count,sizeof(*state->inputs))))return -1;
+	for(size_t index=0;index<state->pending_inputs.count;index++){
+		const desktop_shell_input_spec*option=&state->pending_inputs.items[index];
+		aux_lv_evdev*input;
+		int saved;
+		if(option->output_bound&&option->output!=state->output)continue;
+		input=&state->inputs[state->input_count];
+		if(aux_lv_evdev_open(
+			input,option->path,
+			state->width,state->height
+		)<0){
+			saved=errno;
+			shell_close_inputs(state);
+			errno=saved;
+			return -1;
+		}
+		state->input_count++;
+		aux_lv_evdev_set_key_handler(input,shell_evdev_key,state);
+	}
+	desktop_shell_input_specs_clear(&state->pending_inputs);
+	return 0;
 }
 
 static void shell_apply_theme(shell_state*state){
@@ -2768,7 +2775,7 @@ static int shell_open(shell_state*state){
 static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	int total=0;
 	for(size_t index=0;index<state->input_count;index++){
-		int count=aux_lv_evdev_poll(&shell_inputs[index],window);
+		int count=aux_lv_evdev_poll(&state->inputs[index],window);
 		if(count<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
 		if(count>0)total+=count;
 	}
@@ -2844,6 +2851,12 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	state->locked=true;
 }
 
+static int shell_invalid_options(const char*name){
+	shell_usage(name);
+	shell_close_inputs(&shell_main);
+	return 2;
+}
+
 int main(int argc,char**argv){
 	enum{
 		SHELL_OPT_ONCE=256,
@@ -2884,71 +2897,54 @@ int main(int argc,char**argv){
 	shell_main.task_page_follow_active=true;
 	while((option=getopt_long(argc,argv,"d:s:i:m:t:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(shell_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0)
+			return shell_invalid_options(argv[0]);
 		break;
 	case 's':
-		if(!optarg[0]){shell_usage(argv[0]);return 2;}
+		if(!optarg[0])return shell_invalid_options(argv[0]);
 		socket_path=optarg;
 		break;
 	case 'i':
-		if(shell_main.pending_input_count>=SHELL_MAX_INPUTS){
-			shell_usage(argv[0]);
-			return 2;
-		}
-		shell_main.pending_inputs[shell_main.pending_input_count++]=(shell_input_option){
-			.path=optarg,
-			.output=0,
-			.output_bound=false,
-		};
+		if(desktop_shell_input_specs_add(
+			&shell_main.pending_inputs,optarg,0,false
+		)<0)return shell_invalid_options(argv[0]);
 		break;
 	case SHELL_OPT_INPUT_DISPLAY:
-		if(shell_parse_input_display(&shell_main,optarg)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_input_display(&shell_main,optarg)<0)
+			return shell_invalid_options(argv[0]);
 		break;
 	case 'm':
-		if(shell_parse_mode(optarg,&mode)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_mode(optarg,&mode)<0)
+			return shell_invalid_options(argv[0]);
 		have_mode=true;
 		break;
 	case 't':
-		if(shell_parse_theme(optarg,&theme)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_theme(optarg,&theme)<0)
+			return shell_invalid_options(argv[0]);
 		have_theme=true;
 		break;
 	case SHELL_OPT_DPI:
-		if(shell_parse_unsigned(optarg,480,&dpi)<0||dpi<72){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_unsigned(optarg,480,&dpi)<0||dpi<72)
+			return shell_invalid_options(argv[0]);
 		break;
 	case SHELL_OPT_NAV:
-		if(shell_prefs_parse_nav(optarg,&nav)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_prefs_parse_nav(optarg,&nav)<0)
+			return shell_invalid_options(argv[0]);
 		have_nav=true;
 		break;
 	case SHELL_OPT_CUTOUT:
-		if(shell_parse_cutout(&cutout_prefs,optarg)<0){
-			shell_usage(argv[0]);
-			return 2;
-		}
+		if(shell_parse_cutout(&cutout_prefs,optarg)<0)
+			return shell_invalid_options(argv[0]);
 		have_cutout=true;
 		break;
 	case SHELL_OPT_ONCE:once=true;break;
-	case 'h':shell_usage(argv[0]);return 0;
-	default:shell_usage(argv[0]);return 2;
+	case 'h':
+		shell_usage(argv[0]);
+		shell_close_inputs(&shell_main);
+		return 0;
+	default:return shell_invalid_options(argv[0]);
 	}
-	if(optind!=argc){shell_usage(argv[0]);return 2;}
+	if(optind!=argc)return shell_invalid_options(argv[0]);
 	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);
 	if(have_nav)shell_main.prefs.nav=nav;
@@ -2969,10 +2965,12 @@ int main(int argc,char**argv){
 		shell_main.apps[index]=shell_default_apps[index];
 	if(signal(SIGINT,shell_signal)==SIG_ERR||signal(SIGTERM,shell_signal)==SIG_ERR){
 		fprintf(stderr,"desktop-shell: signal: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
 		return 1;
 	}
 	if(shell_open(&shell_main)<0){
 		fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
 		return 1;
 	}
 	/*
