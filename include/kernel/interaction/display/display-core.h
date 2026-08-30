@@ -216,6 +216,10 @@ extern screen*display_layer_get_owned_screen(
 	display_layer*layer,const void*owner
 );
 extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
+extern bool display_layer_map_area(
+	const display_device*display,const display_layer*layer,
+	const area*source,area*dest
+);
 extern int display_layer_set_state(
 	display_layer*layer,const display_layer_state*state
 );

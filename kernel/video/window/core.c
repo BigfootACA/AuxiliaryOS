@@ -416,17 +416,13 @@ static int window_read_layer_state(window*win,display_layer_state*state){
 }
 
 static int window_layer_mapped_area(window*win,area*mapped){
+	area local;
 	display_layer_info info;
 	int r;
 	if(unlikely(!win||!mapped||!win->layer))RET(EINVAL);
 	if((r=display_layer_get_info(win->layer,&info))!=0)return r;
-	*mapped=(area){
-		{info.state.x,info.state.y},
-		{
-			info.state.x+(int64_t)info.width,
-			info.state.y+(int64_t)info.height
-		}
-	};
+	local=(area){{0,0},{info.width,info.height}};
+	if(!display_layer_map_area(display_from_device(win->compositor->display),win->layer,&local,mapped))RET(ERANGE);
 	RET(0);
 }
 
@@ -514,7 +510,14 @@ int window_move(window*win,int64_t x,int64_t y){
 		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
 		return r;
 	}
-	if((r=window_layer_mapped_area(win,&new_area))!=0)return r;
+	r=window_layer_mapped_area(win,&new_area);
+	if(r==ERANGE){
+		if(!have_old)return 0;
+		r=window_refresh_mapped(compositor,&old_area,false);
+		if(r)log_warn("window-move: id=%u old-area flush r=%d",win->id,r);
+		return 0;
+	}
+	if(r)return r;
 	dirty=new_area;
 	if(have_old)window_area_join(&dirty,&old_area);
 	r=window_refresh_mapped(compositor,&dirty,false);
@@ -606,13 +609,9 @@ int window_set_visible(window*win,bool visible){
 	 */
 	{
 		area mapped;
-		mapped=(area){
-			{info.state.x,info.state.y},
-			{
-				info.state.x+(int64_t)info.width,
-				info.state.y+(int64_t)info.height
-			}
-		};
+		r=window_layer_mapped_area(win,&mapped);
+		if(r==ERANGE)return 0;
+		if(r)return r;
 		r=window_flush_area(compositor,&mapped);
 	}
 	if(r)log_warn(
