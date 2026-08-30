@@ -19,6 +19,7 @@ static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 static int wm_manager_resize(wm_state*state,uint32_t id,uint32_t width,uint32_t height);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
 static int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
+static int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 static int wm_restack_frame(wm_state*state,wm_frame*frame);
 
 static int wm_frame_reserve(wm_state*state,size_t needed){
@@ -479,6 +480,19 @@ static int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 	}
 }
 
+static int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_activate(
+			&state->manager,id,activate_desktop,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
 static int wm_manager_restack(wm_state*state,uint32_t id){
 	unsigned spins=0;
 	int r;
@@ -602,10 +616,7 @@ static int wm_create_frame(
 				&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
 			)==0&&active.id==client->desktop_id;
 		}
-		if(on_active){
-			(void)gui_window_client_manager_activate(
-				&state->manager,frame->client_id,true,++state->cookie
-			);
+		if(on_active&&wm_manager_activate(state,frame->client_id,true)==0){
 			(void)wm_restack_frame(state,frame);
 			state->raised_focus_id=frame->client_id;
 		}
@@ -880,12 +891,10 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	}
 	if(request.type==WM_MSG_ACTIVATE){
 		wm_frame*frame;
-		if(gui_window_client_manager_set_visible(
-			&state->manager,request.window_id,true,++state->cookie
-		)<0)return wm_ipc_send_err(client->fd,errno);
-		if(gui_window_client_manager_activate(
-			&state->manager,request.window_id,true,++state->cookie
-		)<0)return wm_ipc_send_err(client->fd,errno);
+		if(wm_manager_set_visible(state,request.window_id,true)<0)
+			return wm_ipc_send_err(client->fd,errno);
+		if(wm_manager_activate(state,request.window_id,true)<0)
+			return wm_ipc_send_err(client->fd,errno);
 		frame=wm_find_frame(state,request.window_id);
 		if(frame&&wm_restack_frame(state,frame)==0)
 			state->raised_focus_id=frame->client_id;
