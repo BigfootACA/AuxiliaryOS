@@ -669,9 +669,9 @@ static int display_screen_flush(screen*scr,const area*dirty){
 				base_count++;
 			}
 			if(driver->ops&&driver->ops->compose){
-				r=base_count?driver->ops->compose(display->dev,views,base_count,&composed):0;
+				r=driver->ops->compose(display->dev,views,base_count,&composed);
 				if(r==ENOTSUP||r==EBUSY)
-					r=base_count?display_software_compose(scr,views,base_count,&composed):0;
+					r=display_software_compose(scr,views,base_count,&composed);
 			}
 			else if(display_direct_view(scr,views,base_count))r=0;
 			else if(base_count){
@@ -680,7 +680,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 					if(r==ENODEV||r==ENOTSUP||r==EBUSY)
 						r=display_software_compose(scr,views,base_count,&composed);
 				}else r=display_software_compose(scr,views,base_count,&composed);
-			}
+			}else r=display_software_compose(scr,NULL,0,&composed);
 		}
 		{
 			int stamp=display_overlay_stamp_all(display,snapshots,count,&composed);
