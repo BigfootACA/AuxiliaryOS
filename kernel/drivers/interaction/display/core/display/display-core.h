@@ -47,6 +47,14 @@ struct display_layer{
 	bool registered;
 	bool primary;
 	bool direct;
+	void*overlay_under;
+	size_t overlay_under_size;
+	size_t overlay_under_stride;
+	uint64_t overlay_under_width;
+	uint64_t overlay_under_height;
+	int64_t overlay_under_x;
+	int64_t overlay_under_y;
+	bool overlay_under_valid;
 };
 
 extern display_device*display_from_device(device*dev);

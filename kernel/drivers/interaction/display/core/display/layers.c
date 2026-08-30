@@ -185,7 +185,10 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
-	if(!r)free(layer);
+	if(!r){
+		free(layer->overlay_under);
+		free(layer);
+	}
 	return r;
 }
 
