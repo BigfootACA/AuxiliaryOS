@@ -23,6 +23,10 @@ static int32_t aux_lv_evdev_map(
 	return (int32_t)scaled;
 }
 
+static bool aux_lv_evdev_bit(const unsigned char*bits,size_t size,unsigned bit){
+	return bits&&bit/8U<size&&(bits[bit/8U]&(1U<<(bit%8U)))!=0;
+}
+
 static void aux_lv_evdev_abs_x(aux_lv_evdev*input,int32_t value){
 	if(input->has_abs)
 		input->pending_x=aux_lv_evdev_map(
@@ -133,19 +137,47 @@ int aux_lv_evdev_open(
 	aux_lv_evdev*input,const char*path,uint32_t width,uint32_t height
 ){
 	struct input_absinfo x,y;
+	unsigned char event_bits[(EV_MAX+8U)/8U]={0};
+	unsigned char abs_bits[(ABS_MAX+8U)/8U]={0};
+	unsigned char rel_bits[(REL_MAX+8U)/8U]={0};
+	bool capabilities=false;
+	bool abs_axes=false;
 	if(!input||!path||!path[0]||!width||!height){errno=EINVAL;return -1;}
 	memset(input,0,sizeof(*input));
 	input->fd=-1;
 	input->width=width;
 	input->height=height;
 	if((input->fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
-	if(ioctl(input->fd,EVIOCGABS(ABS_X),&x)==0&&ioctl(input->fd,EVIOCGABS(ABS_Y),&y)==0){
+	if(ioctl(input->fd,EVIOCGBIT(0,sizeof(event_bits)),event_bits)>=0){
+		capabilities=true;
+		input->has_rel=aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_REL)&&
+			ioctl(input->fd,EVIOCGBIT(EV_REL,sizeof(rel_bits)),rel_bits)>=0&&
+			(aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_X)||
+			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_Y));
+		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_ABS)&&
+			ioctl(input->fd,EVIOCGBIT(EV_ABS,sizeof(abs_bits)),abs_bits)>=0){
+			if(
+				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_X)&&
+				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_Y)&&
+				ioctl(input->fd,EVIOCGABS(ABS_X),&x)==0&&
+				ioctl(input->fd,EVIOCGABS(ABS_Y),&y)==0
+			){
+				abs_axes=true;
+			}else if(
+				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_MT_POSITION_X)&&
+				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_MT_POSITION_Y)&&
+				ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_X),&x)==0&&
+				ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_Y),&y)==0
+			)abs_axes=true;
+		}
+	}
+	if(!capabilities&&ioctl(input->fd,EVIOCGABS(ABS_X),&x)==0&&ioctl(input->fd,EVIOCGABS(ABS_Y),&y)==0){
 		input->abs_x_min=x.minimum;
 		input->abs_x_max=x.maximum;
 		input->abs_y_min=y.minimum;
 		input->abs_y_max=y.maximum;
 		input->has_abs=true;
-	}else if(
+	}else if(!capabilities&&
 		ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_X),&x)==0&&
 		ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_Y),&y)==0
 	){
@@ -155,7 +187,14 @@ int aux_lv_evdev_open(
 		input->abs_y_max=y.maximum;
 		input->has_abs=true;
 	}
-	input->has_rel=!input->has_abs;
+	if(capabilities&&abs_axes){
+		input->has_abs=true;
+		input->abs_x_min=x.minimum;
+		input->abs_x_max=x.maximum;
+		input->abs_y_min=y.minimum;
+		input->abs_y_max=y.maximum;
+	}
+	if(!capabilities)input->has_rel=!input->has_abs;
 	if(input->has_rel){
 		input->pending_x=(int32_t)(width/2U);
 		input->pending_y=(int32_t)(height/2U);
