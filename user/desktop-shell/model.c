@@ -128,6 +128,15 @@ static uint32_t shell_allocate_task_id(gui_desktop_shell*shell,uint32_t preferre
 	return WINDOW_UAPI_ID_AUTO;
 }
 
+static void shell_stop_launched_task(gui_desktop_shell*shell,uint32_t owner_id){
+	gui_desktop_shell_task task={
+		.window_id=WINDOW_UAPI_ID_AUTO,
+		.owner_pid=owner_id<=INT32_MAX?(int32_t)owner_id:0,
+	};
+	if(shell->backend&&shell->backend->close_task&&task.owner_pid>0)
+		(void)shell->backend->close_task(shell->backend_opaque,&task);
+}
+
 static void shell_adjust_task_hit(gui_desktop_shell_hit*hit,size_t removed){
 	if(hit->kind!=GUI_DESKTOP_SHELL_HIT_TASK&&hit->kind!=GUI_DESKTOP_SHELL_HIT_TASK_CLOSE)return;
 	if(hit->index==removed)*hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_NONE,GUI_DESKTOP_SHELL_NO_INDEX};
@@ -524,16 +533,24 @@ static int shell_switch_desktop(gui_desktop_shell*shell,size_t index){
 
 static int shell_launch_app(gui_desktop_shell*shell,size_t index){
 	uint32_t owner_id,task_id;
+	int r;
 	if(index>=shell->app_count)return shell_error(shell,EINVAL);
 	if(!shell->backend||!shell->backend->launch)return shell_error(shell,ENOSYS);
 	if(shell_reserve_tasks(shell,shell->task_count+1)<0)return -1;
 	if(shell->backend->launch(shell->backend_opaque,&shell->apps[index],&owner_id)<0)
 		return shell_error(shell,errno?:EIO);
 	task_id=shell_allocate_task_id(shell,owner_id);
-	if(task_id==WINDOW_UAPI_ID_AUTO)return shell_error(shell,ENOSPC);
-	if(gui_desktop_shell_add_task(
+	if(task_id==WINDOW_UAPI_ID_AUTO){
+		shell_stop_launched_task(shell,owner_id);
+		return shell_error(shell,ENOSPC);
+	}
+	r=gui_desktop_shell_add_task(
 		shell,task_id,shell->desktops[shell->active_desktop],shell->apps[index].name
-	)<0)return -1;
+	);
+	if(r<0){
+		shell_stop_launched_task(shell,owner_id);
+		return r;
+	}
 	shell->tasks[shell->task_count-1].owner_pid=owner_id<=INT32_MAX?(int32_t)owner_id:0;
 	shell->active_task=shell->task_count-1;
 	shell->task_page_follow_active=true;
