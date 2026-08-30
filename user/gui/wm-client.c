@@ -29,7 +29,7 @@ static int wm_write_all(int fd,const void*buf,size_t size){
 	while(done<size){
 		ssize_t got;
 		if(wm_wait(fd,POLLOUT)<0)return -1;
-		got=write(fd,bytes+done,size-done);
+		got=send(fd,bytes+done,size-done,MSG_NOSIGNAL);
 		if(got<0){
 			if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;
 			return -1;
