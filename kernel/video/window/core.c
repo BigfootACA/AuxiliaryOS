@@ -536,6 +536,7 @@ int window_set_visible(window*win,bool visible){
 	int r=0;
 	uintn_t flags;
 	unsigned spins;
+	bool changed=false;
 	bool need_flush=false;
 	display_layer_state state;
 	display_layer_info info;
@@ -550,6 +551,7 @@ int window_set_visible(window*win,bool visible){
 	else if(win->visible!=visible){
 		win->visible=visible;
 		win->desktop->generation++;
+		changed=true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(r)return r;
@@ -577,6 +579,14 @@ int window_set_visible(window*win,bool visible){
 		spins++;
 	}
 	if(r){
+		if(changed){
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			if(window_valid_locked(win,compositor)&&win->visible==visible){
+				win->visible=!visible;
+				win->desktop->generation++;
+			}
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+		}
 		log_warn(
 			"window-visible: id=%u vis=%d update r=%d spins=%u",
 			win->id,visible?1:0,r,spins
