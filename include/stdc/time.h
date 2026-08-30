@@ -1,5 +1,7 @@
 #ifndef _TIME_H
 #define _TIME_H
+#include<stdint.h>
+#include<sys/types.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -20,7 +22,12 @@ typedef int clockid_t;
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID  3
 #define CLOCK_BOOTTIME  7
+
+/* POSIX specifies one million clock ticks per second. */
+#define CLOCKS_PER_SEC ((clock_t)1000000)
 
 struct tm{
 	int tm_sec;
@@ -36,7 +43,10 @@ struct tm{
 
 #ifdef USER
 extern int clock_gettime(clockid_t id,struct timespec*ts);
+extern int clock_settime(clockid_t id,const struct timespec*ts);
+extern int clock_getres(clockid_t id,struct timespec*resolution);
 extern int nanosleep(const struct timespec*request,struct timespec*remaining);
+extern clock_t clock(void);
 extern time_t time(time_t*result);
 extern double difftime(time_t end,time_t begin);
 extern struct tm*gmtime_r(const time_t*time,struct tm*result);
@@ -47,6 +57,10 @@ extern char*asctime_r(const struct tm*time,char*buffer);
 extern char*asctime(const struct tm*time);
 extern char*ctime_r(const time_t*time,char*buffer);
 extern char*ctime(const time_t*time);
+extern size_t strftime(
+	char*restrict buffer,size_t length,const char*restrict format,
+	const struct tm*restrict time
+);
 #endif
 #ifdef __cplusplus
 }
