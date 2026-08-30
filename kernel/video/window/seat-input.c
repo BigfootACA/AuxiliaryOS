@@ -33,13 +33,26 @@ static int window_seat_output_info(window_seat*seat,screen_info*info){
 	screen*output=display_get_screen(seat->compositor->display);
 	if(unlikely(!output||!info))RET(ENODEV);
 	CHKRET(screen_get_info(output,info));
-	if(unlikely(!info->width||!info->height||info->width-1>(size_t)INT64_MAX||info->height-1>(size_t)INT64_MAX))RET(ERANGE);
+	if(unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))RET(ERANGE);
 	return 0;
+}
+
+static uint64_t window_seat_scale_axis(uint64_t delta,uint64_t range,uint64_t span){
+	uint64_t quotient=0,remainder=0;
+	if(!delta||!range||!span)return 0;
+	for(unsigned bit=sizeof(delta)*CHAR_BIT;bit;bit--){
+		uint64_t numerator=remainder*2U;
+		quotient*=2U;
+		if(delta&(UINT64_C(1)<<(bit-1U)))numerator+=span;
+		quotient+=numerator/range;
+		remainder=numerator%range;
+	}
+	return quotient;
 }
 
 static int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t extent){
 	input_absinfo*info=&device->absinfo[code];
-	uint64_t delta,range,span,result;
+	uint64_t delta,range,span;
 	int64_t clamped=value;
 	if(extent<=1)return 0;
 	span=extent-1;
@@ -47,8 +60,7 @@ static int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,siz
 	clamped=MAX((int64_t)info->minimum,MIN((int64_t)info->maximum,clamped));
 	delta=(uint64_t)(clamped-(int64_t)info->minimum);
 	range=(uint64_t)((int64_t)info->maximum-(int64_t)info->minimum);
-	result=delta*(span/range)+(delta*(span%range))/range;
-	return (int64_t)MIN(result,span);
+	return (int64_t)MIN(window_seat_scale_axis(delta,range,span),span);
 }
 
 static int64_t window_seat_apply_relative(int64_t coordinate,int64_t maximum,int64_t delta){
