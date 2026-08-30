@@ -1184,8 +1184,82 @@ static void shell_launch(lv_event_t*event){
 	shell_start_app(lv_event_get_user_data(event));
 }
 
-static bool shell_panel_pointer_down;
-static int32_t shell_panel_pointer_x,shell_panel_pointer_y;
+typedef enum shell_panel_press_kind{
+	SHELL_PANEL_PRESS_NONE,
+	SHELL_PANEL_PRESS_POINTER,
+	SHELL_PANEL_PRESS_TOUCH,
+}shell_panel_press_kind;
+
+static shell_panel_press_kind shell_panel_press;
+static uint32_t shell_panel_touch_slot;
+static int32_t shell_panel_press_x,shell_panel_press_y;
+
+static void shell_panel_click(int32_t x,int32_t y){
+	int32_t dx=x-shell_panel_press_x;
+	int32_t dy=y-shell_panel_press_y;
+	int desktop;
+	if(dx<=-16||dx>=16||dy<=-16||dy>=16)return;
+	if(x>=8&&x<80&&y>=6&&y<34){
+		if(!shell_launcher_want_valid){
+			shell_launcher_want=!shell_main.launcher_open;
+			shell_launcher_want_valid=true;
+		}else shell_launcher_want=!shell_launcher_want;
+		fprintf(
+			stderr,"desktop-shell: panel Apps click want=%d open=%d\n",
+			shell_launcher_want?1:0,shell_main.launcher_open?1:0
+		);
+		return;
+	}
+	desktop=shell_desktop_tab_at(x,y);
+	if(desktop>=0){
+		if(shell_activate_desktop(&shell_main,(size_t)desktop)<0)
+			fprintf(stderr,"desktop-shell: activate desktop %d: %s\n",
+				desktop,strerror(errno));
+		return;
+	}
+	if(x>=shell_desktop_tabs_start(shell_main.width)){
+		uint32_t window_id;
+		int action=shell_task_at(x,y,&window_id);
+		if(action>0){
+			if(gui_wm_client_activate(shell_main.socket_path,window_id)<0)
+				fprintf(stderr,"desktop-shell: activate task: %s\n",strerror(errno));
+			else{
+				shell_main.active_window_id=window_id;
+				shell_main.task_page_follow_active=true;
+				shell_chrome_dirty=true;
+			}
+		}else if(action<0)fprintf(
+			stderr,"desktop-shell: taskbar: %s\n",strerror(errno)
+		);
+	}
+}
+
+static void shell_panel_press_begin(
+	shell_panel_press_kind kind,uint32_t slot,int32_t x,int32_t y
+){
+	if(shell_panel_press!=SHELL_PANEL_PRESS_NONE)return;
+	shell_panel_press=kind;
+	shell_panel_touch_slot=slot;
+	shell_panel_press_x=x;
+	shell_panel_press_y=y;
+}
+
+static void shell_panel_press_end(
+	shell_panel_press_kind kind,uint32_t slot,int32_t x,int32_t y
+){
+	if(shell_panel_press!=kind||
+		(kind==SHELL_PANEL_PRESS_TOUCH&&shell_panel_touch_slot!=slot))return;
+	shell_panel_press=SHELL_PANEL_PRESS_NONE;
+	shell_panel_click(x,y);
+}
+
+static void shell_panel_press_cancel(
+	shell_panel_press_kind kind,uint32_t slot
+){
+	if(shell_panel_press==kind&&
+		(kind!=SHELL_PANEL_PRESS_TOUCH||shell_panel_touch_slot==slot))
+		shell_panel_press=SHELL_PANEL_PRESS_NONE;
+}
 
 static void shell_panel_handle_event(const struct window_event*event){
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
@@ -1205,47 +1279,24 @@ static void shell_panel_handle_event(const struct window_event*event){
 		(event->input.input_code==BTN_LEFT||event->input.input_code==BTN_TOUCH)){
 		int32_t x=(int32_t)event->input.local_x;
 		int32_t y=(int32_t)event->input.local_y;
-		if(event->input.input_value){
-			shell_panel_pointer_down=true;
-			shell_panel_pointer_x=x;
-			shell_panel_pointer_y=y;
-		}else if(shell_panel_pointer_down){
-			int32_t dx=x-shell_panel_pointer_x;
-			int32_t dy=y-shell_panel_pointer_y;
-			shell_panel_pointer_down=false;
-			if(dx>-16&&dx<16&&dy>-16&&dy<16&&x>=8&&x<80&&y>=6&&y<34){
-				if(!shell_launcher_want_valid){
-					shell_launcher_want=!shell_main.launcher_open;
-					shell_launcher_want_valid=true;
-				}else shell_launcher_want=!shell_launcher_want;
-				fprintf(
-					stderr,"desktop-shell: panel Apps click want=%d open=%d\n",
-					shell_launcher_want?1:0,shell_main.launcher_open?1:0
-				);
-			}else if(shell_desktop_tab_at(x,y)>=0){
-				int desktop=shell_desktop_tab_at(x,y);
-				if(shell_activate_desktop(&shell_main,(size_t)desktop)<0)
-					fprintf(stderr,"desktop-shell: activate desktop %d: %s\n",
-						desktop,strerror(errno));
-			}else if(x>=shell_desktop_tabs_start(shell_main.width)){
-				uint32_t window_id;
-				int action=shell_task_at(x,y,&window_id);
-				if(action>0){
-					if(gui_wm_client_activate(shell_main.socket_path,window_id)<0)
-						fprintf(stderr,"desktop-shell: activate task: %s\n",strerror(errno));
-					else{
-						shell_main.active_window_id=window_id;
-						shell_main.task_page_follow_active=true;
-						shell_chrome_dirty=true;
-					}
-				}else if(action<0)fprintf(
-					stderr,"desktop-shell: taskbar: %s\n",strerror(errno)
-				);
-			}
-		}
+		if(event->input.input_value)
+			shell_panel_press_begin(SHELL_PANEL_PRESS_POINTER,0,x,y);
+		else shell_panel_press_end(SHELL_PANEL_PRESS_POINTER,0,x,y);
 	}else if(event->type==WINDOW_EVENT_POINTER_LEAVE||
 		event->type==WINDOW_EVENT_POINTER_CANCEL)
-		shell_panel_pointer_down=false;
+		shell_panel_press_cancel(SHELL_PANEL_PRESS_POINTER,0);
+	else if(event->type==WINDOW_EVENT_TOUCH_DOWN)
+		shell_panel_press_begin(
+			SHELL_PANEL_PRESS_TOUCH,event->input.slot,
+			(int32_t)event->input.local_x,(int32_t)event->input.local_y
+		);
+	else if(event->type==WINDOW_EVENT_TOUCH_UP)
+		shell_panel_press_end(
+			SHELL_PANEL_PRESS_TOUCH,event->input.slot,
+			(int32_t)event->input.local_x,(int32_t)event->input.local_y
+		);
+	else if(event->type==WINDOW_EVENT_TOUCH_CANCEL)
+		shell_panel_press_cancel(SHELL_PANEL_PRESS_TOUCH,event->input.slot);
 }
 
 static int shell_dispatch_panel(aux_lv_window*window){
