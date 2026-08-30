@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<gui/wm-protocol.h>
 #include<errno.h>
 #include<signal.h>
 #include<limits.h>
+#include<stdio.h>
 #include<stdint.h>
 #include<string.h>
 #include<sys/wait.h>
@@ -11,7 +13,7 @@
 static desktop_session_service*session_service_for_pid(
 	desktop_session*session,pid_t pid
 ){
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++)
+	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running&&session->services[index].pid==pid)
 			return &session->services[index];
 	return NULL;
@@ -37,20 +39,26 @@ static size_t session_add_arg(
 }
 
 static size_t session_build_argv(
-	const desktop_session*session,enum desktop_session_service_id id,
+	const desktop_session*session,const desktop_session_service*service,
 	char**arguments
 ){
 	const desktop_session_options*options=session->options;
+	const char*display=options->display_count?
+		options->displays[service->display_index]:"0";
+	unsigned display_id=options->display_count?
+		options->display_ids[service->display_index]:0;
 	size_t count=0;
-	if(id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
+	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
 		count=session_add_arg(arguments,count,"/bin/window-manager");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		if(options->display_count){
-			count=session_add_arg(arguments,count,"--display");
-			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->displays[0]);
-			if(count==SIZE_MAX)return SIZE_MAX;
-		}
+		count=session_add_arg(arguments,count,"--display");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,display);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--socket");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,service->socket_path);
+		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,count,"--mode");
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,count,options->mode);
@@ -69,34 +77,34 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-	}else if(id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
+	}else if(service->id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
 		count=session_add_arg(arguments,count,"/bin/notificationd");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		if(options->display_count){
-			count=session_add_arg(arguments,count,"--display");
-			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->displays[0]);
-			if(count==SIZE_MAX)return SIZE_MAX;
-		}
-	}else if(id==DESKTOP_SESSION_SERVICE_ASSISTIVE){
+		count=session_add_arg(arguments,count,"--display");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,display);
+		if(count==SIZE_MAX)return SIZE_MAX;
+	}else if(service->id==DESKTOP_SESSION_SERVICE_ASSISTIVE){
 		count=session_add_arg(arguments,count,"/bin/assistive");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		if(options->display_count){
-			count=session_add_arg(arguments,count,"--display");
-			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->displays[0]);
-			if(count==SIZE_MAX)return SIZE_MAX;
-		}
+		count=session_add_arg(arguments,count,"--display");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,display);
+		if(count==SIZE_MAX)return SIZE_MAX;
 	}else{
 		count=session_add_arg(arguments,count,"/bin/desktop-shell");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		for(size_t index=0;index<options->display_count;index++){
-			count=session_add_arg(arguments,count,"--display");
-			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,count,options->displays[index]);
-			if(count==SIZE_MAX)return SIZE_MAX;
-		}
+		count=session_add_arg(arguments,count,"--display");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,display);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--socket");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,service->socket_path);
+		if(count==SIZE_MAX)return SIZE_MAX;
 		for(size_t index=0;index<options->input_count;index++){
+			if(options->input_display_bound[index]&&
+				options->input_display_ids[index]!=display_id)continue;
 			count=session_add_arg(
 				arguments,count,
 				options->input_display_bound[index]?"--input-display":"--input"
@@ -164,13 +172,12 @@ static int session_schedule_restart(
 }
 
 static int session_spawn(
-	desktop_session*session,desktop_session_service*service,
-	enum desktop_session_service_id id
+	desktop_session*session,desktop_session_service*service
 ){
 	char*arguments[DESKTOP_SESSION_MAX_CHILD_ARGS];
 	size_t count;
 	pid_t pid;
-	count=session_build_argv(session,id,arguments);
+	count=session_build_argv(session,service,arguments);
 	if(count==SIZE_MAX){errno=E2BIG;return -1;}
 	pid=session->process->spawn(
 		session->backend_opaque,service->path,arguments
@@ -184,9 +191,59 @@ static int session_spawn(
 }
 
 static bool session_has_children(const desktop_session*session){
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++)
+	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running)return true;
 	return false;
+}
+
+static bool session_has_pending_shell(const desktop_session*session){
+	for(size_t index=0;index<session->service_count;index++)
+		if(session->services[index].id==DESKTOP_SESSION_SERVICE_SHELL&&
+			session->services[index].enabled)return true;
+	return false;
+}
+
+static int session_add_service(
+	desktop_session*session,enum desktop_session_service_id id,
+	size_t display_index,const char*name,const char*path
+){
+	desktop_session_service*service;
+	int length;
+	if(session->service_count>=DESKTOP_SESSION_MAX_SERVICES){errno=E2BIG;return -1;}
+	service=&session->services[session->service_count++];
+	*service=(desktop_session_service){
+		.name=name,
+		.path=path,
+		.id=id,
+		.display_index=display_index,
+		.enabled=true,
+	};
+	if(display_index==0)
+		length=snprintf(service->socket_path,sizeof(service->socket_path),"%s",WM_SOCKET_DEFAULT);
+	else length=snprintf(
+		service->socket_path,sizeof(service->socket_path),"%s.%u",
+		WM_SOCKET_DEFAULT,session->options->display_ids[display_index]
+	);
+	if(length<0||(size_t)length>=sizeof(service->socket_path)){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static bool session_options_valid(const desktop_session_options*options){
+	if(options->display_count>DESKTOP_SESSION_MAX_DISPLAYS||
+		options->input_count>DESKTOP_SESSION_MAX_INPUTS)return false;
+	for(size_t index=0;index<options->display_count;index++){
+		if(options->display_ids[index]>=WINDOW_DEVICE_MAX)return false;
+		for(size_t previous=0;previous<index;previous++)
+			if(options->display_ids[previous]==options->display_ids[index])return false;
+	}
+	for(size_t input=0;input<options->input_count;input++){
+		bool found=!options->display_count&&options->input_display_ids[input]==0;
+		if(!options->input_display_bound[input])continue;
+		for(size_t display=0;display<options->display_count;display++)
+			if(options->display_ids[display]==options->input_display_ids[input])found=true;
+		if(!found)return false;
+	}
+	return true;
 }
 
 int desktop_session_init(
@@ -194,7 +251,8 @@ int desktop_session_init(
 	const desktop_session_process_ops*process,
 	const desktop_session_clock_ops*clock,void*opaque
 ){
-	if(!session||!options||!process||!clock||!process->spawn||!process->wait||
+	if(!session||!options||!session_options_valid(options)||!process||!clock||
+		!process->spawn||!process->wait||
 		!process->signal||!clock->now_ms||!clock->sleep_ms){
 		errno=EINVAL;
 		return -1;
@@ -202,26 +260,24 @@ int desktop_session_init(
 	memset(session,0,sizeof(*session));
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
-	session->services[DESKTOP_SESSION_SERVICE_WINDOW_MANAGER]=(desktop_session_service){
-		.name="window-manager",
-		.path="/bin/window-manager",
-		.enabled=true,
-	};
-	session->services[DESKTOP_SESSION_SERVICE_NOTIFICATIONS]=(desktop_session_service){
-		.name="notificationd",
-		.path="/bin/notificationd",
-		.enabled=!options->no_notifications,
-	};
-	session->services[DESKTOP_SESSION_SERVICE_ASSISTIVE]=(desktop_session_service){
-		.name="assistive",
-		.path="/bin/assistive",
-		.enabled=!options->no_assistive,
-	};
-	session->services[DESKTOP_SESSION_SERVICE_SHELL]=(desktop_session_service){
-		.name="desktop-shell",
-		.path="/bin/desktop-shell",
-		.enabled=true,
-	};
+	for(size_t index=0;index<(options->display_count?:1);index++){
+		if(session_add_service(
+			session,DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,index,
+			"window-manager","/bin/window-manager"
+		)<0)return -1;
+		if(index==0&&!options->no_notifications&&session_add_service(
+			session,DESKTOP_SESSION_SERVICE_NOTIFICATIONS,index,
+			"notificationd","/bin/notificationd"
+		)<0)return -1;
+		if(!options->no_assistive&&session_add_service(
+			session,DESKTOP_SESSION_SERVICE_ASSISTIVE,index,
+			"assistive","/bin/assistive"
+		)<0)return -1;
+		if(session_add_service(
+			session,DESKTOP_SESSION_SERVICE_SHELL,index,
+			"desktop-shell","/bin/desktop-shell"
+		)<0)return -1;
+	}
 	return 0;
 }
 
@@ -230,10 +286,10 @@ int desktop_session_start(desktop_session*session){
 	if(!session||!session->options||session->started){errno=EINVAL;return -1;}
 	if(session_now(session,&now)<0)return -1;
 	session->started=true;
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++){
+	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(!service->enabled)continue;
-		if(session_spawn(session,service,(enum desktop_session_service_id)index)<0){
+		if(session_spawn(session,service)<0){
 			if(session_schedule_restart(session,service,now)<0&&
 				!session_has_children(session))return -1;
 		}
@@ -257,10 +313,12 @@ int desktop_session_reap(desktop_session*session){
 			desktop_session_service*service=session_service_for_pid(session,pid);
 			if(!service)continue;
 			service->running=false,service->pid=0,service->last_status=status;
-			if(service==&session->services[DESKTOP_SESSION_SERVICE_SHELL]&&
-				session->options->once){
-				session->result=session_status_code(status);
-				desktop_session_request_stop(session,SIGTERM);
+			if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&session->options->once){
+				int code=session_status_code(status);
+				service->enabled=false;
+				if(code&&!session->result)session->result=code;
+				if(!session_has_pending_shell(session))
+					desktop_session_request_stop(session,SIGTERM);
 				continue;
 			}
 			if(!session->stopping){
@@ -273,11 +331,11 @@ int desktop_session_reap(desktop_session*session){
 }
 
 static int session_start_due(desktop_session*session,uint64_t now){
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++){
+	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(!service->enabled||service->running||service->failed||now<service->next_restart)
 			continue;
-		if(session_spawn(session,service,(enum desktop_session_service_id)index)<0){
+		if(session_spawn(session,service)<0){
 			if(session_schedule_restart(session,service,now)<0)return -1;
 		}
 	}
@@ -305,7 +363,7 @@ void desktop_session_request_stop(desktop_session*session,int signal_number){
 			session->stop_deadline=0;
 		}else session->stop_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 			UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
-		for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++)
+		for(size_t index=0;index<session->service_count;index++)
 			if(session->services[index].running&&session->process->signal(
 				session->backend_opaque,session->services[index].pid,signal_number
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
@@ -329,7 +387,7 @@ int desktop_session_shutdown(desktop_session*session){
 			remaining<DESKTOP_SESSION_POLL_MS?(unsigned)remaining:DESKTOP_SESSION_POLL_MS
 		)<0){session->result=session->result?:1;break;}
 	}
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++)
+	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running){
 			if(session->process->signal(
 				session->backend_opaque,session->services[index].pid,SIGKILL
@@ -347,13 +405,13 @@ int desktop_session_shutdown(desktop_session*session){
 			desktop_session_service*service=session_service_for_pid(session,pid);
 			if(service){
 				service->running=false,service->pid=0,service->last_status=status;
-				if(service==&session->services[DESKTOP_SESSION_SERVICE_SHELL]&&
+				if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&
 					session->options->once&&session->result==0)
 					session->result=session_status_code(status);
 			}
 		}
 	}
-	for(size_t index=0;index<DESKTOP_SESSION_SERVICE_COUNT;index++){
+	for(size_t index=0;index<session->service_count;index++){
 		session->services[index].running=false;
 		session->services[index].pid=0;
 	}

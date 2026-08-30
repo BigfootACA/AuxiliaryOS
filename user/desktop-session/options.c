@@ -59,10 +59,13 @@ static int session_parse_display(
 	errno=0;
 	value=strtoul(text,&end,10);
 	if(errno||end==text||*end||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	for(size_t index=0;index<options->display_count;index++)
+		if(options->display_ids[index]==(unsigned)value){errno=EEXIST;return -1;}
 	if(session_copy(
 		options->displays[options->display_count],
 		sizeof(options->displays[0]),text
 	)<0)return -1;
+	options->display_ids[options->display_count]=(unsigned)value;
 	options->display_count++;
 	return 0;
 }
@@ -77,6 +80,7 @@ static int session_parse_input(
 			sizeof(options->inputs[0]),text
 		)<0)return -1;
 	options->input_display_bound[options->input_count]=false;
+	options->input_display_ids[options->input_count]=0;
 	options->input_count++;
 	return 0;
 }
@@ -100,8 +104,9 @@ static int session_parse_input_display(
 		session_copy(
 			options->inputs[options->input_count],
 			sizeof(options->inputs[0]),text
-		)<0)return -1;
+	)<0)return -1;
 	options->input_display_bound[options->input_count]=true;
+	options->input_display_ids[options->input_count]=(unsigned)value;
 	options->input_count++;
 	return 0;
 }
@@ -141,6 +146,15 @@ static int session_parse_dpi(desktop_session_options*options,const char*text){
 static int session_parse_cutout(desktop_session_options*options,const char*text){
 	if(!text||!text[0]){errno=EINVAL;return -1;}
 	return session_copy(options->cutout,sizeof(options->cutout),text);
+}
+
+static bool session_has_display(
+	const desktop_session_options*options,unsigned display
+){
+	if(!options->display_count)return display==0;
+	for(size_t index=0;index<options->display_count;index++)
+		if(options->display_ids[index]==display)return true;
+	return false;
 }
 
 int desktop_session_options_parse(
@@ -199,5 +213,9 @@ int desktop_session_options_parse(
 		default:errno=EINVAL;return -1;
 		}
 	if(optind!=argc){errno=EINVAL;return -1;}
+	for(size_t index=0;index<options->input_count;index++)
+		if(options->input_display_bound[index]&&!session_has_display(
+			options,options->input_display_ids[index]
+		)){errno=EINVAL;return -1;}
 	return 0;
 }

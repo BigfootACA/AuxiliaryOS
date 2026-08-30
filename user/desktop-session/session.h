@@ -12,6 +12,7 @@
 #define DESKTOP_SESSION_MAX_INPUTS 32U
 #define DESKTOP_SESSION_INPUT_MAX 128U
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
+#define DESKTOP_SESSION_SOCKET_MAX 108U
 #define DESKTOP_SESSION_MAX_CHILD_ARGS \
 	(24U+2U*DESKTOP_SESSION_MAX_DISPLAYS+2U*DESKTOP_SESSION_MAX_INPUTS)
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
@@ -32,13 +33,18 @@ enum desktop_session_service_id{
 	DESKTOP_SESSION_SERVICE_NOTIFICATIONS,
 	DESKTOP_SESSION_SERVICE_ASSISTIVE,
 	DESKTOP_SESSION_SERVICE_SHELL,
-	DESKTOP_SESSION_SERVICE_COUNT,
+	DESKTOP_SESSION_SERVICE_TYPE_COUNT,
 };
+
+#define DESKTOP_SESSION_MAX_SERVICES \
+	(DESKTOP_SESSION_SERVICE_TYPE_COUNT*DESKTOP_SESSION_MAX_DISPLAYS)
 
 struct desktop_session_options{
 	char displays[DESKTOP_SESSION_MAX_DISPLAYS][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+	unsigned display_ids[DESKTOP_SESSION_MAX_DISPLAYS];
 	char inputs[DESKTOP_SESSION_MAX_INPUTS][DESKTOP_SESSION_INPUT_MAX];
 	bool input_display_bound[DESKTOP_SESSION_MAX_INPUTS];
+	unsigned input_display_ids[DESKTOP_SESSION_MAX_INPUTS];
 	char mode[16];
 	char theme[24];
 	char nav[16];
@@ -67,6 +73,9 @@ struct desktop_session_clock_ops{
 struct desktop_session_service{
 	const char*name;
 	const char*path;
+	enum desktop_session_service_id id;
+	size_t display_index;
+	char socket_path[DESKTOP_SESSION_SOCKET_MAX];
 	pid_t pid;
 	uint64_t restart_window_start;
 	uint64_t next_restart;
@@ -82,7 +91,8 @@ struct desktop_session{
 	const desktop_session_process_ops*process;
 	const desktop_session_clock_ops*clock;
 	void*backend_opaque;
-	desktop_session_service services[DESKTOP_SESSION_SERVICE_COUNT];
+	desktop_session_service services[DESKTOP_SESSION_MAX_SERVICES];
+	size_t service_count;
 	uint64_t stop_deadline;
 	int stop_signal;
 	int result;
