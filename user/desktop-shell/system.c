@@ -134,7 +134,7 @@ static int desktop_shell_display_desktops(desktop_shell_display*display){
 	if(gui_window_client_desktop_get(
 		&display->client,WINDOW_UAPI_DESKTOP_DEFAULT,&desktop
 	)==0)(void)desktop_shell_append_desktop(ids,&count,desktop.id);
-	for(uint32_t requested=1;requested<4;requested++){
+	for(uint32_t requested=1;requested<GUI_DESKTOP_SHELL_MAX_DESKTOPS;requested++){
 		if(gui_window_client_desktop_create(&display->client,requested,&desktop)==0||
 			(errno==EEXIST&&gui_window_client_desktop_get(
 				&display->client,requested,&desktop
