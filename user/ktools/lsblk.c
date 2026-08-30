@@ -36,40 +36,40 @@ typedef struct lsblk_options{
 	const char*root;
 	int sort_column;
 	unsigned categories;
-	bool all,noempty,bytes,json,pairs,headings,paths,shell,tree,ascii,nodeps;
+	bool all,noempty,bytes,json,pairs,headings,paths,shell,tree,ascii,nodeps,raw;
 }lsblk_options;
 
 static void usage(void){
 	puts("Usage:\n"
-	     " lsblk [options] [device ...]\n\n"
-	     "List information about block device nodes.\n\n"
-	     "Options:\n"
-	     " -A, --noempty        omit devices whose reported size is zero\n"
-	     " -I, --include LIST   show only devices with specified major numbers\n"
-	     " -J, --json           use JSON output format\n"
-	     " -O, --output-all     output all supported columns\n"
-	     " -P, --pairs          use key=\"value\" output format\n"
-	     " -S, --scsi           show SCSI whole-disk devices\n"
-	     " -N, --nvme           show NVMe whole-disk devices\n"
-	     " -v, --virtio         show virtio whole-disk devices\n"
-	     " -T, --tree[=NAME]    use a device/partition tree\n"
-	     " -a, --all            include RAM disks and disable built-in filters\n"
-	     " -b, --bytes          print SIZE in bytes\n"
-	     " -d, --nodeps         omit partitions\n"
-	     " -e, --exclude LIST   exclude devices by major number\n"
-	     " -i, --ascii          use ASCII tree characters\n"
-	     " -l, --list           use list output format\n"
-	     " -m, --perms          output NAME,SIZE,OWNER,GROUP,MODE\n"
-	     " -n, --noheadings     do not print headings\n"
-	     " -o, --output LIST    select output columns\n"
-	     " -p, --paths          print complete device paths in NAME\n"
-	     " -r, --raw            use raw list output\n"
-	     " -x, --sort COLUMN    sort output by a supported column\n"
-	     " -y, --shell          make headings and pair keys shell-safe\n"
-	     "     --sysroot DIR    read device nodes below DIR/dev\n"
-	     " -H, --list-columns   list the supported columns\n"
-	     " -h, --help           display this help\n"
-	     " -V, --version        display version information");
+		" lsblk [options] [device ...]\n\n"
+		"List information about block device nodes.\n\n"
+		"Options:\n"
+		" -A, --noempty        omit devices whose reported size is zero\n"
+		" -I, --include LIST   show only devices with specified major numbers\n"
+		" -J, --json           use JSON output format\n"
+		" -O, --output-all     output all supported columns\n"
+		" -P, --pairs          use key=\"value\" output format\n"
+		" -S, --scsi           show SCSI whole-disk devices\n"
+		" -N, --nvme           show NVMe whole-disk devices\n"
+		" -v, --virtio         show virtio whole-disk devices\n"
+		" -T, --tree[=NAME]    use a device/partition tree\n"
+		" -a, --all            include RAM disks and disable built-in filters\n"
+		" -b, --bytes          print SIZE in bytes\n"
+		" -d, --nodeps         omit partitions\n"
+		" -e, --exclude LIST   exclude devices by major number\n"
+		" -i, --ascii          use ASCII tree characters\n"
+		" -l, --list           use list output format\n"
+		" -m, --perms          output NAME,SIZE,OWNER,GROUP,MODE\n"
+		" -n, --noheadings     do not print headings\n"
+		" -o, --output LIST    select output columns\n"
+		" -p, --paths          print complete device paths in NAME\n"
+		" -r, --raw            use raw list output\n"
+		" -x, --sort COLUMN    sort output by a supported column\n"
+		" -y, --shell          make headings and pair keys shell-safe\n"
+		"     --sysroot DIR    read device nodes below DIR/dev\n"
+		" -H, --list-columns   list the supported columns\n"
+		" -h, --help           display this help\n"
+		" -V, --version        display version information");
 }
 
 static const struct option long_options[]={
@@ -221,8 +221,28 @@ static const char*output_name(lsblk_column column,bool shell,char*buffer){
 	return buffer;
 }
 
+static size_t text_width(const char*text){
+	size_t width=0;
+	for(const unsigned char*at=(const unsigned char*)text;*at;at++)
+		if((*at&0xc0U)!=0x80U)width++;
+	return width;
+}
+
+static bool column_right_aligned(lsblk_column column){
+	switch(column){
+		case LSBLK_SIZE:
+		case LSBLK_RO:
+		case LSBLK_LOGSEC:return true;
+		default:return false;
+	}
+}
+
+static void print_spaces(size_t count){
+	while(count--)putchar(' ');
+}
+
 static void print_plain_row(const ktool_block_device*device,
-	const lsblk_options*options,const char*prefix){
+	const lsblk_options*options,const char*prefix,const size_t*widths){
 	for(size_t i=0;i<options->column_count;i++){
 		char value[384];
 		const char*text=column_value(device,options->columns[i],options,prefix,
@@ -232,7 +252,16 @@ static void print_plain_row(const ktool_block_device*device,
 			printf("%s%s=\"",i?" ":"",output_name(options->columns[i],
 				options->shell,name));
 			escaped(!strcmp(text,"-")?"":text,false),putchar('"');
-		}else printf("%s%s",i?" ":"",text);
+		}else if(options->raw)printf("%s%s",i?" ":"",text);
+		else{
+			size_t width=text_width(text);
+			if(i)putchar(' ');
+			if(column_right_aligned(options->columns[i])&&width<widths[i])
+				print_spaces(widths[i]-width);
+			put(text);
+			if(i+1U<options->column_count&&!column_right_aligned(options->columns[i])&&width<widths[i])
+				print_spaces(widths[i]-width);
+		}
 	}
 	putchar('\n');
 }
@@ -271,14 +300,44 @@ static size_t child_count(ktool_block_device*const*rows,size_t count,
 }
 
 static void print_tree_row(ktool_block_device*const*rows,size_t count,
-	const ktool_block_device*device,const lsblk_options*options,bool last){
+	const ktool_block_device*device,const lsblk_options*options,const size_t*widths,bool last){
 	const char*prefix=device->partition?
 		(options->ascii?(last?"`-":"|-"):(last?"\342\224\224\342\224\200":"\342\224\234\342\224\200")):"";
-	print_plain_row(device,options,prefix);
+	print_plain_row(device,options,prefix,widths);
 	size_t left=child_count(rows,count,device);
 	for(size_t i=0;i<count;i++)if(rows[i]->partition&&
-	   !strcmp(rows[i]->parent,device->name))print_tree_row(rows,count,rows[i],
-		options,--left==0);
+		!strcmp(rows[i]->parent,device->name))print_tree_row(rows,count,rows[i],
+		options,widths,--left==0);
+}
+
+static void calculate_widths(ktool_block_device*const*rows,size_t count,const lsblk_options*options,size_t*widths){
+	for(size_t i=0;i<options->column_count;i++){
+		char name[16];
+		widths[i]=text_width(output_name(options->columns[i],options->shell,name));
+	}
+	for(size_t row=0;row<count;row++)for(size_t column=0;column<options->column_count;column++){
+		char value[384];
+		const char*prefix=options->tree&&rows[row]->partition?
+			(options->ascii?"|-":"\342\224\234\342\224\200"):"";
+		const char*text=column_value(rows[row],options->columns[column],options,prefix,value,sizeof(value));
+		size_t width=text_width(text);
+		if(width>widths[column])widths[column]=width;
+	}
+}
+
+static void print_headings(const lsblk_options*options,const size_t*widths){
+	for(size_t i=0;i<options->column_count;i++){
+		char name[16];
+		const char*text=output_name(options->columns[i],options->shell,name);
+		size_t width=text_width(text);
+		if(i)putchar(' ');
+		if(!options->raw&&column_right_aligned(options->columns[i])&&width<widths[i])
+			print_spaces(widths[i]-width);
+		put(text);
+		if(!options->raw&&i+1U<options->column_count&&!column_right_aligned(options->columns[i])&&width<widths[i])
+			print_spaces(widths[i]-width);
+	}
+	putchar('\n');
 }
 
 static void print_json_row(ktool_block_device*const*rows,size_t count,
@@ -293,7 +352,7 @@ static void print_json_row(ktool_block_device*const*rows,size_t count,
 		put(",\"children\":[");
 		bool first=true;
 		for(size_t i=0;i<count;i++)if(rows[i]->partition&&
-		   !strcmp(rows[i]->parent,device->name)){
+			!strcmp(rows[i]->parent,device->name)){
 			if(!first)putchar(',');
 			print_json_row(rows,count,rows[i],options),first=false;
 		}
@@ -356,12 +415,13 @@ int lsblk_main(int argc,char**argv){
 	};
 	lsblk_options options={.root="/",.sort_column=-1,.headings=true,.tree=true};
 	ktool_block_device*devices=NULL,**rows=NULL;
+	size_t widths[ARRAY_SIZE(column_names)]={0};
 	size_t device_count=0,row_count=0;
 	int option,status=1;
 	set_columns(&options,defaults,ARRAY_SIZE(defaults));
 	optind=0;
 	while((option=getopt_long(argc,argv,"AI:JOPSNT::abde:ilmno:prx:yvHhV",
-	   long_options,NULL))>=0)switch(option){
+		long_options,NULL))>=0)switch(option){
 		case 'A':options.noempty=true;break;
 		case 'I':if(parse_numbers(optarg,&options.include)<0){
 			ktool_error("invalid major number list '%s'",optarg);return 1;}break;
@@ -391,7 +451,7 @@ int lsblk_main(int argc,char**argv){
 			ktool_error("unknown or invalid output column list '%s'",optarg);return 1;
 			}break;
 		case 'p':options.paths=true;break;
-		case 'r':options.tree=false;break;
+		case 'r':options.tree=false,options.raw=true;break;
 		case 'x':options.sort_column=find_column(optarg);
 			if(options.sort_column<0){ktool_error("unknown sort column '%s'",optarg);return 1;}
 			options.tree=false;break;
@@ -433,24 +493,19 @@ int lsblk_main(int argc,char**argv){
 		put("{\"blockdevices\":[");
 		bool first=true;
 		for(size_t i=0;i<row_count;i++)if(!options.tree||
-		   !visible_parent(rows,row_count,rows[i])){
+			!visible_parent(rows,row_count,rows[i])){
 			if(!first)putchar(',');
 			print_json_row(rows,row_count,rows[i],&options),first=false;
 		}
 		puts("]}");
 		status=0;goto out;
 	}
-	if(options.headings&&!options.pairs){
-		for(size_t i=0;i<options.column_count;i++){
-			char name[16];
-			printf("%s%s",i?" ":"",output_name(options.columns[i],options.shell,name));
-		}
-		putchar('\n');
-	}
+	if(!options.pairs)calculate_widths(rows,row_count,&options,widths);
+	if(options.headings&&!options.pairs)print_headings(&options,widths);
 	if(options.tree){
 		for(size_t i=0;i<row_count;i++)if(!visible_parent(rows,row_count,rows[i]))
-			print_tree_row(rows,row_count,rows[i],&options,true);
-	}else for(size_t i=0;i<row_count;i++)print_plain_row(rows[i],&options,"");
+			print_tree_row(rows,row_count,rows[i],&options,widths,true);
+	}else for(size_t i=0;i<row_count;i++)print_plain_row(rows[i],&options,"",widths);
 	status=0;
 	out:
 	free(rows),ktool_block_free(devices);

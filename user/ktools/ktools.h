@@ -23,8 +23,6 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 
-#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
-
 typedef int(*ktool_fn)(int,char**);
 typedef struct ktool_applet{
 	const char*name;
