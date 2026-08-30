@@ -141,12 +141,13 @@ int gui_layout_flex(
 		}
 		gaps=(uint64_t)(visible-1)*gap;
 	}
-	if(base_total+gaps>axis){
-		uint64_t available=axis>gaps?axis-gaps:0,excess=base_total-available;
+	if(gaps>(uint64_t)axis||base_total>(uint64_t)axis-gaps){
+		uint64_t available=gaps>(uint64_t)axis?0:(uint64_t)axis-gaps;
+		uint64_t excess=base_total-available;
 		gui_layout_shrink(items,lengths,count,row,excess);
 		base_total=gui_layout_total(items,lengths,count);
-	}else if(base_total+gaps<axis){
-		uint64_t extra=axis-base_total-gaps;
+	}else if(base_total<(uint64_t)axis-gaps){
+		uint64_t extra=(uint64_t)axis-gaps-base_total;
 		gui_layout_grow(items,lengths,count,row,extra);
 		base_total=gui_layout_total(items,lengths,count);
 	}
@@ -154,8 +155,8 @@ int gui_layout_flex(
 		uint64_t used=0,remaining=axis;
 		uint64_t leading=0,between=gap;
 		size_t placed=0;
-		if(base_total+gaps<=axis){
-			remaining=axis-base_total-gaps;
+		if(gaps<=(uint64_t)axis&&base_total<=(uint64_t)axis-gaps){
+			remaining=(uint64_t)axis-gaps-base_total;
 			switch(justify){
 			case GUI_LAYOUT_CENTER:leading=(uint32_t)(remaining/2);break;
 			case GUI_LAYOUT_END:leading=(uint32_t)remaining;break;
