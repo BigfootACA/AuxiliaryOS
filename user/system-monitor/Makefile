@@ -5,9 +5,15 @@ target-user-system-monitor-core += $(O)/user/system-monitor/input.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/application.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/accessibility.c.o
 
-target-user-system-monitor += $(O)/user/system-monitor/main.c.o
-target-user-system-monitor += $(target-user-system-monitor-core)
-target-user-system-monitor += $(O)/user/gui/builtin.a
+target-flags-user-system-monitor += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-system-monitor += $(O)/user/system-monitor/lvgl-main.c.o
+target-user-system-monitor += $(O)/user/libgui.so
+target-user-system-monitor += $(O)/user/liblvgl.so
 
 $(O)/user/system-monitor.elf: $(target-user-system-monitor)
 target-user += $(O)/user/system-monitor.stripped.elf
