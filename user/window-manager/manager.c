@@ -18,6 +18,7 @@ static void wm_sleep_ms(int milliseconds);
 static int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 static int wm_manager_resize(wm_state*state,uint32_t id,uint32_t width,uint32_t height);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
+static int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 static int wm_restack_frame(wm_state*state,wm_frame*frame);
 
 static int wm_frame_reserve(wm_state*state,size_t needed){
@@ -415,6 +416,11 @@ static int wm_sync_client_into_frame(
 		if(wm_manager_move(state,frame->frame_id,fx,fy)<0)return -1;
 	if(!have_frame||frame_info.width!=fw||frame_info.height!=fh)
 		if(wm_manager_resize(state,frame->frame_id,fw,fh)<0)return -1;
+	if(((frame_info.flags&WINDOW_STATE_VISIBLE)!=0)!=
+		((client->flags&WINDOW_STATE_VISIBLE)!=0))
+		if(wm_manager_set_visible(
+			state,frame->frame_id,(client->flags&WINDOW_STATE_VISIBLE)!=0
+		)<0)return -1;
 	if(client->x!=cx||client->y!=cy)
 		if(wm_manager_move(state,frame->client_id,cx,cy)<0)return -1;
 	frame->client_x=cx;
@@ -454,6 +460,19 @@ static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id
 	for(;;){
 		r=gui_window_client_manager_set_desktop(
 			&state->manager,id,desktop_id,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
+static int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_set_visible(
+			&state->manager,id,visible,++state->cookie
 		);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
 		wm_sleep_ms(1);

@@ -40,11 +40,16 @@ static int desktop_shell_backend_activate_task(
 	void*opaque,const gui_desktop_shell_task*task
 ){
 	desktop_shell_display*display=opaque;
-	if(!task){errno=EINVAL;return -1;}
-	if(task->window_id!=WINDOW_UAPI_ID_AUTO)
+	if(!display||!task){errno=EINVAL;return -1;}
+	if(task->window_id!=WINDOW_UAPI_ID_AUTO){
+		if(!display->manager){errno=EPERM;return -1;}
+		if(gui_window_client_manager_set_visible(
+			&display->client,task->window_id,true,++display->cookie
+		)<0)return -1;
 		return gui_window_client_manager_activate(
 			&display->client,task->window_id,true,++display->cookie
 		);
+	}
 	if(task->owner_pid>0)return kill((pid_t)task->owner_pid,SIGCONT);
 	errno=ENOENT;
 	return -1;
