@@ -8,18 +8,36 @@
 #include<sys/ioctl.h>
 #include<linux/input.h>
 
+static uint64_t aux_lv_evdev_scale(
+	uint64_t delta,uint64_t range,uint64_t span
+){
+	uint64_t quotient,remainder,scaled;
+	if(!range||!span)return 0;
+	quotient=delta/range;
+	remainder=delta%range;
+	if(quotient>UINT64_MAX/span)return span;
+	scaled=quotient*span;
+	if(remainder>UINT64_MAX/span)return span;
+	{
+		uint64_t product=remainder*span;
+		scaled+=product/range;
+		if(product%range>=(range+1)/2)scaled++;
+	}
+	return scaled>span?span:scaled;
+}
+
 static int32_t aux_lv_evdev_map(
 	int32_t value,int32_t minimum,int32_t maximum,uint32_t span
 ){
-	int64_t range,delta,scaled;
+	uint64_t range,delta,scaled;
 	if(span<=1)return 0;
 	if(maximum<=minimum)return value;
-	range=(int64_t)maximum-minimum;
-	delta=(int64_t)value-minimum;
-	if(delta<0)delta=0;
-	if(delta>range)delta=range;
-	scaled=(delta*(int64_t)(span-1)+range/2)/range;
-	if(scaled>INT32_MAX)return (int32_t)(span-1);
+	range=(uint64_t)((int64_t)maximum-minimum);
+	if(value<minimum)value=minimum;
+	else if(value>maximum)value=maximum;
+	delta=(uint64_t)((int64_t)value-minimum);
+	scaled=aux_lv_evdev_scale(delta,range,span-1);
+	if(scaled>INT32_MAX)return INT32_MAX;
 	return (int32_t)scaled;
 }
 
@@ -143,6 +161,7 @@ int aux_lv_evdev_open(
 	bool capabilities=false;
 	bool abs_axes=false;
 	if(!input||!path||!path[0]||!width||!height){errno=EINVAL;return -1;}
+	if(width>INT32_MAX||height>INT32_MAX){errno=EOVERFLOW;return -1;}
 	memset(input,0,sizeof(*input));
 	input->fd=-1;
 	input->width=width;
