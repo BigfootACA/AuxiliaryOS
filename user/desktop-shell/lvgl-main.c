@@ -147,6 +147,10 @@ typedef struct shell_state{
 	bool launcher_open;
 	bool once;
 	bool running;
+	bool alt_pressed;
+	bool ctrl_pressed;
+	bool meta_pressed;
+	bool shift_pressed;
 	shell_app apps[SHELL_MAX_APPS];
 	size_t app_count;
 	shell_input_option pending_inputs[SHELL_MAX_INPUTS];
@@ -179,6 +183,11 @@ static int32_t shell_launcher_pointer_x;
 static int32_t shell_launcher_pointer_y;
 static shell_state shell_main;
 static aux_lv_evdev shell_inputs[SHELL_MAX_INPUTS];
+
+static int shell_handle_key(
+	shell_state*state,uint16_t code,int32_t value,bool forward
+);
+static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 
 static const shell_app shell_default_apps[]={
 	{"Terminal","/bin/terminal"},
@@ -621,6 +630,9 @@ static int shell_open_inputs(shell_state*state){
 			&shell_inputs[state->input_count++],option->path,
 			state->width,state->height
 		)<0)return -1;
+		aux_lv_evdev_set_key_handler(
+			&shell_inputs[state->input_count-1],shell_evdev_key,state
+		);
 	}
 	return 0;
 }
@@ -854,6 +866,19 @@ static bool shell_panel_pointer_down;
 static int32_t shell_panel_pointer_x,shell_panel_pointer_y;
 
 static void shell_panel_handle_event(const struct window_event*event){
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
+		(void)shell_handle_key(
+			&shell_main,event->input.input_code,event->input.input_value,false
+		);
+		return;
+	}
+	if(event->type==WINDOW_EVENT_KEYBOARD_RESET){
+		shell_main.alt_pressed=false;
+		shell_main.ctrl_pressed=false;
+		shell_main.meta_pressed=false;
+		shell_main.shift_pressed=false;
+		return;
+	}
 	if(event->type==WINDOW_EVENT_POINTER_BUTTON&&
 		(event->input.input_code==BTN_LEFT||event->input.input_code==BTN_TOUCH)){
 		int32_t x=(int32_t)event->input.local_x;
@@ -1199,6 +1224,160 @@ static void shell_search_changed(lv_event_t*event){
 		shell_refresh_mobile_workspace(&shell_main);
 	else if(shell_main.ui_mode==SHELL_MODE_DESKTOP&&shell_main.launcher_open)
 		shell_refresh_desktop_launcher(&shell_main);
+}
+
+static bool shell_key_printable(
+	const shell_state*state,uint16_t code,char*value
+){
+	static const char shifted_digits[]="!@#$%^&*()";
+	char character;
+	if(code>=KEY_A&&code<=KEY_Z){
+		character=(char)('a'+code-KEY_A);
+		if(state->shift_pressed)character=(char)(character-'a'+'A');
+		*value=character;
+		return true;
+	}
+	if(code>=KEY_1&&code<=KEY_9){
+		*value=state->shift_pressed?shifted_digits[code-KEY_1]:(char)('1'+code-KEY_1);
+		return true;
+	}
+	switch(code){
+	case KEY_0:*value=state->shift_pressed?')':'0';return true;
+	case KEY_SPACE:*value=' ';return true;
+	case KEY_MINUS:*value=state->shift_pressed?'_':'-';return true;
+	case KEY_EQUAL:*value=state->shift_pressed?'+':'=';return true;
+	case KEY_LEFTBRACE:*value=state->shift_pressed?'{':'[';return true;
+	case KEY_RIGHTBRACE:*value=state->shift_pressed?'}':']';return true;
+	case KEY_BACKSLASH:*value=state->shift_pressed?'|':'\\';return true;
+	case KEY_SEMICOLON:*value=state->shift_pressed?':':';';return true;
+	case KEY_APOSTROPHE:*value=state->shift_pressed?'\"':'\'';return true;
+	case KEY_GRAVE:*value=state->shift_pressed?'~':'`';return true;
+	case KEY_COMMA:*value=state->shift_pressed?'<':',';return true;
+	case KEY_DOT:*value=state->shift_pressed?'>':'.';return true;
+	case KEY_SLASH:*value=state->shift_pressed?'?':'/';return true;
+	default:return false;
+	}
+}
+
+static int shell_search_key(shell_state*state,uint16_t code){
+	char query[SHELL_QUERY_MAX+1],value;
+	size_t length;
+	if(!state)return 0;
+	length=strlen(state->search_query);
+	if(code==KEY_BACKSPACE){
+		if(!length)return 1;
+		memcpy(query,state->search_query,length);
+		query[--length]=0;
+	}else{
+		if(!shell_key_printable(state,code,&value))return 0;
+		if(length>=sizeof(query)-1)return 1;
+		memcpy(query,state->search_query,length);
+		query[length]=value,query[length+1]=0;
+	}
+	strcpy(state->search_query,query);
+	shell_filter_apps(state);
+	if(state->mobile_view==SHELL_MOBILE_HOME)
+		shell_refresh_mobile_workspace(state);
+	else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
+		shell_refresh_desktop_launcher(state);
+	return 1;
+}
+
+static int shell_cycle_window(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	size_t count=0,first=SIZE_MAX,current=SIZE_MAX,next=SIZE_MAX;
+	if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
+	for(size_t index=0;index<count;index++){
+		const char*title=windows[index].title;
+		if(!title[0]||!strcmp(title,SHELL_LAUNCHER_TITLE)||!strcmp(title,"Desktop Shell"))
+			continue;
+		if(first==SIZE_MAX)first=index;
+		if(windows[index].id==state->active_window_id)current=index;
+	}
+	if(first==SIZE_MAX){
+		free(windows);
+		return 0;
+	}
+	if(current==SIZE_MAX)next=first;
+	else for(size_t offset=1;offset<=count;offset++){
+		size_t index=(current+offset)%count;
+		const char*title=windows[index].title;
+		if(title[0]&&strcmp(title,SHELL_LAUNCHER_TITLE)&&strcmp(title,"Desktop Shell")){
+			next=index;
+			break;
+		}
+	}
+	if(next==SIZE_MAX){
+		free(windows);
+		return 0;
+	}
+	if(gui_wm_client_activate(state->socket_path,windows[next].id)<0){
+		free(windows);
+		return -1;
+	}
+	state->active_window_id=windows[next].id;
+	strncpy(state->active_title,windows[next].title,sizeof(state->active_title)-1);
+	state->active_title[sizeof(state->active_title)-1]=0;
+	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS)
+		shell_go_app(state,state->active_window_id,state->active_title);
+	free(windows);
+	return 0;
+}
+
+static int shell_handle_key(
+	shell_state*state,uint16_t code,int32_t value,bool forward
+){
+	bool pressed=value!=0;
+	if(!state||value<0||value>2){errno=EINVAL;return -1;}
+	switch(code){
+	case KEY_LEFTALT:
+	case KEY_RIGHTALT:state->alt_pressed=pressed;break;
+	case KEY_LEFTCTRL:
+	case KEY_RIGHTCTRL:state->ctrl_pressed=pressed;break;
+	case KEY_LEFTMETA:
+	case KEY_RIGHTMETA:state->meta_pressed=pressed;break;
+	case KEY_LEFTSHIFT:
+	case KEY_RIGHTSHIFT:state->shift_pressed=pressed;break;
+	}
+	if(value==1){
+		if(code==KEY_Q&&state->ctrl_pressed&&state->alt_pressed){
+			state->running=false;
+			shell_stopping=1;
+			return 0;
+		}
+		if(code==KEY_TAB&&state->alt_pressed)return shell_cycle_window(state);
+		if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
+			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
+			else{
+				shell_launcher_want=!state->launcher_open;
+				shell_launcher_want_valid=true;
+			}
+			return 0;
+		}
+		if(code==KEY_HOMEPAGE||code==KEY_HOME){
+			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
+			return 0;
+		}
+		if(code==KEY_BACK||code==KEY_ESC){
+			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_back(NULL);
+			else if(state->launcher_open){
+				shell_set_launcher_open(state,false);
+				shell_launcher_want=false;
+				shell_launcher_want_valid=false;
+			}
+			return 0;
+		}
+		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME&&
+			shell_search_key(state,code))return 0;
+	}
+	if(!forward)return 0;
+	if(gui_wm_client_inject_key(state->socket_path,code,pressed)<0)
+		return -1;
+	return 0;
+}
+
+static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
+	return shell_handle_key(opaque,code,value,true);
 }
 
 static void shell_search_focus(lv_event_t*event){
