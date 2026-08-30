@@ -19,7 +19,6 @@
 
 static int epoll_sysret(intn_t value){
 	if(value<0){errno=(int)-value;return -1;}
-	errno=0;
 	return (int)value;
 }
 
