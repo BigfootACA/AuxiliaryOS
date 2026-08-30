@@ -283,8 +283,13 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	input_handler*handler;
 	input_handler*grab;
 	unsigned index;
+	int r;
 	if(unlikely(!dev))return;
-	if(type!=EV_SYN&&!input_test_capability(dev,type,code))return;
+	if((r=input_device_get(dev))!=0)return;
+	if(type!=EV_SYN&&!input_test_capability(dev,type,code)){
+		input_device_put(dev);
+		return;
+	}
 	event=(input_event_data){
 		.timestamp_ms=timer_read_milliseconds(),
 		.type=(uint16_t)type,
@@ -294,6 +299,7 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	spinlock_lock(&dev->event_lock);
 	if(unlikely(!dev->registered||!dev->events)){
 		spinlock_unlock(&dev->event_lock);
+		input_device_put(dev);
 		return;
 	}
 	event.sequence=dev->event_sequence++;
@@ -332,6 +338,7 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	for(;handler;handler=grab?NULL:handler->next)
 		if(handler_matches(handler,dev))
 			handler->event(dev,type,code,value,handler->data);
+	input_device_put(dev);
 }
 
 void input_report_key(input_dev*dev,unsigned code,bool pressed){
