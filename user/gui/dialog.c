@@ -250,7 +250,10 @@ int gui_dialog_move_focus(gui_dialog*dialog,int direction){
 	if(!dialog->button_count)return 0;
 	if(dialog->focused>=dialog->button_count)dialog->focused=GUI_DIALOG_NO_ACTION;
 	if(direction>0){
-		size_t start=dialog->focused==GUI_DIALOG_NO_ACTION?0:dialog->focused+1;
+		size_t start;
+		if(dialog->focused==GUI_DIALOG_NO_ACTION)start=0;
+		else if(dialog->focused==SIZE_MAX-1)start=dialog->button_count;
+		else start=dialog->focused+1;
 		if(gui_dialog_find_forward(dialog,start,1,&target)<0)return -1;
 		if(target==GUI_DIALOG_NO_ACTION)gui_dialog_find_forward(dialog,0,1,&target);
 	}else{
