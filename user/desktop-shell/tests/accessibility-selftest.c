@@ -132,6 +132,12 @@ static void test_desktop_tree(void){
 		DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_APPS_ID);
 	check(node&&node->state&GUI_ACCESSIBILITY_STATE_HIDDEN,
 		"desktop application list is hidden beneath the open launcher");
+	node=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_QUERY_ID);
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_READ_ONLY)&&
+		!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		node->actions&GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		"open launcher exposes an editable, focusable application search field");
 	event=action_event(DESKTOP_SHELL_ACCESSIBILITY_APP_BASE,
 		WINDOW_ACCESSIBILITY_ACTION_FOCUS);
 	check(desktop_shell_accessibility_handle_event(

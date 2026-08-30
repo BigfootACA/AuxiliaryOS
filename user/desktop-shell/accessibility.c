@@ -241,7 +241,7 @@ int desktop_shell_accessibility_build(
 		accessibility,DESKTOP_SHELL_ACCESSIBILITY_QUERY_ID,
 		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
 		shell->layout.launcher_query,"Application search",shell->launcher_query,
-		NULL,GUI_ACCESSIBILITY_STATE_READ_ONLY,app_list_visible,false
+		NULL,0,app_list_visible,false
 	)<0)return -1;
 	for(size_t index=0;index<shell->desktop_count;index++){
 		bool visible=desktop&&!gui_rect_empty(&shell->layout.desktops[index]);
