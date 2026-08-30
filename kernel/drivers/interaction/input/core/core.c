@@ -24,10 +24,45 @@
 
 static input_dev*input_devices;
 static input_handler*input_handlers;
+static unsigned input_handler_count;
 static spinlock input_lock=spinlock_initiator;
+
+#define INPUT_HANDLER_MAX 64U
 
 static bool handler_matches(input_handler*handler,input_dev*dev){
 	return !handler->match||handler->match(dev,handler->data);
+}
+
+static bool input_handler_get_locked(input_handler*handler){
+	if(!handler||!handler->registered)return false;
+	if(!handler->callbacks)completion_reinit(&handler->callbacks_idle);
+	handler->callbacks++;
+	return true;
+}
+
+static void input_handler_put(input_handler*handler){
+	bool idle=false;
+	if(!handler)return;
+	spinlock_lock(&input_lock);
+	if(handler->callbacks)idle=--handler->callbacks==0;
+	spinlock_unlock(&input_lock);
+	if(idle)complete_all(&handler->callbacks_idle);
+}
+
+static size_t input_handler_snapshot_locked(input_handler**snapshot){
+	size_t count=0;
+	if(!snapshot)return 0;
+	for(input_handler*handler=input_handlers;handler;handler=handler->next){
+		if(unlikely(count>=INPUT_HANDLER_MAX))break;
+		if(input_handler_get_locked(handler))snapshot[count++]=handler;
+	}
+	return count;
+}
+
+static input_dev*input_device_next_locked(input_dev*dev){
+	input_dev*next=dev?dev->next:input_devices;
+	if(next&&input_device_get(next)!=0)return NULL;
+	return next;
 }
 
 static uint64_t*capability_bitmap(input_dev*dev,unsigned type,unsigned code,unsigned*maximum){
@@ -75,7 +110,8 @@ int input_set_abs_params(input_dev*dev,unsigned code,int minimum,int maximum,int
 
 int input_register_device(input_dev*dev){
 	input_dev*it;
-	input_handler*handler;
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	size_t handler_count;
 	input_event_data*events;
 	int r;
 	if(unlikely(!dev||!dev->name||!dev->name[0]))RET(EINVAL);
@@ -118,22 +154,27 @@ int input_register_device(input_dev*dev){
 	dev->registered=true;
 	spinlock_unlock(&dev->event_lock);
 	dev->next=input_devices,input_devices=dev;
-	handler=input_handlers;
+	handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_unlock(&input_lock);
-	for(;handler;handler=handler->next)
+	for(size_t i=0;i<handler_count;i++){
+		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&handler->connect){
-			int r=handler->connect(dev,handler->data);
+			r=handler->connect(dev,handler->data);
 			if(r){
+				for(size_t j=i;j<handler_count;j++)input_handler_put(handlers[j]);
 				input_unregister_device(dev);
 				return r;
 			}
 		}
+		input_handler_put(handler);
+	}
 	return 0;
 }
 
 int input_unregister_device(input_dev*dev){
 	input_dev**at;
-	input_handler*handler;
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	size_t handler_count;
 	input_event_data*events;
 	if(unlikely(!dev))RET(EINVAL);
 	spinlock_lock(&input_lock);
@@ -143,7 +184,7 @@ int input_unregister_device(input_dev*dev){
 		RET(ENOENT);
 	}
 	*at=dev->next,dev->next=NULL;
-	handler=input_handlers;
+	handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_lock(&dev->event_lock);
 	dev->registered=false;
 	events=dev->events;
@@ -161,9 +202,12 @@ int input_unregister_device(input_dev*dev){
 			r=wait_for_completion(&dev->users_idle);
 		}while(r==EINTR);
 	}
-	for(;handler;handler=handler->next)
+	for(size_t i=0;i<handler_count;i++){
+		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&handler->disconnect)
 			handler->disconnect(dev,handler->data);
+		input_handler_put(handler);
+	}
 	spinlock_lock(&dev->event_lock);
 	dev->events=NULL;
 	dev->event_head=dev->event_count=0;
@@ -206,26 +250,42 @@ input_dev*input_find_device(const char*name){
 }
 
 int input_register_handler(input_handler*handler){
-	input_handler*it;
 	input_dev*dev;
 	if(unlikely(!handler||!handler->event))RET(EINVAL);
 	spinlock_lock(&input_lock);
-	for(it=input_handlers;it;it=it->next)if(it==handler)break;
-	if(it||handler->registered){
+	for(input_handler*it=input_handlers;it;it=it->next)if(it==handler){
 		spinlock_unlock(&input_lock);
 		RET(EEXIST);
 	}
-	handler->next=input_handlers,input_handlers=handler,handler->registered=true;
-	dev=input_devices;
+	if(handler->registered||handler->unregistering||input_handler_count>=INPUT_HANDLER_MAX){
+		spinlock_unlock(&input_lock);
+		RET(handler->unregistering?EBUSY:handler->registered?EEXIST:ENOSPC);
+	}
+	completion_init(&handler->callbacks_idle,"input-handler");
+	handler->callbacks=0,handler->unregistering=false;
+	handler->next=input_handlers,input_handlers=handler;
+	handler->registered=true,input_handler_count++;
+	input_handler_get_locked(handler);
+	dev=input_device_next_locked(NULL);
 	spinlock_unlock(&input_lock);
-	for(;dev;dev=dev->next)
+	for(;dev;){
+		input_dev*next;
+		spinlock_lock(&input_lock);
+		next=input_device_next_locked(dev);
+		spinlock_unlock(&input_lock);
 		if(handler_matches(handler,dev)&&handler->connect){
 			int r=handler->connect(dev,handler->data);
+			input_device_put(dev);
 			if(r){
+				if(next)input_device_put(next);
+				input_handler_put(handler);
 				input_unregister_handler(handler);
 				return r;
 			}
-		}
+		}else input_device_put(dev);
+		dev=next;
+	}
+	input_handler_put(handler);
 	return 0;
 }
 
@@ -239,21 +299,45 @@ int input_unregister_handler(input_handler*handler){
 		spinlock_unlock(&input_lock);
 		RET(ENOENT);
 	}
-	*at=handler->next,handler->next=NULL,handler->registered=false;
-	dev=input_devices;
-	for(input_dev*current=dev;current;current=current->next)
+	*at=handler->next,handler->registered=false,handler->unregistering=true;
+	input_handler_count--;
+	for(input_dev*current=input_devices;current;current=current->next)
 		if(current->grab==handler)current->grab=NULL;
 	spinlock_unlock(&input_lock);
-	for(;dev;dev=dev->next)
+	for(;;){
+		unsigned callbacks;
+		spinlock_lock(&input_lock);
+		callbacks=handler->callbacks;
+		spinlock_unlock(&input_lock);
+		if(!callbacks)break;
+		do{
+			int r=wait_for_completion(&handler->callbacks_idle);
+			if(r!=EINTR)break;
+		}while(true);
+	}
+	spinlock_lock(&input_lock);
+	dev=input_device_next_locked(NULL);
+	spinlock_unlock(&input_lock);
+	for(;dev;){
+		input_dev*next;
+		spinlock_lock(&input_lock);
+		next=input_device_next_locked(dev);
+		spinlock_unlock(&input_lock);
 		if(handler_matches(handler,dev)&&handler->disconnect)
 			handler->disconnect(dev,handler->data);
+		input_device_put(dev);
+		dev=next;
+	}
+	spinlock_lock(&input_lock);
+	handler->unregistering=false;
+	spinlock_unlock(&input_lock);
 	return 0;
 }
 
 int input_grab_device(input_dev*dev,input_handler*handler){
 	if(unlikely(!dev||!handler))return EINVAL;
 	spinlock_lock(&input_lock);
-	if(!dev->registered){
+	if(!dev->registered||!handler->registered){
 		spinlock_unlock(&input_lock);
 		return ENODEV;
 	}
@@ -280,8 +364,8 @@ int input_release_device(input_dev*dev,input_handler*handler){
 
 void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	input_event_data event;
-	input_handler*handler;
-	input_handler*grab;
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	size_t handler_count=0;
 	unsigned index;
 	int r;
 	if(unlikely(!dev))return;
@@ -332,12 +416,16 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 	dev->events[index]=event,dev->event_count++;
 	spinlock_unlock(&dev->event_lock);
 	spinlock_lock(&input_lock);
-	grab=dev->grab;
-	handler=grab?:input_handlers;
+	if(dev->grab){
+		if(input_handler_get_locked(dev->grab))handlers[handler_count++]=dev->grab;
+	}else handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_unlock(&input_lock);
-	for(;handler;handler=grab?NULL:handler->next)
+	for(size_t i=0;i<handler_count;i++){
+		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev))
 			handler->event(dev,type,code,value,handler->data);
+		input_handler_put(handler);
+	}
 	input_device_put(dev);
 }
 

@@ -443,7 +443,10 @@ struct input_handler{
 	input_event_fn event;
 	void*data;
 	input_handler*next;
+	completion callbacks_idle;
+	unsigned callbacks;
 	bool registered;
+	bool unregistering;
 };
 
 extern int input_register_device(input_dev*dev);
