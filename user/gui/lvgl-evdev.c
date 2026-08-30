@@ -95,7 +95,10 @@ static int aux_lv_evdev_handle(
 		if(event->code==BTN_LEFT||event->code==BTN_TOUCH){
 			input->pending_pressed=event->value!=0;
 			input->pending=true;
-		}
+		}else if(input->key_handler)
+			return input->key_handler(
+				input->key_handler_opaque,event->code,event->value
+			);
 		return 0;
 	default:return 0;
 	}
@@ -130,11 +133,21 @@ int aux_lv_evdev_open(
 	return 0;
 }
 
+void aux_lv_evdev_set_key_handler(
+	aux_lv_evdev*input,int(*handler)(void*opaque,uint16_t code,int32_t value),void*opaque
+){
+	if(!input)return;
+	input->key_handler=handler;
+	input->key_handler_opaque=opaque;
+}
+
 void aux_lv_evdev_close(aux_lv_evdev*input){
 	if(!input)return;
 	if(input->fd>=0)(void)close(input->fd);
 	input->fd=-1;
 	input->partial_size=0;
+	input->key_handler=NULL;
+	input->key_handler_opaque=NULL;
 }
 
 int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window){

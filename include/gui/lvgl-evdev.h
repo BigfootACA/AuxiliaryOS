@@ -28,12 +28,17 @@ struct aux_lv_evdev{
 	uint32_t current_slot;
 	uint8_t partial[sizeof(struct input_event)];
 	size_t partial_size;
+	int(*key_handler)(void*opaque,uint16_t code,int32_t value);
+	void*key_handler_opaque;
 };
 
 typedef struct aux_lv_evdev aux_lv_evdev;
 
 extern int aux_lv_evdev_open(
 	aux_lv_evdev*input,const char*path,uint32_t width,uint32_t height
+);
+extern void aux_lv_evdev_set_key_handler(
+	aux_lv_evdev*input,int(*handler)(void*opaque,uint16_t code,int32_t value),void*opaque
 );
 extern void aux_lv_evdev_close(aux_lv_evdev*input);
 extern int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window);
