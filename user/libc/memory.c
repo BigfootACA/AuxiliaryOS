@@ -55,7 +55,7 @@ extern void __pthread_cancel_unsafe_leave(void);
 static void heap_lock_acquire(void){
 	__pthread_cancel_unsafe_enter();
 	while(__atomic_exchange_n(&heap_lock,1,__ATOMIC_ACQUIRE))
-		syscall(124,0,0,0,0,0,0);
+		__asm__ volatile("yield" ::: "memory");
 }
 
 static void heap_lock_release(void){
