@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"i18n-private.h"
+
+static const gui_i18n_message gui_i18n_catalog[]={
+	{"Settings","Settings","设置"},
+	{"Display","Display","显示"},
+	{"Theme","Theme","主题"},
+	{"Wallpaper","Wallpaper","壁纸"},
+	{"Auto","Auto","自动"},
+	{"Aurora","Aurora","极光"},
+	{"Dusk","Dusk","暮色"},
+	{"Mist","Mist","薄雾"},
+	{"Solid","Solid","纯色"},
+	{"Navigation","Navigation","导航"},
+	{"Lock","Lock","锁屏"},
+	{"About","About","关于"},
+	{"Back","Back","返回"},
+	{"Language","Language","语言"},
+	{"Mode: Auto","Mode: Auto","模式：自动"},
+	{"Mode: Desktop","Mode: Desktop","模式：桌面"},
+	{"Mode: Mobile","Mode: Mobile","模式：移动"},
+	{"Dark","Dark","深色"},
+	{"Light","Light","浅色"},
+	{"High contrast","High contrast","高对比度"},
+	{"Bottom buttons","Bottom buttons","底部按钮"},
+	{"Fullscreen gestures","Fullscreen gestures","全屏手势"},
+	{"Lock enabled","Lock enabled","锁屏已启用"},
+	{"Lock disabled","Lock disabled","锁屏已禁用"},
+	{"Set PIN 1234","Set PIN 1234","设置 PIN 1234"},
+	{"Clear PIN","Clear PIN","清除 PIN"},
+	{"Clear cutout","Clear cutout","清除挖孔"},
+	{"Cutout demo 120,0,80,32","Cutout demo 120,0,80,32","挖孔示例 120,0,80,32"},
+	{"AuxiliaryOS Settings","AuxiliaryOS Settings","AuxiliaryOS 设置"},
+	{"Mobile + desktop shell prefs","Mobile + desktop shell prefs","移动与桌面外壳偏好"},
+	{"English","English","English"},
+	{"Chinese (Simplified)","Chinese (Simplified)","简体中文"},
+	{"Terminal","Terminal","终端"},
+	{"Files","Files","文件"},
+	{"System Monitor","System Monitor","系统监视器"},
+	{"Text Editor","Text Editor","文本编辑器"},
+	{"Calculator","Calculator","计算器"},
+	{"Image Viewer","Image Viewer","图像查看器"},
+	{"Search apps","Search apps","搜索应用"},
+	{"No applications","No applications","没有应用"},
+	{"No notifications","No notifications","没有通知"},
+	{"Clear notifications","Clear notifications","清除通知"},
+	{"Apps","Apps","应用"},
+	{"Home","Home","主页"},
+	{"Recents","Recents","最近"},
+	{"Tasks","Tasks","任务"},
+	{"No open applications","No open applications","没有打开的应用"},
+	{"App","App","应用"},
+	{"Enter PIN","Enter PIN","输入 PIN"},
+	{"Wrong PIN","Wrong PIN","PIN 错误"},
+	{"WiFi","WiFi","Wi‑Fi"},
+	{"Bluetooth","Bluetooth","蓝牙"},
+	{"Mute","Mute","静音"},
+	{"Type here...","Type here...","在此输入…"},
+	{"Open an image from the file manager.","Open an image from the file manager.",
+		"从文件管理器打开图像。"},
+	{"LVGL canvas decode is staged for later.","LVGL canvas decode is staged for later.",
+		"LVGL 画布解码将在后续提供。"},
+	{"CPU / memory charts use /proc when available.","CPU / memory charts use /proc when available.",
+		"CPU/内存图表在可用时使用 /proc。"},
+	{"LVGL host is active.","LVGL host is active.","LVGL 宿主已启用。"},
+	{"AuxiliaryOS terminal (LVGL)","AuxiliaryOS terminal (LVGL)","AuxiliaryOS 终端 (LVGL)"},
+	{"Full PTY session remains available via /bin/sh.","Full PTY session remains available via /bin/sh.",
+		"完整 PTY 会话仍可通过 /bin/sh 使用。"},
+};
+
+const gui_i18n_message*gui_i18n_catalog_entries=gui_i18n_catalog;
+const size_t gui_i18n_catalog_count=sizeof(gui_i18n_catalog)/sizeof(gui_i18n_catalog[0]);
+
+static const gui_i18n_locale_info gui_i18n_locales[]={
+	{"en","English"},
+	{"zh-CN","简体中文"},
+};
+
+const gui_i18n_locale_info*gui_i18n_supported_locales=gui_i18n_locales;
+const size_t gui_i18n_supported_locale_count=sizeof(gui_i18n_locales)/sizeof(gui_i18n_locales[0]);

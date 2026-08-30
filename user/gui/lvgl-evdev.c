@@ -1,0 +1,161 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-evdev.h>
+#include<errno.h>
+#include<string.h>
+#include<unistd.h>
+#include<fcntl.h>
+#include<sys/ioctl.h>
+#include<linux/input.h>
+
+static int32_t aux_lv_evdev_map(
+	int32_t value,int32_t minimum,int32_t maximum,uint32_t span
+){
+	int64_t range,delta,scaled;
+	if(span<=1)return 0;
+	if(maximum<=minimum)return value;
+	range=(int64_t)maximum-minimum;
+	delta=(int64_t)value-minimum;
+	if(delta<0)delta=0;
+	if(delta>range)delta=range;
+	scaled=(delta*(int64_t)(span-1)+range/2)/range;
+	if(scaled>INT32_MAX)return (int32_t)(span-1);
+	return (int32_t)scaled;
+}
+
+static void aux_lv_evdev_abs_x(aux_lv_evdev*input,int32_t value){
+	if(input->has_abs)
+		input->pending_x=aux_lv_evdev_map(
+			value,input->abs_x_min,input->abs_x_max,input->width
+		);
+	else input->pending_x=value;
+	input->pending=true;
+}
+
+static void aux_lv_evdev_abs_y(aux_lv_evdev*input,int32_t value){
+	if(input->has_abs)
+		input->pending_y=aux_lv_evdev_map(
+			value,input->abs_y_min,input->abs_y_max,input->height
+		);
+	else input->pending_y=value;
+	input->pending=true;
+}
+
+static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
+	if(!input->pending)return 0;
+	aux_lv_window_inject_pointer(
+		window,input->pending_x,input->pending_y,input->pending_pressed
+	);
+	input->pending=false;
+	return 0;
+}
+
+static int aux_lv_evdev_handle(
+	aux_lv_evdev*input,aux_lv_window*window,const struct input_event*event
+){
+	switch(event->type){
+	case EV_SYN:
+		if(event->code==SYN_REPORT)return aux_lv_evdev_sync(input,window);
+		if(event->code==SYN_DROPPED){
+			input->pending=false;
+			input->pending_pressed=false;
+			input->touch_active=false;
+			aux_lv_window_inject_pointer(window,input->pending_x,input->pending_y,false);
+		}
+		return 0;
+	case EV_ABS:
+		if(event->code==ABS_X)aux_lv_evdev_abs_x(input,event->value);
+		else if(event->code==ABS_Y)aux_lv_evdev_abs_y(input,event->value);
+		else if(event->code==ABS_MT_SLOT){
+			if(event->value<0)return -1;
+			input->current_slot=(uint32_t)event->value;
+		}else if(event->code==ABS_MT_POSITION_X){
+			if(!input->touch_active||input->current_slot==input->touch_slot)
+				aux_lv_evdev_abs_x(input,event->value);
+		}else if(event->code==ABS_MT_POSITION_Y){
+			if(!input->touch_active||input->current_slot==input->touch_slot)
+				aux_lv_evdev_abs_y(input,event->value);
+		}else if(event->code==ABS_MT_TRACKING_ID){
+			if(event->value>=0&&!input->touch_active){
+				input->touch_active=true;
+				input->touch_slot=input->current_slot;
+				input->pending_pressed=true;
+				input->pending=true;
+			}else if(
+				event->value<0&&input->touch_active&&
+				input->current_slot==input->touch_slot
+			){
+				input->touch_active=false;
+				input->pending_pressed=false;
+				input->pending=true;
+			}
+		}
+		return 0;
+	case EV_KEY:
+		if(event->code==BTN_LEFT||event->code==BTN_TOUCH){
+			input->pending_pressed=event->value!=0;
+			input->pending=true;
+		}
+		return 0;
+	default:return 0;
+	}
+}
+
+int aux_lv_evdev_open(
+	aux_lv_evdev*input,const char*path,uint32_t width,uint32_t height
+){
+	struct input_absinfo x,y;
+	if(!input||!path||!path[0]||!width||!height){errno=EINVAL;return -1;}
+	memset(input,0,sizeof(*input));
+	input->fd=-1;
+	input->width=width;
+	input->height=height;
+	if((input->fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
+	if(ioctl(input->fd,EVIOCGABS(ABS_X),&x)==0&&ioctl(input->fd,EVIOCGABS(ABS_Y),&y)==0){
+		input->abs_x_min=x.minimum;
+		input->abs_x_max=x.maximum;
+		input->abs_y_min=y.minimum;
+		input->abs_y_max=y.maximum;
+		input->has_abs=true;
+	}else if(
+		ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_X),&x)==0&&
+		ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_Y),&y)==0
+	){
+		input->abs_x_min=x.minimum;
+		input->abs_x_max=x.maximum;
+		input->abs_y_min=y.minimum;
+		input->abs_y_max=y.maximum;
+		input->has_abs=true;
+	}
+	return 0;
+}
+
+void aux_lv_evdev_close(aux_lv_evdev*input){
+	if(!input)return;
+	if(input->fd>=0)(void)close(input->fd);
+	input->fd=-1;
+	input->partial_size=0;
+}
+
+int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window){
+	int count=0;
+	if(!input||!window||input->fd<0){errno=EINVAL;return -1;}
+	for(;;){
+		struct input_event event;
+		size_t remaining=sizeof(struct input_event)-input->partial_size;
+		ssize_t length=read(input->fd,input->partial+input->partial_size,remaining);
+		if(length<0){
+			if(errno==EINTR)continue;
+			if(errno==EAGAIN||errno==EWOULDBLOCK)return count;
+			return -1;
+		}
+		if(!length){errno=EPIPE;return -1;}
+		if((size_t)length>remaining){errno=EPROTO;return -1;}
+		input->partial_size+=(size_t)length;
+		if(input->partial_size<sizeof(struct input_event))continue;
+		memcpy(&event,input->partial,sizeof(event));
+		if(aux_lv_evdev_handle(input,window,&event)<0)return -1;
+		input->partial_size=0;
+		count++;
+	}
+}

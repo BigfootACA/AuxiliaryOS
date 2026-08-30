@@ -332,33 +332,42 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 
 int shell_prefs_save(const shell_prefs*prefs,const char*path){
 	FILE*file;
-	char temporary[SHELL_PREFS_PATH_MAX];
+	char*temporary;
 	const char*destination=path&&path[0]?path:SHELL_PREFS_PATH_DEFAULT;
-	size_t destination_length;
+	size_t destination_length,temporary_size;
 	int fd,saved;
 	ssize_t written;
 	if(!prefs){errno=EINVAL;return -1;}
 	if(!destination[0]||shell_prefs_validate(prefs)<0)return -1;
 	destination_length=strlen(destination);
-	if(destination_length>sizeof(temporary)-sizeof(".tmp.XXXXXX")){
+	if(destination_length>SHELL_PREFS_PATH_MAX-sizeof(".tmp.XXXXXX")){
 		errno=ENAMETOOLONG;
 		return -1;
 	}
-	if(
-		snprintf(
-			temporary,sizeof(temporary),"%s.tmp.XXXXXX",destination
-		)<0
-	){
+	temporary_size=destination_length+sizeof(".tmp.XXXXXX");
+	temporary=malloc(temporary_size);
+	if(!temporary){
+		errno=ENOMEM;
+		return -1;
+	}
+	if(snprintf(temporary,temporary_size,"%s.tmp.XXXXXX",destination)<0){
+		free(temporary);
 		errno=EOVERFLOW;
 		return -1;
 	}
 	fd=mkstemp(temporary);
-	if(fd<0)return -1;
+	if(fd<0){
+		saved=errno;
+		free(temporary);
+		errno=saved;
+		return -1;
+	}
 	file=fdopen(fd,"w");
 	if(!file){
 		saved=errno;
 		(void)close(fd);
 		(void)unlink(temporary);
+		free(temporary);
 		errno=saved;
 		return -1;
 	}
@@ -397,20 +406,24 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		saved=errno?errno:EIO;
 		(void)fclose(file);
 		(void)unlink(temporary);
+		free(temporary);
 		errno=saved;
 		return -1;
 	}
 	if(fclose(file)<0){
 		saved=errno?errno:EIO;
 		(void)unlink(temporary);
+		free(temporary);
 		errno=saved;
 		return -1;
 	}
 	if(rename(temporary,destination)<0){
 		saved=errno;
 		(void)unlink(temporary);
+		free(temporary);
 		errno=saved;
 		return -1;
 	}
+	free(temporary);
 	return 0;
 }

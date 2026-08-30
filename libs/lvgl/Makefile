@@ -1,0 +1,50 @@
+# LVGL 9.2.2 shared library for AuxiliaryOS userspace.
+
+lvgl-src-root := $(TOPDIR)/libs/lvgl/src
+
+lvgl-sources := $(shell find $(lvgl-src-root) -name '*.c' \
+	! -path '$(lvgl-src-root)/drivers/*' \
+	! -path '$(lvgl-src-root)/libs/*' \
+	! -name 'lv_freertos.c' \
+	! -name 'lv_pthread.c' \
+	! -name 'lv_rtthread.c' \
+	! -name 'lv_windows.c' \
+	! -name 'lv_cmsis_rtos2.c' \
+	! -name 'lv_mqx.c' \
+	| sort) \
+	$(wildcard $(lvgl-src-root)/libs/bin_decoder/*.c) \
+	$(wildcard $(lvgl-src-root)/libs/tiny_ttf/*.c)
+
+target-libs-lvgl := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(lvgl-sources))
+target-libs-lvgl += $(O)/user/gui/fonts/liberation_sans_lat_ttf.c.o
+
+target-flags-libs-lvgl += \
+	-fPIC \
+	-DUSER \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src \
+	-Wno-unused-parameter \
+	-Wno-unused-function \
+	-Wno-unused-variable \
+	-Wno-missing-field-initializers \
+	-Wno-cast-function-type \
+	-Wno-empty-body \
+	-Wno-char-subscripts \
+	-Wno-sign-compare \
+	-Wno-maybe-uninitialized \
+	-Wno-stringop-overflow \
+	-Wno-strict-aliasing
+
+target-flags-libs-lvgl-src-libs-tiny_ttf-lv_tiny_ttf.c.o += -Werror=stack-usage=65536
+
+$(O)/libs/lvgl/builtin.a: $(target-libs-lvgl)
+
+target-flags-user-liblvgl.so += \
+	-Wl,-soname,liblvgl.so \
+	-Wl,--hash-style=sysv
+
+$(O)/user/liblvgl.so: $(target-libs-lvgl) $(O)/user/libc.so
+target-user += $(O)/user/liblvgl.stripped.so
+target-user-lvgl := $(O)/user/liblvgl.so

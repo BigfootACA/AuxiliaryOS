@@ -1,0 +1,711 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-window.h>
+#include<gui/lvgl-fonts.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<lvgl.h>
+#include<sys/window.h>
+#include<linux/input-event-codes.h>
+
+struct aux_lv_window{
+	gui_window_client client;
+	lv_display_t*display;
+	lv_indev_t*pointer;
+	lv_indev_t*keypad;
+	uint32_t window_id;
+	uint32_t width;
+	uint32_t height;
+	int32_t pointer_x;
+	int32_t pointer_y;
+	int32_t click_x;
+	int32_t click_y;
+	bool pointer_pressed;
+	bool pointer_active;
+	bool click_pending;
+	uint32_t last_key;
+	bool key_pressed;
+	bool key_active;
+	bool alive;
+	bool needs_present;
+	bool skip_flush_ioctl;
+	bool partial_flush;
+	uint8_t*partial;
+	uint32_t partial_bytes;
+};
+
+static bool aux_lv_ready;
+static uint32_t aux_lv_millis;
+
+int aux_lv_init(void){
+	if(aux_lv_ready)return 0;
+	lv_init();
+	aux_lv_millis=0;
+	aux_lv_ready=true;
+	return 0;
+}
+
+void aux_lv_deinit(void){
+	if(!aux_lv_ready)return;
+	lv_deinit();
+	aux_lv_ready=false;
+}
+
+void aux_lv_tick(uint32_t milliseconds){
+	aux_lv_millis+=milliseconds;
+	lv_tick_inc(milliseconds);
+}
+
+void aux_lv_timer_handler(void){
+	lv_timer_handler();
+}
+
+static void aux_lv_flush(
+	lv_display_t*display,const lv_area_t*area,uint8_t*px_map
+){
+	aux_lv_window*window=lv_display_get_user_data(display);
+	gui_rect damage;
+	if(!window||!window->alive){
+		lv_display_flush_ready(display);
+		return;
+	}
+	if(window->partial&&px_map&&area){
+		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
+		const uint8_t*src=px_map;
+		int32_t y;
+		int32_t row_bytes=(int32_t)(area->x2-area->x1+1)*4;
+		if(dst_base&&row_bytes>0&&area->x1>=0&&(uint32_t)area->x2<window->width){
+			for(y=area->y1;y<=area->y2;y++){
+				if(y>=0&&(uint32_t)y<window->height){
+					memcpy(
+						dst_base+((size_t)y*window->width+(size_t)area->x1)*4U,
+						src,(size_t)row_bytes
+					);
+				}
+				src+=(size_t)row_bytes;
+			}
+		}
+	}
+	damage=(gui_rect){
+		.x=area->x1,
+		.y=area->y1,
+		.width=(uint32_t)(area->x2-area->x1+1),
+		.height=(uint32_t)(area->y2-area->y1+1),
+	};
+	/*
+	 * DIRECT single-buffer waits with `while(flushing)` unless a wait cb
+	 * exists. Mark ready before the ioctl so a re-entered refresh cannot
+	 * spin on this thread. PARTIAL copies into the window first.
+	 */
+	window->needs_present=true;
+	lv_display_flush_ready(display);
+	if(!window->skip_flush_ioctl)
+		(void)gui_window_client_damage(&window->client,&damage,0);
+}
+
+static void aux_lv_flush_wait(lv_display_t*display){
+	(void)display;
+}
+
+static void aux_lv_pointer_park(aux_lv_window*window){
+	if(!window)return;
+	window->pointer_pressed=false;
+	window->pointer_active=false;
+}
+
+static void aux_lv_pointer_read(lv_indev_t*indev,lv_indev_data_t*data){
+	aux_lv_window*window=lv_indev_get_user_data(indev);
+	if(!window||!window->pointer_active){
+		data->point.x=window?window->pointer_x:0;
+		data->point.y=window?window->pointer_y:0;
+		data->state=LV_INDEV_STATE_RELEASED;
+		return;
+	}
+	data->point.x=window->pointer_x;
+	data->point.y=window->pointer_y;
+	data->state=window->pointer_pressed?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+}
+
+static void aux_lv_keypad_read(lv_indev_t*indev,lv_indev_data_t*data){
+	aux_lv_window*window=lv_indev_get_user_data(indev);
+	if(!window){
+		data->state=LV_INDEV_STATE_RELEASED;
+		return;
+	}
+	data->key=window->last_key;
+	data->state=window->key_pressed?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+	if(!window->key_pressed)window->key_active=false;
+}
+
+static uint32_t aux_lv_map_key(uint32_t code){
+	static const char letters[]="abcdefghijklmnopqrstuvwxyz";
+	switch(code){
+	case KEY_ENTER:return LV_KEY_ENTER;
+	case KEY_ESC:return LV_KEY_ESC;
+	case KEY_BACKSPACE:return LV_KEY_BACKSPACE;
+	case KEY_TAB:return LV_KEY_NEXT;
+	case KEY_LEFT:return LV_KEY_LEFT;
+	case KEY_RIGHT:return LV_KEY_RIGHT;
+	case KEY_UP:return LV_KEY_UP;
+	case KEY_DOWN:return LV_KEY_DOWN;
+	case KEY_DELETE:return LV_KEY_DEL;
+	case KEY_HOME:return LV_KEY_HOME;
+	case KEY_END:return LV_KEY_END;
+	case KEY_SPACE:return ' ';
+	case KEY_1:return '1';
+	case KEY_2:return '2';
+	case KEY_3:return '3';
+	case KEY_4:return '4';
+	case KEY_5:return '5';
+	case KEY_6:return '6';
+	case KEY_7:return '7';
+	case KEY_8:return '8';
+	case KEY_9:return '9';
+	case KEY_0:return '0';
+	case KEY_MINUS:return '-';
+	case KEY_EQUAL:return '=';
+	case KEY_DOT:return '.';
+	case KEY_COMMA:return ',';
+	case KEY_SLASH:return '/';
+	default:
+		if(code>=KEY_A&&code<=KEY_Z)return (uint32_t)letters[code-KEY_A];
+		return 0;
+	}
+}
+
+static void aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
+	switch(event->type){
+	case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_ENTER:
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		window->pointer_active=true;
+		break;
+	case WINDOW_EVENT_POINTER_LEAVE:
+		aux_lv_pointer_park(window);
+		break;
+	case WINDOW_EVENT_POINTER_BUTTON:
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		window->pointer_active=true;
+		if(event->input.input_code==BTN_LEFT||event->input.input_code==BTN_TOUCH){
+			bool down=event->input.input_value!=0;
+			if(window->pointer_pressed&&!down){
+				window->click_pending=true;
+				window->click_x=window->pointer_x;
+				window->click_y=window->pointer_y;
+			}
+			window->pointer_pressed=down;
+		}
+		break;
+	case WINDOW_EVENT_POINTER_CANCEL:
+		aux_lv_pointer_park(window);
+		break;
+	case WINDOW_EVENT_TOUCH_DOWN:
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		window->pointer_pressed=true;
+		window->pointer_active=true;
+		break;
+	case WINDOW_EVENT_TOUCH_MOTION:
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		window->pointer_active=true;
+		break;
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		window->pointer_x=(int32_t)event->input.local_x;
+		window->pointer_y=(int32_t)event->input.local_y;
+		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP){
+			window->click_pending=true;
+			window->click_x=window->pointer_x;
+			window->click_y=window->pointer_y;
+		}
+		window->pointer_pressed=false;
+		window->pointer_active=false;
+		break;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		if(event->input.input_value){
+			window->last_key=aux_lv_map_key(event->input.input_code);
+			window->key_pressed=window->last_key!=0;
+			window->key_active=window->key_pressed;
+		}else window->key_pressed=false;
+		break;
+	case WINDOW_EVENT_CONFIGURE:
+		if(event->width&&event->height&&
+			(event->width!=window->width||event->height!=window->height)){
+			/*
+			 * Remap first. Updating LVGL resolution before a successful map
+			 * leaves DIRECT-mode drawing past the old buffer and clips glyphs
+			 * and the right edge of app chrome.
+			 */
+			if(gui_window_client_remap(&window->client)==0){
+				size_t need=(size_t)event->width*(size_t)event->height*4U;
+				if(gui_window_client_mapping_size(&window->client)>=need){
+					window->width=event->width;
+					window->height=event->height;
+					lv_display_set_resolution(
+						window->display,(int32_t)window->width,(int32_t)window->height
+					);
+					if(window->partial){
+						uint32_t rows=window->height<32U?window->height:32U;
+						size_t bytes=(size_t)window->width*(size_t)rows*4U;
+						void*next=realloc(window->partial,bytes);
+						if(next){
+							window->partial=next;
+							window->partial_bytes=(uint32_t)bytes;
+							lv_display_set_buffers(
+								window->display,window->partial,NULL,
+								window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
+							);
+						}
+					}else{
+						lv_display_set_buffers(
+							window->display,gui_window_client_pixels(&window->client),NULL,
+							need,LV_DISPLAY_RENDER_MODE_DIRECT
+						);
+					}
+					lv_obj_invalidate(
+						(lv_obj_t*)lv_display_get_screen_active(window->display)
+					);
+					aux_lv_tick(16);
+					if(lv_display_get_refr_timer(window->display))
+						aux_lv_timer_handler();
+				}
+			}
+		}
+		break;
+	case WINDOW_EVENT_DESTROYED:
+		window->alive=false;
+		break;
+	default:break;
+	}
+}
+
+aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
+	aux_lv_window*window;
+	gui_window_create_options create;
+	uint32_t format,id=0;
+	struct window_ioctl_caps caps;
+
+	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
+	if(aux_lv_init()<0)return NULL;
+	window=calloc(1,sizeof(*window));
+	if(!window)return NULL;
+	gui_window_client_init(&window->client);
+	if(options->ops&&gui_window_client_set_ops(
+		&window->client,options->ops,options->ops_opaque
+	)<0)goto fail;
+	if(gui_window_client_open(&window->client,options->output,true)<0)goto fail;
+	if(gui_window_client_get_caps(&window->client,&caps)<0)goto fail;
+	if(options->title&&(caps.features&WINDOW_FEATURE_TITLE)&&
+		gui_window_client_set_title(&window->client,options->title)<0)goto fail;
+	/*
+	 * LVGL's LV_COLOR_FORMAT_ARGB8888 stores pixels as B,G,R,A in memory
+	 * (lv_color32_t). That matches WINDOW_FORMAT_BGRA8888 on this platform,
+	 * not WINDOW_FORMAT_ARGB8888 (A,R,G,B). Prefer BGRA so antialiased glyphs
+	 * keep correct alpha instead of looking like missing letters.
+	 */
+	if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888))
+		format=WINDOW_FORMAT_BGRA8888;
+	else if(caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888))
+		format=WINDOW_FORMAT_ARGB8888;
+	else{errno=ENOTSUP;goto fail;}
+	create=(gui_window_create_options){
+		.flags=(options->start_hidden?0:WINDOW_CREATE_VISIBLE)|
+			(options->no_input?WINDOW_CREATE_NO_INPUT:0),
+		.id=WINDOW_UAPI_ID_AUTO,
+		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.x=options->x,
+		.y=options->y,
+		.width=options->width,
+		.height=options->height,
+		.border_width=0,
+		.format=format,
+		.border_argb=0,
+		.opacity=UINT8_MAX,
+		.cookie=1,
+	};
+	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
+	if(gui_window_client_map(&window->client)<0)goto fail;
+	{
+		uint32_t*pixels=(uint32_t*)gui_window_client_pixels(&window->client);
+		size_t count=(size_t)options->width*(size_t)options->height;
+		/*
+		 * Fill staging in CPU. blit2d_fill waits on virtio-gpu; a second
+		 * framed app create could hold that lock and freeze the desktop.
+		 */
+		if(pixels){
+			if(options->no_input)memset(pixels,0,count*sizeof(uint32_t));
+			else{
+				for(size_t index=0;index<count;index++)pixels[index]=0xFF1E2430U;
+			}
+		}
+	}
+	window->window_id=id;
+	window->width=options->width;
+	window->height=options->height;
+	window->alive=true;
+	aux_lv_pointer_park(window);
+	if(!options->start_hidden)
+		(void)gui_window_client_present(&window->client,true,0,NULL);
+
+	window->display=lv_display_create((int32_t)options->width,(int32_t)options->height);
+	if(!window->display){errno=ENOMEM;goto fail;}
+	lv_display_set_user_data(window->display,window);
+	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_dpi(
+		window->display,(int32_t)(options->dpi?options->dpi:LV_DPI_DEF)
+	);
+	lv_display_set_flush_cb(window->display,aux_lv_flush);
+	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
+	window->partial_flush=options->partial_flush;
+	if(options->partial_flush){
+		uint32_t rows=options->height<32U?options->height:32U;
+		window->partial_bytes=options->width*rows*4U;
+		window->partial=malloc(window->partial_bytes);
+		if(!window->partial){errno=ENOMEM;goto fail;}
+		lv_display_set_buffers(
+			window->display,window->partial,NULL,
+			window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
+		);
+	}else{
+		lv_display_set_buffers(
+			window->display,gui_window_client_pixels(&window->client),NULL,
+			options->width*options->height*4,LV_DISPLAY_RENDER_MODE_DIRECT
+		);
+	}
+	if(options->start_hidden)aux_lv_window_set_refresh(window,false);
+	/*
+	 * Load faces only. Applying the TinyTTF theme here makes later
+	 * `lv_textarea_create` / `set_text` hang (1011). Callers apply after
+	 * the first unscii present, and skip textarea widgets.
+	 */
+	(void)aux_lv_fonts_init();
+
+	if(!options->no_input){
+		window->pointer=lv_indev_create();
+		lv_indev_set_type(window->pointer,LV_INDEV_TYPE_POINTER);
+		lv_indev_set_read_cb(window->pointer,aux_lv_pointer_read);
+		lv_indev_set_display(window->pointer,window->display);
+		lv_indev_set_user_data(window->pointer,window);
+		{
+			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
+			if(timer)lv_timer_pause(timer);
+		}
+	}
+
+	if(!options->disable_keypad&&!options->no_input){
+		window->keypad=lv_indev_create();
+		lv_indev_set_type(window->keypad,LV_INDEV_TYPE_KEYPAD);
+		lv_indev_set_read_cb(window->keypad,aux_lv_keypad_read);
+		lv_indev_set_display(window->keypad,window->display);
+		lv_indev_set_user_data(window->keypad,window);
+		{
+			lv_timer_t*timer=lv_indev_get_read_timer(window->keypad);
+			if(timer)lv_timer_pause(timer);
+		}
+	}
+	return window;
+
+fail:
+	{
+		int saved=errno;
+		aux_lv_window_destroy(window);
+		errno=saved;
+		return NULL;
+	}
+}
+
+void aux_lv_window_destroy(aux_lv_window*window){
+	if(!window)return;
+	if(window->pointer)lv_indev_delete(window->pointer);
+	if(window->keypad)lv_indev_delete(window->keypad);
+	if(window->display)lv_display_delete(window->display);
+	gui_window_client_close(&window->client);
+	free(window->partial);
+	free(window);
+}
+
+gui_window_client*aux_lv_window_client(aux_lv_window*window){
+	return window?&window->client:NULL;
+}
+
+uint32_t aux_lv_window_id(const aux_lv_window*window){
+	return window?window->window_id:0;
+}
+
+void*aux_lv_window_screen(aux_lv_window*window){
+	return window&&window->display?lv_display_get_screen_active(window->display):NULL;
+}
+
+int aux_lv_window_present(aux_lv_window*window){
+	uint64_t frame=0;
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(!window->needs_present)return 0;
+	if(gui_window_client_present(&window->client,false,0,&frame)<0)return -1;
+	window->needs_present=false;
+	return 0;
+}
+
+int aux_lv_window_present_full(aux_lv_window*window){
+	uint64_t frame=0;
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(gui_window_client_present(&window->client,true,0,&frame)<0)return -1;
+	window->needs_present=false;
+	return 0;
+}
+
+void aux_lv_window_inject_pointer(
+	aux_lv_window*window,int32_t x,int32_t y,bool pressed
+){
+	if(!window||!window->alive)return;
+	if(x<0)x=0;
+	else if((uint32_t)x>=window->width)x=(int32_t)window->width-1;
+	if(y<0)y=0;
+	else if((uint32_t)y>=window->height)y=(int32_t)window->height-1;
+	window->pointer_x=x;
+	window->pointer_y=y;
+	window->pointer_pressed=pressed;
+	window->pointer_active=true;
+}
+
+void aux_lv_window_get_pointer(
+	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
+){
+	if(x)*x=window?window->pointer_x:0;
+	if(y)*y=window?window->pointer_y:0;
+	if(pressed)*pressed=window&&window->pointer_pressed;
+}
+
+bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y){
+	if(!window||!window->click_pending)return false;
+	if(x)*x=window->click_x;
+	if(y)*y=window->click_y;
+	window->click_pending=false;
+	return true;
+}
+
+void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi){
+	if(!window||!window->display||!dpi)return;
+	lv_display_set_dpi(window->display,(int32_t)dpi);
+}
+
+void aux_lv_window_become_default(aux_lv_window*window){
+	if(window&&window->display)lv_display_set_default(window->display);
+}
+
+void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled){
+	lv_timer_t*timer;
+	if(!window||!window->display)return;
+	timer=lv_display_get_refr_timer(window->display);
+	if(!timer)return;
+	if(enabled)lv_timer_resume(timer);
+	else lv_timer_pause(timer);
+}
+
+void aux_lv_window_skip_flush_ioctl(aux_lv_window*window,bool skip){
+	if(window)window->skip_flush_ioctl=skip;
+}
+
+int aux_lv_window_dispatch(aux_lv_window*window){
+	struct window_event event;
+	int ready;
+	unsigned drained=0;
+
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	while((ready=gui_window_client_next_event(&window->client,&event))>0){
+		aux_lv_handle_event(window,&event);
+		if(++drained>=128U)break;
+	}
+	if(ready<0&&errno!=EAGAIN)return -1;
+	return 0;
+}
+
+static int aux_lv_ms_since(const struct timespec*then,const struct timespec*now){
+	return (int)((now->tv_sec-then->tv_sec)*1000L+(now->tv_nsec-then->tv_nsec)/1000000L);
+}
+
+static void aux_lv_sleep_ms(int milliseconds){
+	struct timespec pause;
+	if(milliseconds<=0)return;
+	pause.tv_sec=milliseconds/1000;
+	pause.tv_nsec=(long)(milliseconds%1000)*1000000L;
+	(void)nanosleep(&pause,NULL);
+}
+
+static bool aux_lv_event_needs_indev_sync(uint32_t type){
+	return type==WINDOW_EVENT_POINTER_MOTION||
+		type==WINDOW_EVENT_POINTER_ENTER||
+		type==WINDOW_EVENT_POINTER_BUTTON||
+		type==WINDOW_EVENT_POINTER_LEAVE||
+		type==WINDOW_EVENT_TOUCH_DOWN||
+		type==WINDOW_EVENT_TOUCH_MOTION||
+		type==WINDOW_EVENT_TOUCH_UP;
+}
+
+static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
+	if(!window||!window->pointer)return;
+	window->pointer_pressed=pressed;
+	lv_indev_read(window->pointer);
+}
+
+static void aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
+	bool down;
+	if(event->type==WINDOW_EVENT_FRAME)return;
+	aux_lv_handle_event(window,event);
+	if(!window->pointer||!aux_lv_event_needs_indev_sync(event->type))return;
+	down=window->pointer_pressed;
+	if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_DOWN){
+		aux_lv_sync_pointer(window,false);
+		if(down)aux_lv_sync_pointer(window,true);
+	}else aux_lv_sync_pointer(window,down);
+	aux_lv_tick(1);
+	aux_lv_timer_handler();
+}
+
+static int aux_lv_drain_window_events(aux_lv_window*window){
+	struct window_event event;
+	int ready;
+	unsigned drained=0,skipped=0;
+
+	while((ready=gui_window_client_next_event(&window->client,&event))>0){
+		if(event.type==WINDOW_EVENT_FRAME){
+			if(++skipped>=128U)break;
+			continue;
+		}
+		aux_lv_dispatch_window_event(window,&event);
+		if(++drained>=128U)break;
+	}
+	if(ready<0&&errno!=EAGAIN)return -1;
+	return 0;
+}
+
+int aux_lv_window_dispatch_input(aux_lv_window*window){
+	struct window_event event;
+	int ready;
+	unsigned drained=0,skipped=0;
+
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	while((ready=gui_window_client_next_event(&window->client,&event))>0){
+		if(event.type==WINDOW_EVENT_FRAME){
+			if(++skipped>=128U)break;
+			continue;
+		}
+		aux_lv_handle_event(window,&event);
+		if(window->pointer&&aux_lv_event_needs_indev_sync(event.type)){
+			bool down=window->pointer_pressed;
+			if(event.type==WINDOW_EVENT_POINTER_BUTTON||event.type==WINDOW_EVENT_TOUCH_DOWN){
+				aux_lv_sync_pointer(window,false);
+				if(down)aux_lv_sync_pointer(window,true);
+			}else aux_lv_sync_pointer(window,down);
+		}
+		if(++drained>=128U)break;
+	}
+	if(ready<0&&errno!=EAGAIN)return -1;
+	return 0;
+}
+
+int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
+	struct window_event event;
+	int ready;
+	struct timespec start,now,tick_at,last_present,iter_at;
+	int remaining=timeout_ms;
+	int dt,pace,wait_ms;
+	bool last_present_valid=false;
+	bool flush;
+
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	clock_gettime(CLOCK_MONOTONIC,&start);
+	tick_at=start;
+	for(;;){
+		clock_gettime(CLOCK_MONOTONIC,&iter_at);
+		if(aux_lv_drain_window_events(window)<0)return -1;
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		dt=aux_lv_ms_since(&tick_at,&now);
+		if(dt<1)dt=1;
+		if(dt>32)dt=32;
+		tick_at=now;
+		aux_lv_tick((uint32_t)dt);
+		aux_lv_timer_handler();
+		flush=window->needs_present;
+		if(flush&&last_present_valid){
+			pace=16-aux_lv_ms_since(&last_present,&now);
+			if(pace>0){
+				aux_lv_sleep_ms(pace);
+				clock_gettime(CLOCK_MONOTONIC,&now);
+			}
+		}
+		if(aux_lv_window_present(window)<0)return -1;
+		if(flush){
+			clock_gettime(CLOCK_MONOTONIC,&last_present);
+			last_present_valid=true;
+		}
+		if(!window->alive)return 0;
+		if(timeout_ms==0)return 0;
+		if(timeout_ms>0){
+			remaining=timeout_ms-aux_lv_ms_since(&start,&now);
+			if(remaining<=0)return 0;
+		}
+		/*
+		 * Present queues WINDOW_EVENT_FRAME on this fd. Discard those
+		 * completions and leave the wait loop so a FRAME flood cannot
+		 * pin this function and drop pointer buttons.
+		 */
+		wait_ms=timeout_ms<0?16:(remaining>16?16:remaining);
+		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
+		if(ready>0){
+			if(event.type!=WINDOW_EVENT_FRAME)
+				aux_lv_dispatch_window_event(window,&event);
+			if(aux_lv_drain_window_events(window)<0)return -1;
+		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+		if(timeout_ms!=0){
+			clock_gettime(CLOCK_MONOTONIC,&now);
+			pace=8-aux_lv_ms_since(&iter_at,&now);
+			if(pace>0)aux_lv_sleep_ms(pace);
+		}
+	}
+}
+
+int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
+	struct window_event event;
+	struct timespec start,now;
+	int remaining,ready,wait_ms;
+
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	clock_gettime(CLOCK_MONOTONIC,&start);
+	for(;;){
+		if(aux_lv_window_dispatch_input(window)<0)return -1;
+		if(!window->alive)return 0;
+		if(timeout_ms==0)return 0;
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		if(timeout_ms>0){
+			remaining=timeout_ms-aux_lv_ms_since(&start,&now);
+			if(remaining<=0)return 0;
+		}else remaining=16;
+		wait_ms=remaining>16?16:remaining;
+		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
+		if(ready>0){
+			if(event.type!=WINDOW_EVENT_FRAME){
+				aux_lv_handle_event(window,&event);
+				if(window->pointer&&aux_lv_event_needs_indev_sync(event.type)){
+					bool down=window->pointer_pressed;
+					if(event.type==WINDOW_EVENT_POINTER_BUTTON||
+						event.type==WINDOW_EVENT_TOUCH_DOWN){
+						aux_lv_sync_pointer(window,false);
+						if(down)aux_lv_sync_pointer(window,true);
+					}else aux_lv_sync_pointer(window,down);
+				}
+			}
+			if(aux_lv_window_dispatch_input(window)<0)return -1;
+		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+		aux_lv_sleep_ms(8);
+		if(timeout_ms>0){
+			clock_gettime(CLOCK_MONOTONIC,&now);
+			if(aux_lv_ms_since(&start,&now)>=timeout_ms)return 0;
+		}
+	}
+}

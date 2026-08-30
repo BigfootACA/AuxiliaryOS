@@ -204,7 +204,7 @@ int gui_window_client_create(
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(client->created){errno=EBUSY;return -1;}
 	if(!options->width||!options->height||options->opacity>UINT8_MAX||
-		(options->flags&~WINDOW_CREATE_VISIBLE)||!gui_window_format_supported(client,options->format)){
+		(options->flags&~WINDOW_CREATE_FLAGS)||!gui_window_format_supported(client,options->format)){
 		errno=EINVAL;
 		return -1;
 	}
@@ -394,6 +394,35 @@ int gui_window_client_present(
 	if(frame)*frame=request.frame;
 	if(client->info_valid)client->info.frame=request.frame;
 	return 0;
+}
+
+int gui_window_client_blit2d_fill(
+	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
+){
+	struct window_ioctl_blit2d request={
+		.version=WINDOW_ABI_VERSION,
+		.cookie=cookie,
+		.argb=argb,
+	};
+	if(gui_window_client_require_window(client)<0)return -1;
+	if(!(client->caps.features&WINDOW_FEATURE_BLIT2D)){errno=ENOTSUP;return -1;}
+	if(!rect)request.flags=WINDOW_BLIT2D_FILL_FULL;
+	else{
+		if(rect->x<0||rect->y<0||!rect->width||!rect->height){errno=EINVAL;return -1;}
+		request.x=(uint32_t)rect->x,request.y=(uint32_t)rect->y;
+		request.width=rect->width,request.height=rect->height;
+	}
+	return gui_window_client_ioctl(client,WINDOW_IOC_BLIT2D_FILL,&request);
+}
+
+int gui_window_client_blit2d_status(
+	gui_window_client*client,struct window_ioctl_blit2d_status*status
+){
+	if(!status){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!client->caps_valid&&gui_window_client_get_caps(client,NULL)<0)return -1;
+	if(!(client->caps.features&WINDOW_FEATURE_BLIT2D)){errno=ENOTSUP;return -1;}
+	return gui_window_client_ioctl(client,WINDOW_IOC_BLIT2D_STATUS,status);
 }
 
 static void gui_window_client_apply_event(
@@ -759,6 +788,20 @@ int gui_window_client_manager_close_window(
 	struct window_ioctl_manager_action action={
 		.action=WINDOW_MANAGER_CLOSE,
 		.id=id,
+	};
+	return gui_window_client_manager_action(client,&action);
+}
+
+int gui_window_client_manager_inject_key(
+	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
+	uint64_t cookie
+){
+	struct window_ioctl_manager_action action={
+		.action=WINDOW_MANAGER_INJECT_KEY,
+		.id=window_id,
+		.value=keycode,
+		.x=pressed?1:0,
+		.cookie=cookie,
 	};
 	return gui_window_client_manager_action(client,&action);
 }

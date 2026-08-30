@@ -18,6 +18,42 @@ target-user-gui += $(O)/user/gui/window-client.c.o
 $(O)/user/gui/builtin.a: $(target-user-gui)
 target-user += $(O)/user/gui/builtin.a
 
+target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
+target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
+target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
+target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
+target-user-gui-lvgl += $(O)/user/gui/i18n-catalog.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
+target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
+target-flags-user-gui += -fPIC
+target-flags-user-gui-lvgl-window.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-fonts.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-evdev.c.o += \
+	-I$(TOPDIR)/include
+target-flags-user-gui-lvgl-app-host.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-libgui.so += \
+	-Wl,-soname,libgui.so \
+	-Wl,--hash-style=sysv
+
+$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libc.so
+target-user += $(O)/user/libgui.stripped.so
+
 target-user-gui-selftest += $(O)/user/gui/tests/selftest.c.o
 target-user-gui-selftest += $(O)/user/gui/tests/advanced.c.o
 target-user-gui-selftest += $(O)/user/gui/tests/complex.c.o
@@ -25,6 +61,20 @@ $(O)/user/gui-selftest.elf: $(target-user-gui-selftest) $(O)/user/gui/builtin.a
 
 gui-selftest: $(O)/user/gui-selftest.elf
 .PHONY: gui-selftest
+
+target-user-gui-lvgl-selftest += $(O)/user/gui/tests/lvgl-selftest.c.o
+target-user-gui-lvgl-selftest += $(O)/user/libgui.so
+target-user-gui-lvgl-selftest += $(O)/user/liblvgl.so
+
+target-flags-user-gui-tests-lvgl-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
+gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
+.PHONY: gui-lvgl-selftest
 
 target-user-gui-shell-prefs-selftest += \
 	$(O)/user/gui/tests/shell-prefs-selftest.c.o

@@ -111,6 +111,12 @@ extern int gui_window_client_damage(
 extern int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 );
+extern int gui_window_client_blit2d_fill(
+	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
+);
+extern int gui_window_client_blit2d_status(
+	gui_window_client*client,struct window_ioctl_blit2d_status*status
+);
 extern int gui_window_client_next_event(
 	gui_window_client*client,struct window_event*event
 );
@@ -172,6 +178,10 @@ extern int gui_window_client_manager_set_visible(
 );
 extern int gui_window_client_manager_close_window(
 	gui_window_client*client,uint32_t id
+);
+extern int gui_window_client_manager_inject_key(
+	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
+	uint64_t cookie
 );
 extern int gui_window_client_accessibility_set(
 	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation

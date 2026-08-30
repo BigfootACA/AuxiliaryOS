@@ -1,0 +1,67 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_LVGL_WINDOW_H
+#define AUXILIARYOS_GUI_LVGL_WINDOW_H
+
+#include<gui/window-client.h>
+#include<stdbool.h>
+#include<stdint.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct aux_lv_window aux_lv_window;
+
+struct aux_lv_window_create{
+	unsigned output;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t dpi;
+	const char*title;
+	bool decorated;
+	bool fullscreen;
+	bool disable_keypad;
+	bool disable_cursor;
+	bool no_input;
+	bool start_hidden;
+	bool partial_flush;
+	const gui_window_client_ops*ops;
+	void*ops_opaque;
+};
+
+extern int aux_lv_init(void);
+extern void aux_lv_deinit(void);
+extern void aux_lv_tick(uint32_t milliseconds);
+extern void aux_lv_timer_handler(void);
+
+extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
+extern void aux_lv_window_destroy(aux_lv_window*window);
+extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
+extern uint32_t aux_lv_window_id(const aux_lv_window*window);
+extern void*aux_lv_window_screen(aux_lv_window*window);
+extern int aux_lv_window_poll(aux_lv_window*window,int timeout_ms);
+extern int aux_lv_window_idle(aux_lv_window*window,int timeout_ms);
+extern int aux_lv_window_dispatch(aux_lv_window*window);
+extern int aux_lv_window_dispatch_input(aux_lv_window*window);
+extern int aux_lv_window_present(aux_lv_window*window);
+extern int aux_lv_window_present_full(aux_lv_window*window);
+extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
+extern void aux_lv_window_become_default(aux_lv_window*window);
+extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
+extern void aux_lv_window_skip_flush_ioctl(aux_lv_window*window,bool skip);
+extern void aux_lv_window_inject_pointer(
+	aux_lv_window*window,int32_t x,int32_t y,bool pressed
+);
+extern void aux_lv_window_get_pointer(
+	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
+);
+extern bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

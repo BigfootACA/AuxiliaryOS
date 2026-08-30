@@ -1,0 +1,250 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/wm-client.h>
+#include<errno.h>
+#include<poll.h>
+#include<stdbool.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<sys/un.h>
+#include<unistd.h>
+
+#define WM_CLIENT_TIMEOUT_MS 250
+
+static int wm_wait(int fd,short events){
+	struct pollfd p={.fd=fd,.events=events};
+	int ready;
+	do ready=poll(&p,1,WM_CLIENT_TIMEOUT_MS);
+	while(ready<0&&errno==EINTR);
+	if(ready==0){
+		errno=ETIMEDOUT;
+		return -1;
+	}
+	return ready<0?-1:0;
+}
+
+static int wm_write_all(int fd,const void*buf,size_t size){
+	const unsigned char*bytes=buf;
+	size_t done=0;
+	while(done<size){
+		ssize_t got;
+		if(wm_wait(fd,POLLOUT)<0)return -1;
+		got=write(fd,bytes+done,size-done);
+		if(got<0){
+			if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;
+			return -1;
+		}
+		if(got==0){
+			errno=EIO;
+			return -1;
+		}
+		done+=(size_t)got;
+	}
+	return 0;
+}
+
+static int wm_read_all(int fd,void*buf,size_t size){
+	unsigned char*bytes=buf;
+	size_t done=0;
+	while(done<size){
+		ssize_t got;
+		if(wm_wait(fd,POLLIN)<0)return -1;
+		got=read(fd,bytes+done,size-done);
+		if(got<0){
+			if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;
+			return -1;
+		}
+		if(got==0){
+			errno=EIO;
+			return -1;
+		}
+		done+=(size_t)got;
+	}
+	return 0;
+}
+
+static int wm_connect(const char*path){
+	struct sockaddr_un address;
+	int fd,saved,err=0;
+	socklen_t errlen=sizeof(err);
+	if(!path||!path[0]||strlen(path)>=sizeof(address.sun_path)){
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	memset(&address,0,sizeof(address));
+	address.sun_family=AF_UNIX;
+	memcpy(address.sun_path,path,strlen(path)+1);
+	fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+	if(fd<0)return -1;
+	if(connect(fd,(const struct sockaddr*)&address,sizeof(address))==0)return fd;
+	if(errno!=EINPROGRESS&&errno!=EAGAIN){
+		saved=errno;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(wm_wait(fd,POLLOUT)<0){
+		saved=errno;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&errlen)<0||err){
+		saved=err?err:errno;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	return fd;
+}
+
+static int wm_transact(
+	const char*path,const struct wm_request*request,
+	struct wm_window_info*windows,size_t capacity,size_t*count
+){
+	struct wm_request reply;
+	int fd,saved;
+	size_t filled=0;
+	if(count)*count=0;
+	fd=wm_connect(path?path:WM_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(wm_write_all(fd,request,sizeof(*request))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	for(;;){
+		if(wm_read_all(fd,&reply,sizeof(reply))<0){
+			saved=errno?errno:EIO;
+			(void)close(fd);
+			errno=saved;
+			return -1;
+		}
+		if(reply.type==WM_MSG_REPLY_ERR){
+			(void)close(fd);
+			errno=reply.window_id?(int)reply.window_id:EIO;
+			return -1;
+		}
+		if(reply.type==WM_MSG_REPLY_END){
+			if(count)*count=filled;
+			(void)close(fd);
+			return 0;
+		}
+		if(reply.type!=WM_MSG_REPLY_OK){
+			(void)close(fd);
+			errno=EPROTO;
+			return -1;
+		}
+		if(request->type==WM_MSG_LIST){
+			struct wm_window_info info;
+			if(wm_read_all(fd,&info,sizeof(info))<0){
+				saved=errno?errno:EIO;
+				(void)close(fd);
+				errno=saved;
+				return -1;
+			}
+			if(windows&&filled<capacity)windows[filled]=info;
+			filled++;
+		}else{
+			if(count)*count=0;
+			(void)close(fd);
+			return 0;
+		}
+	}
+}
+
+int gui_wm_client_list(
+	const char*socket_path,struct wm_window_info*windows,size_t capacity,
+	size_t*count
+){
+	struct wm_request request={.type=WM_MSG_LIST};
+	return wm_transact(socket_path,&request,windows,capacity,count);
+}
+
+int gui_wm_client_activate(const char*socket_path,uint32_t window_id){
+	struct wm_request request={.type=WM_MSG_ACTIVATE,.window_id=window_id};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_close(const char*socket_path,uint32_t window_id){
+	struct wm_request request={.type=WM_MSG_CLOSE,.window_id=window_id};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_show_desktop(const char*socket_path){
+	struct wm_request request={.type=WM_MSG_SHOW_DESKTOP};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_reload_prefs(const char*socket_path){
+	struct wm_request request={.type=WM_MSG_RELOAD_PREFS};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_ime_show(const char*socket_path,uint32_t window_id){
+	struct wm_request request={.type=WM_MSG_IME_SHOW,.window_id=window_id};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_ime_hide(const char*socket_path){
+	struct wm_request request={.type=WM_MSG_IME_HIDE};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_inject_key(
+	const char*socket_path,uint32_t keycode,bool pressed
+){
+	struct wm_request request={
+		.type=WM_MSG_INJECT_KEY,
+		.reserved={keycode,pressed?1U:0U},
+	};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_ime_status(
+	const char*socket_path,uint32_t*window_id,bool*visible
+){
+	struct wm_request request={.type=WM_MSG_IME_STATUS},reply;
+	int fd,saved;
+	if(window_id)*window_id=0;
+	if(visible)*visible=false;
+	fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(wm_write_all(fd,&request,sizeof(request))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(wm_read_all(fd,&reply,sizeof(reply))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(reply.type==WM_MSG_REPLY_ERR){
+		(void)close(fd);
+		errno=reply.window_id?(int)reply.window_id:EIO;
+		return -1;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK){
+		(void)close(fd);
+		errno=EPROTO;
+		return -1;
+	}
+	if(window_id)*window_id=reply.window_id;
+	if(visible)*visible=reply.reserved[0]!=0;
+	if(wm_read_all(fd,&reply,sizeof(reply))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	(void)close(fd);
+	if(reply.type!=WM_MSG_REPLY_END){
+		errno=EPROTO;
+		return -1;
+	}
+	return 0;
+}

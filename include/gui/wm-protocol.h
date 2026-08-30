@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_WM_PROTOCOL_H
+#define AUXILIARYOS_GUI_WM_PROTOCOL_H
+
+#include<stdint.h>
+#include<sys/window.h>
+
+#define WM_SOCKET_DEFAULT "/tmp/wm.sock"
+#define WM_TITLEBAR_HEIGHT 28U
+#define WM_BORDER_WIDTH 4U
+#define WM_DESKTOP_PANEL_HEIGHT 40U
+#define WM_MAX_WINDOWS 64U
+#define WM_MOBILE_STATUS_HEIGHT_BASE 32U
+#define WM_MOBILE_NAV_HEIGHT_BASE 48U
+#define WM_MOBILE_STATUS_HEIGHT WM_MOBILE_STATUS_HEIGHT_BASE
+#define WM_MOBILE_NAV_HEIGHT WM_MOBILE_NAV_HEIGHT_BASE
+
+#define WM_MSG_LIST          1U
+#define WM_MSG_ACTIVATE      2U
+#define WM_MSG_CLOSE         3U
+#define WM_MSG_SHOW_DESKTOP  4U
+#define WM_MSG_RELOAD_PREFS  5U
+#define WM_MSG_IME_SHOW      6U
+#define WM_MSG_IME_HIDE      7U
+#define WM_MSG_INJECT_KEY    8U
+#define WM_MSG_IME_STATUS    9U
+#define WM_MSG_REPLY_OK  10U
+#define WM_MSG_REPLY_ERR 11U
+#define WM_MSG_REPLY_END 12U
+
+struct wm_request{
+	uint32_t type;
+	uint32_t window_id;
+	uint32_t reserved[2];
+};
+
+struct wm_window_info{
+	uint32_t id;
+	uint32_t desktop_id;
+	uint32_t flags;
+	int32_t owner_pid;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+	char title[WINDOW_TITLE_MAX];
+};
+
+#endif

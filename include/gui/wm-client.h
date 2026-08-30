@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_WM_CLIENT_H
+#define AUXILIARYOS_GUI_WM_CLIENT_H
+
+#include<gui/wm-protocol.h>
+#include<stdbool.h>
+#include<stddef.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+extern int gui_wm_client_list(
+	const char*socket_path,struct wm_window_info*windows,size_t capacity,
+	size_t*count
+);
+extern int gui_wm_client_activate(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_close(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_show_desktop(const char*socket_path);
+extern int gui_wm_client_reload_prefs(const char*socket_path);
+extern int gui_wm_client_ime_show(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_ime_hide(const char*socket_path);
+extern int gui_wm_client_inject_key(
+	const char*socket_path,uint32_t keycode,bool pressed
+);
+extern int gui_wm_client_ime_status(
+	const char*socket_path,uint32_t*window_id,bool*visible
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
