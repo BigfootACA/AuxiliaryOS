@@ -47,6 +47,7 @@ static void aux_lv_dispatch_input_event(
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	size_t stride;
 	if(!width||!height||!size){errno=EINVAL;return -1;}
+	if(width>(uint32_t)INT32_MAX||height>(uint32_t)INT32_MAX){errno=ERANGE;return -1;}
 	if((size_t)width>SIZE_MAX/4U){errno=EOVERFLOW;return -1;}
 	stride=(size_t)width*4U;
 	if((size_t)height>SIZE_MAX/stride){errno=EOVERFLOW;return -1;}
