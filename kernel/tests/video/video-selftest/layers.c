@@ -43,7 +43,7 @@ void test_display_primary_scanout(void){
 		}},
 	};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
-	area pixel={{0,0},{1,1}};
+	area pixel={{0,0},{1,1}},dirty;
 	fallback[0]=255,fallback[3]=255;
 	check(
 		display_device_init(
@@ -58,6 +58,16 @@ void test_display_primary_scanout(void){
 	check(
 		screen_mark_dirty(primary_screen,&pixel)==0&&display_layer_refresh_owned(primary,&test)==0&&fallback[0]==255,
 		"direct primary refresh avoids copying through fallback storage"
+	);
+	check(
+		display_layer_set_position(primary,1,0)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
+		screen_get_dirty(&test.display.screen,&dirty)&&dirty.s.x==0&&dirty.d.x==4&&
+		display_refresh(&dev)==0&&output[0]==0&&output[4]==17,
+		"moving a primary layer off origin switches to fallback composition"
+	);
+	check(
+		display_layer_set_position(primary,0,0)==0&&primary_screen->buffer==output&&output[0]==17,
+		"restoring a primary layer to full screen returns to direct scanout"
 	);
 	check(
 		display_layer_create_with_state(
