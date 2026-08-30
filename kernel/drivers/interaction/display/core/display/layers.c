@@ -281,7 +281,9 @@ int display_layer_set_state(display_layer*layer,const display_layer_state*state)
 	return display_layer_set_owned_state(layer,state,NULL);
 }
 
-int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
+int display_layer_set_owned_position(
+	display_layer*layer,int64_t x,int64_t y,const void*owner
+){
 	int r=0;
 	area full,old_mapped,new_mapped;
 	uintn_t flags,layer_flags,screen_flags;
@@ -289,6 +291,7 @@ int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
 	display_layer_state state;
 	bool notify=false,want_direct;
 	if(unlikely(!display_layer_valid(layer)))RET(EINVAL);
+	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	display=layer->display;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -323,6 +326,10 @@ int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
 	if(notify&&layer->storage_changed)
 		layer->storage_changed(layer,layer->owner);
 	return r;
+}
+
+int display_layer_set_position(display_layer*layer,int64_t x,int64_t y){
+	return display_layer_set_owned_position(layer,x,y,NULL);
 }
 
 static void display_visibility_merge(area*dirty,const area*mapped,bool*valid){

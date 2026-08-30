@@ -120,13 +120,18 @@ void test_display_owned_layer(void){
 		"an owned layer registers at the requested bottom z order");
 	check(
 		display_layer_get_screen(layer)==NULL&&display_layer_set_state(layer,&state)==EPERM&&
-			display_layer_refresh(layer)==EPERM&&
-			display_layer_destroy(layer)==EPERM,
+		display_layer_set_position(layer,1,0)==EPERM&&
+		display_layer_set_owned_position(layer,1,0,&state)==EPERM&&
+		display_layer_refresh(layer)==EPERM&&
+		display_layer_destroy(layer)==EPERM,
 		"an owned layer rejects mutation without its owner token"
 	);
 	check(
 		display_layer_get_owned_screen(layer,&owner)!=NULL&&display_layer_refresh_owned(layer,&owner)==0&&
-		output[0]==255&&output[1]==0&&output[2]==0,
+		display_layer_set_owned_position(layer,1,0,&owner)==0&&
+		display_layer_get_info(layer,&info)==0&&info.state.x==1&&info.state.y==0&&
+		display_layer_set_owned_position(layer,0,0,&owner)==0&&output[0]==255&&
+		output[1]==0&&output[2]==0,
 		"an opaque owned layer ignores its surface alpha while composing"
 	);
 	check(display_layer_destroy_owned(layer,&owner)==0,"the owner token can release its exclusive layer");

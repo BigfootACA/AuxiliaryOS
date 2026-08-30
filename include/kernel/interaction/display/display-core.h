@@ -220,6 +220,9 @@ extern int display_layer_set_state(
 	display_layer*layer,const display_layer_state*state
 );
 extern int display_layer_set_position(display_layer*layer,int64_t x,int64_t y);
+extern int display_layer_set_owned_position(
+	display_layer*layer,int64_t x,int64_t y,const void*owner
+);
 extern int display_layers_set_visibility(
 	const display_layer_visibility*updates,size_t count
 );
