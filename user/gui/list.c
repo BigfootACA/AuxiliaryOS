@@ -176,7 +176,9 @@ int gui_list_move_selection(gui_list*list,gui_list_move move){
 		break;
 	case GUI_LIST_MOVE_NEXT:
 	case GUI_LIST_MOVE_PAGE_DOWN:
-		start=list->selected==GUI_LIST_NO_INDEX?0:list->selected+1;
+		if(list->selected==GUI_LIST_NO_INDEX)start=0;
+		else if(list->selected==SIZE_MAX-1)start=list->count;
+		else start=list->selected+1;
 		result=gui_list_find_forward(list,start,steps,&target);
 		if(result==0&&target==GUI_LIST_NO_INDEX&&steps>1)
 			result=gui_list_find_backward(list,list->count,1,&target);
