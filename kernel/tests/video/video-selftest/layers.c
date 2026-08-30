@@ -1,6 +1,17 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "video-selftest-private.h"
 #include "../../../video/window/window-private.h"
+#include <kernel/task/task-api.h>
+
+static int window_update_release_worker(void*arg){
+	window_compositor*compositor=arg;
+	uintn_t flags;
+	task_msleep(5);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return 0;
+}
 
 void test_display_primary_scanout(void){
 	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
@@ -554,4 +565,102 @@ void test_window_desktops(void){
 		window_destroy(first_window)==0&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
 		"the default desktop follows compositor lifetime"
 	);
+}
+
+void test_window_update_retry(void){
+	uint8_t output[64]={0};
+	window_compositor*compositor=NULL;
+	window*win=NULL;
+	task*worker=NULL;
+	window_info info;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config config={
+		.id=401,
+		.width=2,
+		.height=2,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	uintn_t flags;
+	int result;
+	check(
+		display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&
+		window_compositor_create(&dev,&compositor)==0&&
+		window_create(compositor,&config,&win)==0,
+		"window update retry fixture initializes"
+	);
+	if(!win)goto out;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	worker=task_create_kernel_ex(
+		"window-update-release",window_update_release_worker,compositor,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		worker=NULL;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->committing=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(false,"window update retry worker starts");
+		goto out;
+	}
+	result=window_set_opacity(win,128);
+	check(
+		task_join(worker,NULL)==0&&result==0&&window_get_info(win,&info)==0&&
+		info.config.opacity==128,
+		"opacity updates retry after a transient compositor commit"
+	);
+	worker=NULL;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	worker=task_create_kernel_ex(
+		"window-resize-release",window_update_release_worker,compositor,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		worker=NULL;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->committing=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(false,"window resize retry worker starts");
+		goto out;
+	}
+	result=window_resize(win,3,2);
+	check(
+		task_join(worker,NULL)==0&&result==0&&window_get_info(win,&info)==0&&
+		info.config.width==3&&info.config.height==2,
+		"window resizes retry after a transient compositor commit"
+	);
+	worker=NULL;
+out:
+	if(worker){
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->committing=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		(void)task_join(worker,NULL);
+	}
+	if(win){
+		(void)window_destroy(win);
+		win=NULL;
+	}
+	if(compositor){
+		(void)window_compositor_commit(compositor);
+		(void)window_compositor_destroy(compositor);
+	}
 }

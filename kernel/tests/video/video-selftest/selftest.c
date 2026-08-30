@@ -17,6 +17,7 @@ static int video_selftest(void){
 	test_window_borders();
 	test_window_dynamic_layers();
 	test_window_desktops();
+	test_window_update_retry();
 	test_window_clipboard();
 	test_window_accessibility();
 	test_window_device_input();
