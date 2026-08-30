@@ -42,8 +42,44 @@ static size_t session_build_argv(
 ){
 	const desktop_session_options*options=session->options;
 	size_t count=0;
-	if(id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
+	if(id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
+		count=session_add_arg(arguments,count,"/bin/window-manager");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->display_count){
+			count=session_add_arg(arguments,count,"--display");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,count,options->displays[0]);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		count=session_add_arg(arguments,count,"--mode");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,options->mode);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--nav");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,options->nav);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--dpi");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,options->dpi);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->cutout[0]){
+			count=session_add_arg(arguments,count,"--cutout");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,count,options->cutout);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+	}else if(id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
 		count=session_add_arg(arguments,count,"/bin/notificationd");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->display_count){
+			count=session_add_arg(arguments,count,"--display");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,count,options->displays[0]);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+	}else if(id==DESKTOP_SESSION_SERVICE_ASSISTIVE){
+		count=session_add_arg(arguments,count,"/bin/assistive");
 		if(count==SIZE_MAX)return SIZE_MAX;
 		if(options->display_count){
 			count=session_add_arg(arguments,count,"--display");
@@ -61,7 +97,10 @@ static size_t session_build_argv(
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 		for(size_t index=0;index<options->input_count;index++){
-			count=session_add_arg(arguments,count,"--input");
+			count=session_add_arg(
+				arguments,count,
+				options->input_display_bound[index]?"--input-display":"--input"
+			);
 			if(count==SIZE_MAX)return SIZE_MAX;
 			count=session_add_arg(arguments,count,options->inputs[index]);
 			if(count==SIZE_MAX)return SIZE_MAX;
@@ -74,6 +113,20 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,count,options->theme);
 		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--nav");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,options->nav);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,"--dpi");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,count,options->dpi);
+		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->cutout[0]){
+			count=session_add_arg(arguments,count,"--cutout");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,count,options->cutout);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(options->once){
 			count=session_add_arg(arguments,count,"--once");
 			if(count==SIZE_MAX)return SIZE_MAX;
@@ -149,10 +202,20 @@ int desktop_session_init(
 	memset(session,0,sizeof(*session));
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
+	session->services[DESKTOP_SESSION_SERVICE_WINDOW_MANAGER]=(desktop_session_service){
+		.name="window-manager",
+		.path="/bin/window-manager",
+		.enabled=true,
+	};
 	session->services[DESKTOP_SESSION_SERVICE_NOTIFICATIONS]=(desktop_session_service){
 		.name="notificationd",
 		.path="/bin/notificationd",
 		.enabled=!options->no_notifications,
+	};
+	session->services[DESKTOP_SESSION_SERVICE_ASSISTIVE]=(desktop_session_service){
+		.name="assistive",
+		.path="/bin/assistive",
+		.enabled=!options->no_assistive,
 	};
 	session->services[DESKTOP_SESSION_SERVICE_SHELL]=(desktop_session_service){
 		.name="desktop-shell",

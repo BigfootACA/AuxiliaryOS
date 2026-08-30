@@ -83,7 +83,10 @@ int main(int argc,char**argv){
 	int parsed,result;
 	desktop_session_options_init(&options);
 	parsed=desktop_session_options_parse(argc,argv,&options);
-	if(parsed>0)return 0;
+	if(parsed>0){
+		desktop_session_options_usage(argv[0]);
+		return 0;
+	}
 	if(parsed<0){
 		fprintf(stderr,"desktop-session: invalid options\n");
 		desktop_session_options_usage(argv[0]);

@@ -23,17 +23,25 @@ void desktop_session_options_init(desktop_session_options*options){
 	memset(options,0,sizeof(*options));
 	memcpy(options->mode,"auto",sizeof("auto"));
 	memcpy(options->theme,"dark",sizeof("dark"));
+	memcpy(options->nav,"buttons",sizeof("buttons"));
+	memcpy(options->dpi,"130",sizeof("130"));
 }
 
 void desktop_session_options_usage(const char*name){
 	printf(
 		"Usage: %s [OPTIONS]\n"
-		"Supervise the desktop shell and notification service.\n\n"
+		"Supervise the desktop shell, notification, and assistive services.\n\n"
 		"  -d, --display INDEX       pass a display index (repeatable)\n"
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
+		"      --input-display DISPLAY:DEVICE\n"
+		"                            bind an input device to one display\n"
 		"  -m, --mode MODE           auto, desktop, or mobile\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
+		"      --nav MODE            buttons or gestures\n"
+		"      --dpi N               LVGL display DPI\n"
+		"      --cutout X,Y,W,H      punch-hole cutout rectangle\n"
 		"  -n, --no-notifications    do not start notificationd\n"
+		"      --no-assistive        do not start assistive\n"
 		"      --once                stop after the desktop shell exits\n"
 		"  -h, --help                display this help and exit\n"
 		"      --                    end option processing\n",
@@ -68,6 +76,32 @@ static int session_parse_input(
 			options->inputs[options->input_count],
 			sizeof(options->inputs[0]),text
 		)<0)return -1;
+	options->input_display_bound[options->input_count]=false;
+	options->input_count++;
+	return 0;
+}
+
+static int session_parse_input_display(
+	desktop_session_options*options,const char*text
+){
+	const char*colon;
+	char*end;
+	unsigned long value;
+	if(!text||!text[0]||options->input_count>=DESKTOP_SESSION_MAX_INPUTS){
+		errno=EINVAL;
+		return -1;
+	}
+	colon=strchr(text,':');
+	if(!colon||colon==text||!colon[1]||colon[1]=='-'){errno=EINVAL;return -1;}
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end!=colon||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(
+		session_copy(
+			options->inputs[options->input_count],
+			sizeof(options->inputs[0]),text
+		)<0)return -1;
+	options->input_display_bound[options->input_count]=true;
 	options->input_count++;
 	return 0;
 }
@@ -86,19 +120,52 @@ static int session_parse_theme(desktop_session_options*options,const char*text){
 	return session_copy(options->theme,sizeof(options->theme),text);
 }
 
+static int session_parse_nav(desktop_session_options*options,const char*text){
+	if(!text||(strcmp(text,"buttons")&&strcmp(text,"gestures"))){
+		errno=EINVAL;
+		return -1;
+	}
+	return session_copy(options->nav,sizeof(options->nav),text);
+}
+
+static int session_parse_dpi(desktop_session_options*options,const char*text){
+	char*end;
+	unsigned long value;
+	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end==text||*end||value<72||value>480){errno=EINVAL;return -1;}
+	return session_copy(options->dpi,sizeof(options->dpi),text);
+}
+
+static int session_parse_cutout(desktop_session_options*options,const char*text){
+	if(!text||!text[0]){errno=EINVAL;return -1;}
+	return session_copy(options->cutout,sizeof(options->cutout),text);
+}
+
 int desktop_session_options_parse(
 	int argc,char**argv,desktop_session_options*options
 ){
 	enum{
 		desktop_session_opt_once=256,
 		desktop_session_opt_no_notifications,
+		desktop_session_opt_no_assistive,
+		desktop_session_opt_input_display,
+		desktop_session_opt_nav,
+		desktop_session_opt_dpi,
+		desktop_session_opt_cutout,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
 		{"input",required_argument,NULL,'i'},
+		{"input-display",required_argument,NULL,desktop_session_opt_input_display},
 		{"mode",required_argument,NULL,'m'},
 		{"theme",required_argument,NULL,'t'},
+		{"nav",required_argument,NULL,desktop_session_opt_nav},
+		{"dpi",required_argument,NULL,desktop_session_opt_dpi},
+		{"cutout",required_argument,NULL,desktop_session_opt_cutout},
 		{"no-notifications",no_argument,NULL,'n'},
+		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"once",no_argument,NULL,desktop_session_opt_once},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -111,9 +178,22 @@ int desktop_session_options_parse(
 		switch(option){
 		case 'd':if(session_parse_display(options,optarg)<0)return -1;break;
 		case 'i':if(session_parse_input(options,optarg)<0)return -1;break;
+		case desktop_session_opt_input_display:
+			if(session_parse_input_display(options,optarg)<0)return -1;
+			break;
 		case 'm':if(session_parse_mode(options,optarg)<0)return -1;break;
 		case 't':if(session_parse_theme(options,optarg)<0)return -1;break;
+		case desktop_session_opt_nav:
+			if(session_parse_nav(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_dpi:
+			if(session_parse_dpi(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_cutout:
+			if(session_parse_cutout(options,optarg)<0)return -1;
+			break;
 		case 'n':options->no_notifications=true;break;
+		case desktop_session_opt_no_assistive:options->no_assistive=true;break;
 		case desktop_session_opt_once:options->once=true;break;
 		case 'h':return 1;
 		default:errno=EINVAL;return -1;
