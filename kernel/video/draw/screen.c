@@ -157,3 +157,57 @@ int screen_refresh(screen*scr,const area*dirty){
 	if(dirty&&(r=screen_mark_dirty(scr,dirty))!=0)return r;
 	return screen_flush(scr);
 }
+
+int screen_refresh_replace(screen*scr,const area*dirty){
+	int r=0;
+	area clipped,pending;
+	bool had_pending=false;
+	uintn_t flags;
+	screen_flush_fn flush=NULL;
+	if(unlikely(!scr||!dirty))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&scr->lock);
+	if(unlikely(!screen_check_locked(scr)))r=EINVAL;
+	else if(unlikely(scr->changing||scr->flushing))r=EBUSY;
+	else{
+		clipped=*dirty;
+		area_fix(&clipped);
+		if(clipped.s.x>=scr->width||clipped.s.y>=scr->height)r=ERANGE;
+		else{
+			clipped.d.x=MIN(clipped.d.x,scr->width);
+			clipped.d.y=MIN(clipped.d.y,scr->height);
+			if(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y)r=EINVAL;
+			else{
+				if(scr->dirty_valid){
+					pending=scr->dirty;
+					had_pending=true;
+				}
+				scr->dirty_valid=false;
+				scr->flushing=true;
+				flush=scr->flush;
+			}
+		}
+	}
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	if(r)return r;
+	r=flush?flush(scr,&clipped):0;
+	flags=spinlock_lock_irqsave(&scr->lock);
+	scr->flushing=false;
+	if(r){
+		if(had_pending)(void)screen_mark_dirty_locked(scr,&pending);
+		(void)screen_mark_dirty_locked(scr,&clipped);
+	}
+	else{
+		scr->frame++;
+		/*
+		 * Do not re-mark damage this flush already covered. Restoring a
+		 * consumed rect made the next output flush a leftover fullscreen
+		 * compose.
+		 */
+		if(had_pending&&
+			(pending.s.x<clipped.s.x||pending.s.y<clipped.s.y||
+			pending.d.x>clipped.d.x||pending.d.y>clipped.d.y))
+			(void)screen_mark_dirty_locked(scr,&pending);
+	}
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+	return r;
+}
