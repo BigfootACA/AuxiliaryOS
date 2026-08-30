@@ -230,6 +230,10 @@ int gui_font_draw(
 		offset+=used;
 		if(code=='\r')continue;
 		if(code=='\n'){
+			if(cursor_y>INT64_MAX-(int64_t)font->glyph_height-font->line_gap){
+				errno=EOVERFLOW;
+				return -1;
+			}
 			cursor_x=origin.x;
 			cursor_y+=font->glyph_height+font->line_gap;
 			continue;
@@ -242,6 +246,10 @@ int gui_font_draw(
 		if(cursor_x>=INT32_MIN&&cursor_x<=INT32_MAX&&cursor_y>=INT32_MIN&&cursor_y<=INT32_MAX)
 			if(gui_font_draw_glyph(canvas,(gui_point){(int32_t)cursor_x,(int32_t)cursor_y},
 				font,code,foreground,background)<0)return -1;
+		if(cursor_x>INT64_MAX-(int64_t)font->advance){
+			errno=EOVERFLOW;
+			return -1;
+		}
 		cursor_x+=font->advance;
 	}
 	return 0;
