@@ -217,7 +217,11 @@ static int shell_list_windows(
 	*windows=NULL,*count=0;
 	if(gui_wm_client_list(socket_path,NULL,0,&found)<0)return -1;
 	while(found){
-		if(found>SIZE_MAX/sizeof(*list)){errno=EOVERFLOW;return -1;}
+		if(found>SIZE_MAX/sizeof(*list)){
+			free(list);
+			errno=EOVERFLOW;
+			return -1;
+		}
 		if(capacity<found){
 			struct wm_window_info*resized=realloc(list,found*sizeof(*list));
 			if(!resized){free(list);return -1;}
