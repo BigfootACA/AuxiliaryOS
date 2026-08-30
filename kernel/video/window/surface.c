@@ -309,30 +309,40 @@ out:
 	return r;
 }
 
-int window_resize(window*win,size_t width,size_t height){
-	int r;
+static int window_surface_replace_retry(
+	window*win,size_t width,size_t height,size_t border,color border_color
+){
 	window_compositor*compositor;
-	if(unlikely(!win||!width||!height))RET(EINVAL);
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_surface_replace_locked(
-		win,width,height,win->border_width,win->border_color
-	);
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_surface_replace_locked(
+				win,width,height,border,border_color
+			);
+			if(r)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		task_msleep(1);
+		spins++;
+	}
 	return r;
 }
 
+int window_resize(window*win,size_t width,size_t height){
+	if(unlikely(!win||!width||!height))RET(EINVAL);
+	return window_surface_replace_retry(
+		win,width,height,win->border_width,win->border_color
+	);
+}
+
 int window_set_border(window*win,size_t width,color border_color){
-	int r;
-	window_compositor*compositor;
 	if(unlikely(!win))RET(EINVAL);
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_surface_replace_locked(
+	return window_surface_replace_retry(
 		win,win->content.width,win->content.height,width,border_color
 	);
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
-	return r;
 }
 
 static int window_surface_prepare(window*win){

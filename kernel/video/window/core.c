@@ -624,17 +624,25 @@ int window_set_visible(window*win,bool visible){
 
 int window_set_opacity(window*win,uint8_t opacity){
 	int r;
+	unsigned spins=0;
 	display_layer_state state;
 	window_compositor*compositor;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_read_layer_state(win,&state);
-	if(!r){
-		state.opacity=opacity;
-		state.opaque=opacity==255&&!win->input_ignore;
-		r=display_layer_set_state(win->layer,&state);
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_read_layer_state(win,&state);
+			if(!r){
+				state.opacity=opacity;
+				state.opaque=opacity==255&&!win->input_ignore;
+				r=display_layer_set_state(win->layer,&state);
+			}
+			if(r)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		task_msleep(1);
+		spins++;
 	}
-	if(r)window_end_update(compositor);
-	else window_end_scene_update(compositor);
 	return r;
 }
 
