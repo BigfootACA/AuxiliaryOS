@@ -866,12 +866,7 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 			if(!wm_should_decorate(state,&window)&&
 				(window.flags&WINDOW_STATE_MANAGER))continue;
 			if(wm_is_frame_window(state,window.id))continue;
-			if(!strcmp(window.title,"Desktop Shell")||
-				!strcmp(window.title,"Window Frame")||
-				!strcmp(window.title,"Lock Screen")||
-				!strcmp(window.title,"System IME")||
-				!strcmp(window.title,"Apps Launcher")||
-				!strcmp(window.title,"Pointer Cursor"))continue;
+			if(wm_is_shell_chrome(&window))continue;
 			memset(&info,0,sizeof(info));
 			info.id=window.id;
 			info.desktop_id=window.desktop_id;
