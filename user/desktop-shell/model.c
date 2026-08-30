@@ -116,6 +116,11 @@ static int shell_reserve_tasks(gui_desktop_shell*shell,size_t required){
 	return 0;
 }
 
+static int shell_reserve_next_task(gui_desktop_shell*shell){
+	if(shell->task_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
+	return shell_reserve_tasks(shell,shell->task_count+1);
+}
+
 static uint32_t shell_allocate_task_id(gui_desktop_shell*shell,uint32_t preferred){
 	uint32_t candidate=preferred;
 	if(candidate!=WINDOW_UAPI_ID_AUTO&&shell_task_index(shell,candidate)==GUI_DESKTOP_SHELL_NO_INDEX)
@@ -333,11 +338,12 @@ int gui_desktop_shell_add_task(
 		.owner_pid=id<=INT32_MAX?(int32_t)id:0,
 	};
 	if(!shell)return shell_error(NULL,EINVAL);
+	if(shell->task_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
 	if(shell_task_index(shell,id)!=GUI_DESKTOP_SHELL_NO_INDEX)return shell_error(shell,EEXIST);
 	if(shell_desktop_index(shell,desktop_id)==GUI_DESKTOP_SHELL_NO_INDEX)
 		return shell_error(shell,ENOENT);
 	if(shell_copy_text(task.title,sizeof(task.title),title)<0)return shell_error(shell,errno);
-	if(shell_reserve_tasks(shell,shell->task_count+1)<0)return -1;
+	if(shell_reserve_next_task(shell)<0)return -1;
 	shell->tasks[shell->task_count++]=task;
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true;
@@ -393,7 +399,7 @@ int gui_desktop_shell_update_window(
 			break;
 		}
 	if(index==GUI_DESKTOP_SHELL_NO_INDEX){
-		if(shell_reserve_tasks(shell,shell->task_count+1)<0)return -1;
+		if(shell_reserve_next_task(shell)<0)return -1;
 		id=shell_allocate_task_id(shell,window->id);
 		if(id==WINDOW_UAPI_ID_AUTO)return shell_error(shell,ENOSPC);
 		index=shell->task_count++;
@@ -536,7 +542,7 @@ static int shell_launch_app(gui_desktop_shell*shell,size_t index){
 	int r;
 	if(index>=shell->app_count)return shell_error(shell,EINVAL);
 	if(!shell->backend||!shell->backend->launch)return shell_error(shell,ENOSYS);
-	if(shell_reserve_tasks(shell,shell->task_count+1)<0)return -1;
+	if(shell_reserve_next_task(shell)<0)return -1;
 	if(shell->backend->launch(shell->backend_opaque,&shell->apps[index],&owner_id)<0)
 		return shell_error(shell,errno?:EIO);
 	task_id=shell_allocate_task_id(shell,owner_id);

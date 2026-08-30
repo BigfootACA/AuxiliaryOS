@@ -644,6 +644,10 @@ static void test_error_paths(void){
 	)==0&&test_shell.task_count==2&&test_shell.tasks[1].id!=100&&
 		test_shell.tasks[1].owner_pid==100,
 		"launcher keeps a child tracked when its process ID collides with a window task ID");
+	test_shell.task_count=SIZE_MAX;
+	errno=0;
+	check(gui_desktop_shell_add_task(&test_shell,600,0,"Overflow")==-1&&
+		errno==EOVERFLOW,"task insertion rejects a wrapped task count");
 }
 
 int main(void){
