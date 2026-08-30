@@ -5,9 +5,17 @@ target-user-calculator-core += $(O)/user/calculator/input.c.o
 target-user-calculator-core += $(O)/user/calculator/application.c.o
 target-user-calculator-core += $(O)/user/calculator/accessibility.c.o
 
-target-user-calculator += $(O)/user/calculator/main.c.o
-target-user-calculator += $(target-user-calculator-core)
-target-user-calculator += $(O)/user/gui/builtin.a
+target-flags-user-calculator += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-calculator += $(O)/user/calculator/lvgl-main.c.o
+target-user-calculator += $(O)/user/calculator/model.c.o
+target-user-calculator += $(O)/user/calculator/layout.c.o
+target-user-calculator += $(O)/user/libgui.so
+target-user-calculator += $(O)/user/liblvgl.so
 
 $(O)/user/calculator.elf: $(target-user-calculator)
 target-user += $(O)/user/calculator.stripped.elf

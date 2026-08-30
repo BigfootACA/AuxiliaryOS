@@ -212,7 +212,7 @@ static void calculator_test_events(void){
 		.window_ops=&calculator_test_window_ops,
 		.window_opaque=&calculator_test_mock,
 	};
-	calculator_app app;
+	static calculator_app app;
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_POINTER_BUTTON,
