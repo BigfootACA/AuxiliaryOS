@@ -130,6 +130,8 @@ typedef struct shell_state{
 	size_t active_task;
 	uint32_t active_window_id;
 	char active_title[64];
+	uint64_t task_signature;
+	bool task_signature_valid;
 	shell_notif notifs[SHELL_SHADE_NOTIFS];
 	size_t notif_count;
 	bool qs_wifi;
@@ -1809,9 +1811,36 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	shell_refresh_status_bar(state);
 }
 
+static uint64_t shell_task_signature(
+	const struct wm_window_info*windows,size_t count
+){
+	const unsigned char*bytes;
+	uint64_t signature=UINT64_C(1469598103934665603);
+	signature^=(uint64_t)count;
+	signature*=UINT64_C(1099511628211);
+	for(size_t index=0;index<count;index++){
+		bytes=(const unsigned char*)&windows[index];
+		for(size_t offset=0;offset<sizeof(windows[index]);offset++){
+			signature^=bytes[offset];
+			signature*=UINT64_C(1099511628211);
+		}
+	}
+	return signature;
+}
+
 static bool shell_refresh_tasks(shell_state*state){
-	(void)state;
-	return false;
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	uint64_t signature;
+	if(!state||!state->socket_path)return false;
+	if(shell_list_windows(state->socket_path,&windows,&count)<0)return false;
+	signature=shell_task_signature(windows,count);
+	free(windows);
+	if(state->task_signature_valid&&state->task_signature==signature)return false;
+	state->task_signature=signature;
+	state->task_signature_valid=true;
+	shell_chrome_dirty=true;
+	return true;
 }
 
 static void shell_update_clock(shell_state*state){
