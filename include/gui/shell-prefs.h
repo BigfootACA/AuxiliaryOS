@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_SHELL_PREFS_H
+#define AUXILIARYOS_GUI_SHELL_PREFS_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+#define SHELL_PREFS_PATH_DEFAULT "/etc/auxiliaryos-shell.prefs"
+#define SHELL_PREFS_FORMAT_VERSION 1U
+#define SHELL_PREFS_PATH_MAX 4096U
+#define SHELL_PREFS_DPI_DEFAULT 130U
+#define SHELL_PREFS_PIN_HASH_MAX 64U
+#define SHELL_PREFS_LANGUAGE_MAX 16U
+
+typedef enum shell_prefs_mode{
+	SHELL_PREFS_MODE_AUTO,
+	SHELL_PREFS_MODE_DESKTOP,
+	SHELL_PREFS_MODE_MOBILE,
+}shell_prefs_mode;
+
+typedef enum shell_prefs_theme{
+	SHELL_PREFS_THEME_DARK,
+	SHELL_PREFS_THEME_LIGHT,
+	SHELL_PREFS_THEME_HIGH_CONTRAST,
+}shell_prefs_theme;
+
+typedef enum shell_prefs_nav{
+	SHELL_PREFS_NAV_BUTTONS,
+	SHELL_PREFS_NAV_GESTURES,
+}shell_prefs_nav;
+
+typedef enum shell_prefs_wallpaper{
+	SHELL_PREFS_WALLPAPER_AUTO,
+	SHELL_PREFS_WALLPAPER_AURORA,
+	SHELL_PREFS_WALLPAPER_DUSK,
+	SHELL_PREFS_WALLPAPER_MIST,
+	SHELL_PREFS_WALLPAPER_SOLID,
+}shell_prefs_wallpaper;
+
+typedef struct shell_prefs{
+	shell_prefs_mode mode;
+	shell_prefs_theme theme;
+	shell_prefs_nav nav;
+	shell_prefs_wallpaper wallpaper;
+	uint32_t dpi;
+	int32_t cutout_x;
+	int32_t cutout_y;
+	uint32_t cutout_w;
+	uint32_t cutout_h;
+	bool lock_enabled;
+	char lock_pin_hash[SHELL_PREFS_PIN_HASH_MAX];
+	uint32_t idle_lock_sec;
+	char language[SHELL_PREFS_LANGUAGE_MAX];
+}shell_prefs;
+
+extern void shell_prefs_init(shell_prefs*prefs);
+extern int shell_prefs_load(shell_prefs*prefs,const char*path);
+extern int shell_prefs_save(const shell_prefs*prefs,const char*path);
+extern uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi);
+extern bool shell_prefs_mode_is_mobile(
+	shell_prefs_mode mode,uint32_t width,uint32_t height
+);
+extern void shell_prefs_safe_area(
+	const shell_prefs*prefs,uint32_t width,uint32_t height,
+	uint32_t*status_h,uint32_t*nav_h
+);
+extern int shell_prefs_hash_pin(const char*pin,char*out,size_t out_size);
+extern bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin);
+extern const char*shell_prefs_mode_name(shell_prefs_mode mode);
+extern const char*shell_prefs_theme_name(shell_prefs_theme theme);
+extern const char*shell_prefs_nav_name(shell_prefs_nav nav);
+extern const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper);
+extern int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode);
+extern int shell_prefs_parse_theme(const char*text,shell_prefs_theme*theme);
+extern int shell_prefs_parse_nav(const char*text,shell_prefs_nav*nav);
+extern int shell_prefs_parse_wallpaper(const char*text,shell_prefs_wallpaper*wallpaper);
+extern bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new);
+
+#endif

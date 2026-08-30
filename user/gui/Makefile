@@ -26,6 +26,14 @@ $(O)/user/gui-selftest.elf: $(target-user-gui-selftest) $(O)/user/gui/builtin.a
 gui-selftest: $(O)/user/gui-selftest.elf
 .PHONY: gui-selftest
 
+target-user-gui-shell-prefs-selftest += \
+	$(O)/user/gui/tests/shell-prefs-selftest.c.o
+target-user-gui-shell-prefs-selftest += $(O)/user/gui/shell-prefs.c.o
+$(O)/user/gui-shell-prefs-selftest.elf: $(target-user-gui-shell-prefs-selftest)
+
+gui-shell-prefs-selftest: $(O)/user/gui-shell-prefs-selftest.elf
+.PHONY: gui-shell-prefs-selftest
+
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
 $(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selftest) $(O)/user/gui/builtin.a
 

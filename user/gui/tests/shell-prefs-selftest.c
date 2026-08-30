@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/shell-prefs.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+static unsigned failures;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static int write_text(const char*path,const char*text){
+	FILE*file=fopen(path,"w");
+	int saved;
+	if(!file)return -1;
+	if(fputs(text,file)<0){
+		saved=errno;
+		(void)fclose(file);
+		errno=saved;
+		return -1;
+	}
+	if(fclose(file)<0)return -1;
+	return 0;
+}
+
+static void test_defaults_and_round_trip(const char*path){
+	shell_prefs first,second;
+	shell_prefs_init(&first);
+	check(first.mode==SHELL_PREFS_MODE_AUTO&&first.theme==SHELL_PREFS_THEME_DARK&&
+		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_DEFAULT,
+		"defaults are stable");
+	first.mode=SHELL_PREFS_MODE_MOBILE;
+	first.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
+	first.nav=SHELL_PREFS_NAV_GESTURES;
+	first.wallpaper=SHELL_PREFS_WALLPAPER_MIST;
+	first.dpi=240;
+	first.cutout_x=-4,first.cutout_y=8,first.cutout_w=80,first.cutout_h=32;
+	first.lock_enabled=true,first.idle_lock_sec=120;
+	strcpy(first.language,"en-US");
+	strcpy(first.lock_pin_hash,"0123abcd");
+	check(shell_prefs_save(&first,path)==0,"preferences save succeeds");
+	shell_prefs_init(&second);
+	check(shell_prefs_load(&second,path)==0&&
+		!memcmp(&first,&second,sizeof(first)),"preferences round-trip preserves state");
+}
+
+static void test_parser_errors(const char*path){
+	shell_prefs prefs;
+	char longline[640];
+	check(write_text(path,"version=2\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"wrong version is rejected");
+	check(write_text(path,"version=1\nmode=desktop\nmode=mobile\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EEXIST),"duplicate fields are rejected");
+	check(write_text(path,"version=1\nlock_enabled=maybe\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"invalid booleans are rejected");
+	check(write_text(path,"version=1\nunknown=value\nmode=mobile\r\n")<0||
+		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE),
+		"unknown fields and CRLF are accepted");
+	memset(longline,'x',sizeof(longline)-2);
+	longline[0]='v',longline[1]='e',longline[2]='r',longline[3]='s';
+	longline[4]='i',longline[5]='o',longline[6]='n',longline[7]='=';
+	longline[sizeof(longline)-2]='\n',longline[sizeof(longline)-1]=0;
+	check(write_text(path,longline)<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EOVERFLOW),"long lines are rejected");
+}
+
+int main(void){
+	char path[]="shell-prefs-selftest-XXXXXX";
+	int fd=mkstemp(path);
+	if(fd<0){
+		printf("shell prefs selftest: setup failed: %s\n",strerror(errno));
+		return 1;
+	}
+	(void)close(fd);
+	test_defaults_and_round_trip(path);
+	test_parser_errors(path);
+	(void)unlink(path);
+	if(failures){
+		printf("shell prefs selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	printf("shell prefs selftest: all checks passed\n");
+	return 0;
+}

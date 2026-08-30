@@ -1,0 +1,416 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/shell-prefs.h>
+#include<gui/wm-protocol.h>
+#include<gui/i18n.h>
+#include<crc.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<limits.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+void shell_prefs_init(shell_prefs*prefs){
+	if(!prefs)return;
+	memset(prefs,0,sizeof(*prefs));
+	prefs->mode=SHELL_PREFS_MODE_AUTO;
+	prefs->theme=SHELL_PREFS_THEME_DARK;
+	prefs->nav=SHELL_PREFS_NAV_BUTTONS;
+	prefs->wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
+	prefs->dpi=SHELL_PREFS_DPI_DEFAULT;
+	prefs->idle_lock_sec=60;
+	memcpy(prefs->language,GUI_I18N_DEFAULT_LOCALE,strlen(GUI_I18N_DEFAULT_LOCALE)+1);
+}
+
+uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi){
+	uint64_t scaled;
+	if(!dpi)dpi=SHELL_PREFS_DPI_DEFAULT;
+	scaled=((uint64_t)base_px*dpi+SHELL_PREFS_DPI_DEFAULT/2)/SHELL_PREFS_DPI_DEFAULT;
+	if(scaled<1)return 1;
+	if(scaled>4096)return 4096;
+	return (uint32_t)scaled;
+}
+
+bool shell_prefs_mode_is_mobile(
+	shell_prefs_mode mode,uint32_t width,uint32_t height
+){
+	if(mode==SHELL_PREFS_MODE_MOBILE)return true;
+	if(mode==SHELL_PREFS_MODE_DESKTOP)return false;
+	return width<720U||height>width;
+}
+
+void shell_prefs_safe_area(
+	const shell_prefs*prefs,uint32_t width,uint32_t height,
+	uint32_t*status_h,uint32_t*nav_h
+){
+	uint32_t status,nav,cutout_bottom;
+	(void)width;
+	if(!prefs||!status_h||!nav_h)return;
+	status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,prefs->dpi);
+	nav=prefs->nav==SHELL_PREFS_NAV_GESTURES?
+		shell_prefs_scale(8,prefs->dpi):
+		shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,prefs->dpi);
+	if(prefs->cutout_w&&prefs->cutout_h){
+		cutout_bottom=0;
+		if(prefs->cutout_y>0)cutout_bottom=(uint32_t)prefs->cutout_y;
+		cutout_bottom+=prefs->cutout_h+shell_prefs_scale(4,prefs->dpi);
+		if(cutout_bottom>status)status=cutout_bottom;
+	}
+	if(status+nav>=height){
+		status=height/5;
+		nav=height/6;
+	}
+	*status_h=status;
+	*nav_h=nav;
+}
+
+const char*shell_prefs_mode_name(shell_prefs_mode mode){
+	switch(mode){
+	case SHELL_PREFS_MODE_DESKTOP:return "desktop";
+	case SHELL_PREFS_MODE_MOBILE:return "mobile";
+	default:return "auto";
+	}
+}
+
+const char*shell_prefs_theme_name(shell_prefs_theme theme){
+	switch(theme){
+	case SHELL_PREFS_THEME_LIGHT:return "light";
+	case SHELL_PREFS_THEME_HIGH_CONTRAST:return "high-contrast";
+	default:return "dark";
+	}
+}
+
+const char*shell_prefs_nav_name(shell_prefs_nav nav){
+	return nav==SHELL_PREFS_NAV_GESTURES?"gestures":"buttons";
+}
+
+const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper){
+	switch(wallpaper){
+	case SHELL_PREFS_WALLPAPER_AURORA:return "aurora";
+	case SHELL_PREFS_WALLPAPER_DUSK:return "dusk";
+	case SHELL_PREFS_WALLPAPER_MIST:return "mist";
+	case SHELL_PREFS_WALLPAPER_SOLID:return "solid";
+	default:return "auto";
+	}
+}
+
+bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
+	if(!old||!new)return false;
+	if(old->mode!=new->mode||old->theme!=new->theme||old->nav!=new->nav||
+		old->wallpaper!=new->wallpaper||
+		old->dpi!=new->dpi||old->cutout_x!=new->cutout_x||
+		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
+		old->cutout_h!=new->cutout_h||
+		old->lock_enabled!=new->lock_enabled||
+		old->idle_lock_sec!=new->idle_lock_sec||
+		strcmp(old->language,new->language)||
+		strcmp(old->lock_pin_hash,new->lock_pin_hash))
+		return true;
+	return false;
+}
+
+int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode){
+	if(!text||!mode){errno=EINVAL;return -1;}
+	if(!strcmp(text,"auto"))*mode=SHELL_PREFS_MODE_AUTO;
+	else if(!strcmp(text,"desktop"))*mode=SHELL_PREFS_MODE_DESKTOP;
+	else if(!strcmp(text,"mobile"))*mode=SHELL_PREFS_MODE_MOBILE;
+	else{errno=EINVAL;return -1;}
+	return 0;
+}
+
+int shell_prefs_parse_theme(const char*text,shell_prefs_theme*theme){
+	if(!text||!theme){errno=EINVAL;return -1;}
+	if(!strcmp(text,"dark"))*theme=SHELL_PREFS_THEME_DARK;
+	else if(!strcmp(text,"light"))*theme=SHELL_PREFS_THEME_LIGHT;
+	else if(!strcmp(text,"high-contrast"))*theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
+	else{errno=EINVAL;return -1;}
+	return 0;
+}
+
+int shell_prefs_parse_nav(const char*text,shell_prefs_nav*nav){
+	if(!text||!nav){errno=EINVAL;return -1;}
+	if(!strcmp(text,"buttons"))*nav=SHELL_PREFS_NAV_BUTTONS;
+	else if(!strcmp(text,"gestures"))*nav=SHELL_PREFS_NAV_GESTURES;
+	else{errno=EINVAL;return -1;}
+	return 0;
+}
+
+int shell_prefs_parse_wallpaper(const char*text,shell_prefs_wallpaper*wallpaper){
+	if(!text||!wallpaper){errno=EINVAL;return -1;}
+	if(!strcmp(text,"auto"))*wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
+	else if(!strcmp(text,"aurora"))*wallpaper=SHELL_PREFS_WALLPAPER_AURORA;
+	else if(!strcmp(text,"dusk"))*wallpaper=SHELL_PREFS_WALLPAPER_DUSK;
+	else if(!strcmp(text,"mist"))*wallpaper=SHELL_PREFS_WALLPAPER_MIST;
+	else if(!strcmp(text,"solid"))*wallpaper=SHELL_PREFS_WALLPAPER_SOLID;
+	else{errno=EINVAL;return -1;}
+	return 0;
+}
+
+int shell_prefs_hash_pin(const char*pin,char*out,size_t out_size){
+	uint32_t hash;
+	int written;
+	if(!pin||!out||out_size<9){errno=EINVAL;return -1;}
+	hash=crc32(pin,strlen(pin));
+	written=snprintf(out,out_size,"%08x",(unsigned)hash);
+	if(written<0||(size_t)written>=out_size){errno=ENOSPC;return -1;}
+	return 0;
+}
+
+bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin){
+	char hash[SHELL_PREFS_PIN_HASH_MAX];
+	if(!prefs||!prefs->lock_pin_hash[0])return true;
+	if(!pin)return false;
+	if(shell_prefs_hash_pin(pin,hash,sizeof(hash))<0)return false;
+	return !strcmp(prefs->lock_pin_hash,hash);
+}
+
+static int shell_prefs_parse_unsigned(
+	const char*value,unsigned long maximum,unsigned long*result
+){
+	char*end;
+	if(!value||!value[0]||value[0]=='-'){errno=EINVAL;return -1;}
+	errno=0;
+	*result=strtoul(value,&end,10);
+	if(errno||end==value||*end||*result>maximum){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int shell_prefs_parse_signed(
+	const char*value,long minimum,long maximum,long*result
+){
+	char*end;
+	if(!value||!value[0]){errno=EINVAL;return -1;}
+	errno=0;
+	*result=strtol(value,&end,10);
+	if(errno||end==value||*end||*result<minimum||*result>maximum){errno=EINVAL;return -1;}
+	return 0;
+}
+
+static int shell_prefs_set_kv(
+	shell_prefs*prefs,const char*key,const char*value,unsigned*seen
+){
+	unsigned long number;
+	long signed_number;
+	unsigned field;
+	if(!prefs||!key||!value||!seen){errno=EINVAL;return -1;}
+	if(!strcmp(key,"version")){
+		field=1U<<0;
+		if(*seen&field){errno=EEXIST;return -1;}
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_FORMAT_VERSION,&number)<0||
+			number!=SHELL_PREFS_FORMAT_VERSION){errno=EINVAL;return -1;}
+		*seen|=field;
+		return 0;
+	}
+	field=0;
+	if(!strcmp(key,"mode"))field=1U<<1;
+	else if(!strcmp(key,"theme"))field=1U<<2;
+	else if(!strcmp(key,"nav"))field=1U<<3;
+	else if(!strcmp(key,"wallpaper"))field=1U<<4;
+	else if(!strcmp(key,"dpi"))field=1U<<5;
+	else if(!strcmp(key,"cutout_x"))field=1U<<6;
+	else if(!strcmp(key,"cutout_y"))field=1U<<7;
+	else if(!strcmp(key,"cutout_w"))field=1U<<8;
+	else if(!strcmp(key,"cutout_h"))field=1U<<9;
+	else if(!strcmp(key,"lock_enabled"))field=1U<<10;
+	else if(!strcmp(key,"lock_pin_hash"))field=1U<<11;
+	else if(!strcmp(key,"idle_lock_sec"))field=1U<<12;
+	else if(!strcmp(key,"language"))field=1U<<13;
+	else return 0;
+	if(*seen&field){errno=EEXIST;return -1;}
+	*seen|=field;
+	if(!strcmp(key,"mode"))return shell_prefs_parse_mode(value,&prefs->mode);
+	if(!strcmp(key,"theme"))return shell_prefs_parse_theme(value,&prefs->theme);
+	if(!strcmp(key,"nav"))return shell_prefs_parse_nav(value,&prefs->nav);
+	if(!strcmp(key,"wallpaper"))return shell_prefs_parse_wallpaper(value,&prefs->wallpaper);
+	if(!strcmp(key,"dpi")){
+		if(shell_prefs_parse_unsigned(value,480,&number)<0||number<72){errno=EINVAL;return -1;}
+		prefs->dpi=(uint32_t)number;
+		return 0;
+	}
+	if(!strcmp(key,"cutout_x")||!strcmp(key,"cutout_y")){
+		if(shell_prefs_parse_signed(value,INT32_MIN,INT32_MAX,&signed_number)<0)return -1;
+		if(!strcmp(key,"cutout_x"))prefs->cutout_x=(int32_t)signed_number;
+		else prefs->cutout_y=(int32_t)signed_number;
+		return 0;
+	}
+	if(!strcmp(key,"cutout_w")||!strcmp(key,"cutout_h")||!strcmp(key,"idle_lock_sec")){
+		if(shell_prefs_parse_unsigned(value,100000,&number)<0)return -1;
+		if(!strcmp(key,"cutout_w"))prefs->cutout_w=(uint32_t)number;
+		else if(!strcmp(key,"cutout_h"))prefs->cutout_h=(uint32_t)number;
+		else prefs->idle_lock_sec=(uint32_t)number;
+		return 0;
+	}
+	if(!strcmp(key,"lock_enabled")){
+		if(!strcmp(value,"1")||!strcmp(value,"true"))prefs->lock_enabled=true;
+		else if(!strcmp(value,"0")||!strcmp(value,"false"))prefs->lock_enabled=false;
+		else{errno=EINVAL;return -1;}
+		return 0;
+	}
+	if(!strcmp(key,"lock_pin_hash")){
+		if(strlen(value)>=sizeof(prefs->lock_pin_hash)){errno=ENAMETOOLONG;return -1;}
+		memcpy(prefs->lock_pin_hash,value,strlen(value)+1);
+		return 0;
+	}
+	if(!strcmp(key,"language")){
+		if(strlen(value)>=sizeof(prefs->language)){errno=ENAMETOOLONG;return -1;}
+		memcpy(prefs->language,value,strlen(value)+1);
+		return 0;
+	}
+	return 0;
+}
+
+int shell_prefs_load(shell_prefs*prefs,const char*path){
+	FILE*file;
+	shell_prefs parsed;
+	char line[512];
+	unsigned seen=0;
+	const char*source=path&&path[0]?path:SHELL_PREFS_PATH_DEFAULT;
+	if(!prefs){errno=EINVAL;return -1;}
+	if(!source[0]){errno=EINVAL;return -1;}
+	shell_prefs_init(&parsed);
+	file=fopen(source,"r");
+	if(!file){
+		if(errno==ENOENT){
+			*prefs=parsed;
+			return 0;
+		}
+		return -1;
+	}
+	while(fgets(line,sizeof(line),file)){
+		char*eq,*value,*newline;
+		if(!strchr(line,'\n')&&!feof(file)){
+			(void)fclose(file);
+			errno=EOVERFLOW;
+			return -1;
+		}
+		newline=strchr(line,'\n');
+		if(newline)*newline=0;
+		newline=strchr(line,'\r');
+		if(newline)*newline=0;
+		if(!line[0]||line[0]=='#')continue;
+		eq=strchr(line,'=');
+		if(!eq||eq==line){
+			(void)fclose(file);
+			errno=EINVAL;
+			return -1;
+		}
+		*eq=0;
+		value=eq+1;
+		if(shell_prefs_set_kv(&parsed,line,value,&seen)<0){
+			int saved=errno;
+			(void)fclose(file);
+			errno=saved;
+			return -1;
+		}
+	}
+	if(ferror(file)){
+		int saved=errno?errno:EIO;
+		(void)fclose(file);
+		errno=saved;
+		return -1;
+	}
+	if(fclose(file)<0)return -1;
+	*prefs=parsed;
+	return 0;
+}
+
+static int shell_prefs_validate(const shell_prefs*prefs){
+	if(!prefs||prefs->mode>SHELL_PREFS_MODE_MOBILE||
+		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
+		prefs->nav>SHELL_PREFS_NAV_GESTURES||
+		prefs->wallpaper>SHELL_PREFS_WALLPAPER_SOLID||
+		prefs->dpi<72||prefs->dpi>480||
+		strnlen(prefs->lock_pin_hash,sizeof(prefs->lock_pin_hash))>=sizeof(prefs->lock_pin_hash)||
+		strnlen(prefs->language,sizeof(prefs->language))>=sizeof(prefs->language)){
+		errno=EINVAL;
+		return -1;
+	}
+	return 0;
+}
+
+int shell_prefs_save(const shell_prefs*prefs,const char*path){
+	FILE*file;
+	char temporary[SHELL_PREFS_PATH_MAX];
+	const char*destination=path&&path[0]?path:SHELL_PREFS_PATH_DEFAULT;
+	size_t destination_length;
+	int fd,saved;
+	ssize_t written;
+	if(!prefs){errno=EINVAL;return -1;}
+	if(!destination[0]||shell_prefs_validate(prefs)<0)return -1;
+	destination_length=strlen(destination);
+	if(destination_length>sizeof(temporary)-sizeof(".tmp.XXXXXX")){
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	if(
+		snprintf(
+			temporary,sizeof(temporary),"%s.tmp.XXXXXX",destination
+		)<0
+	){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	fd=mkstemp(temporary);
+	if(fd<0)return -1;
+	file=fdopen(fd,"w");
+	if(!file){
+		saved=errno;
+		(void)close(fd);
+		(void)unlink(temporary);
+		errno=saved;
+		return -1;
+	}
+	written=fprintf(
+		file,
+		"version=%u\n"
+		"mode=%s\n"
+		"theme=%s\n"
+		"nav=%s\n"
+		"wallpaper=%s\n"
+		"dpi=%u\n"
+		"cutout_x=%d\n"
+		"cutout_y=%d\n"
+		"cutout_w=%u\n"
+		"cutout_h=%u\n"
+		"lock_enabled=%u\n"
+		"lock_pin_hash=%s\n"
+		"idle_lock_sec=%u\n"
+		"language=%s\n",
+		(unsigned)SHELL_PREFS_FORMAT_VERSION,
+		shell_prefs_mode_name(prefs->mode),
+		shell_prefs_theme_name(prefs->theme),
+		shell_prefs_nav_name(prefs->nav),
+		shell_prefs_wallpaper_name(prefs->wallpaper),
+		(unsigned)prefs->dpi,
+		(int)prefs->cutout_x,
+		(int)prefs->cutout_y,
+		(unsigned)prefs->cutout_w,
+		(unsigned)prefs->cutout_h,
+		prefs->lock_enabled?1U:0U,
+		prefs->lock_pin_hash,
+		(unsigned)prefs->idle_lock_sec,
+		prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE
+	);
+	if(written<0||fflush(file)<0||fsync(fileno(file))<0){
+		saved=errno?errno:EIO;
+		(void)fclose(file);
+		(void)unlink(temporary);
+		errno=saved;
+		return -1;
+	}
+	if(fclose(file)<0){
+		saved=errno?errno:EIO;
+		(void)unlink(temporary);
+		errno=saved;
+		return -1;
+	}
+	if(rename(temporary,destination)<0){
+		saved=errno;
+		(void)unlink(temporary);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
