@@ -1901,6 +1901,24 @@ static void shell_build_mobile_tasks(shell_state*state){
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)count=0;
+	/* The manager enumerates shell-owned surfaces as well as applications.
+	 * Keep system chrome out of the task switcher so it cannot be activated
+	 * or presented as a user task. */
+	if(windows){
+		size_t visible=0;
+		for(size_t index=0;index<count;index++){
+			const char*title=windows[index].title;
+			if(!strcmp(title,"Desktop Shell")||
+				!strcmp(title,"Notifications")||
+				!strcmp(title,"Window Frame")||
+				!strcmp(title,"Lock Screen")||
+				!strcmp(title,"System IME")||
+				!strcmp(title,"Apps Launcher")||
+				!strcmp(title,"Pointer Cursor"))continue;
+			windows[visible++]=windows[index];
+		}
+		count=visible;
+	}
 	grid=lv_obj_create(state->mobile_workspace);
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
