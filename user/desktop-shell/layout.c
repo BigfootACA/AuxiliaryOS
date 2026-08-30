@@ -36,7 +36,7 @@ static gui_rect shell_panel_control(
 static size_t shell_layout_page(gui_desktop_shell*shell,size_t count,size_t capacity){
 	if(!capacity)capacity=1;
 	shell->task_page_size=capacity;
-	shell->task_page_count=count?(count+capacity-1)/capacity:1;
+	shell->task_page_count=count?count/capacity+(count%capacity!=0):1;
 	if(shell->task_page>=shell->task_page_count)shell->task_page=shell->task_page_count-1;
 	return shell->task_page*capacity;
 }
@@ -51,9 +51,13 @@ static void shell_layout_follow_active(
 }
 
 static size_t shell_layout_capacity(uint32_t extent,uint32_t gap,uint32_t minimum){
+	uint64_t total,unit,capacity;
 	if(!extent)return 1;
 	if(!minimum)minimum=1;
-	return ((size_t)extent+gap)/((size_t)minimum+gap)?:1;
+	total=(uint64_t)extent+gap;
+	unit=(uint64_t)minimum+gap;
+	capacity=total/unit;
+	return capacity?(size_t)capacity:1;
 }
 
 static void shell_layout_grid(
@@ -64,7 +68,7 @@ static void shell_layout_grid(
 	uint64_t gaps;
 	if(!count||!columns||!area->width||!area->height)return;
 	if(columns>count)columns=(uint32_t)count;
-	rows=(uint32_t)((count+columns-1)/columns);
+	rows=count/columns+(count%columns!=0);
 	gaps=(uint64_t)(columns-1)*gap;
 	if(gaps>=area->width)gap=0,gaps=0;
 	cell_width=(uint32_t)((area->width-gaps)/columns);
