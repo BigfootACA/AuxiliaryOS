@@ -708,6 +708,27 @@ static void test_destroy_close(gui_window_client*client){
 		"close releases the descriptor and resets client state");
 }
 
+static void test_external_destroy(void){
+	gui_window_client client;
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_DESTROYED,
+	};
+	unsigned unmaps;
+	gui_window_client_init(&client);
+	check(gui_window_client_set_ops(&client,&mock_ops,&mock)==0,
+		"external destroy fixture accepts the mock transport");
+	test_open_create(&client);
+	unmaps=mock.unmap_count;
+	mock_event(&event,0,false,false);
+	check(gui_window_client_next_event(&client,&event)==1&&!client.created&&
+		client.mapping==mock.pixels&&client.mapping_size==4096,
+		"external destroy keeps the active mapping available for cleanup");
+	check(gui_window_client_close(&client)==0&&mock.unmap_count==unmaps+1&&
+		!client.mapping&&!gui_window_client_is_open(&client),
+		"closing an externally destroyed window releases its mapping exactly once");
+}
+
 int main(void){
 	gui_window_client client;
 	memset(&mock,0,sizeof(mock));
@@ -725,6 +746,7 @@ int main(void){
 	test_accessibility(&client);
 	test_events(&client);
 	test_destroy_close(&client);
+	test_external_destroy();
 	if(failures){
 		printf("Window client selftest: %u failure(s)\n",failures);
 		return 1;

@@ -431,7 +431,7 @@ static void gui_window_client_apply_event(
 	if(event->type==WINDOW_EVENT_CONFIGURE)client->info_valid=false;
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
-		client->mapping=NULL,client->mapping_size=0;
+		/* Keep the VMA reachable so close() can release an external destroy. */
 		client->created=false,client->info_valid=false;
 		client->info=(struct window_ioctl_info){0};
 	}
