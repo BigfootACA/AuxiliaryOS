@@ -42,6 +42,10 @@
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
 #define SHELL_GESTURE_TASKS 140
+#define SHELL_TASK_MIN_WIDTH 96U
+#define SHELL_TASK_MAX_WIDTH 160U
+#define SHELL_TASK_GAP 4U
+#define SHELL_TASK_PAGE_WIDTH 28U
 
 typedef struct shell_app{
 	const char*name;
@@ -131,6 +135,8 @@ typedef struct shell_state{
 	uint32_t desktops[SHELL_MAX_DESKTOPS];
 	size_t desktop_count;
 	size_t active_desktop;
+	size_t task_page;
+	bool task_page_follow_active;
 	size_t active_task;
 	uint32_t active_window_id;
 	char active_title[64];
@@ -179,6 +185,20 @@ typedef struct shell_launcher_tile{
 	char glyph[4];
 	char caption[32];
 }shell_launcher_tile;
+
+typedef struct shell_taskbar_layout{
+	int32_t x;
+	int32_t previous_x;
+	int32_t next_x;
+	uint32_t stride;
+	uint32_t item_width;
+	size_t capacity;
+	size_t first;
+	size_t shown;
+	size_t page;
+	size_t page_count;
+	bool paged;
+}shell_taskbar_layout;
 
 static shell_launcher_tile shell_launcher_tiles[SHELL_LAUNCHER_TILES];
 static size_t shell_launcher_tile_count;
@@ -335,6 +355,10 @@ static int shell_sync_desktops(shell_state*state){
 		ids[active_index]=active_id;
 		if(count<SHELL_MAX_DESKTOPS)count++;
 	}
+	if(state->desktop_count&&state->active_desktop!=active_index){
+		state->task_page=0;
+		state->task_page_follow_active=true;
+	}
 	changed=state->desktop_count!=count||state->active_desktop!=active_index;
 	if(!changed)for(size_t index=0;index<count;index++)
 		if(state->desktops[index]!=ids[index]){changed=true;break;}
@@ -403,6 +427,8 @@ static int shell_activate_desktop(shell_state*state,size_t index){
 		return -1;
 	}
 	state->active_desktop=index;
+	state->task_page=0;
+	state->task_page_follow_active=true;
 	shell_chrome_dirty=true;
 	(void)shell_sync_desktops(state);
 	return 0;
@@ -426,49 +452,163 @@ static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	}
 }
 
+static size_t shell_filter_task_windows(
+	struct wm_window_info*windows,size_t count,uint32_t desktop
+){
+	size_t visible=0;
+	for(size_t index=0;index<count;index++){
+		const char*title=windows[index].title;
+		if(shell_is_shell_surface(title)||windows[index].desktop_id!=desktop)continue;
+		windows[visible++]=windows[index];
+	}
+	return visible;
+}
+
+static shell_taskbar_layout shell_taskbar_layout_make(
+	uint32_t width,size_t task_count,size_t requested_page
+){
+	shell_taskbar_layout layout={0};
+	uint32_t available,task_width;
+	int32_t end;
+	layout.x=shell_desktop_tabs_start(width);
+	end=width>80U?(int32_t)(width-80U):0;
+	if(!task_count||layout.x>=end)return layout;
+	available=(uint32_t)(end-layout.x);
+	layout.capacity=available/SHELL_TASK_MIN_WIDTH;
+	if(!layout.capacity)return layout;
+	task_width=available;
+	if(task_count>layout.capacity){
+		uint32_t reserve=SHELL_TASK_PAGE_WIDTH*2U+SHELL_TASK_GAP*2U;
+		if(available<=reserve)return (shell_taskbar_layout){.x=layout.x};
+		task_width=available-reserve;
+		layout.capacity=task_width/SHELL_TASK_MIN_WIDTH;
+		if(!layout.capacity)return (shell_taskbar_layout){.x=layout.x};
+		layout.paged=true;
+		layout.previous_x=end-(int32_t)(SHELL_TASK_PAGE_WIDTH*2U+SHELL_TASK_GAP);
+		layout.next_x=end-(int32_t)SHELL_TASK_PAGE_WIDTH;
+	}
+	layout.page_count=task_count/layout.capacity+(task_count%layout.capacity!=0);
+	layout.page=requested_page<layout.page_count?requested_page:layout.page_count-1;
+	layout.first=layout.page*layout.capacity;
+	layout.shown=task_count-layout.first<layout.capacity?
+		task_count-layout.first:layout.capacity;
+	if(layout.paged)layout.stride=task_width/(uint32_t)layout.capacity;
+	else{
+		layout.capacity=task_count;
+		layout.stride=task_width/(uint32_t)task_count;
+		if(layout.stride>SHELL_TASK_MAX_WIDTH)layout.stride=SHELL_TASK_MAX_WIDTH;
+	}
+	layout.item_width=layout.stride>SHELL_TASK_GAP?
+		layout.stride-SHELL_TASK_GAP:layout.stride;
+	return layout;
+}
+
+static size_t shell_taskbar_selected(
+	shell_state*state,const struct wm_window_info*windows,size_t count
+){
+	size_t selected=SIZE_MAX;
+	for(size_t index=0;index<count;index++)if(windows[index].flags&WINDOW_STATE_FOCUSED){
+		selected=index;
+		if(state->active_window_id!=windows[index].id)
+			state->task_page_follow_active=true;
+		state->active_window_id=windows[index].id;
+		break;
+	}
+	if(selected==SIZE_MAX)for(size_t index=0;index<count;index++)
+		if(windows[index].id==state->active_window_id){selected=index;break;}
+	if(selected==SIZE_MAX){
+		state->active_window_id=0;
+		state->active_title[0]=0;
+	}else{
+		const char*title=windows[selected].title[0]?windows[selected].title:"App";
+		strncpy(state->active_title,title,sizeof(state->active_title)-1);
+		state->active_title[sizeof(state->active_title)-1]=0;
+	}
+	return selected;
+}
+
+static void shell_taskbar_page_button(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,int32_t x,const char*label
+){
+	shell_fill_rect(
+		fb,fb_w,fb_h,x,6,(int32_t)SHELL_TASK_PAGE_WIDTH,28,
+		shell_color_bgra(shell_main.theme.surface_alt)
+	);
+	aux_lv_blit_ttf_text(
+		fb,fb_w,fb_h,x+9,10,aux_lv_font_normal(),label,lv_color_hex(0xffffff)
+	);
+}
+
 static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	struct wm_window_info*windows=NULL;
-	size_t count=0,index;
-	int32_t x=shell_desktop_tabs_start(fb_w);
+	shell_taskbar_layout layout;
+	size_t count=0,selected;
 	lv_color_t white=lv_color_hex(0xffffff);
 	if(!fb||!shell_main.socket_path)return;
 	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return;
-	for(index=0;index<count;index++){
+	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
+	selected=shell_taskbar_selected(&shell_main,windows,count);
+	layout=shell_taskbar_layout_make(fb_w,count,shell_main.task_page);
+	if(shell_main.task_page_follow_active&&selected!=SIZE_MAX&&layout.capacity){
+		shell_main.task_page=selected/layout.capacity;
+		layout=shell_taskbar_layout_make(fb_w,count,shell_main.task_page);
+		shell_main.task_page_follow_active=false;
+	}else shell_main.task_page=layout.page;
+	for(size_t slot=0;slot<layout.shown;slot++){
+		size_t index=layout.first+slot;
 		const char*title=windows[index].title[0]?windows[index].title:"App";
-		size_t n;
-		int32_t step;
-		if(shell_is_shell_surface(title))continue;
-		if(windows[index].desktop_id!=shell_active_desktop_id(&shell_main))continue;
-		n=strlen(title);
-		step=(int32_t)n*7+20;
-		if(step<72)step=72;
-		if(x+step>(int32_t)fb_w-80)break;
-		aux_lv_blit_ttf_text(fb,fb_w,fb_h,x,10,aux_lv_font_small(),title,white);
-		x+=step;
+		char clipped[WINDOW_TITLE_MAX];
+		size_t title_length=strlen(title);
+		size_t limit=layout.item_width>12U?(layout.item_width-12U)/7U:0;
+		int32_t x=layout.x+(int32_t)(slot*layout.stride);
+		uint32_t fill=index==selected?
+			shell_color_bgra(shell_main.theme.accent):
+			shell_color_bgra(shell_main.theme.surface_alt);
+		if(limit>=sizeof(clipped))limit=sizeof(clipped)-1;
+		if(limit>title_length)limit=title_length;
+		memcpy(clipped,title,limit);
+		clipped[limit]=0;
+		shell_fill_rect(fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,fill);
+		aux_lv_blit_ttf_text(fb,fb_w,fb_h,x+6,10,aux_lv_font_small(),clipped,white);
+	}
+	if(layout.paged){
+		shell_taskbar_page_button(fb,fb_w,fb_h,layout.previous_x,"<");
+		shell_taskbar_page_button(fb,fb_w,fb_h,layout.next_x,">");
 	}
 	free(windows);
 }
 
-static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
+static int shell_task_at(int32_t pointer_x,int32_t pointer_y,uint32_t*window_id){
 	struct wm_window_info*windows=NULL;
-	size_t count=0,index;
-	int32_t x=shell_desktop_tabs_start(shell_main.width);
-	uint32_t result=0;
-	if(pointer_y<6||pointer_y>=34||pointer_x<x||!shell_main.socket_path)return 0;
-	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return 0;
-	for(index=0;index<count;index++){
-		const char*title=windows[index].title[0]?windows[index].title:"App";
-		size_t n;
-		int32_t step;
-		if(shell_is_shell_surface(title))continue;
-		if(windows[index].desktop_id!=shell_active_desktop_id(&shell_main))continue;
-		n=strlen(title);
-		step=(int32_t)n*7+20;
-		if(step<72)step=72;
-		if(x+step>(int32_t)shell_main.width-80)break;
-		if(pointer_x<x+step){result=windows[index].id;break;}
-		x+=step;
+	shell_taskbar_layout layout;
+	size_t count=0,slot;
+	int result=0;
+	if(window_id)*window_id=0;
+	if(!window_id||pointer_y<6||pointer_y>=34||!shell_main.socket_path)return 0;
+	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return -1;
+	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
+	layout=shell_taskbar_layout_make(shell_main.width,count,shell_main.task_page);
+	if(layout.paged&&pointer_x>=layout.previous_x&&
+		pointer_x<layout.previous_x+(int32_t)SHELL_TASK_PAGE_WIDTH){
+		if(shell_main.task_page)shell_main.task_page--;
+		shell_main.task_page_follow_active=false;
+		shell_chrome_dirty=true;
+		goto out;
 	}
+	if(layout.paged&&pointer_x>=layout.next_x&&
+		pointer_x<layout.next_x+(int32_t)SHELL_TASK_PAGE_WIDTH){
+		if(shell_main.task_page+1<layout.page_count)shell_main.task_page++;
+		shell_main.task_page_follow_active=false;
+		shell_chrome_dirty=true;
+		goto out;
+	}
+	if(!layout.stride||pointer_x<layout.x)goto out;
+	slot=(size_t)(pointer_x-layout.x)/layout.stride;
+	if(slot>=layout.shown||
+		(uint32_t)(pointer_x-layout.x)%layout.stride>=layout.item_width)goto out;
+	*window_id=windows[layout.first+slot].id;
+	result=1;
+out:
 	free(windows);
 	return result;
 }
@@ -1088,9 +1228,18 @@ static void shell_panel_handle_event(const struct window_event*event){
 					fprintf(stderr,"desktop-shell: activate desktop %d: %s\n",
 						desktop,strerror(errno));
 			}else if(x>=shell_desktop_tabs_start(shell_main.width)){
-				uint32_t window_id=shell_task_at(x,y);
-				if(window_id)(void)gui_wm_client_activate(
-					shell_main.socket_path,window_id
+				uint32_t window_id;
+				int action=shell_task_at(x,y,&window_id);
+				if(action>0){
+					if(gui_wm_client_activate(shell_main.socket_path,window_id)<0)
+						fprintf(stderr,"desktop-shell: activate task: %s\n",strerror(errno));
+					else{
+						shell_main.active_window_id=window_id;
+						shell_main.task_page_follow_active=true;
+						shell_chrome_dirty=true;
+					}
+				}else if(action<0)fprintf(
+					stderr,"desktop-shell: taskbar: %s\n",strerror(errno)
 				);
 			}
 		}
@@ -1506,6 +1655,7 @@ static int shell_cycle_window(shell_state*state){
 		return -1;
 	}
 	state->active_window_id=windows[next].id;
+	state->task_page_follow_active=true;
 	strncpy(state->active_title,windows[next].title,sizeof(state->active_title)-1);
 	state->active_title[sizeof(state->active_title)-1]=0;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS)
@@ -2629,6 +2779,7 @@ int main(int argc,char**argv){
 	(void)shell_prefs_load(&shell_main.prefs,NULL);
 	shell_prefs_init(&cutout_prefs);
 	shell_main.active_task=SIZE_MAX;
+	shell_main.task_page_follow_active=true;
 	while((option=getopt_long(argc,argv,"d:s:i:m:t:h",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(shell_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0){
