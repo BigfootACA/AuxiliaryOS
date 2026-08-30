@@ -108,22 +108,27 @@ int terminal_app_copy_selection(terminal_app*app){
 	*at=0;
 	terminal_clipboard_replace(app,copy,(size_t)(at-copy),0);
 	if(!terminal_system_clipboard_available(app))return 0;
-	saved=errno;
 	if(gui_window_client_clipboard_set_text(
 		&app->window,app->clipboard,app->clipboard_length,&app->clipboard_generation
-	)<0)app->clipboard_generation=0;
-	errno=saved;
+	)<0){
+		saved=errno;
+		app->clipboard_generation=0;
+		errno=saved?:EIO;
+		return -1;
+	}
 	return 0;
 }
 
 int terminal_app_paste(terminal_app*app){
 	static const char begin[]="\033[200~",end[]="\033[201~";
 	size_t framing,total;
-	int saved;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(terminal_system_clipboard_available(app)){
-		saved=errno;
-		if(terminal_clipboard_read_system(app)<0)errno=saved;
+		/*
+		 * Prefer the system selection. Hard transport failures must not paste a
+		 * stale local snapshot that disagrees with the compositor.
+		 */
+		if(terminal_clipboard_read_system(app)<0)return -1;
 	}
 	if(!app->clipboard_length)return 0;
 	framing=app->screen.bracketed_paste?(sizeof(begin)-1)+(sizeof(end)-1):0;

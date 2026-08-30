@@ -706,9 +706,9 @@ static void test_system_clipboard(void){
 		mock.clipboard_reads>=3,
 		"paste retries a stale generation before using the refreshed selection");
 	terminal_test_clear_input(&app),mock.clipboard_error=EIO;
-	check(terminal_app_paste(&app)==0&&app.input_length==6&&
-		!memcmp(app.input_buffer,"remote",6),
-		"paste falls back to its local snapshot when the clipboard ioctl fails");
+	errno=0;
+	check(terminal_app_paste(&app)==-1&&errno==EIO&&!app.input_length,
+		"paste reports hard clipboard failures instead of pasting a stale snapshot");
 	terminal_test_clear_input(&app),mock.clipboard_error=0;
 	mock.clipboard_owned=false,mock.clipboard_length=0,mock.clipboard_generation++;
 	check(terminal_app_paste(&app)==0&&!app.input_length&&!app.clipboard_length,
