@@ -268,39 +268,44 @@ static int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
 	return 0;
 }
 
-static void wm_frame_pointer(wm_state*state,wm_frame*frame){
+static void wm_frame_drag_event(lv_event_t*event){
+	wm_frame*frame=lv_event_get_user_data(event);
+	wm_state*state;
+	lv_event_code_t code=lv_event_get_code(event);
 	int32_t lx,ly;
-	bool pressed;
-	struct window_ioctl_manager status;
-	bool in_title,in_close;
-	if(!state||!frame||!frame->alive||!frame->window)return;
-	aux_lv_window_get_pointer(frame->window,&lx,&ly,&pressed);
-	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
-	in_title=lx>=0&&ly>=0&&
-		lx<(int32_t)frame->client_width&&ly<(int32_t)WM_TITLEBAR_HEIGHT;
-	in_close=in_title&&lx>=(int32_t)frame->client_width-26;
-	if(pressed){
-		if(!frame->pressing){
-			frame->pressing=true;
-			if(wm_restack_frame(state,frame)==0&&
-				status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO)
-				state->raised_focus_id=status.focused_id;
-			if(in_title&&!in_close){
-				frame->dragging=true;
-				frame->drag_pointer_x=status.pointer_x;
-				frame->drag_pointer_y=status.pointer_y;
-				frame->drag_origin_x=frame->client_x;
-				frame->drag_origin_y=frame->client_y;
-			}
-		}else if(frame->dragging){
-			int64_t nx=frame->drag_origin_x+(status.pointer_x-frame->drag_pointer_x);
-			int64_t ny=frame->drag_origin_y+(status.pointer_y-frame->drag_pointer_y);
-			if(nx!=frame->client_x||ny!=frame->client_y)
-				wm_move_frame(state,frame,nx,ny);
-		}
-	}else{
+	int64_t gx,gy;
+	if(!frame||!frame->alive||!frame->window)return;
+	state=lv_obj_get_user_data((lv_obj_t*)aux_lv_window_screen(frame->window));
+	if(!state)return;
+	if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
 		frame->pressing=false;
 		frame->dragging=false;
+		return;
+	}
+	if(code!=LV_EVENT_PRESSED&&code!=LV_EVENT_PRESSING)return;
+	aux_lv_window_get_pointer(frame->window,&lx,&ly,NULL);
+	gx=frame->client_x+(int64_t)lx;
+	gy=frame->client_y-(int64_t)WM_TITLEBAR_HEIGHT+(int64_t)ly;
+	if(code==LV_EVENT_PRESSED){
+		struct window_ioctl_manager status;
+		if(frame->pressing)return;
+		frame->pressing=true;
+		frame->dragging=true;
+		if(wm_restack_frame(state,frame)==0&&
+			gui_window_client_manager_status(&state->manager,&status)==0&&
+			status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO)
+			state->raised_focus_id=status.focused_id;
+		frame->drag_pointer_x=gx;
+		frame->drag_pointer_y=gy;
+		frame->drag_origin_x=frame->client_x;
+		frame->drag_origin_y=frame->client_y;
+		return;
+	}
+	if(frame->dragging){
+		int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
+		int64_t ny=frame->drag_origin_y+(gy-frame->drag_pointer_y);
+		if(nx!=frame->client_x||ny!=frame->client_y)
+			(void)wm_move_frame(state,frame,nx,ny);
 	}
 }
 
@@ -381,10 +386,16 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	bar=lv_obj_create(screen);
 	lv_obj_set_size(bar,(int32_t)frame_w,(int32_t)WM_TITLEBAR_HEIGHT);
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
+	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
 	lv_obj_set_style_bg_color(bar,lv_color_hex(0x3f4a5a),0);
 	lv_obj_set_style_border_width(bar,0,0);
 	lv_obj_set_style_radius(bar,0,0);
 	lv_obj_set_style_pad_all(bar,4,0);
+	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
+	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSING,frame);
+	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_RELEASED,frame);
+	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESS_LOST,frame);
 	label=lv_label_create(bar);
 	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
 	lv_obj_set_style_text_color(label,lv_color_hex(0xffffff),0);
@@ -1304,7 +1315,6 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->window)continue;
 		(void)aux_lv_window_dispatch_input(frame->window);
-		wm_frame_pointer(state,frame);
 	}
 	if(timeout_ms!=0){
 		uint64_t elapsed=wm_now_ms()-started;
