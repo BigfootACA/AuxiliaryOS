@@ -69,4 +69,5 @@ extern int sigemptyset(sigset_t*set);
 extern int sigfillset(sigset_t*set);
 extern int sigaddset(sigset_t*set,int sig);
 extern int sigdelset(sigset_t*set,int sig);
+extern char*strsignal(int sig);
 #endif
