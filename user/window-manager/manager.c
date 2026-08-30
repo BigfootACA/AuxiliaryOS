@@ -376,6 +376,11 @@ static int wm_sync_client_into_frame(
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
 	)==0)have_frame=true;
+	if(!have_frame||frame_info.desktop_id!=client->desktop_id){
+		if(gui_window_client_manager_set_desktop(
+			&state->manager,frame->frame_id,client->desktop_id,++state->cookie
+		)<0&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+	}
 	if(!have_frame||frame_info.x!=fx||frame_info.y!=fy){
 		if(wm_manager_move(state,frame->frame_id,fx,fy)<0&&
 			errno!=EBUSY&&errno!=EAGAIN)return -1;
@@ -511,11 +516,22 @@ static int wm_create_frame(
 	 * focused window every step then restacks that older client over this
 	 * frame. Activate the new client and remember it so it stays on top.
 	 */
-	(void)gui_window_client_manager_activate(
-		&state->manager,frame->client_id,true,++state->cookie
-	);
-	(void)wm_restack_frame(state,frame);
-	state->raised_focus_id=frame->client_id;
+	{
+		struct window_ioctl_desktop active;
+		bool on_active=true;
+		if(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS){
+			on_active=gui_window_client_desktop_get(
+				&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
+			)==0&&active.id==client->desktop_id;
+		}
+		if(on_active){
+			(void)gui_window_client_manager_activate(
+				&state->manager,frame->client_id,true,++state->cookie
+			);
+			(void)wm_restack_frame(state,frame);
+			state->raised_focus_id=frame->client_id;
+		}
+	}
 	return 0;
 }
 
