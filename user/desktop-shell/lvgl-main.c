@@ -27,6 +27,7 @@
 
 #define SHELL_MAX_APPS 16U
 #define SHELL_MAX_INPUTS 8U
+#define SHELL_MAX_DESKTOPS 8U
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS 8U
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
@@ -127,6 +128,9 @@ typedef struct shell_state{
 	char search_query[SHELL_QUERY_MAX+1];
 	size_t filtered_apps[SHELL_MAX_APPS];
 	size_t filtered_count;
+	uint32_t desktops[SHELL_MAX_DESKTOPS];
+	size_t desktop_count;
+	size_t active_desktop;
 	size_t active_task;
 	uint32_t active_window_id;
 	char active_title[64];
@@ -163,6 +167,7 @@ static uint64_t shell_restack_cookie=2;
 static bool shell_launcher_needs_refresh;
 static bool shell_launcher_want;
 static bool shell_launcher_want_valid;
+static bool shell_chrome_dirty=true;
 
 typedef struct shell_launcher_tile{
 	int32_t x;
@@ -186,6 +191,7 @@ static aux_lv_evdev shell_inputs[SHELL_MAX_INPUTS];
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
+static void shell_set_launcher_open(shell_state*state,bool open);
 
 static const shell_app shell_default_apps[]={
 	{"Terminal","/bin/terminal"},
@@ -274,10 +280,156 @@ static bool shell_is_shell_surface(const char*title){
 	);
 }
 
+static uint32_t shell_active_desktop_id(const shell_state*state){
+	if(state&&state->active_desktop<state->desktop_count)
+		return state->desktops[state->active_desktop];
+	return WINDOW_UAPI_DESKTOP_DEFAULT;
+}
+
+static int shell_sync_desktops(shell_state*state){
+	gui_window_client*client;
+	struct window_ioctl_desktop active,desktop;
+	uint32_t ids[SHELL_MAX_DESKTOPS];
+	uint32_t active_id=WINDOW_UAPI_DESKTOP_DEFAULT;
+	size_t count=0,active_index=0;
+	bool active_found=false,changed,discover;
+	if(!state||!state->window){errno=EINVAL;return -1;}
+	client=aux_lv_window_client(state->window);
+	if(!client){errno=EINVAL;return -1;}
+	discover=!state->desktop_count;
+	if(client->caps.features&WINDOW_FEATURE_DESKTOPS){
+		if(gui_window_client_desktop_get(
+			client,WINDOW_UAPI_DESKTOP_ACTIVE,&active
+		)<0)return -1;
+		active_id=active.id;
+	}
+	if(!(client->caps.features&WINDOW_FEATURE_DESKTOPS)){
+		ids[count++]=WINDOW_UAPI_DESKTOP_DEFAULT;
+	}else if(!discover){
+		count=state->desktop_count;
+		memcpy(ids,state->desktops,count*sizeof(ids[0]));
+	}else{
+		if(gui_window_client_desktop_get(
+			client,WINDOW_UAPI_DESKTOP_DEFAULT,&desktop
+		)==0)ids[count++]=desktop.id;
+		for(uint32_t requested=1;requested<SHELL_MAX_DESKTOPS;requested++){
+			int result=gui_window_client_desktop_create(client,requested,&desktop);
+			if(result<0&&errno==EEXIST)
+				result=gui_window_client_desktop_get(client,requested,&desktop);
+			if(result==0&&count<SHELL_MAX_DESKTOPS){
+				bool duplicate=false;
+				for(size_t index=0;index<count;index++)
+					if(ids[index]==desktop.id)duplicate=true;
+				if(!duplicate)ids[count++]=desktop.id;
+			}
+		}
+		if(!count)ids[count++]=WINDOW_UAPI_DESKTOP_DEFAULT;
+	}
+	for(size_t index=0;index<count;index++)if(ids[index]==active_id){
+		active_index=index;
+		active_found=true;
+		break;
+	}
+	if(!active_found){
+		active_index=count<SHELL_MAX_DESKTOPS?count:count-1;
+		ids[active_index]=active_id;
+		if(count<SHELL_MAX_DESKTOPS)count++;
+	}
+	changed=state->desktop_count!=count||state->active_desktop!=active_index;
+	if(!changed)for(size_t index=0;index<count;index++)
+		if(state->desktops[index]!=ids[index]){changed=true;break;}
+	memcpy(state->desktops,ids,count*sizeof(ids[0]));
+	state->desktop_count=count;
+	state->active_desktop=active_index;
+	if(changed)shell_chrome_dirty=true;
+	return 0;
+}
+
+static size_t shell_desktop_tabs_visible(uint32_t width){
+	uint32_t available;
+	size_t capacity;
+	if(width<=168U)return 0;
+	available=width-168U;
+	capacity=available/36U;
+	return capacity<shell_main.desktop_count?capacity:shell_main.desktop_count;
+}
+
+static int32_t shell_desktop_tabs_start(uint32_t width){
+	uint64_t start=88U+(uint64_t)shell_desktop_tabs_visible(width)*36U;
+	return start>INT32_MAX?INT32_MAX:(int32_t)start;
+}
+
+static int shell_desktop_tab_at(int32_t x,int32_t y){
+	int32_t start=88;
+	if(y<6||y>=34)return -1;
+	for(size_t index=0;index<shell_desktop_tabs_visible(shell_main.width);index++){
+		if(x>=start&&x<start+32)return (int)index;
+		start+=36;
+	}
+	return -1;
+}
+
+static int shell_activate_desktop(shell_state*state,size_t index){
+	gui_window_client*client,*surfaces[4];
+	uint32_t previous;
+	size_t count=0,moved=0;
+	if(!state||index>=state->desktop_count){errno=EINVAL;return -1;}
+	client=aux_lv_window_client(state->window);
+	if(!client){errno=EINVAL;return -1;}
+	if(index==state->active_desktop)return 0;
+	previous=shell_active_desktop_id(state);
+	if(state->launcher_open){
+		shell_set_launcher_open(state,false);
+		shell_launcher_want=false;
+		shell_launcher_want_valid=false;
+	}
+	surfaces[count++]=client;
+	if(state->launcher_window)
+		surfaces[count++]=aux_lv_window_client(state->launcher_window);
+	if(state->lock.window)surfaces[count++]=aux_lv_window_client(state->lock.window);
+	if(state->ime.window)surfaces[count++]=aux_lv_window_client(state->ime.window);
+	for(;moved<count;moved++){
+		if(gui_window_client_set_desktop(surfaces[moved],state->desktops[index])<0){
+			int saved=errno;
+			while(moved)(void)gui_window_client_set_desktop(surfaces[--moved],previous);
+			errno=saved;
+			return -1;
+		}
+	}
+	if(gui_window_client_desktop_activate(client,state->desktops[index])<0){
+		int saved=errno;
+		while(moved)(void)gui_window_client_set_desktop(surfaces[--moved],previous);
+		errno=saved;
+		return -1;
+	}
+	state->active_desktop=index;
+	shell_chrome_dirty=true;
+	(void)shell_sync_desktops(state);
+	return 0;
+}
+
+static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
+	char label[12];
+	int32_t x=88;
+	if(!fb)return;
+	for(size_t index=0;index<shell_desktop_tabs_visible(fb_w);index++){
+		uint32_t fill=index==shell_main.active_desktop?
+			shell_color_bgra(shell_main.theme.accent):
+			shell_color_bgra(shell_main.theme.surface_alt);
+		(void)snprintf(label,sizeof(label),"%zu",index+1);
+		shell_fill_rect(fb,fb_w,fb_h,x,6,32,28,fill);
+		aux_lv_blit_ttf_text(
+			fb,fb_w,fb_h,x+12,10,aux_lv_font_normal(),label,
+			lv_color_hex(0xffffff)
+		);
+		x+=36;
+	}
+}
+
 static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,index;
-	int32_t x=88;
+	int32_t x=shell_desktop_tabs_start(fb_w);
 	lv_color_t white=lv_color_hex(0xffffff);
 	if(!fb||!shell_main.socket_path)return;
 	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return;
@@ -286,6 +438,7 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		size_t n;
 		int32_t step;
 		if(shell_is_shell_surface(title))continue;
+		if(windows[index].desktop_id!=shell_active_desktop_id(&shell_main))continue;
 		n=strlen(title);
 		step=(int32_t)n*7+20;
 		if(step<72)step=72;
@@ -299,7 +452,7 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,index;
-	int32_t x=88;
+	int32_t x=shell_desktop_tabs_start(shell_main.width);
 	uint32_t result=0;
 	if(pointer_y<6||pointer_y>=34||pointer_x<x||!shell_main.socket_path)return 0;
 	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return 0;
@@ -308,6 +461,7 @@ static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
 		size_t n;
 		int32_t step;
 		if(shell_is_shell_surface(title))continue;
+		if(windows[index].desktop_id!=shell_active_desktop_id(&shell_main))continue;
 		n=strlen(title);
 		step=(int32_t)n*7+20;
 		if(step<72)step=72;
@@ -321,7 +475,6 @@ static uint32_t shell_task_at(int32_t pointer_x,int32_t pointer_y){
 
 static char shell_clock_text[8]="--:--";
 static char shell_clock_shown[8];
-static bool shell_chrome_dirty=true;
 
 static void shell_refresh_clock_text(void){
 	struct timespec now;
@@ -348,6 +501,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	);
 	shell_fill_rect(pixels,info.width,info.height,8,6,72,28,0xFF2196F3U);
 	aux_lv_blit_ttf_text(pixels,info.width,info.height,16,10,aux_lv_font_normal(),"Apps",white);
+	shell_blit_desktop_tabs(pixels,info.width,info.height);
 	shell_blit_task_titles(pixels,info.width,info.height);
 	aux_lv_blit_ttf_text(
 		pixels,info.width,info.height,(int32_t)info.width-72,10,aux_lv_font_normal(),
@@ -808,7 +962,6 @@ static void shell_seed_notifs(shell_state*state){
 
 static void shell_refresh_mobile_workspace(shell_state*state);
 static void shell_refresh_desktop_launcher(shell_state*state);
-static void shell_set_launcher_open(shell_state*state,bool open);
 static void shell_clear_children(lv_obj_t*obj);
 static void shell_refresh_mobile_nav(shell_state*state);
 static void shell_set_shade_open(shell_state*state,bool open);
@@ -929,7 +1082,12 @@ static void shell_panel_handle_event(const struct window_event*event){
 					stderr,"desktop-shell: panel Apps click want=%d open=%d\n",
 					shell_launcher_want?1:0,shell_main.launcher_open?1:0
 				);
-			}else if(x>=88){
+			}else if(shell_desktop_tab_at(x,y)>=0){
+				int desktop=shell_desktop_tab_at(x,y);
+				if(shell_activate_desktop(&shell_main,(size_t)desktop)<0)
+					fprintf(stderr,"desktop-shell: activate desktop %d: %s\n",
+						desktop,strerror(errno));
+			}else if(x>=shell_desktop_tabs_start(shell_main.width)){
 				uint32_t window_id=shell_task_at(x,y);
 				if(window_id)(void)gui_wm_client_activate(
 					shell_main.socket_path,window_id
@@ -1315,10 +1473,13 @@ static int shell_search_key(shell_state*state,uint16_t code){
 static int shell_cycle_window(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,first=SIZE_MAX,current=SIZE_MAX,next=SIZE_MAX;
+	uint32_t desktop;
+	if(!state){errno=EINVAL;return -1;}
+	desktop=shell_active_desktop_id(state);
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
 	for(size_t index=0;index<count;index++){
 		const char*title=windows[index].title;
-		if(!title[0]||shell_is_shell_surface(title))
+		if(!title[0]||shell_is_shell_surface(title)||windows[index].desktop_id!=desktop)
 			continue;
 		if(first==SIZE_MAX)first=index;
 		if(windows[index].id==state->active_window_id)current=index;
@@ -1331,7 +1492,7 @@ static int shell_cycle_window(shell_state*state){
 	else for(size_t offset=1;offset<=count;offset++){
 		size_t index=(current+offset)%count;
 		const char*title=windows[index].title;
-		if(title[0]&&!shell_is_shell_surface(title)){
+		if(title[0]&&!shell_is_shell_surface(title)&&windows[index].desktop_id==desktop){
 			next=index;
 			break;
 		}
@@ -1372,7 +1533,22 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			shell_stopping=1;
 			return 0;
 		}
+		if(state->ui_mode==SHELL_MODE_DESKTOP&&code>=KEY_F1&&code<=KEY_F8){
+			size_t desktop=(size_t)(code-KEY_F1);
+			if(desktop<state->desktop_count)return shell_activate_desktop(state,desktop);
+			return 0;
+		}
 		if(code==KEY_TAB&&state->alt_pressed)return shell_cycle_window(state);
+		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->alt_pressed&&
+			(code==KEY_LEFT||code==KEY_RIGHT)){
+			size_t desktop;
+			if(state->desktop_count<2)return 0;
+			if(code==KEY_LEFT)
+				desktop=state->active_desktop?
+					state->active_desktop-1:state->desktop_count-1;
+			else desktop=(state->active_desktop+1)%state->desktop_count;
+			return shell_activate_desktop(state,desktop);
+		}
 		if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
 			else{
@@ -2059,6 +2235,8 @@ static bool shell_refresh_tasks(shell_state*state){
 	size_t count=0;
 	uint64_t signature;
 	if(!state||!state->socket_path)return false;
+	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_sync_desktops(state)<0)
+		return false;
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)return false;
 	signature=shell_task_signature(windows,count);
 	free(windows);
@@ -2254,6 +2432,7 @@ static int shell_build_ui(shell_state*state){
 	if(gui_window_client_get_info(aux_lv_window_client(state->window),&info)<0)return -1;
 	state->width=info.width;
 	state->height=info.height;
+	if(shell_sync_desktops(state)<0)return -1;
 	shell_resolve_mode(state);
 	shell_apply_theme(state);
 	shell_update_safe_area(state);
