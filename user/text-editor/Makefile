@@ -11,11 +11,17 @@ target-user-text-editor += $(O)/user/text-editor/accessibility.c.o
 
 $(O)/user/text-editor/builtin.a: $(target-user-text-editor)
 
-target-user-text-editor-app += $(O)/user/text-editor/main.c.o
+target-flags-user-text-editor += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-text-editor-app += $(O)/user/text-editor/lvgl-main.c.o
 $(O)/user/text-editor.elf: \
 	$(target-user-text-editor-app) \
-	$(O)/user/text-editor/builtin.a \
-	$(O)/user/gui/builtin.a
+	$(O)/user/libgui.so \
+	$(O)/user/liblvgl.so
 target-user += $(O)/user/text-editor.stripped.elf
 
 target-user-text-editor-selftest += $(O)/user/text-editor/tests/main.c.o

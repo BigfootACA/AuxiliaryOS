@@ -154,8 +154,12 @@ static int text_editor_canvas_init(gui_window_client*client,gui_canvas*canvas){
 static int text_editor_present(gui_window_client*client,gui_canvas*canvas){
 	gui_rect damage;
 	if(!gui_canvas_take_damage(canvas,&damage))return 0;
-	if(gui_window_client_damage(client,&damage,0)<0)return -1;
-	return gui_window_client_present(client,false,0,NULL);
+	if(gui_window_client_damage(client,&damage,0)<0||
+		gui_window_client_present(client,false,0,NULL)<0){
+		(void)gui_canvas_restore_damage(canvas,&damage);
+		return -1;
+	}
+	return 0;
 }
 
 static int text_editor_set_window_title(
