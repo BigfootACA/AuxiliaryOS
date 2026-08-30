@@ -1,27 +1,48 @@
-target-user-libc += $(O)/user/start.c.o
-target-user-libc += $(O)/user/libc/$(ARCH).S.o
-target-user-libc += $(O)/user/libc/start.c.o
-target-user-libc += $(O)/user/libc/linux.c.o
-target-user-libc += $(O)/user/libc/exit.c.o
-target-user-libc += $(O)/user/libc/abort.c.o
-target-user-libc += $(O)/user/libc/memory.c.o
-target-user-libc += $(O)/user/libc/errno.c.o
-target-user-libc += $(O)/user/libc/print.c.o
-target-user-libc += $(O)/user/libc/unistd.c.o
-target-user-libc += $(O)/user/libc/fs.c.o
-target-user-libc += $(O)/user/libc/socket.c.o
-target-user-libc += $(O)/user/libc/inet.c.o
-target-user-libc += $(O)/user/libc/time.c.o
-target-user-libc += $(O)/user/libc/poll.c.o
-target-user-libc += $(O)/user/libc/epoll.c.o
-target-user-libc += $(O)/user/libc/system.c.o
-target-user-libc += $(O)/user/libc/convert.c.o
-target-user-libc += $(O)/user/libc/getopt.c.o
-target-user-libc += $(O)/user/libc/main.c.o
-target-user-libc += $(O)/libc/builtin.a
-target-user-libc += $(O)/libs/stb/builtin.a
+# CRT entry lives in each dynamic executable, not in libc.so.
+target-user-libc-so += $(O)/user/libc/$(ARCH).S.o
+target-user-libc-so += $(O)/user/libc/start.c.o
+target-user-libc-so += $(O)/user/libc/linux.c.o
+target-user-libc-so += $(O)/user/libc/exit.c.o
+target-user-libc-so += $(O)/user/libc/abort.c.o
+target-user-libc-so += $(O)/user/libc/memory.c.o
+target-user-libc-so += $(O)/user/libc/errno.c.o
+target-user-libc-so += $(O)/user/libc/print.c.o
+target-user-libc-so += $(O)/user/libc/stdio.c.o
+target-user-libc-so += $(O)/user/libc/scan.c.o
+target-user-libc-so += $(O)/user/libc/math.c.o
+target-user-libc-so += $(O)/user/libc/unistd.c.o
+target-user-libc-so += $(O)/user/libc/environment.c.o
+target-user-libc-so += $(O)/user/libc/random.c.o
+target-user-libc-so += $(O)/user/libc/pty.c.o
+target-user-libc-so += $(O)/user/libc/pthread.c.o
+target-user-libc-so += $(O)/user/libc/fs.c.o
+target-user-libc-so += $(O)/user/libc/socket.c.o
+target-user-libc-so += $(O)/user/libc/inet.c.o
+target-user-libc-so += $(O)/user/libc/resolver.c.o
+target-user-libc-so += $(O)/user/libc/time.c.o
+target-user-libc-so += $(O)/user/libc/resource.c.o
+target-user-libc-so += $(O)/user/libc/signal.c.o
+target-user-libc-so += $(O)/user/libc/poll.c.o
+target-user-libc-so += $(O)/user/libc/select.c.o
+target-user-libc-so += $(O)/user/libc/epoll.c.o
+target-user-libc-so += $(O)/user/libc/mman.c.o
+target-user-libc-so += $(O)/user/libc/system.c.o
+target-user-libc-so += $(O)/user/libc/convert.c.o
+target-user-libc-so += $(O)/user/libc/getopt.c.o
+target-user-libc-so += $(O)/user/libc/main.c.o
+target-user-libc-so += $(O)/libc/builtin.a
+target-user-libc-so += $(O)/libs/stb/builtin.a
+
+# Keep the old list name for any static selftest that still embeds libc objects.
+target-user-libc := $(O)/user/start.c.o $(target-user-libc-so)
+
+target-flags-user-libc += -fPIC
+# CRT must be non-LTO so -fno-lto apps (e.g. iperf3) can resolve -e user_crt_start.
+target-flags-user-start.c.o += -fPIC -fno-lto
+
 target-flags-user-libc.so += \
-	-Wl,-h,libc.so \
-	-Wl,-e,user_crt_start
-$(O)/user/libc.so: $(target-user-libc)
+	-Wl,-soname,libc.so \
+	-Wl,--hash-style=sysv
+
+$(O)/user/libc.so: $(target-user-libc-so)
 target-user += $(O)/user/libc.stripped.so
