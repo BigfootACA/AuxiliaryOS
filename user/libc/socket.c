@@ -30,6 +30,8 @@
 #define SYS_getsockopt  295
 #define SYS_sendmsg     296
 #define SYS_recvmsg     297
+#define SYS_recvmmsg    417
+#define SYS_sendmmsg    374
 #define SYS_accept4     366
 #else
 #define SYS_socket      198
@@ -47,18 +49,18 @@
 #define SYS_shutdown    210
 #define SYS_sendmsg     211
 #define SYS_recvmsg     212
+#define SYS_recvmmsg    243
+#define SYS_sendmmsg    269
 #define SYS_accept4     242
 #endif
 
 static int socket_result(intn_t result){
 	if(result<0){errno=(int)-result;return -1;}
-	errno=0;
 	return (int)result;
 }
 
 static ssize_t socket_size_result(intn_t result){
 	if(result<0){errno=(int)-result;return -1;}
-	errno=0;
 	return (ssize_t)result;
 }
 
@@ -174,6 +176,23 @@ ssize_t recvmsg(int fd,struct msghdr*message,int flags){
 	return socket_size_result(syscall(
 		SYS_recvmsg,(uintn_t)(intn_t)fd,
 		(uintn_t)message,(uintn_t)(intn_t)flags
+	));
+}
+
+int sendmmsg(int fd,struct mmsghdr*messages,unsigned int count,int flags){
+	return socket_result(syscall(
+		SYS_sendmmsg,(uintn_t)(intn_t)fd,(uintn_t)messages,
+		(uintn_t)count,(uintn_t)(intn_t)flags
+	));
+}
+
+int recvmmsg(
+	int fd,struct mmsghdr*messages,unsigned int count,int flags,
+	struct timespec*timeout
+){
+	return socket_result(syscall(
+		SYS_recvmmsg,(uintn_t)(intn_t)fd,(uintn_t)messages,
+		(uintn_t)count,(uintn_t)(intn_t)flags,(uintn_t)timeout
 	));
 }
 

@@ -9,7 +9,10 @@
 #define _SYS_SOCKET_H
 #include<stddef.h>
 #include<stdint.h>
+#include<limits.h>
 #include<sys/uio.h>
+#include<sys/time.h>
+#include<time.h>
 
 typedef uint16_t sa_family_t;
 typedef uint32_t socklen_t;
@@ -40,6 +43,11 @@ struct msghdr{
 	int msg_flags;
 };
 
+struct mmsghdr{
+	struct msghdr msg_hdr;
+	unsigned int msg_len;
+};
+
 struct cmsghdr{
 	size_t cmsg_len;
 	int cmsg_level;
@@ -58,10 +66,20 @@ struct cmsghdr{
 static inline struct cmsghdr*__cmsg_nxthdr(
 	const struct msghdr*msg,const struct cmsghdr*cmsg
 ){
-	unsigned char*next=(unsigned char*)cmsg+CMSG_ALIGN(cmsg->cmsg_len);
-	unsigned char*end=(unsigned char*)msg->msg_control+msg->msg_controllen;
-	if(cmsg->cmsg_len<sizeof(*cmsg)||next+sizeof(*cmsg)>end)return NULL;
-	return (struct cmsghdr*)next;
+	uintptr_t base,current;
+	size_t offset,remaining,aligned;
+	if(!msg||!cmsg||!msg->msg_control)return NULL;
+	base=(uintptr_t)msg->msg_control;
+	current=(uintptr_t)cmsg;
+	if(current<base)return NULL;
+	offset=(size_t)(current-base);
+	if(offset>msg->msg_controllen)return NULL;
+	remaining=msg->msg_controllen-offset;
+	if(remaining<sizeof(*cmsg)||cmsg->cmsg_len<sizeof(*cmsg)||cmsg->cmsg_len>remaining)return NULL;
+	if(cmsg->cmsg_len>SIZE_MAX-(sizeof(size_t)-1))return NULL;
+	aligned=CMSG_ALIGN(cmsg->cmsg_len);
+	if(aligned>remaining||remaining-aligned<sizeof(*cmsg)||aligned>UINTPTR_MAX-current)return NULL;
+	return (struct cmsghdr*)(uintptr_t)(current+aligned);
 }
 
 #define SOCK_STREAM    1
@@ -136,6 +154,7 @@ static inline struct cmsghdr*__cmsg_nxthdr(
 #define PF_VSOCK AF_VSOCK
 
 #define SOL_SOCKET 1
+#define SOL_RAW    255
 #define SOL_PACKET 263
 #define SO_DEBUG       1
 #define SO_REUSEADDR   2
@@ -155,6 +174,8 @@ static inline struct cmsghdr*__cmsg_nxthdr(
 #define SO_PEERCRED    17
 #define SO_RCVLOWAT    18
 #define SO_SNDLOWAT    19
+#define SO_RCVTIMEO    20
+#define SO_SNDTIMEO    21
 #define SO_BINDTODEVICE 25
 #define SO_ACCEPTCONN  30
 #define SO_PROTOCOL    38
@@ -222,6 +243,13 @@ extern ssize_t recvfrom(
 );
 extern ssize_t sendmsg(int fd,const struct msghdr*message,int flags);
 extern ssize_t recvmsg(int fd,struct msghdr*message,int flags);
+extern int sendmmsg(
+	int fd,struct mmsghdr*messages,unsigned int count,int flags
+);
+extern int recvmmsg(
+	int fd,struct mmsghdr*messages,unsigned int count,int flags,
+	struct timespec*timeout
+);
 extern int setsockopt(
 	int fd,int level,int option,const void*value,socklen_t length
 );
