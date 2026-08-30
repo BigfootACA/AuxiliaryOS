@@ -93,7 +93,10 @@ static window_seat_source*window_seat_find_source_locked(window_seat*seat,input_
 	if(!create||!available)return NULL;
 	available->device=device;
 	available->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
-	available->multitouch=available->direct&&input_test_capability(device,EV_ABS,ABS_MT_SLOT);
+	available->multitouch=available->direct&&
+		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_Y);
 	available->used=true;
 	for(unsigned slot=0;slot<ARRAY_SIZE(available->touches);slot++){
 		available->touches[slot].tracking_id=-1;
