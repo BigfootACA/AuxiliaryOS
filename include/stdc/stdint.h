@@ -1,11 +1,11 @@
 #ifndef _STDINT_H
 #define _STDINT_H
+#include<defines.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
 #ifdef USER
 #include<assert.h>
-#include<defines.h>
 #endif
 typedef char       int8_t;
 typedef short      int16_t;
@@ -74,10 +74,11 @@ typedef ssize_t ptrdiff_t;
 #if defined(HAVE_uintn_t)
 typedef size_t uintptr_t;
 #define HAVE_uintptr_t
+#define UINTPTR_MAX __UINTPTR_MAX__
 #endif
 typedef int mode_t;
 typedef uint64_t dev_t;
-typedef int64_t pid_t;
+typedef int32_t pid_t;
 typedef int64_t off_t;
 typedef int64_t time_t;
 typedef int8_t int_fast8_t;
@@ -96,28 +97,24 @@ typedef uint8_t uint_least8_t;
 typedef uint16_t uint_least16_t;
 typedef uint32_t uint_least32_t;
 typedef uint64_t uint_least64_t;
-#if defined(static_assert)
-static_assert(sizeof(int8_t)==1,"int8_t size mismatch");
-static_assert(sizeof(int16_t)==2,"int16_t size mismatch");
-static_assert(sizeof(int32_t)==4,"int32_t size mismatch");
-static_assert(sizeof(int64_t)==8,"int64_t size mismatch");
+_Static_assert(sizeof(int8_t)==1,"int8_t size mismatch");
+_Static_assert(sizeof(int16_t)==2,"int16_t size mismatch");
+_Static_assert(sizeof(int32_t)==4,"int32_t size mismatch");
+_Static_assert(sizeof(int64_t)==8,"int64_t size mismatch");
 #if defined(__SIZEOF_INT128__)
-static_assert(sizeof(int128_t)==16,"int128_t size mismatch");
+_Static_assert(sizeof(int128_t)==16,"int128_t size mismatch");
 #endif
-static_assert(sizeof(uint8_t)==1,"uint8_t size mismatch");
-static_assert(sizeof(uint16_t)==2,"uint16_t size mismatch");
-static_assert(sizeof(uint32_t)==4,"uint32_t size mismatch");
-static_assert(sizeof(uint64_t)==8,"uint64_t size mismatch");
+_Static_assert(sizeof(uint8_t)==1,"uint8_t size mismatch");
+_Static_assert(sizeof(uint16_t)==2,"uint16_t size mismatch");
+_Static_assert(sizeof(uint32_t)==4,"uint32_t size mismatch");
+_Static_assert(sizeof(uint64_t)==8,"uint64_t size mismatch");
 #if defined(__SIZEOF_INT128__)
-static_assert(sizeof(uint128_t)==16,"uint128_t size mismatch");
+_Static_assert(sizeof(uint128_t)==16,"uint128_t size mismatch");
 #endif
-static_assert(sizeof(intn_t)==sizeof(void*),"intn_t size mismatch");
-static_assert(sizeof(uintn_t)==sizeof(void*),"uintn_t size mismatch");
-static_assert(sizeof(size_t)==sizeof(void*),"size_t size mismatch");
-static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
-#else
-#error no static_assert
-#endif
+_Static_assert(sizeof(intn_t)==sizeof(void*),"intn_t size mismatch");
+_Static_assert(sizeof(uintn_t)==sizeof(void*),"uintn_t size mismatch");
+_Static_assert(sizeof(size_t)==sizeof(void*),"size_t size mismatch");
+_Static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
 #define HAVE_int8_t
 #define HAVE_int16_t
 #define HAVE_int32_t
@@ -151,6 +148,42 @@ static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
 #define UINT16_C(c) __UINT16_C(c)
 #define UINT32_C(c) __UINT32_C(c)
 #define UINT64_C(c) __UINT64_C(c)
+#ifndef INT8_MIN
+#define INT8_MIN (-__INT8_MAX__-1)
+#endif
+#ifndef INT16_MIN
+#define INT16_MIN (-__INT16_MAX__-1)
+#endif
+#ifndef INT32_MIN
+#define INT32_MIN (-__INT32_MAX__-1)
+#endif
+#ifndef INT64_MIN
+#define INT64_MIN (-__INT64_MAX__-1)
+#endif
+#ifndef INT8_MAX
+#define INT8_MAX __INT8_MAX__
+#endif
+#ifndef INT16_MAX
+#define INT16_MAX __INT16_MAX__
+#endif
+#ifndef INT32_MAX
+#define INT32_MAX __INT32_MAX__
+#endif
+#ifndef INT64_MAX
+#define INT64_MAX __INT64_MAX__
+#endif
+#ifndef UINT8_MAX
+#define UINT8_MAX __UINT8_MAX__
+#endif
+#ifndef UINT16_MAX
+#define UINT16_MAX __UINT16_MAX__
+#endif
+#ifndef UINT32_MAX
+#define UINT32_MAX __UINT32_MAX__
+#endif
+#ifndef UINT64_MAX
+#define UINT64_MAX __UINT64_MAX__
+#endif
 #ifdef __cplusplus
 }
 #endif

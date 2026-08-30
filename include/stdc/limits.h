@@ -1,5 +1,6 @@
 #ifndef _LIMITS_H
 #define _LIMITS_H
+#include<defines.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -83,37 +84,61 @@ extern "C"{
 #define UNSIGNED_SHORT_MAX USHORT_MAX
 #define UNSIGNED_INT_MAX   UINT_MAX
 #define UNSIGNED_LONG_MAX  ULONG_MAX
+#ifndef INT8_MIN
 #define INT8_MIN           CHAR_MIN
+#endif
+#ifndef INT16_MIN
 #define INT16_MIN          SHORT_MIN
+#endif
+#ifndef INT32_MIN
 #define INT32_MIN          INT_MIN
+#endif
+#ifndef INT64_MIN
 #define INT64_MIN          LONG_LONG_MIN
+#endif
+#ifndef INT8_MAX
 #define INT8_MAX           CHAR_MAX
+#endif
+#ifndef INT16_MAX
 #define INT16_MAX          SHORT_MAX
+#endif
+#ifndef INT32_MAX
 #define INT32_MAX          INT_MAX
+#endif
+#ifndef INT64_MAX
 #define INT64_MAX          LONG_LONG_MAX
+#endif
+#ifndef UINT8_MAX
 #define UINT8_MAX          UNSIGNED_CHAR_MAX
+#endif
+#ifndef UINT16_MAX
 #define UINT16_MAX         UNSIGNED_SHORT_MAX
+#endif
+#ifndef UINT32_MAX
 #define UINT32_MAX         UNSIGNED_INT_MAX
+#endif
+#ifndef UINT64_MAX
 #define UINT64_MAX         ULONG_LONG_MAX
+#endif
 #if WORD_SIZE == 4
+#ifndef SIZE_MAX
 #define SIZE_MAX           UINT32_MAX
+#endif
 #define SSIZE_MAX          INT32_MAX
 #elif WORD_SIZE == 8
+#ifndef SIZE_MAX
 #define SIZE_MAX           UINT64_MAX
+#endif
 #define SSIZE_MAX          INT64_MAX
 #else
 #error word size unknown
 #endif
 #ifndef _ASM_FILE
-#if defined(static_assert)
-static_assert(CHAR_SIZE      == sizeof(char),      "char size mismatch");
-static_assert(SHORT_SIZE     == sizeof(short),     "short size mismatch");
-static_assert(INT_SIZE       == sizeof(int),       "int size mismatch");
-static_assert(LONG_SIZE      == sizeof(long),      "long size mismatch");
-static_assert(LONG_LONG_SIZE == sizeof(long long), "long long size mismatch");
-#else
-#error no static_assert
-#endif
+_Static_assert(CHAR_SIZE==sizeof(char),"char size mismatch");
+_Static_assert(SHORT_SIZE==sizeof(short),"short size mismatch");
+_Static_assert(INT_SIZE==sizeof(int),"int size mismatch");
+_Static_assert(LONG_SIZE==sizeof(long),"long size mismatch");
+_Static_assert(LONG_LONG_SIZE==sizeof(long long),"long long size mismatch");
 #endif
 #if WORD_SIZE == 4
 #define UINTN_MAX UINT32_MAX
