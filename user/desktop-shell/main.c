@@ -366,7 +366,16 @@ static void desktop_shell_poll_dispatch(
 			desktop_shell_display*display=NULL;
 			if(input->display_index<display_count&&displays[input->display_index].active)
 				display=&displays[input->display_index];
-			else display=desktop_shell_primary_display(displays,display_count);
+			else{
+				display=desktop_shell_primary_display(displays,display_count);
+				if(display){
+					for(size_t display_index=0;display_index<display_count;display_index++)
+						if(&displays[display_index]==display){
+							input->display_index=display_index;
+							break;
+						}
+				}
+			}
 			if(!display)continue;
 			if((events&(POLLERR|POLLHUP|POLLNVAL))||
 				(events&POLLIN&&desktop_shell_input_events(input,&display->shell)<0)){

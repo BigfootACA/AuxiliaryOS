@@ -572,7 +572,6 @@ int gui_desktop_shell_close_task(gui_desktop_shell*shell,size_t index){
 	if(!shell)return shell_error(NULL,EINVAL);
 	if(index>=shell->task_count)return shell_error(shell,ENOENT);
 	task=&shell->tasks[index];
-	if(task->window_id==WINDOW_UAPI_ID_AUTO)return shell_error(shell,ENOENT);
 	if(task->close_requested)return shell_error(shell,EALREADY);
 	if(!shell->backend||!shell->backend->close_task)return shell_error(shell,ENOSYS);
 	if(shell->backend->close_task(shell->backend_opaque,task)<0)

@@ -1,13 +1,54 @@
+# Legacy toolkit objects remain for offline selftests only.
 target-user-desktop-shell-core += $(O)/user/desktop-shell/model.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/layout.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/render.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/input.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/accessibility.c.o
 
-target-user-desktop-shell += $(O)/user/desktop-shell/main.c.o
-target-user-desktop-shell += $(O)/user/desktop-shell/system.c.o
-target-user-desktop-shell += $(target-user-desktop-shell-core)
-target-user-desktop-shell += $(O)/user/gui/builtin.a
+target-flags-user-desktop-shell += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
+target-user-desktop-shell += $(O)/user/libgui.so
+target-user-desktop-shell += $(O)/user/liblvgl.so
+
+target-flags-user-desktop-shell-icons.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-desktop-shell-search-hint-img.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-desktop-shell-wallpaper.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-desktop-shell-lock.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-desktop-shell-ime-host.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
 
 $(O)/user/desktop-shell.elf: $(target-user-desktop-shell)
 target-user += $(O)/user/desktop-shell.stripped.elf

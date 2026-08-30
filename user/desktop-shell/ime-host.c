@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"ime-host.h"
+#include<gui/wm-client.h>
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<stdio.h>
+#include<string.h>
+
+static uint32_t shell_ime_char_to_key(char value){
+	if(value>='a'&&value<='z')return KEY_A+(uint32_t)(value-'a');
+	if(value>='A'&&value<='Z')return KEY_A+(uint32_t)(value-'A');
+	if(value>='1'&&value<='9')return KEY_1+(uint32_t)(value-'1');
+	if(value=='0')return KEY_0;
+	if(value==' ')return KEY_SPACE;
+	if(value=='.')return KEY_DOT;
+	if(value==',')return KEY_COMMA;
+	if(value=='-')return KEY_MINUS;
+	if(value=='=')return KEY_EQUAL;
+	if(value=='/')return KEY_SLASH;
+	if(value=='\n')return KEY_ENTER;
+	return 0;
+}
+
+static void shell_ime_send(shell_ime*ime,uint32_t keycode){
+	if(!ime||!keycode)return;
+	(void)gui_wm_client_inject_key(ime->socket_path,keycode,true);
+	(void)gui_wm_client_inject_key(ime->socket_path,keycode,false);
+}
+
+static void shell_ime_keyboard_event(lv_event_t*event){
+	shell_ime*ime=lv_event_get_user_data(event);
+	uint16_t button;
+	const char*text;
+	lv_obj_t*keyboard;
+	if(!ime||!ime->visible)return;
+	keyboard=lv_event_get_target(event);
+	button=lv_keyboard_get_selected_btn(keyboard);
+	text=lv_keyboard_get_button_text(keyboard,button);
+	if(!text||!text[0])return;
+	if(!strcmp(text,LV_SYMBOL_BACKSPACE)||!strcmp(text,"Backspace"))
+		shell_ime_send(ime,KEY_BACKSPACE);
+	else if(!strcmp(text,LV_SYMBOL_NEW_LINE)||!strcmp(text,"Enter")||text[0]=='\n')
+		shell_ime_send(ime,KEY_ENTER);
+	else if(!strcmp(text,LV_SYMBOL_LEFT))shell_ime_send(ime,KEY_LEFT);
+	else if(!strcmp(text,LV_SYMBOL_RIGHT))shell_ime_send(ime,KEY_RIGHT);
+	else if(!strcmp(text,LV_SYMBOL_KEYBOARD)||!strcmp(text,"ABC")||!strcmp(text,"1#"))
+		return;
+	else{
+		uint32_t key=shell_ime_char_to_key(text[0]);
+		if(key)shell_ime_send(ime,key);
+	}
+	if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
+}
+
+int shell_ime_open(
+	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
+	uint32_t y,const char*socket_path
+){
+	struct aux_lv_window_create options;
+	lv_obj_t*screen;
+	if(!ime||!width||!height){errno=EINVAL;return -1;}
+	memset(ime,0,sizeof(*ime));
+	ime->output=output;
+	ime->dpi=dpi?dpi:SHELL_PREFS_DPI_DEFAULT;
+	ime->width=width;
+	ime->height=height;
+	ime->y=y;
+	ime->socket_path=socket_path?socket_path:WM_SOCKET_DEFAULT;
+	options=(struct aux_lv_window_create){
+		.output=output,
+		.x=0,
+		.y=(int64_t)y,
+		.width=width,
+		.height=height,
+		.dpi=ime->dpi,
+		.title="System IME",
+	};
+	ime->window=aux_lv_window_create(&options);
+	if(!ime->window)return -1;
+	screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1a2030),0);
+	ime->textarea=lv_textarea_create(screen);
+	lv_obj_set_size(ime->textarea,LV_PCT(100),shell_prefs_scale(36,ime->dpi));
+	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,4);
+	lv_textarea_set_one_line(ime->textarea,true);
+	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
+	ime->keyboard=lv_keyboard_create(screen);
+	lv_obj_set_size(
+		ime->keyboard,LV_PCT(100),(int32_t)(height-shell_prefs_scale(44,ime->dpi))
+	);
+	lv_obj_align(ime->keyboard,LV_ALIGN_BOTTOM_MID,0,0);
+	lv_keyboard_set_textarea(ime->keyboard,ime->textarea);
+	lv_obj_add_event_cb(
+		ime->keyboard,shell_ime_keyboard_event,LV_EVENT_VALUE_CHANGED,ime
+	);
+	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,2);
+	(void)gui_window_client_restack(
+		aux_lv_window_client(ime->window),WINDOW_RESTACK_LOWER,3
+	);
+	aux_lv_window_set_refresh(ime->window,false);
+	ime->visible=false;
+	return 0;
+}
+
+void shell_ime_close(shell_ime*ime){
+	if(!ime)return;
+	if(ime->window)aux_lv_window_destroy(ime->window);
+	memset(ime,0,sizeof(*ime));
+}
+
+void shell_ime_set_geometry(
+	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
+){
+	if(!ime||!ime->window)return;
+	ime->width=width;
+	ime->height=height;
+	ime->y=y;
+	(void)gui_window_client_move(
+		aux_lv_window_client(ime->window),0,(int64_t)y,10
+	);
+	(void)gui_window_client_resize(
+		aux_lv_window_client(ime->window),width,height,11
+	);
+}
+
+void shell_ime_show(shell_ime*ime,uint32_t target_window){
+	if(!ime||!ime->window)return;
+	if(ime->visible&&ime->target_window==target_window)return;
+	ime->visible=true;
+	ime->target_window=target_window;
+	if(target_window)
+		(void)gui_wm_client_activate(ime->socket_path,target_window);
+	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
+	(void)gui_window_client_restack(
+		aux_lv_window_client(ime->window),WINDOW_RESTACK_RAISE,13
+	);
+	aux_lv_window_set_refresh(ime->window,true);
+	aux_lv_window_become_default(ime->window);
+	aux_lv_tick(16);
+	aux_lv_timer_handler();
+	(void)aux_lv_window_present(ime->window);
+}
+
+void shell_ime_hide(shell_ime*ime){
+	if(!ime||!ime->window)return;
+	ime->visible=false;
+	ime->target_window=0;
+	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,14);
+	(void)gui_window_client_restack(
+		aux_lv_window_client(ime->window),WINDOW_RESTACK_LOWER,15
+	);
+	aux_lv_window_set_refresh(ime->window,false);
+}
+
+int shell_ime_poll(shell_ime*ime,int timeout_ms){
+	if(!ime||!ime->window||!ime->visible)return 0;
+	return aux_lv_window_poll(ime->window,timeout_ms);
+}

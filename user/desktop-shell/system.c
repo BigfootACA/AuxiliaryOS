@@ -54,7 +54,12 @@ static int desktop_shell_backend_close_task(
 	void*opaque,const gui_desktop_shell_task*task
 ){
 	desktop_shell_display*display=opaque;
-	if(!display||!task||task->window_id==WINDOW_UAPI_ID_AUTO){errno=ENOENT;return -1;}
+	if(!display||!task){errno=EINVAL;return -1;}
+	if(task->window_id==WINDOW_UAPI_ID_AUTO){
+		if(task->owner_pid<=0){errno=ENOENT;return -1;}
+		if(kill((pid_t)task->owner_pid,SIGTERM)<0&&errno!=ESRCH)return -1;
+		return 0;
+	}
 	if(!display->manager){errno=EPERM;return -1;}
 	return gui_window_client_manager_close_window(&display->client,task->window_id);
 }

@@ -531,9 +531,10 @@ static void test_task_close(void){
 	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
 	check(gui_desktop_shell_add_task(&test_shell,900,0,"Launching")==0,
 		"pending close fixture creates an unbound task");
-	errno=0;
-	check(gui_desktop_shell_close_task(&test_shell,0)==-1&&errno==ENOENT,
-		"unbound launched tasks cannot issue manager close requests");
+	check(gui_desktop_shell_close_task(&test_shell,0)==0&&
+		test_shell.tasks[0].close_requested&&test_mock.task_closes==1&&
+		test_mock.closed_window==WINDOW_UAPI_ID_AUTO,
+		"unbound launched tasks request process termination through the backend");
 
 	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
 	window.id=99,window.generation++;

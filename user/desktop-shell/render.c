@@ -279,6 +279,7 @@ int gui_desktop_shell_flush(gui_desktop_shell*shell,gui_canvas*canvas){
 	if(!gui_canvas_take_damage(canvas,&damage))damage=shell->layout.bounds;
 	if(shell->backend&&shell->backend->present)
 		if(shell->backend->present(shell->backend_opaque,&damage)<0){
+			(void)gui_canvas_restore_damage(canvas,&damage);
 			shell->last_error=errno?:EIO;
 			errno=shell->last_error;
 			return -1;
