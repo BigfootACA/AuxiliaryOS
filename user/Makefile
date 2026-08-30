@@ -1,5 +1,6 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
 include $(TOPDIR)/user/libc/Makefile
+include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile
@@ -20,34 +21,63 @@ include $(TOPDIR)/user/nettools/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
 target-user += $(O)/user/start.c.o
-target-flags-user += -DUSER
+target-flags-user += -DUSER -fPIC
 user: $(target-user)
 .PHONY: user
 
-# Everything a statically linked program needs: the crt, the libc objects and
-# the freestanding helper libraries. Same list libc.so is built from.
-user-static-deps := $(target-user-libc)
+# Dynamic PIE apps need CRT + libc.so. ld.so is a separate static image.
+user-dynamic-deps := $(O)/user/start.c.o $(O)/user/libc.so
+
+user-dyn-ldflags := \
+	-Wl,--no-undefined \
+	-pie \
+	-Wl,-dynamic-linker,/lib/ld.so \
+	-Wl,--hash-style=sysv \
+	$(user-exec-ldflags)
+
+user-so-ldflags := \
+	-shared \
+	-Wl,--hash-style=sysv \
+	-Wl,--no-undefined
 
 # The bare-metal ARM linker starts executables at 0x8000, below the user VMA.
 ifeq ($(ARCH),arm)
 user-exec-ldflags += -Wl,-Ttext-segment=0x10000
 endif
 
-# Static link. The kernel has no dynamic loader, so an image carrying a
-# PT_INTERP is rejected outright and everything has to be in the image.
-$(O)/user/%.elf: $(user-static-deps)
+# Shared library link (libc.so, liblvgl.so, libgui.so).
+$(O)/user/%.so:
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
 	$(CCLD) \
 		$(default-ccflags) \
-		$(default-ldflags) \
-		-static -no-pie \
-		$(user-exec-ldflags) \
-		-Wl,-e,user_crt_start \
+		$(default-cflags) \
+		$(user-so-ldflags) \
 		$${FLAGS} \
-		$(filter-out $(user-static-deps),$^) \
-		$(user-static-deps) \
+		-Wl,--whole-archive \
+		$(filter-out %.so,$^) \
+		-Wl,--no-whole-archive \
+		$(foreach so,$(filter %.so,$^),-L$(dir $(so)) $(patsubst lib%.so,-l%,$(notdir $(so)))) \
+		$(default-libs) \
+		-o $@
+
+# Dynamic executable (not used for ldso.elf — that has an explicit static rule).
+$(O)/user/%.elf: $(user-dynamic-deps)
+	@mkdir -p $$(dirname $@)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	$(CCLD) \
+		$(default-ccflags) \
+		$(default-cflags) \
+		$(user-dyn-ldflags) \
+		$${FLAGS} \
+		-Wl,-e,user_crt_start \
+		$(filter-out %.a,$(filter-out %.so,$^)) \
+		$(filter %.a,$^) \
+		-L$(O)/user \
+		$(foreach so,$(filter $(O)/user/lib%.so,$^),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
+		-lc \
 		$(default-libs) \
 		-o $@
 
@@ -58,18 +88,3 @@ $(O)/user/%.stripped.elf: $(O)/user/%.elf
 $(O)/user/%.stripped.so: $(O)/user/%.so
 	@echo "  STRIP   $$(realpath --relative-to=$(O) $@)"
 	@$(STRIP) -o $@ $<
-
-$(O)/user/%.so:
-	@mkdir -p $$(dirname $@)
-	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
-	@FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
-	$(CCLD) \
-		$(default-ccflags) \
-		$(default-ldflags) \
-		-shared \
-		$${FLAGS} \
-		-Wl,--whole-archive \
-		$^ \
-		-Wl,--no-whole-archive \
-		$(default-libs) \
-		-o $@
