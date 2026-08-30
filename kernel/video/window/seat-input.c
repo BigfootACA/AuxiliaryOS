@@ -29,6 +29,48 @@ static int64_t window_seat_add_saturated(int64_t value,int64_t increment){
 	return value+increment;
 }
 
+void window_seat_axis_accumulate(
+	window_seat_axis*axis,const input_event_data*input
+){
+	bool high_resolution;
+	if(unlikely(!axis||!input||!input->value))return;
+	if(input->code!=REL_WHEEL&&input->code!=REL_HWHEEL&&
+		input->code!=REL_WHEEL_HI_RES&&input->code!=REL_HWHEEL_HI_RES)return;
+	high_resolution=input->code==REL_WHEEL_HI_RES||input->code==REL_HWHEEL_HI_RES;
+	if(high_resolution){
+		axis->high_resolution=window_seat_add_saturated(axis->high_resolution,input->value);
+		axis->high_resolution_change=*input;
+		axis->high_resolution_seen=true;
+	}else{
+		axis->legacy=window_seat_add_saturated(axis->legacy,input->value);
+		axis->legacy_change=*input;
+		axis->legacy_seen=true;
+	}
+}
+
+bool window_seat_axis_resolve(
+	const window_seat_axis*axis,int64_t*value,input_event_data*change
+){
+	if(unlikely(!axis||!value||!change))return false;
+	if(axis->high_resolution_seen){
+		*value=axis->high_resolution;
+		*change=axis->high_resolution_change;
+		return *value!=0;
+	}
+	if(axis->legacy_seen){
+		*value=axis->legacy;
+		*change=axis->legacy_change;
+		return *value!=0;
+	}
+	*value=0;
+	memzero(change,sizeof(*change));
+	return false;
+}
+
+void window_seat_axis_reset(window_seat_axis*axis){
+	if(axis)memzero(axis,sizeof(*axis));
+}
+
 static int window_seat_output_info(window_seat*seat,screen_info*info){
 	screen*output=display_get_screen(seat->compositor->display);
 	if(unlikely(!output||!info))RET(ENODEV);
@@ -77,8 +119,12 @@ static int64_t window_seat_apply_relative(int64_t coordinate,int64_t maximum,int
 static bool window_seat_source_is_pointer(const window_seat_source*source){
 	input_dev*device=source->device;
 	if(source->direct)return false;
-	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||device->kind==INPUT_DEVICE_TABLET||
-		(device->properties&INPUT_PROP_POINTER)||input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_ABS,ABS_X);
+	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
+		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
+		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
+		input_test_capability(device,EV_REL,REL_WHEEL)||input_test_capability(device,EV_REL,REL_HWHEEL)||
+		input_test_capability(device,EV_REL,REL_WHEEL_HI_RES)||input_test_capability(device,EV_REL,REL_HWHEEL_HI_RES)||
+		input_test_capability(device,EV_ABS,ABS_X)||input_test_capability(device,EV_ABS,ABS_Y);
 }
 
 static bool window_seat_source_is_keyboard(const window_seat_source*source){
@@ -310,8 +356,13 @@ static int window_seat_pointer_flush_locked(
 ){
 	screen_info output;
 	int64_t x=seat->pointer_x,y=seat->pointer_y;
+	int64_t vertical_value=0,horizontal_value=0;
+	input_event_data vertical_change={0},horizontal_change={0};
+	bool vertical,horizontal;
 	int r;
 	if((r=window_seat_output_info(seat,&output))!=0)return r;
+	vertical=window_seat_axis_resolve(&source->vertical_axis,&vertical_value,&vertical_change);
+	horizontal=window_seat_axis_resolve(&source->horizontal_axis,&horizontal_value,&horizontal_change);
 	if(source->absolute_x_changed)x=window_seat_map_axis(source->device,ABS_X,source->absolute_x,output.width);
 	if(source->absolute_y_changed)y=window_seat_map_axis(source->device,ABS_Y,source->absolute_y,output.height);
 	x=window_seat_apply_relative(x,(int64_t)output.width-1,source->relative_x);
@@ -325,17 +376,16 @@ static int window_seat_pointer_flush_locked(
 				source->device->name?:"?",(int64_t)x,(int64_t)y
 			);
 		window_seat_pointer_update_locked(seat,x,y,source->device,&source->pointer_change,true,batch);
-	}else if(seat->pointer_placed&&
-		(source->button_count||source->vertical_axis||source->horizontal_axis))
+	}else if(seat->pointer_placed&&(source->button_count||vertical||horizontal))
 		window_seat_pointer_update_locked(seat,x,y,source->device,NULL,false,batch);
 	for(unsigned index=0;index<source->button_count;index++)
 		window_seat_pointer_button_locked(seat,source,&source->buttons[index],batch);
-	window_seat_pointer_axis_locked(seat,source,source->vertical_axis,source->vertical_axis_change,batch);
-	window_seat_pointer_axis_locked(seat,source,source->horizontal_axis,source->horizontal_axis_change,batch);
+	if(vertical)window_seat_pointer_axis_locked(seat,source,vertical_value,vertical_change,batch);
+	if(horizontal)window_seat_pointer_axis_locked(seat,source,horizontal_value,horizontal_change,batch);
 	source->relative_x=0;
 	source->relative_y=0;
-	source->vertical_axis=0;
-	source->horizontal_axis=0;
+	window_seat_axis_reset(&source->vertical_axis);
+	window_seat_axis_reset(&source->horizontal_axis);
 	source->button_count=0;
 	source->absolute_x_changed=false;
 	source->absolute_y_changed=false;
@@ -410,8 +460,8 @@ static void window_seat_source_reset_locked(
 	}
 	source->relative_x=0;
 	source->relative_y=0;
-	source->vertical_axis=0;
-	source->horizontal_axis=0;
+	window_seat_axis_reset(&source->vertical_axis);
+	window_seat_axis_reset(&source->horizontal_axis);
 	source->absolute_x_changed=false;
 	source->absolute_y_changed=false;
 	source->pointer_changed=false;
@@ -486,13 +536,11 @@ static void window_seat_route_rel_locked(
 			source->pointer_change=*input;
 			source->pointer_changed=true;
 		break;
-		case REL_WHEEL:
-			source->vertical_axis=window_seat_add_saturated(source->vertical_axis,input->value);
-			source->vertical_axis_change=*input;
+		case REL_WHEEL:case REL_WHEEL_HI_RES:
+			window_seat_axis_accumulate(&source->vertical_axis,input);
 		break;
-		case REL_HWHEEL:
-			source->horizontal_axis=window_seat_add_saturated(source->horizontal_axis,input->value);
-			source->horizontal_axis_change=*input;
+		case REL_HWHEEL:case REL_HWHEEL_HI_RES:
+			window_seat_axis_accumulate(&source->horizontal_axis,input);
 		break;
 	}
 }

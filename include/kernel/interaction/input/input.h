@@ -101,6 +101,8 @@ extern "C"{
 #define REL_Y      0x01
 #define REL_WHEEL  0x08
 #define REL_HWHEEL 0x06
+#define REL_WHEEL_HI_RES  0x0b
+#define REL_HWHEEL_HI_RES 0x0c
 #define REL_MAX    0x0f
 
 #define ABS_X              0x00

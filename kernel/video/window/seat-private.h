@@ -19,6 +19,16 @@
 typedef struct window_seat_touch window_seat_touch;
 typedef struct window_seat_source window_seat_source;
 typedef struct window_seat_batch window_seat_batch;
+typedef struct window_seat_axis window_seat_axis;
+
+struct window_seat_axis{
+	input_event_data legacy_change;
+	input_event_data high_resolution_change;
+	int64_t legacy;
+	int64_t high_resolution;
+	bool legacy_seen;
+	bool high_resolution_seen;
+};
 
 struct window_seat_touch{
 	window_info target_info;
@@ -44,12 +54,10 @@ struct window_seat_source{
 	window_seat_touch touches[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
 	input_event_data pointer_change;
-	input_event_data vertical_axis_change;
-	input_event_data horizontal_axis_change;
+	window_seat_axis vertical_axis;
+	window_seat_axis horizontal_axis;
 	int64_t relative_x;
 	int64_t relative_y;
-	int64_t vertical_axis;
-	int64_t horizontal_axis;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
@@ -103,6 +111,13 @@ struct window_seat_batch{
 };
 
 extern bool window_seat_valid_locked(window_seat*seat);
+extern void window_seat_axis_accumulate(
+	window_seat_axis*axis,const input_event_data*input
+);
+extern bool window_seat_axis_resolve(
+	const window_seat_axis*axis,int64_t*value,input_event_data*change
+);
+extern void window_seat_axis_reset(window_seat_axis*axis);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
 );
