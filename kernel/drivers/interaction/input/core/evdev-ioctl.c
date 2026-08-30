@@ -49,6 +49,7 @@ static const uint64_t*evdev_capabilities(input_dev*input,unsigned type,unsigned*
 		case EV_SW:*maximum=SW_MAX;return input->swbit;
 		case EV_LED:*maximum=LED_MAX;return input->ledbit;
 		case EV_SND:*maximum=SND_MAX;return input->sndbit;
+		case EV_REP:*maximum=REP_MAX;return input->repbit;
 		case EV_FF:*maximum=FF_MAX;return input->ffbit;
 		default:return NULL;
 	}
