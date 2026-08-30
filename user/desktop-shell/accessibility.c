@@ -13,8 +13,8 @@ static int desktop_shell_accessibility_reserve(
 	gui_accessibility_node*nodes;
 	size_t capacity;
 	if(required>WINDOW_ACCESSIBILITY_NODE_MAX){
-		required=WINDOW_ACCESSIBILITY_NODE_MAX;
-		if(required<DESKTOP_SHELL_ACCESSIBILITY_NODE_CAPACITY){errno=EOVERFLOW;return -1;}
+		errno=EOVERFLOW;
+		return -1;
 	}
 	if(required<=accessibility->capacity)return 0;
 	capacity=accessibility->capacity?:DESKTOP_SHELL_ACCESSIBILITY_NODE_CAPACITY;
@@ -124,6 +124,17 @@ static size_t desktop_shell_accessibility_visible_tasks(
 	return count;
 }
 
+static bool desktop_shell_accessibility_id_index(
+	uint64_t id,uint64_t base,size_t count,size_t*index
+){
+	uint64_t offset;
+	if(!count||id<base)return false;
+	offset=id-base;
+	if(offset>SIZE_MAX||offset>count-1)return false;
+	if(index)*index=(size_t)offset;
+	return true;
+}
+
 int desktop_shell_accessibility_build(
 	desktop_shell_accessibility*accessibility,
 	const gui_desktop_shell*shell
@@ -137,17 +148,30 @@ int desktop_shell_accessibility_build(
 	const bool desktop_app_list_visible=shell&&desktop&&!shell->launcher_open;
 	const bool task_list_visible=shell&&(desktop||mobile_tasks);
 	const size_t visible_tasks=shell?desktop_shell_accessibility_visible_tasks(shell):0;
-	size_t task_nodes,required;
+	size_t required;
 	if(!accessibility||!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
-	task_nodes=shell->task_count<DESKTOP_SHELL_ACCESSIBILITY_TASK_MAX?
-		shell->task_count:DESKTOP_SHELL_ACCESSIBILITY_TASK_MAX;
-	required=17+shell->desktop_count+shell->app_count+task_nodes+visible_tasks;
+	required=17;
+	if(shell->desktop_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
+	required+=shell->desktop_count;
+	if(shell->app_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
+	required+=shell->app_count;
+	if(visible_tasks>(SIZE_MAX-required)/2){errno=EOVERFLOW;return -1;}
+	required+=visible_tasks*2;
 	if(desktop_shell_accessibility_reserve(accessibility,required)<0)return -1;
-	if(accessibility->focused_id>=DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE&&
-		accessibility->focused_id<DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE+task_nodes&&
-		!desktop_shell_accessibility_task_visible(shell,(size_t)(
-			accessibility->focused_id-DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE
-		)))accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+	{
+		size_t focused_index;
+		if(desktop_shell_accessibility_id_index(
+			accessibility->focused_id,DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE,
+			shell->task_count,&focused_index
+		)&&!desktop_shell_accessibility_task_visible(shell,focused_index))
+			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+		if(desktop_shell_accessibility_id_index(
+			accessibility->focused_id,DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE,
+			shell->task_count,&focused_index
+		)&&(!desktop_shell_accessibility_task_visible(shell,focused_index)||
+			shell->tasks[focused_index].close_requested))
+			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+	}
 	if(gui_accessibility_tree_init(
 		&accessibility->tree,accessibility->nodes,accessibility->capacity
 	)<0)return -1;
@@ -248,10 +272,11 @@ int desktop_shell_accessibility_build(
 			selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,visible,true
 		)<0)return -1;
 	}
-	for(size_t index=0;index<task_nodes;index++){
+	for(size_t index=0;index<shell->task_count;index++){
 		bool visible=desktop_shell_accessibility_task_visible(shell,index);
 		uint32_t state=shell->active_task==index?GUI_ACCESSIBILITY_STATE_SELECTED:0;
 		if(shell->tasks[index].close_requested)state|=GUI_ACCESSIBILITY_STATE_BUSY;
+		if(!visible)continue;
 		if(desktop_shell_accessibility_control(
 			accessibility,DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE+index,
 			DESKTOP_SHELL_ACCESSIBILITY_TASKS_ID,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
@@ -327,6 +352,7 @@ static int desktop_shell_accessibility_activate(
 	uint64_t id
 ){
 	gui_desktop_shell_hit hit={GUI_DESKTOP_SHELL_HIT_NONE,GUI_DESKTOP_SHELL_NO_INDEX};
+	size_t index;
 	int result;
 	if(id==DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_ID)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER,0};
@@ -338,14 +364,13 @@ static int desktop_shell_accessibility_activate(
 		id<DESKTOP_SHELL_ACCESSIBILITY_APP_BASE+shell->app_count)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,
 			(size_t)(id-DESKTOP_SHELL_ACCESSIBILITY_APP_BASE)};
-	else if(id>=DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE&&
-		id<DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE+shell->task_count)
-		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK,
-			(size_t)(id-DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE)};
-	else if(id>=DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE&&
-		id<DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE+shell->task_count){
+	else if(desktop_shell_accessibility_id_index(
+		id,DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE,shell->task_count,&index))
+		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK,index};
+	else if(desktop_shell_accessibility_id_index(
+		id,DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE,shell->task_count,&index)){
 		result=gui_desktop_shell_close_task(
-			shell,(size_t)(id-DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE)
+			shell,index
 		);
 		if(result<0)return -1;
 		accessibility->focused_id=id;

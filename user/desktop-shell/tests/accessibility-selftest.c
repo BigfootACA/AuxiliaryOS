@@ -185,9 +185,32 @@ static void test_tasks_and_mobile(void){
 		"mobile task navigation activates the matching view");
 }
 
+static void test_large_task_page(void){
+	const gui_accessibility_node*task;
+	const gui_accessibility_node*close;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	for(size_t index=0;index<1024;index++)
+		check(gui_desktop_shell_add_task(
+			&test_shell,(uint32_t)(index+1),0,"Window"
+		)==0,"large task fixture grows beyond the legacy accessibility range");
+	check(gui_desktop_shell_set_active_task(&test_shell,1024)==0&&
+		desktop_shell_accessibility_build(&test_accessibility,&test_shell)==0,
+		"accessibility follows a task beyond the legacy 900-task limit");
+	check(test_accessibility.tree.count<=WINDOW_ACCESSIBILITY_NODE_MAX,
+		"paged accessibility remains within the window ABI node limit");
+	task=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_TASK_BASE+1023);
+	close=gui_accessibility_find(&test_accessibility.tree,
+		DESKTOP_SHELL_ACCESSIBILITY_TASK_CLOSE_BASE+1023);
+	check(task&&close&&task->parent_id==DESKTOP_SHELL_ACCESSIBILITY_TASKS_ID&&
+		close->parent_id==task->id,
+		"paged task and close controls retain distinct stable IDs");
+}
+
 int main(void){
 	test_desktop_tree();
 	test_tasks_and_mobile();
+	test_large_task_page();
 	desktop_shell_accessibility_destroy(&test_accessibility);
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
