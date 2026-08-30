@@ -184,9 +184,7 @@ static int32_t shell_launcher_pointer_y;
 static shell_state shell_main;
 static aux_lv_evdev shell_inputs[SHELL_MAX_INPUTS];
 
-static int shell_handle_key(
-	shell_state*state,uint16_t code,int32_t value,bool forward
-);
+static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 
 static const shell_app shell_default_apps[]={
@@ -868,7 +866,7 @@ static int32_t shell_panel_pointer_x,shell_panel_pointer_y;
 static void shell_panel_handle_event(const struct window_event*event){
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
 		(void)shell_handle_key(
-			&shell_main,event->input.input_code,event->input.input_value,false
+			&shell_main,event->input.input_code,event->input.input_value
 		);
 		return;
 	}
@@ -1324,9 +1322,7 @@ static int shell_cycle_window(shell_state*state){
 	return 0;
 }
 
-static int shell_handle_key(
-	shell_state*state,uint16_t code,int32_t value,bool forward
-){
+static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	bool pressed=value!=0;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
 	switch(code){
@@ -1370,14 +1366,11 @@ static int shell_handle_key(
 		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME&&
 			shell_search_key(state,code))return 0;
 	}
-	if(!forward)return 0;
-	if(gui_wm_client_inject_key(state->socket_path,code,pressed)<0)
-		return -1;
 	return 0;
 }
 
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
-	return shell_handle_key(opaque,code,value,true);
+	return shell_handle_key(opaque,code,value);
 }
 
 static void shell_search_focus(lv_event_t*event){
