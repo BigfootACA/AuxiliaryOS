@@ -8,7 +8,6 @@
 #include<stdint.h>
 #include<sys/types.h>
 
-#define DESKTOP_SESSION_MAX_DISPLAYS 16U
 #define DESKTOP_SESSION_INPUT_MAX 128U
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
 #define DESKTOP_SESSION_SOCKET_MAX 108U
@@ -22,6 +21,7 @@
 typedef struct desktop_session_options desktop_session_options;
 typedef struct desktop_session_process_ops desktop_session_process_ops;
 typedef struct desktop_session_clock_ops desktop_session_clock_ops;
+typedef struct desktop_session_display desktop_session_display;
 typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
 typedef struct desktop_session desktop_session;
@@ -34,8 +34,10 @@ enum desktop_session_service_id{
 	DESKTOP_SESSION_SERVICE_TYPE_COUNT,
 };
 
-#define DESKTOP_SESSION_MAX_SERVICES \
-	(DESKTOP_SESSION_SERVICE_TYPE_COUNT*DESKTOP_SESSION_MAX_DISPLAYS)
+struct desktop_session_display{
+	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+	unsigned id;
+};
 
 struct desktop_session_input{
 	char path[DESKTOP_SESSION_INPUT_MAX];
@@ -44,8 +46,7 @@ struct desktop_session_input{
 };
 
 struct desktop_session_options{
-	char displays[DESKTOP_SESSION_MAX_DISPLAYS][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
-	unsigned display_ids[DESKTOP_SESSION_MAX_DISPLAYS];
+	desktop_session_display*displays;
 	desktop_session_input*inputs;
 	char mode[16];
 	char theme[24];
@@ -53,6 +54,7 @@ struct desktop_session_options{
 	char dpi[8];
 	char cutout[64];
 	size_t display_count;
+	size_t display_capacity;
 	size_t input_count;
 	size_t input_capacity;
 	bool once;
@@ -94,8 +96,9 @@ struct desktop_session{
 	const desktop_session_process_ops*process;
 	const desktop_session_clock_ops*clock;
 	void*backend_opaque;
-	desktop_session_service services[DESKTOP_SESSION_MAX_SERVICES];
+	desktop_session_service*services;
 	size_t service_count;
+	size_t service_capacity;
 	uint64_t stop_deadline;
 	int stop_signal;
 	int result;
@@ -116,6 +119,7 @@ extern int desktop_session_init(
 	const desktop_session_process_ops*process,
 	const desktop_session_clock_ops*clock,void*opaque
 );
+extern void desktop_session_destroy(desktop_session*session);
 extern int desktop_session_start(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);

@@ -104,9 +104,16 @@ int main(int argc,char**argv){
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
-	)<0||desktop_session_start(&session)<0){
+	)<0){
+		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
+		desktop_session_destroy(&session);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
+	if(desktop_session_start(&session)<0){
 		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
 		(void)desktop_session_shutdown(&session);
+		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
@@ -130,6 +137,7 @@ int main(int argc,char**argv){
 		}
 	}
 	result=desktop_session_shutdown(&session);
+	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	return result<0?1:result;
 }

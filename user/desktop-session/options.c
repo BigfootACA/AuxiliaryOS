@@ -10,6 +10,7 @@
 #include<sys/window.h>
 #include<unistd.h>
 
+#define DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY 4U
 #define DESKTOP_SESSION_INPUT_INITIAL_CAPACITY 8U
 
 static int session_copy(char*destination,size_t capacity,const char*source){
@@ -32,6 +33,7 @@ void desktop_session_options_init(desktop_session_options*options){
 
 void desktop_session_options_destroy(desktop_session_options*options){
 	if(!options)return;
+	free(options->displays);
 	free(options->inputs);
 	memset(options,0,sizeof(*options));
 }
@@ -61,20 +63,33 @@ void desktop_session_options_usage(const char*name){
 static int session_parse_display(
 	desktop_session_options*options,const char*text
 ){
+	desktop_session_display*displays;
+	size_t capacity;
 	char*end;
 	unsigned long value;
-	if(!text||!text[0]||text[0]=='-'||
-		options->display_count>=DESKTOP_SESSION_MAX_DISPLAYS){errno=EINVAL;return -1;}
+	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
 	if(errno||end==text||*end||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
 	for(size_t index=0;index<options->display_count;index++)
-		if(options->display_ids[index]==(unsigned)value){errno=EEXIST;return -1;}
+		if(options->displays[index].id==(unsigned)value){errno=EEXIST;return -1;}
+	if(options->display_count==options->display_capacity){
+		capacity=options->display_capacity?:DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY;
+		if(capacity<=options->display_count){
+			if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
+			capacity*=2U;
+		}
+		if(capacity>SIZE_MAX/sizeof(*displays)){errno=EOVERFLOW;return -1;}
+		displays=realloc(options->displays,capacity*sizeof(*displays));
+		if(!displays)return -1;
+		options->displays=displays,options->display_capacity=capacity;
+	}
+	options->displays[options->display_count]=(desktop_session_display){0};
 	if(session_copy(
-		options->displays[options->display_count],
-		sizeof(options->displays[0]),text
+		options->displays[options->display_count].text,
+		sizeof(options->displays[0].text),text
 	)<0)return -1;
-	options->display_ids[options->display_count]=(unsigned)value;
+	options->displays[options->display_count].id=(unsigned)value;
 	options->display_count++;
 	return 0;
 }
@@ -165,7 +180,7 @@ static bool session_has_display(
 ){
 	if(!options->display_count)return display==0;
 	for(size_t index=0;index<options->display_count;index++)
-		if(options->display_ids[index]==display)return true;
+		if(options->displays[index].id==display)return true;
 	return false;
 }
 

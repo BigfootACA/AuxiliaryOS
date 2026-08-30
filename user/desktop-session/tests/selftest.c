@@ -6,9 +6,11 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/window.h>
 #include<sys/wait.h>
 
-#define SESSION_MOCK_CHILDREN DESKTOP_SESSION_MAX_SERVICES
+#define SESSION_MOCK_CHILDREN \
+	(WINDOW_DEVICE_MAX*DESKTOP_SESSION_SERVICE_TYPE_COUNT+1U)
 #define SESSION_MANY_INPUTS 64U
 #define SESSION_MOCK_ARGUMENTS (32U+2U*SESSION_MANY_INPUTS)
 
@@ -151,6 +153,24 @@ static void reset_options(desktop_session_options*value){
 	desktop_session_options_init(value);
 }
 
+static int add_fixture_display(
+	desktop_session_options*value,const char*text,unsigned id
+){
+	desktop_session_display*displays;
+	size_t capacity=value->display_capacity?:4U;
+	if(value->display_count==value->display_capacity){
+		while(capacity<=value->display_count)capacity*=2U;
+		displays=realloc(value->displays,capacity*sizeof(*displays));
+		if(!displays)return -1;
+		value->displays=displays,value->display_capacity=capacity;
+	}
+	if(strlen(text)>=sizeof(value->displays[0].text)){errno=ENAMETOOLONG;return -1;}
+	value->displays[value->display_count]=(desktop_session_display){.id=id};
+	strcpy(value->displays[value->display_count].text,text);
+	value->display_count++;
+	return 0;
+}
+
 static int add_fixture_input(
 	desktop_session_options*value,const char*path,
 	unsigned display,bool display_bound
@@ -178,15 +198,19 @@ static int start_session(bool once,bool no_notifications,bool no_assistive){
 	options.once=once;
 	options.no_notifications=no_notifications;
 	options.no_assistive=no_assistive;
-	strcpy(options.displays[0],"02"),options.display_count=1;
-	options.display_ids[0]=2;
-	strcpy(options.displays[1],"7"),options.display_count=2;
-	options.display_ids[1]=7;
+	if(add_fixture_display(&options,"02",2)<0||
+		add_fixture_display(&options,"7",7)<0)return -1;
 	if(add_fixture_input(&options,"/dev/input/event3",0,false)<0)return -1;
 	strcpy(options.mode,"mobile"),strcpy(options.theme,"light");
 	mock_reset();
 	if(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)<0)return -1;
 	return desktop_session_start(&session);
+}
+
+static int stop_session(void){
+	int result=desktop_session_shutdown(&session);
+	desktop_session_destroy(&session);
+	return result;
 }
 
 static void test_options(void){
@@ -205,7 +229,7 @@ static void test_options(void){
 	reset_options(&options);
 	check(desktop_session_options_parse(
 		(int)(sizeof(argv)/sizeof(argv[0])),argv,&options
-	)==0&&options.display_count==1&&!strcmp(options.displays[0],"03")&&
+	)==0&&options.display_count==1&&!strcmp(options.displays[0].text,"03")&&
 		options.input_count==2&&!strcmp(options.inputs[0].path,"/dev/input/event0")&&
 		!options.inputs[0].display_bound&&
 		!strcmp(options.inputs[1].path,"2:/dev/input/event1")&&
@@ -239,6 +263,24 @@ static void test_options(void){
 		errno=0;
 		check(desktop_session_options_parse(5,unmatched,&options)<0&&errno==EINVAL,
 			"session parser rejects input bound to a disabled display");
+	}
+	{
+		static char displays[WINDOW_DEVICE_MAX][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+		static char*many[2U*WINDOW_DEVICE_MAX+2U];
+		size_t argc=1;
+		many[0]=(char*)"desktop-session";
+		for(size_t index=0;index<WINDOW_DEVICE_MAX;index++){
+			(void)snprintf(displays[index],sizeof(displays[index]),"%zu",index);
+			many[argc++]=(char*)"--display";
+			many[argc++]=displays[index];
+		}
+		many[argc]=NULL;
+		reset_options(&options);
+		check(desktop_session_options_parse((int)argc,many,&options)==0&&
+			options.display_count==WINDOW_DEVICE_MAX&&
+			options.display_capacity>=options.display_count&&
+			options.displays[WINDOW_DEVICE_MAX-1U].id==WINDOW_DEVICE_MAX-1U,
+			"session parser accepts every display exposed by the window ABI");
 	}
 	{
 		static char paths[SESSION_MANY_INPUTS][DESKTOP_SESSION_INPUT_MAX];
@@ -295,14 +337,13 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[6][2],"7")&&
 		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7"),
 		"secondary display services use an isolated window-manager socket");
-	desktop_session_shutdown(&session);
+	stop_session();
 	{
 		static desktop_session_options bound;
 		reset_options(&bound);
-		strcpy(bound.displays[0],"1"),bound.display_count=1;
-		bound.display_ids[0]=1;
-		strcpy(bound.displays[1],"2"),bound.display_count=2;
-		bound.display_ids[1]=2;
+		check(add_fixture_display(&bound,"1",1)==0&&
+			add_fixture_display(&bound,"2",2)==0,
+			"bound input fixture allocates its displays");
 		check(add_fixture_input(&bound,"2:/dev/input/event2",2,true)==0,
 			"bound input fixture allocates its dynamic entry");
 		strcpy(bound.mode,"desktop"),strcpy(bound.theme,"dark");
@@ -316,7 +357,7 @@ static void test_argv_and_optional_service(void){
 			!strcmp(mock.arguments[3][5],"--input-display")&&
 			!strcmp(mock.arguments[3][6],"2:/dev/input/event2"),
 			"session forwards display-bound input only to the matching shell");
-		desktop_session_shutdown(&session);
+		stop_session();
 		desktop_session_options_destroy(&bound);
 	}
 	check(start_session(false,true,false)==0&&mock.spawn_count==6&&
@@ -327,14 +368,14 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.paths[4],"/bin/assistive")&&
 		!strcmp(mock.paths[5],"/bin/desktop-shell"),
 		"no-notifications disables the shared notification daemon");
-	desktop_session_shutdown(&session);
+	stop_session();
 	check(start_session(false,true,true)==0&&mock.spawn_count==4&&
 		!strcmp(mock.paths[0],"/bin/window-manager")&&
 		!strcmp(mock.paths[1],"/bin/desktop-shell")&&
 		!strcmp(mock.paths[2],"/bin/window-manager")&&
 		!strcmp(mock.paths[3],"/bin/desktop-shell"),
 		"disabled optional services leave one manager and shell per display");
-	desktop_session_shutdown(&session);
+	stop_session();
 	reset_options(&options);
 	options.no_notifications=true,options.no_assistive=true;
 	mock_reset();
@@ -344,14 +385,15 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[0][4],"/tmp/wm.sock")&&
 		!strcmp(mock.arguments[1][4],"/tmp/wm.sock"),
 		"omitting display creates one default output zero service pair");
-	desktop_session_shutdown(&session);
+	stop_session();
 	reset_options(&options);
 	options.once=true,options.no_notifications=true,options.no_assistive=true;
-	for(size_t index=0;index<DESKTOP_SESSION_MAX_DISPLAYS;index++){
-		(void)snprintf(options.displays[index],sizeof(options.displays[index]),"%zu",index);
-		options.display_ids[index]=(unsigned)index;
+	for(size_t index=0;index<WINDOW_DEVICE_MAX;index++){
+		char display[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+		(void)snprintf(display,sizeof(display),"%zu",index);
+		check(add_fixture_display(&options,display,(unsigned)index)==0,
+			"full display fixture grows dynamically");
 	}
-	options.display_count=DESKTOP_SESSION_MAX_DISPLAYS;
 	for(size_t index=0;index<SESSION_MANY_INPUTS;index++){
 		char path[DESKTOP_SESSION_INPUT_MAX];
 		(void)snprintf(path,sizeof(path),"/dev/input/event%zu",index);
@@ -361,11 +403,11 @@ static void test_argv_and_optional_service(void){
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
-		mock.spawn_count==DESKTOP_SESSION_MAX_DISPLAYS*2U&&
+		mock.spawn_count==WINDOW_DEVICE_MAX*2U&&
 		mock.argument_counts[1]==14U+2U*SESSION_MANY_INPUTS&&
-		!strcmp(mock.arguments[DESKTOP_SESSION_MAX_DISPLAYS*2U-1U][4],"/tmp/wm.sock.15"),
+		!strcmp(mock.arguments[WINDOW_DEVICE_MAX*2U-1U][4],"/tmp/wm.sock.31"),
 		"all displays receive dynamically sized child argument vectors");
-	desktop_session_shutdown(&session);
+	stop_session();
 }
 
 static void test_restart_limit(void){
@@ -387,7 +429,7 @@ static void test_restart_limit(void){
 	check(desktop_session_step(&session)==0&&session.stopping&&shell->failed&&
 		mock.spawn_count==DESKTOP_SESSION_RESTART_LIMIT+4,
 		"restart budget stops a repeated crash loop");
-	desktop_session_shutdown(&session);
+	stop_session();
 }
 
 static void test_signals_and_once(void){
@@ -396,7 +438,7 @@ static void test_signals_and_once(void){
 	check(session.stopping&&mock.signal_count==7&&mock.signals[0]==SIGHUP&&
 		mock.signals[6]==SIGHUP,
 		"shutdown signals are forwarded to every child");
-	check(desktop_session_shutdown(&session)==0&&mock.signal_count==14&&
+	check(stop_session()==0&&mock.signal_count==14&&
 		mock.signals[7]==SIGKILL&&mock.signals[13]==SIGKILL,
 		"shutdown kills and reaps every remaining child deterministically");
 	check(mock.now==DESKTOP_SESSION_STOP_GRACE_MS,
@@ -404,7 +446,7 @@ static void test_signals_and_once(void){
 	check(start_session(false,false,false)==0,"graceful shutdown fixture starts services");
 	mock.terminate_on_term=true;
 	desktop_session_request_stop(&session,SIGTERM);
-	check(desktop_session_shutdown(&session)==0&&mock.signal_count==7,
+	check(stop_session()==0&&mock.signal_count==7,
 		"children exiting on SIGTERM are reaped without SIGKILL");
 	check(start_session(true,true,true)==0,"once fixture starts shell");
 	session.services[3].running=false;
@@ -415,7 +457,7 @@ static void test_signals_and_once(void){
 	mark_exit(mock.children[3].pid,0);
 	check(desktop_session_step(&session)==0&&session.stopping&&session.result==7&&
 		mock.spawn_count==4,"once mode stops after the final display shell exits");
-	check(desktop_session_shutdown(&session)==7,"once mode preserves shell exit status");
+	check(stop_session()==7,"once mode preserves shell exit status");
 }
 
 int main(void){
@@ -423,6 +465,7 @@ int main(void){
 	test_argv_and_optional_service();
 	test_restart_limit();
 	test_signals_and_once();
+	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	if(failures){
 		printf("desktop-session selftest: %u failure(s)\n",failures);
