@@ -103,7 +103,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.width=host->width,
 		.height=host->height,
 		.dpi=host->dpi?host->dpi:prefs.dpi,
-		.title=host->title,
+		.title=gui_i18n_tr(host->title),
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,
@@ -145,7 +145,12 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(host->click(click_x,click_y,host->opaque))
 					(void)aux_lv_app_present_now(host,window,screen);
 			}
-			if(gui_i18n_sync_prefs(NULL))aux_lv_app_rebuild(host,window,screen);
+			if(gui_i18n_sync_prefs(NULL)){
+				if(gui_window_client_set_title(
+					aux_lv_window_client(window),gui_i18n_tr(host->title)
+				)<0)break;
+				aux_lv_app_rebuild(host,window,screen);
+			}
 			result=0;
 		}
 	}

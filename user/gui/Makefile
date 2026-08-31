@@ -1,6 +1,7 @@
 target-user-gui += $(O)/user/gui/geometry.c.o
 target-user-gui += $(O)/user/gui/canvas.c.o
 target-user-gui += $(O)/user/gui/font.c.o
+target-user-gui += $(O)/user/gui/font-i18n.c.o
 target-user-gui += $(O)/user/gui/layout.c.o
 target-user-gui += $(O)/user/gui/theme.c.o
 target-user-gui += $(O)/user/gui/control.c.o
@@ -14,6 +15,9 @@ target-user-gui += $(O)/user/gui/terminal.c.o
 target-user-gui += $(O)/user/gui/terminal-parser.c.o
 target-user-gui += $(O)/user/gui/terminal-render.c.o
 target-user-gui += $(O)/user/gui/window-client.c.o
+target-user-gui += $(O)/user/gui/shell-prefs.c.o
+target-user-gui += $(O)/user/gui/i18n.c.o
+target-user-gui += $(O)/user/gui/i18n-catalog.c.o
 
 $(O)/user/gui/builtin.a: $(target-user-gui)
 target-user += $(O)/user/gui/builtin.a
@@ -43,6 +47,11 @@ target-flags-user-gui-lvgl-fonts.c.o += \
 target-flags-user-gui-lvgl-evdev.c.o += \
 	-I$(TOPDIR)/include
 target-flags-user-gui-lvgl-app-host.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-font-i18n.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
@@ -104,3 +113,12 @@ $(O)/user/gui-accessibility-selftest.elf: \
 
 gui-accessibility-selftest: $(O)/user/gui-accessibility-selftest.elf
 .PHONY: gui-accessibility-selftest
+
+target-user-gui-i18n-selftest += $(O)/user/gui/tests/i18n-selftest.c.o
+$(O)/user/gui-i18n-selftest.elf: \
+	$(target-user-gui-i18n-selftest) \
+	$(O)/user/gui/builtin.a \
+	$(O)/user/liblvgl.so
+
+gui-i18n-selftest: $(O)/user/gui-i18n-selftest.elf
+.PHONY: gui-i18n-selftest

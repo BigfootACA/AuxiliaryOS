@@ -26,6 +26,7 @@ struct gui_font{
 };
 
 extern const gui_font*gui_font_builtin(void);
+extern const gui_font*gui_font_i18n(void);
 extern int gui_font_measure(
 	const gui_font*font,const char*text,size_t length,gui_size*size
 );

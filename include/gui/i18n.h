@@ -11,6 +11,7 @@ struct shell_prefs;
 
 #define GUI_I18N_LOCALE_MAX 16U
 #define GUI_I18N_DEFAULT_LOCALE "en"
+#define GUI_I18N_POLL_INTERVAL_MS 250
 
 typedef struct gui_i18n_locale_info{
 	const char*code;
