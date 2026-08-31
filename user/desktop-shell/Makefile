@@ -83,3 +83,12 @@ $(O)/user/desktop-shell-accessibility-selftest.elf: \
 desktop-shell-accessibility-selftest: \
 	$(O)/user/desktop-shell-accessibility-selftest.elf
 .PHONY: desktop-shell-accessibility-selftest
+
+target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
+target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
+target-user-desktop-shell-generic += $(O)/user/gui/builtin.a
+
+$(O)/user/desktop-shell-generic.elf: $(target-user-desktop-shell-generic)
+
+desktop-shell-generic: $(O)/user/desktop-shell-generic.elf
+.PHONY: desktop-shell-generic

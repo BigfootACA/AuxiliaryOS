@@ -16,7 +16,7 @@
 extern "C"{
 #endif
 
-#define GUI_DESKTOP_SHELL_MAX_APPS 24U
+#define GUI_DESKTOP_SHELL_INITIAL_APPS 24U
 #define GUI_DESKTOP_SHELL_INITIAL_TASKS 16U
 #define GUI_DESKTOP_SHELL_INITIAL_DESKTOPS 8U
 #define GUI_DESKTOP_SHELL_NAME_MAX 48U
@@ -108,8 +108,8 @@ struct gui_desktop_shell_layout{
 	gui_rect task_next;
 	gui_rect desktop_previous;
 	gui_rect desktop_next;
-	gui_rect apps[GUI_DESKTOP_SHELL_MAX_APPS];
-	gui_rect desktop_apps[GUI_DESKTOP_SHELL_MAX_APPS];
+	gui_rect*apps;
+	gui_rect*desktop_apps;
 	gui_rect*tasks;
 	gui_rect*task_closes;
 	gui_rect*desktops;
@@ -151,16 +151,23 @@ struct gui_desktop_shell{
 	gui_desktop_shell_mobile_view mobile_view;
 	gui_theme theme;
 	gui_desktop_shell_layout layout;
-	gui_desktop_shell_app apps[GUI_DESKTOP_SHELL_MAX_APPS];
+	gui_desktop_shell_app*apps;
 	gui_desktop_shell_task*tasks;
+	gui_rect*app_frames;
+	gui_rect*desktop_app_frames;
 	gui_rect*task_frames;
 	gui_rect*task_close_frames;
 	uint32_t*desktops;
 	gui_rect*desktop_frames;
+	size_t*launcher_matches;
+	gui_desktop_shell_app app_storage[GUI_DESKTOP_SHELL_INITIAL_APPS];
+	gui_rect app_frame_storage[GUI_DESKTOP_SHELL_INITIAL_APPS];
+	gui_rect desktop_app_frame_storage[GUI_DESKTOP_SHELL_INITIAL_APPS];
+	size_t launcher_match_storage[GUI_DESKTOP_SHELL_INITIAL_APPS];
 	uint32_t desktop_storage[GUI_DESKTOP_SHELL_INITIAL_DESKTOPS];
 	gui_rect desktop_frame_storage[GUI_DESKTOP_SHELL_INITIAL_DESKTOPS];
-	size_t launcher_matches[GUI_DESKTOP_SHELL_MAX_APPS];
 	size_t app_count;
+	size_t app_capacity;
 	size_t task_count;
 	size_t task_capacity;
 	size_t desktop_count;

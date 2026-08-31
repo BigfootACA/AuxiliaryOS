@@ -323,11 +323,17 @@ static void shell_layout_mobile(gui_desktop_shell*shell){
 }
 
 int gui_desktop_shell_layout_update(gui_desktop_shell*shell){
-	gui_rect*task_frames,*task_close_frames,*desktop_frames;
+	gui_rect*app_frames,*desktop_app_frames,*task_frames,*task_close_frames,*desktop_frames;
 	if(!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
+	app_frames=shell->app_frames;
+	desktop_app_frames=shell->desktop_app_frames;
 	task_frames=shell->task_frames;
 	task_close_frames=shell->task_close_frames;
 	desktop_frames=shell->desktop_frames;
+	if(app_frames)memset(app_frames,0,shell->app_capacity*sizeof(app_frames[0]));
+	if(desktop_app_frames)memset(
+		desktop_app_frames,0,shell->app_capacity*sizeof(desktop_app_frames[0])
+	);
 	if(task_frames)memset(task_frames,0,shell->task_capacity*sizeof(task_frames[0]));
 	if(task_close_frames)memset(
 		task_close_frames,0,shell->task_capacity*sizeof(task_close_frames[0])
@@ -336,6 +342,8 @@ int gui_desktop_shell_layout_update(gui_desktop_shell*shell){
 		desktop_frames,0,shell->desktop_capacity*sizeof(desktop_frames[0])
 	);
 	memset(&shell->layout,0,sizeof(shell->layout));
+	shell->layout.apps=app_frames;
+	shell->layout.desktop_apps=desktop_app_frames;
 	shell->layout.tasks=task_frames;
 	shell->layout.task_closes=task_close_frames;
 	shell->layout.desktops=desktop_frames;

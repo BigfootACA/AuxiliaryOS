@@ -79,6 +79,49 @@ static size_t shell_window_index(const gui_desktop_shell*shell,uint32_t id){
 	return GUI_DESKTOP_SHELL_NO_INDEX;
 }
 
+static int shell_reserve_apps(gui_desktop_shell*shell,size_t required){
+	gui_desktop_shell_app*apps;
+	gui_rect*frames,*desktop_frames;
+	size_t*matches;
+	size_t capacity;
+	if(required<=shell->app_capacity)return 0;
+	capacity=shell->app_capacity?:GUI_DESKTOP_SHELL_INITIAL_APPS;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){capacity=required;break;}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*apps)||capacity>SIZE_MAX/sizeof(*frames)||
+		capacity>SIZE_MAX/sizeof(*matches))return shell_error(shell,EOVERFLOW);
+	if(!(apps=calloc(capacity,sizeof(*apps))))return shell_error(shell,ENOMEM);
+	if(!(frames=calloc(capacity,sizeof(*frames)))){
+		free(apps);
+		return shell_error(shell,ENOMEM);
+	}
+	if(!(desktop_frames=calloc(capacity,sizeof(*desktop_frames)))){
+		free(apps),free(frames);
+		return shell_error(shell,ENOMEM);
+	}
+	if(!(matches=calloc(capacity,sizeof(*matches)))){
+		free(apps),free(frames),free(desktop_frames);
+		return shell_error(shell,ENOMEM);
+	}
+	if(shell->app_count){
+		memcpy(apps,shell->apps,shell->app_count*sizeof(*apps));
+		memcpy(frames,shell->app_frames,shell->app_count*sizeof(*frames));
+		memcpy(desktop_frames,shell->desktop_app_frames,shell->app_count*sizeof(*desktop_frames));
+	}
+	if(shell->launcher_match_count)
+		memcpy(matches,shell->launcher_matches,shell->launcher_match_count*sizeof(*matches));
+	if(shell->apps!=shell->app_storage)free(shell->apps);
+	if(shell->app_frames!=shell->app_frame_storage)free(shell->app_frames);
+	if(shell->desktop_app_frames!=shell->desktop_app_frame_storage)free(shell->desktop_app_frames);
+	if(shell->launcher_matches!=shell->launcher_match_storage)free(shell->launcher_matches);
+	shell->apps=apps,shell->app_frames=frames,shell->desktop_app_frames=desktop_frames;
+	shell->launcher_matches=matches,shell->app_capacity=capacity;
+	shell->layout.apps=frames,shell->layout.desktop_apps=desktop_frames;
+	return 0;
+}
+
 static int shell_reserve_tasks(gui_desktop_shell*shell,size_t required){
 	gui_desktop_shell_task*tasks;
 	gui_rect*frames,*close_frames;
@@ -234,9 +277,16 @@ void gui_desktop_shell_init(gui_desktop_shell*shell){
 	shell->mode=GUI_DESKTOP_SHELL_MODE_DESKTOP;
 	shell->theme_variant=GUI_DESKTOP_SHELL_THEME_DARK;
 	shell->mobile_view=GUI_DESKTOP_SHELL_MOBILE_HOME;
+	shell->apps=shell->app_storage;
+	shell->app_frames=shell->app_frame_storage;
+	shell->desktop_app_frames=shell->desktop_app_frame_storage;
+	shell->launcher_matches=shell->launcher_match_storage;
+	shell->app_capacity=GUI_DESKTOP_SHELL_INITIAL_APPS;
 	shell->desktops=shell->desktop_storage;
 	shell->desktop_frames=shell->desktop_frame_storage;
 	shell->desktop_capacity=GUI_DESKTOP_SHELL_INITIAL_DESKTOPS;
+	shell->layout.apps=shell->app_frames;
+	shell->layout.desktop_apps=shell->desktop_app_frames;
 	shell->layout.desktops=shell->desktop_frames;
 	shell->desktops[0]=0;
 	shell->desktop_count=1;
@@ -251,6 +301,10 @@ void gui_desktop_shell_init(gui_desktop_shell*shell){
 
 void gui_desktop_shell_destroy(gui_desktop_shell*shell){
 	if(!shell)return;
+	if(shell->apps!=shell->app_storage)free(shell->apps);
+	if(shell->app_frames!=shell->app_frame_storage)free(shell->app_frames);
+	if(shell->desktop_app_frames!=shell->desktop_app_frame_storage)free(shell->desktop_app_frames);
+	if(shell->launcher_matches!=shell->launcher_match_storage)free(shell->launcher_matches);
 	free(shell->tasks);
 	free(shell->task_frames);
 	free(shell->task_close_frames);
@@ -333,12 +387,13 @@ int gui_desktop_shell_add_app(
 ){
 	gui_desktop_shell_app app={.id=id};
 	if(!shell)return shell_error(NULL,EINVAL);
-	if(shell->app_count>=GUI_DESKTOP_SHELL_MAX_APPS)return shell_error(shell,ENOSPC);
+	if(shell->app_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
 	for(size_t index=0;index<shell->app_count;index++)
 		if(shell->apps[index].id==id)return shell_error(shell,EEXIST);
 	if(shell_copy_text(app.name,sizeof(app.name),name)<0||
 		shell_copy_text(app.command,sizeof(app.command),command)<0)
 		return shell_error(shell,errno);
+	if(shell_reserve_apps(shell,shell->app_count+1U)<0)return -1;
 	shell->apps[shell->app_count++]=app;
 	shell_filter_apps(shell,false);
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;

@@ -30,10 +30,11 @@ struct desktop_shell_options{
 	gui_desktop_shell_theme theme;
 	unsigned displays[DESKTOP_SHELL_MAX_DISPLAYS];
 	desktop_shell_input_option inputs[DESKTOP_SHELL_MAX_INPUTS];
-	gui_desktop_shell_app apps[GUI_DESKTOP_SHELL_MAX_APPS];
+	gui_desktop_shell_app*apps;
 	size_t display_count;
 	size_t input_count;
 	size_t app_count;
+	size_t app_capacity;
 	bool discover_inputs;
 	bool once;
 };
@@ -64,7 +65,7 @@ static void desktop_shell_usage(void){
 	     "                             bind an evdev device to one display\n"
 	     "  -m, --mode MODE           auto, desktop, or mobile\n"
 	     "  -t, --theme THEME         dark, light, or high-contrast\n"
-	     "  -a, --app NAME=COMMAND    add an application launcher\n"
+	     "  -a, --app NAME=COMMAND    add an application launcher (repeatable)\n"
 	     "      --input-discovery     probe legacy evdev fallback devices\n"
 	     "      --no-input-discovery  do not probe /dev/input/eventN\n"
 	     "      --once                render once and exit\n"
@@ -98,16 +99,39 @@ static int desktop_shell_parse_theme(const char*text,gui_desktop_shell_theme*the
 	return 0;
 }
 
+static int desktop_shell_reserve_apps(desktop_shell_options*options,size_t required){
+	gui_desktop_shell_app*apps;
+	size_t capacity;
+	if(required<=options->app_capacity)return 0;
+	capacity=options->app_capacity?:GUI_DESKTOP_SHELL_INITIAL_APPS;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){capacity=required;break;}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*apps)){errno=EOVERFLOW;return -1;}
+	if(!(apps=realloc(options->apps,capacity*sizeof(*apps))))return -1;
+	options->apps=apps,options->app_capacity=capacity;
+	return 0;
+}
+
+static void desktop_shell_options_destroy(desktop_shell_options*options){
+	if(!options)return;
+	free(options->apps);
+	*options=(desktop_shell_options){0};
+}
+
 static int desktop_shell_parse_app(desktop_shell_options*options,const char*text){
 	const char*separator;
 	size_t name_length,command_length;
 	gui_desktop_shell_app*app;
-	if(options->app_count>=GUI_DESKTOP_SHELL_MAX_APPS)return -1;
+	if(!options||!text){errno=EINVAL;return -1;}
 	separator=strchr(text,'=');
 	if(!separator||separator==text||!separator[1])return -1;
 	name_length=(size_t)(separator-text),command_length=strlen(separator+1);
 	if(name_length>=GUI_DESKTOP_SHELL_NAME_MAX||
 		command_length>=GUI_DESKTOP_SHELL_COMMAND_MAX)return -1;
+	if(options->app_count>UINT32_MAX-100U){errno=EOVERFLOW;return -1;}
+	if(desktop_shell_reserve_apps(options,options->app_count+1U)<0)return -1;
 	app=&options->apps[options->app_count];
 	memset(app,0,sizeof(*app));
 	app->id=100U+(uint32_t)options->app_count;
@@ -416,17 +440,27 @@ int main(int argc,char**argv){
 	memset(desktop_shell_main_displays,0,sizeof(desktop_shell_main_displays));
 	memset(desktop_shell_main_inputs,0,sizeof(desktop_shell_main_inputs));
 	result=desktop_shell_parse_options(argc,argv,&desktop_shell_main_options);
-	if(result>0)return 0;
-	if(result<0){desktop_shell_usage();return 2;}
+	if(result>0){desktop_shell_options_destroy(&desktop_shell_main_options);return 0;}
+	if(result<0){
+		desktop_shell_usage();
+		desktop_shell_options_destroy(&desktop_shell_main_options);
+		return 2;
+	}
 	if(signal(SIGINT,desktop_shell_signal)==SIG_ERR||
 		signal(SIGTERM,desktop_shell_signal)==SIG_ERR){
+		saved=errno;
 		fprintf(stderr,"desktop-shell: signal: %s\n",strerror(errno));
+		desktop_shell_options_destroy(&desktop_shell_main_options);
+		errno=saved;
 		return 1;
 	}
 	if(desktop_shell_open_displays(
 		&desktop_shell_main_options,desktop_shell_main_displays,&display_count
 	)<0){
+		saved=errno;
 		fprintf(stderr,"desktop-shell: no usable display: %s\n",strerror(errno));
+		desktop_shell_options_destroy(&desktop_shell_main_options);
+		errno=saved;
 		return 1;
 	}
 	if(desktop_shell_open_inputs(
@@ -435,6 +469,7 @@ int main(int argc,char**argv){
 	)<0){
 		saved=errno;
 		desktop_shell_close_displays(desktop_shell_main_displays,display_count);
+		desktop_shell_options_destroy(&desktop_shell_main_options);
 		errno=saved;
 		return 1;
 	}
@@ -448,5 +483,7 @@ int main(int argc,char**argv){
 	desktop_shell_close_inputs(desktop_shell_main_inputs,input_count);
 	desktop_shell_close_displays(desktop_shell_main_displays,display_count);
 	if(result<0)fprintf(stderr,"desktop-shell: %s\n",strerror(saved));
+	desktop_shell_options_destroy(&desktop_shell_main_options);
+	errno=saved;
 	return result<0?1:result;
 }

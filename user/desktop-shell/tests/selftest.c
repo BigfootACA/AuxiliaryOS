@@ -202,6 +202,48 @@ static void test_dynamic_desktop_model(void){
 		"window discovery appends an unknown desktop to dynamic storage");
 }
 
+static void test_dynamic_app_model(void){
+	char name[48],command[64];
+	gui_desktop_shell_hit hit;
+	bool added=true;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	for(size_t index=0;index<64;index++){
+		(void)snprintf(name,sizeof(name),"Application %zu",index);
+		(void)snprintf(command,sizeof(command),"/bin/application-%zu",index);
+		if(gui_desktop_shell_add_app(&test_shell,1000U+(uint32_t)index,name,command)<0){
+			added=false;
+			break;
+		}
+	}
+	check(added&&test_shell.app_count==64&&test_shell.app_capacity>=64&&
+		test_shell.apps!=test_shell.app_storage&&test_shell.apps[63].id==1063,
+		"generic application model grows beyond its initial inline capacity");
+	if(!added){
+		gui_desktop_shell_destroy(&test_shell);
+		return;
+	}
+	hit=gui_desktop_shell_hit_test(
+		&test_shell,rect_center(&test_shell.layout.desktop_apps[63])
+	);
+	check(test_shell.layout.apps==test_shell.app_frames&&
+		test_shell.layout.desktop_apps==test_shell.desktop_app_frames&&
+		!gui_rect_empty(&test_shell.layout.desktop_apps[63])&&
+		hit.kind==GUI_DESKTOP_SHELL_HIT_APP&&hit.index==63,
+		"dynamic application frames remain owned and hit-testable after layout rebuilds");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"TiOn 6")==0&&
+		test_shell.launcher_match_count==5&&test_shell.launcher_matches[0]==6&&
+		test_shell.launcher_matches[4]==63,
+		"launcher filtering covers every dynamically stored application");
+	errno=0;
+	check(gui_desktop_shell_add_app(&test_shell,1063,"Duplicate","/bin/duplicate")==-1&&
+		errno==EEXIST&&test_shell.app_count==64,
+		"dynamic application registration rejects duplicate identifiers without mutation");
+	gui_desktop_shell_destroy(&test_shell);
+	check(!test_shell.apps&&!test_shell.app_frames&&!test_shell.desktop_app_frames&&
+		!test_shell.launcher_matches&&!test_shell.app_count&&!test_shell.app_capacity,
+		"dynamic application model releases every owned array");
+}
+
 static void test_mobile_model(void){
 	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_AUTO);
 	check(test_shell.mode==GUI_DESKTOP_SHELL_MODE_MOBILE,
@@ -790,6 +832,7 @@ static void test_launcher_apps(void){
 int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
+	test_dynamic_app_model();
 	test_mobile_model();
 	test_launcher_search();
 	test_evdev_input();
