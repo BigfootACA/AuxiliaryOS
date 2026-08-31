@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/task/task.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include"window-private.h"
@@ -207,6 +208,18 @@ static void window_desktop_end_update(window_compositor*compositor){
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 }
 
+static int window_desktop_refresh(window_compositor*compositor){
+	unsigned retries=0;
+	int r;
+	do{
+		r=display_refresh(compositor->display);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=40U)break;
+		task_msleep(1);
+		retries++;
+	}while(r==EBUSY);
+	return r;
+}
+
 int window_desktop_activate(window_desktop*desktop){
 	int r=0;
 	size_t count=0,current=0;
@@ -215,13 +228,14 @@ int window_desktop_activate(window_desktop*desktop){
 	window_compositor*compositor;
 	display_layer_visibility*updates=NULL;
 	window_seat_batch batch={0};
+	bool activated=false;
 	if(unlikely(!desktop))RET(EINVAL);
 	if(unlikely(!(compositor=desktop->compositor)))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_desktop_valid_locked(desktop,compositor)))r=ENODEV;
 	else if(desktop==compositor->active_desktop){
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
-		RET(0);
+		return window_desktop_refresh(compositor);
 	}else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
 	else{
 		old=compositor->active_desktop;
@@ -261,6 +275,7 @@ int window_desktop_activate(window_desktop*desktop){
 		compositor->active_desktop=desktop;
 		old->generation++;
 		desktop->generation++;
+		activated=true;
 		if(compositor->seat){
 			int seat_result;
 			batch.seat=compositor->seat;
@@ -273,6 +288,10 @@ int window_desktop_activate(window_desktop*desktop){
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
 	free(updates);
+	if(activated){
+		int refresh=window_desktop_refresh(compositor);
+		if(!r)r=refresh;
+	}
 	return r;
 }
 
@@ -282,7 +301,7 @@ int window_set_desktop(window*win,window_desktop*desktop){
 	window_compositor*compositor=win?win->compositor:NULL;
 	display_layer_visibility update;
 	window_seat_batch batch={0};
-	bool change=false;
+	bool applied=false,change=false;
 	if(unlikely(!compositor||!desktop))RET(EINVAL);
 	if(unlikely(!desktop->compositor))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&compositor->lock);
@@ -295,7 +314,8 @@ int window_set_desktop(window*win,window_desktop*desktop){
 		change=true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(r||!change)return r;
+	if(r)return r;
+	if(!change)return window_desktop_refresh(compositor);
 	r=display_layers_set_visibility(&update,1);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(!r&&window_valid_locked(win,compositor)&&window_desktop_valid_locked(desktop,compositor)){
@@ -306,6 +326,7 @@ int window_set_desktop(window*win,window_desktop*desktop){
 			desktop->window_count++;
 			desktop->generation++;
 			win->desktop=desktop;
+			applied=true;
 			if(compositor->seat){
 				int seat_result;
 				batch.seat=compositor->seat;
@@ -318,5 +339,9 @@ int window_set_desktop(window*win,window_desktop*desktop){
 	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
+	if(applied){
+		int refresh=window_desktop_refresh(compositor);
+		if(!r)r=refresh;
+	}
 	return r;
 }
