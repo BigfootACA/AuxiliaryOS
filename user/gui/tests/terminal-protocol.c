@@ -214,6 +214,11 @@ static void test_dec_modes(void){
 		gui_terminal_feed(&terminal,"\033[?9l",sizeof("\033[?9l")-1)==0&&
 		terminal.mouse_mode==GUI_TERMINAL_MOUSE_DISABLED,
 		"SGR formatting and X10 tracking are independently selectable");
+	check(gui_terminal_feed(&terminal,"\033=",sizeof("\033=")-1)==0&&terminal.application_keypad&&
+		gui_terminal_feed(&terminal,"\033>",sizeof("\033>")-1)==0&&!terminal.application_keypad,
+		"DECKPAM and DECKPNM select application and numeric keypad modes");
+	check(gui_terminal_feed(&terminal,"\033=\033c",sizeof("\033=\033c")-1)==0&&
+		!terminal.application_keypad,"terminal reset restores numeric keypad mode");
 }
 
 static void test_scroll_regions(void){

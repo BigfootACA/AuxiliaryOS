@@ -124,6 +124,7 @@ struct gui_terminal{
 	bool title_changed;
 	bool cursor_visible;
 	bool application_cursor_keys;
+	bool application_keypad;
 	bool origin_mode;
 	bool autowrap;
 	bool insert_mode;

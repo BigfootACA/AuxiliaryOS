@@ -466,6 +466,8 @@ static int gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 			gui_terminal_linefeed(terminal);
 		}else if(byte=='H')gui_terminal_set_tab_stop(terminal,terminal->cursor_column,true);
 		else if(byte=='M')gui_terminal_reverse_index(terminal);
+		else if(byte=='=')terminal->application_keypad=true;
+		else if(byte=='>')terminal->application_keypad=false;
 		else if(byte=='c')return gui_terminal_reset(terminal);
 		return 0;
 	}

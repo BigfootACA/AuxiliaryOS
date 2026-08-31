@@ -125,6 +125,30 @@ static bool terminal_printable_key(
 	}
 }
 
+static const char*terminal_keypad_key(uint16_t code){
+	switch(code){
+	case KEY_KP0:return "\033Op";
+	case KEY_KP1:return "\033Oq";
+	case KEY_KP2:return "\033Or";
+	case KEY_KP3:return "\033Os";
+	case KEY_KP4:return "\033Ot";
+	case KEY_KP5:return "\033Ou";
+	case KEY_KP6:return "\033Ov";
+	case KEY_KP7:return "\033Ow";
+	case KEY_KP8:return "\033Ox";
+	case KEY_KP9:return "\033Oy";
+	case KEY_KPASTERISK:return "\033Oj";
+	case KEY_KPPLUS:return "\033Ok";
+	case KEY_KPCOMMA:return "\033Ol";
+	case KEY_KPMINUS:return "\033Om";
+	case KEY_KPDOT:return "\033On";
+	case KEY_KPSLASH:return "\033Oo";
+	case KEY_KPENTER:return "\033OM";
+	case KEY_KPEQUAL:return "\033OX";
+	default:return NULL;
+	}
+}
+
 static const char*terminal_special_key(
 	const terminal_app*app,uint16_t code,size_t*length
 ){
@@ -202,6 +226,8 @@ int terminal_app_key(terminal_app*app,uint16_t code,int32_t value){
 		return terminal_app_copy_selection(app);
 	app->view_offset=0;
 	terminal_app_selection_cancel(app);
+	if(app->screen.application_keypad&&(sequence=terminal_keypad_key(code)))
+		return terminal_app_queue_input(app,sequence,3);
 	if(terminal_printable_key(app,code,&printable))
 		return terminal_queue_printable(app,printable);
 	switch(code){

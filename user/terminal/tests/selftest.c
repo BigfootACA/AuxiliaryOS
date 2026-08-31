@@ -911,6 +911,17 @@ static void test_input_protocols(void){
 	event.input.slot=7;
 	check(terminal_app_handle_event(&app,&event)==0&&!app.selecting&&!app.selection_valid,
 		"touch cancellation releases the matching selection contact");
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(&app,"\033=",sizeof("\033=")-1)==0&&
+		terminal_app_resize_screen(&app,12,4)==0&&terminal_app_key(&app,KEY_KP1,1)==0&&
+		terminal_app_key(&app,KEY_KPPLUS,1)==0&&terminal_app_key(&app,KEY_KPENTER,1)==0&&
+		app.input_length==9&&!memcmp(app.input_buffer,"\033Oq\033Ok\033OM",9),
+		"application keypad mode survives resize and emits VT100 SS3 sequences");
+	terminal_test_clear_input(&app);
+	check(terminal_app_feed_output(&app,"\033>",sizeof("\033>")-1)==0&&
+		terminal_app_key(&app,KEY_KP1,1)==0&&terminal_app_key(&app,KEY_KPENTER,1)==0&&
+		app.input_length==2&&!memcmp(app.input_buffer,"1\r",2),
+		"numeric keypad mode restores printable digits and carriage return");
 	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1,
 		"input-protocol fixture releases its PTY and buffers");
 }

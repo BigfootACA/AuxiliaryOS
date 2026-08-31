@@ -227,6 +227,7 @@ static void terminal_copy_parser_state(
 	destination->title_changed=source->title_changed;
 	destination->cursor_visible=source->cursor_visible;
 	destination->application_cursor_keys=source->application_cursor_keys;
+	destination->application_keypad=source->application_keypad;
 	destination->origin_mode=source->origin_mode;
 	destination->autowrap=source->autowrap;
 	destination->insert_mode=source->insert_mode;

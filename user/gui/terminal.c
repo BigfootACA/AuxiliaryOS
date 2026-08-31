@@ -434,6 +434,7 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->osc_has_command=false,terminal->osc_command_complete=false;
 	terminal->osc_overflow=false,terminal->title_changed=false;
 	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
+	terminal->application_keypad=false;
 	terminal->origin_mode=false,terminal->autowrap=true;
 	terminal->insert_mode=false,terminal->wrap_pending=false;
 	terminal->saved_wrap_pending=false;
