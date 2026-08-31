@@ -6,6 +6,7 @@ target-flags-user-window-manager += \
 
 target-user-window-manager += $(O)/user/window-manager/main.c.o
 target-user-window-manager += $(O)/user/window-manager/manager.c.o
+target-user-window-manager += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager += $(O)/user/libgui.so
 target-user-window-manager += $(O)/user/liblvgl.so
 
@@ -15,6 +16,7 @@ target-user += $(O)/user/window-manager.stripped.elf
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/tests/selftest.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/manager.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager-selftest += $(O)/user/libgui.so
 target-user-window-manager-selftest += $(O)/user/liblvgl.so
 

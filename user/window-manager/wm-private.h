@@ -15,27 +15,49 @@
 #define WM_INITIAL_FRAME_CAPACITY 8U
 #define WM_INITIAL_IPC_CAPACITY 8U
 #define WM_IPC_LISTEN_BACKLOG 128
+#define WM_DOUBLE_CLICK_MS 400U
+#define WM_MIN_CLIENT_WIDTH 96U
+#define WM_MIN_CLIENT_HEIGHT 64U
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
+typedef struct wm_frame_geometry wm_frame_geometry;
+
+struct wm_frame_geometry{
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+};
 
 struct wm_frame{
 	uint32_t client_id;
 	uint32_t frame_id;
 	aux_lv_window*window;
 	lv_obj_t*title_label;
+	lv_obj_t*minimize_btn;
+	lv_obj_t*maximize_btn;
+	lv_obj_t*maximize_label;
 	lv_obj_t*close_btn;
 	char title[WINDOW_TITLE_MAX];
 	int64_t client_x;
 	int64_t client_y;
 	uint32_t client_width;
 	uint32_t client_height;
+	wm_frame_geometry normal;
+	bool normal_valid;
+	bool minimized;
+	bool maximized;
+	bool visible;
+	bool chrome_pending;
 	bool dragging;
 	bool pressing;
+	bool drag_moved;
 	int64_t drag_pointer_x;
 	int64_t drag_pointer_y;
 	int64_t drag_origin_x;
 	int64_t drag_origin_y;
+	uint64_t last_title_click_ms;
 	bool alive;
 };
 
@@ -86,5 +108,30 @@ extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_apply_layout(wm_state*state);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
+extern void wm_frame_compute_geometry(
+	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
+	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
+);
+extern void wm_desktop_keep_below_panel(
+	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
+);
+extern void wm_frame_capture_normal(wm_frame*frame);
+extern void wm_frame_observe_client(
+	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
+);
+extern int wm_frame_workspace_geometry(
+	const wm_state*state,wm_frame_geometry*geometry
+);
+extern bool wm_frame_title_click(wm_frame*frame,uint64_t timestamp_ms);
+extern int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny);
+extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
+extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
+extern int wm_frame_restore(wm_state*state,wm_frame*frame);
+extern int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame);
+extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
+extern int wm_manager_resize(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t height
+);
+extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 
 #endif
