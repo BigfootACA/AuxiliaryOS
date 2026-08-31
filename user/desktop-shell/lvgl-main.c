@@ -911,7 +911,7 @@ static int shell_parse_input_display(shell_state*state,const char*text){
 	if(length>=sizeof(output_text))return -1;
 	memcpy(output_text,text,length);
 	output_text[length]=0;
-	if(shell_parse_unsigned(output_text,WINDOW_DEVICE_MAX-1,&output)<0)return -1;
+	if(shell_parse_unsigned(output_text,WINDOW_OUTPUT_INDEX_MAX,&output)<0)return -1;
 	return desktop_shell_input_specs_add(
 		&state->pending_inputs,colon+1,output,true
 	);
@@ -2897,7 +2897,7 @@ int main(int argc,char**argv){
 	shell_main.task_page_follow_active=true;
 	while((option=getopt_long(argc,argv,"d:s:i:m:t:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(shell_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0)
+		if(shell_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0)
 			return shell_invalid_options(argv[0]);
 		break;
 	case 's':

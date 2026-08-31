@@ -655,21 +655,22 @@ static void test_input_options(void){
 	desktop_shell_input_specs specs={0};
 	char paths[32][32];
 	for(size_t index=0;index<32;index++){
+		unsigned output=index==31U?49U:(unsigned)index;
 		(void)snprintf(paths[index],sizeof(paths[index]),"/dev/input/event%zu",index);
 		check(desktop_shell_input_specs_add(
-			&specs,paths[index],(unsigned)(index%WINDOW_DEVICE_MAX),index%2U!=0
+			&specs,paths[index],output,index%2U!=0
 		)==0,"input configuration grows beyond the former eight-device limit");
 	}
 	check(specs.count==32&&specs.capacity>=specs.count&&
 		!strcmp(specs.items[0].path,"/dev/input/event0")&&
 		!specs.items[0].output_bound&&specs.items[0].output==0&&
-		specs.items[31].output_bound&&specs.items[31].output==31,
+		specs.items[31].output_bound&&specs.items[31].output==49,
 		"dynamic input configuration preserves paths and output bindings");
 	errno=0;
 	check(desktop_shell_input_specs_add(
-		&specs,"/dev/input/invalid",WINDOW_DEVICE_MAX,true
+		&specs,"/dev/input/invalid",UINT32_MAX,true
 	)<0&&errno==EINVAL&&specs.count==32,
-		"input configuration rejects an out-of-range bound output");
+		"input configuration rejects the reserved all-ones output index");
 	desktop_shell_input_specs_clear(&specs);
 	check(!specs.items&&!specs.count&&!specs.capacity,
 		"input configuration cleanup releases all dynamic storage");

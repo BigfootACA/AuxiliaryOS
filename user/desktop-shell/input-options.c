@@ -35,7 +35,7 @@ int desktop_shell_input_specs_add(
 	desktop_shell_input_specs*specs,const char*path,
 	unsigned output,bool output_bound
 ){
-	if(!specs||!path||!path[0]||(output_bound&&output>=WINDOW_DEVICE_MAX)){
+	if(!specs||!path||!path[0]||(output_bound&&output>WINDOW_OUTPUT_INDEX_MAX)){
 		errno=EINVAL;
 		return -1;
 	}
