@@ -119,7 +119,9 @@ struct notification_daemon_config{
 struct notification_daemon{
 	notification_model model;
 	notification_connection clients[NOTIFICATION_CLIENT_MAX];
-	notification_output outputs[WINDOW_DEVICE_MAX];
+	notification_output**outputs;
+	size_t output_count;
+	size_t output_capacity;
 	const notification_clock_ops*clock;
 	void*clock_opaque;
 	const notification_transport_ops*transport;
@@ -161,6 +163,16 @@ extern int notification_client_submit(
 	const notification_message*message,uint32_t*id
 );
 
+extern notification_output*notification_output_find(
+	notification_daemon*daemon,unsigned index
+);
+extern notification_output*notification_output_get(
+	notification_daemon*daemon,unsigned index
+);
+extern int notification_output_remove(
+	notification_daemon*daemon,notification_output*output
+);
+extern void notification_output_registry_clear(notification_daemon*daemon);
 extern int notification_output_prepare(notification_daemon*daemon,unsigned index);
 extern int notification_output_render(notification_daemon*daemon,notification_output*output);
 extern int notification_accessibility_build(

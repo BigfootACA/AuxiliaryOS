@@ -2,9 +2,12 @@
 
 #include"notification-private.h"
 #include<errno.h>
+#include<limits.h>
+#include<stdlib.h>
 #include<string.h>
 
-#define NOTIFICATION_POLL_MAX (1U+NOTIFICATION_CLIENT_MAX+WINDOW_DEVICE_MAX)
+#define NOTIFICATION_OUTPUT_INITIAL_CAPACITY 4U
+#define NOTIFICATION_POLL_MAX (1U+NOTIFICATION_CLIENT_MAX+NOTIFICATION_QUEUE_MAX)
 
 typedef enum notification_poll_kind notification_poll_kind;
 typedef struct notification_poll_map notification_poll_map;
@@ -17,7 +20,7 @@ enum notification_poll_kind{
 
 struct notification_poll_map{
 	notification_poll_kind kind;
-	unsigned index;
+	size_t index;
 };
 
 static bool notification_transport_valid(const notification_transport_ops*ops){
@@ -25,12 +28,69 @@ static bool notification_transport_valid(const notification_transport_ops*ops){
 		ops->write&&ops->close&&ops->wait&&ops->remove;
 }
 
+notification_output*notification_output_find(
+	notification_daemon*daemon,unsigned index
+){
+	if(!daemon||index>WINDOW_OUTPUT_INDEX_MAX)return NULL;
+	for(size_t slot=0;slot<daemon->output_count;slot++)
+		if(daemon->outputs[slot]->index==index)return daemon->outputs[slot];
+	return NULL;
+}
+
+notification_output*notification_output_get(
+	notification_daemon*daemon,unsigned index
+){
+	notification_output**outputs;
+	notification_output*output;
+	size_t capacity;
+	if(!daemon||index>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return NULL;}
+	if((output=notification_output_find(daemon,index)))return output;
+	if(daemon->output_count==daemon->output_capacity){
+		capacity=daemon->output_capacity?:NOTIFICATION_OUTPUT_INITIAL_CAPACITY;
+		if(capacity<=daemon->output_count){
+			if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return NULL;}
+			capacity*=2U;
+		}
+		if(capacity>SIZE_MAX/sizeof(*outputs)){errno=EOVERFLOW;return NULL;}
+		outputs=realloc(daemon->outputs,capacity*sizeof(*outputs));
+		if(!outputs)return NULL;
+		daemon->outputs=outputs,daemon->output_capacity=capacity;
+	}
+	if(!(output=calloc(1,sizeof(*output))))return NULL;
+	output->index=index;
+	daemon->outputs[daemon->output_count++]=output;
+	return output;
+}
+
+int notification_output_remove(
+	notification_daemon*daemon,notification_output*output
+){
+	size_t slot;
+	if(!daemon||!output||output->active){errno=EINVAL;return -1;}
+	for(slot=0;slot<daemon->output_count;slot++)if(daemon->outputs[slot]==output)break;
+	if(slot==daemon->output_count){errno=ENOENT;return -1;}
+	free(output);
+	if(slot+1U<daemon->output_count)memmove(
+		&daemon->outputs[slot],&daemon->outputs[slot+1U],
+		(daemon->output_count-slot-1U)*sizeof(daemon->outputs[0])
+	);
+	daemon->outputs[--daemon->output_count]=NULL;
+	return 0;
+}
+
+void notification_output_registry_clear(notification_daemon*daemon){
+	if(!daemon)return;
+	for(size_t index=0;index<daemon->output_count;index++)free(daemon->outputs[index]);
+	free(daemon->outputs);
+	daemon->outputs=NULL,daemon->output_count=0,daemon->output_capacity=0;
+}
+
 int notification_daemon_init(
 	notification_daemon*daemon,const notification_daemon_config*config
 ){
 	const notification_clock_ops*clock;
 	const notification_transport_ops*transport;
-	if(!daemon||!config||config->default_output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(!daemon||!config||config->default_output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	clock=config->clock?:&notification_posix_clock;
 	transport=config->transport?:&notification_posix_transport;
 	if(!clock->now_ms||!notification_transport_valid(transport)){errno=EINVAL;return -1;}
@@ -42,7 +102,6 @@ int notification_daemon_init(
 	daemon->socket_path=config->socket_path?:NOTIFICATION_SOCKET_DEFAULT;
 	daemon->listen_fd=-1;
 	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++)daemon->clients[index].fd=-1;
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)daemon->outputs[index].index=index;
 	daemon->initialized=true;
 	return 0;
 }
@@ -104,18 +163,22 @@ static int notification_connection_submit(
 	uint64_t now_ms;
 	uint32_t output;
 	uint32_t id;
+	notification_output*output_state;
 	bool prepared;
 	if(notification_protocol_decode(connection->receive,connection->expected,&message)<0)
 		return notification_connection_reply(connection,errno,0);
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)
 		return notification_connection_reply(connection,errno,0);
 	output=message.output==NOTIFICATION_OUTPUT_DEFAULT?daemon->model.default_output:message.output;
-	prepared=!daemon->outputs[output].active;
+	output_state=notification_output_find(daemon,output);
+	prepared=!output_state||!output_state->active;
 	if(notification_output_prepare(daemon,output)<0)
 		return notification_connection_reply(connection,errno,0);
+	if(!(output_state=notification_output_find(daemon,output)))
+		return notification_connection_reply(connection,EIO,0);
 	if(notification_model_submit(&daemon->model,&message,now_ms,&id)<0){
 		int saved=errno;
-		if(prepared)(void)notification_output_disconnect(daemon,&daemon->outputs[output]);
+		if(prepared)(void)notification_output_disconnect(daemon,output_state);
 		errno=saved;
 		return notification_connection_reply(connection,errno,0);
 	}
@@ -191,8 +254,8 @@ static size_t notification_poll_build(
 		};
 		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_CLIENT,.index=index};
 	}
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
-		notification_output*output=&daemon->outputs[index];
+	for(size_t index=0;index<daemon->output_count;index++){
+		notification_output*output=daemon->outputs[index];
 		if(!output->active)continue;
 		fds[count]=(struct pollfd){.fd=output->window.fd,.events=POLLIN};
 		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_OUTPUT,.index=index};
@@ -231,7 +294,7 @@ static int notification_poll_dispatch(
 			continue;
 		}
 		if(map[index].kind==NOTIFICATION_POLL_OUTPUT){
-			notification_output*output=&daemon->outputs[map[index].index];
+			notification_output*output=daemon->outputs[map[index].index];
 			if(events&POLLIN&&notification_output_drain(daemon,output)<0)return -1;
 			if(events&(POLLERR|POLLHUP|POLLNVAL)){
 				if(notification_output_disconnect(daemon,output)<0)return -1;

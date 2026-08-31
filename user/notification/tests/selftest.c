@@ -78,12 +78,12 @@ static void test_protocol(void){
 	uint32_t id;
 	source.flags=NOTIFICATION_FLAG_TRANSIENT;
 	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
-	source.timeout_ms=1234,source.output=3,source.replace_id=9;
+	source.timeout_ms=1234,source.output=49,source.replace_id=9;
 	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0&&
 		notification_protocol_frame_length(frame,sizeof(*header),&expected)==0&&expected==length&&
 		notification_protocol_decode(frame,length,&decoded)==0&&
 		!strcmp(decoded.title,source.title)&&!strcmp(decoded.body,source.body)&&
-		decoded.flags==source.flags&&decoded.output==3&&decoded.replace_id==9,
+		decoded.flags==source.flags&&decoded.output==49&&decoded.replace_id==9,
 		"versioned notification frame round-trips all metadata");
 	header->reserved[2]=1;
 	errno=0;
@@ -124,11 +124,11 @@ static void test_queue(void){
 	notification_message message=test_message("First");
 	uint32_t first,replacement,transient;
 	int timeout;
-	check(notification_model_init(&test_model,2)==0&&
+	check(notification_model_init(&test_model,49)==0&&
 		notification_model_submit(&test_model,&message,100,&first)==0&&
-		test_model.count==1&&test_model.items[0].message.output==2&&
+		test_model.count==1&&test_model.items[0].message.output==49&&
 		notification_model_timeout(&test_model,100,&timeout)==0&&timeout==5000,
-		"queue resolves the default output and default timeout");
+		"queue resolves a high default output and default timeout");
 	message=test_message("Replacement"),message.replace_id=first,message.timeout_ms=100;
 	check(notification_model_submit(&test_model,&message,200,&replacement)==0&&
 		replacement==first&&test_model.count==1&&!strcmp(test_model.items[0].message.title,"Replacement"),
@@ -136,6 +136,9 @@ static void test_queue(void){
 	check(notification_model_expire(&test_model,299)==0&&
 		notification_model_expire(&test_model,300)==1&&test_model.count==0,
 		"queue expiration occurs at the exact monotonic deadline");
+	errno=0;
+	check(notification_model_init(&test_model,UINT32_MAX)<0&&errno==EINVAL,
+		"queue rejects the reserved all-ones default output index");
 	check(notification_model_init(&test_model,0)==0,"queue resets for eviction test");
 	message=test_message("Transient"),message.flags=NOTIFICATION_FLAG_TRANSIENT,message.timeout_ms=0;
 	check(notification_model_submit(&test_model,&message,1,&transient)==0,
@@ -264,7 +267,7 @@ static void test_window_reset(void){
 		.version=WINDOW_ABI_VERSION,
 		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
 			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK,
-		.output_index=0,
+		.output_index=49,
 		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 		.width=TEST_WINDOW_WIDTH,
 		.height=TEST_WINDOW_HEIGHT,
@@ -274,7 +277,7 @@ static void test_window_reset(void){
 
 static int test_window_open(void*opaque,const char*path,int flags){
 	notification_test_window*window=opaque;
-	if(strcmp(path,"/dev/window0")||(flags&(O_RDWR|O_CLOEXEC|O_NONBLOCK))!=
+	if(strcmp(path,"/dev/window49")||(flags&(O_RDWR|O_CLOEXEC|O_NONBLOCK))!=
 		(O_RDWR|O_CLOEXEC|O_NONBLOCK)){errno=EINVAL;return -1;}
 	window->opens++;
 	return TEST_WINDOW_FD;
@@ -396,23 +399,47 @@ static struct window_event test_close_event(notification_output*output,uint32_t 
 	};
 }
 
+static void test_output_registry(void){
+	static notification_daemon daemon;
+	notification_output*first;
+	memset(&daemon,0,sizeof(daemon));
+	first=notification_output_get(&daemon,100);
+	check(first&&first->index==100,"output registry allocates its initial sparse entry");
+	for(unsigned index=1;index<64;index++)
+		check(notification_output_get(&daemon,100U+index)!=NULL,
+			"output registry grows beyond its initial pointer capacity");
+	check(daemon.output_count==64&&daemon.output_capacity>=daemon.output_count&&
+		notification_output_find(&daemon,100)==first&&first->index==100,
+		"output registry growth preserves stable output objects");
+	check(notification_output_get(&daemon,WINDOW_OUTPUT_INDEX_MAX)!=NULL&&
+		daemon.output_count==65,
+		"output registry accepts the highest usable output index");
+	check(notification_output_remove(
+		&daemon,notification_output_find(&daemon,132)
+	)==0&&daemon.output_count==64&&!notification_output_find(&daemon,132),
+		"output registry removes an inactive sparse entry");
+	notification_output_registry_clear(&daemon);
+	check(!daemon.outputs&&!daemon.output_count&&!daemon.output_capacity,
+		"output registry cleanup releases every pointer slot");
+}
+
 static void test_window_stack(void){
 	notification_message message=test_message("Window one");
 	notification_output*output;
 	const gui_accessibility_node*item_node;
 	struct window_event event;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
-	check(notification_model_init(&test_daemon.model,0)==0,"window test model initializes");
+	check(notification_model_init(&test_daemon.model,49)==0,"window test model initializes");
 	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)test_daemon.outputs[index].index=index;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0,
 		"first window notification queues");
 	message=test_message("Window two");
 	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0&&test_window.opens==1&&
-		test_window.creates==1&&test_window.damages==1&&test_window.presents==1,
+		test_window.creates==1&&test_window.damages==1&&test_window.presents==1&&
+		test_daemon.output_count==1&&test_daemon.outputs[0]->index==49,
 		"one stacked output window maps, damages, and presents two notifications");
-	output=&test_daemon.outputs[0];
+	output=test_daemon.outputs[0];
 	check(notification_accessibility_build(
 		&output->accessibility,&test_daemon,output
 	)==0&&output->accessibility.tree.count==5,
@@ -466,8 +493,11 @@ static void test_window_stack(void){
 	event.input.slot=4;
 	check(notification_output_handle(&test_daemon,output,&event)==1&&
 		test_daemon.model.count==0&&notification_outputs_refresh(&test_daemon)==0&&
-		test_window.destroys==1&&test_window.closes==1,
+		test_window.destroys==1&&test_window.closes==1&&!test_daemon.output_count,
 		"owning touch release dismisses the last item and closes the empty output window");
+	notification_outputs_destroy(&test_daemon);
+	check(!test_daemon.outputs&&!test_daemon.output_capacity,
+		"window stack cleanup releases the sparse output registry");
 }
 
 int main(void){
@@ -475,6 +505,7 @@ int main(void){
 	test_protocol();
 	test_queue();
 	test_partial_transport();
+	test_output_registry();
 	test_window_stack();
 	check(notification_daemon_destroy(&empty)==0,
 		"destroying an uninitialized daemon is a no-op");

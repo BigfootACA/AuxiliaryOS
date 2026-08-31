@@ -116,10 +116,17 @@ fail:
 
 int notification_output_prepare(notification_daemon*daemon,unsigned index){
 	notification_output*output;
-	if(!daemon||index>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
-	output=&daemon->outputs[index];
+	bool created;
+	int saved;
+	if(!daemon||index>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
+	created=!notification_output_find(daemon,index);
+	if(!(output=notification_output_get(daemon,index)))return -1;
 	if(output->active)return 0;
-	return notification_output_open(daemon,output,1);
+	if(notification_output_open(daemon,output,1)==0)return 0;
+	saved=errno;
+	if(created)(void)notification_output_remove(daemon,output);
+	errno=saved;
+	return -1;
 }
 
 static int notification_output_resize(notification_output*output,size_t item_count){
@@ -350,15 +357,20 @@ int notification_output_disconnect(
 }
 
 int notification_outputs_refresh(notification_daemon*daemon){
-	bool used[WINDOW_DEVICE_MAX]={0};
 	if(!daemon){errno=EINVAL;return -1;}
 	for(size_t index=0;index<daemon->model.count;index++)
-		used[daemon->model.items[index].message.output]=true;
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
-		notification_output*output=&daemon->outputs[index];
-		if(used[index]){
+		if(notification_output_prepare(
+			daemon,daemon->model.items[index].message.output
+		)<0)return -1;
+	for(size_t index=0;index<daemon->output_count;){
+		notification_output*output=daemon->outputs[index];
+		if(notification_output_items(daemon,output->index)){
 			if(notification_output_render(daemon,output)<0)return -1;
-		}else if(output->active&&notification_output_destroy(output)<0)return -1;
+			index++;
+			continue;
+		}
+		if(output->active&&notification_output_destroy(output)<0)return -1;
+		if(notification_output_remove(daemon,output)<0)return -1;
 	}
 	daemon->dirty=false;
 	return 0;
@@ -366,6 +378,7 @@ int notification_outputs_refresh(notification_daemon*daemon){
 
 void notification_outputs_destroy(notification_daemon*daemon){
 	if(!daemon)return;
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)
-		if(daemon->outputs[index].active)(void)notification_output_destroy(&daemon->outputs[index]);
+	for(size_t index=0;index<daemon->output_count;index++)
+		if(daemon->outputs[index]->active)(void)notification_output_destroy(daemon->outputs[index]);
+	notification_output_registry_clear(daemon);
 }

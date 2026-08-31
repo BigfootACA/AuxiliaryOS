@@ -15,7 +15,7 @@ static uint32_t notification_default_timeout(notification_urgency urgency){
 }
 
 int notification_model_init(notification_model*model,uint32_t default_output){
-	if(!model||default_output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(!model||default_output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(model,0,sizeof(*model));
 	model->next_id=1,model->default_output=default_output;
 	return 0;

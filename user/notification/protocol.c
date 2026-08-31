@@ -22,7 +22,6 @@ int notification_message_validate(const notification_message*message){
 		message->urgency>NOTIFICATION_URGENCY_CRITICAL||
 		message->timeout_ms<NOTIFICATION_TIMEOUT_DEFAULT||
 		message->timeout_ms>NOTIFICATION_TIMEOUT_MAX||
-		(message->output!=NOTIFICATION_OUTPUT_DEFAULT&&message->output>=32)||
 		notification_string_length(message->title,NOTIFICATION_TITLE_MAX)==0||
 		notification_string_length(message->title,NOTIFICATION_TITLE_MAX)>NOTIFICATION_TITLE_MAX||
 		notification_string_length(message->body,NOTIFICATION_BODY_MAX)>NOTIFICATION_BODY_MAX||
@@ -52,7 +51,6 @@ static int notification_header_validate(const notification_wire_header*header){
 		header->urgency>NOTIFICATION_URGENCY_CRITICAL||
 		header->timeout_ms<NOTIFICATION_TIMEOUT_DEFAULT||
 		header->timeout_ms>NOTIFICATION_TIMEOUT_MAX||
-		(header->output!=NOTIFICATION_OUTPUT_DEFAULT&&header->output>=32)||
 		!header->title_length||header->title_length>NOTIFICATION_TITLE_MAX||
 		header->body_length>NOTIFICATION_BODY_MAX||
 		header->app_length>NOTIFICATION_APP_MAX||

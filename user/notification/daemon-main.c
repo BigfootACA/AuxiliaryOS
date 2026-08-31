@@ -34,7 +34,7 @@ static int notification_parse_output(const char*text,unsigned*output){
 	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(errno||end==text||*end||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	*output=(unsigned)value;
 	return 0;
 }

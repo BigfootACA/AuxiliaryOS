@@ -155,7 +155,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 		if(notify_send_unsigned(optarg,UINT32_MAX,&options->message.replace_id)<0||
 			!options->message.replace_id)return -1;
 		break;
-	case 'd':if(notify_send_unsigned(optarg,WINDOW_DEVICE_MAX-1,&options->message.output)<0)return -1;break;
+	case 'd':if(notify_send_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&options->message.output)<0)return -1;break;
 	case 's':if(!optarg[0])return -1;options->socket_path=optarg;break;
 	case 'i':case 'n':return notify_send_unsupported("icon metadata");
 	case 'w':return notify_send_unsupported("--wait reply semantics");
