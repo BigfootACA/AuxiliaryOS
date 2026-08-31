@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
+#include<gui/i18n.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<gui/i18n.h>
 
 static terminal_app terminal_main_app;
 static volatile int terminal_main_stopping;
@@ -15,6 +16,23 @@ static volatile int terminal_main_stopping;
 static void terminal_main_signal(int signal_number){
 	(void)signal_number;
 	terminal_main_stopping=1;
+}
+
+static int terminal_wm_socket(unsigned output,char*path,size_t length){
+	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
+		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static void terminal_sync_ime(
+	const terminal_app*app,const char*socket_path,bool*visible
+){
+	bool requested=terminal_app_wants_ime(app);
+	if(!visible||requested==*visible)return;
+	if(requested)(void)gui_wm_client_ime_show(socket_path,app->window.info.id);
+	else (void)gui_wm_client_ime_hide(socket_path);
+	*visible=requested;
 }
 
 static void terminal_usage(const char*name){
@@ -106,10 +124,16 @@ int main(int argc,char**argv){
 		.rows=TERMINAL_DEFAULT_ROWS,
 		.scrollback_rows=TERMINAL_DEFAULT_SCROLLBACK,
 	};
+	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
+	bool ime_visible=false;
 	int result,status=1,saved=0;
 	result=terminal_parse_options(argc,argv,&config);
 	if(result>0)return 0;
 	if(result<0){terminal_usage(argv[0]);return 2;}
+	if(terminal_wm_socket(config.output,wm_socket,sizeof(wm_socket))<0){
+		fprintf(stderr,"terminal: %s\n",strerror(errno));
+		return 1;
+	}
 	(void)gui_i18n_sync_prefs(NULL);
 	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
 	if(signal(SIGINT,terminal_main_signal)==SIG_ERR||
@@ -122,9 +146,11 @@ int main(int argc,char**argv){
 		fprintf(stderr,"terminal: %s\n",strerror(errno));
 		return 1;
 	}
+	terminal_sync_ime(&terminal_main_app,wm_socket,&ime_visible);
 	while(terminal_main_app.running){
 		if(terminal_main_stopping){terminal_app_request_stop(&terminal_main_app);break;}
 		result=terminal_app_step(&terminal_main_app,GUI_I18N_POLL_INTERVAL_MS);
+		terminal_sync_ime(&terminal_main_app,wm_socket,&ime_visible);
 		if(result<0){saved=errno;break;}
 		if(gui_i18n_sync_prefs(NULL)&&terminal_app_locale_changed(
 			&terminal_main_app
@@ -132,6 +158,7 @@ int main(int argc,char**argv){
 		if(!result)break;
 	}
 	status=saved?1:terminal_app_exit_status(&terminal_main_app);
+	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(terminal_app_destroy(&terminal_main_app)<0&&!saved)saved=errno,status=1;
 	if(saved)fprintf(stderr,"terminal: %s\n",strerror(saved));
 	return status;

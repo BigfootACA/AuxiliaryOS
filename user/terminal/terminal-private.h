@@ -134,6 +134,7 @@ extern int terminal_app_open(terminal_app*app);
 extern int terminal_app_step(terminal_app*app,int timeout_ms);
 extern int terminal_app_destroy(terminal_app*app);
 extern void terminal_app_request_stop(terminal_app*app);
+extern bool terminal_app_wants_ime(const terminal_app*app);
 extern int terminal_app_exit_status(const terminal_app*app);
 extern int terminal_app_locale_changed(terminal_app*app);
 

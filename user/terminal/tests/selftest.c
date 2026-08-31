@@ -808,6 +808,37 @@ static void test_runtime(void){
 		"normally reaped shell and window release every owned resource once");
 }
 
+static void test_input_method_lifecycle(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
+	};
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
+		terminal_app_wants_ime(&app),
+		"a running focused terminal requests the input method");
+	check(terminal_app_handle_event(&app,&event)==0&&
+		!terminal_app_wants_ime(&app),
+		"terminal focus loss suppresses the input method request");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		terminal_app_wants_ime(&app),
+		"terminal focus gain restores the input method request");
+	terminal_app_request_stop(&app);
+	check(!terminal_app_wants_ime(&app),
+		"a stopped terminal suppresses the input method before teardown");
+	app.running=true;
+	event.type=WINDOW_EVENT_DESTROYED;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		!terminal_app_wants_ime(&app),
+		"window destruction suppresses an outstanding terminal input request");
+	check(terminal_app_destroy(&app)==0,
+		"input-method fixture closes its application lifecycle");
+}
+
 static void test_title_protocol(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -1049,6 +1080,7 @@ int main(void){
 	test_csi_resize();
 	test_palette_resize();
 	test_runtime();
+	test_input_method_lifecycle();
 	test_title_protocol();
 	test_input_protocols();
 	test_system_clipboard();

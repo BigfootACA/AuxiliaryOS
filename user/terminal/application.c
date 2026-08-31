@@ -19,6 +19,10 @@ static bool terminal_backend_valid(const terminal_backend_ops*backend){
 		backend->signal_group;
 }
 
+bool terminal_app_wants_ime(const terminal_app*app){
+	return app&&app->running&&app->window_alive&&app->focused;
+}
+
 static gui_pixel_format terminal_canvas_format(uint32_t format){
 	switch(format){
 	case WINDOW_FORMAT_ARGB8888:return GUI_PIXEL_ARGB8888;

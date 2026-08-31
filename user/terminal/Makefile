@@ -9,6 +9,7 @@ target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
 
 target-user-terminal += $(O)/user/terminal/main.c.o
 target-user-terminal += $(target-user-terminal-core)
+target-user-terminal += $(O)/user/gui/wm-client.c.o
 target-user-terminal += $(O)/user/gui/builtin.a
 
 $(O)/user/terminal.elf: $(target-user-terminal)
