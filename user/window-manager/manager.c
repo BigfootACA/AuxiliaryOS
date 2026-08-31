@@ -92,13 +92,18 @@ static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
 int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	wm_frame*frame;
 	if(!state){errno=EINVAL;return -1;}
-	if(type!=WM_MSG_MINIMIZE&&type!=WM_MSG_TOGGLE_MAXIMIZE){
+	if(type!=WM_MSG_MINIMIZE&&type!=WM_MSG_TOGGLE_MAXIMIZE&&
+		type!=WM_MSG_SNAP_LEFT&&type!=WM_MSG_SNAP_RIGHT){
 		errno=EINVAL;
 		return -1;
 	}
 	if(!(frame=wm_find_frame(state,id))){errno=ENOENT;return -1;}
 	if(type==WM_MSG_MINIMIZE)return wm_frame_minimize(state,frame);
-	return wm_frame_toggle_maximize(state,frame);
+	if(type==WM_MSG_TOGGLE_MAXIMIZE)return wm_frame_toggle_maximize(state,frame);
+	return wm_frame_toggle_snap(
+		state,frame,
+		type==WM_MSG_SNAP_LEFT?WM_FRAME_SNAP_LEFT:WM_FRAME_SNAP_RIGHT
+	);
 }
 
 static bool wm_is_frame_window(const wm_state*state,uint32_t id){
@@ -306,7 +311,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;
 		frame->pressing=true;
-		frame->dragging=!frame->maximized;
+		frame->dragging=!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE;
 		frame->drag_moved=false;
 		if(wm_restack_frame(state,frame)==0&&
 			gui_window_client_manager_status(&state->manager,&status)==0&&
@@ -317,6 +322,14 @@ static void wm_frame_drag_event(lv_event_t*event){
 		frame->drag_origin_x=frame->client_x;
 		frame->drag_origin_y=frame->client_y;
 		return;
+	}
+	if(!frame->dragging&&(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&
+		(gx!=frame->drag_pointer_x||gy!=frame->drag_pointer_y)){
+		if(wm_frame_restore_placement(state,frame)<0)return;
+		frame->dragging=true;
+		frame->drag_moved=true;
+		frame->drag_origin_x=frame->client_x;
+		frame->drag_origin_y=frame->client_y;
 	}
 	if(frame->dragging){
 		int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
@@ -1056,7 +1069,8 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 		reply.type=WM_MSG_REPLY_END;
 		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
-	if(request.type==WM_MSG_MINIMIZE||request.type==WM_MSG_TOGGLE_MAXIMIZE){
+	if(request.type==WM_MSG_MINIMIZE||request.type==WM_MSG_TOGGLE_MAXIMIZE||
+		request.type==WM_MSG_SNAP_LEFT||request.type==WM_MSG_SNAP_RIGHT){
 		if(wm_dispatch_frame_request(
 			state,request.type,request.window_id
 		)<0)return wm_ipc_send_err(client->fd,errno);

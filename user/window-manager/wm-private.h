@@ -24,6 +24,12 @@ typedef struct wm_state wm_state;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 
+typedef enum wm_frame_snap{
+	WM_FRAME_SNAP_NONE,
+	WM_FRAME_SNAP_LEFT,
+	WM_FRAME_SNAP_RIGHT,
+}wm_frame_snap;
+
 struct wm_frame_geometry{
 	int64_t x;
 	int64_t y;
@@ -60,6 +66,7 @@ struct wm_frame{
 	bool normal_valid;
 	bool minimized;
 	bool maximized;
+	wm_frame_snap snap;
 	bool visible;
 	bool chrome_pending;
 	bool dragging;
@@ -142,7 +149,11 @@ extern int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny);
 extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
+extern int wm_frame_restore_placement(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame);
+extern int wm_frame_toggle_snap(
+	wm_state*state,wm_frame*frame,wm_frame_snap snap
+);
 extern int wm_frame_resize_border(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
 	uint32_t region,int64_t delta_x,int64_t delta_y

@@ -13,6 +13,22 @@ static int wm_content_outer_width(
 	return 0;
 }
 
+static int wm_frame_fit_outer_geometry(
+	const wm_frame*frame,wm_frame_geometry*geometry
+){
+	uint64_t border_span;
+	if(!frame||!geometry){errno=EINVAL;return -1;}
+	border_span=(uint64_t)frame->client_border_width*2U;
+	if((uint64_t)geometry->width<border_span+WM_MIN_CLIENT_WIDTH||
+		(uint64_t)geometry->height<border_span+WM_MIN_CLIENT_HEIGHT){
+		errno=ENOSPC;
+		return -1;
+	}
+	geometry->width-=(uint32_t)border_span;
+	geometry->height-=(uint32_t)border_span;
+	return 0;
+}
+
 static bool wm_frame_geometry_equal(
 	const wm_frame_geometry*left,const wm_frame_geometry*right
 ){
@@ -100,13 +116,16 @@ void wm_frame_observe_client(
 	observed.height=client->height;
 	current=wm_frame_current(frame);
 	border_changed=frame->client_border_width!=client->border_width;
-	if(frame->maximized&&(
+	if((frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&(
 		border_changed||!wm_frame_geometry_equal(&current,&observed)
-	))
+	)){
 		frame->maximized=false;
+		frame->snap=WM_FRAME_SNAP_NONE;
+	}
 	wm_frame_set_current(frame,&observed);
 	frame->client_border_width=client->border_width;
-	if(!frame->maximized)wm_frame_capture_normal(frame);
+	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
+		wm_frame_capture_normal(frame);
 	visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	if(visible)frame->minimized=false;
 	frame->visible=visible;
@@ -245,6 +264,8 @@ int wm_frame_resize_border(
 	current=wm_frame_current(frame);
 	if(wm_frame_geometry_equal(&target,&current))return 0;
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
+	frame->maximized=false;
+	frame->snap=WM_FRAME_SNAP_NONE;
 	wm_frame_capture_normal(frame);
 	return 0;
 }
@@ -299,35 +320,70 @@ int wm_frame_restore(wm_state*state,wm_frame*frame){
 	return 0;
 }
 
+int wm_frame_restore_placement(wm_state*state,wm_frame*frame){
+	if(!state||!frame){errno=EINVAL;return -1;}
+	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)return 0;
+	if(!frame->normal_valid){errno=EINVAL;return -1;}
+	if(wm_frame_apply_geometry(state,frame,&frame->normal)<0)return -1;
+	frame->maximized=false;
+	frame->snap=WM_FRAME_SNAP_NONE;
+	frame->chrome_pending=true;
+	return 0;
+}
+
 int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame){
 	wm_frame_geometry current,target;
-	uint64_t border_span;
-	bool restore;
+	bool preserve_normal;
 	if(!state||!frame){errno=EINVAL;return -1;}
 	if(frame->minimized){errno=EBUSY;return -1;}
-	restore=frame->maximized;
+	if(frame->maximized)return wm_frame_restore_placement(state,frame);
+	preserve_normal=frame->snap!=WM_FRAME_SNAP_NONE;
+	if(preserve_normal&&!frame->normal_valid){errno=EINVAL;return -1;}
 	current=wm_frame_current(frame);
-	if(restore){
-		if(!frame->normal_valid){errno=EINVAL;return -1;}
-		target=frame->normal;
-	}else{
-		if(wm_frame_workspace_geometry(state,&target)<0)return -1;
-		border_span=(uint64_t)frame->client_border_width*2U;
-		if((uint64_t)target.width<border_span+WM_MIN_CLIENT_WIDTH||
-			(uint64_t)target.height<border_span+WM_MIN_CLIENT_HEIGHT){
-			errno=ENOSPC;
-			return -1;
-		}
-		target.width-=(uint32_t)border_span;
-		target.height-=(uint32_t)border_span;
-	}
+	if(wm_frame_workspace_geometry(state,&target)<0||
+		wm_frame_fit_outer_geometry(frame,&target)<0)return -1;
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
-	if(restore)frame->maximized=false;
-	else{
+	if(!preserve_normal){
 		frame->normal=current;
 		frame->normal_valid=true;
-		frame->maximized=true;
 	}
+	frame->maximized=true;
+	frame->snap=WM_FRAME_SNAP_NONE;
+	frame->chrome_pending=true;
+	return 0;
+}
+
+int wm_frame_toggle_snap(
+	wm_state*state,wm_frame*frame,wm_frame_snap snap
+){
+	wm_frame_geometry current,target;
+	uint32_t left_width;
+	bool preserve_normal;
+	if(!state||!frame||
+		(snap!=WM_FRAME_SNAP_LEFT&&snap!=WM_FRAME_SNAP_RIGHT)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(frame->minimized){errno=EBUSY;return -1;}
+	if(frame->snap==snap)return wm_frame_restore_placement(state,frame);
+	preserve_normal=frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE;
+	if(preserve_normal&&!frame->normal_valid){errno=EINVAL;return -1;}
+	current=wm_frame_current(frame);
+	if(wm_frame_workspace_geometry(state,&target)<0)return -1;
+	left_width=target.width/2U;
+	if(snap==WM_FRAME_SNAP_LEFT)target.width=left_width;
+	else{
+		target.x=wm_coordinate_add(target.x,left_width);
+		target.width-=left_width;
+	}
+	if(wm_frame_fit_outer_geometry(frame,&target)<0)return -1;
+	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
+	if(!preserve_normal){
+		frame->normal=current;
+		frame->normal_valid=true;
+	}
+	frame->maximized=false;
+	frame->snap=snap;
 	frame->chrome_pending=true;
 	return 0;
 }
