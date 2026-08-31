@@ -4,6 +4,7 @@
 #include"../desktop-list.h"
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
+#include"../launcher-page.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<stdio.h>
@@ -829,6 +830,23 @@ static void test_launcher_apps(void){
 		"launcher registry cleanup releases all owned application state");
 }
 
+static void test_launcher_pages(void){
+	desktop_shell_launcher_page page=desktop_shell_launcher_page_make(64,9,4);
+	check(page.paged&&page.capacity==9&&page.page==4&&page.page_count==8&&
+		page.first==36&&page.shown==9,
+		"launcher pagination exposes a bounded middle page from a large registry");
+	page=desktop_shell_launcher_page_make(64,9,SIZE_MAX);
+	check(page.paged&&page.page==7&&page.first==63&&page.shown==1,
+		"launcher pagination clamps an out-of-range request to the final partial page");
+	page=desktop_shell_launcher_page_make(3,0,2);
+	check(page.capacity==1&&page.page_count==3&&page.page==2&&page.first==2&&page.shown==1,
+		"launcher pagination normalizes a zero geometry capacity without hiding entries");
+	page=desktop_shell_launcher_page_make(0,6,SIZE_MAX);
+	check(!page.paged&&page.capacity==6&&page.page==0&&page.page_count==1&&
+		!page.first&&!page.shown,
+		"launcher pagination keeps an empty registry on one stable empty page");
+}
+
 int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
@@ -848,6 +866,7 @@ int main(void){
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();
+	test_launcher_pages();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);

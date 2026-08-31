@@ -5,6 +5,7 @@
 #include"desktop-list.h"
 #include"desktop-tabs.h"
 #include"launcher-apps.h"
+#include"launcher-page.h"
 #include"lock.h"
 #include"icons.h"
 #include"wallpaper.h"
@@ -38,6 +39,8 @@
 #define SHELL_LAUNCHER_HEIGHT 384U
 #define SHELL_LAUNCHER_X 8
 #define SHELL_LAUNCHER_PAD 8
+#define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
+#define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
 #define SHELL_QUERY_MAX 32U
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
@@ -82,6 +85,13 @@ typedef struct shell_notif{
 	bool used;
 }shell_notif;
 
+typedef struct shell_launcher_layout{
+	desktop_shell_launcher_page page;
+	gui_rect previous;
+	gui_rect indicator;
+	gui_rect next;
+}shell_launcher_layout;
+
 typedef struct shell_state{
 	unsigned output;
 	const char*socket_path;
@@ -121,6 +131,8 @@ typedef struct shell_state{
 	lv_obj_t*search_hint;
 	char search_query[SHELL_QUERY_MAX+1];
 	desktop_shell_launcher_apps apps;
+	size_t launcher_page;
+	shell_launcher_layout launcher_layout;
 	desktop_shell_desktop_list desktops;
 	desktop_shell_desktop_list desktop_scratch;
 	size_t active_desktop;
@@ -254,6 +266,47 @@ static void shell_clear_apps(shell_state*state){
 	shell_launcher_tiles=NULL;
 	shell_launcher_tile_capacity=0;
 	shell_launcher_tile_count=0;
+}
+
+static uint32_t shell_launcher_window_height(const shell_state*state){
+	uint32_t available,height;
+	if(!state||state->height<=SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD)return 0;
+	available=state->height-SHELL_PANEL_HEIGHT-SHELL_LAUNCHER_PAD;
+	height=state->height/2U;
+	if(height>SHELL_LAUNCHER_HEIGHT)height=SHELL_LAUNCHER_HEIGHT;
+	if(height>available)height=available;
+	return height;
+}
+
+static size_t shell_launcher_rows(uint32_t height,uint32_t gap,uint32_t tile_height){
+	uint64_t rows;
+	if(!tile_height)tile_height=1;
+	rows=((uint64_t)height+gap)/((uint64_t)tile_height+gap);
+	return rows?(size_t)rows:1U;
+}
+
+static desktop_shell_launcher_page shell_launcher_paginate(
+	size_t count,size_t requested_page,uint32_t columns,uint32_t height,
+	uint32_t gap,uint32_t tile_height,uint32_t footer_height,size_t*row_count
+){
+	desktop_shell_launcher_page page;
+	size_t rows;
+	if(!columns)columns=1;
+	rows=shell_launcher_rows(height,gap,tile_height);
+	page=desktop_shell_launcher_page_make(count,(size_t)columns*rows,requested_page);
+	if(page.paged){
+		height=height>footer_height+gap?height-footer_height-gap:0;
+		rows=shell_launcher_rows(height,gap,tile_height);
+		page=desktop_shell_launcher_page_make(count,(size_t)columns*rows,requested_page);
+	}
+	if(row_count)*row_count=rows;
+	return page;
+}
+
+static bool shell_launcher_rect_hit(const gui_rect*rect,int32_t x,int32_t y){
+	return rect&&rect->width&&rect->height&&x>=rect->x&&y>=rect->y&&
+		(int64_t)x<(int64_t)rect->x+rect->width&&
+		(int64_t)y<(int64_t)rect->y+rect->height;
 }
 
 static void shell_harden_chrome(lv_obj_t*obj){
@@ -705,8 +758,10 @@ static int shell_present_desktop_chrome(bool include_brand){
 static int shell_present_launcher(aux_lv_window*window){
 	gui_window_client*client;
 	struct window_ioctl_info info;
+	const shell_launcher_layout*layout=&shell_main.launcher_layout;
 	uint32_t*pixels;
 	uint32_t width,height;
+	char page_text[32];
 	size_t index,count;
 	if(!window)return 0;
 	client=aux_lv_window_client(window);
@@ -715,8 +770,6 @@ static int shell_present_launcher(aux_lv_window*window){
 		return -1;
 	width=info.width;
 	height=info.height;
-	if(width>SHELL_LAUNCHER_WIDTH)width=SHELL_LAUNCHER_WIDTH;
-	if(height>SHELL_LAUNCHER_HEIGHT)height=SHELL_LAUNCHER_HEIGHT;
 	count=(size_t)width*(size_t)height;
 	{
 		uint32_t bg=shell_color_bgra(shell_main.theme.surface_alt);
@@ -725,6 +778,20 @@ static int shell_present_launcher(aux_lv_window*window){
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
 		shell_fill_rect(pixels,width,height,tile->x,tile->y,tile->w,tile->h,tile->pixel);
+	}
+	if(layout->page.paged){
+		uint32_t enabled=shell_color_bgra(shell_main.theme.accent);
+		uint32_t disabled=shell_color_bgra(shell_main.theme.surface);
+		shell_fill_rect(
+			pixels,width,height,layout->previous.x,layout->previous.y,
+			(int32_t)layout->previous.width,(int32_t)layout->previous.height,
+			layout->page.page?enabled:disabled
+		);
+		shell_fill_rect(
+			pixels,width,height,layout->next.x,layout->next.y,
+			(int32_t)layout->next.width,(int32_t)layout->next.height,
+			layout->page.page+1U<layout->page.page_count?enabled:disabled
+		);
 	}
 	fprintf(stderr,"desktop-shell: launcher tiles filled n=%zu %ux%u\n",shell_launcher_tile_count,width,height);
 	if(aux_lv_window_present_full(window)<0)return -1;
@@ -737,6 +804,22 @@ static int shell_present_launcher(aux_lv_window*window){
 		);
 		aux_lv_blit_ttf_text(
 			pixels,width,height,tile->x+4,tile->y+tile->h-20,aux_lv_font_small(),tile->caption,white
+		);
+	}
+	if(layout->page.paged){
+		lv_color_t previous=layout->page.page?shell_main.theme.accent_text:shell_main.theme.muted;
+		lv_color_t next=layout->page.page+1U<layout->page.page_count?
+			shell_main.theme.accent_text:shell_main.theme.muted;
+		int32_t previous_x=layout->previous.x+(int32_t)(layout->previous.width>8U?(layout->previous.width-8U)/2U:0U);
+		int32_t next_x=layout->next.x+(int32_t)(layout->next.width>8U?(layout->next.width-8U)/2U:0U);
+		int32_t text_y=layout->previous.y+(int32_t)(layout->previous.height>16U?(layout->previous.height-16U)/2U:0U);
+		(void)snprintf(page_text,sizeof(page_text),"%zu / %zu",layout->page.page+1U,layout->page.page_count);
+		aux_lv_blit_ttf_text(pixels,width,height,previous_x,text_y,aux_lv_font_normal(),"<",previous);
+		aux_lv_blit_ttf_text(pixels,width,height,next_x,text_y,aux_lv_font_normal(),">",next);
+		if(layout->indicator.width)aux_lv_blit_ttf_text(
+			pixels,width,height,
+			layout->indicator.x+(int32_t)(layout->indicator.width>64U?(layout->indicator.width-64U)/2U:0U),
+			text_y,aux_lv_font_normal(),page_text,shell_main.theme.foreground
 		);
 	}
 	fprintf(stderr,"desktop-shell: launcher text blitted\n");
@@ -1372,8 +1455,44 @@ static int shell_wait_desktop(shell_state*state,int timeout_ms){
 	return 0;
 }
 
+static void shell_launcher_set_page(shell_state*state,size_t page){
+	const desktop_shell_launcher_page*layout;
+	if(!state)return;
+	layout=&state->launcher_layout.page;
+	if(page>=layout->page_count||page==layout->page)return;
+	state->launcher_page=page;
+	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME){
+		shell_refresh_mobile_workspace(state);
+		(void)shell_present_blit(state->window);
+	}else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
+		shell_launcher_needs_refresh=true;
+}
+
+static void shell_launcher_previous(lv_event_t*event){
+	(void)event;
+	if(shell_main.launcher_layout.page.page)
+		shell_launcher_set_page(&shell_main,shell_main.launcher_layout.page.page-1U);
+}
+
+static void shell_launcher_next(lv_event_t*event){
+	const desktop_shell_launcher_page*page=&shell_main.launcher_layout.page;
+	(void)event;
+	if(page->page+1U<page->page_count)shell_launcher_set_page(&shell_main,page->page+1U);
+}
+
 static void shell_launcher_try_hit(int32_t x,int32_t y){
+	const shell_launcher_layout*layout=&shell_main.launcher_layout;
 	size_t index;
+	if(layout->page.paged&&shell_launcher_rect_hit(&layout->previous,x,y)){
+		if(layout->page.page)shell_launcher_set_page(&shell_main,layout->page.page-1U);
+		return;
+	}
+	if(layout->page.paged&&shell_launcher_rect_hit(&layout->next,x,y)){
+		if(layout->page.page+1U<layout->page.page_count)
+			shell_launcher_set_page(&shell_main,layout->page.page+1U);
+		return;
+	}
+	if(layout->page.paged&&shell_launcher_rect_hit(&layout->indicator,x,y))return;
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
 		if(x<tile->x||y<tile->y||x>=tile->x+tile->w||y>=tile->y+tile->h)continue;
@@ -1515,6 +1634,7 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 	state->search_field=NULL;
 	state->search_hint=NULL;
 	state->launcher=NULL;
+	state->launcher_layout=(shell_launcher_layout){0};
 	if(state->launcher_window){
 		aux_lv_window_destroy(state->launcher_window);
 		state->launcher_window=NULL;
@@ -1529,7 +1649,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 	uint32_t width,height;
 	if(!state||state->launcher_window||!state->window)return;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
-	height=state->height/2U;
+	height=shell_launcher_window_height(state);
 	if(!width||!height)return;
 	options=(struct aux_lv_window_create){
 		.output=state->output,
@@ -1688,6 +1808,7 @@ static void shell_search_changed(lv_event_t*event){
 			lv_obj_add_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
 	}
+	shell_main.launcher_page=0;
 	shell_filter_apps(&shell_main);
 	if(shell_main.mobile_view==SHELL_MOBILE_HOME)
 		shell_refresh_mobile_workspace(&shell_main);
@@ -1744,11 +1865,27 @@ static int shell_search_key(shell_state*state,uint16_t code){
 		query[length]=value,query[length+1]=0;
 	}
 	strcpy(state->search_query,query);
+	state->launcher_page=0;
 	shell_filter_apps(state);
 	if(state->mobile_view==SHELL_MOBILE_HOME)
 		shell_refresh_mobile_workspace(state);
 	else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
 		shell_refresh_desktop_launcher(state);
+	return 1;
+}
+
+static int shell_launcher_page_key(shell_state*state,uint16_t code){
+	const desktop_shell_launcher_page*page;
+	bool active;
+	if(!state||(code!=KEY_PAGEUP&&code!=KEY_PAGEDOWN))return 0;
+	active=(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)||
+		(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME);
+	if(!active)return 0;
+	page=&state->launcher_layout.page;
+	if(code==KEY_PAGEUP){
+		if(page->page)shell_launcher_set_page(state,page->page-1U);
+	}else if(page->page+1U<page->page_count)
+		shell_launcher_set_page(state,page->page+1U);
 	return 1;
 }
 
@@ -1853,6 +1990,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			}
 			return 0;
 		}
+		if(shell_launcher_page_key(state,code))return 0;
 		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME&&
 			shell_search_key(state,code))return 0;
 	}
@@ -1900,6 +2038,29 @@ static lv_obj_t*shell_create_nav_button(
 		lv_obj_set_style_text_color(icon,shell_main.theme.foreground,0);
 	}
 	return btn;
+}
+
+static lv_obj_t*shell_create_launcher_page_button(
+	lv_obj_t*parent,const char*symbol,lv_event_cb_t callback,bool enabled,uint32_t extent
+){
+	lv_obj_t*button=lv_button_create(parent);
+	lv_obj_t*icon=lv_label_create(button);
+	lv_obj_set_size(button,(int32_t)extent,(int32_t)extent);
+	lv_obj_set_style_radius(button,8,0);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_pad_all(button,0,0);
+	lv_obj_set_style_bg_color(button,shell_main.theme.surface,0);
+	lv_obj_set_style_bg_color(button,shell_main.theme.accent,LV_STATE_PRESSED);
+	shell_harden_chrome(button);
+	lv_label_set_text(icon,symbol);
+	lv_obj_set_style_text_color(
+		icon,enabled?shell_main.theme.foreground:shell_main.theme.muted,0
+	);
+	lv_obj_center(icon);
+	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,NULL);
+	if(!enabled)lv_obj_add_state(button,LV_STATE_DISABLED);
+	return button;
 }
 
 static void shell_style_panel(lv_obj_t*obj){
@@ -2208,18 +2369,36 @@ static void shell_gesture_event(lv_event_t*event){
 }
 
 static void shell_build_mobile_home(shell_state*state){
+	desktop_shell_launcher_page page;
 	uint32_t columns=state->width>=720?4:state->width>=420?3:2;
 	uint32_t gap=shell_prefs_scale(8,state->prefs.dpi);
 	uint32_t search_h=shell_prefs_scale(40,state->prefs.dpi);
 	uint32_t pad=shell_prefs_scale(8,state->prefs.dpi);
+	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
+		state->height-state->status_h-state->nav_h:1U;
+	uint32_t inner_h=workspace_h>pad*2U?workspace_h-pad*2U:workspace_h;
 	/* Workspace already has pad_all; size tiles from the inner content width. */
 	uint32_t avail=state->width>pad*2?state->width-pad*2:state->width;
 	uint32_t cell=(avail>gap*(columns-1))?
 		(avail-gap*(columns-1))/columns:avail/columns;
 	uint32_t tile_h=shell_prefs_scale(72,state->prefs.dpi);
+	uint32_t footer_h=shell_prefs_scale(SHELL_LAUNCHER_FOOTER_HEIGHT,state->prefs.dpi);
+	uint32_t grid_space;
+	uint64_t grid_height;
+	size_t rows;
 	lv_obj_t*grid,*search;
 	if(!cell)cell=1;
 	if(tile_h<48)tile_h=48;
+	if(footer_h<28)footer_h=28;
+	grid_space=inner_h>search_h+gap?inner_h-search_h-gap:0;
+	page=shell_launcher_paginate(
+		state->apps.filtered_count,state->launcher_page,columns,grid_space,
+		gap,tile_h,footer_h,&rows
+	);
+	state->launcher_page=page.page;
+	state->launcher_layout=(shell_launcher_layout){.page=page};
+	grid_height=(uint64_t)rows*tile_h+(rows?rows-1U:0U)*gap;
+	if(grid_height>INT32_MAX)grid_height=INT32_MAX;
 	state->search_hint=NULL;
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
@@ -2244,7 +2423,7 @@ static void shell_build_mobile_home(shell_state*state){
 	state->search_field=search;
 	grid=lv_obj_create(state->mobile_workspace);
 	lv_obj_set_width(grid,LV_PCT(100));
-	lv_obj_set_height(grid,LV_SIZE_CONTENT);
+	lv_obj_set_height(grid,(int32_t)grid_height);
 	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)(search_h+gap));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
@@ -2257,8 +2436,8 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_flex_align(
 		grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START
 	);
-	for(size_t index=0;index<state->apps.filtered_count;index++){
-		size_t app_index=state->apps.filtered[index];
+	for(size_t slot=0;slot<page.shown;slot++){
+		size_t app_index=state->apps.filtered[page.first+slot];
 		const lv_image_dsc_t*icon=shell_icon_for_program(state->apps.items[app_index].program);
 		lv_obj_t*app_btn=lv_button_create(grid);
 		lv_obj_t*caption;
@@ -2299,6 +2478,32 @@ static void shell_build_mobile_home(shell_state*state){
 			app_btn,shell_launch,LV_EVENT_CLICKED,(void*)state->apps.items[app_index].program
 		);
 	}
+	if(page.paged){
+		char page_text[48];
+		uint32_t label_width=avail>footer_h*2U?avail-footer_h*2U:avail;
+		lv_obj_t*footer=lv_obj_create(state->mobile_workspace);
+		lv_obj_t*previous,*indicator,*next;
+		lv_obj_set_size(footer,LV_PCT(100),(int32_t)footer_h);
+		lv_obj_align(footer,LV_ALIGN_BOTTOM_MID,0,0);
+		lv_obj_set_style_bg_opa(footer,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(footer,0,0);
+		lv_obj_set_style_pad_all(footer,0,0);
+		shell_harden_chrome(footer);
+		previous=shell_create_launcher_page_button(
+			footer,LV_SYMBOL_LEFT,shell_launcher_previous,page.page>0,footer_h
+		);
+		lv_obj_align(previous,LV_ALIGN_LEFT_MID,0,0);
+		next=shell_create_launcher_page_button(
+			footer,LV_SYMBOL_RIGHT,shell_launcher_next,page.page+1U<page.page_count,footer_h
+		);
+		lv_obj_align(next,LV_ALIGN_RIGHT_MID,0,0);
+		(void)snprintf(page_text,sizeof(page_text),"%zu / %zu",page.page+1U,page.page_count);
+		indicator=lv_label_create(footer);
+		aux_lv_label_setup_ttf(indicator,aux_lv_font_normal(),(int32_t)label_width,page_text);
+		lv_obj_set_style_text_color(indicator,state->theme.foreground,0);
+		lv_obj_set_style_text_align(indicator,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_center(indicator);
+	}
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
@@ -2308,33 +2513,82 @@ static void shell_build_mobile_home(shell_state*state){
 }
 
 static void shell_refresh_desktop_launcher(shell_state*state){
-	uint32_t panel_w=state->width>360?360:state->width;
-	uint32_t columns=panel_w>=320?3:2;
-	uint32_t gap=shell_prefs_scale(8,state->prefs.dpi);
-	uint32_t pad=shell_prefs_scale(8,state->prefs.dpi);
-	uint32_t avail=panel_w>pad*2?panel_w-pad*2:panel_w;
-	uint32_t cell=(avail>gap*(columns-1))?
-		(avail-gap*(columns-1))/columns:avail/columns;
-	uint32_t tile_h=shell_prefs_scale(64,state->prefs.dpi);
+	struct window_ioctl_info info;
+	desktop_shell_launcher_page page;
+	shell_launcher_layout layout={0};
+	uint32_t panel_w,panel_h,columns,gap,pad,avail,cell,tile_h,footer_h,button_width;
 	if(!state->launcher)return;
+	panel_w=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
+	panel_h=shell_launcher_window_height(state);
+	if(state->launcher_window&&
+		gui_window_client_get_info(aux_lv_window_client(state->launcher_window),&info)==0){
+		panel_w=info.width;
+		panel_h=info.height;
+	}
+	if(!panel_w||!panel_h)return;
+	columns=panel_w>=320?3:panel_w>=160?2:1;
+	gap=shell_prefs_scale(8,state->prefs.dpi);
+	pad=shell_prefs_scale(8,state->prefs.dpi);
+	avail=panel_w>pad*2U?panel_w-pad*2U:panel_w;
+	cell=avail>gap*(columns-1U)?
+		(avail-gap*(columns-1U))/columns:avail/columns;
+	tile_h=shell_prefs_scale(64,state->prefs.dpi);
+	footer_h=shell_prefs_scale(SHELL_LAUNCHER_FOOTER_HEIGHT,state->prefs.dpi);
+	button_width=shell_prefs_scale(SHELL_LAUNCHER_PAGE_BUTTON_WIDTH,state->prefs.dpi);
 	if(!cell)cell=1;
 	if(tile_h<48)tile_h=48;
+	if(footer_h<28)footer_h=28;
+	if(button_width<28)button_width=28;
 	state->search_field=NULL;
 	state->search_hint=NULL;
 	shell_filter_apps(state);
+	page=shell_launcher_paginate(
+		state->apps.filtered_count,state->launcher_page,columns,
+		panel_h>pad*2U?panel_h-pad*2U:panel_h,gap,tile_h,footer_h,NULL
+	);
+	layout.page=page;
+	state->launcher_page=page.page;
+	if(page.paged){
+		uint32_t control_h=footer_h<panel_h?footer_h:panel_h;
+		uint32_t control_y=panel_h>pad+control_h?panel_h-pad-control_h:0;
+		uint32_t controls_width=panel_w>pad*2U?panel_w-pad*2U:panel_w;
+		int32_t indicator_left,indicator_right;
+		if(button_width*3U>controls_width)button_width=controls_width/3U?:1U;
+		layout.previous=(gui_rect){
+			.x=(int32_t)pad,
+			.y=(int32_t)control_y,
+			.width=button_width,
+			.height=control_h,
+		};
+		layout.next=(gui_rect){
+			.x=panel_w>pad+button_width?(int32_t)(panel_w-pad-button_width):0,
+			.y=(int32_t)control_y,
+			.width=button_width,
+			.height=control_h,
+		};
+		indicator_left=layout.previous.x+(int32_t)layout.previous.width+(int32_t)gap;
+		indicator_right=layout.next.x>(int32_t)gap?layout.next.x-(int32_t)gap:layout.next.x;
+		layout.indicator=(gui_rect){
+			.x=indicator_left,
+			.y=(int32_t)control_y,
+			.width=indicator_right>indicator_left?(uint32_t)(indicator_right-indicator_left):0,
+			.height=control_h,
+		};
+	}
+	state->launcher_layout=layout;
 	shell_clear_children(state->launcher);
 	lv_obj_set_style_pad_all(state->launcher,0,0);
 	shell_harden_chrome(state->launcher);
 	shell_stop_display_refresh(state->launcher);
 	fprintf(
-		stderr,"desktop-shell: launcher rebuild count=%zu cell=%u\n",
-		state->apps.filtered_count,cell
+		stderr,"desktop-shell: launcher rebuild count=%zu page=%zu/%zu cell=%u\n",
+		state->apps.filtered_count,page.page+1U,page.page_count,cell
 	);
 	shell_launcher_tile_count=0;
-	for(size_t index=0;index<state->apps.filtered_count;index++){
-		size_t app_index=state->apps.filtered[index];
-		uint32_t col=index%columns;
-		uint32_t row=index/columns;
+	for(size_t slot=0;slot<page.shown;slot++){
+		size_t app_index=state->apps.filtered[page.first+slot];
+		uint32_t col=(uint32_t)(slot%columns);
+		uint32_t row=(uint32_t)(slot/columns);
 		int32_t x=(int32_t)(pad+col*(cell+gap));
 		int32_t y=(int32_t)(pad+row*(tile_h+gap));
 		if(shell_launcher_tile_count<shell_launcher_tile_capacity){
