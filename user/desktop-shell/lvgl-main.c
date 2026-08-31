@@ -3,6 +3,7 @@
 #include"ime-host.h"
 #include"input-options.h"
 #include"desktop-list.h"
+#include"desktop-tabs.h"
 #include"lock.h"
 #include"icons.h"
 #include"wallpaper.h"
@@ -130,6 +131,8 @@ typedef struct shell_state{
 	desktop_shell_desktop_list desktops;
 	desktop_shell_desktop_list desktop_scratch;
 	size_t active_desktop;
+	size_t desktop_page;
+	bool desktop_page_follow_active;
 	size_t task_page;
 	bool task_page_follow_active;
 	size_t active_task;
@@ -344,9 +347,10 @@ static int shell_sync_desktops(shell_state*state){
 	desktop_shell_desktop_list_sort(desktops);
 	active_index=desktop_shell_desktop_list_find(desktops,active_id);
 	if(active_index==SIZE_MAX){errno=EFAULT;goto fail;}
-	if(state->desktops.count&&state->active_desktop!=active_index){
+	if(!state->desktops.count||state->active_desktop!=active_index){
 		state->task_page=0;
 		state->task_page_follow_active=true;
+		state->desktop_page_follow_active=true;
 	}
 	changed=state->desktops.count!=desktops->count||state->active_desktop!=active_index;
 	if(!changed)for(size_t index=0;index<desktops->count;index++)
@@ -363,28 +367,22 @@ fail:
 	return -1;
 }
 
-static size_t shell_desktop_tabs_visible(uint32_t width){
-	uint32_t available;
-	size_t capacity;
-	if(width<=168U)return 0;
-	available=width-168U;
-	capacity=available/36U;
-	return capacity<shell_main.desktops.count?capacity:shell_main.desktops.count;
+static desktop_shell_tab_layout shell_desktop_tabs_layout(uint32_t width){
+	return desktop_shell_tab_layout_make(
+		width,shell_main.desktops.count,shell_main.desktop_page
+	);
+}
+
+static void shell_desktop_tabs_follow_active(uint32_t width){
+	desktop_shell_tab_layout layout=shell_desktop_tabs_layout(width);
+	if(shell_main.desktop_page_follow_active&&layout.capacity){
+		shell_main.desktop_page=shell_main.active_desktop/layout.capacity;
+		shell_main.desktop_page_follow_active=false;
+	}else shell_main.desktop_page=layout.page;
 }
 
 static int32_t shell_desktop_tabs_start(uint32_t width){
-	uint64_t start=88U+(uint64_t)shell_desktop_tabs_visible(width)*36U;
-	return start>INT32_MAX?INT32_MAX:(int32_t)start;
-}
-
-static int shell_desktop_tab_at(int32_t x,int32_t y){
-	int32_t start=88;
-	if(y<6||y>=34)return -1;
-	for(size_t index=0;index<shell_desktop_tabs_visible(shell_main.width);index++){
-		if(x>=start&&x<start+32)return (int)index;
-		start+=36;
-	}
-	return -1;
+	return shell_desktop_tabs_layout(width).end_x;
 }
 
 static int shell_activate_desktop(shell_state*state,size_t index){
@@ -423,26 +421,36 @@ static int shell_activate_desktop(shell_state*state,size_t index){
 	state->active_desktop=index;
 	state->task_page=0;
 	state->task_page_follow_active=true;
+	state->desktop_page_follow_active=true;
 	shell_chrome_dirty=true;
 	(void)shell_sync_desktops(state);
 	return 0;
 }
 
 static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
+	desktop_shell_tab_layout layout=shell_desktop_tabs_layout(fb_w);
 	char label[12];
-	int32_t x=88;
 	if(!fb)return;
-	for(size_t index=0;index<shell_desktop_tabs_visible(fb_w);index++){
+	for(size_t slot=0;slot<layout.shown;slot++){
+		size_t index=layout.first+slot;
+		int32_t x=layout.x+(int32_t)(slot*layout.stride);
 		uint32_t fill=index==shell_main.active_desktop?
 			shell_color_bgra(shell_main.theme.accent):
 			shell_color_bgra(shell_main.theme.surface_alt);
 		(void)snprintf(label,sizeof(label),"%zu",index+1);
-		shell_fill_rect(fb,fb_w,fb_h,x,6,32,28,fill);
+		shell_fill_rect(fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,fill);
 		aux_lv_blit_ttf_text(
 			fb,fb_w,fb_h,x+12,10,aux_lv_font_normal(),label,
 			lv_color_hex(0xffffff)
 		);
-		x+=36;
+	}
+	if(layout.paged){
+		shell_fill_rect(fb,fb_w,fb_h,layout.previous_x,6,(int32_t)layout.page_width,28,
+			shell_color_bgra(shell_main.theme.surface_alt));
+		shell_fill_rect(fb,fb_w,fb_h,layout.next_x,6,(int32_t)layout.page_width,28,
+			shell_color_bgra(shell_main.theme.surface_alt));
+		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.previous_x+7,10,aux_lv_font_normal(),"<",lv_color_hex(0xffffff));
+		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.next_x+7,10,aux_lv_font_normal(),">",lv_color_hex(0xffffff));
 	}
 }
 
@@ -629,6 +637,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	pixels=(uint32_t*)gui_window_client_pixels(client);
 	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
 		return -1;
+	shell_desktop_tabs_follow_active(info.width);
 	shell_fill_rect(
 		pixels,info.width,info.height,0,0,(int32_t)info.width,(int32_t)panel,
 		shell_color_bgra(shell_main.theme.surface)
@@ -1206,9 +1215,10 @@ static uint32_t shell_panel_touch_slot;
 static int32_t shell_panel_press_x,shell_panel_press_y;
 
 static void shell_panel_click(int32_t x,int32_t y){
+	desktop_shell_tab_layout layout;
+	desktop_shell_tab_hit hit;
 	int32_t dx=x-shell_panel_press_x;
 	int32_t dy=y-shell_panel_press_y;
-	int desktop;
 	if(dx<=-16||dx>=16||dy<=-16||dy>=16)return;
 	if(x>=8&&x<80&&y>=6&&y<34){
 		if(!shell_launcher_want_valid){
@@ -1221,11 +1231,21 @@ static void shell_panel_click(int32_t x,int32_t y){
 		);
 		return;
 	}
-	desktop=shell_desktop_tab_at(x,y);
-	if(desktop>=0){
-		if(shell_activate_desktop(&shell_main,(size_t)desktop)<0)
-			fprintf(stderr,"desktop-shell: activate desktop %d: %s\n",
-				desktop,strerror(errno));
+	layout=shell_desktop_tabs_layout(shell_main.width);
+	hit=desktop_shell_tab_layout_hit(&layout,x,y);
+	if(hit.kind==DESKTOP_SHELL_TAB_HIT_DESKTOP){
+		if(shell_activate_desktop(&shell_main,hit.index)<0)
+			fprintf(stderr,"desktop-shell: activate desktop %zu: %s\n",
+				hit.index,strerror(errno));
+		return;
+	}
+	if(hit.kind==DESKTOP_SHELL_TAB_HIT_PREVIOUS||hit.kind==DESKTOP_SHELL_TAB_HIT_NEXT){
+		if(hit.kind==DESKTOP_SHELL_TAB_HIT_PREVIOUS){
+			if(shell_main.desktop_page)shell_main.desktop_page--;
+		}else if(shell_main.desktop_page+1U<layout.page_count)shell_main.desktop_page++;
+		shell_main.desktop_page_follow_active=false;
+		shell_chrome_dirty=true;
+		(void)shell_present_desktop_chrome(false);
 		return;
 	}
 	if(x>=shell_desktop_tabs_start(shell_main.width)){

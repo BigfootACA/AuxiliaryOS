@@ -2,6 +2,7 @@
 
 #include"../input-options.h"
 #include"../desktop-list.h"
+#include"../desktop-tabs.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<stdio.h>
@@ -695,6 +696,29 @@ static void test_desktop_list(void){
 		"desktop registry cleanup releases all dynamic storage");
 }
 
+static void test_desktop_tabs(void){
+	desktop_shell_tab_layout layout=desktop_shell_tab_layout_make(800,64,7);
+	desktop_shell_tab_hit hit;
+	check(layout.paged&&layout.capacity==8&&layout.first==56&&layout.shown==8&&
+		layout.page==7&&layout.page_count==8&&layout.end_x==432,
+		"desktop tab layout paginates a large registry without consuming the task bar");
+	hit=desktop_shell_tab_layout_hit(&layout,layout.x+layout.stride+4,10);
+	check(hit.kind==DESKTOP_SHELL_TAB_HIT_DESKTOP&&hit.index==57,
+		"desktop tab hit testing maps the current page to global desktop indices");
+	check(desktop_shell_tab_layout_hit(&layout,layout.previous_x+4,10).kind==
+		DESKTOP_SHELL_TAB_HIT_PREVIOUS&&
+		desktop_shell_tab_layout_hit(&layout,layout.next_x+4,10).kind==
+		DESKTOP_SHELL_TAB_HIT_NEXT,
+		"desktop tab page controls are independently pointer accessible");
+	layout=desktop_shell_tab_layout_make(320,64,SIZE_MAX);
+	check(layout.paged&&layout.capacity==2&&layout.page==31&&layout.first==62&&
+		layout.shown==2&&layout.end_x<=240,
+		"narrow desktop panels clamp the requested page and preserve the clock reserve");
+	layout=desktop_shell_tab_layout_make(800,4,9);
+	check(!layout.paged&&layout.capacity==4&&layout.page==0&&layout.shown==4&&layout.end_x==232,
+		"small desktop registries keep direct unpaged tabs");
+}
+
 int main(void){
 	test_desktop_model();
 	test_mobile_model();
@@ -710,6 +734,7 @@ int main(void){
 	test_error_paths();
 	test_input_options();
 	test_desktop_list();
+	test_desktop_tabs();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);

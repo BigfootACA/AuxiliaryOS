@@ -14,6 +14,7 @@ target-flags-user-desktop-shell += \
 target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-list.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
@@ -58,6 +59,7 @@ target-user += $(O)/user/desktop-shell.stripped.elf
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-list.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell-selftest += $(target-user-desktop-shell-core)
 target-user-desktop-shell-selftest += $(O)/user/gui/builtin.a
 
