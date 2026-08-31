@@ -62,6 +62,8 @@ static gui_terminal_buffer_state terminal_buffer_state(
 		screen->alternate_state:screen->primary_state;
 	if(screen->alternate_active==alternate){
 		state.row_origin=screen->row_origin;
+		state.scroll_top=screen->scroll_top;
+		state.scroll_bottom=screen->scroll_bottom;
 		state.cursor_column=screen->cursor_column;
 		state.cursor_row=screen->cursor_row;
 		state.saved_column=screen->saved_column;
@@ -98,9 +100,22 @@ const gui_terminal_cell*terminal_line_at(
 }
 
 static void terminal_adjust_buffer_state(
-	gui_terminal_buffer_state*state,size_t columns,size_t rows,size_t removed_rows
+	gui_terminal_buffer_state*state,size_t columns,size_t rows,size_t old_rows,
+	size_t removed_rows,bool origin_mode
 ){
+	bool full_region=!state->scroll_top&&state->scroll_bottom==old_rows;
 	state->row_origin=0;
+	if(full_region)state->scroll_top=0,state->scroll_bottom=rows;
+	else{
+		state->scroll_top=state->scroll_top>removed_rows?
+			state->scroll_top-removed_rows:0;
+		state->scroll_bottom=state->scroll_bottom>removed_rows?
+			state->scroll_bottom-removed_rows:0;
+		if(state->scroll_bottom>rows)state->scroll_bottom=rows;
+		if(state->scroll_top>=state->scroll_bottom||
+			(rows>1&&state->scroll_bottom-state->scroll_top<2))
+			state->scroll_top=0,state->scroll_bottom=rows;
+	}
 	if(state->cursor_column>=columns)state->cursor_column=columns-1;
 	if(state->saved_column>=columns)state->saved_column=columns-1;
 	state->cursor_row=state->cursor_row>removed_rows?
@@ -109,12 +124,22 @@ static void terminal_adjust_buffer_state(
 	state->saved_row=state->saved_row>removed_rows?
 		state->saved_row-removed_rows:0;
 	if(state->saved_row>=rows)state->saved_row=rows-1;
+	if(origin_mode){
+		if(state->cursor_row<state->scroll_top)state->cursor_row=state->scroll_top;
+		if(state->cursor_row>=state->scroll_bottom)state->cursor_row=state->scroll_bottom-1;
+	}
+	if(state->saved_origin_mode){
+		if(state->saved_row<state->scroll_top)state->saved_row=state->scroll_top;
+		if(state->saved_row>=state->scroll_bottom)state->saved_row=state->scroll_bottom-1;
+	}
 }
 
 static void terminal_load_active_state(
 	gui_terminal*terminal,const gui_terminal_buffer_state*state
 ){
 	terminal->row_origin=state->row_origin;
+	terminal->scroll_top=state->scroll_top;
+	terminal->scroll_bottom=state->scroll_bottom;
 	terminal->cursor_column=state->cursor_column;
 	terminal->cursor_row=state->cursor_row;
 	terminal->saved_column=state->saved_column;
@@ -162,11 +187,14 @@ static void terminal_copy_parser_state(
 	destination->bracketed_paste=source->bracketed_paste;
 	destination->mouse_mode=source->mouse_mode;
 	destination->mouse_sgr=source->mouse_sgr;
+	destination->scroll_sequence=source->scroll_sequence;
 	terminal_adjust_buffer_state(
-		&primary,destination->columns,destination->rows,removed_rows
+		&primary,destination->columns,destination->rows,source->rows,
+		removed_rows,source->origin_mode
 	);
 	terminal_adjust_buffer_state(
-		&alternate,destination->columns,destination->rows,removed_rows
+		&alternate,destination->columns,destination->rows,source->rows,
+		removed_rows,source->origin_mode
 	);
 	destination->primary_state=primary,destination->alternate_state=alternate;
 	destination->alternate_active=source->alternate_active;
@@ -295,10 +323,13 @@ int terminal_app_feed_output(
 	const uint8_t*bytes=data;
 	if(!app||!app->screen_cells||(!data&&length)){errno=EINVAL;return -1;}
 	for(size_t index=0;index<length;index++){
-		size_t origin=app->screen.row_origin,delta;
+		uint64_t scroll_sequence=app->screen.scroll_sequence,scrolled;
+		size_t delta;
 		bool alternate=app->screen.alternate_active;
-		bool snapshot=!alternate&&(bytes[index]=='\n'||bytes[index]=='\t'||bytes[index]=='S'||
-			bytes[index]=='T'||(bytes[index]>=0x20&&
+		bool snapshot=!alternate&&!app->screen.scroll_top&&
+			app->screen.scroll_bottom==app->screen.rows&&
+			(bytes[index]=='\n'||bytes[index]=='\t'||bytes[index]=='D'||bytes[index]=='E'||
+			bytes[index]=='S'||(bytes[index]>=0x20&&
 			app->screen.cursor_column+1==app->screen.columns));
 		if(snapshot)for(size_t row=0;row<app->screen.rows;row++)
 			terminal_copy_live_row(app,row,app->view_cells+row*app->screen.columns);
@@ -308,8 +339,8 @@ int terminal_app_feed_output(
 			terminal_app_selection_cancel(app);
 		}
 		if(snapshot&&!app->screen.alternate_active&&app->screen.rows>1){
-			delta=(app->screen.row_origin+app->screen.rows-origin)%app->screen.rows;
-			if(delta>app->screen.rows/2)delta=0;
+			scrolled=app->screen.scroll_sequence-scroll_sequence;
+			delta=scrolled>app->screen.rows?app->screen.rows:(size_t)scrolled;
 			for(size_t row=0;row<delta;row++)terminal_history_push(
 				app,app->view_cells+row*app->screen.columns
 			);

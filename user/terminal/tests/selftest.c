@@ -480,6 +480,62 @@ static void test_scrollback_and_selection(void){
 		"standalone terminal screen tears down cleanly");
 }
 
+static void test_scroll_region_resize(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	config.columns=8,config.rows=5,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,8,5)==0&&
+		terminal_app_feed_output(
+			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h",
+			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h")-1
+		)==0&&terminal_app_resize_screen(&app,8,7)==0&&
+		app.screen.origin_mode&&app.screen.cursor_row==1&&
+		app.screen.scroll_top==1&&app.screen.scroll_bottom==4&&
+		app.screen.alternate_state.scroll_top==0&&
+		app.screen.alternate_state.scroll_bottom==3,
+		"screen growth preserves independent primary and alternate scrolling regions");
+	check(terminal_app_destroy(&app)==0,"grown scroll-region fixture tears down cleanly");
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,8,5)==0&&
+		terminal_app_feed_output(
+			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h",
+			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h")-1
+		)==0&&terminal_app_resize_screen(&app,8,4)==0&&
+		app.screen.origin_mode&&app.screen.cursor_row==0&&
+		app.screen.scroll_top==0&&app.screen.scroll_bottom==3&&
+		app.screen.alternate_state.scroll_top==0&&
+		app.screen.alternate_state.scroll_bottom==2,
+		"screen shrink translates and clamps both buffers' scrolling regions");
+	check(terminal_app_destroy(&app)==0,"shrunk scroll-region fixture tears down cleanly");
+}
+
+static void test_index_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*history;
+	config.columns=4,config.rows=3,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,3)==0&&
+		terminal_app_feed_output(
+			&app,"A\033[2;1HB\033[3;1HC\033D",
+			sizeof("A\033[2;1HB\033[3;1HC\033D")-1
+		)==0&&app.history_count==1&&app.screen.scroll_sequence==1,
+		"full-screen IND contributes exactly one row to scrollback");
+	history=terminal_line_at(&app,0);
+	check(history&&history->code=='A',"IND scrollback retains the displaced top row");
+	check(terminal_app_feed_output(
+		&app,"\033[2;3r\033[3;1H\033D",sizeof("\033[2;3r\033[3;1H\033D")-1
+	)==0&&app.history_count==1&&app.screen.scroll_sequence==1,
+		"partial-region IND does not add internal rows to scrollback");
+	check(terminal_app_destroy(&app)==0,"IND scrollback fixture tears down cleanly");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -760,6 +816,8 @@ static void test_forced_teardown(void){
 int main(void){
 	test_output_indices();
 	test_scrollback_and_selection();
+	test_scroll_region_resize();
+	test_index_scrollback();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();
