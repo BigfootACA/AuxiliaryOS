@@ -2106,24 +2106,45 @@ static void shell_activate_task(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
 
-static int shell_close_task_id(uint32_t id){
-	if(gui_wm_client_close(shell_main.socket_path,id)<0)return -1;
-	if(shell_main.active_window_id==id){
-		shell_main.active_window_id=0;
-		shell_main.active_title[0]=0;
+static int shell_close_task_id(shell_state*state,uint32_t id){
+	if(!state||!id){errno=EINVAL;return -1;}
+	if(gui_wm_client_close(state->socket_path,id)<0)return -1;
+	if(state->active_window_id==id){
+		state->active_window_id=0;
+		state->active_title[0]=0;
 	}
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
-		shell_main.mobile_view==SHELL_MOBILE_TASKS){
-		shell_refresh_mobile_workspace(&shell_main);
-		(void)shell_present_blit(shell_main.window);
+	if(state->ui_mode==SHELL_MODE_MOBILE&&
+		state->mobile_view==SHELL_MOBILE_TASKS){
+		shell_refresh_mobile_workspace(state);
+		(void)shell_present_blit(state->window);
 	}
 	return 0;
 }
 
 static void shell_close_task(lv_event_t*event){
 	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
-	if(shell_close_task_id(id)<0)
+	if(shell_close_task_id(&shell_main,id)<0)
 		fprintf(stderr,"desktop-shell: close window %u: %s\n",id,strerror(errno));
+}
+
+static int shell_minimize_active(shell_state*state){
+	uint32_t id;
+	if(!state){errno=EINVAL;return -1;}
+	if(!(id=state->active_window_id))return 0;
+	if(gui_wm_client_minimize(state->socket_path,id)<0)return -1;
+	state->active_window_id=0;
+	state->active_title[0]=0;
+	state->task_page_follow_active=false;
+	shell_chrome_dirty=true;
+	return 0;
+}
+
+static int shell_toggle_maximize_active(shell_state*state){
+	if(!state){errno=EINVAL;return -1;}
+	if(!state->active_window_id)return 0;
+	return gui_wm_client_toggle_maximize(
+		state->socket_path,state->active_window_id
+	);
 }
 
 static void shell_nav_back(lv_event_t*event){
@@ -2328,6 +2349,14 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			state->running=false;
 			shell_stopping=1;
 			return 0;
+		}
+		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->alt_pressed){
+			if(code==KEY_F4){
+				if(!state->active_window_id)return 0;
+				return shell_close_task_id(state,state->active_window_id);
+			}
+			if(code==KEY_F9)return shell_minimize_active(state);
+			if(code==KEY_F10)return shell_toggle_maximize_active(state);
 		}
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&code>=KEY_F1&&code<=KEY_F8){
 			size_t desktop=(size_t)(code-KEY_F1);
@@ -4136,7 +4165,7 @@ static int shell_execute_accessibility_command(
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK:
 		return shell_activate_task_id((uint32_t)command->value,NULL);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK:
-		return shell_close_task_id((uint32_t)command->value);
+		return shell_close_task_id(state,(uint32_t)command->value);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_PREVIOUS:
 		if(!state->task_page){errno=EACCES;return -1;}
 		state->task_page--;
