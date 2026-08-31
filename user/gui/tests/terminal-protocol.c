@@ -6,6 +6,13 @@
 
 static unsigned failures;
 
+typedef struct terminal_scrollback_log terminal_scrollback_log;
+
+struct terminal_scrollback_log{
+	uint32_t codes[8];
+	size_t count;
+};
+
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -32,6 +39,15 @@ static bool mark_rows(gui_terminal*terminal){
 			return false;
 	}
 	return true;
+}
+
+static void record_scrollback(
+	void*opaque,const gui_terminal*terminal,const gui_terminal_cell*row
+){
+	terminal_scrollback_log*log=opaque;
+	(void)terminal;
+	if(log->count<sizeof(log->codes)/sizeof(log->codes[0]))
+		log->codes[log->count++]=row[0].code;
 }
 
 static void test_osc_titles(void){
@@ -166,6 +182,21 @@ static void test_scroll_regions(void){
 		gui_terminal_feed(&terminal,"\033[5S",sizeof("\033[5S")-1)==0&&
 		terminal.scroll_sequence==5&&cell_code(&terminal,0)==' '&&cell_code(&terminal,4)==' ',
 		"full-screen multi-line scrolling reports every displaced row");
+}
+
+static void test_scrollback_notifications(void){
+	gui_terminal_cell cells[12];
+	gui_terminal terminal;
+	terminal_scrollback_log log={0};
+	check(gui_terminal_init(&terminal,cells,12,4,3)==0&&mark_rows(&terminal)&&
+		gui_terminal_set_scrollback_handler(&terminal,record_scrollback,&log)==0&&
+		gui_terminal_feed(&terminal,"\033[2S",sizeof("\033[2S")-1)==0&&
+		log.count==2&&log.codes[0]=='A'&&log.codes[1]=='B'&&
+		terminal.scroll_sequence==2&&cell_code(&terminal,0)=='C',
+		"full-screen scrolling reports each displaced row in logical order");
+	check(gui_terminal_set_scrollback_handler(&terminal,NULL,NULL)==0&&
+		gui_terminal_feed(&terminal,"\033[S",sizeof("\033[S")-1)==0&&log.count==2,
+		"clearing the scrollback handler stops displaced-row notifications");
 }
 
 static void test_buffer_scroll_regions(void){
@@ -306,15 +337,39 @@ static void test_tab_stops(void){
 		"terminal reset restores default tab stops");
 }
 
+static void test_repeated_graphics(void){
+	gui_terminal_cell cells[12];
+	gui_terminal terminal;
+	static const char euro[]="\xe2\x82\xac\033[2b";
+	check(gui_terminal_init(&terminal,cells,12,6,2)==0&&
+		gui_terminal_feed(&terminal,"A\033[3b",sizeof("A\033[3b")-1)==0&&
+		row_equals(&terminal,0,"AAAA  ")&&terminal.cursor_column==4&&
+		gui_terminal_feed(&terminal,"\033[b",sizeof("\033[b")-1)==0&&
+		row_equals(&terminal,0,"AAAAA ")&&terminal.cursor_column==5,
+		"REP repeats the preceding graphic with explicit and default counts");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,euro,sizeof(euro)-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==0x20ac&&
+		gui_terminal_cell_at(&terminal,1,0)->code==0x20ac&&
+		gui_terminal_cell_at(&terminal,2,0)->code==0x20ac,
+		"REP retains a complete preceding Unicode code point");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\033[3b",sizeof("\033[3b")-1)==0&&
+		row_equals(&terminal,0,"      ")&&terminal.cursor_column==0,
+		"REP without a preceding graphic leaves terminal contents unchanged");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
 	test_dec_modes();
 	test_scroll_regions();
+	test_scrollback_notifications();
 	test_buffer_scroll_regions();
 	test_editing_commands();
 	test_delayed_autowrap();
 	test_tab_stops();
+	test_repeated_graphics();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

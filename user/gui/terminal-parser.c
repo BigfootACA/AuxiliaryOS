@@ -240,6 +240,13 @@ static void gui_terminal_standard_mode(
 	if(mode==4)terminal->insert_mode=enabled;
 }
 
+static void gui_terminal_repeat(gui_terminal*terminal,size_t count){
+	uint32_t code=terminal->last_graphic_code;
+	if(!code)return;
+	if(count>UINT16_MAX)count=UINT16_MAX;
+	while(count--)gui_terminal_put(terminal,code);
+}
+
 static void gui_terminal_set_scroll_region(gui_terminal*terminal){
 	size_t top=gui_terminal_parameter(terminal,0,1,true);
 	uint32_t raw_bottom=gui_terminal_parameter(terminal,1,0,false);
@@ -285,6 +292,7 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	case 'T':gui_terminal_scroll_down(terminal,first);break;
 	case 'X':gui_terminal_erase_characters(terminal,first);break;
 	case 'Z':gui_terminal_tab_backward(terminal,first);break;
+	case 'b':gui_terminal_repeat(terminal,first);break;
 	case 'd':
 		gui_terminal_set_cursor(
 			terminal,terminal->cursor_column,gui_terminal_row_position(terminal,first-1)

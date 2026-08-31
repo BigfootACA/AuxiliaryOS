@@ -23,6 +23,9 @@ typedef enum gui_terminal_mouse_mode gui_terminal_mouse_mode;
 typedef struct gui_terminal_cell gui_terminal_cell;
 typedef struct gui_terminal_buffer_state gui_terminal_buffer_state;
 typedef struct gui_terminal gui_terminal;
+typedef void(*gui_terminal_scrollback_fn)(
+	void*opaque,const gui_terminal*terminal,const gui_terminal_cell*row
+);
 
 enum gui_terminal_attribute{
 	GUI_TERMINAL_BOLD=1U<<0,
@@ -69,6 +72,8 @@ struct gui_terminal{
 	size_t primary_cell_count;
 	gui_terminal_cell*alternate_cells;
 	size_t alternate_cell_count;
+	gui_terminal_scrollback_fn scrollback;
+	void*scrollback_opaque;
 	gui_terminal_buffer_state primary_state;
 	gui_terminal_buffer_state alternate_state;
 	size_t columns;
@@ -96,6 +101,7 @@ struct gui_terminal{
 	uint8_t csi_count;
 	uint32_t csi_parameters[GUI_TERMINAL_CSI_PARAMETERS];
 	uint64_t tab_stops[GUI_TERMINAL_TAB_STOP_WORDS];
+	uint32_t last_graphic_code;
 	uint32_t osc_command;
 	size_t osc_length;
 	char osc_buffer[GUI_TERMINAL_TITLE_MAX];
@@ -131,6 +137,9 @@ extern int gui_terminal_init(
 extern int gui_terminal_reset(gui_terminal*terminal);
 extern int gui_terminal_set_alternate_buffer(
 	gui_terminal*terminal,gui_terminal_cell*cells,size_t cell_count
+);
+extern int gui_terminal_set_scrollback_handler(
+	gui_terminal*terminal,gui_terminal_scrollback_fn handler,void*opaque
 );
 extern int gui_terminal_feed(gui_terminal*terminal,const void*data,size_t length);
 extern const gui_terminal_cell*gui_terminal_cell_at(

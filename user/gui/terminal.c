@@ -17,6 +17,14 @@ bool gui_terminal_valid(const gui_terminal*terminal){
 		terminal->scroll_bottom<=terminal->rows;
 }
 
+int gui_terminal_set_scrollback_handler(
+	gui_terminal*terminal,gui_terminal_scrollback_fn handler,void*opaque
+){
+	if(!gui_terminal_valid(terminal)){errno=EINVAL;return -1;}
+	terminal->scrollback=handler,terminal->scrollback_opaque=opaque;
+	return 0;
+}
+
 static size_t gui_terminal_physical_row(const gui_terminal*terminal,size_t row){
 	size_t remaining=terminal->rows-terminal->row_origin;
 	return row<remaining?terminal->row_origin+row:row-remaining;
@@ -278,6 +286,11 @@ void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows){
 	if(!rows)return;
 	if(rows>height)rows=height;
 	if(!terminal->scroll_top&&terminal->scroll_bottom==terminal->rows){
+		if(terminal->scrollback)for(size_t row=0;row<rows;row++)
+			terminal->scrollback(
+				terminal->scrollback_opaque,terminal,
+				gui_terminal_cell_mutable(terminal,0,row)
+			);
 		size_t remaining=terminal->rows-terminal->row_origin;
 		terminal->row_origin=rows>=remaining?rows-remaining:terminal->row_origin+rows;
 		terminal->scroll_sequence+=rows;
@@ -319,6 +332,7 @@ void gui_terminal_reverse_index(gui_terminal*terminal){
 
 void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 	gui_terminal_cell*cell;
+	terminal->last_graphic_code=code;
 	if(terminal->wrap_pending){
 		terminal->wrap_pending=false;
 		if(terminal->autowrap){
@@ -401,6 +415,7 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->attributes=0,terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 	terminal->utf8_length=terminal->utf8_expected=0;
 	terminal->csi_count=0,terminal->csi_private=false;
+	terminal->last_graphic_code=0;
 	terminal->osc_command=0,terminal->osc_length=0;
 	terminal->osc_has_command=false,terminal->osc_command_complete=false;
 	terminal->osc_overflow=false,terminal->title_changed=false;
