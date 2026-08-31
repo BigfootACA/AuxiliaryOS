@@ -129,7 +129,7 @@ static void test_protocol(void){
 	strlcpy(source.icon,"terminal",sizeof(source.icon));
 	strlcpy(source.app_icon,"utilities-terminal",sizeof(source.app_icon));
 	source.action_count=2;
-	strlcpy(source.actions[0].name,"open",sizeof(source.actions[0].name));
+	strlcpy(source.actions[0].name,NOTIFICATION_ACTION_DEFAULT,sizeof(source.actions[0].name));
 	strlcpy(source.actions[0].label,"Open",sizeof(source.actions[0].label));
 	strlcpy(source.actions[1].name,"later",sizeof(source.actions[1].name));
 	strlcpy(source.actions[1].label,"Later",sizeof(source.actions[1].label));
@@ -139,9 +139,12 @@ static void test_protocol(void){
 		!strcmp(decoded.title,source.title)&&!strcmp(decoded.body,source.body)&&
 		!strcmp(decoded.icon,"terminal")&&!strcmp(decoded.app_icon,"utilities-terminal")&&
 		decoded.flags==source.flags&&decoded.output==49&&decoded.replace_id==9&&
-		decoded.action_count==2&&!strcmp(decoded.actions[0].name,"open")&&
+		decoded.action_count==2&&!strcmp(decoded.actions[0].name,NOTIFICATION_ACTION_DEFAULT)&&
 		!strcmp(decoded.actions[1].label,"Later"),
 		"versioned notification frame round-trips all metadata");
+	check(notification_default_action(decoded.actions,decoded.action_count)==0&&
+		notification_default_action(decoded.actions+1,1)==NOTIFICATION_ACTION_NONE,
+		"default notification action is found without changing its protocol index");
 	header->reserved[2]=1;
 	errno=0;
 	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
@@ -1006,6 +1009,81 @@ static void test_window_actions(void){
 		"action window cleanup releases its output registry");
 }
 
+static void test_window_default_action(void){
+	notification_message message=test_action_message("Default action");
+	notification_output*output;
+	const gui_accessibility_node*item_node,*action_node;
+	struct window_event event;
+	gui_rect item;
+	strlcpy(
+		message.actions[0].name,NOTIFICATION_ACTION_DEFAULT,
+		sizeof(message.actions[0].name)
+	);
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
+	check(notification_model_init(&test_daemon.model,49)==0,
+		"default-action window model initializes");
+	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
+	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0,
+		"default-action notification renders its software card");
+	output=test_daemon.outputs[0],item=output->item_rects[0];
+	check(output->default_actions[0]==0&&gui_rect_empty(&output->action_rects[0][0]),
+		"default action is attached to the card instead of a visible button");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=output->window.info.id,
+		.input={
+			.local_x=item.x+item.width/2,
+			.local_y=item.y+item.height/2,
+			.input_code=BTN_LEFT,
+			.input_value=1,
+		},
+	};
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		output->pressed_action==0,"card press captures the default action");
+	event.input.input_value=0;
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
+		"card release activates and removes the default-action notification");
+	message=test_action_message("Accessible default action");
+	strlcpy(
+		message.actions[0].name,NOTIFICATION_ACTION_DEFAULT,
+		sizeof(message.actions[0].name)
+	);
+	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0,
+		"accessible default-action notification renders");
+	output=test_daemon.outputs[0];
+	check(notification_accessibility_build(
+		&output->accessibility,&test_daemon,output
+	)==0,"default-action accessibility tree builds");
+	item_node=gui_accessibility_find(
+		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ITEM_BASE
+	);
+	action_node=gui_accessibility_find(
+		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ACTION_BASE
+	);
+	check(item_node&&item_node->actions&
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE)&&!action_node,
+		"default action is exposed on the semantic card without a duplicate button");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=output->window.info.id,
+		.accessibility={
+			.node_id=NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
+			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
+		},
+	};
+	check(notification_output_handle(&test_daemon,output,&event)==1&&
+		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
+		"semantic card activation selects the default action");
+	notification_outputs_destroy(&test_daemon);
+}
+
 int main(void){
 	static notification_daemon empty;
 	test_protocol();
@@ -1016,6 +1094,7 @@ int main(void){
 	test_output_registry();
 	test_window_stack();
 	test_window_actions();
+	test_window_default_action();
 	check(notification_daemon_destroy(&empty)==0,
 		"destroying an uninitialized daemon is a no-op");
 	if(failures){

@@ -179,6 +179,7 @@ static int notification_draw_card(
 ){
 	gui_theme theme;
 	gui_rect accent,title,app,body,metadata,close;
+	uint32_t default_action,visible_actions;
 	char meta[NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX+8];
 	gui_theme_default(&theme);
 	if(item->message.urgency==NOTIFICATION_URGENCY_CRITICAL)
@@ -207,16 +208,23 @@ static int notification_draw_card(
 		(void)snprintf(meta+strlen(meta),sizeof(meta)-strlen(meta),"%s%s",
 			meta[0]?" | ":"",item->message.hint);
 	if(notification_draw_text(&output->canvas,&metadata,meta,theme.muted)<0)return -1;
-	output->close_rects[slot]=close,output->item_ids[slot]=item->id;
-	if(item->message.action_count){
-		uint32_t gaps=(item->message.action_count-1U)*6U;
+	default_action=notification_default_action(
+		item->message.actions,item->message.action_count
+	);
+	visible_actions=item->message.action_count-(default_action!=NOTIFICATION_ACTION_NONE);
+	output->item_rects[slot]=*card,output->close_rects[slot]=close;
+	output->item_ids[slot]=item->id,output->default_actions[slot]=default_action;
+	if(visible_actions){
+		uint32_t gaps=(visible_actions-1U)*6U;
 		uint32_t available=card->width>24U?card->width-24U:0;
 		uint32_t button_width=available>gaps?
-			(available-gaps)/item->message.action_count:0;
+			(available-gaps)/visible_actions:0;
+		uint32_t visible_index=0;
 		if(!button_width){errno=ENOSPC;return -1;}
 		for(uint32_t index=0;index<item->message.action_count;index++){
+			if(index==default_action)continue;
 			gui_rect button={
-				card->x+12+(int32_t)(index*(button_width+6U)),
+				card->x+12+(int32_t)(visible_index*(button_width+6U)),
 				card->y+(int32_t)card->height-28,
 				button_width,22,
 			};
@@ -234,6 +242,7 @@ static int notification_draw_card(
 				.id=item->id,
 				.index=index,
 			};
+			visible_index++;
 		}
 	}
 	return 0;
@@ -251,10 +260,13 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	(void)width,(void)height,(void)x,(void)y;
 	start=total-visible;
 	output->item_count=0;
+	memset(output->item_rects,0,sizeof(output->item_rects));
 	memset(output->close_rects,0,sizeof(output->close_rects));
 	memset(output->action_rects,0,sizeof(output->action_rects));
 	memset(output->item_ids,0,sizeof(output->item_ids));
 	memset(output->action_targets,0,sizeof(output->action_targets));
+	for(size_t index=0;index<NOTIFICATION_QUEUE_MAX;index++)
+		output->default_actions[index]=NOTIFICATION_ACTION_NONE;
 	if(gui_canvas_clear(&output->canvas,GUI_COLOR_TRANSPARENT)<0)return -1;
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
@@ -298,6 +310,13 @@ static uint32_t notification_output_hit(
 				if(action_index)*action_index=index;
 				return output->action_targets[slot][index].id;
 			}
+	for(size_t slot=0;slot<output->item_count;slot++)
+		if(output->default_actions[slot]!=NOTIFICATION_ACTION_NONE&&gui_rect_contains(
+			&output->item_rects[slot],(gui_point){(int32_t)x,(int32_t)y}
+		)){
+			if(action_index)*action_index=output->default_actions[slot];
+			return output->item_ids[slot];
+		}
 	return NOTIFICATION_ID_NONE;
 }
 

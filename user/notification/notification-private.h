@@ -127,9 +127,11 @@ struct notification_action_target{
 struct notification_output{
 	gui_window_client window;
 	gui_canvas canvas;
+	gui_rect item_rects[NOTIFICATION_QUEUE_MAX];
 	gui_rect close_rects[NOTIFICATION_QUEUE_MAX];
 	gui_rect action_rects[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
 	uint32_t item_ids[NOTIFICATION_QUEUE_MAX];
+	uint32_t default_actions[NOTIFICATION_QUEUE_MAX];
 	notification_action_target action_targets[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
 	size_t item_count;
 	uint64_t cookie;

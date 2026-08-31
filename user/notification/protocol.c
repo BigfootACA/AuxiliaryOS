@@ -17,6 +17,15 @@ void notification_message_init(notification_message*message){
 	message->output=NOTIFICATION_OUTPUT_DEFAULT;
 }
 
+uint32_t notification_default_action(
+	const notification_action*actions,uint32_t count
+){
+	if(!actions||count>NOTIFICATION_ACTION_MAX)return NOTIFICATION_ACTION_NONE;
+	for(uint32_t index=0;index<count;index++)
+		if(!strcmp(actions[index].name,NOTIFICATION_ACTION_DEFAULT))return index;
+	return NOTIFICATION_ACTION_NONE;
+}
+
 int notification_message_validate(const notification_message*message){
 	if(!message||message->flags&~NOTIFICATION_FLAGS_VALID||
 		message->urgency>NOTIFICATION_URGENCY_CRITICAL||

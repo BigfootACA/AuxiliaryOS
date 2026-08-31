@@ -2720,6 +2720,7 @@ static void shell_refresh_shade(shell_state*state){
 	state->shade_list=list;
 	for(size_t index=0;index<state->notifications.count;index++){
 		lv_obj_t*card,*header,*title,*body,*close;
+		uint32_t default_action,visible_actions;
 		const lv_image_dsc_t*icon=shell_icon_for_notification(
 			state->notifications.items[index].icon,
 			state->notifications.items[index].app_icon,
@@ -2734,7 +2735,25 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_set_style_pad_all(card,8,0);
 		lv_obj_set_style_pad_row(card,4,0);
 		lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
+		default_action=notification_default_action(
+			state->notifications.items[index].actions,
+			state->notifications.items[index].action_count
+		);
+		visible_actions=state->notifications.items[index].action_count-
+			(default_action!=NOTIFICATION_ACTION_NONE);
+		if(default_action!=NOTIFICATION_ACTION_NONE){
+			shell_notification_action_target*target=
+				&state->shade_notification_action_targets[index][default_action];
+			*target=(shell_notification_action_target){
+				.id=state->notifications.items[index].id,
+				.action_index=default_action,
+			};
+			lv_obj_add_event_cb(
+				card,shell_activate_notif_action,LV_EVENT_CLICKED,target
+			);
+		}
 		header=lv_obj_create(card);
+		lv_obj_clear_flag(header,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_set_width(header,LV_PCT(100));
 		lv_obj_set_height(header,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(header,LV_OPA_TRANSP,0);
@@ -2771,8 +2790,9 @@ static void shell_refresh_shade(shell_state*state){
 		lv_label_set_text(body,state->notifications.items[index].body);
 		lv_label_set_long_mode(body,LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(body,LV_PCT(100));
-		if(state->notifications.items[index].action_count){
+		if(visible_actions){
 			lv_obj_t*actions=lv_obj_create(card);
+			lv_obj_clear_flag(actions,LV_OBJ_FLAG_CLICKABLE);
 			lv_obj_set_width(actions,LV_PCT(100));
 			lv_obj_set_height(actions,LV_SIZE_CONTENT);
 			lv_obj_set_style_bg_opa(actions,LV_OPA_TRANSP,0);
@@ -2784,6 +2804,7 @@ static void shell_refresh_shade(shell_state*state){
 				action_index<state->notifications.items[index].action_count;
 				action_index++
 			){
+				if(action_index==default_action)continue;
 				shell_notification_action_target*target=
 					&state->shade_notification_action_targets[index][action_index];
 				lv_obj_t*action_button=lv_button_create(actions);
@@ -4028,14 +4049,24 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 		DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,0
 	)<0)return -1;
 	for(size_t index=0;index<state->notifications.count;index++){
+		uint32_t default_action=notification_default_action(
+			state->notifications.items[index].actions,
+			state->notifications.items[index].action_count
+		);
 		if(!state->shade_notification_cards[index])continue;
 		if(shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
 			DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
 			shell_accessibility_object_rect(state->shade_notification_cards[index]),
 			state->notifications.items[index].title,
-			state->notifications.items[index].body,NULL,0,0,
-			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+			state->notifications.items[index].body,NULL,0,
+			default_action==NOTIFICATION_ACTION_NONE?0:focus_activate,
+			default_action==NOTIFICATION_ACTION_NONE?GUI_ACCESSIBILITY_ACTION_COUNT:
+				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			default_action==NOTIFICATION_ACTION_NONE?DESKTOP_SHELL_PRODUCTION_COMMAND_NONE:
+				DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
+			default_action==NOTIFICATION_ACTION_NONE?0:
+				((uint64_t)state->notifications.items[index].id<<32)|default_action
 		)<0)return -1;
 		if(state->shade_notification_closes[index]&&shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_NOTIFICATION_CLOSE_BASE+index,
@@ -4051,6 +4082,7 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 			action_index++
 		){
 			const notification_action*action=&state->notifications.items[index].actions[action_index];
+			if(action_index==default_action)continue;
 			if(!state->shade_notification_actions[index][action_index])continue;
 			if(shell_accessibility_control(
 				state,surface,

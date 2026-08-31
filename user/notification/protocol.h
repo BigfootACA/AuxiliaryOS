@@ -27,6 +27,7 @@
 #define NOTIFICATION_ACTION_MAX 4U
 #define NOTIFICATION_ACTION_NAME_MAX 32U
 #define NOTIFICATION_ACTION_LABEL_MAX 64U
+#define NOTIFICATION_ACTION_DEFAULT "default"
 #define NOTIFICATION_OUTPUT_DEFAULT UINT32_MAX
 #define NOTIFICATION_TIMEOUT_DEFAULT (-1)
 #define NOTIFICATION_TIMEOUT_MAX 86400000
@@ -172,6 +173,9 @@ _Static_assert(sizeof(notification_wire_snapshot_header)==32,"notification snaps
 
 extern void notification_message_init(notification_message*message);
 extern int notification_message_validate(const notification_message*message);
+extern uint32_t notification_default_action(
+	const notification_action*actions,uint32_t count
+);
 extern int notification_protocol_frame_length(
 	const void*frame,size_t available,size_t*length
 );

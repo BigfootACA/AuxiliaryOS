@@ -89,6 +89,7 @@ int notification_accessibility_build(
 		if(notification_accessibility_add(accessibility,&node)<0)return -1;
 		for(uint32_t action_index=0;action_index<item->message.action_count;action_index++){
 			const notification_action*action=&item->message.actions[action_index];
+			if(action_index==output->default_actions[index])continue;
 			node=(gui_accessibility_node){
 				.id=NOTIFICATION_ACCESSIBILITY_ACTION_BASE+
 					index*NOTIFICATION_ACTION_MAX+action_index,
@@ -159,6 +160,12 @@ int notification_accessibility_handle_event(
 			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 			return notification_daemon_activate(
 				daemon,output->action_targets[index][action_index].id,action_index
+			);
+		}
+		if(output->default_actions[index]!=NOTIFICATION_ACTION_NONE){
+			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
+			return notification_daemon_activate(
+				daemon,output->item_ids[index],output->default_actions[index]
 			);
 		}
 		if(notification_model_dismiss(
