@@ -194,6 +194,12 @@ static int manager_window_key(uint16_t code,int32_t value){
 	return gui_file_manager_handle_window_event(&manager,&event,640,400);
 }
 
+static int manager_window_type(const uint16_t*codes,size_t count){
+	for(size_t index=0;index<count;index++)
+		if(manager_window_key(codes[index],1)<0)return -1;
+	return 0;
+}
+
 static int manager_window_pointer(
 	uint32_t type,int64_t x,int64_t y,int32_t value,uint64_t timestamp
 ){
@@ -357,6 +363,12 @@ static void test_dispatch_and_errors(void){
 }
 
 static void test_window_keyboard_input(void){
+	static const uint16_t new_name[]={KEY_N,KEY_E,KEY_W};
+	static const uint16_t renamed[]={KEY_R,KEY_E,KEY_N,KEY_A,KEY_M,KEY_E,KEY_D};
+	static const uint16_t destination[]={
+		KEY_SLASH,KEY_D,KEY_E,KEY_S,KEY_T,KEY_I,KEY_N,KEY_A,KEY_T,KEY_I,KEY_O,KEY_N,
+	};
+	static const uint16_t other[]={KEY_SLASH,KEY_O,KEY_T,KEY_H,KEY_E,KEY_R};
 	struct window_event event;
 	unsigned removed;
 	setup_operation_entries();
@@ -402,6 +414,43 @@ static void test_window_keyboard_input(void){
 		manager_window_key(KEY_H,1)>0&&manager.model.show_hidden&&
 		manager_window_key(KEY_LEFTCTRL,0)==0,
 		"Ctrl+H toggles hidden entries through the routed key stream");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_LEFTSHIFT,1)==0&&manager_window_key(KEY_N,1)>0&&
+		manager.prompt.visible&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY&&
+		manager_window_key(KEY_LEFTSHIFT,0)==0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager_window_type(new_name,sizeof(new_name)/sizeof(new_name[0]))==0&&
+		manager_window_key(KEY_ENTER,1)>0&&!manager.prompt.visible&&
+		mock.make_count==1&&!strcmp(mock.destination,"/ops/new"),
+		"Ctrl+Shift+N collects and submits a new folder name");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(manager_window_key(KEY_F2,1)>0&&
+		manager.prompt.visible&&!strcmp(manager.prompt.edit.text,"alpha")&&
+		gui_text_edit_has_selection(&manager.prompt.edit)&&
+		manager_window_type(renamed,sizeof(renamed)/sizeof(renamed[0]))==0&&
+		manager_window_key(KEY_ENTER,1)>0&&mock.rename_count==1&&
+		!strcmp(mock.source,"/ops/alpha")&&!strcmp(mock.destination,"/ops/renamed"),
+		"F2 replaces the selected entry name through the rename prompt");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_C,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_COPY&&
+		manager_window_type(destination,sizeof(destination)/sizeof(destination[0]))==0&&
+		manager_window_key(KEY_ENTER,1)>0&&mock.copy_count==1&&
+		!strcmp(mock.destination,"/destination/alpha"),
+		"Ctrl+C prompts for and executes a copy destination");
+	select_name("beta",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_X,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_MOVE&&
+		manager_window_type(other,sizeof(other)/sizeof(other[0]))==0&&
+		manager_window_key(KEY_ENTER,1)>0&&mock.rename_count==2&&
+		!strcmp(mock.source,"/ops/beta")&&!strcmp(mock.destination,"/other/beta"),
+		"Ctrl+X prompts for and executes a move destination");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(manager_window_key(KEY_F2,1)>0&&
+		manager.prompt.visible&&manager_window_key(KEY_ESC,1)>0&&
+		!manager.prompt.visible,"Escape cancels a pending file operation prompt");
 	gui_file_manager_destroy(&manager);
 }
 

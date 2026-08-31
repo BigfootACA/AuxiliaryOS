@@ -103,7 +103,15 @@ static int file_manager_input_key(
 	case KEY_RIGHTCTRL:
 		manager->control_pressed=value!=0;
 		return 0;
+	case KEY_LEFTALT:
+	case KEY_RIGHTALT:
+		manager->alt_pressed=value!=0;
+		return 0;
+	case KEY_CAPSLOCK:
+		if(value==1)manager->caps_lock=!manager->caps_lock;
+		return 0;
 	}
+	if(manager->prompt.visible)return file_manager_prompt_key(manager,code,value);
 	if(value!=1&&value!=2)return 0;
 	if(value==2&&code!=KEY_LEFT&&code!=KEY_RIGHT&&code!=KEY_UP&&
 		code!=KEY_DOWN&&code!=KEY_HOME&&code!=KEY_END&&
@@ -129,6 +137,21 @@ static int file_manager_input_key(
 			);
 		return 0;
 	}
+	if(code==KEY_F2)return gui_file_manager_begin_prompt(
+		manager,GUI_FILE_MANAGER_PROMPT_RENAME
+	);
+	if(code==KEY_N&&manager->control_pressed&&manager->shift_pressed)
+		return gui_file_manager_begin_prompt(
+			manager,GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY
+		);
+	if(code==KEY_C&&manager->control_pressed)
+		return gui_file_manager_begin_prompt(
+			manager,GUI_FILE_MANAGER_PROMPT_COPY
+		);
+	if(code==KEY_X&&manager->control_pressed)
+		return gui_file_manager_begin_prompt(
+			manager,GUI_FILE_MANAGER_PROMPT_MOVE
+		);
 	if(code==KEY_H&&manager->control_pressed)
 		return file_manager_input_dispatch(
 			manager,GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,0
@@ -335,6 +358,7 @@ static int file_manager_pointer_motion(
 static void file_manager_input_reset(gui_file_manager*manager){
 	manager->shift_pressed=false;
 	manager->control_pressed=false;
+	manager->alt_pressed=false;
 	manager->pointer_down=false;
 	manager->pointer_toolbar=false;
 	manager->pointer_index=SIZE_MAX;

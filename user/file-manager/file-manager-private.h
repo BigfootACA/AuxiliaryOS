@@ -48,6 +48,8 @@ extern int gui_file_manager_set_error(
 	gui_file_manager*manager,const char*operation,const char*path,int code
 );
 extern int gui_file_manager_reload_after_operation(gui_file_manager*manager);
+extern int file_manager_prompt_init(gui_file_manager*manager);
+extern int file_manager_prompt_key(gui_file_manager*manager,uint16_t code,int32_t value);
 extern bool gui_file_manager_confirmation_contains(
 	const gui_file_manager_confirmation*confirmation,size_t index
 );

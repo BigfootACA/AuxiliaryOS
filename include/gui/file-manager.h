@@ -9,6 +9,7 @@
 #include<gui/canvas.h>
 #include<gui/font.h>
 #include<gui/scroll.h>
+#include<gui/text-edit.h>
 #include<gui/theme.h>
 #include<sys/window.h>
 
@@ -30,12 +31,14 @@ typedef enum gui_file_manager_sort_direction gui_file_manager_sort_direction;
 typedef enum gui_file_manager_view_mode gui_file_manager_view_mode;
 typedef enum gui_file_manager_selection_mode gui_file_manager_selection_mode;
 typedef enum gui_file_manager_action gui_file_manager_action;
+typedef enum gui_file_manager_prompt_action gui_file_manager_prompt_action;
 typedef struct gui_file_manager_entry gui_file_manager_entry;
 typedef struct gui_file_manager_backend_ops gui_file_manager_backend_ops;
 typedef struct gui_file_manager_history gui_file_manager_history;
 typedef struct gui_file_manager_model gui_file_manager_model;
 typedef struct gui_file_manager_confirmation gui_file_manager_confirmation;
 typedef struct gui_file_manager_error gui_file_manager_error;
+typedef struct gui_file_manager_prompt gui_file_manager_prompt;
 typedef struct gui_file_manager_event gui_file_manager_event;
 typedef struct gui_file_manager gui_file_manager;
 
@@ -98,6 +101,13 @@ enum gui_file_manager_action{
 	GUI_FILE_MANAGER_ACTION_SELECT_NEXT,
 	GUI_FILE_MANAGER_ACTION_SELECT_PAGE_UP,
 	GUI_FILE_MANAGER_ACTION_SELECT_PAGE_DOWN,
+};
+
+enum gui_file_manager_prompt_action{
+	GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,
+	GUI_FILE_MANAGER_PROMPT_RENAME,
+	GUI_FILE_MANAGER_PROMPT_COPY,
+	GUI_FILE_MANAGER_PROMPT_MOVE,
 };
 
 struct gui_file_manager_entry{
@@ -169,6 +179,13 @@ struct gui_file_manager_error{
 	char path[GUI_FILE_MANAGER_PATH_MAX];
 };
 
+struct gui_file_manager_prompt{
+	bool visible;
+	gui_file_manager_prompt_action action;
+	char text[GUI_FILE_MANAGER_PATH_MAX];
+	gui_text_edit edit;
+};
+
 struct gui_file_manager_event{
 	gui_file_manager_action action;
 	size_t index;
@@ -187,6 +204,7 @@ struct gui_file_manager{
 	gui_file_manager_history history;
 	gui_file_manager_confirmation confirmation;
 	gui_file_manager_error error;
+	gui_file_manager_prompt prompt;
 	char current_path[GUI_FILE_MANAGER_PATH_MAX];
 	uint64_t next_confirmation_token;
 	uint64_t source_order;
@@ -198,6 +216,8 @@ struct gui_file_manager{
 	uint64_t last_click_time;
 	bool shift_pressed;
 	bool control_pressed;
+	bool alt_pressed;
+	bool caps_lock;
 	bool touch_active;
 	uint32_t touch_slot;
 };
@@ -265,6 +285,11 @@ extern int gui_file_manager_handle_window_event(
 	uint32_t width,uint32_t height
 );
 extern void gui_file_manager_clear_error(gui_file_manager*manager);
+extern int gui_file_manager_begin_prompt(
+	gui_file_manager*manager,gui_file_manager_prompt_action action
+);
+extern int gui_file_manager_submit_prompt(gui_file_manager*manager);
+extern void gui_file_manager_cancel_prompt(gui_file_manager*manager);
 
 extern int gui_file_manager_create_directory(
 	gui_file_manager*manager,const char*name

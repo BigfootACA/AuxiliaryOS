@@ -272,9 +272,12 @@ static int file_manager_draw_dialog(
 	const gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect dialog;
-	char title[96],detail[GUI_FILE_MANAGER_NAME_MAX+64];
-	if(!manager->confirmation.visible&&!manager->error.visible)return 0;
+	gui_rect dialog,text_frame;
+	gui_point text_origin;
+	gui_size cursor_size={0};
+	char title[96]="File operation",detail[GUI_FILE_MANAGER_NAME_MAX+64];
+	if(!manager->confirmation.visible&&!manager->error.visible&&
+		!manager->prompt.visible)return 0;
 	dialog=(gui_rect){
 		frame->x+(int32_t)(frame->width/6),
 		frame->y+(int32_t)(frame->height/3),
@@ -284,7 +287,22 @@ static int file_manager_draw_dialog(
 	if(gui_canvas_fill_rect(canvas,&dialog,theme->surface_alt)<0||
 		gui_canvas_stroke_rect(canvas,&dialog,theme->border_width?:1,theme->focus)<0)
 		return -1;
-	if(manager->error.visible){
+	if(manager->prompt.visible){
+		switch(manager->prompt.action){
+		case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:
+			strlcpy(title,"Create folder",sizeof(title));
+			break;
+		case GUI_FILE_MANAGER_PROMPT_RENAME:
+			strlcpy(title,"Rename",sizeof(title));
+			break;
+		case GUI_FILE_MANAGER_PROMPT_COPY:
+			strlcpy(title,"Copy to",sizeof(title));
+			break;
+		case GUI_FILE_MANAGER_PROMPT_MOVE:
+			strlcpy(title,"Move to",sizeof(title));
+			break;
+		}
+	}else if(manager->error.visible){
 		snprintf(title,sizeof(title),"%s failed (%d)",
 			manager->error.operation,manager->error.code);
 		strlcpy(detail,manager->error.path,sizeof(detail));
@@ -296,6 +314,37 @@ static int file_manager_draw_dialog(
 	}
 	if(file_manager_draw_text(canvas,font,&dialog,
 		(gui_point){dialog.x+12,dialog.y+14},title,theme->foreground)<0)return -1;
+	if(manager->prompt.visible){
+		text_frame=(gui_rect){
+			dialog.x+12,
+			dialog.y+38,
+			dialog.width>24?dialog.width-24:0,
+			dialog.height>52?dialog.height-52:0,
+		};
+		if(gui_canvas_fill_rect(canvas,&text_frame,theme->surface)<0||
+			gui_canvas_stroke_rect(
+				canvas,&text_frame,theme->border_width?:1,theme->focus
+			)<0)return -1;
+		text_origin=(gui_point){text_frame.x+8,text_frame.y+8};
+		if(gui_font_measure(
+			font,manager->prompt.edit.text,manager->prompt.edit.cursor,&cursor_size
+		)<0)return -1;
+		if(cursor_size.width+16>text_frame.width)
+			text_origin.x-=(int32_t)(cursor_size.width+16-text_frame.width);
+		if(file_manager_draw_text(
+			canvas,font,&text_frame,text_origin,manager->prompt.edit.text,
+			theme->foreground
+		)<0)return -1;
+		{
+			gui_rect cursor={
+				text_origin.x+(int32_t)cursor_size.width,
+				text_origin.y,
+				1,
+				font->glyph_height,
+			};
+			return gui_canvas_fill_rect(canvas,&cursor,theme->foreground);
+		}
+	}
 	return file_manager_draw_text(canvas,font,&dialog,
 		(gui_point){dialog.x+12,dialog.y+34},detail,theme->muted);
 }

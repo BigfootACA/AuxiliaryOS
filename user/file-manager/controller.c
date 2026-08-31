@@ -53,6 +53,7 @@ int gui_file_manager_init(
 	};
 	gui_file_manager_model_init(&manager->model);
 	gui_file_manager_history_init(&manager->history);
+	if(file_manager_prompt_init(manager)<0)return -1;
 	manager->pointer_index=SIZE_MAX;
 	manager->pointer_action=(gui_file_manager_action)-1;
 	manager->last_click_index=SIZE_MAX;
@@ -65,6 +66,7 @@ int gui_file_manager_destroy(gui_file_manager*manager){
 	result=gui_file_manager_close_directory(manager);
 	manager->confirmation=(gui_file_manager_confirmation){0};
 	manager->error=(gui_file_manager_error){0};
+	gui_file_manager_cancel_prompt(manager);
 	return result;
 }
 
@@ -117,6 +119,7 @@ static int file_manager_replace_directory(
 	gui_file_manager_model_clear(&manager->model);
 	manager->model.page_start=0,manager->source_order=0;
 	manager->confirmation=(gui_file_manager_confirmation){0};
+	gui_file_manager_cancel_prompt(manager);
 	gui_file_manager_clear_error(manager);
 	if(remember&&gui_file_manager_history_push(
 		&manager->history,manager->current_path
@@ -369,6 +372,7 @@ int gui_file_manager_dispatch(
 	case GUI_FILE_MANAGER_ACTION_CONFIRM:
 		return gui_file_manager_confirm_delete(manager,event->token);
 	case GUI_FILE_MANAGER_ACTION_CANCEL:
+		gui_file_manager_cancel_prompt(manager);
 		gui_file_manager_cancel_confirmation(manager);
 		gui_file_manager_clear_error(manager);
 		return 1;
