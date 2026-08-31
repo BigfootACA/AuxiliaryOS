@@ -10,12 +10,11 @@
 #include<sys/window.h>
 
 static assistive_consumer assistive_main;
-static volatile int assistive_stopping;
+static volatile sig_atomic_t assistive_stopping;
 
 static void assistive_signal(int signal_number){
 	(void)signal_number;
 	assistive_stopping=1;
-	assistive_consumer_request_stop(&assistive_main);
 }
 
 static void assistive_usage(const char*name){
