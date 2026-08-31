@@ -16,8 +16,6 @@
 static uint64_t wm_now_ms(void);
 static void wm_sleep_ms(int milliseconds);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
-static int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
-static int wm_restack_frame(wm_state*state,wm_frame*frame);
 
 static int wm_frame_reserve(wm_state*state,size_t needed){
 	size_t old_capacity,next_capacity;
@@ -402,14 +400,15 @@ static int wm_present_frame_chrome(wm_frame*frame){
 
 static void wm_update_chrome_layout(wm_frame*frame){
 	lv_obj_t*bar;
-	uint32_t title_w;
+	uint32_t frame_w,title_w;
 	if(!frame)return;
+	if(!(frame_w=wm_frame_outer_width(frame)))return;
 	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
 	if(bar){
-		lv_obj_set_width(bar,(int32_t)frame->client_width);
+		lv_obj_set_width(bar,(int32_t)frame_w);
 		lv_obj_update_layout(bar);
 	}
-	title_w=frame->client_width>88U?frame->client_width-88U:8U;
+	title_w=frame_w>88U?frame_w-88U:8U;
 	if(frame->title_label)aux_lv_label_setup_ttf(
 		frame->title_label,NULL,(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
@@ -440,7 +439,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_set_user_data(screen,state);
 	lv_obj_set_style_bg_color(screen,lv_color_hex(0x3f4a5a),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	frame_w=frame->client_width;
+	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
 	title_w=frame_w>88U?frame_w-88U:8U;
 	bar=lv_obj_create(screen);
 	lv_obj_set_size(bar,(int32_t)frame_w,(int32_t)WM_TITLEBAR_HEIGHT);
@@ -504,7 +503,7 @@ static int wm_sync_client_into_frame(
 	int r;
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
-	wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
+	if(wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy)<0)return -1;
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
 	r=gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
@@ -579,7 +578,7 @@ int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 	}
 }
 
-static int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
+int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 	unsigned spins=0;
 	int r;
 	for(;;){
@@ -605,7 +604,7 @@ static int wm_manager_restack(wm_state*state,uint32_t id){
 	}
 }
 
-static int wm_restack_frame(wm_state*state,wm_frame*frame){
+int wm_restack_frame(wm_state*state,wm_frame*frame){
 	int r=0;
 	/*
 	 * Client first, then the titlebar. Compose paints higher z last, so the
@@ -637,6 +636,9 @@ static void wm_raise_if_focus_changed(wm_state*state){
 static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 	size_t index;
 	if(!state||!frame||!frame->alive)return;
+	if(state->border_drag.active&&
+		state->border_drag.client_id==frame->client_id)
+		state->border_drag=(wm_border_drag){0};
 	if(frame->window)aux_lv_window_destroy(frame->window);
 	for(index=0;index<state->frame_count;index++)
 		if(state->frames[index]==frame){
@@ -671,13 +673,19 @@ static int wm_create_frame(
 	}
 	state->frames[index]=frame;
 	frame->alive=true;
-	wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy);
+	if(wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy)<0){
+		saved=errno;
+		wm_destroy_frame(state,frame);
+		errno=saved;
+		return -1;
+	}
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
 	frame->client_id=client->id;
 	frame->client_x=cx;
 	frame->client_y=cy;
 	frame->client_width=client->width;
 	frame->client_height=client->height;
+	frame->client_border_width=client->border_width;
 	frame->visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	wm_frame_capture_normal(frame);
 	strlcpy(frame->title,client->title,sizeof(frame->title));
@@ -737,7 +745,9 @@ static int wm_update_frame(
 		wm_destroy_frame(state,frame);
 		return 0;
 	}
-	resized=frame->client_width!=client->width||frame->client_height!=client->height;
+	resized=frame->client_width!=client->width||
+		frame->client_height!=client->height||
+		frame->client_border_width!=client->border_width;
 	title_changed=strcmp(frame->title,client->title)!=0;
 	was_maximized=frame->maximized;
 	r=wm_sync_client_into_frame(state,frame,client);
@@ -1420,6 +1430,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	{
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
+			if(wm_handle_global_input(state,&event)<0)return -1;
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
 				event.type==WINDOW_EVENT_MANAGER_CHANGED){

@@ -22,12 +22,23 @@
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
 typedef struct wm_frame_geometry wm_frame_geometry;
+typedef struct wm_border_drag wm_border_drag;
 
 struct wm_frame_geometry{
 	int64_t x;
 	int64_t y;
 	uint32_t width;
 	uint32_t height;
+};
+
+struct wm_border_drag{
+	wm_frame_geometry origin;
+	uint32_t client_id;
+	uint32_t region;
+	uint32_t slot;
+	int64_t pointer_x;
+	int64_t pointer_y;
+	bool active;
 };
 
 struct wm_frame{
@@ -44,6 +55,7 @@ struct wm_frame{
 	int64_t client_y;
 	uint32_t client_width;
 	uint32_t client_height;
+	uint32_t client_border_width;
 	wm_frame_geometry normal;
 	bool normal_valid;
 	bool minimized;
@@ -84,6 +96,7 @@ struct wm_state{
 	uint32_t ime_target;
 	uint32_t shell_window_id;
 	bool locked;
+	wm_border_drag border_drag;
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
@@ -109,10 +122,11 @@ extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_apply_layout(wm_state*state);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
-extern void wm_frame_compute_geometry(
+extern int wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
 );
+extern uint32_t wm_frame_outer_width(const wm_frame*frame);
 extern void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
 );
@@ -129,10 +143,17 @@ extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame);
+extern int wm_frame_resize_border(
+	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
+	uint32_t region,int64_t delta_x,int64_t delta_y
+);
+extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height
 );
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
+extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
+extern int wm_restack_frame(wm_state*state,wm_frame*frame);
 
 #endif
