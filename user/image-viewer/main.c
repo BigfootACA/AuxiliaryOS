@@ -65,7 +65,7 @@ static int image_viewer_parse_options(
 	int option;
 	while((option=getopt_long(argc,argv,"d:f1z:r:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(image_viewer_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1U,&settings->output)<0)
+		if(image_viewer_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&settings->output)<0)
 			return -1;
 		break;
 	case 'f':settings->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_FIT;break;
