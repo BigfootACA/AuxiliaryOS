@@ -120,7 +120,7 @@ static int text_editor_parse_options(
 	int option;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(text_editor_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,output)<0)return -1;
+		if(text_editor_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,output)<0)return -1;
 		break;
 	case 'h':text_editor_usage(argv[0]);return 1;
 	default:return -1;
