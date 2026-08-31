@@ -331,6 +331,17 @@ int wm_frame_restore_placement(wm_state*state,wm_frame*frame){
 	return 0;
 }
 
+int wm_frame_restore_or_minimize(wm_state*state,wm_frame*frame){
+	if(!state||!frame){errno=EINVAL;return -1;}
+	if(frame->minimized){errno=EBUSY;return -1;}
+	if(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE){
+		if(wm_frame_restore_placement(state,frame)<0)return -1;
+		return WM_RESTORE_RESULT_RESTORED;
+	}
+	if(wm_frame_minimize(state,frame)<0)return -1;
+	return WM_RESTORE_RESULT_MINIMIZED;
+}
+
 int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame){
 	wm_frame_geometry current,target;
 	bool preserve_normal;

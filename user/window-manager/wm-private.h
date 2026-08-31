@@ -151,6 +151,7 @@ extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore_placement(wm_state*state,wm_frame*frame);
+extern int wm_frame_restore_or_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_snap(
 	wm_state*state,wm_frame*frame,wm_frame_snap snap
