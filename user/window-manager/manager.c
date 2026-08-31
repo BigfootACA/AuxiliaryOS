@@ -298,15 +298,17 @@ static void wm_frame_drag_event(lv_event_t*event){
 		frame->drag_moved=false;
 		return;
 	}
-	if(code==LV_EVENT_RELEASED){
-		frame->pressing=false;
-		frame->dragging=false;
-		return;
-	}
-	if(code!=LV_EVENT_PRESSED&&code!=LV_EVENT_PRESSING)return;
+	if(code!=LV_EVENT_PRESSED&&code!=LV_EVENT_PRESSING&&
+		code!=LV_EVENT_RELEASED)return;
 	aux_lv_window_get_pointer(frame->window,&lx,&ly,NULL);
 	gx=frame->client_x+(int64_t)lx;
 	gy=frame->client_y-(int64_t)WM_TITLEBAR_HEIGHT+(int64_t)ly;
+	if(code==LV_EVENT_RELEASED){
+		frame->pressing=false;
+		frame->dragging=false;
+		if(frame->drag_moved)(void)wm_frame_snap_at_edge(state,frame,gx,gy);
+		return;
+	}
 	if(code==LV_EVENT_PRESSED){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;

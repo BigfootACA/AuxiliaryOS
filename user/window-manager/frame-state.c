@@ -387,3 +387,25 @@ int wm_frame_toggle_snap(
 	frame->chrome_pending=true;
 	return 0;
 }
+
+int wm_frame_snap_at_edge(
+	wm_state*state,wm_frame*frame,int64_t pointer_x,int64_t pointer_y
+){
+	uint64_t x,y;
+	int r;
+	if(!state||!frame){errno=EINVAL;return -1;}
+	if(state->mobile_layout)return 0;
+	if(pointer_x<0||pointer_y<0||
+		(uint64_t)pointer_x>=state->output_width||
+		(uint64_t)pointer_y>=state->output_height)return 0;
+	x=(uint64_t)pointer_x;
+	y=(uint64_t)pointer_y;
+	if(y<WM_EDGE_SNAP_THRESHOLD)
+		r=wm_frame_toggle_maximize(state,frame);
+	else if(x<WM_EDGE_SNAP_THRESHOLD)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_LEFT);
+	else if((uint64_t)state->output_width-x<=WM_EDGE_SNAP_THRESHOLD)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_RIGHT);
+	else return 0;
+	return r<0?-1:1;
+}

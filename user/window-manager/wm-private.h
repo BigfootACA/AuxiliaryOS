@@ -16,6 +16,7 @@
 #define WM_INITIAL_IPC_CAPACITY 8U
 #define WM_IPC_LISTEN_BACKLOG 128
 #define WM_DOUBLE_CLICK_MS 400U
+#define WM_EDGE_SNAP_THRESHOLD 16U
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
 
@@ -153,6 +154,9 @@ extern int wm_frame_restore_placement(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame);
 extern int wm_frame_toggle_snap(
 	wm_state*state,wm_frame*frame,wm_frame_snap snap
+);
+extern int wm_frame_snap_at_edge(
+	wm_state*state,wm_frame*frame,int64_t pointer_x,int64_t pointer_y
 );
 extern int wm_frame_resize_border(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
