@@ -196,6 +196,16 @@ int gui_wm_client_toggle_maximize(
 	return wm_transact(socket_path,&request,NULL,0,NULL);
 }
 
+int gui_wm_client_snap_left(const char*socket_path,uint32_t window_id){
+	struct wm_request request={.type=WM_MSG_SNAP_LEFT,.window_id=window_id};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
+int gui_wm_client_snap_right(const char*socket_path,uint32_t window_id){
+	struct wm_request request={.type=WM_MSG_SNAP_RIGHT,.window_id=window_id};
+	return wm_transact(socket_path,&request,NULL,0,NULL);
+}
+
 int gui_wm_client_show_desktop(const char*socket_path){
 	struct wm_request request={.type=WM_MSG_SHOW_DESKTOP};
 	return wm_transact(socket_path,&request,NULL,0,NULL);
