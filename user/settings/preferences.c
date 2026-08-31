@@ -1,9 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"preferences.h"
+#include<gui/wm-protocol.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+
+int settings_preferences_wm_socket(
+	unsigned output,const char*override_path,char*path,size_t path_size
+){
+	int written;
+	if(!path||!path_size||(override_path&&!override_path[0])){errno=EINVAL;return -1;}
+	if(override_path)written=snprintf(path,path_size,"%s",override_path);
+	else if(output)written=snprintf(path,path_size,"%s.%u",WM_SOCKET_DEFAULT,output);
+	else written=snprintf(path,path_size,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=path_size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
 
 uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase){
 	if(dpi<SETTINGS_PREFERENCES_DPI_MIN)return SETTINGS_PREFERENCES_DPI_MIN;

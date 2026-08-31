@@ -13,12 +13,13 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/un.h>
 #include<unistd.h>
 
 typedef struct settings_ctx{
 	shell_prefs prefs;
 	lv_obj_t*screen;
-	const char*socket_path;
+	char socket_path[UNIX_PATH_MAX];
 	char status[128];
 	int32_t row_y;
 	unsigned output;
@@ -471,21 +472,25 @@ int main(int argc,char**argv){
 		.blit=settings_blit,
 		.click=settings_click,
 	};
+	const char*socket_override=NULL;
 	int opt,rc;
 	shell_prefs_init(&settings_main.prefs);
 	if(shell_prefs_load(&settings_main.prefs,NULL)<0)
 		settings_status_error("Load settings",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	host.dpi=settings_main.prefs.dpi;
-	settings_main.socket_path=WM_SOCKET_DEFAULT;
 	while((opt=getopt_long(argc,argv,"d:s:h",opts,NULL))!=-1)switch(opt){
 	case 'd':if(parse_u(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){usage(argv[0]);return 2;}break;
-	case 's':if(!optarg[0]){usage(argv[0]);return 2;}settings_main.socket_path=optarg;break;
+	case 's':if(!optarg[0]){usage(argv[0]);return 2;}socket_override=optarg;break;
 	case OPT_ONCE:host.once=true;break;
 	case 'h':usage(argv[0]);return 0;
 	default:usage(argv[0]);return 2;
 	}
 	if(optind!=argc){usage(argv[0]);return 2;}
+	if(settings_preferences_wm_socket(
+		host.output,socket_override,settings_main.socket_path,
+		sizeof(settings_main.socket_path)
+	)<0){fprintf(stderr,"settings: socket path: %s\n",strerror(errno));return 2;}
 	settings_main.output=host.output;
 	rc=aux_lv_app_run(&host);
 	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}

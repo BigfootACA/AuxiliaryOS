@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/un.h>
 
 #define MOCK_WINDOW_FD 70
 #define MOCK_WIDTH 800U
@@ -70,6 +71,31 @@ static const settings_preferences_ops mock_preferences_ops={
 	.save=mock_preferences_save,
 	.notify=mock_preferences_notify,
 };
+
+static void test_preferences_wm_socket(void){
+	char path[UNIX_PATH_MAX],long_path[UNIX_PATH_MAX+1];
+	check(settings_preferences_wm_socket(
+		0,NULL,path,sizeof(path)
+	)==0&&!strcmp(path,"/tmp/wm.sock"),
+		"default settings notifications target the primary output manager");
+	check(settings_preferences_wm_socket(
+		17,NULL,path,sizeof(path)
+	)==0&&!strcmp(path,"/tmp/wm.sock.17"),
+		"nonzero outputs select their matching window-manager socket");
+	check(settings_preferences_wm_socket(
+		17,"/run/custom-settings.sock",path,sizeof(path)
+	)==0&&!strcmp(path,"/run/custom-settings.sock"),
+		"an explicit settings socket overrides output-derived routing");
+	errno=0;
+	check(settings_preferences_wm_socket(
+		0,"",path,sizeof(path)
+	)<0&&errno==EINVAL,"empty explicit settings sockets are rejected");
+	memset(long_path,'x',sizeof(long_path)-1),long_path[sizeof(long_path)-1]=0;
+	errno=0;
+	check(settings_preferences_wm_socket(
+		0,long_path,path,sizeof(path)
+	)<0&&errno==ENAMETOOLONG,"settings socket paths cannot exceed the UNIX ABI limit");
+}
 
 static void test_preferences_commit(void){
 	shell_prefs current,previous;
@@ -441,6 +467,7 @@ static void test_window_lifecycle(void){
 }
 
 int main(void){
+	test_preferences_wm_socket();
 	test_preferences_commit();
 	test_model();
 	test_layout_and_events();

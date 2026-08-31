@@ -19,6 +19,9 @@ struct settings_preferences_ops{
 	int(*notify)(void*opaque);
 };
 
+extern int settings_preferences_wm_socket(
+	unsigned output,const char*override_path,char*path,size_t path_size
+);
 extern int settings_preferences_commit(
 	shell_prefs*current,const shell_prefs*previous,
 	const settings_preferences_ops*ops,void*opaque,
