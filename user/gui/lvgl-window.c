@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/wm-protocol.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -455,9 +456,9 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.y=options->y,
 		.width=options->width,
 		.height=options->height,
-		.border_width=0,
+		.border_width=options->decorated?WM_BORDER_WIDTH:0,
 		.format=format,
-		.border_argb=0,
+		.border_argb=options->decorated?0xff3f4a5aU:0,
 		.opacity=UINT8_MAX,
 		.cookie=1,
 	};

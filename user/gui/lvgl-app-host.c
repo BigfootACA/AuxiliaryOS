@@ -104,6 +104,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.height=host->height,
 		.dpi=host->dpi?host->dpi:prefs.dpi,
 		.title=gui_i18n_tr(host->title),
+		.decorated=true,
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,

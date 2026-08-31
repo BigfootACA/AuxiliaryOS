@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
+#include<gui/wm-protocol.h>
 #include<gui/window-client.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -255,6 +256,7 @@ int main(void){
 		.width=320,
 		.height=240,
 		.title="lvgl-selftest",
+		.decorated=true,
 		.ops=&mock_ops,
 		.ops_opaque=&mock,
 		.event_observer=observe_window_event,
@@ -265,8 +267,8 @@ int main(void){
 	check(aux_lv_init()==0,"lvgl initializes");
 	window=aux_lv_window_create(&options);
 	check(window!=NULL&&aux_lv_window_id(window)==42&&mock.created&&
-		mock.info.border_width==0,
-		"aux_lv_window creates a borderless surface");
+		mock.info.border_width==WM_BORDER_WIDTH,
+		"aux_lv_window creates the requested standard decoration border");
 	screen=aux_lv_window_screen(window);
 	check(screen!=NULL,"active LVGL screen is available");
 	button=lv_button_create(screen);
