@@ -168,6 +168,21 @@ static void terminal_load_active_state(
 	terminal->saved_wrap_pending=state->saved_wrap_pending;
 }
 
+static void terminal_copy_tab_stops(
+	gui_terminal*destination,const gui_terminal*source
+){
+	size_t columns=destination->columns<source->columns?
+		destination->columns:source->columns;
+	size_t words=columns/64,remainder=columns%64;
+	for(size_t word=0;word<words;word++)
+		destination->tab_stops[word]=source->tab_stops[word];
+	if(remainder){
+		uint64_t mask=(UINT64_C(1)<<remainder)-1;
+		destination->tab_stops[words]=
+			(destination->tab_stops[words]&~mask)|(source->tab_stops[words]&mask);
+	}
+}
+
 static void terminal_copy_parser_state(
 	gui_terminal*destination,const gui_terminal*source,size_t removed_rows
 ){
@@ -206,6 +221,7 @@ static void terminal_copy_parser_state(
 	destination->mouse_mode=source->mouse_mode;
 	destination->mouse_sgr=source->mouse_sgr;
 	destination->scroll_sequence=source->scroll_sequence;
+	terminal_copy_tab_stops(destination,source);
 	terminal_adjust_buffer_state(
 		&primary,destination->columns,destination->rows,
 		source->columns,source->rows,removed_rows,source->origin_mode
@@ -346,7 +362,7 @@ int terminal_app_feed_output(
 		bool alternate=app->screen.alternate_active;
 		bool snapshot=!alternate&&!app->screen.scroll_top&&
 			app->screen.scroll_bottom==app->screen.rows&&
-			(bytes[index]=='\n'||bytes[index]=='\t'||bytes[index]=='D'||bytes[index]=='E'||
+			(bytes[index]=='\n'||bytes[index]=='D'||bytes[index]=='E'||
 			bytes[index]=='S'||(bytes[index]>=0x20&&
 			app->screen.cursor_column+1==app->screen.columns));
 		if(snapshot)for(size_t row=0;row<app->screen.rows;row++)

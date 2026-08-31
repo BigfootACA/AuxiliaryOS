@@ -76,6 +76,10 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static bool terminal_test_tab_stop(const gui_terminal*terminal,size_t column){
+	return (terminal->tab_stops[column/64]&(UINT64_C(1)<<(column%64)))!=0;
+}
+
 static void mock_reset(void){
 	memset(&mock,0,sizeof(mock));
 	mock.caps=(struct window_ioctl_caps){
@@ -566,6 +570,25 @@ static void test_delayed_wrap_scrollback(void){
 	check(terminal_app_destroy(&app)==0,"delayed-wrap resize fixture tears down cleanly");
 }
 
+static void test_tab_stop_resize(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	config.columns=12,config.rows=2,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,12,2)==0&&
+		terminal_app_feed_output(
+			&app,"\033[1;6H\033H\033[1;9H\033[g",
+			sizeof("\033[1;6H\033H\033[1;9H\033[g")-1
+		)==0&&terminal_test_tab_stop(&app.screen,5)&&
+		!terminal_test_tab_stop(&app.screen,8)&&terminal_app_resize_screen(&app,20,2)==0&&
+		terminal_test_tab_stop(&app.screen,5)&&!terminal_test_tab_stop(&app.screen,8)&&
+		terminal_test_tab_stop(&app.screen,16),
+		"resize preserves overlapping custom tab stops and initializes added columns");
+	check(terminal_app_destroy(&app)==0,"tab-stop resize fixture tears down cleanly");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -849,6 +872,7 @@ int main(void){
 	test_scroll_region_resize();
 	test_index_scrollback();
 	test_delayed_wrap_scrollback();
+	test_tab_stop_resize();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();
