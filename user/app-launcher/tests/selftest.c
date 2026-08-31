@@ -84,6 +84,7 @@ static void test_builtin_associations(void){
 	gui_app_launcher_options options={.display=WINDOW_OUTPUT_INDEX_MAX,.pass_display=true};
 	launcher_mock mock;
 	static const uint8_t bmp[]={0x42,0x4d,0,0};
+	static const uint8_t png[]={0x89,'P','N','G','\r','\n',0x1a,'\n',0,0};
 	static const uint8_t binary[]={0,1,2,3};
 	launch(&mock,"/pictures/-cover.unknown",S_IFREG|0644,bmp,sizeof(bmp),NULL,&options);
 	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
@@ -96,6 +97,20 @@ static void test_builtin_associations(void){
 	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
 		!strcmp(mock.request.media_type,"image/x-portable-anymap"),
 		"case-insensitive PNM extension selects image viewer");
+	launch(&mock,"/pictures/-capture.unknown",S_IFREG|0644,png,sizeof(png),NULL,&options);
+	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
+		!strcmp(mock.request.media_type,"image/png")&&
+		!strcmp(mock.arguments[2],"4294967294")&&
+		!strcmp(mock.arguments[4],"/pictures/-capture.unknown"),
+		"PNG magic selects the output-bound image viewer");
+	launch(&mock,"/pictures/PORTRAIT.JPEG",S_IFREG|0644,binary,sizeof(binary),NULL,NULL);
+	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
+		!strcmp(mock.request.media_type,"image/jpeg"),
+		"case-insensitive JPEG extension selects image viewer");
+	launch(&mock,"/pictures/photo.bin",S_IFREG|0644,(uint8_t[]){0xff,0xd8,0xff},3,NULL,NULL);
+	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
+		!strcmp(mock.request.media_type,"image/jpeg"),
+		"JPEG magic selects image viewer without a filename extension");
 	launch(&mock,"/notes/README",S_IFREG|0644,"hello\n",6,NULL,NULL);
 	check(!strcmp(mock.request.program,"/bin/text-editor")&&
 		!strcmp(mock.request.media_type,"text/plain"),

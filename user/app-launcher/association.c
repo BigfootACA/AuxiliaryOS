@@ -7,6 +7,8 @@
 #include<sys/stat.h>
 
 static const char*const launcher_bmp_extensions[]={"bmp","dib"};
+static const char*const launcher_png_extensions[]={"png"};
+static const char*const launcher_jpeg_extensions[]={"jpg","jpeg","jpe"};
 static const char*const launcher_pnm_extensions[]={"pbm","pgm","ppm","pnm"};
 static const char*const launcher_text_extensions[]={
 	"txt","text","md","markdown","log","c","h","cc","cpp","cxx","hh",
@@ -26,6 +28,20 @@ static const gui_app_association launcher_default_associations[]={
 		.media_type="image/x-portable-anymap",
 		.extensions=launcher_pnm_extensions,
 		.extension_count=sizeof(launcher_pnm_extensions)/sizeof(launcher_pnm_extensions[0]),
+		.handler="/bin/image-viewer",
+		.graphical=true,
+	},
+	{
+		.media_type="image/png",
+		.extensions=launcher_png_extensions,
+		.extension_count=sizeof(launcher_png_extensions)/sizeof(launcher_png_extensions[0]),
+		.handler="/bin/image-viewer",
+		.graphical=true,
+	},
+	{
+		.media_type="image/jpeg",
+		.extensions=launcher_jpeg_extensions,
+		.extension_count=sizeof(launcher_jpeg_extensions)/sizeof(launcher_jpeg_extensions[0]),
 		.handler="/bin/image-viewer",
 		.graphical=true,
 	},
@@ -76,10 +92,14 @@ static bool launcher_sample_is_text(const gui_app_launcher_file_info*info){
 }
 
 static const char*launcher_detect_media_type(const gui_app_launcher_file_info*info){
+	static const uint8_t png_signature[]={0x89,'P','N','G','\r','\n',0x1a,'\n'};
 	if(info->media_type&&info->media_type[0])return info->media_type;
 	if(info->sample_size>=2&&info->sample[0]=='B'&&info->sample[1]=='M')return "image/bmp";
 	if(info->sample_size>=2&&info->sample[0]=='P'&&info->sample[1]>='1'&&info->sample[1]<='6')
 		return "image/x-portable-anymap";
+	if(info->sample_size>=sizeof(png_signature)&&
+		!memcmp(info->sample,png_signature,sizeof(png_signature)))return "image/png";
+	if(info->sample_size>=2&&info->sample[0]==0xff&&info->sample[1]==0xd8)return "image/jpeg";
 	if(launcher_sample_is_text(info))return "text/plain";
 	return "application/octet-stream";
 }
