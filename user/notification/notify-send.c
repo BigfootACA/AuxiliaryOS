@@ -3,15 +3,18 @@
 #include"notification-private.h"
 #include<errno.h>
 #include<getopt.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 typedef struct notify_send_options notify_send_options;
 
 struct notify_send_options{
 	notification_message message;
 	const char*socket_path;
+	int id_fd;
 	bool print_id;
 };
 
@@ -27,6 +30,7 @@ static void notify_send_usage(const char*name){
 		"  -h, --hint=TYPE:NAME:VALUE\n"
 		"                             display a primitive hint as NAME=VALUE\n"
 		"  -p, --print-id            print the assigned notification ID\n"
+		"      --id-fd=FD            write the assigned notification ID to FD\n"
 		"  -r, --replace-id=ID       replace an active notification\n"
 		"  -d, --display=INDEX       select /dev/windowINDEX\n"
 		"  -s, --socket=PATH         connect to PATH (default: %s)\n"
@@ -114,6 +118,33 @@ static int notify_send_unsupported(const char*name){
 	return -1;
 }
 
+static int notify_send_id_fd(const char*text,int*fd){
+	uint32_t value;
+	if(notify_send_unsigned(text,INT_MAX,&value)<0)return -1;
+	*fd=(int)value;
+	return 0;
+}
+
+static int notify_send_write_all(int fd,const void*buffer,size_t length){
+	const uint8_t*cursor=buffer;
+	size_t written=0;
+	while(written<length){
+		ssize_t result=write(fd,cursor+written,length-written);
+		if(result>0){written+=(size_t)result;continue;}
+		if(result<0&&errno==EINTR)continue;
+		if(!result)errno=EIO;
+		return -1;
+	}
+	return 0;
+}
+
+static int notify_send_write_id(int fd,uint32_t id){
+	char buffer[16];
+	int length=snprintf(buffer,sizeof(buffer),"%u\n",id);
+	if(length<0||(size_t)length>=sizeof(buffer)){errno=EOVERFLOW;return -1;}
+	return notify_send_write_all(fd,buffer,(size_t)length);
+}
+
 static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	enum{
 		NOTIFY_OPT_HELP=256,NOTIFY_OPT_ID_FD,NOTIFY_OPT_SELECTED_ACTION_FD,
@@ -160,7 +191,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	case 'i':case 'n':return notify_send_unsupported("icon metadata");
 	case 'w':return notify_send_unsupported("--wait reply semantics");
 	case 'A':return notify_send_unsupported("--action");
-	case NOTIFY_OPT_ID_FD:return notify_send_unsupported("--id-fd");
+	case NOTIFY_OPT_ID_FD:if(notify_send_id_fd(optarg,&options->id_fd)<0)return -1;break;
 	case NOTIFY_OPT_SELECTED_ACTION_FD:return notify_send_unsupported("--selected-action-fd");
 	case NOTIFY_OPT_ACTIVATION_TOKEN_FD:return notify_send_unsupported("--activation-token-fd");
 	case NOTIFY_OPT_HELP:notify_send_usage(argv[0]);return 1;
@@ -176,7 +207,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 }
 
 int main(int argc,char**argv){
-	notify_send_options options={.socket_path=NOTIFICATION_SOCKET_DEFAULT};
+	notify_send_options options={.socket_path=NOTIFICATION_SOCKET_DEFAULT,.id_fd=-1};
 	uint32_t id;
 	int parsed;
 	notification_message_init(&options.message);
@@ -194,5 +225,9 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(options.print_id)printf("%u\n",id);
+	if(options.id_fd>=0&&notify_send_write_id(options.id_fd,id)<0){
+		fprintf(stderr,"notify-send: --id-fd: %s\n",strerror(errno));
+		return 1;
+	}
 	return 0;
 }
