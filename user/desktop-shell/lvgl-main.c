@@ -9,6 +9,7 @@
 #include"launcher-apps.h"
 #include"launcher-page.h"
 #include"lock.h"
+#include"notification-store.h"
 #include"icons.h"
 #include"wallpaper.h"
 #include<gui/lvgl-window.h>
@@ -34,7 +35,7 @@
 
 #define SHELL_INITIAL_DESKTOPS 8U
 #define SHELL_STACK_MAX 8U
-#define SHELL_SHADE_NOTIFS 8U
+#define SHELL_SHADE_NOTIFS DESKTOP_SHELL_NOTIFICATION_CAPACITY
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
 #define SHELL_LAUNCHER_WIDTH 360U
@@ -84,12 +85,6 @@ typedef struct shell_theme{
 	lv_color_t accent_text;
 }shell_theme;
 
-typedef struct shell_notif{
-	char title[64];
-	char body[96];
-	bool used;
-}shell_notif;
-
 typedef struct shell_launcher_layout{
 	desktop_shell_launcher_page page;
 	gui_rect query;
@@ -101,6 +96,7 @@ typedef struct shell_launcher_layout{
 typedef struct shell_state{
 	unsigned output;
 	const char*socket_path;
+	const char*notification_socket_path;
 	aux_lv_window*window;
 	aux_lv_window*launcher_window;
 	shell_prefs prefs;
@@ -163,8 +159,8 @@ typedef struct shell_state{
 	char active_title[64];
 	uint64_t task_signature;
 	bool task_signature_valid;
-	shell_notif notifs[SHELL_SHADE_NOTIFS];
-	size_t notif_count;
+	desktop_shell_notification_store notifications;
+	notification_summary notification_scratch[DESKTOP_SHELL_NOTIFICATION_CAPACITY];
 	bool qs_wifi;
 	bool qs_bt;
 	bool qs_mute;
@@ -1471,24 +1467,19 @@ static void shell_filter_apps(shell_state*state){
 	desktop_shell_launcher_apps_filter(&state->apps,state->search_query);
 }
 
-static void shell_seed_notifs(shell_state*state){
-	if(state->notif_count)return;
-	strncpy(state->notifs[0].title,"Welcome",sizeof(state->notifs[0].title)-1);
-	strncpy(
-		state->notifs[0].body,"Pull down the status bar for quick settings.",
-		sizeof(state->notifs[0].body)-1
-	);
-	state->notifs[0].used=true;
-	strncpy(state->notifs[1].title,"System",sizeof(state->notifs[1].title)-1);
-	strncpy(
-		state->notifs[1].body,"Mobile shell chrome reserves status and nav bars.",
-		sizeof(state->notifs[1].body)-1
-	);
-	state->notifs[1].used=true;
-	state->notif_count=2;
-	state->qs_wifi=true;
-	state->qs_bt=false;
-	state->qs_mute=false;
+static bool shell_poll_notifications(shell_state*state){
+	size_t count;
+	bool changed;
+	if(notification_client_list(
+		state->notification_socket_path,state->output,state->notification_scratch,
+		DESKTOP_SHELL_NOTIFICATION_CAPACITY,&count
+	)<0)return false;
+	if(count>DESKTOP_SHELL_NOTIFICATION_CAPACITY)
+		count=DESKTOP_SHELL_NOTIFICATION_CAPACITY;
+	if(desktop_shell_notification_store_merge(
+		&state->notifications,state->notification_scratch,count,&changed
+	)<0)return false;
+	return changed;
 }
 
 static void shell_refresh_mobile_workspace(shell_state*state);
@@ -2527,8 +2518,8 @@ static void shell_refresh_status_bar(shell_state*state){
 	);
 	lv_label_set_text(state->status_icons,icons);
 	if(state->notif_badge){
-		if(state->notif_count){
-			snprintf(badge,sizeof(badge),"%zu",state->notif_count);
+		if(state->notifications.count){
+			snprintf(badge,sizeof(badge),"%zu",state->notifications.count);
 			lv_label_set_text(state->notif_badge,badge);
 			lv_obj_clear_flag(state->notif_badge,LV_OBJ_FLAG_HIDDEN);
 		}else lv_obj_add_flag(state->notif_badge,LV_OBJ_FLAG_HIDDEN);
@@ -2551,9 +2542,16 @@ static void shell_set_shade_open(shell_state*state,bool open){
 
 static void shell_dismiss_notif(lv_event_t*event){
 	uintptr_t index=(uintptr_t)lv_event_get_user_data(event);
-	if(index>=SHELL_SHADE_NOTIFS||!shell_main.notifs[index].used)return;
-	shell_main.notifs[index].used=false;
-	if(shell_main.notif_count)shell_main.notif_count--;
+	uint32_t id;
+	if(index>=shell_main.notifications.count)return;
+	id=shell_main.notifications.items[index].id;
+	if(notification_client_dismiss(
+		shell_main.notification_socket_path,shell_main.output,id
+	)<0&&errno!=ENOENT){
+		fprintf(stderr,"desktop-shell: dismiss notification: %s\n",strerror(errno));
+		return;
+	}
+	(void)desktop_shell_notification_store_dismiss(&shell_main.notifications,id);
 	shell_refresh_status_bar(&shell_main);
 	shell_refresh_shade(&shell_main);
 	(void)shell_present_blit(shell_main.window);
@@ -2594,10 +2592,19 @@ static void shell_cycle_theme(lv_event_t*event){
 }
 
 static void shell_clear_notifs(lv_event_t*event){
+	size_t index=0;
 	(void)event;
-	for(size_t index=0;index<SHELL_SHADE_NOTIFS;index++)
-		shell_main.notifs[index].used=false;
-	shell_main.notif_count=0;
+	while(index<shell_main.notifications.count){
+		uint32_t id=shell_main.notifications.items[index].id;
+		if(notification_client_dismiss(
+			shell_main.notification_socket_path,shell_main.output,id
+		)<0&&errno!=ENOENT){
+			fprintf(stderr,"desktop-shell: dismiss notification: %s\n",strerror(errno));
+			index++;
+			continue;
+		}
+		(void)desktop_shell_notification_store_dismiss(&shell_main.notifications,id);
+	}
 	shell_refresh_status_bar(&shell_main);
 	shell_refresh_shade(&shell_main);
 	(void)shell_present_blit(shell_main.window);
@@ -2665,6 +2672,7 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_center(label);
 	lv_obj_set_width(btn,LV_PCT(100));
 	lv_obj_add_event_cb(btn,shell_clear_notifs,LV_EVENT_CLICKED,NULL);
+	if(!state->notifications.count)lv_obj_add_state(btn,LV_STATE_DISABLED);
 	state->shade_clear=btn;
 	list=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(list,LV_PCT(100));
@@ -2674,9 +2682,8 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(list,6,0);
 	state->shade_list=list;
-	for(size_t index=0;index<SHELL_SHADE_NOTIFS;index++){
-		lv_obj_t*card,*title,*body,*close;
-		if(!state->notifs[index].used)continue;
+	for(size_t index=0;index<state->notifications.count;index++){
+		lv_obj_t*card,*header,*title,*body,*close;
 		card=lv_obj_create(list);
 		state->shade_notification_cards[index]=card;
 		lv_obj_set_width(card,LV_PCT(100));
@@ -2684,10 +2691,25 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
 		lv_obj_set_style_border_width(card,0,0);
 		lv_obj_set_style_pad_all(card,8,0);
-		title=lv_label_create(card);
-		lv_label_set_text(title,state->notifs[index].title);
-		lv_obj_align(title,LV_ALIGN_TOP_LEFT,0,0);
-		close=lv_button_create(card);
+		lv_obj_set_style_pad_row(card,4,0);
+		lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
+		header=lv_obj_create(card);
+		lv_obj_set_width(header,LV_PCT(100));
+		lv_obj_set_height(header,LV_SIZE_CONTENT);
+		lv_obj_set_style_bg_opa(header,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(header,0,0);
+		lv_obj_set_style_pad_all(header,0,0);
+		lv_obj_set_style_pad_column(header,6,0);
+		lv_obj_set_flex_flow(header,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(
+			header,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+		);
+		title=lv_label_create(header);
+		lv_label_set_text(title,state->notifications.items[index].title);
+		lv_label_set_long_mode(title,LV_LABEL_LONG_WRAP);
+		lv_obj_set_width(title,0);
+		lv_obj_set_flex_grow(title,1);
+		close=lv_button_create(header);
 		state->shade_notification_closes[index]=close;
 		{
 			lv_obj_t*x=lv_label_create(close);
@@ -2695,17 +2717,15 @@ static void shell_refresh_shade(shell_state*state){
 			lv_obj_center(x);
 		}
 		lv_obj_set_size(close,28,28);
-		lv_obj_align(close,LV_ALIGN_TOP_RIGHT,0,0);
 		lv_obj_add_event_cb(
 			close,shell_dismiss_notif,LV_EVENT_CLICKED,(void*)(uintptr_t)index
 		);
 		body=lv_label_create(card);
-		lv_label_set_text(body,state->notifs[index].body);
+		lv_label_set_text(body,state->notifications.items[index].body);
 		lv_label_set_long_mode(body,LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(body,LV_PCT(100));
-		lv_obj_align(body,LV_ALIGN_TOP_LEFT,0,28);
 	}
-	if(!state->notif_count){
+	if(!state->notifications.count){
 		lv_obj_t*empty=lv_label_create(list);
 		lv_label_set_text(empty,gui_i18n_tr("No notifications"));
 		lv_obj_set_style_text_color(empty,state->theme.muted,0);
@@ -3327,7 +3347,6 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	workspace_y=state->status_h;
 	workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1;
-	shell_seed_notifs(state);
 	state->shade_height=(int32_t)workspace_h;
 	if(state->shade_height<160)state->shade_height=160;
 	state->mobile_status=lv_obj_create(screen);
@@ -3918,17 +3937,18 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_CLEAR_ID,
 		DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
 		shell_accessibility_object_rect(state->shade_clear),"Clear notifications",
-		NULL,NULL,state->notif_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+		NULL,NULL,state->notifications.count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
 		focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,0
 	)<0)return -1;
-	for(size_t index=0;index<SHELL_SHADE_NOTIFS;index++){
-		if(!state->notifs[index].used||!state->shade_notification_cards[index])continue;
+	for(size_t index=0;index<state->notifications.count;index++){
+		if(!state->shade_notification_cards[index])continue;
 		if(shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
 			DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
 			shell_accessibility_object_rect(state->shade_notification_cards[index]),
-			state->notifs[index].title,state->notifs[index].body,NULL,0,0,
+			state->notifications.items[index].title,
+			state->notifications.items[index].body,NULL,0,0,
 			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
 		)<0)return -1;
 		if(state->shade_notification_closes[index]&&shell_accessibility_control(
@@ -3936,7 +3956,7 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 			DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
 			GUI_ACCESSIBILITY_ROLE_BUTTON,
 			shell_accessibility_object_rect(state->shade_notification_closes[index]),
-			"Dismiss",NULL,state->notifs[index].title,0,focus_activate,
+			"Dismiss",NULL,state->notifications.items[index].title,0,focus_activate,
 			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,index
 		)<0)return -1;
@@ -4092,7 +4112,7 @@ static int shell_publish_mobile_accessibility(shell_state*state){
 	)<0)return -1;
 	(void)snprintf(
 		status,sizeof(status),"%zu notification%s",
-		state->notif_count,state->notif_count==1?"":"s"
+		state->notifications.count,state->notifications.count==1?"":"s"
 	);
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_STATUS_ID,
@@ -4250,9 +4270,16 @@ static int shell_execute_accessibility_command(
 		shell_clear_notifs(NULL);
 		return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION:
-		if(index>=SHELL_SHADE_NOTIFS||!state->notifs[index].used){errno=ENOENT;return -1;}
-		state->notifs[index].used=false;
-		if(state->notif_count)state->notif_count--;
+		if(index>=state->notifications.count){errno=ENOENT;return -1;}
+		{
+			uint32_t id=state->notifications.items[index].id;
+			if(notification_client_dismiss(
+				state->notification_socket_path,state->output,id
+			)<0&&errno!=ENOENT)return -1;
+			if(desktop_shell_notification_store_dismiss(
+				&state->notifications,id
+			)<0)return -1;
+		}
 		break;
 	}
 	shell_refresh_status_bar(state);
@@ -4461,6 +4488,9 @@ int main(int argc,char**argv){
 	uint64_t last_refresh=0;
 	memset(&shell_main,0,sizeof(shell_main));
 	setvbuf(stderr,NULL,_IONBF,0);
+	desktop_shell_notification_store_init(&shell_main.notifications);
+	shell_main.notification_socket_path=NOTIFICATION_SOCKET_DEFAULT;
+	shell_main.qs_wifi=true;
 	shell_prefs_init(&shell_main.prefs);
 	(void)shell_prefs_load(&shell_main.prefs,NULL);
 	shell_prefs_init(&cutout_prefs);
@@ -4573,6 +4603,11 @@ int main(int argc,char**argv){
 	 * Open them on first show instead.
 	 */
 	aux_lv_window_become_default(shell_main.window);
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&shell_poll_notifications(&shell_main)){
+		shell_refresh_status_bar(&shell_main);
+		if(shell_main.shade_open)shell_refresh_shade(&shell_main);
+		(void)shell_present_blit(shell_main.window);
+	}
 	if(shell_open_inputs(&shell_main)<0){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: input: %s\n",strerror(errno));
@@ -4623,12 +4658,15 @@ int main(int argc,char**argv){
 			continue;
 		}
 		if(ms&&ms-last_refresh>=500){
+			bool notifications_changed=shell_poll_notifications(&shell_main);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 				shell_update_clock(&shell_main);
 				if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
 					!shell_main.shade_open)
 					shell_refresh_mobile_workspace(&shell_main);
 				else shell_refresh_status_bar(&shell_main);
+				if(notifications_changed&&shell_main.shade_open)
+					shell_refresh_shade(&shell_main);
 				shell_stock_refresh(shell_main.window);
 				(void)shell_present_blit(shell_main.window);
 			}else{
