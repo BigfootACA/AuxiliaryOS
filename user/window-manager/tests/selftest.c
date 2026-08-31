@@ -210,6 +210,10 @@ static void test_frame_request_dispatch(void){
 	check(wm_dispatch_frame_request(&state,WM_MSG_TOGGLE_MAXIMIZE,22)==0&&
 		mock.count==4&&frame.maximized,
 		"titlebar identifiers dispatch IPC maximization to the paired client frame");
+	memset(&mock,0,sizeof(mock));
+	check(wm_dispatch_frame_request(&state,WM_MSG_SNAP_RIGHT,11)==0&&
+		mock.count==4&&!frame.maximized&&frame.snap==WM_FRAME_SNAP_RIGHT,
+		"client identifiers dispatch IPC snapping while preserving paired frame state");
 }
 
 static void test_border_input(void){
@@ -326,6 +330,58 @@ static void test_decorated_maximize(void){
 		"decorated maximization fills the workspace with border-inclusive outer geometry");
 }
 
+static void test_snap_placement(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+	};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=801;
+	state.output_height=600;
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0&&
+		mock.count==4&&wm_mock_move(&mock,0,22,0,40)&&
+		wm_mock_move(&mock,1,11,0,68)&&
+		wm_mock_resize(&mock,2,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,3,11,392,524)&&
+		frame.snap==WM_FRAME_SNAP_LEFT&&!frame.maximized&&frame.normal_valid&&
+		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
+		frame.normal.height==300,
+		"left snap preserves floating geometry and fits the decorated outer window into half the workspace");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
+		mock.count==4&&wm_mock_move(&mock,0,22,400,40)&&
+		wm_mock_move(&mock,1,11,400,68)&&
+		wm_mock_resize(&mock,2,22,401,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,3,11,393,524)&&
+		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.normal.x==100,
+		"opposite snap uses the odd workspace remainder without replacing floating geometry");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
+		mock.count==4&&wm_mock_move(&mock,0,22,100,92)&&
+		wm_mock_move(&mock,1,11,100,120)&&
+		wm_mock_resize(&mock,2,22,408,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,3,11,400,300)&&
+		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
+		"repeating the same snap direction restores the exact floating geometry");
+	errno=0;
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_NONE)<0&&
+		errno==EINVAL,"snap placement rejects an invalid direction");
+	memset(&mock,0,sizeof(mock));
+	state.output_width=200;
+	errno=0;
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)<0&&
+		errno==ENOSPC&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE,
+		"snap placement rejects a half workspace that cannot fit the minimum decorated content area");
+}
+
 static void test_maximize_rollback(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -379,6 +435,7 @@ int main(void){
 	test_frame_request_dispatch();
 	test_border_input();
 	test_decorated_maximize();
+	test_snap_placement();
 	test_maximize_rollback();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
