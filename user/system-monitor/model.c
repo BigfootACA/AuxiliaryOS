@@ -17,6 +17,14 @@ static uint64_t system_monitor_saturating_sub(uint64_t first,uint64_t second){
 	return first<second?0:first-second;
 }
 
+static void system_monitor_schedule_refresh(
+	system_monitor_model*model,uint64_t fallback
+){
+	uint64_t now;
+	if(model->backend->now_ms(model->backend_opaque,&now)<0)now=fallback;
+	model->next_refresh_ms=system_monitor_saturating_add(now,model->interval_ms);
+}
+
 static uint32_t system_monitor_ratio_basis_points(
 	uint64_t numerator,uint64_t denominator
 ){
@@ -268,7 +276,6 @@ int system_monitor_model_init(
 }
 
 int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refresh){
-	uint64_t now;
 	pid_t selected_pid=-1;
 	uint64_t selected_start=0;
 	size_t old_selected;
@@ -282,8 +289,11 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 	}
 	old_selected=model->selected_view;
 	if(model->backend->snapshot(model->backend_opaque,&model->pending)<0){
-		snprintf(model->error,sizeof(model->error),"snapshot failed: %s",strerror(errno));
+		int saved=errno?:EIO;
+		snprintf(model->error,sizeof(model->error),"snapshot failed: %s",strerror(saved));
+		system_monitor_schedule_refresh(model,model->next_refresh_ms);
 		model->dirty=true;
+		errno=saved;
 		return -1;
 	}
 	system_monitor_apply_metrics(model);
@@ -293,8 +303,7 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 	model->snapshot=model->pending;
 	model->previous_captured_ms=model->snapshot.captured_ms;
 	model->valid=true,model->refresh_generation++;
-	if(model->backend->now_ms(model->backend_opaque,&now)<0)now=model->snapshot.captured_ms;
-	model->next_refresh_ms=system_monitor_saturating_add(now,model->interval_ms);
+	system_monitor_schedule_refresh(model,model->snapshot.captured_ms);
 	model->error[0]='\0';
 	system_monitor_rebuild_view(model,selected_pid,selected_start,old_selected);
 	model->dirty=true;

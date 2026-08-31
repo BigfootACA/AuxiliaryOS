@@ -162,6 +162,12 @@ static void test_model_refresh_and_view(void){
 	check(system_monitor_model_toggle_pause(&model)==1&&model.paused&&
 		system_monitor_model_refresh(&model,false)==0,
 		"pause suppresses automatic refresh without discarding data");
+	model.paused=false,backend.now_ms=3000;
+	errno=0;
+	check(system_monitor_model_refresh(&model,false)<0&&errno==EIO&&
+		model.valid&&model.refresh_generation==2&&model.snapshot.captured_ms==2000&&
+		model.next_refresh_ms==4000&&strstr(model.error,"snapshot failed"),
+		"snapshot failure preserves data and schedules a bounded retry");
 }
 
 static void test_signal_confirmation(void){
