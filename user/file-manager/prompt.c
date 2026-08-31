@@ -105,6 +105,7 @@ int gui_file_manager_begin_prompt(
 	if(result<0)return -1;
 	manager->prompt.visible=true;
 	manager->prompt.action=action;
+	manager->actions_menu_visible=false;
 	manager->confirmation=(gui_file_manager_confirmation){0};
 	gui_file_manager_clear_error(manager);
 	if(initial[0])

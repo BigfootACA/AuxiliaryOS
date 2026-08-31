@@ -18,9 +18,18 @@
 #define FILE_MANAGER_TOOLBAR_PADDING 8U
 #define FILE_MANAGER_TOOLBAR_SPACING 6U
 #define FILE_MANAGER_DOUBLE_CLICK_MS 500U
+#define FILE_MANAGER_ACTION_MENU_COLUMNS 2U
+#define FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT 28U
+#define FILE_MANAGER_ACTION_MENU_WIDTH 280U
+#define FILE_MANAGER_DIALOG_MARGIN 12U
+#define FILE_MANAGER_DIALOG_BUTTON_HEIGHT 28U
 
 typedef struct file_manager_posix_context file_manager_posix_context;
 typedef struct file_manager_accessibility file_manager_accessibility;
+typedef enum file_manager_control_operation file_manager_control_operation;
+typedef enum file_manager_pointer_target file_manager_pointer_target;
+typedef struct file_manager_control file_manager_control;
+typedef struct file_manager_layout file_manager_layout;
 
 #define FILE_MANAGER_ACCESSIBILITY_NODE_CAPACITY 300U
 #define FILE_MANAGER_ACCESSIBILITY_ROOT_ID UINT64_C(1)
@@ -31,7 +40,53 @@ typedef struct file_manager_accessibility file_manager_accessibility;
 #define FILE_MANAGER_ACCESSIBILITY_STATUS_ID UINT64_C(6)
 #define FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE UINT64_C(100)
 #define FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID UINT64_C(200)
+#define FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_ID UINT64_C(300)
+#define FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE UINT64_C(320)
+#define FILE_MANAGER_ACCESSIBILITY_DIALOG_ID UINT64_C(400)
+#define FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID UINT64_C(401)
+#define FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID UINT64_C(402)
+#define FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID UINT64_C(403)
 #define FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE UINT64_C(1000)
+
+enum file_manager_control_operation{
+	FILE_MANAGER_CONTROL_DISPATCH,
+	FILE_MANAGER_CONTROL_PROMPT,
+	FILE_MANAGER_CONTROL_TOGGLE_MENU,
+};
+
+enum file_manager_pointer_target{
+	FILE_MANAGER_POINTER_NONE,
+	FILE_MANAGER_POINTER_TOOLBAR,
+	FILE_MANAGER_POINTER_ACTION_MENU,
+	FILE_MANAGER_POINTER_CONTENT,
+	FILE_MANAGER_POINTER_DIALOG_CANCEL,
+	FILE_MANAGER_POINTER_DIALOG_ACCEPT,
+};
+
+struct file_manager_control{
+	const char*label;
+	uint32_t width;
+	file_manager_control_operation operation;
+	gui_file_manager_action action;
+	gui_file_manager_prompt_action prompt_action;
+};
+
+struct file_manager_layout{
+	gui_rect frame;
+	gui_rect toolbar;
+	gui_rect path;
+	gui_rect content;
+	gui_rect status;
+	gui_rect toolbar_controls[5];
+	size_t toolbar_count;
+	gui_rect action_menu;
+	gui_rect action_menu_controls[8];
+	size_t action_menu_count;
+	gui_rect dialog;
+	gui_rect dialog_field;
+	gui_rect dialog_cancel;
+	gui_rect dialog_accept;
+};
 
 struct file_manager_accessibility{
 	gui_accessibility_node*nodes;
@@ -50,6 +105,27 @@ extern int gui_file_manager_set_error(
 extern int gui_file_manager_reload_after_operation(gui_file_manager*manager);
 extern int file_manager_prompt_init(gui_file_manager*manager);
 extern int file_manager_prompt_key(gui_file_manager*manager,uint16_t code,int32_t value);
+extern size_t file_manager_toolbar_control_count(void);
+extern const file_manager_control*file_manager_toolbar_control(size_t index);
+extern size_t file_manager_action_menu_control_count(void);
+extern const file_manager_control*file_manager_action_menu_control(size_t index);
+extern bool file_manager_control_selected(
+	const gui_file_manager*manager,const file_manager_control*control
+);
+extern int file_manager_control_activate(
+	gui_file_manager*manager,const file_manager_control*control
+);
+extern int file_manager_dialog_activate(gui_file_manager*manager,bool accept);
+extern int file_manager_layout_build(
+	const gui_file_manager*manager,const gui_rect*frame,file_manager_layout*layout
+);
+extern gui_rect file_manager_layout_entry_frame(
+	const gui_file_manager*manager,const file_manager_layout*layout,size_t index
+);
+extern size_t file_manager_layout_entry_index(
+	const gui_file_manager*manager,const file_manager_layout*layout,
+	int32_t x,int32_t y
+);
 extern bool gui_file_manager_confirmation_contains(
 	const gui_file_manager_confirmation*confirmation,size_t index
 );

@@ -113,6 +113,10 @@ static int file_manager_input_key(
 	}
 	if(manager->prompt.visible)return file_manager_prompt_key(manager,code,value);
 	if(value!=1&&value!=2)return 0;
+	if(manager->actions_menu_visible&&(code==KEY_ESC||code==KEY_BACK)){
+		manager->actions_menu_visible=false;
+		return 1;
+	}
 	if(value==2&&code!=KEY_LEFT&&code!=KEY_RIGHT&&code!=KEY_UP&&
 		code!=KEY_DOWN&&code!=KEY_HOME&&code!=KEY_END&&
 		code!=KEY_PAGEUP&&code!=KEY_PAGEDOWN)return 0;
@@ -208,60 +212,39 @@ static int file_manager_input_key(
 	return file_manager_input_dispatch(manager,action,step);
 }
 
-static gui_file_manager_action file_manager_toolbar_action(
-	int32_t x,int32_t y,uint32_t width
+static bool file_manager_pointer_contains(
+	const gui_rect*frame,int32_t x,int32_t y
 ){
-	static const uint32_t button_widths[]={30,30,30,68,46,46,58};
-	static const gui_file_manager_action actions[]={
-		GUI_FILE_MANAGER_ACTION_BACK,
-		GUI_FILE_MANAGER_ACTION_FORWARD,
-		GUI_FILE_MANAGER_ACTION_UP,
-		GUI_FILE_MANAGER_ACTION_REFRESH,
-		GUI_FILE_MANAGER_ACTION_LIST_VIEW,
-		GUI_FILE_MANAGER_ACTION_GRID_VIEW,
-		GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,
-	};
-	int32_t left=FILE_MANAGER_TOOLBAR_PADDING;
-	if(y<4||(uint32_t)y>=FILE_MANAGER_TOOLBAR_HEIGHT-4||x<0||
-		(uint32_t)x>=width)return (gui_file_manager_action)-1;
-	for(size_t index=0;index<sizeof(actions)/sizeof(actions[0]);index++){
-		if(x>=left&&x-left<(int32_t)button_widths[index])return actions[index];
-		left+=(int32_t)(button_widths[index]+FILE_MANAGER_TOOLBAR_SPACING);
-		if((uint32_t)left>=width)return (gui_file_manager_action)-1;
-	}
-	return (gui_file_manager_action)-1;
+	int64_t local_x=(int64_t)x-frame->x,local_y=(int64_t)y-frame->y;
+	return local_x>=0&&local_y>=0&&(uint64_t)local_x<frame->width&&
+		(uint64_t)local_y<frame->height;
 }
 
-static size_t file_manager_content_index(
-	const gui_file_manager*manager,int32_t x,int32_t y,
-	uint32_t width,uint32_t height
+static size_t file_manager_pointer_control_hit(
+	const gui_rect*controls,size_t count,int32_t x,int32_t y
 ){
-	uint64_t local_y,offset,columns,row,column,index;
-	uint32_t content_top=FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT;
-	uint32_t content_bottom=height>FILE_MANAGER_STATUS_HEIGHT?
-		height-FILE_MANAGER_STATUS_HEIGHT:0;
-	if(x<0||y<(int32_t)content_top||(uint32_t)y>=content_bottom||
-		(uint32_t)x>=width)return SIZE_MAX;
-	local_y=(uint32_t)y-content_top;
-	offset=manager->model.scroll.offset_y;
-	if(manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST){
-		if(local_y<FILE_MANAGER_HEADER_HEIGHT)return SIZE_MAX;
-		local_y-=FILE_MANAGER_HEADER_HEIGHT;
-		if(offset>UINT64_MAX-local_y)local_y=UINT64_MAX;
-		else local_y+=offset;
-		index=local_y/FILE_MANAGER_ROW_HEIGHT;
-	}else{
-		columns=width/FILE_MANAGER_TILE_WIDTH;
-		if(!columns)columns=1;
-		if(offset>UINT64_MAX-local_y)local_y=UINT64_MAX;
-		else local_y+=offset;
-		row=local_y/FILE_MANAGER_TILE_HEIGHT;
-		column=(uint32_t)x/FILE_MANAGER_TILE_WIDTH;
-		if(column>=columns)return SIZE_MAX;
-		if(row>(UINT64_MAX-column)/columns)return SIZE_MAX;
-		index=row*columns+column;
-	}
-	return index<manager->model.count?(size_t)index:SIZE_MAX;
+	for(size_t index=0;index<count;index++)
+		if(file_manager_pointer_contains(&controls[index],x,y))return index;
+	return SIZE_MAX;
+}
+
+static void file_manager_pointer_clear(gui_file_manager*manager){
+	manager->pointer_down=false;
+	manager->pointer_target=FILE_MANAGER_POINTER_NONE;
+	manager->pointer_control=SIZE_MAX;
+	manager->pointer_index=SIZE_MAX;
+}
+
+static file_manager_pointer_target file_manager_dialog_hit(
+	const gui_file_manager*manager,const file_manager_layout*layout,
+	int32_t x,int32_t y
+){
+	if(file_manager_pointer_contains(&layout->dialog_accept,x,y))
+		return FILE_MANAGER_POINTER_DIALOG_ACCEPT;
+	if(!manager->error.visible&&
+		file_manager_pointer_contains(&layout->dialog_cancel,x,y))
+		return FILE_MANAGER_POINTER_DIALOG_CANCEL;
+	return FILE_MANAGER_POINTER_NONE;
 }
 
 static int file_manager_pointer_release(
@@ -293,50 +276,86 @@ static int file_manager_pointer_button(
 	gui_file_manager*manager,const struct window_event_input*input,
 	uint32_t width,uint32_t height,bool touch,bool pressed
 ){
-	gui_file_manager_action action;
-	size_t index;
+	file_manager_layout layout;
+	gui_rect frame={0,0,width,height};
+	file_manager_pointer_target target;
+	size_t control,index;
 	int32_t x=file_manager_coordinate(input->local_x);
 	int32_t y=file_manager_coordinate(input->local_y);
 	if(!touch&&input->input_code!=BTN_LEFT)return 0;
-	if(manager->confirmation.visible||manager->error.visible){
-		manager->pointer_down=false;
-		manager->pointer_toolbar=false;
-		manager->pointer_index=SIZE_MAX;
-		return 0;
-	}
+	if(file_manager_layout_build(manager,&frame,&layout)<0)return -1;
 	if(!pressed){
 		if(!manager->pointer_down)return 0;
-		manager->pointer_down=false;
-		if(manager->pointer_toolbar){
-			manager->pointer_toolbar=false;
-			action=manager->pointer_action;
-			manager->pointer_action=(gui_file_manager_action)-1;
-			return action==(gui_file_manager_action)-1||
-				file_manager_toolbar_action(x,y,width)!=action?0:
-				file_manager_input_dispatch(manager,action,0);
+		target=(file_manager_pointer_target)manager->pointer_target;
+		control=manager->pointer_control,index=manager->pointer_index;
+		file_manager_pointer_clear(manager);
+		if(target==FILE_MANAGER_POINTER_DIALOG_CANCEL||
+			target==FILE_MANAGER_POINTER_DIALOG_ACCEPT)
+			return file_manager_dialog_hit(manager,&layout,x,y)==target?
+				file_manager_dialog_activate(
+					manager,target==FILE_MANAGER_POINTER_DIALOG_ACCEPT
+				):0;
+		if(target==FILE_MANAGER_POINTER_TOOLBAR){
+			if(file_manager_pointer_control_hit(
+				layout.toolbar_controls,layout.toolbar_count,x,y
+			)!=control)return 0;
+			{
+				int result=file_manager_control_activate(
+					manager,file_manager_toolbar_control(control)
+				);
+				return result<0?result:1;
+			}
 		}
-		index=file_manager_content_index(manager,x,y,width,height);
-		if(index!=manager->pointer_index){
-			manager->pointer_index=SIZE_MAX;
-			return 0;
+		if(target==FILE_MANAGER_POINTER_ACTION_MENU){
+			if(file_manager_pointer_control_hit(
+				layout.action_menu_controls,layout.action_menu_count,x,y
+			)!=control)return 0;
+			{
+				int result=file_manager_control_activate(
+					manager,file_manager_action_menu_control(control)
+				);
+				return result<0?result:1;
+			}
 		}
-		manager->pointer_index=SIZE_MAX;
+		if(target!=FILE_MANAGER_POINTER_CONTENT)return 0;
+		if(file_manager_layout_entry_index(manager,&layout,x,y)!=index)return 0;
 		return file_manager_pointer_release(manager,index,input->timestamp_ms);
 	}
 	manager->pointer_down=true;
-	action=file_manager_toolbar_action(x,y,width);
-	if(action!=(gui_file_manager_action)-1){
-		manager->pointer_toolbar=true;
-		manager->pointer_action=action;
-		manager->pointer_index=SIZE_MAX;
+	manager->pointer_target=FILE_MANAGER_POINTER_NONE;
+	manager->pointer_control=SIZE_MAX;
+	manager->pointer_index=SIZE_MAX;
+	if(manager->confirmation.visible||manager->error.visible||manager->prompt.visible){
+		manager->pointer_target=file_manager_dialog_hit(manager,&layout,x,y);
+		return 0;
+	}
+	if(manager->actions_menu_visible&&(control=file_manager_pointer_control_hit(
+		layout.action_menu_controls,layout.action_menu_count,x,y
+	))!=SIZE_MAX){
+		manager->pointer_target=FILE_MANAGER_POINTER_ACTION_MENU;
+		manager->pointer_control=control;
 		manager->last_click_index=SIZE_MAX;
 		manager->last_click_time=0;
 		return 0;
 	}
-	manager->pointer_toolbar=false;
-	index=file_manager_content_index(manager,x,y,width,height);
-	manager->pointer_index=index;
-	if(index==SIZE_MAX)return 0;
+	control=file_manager_pointer_control_hit(
+		layout.toolbar_controls,layout.toolbar_count,x,y
+	);
+	if(control!=SIZE_MAX){
+		manager->pointer_target=FILE_MANAGER_POINTER_TOOLBAR;
+		manager->pointer_control=control;
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		return 0;
+	}
+	{
+		bool closed=manager->actions_menu_visible;
+		manager->actions_menu_visible=false;
+		index=file_manager_layout_entry_index(manager,&layout,x,y);
+		manager->pointer_target=FILE_MANAGER_POINTER_CONTENT;
+		manager->pointer_index=index;
+		if(index==SIZE_MAX)return closed?1:0;
+	}
 	return file_manager_input_dispatch(
 		manager,GUI_FILE_MANAGER_ACTION_SELECT,index
 	);
@@ -346,12 +365,15 @@ static int file_manager_pointer_motion(
 	gui_file_manager*manager,const struct window_event_input*input,
 	uint32_t width,uint32_t height
 ){
+	file_manager_layout layout;
+	gui_rect frame={0,0,width,height};
 	if(!manager->pointer_down)return 0;
-	if(manager->pointer_toolbar)return 0;
-	if(manager->pointer_index!=SIZE_MAX&&file_manager_content_index(
-		manager,file_manager_coordinate(input->local_x),
-		file_manager_coordinate(input->local_y),width,height
-	)!=manager->pointer_index)manager->pointer_index=SIZE_MAX;
+	if(manager->pointer_target!=FILE_MANAGER_POINTER_CONTENT)return 0;
+	if(file_manager_layout_build(manager,&frame,&layout)<0)return -1;
+	if(manager->pointer_index!=SIZE_MAX&&file_manager_layout_entry_index(
+		manager,&layout,file_manager_coordinate(input->local_x),
+		file_manager_coordinate(input->local_y)
+	)!=manager->pointer_index)file_manager_pointer_clear(manager);
 	return 0;
 }
 
@@ -359,10 +381,8 @@ static void file_manager_input_reset(gui_file_manager*manager){
 	manager->shift_pressed=false;
 	manager->control_pressed=false;
 	manager->alt_pressed=false;
-	manager->pointer_down=false;
-	manager->pointer_toolbar=false;
-	manager->pointer_index=SIZE_MAX;
-	manager->pointer_action=(gui_file_manager_action)-1;
+	file_manager_pointer_clear(manager);
+	manager->actions_menu_visible=false;
 	manager->touch_active=false;
 	manager->last_click_index=SIZE_MAX;
 	manager->last_click_time=0;
@@ -402,9 +422,7 @@ int gui_file_manager_handle_window_event(
 			manager,input,width,height,false,input->input_value!=0
 		);
 	case WINDOW_EVENT_POINTER_CANCEL:
-		manager->pointer_down=false,manager->pointer_toolbar=false;
-		manager->pointer_index=SIZE_MAX;
-		manager->pointer_action=(gui_file_manager_action)-1;
+		file_manager_pointer_clear(manager);
 		return 0;
 	case WINDOW_EVENT_POINTER_ENTER:
 	case WINDOW_EVENT_POINTER_LEAVE:return 0;
@@ -457,9 +475,7 @@ int gui_file_manager_handle_window_event(
 		);
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		if(manager->touch_active)manager->touch_active=false;
-		manager->pointer_down=false,manager->pointer_toolbar=false;
-		manager->pointer_index=SIZE_MAX;
-		manager->pointer_action=(gui_file_manager_action)-1;
+		file_manager_pointer_clear(manager);
 		return 0;
 	default:return 0;
 	}

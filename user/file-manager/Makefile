@@ -3,6 +3,7 @@ target-user-file-manager += $(O)/user/file-manager/model.c.o
 target-user-file-manager += $(O)/user/file-manager/controller.c.o
 target-user-file-manager += $(O)/user/file-manager/operations.c.o
 target-user-file-manager += $(O)/user/file-manager/prompt.c.o
+target-user-file-manager += $(O)/user/file-manager/layout.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-backend.c.o
 target-user-file-manager += $(O)/user/file-manager/render.c.o
 target-user-file-manager += $(O)/user/file-manager/input.c.o
@@ -11,6 +12,7 @@ target-user-file-manager += $(O)/user/file-manager/accessibility.c.o
 $(O)/user/file-manager/builtin.a: $(target-user-file-manager)
 
 target-user-file-manager-app += $(O)/user/file-manager/main.c.o
+target-user-file-manager-app += $(O)/user/gui/wm-client.c.o
 $(O)/user/file-manager.elf: \
 	$(target-user-file-manager-app) \
 	$(O)/user/file-manager/builtin.a \

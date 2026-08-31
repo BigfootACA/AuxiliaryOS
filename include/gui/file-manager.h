@@ -209,11 +209,12 @@ struct gui_file_manager{
 	uint64_t next_confirmation_token;
 	uint64_t source_order;
 	bool pointer_down;
-	bool pointer_toolbar;
+	uint32_t pointer_target;
+	size_t pointer_control;
 	size_t pointer_index;
-	gui_file_manager_action pointer_action;
 	size_t last_click_index;
 	uint64_t last_click_time;
+	bool actions_menu_visible;
 	bool shift_pressed;
 	bool control_pressed;
 	bool alt_pressed;

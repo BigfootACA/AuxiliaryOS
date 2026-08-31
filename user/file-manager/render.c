@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
@@ -42,24 +43,34 @@ static int file_manager_draw_button(
 }
 
 static int file_manager_draw_toolbar(
-	gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
+	gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	static const char*labels[]={"<",">","^","Refresh","List","Grid","Hidden"};
-	static const uint32_t widths[]={30,30,30,68,46,46,58};
-	int32_t x=frame->x+(int32_t)theme->padding;
-	for(size_t index=0;index<sizeof(labels)/sizeof(labels[0]);index++){
-		gui_rect button={
-			x,frame->y+4,widths[index],frame->height>8?frame->height-8:0,
-		};
-		bool active=(index==4&&manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST)||
-			(index==5&&manager->model.view_mode==GUI_FILE_MANAGER_VIEW_GRID)||
-			(index==6&&manager->model.show_hidden);
-		if((uint64_t)(uint32_t)(x-frame->x)+button.width>frame->width)break;
+	for(size_t index=0;index<layout->toolbar_count;index++){
+		const file_manager_control*control=file_manager_toolbar_control(index);
 		if(file_manager_draw_button(
-			canvas,font,theme,&button,labels[index],active
+			canvas,font,theme,&layout->toolbar_controls[index],
+			gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
 		)<0)return -1;
-		x+=(int32_t)(button.width+theme->spacing);
+	}
+	return 0;
+}
+
+static int file_manager_draw_action_menu(
+	gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
+	const gui_font*font,const gui_theme*theme
+){
+	if(!manager->actions_menu_visible)return 0;
+	if(gui_canvas_fill_rect(canvas,&layout->action_menu,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->action_menu,theme->border_width?:1,theme->focus
+		)<0)return -1;
+	for(size_t index=0;index<layout->action_menu_count;index++){
+		const file_manager_control*control=file_manager_action_menu_control(index);
+		if(file_manager_draw_button(
+			canvas,font,theme,&layout->action_menu_controls[index],
+			gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
+		)<0)return -1;
 	}
 	return 0;
 }
@@ -269,37 +280,37 @@ static int file_manager_draw_status(
 }
 
 static int file_manager_draw_dialog(
-	const gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
+	const gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect dialog,text_frame;
 	gui_point text_origin;
 	gui_size cursor_size={0};
+	const char*accept_label="OK";
 	char title[96]="File operation",detail[GUI_FILE_MANAGER_NAME_MAX+64];
 	if(!manager->confirmation.visible&&!manager->error.visible&&
 		!manager->prompt.visible)return 0;
-	dialog=(gui_rect){
-		frame->x+(int32_t)(frame->width/6),
-		frame->y+(int32_t)(frame->height/3),
-		(uint32_t)(((uint64_t)frame->width*2U)/3U),
-		frame->height/3,
-	};
-	if(gui_canvas_fill_rect(canvas,&dialog,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(canvas,&dialog,theme->border_width?:1,theme->focus)<0)
+	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->dialog,theme->border_width?:1,theme->focus
+		)<0)
 		return -1;
 	if(manager->prompt.visible){
 		switch(manager->prompt.action){
 		case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:
 			strlcpy(title,"Create folder",sizeof(title));
+			accept_label="Create";
 			break;
 		case GUI_FILE_MANAGER_PROMPT_RENAME:
 			strlcpy(title,"Rename",sizeof(title));
+			accept_label="Rename";
 			break;
 		case GUI_FILE_MANAGER_PROMPT_COPY:
 			strlcpy(title,"Copy to",sizeof(title));
+			accept_label="Copy";
 			break;
 		case GUI_FILE_MANAGER_PROMPT_MOVE:
 			strlcpy(title,"Move to",sizeof(title));
+			accept_label="Move";
 			break;
 		}
 	}else if(manager->error.visible){
@@ -309,30 +320,25 @@ static int file_manager_draw_dialog(
 	}else{
 		snprintf(title,sizeof(title),"Delete %zu selected item%s?",
 			manager->confirmation.count,manager->confirmation.count==1?"":"s");
-		snprintf(detail,sizeof(detail),"confirmation %llu",
-			(unsigned long long)manager->confirmation.token);
+		strlcpy(detail,"This action cannot be undone.",sizeof(detail));
+		accept_label="Delete";
 	}
-	if(file_manager_draw_text(canvas,font,&dialog,
-		(gui_point){dialog.x+12,dialog.y+14},title,theme->foreground)<0)return -1;
+	if(file_manager_draw_text(canvas,font,&layout->dialog,
+		(gui_point){layout->dialog.x+12,layout->dialog.y+14},
+		gui_i18n_tr(title),theme->foreground)<0)return -1;
 	if(manager->prompt.visible){
-		text_frame=(gui_rect){
-			dialog.x+12,
-			dialog.y+38,
-			dialog.width>24?dialog.width-24:0,
-			dialog.height>52?dialog.height-52:0,
-		};
-		if(gui_canvas_fill_rect(canvas,&text_frame,theme->surface)<0||
+		if(gui_canvas_fill_rect(canvas,&layout->dialog_field,theme->surface)<0||
 			gui_canvas_stroke_rect(
-				canvas,&text_frame,theme->border_width?:1,theme->focus
+				canvas,&layout->dialog_field,theme->border_width?:1,theme->focus
 			)<0)return -1;
-		text_origin=(gui_point){text_frame.x+8,text_frame.y+8};
+		text_origin=(gui_point){layout->dialog_field.x+8,layout->dialog_field.y+8};
 		if(gui_font_measure(
 			font,manager->prompt.edit.text,manager->prompt.edit.cursor,&cursor_size
 		)<0)return -1;
-		if(cursor_size.width+16>text_frame.width)
-			text_origin.x-=(int32_t)(cursor_size.width+16-text_frame.width);
+		if(cursor_size.width+16>layout->dialog_field.width)
+			text_origin.x-=(int32_t)(cursor_size.width+16-layout->dialog_field.width);
 		if(file_manager_draw_text(
-			canvas,font,&text_frame,text_origin,manager->prompt.edit.text,
+			canvas,font,&layout->dialog_field,text_origin,manager->prompt.edit.text,
 			theme->foreground
 		)<0)return -1;
 		{
@@ -342,44 +348,47 @@ static int file_manager_draw_dialog(
 				1,
 				font->glyph_height,
 			};
-			return gui_canvas_fill_rect(canvas,&cursor,theme->foreground);
+			if(gui_canvas_fill_rect(canvas,&cursor,theme->foreground)<0)return -1;
 		}
-	}
-	return file_manager_draw_text(canvas,font,&dialog,
-		(gui_point){dialog.x+12,dialog.y+34},detail,theme->muted);
+	}else if(file_manager_draw_text(canvas,font,&layout->dialog,
+		(gui_point){layout->dialog.x+12,layout->dialog.y+34},
+		detail,theme->muted)<0)return -1;
+	if(!manager->error.visible&&file_manager_draw_button(
+		canvas,font,theme,&layout->dialog_cancel,gui_i18n_tr("Cancel"),false
+	)<0)return -1;
+	return file_manager_draw_button(
+		canvas,font,theme,&layout->dialog_accept,gui_i18n_tr(accept_label),
+		!manager->error.visible
+	);
 }
 
 int gui_file_manager_render(
 	gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect toolbar,path,content,status,saved,clip;
+	file_manager_layout layout;
+	gui_rect saved,clip;
 	int result=0;
 	if(!manager||!gui_canvas_valid(canvas)||!frame||!theme||
 		frame->width<240||frame->height<160){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
 	if(!font||!font->glyph){errno=EINVAL;return -1;}
-	toolbar=(gui_rect){frame->x,frame->y,frame->width,FILE_MANAGER_TOOLBAR_HEIGHT};
-	path=(gui_rect){frame->x,toolbar.y+(int32_t)toolbar.height,
-		frame->width,FILE_MANAGER_PATH_HEIGHT};
-	status=(gui_rect){frame->x,
-		frame->y+(int32_t)(frame->height-FILE_MANAGER_STATUS_HEIGHT),
-		frame->width,FILE_MANAGER_STATUS_HEIGHT};
-	content=(gui_rect){frame->x,path.y+(int32_t)path.height,frame->width,
-		frame->height-toolbar.height-path.height-status.height};
+	if(file_manager_layout_build(manager,frame,&layout)<0)return -1;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
 	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
 	if(gui_canvas_fill_rect(canvas,frame,theme->background)<0||
-		file_manager_draw_toolbar(manager,canvas,&toolbar,font,theme)<0||
-		file_manager_draw_path(manager,canvas,&path,font,theme)<0){result=-1;goto out;}
+		file_manager_draw_toolbar(manager,canvas,&layout,font,theme)<0||
+		file_manager_draw_path(manager,canvas,&layout.path,font,theme)<0){result=-1;goto out;}
 	if(manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST)
-		result=file_manager_draw_list(manager,canvas,&content,font,theme);
-	else result=file_manager_draw_grid(manager,canvas,&content,font,theme);
+		result=file_manager_draw_list(manager,canvas,&layout.content,font,theme);
+	else result=file_manager_draw_grid(manager,canvas,&layout.content,font,theme);
 	if(result<0||file_manager_draw_status(
-		manager,canvas,&status,font,theme
+		manager,canvas,&layout.status,font,theme
+	)<0||file_manager_draw_action_menu(
+		manager,canvas,&layout,font,theme
 	)<0||file_manager_draw_dialog(
-		manager,canvas,frame,font,theme
+		manager,canvas,&layout,font,theme
 	)<0)result=-1;
 out:
 	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
