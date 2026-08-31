@@ -6,6 +6,7 @@ target-user-desktop-shell-core += $(O)/user/desktop-shell/input.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/accessibility.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/system.c.o
+target-user-desktop-shell-core += $(O)/user/desktop-shell/launcher-page.c.o
 
 target-flags-user-desktop-shell += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -64,7 +65,6 @@ target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
-target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell-selftest += $(target-user-desktop-shell-core)
 target-user-desktop-shell-selftest += $(O)/user/gui/builtin.a
 

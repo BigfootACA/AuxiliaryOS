@@ -121,6 +121,18 @@ static int click_rect(const gui_rect*rect){
 	return gui_desktop_shell_pointer(&test_shell,point,false);
 }
 
+static bool add_numbered_apps(size_t count){
+	char name[48],command[64];
+	for(size_t index=0;index<count;index++){
+		(void)snprintf(name,sizeof(name),"Application %zu",index);
+		(void)snprintf(command,sizeof(command),"/bin/application-%zu",index);
+		if(gui_desktop_shell_add_app(
+			&test_shell,2000U+(uint32_t)index,name,command
+		)<0)return false;
+	}
+	return true;
+}
+
 static void test_desktop_model(void){
 	static const uint32_t desktops[]={0,1,2,3};
 	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_AUTO);
@@ -243,6 +255,60 @@ static void test_dynamic_app_model(void){
 	check(!test_shell.apps&&!test_shell.app_frames&&!test_shell.desktop_app_frames&&
 		!test_shell.launcher_matches&&!test_shell.app_count&&!test_shell.app_capacity,
 		"dynamic application model releases every owned array");
+}
+
+static void test_generic_launcher_pagination(void){
+	size_t page_size,first;
+	gui_desktop_shell_hit hit;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(add_numbered_apps(64),"desktop pagination fixture installs every application");
+	if(test_shell.app_count!=64)return;
+	check(gui_desktop_shell_key(&test_shell,KEY_MENU,1)==0&&test_shell.launcher_open&&
+		test_shell.launcher_page_count>1&&test_shell.launcher_page==0&&
+		!gui_rect_empty(&test_shell.layout.launcher_previous)&&
+		!gui_rect_empty(&test_shell.layout.launcher_page_label)&&
+		!gui_rect_empty(&test_shell.layout.launcher_next),
+		"desktop launcher reserves a bounded page footer for a large registry");
+	page_size=test_shell.launcher_page_size;
+	check(page_size&&page_size<test_shell.launcher_match_count&&
+		!gui_rect_empty(&test_shell.layout.apps[0])&&
+		gui_rect_empty(&test_shell.layout.apps[page_size]),
+		"desktop launcher assigns frames only to applications on the current page");
+	if(!page_size||page_size>=test_shell.launcher_match_count)return;
+	hit=gui_desktop_shell_hit_test(
+		&test_shell,rect_center(&test_shell.layout.launcher_next)
+	);
+	check(hit.kind==GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT&&
+		click_rect(&test_shell.layout.launcher_next)==0&&test_shell.launcher_page==1&&
+		test_shell.launcher_selection==page_size&&gui_rect_empty(&test_shell.layout.apps[0])&&
+		!gui_rect_empty(&test_shell.layout.apps[page_size]),
+		"desktop launcher next control advances selection, layout, and hit-test state together");
+	check(gui_desktop_shell_key(&test_shell,KEY_LEFT,1)==0&&
+		test_shell.launcher_selection==page_size-1U&&test_shell.launcher_page==0&&
+		!gui_rect_empty(&test_shell.layout.apps[page_size-1U]),
+		"launcher arrow navigation reveals a selection that crosses the page boundary");
+	check(gui_desktop_shell_key(&test_shell,KEY_PAGEDOWN,1)==0&&
+		test_shell.launcher_page==1&&gui_desktop_shell_set_launcher_query(
+			&test_shell,"Application 6"
+		)==0&&test_shell.launcher_page==0&&test_shell.launcher_selection==0,
+		"PageDown browses the launcher and a new query returns results to page zero");
+
+	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_MOBILE);
+	check(add_numbered_apps(64),"mobile pagination fixture installs every application");
+	if(test_shell.app_count!=64)return;
+	page_size=test_shell.launcher_page_size;
+	check(test_shell.launcher_page_count>1&&page_size&&
+		!gui_rect_empty(&test_shell.layout.apps[0])&&
+		gui_rect_empty(&test_shell.layout.apps[page_size])&&
+		click_rect(&test_shell.layout.launcher_next)==0&&test_shell.launcher_page==1,
+		"mobile home launcher paginates without compressing the complete registry");
+	if(!page_size||page_size>=test_shell.launcher_match_count)return;
+	first=test_shell.launcher_page*test_shell.launcher_page_size;
+	hit=gui_desktop_shell_hit_test(&test_shell,rect_center(&test_shell.layout.apps[first]));
+	check(hit.kind==GUI_DESKTOP_SHELL_HIT_APP&&hit.index==first&&
+		click_rect(&test_shell.layout.apps[first])==0&&test_mock.launches==1&&
+		!strcmp(test_shell.tasks[0].title,test_shell.apps[first].name),
+		"mobile page frames preserve global application indices through pointer activation");
 }
 
 static void test_mobile_model(void){
@@ -851,6 +917,7 @@ int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
 	test_dynamic_app_model();
+	test_generic_launcher_pagination();
 	test_mobile_model();
 	test_launcher_search();
 	test_evdev_input();

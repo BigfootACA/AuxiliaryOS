@@ -97,6 +97,29 @@ static int shell_draw_launcher_query(
 	);
 }
 
+static int shell_draw_launcher_page(
+	const gui_desktop_shell*shell,gui_canvas*canvas
+){
+	char label[32];
+	int length;
+	if(shell->launcher_page_count<=1)return 0;
+	length=snprintf(
+		label,sizeof(label),"%zu / %zu",
+		shell->launcher_page+1U,shell->launcher_page_count
+	);
+	if(length<0||(size_t)length>=sizeof(label)){errno=EOVERFLOW;return -1;}
+	if(shell_draw_button(
+		shell,canvas,&shell->layout.launcher_previous,"<",
+		(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS,0},false
+	)<0||shell_draw_button(
+		shell,canvas,&shell->layout.launcher_next,">",
+		(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT,0},false
+	)<0)return -1;
+	return shell_draw_text(
+		canvas,&shell->layout.launcher_page_label,label,shell->theme.foreground,true
+	);
+}
+
 static int shell_draw_task_close(
 	const gui_desktop_shell*shell,gui_canvas*canvas,size_t index
 ){
@@ -178,12 +201,13 @@ static int shell_draw_desktop(
 		)<0)return -1;
 		for(size_t match=0;match<shell->launcher_match_count;match++){
 			size_t index=shell->launcher_matches[match];
-			if(shell_draw_button(
+			if(!gui_rect_empty(&shell->layout.apps[index])&&shell_draw_button(
 				shell,canvas,&shell->layout.apps[index],shell->apps[index].name,
 				(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index},
 				shell_app_selected(shell,index)
 			)<0)return -1;
 		}
+		if(shell_draw_launcher_page(shell,canvas)<0)return -1;
 	}
 	return 0;
 }
@@ -212,12 +236,13 @@ static int shell_draw_mobile_content(
 		)<0)return -1;
 		for(size_t match=0;match<shell->launcher_match_count;match++){
 			size_t index=shell->launcher_matches[match];
-			if(shell_draw_button(
+			if(!gui_rect_empty(&shell->layout.apps[index])&&shell_draw_button(
 				shell,canvas,&shell->layout.apps[index],shell->apps[index].name,
 				(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index},
 				shell_app_selected(shell,index)
 			)<0)return -1;
 		}
+		if(shell_draw_launcher_page(shell,canvas)<0)return -1;
 	}else if(shell->mobile_view==GUI_DESKTOP_SHELL_MOBILE_TASKS){
 		for(size_t index=0;index<shell->task_count;index++)if(
 			!gui_rect_empty(&shell->layout.tasks[index])

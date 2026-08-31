@@ -90,7 +90,11 @@ static int shell_launcher_selection(
 	}else if(direction>0)selection=(selection+1)%count;
 	else if(selection)selection--;
 	else selection=count-1;
-	shell->launcher_selection=selection,shell->dirty=true;
+	shell->launcher_selection=selection;
+	if(shell->launcher_page_size)
+		shell->launcher_page=selection/shell->launcher_page_size;
+	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
+	shell->dirty=true;
 	return 0;
 }
 
@@ -99,6 +103,14 @@ static int shell_launcher_query_key(
 ){
 	char value,query[GUI_DESKTOP_SHELL_QUERY_MAX];
 	size_t length=shell->launcher_query_length;
+	if(code==KEY_PAGEUP)
+		return gui_desktop_shell_activate(
+			shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS,0}
+		);
+	if(code==KEY_PAGEDOWN)
+		return gui_desktop_shell_activate(
+			shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT,0}
+		);
 	if(code==KEY_UP)return shell_launcher_selection(shell,-(int)shell->launcher_columns);
 	if(code==KEY_DOWN)return shell_launcher_selection(shell,(int)shell->launcher_columns);
 	if(code==KEY_LEFT)return shell_launcher_selection(shell,-1);

@@ -69,6 +69,8 @@ enum gui_desktop_shell_hit_kind{
 	GUI_DESKTOP_SHELL_HIT_NAV_BACK,
 	GUI_DESKTOP_SHELL_HIT_NAV_HOME,
 	GUI_DESKTOP_SHELL_HIT_NAV_TASKS,
+	GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS,
+	GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT,
 };
 
 struct gui_desktop_shell_app{
@@ -100,6 +102,9 @@ struct gui_desktop_shell_layout{
 	gui_rect launcher;
 	gui_rect launcher_popup;
 	gui_rect launcher_query;
+	gui_rect launcher_previous;
+	gui_rect launcher_page_label;
+	gui_rect launcher_next;
 	gui_rect clock;
 	gui_rect nav_back;
 	gui_rect nav_home;
@@ -178,6 +183,9 @@ struct gui_desktop_shell{
 	size_t launcher_selection;
 	size_t launcher_columns;
 	size_t launcher_query_length;
+	size_t launcher_page;
+	size_t launcher_page_size;
+	size_t launcher_page_count;
 	size_t task_page;
 	size_t task_page_size;
 	size_t task_page_count;

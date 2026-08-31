@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"launcher-page.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<string.h>
@@ -88,6 +89,77 @@ static void shell_layout_grid(
 			cell_height,
 		};
 	}
+}
+
+static size_t shell_layout_launcher_capacity(
+	const gui_rect*area,uint32_t columns,uint32_t gap,uint32_t preferred_height
+){
+	size_t rows;
+	if(!columns||!area->width||!area->height)return 1;
+	rows=shell_layout_capacity(area->height,gap,preferred_height);
+	if(rows>SIZE_MAX/columns)return SIZE_MAX;
+	return rows*columns;
+}
+
+static gui_rect shell_layout_launcher_footer(
+	const gui_desktop_shell*shell,gui_rect*area,uint32_t gap
+){
+	gui_rect footer={0};
+	uint32_t height;
+	if(!area->width||!area->height)return footer;
+	height=shell_min_u32(shell->theme.control_height,area->height);
+	footer=(gui_rect){
+		area->x,area->y+(int32_t)(area->height-height),area->width,height,
+	};
+	if(area->height>height+gap)area->height-=height+gap;
+	else area->height=0;
+	return footer;
+}
+
+static void shell_layout_launcher(
+	gui_desktop_shell*shell,gui_rect area,uint32_t columns,
+	uint32_t gap,uint32_t preferred_height
+){
+	desktop_shell_launcher_page page;
+	gui_rect footer={0};
+	size_t capacity,requested=shell->launcher_page;
+	uint32_t control;
+	capacity=shell_layout_launcher_capacity(&area,columns,gap,preferred_height);
+	if(shell->launcher_selection<shell->launcher_match_count)
+		requested=shell->launcher_selection/capacity;
+	page=desktop_shell_launcher_page_make(
+		shell->launcher_match_count,capacity,requested
+	);
+	if(page.paged){
+		footer=shell_layout_launcher_footer(shell,&area,gap);
+		capacity=shell_layout_launcher_capacity(&area,columns,gap,preferred_height);
+		requested=shell->launcher_page;
+		if(shell->launcher_selection<shell->launcher_match_count)
+			requested=shell->launcher_selection/capacity;
+		page=desktop_shell_launcher_page_make(
+			shell->launcher_match_count,capacity,requested
+		);
+		control=shell_min_u32(shell->theme.control_height,footer.width/3U);
+		shell->layout.launcher_previous=(gui_rect){
+			footer.x,footer.y,control,footer.height,
+		};
+		shell->layout.launcher_page_label=(gui_rect){
+			footer.x+(int32_t)control,footer.y,footer.width-control*2U,footer.height,
+		};
+		shell->layout.launcher_next=(gui_rect){
+			footer.x+(int32_t)(footer.width-control),footer.y,control,footer.height,
+		};
+	}
+	shell->launcher_page=page.page;
+	shell->launcher_page_size=page.capacity;
+	shell->launcher_page_count=page.page_count;
+	shell->launcher_columns=shell->launcher_match_count<columns?
+		shell->launcher_match_count:columns;
+	if(!shell->launcher_columns)shell->launcher_columns=1;
+	shell_layout_grid(
+		&area,shell->layout.apps,shell->launcher_matches+page.first,
+		page.shown,columns,gap,preferred_height
+	);
 }
 
 static void shell_layout_desktops(
@@ -244,13 +316,8 @@ static void shell_layout_desktop(gui_desktop_shell*shell){
 				popup_area.height-=query_height+gap;
 			}else popup_area.height=0;
 		}
-		shell->launcher_columns=shell->launcher_match_count<columns?
-			shell->launcher_match_count:columns;
-		if(!shell->launcher_columns)shell->launcher_columns=1;
-		shell_layout_grid(
-			&popup_area,layout->apps,shell->launcher_matches,
-			shell->launcher_match_count,columns,gap,
-			button_height+padding*2
+		shell_layout_launcher(
+			shell,popup_area,columns,gap,button_height+padding*2
 		);
 	}
 }
@@ -288,13 +355,8 @@ static void shell_layout_mobile(gui_desktop_shell*shell){
 			content.y+=(int32_t)(query_height+gap);
 			content.height-=query_height+gap;
 		}else content.height=0;
-		shell->launcher_columns=shell->launcher_match_count<columns?
-			shell->launcher_match_count:columns;
-		if(!shell->launcher_columns)shell->launcher_columns=1;
-		shell_layout_grid(
-			&content,layout->apps,shell->launcher_matches,
-			shell->launcher_match_count,columns,gap,
-			shell->theme.control_height+padding*3
+		shell_layout_launcher(
+			shell,content,columns,gap,shell->theme.control_height+padding*3
 		);
 	}else if(shell->mobile_view==GUI_DESKTOP_SHELL_MOBILE_TASKS){
 		uint32_t columns=shell->width>=540?3:shell->width>=300?2:1;
@@ -384,6 +446,10 @@ gui_desktop_shell_hit gui_desktop_shell_hit_test(
 			if(shell_hit_rect(&shell->layout.apps[index],point))
 				return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_APP,index};
 		}
+	if(shell_hit_rect(&shell->layout.launcher_previous,point))
+		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS,0};
+	if(shell_hit_rect(&shell->layout.launcher_next,point))
+		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT,0};
 	if(shell->mode==GUI_DESKTOP_SHELL_MODE_DESKTOP)
 		for(size_t index=0;index<shell->app_count;index++)
 			if(shell_hit_rect(&shell->layout.desktop_apps[index],point))

@@ -247,11 +247,75 @@ static void test_large_desktop_registry(void){
 		"desktop accessibility actions browse the complete desktop registry");
 }
 
+static void test_large_launcher_page(void){
+	const gui_accessibility_node*first_node;
+	const gui_accessibility_node*next_node;
+	const gui_accessibility_node*page_node;
+	const gui_accessibility_node*off_page_node;
+	struct window_event event;
+	char name[48],command[64];
+	size_t page_size;
+	bool added=true;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	for(size_t index=0;index<64;index++){
+		(void)snprintf(name,sizeof(name),"Application %zu",index);
+		(void)snprintf(command,sizeof(command),"/bin/application-%zu",index);
+		if(gui_desktop_shell_add_app(
+			&test_shell,2000U+(uint32_t)index,name,command
+		)<0){added=false;break;}
+	}
+	check(added,"accessibility launcher fixture installs every application");
+	if(!added)return;
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER,0}
+	)==0&&desktop_shell_accessibility_build(&test_accessibility,&test_shell)==0,
+		"large launcher accessibility page builds");
+	page_size=test_shell.launcher_page_size;
+	first_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_APP_BASE
+	);
+	next_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_NEXT_ID
+	);
+	page_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_PAGE_ID
+	);
+	off_page_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_APP_BASE+page_size
+	);
+	check(page_size&&first_node&&!(first_node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		off_page_node&&(off_page_node->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"accessibility exposes only applications represented on the current launcher page");
+	check(next_node&&!(next_node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
+		!(next_node->state&GUI_ACCESSIBILITY_STATE_DISABLED)&&page_node&&
+		page_node->value&&!strcmp(page_node->value,test_accessibility.launcher_page),
+		"launcher page controls and indicator are represented by stable accessibility nodes");
+	event=action_event(
+		DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_NEXT_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_shell.launcher_page==1&&test_shell.launcher_selection==page_size&&
+		desktop_shell_accessibility_build(&test_accessibility,&test_shell)==0,
+		"accessibility activation advances the generic launcher page");
+	first_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_APP_BASE
+	);
+	next_node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_APP_BASE+page_size
+	);
+	check(first_node&&first_node->state&GUI_ACCESSIBILITY_STATE_HIDDEN&&next_node&&
+		!(next_node->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"accessibility visibility follows the launcher after page navigation");
+}
+
 int main(void){
 	test_desktop_tree();
 	test_tasks_and_mobile();
 	test_large_task_page();
 	test_large_desktop_registry();
+	test_large_launcher_page();
 	desktop_shell_accessibility_destroy(&test_accessibility);
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){

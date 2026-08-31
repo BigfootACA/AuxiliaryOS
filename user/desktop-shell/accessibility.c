@@ -171,7 +171,7 @@ int desktop_shell_accessibility_build(
 	const size_t visible_tasks=shell?desktop_shell_accessibility_visible_tasks(shell):0;
 	size_t required;
 	if(!accessibility||!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
-	required=19;
+	required=22;
 	if(shell->desktop_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
 	required+=shell->desktop_count;
 	if(shell->app_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
@@ -200,6 +200,10 @@ int desktop_shell_accessibility_build(
 	)<0)return -1;
 	(void)snprintf(accessibility->summary,sizeof(accessibility->summary),
 		"%zu task%s",shell->task_count,shell->task_count==1?"":"s");
+	(void)snprintf(
+		accessibility->launcher_page,sizeof(accessibility->launcher_page),
+		"%zu of %zu",shell->launcher_page+1U,shell->launcher_page_count?:1U
+	);
 	node=(gui_accessibility_node){
 		.id=DESKTOP_SHELL_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
@@ -265,6 +269,31 @@ int desktop_shell_accessibility_build(
 		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
 		shell->layout.launcher_query,"Application search",shell->launcher_query,
 		NULL,0,app_list_visible,false
+	)<0)return -1;
+	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_PREVIOUS_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell->layout.launcher_previous,"Previous application page",NULL,NULL,
+		shell->launcher_page?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+		app_list_visible&&shell->launcher_page_count>1&&
+		!gui_rect_empty(&shell->layout.launcher_previous),true
+	)<0)return -1;
+	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_PAGE_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_LABEL,
+		shell->layout.launcher_page_label,"Application page",accessibility->launcher_page,
+		NULL,GUI_ACCESSIBILITY_STATE_READ_ONLY,
+		app_list_visible&&shell->launcher_page_count>1&&
+		!gui_rect_empty(&shell->layout.launcher_page_label),false
+	)<0)return -1;
+	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_NEXT_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell->layout.launcher_next,"Next application page",NULL,NULL,
+		shell->launcher_page+1U<shell->launcher_page_count?
+			0:GUI_ACCESSIBILITY_STATE_DISABLED,
+		app_list_visible&&shell->launcher_page_count>1&&
+		!gui_rect_empty(&shell->layout.launcher_next),true
 	)<0)return -1;
 	for(size_t index=0;index<shell->desktop_count;index++){
 		bool visible=desktop&&!gui_rect_empty(&shell->layout.desktops[index]);
@@ -420,6 +449,10 @@ static int desktop_shell_accessibility_activate(
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_NEXT_ID)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT,0};
+	else if(id==DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_PREVIOUS_ID)
+		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS,0};
+	else if(id==DESKTOP_SHELL_ACCESSIBILITY_LAUNCHER_NEXT_ID)
+		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_NAV_BACK,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE+1)

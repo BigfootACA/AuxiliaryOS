@@ -41,6 +41,7 @@ static bool shell_name_matches(const char*name,const char*query){
 
 static void shell_filter_apps(gui_desktop_shell*shell,bool reset_selection){
 	size_t selected=GUI_DESKTOP_SHELL_NO_INDEX;
+	if(reset_selection)shell->launcher_page=0;
 	if(!reset_selection&&shell->launcher_selection<shell->launcher_match_count)
 		selected=shell->launcher_matches[shell->launcher_selection];
 	shell->launcher_match_count=0;
@@ -711,6 +712,29 @@ static int shell_page_tasks(gui_desktop_shell*shell,int direction){
 	return 0;
 }
 
+static int shell_page_launcher(gui_desktop_shell*shell,int direction){
+	size_t page,offset=0,selection;
+	if(shell->launcher_page_count<=1||!shell->launcher_page_size||
+		!shell->launcher_match_count)return 0;
+	page=shell->launcher_page;
+	if(shell->launcher_selection<shell->launcher_match_count&&
+		shell->launcher_selection/shell->launcher_page_size==page)
+		offset=shell->launcher_selection%shell->launcher_page_size;
+	if(direction<0){
+		if(!page)return 0;
+		page--;
+	}else{
+		if(page+1U>=shell->launcher_page_count)return 0;
+		page++;
+	}
+	selection=page*shell->launcher_page_size+offset;
+	if(selection>=shell->launcher_match_count)selection=shell->launcher_match_count-1U;
+	shell->launcher_page=page,shell->launcher_selection=selection;
+	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
+	shell->dirty=true;
+	return 0;
+}
+
 static int shell_page_desktops(gui_desktop_shell*shell,int direction){
 	if(shell->desktop_page_count<=1)return 0;
 	shell->desktop_page_follow_active=false;
@@ -733,6 +757,8 @@ int gui_desktop_shell_activate(
 		shell_reset_launcher(shell);
 		break;
 	case GUI_DESKTOP_SHELL_HIT_APP:return shell_launch_app(shell,hit.index);
+	case GUI_DESKTOP_SHELL_HIT_LAUNCHER_PREVIOUS:return shell_page_launcher(shell,-1);
+	case GUI_DESKTOP_SHELL_HIT_LAUNCHER_NEXT:return shell_page_launcher(shell,1);
 	case GUI_DESKTOP_SHELL_HIT_TASK:return shell_activate_task(shell,hit.index);
 	case GUI_DESKTOP_SHELL_HIT_TASK_CLOSE:return gui_desktop_shell_close_task(shell,hit.index);
 	case GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS:return shell_page_tasks(shell,-1);
