@@ -658,6 +658,38 @@ static void test_charset_resize(void){
 	check(terminal_app_destroy(&app)==0,"character-set resize fixture tears down cleanly");
 }
 
+static void test_terminal_responses(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char initial[]="\033[?1;2c\033[0n\033[1;1R\033[?3;4R";
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	config.columns=8,config.rows=6,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,6)==0,
+		"terminal response fixture initializes");
+	app.pty_fd=MOCK_PTY_FD;
+	check(terminal_app_feed_output(
+		&app,
+		"\033[c\033[5n\033[6n\033[2;5r\033[?6h\033[3;4H\033[?6n",
+		sizeof("\033[c\033[5n\033[6n\033[2;5r\033[?6h\033[3;4H\033[?6n")-1
+	)==0&&app.input_length==sizeof(initial)-1&&
+		!memcmp(app.input_buffer,initial,sizeof(initial)-1),
+		"terminal device and status reports queue complete replies for the PTY");
+	terminal_test_clear_input(&app);
+	check(terminal_app_resize_screen(&app,10,6)==0&&
+		terminal_app_feed_output(&app,"\033c\033[6n",sizeof("\033c\033[6n")-1)==0&&
+		app.input_length==sizeof("\033[1;1R")-1&&
+		!memcmp(app.input_buffer,"\033[1;1R",sizeof("\033[1;1R")-1),
+		"screen resize reinstalls the PTY response handler");
+	terminal_test_clear_input(&app),app.pty_eof=true;
+	errno=0;
+	check(terminal_app_feed_output(&app,"\033[5n",sizeof("\033[5n")-1)==-1&&
+		errno==EPIPE&&!app.input_length,
+		"closed PTY response failures propagate through terminal output parsing");
+	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1,
+		"terminal response fixture releases its PTY and buffers");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -945,6 +977,7 @@ int main(void){
 	test_delayed_wrap_scrollback();
 	test_tab_stop_resize();
 	test_charset_resize();
+	test_terminal_responses();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();

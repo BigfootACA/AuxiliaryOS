@@ -36,6 +36,10 @@ static void terminal_capture_scrollback(
 		terminal_history_push(app,row);
 }
 
+static int terminal_queue_response(void*opaque,const void*data,size_t length){
+	return terminal_app_queue_input(opaque,data,length);
+}
+
 static const gui_terminal_cell*terminal_history_row(
 	const terminal_app*app,size_t offset
 ){
@@ -283,6 +287,7 @@ int terminal_app_resize_screen(
 	if(gui_terminal_init(&next,new_cells,cell_count,columns,rows)<0)goto fail;
 	if(gui_terminal_set_alternate_buffer(&next,new_alternate,cell_count)<0)goto fail;
 	if(gui_terminal_set_scrollback_handler(&next,terminal_capture_scrollback,app)<0)goto fail;
+	if(gui_terminal_set_response_handler(&next,terminal_queue_response,app)<0)goto fail;
 	blank=terminal_blank_cell(&next);
 	history_sequence=app->history_sequence;
 	if(app->screen_cells){
@@ -372,7 +377,10 @@ int terminal_app_feed_output(
 	for(size_t index=0;index<length;index++){
 		bool alternate=app->screen.alternate_active;
 		uint64_t history_sequence=app->history_sequence;
-		if(gui_terminal_feed(&app->screen,bytes+index,1)<0)return -1;
+		if(gui_terminal_feed(&app->screen,bytes+index,1)<0){
+			if(index)app->dirty=true;
+			return -1;
+		}
 		if(alternate!=app->screen.alternate_active){
 			app->view_offset=0;
 			terminal_app_selection_cancel(app);
