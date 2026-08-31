@@ -276,6 +276,7 @@ extern int system_monitor_handle_event(
 	system_monitor_app*app,const struct window_event*event
 );
 extern void system_monitor_input_reset(system_monitor_app*app);
+extern bool system_monitor_input_wants_ime(const system_monitor_app*app);
 extern int system_monitor_accessibility_init(
 	system_monitor_accessibility*accessibility
 );

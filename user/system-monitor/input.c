@@ -32,6 +32,12 @@ void system_monitor_input_reset(system_monitor_app*app){
 	app->shift_pressed=false,app->control_pressed=false;
 }
 
+bool system_monitor_input_wants_ime(const system_monitor_app*app){
+	return app&&app->running&&app->window_alive&&app->model.focused&&
+		app->filter_editing&&
+		app->model.confirmation==SYSTEM_MONITOR_CONFIRM_NONE;
+}
+
 static uint64_t system_monitor_axis_distance(int64_t first,int64_t second){
 	if(first>=second)return (uint64_t)first-(uint64_t)second;
 	return (uint64_t)second-(uint64_t)first;

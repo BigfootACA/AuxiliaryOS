@@ -2,6 +2,7 @@
 
 #include"system-monitor-private.h"
 #include<gui/i18n.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
@@ -15,6 +16,23 @@ static volatile int system_monitor_stopping;
 static void system_monitor_signal(int signal_number){
 	(void)signal_number;
 	system_monitor_stopping=1;
+}
+
+static int system_monitor_wm_socket(unsigned output,char*path,size_t length){
+	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
+		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static void system_monitor_sync_ime(
+	const system_monitor_app*app,const char*socket_path,bool*visible
+){
+	bool requested=system_monitor_input_wants_ime(app);
+	if(!visible||requested==*visible)return;
+	if(requested)(void)gui_wm_client_ime_show(socket_path,app->window.info.id);
+	else (void)gui_wm_client_ime_hide(socket_path);
+	*visible=requested;
 }
 
 static void system_monitor_usage(const char*name){
@@ -83,11 +101,16 @@ int main(int argc,char**argv){
 	system_monitor_config config={
 		.interval_ms=SYSTEM_MONITOR_DEFAULT_INTERVAL_MS,
 	};
-	bool paused=false,once=false;
+	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
+	bool paused=false,once=false,ime_visible=false;
 	int parsed,result=1,saved=0;
 	parsed=system_monitor_parse_options(argc,argv,&config,&paused,&once);
 	if(parsed>0)return 0;
 	if(parsed<0){system_monitor_usage(argv[0]);return 2;}
+	if(system_monitor_wm_socket(config.output,wm_socket,sizeof(wm_socket))<0){
+		fprintf(stderr,"system-monitor: %s\n",strerror(errno));
+		return 1;
+	}
 	(void)gui_i18n_sync_prefs(NULL);
 	if(signal(SIGINT,system_monitor_signal)==SIG_ERR||
 		signal(SIGTERM,system_monitor_signal)==SIG_ERR){
@@ -103,14 +126,17 @@ int main(int argc,char**argv){
 		fprintf(stderr,"system-monitor: %s\n",strerror(errno));
 		return 1;
 	}
+	system_monitor_sync_ime(&system_monitor_main_app,wm_socket,&ime_visible);
 	if(once)result=0;
 	else while(system_monitor_main_app.running){
 		if(system_monitor_stopping){system_monitor_main_app.running=false;break;}
 		parsed=system_monitor_app_step(&system_monitor_main_app,-1);
+		system_monitor_sync_ime(&system_monitor_main_app,wm_socket,&ime_visible);
 		if(parsed<0){saved=errno;break;}
 		if(!parsed)break;
 	}
 	if(!once&&!saved)result=0;
+	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(system_monitor_app_destroy(&system_monitor_main_app)<0&&!saved)
 		saved=errno,result=1;
 	if(saved)fprintf(stderr,"system-monitor: %s\n",strerror(saved));

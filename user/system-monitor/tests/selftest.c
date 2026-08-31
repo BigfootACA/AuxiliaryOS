@@ -429,6 +429,55 @@ static void test_layout_and_directed_input(void){
 		window_mock.closes==1,"application closes its window lifecycle exactly once");
 }
 
+static void test_input_method_lifecycle(void){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=31,
+		.input={.input_type=EV_KEY,.input_code=KEY_SLASH,.input_value=1},
+	};
+	mock_backend_reset(),mock_window_reset();
+	memset(&app,0,sizeof(app));
+	check(system_monitor_app_init(&app,&(system_monitor_config){
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&window_mock,
+		.interval_ms=1000,
+	})==0&&system_monitor_app_open(&app)==0,
+		"input-method fixture opens through injected backends");
+	check(!system_monitor_input_wants_ime(&app),
+		"a focused monitor without filter editing does not request the input method");
+	check(system_monitor_handle_event(&app,&event)==1&&app.filter_editing&&
+		system_monitor_input_wants_ime(&app),
+		"directed slash editing requests the input method");
+	check(system_monitor_model_request_signal(
+		&app.model,SYSTEM_MONITOR_CONFIRM_TERM
+	)==1&&!system_monitor_input_wants_ime(&app),
+		"signal confirmation suppresses filter input without discarding its state");
+	check(system_monitor_model_cancel_signal(&app.model)==1&&
+		system_monitor_input_wants_ime(&app),
+		"closing confirmation restores the active filter input request");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+	check(system_monitor_handle_event(&app,&event)==1&&!app.filter_editing&&
+		!system_monitor_input_wants_ime(&app),
+		"focus loss ends filter editing and hides the input method");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	check(system_monitor_handle_event(&app,&event)==1,
+		"focus returns before another filter-editing session");
+	event.type=WINDOW_EVENT_KEYBOARD_KEY;
+	check(system_monitor_handle_event(&app,&event)==1&&
+		system_monitor_input_wants_ime(&app),
+		"filter editing can request the input method again after focus returns");
+	event.type=WINDOW_EVENT_DESTROYED;
+	check(system_monitor_handle_event(&app,&event)==0&&!app.running&&
+		!app.window_alive&&!system_monitor_input_wants_ime(&app),
+		"window destruction clears an outstanding input method request");
+	check(system_monitor_app_destroy(&app)==0,
+		"input-method fixture closes its application lifecycle");
+}
+
 static struct window_event touch_event(
 	uint32_t type,int64_t x,int64_t y,uint32_t slot
 ){
@@ -531,6 +580,7 @@ int main(void){
 	test_confirmation_refresh_lifecycle();
 	test_output_indices();
 	test_layout_and_directed_input();
+	test_input_method_lifecycle();
 	test_touch_scrolling();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);

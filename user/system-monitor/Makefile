@@ -7,6 +7,7 @@ target-user-system-monitor-core += $(O)/user/system-monitor/accessibility.c.o
 
 target-user-system-monitor += $(O)/user/system-monitor/main.c.o
 target-user-system-monitor += $(target-user-system-monitor-core)
+target-user-system-monitor += $(O)/user/gui/wm-client.c.o
 target-user-system-monitor += $(O)/user/gui/builtin.a
 
 $(O)/user/system-monitor.elf: $(target-user-system-monitor)
