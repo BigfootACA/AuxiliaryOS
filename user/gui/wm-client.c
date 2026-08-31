@@ -100,7 +100,8 @@ static int wm_connect(const char*path){
 
 static int wm_transact(
 	const char*path,const struct wm_request*request,
-	struct wm_window_info*windows,size_t capacity,size_t*count
+	struct wm_window_info*windows,size_t capacity,size_t*count,
+	struct wm_request*response
 ){
 	struct wm_request reply;
 	int fd,saved;
@@ -158,6 +159,7 @@ static int wm_transact(
 				errno=EPROTO;
 				return -1;
 			}
+			if(response)*response=reply;
 			single_reply_seen=true;
 		}
 	}
@@ -168,22 +170,22 @@ int gui_wm_client_list(
 	size_t*count
 ){
 	struct wm_request request={.type=WM_MSG_LIST};
-	return wm_transact(socket_path,&request,windows,capacity,count);
+	return wm_transact(socket_path,&request,windows,capacity,count,NULL);
 }
 
 int gui_wm_client_activate(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_ACTIVATE,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_close(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_CLOSE,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_minimize(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_MINIMIZE,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_toggle_maximize(
@@ -193,37 +195,57 @@ int gui_wm_client_toggle_maximize(
 		.type=WM_MSG_TOGGLE_MAXIMIZE,
 		.window_id=window_id,
 	};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_snap_left(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_SNAP_LEFT,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_snap_right(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_SNAP_RIGHT,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
+}
+
+int gui_wm_client_restore_or_minimize(
+	const char*socket_path,uint32_t window_id,bool*minimized
+){
+	struct wm_request request={
+		.type=WM_MSG_RESTORE_OR_MINIMIZE,
+		.window_id=window_id,
+	};
+	struct wm_request response;
+	if(minimized)*minimized=false;
+	if(wm_transact(socket_path,&request,NULL,0,NULL,&response)<0)return -1;
+	if((response.window_id!=WM_RESTORE_RESULT_RESTORED&&
+		response.window_id!=WM_RESTORE_RESULT_MINIMIZED)||
+		response.reserved[0]||response.reserved[1]){
+		errno=EPROTO;
+		return -1;
+	}
+	if(minimized)*minimized=response.window_id==WM_RESTORE_RESULT_MINIMIZED;
+	return 0;
 }
 
 int gui_wm_client_show_desktop(const char*socket_path){
 	struct wm_request request={.type=WM_MSG_SHOW_DESKTOP};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_reload_prefs(const char*socket_path){
 	struct wm_request request={.type=WM_MSG_RELOAD_PREFS};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_ime_show(const char*socket_path,uint32_t window_id){
 	struct wm_request request={.type=WM_MSG_IME_SHOW,.window_id=window_id};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_ime_hide(const char*socket_path){
 	struct wm_request request={.type=WM_MSG_IME_HIDE};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_inject_key(
@@ -233,7 +255,7 @@ int gui_wm_client_inject_key(
 		.type=WM_MSG_INJECT_KEY,
 		.reserved={keycode,pressed?1U:0U},
 	};
-	return wm_transact(socket_path,&request,NULL,0,NULL);
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
 }
 
 int gui_wm_client_ime_status(

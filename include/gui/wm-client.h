@@ -23,6 +23,9 @@ extern int gui_wm_client_toggle_maximize(
 );
 extern int gui_wm_client_snap_left(const char*socket_path,uint32_t window_id);
 extern int gui_wm_client_snap_right(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_restore_or_minimize(
+	const char*socket_path,uint32_t window_id,bool*minimized
+);
 extern int gui_wm_client_show_desktop(const char*socket_path);
 extern int gui_wm_client_reload_prefs(const char*socket_path);
 extern int gui_wm_client_ime_show(const char*socket_path,uint32_t window_id);

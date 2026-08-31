@@ -31,6 +31,10 @@
 #define WM_MSG_TOGGLE_MAXIMIZE 14U
 #define WM_MSG_SNAP_LEFT       15U
 #define WM_MSG_SNAP_RIGHT      16U
+#define WM_MSG_RESTORE_OR_MINIMIZE 17U
+
+#define WM_RESTORE_RESULT_RESTORED  1U
+#define WM_RESTORE_RESULT_MINIMIZED 2U
 
 struct wm_request{
 	uint32_t type;
