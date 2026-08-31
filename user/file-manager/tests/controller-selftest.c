@@ -210,6 +210,21 @@ static int manager_window_pointer(
 	return gui_file_manager_handle_window_event(&manager,&event,640,400);
 }
 
+static int manager_window_tap(const gui_rect*frame,uint32_t slot,uint64_t timestamp){
+	int64_t x=(int64_t)frame->x+frame->width/2;
+	int64_t y=(int64_t)frame->y+frame->height/2;
+	struct window_event event=manager_window_event(
+		WINDOW_EVENT_TOUCH_DOWN,x,y,BTN_TOUCH,1,timestamp
+	);
+	int down,up;
+	event.input.slot=slot;
+	down=gui_file_manager_handle_window_event(&manager,&event,640,400);
+	if(down<0)return down;
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	up=gui_file_manager_handle_window_event(&manager,&event,640,400);
+	return up<0?up:(down>0||up>0);
+}
+
 static void setup_many_entries(void){
 	memset(&mock,0,sizeof(mock));
 	mock.entry_count=300;
@@ -546,6 +561,75 @@ static void test_window_scroll_and_touch(void){
 	gui_file_manager_destroy(&manager);
 }
 
+static void test_window_action_menu(void){
+	file_manager_layout layout;
+	gui_rect frame={0,0,640,400};
+	size_t alpha;
+	unsigned removed;
+	setup_operation_entries();
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&layout.toolbar_count==file_manager_toolbar_control_count()&&
+		manager_window_tap(&layout.toolbar_controls[4],1,2000)>0&&
+		manager.actions_menu_visible,
+		"touching Actions opens the menu defined by the shared layout");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.action_menu_controls[0],1,2100)>0&&
+		manager.prompt.visible&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY&&
+		!manager.actions_menu_visible,
+		"the Actions menu opens a create-folder prompt by touch");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.dialog_cancel,1,2200)>0&&
+		!manager.prompt.visible,
+		"the shared dialog Cancel control dismisses a prompt by touch");
+	alpha=manager_entry("alpha");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.toolbar_controls[4],1,2300)>0&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		manager_window_tap(&layout.action_menu_controls[1],1,2400)>0&&
+		manager.prompt.visible&&manager.prompt.action==GUI_FILE_MANAGER_PROMPT_RENAME&&
+		!strcmp(manager.prompt.edit.text,"alpha"),
+		"the Actions menu carries the selected entry into the rename prompt");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.dialog_cancel,1,2500)>0&&
+		!manager.prompt.visible,"touch Cancel also dismisses a prefilled prompt");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	removed=mock.remove_count;
+	file_manager_test_check(alpha!=SIZE_MAX&&file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.toolbar_controls[4],1,2600)>0&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		manager_window_tap(&layout.action_menu_controls[4],1,2700)>0&&
+		manager.confirmation.visible,
+		"the Actions menu exposes deletion without a keyboard");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.dialog_accept,1,2800)>0&&
+		!manager.confirmation.visible&&mock.remove_count==removed+1,
+		"the shared dialog primary control confirms deletion by touch");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.toolbar_controls[4],1,2900)>0&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		manager_window_tap(&layout.action_menu_controls[6],1,3000)>0&&
+		manager.model.view_mode==GUI_FILE_MANAGER_VIEW_GRID,
+		"the Actions menu switches to grid view by touch");
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&manager_window_tap(&layout.toolbar_controls[4],1,3100)>0&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		manager_window_tap(&layout.action_menu_controls[7],1,3200)>0&&
+		manager.model.show_hidden,
+		"the Actions menu toggles hidden files by touch");
+	gui_file_manager_destroy(&manager);
+}
+
 static void test_accessibility(void){
 	file_manager_accessibility accessibility;
 	gui_canvas canvas;
@@ -584,6 +668,30 @@ static void test_accessibility(void){
 			&accessibility,&manager,&event
 		)==1&&mock.launch_count==1,
 		"file manager activates an entry through accessibility");
+	event.accessibility.node_id=FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE+4;
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&manager.actions_menu_visible&&file_manager_accessibility_build(
+		&accessibility,&manager,&canvas
+	)==0&&gui_accessibility_find(
+		&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE
+	)!=NULL,"accessibility exposes the opened Actions menu");
+	event.accessibility.node_id=FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE;
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&manager.prompt.visible&&file_manager_accessibility_build(
+		&accessibility,&manager,&canvas
+	)==0&&gui_accessibility_find(
+		&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID
+	)!=NULL&&gui_accessibility_find(
+		&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID
+	)!=NULL,"accessibility publishes prompt editing and confirmation controls");
+	event.accessibility.node_id=FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID;
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&!manager.prompt.visible,
+		"accessibility can cancel a file-operation prompt");
 	file_manager_accessibility_destroy(&accessibility);
 	gui_file_manager_destroy(&manager);
 }
@@ -595,5 +703,6 @@ void file_manager_controller_selftest(void){
 	test_window_keyboard_input();
 	test_window_pointer_input();
 	test_window_scroll_and_touch();
+	test_window_action_menu();
 	test_accessibility();
 }

@@ -3,6 +3,7 @@
 #include"file-manager-private.h"
 #include<gui/i18n.h>
 #include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<limits.h>
@@ -69,6 +70,26 @@ static int file_manager_set_title(gui_window_client*client){
 	return gui_window_client_set_title(client,gui_i18n_tr("Files"));
 }
 
+static int file_manager_wm_socket(
+	unsigned output,char*path,size_t length
+){
+	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
+		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static void file_manager_sync_ime(
+	const gui_file_manager*manager,const gui_window_client*client,
+	const char*socket_path,bool*visible
+){
+	bool requested=manager&&manager->prompt.visible;
+	if(!client||!visible||requested==*visible)return;
+	if(requested)(void)gui_wm_client_ime_show(socket_path,client->info.id);
+	else (void)gui_wm_client_ime_hide(socket_path);
+	*visible=requested;
+}
+
 static void file_manager_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [DIRECTORY]\n"
@@ -120,13 +141,19 @@ int main(int argc,char**argv){
 	gui_window_create_options options;
 	file_manager_accessibility*accessibility=NULL;
 	char*cwd=NULL;
+	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
 	const char*path=NULL;
 	unsigned output=0;
 	uint32_t format;
+	bool ime_visible=false;
 	int parsed,result=1;
 	parsed=file_manager_parse_options(argc,argv,&output,&path);
 	if(parsed>0)return 0;
 	if(parsed<0){file_manager_usage(argv[0]);return 2;}
+	if(file_manager_wm_socket(output,wm_socket,sizeof(wm_socket))<0){
+		perror("file-manager: window-manager socket");
+		return 1;
+	}
 	(void)gui_i18n_sync_prefs(NULL);
 	if(!path){
 		if(!(cwd=malloc(GUI_FILE_MANAGER_PATH_MAX))){perror("file-manager");return 1;}
@@ -220,6 +247,7 @@ int main(int argc,char**argv){
 					manager,&event,canvas.width,canvas.height
 				);
 			if(handled<0&&errno==EPROTO)break;
+			file_manager_sync_ime(manager,&client,wm_socket,&ime_visible);
 			if(handled!=0&&file_manager_draw(
 				manager,&client,&canvas,&theme,accessibility
 			)<0)break;
@@ -227,6 +255,7 @@ int main(int argc,char**argv){
 	}
 	result=0;
 out_manager:
+	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(accessibility){
 		file_manager_accessibility_destroy(accessibility);
 		free(accessibility);

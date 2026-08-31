@@ -6,22 +6,6 @@
 #include<stdlib.h>
 #include<string.h>
 
-static const char*const file_manager_accessibility_toolbar_names[]={
-	"Back","Forward","Up","Refresh","List","Grid","Hidden",
-};
-
-static const gui_file_manager_action file_manager_accessibility_toolbar_actions[]={
-	GUI_FILE_MANAGER_ACTION_BACK,
-	GUI_FILE_MANAGER_ACTION_FORWARD,
-	GUI_FILE_MANAGER_ACTION_UP,
-	GUI_FILE_MANAGER_ACTION_REFRESH,
-	GUI_FILE_MANAGER_ACTION_LIST_VIEW,
-	GUI_FILE_MANAGER_ACTION_GRID_VIEW,
-	GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,
-};
-
-static const uint32_t file_manager_accessibility_toolbar_widths[]={30,30,30,68,46,46,58};
-
 static const char*file_manager_accessibility_type_name(
 	gui_file_manager_entry_type type
 ){
@@ -41,41 +25,6 @@ static int file_manager_accessibility_add(
 	file_manager_accessibility*accessibility,const gui_accessibility_node*node
 ){
 	return gui_accessibility_upsert(&accessibility->tree,node);
-}
-
-static gui_rect file_manager_accessibility_content(
-	const gui_canvas*canvas
-){
-	return (gui_rect){
-		0,(int32_t)(FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT),
-		canvas->width,canvas->height>FILE_MANAGER_TOOLBAR_HEIGHT+
-			FILE_MANAGER_PATH_HEIGHT+FILE_MANAGER_STATUS_HEIGHT?
-			canvas->height-FILE_MANAGER_TOOLBAR_HEIGHT-FILE_MANAGER_PATH_HEIGHT-
-			FILE_MANAGER_STATUS_HEIGHT:0,
-	};
-}
-
-static gui_rect file_manager_accessibility_entry_frame(
-	const gui_file_manager*manager,const gui_canvas*canvas,size_t index
-){
-	gui_rect content=file_manager_accessibility_content(canvas);
-	if(manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST)
-		return (gui_rect){
-			content.x,content.y+(int32_t)FILE_MANAGER_HEADER_HEIGHT+
-				(int32_t)(index*FILE_MANAGER_ROW_HEIGHT)-
-				(int32_t)manager->model.scroll.offset_y,
-			content.width,FILE_MANAGER_ROW_HEIGHT,
-		};
-	{
-		uint64_t columns=content.width/FILE_MANAGER_TILE_WIDTH;
-		if(!columns)columns=1;
-		return (gui_rect){
-			(int32_t)((index%columns)*FILE_MANAGER_TILE_WIDTH),
-			content.y+(int32_t)((index/columns)*FILE_MANAGER_TILE_HEIGHT)-
-				(int32_t)manager->model.scroll.offset_y,
-			FILE_MANAGER_TILE_WIDTH,FILE_MANAGER_TILE_HEIGHT,
-		};
-	}
 }
 
 int file_manager_accessibility_init(file_manager_accessibility*accessibility){
@@ -98,12 +47,12 @@ void file_manager_accessibility_destroy(file_manager_accessibility*accessibility
 
 static int file_manager_accessibility_choice(
 	file_manager_accessibility*accessibility,uint64_t id,uint64_t parent,
-	uint64_t hit,gui_rect frame,const char*name,bool selected
+	gui_accessibility_role role,gui_rect frame,const char*name,bool selected
 ){
 	gui_accessibility_node node={
 		.id=id,
 		.parent_id=parent,
-		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+		.role=role,
 		.state=selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
@@ -111,8 +60,34 @@ static int file_manager_accessibility_choice(
 		.name=name,
 		.name_length=strlen(name),
 	};
-	if(accessibility->focused_id==hit)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+	if(accessibility->focused_id==id)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 	return file_manager_accessibility_add(accessibility,&node);
+}
+
+static const char*file_manager_accessibility_dialog_title(
+	const gui_file_manager*manager
+){
+	if(manager->prompt.visible)switch(manager->prompt.action){
+	case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:return gui_i18n_tr("Create folder");
+	case GUI_FILE_MANAGER_PROMPT_RENAME:return gui_i18n_tr("Rename");
+	case GUI_FILE_MANAGER_PROMPT_COPY:return gui_i18n_tr("Copy to");
+	case GUI_FILE_MANAGER_PROMPT_MOVE:return gui_i18n_tr("Move to");
+	}
+	if(manager->error.visible)return gui_i18n_tr("File operation failed");
+	return gui_i18n_tr("Confirm delete");
+}
+
+static const char*file_manager_accessibility_dialog_accept(
+	const gui_file_manager*manager
+){
+	if(manager->prompt.visible)switch(manager->prompt.action){
+	case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:return gui_i18n_tr("Create");
+	case GUI_FILE_MANAGER_PROMPT_RENAME:return gui_i18n_tr("Rename");
+	case GUI_FILE_MANAGER_PROMPT_COPY:return gui_i18n_tr("Copy");
+	case GUI_FILE_MANAGER_PROMPT_MOVE:return gui_i18n_tr("Move");
+	}
+	if(manager->confirmation.visible)return gui_i18n_tr("Delete");
+	return gui_i18n_tr("OK");
 }
 
 int file_manager_accessibility_build(
@@ -120,8 +95,8 @@ int file_manager_accessibility_build(
 	const gui_canvas*canvas
 ){
 	gui_accessibility_node node;
-	gui_rect content;
-	int32_t x;
+	file_manager_layout layout;
+	gui_rect frame={0,0,canvas?canvas->width:0,canvas?canvas->height:0};
 	if(!accessibility||!manager||!canvas||!accessibility->nodes){
 		errno=EINVAL;
 		return -1;
@@ -130,6 +105,7 @@ int file_manager_accessibility_build(
 		&accessibility->tree,accessibility->nodes,
 		FILE_MANAGER_ACCESSIBILITY_NODE_CAPACITY
 	)<0)return -1;
+	if(file_manager_layout_build(manager,&frame,&layout)<0)return -1;
 	node=(gui_accessibility_node){
 		.id=FILE_MANAGER_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
@@ -151,7 +127,7 @@ int file_manager_accessibility_build(
 		.id=FILE_MANAGER_ACCESSIBILITY_TOOLBAR_ID,
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
-		.frame=(gui_rect){0,0,canvas->width,FILE_MANAGER_TOOLBAR_HEIGHT},
+		.frame=layout.toolbar,
 		.name=gui_i18n_tr("File actions"),
 		.name_length=strlen(gui_i18n_tr("File actions")),
 	};
@@ -161,19 +137,18 @@ int file_manager_accessibility_build(
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
-		.frame=(gui_rect){0,FILE_MANAGER_TOOLBAR_HEIGHT,canvas->width,FILE_MANAGER_PATH_HEIGHT},
+		.frame=layout.path,
 		.name=gui_i18n_tr("Path"),
 		.name_length=strlen(gui_i18n_tr("Path")),
 		.value=manager->current_path,
 		.value_length=strlen(manager->current_path),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
-	content=file_manager_accessibility_content(canvas);
 	node=(gui_accessibility_node){
 		.id=FILE_MANAGER_ACCESSIBILITY_CONTENT_ID,
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LIST,
-		.frame=content,
+		.frame=layout.content,
 		.name=gui_i18n_tr("Directory contents"),
 		.name_length=strlen(gui_i18n_tr("Directory contents")),
 		.value=manager->current_path,
@@ -185,34 +160,83 @@ int file_manager_accessibility_build(
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
-		.frame=(gui_rect){0,(int32_t)(canvas->height>FILE_MANAGER_STATUS_HEIGHT?
-			canvas->height-FILE_MANAGER_STATUS_HEIGHT:0),canvas->width,
-			FILE_MANAGER_STATUS_HEIGHT},
+		.frame=layout.status,
 		.name=gui_i18n_tr("Status"),
 		.name_length=strlen(gui_i18n_tr("Status")),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
-	x=FILE_MANAGER_TOOLBAR_PADDING;
-	for(size_t index=0;index<sizeof(file_manager_accessibility_toolbar_actions)/
-		sizeof(file_manager_accessibility_toolbar_actions[0]);index++){
-		gui_rect frame={x,4,file_manager_accessibility_toolbar_widths[index],
-			FILE_MANAGER_TOOLBAR_HEIGHT-8};
-		bool selected=(index==4&&manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST)||
-			(index==5&&manager->model.view_mode==GUI_FILE_MANAGER_VIEW_GRID)||
-			(index==6&&manager->model.show_hidden);
-		if((uint64_t)(uint32_t)x+frame.width>canvas->width)break;
+	for(size_t index=0;index<layout.toolbar_count;index++){
+		const file_manager_control*control=file_manager_toolbar_control(index);
 		if(file_manager_accessibility_choice(
 			accessibility,FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE+index,
 			FILE_MANAGER_ACCESSIBILITY_TOOLBAR_ID,
-			file_manager_accessibility_toolbar_actions[index],frame,
-			gui_i18n_tr(file_manager_accessibility_toolbar_names[index]),selected
+			GUI_ACCESSIBILITY_ROLE_BUTTON,layout.toolbar_controls[index],
+			gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
 		)<0)return -1;
-		x+=(int32_t)(frame.width+FILE_MANAGER_TOOLBAR_SPACING);
+	}
+	if(manager->actions_menu_visible){
+		node=(gui_accessibility_node){
+			.id=FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_ID,
+			.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_MENU,
+			.frame=layout.action_menu,
+			.name=gui_i18n_tr("Actions"),
+			.name_length=strlen(gui_i18n_tr("Actions")),
+		};
+		if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+		for(size_t index=0;index<layout.action_menu_count;index++){
+			const file_manager_control*control=file_manager_action_menu_control(index);
+			if(file_manager_accessibility_choice(
+				accessibility,FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE+index,
+				FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_ID,
+				GUI_ACCESSIBILITY_ROLE_MENU_ITEM,layout.action_menu_controls[index],
+				gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
+			)<0)return -1;
+		}
+	}
+	if(manager->prompt.visible||manager->confirmation.visible||manager->error.visible){
+		const char*title=file_manager_accessibility_dialog_title(manager);
+		node=(gui_accessibility_node){
+			.id=FILE_MANAGER_ACCESSIBILITY_DIALOG_ID,
+			.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_DIALOG,
+			.frame=layout.dialog,
+			.name=title,
+			.name_length=strlen(title),
+		};
+		if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+		if(manager->prompt.visible){
+			node=(gui_accessibility_node){
+				.id=FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID,
+				.parent_id=FILE_MANAGER_ACCESSIBILITY_DIALOG_ID,
+				.role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
+				.frame=layout.dialog_field,
+				.name=title,
+				.name_length=strlen(title),
+				.value=manager->prompt.edit.text,
+				.value_length=manager->prompt.edit.length,
+				.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+					GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+			};
+			if(accessibility->focused_id==node.id)
+				node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+			if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+		}
+		if(!manager->error.visible&&file_manager_accessibility_choice(
+			accessibility,FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID,
+			FILE_MANAGER_ACCESSIBILITY_DIALOG_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			layout.dialog_cancel,gui_i18n_tr("Cancel"),false
+		)<0)return -1;
+		if(file_manager_accessibility_choice(
+			accessibility,FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID,
+			FILE_MANAGER_ACCESSIBILITY_DIALOG_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			layout.dialog_accept,file_manager_accessibility_dialog_accept(manager),false
+		)<0)return -1;
 	}
 	for(size_t index=0;index<manager->model.count;index++){
-		gui_rect frame=file_manager_accessibility_entry_frame(manager,canvas,index);
+		gui_rect entry_frame=file_manager_layout_entry_frame(manager,&layout,index);
 		gui_rect intersection;
-		bool visible=gui_rect_intersect(&frame,&content,&intersection);
+		bool visible=gui_rect_intersect(&entry_frame,&layout.content,&intersection);
 		gui_accessibility_node entry={
 			.id=FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE+index,
 			.parent_id=FILE_MANAGER_ACCESSIBILITY_CONTENT_ID,
@@ -221,7 +245,7 @@ int file_manager_accessibility_build(
 				GUI_ACCESSIBILITY_STATE_SELECTED:0,
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
-			.frame=frame,
+			.frame=entry_frame,
 			.name=manager->model.entries[index].name,
 			.name_length=strlen(manager->model.entries[index].name),
 			.value=file_manager_accessibility_type_name(
@@ -258,23 +282,73 @@ int file_manager_accessibility_handle_event(
 ){
 	uint64_t id;
 	gui_file_manager_event dispatch;
+	size_t index;
 	if(!accessibility||!manager||!event||
 		event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	id=event->accessibility.node_id;
 	if(id>=FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE&&
 		id<FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE+
-			sizeof(file_manager_accessibility_toolbar_actions)/
-			sizeof(file_manager_accessibility_toolbar_actions[0])){
+			file_manager_toolbar_control_count()){
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
 			accessibility->focused_id=id;
 			return 1;
 		}
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
-			dispatch=(gui_file_manager_event){
-				.action=file_manager_accessibility_toolbar_actions[id-
-					FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE],
-			};
-			if(gui_file_manager_dispatch(manager,&dispatch)<0)return -1;
+			index=(size_t)(id-FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE);
+			if(file_manager_control_activate(
+				manager,file_manager_toolbar_control(index)
+			)<0)return -1;
+			accessibility->focused_id=id;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(id>=FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE&&
+		id<FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE+
+			file_manager_action_menu_control_count()){
+		if(!manager->actions_menu_visible){errno=ENOENT;return -1;}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id;
+			return 1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			index=(size_t)(id-FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE);
+			if(file_manager_control_activate(
+				manager,file_manager_action_menu_control(index)
+			)<0)return -1;
+			accessibility->focused_id=id;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(id==FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID){
+		if(!manager->prompt.visible){errno=ENOENT;return -1;}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS||
+			event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			accessibility->focused_id=id;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(id==FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID||
+		id==FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID){
+		if(!manager->prompt.visible&&!manager->confirmation.visible&&
+			!manager->error.visible){errno=ENOENT;return -1;}
+		if(id==FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID&&manager->error.visible){
+			errno=ENOENT;
+			return -1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id;
+			return 1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			if(file_manager_dialog_activate(
+				manager,id==FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID
+			)<0)return -1;
 			accessibility->focused_id=id;
 			return 1;
 		}
