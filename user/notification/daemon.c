@@ -7,22 +7,6 @@
 #include<string.h>
 
 #define NOTIFICATION_OUTPUT_INITIAL_CAPACITY 4U
-#define NOTIFICATION_POLL_MAX (1U+NOTIFICATION_CLIENT_MAX+NOTIFICATION_QUEUE_MAX)
-
-typedef enum notification_poll_kind notification_poll_kind;
-typedef struct notification_poll_map notification_poll_map;
-
-enum notification_poll_kind{
-	NOTIFICATION_POLL_LISTENER,
-	NOTIFICATION_POLL_CLIENT,
-	NOTIFICATION_POLL_OUTPUT,
-};
-
-struct notification_poll_map{
-	notification_poll_kind kind;
-	size_t index;
-};
-
 static bool notification_transport_valid(const notification_transport_ops*ops){
 	return ops&&ops->open_server&&ops->open_client&&ops->accept&&ops->read&&
 		ops->write&&ops->close&&ops->wait&&ops->remove;
@@ -463,8 +447,6 @@ static int notification_poll_dispatch(
 }
 
 int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
-	struct pollfd fds[NOTIFICATION_POLL_MAX];
-	notification_poll_map map[NOTIFICATION_POLL_MAX];
 	uint64_t now_ms;
 	int expiry_timeout,result;
 	size_t count;
@@ -472,12 +454,16 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0||
 		notification_model_timeout(&daemon->model,now_ms,&expiry_timeout)<0)return -1;
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
-	count=notification_poll_build(daemon,fds,map);
-	do result=daemon->transport->wait(daemon->transport_opaque,fds,count,timeout_ms);
+	count=notification_poll_build(daemon,daemon->poll_fds,daemon->poll_map);
+	do result=daemon->transport->wait(
+		daemon->transport_opaque,daemon->poll_fds,count,timeout_ms
+	);
 	while(result<0&&errno==EINTR&&daemon->running);
 	if(result<0&&errno==EINTR&&!daemon->running)return 0;
 	if(result<0)return -1;
-	if(result>0&&notification_poll_dispatch(daemon,fds,map,count)<0)return -1;
+	if(result>0&&notification_poll_dispatch(
+		daemon,daemon->poll_fds,daemon->poll_map,count
+	)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
 	if(notification_waiters_refresh(daemon)<0)return -1;

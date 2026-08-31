@@ -166,6 +166,8 @@ size_t notification_model_snapshot(
 		strlcpy(summary->title,item->message.title,sizeof(summary->title));
 		strlcpy(summary->body,item->message.body,sizeof(summary->body));
 		strlcpy(summary->app,item->message.app,sizeof(summary->app));
+		strlcpy(summary->icon,item->message.icon,sizeof(summary->icon));
+		strlcpy(summary->app_icon,item->message.app_icon,sizeof(summary->app_icon));
 		memcpy(summary->actions,item->message.actions,sizeof(summary->actions));
 	}
 	return count;

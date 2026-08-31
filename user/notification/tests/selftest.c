@@ -102,6 +102,8 @@ static void test_protocol(void){
 			.title="Older",
 			.body="First body",
 			.app="selftest",
+			.icon="terminal",
+			.app_icon="utilities-terminal",
 		},
 		{
 			.created_ms=200,
@@ -111,9 +113,10 @@ static void test_protocol(void){
 			.title="Newer",
 			.body="Second body",
 			.app="selftest",
+			.icon="settings",
 		},
 	};
-	notification_summary corrupt_summary;
+	static notification_summary corrupt_summary;
 	static notification_summary decoded_summaries[2];
 	size_t length,expected,count;
 	int status;
@@ -123,6 +126,8 @@ static void test_protocol(void){
 	source.flags=NOTIFICATION_FLAG_TRANSIENT|NOTIFICATION_FLAG_WAIT;
 	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
 	source.timeout_ms=1234,source.output=49,source.replace_id=9;
+	strlcpy(source.icon,"terminal",sizeof(source.icon));
+	strlcpy(source.app_icon,"utilities-terminal",sizeof(source.app_icon));
 	source.action_count=2;
 	strlcpy(source.actions[0].name,"open",sizeof(source.actions[0].name));
 	strlcpy(source.actions[0].label,"Open",sizeof(source.actions[0].label));
@@ -132,6 +137,7 @@ static void test_protocol(void){
 		notification_protocol_frame_length(frame,sizeof(*header),&expected)==0&&expected==length&&
 		notification_protocol_decode(frame,length,&decoded)==0&&
 		!strcmp(decoded.title,source.title)&&!strcmp(decoded.body,source.body)&&
+		!strcmp(decoded.icon,"terminal")&&!strcmp(decoded.app_icon,"utilities-terminal")&&
 		decoded.flags==source.flags&&decoded.output==49&&decoded.replace_id==9&&
 		decoded.action_count==2&&!strcmp(decoded.actions[0].name,"open")&&
 		!strcmp(decoded.actions[1].label,"Later"),
@@ -142,6 +148,12 @@ static void test_protocol(void){
 		"nonzero reserved header fields are rejected");
 	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
 		"protocol frame is rebuilt after corruption");
+	header->icon_length=NOTIFICATION_ICON_MAX+1U;
+	errno=0;
+	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
+		"oversized icon metadata is rejected");
+	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
+		"protocol frame is rebuilt after icon length corruption");
 	header->version++;
 	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
 		"foreign protocol versions are rejected");
@@ -207,6 +219,9 @@ static void test_protocol(void){
 		snapshot_frame,length,&output,decoded_summaries,1,&count
 	)==0&&output==49&&count==2&&decoded_summaries[0].id==41,
 		"snapshot reports its full count while copying only caller capacity");
+	check(!strcmp(decoded_summaries[0].icon,"terminal")&&
+		!strcmp(decoded_summaries[0].app_icon,"utilities-terminal"),
+		"snapshot preserves icon and application-icon metadata");
 	memmove(snapshot_frame+1,snapshot_frame,length);
 	check(notification_protocol_snapshot_decode(
 		snapshot_frame+1,length,&output,decoded_summaries,2,&count
@@ -286,6 +301,8 @@ static void test_snapshot(void){
 	uint32_t older,transient,other,newer;
 	size_t count;
 	message.timeout_ms=0;
+	strlcpy(message.icon,"terminal",sizeof(message.icon));
+	strlcpy(message.app_icon,"utilities-terminal",sizeof(message.app_icon));
 	message.action_count=1;
 	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
 	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
@@ -311,7 +328,9 @@ static void test_snapshot(void){
 	);
 	check(count==2&&summaries[0].id==newer&&summaries[1].id==older&&
 		summaries[0].id!=transient&&summaries[1].id!=other&&
-		summaries[1].action_count==1&&!strcmp(summaries[1].actions[0].name,"open"),
+		summaries[1].action_count==1&&!strcmp(summaries[1].actions[0].name,"open")&&
+		!strcmp(summaries[1].icon,"terminal")&&
+		!strcmp(summaries[1].app_icon,"utilities-terminal"),
 		"snapshot excludes transient items and notifications from other outputs");
 	errno=0;
 	check(notification_model_dismiss_output(&test_model,3,older)<0&&errno==ENOENT&&

@@ -27,6 +27,8 @@ static void notify_send_usage(const char*name){
 		"  -u, --urgency=LEVEL       low, normal, or critical\n"
 		"  -t, --expire-time=MSEC    expiration in milliseconds; 0 persists\n"
 		"  -a, --app-name=NAME       application name\n"
+		"  -i, --icon=NAME           built-in notification icon name\n"
+		"  -n, --app-icon=NAME       built-in application icon name\n"
 		"  -c, --category=TYPE       bounded category metadata\n"
 		"  -e, --transient           prefer this item for queue eviction\n"
 		"  -h, --hint=TYPE:NAME:VALUE\n"
@@ -230,7 +232,8 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 		break;
 	case 'd':if(notify_send_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&options->message.output)<0)return -1;break;
 	case 's':if(!optarg[0])return -1;options->socket_path=optarg;break;
-	case 'i':case 'n':return notify_send_unsupported("icon metadata");
+	case 'i':if(notify_send_copy(options->message.icon,sizeof(options->message.icon),optarg)<0)return -1;break;
+	case 'n':if(notify_send_copy(options->message.app_icon,sizeof(options->message.app_icon),optarg)<0)return -1;break;
 	case 'w':options->wait=true;break;
 	case 'A':if(notify_send_action(options,optarg)<0)return -1;break;
 	case NOTIFY_OPT_ID_FD:if(notify_send_id_fd(optarg,&options->id_fd)<0)return -1;break;

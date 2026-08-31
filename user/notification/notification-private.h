@@ -17,6 +17,7 @@
 
 #define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
 #define NOTIFICATION_CLIENT_MAX 16U
+#define NOTIFICATION_POLL_MAX (1U+NOTIFICATION_CLIENT_MAX+NOTIFICATION_QUEUE_MAX)
 #define NOTIFICATION_CARD_HEIGHT 108U
 #define NOTIFICATION_WINDOW_WIDTH 360U
 #define NOTIFICATION_WINDOW_MARGIN 12U
@@ -42,6 +43,19 @@ typedef struct notification_daemon notification_daemon;
 typedef struct notification_accessibility notification_accessibility;
 typedef struct notification_action_target notification_action_target;
 typedef union notification_wire_response notification_wire_response;
+typedef enum notification_poll_kind notification_poll_kind;
+typedef struct notification_poll_map notification_poll_map;
+
+enum notification_poll_kind{
+	NOTIFICATION_POLL_LISTENER,
+	NOTIFICATION_POLL_CLIENT,
+	NOTIFICATION_POLL_OUTPUT,
+};
+
+struct notification_poll_map{
+	notification_poll_kind kind;
+	size_t index;
+};
 
 union notification_wire_response{
 	notification_wire_reply reply;
@@ -144,6 +158,8 @@ struct notification_daemon_config{
 struct notification_daemon{
 	notification_model model;
 	notification_connection clients[NOTIFICATION_CLIENT_MAX];
+	struct pollfd poll_fds[NOTIFICATION_POLL_MAX];
+	notification_poll_map poll_map[NOTIFICATION_POLL_MAX];
 	notification_output**outputs;
 	size_t output_count;
 	size_t output_capacity;

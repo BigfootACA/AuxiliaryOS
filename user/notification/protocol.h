@@ -8,7 +8,7 @@
 #include<stdint.h>
 
 #define NOTIFICATION_PROTOCOL_MAGIC UINT32_C(0x4e544659)
-#define NOTIFICATION_PROTOCOL_VERSION 2U
+#define NOTIFICATION_PROTOCOL_VERSION 3U
 #define NOTIFICATION_PROTOCOL_SUBMIT 1U
 #define NOTIFICATION_PROTOCOL_REPLY 2U
 #define NOTIFICATION_PROTOCOL_LIST 3U
@@ -21,6 +21,7 @@
 #define NOTIFICATION_TITLE_MAX 128U
 #define NOTIFICATION_BODY_MAX 512U
 #define NOTIFICATION_APP_MAX 64U
+#define NOTIFICATION_ICON_MAX 96U
 #define NOTIFICATION_CATEGORY_MAX 64U
 #define NOTIFICATION_HINT_MAX 96U
 #define NOTIFICATION_ACTION_MAX 4U
@@ -74,6 +75,8 @@ struct notification_message{
 	char title[NOTIFICATION_TITLE_MAX+1];
 	char body[NOTIFICATION_BODY_MAX+1];
 	char app[NOTIFICATION_APP_MAX+1];
+	char icon[NOTIFICATION_ICON_MAX+1];
+	char app_icon[NOTIFICATION_ICON_MAX+1];
 	char category[NOTIFICATION_CATEGORY_MAX+1];
 	char hint[NOTIFICATION_HINT_MAX+1];
 	notification_action actions[NOTIFICATION_ACTION_MAX];
@@ -97,11 +100,13 @@ struct notification_wire_header{
 	uint16_t title_length;
 	uint16_t body_length;
 	uint16_t app_length;
+	uint16_t icon_length;
+	uint16_t app_icon_length;
 	uint16_t category_length;
 	uint16_t hint_length;
 	uint16_t action_count;
 	uint32_t action_length;
-	uint32_t reserved[4];
+	uint32_t reserved[3];
 };
 
 struct notification_wire_reply{
@@ -135,8 +140,10 @@ struct notification_summary{
 	char title[NOTIFICATION_TITLE_MAX+1];
 	char body[NOTIFICATION_BODY_MAX+1];
 	char app[NOTIFICATION_APP_MAX+1];
+	char icon[NOTIFICATION_ICON_MAX+1];
+	char app_icon[NOTIFICATION_ICON_MAX+1];
 	notification_action actions[NOTIFICATION_ACTION_MAX];
-	uint8_t reserved[1];
+	uint8_t reserved[7];
 };
 
 struct notification_wire_snapshot_header{
@@ -151,7 +158,7 @@ struct notification_wire_snapshot_header{
 
 #define NOTIFICATION_FRAME_MAX \
 	(sizeof(notification_wire_header)+NOTIFICATION_TITLE_MAX+NOTIFICATION_BODY_MAX+\
-	 NOTIFICATION_APP_MAX+NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX+\
+	 NOTIFICATION_APP_MAX+NOTIFICATION_ICON_MAX*2U+NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX+\
 	 NOTIFICATION_ACTION_MAX*(sizeof(notification_wire_action)+\
 	 NOTIFICATION_ACTION_NAME_MAX+NOTIFICATION_ACTION_LABEL_MAX))
 #define NOTIFICATION_RESPONSE_MAX \
@@ -160,7 +167,7 @@ struct notification_wire_snapshot_header{
 _Static_assert(sizeof(notification_wire_header)==64,"notification header ABI size mismatch");
 _Static_assert(sizeof(notification_wire_reply)==32,"notification reply ABI size mismatch");
 _Static_assert(sizeof(notification_wire_close)==32,"notification close ABI size mismatch");
-_Static_assert(sizeof(notification_summary)==1128,"notification summary ABI size mismatch");
+_Static_assert(sizeof(notification_summary)==1328,"notification summary ABI size mismatch");
 _Static_assert(sizeof(notification_wire_snapshot_header)==32,"notification snapshot header ABI size mismatch");
 
 extern void notification_message_init(notification_message*message);
