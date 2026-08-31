@@ -157,6 +157,42 @@ static void test_visibility_rollback(void){
 		"restoration shows the client before its titlebar and clears minimized state");
 }
 
+static void test_frame_request_dispatch(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.frames=frames;
+	state.frame_count=1;
+	state.output_width=800;
+	state.output_height=600;
+	errno=0;
+	check(wm_dispatch_frame_request(&state,WM_MSG_CLOSE,11)<0&&errno==EINVAL&&
+		!mock.count,"frame request dispatch rejects unrelated IPC operations");
+	errno=0;
+	check(wm_dispatch_frame_request(&state,WM_MSG_MINIMIZE,99)<0&&errno==ENOENT&&
+		!mock.count,"frame request dispatch rejects unknown window identifiers");
+	check(wm_dispatch_frame_request(&state,WM_MSG_MINIMIZE,11)==0&&
+		mock.count==2&&frame.minimized&&!frame.visible,
+		"client identifiers dispatch IPC minimization to the frame state machine");
+	memset(&mock,0,sizeof(mock));
+	frame.minimized=false;
+	frame.visible=true;
+	check(wm_dispatch_frame_request(&state,WM_MSG_TOGGLE_MAXIMIZE,22)==0&&
+		mock.count==4&&frame.maximized,
+		"titlebar identifiers dispatch IPC maximization to the paired client frame");
+}
+
 static void test_maximize_rollback(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -207,6 +243,7 @@ int main(void){
 	test_ipc_capacity();
 	test_frame_state();
 	test_visibility_rollback();
+	test_frame_request_dispatch();
 	test_maximize_rollback();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
