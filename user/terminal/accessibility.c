@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -96,8 +97,8 @@ int terminal_accessibility_build(terminal_app*app){
 		.state=GUI_ACCESSIBILITY_STATE_MULTILINE,
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 		.frame=app->terminal_frame,
-		.name="Terminal output",
-		.name_length=sizeof("Terminal output")-1,
+		.name=gui_i18n_tr("Terminal output"),
+		.name_length=strlen(gui_i18n_tr("Terminal output")),
 		.value=app->accessibility_text,
 		.value_length=app->accessibility_text_length,
 	};

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"image-viewer-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
@@ -23,7 +24,7 @@ static const char*image_viewer_accessibility_name(
 	const gui_image_viewer*viewer
 ){
 	const char*path,*slash;
-	if(!viewer||!viewer->path[0])return "No image";
+	if(!viewer||!viewer->path[0])return gui_i18n_tr("No image");
 	path=viewer->path;
 	slash=strrchr(path,'/');
 	return slash&&slash[1]?slash+1:path;
@@ -83,7 +84,8 @@ int image_viewer_accessibility_build(
 		gui_image_viewer_format_name(viewer->image.format)
 	);
 	else length=snprintf(
-		accessibility->image_value,sizeof(accessibility->image_value),"No image"
+		accessibility->image_value,sizeof(accessibility->image_value),"%s",
+		gui_i18n_tr("No image")
 	);
 	if(length<0)accessibility->image_value[0]='\0';
 	else if((size_t)length>=sizeof(accessibility->image_value))
@@ -92,8 +94,8 @@ int image_viewer_accessibility_build(
 		.id=IMAGE_VIEWER_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
 		.frame=(gui_rect){0,0,width,height},
-		.name="Image Viewer",
-		.name_length=sizeof("Image Viewer")-1,
+		.name=gui_i18n_tr("Image Viewer"),
+		.name_length=strlen(gui_i18n_tr("Image Viewer")),
 	};
 	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -101,8 +103,8 @@ int image_viewer_accessibility_build(
 		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
 		.frame=(gui_rect){0,0,width,height},
-		.name="Image Viewer",
-		.name_length=sizeof("Image Viewer")-1,
+		.name=gui_i18n_tr("Image Viewer"),
+		.name_length=strlen(gui_i18n_tr("Image Viewer")),
 	};
 	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -110,8 +112,8 @@ int image_viewer_accessibility_build(
 		.parent_id=IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
 		.frame=layout.toolbar,
-		.name="Image actions",
-		.name_length=sizeof("Image actions")-1,
+		.name=gui_i18n_tr("Image actions"),
+		.name_length=strlen(gui_i18n_tr("Image actions")),
 	};
 	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -120,8 +122,8 @@ int image_viewer_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=layout.status,
-		.name="File",
-		.name_length=sizeof("File")-1,
+		.name=gui_i18n_tr("File"),
+		.name_length=strlen(gui_i18n_tr("File")),
 		.value=viewer->path[0]?viewer->path:name,
 		.value_length=strlen(viewer->path[0]?viewer->path:name),
 	};
@@ -133,12 +135,12 @@ int image_viewer_accessibility_build(
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 		.frame=layout.content,
-		.name="Image",
-		.name_length=sizeof("Image")-1,
+		.name=gui_i18n_tr("Image"),
+		.name_length=strlen(gui_i18n_tr("Image")),
 		.value=accessibility->image_value,
 		.value_length=strlen(accessibility->image_value),
-		.description=viewer->status,
-		.description_length=strlen(viewer->status),
+		.description=gui_i18n_tr(viewer->status),
+		.description_length=strlen(gui_i18n_tr(viewer->status)),
 	};
 	if(accessibility->focused_id==node.id)
 		node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
@@ -149,10 +151,10 @@ int image_viewer_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=layout.status,
-		.name="Status",
-		.name_length=sizeof("Status")-1,
-		.value=viewer->status,
-		.value_length=strlen(viewer->status),
+		.name=gui_i18n_tr("Status"),
+		.name_length=strlen(gui_i18n_tr("Status")),
+		.value=gui_i18n_tr(viewer->status),
+		.value_length=strlen(gui_i18n_tr(viewer->status)),
 	};
 	if(image_viewer_accessibility_add(accessibility,&node)<0)return -1;
 	for(size_t index=0;index<sizeof(image_viewer_accessibility_toolbar_actions)/
@@ -165,8 +167,8 @@ int image_viewer_accessibility_build(
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame=layout.buttons[index],
-			.name=image_viewer_accessibility_toolbar_names[index],
-			.name_length=strlen(image_viewer_accessibility_toolbar_names[index]),
+			.name=gui_i18n_tr(image_viewer_accessibility_toolbar_names[index]),
+			.name_length=strlen(gui_i18n_tr(image_viewer_accessibility_toolbar_names[index])),
 		};
 		if(accessibility->focused_id==node.id)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;

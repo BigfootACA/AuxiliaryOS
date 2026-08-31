@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -25,15 +26,15 @@ static const char*file_manager_accessibility_type_name(
 	gui_file_manager_entry_type type
 ){
 	switch(type){
-	case GUI_FILE_MANAGER_ENTRY_FILE:return "File";
-	case GUI_FILE_MANAGER_ENTRY_DIRECTORY:return "Folder";
-	case GUI_FILE_MANAGER_ENTRY_SYMLINK:return "Link";
-	case GUI_FILE_MANAGER_ENTRY_DEVICE:return "Device";
+	case GUI_FILE_MANAGER_ENTRY_FILE:return gui_i18n_tr("File");
+	case GUI_FILE_MANAGER_ENTRY_DIRECTORY:return gui_i18n_tr("Folder");
+	case GUI_FILE_MANAGER_ENTRY_SYMLINK:return gui_i18n_tr("Link");
+	case GUI_FILE_MANAGER_ENTRY_DEVICE:return gui_i18n_tr("Device");
 	case GUI_FILE_MANAGER_ENTRY_FIFO:return "FIFO";
 	case GUI_FILE_MANAGER_ENTRY_SOCKET:return "Socket";
-	case GUI_FILE_MANAGER_ENTRY_UNKNOWN:return "Unknown";
+	case GUI_FILE_MANAGER_ENTRY_UNKNOWN:return gui_i18n_tr("Unknown");
 	}
-	return "Unknown";
+	return gui_i18n_tr("Unknown");
 }
 
 static int file_manager_accessibility_add(
@@ -133,8 +134,8 @@ int file_manager_accessibility_build(
 		.id=FILE_MANAGER_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
 		.frame=(gui_rect){0,0,canvas->width,canvas->height},
-		.name="Files",
-		.name_length=sizeof("Files")-1,
+		.name=gui_i18n_tr("Files"),
+		.name_length=strlen(gui_i18n_tr("Files")),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -142,8 +143,8 @@ int file_manager_accessibility_build(
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
 		.frame=(gui_rect){0,0,canvas->width,canvas->height},
-		.name="Files",
-		.name_length=sizeof("Files")-1,
+		.name=gui_i18n_tr("Files"),
+		.name_length=strlen(gui_i18n_tr("Files")),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -151,8 +152,8 @@ int file_manager_accessibility_build(
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
 		.frame=(gui_rect){0,0,canvas->width,FILE_MANAGER_TOOLBAR_HEIGHT},
-		.name="File actions",
-		.name_length=sizeof("File actions")-1,
+		.name=gui_i18n_tr("File actions"),
+		.name_length=strlen(gui_i18n_tr("File actions")),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -161,8 +162,8 @@ int file_manager_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=(gui_rect){0,FILE_MANAGER_TOOLBAR_HEIGHT,canvas->width,FILE_MANAGER_PATH_HEIGHT},
-		.name="Path",
-		.name_length=sizeof("Path")-1,
+		.name=gui_i18n_tr("Path"),
+		.name_length=strlen(gui_i18n_tr("Path")),
 		.value=manager->current_path,
 		.value_length=strlen(manager->current_path),
 	};
@@ -173,8 +174,8 @@ int file_manager_accessibility_build(
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LIST,
 		.frame=content,
-		.name="Directory contents",
-		.name_length=sizeof("Directory contents")-1,
+		.name=gui_i18n_tr("Directory contents"),
+		.name_length=strlen(gui_i18n_tr("Directory contents")),
 		.value=manager->current_path,
 		.value_length=strlen(manager->current_path),
 	};
@@ -187,8 +188,8 @@ int file_manager_accessibility_build(
 		.frame=(gui_rect){0,(int32_t)(canvas->height>FILE_MANAGER_STATUS_HEIGHT?
 			canvas->height-FILE_MANAGER_STATUS_HEIGHT:0),canvas->width,
 			FILE_MANAGER_STATUS_HEIGHT},
-		.name="Status",
-		.name_length=sizeof("Status")-1,
+		.name=gui_i18n_tr("Status"),
+		.name_length=strlen(gui_i18n_tr("Status")),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
 	x=FILE_MANAGER_TOOLBAR_PADDING;
@@ -204,7 +205,7 @@ int file_manager_accessibility_build(
 			accessibility,FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE+index,
 			FILE_MANAGER_ACCESSIBILITY_TOOLBAR_ID,
 			file_manager_accessibility_toolbar_actions[index],frame,
-			file_manager_accessibility_toolbar_names[index],selected
+			gui_i18n_tr(file_manager_accessibility_toolbar_names[index]),selected
 		)<0)return -1;
 		x+=(int32_t)(frame.width+FILE_MANAGER_TOOLBAR_SPACING);
 	}

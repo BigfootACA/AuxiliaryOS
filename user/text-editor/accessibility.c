@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"text-editor-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -129,8 +130,8 @@ int text_editor_accessibility_build(
 		.id=TEXT_EDITOR_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
 		.frame=(gui_rect){0,0,width,height},
-		.name="Text Editor",
-		.name_length=sizeof("Text Editor")-1,
+		.name=gui_i18n_tr("Text Editor"),
+		.name_length=strlen(gui_i18n_tr("Text Editor")),
 	};
 	if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -138,8 +139,8 @@ int text_editor_accessibility_build(
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
 		.frame=(gui_rect){0,0,width,height},
-		.name="Text Editor",
-		.name_length=sizeof("Text Editor")-1,
+		.name=gui_i18n_tr("Text Editor"),
+		.name_length=strlen(gui_i18n_tr("Text Editor")),
 	};
 	if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -147,19 +148,19 @@ int text_editor_accessibility_build(
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
 		.frame=toolbar,
-		.name="Editor actions",
-		.name_length=sizeof("Editor actions")-1,
+		.name=gui_i18n_tr("Editor actions"),
+		.name_length=strlen(gui_i18n_tr("Editor actions")),
 	};
 	if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
-	path_value=editor->path[0]?editor->path:"Untitled";
+	path_value=editor->path[0]?editor->path:gui_i18n_tr("Untitled");
 	node=(gui_accessibility_node){
 		.id=TEXT_EDITOR_ACCESSIBILITY_PATH_ID,
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=path,
-		.name="File",
-		.name_length=sizeof("File")-1,
+		.name=gui_i18n_tr("File"),
+		.name_length=strlen(gui_i18n_tr("File")),
 		.value=path_value,
 		.value_length=strlen(path_value),
 	};
@@ -173,12 +174,12 @@ int text_editor_accessibility_build(
 		.actions=document_enabled?GUI_ACCESSIBILITY_ACTION_BIT(
 			GUI_ACCESSIBILITY_ACTION_FOCUS):0,
 		.frame=body,
-		.name="Document",
-		.name_length=sizeof("Document")-1,
+		.name=gui_i18n_tr("Document"),
+		.name_length=strlen(gui_i18n_tr("Document")),
 		.value=accessibility->text,
 		.value_length=accessibility->text_length,
-		.description=editor->status,
-		.description_length=strlen(editor->status),
+		.description=gui_i18n_tr(editor->status),
+		.description_length=strlen(gui_i18n_tr(editor->status)),
 	};
 	if(accessibility->focused_id==node.id&&document_enabled)
 		node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
@@ -191,10 +192,10 @@ int text_editor_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=status,
-		.name="Status",
-		.name_length=sizeof("Status")-1,
-		.value=editor->status,
-		.value_length=strlen(editor->status),
+		.name=gui_i18n_tr("Status"),
+		.name_length=strlen(gui_i18n_tr("Status")),
+		.value=gui_i18n_tr(editor->status),
+		.value_length=strlen(gui_i18n_tr(editor->status)),
 	};
 	if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
 	for(size_t index=0;index<sizeof(text_editor_accessibility_toolbar_actions)/
@@ -216,8 +217,8 @@ int text_editor_accessibility_build(
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE):0,
 			.frame=(gui_rect){x,4,text_editor_accessibility_toolbar_widths[index],
 				TEXT_EDITOR_TOOLBAR_HEIGHT-8},
-			.name=text_editor_accessibility_toolbar_names[index],
-			.name_length=strlen(text_editor_accessibility_toolbar_names[index]),
+			.name=gui_i18n_tr(text_editor_accessibility_toolbar_names[index]),
+			.name_length=strlen(gui_i18n_tr(text_editor_accessibility_toolbar_names[index])),
 		};
 		if(accessibility->focused_id==node.id&&enabled)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
@@ -232,8 +233,8 @@ int text_editor_accessibility_build(
 			.role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 			.frame=body,
-			.name="Input",
-			.name_length=sizeof("Input")-1,
+			.name=gui_i18n_tr("Input"),
+			.name_length=strlen(gui_i18n_tr("Input")),
 			.value=editor->prompt.text,
 			.value_length=editor->prompt.length,
 		};

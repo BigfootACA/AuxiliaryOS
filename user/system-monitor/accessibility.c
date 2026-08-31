@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -96,24 +97,25 @@ int system_monitor_accessibility_build(
 		SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY
 	)<0)return -1;
 	(void)snprintf(accessibility->summary,sizeof(accessibility->summary),
-		"CPU %u.%02u%%, %zu processes, %u runnable",
+		"CPU %u.%02u%%, %zu %s, %u %s",
 		app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,
-		app->model.view_count,app->model.snapshot.runnable
+		app->model.view_count,gui_i18n_tr("processes"),app->model.snapshot.runnable,
+		gui_i18n_tr("runnable")
 	);
 	process=system_monitor_model_selected(&app->model);
 	if(process)(void)snprintf(accessibility->details,sizeof(accessibility->details),
-		"%s, PID %d, state %c, RSS %llu KiB",
-		process->identity.name,(int)process->identity.pid,process->state,
+		"%s, PID %d, %s %c, RSS %llu KiB",
+		process->identity.name,(int)process->identity.pid,gui_i18n_tr("state"),process->state,
 		(unsigned long long)process->rss_kib
 	);
-	else strlcpy(accessibility->details,"No process selected",
+	else strlcpy(accessibility->details,gui_i18n_tr("No process selected"),
 		sizeof(accessibility->details));
 	node=(gui_accessibility_node){
 		.id=SYSTEM_MONITOR_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
 		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
-		.name="System Monitor",
-		.name_length=sizeof("System Monitor")-1,
+		.name=gui_i18n_tr("System Monitor"),
+		.name_length=strlen(gui_i18n_tr("System Monitor")),
 	};
 	if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -121,8 +123,8 @@ int system_monitor_accessibility_build(
 		.parent_id=SYSTEM_MONITOR_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
 		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
-		.name="System Monitor",
-		.name_length=sizeof("System Monitor")-1,
+		.name=gui_i18n_tr("System Monitor"),
+		.name_length=strlen(gui_i18n_tr("System Monitor")),
 	};
 	if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -131,8 +133,8 @@ int system_monitor_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=app->layout.summary,
-		.name="System summary",
-		.name_length=sizeof("System summary")-1,
+		.name=gui_i18n_tr("System summary"),
+		.name_length=strlen(gui_i18n_tr("System summary")),
 		.value=accessibility->summary,
 		.value_length=strlen(accessibility->summary),
 	};
@@ -142,8 +144,8 @@ int system_monitor_accessibility_build(
 		.parent_id=SYSTEM_MONITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
 		.frame=app->layout.toolbar,
-		.name="Monitor actions",
-		.name_length=sizeof("Monitor actions")-1,
+		.name=gui_i18n_tr("Monitor actions"),
+		.name_length=strlen(gui_i18n_tr("Monitor actions")),
 	};
 	if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -153,8 +155,8 @@ int system_monitor_accessibility_build(
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 		.frame=app->layout.filter,
-		.name="Process filter",
-		.name_length=sizeof("Process filter")-1,
+		.name=gui_i18n_tr("Process filter"),
+		.name_length=strlen(gui_i18n_tr("Process filter")),
 		.value=app->model.filter,
 		.value_length=strlen(app->model.filter),
 	};
@@ -165,8 +167,8 @@ int system_monitor_accessibility_build(
 		.parent_id=SYSTEM_MONITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LIST,
 		.frame=app->layout.table_body,
-		.name="Processes",
-		.name_length=sizeof("Processes")-1,
+		.name=gui_i18n_tr("Processes"),
+		.name_length=strlen(gui_i18n_tr("Processes")),
 	};
 	if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -175,8 +177,8 @@ int system_monitor_accessibility_build(
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
 		.frame=app->layout.details,
-		.name="Selected process",
-		.name_length=sizeof("Selected process")-1,
+		.name=gui_i18n_tr("Selected process"),
+		.name_length=strlen(gui_i18n_tr("Selected process")),
 		.value=accessibility->details,
 		.value_length=strlen(accessibility->details),
 	};
@@ -192,8 +194,8 @@ int system_monitor_accessibility_build(
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame=frame,
-			.name=system_monitor_accessibility_sort_names[index],
-			.name_length=strlen(system_monitor_accessibility_sort_names[index]),
+			.name=gui_i18n_tr(system_monitor_accessibility_sort_names[index]),
+			.name_length=strlen(gui_i18n_tr(system_monitor_accessibility_sort_names[index])),
 		};
 		if(accessibility->focused_id==node.id)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 		if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
@@ -211,8 +213,8 @@ int system_monitor_accessibility_build(
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame=frame,
-			.name=system_monitor_accessibility_toolbar_names[index],
-			.name_length=strlen(system_monitor_accessibility_toolbar_names[index]),
+			.name=gui_i18n_tr(system_monitor_accessibility_toolbar_names[index]),
+			.name_length=strlen(gui_i18n_tr(system_monitor_accessibility_toolbar_names[index])),
 		};
 		if((index>=2&&!process)||
 			(index>=2&&process->identity.pid==1))
@@ -268,8 +270,8 @@ int system_monitor_accessibility_build(
 			.parent_id=SYSTEM_MONITOR_ACCESSIBILITY_WINDOW_ID,
 			.role=GUI_ACCESSIBILITY_ROLE_DIALOG,
 			.frame=dialog,
-			.name="Signal confirmation",
-			.name_length=sizeof("Signal confirmation")-1,
+			.name=gui_i18n_tr("Signal confirmation"),
+			.name_length=strlen(gui_i18n_tr("Signal confirmation")),
 			.description=app->model.confirmation_identity.name,
 			.description_length=strlen(app->model.confirmation_identity.name),
 		};
@@ -281,8 +283,8 @@ int system_monitor_accessibility_build(
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame=app->layout.cancel_button,
-			.name="Cancel",
-			.name_length=sizeof("Cancel")-1,
+			.name=gui_i18n_tr("Cancel"),
+			.name_length=strlen(gui_i18n_tr("Cancel")),
 		};
 		if(accessibility->focused_id==node.id)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 		if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
@@ -293,8 +295,8 @@ int system_monitor_accessibility_build(
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame=app->layout.confirm_button,
-			.name="Confirm",
-			.name_length=sizeof("Confirm")-1,
+			.name=gui_i18n_tr("Confirm"),
+			.name_length=strlen(gui_i18n_tr("Confirm")),
 		};
 		if(accessibility->focused_id==node.id)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 		if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
