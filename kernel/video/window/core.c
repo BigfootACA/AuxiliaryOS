@@ -110,6 +110,123 @@ static int window_allocate_id_locked(
 	RET(ENOSPC);
 }
 
+typedef struct window_order_entry{
+	window*win;
+	display_layer_state state;
+	uint64_t sequence;
+	uint32_t id;
+}window_order_entry;
+
+static bool window_order_before(const window_order_entry*first,const window_order_entry*second){
+	if(first->state.z!=second->state.z)return first->state.z<second->state.z;
+	if(first->sequence!=second->sequence)return first->sequence<second->sequence;
+	return first->id<second->id;
+}
+
+static void window_order_sort(window_order_entry*entries,size_t count){
+	for(size_t index=1;index<count;index++){
+		window_order_entry entry=entries[index];
+		size_t position=index;
+		while(position&&window_order_before(&entry,&entries[position-1])){
+			entries[position]=entries[position-1];
+			position--;
+		}
+		entries[position]=entry;
+	}
+}
+
+static int window_order_normalize(window_compositor*compositor){
+	window_order_entry*entries=NULL;
+	size_t count,current=0;
+	int64_t base;
+	uintn_t flags;
+	int r=0;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered||!compositor->updating))r=ENODEV;
+	else count=compositor->count;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)return r;
+	if(unlikely(count>(size_t)UINT32_MAX-1U))RET(ENOSPC);
+	if(unlikely(count>SIZE_MAX/sizeof(*entries)))RET(EOVERFLOW);
+	if(count&&unlikely(!(entries=zalloc(count*sizeof(*entries)))))RET(ENOMEM);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	for(window*win=compositor->windows;win;win=win->next){
+		if(unlikely(!win->registered||current>=count)){
+			r=EFAULT;
+			break;
+		}
+		entries[current++]=(window_order_entry){
+			.win=win,
+			.sequence=win->sequence,
+			.id=win->id,
+		};
+	}
+	if(!r&&unlikely(current!=count))r=EFAULT;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)goto out;
+	for(size_t index=0;index<count;index++){
+		display_layer_info info;
+		if((r=display_layer_get_info(entries[index].win->layer,&info))!=0)goto out;
+		entries[index].state=info.state;
+	}
+	window_order_sort(entries,count);
+	base=-(int64_t)(count/2U);
+	for(size_t index=0;index<count;index++){
+		int32_t target=(int32_t)(base+(int64_t)index);
+		if(target>=entries[index].state.z)continue;
+		entries[index].state.z=target;
+		if((r=display_layer_set_state(entries[index].win->layer,&entries[index].state))!=0)goto out;
+	}
+	for(size_t index=count;index;index--){
+		window_order_entry*entry=&entries[index-1U];
+		int32_t target=(int32_t)(base+(int64_t)(index-1U));
+		if(target<=entry->state.z)continue;
+		entry->state.z=target;
+		if((r=display_layer_set_state(entry->win->layer,&entry->state))!=0)goto out;
+	}
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	for(size_t index=0;index<count;index++)entries[index].win->sequence=index;
+	compositor->next_sequence=count;
+	compositor->next_bottom_z=base-1;
+	compositor->next_top_z=base+(int64_t)count;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+out:
+	free(entries);
+	return r;
+}
+
+static int window_order_reserve(
+	window_compositor*compositor,bool top,bool sequence_required,
+	int32_t*z,uint64_t*sequence
+){
+	bool normalize;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!z||!sequence))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered||!compositor->updating))r=ENODEV;
+	normalize=!r&&(
+		compositor->next_top_z>INT32_MAX||compositor->next_bottom_z<INT32_MIN||
+		(sequence_required&&compositor->next_sequence==UINT64_MAX)
+	);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(r)return r;
+	if(normalize&&((r=window_order_normalize(compositor))!=0))return r;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered||!compositor->updating))r=ENODEV;
+	else{
+		int64_t candidate=top?compositor->next_top_z:compositor->next_bottom_z;
+		if(unlikely(candidate>INT32_MAX||candidate<INT32_MIN))r=ENOSPC;
+		else if(unlikely(sequence_required&&compositor->next_sequence==UINT64_MAX))r=ENOSPC;
+		else{
+			*z=(int32_t)candidate;
+			*sequence=compositor->next_sequence;
+		}
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
 int window_info_from_layer(
 	window*win,const display_layer_info*layer,window_info*info
 ){
@@ -281,17 +398,18 @@ static int window_create_internal(
 	if(unlikely(!compositor->registered))r=ENODEV;
 	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
 	else if(unlikely(!window_desktop_valid_locked(requested?:compositor->active_desktop,compositor)))r=ENODEV;
-	else if(unlikely(compositor->next_top_z>INT32_MAX))r=EOVERFLOW;
 	else r=window_allocate_id_locked(compositor,config->id,&id);
 	if(!r){
 		desktop=requested?:compositor->active_desktop;
 		active=desktop==compositor->active_desktop;
-		z=(int32_t)compositor->next_top_z++;
-		sequence=compositor->next_sequence++;
 		compositor->updating=true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(r)goto fail;
+	if((r=window_order_reserve(compositor,true,true,&z,&sequence))!=0){
+		window_end_update(compositor);
+		goto fail;
+	}
 	state=(display_layer_state){
 		.x=config->x,
 		.y=config->y,
@@ -316,6 +434,8 @@ static int window_create_internal(
 	win->next=compositor->windows;
 	compositor->windows=win;
 	compositor->count++;
+	compositor->next_top_z=(int64_t)z+1;
+	compositor->next_sequence=sequence+1U;
 	desktop->window_count++;
 	desktop->generation++;
 	compositor->updating=false;
@@ -648,7 +768,8 @@ int window_set_opacity(window*win,uint8_t opacity){
 
 static int window_restack(window*win,bool raise){
 	int r=0;
-	int64_t z=0;
+	int32_t z=0;
+	uint64_t sequence=0;
 	uintn_t flags;
 	unsigned spins=0;
 	display_layer_state state;
@@ -659,17 +780,16 @@ static int window_restack(window*win,bool raise){
 		if(!r){
 			r=window_read_layer_state(win,&state);
 			if(!r)r=window_layer_mapped_area(win,&mapped);
+			if(!r)r=window_order_reserve(compositor,raise,false,&z,&sequence);
 			if(!r){
-				flags=spinlock_lock_irqsave(&compositor->lock);
-				z=raise?compositor->next_top_z:compositor->next_bottom_z;
-				if(z>INT32_MAX||z<INT32_MIN)r=EOVERFLOW;
-				else if(raise)compositor->next_top_z++;
-				else compositor->next_bottom_z--;
-				spinlock_unlock_irqrestore(&compositor->lock,flags);
-			}
-			if(!r){
-				state.z=(int32_t)z;
+				state.z=z;
 				r=display_layer_set_state(win->layer,&state);
+				if(!r){
+					flags=spinlock_lock_irqsave(&compositor->lock);
+					if(raise)compositor->next_top_z=(int64_t)z+1;
+					else compositor->next_bottom_z=(int64_t)z-1;
+					spinlock_unlock_irqrestore(&compositor->lock,flags);
+				}
 			}
 			if(r)window_end_update(compositor);
 			else if(win->input_ignore)window_end_update(compositor);
