@@ -2147,6 +2147,17 @@ static int shell_toggle_maximize_active(shell_state*state){
 	);
 }
 
+static int shell_snap_active(shell_state*state,bool right){
+	if(!state){errno=EINVAL;return -1;}
+	if(!state->active_window_id)return 0;
+	if(right)return gui_wm_client_snap_right(
+		state->socket_path,state->active_window_id
+	);
+	return gui_wm_client_snap_left(
+		state->socket_path,state->active_window_id
+	);
+}
+
 static void shell_nav_back(lv_event_t*event){
 	(void)event;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
@@ -2357,6 +2368,11 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			}
 			if(code==KEY_F9)return shell_minimize_active(state);
 			if(code==KEY_F10)return shell_toggle_maximize_active(state);
+		}
+		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->meta_pressed){
+			if(code==KEY_LEFT||code==KEY_RIGHT)
+				return shell_snap_active(state,code==KEY_RIGHT);
+			if(code==KEY_UP)return shell_toggle_maximize_active(state);
 		}
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&code>=KEY_F1&&code<=KEY_F8){
 			size_t desktop=(size_t)(code-KEY_F1);
