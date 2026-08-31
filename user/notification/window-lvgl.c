@@ -82,7 +82,7 @@ static int notification_output_open(
 	if(!output->lv_window)return -1;
 	output->window=*aux_lv_window_client(output->lv_window);
 	/* Keep a live fd for daemon poll; ownership remains with lv_window. */
-	output->active=true;
+	output->active=true,output->pressed_action=NOTIFICATION_ACTION_NONE;
 	return 0;
 }
 
@@ -107,6 +107,12 @@ static void notification_dismiss_clicked(lv_event_t*event){
 	if(!daemon||!id)return;
 	(void)notification_model_dismiss(&daemon->model,(uint32_t)id);
 	daemon->dirty=true;
+}
+
+static void notification_action_clicked(lv_event_t*event){
+	notification_action_target*target=lv_event_get_user_data(event);
+	if(!target||!target->daemon||!target->id)return;
+	(void)notification_daemon_activate(target->daemon,target->id,target->index);
 }
 
 int notification_output_render(notification_daemon*daemon,notification_output*output){
@@ -136,7 +142,9 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	start=total-visible;
 	output->item_count=0;
 	memset(output->close_rects,0,sizeof(output->close_rects));
+	memset(output->action_rects,0,sizeof(output->action_rects));
 	memset(output->item_ids,0,sizeof(output->item_ids));
+	memset(output->action_targets,0,sizeof(output->action_targets));
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
 		lv_obj_t*card,*title,*body,*close_btn;
@@ -168,6 +176,37 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 			lv_label_set_text(xlab,"X");
 			lv_obj_center(xlab);
 		}
+		if(item->message.action_count){
+			uint32_t gaps=(item->message.action_count-1U)*6U;
+			uint32_t available=width>20U?width-20U:0;
+			uint32_t button_width=available>gaps?
+				(available-gaps)/item->message.action_count:0;
+			if(!button_width){errno=ENOSPC;return -1;}
+			for(uint32_t action_index=0;action_index<item->message.action_count;action_index++){
+				notification_action_target*target=&output->action_targets[slot][action_index];
+				lv_obj_t*button=lv_button_create(card);
+				lv_obj_t*label;
+				int32_t action_x=10+(int32_t)(action_index*(button_width+6U));
+				lv_obj_set_size(button,(int32_t)button_width,24);
+				lv_obj_align(button,LV_ALIGN_TOP_LEFT,action_x,76);
+				*target=(notification_action_target){
+					.daemon=daemon,
+					.id=item->id,
+					.index=action_index,
+				};
+				lv_obj_add_event_cb(
+					button,notification_action_clicked,LV_EVENT_CLICKED,target
+				);
+				label=lv_label_create(button);
+				lv_label_set_text(label,item->message.actions[action_index].label);
+				lv_obj_center(label);
+				output->action_rects[slot][action_index]=(gui_rect){
+					action_x,
+					(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP))+76,
+					button_width,24,
+				};
+			}
+		}
 		output->item_ids[slot]=item->id;
 		output->close_rects[slot]=(gui_rect){
 			(int32_t)width-28,8+(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
@@ -176,6 +215,9 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		slot++;
 	}
 	output->item_count=slot;
+	if(notification_accessibility_publish(
+		&output->accessibility,daemon,output
+	)<0)return -1;
 	aux_lv_tick(16);
 	aux_lv_timer_handler();
 	if(aux_lv_window_present(lv)<0)return -1;
@@ -224,6 +266,7 @@ static int notification_output_destroy(notification_output*output){
 	memset(&output->window,0,sizeof(output->window));
 	gui_window_client_init(&output->window);
 	output->active=false,output->item_count=0,output->pressed_id=NOTIFICATION_ID_NONE;
+	output->pressed_action=NOTIFICATION_ACTION_NONE;
 	output->touch_active=false;
 	return 0;
 }

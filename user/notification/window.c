@@ -104,7 +104,7 @@ static int notification_output_open(
 	};
 	if(gui_window_client_create(&output->window,&options,NULL)<0||
 		gui_window_client_map(&output->window)<0||notification_canvas_setup(output)<0)goto fail;
-	output->active=true;
+	output->active=true,output->pressed_action=NOTIFICATION_ACTION_NONE;
 	return 0;
 fail:
 	saved=errno;
@@ -174,7 +174,7 @@ static gui_color notification_accent(notification_urgency urgency){
 }
 
 static int notification_draw_card(
-	notification_output*output,const notification_item*item,
+	notification_daemon*daemon,notification_output*output,const notification_item*item,
 	const gui_rect*card,size_t slot
 ){
 	gui_theme theme;
@@ -208,6 +208,34 @@ static int notification_draw_card(
 			meta[0]?" | ":"",item->message.hint);
 	if(notification_draw_text(&output->canvas,&metadata,meta,theme.muted)<0)return -1;
 	output->close_rects[slot]=close,output->item_ids[slot]=item->id;
+	if(item->message.action_count){
+		uint32_t gaps=(item->message.action_count-1U)*6U;
+		uint32_t available=card->width>24U?card->width-24U:0;
+		uint32_t button_width=available>gaps?
+			(available-gaps)/item->message.action_count:0;
+		if(!button_width){errno=ENOSPC;return -1;}
+		for(uint32_t index=0;index<item->message.action_count;index++){
+			gui_rect button={
+				card->x+12+(int32_t)(index*(button_width+6U)),
+				card->y+(int32_t)card->height-28,
+				button_width,22,
+			};
+			if(gui_canvas_fill_rect(
+				&output->canvas,&button,theme.surface_alt
+			)<0||gui_canvas_stroke_rect(
+				&output->canvas,&button,1,theme.border
+			)<0||notification_draw_text(
+				&output->canvas,&button,item->message.actions[index].label,
+				theme.foreground
+			)<0)return -1;
+			output->action_rects[slot][index]=button;
+			output->action_targets[slot][index]=(notification_action_target){
+				.daemon=daemon,
+				.id=item->id,
+				.index=index,
+			};
+		}
+	}
 	return 0;
 }
 
@@ -224,7 +252,9 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	start=total-visible;
 	output->item_count=0;
 	memset(output->close_rects,0,sizeof(output->close_rects));
+	memset(output->action_rects,0,sizeof(output->action_rects));
 	memset(output->item_ids,0,sizeof(output->item_ids));
+	memset(output->action_targets,0,sizeof(output->action_targets));
 	if(gui_canvas_clear(&output->canvas,GUI_COLOR_TRANSPARENT)<0)return -1;
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
@@ -234,7 +264,7 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		card=(gui_rect){0,(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
 			output->canvas.width,NOTIFICATION_CARD_HEIGHT};
 		if(card.y+(int64_t)card.height>output->canvas.height)card.height=output->canvas.height-(uint32_t)card.y;
-		if(notification_draw_card(output,item,&card,slot)<0)return -1;
+		if(notification_draw_card(daemon,output,item,&card,slot)<0)return -1;
 		slot++;
 	}
 	output->item_count=slot;
@@ -252,11 +282,22 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	return 1;
 }
 
-static uint32_t notification_output_hit(const notification_output*output,int64_t x,int64_t y){
+static uint32_t notification_output_hit(
+	const notification_output*output,int64_t x,int64_t y,uint32_t*action_index
+){
+	if(action_index)*action_index=NOTIFICATION_ACTION_NONE;
 	if(x<INT32_MIN||x>INT32_MAX||y<INT32_MIN||y>INT32_MAX)return NOTIFICATION_ID_NONE;
 	for(size_t index=0;index<output->item_count;index++)
 		if(gui_rect_contains(&output->close_rects[index],(gui_point){(int32_t)x,(int32_t)y}))
 			return output->item_ids[index];
+	for(size_t slot=0;slot<output->item_count;slot++)
+		for(uint32_t index=0;index<NOTIFICATION_ACTION_MAX;index++)
+			if(output->action_targets[slot][index].id&&gui_rect_contains(
+				&output->action_rects[slot][index],(gui_point){(int32_t)x,(int32_t)y}
+			)){
+				if(action_index)*action_index=index;
+				return output->action_targets[slot][index].id;
+			}
 	return NOTIFICATION_ID_NONE;
 }
 
@@ -275,7 +316,7 @@ int notification_output_handle(
 	notification_daemon*daemon,notification_output*output,
 	const struct window_event*event
 ){
-	uint32_t hit;
+	uint32_t hit,hit_action;
 	if(!daemon||!output||!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if((event->flags&WINDOW_EVENT_HAS_TARGET)&&event->window_id!=output->window.info.id)return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
@@ -284,6 +325,7 @@ int notification_output_handle(
 		);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		output->pressed_id=NOTIFICATION_ID_NONE;
+		output->pressed_action=NOTIFICATION_ACTION_NONE;
 		output->touch_active=false;
 	}
 	switch(event->type){
@@ -294,37 +336,56 @@ int notification_output_handle(
 		return notification_output_disconnect(daemon,output);
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(event->input.input_code!=BTN_LEFT)return 0;
-		hit=notification_output_hit(output,event->input.local_x,event->input.local_y);
-		if(event->input.input_value){output->pressed_id=hit;return hit?1:0;}
-		if(hit&&hit==output->pressed_id){
+		hit=notification_output_hit(
+			output,event->input.local_x,event->input.local_y,&hit_action
+		);
+		if(event->input.input_value){
+			output->pressed_id=hit,output->pressed_action=hit_action;
+			return hit?1:0;
+		}
+		if(hit&&hit==output->pressed_id&&hit_action==output->pressed_action){
 			output->pressed_id=NOTIFICATION_ID_NONE;
+			output->pressed_action=NOTIFICATION_ACTION_NONE;
+			if(hit_action!=NOTIFICATION_ACTION_NONE)
+				return notification_daemon_activate(daemon,hit,hit_action);
 			if(notification_model_dismiss(&daemon->model,hit)<0)return -1;
 			daemon->dirty=true;
 			return 1;
 		}
-		output->pressed_id=NOTIFICATION_ID_NONE;
+		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
 		return 0;
-	case WINDOW_EVENT_POINTER_CANCEL:output->pressed_id=NOTIFICATION_ID_NONE;return 1;
+	case WINDOW_EVENT_POINTER_CANCEL:
+		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
+		return 1;
 	case WINDOW_EVENT_TOUCH_DOWN:
-		hit=notification_output_hit(output,event->input.local_x,event->input.local_y);
+		hit=notification_output_hit(
+			output,event->input.local_x,event->input.local_y,&hit_action
+		);
 		if(output->touch_active||!hit)return 0;
-		output->touch_active=true,output->touch_slot=event->input.slot,output->pressed_id=hit;
+		output->touch_active=true,output->touch_slot=event->input.slot;
+		output->pressed_id=hit,output->pressed_action=hit_action;
 		return hit?1:0;
 	case WINDOW_EVENT_TOUCH_UP:
 		if(!output->touch_active||output->touch_slot!=event->input.slot)return 0;
-		hit=notification_output_hit(output,event->input.local_x,event->input.local_y);
+		hit=notification_output_hit(
+			output,event->input.local_x,event->input.local_y,&hit_action
+		);
 		output->touch_active=false;
-		if(hit&&hit==output->pressed_id){
+		if(hit&&hit==output->pressed_id&&hit_action==output->pressed_action){
 			output->pressed_id=NOTIFICATION_ID_NONE;
+			output->pressed_action=NOTIFICATION_ACTION_NONE;
+			if(hit_action!=NOTIFICATION_ACTION_NONE)
+				return notification_daemon_activate(daemon,hit,hit_action);
 			if(notification_model_dismiss(&daemon->model,hit)<0)return -1;
 			daemon->dirty=true;
 			return 1;
 		}
-		output->pressed_id=NOTIFICATION_ID_NONE;
+		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
 		return 0;
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		if(!output->touch_active||output->touch_slot!=event->input.slot)return 0;
 		output->touch_active=false,output->pressed_id=NOTIFICATION_ID_NONE;
+		output->pressed_action=NOTIFICATION_ACTION_NONE;
 		return 1;
 	default:return 0;
 	}
@@ -335,6 +396,7 @@ static int notification_output_destroy(notification_output*output){
 	if(output->window.created&&gui_window_client_destroy(&output->window)<0)saved=errno;
 	if(gui_window_client_close(&output->window)<0&&!saved)saved=errno;
 	output->active=false,output->item_count=0,output->pressed_id=NOTIFICATION_ID_NONE;
+	output->pressed_action=NOTIFICATION_ACTION_NONE;
 	output->touch_active=false;
 	if(saved){errno=saved;return -1;}
 	return 0;
@@ -347,6 +409,7 @@ int notification_output_disconnect(
 	if(!daemon||!output){errno=EINVAL;return -1;}
 	if(gui_window_client_close(&output->window)<0)saved=errno;
 	output->active=false,output->item_count=0,output->pressed_id=NOTIFICATION_ID_NONE;
+	output->pressed_action=NOTIFICATION_ACTION_NONE;
 	output->touch_active=false;
 	for(size_t index=daemon->model.count;index>0;index--)
 		if(daemon->model.items[index-1].message.output==output->index)
