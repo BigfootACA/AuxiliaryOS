@@ -96,19 +96,55 @@ void test_window_device_input(void){
 	other->manager=true;
 	windowdev.manager=other;
 	windowdev.manager_generation=7;
-	source.type=WINDOW_SEAT_EVENT_POINTER_MOTION;
+	source.type=WINDOW_SEAT_EVENT_POINTER_BUTTON;
+	source.input.type=EV_KEY;
+	source.input.code=BTN_LEFT;
+	source.input.value=1;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(
-		target->event_count==1&&other->event_count==0,
-		"pointer motion reaches only the owning file while a manager is claimed"
+		target->event_count==1&&other->event_count==1&&
+		target->events[target->event_tail].type==WINDOW_EVENT_POINTER_BUTTON&&
+		other->events[other->event_tail].type==WINDOW_EVENT_POINTER_BUTTON&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		other->events[other->event_tail].input.region==WINDOW_HIT_BORDER_LEFT&&
+		other->events[other->event_tail].input.input_code==BTN_LEFT&&
+		other->events[other->event_tail].input.input_value==1,
+		"border pointer presses reach both the owning window and manager global-input stream"
 	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_POINTER_MOTION;
+	source.input.type=EV_REL;
+	source.input.code=REL_X;
+	source.input.value=-3;
+	window_device_seat_event(NULL,&source,&windowdev);
 	source.local_x=40;
 	source.local_y=18;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(
 		target->event_count==1&&target->events[target->event_tail].input.local_x==40&&
-			target->events[target->event_tail].input.local_y==18,
-		"consecutive pointer motion on the owning file replaces the last queued event"
+			target->events[target->event_tail].input.local_y==18&&
+		other->event_count==1&&other->events[other->event_tail].input.local_x==40&&
+			other->events[other->event_tail].input.local_y==18&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL),
+		"consecutive pointer motion coalesces independently on the client and manager queues"
+	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_TOUCH_DOWN;
+	source.slot=3;
+	source.source_kind=INPUT_DEVICE_TOUCHSCREEN;
+	source.input.type=EV_KEY;
+	source.input.code=BTN_TOUCH;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&other->event_count==1&&
+		other->events[other->event_tail].type==WINDOW_EVENT_TOUCH_DOWN&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		other->events[other->event_tail].input.slot==3&&
+		other->events[other->event_tail].input.source_kind==INPUT_DEVICE_TOUCHSCREEN,
+		"touch contacts reach the manager global-input stream with their slot identity"
 	);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;

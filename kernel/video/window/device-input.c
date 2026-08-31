@@ -33,13 +33,6 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 	return 0;
 }
 
-static bool window_device_mirror_input_to_manager(const window_seat_event*source){
-	return source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||
-		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
-		source->type==WINDOW_SEAT_EVENT_KEYBOARD_KEY||
-		source->type==WINDOW_SEAT_EVENT_KEYBOARD_RESET;
-}
-
 static struct window_event window_device_translate_input(const window_seat_event*source){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
@@ -96,8 +89,7 @@ void window_device_seat_event(
 	for(window_file*opened=windowdev->files;opened;opened=opened->next)
 		if(opened->has_window&&opened->window_id==event.window_id&&
 			window_file_event_get_locked(opened)){target=opened;break;}
-	if(window_device_mirror_input_to_manager(source)&&
-		windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
+	if(windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
 		windowdev->manager->listed&&window_file_event_get_locked(windowdev->manager))
 		manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
