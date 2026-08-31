@@ -91,6 +91,18 @@ static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
 	return NULL;
 }
 
+int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
+	wm_frame*frame;
+	if(!state){errno=EINVAL;return -1;}
+	if(type!=WM_MSG_MINIMIZE&&type!=WM_MSG_TOGGLE_MAXIMIZE){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!(frame=wm_find_frame(state,id))){errno=ENOENT;return -1;}
+	if(type==WM_MSG_MINIMIZE)return wm_frame_minimize(state,frame);
+	return wm_frame_toggle_maximize(state,frame);
+}
+
 static bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index]&&state->frames[index]->alive&&
@@ -1028,6 +1040,15 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	if(request.type==WM_MSG_CLOSE){
 		if(gui_window_client_manager_close_window(
 			&state->manager,request.window_id
+		)<0)return wm_ipc_send_err(client->fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+	}
+	if(request.type==WM_MSG_MINIMIZE||request.type==WM_MSG_TOGGLE_MAXIMIZE){
+		if(wm_dispatch_frame_request(
+			state,request.type,request.window_id
 		)<0)return wm_ipc_send_err(client->fd,errno);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
 		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;

@@ -17,6 +17,10 @@ extern int gui_wm_client_list(
 );
 extern int gui_wm_client_activate(const char*socket_path,uint32_t window_id);
 extern int gui_wm_client_close(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_minimize(const char*socket_path,uint32_t window_id);
+extern int gui_wm_client_toggle_maximize(
+	const char*socket_path,uint32_t window_id
+);
 extern int gui_wm_client_show_desktop(const char*socket_path);
 extern int gui_wm_client_reload_prefs(const char*socket_path);
 extern int gui_wm_client_ime_show(const char*socket_path,uint32_t window_id);

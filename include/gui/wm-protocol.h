@@ -27,6 +27,8 @@
 #define WM_MSG_REPLY_OK  10U
 #define WM_MSG_REPLY_ERR 11U
 #define WM_MSG_REPLY_END 12U
+#define WM_MSG_MINIMIZE       13U
+#define WM_MSG_TOGGLE_MAXIMIZE 14U
 
 struct wm_request{
 	uint32_t type;

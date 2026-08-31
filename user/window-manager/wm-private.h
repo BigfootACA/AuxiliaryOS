@@ -108,6 +108,7 @@ extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_apply_layout(wm_state*state);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
+extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern void wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
