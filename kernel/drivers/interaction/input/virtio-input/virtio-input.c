@@ -209,7 +209,7 @@ static int virtio_input_output_event(input_dev*dev,unsigned type,unsigned code,i
 	status->event.value=virtio_input_le32((uint32_t)value);
 	sg=(virtio_sg){.addr=&status->event,.length=sizeof(status->event)};
 	spinlock_lock(&input->status_lock);
-	if(!input->ready||input->stopping){
+	if(!input->ready||__atomic_load_n(&input->stopping,__ATOMIC_ACQUIRE)){
 		spinlock_unlock(&input->status_lock);
 		free(status);
 		return ENODEV;
@@ -271,64 +271,28 @@ static int virtio_input_discover(virtio_input*input){
 
 static void virtio_input_report_event(virtio_input*input,virtio_input_event*event,size_t length);
 
-static void virtio_input_soft_push(
-	virtio_input*input,const virtio_input_event*event,uint32_t used
-){
-	uintn_t flags;
-	unsigned index;
-	flags=spinlock_lock_irqsave(&input->soft_lock);
-	if(input->soft_count<ARRAY_SIZE(input->soft_events)){
-		index=(input->soft_head+input->soft_count)%ARRAY_SIZE(input->soft_events);
-		input->soft_events[index]=*event;
-		input->soft_used[index]=used;
-		input->soft_count++;
-	}
-	spinlock_unlock_irqrestore(&input->soft_lock,flags);
-}
-
 static void virtio_input_recycle_events(virtio_input*input){
 	virtio_input_event*event;
 	uint32_t used;
 	virtio_sg sg;
+	bool kick=false;
 	while((event=virtio_queue_get_buf(input->event_queue,&used))){
-		if(!__atomic_load_n(&input->stopping,__ATOMIC_ACQUIRE))
-			virtio_input_soft_push(input,event,used);
 		if(__atomic_load_n(&input->stopping,__ATOMIC_ACQUIRE))continue;
+		virtio_input_report_event(input,event,used);
 		sg=(virtio_sg){.addr=event,.length=sizeof(*event),.device_writes=true};
-		if(virtio_queue_add(input->event_queue,&sg,1,event)==0)
-			virtio_queue_kick(input->event_queue);
+		if(virtio_queue_add(input->event_queue,&sg,1,event)==0)kick=true;
 	}
-}
-
-static void virtio_input_flush_soft(virtio_input*input){
-	for(;;){
-		virtio_input_event event;
-		uint32_t used;
-		uintn_t flags=spinlock_lock_irqsave(&input->soft_lock);
-		if(!input->soft_count){
-			spinlock_unlock_irqrestore(&input->soft_lock,flags);
-			return;
-		}
-		event=input->soft_events[input->soft_head];
-		used=input->soft_used[input->soft_head];
-		input->soft_head=(input->soft_head+1U)%ARRAY_SIZE(input->soft_events);
-		input->soft_count--;
-		spinlock_unlock_irqrestore(&input->soft_lock,flags);
-		virtio_input_report_event(input,&event,used);
-	}
+	if(kick)(void)virtio_queue_kick(input->event_queue);
 }
 
 static void virtio_input_drain_events(virtio_input*input){
 	virtio_input_recycle_events(input);
-	virtio_input_flush_soft(input);
 }
 
 static bool virtio_input_queue_irq(virtio_queue*queue){
 	virtio_input*input=queue&&queue->vdev?queue->vdev->driver_data:NULL;
 	if(unlikely(!input))return false;
-	if(queue==input->event_queue)virtio_input_recycle_events(input);
 	complete(&input->work_ready);
-	sched_request_resched();
 	return true;
 }
 
@@ -351,6 +315,17 @@ static void virtio_input_drain_status(virtio_input*input){
 	uint32_t used;
 	while((status=virtio_queue_get_buf(input->status_queue,&used)))
 		virtio_input_remove_status(input,status);
+}
+
+static bool virtio_input_drain_queues(virtio_input*input,bool wait){
+	int r;
+	if(wait)r=mutex_lock_uninterruptible(&input->drain_lock);
+	else r=mutex_trylock(&input->drain_lock);
+	if(r)return false;
+	virtio_input_drain_status(input);
+	virtio_input_drain_events(input);
+	mutex_unlock(&input->drain_lock);
+	return true;
 }
 
 static int virtio_input_post_events(virtio_input*input){
@@ -392,8 +367,25 @@ static void virtio_input_list_add(virtio_input*input){
 	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
 }
 
+static bool virtio_input_poll_get_locked(virtio_input*input){
+	if(!input||!input->ready||__atomic_load_n(&input->stopping,__ATOMIC_ACQUIRE))return false;
+	if(!input->poll_refs)completion_reinit(&input->poll_idle);
+	input->poll_refs++;
+	return true;
+}
+
+static void virtio_input_poll_put(virtio_input*input){
+	bool idle=false;
+	uintn_t flags=spinlock_lock_irqsave(&virtio_input_list_lock);
+	if(input&&input->poll_refs)idle=--input->poll_refs==0;
+	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+	if(idle)complete_all(&input->poll_idle);
+}
+
 static void virtio_input_list_remove(virtio_input*input){
 	virtio_input**at;
+	bool idle;
+	int r;
 	uintn_t flags=spinlock_lock_irqsave(&virtio_input_list_lock);
 	for(at=&virtio_input_list;*at;at=&(*at)->list_next){
 		if(*at!=input)continue;
@@ -401,7 +393,17 @@ static void virtio_input_list_remove(virtio_input*input){
 		input->list_next=NULL;
 		break;
 	}
+	idle=!input->poll_refs;
 	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+	while(!idle){
+		do{
+			r=wait_for_completion(&input->poll_idle);
+		}while(r==EINTR);
+		flags=spinlock_lock_irqsave(&virtio_input_list_lock);
+		idle=!input->poll_refs;
+		spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+		if(r&&!idle)task_yield();
+	}
 }
 
 void virtio_input_poll_pending(void){
@@ -410,11 +412,11 @@ void virtio_input_poll_pending(void){
 	unsigned count=0,index;
 	uintn_t flags=spinlock_lock_irqsave(&virtio_input_list_lock);
 	for(input=virtio_input_list;input&&count<ARRAY_SIZE(snapshot);input=input->list_next)
-		if(input->ready&&!input->stopping)snapshot[count++]=input;
+		if(virtio_input_poll_get_locked(input))snapshot[count++]=input;
 	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
 	for(index=0;index<count;index++){
-		virtio_input_drain_status(snapshot[index]);
-		virtio_input_drain_events(snapshot[index]);
+		(void)virtio_input_drain_queues(snapshot[index],false);
+		virtio_input_poll_put(snapshot[index]);
 	}
 }
 
@@ -427,11 +429,10 @@ static int virtio_input_worker(void*argument){
 			r=wait_for_completion_timeout(&input->work_ready,16);
 		}while(r==EINTR);
 		if(r&&r!=ETIMEDOUT)return r;
-		virtio_input_drain_status(input);
-		virtio_input_drain_events(input);
+		(void)virtio_input_drain_queues(input,true);
 		if(__atomic_load_n(&input->stopping,__ATOMIC_ACQUIRE))break;
 	}
-	virtio_input_drain_status(input);
+	(void)virtio_input_drain_queues(input,true);
 	return 0;
 }
 
@@ -509,17 +510,18 @@ static int virtio_input_probe(virtio_device*vdev){
 	if(unlikely(!(input=zalloc(sizeof(*input)))))RET(ENOMEM);
 	input->vdev=vdev,vdev->driver_data=input;
 	spinlock_init(&input->status_lock);
-	spinlock_init(&input->soft_lock);
 	completion_init(&input->work_ready,"virtio-input");
+	completion_init(&input->poll_idle,"virtio-input-poll");
+	mutex_init(&input->drain_lock,"virtio-input-drain");
 	if((r=virtio_negotiate_features(vdev,0))!=0)goto fail;
 	if((r=virtio_input_discover(input))!=0)goto fail;
 	if((r=virtio_input_create_queues(input))!=0)goto fail;
-	if((r=virtio_input_start_worker(input))!=0)goto fail_queue;
-	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_worker;
-	input->ready=true;
+	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_queue;
 	if((r=input_register_device(&input->input))!=0)goto fail_ready;
 	input->input_registered=true;
 	if((r=virtio_input_post_events(input))!=0)goto fail_registered;
+	if((r=virtio_input_start_worker(input))!=0)goto fail_registered;
+	input->ready=true;
 	virtio_input_list_add(input);
 	dev_info(
 		vdev->dev,"VirtIO input device %s ready kind %u props 0x%x",
@@ -532,8 +534,7 @@ fail_registered:
 fail_ready:
 	input->ready=false;
 	virtio_reset_device(vdev);
-fail_worker:
-	virtio_input_stop_worker(input);
+	virtio_synchronize_interrupts(vdev);
 fail_queue:
 	virtio_input_delete_queues(input);
 fail:
@@ -543,20 +544,48 @@ fail:
 	return r;
 }
 
-static void virtio_input_remove(virtio_device*vdev){
+static int virtio_input_prepare_remove(virtio_device*vdev){
 	virtio_input*input=vdev?vdev->driver_data:NULL;
-	if(!input)return;
+	int r;
+	if(!input||input->remove_prepared)return 0;
 	virtio_input_list_remove(input);
 	spinlock_lock(&input->status_lock);
 	input->ready=false;
-	input->stopping=true;
+	__atomic_store_n(&input->stopping,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&input->status_lock);
+	if((r=virtio_input_stop_worker(input))!=0)return r;
+	input->remove_prepared=true;
+	return 0;
+}
+
+static void virtio_input_cancel_remove(virtio_device*vdev){
+	virtio_input*input=vdev?vdev->driver_data:NULL;
+	int r;
+	if(!input||!input->remove_prepared)return;
+	completion_reinit(&input->work_ready);
+	__atomic_store_n(&input->stopping,false,__ATOMIC_RELEASE);
+	if((r=virtio_input_start_worker(input))!=0){
+		__atomic_store_n(&input->stopping,true,__ATOMIC_RELEASE);
+		dev_error(vdev->dev,"failed to resume VirtIO input worker: %s",strerror(r));
+		return;
+	}
+	spinlock_lock(&input->status_lock);
+	input->ready=true;
+	spinlock_unlock(&input->status_lock);
+	input->remove_prepared=false;
+	virtio_input_list_add(input);
+	complete(&input->work_ready);
+}
+
+static void virtio_input_remove(virtio_device*vdev){
+	virtio_input*input=vdev?vdev->driver_data:NULL;
+	if(!input)return;
+	virtio_reset_device(vdev);
+	virtio_synchronize_interrupts(vdev);
 	if(input->input_registered){
 		input_unregister_device(&input->input);
 		input->input_registered=false;
 	}
-	virtio_reset_device(vdev);
-	virtio_input_stop_worker(input);
 	virtio_input_delete_queues(input);
 	virtio_input_free_status(input);
 	vdev->driver_data=NULL;
@@ -572,6 +601,8 @@ static virtio_driver virtio_input_driver={
 	.name="virtio-input",
 	.ids=virtio_input_ids,
 	.probe=virtio_input_probe,
+	.prepare_remove=virtio_input_prepare_remove,
+	.cancel_remove=virtio_input_cancel_remove,
 	.remove=virtio_input_remove,
 };
 

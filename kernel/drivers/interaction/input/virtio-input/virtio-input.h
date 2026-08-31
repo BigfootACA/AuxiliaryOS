@@ -32,23 +32,22 @@ struct virtio_input{
 	virtio_queue*event_queue;
 	virtio_queue*status_queue;
 	completion work_ready;
+	completion poll_idle;
+	mutex drain_lock;
 	spinlock status_lock;
-	spinlock soft_lock;
 	task*worker;
 	virtio_input*list_next;
 	virtio_input_event events[VIRTIO_INPUT_EVENT_BUFFERS];
-	virtio_input_event soft_events[VIRTIO_INPUT_EVENT_BUFFERS];
-	uint32_t soft_used[VIRTIO_INPUT_EVENT_BUFFERS];
-	unsigned soft_head;
-	unsigned soft_count;
 	char name[VIRTIO_INPUT_NAME_LENGTH];
 	char serial[VIRTIO_INPUT_SERIAL_LENGTH];
 	char phys[64];
 	virtio_input_status*status_pending;
 	unsigned event_count;
+	unsigned poll_refs;
 	bool stopping;
 	bool worker_started;
 	bool input_registered;
+	bool remove_prepared;
 	bool ready;
 };
 
