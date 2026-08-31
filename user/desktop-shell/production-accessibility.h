@@ -1,0 +1,197 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_H
+#define AUXILIARYOS_USER_DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<gui/accessibility.h>
+#include<gui/window-client.h>
+
+#define DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_INITIAL_CAPACITY 64U
+
+#define DESKTOP_SHELL_PRODUCTION_MAIN_ROOT_ID UINT64_C(1)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID UINT64_C(2)
+#define DESKTOP_SHELL_PRODUCTION_PANEL_ID UINT64_C(3)
+#define DESKTOP_SHELL_PRODUCTION_APPS_CONTROL_ID UINT64_C(4)
+#define DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID UINT64_C(5)
+#define DESKTOP_SHELL_PRODUCTION_TASKS_ID UINT64_C(6)
+#define DESKTOP_SHELL_PRODUCTION_SHORTCUTS_ID UINT64_C(7)
+#define DESKTOP_SHELL_PRODUCTION_CLOCK_ID UINT64_C(8)
+#define DESKTOP_SHELL_PRODUCTION_DESKTOP_PREVIOUS_ID UINT64_C(9)
+#define DESKTOP_SHELL_PRODUCTION_DESKTOP_NEXT_ID UINT64_C(10)
+#define DESKTOP_SHELL_PRODUCTION_TASK_PREVIOUS_ID UINT64_C(11)
+#define DESKTOP_SHELL_PRODUCTION_TASK_PAGE_ID UINT64_C(12)
+#define DESKTOP_SHELL_PRODUCTION_TASK_NEXT_ID UINT64_C(13)
+#define DESKTOP_SHELL_PRODUCTION_SHORTCUT_PREVIOUS_ID UINT64_C(14)
+#define DESKTOP_SHELL_PRODUCTION_SHORTCUT_PAGE_ID UINT64_C(15)
+#define DESKTOP_SHELL_PRODUCTION_SHORTCUT_NEXT_ID UINT64_C(16)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_STATUS_ID UINT64_C(17)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID UINT64_C(18)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_NAV_ID UINT64_C(19)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_BACK_ID UINT64_C(20)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_HOME_ID UINT64_C(21)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_TASKS_ID UINT64_C(22)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID UINT64_C(23)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID UINT64_C(24)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PREVIOUS_ID UINT64_C(25)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PAGE_ID UINT64_C(26)
+#define DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_NEXT_ID UINT64_C(27)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID UINT64_C(28)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_CLEAR_ID UINT64_C(29)
+#define DESKTOP_SHELL_PRODUCTION_MOBILE_CURRENT_APP_ID UINT64_C(30)
+
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_ROOT_ID UINT64_C(0x100)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID UINT64_C(0x101)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_SEARCH_ID UINT64_C(0x102)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_APPS_ID UINT64_C(0x103)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_PREVIOUS_ID UINT64_C(0x104)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_PAGE_ID UINT64_C(0x105)
+#define DESKTOP_SHELL_PRODUCTION_LAUNCHER_NEXT_ID UINT64_C(0x106)
+
+#define DESKTOP_SHELL_PRODUCTION_DESKTOP_BASE UINT64_C(0x0010000000000000)
+#define DESKTOP_SHELL_PRODUCTION_APP_BASE UINT64_C(0x0020000000000000)
+#define DESKTOP_SHELL_PRODUCTION_TASK_BASE UINT64_C(0x0030000000000000)
+#define DESKTOP_SHELL_PRODUCTION_TASK_CLOSE_BASE UINT64_C(0x0040000000000000)
+#define DESKTOP_SHELL_PRODUCTION_QUICK_BASE UINT64_C(0x0050000000000000)
+#define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE UINT64_C(0x0060000000000000)
+#define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_CLOSE_BASE UINT64_C(0x0070000000000000)
+
+typedef enum desktop_shell_production_accessibility_surface_kind desktop_shell_production_accessibility_surface_kind;
+typedef enum desktop_shell_production_accessibility_command_kind desktop_shell_production_accessibility_command_kind;
+typedef struct desktop_shell_production_accessibility_command desktop_shell_production_accessibility_command;
+typedef struct desktop_shell_production_accessibility_node desktop_shell_production_accessibility_node;
+typedef struct desktop_shell_production_accessibility_binding desktop_shell_production_accessibility_binding;
+typedef struct desktop_shell_production_accessibility_surface desktop_shell_production_accessibility_surface;
+typedef struct desktop_shell_production_accessibility desktop_shell_production_accessibility;
+
+enum desktop_shell_production_accessibility_surface_kind{
+	DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+	DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_LAUNCHER,
+	DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_SURFACE_COUNT,
+};
+
+enum desktop_shell_production_accessibility_command_kind{
+	DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_DESKTOP,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_PREVIOUS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_NEXT,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_PREVIOUS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_NEXT,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_PREVIOUS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_NEXT,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_PREVIOUS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_NEXT,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_BACK,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_HOME,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_TASKS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_SHADE,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_BLUETOOTH,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_MUTE,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,
+};
+
+struct desktop_shell_production_accessibility_command{
+	desktop_shell_production_accessibility_command_kind kind;
+	uint64_t value;
+};
+
+struct desktop_shell_production_accessibility_node{
+	uint64_t id;
+	uint64_t parent_id;
+	gui_accessibility_role role;
+	uint32_t state;
+	uint32_t actions;
+	gui_rect frame;
+	const char*name;
+	const char*value;
+	const char*description;
+	gui_accessibility_action command_action;
+	desktop_shell_production_accessibility_command command;
+};
+
+struct desktop_shell_production_accessibility_binding{
+	gui_accessibility_action action;
+	desktop_shell_production_accessibility_command command;
+	char*name;
+	char*value;
+	char*description;
+};
+
+struct desktop_shell_production_accessibility_surface{
+	gui_accessibility_node*nodes;
+	desktop_shell_production_accessibility_binding*bindings;
+	gui_accessibility_tree tree;
+	size_t capacity;
+	uint64_t focused_id;
+	uint64_t snapshot_generation;
+	uint64_t hash;
+	uint64_t published_hash;
+	size_t published_count;
+	bool initialized;
+	bool published;
+};
+
+struct desktop_shell_production_accessibility{
+	desktop_shell_production_accessibility_surface surfaces[
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_SURFACE_COUNT
+	];
+};
+
+extern int desktop_shell_production_accessibility_init(
+	desktop_shell_production_accessibility*accessibility
+);
+extern void desktop_shell_production_accessibility_destroy(
+	desktop_shell_production_accessibility*accessibility
+);
+extern int desktop_shell_production_accessibility_begin(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	uint32_t width,uint32_t height,const char*name,const char*value
+);
+extern int desktop_shell_production_accessibility_add(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	const desktop_shell_production_accessibility_node*node
+);
+extern int desktop_shell_production_accessibility_publish(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	gui_window_client*client
+);
+extern int desktop_shell_production_accessibility_clear(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	gui_window_client*client
+);
+extern int desktop_shell_production_accessibility_perform(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	uint64_t id,gui_accessibility_action action,int64_t value,
+	desktop_shell_production_accessibility_command*command
+);
+extern int desktop_shell_production_accessibility_handle_event(
+	desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind,
+	const struct window_event*event,
+	desktop_shell_production_accessibility_command*command
+);
+extern const gui_accessibility_tree*desktop_shell_production_accessibility_tree(
+	const desktop_shell_production_accessibility*accessibility,
+	desktop_shell_production_accessibility_surface_kind kind
+);
+extern uint64_t desktop_shell_production_accessibility_desktop_id(uint32_t id);
+extern uint64_t desktop_shell_production_accessibility_app_id(size_t index);
+extern uint64_t desktop_shell_production_accessibility_task_id(uint32_t id);
+extern uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id);
+
+#endif

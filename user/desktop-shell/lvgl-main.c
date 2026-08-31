@@ -5,6 +5,7 @@
 #include"desktop-list.h"
 #include"desktop-shortcuts.h"
 #include"desktop-tabs.h"
+#include"production-accessibility.h"
 #include"launcher-apps.h"
 #include"launcher-page.h"
 #include"lock.h"
@@ -42,6 +43,7 @@
 #define SHELL_LAUNCHER_PAD 8
 #define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
+#define SHELL_LAUNCHER_SEARCH_HEIGHT 36U
 #define SHELL_QUERY_MAX 32U
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
@@ -90,6 +92,7 @@ typedef struct shell_notif{
 
 typedef struct shell_launcher_layout{
 	desktop_shell_launcher_page page;
+	gui_rect query;
 	gui_rect previous;
 	gui_rect indicator;
 	gui_rect next;
@@ -128,8 +131,17 @@ typedef struct shell_state{
 	lv_obj_t*mobile_nav;
 	lv_obj_t*mobile_workspace;
 	lv_obj_t*mobile_app_label;
+	lv_obj_t*mobile_app_grid;
+	lv_obj_t*mobile_app_previous;
+	lv_obj_t*mobile_app_page;
+	lv_obj_t*mobile_app_next;
+	lv_obj_t*mobile_task_grid;
 	lv_obj_t*mobile_shade;
 	lv_obj_t*shade_list;
+	lv_obj_t*shade_quick[4];
+	lv_obj_t*shade_clear;
+	lv_obj_t*shade_notification_cards[SHELL_SHADE_NOTIFS];
+	lv_obj_t*shade_notification_closes[SHELL_SHADE_NOTIFS];
 	lv_obj_t*search_field;
 	lv_obj_t*search_hint;
 	char search_query[SHELL_QUERY_MAX+1];
@@ -171,6 +183,8 @@ typedef struct shell_state{
 	bool ctrl_pressed;
 	bool meta_pressed;
 	bool shift_pressed;
+	desktop_shell_production_accessibility accessibility;
+	bool accessibility_ready;
 	desktop_shell_input_specs pending_inputs;
 }shell_state;
 
@@ -188,6 +202,7 @@ typedef struct shell_launcher_tile{
 	int32_t w;
 	int32_t h;
 	uint32_t pixel;
+	size_t app_index;
 	const char*program;
 	char glyph[4];
 	char caption[32];
@@ -226,6 +241,11 @@ static shell_state shell_main;
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 static void shell_set_launcher_open(shell_state*state,bool open);
+static int shell_publish_accessibility(shell_state*state);
+static int shell_handle_accessibility_event(
+	shell_state*state,desktop_shell_production_accessibility_surface_kind kind,
+	const struct window_event*event
+);
 static const char*shell_app_glyph(const char*program);
 static lv_color_t shell_app_color(const char*program,lv_color_t fallback);
 
@@ -983,7 +1003,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	memcpy(shell_clock_shown,shell_clock_text,sizeof(shell_clock_shown));
 	shell_chrome_dirty=false;
 	shell_main.desktop_shortcut_restore=false;
-	return 0;
+	return shell_publish_accessibility(&shell_main);
 }
 
 static void shell_set_desktop_shortcut_page(shell_state*state,size_t page){
@@ -1016,6 +1036,23 @@ static int shell_present_launcher(aux_lv_window*window){
 	{
 		uint32_t bg=shell_color_bgra(shell_main.theme.surface_alt);
 		for(index=0;index<count;index++)pixels[index]=bg;
+	}
+	if(layout->query.width&&layout->query.height){
+		const char*query=shell_main.search_query[0]?
+			shell_main.search_query:gui_i18n_tr("Search applications");
+		lv_color_t query_color=shell_main.search_query[0]?
+			shell_main.theme.foreground:shell_main.theme.muted;
+		char clipped[SHELL_SHORTCUT_CAPTION_MAX];
+		(void)shell_shortcut_caption(clipped,query,layout->query.width);
+		shell_fill_rect(
+			pixels,width,height,layout->query.x,layout->query.y,
+			(int32_t)layout->query.width,(int32_t)layout->query.height,
+			shell_color_bgra(shell_main.theme.surface)
+		);
+		aux_lv_blit_ttf_text(
+			pixels,width,height,layout->query.x+8,layout->query.y+8,
+			aux_lv_font_normal(),clipped,query_color
+		);
 	}
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
@@ -1065,7 +1102,8 @@ static int shell_present_launcher(aux_lv_window*window){
 		);
 	}
 	fprintf(stderr,"desktop-shell: launcher text blitted\n");
-	return aux_lv_window_present_full(window);
+	if(aux_lv_window_present_full(window)<0)return -1;
+	return shell_publish_accessibility(&shell_main);
 }
 
 static int shell_present_blit(aux_lv_window*window){
@@ -1090,7 +1128,8 @@ static int shell_present_blit(aux_lv_window*window){
 		if(window==shell_main.window&&shell_main.ui_mode!=SHELL_MODE_MOBILE)
 			shell_blit_task_titles(pixels,info.width,info.height);
 	}
-	return aux_lv_window_present(window);
+	if(aux_lv_window_present(window)<0)return -1;
+	return shell_publish_accessibility(&shell_main);
 }
 
 static void shell_stock_refresh(aux_lv_window*window){
@@ -1654,6 +1693,13 @@ static void shell_panel_press_cancel(
 }
 
 static void shell_panel_handle_event(const struct window_event*event){
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
+		if(shell_handle_accessibility_event(
+			&shell_main,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,event
+		)<0&&errno!=EAGAIN)
+			fprintf(stderr,"desktop-shell: accessibility action: %s\n",strerror(errno));
+		return;
+	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
 		(void)shell_handle_key(
 			&shell_main,event->input.input_code,event->input.input_value
@@ -1812,7 +1858,25 @@ static int shell_dispatch_launcher(aux_lv_window*window){
 	client=aux_lv_window_client(window);
 	if(!client)return 0;
 	while((ready=gui_window_client_next_event(client,&event))>0){
-		if(event.type==WINDOW_EVENT_POINTER_BUTTON&&
+		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
+			if(shell_handle_accessibility_event(
+				&shell_main,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_LAUNCHER,&event
+			)<0&&errno!=EAGAIN)
+				fprintf(stderr,"desktop-shell: launcher accessibility action: %s\n",
+					strerror(errno));
+			if(++drained>=128U)break;
+			continue;
+		}
+		if(event.type==WINDOW_EVENT_KEYBOARD_KEY){
+			(void)shell_handle_key(
+				&shell_main,event.input.input_code,event.input.input_value
+			);
+		}else if(event.type==WINDOW_EVENT_KEYBOARD_RESET){
+			shell_main.alt_pressed=false;
+			shell_main.ctrl_pressed=false;
+			shell_main.meta_pressed=false;
+			shell_main.shift_pressed=false;
+		}else if(event.type==WINDOW_EVENT_POINTER_BUTTON&&
 			(event.input.input_code==BTN_LEFT||event.input.input_code==BTN_TOUCH)){
 			int32_t x=(int32_t)event.input.local_x;
 			int32_t y=(int32_t)event.input.local_y;
@@ -1892,6 +1956,10 @@ static void shell_apply_pending_launcher(shell_state*state){
 				fprintf(stderr,"desktop-shell: launcher present done\n");
 			}else fprintf(stderr,"desktop-shell: launcher reshown\n");
 			shell_raise_launcher_window(state);
+			(void)shell_publish_accessibility(state);
+		}else{
+			shell_chrome_dirty=true;
+			(void)shell_present_desktop_chrome(false);
 		}
 	}
 }
@@ -1998,28 +2066,49 @@ static void shell_toggle_launcher(lv_event_t*event){
 	);
 }
 
+static int shell_activate_task_id(uint32_t id,const char*title){
+	struct wm_window_info*windows=NULL;
+	char resolved[WINDOW_TITLE_MAX];
+	size_t count=0;
+	if(!title&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
+		shell_list_windows(shell_main.socket_path,&windows,&count)==0){
+		for(size_t index=0;index<count;index++)if(windows[index].id==id){
+			strncpy(
+				resolved,windows[index].title[0]?windows[index].title:"App",
+				sizeof(resolved)-1
+			);
+			resolved[sizeof(resolved)-1]=0;
+			title=resolved;
+			break;
+		}
+	}
+	if(gui_wm_client_activate(shell_main.socket_path,id)<0){
+		free(windows);
+		return -1;
+	}
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE)
+		shell_go_app(&shell_main,id,title?:"App");
+	else{
+		shell_main.active_window_id=id;
+		shell_main.task_page_follow_active=true;
+		shell_chrome_dirty=true;
+	}
+	free(windows);
+	return 0;
+}
+
 static void shell_activate_task(lv_event_t*event){
-	uintptr_t id=(uintptr_t)lv_event_get_user_data(event);
+	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
 	lv_obj_t*target=lv_event_get_target(event);
 	lv_obj_t*label=target?lv_obj_get_child(target,0):NULL;
 	const char*title=label?lv_label_get_text(label):"App";
-	if(gui_wm_client_activate(shell_main.socket_path,(uint32_t)id)<0){
-		fprintf(stderr,"desktop-shell: activate window %u: %s\n",
-			(unsigned)id,strerror(errno));
-		return;
-	}
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE)
-		shell_go_app(&shell_main,(uint32_t)id,title);
+	if(shell_activate_task_id(id,title)<0)
+		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
 
-static void shell_close_task(lv_event_t*event){
-	uintptr_t id=(uintptr_t)lv_event_get_user_data(event);
-	if(gui_wm_client_close(shell_main.socket_path,(uint32_t)id)<0){
-		fprintf(stderr,"desktop-shell: close window %u: %s\n",
-			(unsigned)id,strerror(errno));
-		return;
-	}
-	if(shell_main.active_window_id==(uint32_t)id){
+static int shell_close_task_id(uint32_t id){
+	if(gui_wm_client_close(shell_main.socket_path,id)<0)return -1;
+	if(shell_main.active_window_id==id){
 		shell_main.active_window_id=0;
 		shell_main.active_title[0]=0;
 	}
@@ -2028,6 +2117,13 @@ static void shell_close_task(lv_event_t*event){
 		shell_refresh_mobile_workspace(&shell_main);
 		(void)shell_present_blit(shell_main.window);
 	}
+	return 0;
+}
+
+static void shell_close_task(lv_event_t*event){
+	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
+	if(shell_close_task_id(id)<0)
+		fprintf(stderr,"desktop-shell: close window %u: %s\n",id,strerror(errno));
 }
 
 static void shell_nav_back(lv_event_t*event){
@@ -2081,7 +2177,7 @@ static void shell_search_changed(lv_event_t*event){
 	if(shell_main.mobile_view==SHELL_MOBILE_HOME)
 		shell_refresh_mobile_workspace(&shell_main);
 	else if(shell_main.ui_mode==SHELL_MODE_DESKTOP&&shell_main.launcher_open)
-		shell_refresh_desktop_launcher(&shell_main);
+		shell_launcher_needs_refresh=true;
 }
 
 static bool shell_key_printable(
@@ -2138,7 +2234,7 @@ static int shell_search_key(shell_state*state,uint16_t code){
 	if(state->mobile_view==SHELL_MOBILE_HOME)
 		shell_refresh_mobile_workspace(state);
 	else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
-		shell_refresh_desktop_launcher(state);
+		shell_launcher_needs_refresh=true;
 	return 1;
 }
 
@@ -2448,6 +2544,10 @@ static void shell_clear_notifs(lv_event_t*event){
 static void shell_refresh_shade(shell_state*state){
 	lv_obj_t*row,*btn,*label,*list,*handle;
 	if(!state->mobile_shade)return;
+	memset(state->shade_quick,0,sizeof(state->shade_quick));
+	memset(state->shade_notification_cards,0,sizeof(state->shade_notification_cards));
+	memset(state->shade_notification_closes,0,sizeof(state->shade_notification_closes));
+	state->shade_clear=NULL;
 	shell_clear_children(state->mobile_shade);
 	handle=lv_obj_create(state->mobile_shade);
 	lv_obj_set_size(handle,48,4);
@@ -2469,6 +2569,7 @@ static void shell_refresh_shade(shell_state*state){
 		bool on[]={state->qs_wifi,state->qs_bt,state->qs_mute,false};
 		for(size_t index=0;index<4;index++){
 			btn=lv_button_create(row);
+			state->shade_quick[index]=btn;
 			label=lv_label_create(btn);
 			lv_obj_set_flex_grow(btn,1);
 			shell_harden_chrome(btn);
@@ -2502,6 +2603,7 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_center(label);
 	lv_obj_set_width(btn,LV_PCT(100));
 	lv_obj_add_event_cb(btn,shell_clear_notifs,LV_EVENT_CLICKED,NULL);
+	state->shade_clear=btn;
 	list=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(list,LV_PCT(100));
 	lv_obj_set_flex_grow(list,1);
@@ -2514,6 +2616,7 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_t*card,*title,*body,*close;
 		if(!state->notifs[index].used)continue;
 		card=lv_obj_create(list);
+		state->shade_notification_cards[index]=card;
 		lv_obj_set_width(card,LV_PCT(100));
 		lv_obj_set_height(card,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
@@ -2523,6 +2626,7 @@ static void shell_refresh_shade(shell_state*state){
 		lv_label_set_text(title,state->notifs[index].title);
 		lv_obj_align(title,LV_ALIGN_TOP_LEFT,0,0);
 		close=lv_button_create(card);
+		state->shade_notification_closes[index]=close;
 		{
 			lv_obj_t*x=lv_label_create(close);
 			lv_label_set_text(x,"X");
@@ -2668,6 +2772,11 @@ static void shell_build_mobile_home(shell_state*state){
 	uint64_t grid_height;
 	size_t rows;
 	lv_obj_t*grid,*search;
+	state->mobile_app_grid=NULL;
+	state->mobile_app_previous=NULL;
+	state->mobile_app_page=NULL;
+	state->mobile_app_next=NULL;
+	state->mobile_task_grid=NULL;
 	if(!cell)cell=1;
 	if(tile_h<48)tile_h=48;
 	if(footer_h<28)footer_h=28;
@@ -2717,6 +2826,7 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_flex_align(
 		grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START
 	);
+	state->mobile_app_grid=grid;
 	for(size_t slot=0;slot<page.shown;slot++){
 		size_t app_index=state->apps.filtered[page.first+slot];
 		const lv_image_dsc_t*icon=shell_icon_for_program(state->apps.items[app_index].program);
@@ -2740,6 +2850,7 @@ static void shell_build_mobile_home(shell_state*state){
 		lv_obj_set_style_bg_color(
 			app_btn,shell_app_color(state->apps.items[app_index].program,state->theme.accent),0
 		);
+		lv_obj_set_user_data(app_btn,(void*)(uintptr_t)(app_index+1U));
 		shell_harden_chrome(app_btn);
 		if(icon){
 			lv_obj_t*img=lv_image_create(app_btn);
@@ -2773,13 +2884,16 @@ static void shell_build_mobile_home(shell_state*state){
 		previous=shell_create_launcher_page_button(
 			footer,LV_SYMBOL_LEFT,shell_launcher_previous,page.page>0,footer_h
 		);
+		state->mobile_app_previous=previous;
 		lv_obj_align(previous,LV_ALIGN_LEFT_MID,0,0);
 		next=shell_create_launcher_page_button(
 			footer,LV_SYMBOL_RIGHT,shell_launcher_next,page.page+1U<page.page_count,footer_h
 		);
+		state->mobile_app_next=next;
 		lv_obj_align(next,LV_ALIGN_RIGHT_MID,0,0);
 		(void)snprintf(page_text,sizeof(page_text),"%zu / %zu",page.page+1U,page.page_count);
 		indicator=lv_label_create(footer);
+		state->mobile_app_page=indicator;
 		aux_lv_label_setup_ttf(indicator,aux_lv_font_normal(),(int32_t)label_width,page_text);
 		lv_obj_set_style_text_color(indicator,state->theme.foreground,0);
 		lv_obj_set_style_text_align(indicator,LV_TEXT_ALIGN_CENTER,0);
@@ -2797,7 +2911,8 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	struct window_ioctl_info info;
 	desktop_shell_launcher_page page;
 	shell_launcher_layout layout={0};
-	uint32_t panel_w,panel_h,columns,gap,pad,avail,cell,tile_h,footer_h,button_width;
+	uint32_t panel_w,panel_h,columns,gap,pad,avail,cell,tile_h,footer_h;
+	uint32_t button_width,search_h,content_y,grid_space;
 	if(!state->launcher)return;
 	panel_w=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	panel_h=shell_launcher_window_height(state);
@@ -2816,18 +2931,29 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	tile_h=shell_prefs_scale(64,state->prefs.dpi);
 	footer_h=shell_prefs_scale(SHELL_LAUNCHER_FOOTER_HEIGHT,state->prefs.dpi);
 	button_width=shell_prefs_scale(SHELL_LAUNCHER_PAGE_BUTTON_WIDTH,state->prefs.dpi);
+	search_h=shell_prefs_scale(SHELL_LAUNCHER_SEARCH_HEIGHT,state->prefs.dpi);
 	if(!cell)cell=1;
 	if(tile_h<48)tile_h=48;
 	if(footer_h<28)footer_h=28;
 	if(button_width<28)button_width=28;
+	if(search_h<28)search_h=28;
+	if(search_h>panel_h)search_h=panel_h;
+	content_y=pad+search_h+gap;
+	grid_space=panel_h>content_y+pad?panel_h-content_y-pad:0;
 	state->search_field=NULL;
 	state->search_hint=NULL;
 	shell_filter_apps(state);
 	page=shell_launcher_paginate(
 		state->apps.filtered_count,state->launcher_page,columns,
-		panel_h>pad*2U?panel_h-pad*2U:panel_h,gap,tile_h,footer_h,NULL
+		grid_space,gap,tile_h,footer_h,NULL
 	);
 	layout.page=page;
+	layout.query=(gui_rect){
+		.x=(int32_t)pad,
+		.y=(int32_t)pad,
+		.width=avail,
+		.height=search_h,
+	};
 	state->launcher_page=page.page;
 	if(page.paged){
 		uint32_t control_h=footer_h<panel_h?footer_h:panel_h;
@@ -2871,7 +2997,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		uint32_t col=(uint32_t)(slot%columns);
 		uint32_t row=(uint32_t)(slot/columns);
 		int32_t x=(int32_t)(pad+col*(cell+gap));
-		int32_t y=(int32_t)(pad+row*(tile_h+gap));
+		int32_t y=(int32_t)(content_y+row*(tile_h+gap));
 		if(shell_launcher_tile_count<shell_launcher_tile_capacity){
 			shell_launcher_tile*tile=&shell_launcher_tiles[shell_launcher_tile_count++];
 			const char*name=gui_i18n_tr(state->apps.items[app_index].name);
@@ -2880,6 +3006,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 			tile->y=y;
 			tile->w=(int32_t)cell;
 			tile->h=(int32_t)tile_h;
+			tile->app_index=app_index;
 			tile->program=state->apps.items[app_index].program;
 			tile->pixel=shell_color_bgra(
 				shell_app_color(state->apps.items[app_index].program,state->theme.accent)
@@ -2904,6 +3031,11 @@ static void shell_build_mobile_tasks(shell_state*state){
 	size_t count=0;
 	lv_obj_t*grid;
 	uint32_t card_h=shell_prefs_scale(72,state->prefs.dpi);
+	state->mobile_app_grid=NULL;
+	state->mobile_app_previous=NULL;
+	state->mobile_app_page=NULL;
+	state->mobile_app_next=NULL;
+	state->mobile_task_grid=NULL;
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)count=0;
@@ -2926,6 +3058,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0);
+	state->mobile_task_grid=grid;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
 	state->active_title[0]=0;
@@ -2950,6 +3083,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_radius(card,8,0);
 		lv_obj_set_style_pad_all(card,10,0);
 		lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_user_data(card,(void*)(uintptr_t)windows[index].id);
 		lv_label_set_text(
 			title,windows[index].title[0]?windows[index].title:gui_i18n_tr("App")
 		);
@@ -2966,6 +3100,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 			(void*)(uintptr_t)windows[index].id
 		);
 		lv_obj_set_size(close,(int32_t)shell_prefs_scale(40,state->prefs.dpi),LV_PCT(100));
+		lv_obj_set_user_data(close,(void*)(uintptr_t)windows[index].id);
 		{
 			lv_obj_t*x=lv_label_create(close);
 			lv_label_set_text(x,"X");
@@ -3000,6 +3135,11 @@ static void shell_build_mobile_app(shell_state*state){
 	state->search_field=NULL;
 	state->search_hint=NULL;
 	state->mobile_app_label=NULL;
+	state->mobile_app_grid=NULL;
+	state->mobile_app_previous=NULL;
+	state->mobile_app_page=NULL;
+	state->mobile_app_next=NULL;
+	state->mobile_task_grid=NULL;
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 }
 
@@ -3259,7 +3399,18 @@ static int shell_build_ui(shell_state*state){
 	state->mobile_status=NULL;
 	state->mobile_nav=NULL;
 	state->mobile_workspace=NULL;
+	state->mobile_app_label=NULL;
+	state->mobile_app_grid=NULL;
+	state->mobile_app_previous=NULL;
+	state->mobile_app_page=NULL;
+	state->mobile_app_next=NULL;
+	state->mobile_task_grid=NULL;
 	state->mobile_shade=NULL;
+	state->shade_list=NULL;
+	state->shade_clear=NULL;
+	memset(state->shade_quick,0,sizeof(state->shade_quick));
+	memset(state->shade_notification_cards,0,sizeof(state->shade_notification_cards));
+	memset(state->shade_notification_closes,0,sizeof(state->shade_notification_closes));
 	state->status_icons=NULL;
 	state->notif_badge=NULL;
 	state->clock_label=NULL;
@@ -3286,10 +3437,793 @@ static int shell_build_ui(shell_state*state){
 	shell_stop_display_refresh(screen);
 	if(state->ui_mode!=SHELL_MODE_MOBILE){
 		shell_refresh_clock_text();
-		(void)shell_present_desktop_chrome(true);
+		if(shell_present_desktop_chrome(true)<0)return -1;
 		shell_need_ttf_apply=false;
+	}else if(shell_publish_accessibility(state)<0)return -1;
+	return 0;
+}
+
+static gui_rect shell_accessibility_object_rect(lv_obj_t*object){
+	lv_area_t area;
+	if(!object||lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN))return (gui_rect){0};
+	lv_obj_get_coords(object,&area);
+	if(area.x2<area.x1||area.y2<area.y1)return (gui_rect){0};
+	return (gui_rect){
+		.x=area.x1,
+		.y=area.y1,
+		.width=(uint32_t)((int64_t)area.x2-area.x1+1),
+		.height=(uint32_t)((int64_t)area.y2-area.y1+1),
+	};
+}
+
+static gui_rect shell_accessibility_shortcut_rect(
+	desktop_shell_shortcut_rect rect
+){
+	return (gui_rect){
+		.x=rect.x,
+		.y=rect.y,
+		.width=rect.width,
+		.height=rect.height,
+	};
+}
+
+static int shell_accessibility_control(
+	shell_state*state,desktop_shell_production_accessibility_surface_kind surface,
+	uint64_t id,uint64_t parent,gui_accessibility_role role,gui_rect frame,
+	const char*name,const char*value,const char*description,uint32_t node_state,
+	uint32_t actions,gui_accessibility_action command_action,
+	desktop_shell_production_accessibility_command_kind command,uint64_t command_value
+){
+	desktop_shell_production_accessibility_node node={
+		.id=id,
+		.parent_id=parent,
+		.role=role,
+		.state=node_state,
+		.actions=actions,
+		.frame=frame,
+		.name=name,
+		.value=value,
+		.description=description,
+		.command_action=command_action,
+		.command={.kind=command,.value=command_value},
+	};
+	return desktop_shell_production_accessibility_add(
+		&state->accessibility,surface,&node
+	);
+}
+
+static int shell_accessibility_page(
+	shell_state*state,desktop_shell_production_accessibility_surface_kind surface,
+	uint64_t parent,uint64_t previous_id,uint64_t page_id,uint64_t next_id,
+	const desktop_shell_launcher_page*page,gui_rect previous,gui_rect indicator,
+	gui_rect next,const char*description,
+	desktop_shell_production_accessibility_command_kind previous_command,
+	desktop_shell_production_accessibility_command_kind next_command
+){
+	const uint32_t actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	char value[32];
+	if(!page||page->page_count<2)return 0;
+	if(shell_accessibility_control(
+		state,surface,previous_id,parent,GUI_ACCESSIBILITY_ROLE_BUTTON,previous,
+		"Previous page",NULL,description,
+		page->page?0:GUI_ACCESSIBILITY_STATE_DISABLED,actions,
+		GUI_ACCESSIBILITY_ACTION_ACTIVATE,previous_command,0
+	)<0)return -1;
+	if(indicator.width&&indicator.height){
+		(void)snprintf(value,sizeof(value),"%zu of %zu",page->page+1U,page->page_count);
+		if(shell_accessibility_control(
+			state,surface,page_id,parent,GUI_ACCESSIBILITY_ROLE_LABEL,indicator,
+			"Page",value,description,GUI_ACCESSIBILITY_STATE_READ_ONLY,0,
+			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)return -1;
+	}
+	return shell_accessibility_control(
+		state,surface,next_id,parent,GUI_ACCESSIBILITY_ROLE_BUTTON,next,
+		"Next page",NULL,description,
+		page->page+1U<page->page_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+		actions,GUI_ACCESSIBILITY_ACTION_ACTIVATE,next_command,0
+	);
+}
+
+static int shell_publish_desktop_accessibility(shell_state*state){
+	const desktop_shell_production_accessibility_surface_kind surface=
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN;
+	const uint32_t focus_activate=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	gui_window_client*client=aux_lv_window_client(state->window);
+	struct window_ioctl_info info;
+	struct wm_window_info*windows=NULL;
+	desktop_shell_tab_layout tabs;
+	shell_taskbar_layout tasks;
+	gui_rect panel,workspace,clock,tasks_frame;
+	char task_page[32];
+	size_t count=0,selected=SIZE_MAX;
+	int result=-1;
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	panel=(gui_rect){
+		.width=info.width,
+		.height=info.height<SHELL_PANEL_HEIGHT?info.height:SHELL_PANEL_HEIGHT,
+	};
+	workspace=(gui_rect){
+		.y=(int32_t)panel.height,
+		.width=info.width,
+		.height=info.height-panel.height,
+	};
+	clock=(gui_rect){
+		.x=info.width>80U?(int32_t)(info.width-80U):0,
+		.y=6,
+		.width=info.width>80U?72U:info.width,
+		.height=info.height>6U?(info.height-6U<28U?info.height-6U:28U):0,
+	};
+	if(shell_list_windows(state->socket_path,&windows,&count)==0){
+		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
+		selected=shell_taskbar_selected(state,windows,count);
+	}else count=0;
+	tasks=shell_taskbar_layout_make(info.width,count,state->task_page);
+	if(state->task_page_follow_active&&selected!=SIZE_MAX&&tasks.capacity){
+		state->task_page=selected/tasks.capacity;
+		tasks=shell_taskbar_layout_make(info.width,count,state->task_page);
+		state->task_page_follow_active=false;
+	}else state->task_page=tasks.page;
+	(void)snprintf(
+		task_page,sizeof(task_page),"Page %zu of %zu",
+		tasks.page+1U,tasks.page_count?:1U
+	);
+	tasks_frame=(gui_rect){
+		.x=tasks.x,
+		.y=0,
+		.width=info.width>(uint32_t)tasks.x+80U?
+			info.width-(uint32_t)tasks.x-80U:0,
+		.height=panel.height,
+	};
+	if(desktop_shell_production_accessibility_begin(
+		&state->accessibility,surface,info.width,info.height,"Desktop Shell","Desktop"
+	)<0)goto out;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_PANEL_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
+		panel,"Desktop panel",NULL,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)goto out;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_APPS_CONTROL_ID,
+		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		(gui_rect){.x=8,.y=6,.width=72,.height=28},"Applications",NULL,NULL,
+		state->launcher_open?GUI_ACCESSIBILITY_STATE_EXPANDED:0,focus_activate,
+		GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,0
+	)<0)goto out;
+	tabs=shell_desktop_tabs_layout(info.width);
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,
+		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+		(gui_rect){
+			.x=tabs.x,
+			.y=0,
+			.width=tabs.end_x>tabs.x?(uint32_t)(tabs.end_x-tabs.x):0,
+			.height=panel.height,
+		},"Virtual desktops",NULL,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)goto out;
+	for(size_t slot=0;slot<tabs.shown;slot++){
+		size_t index=tabs.first+slot;
+		char name[32];
+		if(index>=state->desktops.count)break;
+		(void)snprintf(name,sizeof(name),"Desktop %zu",index+1U);
+		if(shell_accessibility_control(
+			state,surface,desktop_shell_production_accessibility_desktop_id(
+				state->desktops.items[index]
+			),DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			(gui_rect){
+				.x=tabs.x+(int32_t)(slot*tabs.stride),
+				.y=6,
+				.width=tabs.item_width,
+				.height=28,
+			},name,NULL,NULL,index==state->active_desktop?
+				GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_DESKTOP,index
+		)<0)goto out;
+	}
+	if(tabs.paged){
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOP_PREVIOUS_ID,
+			DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			(gui_rect){.x=tabs.previous_x,.y=6,.width=tabs.page_width,.height=28},
+			"Previous desktop page",NULL,NULL,
+			tabs.page?0:GUI_ACCESSIBILITY_STATE_DISABLED,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_PREVIOUS,0
+		)<0)goto out;
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOP_NEXT_ID,
+			DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			(gui_rect){.x=tabs.next_x,.y=6,.width=tabs.page_width,.height=28},
+			"Next desktop page",NULL,NULL,
+			tabs.page+1U<tabs.page_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_NEXT,0
+		)<0)goto out;
+	}
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_TASKS_ID,
+		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+		tasks_frame,"Open windows",task_page,NULL,0,0,
+		GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)goto out;
+	for(size_t slot=0;slot<tasks.shown;slot++){
+		size_t index=tasks.first+slot;
+		const char*title=windows[index].title[0]?windows[index].title:"App";
+		if(shell_accessibility_control(
+			state,surface,desktop_shell_production_accessibility_task_id(
+				windows[index].id
+			),DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+			(gui_rect){
+				.x=tasks.x+(int32_t)(slot*tasks.stride),
+				.y=6,
+				.width=tasks.item_width,
+				.height=28,
+			},title,NULL,NULL,index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
+			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,windows[index].id
+		)<0)goto out;
+	}
+	if(tasks.paged){
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_TASK_PREVIOUS_ID,
+			DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			(gui_rect){
+				.x=tasks.previous_x,.y=6,
+				.width=SHELL_TASK_PAGE_WIDTH,.height=28,
+			},"Previous task page",NULL,NULL,
+			tasks.page?0:GUI_ACCESSIBILITY_STATE_DISABLED,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_PREVIOUS,0
+		)<0)goto out;
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_TASK_NEXT_ID,
+			DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+			(gui_rect){
+				.x=tasks.next_x,.y=6,
+				.width=SHELL_TASK_PAGE_WIDTH,.height=28,
+			},"Next task page",NULL,NULL,
+			tasks.page+1U<tasks.page_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_NEXT,0
+		)<0)goto out;
+	}
+	if(!state->launcher_open){
+		const desktop_shell_shortcut_layout*layout=&state->desktop_shortcut_layout;
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_SHORTCUTS_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+			workspace,"Desktop applications",NULL,NULL,0,0,
+			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)goto out;
+		for(size_t slot=0;slot<layout->page.shown;slot++){
+			size_t index=layout->page.first+slot;
+			if(index>=state->apps.count)break;
+			if(shell_accessibility_control(
+				state,surface,desktop_shell_production_accessibility_app_id(index),
+				DESKTOP_SHELL_PRODUCTION_SHORTCUTS_ID,
+				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+				shell_accessibility_shortcut_rect(
+					desktop_shell_shortcut_layout_rect(layout,index)
+				),state->apps.items[index].name,NULL,state->apps.items[index].program,
+				0,focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
+			)<0)goto out;
+		}
+		if(shell_accessibility_page(
+			state,surface,DESKTOP_SHELL_PRODUCTION_SHORTCUTS_ID,
+			DESKTOP_SHELL_PRODUCTION_SHORTCUT_PREVIOUS_ID,
+			DESKTOP_SHELL_PRODUCTION_SHORTCUT_PAGE_ID,
+			DESKTOP_SHELL_PRODUCTION_SHORTCUT_NEXT_ID,&layout->page,
+			shell_accessibility_shortcut_rect(layout->previous),
+			shell_accessibility_shortcut_rect(layout->indicator),
+			shell_accessibility_shortcut_rect(layout->next),"Desktop applications",
+			DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_PREVIOUS,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_NEXT
+		)<0)goto out;
+	}
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_CLOCK_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LABEL,
+		clock,"Clock",shell_clock_text,NULL,GUI_ACCESSIBILITY_STATE_READ_ONLY,0,
+		GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)goto out;
+	result=desktop_shell_production_accessibility_publish(
+		&state->accessibility,surface,client
+	);
+out:
+	free(windows);
+	return result;
+}
+
+static int shell_publish_launcher_accessibility(shell_state*state){
+	const desktop_shell_production_accessibility_surface_kind surface=
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_LAUNCHER;
+	const uint32_t focus_activate=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	gui_window_client*client;
+	struct window_ioctl_info info;
+	char page_value[32];
+	if(!state->launcher_window||!state->launcher_open)return 0;
+	client=aux_lv_window_client(state->launcher_window);
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	(void)snprintf(
+		page_value,sizeof(page_value),"%zu of %zu",
+		state->launcher_layout.page.page+1U,
+		state->launcher_layout.page.page_count?:1U
+	);
+	if(desktop_shell_production_accessibility_begin(
+		&state->accessibility,surface,info.width,info.height,
+		"Apps Launcher",page_value
+	)<0)return -1;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_LAUNCHER_SEARCH_ID,
+		DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID,
+		GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,state->launcher_layout.query,
+		"Application search",state->search_query,NULL,0,
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		GUI_ACCESSIBILITY_ACTION_FOCUS,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,0
+	)<0)return -1;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_LAUNCHER_APPS_ID,
+		DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+		(gui_rect){.width=info.width,.height=info.height},"Applications",
+		page_value,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	for(size_t index=0;index<shell_launcher_tile_count;index++){
+		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
+		if(tile->app_index>=state->apps.count)continue;
+		if(shell_accessibility_control(
+			state,surface,desktop_shell_production_accessibility_app_id(
+				tile->app_index
+			),DESKTOP_SHELL_PRODUCTION_LAUNCHER_APPS_ID,
+			GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+			(gui_rect){
+				.x=tile->x,.y=tile->y,
+				.width=tile->w>0?(uint32_t)tile->w:0,
+				.height=tile->h>0?(uint32_t)tile->h:0,
+			},state->apps.items[tile->app_index].name,NULL,
+			state->apps.items[tile->app_index].program,0,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,tile->app_index
+		)<0)return -1;
+	}
+	if(shell_accessibility_page(
+		state,surface,DESKTOP_SHELL_PRODUCTION_LAUNCHER_APPS_ID,
+		DESKTOP_SHELL_PRODUCTION_LAUNCHER_PREVIOUS_ID,
+		DESKTOP_SHELL_PRODUCTION_LAUNCHER_PAGE_ID,
+		DESKTOP_SHELL_PRODUCTION_LAUNCHER_NEXT_ID,&state->launcher_layout.page,
+		state->launcher_layout.previous,state->launcher_layout.indicator,
+		state->launcher_layout.next,"Applications",
+		DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_PREVIOUS,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_NEXT
+	)<0)return -1;
+	return desktop_shell_production_accessibility_publish(
+		&state->accessibility,surface,client
+	);
+}
+
+static int shell_publish_mobile_shade_accessibility(shell_state*state){
+	const desktop_shell_production_accessibility_surface_kind surface=
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN;
+	const uint32_t focus_activate=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	const uint32_t focus_toggle=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE);
+	static const char*names[]={"WiFi","Bluetooth","Mute","Theme"};
+	static const desktop_shell_production_accessibility_command_kind commands[]={
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_BLUETOOTH,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_MUTE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME,
+	};
+	bool checked[]={state->qs_wifi,state->qs_bt,state->qs_mute,false};
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_DIALOG,
+		shell_accessibility_object_rect(state->mobile_shade),
+		"Notification shade",NULL,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	for(size_t index=0;index<4;index++){
+		bool toggle=index<3;
+		if(!state->shade_quick[index])continue;
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_QUICK_BASE+index,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,
+			toggle?GUI_ACCESSIBILITY_ROLE_CHECKBOX:GUI_ACCESSIBILITY_ROLE_BUTTON,
+			shell_accessibility_object_rect(state->shade_quick[index]),names[index],
+			index==3?(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):
+				(checked[index]?"On":"Off"),NULL,
+			checked[index]?GUI_ACCESSIBILITY_STATE_CHECKED:0,
+			toggle?focus_toggle:focus_activate,
+			toggle?GUI_ACCESSIBILITY_ACTION_TOGGLE:GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			commands[index],index
+		)<0)return -1;
+	}
+	if(state->shade_clear&&shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_CLEAR_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell_accessibility_object_rect(state->shade_clear),"Clear notifications",
+		NULL,NULL,state->notif_count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+		focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,0
+	)<0)return -1;
+	for(size_t index=0;index<SHELL_SHADE_NOTIFS;index++){
+		if(!state->notifs[index].used||!state->shade_notification_cards[index])continue;
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
+			shell_accessibility_object_rect(state->shade_notification_cards[index]),
+			state->notifs[index].title,state->notifs[index].body,NULL,0,0,
+			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)return -1;
+		if(state->shade_notification_closes[index]&&shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_NOTIFICATION_CLOSE_BASE+index,
+			DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
+			GUI_ACCESSIBILITY_ROLE_BUTTON,
+			shell_accessibility_object_rect(state->shade_notification_closes[index]),
+			"Dismiss",NULL,state->notifs[index].title,0,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,index
+		)<0)return -1;
 	}
 	return 0;
+}
+
+static gui_rect shell_mobile_nav_rect(shell_state*state,size_t index){
+	gui_rect nav=shell_accessibility_object_rect(state->mobile_nav);
+	if(state->prefs.nav!=SHELL_PREFS_NAV_GESTURES){
+		lv_obj_t*child=lv_obj_get_child(state->mobile_nav,(int32_t)index);
+		if(child)return shell_accessibility_object_rect(child);
+	}
+	return (gui_rect){
+		.x=nav.x+(int32_t)((uint64_t)nav.width*index/3U),
+		.y=nav.y,
+		.width=(uint32_t)((uint64_t)nav.width*(index+1U)/3U)-
+			(uint32_t)((uint64_t)nav.width*index/3U),
+		.height=nav.height,
+	};
+}
+
+static int shell_publish_mobile_workspace_accessibility(shell_state*state){
+	const desktop_shell_production_accessibility_surface_kind surface=
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN;
+	const uint32_t focus_activate=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	gui_rect workspace=shell_accessibility_object_rect(state->mobile_workspace);
+	if(state->mobile_view==SHELL_MOBILE_APP)return 0;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
+		workspace,"Workspace",NULL,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	if(state->mobile_view==SHELL_MOBILE_HOME){
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,
+			GUI_ACCESSIBILITY_ROLE_LIST,workspace,"Applications",NULL,NULL,0,0,
+			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)return -1;
+		if(state->search_field&&shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+			GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
+			shell_accessibility_object_rect(state->search_field),
+			"Application search",state->search_query,NULL,0,
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+			GUI_ACCESSIBILITY_ACTION_FOCUS,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,0
+		)<0)return -1;
+		if(state->mobile_app_grid)for(size_t slot=0;;slot++){
+			lv_obj_t*button=lv_obj_get_child(state->mobile_app_grid,(int32_t)slot);
+			uintptr_t stored;
+			size_t index;
+			if(!button)break;
+			stored=(uintptr_t)lv_obj_get_user_data(button);
+			if(!stored)continue;
+			index=(size_t)(stored-1U);
+			if(index>=state->apps.count)continue;
+			if(shell_accessibility_control(
+				state,surface,desktop_shell_production_accessibility_app_id(index),
+				DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+				shell_accessibility_object_rect(button),state->apps.items[index].name,
+				NULL,state->apps.items[index].program,0,focus_activate,
+				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
+			)<0)return -1;
+		}
+		return shell_accessibility_page(
+			state,surface,DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PREVIOUS_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PAGE_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_NEXT_ID,
+			&state->launcher_layout.page,
+			shell_accessibility_object_rect(state->mobile_app_previous),
+			shell_accessibility_object_rect(state->mobile_app_page),
+			shell_accessibility_object_rect(state->mobile_app_next),"Applications",
+			DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_PREVIOUS,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_NEXT
+		);
+	}
+	if(state->mobile_view==SHELL_MOBILE_TASKS){
+		if(shell_accessibility_control(
+			state,surface,DESKTOP_SHELL_PRODUCTION_TASKS_ID,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,
+			GUI_ACCESSIBILITY_ROLE_LIST,workspace,"Open windows",NULL,NULL,0,0,
+			GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)return -1;
+		if(state->mobile_task_grid)for(size_t index=0;;index++){
+			lv_obj_t*row=lv_obj_get_child(state->mobile_task_grid,(int32_t)index);
+			lv_obj_t*card,*close,*title;
+			uint32_t id;
+			if(!row)break;
+			card=lv_obj_get_child(row,0);
+			close=lv_obj_get_child(row,1);
+			if(!card)continue;
+			id=(uint32_t)(uintptr_t)lv_obj_get_user_data(card);
+			if(!id)continue;
+			title=lv_obj_get_child(card,0);
+			if(shell_accessibility_control(
+				state,surface,desktop_shell_production_accessibility_task_id(id),
+				DESKTOP_SHELL_PRODUCTION_TASKS_ID,
+				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+				shell_accessibility_object_rect(card),
+				title?lv_label_get_text(title):"App",NULL,NULL,
+				id==state->active_window_id?GUI_ACCESSIBILITY_STATE_SELECTED:0,
+				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,id
+			)<0)return -1;
+			if(close&&shell_accessibility_control(
+				state,surface,desktop_shell_production_accessibility_task_close_id(id),
+				desktop_shell_production_accessibility_task_id(id),
+				GUI_ACCESSIBILITY_ROLE_BUTTON,shell_accessibility_object_rect(close),
+				"Close",NULL,title?lv_label_get_text(title):"App",0,
+				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK,id
+			)<0)return -1;
+		}
+		return 0;
+	}
+	return 0;
+}
+
+static int shell_publish_mobile_accessibility(shell_state*state){
+	const desktop_shell_production_accessibility_surface_kind surface=
+		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN;
+	const uint32_t focus_activate=
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
+	static const char*nav_names[]={"Back","Home","Tasks"};
+	static const desktop_shell_production_accessibility_command_kind nav_commands[]={
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_BACK,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_HOME,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_TASKS,
+	};
+	static const uint64_t nav_ids[]={
+		DESKTOP_SHELL_PRODUCTION_MOBILE_BACK_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_HOME_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_TASKS_ID,
+	};
+	const char*view=state->mobile_view==SHELL_MOBILE_HOME?"Mobile home":
+		state->mobile_view==SHELL_MOBILE_TASKS?"Mobile tasks":"Mobile application";
+	gui_window_client*client=aux_lv_window_client(state->window);
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->window);
+	char status[48];
+	if(screen)lv_obj_update_layout(screen);
+	if(desktop_shell_production_accessibility_begin(
+		&state->accessibility,surface,state->width,state->height,"Desktop Shell",view
+	)<0)return -1;
+	(void)snprintf(
+		status,sizeof(status),"%zu notification%s",
+		state->notif_count,state->notif_count==1?"":"s"
+	);
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_STATUS_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell_accessibility_object_rect(state->mobile_status),
+		"Status and notifications",status,NULL,
+		state->shade_open?GUI_ACCESSIBILITY_STATE_EXPANDED:0,focus_activate,
+		GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_SHADE,0
+	)<0)return -1;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_CLOCK_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_STATUS_ID,GUI_ACCESSIBILITY_ROLE_LABEL,
+		shell_accessibility_object_rect(state->clock_label),"Clock",shell_clock_text,
+		NULL,GUI_ACCESSIBILITY_STATE_READ_ONLY,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	if(state->shade_open){
+		if(shell_publish_mobile_shade_accessibility(state)<0)return -1;
+	}else if(shell_publish_mobile_workspace_accessibility(state)<0)return -1;
+	if(shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_NAV_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
+		shell_accessibility_object_rect(state->mobile_nav),"Navigation",NULL,NULL,
+		0,0,GUI_ACCESSIBILITY_ACTION_COUNT,DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
+	for(size_t index=0;index<3;index++){
+		uint32_t node_state=0;
+		if((index==1&&state->mobile_view==SHELL_MOBILE_HOME)||
+			(index==2&&state->mobile_view==SHELL_MOBILE_TASKS))
+			node_state=GUI_ACCESSIBILITY_STATE_SELECTED;
+		if(shell_accessibility_control(
+			state,surface,nav_ids[index],DESKTOP_SHELL_PRODUCTION_MOBILE_NAV_ID,
+			GUI_ACCESSIBILITY_ROLE_BUTTON,shell_mobile_nav_rect(state,index),
+			nav_names[index],NULL,NULL,node_state,focus_activate,
+			GUI_ACCESSIBILITY_ACTION_ACTIVATE,nav_commands[index],0
+		)<0)return -1;
+	}
+	return desktop_shell_production_accessibility_publish(
+		&state->accessibility,surface,client
+	);
+}
+
+static int shell_publish_accessibility(shell_state*state){
+	int result;
+	if(!state||!state->accessibility_ready||!state->window)return 0;
+	if(state->ui_mode==SHELL_MODE_MOBILE)return shell_publish_mobile_accessibility(state);
+	if((result=shell_publish_desktop_accessibility(state))<0)return result;
+	if(state->launcher_window&&state->launcher_open)
+		return shell_publish_launcher_accessibility(state);
+	if(state->launcher_window)return desktop_shell_production_accessibility_clear(
+		&state->accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_LAUNCHER,
+		aux_lv_window_client(state->launcher_window)
+	);
+	return 0;
+}
+
+static int shell_execute_accessibility_command(
+	shell_state*state,const desktop_shell_production_accessibility_command*command
+){
+	size_t index=(size_t)command->value;
+	switch(command->kind){
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_NONE:return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER:
+		shell_launcher_want=!state->launcher_open;
+		shell_launcher_want_valid=true;
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_DESKTOP:
+		if(index>=state->desktops.count){errno=ENOENT;return -1;}
+		if(shell_activate_desktop(state,index)<0)return -1;
+		return shell_present_desktop_chrome(false);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_PREVIOUS:
+		if(!state->desktop_page){errno=EACCES;return -1;}
+		state->desktop_page--;
+		state->desktop_page_follow_active=false;
+		shell_chrome_dirty=true;
+		return shell_present_desktop_chrome(false);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_DESKTOP_NEXT:{
+		desktop_shell_tab_layout layout=shell_desktop_tabs_layout(state->width);
+		if(state->desktop_page+1U>=layout.page_count){errno=EACCES;return -1;}
+		state->desktop_page++;
+		state->desktop_page_follow_active=false;
+		shell_chrome_dirty=true;
+		return shell_present_desktop_chrome(false);
+	}
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP:
+		if(index>=state->apps.count){errno=ENOENT;return -1;}
+		shell_start_app(state->apps.items[index].program);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_PREVIOUS:
+		if(!state->desktop_shortcut_layout.page.page){errno=EACCES;return -1;}
+		shell_set_desktop_shortcut_page(
+			state,state->desktop_shortcut_layout.page.page-1U
+		);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_NEXT:
+		if(state->desktop_shortcut_layout.page.page+1U>=
+			state->desktop_shortcut_layout.page.page_count){errno=EACCES;return -1;}
+		shell_set_desktop_shortcut_page(
+			state,state->desktop_shortcut_layout.page.page+1U
+		);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK:
+		return shell_activate_task_id((uint32_t)command->value,NULL);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK:
+		return shell_close_task_id((uint32_t)command->value);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_PREVIOUS:
+		if(!state->task_page){errno=EACCES;return -1;}
+		state->task_page--;
+		state->task_page_follow_active=false;
+		shell_chrome_dirty=true;
+		return shell_present_desktop_chrome(false);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_NEXT:{
+		struct wm_window_info*windows=NULL;
+		shell_taskbar_layout layout;
+		size_t count=0;
+		if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
+		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
+		layout=shell_taskbar_layout_make(state->width,count,state->task_page);
+		free(windows);
+		if(state->task_page+1U>=layout.page_count){errno=EACCES;return -1;}
+		state->task_page++;
+		state->task_page_follow_active=false;
+		shell_chrome_dirty=true;
+		return shell_present_desktop_chrome(false);
+	}
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_PREVIOUS:
+		if(!state->launcher_layout.page.page){errno=EACCES;return -1;}
+		shell_launcher_set_page(state,state->launcher_layout.page.page-1U);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_NEXT:
+		if(state->launcher_layout.page.page+1U>=state->launcher_layout.page.page_count){
+			errno=EACCES;
+			return -1;
+		}
+		shell_launcher_set_page(state,state->launcher_layout.page.page+1U);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH:
+		if(state->search_field){
+			lv_group_focus_obj(state->search_field);
+			shell_search_focus(NULL);
+		}
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_BACK:shell_nav_back(NULL);return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_HOME:shell_nav_home(NULL);return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_NAV_TASKS:shell_nav_tasks(NULL);return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_SHADE:
+		shell_set_shade_open(state,!state->shade_open);
+		return shell_present_blit(state->window);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI:state->qs_wifi=!state->qs_wifi;break;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_BLUETOOTH:state->qs_bt=!state->qs_bt;break;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_MUTE:state->qs_mute=!state->qs_mute;break;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME:shell_cycle_theme(NULL);return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS:
+		shell_clear_notifs(NULL);
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION:
+		if(index>=SHELL_SHADE_NOTIFS||!state->notifs[index].used){errno=ENOENT;return -1;}
+		state->notifs[index].used=false;
+		if(state->notif_count)state->notif_count--;
+		break;
+	}
+	shell_refresh_status_bar(state);
+	if(state->shade_open)shell_refresh_shade(state);
+	return shell_present_blit(state->window);
+}
+
+static int shell_handle_accessibility_event(
+	shell_state*state,desktop_shell_production_accessibility_surface_kind kind,
+	const struct window_event*event
+){
+	desktop_shell_production_accessibility_command command;
+	int result;
+	if(!state||!state->accessibility_ready||!event){errno=EINVAL;return -1;}
+	result=desktop_shell_production_accessibility_handle_event(
+		&state->accessibility,kind,event,&command
+	);
+	if(result<=0)return result;
+	if(shell_execute_accessibility_command(state,&command)<0)return -1;
+	if(shell_publish_accessibility(state)<0)return -1;
+	return 1;
+}
+
+static void shell_observe_window_event(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	shell_state*state=opaque;
+	(void)window;
+	if(!state||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return;
+	if(shell_handle_accessibility_event(
+		state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,event
+	)<0&&errno!=EAGAIN)
+		fprintf(stderr,"desktop-shell: accessibility action: %s\n",strerror(errno));
 }
 
 static int shell_open(shell_state*state){
@@ -3297,13 +4231,15 @@ static int shell_open(shell_state*state){
 	struct window_ioctl_caps caps;
 	gui_window_client probe;
 	int saved;
+	if(desktop_shell_production_accessibility_init(&state->accessibility)<0)
+		return -1;
+	state->accessibility_ready=true;
 	gui_window_client_init(&probe);
-	if(gui_window_client_open(&probe,state->output,true)<0)return -1;
+	if(gui_window_client_open(&probe,state->output,true)<0)goto fail_accessibility;
 	if(gui_window_client_get_caps(&probe,&caps)<0){
 		saved=errno;
 		(void)gui_window_client_close(&probe);
-		errno=saved;
-		return -1;
+		goto fail_saved;
 	}
 	(void)gui_window_client_close(&probe);
 	options=(struct aux_lv_window_create){
@@ -3315,9 +4251,11 @@ static int shell_open(shell_state*state){
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title="Desktop Shell",
 		.disable_keypad=true,
+		.event_observer=shell_observe_window_event,
+		.event_opaque=state,
 	};
 	state->window=aux_lv_window_create(&options);
-	if(!state->window)return -1;
+	if(!state->window)goto fail_accessibility;
 	if(aux_lv_window_client(state->window)->caps.features&WINDOW_FEATURE_RESTACK)
 		(void)gui_window_client_restack(
 			aux_lv_window_client(state->window),WINDOW_RESTACK_LOWER,1
@@ -3328,11 +4266,17 @@ static int shell_open(shell_state*state){
 		state->window=NULL;
 		desktop_shell_desktop_list_clear(&state->desktops);
 		desktop_shell_desktop_list_clear(&state->desktop_scratch);
-		errno=saved;
-		return -1;
+		goto fail_saved;
 	}
 	state->running=true;
 	return 0;
+fail_accessibility:
+	saved=errno;
+fail_saved:
+	desktop_shell_production_accessibility_destroy(&state->accessibility);
+	state->accessibility_ready=false;
+	errno=saved;
+	return -1;
 }
 
 static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
@@ -3573,6 +4517,8 @@ int main(int argc,char**argv){
 		shell_close_inputs(&shell_main);
 		aux_lv_window_destroy(shell_main.window);
 		shell_main.window=NULL;
+		desktop_shell_production_accessibility_destroy(&shell_main.accessibility);
+		shell_main.accessibility_ready=false;
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
 		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 		shell_clear_apps(&shell_main);
@@ -3641,6 +4587,8 @@ int main(int argc,char**argv){
 	shell_lock_close(&shell_main.lock);
 	shell_destroy_desktop_launcher(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
+	desktop_shell_production_accessibility_destroy(&shell_main.accessibility);
+	shell_main.accessibility_ready=false;
 	desktop_shell_desktop_list_clear(&shell_main.desktops);
 	desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 	shell_clear_apps(&shell_main);

@@ -19,6 +19,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-shortcuts.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/production-accessibility.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
@@ -87,6 +88,20 @@ $(O)/user/desktop-shell-accessibility-selftest.elf: \
 desktop-shell-accessibility-selftest: \
 	$(O)/user/desktop-shell-accessibility-selftest.elf
 .PHONY: desktop-shell-accessibility-selftest
+
+target-user-desktop-shell-production-accessibility-selftest += \
+	$(O)/user/desktop-shell/tests/production-accessibility-selftest.c.o
+target-user-desktop-shell-production-accessibility-selftest += \
+	$(O)/user/desktop-shell/production-accessibility.c.o
+target-user-desktop-shell-production-accessibility-selftest += \
+	$(O)/user/gui/builtin.a
+
+$(O)/user/desktop-shell-production-accessibility-selftest.elf: \
+	$(target-user-desktop-shell-production-accessibility-selftest)
+
+desktop-shell-production-accessibility-selftest: \
+	$(O)/user/desktop-shell-production-accessibility-selftest.elf
+.PHONY: desktop-shell-production-accessibility-selftest
 
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
 target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
