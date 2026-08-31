@@ -1,0 +1,111 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef KERNEL_DRIVERS_INTERACTION_INPUT_TOUCHSCREEN_NOVATEK_NT36532_H
+#define KERNEL_DRIVERS_INTERACTION_INPUT_TOUCHSCREEN_NOVATEK_NT36532_H
+
+#include<defines.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<kernel/connections/spi.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/power/regulator.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
+
+#define NVT_DUMMY_BYTES              1U
+#define NVT_PAGE_SET_CMD             0xffU
+#define NVT_CHIP_VER_TRIM_ADDR       0x1fb104U
+#define NVT_ENB_CASC_ADDR            0x1fb12cU
+#define NVT_ENB_CASC_SINGLE          BIT(0)
+#define NVT_SWRST_SIF_ADDR           0x1fb43eU
+#define NVT_CMD_BOOTLOADER_RESET     0x69U
+#define NVT_EVENT_BUF_ADDR_SINGLE    0x125800U
+#define NVT_EVENT_BUF_ADDR_CASCADE   0x11c400U
+#define NVT_EVENT_MAP_HOST_CMD       0x50U
+#define NVT_EVENT_MAP_RESET_COMPLETE 0x60U
+#define NVT_EVENT_MAP_FWINFO         0x78U
+#define NVT_HOST_CMD_DEEP_SLEEP      0x11U
+#define NVT_RESET_STATE_INIT         0xa0U
+#define NVT_RESET_STATE_MAX          0xafU
+#define NVT_MAX_FINGERS              10U
+#define NVT_EVENT_BUF_LEN            256U
+#define NVT_FRAME_HDR_LEN            64U
+#define NVT_FRAME_CRC_LEN            8U
+#define NVT_FRAME_CRC_LEN_BAR        16U
+#define NVT_FRAME_NUM_COL            48U
+#define NVT_FRAME_NUM_ROW            49U
+#define NVT_FRAME_DATA_TYPE          56U
+#define NVT_FRAME_TYPE_FINGER        3U
+#define NVT_MAX_COLS                 64U
+#define NVT_MAX_ROWS                 48U
+#define NVT_MAX_CELLS                (NVT_MAX_COLS*NVT_MAX_ROWS)
+#define NVT_FRAME_BUF_LEN            (NVT_FRAME_HDR_LEN+NVT_MAX_CELLS*2U+2U)
+#define NVT_TOUCH_ON                 200
+#define NVT_TOUCH_OFF                60
+#define NVT_BASELINE_LIMIT           40
+#define NVT_TRACK_DIST               400U
+#define NVT_PRESSURE_MAX             4095
+#define NVT_XFER_LEN                 128U
+#define NVT_FW_XFER_LEN              4096U
+
+typedef struct nvt_contact{
+	bool active;
+	uint32_t x;
+	uint32_t y;
+}nvt_contact;
+
+typedef struct nvt_ts{
+	spi_device*spi;
+	device dev;
+	input_dev input;
+	touchscreen_properties prop;
+	display_panel_follower follower;
+	regulator*supplies[2];
+	const char*fw_names[2];
+	unsigned fw_count;
+	unsigned supplies_enabled;
+	uint32_t event_buf;
+	unsigned cols;
+	unsigned rows;
+	bool cascade;
+	bool baseline_valid;
+	bool input_registered;
+	bool follower_registered;
+	mutex lock;
+	uint8_t*tx_buf;
+	uint8_t*rx_buf;
+	uint8_t*frame_tx;
+	uint8_t*frame_rx;
+	int16_t*baseline;
+	int16_t*diff;
+	uint16_t*stack;
+	uint64_t*covered;
+	nvt_contact contacts[NVT_MAX_FINGERS];
+	completion irq_event;
+	task*irq_worker;
+	unsigned irq;
+	bool irq_registered;
+	bool worker_started;
+	bool running;
+	bool irq_pending;
+	bool stopping;
+}nvt_ts;
+
+extern uint32_t nvt_get_le32(const uint8_t*data);
+extern uint16_t nvt_get_le16(const uint8_t*data);
+extern int nvt_spi_write_raw(nvt_ts*ts,uint8_t*buffer,size_t length);
+extern int nvt_spi_write(nvt_ts*ts,uint8_t offset,const uint8_t*data,size_t count);
+extern int nvt_set_page(nvt_ts*ts,uint32_t address);
+extern int nvt_write_addr(nvt_ts*ts,uint32_t address,uint8_t value);
+extern int nvt_read_addr(nvt_ts*ts,uint32_t address,uint8_t*data,size_t count);
+extern int nvt_bootloader_reset(nvt_ts*ts);
+extern int nvt_detect_cascade(nvt_ts*ts);
+extern int nvt_check_chip_id(nvt_ts*ts);
+extern int nvt_get_fw_info(nvt_ts*ts);
+extern int nvt_read_raw_frame(nvt_ts*ts,size_t count);
+extern int nvt_fw_load(nvt_ts*ts);
+extern int nvt_process_frame(nvt_ts*ts);
+
+#endif
