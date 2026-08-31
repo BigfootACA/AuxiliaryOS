@@ -1,4 +1,5 @@
 target-user-calculator-core += $(O)/user/calculator/model.c.o
+target-user-calculator-core += $(O)/user/calculator/keyboard.c.o
 target-user-calculator-core += $(O)/user/calculator/layout.c.o
 target-user-calculator-core += $(O)/user/calculator/render.c.o
 target-user-calculator-core += $(O)/user/calculator/input.c.o
@@ -13,6 +14,7 @@ target-flags-user-calculator += \
 
 target-user-calculator += $(O)/user/calculator/lvgl-main.c.o
 target-user-calculator += $(O)/user/calculator/model.c.o
+target-user-calculator += $(O)/user/calculator/keyboard.c.o
 target-user-calculator += $(O)/user/calculator/layout.c.o
 target-user-calculator += $(O)/user/libgui.so
 target-user-calculator += $(O)/user/liblvgl.so

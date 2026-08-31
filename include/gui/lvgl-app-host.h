@@ -10,10 +10,18 @@
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<sys/window.h>
 
 typedef void(*aux_lv_app_build_fn)(lv_obj_t*screen,void*opaque);
 typedef void(*aux_lv_app_blit_fn)(uint32_t*fb,uint32_t width,uint32_t height,void*opaque);
 typedef bool(*aux_lv_app_click_fn)(int32_t x,int32_t y,void*opaque);
+typedef int(*aux_lv_app_event_fn)(const struct window_event*event,void*opaque);
+
+enum aux_lv_app_event_result{
+	AUX_LV_APP_EVENT_NONE,
+	AUX_LV_APP_EVENT_REDRAW,
+	AUX_LV_APP_EVENT_QUIT,
+};
 
 struct aux_lv_app_host{
 	unsigned output;
@@ -27,6 +35,7 @@ struct aux_lv_app_host{
 	aux_lv_app_build_fn build;
 	aux_lv_app_blit_fn blit;
 	aux_lv_app_click_fn click;
+	aux_lv_app_event_fn event;
 	void*opaque;
 };
 

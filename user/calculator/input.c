@@ -24,9 +24,8 @@ static void calculator_cancel_press(calculator_app*app,bool clear_hover){
 	app->touch_pressed=false;
 }
 
-static void calculator_keyboard_reset(calculator_app*app){
-	app->shift_left=false;
-	app->shift_right=false;
+static void calculator_keyboard_reset_app(calculator_app*app){
+	calculator_keyboard_reset(&app->keyboard);
 }
 
 static int calculator_activate(calculator_app*app,uint32_t index){
@@ -40,56 +39,13 @@ static void calculator_focus_button(calculator_app*app,uint32_t index){
 	app->accessibility_focused_button=index;
 }
 
-static int calculator_key_action(calculator_app*app,calculator_action action){
-	return calculator_model_apply(&app->model,action);
-}
-
 static int calculator_key(calculator_app*app,uint16_t code,int32_t value){
-	bool pressed=value!=0;
-	bool shift;
-	if(code==KEY_LEFTSHIFT){app->shift_left=pressed;return 0;}
-	if(code==KEY_RIGHTSHIFT){app->shift_right=pressed;return 0;}
-	if(value!=1&&value!=2)return 0;
-	shift=app->shift_left||app->shift_right;
-	if(code>=KEY_1&&code<=KEY_9){
-		if(shift&&code==KEY_8)return calculator_key_action(app,CALCULATOR_ACTION_MULTIPLY);
-		if(shift&&code==KEY_9)return calculator_key_action(app,CALCULATOR_ACTION_LEFT_PAREN);
-		if(shift)return 0;
-		return calculator_key_action(
-			app,(calculator_action)(CALCULATOR_ACTION_DIGIT_1+code-KEY_1)
-		);
-	}
-	if(code==KEY_0)return calculator_key_action(
-		app,shift?CALCULATOR_ACTION_RIGHT_PAREN:CALCULATOR_ACTION_DIGIT_0
-	);
-	switch(code){
-	case KEY_KP0:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_0);
-	case KEY_KP1:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_1);
-	case KEY_KP2:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_2);
-	case KEY_KP3:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_3);
-	case KEY_KP4:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_4);
-	case KEY_KP5:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_5);
-	case KEY_KP6:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_6);
-	case KEY_KP7:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_7);
-	case KEY_KP8:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_8);
-	case KEY_KP9:return calculator_key_action(app,CALCULATOR_ACTION_DIGIT_9);
-	case KEY_DOT:case KEY_KPDOT:return calculator_key_action(app,CALCULATOR_ACTION_DECIMAL);
-	case KEY_EQUAL:return calculator_key_action(
-		app,shift?CALCULATOR_ACTION_ADD:CALCULATOR_ACTION_EQUALS
-	);
-	case KEY_KPEQUAL:case KEY_ENTER:case KEY_KPENTER:
-		return calculator_key_action(app,CALCULATOR_ACTION_EQUALS);
-	case KEY_MINUS:case KEY_KPMINUS:return calculator_key_action(app,CALCULATOR_ACTION_SUBTRACT);
-	case KEY_KPPLUS:return calculator_key_action(app,CALCULATOR_ACTION_ADD);
-	case KEY_KPASTERISK:return calculator_key_action(app,CALCULATOR_ACTION_MULTIPLY);
-	case KEY_SLASH:case KEY_KPSLASH:return calculator_key_action(app,CALCULATOR_ACTION_DIVIDE);
-	case KEY_KPLEFTPAREN:return calculator_key_action(app,CALCULATOR_ACTION_LEFT_PAREN);
-	case KEY_KPRIGHTPAREN:return calculator_key_action(app,CALCULATOR_ACTION_RIGHT_PAREN);
-	case KEY_BACKSPACE:return calculator_key_action(app,CALCULATOR_ACTION_BACKSPACE);
-	case KEY_DELETE:case KEY_CLEAR:case KEY_C:return calculator_key_action(app,CALCULATOR_ACTION_CLEAR);
-	case KEY_ESC:app->running=false;return 1;
-	default:return 0;
-	}
+	calculator_action action;
+	int result=calculator_keyboard_translate(&app->keyboard,code,value,&action);
+	if(result<0)return -1;
+	if(result==CALCULATOR_KEY_QUIT){app->running=false;return 1;}
+	if(result==CALCULATOR_KEY_ACTION)return calculator_model_apply(&app->model,action);
+	return 0;
 }
 
 static int calculator_pointer_motion(calculator_app*app,const struct window_event*event){
@@ -155,7 +111,7 @@ int calculator_handle_event(calculator_app*app,const struct window_event*event){
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
 		return calculator_accessibility_handle_event(app,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		calculator_keyboard_reset(app);
+		calculator_keyboard_reset_app(app);
 		calculator_cancel_press(app,true);
 	}
 	switch(event->type){
@@ -163,7 +119,7 @@ int calculator_handle_event(calculator_app*app,const struct window_event*event){
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false;
 		app->running=false;
-		calculator_keyboard_reset(app);
+		calculator_keyboard_reset_app(app);
 		calculator_cancel_press(app,true);
 		return 0;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
@@ -172,11 +128,11 @@ int calculator_handle_event(calculator_app*app,const struct window_event*event){
 		return 1;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		app->focused=false;
-		calculator_keyboard_reset(app);
+		calculator_keyboard_reset_app(app);
 		calculator_cancel_press(app,false);
 		app->model.dirty=true;
 		return 1;
-	case WINDOW_EVENT_KEYBOARD_RESET:calculator_keyboard_reset(app);return 0;
+	case WINDOW_EVENT_KEYBOARD_RESET:calculator_keyboard_reset_app(app);return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!app->focused||event->input.input_type!=EV_KEY)return 0;
 		return calculator_key(app,event->input.input_code,event->input.input_value);

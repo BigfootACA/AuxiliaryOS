@@ -11,9 +11,32 @@
 
 static volatile int aux_lv_app_stopping;
 
+typedef struct aux_lv_app_observer_state aux_lv_app_observer_state;
+
+struct aux_lv_app_observer_state{
+	const struct aux_lv_app_host*host;
+	int error;
+	bool redraw;
+	bool quit;
+};
+
 static void aux_lv_app_signal(int signal_number){
 	(void)signal_number;
 	aux_lv_app_stopping=1;
+}
+
+static void aux_lv_app_observe(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	aux_lv_app_observer_state*state=opaque;
+	int result;
+	(void)window;
+	if(!state||!state->host||!state->host->event||state->error||state->quit)
+		return;
+	result=state->host->event(event,state->host->opaque);
+	if(result<0)state->error=errno?:EIO;
+	else if(result==AUX_LV_APP_EVENT_REDRAW)state->redraw=true;
+	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
 }
 
 static void aux_lv_app_quiet_textareas(lv_obj_t*obj){
@@ -82,6 +105,7 @@ static void aux_lv_app_rebuild(
 
 int aux_lv_app_run(const struct aux_lv_app_host*host){
 	struct aux_lv_window_create create;
+	aux_lv_app_observer_state observer={.host=host};
 	shell_prefs prefs;
 	aux_lv_window*window;
 	lv_obj_t*screen;
@@ -108,6 +132,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,
+		.event_observer=aux_lv_app_observe,
+		.event_opaque=&observer,
 	};
 	window=aux_lv_window_create(&create);
 	if(!window)return -1;
@@ -131,7 +157,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
 	if(aux_lv_app_present_now(host,window,screen)<0){
+		int saved=errno;
 		aux_lv_window_destroy(window);
+		errno=saved;
 		return -1;
 	}
 	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
@@ -141,7 +169,13 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}else{
 		int32_t click_x=0,click_y=0;
 		while(!aux_lv_app_stopping){
-			if(aux_lv_window_idle(window,50)<0)break;
+			if(aux_lv_window_idle(window,50)<0){result=-1;break;}
+			if(observer.error){errno=observer.error;result=-1;break;}
+			if(observer.quit){result=0;break;}
+			if(observer.redraw){
+				observer.redraw=false;
+				if(aux_lv_app_present_now(host,window,screen)<0){result=-1;break;}
+			}
 			if(host->click&&aux_lv_window_take_click(window,&click_x,&click_y)){
 				if(host->click(click_x,click_y,host->opaque))
 					(void)aux_lv_app_present_now(host,window,screen);
@@ -155,6 +189,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			result=0;
 		}
 	}
-	aux_lv_window_destroy(window);
+	{
+		int saved=errno;
+		aux_lv_window_destroy(window);
+		if(result<0)errno=saved;
+	}
 	return result;
 }

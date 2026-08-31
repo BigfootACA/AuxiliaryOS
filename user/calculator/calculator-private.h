@@ -32,6 +32,7 @@ typedef enum calculator_error calculator_error;
 typedef struct calculator_button_definition calculator_button_definition;
 typedef struct calculator_model calculator_model;
 typedef struct calculator_layout calculator_layout;
+typedef struct calculator_keyboard calculator_keyboard;
 typedef struct calculator_config calculator_config;
 typedef struct calculator_app calculator_app;
 
@@ -66,6 +67,12 @@ enum calculator_error{
 	CALCULATOR_ERROR_CAPACITY,
 };
 
+enum calculator_key_result{
+	CALCULATOR_KEY_NONE,
+	CALCULATOR_KEY_ACTION,
+	CALCULATOR_KEY_QUIT,
+};
+
 struct calculator_button_definition{
 	const char*label;
 	calculator_action action;
@@ -87,6 +94,11 @@ struct calculator_layout{
 	gui_rect display;
 	gui_rect buttons[CALCULATOR_BUTTON_COUNT];
 	bool compact;
+};
+
+struct calculator_keyboard{
+	bool shift_left;
+	bool shift_right;
 };
 
 struct calculator_config{
@@ -115,8 +127,7 @@ struct calculator_app{
 	bool window_alive;
 	bool focused;
 	bool touch_pressed;
-	bool shift_left;
-	bool shift_right;
+	calculator_keyboard keyboard;
 };
 
 extern const calculator_button_definition calculator_buttons[CALCULATOR_BUTTON_COUNT];
@@ -124,6 +135,11 @@ extern const calculator_button_definition calculator_buttons[CALCULATOR_BUTTON_C
 extern void calculator_model_init(calculator_model*model);
 extern int calculator_model_apply(calculator_model*model,calculator_action action);
 extern const char*calculator_error_text(calculator_error error);
+extern void calculator_keyboard_reset(calculator_keyboard*keyboard);
+extern int calculator_keyboard_translate(
+	calculator_keyboard*keyboard,uint16_t code,int32_t value,
+	calculator_action*action
+);
 
 extern int calculator_layout_compute(calculator_layout*layout,uint32_t width,uint32_t height,const gui_theme*theme);
 extern uint32_t calculator_layout_hit(const calculator_layout*layout,gui_point point);

@@ -15,6 +15,7 @@
 
 static calculator_model calculator_lv_model;
 static calculator_layout calculator_lv_layout;
+static calculator_keyboard calculator_lv_keyboard;
 static const gui_theme calculator_lv_theme={
 	.background={24,27,32,255},
 	.surface={36,40,48,255},
@@ -139,6 +140,31 @@ static bool calculator_click(int32_t x,int32_t y,void*opaque){
 	return true;
 }
 
+static int calculator_event(const struct window_event*event,void*opaque){
+	calculator_action action;
+	int result;
+	(void)opaque;
+	if(!event)return AUX_LV_APP_EVENT_NONE;
+	if(event->flags&WINDOW_EVENT_OVERFLOW)
+		calculator_keyboard_reset(&calculator_lv_keyboard);
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		event->type==WINDOW_EVENT_KEYBOARD_RESET){
+		calculator_keyboard_reset(&calculator_lv_keyboard);
+		return AUX_LV_APP_EVENT_NONE;
+	}
+	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY)return AUX_LV_APP_EVENT_NONE;
+	result=calculator_keyboard_translate(
+		&calculator_lv_keyboard,event->input.input_code,
+		event->input.input_value,&action
+	);
+	if(result<0)return -1;
+	if(result==CALCULATOR_KEY_QUIT)return AUX_LV_APP_EVENT_QUIT;
+	if(result!=CALCULATOR_KEY_ACTION)return AUX_LV_APP_EVENT_NONE;
+	result=calculator_model_apply(&calculator_lv_model,action);
+	if(result<0)return -1;
+	return result?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+}
+
 static void calculator_choose_size(
 	const struct window_ioctl_caps*caps,shell_prefs*prefs,
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y
@@ -172,6 +198,7 @@ int main(int argc,char**argv){
 		.build=calculator_build,
 		.blit=calculator_blit,
 		.click=calculator_click,
+		.event=calculator_event,
 	};
 	int option,rc;
 	struct window_ioctl_caps caps;
@@ -190,6 +217,7 @@ int main(int argc,char**argv){
 	}
 	if(optind!=argc){calculator_usage(argv[0]);return 2;}
 	calculator_model_init(&calculator_lv_model);
+	calculator_keyboard_reset(&calculator_lv_keyboard);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_window_client_init(&probe);

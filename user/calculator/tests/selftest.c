@@ -81,6 +81,38 @@ static void calculator_test_model(void){
 	calculator_test_check(!strcmp(model.display,"0"),"backspace clears the last value");
 }
 
+static void calculator_test_keyboard(void){
+	calculator_keyboard keyboard={0};
+	calculator_action action=CALCULATOR_ACTION_CLEAR;
+	calculator_test_check(calculator_keyboard_translate(
+		&keyboard,KEY_2,1,&action
+	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_DIGIT_2,
+		"main keyboard digits map to calculator actions");
+	calculator_test_check(calculator_keyboard_translate(
+		&keyboard,KEY_LEFTSHIFT,1,&action
+	)==CALCULATOR_KEY_NONE&&calculator_keyboard_translate(
+		&keyboard,KEY_EQUAL,1,&action
+	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_ADD,
+		"shifted equals maps to addition");
+	calculator_test_check(calculator_keyboard_translate(
+		&keyboard,KEY_LEFTSHIFT,0,&action
+	)==CALCULATOR_KEY_NONE&&calculator_keyboard_translate(
+		&keyboard,KEY_EQUAL,1,&action
+	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_EQUALS,
+		"releasing shift restores the equals action");
+	calculator_test_check(calculator_keyboard_translate(
+		&keyboard,KEY_KPASTERISK,2,&action
+	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_MULTIPLY&&
+		calculator_keyboard_translate(
+			&keyboard,KEY_ESC,1,&action
+		)==CALCULATOR_KEY_QUIT,
+		"keypad repeats and escape expose production host actions");
+	keyboard.shift_right=true;
+	calculator_keyboard_reset(&keyboard);
+	calculator_test_check(!keyboard.shift_left&&!keyboard.shift_right,
+		"keyboard reset clears held modifiers after focus loss");
+}
+
 static void calculator_test_layout(void){
 	calculator_layout layout;
 	gui_theme theme;
@@ -344,6 +376,7 @@ static void calculator_test_events(void){
 
 int main(void){
 	calculator_test_model();
+	calculator_test_keyboard();
 	calculator_test_layout();
 	calculator_test_output_indices();
 	calculator_test_events();
