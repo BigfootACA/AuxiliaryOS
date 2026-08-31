@@ -18,6 +18,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
@@ -61,6 +62,8 @@ struct window_input_frame{
 };
 
 static spinlock window_input_lock=spinlock_initiator;
+static wait_queue window_input_wait=wait_queue_initiator("window-input");
+static task*window_input_task;
 static window_input_source*window_input_sources;
 static size_t window_input_source_capacity;
 static size_t window_input_source_count;
@@ -135,10 +138,11 @@ static window_input_source*window_input_create_source_locked(input_dev*device){
 static int window_input_add_source(input_dev*device){
 	window_input_source*replacement=NULL,*retired=NULL;
 	size_t replacement_capacity=0;
+	uintn_t flags;
 	int r;
 	if(unlikely(!device))RET(EINVAL);
 	for(;;){
-		spinlock_lock(&window_input_lock);
+		flags=spinlock_lock_irqsave(&window_input_lock);
 		if(window_input_find_source_locked(device))r=0;
 		else if(window_input_source_count<window_input_source_capacity)
 			r=window_input_create_source_locked(device)?0:EFAULT;
@@ -153,7 +157,7 @@ static int window_input_add_source(input_dev*device){
 			replacement=NULL;
 			r=window_input_create_source_locked(device)?0:EFAULT;
 		}else r=EAGAIN;
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		free(retired);
 		retired=NULL;
 		if(r!=EAGAIN){
@@ -162,9 +166,9 @@ static int window_input_add_source(input_dev*device){
 		}
 		free(replacement);
 		replacement=NULL;
-		spinlock_lock(&window_input_lock);
+		flags=spinlock_lock_irqsave(&window_input_lock);
 		replacement_capacity=window_input_source_capacity;
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		if(!replacement_capacity)replacement_capacity=WINDOW_INPUT_INITIAL_SOURCES;
 		else{
 			if(replacement_capacity>SIZE_MAX/2U)RET(EOVERFLOW);
@@ -177,7 +181,7 @@ static int window_input_add_source(input_dev*device){
 
 static void window_input_remove_source(input_dev*device){
 	window_input_source*source;
-	spinlock_lock(&window_input_lock);
+	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 	if((source=window_input_find_source_locked(device))){
 		if(source->relative&&source->output_index==window_input_pointer_output)
 			window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
@@ -185,7 +189,7 @@ static void window_input_remove_source(input_dev*device){
 		if(window_input_source_count)window_input_source_count--;
 		window_input_generation++;
 	}
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 }
 
 static input_event_data window_input_snapshot(
@@ -197,14 +201,14 @@ static input_event_data window_input_snapshot(
 		.code=(uint16_t)code,
 		.value=value,
 	};
-	spinlock_lock(&source->event_lock);
+	uintn_t flags=spinlock_lock_irqsave(&source->event_lock);
 	if(source->event_count){
 		unsigned index=(source->event_head+source->event_count-1U)%INPUT_EVENT_QUEUE_LEN;
 		const input_event_data*queued=&source->events[index];
 		if(queued->type==type&&queued->code==code&&queued->value==value)event=*queued;
 		else event.sequence=source->event_sequence?source->event_sequence-1U:0;
 	}
-	spinlock_unlock(&source->event_lock);
+	spinlock_unlock_irqrestore(&source->event_lock,flags);
 	return event;
 }
 
@@ -306,10 +310,10 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		unsigned index,preferred;
 		uint64_t generation;
 		bool keyboard,blocked;
-		spinlock_lock(&window_input_lock);
+		uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 		source=window_input_find_source_locked(device);
 		if(!source){
-			spinlock_unlock(&window_input_lock);
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			return NULL;
 		}
 		blocked=source->blocked;
@@ -320,14 +324,14 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			index=window_input_pointer_output;
 		else index=source->output_index;
 		generation=window_input_generation;
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		if(blocked)return NULL;
 		target=index!=WINDOW_INPUT_OUTPUT_NONE?window_device_acquire_output(index):NULL;
 		if(!target&&preferred!=WINDOW_INPUT_OUTPUT_NONE)
 			target=window_device_acquire_output(preferred);
 		if(!target)target=window_device_acquire_first_output();
 		if(!target)return NULL;
-		spinlock_lock(&window_input_lock);
+		flags=spinlock_lock_irqsave(&window_input_lock);
 		source=window_input_find_source_locked(device);
 		confirmed=window_device_acquire_output(target->index);
 		if(
@@ -336,11 +340,11 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		){
 			if(relative)window_input_pointer_output=target->index;
 			if(!keyboard)source->output_index=target->index;
-			spinlock_unlock(&window_input_lock);
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			window_device_release_output(confirmed);
 			return target;
 		}
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		if(confirmed)window_device_release_output(confirmed);
 		window_device_release_output(target);
 	}
@@ -365,14 +369,14 @@ static int window_input_output_info(window_device*windowdev,screen_info*info){
 static void window_input_update_pointer_output(input_dev*device,window_device*target){
 	window_input_source*source;
 	window_device*confirmed;
-	spinlock_lock(&window_input_lock);
+	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 	source=window_input_find_source_locked(device);
 	confirmed=target?window_device_acquire_output(target->index):NULL;
 	if(source&&!source->blocked&&confirmed==target){
 		source->output_index=target->index;
 		window_input_pointer_output=target->index;
 	}
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(confirmed)window_device_release_output(confirmed);
 }
 
@@ -472,23 +476,27 @@ static void window_input_process_frame(window_input_frame*frame){
 	window_device_release_output(target);
 }
 
-static void window_input_drain(void){
+static int window_input_worker(void*arg){
 	window_input_frame frame;
+	uintn_t flags;
+	(void)arg;
 	for(;;){
-		spinlock_lock(&window_input_lock);
+		flags=spinlock_lock_irqsave(&window_input_lock);
 		if(!window_input_frame_count){
 			window_input_draining=false;
-			spinlock_unlock(&window_input_lock);
-			return;
+			(void)wait_queue_wait_guarded_irqsave(&window_input_wait,&window_input_lock,&flags);
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			continue;
 		}
 		frame=window_input_frames[window_input_frame_head];
 		memzero(&window_input_frames[window_input_frame_head],sizeof(window_input_frames[0]));
 		window_input_frame_head=(window_input_frame_head+1U)%ARRAY_SIZE(window_input_frames);
 		window_input_frame_count--;
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		window_input_process_frame(&frame);
 		input_device_put(frame.device);
 	}
+	return 0;
 }
 
 static void window_input_event(
@@ -496,17 +504,18 @@ static void window_input_event(
 ){
 	input_event_data event;
 	window_input_source*source;
-	bool drain=false;
+	bool wake=false;
+	uintn_t flags;
 	(void)data;
 	if(unlikely(!device))return;
 	event=window_input_snapshot(device,type,code,value);
-	spinlock_lock(&window_input_lock);
+	flags=spinlock_lock_irqsave(&window_input_lock);
 	if((source=window_input_find_source_locked(device))){
-		if(source->relative)drain=window_input_submit_relative_locked(source,&event);
-		else drain=window_input_submit_event_locked(source,&event);
+		if(source->relative)wake=window_input_submit_relative_locked(source,&event);
+		else wake=window_input_submit_event_locked(source,&event);
 	}
-	spinlock_unlock(&window_input_lock);
-	if(drain)window_input_drain();
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	if(wake)wait_queue_wake(&window_input_wait);
 }
 
 static void window_input_remove_source_from_outputs(input_dev*device){
@@ -539,10 +548,11 @@ static int window_input_connect(input_dev*device,void*data){
 int window_input_add_output(window_device*windowdev){
 	input_dev**sources=NULL;
 	size_t capacity=0,count=0;
+	uintn_t flags;
 	int r=0;
 	if(unlikely(!windowdev||!windowdev->seat))RET(EINVAL);
 	for(;;){
-		spinlock_lock(&window_input_lock);
+		flags=spinlock_lock_irqsave(&window_input_lock);
 		if(window_input_source_count<=capacity){
 			count=0;
 			for(size_t index=0;index<window_input_source_capacity;index++){
@@ -550,11 +560,11 @@ int window_input_add_output(window_device*windowdev){
 				if(source->used&&input_device_get(source->device)==0)
 					sources[count++]=source->device;
 			}
-			spinlock_unlock(&window_input_lock);
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			break;
 		}
 		capacity=window_input_source_count;
-		spinlock_unlock(&window_input_lock);
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		if(capacity>SIZE_MAX/sizeof(*sources)){
 			free(sources);
 			RET(EOVERFLOW);
@@ -578,8 +588,9 @@ static void window_input_disconnect(input_dev*device,void*data){
 }
 
 void window_input_remove_output(window_device*windowdev){
+	uintn_t flags;
 	if(unlikely(!windowdev))return;
-	spinlock_lock(&window_input_lock);
+	flags=spinlock_lock_irqsave(&window_input_lock);
 	if(window_input_pointer_output==windowdev->index)
 		window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
 	if(window_input_focus_output==windowdev->index)
@@ -596,19 +607,20 @@ void window_input_remove_output(window_device*windowdev){
 		if(source->direct&&source->active_slots)source->blocked=true;
 	}
 	window_input_generation++;
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 }
 
 void window_input_focus_changed(window_device*windowdev,bool focused){
 	window_device*current,*old=NULL;
 	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
+	uintn_t flags;
 	if(unlikely(!windowdev))return;
 	current=window_device_acquire_output(windowdev->index);
 	if(current!=windowdev){
 		if(current)window_device_release_output(current);
 		return;
 	}
-	spinlock_lock(&window_input_lock);
+	flags=spinlock_lock_irqsave(&window_input_lock);
 	if(focused){
 		if(window_input_focus_output!=windowdev->index){
 			old_index=window_input_focus_output;
@@ -619,7 +631,7 @@ void window_input_focus_changed(window_device*windowdev,bool focused){
 		window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
 		window_input_generation++;
 	}
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(old_index!=WINDOW_INPUT_OUTPUT_NONE&&(old=window_device_acquire_output(old_index))){
 		(void)window_seat_clear_keyboard_focus(old->seat);
 		window_device_release_output(old);
@@ -632,6 +644,7 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 	window_input_source*source;
 	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
 	bool pointer=false;
+	uintn_t flags;
 	int r=0;
 	if(unlikely(!device||output_index==WINDOW_INPUT_OUTPUT_NONE))RET(EINVAL);
 	if((r=input_device_get(device))!=0)return r;
@@ -648,7 +661,7 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 		input_device_put(device);
 		return r;
 	}
-	spinlock_lock(&window_input_lock);
+	flags=spinlock_lock_irqsave(&window_input_lock);
 	confirmed=window_device_acquire_output(output_index);
 	if(unlikely(confirmed!=target))r=ENODEV;
 	else if(unlikely(!(source=window_input_find_source_locked(device))))r=ENODEV;
@@ -664,7 +677,7 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 		if(source->relative)window_input_pointer_output=output_index;
 		window_input_generation++;
 	}
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(confirmed)window_device_release_output(confirmed);
 	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE&&old_index!=output_index)
 		old=window_device_acquire_output(old_index);
@@ -682,10 +695,11 @@ int window_input_unbind_output(input_dev*device){
 	window_input_source*source;
 	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
 	bool pointer=false,relative=false;
+	uintn_t flags;
 	int r;
 	if(unlikely(!device))RET(EINVAL);
 	if((r=input_device_get(device))!=0)return r;
-	spinlock_lock(&window_input_lock);
+	flags=spinlock_lock_irqsave(&window_input_lock);
 	if(unlikely(!(source=window_input_find_source_locked(device))))r=ENOENT;
 	else if(unlikely(!source->explicit_binding))r=ENOENT;
 	else if(unlikely(source->direct&&source->active_slots))r=EBUSY;
@@ -702,7 +716,7 @@ int window_input_unbind_output(input_dev*device){
 		window_input_generation++;
 		r=0;
 	}
-	spinlock_unlock(&window_input_lock);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE)
 		old=window_device_acquire_output(old_index);
 	if(old){
@@ -721,7 +735,21 @@ static input_handler window_input_handler={
 };
 
 static void window_input_init(void){
-	int r=input_register_handler(&window_input_handler);
+	int r;
+	window_input_task=task_create_kernel_ex(
+		"window-input",window_input_worker,NULL,TASK_PRIORITY_DEFAULT,false
+	);
+	if(unlikely(!window_input_task)){
+		log_warn("failed to create window input worker: %s",strerror(errno?:ENOMEM));
+		return;
+	}
+	if((r=task_start(window_input_task))!=0){
+		log_warn("failed to start window input worker: %s",strerror(r));
+		task_free(window_input_task);
+		window_input_task=NULL;
+		return;
+	}
+	r=input_register_handler(&window_input_handler);
 	if(r&&r!=EEXIST)log_warn("failed to register window input handler: %s",strerror(r));
 }
 
