@@ -373,9 +373,17 @@ static int gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	return 0;
 }
 
+static int gui_terminal_csi_intermediate_final(gui_terminal*terminal,uint8_t final){
+	uint32_t parameter=terminal->csi_parameters[0];
+	if(terminal->csi_intermediate=='!'&&final=='p'&&!terminal->csi_private&&
+		terminal->csi_count==1&&(parameter==UINT32_MAX||!parameter))gui_terminal_soft_reset(terminal);
+	return 0;
+}
+
 static void gui_terminal_csi_start(gui_terminal*terminal){
 	terminal->parser_state=GUI_TERMINAL_PARSE_CSI;
-	terminal->csi_count=1,terminal->csi_private=false;
+	terminal->csi_count=1,terminal->csi_intermediate=0;
+	terminal->csi_private=false,terminal->csi_invalid=false;
 	for(size_t index=0;index<GUI_TERMINAL_CSI_PARAMETERS;index++)
 		terminal->csi_parameters[index]=UINT32_MAX;
 }
@@ -474,19 +482,40 @@ static int gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_CSI){
 		uint32_t*parameter=&terminal->csi_parameters[terminal->csi_count-1];
 		int result=0;
-		if(byte=='?'&&terminal->csi_count==1&&*parameter==UINT32_MAX){terminal->csi_private=true;return 0;}
-		if(byte>='0'&&byte<='9'){
-			if(*parameter==UINT32_MAX)*parameter=0;
-			if(*parameter<UINT32_MAX/10)*parameter=*parameter*10+(byte-'0');
-			else *parameter=UINT32_MAX-1;
+		if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return 0;}
+		if(byte==0x18||byte==0x1a){terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;return 0;}
+		if(byte<0x20)return 0;
+		if(byte==0x7f)return 0;
+		if(byte>=0x30&&byte<=0x3f){
+			if(terminal->csi_intermediate){terminal->csi_invalid=true;return 0;}
+			if(byte=='?'&&terminal->csi_count==1&&*parameter==UINT32_MAX&&!terminal->csi_private){
+				terminal->csi_private=true;
+				return 0;
+			}
+			if(byte>='0'&&byte<='9'&&!terminal->csi_invalid){
+				if(*parameter==UINT32_MAX)*parameter=0;
+				if(*parameter<UINT32_MAX/10)*parameter=*parameter*10+(byte-'0');
+				else *parameter=UINT32_MAX-1;
+				return 0;
+			}
+			if(byte==';'&&!terminal->csi_invalid){
+				if(terminal->csi_count<GUI_TERMINAL_CSI_PARAMETERS)terminal->csi_count++;
+				else terminal->csi_invalid=true;
+				return 0;
+			}
+			terminal->csi_invalid=true;
 			return 0;
 		}
-		if(byte==';'){
-			if(terminal->csi_count<GUI_TERMINAL_CSI_PARAMETERS)terminal->csi_count++;
-			else terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
+		if(byte>=0x20&&byte<=0x2f){
+			if(terminal->csi_intermediate)terminal->csi_invalid=true;
+			else terminal->csi_intermediate=byte;
 			return 0;
 		}
-		if(byte>=0x40&&byte<=0x7e)result=gui_terminal_csi_final(terminal,byte);
+		if(byte>=0x40&&byte<=0x7e&&!terminal->csi_invalid){
+			if(terminal->csi_intermediate)
+				result=gui_terminal_csi_intermediate_final(terminal,byte);
+			else result=gui_terminal_csi_final(terminal,byte);
+		}
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 		return result;
 	}

@@ -211,11 +211,13 @@ static void terminal_copy_parser_state(
 	destination->utf8_expected=source->utf8_expected;
 	memcpy(destination->utf8,source->utf8,sizeof(destination->utf8));
 	destination->csi_count=source->csi_count;
+	destination->csi_intermediate=source->csi_intermediate;
 	memcpy(
 		destination->csi_parameters,source->csi_parameters,
 		sizeof(destination->csi_parameters)
 	);
 	destination->csi_private=source->csi_private;
+	destination->csi_invalid=source->csi_invalid;
 	destination->last_graphic_code=source->last_graphic_code;
 	destination->osc_command=source->osc_command;
 	destination->osc_length=source->osc_length;

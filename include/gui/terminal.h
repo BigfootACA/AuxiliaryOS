@@ -110,6 +110,7 @@ struct gui_terminal{
 	uint8_t utf8_expected;
 	uint8_t utf8[4];
 	uint8_t csi_count;
+	uint8_t csi_intermediate;
 	uint32_t csi_parameters[GUI_TERMINAL_CSI_PARAMETERS];
 	uint64_t tab_stops[GUI_TERMINAL_TAB_STOP_WORDS];
 	uint32_t last_graphic_code;
@@ -118,6 +119,7 @@ struct gui_terminal{
 	char osc_buffer[GUI_TERMINAL_TITLE_MAX];
 	char title[GUI_TERMINAL_TITLE_MAX];
 	bool csi_private;
+	bool csi_invalid;
 	bool osc_has_command;
 	bool osc_command_complete;
 	bool osc_overflow;

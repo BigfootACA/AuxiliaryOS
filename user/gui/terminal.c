@@ -428,7 +428,8 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->background=terminal->default_background;
 	terminal->attributes=0,terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 	terminal->utf8_length=terminal->utf8_expected=0;
-	terminal->csi_count=0,terminal->csi_private=false;
+	terminal->csi_count=0,terminal->csi_intermediate=0;
+	terminal->csi_private=false,terminal->csi_invalid=false;
 	terminal->last_graphic_code=0;
 	terminal->osc_command=0,terminal->osc_length=0;
 	terminal->osc_has_command=false,terminal->osc_command_complete=false;
@@ -449,6 +450,28 @@ int gui_terminal_reset(gui_terminal*terminal){
 	if(terminal->alternate_cells)gui_terminal_fill_buffer(terminal,terminal->alternate_cells);
 	gui_terminal_damage(terminal,0,terminal->rows);
 	return 0;
+}
+
+void gui_terminal_soft_reset(gui_terminal*terminal){
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+	terminal->foreground=terminal->default_foreground;
+	terminal->background=terminal->default_background,terminal->attributes=0;
+	terminal->scroll_top=0,terminal->scroll_bottom=terminal->rows;
+	terminal->cursor_column=terminal->cursor_row=0;
+	terminal->saved_column=terminal->saved_row=0;
+	terminal->saved_foreground=terminal->default_foreground;
+	terminal->saved_background=terminal->default_background,terminal->saved_attributes=0;
+	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
+	terminal->application_keypad=false,terminal->origin_mode=false;
+	terminal->autowrap=true,terminal->insert_mode=false,terminal->wrap_pending=false;
+	terminal->saved_origin_mode=false,terminal->saved_autowrap=true;
+	terminal->saved_wrap_pending=false;
+	terminal->g0_graphics=false,terminal->g1_graphics=false,terminal->use_g1=false;
+	terminal->saved_g0_graphics=false,terminal->saved_g1_graphics=false;
+	terminal->saved_use_g1=false,terminal->last_graphic_code=0;
+	terminal->focus_reporting=false,terminal->bracketed_paste=false;
+	terminal->mouse_mode=GUI_TERMINAL_MOUSE_DISABLED,terminal->mouse_sgr=false;
+	gui_terminal_damage(terminal,0,1);
 }
 
 int gui_terminal_set_alternate_buffer(

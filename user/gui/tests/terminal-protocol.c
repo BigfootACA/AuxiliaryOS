@@ -135,6 +135,43 @@ static void test_status_responses(void){
 		"the parser returns to text state after a failed response callback");
 }
 
+static void test_csi_intermediates(void){
+	gui_terminal_cell cells[20];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,cells,20,4,5)==0&&
+		gui_terminal_feed(
+			&terminal,
+			"Q\033[31;1;4m\033[4h\033[2;4r\033[?1;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0",
+			sizeof("Q\033[31;1;4m\033[4h\033[2;4r\033[?1;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0")-1
+		)==0,"DECSTR fixture configures visible terminal state");
+	check(gui_terminal_feed(&terminal,"\033[!",sizeof("\033[!")-1)==0&&
+		terminal.csi_intermediate=='!'&&gui_terminal_feed(&terminal,"p",1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code=='Q'&&terminal.cursor_column==0&&
+		terminal.cursor_row==0&&terminal.scroll_top==0&&terminal.scroll_bottom==terminal.rows&&
+		!terminal.attributes&&color_equal(terminal.foreground,terminal.default_foreground)&&
+		color_equal(terminal.background,terminal.default_background)&&
+		!terminal.application_cursor_keys&&!terminal.application_keypad&&
+		!terminal.origin_mode&&terminal.autowrap&&!terminal.insert_mode&&terminal.cursor_visible&&
+		terminal.mouse_mode==GUI_TERMINAL_MOUSE_DISABLED&&!terminal.mouse_sgr&&
+		!terminal.focus_reporting&&!terminal.bracketed_paste&&
+		!terminal.g0_graphics&&!terminal.g1_graphics&&!terminal.use_g1,
+		"streamed DECSTR performs a soft reset without clearing screen contents");
+	check(gui_terminal_feed(&terminal,"\033[?1h\033[?!p",sizeof("\033[?1h\033[?!p")-1)==0&&
+		terminal.application_cursor_keys,
+		"private intermediate sequences are consumed without being mistaken for DECSTR");
+	check(gui_terminal_feed(
+		&terminal,"\033[>0cA\033[1:2mB",sizeof("\033[>0cA\033[1:2mB")-1
+	)==0&&gui_terminal_cell_at(&terminal,0,0)->code=='A'&&
+		gui_terminal_cell_at(&terminal,1,0)->code=='B'&&terminal.cursor_column==2,
+		"unsupported CSI parameter forms are consumed through their final bytes");
+	check(gui_terminal_feed(
+		&terminal,
+		"\033[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1mC",
+		sizeof("\033[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1mC")-1
+	)==0&&gui_terminal_cell_at(&terminal,2,0)->code=='C'&&terminal.cursor_column==3,
+		"parameter-overflow CSI sequences do not leak their final bytes into text");
+}
+
 static void test_osc_titles(void){
 	gui_terminal_cell cells[8];
 	gui_terminal terminal;
@@ -576,6 +613,7 @@ static void test_special_graphics_rendering(void){
 
 int main(void){
 	test_status_responses();
+	test_csi_intermediates();
 	test_osc_titles();
 	test_alternate_screens();
 	test_dec_modes();
