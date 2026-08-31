@@ -5,6 +5,7 @@
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
@@ -404,6 +405,78 @@ cleanup:
 	free(device);
 }
 
+typedef struct evdev_irq_state{
+	unsigned events;
+	bool callback_irq_disabled;
+}evdev_irq_state;
+
+static void evdev_test_irq_event(input_dev*device,unsigned type,unsigned code,int value,void*data){
+	evdev_irq_state*state=data;
+	(void)device;
+	(void)type;
+	(void)code;
+	(void)value;
+	state->events++;
+	state->callback_irq_disabled=!irq_enabled();
+}
+
+static void evdev_test_input_irq_state(void){
+	evdev_irq_state state={0};
+	input_handler handler={.event=evdev_test_irq_event,.data=&state};
+	input_event_data event;
+	input_dev*device;
+	uintn_t outer_flags;
+	bool device_registered=false,handler_registered=false,reference=false,grabbed=false;
+	bool preserved=true;
+	int r;
+	device=malloc(sizeof(*device));
+	if(unlikely(!device)){
+		evdev_test_check(false,"allocate the input IRQ-state test device");
+		return;
+	}
+	memzero(device,sizeof(*device));
+	device->name="evdev-test-irq-state";
+	r=input_set_capability(device,EV_KEY,KEY_A);
+	if(!r&&!(r=input_register_device(device)))device_registered=true;
+	if(!r&&!(r=input_register_handler(&handler)))handler_registered=true;
+	evdev_test_check(device_registered&&handler_registered,"register the input IRQ-state test fixtures");
+	if(r)goto cleanup;
+	outer_flags=irq_save();
+	preserved=!irq_enabled();
+	r=input_find_device(device->name)==device?0:ENOENT;
+	preserved=preserved&&r==0&&!irq_enabled();
+	if(input_device_get(device)==0)reference=true;
+	preserved=preserved&&reference&&!irq_enabled();
+	if(reference){
+		input_device_put(device);
+		reference=false;
+	}
+	preserved=preserved&&!irq_enabled();
+	if(input_grab_device(device,&handler)==0)grabbed=true;
+	preserved=preserved&&grabbed&&!irq_enabled();
+	input_event(device,EV_KEY,KEY_A,1);
+	preserved=preserved&&!irq_enabled();
+	r=(int)input_fetch_events(device,&event,1);
+	preserved=preserved&&r==1&&!irq_enabled();
+	if(grabbed){
+		r=input_release_device(device,&handler);
+		preserved=preserved&&r==0&&!irq_enabled();
+		if(!r)grabbed=false;
+	}
+	irq_restore(outer_flags);
+	evdev_test_check(
+		preserved&&state.events==1&&state.callback_irq_disabled&&
+		event.type==EV_KEY&&event.code==KEY_A&&event.value==1,
+		"preserve masked IRQ state through nested input core locks"
+	);
+cleanup:
+	if(reference)input_device_put(device);
+	if(grabbed)(void)input_release_device(device,&handler);
+	if(handler_registered)(void)input_unregister_handler(&handler);
+	if(device_registered)(void)input_unregister_device(device);
+	free(device);
+}
+
 static void evdev_test_repeat_keymap(void){
 	input_dev*device;
 	input_event_data repeat_events[12];
@@ -671,6 +744,7 @@ static int evdev_selftest(void){
 	evdev_test_clock_switch();
 	evdev_test_ioctl_capabilities();
 	evdev_test_event_injection();
+	evdev_test_input_irq_state();
 	evdev_test_repeat_keymap();
 	evdev_test_mt_slots();
 	evdev_test_force_feedback();

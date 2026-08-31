@@ -53,10 +53,11 @@ static bool input_device_get_locked(input_dev*dev){
 
 static void input_handler_put(input_handler*handler){
 	bool idle=false;
+	uintn_t flags;
 	if(!handler)return;
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	if(handler->callbacks)idle=--handler->callbacks==0;
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	if(idle)complete_all(&handler->callbacks_idle);
 }
 
@@ -115,9 +116,9 @@ static bool input_repeat_select_locked(
 	*selected=NULL,*next_deadline=UINT64_MAX;
 	for(dev=input_devices;dev;dev=dev->next){
 		bool valid;
-		spinlock_lock(&dev->event_lock);
+		uintn_t flags=spinlock_lock_irqsave(&dev->event_lock);
 		if(!dev->repeat_active){
-			spinlock_unlock(&dev->event_lock);
+			spinlock_unlock_irqrestore(&dev->event_lock,flags);
 			continue;
 		}
 		valid=dev->registered&&dev->softrepeat&&dev->rep[REP_PERIOD]&&
@@ -125,7 +126,7 @@ static bool input_repeat_select_locked(
 			!!(dev->keystate[dev->repeat_key/64U]&BIT(dev->repeat_key%64U));
 		if(!valid){
 			input_repeat_cancel_locked(dev);
-			spinlock_unlock(&dev->event_lock);
+			spinlock_unlock_irqrestore(&dev->event_lock,flags);
 			continue;
 		}
 		if(dev->repeat_deadline_ms<=now){
@@ -136,7 +137,7 @@ static bool input_repeat_select_locked(
 				dev->repeat_deadline_ms=input_repeat_after(now,dev->rep[REP_PERIOD]);
 			}
 		}else *next_deadline=MIN(*next_deadline,dev->repeat_deadline_ms);
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		if(*selected)return true;
 	}
 	return false;
@@ -261,17 +262,18 @@ int input_register_device(input_dev*dev){
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	size_t handler_count;
 	input_event_data*events;
+	uintn_t flags,event_flags;
 	int r;
 	if(unlikely(!dev||!dev->name||!dev->name[0]))RET(EINVAL);
 	if(unlikely(!(events=zalloc(sizeof(*events)*INPUT_EVENT_QUEUE_LEN))))RET(ENOMEM);
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	for(it=input_devices;it;it=it->next)if(it==dev)break;
 	if(it||dev->registered){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		free(events);
 		RET(EEXIST);
 	}
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	spinlock_init(&dev->event_lock);
 	completion_init(&dev->users_idle,"input-users");
 	dev->users=0;
@@ -298,13 +300,13 @@ int input_register_device(input_dev*dev){
 		input_keymap_release(dev);
 		return r;
 	}
-	spinlock_lock(&input_lock);
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
+	event_flags=spinlock_lock_irqsave(&dev->event_lock);
 	dev->registered=true;
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 	dev->next=input_devices,input_devices=dev;
 	handler_count=input_handler_snapshot_locked(handlers);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&handler->connect){
@@ -326,31 +328,32 @@ int input_unregister_device(input_dev*dev){
 	size_t handler_count;
 	input_event_data*events;
 	bool wake_repeat;
+	uintn_t flags,event_flags;
 	if(unlikely(!dev))RET(EINVAL);
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	for(at=&input_devices;*at&&*at!=dev;at=&(*at)->next);
 	if(!*at){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		RET(ENOENT);
 	}
 	*at=dev->next,dev->next=NULL;
 	handler_count=input_handler_snapshot_locked(handlers);
-	spinlock_lock(&dev->event_lock);
+	event_flags=spinlock_lock_irqsave(&dev->event_lock);
 	dev->registered=false;
 	wake_repeat=dev->repeat_active;
 	input_repeat_cancel_locked(dev);
 	events=dev->events;
-	spinlock_unlock(&dev->event_lock);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	if(wake_repeat)input_repeat_notify();
 	for(;;){
 		int r;
-		spinlock_lock(&dev->event_lock);
+		event_flags=spinlock_lock_irqsave(&dev->event_lock);
 		if(!dev->users){
-			spinlock_unlock(&dev->event_lock);
+			spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 			break;
 		}
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 		do{
 			r=wait_for_completion(&dev->users_idle);
 		}while(r==EINTR);
@@ -361,10 +364,10 @@ int input_unregister_device(input_dev*dev){
 			handler->disconnect(dev,handler->data);
 		input_handler_put(handler);
 	}
-	spinlock_lock(&dev->event_lock);
+	event_flags=spinlock_lock_irqsave(&dev->event_lock);
 	dev->events=NULL;
 	dev->event_head=dev->event_count=0;
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 	free(events);
 	input_ff_destroy(dev);
 	input_keymap_release(dev);
@@ -372,44 +375,48 @@ int input_unregister_device(input_dev*dev){
 }
 
 int input_device_get(input_dev*dev){
+	uintn_t flags;
 	if(unlikely(!dev))return EINVAL;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(!input_device_get_locked(dev)){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return ENODEV;
 	}
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	return 0;
 }
 
 void input_device_put(input_dev*dev){
 	bool idle=false;
+	uintn_t flags;
 	if(!dev)return;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(dev->users)idle=--dev->users==0;
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	if(idle)complete_all(&dev->users_idle);
 }
 
 input_dev*input_find_device(const char*name){
 	input_dev*dev;
+	uintn_t flags;
 	if(unlikely(!name))return NULL;
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	for(dev=input_devices;dev&&strcmp(dev->name,name);dev=dev->next);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	return dev;
 }
 
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
+	uintn_t flags;
 	if(unlikely(!handler||!handler->event))RET(EINVAL);
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	for(input_handler*it=input_handlers;it;it=it->next)if(it==handler){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		RET(EEXIST);
 	}
 	if(handler->registered||handler->unregistering||input_handler_count>=INPUT_HANDLER_MAX){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		RET(handler->unregistering?EBUSY:handler->registered?EEXIST:ENOSPC);
 	}
 	completion_init(&handler->callbacks_idle,"input-handler");
@@ -418,12 +425,12 @@ int input_register_handler(input_handler*handler){
 	handler->registered=true,input_handler_count++;
 	input_handler_get_locked(handler);
 	dev=input_device_next_locked(NULL);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	for(;dev;){
 		input_dev*next;
-		spinlock_lock(&input_lock);
+		flags=spinlock_lock_irqsave(&input_lock);
 		next=input_device_next_locked(dev);
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		if(handler_matches(handler,dev)&&handler->connect){
 			int r=handler->connect(dev,handler->data);
 			input_device_put(dev);
@@ -443,73 +450,76 @@ int input_register_handler(input_handler*handler){
 int input_unregister_handler(input_handler*handler){
 	input_handler**at;
 	input_dev*dev;
+	uintn_t flags;
 	if(unlikely(!handler))RET(EINVAL);
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	for(at=&input_handlers;*at&&*at!=handler;at=&(*at)->next);
 	if(!*at){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		RET(ENOENT);
 	}
 	*at=handler->next,handler->registered=false,handler->unregistering=true;
 	input_handler_count--;
 	for(input_dev*current=input_devices;current;current=current->next)
 		if(current->grab==handler)current->grab=NULL;
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	for(;;){
 		unsigned callbacks;
-		spinlock_lock(&input_lock);
+		flags=spinlock_lock_irqsave(&input_lock);
 		callbacks=handler->callbacks;
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		if(!callbacks)break;
 		do{
 			int r=wait_for_completion(&handler->callbacks_idle);
 			if(r!=EINTR)break;
 		}while(true);
 	}
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	dev=input_device_next_locked(NULL);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	for(;dev;){
 		input_dev*next;
-		spinlock_lock(&input_lock);
+		flags=spinlock_lock_irqsave(&input_lock);
 		next=input_device_next_locked(dev);
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		if(handler_matches(handler,dev)&&handler->disconnect)
 			handler->disconnect(dev,handler->data);
 		input_device_put(dev);
 		dev=next;
 	}
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	handler->unregistering=false;
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	return 0;
 }
 
 int input_grab_device(input_dev*dev,input_handler*handler){
+	uintn_t flags;
 	if(unlikely(!dev||!handler))return EINVAL;
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	if(!dev->registered||!handler->registered){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		return ENODEV;
 	}
 	if(dev->grab){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		return EBUSY;
 	}
 	dev->grab=handler;
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	return 0;
 }
 
 int input_release_device(input_dev*dev,input_handler*handler){
+	uintn_t flags;
 	if(unlikely(!dev||!handler))return EINVAL;
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	if(dev->grab!=handler){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		return EINVAL;
 	}
 	dev->grab=NULL;
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	return 0;
 }
 
@@ -525,10 +535,11 @@ static bool input_store_event(input_dev*dev,input_event_data*event,bool*wake_rep
 	unsigned index;
 	unsigned type=event->type,code=event->code;
 	int value=event->value;
+	uintn_t flags;
 	if(wake_repeat)*wake_repeat=false;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(unlikely(!dev->registered||!dev->events)){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return false;
 	}
 	event->sequence=dev->event_sequence++;
@@ -562,7 +573,7 @@ static bool input_store_event(input_dev*dev,input_event_data*event,bool*wake_rep
 	if(wake_repeat)*wake_repeat=input_repeat_event_locked(
 		dev,type,code,value,event->timestamp_ms
 	);
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	return true;
 }
 
@@ -575,18 +586,19 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	size_t handler_count=0;
 	bool wake_repeat=false;
+	uintn_t flags;
 	int r;
 	if(unlikely(!dev||(r=input_device_get(dev))!=0))return;
 	if(!input_event_supported(dev,type,code,value))goto done;
-	spinlock_lock(&input_lock);
+	flags=spinlock_lock_irqsave(&input_lock);
 	if(!dev->registered||(source&&(!source->registered||(dev->grab&&dev->grab!=source)))){
-		spinlock_unlock(&input_lock);
+		spinlock_unlock_irqrestore(&input_lock,flags);
 		goto done;
 	}
 	if(dev->grab){
 		if(input_handler_get_locked(dev->grab))handlers[handler_count++]=dev->grab;
 	}else handler_count=input_handler_snapshot_locked(handlers);
-	spinlock_unlock(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
 	event=(input_event_data){
 		.timestamp_ms=timer_read_milliseconds(),
 		.type=(uint16_t)type,
@@ -632,12 +644,13 @@ void input_report_rel(input_dev*dev,unsigned code,int value){
 
 void input_report_abs(input_dev*dev,unsigned code,int value){
 	input_absinfo*info;
+	uintn_t flags;
 	if(unlikely(!dev||code>ABS_MAX))return;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	info=&dev->absinfo[code];
 	if(info->minimum<info->maximum)
 		value=MAX(info->minimum,MIN(info->maximum,value));
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	input_event(dev,EV_ABS,code,value);
 }
 
@@ -731,16 +744,17 @@ int input_mt_get_slots(
 	unsigned*copied
 ){
 	unsigned slots;
+	uintn_t flags;
 	if(copied)*copied=0;
 	if(!dev||(!values&&count)||!copied||code<INPUT_MT_VALUE_MIN||code>INPUT_MT_VALUE_MAX)return EINVAL;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(!dev->registered||!dev->mt_slot_count){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return EINVAL;
 	}
 	slots=MIN(count,dev->mt_slot_count);
 	for(unsigned slot=0;slot<slots;slot++)values[slot]=dev->mt_values[slot][code-INPUT_MT_VALUE_MIN];
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	*copied=slots;
 	return 0;
 }
@@ -800,22 +814,24 @@ int input_output_event(input_dev*dev,unsigned type,unsigned code,int value){
 
 size_t input_fetch_events(input_dev*dev,input_event_data*events,size_t count){
 	size_t done=0;
+	uintn_t flags;
 	if(unlikely(!dev||(!events&&count)))return 0;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	while(done<count&&dev->event_count){
 		events[done++]=dev->events[dev->event_head];
 		dev->event_head=(dev->event_head+1U)%INPUT_EVENT_QUEUE_LEN;
 		dev->event_count--;
 	}
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	return done;
 }
 
 void input_flush_events(input_dev*dev){
+	uintn_t flags;
 	if(!dev)return;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	dev->event_head=dev->event_count=0;
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 }
 
 void*input_get_drvdata(input_dev*dev){
