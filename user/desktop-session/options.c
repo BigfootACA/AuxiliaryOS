@@ -70,7 +70,7 @@ static int session_parse_display(
 	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(errno||end==text||*end||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	for(size_t index=0;index<options->display_count;index++)
 		if(options->displays[index].id==(unsigned)value){errno=EEXIST;return -1;}
 	if(options->display_count==options->display_capacity){
@@ -131,7 +131,7 @@ static int session_parse_input_display(
 	if(!colon||colon==text||!colon[1]||colon[1]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
-	if(errno||end!=colon||value>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(errno||end!=colon||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	if(session_parse_input(options,text)<0)return -1;
 	options->inputs[options->input_count-1U].display_bound=true;
 	options->inputs[options->input_count-1U].display_id=(unsigned)value;

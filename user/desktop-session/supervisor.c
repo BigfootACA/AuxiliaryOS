@@ -243,7 +243,7 @@ static bool session_options_valid(const desktop_session_options*options){
 		(options->input_count&&!options->inputs))return false;
 	for(size_t index=0;index<options->display_count;index++){
 		if(!options->displays[index].text[0]||
-			options->displays[index].id>=WINDOW_DEVICE_MAX)return false;
+			options->displays[index].id>WINDOW_OUTPUT_INDEX_MAX)return false;
 		for(size_t previous=0;previous<index;previous++)
 			if(options->displays[previous].id==options->displays[index].id)return false;
 	}

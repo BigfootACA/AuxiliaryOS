@@ -217,8 +217,8 @@ static void test_options(void){
 	char*argv[]={
 		(char*)"desktop-session",
 		(char*)"--input=/dev/input/event0",
-		(char*)"--input-display","2:/dev/input/event1",
-		(char*)"--display","03",
+		(char*)"--input-display","43:/dev/input/event1",
+		(char*)"--display","043",
 		(char*)"--mode","desktop",
 		(char*)"--theme=high-contrast",
 		(char*)"--no-notifications",
@@ -229,20 +229,33 @@ static void test_options(void){
 	reset_options(&options);
 	check(desktop_session_options_parse(
 		(int)(sizeof(argv)/sizeof(argv[0])),argv,&options
-	)==0&&options.display_count==1&&!strcmp(options.displays[0].text,"03")&&
+	)==0&&options.display_count==1&&!strcmp(options.displays[0].text,"043")&&
+		options.displays[0].id==43&&
 		options.input_count==2&&!strcmp(options.inputs[0].path,"/dev/input/event0")&&
 		!options.inputs[0].display_bound&&
-		!strcmp(options.inputs[1].path,"2:/dev/input/event1")&&
-		options.inputs[1].display_bound&&options.inputs[1].display_id==2&&
+		!strcmp(options.inputs[1].path,"43:/dev/input/event1")&&
+		options.inputs[1].display_bound&&options.inputs[1].display_id==43&&
 		!strcmp(options.mode,"desktop")&&!strcmp(options.theme,"high-contrast")&&
 		options.no_notifications&&options.no_assistive&&options.once,
-		"session parser accepts interspersed long options and --");
+		"session parser accepts full-range displays, interspersed options, and --");
 	{
-		char*invalid[]={(char*)"desktop-session",(char*)"--display","99",NULL};
+		char*invalid[]={
+			(char*)"desktop-session",(char*)"--display",(char*)"4294967295",NULL,
+		};
 		reset_options(&options);
 		errno=0;
 		check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
-			"session parser rejects an out-of-range display");
+			"session parser rejects the reserved all-ones output index");
+	}
+	{
+		char*invalid[]={
+			(char*)"desktop-session",(char*)"--input-display",
+			(char*)"4294967295:/dev/input/event1",NULL,
+		};
+		reset_options(&options);
+		errno=0;
+		check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
+			"session parser rejects a bound input using the reserved output index");
 	}
 	{
 		char*duplicate[]={
@@ -280,7 +293,7 @@ static void test_options(void){
 			options.display_count==WINDOW_DEVICE_MAX&&
 			options.display_capacity>=options.display_count&&
 			options.displays[WINDOW_DEVICE_MAX-1U].id==WINDOW_DEVICE_MAX-1U,
-			"session parser accepts every display exposed by the window ABI");
+			"session parser dynamically stores 32 displays");
 	}
 	{
 		static char paths[SESSION_MANY_INPUTS][DESKTOP_SESSION_INPUT_MAX];
@@ -342,9 +355,9 @@ static void test_argv_and_optional_service(void){
 		static desktop_session_options bound;
 		reset_options(&bound);
 		check(add_fixture_display(&bound,"1",1)==0&&
-			add_fixture_display(&bound,"2",2)==0,
+			add_fixture_display(&bound,"49",49)==0,
 			"bound input fixture allocates its displays");
-		check(add_fixture_input(&bound,"2:/dev/input/event2",2,true)==0,
+		check(add_fixture_input(&bound,"49:/dev/input/event2",49,true)==0,
 			"bound input fixture allocates its dynamic entry");
 		strcpy(bound.mode,"desktop"),strcpy(bound.theme,"dark");
 		bound.no_notifications=true;
@@ -354,9 +367,11 @@ static void test_argv_and_optional_service(void){
 			desktop_session_start(&session)==0&&mock.spawn_count==4&&
 			!strcmp(mock.paths[0],"/bin/window-manager")&&
 			mock.argument_counts[1]==13&&mock.argument_counts[3]==15&&
+			!strcmp(mock.arguments[2][2],"49")&&
+			!strcmp(mock.arguments[2][4],"/tmp/wm.sock.49")&&
 			!strcmp(mock.arguments[3][5],"--input-display")&&
-			!strcmp(mock.arguments[3][6],"2:/dev/input/event2"),
-			"session forwards display-bound input only to the matching shell");
+			!strcmp(mock.arguments[3][6],"49:/dev/input/event2"),
+			"session starts a high-index display and forwards its bound input");
 		stop_session();
 		desktop_session_options_destroy(&bound);
 	}
