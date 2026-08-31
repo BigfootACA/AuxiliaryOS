@@ -223,6 +223,47 @@ static void test_editing_commands(void){
 		"line editing outside the scrolling region has no effect");
 }
 
+static void test_delayed_autowrap(void){
+	gui_terminal_cell primary[8],alternate[8];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,primary,8,4,2)==0&&
+		gui_terminal_set_alternate_buffer(&terminal,alternate,8)==0&&
+		gui_terminal_feed(&terminal,"ABCD",4)==0&&
+		row_equals(&terminal,0,"ABCD")&&terminal.cursor_column==3&&
+		terminal.cursor_row==0&&terminal.wrap_pending&&!terminal.scroll_sequence,
+		"filling the final column defers autowrap until another printable character");
+	check(gui_terminal_feed(&terminal,"\rZ",2)==0&&row_equals(&terminal,0,"ZBCD")&&
+		terminal.cursor_column==1&&terminal.cursor_row==0&&!terminal.wrap_pending,
+		"carriage return cancels pending autowrap before replacement text");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCDE",5)==0&&
+		row_equals(&terminal,0,"ABCD")&&row_equals(&terminal,1,"E   ")&&
+		terminal.cursor_column==1&&terminal.cursor_row==1&&!terminal.wrap_pending,
+		"the next printable character performs one delayed line wrap");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_set_cursor(&terminal,0,1)==0&&
+		gui_terminal_feed(&terminal,"WXYZ",4)==0&&terminal.wrap_pending&&
+		!terminal.scroll_sequence&&gui_terminal_feed(&terminal,"Q",1)==0&&
+		terminal.scroll_sequence==1&&row_equals(&terminal,0,"WXYZ")&&
+		row_equals(&terminal,1,"Q   "),
+		"pending autowrap at the bottom scrolls only when the next character arrives");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCD\0337\r\0338E",10)==0&&
+		row_equals(&terminal,0,"ABCD")&&row_equals(&terminal,1,"E   ")&&
+		terminal.cursor_row==1,
+		"DECSC and DECRC preserve pending autowrap with the saved cursor");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"ABCD\033[?7lE",sizeof("ABCD\033[?7lE")-1)==0&&
+		row_equals(&terminal,0,"ABCE")&&!terminal.autowrap&&!terminal.wrap_pending&&
+		terminal.cursor_row==0,
+		"disabling DECAWM cancels pending wrap and retains the final column");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCD",4)==0&&
+		gui_terminal_feed(&terminal,"\033[?47h",sizeof("\033[?47h")-1)==0&&
+		!terminal.wrap_pending&&terminal.primary_state.wrap_pending&&
+		gui_terminal_feed(&terminal,"WXYZ\033[?47l",sizeof("WXYZ\033[?47l")-1)==0&&
+		terminal.wrap_pending&&terminal.alternate_state.wrap_pending&&
+		gui_terminal_feed(&terminal,"\033[?47h",sizeof("\033[?47h")-1)==0&&
+		terminal.wrap_pending,
+		"primary and alternate screens preserve independent pending-wrap state");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
@@ -230,6 +271,7 @@ int main(void){
 	test_scroll_regions();
 	test_buffer_scroll_regions();
 	test_editing_commands();
+	test_delayed_autowrap();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

@@ -56,6 +56,8 @@ struct gui_terminal_buffer_state{
 	uint16_t saved_attributes;
 	bool saved_origin_mode;
 	bool saved_autowrap;
+	bool wrap_pending;
+	bool saved_wrap_pending;
 };
 
 struct gui_terminal{
@@ -105,8 +107,10 @@ struct gui_terminal{
 	bool origin_mode;
 	bool autowrap;
 	bool insert_mode;
+	bool wrap_pending;
 	bool saved_origin_mode;
 	bool saved_autowrap;
+	bool saved_wrap_pending;
 	bool focus_reporting;
 	bool bracketed_paste;
 	bool alternate_active;

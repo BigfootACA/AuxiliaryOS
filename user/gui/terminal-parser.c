@@ -62,6 +62,7 @@ static void gui_terminal_save_cursor(gui_terminal*terminal){
 	terminal->saved_attributes=terminal->attributes;
 	terminal->saved_origin_mode=terminal->origin_mode;
 	terminal->saved_autowrap=terminal->autowrap;
+	terminal->saved_wrap_pending=terminal->wrap_pending;
 }
 
 static void gui_terminal_restore_cursor(gui_terminal*terminal){
@@ -77,6 +78,8 @@ static void gui_terminal_restore_cursor(gui_terminal*terminal){
 	terminal->cursor_row=terminal->saved_row;
 	if(terminal->cursor_row<top)terminal->cursor_row=top;
 	if(terminal->cursor_row>=bottom)terminal->cursor_row=bottom-1;
+	terminal->wrap_pending=terminal->saved_wrap_pending&&terminal->autowrap&&
+		terminal->cursor_column+1==terminal->columns;
 	gui_terminal_damage(terminal,0,terminal->rows);
 }
 
@@ -91,6 +94,7 @@ static void gui_terminal_move_relative(gui_terminal*terminal,int64_t columns,int
 	if((uint64_t)row>=bottom)row=(int64_t)bottom-1;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	terminal->cursor_column=(size_t)column,terminal->cursor_row=(size_t)row;
+	terminal->wrap_pending=false;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 }
 
@@ -152,6 +156,7 @@ static void gui_terminal_sgr(gui_terminal*terminal){
 }
 
 static void gui_terminal_erase_display(gui_terminal*terminal,uint32_t mode){
+	terminal->wrap_pending=false;
 	if(mode==0){
 		gui_terminal_clear_columns(terminal,terminal->cursor_row,terminal->cursor_column,terminal->columns);
 		gui_terminal_clear_rows(terminal,terminal->cursor_row+1,terminal->rows);
@@ -162,6 +167,7 @@ static void gui_terminal_erase_display(gui_terminal*terminal,uint32_t mode){
 }
 
 static void gui_terminal_erase_line(gui_terminal*terminal,uint32_t mode){
+	terminal->wrap_pending=false;
 	if(mode==0)gui_terminal_clear_columns(
 		terminal,terminal->cursor_row,terminal->cursor_column,terminal->columns
 	);
@@ -187,7 +193,10 @@ static void gui_terminal_private_mode(
 		terminal->origin_mode=enabled;
 		gui_terminal_home_cursor(terminal);
 		break;
-	case 7:terminal->autowrap=enabled;break;
+	case 7:
+		terminal->autowrap=enabled;
+		if(!enabled)terminal->wrap_pending=false;
+		break;
 	case 9:gui_terminal_set_mouse_mode(terminal,GUI_TERMINAL_MOUSE_X10,enabled);break;
 	case 25:gui_terminal_set_cursor_visible(terminal,enabled);break;
 	case 47:(void)gui_terminal_switch_buffer(terminal,enabled);break;
@@ -386,18 +395,20 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 	if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return;}
 	if(byte=='\r'){
 		gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
-		terminal->cursor_column=0;
+		terminal->cursor_column=0,terminal->wrap_pending=false;
 		return;
 	}
 	if(byte=='\n'){gui_terminal_linefeed(terminal);return;}
 	if(byte=='\b'){
 		gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+		terminal->wrap_pending=false;
 		if(terminal->cursor_column)terminal->cursor_column--;
 		return;
 	}
 	if(byte=='\t'){
 		size_t target=(terminal->cursor_column+8)&~(size_t)7;
 		size_t spaces;
+		terminal->wrap_pending=false;
 		if(target>=terminal->columns)target=terminal->columns;
 		spaces=target-terminal->cursor_column;
 		while(spaces--)gui_terminal_put(terminal,' ');

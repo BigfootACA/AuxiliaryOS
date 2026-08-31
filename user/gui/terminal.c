@@ -63,6 +63,8 @@ static void gui_terminal_store_buffer_state(
 	state->saved_attributes=terminal->saved_attributes;
 	state->saved_origin_mode=terminal->saved_origin_mode;
 	state->saved_autowrap=terminal->saved_autowrap;
+	state->wrap_pending=terminal->wrap_pending;
+	state->saved_wrap_pending=terminal->saved_wrap_pending;
 }
 
 static void gui_terminal_load_buffer_state(
@@ -80,6 +82,8 @@ static void gui_terminal_load_buffer_state(
 	terminal->saved_attributes=state->saved_attributes;
 	terminal->saved_origin_mode=state->saved_origin_mode;
 	terminal->saved_autowrap=state->saved_autowrap;
+	terminal->wrap_pending=state->wrap_pending;
+	terminal->saved_wrap_pending=state->saved_wrap_pending;
 }
 
 static void gui_terminal_reset_buffer_state(
@@ -137,6 +141,7 @@ bool gui_terminal_switch_buffer(gui_terminal*terminal,bool alternate){
 }
 
 void gui_terminal_clear_screen(gui_terminal*terminal,bool home){
+	terminal->wrap_pending=false;
 	terminal->row_origin=0;
 	gui_terminal_clear_rows(terminal,0,terminal->rows);
 	if(home)terminal->cursor_column=0,terminal->cursor_row=0;
@@ -158,6 +163,7 @@ static void gui_terminal_copy_cell(
 
 void gui_terminal_insert_characters(gui_terminal*terminal,size_t count){
 	size_t available=terminal->columns-terminal->cursor_column;
+	terminal->wrap_pending=false;
 	if(!count)return;
 	if(count>available)count=available;
 	for(size_t column=terminal->columns-count;column>terminal->cursor_column;column--)
@@ -170,6 +176,7 @@ void gui_terminal_insert_characters(gui_terminal*terminal,size_t count){
 
 void gui_terminal_delete_characters(gui_terminal*terminal,size_t count){
 	size_t available=terminal->columns-terminal->cursor_column;
+	terminal->wrap_pending=false;
 	if(!count)return;
 	if(count>available)count=available;
 	for(size_t column=terminal->cursor_column;column+count<terminal->columns;column++)
@@ -181,6 +188,7 @@ void gui_terminal_delete_characters(gui_terminal*terminal,size_t count){
 
 void gui_terminal_erase_characters(gui_terminal*terminal,size_t count){
 	size_t available=terminal->columns-terminal->cursor_column;
+	terminal->wrap_pending=false;
 	if(count>available)count=available;
 	gui_terminal_clear_columns(
 		terminal,terminal->cursor_row,terminal->cursor_column,
@@ -190,6 +198,7 @@ void gui_terminal_erase_characters(gui_terminal*terminal,size_t count){
 
 void gui_terminal_insert_lines(gui_terminal*terminal,size_t count){
 	size_t available;
+	terminal->wrap_pending=false;
 	if(terminal->cursor_row<terminal->scroll_top||
 		terminal->cursor_row>=terminal->scroll_bottom||!count)return;
 	available=terminal->scroll_bottom-terminal->cursor_row;
@@ -202,6 +211,7 @@ void gui_terminal_insert_lines(gui_terminal*terminal,size_t count){
 
 void gui_terminal_delete_lines(gui_terminal*terminal,size_t count){
 	size_t available;
+	terminal->wrap_pending=false;
 	if(terminal->cursor_row<terminal->scroll_top||
 		terminal->cursor_row>=terminal->scroll_bottom||!count)return;
 	available=terminal->scroll_bottom-terminal->cursor_row;
@@ -214,6 +224,7 @@ void gui_terminal_delete_lines(gui_terminal*terminal,size_t count){
 
 void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows){
 	size_t height=terminal->scroll_bottom-terminal->scroll_top;
+	terminal->wrap_pending=false;
 	if(!rows)return;
 	if(rows>height)rows=height;
 	if(!terminal->scroll_top&&terminal->scroll_bottom==terminal->rows){
@@ -228,6 +239,7 @@ void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows){
 
 void gui_terminal_scroll_down(gui_terminal*terminal,size_t rows){
 	size_t height=terminal->scroll_bottom-terminal->scroll_top;
+	terminal->wrap_pending=false;
 	if(!rows)return;
 	if(rows>height)rows=height;
 	if(!terminal->scroll_top&&terminal->scroll_bottom==terminal->rows){
@@ -240,6 +252,7 @@ void gui_terminal_scroll_down(gui_terminal*terminal,size_t rows){
 }
 
 void gui_terminal_linefeed(gui_terminal*terminal){
+	terminal->wrap_pending=false;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	if(terminal->cursor_row+1==terminal->scroll_bottom)gui_terminal_scroll_up(terminal,1);
 	else if(terminal->cursor_row+1<terminal->rows)terminal->cursor_row++;
@@ -247,6 +260,7 @@ void gui_terminal_linefeed(gui_terminal*terminal){
 }
 
 void gui_terminal_reverse_index(gui_terminal*terminal){
+	terminal->wrap_pending=false;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	if(terminal->cursor_row==terminal->scroll_top)gui_terminal_scroll_down(terminal,1);
 	else if(terminal->cursor_row)terminal->cursor_row--;
@@ -255,6 +269,13 @@ void gui_terminal_reverse_index(gui_terminal*terminal){
 
 void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 	gui_terminal_cell*cell;
+	if(terminal->wrap_pending){
+		terminal->wrap_pending=false;
+		if(terminal->autowrap){
+			terminal->cursor_column=0;
+			gui_terminal_linefeed(terminal);
+		}
+	}
 	if(terminal->insert_mode)gui_terminal_insert_characters(terminal,1);
 	cell=gui_terminal_cell_mutable(
 		terminal,terminal->cursor_column,terminal->cursor_row
@@ -266,11 +287,8 @@ void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 		.attributes=terminal->attributes,
 	};
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
-	terminal->cursor_column++;
-	if(terminal->cursor_column==terminal->columns&&terminal->autowrap){
-		terminal->cursor_column=0;
-		gui_terminal_linefeed(terminal);
-	}else if(terminal->cursor_column==terminal->columns)terminal->cursor_column--;
+	if(terminal->cursor_column+1<terminal->columns)terminal->cursor_column++;
+	else terminal->wrap_pending=terminal->autowrap;
 }
 
 int gui_terminal_set_cursor(gui_terminal*terminal,size_t column,size_t row){
@@ -280,6 +298,7 @@ int gui_terminal_set_cursor(gui_terminal*terminal,size_t column,size_t row){
 	}
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	terminal->cursor_column=column,terminal->cursor_row=row;
+	terminal->wrap_pending=false;
 	gui_terminal_damage(terminal,row,row+1);
 	return 0;
 }
@@ -336,7 +355,8 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->osc_overflow=false,terminal->title_changed=false;
 	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
 	terminal->origin_mode=false,terminal->autowrap=true;
-	terminal->insert_mode=false;
+	terminal->insert_mode=false,terminal->wrap_pending=false;
+	terminal->saved_wrap_pending=false;
 	terminal->focus_reporting=false,terminal->bracketed_paste=false;
 	terminal->mouse_mode=GUI_TERMINAL_MOUSE_DISABLED,terminal->mouse_sgr=false;
 	gui_terminal_reset_buffer_state(terminal,&terminal->primary_state);
