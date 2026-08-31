@@ -38,5 +38,8 @@ extern void gui_terminal_clear_tab_stops(gui_terminal*terminal);
 extern void gui_terminal_tab_forward(gui_terminal*terminal,size_t count);
 extern void gui_terminal_tab_backward(gui_terminal*terminal,size_t count);
 extern void gui_terminal_put(gui_terminal*terminal,uint32_t code);
+extern void gui_terminal_set_palette_color(gui_terminal*terminal,size_t index,gui_color color);
+extern void gui_terminal_reset_palette_color(gui_terminal*terminal,size_t index);
+extern void gui_terminal_reset_palette(gui_terminal*terminal);
 
 #endif

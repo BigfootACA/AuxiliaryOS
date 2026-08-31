@@ -78,6 +78,10 @@ static gui_terminal_buffer_state terminal_buffer_state(
 		state.saved_foreground=screen->saved_foreground;
 		state.saved_background=screen->saved_background;
 		state.saved_attributes=screen->saved_attributes;
+		state.saved_foreground_index=screen->saved_foreground_index;
+		state.saved_background_index=screen->saved_background_index;
+		state.saved_foreground_indexed=screen->saved_foreground_indexed;
+		state.saved_background_indexed=screen->saved_background_indexed;
 		state.saved_origin_mode=screen->saved_origin_mode;
 		state.saved_autowrap=screen->saved_autowrap;
 		state.wrap_pending=screen->wrap_pending;
@@ -172,6 +176,10 @@ static void terminal_load_active_state(
 	terminal->saved_foreground=state->saved_foreground;
 	terminal->saved_background=state->saved_background;
 	terminal->saved_attributes=state->saved_attributes;
+	terminal->saved_foreground_index=state->saved_foreground_index;
+	terminal->saved_background_index=state->saved_background_index;
+	terminal->saved_foreground_indexed=state->saved_foreground_indexed;
+	terminal->saved_background_indexed=state->saved_background_indexed;
 	terminal->saved_origin_mode=state->saved_origin_mode;
 	terminal->saved_autowrap=state->saved_autowrap;
 	terminal->wrap_pending=state->wrap_pending;
@@ -205,7 +213,12 @@ static void terminal_copy_parser_state(
 	destination->default_background=source->default_background;
 	destination->foreground=source->foreground;
 	destination->background=source->background;
+	memcpy(destination->palette,source->palette,sizeof(destination->palette));
 	destination->attributes=source->attributes;
+	destination->foreground_index=source->foreground_index;
+	destination->background_index=source->background_index;
+	destination->foreground_indexed=source->foreground_indexed;
+	destination->background_indexed=source->background_indexed;
 	destination->parser_state=source->parser_state;
 	destination->utf8_length=source->utf8_length;
 	destination->utf8_expected=source->utf8_expected;

@@ -194,6 +194,68 @@ static void test_osc_titles(void){
 		!gui_terminal_take_title(&terminal,&title),"unsupported OSC selectors are ignored");
 }
 
+static void test_osc_palette(void){
+	uint8_t pixels[6*9*4];
+	gui_terminal_cell cells[8];
+	gui_terminal_cell history;
+	gui_terminal terminal;
+	static gui_terminal view;
+	gui_canvas canvas;
+	const gui_terminal_cell*indexed,*direct,*extended;
+	gui_color custom=GUI_COLOR(0x12,0x34,0x56,255);
+	check(gui_terminal_init(&terminal,cells,8,8,1)==0&&
+		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0,
+		"OSC palette fixture initializes");
+	check(gui_terminal_feed(
+		&terminal,"\033[31mA\0337\033[38;2;205;49;49mB",
+		sizeof("\033[31mA\0337\033[38;2;205;49;49mB")-1
+	)==0,"indexed and direct-color comparison cells parse");
+	indexed=gui_terminal_cell_at(&terminal,0,0),direct=gui_terminal_cell_at(&terminal,1,0);
+	history=*indexed;
+	check(indexed&&indexed->foreground_indexed&&indexed->foreground_index==1&&
+		direct&&!direct->foreground_indexed&&color_equal(indexed->foreground,direct->foreground),
+		"indexed and truecolor cells retain distinct color provenance");
+	check(gui_terminal_feed(
+		&terminal,"\033]4;1;rgb:12/34/56;2;#abc\033\\",
+		sizeof("\033]4;1;rgb:12/34/56;2;#abc\033\\")-1
+	)==0&&color_equal(terminal.palette[1],custom)&&
+		color_equal(terminal.palette[2],GUI_COLOR(0xaa,0xbb,0xcc,255))&&
+		color_equal(indexed->foreground,custom)&&
+		color_equal(direct->foreground,GUI_COLOR(205,49,49,255)),
+		"OSC 4 accepts rgb and hash specifications without recoloring matching truecolor cells");
+	view=terminal,view.cells=&history,view.cell_count=1;
+	view.columns=view.rows=1,view.row_origin=view.cursor_column=view.cursor_row=0;
+	view.scroll_top=0,view.scroll_bottom=1,view.cursor_visible=false;
+	memset(pixels,0,sizeof(pixels));
+	check(gui_terminal_draw(&canvas,&view,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		canvas_contains_color(&canvas,custom),
+		"palette-aware rendering updates indexed scrollback copies without rewriting them");
+	check(gui_terminal_feed(
+		&terminal,"\0338\033[3GC\033[38;5;2mD",
+		sizeof("\0338\033[3GC\033[38;5;2mD")-1
+	)==0,"saved and extended SGR colors select programmed palette entries");
+	extended=gui_terminal_cell_at(&terminal,3,0);
+	check(color_equal(gui_terminal_cell_at(&terminal,2,0)->foreground,custom)&&
+		extended&&extended->foreground_indexed&&extended->foreground_index==2&&
+		color_equal(extended->foreground,GUI_COLOR(0xaa,0xbb,0xcc,255)),
+		"new indexed cells resolve through the programmed palette");
+	check(gui_terminal_feed(&terminal,"\033]104;1\a",sizeof("\033]104;1\a")-1)==0&&
+		color_equal(indexed->foreground,GUI_COLOR(205,49,49,255))&&
+		color_equal(extended->foreground,GUI_COLOR(0xaa,0xbb,0xcc,255)),
+		"OSC 104 resets only the requested palette entries");
+	check(gui_terminal_feed(&terminal,"\033]104\a",sizeof("\033]104\a")-1)==0&&
+		color_equal(extended->foreground,GUI_COLOR(13,188,121,255)),
+		"OSC 104 without parameters restores the complete default palette");
+	check(gui_terminal_feed(
+		&terminal,"\033]4;1;rgb:12/34/56\a\033[!p",
+		sizeof("\033]4;1;rgb:12/34/56\a\033[!p")-1
+	)==0&&color_equal(terminal.palette[1],custom)&&!terminal.foreground_indexed,
+		"DECSTR preserves programmed colors while resetting the current SGR color");
+	check(gui_terminal_feed(&terminal,"\033c",sizeof("\033c")-1)==0&&
+		color_equal(terminal.palette[1],GUI_COLOR(205,49,49,255)),
+		"RIS restores the default terminal palette");
+}
+
 static void test_alternate_screens(void){
 	gui_terminal_cell primary[12],alternate[12];
 	gui_terminal terminal;
@@ -645,6 +707,7 @@ int main(void){
 	test_status_responses();
 	test_csi_intermediates();
 	test_osc_titles();
+	test_osc_palette();
 	test_alternate_screens();
 	test_dec_modes();
 	test_scroll_regions();

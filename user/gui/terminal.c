@@ -5,6 +5,29 @@
 #include<limits.h>
 #include<string.h>
 
+static const gui_color gui_terminal_ansi_colors[16]={
+	GUI_COLOR(0,0,0,255),GUI_COLOR(205,49,49,255),
+	GUI_COLOR(13,188,121,255),GUI_COLOR(229,229,16,255),
+	GUI_COLOR(36,114,200,255),GUI_COLOR(188,63,188,255),
+	GUI_COLOR(17,168,205,255),GUI_COLOR(229,229,229,255),
+	GUI_COLOR(102,102,102,255),GUI_COLOR(241,76,76,255),
+	GUI_COLOR(35,209,139,255),GUI_COLOR(245,245,67,255),
+	GUI_COLOR(59,142,234,255),GUI_COLOR(214,112,214,255),
+	GUI_COLOR(41,184,219,255),GUI_COLOR(255,255,255,255),
+};
+
+static gui_color gui_terminal_default_palette_color(size_t index){
+	if(index<16)return gui_terminal_ansi_colors[index];
+	if(index<232){
+		size_t value=index-16;
+		uint8_t red=(uint8_t)(value/36),green=(uint8_t)((value/6)%6),blue=(uint8_t)(value%6);
+		red=red?55+red*40:0,green=green?55+green*40:0,blue=blue?55+blue*40:0;
+		return GUI_COLOR(red,green,blue,255);
+	}
+	index=8+(index-232)*10;
+	return GUI_COLOR(index,index,index,255);
+}
+
 bool gui_terminal_valid(const gui_terminal*terminal){
 	if(!terminal||!terminal->cells||!terminal->primary_cells||
 		!terminal->columns||terminal->columns>GUI_TERMINAL_MAX_COLUMNS||
@@ -65,6 +88,60 @@ void gui_terminal_damage(gui_terminal*terminal,size_t first,size_t last){
 	}
 }
 
+static void gui_terminal_refresh_palette_cell(
+	gui_terminal*terminal,gui_terminal_cell*cell
+){
+	if(cell->foreground_indexed)cell->foreground=terminal->palette[cell->foreground_index];
+	if(cell->background_indexed)cell->background=terminal->palette[cell->background_index];
+}
+
+static void gui_terminal_refresh_palette(gui_terminal*terminal){
+	size_t count=terminal->columns*terminal->rows;
+	if(terminal->foreground_indexed)
+		terminal->foreground=terminal->palette[terminal->foreground_index];
+	if(terminal->background_indexed)
+		terminal->background=terminal->palette[terminal->background_index];
+	if(terminal->saved_foreground_indexed)
+		terminal->saved_foreground=terminal->palette[terminal->saved_foreground_index];
+	if(terminal->saved_background_indexed)
+		terminal->saved_background=terminal->palette[terminal->saved_background_index];
+	if(terminal->primary_state.saved_foreground_indexed)
+		terminal->primary_state.saved_foreground=
+			terminal->palette[terminal->primary_state.saved_foreground_index];
+	if(terminal->primary_state.saved_background_indexed)
+		terminal->primary_state.saved_background=
+			terminal->palette[terminal->primary_state.saved_background_index];
+	if(terminal->alternate_state.saved_foreground_indexed)
+		terminal->alternate_state.saved_foreground=
+			terminal->palette[terminal->alternate_state.saved_foreground_index];
+	if(terminal->alternate_state.saved_background_indexed)
+		terminal->alternate_state.saved_background=
+			terminal->palette[terminal->alternate_state.saved_background_index];
+	for(size_t index=0;index<count;index++)
+		gui_terminal_refresh_palette_cell(terminal,&terminal->primary_cells[index]);
+	if(terminal->alternate_cells)for(size_t index=0;index<count;index++)
+		gui_terminal_refresh_palette_cell(terminal,&terminal->alternate_cells[index]);
+	gui_terminal_damage(terminal,0,terminal->rows);
+}
+
+void gui_terminal_set_palette_color(gui_terminal*terminal,size_t index,gui_color color){
+	if(index>=GUI_TERMINAL_PALETTE_COLORS)return;
+	terminal->palette[index]=color;
+	gui_terminal_refresh_palette(terminal);
+}
+
+void gui_terminal_reset_palette_color(gui_terminal*terminal,size_t index){
+	if(index>=GUI_TERMINAL_PALETTE_COLORS)return;
+	terminal->palette[index]=gui_terminal_default_palette_color(index);
+	gui_terminal_refresh_palette(terminal);
+}
+
+void gui_terminal_reset_palette(gui_terminal*terminal){
+	for(size_t index=0;index<GUI_TERMINAL_PALETTE_COLORS;index++)
+		terminal->palette[index]=gui_terminal_default_palette_color(index);
+	gui_terminal_refresh_palette(terminal);
+}
+
 static void gui_terminal_store_buffer_state(
 	const gui_terminal*terminal,gui_terminal_buffer_state*state
 ){
@@ -78,6 +155,10 @@ static void gui_terminal_store_buffer_state(
 	state->saved_foreground=terminal->saved_foreground;
 	state->saved_background=terminal->saved_background;
 	state->saved_attributes=terminal->saved_attributes;
+	state->saved_foreground_index=terminal->saved_foreground_index;
+	state->saved_background_index=terminal->saved_background_index;
+	state->saved_foreground_indexed=terminal->saved_foreground_indexed;
+	state->saved_background_indexed=terminal->saved_background_indexed;
 	state->saved_origin_mode=terminal->saved_origin_mode;
 	state->saved_autowrap=terminal->saved_autowrap;
 	state->wrap_pending=terminal->wrap_pending;
@@ -100,6 +181,10 @@ static void gui_terminal_load_buffer_state(
 	terminal->saved_foreground=state->saved_foreground;
 	terminal->saved_background=state->saved_background;
 	terminal->saved_attributes=state->saved_attributes;
+	terminal->saved_foreground_index=state->saved_foreground_index;
+	terminal->saved_background_index=state->saved_background_index;
+	terminal->saved_foreground_indexed=state->saved_foreground_indexed;
+	terminal->saved_background_indexed=state->saved_background_indexed;
 	terminal->saved_origin_mode=state->saved_origin_mode;
 	terminal->saved_autowrap=state->saved_autowrap;
 	terminal->wrap_pending=state->wrap_pending;
@@ -125,6 +210,10 @@ static void gui_terminal_blank_cell(gui_terminal*terminal,size_t column,size_t r
 		.code=' ',
 		.foreground=terminal->foreground,
 		.background=terminal->background,
+		.foreground_index=terminal->foreground_index,
+		.background_index=terminal->background_index,
+		.foreground_indexed=terminal->foreground_indexed,
+		.background_indexed=terminal->background_indexed,
 	};
 }
 
@@ -363,6 +452,10 @@ void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 		.foreground=terminal->foreground,
 		.background=terminal->background,
 		.attributes=terminal->attributes,
+		.foreground_index=terminal->foreground_index,
+		.background_index=terminal->background_index,
+		.foreground_indexed=terminal->foreground_indexed,
+		.background_indexed=terminal->background_indexed,
 	};
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	if(terminal->cursor_column+1<terminal->columns)terminal->cursor_column++;
@@ -421,11 +514,14 @@ int gui_terminal_init(
 
 int gui_terminal_reset(gui_terminal*terminal){
 	if(!gui_terminal_valid(terminal)){errno=EINVAL;return -1;}
+	for(size_t index=0;index<GUI_TERMINAL_PALETTE_COLORS;index++)
+		terminal->palette[index]=gui_terminal_default_palette_color(index);
 	terminal->cells=terminal->primary_cells;
 	terminal->cell_count=terminal->primary_cell_count;
 	terminal->alternate_active=false;
 	terminal->foreground=terminal->default_foreground;
 	terminal->background=terminal->default_background;
+	terminal->foreground_indexed=terminal->background_indexed=false;
 	terminal->attributes=0,terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 	terminal->utf8_length=terminal->utf8_expected=0;
 	terminal->csi_count=0,terminal->csi_intermediate=0;
@@ -456,11 +552,13 @@ void gui_terminal_soft_reset(gui_terminal*terminal){
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	terminal->foreground=terminal->default_foreground;
 	terminal->background=terminal->default_background,terminal->attributes=0;
+	terminal->foreground_indexed=terminal->background_indexed=false;
 	terminal->scroll_top=0,terminal->scroll_bottom=terminal->rows;
 	terminal->cursor_column=terminal->cursor_row=0;
 	terminal->saved_column=terminal->saved_row=0;
 	terminal->saved_foreground=terminal->default_foreground;
 	terminal->saved_background=terminal->default_background,terminal->saved_attributes=0;
+	terminal->saved_foreground_indexed=terminal->saved_background_indexed=false;
 	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
 	terminal->application_keypad=false,terminal->reverse_video=false;
 	terminal->origin_mode=false;

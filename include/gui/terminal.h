@@ -15,6 +15,8 @@ extern "C"{
 
 #define GUI_TERMINAL_CSI_PARAMETERS 16
 #define GUI_TERMINAL_TITLE_MAX 64
+#define GUI_TERMINAL_OSC_MAX 256
+#define GUI_TERMINAL_PALETTE_COLORS 256U
 #define GUI_TERMINAL_MAX_COLUMNS 4096U
 #define GUI_TERMINAL_TAB_STOP_WORDS ((GUI_TERMINAL_MAX_COLUMNS+63U)/64U)
 
@@ -52,6 +54,10 @@ struct gui_terminal_cell{
 	gui_color foreground;
 	gui_color background;
 	uint16_t attributes;
+	uint8_t foreground_index;
+	uint8_t background_index;
+	bool foreground_indexed;
+	bool background_indexed;
 };
 
 struct gui_terminal_buffer_state{
@@ -65,6 +71,10 @@ struct gui_terminal_buffer_state{
 	gui_color saved_foreground;
 	gui_color saved_background;
 	uint16_t saved_attributes;
+	uint8_t saved_foreground_index;
+	uint8_t saved_background_index;
+	bool saved_foreground_indexed;
+	bool saved_background_indexed;
 	bool saved_origin_mode;
 	bool saved_autowrap;
 	bool wrap_pending;
@@ -102,8 +112,13 @@ struct gui_terminal{
 	gui_color background;
 	gui_color saved_foreground;
 	gui_color saved_background;
+	gui_color palette[GUI_TERMINAL_PALETTE_COLORS];
 	uint16_t attributes;
 	uint16_t saved_attributes;
+	uint8_t foreground_index;
+	uint8_t background_index;
+	uint8_t saved_foreground_index;
+	uint8_t saved_background_index;
 	gui_terminal_mouse_mode mouse_mode;
 	uint8_t parser_state;
 	uint8_t utf8_length;
@@ -116,7 +131,7 @@ struct gui_terminal{
 	uint32_t last_graphic_code;
 	uint32_t osc_command;
 	size_t osc_length;
-	char osc_buffer[GUI_TERMINAL_TITLE_MAX];
+	char osc_buffer[GUI_TERMINAL_OSC_MAX];
 	char title[GUI_TERMINAL_TITLE_MAX];
 	bool csi_private;
 	bool csi_invalid;
@@ -128,6 +143,10 @@ struct gui_terminal{
 	bool application_cursor_keys;
 	bool application_keypad;
 	bool reverse_video;
+	bool foreground_indexed;
+	bool background_indexed;
+	bool saved_foreground_indexed;
+	bool saved_background_indexed;
 	bool origin_mode;
 	bool autowrap;
 	bool insert_mode;

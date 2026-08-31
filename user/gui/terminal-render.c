@@ -106,10 +106,13 @@ static int gui_terminal_draw_special(
 }
 
 static int gui_terminal_draw_cell(
-	gui_canvas*canvas,const gui_terminal_cell*cell,
+	gui_canvas*canvas,const gui_terminal*terminal,const gui_terminal_cell*cell,
 	const gui_rect*rect,const gui_font*font,bool cursor,bool reverse_video
 ){
-	gui_color foreground=cell->foreground,background=cell->background,swap;
+	gui_color foreground=cell->foreground_indexed?
+		terminal->palette[cell->foreground_index]:cell->foreground;
+	gui_color background=cell->background_indexed?
+		terminal->palette[cell->background_index]:cell->background,swap;
 	if(cell->attributes&GUI_TERMINAL_BOLD)
 		foreground=gui_theme_blend(GUI_COLOR_WHITE,foreground,64);
 	if(cell->attributes&GUI_TERMINAL_DIM)
@@ -180,7 +183,7 @@ int gui_terminal_draw(
 				line_height,
 			};
 			if(gui_terminal_draw_cell(
-				canvas,cell,&rect,font,
+				canvas,terminal,cell,&rect,font,
 				terminal->cursor_visible&&column==terminal->cursor_column&&row==terminal->cursor_row,
 				terminal->reverse_video
 			)<0){

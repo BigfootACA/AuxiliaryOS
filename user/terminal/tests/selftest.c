@@ -708,6 +708,30 @@ static void test_csi_resize(void){
 	check(terminal_app_destroy(&app)==0,"CSI resize fixture tears down cleanly");
 }
 
+static void test_palette_resize(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*cell;
+	config.columns=4,config.rows=2,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
+		terminal_app_feed_output(
+			&app,"\033]4;1;rgb:12/34",sizeof("\033]4;1;rgb:12/34")-1
+		)==0&&terminal_app_resize_screen(&app,6,2)==0&&
+		terminal_app_feed_output(
+			&app,"/56\a\033[31mA",sizeof("/56\a\033[31mA")-1
+		)==0,"resize preserves a streamed OSC palette command");
+	cell=gui_terminal_cell_at(&app.screen,0,0);
+	check(cell&&cell->foreground_indexed&&cell->foreground_index==1&&
+		cell->foreground.red==0x12&&cell->foreground.green==0x34&&cell->foreground.blue==0x56,
+		"resize preserves programmed palette state for subsequent indexed cells");
+	check(terminal_app_feed_output(&app,"\033]104;1\a",sizeof("\033]104;1\a")-1)==0&&
+		cell->foreground.red==205&&cell->foreground.green==49&&cell->foreground.blue==49,
+		"palette reset refreshes indexed cells after resize");
+	check(terminal_app_destroy(&app)==0,"palette resize fixture tears down cleanly");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -1023,6 +1047,7 @@ int main(void){
 	test_charset_resize();
 	test_terminal_responses();
 	test_csi_resize();
+	test_palette_resize();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();
