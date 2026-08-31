@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<string.h>
 
+#define SHELL_DESKTOP_PAGE_MAX 8U
+
 static uint32_t shell_min_u32(uint32_t first,uint32_t second){
 	return first<second?first:second;
 }
@@ -88,12 +90,65 @@ static void shell_layout_grid(
 	}
 }
 
+static void shell_layout_desktops(
+	gui_desktop_shell*shell,int32_t left,int32_t right,uint32_t width,
+	uint32_t height,uint32_t gap
+){
+	gui_desktop_shell_layout*layout=&shell->layout;
+	uint32_t available,control=0;
+	uint64_t reserved,stride;
+	size_t capacity,first,shown;
+	bool paged=false;
+	shell->desktop_page_size=0,shell->desktop_page_count=1;
+	if(right<=left||!width||!shell->desktop_count)return;
+	available=(uint32_t)(right-left);
+	if(available<width)return;
+	capacity=shell_layout_capacity(available,gap,width);
+	if(capacity>SHELL_DESKTOP_PAGE_MAX)capacity=SHELL_DESKTOP_PAGE_MAX;
+	if(shell->desktop_count>capacity){
+		control=shell_min_u32(width,available/4U);
+		reserved=(uint64_t)control*2U+(uint64_t)gap*2U;
+		if(control&&reserved<available&&available-reserved>=width){
+			capacity=shell_layout_capacity(available-(uint32_t)reserved,gap,width);
+			if(capacity>SHELL_DESKTOP_PAGE_MAX)capacity=SHELL_DESKTOP_PAGE_MAX;
+			paged=capacity!=0;
+		}
+	}
+	if(!capacity)return;
+	shell->desktop_page_size=capacity;
+	shell->desktop_page_count=shell->desktop_count/capacity+
+		(shell->desktop_count%capacity!=0);
+	if(shell->desktop_page_follow_active){
+		shell->desktop_page=shell->active_desktop/capacity;
+		shell->desktop_page_follow_active=false;
+	}
+	if(shell->desktop_page>=shell->desktop_page_count)
+		shell->desktop_page=shell->desktop_page_count-1U;
+	first=shell->desktop_page*capacity;
+	shown=shell->desktop_count-first<capacity?shell->desktop_count-first:capacity;
+	stride=(uint64_t)width+gap;
+	for(size_t item=0;item<shown;item++)
+		layout->desktops[first+item]=shell_panel_control(
+			&layout->top_panel,left+(int32_t)(item*stride),width,height
+		);
+	if(paged){
+		int32_t controls=left+(int32_t)(capacity*stride);
+		layout->desktop_previous=shell_panel_control(
+			&layout->top_panel,controls,control,height
+		);
+		layout->desktop_next=shell_panel_control(
+			&layout->top_panel,controls+(int32_t)(control+gap),control,height
+		);
+	}
+}
+
 static void shell_layout_desktop(gui_desktop_shell*shell){
 	gui_desktop_shell_layout*layout=&shell->layout;
 	uint32_t panel_height=shell->theme.control_height+shell->theme.padding;
 	uint32_t padding=shell->theme.padding,gap=shell->theme.spacing;
 	uint32_t button_height=shell->theme.control_height;
 	uint32_t launcher_width,clock_width,desktop_width;
+	int32_t desktop_left,desktop_right;
 	int64_t right;
 	size_t task_count=0;
 	if(panel_height*2>=shell->height)panel_height=shell->height/3;
@@ -109,15 +164,11 @@ static void shell_layout_desktop(gui_desktop_shell*shell){
 	);
 	right=layout->clock.x-gap;
 	desktop_width=shell_min_u32(button_height,44);
-	for(size_t reverse=shell->desktop_count;reverse>0;reverse--){
-		size_t index=reverse-1;
-		if(right-(int64_t)desktop_width<=layout->launcher.x+(int64_t)layout->launcher.width+gap)break;
-		right-=desktop_width;
-		layout->desktops[index]=shell_panel_control(
-			&layout->top_panel,(int32_t)right,desktop_width,button_height
-		);
-		right-=gap;
-	}
+	desktop_left=layout->launcher.x+(int32_t)layout->launcher.width+(int32_t)gap;
+	desktop_right=(int32_t)right;
+	shell_layout_desktops(
+		shell,desktop_left,desktop_right,desktop_width,button_height,gap
+	);
 	for(size_t index=0;index<shell->task_count;index++)
 		if(shell->tasks[index].desktop_id==shell->desktops[shell->active_desktop])task_count++;
 	if(task_count){
@@ -339,6 +390,10 @@ gui_desktop_shell_hit gui_desktop_shell_hit_test(
 		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS,0};
 	if(shell_hit_rect(&shell->layout.task_next,point))
 		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK_NEXT,0};
+	if(shell_hit_rect(&shell->layout.desktop_previous,point))
+		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS,0};
+	if(shell_hit_rect(&shell->layout.desktop_next,point))
+		return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT,0};
 	for(size_t index=0;index<shell->desktop_count;index++)
 		if(shell_hit_rect(&shell->layout.desktops[index],point))
 			return (gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP,index};

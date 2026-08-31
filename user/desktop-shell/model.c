@@ -275,6 +275,7 @@ int gui_desktop_shell_configure(
 	if(width<96||height<64||width>INT32_MAX||height>INT32_MAX)
 		return shell_error(shell,ERANGE);
 	shell->width=width,shell->height=height,shell->requested_mode=mode;
+	shell->desktop_page_follow_active=true;
 	if(mode==GUI_DESKTOP_SHELL_MODE_AUTO)
 		shell->mode=width<720||height>width?GUI_DESKTOP_SHELL_MODE_MOBILE:GUI_DESKTOP_SHELL_MODE_DESKTOP;
 	else shell->mode=mode;
@@ -292,6 +293,7 @@ int gui_desktop_shell_set_theme(
 	if(!shell||theme>GUI_DESKTOP_SHELL_THEME_HIGH_CONTRAST)
 		return shell_error(shell,EINVAL);
 	shell->theme_variant=theme;
+	shell->desktop_page_follow_active=true;
 	shell_theme_apply(shell);
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true;
@@ -314,6 +316,7 @@ int gui_desktop_shell_set_desktops(
 	memcpy(shell->desktops,desktops,count*sizeof(desktops[0]));
 	shell->desktop_count=count,shell->active_desktop=selected;
 	shell->task_page=0;
+	shell->desktop_page=0,shell->desktop_page_follow_active=true;
 	for(size_t index=0;index<shell->task_count;index++)
 		if(shell_desktop_index(shell,shell->tasks[index].desktop_id)==GUI_DESKTOP_SHELL_NO_INDEX)
 			shell->tasks[index].desktop_id=active;
@@ -401,6 +404,7 @@ int gui_desktop_shell_set_active_task(gui_desktop_shell*shell,uint32_t id){
 	shell->active_task=index;
 	shell->active_desktop=desktop;
 	shell->task_page_follow_active=true;
+	shell->desktop_page_follow_active=true;
 	shell->mobile_view=GUI_DESKTOP_SHELL_MOBILE_APP;
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true;
@@ -452,6 +456,7 @@ int gui_desktop_shell_update_window(
 		shell->active_task=index;
 		shell->active_desktop=desktop;
 		shell->task_page_follow_active=true;
+		shell->desktop_page_follow_active=true;
 	}else if(shell->active_task==index){
 		shell->active_task=GUI_DESKTOP_SHELL_NO_INDEX;
 		shell->task_page=0;
@@ -499,6 +504,7 @@ int gui_desktop_shell_set_active_window(
 	if(desktop==GUI_DESKTOP_SHELL_NO_INDEX)return shell_error(shell,ENOENT);
 	shell->active_task=index,shell->active_desktop=desktop;
 	shell->task_page_follow_active=true;
+	shell->desktop_page_follow_active=true;
 	shell->mobile_view=GUI_DESKTOP_SHELL_MOBILE_APP;
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true;
@@ -562,6 +568,7 @@ static int shell_switch_desktop(gui_desktop_shell*shell,size_t index){
 			return shell_error(shell,errno?:EIO);
 	shell->active_desktop=index;
 	shell->task_page=0;
+	shell->desktop_page_follow_active=true;
 	if(shell->active_task<shell->task_count&&shell->tasks[shell->active_task].desktop_id!=id)
 		shell->active_task=GUI_DESKTOP_SHELL_NO_INDEX;
 	shell->launcher_open=false;
@@ -649,6 +656,17 @@ static int shell_page_tasks(gui_desktop_shell*shell,int direction){
 	return 0;
 }
 
+static int shell_page_desktops(gui_desktop_shell*shell,int direction){
+	if(shell->desktop_page_count<=1)return 0;
+	shell->desktop_page_follow_active=false;
+	if(direction<0){
+		if(shell->desktop_page)shell->desktop_page--;
+	}else if(shell->desktop_page+1<shell->desktop_page_count)shell->desktop_page++;
+	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
+	shell->dirty=true;
+	return 0;
+}
+
 int gui_desktop_shell_activate(
 	gui_desktop_shell*shell,gui_desktop_shell_hit hit
 ){
@@ -665,6 +683,8 @@ int gui_desktop_shell_activate(
 	case GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS:return shell_page_tasks(shell,-1);
 	case GUI_DESKTOP_SHELL_HIT_TASK_NEXT:return shell_page_tasks(shell,1);
 	case GUI_DESKTOP_SHELL_HIT_DESKTOP:return shell_switch_desktop(shell,hit.index);
+	case GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS:return shell_page_desktops(shell,-1);
+	case GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT:return shell_page_desktops(shell,1);
 	case GUI_DESKTOP_SHELL_HIT_NAV_BACK:
 		if(shell->launcher_open)shell->launcher_open=false,shell_reset_launcher(shell);
 		else if(shell->mobile_view!=GUI_DESKTOP_SHELL_MOBILE_HOME)

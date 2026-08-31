@@ -64,6 +64,8 @@ enum gui_desktop_shell_hit_kind{
 	GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS,
 	GUI_DESKTOP_SHELL_HIT_TASK_NEXT,
 	GUI_DESKTOP_SHELL_HIT_DESKTOP,
+	GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS,
+	GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT,
 	GUI_DESKTOP_SHELL_HIT_NAV_BACK,
 	GUI_DESKTOP_SHELL_HIT_NAV_HOME,
 	GUI_DESKTOP_SHELL_HIT_NAV_TASKS,
@@ -104,6 +106,8 @@ struct gui_desktop_shell_layout{
 	gui_rect nav_tasks;
 	gui_rect task_previous;
 	gui_rect task_next;
+	gui_rect desktop_previous;
+	gui_rect desktop_next;
 	gui_rect apps[GUI_DESKTOP_SHELL_MAX_APPS];
 	gui_rect desktop_apps[GUI_DESKTOP_SHELL_MAX_APPS];
 	gui_rect*tasks;
@@ -170,6 +174,9 @@ struct gui_desktop_shell{
 	size_t task_page;
 	size_t task_page_size;
 	size_t task_page_count;
+	size_t desktop_page;
+	size_t desktop_page_size;
+	size_t desktop_page_count;
 	gui_point pointer;
 	gui_desktop_shell_hit hover;
 	gui_desktop_shell_hit pressed;
@@ -182,6 +189,7 @@ struct gui_desktop_shell{
 	bool launcher_open;
 	bool pointer_pressed;
 	bool task_page_follow_active;
+	bool desktop_page_follow_active;
 	bool alt_pressed;
 	bool ctrl_pressed;
 	bool meta_pressed;

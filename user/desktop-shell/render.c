@@ -139,6 +139,13 @@ static int shell_draw_desktop(
 			index==shell->active_desktop
 		)<0)return -1;
 	}
+	if(!gui_rect_empty(&shell->layout.desktop_previous)&&(shell_draw_button(
+		shell,canvas,&shell->layout.desktop_previous,"<",
+		(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS,0},false
+	)<0||shell_draw_button(
+		shell,canvas,&shell->layout.desktop_next,">",
+		(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT,0},false
+	)<0))return -1;
 	if(shell_draw_text(
 		canvas,&shell->layout.clock,shell->clock[0]?shell->clock:"--:--",
 		shell->theme.foreground,true

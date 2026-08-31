@@ -164,6 +164,7 @@ static void test_desktop_model(void){
 
 static void test_dynamic_desktop_model(void){
 	uint32_t desktops[64];
+	size_t page,first;
 	struct window_ioctl_window window={
 		.version=WINDOW_ABI_VERSION,
 		.id=9000,
@@ -180,6 +181,20 @@ static void test_dynamic_desktop_model(void){
 		test_shell.desktop_capacity>=ARRAY_SIZE(desktops)&&test_shell.active_desktop==63&&
 		test_shell.desktops[63]==63&&test_shell.layout.desktops==test_shell.desktop_frames,
 		"generic desktop model grows beyond the former eight-desktop limit");
+	check(test_shell.desktop_page_count>1&&test_shell.desktop_page>0&&
+		!gui_rect_empty(&test_shell.layout.desktops[63])&&
+		!gui_rect_empty(&test_shell.layout.desktop_previous)&&
+		!gui_rect_empty(&test_shell.layout.desktop_next),
+		"generic desktop tabs follow the active desktop and expose page controls");
+	page=test_shell.desktop_page;
+	check(click_rect(&test_shell.layout.desktop_previous)==0&&
+		test_shell.desktop_page+1U==page&&gui_rect_empty(&test_shell.layout.desktops[63]),
+		"generic desktop tabs can browse the preceding page without switching desktops");
+	first=test_shell.desktop_page*test_shell.desktop_page_size;
+	check(first<test_shell.desktop_count&&
+		click_rect(&test_shell.layout.desktops[first])==0&&test_shell.active_desktop==first&&
+		test_shell.desktop_page==first/test_shell.desktop_page_size,
+		"a paged desktop tab activates its global desktop index");
 	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
 		test_shell.desktop_count==ARRAY_SIZE(desktops)+1U&&
 		test_shell.desktops[ARRAY_SIZE(desktops)]==window.desktop_id,

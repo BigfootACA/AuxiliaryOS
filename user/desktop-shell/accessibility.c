@@ -171,7 +171,7 @@ int desktop_shell_accessibility_build(
 	const size_t visible_tasks=shell?desktop_shell_accessibility_visible_tasks(shell):0;
 	size_t required;
 	if(!accessibility||!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
-	required=17;
+	required=19;
 	if(shell->desktop_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
 	required+=shell->desktop_count;
 	if(shell->app_count>SIZE_MAX-required){errno=EOVERFLOW;return -1;}
@@ -279,6 +279,18 @@ int desktop_shell_accessibility_build(
 			visible,true
 		)<0)return -1;
 	}
+	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_PREVIOUS_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell->layout.desktop_previous,"Previous desktop page",NULL,NULL,0,
+		!gui_rect_empty(&shell->layout.desktop_previous),true
+	)<0)return -1;
+	if(desktop_shell_accessibility_control(
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_NEXT_ID,
+		DESKTOP_SHELL_ACCESSIBILITY_DESKTOPS_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell->layout.desktop_next,"Next desktop page",NULL,NULL,0,
+		!gui_rect_empty(&shell->layout.desktop_next),true
+	)<0)return -1;
 	for(size_t index=0;index<shell->app_count;index++){
 		bool visible=desktop_shell_accessibility_app_visible(shell,index);
 		bool desktop_icon=desktop&&!shell->launcher_open&&
@@ -404,6 +416,10 @@ static int desktop_shell_accessibility_activate(
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_NEXT_ID)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_TASK_NEXT,0};
+	else if(id==DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_PREVIOUS_ID)
+		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS,0};
+	else if(id==DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_NEXT_ID)
+		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE)
 		hit=(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_NAV_BACK,0};
 	else if(id==DESKTOP_SHELL_ACCESSIBILITY_NAV_BASE+1)

@@ -216,6 +216,8 @@ static void test_large_task_page(void){
 static void test_large_desktop_registry(void){
 	uint32_t desktops[64];
 	const gui_accessibility_node*node;
+	struct window_event event;
+	size_t page;
 	for(size_t index=0;index<ARRAY_SIZE(desktops);index++)desktops[index]=(uint32_t)index;
 	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
 	check(gui_desktop_shell_set_desktops(
@@ -226,8 +228,23 @@ static void test_large_desktop_registry(void){
 		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_BASE+63U
 	);
 	check(node&&node->name&&!strcmp(node->name,"Desktop 64")&&
+		!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN)&&
 		test_accessibility.desktop_name_capacity>=ARRAY_SIZE(desktops),
 		"dynamic desktop accessibility names retain stable non-overlapping nodes");
+	node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_PREVIOUS_ID
+	);
+	check(node&&!(node->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
+		"desktop accessibility exposes the visible previous-page control");
+	event=action_event(
+		DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_PREVIOUS_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	page=test_shell.desktop_page;
+	check(desktop_shell_accessibility_handle_event(
+		&test_accessibility,&test_shell,&event
+	)==1&&test_shell.desktop_page+1U==page,
+		"desktop accessibility actions browse the complete desktop registry");
 }
 
 int main(void){
