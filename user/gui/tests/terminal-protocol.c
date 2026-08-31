@@ -452,6 +452,35 @@ static void test_sgr_rendering(void){
 		"strikethrough rendering draws a visible mid-cell rule even for spaces");
 }
 
+static void test_special_graphics(void){
+	gui_terminal_cell cells[8];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,cells,8,8,1)==0&&
+		gui_terminal_feed(&terminal,"\033(0lqk\033(Bx",sizeof("\033(0lqk\033(Bx")-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==0x250c&&
+		gui_terminal_cell_at(&terminal,1,0)->code==0x2500&&
+		gui_terminal_cell_at(&terminal,2,0)->code==0x2510&&
+		gui_terminal_cell_at(&terminal,3,0)->code=='x',
+		"G0 DEC special graphics map line-drawing bytes and return to ASCII");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\033)0\016x\017x",sizeof("\033)0\016x\017x")-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==0x2502&&
+		gui_terminal_cell_at(&terminal,1,0)->code=='x'&&!terminal.use_g1,
+		"SO and SI select designated G1 and G0 character sets");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\033(",sizeof("\033(")-1)==0&&
+		gui_terminal_feed(&terminal,"0q",2)==0&&gui_terminal_cell_at(&terminal,0,0)->code==0x2500,
+		"streamed character-set designation retains parser state between feeds");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(
+			&terminal,"\033(0\0337\033(B\0338q",sizeof("\033(0\0337\033(B\0338q")-1
+		)==0&&gui_terminal_cell_at(&terminal,0,0)->code==0x2500,
+		"DECSC and DECRC preserve designated and selected character sets");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"q",1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code=='q',
+		"terminal reset restores the default ASCII character set");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
@@ -465,6 +494,7 @@ int main(void){
 	test_repeated_graphics();
 	test_sgr_attributes();
 	test_sgr_rendering();
+	test_special_graphics();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

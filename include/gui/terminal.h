@@ -68,6 +68,9 @@ struct gui_terminal_buffer_state{
 	bool saved_autowrap;
 	bool wrap_pending;
 	bool saved_wrap_pending;
+	bool saved_g0_graphics;
+	bool saved_g1_graphics;
+	bool saved_use_g1;
 };
 
 struct gui_terminal{
@@ -125,6 +128,12 @@ struct gui_terminal{
 	bool saved_origin_mode;
 	bool saved_autowrap;
 	bool saved_wrap_pending;
+	bool g0_graphics;
+	bool g1_graphics;
+	bool use_g1;
+	bool saved_g0_graphics;
+	bool saved_g1_graphics;
+	bool saved_use_g1;
 	bool focus_reporting;
 	bool bracketed_paste;
 	bool alternate_active;

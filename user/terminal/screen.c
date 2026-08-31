@@ -78,6 +78,9 @@ static gui_terminal_buffer_state terminal_buffer_state(
 		state.saved_autowrap=screen->saved_autowrap;
 		state.wrap_pending=screen->wrap_pending;
 		state.saved_wrap_pending=screen->saved_wrap_pending;
+		state.saved_g0_graphics=screen->saved_g0_graphics;
+		state.saved_g1_graphics=screen->saved_g1_graphics;
+		state.saved_use_g1=screen->saved_use_g1;
 	}
 	return state;
 }
@@ -169,6 +172,9 @@ static void terminal_load_active_state(
 	terminal->saved_autowrap=state->saved_autowrap;
 	terminal->wrap_pending=state->wrap_pending;
 	terminal->saved_wrap_pending=state->saved_wrap_pending;
+	terminal->saved_g0_graphics=state->saved_g0_graphics;
+	terminal->saved_g1_graphics=state->saved_g1_graphics;
+	terminal->saved_use_g1=state->saved_use_g1;
 }
 
 static void terminal_copy_tab_stops(
@@ -220,6 +226,9 @@ static void terminal_copy_parser_state(
 	destination->origin_mode=source->origin_mode;
 	destination->autowrap=source->autowrap;
 	destination->insert_mode=source->insert_mode;
+	destination->g0_graphics=source->g0_graphics;
+	destination->g1_graphics=source->g1_graphics;
+	destination->use_g1=source->use_g1;
 	destination->focus_reporting=source->focus_reporting;
 	destination->bracketed_paste=source->bracketed_paste;
 	destination->mouse_mode=source->mouse_mode;

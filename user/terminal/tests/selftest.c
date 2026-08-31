@@ -641,6 +641,23 @@ static void test_tab_stop_resize(void){
 	check(terminal_app_destroy(&app)==0,"tab-stop resize fixture tears down cleanly");
 }
 
+static void test_charset_resize(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	config.columns=4,config.rows=2,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,2)==0&&
+		terminal_app_feed_output(
+			&app,"\033(0\0337\033(B",sizeof("\033(0\0337\033(B")-1
+		)==0&&terminal_app_resize_screen(&app,6,2)==0&&
+		terminal_app_feed_output(&app,"\0338q",sizeof("\0338q")-1)==0&&
+		gui_terminal_cell_at(&app.screen,0,0)->code==0x2500,
+		"resize preserves current and saved terminal character sets");
+	check(terminal_app_destroy(&app)==0,"character-set resize fixture tears down cleanly");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -927,6 +944,7 @@ int main(void){
 	test_repeat_scrollback();
 	test_delayed_wrap_scrollback();
 	test_tab_stop_resize();
+	test_charset_resize();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();

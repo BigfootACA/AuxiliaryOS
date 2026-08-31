@@ -74,6 +74,9 @@ static void gui_terminal_store_buffer_state(
 	state->saved_autowrap=terminal->saved_autowrap;
 	state->wrap_pending=terminal->wrap_pending;
 	state->saved_wrap_pending=terminal->saved_wrap_pending;
+	state->saved_g0_graphics=terminal->saved_g0_graphics;
+	state->saved_g1_graphics=terminal->saved_g1_graphics;
+	state->saved_use_g1=terminal->saved_use_g1;
 }
 
 static void gui_terminal_load_buffer_state(
@@ -93,6 +96,9 @@ static void gui_terminal_load_buffer_state(
 	terminal->saved_autowrap=state->saved_autowrap;
 	terminal->wrap_pending=state->wrap_pending;
 	terminal->saved_wrap_pending=state->saved_wrap_pending;
+	terminal->saved_g0_graphics=state->saved_g0_graphics;
+	terminal->saved_g1_graphics=state->saved_g1_graphics;
+	terminal->saved_use_g1=state->saved_use_g1;
 }
 
 static void gui_terminal_reset_buffer_state(
@@ -423,6 +429,7 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->origin_mode=false,terminal->autowrap=true;
 	terminal->insert_mode=false,terminal->wrap_pending=false;
 	terminal->saved_wrap_pending=false;
+	terminal->g0_graphics=false,terminal->g1_graphics=false,terminal->use_g1=false;
 	terminal->focus_reporting=false,terminal->bracketed_paste=false;
 	terminal->mouse_mode=GUI_TERMINAL_MOUSE_DISABLED,terminal->mouse_sgr=false;
 	gui_terminal_reset_tab_stops(terminal);

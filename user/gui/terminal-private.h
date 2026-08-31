@@ -11,6 +11,8 @@ enum{
 	GUI_TERMINAL_PARSE_CSI,
 	GUI_TERMINAL_PARSE_OSC,
 	GUI_TERMINAL_PARSE_OSC_ESCAPE,
+	GUI_TERMINAL_PARSE_CHARSET_G0,
+	GUI_TERMINAL_PARSE_CHARSET_G1,
 };
 
 extern bool gui_terminal_valid(const gui_terminal*terminal);

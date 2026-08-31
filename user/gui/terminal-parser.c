@@ -63,6 +63,9 @@ static void gui_terminal_save_cursor(gui_terminal*terminal){
 	terminal->saved_origin_mode=terminal->origin_mode;
 	terminal->saved_autowrap=terminal->autowrap;
 	terminal->saved_wrap_pending=terminal->wrap_pending;
+	terminal->saved_g0_graphics=terminal->g0_graphics;
+	terminal->saved_g1_graphics=terminal->g1_graphics;
+	terminal->saved_use_g1=terminal->use_g1;
 }
 
 static void gui_terminal_restore_cursor(gui_terminal*terminal){
@@ -74,6 +77,9 @@ static void gui_terminal_restore_cursor(gui_terminal*terminal){
 	terminal->attributes=terminal->saved_attributes;
 	terminal->origin_mode=terminal->saved_origin_mode;
 	terminal->autowrap=terminal->saved_autowrap;
+	terminal->g0_graphics=terminal->saved_g0_graphics;
+	terminal->g1_graphics=terminal->saved_g1_graphics;
+	terminal->use_g1=terminal->saved_use_g1;
 	gui_terminal_row_bounds(terminal,&top,&bottom);
 	terminal->cursor_row=terminal->saved_row;
 	if(terminal->cursor_row<top)terminal->cursor_row=top;
@@ -385,11 +391,37 @@ static void gui_terminal_osc_byte(gui_terminal*terminal,uint8_t byte){
 	else terminal->osc_overflow=true;
 }
 
+static uint32_t gui_terminal_graphic_code(const gui_terminal*terminal,uint8_t byte){
+	static const uint32_t graphics[]={
+		0x25c6,0x2592,0x2409,0x240c,0x240d,0x240a,0x00b0,0x00b1,
+		0x2424,0x240b,0x2518,0x2510,0x250c,0x2514,0x253c,0x23ba,
+		0x23bb,0x2500,0x23bc,0x23bd,0x251c,0x2524,0x2534,0x252c,
+		0x2502,0x2264,0x2265,0x03c0,0x2260,0x00a3,0x00b7,
+	};
+	bool enabled=terminal->use_g1?terminal->g1_graphics:terminal->g0_graphics;
+	if(!enabled||byte<0x60||byte>0x7e)return byte;
+	return graphics[byte-0x60];
+}
+
 static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
+	if(terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G0||
+		terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G1){
+		bool graphics=byte=='0';
+		if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return;}
+		if(byte=='0'||byte=='B'){
+			if(terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G0)
+				terminal->g0_graphics=graphics;
+			else terminal->g1_graphics=graphics;
+		}
+		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
+		return;
+	}
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_ESCAPE){
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 		if(byte=='[')gui_terminal_csi_start(terminal);
 		else if(byte==']')gui_terminal_osc_start(terminal);
+		else if(byte=='(')terminal->parser_state=GUI_TERMINAL_PARSE_CHARSET_G0;
+		else if(byte==')')terminal->parser_state=GUI_TERMINAL_PARSE_CHARSET_G1;
 		else if(byte=='7')gui_terminal_save_cursor(terminal);
 		else if(byte=='8')gui_terminal_restore_cursor(terminal);
 		else if(byte=='D')gui_terminal_linefeed(terminal);
@@ -419,6 +451,8 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
 		return;
 	}
+	if(byte==0x0e){terminal->use_g1=true;return;}
+	if(byte==0x0f){terminal->use_g1=false;return;}
 	if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return;}
 	if(byte=='\r'){
 		gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
@@ -436,7 +470,8 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 		gui_terminal_tab_forward(terminal,1);
 		return;
 	}
-	if(byte>=0x20&&byte!=0x7f)gui_terminal_put(terminal,byte);
+	if(byte>=0x20&&byte!=0x7f)
+		gui_terminal_put(terminal,gui_terminal_graphic_code(terminal,byte));
 }
 
 static void gui_terminal_code(gui_terminal*terminal,uint32_t code){
