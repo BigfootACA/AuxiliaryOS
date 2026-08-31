@@ -35,15 +35,28 @@ typedef struct display_pipeline_test_state{
 	unsigned dp_configures;
 	unsigned dp_enables;
 	unsigned dp_disables;
+	size_t plane_layer_count;
+	const void*plane_buffers[2];
 	uint32_t fail_crtc_mode;
 	display_connector_status connector_status[2];
 	uint8_t dpcd[64];
 }display_pipeline_test_state;
 
 static display_pipeline_test_state state;
+static display_driver pipeline_test_display_driver={
+	.driver={
+		.id="pipeline-selftest-display",
+		.name="Pipeline selftest display",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&display_pipeline_ops,
+};
 static device master_dev={.id="pipeline-selftest-master"};
 static device crtc_dev[2]={{.id="pipeline-selftest-crtc0"},{.id="pipeline-selftest-crtc1"}};
-static device output_dev[2]={{.id="pipeline-selftest-output0"},{.id="pipeline-selftest-output1"}};
+static device output_dev[2]={
+	{.id="pipeline-selftest-output0",.driver=&pipeline_test_display_driver.driver,.status=DEVICE_STARTED},
+	{.id="pipeline-selftest-output1",.driver=&pipeline_test_display_driver.driver,.status=DEVICE_STARTED},
+};
 static device dsi_dev={.id="pipeline-selftest-dsi"};
 static device dp_dev={.id="pipeline-selftest-dp"};
 static display_pipeline test_pipeline;
@@ -53,6 +66,33 @@ static display_encoder test_encoder[2];
 static display_connector test_connector[2];
 static display_bridge test_bridge[2];
 static display_output test_output[2];
+
+static const display_timing test_timings[2]={
+	{
+		.id=0,
+		.clock_khz=1,
+		.hdisplay=4,
+		.hsync_start=5,
+		.hsync_end=6,
+		.htotal=8,
+		.vdisplay=4,
+		.vsync_start=5,
+		.vsync_end=6,
+		.vtotal=8,
+		.flags=DISPLAY_TIMING_PREFERRED,
+	},{
+		.id=1,
+		.clock_khz=1,
+		.hdisplay=2,
+		.hsync_start=3,
+		.hsync_end=4,
+		.htotal=5,
+		.vdisplay=2,
+		.vsync_start=3,
+		.vsync_end=4,
+		.vtotal=5,
+	},
+};
 
 static int test_output_prepare(display_output*output,unsigned index){
 	size_t required;
@@ -67,7 +107,7 @@ static int test_output_prepare(display_output*output,unsigned index){
 	output->mode_count=2;
 	output->current_mode=0;
 	for(size_t i=0;i<output->mode_count;i++){
-		output->timings[i]=display_default_timings[i];
+		output->timings[i]=test_timings[i];
 		output->modes[i]=(display_mode){
 			.id=output->timings[i].id,
 			.width=output->timings[i].hdisplay,
@@ -87,8 +127,11 @@ static int plane_commit(
 	display_plane*plane,display_crtc*crtc,const display_timing*mode,
 	const display_layer_view*layers,size_t count
 ){
-	(void)plane;(void)crtc;(void)mode;(void)layers;(void)count;
+	(void)plane;(void)crtc;(void)mode;
 	state.plane_commits++;
+	state.plane_layer_count=count;
+	for(size_t i=0;i<ARRAYLEN(state.plane_buffers);i++)
+		state.plane_buffers[i]=i<count?layers[i].buffer:NULL;
 	return 0;
 }
 
@@ -271,6 +314,134 @@ static int test_objects(void){
 	return 0;
 }
 
+static int test_surface_commits(void){
+	uint8_t scanout[64]={0};
+	uint8_t background_buffer[64]={0};
+	uint8_t top_buffer[4]={0};
+	uint8_t overlay_buffer[4]={0};
+	display_layer*background=NULL,*top=NULL,*overlay=NULL,*alias=NULL;
+	display_layer_state background_state={
+		.z=INT32_MIN,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_layer_state top_state={
+		.z=0,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_layer_state overlay_state={
+		.z=1,
+		.opacity=255,
+		.visible=true,
+		.overlay=true,
+	};
+	size_t commits;
+	bool initialized=false;
+	int owner;
+	int r=0,cleanup;
+	if((r=display_device_init(
+		&test_output[1].display,&output_dev[1],scanout,sizeof(scanout),
+		test_output[1].modes,test_output[1].mode_count,0
+	))!=0)return r;
+	initialized=true;
+	if((r=display_layer_create_owned_with_state(
+		&output_dev[1],&background,DISPLAY_LAYER_ID_AUTO,
+		background_buffer,sizeof(background_buffer),4,4,16,
+		FORMAT_BGRA8888,&background_state,&owner
+	))!=0)goto out;
+	if((r=display_layer_create_with_state(
+		&output_dev[1],&top,DISPLAY_LAYER_ID_AUTO,
+		top_buffer,sizeof(top_buffer),1,1,4,FORMAT_BGRA8888,&top_state
+	))!=0)goto out;
+	state.plane_layer_count=0;
+	state.plane_buffers[0]=state.plane_buffers[1]=NULL;
+	if((r=display_refresh(&output_dev[1]))!=0)goto out;
+	if(
+		test_output[1].hardware_composed||state.plane_layer_count!=1||
+		state.plane_buffers[0]!=scanout
+	){
+		r=EFAULT;
+		goto out;
+	}
+	top_state.visible=false;
+	if((r=display_layer_set_state(top,&top_state))!=0||
+		(r=display_refresh(&output_dev[1]))!=0)goto out;
+	if(
+		!test_output[1].hardware_composed||state.plane_layer_count!=1||
+		state.plane_buffers[0]!=background_buffer
+	){
+		r=EFAULT;
+		goto out;
+	}
+	if((r=display_layer_destroy(top))!=0)goto out;
+	top=NULL;
+	test_plane[1].max_layers=2;
+	if((r=display_layer_create_with_state(
+		&output_dev[1],&overlay,DISPLAY_LAYER_ID_AUTO,
+		overlay_buffer,sizeof(overlay_buffer),1,1,4,
+		FORMAT_BGRA8888,&overlay_state
+	))!=0)goto out;
+	if((r=display_refresh(&output_dev[1]))!=0)goto out;
+	if(
+		!test_output[1].hardware_composed||state.plane_layer_count!=2||
+		state.plane_buffers[0]!=background_buffer||
+		state.plane_buffers[1]!=overlay_buffer
+	){
+		r=EFAULT;
+		goto out;
+	}
+	commits=state.plane_commits;
+	if((r=display_overlay_move(overlay,1,0))!=0)goto out;
+	if(
+		state.plane_commits!=commits+1||state.plane_layer_count!=2||
+		state.plane_buffers[1]!=overlay_buffer
+	){
+		r=EFAULT;
+		goto out;
+	}
+	if((r=display_layer_destroy(overlay))!=0)goto out;
+	overlay=NULL;
+	if((r=display_layer_destroy_owned(background,&owner))!=0)goto out;
+	background=NULL;
+	test_plane[1].max_layers=1;
+	top_state.visible=true;
+	if((r=display_layer_create_with_state(
+		&output_dev[1],&alias,DISPLAY_LAYER_ID_AUTO,
+		scanout,sizeof(scanout),4,4,16,FORMAT_BGRA8888,&top_state
+	))!=0)goto out;
+	if((r=display_refresh(&output_dev[1]))!=0)goto out;
+	if(
+		!test_output[1].hardware_composed||state.plane_layer_count!=1||
+		state.plane_buffers[0]!=scanout
+	)r=EFAULT;
+out:
+	test_plane[1].max_layers=1;
+	if(alias){
+		cleanup=display_layer_destroy(alias);
+		if(!r&&cleanup)r=cleanup;
+	}
+	if(overlay){
+		cleanup=display_layer_destroy(overlay);
+		if(!r&&cleanup)r=cleanup;
+	}
+	if(top){
+		cleanup=display_layer_destroy(top);
+		if(!r&&cleanup)r=cleanup;
+	}
+	if(background){
+		cleanup=display_layer_destroy_owned(background,&owner);
+		if(!r&&cleanup)r=cleanup;
+	}
+	if(initialized){
+		cleanup=display_device_unregister(&test_output[1].display);
+		if(!r&&cleanup)r=cleanup;
+	}
+	return r;
+}
+
 static int test_mode_commit(void){
 	display_output_info info;
 	display_output*held;
@@ -298,7 +469,7 @@ static int test_mode_commit(void){
 		state.crtc_disables!=1||state.encoder_disables!=1||
 		state.bridge_disables!=1
 	)RET(EFAULT);
-	state.fail_crtc_mode=display_default_timings[0].id;
+	state.fail_crtc_mode=test_timings[0].id;
 	if(display_output_set_timing(&test_output[0],0)!=EIO)RET(EFAULT);
 	state.fail_crtc_mode=UINT32_MAX;
 	if(!test_output[0].active||test_output[0].current_mode!=1)RET(EFAULT);
@@ -322,7 +493,7 @@ static int test_mode_commit(void){
 		info.index!=1||info.mode_count!=2||!info.active||
 		info.crtc_index!=1||info.encoder_index!=1||info.connector_index!=1||
 		info.connector_status!=DISPLAY_CONNECTOR_STATUS_CONNECTED||
-		timing.id!=display_default_timings[1].id||mode.id!=timing.id
+		timing.id!=test_timings[1].id||mode.id!=timing.id
 	)RET(EFAULT);
 	display_output_put(held);
 	extra_bridge=(display_bridge){
@@ -363,6 +534,7 @@ static int test_mode_commit(void){
 	state.connector_status[1]=DISPLAY_CONNECTOR_STATUS_CONNECTED;
 	CHKRET(display_output_detect(&test_output[1],&status));
 	CHKRET(display_output_set_timing(&test_output[1],0));
+	CHKRET(test_surface_commits());
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));
 	if(display_pipeline_output_count(&test_pipeline)||display_pipeline_output_generation(&test_pipeline)!=4)RET(EFAULT);
