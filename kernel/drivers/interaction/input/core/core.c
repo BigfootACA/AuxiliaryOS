@@ -84,8 +84,14 @@ static uint64_t*capability_bitmap(input_dev*dev,unsigned type,unsigned code,unsi
 
 int input_set_capability(input_dev*dev,unsigned type,unsigned code){
 	unsigned maximum;
-	uint64_t*bitmap=capability_bitmap(dev,type,code,&maximum);
-	if(unlikely(!bitmap||code>maximum||type>EV_MAX))RET(EINVAL);
+	uint64_t*bitmap;
+	if(unlikely(!dev||type>EV_MAX))RET(EINVAL);
+	if(type==EV_PWR){
+		dev->evbit[type/64U]|=BIT(type%64U);
+		return 0;
+	}
+	bitmap=capability_bitmap(dev,type,code,&maximum);
+	if(unlikely(!bitmap||code>maximum))RET(EINVAL);
 	bitmap[code/64U]|=BIT(code%64U);
 	dev->evbit[type/64U]|=BIT(type%64U);
 	return 0;
@@ -93,7 +99,10 @@ int input_set_capability(input_dev*dev,unsigned type,unsigned code){
 
 bool input_test_capability(input_dev*dev,unsigned type,unsigned code){
 	unsigned maximum;
-	uint64_t*bitmap=capability_bitmap(dev,type,code,&maximum);
+	uint64_t*bitmap;
+	if(!dev||type>EV_MAX)return false;
+	if(type==EV_PWR)return !!(dev->evbit[type/64U]&BIT(type%64U));
+	bitmap=capability_bitmap(dev,type,code,&maximum);
 	return bitmap&&code<=maximum&&!!(bitmap[code/64U]&BIT(code%64U));
 }
 
@@ -362,31 +371,24 @@ int input_release_device(input_dev*dev,input_handler*handler){
 	return 0;
 }
 
-void input_event(input_dev*dev,unsigned type,unsigned code,int value){
-	input_event_data event;
-	input_handler*handlers[INPUT_HANDLER_MAX];
-	size_t handler_count=0;
+static bool input_event_supported(input_dev*dev,unsigned type,unsigned code,int value){
+	if(!dev||type>EV_MAX||code>UINT16_MAX||!(dev->evbit[type/64U]&BIT(type%64U)))return false;
+	if(type==EV_FF)return value>=0;
+	if(type==EV_PWR||type==EV_SYN)return true;
+	if(type==EV_REP&&value<0)return false;
+	return input_test_capability(dev,type,code);
+}
+
+static bool input_store_event(input_dev*dev,input_event_data*event){
 	unsigned index;
-	int r;
-	if(unlikely(!dev))return;
-	if((r=input_device_get(dev))!=0)return;
-	if(type!=EV_SYN&&!input_test_capability(dev,type,code)){
-		input_device_put(dev);
-		return;
-	}
-	event=(input_event_data){
-		.timestamp_ms=timer_read_milliseconds(),
-		.type=(uint16_t)type,
-		.code=(uint16_t)code,
-		.value=value,
-	};
+	unsigned type=event->type,code=event->code;
+	int value=event->value;
 	spinlock_lock(&dev->event_lock);
 	if(unlikely(!dev->registered||!dev->events)){
 		spinlock_unlock(&dev->event_lock);
-		input_device_put(dev);
-		return;
+		return false;
 	}
-	event.sequence=dev->event_sequence++;
+	event->sequence=dev->event_sequence++;
 	if(type==EV_KEY&&(value==0||value==1)){
 		if(value)dev->keystate[code/64U]|=BIT(code%64U);
 		else dev->keystate[code/64U]&=~BIT(code%64U);
@@ -413,13 +415,42 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 		dev->event_count--,dev->dropped_events++;
 	}
 	index=(dev->event_head+dev->event_count)%INPUT_EVENT_QUEUE_LEN;
-	dev->events[index]=event,dev->event_count++;
+	dev->events[index]=*event,dev->event_count++;
 	spinlock_unlock(&dev->event_lock);
+	return true;
+}
+
+static bool input_event_targets_device(unsigned type){
+	return type==EV_MSC||type==EV_LED||type==EV_SND||type==EV_REP||type==EV_FF||type==EV_PWR;
+}
+
+static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value){
+	input_event_data event;
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	size_t handler_count=0;
+	int r;
+	if(unlikely(!dev||(r=input_device_get(dev))!=0))return;
+	if(!input_event_supported(dev,type,code,value))goto done;
 	spinlock_lock(&input_lock);
+	if(!dev->registered||(source&&(!source->registered||(dev->grab&&dev->grab!=source)))){
+		spinlock_unlock(&input_lock);
+		goto done;
+	}
 	if(dev->grab){
 		if(input_handler_get_locked(dev->grab))handlers[handler_count++]=dev->grab;
 	}else handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_unlock(&input_lock);
+	event=(input_event_data){
+		.timestamp_ms=timer_read_milliseconds(),
+		.type=(uint16_t)type,
+		.code=(uint16_t)code,
+		.value=value,
+	};
+	if(!input_store_event(dev,&event))goto put_handlers;
+	if(source&&input_event_targets_device(type)){
+		if(type==EV_FF)(void)input_ff_event(dev,type,code,value);
+		else if(dev->output_event)(void)dev->output_event(dev,type,code,value);
+	}
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev))
@@ -427,6 +458,20 @@ void input_event(input_dev*dev,unsigned type,unsigned code,int value){
 		input_handler_put(handler);
 	}
 	input_device_put(dev);
+	return;
+put_handlers:
+	for(size_t i=0;i<handler_count;i++)input_handler_put(handlers[i]);
+done:
+	input_device_put(dev);
+}
+
+void input_event(input_dev*dev,unsigned type,unsigned code,int value){
+	input_dispatch_event(dev,NULL,type,code,value);
+}
+
+void input_inject_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value){
+	if(unlikely(!source))return;
+	input_dispatch_event(dev,source,type,code,value);
 }
 
 void input_report_key(input_dev*dev,unsigned code,bool pressed){

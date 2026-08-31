@@ -460,6 +460,7 @@ extern int input_register_handler(input_handler*handler);
 extern int input_unregister_handler(input_handler*handler);
 extern int input_grab_device(input_dev*dev,input_handler*handler);
 extern int input_release_device(input_dev*dev,input_handler*handler);
+extern void input_inject_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value);
 extern int input_set_capability(input_dev*dev,unsigned type,unsigned code);
 extern bool input_test_capability(input_dev*dev,unsigned type,unsigned code);
 extern int input_set_abs_params(

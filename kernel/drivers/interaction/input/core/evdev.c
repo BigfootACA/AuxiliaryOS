@@ -24,6 +24,8 @@ static unsigned evdev_next_index;
 static spinlock evdev_registry_lock=spinlock_initiator;
 static input_handler evdev_handler;
 
+#define EVDEV_WRITE_MAX 4096U
+
 static int evdev_open(file*fo,void*data){
 	evdev_device*device=data;
 	evdev_client*client;
@@ -122,9 +124,12 @@ static int evdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	input_dev*input;
 	const evdev_event*events=buffer;
 	size_t count,i;
-	int r=0;
-	if(!client||!done||(!buffer&&length)||length%sizeof(*events))return EINVAL;
-	*done=0,count=length/sizeof(*events);
+	int r;
+	if(!client||!done||(!buffer&&length))return EINVAL;
+	*done=0;
+	length=MIN(length,(size_t)EVDEV_WRITE_MAX);
+	if(length&&length<sizeof(*events))return EINVAL;
+	count=length/sizeof(*events);
 	spinlock_lock(&client->device->lock);
 	if(client->revoked||client->device->disconnected||!(input=client->device->input)){
 		spinlock_unlock(&client->device->lock);
@@ -136,15 +141,11 @@ static int evdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	}
 	spinlock_unlock(&client->device->lock);
 	for(i=0;i<count;i++){
-		if(events[i].type==EV_SYN&&events[i].code==SYN_REPORT){
-			input_sync(input);
-			r=0;
-		}else r=input_output_event(input,events[i].type,events[i].code,events[i].value);
-		if(r)break;
+		input_inject_event(input,&evdev_handler,events[i].type,events[i].code,events[i].value);
 		*done=(i+1U)*sizeof(*events);
 	}
 	input_device_put(input);
-	return *done?0:r;
+	return 0;
 }
 
 static int evdev_set_pos(file*fo,off_t pos){

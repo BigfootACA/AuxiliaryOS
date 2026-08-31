@@ -245,6 +245,164 @@ static void evdev_test_ioctl_capabilities(void){
 	free(input);
 }
 
+typedef struct evdev_inject_handler_state{
+	unsigned events;
+	unsigned last_type;
+	unsigned last_code;
+	int last_value;
+}evdev_inject_handler_state;
+
+typedef struct evdev_inject_device_state{
+	unsigned outputs[EV_CNT];
+	unsigned playbacks;
+	unsigned last_effect;
+	int last_value;
+}evdev_inject_device_state;
+
+static void evdev_test_inject_event(
+	input_dev*device,unsigned type,unsigned code,
+	int value,void*data
+){
+	evdev_inject_handler_state*state=data;
+	(void)device;
+	state->events++;
+	state->last_type=type;
+	state->last_code=code;
+	state->last_value=value;
+}
+
+static int evdev_test_inject_output(input_dev*device,unsigned type,unsigned code,int value){
+	evdev_inject_device_state*state=input_get_drvdata(device);
+	(void)code;
+	(void)value;
+	if(type<=EV_MAX)state->outputs[type]++;
+	return 0;
+}
+
+static int evdev_test_inject_ff_upload(
+	input_dev*device,input_ff_effect*effect,const input_ff_effect*old
+){
+	(void)device;
+	(void)effect;
+	(void)old;
+	return 0;
+}
+
+static int evdev_test_inject_ff_playback(input_dev*device,unsigned effect_id,int value){
+	evdev_inject_device_state*state=input_get_drvdata(device);
+	state->playbacks++;
+	state->last_effect=effect_id;
+	state->last_value=value;
+	return 0;
+}
+
+static void evdev_test_event_injection(void){
+	evdev_inject_handler_state source_state={0},owner_state={0};
+	evdev_inject_device_state device_state={0};
+	input_handler source={.event=evdev_test_inject_event,.data=&source_state};
+	input_handler owner={.event=evdev_test_inject_event,.data=&owner_state};
+	input_handler*grabber=NULL;
+	input_event_data queued;
+	input_ff_effect effect={
+		.type=FF_RUMBLE,
+		.id=-1,
+		.u.rumble={
+			.strong_magnitude=0x2000,
+			.weak_magnitude=0x1000,
+		},
+	};
+	input_dev*device;
+	int effect_owner;
+	bool device_registered=false,source_registered=false,owner_registered=false;
+	int r;
+	device=malloc(sizeof(*device));
+	if(unlikely(!device)){
+		evdev_test_check(false,"allocate the source-aware injection test device");
+		return;
+	}
+	memzero(device,sizeof(*device));
+	device->name="evdev-test-injection";
+	device->driver_data=&device_state;
+	device->output_event=evdev_test_inject_output;
+	r=input_set_capability(device,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(device,EV_REL,REL_X);
+	if(!r)r=input_set_abs_params(device,ABS_X,0,1024,0,0,1);
+	if(!r)r=input_set_capability(device,EV_MSC,MSC_SCAN);
+	if(!r)r=input_set_capability(device,EV_LED,LED_NUML);
+	if(!r)r=input_set_capability(device,EV_SND,0);
+	if(!r)r=input_set_capability(device,EV_REP,REP_DELAY);
+	if(!r)r=input_set_capability(device,EV_FF,FF_RUMBLE);
+	if(!r)r=input_set_capability(device,EV_PWR,0);
+	if(!r)r=input_ff_create(device,1);
+	evdev_test_check(r==0,"prepare all injected event classes");
+	if(r)goto cleanup;
+	device->ff->upload=evdev_test_inject_ff_upload;
+	device->ff->playback=evdev_test_inject_ff_playback;
+	if(!(r=input_register_device(device)))device_registered=true;
+	evdev_test_check(device_registered,"register the source-aware injection test device");
+	if(r)goto cleanup;
+	r=input_ff_upload(device,&effect,&effect_owner);
+	evdev_test_check(r==0&&effect.id==0,"upload an effect for effect-ID injection");
+	if(r)goto cleanup;
+	if(!(r=input_register_handler(&source)))source_registered=true;
+	if(!r&&!(r=input_register_handler(&owner)))owner_registered=true;
+	evdev_test_check(source_registered&&owner_registered,"register independent injecting and grabbing handlers");
+	if(r)goto cleanup;
+	if(!(r=input_grab_device(device,&owner)))grabber=&owner;
+	evdev_test_check(grabber==&owner,"grab the injection test device from another handler");
+	if(r)goto cleanup;
+	input_inject_event(device,&source,EV_KEY,KEY_A,1);
+	evdev_test_check(
+		source_state.events==0&&owner_state.events==0&&
+		!(device->keystate[KEY_A/64U]&BIT(KEY_A%64U))&&
+		input_fetch_events(device,&queued,1)==0,
+		"reject injection while another handler owns the grab"
+	);
+	input_inject_event(device,&owner,EV_KEY,KEY_A,1);
+	input_inject_event(device,&owner,EV_REL,REL_X,4);
+	input_inject_event(device,&owner,EV_ABS,ABS_X,321);
+	input_inject_event(device,&owner,EV_MSC,MSC_SCAN,0x55);
+	input_inject_event(device,&owner,EV_LED,LED_NUML,1);
+	input_inject_event(device,&owner,EV_SND,0,1);
+	input_inject_event(device,&owner,EV_REP,REP_DELAY,450);
+	input_inject_event(device,&owner,EV_FF,(unsigned)effect.id,3);
+	input_inject_event(device,&owner,EV_PWR,0,1);
+	evdev_test_check(
+		owner_state.events==9&&source_state.events==0&&
+		(device->keystate[KEY_A/64U]&BIT(KEY_A%64U))&&
+		device->absinfo[ABS_X].value==321&&device->rep[REP_DELAY]==450,
+		"inject key, relative, absolute, and state events through the grab owner"
+	);
+	evdev_test_check(
+		device_state.outputs[EV_MSC]==1&&device_state.outputs[EV_LED]==1&&
+		device_state.outputs[EV_SND]==1&&device_state.outputs[EV_REP]==1&&
+		device_state.outputs[EV_PWR]==1,
+		"forward injected output event classes to the input device"
+	);
+	evdev_test_check(
+		!input_test_capability(device,EV_FF,(unsigned)effect.id)&&
+		device_state.playbacks==1&&device_state.last_effect==(unsigned)effect.id&&
+		device_state.last_value==3,
+		"treat an injected force-feedback code as an effect ID"
+	);
+	(void)input_release_device(device,grabber);
+	grabber=NULL;
+	if(input_grab_device(device,&source)==0)grabber=&source;
+	input_inject_event(device,&source,EV_KEY,KEY_A,0);
+	evdev_test_check(
+		grabber==&source&&source_state.events==1&&source_state.last_type==EV_KEY&&
+		source_state.last_code==KEY_A&&source_state.last_value==0&&owner_state.events==9,
+		"accept injection from the handler that owns the grab"
+	);
+cleanup:
+	if(grabber)(void)input_release_device(device,grabber);
+	if(owner_registered)(void)input_unregister_handler(&owner);
+	if(source_registered)(void)input_unregister_handler(&source);
+	if(device_registered)(void)input_unregister_device(device);
+	else input_ff_destroy(device);
+	free(device);
+}
+
 static void evdev_test_repeat_keymap(void){
 	input_dev*device;
 	input_keymap_entry entry={
@@ -475,6 +633,7 @@ static int evdev_selftest(void){
 	evdev_test_masks();
 	evdev_test_clock_switch();
 	evdev_test_ioctl_capabilities();
+	evdev_test_event_injection();
 	evdev_test_repeat_keymap();
 	evdev_test_mt_slots();
 	evdev_test_force_feedback();
