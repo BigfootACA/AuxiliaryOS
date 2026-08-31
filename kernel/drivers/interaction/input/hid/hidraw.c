@@ -1,0 +1,533 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* HID raw device support adapted from Linux drivers/hid/hidraw.c. */
+
+#define TAG "hidraw"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<linux/hidraw.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/poll.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/mm/vma.h>
+#include<kernel/usb/usb.h>
+#include"hid.h"
+
+#define HIDRAW_MAJOR 245U
+#define HIDRAW_MAX_DEVICES 64U
+#define HIDRAW_BUFFER_SIZE 64U
+
+typedef struct hidraw_packet{
+	size_t length;
+	unsigned refs;
+	uint8_t data[];
+}hidraw_packet;
+
+typedef struct hidraw_client hidraw_client;
+
+struct hidraw_device{
+	hid_device*hid;
+	spinlock lock;
+	mutex io_lock;
+	wait_queue wait;
+	hidraw_client*clients;
+	unsigned minor;
+	unsigned refs;
+	char name[FILE_NAME_MAX];
+	char path[64];
+	bool connected;
+	bool registered;
+};
+
+struct hidraw_client{
+	hidraw_device*device;
+	hidraw_client*next;
+	mutex read_lock;
+	hidraw_packet*packets[HIDRAW_BUFFER_SIZE];
+	unsigned head;
+	unsigned tail;
+	bool revoked;
+};
+
+static spinlock hidraw_lock=spinlock_initiator;
+static hidraw_device*hidraw_devices[HIDRAW_MAX_DEVICES];
+
+static hidraw_packet*hidraw_packet_create(const uint8_t*data,size_t length){
+	hidraw_packet*packet;
+	if(unlikely(!data||!length||length>SIZE_MAX-sizeof(*packet)))return NULL;
+	if(unlikely(!(packet=malloc(sizeof(*packet)+length))))return NULL;
+	packet->length=length;
+	packet->refs=1;
+	memcpy(packet->data,data,length);
+	return packet;
+}
+
+static void hidraw_packet_put(hidraw_packet*packet){
+	if(packet&&__atomic_sub_fetch(&packet->refs,1,__ATOMIC_ACQ_REL)==0)free(packet);
+}
+
+static void hidraw_client_release(hidraw_client*client){
+	if(!client)return;
+	for(unsigned i=0;i<HIDRAW_BUFFER_SIZE;i++)hidraw_packet_put(client->packets[i]);
+	free(client);
+}
+
+static void hidraw_device_release(hidraw_device*device){
+	if(!device||device->connected||device->refs||device->registered)return;
+	spinlock_lock(&hidraw_lock);
+	if(device->minor<HIDRAW_MAX_DEVICES&&hidraw_devices[device->minor]==device)
+		hidraw_devices[device->minor]=NULL;
+	spinlock_unlock(&hidraw_lock);
+	free(device);
+}
+
+static int hidraw_open(file*fo,void*data){
+	hidraw_device*device=data;
+	hidraw_client*client;
+	if(unlikely(!fo||!device))return EINVAL;
+	if(unlikely(!(client=zalloc(sizeof(*client)))))return ENOMEM;
+	mutex_init(&client->read_lock,"hidraw-read");
+	spinlock_lock(&device->lock);
+	if(!device->connected){
+		spinlock_unlock(&device->lock),free(client);
+		return ENODEV;
+	}
+	client->device=device,client->next=device->clients,device->clients=client,device->refs++;
+	spinlock_unlock(&device->lock);
+	fo->private=client;
+	return 0;
+}
+
+static int hidraw_close(file*fo){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_device*device;
+	hidraw_client**at;
+	bool release=false;
+	if(!client||!(device=client->device))return EINVAL;
+	spinlock_lock(&device->lock);
+	for(at=&device->clients;*at&&*at!=client;at=&(*at)->next);
+	if(*at)*at=client->next;
+	if(device->refs)device->refs--;
+	release=!device->connected&&!device->refs&&!device->registered;
+	spinlock_unlock(&device->lock);
+	hidraw_client_release(client);
+	if(release)hidraw_device_release(device);
+	fo->private=NULL;
+	return 0;
+}
+
+static int hidraw_dequeue(file*fo,hidraw_packet**packet){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_device*device=client?client->device:NULL;
+	int r;
+	if(unlikely(!client||!device||!packet))return EINVAL;
+	spinlock_lock(&device->lock);
+	for(;;){
+		if(client->revoked){
+			spinlock_unlock(&device->lock);
+			return ENODEV;
+		}
+		if(client->head!=client->tail)break;
+		if(!device->connected||!device->hid){
+			spinlock_unlock(&device->lock);
+			return ENODEV;
+		}
+		if(has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled()){
+			spinlock_unlock(&device->lock);
+			return EAGAIN;
+		}
+		r=wait_queue_wait_guarded(&device->wait,&device->lock);
+		if(r){
+			spinlock_unlock(&device->lock);
+			return r;
+		}
+	}
+	*packet=client->packets[client->tail];
+	client->packets[client->tail]=NULL;
+	client->tail=(client->tail+1U)%HIDRAW_BUFFER_SIZE;
+	spinlock_unlock(&device->lock);
+	return 0;
+}
+
+static int hidraw_read(file*fo,void*buffer,size_t length,size_t*read_count){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_packet*packet=NULL;
+	int r;
+	if(unlikely(!client||!read_count||(!buffer&&length)))return EINVAL;
+	*read_count=0;
+	if((r=mutex_lock(&client->read_lock))!=0)return r;
+	if((r=hidraw_dequeue(fo,&packet))!=0){
+		mutex_unlock(&client->read_lock);
+		return r;
+	}
+	if(length){
+		*read_count=MIN(length,packet->length);
+		memcpy(buffer,packet->data,*read_count);
+	}
+	hidraw_packet_put(packet);
+	mutex_unlock(&client->read_lock);
+	return 0;
+}
+
+static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t length,size_t*read_count){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_device*device=client?client->device:NULL;
+	hidraw_packet*packet=NULL;
+	hidraw_packet*queued;
+	unsigned tail;
+	int r;
+	if(unlikely(!client||!device||!mm||!buffer||!read_count))return EINVAL;
+	*read_count=0;
+	if((r=mutex_lock(&client->read_lock))!=0)return r;
+	spinlock_lock(&device->lock);
+	for(;;){
+		if(client->revoked){
+			r=ENODEV;
+			goto unlock;
+		}
+		if(client->head!=client->tail)break;
+		if(!device->connected||!device->hid){
+			r=ENODEV;
+			goto unlock;
+		}
+		if(has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled()){
+			r=EAGAIN;
+			goto unlock;
+		}
+		if((r=wait_queue_wait_guarded(&device->wait,&device->lock))!=0)goto unlock;
+	}
+	tail=client->tail;
+	queued=client->packets[tail];
+	*read_count=MIN(length,queued->length);
+	spinlock_unlock(&device->lock);
+	if(*read_count&&mm_copy_to_user(mm,buffer,queued->data,*read_count)!=0){
+		*read_count=0;
+		r=EFAULT;
+		goto out;
+	}
+	spinlock_lock(&device->lock);
+	packet=client->packets[tail];
+	client->packets[tail]=NULL;
+	client->tail=(client->tail+1U)%HIDRAW_BUFFER_SIZE;
+	spinlock_unlock(&device->lock);
+	r=0;
+	goto out;
+	unlock:
+		spinlock_unlock(&device->lock);
+	out:
+	hidraw_packet_put(packet);
+	mutex_unlock(&client->read_lock);
+	return r;
+}
+
+static int hidraw_send_report(hidraw_client*client,uint8_t*copy,size_t length,size_t*writes){
+	hidraw_device*device=client?client->device:NULL;
+	int r;
+	if(unlikely(!client||!device||!copy||!writes))return EINVAL;
+	*writes=0;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
+	if((r=mutex_lock(&device->io_lock))!=0)return r;
+	spinlock_lock(&device->lock);
+	if(client->revoked||!device->connected||!device->hid)r=ENODEV;
+	else r=0;
+	spinlock_unlock(&device->lock);
+	if(!r){
+		size_t actual=0;
+		r=usbhid_raw_request(device->hid,copy[0],copy,length,HID_OUTPUT_REPORT,false,&actual);
+		if(!r)*writes=actual;
+	}
+	mutex_unlock(&device->io_lock);
+	return r;
+}
+
+static int hidraw_write(file*fo,const void*buffer,size_t length,size_t*writes){
+	hidraw_client*client=fo?fo->private:NULL;
+	uint8_t*copy;
+	int r;
+	if(unlikely(!writes||(!buffer&&length)))return EINVAL;
+	*writes=0;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
+	if(!(copy=malloc(length)))return ENOMEM;
+	memcpy(copy,buffer,length);
+	r=hidraw_send_report(client,copy,length,writes);
+	free(copy);
+	return r;
+}
+
+static int hidraw_write_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t length,size_t*writes){
+	hidraw_client*client=fo?fo->private:NULL;
+	uint8_t*copy;
+	int r;
+	if(unlikely(!mm||!buffer||!writes))return EINVAL;
+	*writes=0;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
+	if(!(copy=malloc(length)))return ENOMEM;
+	if(mm_copy_from_user(mm,copy,buffer,length)!=0)r=EFAULT;
+	else r=hidraw_send_report(client,copy,length,writes);
+	free(copy);
+	return r;
+}
+
+static uint32_t hidraw_poll(file*fo,poll_table*table){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_device*device=client?client->device:NULL;
+	uint32_t mask=POLLOUT|POLLWRNORM;
+	if(!client||!device)return POLLNVAL;
+	poll_wait_key(fo,&device->wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
+	spinlock_lock(&device->lock);
+	if(client->head!=client->tail)mask|=POLLIN|POLLRDNORM;
+	if(client->revoked||!device->connected)mask|=POLLERR|POLLHUP;
+	spinlock_unlock(&device->lock);
+	return mask;
+}
+
+static int hidraw_copy_string(
+	hid_device*hid,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
+	const char*string;
+	size_t available;
+	size_t length=_IOC_SIZE(action);
+	switch(_IOC_NR(action)){
+		case 0x04U:string=hid->name;break;
+		case 0x05U:string=hid->phys;break;
+		case 0x08U:string="";break;
+		default:return EINVAL;
+	}
+	available=strlen(string)+1U;
+	length=MIN(length,available);
+	if(length&&(!mm||!value||mm_copy_to_user(mm,(uintn_t)value,string,length)!=0))return EFAULT;
+	if(result)*result=(intn_t)length;
+	return 0;
+}
+
+static int hidraw_report_ioctl(
+	hid_device*hid,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
+	unsigned number=_IOC_NR(action);
+	unsigned report_type;
+	size_t length=_IOC_SIZE(action);
+	size_t actual=0;
+	uint8_t*buffer;
+	bool get;
+	int r;
+	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
+	if(!mm||!value)return EFAULT;
+	switch(number){
+		case 0x06U:report_type=HID_FEATURE_REPORT,get=false;break;
+		case 0x07U:report_type=HID_FEATURE_REPORT,get=true;break;
+		case 0x09U:report_type=HID_INPUT_REPORT,get=false;break;
+		case 0x0aU:report_type=HID_INPUT_REPORT,get=true;break;
+		case 0x0bU:report_type=HID_OUTPUT_REPORT,get=false;break;
+		case 0x0cU:report_type=HID_OUTPUT_REPORT,get=true;break;
+		default:return EINVAL;
+	}
+	if(!(buffer=zalloc(length)))return ENOMEM;
+	if(get)r=mm_copy_from_user(mm,buffer,value,1U);
+	else r=mm_copy_from_user(mm,buffer,value,length);
+	if(r){
+		r=EFAULT;
+		goto out;
+	}
+	r=usbhid_raw_request(hid,buffer[0],buffer,length,report_type,get,&actual);
+	if(r)goto out;
+	actual=MIN(actual,length);
+	if(get&&actual&&mm_copy_to_user(mm,value,buffer,actual)!=0){
+		r=EFAULT;
+		goto out;
+	}
+	if(result)*result=(intn_t)actual;
+out:
+	free(buffer);
+	return r;
+}
+
+static int hidraw_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_t*result){
+	hidraw_client*client=fo?fo->private:NULL;
+	hidraw_device*device=client?client->device:NULL;
+	hid_device*hid;
+	int r=0;
+	if(result)*result=0;
+	if(unlikely(!client||!device))return EINVAL;
+	if((r=mutex_lock(&device->io_lock))!=0)return r;
+	spinlock_lock(&device->lock);
+	hid=device->hid;
+	if(client->revoked||!hid){
+		spinlock_unlock(&device->lock);
+		r=ENODEV;
+		goto out;
+	}
+	spinlock_unlock(&device->lock);
+	if(_IOC_TYPE(action)!='H'){
+		r=EINVAL;
+		goto out;
+	}
+	if(_IOC_NR(action)==0||_IOC_NR(action)>HIDIOCTL_LAST){
+		r=ENOTTY;
+		goto out;
+	}
+	if(action==HIDIOCGRDESCSIZE){
+		uint32_t size=(uint32_t)hid->report_descriptor_length;
+		if(!mm||!value){
+			r=EFAULT;
+			goto out;
+		}
+		r=mm_copy_to_user(mm,(uintn_t)value,&size,sizeof(size))?EFAULT:0;
+		goto out;
+	}
+	if(action==HIDIOCGRDESC){
+		uint32_t descriptor_size;
+		if(!mm||!value){
+			r=EFAULT;
+			goto out;
+		}
+		if(mm_copy_from_user(mm,&descriptor_size,value,sizeof(descriptor_size))!=0){
+			r=EFAULT;
+			goto out;
+		}
+		if(descriptor_size>HID_MAX_DESCRIPTOR_SIZE-1U){
+			r=EINVAL;
+			goto out;
+		}
+		descriptor_size=MIN(descriptor_size,(uint32_t)hid->report_descriptor_length);
+		r=mm_copy_to_user(
+			mm,(uintn_t)value+offsetof(struct hidraw_report_descriptor,value),
+			hid->report_descriptor,descriptor_size
+		);
+		if(r)r=EFAULT;
+		goto out;
+	}
+	if(action==HIDIOCGRAWINFO){
+		struct hidraw_devinfo info={
+			.bustype=BUS_USB,
+			.vendor=(int16_t)usb_get_le16(&hid->interface->udev->descriptor.idVendor),
+			.product=(int16_t)usb_get_le16(&hid->interface->udev->descriptor.idProduct),
+		};
+		if(!mm||!value){
+			r=EFAULT;
+			goto out;
+		}
+		r=mm_copy_to_user(mm,(uintn_t)value,&info,sizeof(info))?EFAULT:0;
+		goto out;
+	}
+	if(action==HIDIOCREVOKE){
+		if(value){
+			r=EINVAL;
+			goto out;
+		}
+		spinlock_lock(&device->lock);
+		client->revoked=true;
+		spinlock_unlock(&device->lock);
+		wait_queue_wake(&device->wait);
+		r=0;
+		goto out;
+	}
+	if(_IOC_DIR(action)==_IOC_READ)r=hidraw_copy_string(hid,action,value,mm,result);
+	else if(_IOC_DIR(action)==(_IOC_READ|_IOC_WRITE))r=hidraw_report_ioctl(hid,action,value,mm,result);
+	else r=EINVAL;
+out:
+	mutex_unlock(&device->io_lock);
+	return r;
+}
+
+static const file_operations hidraw_ops={
+	.open=hidraw_open,
+	.close=hidraw_close,
+	.read=hidraw_read,
+	.write=hidraw_write,
+	.read_user=hidraw_read_user,
+	.write_user=hidraw_write_user,
+	.ioctl=hidraw_ioctl,
+	.poll=hidraw_poll,
+};
+
+int hidraw_connect(hid_device*hid){
+	hidraw_device*device;
+	int r=ENOSPC;
+	if(unlikely(!hid||!hid->interface))return EINVAL;
+	if(unlikely(!(device=zalloc(sizeof(*device)))))return ENOMEM;
+	spinlock_init(&device->lock),mutex_init(&device->io_lock,"hidraw-io");
+	device->wait=wait_queue_initiator("hidraw");
+	device->hid=hid,device->connected=true;
+	spinlock_lock(&hidraw_lock);
+	for(unsigned i=0;i<HIDRAW_MAX_DEVICES;i++)if(!hidraw_devices[i]){
+		device->minor=i,hidraw_devices[i]=device,r=0;
+		break;
+	}
+	spinlock_unlock(&hidraw_lock);
+	if(r){
+		free(device);
+		return r;
+	}
+	snprintf(device->path,sizeof(device->path),"hidraw%u",device->minor);
+	strlcpy(device->name,device->path,sizeof(device->name));
+	r=devfs_register(
+		device->path,FILE_CHAR,makedev(HIDRAW_MAJOR,device->minor),
+		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH,&hidraw_ops,device
+	);
+	if(r){
+		spinlock_lock(&hidraw_lock),hidraw_devices[device->minor]=NULL,spinlock_unlock(&hidraw_lock);
+		free(device);
+		return r;
+	}
+	device->registered=true;
+	hid->hidraw=device;
+	return 0;
+}
+
+void hidraw_disconnect(hid_device*hid){
+	hidraw_device*device=hid?hid->hidraw:NULL;
+	bool release=false;
+	int r;
+	if(!device)return;
+	if(mutex_lock_uninterruptible(&device->io_lock)!=0)return;
+	spinlock_lock(&device->lock);
+	device->connected=false,device->hid=NULL;
+	wait_queue_wake(&device->wait);
+	spinlock_unlock(&device->lock);
+	do{
+		r=devfs_unregister(device->path,FILE_CHAR,makedev(HIDRAW_MAJOR,device->minor));
+		if(r==EBUSY)task_yield();
+	}while(r==EBUSY);
+	spinlock_lock(&device->lock);
+	device->registered=r!=0&&r!=ENODEV;
+	release=!device->refs&&!device->registered;
+	spinlock_unlock(&device->lock);
+	mutex_unlock(&device->io_lock);
+	hid->hidraw=NULL;
+	if(r&&r!=ENODEV)log_warn("%s: hidraw unregister failed: %s",hid->name,strerror(r));
+	if(release)hidraw_device_release(device);
+}
+
+void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length){
+	hidraw_device*device=hid?hid->hidraw:NULL;
+	hidraw_packet*packet;
+	bool queued=false;
+	if(!device||!data||!length)return;
+	if(!(packet=hidraw_packet_create(data,length)))return;
+	spinlock_lock(&device->lock);
+	for(hidraw_client*client=device->clients;client;client=client->next){
+		unsigned next=(client->head+1U)%HIDRAW_BUFFER_SIZE;
+		if(client->revoked||next==client->tail)continue;
+		if(__atomic_load_n(&packet->refs,__ATOMIC_RELAXED)==UINT_MAX)continue;
+		__atomic_add_fetch(&packet->refs,1,__ATOMIC_RELAXED);
+		client->packets[client->head]=packet;
+		client->head=next;
+		queued=true;
+	}
+	if(queued)wait_queue_wake(&device->wait);
+	spinlock_unlock(&device->lock);
+	hidraw_packet_put(packet);
+}
