@@ -4,6 +4,7 @@
 #include"input-options.h"
 #include"desktop-list.h"
 #include"desktop-tabs.h"
+#include"launcher-apps.h"
 #include"lock.h"
 #include"icons.h"
 #include"wallpaper.h"
@@ -28,7 +29,6 @@
 #include<time.h>
 #include<unistd.h>
 
-#define SHELL_MAX_APPS 16U
 #define SHELL_INITIAL_DESKTOPS 8U
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS 8U
@@ -36,7 +36,6 @@
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
 #define SHELL_LAUNCHER_WIDTH 360U
 #define SHELL_LAUNCHER_HEIGHT 384U
-#define SHELL_LAUNCHER_TILES SHELL_MAX_APPS
 #define SHELL_LAUNCHER_X 8
 #define SHELL_LAUNCHER_PAD 8
 #define SHELL_QUERY_MAX 32U
@@ -48,11 +47,6 @@
 #define SHELL_TASK_MAX_WIDTH 160U
 #define SHELL_TASK_GAP 4U
 #define SHELL_TASK_PAGE_WIDTH 28U
-
-typedef struct shell_app{
-	const char*name;
-	const char*program;
-}shell_app;
 
 typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
@@ -126,8 +120,7 @@ typedef struct shell_state{
 	lv_obj_t*search_field;
 	lv_obj_t*search_hint;
 	char search_query[SHELL_QUERY_MAX+1];
-	size_t filtered_apps[SHELL_MAX_APPS];
-	size_t filtered_count;
+	desktop_shell_launcher_apps apps;
 	desktop_shell_desktop_list desktops;
 	desktop_shell_desktop_list desktop_scratch;
 	size_t active_desktop;
@@ -160,8 +153,6 @@ typedef struct shell_state{
 	bool ctrl_pressed;
 	bool meta_pressed;
 	bool shift_pressed;
-	shell_app apps[SHELL_MAX_APPS];
-	size_t app_count;
 	desktop_shell_input_specs pending_inputs;
 }shell_state;
 
@@ -204,7 +195,8 @@ typedef struct shell_taskbar_layout{
 	bool paged;
 }shell_taskbar_layout;
 
-static shell_launcher_tile shell_launcher_tiles[SHELL_LAUNCHER_TILES];
+static shell_launcher_tile*shell_launcher_tiles;
+static size_t shell_launcher_tile_capacity;
 static size_t shell_launcher_tile_count;
 static bool shell_launcher_painted;
 static shell_launcher_press_kind shell_launcher_press;
@@ -217,7 +209,10 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 static void shell_set_launcher_open(shell_state*state,bool open);
 
-static const shell_app shell_default_apps[]={
+static const struct{
+	const char*name;
+	const char*program;
+}shell_default_apps[]={
 	{"Terminal","/bin/terminal"},
 	{"Files","/bin/file-manager"},
 	{"Settings","/bin/settings"},
@@ -226,6 +221,40 @@ static const shell_app shell_default_apps[]={
 	{"Calculator","/bin/calculator"},
 	{"Image Viewer","/bin/image-viewer"},
 };
+
+static int shell_seed_apps(shell_state*state){
+	for(size_t index=0;index<ARRAY_SIZE(shell_default_apps);index++)
+		if(desktop_shell_launcher_apps_add(
+			&state->apps,shell_default_apps[index].name,shell_default_apps[index].program
+		)<0)return -1;
+	return 0;
+}
+
+static int shell_launcher_tiles_reserve(size_t required){
+	shell_launcher_tile*tiles;
+	size_t capacity;
+	if(required<=shell_launcher_tile_capacity)return 0;
+	capacity=shell_launcher_tile_capacity?:16U;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){capacity=required;break;}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*tiles)){errno=EOVERFLOW;return -1;}
+	if(!(tiles=calloc(capacity,sizeof(*tiles))))return -1;
+	if(shell_launcher_tile_count)
+		memcpy(tiles,shell_launcher_tiles,shell_launcher_tile_count*sizeof(*tiles));
+	free(shell_launcher_tiles);
+	shell_launcher_tiles=tiles,shell_launcher_tile_capacity=capacity;
+	return 0;
+}
+
+static void shell_clear_apps(shell_state*state){
+	if(state)desktop_shell_launcher_apps_clear(&state->apps);
+	free(shell_launcher_tiles);
+	shell_launcher_tiles=NULL;
+	shell_launcher_tile_capacity=0;
+	shell_launcher_tile_count=0;
+}
 
 static void shell_harden_chrome(lv_obj_t*obj){
 	if(!obj)return;
@@ -819,6 +848,7 @@ static void shell_usage(const char*name){
 		"  -s, --socket=PATH        window-manager socket (default: %s)\n"
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
+		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
 		"  -m, --mode=MODE          auto, desktop, or mobile\n"
 		"  -t, --theme=THEME        dark, light, or high-contrast\n"
 		"      --nav=MODE           buttons or gestures\n"
@@ -1073,28 +1103,8 @@ static int shell_ensure_ime(shell_state*state){
 	);
 }
 
-static bool shell_name_matches(const char*name,const char*query){
-	if(!query[0])return true;
-	for(size_t start=0;name[start];start++){
-		size_t offset=0;
-		while(query[offset]&&name[start+offset]){
-			unsigned char a=(unsigned char)name[start+offset];
-			unsigned char b=(unsigned char)query[offset];
-			if(a>='A'&&a<='Z')a=(unsigned char)(a-'A'+'a');
-			if(b>='A'&&b<='Z')b=(unsigned char)(b-'A'+'a');
-			if(a!=b)break;
-			offset++;
-		}
-		if(!query[offset])return true;
-	}
-	return false;
-}
-
 static void shell_filter_apps(shell_state*state){
-	state->filtered_count=0;
-	for(size_t index=0;index<state->app_count;index++)
-		if(shell_name_matches(state->apps[index].name,state->search_query))
-			state->filtered_apps[state->filtered_count++]=index;
+	desktop_shell_launcher_apps_filter(&state->apps,state->search_query);
 }
 
 static void shell_seed_notifs(shell_state*state){
@@ -1189,9 +1199,9 @@ static void shell_start_app(const char*program){
 		_exit(127);
 	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-		for(size_t index=0;index<shell_main.app_count;index++)
-			if(shell_main.apps[index].program==program){
-				shell_go_app(&shell_main,0,shell_main.apps[index].name);
+		for(size_t index=0;index<shell_main.apps.count;index++)
+			if(!strcmp(shell_main.apps.items[index].program,program)){
+				shell_go_app(&shell_main,0,shell_main.apps.items[index].name);
 				break;
 			}
 	}
@@ -2247,9 +2257,9 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_flex_align(
 		grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START
 	);
-	for(size_t index=0;index<state->filtered_count;index++){
-		size_t app_index=state->filtered_apps[index];
-		const lv_image_dsc_t*icon=shell_icon_for_program(state->apps[app_index].program);
+	for(size_t index=0;index<state->apps.filtered_count;index++){
+		size_t app_index=state->apps.filtered[index];
+		const lv_image_dsc_t*icon=shell_icon_for_program(state->apps.items[app_index].program);
 		lv_obj_t*app_btn=lv_button_create(grid);
 		lv_obj_t*caption;
 		int32_t label_w=(int32_t)(cell>12?cell-12:cell);
@@ -2268,7 +2278,7 @@ static void shell_build_mobile_home(shell_state*state){
 		);
 		lv_obj_set_style_bg_opa(app_btn,LV_OPA_COVER,0);
 		lv_obj_set_style_bg_color(
-			app_btn,shell_app_color(state->apps[app_index].program,state->theme.accent),0
+			app_btn,shell_app_color(state->apps.items[app_index].program,state->theme.accent),0
 		);
 		shell_harden_chrome(app_btn);
 		if(icon){
@@ -2276,20 +2286,20 @@ static void shell_build_mobile_home(shell_state*state){
 			lv_image_set_src(img,icon);
 		}else{
 			lv_obj_t*glyph=lv_label_create(app_btn);
-			aux_lv_label_setup_ttf(glyph,aux_lv_font_large(),24,shell_app_glyph(state->apps[app_index].program));
+			aux_lv_label_setup_ttf(glyph,aux_lv_font_large(),24,shell_app_glyph(state->apps.items[app_index].program));
 			lv_obj_set_style_text_color(glyph,lv_color_hex(0xffffff),0);
 		}
 		caption=lv_label_create(app_btn);
 		aux_lv_label_setup_ttf(
-			caption,aux_lv_font_small(),label_w,gui_i18n_tr(state->apps[app_index].name)
+			caption,aux_lv_font_small(),label_w,gui_i18n_tr(state->apps.items[app_index].name)
 		);
 		lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(caption,lv_color_hex(0xffffff),0);
 		lv_obj_add_event_cb(
-			app_btn,shell_launch,LV_EVENT_CLICKED,(void*)state->apps[app_index].program
+			app_btn,shell_launch,LV_EVENT_CLICKED,(void*)state->apps.items[app_index].program
 		);
 	}
-	if(!state->filtered_count){
+	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
 		lv_obj_align(empty,LV_ALIGN_CENTER,0,0);
@@ -2318,26 +2328,26 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	shell_stop_display_refresh(state->launcher);
 	fprintf(
 		stderr,"desktop-shell: launcher rebuild count=%zu cell=%u\n",
-		state->filtered_count,cell
+		state->apps.filtered_count,cell
 	);
 	shell_launcher_tile_count=0;
-	for(size_t index=0;index<state->filtered_count;index++){
-		size_t app_index=state->filtered_apps[index];
+	for(size_t index=0;index<state->apps.filtered_count;index++){
+		size_t app_index=state->apps.filtered[index];
 		uint32_t col=index%columns;
 		uint32_t row=index/columns;
 		int32_t x=(int32_t)(pad+col*(cell+gap));
 		int32_t y=(int32_t)(pad+row*(tile_h+gap));
-		if(shell_launcher_tile_count<SHELL_LAUNCHER_TILES){
+		if(shell_launcher_tile_count<shell_launcher_tile_capacity){
 			shell_launcher_tile*tile=&shell_launcher_tiles[shell_launcher_tile_count++];
-			const char*name=gui_i18n_tr(state->apps[app_index].name);
-			const char*gch=shell_app_glyph(state->apps[app_index].program);
+			const char*name=gui_i18n_tr(state->apps.items[app_index].name);
+			const char*gch=shell_app_glyph(state->apps.items[app_index].program);
 			tile->x=x;
 			tile->y=y;
 			tile->w=(int32_t)cell;
 			tile->h=(int32_t)tile_h;
-			tile->program=state->apps[app_index].program;
+			tile->program=state->apps.items[app_index].program;
 			tile->pixel=shell_color_bgra(
-				shell_app_color(state->apps[app_index].program,state->theme.accent)
+				shell_app_color(state->apps.items[app_index].program,state->theme.accent)
 			);
 			tile->glyph[0]=gch&&gch[0]?gch[0]:'?';
 			tile->glyph[1]=0;
@@ -2346,7 +2356,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 			tile->caption[sizeof(tile->caption)-1]=0;
 		}
 	}
-	if(!state->filtered_count){
+	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->launcher);
 		lv_obj_set_pos(empty,8,8);
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
@@ -2870,6 +2880,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 static int shell_invalid_options(const char*name){
 	shell_usage(name);
 	shell_close_inputs(&shell_main);
+	shell_clear_apps(&shell_main);
 	return 2;
 }
 
@@ -2886,6 +2897,7 @@ int main(int argc,char**argv){
 		{"socket",required_argument,NULL,'s'},
 		{"input",required_argument,NULL,'i'},
 		{"input-display",required_argument,NULL,SHELL_OPT_INPUT_DISPLAY},
+		{"app",required_argument,NULL,'a'},
 		{"mode",required_argument,NULL,'m'},
 		{"theme",required_argument,NULL,'t'},
 		{"dpi",required_argument,NULL,SHELL_OPT_DPI},
@@ -2911,7 +2923,18 @@ int main(int argc,char**argv){
 	shell_prefs_init(&cutout_prefs);
 	shell_main.active_task=SIZE_MAX;
 	shell_main.task_page_follow_active=true;
-	while((option=getopt_long(argc,argv,"d:s:i:m:t:h",options,NULL))!=-1)switch(option){
+	if(shell_seed_apps(&shell_main)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: applications: %s\n",strerror(errno));
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
+	while((option=getopt_long(argc,argv,"a:d:s:i:m:t:h",options,NULL))!=-1)switch(option){
+	case 'a':
+		if(desktop_shell_launcher_apps_add_spec(&shell_main.apps,optarg)<0)
+			return shell_invalid_options(argv[0]);
+		break;
 	case 'd':
 		if(shell_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0)
 			return shell_invalid_options(argv[0]);
@@ -2957,6 +2980,7 @@ int main(int argc,char**argv){
 	case 'h':
 		shell_usage(argv[0]);
 		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
 		return 0;
 	default:return shell_invalid_options(argv[0]);
 	}
@@ -2976,17 +3000,28 @@ int main(int argc,char**argv){
 	shell_main.output=output;
 	shell_main.socket_path=socket_path;
 	shell_main.once=once;
-	shell_main.app_count=sizeof(shell_default_apps)/sizeof(shell_default_apps[0]);
-	for(size_t index=0;index<shell_main.app_count;index++)
-		shell_main.apps[index]=shell_default_apps[index];
+	if(shell_launcher_tiles_reserve(shell_main.apps.count)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: applications: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
 	if(signal(SIGINT,shell_signal)==SIG_ERR||signal(SIGTERM,shell_signal)==SIG_ERR){
+		saved=errno;
 		fprintf(stderr,"desktop-shell: signal: %s\n",strerror(errno));
 		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
+		errno=saved;
 		return 1;
 	}
 	if(shell_open(&shell_main)<0){
+		saved=errno;
 		fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
 		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
+		errno=saved;
 		return 1;
 	}
 	/*
@@ -3003,6 +3038,7 @@ int main(int argc,char**argv){
 		shell_main.window=NULL;
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
 		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
+		shell_clear_apps(&shell_main);
 		errno=saved;
 		return 1;
 	}
@@ -3070,5 +3106,6 @@ int main(int argc,char**argv){
 	aux_lv_window_destroy(shell_main.window);
 	desktop_shell_desktop_list_clear(&shell_main.desktops);
 	desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
+	shell_clear_apps(&shell_main);
 	return result;
 }

@@ -3,6 +3,7 @@
 #include"../input-options.h"
 #include"../desktop-list.h"
 #include"../desktop-tabs.h"
+#include"../launcher-apps.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<stdio.h>
@@ -758,6 +759,34 @@ static void test_desktop_tabs(void){
 		"small desktop registries keep direct unpaged tabs");
 }
 
+static void test_launcher_apps(void){
+	desktop_shell_launcher_apps apps={0};
+	char name[32],program[48];
+	for(size_t index=0;index<64;index++){
+		(void)snprintf(name,sizeof(name),"Application %zu",index);
+		(void)snprintf(program,sizeof(program),"/bin/application-%zu",index);
+		check(desktop_shell_launcher_apps_add(&apps,name,program)==0,
+			"launcher registry grows beyond the former sixteen-application limit");
+	}
+	check(apps.count==64&&apps.capacity>=apps.count&&
+		!strcmp(apps.items[63].name,"Application 63"),
+		"dynamic launcher registry preserves every application entry");
+	check(desktop_shell_launcher_apps_add_spec(
+		&apps,"Application 63=/bin/replacement"
+	)==0&&apps.count==64&&!strcmp(apps.items[63].program,"/bin/replacement"),
+		"launcher application specifications replace matching names deterministically");
+	desktop_shell_launcher_apps_filter(&apps,"TiOn 6");
+	check(apps.filtered_count==5&&apps.filtered[0]==6&&apps.filtered[4]==63,
+		"launcher search filters the complete dynamic application registry");
+	errno=0;
+	check(desktop_shell_launcher_apps_add_spec(&apps,"invalid")==-1&&
+		errno==EINVAL&&apps.count==64,
+		"launcher registry rejects malformed application specifications without mutation");
+	desktop_shell_launcher_apps_clear(&apps);
+	check(!apps.items&&!apps.filtered&&!apps.count&&!apps.capacity,
+		"launcher registry cleanup releases all owned application state");
+}
+
 int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
@@ -775,6 +804,7 @@ int main(void){
 	test_input_options();
 	test_desktop_list();
 	test_desktop_tabs();
+	test_launcher_apps();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
