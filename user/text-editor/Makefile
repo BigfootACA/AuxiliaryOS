@@ -13,6 +13,7 @@ target-user-text-editor += $(O)/user/text-editor/accessibility.c.o
 $(O)/user/text-editor/builtin.a: $(target-user-text-editor)
 
 target-user-text-editor-app += $(O)/user/text-editor/main.c.o
+target-user-text-editor-app += $(O)/user/gui/wm-client.c.o
 $(O)/user/text-editor.elf: \
 	$(target-user-text-editor-app) \
 	$(O)/user/text-editor/builtin.a \

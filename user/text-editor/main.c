@@ -3,6 +3,7 @@
 #include"text-editor-private.h"
 #include<gui/i18n.h>
 #include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<limits.h>
@@ -11,6 +12,25 @@
 #include<string.h>
 
 static gui_text_editor text_editor_main_editor;
+
+static int text_editor_wm_socket(unsigned output,char*path,size_t length){
+	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
+		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static void text_editor_sync_ime(
+	const gui_text_editor*editor,const gui_window_client*client,
+	const char*socket_path,bool*visible
+){
+	bool requested=editor&&editor->focused&&!editor->quit_requested&&
+		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD;
+	if(!client||!visible||requested==*visible)return;
+	if(requested)(void)gui_wm_client_ime_show(socket_path,client->info.id);
+	else (void)gui_wm_client_ime_hide(socket_path);
+	*visible=requested;
+}
 
 static int text_editor_window_load(
 	void*opaque,const char*path,char**data,size_t*length,size_t limit
@@ -212,20 +232,26 @@ int main(int argc,char**argv){
 	gui_window_create_options options;
 	const gui_font*font=gui_font_builtin();
 	const char*path=NULL;
+	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
 	unsigned output=0;
 	uint32_t format;
 	int parsed,result=1,saved=0;
-	bool editor_initialized=false,window_open=false;
+	bool editor_initialized=false,window_open=false,ime_visible=false;
 	text_editor_accessibility*accessibility=NULL;
 	gui_text_editor*editor=&text_editor_main_editor;
 	parsed=text_editor_parse_options(argc,argv,&output,&path);
 	if(parsed>0)return 0;
 	if(parsed<0){text_editor_usage(argv[0]);return 2;}
+	if(text_editor_wm_socket(output,wm_socket,sizeof(wm_socket))<0){
+		fprintf(stderr,"text-editor: %s\n",strerror(errno));
+		return 1;
+	}
 	(void)gui_i18n_sync_prefs(NULL);
 	gui_window_client_init(&client);
 	gui_theme_default(&theme);
 	if(gui_text_editor_init(editor,&text_editor_window_backend,&client)<0){saved=errno;goto out;}
 	editor_initialized=true;
+	editor->focused=false;
 	if(!(accessibility=calloc(1,sizeof(*accessibility)))||
 		text_editor_accessibility_init(accessibility)<0){saved=errno?:ENOMEM;goto out;}
 	if(text_editor_open_initial(editor,path)<0){saved=errno;goto out;}
@@ -280,6 +306,7 @@ int main(int argc,char**argv){
 		);
 		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 			if(event_result<0){saved=errno;break;}
+			text_editor_sync_ime(editor,&client,wm_socket,&ime_visible);
 			if(event_result>0&&!editor->quit_requested&&text_editor_draw(
 				editor,&client,&canvas,font,&theme,accessibility
 			)<0){saved=errno;break;}
@@ -293,12 +320,14 @@ int main(int argc,char**argv){
 			editor,&event,canvas.width,canvas.height,font
 		);
 		if(event_result<0){saved=errno;break;}
+		text_editor_sync_ime(editor,&client,wm_socket,&ime_visible);
 		if(event_result>0&&!editor->quit_requested&&text_editor_draw(
 			editor,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno;break;}
 	}
 	if(!saved)result=0;
 out:
+	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(client.created&&gui_window_client_destroy(&client)<0&&!saved)saved=errno;
 	if(window_open&&gui_window_client_close(&client)<0&&!saved)saved=errno;
 	if(accessibility){
