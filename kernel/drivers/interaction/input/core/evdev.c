@@ -28,6 +28,7 @@ static spinlock evdev_registry_lock=spinlock_initiator;
 static int evdev_open(file*fo,void*data){
 	evdev_device*device=data;
 	evdev_client*client;
+	uintn_t flags;
 	if(!fo||!device)return EINVAL;
 	if(!(client=zalloc(sizeof(*client))))return ENOMEM;
 	client->device=device;
@@ -35,9 +36,9 @@ static int evdev_open(file*fo,void*data){
 	client->clock_available=true;
 	spinlock_init(&client->lock);
 	client->wait=wait_queue_initiator("evdev-client");
-	spinlock_lock(&device->lock);
+	flags=spinlock_lock_irqsave(&device->lock);
 	if(device->disconnected||!device->input){
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,flags);
 		free(client);
 		return ENODEV;
 	}
@@ -45,7 +46,7 @@ static int evdev_open(file*fo,void*data){
 	client->next=device->clients;
 	device->clients=client;
 	fo->private=client;
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return 0;
 }
 
@@ -54,9 +55,10 @@ static int evdev_close(file*fo){
 	evdev_device*device;
 	evdev_client**at;
 	input_dev*input=NULL;
+	uintn_t device_flags,client_flags;
 	if(!client||!(device=client->device))return EINVAL;
 	fo->private=NULL;
-	spinlock_lock(&device->lock);
+	device_flags=spinlock_lock_irqsave(&device->lock);
 	for(at=&device->clients;*at&&*at!=client;at=&(*at)->next);
 	if(*at==client)*at=client->next;
 	if(device->grab==client){
@@ -64,11 +66,11 @@ static int evdev_close(file*fo){
 		if(device->input)input_release_device(device->input,&evdev_handler);
 	}
 	if(device->input&&input_device_get(device->input)==0)input=device->input;
-	spinlock_lock(&client->lock);
+	client_flags=spinlock_lock_irqsave(&client->lock);
 	client->revoked=true;
+	spinlock_unlock_irqrestore(&client->lock,client_flags);
+	spinlock_unlock_irqrestore(&device->lock,device_flags);
 	wait_queue_wake(&client->wait);
-	spinlock_unlock(&client->lock);
-	spinlock_unlock(&device->lock);
 	if(input){
 		input_ff_flush(input,client);
 		input_device_put(input);
@@ -83,34 +85,35 @@ static int evdev_read(file*fo,void*buffer,size_t length,size_t*done){
 	evdev_client*client=fo?fo->private:NULL;
 	evdev_event events[16];
 	size_t limit,count;
+	uintn_t flags;
 	int r;
 	if(!client||!done||(!buffer&&length))return EINVAL;
 	*done=0;
 	if(!length){
-		spinlock_lock(&client->lock);
+		flags=spinlock_lock_irqsave(&client->lock);
 		r=client->revoked||client->disconnected?ENODEV:0;
-		spinlock_unlock(&client->lock);
+		spinlock_unlock_irqrestore(&client->lock,flags);
 		return r;
 	}
 	if(length<sizeof(evdev_event))return EINVAL;
 	limit=MIN(length/sizeof(evdev_event),ARRAYLEN(events));
 	for(;;){
-		spinlock_lock(&client->lock);
+		flags=spinlock_lock_irqsave(&client->lock);
 		if(client->revoked||client->disconnected){
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,flags);
 			return ENODEV;
 		}
 		count=evdev_client_read_locked(client,events,limit);
 		if(count){
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,flags);
 			break;
 		}
 		if(has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled()){
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,flags);
 			return EAGAIN;
 		}
-		r=wait_queue_wait_guarded(&client->wait,&client->lock);
-		spinlock_unlock(&client->lock);
+		r=wait_queue_wait_guarded_irqsave(&client->wait,&client->lock,&flags);
+		spinlock_unlock_irqrestore(&client->lock,flags);
 		if(r)return r;
 	}
 	memcpy(buffer,events,count*sizeof(events[0]));
@@ -123,22 +126,23 @@ static int evdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	input_dev*input;
 	const evdev_event*events=buffer;
 	size_t count,i;
+	uintn_t flags;
 	int r;
 	if(!client||!done||(!buffer&&length))return EINVAL;
 	*done=0;
 	length=MIN(length,(size_t)EVDEV_WRITE_MAX);
 	if(length&&length<sizeof(*events))return EINVAL;
 	count=length/sizeof(*events);
-	spinlock_lock(&client->device->lock);
+	flags=spinlock_lock_irqsave(&client->device->lock);
 	if(client->revoked||client->device->disconnected||!(input=client->device->input)){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,flags);
 		return ENODEV;
 	}
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,flags);
 	for(i=0;i<count;i++){
 		input_inject_event(input,&evdev_handler,events[i].type,events[i].code,events[i].value);
 		*done=(i+1U)*sizeof(*events);
@@ -166,13 +170,14 @@ static int evdev_ioctl_file(file*fo,uint64_t action,uint64_t value,struct mm_str
 static uint32_t evdev_poll(file*fo,poll_table*table){
 	evdev_client*client=fo?fo->private:NULL;
 	uint32_t mask=0;
+	uintn_t flags;
 	if(!client)return POLLNVAL;
 	poll_wait_key(fo,&client->wait,table,POLLIN|POLLRDNORM|POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
-	spinlock_lock(&client->lock);
+	flags=spinlock_lock_irqsave(&client->lock);
 	if(client->revoked||client->disconnected)mask|=POLLHUP|POLLERR;
 	else mask|=POLLOUT|POLLWRNORM;
 	if(client->ready_count)mask|=POLLIN|POLLRDNORM;
-	spinlock_unlock(&client->lock);
+	spinlock_unlock_irqrestore(&client->lock,flags);
 	return mask;
 }
 
@@ -189,6 +194,7 @@ static const file_operations evdev_ops={
 
 static int evdev_connect(input_dev*input,void*data){
 	evdev_device*device;
+	uintn_t flags;
 	int r;
 	(void)data;
 	if(!input||!input->name)return EINVAL;
@@ -196,9 +202,9 @@ static int evdev_connect(input_dev*input,void*data){
 	spinlock_init(&device->lock);
 	device->input=input;
 	device->refs=1;
-	spinlock_lock(&evdev_registry_lock);
+	flags=spinlock_lock_irqsave(&evdev_registry_lock);
 	device->index=evdev_next_index++;
-	spinlock_unlock(&evdev_registry_lock);
+	spinlock_unlock_irqrestore(&evdev_registry_lock,flags);
 	snprintf(device->name,sizeof(device->name),"input/event%u",device->index);
 	r=devfs_register(
 		device->name,FILE_CHAR,makedev(EVDEV_MAJOR,device->index),
@@ -209,22 +215,23 @@ static int evdev_connect(input_dev*input,void*data){
 		return r;
 	}
 	device->registered=true;
-	spinlock_lock(&evdev_registry_lock);
+	flags=spinlock_lock_irqsave(&evdev_registry_lock);
 	input->evdev_data=device;
-	spinlock_unlock(&evdev_registry_lock);
+	spinlock_unlock_irqrestore(&evdev_registry_lock,flags);
 	return 0;
 }
 
 static void evdev_disconnect(input_dev*input,void*data){
 	evdev_device*device=input?(evdev_device*)input->evdev_data:NULL;
 	evdev_client*client;
+	uintn_t registry_flags,device_flags,client_flags;
 	int r=0;
 	(void)data;
 	if(!device)return;
-	spinlock_lock(&evdev_registry_lock);
+	registry_flags=spinlock_lock_irqsave(&evdev_registry_lock);
 	if(input&&input->evdev_data==device)input->evdev_data=NULL;
-	spinlock_unlock(&evdev_registry_lock);
-	spinlock_lock(&device->lock);
+	spinlock_unlock_irqrestore(&evdev_registry_lock,registry_flags);
+	device_flags=spinlock_lock_irqsave(&device->lock);
 	if(device->grab){
 		device->grab=NULL;
 		(void)input_release_device(input,&evdev_handler);
@@ -233,12 +240,12 @@ static void evdev_disconnect(input_dev*input,void*data){
 	device->disconnected=true;
 	device->input=NULL;
 	for(client=device->clients;client;client=client->next){
-		spinlock_lock(&client->lock);
+		client_flags=spinlock_lock_irqsave(&client->lock);
 		client->disconnected=true;
+		spinlock_unlock_irqrestore(&client->lock,client_flags);
 		wait_queue_wake(&client->wait);
-		spinlock_unlock(&client->lock);
 	}
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,device_flags);
 	do{
 		r=devfs_unregister(device->name,FILE_CHAR,makedev(EVDEV_MAJOR,device->index));
 		if(r==EBUSY)task_yield();
@@ -258,24 +265,25 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 	evdev_client*client;
 	evdev_event event,monotonic,realtime={0},boottime={0};
 	bool need_realtime=false,need_boottime=false;
+	uintn_t registry_flags,device_flags,client_flags;
 	(void)data;
 	if(!input)return;
 	(void)evdev_event_init_clock(CLOCK_MONOTONIC,&monotonic,type,code,value);
 	realtime=monotonic;
-	spinlock_lock(&evdev_registry_lock);
+	registry_flags=spinlock_lock_irqsave(&evdev_registry_lock);
 	device=evdev_device_get((evdev_device*)input->evdev_data);
-	spinlock_unlock(&evdev_registry_lock);
+	spinlock_unlock_irqrestore(&evdev_registry_lock,registry_flags);
 	if(!device)return;
-	spinlock_lock(&device->lock);
+	device_flags=spinlock_lock_irqsave(&device->lock);
 	if(device->input==input){
 		client=device->grab?:device->clients;
 		for(;client;client=device->grab?NULL:client->next){
-			spinlock_lock(&client->lock);
+			client_flags=spinlock_lock_irqsave(&client->lock);
 			if(client->clock_available){
 				need_realtime|=client->clock_id==CLOCK_REALTIME;
 				need_boottime|=client->clock_id==CLOCK_BOOTTIME;
 			}
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,client_flags);
 			if(need_realtime&&need_boottime)break;
 		}
 		if(!need_realtime||evdev_event_init_clock(CLOCK_REALTIME,&realtime,type,code,value)!=0)
@@ -285,14 +293,14 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 		client=device->grab?:device->clients;
 		for(;client;client=device->grab?NULL:client->next){
 			bool wake;
-			spinlock_lock(&client->lock);
+			client_flags=spinlock_lock_irqsave(&client->lock);
 			event=evdev_client_clock_event_locked(client,&monotonic,&realtime,&boottime);
 			wake=evdev_client_queue_locked(client,&event);
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,client_flags);
 			if(wake)wait_queue_wake(&client->wait);
 		}
 	}
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,device_flags);
 	evdev_device_put(device);
 }
 
@@ -306,41 +314,43 @@ input_handler evdev_handler={
 int evdev_client_set_grab(evdev_client*client,bool grab){
 	evdev_device*device;
 	input_dev*input;
+	uintn_t flags;
 	int r;
 	if(!client||!(device=client->device))return EINVAL;
-	spinlock_lock(&device->lock);
+	flags=spinlock_lock_irqsave(&device->lock);
 	if(client->revoked||device->disconnected||!(input=device->input)){
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,flags);
 		return ENODEV;
 	}
 	if(grab){
 		if(device->grab){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,flags);
 			return EBUSY;
 		}
 		if((r=input_grab_device(input,&evdev_handler))!=0){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,flags);
 			return r;
 		}
 		device->grab=client;
 	}else{
 		if(device->grab!=client){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,flags);
 			return EINVAL;
 		}
 		device->grab=NULL;
 		(void)input_release_device(input,&evdev_handler);
 	}
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return 0;
 }
 
 int evdev_client_revoke(evdev_client*client,uint64_t value){
 	input_dev*input=NULL;
+	uintn_t device_flags,client_flags;
 	if(!client||value)return EINVAL;
-	spinlock_lock(&client->device->lock);
+	device_flags=spinlock_lock_irqsave(&client->device->lock);
 	if(client->revoked||client->device->disconnected){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENODEV;
 	}
 	if(client->device->grab==client){
@@ -349,11 +359,11 @@ int evdev_client_revoke(evdev_client*client,uint64_t value){
 	}
 	if(client->device->input&&input_device_get(client->device->input)==0)
 		input=client->device->input;
-	spinlock_lock(&client->lock);
+	client_flags=spinlock_lock_irqsave(&client->lock);
 	client->revoked=true;
+	spinlock_unlock_irqrestore(&client->lock,client_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	wait_queue_wake(&client->wait);
-	spinlock_unlock(&client->lock);
-	spinlock_unlock(&client->device->lock);
 	if(input){
 		input_ff_flush(input,client);
 		input_device_put(input);

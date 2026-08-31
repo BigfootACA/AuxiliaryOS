@@ -61,19 +61,19 @@ static size_t evdev_bitmap_bytes(unsigned maximum){
 
 static int evdev_get_string(
 	evdev_client*client,input_dev*input,const char*string,unsigned requested,
-	uint64_t value,struct mm_struct*mm,intn_t*result
+	uint64_t value,struct mm_struct*mm,intn_t*result,uintn_t device_flags
 ){
 	size_t length;
 	int r;
 	if(!string){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENOENT;
 	}
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	length=MIN((size_t)requested,strlen(string)+1U);
 	r=evdev_copy_to_user(mm,value,string,length);
 	input_device_put(input);
@@ -83,7 +83,7 @@ static int evdev_get_string(
 
 static int evdev_get_capabilities(
 	evdev_client*client,input_dev*input,unsigned type,unsigned requested,
-	uint64_t value,struct mm_struct*mm,intn_t*result
+	uint64_t value,struct mm_struct*mm,intn_t*result,uintn_t device_flags
 ){
 	uint64_t bits[INPUT_BITMAP_WORDS(KEY_MAX)];
 	const uint64_t*source;
@@ -92,12 +92,12 @@ static int evdev_get_capabilities(
 	int r;
 	memzero(bits,sizeof(bits));
 	if(!(source=evdev_capabilities(input,type,&maximum))){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
 	length=MIN((size_t)requested,evdev_bitmap_bytes(maximum));
 	memcpy(bits,source,MIN(length,(size_t)INPUT_BITMAP_WORDS(maximum)*sizeof(uint64_t)));
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	r=evdev_copy_to_user(mm,value,bits,length);
 	if(!r&&result)*result=(intn_t)length;
 	return r;
@@ -105,12 +105,12 @@ static int evdev_get_capabilities(
 
 static int evdev_get_properties(
 	evdev_client*client,input_dev*input,unsigned requested,
-	uint64_t value,struct mm_struct*mm,intn_t*result
+	uint64_t value,struct mm_struct*mm,intn_t*result,uintn_t device_flags
 ){
 	uint64_t properties=input->properties;
 	size_t length=MIN((size_t)requested,sizeof(uintn_t));
 	int r;
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	r=evdev_copy_to_user(mm,value,&properties,length);
 	if(!r&&result)*result=(intn_t)length;
 	return r;
@@ -118,12 +118,13 @@ static int evdev_get_properties(
 
 static int evdev_get_state(
 	evdev_client*client,input_dev*input,unsigned type,unsigned requested,
-	uint64_t value,struct mm_struct*mm,intn_t*result
+	uint64_t value,struct mm_struct*mm,intn_t*result,uintn_t device_flags
 ){
 	uint64_t bits[INPUT_BITMAP_WORDS(KEY_MAX)];
 	const uint64_t*source;
 	unsigned maximum;
 	size_t length;
+	uintn_t input_flags,client_flags;
 	int r;
 	memzero(bits,sizeof(bits));
 	switch(type){
@@ -132,26 +133,26 @@ static int evdev_get_state(
 		case EV_LED:source=input->ledstate,maximum=LED_MAX;break;
 		case EV_SND:source=input->sndstate,maximum=SND_MAX;break;
 		default:
-			spinlock_unlock(&client->device->lock);
+			spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 			return EINVAL;
 	}
 	length=MIN((size_t)requested,evdev_bitmap_bytes(maximum));
-	spinlock_lock(&input->event_lock);
-	spinlock_lock(&client->lock);
+	input_flags=spinlock_lock_irqsave(&input->event_lock);
+	client_flags=spinlock_lock_irqsave(&client->lock);
 	memcpy(bits,source,MIN(length,(size_t)INPUT_BITMAP_WORDS(maximum)*sizeof(uint64_t)));
 	evdev_client_flush_type_locked(client,type);
-	spinlock_unlock(&client->lock);
-	spinlock_unlock(&input->event_lock);
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->lock,client_flags);
+	spinlock_unlock_irqrestore(&input->event_lock,input_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	r=evdev_copy_to_user(mm,value,bits,length);
 	if(r){
 		evdev_event dropped;
 		evdev_event_init(client,&dropped,EV_SYN,SYN_DROPPED,0);
-		spinlock_lock(&client->device->lock);
-		spinlock_lock(&client->lock);
+		device_flags=spinlock_lock_irqsave(&client->device->lock);
+		client_flags=spinlock_lock_irqsave(&client->lock);
 		evdev_client_queue_dropped_locked(client,&dropped);
-		spinlock_unlock(&client->lock);
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->lock,client_flags);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
 	if(result)*result=(intn_t)length;
@@ -160,15 +161,16 @@ static int evdev_get_state(
 
 static int evdev_get_abs(
 	evdev_client*client,input_dev*input,unsigned code,unsigned length,
-	uint64_t value,struct mm_struct*mm
+	uint64_t value,struct mm_struct*mm,uintn_t device_flags
 ){
 	evdev_absinfo snapshot;
+	uintn_t input_flags;
 	int r;
 	if(code>ABS_MAX||!(input->evbit[EV_ABS/64U]&BIT(EV_ABS%64U))){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
-	spinlock_lock(&input->event_lock);
+	input_flags=spinlock_lock_irqsave(&input->event_lock);
 	snapshot=(evdev_absinfo){
 		.value=input->absinfo[code].value,
 		.minimum=input->absinfo[code].minimum,
@@ -177,8 +179,8 @@ static int evdev_get_abs(
 		.flat=input->absinfo[code].flat,
 		.resolution=input->absinfo[code].resolution,
 	};
-	spinlock_unlock(&input->event_lock);
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&input->event_lock,input_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	r=evdev_copy_to_user(mm,value,&snapshot,MIN((size_t)length,sizeof(snapshot)));
 	return r;
 }
@@ -189,19 +191,20 @@ static int evdev_set_abs(
 ){
 	evdev_absinfo update={0};
 	input_dev*input;
+	uintn_t device_flags,input_flags;
 	int r;
 	if(code>ABS_MAX||code==ABS_MT_SLOT||length<sizeof(update)-sizeof(update.resolution))return EINVAL;
 	if((r=evdev_copy_from_user(mm,&update,value,MIN((size_t)length,sizeof(update))))!=0)return r;
-	spinlock_lock(&client->device->lock);
+	device_flags=spinlock_lock_irqsave(&client->device->lock);
 	if(client->revoked||client->device->disconnected||!(input=client->device->input)){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENODEV;
 	}
 	if(!(input->evbit[EV_ABS/64U]&BIT(EV_ABS%64U))){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
-	spinlock_lock(&input->event_lock);
+	input_flags=spinlock_lock_irqsave(&input->event_lock);
 	input->absinfo[code]=(input_absinfo){
 		.value=update.value,
 		.minimum=update.minimum,
@@ -210,45 +213,45 @@ static int evdev_set_abs(
 		.flat=update.flat,
 		.resolution=update.resolution,
 	};
-	spinlock_unlock(&input->event_lock);
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&input->event_lock,input_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	return 0;
 }
 
 static int evdev_get_repeat(
 	evdev_client*client,input_dev*input,uint64_t value,
-	struct mm_struct*mm
+	struct mm_struct*mm,uintn_t device_flags
 ){
 	unsigned repeat[2];
-	spinlock_lock(&input->event_lock);
+	uintn_t input_flags=spinlock_lock_irqsave(&input->event_lock);
 	if(!input_test_capability(input,EV_REP,REP_DELAY)||
 		!input_test_capability(input,EV_REP,REP_PERIOD)){
-		spinlock_unlock(&input->event_lock);
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&input->event_lock,input_flags);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENOSYS;
 	}
 	repeat[0]=input->rep[REP_DELAY],repeat[1]=input->rep[REP_PERIOD];
-	spinlock_unlock(&input->event_lock);
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&input->event_lock,input_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	return evdev_copy_to_user(mm,value,repeat,sizeof(repeat));
 }
 
 static int evdev_set_repeat(
 	evdev_client*client,input_dev*input,uint64_t value,
-	struct mm_struct*mm
+	struct mm_struct*mm,uintn_t device_flags
 ){
 	unsigned repeat[2];
 	int r;
 	if(!input_test_capability(input,EV_REP,REP_DELAY)||
 		!input_test_capability(input,EV_REP,REP_PERIOD)){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENOSYS;
 	}
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=evdev_copy_from_user(mm,repeat,value,sizeof(repeat)))!=0){
 		input_device_put(input);
 		return r;
@@ -262,16 +265,16 @@ static int evdev_set_repeat(
 
 static int evdev_keycode_get(
 	evdev_client*client,input_dev*input,uint64_t value,
-	struct mm_struct*mm,bool legacy
+	struct mm_struct*mm,bool legacy,uintn_t device_flags
 ){
 	input_keymap_entry entry={0};
 	uint32_t legacy_data[2];
 	int r;
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if(legacy){
 		if((r=evdev_copy_from_user(mm,legacy_data,value,sizeof(legacy_data)))!=0){
 			input_device_put(input);
@@ -295,16 +298,16 @@ static int evdev_keycode_get(
 
 static int evdev_keycode_set(
 	evdev_client*client,input_dev*input,uint64_t value,
-	struct mm_struct*mm,bool legacy
+	struct mm_struct*mm,bool legacy,uintn_t device_flags
 ){
 	input_keymap_entry entry={0};
 	uint32_t legacy_data[2];
 	int r;
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if(legacy){
 		if((r=evdev_copy_from_user(mm,legacy_data,value,sizeof(legacy_data)))!=0){
 			input_device_put(input);
@@ -328,21 +331,21 @@ static int evdev_keycode_set(
 
 static int evdev_get_mt_slots(
 	evdev_client*client,input_dev*input,unsigned length,uint64_t value,
-	struct mm_struct*mm
+	struct mm_struct*mm,uintn_t device_flags
 ){
 	uint32_t code;
 	int values[INPUT_MT_MAX_SLOTS];
 	unsigned count,copied;
 	int r;
 	if(length<sizeof(code)){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=evdev_copy_from_user(mm,&code,value,sizeof(code)))!=0){
 		input_device_put(input);
 		return r;
@@ -359,15 +362,16 @@ static int evdev_get_mt_slots(
 int evdev_client_set_clock(evdev_client*client,clockid_t clock){
 	evdev_event dropped;
 	bool wake=false;
+	uintn_t device_flags,client_flags;
 	int clock_status;
 	if(!client||!client->device)return EINVAL;
 	if(clock!=CLOCK_REALTIME&&clock!=CLOCK_MONOTONIC&&clock!=CLOCK_BOOTTIME)return EINVAL;
 	clock_status=evdev_event_init_clock(clock,&dropped,EV_SYN,SYN_DROPPED,0);
-	spinlock_lock(&client->device->lock);
-	spinlock_lock(&client->lock);
+	device_flags=spinlock_lock_irqsave(&client->device->lock);
+	client_flags=spinlock_lock_irqsave(&client->lock);
 	if(client->revoked||client->disconnected||client->device->disconnected){
-		spinlock_unlock(&client->lock);
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->lock,client_flags);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return ENODEV;
 	}
 	client->clock_available=clock_status==0;
@@ -380,8 +384,8 @@ int evdev_client_set_clock(evdev_client*client,clockid_t clock){
 			wake=true;
 		}
 	}
-	spinlock_unlock(&client->lock);
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->lock,client_flags);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if(wake)wait_queue_wake(&client->wait);
 	return 0;
 }
@@ -403,14 +407,15 @@ static int evdev_get_mask(
 	uint64_t*replacement=NULL,*old;
 	unsigned count,words;
 	size_t storage_bytes,wire_bytes,copy;
+	uintn_t flags;
 	int r;
 	if((r=evdev_copy_from_user(mm,&mask,value,sizeof(mask)))!=0)return r;
-	spinlock_lock(&client->lock);
+	flags=spinlock_lock_irqsave(&client->lock);
 	if(client->revoked||client->disconnected){
-		spinlock_unlock(&client->lock);
+		spinlock_unlock_irqrestore(&client->lock,flags);
 		return ENODEV;
 	}
-	spinlock_unlock(&client->lock);
+	spinlock_unlock_irqrestore(&client->lock,flags);
 	count=evdev_mask_count(mask.type);
 	if(!set){
 		memzero(bits,sizeof(bits));
@@ -419,10 +424,10 @@ static int evdev_get_mask(
 			words=(count+63U)/64U;
 			storage_bytes=(size_t)words*sizeof(bits[0]);
 			wire_bytes=evdev_bitmap_bytes(count-1U);
-			spinlock_lock(&client->lock);
+			flags=spinlock_lock_irqsave(&client->lock);
 			if(client->masks[mask.type])memcpy(bits,client->masks[mask.type],storage_bytes);
 			else for(unsigned i=0;i<words;i++)bits[i]=UINT64_MAX;
-			spinlock_unlock(&client->lock);
+			spinlock_unlock_irqrestore(&client->lock,flags);
 		}
 		copy=MIN((size_t)mask.codes_size,wire_bytes);
 		if(copy&&mask.codes_ptr==0)return EFAULT;
@@ -444,31 +449,31 @@ static int evdev_get_mask(
 		free(replacement);
 		return r;
 	}
-	spinlock_lock(&client->lock);
+	flags=spinlock_lock_irqsave(&client->lock);
 	old=client->masks[mask.type];
 	client->masks[mask.type]=replacement;
-	spinlock_unlock(&client->lock);
+	spinlock_unlock_irqrestore(&client->lock,flags);
 	free(old);
 	return 0;
 }
 
 static int evdev_ff_upload(
 	evdev_client*client,input_dev*input,uint64_t value,unsigned length,
-	struct mm_struct*mm
+	struct mm_struct*mm,uintn_t device_flags
 ){
 	evdev_ff_effect wire;
 	input_ff_effect effect;
 	int16_t*samples=NULL;
 	int r;
 	if(length!=sizeof(wire)){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return EINVAL;
 	}
 	if((r=input_device_get(input))!=0){
-		spinlock_unlock(&client->device->lock);
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 		return r;
 	}
-	spinlock_unlock(&client->device->lock);
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=evdev_copy_from_user(mm,&wire,value,sizeof(wire)))!=0){
 		input_device_put(input);
 		return r;
@@ -506,6 +511,7 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 	evdev_device*device;
 	input_dev*input;
 	unsigned nr,length;
+	uintn_t device_flags;
 	int version=EV_VERSION;
 	evdev_id id;
 	if(result)*result=0;
@@ -518,49 +524,49 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 	nr=_IOC_NR(action),length=_IOC_SIZE(action);
 	if(_IOC_TYPE(action)=='E'&&_IOC_DIR(action)==_IOC_WRITE&&nr>=0xc0U&&nr<=0xc0U+ABS_MAX)
 		return evdev_set_abs(client,nr-0xc0U,length,value,mm);
-	spinlock_lock(&device->lock);
+	device_flags=spinlock_lock_irqsave(&device->lock);
 	if(client->revoked||device->disconnected||!(input=device->input)){
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		return ENODEV;
 	}
-	if(action==EVIOCGREP)return evdev_get_repeat(client,input,value,mm);
-	if(action==EVIOCSREP)return evdev_set_repeat(client,input,value,mm);
+	if(action==EVIOCGREP)return evdev_get_repeat(client,input,value,mm,device_flags);
+	if(action==EVIOCSREP)return evdev_set_repeat(client,input,value,mm,device_flags);
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x04U&&_IOC_DIR(action)==_IOC_READ){
 		if(length!=sizeof(uint32_t[2])&&length!=sizeof(input_keymap_entry)){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return EINVAL;
 		}
-		return evdev_keycode_get(client,input,value,mm,length!=sizeof(uint32_t[2]));
+		return evdev_keycode_get(client,input,value,mm,length!=sizeof(uint32_t[2]),device_flags);
 	}
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x04U&&_IOC_DIR(action)==_IOC_WRITE){
 		if(length!=sizeof(uint32_t[2])&&length!=sizeof(input_keymap_entry)){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return EINVAL;
 		}
-		return evdev_keycode_set(client,input,value,mm,length!=sizeof(uint32_t[2]));
+		return evdev_keycode_set(client,input,value,mm,length!=sizeof(uint32_t[2]),device_flags);
 	}
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x0aU&&_IOC_DIR(action)==_IOC_READ)
-		return evdev_get_mt_slots(client,input,length,value,mm);
+		return evdev_get_mt_slots(client,input,length,value,mm,device_flags);
 	if(action==EVIOCGEFFECTS){
 		int effects=input->ff?(int)input->ff->max_effects:0;
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		return evdev_copy_to_user(mm,value,&effects,sizeof(effects));
 	}
 	if(action==EVIOCRMFF){
 		int r;
 		if((r=input_device_get(input))!=0){
-			spinlock_unlock(&device->lock);
+			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return r;
 		}
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		r=input_ff_erase(input,(int)value,client);
 		input_device_put(input);
 		return r;
 	}
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x80U&&_IOC_DIR(action)==_IOC_WRITE)
-		return evdev_ff_upload(client,input,value,length,mm);
+		return evdev_ff_upload(client,input,value,length,mm,device_flags);
 	if(action==EVIOCGVERSION){
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		return evdev_copy_to_user(mm,value,&version,sizeof(version));
 	}
 	if(action==EVIOCGID){
@@ -570,29 +576,29 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 			.product=input->id.product,
 			.version=input->id.version,
 		};
-		spinlock_unlock(&device->lock);
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		return evdev_copy_to_user(mm,value,&id,sizeof(id));
 	}
 	if(evdev_variable_read(action,0x06))
-		return evdev_get_string(client,input,input->name,length,value,mm,result);
+		return evdev_get_string(client,input,input->name,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x07))
-		return evdev_get_string(client,input,input->phys,length,value,mm,result);
+		return evdev_get_string(client,input,input->phys,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x08))
-		return evdev_get_string(client,input,input->uniq,length,value,mm,result);
+		return evdev_get_string(client,input,input->uniq,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x09))
-		return evdev_get_properties(client,input,length,value,mm,result);
+		return evdev_get_properties(client,input,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x18))
-		return evdev_get_state(client,input,EV_KEY,length,value,mm,result);
+		return evdev_get_state(client,input,EV_KEY,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x19))
-		return evdev_get_state(client,input,EV_LED,length,value,mm,result);
+		return evdev_get_state(client,input,EV_LED,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x1a))
-		return evdev_get_state(client,input,EV_SND,length,value,mm,result);
+		return evdev_get_state(client,input,EV_SND,length,value,mm,result,device_flags);
 	if(evdev_variable_read(action,0x1b))
-		return evdev_get_state(client,input,EV_SW,length,value,mm,result);
+		return evdev_get_state(client,input,EV_SW,length,value,mm,result,device_flags);
 	if(_IOC_TYPE(action)=='E'&&_IOC_DIR(action)==_IOC_READ&&nr>=0x20U&&nr<=0x20U+EV_MAX)
-		return evdev_get_capabilities(client,input,nr-0x20U,length,value,mm,result);
+		return evdev_get_capabilities(client,input,nr-0x20U,length,value,mm,result,device_flags);
 	if(_IOC_TYPE(action)=='E'&&_IOC_DIR(action)==_IOC_READ&&nr>=0x40U&&nr<=0x40U+ABS_MAX)
-		return evdev_get_abs(client,input,nr-0x40U,length,value,mm);
-	spinlock_unlock(&device->lock);
+		return evdev_get_abs(client,input,nr-0x40U,length,value,mm,device_flags);
+	spinlock_unlock_irqrestore(&device->lock,device_flags);
 	return EINVAL;
 }

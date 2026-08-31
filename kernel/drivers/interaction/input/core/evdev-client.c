@@ -67,20 +67,22 @@ evdev_event evdev_client_clock_event_locked(
 
 evdev_device*evdev_device_get(evdev_device*device){
 	bool live;
+	uintn_t flags;
 	if(!device)return NULL;
-	spinlock_lock(&device->lock);
+	flags=spinlock_lock_irqsave(&device->lock);
 	live=device->refs!=0;
 	if(live)device->refs++;
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return live?device:NULL;
 }
 
 void evdev_device_put(evdev_device*device){
 	bool release=false;
+	uintn_t flags;
 	if(!device)return;
-	spinlock_lock(&device->lock);
+	flags=spinlock_lock_irqsave(&device->lock);
 	if(device->refs)release=--device->refs==0;
-	spinlock_unlock(&device->lock);
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	if(release)free(device);
 }
 

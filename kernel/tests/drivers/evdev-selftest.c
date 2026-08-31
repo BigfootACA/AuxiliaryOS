@@ -215,6 +215,40 @@ static void evdev_test_clock_switch(void){
 	);
 }
 
+static void evdev_test_irq_safe_locks(void){
+	evdev_device device={.refs=1};
+	evdev_client client={
+		.device=&device,
+		.clock_id=CLOCK_MONOTONIC,
+		.clock_available=true,
+	};
+	evdev_device*reference;
+	uintn_t outer_flags;
+	bool preserved;
+	int clock_result,revoke_result;
+	spinlock_init(&device.lock);
+	spinlock_init(&client.lock);
+	client.wait=wait_queue_initiator("evdev-irq-test");
+	client.count=1;
+	outer_flags=irq_save();
+	preserved=!irq_enabled();
+	reference=evdev_device_get(&device);
+	preserved=preserved&&reference==&device&&!irq_enabled();
+	if(reference)evdev_device_put(reference);
+	preserved=preserved&&device.refs==1&&!irq_enabled();
+	clock_result=evdev_client_set_clock(&client,CLOCK_BOOTTIME);
+	preserved=preserved&&clock_result==0&&!irq_enabled();
+	revoke_result=evdev_client_revoke(&client,0);
+	preserved=preserved&&revoke_result==0&&!irq_enabled();
+	irq_restore(outer_flags);
+	evdev_test_check(
+		preserved&&client.clock_id==CLOCK_BOOTTIME&&client.revoked&&
+		client.count==1&&client.events[0].type==EV_SYN&&
+		client.events[0].code==SYN_DROPPED,
+		"preserve masked IRQ state through evdev device and client locks"
+	);
+}
+
 static void evdev_test_ioctl_capabilities(void){
 	evdev_device device={0};
 	evdev_client client={0};
@@ -742,6 +776,7 @@ static int evdev_selftest(void){
 	evdev_test_state_flush();
 	evdev_test_masks();
 	evdev_test_clock_switch();
+	evdev_test_irq_safe_locks();
 	evdev_test_ioctl_capabilities();
 	evdev_test_event_injection();
 	evdev_test_input_irq_state();
