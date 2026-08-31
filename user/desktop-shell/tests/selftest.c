@@ -2,6 +2,7 @@
 
 #include"../input-options.h"
 #include"../desktop-list.h"
+#include"../desktop-shortcuts.h"
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
@@ -913,6 +914,59 @@ static void test_launcher_pages(void){
 		"launcher pagination keeps an empty registry on one stable empty page");
 }
 
+static void test_desktop_shortcuts(void){
+	desktop_shell_shortcut_layout layout=desktop_shell_shortcut_layout_make(
+		0,40,800,440,64,0
+	);
+	desktop_shell_shortcut_rect first,vertical,column,final;
+	desktop_shell_shortcut_hit hit;
+	check(layout.page.paged&&layout.columns==7&&layout.rows==3&&
+		layout.page.capacity==21&&layout.page.page_count==4&&layout.page.shown==21,
+		"production desktop shortcuts reserve a footer and bounded visible capacity");
+	first=desktop_shell_shortcut_layout_rect(&layout,0);
+	vertical=desktop_shell_shortcut_layout_rect(&layout,1);
+	column=desktop_shell_shortcut_layout_rect(&layout,layout.rows);
+	check(first.width&&first.height&&vertical.x==first.x&&vertical.y>first.y&&
+		column.x>first.x&&column.y==first.y&&
+		(int64_t)column.x+column.width<=
+			(int64_t)layout.workspace.x+layout.workspace.width,
+		"desktop shortcut rectangles fill columns vertically and remain in the workspace");
+	hit=desktop_shell_shortcut_layout_hit(
+		&layout,first.x+(int32_t)(first.width/2U),first.y+(int32_t)(first.height/2U)
+	);
+	check(hit.kind==DESKTOP_SHELL_SHORTCUT_HIT_APPLICATION&&hit.index==0&&
+		desktop_shell_shortcut_layout_hit(
+			&layout,layout.next.x+1,layout.next.y+1
+		).kind==DESKTOP_SHELL_SHORTCUT_HIT_NEXT,
+		"desktop shortcut hit testing distinguishes global applications and page controls");
+	layout=desktop_shell_shortcut_layout_make(0,40,800,440,64,1);
+	first=desktop_shell_shortcut_layout_rect(&layout,layout.page.first);
+	hit=desktop_shell_shortcut_layout_hit(
+		&layout,first.x+(int32_t)(first.width/2U),first.y+(int32_t)(first.height/2U)
+	);
+	check(layout.page.first==21&&hit.kind==DESKTOP_SHELL_SHORTCUT_HIT_APPLICATION&&
+		hit.index==21&&!desktop_shell_shortcut_layout_rect(&layout,0).width,
+		"shortcut page hit testing preserves application indices across pages");
+	layout=desktop_shell_shortcut_layout_make(0,40,800,440,64,SIZE_MAX);
+	final=desktop_shell_shortcut_layout_rect(&layout,63);
+	check(layout.page.page==3&&layout.page.first==63&&layout.page.shown==1&&
+		final.width&&final.height,
+		"shortcut layout clamps an excessive request to the final partial page");
+	layout=desktop_shell_shortcut_layout_make(5,9,120,180,64,SIZE_MAX);
+	final=desktop_shell_shortcut_layout_rect(&layout,63);
+	check(layout.columns==1&&layout.rows==1&&layout.page.page==63&&
+		final.x>=layout.workspace.x&&final.y>=layout.workspace.y&&
+		(int64_t)final.x+final.width<=
+			(int64_t)layout.workspace.x+layout.workspace.width&&
+		(int64_t)layout.next.x+layout.next.width<=
+			(int64_t)layout.workspace.x+layout.workspace.width,
+		"narrow desktop shortcut geometry remains bounded and keeps reachable pagination");
+	layout=desktop_shell_shortcut_layout_make(0,40,800,440,7,4);
+	check(!layout.page.paged&&!layout.page.page&&!layout.previous.width&&
+		!layout.indicator.width&&!layout.next.width,
+		"a small desktop registry uses direct shortcuts without page controls");
+}
+
 int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
@@ -934,6 +988,7 @@ int main(void){
 	test_desktop_tabs();
 	test_launcher_apps();
 	test_launcher_pages();
+	test_desktop_shortcuts();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
