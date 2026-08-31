@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/i18n.h>
 #include<gui/window-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -63,6 +64,11 @@ static int file_manager_draw(
 	return file_manager_present(client,canvas);
 }
 
+static int file_manager_set_title(gui_window_client*client){
+	if(!(client->caps.features&WINDOW_FEATURE_TITLE))return 0;
+	return gui_window_client_set_title(client,gui_i18n_tr("Files"));
+}
+
 static void file_manager_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [DIRECTORY]\n"
@@ -121,6 +127,7 @@ int main(int argc,char**argv){
 	parsed=file_manager_parse_options(argc,argv,&output,&path);
 	if(parsed>0)return 0;
 	if(parsed<0){file_manager_usage(argv[0]);return 2;}
+	(void)gui_i18n_sync_prefs(NULL);
 	if(!path){
 		if(!(cwd=malloc(GUI_FILE_MANAGER_PATH_MAX))){perror("file-manager");return 1;}
 		path=getcwd(cwd,GUI_FILE_MANAGER_PATH_MAX);
@@ -147,7 +154,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"file-manager: no supported pixel format\n");
 		goto out_close;
 	}
-	if(gui_window_client_set_title(&client,"Files")<0){
+	if(file_manager_set_title(&client)<0){
 		perror("file-manager: set window title");
 		goto out_close;
 	}
@@ -185,10 +192,17 @@ int main(int argc,char**argv){
 	for(;;){
 		struct window_event event;
 		while(waitpid(-1,NULL,WNOHANG)>0);
-		int event_result=gui_window_client_wait_event(&client,&event,1000);
+		int event_result=gui_window_client_wait_event(
+			&client,&event,GUI_I18N_POLL_INTERVAL_MS
+		);
 		if(event_result<0){
 			if(errno==EINTR)continue;
 			break;
+		}
+		if(gui_i18n_sync_prefs(NULL)){
+			if(file_manager_set_title(&client)<0||file_manager_draw(
+				manager,&client,&canvas,&theme,accessibility
+			)<0)break;
 		}
 		if(!event_result)continue;
 		if(event.type==WINDOW_EVENT_DESTROYED)break;

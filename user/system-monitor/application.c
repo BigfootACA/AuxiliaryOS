@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<limits.h>
 #include<string.h>
@@ -57,7 +58,7 @@ static int system_monitor_window_open(system_monitor_app*app){
 		.opacity=UINT8_MAX,
 		.cookie=++app->cookie,
 	};
-	if(gui_window_client_set_title(&app->window,"System Monitor")<0||
+	if(gui_window_client_set_title(&app->window,gui_i18n_tr("System Monitor"))<0||
 		!width||!height||gui_window_client_create(
 			&app->window,&options,NULL
 		)<0||gui_window_client_map(&app->window)<0||
@@ -132,6 +133,8 @@ int system_monitor_app_step(system_monitor_app*app,int timeout_ms){
 	int result,wait_timeout;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!app->running)return 0;
+	if(timeout_ms<0||timeout_ms>GUI_I18N_POLL_INTERVAL_MS)
+		timeout_ms=GUI_I18N_POLL_INTERVAL_MS;
 	wait_timeout=system_monitor_wait_timeout(app,timeout_ms);
 	result=gui_window_client_wait_event(&app->window,&event,wait_timeout);
 	if(result<0){if(errno==EINTR)return 1;return -1;}
@@ -141,6 +144,12 @@ int system_monitor_app_step(system_monitor_app*app,int timeout_ms){
 			&app->window,&event
 		))>0)if(system_monitor_handle_event(app,&event)<0)return -1;
 		if(result<0)return -1;
+	}
+	if(gui_i18n_sync_prefs(NULL)){
+		if(gui_window_client_set_title(
+			&app->window,gui_i18n_tr("System Monitor")
+		)<0)return -1;
+		app->model.dirty=true;
 	}
 	if(app->running&&!app->model.paused&&
 		system_monitor_model_now(&app->model,&now)==0&&

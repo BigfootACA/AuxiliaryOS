@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
@@ -87,6 +88,7 @@ int main(int argc,char**argv){
 	parsed=system_monitor_parse_options(argc,argv,&config,&paused,&once);
 	if(parsed>0)return 0;
 	if(parsed<0){system_monitor_usage(argv[0]);return 2;}
+	(void)gui_i18n_sync_prefs(NULL);
 	if(signal(SIGINT,system_monitor_signal)==SIG_ERR||
 		signal(SIGTERM,system_monitor_signal)==SIG_ERR){
 		fprintf(stderr,"system-monitor: signal: %s\n",strerror(errno));

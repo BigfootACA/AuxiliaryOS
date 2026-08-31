@@ -283,6 +283,7 @@ static int terminal_apply_title(terminal_app*app){
 	if(!gui_terminal_take_title(&app->screen,&title))return 0;
 	length=strlen(title);
 	memcpy(app->title,title,length+1);
+	app->title_is_default=false;
 	if(app->window_alive&&(app->window.caps.features&WINDOW_FEATURE_TITLE))
 		return gui_window_client_set_title(&app->window,app->title);
 	return 0;

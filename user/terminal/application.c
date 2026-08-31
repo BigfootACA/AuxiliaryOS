@@ -11,6 +11,7 @@
 #include<sys/ioctl.h>
 #include<sys/wait.h>
 #include<unistd.h>
+#include<gui/i18n.h>
 
 static bool terminal_backend_valid(const terminal_backend_ops*backend){
 	return backend&&backend->spawn&&backend->read&&backend->write&&
@@ -288,13 +289,25 @@ int terminal_app_init(terminal_app*app,const terminal_config*config){
 	app->requested_rows=config->rows?:TERMINAL_DEFAULT_ROWS;
 	app->history_capacity=config->scrollback_rows;
 	app->pty_fd=-1,app->child=-1,app->font=gui_font_builtin();
-	memcpy(app->title,"Terminal",sizeof("Terminal"));
+	strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
+	app->title_is_default=true;
 	gui_theme_default(&app->theme);
 	gui_window_client_init(&app->window);
 	if(config->window_ops&&gui_window_client_set_ops(
 		&app->window,config->window_ops,config->window_opaque
 	)<0)return -1;
 	app->initialized=true;
+	return 0;
+}
+
+int terminal_app_locale_changed(terminal_app*app){
+	if(!app||!app->initialized){errno=EINVAL;return -1;}
+	if(app->title_is_default){
+		strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
+		if(app->window_alive&&(app->window.caps.features&WINDOW_FEATURE_TITLE)&&
+			gui_window_client_set_title(&app->window,app->title)<0)return -1;
+	}
+	app->dirty=true;
 	return 0;
 }
 

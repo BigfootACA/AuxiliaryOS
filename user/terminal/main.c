@@ -7,6 +7,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<gui/i18n.h>
 
 static terminal_app terminal_main_app;
 static volatile int terminal_main_stopping;
@@ -109,6 +110,7 @@ int main(int argc,char**argv){
 	result=terminal_parse_options(argc,argv,&config);
 	if(result>0)return 0;
 	if(result<0){terminal_usage(argv[0]);return 2;}
+	(void)gui_i18n_sync_prefs(NULL);
 	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
 	if(signal(SIGINT,terminal_main_signal)==SIG_ERR||
 		signal(SIGTERM,terminal_main_signal)==SIG_ERR){
@@ -122,8 +124,11 @@ int main(int argc,char**argv){
 	}
 	while(terminal_main_app.running){
 		if(terminal_main_stopping){terminal_app_request_stop(&terminal_main_app);break;}
-		result=terminal_app_step(&terminal_main_app,-1);
+		result=terminal_app_step(&terminal_main_app,GUI_I18N_POLL_INTERVAL_MS);
 		if(result<0){saved=errno;break;}
+		if(gui_i18n_sync_prefs(NULL)&&terminal_app_locale_changed(
+			&terminal_main_app
+		)<0){saved=errno;break;}
 		if(!result)break;
 	}
 	status=saved?1:terminal_app_exit_status(&terminal_main_app);

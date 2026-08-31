@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"image-viewer-private.h"
+#include<gui/i18n.h>
 #include<gui/window-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -123,8 +124,8 @@ static int image_viewer_set_title(
 	char title[WINDOW_TITLE_MAX];
 	const char*name=image_viewer_name(viewer);
 	if(!(client->caps.features&WINDOW_FEATURE_TITLE))return 0;
-	if(name)snprintf(title,sizeof(title),"%.*s - Image Viewer",40,name);
-	else strlcpy(title,"Image Viewer",sizeof(title));
+	if(name)snprintf(title,sizeof(title),"%.*s - %s",40,name,gui_i18n_tr("Image Viewer"));
+	else strlcpy(title,gui_i18n_tr("Image Viewer"),sizeof(title));
 	return gui_window_client_set_title(client,title);
 }
 
@@ -172,6 +173,7 @@ int main(int argc,char**argv){
 	parsed=image_viewer_parse_options(argc,argv,&options,&first_file);
 	if(parsed>0)return 0;
 	if(parsed<0){image_viewer_usage(argv[0]);return 2;}
+	(void)gui_i18n_sync_prefs(NULL);
 	file_count=(size_t)argc-first_file;
 	gui_window_client_init(&client);
 	gui_theme_default(&theme);
@@ -217,8 +219,13 @@ int main(int argc,char**argv){
 		)<0){saved=errno?:ENOTSUP;goto out;}
 	while(!viewer->quit_requested){
 		struct window_event event;
-		int event_result=gui_window_client_wait_event(&client,&event,-1);
+		int event_result=gui_window_client_wait_event(
+			&client,&event,GUI_I18N_POLL_INTERVAL_MS
+		);
 		if(event_result<0){if(errno==EINTR)continue;saved=errno;break;}
+		if(gui_i18n_sync_prefs(NULL)&&image_viewer_draw(
+			viewer,&client,&canvas,font,&theme,&accessibility
+		)<0){saved=errno;break;}
 		if(!event_result)continue;
 		event_result=image_viewer_accessibility_handle_event(
 			&accessibility,viewer,&event,canvas.width,canvas.height

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"text-editor-private.h"
+#include<gui/i18n.h>
 #include<gui/window-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -166,14 +167,14 @@ static int text_editor_set_window_title(
 	gui_window_client*client,const gui_text_editor*editor
 ){
 	char title[WINDOW_TITLE_MAX];
-	const char*name="Untitled",*slash;
+	const char*name=gui_i18n_tr("Untitled"),*slash;
 	if(!(client->caps.features&WINDOW_FEATURE_TITLE))return 0;
 	if(editor->path[0]){
 		slash=strrchr(editor->path,'/');
 		name=slash&&slash[1]?slash+1:editor->path;
 	}
-	snprintf(title,sizeof(title),"%.*s%s - Text Editor",36,name,
-		gui_text_editor_modified(editor)?" *":"");
+	snprintf(title,sizeof(title),"%.*s%s - %s",36,name,
+		gui_text_editor_modified(editor)?" *":"",gui_i18n_tr("Text Editor"));
 	return gui_window_client_set_title(client,title);
 }
 
@@ -220,6 +221,7 @@ int main(int argc,char**argv){
 	parsed=text_editor_parse_options(argc,argv,&output,&path);
 	if(parsed>0)return 0;
 	if(parsed<0){text_editor_usage(argv[0]);return 2;}
+	(void)gui_i18n_sync_prefs(NULL);
 	gui_window_client_init(&client);
 	gui_theme_default(&theme);
 	if(gui_text_editor_init(editor,&text_editor_window_backend,&client)<0){saved=errno;goto out;}
@@ -234,7 +236,7 @@ int main(int argc,char**argv){
 		(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
 		WINDOW_FEATURE_INPUT)){saved=ENOTSUP;goto out;}
 	if((client.caps.features&WINDOW_FEATURE_TITLE)&&
-		gui_window_client_set_title(&client,"Text Editor")<0){saved=errno;goto out;}
+		gui_window_client_set_title(&client,gui_i18n_tr("Text Editor"))<0){saved=errno;goto out;}
 	format=client.caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888)?
 		WINDOW_FORMAT_ARGB8888:WINDOW_FORMAT_RGB565;
 	if(!(client.caps.supported_formats&WINDOW_FORMAT_BIT(format))){saved=ENOTSUP;goto out;}
@@ -261,12 +263,17 @@ int main(int argc,char**argv){
 	)<0){saved=errno?:ENOTSUP;goto out;}
 	while(!editor->quit_requested){
 		struct window_event event;
-		int event_result=gui_window_client_wait_event(&client,&event,-1);
+		int event_result=gui_window_client_wait_event(
+			&client,&event,GUI_I18N_POLL_INTERVAL_MS
+		);
 		if(event_result<0){
 			if(errno==EINTR)continue;
 			saved=errno;
 			break;
 		}
+		if(gui_i18n_sync_prefs(NULL)&&text_editor_draw(
+			editor,&client,&canvas,font,&theme,accessibility
+		)<0){saved=errno;break;}
 		if(!event_result)continue;
 		event_result=text_editor_accessibility_handle_event(
 			accessibility,editor,&event,canvas.width,canvas.height

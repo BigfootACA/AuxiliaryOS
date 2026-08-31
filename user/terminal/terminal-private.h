@@ -115,6 +115,7 @@ struct terminal_app{
 	bool child_status_valid;
 	bool pty_eof;
 	bool dirty;
+	bool title_is_default;
 	bool focused;
 	bool shift;
 	bool control;
@@ -134,6 +135,7 @@ extern int terminal_app_step(terminal_app*app,int timeout_ms);
 extern int terminal_app_destroy(terminal_app*app);
 extern void terminal_app_request_stop(terminal_app*app);
 extern int terminal_app_exit_status(const terminal_app*app);
+extern int terminal_app_locale_changed(terminal_app*app);
 
 extern int terminal_app_resize_screen(
 	terminal_app*app,size_t columns,size_t rows
