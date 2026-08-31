@@ -253,7 +253,9 @@ static int evdev_set_repeat(
 		input_device_put(input);
 		return r;
 	}
-	r=input_set_repeat(input,repeat[0],repeat[1]);
+	input_inject_event(input,&evdev_handler,EV_REP,REP_DELAY,(int)repeat[0]);
+	input_inject_event(input,&evdev_handler,EV_REP,REP_PERIOD,(int)repeat[1]);
+	r=0;
 	input_device_put(input);
 	return r;
 }

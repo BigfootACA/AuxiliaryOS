@@ -22,7 +22,6 @@
 
 static unsigned evdev_next_index;
 static spinlock evdev_registry_lock=spinlock_initiator;
-static input_handler evdev_handler;
 
 #define EVDEV_WRITE_MAX 4096U
 
@@ -297,7 +296,7 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 	evdev_device_put(device);
 }
 
-static input_handler evdev_handler={
+input_handler evdev_handler={
 	.match=evdev_match,
 	.connect=evdev_connect,
 	.disconnect=evdev_disconnect,

@@ -7,6 +7,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
 #include"../../drivers/interaction/input/core/evdev-private.h"
 
 static size_t evdev_test_passed,evdev_test_failed;
@@ -405,11 +406,14 @@ cleanup:
 
 static void evdev_test_repeat_keymap(void){
 	input_dev*device;
+	input_event_data repeat_events[12];
 	input_keymap_entry entry={
 		.len=sizeof(uint32_t),
 	};
 	uint32_t scancode=KEY_A;
-	bool registered=false;
+	uint64_t generation,deadline;
+	size_t repeat_count;
+	bool registered=false,saw_repeat=false;
 	int r;
 	device=malloc(sizeof(*device));
 	if(unlikely(!device)){
@@ -429,7 +433,7 @@ static void evdev_test_repeat_keymap(void){
 		return;
 	}
 	evdev_test_check(
-		device->rep[REP_DELAY]==250U&&device->rep[REP_PERIOD]==33U&&
+		device->softrepeat&&device->rep[REP_DELAY]==250U&&device->rep[REP_PERIOD]==33U&&
 		input_test_capability(device,EV_REP,REP_DELAY)&&
 		input_test_capability(device,EV_REP,REP_PERIOD)&&
 		(device->repbit[REP_DELAY/64U]&(UINT64_C(1)<<(REP_DELAY%64U)))!=0&&
@@ -441,6 +445,39 @@ static void evdev_test_repeat_keymap(void){
 		device->rep[REP_DELAY]==400U&&device->rep[REP_PERIOD]==40U,
 		"update repeat delay and period"
 	);
+	input_flush_events(device);
+	input_event(device,EV_KEY,KEY_A,1);
+	spinlock_lock(&device->event_lock);
+	generation=device->repeat_generation;
+	deadline=device->repeat_deadline_ms;
+	r=device->repeat_active&&device->repeat_key==KEY_A&&
+		deadline>=timer_read_milliseconds();
+	spinlock_unlock(&device->event_lock);
+	evdev_test_check(r,"arm software repeat after a key press");
+	input_event(device,EV_KEY,KEY_A,2);
+	spinlock_lock(&device->event_lock);
+	r=device->repeat_active&&device->repeat_generation==generation&&
+		device->repeat_deadline_ms==deadline;
+	spinlock_unlock(&device->event_lock);
+	evdev_test_check(r,"leave the repeat deadline unchanged for an autorepeat event");
+	input_event(device,EV_KEY,KEY_A,0);
+	(void)input_set_repeat(device,5U,1000U);
+	input_flush_events(device);
+	input_event(device,EV_KEY,KEY_A,1);
+	input_sync(device);
+	task_msleep(50U);
+	input_event(device,EV_KEY,KEY_A,0);
+	input_sync(device);
+	repeat_count=input_fetch_events(device,repeat_events,ARRAYLEN(repeat_events));
+	for(size_t i=0;i<repeat_count;i++)if(
+		repeat_events[i].type==EV_KEY&&repeat_events[i].code==KEY_A&&
+		repeat_events[i].value==2
+	)saw_repeat=true;
+	spinlock_lock(&device->event_lock);
+	r=saw_repeat&&!device->repeat_active&&
+		!(device->keystate[KEY_A/64U]&BIT(KEY_A%64U));
+	spinlock_unlock(&device->event_lock);
+	evdev_test_check(r,"generate software autorepeat events and cancel them on key release");
 	evdev_test_check(
 		input_get_keycode(device,&entry)==0&&entry.keycode==KEY_A&&entry.index==KEY_A,
 		"translate a scalar scancode through the generic keymap"

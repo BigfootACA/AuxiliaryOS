@@ -48,6 +48,7 @@ struct evdev_device{
 	bool disconnected;
 };
 
+extern input_handler evdev_handler;
 extern evdev_device*evdev_device_get(evdev_device*device);
 extern void evdev_device_put(evdev_device*device);
 extern bool evdev_client_queue_locked(evdev_client*client,const evdev_event*event);

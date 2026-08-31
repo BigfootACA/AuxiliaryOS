@@ -16,6 +16,8 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
@@ -26,6 +28,8 @@ static input_dev*input_devices;
 static input_handler*input_handlers;
 static unsigned input_handler_count;
 static spinlock input_lock=spinlock_initiator;
+static wait_queue input_repeat_wait=wait_queue_initiator("input-repeat");
+static task*input_repeat_task;
 
 #define INPUT_HANDLER_MAX 64U
 
@@ -37,6 +41,13 @@ static bool input_handler_get_locked(input_handler*handler){
 	if(!handler||!handler->registered)return false;
 	if(!handler->callbacks)completion_reinit(&handler->callbacks_idle);
 	handler->callbacks++;
+	return true;
+}
+
+static bool input_device_get_locked(input_dev*dev){
+	if(!dev||!dev->registered)return false;
+	if(!dev->users)completion_reinit(&dev->users_idle);
+	dev->users++;
 	return true;
 }
 
@@ -58,6 +69,134 @@ static size_t input_handler_snapshot_locked(input_handler**snapshot){
 	}
 	return count;
 }
+
+static uint64_t input_repeat_after(uint64_t now,unsigned delay){
+	return delay>UINT64_MAX-now?UINT64_MAX:now+delay;
+}
+
+static void input_repeat_cancel_locked(input_dev*dev){
+	dev->repeat_active=false;
+	dev->repeat_deadline_ms=0;
+	dev->repeat_generation++;
+}
+
+static void input_repeat_notify(void){
+	uintn_t flags=spinlock_lock_irqsave(&input_lock);
+	spinlock_unlock_irqrestore(&input_lock,flags);
+	(void)wait_queue_wake(&input_repeat_wait);
+}
+
+static bool input_repeat_event_locked(
+	input_dev*dev,unsigned type,unsigned code,
+	int value,uint64_t now
+){
+	if(type!=EV_KEY||value==2)return false;
+	if(
+		value&&dev->softrepeat&&
+		(dev->evbit[EV_REP/64U]&BIT(EV_REP%64U))&&
+		dev->rep[REP_DELAY]&&dev->rep[REP_PERIOD]
+	){
+		dev->repeat_key=code;
+		dev->repeat_deadline_ms=input_repeat_after(now,dev->rep[REP_DELAY]);
+		dev->repeat_generation++;
+		dev->repeat_active=true;
+		return true;
+	}
+	if(!dev->repeat_active)return false;
+	input_repeat_cancel_locked(dev);
+	return true;
+}
+
+static bool input_repeat_select_locked(
+	uint64_t now,input_dev**selected,unsigned*key,
+	uint64_t*generation,uint64_t*next_deadline
+){
+	input_dev*dev;
+	*selected=NULL,*next_deadline=UINT64_MAX;
+	for(dev=input_devices;dev;dev=dev->next){
+		bool valid;
+		spinlock_lock(&dev->event_lock);
+		if(!dev->repeat_active){
+			spinlock_unlock(&dev->event_lock);
+			continue;
+		}
+		valid=dev->registered&&dev->softrepeat&&dev->rep[REP_PERIOD]&&
+			dev->repeat_key<=KEY_MAX&&
+			!!(dev->keystate[dev->repeat_key/64U]&BIT(dev->repeat_key%64U));
+		if(!valid){
+			input_repeat_cancel_locked(dev);
+			spinlock_unlock(&dev->event_lock);
+			continue;
+		}
+		if(dev->repeat_deadline_ms<=now){
+			if(input_device_get_locked(dev)){
+				*selected=dev;
+				*key=dev->repeat_key;
+				*generation=dev->repeat_generation;
+				dev->repeat_deadline_ms=input_repeat_after(now,dev->rep[REP_PERIOD]);
+			}
+		}else *next_deadline=MIN(*next_deadline,dev->repeat_deadline_ms);
+		spinlock_unlock(&dev->event_lock);
+		if(*selected)return true;
+	}
+	return false;
+}
+
+static bool input_repeat_current(input_dev*dev,unsigned key,uint64_t generation){
+	bool current;
+	uintn_t flags=spinlock_lock_irqsave(&dev->event_lock);
+	current=dev->registered&&dev->repeat_active&&dev->repeat_key==key&&
+		dev->repeat_generation==generation&&dev->rep[REP_PERIOD]&&
+		!!(dev->keystate[key/64U]&BIT(key%64U));
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
+	return current;
+}
+
+static int input_repeat_worker(void*arg){
+	(void)arg;
+	for(;;){
+		input_dev*dev;
+		uint64_t now,next_deadline,generation,delay;
+		uintn_t flags;
+		unsigned key;
+		flags=spinlock_lock_irqsave(&input_lock);
+		now=timer_read_milliseconds();
+		if(input_repeat_select_locked(now,&dev,&key,&generation,&next_deadline)){
+			spinlock_unlock_irqrestore(&input_lock,flags);
+			if(input_repeat_current(dev,key,generation)){
+				input_event(dev,EV_KEY,key,2);
+				input_sync(dev);
+			}
+			input_device_put(dev);
+			continue;
+		}
+		if(next_deadline==UINT64_MAX)
+			(void)wait_queue_wait_guarded_irqsave(&input_repeat_wait,&input_lock,&flags);
+		else{
+			delay=next_deadline>now?next_deadline-now:1;
+			(void)wait_queue_wait_guarded_irqsave_timeout(&input_repeat_wait,&input_lock,&flags,delay);
+		}
+		spinlock_unlock_irqrestore(&input_lock,flags);
+	}
+	return 0;
+}
+
+static void input_repeat_init(void){
+	int r;
+	input_repeat_task=task_create_kernel_ex(
+		"input-repeat",input_repeat_worker,NULL,TASK_PRIORITY_DEFAULT,false
+	);
+	if(unlikely(!input_repeat_task)){
+		log_warn("create input repeat worker failed: %s",strerror(errno?:ENOMEM));
+		return;
+	}
+	if((r=task_start(input_repeat_task))!=0){
+		log_warn("start input repeat worker failed: %s",strerror(r));
+		task_free(input_repeat_task);
+		input_repeat_task=NULL;
+	}
+}
+KERNEL_CONSTRUCTOR(input_repeat_init);
 
 static input_dev*input_device_next_locked(input_dev*dev){
 	input_dev*next=dev?dev->next:input_devices;
@@ -140,9 +279,10 @@ int input_register_device(input_dev*dev){
 	dev->events=events;
 	dev->event_head=dev->event_count=0;
 	dev->event_sequence=dev->dropped_events=0;
+	dev->repeat_deadline_ms=dev->repeat_generation=0;
+	dev->repeat_key=0,dev->repeat_active=false;
 	if(!dev->rep[REP_DELAY]&&!dev->rep[REP_PERIOD]){
-		dev->rep[REP_DELAY]=250U;
-		dev->rep[REP_PERIOD]=33U;
+		input_enable_softrepeat(dev,250U,33U);
 	}
 	memzero(dev->keystate,sizeof(dev->keystate));
 	memzero(dev->swstate,sizeof(dev->swstate));
@@ -185,6 +325,7 @@ int input_unregister_device(input_dev*dev){
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	size_t handler_count;
 	input_event_data*events;
+	bool wake_repeat;
 	if(unlikely(!dev))RET(EINVAL);
 	spinlock_lock(&input_lock);
 	for(at=&input_devices;*at&&*at!=dev;at=&(*at)->next);
@@ -196,9 +337,12 @@ int input_unregister_device(input_dev*dev){
 	handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_lock(&dev->event_lock);
 	dev->registered=false;
+	wake_repeat=dev->repeat_active;
+	input_repeat_cancel_locked(dev);
 	events=dev->events;
 	spinlock_unlock(&dev->event_lock);
 	spinlock_unlock(&input_lock);
+	if(wake_repeat)input_repeat_notify();
 	for(;;){
 		int r;
 		spinlock_lock(&dev->event_lock);
@@ -230,12 +374,10 @@ int input_unregister_device(input_dev*dev){
 int input_device_get(input_dev*dev){
 	if(unlikely(!dev))return EINVAL;
 	spinlock_lock(&dev->event_lock);
-	if(!dev->registered){
+	if(!input_device_get_locked(dev)){
 		spinlock_unlock(&dev->event_lock);
 		return ENODEV;
 	}
-	if(!dev->users)completion_reinit(&dev->users_idle);
-	dev->users++;
 	spinlock_unlock(&dev->event_lock);
 	return 0;
 }
@@ -379,10 +521,11 @@ static bool input_event_supported(input_dev*dev,unsigned type,unsigned code,int 
 	return input_test_capability(dev,type,code);
 }
 
-static bool input_store_event(input_dev*dev,input_event_data*event){
+static bool input_store_event(input_dev*dev,input_event_data*event,bool*wake_repeat){
 	unsigned index;
 	unsigned type=event->type,code=event->code;
 	int value=event->value;
+	if(wake_repeat)*wake_repeat=false;
 	spinlock_lock(&dev->event_lock);
 	if(unlikely(!dev->registered||!dev->events)){
 		spinlock_unlock(&dev->event_lock);
@@ -416,6 +559,9 @@ static bool input_store_event(input_dev*dev,input_event_data*event){
 	}
 	index=(dev->event_head+dev->event_count)%INPUT_EVENT_QUEUE_LEN;
 	dev->events[index]=*event,dev->event_count++;
+	if(wake_repeat)*wake_repeat=input_repeat_event_locked(
+		dev,type,code,value,event->timestamp_ms
+	);
 	spinlock_unlock(&dev->event_lock);
 	return true;
 }
@@ -428,6 +574,7 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 	input_event_data event;
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	size_t handler_count=0;
+	bool wake_repeat=false;
 	int r;
 	if(unlikely(!dev||(r=input_device_get(dev))!=0))return;
 	if(!input_event_supported(dev,type,code,value))goto done;
@@ -446,7 +593,8 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 		.code=(uint16_t)code,
 		.value=value,
 	};
-	if(!input_store_event(dev,&event))goto put_handlers;
+	if(!input_store_event(dev,&event,&wake_repeat))goto put_handlers;
+	if(wake_repeat)input_repeat_notify();
 	if(source&&input_event_targets_device(type)){
 		if(type==EV_FF)(void)input_ff_event(dev,type,code,value);
 		else if(dev->output_event)(void)dev->output_event(dev,type,code,value);
@@ -503,6 +651,13 @@ void input_report_msc(input_dev*dev,unsigned code,int value){
 
 void input_sync(input_dev*dev){
 	input_event(dev,EV_SYN,SYN_REPORT,0);
+}
+
+void input_enable_softrepeat(input_dev*dev,unsigned delay,unsigned period){
+	if(!dev)return;
+	dev->softrepeat=true;
+	dev->rep[REP_DELAY]=delay;
+	dev->rep[REP_PERIOD]=period;
 }
 
 int input_set_repeat(input_dev*dev,unsigned delay,unsigned period){
