@@ -348,8 +348,9 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
 	CHKRET(mutex_lock(&output->commit_lock));
-	scr=display_get_screen(dev);
-	invalid=!output->active||!output->plane||!scr||output->current_mode>=output->mode_count;
+	scr=&output->display.screen;
+	invalid=!output->display.registered||!output->active||!output->plane||
+		!screen_check(scr)||output->current_mode>=output->mode_count;
 	if(unlikely(invalid)){
 		r=ENODEV;
 		goto out;
