@@ -9,7 +9,9 @@
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
+#include<stddef.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -22,7 +24,7 @@
 #include"device-private.h"
 #include"seat-private.h"
 
-#define WINDOW_INPUT_MAX_SOURCES 32U
+#define WINDOW_INPUT_INITIAL_SOURCES 32U
 #define WINDOW_INPUT_FRAME_EVENTS 32U
 #define WINDOW_INPUT_FRAME_QUEUE 64U
 #define WINDOW_INPUT_OUTPUT_NONE UINT_MAX
@@ -59,7 +61,9 @@ struct window_input_frame{
 };
 
 static spinlock window_input_lock=spinlock_initiator;
-static window_input_source window_input_sources[WINDOW_INPUT_MAX_SOURCES];
+static window_input_source*window_input_sources;
+static size_t window_input_source_capacity;
+static size_t window_input_source_count;
 static window_input_frame window_input_frames[WINDOW_INPUT_FRAME_QUEUE];
 static unsigned window_input_frame_head;
 static unsigned window_input_frame_count;
@@ -94,24 +98,94 @@ static bool window_input_is_keyboard(input_dev*device,bool direct,bool pointer){
 		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GENERIC;
 }
 
-static window_input_source*window_input_find_source_locked(input_dev*device,bool create){
-	window_input_source*available=NULL;
-	for(unsigned index=0;index<ARRAY_SIZE(window_input_sources);index++){
+static void window_input_source_init(window_input_source*source,input_dev*device){
+	memzero(source,sizeof(*source));
+	source->device=device;
+	source->output_index=WINDOW_INPUT_OUTPUT_NONE;
+	source->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
+	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	source->pointer=window_input_is_pointer(device,source->direct);
+	source->relative=source->pointer&&
+		(input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y));
+	source->keyboard=window_input_is_keyboard(device,source->direct,source->pointer);
+	source->used=true;
+	window_input_source_count++;
+	window_input_generation++;
+}
+
+static window_input_source*window_input_find_source_locked(input_dev*device){
+	for(size_t index=0;index<window_input_source_capacity;index++){
 		window_input_source*source=&window_input_sources[index];
 		if(source->used&&source->device==device)return source;
+	}
+	return NULL;
+}
+
+static window_input_source*window_input_create_source_locked(input_dev*device){
+	window_input_source*available=NULL;
+	for(size_t index=0;index<window_input_source_capacity;index++){
+		window_input_source*source=&window_input_sources[index];
 		if(!source->used&&!available)available=source;
 	}
-	if(!create||!available)return NULL;
-	available->device=device;
-	available->output_index=WINDOW_INPUT_OUTPUT_NONE;
-	available->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
-	available->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
-	available->pointer=window_input_is_pointer(device,available->direct);
-	available->relative=available->pointer&&
-		(input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y));
-	available->keyboard=window_input_is_keyboard(device,available->direct,available->pointer);
-	available->used=true;
+	if(!available)return NULL;
+	window_input_source_init(available,device);
 	return available;
+}
+
+static int window_input_add_source(input_dev*device){
+	window_input_source*replacement=NULL,*retired=NULL;
+	size_t replacement_capacity=0;
+	int r;
+	if(unlikely(!device))RET(EINVAL);
+	for(;;){
+		spinlock_lock(&window_input_lock);
+		if(window_input_find_source_locked(device))r=0;
+		else if(window_input_source_count<window_input_source_capacity)
+			r=window_input_create_source_locked(device)?0:EFAULT;
+		else if(replacement&&replacement_capacity>window_input_source_capacity){
+			if(window_input_source_capacity)memcpy(
+				replacement,window_input_sources,
+				window_input_source_capacity*sizeof(*replacement)
+			);
+			retired=window_input_sources;
+			window_input_sources=replacement;
+			window_input_source_capacity=replacement_capacity;
+			replacement=NULL;
+			r=window_input_create_source_locked(device)?0:EFAULT;
+		}else r=EAGAIN;
+		spinlock_unlock(&window_input_lock);
+		free(retired);
+		retired=NULL;
+		if(r!=EAGAIN){
+			free(replacement);
+			return r;
+		}
+		free(replacement);
+		replacement=NULL;
+		spinlock_lock(&window_input_lock);
+		replacement_capacity=window_input_source_capacity;
+		spinlock_unlock(&window_input_lock);
+		if(!replacement_capacity)replacement_capacity=WINDOW_INPUT_INITIAL_SOURCES;
+		else{
+			if(replacement_capacity>SIZE_MAX/2U)RET(EOVERFLOW);
+			replacement_capacity*=2U;
+		}
+		if(replacement_capacity>SIZE_MAX/sizeof(*replacement))RET(EOVERFLOW);
+		if(unlikely(!(replacement=zalloc(replacement_capacity*sizeof(*replacement)))))RET(ENOMEM);
+	}
+}
+
+static void window_input_remove_source(input_dev*device){
+	window_input_source*source;
+	spinlock_lock(&window_input_lock);
+	if((source=window_input_find_source_locked(device))){
+		if(source->relative&&source->output_index==window_input_pointer_output)
+			window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
+		memzero(source,sizeof(*source));
+		if(window_input_source_count)window_input_source_count--;
+		window_input_generation++;
+	}
+	spinlock_unlock(&window_input_lock);
 }
 
 static input_event_data window_input_snapshot(
@@ -233,7 +307,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		uint64_t generation;
 		bool keyboard,blocked;
 		spinlock_lock(&window_input_lock);
-		source=window_input_find_source_locked(device,false);
+		source=window_input_find_source_locked(device);
 		if(!source){
 			spinlock_unlock(&window_input_lock);
 			return NULL;
@@ -254,7 +328,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		if(!target)target=window_device_acquire_first_output();
 		if(!target)return NULL;
 		spinlock_lock(&window_input_lock);
-		source=window_input_find_source_locked(device,false);
+		source=window_input_find_source_locked(device);
 		confirmed=window_device_acquire_output(target->index);
 		if(
 			source&&!source->blocked&&generation==window_input_generation&&
@@ -292,7 +366,7 @@ static void window_input_update_pointer_output(input_dev*device,window_device*ta
 	window_input_source*source;
 	window_device*confirmed;
 	spinlock_lock(&window_input_lock);
-	source=window_input_find_source_locked(device,false);
+	source=window_input_find_source_locked(device);
 	confirmed=target?window_device_acquire_output(target->index):NULL;
 	if(source&&!source->blocked&&confirmed==target){
 		source->output_index=target->index;
@@ -427,7 +501,7 @@ static void window_input_event(
 	if(unlikely(!device))return;
 	event=window_input_snapshot(device,type,code,value);
 	spinlock_lock(&window_input_lock);
-	if((source=window_input_find_source_locked(device,true))){
+	if((source=window_input_find_source_locked(device))){
 		if(source->relative)drain=window_input_submit_relative_locked(source,&event);
 		else drain=window_input_submit_event_locked(source,&event);
 	}
@@ -444,18 +518,63 @@ static void window_input_remove_source_from_outputs(input_dev*device){
 	}
 }
 
+static int window_input_connect(input_dev*device,void*data){
+	int r;
+	(void)data;
+	if((r=window_input_add_source(device))!=0)return r;
+	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
+		window_device*target=window_device_acquire_output(index);
+		if(!target)continue;
+		r=window_seat_add_input(target->seat,device);
+		window_device_release_output(target);
+		if(r)goto fail;
+	}
+	return 0;
+	fail:
+	window_input_remove_source_from_outputs(device);
+	window_input_remove_source(device);
+	return r;
+}
+
+int window_input_add_output(window_device*windowdev){
+	input_dev**sources=NULL;
+	size_t capacity=0,count=0;
+	int r=0;
+	if(unlikely(!windowdev||!windowdev->seat))RET(EINVAL);
+	for(;;){
+		spinlock_lock(&window_input_lock);
+		if(window_input_source_count<=capacity){
+			count=0;
+			for(size_t index=0;index<window_input_source_capacity;index++){
+				window_input_source*source=&window_input_sources[index];
+				if(source->used&&input_device_get(source->device)==0)
+					sources[count++]=source->device;
+			}
+			spinlock_unlock(&window_input_lock);
+			break;
+		}
+		capacity=window_input_source_count;
+		spinlock_unlock(&window_input_lock);
+		if(capacity>SIZE_MAX/sizeof(*sources)){
+			free(sources);
+			RET(EOVERFLOW);
+		}
+		free(sources);
+		if(unlikely(!(sources=zalloc(capacity*sizeof(*sources)))))RET(ENOMEM);
+	}
+	for(size_t index=0;index<count;index++)
+		if((r=window_seat_add_input(windowdev->seat,sources[index]))!=0)break;
+	if(r)for(size_t index=0;index<count;index++)
+		(void)window_seat_remove_input(windowdev->seat,sources[index]);
+	for(size_t index=0;index<count;index++)input_device_put(sources[index]);
+	free(sources);
+	return r;
+}
+
 static void window_input_disconnect(input_dev*device,void*data){
-	window_input_source*source;
 	(void)data;
 	window_input_remove_source_from_outputs(device);
-	spinlock_lock(&window_input_lock);
-	if((source=window_input_find_source_locked(device,false))){
-		if(source->relative&&source->output_index==window_input_pointer_output)
-			window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
-		memzero(source,sizeof(*source));
-		window_input_generation++;
-	}
-	spinlock_unlock(&window_input_lock);
+	window_input_remove_source(device);
 }
 
 void window_input_remove_output(window_device*windowdev){
@@ -465,7 +584,7 @@ void window_input_remove_output(window_device*windowdev){
 		window_input_pointer_output=WINDOW_INPUT_OUTPUT_NONE;
 	if(window_input_focus_output==windowdev->index)
 		window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
-	for(unsigned index=0;index<ARRAY_SIZE(window_input_sources);index++){
+	for(size_t index=0;index<window_input_source_capacity;index++){
 		window_input_source*source=&window_input_sources[index];
 		if(!source->used)continue;
 		if(source->preferred_index==windowdev->index){
@@ -516,14 +635,23 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 	int r=0;
 	if(unlikely(!device||output_index>=WINDOW_DEVICE_MAX))RET(EINVAL);
 	if((r=input_device_get(device))!=0)return r;
+	if((r=window_input_add_source(device))!=0){
+		input_device_put(device);
+		return r;
+	}
 	if(unlikely(!(target=window_device_acquire_output(output_index)))){
 		input_device_put(device);
 		RET(ENODEV);
 	}
+	if((r=window_seat_add_input(target->seat,device))!=0){
+		window_device_release_output(target);
+		input_device_put(device);
+		return r;
+	}
 	spinlock_lock(&window_input_lock);
 	confirmed=window_device_acquire_output(output_index);
 	if(unlikely(confirmed!=target))r=ENODEV;
-	else if(unlikely(!(source=window_input_find_source_locked(device,true))))r=ENOSPC;
+	else if(unlikely(!(source=window_input_find_source_locked(device))))r=ENODEV;
 	else if(unlikely(!source->pointer&&!source->direct))r=EINVAL;
 	else if(unlikely(source->direct&&source->active_slots))r=EBUSY;
 	else{
@@ -558,7 +686,7 @@ int window_input_unbind_output(input_dev*device){
 	if(unlikely(!device))RET(EINVAL);
 	if((r=input_device_get(device))!=0)return r;
 	spinlock_lock(&window_input_lock);
-	if(unlikely(!(source=window_input_find_source_locked(device,false))))r=ENOENT;
+	if(unlikely(!(source=window_input_find_source_locked(device))))r=ENOENT;
 	else if(unlikely(!source->explicit_binding))r=ENOENT;
 	else if(unlikely(source->direct&&source->active_slots))r=EBUSY;
 	else{
@@ -587,6 +715,7 @@ int window_input_unbind_output(input_dev*device){
 
 static input_handler window_input_handler={
 	.match=window_input_match,
+	.connect=window_input_connect,
 	.disconnect=window_input_disconnect,
 	.event=window_input_event,
 };

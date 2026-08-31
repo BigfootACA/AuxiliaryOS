@@ -115,6 +115,7 @@ extern window_device*window_device_acquire_adjacent_output(
 	unsigned index,bool next
 );
 extern void window_device_release_output(window_device*windowdev);
+extern int window_input_add_output(window_device*windowdev);
 extern void window_input_remove_output(window_device*windowdev);
 extern void window_input_focus_changed(window_device*windowdev,bool focused);
 extern int window_file_destroy_surface(window_file*opened,bool event);

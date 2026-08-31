@@ -505,17 +505,27 @@ static int window_device_attach(device*display){
 		windowdev->compositor,window_device_seat_event,windowdev,&windowdev->seat
 	))!=0)goto fail_compositor;
 	snprintf(windowdev->name,sizeof(windowdev->name),"window%u",index);
-	if((r=devfs_register(
-		windowdev->name,FILE_CHAR,makedev(WINDOW_DEVICE_MAJOR,index),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&window_device_fops,windowdev
-	))!=0)goto fail_seat;
 	flags=spinlock_lock_irqsave(&window_device_registry_lock);
 	windowdev->registered=true;
 	window_devices[index]=windowdev;
 	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
+	if((r=devfs_register(
+		windowdev->name,FILE_CHAR,makedev(WINDOW_DEVICE_MAJOR,index),
+		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&window_device_fops,windowdev
+	))!=0)goto fail_registered;
 	dev_info(display,"registered /dev/%s window compositor",windowdev->name);
 	return 0;
-	fail_seat:
+	fail_registered:
+	flags=spinlock_lock_irqsave(&window_device_registry_lock);
+	windowdev->registered=false;
+	if(window_devices[index]==windowdev)window_devices[index]=NULL;
+	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	window_input_remove_output(windowdev);
+	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
+		if(sched_is_enabled())task_yield();
+		else cpu_relax();
+	}
 	(void)window_seat_destroy(windowdev->seat);
 	fail_compositor:
 	(void)window_compositor_destroy(windowdev->compositor);
