@@ -10,7 +10,6 @@
 #include<gui/desktop-shell.h>
 #include<gui/window-client.h>
 
-#define DESKTOP_SHELL_MAX_DISPLAYS WINDOW_DEVICE_MAX
 #define DESKTOP_SHELL_MAX_INPUTS 32U
 
 typedef struct desktop_shell_display desktop_shell_display;

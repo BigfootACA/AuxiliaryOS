@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system.h"
+#include"output-list.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<getopt.h>
 #include<limits.h>
 #include<poll.h>
@@ -9,10 +11,21 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 typedef struct desktop_shell_options desktop_shell_options;
 typedef struct desktop_shell_input_option desktop_shell_input_option;
 typedef struct desktop_shell_poll_entry desktop_shell_poll_entry;
+
+typedef struct desktop_shell_dirent64{
+	uint64_t inode;
+	int64_t offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+}desktop_shell_dirent64;
+
+#define DESKTOP_SHELL_DIRECTORY_BUFFER 4096U
 
 enum desktop_shell_poll_kind{
 	DESKTOP_SHELL_POLL_DISPLAY,
@@ -28,10 +41,9 @@ struct desktop_shell_input_option{
 struct desktop_shell_options{
 	gui_desktop_shell_mode mode;
 	gui_desktop_shell_theme theme;
-	unsigned displays[DESKTOP_SHELL_MAX_DISPLAYS];
+	desktop_shell_output_list displays;
 	desktop_shell_input_option inputs[DESKTOP_SHELL_MAX_INPUTS];
 	gui_desktop_shell_app*apps;
-	size_t display_count;
 	size_t input_count;
 	size_t app_count;
 	size_t app_capacity;
@@ -46,7 +58,7 @@ struct desktop_shell_poll_entry{
 
 static volatile int desktop_shell_stopping;
 static desktop_shell_options desktop_shell_main_options;
-static desktop_shell_display desktop_shell_main_displays[DESKTOP_SHELL_MAX_DISPLAYS];
+static desktop_shell_display*desktop_shell_main_displays;
 static desktop_shell_input_device desktop_shell_main_inputs[DESKTOP_SHELL_MAX_INPUTS];
 
 static void desktop_shell_signal(int signal_number){
@@ -116,6 +128,7 @@ static int desktop_shell_reserve_apps(desktop_shell_options*options,size_t requi
 
 static void desktop_shell_options_destroy(desktop_shell_options*options){
 	if(!options)return;
+	desktop_shell_output_list_destroy(&options->displays);
 	free(options->apps);
 	*options=(desktop_shell_options){0};
 }
@@ -155,7 +168,7 @@ static int desktop_shell_parse_input_display(
 	if(length>=sizeof(output_text))return -1;
 	memcpy(output_text,text,length),output_text[length]=0;
 	if(desktop_shell_parse_unsigned(
-		output_text,WINDOW_DEVICE_MAX-1,&output
+		output_text,WINDOW_OUTPUT_INDEX_MAX,&output
 	)<0)return -1;
 	options->inputs[options->input_count++]=(desktop_shell_input_option){
 		.path=separator+1,
@@ -163,14 +176,6 @@ static int desktop_shell_parse_input_display(
 		.output_selected=true,
 	};
 	return 0;
-}
-
-static bool desktop_shell_has_display(
-	const desktop_shell_options*options,unsigned output
-){
-	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index]==output)return true;
-	return false;
 }
 
 static int desktop_shell_parse_options(
@@ -204,10 +209,8 @@ static int desktop_shell_parse_options(
 	while((option=getopt_long(argc,argv,"d:i:m:t:a:h",long_options,NULL))!=-1)switch(option){
 	case 'd':{
 		unsigned output;
-		if(desktop_shell_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0||
-			desktop_shell_has_display(options,output)||
-			options->display_count>=DESKTOP_SHELL_MAX_DISPLAYS)return -1;
-		options->displays[options->display_count++]=output;
+		if(desktop_shell_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0||
+			desktop_shell_output_list_add(&options->displays,output)<0)return -1;
 		break;
 	}
 	case 'i':
@@ -236,23 +239,91 @@ static void desktop_shell_close_displays(
 	for(size_t index=0;index<count;index++)desktop_shell_display_close(&displays[index]);
 }
 
+static int desktop_shell_discover_outputs(desktop_shell_output_list*outputs){
+	uint8_t buffer[DESKTOP_SHELL_DIRECTORY_BUFFER];
+	ssize_t length;
+	int fd;
+	int saved=0;
+	if(unlikely(!outputs)){errno=EINVAL;return -1;}
+	if((fd=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	for(;;){
+		do length=getdents64(fd,buffer,sizeof(buffer));while(length<0&&errno==EINTR);
+		if(length<=0)break;
+		for(size_t offset=0;offset<(size_t)length;){
+			desktop_shell_dirent64*entry=(void*)(buffer+offset);
+			size_t minimum=offsetof(desktop_shell_dirent64,name)+1U;
+			size_t remaining=(size_t)length-offset,name_space;
+			unsigned output;
+			if(remaining<minimum||entry->record_length<minimum||entry->record_length>remaining){
+				saved=EIO;
+				goto out;
+			}
+			name_space=entry->record_length-
+				offsetof(desktop_shell_dirent64,name);
+			if(!memchr(entry->name,'\0',name_space)){
+				saved=EIO;
+				goto out;
+			}
+			offset+=entry->record_length;
+			if(!desktop_shell_output_parse_name(entry->name,&output))continue;
+			if(desktop_shell_output_list_add(outputs,output)<0&&errno!=EEXIST){
+				saved=errno;
+				goto out;
+			}
+		}
+	}
+	if(length<0)saved=errno;
+out:
+	if(close(fd)<0&&!saved)saved=errno;
+	if(saved){
+		desktop_shell_output_list_destroy(outputs);
+		errno=saved;
+		return -1;
+	}
+	desktop_shell_output_list_sort(outputs);
+	return 0;
+}
+
 static int desktop_shell_open_displays(
-	const desktop_shell_options*options,desktop_shell_display*displays,
+	const desktop_shell_options*options,desktop_shell_display**result,
 	size_t*display_count
 ){
-	unsigned candidates[WINDOW_DEVICE_MAX];
-	size_t count=0,candidate_count=options->display_count;
-	if(candidate_count)memcpy(candidates,options->displays,candidate_count*sizeof(candidates[0]));
-	else for(unsigned output=0;output<WINDOW_DEVICE_MAX;output++)candidates[candidate_count++]=output;
-	for(size_t index=0;index<candidate_count&&count<DESKTOP_SHELL_MAX_DISPLAYS;index++){
+	desktop_shell_output_list discovered={0};
+	const desktop_shell_output_list*candidates;
+	desktop_shell_display*displays;
+	size_t count=0;
+	int saved;
+	if(result)*result=NULL;
+	if(unlikely(!options||!result||!display_count)){errno=EINVAL;return -1;}
+	candidates=&options->displays;
+	if(!candidates->count){
+		if(desktop_shell_discover_outputs(&discovered)<0)return -1;
+		candidates=&discovered;
+	}
+	if(!candidates->count){
+		desktop_shell_output_list_destroy(&discovered);
+		errno=ENODEV;
+		return -1;
+	}
+	if(candidates->count>SIZE_MAX/sizeof(*displays)){
+		desktop_shell_output_list_destroy(&discovered);
+		errno=EOVERFLOW;
+		return -1;
+	}
+	if(!(displays=calloc(candidates->count,sizeof(*displays)))){
+		desktop_shell_output_list_destroy(&discovered);
+		return -1;
+	}
+	for(size_t index=0;index<candidates->count;index++){
+		unsigned output=candidates->items[index];
 		if(desktop_shell_display_open(
-			&displays[count],candidates[index],options->mode,options->theme
+			&displays[count],output,options->mode,options->theme
 		)<0){
-			if(options->display_count||
+			if(options->displays.count||
 				(errno!=ENOENT&&errno!=ENODEV&&errno!=ENXIO))
 				fprintf(
 					stderr,"desktop-shell: /dev/window%u: %s\n",
-					candidates[index],strerror(errno)
+					output,strerror(errno)
 				);
 			continue;
 		}
@@ -261,17 +332,25 @@ static int desktop_shell_open_displays(
 				&displays[count].shell,options->apps[app].id,
 				options->apps[app].name,options->apps[app].command
 			)<0){
+				int saved=errno;
 				fprintf(stderr,"desktop-shell: app %s: %s\n",options->apps[app].name,strerror(errno));
 				desktop_shell_display_close(&displays[count]);
+				errno=saved;
 				goto fail;
 			}
 		count++;
 	}
-	if(!count){errno=ENODEV;return -1;}
+	desktop_shell_output_list_destroy(&discovered);
+	if(!count){free(displays);errno=ENODEV;return -1;}
+	*result=displays;
 	*display_count=count;
 	return 0;
 fail:
+	saved=errno;
 	desktop_shell_close_displays(displays,count);
+	desktop_shell_output_list_destroy(&discovered);
+	free(displays);
+	errno=saved;
 	return -1;
 }
 
@@ -415,29 +494,47 @@ static int desktop_shell_run(
 	desktop_shell_display*displays,size_t display_count,
 	desktop_shell_input_device*inputs,size_t input_count
 ){
-	struct pollfd pollfds[DESKTOP_SHELL_MAX_DISPLAYS+DESKTOP_SHELL_MAX_INPUTS];
-	desktop_shell_poll_entry entries[DESKTOP_SHELL_MAX_DISPLAYS+DESKTOP_SHELL_MAX_INPUTS];
+	desktop_shell_poll_entry*entries;
+	struct pollfd*pollfds;
+	size_t capacity;
+	int result=0,saved;
+	if(display_count>SIZE_MAX-input_count){errno=EOVERFLOW;return -1;}
+	capacity=display_count+input_count;
+	if(capacity>SIZE_MAX/sizeof(*pollfds)||capacity>SIZE_MAX/sizeof(*entries)){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	if(!(pollfds=calloc(capacity,sizeof(*pollfds))))return -1;
+	if(!(entries=calloc(capacity,sizeof(*entries)))){
+		free(pollfds);
+		return -1;
+	}
 	while(!desktop_shell_stopping&&desktop_shell_update_displays(displays,display_count)){
 		size_t poll_count=desktop_shell_poll_build(
 			displays,display_count,inputs,input_count,pollfds,entries
 		);
-		int result=poll(pollfds,poll_count,1000);
-		if(result<0&&errno==EINTR)continue;
-		if(result<0)return -1;
-		if(result>0)desktop_shell_poll_dispatch(
+		int polled=poll(pollfds,poll_count,1000);
+		if(polled<0&&errno==EINTR)continue;
+		if(polled<0){result=-1;break;}
+		if(polled>0)desktop_shell_poll_dispatch(
 			displays,display_count,inputs,input_count,pollfds,entries,poll_count
 		);
 		desktop_shell_reap(displays,display_count);
 	}
-	if(desktop_shell_primary_display(displays,display_count))return 0;
-	errno=ENODEV;
-	return -1;
+	if(!result&&!desktop_shell_primary_display(displays,display_count)){
+		errno=ENODEV;
+		result=-1;
+	}
+	saved=errno;
+	free(entries);
+	free(pollfds);
+	errno=saved;
+	return result;
 }
 
 int main(int argc,char**argv){
 	size_t display_count=0,input_count=0;
 	int result,saved;
-	memset(desktop_shell_main_displays,0,sizeof(desktop_shell_main_displays));
 	memset(desktop_shell_main_inputs,0,sizeof(desktop_shell_main_inputs));
 	result=desktop_shell_parse_options(argc,argv,&desktop_shell_main_options);
 	if(result>0){desktop_shell_options_destroy(&desktop_shell_main_options);return 0;}
@@ -455,7 +552,7 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(desktop_shell_open_displays(
-		&desktop_shell_main_options,desktop_shell_main_displays,&display_count
+		&desktop_shell_main_options,&desktop_shell_main_displays,&display_count
 	)<0){
 		saved=errno;
 		fprintf(stderr,"desktop-shell: no usable display: %s\n",strerror(errno));
@@ -469,6 +566,8 @@ int main(int argc,char**argv){
 	)<0){
 		saved=errno;
 		desktop_shell_close_displays(desktop_shell_main_displays,display_count);
+		free(desktop_shell_main_displays);
+		desktop_shell_main_displays=NULL;
 		desktop_shell_options_destroy(&desktop_shell_main_options);
 		errno=saved;
 		return 1;
@@ -482,6 +581,8 @@ int main(int argc,char**argv){
 	saved=errno;
 	desktop_shell_close_inputs(desktop_shell_main_inputs,input_count);
 	desktop_shell_close_displays(desktop_shell_main_displays,display_count);
+	free(desktop_shell_main_displays);
+	desktop_shell_main_displays=NULL;
 	if(result<0)fprintf(stderr,"desktop-shell: %s\n",strerror(saved));
 	desktop_shell_options_destroy(&desktop_shell_main_options);
 	errno=saved;

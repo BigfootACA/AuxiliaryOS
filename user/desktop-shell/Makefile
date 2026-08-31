@@ -126,6 +126,7 @@ desktop-shell-notification-selftest: \
 .PHONY: desktop-shell-notification-selftest
 
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
+target-user-desktop-shell-generic += $(O)/user/desktop-shell/output-list.c.o
 target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
 target-user-desktop-shell-generic += $(O)/user/gui/builtin.a
 
@@ -133,3 +134,15 @@ $(O)/user/desktop-shell-generic.elf: $(target-user-desktop-shell-generic)
 
 desktop-shell-generic: $(O)/user/desktop-shell-generic.elf
 .PHONY: desktop-shell-generic
+
+target-user-desktop-shell-output-list-selftest += \
+	$(O)/user/desktop-shell/tests/output-list-selftest.c.o
+target-user-desktop-shell-output-list-selftest += \
+	$(O)/user/desktop-shell/output-list.c.o
+
+$(O)/user/desktop-shell-output-list-selftest.elf: \
+	$(target-user-desktop-shell-output-list-selftest)
+
+desktop-shell-output-list-selftest: \
+	$(O)/user/desktop-shell-output-list-selftest.elf
+.PHONY: desktop-shell-output-list-selftest
