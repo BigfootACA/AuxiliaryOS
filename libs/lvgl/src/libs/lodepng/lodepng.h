@@ -30,10 +30,8 @@ freely, subject to the following restrictions:
 extern "C" {
 #endif
 
-#include "../../../lvgl.h"
-#if LV_USE_LODEPNG
-#include LV_STDDEF_INCLUDE /*for size_t*/
-LV_ATTRIBUTE_EXTERN_DATA extern const char * LODEPNG_VERSION_STRING;
+#include <stdint.h>
+extern const char * LODEPNG_VERSION_STRING;
 
 /*
 The following #defines are used to create code sections. They can be disabled
@@ -344,7 +342,7 @@ struct LodePNGDecompressSettings {
     const void * custom_context; /*optional custom settings for custom functions*/
 };
 
-LV_ATTRIBUTE_EXTERN_DATA extern const LodePNGDecompressSettings lodepng_default_decompress_settings;
+extern const LodePNGDecompressSettings lodepng_default_decompress_settings;
 void lodepng_decompress_settings_init(LodePNGDecompressSettings * settings);
 #endif /*LODEPNG_COMPILE_DECODER*/
 
@@ -377,7 +375,7 @@ struct LodePNGCompressSettings { /*deflate = compress*/
     const void * custom_context; /*optional custom settings for custom functions*/
 };
 
-LV_ATTRIBUTE_EXTERN_DATA extern const LodePNGCompressSettings lodepng_default_compress_settings;
+extern const LodePNGCompressSettings lodepng_default_compress_settings;
 void lodepng_compress_settings_init(LodePNGCompressSettings * settings);
 #endif /*LODEPNG_COMPILE_ENCODER*/
 
@@ -1197,8 +1195,6 @@ TODO:
 [ ] allow user to give data (void*) to custom allocator
 [X] provide alternatives for C library functions not present on some platforms (memcpy, ...)
 */
-
-#endif /*LV_USE_LODEPNG*/
 
 #ifdef __cplusplus
 } /* extern "C" */

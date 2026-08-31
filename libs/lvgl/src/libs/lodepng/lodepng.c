@@ -29,10 +29,6 @@ Rename this file to lodepng.cpp to use it for C++, or to lodepng.c to use it for
 */
 
 #include "lodepng.h"
-#if LV_USE_LODEPNG
-#include "../../core/lv_global.h"
-
-#define image_cache_draw_buf_handlers &(LV_GLOBAL_DEFAULT()->image_cache_draw_buf_handlers)
 
 #ifdef LODEPNG_COMPILE_DISK
     #include <limits.h> /* LONG_MAX */
@@ -80,7 +76,7 @@ static void * lodepng_malloc(size_t size)
 #ifdef LODEPNG_MAX_ALLOC
     if(size > LODEPNG_MAX_ALLOC) return 0;
 #endif
-    return lv_malloc(size);
+    return malloc(size);
 }
 
 /* NOTE: when realloc returns NULL, it leaves the original memory untouched */
@@ -89,12 +85,12 @@ static void * lodepng_realloc(void * ptr, size_t new_size)
 #ifdef LODEPNG_MAX_ALLOC
     if(new_size > LODEPNG_MAX_ALLOC) return 0;
 #endif
-    return lv_realloc(ptr, new_size);
+    return realloc(ptr, new_size);
 }
 
 static void lodepng_free(void * ptr)
 {
-    lv_free(ptr);
+    free(ptr);
 }
 #else /*LODEPNG_COMPILE_ALLOCATORS*/
 /* TODO: support giving additional void* payload to the custom allocators */
@@ -127,13 +123,15 @@ to something as fast. */
 static void lodepng_memcpy(void * LODEPNG_RESTRICT dst,
                            const void * LODEPNG_RESTRICT src, size_t size)
 {
-    lv_memcpy(dst, src, size);
+    size_t i;
+    for(i = 0; i < size; i++) ((char *)dst)[i] = ((const char *)src)[i];
 }
 
 static void lodepng_memset(void * LODEPNG_RESTRICT dst,
                            int value, size_t num)
 {
-    lv_memset(dst, value, num);
+    size_t i;
+    for(i = 0; i < num; i++) ((char *)dst)[i] = (char)value;
 }
 
 /* does not check memory out of bounds, do not use on untrusted data */
@@ -371,34 +369,35 @@ static void lodepng_set32bitInt(unsigned char * buffer, unsigned value)
 /* returns negative value on error. This should be pure C compatible, so no fstat. */
 static long lodepng_filesize(const char * filename)
 {
-    lv_fs_file_t f;
-    lv_fs_res_t res = lv_fs_open(&f, filename, LV_FS_MODE_RD);
-    if(res != LV_FS_RES_OK) return -1;
-    uint32_t size = 0;
-    if(lv_fs_seek(&f, 0, LV_FS_SEEK_END) != 0) {
-        lv_fs_close(&f);
+    FILE * file;
+    long size;
+    file = fopen(filename, "rb");
+    if(!file) return -1;
+
+    if(fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
         return -1;
     }
 
-    lv_fs_tell(&f, &size);
-    lv_fs_close(&f);
+    size = ftell(file);
+    if(size == LONG_MAX) size = -1;
+
+    fclose(file);
     return size;
 }
 
 /* load file into buffer that already has the correct allocated size. Returns error code.*/
 static unsigned lodepng_buffer_file(unsigned char * out, size_t size, const char * filename)
 {
-    lv_fs_file_t f;
-    lv_fs_res_t res = lv_fs_open(&f, filename, LV_FS_MODE_RD);
-    if(res != LV_FS_RES_OK) return 78;
+    FILE * file;
+    size_t readsize;
+    file = fopen(filename, "rb");
+    if(!file) return 78;
 
-    uint32_t br;
-    res = lv_fs_read(&f, out, size, &br);
-    lv_fs_close(&f);
+    readsize = fread(out, 1, size, file);
+    fclose(file);
 
-    if(res != LV_FS_RES_OK) return 78;
-    if(br != size) return 78;
-
+    if(readsize != size) return 78;
     return 0;
 }
 
@@ -417,13 +416,11 @@ unsigned lodepng_load_file(unsigned char ** out, size_t * outsize, const char * 
 /*write given buffer to the file, overwriting the file, it doesn't append to it.*/
 unsigned lodepng_save_file(const unsigned char * buffer, size_t buffersize, const char * filename)
 {
-    lv_fs_file_t f;
-    lv_fs_res_t res = lv_fs_open(&f, filename, LV_FS_MODE_WR);
-    if(res != LV_FS_RES_OK) return 79;
-
-    uint32_t bw;
-    res = lv_fs_write(&f, buffer, buffersize, &bw);
-    lv_fs_close(&f);
+    FILE * file;
+    file = fopen(filename, "wb");
+    if(!file) return 79;
+    fwrite(buffer, 1, buffersize, file);
+    fclose(file);
     return 0;
 }
 
@@ -5790,17 +5787,13 @@ static void decodeGeneric(unsigned char ** out, unsigned * w, unsigned * h,
     lodepng_free(idat);
 
     if(!state->error) {
-        lv_draw_buf_t * decoded = lv_draw_buf_create_ex(image_cache_draw_buf_handlers, *w, *h, LV_COLOR_FORMAT_ARGB8888, 4 * *w);
-        if(decoded) {
-            *out = (unsigned char*)decoded;
-            outsize = decoded->data_size;
-        }
-        else state->error = 83; /*alloc fail*/
+        outsize = lodepng_get_raw_size(*w, *h, &state->info_png.color);
+        *out = (unsigned char *)lodepng_malloc(outsize);
+        if(!*out) state->error = 83; /*alloc fail*/
     }
     if(!state->error) {
-        lv_draw_buf_t * decoded = (lv_draw_buf_t *)*out;
-        lodepng_memset(decoded->data, 0, outsize);
-        state->error = postProcessScanlines(decoded->data, scanlines, *w, *h, &state->info_png);
+        lodepng_memset(*out, 0, outsize);
+        state->error = postProcessScanlines(*out, scanlines, *w, *h, &state->info_png);
     }
     lodepng_free(scanlines);
 }
@@ -5822,7 +5815,8 @@ unsigned lodepng_decode(unsigned char ** out, unsigned * w, unsigned * h,
         }
     }
     else {   /*color conversion needed*/
-        lv_draw_buf_t * old_buf = (lv_draw_buf_t *)*out;
+        unsigned char * data = *out;
+        size_t outsize;
 
         /*TODO: check if this works according to the statement in the documentation: "The converter can convert
         from grayscale input color type, to 8-bit grayscale or grayscale with alpha"*/
@@ -5831,22 +5825,14 @@ unsigned lodepng_decode(unsigned char ** out, unsigned * w, unsigned * h,
             return 56; /*unsupported color mode conversion*/
         }
 
-        lv_draw_buf_t * new_buf = lv_draw_buf_create_user(image_cache_draw_buf_handlers,*w, *h, LV_COLOR_FORMAT_ARGB8888, 4 * *w);
-        if(new_buf == NULL) {
+        outsize = lodepng_get_raw_size(*w, *h, &state->info_raw);
+        *out = (unsigned char *)lodepng_malloc(outsize);
+        if(!*out) {
             state->error = 83; /*alloc fail*/
         }
-        else {
-            state->error = lodepng_convert(new_buf->data, old_buf->data,
+        else state->error = lodepng_convert(*out, data,
                                             &state->info_raw, &state->info_png.color, *w, *h);
-
-            if (state->error) {
-                lv_draw_buf_destroy(new_buf);
-                new_buf = NULL;
-            }
-        }
-
-        *out = (unsigned char*)new_buf;
-        lv_draw_buf_destroy(old_buf);
+        lodepng_free(data);
     }
     return state->error;
 }
@@ -7653,5 +7639,3 @@ unsigned encode(const std::string & filename,
 #endif /* LODEPNG_COMPILE_PNG */
 } /* namespace lodepng */
 #endif /*LODEPNG_COMPILE_CPP*/
-
-#endif /*LV_USE_LODEPNG*/

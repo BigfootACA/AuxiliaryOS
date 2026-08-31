@@ -227,14 +227,24 @@ static lv_draw_buf_t * decode_png_data(const void * png_data, size_t png_data_si
 {
     unsigned png_width;             /*Not used, just required by the decoder*/
     unsigned png_height;            /*Not used, just required by the decoder*/
+    unsigned char * pixels = NULL;
     lv_draw_buf_t * decoded = NULL;
 
     /*Decode the image in ARGB8888 */
-    unsigned error = lodepng_decode32((unsigned char **)&decoded, &png_width, &png_height, png_data, png_data_size);
+    unsigned error = lodepng_decode32(&pixels, &png_width, &png_height, png_data, png_data_size);
     if(error) {
-        if(decoded != NULL)  lv_draw_buf_destroy(decoded);
+        free(pixels);
         return NULL;
     }
+
+    decoded = lv_draw_buf_create_ex(image_cache_draw_buf_handlers, png_width, png_height,
+                                    LV_COLOR_FORMAT_ARGB8888, 4 * png_width);
+    if(!decoded) {
+        free(pixels);
+        return NULL;
+    }
+    lv_memcpy(decoded->data, pixels, decoded->data_size);
+    free(pixels);
 
     /*Convert the image to the system's color depth*/
     convert_color_depth(decoded->data,  png_width * png_height);
