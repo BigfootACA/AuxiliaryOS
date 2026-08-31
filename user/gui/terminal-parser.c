@@ -275,6 +275,7 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 			gui_terminal_row_position(terminal,first-1)
 		);
 		break;
+	case 'I':gui_terminal_tab_forward(terminal,first);break;
 	case 'J':gui_terminal_erase_display(terminal,gui_terminal_parameter(terminal,0,0,false));break;
 	case 'K':gui_terminal_erase_line(terminal,gui_terminal_parameter(terminal,0,0,false));break;
 	case 'L':gui_terminal_insert_lines(terminal,first);break;
@@ -283,12 +284,20 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	case 'S':gui_terminal_scroll_up(terminal,first);break;
 	case 'T':gui_terminal_scroll_down(terminal,first);break;
 	case 'X':gui_terminal_erase_characters(terminal,first);break;
+	case 'Z':gui_terminal_tab_backward(terminal,first);break;
 	case 'd':
 		gui_terminal_set_cursor(
 			terminal,terminal->cursor_column,gui_terminal_row_position(terminal,first-1)
 		);
 		break;
 	case 'm':gui_terminal_sgr(terminal);break;
+	case 'g':
+		if(!terminal->csi_private){
+			uint32_t mode=gui_terminal_parameter(terminal,0,0,false);
+			if(!mode)gui_terminal_set_tab_stop(terminal,terminal->cursor_column,false);
+			else if(mode==3)gui_terminal_clear_tab_stops(terminal);
+		}
+		break;
 	case 'r':if(!terminal->csi_private)gui_terminal_set_scroll_region(terminal);break;
 	case 's':gui_terminal_save_cursor(terminal);break;
 	case 'u':gui_terminal_restore_cursor(terminal);break;
@@ -370,7 +379,8 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 		else if(byte=='E'){
 			terminal->cursor_column=0;
 			gui_terminal_linefeed(terminal);
-		}else if(byte=='M')gui_terminal_reverse_index(terminal);
+		}else if(byte=='H')gui_terminal_set_tab_stop(terminal,terminal->cursor_column,true);
+		else if(byte=='M')gui_terminal_reverse_index(terminal);
 		else if(byte=='c')gui_terminal_reset(terminal);
 		return;
 	}
@@ -406,12 +416,7 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 		return;
 	}
 	if(byte=='\t'){
-		size_t target=(terminal->cursor_column+8)&~(size_t)7;
-		size_t spaces;
-		terminal->wrap_pending=false;
-		if(target>=terminal->columns)target=terminal->columns;
-		spaces=target-terminal->cursor_column;
-		while(spaces--)gui_terminal_put(terminal,' ');
+		gui_terminal_tab_forward(terminal,1);
 		return;
 	}
 	if(byte>=0x20&&byte!=0x7f)gui_terminal_put(terminal,byte);

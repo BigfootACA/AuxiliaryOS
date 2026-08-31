@@ -7,7 +7,8 @@
 
 bool gui_terminal_valid(const gui_terminal*terminal){
 	if(!terminal||!terminal->cells||!terminal->primary_cells||
-		!terminal->columns||!terminal->rows)return false;
+		!terminal->columns||terminal->columns>GUI_TERMINAL_MAX_COLUMNS||
+		!terminal->rows)return false;
 	if(terminal->columns>SIZE_MAX/terminal->rows)return false;
 	return terminal->cell_count>=terminal->columns*terminal->rows&&
 		terminal->primary_cell_count>=terminal->columns*terminal->rows&&
@@ -222,6 +223,55 @@ void gui_terminal_delete_lines(gui_terminal*terminal,size_t count){
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->scroll_bottom);
 }
 
+static bool gui_terminal_has_tab_stop(const gui_terminal*terminal,size_t column){
+	return (terminal->tab_stops[column/64]&(UINT64_C(1)<<(column%64)))!=0;
+}
+
+void gui_terminal_set_tab_stop(gui_terminal*terminal,size_t column,bool enabled){
+	uint64_t mask;
+	if(column>=terminal->columns)return;
+	mask=UINT64_C(1)<<(column%64);
+	if(enabled)terminal->tab_stops[column/64]|=mask;
+	else terminal->tab_stops[column/64]&=~mask;
+}
+
+void gui_terminal_clear_tab_stops(gui_terminal*terminal){
+	for(size_t word=0;word<GUI_TERMINAL_TAB_STOP_WORDS;word++)terminal->tab_stops[word]=0;
+}
+
+static void gui_terminal_reset_tab_stops(gui_terminal*terminal){
+	gui_terminal_clear_tab_stops(terminal);
+	for(size_t column=8;column<terminal->columns;column+=8)
+		gui_terminal_set_tab_stop(terminal,column,true);
+}
+
+void gui_terminal_tab_forward(gui_terminal*terminal,size_t count){
+	terminal->wrap_pending=false;
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+	while(count--){
+		size_t column=terminal->cursor_column+1;
+		while(column<terminal->columns&&!gui_terminal_has_tab_stop(terminal,column))column++;
+		terminal->cursor_column=column<terminal->columns?column:terminal->columns-1;
+		if(column==terminal->columns)break;
+	}
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+}
+
+void gui_terminal_tab_backward(gui_terminal*terminal,size_t count){
+	terminal->wrap_pending=false;
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+	while(count--){
+		size_t column=terminal->cursor_column;
+		while(column){
+			column--;
+			if(gui_terminal_has_tab_stop(terminal,column))break;
+		}
+		terminal->cursor_column=column;
+		if(!column)break;
+	}
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+}
+
 void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows){
 	size_t height=terminal->scroll_bottom-terminal->scroll_top;
 	terminal->wrap_pending=false;
@@ -322,7 +372,8 @@ int gui_terminal_init(
 	gui_terminal*terminal,gui_terminal_cell*cells,size_t cell_count,
 	size_t columns,size_t rows
 ){
-	if(!terminal||!cells||!columns||!rows||columns>SIZE_MAX/rows||
+	if(!terminal||!cells||!columns||columns>GUI_TERMINAL_MAX_COLUMNS||!rows||
+		columns>SIZE_MAX/rows||
 		cell_count<columns*rows){errno=EINVAL;return -1;}
 	*terminal=(gui_terminal){
 		.cells=cells,
@@ -359,6 +410,7 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->saved_wrap_pending=false;
 	terminal->focus_reporting=false,terminal->bracketed_paste=false;
 	terminal->mouse_mode=GUI_TERMINAL_MOUSE_DISABLED,terminal->mouse_sgr=false;
+	gui_terminal_reset_tab_stops(terminal);
 	gui_terminal_reset_buffer_state(terminal,&terminal->primary_state);
 	gui_terminal_reset_buffer_state(terminal,&terminal->alternate_state);
 	gui_terminal_load_buffer_state(terminal,&terminal->primary_state);

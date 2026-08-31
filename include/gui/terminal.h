@@ -15,6 +15,8 @@ extern "C"{
 
 #define GUI_TERMINAL_CSI_PARAMETERS 16
 #define GUI_TERMINAL_TITLE_MAX 64
+#define GUI_TERMINAL_MAX_COLUMNS 4096U
+#define GUI_TERMINAL_TAB_STOP_WORDS ((GUI_TERMINAL_MAX_COLUMNS+63U)/64U)
 
 typedef enum gui_terminal_attribute gui_terminal_attribute;
 typedef enum gui_terminal_mouse_mode gui_terminal_mouse_mode;
@@ -93,6 +95,7 @@ struct gui_terminal{
 	uint8_t utf8[4];
 	uint8_t csi_count;
 	uint32_t csi_parameters[GUI_TERMINAL_CSI_PARAMETERS];
+	uint64_t tab_stops[GUI_TERMINAL_TAB_STOP_WORDS];
 	uint32_t osc_command;
 	size_t osc_length;
 	char osc_buffer[GUI_TERMINAL_TITLE_MAX];

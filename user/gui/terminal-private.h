@@ -30,6 +30,10 @@ extern void gui_terminal_delete_characters(gui_terminal*terminal,size_t count);
 extern void gui_terminal_erase_characters(gui_terminal*terminal,size_t count);
 extern void gui_terminal_insert_lines(gui_terminal*terminal,size_t count);
 extern void gui_terminal_delete_lines(gui_terminal*terminal,size_t count);
+extern void gui_terminal_set_tab_stop(gui_terminal*terminal,size_t column,bool enabled);
+extern void gui_terminal_clear_tab_stops(gui_terminal*terminal);
+extern void gui_terminal_tab_forward(gui_terminal*terminal,size_t count);
+extern void gui_terminal_tab_backward(gui_terminal*terminal,size_t count);
 extern void gui_terminal_put(gui_terminal*terminal,uint32_t code);
 
 #endif

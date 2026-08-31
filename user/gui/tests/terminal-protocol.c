@@ -264,6 +264,48 @@ static void test_delayed_autowrap(void){
 		"primary and alternate screens preserve independent pending-wrap state");
 }
 
+static void test_tab_stops(void){
+	gui_terminal_cell primary[40],alternate[40];
+	gui_terminal terminal;
+	const gui_terminal_cell*cell;
+	check(gui_terminal_init(&terminal,primary,40,20,2)==0&&
+		gui_terminal_set_alternate_buffer(&terminal,alternate,40)==0&&
+		gui_terminal_feed(&terminal,"\033[1mA\tB",sizeof("\033[1mA\tB")-1)==0&&
+		gui_terminal_cell_at(&terminal,8,0)->code=='B'&&terminal.cursor_column==9,
+		"HT advances to the default eight-column stop without changing rows");
+	cell=gui_terminal_cell_at(&terminal,4,0);
+	check(cell&&cell->code==' '&&!cell->attributes,
+		"HT does not materialize styled spaces in skipped cells");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_set_cursor(&terminal,5,0)==0&&
+		gui_terminal_feed(&terminal,"\033H",sizeof("\033H")-1)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&gui_terminal_feed(&terminal,"\tX",2)==0&&
+		gui_terminal_cell_at(&terminal,5,0)->code=='X',
+		"HTS creates a custom stop used by horizontal tab");
+	check(gui_terminal_set_cursor(&terminal,5,0)==0&&
+		gui_terminal_feed(&terminal,"\033[g",sizeof("\033[g")-1)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&gui_terminal_feed(&terminal,"\tY",2)==0&&
+		gui_terminal_cell_at(&terminal,8,0)->code=='Y',
+		"TBC clears the stop at the current cursor column");
+	check(gui_terminal_feed(&terminal,"\033[3g",sizeof("\033[3g")-1)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&gui_terminal_feed(&terminal,"\t",1)==0&&
+		terminal.cursor_column==19,
+		"TBC mode 3 clears all stops and tabs to the final column");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_set_cursor(&terminal,0,0)==0&&
+		gui_terminal_feed(&terminal,"\033[2I",sizeof("\033[2I")-1)==0&&
+		terminal.cursor_column==16&&gui_terminal_feed(&terminal,"\033[Z",sizeof("\033[Z")-1)==0&&
+		terminal.cursor_column==8&&gui_terminal_feed(&terminal,"\033[2Z",sizeof("\033[2Z")-1)==0&&
+		terminal.cursor_column==0,
+		"CHT and CBT traverse multiple configured tab stops in both directions");
+	check(gui_terminal_set_cursor(&terminal,5,0)==0&&
+		gui_terminal_feed(&terminal,"\033H\033[?47h",sizeof("\033H\033[?47h")-1)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&gui_terminal_feed(&terminal,"\t",1)==0&&
+		terminal.cursor_column==5,
+		"primary and alternate screens share terminal-level tab stops");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"\t",1)==0&&
+		terminal.cursor_column==8,
+		"terminal reset restores default tab stops");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
@@ -272,6 +314,7 @@ int main(void){
 	test_buffer_scroll_regions();
 	test_editing_commands();
 	test_delayed_autowrap();
+	test_tab_stops();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;
