@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../input-options.h"
+#include"../desktop-list.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<stdio.h>
@@ -676,6 +677,24 @@ static void test_input_options(void){
 		"input configuration cleanup releases all dynamic storage");
 }
 
+static void test_desktop_list(void){
+	desktop_shell_desktop_list list={0};
+	for(uint32_t id=64;id;id--)
+		check(desktop_shell_desktop_list_append(&list,id)==0,
+			"desktop registry grows beyond the former eight-desktop limit");
+	check(desktop_shell_desktop_list_append(&list,32)==0&&list.count==65,
+		"desktop registry appends desktop identifiers in constant time");
+	desktop_shell_desktop_list_sort(&list);
+	check(list.count==64&&list.capacity>=list.count&&list.items[0]==1&&list.items[63]==64,
+		"desktop registry sorts and deduplicates every dynamically stored identifier");
+	check(desktop_shell_desktop_list_find(&list,37)==36&&
+		desktop_shell_desktop_list_find(&list,100)==SIZE_MAX,
+		"desktop registry finds present identifiers and rejects missing identifiers");
+	desktop_shell_desktop_list_clear(&list);
+	check(!list.items&&!list.count&&!list.capacity,
+		"desktop registry cleanup releases all dynamic storage");
+}
+
 int main(void){
 	test_desktop_model();
 	test_mobile_model();
@@ -690,6 +709,7 @@ int main(void){
 	test_render_theme_and_clock();
 	test_error_paths();
 	test_input_options();
+	test_desktop_list();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);

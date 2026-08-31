@@ -2,6 +2,7 @@
 
 #include"ime-host.h"
 #include"input-options.h"
+#include"desktop-list.h"
 #include"lock.h"
 #include"icons.h"
 #include"wallpaper.h"
@@ -27,7 +28,7 @@
 #include<unistd.h>
 
 #define SHELL_MAX_APPS 16U
-#define SHELL_MAX_DESKTOPS 8U
+#define SHELL_INITIAL_DESKTOPS 8U
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS 8U
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
@@ -126,8 +127,8 @@ typedef struct shell_state{
 	char search_query[SHELL_QUERY_MAX+1];
 	size_t filtered_apps[SHELL_MAX_APPS];
 	size_t filtered_count;
-	uint32_t desktops[SHELL_MAX_DESKTOPS];
-	size_t desktop_count;
+	desktop_shell_desktop_list desktops;
+	desktop_shell_desktop_list desktop_scratch;
 	size_t active_desktop;
 	size_t task_page;
 	bool task_page_follow_active;
@@ -301,72 +302,65 @@ static bool shell_is_shell_surface(const char*title){
 }
 
 static uint32_t shell_active_desktop_id(const shell_state*state){
-	if(state&&state->active_desktop<state->desktop_count)
-		return state->desktops[state->active_desktop];
+	if(state&&state->active_desktop<state->desktops.count)
+		return state->desktops.items[state->active_desktop];
 	return WINDOW_UAPI_DESKTOP_DEFAULT;
 }
 
 static int shell_sync_desktops(shell_state*state){
 	gui_window_client*client;
 	struct window_ioctl_desktop active,desktop;
-	uint32_t ids[SHELL_MAX_DESKTOPS];
+	desktop_shell_desktop_list*desktops;
+	desktop_shell_desktop_list previous;
 	uint32_t active_id=WINDOW_UAPI_DESKTOP_DEFAULT;
-	size_t count=0,active_index=0;
-	bool active_found=false,changed,discover;
+	size_t active_index;
+	bool changed;
 	if(!state||!state->window){errno=EINVAL;return -1;}
 	client=aux_lv_window_client(state->window);
 	if(!client){errno=EINVAL;return -1;}
-	discover=!state->desktop_count;
+	desktops=&state->desktop_scratch;
+	desktops->count=0;
 	if(client->caps.features&WINDOW_FEATURE_DESKTOPS){
 		if(gui_window_client_desktop_get(
 			client,WINDOW_UAPI_DESKTOP_ACTIVE,&active
-		)<0)return -1;
+		)<0)goto fail;
 		active_id=active.id;
 	}
 	if(!(client->caps.features&WINDOW_FEATURE_DESKTOPS)){
-		ids[count++]=WINDOW_UAPI_DESKTOP_DEFAULT;
-	}else if(!discover){
-		count=state->desktop_count;
-		memcpy(ids,state->desktops,count*sizeof(ids[0]));
+		if(desktop_shell_desktop_list_append(desktops,WINDOW_UAPI_DESKTOP_DEFAULT)<0)
+			goto fail;
 	}else{
-		if(gui_window_client_desktop_get(
-			client,WINDOW_UAPI_DESKTOP_DEFAULT,&desktop
-		)==0)ids[count++]=desktop.id;
-		for(uint32_t requested=1;requested<SHELL_MAX_DESKTOPS;requested++){
-			int result=gui_window_client_desktop_create(client,requested,&desktop);
-			if(result<0&&errno==EEXIST)
-				result=gui_window_client_desktop_get(client,requested,&desktop);
-			if(result==0&&count<SHELL_MAX_DESKTOPS){
-				bool duplicate=false;
-				for(size_t index=0;index<count;index++)
-					if(ids[index]==desktop.id)duplicate=true;
-				if(!duplicate)ids[count++]=desktop.id;
+		if(!state->desktops.count)for(uint32_t requested=1;requested<SHELL_INITIAL_DESKTOPS;requested++)
+			(void)gui_window_client_desktop_create(client,requested,&desktop);
+		for(uint32_t index=0;;index++){
+			if(gui_window_client_desktop_get_index(client,index,&desktop)<0){
+				if(errno==ENOENT)break;
+				goto fail;
 			}
+			if(desktop_shell_desktop_list_append(desktops,desktop.id)<0)goto fail;
 		}
-		if(!count)ids[count++]=WINDOW_UAPI_DESKTOP_DEFAULT;
 	}
-	for(size_t index=0;index<count;index++)if(ids[index]==active_id){
-		active_index=index;
-		active_found=true;
-		break;
-	}
-	if(!active_found){
-		active_index=count<SHELL_MAX_DESKTOPS?count:count-1;
-		ids[active_index]=active_id;
-		if(count<SHELL_MAX_DESKTOPS)count++;
-	}
-	if(state->desktop_count&&state->active_desktop!=active_index){
+	if(desktop_shell_desktop_list_append(desktops,active_id)<0)goto fail;
+	desktop_shell_desktop_list_sort(desktops);
+	active_index=desktop_shell_desktop_list_find(desktops,active_id);
+	if(active_index==SIZE_MAX){errno=EFAULT;goto fail;}
+	if(state->desktops.count&&state->active_desktop!=active_index){
 		state->task_page=0;
 		state->task_page_follow_active=true;
 	}
-	changed=state->desktop_count!=count||state->active_desktop!=active_index;
-	if(!changed)for(size_t index=0;index<count;index++)
-		if(state->desktops[index]!=ids[index]){changed=true;break;}
-	memcpy(state->desktops,ids,count*sizeof(ids[0]));
-	state->desktop_count=count;
+	changed=state->desktops.count!=desktops->count||state->active_desktop!=active_index;
+	if(!changed)for(size_t index=0;index<desktops->count;index++)
+		if(state->desktops.items[index]!=desktops->items[index]){changed=true;break;}
+	previous=state->desktops;
+	state->desktops=*desktops;
+	state->desktop_scratch=previous;
+	state->desktop_scratch.count=0;
 	state->active_desktop=active_index;
 	if(changed)shell_chrome_dirty=true;
 	return 0;
+fail:
+	desktops->count=0;
+	return -1;
 }
 
 static size_t shell_desktop_tabs_visible(uint32_t width){
@@ -375,7 +369,7 @@ static size_t shell_desktop_tabs_visible(uint32_t width){
 	if(width<=168U)return 0;
 	available=width-168U;
 	capacity=available/36U;
-	return capacity<shell_main.desktop_count?capacity:shell_main.desktop_count;
+	return capacity<shell_main.desktops.count?capacity:shell_main.desktops.count;
 }
 
 static int32_t shell_desktop_tabs_start(uint32_t width){
@@ -397,7 +391,7 @@ static int shell_activate_desktop(shell_state*state,size_t index){
 	gui_window_client*client,*surfaces[4];
 	uint32_t previous;
 	size_t count=0,moved=0;
-	if(!state||index>=state->desktop_count){errno=EINVAL;return -1;}
+	if(!state||index>=state->desktops.count){errno=EINVAL;return -1;}
 	client=aux_lv_window_client(state->window);
 	if(!client){errno=EINVAL;return -1;}
 	if(index==state->active_desktop)return 0;
@@ -413,14 +407,14 @@ static int shell_activate_desktop(shell_state*state,size_t index){
 	if(state->lock.window)surfaces[count++]=aux_lv_window_client(state->lock.window);
 	if(state->ime.window)surfaces[count++]=aux_lv_window_client(state->ime.window);
 	for(;moved<count;moved++){
-		if(gui_window_client_set_desktop(surfaces[moved],state->desktops[index])<0){
+		if(gui_window_client_set_desktop(surfaces[moved],state->desktops.items[index])<0){
 			int saved=errno;
 			while(moved)(void)gui_window_client_set_desktop(surfaces[--moved],previous);
 			errno=saved;
 			return -1;
 		}
 	}
-	if(gui_window_client_desktop_activate(client,state->desktops[index])<0){
+	if(gui_window_client_desktop_activate(client,state->desktops.items[index])<0){
 		int saved=errno;
 		while(moved)(void)gui_window_client_set_desktop(surfaces[--moved],previous);
 		errno=saved;
@@ -1794,18 +1788,18 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		}
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&code>=KEY_F1&&code<=KEY_F8){
 			size_t desktop=(size_t)(code-KEY_F1);
-			if(desktop<state->desktop_count)return shell_activate_desktop(state,desktop);
+			if(desktop<state->desktops.count)return shell_activate_desktop(state,desktop);
 			return 0;
 		}
 		if(code==KEY_TAB&&state->alt_pressed)return shell_cycle_window(state);
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->alt_pressed&&
 			(code==KEY_LEFT||code==KEY_RIGHT)){
 			size_t desktop;
-			if(state->desktop_count<2)return 0;
+			if(state->desktops.count<2)return 0;
 			if(code==KEY_LEFT)
 				desktop=state->active_desktop?
-					state->active_desktop-1:state->desktop_count-1;
-			else desktop=(state->active_desktop+1)%state->desktop_count;
+					state->active_desktop-1:state->desktops.count-1;
+			else desktop=(state->active_desktop+1)%state->desktops.count;
 			return shell_activate_desktop(state,desktop);
 		}
 		if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
@@ -2765,6 +2759,8 @@ static int shell_open(shell_state*state){
 		saved=errno;
 		aux_lv_window_destroy(state->window);
 		state->window=NULL;
+		desktop_shell_desktop_list_clear(&state->desktops);
+		desktop_shell_desktop_list_clear(&state->desktop_scratch);
 		errno=saved;
 		return -1;
 	}
@@ -2985,6 +2981,8 @@ int main(int argc,char**argv){
 		shell_close_inputs(&shell_main);
 		aux_lv_window_destroy(shell_main.window);
 		shell_main.window=NULL;
+		desktop_shell_desktop_list_clear(&shell_main.desktops);
+		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 		errno=saved;
 		return 1;
 	}
@@ -3050,5 +3048,7 @@ int main(int argc,char**argv){
 	shell_lock_close(&shell_main.lock);
 	shell_destroy_desktop_launcher(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
+	desktop_shell_desktop_list_clear(&shell_main.desktops);
+	desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 	return result;
 }
