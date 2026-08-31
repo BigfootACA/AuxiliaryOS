@@ -55,6 +55,7 @@ static int is_jpg(const uint8_t * raw_data, size_t len);
 void lv_tjpgd_init(void)
 {
     lv_image_decoder_t * dec = lv_image_decoder_create();
+    if(dec == NULL) return;
     lv_image_decoder_set_info_cb(dec, decoder_info);
     lv_image_decoder_set_open_cb(dec, decoder_open);
     lv_image_decoder_set_get_area_cb(dec, decoder_get_area);
@@ -107,9 +108,11 @@ static lv_result_t decoder_info(lv_image_decoder_t * decoder, lv_image_decoder_d
         const char * fn = src;
         const char * ext = lv_fs_get_ext(fn);
         if((lv_strcmp(ext, "jpg") == 0) || (lv_strcmp(ext, "jpeg") == 0)) {
-            uint8_t workb[TJPGD_WORKBUFF_SIZE];
+            uint8_t * workb = lv_malloc(TJPGD_WORKBUFF_SIZE);
             JDEC jd;
+            if(workb == NULL) return LV_RESULT_INVALID;
             JRESULT rc = jd_prepare(&jd, input_func, workb, TJPGD_WORKBUFF_SIZE, &dsc->file);
+            lv_free(workb);
             if(rc) {
                 LV_LOG_WARN("jd_prepare error: %d", rc);
                 return LV_RESULT_INVALID;
@@ -154,52 +157,65 @@ static lv_result_t decoder_open(lv_image_decoder_t * decoder, lv_image_decoder_d
 {
     LV_UNUSED(decoder);
     lv_fs_file_t * f = lv_malloc(sizeof(lv_fs_file_t));
+    if(f == NULL) return LV_RESULT_INVALID;
     if(dsc->src_type == LV_IMAGE_SRC_VARIABLE) {
 #if LV_USE_FS_MEMFS
         const lv_image_dsc_t * img_dsc = dsc->src;
-        if(is_jpg(img_dsc->data, img_dsc->data_size) == true) {
-            lv_fs_path_ex_t path;
-            lv_fs_make_path_from_buffer(&path, LV_FS_MEMFS_LETTER, img_dsc->data, img_dsc->data_size);
-            lv_fs_res_t res;
-            res = lv_fs_open(f, (const char *)&path, LV_FS_MODE_RD);
-            if(res != LV_FS_RES_OK) {
-                lv_free(f);
-                return LV_RESULT_INVALID;
-            }
+        if(is_jpg(img_dsc->data, img_dsc->data_size) != true) {
+            lv_free(f);
+            return LV_RESULT_INVALID;
+        }
+        lv_fs_path_ex_t path;
+        lv_fs_make_path_from_buffer(&path, LV_FS_MEMFS_LETTER, img_dsc->data, img_dsc->data_size);
+        if(lv_fs_open(f, (const char *)&path, LV_FS_MODE_RD) != LV_FS_RES_OK) {
+            lv_free(f);
+            return LV_RESULT_INVALID;
         }
 #else
         LV_LOG_WARN("LV_USE_FS_MEMFS needs to enabled to decode from data");
+        lv_free(f);
         return LV_RESULT_INVALID;
 #endif
     }
     else if(dsc->src_type == LV_IMAGE_SRC_FILE) {
         const char * fn = dsc->src;
-        if((lv_strcmp(lv_fs_get_ext(fn), "jpg") == 0) || (lv_strcmp(lv_fs_get_ext(fn), "jpeg") == 0)) {
-            lv_fs_res_t res;
-            res = lv_fs_open(f, fn, LV_FS_MODE_RD);
-            if(res != LV_FS_RES_OK) {
-                lv_free(f);
-                return LV_RESULT_INVALID;
-            }
+        if((lv_strcmp(lv_fs_get_ext(fn), "jpg") != 0) && (lv_strcmp(lv_fs_get_ext(fn), "jpeg") != 0)) {
+            lv_free(f);
+            return LV_RESULT_INVALID;
         }
+        if(lv_fs_open(f, fn, LV_FS_MODE_RD) != LV_FS_RES_OK) {
+            lv_free(f);
+            return LV_RESULT_INVALID;
+        }
+    }
+    else {
+        lv_free(f);
+        return LV_RESULT_INVALID;
     }
 
     uint8_t * workb_temp = lv_malloc(TJPGD_WORKBUFF_SIZE);
     JDEC * jd = lv_malloc(sizeof(JDEC));
-    dsc->user_data = jd;
-    JRESULT rc = jd_prepare(jd, input_func, workb_temp, (size_t)TJPGD_WORKBUFF_SIZE, f);
-    if(rc) return LV_RESULT_INVALID;
-
-    dsc->header.cf = LV_COLOR_FORMAT_RGB888;
-    dsc->header.w = jd->width;
-    dsc->header.h = jd->height;
-    dsc->header.stride = jd->width * 3;
-
-    if(rc != JDR_OK) {
+    if(workb_temp == NULL || jd == NULL) {
+        lv_fs_close(f);
+        lv_free(f);
         lv_free(workb_temp);
         lv_free(jd);
         return LV_RESULT_INVALID;
     }
+    JRESULT rc = jd_prepare(jd, input_func, workb_temp, (size_t)TJPGD_WORKBUFF_SIZE, f);
+    if(rc != JDR_OK) {
+        lv_fs_close(f);
+        lv_free(f);
+        lv_free(workb_temp);
+        lv_free(jd);
+        return LV_RESULT_INVALID;
+    }
+
+    dsc->user_data = jd;
+    dsc->header.cf = LV_COLOR_FORMAT_RGB888;
+    dsc->header.w = jd->width;
+    dsc->header.h = jd->height;
+    dsc->header.stride = jd->width * 3;
 
     return LV_RESULT_OK;
 }
@@ -212,6 +228,7 @@ static lv_result_t decoder_get_area(lv_image_decoder_t * decoder, lv_image_decod
 
     JDEC * jd = dsc->user_data;
     lv_draw_buf_t * decoded = (void *)dsc->decoded;
+    if(jd == NULL) return LV_RESULT_INVALID;
 
     uint32_t  mx, my;
     mx = jd->msx * 8;
@@ -227,6 +244,7 @@ static lv_result_t decoder_get_area(lv_image_decoder_t * decoder, lv_image_decod
         jd->rsc = 0;
         if(decoded == NULL) {
             decoded = lv_malloc_zeroed(sizeof(lv_draw_buf_t));
+            if(decoded == NULL) return LV_RESULT_INVALID;
             dsc->decoded = decoded;
         }
         else {
@@ -284,18 +302,22 @@ static void decoder_close(lv_image_decoder_t * decoder, lv_image_decoder_dsc_t *
 {
     LV_UNUSED(decoder);
     JDEC * jd = dsc->user_data;
-    lv_fs_close(jd->device);
-    lv_free(jd->device);
-    lv_free(jd->pool_original);
-    lv_free(jd);
+    if(jd != NULL) {
+        if(jd->device != NULL) {
+            lv_fs_close(jd->device);
+            lv_free(jd->device);
+        }
+        lv_free(jd->pool_original);
+        lv_free(jd);
+    }
     lv_free((void *)dsc->decoded);
+    dsc->user_data = NULL;
+    dsc->decoded = NULL;
 }
 
 static int is_jpg(const uint8_t * raw_data, size_t len)
 {
-    const uint8_t jpg_signature[] = {0xFF, 0xD8, 0xFF,  0xE0,  0x00,  0x10, 0x4A,  0x46, 0x49, 0x46};
-    if(len < sizeof(jpg_signature)) return false;
-    return memcmp(jpg_signature, raw_data, sizeof(jpg_signature)) == 0;
+    return len >= 3 && raw_data[0] == 0xFF && raw_data[1] == 0xD8 && raw_data[2] == 0xFF;
 }
 
 #endif /*LV_USE_TJPGD*/
