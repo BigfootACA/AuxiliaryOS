@@ -3,6 +3,7 @@
 #include"terminal-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<string.h>
 
 bool gui_terminal_valid(const gui_terminal*terminal){
 	if(!terminal||!terminal->cells||!terminal->primary_cells||
@@ -11,7 +12,8 @@ bool gui_terminal_valid(const gui_terminal*terminal){
 	return terminal->cell_count>=terminal->columns*terminal->rows&&
 		terminal->primary_cell_count>=terminal->columns*terminal->rows&&
 		terminal->row_origin<terminal->rows&&terminal->cursor_column<terminal->columns&&
-		terminal->cursor_row<terminal->rows;
+		terminal->cursor_row<terminal->rows&&terminal->scroll_top<terminal->scroll_bottom&&
+		terminal->scroll_bottom<=terminal->rows;
 }
 
 static size_t gui_terminal_physical_row(const gui_terminal*terminal,size_t row){
@@ -50,6 +52,8 @@ static void gui_terminal_store_buffer_state(
 	const gui_terminal*terminal,gui_terminal_buffer_state*state
 ){
 	state->row_origin=terminal->row_origin;
+	state->scroll_top=terminal->scroll_top;
+	state->scroll_bottom=terminal->scroll_bottom;
 	state->cursor_column=terminal->cursor_column;
 	state->cursor_row=terminal->cursor_row;
 	state->saved_column=terminal->saved_column;
@@ -65,6 +69,8 @@ static void gui_terminal_load_buffer_state(
 	gui_terminal*terminal,const gui_terminal_buffer_state*state
 ){
 	terminal->row_origin=state->row_origin;
+	terminal->scroll_top=state->scroll_top;
+	terminal->scroll_bottom=state->scroll_bottom;
 	terminal->cursor_column=state->cursor_column;
 	terminal->cursor_row=state->cursor_row;
 	terminal->saved_column=state->saved_column;
@@ -80,6 +86,7 @@ static void gui_terminal_reset_buffer_state(
 	gui_terminal*terminal,gui_terminal_buffer_state*state
 ){
 	*state=(gui_terminal_buffer_state){
+		.scroll_bottom=terminal->rows,
 		.saved_foreground=terminal->default_foreground,
 		.saved_background=terminal->default_background,
 		.saved_autowrap=true,
@@ -136,22 +143,50 @@ void gui_terminal_clear_screen(gui_terminal*terminal,bool home){
 	gui_terminal_damage(terminal,0,terminal->rows);
 }
 
-void gui_terminal_scroll_up(gui_terminal*terminal){
-	terminal->row_origin=(terminal->row_origin+1)%terminal->rows;
-	gui_terminal_clear_columns(terminal,terminal->rows-1,0,terminal->columns);
-	gui_terminal_damage(terminal,0,terminal->rows);
+static void gui_terminal_copy_row(gui_terminal*terminal,size_t destination,size_t source){
+	gui_terminal_cell*target=gui_terminal_cell_mutable(terminal,0,destination);
+	const gui_terminal_cell*origin=gui_terminal_cell_at(terminal,0,source);
+	memcpy(target,origin,terminal->columns*sizeof(*target));
 }
 
-void gui_terminal_scroll_down(gui_terminal*terminal){
-	terminal->row_origin=terminal->row_origin?terminal->row_origin-1:terminal->rows-1;
-	gui_terminal_clear_columns(terminal,0,0,terminal->columns);
-	gui_terminal_damage(terminal,0,terminal->rows);
+void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows){
+	size_t height=terminal->scroll_bottom-terminal->scroll_top;
+	if(!rows)return;
+	if(rows>height)rows=height;
+	if(!terminal->scroll_top&&terminal->scroll_bottom==terminal->rows){
+		size_t remaining=terminal->rows-terminal->row_origin;
+		terminal->row_origin=rows>=remaining?rows-remaining:terminal->row_origin+rows;
+		terminal->scroll_sequence+=rows;
+	}else for(size_t row=terminal->scroll_top;row+rows<terminal->scroll_bottom;row++)
+		gui_terminal_copy_row(terminal,row,row+rows);
+	gui_terminal_clear_rows(terminal,terminal->scroll_bottom-rows,terminal->scroll_bottom);
+	gui_terminal_damage(terminal,terminal->scroll_top,terminal->scroll_bottom);
+}
+
+void gui_terminal_scroll_down(gui_terminal*terminal,size_t rows){
+	size_t height=terminal->scroll_bottom-terminal->scroll_top;
+	if(!rows)return;
+	if(rows>height)rows=height;
+	if(!terminal->scroll_top&&terminal->scroll_bottom==terminal->rows){
+		if(terminal->row_origin>=rows)terminal->row_origin-=rows;
+		else terminal->row_origin=terminal->rows-(rows-terminal->row_origin);
+	}else for(size_t row=terminal->scroll_bottom-rows;row>terminal->scroll_top;row--)
+		gui_terminal_copy_row(terminal,row+rows-1,row-1);
+	gui_terminal_clear_rows(terminal,terminal->scroll_top,terminal->scroll_top+rows);
+	gui_terminal_damage(terminal,terminal->scroll_top,terminal->scroll_bottom);
 }
 
 void gui_terminal_linefeed(gui_terminal*terminal){
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
-	if(terminal->cursor_row+1<terminal->rows)terminal->cursor_row++;
-	else gui_terminal_scroll_up(terminal);
+	if(terminal->cursor_row+1==terminal->scroll_bottom)gui_terminal_scroll_up(terminal,1);
+	else if(terminal->cursor_row+1<terminal->rows)terminal->cursor_row++;
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+}
+
+void gui_terminal_reverse_index(gui_terminal*terminal){
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+	if(terminal->cursor_row==terminal->scroll_top)gui_terminal_scroll_down(terminal,1);
+	else if(terminal->cursor_row)terminal->cursor_row--;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 }
 
@@ -212,6 +247,7 @@ int gui_terminal_init(
 		.primary_cell_count=cell_count,
 		.columns=columns,
 		.rows=rows,
+		.scroll_bottom=rows,
 		.default_foreground=GUI_COLOR(229,229,229,255),
 		.default_background=GUI_COLOR_BLACK,
 		.cursor_visible=true,

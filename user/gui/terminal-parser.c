@@ -30,6 +30,30 @@ static size_t gui_terminal_position(uint32_t value,size_t limit){
 	return value>=limit?limit-1:value;
 }
 
+static void gui_terminal_row_bounds(
+	const gui_terminal*terminal,size_t*top,size_t*bottom
+){
+	if(terminal->origin_mode){
+		*top=terminal->scroll_top;
+		*bottom=terminal->scroll_bottom;
+	}else{
+		*top=0;
+		*bottom=terminal->rows;
+	}
+}
+
+static size_t gui_terminal_row_position(const gui_terminal*terminal,uint32_t value){
+	size_t top,bottom;
+	gui_terminal_row_bounds(terminal,&top,&bottom);
+	return top+gui_terminal_position(value,bottom-top);
+}
+
+static void gui_terminal_home_cursor(gui_terminal*terminal){
+	(void)gui_terminal_set_cursor(
+		terminal,0,terminal->origin_mode?terminal->scroll_top:0
+	);
+}
+
 static void gui_terminal_save_cursor(gui_terminal*terminal){
 	terminal->saved_column=terminal->cursor_column;
 	terminal->saved_row=terminal->cursor_row;
@@ -41,25 +65,30 @@ static void gui_terminal_save_cursor(gui_terminal*terminal){
 }
 
 static void gui_terminal_restore_cursor(gui_terminal*terminal){
+	size_t top,bottom;
 	terminal->cursor_column=terminal->saved_column<terminal->columns?
 		terminal->saved_column:terminal->columns-1;
-	terminal->cursor_row=terminal->saved_row<terminal->rows?
-		terminal->saved_row:terminal->rows-1;
 	terminal->foreground=terminal->saved_foreground;
 	terminal->background=terminal->saved_background;
 	terminal->attributes=terminal->saved_attributes;
 	terminal->origin_mode=terminal->saved_origin_mode;
 	terminal->autowrap=terminal->saved_autowrap;
+	gui_terminal_row_bounds(terminal,&top,&bottom);
+	terminal->cursor_row=terminal->saved_row;
+	if(terminal->cursor_row<top)terminal->cursor_row=top;
+	if(terminal->cursor_row>=bottom)terminal->cursor_row=bottom-1;
 	gui_terminal_damage(terminal,0,terminal->rows);
 }
 
 static void gui_terminal_move_relative(gui_terminal*terminal,int64_t columns,int64_t rows){
 	int64_t column=(int64_t)terminal->cursor_column+columns;
 	int64_t row=(int64_t)terminal->cursor_row+rows;
+	size_t top,bottom;
+	gui_terminal_row_bounds(terminal,&top,&bottom);
 	if(column<0)column=0;
-	if(row<0)row=0;
+	if(row<(int64_t)top)row=(int64_t)top;
 	if((uint64_t)column>=terminal->columns)column=(int64_t)terminal->columns-1;
-	if((uint64_t)row>=terminal->rows)row=(int64_t)terminal->rows-1;
+	if((uint64_t)row>=bottom)row=(int64_t)bottom-1;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 	terminal->cursor_column=(size_t)column,terminal->cursor_row=(size_t)row;
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
@@ -156,7 +185,7 @@ static void gui_terminal_private_mode(
 	case 1:terminal->application_cursor_keys=enabled;break;
 	case 6:
 		terminal->origin_mode=enabled;
-		(void)gui_terminal_set_cursor(terminal,0,0);
+		gui_terminal_home_cursor(terminal);
 		break;
 	case 7:terminal->autowrap=enabled;break;
 	case 9:gui_terminal_set_mouse_mode(terminal,GUI_TERMINAL_MOUSE_X10,enabled);break;
@@ -196,6 +225,16 @@ static void gui_terminal_private_mode(
 	}
 }
 
+static void gui_terminal_set_scroll_region(gui_terminal*terminal){
+	size_t top=gui_terminal_parameter(terminal,0,1,true);
+	uint32_t raw_bottom=gui_terminal_parameter(terminal,1,0,false);
+	size_t bottom=raw_bottom?raw_bottom:terminal->rows;
+	if(top>=bottom||bottom>terminal->rows)return;
+	terminal->scroll_top=top-1;
+	terminal->scroll_bottom=bottom;
+	gui_terminal_home_cursor(terminal);
+}
+
 static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	uint32_t first=gui_terminal_parameter(terminal,0,1,true);
 	switch(final){
@@ -212,22 +251,25 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 		break;
 	case 'H':
 	case 'f':
-		terminal->cursor_row=gui_terminal_position(first-1,terminal->rows);
-		terminal->cursor_column=gui_terminal_position(
-			gui_terminal_parameter(terminal,1,1,true)-1,terminal->columns
+		gui_terminal_set_cursor(
+			terminal,
+			gui_terminal_position(
+				gui_terminal_parameter(terminal,1,1,true)-1,terminal->columns
+			),
+			gui_terminal_row_position(terminal,first-1)
 		);
-		gui_terminal_damage(terminal,0,terminal->rows);
 		break;
 	case 'J':gui_terminal_erase_display(terminal,gui_terminal_parameter(terminal,0,0,false));break;
 	case 'K':gui_terminal_erase_line(terminal,gui_terminal_parameter(terminal,0,0,false));break;
-	case 'S':for(uint32_t index=0;index<first&&index<terminal->rows;index++)gui_terminal_scroll_up(terminal);break;
-	case 'T':for(uint32_t index=0;index<first&&index<terminal->rows;index++)gui_terminal_scroll_down(terminal);break;
+	case 'S':gui_terminal_scroll_up(terminal,first);break;
+	case 'T':gui_terminal_scroll_down(terminal,first);break;
 	case 'd':
 		gui_terminal_set_cursor(
-			terminal,terminal->cursor_column,gui_terminal_position(first-1,terminal->rows)
+			terminal,terminal->cursor_column,gui_terminal_row_position(terminal,first-1)
 		);
 		break;
 	case 'm':gui_terminal_sgr(terminal);break;
+	case 'r':if(!terminal->csi_private)gui_terminal_set_scroll_region(terminal);break;
 	case 's':gui_terminal_save_cursor(terminal);break;
 	case 'u':gui_terminal_restore_cursor(terminal);break;
 	case 'h':
@@ -302,6 +344,11 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 		else if(byte==']')gui_terminal_osc_start(terminal);
 		else if(byte=='7')gui_terminal_save_cursor(terminal);
 		else if(byte=='8')gui_terminal_restore_cursor(terminal);
+		else if(byte=='D')gui_terminal_linefeed(terminal);
+		else if(byte=='E'){
+			terminal->cursor_column=0;
+			gui_terminal_linefeed(terminal);
+		}else if(byte=='M')gui_terminal_reverse_index(terminal);
 		else if(byte=='c')gui_terminal_reset(terminal);
 		return;
 	}

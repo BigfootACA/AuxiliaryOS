@@ -12,6 +12,20 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static uint32_t cell_code(const gui_terminal*terminal,size_t row){
+	const gui_terminal_cell*cell=gui_terminal_cell_at(terminal,0,row);
+	return cell?cell->code:0;
+}
+
+static bool mark_rows(gui_terminal*terminal){
+	for(size_t row=0;row<terminal->rows;row++){
+		char marker=(char)('A'+row);
+		if(gui_terminal_set_cursor(terminal,0,row)<0||gui_terminal_feed(terminal,&marker,1)<0)
+			return false;
+	}
+	return true;
+}
+
 static void test_osc_titles(void){
 	gui_terminal_cell cells[8];
 	gui_terminal terminal;
@@ -93,10 +107,80 @@ static void test_dec_modes(void){
 		"SGR formatting and X10 tracking are independently selectable");
 }
 
+static void test_scroll_regions(void){
+	gui_terminal_cell cells[20];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,cells,20,4,5)==0&&mark_rows(&terminal),
+		"scroll-region fixture initializes with marked rows");
+	check(gui_terminal_feed(&terminal,"\033[2;4r",sizeof("\033[2;4r")-1)==0&&
+		terminal.scroll_top==1&&terminal.scroll_bottom==4&&
+		terminal.cursor_column==0&&terminal.cursor_row==0,
+		"DECSTBM installs an inclusive one-based region and homes the cursor");
+	check(gui_terminal_set_cursor(&terminal,2,3)==0&&
+		gui_terminal_feed(&terminal,"\033D",sizeof("\033D")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)=='C'&&
+		cell_code(&terminal,2)=='D'&&cell_code(&terminal,3)==' '&&
+		cell_code(&terminal,4)=='E'&&terminal.cursor_column==2&&terminal.cursor_row==3&&
+		!terminal.scroll_sequence,"IND scrolls only at the lower margin");
+	check(gui_terminal_set_cursor(&terminal,2,1)==0&&
+		gui_terminal_feed(&terminal,"\033M",sizeof("\033M")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)==' '&&
+		cell_code(&terminal,2)=='C'&&cell_code(&terminal,3)=='D'&&
+		cell_code(&terminal,4)=='E'&&terminal.cursor_row==1,
+		"RI scrolls only at the upper margin");
+	check(gui_terminal_set_cursor(&terminal,3,3)==0&&
+		gui_terminal_feed(&terminal,"\033E",sizeof("\033E")-1)==0&&
+		cell_code(&terminal,1)=='C'&&cell_code(&terminal,2)=='D'&&
+		cell_code(&terminal,3)==' '&&terminal.cursor_column==0&&terminal.cursor_row==3,
+		"NEL combines carriage return with region-aware indexing");
+	check(mark_rows(&terminal)&&
+		gui_terminal_feed(&terminal,"\033[S",sizeof("\033[S")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)=='C'&&
+		cell_code(&terminal,2)=='D'&&cell_code(&terminal,3)==' '&&cell_code(&terminal,4)=='E'&&
+		gui_terminal_feed(&terminal,"\033[T",sizeof("\033[T")-1)==0&&
+		cell_code(&terminal,1)==' '&&cell_code(&terminal,2)=='C'&&cell_code(&terminal,3)=='D',
+		"SU and SD operate on the configured scrolling region");
+	check(gui_terminal_feed(&terminal,"\033[4;2r",sizeof("\033[4;2r")-1)==0&&
+		terminal.scroll_top==1&&terminal.scroll_bottom==4,
+		"an invalid DECSTBM range leaves the current margins unchanged");
+	check(gui_terminal_feed(&terminal,"\033[?6h\033[1;2H",sizeof("\033[?6h\033[1;2H")-1)==0&&
+		terminal.origin_mode&&terminal.cursor_column==1&&terminal.cursor_row==1&&
+		gui_terminal_feed(&terminal,"\033[99;1H\033[99A",sizeof("\033[99;1H\033[99A")-1)==0&&
+		terminal.cursor_row==1&&
+		gui_terminal_feed(&terminal,"\033[99B\033[2d",sizeof("\033[99B\033[2d")-1)==0&&
+		terminal.cursor_row==2,
+		"DECOM addresses rows relative to and clamps movement within the margins");
+	check(gui_terminal_feed(&terminal,"\033[?6l\033[r",sizeof("\033[?6l\033[r")-1)==0&&
+		!terminal.origin_mode&&terminal.scroll_top==0&&terminal.scroll_bottom==5&&
+		terminal.cursor_column==0&&terminal.cursor_row==0,
+		"resetting DECOM and DECSTBM restores the full-screen origin");
+	check(mark_rows(&terminal)&&
+		gui_terminal_feed(&terminal,"\033[5S",sizeof("\033[5S")-1)==0&&
+		terminal.scroll_sequence==5&&cell_code(&terminal,0)==' '&&cell_code(&terminal,4)==' ',
+		"full-screen multi-line scrolling reports every displaced row");
+}
+
+static void test_buffer_scroll_regions(void){
+	gui_terminal_cell primary[20],alternate[20];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,primary,20,4,5)==0&&
+		gui_terminal_set_alternate_buffer(&terminal,alternate,20)==0&&
+		gui_terminal_feed(&terminal,"\033[2;4r\033[?47h",sizeof("\033[2;4r\033[?47h")-1)==0&&
+		terminal.scroll_top==0&&terminal.scroll_bottom==5,
+		"the alternate screen starts with independent full-screen margins");
+	check(gui_terminal_feed(&terminal,"\033[1;3r\033[?47l",sizeof("\033[1;3r\033[?47l")-1)==0&&
+		terminal.scroll_top==1&&terminal.scroll_bottom==4&&
+		gui_terminal_feed(&terminal,"\033[?47h",sizeof("\033[?47h")-1)==0&&
+		terminal.scroll_top==0&&terminal.scroll_bottom==3,
+		"primary and alternate screens restore their own scrolling regions");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
 	test_dec_modes();
+	test_scroll_regions();
+	test_buffer_scroll_regions();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

@@ -21,9 +21,10 @@ extern void gui_terminal_clear_columns(
 extern void gui_terminal_clear_rows(gui_terminal*terminal,size_t first,size_t last);
 extern bool gui_terminal_switch_buffer(gui_terminal*terminal,bool alternate);
 extern void gui_terminal_clear_screen(gui_terminal*terminal,bool home);
-extern void gui_terminal_scroll_up(gui_terminal*terminal);
-extern void gui_terminal_scroll_down(gui_terminal*terminal);
+extern void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows);
+extern void gui_terminal_scroll_down(gui_terminal*terminal,size_t rows);
 extern void gui_terminal_linefeed(gui_terminal*terminal);
+extern void gui_terminal_reverse_index(gui_terminal*terminal);
 extern void gui_terminal_put(gui_terminal*terminal,uint32_t code);
 
 #endif

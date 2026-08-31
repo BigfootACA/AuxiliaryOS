@@ -45,6 +45,8 @@ struct gui_terminal_cell{
 
 struct gui_terminal_buffer_state{
 	size_t row_origin;
+	size_t scroll_top;
+	size_t scroll_bottom;
 	size_t cursor_column;
 	size_t cursor_row;
 	size_t saved_column;
@@ -68,6 +70,8 @@ struct gui_terminal{
 	size_t columns;
 	size_t rows;
 	size_t row_origin;
+	size_t scroll_top;
+	size_t scroll_bottom;
 	size_t cursor_column;
 	size_t cursor_row;
 	size_t saved_column;
@@ -109,6 +113,7 @@ struct gui_terminal{
 	bool damage_valid;
 	size_t damage_first;
 	size_t damage_last;
+	uint64_t scroll_sequence;
 };
 
 extern int gui_terminal_init(
