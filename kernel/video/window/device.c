@@ -36,92 +36,8 @@ _Static_assert(sizeof(struct window_event)==128,"window event ABI");
 _Static_assert(sizeof(struct window_event_input)==96,"window input event ABI");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
 
-static spinlock window_device_registry_lock=spinlock_initiator;
-static window_device*window_devices[WINDOW_DEVICE_MAX];
-
-static window_device*window_device_find(device*display){
-	window_device*result=NULL;
-	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)if(
-		window_devices[index]&&window_devices[index]!=(window_device*)(uintptr_t)1&&
-		window_devices[index]->display==display
-	){
-		result=window_devices[index];
-		break;
-	}
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	return result;
-}
-
 bool window_file_mapping_matches(const file*fo,const void*data){
 	return fo&&fo->ops==&window_device_fops&&fo->private==data;
-}
-
-static int window_device_reserve_index(unsigned*result){
-	uintn_t flags;
-	if(unlikely(!result))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++)if(!window_devices[index]){
-		window_devices[index]=(window_device*)(uintptr_t)1;
-		*result=index;
-		spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-		return 0;
-	}
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	RET(ENOSPC);
-}
-
-static void window_device_release_index(unsigned index){
-	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	if(index<WINDOW_DEVICE_MAX&&window_devices[index]==(window_device*)(uintptr_t)1)window_devices[index]=NULL;
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-}
-
-static bool window_device_routable_locked(window_device*windowdev){
-	return windowdev&&windowdev!=(window_device*)(uintptr_t)1&&windowdev->registered&&
-		!windowdev->unregistering&&windowdev->seat;
-}
-
-static window_device*window_device_get_locked(unsigned index){
-	window_device*windowdev=index<WINDOW_DEVICE_MAX?window_devices[index]:NULL;
-	if(!window_device_routable_locked(windowdev))return NULL;
-	__atomic_add_fetch(&windowdev->input_users,1U,__ATOMIC_ACQUIRE);
-	return windowdev;
-}
-
-window_device*window_device_acquire_output(unsigned index){
-	window_device*windowdev;
-	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	windowdev=window_device_get_locked(index);
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	return windowdev;
-}
-
-window_device*window_device_acquire_first_output(void){
-	window_device*windowdev=NULL;
-	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX&&!windowdev;index++)
-		windowdev=window_device_get_locked(index);
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	return windowdev;
-}
-
-window_device*window_device_acquire_adjacent_output(unsigned index,bool next){
-	window_device*windowdev=NULL;
-	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	if(next){
-		for(unsigned current=index+1U;current<WINDOW_DEVICE_MAX&&!windowdev;current++)
-			windowdev=window_device_get_locked(current);
-	}else for(unsigned current=MIN(index,WINDOW_DEVICE_MAX);current&&!windowdev;current--)
-		windowdev=window_device_get_locked(current-1U);
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	return windowdev;
-}
-
-void window_device_release_output(window_device*windowdev){
-	if(unlikely(!windowdev))return;
-	WARN_ON(!__atomic_load_n(&windowdev->input_users,__ATOMIC_RELAXED));
-	__atomic_sub_fetch(&windowdev->input_users,1U,__ATOMIC_RELEASE);
 }
 
 static bool window_event_should_replace(uint32_t type,uint32_t flags){
@@ -485,11 +401,10 @@ const file_operations window_device_fops={
 
 static int window_device_attach(device*display){
 	window_device*windowdev;
-	uintn_t flags;
 	unsigned index=0;
 	int r;
 	if(unlikely(!display||display->status!=DEVICE_PROBING))RET(ENODEV);
-	CHKRET(window_device_reserve_index(&index));
+	CHKRET(window_device_registry_reserve(&index));
 	if(unlikely(!(windowdev=zalloc(sizeof(*windowdev))))){
 		r=ENOMEM;
 		goto fail_index;
@@ -505,10 +420,7 @@ static int window_device_attach(device*display){
 		windowdev->compositor,window_device_seat_event,windowdev,&windowdev->seat
 	))!=0)goto fail_compositor;
 	snprintf(windowdev->name,sizeof(windowdev->name),"window%u",index);
-	flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	windowdev->registered=true;
-	window_devices[index]=windowdev;
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	if((r=window_device_registry_publish(windowdev))!=0)goto fail_seat;
 	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
 	if((r=devfs_register(
 		windowdev->name,FILE_CHAR,makedev(WINDOW_DEVICE_MAJOR,index),
@@ -517,22 +429,20 @@ static int window_device_attach(device*display){
 	dev_info(display,"registered /dev/%s window compositor",windowdev->name);
 	return 0;
 	fail_registered:
-	flags=spinlock_lock_irqsave(&window_device_registry_lock);
-	windowdev->registered=false;
-	if(window_devices[index]==windowdev)window_devices[index]=NULL;
-	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	window_device_registry_remove(windowdev);
 	window_input_remove_output(windowdev);
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
+	fail_seat:
 	(void)window_seat_destroy(windowdev->seat);
 	fail_compositor:
 	(void)window_compositor_destroy(windowdev->compositor);
 	fail_device:
 	free(windowdev);
 	fail_index:
-	window_device_release_index(index);
+	window_device_registry_release(index);
 	return r;
 }
 
@@ -555,10 +465,7 @@ static int window_device_detach(device*display){
 		RET(EBUSY);
 	}
 	if(windowdev->registered){
-		uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-		windowdev->unregistering=true;
-		windowdev->registered=false;
-		spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+		window_device_registry_disable(windowdev);
 		window_input_remove_output(windowdev);
 	}
 	compositor=windowdev->compositor;
@@ -584,11 +491,7 @@ static int window_device_detach(device*display){
 	window_device_clipboard_destroy(windowdev);
 	r=window_compositor_destroy(compositor);
 	if(r&&r!=ENODEV)return r;
-	{
-		uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
-		if(index<WINDOW_DEVICE_MAX&&window_devices[index]==windowdev)window_devices[index]=NULL;
-		spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
-	}
+	window_device_registry_remove(windowdev);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	windowdev->compositor=NULL;
 	windowdev->display=NULL;

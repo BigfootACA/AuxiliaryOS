@@ -410,7 +410,7 @@ static void window_input_process_relative(window_input_frame*frame){
 	if(window_seat_get_state(target->seat,&state)!=0||window_input_output_info(target,&output)!=0)goto replay;
 	x=window_input_add_saturated(state.pointer_x,dx);
 	y=window_input_add_saturated(state.pointer_y,dy);
-	for(unsigned crossed=0;crossed<WINDOW_DEVICE_MAX;crossed++){
+	for(;;){
 		if(x<0){
 			next=window_device_acquire_adjacent_output(target->index,false);
 			if(!next||window_input_output_info(next,&next_output)!=0){
@@ -510,21 +510,21 @@ static void window_input_event(
 }
 
 static void window_input_remove_source_from_outputs(input_dev*device){
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
-		window_device*target=window_device_acquire_output(index);
-		if(!target)continue;
+	size_t cursor=0;
+	window_device*target;
+	while((target=window_device_acquire_next_output(&cursor))){
 		(void)window_seat_remove_input(target->seat,device);
 		window_device_release_output(target);
 	}
 }
 
 static int window_input_connect(input_dev*device,void*data){
+	window_device*target;
+	size_t cursor=0;
 	int r;
 	(void)data;
 	if((r=window_input_add_source(device))!=0)return r;
-	for(unsigned index=0;index<WINDOW_DEVICE_MAX;index++){
-		window_device*target=window_device_acquire_output(index);
-		if(!target)continue;
+	while((target=window_device_acquire_next_output(&cursor))){
 		r=window_seat_add_input(target->seat,device);
 		window_device_release_output(target);
 		if(r)goto fail;
@@ -633,7 +633,7 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
 	bool pointer=false;
 	int r=0;
-	if(unlikely(!device||output_index>=WINDOW_DEVICE_MAX))RET(EINVAL);
+	if(unlikely(!device||output_index==WINDOW_INPUT_OUTPUT_NONE))RET(EINVAL);
 	if((r=input_device_get(device))!=0)return r;
 	if((r=window_input_add_source(device))!=0){
 		input_device_put(device);

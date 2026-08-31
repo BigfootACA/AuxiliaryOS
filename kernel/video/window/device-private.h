@@ -109,8 +109,15 @@ extern int window_file_resize(window_file*opened,struct window_ioctl_resize*requ
 extern void window_device_seat_event(
 	window_seat*seat,const window_seat_event*event,void*data
 );
+extern int window_device_registry_reserve(unsigned*index);
+extern void window_device_registry_release(unsigned index);
+extern int window_device_registry_publish(window_device*windowdev);
+extern void window_device_registry_disable(window_device*windowdev);
+extern void window_device_registry_remove(window_device*windowdev);
+extern window_device*window_device_find(device*display);
 extern window_device*window_device_acquire_output(unsigned index);
 extern window_device*window_device_acquire_first_output(void);
+extern window_device*window_device_acquire_next_output(size_t*cursor);
 extern window_device*window_device_acquire_adjacent_output(
 	unsigned index,bool next
 );
