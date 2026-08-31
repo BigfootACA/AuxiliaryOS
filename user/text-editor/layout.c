@@ -1,0 +1,203 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"text-editor-private.h"
+#include<errno.h>
+#include<string.h>
+
+typedef struct text_editor_toolbar_control text_editor_toolbar_control;
+
+struct text_editor_toolbar_control{
+	const char*label;
+	uint32_t width;
+	gui_text_editor_action action;
+};
+
+static const text_editor_toolbar_control text_editor_toolbar_controls[]={
+	{"New",44,GUI_TEXT_EDITOR_ACTION_NEW},
+	{"Open",44,GUI_TEXT_EDITOR_ACTION_OPEN},
+	{"Save",44,GUI_TEXT_EDITOR_ACTION_SAVE},
+	{"Save As",62,GUI_TEXT_EDITOR_ACTION_SAVE_AS},
+	{"Undo",44,GUI_TEXT_EDITOR_ACTION_UNDO},
+	{"Redo",44,GUI_TEXT_EDITOR_ACTION_REDO},
+	{"Find",44,GUI_TEXT_EDITOR_ACTION_FIND},
+	{"Replace",62,GUI_TEXT_EDITOR_ACTION_REPLACE},
+};
+
+static uint32_t text_editor_subtract(uint32_t value,uint32_t amount){
+	return value>amount?value-amount:0;
+}
+
+static bool text_editor_rect_contains(const gui_rect*rect,int64_t x,int64_t y){
+	return rect&&x>=rect->x&&y>=rect->y&&
+		x<(int64_t)rect->x+rect->width&&y<(int64_t)rect->y+rect->height;
+}
+
+size_t text_editor_toolbar_control_count(void){
+	return sizeof(text_editor_toolbar_controls)/sizeof(text_editor_toolbar_controls[0]);
+}
+
+const char*text_editor_toolbar_control_label(size_t index){
+	if(index>=text_editor_toolbar_control_count())return "";
+	return text_editor_toolbar_controls[index].label;
+}
+
+gui_text_editor_action text_editor_toolbar_control_action(size_t index){
+	if(index>=text_editor_toolbar_control_count())return (gui_text_editor_action)-1;
+	return text_editor_toolbar_controls[index].action;
+}
+
+bool text_editor_toolbar_control_enabled(
+	const gui_text_editor*editor,size_t index
+){
+	gui_text_editor_action action;
+	if(!editor||editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT||
+		index>=text_editor_toolbar_control_count())return false;
+	action=text_editor_toolbar_control_action(index);
+	if(action==GUI_TEXT_EDITOR_ACTION_UNDO)return editor->history.index!=0;
+	if(action==GUI_TEXT_EDITOR_ACTION_REDO)
+		return editor->history.index<editor->history.count;
+	return true;
+}
+
+const char*text_editor_prompt_label(gui_text_editor_mode mode){
+	switch(mode){
+	case GUI_TEXT_EDITOR_MODE_OPEN:return "Open file";
+	case GUI_TEXT_EDITOR_MODE_SAVE_AS:return "Save file as";
+	case GUI_TEXT_EDITOR_MODE_FIND:return "Find text";
+	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:return "Find text";
+	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:return "Replace with";
+	case GUI_TEXT_EDITOR_MODE_EDIT:
+	case GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:return "";
+	}
+	return "";
+}
+
+const char*text_editor_dialog_primary_label(gui_text_editor_mode mode){
+	switch(mode){
+	case GUI_TEXT_EDITOR_MODE_OPEN:return "Open";
+	case GUI_TEXT_EDITOR_MODE_SAVE_AS:return "Save";
+	case GUI_TEXT_EDITOR_MODE_FIND:return "Find";
+	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:return "Next";
+	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:return "Replace";
+	case GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:return "Save";
+	case GUI_TEXT_EDITOR_MODE_EDIT:return "";
+	}
+	return "";
+}
+
+static void text_editor_layout_regions(
+	const gui_rect*frame,text_editor_layout*layout
+){
+	layout->frame=*frame;
+	layout->toolbar=(gui_rect){frame->x,frame->y,frame->width,
+		frame->height<TEXT_EDITOR_TOOLBAR_HEIGHT?frame->height:TEXT_EDITOR_TOOLBAR_HEIGHT};
+	layout->path=(gui_rect){
+		frame->x,layout->toolbar.y+(int32_t)layout->toolbar.height,frame->width,
+		text_editor_subtract(frame->height,layout->toolbar.height)<TEXT_EDITOR_PATH_HEIGHT?
+			text_editor_subtract(frame->height,layout->toolbar.height):TEXT_EDITOR_PATH_HEIGHT,
+	};
+	layout->status=(gui_rect){
+		frame->x,frame->y+(int32_t)text_editor_subtract(frame->height,TEXT_EDITOR_STATUS_HEIGHT),
+		frame->width,frame->height<TEXT_EDITOR_STATUS_HEIGHT?frame->height:TEXT_EDITOR_STATUS_HEIGHT,
+	};
+	layout->body=(gui_rect){
+		frame->x,layout->path.y+(int32_t)layout->path.height,frame->width,
+		text_editor_subtract(
+			frame->height,layout->toolbar.height+layout->path.height+layout->status.height
+		),
+	};
+}
+
+static void text_editor_layout_toolbar(text_editor_layout*layout){
+	int32_t x=layout->toolbar.x+8;
+	int64_t right=(int64_t)layout->toolbar.x+layout->toolbar.width;
+	for(size_t index=0;index<text_editor_toolbar_control_count();index++){
+		gui_rect control={
+			x,layout->toolbar.y+4,text_editor_toolbar_controls[index].width,
+			layout->toolbar.height>8?layout->toolbar.height-8:0,
+		};
+		if(x<layout->toolbar.x||(int64_t)x+control.width>right)break;
+		layout->toolbar_controls[layout->toolbar_count++]=control;
+		x+=(int32_t)control.width+6;
+	}
+}
+
+static void text_editor_layout_dialog(
+	const gui_text_editor*editor,text_editor_layout*layout
+){
+	uint32_t width=text_editor_subtract(layout->frame.width,TEXT_EDITOR_DIALOG_MARGIN*2U);
+	uint32_t height=text_editor_subtract(layout->frame.height,TEXT_EDITOR_DIALOG_MARGIN*2U);
+	uint32_t count=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD?3U:2U;
+	uint32_t available,button_width;
+	if(width>520U)width=520U;
+	if(height>TEXT_EDITOR_DIALOG_HEIGHT)height=TEXT_EDITOR_DIALOG_HEIGHT;
+	layout->dialog=(gui_rect){
+		layout->frame.x+(int32_t)((layout->frame.width-width)/2U),
+		layout->frame.y+(int32_t)((layout->frame.height-height)/2U),width,height,
+	};
+	layout->dialog_field=(gui_rect){
+		layout->dialog.x+12,layout->dialog.y+36,
+		text_editor_subtract(layout->dialog.width,24),32,
+	};
+	if(layout->dialog_field.height>text_editor_subtract(layout->dialog.height,84))
+		layout->dialog_field.height=text_editor_subtract(layout->dialog.height,84);
+	available=text_editor_subtract(
+		layout->dialog.width,24U+TEXT_EDITOR_DIALOG_BUTTON_GAP*(count-1U)
+	);
+	button_width=count?available/count:0;
+	if(button_width>96U)button_width=96U;
+	layout->dialog_primary=(gui_rect){
+		layout->dialog.x+(int32_t)layout->dialog.width-12-(int32_t)button_width,
+		layout->dialog.y+(int32_t)text_editor_subtract(
+			layout->dialog.height,12U+TEXT_EDITOR_DIALOG_BUTTON_HEIGHT
+		),
+		button_width,TEXT_EDITOR_DIALOG_BUTTON_HEIGHT,
+	};
+	layout->dialog_cancel=layout->dialog_primary;
+	layout->dialog_cancel.x-=(int32_t)(button_width+TEXT_EDITOR_DIALOG_BUTTON_GAP)*(int32_t)(count-1U);
+	if(count==3U){
+		layout->dialog_secondary=layout->dialog_primary;
+		layout->dialog_secondary.x-=(int32_t)(button_width+TEXT_EDITOR_DIALOG_BUTTON_GAP);
+	}
+}
+
+int text_editor_layout_build(
+	const gui_text_editor*editor,const gui_rect*frame,
+	const gui_font*font,text_editor_layout*layout
+){
+	if(!editor||!frame||!font||!layout||!frame->width||!frame->height){
+		errno=EINVAL;
+		return -1;
+	}
+	memset(layout,0,sizeof(*layout));
+	text_editor_layout_regions(frame,layout);
+	text_editor_layout_toolbar(layout);
+	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)
+		text_editor_layout_dialog(editor,layout);
+	return 0;
+}
+
+text_editor_pointer_target text_editor_layout_hit(
+	const gui_text_editor*editor,const text_editor_layout*layout,
+	int64_t x,int64_t y
+){
+	if(!editor||!layout)return TEXT_EDITOR_POINTER_NONE;
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT){
+		for(size_t index=0;index<layout->toolbar_count;index++)
+			if(text_editor_rect_contains(&layout->toolbar_controls[index],x,y))
+				return (text_editor_pointer_target)(TEXT_EDITOR_POINTER_TOOLBAR_BASE+index);
+		if(text_editor_rect_contains(&layout->body,x,y))return TEXT_EDITOR_POINTER_DOCUMENT;
+		return TEXT_EDITOR_POINTER_NONE;
+	}
+	if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+		text_editor_rect_contains(&layout->dialog_field,x,y))
+		return TEXT_EDITOR_POINTER_PROMPT_FIELD;
+	if(text_editor_rect_contains(&layout->dialog_primary,x,y))
+		return TEXT_EDITOR_POINTER_DIALOG_PRIMARY;
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+		text_editor_rect_contains(&layout->dialog_secondary,x,y))
+		return TEXT_EDITOR_POINTER_DIALOG_SECONDARY;
+	if(text_editor_rect_contains(&layout->dialog_cancel,x,y))
+		return TEXT_EDITOR_POINTER_DIALOG_CANCEL;
+	return TEXT_EDITOR_POINTER_NONE;
+}

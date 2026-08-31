@@ -4,6 +4,7 @@ target-user-text-editor += $(O)/user/text-editor/document.c.o
 target-user-text-editor += $(O)/user/text-editor/search.c.o
 target-user-text-editor += $(O)/user/text-editor/application.c.o
 target-user-text-editor += $(O)/user/text-editor/keyboard.c.o
+target-user-text-editor += $(O)/user/text-editor/layout.c.o
 target-user-text-editor += $(O)/user/text-editor/input.c.o
 target-user-text-editor += $(O)/user/text-editor/render.c.o
 target-user-text-editor += $(O)/user/text-editor/posix-backend.c.o

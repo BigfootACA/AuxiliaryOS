@@ -56,6 +56,7 @@ static void test_accessibility_tree(void){
 
 static void test_accessibility_actions(void){
 	text_editor_accessibility accessibility;
+	const gui_accessibility_node*cancel,*primary;
 	struct window_event event;
 	text_editor_test_check(text_editor_accessibility_init(&accessibility)==0&&
 		text_editor_accessibility_build(
@@ -80,9 +81,19 @@ static void test_accessibility_actions(void){
 		"activating Find reuses the editor dispatch path and opens its prompt");
 	text_editor_test_check(text_editor_accessibility_build(
 		&accessibility,&accessibility_editor,640,400
-	)==0&&gui_accessibility_find(
+	)==0&&accessibility.tree.count==18&&gui_accessibility_find(
 		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID
 	),"modal prompt text is published while the editor is waiting for input");
+	cancel=gui_accessibility_find(
+		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID
+	);
+	primary=gui_accessibility_find(
+		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID
+	);
+	text_editor_test_check(cancel&&primary&&
+		cancel->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
+		primary->role==GUI_ACCESSIBILITY_ROLE_BUTTON,
+		"modal prompt actions are exposed as semantic buttons");
 	event=accessibility_event(
 		TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID,
 		WINDOW_ACCESSIBILITY_ACTION_FOCUS
@@ -91,6 +102,15 @@ static void test_accessibility_actions(void){
 		&accessibility,&accessibility_editor,&event,640,400
 	)>0&&accessibility.focused_id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID,
 		"prompt focus actions move semantic focus to the active input field");
+	event=accessibility_event(
+		TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	text_editor_test_check(text_editor_accessibility_handle_event(
+		&accessibility,&accessibility_editor,&event,640,400
+	)>0&&accessibility_editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&
+		accessibility.focused_id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID,
+		"semantic Cancel activation returns focus to the document");
 	gui_text_editor_destroy(&accessibility_editor);
 	text_editor_accessibility_destroy(&accessibility);
 }

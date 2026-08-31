@@ -133,6 +133,7 @@ struct gui_text_editor{
 	gui_text_editor_pending pending;
 	gui_text_editor_action pointer_action;
 	uint32_t touch_slot;
+	uint32_t pointer_target;
 	bool preferred_column_valid;
 	bool resume_pending_after_save;
 	bool quit_requested;

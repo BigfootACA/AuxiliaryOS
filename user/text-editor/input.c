@@ -17,39 +17,17 @@ static uint32_t text_editor_line_height(const gui_font*font){
 	return height?:1;
 }
 
-static gui_text_editor_action text_editor_toolbar_action(
-	int64_t x,int64_t y,uint32_t width
-){
-	static const uint32_t widths[]={44,44,44,62,44,44,44,62};
-	static const gui_text_editor_action actions[]={
-		GUI_TEXT_EDITOR_ACTION_NEW,GUI_TEXT_EDITOR_ACTION_OPEN,
-		GUI_TEXT_EDITOR_ACTION_SAVE,GUI_TEXT_EDITOR_ACTION_SAVE_AS,
-		GUI_TEXT_EDITOR_ACTION_UNDO,GUI_TEXT_EDITOR_ACTION_REDO,
-		GUI_TEXT_EDITOR_ACTION_FIND,GUI_TEXT_EDITOR_ACTION_REPLACE,
-	};
-	int64_t left=8;
-	if(x<0||y<4||y>=(int64_t)TEXT_EDITOR_TOOLBAR_HEIGHT-4||
-		x>=(int64_t)width)return (gui_text_editor_action)-1;
-	for(size_t index=0;index<sizeof(actions)/sizeof(actions[0]);index++){
-		if(x>=left&&x<left+widths[index])return actions[index];
-		left+=widths[index]+6;
-		if(left>=(int64_t)width)break;
-	}
-	return (gui_text_editor_action)-1;
-}
-
 static int text_editor_pointer_offset(
-	gui_text_editor*editor,int64_t x,int64_t y,
-	uint32_t width,uint32_t height,const gui_font*font,size_t*offset
+	gui_text_editor*editor,const text_editor_layout*layout,
+	int64_t x,int64_t y,const gui_font*font,size_t*offset
 ){
 	uint32_t line_height=text_editor_line_height(font);
-	int64_t body_top=TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT;
 	uint64_t local_x,local_y,line,column;
-	(void)width,(void)height;
-	if(y<body_top)y=body_top;
-	if(x<(int64_t)TEXT_EDITOR_GUTTER_WIDTH)x=TEXT_EDITOR_GUTTER_WIDTH;
-	local_x=(uint64_t)(x-TEXT_EDITOR_GUTTER_WIDTH)+editor->scroll.offset_x;
-	local_y=(uint64_t)(y-body_top)+editor->scroll.offset_y;
+	int64_t text_left=(int64_t)layout->body.x+TEXT_EDITOR_GUTTER_WIDTH;
+	if(y<layout->body.y)y=layout->body.y;
+	if(x<text_left)x=text_left;
+	local_x=(uint64_t)(x-text_left)+editor->scroll.offset_x;
+	local_y=(uint64_t)(y-layout->body.y)+editor->scroll.offset_y;
 	if(local_x>TEXT_EDITOR_TEXT_PADDING)local_x-=TEXT_EDITOR_TEXT_PADDING;
 	else local_x=0;
 	if(local_y>TEXT_EDITOR_TEXT_PADDING)local_y-=TEXT_EDITOR_TEXT_PADDING;
@@ -60,45 +38,99 @@ static int text_editor_pointer_offset(
 	return gui_text_editor_offset_at(editor,(size_t)line,(size_t)column,offset);
 }
 
+static int text_editor_prompt_pointer(
+	gui_text_editor*editor,const text_editor_layout*layout,
+	int64_t x,const gui_font*font
+){
+	gui_size prefix={0};
+	uint64_t pixel,column;
+	size_t offset=0,old_cursor=editor->prompt.cursor,old_anchor=editor->prompt.anchor;
+	uint32_t shift=0;
+	if(gui_font_measure(
+		font,editor->prompt.text,editor->prompt.cursor,&prefix
+	)<0)return -1;
+	if(prefix.width+8>layout->dialog_field.width)
+		shift=prefix.width+8-layout->dialog_field.width;
+	if(x<=(int64_t)layout->dialog_field.x+4)pixel=0;
+	else{
+		uint64_t local=(uint64_t)(x-layout->dialog_field.x-4);
+		pixel=local>UINT64_MAX-shift?UINT64_MAX:local+shift;
+	}
+	if(!font->advance)column=0;
+	else if(pixel>UINT64_MAX-font->advance/2U)column=UINT64_MAX;
+	else column=(pixel+font->advance/2U)/font->advance;
+	while(offset<editor->prompt.length&&column--){
+		size_t used;
+		uint32_t code;
+		if(gui_utf8_decode(
+			editor->prompt.text+offset,editor->prompt.length-offset,&used,&code
+		)<0)return -1;
+		offset+=used;
+	}
+	if(gui_text_edit_set_selection(&editor->prompt,offset,offset)<0)return -1;
+	return old_cursor!=editor->prompt.cursor||old_anchor!=editor->prompt.anchor;
+}
+
+static int text_editor_input_layout(
+	const gui_text_editor*editor,uint32_t width,uint32_t height,
+	const gui_font*font,text_editor_layout*layout
+){
+	gui_rect frame={0,0,width,height};
+	return text_editor_layout_build(editor,&frame,font,layout);
+}
+
 static int text_editor_pointer_button(
 	gui_text_editor*editor,const struct window_event_input*input,
 	uint32_t width,uint32_t height,const gui_font*font,bool pressed,bool touch
 ){
-	gui_text_editor_action action;
+	text_editor_layout layout;
+	text_editor_pointer_target target,pressed_target;
+	gui_text_editor_action action=(gui_text_editor_action)-1;
 	size_t offset;
+	int result;
 	if(!touch&&input->input_code!=BTN_LEFT)return 0;
-	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)return 0;
+	if(text_editor_input_layout(editor,width,height,font,&layout)<0)return -1;
+	target=text_editor_layout_hit(
+		editor,&layout,input->local_x,input->local_y
+	);
 	if(!pressed){
-		if(editor->pointer_toolbar){
-			action=editor->pointer_action;
-			editor->pointer_toolbar=false;
-			editor->pointer_action=(gui_text_editor_action)-1;
-			editor->pointer_down=false,editor->pointer_selecting=false;
-			if(action!=(gui_text_editor_action)-1&&text_editor_toolbar_action(
-				input->local_x,input->local_y,width
-			)==action){
-				int result=gui_text_editor_dispatch(editor,action,NULL);
-				return result<0?1:result;
-			}
-		}
-		editor->pointer_down=false,editor->pointer_selecting=false;
-		return 0;
+		pressed_target=(text_editor_pointer_target)editor->pointer_target;
+		editor->pointer_down=false,editor->pointer_toolbar=false;
+		editor->pointer_selecting=false;
+		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
+		editor->pointer_action=(gui_text_editor_action)-1;
+		if(target!=pressed_target||target==TEXT_EDITOR_POINTER_NONE||
+			target==TEXT_EDITOR_POINTER_DOCUMENT||
+			target==TEXT_EDITOR_POINTER_PROMPT_FIELD)return 0;
+		result=text_editor_activate_control(editor,target);
+		return result<0&&editor->status_code?1:result;
 	}
-	editor->pointer_down=true;
-	action=text_editor_toolbar_action(input->local_x,input->local_y,width);
-	if(action!=(gui_text_editor_action)-1){
+	editor->pointer_down=false,editor->pointer_toolbar=false;
+	editor->pointer_selecting=false;
+	editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
+	editor->pointer_action=(gui_text_editor_action)-1;
+	if(target==TEXT_EDITOR_POINTER_NONE)return 0;
+	if(target>=TEXT_EDITOR_POINTER_TOOLBAR_BASE){
+		size_t index=(size_t)(target-TEXT_EDITOR_POINTER_TOOLBAR_BASE);
+		if(!text_editor_toolbar_control_enabled(editor,index))return 0;
+		action=text_editor_toolbar_control_action(index);
+	}
+	editor->pointer_down=true,editor->pointer_target=(uint32_t)target;
+	if(target>=TEXT_EDITOR_POINTER_TOOLBAR_BASE){
 		editor->pointer_toolbar=true,editor->pointer_action=action;
 		return 0;
 	}
-	if(input->local_y<(int64_t)(TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT)||
-		input->local_y>=(int64_t)height-TEXT_EDITOR_STATUS_HEIGHT){
-		editor->pointer_down=false;
-		return 0;
-	}
-	editor->pointer_toolbar=false,editor->pointer_selecting=true;
+	if(target==TEXT_EDITOR_POINTER_PROMPT_FIELD)
+		return text_editor_prompt_pointer(editor,&layout,input->local_x,font);
+	if(target!=TEXT_EDITOR_POINTER_DOCUMENT)return 0;
+	editor->pointer_selecting=true;
 	if(text_editor_pointer_offset(
-		editor,input->local_x,input->local_y,width,height,font,&offset
-	)<0)return -1;
+		editor,&layout,input->local_x,input->local_y,font,&offset
+	)<0){
+		editor->pointer_down=false,editor->pointer_selecting=false;
+		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
+		return -1;
+	}
 	return gui_text_editor_set_cursor(editor,offset,editor->shift_pressed);
 }
 
@@ -106,10 +138,13 @@ static int text_editor_pointer_motion(
 	gui_text_editor*editor,const struct window_event_input*input,
 	uint32_t width,uint32_t height,const gui_font*font
 ){
+	text_editor_layout layout;
 	size_t offset;
-	if(!editor->pointer_selecting||editor->pointer_toolbar)return 0;
+	if(!editor->pointer_selecting||editor->pointer_toolbar||
+		editor->pointer_target!=TEXT_EDITOR_POINTER_DOCUMENT)return 0;
+	if(text_editor_input_layout(editor,width,height,font,&layout)<0)return -1;
 	if(text_editor_pointer_offset(
-		editor,input->local_x,input->local_y,width,height,font,&offset
+		editor,&layout,input->local_x,input->local_y,font,&offset
 	)<0)return -1;
 	return gui_text_editor_set_cursor(editor,offset,true);
 }
@@ -118,6 +153,7 @@ static void text_editor_input_reset(gui_text_editor*editor){
 	editor->shift_pressed=false,editor->control_pressed=false,editor->alt_pressed=false;
 	editor->pointer_down=false,editor->pointer_toolbar=false;
 	editor->pointer_selecting=false,editor->touch_active=false;
+	editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 	editor->pointer_action=(gui_text_editor_action)-1;
 }
 
@@ -187,6 +223,7 @@ int gui_text_editor_handle_window_event(
 	case WINDOW_EVENT_POINTER_CANCEL:
 		editor->pointer_down=false,editor->pointer_toolbar=false;
 		editor->pointer_selecting=false;
+		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		if(editor->touch_active)return 0;
@@ -202,6 +239,7 @@ int gui_text_editor_handle_window_event(
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		editor->touch_active=false,editor->pointer_down=false;
 		editor->pointer_toolbar=false,editor->pointer_selecting=false;
+		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 		return 0;
 	default:return 0;
 	}

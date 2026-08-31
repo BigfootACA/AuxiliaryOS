@@ -47,6 +47,51 @@ static int text_editor_save_as_dispatch(
 	return result;
 }
 
+static int text_editor_submit_prompt(gui_text_editor*editor){
+	gui_text_editor_mode mode=editor->mode;
+	const char*text=editor->prompt.text;
+	size_t length=editor->prompt.length;
+	int result;
+	switch(mode){
+	case GUI_TEXT_EDITOR_MODE_OPEN:
+		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_OPEN,text);
+	case GUI_TEXT_EDITOR_MODE_SAVE_AS:
+		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_SAVE_AS,text);
+	case GUI_TEXT_EDITOR_MODE_FIND:
+		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_FIND,text);
+	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:
+		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_REPLACE,text);
+	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:
+		if(length>=sizeof(editor->replace_text)){errno=ENAMETOOLONG;return -1;}
+		memmove(editor->replace_text,text,length);
+		editor->replace_text[length]='\0';
+		result=gui_text_editor_replace_next(
+			editor,editor->find_text,strlen(editor->find_text),
+			editor->replace_text,length,true
+		);
+		editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
+		return text_editor_dispatch_result(editor,"replace",result);
+	case GUI_TEXT_EDITOR_MODE_EDIT:
+	case GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:break;
+	}
+	errno=EINVAL;
+	return -1;
+}
+
+static int text_editor_confirm_save(gui_text_editor*editor){
+	int result;
+	if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){errno=EINVAL;return -1;}
+	if(!editor->path[0]){
+		editor->resume_pending_after_save=true;
+		return text_editor_begin_prompt(
+			editor,GUI_TEXT_EDITOR_MODE_SAVE_AS,NULL
+		);
+	}
+	result=gui_text_editor_save_document(editor);
+	if(result<0)return text_editor_dispatch_result(editor,"save",result);
+	return text_editor_execute_pending(editor);
+}
+
 int gui_text_editor_dispatch(
 	gui_text_editor*editor,gui_text_editor_action action,const char*text
 ){
@@ -122,6 +167,46 @@ int gui_text_editor_dispatch(
 		editor->pending_path[0]='\0';
 		editor->resume_pending_after_save=false;
 		return 1;
+	}
+	errno=EINVAL;
+	return -1;
+}
+
+int text_editor_activate_control(
+	gui_text_editor*editor,text_editor_pointer_target target
+){
+	size_t index;
+	if(!editor){errno=EINVAL;return -1;}
+	if(target>=TEXT_EDITOR_POINTER_TOOLBAR_BASE){
+		index=(size_t)(target-TEXT_EDITOR_POINTER_TOOLBAR_BASE);
+		if(index>=text_editor_toolbar_control_count()){
+			errno=EINVAL;
+			return -1;
+		}
+		if(!text_editor_toolbar_control_enabled(editor,index)){
+			errno=EACCES;
+			return -1;
+		}
+		return gui_text_editor_dispatch(
+			editor,text_editor_toolbar_control_action(index),NULL
+		);
+	}
+	switch(target){
+	case TEXT_EDITOR_POINTER_DIALOG_PRIMARY:
+		if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)
+			return text_editor_confirm_save(editor);
+		return text_editor_submit_prompt(editor);
+	case TEXT_EDITOR_POINTER_DIALOG_SECONDARY:
+		if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){errno=EINVAL;return -1;}
+		return gui_text_editor_dispatch(
+			editor,GUI_TEXT_EDITOR_ACTION_CONFIRM_DISCARD,NULL
+		);
+	case TEXT_EDITOR_POINTER_DIALOG_CANCEL:
+		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_CANCEL,NULL);
+	case TEXT_EDITOR_POINTER_NONE:
+	case TEXT_EDITOR_POINTER_DOCUMENT:
+	case TEXT_EDITOR_POINTER_PROMPT_FIELD:
+	case TEXT_EDITOR_POINTER_TOOLBAR_BASE:break;
 	}
 	errno=EINVAL;
 	return -1;

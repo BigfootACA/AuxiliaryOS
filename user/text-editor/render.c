@@ -48,22 +48,19 @@ static int text_editor_draw_button(
 }
 
 static int text_editor_draw_toolbar(
-	const gui_text_editor*editor,gui_canvas*canvas,const gui_rect*frame,
+	const gui_text_editor*editor,gui_canvas*canvas,const text_editor_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	static const char*labels[]={"New","Open","Save","Save As","Undo","Redo","Find","Replace"};
-	static const uint32_t widths[]={44,44,44,62,44,44,44,62};
-	int32_t x=frame->x+8;
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface)<0)return -1;
-	for(size_t index=0;index<sizeof(labels)/sizeof(labels[0]);index++){
-		gui_rect button={x,frame->y+4,widths[index],frame->height-8};
-		bool active=(index==4&&editor->history.index!=0)||
-			(index==5&&editor->history.index<editor->history.count);
-		if((uint64_t)(uint32_t)(x-frame->x)+button.width>frame->width)break;
+	if(gui_canvas_fill_rect(canvas,&layout->toolbar,theme->surface)<0)return -1;
+	for(size_t index=0;index<layout->toolbar_count;index++){
+		const char*label=text_editor_toolbar_control_label(index);
+		gui_text_editor_action action=text_editor_toolbar_control_action(index);
+		bool active=(action==GUI_TEXT_EDITOR_ACTION_UNDO||
+			action==GUI_TEXT_EDITOR_ACTION_REDO)&&
+			text_editor_toolbar_control_enabled(editor,index);
 		if(text_editor_draw_button(
-			canvas,font,theme,&button,labels[index],active
+			canvas,font,theme,&layout->toolbar_controls[index],label,active
 		)<0)return -1;
-		x+=(int32_t)button.width+6;
 	}
 	return 0;
 }
@@ -256,81 +253,73 @@ static int text_editor_draw_status(
 	);
 }
 
-static const char*text_editor_prompt_label(gui_text_editor_mode mode){
-	switch(mode){
-	case GUI_TEXT_EDITOR_MODE_OPEN:return "Open";
-	case GUI_TEXT_EDITOR_MODE_SAVE_AS:return "Save As";
-	case GUI_TEXT_EDITOR_MODE_FIND:return "Find";
-	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:return "Find";
-	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:return "Replace With";
-	case GUI_TEXT_EDITOR_MODE_EDIT:
-	case GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:return "";
-	}
-	return "";
-}
-
 static int text_editor_draw_prompt(
-	const gui_text_editor*editor,gui_canvas*canvas,const gui_rect*body,
+	const gui_text_editor*editor,gui_canvas*canvas,const text_editor_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect prompt={
-		.x=body->x+16,
-		.y=body->y+(int32_t)(body->height>44?body->height-44:0),
-		.width=body->width>32?body->width-32:body->width,
-		.height=36,
-	};
 	const char*label=text_editor_prompt_label(editor->mode);
-	uint32_t label_width=(uint32_t)strlen(label)*font->advance+14;
-	gui_rect field={
-		.x=prompt.x+(int32_t)label_width,
-		.y=prompt.y+5,
-		.width=prompt.width>label_width+10?prompt.width-label_width-10:1,
-		.height=prompt.height-10,
-	};
+	const char*primary=text_editor_dialog_primary_label(editor->mode);
+	const gui_rect*field=&layout->dialog_field;
 	gui_size prefix={0};
 	uint32_t shift=0;
-	if(gui_canvas_fill_rect(canvas,&prompt,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(canvas,&prompt,theme->border_width?:1,theme->focus)<0||
+	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->dialog,theme->border_width?:1,theme->focus
+		)<0||
 		text_editor_draw_text(
-			canvas,font,&prompt,(gui_point){prompt.x+7,prompt.y+12},
+			canvas,font,&layout->dialog,
+			(gui_point){layout->dialog.x+12,layout->dialog.y+12},
 			label,strlen(label),theme->foreground
+		)<0||gui_canvas_fill_rect(canvas,field,theme->background)<0||
+		gui_canvas_stroke_rect(
+			canvas,field,theme->border_width?:1,theme->border
 		)<0||gui_font_measure(
 			font,editor->prompt.text,editor->prompt.cursor,&prefix
 		)<0)return -1;
-	if(prefix.width+8>field.width)shift=prefix.width+8-field.width;
+	if(prefix.width+8>field->width)shift=prefix.width+8-field->width;
 	if(text_editor_draw_text(
-		canvas,font,&field,(gui_point){field.x+4-(int32_t)shift,field.y+7},
+		canvas,font,field,
+		(gui_point){field->x+4-(int32_t)shift,field->y+7},
 		editor->prompt.text,editor->prompt.length,theme->foreground
 	)<0)return -1;
 	{
-		int64_t x=(int64_t)field.x+4+prefix.width-shift;
-		if(x>=field.x&&x<(int64_t)field.x+field.width){
-			gui_rect caret={(int32_t)x,field.y+4,2,field.height>8?field.height-8:1};
+		int64_t x=(int64_t)field->x+4+prefix.width-shift;
+		if(x>=field->x&&x<(int64_t)field->x+field->width){
+			gui_rect caret={(int32_t)x,field->y+4,2,field->height>8?field->height-8:1};
 			if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;
 		}
 	}
-	return 0;
+	if(text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_cancel,"Cancel",false
+	)<0)return -1;
+	return text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_primary,primary,true
+	);
 }
 
 static int text_editor_draw_confirmation(
-	gui_canvas*canvas,const gui_rect*body,const gui_font*font,
+	gui_canvas*canvas,const text_editor_layout*layout,const gui_font*font,
 	const gui_theme*theme
 ){
-	gui_rect dialog={
-		.x=body->x+(int32_t)(body->width/6),
-		.y=body->y+(int32_t)(body->height/3),
-		.width=(uint32_t)(((uint64_t)body->width*2U)/3U),
-		.height=body->height/3,
-	};
-	if(gui_canvas_fill_rect(canvas,&dialog,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(canvas,&dialog,theme->border_width?:1,theme->focus)<0||
+	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->dialog,theme->border_width?:1,theme->focus
+		)<0||
 		text_editor_draw_text(
-			canvas,font,&dialog,(gui_point){dialog.x+14,dialog.y+16},
+			canvas,font,&layout->dialog,
+			(gui_point){layout->dialog.x+14,layout->dialog.y+16},
 			"Unsaved changes",15,theme->foreground
+		)<0||text_editor_draw_text(
+			canvas,font,&layout->dialog,
+			(gui_point){layout->dialog.x+14,layout->dialog.y+40},
+			"Save changes before continuing?",31,theme->muted
+		)<0||text_editor_draw_button(
+			canvas,font,theme,&layout->dialog_cancel,"Cancel",false
+		)<0||text_editor_draw_button(
+			canvas,font,theme,&layout->dialog_secondary,"Discard",false
 		)<0)return -1;
-	return text_editor_draw_text(
-		canvas,font,&dialog,(gui_point){dialog.x+14,dialog.y+40},
-		"Save   Discard   Cancel",23,theme->muted
+	return text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_primary,"Save",true
 	);
 }
 
@@ -338,35 +327,29 @@ int gui_text_editor_render(
 	gui_text_editor*editor,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect toolbar,path,body,status,saved,clip;
+	text_editor_layout layout;
+	gui_rect saved,clip;
 	int result=0;
 	if(!editor||!gui_canvas_valid(canvas)||!frame||!theme||
 		frame->width<240||frame->height<160){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
 	if(!font||!font->glyph||!font->advance){errno=EINVAL;return -1;}
-	toolbar=(gui_rect){frame->x,frame->y,frame->width,TEXT_EDITOR_TOOLBAR_HEIGHT};
-	path=(gui_rect){frame->x,toolbar.y+(int32_t)toolbar.height,
-		frame->width,TEXT_EDITOR_PATH_HEIGHT};
-	status=(gui_rect){frame->x,
-		frame->y+(int32_t)(frame->height-TEXT_EDITOR_STATUS_HEIGHT),
-		frame->width,TEXT_EDITOR_STATUS_HEIGHT};
-	body=(gui_rect){frame->x,path.y+(int32_t)path.height,frame->width,
-		frame->height-toolbar.height-path.height-status.height};
+	if(text_editor_layout_build(editor,frame,font,&layout)<0)return -1;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
 	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
 	if(gui_canvas_fill_rect(canvas,frame,theme->background)<0||
-		text_editor_draw_toolbar(editor,canvas,&toolbar,font,theme)<0||
-		text_editor_draw_path(editor,canvas,&path,font,theme)<0||
-		text_editor_draw_document(editor,canvas,&body,font,theme)<0||
-		text_editor_draw_status(editor,canvas,&status,font,theme)<0){
+		text_editor_draw_toolbar(editor,canvas,&layout,font,theme)<0||
+		text_editor_draw_path(editor,canvas,&layout.path,font,theme)<0||
+		text_editor_draw_document(editor,canvas,&layout.body,font,theme)<0||
+		text_editor_draw_status(editor,canvas,&layout.status,font,theme)<0){
 		result=-1;
 		goto out;
 	}
 	if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)
-		result=text_editor_draw_confirmation(canvas,&body,font,theme);
+		result=text_editor_draw_confirmation(canvas,&layout,font,theme);
 	else if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)
-		result=text_editor_draw_prompt(editor,canvas,&body,font,theme);
+		result=text_editor_draw_prompt(editor,canvas,&layout,font,theme);
 out:
 	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
 	return result;

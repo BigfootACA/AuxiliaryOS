@@ -43,6 +43,20 @@ static int editor_key(uint16_t code,int32_t value){
 	return editor_event(&event);
 }
 
+static int editor_touch(const gui_rect*frame,uint32_t slot){
+	struct window_event event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,
+		(int64_t)frame->x+frame->width/2U,
+		(int64_t)frame->y+frame->height/2U,BTN_TOUCH,1
+	);
+	int result;
+	event.input.slot=slot;
+	result=editor_event(&event);
+	if(result<0)return result;
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	return editor_event(&event);
+}
+
 static void setup_input(void){
 	text_editor_test_backend_reset(&backend);
 	text_editor_test_check(gui_text_editor_init(
@@ -122,6 +136,8 @@ static void test_recoverable_open_failure(void){
 
 static void test_pointer_regions_and_toolbar(void){
 	struct window_event event;
+	text_editor_layout layout;
+	gui_rect frame={0,0,640,400};
 	setup_input();
 	gui_text_editor_insert(&editor,"abc",3);
 	gui_text_edit_set_selection(&editor.document,1,0);
@@ -149,7 +165,15 @@ static void test_pointer_regions_and_toolbar(void){
 	text_editor_test_check(editor_event(&event)==0&&editor.document.cursor==2&&
 		!editor.pointer_down&&!editor.pointer_selecting,
 		"status-bar clicks cannot reposition the document cursor");
-	event=input_event(WINDOW_EVENT_POINTER_BUTTON,60,10,BTN_LEFT,1);
+	text_editor_test_check(text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&layout.toolbar_count==text_editor_toolbar_control_count(),
+		"shared editor layout exposes every toolbar control at desktop size");
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		(int64_t)layout.toolbar_controls[1].x+1,
+		(int64_t)layout.toolbar_controls[1].y+1,BTN_LEFT,1
+	);
 	text_editor_test_check(editor_event(&event)==0&&editor.pointer_down&&
 		editor.pointer_toolbar&&editor.pointer_action==GUI_TEXT_EDITOR_ACTION_OPEN,
 		"toolbar press records its pending action");
@@ -159,6 +183,59 @@ static void test_pointer_regions_and_toolbar(void){
 		!editor.pointer_toolbar&&!editor.pointer_selecting&&
 		editor.pointer_action==(gui_text_editor_action)-1,
 		"toolbar release clears transient pointer state before dispatch");
+	gui_text_editor_destroy(&editor);
+}
+
+static void test_touch_modal_controls(void){
+	struct window_event event;
+	text_editor_layout layout;
+	gui_rect frame={0,0,640,400};
+	setup_input();
+	memcpy(backend.load_data,"opened",7),backend.load_length=6;
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_OPEN,NULL
+	)>0&&gui_text_edit_set_text(&editor.prompt,"/file",5)>=0&&
+		text_editor_layout_build(
+			&editor,&frame,gui_font_builtin(),&layout
+		)==0,"touch prompt fixture exposes its field and dialog controls");
+	event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,layout.dialog_field.x+4,
+		layout.dialog_field.y+4,BTN_TOUCH,1
+	);
+	event.input.slot=7;
+	text_editor_test_check(editor_event(&event)>=0&&editor.prompt.cursor==0&&
+		editor.touch_active,"touching the prompt field places its editing cursor");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	text_editor_test_check(editor_event(&event)>=0&&!editor.touch_active,
+		"releasing the prompt field clears the active touch contact");
+	gui_text_edit_set_selection(&editor.prompt,5,5);
+	text_editor_test_check(editor_touch(&layout.dialog_primary,8)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&
+		!strcmp(backend.loaded_path,"/file")&&!strcmp(editor.document.text,"opened"),
+		"the prompt primary button submits the current path by touch");
+	gui_text_editor_insert(&editor,"x",1);
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_NEW,NULL
+	)>0&&editor.mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+		text_editor_layout_build(
+			&editor,&frame,gui_font_builtin(),&layout
+		)==0&&editor_touch(&layout.dialog_cancel,9)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!strcmp(editor.document.text,"openedx"),
+		"the confirmation Cancel button preserves a dirty document");
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_NEW,NULL
+	)>0&&text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&editor_touch(&layout.dialog_secondary,10)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!editor.document.length,
+		"the confirmation Discard button completes the pending new document action");
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_OPEN,NULL
+	)>0&&text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&editor_touch(&layout.dialog_cancel,11)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT,
+		"the prompt Cancel button returns touch users to the document");
 	gui_text_editor_destroy(&editor);
 }
 
@@ -239,5 +316,6 @@ void text_editor_input_selftest(void){
 	test_prompts_and_confirmation();
 	test_recoverable_open_failure();
 	test_pointer_regions_and_toolbar();
+	test_touch_modal_controls();
 	test_pointer_touch_and_scroll();
 }

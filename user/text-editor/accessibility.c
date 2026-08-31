@@ -6,25 +6,6 @@
 #include<stdlib.h>
 #include<string.h>
 
-static const char*const text_editor_accessibility_toolbar_names[]={
-	"New","Open","Save","Save As","Undo","Redo","Find","Replace",
-};
-
-static const gui_text_editor_action text_editor_accessibility_toolbar_actions[]={
-	GUI_TEXT_EDITOR_ACTION_NEW,
-	GUI_TEXT_EDITOR_ACTION_OPEN,
-	GUI_TEXT_EDITOR_ACTION_SAVE,
-	GUI_TEXT_EDITOR_ACTION_SAVE_AS,
-	GUI_TEXT_EDITOR_ACTION_UNDO,
-	GUI_TEXT_EDITOR_ACTION_REDO,
-	GUI_TEXT_EDITOR_ACTION_FIND,
-	GUI_TEXT_EDITOR_ACTION_REPLACE,
-};
-
-static const uint32_t text_editor_accessibility_toolbar_widths[]={
-	44,44,44,62,44,44,44,62,
-};
-
 static size_t text_editor_accessibility_utf8_prefix(
 	const char*text,size_t length
 ){
@@ -62,23 +43,48 @@ static int text_editor_accessibility_add(
 	return gui_accessibility_upsert(&accessibility->tree,node);
 }
 
-static bool text_editor_accessibility_toolbar_enabled(
-	const gui_text_editor*editor,size_t index
+static int text_editor_accessibility_add_button(
+	text_editor_accessibility*accessibility,uint64_t id,const gui_rect*frame,
+	const char*label
 ){
-	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)return false;
-	if(index==4)return editor->history.index!=0;
-	if(index==5)return editor->history.index<editor->history.count;
-	return true;
+	gui_accessibility_node node={
+		.id=id,
+		.parent_id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+		.frame=*frame,
+		.name=gui_i18n_tr(label),
+		.name_length=strlen(gui_i18n_tr(label)),
+	};
+	if(accessibility->focused_id==id)
+		node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+	return text_editor_accessibility_add(accessibility,&node);
 }
 
-static gui_rect text_editor_accessibility_body(
-	uint32_t width,uint32_t height
+static void text_editor_accessibility_sync_focus(
+	text_editor_accessibility*accessibility,const gui_text_editor*editor
 ){
-	return (gui_rect){
-		0,(int32_t)(TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT),width,
-		height-TEXT_EDITOR_TOOLBAR_HEIGHT-TEXT_EDITOR_PATH_HEIGHT-
-			TEXT_EDITOR_STATUS_HEIGHT,
-	};
+	bool dialog_focus=accessibility->focused_id>=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID&&
+		accessibility->focused_id<=TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID;
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT){
+		if(dialog_focus)accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID;
+	}else if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
+		if(!dialog_focus||accessibility->focused_id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID)
+			accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID;
+	}else if(!dialog_focus)
+		accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID;
+}
+
+static void text_editor_accessibility_focus_after_action(
+	text_editor_accessibility*accessibility,const gui_text_editor*editor,
+	uint64_t edit_focus
+){
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT)
+		accessibility->focused_id=edit_focus;
+	else if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)
+		accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID;
+	else accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID;
 }
 
 int text_editor_accessibility_init(
@@ -108,7 +114,8 @@ int text_editor_accessibility_build(
 	const gui_text_editor*editor,uint32_t width,uint32_t height
 ){
 	gui_accessibility_node node;
-	gui_rect toolbar,path,body,status;
+	text_editor_layout layout;
+	gui_rect frame={0,0,width,height};
 	const char*path_value;
 	bool document_enabled;
 	if(!accessibility||!editor||!accessibility->text||!width||
@@ -119,12 +126,10 @@ int text_editor_accessibility_build(
 		&accessibility->tree,accessibility->nodes,
 		TEXT_EDITOR_ACCESSIBILITY_NODE_CAPACITY
 	)<0)return -1;
-	toolbar=(gui_rect){0,0,width,TEXT_EDITOR_TOOLBAR_HEIGHT};
-	path=(gui_rect){0,(int32_t)TEXT_EDITOR_TOOLBAR_HEIGHT,width,
-		TEXT_EDITOR_PATH_HEIGHT};
-	body=text_editor_accessibility_body(width,height);
-	status=(gui_rect){0,(int32_t)(height-TEXT_EDITOR_STATUS_HEIGHT),width,
-		TEXT_EDITOR_STATUS_HEIGHT};
+	if(text_editor_layout_build(
+		editor,&frame,gui_font_builtin(),&layout
+	)<0)return -1;
+	text_editor_accessibility_sync_focus(accessibility,editor);
 	document_enabled=editor->mode==GUI_TEXT_EDITOR_MODE_EDIT;
 	node=(gui_accessibility_node){
 		.id=TEXT_EDITOR_ACCESSIBILITY_ROOT_ID,
@@ -147,7 +152,7 @@ int text_editor_accessibility_build(
 		.id=TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_ID,
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
-		.frame=toolbar,
+		.frame=layout.toolbar,
 		.name=gui_i18n_tr("Editor actions"),
 		.name_length=strlen(gui_i18n_tr("Editor actions")),
 	};
@@ -158,7 +163,7 @@ int text_editor_accessibility_build(
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
-		.frame=path,
+		.frame=layout.path,
 		.name=gui_i18n_tr("File"),
 		.name_length=strlen(gui_i18n_tr("File")),
 		.value=path_value,
@@ -173,7 +178,7 @@ int text_editor_accessibility_build(
 			GUI_ACCESSIBILITY_STATE_DISABLED),
 		.actions=document_enabled?GUI_ACCESSIBILITY_ACTION_BIT(
 			GUI_ACCESSIBILITY_ACTION_FOCUS):0,
-		.frame=body,
+		.frame=layout.body,
 		.name=gui_i18n_tr("Document"),
 		.name_length=strlen(gui_i18n_tr("Document")),
 		.value=accessibility->text,
@@ -191,21 +196,16 @@ int text_editor_accessibility_build(
 		.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_LABEL,
 		.state=GUI_ACCESSIBILITY_STATE_READ_ONLY,
-		.frame=status,
+		.frame=layout.status,
 		.name=gui_i18n_tr("Status"),
 		.name_length=strlen(gui_i18n_tr("Status")),
 		.value=gui_i18n_tr(editor->status),
 		.value_length=strlen(gui_i18n_tr(editor->status)),
 	};
 	if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
-	for(size_t index=0;index<sizeof(text_editor_accessibility_toolbar_actions)/
-		sizeof(text_editor_accessibility_toolbar_actions[0]);index++){
-		int32_t x=8;
-		bool enabled=text_editor_accessibility_toolbar_enabled(editor,index);
-		for(size_t prior=0;prior<index;prior++)
-			x+=(int32_t)text_editor_accessibility_toolbar_widths[prior]+6;
-		if((uint64_t)(uint32_t)x+text_editor_accessibility_toolbar_widths[index]>width)
-			break;
+	for(size_t index=0;index<layout.toolbar_count;index++){
+		const char*label=text_editor_toolbar_control_label(index);
+		bool enabled=text_editor_toolbar_control_enabled(editor,index);
 		node=(gui_accessibility_node){
 			.id=TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_BASE+index,
 			.parent_id=TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_ID,
@@ -215,10 +215,9 @@ int text_editor_accessibility_build(
 			.actions=enabled?
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE):0,
-			.frame=(gui_rect){x,4,text_editor_accessibility_toolbar_widths[index],
-				TEXT_EDITOR_TOOLBAR_HEIGHT-8},
-			.name=gui_i18n_tr(text_editor_accessibility_toolbar_names[index]),
-			.name_length=strlen(gui_i18n_tr(text_editor_accessibility_toolbar_names[index])),
+			.frame=layout.toolbar_controls[index],
+			.name=gui_i18n_tr(label),
+			.name_length=strlen(gui_i18n_tr(label)),
 		};
 		if(accessibility->focused_id==node.id&&enabled)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
@@ -227,20 +226,53 @@ int text_editor_accessibility_build(
 		if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
 	}
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT){
+		const char*dialog_name=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD?
+			gui_i18n_tr("Unsaved changes"):gui_i18n_tr(text_editor_prompt_label(editor->mode));
+		node=(gui_accessibility_node){
+			.id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_ID,
+			.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_DIALOG,
+			.frame=layout.dialog,
+			.name=dialog_name,
+			.name_length=strlen(dialog_name),
+		};
+		if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
+	}
+	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT&&
+		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
+		const char*label=text_editor_prompt_label(editor->mode);
 		node=(gui_accessibility_node){
 			.id=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID,
-			.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
+			.parent_id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_ID,
 			.role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
-			.frame=body,
-			.name=gui_i18n_tr("Input"),
-			.name_length=strlen(gui_i18n_tr("Input")),
+			.frame=layout.dialog_field,
+			.name=gui_i18n_tr(label),
+			.name_length=strlen(gui_i18n_tr(label)),
 			.value=editor->prompt.text,
 			.value_length=editor->prompt.length,
 		};
 		if(accessibility->focused_id==node.id)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 		if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
+		if(text_editor_accessibility_add_button(
+			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID,
+			&layout.dialog_cancel,"Cancel"
+		)<0||text_editor_accessibility_add_button(
+			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID,
+			&layout.dialog_primary,text_editor_dialog_primary_label(editor->mode)
+		)<0)return -1;
+	}else if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
+		if(text_editor_accessibility_add_button(
+			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID,
+			&layout.dialog_cancel,"Cancel"
+		)<0||text_editor_accessibility_add_button(
+			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID,
+			&layout.dialog_secondary,"Discard"
+		)<0||text_editor_accessibility_add_button(
+			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID,
+			&layout.dialog_primary,"Save"
+		)<0)return -1;
 	}
 	return 0;
 }
@@ -263,6 +295,7 @@ int text_editor_accessibility_handle_event(
 	const struct window_event*event,uint32_t width,uint32_t height
 ){
 	uint64_t id;
+	text_editor_pointer_target target=TEXT_EDITOR_POINTER_NONE;
 	size_t index;
 	int result;
 	(void)width,(void)height;
@@ -270,11 +303,13 @@ int text_editor_accessibility_handle_event(
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	id=event->accessibility.node_id;
-	if(id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID||
-		id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID){
+	if(id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID||id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID){
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
-			if(id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID&&
-				editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT){
+			if((id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID&&
+				editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)||
+				(id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID&&
+				(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT||
+				editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD))){
 				errno=EACCES;
 				return -1;
 			}
@@ -284,15 +319,43 @@ int text_editor_accessibility_handle_event(
 		errno=ENOTSUP;
 		return -1;
 	}
+	if(id==TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID)
+		target=TEXT_EDITOR_POINTER_DIALOG_CANCEL;
+	else if(id==TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID)
+		target=TEXT_EDITOR_POINTER_DIALOG_PRIMARY;
+	else if(id==TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID)
+		target=TEXT_EDITOR_POINTER_DIALOG_SECONDARY;
+	if(target!=TEXT_EDITOR_POINTER_NONE){
+		if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT||
+			(target==TEXT_EDITOR_POINTER_DIALOG_SECONDARY&&
+			editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)){
+			errno=EACCES;
+			return -1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id,editor->focused=true;
+			return 1;
+		}
+		if(event->accessibility.action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			errno=ENOTSUP;
+			return -1;
+		}
+		result=text_editor_activate_control(editor,target);
+		if(result<0&&!editor->status_code)return -1;
+		text_editor_accessibility_focus_after_action(
+			accessibility,editor,TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID
+		);
+		editor->focused=true;
+		return result<0?1:result?:1;
+	}
 	if(id<TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_BASE||
 		id>=TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_BASE+
-			sizeof(text_editor_accessibility_toolbar_actions)/
-			sizeof(text_editor_accessibility_toolbar_actions[0])){
+			text_editor_toolbar_control_count()){
 		errno=ENOENT;
 		return -1;
 	}
 	index=(size_t)(id-TEXT_EDITOR_ACCESSIBILITY_TOOLBAR_BASE);
-	if(!text_editor_accessibility_toolbar_enabled(editor,index)){
+	if(!text_editor_toolbar_control_enabled(editor,index)){
 		errno=EACCES;
 		return -1;
 	}
@@ -301,14 +364,13 @@ int text_editor_accessibility_handle_event(
 		return 1;
 	}
 	if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
-		result=gui_text_editor_dispatch(
-			editor,text_editor_accessibility_toolbar_actions[index],NULL
+		result=text_editor_activate_control(
+			editor,(text_editor_pointer_target)(TEXT_EDITOR_POINTER_TOOLBAR_BASE+index)
 		);
-		if(result<0)return -1;
-		accessibility->focused_id=editor->mode==GUI_TEXT_EDITOR_MODE_EDIT?id:
-			TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID;
+		if(result<0&&!editor->status_code)return -1;
+		text_editor_accessibility_focus_after_action(accessibility,editor,id);
 		editor->focused=true;
-		return result?:1;
+		return result<0?1:result?:1;
 	}
 	errno=ENOTSUP;
 	return -1;
