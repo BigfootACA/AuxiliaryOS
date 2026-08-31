@@ -197,6 +197,7 @@ static int aux_lv_evdev_handle(
 			return input->key_handler(
 				input->key_handler_opaque,event->code,event->value
 			);
+		else aux_lv_window_inject_key(window,event->code,event->value);
 		return 0;
 	default:return 0;
 	}

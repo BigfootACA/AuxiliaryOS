@@ -58,6 +58,7 @@ extern void aux_lv_window_inject_pointer(
 extern void aux_lv_window_inject_pointer_axis(
 	aux_lv_window*window,uint16_t code,int32_t value
 );
+extern void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value);
 extern void aux_lv_window_get_pointer(
 	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
 );

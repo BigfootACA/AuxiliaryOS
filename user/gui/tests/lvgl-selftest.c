@@ -73,6 +73,34 @@ static void test_direct_evdev_wheel(
 	close(pipes[1]);
 }
 
+static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
+	struct input_event events[]={
+		{.type=EV_KEY,.code=KEY_X,.value=1},
+		{.type=EV_KEY,.code=KEY_X,.value=0},
+	};
+	aux_lv_evdev input={.fd=-1};
+	int pipes[2],flags;
+	ssize_t written;
+
+	lv_group_focus_obj(textarea);
+	if(pipe(pipes)<0){check(false,"direct evdev key test creates an event pipe");return;}
+	flags=fcntl(pipes[0],F_GETFL,0);
+	if(flags<0||fcntl(pipes[0],F_SETFL,flags|O_NONBLOCK)<0){
+		check(false,"direct evdev key test configures nonblocking input");
+		close(pipes[0]);
+		close(pipes[1]);
+		return;
+	}
+	input.fd=pipes[0];
+	written=write(pipes[1],events,sizeof(events));
+	check(written==(ssize_t)sizeof(events),"direct evdev key test queues key events");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(events)/sizeof(events[0]))&&
+		strcmp(lv_textarea_get_text(textarea),"ABc!x")==0,
+		"direct evdev routes keyboard input when no custom key handler is installed");
+	aux_lv_evdev_close(&input);
+	close(pipes[1]);
+}
+
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
@@ -81,6 +109,16 @@ static void button_clicked(lv_event_t*event){
 static void mock_input_event(const struct window_event*event){
 	mock.event=*event;
 	mock.event_pending=true;
+}
+
+static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_code=code,.input_value=value},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
+		"LVGL dispatch accepts a keyboard event");
 }
 
 static int mock_open(void*opaque,const char*path,int flags){
@@ -194,8 +232,10 @@ int main(void){
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*button;
+	lv_obj_t*textarea;
 	lv_obj_t*scroll;
 	lv_obj_t*scroll_content;
+	lv_group_t*group;
 	int32_t wheel_step=0;
 	struct aux_lv_window_create options={
 		.output=0,
@@ -223,6 +263,9 @@ int main(void){
 	lv_label_set_text(label,"OK");
 	lv_obj_center(label);
 	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	textarea=lv_textarea_create(screen);
+	lv_obj_set_pos(textarea,150,8);
+	lv_obj_set_size(textarea,150,70);
 	scroll=lv_obj_create(screen);
 	lv_obj_set_pos(scroll,8,8);
 	lv_obj_set_size(scroll,120,100);
@@ -325,19 +368,51 @@ int main(void){
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
 		"a fresh LVGL touch press works after overflow recovery");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_code=KEY_A,.input_value=1},
-	});
-	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
-		"LVGL dispatch accepts a keyboard press");
+	group=lv_obj_get_group(button);
+	check(group&&lv_obj_get_group(textarea)==group,
+		"interactive LVGL controls join the window input group");
+	lv_group_focus_obj(button);
+	dispatch_window_key(window,KEY_ENTER,1);
+	dispatch_window_key(window,KEY_ENTER,0);
+	check(button_clicks==4,"keyboard Enter activates the focused LVGL button");
+	dispatch_window_key(window,KEY_TAB,1);
+	dispatch_window_key(window,KEY_TAB,0);
+	check(lv_group_get_focused(group)==textarea,"Tab focuses the next LVGL control");
+	dispatch_window_key(window,KEY_LEFTSHIFT,1);
+	dispatch_window_key(window,KEY_TAB,1);
+	dispatch_window_key(window,KEY_TAB,0);
+	dispatch_window_key(window,KEY_LEFTSHIFT,0);
+	check(lv_group_get_focused(group)==button,"Shift+Tab focuses the previous LVGL control");
+	lv_group_focus_obj(textarea);
+	lv_textarea_set_text(textarea,"");
+	dispatch_window_key(window,KEY_LEFTSHIFT,1);
+	dispatch_window_key(window,KEY_A,1);
+	dispatch_window_key(window,KEY_A,0);
+	dispatch_window_key(window,KEY_LEFTSHIFT,0);
+	dispatch_window_key(window,KEY_CAPSLOCK,1);
+	dispatch_window_key(window,KEY_CAPSLOCK,0);
+	dispatch_window_key(window,KEY_B,1);
+	dispatch_window_key(window,KEY_B,0);
+	dispatch_window_key(window,KEY_RIGHTSHIFT,1);
+	dispatch_window_key(window,KEY_C,1);
+	dispatch_window_key(window,KEY_C,0);
+	dispatch_window_key(window,KEY_RIGHTSHIFT,0);
+	dispatch_window_key(window,KEY_LEFTSHIFT,1);
+	dispatch_window_key(window,KEY_1,1);
+	dispatch_window_key(window,KEY_1,0);
+	dispatch_window_key(window,KEY_LEFTSHIFT,0);
+	check(strcmp(lv_textarea_get_text(textarea),"ABc!")==0,
+		"Linux QWERTY mapping applies Shift, Caps Lock, and shifted punctuation");
+	dispatch_window_key(window,KEY_CAPSLOCK,1);
+	dispatch_window_key(window,KEY_CAPSLOCK,0);
+	test_direct_evdev_key(window,textarea);
+	dispatch_window_key(window,KEY_LEFTSHIFT,1);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_RESET,
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
-		"LVGL dispatch releases keypad state on keyboard reset");
+		"LVGL dispatch releases keypad modifiers on keyboard reset");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_POINTER_AXIS,
