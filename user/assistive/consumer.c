@@ -305,13 +305,23 @@ int assistive_consumer_handle_event(
 	return 0;
 }
 
+int assistive_consumer_action(
+	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	uint64_t node_id,gui_accessibility_action action,int64_t value,
+	uint64_t cookie
+){
+	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
+	return gui_window_client_accessibility_action(
+		&consumer->client,window_id,generation,node_id,action,value,cookie
+	);
+}
+
 int assistive_consumer_activate(
 	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
 	uint64_t node_id,uint64_t cookie
 ){
-	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
-	return gui_window_client_accessibility_action(
-		&consumer->client,window_id,generation,node_id,
+	return assistive_consumer_action(
+		consumer,window_id,generation,node_id,
 		GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,cookie
 	);
 }

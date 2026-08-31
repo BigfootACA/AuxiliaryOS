@@ -209,6 +209,8 @@ static void mock_reset(void){
 
 static void test_claim_dump_activate(void){
 	assistive_consumer consumer;
+	gui_accessibility_action action;
+	int64_t value;
 
 	mock_reset();
 	assistive_consumer_init(&consumer);
@@ -230,6 +232,22 @@ static void test_claim_dump_activate(void){
 		mock.last_action.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE&&
 		mock.last_action.cookie==99,
 		"assistive activate forwards a directed accessibility action");
+	for(action=GUI_ACCESSIBILITY_ACTION_FOCUS;
+		action<GUI_ACCESSIBILITY_ACTION_COUNT;action++){
+		value=action==GUI_ACCESSIBILITY_ACTION_SET_VALUE?-17:0;
+		check(assistive_consumer_action(
+			&consumer,17,9,7,action,value,100U+(uint64_t)action
+		)==0&&mock.last_action.id==17&&
+			mock.last_action.generation==9&&mock.last_action.node_id==7&&
+			mock.last_action.action==(uint32_t)action&&
+			mock.last_action.value==value&&
+			mock.last_action.cookie==100U+(uint64_t)action,
+			"assistive generic action forwards every accessibility operation");
+	}
+	check(assistive_consumer_action(
+		&consumer,17,9,7,GUI_ACCESSIBILITY_ACTION_COUNT,0,0
+	)<0&&errno==EINVAL,
+		"assistive generic action rejects operations outside the ABI");
 	mock.event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_CHANGED,

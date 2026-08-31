@@ -43,6 +43,11 @@ extern int assistive_consumer_dump(assistive_consumer*consumer);
 extern int assistive_consumer_handle_event(
 	assistive_consumer*consumer,const struct window_event*event
 );
+extern int assistive_consumer_action(
+	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	uint64_t node_id,gui_accessibility_action action,int64_t value,
+	uint64_t cookie
+);
 extern int assistive_consumer_activate(
 	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
 	uint64_t node_id,uint64_t cookie
