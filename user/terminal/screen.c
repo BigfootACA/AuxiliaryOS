@@ -73,6 +73,8 @@ static gui_terminal_buffer_state terminal_buffer_state(
 		state.saved_attributes=screen->saved_attributes;
 		state.saved_origin_mode=screen->saved_origin_mode;
 		state.saved_autowrap=screen->saved_autowrap;
+		state.wrap_pending=screen->wrap_pending;
+		state.saved_wrap_pending=screen->saved_wrap_pending;
 	}
 	return state;
 }
@@ -100,10 +102,11 @@ const gui_terminal_cell*terminal_line_at(
 }
 
 static void terminal_adjust_buffer_state(
-	gui_terminal_buffer_state*state,size_t columns,size_t rows,size_t old_rows,
-	size_t removed_rows,bool origin_mode
+	gui_terminal_buffer_state*state,size_t columns,size_t rows,
+	size_t old_columns,size_t old_rows,size_t removed_rows,bool origin_mode
 ){
 	bool full_region=!state->scroll_top&&state->scroll_bottom==old_rows;
+	bool pending=state->wrap_pending,saved_pending=state->saved_wrap_pending;
 	state->row_origin=0;
 	if(full_region)state->scroll_top=0,state->scroll_bottom=rows;
 	else{
@@ -116,8 +119,20 @@ static void terminal_adjust_buffer_state(
 			(rows>1&&state->scroll_bottom-state->scroll_top<2))
 			state->scroll_top=0,state->scroll_bottom=rows;
 	}
-	if(state->cursor_column>=columns)state->cursor_column=columns-1;
-	if(state->saved_column>=columns)state->saved_column=columns-1;
+	if(pending&&columns>old_columns&&state->cursor_column+1==old_columns){
+		state->cursor_column=old_columns;
+		state->wrap_pending=false;
+	}else{
+		if(state->cursor_column>=columns)state->cursor_column=columns-1;
+		state->wrap_pending=pending&&state->cursor_column+1==columns;
+	}
+	if(saved_pending&&columns>old_columns&&state->saved_column+1==old_columns){
+		state->saved_column=old_columns;
+		state->saved_wrap_pending=false;
+	}else{
+		if(state->saved_column>=columns)state->saved_column=columns-1;
+		state->saved_wrap_pending=saved_pending&&state->saved_column+1==columns;
+	}
 	state->cursor_row=state->cursor_row>removed_rows?
 		state->cursor_row-removed_rows:0;
 	if(state->cursor_row>=rows)state->cursor_row=rows-1;
@@ -149,6 +164,8 @@ static void terminal_load_active_state(
 	terminal->saved_attributes=state->saved_attributes;
 	terminal->saved_origin_mode=state->saved_origin_mode;
 	terminal->saved_autowrap=state->saved_autowrap;
+	terminal->wrap_pending=state->wrap_pending;
+	terminal->saved_wrap_pending=state->saved_wrap_pending;
 }
 
 static void terminal_copy_parser_state(
@@ -190,12 +207,12 @@ static void terminal_copy_parser_state(
 	destination->mouse_sgr=source->mouse_sgr;
 	destination->scroll_sequence=source->scroll_sequence;
 	terminal_adjust_buffer_state(
-		&primary,destination->columns,destination->rows,source->rows,
-		removed_rows,source->origin_mode
+		&primary,destination->columns,destination->rows,
+		source->columns,source->rows,removed_rows,source->origin_mode
 	);
 	terminal_adjust_buffer_state(
-		&alternate,destination->columns,destination->rows,source->rows,
-		removed_rows,source->origin_mode
+		&alternate,destination->columns,destination->rows,
+		source->columns,source->rows,removed_rows,source->origin_mode
 	);
 	destination->primary_state=primary,destination->alternate_state=alternate;
 	destination->alternate_active=source->alternate_active;

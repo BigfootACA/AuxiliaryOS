@@ -536,6 +536,36 @@ static void test_index_scrollback(void){
 	check(terminal_app_destroy(&app)==0,"IND scrollback fixture tears down cleanly");
 }
 
+static void test_delayed_wrap_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*history;
+	config.columns=4,config.rows=2,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,2)==0&&
+		terminal_app_feed_output(
+			&app,"TOP\033[2;1HWXYZ",sizeof("TOP\033[2;1HWXYZ")-1
+		)==0&&!app.history_count&&!app.screen.scroll_sequence&&app.screen.wrap_pending,
+		"a full bottom row remains visible without premature scrollback");
+	check(terminal_app_feed_output(&app,"Q",1)==0&&app.history_count==1&&
+		app.screen.scroll_sequence==1&&gui_terminal_cell_at(&app.screen,0,0)->code=='W',
+		"the following printable character performs one scrollback-producing wrap");
+	history=terminal_line_at(&app,0);
+	check(history&&history->code=='T',"delayed autowrap retains the displaced top row");
+	check(terminal_app_destroy(&app)==0,"delayed-wrap scrollback fixture tears down cleanly");
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,2)==0&&
+		terminal_app_feed_output(&app,"ABCD",4)==0&&app.screen.wrap_pending&&
+		terminal_app_resize_screen(&app,6,2)==0&&!app.screen.wrap_pending&&
+		app.screen.cursor_column==4&&terminal_app_feed_output(&app,"E",1)==0&&
+		gui_terminal_cell_at(&app.screen,4,0)->code=='E'&&!app.history_count,
+		"screen growth clears pending wrap when the cursor is no longer at the final column");
+	check(terminal_app_destroy(&app)==0,"delayed-wrap resize fixture tears down cleanly");
+}
+
 static void test_runtime(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
@@ -818,6 +848,7 @@ int main(void){
 	test_scrollback_and_selection();
 	test_scroll_region_resize();
 	test_index_scrollback();
+	test_delayed_wrap_scrollback();
 	test_runtime();
 	test_title_protocol();
 	test_input_protocols();
