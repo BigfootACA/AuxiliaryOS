@@ -9,7 +9,7 @@
 #include<unistd.h>
 #include<sys/wait.h>
 
-static volatile int desktop_session_received_signal;
+static volatile sig_atomic_t desktop_session_received_signal;
 
 static void desktop_session_signal_handler(int signal_number){
 	desktop_session_received_signal=signal_number;
