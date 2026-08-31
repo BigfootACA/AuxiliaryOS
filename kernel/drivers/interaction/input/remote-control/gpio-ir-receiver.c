@@ -55,6 +55,7 @@ static uint64_t gpio_ir_ticks_to_us(gpio_ir_receiver*ir,uint64_t ticks){
 static bool gpio_ir_irq(unsigned irq,void*arg){
 	gpio_ir_receiver*ir=arg;
 	uint64_t now,duration;
+	uintn_t flags;
 	uint32_t raw;
 	int level;
 	(void)irq;
@@ -62,16 +63,16 @@ static bool gpio_ir_irq(unsigned irq,void*arg){
 	level=gpiod_get_value(ir->gpio);
 	if(level<0||level>1)return false;
 	now=timer_read_tick();
-	spinlock_lock(&ir->lock);
+	flags=spinlock_lock_irqsave(&ir->lock);
 	if(ir->stopping){
-		spinlock_unlock(&ir->lock);
+		spinlock_unlock_irqrestore(&ir->lock,flags);
 		return false;
 	}
 	if(!ir->have_edge){
 		ir->have_edge=true;
 		ir->last_tick=now;
 		ir->last_level=!!level;
-		spinlock_unlock(&ir->lock);
+		spinlock_unlock_irqrestore(&ir->lock,flags);
 		return true;
 	}
 	duration=gpio_ir_ticks_to_us(ir,now-ir->last_tick);
@@ -80,7 +81,7 @@ static bool gpio_ir_irq(unsigned irq,void*arg){
 		ir->packet_active=false;
 		ir->last_tick=now;
 		ir->last_level=!!level;
-		spinlock_unlock(&ir->lock);
+		spinlock_unlock_irqrestore(&ir->lock,flags);
 		return true;
 	}
 	if(duration){
@@ -91,7 +92,7 @@ static bool gpio_ir_irq(unsigned irq,void*arg){
 	}
 	ir->last_tick=now;
 	ir->last_level=!!level;
-	spinlock_unlock(&ir->lock);
+	spinlock_unlock_irqrestore(&ir->lock,flags);
 	return true;
 }
 
@@ -99,11 +100,12 @@ static int gpio_ir_worker(void*arg){
 	gpio_ir_receiver*ir=arg;
 	uint64_t now,duration;
 	while(true){
+		uintn_t flags;
 		task_msleep(GPIO_IR_WORKER_POLL_MS);
 		now=timer_read_tick();
-		spinlock_lock(&ir->lock);
+		flags=spinlock_lock_irqsave(&ir->lock);
 		if(ir->stopping){
-			spinlock_unlock(&ir->lock);
+			spinlock_unlock_irqrestore(&ir->lock,flags);
 			break;
 		}
 		if(ir->have_edge&&ir->packet_active){
@@ -113,12 +115,13 @@ static int gpio_ir_worker(void*arg){
 				ir->packet_active=false;
 			}
 		}
-		spinlock_unlock(&ir->lock);
+		spinlock_unlock_irqrestore(&ir->lock,flags);
 	}
 	return 0;
 }
 
 static int gpio_ir_cleanup(gpio_ir_receiver*ir){
+	uintn_t flags;
 	int r,joined;
 	if(!ir)return 0;
 	if(ir->irq_registered){
@@ -126,9 +129,9 @@ static int gpio_ir_cleanup(gpio_ir_receiver*ir){
 		if((r=irq_unregister_handler(ir->irq,gpio_ir_irq,ir))!=0)return r;
 		ir->irq_registered=false;
 	}
-	spinlock_lock(&ir->lock);
+	flags=spinlock_lock_irqsave(&ir->lock);
 	ir->stopping=true;
-	spinlock_unlock(&ir->lock);
+	spinlock_unlock_irqrestore(&ir->lock,flags);
 	if(ir->worker){
 		do{
 			joined=task_join(ir->worker,NULL);
