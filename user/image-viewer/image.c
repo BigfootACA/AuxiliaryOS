@@ -6,6 +6,10 @@
 #include<stdlib.h>
 #include<string.h>
 
+static const uint8_t image_viewer_png_signature[]={
+	0x89,'P','N','G','\r','\n',0x1a,'\n',
+};
+
 int gui_image_viewer_image_allocate(
 	gui_image_viewer_image*image,uint32_t width,uint32_t height,
 	gui_image_viewer_format format
@@ -46,6 +50,11 @@ int gui_image_viewer_decode(
 		result=image_viewer_decode_bmp(data,length,&decoded);
 	else if(length>=2&&data[0]=='P'&&data[1]>='1'&&data[1]<='6')
 		result=image_viewer_decode_pnm(data,length,&decoded);
+	else if(length>=sizeof(image_viewer_png_signature)&&
+		!memcmp(data,image_viewer_png_signature,sizeof(image_viewer_png_signature)))
+		result=image_viewer_decode_png(data,length,&decoded);
+	else if(length>=2&&data[0]==0xff&&data[1]==0xd8)
+		result=image_viewer_decode_jpeg(data,length,&decoded);
 	else{errno=ENOTSUP;return -1;}
 	if(result<0){gui_image_viewer_image_destroy(&decoded);return -1;}
 	gui_image_viewer_image_destroy(image);
@@ -59,6 +68,8 @@ const char*gui_image_viewer_format_name(gui_image_viewer_format format){
 	case GUI_IMAGE_VIEWER_FORMAT_PBM:return "PBM";
 	case GUI_IMAGE_VIEWER_FORMAT_PGM:return "PGM";
 	case GUI_IMAGE_VIEWER_FORMAT_PPM:return "PPM";
+	case GUI_IMAGE_VIEWER_FORMAT_PNG:return "PNG";
+	case GUI_IMAGE_VIEWER_FORMAT_JPEG:return "JPEG";
 	case GUI_IMAGE_VIEWER_FORMAT_UNKNOWN:return "Unknown";
 	}
 	return "Unknown";

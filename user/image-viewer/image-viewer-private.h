@@ -58,6 +58,12 @@ extern int image_viewer_decode_bmp(
 extern int image_viewer_decode_pnm(
 	const uint8_t*data,size_t length,gui_image_viewer_image*image
 );
+extern int image_viewer_decode_png(
+	const uint8_t*data,size_t length,gui_image_viewer_image*image
+);
+extern int image_viewer_decode_jpeg(
+	const uint8_t*data,size_t length,gui_image_viewer_image*image
+);
 extern void image_viewer_set_status(gui_image_viewer*viewer,const char*message,int code);
 extern void image_viewer_set_operation_error(
 	gui_image_viewer*viewer,const char*operation,int code
