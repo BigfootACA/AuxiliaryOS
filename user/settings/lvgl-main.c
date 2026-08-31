@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"preferences.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
@@ -18,6 +19,7 @@ typedef struct settings_ctx{
 	shell_prefs prefs;
 	lv_obj_t*screen;
 	const char*socket_path;
+	char status[128];
 	int32_t row_y;
 	unsigned output;
 }settings_ctx;
@@ -33,9 +35,33 @@ static settings_ctx settings_main;
 static settings_row settings_rows[16];
 static size_t settings_row_count;
 
-static void settings_save_notify(void){
-	(void)shell_prefs_save(&settings_main.prefs,NULL);
-	(void)gui_wm_client_reload_prefs(settings_main.socket_path);
+static int settings_save(void*opaque,const shell_prefs*prefs){
+	(void)opaque;
+	return shell_prefs_save(prefs,NULL);
+}
+
+static int settings_notify(void*opaque){
+	(void)opaque;
+	return gui_wm_client_reload_prefs(settings_main.socket_path);
+}
+
+static const settings_preferences_ops settings_preferences={
+	.save=settings_save,
+	.notify=settings_notify,
+};
+
+static int settings_save_notify(const shell_prefs*previous){
+	return settings_preferences_commit(
+		&settings_main.prefs,previous,&settings_preferences,NULL,
+		settings_main.status,sizeof(settings_main.status)
+	);
+}
+
+static void settings_status_error(const char*operation,int error){
+	snprintf(
+		settings_main.status,sizeof(settings_main.status),"%s failed: %s",
+		operation,strerror(error?:EIO)
+	);
 }
 
 static void settings_show_home(void);
@@ -46,93 +72,128 @@ static void settings_back(void*user){
 }
 
 static void settings_set_mode(void*user){
+	shell_prefs previous=settings_main.prefs;
 	settings_main.prefs.mode=(shell_prefs_mode)(uintptr_t)user;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_theme(void*user){
+	shell_prefs previous=settings_main.prefs;
 	settings_main.prefs.theme=(shell_prefs_theme)(uintptr_t)user;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_wallpaper(void*user){
+	shell_prefs previous=settings_main.prefs;
 	settings_main.prefs.wallpaper=(shell_prefs_wallpaper)(uintptr_t)user;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_nav(void*user){
+	shell_prefs previous=settings_main.prefs;
 	settings_main.prefs.nav=(shell_prefs_nav)(uintptr_t)user;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_language(void*user){
 	const char*locale=(const char*)user;
+	shell_prefs previous=settings_main.prefs;
 	if(!locale||!locale[0])return;
 	if(strlen(locale)>=sizeof(settings_main.prefs.language))return;
 	memcpy(settings_main.prefs.language,locale,strlen(locale)+1);
 	(void)gui_i18n_set_locale(locale);
-	settings_save_notify();
+	if(settings_save_notify(&previous)<0)
+		(void)gui_i18n_set_locale(settings_main.prefs.language);
 	settings_show_home();
 }
 
 static void settings_dpi_dec(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
-	if(settings_main.prefs.dpi>72)settings_main.prefs.dpi-=10;
-	settings_save_notify();
+	settings_main.prefs.dpi=settings_preferences_step_dpi(
+		settings_main.prefs.dpi,false
+	);
+	if(settings_main.prefs.dpi==previous.dpi){
+		settings_show_home();
+		return;
+	}
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_dpi_inc(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
-	if(settings_main.prefs.dpi<480)settings_main.prefs.dpi+=10;
-	settings_save_notify();
+	settings_main.prefs.dpi=settings_preferences_step_dpi(
+		settings_main.prefs.dpi,true
+	);
+	if(settings_main.prefs.dpi==previous.dpi){
+		settings_show_home();
+		return;
+	}
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_toggle_lock(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.lock_enabled=!settings_main.prefs.lock_enabled;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_pin(void*user){
+	shell_prefs previous=settings_main.prefs;
+	int saved;
 	(void)user;
-	(void)shell_prefs_hash_pin("1234",settings_main.prefs.lock_pin_hash,
-		sizeof(settings_main.prefs.lock_pin_hash));
+	if(shell_prefs_hash_pin(
+		"1234",settings_main.prefs.lock_pin_hash,
+		sizeof(settings_main.prefs.lock_pin_hash)
+	)<0){
+		saved=errno?:EIO;
+		settings_main.prefs=previous;
+		settings_status_error("PIN",saved);
+		errno=saved;
+		settings_show_home();
+		return;
+	}
 	settings_main.prefs.lock_enabled=true;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_clear_pin(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.lock_pin_hash[0]=0;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_set_cutout(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.cutout_x=120;
 	settings_main.prefs.cutout_y=0;
 	settings_main.prefs.cutout_w=80;
 	settings_main.prefs.cutout_h=32;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
 static void settings_clear_cutout(void*user){
+	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.cutout_x=0;
 	settings_main.prefs.cutout_y=0;
 	settings_main.prefs.cutout_w=0;
 	settings_main.prefs.cutout_h=0;
-	settings_save_notify();
+	(void)settings_save_notify(&previous);
 	settings_show_home();
 }
 
@@ -334,6 +395,8 @@ static void settings_show_home(void){
 	char line[96];
 	settings_reset_rows();
 	settings_add_button(NULL,gui_i18n_tr("Settings"),NULL,NULL);
+	if(settings_main.status[0])
+		settings_add_button(NULL,settings_main.status,NULL,NULL);
 	snprintf(
 		line,sizeof(line),"%s (%s, dpi %u)",
 		gui_i18n_tr("Display"),
@@ -410,7 +473,8 @@ int main(int argc,char**argv){
 	};
 	int opt,rc;
 	shell_prefs_init(&settings_main.prefs);
-	(void)shell_prefs_load(&settings_main.prefs,NULL);
+	if(shell_prefs_load(&settings_main.prefs,NULL)<0)
+		settings_status_error("Load settings",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	host.dpi=settings_main.prefs.dpi;
 	settings_main.socket_path=WM_SOCKET_DEFAULT;

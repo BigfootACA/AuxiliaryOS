@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../settings-private.h"
+#include"../preferences.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -14,6 +15,7 @@
 #define MOCK_HEIGHT 600U
 
 typedef struct settings_window_mock settings_window_mock;
+typedef struct settings_preferences_mock settings_preferences_mock;
 
 struct settings_window_mock{
 	struct window_ioctl_caps caps;
@@ -29,15 +31,82 @@ struct settings_window_mock{
 	unsigned presents;
 };
 
+struct settings_preferences_mock{
+	shell_prefs saved;
+	unsigned saves;
+	unsigned notifications;
+	int save_error;
+	int notify_error;
+};
+
 static unsigned failures;
 static unsigned network_calls;
 static unsigned system_calls;
 static settings_window_mock window_mock;
+static settings_preferences_mock preferences_mock;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static int mock_preferences_save(void*opaque,const shell_prefs*prefs){
+	settings_preferences_mock*state=opaque;
+	state->saves++;
+	if(state->save_error){errno=state->save_error;return -1;}
+	state->saved=*prefs;
+	return 0;
+}
+
+static int mock_preferences_notify(void*opaque){
+	settings_preferences_mock*state=opaque;
+	state->notifications++;
+	if(state->notify_error){errno=state->notify_error;return -1;}
+	return 0;
+}
+
+static const settings_preferences_ops mock_preferences_ops={
+	.save=mock_preferences_save,
+	.notify=mock_preferences_notify,
+};
+
+static void test_preferences_commit(void){
+	shell_prefs current,previous;
+	char status[128];
+	check(settings_preferences_step_dpi(75,false)==72&&
+		settings_preferences_step_dpi(475,true)==480&&
+		settings_preferences_step_dpi(72,false)==72&&
+		settings_preferences_step_dpi(480,true)==480,
+		"DPI steps clamp irregular and boundary values to the valid range");
+	shell_prefs_init(&previous);
+	current=previous,current.theme=SHELL_PREFS_THEME_LIGHT;
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	check(settings_preferences_commit(
+		&current,&previous,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)==0&&current.theme==SHELL_PREFS_THEME_LIGHT&&
+		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT&&
+		preferences_mock.saves==1&&preferences_mock.notifications==1&&
+		!strcmp(status,"Saved"),"preference commit saves and notifies once");
+	current.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
+	preferences_mock.save_error=EROFS;
+	errno=0;
+	check(settings_preferences_commit(
+		&current,&previous,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)<0&&errno==EROFS&&current.theme==previous.theme&&
+		preferences_mock.notifications==1&&strstr(status,"Save failed"),
+		"preference save failure rolls the visible value back");
+	current.theme=SHELL_PREFS_THEME_LIGHT;
+	preferences_mock.save_error=0,preferences_mock.notify_error=ENOENT;
+	check(settings_preferences_commit(
+		&current,&previous,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)==1&&current.theme==SHELL_PREFS_THEME_LIGHT&&
+		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT&&
+		preferences_mock.notifications==2&&strstr(status,"reload failed"),
+		"notification failure keeps the value already saved on disk");
 }
 
 static int mock_network(void*opaque,settings_network_info*info){
@@ -372,6 +441,7 @@ static void test_window_lifecycle(void){
 }
 
 int main(void){
+	test_preferences_commit();
 	test_model();
 	test_layout_and_events();
 	test_output_indices();
