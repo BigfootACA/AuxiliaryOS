@@ -15,6 +15,7 @@ target-flags-user-desktop-shell += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/notification-store.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-tabs.c.o
@@ -27,6 +28,8 @@ target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
+target-user-desktop-shell += $(O)/user/notification/protocol.c.o
+target-user-desktop-shell += $(O)/user/notification/transport.c.o
 target-user-desktop-shell += $(O)/user/libgui.so
 target-user-desktop-shell += $(O)/user/liblvgl.so
 
@@ -102,6 +105,18 @@ $(O)/user/desktop-shell-production-accessibility-selftest.elf: \
 desktop-shell-production-accessibility-selftest: \
 	$(O)/user/desktop-shell-production-accessibility-selftest.elf
 .PHONY: desktop-shell-production-accessibility-selftest
+
+target-user-desktop-shell-notification-selftest += \
+	$(O)/user/desktop-shell/tests/notification-store-selftest.c.o
+target-user-desktop-shell-notification-selftest += \
+	$(O)/user/desktop-shell/notification-store.c.o
+
+$(O)/user/desktop-shell-notification-selftest.elf: \
+	$(target-user-desktop-shell-notification-selftest)
+
+desktop-shell-notification-selftest: \
+	$(O)/user/desktop-shell-notification-selftest.elf
+.PHONY: desktop-shell-notification-selftest
 
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
 target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
