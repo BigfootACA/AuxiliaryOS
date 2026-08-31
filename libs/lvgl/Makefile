@@ -13,6 +13,8 @@ lvgl-sources := $(shell find $(lvgl-src-root) -name '*.c' \
 	! -name 'lv_mqx.c' \
 	| sort) \
 	$(wildcard $(lvgl-src-root)/libs/bin_decoder/*.c) \
+	$(wildcard $(lvgl-src-root)/libs/lodepng/*.c) \
+	$(wildcard $(lvgl-src-root)/libs/tjpgd/*.c) \
 	$(wildcard $(lvgl-src-root)/libs/tiny_ttf/*.c)
 
 target-libs-lvgl := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(lvgl-sources))
@@ -38,6 +40,7 @@ target-flags-libs-lvgl += \
 	-Wno-strict-aliasing
 
 target-flags-libs-lvgl-src-libs-tiny_ttf-lv_tiny_ttf.c.o += -Werror=stack-usage=65536
+target-flags-libs-lvgl-src-libs-tjpgd-tjpgd.c.o += -DLV_USE_TJPGD=1
 
 $(O)/libs/lvgl/builtin.a: $(target-libs-lvgl)
 
