@@ -165,17 +165,22 @@ int notification_stream_read_all(
 	return notification_stream_all(ops,opaque,fd,buffer,length,false);
 }
 
-int notification_client_submit(
+static int notification_client_submit_common(
 	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id
+	const notification_message*message,uint32_t*id,bool wait
 ){
 	uint8_t frame[NOTIFICATION_FRAME_MAX];
+	notification_message request;
 	notification_wire_reply reply;
 	size_t length;
 	int fd,status,saved=0,result=-1;
-	uint32_t reply_id;
+	uint32_t reply_id,closed_id;
+	if(!message){errno=EINVAL;return -1;}
+	request=*message;
+	request.flags&=~NOTIFICATION_FLAG_WAIT;
+	if(wait)request.flags|=NOTIFICATION_FLAG_WAIT;
 	if(!ops||!ops->open_client||!ops->close||
-		notification_protocol_encode(message,frame,sizeof(frame),&length)<0)return -1;
+		notification_protocol_encode(&request,frame,sizeof(frame),&length)<0)return -1;
 	fd=ops->open_client(opaque,path?:NOTIFICATION_SOCKET_DEFAULT);
 	if(fd<0)return -1;
 	if(notification_stream_write_all(ops,opaque,fd,frame,length)<0||
@@ -184,11 +189,31 @@ int notification_client_submit(
 	else if(status)saved=status;
 	else{
 		if(id)*id=reply_id;
-		result=0;
+		if(wait){
+			if(notification_stream_read_all(ops,opaque,fd,&reply,sizeof(reply))<0||
+				notification_protocol_reply_decode(&reply,&status,&closed_id)<0)saved=errno;
+			else if(status)saved=status;
+			else if(closed_id!=reply_id)saved=EPROTO;
+			else result=0;
+		}else result=0;
 	}
 	if(ops->close(opaque,fd)<0&&!saved)saved=errno,result=-1;
 	if(saved)errno=saved;
 	return result;
+}
+
+int notification_client_submit(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	const notification_message*message,uint32_t*id
+){
+	return notification_client_submit_common(ops,opaque,path,message,id,false);
+}
+
+int notification_client_submit_wait(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	const notification_message*message,uint32_t*id
+){
+	return notification_client_submit_common(ops,opaque,path,message,id,true);
 }
 
 static int notification_client_request(

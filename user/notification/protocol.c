@@ -204,7 +204,7 @@ int notification_protocol_request_decode(
 }
 
 static int notification_summary_validate(const notification_summary*summary){
-	if(!summary||!summary->id||summary->flags&~NOTIFICATION_FLAGS_VALID||
+	if(!summary||!summary->id||summary->flags&~NOTIFICATION_FLAGS_STORED||
 		summary->urgency>NOTIFICATION_URGENCY_CRITICAL||
 		notification_string_length(summary->title,NOTIFICATION_TITLE_MAX)==0||
 		notification_string_length(summary->title,NOTIFICATION_TITLE_MAX)>NOTIFICATION_TITLE_MAX||

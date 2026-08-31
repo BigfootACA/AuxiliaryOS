@@ -86,7 +86,9 @@ struct notification_connection{
 	size_t sent;
 	size_t response_size;
 	int fd;
+	uint32_t watch_id;
 	bool replying;
+	bool waiting;
 };
 
 struct notification_accessibility{
@@ -164,6 +166,9 @@ extern size_t notification_model_snapshot(
 extern int notification_model_timeout(
 	const notification_model*model,uint64_t now_ms,int*timeout_ms
 );
+extern bool notification_model_contains(
+	const notification_model*model,uint32_t id
+);
 
 extern int notification_stream_write_all(
 	const notification_transport_ops*ops,void*opaque,int fd,
@@ -174,6 +179,10 @@ extern int notification_stream_read_all(
 	void*buffer,size_t length
 );
 extern int notification_client_submit(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	const notification_message*message,uint32_t*id
+);
+extern int notification_client_submit_wait(
 	const notification_transport_ops*ops,void*opaque,const char*path,
 	const notification_message*message,uint32_t*id
 );

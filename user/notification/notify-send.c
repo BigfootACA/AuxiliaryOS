@@ -16,6 +16,7 @@ struct notify_send_options{
 	const char*socket_path;
 	int id_fd;
 	bool print_id;
+	bool wait;
 };
 
 static void notify_send_usage(const char*name){
@@ -32,6 +33,7 @@ static void notify_send_usage(const char*name){
 		"  -p, --print-id            print the assigned notification ID\n"
 		"      --id-fd=FD            write the assigned notification ID to FD\n"
 		"  -r, --replace-id=ID       replace an active notification\n"
+		"  -w, --wait                wait until the notification is closed\n"
 		"  -d, --display=INDEX       select /dev/windowINDEX\n"
 		"  -s, --socket=PATH         connect to PATH (default: %s)\n"
 		"      --help                display this help and exit\n"
@@ -189,7 +191,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	case 'd':if(notify_send_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&options->message.output)<0)return -1;break;
 	case 's':if(!optarg[0])return -1;options->socket_path=optarg;break;
 	case 'i':case 'n':return notify_send_unsupported("icon metadata");
-	case 'w':return notify_send_unsupported("--wait reply semantics");
+	case 'w':options->wait=true;break;
 	case 'A':return notify_send_unsupported("--action");
 	case NOTIFY_OPT_ID_FD:if(notify_send_id_fd(optarg,&options->id_fd)<0)return -1;break;
 	case NOTIFY_OPT_SELECTED_ACTION_FD:return notify_send_unsupported("--selected-action-fd");
@@ -218,9 +220,13 @@ int main(int argc,char**argv){
 		if(errno!=ENOTSUP)notify_send_usage(argv[0]);
 		return 2;
 	}
-	if(notification_client_submit(
+	if(options.wait)parsed=notification_client_submit_wait(
 		&notification_posix_transport,NULL,options.socket_path,&options.message,&id
-	)<0){
+	);
+	else parsed=notification_client_submit(
+		&notification_posix_transport,NULL,options.socket_path,&options.message,&id
+	);
+	if(parsed<0){
 		fprintf(stderr,"notify-send: %s\n",strerror(errno));
 		return 1;
 	}

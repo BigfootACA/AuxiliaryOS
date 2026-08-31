@@ -48,6 +48,10 @@ static size_t notification_model_find(const notification_model*model,uint32_t id
 	return SIZE_MAX;
 }
 
+bool notification_model_contains(const notification_model*model,uint32_t id){
+	return model&&id&&notification_model_find(model,id)!=SIZE_MAX;
+}
+
 static unsigned notification_eviction_class(const notification_item*item){
 	if(item->message.flags&NOTIFICATION_FLAG_TRANSIENT)return 0;
 	if(item->message.urgency!=NOTIFICATION_URGENCY_CRITICAL)return 1;
@@ -91,6 +95,7 @@ int notification_model_submit(
 	size_t index=SIZE_MAX;
 	uint32_t assigned;
 	if(!model||notification_message_validate(message)<0)return -1;
+	if(message->flags&NOTIFICATION_FLAG_WAIT){errno=EINVAL;return -1;}
 	(void)notification_model_expire(model,now_ms);
 	if(message->replace_id)index=notification_model_find(model,message->replace_id);
 	assigned=index==SIZE_MAX?notification_model_allocate_id(model):message->replace_id;

@@ -152,6 +152,7 @@ static int notification_daemon_accept(notification_daemon*daemon){
 static int notification_connection_reply(notification_connection*connection,int status,uint32_t id){
 	if(status<=0)status=EPROTO;
 	if(notification_protocol_reply_encode(status,id,&connection->response.reply)<0)return -1;
+	connection->watch_id=0,connection->waiting=false;
 	connection->replying=true,connection->sent=0;
 	connection->response_size=sizeof(connection->response.reply);
 	return 0;
@@ -181,9 +182,11 @@ static int notification_connection_submit(
 	uint32_t output;
 	uint32_t id;
 	notification_output*output_state;
-	bool prepared;
+	bool prepared,wait;
 	if(notification_protocol_decode(connection->receive,connection->expected,&message)<0)
 		return notification_connection_reply(connection,errno,0);
+	wait=message.flags&NOTIFICATION_FLAG_WAIT;
+	message.flags&=~NOTIFICATION_FLAG_WAIT;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)
 		return notification_connection_reply(connection,errno,0);
 	output=message.output==NOTIFICATION_OUTPUT_DEFAULT?daemon->model.default_output:message.output;
@@ -200,6 +203,7 @@ static int notification_connection_submit(
 		return notification_connection_reply(connection,errno,0);
 	}
 	daemon->dirty=true;
+	if(wait)connection->watch_id=id;
 	return notification_connection_success(connection,id);
 }
 
@@ -301,7 +305,35 @@ static int notification_connection_write(
 		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
 		return -1;
 	}
+	if(connection->watch_id&&!connection->waiting){
+		connection->received=0,connection->expected=0,connection->sent=0;
+		connection->response_size=0,connection->replying=false,connection->waiting=true;
+		return 0;
+	}
 	notification_connection_close(daemon,connection);
+	return 0;
+}
+
+static int notification_connection_wait_read(
+	notification_daemon*daemon,notification_connection*connection
+){
+	uint8_t byte;
+	ssize_t result;
+	do result=daemon->transport->read(
+		daemon->transport_opaque,connection->fd,&byte,sizeof(byte)
+	);while(result<0&&errno==EINTR);
+	if(result<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return 0;
+	notification_connection_close(daemon,connection);
+	return 0;
+}
+
+static int notification_waiters_refresh(notification_daemon*daemon){
+	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
+		notification_connection*connection=&daemon->clients[index];
+		if(connection->fd<0||!connection->waiting||connection->replying||
+			notification_model_contains(&daemon->model,connection->watch_id))continue;
+		if(notification_connection_success(connection,connection->watch_id)<0)return -1;
+	}
 	return 0;
 }
 
@@ -349,8 +381,12 @@ static int notification_poll_dispatch(
 		}
 		if(map[index].kind==NOTIFICATION_POLL_CLIENT){
 			notification_connection*connection=&daemon->clients[map[index].index];
-			if(events&POLLIN&&notification_connection_read(daemon,connection)<0)
-				notification_connection_close(daemon,connection);
+			if(events&POLLIN){
+				int read_result=connection->waiting&&!connection->replying?
+					notification_connection_wait_read(daemon,connection):
+					notification_connection_read(daemon,connection);
+				if(read_result<0)notification_connection_close(daemon,connection);
+			}
 			if(connection->fd>=0&&events&POLLOUT&&notification_connection_write(daemon,connection)<0)
 				notification_connection_close(daemon,connection);
 			if(connection->fd>=0&&events&(POLLERR|POLLNVAL))
@@ -388,6 +424,7 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(result>0&&notification_poll_dispatch(daemon,fds,map,count)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
+	if(notification_waiters_refresh(daemon)<0)return -1;
 	if(daemon->dirty&&notification_outputs_refresh(daemon)<0)return -1;
 	return daemon->running?1:0;
 }

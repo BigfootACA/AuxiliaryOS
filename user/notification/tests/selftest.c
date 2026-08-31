@@ -11,9 +11,12 @@
 #define TEST_WINDOW_FD 70
 #define TEST_WINDOW_WIDTH 480U
 #define TEST_WINDOW_HEIGHT 320U
+#define TEST_DAEMON_LISTEN_FD 56
+#define TEST_DAEMON_CLIENT_FD 57
 
 typedef struct notification_test_stream notification_test_stream;
 typedef struct notification_test_window notification_test_window;
+typedef struct notification_test_daemon_transport notification_test_daemon_transport;
 
 struct notification_test_stream{
 	uint8_t input[NOTIFICATION_RESPONSE_MAX];
@@ -44,11 +47,25 @@ struct notification_test_window{
 	unsigned moves;
 };
 
+struct notification_test_daemon_transport{
+	uint8_t input[NOTIFICATION_FRAME_MAX];
+	uint8_t output[sizeof(notification_wire_reply)*2];
+	size_t input_size;
+	size_t input_offset;
+	size_t output_size;
+	unsigned client_closes;
+	unsigned server_closes;
+	unsigned removes;
+	bool accepted;
+};
+
 static unsigned failures;
 static notification_model test_model;
 static notification_test_stream test_stream;
 static notification_test_window test_window;
+static notification_test_daemon_transport test_daemon_transport;
 static notification_daemon test_daemon;
+static uint64_t test_daemon_now;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -101,7 +118,7 @@ static void test_protocol(void){
 	int status;
 	uint32_t id,output;
 	uint16_t type;
-	source.flags=NOTIFICATION_FLAG_TRANSIENT;
+	source.flags=NOTIFICATION_FLAG_TRANSIENT|NOTIFICATION_FLAG_WAIT;
 	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
 	source.timeout_ms=1234,source.output=49,source.replace_id=9;
 	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0&&
@@ -180,6 +197,15 @@ static void test_protocol(void){
 	check(notification_protocol_snapshot_decode(
 		snapshot_frame+1,length,&output,decoded_summaries,2,&count
 	)<0&&errno==EPROTO,"snapshot rejects items from a different output");
+	corrupt_summary.output=49,corrupt_summary.flags=NOTIFICATION_FLAG_WAIT;
+	memcpy(
+		snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
+			sizeof(notification_summary),&corrupt_summary,sizeof(corrupt_summary)
+	);
+	errno=0;
+	check(notification_protocol_snapshot_decode(
+		snapshot_frame+1,length,&output,decoded_summaries,2,&count
+	)<0&&errno==EPROTO,"snapshot rejects the client wait transport flag");
 }
 
 static bool test_model_has(uint32_t id){
@@ -203,6 +229,10 @@ static void test_queue(void){
 	check(notification_model_expire(&test_model,299)==0&&
 		notification_model_expire(&test_model,300)==1&&test_model.count==0,
 		"queue expiration occurs at the exact monotonic deadline");
+	message=test_message("Transport flag"),message.flags=NOTIFICATION_FLAG_WAIT;
+	errno=0;
+	check(notification_model_submit(&test_model,&message,300,NULL)<0&&errno==EINVAL,
+		"queue rejects the client wait transport flag");
 	errno=0;
 	check(notification_model_init(&test_model,UINT32_MAX)<0&&errno==EINVAL,
 		"queue rejects the reserved all-ones default output index");
@@ -331,9 +361,102 @@ static const notification_transport_ops test_transport={
 	.remove=test_stream_remove,
 };
 
+static int test_daemon_open_server(void*opaque,const char*path){
+	(void)opaque;
+	if(strcmp(path,"/tmp/test-daemon.sock")){errno=EINVAL;return -1;}
+	return TEST_DAEMON_LISTEN_FD;
+}
+
+static int test_daemon_open_client(void*opaque,const char*path){
+	(void)opaque,(void)path;
+	errno=ENOTSUP;
+	return -1;
+}
+
+static int test_daemon_accept(void*opaque,int fd){
+	notification_test_daemon_transport*transport=opaque;
+	if(fd!=TEST_DAEMON_LISTEN_FD){errno=EBADF;return -1;}
+	if(transport->accepted){errno=EAGAIN;return -1;}
+	transport->accepted=true;
+	return TEST_DAEMON_CLIENT_FD;
+}
+
+static ssize_t test_daemon_read(void*opaque,int fd,void*buffer,size_t length){
+	notification_test_daemon_transport*transport=opaque;
+	size_t available,amount;
+	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EBADF;return -1;}
+	if(transport->input_offset>=transport->input_size){errno=EAGAIN;return -1;}
+	available=transport->input_size-transport->input_offset;
+	amount=length<available?length:available;
+	memcpy(buffer,transport->input+transport->input_offset,amount);
+	transport->input_offset+=amount;
+	return (ssize_t)amount;
+}
+
+static ssize_t test_daemon_write(void*opaque,int fd,const void*buffer,size_t length){
+	notification_test_daemon_transport*transport=opaque;
+	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EBADF;return -1;}
+	if(length>sizeof(transport->output)-transport->output_size){errno=ENOSPC;return -1;}
+	memcpy(transport->output+transport->output_size,buffer,length);
+	transport->output_size+=length;
+	return (ssize_t)length;
+}
+
+static int test_daemon_close(void*opaque,int fd){
+	notification_test_daemon_transport*transport=opaque;
+	if(fd==TEST_DAEMON_CLIENT_FD)transport->client_closes++;
+	else if(fd==TEST_DAEMON_LISTEN_FD)transport->server_closes++;
+	else{errno=EBADF;return -1;}
+	return 0;
+}
+
+static int test_daemon_wait(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms){
+	notification_test_daemon_transport*transport=opaque;
+	int ready=0;
+	(void)timeout_ms;
+	for(nfds_t index=0;index<count;index++){
+		fds[index].revents=0;
+		if(fds[index].fd==TEST_DAEMON_LISTEN_FD&&!transport->accepted)
+			fds[index].revents=POLLIN;
+		else if(fds[index].fd==TEST_DAEMON_CLIENT_FD){
+			if((fds[index].events&POLLIN)&&transport->input_offset<transport->input_size)
+				fds[index].revents|=POLLIN;
+			if(fds[index].events&POLLOUT)fds[index].revents|=POLLOUT;
+		}
+		if(fds[index].revents)ready++;
+	}
+	return ready;
+}
+
+static int test_daemon_remove(void*opaque,const char*path){
+	notification_test_daemon_transport*transport=opaque;
+	if(strcmp(path,"/tmp/test-daemon.sock")){errno=EINVAL;return -1;}
+	transport->removes++;
+	return 0;
+}
+
+static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
+	(void)opaque;
+	*milliseconds=test_daemon_now;
+	return 0;
+}
+
+static const notification_transport_ops test_daemon_transport_ops={
+	.open_server=test_daemon_open_server,
+	.open_client=test_daemon_open_client,
+	.accept=test_daemon_accept,
+	.read=test_daemon_read,
+	.write=test_daemon_write,
+	.close=test_daemon_close,
+	.wait=test_daemon_wait,
+	.remove=test_daemon_remove,
+};
+
+static const notification_clock_ops test_daemon_clock_ops={.now_ms=test_daemon_clock};
+
 static void test_partial_transport(void){
 	notification_message message=test_message("Transport");
-	notification_wire_reply reply;
+	notification_wire_reply reply,closed;
 	static notification_summary source={
 		.created_ms=500,
 		.id=93,
@@ -360,6 +483,20 @@ static void test_partial_transport(void){
 		notification_protocol_decode(test_stream.output,frame_length,&decoded)==0&&
 		!strcmp(decoded.title,"Transport"),
 		"client transport handles repeated short reads and writes");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=3;
+	check(notification_protocol_reply_encode(0,78,&reply)==0&&
+		notification_protocol_reply_encode(0,78,&closed)==0,
+		"watched submit replies encode");
+	memcpy(test_stream.input,&reply,sizeof(reply));
+	memcpy(test_stream.input+sizeof(reply),&closed,sizeof(closed));
+	test_stream.input_size=sizeof(reply)+sizeof(closed);
+	check(notification_client_submit_wait(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",&message,&id
+	)==0&&id==78&&test_stream.opens==1&&test_stream.closes==1&&
+		notification_protocol_decode(
+			test_stream.output,test_stream.output_size,&decoded
+	)==0&&(decoded.flags&NOTIFICATION_FLAG_WAIT),
+		"watched submit waits for the matching close reply");
 	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=2,test_stream.input_size=4;
 	errno=0;
 	check(notification_stream_read_all(
@@ -541,6 +678,62 @@ static const gui_window_client_ops test_window_ops={
 	.wait=test_window_wait,
 };
 
+static void test_daemon_wait_lifecycle(void){
+	notification_daemon_config config={
+		.clock=&test_daemon_clock_ops,
+		.transport=&test_daemon_transport_ops,
+		.transport_opaque=&test_daemon_transport,
+		.window_ops=&test_window_ops,
+		.window_opaque=&test_window,
+		.socket_path="/tmp/test-daemon.sock",
+		.default_output=49,
+	};
+	notification_message message=test_message("Wait lifecycle");
+	notification_wire_reply submitted,closed;
+	size_t frame_length;
+	int submitted_status,closed_status;
+	uint32_t submitted_id,closed_id;
+	memset(&test_daemon,0,sizeof(test_daemon));
+	memset(&test_daemon_transport,0,sizeof(test_daemon_transport));
+	test_window_reset(),test_daemon_now=100;
+	message.timeout_ms=10,message.flags|=NOTIFICATION_FLAG_WAIT;
+	check(notification_protocol_encode(
+		&message,test_daemon_transport.input,sizeof(test_daemon_transport.input),&frame_length
+	)==0,"wait lifecycle request encodes");
+	test_daemon_transport.input_size=frame_length;
+	check(notification_daemon_init(&test_daemon,&config)==0&&
+		notification_daemon_open(&test_daemon)==0,
+		"wait lifecycle daemon opens its in-memory listener");
+	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon_transport.accepted,
+		"wait lifecycle daemon accepts the submitting client");
+	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.model.count==1&&
+		test_daemon.clients[0].watch_id==test_daemon.model.items[0].id&&
+		!(test_daemon.model.items[0].message.flags&NOTIFICATION_FLAG_WAIT),
+		"wait lifecycle stores the notification without its transport flag");
+	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.clients[0].waiting&&
+		test_daemon_transport.output_size==sizeof(notification_wire_reply),
+		"wait lifecycle sends the assigned ID and retains the connection");
+	test_daemon_now=110;
+	check(notification_daemon_step(&test_daemon,0)==1&&!test_daemon.model.count&&
+		test_daemon.clients[0].replying,
+		"wait lifecycle expiration queues a close reply");
+	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.clients[0].fd<0&&
+		test_daemon_transport.output_size==sizeof(notification_wire_reply)*2&&
+		test_daemon_transport.client_closes==1,
+		"wait lifecycle sends close confirmation and releases the client");
+	memcpy(&submitted,test_daemon_transport.output,sizeof(submitted));
+	memcpy(&closed,test_daemon_transport.output+sizeof(submitted),sizeof(closed));
+	check(notification_protocol_reply_decode(
+		&submitted,&submitted_status,&submitted_id
+	)==0&&!submitted_status&&notification_protocol_reply_decode(
+		&closed,&closed_status,&closed_id
+	)==0&&!closed_status&&submitted_id==closed_id,
+		"wait lifecycle returns matching submit and close IDs");
+	check(notification_daemon_destroy(&test_daemon)==0&&
+		test_daemon_transport.server_closes==1&&test_daemon_transport.removes==1,
+		"wait lifecycle daemon releases its listener and socket path");
+}
+
 static struct window_event test_close_event(notification_output*output,uint32_t type,uint32_t slot,int value){
 	gui_rect close=output->close_rects[output->item_count-1];
 	return (struct window_event){
@@ -665,6 +858,7 @@ int main(void){
 	test_queue();
 	test_snapshot();
 	test_partial_transport();
+	test_daemon_wait_lifecycle();
 	test_output_registry();
 	test_window_stack();
 	check(notification_daemon_destroy(&empty)==0,
