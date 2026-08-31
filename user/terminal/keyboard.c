@@ -149,36 +149,51 @@ static const char*terminal_keypad_key(uint16_t code){
 	}
 }
 
+static size_t terminal_modified_key(
+	char sequence[16],unsigned parameter,unsigned modifier,char final
+){
+	size_t length=0;
+	sequence[length++]=0x1b,sequence[length++]='[';
+	if(parameter>=10)sequence[length++]=(char)('0'+parameter/10);
+	sequence[length++]=(char)('0'+parameter%10),sequence[length++]=';';
+	sequence[length++]=(char)('0'+modifier),sequence[length++]=final;
+	return length;
+}
+
 static const char*terminal_special_key(
-	const terminal_app*app,uint16_t code,size_t*length
+	const terminal_app*app,uint16_t code,char modified[16],size_t*length
 ){
 	const char*sequence=NULL;
+	unsigned modifier=1U+(app->shift?1U:0U)+(app->alt?2U:0U)+(app->control?4U:0U);
+	unsigned parameter=1;
+	char final=0;
 	switch(code){
-	case KEY_UP:sequence=app->screen.application_cursor_keys?"\033OA":"\033[A";break;
-	case KEY_DOWN:sequence=app->screen.application_cursor_keys?"\033OB":"\033[B";break;
-	case KEY_RIGHT:sequence=app->screen.application_cursor_keys?"\033OC":"\033[C";break;
-	case KEY_LEFT:sequence=app->screen.application_cursor_keys?"\033OD":"\033[D";break;
-	case KEY_HOME:sequence=app->screen.application_cursor_keys?"\033OH":"\033[H";break;
-	case KEY_END:sequence=app->screen.application_cursor_keys?"\033OF":"\033[F";break;
-	case KEY_INSERT:sequence="\033[2~";break;
-	case KEY_DELETE:sequence="\033[3~";break;
-	case KEY_PAGEUP:sequence="\033[5~";break;
-	case KEY_PAGEDOWN:sequence="\033[6~";break;
-	case KEY_F1:sequence="\033OP";break;
-	case KEY_F2:sequence="\033OQ";break;
-	case KEY_F3:sequence="\033OR";break;
-	case KEY_F4:sequence="\033OS";break;
-	case KEY_F5:sequence="\033[15~";break;
-	case KEY_F6:sequence="\033[17~";break;
-	case KEY_F7:sequence="\033[18~";break;
-	case KEY_F8:sequence="\033[19~";break;
-	case KEY_F9:sequence="\033[20~";break;
-	case KEY_F10:sequence="\033[21~";break;
-	case KEY_F11:sequence="\033[23~";break;
-	case KEY_F12:sequence="\033[24~";break;
+	case KEY_UP:final='A';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OA":"\033[A";break;
+	case KEY_DOWN:final='B';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OB":"\033[B";break;
+	case KEY_RIGHT:final='C';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OC":"\033[C";break;
+	case KEY_LEFT:final='D';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OD":"\033[D";break;
+	case KEY_HOME:final='H';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OH":"\033[H";break;
+	case KEY_END:final='F';if(modifier==1)sequence=app->screen.application_cursor_keys?"\033OF":"\033[F";break;
+	case KEY_INSERT:parameter=2,final='~';if(modifier==1)sequence="\033[2~";break;
+	case KEY_DELETE:parameter=3,final='~';if(modifier==1)sequence="\033[3~";break;
+	case KEY_PAGEUP:parameter=5,final='~';if(modifier==1)sequence="\033[5~";break;
+	case KEY_PAGEDOWN:parameter=6,final='~';if(modifier==1)sequence="\033[6~";break;
+	case KEY_F1:final='P';if(modifier==1)sequence="\033OP";break;
+	case KEY_F2:final='Q';if(modifier==1)sequence="\033OQ";break;
+	case KEY_F3:final='R';if(modifier==1)sequence="\033OR";break;
+	case KEY_F4:final='S';if(modifier==1)sequence="\033OS";break;
+	case KEY_F5:parameter=15,final='~';if(modifier==1)sequence="\033[15~";break;
+	case KEY_F6:parameter=17,final='~';if(modifier==1)sequence="\033[17~";break;
+	case KEY_F7:parameter=18,final='~';if(modifier==1)sequence="\033[18~";break;
+	case KEY_F8:parameter=19,final='~';if(modifier==1)sequence="\033[19~";break;
+	case KEY_F9:parameter=20,final='~';if(modifier==1)sequence="\033[20~";break;
+	case KEY_F10:parameter=21,final='~';if(modifier==1)sequence="\033[21~";break;
+	case KEY_F11:parameter=23,final='~';if(modifier==1)sequence="\033[23~";break;
+	case KEY_F12:parameter=24,final='~';if(modifier==1)sequence="\033[24~";break;
 	default:return NULL;
 	}
-	*length=strlen(sequence);
+	if(sequence)*length=strlen(sequence);
+	else *length=terminal_modified_key(modified,parameter,modifier,final),sequence=modified;
 	return sequence;
 }
 
@@ -197,6 +212,7 @@ static int terminal_queue_printable(terminal_app*app,uint8_t value){
 
 int terminal_app_key(terminal_app*app,uint16_t code,int32_t value){
 	const char*sequence;
+	char modified[16];
 	size_t length;
 	uint8_t printable;
 	bool pressed=value!=0;
@@ -239,6 +255,6 @@ int terminal_app_key(terminal_app*app,uint16_t code,int32_t value){
 		return terminal_app_queue_input(app,sequence,strlen(sequence));
 	default:break;
 	}
-	if(!(sequence=terminal_special_key(app,code,&length)))return 0;
+	if(!(sequence=terminal_special_key(app,code,modified,&length)))return 0;
 	return terminal_app_queue_input(app,sequence,length);
 }

@@ -887,6 +887,21 @@ static void test_input_protocols(void){
 		terminal_app_key(&app,KEY_UP,1)==0&&app.input_length==3&&
 		!memcmp(app.input_buffer,"\033OA",3),"application cursor mode selects SS3 arrow sequences");
 	terminal_test_clear_input(&app);
+	check(terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_LEFT,1)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,0)==0&&
+		terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&terminal_app_key(&app,KEY_F5,1)==0&&
+		terminal_app_key(&app,KEY_LEFTCTRL,0)==0&&
+		terminal_app_key(&app,KEY_LEFTALT,1)==0&&terminal_app_key(&app,KEY_DELETE,1)==0&&
+		terminal_app_key(&app,KEY_LEFTALT,0)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_LEFTALT,1)==0&&
+		terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&terminal_app_key(&app,KEY_F1,1)==0&&
+		app.input_length==sizeof("\033[1;2D\033[15;5~\033[3;3~\033[1;8P")-1&&
+		!memcmp(
+			app.input_buffer,"\033[1;2D\033[15;5~\033[3;3~\033[1;8P",
+			sizeof("\033[1;2D\033[15;5~\033[3;3~\033[1;8P")-1
+		),"special keys encode Shift, Control, Alt, and combined xterm modifiers");
+	terminal_app_keyboard_reset(&app);
+	terminal_test_clear_input(&app);
 	check(terminal_app_feed_output(&app,"\033[?1004h",sizeof("\033[?1004h")-1)==0,
 		"focus reporting enables");
 	event=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT};
