@@ -310,6 +310,19 @@ int notification_client_dismiss_with_ops(
 	);
 }
 
+int notification_client_activate_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,uint32_t id,uint32_t action_index
+){
+	notification_wire_header request;
+	if(notification_protocol_activate_encode(
+		output,id,action_index,&request
+	)<0)return -1;
+	return notification_client_request(
+		ops,opaque,path,&request,false,NULL,0,NULL
+	);
+}
+
 int notification_client_list(
 	const char*path,uint32_t output,notification_summary*items,
 	size_t capacity,size_t*count
@@ -324,5 +337,13 @@ int notification_client_dismiss(
 ){
 	return notification_client_dismiss_with_ops(
 		&notification_posix_transport,NULL,path,output,id
+	);
+}
+
+int notification_client_activate(
+	const char*path,uint32_t output,uint32_t id,uint32_t action_index
+){
+	return notification_client_activate_with_ops(
+		&notification_posix_transport,NULL,path,output,id,action_index
 	);
 }

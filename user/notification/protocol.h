@@ -15,6 +15,7 @@
 #define NOTIFICATION_PROTOCOL_DISMISS 4U
 #define NOTIFICATION_PROTOCOL_SNAPSHOT 5U
 #define NOTIFICATION_PROTOCOL_CLOSE 6U
+#define NOTIFICATION_PROTOCOL_ACTIVATE 7U
 
 #define NOTIFICATION_SOCKET_DEFAULT "/tmp/notificationd.sock"
 #define NOTIFICATION_TITLE_MAX 128U
@@ -177,7 +178,12 @@ extern int notification_protocol_request_encode(
 	uint16_t type,uint32_t output,uint32_t id,notification_wire_header*request
 );
 extern int notification_protocol_request_decode(
-	const void*frame,size_t length,uint16_t*type,uint32_t*output,uint32_t*id
+	const void*frame,size_t length,uint16_t*type,uint32_t*output,
+	uint32_t*id,uint32_t*action_index
+);
+extern int notification_protocol_activate_encode(
+	uint32_t output,uint32_t id,uint32_t action_index,
+	notification_wire_header*request
 );
 extern int notification_protocol_snapshot_encode(
 	uint32_t output,const notification_summary*items,size_t count,
@@ -207,6 +213,9 @@ extern int notification_client_list(
 );
 extern int notification_client_dismiss(
 	const char*path,uint32_t output,uint32_t id
+);
+extern int notification_client_activate(
+	const char*path,uint32_t output,uint32_t id,uint32_t action_index
 );
 
 #endif

@@ -179,15 +179,24 @@ static void test_protocol(void){
 	)==0&&notification_protocol_frame_length(
 		&request,sizeof(request),&expected
 	)==0&&expected==sizeof(request)&&notification_protocol_request_decode(
-		&request,sizeof(request),&type,&output,&id
-	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!id,
+		&request,sizeof(request),&type,&output,&id,&action_index
+	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!id&&
+		action_index==NOTIFICATION_ACTION_NONE,
 		"list request carries only its selected output");
 	check(notification_protocol_request_encode(
 		NOTIFICATION_PROTOCOL_DISMISS,49,42,&request
 	)==0&&notification_protocol_request_decode(
-		&request,sizeof(request),&type,&output,&id
-	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&id==42,
+		&request,sizeof(request),&type,&output,&id,&action_index
+	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&id==42&&
+		action_index==NOTIFICATION_ACTION_NONE,
 		"dismiss request carries its selected output and notification ID");
+	check(notification_protocol_activate_encode(
+		49,42,1,&request
+	)==0&&notification_protocol_request_decode(
+		&request,sizeof(request),&type,&output,&id,&action_index
+	)==0&&type==NOTIFICATION_PROTOCOL_ACTIVATE&&output==49&&id==42&&
+		action_index==1,
+		"activate request carries its selected output, ID, and action index");
 	errno=0;
 	check(notification_protocol_request_encode(
 		NOTIFICATION_PROTOCOL_DISMISS,49,0,&request
@@ -546,7 +555,8 @@ static void test_partial_transport(void){
 		&test_transport,&test_stream,"/tmp/test-notification.sock",49,
 		listed,2,&count
 	)==0&&count==1&&listed[0].id==93&&notification_protocol_request_decode(
-		test_stream.output,test_stream.output_size,&type,&output,&request_id
+		test_stream.output,test_stream.output_size,&type,&output,&request_id,
+		&selected_action
 	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!request_id,
 		"list transport handles readiness waits and a variable-length snapshot");
 	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=4;
@@ -556,9 +566,22 @@ static void test_partial_transport(void){
 	check(notification_client_dismiss_with_ops(
 		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
 	)==0&&notification_protocol_request_decode(
-		test_stream.output,test_stream.output_size,&type,&output,&request_id
+		test_stream.output,test_stream.output_size,&type,&output,&request_id,
+		&selected_action
 	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&request_id==93,
 		"dismiss transport sends its output-scoped request through short writes");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=4;
+	check(notification_protocol_reply_encode(0,93,&reply)==0,
+		"activate reply encodes its notification ID");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	check(notification_client_activate_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93,1
+	)==0&&notification_protocol_request_decode(
+		test_stream.output,test_stream.output_size,&type,&output,&request_id,
+		&selected_action
+	)==0&&type==NOTIFICATION_PROTOCOL_ACTIVATE&&output==49&&request_id==93&&
+		selected_action==1,
+		"activate transport sends the output-scoped action request");
 	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
 	check(notification_protocol_reply_encode(ENOENT,0,&reply)==0,
 		"dismiss error reply encodes without an assigned ID");

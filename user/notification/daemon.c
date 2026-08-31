@@ -247,20 +247,40 @@ static int notification_connection_dismiss(
 	return notification_connection_success(connection,id);
 }
 
+static int notification_connection_activate(
+	notification_daemon*daemon,notification_connection*connection,
+	uint32_t requested_output,uint32_t id,uint32_t action_index
+){
+	uint32_t output;
+	if(notification_request_output(daemon,requested_output,&output)<0)
+		return notification_connection_reply(connection,errno,0);
+	for(size_t index=0;index<daemon->model.count;index++)
+		if(daemon->model.items[index].id==id&&
+			daemon->model.items[index].message.output!=output)
+			return notification_connection_reply(connection,ENOENT,0);
+	if(notification_daemon_activate(daemon,id,action_index)<0)
+		return notification_connection_reply(connection,errno,0);
+	return notification_connection_success(connection,id);
+}
+
 static int notification_connection_dispatch(
 	notification_daemon*daemon,notification_connection*connection
 ){
 	notification_wire_header header;
 	uint16_t type;
-	uint32_t output,id;
+	uint32_t output,id,action_index;
 	memcpy(&header,connection->receive,sizeof(header));
 	if(header.type==NOTIFICATION_PROTOCOL_SUBMIT)
 		return notification_connection_submit(daemon,connection);
 	if(notification_protocol_request_decode(
-		connection->receive,connection->expected,&type,&output,&id
+		connection->receive,connection->expected,&type,&output,&id,&action_index
 	)<0)return notification_connection_reply(connection,errno,0);
 	if(type==NOTIFICATION_PROTOCOL_LIST)
 		return notification_connection_list(daemon,connection,output);
+	if(type==NOTIFICATION_PROTOCOL_ACTIVATE)
+		return notification_connection_activate(
+			daemon,connection,output,id,action_index
+		);
 	return notification_connection_dismiss(daemon,connection,output,id);
 }
 

@@ -209,6 +209,10 @@ extern int notification_client_dismiss_with_ops(
 	const notification_transport_ops*ops,void*opaque,const char*path,
 	uint32_t output,uint32_t id
 );
+extern int notification_client_activate_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,uint32_t id,uint32_t action_index
+);
 
 extern notification_output*notification_output_find(
 	notification_daemon*daemon,unsigned index
