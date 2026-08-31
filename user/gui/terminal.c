@@ -17,6 +17,14 @@ bool gui_terminal_valid(const gui_terminal*terminal){
 		terminal->scroll_bottom<=terminal->rows;
 }
 
+int gui_terminal_set_response_handler(
+	gui_terminal*terminal,gui_terminal_response_fn handler,void*opaque
+){
+	if(!gui_terminal_valid(terminal)){errno=EINVAL;return -1;}
+	terminal->response=handler,terminal->response_opaque=opaque;
+	return 0;
+}
+
 int gui_terminal_set_scrollback_handler(
 	gui_terminal*terminal,gui_terminal_scrollback_fn handler,void*opaque
 ){

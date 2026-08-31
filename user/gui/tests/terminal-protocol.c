@@ -1,16 +1,25 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/terminal.h>
+#include<errno.h>
 #include<stdio.h>
 #include<string.h>
 
 static unsigned failures;
 
 typedef struct terminal_scrollback_log terminal_scrollback_log;
+typedef struct terminal_response_log terminal_response_log;
 
 struct terminal_scrollback_log{
 	uint32_t codes[8];
 	size_t count;
+};
+
+struct terminal_response_log{
+	uint8_t data[128];
+	size_t length;
+	unsigned calls;
+	int error;
 };
 
 static void check(bool condition,const char*message){
@@ -71,6 +80,59 @@ static void record_scrollback(
 	(void)terminal;
 	if(log->count<sizeof(log->codes)/sizeof(log->codes[0]))
 		log->codes[log->count++]=row[0].code;
+}
+
+static int record_response(void*opaque,const void*data,size_t length){
+	terminal_response_log*log=opaque;
+	if(log->error){errno=log->error;return -1;}
+	if(length>sizeof(log->data)-log->length){errno=ENOSPC;return -1;}
+	memcpy(log->data+log->length,data,length);
+	log->length+=length,log->calls++;
+	return 0;
+}
+
+static void test_status_responses(void){
+	static const char initial[]="\033[?1;2c\033[?1;2c\033[0n";
+	static const char positions[]="\033[5;4R\033[3;4R\033[?3;4R";
+	gui_terminal_cell cells[48];
+	terminal_response_log log={0};
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,cells,48,8,6)==0&&
+		gui_terminal_feed(&terminal,"\033[c\033[5n",sizeof("\033[c\033[5n")-1)==0,
+		"terminal queries are harmless before a response handler is installed");
+	check(gui_terminal_set_response_handler(&terminal,record_response,&log)==0&&
+		gui_terminal_feed(
+			&terminal,"\033[c\033[0c\033[5n",sizeof("\033[c\033[0c\033[5n")-1
+		)==0&&log.calls==3&&log.length==sizeof(initial)-1&&
+		!memcmp(log.data,initial,sizeof(initial)-1),
+		"primary device attributes and ready status use VT-compatible replies");
+	log.length=log.calls=0;
+	check(gui_terminal_set_cursor(&terminal,3,4)==0&&
+		gui_terminal_feed(&terminal,"\033[6n",sizeof("\033[6n")-1)==0&&
+		gui_terminal_feed(
+			&terminal,"\033[2;5r\033[?6h\033[3;4H\033[6n\033[?6n",
+			sizeof("\033[2;5r\033[?6h\033[3;4H\033[6n\033[?6n")-1
+		)==0&&log.calls==3&&log.length==sizeof(positions)-1&&
+		!memcmp(log.data,positions,sizeof(positions)-1),
+		"standard and DEC cursor reports use one-based origin-relative positions");
+	log.length=log.calls=0;
+	check(gui_terminal_feed(&terminal,"\033c\033[5n",sizeof("\033c\033[5n")-1)==0&&
+		log.calls==1&&!memcmp(log.data,"\033[0n",4),
+		"terminal reset preserves the installed response handler");
+	check(gui_terminal_set_response_handler(&terminal,NULL,NULL)==0&&
+		gui_terminal_feed(&terminal,"\033[5n",sizeof("\033[5n")-1)==0&&log.calls==1,
+		"removing the response handler suppresses later replies");
+	log.error=ENOSPC;
+	check(gui_terminal_set_response_handler(&terminal,record_response,&log)==0,
+		"response failure fixture installs its handler");
+	errno=0;
+	check(gui_terminal_feed(&terminal,"\033[5nX",sizeof("\033[5nX")-1)==-1&&
+		errno==ENOSPC&&gui_terminal_cell_at(&terminal,0,0)->code==' ',
+		"response callback failures stop feed before subsequent output");
+	log.error=0;
+	check(gui_terminal_feed(&terminal,"X",1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code=='X',
+		"the parser returns to text state after a failed response callback");
 }
 
 static void test_osc_titles(void){
@@ -508,6 +570,7 @@ static void test_special_graphics_rendering(void){
 }
 
 int main(void){
+	test_status_responses();
 	test_osc_titles();
 	test_alternate_screens();
 	test_dec_modes();

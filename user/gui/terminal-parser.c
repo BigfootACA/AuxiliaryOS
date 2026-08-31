@@ -3,6 +3,7 @@
 #include"terminal-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<stdio.h>
 
 static const gui_color gui_terminal_colors[16]={
 	GUI_COLOR(0,0,0,255),GUI_COLOR(205,49,49,255),
@@ -272,7 +273,39 @@ static void gui_terminal_set_scroll_region(gui_terminal*terminal){
 	gui_terminal_home_cursor(terminal);
 }
 
-static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
+static int gui_terminal_respond(gui_terminal*terminal,const void*data,size_t length){
+	if(!terminal->response)return 0;
+	if(terminal->response(terminal->response_opaque,data,length)<0)return -1;
+	return 0;
+}
+
+static int gui_terminal_device_attributes(gui_terminal*terminal){
+	static const char response[]="\033[?1;2c";
+	uint32_t mode=gui_terminal_parameter(terminal,0,0,false);
+	if(terminal->csi_private||mode)return 0;
+	return gui_terminal_respond(terminal,response,sizeof(response)-1);
+}
+
+static int gui_terminal_status_report(gui_terminal*terminal){
+	char response[64];
+	uint32_t mode=gui_terminal_parameter(terminal,0,0,false);
+	size_t row,column;
+	int length;
+	if(!terminal->csi_private&&mode==5)return gui_terminal_respond(terminal,"\033[0n",4);
+	if(mode!=6)return 0;
+	row=terminal->cursor_row+1,column=terminal->cursor_column+1;
+	if(terminal->origin_mode)
+		row=terminal->cursor_row>=terminal->scroll_top?
+			terminal->cursor_row-terminal->scroll_top+1:1;
+	length=snprintf(
+		response,sizeof(response),terminal->csi_private?"\033[?%zu;%zuR":"\033[%zu;%zuR",
+		row,column
+	);
+	if(length<0||(size_t)length>=sizeof(response)){errno=EOVERFLOW;return -1;}
+	return gui_terminal_respond(terminal,response,(size_t)length);
+}
+
+static int gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	uint32_t first=gui_terminal_parameter(terminal,0,1,true);
 	switch(final){
 	case '@':gui_terminal_insert_characters(terminal,first);break;
@@ -308,12 +341,14 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	case 'X':gui_terminal_erase_characters(terminal,first);break;
 	case 'Z':gui_terminal_tab_backward(terminal,first);break;
 	case 'b':gui_terminal_repeat(terminal,first);break;
+	case 'c':return gui_terminal_device_attributes(terminal);
 	case 'd':
 		gui_terminal_set_cursor(
 			terminal,terminal->cursor_column,gui_terminal_row_position(terminal,first-1)
 		);
 		break;
 	case 'm':gui_terminal_sgr(terminal);break;
+	case 'n':return gui_terminal_status_report(terminal);
 	case 'g':
 		if(!terminal->csi_private){
 			uint32_t mode=gui_terminal_parameter(terminal,0,0,false);
@@ -335,6 +370,7 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 		break;
 	default:break;
 	}
+	return 0;
 }
 
 static void gui_terminal_csi_start(gui_terminal*terminal){
@@ -403,18 +439,18 @@ static uint32_t gui_terminal_graphic_code(const gui_terminal*terminal,uint8_t by
 	return graphics[byte-0x60];
 }
 
-static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
+static int gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G0||
 		terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G1){
 		bool graphics=byte=='0';
-		if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return;}
+		if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return 0;}
 		if(byte=='0'||byte=='B'){
 			if(terminal->parser_state==GUI_TERMINAL_PARSE_CHARSET_G0)
 				terminal->g0_graphics=graphics;
 			else terminal->g1_graphics=graphics;
 		}
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
-		return;
+		return 0;
 	}
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_ESCAPE){
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
@@ -430,66 +466,69 @@ static void gui_terminal_ascii(gui_terminal*terminal,uint8_t byte){
 			gui_terminal_linefeed(terminal);
 		}else if(byte=='H')gui_terminal_set_tab_stop(terminal,terminal->cursor_column,true);
 		else if(byte=='M')gui_terminal_reverse_index(terminal);
-		else if(byte=='c')gui_terminal_reset(terminal);
-		return;
+		else if(byte=='c')return gui_terminal_reset(terminal);
+		return 0;
 	}
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_CSI){
 		uint32_t*parameter=&terminal->csi_parameters[terminal->csi_count-1];
-		if(byte=='?'&&terminal->csi_count==1&&*parameter==UINT32_MAX){terminal->csi_private=true;return;}
+		int result=0;
+		if(byte=='?'&&terminal->csi_count==1&&*parameter==UINT32_MAX){terminal->csi_private=true;return 0;}
 		if(byte>='0'&&byte<='9'){
 			if(*parameter==UINT32_MAX)*parameter=0;
 			if(*parameter<UINT32_MAX/10)*parameter=*parameter*10+(byte-'0');
 			else *parameter=UINT32_MAX-1;
-			return;
+			return 0;
 		}
 		if(byte==';'){
 			if(terminal->csi_count<GUI_TERMINAL_CSI_PARAMETERS)terminal->csi_count++;
 			else terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
-			return;
+			return 0;
 		}
-		if(byte>=0x40&&byte<=0x7e)gui_terminal_csi_final(terminal,byte);
+		if(byte>=0x40&&byte<=0x7e)result=gui_terminal_csi_final(terminal,byte);
 		terminal->parser_state=GUI_TERMINAL_PARSE_TEXT;
-		return;
+		return result;
 	}
-	if(byte==0x0e){terminal->use_g1=true;return;}
-	if(byte==0x0f){terminal->use_g1=false;return;}
-	if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return;}
+	if(byte==0x0e){terminal->use_g1=true;return 0;}
+	if(byte==0x0f){terminal->use_g1=false;return 0;}
+	if(byte==0x1b){terminal->parser_state=GUI_TERMINAL_PARSE_ESCAPE;return 0;}
 	if(byte=='\r'){
 		gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 		terminal->cursor_column=0,terminal->wrap_pending=false;
-		return;
+		return 0;
 	}
-	if(byte=='\n'){gui_terminal_linefeed(terminal);return;}
+	if(byte=='\n'){gui_terminal_linefeed(terminal);return 0;}
 	if(byte=='\b'){
 		gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
 		terminal->wrap_pending=false;
 		if(terminal->cursor_column)terminal->cursor_column--;
-		return;
+		return 0;
 	}
 	if(byte=='\t'){
 		gui_terminal_tab_forward(terminal,1);
-		return;
+		return 0;
 	}
 	if(byte>=0x20&&byte!=0x7f)
 		gui_terminal_put(terminal,gui_terminal_graphic_code(terminal,byte));
+	return 0;
 }
 
-static void gui_terminal_code(gui_terminal*terminal,uint32_t code){
-	if(code<0x80)gui_terminal_ascii(terminal,(uint8_t)code);
-	else if(terminal->parser_state==GUI_TERMINAL_PARSE_TEXT)gui_terminal_put(terminal,code);
+static int gui_terminal_code(gui_terminal*terminal,uint32_t code){
+	if(code<0x80)return gui_terminal_ascii(terminal,(uint8_t)code);
+	if(terminal->parser_state==GUI_TERMINAL_PARSE_TEXT)gui_terminal_put(terminal,code);
+	return 0;
 }
 
-static void gui_terminal_feed_byte(gui_terminal*terminal,uint8_t byte){
+static int gui_terminal_feed_byte(gui_terminal*terminal,uint8_t byte){
 	if(terminal->parser_state==GUI_TERMINAL_PARSE_OSC||
 		terminal->parser_state==GUI_TERMINAL_PARSE_OSC_ESCAPE){
 		gui_terminal_osc_byte(terminal,byte);
-		return;
+		return 0;
 	}
 	for(;;){
 		if(terminal->utf8_length){
 			if((byte&0xc0)!=0x80){
 				terminal->utf8_length=terminal->utf8_expected=0;
-				gui_terminal_code(terminal,0xfffd);
+				if(gui_terminal_code(terminal,0xfffd)<0)return -1;
 				continue;
 			}
 			terminal->utf8[terminal->utf8_length++]=byte;
@@ -499,23 +538,24 @@ static void gui_terminal_feed_byte(gui_terminal*terminal,uint8_t byte){
 				if(gui_utf8_decode((const char*)terminal->utf8,terminal->utf8_length,&used,&code)<0)
 					code=0xfffd;
 				terminal->utf8_length=terminal->utf8_expected=0;
-				gui_terminal_code(terminal,code);
+				return gui_terminal_code(terminal,code);
 			}
-			return;
+			return 0;
 		}
-		if(byte<0x80){gui_terminal_ascii(terminal,byte);return;}
+		if(byte<0x80)return gui_terminal_ascii(terminal,byte);
 		if((byte&0xe0)==0xc0)terminal->utf8_expected=2;
 		else if((byte&0xf0)==0xe0)terminal->utf8_expected=3;
 		else if((byte&0xf8)==0xf0)terminal->utf8_expected=4;
-		else {gui_terminal_code(terminal,0xfffd);return;}
+		else return gui_terminal_code(terminal,0xfffd);
 		terminal->utf8[0]=byte,terminal->utf8_length=1;
-		return;
+		return 0;
 	}
 }
 
 int gui_terminal_feed(gui_terminal*terminal,const void*data,size_t length){
 	const uint8_t*bytes=data;
 	if(!gui_terminal_valid(terminal)||(!data&&length)){errno=EINVAL;return -1;}
-	for(size_t index=0;index<length;index++)gui_terminal_feed_byte(terminal,bytes[index]);
+	for(size_t index=0;index<length;index++)
+		if(gui_terminal_feed_byte(terminal,bytes[index])<0)return -1;
 	return 0;
 }
