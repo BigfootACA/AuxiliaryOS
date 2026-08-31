@@ -22,6 +22,7 @@ int notification_message_validate(const notification_message*message){
 		message->urgency>NOTIFICATION_URGENCY_CRITICAL||
 		message->timeout_ms<NOTIFICATION_TIMEOUT_DEFAULT||
 		message->timeout_ms>NOTIFICATION_TIMEOUT_MAX||
+		message->action_count>NOTIFICATION_ACTION_MAX||
 		notification_string_length(message->title,NOTIFICATION_TITLE_MAX)==0||
 		notification_string_length(message->title,NOTIFICATION_TITLE_MAX)>NOTIFICATION_TITLE_MAX||
 		notification_string_length(message->body,NOTIFICATION_BODY_MAX)>NOTIFICATION_BODY_MAX||
@@ -31,11 +32,22 @@ int notification_message_validate(const notification_message*message){
 		errno=EINVAL;
 		return -1;
 	}
+	for(uint32_t index=0;index<message->action_count;index++){
+		const notification_action*action=&message->actions[index];
+		if(!notification_string_length(action->name,NOTIFICATION_ACTION_NAME_MAX)||
+			notification_string_length(action->name,NOTIFICATION_ACTION_NAME_MAX)>NOTIFICATION_ACTION_NAME_MAX||
+			!notification_string_length(action->label,NOTIFICATION_ACTION_LABEL_MAX)||
+			notification_string_length(action->label,NOTIFICATION_ACTION_LABEL_MAX)>NOTIFICATION_ACTION_LABEL_MAX){
+			errno=EINVAL;
+			return -1;
+		}
+		for(uint32_t previous=0;previous<index;previous++)
+			if(!strcmp(action->name,message->actions[previous].name)){errno=EINVAL;return -1;}
+	}
 	return 0;
 }
 
 static bool notification_reserved_clear(const notification_wire_header*header){
-	if(header->reserved16)return false;
 	for(size_t index=0;index<sizeof(header->reserved)/sizeof(header->reserved[0]);index++)
 		if(header->reserved[index])return false;
 	return true;
@@ -55,6 +67,7 @@ static int notification_header_validate(const notification_wire_header*header){
 		if(header->size!=sizeof(*header)||header->flags||header->urgency||
 			header->timeout_ms||header->title_length||header->body_length||
 			header->app_length||header->category_length||header->hint_length||
+			header->action_count||header->action_length||
 			(header->type==NOTIFICATION_PROTOCOL_LIST?header->replace_id!=0:
 			 header->replace_id==0)){
 			errno=EPROTO;
@@ -67,16 +80,20 @@ static int notification_header_validate(const notification_wire_header*header){
 		header->urgency>NOTIFICATION_URGENCY_CRITICAL||
 		header->timeout_ms<NOTIFICATION_TIMEOUT_DEFAULT||
 		header->timeout_ms>NOTIFICATION_TIMEOUT_MAX||
+		header->action_count>NOTIFICATION_ACTION_MAX||
 		!header->title_length||header->title_length>NOTIFICATION_TITLE_MAX||
 		header->body_length>NOTIFICATION_BODY_MAX||
 		header->app_length>NOTIFICATION_APP_MAX||
 		header->category_length>NOTIFICATION_CATEGORY_MAX||
-		header->hint_length>NOTIFICATION_HINT_MAX){
+		header->hint_length>NOTIFICATION_HINT_MAX||
+		header->action_length>NOTIFICATION_ACTION_MAX*(sizeof(notification_wire_action)+
+			NOTIFICATION_ACTION_NAME_MAX+NOTIFICATION_ACTION_LABEL_MAX)||
+		(!header->action_count)!=(!header->action_length)){
 		errno=EPROTO;
 		return -1;
 	}
 	payload=(size_t)header->title_length+header->body_length+header->app_length+
-		header->category_length+header->hint_length;
+		header->category_length+header->hint_length+header->action_length;
 	if(payload!=header->size-sizeof(*header)){
 		errno=EPROTO;
 		return -1;
@@ -101,12 +118,17 @@ int notification_protocol_encode(
 ){
 	notification_wire_header header;
 	uint8_t*cursor=frame;
-	size_t title_length,body_length,app_length,category_length,hint_length,total;
+	size_t title_length,body_length,app_length,category_length,hint_length;
+	size_t action_length=0,total;
 	if(!frame||!length||notification_message_validate(message)<0)return -1;
 	title_length=strlen(message->title),body_length=strlen(message->body);
 	app_length=strlen(message->app),category_length=strlen(message->category);
 	hint_length=strlen(message->hint);
-	total=sizeof(header)+title_length+body_length+app_length+category_length+hint_length;
+	for(uint32_t index=0;index<message->action_count;index++)
+		action_length+=sizeof(notification_wire_action)+strlen(message->actions[index].name)+
+			strlen(message->actions[index].label);
+	total=sizeof(header)+title_length+body_length+app_length+category_length+
+		hint_length+action_length;
 	if(capacity<total){errno=ENOSPC;return -1;}
 	header=(notification_wire_header){
 		.magic=NOTIFICATION_PROTOCOL_MAGIC,
@@ -123,13 +145,25 @@ int notification_protocol_encode(
 		.app_length=(uint16_t)app_length,
 		.category_length=(uint16_t)category_length,
 		.hint_length=(uint16_t)hint_length,
+		.action_count=(uint16_t)message->action_count,
+		.action_length=(uint32_t)action_length,
 	};
 	memcpy(cursor,&header,sizeof(header)),cursor+=sizeof(header);
 	memcpy(cursor,message->title,title_length),cursor+=title_length;
 	memcpy(cursor,message->body,body_length),cursor+=body_length;
 	memcpy(cursor,message->app,app_length),cursor+=app_length;
 	memcpy(cursor,message->category,category_length),cursor+=category_length;
-	memcpy(cursor,message->hint,hint_length);
+	memcpy(cursor,message->hint,hint_length),cursor+=hint_length;
+	for(uint32_t index=0;index<message->action_count;index++){
+		const notification_action*action=&message->actions[index];
+		notification_wire_action wire={
+			.name_length=(uint16_t)strlen(action->name),
+			.label_length=(uint16_t)strlen(action->label),
+		};
+		memcpy(cursor,&wire,sizeof(wire)),cursor+=sizeof(wire);
+		memcpy(cursor,action->name,wire.name_length),cursor+=wire.name_length;
+		memcpy(cursor,action->label,wire.label_length),cursor+=wire.label_length;
+	}
 	*length=total;
 	return 0;
 }
@@ -147,7 +181,7 @@ int notification_protocol_decode(
 ){
 	notification_wire_header value;
 	const notification_wire_header*header=&value;
-	const uint8_t*cursor;
+	const uint8_t*cursor,*action_end;
 	if(!frame||!message){errno=EINVAL;return -1;}
 	if(length<sizeof(value)){errno=EPROTO;return -1;}
 	memcpy(&value,frame,sizeof(value));
@@ -160,12 +194,34 @@ int notification_protocol_decode(
 	message->timeout_ms=header->timeout_ms;
 	message->output=header->output;
 	message->replace_id=header->replace_id;
+	message->action_count=header->action_count;
 	cursor=(const uint8_t*)frame+sizeof(*header);
 	if(notification_copy_field(message->title,sizeof(message->title),&cursor,header->title_length)<0||
 		notification_copy_field(message->body,sizeof(message->body),&cursor,header->body_length)<0||
 		notification_copy_field(message->app,sizeof(message->app),&cursor,header->app_length)<0||
 		notification_copy_field(message->category,sizeof(message->category),&cursor,header->category_length)<0||
 		notification_copy_field(message->hint,sizeof(message->hint),&cursor,header->hint_length)<0)return -1;
+	action_end=cursor+header->action_length;
+	for(uint32_t index=0;index<message->action_count;index++){
+		notification_wire_action action;
+		if((size_t)(action_end-cursor)<sizeof(action)){errno=EPROTO;return -1;}
+		memcpy(&action,cursor,sizeof(action)),cursor+=sizeof(action);
+		if(!action.name_length||!action.label_length||
+			action.name_length>NOTIFICATION_ACTION_NAME_MAX||
+			action.label_length>NOTIFICATION_ACTION_LABEL_MAX||
+			(size_t)(action_end-cursor)<(size_t)action.name_length+action.label_length){
+			errno=EPROTO;
+			return -1;
+		}
+		if(notification_copy_field(
+			message->actions[index].name,sizeof(message->actions[index].name),
+			&cursor,action.name_length
+		)<0||notification_copy_field(
+			message->actions[index].label,sizeof(message->actions[index].label),
+			&cursor,action.label_length
+		)<0)return -1;
+	}
+	if(cursor!=action_end){errno=EPROTO;return -1;}
 	return notification_message_validate(message);
 }
 
@@ -206,12 +262,28 @@ int notification_protocol_request_decode(
 static int notification_summary_validate(const notification_summary*summary){
 	if(!summary||!summary->id||summary->flags&~NOTIFICATION_FLAGS_STORED||
 		summary->urgency>NOTIFICATION_URGENCY_CRITICAL||
+		summary->action_count>NOTIFICATION_ACTION_MAX||
 		notification_string_length(summary->title,NOTIFICATION_TITLE_MAX)==0||
 		notification_string_length(summary->title,NOTIFICATION_TITLE_MAX)>NOTIFICATION_TITLE_MAX||
 		notification_string_length(summary->body,NOTIFICATION_BODY_MAX)>NOTIFICATION_BODY_MAX||
 		notification_string_length(summary->app,NOTIFICATION_APP_MAX)>NOTIFICATION_APP_MAX){
 		errno=EPROTO;
 		return -1;
+	}
+	for(uint32_t index=0;index<summary->action_count;index++){
+		const notification_action*action=&summary->actions[index];
+		if(!notification_string_length(action->name,NOTIFICATION_ACTION_NAME_MAX)||
+			notification_string_length(action->name,NOTIFICATION_ACTION_NAME_MAX)>NOTIFICATION_ACTION_NAME_MAX||
+			!notification_string_length(action->label,NOTIFICATION_ACTION_LABEL_MAX)||
+			notification_string_length(action->label,NOTIFICATION_ACTION_LABEL_MAX)>NOTIFICATION_ACTION_LABEL_MAX){
+			errno=EPROTO;
+			return -1;
+		}
+		for(uint32_t previous=0;previous<index;previous++)
+			if(!strcmp(action->name,summary->actions[previous].name)){
+				errno=EPROTO;
+				return -1;
+			}
 	}
 	for(size_t index=0;index<sizeof(summary->reserved);index++)
 		if(summary->reserved[index]){errno=EPROTO;return -1;}
@@ -310,5 +382,48 @@ int notification_protocol_reply_decode(
 	for(size_t index=0;index<sizeof(reply->reserved)/sizeof(reply->reserved[0]);index++)
 		if(reply->reserved[index]){errno=EPROTO;return -1;}
 	*status=reply->status,*id=reply->id;
+	return 0;
+}
+
+int notification_protocol_close_encode(
+	uint32_t id,notification_close_reason reason,uint32_t action_index,
+	notification_wire_close*event
+){
+	if(!event||!id||reason>NOTIFICATION_CLOSE_ACTION||
+		(reason==NOTIFICATION_CLOSE_ACTION? action_index>=NOTIFICATION_ACTION_MAX:
+		 action_index!=NOTIFICATION_ACTION_NONE)){
+		errno=EINVAL;
+		return -1;
+	}
+	*event=(notification_wire_close){
+		.magic=NOTIFICATION_PROTOCOL_MAGIC,
+		.version=NOTIFICATION_PROTOCOL_VERSION,
+		.type=NOTIFICATION_PROTOCOL_CLOSE,
+		.size=sizeof(*event),
+		.id=id,
+		.reason=(uint32_t)reason,
+		.action_index=action_index,
+	};
+	return 0;
+}
+
+int notification_protocol_close_decode(
+	const notification_wire_close*event,uint32_t*id,
+	notification_close_reason*reason,uint32_t*action_index
+){
+	if(!event||!id||!reason||!action_index||
+		event->magic!=NOTIFICATION_PROTOCOL_MAGIC||
+		event->version!=NOTIFICATION_PROTOCOL_VERSION||
+		event->type!=NOTIFICATION_PROTOCOL_CLOSE||event->size!=sizeof(*event)||
+		!event->id||event->reason>NOTIFICATION_CLOSE_ACTION||
+		(event->reason==NOTIFICATION_CLOSE_ACTION?
+		 event->action_index>=NOTIFICATION_ACTION_MAX:
+		 event->action_index!=NOTIFICATION_ACTION_NONE)||
+		event->reserved[0]||event->reserved[1]){
+		errno=EPROTO;
+		return -1;
+	}
+	*id=event->id,*reason=(notification_close_reason)event->reason;
+	*action_index=event->action_index;
 	return 0;
 }

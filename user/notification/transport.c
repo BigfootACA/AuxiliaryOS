@@ -167,15 +167,19 @@ int notification_stream_read_all(
 
 static int notification_client_submit_common(
 	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id,bool wait
+	const notification_message*message,uint32_t*id,
+	uint32_t*selected_action,bool wait
 ){
 	uint8_t frame[NOTIFICATION_FRAME_MAX];
 	notification_message request;
 	notification_wire_reply reply;
+	notification_wire_close close;
+	notification_close_reason close_reason;
 	size_t length;
 	int fd,status,saved=0,result=-1;
-	uint32_t reply_id,closed_id;
+	uint32_t reply_id,closed_id,close_action;
 	if(!message){errno=EINVAL;return -1;}
+	if(selected_action)*selected_action=NOTIFICATION_ACTION_NONE;
 	request=*message;
 	request.flags&=~NOTIFICATION_FLAG_WAIT;
 	if(wait)request.flags|=NOTIFICATION_FLAG_WAIT;
@@ -190,11 +194,16 @@ static int notification_client_submit_common(
 	else{
 		if(id)*id=reply_id;
 		if(wait){
-			if(notification_stream_read_all(ops,opaque,fd,&reply,sizeof(reply))<0||
-				notification_protocol_reply_decode(&reply,&status,&closed_id)<0)saved=errno;
-			else if(status)saved=status;
+			if(notification_stream_read_all(ops,opaque,fd,&close,sizeof(close))<0||
+				notification_protocol_close_decode(
+					&close,&closed_id,&close_reason,&close_action
+				)<0)saved=errno;
 			else if(closed_id!=reply_id)saved=EPROTO;
-			else result=0;
+			else{
+				if(selected_action&&close_reason==NOTIFICATION_CLOSE_ACTION)
+					*selected_action=close_action;
+				result=0;
+			}
 		}else result=0;
 	}
 	if(ops->close(opaque,fd)<0&&!saved)saved=errno,result=-1;
@@ -206,14 +215,16 @@ int notification_client_submit(
 	const notification_transport_ops*ops,void*opaque,const char*path,
 	const notification_message*message,uint32_t*id
 ){
-	return notification_client_submit_common(ops,opaque,path,message,id,false);
+	return notification_client_submit_common(ops,opaque,path,message,id,NULL,false);
 }
 
 int notification_client_submit_wait(
 	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id
+	const notification_message*message,uint32_t*id,uint32_t*action_index
 ){
-	return notification_client_submit_common(ops,opaque,path,message,id,true);
+	return notification_client_submit_common(
+		ops,opaque,path,message,id,action_index,true
+	);
 }
 
 static int notification_client_request(

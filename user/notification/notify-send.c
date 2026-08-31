@@ -15,6 +15,7 @@ struct notify_send_options{
 	notification_message message;
 	const char*socket_path;
 	int id_fd;
+	int selected_action_fd;
 	bool print_id;
 	bool wait;
 };
@@ -34,6 +35,9 @@ static void notify_send_usage(const char*name){
 		"      --id-fd=FD            write the assigned notification ID to FD\n"
 		"  -r, --replace-id=ID       replace an active notification\n"
 		"  -w, --wait                wait until the notification is closed\n"
+		"  -A, --action=[NAME=]TEXT  add an action and wait for selection\n"
+		"      --selected-action-fd=FD\n"
+		"                             write the selected action name to FD\n"
 		"  -d, --display=INDEX       select /dev/windowINDEX\n"
 		"  -s, --socket=PATH         connect to PATH (default: %s)\n"
 		"      --help                display this help and exit\n"
@@ -147,6 +151,42 @@ static int notify_send_write_id(int fd,uint32_t id){
 	return notify_send_write_all(fd,buffer,(size_t)length);
 }
 
+static int notify_send_action(notify_send_options*options,const char*text){
+	notification_action*action;
+	const char*separator;
+	size_t name_length;
+	int length;
+	if(!text||!text[0]){errno=EINVAL;return -1;}
+	if(options->message.action_count>=NOTIFICATION_ACTION_MAX){errno=E2BIG;return -1;}
+	action=&options->message.actions[options->message.action_count];
+	separator=strchr(text,'=');
+	if(separator){
+		name_length=(size_t)(separator-text);
+		if(!name_length||name_length>NOTIFICATION_ACTION_NAME_MAX||!separator[1]){
+			errno=EINVAL;
+			return -1;
+		}
+		memcpy(action->name,text,name_length),action->name[name_length]=0;
+		if(notify_send_copy(action->label,sizeof(action->label),separator+1)<0)return -1;
+	}else{
+		length=snprintf(
+			action->name,sizeof(action->name),"%u",options->message.action_count
+		);
+		if(length<0||(size_t)length>=sizeof(action->name)){errno=EOVERFLOW;return -1;}
+		if(notify_send_copy(action->label,sizeof(action->label),text)<0)return -1;
+	}
+	options->message.action_count++;
+	options->wait=true;
+	return 0;
+}
+
+static int notify_send_write_action(int fd,const char*name){
+	char buffer[NOTIFICATION_ACTION_NAME_MAX+2];
+	int length=snprintf(buffer,sizeof(buffer),"%s\n",name);
+	if(length<0||(size_t)length>=sizeof(buffer)){errno=EOVERFLOW;return -1;}
+	return notify_send_write_all(fd,buffer,(size_t)length);
+}
+
 static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	enum{
 		NOTIFY_OPT_HELP=256,NOTIFY_OPT_ID_FD,NOTIFY_OPT_SELECTED_ACTION_FD,
@@ -192,9 +232,11 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	case 's':if(!optarg[0])return -1;options->socket_path=optarg;break;
 	case 'i':case 'n':return notify_send_unsupported("icon metadata");
 	case 'w':options->wait=true;break;
-	case 'A':return notify_send_unsupported("--action");
+	case 'A':if(notify_send_action(options,optarg)<0)return -1;break;
 	case NOTIFY_OPT_ID_FD:if(notify_send_id_fd(optarg,&options->id_fd)<0)return -1;break;
-	case NOTIFY_OPT_SELECTED_ACTION_FD:return notify_send_unsupported("--selected-action-fd");
+	case NOTIFY_OPT_SELECTED_ACTION_FD:
+		if(notify_send_id_fd(optarg,&options->selected_action_fd)<0)return -1;
+		break;
 	case NOTIFY_OPT_ACTIVATION_TOKEN_FD:return notify_send_unsupported("--activation-token-fd");
 	case NOTIFY_OPT_HELP:notify_send_usage(argv[0]);return 1;
 	case 'v':printf("notify-send (AuxiliaryOS notification protocol %u)\n",NOTIFICATION_PROTOCOL_VERSION);return 1;
@@ -209,8 +251,12 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 }
 
 int main(int argc,char**argv){
-	notify_send_options options={.socket_path=NOTIFICATION_SOCKET_DEFAULT,.id_fd=-1};
-	uint32_t id;
+	notify_send_options options={
+		.socket_path=NOTIFICATION_SOCKET_DEFAULT,
+		.id_fd=-1,
+		.selected_action_fd=-1,
+	};
+	uint32_t id,selected_action=NOTIFICATION_ACTION_NONE;
 	int parsed;
 	notification_message_init(&options.message);
 	(void)notify_send_copy(options.message.app,sizeof(options.message.app),"notify-send");
@@ -221,7 +267,8 @@ int main(int argc,char**argv){
 		return 2;
 	}
 	if(options.wait)parsed=notification_client_submit_wait(
-		&notification_posix_transport,NULL,options.socket_path,&options.message,&id
+		&notification_posix_transport,NULL,options.socket_path,&options.message,
+		&id,&selected_action
 	);
 	else parsed=notification_client_submit(
 		&notification_posix_transport,NULL,options.socket_path,&options.message,&id
@@ -234,6 +281,15 @@ int main(int argc,char**argv){
 	if(options.id_fd>=0&&notify_send_write_id(options.id_fd,id)<0){
 		fprintf(stderr,"notify-send: --id-fd: %s\n",strerror(errno));
 		return 1;
+	}
+	if(selected_action<options.message.action_count){
+		const char*name=options.message.actions[selected_action].name;
+		if(options.selected_action_fd>=0){
+			if(notify_send_write_action(options.selected_action_fd,name)<0){
+				fprintf(stderr,"notify-send: --selected-action-fd: %s\n",strerror(errno));
+				return 1;
+			}
+		}else printf("%s\n",name);
 	}
 	return 0;
 }

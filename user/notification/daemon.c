@@ -153,6 +153,8 @@ static int notification_connection_reply(notification_connection*connection,int 
 	if(status<=0)status=EPROTO;
 	if(notification_protocol_reply_encode(status,id,&connection->response.reply)<0)return -1;
 	connection->watch_id=0,connection->waiting=false;
+	connection->close_reason=NOTIFICATION_CLOSE_CLOSED;
+	connection->action_index=NOTIFICATION_ACTION_NONE;
 	connection->replying=true,connection->sent=0;
 	connection->response_size=sizeof(connection->response.reply);
 	return 0;
@@ -203,7 +205,11 @@ static int notification_connection_submit(
 		return notification_connection_reply(connection,errno,0);
 	}
 	daemon->dirty=true;
-	if(wait)connection->watch_id=id;
+	if(wait){
+		connection->watch_id=id;
+		connection->close_reason=NOTIFICATION_CLOSE_CLOSED;
+		connection->action_index=NOTIFICATION_ACTION_NONE;
+	}
 	return notification_connection_success(connection,id);
 }
 
@@ -327,14 +333,44 @@ static int notification_connection_wait_read(
 	return 0;
 }
 
+static int notification_connection_close_event(notification_connection*connection){
+	if(notification_protocol_close_encode(
+		connection->watch_id,connection->close_reason,
+		connection->action_index,&connection->response.close
+	)<0)return -1;
+	connection->replying=true,connection->sent=0;
+	connection->response_size=sizeof(connection->response.close);
+	return 0;
+}
+
 static int notification_waiters_refresh(notification_daemon*daemon){
 	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
 		notification_connection*connection=&daemon->clients[index];
 		if(connection->fd<0||!connection->waiting||connection->replying||
 			notification_model_contains(&daemon->model,connection->watch_id))continue;
-		if(notification_connection_success(connection,connection->watch_id)<0)return -1;
+		if(notification_connection_close_event(connection)<0)return -1;
 	}
 	return 0;
+}
+
+int notification_daemon_activate(
+	notification_daemon*daemon,uint32_t id,uint32_t action_index
+){
+	notification_item*item=NULL;
+	if(!daemon||!id){errno=EINVAL;return -1;}
+	for(size_t index=0;index<daemon->model.count;index++)
+		if(daemon->model.items[index].id==id){item=&daemon->model.items[index];break;}
+	if(!item){errno=ENOENT;return -1;}
+	if(action_index>=item->message.action_count){errno=EINVAL;return -1;}
+	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
+		notification_connection*connection=&daemon->clients[index];
+		if(connection->fd<0||connection->watch_id!=id)continue;
+		connection->close_reason=NOTIFICATION_CLOSE_ACTION;
+		connection->action_index=action_index;
+	}
+	if(notification_model_dismiss(&daemon->model,id)<0)return -1;
+	daemon->dirty=true;
+	return 1;
 }
 
 static size_t notification_poll_build(

@@ -17,17 +17,19 @@
 
 #define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
 #define NOTIFICATION_CLIENT_MAX 16U
-#define NOTIFICATION_CARD_HEIGHT 76U
+#define NOTIFICATION_CARD_HEIGHT 108U
 #define NOTIFICATION_WINDOW_WIDTH 360U
 #define NOTIFICATION_WINDOW_MARGIN 12U
 #define NOTIFICATION_WINDOW_GAP 8U
 #define NOTIFICATION_CLOSE_SIZE 20U
 #define NOTIFICATION_ID_NONE 0U
-#define NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY (NOTIFICATION_QUEUE_MAX+8U)
+#define NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY \
+	(NOTIFICATION_QUEUE_MAX*(NOTIFICATION_ACTION_MAX+1U)+8U)
 #define NOTIFICATION_ACCESSIBILITY_ROOT_ID UINT64_C(1)
 #define NOTIFICATION_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
 #define NOTIFICATION_ACCESSIBILITY_LIST_ID UINT64_C(3)
 #define NOTIFICATION_ACCESSIBILITY_ITEM_BASE UINT64_C(100)
+#define NOTIFICATION_ACCESSIBILITY_ACTION_BASE UINT64_C(1000)
 
 typedef struct notification_item notification_item;
 typedef struct notification_model notification_model;
@@ -38,10 +40,12 @@ typedef struct notification_output notification_output;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
 typedef struct notification_accessibility notification_accessibility;
+typedef struct notification_action_target notification_action_target;
 typedef union notification_wire_response notification_wire_response;
 
 union notification_wire_response{
 	notification_wire_reply reply;
+	notification_wire_close close;
 	notification_wire_snapshot_header snapshot;
 	uint64_t alignment;
 	uint8_t bytes[NOTIFICATION_RESPONSE_MAX];
@@ -87,6 +91,8 @@ struct notification_connection{
 	size_t response_size;
 	int fd;
 	uint32_t watch_id;
+	notification_close_reason close_reason;
+	uint32_t action_index;
 	bool replying;
 	bool waiting;
 };
@@ -98,14 +104,23 @@ struct notification_accessibility{
 	char values[NOTIFICATION_QUEUE_MAX][32];
 };
 
+struct notification_action_target{
+	notification_daemon*daemon;
+	uint32_t id;
+	uint32_t index;
+};
+
 struct notification_output{
 	gui_window_client window;
 	gui_canvas canvas;
 	gui_rect close_rects[NOTIFICATION_QUEUE_MAX];
+	gui_rect action_rects[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
 	uint32_t item_ids[NOTIFICATION_QUEUE_MAX];
+	notification_action_target action_targets[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
 	size_t item_count;
 	uint64_t cookie;
 	uint32_t pressed_id;
+	uint32_t pressed_action;
 	uint32_t touch_slot;
 	notification_accessibility accessibility;
 	unsigned index;
@@ -184,7 +199,7 @@ extern int notification_client_submit(
 );
 extern int notification_client_submit_wait(
 	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id
+	const notification_message*message,uint32_t*id,uint32_t*action_index
 );
 extern int notification_client_list_with_ops(
 	const notification_transport_ops*ops,void*opaque,const char*path,
@@ -237,6 +252,9 @@ extern int notification_daemon_init(
 );
 extern int notification_daemon_open(notification_daemon*daemon);
 extern int notification_daemon_step(notification_daemon*daemon,int timeout_ms);
+extern int notification_daemon_activate(
+	notification_daemon*daemon,uint32_t id,uint32_t action_index
+);
 extern int notification_daemon_destroy(notification_daemon*daemon);
 
 #endif

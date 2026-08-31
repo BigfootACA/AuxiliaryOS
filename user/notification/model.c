@@ -162,9 +162,11 @@ size_t notification_model_snapshot(
 		summary->flags=item->message.flags;
 		summary->urgency=(uint32_t)item->message.urgency;
 		summary->output=item->message.output;
+		summary->action_count=item->message.action_count;
 		strlcpy(summary->title,item->message.title,sizeof(summary->title));
 		strlcpy(summary->body,item->message.body,sizeof(summary->body));
 		strlcpy(summary->app,item->message.app,sizeof(summary->app));
+		memcpy(summary->actions,item->message.actions,sizeof(summary->actions));
 	}
 	return count;
 }
