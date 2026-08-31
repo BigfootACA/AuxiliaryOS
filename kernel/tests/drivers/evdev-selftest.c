@@ -170,13 +170,25 @@ static void evdev_test_masks(void){
 static void evdev_test_clock_switch(void){
 	evdev_device device={0};
 	evdev_client client={0};
-	evdev_event event,events[4];
+	evdev_event event,events[4],monotonic,realtime,boottime,selected;
 	size_t count;
 	spinlock_init(&device.lock);
 	spinlock_init(&client.lock);
 	client.device=&device;
 	client.clock_id=CLOCK_MONOTONIC;
+	client.clock_available=true;
 	client.wait=wait_queue_initiator("evdev-clock-test");
+	monotonic=evdev_test_event(EV_KEY,KEY_A,1);
+	realtime=monotonic,boottime=monotonic;
+	realtime.tv_sec=2,boottime.tv_sec=3;
+	client.clock_id=CLOCK_BOOTTIME;
+	selected=evdev_client_clock_event_locked(&client,&monotonic,&realtime,&boottime);
+	evdev_test_check(selected.tv_sec==3,"select CLOCK_BOOTTIME timestamps for an evdev client");
+	client.clock_available=false;
+	selected=evdev_client_clock_event_locked(&client,&monotonic,&realtime,&boottime);
+	evdev_test_check(selected.tv_sec==monotonic.tv_sec,"fall back to monotonic when a selected clock is unavailable");
+	client.clock_id=CLOCK_MONOTONIC;
+	client.clock_available=true;
 	event=evdev_test_event(EV_KEY,KEY_A,1);
 	evdev_client_queue_locked(&client,&event);
 	evdev_test_check(
@@ -201,80 +213,133 @@ static void evdev_test_clock_switch(void){
 	);
 }
 
+static void evdev_test_ioctl_capabilities(void){
+	evdev_device device={0};
+	evdev_client client={0};
+	input_dev*input;
+	file fo={0};
+	input=malloc(sizeof(*input));
+	if(unlikely(!input)){
+		evdev_test_check(false,"allocate the evdev ioctl capability test device");
+		return;
+	}
+	memzero(input,sizeof(*input));
+	spinlock_init(&input->event_lock);
+	spinlock_init(&device.lock);
+	device.input=input;
+	client.device=&device;
+	fo.private=&client;
+	evdev_test_check(
+		evdev_ioctl(&fo,EVIOCGBIT(EV_REP,0),0,NULL,NULL)==EINVAL,
+		"reject EVIOCGBIT for the Linux-unsupported EV_REP code bitmap"
+	);
+	evdev_test_check(
+		evdev_ioctl(&fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EINVAL,
+		"reject absolute-axis ioctls on a device without EV_ABS"
+	);
+	input->evbit[EV_ABS/64U]|=BIT(EV_ABS%64U);
+	evdev_test_check(
+		evdev_ioctl(&fo,EVIOCGABS(ABS_X),0,NULL,NULL)==EFAULT,
+		"recognize absolute-axis ioctls once the device advertises EV_ABS"
+	);
+	free(input);
+}
+
 static void evdev_test_repeat_keymap(void){
-	input_dev device={
-		.name="evdev-test-keyboard",
-		.kind=INPUT_DEVICE_KEYBOARD,
-	};
+	input_dev*device;
 	input_keymap_entry entry={
 		.len=sizeof(uint32_t),
 	};
 	uint32_t scancode=KEY_A;
 	bool registered=false;
 	int r;
+	device=malloc(sizeof(*device));
+	if(unlikely(!device)){
+		evdev_test_check(false,"allocate the repeat and keymap test device");
+		return;
+	}
+	memzero(device,sizeof(*device));
+	device->name="evdev-test-keyboard";
+	device->kind=INPUT_DEVICE_KEYBOARD;
 	memcpy(entry.scancode,&scancode,sizeof(scancode));
-	r=input_set_capability(&device,EV_KEY,KEY_A);
-	if(!r)r=input_register_device(&device);
+	r=input_set_capability(device,EV_KEY,KEY_A);
+	if(!r)r=input_register_device(device);
 	registered=r==0;
 	evdev_test_check(registered,"register a keyboard for repeat and keymap tests");
-	if(!registered)return;
+	if(!registered){
+		free(device);
+		return;
+	}
 	evdev_test_check(
-		device.rep[REP_DELAY]==250U&&device.rep[REP_PERIOD]==33U&&
-		input_test_capability(&device,EV_REP,REP_DELAY)&&
-		input_test_capability(&device,EV_REP,REP_PERIOD),
-		"install Linux software-repeat defaults"
+		device->rep[REP_DELAY]==250U&&device->rep[REP_PERIOD]==33U&&
+		input_test_capability(device,EV_REP,REP_DELAY)&&
+		input_test_capability(device,EV_REP,REP_PERIOD)&&
+		(device->repbit[REP_DELAY/64U]&(UINT64_C(1)<<(REP_DELAY%64U)))!=0&&
+		(device->repbit[REP_PERIOD/64U]&(UINT64_C(1)<<(REP_PERIOD%64U)))!=0,
+		"install Linux software-repeat defaults and advertise EV_REP bits"
 	);
 	evdev_test_check(
-		input_set_repeat(&device,400U,40U)==0&&
-		device.rep[REP_DELAY]==400U&&device.rep[REP_PERIOD]==40U,
+		input_set_repeat(device,400U,40U)==0&&
+		device->rep[REP_DELAY]==400U&&device->rep[REP_PERIOD]==40U,
 		"update repeat delay and period"
 	);
 	evdev_test_check(
-		input_get_keycode(&device,&entry)==0&&entry.keycode==KEY_A&&entry.index==KEY_A,
+		input_get_keycode(device,&entry)==0&&entry.keycode==KEY_A&&entry.index==KEY_A,
 		"translate a scalar scancode through the generic keymap"
 	);
 	entry.keycode=KEY_ENTER;
 	evdev_test_check(
-		input_set_keycode(&device,&entry)==0&&
-		input_test_capability(&device,EV_KEY,KEY_ENTER)&&
-		!input_test_capability(&device,EV_KEY,KEY_A),
+		input_set_keycode(device,&entry)==0&&
+		input_test_capability(device,EV_KEY,KEY_ENTER)&&
+		!input_test_capability(device,EV_KEY,KEY_A),
 		"remap a key and update the advertised key bitmap"
 	);
 	entry.len=3;
-	evdev_test_check(input_get_keycode(&device,&entry)==EINVAL,"reject a non-scalar legacy scancode");
-	evdev_test_check(input_unregister_device(&device)==0,"unregister the repeat and keymap test device");
+	evdev_test_check(input_get_keycode(device,&entry)==EINVAL,"reject a non-scalar legacy scancode");
+	evdev_test_check(input_unregister_device(device)==0,"unregister the repeat and keymap test device");
+	free(device);
 }
 
 static void evdev_test_mt_slots(void){
-	input_dev device={
-		.name="evdev-test-multitouch",
-		.kind=INPUT_DEVICE_TOUCHSCREEN,
-	};
+	input_dev*device;
 	int values[3]={0};
 	unsigned copied=0;
 	bool registered=false;
-	int r=input_mt_init_slots(&device,3,INPUT_MT_DIRECT);
-	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_X,0,1024,0,0,1);
-	if(!r)r=input_register_device(&device);
+	int r;
+	device=malloc(sizeof(*device));
+	if(unlikely(!device)){
+		evdev_test_check(false,"allocate the multitouch slot test device");
+		return;
+	}
+	memzero(device,sizeof(*device));
+	device->name="evdev-test-multitouch";
+	device->kind=INPUT_DEVICE_TOUCHSCREEN;
+	r=input_mt_init_slots(device,3,INPUT_MT_DIRECT);
+	if(!r)r=input_set_abs_params(device,ABS_MT_POSITION_X,0,1024,0,0,1);
+	if(!r)r=input_register_device(device);
 	registered=r==0;
 	evdev_test_check(registered,"register a multitouch slot device");
-	if(!registered)return;
-	input_mt_slot(&device,0);
-	input_report_abs(&device,ABS_MT_POSITION_X,120);
-	input_mt_report_slot_state(&device,MT_TOOL_FINGER,true);
-	input_mt_slot(&device,1);
-	input_report_abs(&device,ABS_MT_POSITION_X,640);
-	input_mt_report_slot_state(&device,MT_TOOL_PEN,true);
+	if(!registered){
+		free(device);
+		return;
+	}
+	input_mt_slot(device,0);
+	input_report_abs(device,ABS_MT_POSITION_X,120);
+	input_mt_report_slot_state(device,MT_TOOL_FINGER,true);
+	input_mt_slot(device,1);
+	input_report_abs(device,ABS_MT_POSITION_X,640);
+	input_mt_report_slot_state(device,MT_TOOL_PEN,true);
 	evdev_test_check(
-		input_mt_get_slots(&device,ABS_MT_POSITION_X,values,ARRAYLEN(values),&copied)==0&&
+		input_mt_get_slots(device,ABS_MT_POSITION_X,values,ARRAYLEN(values),&copied)==0&&
 		copied==3&&values[0]==120&&values[1]==640&&values[2]==0,
 		"snapshot all requested multitouch slot values"
 	);
 	evdev_test_check(
-		input_mt_get_slots(&device,ABS_X,values,ARRAYLEN(values),&copied)==EINVAL,
+		input_mt_get_slots(device,ABS_X,values,ARRAYLEN(values),&copied)==EINVAL,
 		"reject a non-multitouch slot request"
 	);
-	evdev_test_check(input_unregister_device(&device)==0,"unregister the multitouch test device");
+	evdev_test_check(input_unregister_device(device)==0,"unregister the multitouch test device");
+	free(device);
 }
 
 typedef struct evdev_ff_test_state{
@@ -318,10 +383,7 @@ static void evdev_test_ff_gain(input_dev*device,uint16_t value){
 
 static void evdev_test_force_feedback(void){
 	evdev_ff_test_state state={0};
-	input_dev device={
-		.name="evdev-test-force-feedback",
-		.driver_data=&state,
-	};
+	input_dev*device;
 	input_ff_effect effect={
 		.type=FF_RUMBLE,
 		.id=-1,
@@ -331,65 +393,77 @@ static void evdev_test_force_feedback(void){
 		},
 	};
 	int first_owner,second_owner;
-	spinlock_init(&device.event_lock);
-	completion_init(&device.users_idle,"evdev-ff-test");
-	device.registered=true;
-	input_set_capability(&device,EV_FF,FF_RUMBLE);
-	input_set_capability(&device,EV_FF,FF_CONSTANT);
-	input_set_capability(&device,EV_FF,FF_GAIN);
-	evdev_test_check(input_ff_create(&device,2)==0,"create a force-feedback effect table");
-	if(!device.ff)return;
-	device.ff->upload=evdev_test_ff_upload;
-	device.ff->erase=evdev_test_ff_erase;
-	device.ff->playback=evdev_test_ff_playback;
-	device.ff->set_gain=evdev_test_ff_gain;
+	device=malloc(sizeof(*device));
+	if(unlikely(!device)){
+		evdev_test_check(false,"allocate the force-feedback test device");
+		return;
+	}
+	memzero(device,sizeof(*device));
+	device->name="evdev-test-force-feedback";
+	device->driver_data=&state;
+	spinlock_init(&device->event_lock);
+	completion_init(&device->users_idle,"evdev-ff-test");
+	device->registered=true;
+	input_set_capability(device,EV_FF,FF_RUMBLE);
+	input_set_capability(device,EV_FF,FF_CONSTANT);
+	input_set_capability(device,EV_FF,FF_GAIN);
+	evdev_test_check(input_ff_create(device,2)==0,"create a force-feedback effect table");
+	if(!device->ff){
+		free(device);
+		return;
+	}
+	device->ff->upload=evdev_test_ff_upload;
+	device->ff->erase=evdev_test_ff_erase;
+	device->ff->playback=evdev_test_ff_playback;
+	device->ff->set_gain=evdev_test_ff_gain;
 	evdev_test_check(
-		input_ff_upload(&device,&effect,&first_owner)==0&&effect.id==0&&state.uploads==1,
+		input_ff_upload(device,&effect,&first_owner)==0&&effect.id==0&&state.uploads==1,
 		"upload and allocate a force-feedback effect"
 	);
 	evdev_test_check(
-		input_ff_upload(&device,&effect,&second_owner)==EACCES,
+		input_ff_upload(device,&effect,&second_owner)==EACCES,
 		"enforce per-client force-feedback ownership"
 	);
 	effect.u.rumble.strong_magnitude=0x6000;
 	evdev_test_check(
-		input_ff_upload(&device,&effect,&first_owner)==0&&state.updates==1,
+		input_ff_upload(device,&effect,&first_owner)==0&&state.updates==1,
 		"update a compatible owned force-feedback effect"
 	);
 	effect.type=FF_CONSTANT;
 	evdev_test_check(
-		input_ff_upload(&device,&effect,&first_owner)==EINVAL&&state.uploads==2,
+		input_ff_upload(device,&effect,&first_owner)==EINVAL&&state.uploads==2,
 		"reject an incompatible force-feedback update"
 	);
 	effect.type=FF_RUMBLE;
 	evdev_test_check(
-		input_output_event(&device,EV_FF,0,3)==0&&state.playbacks==1&&state.last_value==3,
+		input_output_event(device,EV_FF,0,3)==0&&state.playbacks==1&&state.last_value==3,
 		"play an uploaded effect through the input output path"
 	);
 	evdev_test_check(
-		input_output_event(&device,EV_FF,FF_GAIN,0x3456)==0&&state.gain==0x3456,
+		input_output_event(device,EV_FF,FF_GAIN,0x3456)==0&&state.gain==0x3456,
 		"apply force-feedback gain through its device hook"
 	);
 	evdev_test_check(
-		input_ff_erase(&device,0,&second_owner)==EACCES&&
-		input_ff_erase(&device,0,&first_owner)==0&&state.erases==1,
+		input_ff_erase(device,0,&second_owner)==EACCES&&
+		input_ff_erase(device,0,&first_owner)==0&&state.erases==1,
 		"erase only an effect owned by the requesting client"
 	);
 	effect.id=-1;
-	input_ff_upload(&device,&effect,&first_owner);
+	input_ff_upload(device,&effect,&first_owner);
 	effect.id=-1;
-	input_ff_upload(&device,&effect,&second_owner);
-	input_ff_flush(&device,&first_owner);
+	input_ff_upload(device,&effect,&second_owner);
+	input_ff_flush(device,&first_owner);
 	evdev_test_check(
-		device.ff->owners[0]==NULL&&device.ff->owners[1]==&second_owner,
+		device->ff->owners[0]==NULL&&device->ff->owners[1]==&second_owner,
 		"flush only effects belonging to one evdev client"
 	);
-	device.registered=false;
-	input_ff_destroy(&device);
+	device->registered=false;
+	input_ff_destroy(device);
 	evdev_test_check(
-		device.ff==NULL&&!(device.evbit[EV_FF/64U]&BIT(EV_FF%64U))&&state.erases==3,
+		device->ff==NULL&&!(device->evbit[EV_FF/64U]&BIT(EV_FF%64U))&&state.erases==3,
 		"destroy the force-feedback table and its remaining effects"
 	);
+	free(device);
 }
 
 static int evdev_selftest(void){
@@ -400,6 +474,7 @@ static int evdev_selftest(void){
 	evdev_test_state_flush();
 	evdev_test_masks();
 	evdev_test_clock_switch();
+	evdev_test_ioctl_capabilities();
 	evdev_test_repeat_keymap();
 	evdev_test_mt_slots();
 	evdev_test_force_feedback();

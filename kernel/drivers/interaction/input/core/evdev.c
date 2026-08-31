@@ -256,8 +256,8 @@ static bool evdev_match(input_dev*input,void*data){
 static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int value,void*data){
 	evdev_device*device;
 	evdev_client*client;
-	evdev_event event,monotonic,realtime={0};
-	bool need_realtime=false;
+	evdev_event event,monotonic,realtime={0},boottime={0};
+	bool need_realtime=false,need_boottime=false;
 	(void)data;
 	if(!input)return;
 	(void)evdev_event_init_clock(CLOCK_MONOTONIC,&monotonic,type,code,value);
@@ -271,17 +271,22 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 		client=device->grab?:device->clients;
 		for(;client;client=device->grab?NULL:client->next){
 			spinlock_lock(&client->lock);
-			need_realtime|=client->clock_id==CLOCK_REALTIME&&client->clock_available;
+			if(client->clock_available){
+				need_realtime|=client->clock_id==CLOCK_REALTIME;
+				need_boottime|=client->clock_id==CLOCK_BOOTTIME;
+			}
 			spinlock_unlock(&client->lock);
-			if(need_realtime)break;
+			if(need_realtime&&need_boottime)break;
 		}
-		if(need_realtime)
-			(void)evdev_event_init_clock(CLOCK_REALTIME,&realtime,type,code,value);
+		if(!need_realtime||evdev_event_init_clock(CLOCK_REALTIME,&realtime,type,code,value)!=0)
+			realtime=monotonic;
+		if(!need_boottime||evdev_event_init_clock(CLOCK_BOOTTIME,&boottime,type,code,value)!=0)
+			boottime=monotonic;
 		client=device->grab?:device->clients;
 		for(;client;client=device->grab?NULL:client->next){
 			bool wake;
 			spinlock_lock(&client->lock);
-			event=client->clock_id==CLOCK_REALTIME?realtime:monotonic;
+			event=evdev_client_clock_event_locked(client,&monotonic,&realtime,&boottime);
 			wake=evdev_client_queue_locked(client,&event);
 			spinlock_unlock(&client->lock);
 			if(wake)wait_queue_wake(&client->wait);

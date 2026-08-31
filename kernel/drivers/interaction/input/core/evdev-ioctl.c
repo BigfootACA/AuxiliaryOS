@@ -49,7 +49,6 @@ static const uint64_t*evdev_capabilities(input_dev*input,unsigned type,unsigned*
 		case EV_SW:*maximum=SW_MAX;return input->swbit;
 		case EV_LED:*maximum=LED_MAX;return input->ledbit;
 		case EV_SND:*maximum=SND_MAX;return input->sndbit;
-		case EV_REP:*maximum=REP_MAX;return input->repbit;
 		case EV_FF:*maximum=FF_MAX;return input->ffbit;
 		default:return NULL;
 	}
@@ -61,20 +60,23 @@ static size_t evdev_bitmap_bytes(unsigned maximum){
 }
 
 static int evdev_get_string(
-	evdev_client*client,const char*string,unsigned requested,
+	evdev_client*client,input_dev*input,const char*string,unsigned requested,
 	uint64_t value,struct mm_struct*mm,intn_t*result
 ){
-	char snapshot[FILE_NAME_MAX];
 	size_t length;
 	int r;
 	if(!string){
 		spinlock_unlock(&client->device->lock);
 		return ENOENT;
 	}
-	strlcpy(snapshot,string,sizeof(snapshot));
-	length=MIN((size_t)requested,strlen(snapshot)+1U);
+	if((r=input_device_get(input))!=0){
+		spinlock_unlock(&client->device->lock);
+		return r;
+	}
 	spinlock_unlock(&client->device->lock);
-	r=evdev_copy_to_user(mm,value,snapshot,length);
+	length=MIN((size_t)requested,strlen(string)+1U);
+	r=evdev_copy_to_user(mm,value,string,length);
+	input_device_put(input);
 	if(!r&&result)*result=(intn_t)length;
 	return r;
 }
@@ -162,7 +164,7 @@ static int evdev_get_abs(
 ){
 	evdev_absinfo snapshot;
 	int r;
-	if(code>ABS_MAX){
+	if(code>ABS_MAX||!(input->evbit[EV_ABS/64U]&BIT(EV_ABS%64U))){
 		spinlock_unlock(&client->device->lock);
 		return EINVAL;
 	}
@@ -190,11 +192,14 @@ static int evdev_set_abs(
 	int r;
 	if(code>ABS_MAX||code==ABS_MT_SLOT||length<sizeof(update)-sizeof(update.resolution))return EINVAL;
 	if((r=evdev_copy_from_user(mm,&update,value,MIN((size_t)length,sizeof(update))))!=0)return r;
-	if(update.minimum>update.maximum||update.fuzz<0||update.flat<0||update.resolution<0)return EINVAL;
 	spinlock_lock(&client->device->lock);
 	if(client->revoked||client->device->disconnected||!(input=client->device->input)){
 		spinlock_unlock(&client->device->lock);
 		return ENODEV;
+	}
+	if(!(input->evbit[EV_ABS/64U]&BIT(EV_ABS%64U))){
+		spinlock_unlock(&client->device->lock);
+		return EINVAL;
 	}
 	spinlock_lock(&input->event_lock);
 	input->absinfo[code]=(input_absinfo){
@@ -567,11 +572,11 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 		return evdev_copy_to_user(mm,value,&id,sizeof(id));
 	}
 	if(evdev_variable_read(action,0x06))
-		return evdev_get_string(client,input->name,length,value,mm,result);
+		return evdev_get_string(client,input,input->name,length,value,mm,result);
 	if(evdev_variable_read(action,0x07))
-		return evdev_get_string(client,input->phys,length,value,mm,result);
+		return evdev_get_string(client,input,input->phys,length,value,mm,result);
 	if(evdev_variable_read(action,0x08))
-		return evdev_get_string(client,input->uniq,length,value,mm,result);
+		return evdev_get_string(client,input,input->uniq,length,value,mm,result);
 	if(evdev_variable_read(action,0x09))
 		return evdev_get_properties(client,input,length,value,mm,result);
 	if(evdev_variable_read(action,0x18))

@@ -60,6 +60,10 @@ extern void evdev_event_init(
 extern int evdev_event_init_clock(
 	clockid_t clock,evdev_event*event,unsigned type,unsigned code,int value
 );
+extern evdev_event evdev_client_clock_event_locked(
+	const evdev_client*client,const evdev_event*monotonic,
+	const evdev_event*realtime,const evdev_event*boottime
+);
 extern unsigned evdev_mask_count(unsigned type);
 extern bool evdev_client_event_allowed_locked(evdev_client*client,unsigned type,unsigned code);
 extern int evdev_client_set_clock(evdev_client*client,clockid_t clock);

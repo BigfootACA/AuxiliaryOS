@@ -53,6 +53,18 @@ void evdev_event_init(evdev_client*client,evdev_event*event,unsigned type,unsign
 	(void)evdev_event_init_clock(client?client->clock_id:CLOCK_MONOTONIC,event,type,code,value);
 }
 
+evdev_event evdev_client_clock_event_locked(
+	const evdev_client*client,const evdev_event*monotonic,
+	const evdev_event*realtime,const evdev_event*boottime
+){
+	if(!monotonic)return (evdev_event){0};
+	if(client&&client->clock_available){
+		if(client->clock_id==CLOCK_REALTIME&&realtime)return *realtime;
+		if(client->clock_id==CLOCK_BOOTTIME&&boottime)return *boottime;
+	}
+	return *monotonic;
+}
+
 evdev_device*evdev_device_get(evdev_device*device){
 	bool live;
 	if(!device)return NULL;
