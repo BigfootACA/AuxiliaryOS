@@ -482,7 +482,11 @@ int window_device_ioctl(
 			window_desktop_info desktop_info;
 			window_desktop*desktop=NULL;
 			if((r=window_uapi_copy_from(mm,&request,value,sizeof(request)))!=0)break;
-			if(!window_uapi_version(request.version)||request.flags){r=EINVAL;break;}
+			if(
+				!window_uapi_version(request.version)||
+				request.flags&~WINDOW_DESKTOP_QUERY_BY_INDEX||
+				(action!=WINDOW_IOC_DESKTOP_GET&&request.flags)
+			){r=EINVAL;break;}
 			if(action==WINDOW_IOC_DESKTOP_CREATE){
 				r=window_desktop_create(opened->device->compositor,request.id==WINDOW_UAPI_ID_AUTO?WINDOW_DESKTOP_ID_AUTO:request.id,&desktop);
 				if(!r)r=window_desktop_get_info(desktop,&desktop_info);
@@ -493,7 +497,11 @@ int window_device_ioctl(
 					request.active=desktop_info.active;
 				}
 				if(desktop)window_desktop_put(desktop);
-			}else if((r=window_file_find_desktop(opened,request.id,&desktop))==0){
+			}else{
+				if(request.flags&WINDOW_DESKTOP_QUERY_BY_INDEX)
+					r=window_compositor_find_desktop_index(opened->device->compositor,request.id,&desktop);
+				else r=window_file_find_desktop(opened,request.id,&desktop);
+				if(r)break;
 				if(action==WINDOW_IOC_DESKTOP_DESTROY)r=window_desktop_destroy(desktop);
 				else if(action==WINDOW_IOC_DESKTOP_GET){
 					r=window_desktop_get_info(desktop,&desktop_info);

@@ -89,6 +89,9 @@ extern int window_compositor_active_desktop(
 extern int window_compositor_find_desktop(
 	window_compositor*compositor,uint32_t id,window_desktop**desktop
 );
+extern int window_compositor_find_desktop_index(
+	window_compositor*compositor,uint32_t index,window_desktop**desktop
+);
 extern int window_compositor_commit(window_compositor*compositor);
 extern int window_compositor_hit_test(
 	window_compositor*compositor,int64_t x,int64_t y,window_info*info

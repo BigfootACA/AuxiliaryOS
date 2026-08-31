@@ -99,6 +99,28 @@ int window_compositor_find_desktop(
 	return r;
 }
 
+int window_compositor_find_desktop_index(
+	window_compositor*compositor,uint32_t index,window_desktop**result
+){
+	int r=ENOENT;
+	uintn_t flags;
+	window_desktop*desktop;
+	if(result)*result=NULL;
+	if(unlikely(!compositor||!result))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!compositor->registered))r=ENODEV;
+	else{
+		desktop=compositor->desktops;
+		while(desktop&&index)desktop=desktop->next,index--;
+		if(window_desktop_valid_locked(desktop,compositor)){
+			*result=window_desktop_get_locked(desktop,compositor);
+			r=0;
+		}
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
 int window_desktop_create(window_compositor*compositor,uint32_t id,window_desktop**result){
 	int r=0;
 	uintn_t flags;
