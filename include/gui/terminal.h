@@ -104,6 +104,7 @@ struct gui_terminal{
 	bool application_cursor_keys;
 	bool origin_mode;
 	bool autowrap;
+	bool insert_mode;
 	bool saved_origin_mode;
 	bool saved_autowrap;
 	bool focus_reporting;

@@ -25,6 +25,11 @@ extern void gui_terminal_scroll_up(gui_terminal*terminal,size_t rows);
 extern void gui_terminal_scroll_down(gui_terminal*terminal,size_t rows);
 extern void gui_terminal_linefeed(gui_terminal*terminal);
 extern void gui_terminal_reverse_index(gui_terminal*terminal);
+extern void gui_terminal_insert_characters(gui_terminal*terminal,size_t count);
+extern void gui_terminal_delete_characters(gui_terminal*terminal,size_t count);
+extern void gui_terminal_erase_characters(gui_terminal*terminal,size_t count);
+extern void gui_terminal_insert_lines(gui_terminal*terminal,size_t count);
+extern void gui_terminal_delete_lines(gui_terminal*terminal,size_t count);
 extern void gui_terminal_put(gui_terminal*terminal,uint32_t code);
 
 #endif

@@ -17,6 +17,14 @@ static uint32_t cell_code(const gui_terminal*terminal,size_t row){
 	return cell?cell->code:0;
 }
 
+static bool row_equals(const gui_terminal*terminal,size_t row,const char*expected){
+	for(size_t column=0;column<terminal->columns;column++){
+		const gui_terminal_cell*cell=gui_terminal_cell_at(terminal,column,row);
+		if(!cell||cell->code!=(uint8_t)expected[column])return false;
+	}
+	return true;
+}
+
 static bool mark_rows(gui_terminal*terminal){
 	for(size_t row=0;row<terminal->rows;row++){
 		char marker=(char)('A'+row);
@@ -175,12 +183,53 @@ static void test_buffer_scroll_regions(void){
 		"primary and alternate screens restore their own scrolling regions");
 }
 
+static void test_editing_commands(void){
+	gui_terminal_cell cells[40];
+	gui_terminal terminal;
+	check(gui_terminal_init(&terminal,cells,40,8,5)==0&&
+		gui_terminal_feed(&terminal,"ABCDE",5)==0&&gui_terminal_set_cursor(&terminal,2,0)==0&&
+		gui_terminal_feed(&terminal,"\033[2@",sizeof("\033[2@")-1)==0&&
+		row_equals(&terminal,0,"AB  CDE "),
+		"ICH shifts the current row right and fills the insertion with blanks");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCDE",5)==0&&
+		gui_terminal_set_cursor(&terminal,1,0)==0&&
+		gui_terminal_feed(&terminal,"\033[2P",sizeof("\033[2P")-1)==0&&
+		row_equals(&terminal,0,"ADE     "),
+		"DCH shifts the remaining row left and blanks its tail");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCDE",5)==0&&
+		gui_terminal_set_cursor(&terminal,1,0)==0&&
+		gui_terminal_feed(&terminal,"\033[2X",sizeof("\033[2X")-1)==0&&
+		row_equals(&terminal,0,"A  DE   "),
+		"ECH blanks bounded cells without moving the surrounding text");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_feed(&terminal,"ABCD",4)==0&&
+		gui_terminal_set_cursor(&terminal,1,0)==0&&
+		gui_terminal_feed(&terminal,"\033[4hX\033[4lY",sizeof("\033[4hX\033[4lY")-1)==0&&
+		!terminal.insert_mode&&row_equals(&terminal,0,"AXYCD   "),
+		"ANSI insert mode shifts for inserted text and restores replacement mode");
+	check(gui_terminal_reset(&terminal)==0&&mark_rows(&terminal)&&
+		gui_terminal_feed(&terminal,"\033[2;4r\033[3;1H\033[L",sizeof("\033[2;4r\033[3;1H\033[L")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)=='B'&&
+		cell_code(&terminal,2)==' '&&cell_code(&terminal,3)=='C'&&cell_code(&terminal,4)=='E',
+		"IL shifts only the cursor suffix of the scrolling region down");
+	check(gui_terminal_reset(&terminal)==0&&mark_rows(&terminal)&&
+		gui_terminal_feed(&terminal,"\033[2;4r\033[2;1H\033[M",sizeof("\033[2;4r\033[2;1H\033[M")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)=='C'&&
+		cell_code(&terminal,2)=='D'&&cell_code(&terminal,3)==' '&&cell_code(&terminal,4)=='E',
+		"DL shifts only the cursor suffix of the scrolling region up");
+	check(mark_rows(&terminal)&&gui_terminal_set_cursor(&terminal,0,0)==0&&
+		gui_terminal_feed(&terminal,"\033[99L\033[99M",sizeof("\033[99L\033[99M")-1)==0&&
+		cell_code(&terminal,0)=='A'&&cell_code(&terminal,1)=='B'&&
+		cell_code(&terminal,2)=='C'&&cell_code(&terminal,3)=='D'&&cell_code(&terminal,4)=='E',
+		"line editing outside the scrolling region has no effect");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
 	test_dec_modes();
 	test_scroll_regions();
 	test_buffer_scroll_regions();
+	test_editing_commands();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

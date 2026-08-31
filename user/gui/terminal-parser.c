@@ -225,6 +225,12 @@ static void gui_terminal_private_mode(
 	}
 }
 
+static void gui_terminal_standard_mode(
+	gui_terminal*terminal,uint32_t mode,bool enabled
+){
+	if(mode==4)terminal->insert_mode=enabled;
+}
+
 static void gui_terminal_set_scroll_region(gui_terminal*terminal){
 	size_t top=gui_terminal_parameter(terminal,0,1,true);
 	uint32_t raw_bottom=gui_terminal_parameter(terminal,1,0,false);
@@ -238,6 +244,7 @@ static void gui_terminal_set_scroll_region(gui_terminal*terminal){
 static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	uint32_t first=gui_terminal_parameter(terminal,0,1,true);
 	switch(final){
+	case '@':gui_terminal_insert_characters(terminal,first);break;
 	case 'A':gui_terminal_move_relative(terminal,0,-(int64_t)first);break;
 	case 'B':gui_terminal_move_relative(terminal,0,first);break;
 	case 'C':gui_terminal_move_relative(terminal,first,0);break;
@@ -261,8 +268,12 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 		break;
 	case 'J':gui_terminal_erase_display(terminal,gui_terminal_parameter(terminal,0,0,false));break;
 	case 'K':gui_terminal_erase_line(terminal,gui_terminal_parameter(terminal,0,0,false));break;
+	case 'L':gui_terminal_insert_lines(terminal,first);break;
+	case 'M':gui_terminal_delete_lines(terminal,first);break;
+	case 'P':gui_terminal_delete_characters(terminal,first);break;
 	case 'S':gui_terminal_scroll_up(terminal,first);break;
 	case 'T':gui_terminal_scroll_down(terminal,first);break;
+	case 'X':gui_terminal_erase_characters(terminal,first);break;
 	case 'd':
 		gui_terminal_set_cursor(
 			terminal,terminal->cursor_column,gui_terminal_row_position(terminal,first-1)
@@ -274,9 +285,11 @@ static void gui_terminal_csi_final(gui_terminal*terminal,uint8_t final){
 	case 'u':gui_terminal_restore_cursor(terminal);break;
 	case 'h':
 	case 'l':
-		if(terminal->csi_private)for(size_t index=0;index<terminal->csi_count;index++){
+		for(size_t index=0;index<terminal->csi_count;index++){
 			uint32_t mode=terminal->csi_parameters[index];
-			if(mode!=UINT32_MAX)gui_terminal_private_mode(terminal,mode,final=='h');
+			if(mode==UINT32_MAX)continue;
+			if(terminal->csi_private)gui_terminal_private_mode(terminal,mode,final=='h');
+			else gui_terminal_standard_mode(terminal,mode,final=='h');
 		}
 		break;
 	default:break;
