@@ -12,7 +12,7 @@ static image_viewer_test_backend model_backend;
 static gui_image_viewer model_viewer;
 
 static void test_file_model(void){
-	const char*paths[]={"first.ppm","second.ppm"};
+	const char*paths[]={"first.ppm","broken.ppm","third.ppm"};
 	image_viewer_test_backend*backend=&model_backend;
 	gui_image_viewer*viewer=&model_viewer;
 	*backend=(image_viewer_test_backend){
@@ -24,29 +24,42 @@ static void test_file_model(void){
 		viewer,&image_viewer_test_backend_ops,backend
 	)==0,"viewer initializes with an injected backend");
 	image_viewer_test_check(gui_image_viewer_set_files(
-		viewer,paths,2,0
+		viewer,paths,3,0
 	)==0&&!strcmp(viewer->paths[0],paths[0])&&viewer->paths[0]!=paths[0],
 		"file selection stores an owned path list");
 	image_viewer_test_check(gui_image_viewer_load_current(viewer)>0&&
 		backend->loads==1&&!strcmp(backend->path,"first.ppm")&&viewer->image.width==2&&
 		viewer->current==0,"current image loads through the injected backend");
 	loaded=viewer->image.pixels;
-	backend->error=EACCES;
+	backend->error=EILSEQ,backend->error_path="broken.ppm";
 	errno=0;
 	image_viewer_test_check(gui_image_viewer_load_index(viewer,1)<0&&
-		errno==EACCES&&viewer->current==0&&viewer->image.pixels==loaded&&
-		viewer->status_code==EACCES,"failed navigation preserves the visible image and index");
+		errno==EILSEQ&&viewer->current==0&&viewer->image.pixels==loaded&&
+		viewer->status_code==EILSEQ,"failed navigation preserves the visible image and index");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
+	)>0&&viewer->current==2&&!strcmp(viewer->path,"third.ppm"),
+		"next navigation skips an unreadable image");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_PREVIOUS,640,400
+	)>0&&viewer->current==0,"previous navigation skips an unreadable image");
+	loaded=viewer->image.pixels;
+	backend->error=EACCES,backend->error_path=NULL;
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
+	)<0&&errno==EACCES&&viewer->current==0&&viewer->image.pixels==loaded&&
+		backend->loads==8,"navigation stops after every other file fails once");
+	backend->error=ENOMEM;
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
+	)<0&&errno==ENOMEM&&viewer->current==0&&viewer->image.pixels==loaded&&
+		backend->loads==9,"navigation returns resource failures without scanning the list");
 	backend->error=0;
 	image_viewer_test_check(gui_image_viewer_dispatch(
-		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
-	)>0&&viewer->current==1&&!strcmp(viewer->path,"second.ppm"),
-		"next navigation wraps backend loading into the model action");
-	image_viewer_test_check(gui_image_viewer_dispatch(
-		viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,640,400
-	)>0&&viewer->current==0,"next navigation wraps from the final file");
-	image_viewer_test_check(gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_LAST,640,400
-	)>0&&viewer->current==1&&gui_image_viewer_dispatch(
+	)>0&&viewer->current==2&&gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_FIRST,640,400
 	)>0&&viewer->current==0,"first and last navigation select their bounded endpoints");
 	gui_image_viewer_destroy(viewer);

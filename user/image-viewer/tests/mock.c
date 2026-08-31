@@ -13,7 +13,10 @@ static int image_viewer_test_load(
 	if(!backend||!path||!data||!length){errno=EINVAL;return -1;}
 	backend->loads++;
 	strlcpy(backend->path,path,sizeof(backend->path));
-	if(backend->error){errno=backend->error;return -1;}
+	if(backend->error&&(!backend->error_path||!strcmp(path,backend->error_path))){
+		errno=backend->error;
+		return -1;
+	}
 	if(backend->length>limit){errno=EFBIG;return -1;}
 	if(!(copy=malloc(backend->length?:1U)))return -1;
 	if(backend->length)memcpy(copy,backend->data,backend->length);

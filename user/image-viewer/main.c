@@ -24,7 +24,7 @@ static gui_image_viewer image_viewer_main_viewer;
 static void image_viewer_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [FILE]...\n"
-		"Open BMP and Netpbm PBM/PGM/PPM images in a graphical viewer.\n\n"
+		"Open BMP, PNG, JPEG, and Netpbm PBM/PGM/PPM images in a graphical viewer.\n\n"
 		"  -d, --display=INDEX       use /dev/windowINDEX (default: 0)\n"
 		"  -f, --fit                 fit images to the window (default)\n"
 		"  -1, --actual-size         show one image pixel per display pixel\n"

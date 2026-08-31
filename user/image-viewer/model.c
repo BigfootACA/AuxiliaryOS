@@ -262,6 +262,38 @@ static int image_viewer_zoom_step(
 	return changed||clamped;
 }
 
+static bool image_viewer_navigation_skippable(int error){
+	switch(error){
+	case EACCES:
+	case EFBIG:
+	case EILSEQ:
+	case EIO:
+	case EISDIR:
+	case ENOENT:
+	case ENOTDIR:
+	case ENOTSUP:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int image_viewer_navigate(
+	gui_image_viewer*viewer,size_t target,bool forward,size_t attempts
+){
+	int saved=ENOENT;
+	for(size_t attempt=0;attempt<attempts;attempt++){
+		int result=gui_image_viewer_load_index(viewer,target);
+		if(result>=0)return result;
+		saved=errno?:EIO;
+		if(!image_viewer_navigation_skippable(saved))return -1;
+		if(forward)target=target+1==viewer->path_count?0:target+1;
+		else target=target?target-1:viewer->path_count-1;
+	}
+	errno=saved;
+	return -1;
+}
+
 int gui_image_viewer_dispatch(
 	gui_image_viewer*viewer,gui_image_viewer_action action,
 	uint32_t width,uint32_t height
@@ -273,11 +305,11 @@ int gui_image_viewer_dispatch(
 	case GUI_IMAGE_VIEWER_ACTION_PREVIOUS:
 		if(viewer->path_count<2)return 0;
 		target=viewer->current?viewer->current-1:viewer->path_count-1;
-		return gui_image_viewer_load_index(viewer,target);
+		return image_viewer_navigate(viewer,target,false,viewer->path_count-1);
 	case GUI_IMAGE_VIEWER_ACTION_NEXT:
 		if(viewer->path_count<2)return 0;
 		target=viewer->current+1==viewer->path_count?0:viewer->current+1;
-		return gui_image_viewer_load_index(viewer,target);
+		return image_viewer_navigate(viewer,target,true,viewer->path_count-1);
 	case GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT:
 		return image_viewer_zoom_step(viewer,false,width,height);
 	case GUI_IMAGE_VIEWER_ACTION_ZOOM_IN:
@@ -299,9 +331,13 @@ int gui_image_viewer_dispatch(
 		)<0)return -1;
 		return 1;
 	case GUI_IMAGE_VIEWER_ACTION_FIRST:
-		return viewer->path_count?gui_image_viewer_load_index(viewer,0):0;
+		if(!viewer->path_count)return 0;
+		return image_viewer_navigate(viewer,0,true,viewer->path_count);
 	case GUI_IMAGE_VIEWER_ACTION_LAST:
-		return viewer->path_count?gui_image_viewer_load_index(viewer,viewer->path_count-1):0;
+		if(!viewer->path_count)return 0;
+		return image_viewer_navigate(
+			viewer,viewer->path_count-1,false,viewer->path_count
+		);
 	case GUI_IMAGE_VIEWER_ACTION_QUIT:viewer->quit_requested=true;return 1;
 	}
 	errno=EINVAL;

@@ -12,6 +12,7 @@ typedef struct image_viewer_test_backend image_viewer_test_backend;
 
 struct image_viewer_test_backend{
 	const uint8_t*data;
+	const char*error_path;
 	size_t length;
 	unsigned loads;
 	int error;
