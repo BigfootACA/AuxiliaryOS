@@ -428,6 +428,13 @@ static void test_argv_and_optional_service(void){
 static void test_restart_limit(void){
 	desktop_session_service*shell;
 	pid_t shell_pid;
+	check(start_session(false,true,true)==0,"overflow fixture starts shells");
+	shell=&session.services[1];
+	mock.now=UINT64_MAX-50U;
+	mark_exit(mock.children[1].pid,1);
+	check(desktop_session_step(&session)==0&&shell->next_restart==UINT64_MAX,
+		"restart deadline saturates at the monotonic clock limit");
+	stop_session();
 	check(start_session(false,true,true)==0&&mock.spawn_count==4,"restart fixture starts shells");
 	shell=&session.services[1];
 	shell_pid=mock.children[1].pid;

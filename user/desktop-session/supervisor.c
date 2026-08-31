@@ -168,7 +168,7 @@ static int session_schedule_restart(
 	);
 	if(delay>DESKTOP_SESSION_RESTART_MAX_DELAY_MS)
 		delay=DESKTOP_SESSION_RESTART_MAX_DELAY_MS;
-	service->next_restart=now+delay;
+	service->next_restart=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
 	return 0;
 }
 
