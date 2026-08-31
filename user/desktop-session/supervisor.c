@@ -274,7 +274,7 @@ int desktop_session_init(
 	int saved;
 	if(!session||!options||!session_options_valid(options)||!process||!clock||
 		!process->spawn||!process->wait||
-		!process->signal||!clock->now_ms||!clock->sleep_ms){
+		!process->signal_group||!clock->now_ms||!clock->sleep_ms){
 		errno=EINVAL;
 		return -1;
 	}
@@ -347,8 +347,13 @@ int desktop_session_reap(desktop_session*session){
 		}
 		{
 			desktop_session_service*service=session_service_for_pid(session,pid);
+			pid_t leader;
 			if(!service)continue;
+			leader=service->pid;
 			service->running=false,service->pid=0,service->last_status=status;
+			if(session->process->signal_group(
+				session->backend_opaque,leader,SIGKILL
+			)<0&&errno!=ESRCH)session->result=session->result?:1;
 			if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&session->options->once){
 				int code=session_status_code(status);
 				service->enabled=false;
@@ -400,7 +405,7 @@ void desktop_session_request_stop(desktop_session*session,int signal_number){
 		}else session->stop_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 			UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
 		for(size_t index=0;index<session->service_count;index++)
-			if(session->services[index].running&&session->process->signal(
+			if(session->services[index].running&&session->process->signal_group(
 				session->backend_opaque,session->services[index].pid,signal_number
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
 	}
@@ -425,7 +430,7 @@ int desktop_session_shutdown(desktop_session*session){
 	}
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running){
-			if(session->process->signal(
+			if(session->process->signal_group(
 				session->backend_opaque,session->services[index].pid,SIGKILL
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
 		}

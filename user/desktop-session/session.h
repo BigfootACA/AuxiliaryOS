@@ -67,7 +67,7 @@ struct desktop_session_process_ops{
 		void*opaque,const char*path,char*const argv[]
 	);
 	pid_t(*wait)(void*opaque,pid_t pid,int*status,int options);
-	int(*signal)(void*opaque,pid_t pid,int signal_number);
+	int(*signal_group)(void*opaque,pid_t leader,int signal_number);
 };
 
 struct desktop_session_clock_ops{

@@ -19,12 +19,24 @@ static pid_t desktop_session_posix_spawn(
 	void*opaque,const char*path,char*const argv[]
 ){
 	pid_t child;
+	int saved,status;
 	(void)opaque;
 	child=fork();
 	if(child<0)return -1;
 	if(!child){
+		if(setpgid(0,0)<0)_exit(127);
 		execv(path,argv);
 		_exit(127);
+	}
+	while(setpgid(child,child)<0){
+		if(errno==EINTR)continue;
+		if(errno==EACCES||errno==ESRCH)break;
+		saved=errno;
+		(void)kill(child,SIGKILL);
+		while(waitpid(child,&status,0)<0&&errno==EINTR){
+		}
+		errno=saved;
+		return -1;
 	}
 	return child;
 }
@@ -36,11 +48,12 @@ static pid_t desktop_session_posix_wait(
 	return waitpid(pid,status,options);
 }
 
-static int desktop_session_posix_signal(
-	void*opaque,pid_t pid,int signal_number
+static int desktop_session_posix_signal_group(
+	void*opaque,pid_t leader,int signal_number
 ){
 	(void)opaque;
-	return kill(pid,signal_number);
+	if(leader<=0){errno=EINVAL;return -1;}
+	return kill(-leader,signal_number);
 }
 
 static int desktop_session_posix_now(void*opaque,uint64_t*value){
@@ -69,7 +82,7 @@ static int desktop_session_posix_sleep(void*opaque,unsigned milliseconds){
 static const desktop_session_process_ops desktop_session_posix_process={
 	.spawn=desktop_session_posix_spawn,
 	.wait=desktop_session_posix_wait,
-	.signal=desktop_session_posix_signal,
+	.signal_group=desktop_session_posix_signal_group,
 };
 
 static const desktop_session_clock_ops desktop_session_posix_clock={

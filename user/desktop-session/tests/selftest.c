@@ -22,6 +22,7 @@ struct session_mock_child{
 	int status;
 	bool exited;
 	bool reaped;
+	bool descendants;
 };
 
 struct session_mock{
@@ -100,18 +101,21 @@ static pid_t mock_wait(void*opaque,pid_t requested,int*status,int options_value)
 	return -1;
 }
 
-static int mock_signal(void*opaque,pid_t pid,int signal_number){
+static int mock_signal_group(void*opaque,pid_t pid,int signal_number){
 	session_mock*state=opaque;
-	if(state->signal_count<sizeof(state->signals)/sizeof(state->signals[0])){
-		state->signal_pids[state->signal_count]=pid;
-		state->signals[state->signal_count++]=signal_number;
-	}
-	for(size_t index=0;index<state->child_count;index++)if(
-		state->children[index].pid==pid&&!state->children[index].reaped
-	){
+	for(size_t index=0;index<state->child_count;index++)if(state->children[index].pid==pid){
+		if(state->children[index].reaped&&!state->children[index].descendants)break;
+		if(state->signal_count<sizeof(state->signals)/sizeof(state->signals[0])){
+			state->signal_pids[state->signal_count]=pid;
+			state->signals[state->signal_count++]=signal_number;
+		}
 		if(signal_number==SIGKILL||(
 			signal_number==SIGTERM&&state->terminate_on_term
-		))state->children[index].exited=true,state->children[index].status=signal_number;
+		)){
+			state->children[index].descendants=false;
+			if(!state->children[index].reaped)
+				state->children[index].exited=true,state->children[index].status=signal_number;
+		}
 		return 0;
 	}
 	errno=ESRCH;
@@ -133,7 +137,7 @@ static int mock_sleep(void*opaque,unsigned milliseconds){
 static const desktop_session_process_ops mock_process={
 	.spawn=mock_spawn,
 	.wait=mock_wait,
-	.signal=mock_signal,
+	.signal_group=mock_signal_group,
 };
 
 static const desktop_session_clock_ops mock_clock={
@@ -457,11 +461,20 @@ static void test_restart_limit(void){
 }
 
 static void test_signals_and_once(void){
+	check(start_session(false,true,true)==0,"process-group cleanup fixture starts services");
+	mock.children[1].descendants=true;
+	mark_exit(mock.children[1].pid,1);
+	check(desktop_session_step(&session)==0&&mock.signal_count==1&&
+		mock.signals[0]==SIGKILL&&mock.signal_pids[0]==mock.children[1].pid&&
+		!mock.children[1].descendants,
+		"reaping a service leader kills descendants left in its process group");
+	stop_session();
 	check(start_session(false,false,false)==0,"signal fixture starts services");
 	desktop_session_request_stop(&session,SIGHUP);
 	check(session.stopping&&mock.signal_count==7&&mock.signals[0]==SIGHUP&&
-		mock.signals[6]==SIGHUP,
-		"shutdown signals are forwarded to every child");
+		mock.signals[6]==SIGHUP&&mock.signal_pids[0]==mock.children[0].pid&&
+		mock.signal_pids[6]==mock.children[6].pid,
+		"shutdown signals every service group through its leader");
 	check(stop_session()==0&&mock.signal_count==14&&
 		mock.signals[7]==SIGKILL&&mock.signals[13]==SIGKILL,
 		"shutdown kills and reaps every remaining child deterministically");
