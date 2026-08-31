@@ -152,7 +152,7 @@ int gui_window_client_open_path(
 int gui_window_client_open(gui_window_client*client,unsigned output,bool nonblocking){
 	char path[32];
 	int length;
-	if(output>=WINDOW_DEVICE_MAX){errno=ERANGE;return -1;}
+	if(output>WINDOW_OUTPUT_INDEX_MAX){errno=ERANGE;return -1;}
 	length=snprintf(path,sizeof(path),"/dev/window%u",output);
 	if(length<0||(size_t)length>=sizeof(path)){errno=EINVAL;return -1;}
 	return gui_window_client_open_path(client,path,nonblocking);

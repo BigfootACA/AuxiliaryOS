@@ -265,12 +265,12 @@ static int mock_ioctl(
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
-			.output_index=2,
-			.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-			.width=1920,
-			.height=1080,
-			.preferred_format=WINDOW_FORMAT_ARGB8888,
-		};
+				.output_index=WINDOW_DEVICE_MAX+17U,
+				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
+				.width=1920,
+				.height=1080,
+				.preferred_format=WINDOW_FORMAT_ARGB8888,
+			};
 		return 0;
 	case WINDOW_IOC_CREATE:return mock_create(state,value);
 	case WINDOW_IOC_DESTROY:mock_sequence(state,'D');state->created=false;return 0;
@@ -458,10 +458,13 @@ static void test_open_create(gui_window_client*client){
 		.cookie=11,
 	};
 	uint32_t id=0;
-	check(gui_window_client_open(client,2,true)==0&&mock.open_count==1&&
-		!strcmp(mock.path,"/dev/window2")&&(mock.open_flags&O_NONBLOCK)&&
-		client->caps_valid&&client->caps.output_index==2,
-		"window client opens a nonblocking output and validates capabilities");
+	errno=0;
+	check(gui_window_client_open(client,UINT32_MAX,true)<0&&errno==ERANGE&&!mock.open_count,
+		"window client reserves the all-ones output index as an internal sentinel");
+	check(gui_window_client_open(client,WINDOW_DEVICE_MAX+17U,true)==0&&mock.open_count==1&&
+		!strcmp(mock.path,"/dev/window49")&&(mock.open_flags&O_NONBLOCK)&&
+		client->caps_valid&&client->caps.output_index==WINDOW_DEVICE_MAX+17U,
+		"window client opens a nonblocking output beyond the legacy registry size and validates capabilities");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&
 		client->created&&client->info_valid&&client->info.width==16,
 		"window client creates a surface and caches authoritative info");
@@ -572,8 +575,8 @@ static void test_clipboard(gui_window_client*client){
 }
 
 static void test_manager(gui_window_client*client){
-	struct window_ioctl_manager status;
-	struct window_ioctl_window window;
+	struct window_ioctl_manager status={0};
+	struct window_ioctl_window window={0};
 	check(gui_window_client_set_title(client,"Desktop Shell")==0&&
 		!strcmp(mock.title,"Desktop Shell"),"title wrapper submits a bounded application title");
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
@@ -620,9 +623,9 @@ static void test_manager(gui_window_client*client){
 static void test_accessibility(gui_window_client*client){
 	gui_accessibility_node nodes[2]={0};
 	gui_accessibility_tree tree;
-	struct window_ioctl_accessibility_owner owner;
-	struct window_ioctl_accessibility_window window;
-	struct window_ioctl_accessibility_read read;
+	struct window_ioctl_accessibility_owner owner={0};
+	struct window_ioctl_accessibility_window window={0};
+	struct window_ioctl_accessibility_read read={0};
 	struct window_accessibility_node published[2]={0};
 	char text[32]={0};
 	uint64_t generation=0;
