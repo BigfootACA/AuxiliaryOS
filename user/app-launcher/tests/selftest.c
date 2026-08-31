@@ -5,6 +5,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<sys/window.h>
 
 #define LAUNCHER_TEST_ARGUMENT_MAX 128U
 
@@ -80,7 +81,7 @@ static void launch(
 }
 
 static void test_builtin_associations(void){
-	gui_app_launcher_options options={.display=7,.pass_display=true};
+	gui_app_launcher_options options={.display=WINDOW_OUTPUT_INDEX_MAX,.pass_display=true};
 	launcher_mock mock;
 	static const uint8_t bmp[]={0x42,0x4d,0,0};
 	static const uint8_t binary[]={0,1,2,3};
@@ -88,7 +89,7 @@ static void test_builtin_associations(void){
 	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
 		!strcmp(mock.request.media_type,"image/bmp"),"BMP magic selects image viewer");
 	check(mock.request.argument_count==5&&!strcmp(mock.arguments[1],"--display")&&
-		!strcmp(mock.arguments[2],"7")&&!strcmp(mock.arguments[3],"--")&&
+		!strcmp(mock.arguments[2],"4294967294")&&!strcmp(mock.arguments[3],"--")&&
 		!strcmp(mock.arguments[4],"/pictures/-cover.unknown"),
 		"graphical request preserves display and path as separate argv entries");
 	launch(&mock,"/pictures/PHOTO.PPM",S_IFREG|0644,binary,sizeof(binary),NULL,NULL);

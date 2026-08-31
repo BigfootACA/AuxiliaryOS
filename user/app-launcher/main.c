@@ -43,7 +43,7 @@ static int open_parse_options(
 	*options=(gui_app_launcher_options){0};
 	while((option=getopt_long(argc,argv,"d:h",long_options,NULL))!=-1)switch(option){
 	case 'd':
-		if(open_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1U,&options->display)<0)return -1;
+		if(open_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&options->display)<0)return -1;
 		options->pass_display=true;
 		break;
 	case 'h':open_usage(argv[0]);return 1;
