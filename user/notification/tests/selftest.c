@@ -16,8 +16,8 @@ typedef struct notification_test_stream notification_test_stream;
 typedef struct notification_test_window notification_test_window;
 
 struct notification_test_stream{
-	uint8_t input[NOTIFICATION_FRAME_MAX];
-	uint8_t output[NOTIFICATION_FRAME_MAX];
+	uint8_t input[NOTIFICATION_RESPONSE_MAX];
+	uint8_t output[NOTIFICATION_RESPONSE_MAX];
 	size_t input_size;
 	size_t input_offset;
 	size_t output_size;
@@ -68,14 +68,39 @@ static notification_message test_message(const char*title){
 }
 
 static void test_protocol(void){
-	uint8_t frame[NOTIFICATION_FRAME_MAX];
-	uint8_t unaligned[NOTIFICATION_FRAME_MAX+1];
+	static uint8_t frame[NOTIFICATION_FRAME_MAX];
+	static uint8_t unaligned[NOTIFICATION_FRAME_MAX+1];
+	static uint8_t snapshot_frame[NOTIFICATION_RESPONSE_MAX+1];
 	notification_message source=test_message("Protocol title"),decoded;
 	notification_wire_header*header=(notification_wire_header*)frame;
+	notification_wire_header request;
 	notification_wire_reply reply;
-	size_t length,expected;
+	static notification_summary summaries[2]={
+		{
+			.created_ms=100,
+			.id=41,
+			.urgency=NOTIFICATION_URGENCY_NORMAL,
+			.output=49,
+			.title="Older",
+			.body="First body",
+			.app="selftest",
+		},
+		{
+			.created_ms=200,
+			.id=42,
+			.urgency=NOTIFICATION_URGENCY_CRITICAL,
+			.output=49,
+			.title="Newer",
+			.body="Second body",
+			.app="selftest",
+		},
+	};
+	notification_summary corrupt_summary;
+	static notification_summary decoded_summaries[2];
+	size_t length,expected,count;
 	int status;
-	uint32_t id;
+	uint32_t id,output;
+	uint16_t type;
 	source.flags=NOTIFICATION_FLAG_TRANSIENT;
 	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
 	source.timeout_ms=1234,source.output=49,source.replace_id=9;
@@ -113,6 +138,48 @@ static void test_protocol(void){
 	reply.reserved[0]=1;
 	check(notification_protocol_reply_decode(&reply,&status,&id)<0&&errno==EPROTO,
 		"reply reserved fields are validated");
+	check(notification_protocol_request_encode(
+		NOTIFICATION_PROTOCOL_LIST,49,0,&request
+	)==0&&notification_protocol_frame_length(
+		&request,sizeof(request),&expected
+	)==0&&expected==sizeof(request)&&notification_protocol_request_decode(
+		&request,sizeof(request),&type,&output,&id
+	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!id,
+		"list request carries only its selected output");
+	check(notification_protocol_request_encode(
+		NOTIFICATION_PROTOCOL_DISMISS,49,42,&request
+	)==0&&notification_protocol_request_decode(
+		&request,sizeof(request),&type,&output,&id
+	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&id==42,
+		"dismiss request carries its selected output and notification ID");
+	errno=0;
+	check(notification_protocol_request_encode(
+		NOTIFICATION_PROTOCOL_DISMISS,49,0,&request
+	)<0&&errno==EINVAL,"dismiss request rejects the reserved zero ID");
+	check(notification_protocol_snapshot_encode(
+		49,summaries,2,snapshot_frame,sizeof(snapshot_frame),&length
+	)==0&&notification_protocol_snapshot_decode(
+		snapshot_frame,length,&output,decoded_summaries,1,&count
+	)==0&&output==49&&count==2&&decoded_summaries[0].id==41,
+		"snapshot reports its full count while copying only caller capacity");
+	memmove(snapshot_frame+1,snapshot_frame,length);
+	check(notification_protocol_snapshot_decode(
+		snapshot_frame+1,length,&output,decoded_summaries,2,&count
+	)==0&&count==2&&decoded_summaries[1].id==42,
+		"unaligned notification snapshots decode without typed accesses");
+	memcpy(
+		&corrupt_summary,snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
+			sizeof(notification_summary),sizeof(corrupt_summary)
+	);
+	corrupt_summary.output=50;
+	memcpy(
+		snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
+			sizeof(notification_summary),&corrupt_summary,sizeof(corrupt_summary)
+	);
+	errno=0;
+	check(notification_protocol_snapshot_decode(
+		snapshot_frame+1,length,&output,decoded_summaries,2,&count
+	)<0&&errno==EPROTO,"snapshot rejects items from a different output");
 }
 
 static bool test_model_has(uint32_t id){
@@ -153,6 +220,41 @@ static void test_queue(void){
 	check(notification_model_submit(&test_model,&message,100,NULL)==0&&
 		test_model.count==NOTIFICATION_QUEUE_MAX&&!test_model_has(transient),
 		"full queue deterministically evicts the oldest transient item first");
+}
+
+static void test_snapshot(void){
+	notification_message message=test_message("Older");
+	static notification_summary summaries[NOTIFICATION_SNAPSHOT_MAX];
+	uint32_t older,transient,other,newer;
+	size_t count;
+	message.timeout_ms=0;
+	check(notification_model_init(&test_model,49)==0&&
+		notification_model_submit(&test_model,&message,1,&older)==0,
+		"snapshot model queues its older persistent item");
+	message=test_message("Transient"),message.flags=NOTIFICATION_FLAG_TRANSIENT;
+	message.timeout_ms=0;
+	check(notification_model_submit(&test_model,&message,2,&transient)==0,
+		"snapshot model queues a transient item");
+	message=test_message("Other output"),message.output=3,message.timeout_ms=0;
+	check(notification_model_submit(&test_model,&message,3,&other)==0,
+		"snapshot model queues another output");
+	message=test_message("Newer"),message.timeout_ms=0;
+	check(notification_model_submit(&test_model,&message,4,&newer)==0,
+		"snapshot model queues its newer persistent item");
+	memset(summaries,0,sizeof(summaries));
+	count=notification_model_snapshot(&test_model,49,summaries,1);
+	check(count==2&&summaries[0].id==newer&&!strcmp(summaries[0].title,"Newer"),
+		"snapshot returns total matches and copies the newest item first");
+	count=notification_model_snapshot(
+		&test_model,49,summaries,NOTIFICATION_SNAPSHOT_MAX
+	);
+	check(count==2&&summaries[0].id==newer&&summaries[1].id==older&&
+		summaries[0].id!=transient&&summaries[1].id!=other,
+		"snapshot excludes transient items and notifications from other outputs");
+	errno=0;
+	check(notification_model_dismiss_output(&test_model,3,older)<0&&errno==ENOENT&&
+		notification_model_dismiss_output(&test_model,49,older)==1,
+		"output-scoped dismissal cannot remove another output's notification");
 }
 
 static int test_stream_open_client(void*opaque,const char*path){
@@ -232,9 +334,20 @@ static const notification_transport_ops test_transport={
 static void test_partial_transport(void){
 	notification_message message=test_message("Transport");
 	notification_wire_reply reply;
-	notification_message decoded;
-	size_t frame_length;
-	uint32_t id=0;
+	static notification_summary source={
+		.created_ms=500,
+		.id=93,
+		.urgency=NOTIFICATION_URGENCY_NORMAL,
+		.output=49,
+		.title="Listed",
+		.body="Listed body",
+		.app="selftest",
+	};
+	static notification_summary listed[2];
+	static notification_message decoded;
+	size_t frame_length,count;
+	uint32_t id=0,output,request_id;
+	uint16_t type;
 	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=3;
 	check(notification_protocol_reply_encode(0,77,&reply)==0,"mock reply encodes");
 	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
@@ -259,6 +372,52 @@ static void test_partial_transport(void){
 	check(notification_stream_read_all(
 		&test_transport,&test_stream,55,&reply,sizeof(reply)
 	)==0,"readable data is consumed before a simultaneous stream hangup");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=5,test_stream.read_again=true;
+	check(notification_protocol_snapshot_encode(
+		49,&source,1,test_stream.input,sizeof(test_stream.input),&test_stream.input_size
+	)==0&&notification_client_list_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,
+		listed,2,&count
+	)==0&&count==1&&listed[0].id==93&&notification_protocol_request_decode(
+		test_stream.output,test_stream.output_size,&type,&output,&request_id
+	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!request_id,
+		"list transport handles readiness waits and a variable-length snapshot");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=4;
+	check(notification_protocol_reply_encode(0,93,&reply)==0,
+		"dismiss reply encodes its removed ID");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	check(notification_client_dismiss_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
+	)==0&&notification_protocol_request_decode(
+		test_stream.output,test_stream.output_size,&type,&output,&request_id
+	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&request_id==93,
+		"dismiss transport sends its output-scoped request through short writes");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
+	check(notification_protocol_reply_encode(ENOENT,0,&reply)==0,
+		"dismiss error reply encodes without an assigned ID");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	errno=0;
+	check(notification_client_dismiss_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
+	)<0&&errno==ENOENT,"dismiss transport propagates the daemon's status");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
+	source.output=50;
+	check(notification_protocol_snapshot_encode(
+		50,&source,1,test_stream.input,sizeof(test_stream.input),&test_stream.input_size
+	)==0,"mismatched-output snapshot encodes for client validation");
+	errno=0;
+	check(notification_client_list_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,
+		listed,2,&count
+	)<0&&errno==EPROTO,"list transport rejects a snapshot for another output");
+	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
+	check(notification_protocol_reply_encode(0,94,&reply)==0,
+		"mismatched dismiss reply encodes for client validation");
+	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
+	errno=0;
+	check(notification_client_dismiss_with_ops(
+		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
+	)<0&&errno==EPROTO,"dismiss transport rejects a reply for another ID");
 }
 
 static void test_window_reset(void){
@@ -504,6 +663,7 @@ int main(void){
 	static notification_daemon empty;
 	test_protocol();
 	test_queue();
+	test_snapshot();
 	test_partial_transport();
 	test_output_registry();
 	test_window_stack();
