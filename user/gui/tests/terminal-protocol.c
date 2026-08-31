@@ -19,6 +19,29 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static bool color_equal(gui_color first,gui_color second){
+	return first.red==second.red&&first.green==second.green&&
+		first.blue==second.blue&&first.alpha==second.alpha;
+}
+
+static bool canvas_all_color(gui_canvas*canvas,gui_color expected){
+	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
+		gui_color actual;
+		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&actual)<0||
+			!color_equal(actual,expected))return false;
+	}
+	return true;
+}
+
+static bool canvas_contains_color(gui_canvas*canvas,gui_color expected){
+	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
+		gui_color actual;
+		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&actual)==0&&
+			color_equal(actual,expected))return true;
+	}
+	return false;
+}
+
 static uint32_t cell_code(const gui_terminal*terminal,size_t row){
 	const gui_terminal_cell*cell=gui_terminal_cell_at(terminal,0,row);
 	return cell?cell->code:0;
@@ -359,6 +382,76 @@ static void test_repeated_graphics(void){
 		"REP without a preceding graphic leaves terminal contents unchanged");
 }
 
+static void test_sgr_attributes(void){
+	gui_terminal_cell cells[4];
+	gui_terminal terminal;
+	const gui_terminal_cell*styled,*reset;
+	uint16_t extended=GUI_TERMINAL_BOLD|GUI_TERMINAL_DIM|GUI_TERMINAL_ITALIC|
+		GUI_TERMINAL_BLINK|GUI_TERMINAL_HIDDEN|GUI_TERMINAL_STRIKETHROUGH;
+	check(gui_terminal_init(&terminal,cells,4,4,1)==0&&
+		gui_terminal_feed(
+			&terminal,"\033[1;2;3;5;8;9mA\033[22;23;25;28;29mB",
+			sizeof("\033[1;2;3;5;8;9mA\033[22;23;25;28;29mB")-1
+		)==0,
+		"SGR accepts the complete xterm intensity, italic, blink, conceal, and strike set");
+	styled=gui_terminal_cell_at(&terminal,0,0),reset=gui_terminal_cell_at(&terminal,1,0);
+	check(styled&&(styled->attributes&extended)==extended&&reset&&!(reset->attributes&extended),
+		"SGR 22, 23, 25, 28, and 29 independently clear extended attributes");
+	check(gui_terminal_feed(&terminal,"\033[6mC",sizeof("\033[6mC")-1)==0&&
+		(gui_terminal_cell_at(&terminal,2,0)->attributes&GUI_TERMINAL_BLINK),
+		"rapid blink selects the same steady-visible blink presentation state");
+}
+
+static void test_sgr_rendering(void){
+	uint8_t normal_pixels[6*9*4],styled_pixels[6*9*4];
+	gui_terminal_cell cell;
+	gui_terminal terminal;
+	gui_canvas normal,styled;
+	const gui_font*font=gui_font_builtin();
+	gui_color dim=gui_theme_blend(GUI_COLOR_BLACK,GUI_COLOR(229,229,229,255),128);
+	check(gui_terminal_init(&terminal,&cell,1,1,1)==0,
+		"SGR rendering fixture initializes");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	memset(normal_pixels,0,sizeof(normal_pixels)),memset(styled_pixels,0,sizeof(styled_pixels));
+	check(gui_canvas_init(
+		&normal,normal_pixels,sizeof(normal_pixels),6,9,6*4,GUI_PIXEL_ARGB8888
+	)==0&&gui_canvas_init(
+		&styled,styled_pixels,sizeof(styled_pixels),6,9,6*4,GUI_PIXEL_ARGB8888
+	)==0,"SGR rendering canvases initialize");
+	check(gui_terminal_feed(&terminal,"A",1)==0&&
+		gui_terminal_draw(&normal,&terminal,&(gui_rect){0,0,6,9},font)==0&&
+		gui_terminal_reset(&terminal)==0&&gui_terminal_feed(
+			&terminal,"\033[3mA",sizeof("\033[3mA")-1
+		)==0,
+		"normal and italic glyph fixtures parse");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
+		memcmp(normal_pixels,styled_pixels,sizeof(normal_pixels)),
+		"italic rendering shears the terminal glyph bitmap");
+	memset(styled_pixels,0,sizeof(styled_pixels));
+	check(gui_terminal_reset(&terminal)==0,
+		"dim rendering resets terminal state");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_feed(&terminal,"\033[2mA",sizeof("\033[2mA")-1)==0&&
+		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
+		canvas_contains_color(&styled,dim),"dim rendering blends glyphs toward the cell background");
+	memset(styled_pixels,0xff,sizeof(styled_pixels));
+	check(gui_terminal_reset(&terminal)==0,
+		"conceal rendering resets terminal state");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_feed(&terminal,"\033[8mA",sizeof("\033[8mA")-1)==0&&
+		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
+		canvas_all_color(&styled,GUI_COLOR_BLACK),"conceal rendering suppresses glyphs and decorations");
+	memset(styled_pixels,0,sizeof(styled_pixels));
+	check(gui_terminal_reset(&terminal)==0,
+		"strikethrough rendering resets terminal state");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_feed(&terminal,"\033[9m ",sizeof("\033[9m ")-1)==0&&
+		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
+		canvas_contains_color(&styled,GUI_COLOR(229,229,229,255)),
+		"strikethrough rendering draws a visible mid-cell rule even for spaces");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
@@ -370,6 +463,8 @@ int main(void){
 	test_delayed_autowrap();
 	test_tab_stops();
 	test_repeated_graphics();
+	test_sgr_attributes();
+	test_sgr_rendering();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

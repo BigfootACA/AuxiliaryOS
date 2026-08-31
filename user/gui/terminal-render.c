@@ -20,26 +20,64 @@ static size_t gui_terminal_encode(uint32_t code,char text[4]){
 	return 4;
 }
 
+static int gui_terminal_draw_italic(
+	gui_canvas*canvas,const gui_rect*rect,const gui_font*font,
+	uint32_t code,gui_color color
+){
+	uint8_t rows[8]={0};
+	if(font->glyph(font,code,rows,sizeof(rows))<0)return -1;
+	for(unsigned y=0;y<font->glyph_height;y++){
+		unsigned shift=(font->glyph_height-1U-y)/4U;
+		for(unsigned x=0;x<font->glyph_width;x++){
+			int64_t draw_x=(int64_t)rect->x+x+shift;
+			int64_t draw_y=(int64_t)rect->y+y;
+			if(!(rows[y]&(0x80U>>x))||x+shift>=rect->width)continue;
+			if(draw_x<INT32_MIN||draw_x>INT32_MAX||draw_y<INT32_MIN||draw_y>INT32_MAX)continue;
+			if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,color)<0)return -1;
+		}
+	}
+	return 0;
+}
+
+static int gui_terminal_draw_rule(
+	gui_canvas*canvas,const gui_rect*rect,unsigned offset,gui_color color
+){
+	int64_t y=(int64_t)rect->y+offset;
+	gui_rect line;
+	if(y>INT32_MAX)return 0;
+	line=(gui_rect){rect->x,(int32_t)y,rect->width,1};
+	return gui_canvas_fill_rect(canvas,&line,color);
+}
+
 static int gui_terminal_draw_cell(
 	gui_canvas*canvas,const gui_terminal_cell*cell,
 	const gui_rect*rect,const gui_font*font,bool cursor
 ){
 	gui_color foreground=cell->foreground,background=cell->background,swap;
-	char text[4];
-	size_t length;
 	if(cell->attributes&GUI_TERMINAL_BOLD)
 		foreground=gui_theme_blend(GUI_COLOR_WHITE,foreground,64);
+	if(cell->attributes&GUI_TERMINAL_DIM)
+		foreground=gui_theme_blend(background,foreground,128);
 	if((cell->attributes&GUI_TERMINAL_INVERSE)||cursor)
 		swap=foreground,foreground=background,background=swap;
 	if(gui_canvas_fill_rect(canvas,rect,background)<0)return -1;
-	if(cell->code!=' '){
-		length=gui_terminal_encode(cell->code,text);
-		if(gui_font_draw(canvas,(gui_point){rect->x,rect->y},font,text,length,
-			foreground,GUI_COLOR_TRANSPARENT)<0)return -1;
+	if(cell->code!=' '&&!(cell->attributes&GUI_TERMINAL_HIDDEN)){
+		if(cell->attributes&GUI_TERMINAL_ITALIC){
+			if(gui_terminal_draw_italic(canvas,rect,font,cell->code,foreground)<0)return -1;
+		}else{
+			char text[4];
+			size_t length=gui_terminal_encode(cell->code,text);
+			if(gui_font_draw(
+				canvas,(gui_point){rect->x,rect->y},font,text,length,
+				foreground,GUI_COLOR_TRANSPARENT
+			)<0)return -1;
+		}
 	}
-	if(cell->attributes&GUI_TERMINAL_UNDERLINE){
-		gui_rect line={rect->x,rect->y+(int32_t)font->glyph_height-1,rect->width,1};
-		if(gui_canvas_fill_rect(canvas,&line,foreground)<0)return -1;
+	if(!(cell->attributes&GUI_TERMINAL_HIDDEN)){
+		if((cell->attributes&GUI_TERMINAL_UNDERLINE)&&
+			gui_terminal_draw_rule(canvas,rect,font->glyph_height-1U,foreground)<0)return -1;
+		if((cell->attributes&GUI_TERMINAL_STRIKETHROUGH)&&
+			gui_terminal_draw_rule(canvas,rect,font->glyph_height/2U,foreground)<0)return -1;
 	}
 	return 0;
 }
@@ -54,7 +92,9 @@ int gui_terminal_draw(
 	if(!gui_canvas_valid(canvas)||!gui_terminal_valid(terminal)||!frame){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
 	line_height=(uint32_t)font->glyph_height+font->line_gap;
-	if(!line_height||!font->advance){errno=EINVAL;return -1;}
+	if(!font->glyph||!font->glyph_width||font->glyph_width>8||
+		!font->glyph_height||font->glyph_height>8||font->advance<font->glyph_width||
+		!line_height){errno=EINVAL;return -1;}
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
 	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
