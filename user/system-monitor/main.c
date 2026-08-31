@@ -61,7 +61,7 @@ static int system_monitor_parse_options(
 	while((option=getopt_long(argc,argv,"d:i:ph",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(system_monitor_parse_unsigned(
-			optarg,0,WINDOW_DEVICE_MAX-1,&config->output
+			optarg,0,WINDOW_OUTPUT_INDEX_MAX,&config->output
 		)<0)return -1;
 		break;
 	case 'i':

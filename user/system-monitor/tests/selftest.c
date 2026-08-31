@@ -316,6 +316,29 @@ static const gui_window_client_ops mock_window_ops={
 	.wait=mock_window_wait,
 };
 
+static void test_output_indices(void){
+	system_monitor_config config={
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.interval_ms=1000,
+		.output=WINDOW_OUTPUT_INDEX_MAX,
+	};
+
+	mock_backend_reset();
+	memset(&app,0,sizeof(app));
+	check(
+		system_monitor_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
+		"application accepts the maximum usable output index"
+	);
+	check(system_monitor_app_destroy(&app)==0,"unopen application destroys after output validation");
+	config.output=UINT32_MAX;
+	errno=0;
+	check(
+		system_monitor_app_init(&app,&config)<0&&errno==EINVAL,
+		"application rejects the reserved output index sentinel"
+	);
+}
+
 static void test_layout_and_directed_input(void){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
@@ -387,6 +410,7 @@ int main(void){
 	test_model_refresh_and_view();
 	test_signal_confirmation();
 	test_confirmation_refresh_lifecycle();
+	test_output_indices();
 	test_layout_and_directed_input();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);

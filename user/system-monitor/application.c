@@ -70,7 +70,7 @@ int system_monitor_app_init(
 	system_monitor_app*app,const system_monitor_config*config
 ){
 	const system_monitor_backend_ops*backend;
-	if(!app||!config||config->output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(!app||!config||config->output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(app,0,sizeof(*app));
 	backend=config->backend?:&system_monitor_proc_backend;
 	if(system_monitor_model_init(
