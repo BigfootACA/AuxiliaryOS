@@ -111,8 +111,7 @@ int system_monitor_app_reconfigure(system_monitor_app*app){
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
 	if(gui_window_client_remap(&app->window)<0||
 		system_monitor_canvas_init(app)<0)return -1;
-	app->pointer_down=false,app->touch_active=false;
-	app->pressed_hit=SYSTEM_MONITOR_HIT_NONE,app->model.dirty=true;
+	system_monitor_input_reset(app),app->model.dirty=true;
 	return 1;
 }
 

@@ -19,10 +19,34 @@ static int32_t system_monitor_coordinate(int64_t value){
 	return (int32_t)value;
 }
 
-static void system_monitor_input_reset(system_monitor_app*app){
+static void system_monitor_touch_reset(system_monitor_app*app){
 	app->pointer_down=false,app->touch_active=false;
+	app->touch_scroll_candidate=false,app->touch_scrolling=false;
+	app->touch_start_y=0,app->touch_last_y=0,app->touch_scroll_remainder=0;
 	app->pressed_hit=SYSTEM_MONITOR_HIT_NONE;
+}
+
+void system_monitor_input_reset(system_monitor_app*app){
+	if(!app)return;
+	system_monitor_touch_reset(app);
 	app->shift_pressed=false,app->control_pressed=false;
+}
+
+static uint64_t system_monitor_axis_distance(int64_t first,int64_t second){
+	if(first>=second)return (uint64_t)first-(uint64_t)second;
+	return (uint64_t)second-(uint64_t)first;
+}
+
+static int64_t system_monitor_subtract_saturated(int64_t first,int64_t second){
+	if(second>0&&first<INT64_MIN+second)return INT64_MIN;
+	if(second<0&&first>INT64_MAX+second)return INT64_MAX;
+	return first-second;
+}
+
+static int64_t system_monitor_add_saturated(int64_t first,int64_t second){
+	if(second>0&&first>INT64_MAX-second)return INT64_MAX;
+	if(second<0&&first<INT64_MIN-second)return INT64_MIN;
+	return first+second;
 }
 
 static int system_monitor_action(system_monitor_app*app,uint32_t hit){
@@ -204,7 +228,7 @@ static int system_monitor_pointer_button(
 		app->pointer_down=true,app->pressed_hit=hit,app->model.dirty=true;
 		if(app->model.confirmation!=SYSTEM_MONITOR_CONFIRM_NONE)return 1;
 		row=system_monitor_layout_row(app,point);
-		if(row!=SYSTEM_MONITOR_NO_INDEX)return system_monitor_model_select(
+		if(!touch&&row!=SYSTEM_MONITOR_NO_INDEX)return system_monitor_model_select(
 			&app->model,row
 		);
 		return 1;
@@ -216,6 +240,87 @@ static int system_monitor_pointer_button(
 		return system_monitor_action(app,hit);
 	}
 	app->pressed_hit=SYSTEM_MONITOR_HIT_NONE,app->model.dirty=true;
+	return 1;
+}
+
+static int system_monitor_touch_down(
+	system_monitor_app*app,const struct window_event_input*input
+){
+	gui_point point={
+		system_monitor_coordinate(input->local_x),
+		system_monitor_coordinate(input->local_y),
+	};
+	int result;
+	if(app->touch_active)return 0;
+	app->touch_active=true,app->touch_slot=input->slot;
+	app->touch_start_y=input->local_y,app->touch_last_y=input->local_y;
+	app->touch_scroll_remainder=0,app->touch_scrolling=false;
+	app->touch_scroll_candidate=gui_rect_contains(&app->layout.table_body,point);
+	result=system_monitor_pointer_button(app,input,true,true);
+	if(result<0)system_monitor_touch_reset(app);
+	return result;
+}
+
+static int system_monitor_touch_motion(
+	system_monitor_app*app,const struct window_event_input*input
+){
+	int64_t delta,total,rows,limit;
+	int result;
+	if(!app->touch_active||input->slot!=app->touch_slot||!app->touch_scroll_candidate||
+		app->model.confirmation!=SYSTEM_MONITOR_CONFIRM_NONE)return 0;
+	if(!app->touch_scrolling&&system_monitor_axis_distance(
+		input->local_y,app->touch_start_y
+	)<SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD)return 0;
+	if(!app->touch_scrolling){
+		app->touch_scrolling=true,app->pointer_down=false;
+		app->pressed_hit=SYSTEM_MONITOR_HIT_NONE,app->model.dirty=true;
+	}
+	delta=system_monitor_subtract_saturated(app->touch_last_y,input->local_y);
+	app->touch_last_y=input->local_y;
+	total=system_monitor_add_saturated(app->touch_scroll_remainder,delta);
+	if(!app->layout.row_height)return 1;
+	rows=total/app->layout.row_height;
+	app->touch_scroll_remainder=total%app->layout.row_height;
+	limit=app->model.view_count>(size_t)INT64_MAX?INT64_MAX:(int64_t)app->model.view_count;
+	if(rows>limit)rows=limit;
+	if(rows<-limit)rows=-limit;
+	if(!rows)return 1;
+	result=system_monitor_model_scroll(&app->model,rows);
+	return result;
+}
+
+static int system_monitor_touch_up(
+	system_monitor_app*app,const struct window_event_input*input
+){
+	gui_point point={
+		system_monitor_coordinate(input->local_x),
+		system_monitor_coordinate(input->local_y),
+	};
+	size_t row;
+	bool row_tap;
+	int result,selected;
+	if(!app->touch_active||input->slot!=app->touch_slot)return 0;
+	app->touch_active=false;
+	if(app->touch_scrolling){
+		system_monitor_touch_reset(app),app->model.dirty=true;
+		return 1;
+	}
+	row_tap=app->model.confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&
+		app->pressed_hit==SYSTEM_MONITOR_HIT_NONE;
+	row=row_tap?system_monitor_layout_row(app,point):SYSTEM_MONITOR_NO_INDEX;
+	result=system_monitor_pointer_button(app,input,true,false);
+	system_monitor_touch_reset(app);
+	if(result<0||row==SYSTEM_MONITOR_NO_INDEX)return result;
+	selected=system_monitor_model_select(&app->model,row);
+	if(selected<0)return -1;
+	return result||selected;
+}
+
+static int system_monitor_touch_cancel(
+	system_monitor_app*app,const struct window_event_input*input
+){
+	if(!app->touch_active||input->slot!=app->touch_slot)return 0;
+	system_monitor_touch_reset(app),app->model.dirty=true;
 	return 1;
 }
 
@@ -283,19 +388,19 @@ int system_monitor_handle_event(
 		app->model.dirty=true;
 		return 1;
 	case WINDOW_EVENT_TOUCH_DOWN:
-		if(app->touch_active)return 0;
-		app->touch_active=true,app->touch_slot=input->slot;
-		return system_monitor_pointer_button(app,input,true,true);
+		if(!system_monitor_input_type(input,EV_ABS))return 0;
+		return system_monitor_touch_down(app,input);
+	case WINDOW_EVENT_TOUCH_MOTION:
+		if(!system_monitor_input_type(input,EV_ABS))return 0;
+		return system_monitor_touch_motion(app,input);
 	case WINDOW_EVENT_TOUCH_UP:
-		if(!app->touch_active||input->slot!=app->touch_slot)return 0;
-		app->touch_active=false;
-		return system_monitor_pointer_button(app,input,true,false);
+		if(!system_monitor_input_type(input,EV_ABS))return 0;
+		return system_monitor_touch_up(app,input);
 	case WINDOW_EVENT_TOUCH_CANCEL:
-		app->touch_active=false,app->pointer_down=false;
-		app->pressed_hit=SYSTEM_MONITOR_HIT_NONE,app->model.dirty=true;
-		return 1;
+		if(!system_monitor_input_type(input,EV_ABS))return 0;
+		return system_monitor_touch_cancel(app,input);
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:
-	case WINDOW_EVENT_POINTER_MOTION:case WINDOW_EVENT_TOUCH_MOTION:return 0;
+	case WINDOW_EVENT_POINTER_MOTION:return 0;
 	default:return 0;
 	}
 }

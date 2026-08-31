@@ -22,6 +22,7 @@
 #define SYSTEM_MONITOR_DEFAULT_INTERVAL_MS 1000U
 #define SYSTEM_MONITOR_MIN_INTERVAL_MS 100U
 #define SYSTEM_MONITOR_MAX_INTERVAL_MS 60000U
+#define SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD 8U
 #define SYSTEM_MONITOR_NO_INDEX SIZE_MAX
 #define SYSTEM_MONITOR_HIT_NONE UINT32_MAX
 #define SYSTEM_MONITOR_HIT_SORT_PID 1U
@@ -205,6 +206,9 @@ struct system_monitor_app{
 	gui_theme theme;
 	system_monitor_layout layout;
 	uint64_t cookie;
+	int64_t touch_start_y;
+	int64_t touch_last_y;
+	int64_t touch_scroll_remainder;
 	uint32_t pressed_hit;
 	uint32_t touch_slot;
 	unsigned output;
@@ -213,6 +217,8 @@ struct system_monitor_app{
 	bool window_alive;
 	bool pointer_down;
 	bool touch_active;
+	bool touch_scroll_candidate;
+	bool touch_scrolling;
 	bool shift_pressed;
 	bool control_pressed;
 	bool filter_editing;
@@ -269,6 +275,7 @@ extern int system_monitor_render(system_monitor_app*app);
 extern int system_monitor_handle_event(
 	system_monitor_app*app,const struct window_event*event
 );
+extern void system_monitor_input_reset(system_monitor_app*app);
 extern int system_monitor_accessibility_init(
 	system_monitor_accessibility*accessibility
 );

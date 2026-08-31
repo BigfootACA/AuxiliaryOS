@@ -97,6 +97,23 @@ static void mock_backend_reset(void){
 	backend.identity=backend.samples[1].processes[2].identity;
 }
 
+static void mock_backend_fill_processes(size_t count){
+	char name[SYSTEM_MONITOR_NAME_MAX];
+	mock_backend_reset();
+	if(count>SYSTEM_MONITOR_PROCESS_MAX)count=SYSTEM_MONITOR_PROCESS_MAX;
+	for(size_t sample=0;sample<2;sample++){
+		backend.samples[sample].process_count=count;
+		for(size_t index=0;index<count;index++){
+			(void)snprintf(name,sizeof(name),"process-%zu",index);
+			backend.samples[sample].processes[index]=mock_process(
+				(pid_t)(10+index),1,name,100+index,
+				(index+1U)*(sample+1U),64U*(index+1U),'R'
+			);
+		}
+	}
+	backend.identity=backend.samples[1].processes[0].identity;
+}
+
 static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
 	system_monitor_mock_backend*state=opaque;
 	if(state->sample_index>=state->sample_count){errno=EIO;return -1;}
@@ -412,12 +429,109 @@ static void test_layout_and_directed_input(void){
 		window_mock.closes==1,"application closes its window lifecycle exactly once");
 }
 
+static struct window_event touch_event(
+	uint32_t type,int64_t x,int64_t y,uint32_t slot
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=31,
+		.input={
+			.local_x=x,
+			.local_y=y,
+			.slot=slot,
+			.input_type=EV_ABS,
+			.input_code=BTN_TOUCH,
+			.input_value=type==WINDOW_EVENT_TOUCH_DOWN,
+		},
+	};
+}
+
+static void test_touch_scrolling(void){
+	struct window_event event;
+	int64_t x,y;
+	size_t selected,first;
+	mock_backend_fill_processes(24),mock_window_reset();
+	memset(&app,0,sizeof(app));
+	check(system_monitor_app_init(&app,&(system_monitor_config){
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&window_mock,
+		.interval_ms=1000,
+	})==0&&system_monitor_app_open(&app)==0&&
+		app.model.view_count>app.model.visible_rows,
+		"touch fixture opens a process list larger than its viewport");
+	(void)system_monitor_model_select(&app.model,0);
+	x=(int64_t)app.layout.table_body.x+8;
+	y=(int64_t)app.layout.table_body.y+app.layout.row_height*2U+
+		app.layout.row_height/2U;
+	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,7);
+	check(system_monitor_handle_event(&app,&event)==1&&app.touch_active&&
+		app.pointer_down&&app.model.selected_view==0,
+		"touch down defers row selection until the gesture is known to be a tap");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
+		app.model.selected_view==2,"a stationary touch selects its process row");
+	selected=app.model.selected_view,first=app.model.first_visible;
+	y=(int64_t)app.layout.table_body.y+app.layout.table_body.height-
+		app.layout.row_height/2U;
+	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,8);
+	system_monitor_handle_event(&app,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
+	event.input.local_y-=app.layout.row_height*3U+SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD;
+	check(system_monitor_handle_event(&app,&event)==1&&app.touch_scrolling&&
+		!app.pointer_down&&app.model.first_visible>=first+3&&
+		app.model.selected_view==selected,
+		"an upward touch drag scrolls rows without changing process selection");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=9;
+	check(system_monitor_handle_event(&app,&event)==0&&app.touch_active,
+		"a non-owning slot cannot cancel an active scroll gesture");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=8;
+	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
+		!app.touch_scrolling,"the owning slot ends scrolling without activating a row");
+	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,10);
+	system_monitor_handle_event(&app,&event);
+	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=11,event.input.input_value=0;
+	check(system_monitor_handle_event(&app,&event)==0&&app.touch_active,
+		"a non-owning cancellation leaves a pending touch tap intact");
+	event.input.slot=10;
+	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
+		!app.pointer_down,"the owning cancellation clears pending touch state");
+	first=app.model.first_visible;
+	x=(int64_t)app.layout.pause_button.x+app.layout.pause_button.width/2U;
+	y=(int64_t)app.layout.pause_button.y+app.layout.pause_button.height/2U;
+	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,11);
+	system_monitor_handle_event(&app,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
+	event.input.local_y-=app.layout.row_height*3U;
+	check(system_monitor_handle_event(&app,&event)==0&&!app.touch_scrolling&&
+		app.model.first_visible==first,
+		"a toolbar drag cannot be reinterpreted as process-list scrolling");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL;
+	system_monitor_handle_event(&app,&event);
+	x=(int64_t)app.layout.table_body.x+8;
+	y=(int64_t)app.layout.table_body.y+app.layout.table_body.height-
+		app.layout.row_height/2U;
+	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,12);
+	system_monitor_handle_event(&app,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.flags|=WINDOW_EVENT_OVERFLOW;
+	event.input.local_y-=app.layout.row_height;
+	check(system_monitor_handle_event(&app,&event)==0&&!app.touch_active&&
+		!app.touch_scrolling&&!app.pointer_down,
+		"event overflow clears every touch-scroll state before motion dispatch");
+	check(system_monitor_app_destroy(&app)==0,
+		"touch fixture closes its application lifecycle");
+}
+
 int main(void){
 	test_model_refresh_and_view();
 	test_signal_confirmation();
 	test_confirmation_refresh_lifecycle();
 	test_output_indices();
 	test_layout_and_directed_input();
+	test_touch_scrolling();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);
 		return 1;
