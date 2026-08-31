@@ -11,7 +11,11 @@
 #define NOTIFICATION_PROTOCOL_VERSION 1U
 #define NOTIFICATION_PROTOCOL_SUBMIT 1U
 #define NOTIFICATION_PROTOCOL_REPLY 2U
+#define NOTIFICATION_PROTOCOL_LIST 3U
+#define NOTIFICATION_PROTOCOL_DISMISS 4U
+#define NOTIFICATION_PROTOCOL_SNAPSHOT 5U
 
+#define NOTIFICATION_SOCKET_DEFAULT "/tmp/notificationd.sock"
 #define NOTIFICATION_TITLE_MAX 128U
 #define NOTIFICATION_BODY_MAX 512U
 #define NOTIFICATION_APP_MAX 64U
@@ -20,6 +24,7 @@
 #define NOTIFICATION_OUTPUT_DEFAULT UINT32_MAX
 #define NOTIFICATION_TIMEOUT_DEFAULT (-1)
 #define NOTIFICATION_TIMEOUT_MAX 86400000
+#define NOTIFICATION_SNAPSHOT_MAX 16U
 
 #define NOTIFICATION_FLAG_TRANSIENT UINT32_C(0x00000001)
 #define NOTIFICATION_FLAGS_VALID NOTIFICATION_FLAG_TRANSIENT
@@ -28,6 +33,8 @@ typedef enum notification_urgency notification_urgency;
 typedef struct notification_message notification_message;
 typedef struct notification_wire_header notification_wire_header;
 typedef struct notification_wire_reply notification_wire_reply;
+typedef struct notification_summary notification_summary;
+typedef struct notification_wire_snapshot_header notification_wire_snapshot_header;
 
 enum notification_urgency{
 	NOTIFICATION_URGENCY_LOW,
@@ -77,12 +84,38 @@ struct notification_wire_reply{
 	uint32_t reserved[3];
 };
 
+struct notification_summary{
+	uint64_t created_ms;
+	uint32_t id;
+	uint32_t flags;
+	uint32_t urgency;
+	uint32_t output;
+	char title[NOTIFICATION_TITLE_MAX+1];
+	char body[NOTIFICATION_BODY_MAX+1];
+	char app[NOTIFICATION_APP_MAX+1];
+	uint8_t reserved[5];
+};
+
+struct notification_wire_snapshot_header{
+	uint32_t magic;
+	uint16_t version;
+	uint16_t type;
+	uint32_t size;
+	uint32_t output;
+	uint32_t count;
+	uint32_t reserved[3];
+};
+
 #define NOTIFICATION_FRAME_MAX \
 	(sizeof(notification_wire_header)+NOTIFICATION_TITLE_MAX+NOTIFICATION_BODY_MAX+\
 	 NOTIFICATION_APP_MAX+NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX)
+#define NOTIFICATION_RESPONSE_MAX \
+	(sizeof(notification_wire_snapshot_header)+NOTIFICATION_SNAPSHOT_MAX*sizeof(notification_summary))
 
 _Static_assert(sizeof(notification_wire_header)==64,"notification header ABI size mismatch");
 _Static_assert(sizeof(notification_wire_reply)==32,"notification reply ABI size mismatch");
+_Static_assert(sizeof(notification_summary)==736,"notification summary ABI size mismatch");
+_Static_assert(sizeof(notification_wire_snapshot_header)==32,"notification snapshot header ABI size mismatch");
 
 extern void notification_message_init(notification_message*message);
 extern int notification_message_validate(const notification_message*message);
@@ -95,11 +128,32 @@ extern int notification_protocol_encode(
 extern int notification_protocol_decode(
 	const void*frame,size_t length,notification_message*message
 );
+extern int notification_protocol_request_encode(
+	uint16_t type,uint32_t output,uint32_t id,notification_wire_header*request
+);
+extern int notification_protocol_request_decode(
+	const void*frame,size_t length,uint16_t*type,uint32_t*output,uint32_t*id
+);
+extern int notification_protocol_snapshot_encode(
+	uint32_t output,const notification_summary*items,size_t count,
+	void*frame,size_t capacity,size_t*length
+);
+extern int notification_protocol_snapshot_decode(
+	const void*frame,size_t length,uint32_t*output,
+	notification_summary*items,size_t capacity,size_t*count
+);
 extern int notification_protocol_reply_encode(
 	int status,uint32_t id,notification_wire_reply*reply
 );
 extern int notification_protocol_reply_decode(
 	const notification_wire_reply*reply,int*status,uint32_t*id
+);
+extern int notification_client_list(
+	const char*path,uint32_t output,notification_summary*items,
+	size_t capacity,size_t*count
+);
+extern int notification_client_dismiss(
+	const char*path,uint32_t output,uint32_t id
 );
 
 #endif
