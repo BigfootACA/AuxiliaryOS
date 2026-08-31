@@ -1233,7 +1233,7 @@ int wm_state_open(
 	struct window_ioctl_manager manager;
 	struct window_ioctl_caps caps;
 	int saved;
-	if(!state||output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
 	state->output=output;
 	state->once=once;

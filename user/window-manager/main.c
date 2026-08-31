@@ -91,7 +91,7 @@ int main(int argc,char**argv){
 	shell_prefs_init(&cutout_prefs);
 	while((option=getopt_long(argc,argv,"d:s:m:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(wm_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&output)<0){
+		if(wm_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0){
 			wm_usage(argv[0]);
 			return 2;
 		}
