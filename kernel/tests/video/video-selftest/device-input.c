@@ -2,6 +2,7 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include<stdlib.h>
 
 static void window_device_test_file_init(
 	window_file*opened,window_device*windowdev,uint32_t id
@@ -17,7 +18,7 @@ static void window_device_test_file_init(
 
 void test_window_device_input(void){
 	window_device windowdev={0};
-	window_file target,other;
+	window_file*target,*other;
 	window_seat_event source={
 		.serial=91,
 		.type=WINDOW_SEAT_EVENT_POINTER_MOTION,
@@ -50,15 +51,23 @@ void test_window_device_input(void){
 	};
 	struct window_event queued;
 	unsigned newest;
+	target=malloc(sizeof(*target));
+	other=malloc(sizeof(*other));
+	if(unlikely(!target||!other)){
+		free(target);
+		free(other);
+		check(false,"window device input test allocates its window files");
+		return;
+	}
 	spinlock_init(&windowdev.files_lock);
-	window_device_test_file_init(&target,&windowdev,701);
-	window_device_test_file_init(&other,&windowdev,702);
-	target.next=&other;
-	windowdev.files=&target;
+	window_device_test_file_init(target,&windowdev,701);
+	window_device_test_file_init(other,&windowdev,702);
+	target->next=other;
+	windowdev.files=target;
 	window_device_seat_event(NULL,&source,&windowdev);
-	queued=target.events[target.event_tail];
+	queued=target->events[target->event_tail];
 	check(
-		target.event_count==1&&other.event_count==0&&
+		target->event_count==1&&other->event_count==0&&
 		queued.version==WINDOW_ABI_VERSION&&queued.type==WINDOW_EVENT_POINTER_MOTION&&
 		queued.window_id==701&&queued.serial==1&&
 		(queued.flags&(WINDOW_EVENT_HAS_SOURCE|WINDOW_EVENT_HAS_TARGET))==
@@ -74,59 +83,75 @@ void test_window_device_input(void){
 		queued.input.target_frame==47&&queued.input.seat_serial==91,
 		"window device input events reach only their owning file with a complete immutable snapshot"
 	);
-	window_file_unbind_surface(&target);
+	window_file_unbind_surface(target);
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(
-		target.event_count==1&&other.event_count==0,
+		target->event_count==1&&other->event_count==0,
 		"an unbound window file stops receiving seat events before its surface is destroyed"
 	);
-	target.event_tail=target.event_count=0;
-	window_file_bind_surface(&target,701);
-	target.event_tail=target.event_count=0;
-	other.event_tail=other.event_count=0;
-	other.manager=true;
-	windowdev.manager=&other;
+	target->event_tail=target->event_count=0;
+	window_file_bind_surface(target,701);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	other->manager=true;
+	windowdev.manager=other;
 	windowdev.manager_generation=7;
+	source.type=WINDOW_SEAT_EVENT_POINTER_MOTION;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&other->event_count==0,
+		"pointer motion reaches only the owning file while a manager is claimed"
+	);
+	source.local_x=40;
+	source.local_y=18;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&target->events[target->event_tail].input.local_x==40&&
+			target->events[target->event_tail].input.local_y==18,
+		"consecutive pointer motion on the owning file replaces the last queued event"
+	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN;
 	window_device_seat_event(NULL,&source,&windowdev);
-	newest=(other.event_tail+other.event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+	newest=(other->event_tail+other->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(
-		target.event_count==1&&target.events[target.event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
-		other.event_count==2&&other.events[other.event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
-		(other.events[other.event_tail].flags&WINDOW_EVENT_GLOBAL)&&
-		other.events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
-		windowdev.manager_generation==8&&other.events[newest].manager.generation==8,
+		target->event_count==1&&target->events[target->event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
+		other->event_count==2&&other->events[other->event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		other->events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
+		windowdev.manager_generation==8&&other->events[newest].manager.generation==8,
 		"keyboard focus-in updates the manager generation and publishes the focused scene state"
 	);
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT;
 	window_device_seat_event(NULL,&source,&windowdev);
-	newest=(other.event_tail+other.event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+	newest=(other->event_tail+other->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(
-		target.event_count==2&&target.events[(target.event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&
-		other.event_count==4&&other.events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
-		windowdev.manager_generation==9&&other.events[newest].manager.generation==9,
+		target->event_count==2&&target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&
+		other->event_count==4&&other->events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
+		windowdev.manager_generation==9&&other->events[newest].manager.generation==9,
 		"keyboard focus-out invalidates manager snapshots in the same event transaction"
 	);
-	target.event_tail=target.event_count=0;
-	other.event_tail=other.event_count=0;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_KEY;
 	source.input.type=EV_KEY;
 	source.input.code=KEY_A;
 	source.input.value=1;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(
-		target.event_count==1&&other.event_count==1&&
-		(target.events[target.event_tail].flags&WINDOW_EVENT_HAS_TARGET)&&
-		target.events[target.event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
-		(other.events[other.event_tail].flags&WINDOW_EVENT_GLOBAL)&&
-		other.events[other.event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
-		other.events[other.event_tail].input.input_code==KEY_A&&
-		other.events[other.event_tail].input.input_value==1,
+		target->event_count==1&&other->event_count==1&&
+		(target->events[target->event_tail].flags&WINDOW_EVENT_HAS_TARGET)&&
+		target->events[target->event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		other->events[other->event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
+		other->events[other->event_tail].input.input_code==KEY_A&&
+		other->events[other->event_tail].input.input_value==1,
 		"keyboard keys reach both the focused window and the manager global-input stream"
 	);
 	windowdev.manager=NULL;
-	other.manager=false;
-	target.event_tail=target.event_count=0;
+	other->manager=false;
+	target->event_tail=target->event_count=0;
 	for(unsigned index=0;index<=WINDOW_EVENT_QUEUE_SIZE;index++){
 		struct window_event event={
 			.version=WINDOW_ABI_VERSION,
@@ -134,14 +159,16 @@ void test_window_device_input(void){
 			.window_id=701,
 			.frame=index,
 		};
-		window_file_queue_event_data(&target,&event);
+		window_file_queue_event_data(target,&event);
 	}
-	newest=(target.event_tail+target.event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+	newest=(target->event_tail+target->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(
-		target.event_count==WINDOW_EVENT_QUEUE_SIZE&&
-		target.events[target.event_tail].frame==1&&
-		target.events[newest].frame==WINDOW_EVENT_QUEUE_SIZE&&
-		(target.events[newest].flags&WINDOW_EVENT_OVERFLOW),
+		target->event_count==WINDOW_EVENT_QUEUE_SIZE&&
+		target->events[target->event_tail].frame==1&&
+		target->events[newest].frame==WINDOW_EVENT_QUEUE_SIZE&&
+		(target->events[newest].flags&WINDOW_EVENT_OVERFLOW),
 		"window event overflow drops the oldest entry and marks the first retained recovery event"
 	);
+	free(target);
+	free(other);
 }
