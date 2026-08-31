@@ -49,6 +49,62 @@ static int gui_terminal_draw_rule(
 	return gui_canvas_fill_rect(canvas,&line,color);
 }
 
+enum gui_terminal_line_segment{
+	GUI_TERMINAL_LINE_LEFT=1U<<0,
+	GUI_TERMINAL_LINE_RIGHT=1U<<1,
+	GUI_TERMINAL_LINE_UP=1U<<2,
+	GUI_TERMINAL_LINE_DOWN=1U<<3,
+};
+
+static unsigned gui_terminal_line_segments(uint32_t code){
+	switch(code){
+	case 0x2500:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_RIGHT;
+	case 0x2502:return GUI_TERMINAL_LINE_UP|GUI_TERMINAL_LINE_DOWN;
+	case 0x250c:return GUI_TERMINAL_LINE_RIGHT|GUI_TERMINAL_LINE_DOWN;
+	case 0x2510:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_DOWN;
+	case 0x2514:return GUI_TERMINAL_LINE_RIGHT|GUI_TERMINAL_LINE_UP;
+	case 0x2518:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_UP;
+	case 0x251c:return GUI_TERMINAL_LINE_UP|GUI_TERMINAL_LINE_DOWN|GUI_TERMINAL_LINE_RIGHT;
+	case 0x2524:return GUI_TERMINAL_LINE_UP|GUI_TERMINAL_LINE_DOWN|GUI_TERMINAL_LINE_LEFT;
+	case 0x252c:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_RIGHT|GUI_TERMINAL_LINE_DOWN;
+	case 0x2534:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_RIGHT|GUI_TERMINAL_LINE_UP;
+	case 0x253c:return GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_RIGHT|
+		GUI_TERMINAL_LINE_UP|GUI_TERMINAL_LINE_DOWN;
+	default:return 0;
+	}
+}
+
+static int gui_terminal_draw_special(
+	gui_canvas*canvas,const gui_rect*rect,uint32_t code,gui_color color
+){
+	unsigned segments=gui_terminal_line_segments(code);
+	int64_t left=rect->x,right=(int64_t)rect->x+rect->width-1;
+	int64_t top=rect->y,bottom=(int64_t)rect->y+rect->height-1;
+	int64_t center_x=left+rect->width/2,center_y=top+rect->height/2;
+	gui_point center;
+	if(code>=0x23ba&&code<=0x23bd){
+		static const unsigned levels[]={1,3,7,9};
+		center_y=top+(int64_t)(rect->height-1)*levels[code-0x23ba]/9;
+		segments=GUI_TERMINAL_LINE_LEFT|GUI_TERMINAL_LINE_RIGHT;
+	}
+	if(!segments)return 0;
+	if(left<INT32_MIN||right>INT32_MAX||top<INT32_MIN||bottom>INT32_MAX)return 1;
+	center=(gui_point){(int32_t)center_x,(int32_t)center_y};
+	if((segments&GUI_TERMINAL_LINE_LEFT)&&gui_canvas_draw_line(
+		canvas,center,(gui_point){(int32_t)left,(int32_t)center_y},color
+	)<0)return -1;
+	if((segments&GUI_TERMINAL_LINE_RIGHT)&&gui_canvas_draw_line(
+		canvas,center,(gui_point){(int32_t)right,(int32_t)center_y},color
+	)<0)return -1;
+	if((segments&GUI_TERMINAL_LINE_UP)&&gui_canvas_draw_line(
+		canvas,center,(gui_point){(int32_t)center_x,(int32_t)top},color
+	)<0)return -1;
+	if((segments&GUI_TERMINAL_LINE_DOWN)&&gui_canvas_draw_line(
+		canvas,center,(gui_point){(int32_t)center_x,(int32_t)bottom},color
+	)<0)return -1;
+	return 1;
+}
+
 static int gui_terminal_draw_cell(
 	gui_canvas*canvas,const gui_terminal_cell*cell,
 	const gui_rect*rect,const gui_font*font,bool cursor
@@ -62,15 +118,19 @@ static int gui_terminal_draw_cell(
 		swap=foreground,foreground=background,background=swap;
 	if(gui_canvas_fill_rect(canvas,rect,background)<0)return -1;
 	if(cell->code!=' '&&!(cell->attributes&GUI_TERMINAL_HIDDEN)){
-		if(cell->attributes&GUI_TERMINAL_ITALIC){
-			if(gui_terminal_draw_italic(canvas,rect,font,cell->code,foreground)<0)return -1;
-		}else{
-			char text[4];
-			size_t length=gui_terminal_encode(cell->code,text);
-			if(gui_font_draw(
-				canvas,(gui_point){rect->x,rect->y},font,text,length,
-				foreground,GUI_COLOR_TRANSPARENT
-			)<0)return -1;
+		int special=gui_terminal_draw_special(canvas,rect,cell->code,foreground);
+		if(special<0)return -1;
+		if(!special){
+			if(cell->attributes&GUI_TERMINAL_ITALIC){
+				if(gui_terminal_draw_italic(canvas,rect,font,cell->code,foreground)<0)return -1;
+			}else{
+				char text[4];
+				size_t length=gui_terminal_encode(cell->code,text);
+				if(gui_font_draw(
+					canvas,(gui_point){rect->x,rect->y},font,text,length,
+					foreground,GUI_COLOR_TRANSPARENT
+				)<0)return -1;
+			}
 		}
 	}
 	if(!(cell->attributes&GUI_TERMINAL_HIDDEN)){

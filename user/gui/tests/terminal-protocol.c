@@ -481,6 +481,32 @@ static void test_special_graphics(void){
 		"terminal reset restores the default ASCII character set");
 }
 
+static void test_special_graphics_rendering(void){
+	uint8_t pixels[18*9*4];
+	gui_terminal_cell cells[3];
+	gui_terminal terminal;
+	gui_canvas canvas;
+	gui_color foreground=GUI_COLOR(229,229,229,255),pixel;
+	memset(pixels,0,sizeof(pixels));
+	check(gui_terminal_init(&terminal,cells,3,3,1)==0&&
+		gui_canvas_init(&canvas,pixels,sizeof(pixels),18,9,18*4,GUI_PIXEL_ARGB8888)==0&&
+		gui_terminal_feed(&terminal,"\033(0lqk",sizeof("\033(0lqk")-1)==0,
+		"DEC line-rendering fixture initializes");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_draw(
+		&canvas,&terminal,&(gui_rect){0,0,18,9},gui_font_builtin()
+	)==0,"DEC line-drawing cells render successfully");
+	check(gui_canvas_get_pixel(&canvas,5,4,&pixel)==0&&color_equal(pixel,foreground)&&
+		gui_canvas_get_pixel(&canvas,6,4,&pixel)==0&&color_equal(pixel,foreground)&&
+		gui_canvas_get_pixel(&canvas,11,4,&pixel)==0&&color_equal(pixel,foreground)&&
+		gui_canvas_get_pixel(&canvas,12,4,&pixel)==0&&color_equal(pixel,foreground),
+		"adjacent DEC horizontal line cells join without advance gaps");
+	check(gui_canvas_get_pixel(&canvas,3,8,&pixel)==0&&color_equal(pixel,foreground)&&
+		gui_canvas_get_pixel(&canvas,15,8,&pixel)==0&&color_equal(pixel,foreground)&&
+		gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_BLACK),
+		"DEC corners extend vertically while preserving untouched backgrounds");
+}
+
 int main(void){
 	test_osc_titles();
 	test_alternate_screens();
@@ -495,6 +521,7 @@ int main(void){
 	test_sgr_attributes();
 	test_sgr_rendering();
 	test_special_graphics();
+	test_special_graphics_rendering();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;
