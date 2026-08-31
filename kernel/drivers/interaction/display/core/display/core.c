@@ -415,6 +415,48 @@ static bool display_overlay_map(const display_device*display,const display_layer
 	return display_layer_map_area(display,layer,&local,rect);
 }
 
+static void display_overlay_merge_damage(area*dirty,bool*valid,const area*extra){
+	if(!*valid){
+		*dirty=*extra;
+		*valid=true;
+		return;
+	}
+	dirty->s.x=MIN(dirty->s.x,extra->s.x);
+	dirty->s.y=MIN(dirty->s.y,extra->s.y);
+	dirty->d.x=MAX(dirty->d.x,extra->d.x);
+	dirty->d.y=MAX(dirty->d.y,extra->d.y);
+}
+
+static bool display_overlay_damage(const display_device*display,const display_layer*layer,area*dirty){
+	area rect;
+	bool valid=false;
+	if(layer->overlay_under_valid){
+		rect=(area){
+			{layer->overlay_under_x,layer->overlay_under_y},
+			{
+				layer->overlay_under_x+(int64_t)layer->overlay_under_width,
+				layer->overlay_under_y+(int64_t)layer->overlay_under_height
+			}
+		};
+		display_overlay_merge_damage(dirty,&valid,&rect);
+	}
+	if(display_overlay_map(display,layer,&rect))
+		display_overlay_merge_damage(dirty,&valid,&rect);
+	return valid;
+}
+
+static bool display_overlay_has_peer(display_device*display,display_layer*layer){
+	bool found=false;
+	uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
+	for(display_layer*peer=display->layers;peer;peer=peer->next)
+		if(peer!=layer&&peer->registered&&peer->state.overlay){
+			found=true;
+			break;
+		}
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return found;
+}
+
 static int display_overlay_copy(
 	screen*scr,const area*rect,void*packed,size_t packed_stride,bool to_screen
 ){
@@ -595,9 +637,9 @@ static void display_overlay_end(display_device*display){
 }
 
 int display_overlay_paint(display_layer*layer){
-	int r;
-	area full,mapped;
-	area painted={{0,0},{0,0}};
+	int r,flush=0;
+	area full,mapped,dirty;
+	bool dirty_valid;
 	display_device*display;
 	if(unlikely(!display_layer_valid(layer)))RET(ENODEV);
 	display=layer->display;
@@ -606,19 +648,22 @@ int display_overlay_paint(display_layer*layer){
 		if(!display_layer_map_area(display,layer,&full,&mapped))RET(0);
 		return screen_refresh_replace(&display->screen,&mapped);
 	}
+	dirty_valid=display_overlay_damage(display,layer,&dirty);
+	/* Saved-under pixels are independent only while no other overlay can cover them. */
+	if(display_overlay_has_peer(display,layer))
+		return dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
 	if((r=display_overlay_begin(display))!=0)return r;
 	r=display_overlay_restore_one(display,layer);
-	if(!r)r=display_overlay_stamp_one(display,layer,&painted);
-	if(!r&&painted.d.x>painted.s.x&&painted.d.y>painted.s.y)
-		r=display_scanout_flush(display,&painted);
+	if(!r)r=display_overlay_stamp_one(display,layer,NULL);
+	if(dirty_valid)flush=display_scanout_flush(display,&dirty);
 	display_overlay_end(display);
-	return r;
+	return r?:flush;
 }
 
 int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 	int r;
-	area old_rect={{0,0},{0,0}},new_rect={{0,0},{0,0}};
-	bool had_old=false;
+	area dirty={{0,0},{0,0}},rect={{0,0},{0,0}};
+	bool dirty_valid=false;
 	display_device*display;
 	if(unlikely(!display_layer_valid(layer)))RET(ENODEV);
 	display=layer->display;
@@ -626,23 +671,34 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 		if((r=display_layer_set_position(layer,x,y))!=0)return r;
 		return screen_flush(&display->screen);
 	}
+	/* Recompose peers together so restore order cannot expose stale saved-under pixels. */
+	if(display_overlay_has_peer(display,layer)){
+		dirty_valid=display_overlay_damage(display,layer,&dirty);
+		if((r=display_layer_set_position(layer,x,y))!=0)return r;
+		if(display_overlay_damage(display,layer,&rect))
+			display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
+		return dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
+	}
 	if((r=display_overlay_begin(display))!=0)return r;
 	if(layer->overlay_under_valid){
-		had_old=true;
-		old_rect=(area){
+		rect=(area){
 			{layer->overlay_under_x,layer->overlay_under_y},
 			{
 				layer->overlay_under_x+(int64_t)layer->overlay_under_width,
 				layer->overlay_under_y+(int64_t)layer->overlay_under_height
 			}
 		};
+		display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
 	}
 	r=display_overlay_restore_one(display,layer);
 	if(!r)r=display_layer_set_position(layer,x,y);
-	if(!r)r=display_overlay_stamp_one(display,layer,&new_rect);
-	if(!r&&had_old)r=display_scanout_flush(display,&old_rect);
-	if(!r&&new_rect.d.x>new_rect.s.x&&new_rect.d.y>new_rect.s.y)
-		r=display_scanout_flush(display,&new_rect);
+	if(!r)r=display_overlay_stamp_one(display,layer,&rect);
+	if(!r&&rect.d.x>rect.s.x&&rect.d.y>rect.s.y)
+		display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
+	if(dirty_valid){
+		int flush=display_scanout_flush(display,&dirty);
+		if(!r)r=flush;
+	}
 	display_overlay_end(display);
 	return r;
 }
