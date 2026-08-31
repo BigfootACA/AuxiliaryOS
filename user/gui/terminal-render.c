@@ -107,14 +107,14 @@ static int gui_terminal_draw_special(
 
 static int gui_terminal_draw_cell(
 	gui_canvas*canvas,const gui_terminal_cell*cell,
-	const gui_rect*rect,const gui_font*font,bool cursor
+	const gui_rect*rect,const gui_font*font,bool cursor,bool reverse_video
 ){
 	gui_color foreground=cell->foreground,background=cell->background,swap;
 	if(cell->attributes&GUI_TERMINAL_BOLD)
 		foreground=gui_theme_blend(GUI_COLOR_WHITE,foreground,64);
 	if(cell->attributes&GUI_TERMINAL_DIM)
 		foreground=gui_theme_blend(background,foreground,128);
-	if((cell->attributes&GUI_TERMINAL_INVERSE)||cursor)
+	if(((cell->attributes&GUI_TERMINAL_INVERSE)!=0)^cursor^reverse_video)
 		swap=foreground,foreground=background,background=swap;
 	if(gui_canvas_fill_rect(canvas,rect,background)<0)return -1;
 	if(cell->code!=' '&&!(cell->attributes&GUI_TERMINAL_HIDDEN)){
@@ -147,6 +147,7 @@ int gui_terminal_draw(
 	const gui_rect*frame,const gui_font*font
 ){
 	gui_rect saved,clip;
+	gui_color frame_background;
 	uint32_t line_height;
 	int result=0;
 	if(!gui_canvas_valid(canvas)||!gui_terminal_valid(terminal)||!frame){errno=EINVAL;return -1;}
@@ -158,7 +159,9 @@ int gui_terminal_draw(
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
 	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
-	if(gui_canvas_fill_rect(canvas,frame,terminal->default_background)<0){result=-1;goto out;}
+	frame_background=terminal->reverse_video?
+		terminal->default_foreground:terminal->default_background;
+	if(gui_canvas_fill_rect(canvas,frame,frame_background)<0){result=-1;goto out;}
 	for(size_t row=0;row<terminal->rows;row++){
 		uint64_t y=(uint64_t)row*line_height;
 		if(y>=frame->height)break;
@@ -178,7 +181,8 @@ int gui_terminal_draw(
 			};
 			if(gui_terminal_draw_cell(
 				canvas,cell,&rect,font,
-				terminal->cursor_visible&&column==terminal->cursor_column&&row==terminal->cursor_row
+				terminal->cursor_visible&&column==terminal->cursor_column&&row==terminal->cursor_row,
+				terminal->reverse_video
 			)<0){
 				result=-1;
 				goto out;

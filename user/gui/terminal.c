@@ -435,7 +435,7 @@ int gui_terminal_reset(gui_terminal*terminal){
 	terminal->osc_has_command=false,terminal->osc_command_complete=false;
 	terminal->osc_overflow=false,terminal->title_changed=false;
 	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
-	terminal->application_keypad=false;
+	terminal->application_keypad=false,terminal->reverse_video=false;
 	terminal->origin_mode=false,terminal->autowrap=true;
 	terminal->insert_mode=false,terminal->wrap_pending=false;
 	terminal->saved_wrap_pending=false;
@@ -462,7 +462,8 @@ void gui_terminal_soft_reset(gui_terminal*terminal){
 	terminal->saved_foreground=terminal->default_foreground;
 	terminal->saved_background=terminal->default_background,terminal->saved_attributes=0;
 	terminal->cursor_visible=true,terminal->application_cursor_keys=false;
-	terminal->application_keypad=false,terminal->origin_mode=false;
+	terminal->application_keypad=false,terminal->reverse_video=false;
+	terminal->origin_mode=false;
 	terminal->autowrap=true,terminal->insert_mode=false,terminal->wrap_pending=false;
 	terminal->saved_origin_mode=false,terminal->saved_autowrap=true;
 	terminal->saved_wrap_pending=false;
@@ -471,7 +472,7 @@ void gui_terminal_soft_reset(gui_terminal*terminal){
 	terminal->saved_use_g1=false,terminal->last_graphic_code=0;
 	terminal->focus_reporting=false,terminal->bracketed_paste=false;
 	terminal->mouse_mode=GUI_TERMINAL_MOUSE_DISABLED,terminal->mouse_sgr=false;
-	gui_terminal_damage(terminal,0,1);
+	gui_terminal_damage(terminal,0,terminal->rows);
 }
 
 int gui_terminal_set_alternate_buffer(

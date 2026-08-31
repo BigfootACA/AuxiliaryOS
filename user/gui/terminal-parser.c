@@ -205,6 +205,12 @@ static void gui_terminal_private_mode(
 ){
 	switch(mode){
 	case 1:terminal->application_cursor_keys=enabled;break;
+	case 5:
+		if(terminal->reverse_video!=enabled){
+			terminal->reverse_video=enabled;
+			gui_terminal_damage(terminal,0,terminal->rows);
+		}
+		break;
 	case 6:
 		terminal->origin_mode=enabled;
 		gui_terminal_home_cursor(terminal);

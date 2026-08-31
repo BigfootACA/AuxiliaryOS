@@ -141,8 +141,8 @@ static void test_csi_intermediates(void){
 	check(gui_terminal_init(&terminal,cells,20,4,5)==0&&
 		gui_terminal_feed(
 			&terminal,
-			"Q\033[31;1;4m\033[4h\033[2;4r\033[?1;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0",
-			sizeof("Q\033[31;1;4m\033[4h\033[2;4r\033[?1;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0")-1
+			"Q\033[31;1;4m\033[4h\033[2;4r\033[?1;5;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0",
+			sizeof("Q\033[31;1;4m\033[4h\033[2;4r\033[?1;5;6;1000;1004;1006;2004h\033[?7;25l\033=\033(0")-1
 		)==0,"DECSTR fixture configures visible terminal state");
 	check(gui_terminal_feed(&terminal,"\033[!",sizeof("\033[!")-1)==0&&
 		terminal.csi_intermediate=='!'&&gui_terminal_feed(&terminal,"p",1)==0&&
@@ -150,7 +150,7 @@ static void test_csi_intermediates(void){
 		terminal.cursor_row==0&&terminal.scroll_top==0&&terminal.scroll_bottom==terminal.rows&&
 		!terminal.attributes&&color_equal(terminal.foreground,terminal.default_foreground)&&
 		color_equal(terminal.background,terminal.default_background)&&
-		!terminal.application_cursor_keys&&!terminal.application_keypad&&
+		!terminal.application_cursor_keys&&!terminal.application_keypad&&!terminal.reverse_video&&
 		!terminal.origin_mode&&terminal.autowrap&&!terminal.insert_mode&&terminal.cursor_visible&&
 		terminal.mouse_mode==GUI_TERMINAL_MOUSE_DISABLED&&!terminal.mouse_sgr&&
 		!terminal.focus_reporting&&!terminal.bracketed_paste&&
@@ -611,6 +611,36 @@ static void test_special_graphics_rendering(void){
 		"DEC corners extend vertically while preserving untouched backgrounds");
 }
 
+static void test_reverse_video(void){
+	uint8_t pixels[6*9*4];
+	gui_terminal_cell cells[1];
+	gui_terminal terminal;
+	gui_canvas canvas;
+	gui_color pixel;
+	memset(pixels,0,sizeof(pixels));
+	check(gui_terminal_init(&terminal,cells,1,1,1)==0&&
+		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0,
+		"reverse-video rendering fixture initializes");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_take_damage(&terminal,NULL,NULL)&&
+		gui_terminal_feed(&terminal,"\033[?5h",sizeof("\033[?5h")-1)==0&&
+		terminal.reverse_video&&gui_terminal_take_damage(&terminal,NULL,NULL)&&
+		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
+		"DECSCNM reverses existing cell and frame colors and damages the screen");
+	check(gui_terminal_feed(&terminal,"\033[7m ",sizeof("\033[7m ")-1)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&
+		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_background),
+		"cell inverse and global reverse video cancel rather than swapping twice");
+	gui_terminal_set_cursor_visible(&terminal,true);
+	check(gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
+		"the cursor remains visible by reversing an already inverted cell");
+	check(gui_terminal_feed(&terminal,"\033[?5l",sizeof("\033[?5l")-1)==0&&
+		!terminal.reverse_video,"resetting DECSCNM restores normal screen colors");
+}
+
 int main(void){
 	test_status_responses();
 	test_csi_intermediates();
@@ -628,6 +658,7 @@ int main(void){
 	test_sgr_rendering();
 	test_special_graphics();
 	test_special_graphics_rendering();
+	test_reverse_video();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
 		return 1;

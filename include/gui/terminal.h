@@ -127,6 +127,7 @@ struct gui_terminal{
 	bool cursor_visible;
 	bool application_cursor_keys;
 	bool application_keypad;
+	bool reverse_video;
 	bool origin_mode;
 	bool autowrap;
 	bool insert_mode;

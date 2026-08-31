@@ -698,11 +698,12 @@ static void test_csi_resize(void){
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
-			&app,"Q\033[?1h\033[!",sizeof("Q\033[?1h\033[!")-1
-		)==0&&terminal_app_resize_screen(&app,6,2)==0&&
+			&app,"Q\033[?1;5h\033[!",sizeof("Q\033[?1;5h\033[!")-1
+		)==0&&terminal_app_resize_screen(&app,6,2)==0&&app.screen.reverse_video&&
 		terminal_app_feed_output(&app,"pX",2)==0&&
 		gui_terminal_cell_at(&app.screen,0,0)->code=='X'&&
-		gui_terminal_cell_at(&app.screen,1,0)->code==' '&&!app.screen.application_cursor_keys,
+		gui_terminal_cell_at(&app.screen,1,0)->code==' '&&!app.screen.application_cursor_keys&&
+		!app.screen.reverse_video,
 		"resize preserves a streamed CSI intermediate until DECSTR consumes its final byte");
 	check(terminal_app_destroy(&app)==0,"CSI resize fixture tears down cleanly");
 }
