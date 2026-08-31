@@ -183,6 +183,7 @@ static void terminal_copy_parser_state(
 	destination->application_cursor_keys=source->application_cursor_keys;
 	destination->origin_mode=source->origin_mode;
 	destination->autowrap=source->autowrap;
+	destination->insert_mode=source->insert_mode;
 	destination->focus_reporting=source->focus_reporting;
 	destination->bracketed_paste=source->bracketed_paste;
 	destination->mouse_mode=source->mouse_mode;

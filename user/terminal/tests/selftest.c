@@ -489,10 +489,10 @@ static void test_scroll_region_resize(void){
 	check(terminal_app_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,5)==0&&
 		terminal_app_feed_output(
-			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h",
-			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h")-1
+			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
+			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h")-1
 		)==0&&terminal_app_resize_screen(&app,8,7)==0&&
-		app.screen.origin_mode&&app.screen.cursor_row==1&&
+		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==1&&
 		app.screen.scroll_top==1&&app.screen.scroll_bottom==4&&
 		app.screen.alternate_state.scroll_top==0&&
 		app.screen.alternate_state.scroll_bottom==3,
@@ -502,10 +502,10 @@ static void test_scroll_region_resize(void){
 	check(terminal_app_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,5)==0&&
 		terminal_app_feed_output(
-			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h",
-			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h")-1
+			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
+			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h")-1
 		)==0&&terminal_app_resize_screen(&app,8,4)==0&&
-		app.screen.origin_mode&&app.screen.cursor_row==0&&
+		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==0&&
 		app.screen.scroll_top==0&&app.screen.scroll_bottom==3&&
 		app.screen.alternate_state.scroll_top==0&&
 		app.screen.alternate_state.scroll_bottom==2,
