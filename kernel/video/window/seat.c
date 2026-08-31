@@ -186,7 +186,7 @@ void window_seat_pointer_cancel_locked(
 		);
 		(void)window_seat_batch_add(batch,&event);
 	}
-	for(unsigned index=0;index<ARRAY_SIZE(seat->sources);index++){
+	for(size_t index=0;index<seat->source_capacity;index++){
 		seat->sources[index].pressed_buttons=0;
 		seat->sources[index].button_count=0;
 	}
@@ -239,7 +239,7 @@ void window_seat_validate_targets_locked(
 		(desktop_changed||window_seat_window_info_locked(seat,seat->pointer_focus_id,&info)!=0)
 	)window_seat_pointer_leave_locked(seat,source,input,batch);
 	else if(seat->pointer_focus_valid)seat->pointer_focus_info=info;
-	for(unsigned source_index=0;source_index<ARRAY_SIZE(seat->sources);source_index++){
+	for(size_t source_index=0;source_index<seat->source_capacity;source_index++){
 		window_seat_source*current=&seat->sources[source_index];
 		if(!current->used)continue;
 		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
@@ -309,6 +309,12 @@ int window_seat_create(
 	if(result)*result=NULL;
 	if(unlikely(!compositor||!event||!result))RET(EINVAL);
 	if(unlikely(!(seat=zalloc(sizeof(*seat)))))RET(ENOMEM);
+	seat->source_capacity=WINDOW_SEAT_INITIAL_INPUTS;
+	seat->sources=zalloc(seat->source_capacity*sizeof(*seat->sources));
+	if(unlikely(!seat->sources)){
+		free(seat);
+		RET(ENOMEM);
+	}
 	seat->compositor=compositor;
 	seat->event=event;
 	seat->data=data;
@@ -325,7 +331,10 @@ int window_seat_create(
 		*result=seat;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(r)free(seat);
+	if(r){
+		free(seat->sources);
+		free(seat);
+	}
 	return r;
 }
 
@@ -342,7 +351,10 @@ int window_seat_destroy(window_seat*seat){
 		seat->registered=false;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(!r)free(seat);
+	if(!r){
+		free(seat->sources);
+		free(seat);
+	}
 	return r;
 }
 

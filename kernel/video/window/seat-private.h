@@ -11,7 +11,7 @@
 #include<kernel/video/seat.h>
 #include"window-private.h"
 
-#define WINDOW_SEAT_MAX_INPUTS 16U
+#define WINDOW_SEAT_INITIAL_INPUTS 16U
 #define WINDOW_SEAT_MAX_TOUCH_SLOTS INPUT_MT_MAX_SLOTS
 #define WINDOW_SEAT_MAX_BUTTON_EVENTS 16U
 #define WINDOW_SEAT_MAX_QUEUED_EVENTS 640U
@@ -77,7 +77,8 @@ struct window_seat{
 	window_seat_event_fn event;
 	void*data;
 	window_seat_event events[WINDOW_SEAT_MAX_QUEUED_EVENTS];
-	window_seat_source sources[WINDOW_SEAT_MAX_INPUTS];
+	window_seat_source*sources;
+	size_t source_capacity;
 	window_info keyboard_focus_info;
 	window_info pointer_focus_info;
 	window_info pointer_grab_info;
@@ -118,6 +119,7 @@ extern bool window_seat_axis_resolve(
 	const window_seat_axis*axis,int64_t*value,input_event_data*change
 );
 extern void window_seat_axis_reset(window_seat_axis*axis);
+extern int window_seat_add_input(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
 );

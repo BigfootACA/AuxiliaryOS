@@ -134,6 +134,24 @@ static bool window_seat_source_is_keyboard(const window_seat_source*source){
 		(device->kind==INPUT_DEVICE_GENERIC&&!source->direct&&!window_seat_source_is_pointer(source));
 }
 
+static void window_seat_source_init(
+	window_seat*seat,window_seat_source*source,input_dev*device
+){
+	memzero(source,sizeof(*source));
+	source->device=device;
+	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	source->multitouch=source->direct&&
+		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_Y);
+	source->used=true;
+	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
+		source->touches[slot].tracking_id=-1;
+		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
+	}
+	seat->input_count++;
+}
+
 static int window_seat_pointer_button_index(const window_seat_source*source,unsigned code){
 	if(code>=BTN_LEFT&&code<=BTN_EXTRA)return (int)(code-BTN_LEFT);
 	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_TOUCH)return 5;
@@ -143,25 +161,55 @@ static int window_seat_pointer_button_index(const window_seat_source*source,unsi
 
 static window_seat_source*window_seat_find_source_locked(window_seat*seat,input_dev*device,bool create){
 	window_seat_source*available=NULL;
-	for(unsigned index=0;index<ARRAY_SIZE(seat->sources);index++){
+	for(size_t index=0;index<seat->source_capacity;index++){
 		window_seat_source*source=&seat->sources[index];
 		if(source->used&&source->device==device)return source;
 		if(!source->used&&!available)available=source;
 	}
 	if(!create||!available)return NULL;
-	available->device=device;
-	available->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
-	available->multitouch=available->direct&&
-		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
-		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&
-		input_test_capability(device,EV_ABS,ABS_MT_POSITION_Y);
-	available->used=true;
-	for(unsigned slot=0;slot<ARRAY_SIZE(available->touches);slot++){
-		available->touches[slot].tracking_id=-1;
-		available->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
-	}
-	seat->input_count++;
+	window_seat_source_init(seat,available,device);
 	return available;
+}
+
+int window_seat_add_input(window_seat*seat,input_dev*device){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_source*replacement=NULL,*retired=NULL;
+	size_t replacement_capacity=0;
+	uintn_t flags;
+	int r;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	for(;;){
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+		else if(window_seat_find_source_locked(seat,device,false))r=0;
+		else if(seat->input_count<seat->source_capacity){
+			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
+		}else if(unlikely(seat->input_count==UINT_MAX))r=EOVERFLOW;
+		else if(replacement&&replacement_capacity>seat->source_capacity){
+			memcpy(replacement,seat->sources,seat->source_capacity*sizeof(*replacement));
+			retired=seat->sources;
+			seat->sources=replacement;
+			seat->source_capacity=replacement_capacity;
+			replacement=NULL;
+			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
+		}else r=EAGAIN;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		free(retired);
+		retired=NULL;
+		if(r!=EAGAIN){
+			free(replacement);
+			return r;
+		}
+		free(replacement);
+		replacement=NULL;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		replacement_capacity=seat->source_capacity?:WINDOW_SEAT_INITIAL_INPUTS;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		if(replacement_capacity>SIZE_MAX/2U)RET(EOVERFLOW);
+		replacement_capacity*=2U;
+		if(replacement_capacity>SIZE_MAX/sizeof(*replacement))RET(EOVERFLOW);
+		if(unlikely(!(replacement=zalloc(replacement_capacity*sizeof(*replacement)))))RET(ENOMEM);
+	}
 }
 
 static void window_seat_touch_event_locked(
@@ -641,7 +689,7 @@ int window_seat_shutdown(window_seat*seat){
 		window_seat_focus_locked(seat,NULL,NULL,NULL,&batch);
 		window_seat_pointer_cancel_locked(seat,NULL,NULL,&batch);
 		window_seat_pointer_leave_locked(seat,NULL,NULL,&batch);
-		for(unsigned index=0;index<ARRAY_SIZE(seat->sources);index++){
+		for(size_t index=0;index<seat->source_capacity;index++){
 			window_seat_source*source=&seat->sources[index];
 			if(!source->used)continue;
 			window_seat_source_reset_locked(seat,source,NULL,&batch);
