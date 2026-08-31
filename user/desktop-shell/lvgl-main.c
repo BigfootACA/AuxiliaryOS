@@ -2720,6 +2720,11 @@ static void shell_refresh_shade(shell_state*state){
 	state->shade_list=list;
 	for(size_t index=0;index<state->notifications.count;index++){
 		lv_obj_t*card,*header,*title,*body,*close;
+		const lv_image_dsc_t*icon=shell_icon_for_notification(
+			state->notifications.items[index].icon,
+			state->notifications.items[index].app_icon,
+			state->notifications.items[index].app
+		);
 		card=lv_obj_create(list);
 		state->shade_notification_cards[index]=card;
 		lv_obj_set_width(card,LV_PCT(100));
@@ -2740,6 +2745,12 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_set_flex_align(
 			header,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 		);
+		if(icon){
+			lv_obj_t*image=lv_image_create(header);
+			lv_image_set_src(image,icon);
+			lv_obj_set_size(image,24,24);
+			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+		}
 		title=lv_label_create(header);
 		lv_label_set_text(title,state->notifications.items[index].title);
 		lv_label_set_long_mode(title,LV_LABEL_LONG_WRAP);

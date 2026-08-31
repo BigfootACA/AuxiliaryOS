@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"notification-private.h"
+#include"../desktop-shell/icons.h"
 #include<gui/lvgl-window.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -148,21 +149,35 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
 		lv_obj_t*card,*title,*body,*close_btn;
+		const lv_image_dsc_t*icon;
 		char heading[160];
+		int32_t heading_x=10;
 		if(item->message.output!=output->index)continue;
 		if(matched++<start)continue;
 		card=lv_obj_create(list);
 		lv_obj_set_size(card,(int32_t)width,(int32_t)NOTIFICATION_CARD_HEIGHT);
 		lv_obj_set_style_bg_color(card,lv_color_hex(0x2b3340),0);
 		lv_obj_set_style_radius(card,6,0);
-			snprintf(
-				heading,sizeof(heading),"%s - %s",
+		icon=shell_icon_for_notification(
+			item->message.icon,item->message.app_icon,item->message.app
+		);
+		if(icon){
+			lv_obj_t*image=lv_image_create(card);
+			lv_image_set_src(image,icon);
+			lv_obj_align(image,LV_ALIGN_TOP_LEFT,10,8);
+			heading_x=42;
+		}
+		snprintf(
+			heading,sizeof(heading),"%s - %s",
 			item->message.app[0]?item->message.app:"app",
 			item->message.title[0]?item->message.title:"Notification"
 		);
 		title=lv_label_create(card);
 		lv_label_set_text(title,heading);
-		lv_obj_align(title,LV_ALIGN_TOP_LEFT,10,8);
+		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+		lv_obj_set_width(title,width>(uint32_t)heading_x+42U?
+			(int32_t)width-heading_x-42:0);
+		lv_obj_align(title,LV_ALIGN_TOP_LEFT,heading_x,8);
 		body=lv_label_create(card);
 		lv_label_set_text(body,item->message.body[0]?item->message.body:"");
 		lv_obj_align(body,LV_ALIGN_TOP_LEFT,10,32);

@@ -14,6 +14,7 @@ target-flags-user-notification += \
 target-user-notification-daemon += $(O)/user/notification/daemon-main.c.o
 target-user-notification-daemon += $(O)/user/notification/daemon.c.o
 target-user-notification-daemon += $(O)/user/notification/window-lvgl.c.o
+target-user-notification-daemon += $(O)/user/desktop-shell/icons.c.o
 target-user-notification-daemon += $(target-user-notification-ui)
 target-user-notification-daemon += $(O)/user/libgui.so
 target-user-notification-daemon += $(O)/user/gui/accessibility.c.o

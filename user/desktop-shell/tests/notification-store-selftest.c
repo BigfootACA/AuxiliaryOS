@@ -33,6 +33,8 @@ int main(void){
 	bool changed=false;
 	initial[0]=summary(2,200,"Newer"),initial[1]=summary(1,100,"Older");
 	update[0]=summary(3,300,"Newest"),update[1]=summary(2,250,"Updated");
+	strlcpy(initial[0].icon,"terminal",sizeof(initial[0].icon));
+	strlcpy(initial[0].app_icon,"utilities-terminal",sizeof(initial[0].app_icon));
 	initial[0].action_count=1;
 	strlcpy(initial[0].actions[0].name,"open",sizeof(initial[0].actions[0].name));
 	strlcpy(initial[0].actions[0].label,"Open",sizeof(initial[0].actions[0].label));
@@ -44,7 +46,9 @@ int main(void){
 		&store,initial,2,&changed
 	)==0&&changed&&store.count==2&&store.items[0].id==2&&store.items[1].id==1&&
 		store.items[0].action_count==1&&
-		!strcmp(store.items[0].actions[0].name,"open"),
+		!strcmp(store.items[0].actions[0].name,"open")&&
+		!strcmp(store.items[0].icon,"terminal")&&
+		!strcmp(store.items[0].app_icon,"utilities-terminal"),
 		"initial daemon snapshot preserves newest-first order");
 	check(desktop_shell_notification_store_merge(
 		&store,initial,2,&changed
@@ -54,6 +58,11 @@ int main(void){
 		&store,initial,2,&changed
 	)==0&&changed&&!strcmp(store.items[0].actions[0].label,"Open now"),
 		"changed action labels update the stored notification");
+	strlcpy(initial[0].icon,"settings",sizeof(initial[0].icon));
+	check(desktop_shell_notification_store_merge(
+		&store,initial,2,&changed
+	)==0&&changed&&!strcmp(store.items[0].icon,"settings"),
+		"changed icon metadata updates the stored notification");
 	update[0].action_count=NOTIFICATION_ACTION_MAX+1U;
 	errno=0;
 	check(desktop_shell_notification_store_merge(

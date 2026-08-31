@@ -626,14 +626,38 @@ static const lv_image_dsc_t shell_icon_image={
 	.data=shell_icon_image_map,
 };
 
-const lv_image_dsc_t *shell_icon_for_program(const char *program){
-	if(!program)return NULL;
-	if(!strcmp(program,"/bin/terminal"))return &shell_icon_terminal;
-	if(!strcmp(program,"/bin/file-manager"))return &shell_icon_files;
-	if(!strcmp(program,"/bin/settings"))return &shell_icon_settings;
-	if(!strcmp(program,"/bin/system-monitor"))return &shell_icon_monitor;
-	if(!strcmp(program,"/bin/text-editor"))return &shell_icon_editor;
-	if(!strcmp(program,"/bin/calculator"))return &shell_icon_calc;
-	if(!strcmp(program,"/bin/image-viewer"))return &shell_icon_image;
+const lv_image_dsc_t *shell_icon_for_name(const char *name){
+	const char *key;
+	if(!name||!name[0])return NULL;
+	key=strrchr(name,'/');
+	key=key?key+1:name;
+	if(!strcmp(key,"terminal")||!strcmp(key,"utilities-terminal"))
+		return &shell_icon_terminal;
+	if(!strcmp(key,"file-manager")||!strcmp(key,"files")||
+		!strcmp(key,"folder")||!strcmp(key,"system-file-manager"))
+		return &shell_icon_files;
+	if(!strcmp(key,"settings")||!strcmp(key,"preferences-system"))
+		return &shell_icon_settings;
+	if(!strcmp(key,"system-monitor")||!strcmp(key,"utilities-system-monitor"))
+		return &shell_icon_monitor;
+	if(!strcmp(key,"text-editor")||!strcmp(key,"accessories-text-editor"))
+		return &shell_icon_editor;
+	if(!strcmp(key,"calculator")||!strcmp(key,"accessories-calculator"))
+		return &shell_icon_calc;
+	if(!strcmp(key,"image-viewer")||!strcmp(key,"image-x-generic")||
+		!strcmp(key,"applications-graphics"))return &shell_icon_image;
 	return NULL;
+}
+
+const lv_image_dsc_t *shell_icon_for_program(const char *program){
+	return shell_icon_for_name(program);
+}
+
+const lv_image_dsc_t *shell_icon_for_notification(
+	const char *icon,const char *app_icon,const char *app
+){
+	const lv_image_dsc_t *result=shell_icon_for_name(icon);
+	if(!result)result=shell_icon_for_name(app_icon);
+	if(!result)result=shell_icon_for_name(app);
+	return result;
 }

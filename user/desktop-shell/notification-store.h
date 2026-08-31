@@ -22,6 +22,8 @@ struct desktop_shell_notification{
 	char title[NOTIFICATION_TITLE_MAX+1];
 	char body[NOTIFICATION_BODY_MAX+1];
 	char app[NOTIFICATION_APP_MAX+1];
+	char icon[NOTIFICATION_ICON_MAX+1];
+	char app_icon[NOTIFICATION_ICON_MAX+1];
 	notification_action actions[NOTIFICATION_ACTION_MAX];
 };
 

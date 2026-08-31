@@ -16,6 +16,8 @@ static void desktop_shell_notification_copy(
 	strlcpy(destination->title,source->title,sizeof(destination->title));
 	strlcpy(destination->body,source->body,sizeof(destination->body));
 	strlcpy(destination->app,source->app,sizeof(destination->app));
+	strlcpy(destination->icon,source->icon,sizeof(destination->icon));
+	strlcpy(destination->app_icon,source->app_icon,sizeof(destination->app_icon));
 	memcpy(destination->actions,source->actions,sizeof(destination->actions));
 }
 
@@ -27,7 +29,8 @@ static bool desktop_shell_notification_equal(
 		left->flags!=right->flags||left->urgency!=right->urgency||
 		left->action_count!=right->action_count||
 		strcmp(left->title,right->title)||strcmp(left->body,right->body)||
-		strcmp(left->app,right->app))return false;
+		strcmp(left->app,right->app)||strcmp(left->icon,right->icon)||
+		strcmp(left->app_icon,right->app_icon))return false;
 	for(uint32_t index=0;index<left->action_count;index++)
 		if(strcmp(left->actions[index].name,right->actions[index].name)||
 			strcmp(left->actions[index].label,right->actions[index].label))return false;
