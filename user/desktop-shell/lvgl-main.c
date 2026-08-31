@@ -2158,6 +2158,22 @@ static int shell_snap_active(shell_state*state,bool right){
 	);
 }
 
+static int shell_restore_or_minimize_active(shell_state*state){
+	uint32_t id;
+	bool minimized;
+	if(!state){errno=EINVAL;return -1;}
+	if(!(id=state->active_window_id))return 0;
+	if(gui_wm_client_restore_or_minimize(
+		state->socket_path,id,&minimized
+	)<0)return -1;
+	if(!minimized)return 0;
+	state->active_window_id=0;
+	state->active_title[0]=0;
+	state->task_page_follow_active=false;
+	shell_chrome_dirty=true;
+	return 0;
+}
+
 static void shell_nav_back(lv_event_t*event){
 	(void)event;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
@@ -2373,6 +2389,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			if(code==KEY_LEFT||code==KEY_RIGHT)
 				return shell_snap_active(state,code==KEY_RIGHT);
 			if(code==KEY_UP)return shell_toggle_maximize_active(state);
+			if(code==KEY_DOWN)return shell_restore_or_minimize_active(state);
 		}
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&code>=KEY_F1&&code<=KEY_F8){
 			size_t desktop=(size_t)(code-KEY_F1);
