@@ -62,7 +62,7 @@ static int calculator_window_open(calculator_app*app){
 }
 
 int calculator_app_init(calculator_app*app,const calculator_config*config){
-	if(!app||!config||config->output>=WINDOW_DEVICE_MAX){errno=EINVAL;return -1;}
+	if(!app||!config||config->output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(app,0,sizeof(*app));
 	calculator_model_init(&app->model);
 	gui_theme_default(&app->theme);

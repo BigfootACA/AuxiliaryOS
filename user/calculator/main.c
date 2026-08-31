@@ -51,7 +51,7 @@ static int calculator_parse_options(
 	int option;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(calculator_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&config->output)<0)return -1;
+		if(calculator_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&config->output)<0)return -1;
 		break;
 	case CALCULATOR_OPT_ONCE:*once=true;break;
 	case 'h':calculator_usage(argv[0]);return 1;

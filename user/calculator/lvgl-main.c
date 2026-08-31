@@ -179,7 +179,7 @@ int main(int argc,char**argv){
 	shell_prefs prefs;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(calculator_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&host.output)<0){
+		if(calculator_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){
 			calculator_usage(argv[0]);
 			return 2;
 		}

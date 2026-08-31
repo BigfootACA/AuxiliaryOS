@@ -103,6 +103,23 @@ static void calculator_test_layout(void){
 	);
 }
 
+static void calculator_test_output_indices(void){
+	calculator_config config={.output=WINDOW_OUTPUT_INDEX_MAX};
+	static calculator_app app;
+
+	calculator_test_check(
+		calculator_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
+		"accept the maximum usable output index"
+	);
+	calculator_test_check(calculator_app_destroy(&app)==0,"destroy an unopen calculator application");
+	config.output=UINT32_MAX;
+	errno=0;
+	calculator_test_check(
+		calculator_app_init(&app,&config)<0&&errno==EINVAL,
+		"reject the reserved output index sentinel"
+	);
+}
+
 static void calculator_test_window_reset(calculator_window_mock*mock){
 	memset(mock,0,sizeof(*mock));
 	mock->caps=(struct window_ioctl_caps){
@@ -328,6 +345,7 @@ static void calculator_test_events(void){
 int main(void){
 	calculator_test_model();
 	calculator_test_layout();
+	calculator_test_output_indices();
 	calculator_test_events();
 	printf(
 		"calculator selftest: %u failures\n",calculator_test_failures
