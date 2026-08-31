@@ -26,6 +26,16 @@ static void terminal_fill_cells(
 	for(size_t index=0;index<count;index++)cells[index]=value;
 }
 
+static void terminal_history_push(terminal_app*app,const gui_terminal_cell*row);
+
+static void terminal_capture_scrollback(
+	void*opaque,const gui_terminal*screen,const gui_terminal_cell*row
+){
+	terminal_app*app=opaque;
+	if(screen==&app->screen&&!screen->alternate_active)
+		terminal_history_push(app,row);
+}
+
 static const gui_terminal_cell*terminal_history_row(
 	const terminal_app*app,size_t offset
 ){
@@ -46,13 +56,6 @@ static void terminal_history_append_to(
 	destination=cells+row*columns;
 	terminal_fill_cells(destination,columns,blank);
 	memcpy(destination,source,copy*sizeof(*destination));
-}
-
-static void terminal_copy_live_row(
-	const terminal_app*app,size_t row,gui_terminal_cell*destination
-){
-	for(size_t column=0;column<app->screen.columns;column++)
-		destination[column]=*gui_terminal_cell_at(&app->screen,column,row);
 }
 
 static gui_terminal_buffer_state terminal_buffer_state(
@@ -203,6 +206,7 @@ static void terminal_copy_parser_state(
 		sizeof(destination->csi_parameters)
 	);
 	destination->csi_private=source->csi_private;
+	destination->last_graphic_code=source->last_graphic_code;
 	destination->osc_command=source->osc_command;
 	destination->osc_length=source->osc_length;
 	memcpy(destination->osc_buffer,source->osc_buffer,sizeof(destination->osc_buffer));
@@ -269,6 +273,7 @@ int terminal_app_resize_screen(
 		(history_cells&&!(new_history=malloc(history_cells*sizeof(*new_history)))))goto fail;
 	if(gui_terminal_init(&next,new_cells,cell_count,columns,rows)<0)goto fail;
 	if(gui_terminal_set_alternate_buffer(&next,new_alternate,cell_count)<0)goto fail;
+	if(gui_terminal_set_scrollback_handler(&next,terminal_capture_scrollback,app)<0)goto fail;
 	blank=terminal_blank_cell(&next);
 	history_sequence=app->history_sequence;
 	if(app->screen_cells){
@@ -336,7 +341,6 @@ static void terminal_history_push(terminal_app*app,const gui_terminal_cell*row){
 	app->history_sequence++;
 	if(app->view_offset<app->history_count&&app->view_offset)app->view_offset++;
 	if(app->view_offset>app->history_count)app->view_offset=app->history_count;
-	if(!terminal_selection_available(app))terminal_app_selection_cancel(app);
 }
 
 static int terminal_apply_title(terminal_app*app){
@@ -357,28 +361,15 @@ int terminal_app_feed_output(
 	const uint8_t*bytes=data;
 	if(!app||!app->screen_cells||(!data&&length)){errno=EINVAL;return -1;}
 	for(size_t index=0;index<length;index++){
-		uint64_t scroll_sequence=app->screen.scroll_sequence,scrolled;
-		size_t delta;
 		bool alternate=app->screen.alternate_active;
-		bool snapshot=!alternate&&!app->screen.scroll_top&&
-			app->screen.scroll_bottom==app->screen.rows&&
-			(bytes[index]=='\n'||bytes[index]=='D'||bytes[index]=='E'||
-			bytes[index]=='S'||(bytes[index]>=0x20&&
-			app->screen.cursor_column+1==app->screen.columns));
-		if(snapshot)for(size_t row=0;row<app->screen.rows;row++)
-			terminal_copy_live_row(app,row,app->view_cells+row*app->screen.columns);
+		uint64_t history_sequence=app->history_sequence;
 		if(gui_terminal_feed(&app->screen,bytes+index,1)<0)return -1;
 		if(alternate!=app->screen.alternate_active){
 			app->view_offset=0;
 			terminal_app_selection_cancel(app);
 		}
-		if(snapshot&&!app->screen.alternate_active&&app->screen.rows>1){
-			scrolled=app->screen.scroll_sequence-scroll_sequence;
-			delta=scrolled>app->screen.rows?app->screen.rows:(size_t)scrolled;
-			for(size_t row=0;row<delta;row++)terminal_history_push(
-				app,app->view_cells+row*app->screen.columns
-			);
-		}
+		if(history_sequence!=app->history_sequence&&!terminal_selection_available(app))
+			terminal_app_selection_cancel(app);
 		if(terminal_apply_title(app)<0)return -1;
 	}
 	if(length)app->dirty=true;

@@ -540,6 +540,58 @@ static void test_index_scrollback(void){
 	check(terminal_app_destroy(&app)==0,"IND scrollback fixture tears down cleanly");
 }
 
+static void test_bulk_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*first,*second;
+	config.columns=4,config.rows=3,config.scrollback_rows=8;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,3)==0&&
+		terminal_app_feed_output(
+			&app,"A\033[2;1HB\033[3;1HC\033[2S",
+			sizeof("A\033[2;1HB\033[3;1HC\033[2S")-1
+		)==0&&app.history_count==2&&app.screen.scroll_sequence==2,
+		"a multi-row terminal operation contributes every displaced row to scrollback");
+	first=terminal_line_at(&app,0),second=terminal_line_at(&app,1);
+	check(first&&second&&first->code=='A'&&second->code=='B'&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='C',
+		"scrollback callbacks retain displaced rows in logical order");
+	check(terminal_app_destroy(&app)==0,"bulk scrollback fixture tears down cleanly");
+}
+
+static void test_repeat_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	const gui_terminal_cell*first,*second;
+	config.columns=4,config.rows=2,config.scrollback_rows=8;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,2)==0&&terminal_app_feed_output(&app,"Z",1)==0&&
+		terminal_app_resize_screen(&app,6,2)==0&&
+		terminal_app_feed_output(&app,"\033[2b",sizeof("\033[2b")-1)==0&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='Z'&&
+		gui_terminal_cell_at(&app.screen,1,0)->code=='Z'&&
+		gui_terminal_cell_at(&app.screen,2,0)->code=='Z',
+		"screen resize preserves the preceding graphic used by REP");
+	check(terminal_app_destroy(&app)==0,"REP resize fixture tears down cleanly");
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,4,2)==0&&
+		terminal_app_feed_output(
+			&app,"TOP\033[2;1HX\033[8b",sizeof("TOP\033[2;1HX\033[8b")-1
+		)==0&&app.history_count==2&&app.screen.scroll_sequence==2,
+		"one REP operation records each automatic-wrap scroll");
+	first=terminal_line_at(&app,0),second=terminal_line_at(&app,1);
+	check(first&&second&&first->code=='T'&&second->code=='X'&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='X'&&
+		gui_terminal_cell_at(&app.screen,0,1)->code=='X',
+		"REP scrollback retains the original and repeated displaced rows");
+	check(terminal_app_destroy(&app)==0,"REP scrollback fixture tears down cleanly");
+}
+
 static void test_delayed_wrap_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -871,6 +923,8 @@ int main(void){
 	test_scrollback_and_selection();
 	test_scroll_region_resize();
 	test_index_scrollback();
+	test_bulk_scrollback();
+	test_repeat_scrollback();
 	test_delayed_wrap_scrollback();
 	test_tab_stop_resize();
 	test_runtime();
