@@ -27,6 +27,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/session-menu.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
 target-user-desktop-shell += $(O)/user/notification/protocol.c.o
 target-user-desktop-shell += $(O)/user/notification/transport.c.o
@@ -52,6 +53,12 @@ target-flags-user-desktop-shell-wallpaper.c.o += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 target-flags-user-desktop-shell-lock.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-flags-user-desktop-shell-session-menu.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
