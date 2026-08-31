@@ -382,6 +382,59 @@ static void test_snap_placement(void){
 		"snap placement rejects a half workspace that cannot fit the minimum decorated content area");
 }
 
+static void test_drag_edge_placement(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+	};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=801;
+	state.output_height=600;
+	check(wm_frame_snap_at_edge(
+		&state,&frame,WM_EDGE_SNAP_THRESHOLD,WM_EDGE_SNAP_THRESHOLD
+	)==0&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
+		"drag placement ignores the first coordinate outside both edge thresholds");
+	check(wm_frame_snap_at_edge(&state,&frame,15,200)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_LEFT&&frame.client_x==0&&
+		frame.client_width==392,
+		"drag placement snaps the floating window at the left output edge");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"left edge placement restores before the next drag transaction");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,800,200)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.client_x==400&&
+		frame.client_width==393,
+		"right edge placement retains the odd output-width remainder");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"right edge placement restores before the top-edge transaction");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,0,0)==1&&mock.count==4&&
+		frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
+		frame.client_width==793&&frame.client_height==524,
+		"top edge placement takes priority over snapping at an output corner");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"top edge placement restores before layout policy checks");
+	memset(&mock,0,sizeof(mock));
+	state.mobile_layout=true;
+	check(wm_frame_snap_at_edge(&state,&frame,0,0)==0&&!mock.count&&
+		!frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE,
+		"mobile layout ignores desktop drag placement edges");
+	state.mobile_layout=false;
+	state.output_width=200;
+	errno=0;
+	check(wm_frame_snap_at_edge(&state,&frame,0,200)<0&&errno==ENOSPC&&
+		!mock.count&&!frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE,
+		"drag placement preserves floating state when an edge workspace is too small");
+}
+
 static void test_maximize_rollback(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -436,6 +489,7 @@ int main(void){
 	test_border_input();
 	test_decorated_maximize();
 	test_snap_placement();
+	test_drag_edge_placement();
 	test_maximize_rollback();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
