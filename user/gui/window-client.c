@@ -478,11 +478,12 @@ int gui_window_client_wait_event(
 }
 
 static int gui_window_client_desktop_ioctl(
-	gui_window_client*client,unsigned long action,uint32_t id,
+	gui_window_client*client,unsigned long action,uint32_t flags,uint32_t id,
 	struct window_ioctl_desktop*desktop
 ){
 	struct window_ioctl_desktop request={
 		.version=WINDOW_ABI_VERSION,
+		.flags=flags,
 		.id=id,
 	};
 	if(gui_window_client_ioctl(client,action,&request)<0)return -1;
@@ -494,28 +495,37 @@ static int gui_window_client_desktop_ioctl(
 int gui_window_client_desktop_create(
 	gui_window_client*client,uint32_t requested,struct window_ioctl_desktop*desktop
 ){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_CREATE,requested,desktop);
+	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_CREATE,0,requested,desktop);
 }
 
 int gui_window_client_desktop_destroy(gui_window_client*client,uint32_t id){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_DESTROY,id,NULL);
+	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_DESTROY,0,id,NULL);
 }
 
 int gui_window_client_desktop_get(
 	gui_window_client*client,uint32_t id,struct window_ioctl_desktop*desktop
 ){
 	if(!desktop){errno=EINVAL;return -1;}
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_GET,id,desktop);
+	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_GET,0,id,desktop);
+}
+
+int gui_window_client_desktop_get_index(
+	gui_window_client*client,uint32_t index,struct window_ioctl_desktop*desktop
+){
+	if(!desktop){errno=EINVAL;return -1;}
+	return gui_window_client_desktop_ioctl(
+		client,WINDOW_IOC_DESKTOP_GET,WINDOW_DESKTOP_QUERY_BY_INDEX,index,desktop
+	);
 }
 
 int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_ACTIVATE,id,NULL);
+	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_ACTIVATE,0,id,NULL);
 }
 
 int gui_window_client_set_desktop(gui_window_client*client,uint32_t id){
 	int result;
 	if(gui_window_client_require_window(client)<0)return -1;
-	result=gui_window_client_desktop_ioctl(client,WINDOW_IOC_SET_DESKTOP,id,NULL);
+	result=gui_window_client_desktop_ioctl(client,WINDOW_IOC_SET_DESKTOP,0,id,NULL);
 	if(!result)client->info_valid=false;
 	return result;
 }

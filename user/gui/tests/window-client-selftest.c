@@ -127,6 +127,11 @@ static int mock_desktop(
 		desktop->id=desktop->id==WINDOW_UAPI_ID_AUTO?7:desktop->id;
 		desktop->generation=3,desktop->active=0;
 	}else if(action==WINDOW_IOC_DESKTOP_GET){
+		if(desktop->flags&WINDOW_DESKTOP_QUERY_BY_INDEX){
+			static const uint32_t ids[]={0,7,42};
+			if(desktop->id>=ARRAY_SIZE(ids)){errno=ENOENT;return -1;}
+			desktop->id=ids[desktop->id];
+		}
 		desktop->window_count=2,desktop->generation=4,desktop->active=1;
 	}
 	return 0;
@@ -518,6 +523,11 @@ static void test_controls(gui_window_client*client){
 	check(gui_window_client_desktop_create(client,WINDOW_UAPI_ID_AUTO,&desktop)==0&&desktop.id==7&&
 		gui_window_client_desktop_get(client,desktop.id,&desktop)==0&&desktop.window_count==2&&desktop.active,
 		"desktop create and query return versioned desktop state");
+	check(gui_window_client_desktop_get_index(client,2,&desktop)==0&&desktop.id==42&&
+		mock.last_desktop.flags==WINDOW_DESKTOP_QUERY_BY_INDEX&&mock.last_desktop.id==2,
+		"desktop index query returns the enumerated desktop identifier");
+	check(gui_window_client_desktop_get_index(client,3,&desktop)<0&&errno==ENOENT,
+		"desktop index query reports the end of the compositor registry");
 	check(gui_window_client_desktop_activate(client,desktop.id)==0&&
 		gui_window_client_set_desktop(client,desktop.id)==0&&
 		gui_window_client_desktop_destroy(client,desktop.id)==0,

@@ -130,6 +130,9 @@ extern int gui_window_client_desktop_destroy(gui_window_client*client,uint32_t i
 extern int gui_window_client_desktop_get(
 	gui_window_client*client,uint32_t id,struct window_ioctl_desktop*desktop
 );
+extern int gui_window_client_desktop_get_index(
+	gui_window_client*client,uint32_t index,struct window_ioctl_desktop*desktop
+);
 extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_title(gui_window_client*client,const char*title);
