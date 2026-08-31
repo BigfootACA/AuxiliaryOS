@@ -33,20 +33,40 @@ int main(void){
 	bool changed=false;
 	initial[0]=summary(2,200,"Newer"),initial[1]=summary(1,100,"Older");
 	update[0]=summary(3,300,"Newest"),update[1]=summary(2,250,"Updated");
+	initial[0].action_count=1;
+	strlcpy(initial[0].actions[0].name,"open",sizeof(initial[0].actions[0].name));
+	strlcpy(initial[0].actions[0].label,"Open",sizeof(initial[0].actions[0].label));
+	initial[1].action_count=1;
+	strlcpy(initial[1].actions[0].name,"archive",sizeof(initial[1].actions[0].name));
+	strlcpy(initial[1].actions[0].label,"Archive",sizeof(initial[1].actions[0].label));
 	desktop_shell_notification_store_init(&store);
 	check(desktop_shell_notification_store_merge(
 		&store,initial,2,&changed
-	)==0&&changed&&store.count==2&&store.items[0].id==2&&store.items[1].id==1,
+	)==0&&changed&&store.count==2&&store.items[0].id==2&&store.items[1].id==1&&
+		store.items[0].action_count==1&&
+		!strcmp(store.items[0].actions[0].name,"open"),
 		"initial daemon snapshot preserves newest-first order");
 	check(desktop_shell_notification_store_merge(
 		&store,initial,2,&changed
 	)==0&&!changed,"an identical daemon snapshot does not redraw the shade");
+	strlcpy(initial[0].actions[0].label,"Open now",sizeof(initial[0].actions[0].label));
+	check(desktop_shell_notification_store_merge(
+		&store,initial,2,&changed
+	)==0&&changed&&!strcmp(store.items[0].actions[0].label,"Open now"),
+		"changed action labels update the stored notification");
+	update[0].action_count=NOTIFICATION_ACTION_MAX+1U;
+	errno=0;
+	check(desktop_shell_notification_store_merge(
+		&store,update,2,&changed
+	)<0&&errno==EINVAL&&store.count==2&&store.items[0].id==2,
+		"out-of-range action metadata is rejected without changing the store");
+	update[0].action_count=0;
 	check(desktop_shell_notification_store_merge(
 		&store,update,2,&changed
 	)==0&&changed&&store.count==3&&store.items[0].id==3&&
 		store.items[1].id==2&&!strcmp(store.items[1].title,"Updated")&&
-		store.items[2].id==1,
-		"new and replaced notifications merge ahead of expired local history");
+		store.items[2].id==1&&!store.items[2].action_count,
+		"new notifications merge ahead of history and expired actions are removed");
 	check(desktop_shell_notification_store_dismiss(&store,2)==1&&
 		store.count==2&&store.items[0].id==3&&store.items[1].id==1,
 		"dismissal compacts notification history without changing its order");

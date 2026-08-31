@@ -112,7 +112,7 @@ static int production_accessibility_add_internal(
 	if((int)description->command_action<0||
 		description->command_action>GUI_ACCESSIBILITY_ACTION_COUNT||
 		(int)description->command.kind<DESKTOP_SHELL_PRODUCTION_COMMAND_NONE||
-		description->command.kind>DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION||
+		description->command.kind>DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION||
 		(description->command_action<GUI_ACCESSIBILITY_ACTION_COUNT&&
 		 !(description->actions&GUI_ACCESSIBILITY_ACTION_BIT(description->command_action)))||
 		(description->command.kind==DESKTOP_SHELL_PRODUCTION_COMMAND_NONE&&
@@ -383,4 +383,11 @@ uint64_t desktop_shell_production_accessibility_task_id(uint32_t id){
 
 uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id){
 	return DESKTOP_SHELL_PRODUCTION_TASK_CLOSE_BASE+(uint64_t)id;
+}
+
+uint64_t desktop_shell_production_accessibility_notification_action_id(
+	uint32_t id,uint32_t action_index
+){
+	return DESKTOP_SHELL_PRODUCTION_NOTIFICATION_ACTION_BASE+
+		((uint64_t)id<<8)+action_index;
 }

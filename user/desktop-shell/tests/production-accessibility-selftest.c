@@ -74,11 +74,21 @@ static void test_main_surface(void){
 		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
 		&description
 	)==0,"application identity remains tied to the registry index");
+	description=button_node(
+		desktop_shell_production_accessibility_notification_action_id(55,2),
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,"Open",
+		DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
+		((uint64_t)55<<32)|2U
+	);
+	check(desktop_shell_production_accessibility_add(
+		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+		&description
+	)==0,"notification action identity remains tied to its notification ID");
 	tree=desktop_shell_production_accessibility_tree(
 		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN
 	);
 	node=gui_accessibility_find(tree,DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID);
-	check(tree&&tree->count==5&&node&&node->value_length==4&&
+	check(tree&&tree->count==6&&node&&node->value_length==4&&
 		!memcmp(node->value,"term",4),
 		"production tree owns the published query text");
 	check(desktop_shell_production_accessibility_perform(
@@ -95,6 +105,13 @@ static void test_main_surface(void){
 	)==1&&command.kind==DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP&&
 		command.value==63,
 		"application activation preserves its global registry index");
+	check(desktop_shell_production_accessibility_perform(
+		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+		desktop_shell_production_accessibility_notification_action_id(55,2),
+		GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,&command
+	)==1&&command.kind==DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION&&
+		command.value==(((uint64_t)55<<32)|2U),
+		"notification action activation preserves its notification ID and index");
 	test_accessibility.surfaces[
 		DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN
 	].snapshot_generation=9;

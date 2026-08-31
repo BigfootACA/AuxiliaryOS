@@ -93,6 +93,11 @@ typedef struct shell_launcher_layout{
 	gui_rect next;
 }shell_launcher_layout;
 
+typedef struct shell_notification_action_target{
+	uint32_t id;
+	uint32_t action_index;
+}shell_notification_action_target;
+
 typedef struct shell_state{
 	unsigned output;
 	const char*socket_path;
@@ -138,6 +143,8 @@ typedef struct shell_state{
 	lv_obj_t*shade_clear;
 	lv_obj_t*shade_notification_cards[SHELL_SHADE_NOTIFS];
 	lv_obj_t*shade_notification_closes[SHELL_SHADE_NOTIFS];
+	lv_obj_t*shade_notification_actions[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
+	shell_notification_action_target shade_notification_action_targets[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
 	lv_obj_t*search_field;
 	lv_obj_t*search_hint;
 	char search_query[SHELL_QUERY_MAX+1];
@@ -2557,6 +2564,33 @@ static void shell_dismiss_notif(lv_event_t*event){
 	(void)shell_present_blit(shell_main.window);
 }
 
+static int shell_activate_notification_action(
+	shell_state*state,uint32_t id,uint32_t action_index
+){
+	if(!state||!id||action_index>=NOTIFICATION_ACTION_MAX){errno=EINVAL;return -1;}
+	if(notification_client_activate(
+		state->notification_socket_path,state->output,id,action_index
+	)<0)return -1;
+	if(desktop_shell_notification_store_dismiss(
+		&state->notifications,id
+	)<0&&errno!=ENOENT)return -1;
+	return 0;
+}
+
+static void shell_activate_notif_action(lv_event_t*event){
+	shell_notification_action_target*target=lv_event_get_user_data(event);
+	if(!target||!target->id)return;
+	if(shell_activate_notification_action(
+		&shell_main,target->id,target->action_index
+	)<0){
+		fprintf(stderr,"desktop-shell: activate notification action: %s\n",strerror(errno));
+		return;
+	}
+	shell_refresh_status_bar(&shell_main);
+	shell_refresh_shade(&shell_main);
+	(void)shell_present_blit(shell_main.window);
+}
+
 static void shell_toggle_qs(lv_event_t*event){
 	uintptr_t which=(uintptr_t)lv_event_get_user_data(event);
 	if(which==0)shell_main.qs_wifi=!shell_main.qs_wifi;
@@ -2616,6 +2650,8 @@ static void shell_refresh_shade(shell_state*state){
 	memset(state->shade_quick,0,sizeof(state->shade_quick));
 	memset(state->shade_notification_cards,0,sizeof(state->shade_notification_cards));
 	memset(state->shade_notification_closes,0,sizeof(state->shade_notification_closes));
+	memset(state->shade_notification_actions,0,sizeof(state->shade_notification_actions));
+	memset(state->shade_notification_action_targets,0,sizeof(state->shade_notification_action_targets));
 	state->shade_clear=NULL;
 	shell_clear_children(state->mobile_shade);
 	handle=lv_obj_create(state->mobile_shade);
@@ -2724,6 +2760,45 @@ static void shell_refresh_shade(shell_state*state){
 		lv_label_set_text(body,state->notifications.items[index].body);
 		lv_label_set_long_mode(body,LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(body,LV_PCT(100));
+		if(state->notifications.items[index].action_count){
+			lv_obj_t*actions=lv_obj_create(card);
+			lv_obj_set_width(actions,LV_PCT(100));
+			lv_obj_set_height(actions,LV_SIZE_CONTENT);
+			lv_obj_set_style_bg_opa(actions,LV_OPA_TRANSP,0);
+			lv_obj_set_style_border_width(actions,0,0);
+			lv_obj_set_style_pad_all(actions,0,0);
+			lv_obj_set_style_pad_column(actions,6,0);
+			lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW);
+			for(uint32_t action_index=0;
+				action_index<state->notifications.items[index].action_count;
+				action_index++
+			){
+				shell_notification_action_target*target=
+					&state->shade_notification_action_targets[index][action_index];
+				lv_obj_t*action_button=lv_button_create(actions);
+				lv_obj_t*action_label=lv_label_create(action_button);
+				state->shade_notification_actions[index][action_index]=action_button;
+				*target=(shell_notification_action_target){
+					.id=state->notifications.items[index].id,
+					.action_index=action_index,
+				};
+				lv_obj_set_width(action_button,0);
+				lv_obj_set_height(action_button,30);
+				lv_obj_set_flex_grow(action_button,1);
+				shell_harden_chrome(action_button);
+				lv_label_set_text(
+					action_label,
+					state->notifications.items[index].actions[action_index].label
+				);
+				lv_label_set_long_mode(action_label,LV_LABEL_LONG_DOT);
+				lv_obj_set_width(action_label,LV_PCT(100));
+				lv_obj_set_style_text_align(action_label,LV_TEXT_ALIGN_CENTER,0);
+				lv_obj_center(action_label);
+				lv_obj_add_event_cb(
+					action_button,shell_activate_notif_action,LV_EVENT_CLICKED,target
+				);
+			}
+		}
 	}
 	if(!state->notifications.count){
 		lv_obj_t*empty=lv_label_create(list);
@@ -3960,6 +4035,26 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 			GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,index
 		)<0)return -1;
+		for(uint32_t action_index=0;
+			action_index<state->notifications.items[index].action_count;
+			action_index++
+		){
+			const notification_action*action=&state->notifications.items[index].actions[action_index];
+			if(!state->shade_notification_actions[index][action_index])continue;
+			if(shell_accessibility_control(
+				state,surface,
+				desktop_shell_production_accessibility_notification_action_id(
+					state->notifications.items[index].id,action_index
+				),DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE+index,
+				GUI_ACCESSIBILITY_ROLE_BUTTON,
+				shell_accessibility_object_rect(
+					state->shade_notification_actions[index][action_index]
+				),action->label,NULL,action->name,0,focus_activate,
+				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
+				((uint64_t)state->notifications.items[index].id<<32)|action_index
+			)<0)return -1;
+		}
 	}
 	return 0;
 }
@@ -4281,6 +4376,13 @@ static int shell_execute_accessibility_command(
 			)<0)return -1;
 		}
 		break;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION:{
+		uint32_t id=(uint32_t)(command->value>>32);
+		uint32_t action_index=(uint32_t)command->value;
+		if(action_index>=NOTIFICATION_ACTION_MAX){errno=EINVAL;return -1;}
+		if(shell_activate_notification_action(state,id,action_index)<0)return -1;
+		break;
+	}
 	}
 	shell_refresh_status_bar(state);
 	if(state->shade_open)shell_refresh_shade(state);

@@ -57,6 +57,7 @@
 #define DESKTOP_SHELL_PRODUCTION_QUICK_BASE UINT64_C(0x0050000000000000)
 #define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_BASE UINT64_C(0x0060000000000000)
 #define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_CLOSE_BASE UINT64_C(0x0070000000000000)
+#define DESKTOP_SHELL_PRODUCTION_NOTIFICATION_ACTION_BASE UINT64_C(0x0080000000000000)
 
 typedef enum desktop_shell_production_accessibility_surface_kind desktop_shell_production_accessibility_surface_kind;
 typedef enum desktop_shell_production_accessibility_command_kind desktop_shell_production_accessibility_command_kind;
@@ -98,6 +99,7 @@ enum desktop_shell_production_accessibility_command_kind{
 	DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME,
 	DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,
 	DESKTOP_SHELL_PRODUCTION_COMMAND_DISMISS_NOTIFICATION,
+	DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
 };
 
 struct desktop_shell_production_accessibility_command{
@@ -193,5 +195,8 @@ extern uint64_t desktop_shell_production_accessibility_desktop_id(uint32_t id);
 extern uint64_t desktop_shell_production_accessibility_app_id(size_t index);
 extern uint64_t desktop_shell_production_accessibility_task_id(uint32_t id);
 extern uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id);
+extern uint64_t desktop_shell_production_accessibility_notification_action_id(
+	uint32_t id,uint32_t action_index
+);
 
 #endif

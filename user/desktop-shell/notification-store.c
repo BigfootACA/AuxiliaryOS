@@ -12,19 +12,26 @@ static void desktop_shell_notification_copy(
 	destination->id=source->id;
 	destination->flags=source->flags;
 	destination->urgency=source->urgency;
+	destination->action_count=source->action_count;
 	strlcpy(destination->title,source->title,sizeof(destination->title));
 	strlcpy(destination->body,source->body,sizeof(destination->body));
 	strlcpy(destination->app,source->app,sizeof(destination->app));
+	memcpy(destination->actions,source->actions,sizeof(destination->actions));
 }
 
 static bool desktop_shell_notification_equal(
 	const desktop_shell_notification*left,
 	const desktop_shell_notification*right
 ){
-	return left->created_ms==right->created_ms&&left->id==right->id&&
-		left->flags==right->flags&&left->urgency==right->urgency&&
-		!strcmp(left->title,right->title)&&!strcmp(left->body,right->body)&&
-		!strcmp(left->app,right->app);
+	if(left->created_ms!=right->created_ms||left->id!=right->id||
+		left->flags!=right->flags||left->urgency!=right->urgency||
+		left->action_count!=right->action_count||
+		strcmp(left->title,right->title)||strcmp(left->body,right->body)||
+		strcmp(left->app,right->app))return false;
+	for(uint32_t index=0;index<left->action_count;index++)
+		if(strcmp(left->actions[index].name,right->actions[index].name)||
+			strcmp(left->actions[index].label,right->actions[index].label))return false;
+	return true;
 }
 
 static bool desktop_shell_notification_contains(
@@ -58,6 +65,8 @@ int desktop_shell_notification_store_merge(
 		errno=EINVAL;
 		return -1;
 	}
+	for(size_t index=0;index<count;index++)
+		if(items[index].action_count>NOTIFICATION_ACTION_MAX){errno=EINVAL;return -1;}
 	memset(store->scratch,0,sizeof(store->scratch));
 	for(size_t index=0;index<count&&next_count<DESKTOP_SHELL_NOTIFICATION_CAPACITY;index++){
 		if(!items[index].id||desktop_shell_notification_contains(
@@ -66,8 +75,12 @@ int desktop_shell_notification_store_merge(
 		desktop_shell_notification_copy(&store->scratch[next_count++],&items[index]);
 	}
 	for(size_t index=0;index<store->count&&next_count<DESKTOP_SHELL_NOTIFICATION_CAPACITY;index++){
+		desktop_shell_notification*notification;
 		if(desktop_shell_summary_contains(items,count,store->items[index].id))continue;
-		store->scratch[next_count++]=store->items[index];
+		notification=&store->scratch[next_count++];
+		*notification=store->items[index];
+		notification->action_count=0;
+		memset(notification->actions,0,sizeof(notification->actions));
 	}
 	different=store->count!=next_count;
 	for(size_t index=0;!different&&index<next_count;index++)
