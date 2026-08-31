@@ -236,13 +236,29 @@ int gui_image_viewer_pan(
 	return old_x!=viewer->pan_x||old_y!=viewer->pan_y;
 }
 
+int gui_image_viewer_set_zoom(
+	gui_image_viewer*viewer,uint32_t zoom_milli,
+	uint32_t width,uint32_t height
+){
+	image_viewer_layout layout;
+	bool changed;
+	int clamped;
+	if(!viewer||image_viewer_layout_compute(&layout,width,height)<0)return -1;
+	if(zoom_milli<GUI_IMAGE_VIEWER_ZOOM_MIN)zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MIN;
+	if(zoom_milli>GUI_IMAGE_VIEWER_ZOOM_MAX)zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MAX;
+	changed=viewer->zoom_mode!=GUI_IMAGE_VIEWER_ZOOM_CUSTOM||viewer->zoom_milli!=zoom_milli;
+	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
+	viewer->zoom_milli=zoom_milli;
+	clamped=image_viewer_clamp_pan(viewer,layout.content.width,layout.content.height);
+	if(clamped<0)return -1;
+	return changed||clamped;
+}
+
 static int image_viewer_zoom_step(
 	gui_image_viewer*viewer,bool increase,uint32_t width,uint32_t height
 ){
 	image_viewer_layout layout;
 	uint32_t current,next;
-	bool changed;
-	int clamped;
 	if(image_viewer_layout_compute(&layout,width,height)<0)return -1;
 	current=image_viewer_effective_zoom(viewer,layout.content.width,layout.content.height);
 	if(increase){
@@ -254,12 +270,7 @@ static int image_viewer_zoom_step(
 		if(next<GUI_IMAGE_VIEWER_ZOOM_MIN)next=GUI_IMAGE_VIEWER_ZOOM_MIN;
 		if(next==current&&next>GUI_IMAGE_VIEWER_ZOOM_MIN)next--;
 	}
-	changed=viewer->zoom_mode!=GUI_IMAGE_VIEWER_ZOOM_CUSTOM||viewer->zoom_milli!=next;
-	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
-	viewer->zoom_milli=next;
-	clamped=image_viewer_clamp_pan(viewer,layout.content.width,layout.content.height);
-	if(clamped<0)return -1;
-	return changed||clamped;
+	return gui_image_viewer_set_zoom(viewer,next,width,height);
 }
 
 static bool image_viewer_navigation_skippable(int error){

@@ -142,11 +142,98 @@ static void test_touch_slots_and_overflow(void){
 	image_viewer_test_check(send_event(viewer,&event)==0&&!viewer->touch_active&&
 		!viewer->pointer_down&&!viewer->pointer_panning,
 		"the matching touch slot cancels and clears the gesture");
-	viewer->pointer_down=true,viewer->control_pressed=true;
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,100,100,BTN_TOUCH,1);
+	event.input.slot=9;
+	send_event(viewer,&event);
+	event.input.slot=10,event.input.local_x=200;
+	send_event(viewer,&event);
+	viewer->control_pressed=true;
 	event=input_event(WINDOW_EVENT_CONFIGURE,0,0,0,0);
 	event.flags=WINDOW_EVENT_OVERFLOW;
 	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->pointer_down&&
-		!viewer->control_pressed,"event overflow resets transient state before configure handling");
+		!viewer->control_pressed&&!viewer->touch_active&&!viewer->touch_secondary_active&&
+		!viewer->touch_pinching,"event overflow resets every transient gesture before configure handling");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_touch_pinch_and_release(void){
+	image_viewer_test_backend*backend=&input_backend;
+	gui_image_viewer*viewer=&input_viewer;
+	struct window_event event;
+	setup_viewer(viewer,backend);
+	gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,640,400);
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,100,120,BTN_TOUCH,1);
+	event.input.slot=3;
+	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->touch_active&&
+		viewer->touch_swipe_candidate==false,"the primary content touch begins a non-fit gesture");
+	event.input.slot=4,event.input.local_x=200;
+	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->touch_secondary_active&&
+		viewer->touch_pinching&&viewer->touch_multitouch,
+		"a second content touch starts a two-slot pinch gesture");
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.local_x=300,event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)>0&&
+		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_CUSTOM&&viewer->zoom_milli==2000,
+		"secondary-slot motion scales zoom from the initial pinch distance");
+	event.input.slot=3,event.input.local_x=50;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->zoom_milli==2500,
+		"primary-slot motion also updates an active pinch");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->touch_active&&
+		viewer->touch_slot==4&&!viewer->touch_secondary_active&&viewer->pointer_panning,
+		"releasing the primary pinch slot promotes the remaining contact");
+	event.input.slot=4,event.input.local_x=300;
+	image_viewer_test_check(send_event(viewer,&event)>=0&&!viewer->touch_active&&
+		!viewer->pointer_down,"the promoted contact can finish the gesture normally");
+	gui_image_viewer_destroy(viewer);
+
+	setup_viewer(viewer,backend);
+	gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,640,400);
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,100,120,BTN_TOUCH,1);
+	event.input.slot=5;
+	send_event(viewer,&event);
+	event.input.slot=6,event.input.local_x=200;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->touch_active&&
+		!viewer->touch_secondary_active&&viewer->pointer_panning,
+		"releasing the secondary pinch slot resumes primary-contact panning");
+	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,event.input.slot=5;
+	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->touch_active&&
+		!viewer->pointer_down&&!viewer->pointer_panning,
+		"focus loss clears the remaining downgraded touch gesture");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_touch_swipe_navigation(void){
+	image_viewer_test_backend*backend=&input_backend;
+	gui_image_viewer*viewer=&input_viewer;
+	struct window_event event;
+	setup_viewer(viewer,backend);
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,300,160,BTN_TOUCH,1);
+	event.input.slot=11;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.local_x=180,event.input.input_value=0;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.local_x=150;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->current==1,
+		"a dominant left swipe in fit mode selects the next image");
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,150,160,BTN_TOUCH,1);
+	event.input.slot=12;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.local_x=270,event.input.input_value=0;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.local_x=300;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->current==0,
+		"a dominant right swipe in fit mode selects the previous image");
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,300,120,BTN_TOUCH,1);
+	event.input.slot=13;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.local_x=200;
+	event.input.local_y=280,event.input.input_value=0;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->current==0,
+		"a mostly vertical gesture does not trigger horizontal navigation");
 	gui_image_viewer_destroy(viewer);
 }
 
@@ -154,4 +241,6 @@ void image_viewer_input_selftest(void){
 	test_keyboard_routing();
 	test_pointer_toolbar_and_wheel();
 	test_touch_slots_and_overflow();
+	test_touch_pinch_and_release();
+	test_touch_swipe_navigation();
 }

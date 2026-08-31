@@ -86,10 +86,17 @@ struct gui_image_viewer{
 	int64_t pan_y;
 	int64_t drag_x;
 	int64_t drag_y;
+	int64_t touch_start_x;
+	int64_t touch_start_y;
+	int64_t touch_secondary_x;
+	int64_t touch_secondary_y;
 	int status_code;
 	gui_image_viewer_zoom_mode zoom_mode;
 	gui_image_viewer_action pointer_action;
 	uint32_t touch_slot;
+	uint32_t touch_secondary_slot;
+	uint32_t touch_pinch_distance;
+	uint32_t touch_pinch_zoom_milli;
 	bool quit_requested;
 	bool focused;
 	bool control_pressed;
@@ -98,6 +105,10 @@ struct gui_image_viewer{
 	bool pointer_toolbar;
 	bool pointer_panning;
 	bool touch_active;
+	bool touch_secondary_active;
+	bool touch_pinching;
+	bool touch_multitouch;
+	bool touch_swipe_candidate;
 };
 
 extern int gui_image_viewer_image_allocate(
@@ -126,6 +137,10 @@ extern int gui_image_viewer_dispatch(
 );
 extern int gui_image_viewer_pan(
 	gui_image_viewer*viewer,int64_t x,int64_t y,
+	uint32_t width,uint32_t height
+);
+extern int gui_image_viewer_set_zoom(
+	gui_image_viewer*viewer,uint32_t zoom_milli,
 	uint32_t width,uint32_t height
 );
 extern int gui_image_viewer_handle_window_event(

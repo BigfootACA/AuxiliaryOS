@@ -89,8 +89,11 @@ static void test_geometry_and_actions(void){
 		viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,640,400
 	)>0&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL&&viewer->zoom_milli==1000,
 		"actual-size action selects one-to-one rendering");
-	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
-	viewer->zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MAX;
+	image_viewer_test_check(gui_image_viewer_set_zoom(
+		viewer,GUI_IMAGE_VIEWER_ZOOM_MAX+1U,640,400
+	)>0&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_CUSTOM&&
+		viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MAX,
+		"arbitrary zoom selects custom mode and clamps to the public maximum");
 	image_viewer_test_check(gui_image_viewer_pan(
 		viewer,INT64_MAX,INT64_MIN,640,400
 	)>0&&viewer->pan_x>0&&viewer->pan_y<0,
@@ -99,7 +102,10 @@ static void test_geometry_and_actions(void){
 		viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,640,400
 	)==0&&viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MAX,
 		"zoom-in is a no-op at the configured maximum");
-	viewer->zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MIN,viewer->pan_x=viewer->pan_y=0;
+	image_viewer_test_check(gui_image_viewer_set_zoom(viewer,0,640,400)>0&&
+		viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MIN&&
+		viewer->pan_x==0&&viewer->pan_y==0,
+		"arbitrary zoom clamps to the public minimum and revalidates pan");
 	image_viewer_test_check(gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,640,400
 	)==0&&viewer->zoom_milli==GUI_IMAGE_VIEWER_ZOOM_MIN,
@@ -126,6 +132,9 @@ static void test_model_bounds(void){
 	errno=0;
 	image_viewer_test_check(gui_image_viewer_pan(viewer,1,1,0,400)<0&&
 		errno==EINVAL,"panning rejects an invalid viewport");
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_set_zoom(viewer,1000,640,0)<0&&
+		errno==EINVAL,"arbitrary zoom rejects an invalid viewport");
 	gui_image_viewer_destroy(viewer);
 }
 
