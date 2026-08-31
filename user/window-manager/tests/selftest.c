@@ -214,6 +214,18 @@ static void test_frame_request_dispatch(void){
 	check(wm_dispatch_frame_request(&state,WM_MSG_SNAP_RIGHT,11)==0&&
 		mock.count==4&&!frame.maximized&&frame.snap==WM_FRAME_SNAP_RIGHT,
 		"client identifiers dispatch IPC snapping while preserving paired frame state");
+	memset(&mock,0,sizeof(mock));
+	check(wm_dispatch_frame_request(
+		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
+	)==WM_RESTORE_RESULT_RESTORED&&mock.count==4&&
+		wm_mock_move(&mock,0,22,100,92)&&wm_mock_move(&mock,1,11,100,120)&&
+		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized&&!frame.minimized&&frame.visible,
+		"restore-or-minimize reports restoration and reapplies floating placement first");
+	memset(&mock,0,sizeof(mock));
+	check(wm_dispatch_frame_request(
+		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
+	)==WM_RESTORE_RESULT_MINIMIZED&&mock.count==2&&frame.minimized&&!frame.visible,
+		"restore-or-minimize reports minimization after the window is already floating");
 }
 
 static void test_border_input(void){
