@@ -10,6 +10,7 @@
 #include"launcher-page.h"
 #include"lock.h"
 #include"notification-store.h"
+#include"session-menu.h"
 #include"icons.h"
 #include"wallpaper.h"
 #include<gui/lvgl-window.h>
@@ -28,6 +29,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/reboot.h>
 #include<sys/wait.h>
 #include<sys/window.h>
 #include<time.h>
@@ -37,6 +39,10 @@
 #define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS DESKTOP_SHELL_NOTIFICATION_CAPACITY
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
+#define SHELL_PANEL_CLOCK_WIDTH 72U
+#define SHELL_PANEL_COMPACT_RIGHT_RESERVE 80U
+#define SHELL_PANEL_SESSION_WIDTH 56U
+#define SHELL_PANEL_SESSION_LEFT_GAP 8U
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
 #define SHELL_LAUNCHER_WIDTH 360U
 #define SHELL_LAUNCHER_HEIGHT 384U
@@ -108,6 +114,7 @@ typedef struct shell_state{
 	uint32_t status_h;
 	uint32_t nav_h;
 	shell_lock lock;
+	shell_session_menu session_menu;
 	shell_ime ime;
 	bool locked;
 	uint64_t last_input_ms;
@@ -141,6 +148,7 @@ typedef struct shell_state{
 	lv_obj_t*shade_list;
 	lv_obj_t*shade_quick[4];
 	lv_obj_t*shade_clear;
+	lv_obj_t*shade_session;
 	lv_obj_t*shade_notification_cards[SHELL_SHADE_NOTIFS];
 	lv_obj_t*shade_notification_closes[SHELL_SHADE_NOTIFS];
 	lv_obj_t*shade_notification_actions[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
@@ -245,6 +253,7 @@ static shell_state shell_main;
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 static void shell_set_launcher_open(shell_state*state,bool open);
+static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
 static int shell_handle_accessibility_event(
 	shell_state*state,desktop_shell_production_accessibility_surface_kind kind,
@@ -414,6 +423,7 @@ static bool shell_is_shell_surface(const char*title){
 		!strcmp(title,"Lock Screen")||
 		!strcmp(title,"System IME")||
 		!strcmp(title,"Apps Launcher")||
+		!strcmp(title,"Session")||
 		!strcmp(title,"Pointer Cursor")
 	);
 }
@@ -499,8 +509,20 @@ static int32_t shell_desktop_tabs_start(uint32_t width){
 	return shell_desktop_tabs_layout(width).end_x;
 }
 
+static gui_rect shell_panel_session_rect(uint32_t width){
+	desktop_shell_tab_layout layout=shell_desktop_tabs_layout(width);
+	if(layout.right_reserve<=SHELL_PANEL_COMPACT_RIGHT_RESERVE||
+		width<layout.right_reserve)return (gui_rect){0};
+	return (gui_rect){
+		.x=(int32_t)(width-layout.right_reserve+SHELL_PANEL_SESSION_LEFT_GAP),
+		.y=6,
+		.width=SHELL_PANEL_SESSION_WIDTH,
+		.height=28,
+	};
+}
+
 static int shell_activate_desktop(shell_state*state,size_t index){
-	gui_window_client*client,*surfaces[4];
+	gui_window_client*client,*surfaces[5];
 	uint32_t previous;
 	size_t count=0,moved=0;
 	if(!state||index>=state->desktops.count){errno=EINVAL;return -1;}
@@ -516,6 +538,8 @@ static int shell_activate_desktop(shell_state*state,size_t index){
 	surfaces[count++]=client;
 	if(state->launcher_window)
 		surfaces[count++]=aux_lv_window_client(state->launcher_window);
+	if(state->session_menu.window)
+		surfaces[count++]=aux_lv_window_client(state->session_menu.window);
 	if(state->lock.window)surfaces[count++]=aux_lv_window_client(state->lock.window);
 	if(state->ime.window)surfaces[count++]=aux_lv_window_client(state->ime.window);
 	for(;moved<count;moved++){
@@ -583,11 +607,12 @@ static size_t shell_filter_task_windows(
 static shell_taskbar_layout shell_taskbar_layout_make(
 	uint32_t width,size_t task_count,size_t requested_page
 ){
+	desktop_shell_tab_layout tabs=shell_desktop_tabs_layout(width);
 	shell_taskbar_layout layout={0};
 	uint32_t available,task_width;
 	int32_t end;
-	layout.x=shell_desktop_tabs_start(width);
-	end=width>80U?(int32_t)(width-80U):0;
+	layout.x=tabs.end_x;
+	end=width>tabs.right_reserve?(int32_t)(width-tabs.right_reserve):0;
 	if(!task_count||layout.x>=end)return layout;
 	available=(uint32_t)(end-layout.x);
 	layout.capacity=available/SHELL_TASK_MIN_WIDTH;
@@ -960,6 +985,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	uint32_t*pixels;
 	uint32_t panel=SHELL_PANEL_HEIGHT;
 	gui_rect damage;
+	gui_rect session;
 	lv_color_t white=lv_color_hex(0xffffff);
 	bool redraw_workspace;
 	if(!shell_main.window)return 0;
@@ -981,8 +1007,23 @@ static int shell_present_desktop_chrome(bool include_brand){
 	aux_lv_blit_ttf_text(pixels,info.width,info.height,16,10,aux_lv_font_normal(),"Apps",white);
 	shell_blit_desktop_tabs(pixels,info.width,info.height);
 	shell_blit_task_titles(pixels,info.width,info.height);
+	session=shell_panel_session_rect(info.width);
+	if(session.width){
+		shell_fill_rect(
+			pixels,info.width,info.height,session.x,session.y,
+			(int32_t)session.width,(int32_t)session.height,
+			shell_color_bgra(shell_main.theme.surface_alt)
+		);
+		aux_lv_blit_ttf_text(
+			pixels,info.width,info.height,session.x+5,10,
+			aux_lv_font_small(),"Power",white
+		);
+	}
 	aux_lv_blit_ttf_text(
-		pixels,info.width,info.height,(int32_t)info.width-72,10,aux_lv_font_normal(),
+		pixels,info.width,info.height,
+		info.width>SHELL_PANEL_CLOCK_WIDTH?
+			(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH):0,
+		10,aux_lv_font_normal(),
 		shell_clock_text,white
 	);
 	if(redraw_workspace)
@@ -1459,6 +1500,54 @@ static int shell_ensure_lock(shell_state*state){
 	);
 }
 
+static int shell_handle_session_action(void*opaque,shell_session_action action){
+	shell_state*state=opaque;
+	if(!state){errno=EINVAL;return -1;}
+	switch(action){
+	case SHELL_SESSION_ACTION_LOCK:
+		if(shell_ensure_lock(state)<0)return -1;
+		shell_lock_show(&state->lock);
+		state->locked=true;
+		state->last_input_ms=shell_now_ms();
+		return 0;
+	case SHELL_SESSION_ACTION_LOGOUT:
+		if(state->supervisor_pid<=0||state->supervisor_pid==getpid()){
+			errno=ENOTSUP;
+			return -1;
+		}
+		return kill(state->supervisor_pid,SIGTERM);
+	case SHELL_SESSION_ACTION_RESTART:
+		sync();
+		return reboot(RB_AUTOBOOT);
+	case SHELL_SESSION_ACTION_POWER_OFF:
+		sync();
+		return reboot(RB_POWER_OFF);
+	default:errno=EINVAL;return -1;
+	}
+}
+
+static int shell_ensure_session_menu(shell_state*state){
+	gui_window_client*client;
+	int saved;
+	if(!state){errno=EINVAL;return -1;}
+	if(state->session_menu.window)return 0;
+	if(shell_session_menu_open(
+		&state->session_menu,state->output,
+		state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
+		shell_handle_session_action,state
+	)<0)return -1;
+	client=aux_lv_window_client(state->session_menu.window);
+	if((client->caps.features&WINDOW_FEATURE_DESKTOPS)&&gui_window_client_set_desktop(
+		client,shell_active_desktop_id(state)
+	)<0){
+		saved=errno;
+		shell_session_menu_close(&state->session_menu);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
 static int shell_ensure_ime(shell_state*state){
 	uint32_t ime_h,ime_y;
 	if(!state){errno=EINVAL;return -1;}
@@ -1500,6 +1589,31 @@ static void shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
 static void shell_build_mobile_nav_buttons(shell_state*state);
 static int shell_build_ui(shell_state*state);
+
+static int shell_show_session_menu(shell_state*state){
+	bool main_changed=false;
+	if(!state||state->locked){errno=EBUSY;return -1;}
+	if(state->session_menu.active)return 0;
+	if(state->launcher_open){
+		shell_set_launcher_open(state,false);
+		shell_launcher_want=false;
+		shell_launcher_want_valid=false;
+	}
+	if(state->shade_open){
+		shell_set_shade_open(state,false);
+		main_changed=true;
+	}
+	if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
+	if(main_changed)(void)shell_present_blit(state->window);
+	if(shell_ensure_session_menu(state)<0)return -1;
+	return shell_session_menu_show(&state->session_menu);
+}
+
+static void shell_show_session_menu_event(lv_event_t*event){
+	(void)event;
+	if(shell_show_session_menu(&shell_main)<0)
+		fprintf(stderr,"desktop-shell: session menu: %s\n",strerror(errno));
+}
 
 static void shell_push_view(shell_state*state,shell_mobile_view view){
 	if(state->mobile_view==view)return;
@@ -1592,9 +1706,16 @@ static void shell_panel_click(int32_t x,int32_t y){
 	desktop_shell_tab_layout layout;
 	desktop_shell_tab_hit hit;
 	desktop_shell_shortcut_hit shortcut;
+	gui_rect session=shell_panel_session_rect(shell_main.width);
 	int32_t dx=x-shell_panel_press_x;
 	int32_t dy=y-shell_panel_press_y;
 	if(dx<=-16||dx>=16||dy<=-16||dy>=16)return;
+	if(session.width&&x>=session.x&&x<session.x+(int32_t)session.width&&
+		y>=session.y&&y<session.y+(int32_t)session.height){
+		if(shell_show_session_menu(&shell_main)<0)
+			fprintf(stderr,"desktop-shell: session menu: %s\n",strerror(errno));
+		return;
+	}
 	if(!shell_main.launcher_open&&y>=(int32_t)SHELL_PANEL_HEIGHT){
 		shortcut=desktop_shell_shortcut_layout_hit(
 			&shell_main.desktop_shortcut_layout,x,y
@@ -2437,7 +2558,14 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 }
 
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
-	return shell_handle_key(opaque,code,value);
+	shell_state*state=opaque;
+	if(state&&state->session_menu.active&&state->session_menu.window){
+		if(value==1&&(code==KEY_ESC||code==KEY_BACK))
+			shell_session_menu_cancel(&state->session_menu);
+		else aux_lv_window_inject_key(state->session_menu.window,code,value);
+		return 0;
+	}
+	return shell_handle_key(state,code,value);
 }
 
 static void shell_search_focus(lv_event_t*event){
@@ -2655,6 +2783,7 @@ static void shell_refresh_shade(shell_state*state){
 	memset(state->shade_notification_actions,0,sizeof(state->shade_notification_actions));
 	memset(state->shade_notification_action_targets,0,sizeof(state->shade_notification_action_targets));
 	state->shade_clear=NULL;
+	state->shade_session=NULL;
 	shell_clear_children(state->mobile_shade);
 	handle=lv_obj_create(state->mobile_shade);
 	lv_obj_set_size(handle,48,4);
@@ -2704,6 +2833,13 @@ static void shell_refresh_shade(shell_state*state){
 			lv_obj_center(label);
 		}
 	}
+	btn=lv_button_create(state->mobile_shade);
+	label=lv_label_create(btn);
+	lv_label_set_text(label,gui_i18n_tr("Power"));
+	lv_obj_center(label);
+	lv_obj_set_width(btn,LV_PCT(100));
+	lv_obj_add_event_cb(btn,shell_show_session_menu_event,LV_EVENT_CLICKED,NULL);
+	state->shade_session=btn;
 	btn=lv_button_create(state->mobile_shade);
 	label=lv_label_create(btn);
 	lv_label_set_text(label,gui_i18n_tr("Clear notifications"));
@@ -3598,6 +3734,7 @@ static int shell_build_ui(shell_state*state){
 	state->mobile_shade=NULL;
 	state->shade_list=NULL;
 	state->shade_clear=NULL;
+	state->shade_session=NULL;
 	memset(state->shade_quick,0,sizeof(state->shade_quick));
 	memset(state->shade_notification_cards,0,sizeof(state->shade_notification_cards));
 	memset(state->shade_notification_closes,0,sizeof(state->shade_notification_closes));
@@ -3727,7 +3864,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	desktop_shell_tab_layout tabs;
 	shell_taskbar_layout tasks;
-	gui_rect panel,workspace,clock,tasks_frame;
+	gui_rect panel,workspace,clock,session,tasks_frame;
 	char task_page[32];
 	size_t count=0,selected=SIZE_MAX;
 	int result=-1;
@@ -3741,12 +3878,16 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		.width=info.width,
 		.height=info.height-panel.height,
 	};
+	tabs=shell_desktop_tabs_layout(info.width);
 	clock=(gui_rect){
-		.x=info.width>80U?(int32_t)(info.width-80U):0,
+		.x=info.width>SHELL_PANEL_CLOCK_WIDTH?
+			(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH):0,
 		.y=6,
-		.width=info.width>80U?72U:info.width,
+		.width=info.width>SHELL_PANEL_CLOCK_WIDTH?
+			SHELL_PANEL_CLOCK_WIDTH:info.width,
 		.height=info.height>6U?(info.height-6U<28U?info.height-6U:28U):0,
 	};
+	session=shell_panel_session_rect(info.width);
 	if(shell_list_windows(state->socket_path,&windows,&count)==0){
 		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
 		selected=shell_taskbar_selected(state,windows,count);
@@ -3764,8 +3905,8 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	tasks_frame=(gui_rect){
 		.x=tasks.x,
 		.y=0,
-		.width=info.width>(uint32_t)tasks.x+80U?
-			info.width-(uint32_t)tasks.x-80U:0,
+		.width=info.width>(uint32_t)tasks.x+tabs.right_reserve?
+			info.width-(uint32_t)tasks.x-tabs.right_reserve:0,
 		.height=panel.height,
 	};
 	if(desktop_shell_production_accessibility_begin(
@@ -3785,7 +3926,6 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,0
 	)<0)goto out;
-	tabs=shell_desktop_tabs_layout(info.width);
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_DESKTOPS_ID,
 		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_LIST,
@@ -3918,6 +4058,13 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			DESKTOP_SHELL_PRODUCTION_COMMAND_SHORTCUT_NEXT
 		)<0)goto out;
 	}
+	if(session.width&&shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_SESSION_ID,
+		DESKTOP_SHELL_PRODUCTION_PANEL_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		session,"Power",NULL,"Open session controls",0,focus_activate,
+		GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,0
+	)<0)goto out;
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_CLOCK_ID,
 		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LABEL,
@@ -4049,6 +4196,13 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 		NULL,NULL,state->notifications.count?0:GUI_ACCESSIBILITY_STATE_DISABLED,
 		focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS,0
+	)<0)return -1;
+	if(state->shade_session&&shell_accessibility_control(
+		state,surface,DESKTOP_SHELL_PRODUCTION_SESSION_ID,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,GUI_ACCESSIBILITY_ROLE_BUTTON,
+		shell_accessibility_object_rect(state->shade_session),"Power",NULL,
+		"Open session controls",0,focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,0
 	)<0)return -1;
 	for(size_t index=0;index<state->notifications.count;index++){
 		uint32_t default_action=notification_default_action(
@@ -4428,6 +4582,8 @@ static int shell_execute_accessibility_command(
 		if(shell_activate_notification_action(state,id,action_index)<0)return -1;
 		break;
 	}
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU:
+		return shell_show_session_menu(state);
 	}
 	shell_refresh_status_bar(state);
 	if(state->shade_open)shell_refresh_shade(state);
@@ -4529,10 +4685,14 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	int count;
 	aux_lv_window*target=state->window;
 	if(state->locked&&state->lock.window)target=state->lock.window;
+	else if(state->session_menu.active&&state->session_menu.window)
+		target=state->session_menu.window;
 	else if(state->ime.visible&&state->ime.window)target=state->ime.window;
 	count=shell_poll_inputs_to(state,target);
 	if(count>0)state->last_input_ms=shell_now_ms();
 	if(state->locked)return shell_lock_poll(&state->lock,timeout_ms);
+	if(state->session_menu.active)
+		return shell_session_menu_poll(&state->session_menu,timeout_ms);
 	if(state->ime.visible)(void)shell_ime_poll(&state->ime,0);
 	else aux_lv_window_become_default(state->window);
 	if(state->launcher_window&&state->launcher_open)
@@ -4576,6 +4736,8 @@ static void shell_check_prefs_reload(shell_state*state){
 		shell_set_shade_open(state,shade_open);
 	}
 	if(state->locked)shell_lock_refresh_i18n(&state->lock);
+	if(state->session_menu.window)
+		shell_session_menu_refresh_i18n(&state->session_menu);
 	shell_place_ime(state);
 	(void)shell_present_blit(state->window);
 }
@@ -4839,6 +5001,7 @@ int main(int argc,char**argv){
 	shell_close_inputs(&shell_main);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
+	shell_session_menu_close(&shell_main.session_menu);
 	shell_destroy_desktop_launcher(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
 	desktop_shell_production_accessibility_destroy(&shell_main.accessibility);

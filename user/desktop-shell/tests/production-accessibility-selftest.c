@@ -50,6 +50,15 @@ static void test_main_surface(void){
 		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
 		&description
 	)==0,"main production tree adds the Apps control");
+	description=button_node(
+		DESKTOP_SHELL_PRODUCTION_SESSION_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,"Power",
+		DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,0
+	);
+	check(desktop_shell_production_accessibility_add(
+		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+		&description
+	)==0,"main production tree adds the session control");
 	description=(desktop_shell_production_accessibility_node){
 		.id=DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID,
 		.parent_id=DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,
@@ -88,9 +97,15 @@ static void test_main_surface(void){
 		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN
 	);
 	node=gui_accessibility_find(tree,DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID);
-	check(tree&&tree->count==6&&node&&node->value_length==4&&
+	check(tree&&tree->count==7&&node&&node->value_length==4&&
 		!memcmp(node->value,"term",4),
 		"production tree owns the published query text");
+	check(desktop_shell_production_accessibility_perform(
+		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+		DESKTOP_SHELL_PRODUCTION_SESSION_ID,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+		0,&command
+	)==1&&command.kind==DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,
+		"session control activation routes the session menu command");
 	check(desktop_shell_production_accessibility_perform(
 		&test_accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
 		DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID,GUI_ACCESSIBILITY_ACTION_FOCUS,

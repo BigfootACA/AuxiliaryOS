@@ -112,7 +112,7 @@ static int production_accessibility_add_internal(
 	if((int)description->command_action<0||
 		description->command_action>GUI_ACCESSIBILITY_ACTION_COUNT||
 		(int)description->command.kind<DESKTOP_SHELL_PRODUCTION_COMMAND_NONE||
-		description->command.kind>DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION||
+		description->command.kind>DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU||
 		(description->command_action<GUI_ACCESSIBILITY_ACTION_COUNT&&
 		 !(description->actions&GUI_ACCESSIBILITY_ACTION_BIT(description->command_action)))||
 		(description->command.kind==DESKTOP_SHELL_PRODUCTION_COMMAND_NONE&&

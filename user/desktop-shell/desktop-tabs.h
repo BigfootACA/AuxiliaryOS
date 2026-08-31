@@ -26,6 +26,7 @@ struct desktop_shell_tab_layout{
 	uint32_t stride;
 	uint32_t item_width;
 	uint32_t page_width;
+	uint32_t right_reserve;
 	size_t capacity;
 	size_t first;
 	size_t shown;

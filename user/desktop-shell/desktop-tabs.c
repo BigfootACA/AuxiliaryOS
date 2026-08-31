@@ -3,7 +3,9 @@
 #include"desktop-tabs.h"
 
 #define DESKTOP_SHELL_TAB_START_X 88U
-#define DESKTOP_SHELL_TAB_RIGHT_RESERVE 80U
+#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_COMPACT 80U
+#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_SESSION 144U
+#define DESKTOP_SHELL_TAB_SESSION_MIN_WIDTH 480U
 #define DESKTOP_SHELL_TAB_WIDTH 32U
 #define DESKTOP_SHELL_TAB_STRIDE 36U
 #define DESKTOP_SHELL_TAB_PAGE_WIDTH 24U
@@ -13,18 +15,22 @@
 desktop_shell_tab_layout desktop_shell_tab_layout_make(
 	uint32_t width,size_t count,size_t requested_page
 ){
+	uint32_t right_reserve=width>=DESKTOP_SHELL_TAB_SESSION_MIN_WIDTH?
+		DESKTOP_SHELL_TAB_RIGHT_RESERVE_SESSION:
+		DESKTOP_SHELL_TAB_RIGHT_RESERVE_COMPACT;
 	desktop_shell_tab_layout layout={
 		.x=DESKTOP_SHELL_TAB_START_X,
 		.end_x=DESKTOP_SHELL_TAB_START_X,
 		.stride=DESKTOP_SHELL_TAB_STRIDE,
 		.item_width=DESKTOP_SHELL_TAB_WIDTH,
 		.page_width=DESKTOP_SHELL_TAB_PAGE_WIDTH,
+		.right_reserve=right_reserve,
 	};
 	uint32_t available,reserve;
 	size_t capacity;
-	if(!count||width<=DESKTOP_SHELL_TAB_START_X+DESKTOP_SHELL_TAB_RIGHT_RESERVE)
+	if(!count||width<=DESKTOP_SHELL_TAB_START_X+right_reserve)
 		return layout;
-	available=width-DESKTOP_SHELL_TAB_START_X-DESKTOP_SHELL_TAB_RIGHT_RESERVE;
+	available=width-DESKTOP_SHELL_TAB_START_X-right_reserve;
 	capacity=available/DESKTOP_SHELL_TAB_STRIDE;
 	if(capacity>DESKTOP_SHELL_TAB_MAX_VISIBLE)capacity=DESKTOP_SHELL_TAB_MAX_VISIBLE;
 	if(!capacity)return layout;
