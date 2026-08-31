@@ -78,7 +78,7 @@ static int terminal_parse_options(
 		unsigned long value;
 		switch(option){
 		case 'd':
-			if(terminal_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&value)<0)return -1;
+			if(terminal_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&value)<0)return -1;
 			config->output=(unsigned)value;
 			break;
 		case 'g':

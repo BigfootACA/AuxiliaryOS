@@ -276,7 +276,7 @@ int terminal_app_step(terminal_app*app,int timeout_ms){
 int terminal_app_init(terminal_app*app,const terminal_config*config){
 	if(!app||!config||!terminal_backend_valid(config->backend?:&terminal_posix_backend)||
 		!config->command||!config->command[0]||
-		(config->arguments&&!config->arguments[0])||config->output>=WINDOW_DEVICE_MAX||
+		(config->arguments&&!config->arguments[0])||config->output>WINDOW_OUTPUT_INDEX_MAX||
 		config->columns>TERMINAL_MAX_COLUMNS||config->rows>TERMINAL_MAX_ROWS||
 		config->scrollback_rows>TERMINAL_MAX_SCROLLBACK){errno=EINVAL;return -1;}
 	memset(app,0,sizeof(*app));

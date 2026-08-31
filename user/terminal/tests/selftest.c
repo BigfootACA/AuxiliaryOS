@@ -434,6 +434,25 @@ static void mock_queue_output(const void*data,size_t length){
 	mock.pty_output_length+=length;
 }
 
+static void test_output_indices(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+
+	config.output=WINDOW_OUTPUT_INDEX_MAX;
+	check(
+		terminal_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
+		"terminal accepts the maximum usable output index"
+	);
+	check(terminal_app_destroy(&app)==0,"unopen terminal destroys after output validation");
+	config.output=UINT32_MAX;
+	errno=0;
+	check(
+		terminal_app_init(&app,&config)<0&&errno==EINVAL,
+		"terminal rejects the reserved output index sentinel"
+	);
+}
+
 static void test_scrollback_and_selection(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -730,6 +749,7 @@ static void test_forced_teardown(void){
 }
 
 int main(void){
+	test_output_indices();
 	test_scrollback_and_selection();
 	test_runtime();
 	test_title_protocol();
