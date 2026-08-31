@@ -57,6 +57,7 @@ struct desktop_session_options{
 	size_t display_capacity;
 	size_t input_count;
 	size_t input_capacity;
+	pid_t supervisor_pid;
 	bool once;
 	bool no_notifications;
 	bool no_assistive;
@@ -97,6 +98,7 @@ struct desktop_session{
 	const desktop_session_clock_ops*clock;
 	void*backend_opaque;
 	desktop_session_service*services;
+	char supervisor_pid[24];
 	size_t service_count;
 	size_t service_capacity;
 	uint64_t stop_deadline;

@@ -107,6 +107,7 @@ int main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
+	options.supervisor_pid=getpid();
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGHUP,desktop_session_signal_handler)==SIG_ERR){

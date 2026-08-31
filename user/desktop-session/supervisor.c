@@ -103,6 +103,12 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,service->socket_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->supervisor_pid>0){
+			count=session_add_arg(arguments,capacity,count,"--session-pid");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,session->supervisor_pid);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		for(size_t index=0;index<options->input_count;index++){
 			const desktop_session_input*input=&options->inputs[index];
 			if(input->display_bound&&input->display_id!=display_id)continue;
@@ -238,7 +244,8 @@ static int session_add_service(
 }
 
 static bool session_options_valid(const desktop_session_options*options){
-	if(options->display_count>options->display_capacity||
+	if(options->supervisor_pid<0||
+		options->display_count>options->display_capacity||
 		(options->display_count&&!options->displays)||
 		options->input_count>options->input_capacity||
 		(options->input_count&&!options->inputs))return false;
@@ -281,6 +288,16 @@ int desktop_session_init(
 	memset(session,0,sizeof(*session));
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
+	if(options->supervisor_pid>0){
+		int length=snprintf(
+			session->supervisor_pid,sizeof(session->supervisor_pid),"%lld",
+			(long long)options->supervisor_pid
+		);
+		if(length<0||(size_t)length>=sizeof(session->supervisor_pid)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+	}
 	displays=options->display_count?:1U;
 	per_display=2U+(options->no_assistive?0U:1U);
 	if(displays>(SIZE_MAX-(options->no_notifications?0U:1U))/per_display){

@@ -199,6 +199,7 @@ static int add_fixture_input(
 
 static int start_session(bool once,bool no_notifications,bool no_assistive){
 	reset_options(&options);
+	options.supervisor_pid=42;
 	options.once=once;
 	options.no_notifications=no_notifications;
 	options.no_assistive=no_assistive;
@@ -337,23 +338,27 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[2][1],"--display")&&!strcmp(mock.arguments[2][2],"02"),
 		"primary assistive service claims its display accessibility owner");
 	check(!strcmp(mock.paths[3],"/bin/desktop-shell")&&
-		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
+		mock.argument_counts[3]==17&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
 		!strcmp(mock.arguments[3][1],"--display")&&!strcmp(mock.arguments[3][2],"02")&&
 		!strcmp(mock.arguments[3][3],"--socket")&&
 		!strcmp(mock.arguments[3][4],"/tmp/wm.sock")&&
-		!strcmp(mock.arguments[3][5],"--input")&&
-		!strcmp(mock.arguments[3][6],"/dev/input/event3")&&
-		!strcmp(mock.arguments[3][7],"--mode")&&!strcmp(mock.arguments[3][8],"mobile"),
-		"primary desktop shell receives its display, socket, and input");
+		!strcmp(mock.arguments[3][5],"--session-pid")&&
+		!strcmp(mock.arguments[3][6],"42")&&
+		!strcmp(mock.arguments[3][7],"--input")&&
+		!strcmp(mock.arguments[3][8],"/dev/input/event3")&&
+		!strcmp(mock.arguments[3][9],"--mode")&&!strcmp(mock.arguments[3][10],"mobile"),
+		"primary desktop shell receives its display, socket, supervisor, and input");
 	check(!strcmp(mock.paths[4],"/bin/window-manager")&&
 		!strcmp(mock.arguments[4][2],"7")&&
 		!strcmp(mock.arguments[4][4],"/tmp/wm.sock.7")&&
 		!strcmp(mock.paths[5],"/bin/assistive")&&
 		!strcmp(mock.arguments[5][2],"7")&&
 		!strcmp(mock.paths[6],"/bin/desktop-shell")&&
-		mock.argument_counts[6]==13&&
+		mock.argument_counts[6]==15&&
 		!strcmp(mock.arguments[6][2],"7")&&
-		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7"),
+		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7")&&
+		!strcmp(mock.arguments[6][5],"--session-pid")&&
+		!strcmp(mock.arguments[6][6],"42"),
 		"secondary display services isolate their socket and do not reopen unbound inputs");
 	stop_session();
 	{

@@ -189,6 +189,7 @@ typedef struct shell_state{
 	desktop_shell_production_accessibility accessibility;
 	bool accessibility_ready;
 	desktop_shell_input_specs pending_inputs;
+	pid_t supervisor_pid;
 }shell_state;
 
 static volatile int shell_stopping;
@@ -1221,6 +1222,7 @@ static void shell_usage(const char*name){
 		"      --nav=MODE           buttons or gestures\n"
 		"      --dpi=N              display DPI (default from prefs)\n"
 		"      --cutout=X,Y,W,H     punch-hole cutout rectangle\n"
+		"      --session-pid=PID    desktop-session supervisor PID\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
 		name,WM_SOCKET_DEFAULT
@@ -4606,6 +4608,7 @@ int main(int argc,char**argv){
 		SHELL_OPT_DPI,
 		SHELL_OPT_NAV,
 		SHELL_OPT_CUTOUT,
+		SHELL_OPT_SESSION_PID,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -4618,11 +4621,12 @@ int main(int argc,char**argv){
 		{"dpi",required_argument,NULL,SHELL_OPT_DPI},
 		{"nav",required_argument,NULL,SHELL_OPT_NAV},
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
+		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"once",no_argument,NULL,SHELL_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	unsigned output=0,dpi=0;
+	unsigned output=0,dpi=0,supervisor_pid=0;
 	const char*socket_path=WM_SOCKET_DEFAULT;
 	bool once=false,have_mode=false,have_theme=false,have_nav=false,have_cutout=false;
 	shell_mode_kind mode=SHELL_MODE_AUTO;
@@ -4694,6 +4698,10 @@ int main(int argc,char**argv){
 			return shell_invalid_options(argv[0]);
 		have_cutout=true;
 		break;
+	case SHELL_OPT_SESSION_PID:
+		if(shell_parse_unsigned(optarg,INT_MAX,&supervisor_pid)<0||!supervisor_pid)
+			return shell_invalid_options(argv[0]);
+		break;
 	case SHELL_OPT_ONCE:once=true;break;
 	case 'h':
 		shell_usage(argv[0]);
@@ -4717,6 +4725,7 @@ int main(int argc,char**argv){
 	gui_i18n_init_from_prefs(&shell_main.prefs);
 	shell_main.output=output;
 	shell_main.socket_path=socket_path;
+	shell_main.supervisor_pid=(pid_t)supervisor_pid;
 	shell_main.once=once;
 	if(shell_launcher_tiles_reserve(shell_main.apps.count)<0){
 		saved=errno;
