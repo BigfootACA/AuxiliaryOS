@@ -5,6 +5,7 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 #include<stdint.h>
+typedef int sig_atomic_t;
 #define SIGHUP 1
 #define SIGINT 2
 #define SIGQUIT 3
