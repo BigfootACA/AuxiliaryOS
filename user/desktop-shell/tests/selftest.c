@@ -162,6 +162,30 @@ static void test_desktop_model(void){
 		test_shell.task_count==2,"exited task is removed from the task list");
 }
 
+static void test_dynamic_desktop_model(void){
+	uint32_t desktops[64];
+	struct window_ioctl_window window={
+		.version=WINDOW_ABI_VERSION,
+		.id=9000,
+		.desktop_id=4096,
+		.owner_pid=9000,
+		.generation=1,
+	};
+	for(size_t index=0;index<ARRAY_SIZE(desktops);index++)desktops[index]=(uint32_t)index;
+	strcpy(window.title,"Dynamic desktop");
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_set_desktops(
+		&test_shell,desktops,ARRAY_SIZE(desktops),desktops[63]
+	)==0&&test_shell.desktop_count==ARRAY_SIZE(desktops)&&
+		test_shell.desktop_capacity>=ARRAY_SIZE(desktops)&&test_shell.active_desktop==63&&
+		test_shell.desktops[63]==63&&test_shell.layout.desktops==test_shell.desktop_frames,
+		"generic desktop model grows beyond the former eight-desktop limit");
+	check(gui_desktop_shell_update_window(&test_shell,&window)==0&&
+		test_shell.desktop_count==ARRAY_SIZE(desktops)+1U&&
+		test_shell.desktops[ARRAY_SIZE(desktops)]==window.desktop_id,
+		"window discovery appends an unknown desktop to dynamic storage");
+}
+
 static void test_mobile_model(void){
 	reset_shell(320,480,GUI_DESKTOP_SHELL_MODE_AUTO);
 	check(test_shell.mode==GUI_DESKTOP_SHELL_MODE_MOBILE,
@@ -721,6 +745,7 @@ static void test_desktop_tabs(void){
 
 int main(void){
 	test_desktop_model();
+	test_dynamic_desktop_model();
 	test_mobile_model();
 	test_launcher_search();
 	test_evdev_input();

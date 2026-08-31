@@ -18,7 +18,7 @@ extern "C"{
 
 #define GUI_DESKTOP_SHELL_MAX_APPS 24U
 #define GUI_DESKTOP_SHELL_INITIAL_TASKS 16U
-#define GUI_DESKTOP_SHELL_MAX_DESKTOPS 8U
+#define GUI_DESKTOP_SHELL_INITIAL_DESKTOPS 8U
 #define GUI_DESKTOP_SHELL_NAME_MAX 48U
 #define GUI_DESKTOP_SHELL_COMMAND_MAX 160U
 #define GUI_DESKTOP_SHELL_CLOCK_MAX 32U
@@ -108,7 +108,7 @@ struct gui_desktop_shell_layout{
 	gui_rect desktop_apps[GUI_DESKTOP_SHELL_MAX_APPS];
 	gui_rect*tasks;
 	gui_rect*task_closes;
-	gui_rect desktops[GUI_DESKTOP_SHELL_MAX_DESKTOPS];
+	gui_rect*desktops;
 };
 
 struct gui_desktop_shell_backend{
@@ -151,12 +151,16 @@ struct gui_desktop_shell{
 	gui_desktop_shell_task*tasks;
 	gui_rect*task_frames;
 	gui_rect*task_close_frames;
-	uint32_t desktops[GUI_DESKTOP_SHELL_MAX_DESKTOPS];
+	uint32_t*desktops;
+	gui_rect*desktop_frames;
+	uint32_t desktop_storage[GUI_DESKTOP_SHELL_INITIAL_DESKTOPS];
+	gui_rect desktop_frame_storage[GUI_DESKTOP_SHELL_INITIAL_DESKTOPS];
 	size_t launcher_matches[GUI_DESKTOP_SHELL_MAX_APPS];
 	size_t app_count;
 	size_t task_count;
 	size_t task_capacity;
 	size_t desktop_count;
+	size_t desktop_capacity;
 	size_t active_task;
 	size_t active_desktop;
 	size_t launcher_match_count;

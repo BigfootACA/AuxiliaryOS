@@ -213,10 +213,28 @@ static void test_large_task_page(void){
 		"paged task and close controls retain distinct stable IDs");
 }
 
+static void test_large_desktop_registry(void){
+	uint32_t desktops[64];
+	const gui_accessibility_node*node;
+	for(size_t index=0;index<ARRAY_SIZE(desktops);index++)desktops[index]=(uint32_t)index;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_set_desktops(
+		&test_shell,desktops,ARRAY_SIZE(desktops),desktops[63]
+	)==0&&desktop_shell_accessibility_build(&test_accessibility,&test_shell)==0,
+		"accessibility grows with a desktop registry beyond the former fixed limit");
+	node=gui_accessibility_find(
+		&test_accessibility.tree,DESKTOP_SHELL_ACCESSIBILITY_DESKTOP_BASE+63U
+	);
+	check(node&&node->name&&!strcmp(node->name,"Desktop 64")&&
+		test_accessibility.desktop_name_capacity>=ARRAY_SIZE(desktops),
+		"dynamic desktop accessibility names retain stable non-overlapping nodes");
+}
+
 int main(void){
 	test_desktop_tree();
 	test_tasks_and_mobile();
 	test_large_task_page();
+	test_large_desktop_registry();
 	desktop_shell_accessibility_destroy(&test_accessibility);
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){

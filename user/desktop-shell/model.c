@@ -121,6 +121,34 @@ static int shell_reserve_next_task(gui_desktop_shell*shell){
 	return shell_reserve_tasks(shell,shell->task_count+1);
 }
 
+static int shell_reserve_desktops(gui_desktop_shell*shell,size_t required){
+	uint32_t*desktops;
+	gui_rect*frames;
+	size_t capacity;
+	if(required<=shell->desktop_capacity)return 0;
+	capacity=shell->desktop_capacity?:GUI_DESKTOP_SHELL_INITIAL_DESKTOPS;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U)return shell_error(shell,EOVERFLOW);
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*desktops)||capacity>SIZE_MAX/sizeof(*frames))
+		return shell_error(shell,EOVERFLOW);
+	if(!(desktops=malloc(capacity*sizeof(*desktops))))return shell_error(shell,ENOMEM);
+	if(!(frames=malloc(capacity*sizeof(*frames)))){
+		free(desktops);
+		return shell_error(shell,ENOMEM);
+	}
+	memset(desktops,0,capacity*sizeof(*desktops));
+	memset(frames,0,capacity*sizeof(*frames));
+	if(shell->desktop_count)
+		memcpy(desktops,shell->desktops,shell->desktop_count*sizeof(*desktops));
+	if(shell->desktops!=shell->desktop_storage)free(shell->desktops);
+	if(shell->desktop_frames!=shell->desktop_frame_storage)free(shell->desktop_frames);
+	shell->desktops=desktops,shell->desktop_frames=frames,shell->desktop_capacity=capacity;
+	shell->layout.desktops=frames;
+	return 0;
+}
+
 static uint32_t shell_allocate_task_id(gui_desktop_shell*shell,uint32_t preferred){
 	uint32_t candidate=preferred;
 	if(candidate!=WINDOW_UAPI_ID_AUTO&&shell_task_index(shell,candidate)==GUI_DESKTOP_SHELL_NO_INDEX)
@@ -206,6 +234,10 @@ void gui_desktop_shell_init(gui_desktop_shell*shell){
 	shell->mode=GUI_DESKTOP_SHELL_MODE_DESKTOP;
 	shell->theme_variant=GUI_DESKTOP_SHELL_THEME_DARK;
 	shell->mobile_view=GUI_DESKTOP_SHELL_MOBILE_HOME;
+	shell->desktops=shell->desktop_storage;
+	shell->desktop_frames=shell->desktop_frame_storage;
+	shell->desktop_capacity=GUI_DESKTOP_SHELL_INITIAL_DESKTOPS;
+	shell->layout.desktops=shell->desktop_frames;
 	shell->desktops[0]=0;
 	shell->desktop_count=1;
 	shell->active_task=GUI_DESKTOP_SHELL_NO_INDEX;
@@ -222,6 +254,8 @@ void gui_desktop_shell_destroy(gui_desktop_shell*shell){
 	free(shell->tasks);
 	free(shell->task_frames);
 	free(shell->task_close_frames);
+	if(shell->desktops!=shell->desktop_storage)free(shell->desktops);
+	if(shell->desktop_frames!=shell->desktop_frame_storage)free(shell->desktop_frames);
 	memset(shell,0,sizeof(*shell));
 }
 
@@ -269,14 +303,14 @@ int gui_desktop_shell_set_desktops(
 	uint32_t active
 ){
 	size_t selected=GUI_DESKTOP_SHELL_NO_INDEX;
-	if(!shell||!desktops||!count||count>GUI_DESKTOP_SHELL_MAX_DESKTOPS)
-		return shell_error(shell,EINVAL);
+	if(!shell||!desktops||!count)return shell_error(shell,EINVAL);
 	for(size_t index=0;index<count;index++){
 		for(size_t previous=0;previous<index;previous++)
 			if(desktops[index]==desktops[previous])return shell_error(shell,EEXIST);
 		if(desktops[index]==active)selected=index;
 	}
 	if(selected==GUI_DESKTOP_SHELL_NO_INDEX)return shell_error(shell,ENOENT);
+	if(shell_reserve_desktops(shell,count)<0)return -1;
 	memcpy(shell->desktops,desktops,count*sizeof(desktops[0]));
 	shell->desktop_count=count,shell->active_desktop=selected;
 	shell->task_page=0;
@@ -384,8 +418,8 @@ int gui_desktop_shell_update_window(
 		return shell_error(shell,EINVAL);
 	desktop=shell_desktop_index(shell,window->desktop_id);
 	if(desktop==GUI_DESKTOP_SHELL_NO_INDEX){
-		if(shell->desktop_count>=GUI_DESKTOP_SHELL_MAX_DESKTOPS)
-			return shell_error(shell,ENOSPC);
+		if(shell->desktop_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
+		if(shell_reserve_desktops(shell,shell->desktop_count+1U)<0)return -1;
 		desktop=shell->desktop_count;
 		shell->desktops[shell->desktop_count++]=window->desktop_id;
 	}

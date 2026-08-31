@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system.h"
+#include"desktop-list.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -114,39 +115,38 @@ static int desktop_shell_display_canvas(desktop_shell_display*display){
 	);
 }
 
-static bool desktop_shell_append_desktop(
-	uint32_t*ids,size_t*count,uint32_t id
-){
-	for(size_t index=0;index<*count;index++)if(ids[index]==id)return false;
-	if(*count>=GUI_DESKTOP_SHELL_MAX_DESKTOPS)return false;
-	ids[(*count)++]=id;
-	return true;
-}
-
 static int desktop_shell_display_desktops(desktop_shell_display*display){
 	struct window_ioctl_desktop active={0},desktop;
-	uint32_t ids[GUI_DESKTOP_SHELL_MAX_DESKTOPS];
+	desktop_shell_desktop_list ids={0};
 	uint32_t active_id=WINDOW_UAPI_DESKTOP_DEFAULT;
-	size_t count=0;
+	int result,saved;
 	if(!(display->client.caps.features&WINDOW_FEATURE_DESKTOPS)){
-		ids[count++]=WINDOW_UAPI_DESKTOP_DEFAULT;
-		return gui_desktop_shell_set_desktops(&display->shell,ids,count,ids[0]);
+		if(desktop_shell_desktop_list_append(&ids,WINDOW_UAPI_DESKTOP_DEFAULT)<0)goto fail;
+		goto apply;
 	}
 	if(gui_window_client_desktop_get(
 		&display->client,WINDOW_UAPI_DESKTOP_ACTIVE,&active
 	)==0)active_id=active.id;
-	(void)desktop_shell_append_desktop(ids,&count,active_id);
-	if(gui_window_client_desktop_get(
-		&display->client,WINDOW_UAPI_DESKTOP_DEFAULT,&desktop
-	)==0)(void)desktop_shell_append_desktop(ids,&count,desktop.id);
-	for(uint32_t requested=1;requested<GUI_DESKTOP_SHELL_MAX_DESKTOPS;requested++){
-		if(gui_window_client_desktop_create(&display->client,requested,&desktop)==0||
-			(errno==EEXIST&&gui_window_client_desktop_get(
-				&display->client,requested,&desktop
-			)==0))
-			(void)desktop_shell_append_desktop(ids,&count,desktop.id);
+	for(uint32_t requested=1;requested<GUI_DESKTOP_SHELL_INITIAL_DESKTOPS;requested++)
+		(void)gui_window_client_desktop_create(&display->client,requested,&desktop);
+	for(uint32_t index=0;;index++){
+		if(gui_window_client_desktop_get_index(&display->client,index,&desktop)<0){
+			if(errno==ENOENT)break;
+			goto fail;
+		}
+		if(desktop_shell_desktop_list_append(&ids,desktop.id)<0)goto fail;
 	}
-	return gui_desktop_shell_set_desktops(&display->shell,ids,count,active_id);
+	if(desktop_shell_desktop_list_append(&ids,active_id)<0)goto fail;
+	desktop_shell_desktop_list_sort(&ids);
+	apply:
+	result=gui_desktop_shell_set_desktops(&display->shell,ids.items,ids.count,active_id);
+	desktop_shell_desktop_list_clear(&ids);
+	return result;
+	fail:
+	saved=errno;
+	desktop_shell_desktop_list_clear(&ids);
+	errno=saved;
+	return -1;
 }
 
 static int desktop_shell_display_default_apps(desktop_shell_display*display){

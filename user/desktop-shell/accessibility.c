@@ -8,25 +8,44 @@
 #include<string.h>
 
 static int desktop_shell_accessibility_reserve(
-	desktop_shell_accessibility*accessibility,size_t required
+	desktop_shell_accessibility*accessibility,size_t required,size_t desktop_required
 ){
-	gui_accessibility_node*nodes;
-	size_t capacity;
+	gui_accessibility_node*nodes=NULL;
+	char(*names)[32]=NULL;
+	size_t capacity,name_capacity;
 	if(required>WINDOW_ACCESSIBILITY_NODE_MAX){
 		errno=EOVERFLOW;
 		return -1;
 	}
-	if(required<=accessibility->capacity)return 0;
+	if(desktop_required>WINDOW_ACCESSIBILITY_NODE_MAX){errno=EOVERFLOW;return -1;}
 	capacity=accessibility->capacity?:DESKTOP_SHELL_ACCESSIBILITY_NODE_CAPACITY;
 	while(capacity<required){
 		if(capacity>WINDOW_ACCESSIBILITY_NODE_MAX/2){capacity=WINDOW_ACCESSIBILITY_NODE_MAX;break;}
 		capacity*=2;
 	}
-	nodes=realloc(accessibility->nodes,capacity*sizeof(nodes[0]));
-	if(!nodes)return -1;
-	memset(nodes+accessibility->capacity,0,
-		(capacity-accessibility->capacity)*sizeof(nodes[0]));
-	accessibility->nodes=nodes,accessibility->capacity=capacity;
+	name_capacity=accessibility->desktop_name_capacity?:GUI_DESKTOP_SHELL_INITIAL_DESKTOPS;
+	while(name_capacity<desktop_required){
+		if(name_capacity>WINDOW_ACCESSIBILITY_NODE_MAX/2){name_capacity=WINDOW_ACCESSIBILITY_NODE_MAX;break;}
+		name_capacity*=2;
+	}
+	if(capacity>accessibility->capacity){
+		if(!(nodes=calloc(capacity,sizeof(nodes[0]))))return -1;
+	}
+	if(name_capacity>accessibility->desktop_name_capacity){
+		if(!(names=calloc(name_capacity,sizeof(names[0])))){
+			free(nodes);
+			return -1;
+		}
+	}
+	if(nodes){
+		free(accessibility->nodes);
+		accessibility->nodes=nodes,accessibility->capacity=capacity;
+	}
+	if(names){
+		free(accessibility->desktop_names);
+		accessibility->desktop_names=names;
+		accessibility->desktop_name_capacity=name_capacity;
+	}
 	return 0;
 }
 
@@ -36,7 +55,8 @@ int desktop_shell_accessibility_init(
 	if(!accessibility){errno=EINVAL;return -1;}
 	memset(accessibility,0,sizeof(*accessibility));
 	if(desktop_shell_accessibility_reserve(
-		accessibility,DESKTOP_SHELL_ACCESSIBILITY_NODE_CAPACITY
+		accessibility,DESKTOP_SHELL_ACCESSIBILITY_NODE_CAPACITY,
+		GUI_DESKTOP_SHELL_INITIAL_DESKTOPS
 	)<0)return -1;
 	accessibility->dirty=true;
 	return 0;
@@ -47,6 +67,7 @@ void desktop_shell_accessibility_destroy(
 ){
 	if(!accessibility)return;
 	free(accessibility->nodes);
+	free(accessibility->desktop_names);
 	memset(accessibility,0,sizeof(*accessibility));
 }
 
@@ -157,7 +178,9 @@ int desktop_shell_accessibility_build(
 	required+=shell->app_count;
 	if(visible_tasks>(SIZE_MAX-required)/2){errno=EOVERFLOW;return -1;}
 	required+=visible_tasks*2;
-	if(desktop_shell_accessibility_reserve(accessibility,required)<0)return -1;
+	if(desktop_shell_accessibility_reserve(
+		accessibility,required,shell->desktop_count
+	)<0)return -1;
 	{
 		size_t focused_index;
 		if(desktop_shell_accessibility_id_index(

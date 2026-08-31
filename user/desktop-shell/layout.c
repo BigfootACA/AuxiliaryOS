@@ -272,17 +272,22 @@ static void shell_layout_mobile(gui_desktop_shell*shell){
 }
 
 int gui_desktop_shell_layout_update(gui_desktop_shell*shell){
-	gui_rect*task_frames,*task_close_frames;
+	gui_rect*task_frames,*task_close_frames,*desktop_frames;
 	if(!shell||!shell->width||!shell->height){errno=EINVAL;return -1;}
 	task_frames=shell->task_frames;
 	task_close_frames=shell->task_close_frames;
+	desktop_frames=shell->desktop_frames;
 	if(task_frames)memset(task_frames,0,shell->task_capacity*sizeof(task_frames[0]));
 	if(task_close_frames)memset(
 		task_close_frames,0,shell->task_capacity*sizeof(task_close_frames[0])
 	);
+	if(desktop_frames)memset(
+		desktop_frames,0,shell->desktop_capacity*sizeof(desktop_frames[0])
+	);
 	memset(&shell->layout,0,sizeof(shell->layout));
 	shell->layout.tasks=task_frames;
 	shell->layout.task_closes=task_close_frames;
+	shell->layout.desktops=desktop_frames;
 	shell->launcher_columns=1;
 	shell->layout.bounds=(gui_rect){0,0,shell->width,shell->height};
 	if(shell->mode==GUI_DESKTOP_SHELL_MODE_DESKTOP)shell_layout_desktop(shell);
