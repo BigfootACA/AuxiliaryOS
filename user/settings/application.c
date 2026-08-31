@@ -65,7 +65,7 @@ static int settings_window_open(settings_app*app){
 
 int settings_app_init(settings_app*app,const settings_config*config){
 	const settings_backend_ops*backend;
-	if(!app||!config||config->output>=WINDOW_DEVICE_MAX||
+	if(!app||!config||config->output>WINDOW_OUTPUT_INDEX_MAX||
 		config->theme>=SETTINGS_THEME_COUNT||config->density>=SETTINGS_DENSITY_COUNT){
 		errno=EINVAL;
 		return -1;

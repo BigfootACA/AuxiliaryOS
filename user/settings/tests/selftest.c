@@ -281,6 +281,28 @@ static void test_layout_and_events(void){
 		app.model.page==SETTINGS_PAGE_DISPLAY,"keyboard page shortcut changes page");
 }
 
+static void test_output_indices(void){
+	settings_config config={
+		.backend=&mock_backend,
+		.theme=SETTINGS_THEME_DARK,
+		.density=GUI_THEME_DESKTOP,
+		.output=WINDOW_OUTPUT_INDEX_MAX,
+	};
+	static settings_app app;
+
+	check(
+		settings_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
+		"settings accepts the maximum usable output index"
+	);
+	check(settings_app_destroy(&app)==0,"unopen settings app destroys after output validation");
+	config.output=UINT32_MAX;
+	errno=0;
+	check(
+		settings_app_init(&app,&config)<0&&errno==EINVAL,
+		"settings rejects the reserved output index sentinel"
+	);
+}
+
 static void test_window_lifecycle(void){
 	settings_config config={
 		.backend=&mock_backend,
@@ -352,6 +374,7 @@ static void test_window_lifecycle(void){
 int main(void){
 	test_model();
 	test_layout_and_events();
+	test_output_indices();
 	test_window_lifecycle();
 	if(failures){
 		printf("settings selftest: %u failure(s)\n",failures);

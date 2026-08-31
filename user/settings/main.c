@@ -71,7 +71,7 @@ static int settings_parse_options(
 	int option;
 	while((option=getopt_long(argc,argv,"d:t:D:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(settings_parse_unsigned(optarg,WINDOW_DEVICE_MAX-1,&config->output)<0)return -1;
+		if(settings_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&config->output)<0)return -1;
 		break;
 	case 't':if(settings_parse_theme(optarg,&config->theme)<0)return -1;break;
 	case 'D':if(settings_parse_density(optarg,&config->density)<0)return -1;break;
