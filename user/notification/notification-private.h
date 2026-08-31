@@ -15,8 +15,7 @@
 #include<sys/types.h>
 #include<sys/window.h>
 
-#define NOTIFICATION_SOCKET_DEFAULT "/tmp/notificationd.sock"
-#define NOTIFICATION_QUEUE_MAX 16U
+#define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
 #define NOTIFICATION_CLIENT_MAX 16U
 #define NOTIFICATION_CARD_HEIGHT 76U
 #define NOTIFICATION_WINDOW_WIDTH 360U
@@ -39,6 +38,14 @@ typedef struct notification_output notification_output;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
 typedef struct notification_accessibility notification_accessibility;
+typedef union notification_wire_response notification_wire_response;
+
+union notification_wire_response{
+	notification_wire_reply reply;
+	notification_wire_snapshot_header snapshot;
+	uint64_t alignment;
+	uint8_t bytes[NOTIFICATION_RESPONSE_MAX];
+};
 
 struct notification_item{
 	notification_message message;
@@ -73,10 +80,11 @@ struct notification_transport_ops{
 
 struct notification_connection{
 	uint8_t receive[NOTIFICATION_FRAME_MAX];
-	notification_wire_reply reply;
+	notification_wire_response response;
 	size_t received;
 	size_t expected;
 	size_t sent;
+	size_t response_size;
 	int fd;
 	bool replying;
 };
@@ -146,6 +154,13 @@ extern int notification_model_submit(
 	uint64_t now_ms,uint32_t*id
 );
 extern int notification_model_dismiss(notification_model*model,uint32_t id);
+extern int notification_model_dismiss_output(
+	notification_model*model,uint32_t output,uint32_t id
+);
+extern size_t notification_model_snapshot(
+	const notification_model*model,uint32_t output,
+	notification_summary*items,size_t capacity
+);
 extern int notification_model_timeout(
 	const notification_model*model,uint64_t now_ms,int*timeout_ms
 );
@@ -161,6 +176,14 @@ extern int notification_stream_read_all(
 extern int notification_client_submit(
 	const notification_transport_ops*ops,void*opaque,const char*path,
 	const notification_message*message,uint32_t*id
+);
+extern int notification_client_list_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,notification_summary*items,size_t capacity,size_t*count
+);
+extern int notification_client_dismiss_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,uint32_t id
 );
 
 extern notification_output*notification_output_find(

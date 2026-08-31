@@ -119,6 +119,51 @@ int notification_model_dismiss(notification_model*model,uint32_t id){
 	return 1;
 }
 
+int notification_model_dismiss_output(
+	notification_model*model,uint32_t output,uint32_t id
+){
+	size_t index;
+	if(!model||!id){errno=EINVAL;return -1;}
+	index=notification_model_find(model,id);
+	if(index==SIZE_MAX||model->items[index].message.output!=output){errno=ENOENT;return -1;}
+	notification_model_remove(model,index);
+	return 1;
+}
+
+size_t notification_model_snapshot(
+	const notification_model*model,uint32_t output,
+	notification_summary*items,size_t capacity
+){
+	size_t indices[NOTIFICATION_QUEUE_MAX],count=0;
+	if(!model||(!items&&capacity))return 0;
+	for(size_t index=0;index<model->count;index++){
+		const notification_item*item=&model->items[index];
+		size_t position=count;
+		if(item->message.output!=output||
+			item->message.flags&NOTIFICATION_FLAG_TRANSIENT)continue;
+		while(position&&model->items[indices[position-1]].sequence<item->sequence){
+			indices[position]=indices[position-1];
+			position--;
+		}
+		indices[position]=index;
+		count++;
+	}
+	for(size_t index=0;index<count&&index<capacity;index++){
+		const notification_item*item=&model->items[indices[index]];
+		notification_summary*summary=&items[index];
+		memset(summary,0,sizeof(*summary));
+		summary->created_ms=item->created_ms;
+		summary->id=item->id;
+		summary->flags=item->message.flags;
+		summary->urgency=(uint32_t)item->message.urgency;
+		summary->output=item->message.output;
+		strlcpy(summary->title,item->message.title,sizeof(summary->title));
+		strlcpy(summary->body,item->message.body,sizeof(summary->body));
+		strlcpy(summary->app,item->message.app,sizeof(summary->app));
+	}
+	return count;
+}
+
 int notification_model_timeout(
 	const notification_model*model,uint64_t now_ms,int*timeout_ms
 ){

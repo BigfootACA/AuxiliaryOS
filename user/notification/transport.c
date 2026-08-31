@@ -3,6 +3,7 @@
 #include"notification-private.h"
 #include<errno.h>
 #include<fcntl.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
 #include<sys/un.h>
@@ -188,4 +189,104 @@ int notification_client_submit(
 	if(ops->close(opaque,fd)<0&&!saved)saved=errno,result=-1;
 	if(saved)errno=saved;
 	return result;
+}
+
+static int notification_client_request(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	const notification_wire_header*request,bool expect_snapshot,
+	notification_summary*items,size_t capacity,size_t*count
+){
+	notification_wire_reply response;
+	notification_wire_snapshot_header header;
+	uint8_t*snapshot=NULL;
+	size_t response_size=sizeof(notification_wire_reply);
+	int fd,status,saved=0,result=-1;
+	uint32_t reply_id,response_output;
+	if(!ops||!ops->open_client||!ops->close||!request||
+		(expect_snapshot?(!count||(!items&&capacity)):(items||capacity||count))){
+		errno=EINVAL;
+		return -1;
+	}
+	fd=ops->open_client(opaque,path?:NOTIFICATION_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(notification_stream_write_all(ops,opaque,fd,request,sizeof(*request))<0||
+		notification_stream_read_all(ops,opaque,fd,&response,response_size)<0)saved=errno;
+	else{
+		memcpy(&header,&response,sizeof(header));
+		if(header.magic!=NOTIFICATION_PROTOCOL_MAGIC||
+			header.version!=NOTIFICATION_PROTOCOL_VERSION)saved=EPROTO;
+		else if(header.type==NOTIFICATION_PROTOCOL_REPLY){
+			if(notification_protocol_reply_decode(&response,&status,&reply_id)<0)
+				saved=errno;
+			else if(status)saved=status;
+			else if(expect_snapshot)saved=EPROTO;
+			else if(reply_id!=request->replace_id)saved=EPROTO;
+			else result=0;
+		}else if(header.type!=NOTIFICATION_PROTOCOL_SNAPSHOT||!expect_snapshot||
+			header.size<sizeof(header)||header.size>NOTIFICATION_RESPONSE_MAX)saved=EPROTO;
+		else{
+			response_size=header.size;
+			if(!(snapshot=malloc(response_size)))saved=errno?:ENOMEM;
+			else{
+				memcpy(snapshot,&response,sizeof(header));
+				if(notification_stream_read_all(
+					ops,opaque,fd,snapshot+sizeof(header),
+					response_size-sizeof(header)
+				)<0)saved=errno;
+				else if(notification_protocol_snapshot_decode(
+					snapshot,response_size,&response_output,items,capacity,count
+				)<0)saved=errno;
+				else if(request->output!=NOTIFICATION_OUTPUT_DEFAULT&&
+					response_output!=request->output)saved=EPROTO;
+				else result=0;
+			}
+		}
+	}
+	free(snapshot);
+	if(ops->close(opaque,fd)<0&&!saved)saved=errno,result=-1;
+	if(saved)errno=saved;
+	return result;
+}
+
+int notification_client_list_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,notification_summary*items,size_t capacity,size_t*count
+){
+	notification_wire_header request;
+	if(notification_protocol_request_encode(
+		NOTIFICATION_PROTOCOL_LIST,output,0,&request
+	)<0)return -1;
+	return notification_client_request(
+		ops,opaque,path,&request,true,items,capacity,count
+	);
+}
+
+int notification_client_dismiss_with_ops(
+	const notification_transport_ops*ops,void*opaque,const char*path,
+	uint32_t output,uint32_t id
+){
+	notification_wire_header request;
+	if(notification_protocol_request_encode(
+		NOTIFICATION_PROTOCOL_DISMISS,output,id,&request
+	)<0)return -1;
+	return notification_client_request(
+		ops,opaque,path,&request,false,NULL,0,NULL
+	);
+}
+
+int notification_client_list(
+	const char*path,uint32_t output,notification_summary*items,
+	size_t capacity,size_t*count
+){
+	return notification_client_list_with_ops(
+		&notification_posix_transport,NULL,path,output,items,capacity,count
+	);
+}
+
+int notification_client_dismiss(
+	const char*path,uint32_t output,uint32_t id
+){
+	return notification_client_dismiss_with_ops(
+		&notification_posix_transport,NULL,path,output,id
+	);
 }

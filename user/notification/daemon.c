@@ -151,8 +151,25 @@ static int notification_daemon_accept(notification_daemon*daemon){
 
 static int notification_connection_reply(notification_connection*connection,int status,uint32_t id){
 	if(status<=0)status=EPROTO;
-	if(notification_protocol_reply_encode(status,id,&connection->reply)<0)return -1;
+	if(notification_protocol_reply_encode(status,id,&connection->response.reply)<0)return -1;
 	connection->replying=true,connection->sent=0;
+	connection->response_size=sizeof(connection->response.reply);
+	return 0;
+}
+
+static int notification_connection_success(notification_connection*connection,uint32_t id){
+	if(notification_protocol_reply_encode(0,id,&connection->response.reply)<0)return -1;
+	connection->replying=true,connection->sent=0;
+	connection->response_size=sizeof(connection->response.reply);
+	return 0;
+}
+
+static int notification_request_output(
+	const notification_daemon*daemon,uint32_t requested,uint32_t*output
+){
+	if(requested==NOTIFICATION_OUTPUT_DEFAULT)requested=daemon->model.default_output;
+	if(requested>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
+	*output=requested;
 	return 0;
 }
 
@@ -183,9 +200,58 @@ static int notification_connection_submit(
 		return notification_connection_reply(connection,errno,0);
 	}
 	daemon->dirty=true;
-	if(notification_protocol_reply_encode(0,id,&connection->reply)<0)return -1;
+	return notification_connection_success(connection,id);
+}
+
+static int notification_connection_list(
+	notification_daemon*daemon,notification_connection*connection,
+	uint32_t requested_output
+){
+	notification_summary*items=(notification_summary*)(connection->response.bytes+
+		sizeof(notification_wire_snapshot_header));
+	uint32_t output;
+	size_t count;
+	if(notification_request_output(daemon,requested_output,&output)<0)
+		return notification_connection_reply(connection,errno,0);
+	count=notification_model_snapshot(
+		&daemon->model,output,items,NOTIFICATION_SNAPSHOT_MAX
+	);
+	if(notification_protocol_snapshot_encode(
+		output,items,count,connection->response.bytes,
+		sizeof(connection->response),&connection->response_size
+	)<0)return notification_connection_reply(connection,errno,0);
 	connection->replying=true,connection->sent=0;
 	return 0;
+}
+
+static int notification_connection_dismiss(
+	notification_daemon*daemon,notification_connection*connection,
+	uint32_t requested_output,uint32_t id
+){
+	uint32_t output;
+	if(notification_request_output(daemon,requested_output,&output)<0)
+		return notification_connection_reply(connection,errno,0);
+	if(notification_model_dismiss_output(&daemon->model,output,id)<0)
+		return notification_connection_reply(connection,errno,0);
+	daemon->dirty=true;
+	return notification_connection_success(connection,id);
+}
+
+static int notification_connection_dispatch(
+	notification_daemon*daemon,notification_connection*connection
+){
+	notification_wire_header header;
+	uint16_t type;
+	uint32_t output,id;
+	memcpy(&header,connection->receive,sizeof(header));
+	if(header.type==NOTIFICATION_PROTOCOL_SUBMIT)
+		return notification_connection_submit(daemon,connection);
+	if(notification_protocol_request_decode(
+		connection->receive,connection->expected,&type,&output,&id
+	)<0)return notification_connection_reply(connection,errno,0);
+	if(type==NOTIFICATION_PROTOCOL_LIST)
+		return notification_connection_list(daemon,connection,output);
+	return notification_connection_dismiss(daemon,connection,output,id);
 }
 
 static int notification_connection_read(
@@ -209,7 +275,7 @@ static int notification_connection_read(
 					return notification_connection_reply(connection,EPROTO,0);
 			}
 			if(connection->expected&&connection->received==connection->expected)
-				return notification_connection_submit(daemon,connection);
+				return notification_connection_dispatch(daemon,connection);
 			continue;
 		}
 		if(result==0){notification_connection_close(daemon,connection);return 0;}
@@ -223,11 +289,11 @@ static int notification_connection_read(
 static int notification_connection_write(
 	notification_daemon*daemon,notification_connection*connection
 ){
-	const uint8_t*reply=(const uint8_t*)&connection->reply;
-	while(connection->sent<sizeof(connection->reply)){
+	const uint8_t*response=connection->response.bytes;
+	while(connection->sent<connection->response_size){
 		ssize_t result=daemon->transport->write(
-			daemon->transport_opaque,connection->fd,reply+connection->sent,
-			sizeof(connection->reply)-connection->sent
+			daemon->transport_opaque,connection->fd,response+connection->sent,
+			connection->response_size-connection->sent
 		);
 		if(result>0){connection->sent+=(size_t)result;continue;}
 		if(result==0){notification_connection_close(daemon,connection);return 0;}
