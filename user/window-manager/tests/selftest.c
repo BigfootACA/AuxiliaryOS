@@ -3,6 +3,7 @@
 #include"../wm-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -96,6 +97,15 @@ static void test_frame_state(void){
 	wm_state state={.output_width=1280,.output_height=720};
 	wm_frame frame={.client_x=120,.client_y=140,.client_width=640,.client_height=400};
 	wm_frame_geometry workspace;
+	int64_t fx,fy,cx,cy;
+	uint32_t fw,fh;
+	struct window_ioctl_window decorated={
+		.x=100,
+		.y=120,
+		.width=400,
+		.height=300,
+		.border_width=WM_BORDER_WIDTH,
+	};
 	struct window_ioctl_window client={
 		.flags=WINDOW_STATE_VISIBLE,
 		.x=0,
@@ -103,6 +113,15 @@ static void test_frame_state(void){
 		.width=1280,
 		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT,
 	};
+	check(wm_frame_compute_geometry(
+		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
+	)==0&&fx==100&&fy==92&&fw==408&&fh==WM_TITLEBAR_HEIGHT&&cx==100&&cy==120,
+		"frame geometry spans the complete decorated client width above its outer origin");
+	decorated.width=UINT32_MAX;
+	errno=0;
+	check(wm_frame_compute_geometry(
+		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
+	)<0&&errno==EOVERFLOW,"frame geometry rejects an overflowing decorated width");
 	check(wm_frame_workspace_geometry(&state,&workspace)==0&&
 		workspace.x==0&&workspace.y==68&&workspace.width==1280&&workspace.height==652,
 		"maximized geometry fills the desktop workspace below the panel");
@@ -193,6 +212,120 @@ static void test_frame_request_dispatch(void){
 		"titlebar identifiers dispatch IPC maximization to the paired client frame");
 }
 
+static void test_border_input(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	struct window_event event={
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=11,
+		.input={
+			.global_x=500,
+			.global_y=420,
+			.region=WINDOW_INPUT_REGION_BORDER_RIGHT|
+				WINDOW_INPUT_REGION_BORDER_BOTTOM,
+			.slot=UINT32_MAX,
+			.input_code=BTN_LEFT,
+			.input_value=1,
+		},
+	};
+	wm_mock_state_init(&state,&mock);
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
+		state.border_drag.client_id==11&&mock.count==3&&
+		wm_mock_action(&mock,0,WINDOW_MANAGER_ACTIVATE,11,0)&&
+		wm_mock_action(&mock,1,WINDOW_MANAGER_RAISE,11,0)&&
+		wm_mock_action(&mock,2,WINDOW_MANAGER_RAISE,22,0),
+		"border press activates and raises the paired client and titlebar before dragging");
+	memset(&mock,0,sizeof(mock));
+	event.type=WINDOW_EVENT_POINTER_MOTION;
+	event.input.global_x=550;
+	event.input.global_y=440;
+	check(wm_handle_global_input(&state,&event)==0&&mock.count==2&&
+		wm_mock_resize(&mock,0,22,458,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,450,320)&&
+		frame.client_width==450&&frame.client_height==320,
+		"right-bottom border motion resizes the titlebar outer width and client content together");
+	event.type=WINDOW_EVENT_POINTER_BUTTON;
+	event.input.input_value=0;
+	check(wm_handle_global_input(&state,&event)==0&&!state.border_drag.active,
+		"left-button release ends the active border drag");
+
+	memset(&mock,0,sizeof(mock));
+	event.type=WINDOW_EVENT_TOUCH_DOWN;
+	event.input.global_x=100;
+	event.input.global_y=120;
+	event.input.region=WINDOW_INPUT_REGION_BORDER_LEFT|
+		WINDOW_INPUT_REGION_BORDER_TOP;
+	event.input.slot=7;
+	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
+		state.border_drag.slot==7&&mock.count==3,
+		"touch can start a corner resize with an isolated contact slot");
+	memset(&mock,0,sizeof(mock));
+	event.type=WINDOW_EVENT_TOUCH_MOTION;
+	event.input.slot=6;
+	event.input.global_x=150;
+	event.input.global_y=150;
+	check(wm_handle_global_input(&state,&event)==0&&!mock.count&&
+		state.border_drag.active,"unrelated touch contacts cannot move an active border drag");
+	event.input.slot=7;
+	check(wm_handle_global_input(&state,&event)==0&&mock.count==4&&
+		wm_mock_move(&mock,0,22,150,122)&&wm_mock_move(&mock,1,11,150,150)&&
+		wm_mock_resize(&mock,2,22,408,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,3,11,400,290)&&frame.client_x==150&&
+		frame.client_y==150&&frame.client_width==400&&frame.client_height==290,
+		"left-top corner motion moves and resizes both surfaces from the press geometry");
+	event=(struct window_event){.flags=WINDOW_EVENT_OVERFLOW};
+	check(wm_handle_global_input(&state,&event)==0&&!state.border_drag.active,
+		"manager event overflow cancels an in-progress border transaction");
+}
+
+static void test_decorated_maximize(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+	};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	{
+		wm_state small={
+			.output_width=WM_MIN_CLIENT_WIDTH,
+			.output_height=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT+
+				WM_MIN_CLIENT_HEIGHT,
+		};
+		errno=0;
+		check(wm_frame_toggle_maximize(&small,&frame)<0&&errno==ENOSPC,
+			"decorated maximization rejects a workspace that cannot fit the minimum content area");
+	}
+	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
+		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
+		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,3,11,792,524)&&frame.maximized,
+		"decorated maximization fills the workspace with border-inclusive outer geometry");
+}
+
 static void test_maximize_rollback(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -244,6 +377,8 @@ int main(void){
 	test_frame_state();
 	test_visibility_rollback();
 	test_frame_request_dispatch();
+	test_border_input();
+	test_decorated_maximize();
 	test_maximize_rollback();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
