@@ -12,6 +12,9 @@ extern "C"{
 #endif
 
 typedef struct aux_lv_window aux_lv_window;
+typedef void(*aux_lv_window_event_observer)(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+);
 
 struct aux_lv_window_create{
 	unsigned output;
@@ -30,6 +33,8 @@ struct aux_lv_window_create{
 	bool partial_flush;
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
+	aux_lv_window_event_observer event_observer;
+	void*event_opaque;
 };
 
 extern int aux_lv_init(void);

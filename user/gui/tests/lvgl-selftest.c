@@ -27,6 +27,8 @@ struct mock_state{
 static mock_state mock;
 static unsigned failures;
 static unsigned button_clicks;
+static unsigned observed_events;
+static uint32_t observed_type;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -104,6 +106,15 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+static void observe_window_event(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	unsigned*count=opaque;
+	(void)window;
+	(*count)++;
+	observed_type=event->type;
 }
 
 static void mock_input_event(const struct window_event*event){
@@ -246,6 +257,8 @@ int main(void){
 		.title="lvgl-selftest",
 		.ops=&mock_ops,
 		.ops_opaque=&mock,
+		.event_observer=observe_window_event,
+		.event_opaque=&observed_events,
 	};
 
 	memset(&mock,0,sizeof(mock));
@@ -277,6 +290,14 @@ int main(void){
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&mock.present_count>=1,
 		"LVGL flush path damages and presents through window-client");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={.node_id=7,.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&observed_events==1&&
+		observed_type==WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		"LVGL exposes non-input window events to the application observer");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_POINTER_BUTTON,

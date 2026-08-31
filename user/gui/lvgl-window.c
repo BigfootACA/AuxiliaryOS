@@ -63,6 +63,8 @@ struct aux_lv_window{
 	bool partial_flush;
 	uint8_t*partial;
 	uint32_t partial_bytes;
+	aux_lv_window_event_observer event_observer;
+	void*event_opaque;
 };
 
 static bool aux_lv_ready;
@@ -478,6 +480,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->window_id=id;
 	window->width=options->width;
 	window->height=options->height;
+	window->event_observer=options->event_observer;
+	window->event_opaque=options->event_opaque;
 	window->alive=true;
 	aux_lv_pointer_park(window);
 	if(!options->start_hidden)
@@ -794,6 +798,8 @@ static void aux_lv_dispatch_input_event(
 ){
 	bool down;
 	if(!window||!event)return;
+	if(window->event_observer)
+		window->event_observer(window->event_opaque,window,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		aux_lv_pointer_park(window);
 		aux_lv_sync_pointer(window,false);
