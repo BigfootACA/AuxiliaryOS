@@ -106,6 +106,7 @@ static size_t session_build_argv(
 		for(size_t index=0;index<options->input_count;index++){
 			const desktop_session_input*input=&options->inputs[index];
 			if(input->display_bound&&input->display_id!=display_id)continue;
+			if(!input->display_bound&&service->display_index)continue;
 			count=session_add_arg(
 				arguments,capacity,count,
 				input->display_bound?"--input-display":"--input"

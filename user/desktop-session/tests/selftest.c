@@ -347,9 +347,10 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.paths[5],"/bin/assistive")&&
 		!strcmp(mock.arguments[5][2],"7")&&
 		!strcmp(mock.paths[6],"/bin/desktop-shell")&&
+		mock.argument_counts[6]==13&&
 		!strcmp(mock.arguments[6][2],"7")&&
 		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7"),
-		"secondary display services use an isolated window-manager socket");
+		"secondary display services isolate their socket and do not reopen unbound inputs");
 	stop_session();
 	{
 		static desktop_session_options bound;
@@ -420,8 +421,9 @@ static void test_argv_and_optional_service(void){
 		desktop_session_start(&session)==0&&
 		mock.spawn_count==WINDOW_DEVICE_MAX*2U&&
 		mock.argument_counts[1]==14U+2U*SESSION_MANY_INPUTS&&
+		mock.argument_counts[WINDOW_DEVICE_MAX*2U-1U]==14U&&
 		!strcmp(mock.arguments[WINDOW_DEVICE_MAX*2U-1U][4],"/tmp/wm.sock.31"),
-		"all displays receive dynamically sized child argument vectors");
+		"only the primary display receives the dynamically sized unbound input vector");
 	stop_session();
 }
 
