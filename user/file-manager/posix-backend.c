@@ -248,6 +248,8 @@ static int file_manager_copy_symlink(
 	return result;
 }
 
+static int file_manager_remove_tree(const char*path,unsigned depth);
+
 static int file_manager_copy_tree(
 	const char*source,const char*destination,unsigned depth
 ){
@@ -257,6 +259,7 @@ static int file_manager_copy_tree(
 	void*directory=NULL;
 	char*child_source=NULL,*child_destination=NULL;
 	bool done=false;
+	bool destination_created=false;
 	size_t count;
 	int result=-1,saved;
 	if(depth>FILE_MANAGER_RECURSION_MAX){errno=ELOOP;return -1;}
@@ -267,6 +270,7 @@ static int file_manager_copy_tree(
 	if(S_ISLNK(status.st_mode))return file_manager_copy_symlink(source,destination);
 	if(!S_ISDIR(status.st_mode)){errno=EOPNOTSUPP;return -1;}
 	if(mkdir(destination,status.st_mode&0777)<0)return -1;
+	destination_created=true;
 	if(!(child_source=malloc(GUI_FILE_MANAGER_PATH_MAX))||
 		!(child_destination=malloc(GUI_FILE_MANAGER_PATH_MAX)))goto out;
 	if(backend->directory_open(NULL,source,&directory)<0)goto out;
@@ -290,6 +294,9 @@ out:
 	if(directory&&backend->directory_close(NULL,directory)<0&&result==0)
 		result=-1,saved=errno;
 	free(child_source),free(child_destination);
+	if(result<0&&destination_created){
+		(void)file_manager_remove_tree(destination,0);
+	}
 	errno=saved;
 	return result;
 }

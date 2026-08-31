@@ -10,5 +10,6 @@ extern void file_manager_test_check(bool condition,const char*message);
 extern void file_manager_path_selftest(void);
 extern void file_manager_model_selftest(void);
 extern void file_manager_controller_selftest(void);
+extern void file_manager_posix_selftest(void);
 
 #endif

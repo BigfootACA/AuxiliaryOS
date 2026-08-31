@@ -24,6 +24,7 @@ target-user-file-manager-selftest += $(O)/user/file-manager/tests/main.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/path-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/model-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/controller-selftest.c.o
+target-user-file-manager-selftest += $(O)/user/file-manager/tests/posix-selftest.c.o
 $(O)/user/file-manager-selftest.elf: \
 	$(target-user-file-manager-selftest) \
 	$(O)/user/file-manager/builtin.a \
