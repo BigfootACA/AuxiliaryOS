@@ -58,7 +58,8 @@ static bool hid_usage_to_input(hid_usage*usage,unsigned flags){
 			}
 			break;
 		case HID_UP_BUTTON:
-			if(id>=1U&&id<=5U)usage->type=EV_KEY,usage->code=BTN_LEFT+id-1U,usage->mapped=true;
+			if(id>=1U&&id<=BTN_TASK-BTN_LEFT+1U)
+				usage->type=EV_KEY,usage->code=BTN_LEFT+id-1U,usage->mapped=true;
 			break;
 		case HID_UP_CONSUMER:
 		switch(id){

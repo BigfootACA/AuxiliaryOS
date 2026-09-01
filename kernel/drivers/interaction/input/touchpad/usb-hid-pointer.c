@@ -52,7 +52,9 @@ typedef struct usb_hid_pointer{
 	bool input_registered;
 }usb_hid_pointer;
 
-static const uint16_t usb_hid_pointer_buttons[]={BTN_LEFT,BTN_RIGHT,BTN_MIDDLE,BTN_SIDE,BTN_EXTRA};
+static const uint16_t usb_hid_pointer_buttons[]={
+	BTN_LEFT,BTN_RIGHT,BTN_MIDDLE,BTN_SIDE,BTN_EXTRA,BTN_FORWARD,BTN_BACK,BTN_TASK,
+};
 
 static void usb_hid_pointer_report_buttons(usb_hid_pointer*pointer,uint8_t buttons){
 	for(unsigned i=0;i<ARRAY_SIZE(usb_hid_pointer_buttons);i++)if((buttons^pointer->buttons)&BIT(i))
@@ -62,7 +64,7 @@ static void usb_hid_pointer_report_buttons(usb_hid_pointer*pointer,uint8_t butto
 
 static void usb_hid_mouse_report(usb_hid_pointer*pointer,size_t length){
 	if(length<3U)return;
-	usb_hid_pointer_report_buttons(pointer,pointer->report[0]&0x1fU);
+	usb_hid_pointer_report_buttons(pointer,pointer->report[0]);
 	input_report_rel(&pointer->input,REL_X,(int8_t)pointer->report[1]);
 	input_report_rel(&pointer->input,REL_Y,(int8_t)pointer->report[2]);
 	if(length>=4U)input_report_rel(&pointer->input,REL_WHEEL,(int8_t)pointer->report[3]);
@@ -73,7 +75,7 @@ static void usb_hid_tablet_report(usb_hid_pointer*pointer,size_t length){
 	uint16_t x,y;
 	if(length<6U)return;
 	x=usb_get_le16(pointer->report+1U),y=usb_get_le16(pointer->report+3U);
-	usb_hid_pointer_report_buttons(pointer,pointer->report[0]&0x1fU);
+	usb_hid_pointer_report_buttons(pointer,pointer->report[0]);
 	input_report_abs(&pointer->input,ABS_X,MIN(x,QEMU_TABLET_MAX));
 	input_report_abs(&pointer->input,ABS_Y,MIN(y,QEMU_TABLET_MAX));
 	input_report_key(&pointer->input,BTN_TOUCH,!!(pointer->report[0]&BIT(0)));

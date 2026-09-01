@@ -153,9 +153,9 @@ static void window_seat_source_init(
 }
 
 static int window_seat_pointer_button_index(const window_seat_source*source,unsigned code){
-	if(code>=BTN_LEFT&&code<=BTN_EXTRA)return (int)(code-BTN_LEFT);
-	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_TOUCH)return 5;
-	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_STYLUS)return 6;
+	if(code>=BTN_LEFT&&code<=BTN_TASK)return (int)(code-BTN_LEFT);
+	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_TOUCH)return (int)(BTN_TASK-BTN_LEFT+1U);
+	if(source->device->kind==INPUT_DEVICE_TABLET&&code==BTN_STYLUS)return (int)(BTN_TASK-BTN_LEFT+2U);
 	return -1;
 }
 
