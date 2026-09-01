@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<gui/canvas.h>
+#include<gui/scroll.h>
 #include<gui/terminal.h>
 #include<gui/theme.h>
 #include<gui/window-client.h>
@@ -89,6 +90,7 @@ struct terminal_app{
 	gui_rect terminal_frame;
 	const gui_font*font;
 	gui_theme theme;
+	gui_scroll_axis_input wheel_input;
 	uint8_t*input_buffer;
 	char title[GUI_TERMINAL_TITLE_MAX];
 	size_t input_offset;

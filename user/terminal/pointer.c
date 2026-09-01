@@ -5,6 +5,8 @@
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 
+#define TERMINAL_WHEEL_REPORT_LIMIT 512U
+
 static bool terminal_mouse_reporting(const terminal_app*app){
 	return app->screen.mouse_mode!=GUI_TERMINAL_MOUSE_DISABLED;
 }
@@ -56,6 +58,17 @@ static int terminal_pointer_report(
 	return terminal_app_queue_input(app,report,6);
 }
 
+static int terminal_pointer_wheel_reports(
+	terminal_app*app,int steps,unsigned column,unsigned row
+){
+	uint64_t count=steps<0?(uint64_t)(-(int64_t)steps):(uint64_t)steps;
+	unsigned code=steps>0?64U:65U;
+	if(count>TERMINAL_WHEEL_REPORT_LIMIT)count=TERMINAL_WHEEL_REPORT_LIMIT;
+	for(uint64_t index=0;index<count;index++)
+		if(terminal_pointer_report(app,code,column,row,false,false)<0)return -1;
+	return 0;
+}
+
 static bool terminal_pointer_motion_allowed(
 	const terminal_app*app,bool motion
 ){
@@ -82,10 +95,21 @@ static unsigned terminal_pointer_pressed_button(const terminal_app*app){
 	return 3;
 }
 
+static int terminal_pointer_axis_steps(
+	terminal_app*app,const struct window_event_input*input
+){
+	if(input->input_type&&input->input_type!=EV_REL)return 0;
+	if(input->input_code!=REL_WHEEL&&input->input_code!=REL_WHEEL_HI_RES)return 0;
+	return gui_scroll_axis_input_steps(
+		&app->wheel_input,input->input_code,input->input_value
+	);
+}
+
 static int terminal_pointer_local_selection(
 	terminal_app*app,const struct window_event*event
 ){
 	const struct window_event_input*input=&event->input;
+	int steps;
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_MOTION:
 		return terminal_app_selection_update(app,input->local_x,input->local_y,0,false);
@@ -96,9 +120,8 @@ static int terminal_pointer_local_selection(
 		);
 		return terminal_app_selection_end(app,input->local_x,input->local_y,0,false);
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(input->input_code==REL_WHEEL||input->input_code==REL_WHEEL_HI_RES)
-			return input->input_value?terminal_app_scroll(app,input->input_value>0?3:-3):0;
-		return 0;
+		steps=terminal_pointer_axis_steps(app,input);
+		return steps?terminal_app_scroll(app,(int64_t)steps*3):0;
 	case WINDOW_EVENT_POINTER_CANCEL:terminal_app_selection_cancel(app);return 0;
 	default:return 0;
 	}
@@ -109,14 +132,18 @@ int terminal_app_pointer_event(
 ){
 	const struct window_event_input*input;
 	unsigned column,row,code;
+	int steps;
 	bool release;
 	if(!app||!event){errno=EINVAL;return -1;}
 	input=&event->input;
 	if(event->type==WINDOW_EVENT_POINTER_CANCEL){
 		app->pointer_buttons=0;
+		gui_scroll_axis_input_reset(&app->wheel_input);
 		terminal_app_selection_cancel(app);
 		return 0;
 	}
+	if(event->type==WINDOW_EVENT_POINTER_LEAVE)
+		gui_scroll_axis_input_reset(&app->wheel_input);
 	if(!terminal_mouse_reporting(app)||app->shift){
 		app->pointer_buttons=0;
 		return terminal_pointer_local_selection(app,event);
@@ -124,10 +151,9 @@ int terminal_app_pointer_event(
 	if(event->type==WINDOW_EVENT_POINTER_LEAVE||event->type==WINDOW_EVENT_POINTER_ENTER)return 0;
 	terminal_pointer_cell(app,input,&column,&row);
 	if(event->type==WINDOW_EVENT_POINTER_AXIS){
-		if(input->input_code!=REL_WHEEL&&input->input_code!=REL_WHEEL_HI_RES)return 0;
-		if(!input->input_value||app->screen.mouse_mode==GUI_TERMINAL_MOUSE_X10)return 0;
-		code=input->input_value>0?64U:65U;
-		return terminal_pointer_report(app,code,column,row,false,false);
+		steps=terminal_pointer_axis_steps(app,input);
+		if(!steps||app->screen.mouse_mode==GUI_TERMINAL_MOUSE_X10)return 0;
+		return terminal_pointer_wheel_reports(app,steps,column,row);
 	}
 	if(event->type==WINDOW_EVENT_POINTER_MOTION){
 		if(!terminal_pointer_motion_allowed(app,true))return 0;

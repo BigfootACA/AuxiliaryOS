@@ -168,6 +168,7 @@ int terminal_app_handle_event(
 		return terminal_accessibility_handle_event(app,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
 		terminal_app_selection_cancel(app);
 		app->pointer_buttons=0;
 	}
@@ -176,6 +177,7 @@ int terminal_app_handle_event(
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false,app->running=false;
 		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
 		return 0;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		app->focused=true,app->dirty=true;
@@ -184,10 +186,14 @@ int terminal_app_handle_event(
 		return 0;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		app->focused=false,terminal_app_keyboard_reset(app),app->dirty=true;
+		gui_scroll_axis_input_reset(&app->wheel_input);
 		if(app->screen.focus_reporting)
 			return terminal_app_queue_input(app,"\033[O",3);
 		return 0;
-	case WINDOW_EVENT_KEYBOARD_RESET:terminal_app_keyboard_reset(app);return 0;
+	case WINDOW_EVENT_KEYBOARD_RESET:
+		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
+		return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!app->focused||event->input.input_type!=EV_KEY)return 0;
 		return terminal_app_key(

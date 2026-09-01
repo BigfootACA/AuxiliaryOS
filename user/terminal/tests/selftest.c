@@ -987,6 +987,22 @@ static void test_input_protocols(void){
 		!memcmp(app.input_buffer,"\033[<64;3;2M",sizeof("\033[<64;3;2M")-1),
 		"SGR wheel reports use the xterm wheel button range");
 	terminal_test_clear_input(&app);
+	event.input.input_code=REL_WHEEL_HI_RES,event.input.input_value=60;
+	check(terminal_app_handle_event(&app,&event)==0&&!app.input_length&&
+		app.wheel_input.vertical_remainder==60,
+		"partial high-resolution wheel input does not emit an xterm report");
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof("\033[<64;3;2M")-1&&
+		!app.wheel_input.vertical_remainder,
+		"two half-detents emit exactly one xterm wheel report");
+	terminal_test_clear_input(&app);
+	event.input.input_value=2*GUI_SCROLL_WHEEL_HI_RES_UNITS;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==2*(sizeof("\033[<64;3;2M")-1)&&
+		!memcmp(app.input_buffer,"\033[<64;3;2M\033[<64;3;2M",
+			sizeof("\033[<64;3;2M\033[<64;3;2M")-1),
+		"multi-detent high-resolution input emits one xterm report per detent");
+	terminal_test_clear_input(&app);
 	check(terminal_app_feed_output(&app,"\033[?1002h",sizeof("\033[?1002h")-1)==0,
 		"drag mouse tracking enables");
 	event=mock_pointer_event(
