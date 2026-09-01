@@ -6,10 +6,12 @@
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/scroll.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
+#include<limits.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdint.h>
@@ -40,6 +42,7 @@ typedef struct settings_ctx{
 	uint32_t touch_slot;
 	int32_t touch_last_y;
 	int64_t touch_scroll_pixels;
+	gui_scroll_axis_input wheel_input;
 }settings_ctx;
 
 static settings_ctx settings_main;
@@ -795,6 +798,9 @@ static int settings_event(const struct window_event*event,void*opaque){
 	bool information_redraw=false;
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->flags&WINDOW_EVENT_OVERFLOW||event->type==WINDOW_EVENT_POINTER_LEAVE||
+		event->type==WINDOW_EVENT_POINTER_CANCEL)
+		gui_scroll_axis_input_reset(&settings_main.wheel_input);
 	if(event->window_id!=WINDOW_UAPI_ID_AUTO)settings_main.window_id=event->window_id;
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_KEY:
@@ -817,11 +823,21 @@ static int settings_event(const struct window_event*event,void*opaque){
 		if(result)return settings_event_redraw(result,information_redraw);
 	}
 	if(event->type==WINDOW_EVENT_POINTER_AXIS&&event->input.input_value&&
+		(!event->input.input_type||event->input.input_type==EV_REL)&&
 		(event->input.input_code==REL_WHEEL||event->input.input_code==REL_WHEEL_HI_RES)){
-		int amount=event->input.input_value;
-		if(event->input.input_code==REL_WHEEL_HI_RES)amount=amount/120?:amount>0?1:-1;
+		if(settings_pin_entry_active(&settings_main.pin)||
+			settings_cutout_entry_active(&settings_main.cutout)){
+			gui_scroll_axis_input_reset(&settings_main.wheel_input);
+			return information_redraw?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+		}
+		int steps=gui_scroll_axis_input_steps(
+			&settings_main.wheel_input,event->input.input_code,event->input.input_value
+		);
+		int rows=steps==INT_MIN?INT_MAX:-steps;
+		if(!steps)
+			return information_redraw?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
 		return settings_event_redraw(settings_row_menu_scroll(
-			&settings_main.menu,-amount,settings_visible_rows()
+			&settings_main.menu,rows,settings_visible_rows()
 		)?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE,information_redraw);
 	}
 	switch(event->type){
@@ -831,10 +847,12 @@ static int settings_event(const struct window_event*event,void*opaque){
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		settings_main.focused=false;
+		gui_scroll_axis_input_reset(&settings_main.wheel_input);
 		settings_sync_ime();
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_DESTROYED:
 		settings_main.focused=false;
+		gui_scroll_axis_input_reset(&settings_main.wheel_input);
 		settings_pin_entry_cancel(&settings_main.pin);
 		settings_cutout_entry_cancel(&settings_main.cutout);
 		settings_sync_ime();
