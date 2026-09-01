@@ -2,6 +2,8 @@
 
 #include"settings-private.h"
 #include<errno.h>
+#include<limits.h>
+#include<stdlib.h>
 #include<string.h>
 
 #define SETTINGS_ACCESSIBILITY_INFORMATION_ROW 26U
@@ -22,6 +24,41 @@ static int settings_accessibility_add(
 	settings_app*app,const gui_accessibility_node*node
 ){
 	return gui_accessibility_upsert(&app->accessibility_tree,node);
+}
+
+static size_t settings_accessibility_visible_rows(
+	const settings_app*app,uint32_t stride
+){
+	uint32_t top=app->model.theme.padding+42U;
+	if(!stride||app->layout.content.height<=top)return 0;
+	return (app->layout.content.height-top+stride-1U)/stride;
+}
+
+static int settings_accessibility_reserve(settings_app*app){
+	gui_accessibility_node*nodes;
+	size_t required=16U,visible,capacity;
+	if(app->model.page==SETTINGS_PAGE_INPUT){
+		visible=settings_accessibility_visible_rows(app,46U);
+		required+=app->model.input_source_count<visible?
+			app->model.input_source_count:visible;
+	}else if(app->model.page==SETTINGS_PAGE_NETWORK){
+		visible=settings_accessibility_visible_rows(app,50U);
+		required+=app->model.network.count<visible?app->model.network.count:visible;
+	}else if(app->model.page==SETTINGS_PAGE_SYSTEM)required+=8U;
+	if(required>WINDOW_ACCESSIBILITY_NODE_MAX)required=WINDOW_ACCESSIBILITY_NODE_MAX;
+	if(required<=app->accessibility_capacity)return 0;
+	capacity=app->accessibility_capacity?:SETTINGS_ACCESSIBILITY_INITIAL_CAPACITY;
+	while(capacity<required){
+		if(capacity>WINDOW_ACCESSIBILITY_NODE_MAX/2U){
+			capacity=WINDOW_ACCESSIBILITY_NODE_MAX;
+			break;
+		}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*nodes)){errno=EOVERFLOW;return -1;}
+	if(!(nodes=realloc(app->accessibility_nodes,capacity*sizeof(*nodes))))return -1;
+	app->accessibility_nodes=nodes,app->accessibility_capacity=capacity;
+	return 0;
 }
 
 static bool settings_accessibility_page_visible(
@@ -88,9 +125,10 @@ int settings_accessibility_build(settings_app*app){
 	};
 	const char*system_values[8];
 	if(!app||!app->window_alive||!gui_canvas_valid(&app->canvas)){errno=EINVAL;return -1;}
+	if(settings_accessibility_reserve(app)<0)return -1;
 	if(gui_accessibility_tree_init(
 		&app->accessibility_tree,app->accessibility_nodes,
-		SETTINGS_ACCESSIBILITY_NODE_COUNT
+		app->accessibility_capacity
 	)<0)return -1;
 	node=(gui_accessibility_node){
 		.id=SETTINGS_ACCESSIBILITY_ROOT_ID,
@@ -174,32 +212,30 @@ int settings_accessibility_build(settings_app*app){
 		app->layout.refresh_button,"Refresh",false,
 		app->model.page==SETTINGS_PAGE_NETWORK||app->model.page==SETTINGS_PAGE_SYSTEM
 	)<0)return -1;
-	for(size_t index=0;index<SETTINGS_MAX_INPUT_SOURCES;index++){
+	for(size_t index=0;app->model.page==SETTINGS_PAGE_INPUT&&
+		index<app->model.input_source_count&&
+		index<settings_accessibility_visible_rows(app,46U);index++){
 		const settings_input_source*source=&app->model.input_sources[index];
-		uint32_t state=app->model.page==SETTINGS_PAGE_INPUT?0:
-			GUI_ACCESSIBILITY_STATE_HIDDEN;
-		if(index>=app->model.input_source_count)continue;
 		if(settings_accessibility_read_only(
 			app,SETTINGS_ACCESSIBILITY_INPUT_BASE+index,
 			settings_accessibility_row(
 				app,app->layout.content.y+(int32_t)app->model.theme.padding+42+
 					(int32_t)(index*46U),44
-			),settings_input_kind_name(source->kind),"Input source",state
+			),settings_input_kind_name(source->kind),"Input source",0
 		)<0)return -1;
 	}
-	for(size_t index=0;index<SETTINGS_MAX_INTERFACES;index++){
+	for(size_t index=0;app->model.page==SETTINGS_PAGE_NETWORK&&
+		index<app->model.network.count&&
+		index<settings_accessibility_visible_rows(app,50U);index++){
 		const settings_network_interface*item=&app->model.network.interfaces[index];
-		uint32_t state=app->model.page==SETTINGS_PAGE_NETWORK?0:
-			GUI_ACCESSIBILITY_STATE_HIDDEN;
 		const char*value;
-		if(index>=app->model.network.count)continue;
 		value=item->address_valid?item->ipv4:"--";
 		if(settings_accessibility_read_only(
 			app,SETTINGS_ACCESSIBILITY_NETWORK_BASE+index,
 			settings_accessibility_row(
 				app,app->layout.content.y+(int32_t)app->model.theme.padding+42+
 					(int32_t)(index*50U),48
-			),item->name,value,state
+			),item->name,value,0
 		)<0)return -1;
 	}
 	system_values[0]=app->model.system.sysname;
@@ -210,14 +246,13 @@ int settings_accessibility_build(settings_app*app){
 	system_values[5]=app->model.system.cpu_count?"available":"--";
 	system_values[6]=app->model.system.memory_total_kib?"available":"--";
 	system_values[7]=app->model.system.memory_available_kib?"available":"--";
-	for(size_t index=0;index<8;index++)
+	for(size_t index=0;app->model.page==SETTINGS_PAGE_SYSTEM&&index<8;index++)
 		if(settings_accessibility_read_only(
 			app,SETTINGS_ACCESSIBILITY_SYSTEM_BASE+index,
 			settings_accessibility_row(
 				app,app->layout.content.y+(int32_t)app->model.theme.padding+42+
 					(int32_t)(index*SETTINGS_ACCESSIBILITY_INFORMATION_ROW),26
-			),system_names[index],system_values[index],
-			app->model.page==SETTINGS_PAGE_SYSTEM?0:GUI_ACCESSIBILITY_STATE_HIDDEN
+			),system_names[index],system_values[index],0
 		)<0)return -1;
 	return 0;
 }

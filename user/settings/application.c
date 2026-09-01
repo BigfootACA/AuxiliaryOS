@@ -3,6 +3,7 @@
 #include"settings-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<stdlib.h>
 #include<string.h>
 
 static gui_pixel_format settings_canvas_format(uint32_t format){
@@ -135,6 +136,10 @@ int settings_app_destroy(settings_app*app){
 	if(!app)return 0;
 	if(app->window.created&&gui_window_client_destroy(&app->window)<0)saved=errno;
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
+	free(app->accessibility_nodes);
+	app->accessibility_nodes=NULL,app->accessibility_capacity=0;
+	memset(&app->accessibility_tree,0,sizeof(app->accessibility_tree));
+	settings_model_destroy(&app->model);
 	app->initialized=false,app->running=false,app->window_alive=false;
 	if(saved){errno=saved;return -1;}
 	return 0;

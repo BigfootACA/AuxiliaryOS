@@ -1,4 +1,5 @@
 target-user-settings-core += $(O)/user/settings/model.c.o
+target-user-settings-core += $(O)/user/settings/storage.c.o
 target-user-settings-core += $(O)/user/settings/backend-posix.c.o
 target-user-settings-core += $(O)/user/settings/preferences.c.o
 target-user-settings-core += $(O)/user/settings/navigation.c.o

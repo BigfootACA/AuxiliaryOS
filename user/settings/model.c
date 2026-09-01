@@ -74,9 +74,13 @@ int settings_model_refresh(settings_model*model,settings_page page){
 	if(!model||page>=SETTINGS_PAGE_COUNT){errno=EINVAL;return -1;}
 	if(page==SETTINGS_PAGE_NETWORK){
 		settings_network_info info={0};
-		if(model->backend->network(model->backend_opaque,&info)<0)
+		if(model->backend->network(model->backend_opaque,&info)<0){
 			result=-1,saved=errno,model->network_valid=false;
-		else model->network=info,model->network_valid=true;
+			settings_network_info_destroy(&info);
+		}else{
+			settings_network_info_destroy(&model->network);
+			model->network=info,model->network_valid=true;
+		}
 	}else if(page==SETTINGS_PAGE_SYSTEM){
 		settings_system_info info={0};
 		if(model->backend->system(model->backend_opaque,&info)<0)
@@ -121,14 +125,9 @@ int settings_model_observe_input(
 			break;
 		}
 	if(!source){
-		if(model->input_source_count<SETTINGS_MAX_INPUT_SOURCES)
-			source=&model->input_sources[model->input_source_count++];
-		else{
-			source=&model->input_sources[0];
-			for(size_t index=1;index<model->input_source_count;index++)
-				if(model->input_sources[index].timestamp_ms<source->timestamp_ms)
-					source=&model->input_sources[index];
-		}
+		if(settings_model_reserve_input(model,model->input_source_count+1U)<0)
+			return -1;
+		source=&model->input_sources[model->input_source_count++];
 		*source=(settings_input_source){
 			.kind=event->input.source_kind,
 			.bustype=event->input.source_bustype,

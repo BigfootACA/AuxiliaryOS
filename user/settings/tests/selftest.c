@@ -357,21 +357,22 @@ static void test_cutout_entry(void){
 }
 
 static int mock_network(void*opaque,settings_network_info*info){
+	settings_network_interface*item;
 	(void)opaque;
 	network_calls++;
-	*info=(settings_network_info){
-		.count=1,
-		.interfaces[0]={
-			.index=2,
-			.flags=IFF_UP|IFF_RUNNING,
-			.mtu=1500,
-			.name="eth0",
-			.ipv4="10.0.2.15",
-			.netmask="255.255.255.0",
-			.mac={0x52,0x55,0x0a,0x00,0x02,0x0f},
-			.address_valid=true,
-			.mac_valid=true,
-		},
+	settings_network_info_reset(info);
+	if(settings_network_info_reserve(info,1U)<0)return -1;
+	item=&info->interfaces[info->count++];
+	*item=(settings_network_interface){
+		.index=2,
+		.flags=IFF_UP|IFF_RUNNING,
+		.mtu=1500,
+		.name="eth0",
+		.ipv4="10.0.2.15",
+		.netmask="255.255.255.0",
+		.mac={0x52,0x55,0x0a,0x00,0x02,0x0f},
+		.address_valid=true,
+		.mac_valid=true,
 	};
 	return 0;
 }
@@ -554,10 +555,21 @@ static void test_model(void){
 	check(settings_model_observe_input(&model,&event)==1&&
 		model.input_source_count==1&&model.input_sources[0].events==2,
 		"repeated source updates instead of duplicating");
+	for(unsigned index=0;index<64U;index++){
+		event.input.source_product=(uint16_t)(index+1U);
+		check(settings_model_observe_input(&model,&event)==1,
+			"settings model accepts another directed input source");
+	}
+	check(model.input_source_count==65U&&
+		model.input_source_capacity>=model.input_source_count,
+		"settings model grows beyond the former sixteen-source limit");
 	event.version=WINDOW_ABI_VERSION+1;
 	errno=0;
 	check(settings_model_observe_input(&model,&event)<0&&errno==EINVAL,
 		"foreign window ABI versions are rejected");
+	settings_model_destroy(&model);
+	check(!model.input_sources&&!model.input_source_count&&!model.network.interfaces,
+		"settings model destruction releases dynamic source and network storage");
 }
 
 static void test_layout_and_events(void){
@@ -595,6 +607,7 @@ static void test_layout_and_events(void){
 	};
 	check(settings_handle_event(&app,&event)==1&&
 		app.model.page==SETTINGS_PAGE_DISPLAY,"keyboard page shortcut changes page");
+	settings_model_destroy(&app.model);
 }
 
 static void test_output_indices(void){

@@ -31,13 +31,16 @@ static int settings_posix_network(void*opaque,settings_network_info*info){
 	int fd,saved=0;
 	(void)opaque;
 	if(!info){errno=EINVAL;return -1;}
-	memset(info,0,sizeof(*info));
+	settings_network_info_reset(info);
 	if((fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0))<0)return -1;
 	if(!(names=if_nameindex())){saved=errno;close(fd);errno=saved;return -1;}
 	for(struct if_nameindex*name=names;name->if_index&&name->if_name;name++){
 		settings_network_interface*item;
 		struct ifreq request;
-		if(info->count>=SETTINGS_MAX_INTERFACES)break;
+		if(settings_network_info_reserve(info,info->count+1U)<0){
+			saved=errno;
+			break;
+		}
 		item=&info->interfaces[info->count++];
 		item->index=name->if_index,item->mtu=-1;
 		settings_copy_text(item->name,sizeof(item->name),name->if_name);
@@ -63,7 +66,8 @@ static int settings_posix_network(void*opaque,settings_network_info*info){
 			);
 	}
 	if_freenameindex(names);
-	if(close(fd)<0)return -1;
+	if(close(fd)<0&&!saved)saved=errno;
+	if(saved){errno=saved;return -1;}
 	return 0;
 }
 
