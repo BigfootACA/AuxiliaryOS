@@ -1757,11 +1757,6 @@ static void shell_start_app(const char*program){
 	pid_t child;
 	if(!program)return;
 	fprintf(stderr,"desktop-shell: launch %s\n",program);
-	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.launcher_open){
-		shell_set_launcher_open(&shell_main,false);
-		shell_launcher_want=false;
-		shell_launcher_want_valid=false;
-	}
 	child=fork();
 	if(child<0){
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
@@ -1790,8 +1785,11 @@ static void shell_start_app(const char*program){
 				break;
 			}
 	}
-	shell_launcher_want=false;
-	shell_launcher_want_valid=true;
+	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&
+		(shell_main.launcher_open||(shell_launcher_want_valid&&shell_launcher_want))){
+		shell_launcher_want=false;
+		shell_launcher_want_valid=true;
+	}
 	shell_chrome_dirty=true;
 }
 
