@@ -26,6 +26,49 @@ static int64_t image_viewer_input_delta(int64_t current,int64_t previous){
 	return current-previous;
 }
 
+static void image_viewer_tap_reset(gui_image_viewer*viewer){
+	viewer->last_tap_time=0;
+	viewer->last_tap_x=0,viewer->last_tap_y=0;
+	viewer->last_tap_touch=false;
+}
+
+static int image_viewer_content_tap(
+	gui_image_viewer*viewer,const struct window_event_input*input,
+	uint32_t width,uint32_t height,bool touch
+){
+	uint64_t horizontal=image_viewer_axis_distance(
+		input->local_x,viewer->pointer_start_x
+	);
+	uint64_t vertical=image_viewer_axis_distance(
+		input->local_y,viewer->pointer_start_y
+	);
+	uint64_t timestamp=input->timestamp_ms;
+	bool second;
+	gui_image_viewer_action action;
+	if(viewer->touch_multitouch||horizontal>IMAGE_VIEWER_TAP_DISTANCE||
+		vertical>IMAGE_VIEWER_TAP_DISTANCE||!timestamp){
+		image_viewer_tap_reset(viewer);
+		return 0;
+	}
+	second=viewer->last_tap_time&&timestamp>=viewer->last_tap_time&&
+		timestamp-viewer->last_tap_time<=IMAGE_VIEWER_DOUBLE_TAP_MS&&
+		viewer->last_tap_touch==touch&&
+		image_viewer_axis_distance(input->local_x,viewer->last_tap_x)<=
+			IMAGE_VIEWER_TAP_DISTANCE&&
+		image_viewer_axis_distance(input->local_y,viewer->last_tap_y)<=
+			IMAGE_VIEWER_TAP_DISTANCE;
+	if(!second){
+		viewer->last_tap_time=timestamp;
+		viewer->last_tap_x=input->local_x,viewer->last_tap_y=input->local_y;
+		viewer->last_tap_touch=touch;
+		return 0;
+	}
+	image_viewer_tap_reset(viewer);
+	action=viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT?
+		GUI_IMAGE_VIEWER_ACTION_ACTUAL:GUI_IMAGE_VIEWER_ACTION_FIT;
+	return gui_image_viewer_dispatch(viewer,action,width,height);
+}
+
 static void image_viewer_touch_reset(gui_image_viewer*viewer){
 	viewer->touch_active=false,viewer->touch_secondary_active=false;
 	viewer->touch_pinching=false,viewer->touch_multitouch=false;
@@ -40,6 +83,7 @@ static int image_viewer_key(
 ){
 	bool pressed=input->input_value!=0;
 	if(input->input_value<0||input->input_value>2){errno=EINVAL;return -1;}
+	if(pressed)image_viewer_tap_reset(viewer);
 	switch(input->input_code){
 	case KEY_LEFTSHIFT:case KEY_RIGHTSHIFT:viewer->shift_pressed=pressed;return 0;
 	case KEY_LEFTCTRL:case KEY_RIGHTCTRL:viewer->control_pressed=pressed;return 0;
@@ -89,12 +133,16 @@ static int image_viewer_pointer_button(
 			)==action)return gui_image_viewer_dispatch(viewer,action,width,height);
 			return 0;
 		}
+		if(!viewer->pointer_panning){viewer->pointer_down=false;return 0;}
 		viewer->pointer_down=false,viewer->pointer_panning=false;
-		return 0;
+		return image_viewer_content_tap(
+			viewer,input,width,height,touch
+		);
 	}
 	viewer->pointer_down=true;
 	action=image_viewer_layout_hit(&layout,input->local_x,input->local_y);
 	if(action!=(gui_image_viewer_action)-1){
+		image_viewer_tap_reset(viewer);
 		viewer->pointer_toolbar=true,viewer->pointer_action=action;
 		return 0;
 	}
@@ -105,6 +153,8 @@ static int image_viewer_pointer_button(
 		}
 	)){
 		viewer->pointer_panning=true;
+		viewer->pointer_start_x=input->local_x;
+		viewer->pointer_start_y=input->local_y;
 		viewer->drag_x=input->local_x,viewer->drag_y=input->local_y;
 	}
 	return 0;
@@ -151,6 +201,7 @@ static int image_viewer_touch_second_down(
 	gui_point point;
 	if(input->slot==viewer->touch_slot||viewer->touch_secondary_active||
 		!viewer->pointer_panning||viewer->pointer_toolbar)return 0;
+	image_viewer_tap_reset(viewer);
 	if(image_viewer_layout_compute(&layout,width,height)<0)return -1;
 	point=(gui_point){
 		input->local_x>INT32_MAX?INT32_MAX:input->local_x<INT32_MIN?INT32_MIN:(int32_t)input->local_x,
@@ -248,6 +299,7 @@ static int image_viewer_touch_cancel(
 	if(input->slot!=viewer->touch_slot&&
 		(!viewer->touch_secondary_active||input->slot!=viewer->touch_secondary_slot))return 0;
 	image_viewer_touch_reset(viewer);
+	image_viewer_tap_reset(viewer);
 	return 0;
 }
 
@@ -261,6 +313,7 @@ int gui_image_viewer_handle_window_event(
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		image_viewer_touch_reset(viewer);
+		image_viewer_tap_reset(viewer);
 		viewer->control_pressed=false,viewer->shift_pressed=false;
 	}
 	if(event->type>=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
@@ -274,6 +327,7 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		viewer->focused=false,viewer->control_pressed=false,viewer->shift_pressed=false;
 		image_viewer_touch_reset(viewer);
+		image_viewer_tap_reset(viewer);
 		return 1;
 	case WINDOW_EVENT_KEYBOARD_RESET:
 		viewer->control_pressed=false,viewer->shift_pressed=false;return 0;
@@ -289,6 +343,7 @@ int gui_image_viewer_handle_window_event(
 		return image_viewer_pointer_motion(viewer,input,width,height);
 	case WINDOW_EVENT_POINTER_AXIS:
 		if(!image_viewer_input_type_is(input,EV_REL)||!input->input_value)return 0;
+		image_viewer_tap_reset(viewer);
 		amount=input->input_value;
 		if(input->input_code==REL_WHEEL_HI_RES)amount=amount/120?:amount>0?1:-1;
 		if(input->input_code==REL_WHEEL||input->input_code==REL_WHEEL_HI_RES)
@@ -299,6 +354,7 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_POINTER_CANCEL:
 		viewer->pointer_down=false,viewer->pointer_toolbar=false;
 		viewer->pointer_panning=false,viewer->pointer_action=(gui_image_viewer_action)-1;
+		image_viewer_tap_reset(viewer);
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		if(!image_viewer_input_type_is(input,EV_ABS))return 0;

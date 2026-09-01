@@ -116,6 +116,54 @@ static void test_pointer_toolbar_and_wheel(void){
 	gui_image_viewer_destroy(viewer);
 }
 
+static void test_content_double_tap(void){
+	image_viewer_test_backend*backend=&input_backend;
+	gui_image_viewer*viewer=&input_viewer;
+	struct window_event event;
+	setup_viewer(viewer,backend);
+	event=input_event(WINDOW_EVENT_POINTER_BUTTON,220,180,BTN_LEFT,1);
+	event.input.timestamp_ms=1000;
+	send_event(viewer,&event);
+	event.input.input_value=0,event.input.timestamp_ms=1010;
+	image_viewer_test_check(send_event(viewer,&event)==0&&
+		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT,
+		"a single stationary content click keeps fit zoom unchanged");
+	event.input.input_value=1,event.input.timestamp_ms=1200;
+	send_event(viewer,&event);
+	event.input.input_value=0,event.input.timestamp_ms=1210;
+	image_viewer_test_check(send_event(viewer,&event)>0&&
+		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL,
+		"a nearby second mouse click toggles from fit to actual size");
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,260,190,BTN_TOUCH,1);
+	event.input.slot=20,event.input.timestamp_ms=2000;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	event.input.timestamp_ms=2010;
+	image_viewer_test_check(send_event(viewer,&event)==0&&
+		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL,
+		"a single touch tap does not inherit the prior mouse click sequence");
+	event=input_event(WINDOW_EVENT_TOUCH_DOWN,262,192,BTN_TOUCH,1);
+	event.input.slot=21,event.input.timestamp_ms=2200;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	event.input.timestamp_ms=2210;
+	image_viewer_test_check(send_event(viewer,&event)>0&&
+		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT,
+		"a nearby second touch tap toggles actual size back to fit");
+	event=input_event(WINDOW_EVENT_POINTER_BUTTON,180,160,BTN_LEFT,1);
+	event.input.timestamp_ms=3000;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_POINTER_MOTION,event.input.input_type=EV_ABS;
+	event.input.local_x+=IMAGE_VIEWER_TAP_DISTANCE+1U;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_POINTER_BUTTON,event.input.input_type=EV_KEY;
+	event.input.input_value=0,event.input.timestamp_ms=3010;
+	image_viewer_test_check(send_event(viewer,&event)>=0&&
+		!viewer->last_tap_time&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT,
+		"content dragging clears the tap sequence instead of toggling zoom");
+	gui_image_viewer_destroy(viewer);
+}
+
 static void test_touch_slots_and_overflow(void){
 	image_viewer_test_backend*backend=&input_backend;
 	gui_image_viewer*viewer=&input_viewer;
@@ -240,6 +288,7 @@ static void test_touch_swipe_navigation(void){
 void image_viewer_input_selftest(void){
 	test_keyboard_routing();
 	test_pointer_toolbar_and_wheel();
+	test_content_double_tap();
 	test_touch_slots_and_overflow();
 	test_touch_pinch_and_release();
 	test_touch_swipe_navigation();

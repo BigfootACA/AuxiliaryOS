@@ -86,6 +86,10 @@ struct gui_image_viewer{
 	int64_t pan_y;
 	int64_t drag_x;
 	int64_t drag_y;
+	int64_t pointer_start_x;
+	int64_t pointer_start_y;
+	int64_t last_tap_x;
+	int64_t last_tap_y;
 	int64_t touch_start_x;
 	int64_t touch_start_y;
 	int64_t touch_secondary_x;
@@ -97,6 +101,7 @@ struct gui_image_viewer{
 	uint32_t touch_secondary_slot;
 	uint32_t touch_pinch_distance;
 	uint32_t touch_pinch_zoom_milli;
+	uint64_t last_tap_time;
 	bool quit_requested;
 	bool focused;
 	bool control_pressed;
@@ -109,6 +114,7 @@ struct gui_image_viewer{
 	bool touch_pinching;
 	bool touch_multitouch;
 	bool touch_swipe_candidate;
+	bool last_tap_touch;
 };
 
 extern int gui_image_viewer_image_allocate(
