@@ -312,6 +312,10 @@ static int file_manager_draw_dialog(
 			strlcpy(title,"Move to",sizeof(title));
 			accept_label="Move";
 			break;
+		case GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION:
+			strlcpy(title,"Open location",sizeof(title));
+			accept_label="Open";
+			break;
 		}
 	}else if(manager->error.visible){
 		snprintf(title,sizeof(title),"%s failed (%d)",

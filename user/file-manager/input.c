@@ -144,6 +144,10 @@ static int file_manager_input_key(
 	if(code==KEY_F2)return gui_file_manager_begin_prompt(
 		manager,GUI_FILE_MANAGER_PROMPT_RENAME
 	);
+	if(code==KEY_L&&manager->control_pressed)
+		return gui_file_manager_begin_prompt(
+			manager,GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION
+		);
 	if(code==KEY_N&&manager->control_pressed&&manager->shift_pressed)
 		return gui_file_manager_begin_prompt(
 			manager,GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY
@@ -317,6 +321,15 @@ static int file_manager_pointer_button(
 				return result<0?result:1;
 			}
 		}
+		if(target==FILE_MANAGER_POINTER_PATH){
+			if(!file_manager_pointer_contains(&layout.path,x,y))return 0;
+			{
+				int result=gui_file_manager_begin_prompt(
+					manager,GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION
+				);
+				return result<0?result:1;
+			}
+		}
 		if(target!=FILE_MANAGER_POINTER_CONTENT)return 0;
 		if(file_manager_layout_entry_index(manager,&layout,x,y)!=index)return 0;
 		return file_manager_pointer_release(manager,index,input->timestamp_ms);
@@ -344,6 +357,13 @@ static int file_manager_pointer_button(
 	if(control!=SIZE_MAX){
 		manager->pointer_target=FILE_MANAGER_POINTER_TOOLBAR;
 		manager->pointer_control=control;
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		return 0;
+	}
+	if(file_manager_pointer_contains(&layout.path,x,y)){
+		manager->actions_menu_visible=false;
+		manager->pointer_target=FILE_MANAGER_POINTER_PATH;
 		manager->last_click_index=SIZE_MAX;
 		manager->last_click_time=0;
 		return 0;

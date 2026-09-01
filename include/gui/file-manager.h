@@ -108,6 +108,7 @@ enum gui_file_manager_prompt_action{
 	GUI_FILE_MANAGER_PROMPT_RENAME,
 	GUI_FILE_MANAGER_PROMPT_COPY,
 	GUI_FILE_MANAGER_PROMPT_MOVE,
+	GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION,
 };
 
 struct gui_file_manager_entry{

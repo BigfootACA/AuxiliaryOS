@@ -384,6 +384,9 @@ static void test_window_keyboard_input(void){
 		KEY_SLASH,KEY_D,KEY_E,KEY_S,KEY_T,KEY_I,KEY_N,KEY_A,KEY_T,KEY_I,KEY_O,KEY_N,
 	};
 	static const uint16_t other[]={KEY_SLASH,KEY_O,KEY_T,KEY_H,KEY_E,KEY_R};
+	static const uint16_t missing[]={
+		KEY_SLASH,KEY_M,KEY_I,KEY_S,KEY_S,KEY_I,KEY_N,KEY_G,
+	};
 	struct window_event event;
 	unsigned removed;
 	setup_operation_entries();
@@ -466,6 +469,22 @@ static void test_window_keyboard_input(void){
 	file_manager_test_check(manager_window_key(KEY_F2,1)>0&&
 		manager.prompt.visible&&manager_window_key(KEY_ESC,1)>0&&
 		!manager.prompt.visible,"Escape cancels a pending file operation prompt");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_L,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION&&
+		!strcmp(manager.prompt.edit.text,"/ops")&&
+		gui_text_edit_has_selection(&manager.prompt.edit)&&
+		manager_window_type(other,sizeof(other)/sizeof(other[0]))==0&&
+		manager_window_key(KEY_ENTER,1)>0&&!manager.prompt.visible&&
+		!strcmp(manager.current_path,"/other"),
+		"Ctrl+L replaces the current path and opens the submitted location");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_L,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager_window_type(missing,sizeof(missing)/sizeof(missing[0]))==0&&
+		manager_window_key(KEY_ENTER,1)<0&&manager.error.visible&&
+		manager.error.code==ENOENT&&!strcmp(manager.current_path,"/other")&&
+		manager_window_key(KEY_ESC,1)>0&&!manager.error.visible,
+		"a failed location submission keeps the current directory and reports the error");
 	gui_file_manager_destroy(&manager);
 }
 
@@ -495,6 +514,14 @@ static void test_window_pointer_input(void){
 		WINDOW_EVENT_POINTER_BUTTON,120,18,0,600
 	)>0&&mock.open_count==opened+1,
 		"toolbar hit testing dispatches refresh on release over the same button");
+	file_manager_test_check(manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,200,FILE_MANAGER_TOOLBAR_HEIGHT+8,1,700
+	)==0&&manager_window_pointer(
+		WINDOW_EVENT_POINTER_BUTTON,200,FILE_MANAGER_TOOLBAR_HEIGHT+8,0,700
+	)>0&&manager.prompt.visible&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION&&
+		manager_window_key(KEY_ESC,1)>0&&!manager.prompt.visible,
+		"clicking the path bar opens and can cancel the location editor");
 	file_manager_test_check(manager_action(
 		GUI_FILE_MANAGER_ACTION_GRID_VIEW,0,0,NULL,0
 	)>0&&gui_scroll_set_extents(
@@ -645,8 +672,25 @@ static void test_accessibility(void){
 			&accessibility,&manager,&canvas
 		)==0&&gui_accessibility_find(
 			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_CONTENT_ID
+		)!=NULL&&gui_accessibility_find(
+			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID
 		)!=NULL,
 		"file manager publishes bounded directory semantics");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID,
+			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
+		},
+	};
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&manager.prompt.visible&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION&&
+		accessibility.focused_id==FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID,
+		"accessibility activation opens and focuses the location editor");
+	gui_file_manager_cancel_prompt(&manager);
 	alpha=manager_entry("alpha");
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,

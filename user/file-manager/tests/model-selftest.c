@@ -167,14 +167,14 @@ static void test_rendering(void){
 	)==0,"backend error state renders as a bounded dialog");
 	manager.error.visible=false;
 	manager.prompt.visible=true;
-	manager.prompt.action=GUI_FILE_MANAGER_PROMPT_RENAME;
-	strcpy(manager.prompt.text,"notes-renamed.txt");
+	manager.prompt.action=GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION;
+	strcpy(manager.prompt.text,"/home/root/Documents");
 	file_manager_test_check(gui_text_edit_init(
 		&manager.prompt.edit,manager.prompt.text,sizeof(manager.prompt.text),
 		strlen(manager.prompt.text)
 	)==0&&gui_file_manager_render(
 		&manager,&canvas,&frame,gui_font_builtin(),&theme
-	)==0,"file operation prompts render their editable text and cursor");
+	)==0,"location prompts render their editable path and cursor");
 }
 
 void file_manager_model_selftest(void){

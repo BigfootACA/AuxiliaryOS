@@ -89,7 +89,7 @@ int gui_file_manager_begin_prompt(
 	const char*initial="";
 	size_t selected;
 	int result;
-	if(!manager||action>GUI_FILE_MANAGER_PROMPT_MOVE){errno=EINVAL;return -1;}
+	if(!manager||action>GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION){errno=EINVAL;return -1;}
 	if(action==GUI_FILE_MANAGER_PROMPT_RENAME){
 		selected=file_manager_prompt_selected_index(manager);
 		if(selected==SIZE_MAX)return 0;
@@ -98,7 +98,8 @@ int gui_file_manager_begin_prompt(
 		action==GUI_FILE_MANAGER_PROMPT_MOVE){
 		if(!manager->model.selected_count)return 0;
 		initial=manager->current_path;
-	}
+	}else if(action==GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION)
+		initial=manager->current_path;
 	result=gui_text_edit_set_text(
 		&manager->prompt.edit,initial,strlen(initial)
 	);
@@ -142,6 +143,12 @@ int gui_file_manager_submit_prompt(gui_file_manager*manager){
 	case GUI_FILE_MANAGER_PROMPT_MOVE:
 		operation="move";
 		result=gui_file_manager_move_selection(manager,manager->prompt.edit.text);
+		break;
+	case GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION:
+		operation="open location";
+		result=gui_file_manager_open_directory(
+			manager,manager->prompt.edit.text,true
+		);
 		break;
 	default:errno=EINVAL;return -1;
 	}

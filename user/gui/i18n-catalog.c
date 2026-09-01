@@ -80,6 +80,7 @@ static const gui_i18n_message gui_i18n_catalog[]={
 	{"Unknown","Unknown","未知"},
 	{"File actions","File actions","文件操作"},
 	{"Path","Path","路径"},
+	{"Open location","Open location","打开位置"},
 	{"Directory contents","Directory contents","目录内容"},
 	{"Status","Status","状态"},
 	{"New","New","新建"},
