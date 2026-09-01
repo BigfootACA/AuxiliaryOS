@@ -14,6 +14,8 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#define TAG "window-surface"
+#include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
@@ -313,12 +315,18 @@ static int window_surface_replace_retry(
 	window*win,size_t width,size_t height,size_t border,color border_color
 ){
 	window_compositor*compositor;
+	area old_area;
 	unsigned spins=0;
+	bool have_old=false;
 	int r;
 	for(;;){
 		r=window_begin_update(win,&compositor);
 		if(!r){
-			r=window_surface_replace_locked(
+			have_old=false;
+			r=window_layer_mapped_area(win,&old_area);
+			if(r==ERANGE)r=0;
+			else if(!r)have_old=true;
+			if(!r)r=window_surface_replace_locked(
 				win,width,height,border,border_color
 			);
 			if(r)window_end_update(compositor);
@@ -327,6 +335,10 @@ static int window_surface_replace_retry(
 		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
 		task_msleep(1);
 		spins++;
+	}
+	if(!r&&(r=window_refresh_transition(win,have_old?&old_area:NULL))!=0){
+		log_warn("window %u geometry refresh failed: %s",win->id,strerror(r));
+		r=0;
 	}
 	return r;
 }

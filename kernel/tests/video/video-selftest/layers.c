@@ -175,7 +175,7 @@ void test_window_compositor(void){
 		.opacity=255,
 		.visible=true,
 	};
-	area first={{0,0},{1,1}},third={{2,0},{3,1}},dirty;
+	area first={{0,0},{1,1}},third={{2,0},{3,1}};
 	check(
 		display_device_init(
 			&test.display,&dev,output,sizeof(output),test.modes,1,0
@@ -240,9 +240,9 @@ void test_window_compositor(void){
 			window_get_info(top,&info)==0&&info.config.width==3&&
 			info.config.height==1&&info.config.x==1&&info.config.y==1&&
 			window_get_screen(top)==top_screen&&
-			screen_get_dirty(&test.display.screen,&dirty)&&
-			dirty.s.x==1&&dirty.s.y==1&&dirty.d.x==4&&dirty.d.y==3,
-		"window resize keeps the screen object and damages old and new bounds"
+			screen_pixel(&test.display.screen,3,1)[1]==255&&
+			screen_pixel(&test.display.screen,1,2)[0]==255,
+		"window resize immediately composes new content and restores old bounds"
 	);
 	resized_screen=window_get_screen(top);
 	check(

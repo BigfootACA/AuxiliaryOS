@@ -535,7 +535,7 @@ static int window_read_layer_state(window*win,display_layer_state*state){
 	RET(0);
 }
 
-static int window_layer_mapped_area(window*win,area*mapped){
+int window_layer_mapped_area(window*win,area*mapped){
 	area local;
 	display_layer_info info;
 	int r;
@@ -578,12 +578,29 @@ static int window_refresh_mapped(
 	return window_flush_area(compositor,mapped);
 }
 
+int window_refresh_transition(window*win,const area*old_area){
+	window_compositor*compositor=win?win->compositor:NULL;
+	area new_area,dirty;
+	int r;
+	if(unlikely(!compositor))RET(EINVAL);
+	r=window_layer_mapped_area(win,&new_area);
+	if(r==ERANGE){
+		if(!old_area)return 0;
+		dirty=*old_area;
+	}else{
+		if(r)return r;
+		dirty=new_area;
+		if(old_area)window_area_join(&dirty,old_area);
+	}
+	return window_refresh_mapped(compositor,&dirty,false);
+}
+
 int window_move(window*win,int64_t x,int64_t y){
 	int r;
 	unsigned spins=0;
 	display_layer_state state;
 	window_compositor*compositor=win?win->compositor:NULL;
-	area old_area,new_area,dirty;
+	area old_area;
 	bool have_old=false;
 	if(unlikely(!win||!compositor))RET(EINVAL);
 	/*
@@ -630,17 +647,7 @@ int window_move(window*win,int64_t x,int64_t y){
 		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
 		return r;
 	}
-	r=window_layer_mapped_area(win,&new_area);
-	if(r==ERANGE){
-		if(!have_old)return 0;
-		r=window_refresh_mapped(compositor,&old_area,false);
-		if(r)log_warn("window-move: id=%u old-area flush r=%d",win->id,r);
-		return 0;
-	}
-	if(r)return r;
-	dirty=new_area;
-	if(have_old)window_area_join(&dirty,&old_area);
-	r=window_refresh_mapped(compositor,&dirty,false);
+	r=window_refresh_transition(win,have_old?&old_area:NULL);
 	if(r){
 		log_warn("window-move: id=%u flush r=%d",win->id,r);
 		return 0;

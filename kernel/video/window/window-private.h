@@ -72,6 +72,8 @@ extern window_desktop*window_desktop_get_locked(
 extern int window_begin_update(window*win,window_compositor**result);
 extern void window_end_update(window_compositor*compositor);
 extern void window_end_scene_update(window_compositor*compositor);
+extern int window_layer_mapped_area(window*win,area*mapped);
+extern int window_refresh_transition(window*win,const area*old_area);
 extern int window_begin_commit(
 	window_compositor*compositor,window*win,display_layer**layer
 );
