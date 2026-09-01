@@ -163,7 +163,6 @@ typedef struct shell_state{
 	lv_obj_t*shade_notification_actions[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
 	shell_notification_action_target shade_notification_action_targets[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
 	lv_obj_t*search_field;
-	lv_obj_t*search_hint;
 	char*search_query;
 	size_t search_query_length;
 	size_t search_query_capacity;
@@ -1267,25 +1266,6 @@ static void shell_apply_display_fonts(lv_obj_t*screen){
 	if(display)aux_lv_fonts_apply(display);
 }
 
-/* Build-time image overlay (sibling of search, IGNORE_LAYOUT). TTF labels as
- * search hints hang --once and black interactive; bitmap icons do not. */
-static void shell_add_search_hint(shell_state*state){
-	const lv_image_dsc_t*src;
-	lv_obj_t*hint,*parent;
-	if(!state||!state->search_field||state->search_hint)return;
-	src=shell_search_hint_image();
-	if(!src)return;
-	parent=lv_obj_get_parent(state->search_field);
-	if(!parent)return;
-	hint=lv_image_create(parent);
-	lv_obj_add_flag(hint,LV_OBJ_FLAG_IGNORE_LAYOUT);
-	lv_image_set_src(hint,src);
-	lv_obj_align_to(hint,state->search_field,LV_ALIGN_LEFT_MID,12,0);
-	lv_obj_clear_flag(hint,LV_OBJ_FLAG_CLICKABLE);
-	state->search_hint=hint;
-	if(state->search_query_length)lv_obj_add_flag(hint,LV_OBJ_FLAG_HIDDEN);
-}
-
 static void shell_finish_ttf_apply(shell_state*state){
 	if(!shell_need_ttf_apply||!state||!state->window)return;
 	if(!state->once){
@@ -2286,7 +2266,6 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 	if(!state)return;
 	shell_launcher_press_reset();
 	state->search_field=NULL;
-	state->search_hint=NULL;
 	state->launcher=NULL;
 	state->launcher_layout=(shell_launcher_layout){0};
 	if(state->launcher_window){
@@ -2545,11 +2524,6 @@ static void shell_search_changed(lv_event_t*event){
 		const char*current=desktop_shell_search_query_text(shell_main.search_query);
 		if(strcmp(text,current))lv_textarea_set_text(field,current);
 		return;
-	}
-	if(shell_main.search_hint){
-		if(shell_main.search_query_length)
-			lv_obj_add_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
-		else lv_obj_clear_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
 	}
 	shell_main.launcher_page=0;
 	shell_main.launcher_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
@@ -3444,7 +3418,6 @@ static void shell_build_mobile_home(shell_state*state){
 	state->launcher_layout=(shell_launcher_layout){.page=page};
 	grid_height=(uint64_t)rows*tile_h+(rows?rows-1U:0U)*gap;
 	if(grid_height>INT32_MAX)grid_height=INT32_MAX;
-	state->search_hint=NULL;
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
 	lv_obj_clear_flag(state->mobile_workspace,LV_OBJ_FLAG_SCROLLABLE);
@@ -3458,9 +3431,9 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_style_pad_hor(search,10,0);
 	lv_obj_set_style_pad_ver(search,6,0);
 	lv_obj_set_style_radius(search,8,0);
-	/* Empty placeholder: textarea + TinyTTF text stalls smoke; avoid bitmap
-	 * placeholder by leaving the field blank until the user types. */
-	lv_textarea_set_placeholder_text(search,"");
+	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
+	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
+	lv_textarea_set_placeholder_text(search,gui_i18n_tr("Search applications"));
 	if(state->search_query_length)lv_textarea_set_text(
 		search,desktop_shell_search_query_text(state->search_query)
 	);
@@ -3561,7 +3534,6 @@ static void shell_build_mobile_home(shell_state*state){
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
 		lv_obj_align(empty,LV_ALIGN_CENTER,0,0);
 	}
-	shell_add_search_hint(state);
 }
 
 static void shell_refresh_desktop_launcher(shell_state*state){
@@ -3598,7 +3570,6 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	content_y=pad+search_h+gap;
 	grid_space=panel_h>content_y+pad?panel_h-content_y-pad:0;
 	state->search_field=NULL;
-	state->search_hint=NULL;
 	shell_filter_apps(state);
 	page=shell_launcher_paginate(
 		state->apps.filtered_count,state->launcher_page,columns,
@@ -3820,7 +3791,6 @@ static void shell_build_mobile_tasks(shell_state*state){
 static void shell_build_mobile_app(shell_state*state){
 	shell_clear_children(state->mobile_workspace);
 	state->search_field=NULL;
-	state->search_hint=NULL;
 	state->mobile_app_label=NULL;
 	state->mobile_app_grid=NULL;
 	state->mobile_app_previous=NULL;
@@ -4104,7 +4074,6 @@ static int shell_build_ui(shell_state*state){
 	state->notif_badge=NULL;
 	state->clock_label=NULL;
 	state->search_field=NULL;
-	state->search_hint=NULL;
 	state->task_bar=NULL;
 	shell_destroy_desktop_launcher(state);
 	state->desktop_top=NULL;

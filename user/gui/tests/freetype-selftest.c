@@ -3,6 +3,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
 #include<stdio.h>
+#include<string.h>
 #include<lvgl.h>
 
 static unsigned failures;
@@ -25,6 +26,7 @@ static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map)
 static void test_widget_rendering(void){
 	lv_display_t*display=lv_display_create(160,80);
 	lv_obj_t*screen,*label,*textarea,*button,*button_label;
+	unsigned placeholder_flushes;
 	check(display!=NULL,"FreeType widget test creates a display");
 	if(!display)return;
 	lv_display_set_color_format(display,LV_COLOR_FORMAT_ARGB8888);
@@ -39,9 +41,13 @@ static void test_widget_rendering(void){
 	textarea=lv_textarea_create(screen);
 	lv_obj_set_size(textarea,120,32);
 	lv_obj_align(textarea,LV_ALIGN_BOTTOM_LEFT,0,0);
-	lv_textarea_set_text(textarea,"input");
+	lv_textarea_set_placeholder_text(textarea,"Search applications");
+	check(!strcmp(lv_textarea_get_placeholder_text(textarea),"Search applications"),
+		"textarea keeps its FreeType placeholder text");
 	check(lv_obj_get_style_text_font(textarea,0)==aux_lv_font_normal(),
 		"textarea inherits the FreeType theme face");
+	check(lv_obj_get_style_text_font(textarea,LV_PART_TEXTAREA_PLACEHOLDER)==aux_lv_font_normal(),
+		"textarea placeholder inherits the FreeType theme face");
 	button=lv_button_create(screen);
 	button_label=lv_label_create(button);
 	lv_label_set_text(button_label,"button");
@@ -49,7 +55,11 @@ static void test_widget_rendering(void){
 	check(lv_obj_get_style_text_font(button_label,0)==aux_lv_font_normal(),
 		"list button helper binds the FreeType face");
 	lv_refr_now(display);
-	check(flushes>0,"FreeType labels and textarea render through LVGL");
+	placeholder_flushes=flushes;
+	check(placeholder_flushes>0,"FreeType label and textarea placeholder render through LVGL");
+	lv_textarea_set_text(textarea,"input");
+	lv_refr_now(display);
+	check(flushes>placeholder_flushes,"FreeType textarea text replaces its placeholder");
 	lv_display_delete(display);
 }
 

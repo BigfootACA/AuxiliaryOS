@@ -29,7 +29,6 @@ target-user-desktop-shell += $(O)/user/desktop-shell/production-accessibility.c.
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
-target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/mobile-history.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/task-preview.c.o
@@ -42,12 +41,6 @@ target-user-desktop-shell += $(O)/user/libgui.so
 target-user-desktop-shell += $(O)/user/liblvgl.so
 
 target-flags-user-desktop-shell-icons.c.o += \
-	-DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE \
-	-I$(TOPDIR)/libs/lvgl \
-	-I$(TOPDIR)/libs/lvgl/src
-
-target-flags-user-desktop-shell-search-hint-img.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
