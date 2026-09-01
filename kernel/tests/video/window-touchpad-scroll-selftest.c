@@ -3,6 +3,7 @@
 #define TAG "window-touchpad-scroll-test"
 #include<defines.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
@@ -10,6 +11,33 @@
 #include"../../video/window/seat-private.h"
 
 static unsigned window_touchpad_scroll_failures;
+
+typedef struct window_touchpad_test_output{
+	display_device display;
+	display_mode mode;
+	device dev;
+	window_compositor*compositor;
+	window_seat*seat;
+	void*buffer;
+}window_touchpad_test_output;
+
+static int window_touchpad_test_flush(device*dev,const area*dirty){
+	if(unlikely(!dev||!dirty))RET(EINVAL);
+	return 0;
+}
+
+static const display_ops window_touchpad_test_ops={
+	.flush=window_touchpad_test_flush,
+};
+
+static display_driver window_touchpad_test_driver={
+	.driver={
+		.id="window-touchpad-output-test",
+		.name="Window touchpad output test",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&window_touchpad_test_ops,
+};
 
 static void window_touchpad_scroll_event(
 	window_seat*seat,const window_seat_event*event,void*data
@@ -52,6 +80,134 @@ static int window_touchpad_scroll_route(
 		.value=value,
 	};
 	return window_seat_route_input(seat,device,&event);
+}
+
+static int window_touchpad_test_output_init(
+	window_touchpad_test_output*output,size_t width,size_t height
+){
+	size_t length;
+	int r;
+	if(unlikely(!output||!width||!height||width>SIZE_MAX/4U||height>SIZE_MAX/(width*4U)))RET(EINVAL);
+	memzero(output,sizeof(*output));
+	length=width*height*4U;
+	if(unlikely(!(output->buffer=zalloc(length))))RET(ENOMEM);
+	output->mode=(display_mode){
+		.id=0,
+		.width=width,
+		.height=height,
+		.stride=width*4U,
+		.buffer_length=length,
+		.format=FORMAT_RGBA8888,
+	};
+	output->dev=(device){
+		.driver=&window_touchpad_test_driver.driver,
+		.data=&output->display,
+	};
+	if((r=display_device_init(
+		&output->display,&output->dev,output->buffer,length,
+		&output->mode,1,0
+	))!=0)goto fail;
+	if((r=window_compositor_create(&output->dev,&output->compositor))!=0)goto fail_display;
+	if((r=window_seat_create(
+		output->compositor,window_touchpad_scroll_event,NULL,&output->seat
+	))!=0)goto fail_compositor;
+	return 0;
+	fail_compositor:
+	(void)window_compositor_destroy(output->compositor);
+	output->compositor=NULL;
+	fail_display:
+	(void)display_device_unregister(&output->display);
+	fail:
+	free(output->buffer);
+	output->buffer=NULL;
+	return r;
+}
+
+static void window_touchpad_test_output_destroy(window_touchpad_test_output*output){
+	if(!output)return;
+	if(output->seat)(void)window_seat_destroy(output->seat);
+	if(output->compositor)(void)window_compositor_destroy(output->compositor);
+	if(output->display.registered)(void)display_device_unregister(&output->display);
+	free(output->buffer);
+	memzero(output,sizeof(*output));
+}
+
+static int window_touchpad_test_frame(
+	window_seat*seat,input_dev*device,int x
+){
+	int r=window_touchpad_scroll_route(seat,device,EV_ABS,ABS_MT_POSITION_X,x);
+	if(!r)r=window_touchpad_scroll_route(seat,device,EV_SYN,SYN_REPORT,0);
+	return r;
+}
+
+static void window_touchpad_handoff_test(void){
+	window_touchpad_test_output left={0},right={0};
+	window_seat_touchpad_handoff handoff;
+	window_seat_state state;
+	input_dev device={.kind=INPUT_DEVICE_TOUCHPAD};
+	int r;
+	r=window_touchpad_test_output_init(&left,100,80);
+	if(!r)r=window_touchpad_test_output_init(&right,200,120);
+	if(!r)r=input_set_abs_params(&device,ABS_MT_SLOT,0,0,0,0,0);
+	if(!r)r=input_set_abs_params(&device,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
+	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_X,0,1000,0,0,10);
+	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_Y,0,1000,0,0,10);
+	if(!r)r=window_seat_add_input(left.seat,&device);
+	if(!r)r=window_seat_add_input(right.seat,&device);
+	if(!r)r=window_seat_set_pointer_position(left.seat,90,40);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_SLOT,0);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_TRACKING_ID,30);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_POSITION_X,200);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_POSITION_Y,500);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_SYN,SYN_REPORT,0);
+	if(!r)r=window_touchpad_test_frame(left.seat,&device,800);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_take_touchpad_handoff(left.seat,&device,&handoff)&&
+		handoff.x==150&&handoff.y==40&&handoff.contacts[0].active&&handoff.contacts[0].tracking_id==30,
+		"right-edge touchpad motion preserves overshoot and the active contact"
+	);
+	if(!r)r=window_seat_accept_touchpad_handoff(right.seat,&device,&handoff);
+	if(!r)r=window_seat_set_pointer_position(right.seat,50,40);
+	if(!r)r=window_touchpad_test_frame(right.seat,&device,900);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_get_state(right.seat,&state)==0&&state.pointer_x==70&&state.pointer_y==40&&
+		!window_seat_take_touchpad_handoff(right.seat,&device,&handoff),
+		"the destination seat continues relative motion from its imported baseline"
+	);
+	if(!r)r=window_seat_set_pointer_position(right.seat,5,40);
+	if(!r)r=window_touchpad_test_frame(right.seat,&device,800);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_take_touchpad_handoff(right.seat,&device,&handoff)&&handoff.x==-15,
+		"left-edge touchpad motion preserves negative overshoot"
+	);
+	if(!r)r=window_seat_accept_touchpad_handoff(left.seat,&device,&handoff);
+	if(!r)r=window_seat_set_pointer_position(left.seat,85,40);
+	if(!r)r=window_touchpad_test_frame(left.seat,&device,700);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_get_state(left.seat,&state)==0&&state.pointer_x==75&&state.pointer_y==40,
+		"a reverse handoff rebuilds the source output baseline"
+	);
+	if(!r)r=window_seat_set_pointer_position(left.seat,2,40);
+	if(!r)r=window_touchpad_test_frame(left.seat,&device,100);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_take_touchpad_handoff(left.seat,&device,&handoff)&&handoff.x<0&&
+		window_seat_accept_touchpad_handoff(left.seat,&device,&handoff)==0,
+		"a missing adjacent output can reimport the active gesture into the original seat"
+	);
+	if(!r)r=window_touchpad_test_frame(left.seat,&device,200);
+	window_touchpad_scroll_check(
+		r==0&&window_seat_get_state(left.seat,&state)==0&&state.pointer_x==10,
+		"same-output reimport preserves motion after boundary clamping"
+	);
+	if(!r)r=window_seat_set_pointer_position(left.seat,90,40);
+	if(!r)r=window_touchpad_test_frame(left.seat,&device,900);
+	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_SYN,SYN_DROPPED,0);
+	window_touchpad_scroll_check(
+		r==0&&!window_seat_take_touchpad_handoff(left.seat,&device,&handoff),
+		"SYN_DROPPED clears a pending boundary handoff"
+	);
+	window_touchpad_test_output_destroy(&right);
+	window_touchpad_test_output_destroy(&left);
 }
 
 static int window_touchpad_scroll_selftest(void){
@@ -148,6 +304,7 @@ static int window_touchpad_scroll_selftest(void){
 		window_seat_destroy(seat)==0,
 		"the touchpad integration test seat is released"
 	);
+	window_touchpad_handoff_test();
 	return window_touchpad_scroll_failures?EIO:0;
 }
 

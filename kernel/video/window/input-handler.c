@@ -380,6 +380,53 @@ static void window_input_update_pointer_output(input_dev*device,window_device*ta
 	if(confirmed)window_device_release_output(confirmed);
 }
 
+static int window_input_resolve_pointer_output(
+	window_device**target_result,input_dev*device,
+	const input_event_data*motion,int64_t*x,int64_t*y,bool*crossed
+){
+	window_device*target,*next;
+	screen_info output,next_output;
+	bool changed=false;
+	if(unlikely(!target_result||!(target=*target_result)||!device||!x||!y))RET(EINVAL);
+	CHKRET(window_input_output_info(target,&output));
+	for(;;){
+		if(*x<0){
+			next=window_device_acquire_adjacent_output(target->index,false);
+			if(!next||window_input_output_info(next,&next_output)!=0){
+				if(next)window_device_release_output(next);
+				*x=0;
+				break;
+			}
+			(void)window_seat_depart_pointer(target->seat,device,motion);
+			window_device_release_output(target);
+			target=next,output=next_output;
+			*x=window_input_add_saturated(*x,(int64_t)output.width);
+			changed=true;
+			continue;
+		}
+		if(*x>=(int64_t)output.width){
+			int64_t overshoot=*x-(int64_t)output.width;
+			next=window_device_acquire_adjacent_output(target->index,true);
+			if(!next||window_input_output_info(next,&next_output)!=0){
+				if(next)window_device_release_output(next);
+				*x=(int64_t)output.width-1;
+				break;
+			}
+			(void)window_seat_depart_pointer(target->seat,device,motion);
+			window_device_release_output(target);
+			target=next,output=next_output,*x=overshoot;
+			changed=true;
+			continue;
+		}
+		break;
+	}
+	*y=MIN(MAX(*y,0),(int64_t)output.height-1);
+	window_input_update_pointer_output(device,target);
+	*target_result=target;
+	if(crossed)*crossed=changed;
+	return 0;
+}
+
 static void window_input_route_dropped(window_device*target,input_dev*device,const input_event_data*source){
 	input_event_data dropped=*source;
 	dropped.type=EV_SYN;
@@ -389,9 +436,8 @@ static void window_input_route_dropped(window_device*target,input_dev*device,con
 }
 
 static void window_input_process_relative(window_input_frame*frame){
-	window_device*target,*next;
+	window_device*target;
 	window_seat_state state;
-	screen_info output,next_output;
 	input_event_data motion={0};
 	int64_t dx=0,dy=0,x,y;
 	bool moved=false;
@@ -411,40 +457,10 @@ static void window_input_process_relative(window_input_frame*frame){
 		moved=true;
 	}
 	if(!moved)goto replay;
-	if(window_seat_get_state(target->seat,&state)!=0||window_input_output_info(target,&output)!=0)goto replay;
+	if(window_seat_get_state(target->seat,&state)!=0)goto replay;
 	x=window_input_add_saturated(state.pointer_x,dx);
 	y=window_input_add_saturated(state.pointer_y,dy);
-	for(;;){
-		if(x<0){
-			next=window_device_acquire_adjacent_output(target->index,false);
-			if(!next||window_input_output_info(next,&next_output)!=0){
-				if(next)window_device_release_output(next);
-				x=0;
-				break;
-			}
-			(void)window_seat_depart_pointer(target->seat,frame->device,&motion);
-			window_device_release_output(target);
-			target=next,output=next_output;
-			x=window_input_add_saturated(x,(int64_t)output.width);
-			continue;
-		}
-		if(x>=(int64_t)output.width){
-			int64_t overshoot=x-(int64_t)output.width;
-			next=window_device_acquire_adjacent_output(target->index,true);
-			if(!next||window_input_output_info(next,&next_output)!=0){
-				if(next)window_device_release_output(next);
-				x=(int64_t)output.width-1;
-				break;
-			}
-			(void)window_seat_depart_pointer(target->seat,frame->device,&motion);
-			window_device_release_output(target);
-			target=next,output=next_output,x=overshoot;
-			continue;
-		}
-		break;
-	}
-	y=MIN(MAX(y,0),(int64_t)output.height-1);
-	window_input_update_pointer_output(frame->device,target);
+	if(window_input_resolve_pointer_output(&target,frame->device,&motion,&x,&y,NULL)!=0)goto replay;
 	(void)window_seat_route_pointer_position(target->seat,x,y,frame->device,&motion,true);
 	replay:
 	for(unsigned index=0;index<frame->count;index++){
@@ -454,6 +470,32 @@ static void window_input_process_relative(window_input_frame*frame){
 		if(r==ENODEV)break;
 	}
 	window_device_release_output(target);
+}
+
+static void window_input_process_touchpad_handoff(
+	window_device**target_result,input_dev*device
+){
+	window_seat_touchpad_handoff handoff;
+	window_device*target;
+	int64_t x,y;
+	bool crossed=false;
+	int r;
+	if(unlikely(!target_result||!(target=*target_result)||!device))return;
+	if(!window_seat_take_touchpad_handoff(target->seat,device,&handoff))return;
+	x=handoff.x,y=handoff.y;
+	if((r=window_input_resolve_pointer_output(
+		&target,device,&handoff.input,&x,&y,&crossed
+	))!=0){
+		(void)window_seat_accept_touchpad_handoff(target->seat,device,&handoff);
+		return;
+	}
+	*target_result=target;
+	if((r=window_seat_accept_touchpad_handoff(target->seat,device,&handoff))!=0){
+		window_input_route_dropped(target,device,&handoff.input);
+		return;
+	}
+	if(crossed)
+		(void)window_seat_route_pointer_position(target->seat,x,y,device,&handoff.input,true);
 }
 
 static void window_input_process_frame(window_input_frame*frame){
@@ -473,6 +515,7 @@ static void window_input_process_frame(window_input_frame*frame){
 	if(frame->dropped)window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
 	else for(unsigned index=0;index<frame->count;index++)
 		(void)window_seat_route_input(target->seat,frame->device,&frame->events[index]);
+	if(!frame->dropped)window_input_process_touchpad_handoff(&target,frame->device);
 	window_device_release_output(target);
 }
 

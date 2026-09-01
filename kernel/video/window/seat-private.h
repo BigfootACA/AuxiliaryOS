@@ -21,6 +21,8 @@ typedef struct window_seat_source window_seat_source;
 typedef struct window_seat_batch window_seat_batch;
 typedef struct window_seat_axis window_seat_axis;
 typedef struct window_seat_touchpad_motion window_seat_touchpad_motion;
+typedef struct window_seat_touchpad_contact window_seat_touchpad_contact;
+typedef struct window_seat_touchpad_handoff window_seat_touchpad_handoff;
 
 struct window_seat_axis{
 	input_event_data legacy_change;
@@ -37,6 +39,23 @@ struct window_seat_touchpad_motion{
 	input_event_data horizontal;
 	int64_t dx;
 	int64_t dy;
+};
+
+struct window_seat_touchpad_contact{
+	int64_t x;
+	int64_t y;
+	int tracking_id;
+	bool active;
+	bool x_valid;
+	bool y_valid;
+};
+
+struct window_seat_touchpad_handoff{
+	window_seat_touchpad_contact contacts[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	input_event_data input;
+	int64_t x;
+	int64_t y;
+	unsigned current_slot;
 };
 
 struct window_seat_touch{
@@ -74,6 +93,8 @@ struct window_seat_source{
 	int64_t touchpad_remainder_y;
 	int64_t touchpad_pointer_x;
 	int64_t touchpad_pointer_y;
+	int64_t touchpad_boundary_x;
+	int64_t touchpad_boundary_y;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
@@ -89,6 +110,7 @@ struct window_seat_source{
 	bool touchpad_multitouch;
 	bool touchpad_pointer_active;
 	bool touchpad_scroll_active;
+	bool touchpad_boundary_valid;
 	bool used;
 };
 
@@ -150,6 +172,12 @@ extern int window_seat_touchpad_route_abs(
 extern bool window_seat_touchpad_frame(
 	window_seat_source*source,size_t width,size_t height,
 	window_seat_touchpad_motion*motion
+);
+extern bool window_seat_take_touchpad_handoff(
+	window_seat*seat,input_dev*device,window_seat_touchpad_handoff*handoff
+);
+extern int window_seat_accept_touchpad_handoff(
+	window_seat*seat,input_dev*device,const window_seat_touchpad_handoff*handoff
 );
 extern int window_seat_add_input(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(

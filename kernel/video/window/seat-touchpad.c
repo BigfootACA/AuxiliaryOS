@@ -46,6 +46,9 @@ void window_seat_touchpad_reset(window_seat_source*source){
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
 	memzero(&source->touchpad_change,sizeof(source->touchpad_change));
+	source->touchpad_boundary_x=0;
+	source->touchpad_boundary_y=0;
+	source->touchpad_boundary_valid=false;
 	window_seat_touchpad_gesture_reset(source);
 }
 
