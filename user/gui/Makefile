@@ -9,6 +9,7 @@ target-user-gui += $(O)/user/gui/control.c.o
 target-user-gui += $(O)/user/gui/accessibility.c.o
 target-user-gui += $(O)/user/gui/text-edit.c.o
 target-user-gui += $(O)/user/gui/scroll.c.o
+target-user-gui += $(O)/user/gui/scroll-input.c.o
 target-user-gui += $(O)/user/gui/list.c.o
 target-user-gui += $(O)/user/gui/menu.c.o
 target-user-gui += $(O)/user/gui/dialog.c.o
@@ -35,6 +36,7 @@ target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
+target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
 target-flags-user-gui += -fPIC
 target-flags-user-gui-lvgl-window.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
