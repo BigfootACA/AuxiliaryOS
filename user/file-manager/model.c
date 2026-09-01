@@ -201,6 +201,17 @@ int gui_file_manager_model_select(
 	return 1;
 }
 
+int gui_file_manager_model_select_all(gui_file_manager_model*model){
+	if(!model){errno=EINVAL;return -1;}
+	if(!model->count||model->selected_count==model->count)return 0;
+	for(size_t index=0;index<model->count;index++)model->entries[index].selected=true;
+	model->selected_count=model->count;
+	if(model->selection_cursor>=model->count)model->selection_cursor=0;
+	model->selection_anchor=model->selection_cursor;
+	model->generation++;
+	return 1;
+}
+
 int gui_file_manager_model_scroll(
 	gui_file_manager_model*model,int64_t x,int64_t y
 ){

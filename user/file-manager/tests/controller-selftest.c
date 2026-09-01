@@ -388,7 +388,7 @@ static void test_window_keyboard_input(void){
 		KEY_SLASH,KEY_M,KEY_I,KEY_S,KEY_S,KEY_I,KEY_N,KEY_G,
 	};
 	struct window_event event;
-	unsigned removed;
+	unsigned opened,removed;
 	setup_operation_entries();
 	event=manager_window_event(
 		WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_DOWN,1,0
@@ -428,6 +428,22 @@ static void test_window_keyboard_input(void){
 		manager.confirmation.visible&&manager_window_key(KEY_ENTER,1)>0&&
 		!manager.confirmation.visible&&mock.remove_count==removed+1,
 		"Enter accepts the current deletion confirmation token");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_A,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager.model.selected_count==manager.model.count,
+		"Ctrl+A selects every entry in the current directory page");
+	opened=mock.open_count;
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_R,1)>0&&manager_window_key(KEY_LEFTCTRL,0)==0&&
+		mock.open_count==opened+1&&!strcmp(manager.current_path,"/ops"),
+		"Ctrl+R refreshes the current directory");
+	file_manager_test_check(manager_window_key(KEY_LEFTALT,1)==0&&
+		manager_window_key(KEY_UP,1)>0&&!strcmp(manager.current_path,"/")&&
+		manager_window_key(KEY_LEFT,1)>0&&!strcmp(manager.current_path,"/ops")&&
+		manager_window_key(KEY_RIGHT,1)>0&&!strcmp(manager.current_path,"/")&&
+		manager_window_key(KEY_LEFT,1)>0&&!strcmp(manager.current_path,"/ops")&&
+		manager_window_key(KEY_LEFTALT,0)==0,
+		"Alt+Up and Alt+Left/Right expose parent and history navigation");
 	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
 		manager_window_key(KEY_H,1)>0&&manager.model.show_hidden&&
 		manager_window_key(KEY_LEFTCTRL,0)==0,

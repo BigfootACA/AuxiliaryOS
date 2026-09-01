@@ -95,6 +95,7 @@ enum gui_file_manager_action{
 	GUI_FILE_MANAGER_ACTION_DELETE,
 	GUI_FILE_MANAGER_ACTION_CONFIRM,
 	GUI_FILE_MANAGER_ACTION_CANCEL,
+	GUI_FILE_MANAGER_ACTION_SELECT_ALL,
 	GUI_FILE_MANAGER_ACTION_SELECT_FIRST,
 	GUI_FILE_MANAGER_ACTION_SELECT_LAST,
 	GUI_FILE_MANAGER_ACTION_SELECT_PREVIOUS,
@@ -262,6 +263,7 @@ extern int gui_file_manager_model_select(
 	gui_file_manager_model*model,size_t index,
 	gui_file_manager_selection_mode mode
 );
+extern int gui_file_manager_model_select_all(gui_file_manager_model*model);
 extern void gui_file_manager_model_clear_selection(gui_file_manager_model*model);
 extern int gui_file_manager_model_scroll(
 	gui_file_manager_model*model,int64_t x,int64_t y

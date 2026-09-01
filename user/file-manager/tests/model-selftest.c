@@ -119,6 +119,10 @@ static void test_selection_and_scroll(void){
 	)>0&&model.selected_count==2&&!model.entries[2].selected&&
 		model.selection_cursor==2,
 		"toggle selection changes one entry without clearing others");
+	file_manager_test_check(gui_file_manager_model_select_all(&model)>0&&
+		model.selected_count==model.count&&model.selection_anchor==2&&
+		model.selection_cursor==2&&gui_file_manager_model_select_all(&model)==0,
+		"select all preserves a valid cursor and is idempotent");
 	gui_scroll_set_extents(&model.scroll,100,1000,100,100);
 	file_manager_test_check(gui_file_manager_model_scroll(&model,0,240)==0&&
 		model.scroll.offset_y==240,"model uses the bounded 64-bit scroll helper");

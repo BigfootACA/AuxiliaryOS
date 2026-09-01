@@ -377,6 +377,8 @@ int gui_file_manager_dispatch(
 		gui_file_manager_cancel_confirmation(manager);
 		gui_file_manager_clear_error(manager);
 		return 1;
+	case GUI_FILE_MANAGER_ACTION_SELECT_ALL:
+		return gui_file_manager_model_select_all(&manager->model);
 	case GUI_FILE_MANAGER_ACTION_SELECT_FIRST:
 	case GUI_FILE_MANAGER_ACTION_SELECT_LAST:
 	case GUI_FILE_MANAGER_ACTION_SELECT_PREVIOUS:

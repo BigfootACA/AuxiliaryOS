@@ -148,6 +148,10 @@ static int file_manager_input_key(
 		return gui_file_manager_begin_prompt(
 			manager,GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION
 		);
+	if(code==KEY_A&&manager->control_pressed)
+		return file_manager_input_dispatch(
+			manager,GUI_FILE_MANAGER_ACTION_SELECT_ALL,0
+		);
 	if(code==KEY_N&&manager->control_pressed&&manager->shift_pressed)
 		return gui_file_manager_begin_prompt(
 			manager,GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY
@@ -164,10 +168,16 @@ static int file_manager_input_key(
 		return file_manager_input_dispatch(
 			manager,GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,0
 		);
-	if(code==KEY_F5)
+	if(code==KEY_F5||(code==KEY_R&&manager->control_pressed))
 		return file_manager_input_dispatch(
 			manager,GUI_FILE_MANAGER_ACTION_REFRESH,0
 		);
+	if(manager->alt_pressed&&code==KEY_LEFT)
+		return file_manager_input_dispatch(manager,GUI_FILE_MANAGER_ACTION_BACK,0);
+	if(manager->alt_pressed&&code==KEY_RIGHT)
+		return file_manager_input_dispatch(manager,GUI_FILE_MANAGER_ACTION_FORWARD,0);
+	if(manager->alt_pressed&&code==KEY_UP)
+		return file_manager_input_dispatch(manager,GUI_FILE_MANAGER_ACTION_UP,0);
 	if(code==KEY_DELETE){
 		if(!manager->model.selected_count)return 0;
 		return file_manager_input_dispatch(
