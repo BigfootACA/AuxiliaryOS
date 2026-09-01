@@ -27,6 +27,38 @@ static void hid_input_check_mapping(
 	);
 }
 
+static void hid_input_consumer_mapping_test(void){
+	static const struct{
+		uint16_t usage;
+		uint16_t type;
+		uint16_t code;
+		const char*message;
+	}cases[]={
+		{0x031,EV_KEY,KEY_RESTART,"Consumer Restart maps to the restart key"},
+		{0x041,EV_KEY,KEY_SELECT,"Consumer Menu Pick maps to the select key"},
+		{0x060,EV_KEY,KEY_INFO,"Consumer Data On Screen maps to the information key"},
+		{0x072,EV_KEY,KEY_BRIGHTNESS_TOGGLE,"Consumer brightness toggle keeps its Linux key code"},
+		{0x076,EV_KEY,KEY_CAMERA_ACCESS_ENABLE,"Consumer camera enable maps to its privacy key"},
+		{0x08d,EV_KEY,KEY_PROGRAM,"Consumer program selection maps to the program key"},
+		{0x09c,EV_KEY,KEY_CHANNELUP,"Consumer channel increment maps to channel up"},
+		{0x0b8,EV_KEY,KEY_EJECTCD,"Consumer eject maps to the eject key"},
+		{0x0bc,EV_KEY,KEY_MEDIA_REPEAT,"Consumer repeat maps to the media repeat key"},
+		{0x0cf,EV_KEY,KEY_VOICECOMMAND,"Consumer voice command maps to the voice-command key"},
+		{0x0d8,EV_KEY,KEY_DICTATE,"Consumer dictate maps to the dictate key"},
+		{0x0e0,EV_ABS,ABS_VOLUME,"Consumer volume maps to the absolute volume axis"},
+		{0x18a,EV_KEY,KEY_MAIL,"Consumer mail launch maps to the mail key"},
+		{0x18f,EV_KEY,KEY_TASKMANAGER,"Consumer task manager launch maps to the task-manager key"},
+		{0x21b,EV_KEY,KEY_COPY,"Consumer copy maps to the clipboard copy key"},
+		{0x22d,EV_KEY,KEY_ZOOMIN,"Consumer zoom-in maps to the zoom-in key"},
+		{0x1cb,EV_KEY,KEY_ASSISTANT,"Consumer assistant maps to the assistant key"},
+		{0x2cc,EV_KEY,KEY_KBDINPUTASSIST_CANCEL,"Consumer input-assist cancel keeps its Linux key code"},
+	};
+	for(size_t index=0;index<ARRAY_SIZE(cases);index++)hid_input_check_mapping(
+		HID_UP_CONSUMER|cases[index].usage,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,cases[index].type,cases[index].code,cases[index].message
+	);
+}
+
 static bool hid_input_has_sync(input_dev*input){
 	input_event_data events[INPUT_EVENT_QUEUE_LEN];
 	size_t count=input_fetch_events(input,events,ARRAY_SIZE(events));
@@ -191,6 +223,7 @@ static int hid_input_selftest(void){
 		HID_UP_CONSUMER|0x22aU,HID_MAIN_ITEM_VARIABLE,
 		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_BOOKMARKS,"Consumer Bookmarks maps to the bookmarks key"
 	);
+	hid_input_consumer_mapping_test();
 	hid_input_check(
 		!hidinput_map_usage(&ninth_button,HID_MAIN_ITEM_VARIABLE,HID_GD_MOUSE)&&
 		!ninth_button.mapped&&!ninth_button.type&&!ninth_button.code,
