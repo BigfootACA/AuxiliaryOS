@@ -7,7 +7,6 @@
 
 #define DISPLAY_PIPELINE_LEGACY_ROUTE_BITS 32U
 #define DISPLAY_PIPELINE_MAX_PLANES 8
-#define DISPLAY_MAX_TIMINGS 16
 
 #define DISPLAY_TIMING_PHSYNC BIT(0)
 #define DISPLAY_TIMING_NHSYNC BIT(1)
@@ -245,8 +244,8 @@ struct display_output{
 	display_crtc*crtc;
 	display_encoder*encoder;
 	display_connector*connector;
-	display_timing timings[DISPLAY_MAX_TIMINGS];
-	display_mode modes[DISPLAY_MAX_TIMINGS];
+	display_timing*timings;
+	display_mode*modes;
 	size_t mode_count;
 	size_t current_mode;
 	void*scanout;
@@ -261,6 +260,7 @@ struct display_output{
 	bool active;
 	bool hardware_composed;
 	bool route_owned;
+	bool owns_modes;
 };
 
 extern const display_ops display_pipeline_ops;

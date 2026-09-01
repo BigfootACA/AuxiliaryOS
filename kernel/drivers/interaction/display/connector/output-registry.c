@@ -22,9 +22,9 @@ static int display_output_validate_locked(display_output*output){
 	int r;
 	invalid=!pipeline->initialized||!output->dev||output->dev->data!=output||
 		!output->plane||!output->crtc||!output->encoder||!output->connector||
-		!output->mode_count||output->current_mode>=output->mode_count||output->registered;
+		!output->timings||!output->modes||!output->mode_count||
+		output->current_mode>=output->mode_count||output->registered;
 	if(unlikely(invalid))RET(EINVAL);
-	if(unlikely(output->mode_count>DISPLAY_MAX_TIMINGS))RET(E2BIG);
 	for(size_t i=0;i<output->mode_count;i++){
 		if((r=display_output_timing_check(&output->timings[i]))!=0)return r;
 		if((r=display_mode_required_size(&output->modes[i],&required))!=0)return r;

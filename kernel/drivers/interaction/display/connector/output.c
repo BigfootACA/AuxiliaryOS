@@ -14,6 +14,8 @@
 #include"../core/bridge-chain.h"
 #include<kernel/core/log.h>
 
+#define DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY 16U
+
 const display_timing display_default_timings[]={
 	{
 		.id=0,
@@ -80,13 +82,63 @@ const display_timing display_default_timings[]={
 
 const size_t display_default_timing_count=ARRAYLEN(display_default_timings);
 
+static bool display_output_timing_valid(const display_timing*mode){
+	return mode&&mode->clock_khz&&mode->hdisplay&&mode->vdisplay&&
+		mode->hdisplay<=mode->hsync_start&&mode->hsync_start<=mode->hsync_end&&
+		mode->hsync_end<=mode->htotal&&mode->vdisplay<=mode->vsync_start&&
+		mode->vsync_start<=mode->vsync_end&&mode->vsync_end<=mode->vtotal;
+}
+
 int display_output_timing_check(const display_timing*mode){
-	bool invalid;
-	invalid=!mode||!mode->clock_khz||!mode->hdisplay||!mode->vdisplay||
-		mode->hdisplay>mode->hsync_start||mode->hsync_start>mode->hsync_end||
-		mode->hsync_end>mode->htotal||mode->vdisplay>mode->vsync_start||
-		mode->vsync_start>mode->vsync_end||mode->vsync_end>mode->vtotal;
-	if(unlikely(invalid))RET(EINVAL);
+	if(unlikely(!display_output_timing_valid(mode)))RET(EINVAL);
+	return 0;
+}
+
+static int display_output_detect_timings(
+	display_connector*connector,display_timing**timings,size_t*count
+){
+	display_timing*candidate;
+	size_t capacity=DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY,required;
+	int r;
+	if(unlikely(!connector||!timings||!count))RET(EINVAL);
+	*timings=NULL,*count=0;
+	if(!connector->ops||!connector->ops->get_modes)return 0;
+	for(;;){
+		if(unlikely(capacity>INT_MAX||capacity>SIZE_MAX/sizeof(*candidate)))RET(EOVERFLOW);
+		if(unlikely(!(candidate=zalloc(capacity*sizeof(*candidate)))))RET(ENOMEM);
+		r=connector->ops->get_modes(connector,candidate,capacity);
+		if(!r||r==-ENODEV){
+			free(candidate);
+			return 0;
+		}
+		if(r<0){
+			free(candidate);
+			return -r;
+		}
+		required=(size_t)r;
+		for(size_t i=0;i<MIN(required,capacity);i++)if(!display_output_timing_valid(&candidate[i])){
+			free(candidate);
+			return r==ENODEV?0:r;
+		}
+		if(required<capacity){
+			*timings=candidate,*count=required;
+			return 0;
+		}
+		free(candidate);
+		if(required>capacity)capacity=required;
+		else if(capacity<INT_MAX/2U)capacity*=2U;
+		else if(capacity<(size_t)INT_MAX)capacity=INT_MAX;
+		else RET(EOVERFLOW);
+	}
+}
+
+static int display_output_copy_timings(
+	const display_timing*source,size_t count,display_timing**timings
+){
+	if(unlikely(!source||!count||!timings))RET(EINVAL);
+	if(unlikely(count>SIZE_MAX/sizeof(**timings)))RET(EOVERFLOW);
+	if(unlikely(!(*timings=zalloc(count*sizeof(**timings)))))RET(ENOMEM);
+	memcpy(*timings,source,count*sizeof(**timings));
 	return 0;
 }
 
@@ -401,9 +453,11 @@ int display_output_deinit(display_output*output){
 	display_encoder*encoder;
 	device*dev;
 	void*scanout;
+	display_timing*timings;
+	display_mode*modes;
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
-	bool display_registered,route_owned;
+	bool display_registered,route_owned,owns_modes;
 	int r=0;
 	if(unlikely(!output))RET(EINVAL);
 	pipeline=output->pipeline,dev=output->dev;
@@ -429,10 +483,13 @@ int display_output_deinit(display_output*output){
 	}
 	scanout=output->scanout,scanout_dma=output->scanout_dma;
 	scanout_size=output->scanout_size;
+	timings=output->timings,modes=output->modes;
+	owns_modes=output->owns_modes;
 	plane=output->plane,crtc=output->crtc,encoder=output->encoder;
 	route_owned=output->route_owned;
 	if(route_owned)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX,output->scanout_size=0;
+	output->timings=NULL,output->modes=NULL,output->owns_modes=false;
 	output->mode_count=0,output->current_mode=0;
 	output->registered=false,output->unregistering=false;
 	output->route_owned=false;
@@ -442,6 +499,10 @@ int display_output_deinit(display_output*output){
 	output->display.dev=NULL,output->display.modes=NULL;
 	output->display.screen.buffer=NULL,output->display.screen.buffer_size=0;
 	if(scanout)dma_free_coherent(dev,scanout_size,scanout,scanout_dma);
+	if(owns_modes){
+		free(timings);
+		free(modes);
+	}
 out:
 	mutex_unlock(&output->commit_lock);
 	return r;
@@ -452,8 +513,9 @@ int display_output_init(
 	display_plane*plane,display_crtc*crtc,display_encoder*encoder,
 	display_connector*connector,const display_timing*modes,size_t mode_count
 ){
-	display_timing detected[DISPLAY_MAX_TIMINGS];
-	size_t count=0,preferred=0,max_size=0,required,bridge_count=0;
+	display_timing*owned_timings=NULL,*detected=NULL;
+	display_mode*owned_modes=NULL;
+	size_t count=0,detected_count=0,preferred=0,max_size=0,required,bridge_count=0;
 	uint64_t refresh;
 	uintn_t flags;
 	bool bridge_attached_here=false,invalid,preferred_found=false,route_added=false;
@@ -462,54 +524,62 @@ int display_output_init(
 		!plane||!crtc||!encoder||!connector||output->pipeline||output->registered;
 	if(unlikely(invalid))RET(EINVAL);
 	if(connector->ops&&connector->ops->get_modes){
-		r=connector->ops->get_modes(connector,detected,ARRAYLEN(detected));
-		if(r>0){
+		if((r=display_output_detect_timings(connector,&detected,&detected_count))!=0)return r;
+		if(detected_count){
 			modes=detected;
-			mode_count=(size_t)r;
+			mode_count=detected_count;
 		}
-		else if(r!=0&&r!=ENODEV)return r;
 	}
 	if(!modes||!mode_count){
 		modes=display_default_timings;
 		mode_count=display_default_timing_count;
 	}
-	if(unlikely(mode_count>DISPLAY_MAX_TIMINGS))RET(E2BIG);
+	if(detected)owned_timings=detected;
+	else if((r=display_output_copy_timings(modes,mode_count,&owned_timings))!=0)return r;
+	if(unlikely(mode_count>SIZE_MAX/sizeof(*owned_modes))){
+		free(owned_timings);
+		RET(EOVERFLOW);
+	}
+	if(unlikely(!(owned_modes=zalloc(mode_count*sizeof(*owned_modes))))){
+		free(owned_timings);
+		RET(ENOMEM);
+	}
 	output->pipeline=pipeline,output->dev=dev,output->plane=plane,output->crtc=crtc;
 	output->encoder=encoder,output->connector=connector;
+	output->timings=owned_timings,output->modes=owned_modes;
 	output->scanout_dma=UINT64_MAX;
 	output->active=false,output->hardware_composed=false;
-	output->registered=false,output->unregistering=false,output->route_owned=false;
+	output->registered=false,output->unregistering=false,output->route_owned=false,output->owns_modes=true;
 	atomic_set(&output->references,0);
 	mutex_init(&output->commit_lock,"pipeline-output-commit");
 	for(size_t i=0;i<mode_count;i++){
-		if((r=display_output_timing_check(&modes[i]))!=0)goto fail_uninitialized;
-		if(unlikely(modes[i].hdisplay>SIZE_MAX/4U)){
+		if((r=display_output_timing_check(&owned_timings[i]))!=0)goto fail_uninitialized;
+		if(unlikely(owned_timings[i].hdisplay>SIZE_MAX/4U)){
 			r=EOVERFLOW;
 			goto fail_uninitialized;
 		}
-		for(size_t j=0;j<i;j++)if(modes[j].id==modes[i].id){
+		for(size_t j=0;j<i;j++)if(owned_timings[j].id==owned_timings[i].id){
 			r=EEXIST;
 			goto fail_uninitialized;
 		}
-		output->timings[count]=modes[i];
-		refresh=(uint64_t)modes[i].clock_khz*1000000ULL/
-			((uint64_t)modes[i].htotal*modes[i].vtotal);
-		if(modes[i].flags&DISPLAY_TIMING_INTERLACE)refresh*=2;
-		output->modes[count]=(display_mode){
-			.id=modes[i].id,
+		refresh=(uint64_t)owned_timings[i].clock_khz*1000000ULL/
+			((uint64_t)owned_timings[i].htotal*owned_timings[i].vtotal);
+		if(owned_timings[i].flags&DISPLAY_TIMING_INTERLACE)refresh*=2;
+		owned_modes[count]=(display_mode){
+			.id=owned_timings[i].id,
 			.refresh_millihz=(uint32_t)MIN(refresh,UINT32_MAX),
-			.width=modes[i].hdisplay,
-			.height=modes[i].vdisplay,
-			.stride=(size_t)modes[i].hdisplay*4,
+			.width=owned_timings[i].hdisplay,
+			.height=owned_timings[i].vdisplay,
+			.stride=(size_t)owned_timings[i].hdisplay*4,
 			.format=FORMAT_BGRA8888,
-			.flags=(modes[i].flags&DISPLAY_TIMING_PREFERRED)?
+			.flags=(owned_timings[i].flags&DISPLAY_TIMING_PREFERRED)?
 				DISPLAY_MODE_PREFERRED:0,
 		};
-		if((r=display_mode_required_size(&output->modes[count],&required))!=0)
+		if((r=display_mode_required_size(&owned_modes[count],&required))!=0)
 			goto fail_uninitialized;
-		output->modes[count].buffer_length=required;
+		owned_modes[count].buffer_length=required;
 		if(required>max_size)max_size=required;
-		if(!preferred_found&&(modes[i].flags&DISPLAY_TIMING_PREFERRED)){
+		if(!preferred_found&&(owned_timings[i].flags&DISPLAY_TIMING_PREFERRED)){
 			preferred=count;
 			preferred_found=true;
 		}
@@ -564,12 +634,18 @@ fail_dma:
 	}
 	goto fail_uninitialized;
 fail_uninitialized:
+	if(output->owns_modes){
+		free(output->timings);
+		free(output->modes);
+	}
 	output->pipeline=NULL;
 	output->dev=NULL;
 	output->plane=NULL;
 	output->crtc=NULL;
 	output->encoder=NULL;
 	output->connector=NULL;
+	output->timings=NULL;
+	output->modes=NULL;
 	output->scanout=NULL;
 	output->scanout_dma=UINT64_MAX;
 	output->scanout_size=0;
@@ -577,6 +653,7 @@ fail_uninitialized:
 	output->registered=false;
 	output->unregistering=false;
 	output->route_owned=false;
+	output->owns_modes=false;
 	atomic_set(&output->references,0);
 	return r;
 }

@@ -22,6 +22,7 @@
 
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
+#define DISPLAY_PIPELINE_MODE_GROWTH_COUNT 40U
 
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
@@ -69,6 +70,8 @@ static display_encoder test_encoder[2];
 static display_connector test_connector[2];
 static display_bridge test_bridge[2];
 static display_output test_output[2];
+static display_timing test_output_timings[2][DISPLAY_PIPELINE_MODE_GROWTH_COUNT];
+static display_mode test_output_modes[2][DISPLAY_PIPELINE_MODE_GROWTH_COUNT];
 static device growth_master;
 static device growth_dev[DISPLAY_PIPELINE_GROWTH_COUNT];
 static display_pipeline growth_pipeline;
@@ -78,6 +81,8 @@ static display_encoder growth_encoder[DISPLAY_PIPELINE_GROWTH_COUNT];
 static display_connector growth_connector[DISPLAY_PIPELINE_GROWTH_COUNT];
 static display_bridge growth_bridge[DISPLAY_PIPELINE_GROWTH_COUNT];
 static display_output growth_output[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_timing growth_output_timings[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_mode growth_output_modes[DISPLAY_PIPELINE_GROWTH_COUNT];
 
 static const display_timing test_timings[2]={
 	{
@@ -116,10 +121,14 @@ static int test_output_prepare(display_output*output,unsigned index){
 	output->crtc=&test_crtc[index];
 	output->encoder=&test_encoder[index];
 	output->connector=&test_connector[index];
-	output->mode_count=2;
+	output->timings=test_output_timings[index];
+	output->modes=test_output_modes[index];
+	output->mode_count=DISPLAY_PIPELINE_MODE_GROWTH_COUNT;
 	output->current_mode=0;
 	for(size_t i=0;i<output->mode_count;i++){
-		output->timings[i]=test_timings[i];
+		output->timings[i]=test_timings[i%ARRAYLEN(test_timings)];
+		output->timings[i].id=(uint32_t)i;
+		if(i)output->timings[i].flags&=~DISPLAY_TIMING_PREFERRED;
 		output->modes[i]=(display_mode){
 			.id=output->timings[i].id,
 			.width=output->timings[i].hdisplay,
@@ -235,6 +244,8 @@ static int test_registry_growth(void){
 	memzero(growth_connector,sizeof(growth_connector));
 	memzero(growth_bridge,sizeof(growth_bridge));
 	memzero(growth_output,sizeof(growth_output));
+	memzero(growth_output_timings,sizeof(growth_output_timings));
+	memzero(growth_output_modes,sizeof(growth_output_modes));
 	growth_master=(device){.id="pipeline-selftest-growth-master"};
 	CHKRET(display_pipeline_init(&growth_pipeline,&growth_master,"pipeline-growth"));
 	for(unsigned i=0;i<DISPLAY_PIPELINE_GROWTH_COUNT;i++){
@@ -284,6 +295,8 @@ static int test_registry_growth(void){
 			.crtc=&growth_crtc[i],
 			.encoder=&growth_encoder[i],
 			.connector=&growth_connector[i],
+			.timings=&growth_output_timings[i],
+			.modes=&growth_output_modes[i],
 			.mode_count=1,
 		};
 		growth_output[i].timings[0]=test_timings[0];
@@ -356,6 +369,8 @@ static int test_bridge_chain(void){
 	display_connector connector;
 	display_bridge bridges[DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT];
 	display_output output;
+	display_timing output_timing;
+	display_mode output_mode;
 	display_connector_status status=DISPLAY_CONNECTOR_STATUS_CONNECTED;
 	size_t required;
 	unsigned pre_enables=state.bridge_pre_enables;
@@ -425,6 +440,8 @@ static int test_bridge_chain(void){
 		.crtc=&crtc,
 		.encoder=&encoder,
 		.connector=&connector,
+		.timings=&output_timing,
+		.modes=&output_mode,
 		.mode_count=1,
 	};
 	output.timings[0]=test_timings[0];
@@ -739,11 +756,13 @@ static int test_mode_commit(void){
 	CHKRET(display_output_get_info(held,&info));
 	CHKRET(display_output_mode_get(held,1,&timing,&mode));
 	if(
-		info.index!=1||info.mode_count!=2||!info.active||
+		info.index!=1||info.mode_count!=DISPLAY_PIPELINE_MODE_GROWTH_COUNT||!info.active||
 		info.crtc_index!=1||info.encoder_index!=1||info.connector_index!=1||
 		info.connector_status!=DISPLAY_CONNECTOR_STATUS_CONNECTED||
 		timing.id!=test_timings[1].id||mode.id!=timing.id
 	)RET(EFAULT);
+	CHKRET(display_output_mode_get(held,DISPLAY_PIPELINE_MODE_GROWTH_COUNT-1U,&timing,&mode));
+	if(timing.id!=DISPLAY_PIPELINE_MODE_GROWTH_COUNT-1U||mode.id!=timing.id)RET(EFAULT);
 	display_output_put(held);
 	extra_bridge=(display_bridge){
 		.dev=&bridge_dev,
