@@ -24,6 +24,7 @@ typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
+typedef struct wm_snapshot wm_snapshot;
 
 typedef enum wm_frame_snap{
 	WM_FRAME_SNAP_NONE,
@@ -85,6 +86,11 @@ struct wm_ipc_client{
 	int fd;
 	struct wm_request request;
 	size_t received;
+};
+
+struct wm_snapshot{
+	struct wm_snapshot_info info;
+	uint8_t*pixels;
 };
 
 struct wm_state{
@@ -175,5 +181,10 @@ extern int wm_manager_resize(
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);
+extern int wm_snapshot_capture(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
+	wm_snapshot*snapshot
+);
+extern void wm_snapshot_release(wm_snapshot*snapshot);
 
 #endif

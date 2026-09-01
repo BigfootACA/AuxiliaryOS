@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"wm-private.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+int wm_snapshot_capture(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
+	wm_snapshot*snapshot
+){
+	struct window_ioctl_manager_snapshot captured;
+	size_t size;
+	if(!state||!snapshot||!id||id==WINDOW_UAPI_ID_AUTO||!width||!height){
+		errno=EINVAL;
+		return -1;
+	}
+	memset(snapshot,0,sizeof(*snapshot));
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){
+		errno=E2BIG;
+		return -1;
+	}
+	if(width>SIZE_MAX/4U||(size_t)width*4U>SIZE_MAX/height){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	size=(size_t)width*height*4U;
+	if(!(snapshot->pixels=malloc(size)))return -1;
+	if(gui_window_client_manager_snapshot(
+		&state->manager,id,0,width,height,WINDOW_FORMAT_BGRA8888,
+		snapshot->pixels,size,&captured
+	)<0){
+		wm_snapshot_release(snapshot);
+		return -1;
+	}
+	snapshot->info=(struct wm_snapshot_info){
+		.version=WM_SNAPSHOT_VERSION,
+		.size=sizeof(snapshot->info),
+		.window_id=id,
+		.format=WINDOW_FORMAT_BGRA8888,
+		.width=width,
+		.height=height,
+		.stride=captured.stride,
+		.frame=captured.frame,
+		.data_size=captured.copied,
+	};
+	return 0;
+}
+
+void wm_snapshot_release(wm_snapshot*snapshot){
+	if(!snapshot)return;
+	free(snapshot->pixels);
+	memset(snapshot,0,sizeof(*snapshot));
+}

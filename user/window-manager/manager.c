@@ -1043,6 +1043,7 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 			info.y=window.y;
 			info.width=window.width;
 			info.height=window.height;
+			info.frame=window.frame;
 			strlcpy(info.title,window.title,sizeof(info.title));
 			reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
 			if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0||
@@ -1169,6 +1170,26 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 			wm_ipc_write_all(client->fd,&info,sizeof(info))<0)return -1;
 		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
 		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+	}
+	if(request.type==WM_MSG_SNAPSHOT){
+		wm_snapshot snapshot;
+		int result;
+		if(!request.window_id||!request.reserved[0]||!request.reserved[1])
+			return wm_ipc_send_err(client->fd,EINVAL);
+		if(wm_snapshot_capture(
+			state,request.window_id,request.reserved[0],request.reserved[1],
+			&snapshot
+		)<0)return wm_ipc_send_err(client->fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		result=wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+		if(!result)result=wm_ipc_write_all(client->fd,&snapshot.info,sizeof(snapshot.info));
+		if(!result)result=wm_ipc_write_all(client->fd,snapshot.pixels,(size_t)snapshot.info.data_size);
+		if(!result){
+			reply=(struct wm_request){.type=WM_MSG_REPLY_END};
+			result=wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+		}
+		wm_snapshot_release(&snapshot);
+		return result;
 	}
 	return wm_ipc_send_err(client->fd,EINVAL);
 }

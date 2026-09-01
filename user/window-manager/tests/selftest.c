@@ -14,8 +14,11 @@ typedef struct wm_action_mock wm_action_mock;
 
 struct wm_action_mock{
 	struct window_ioctl_manager_action actions[WM_TEST_ACTION_CAPACITY];
+	struct window_ioctl_manager_snapshot last_snapshot;
 	size_t count;
 	size_t fail_at;
+	unsigned snapshot_count;
+	int snapshot_error;
 };
 
 static unsigned failures;
@@ -30,7 +33,25 @@ static int wm_mock_ioctl(
 	void*opaque,int fd,unsigned long action,void*value
 ){
 	wm_action_mock*mock=opaque;
-	if(fd!=7||action!=WINDOW_IOC_MANAGER_ACTION||!value){errno=EINVAL;return -1;}
+	if(fd!=7||!value){errno=EINVAL;return -1;}
+	if(action==WINDOW_IOC_MANAGER_SNAPSHOT){
+		struct window_ioctl_manager_snapshot*snapshot=value;
+		size_t size=(size_t)snapshot->width*snapshot->height*4U;
+		mock->snapshot_count++;
+		mock->last_snapshot=*snapshot;
+		if(mock->snapshot_error){errno=mock->snapshot_error;return -1;}
+		if(snapshot->format!=WINDOW_FORMAT_BGRA8888||snapshot->capacity<size){
+			errno=EINVAL;
+			return -1;
+		}
+		memset((void*)(uintptr_t)snapshot->data,0x6c,size);
+		snapshot->stride=snapshot->width*4U;
+		snapshot->copied=size;
+		snapshot->frame=73;
+		snapshot->generation=19;
+		return 0;
+	}
+	if(action!=WINDOW_IOC_MANAGER_ACTION){errno=EINVAL;return -1;}
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
 	mock->actions[mock->count++]=*(struct window_ioctl_manager_action*)value;
 	if(mock->fail_at&&mock->count==mock->fail_at){errno=EIO;return -1;}
@@ -102,6 +123,8 @@ static void test_activity_tracking(void){
 	};
 	check(sizeof(struct wm_activity_info)==16,
 		"activity status keeps a fixed versioned IPC payload");
+	check(sizeof(struct wm_snapshot_info)==64,
+		"window snapshots keep a fixed versioned IPC payload");
 	wm_state_note_activity(&state,&event);
 	check(!state.last_activity_ms,"key releases do not advance global activity");
 	event.input.input_value=1;
@@ -126,6 +149,35 @@ static void test_activity_tracking(void){
 	wm_state_note_activity(&state,&event);
 	check(state.last_activity_ms==300,
 		"global cancellation events do not extend idle time");
+}
+
+static void test_snapshot_capture(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_snapshot snapshot;
+	wm_mock_state_init(&state,&mock);
+	check(
+		wm_snapshot_capture(&state,37,3,2,&snapshot)==0&&
+			mock.snapshot_count==1&&mock.last_snapshot.id==37&&
+			mock.last_snapshot.width==3&&mock.last_snapshot.height==2&&
+			snapshot.info.version==WM_SNAPSHOT_VERSION&&
+			snapshot.info.size==sizeof(snapshot.info)&&snapshot.info.window_id==37&&
+			snapshot.info.format==WINDOW_FORMAT_BGRA8888&&
+			snapshot.info.width==3&&snapshot.info.height==2&&snapshot.info.stride==12&&
+			snapshot.info.frame==73&&snapshot.info.data_size==24&&
+			snapshot.pixels&&snapshot.pixels[0]==0x6c&&snapshot.pixels[23]==0x6c,
+		"window manager snapshots return owned BGRA pixels with fixed metadata"
+	);
+	wm_snapshot_release(&snapshot);
+	check(!snapshot.pixels&&!snapshot.info.data_size,
+		"window manager snapshot release clears owned storage");
+	mock.snapshot_error=EBUSY;
+	errno=0;
+	check(
+		wm_snapshot_capture(&state,37,3,2,&snapshot)<0&&errno==EBUSY&&
+			mock.snapshot_count==2&&!snapshot.pixels,
+		"window manager snapshots preserve transient surface contention errors"
+	);
 }
 
 static void test_frame_state(void){
@@ -533,6 +585,7 @@ static void test_maximize_rollback(void){
 int main(void){
 	test_ipc_capacity();
 	test_activity_tracking();
+	test_snapshot_capture();
 	test_frame_state();
 	test_visibility_rollback();
 	test_frame_request_dispatch();

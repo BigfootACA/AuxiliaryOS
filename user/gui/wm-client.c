@@ -367,3 +367,69 @@ int gui_wm_client_activity_status(
 	if(timestamp_ms)*timestamp_ms=info.timestamp_ms;
 	return 0;
 }
+
+int gui_wm_client_snapshot(
+	const char*socket_path,uint32_t window_id,uint32_t width,uint32_t height,
+	void*pixels,size_t capacity,struct wm_snapshot_info*result
+){
+	struct wm_request request={
+		.type=WM_MSG_SNAPSHOT,
+		.window_id=window_id,
+		.reserved={width,height},
+	};
+	struct wm_request reply;
+	struct wm_snapshot_info info;
+	size_t expected;
+	int fd,saved;
+	if(result)memset(result,0,sizeof(*result));
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO||!width||!height||!pixels){
+		errno=EINVAL;
+		return -1;
+	}
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){
+		errno=E2BIG;
+		return -1;
+	}
+	if(width>SIZE_MAX/4U||(size_t)width*4U>SIZE_MAX/height){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	expected=(size_t)width*height*4U;
+	if(capacity<expected){errno=ENOSPC;return -1;}
+	fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(wm_write_all(fd,&request,sizeof(request))<0)goto fail;
+	if(wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type==WM_MSG_REPLY_ERR){
+		saved=reply.window_id?(int)reply.window_id:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK||reply.window_id||reply.reserved[0]||reply.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	if(wm_read_all(fd,&info,sizeof(info))<0)goto fail;
+	if(info.version!=WM_SNAPSHOT_VERSION||info.size!=sizeof(info)||
+		info.window_id!=window_id||info.format!=WINDOW_FORMAT_BGRA8888||
+		info.width!=width||info.height!=height||info.stride!=width*4U||
+		info.reserved0||info.data_size!=expected||info.reserved[0]||info.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	if(wm_read_all(fd,pixels,expected)<0||wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type!=WM_MSG_REPLY_END||reply.window_id||reply.reserved[0]||reply.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	(void)close(fd);
+	if(result)*result=info;
+	return 0;
+fail:
+	saved=errno?errno:EIO;
+	(void)close(fd);
+	errno=saved;
+	return -1;
+}
