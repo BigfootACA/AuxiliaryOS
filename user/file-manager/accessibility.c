@@ -169,6 +169,45 @@ int file_manager_accessibility_build(
 		.value_length=strlen(manager->current_path),
 	};
 	if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+	if(layout.list_header_count){
+		node=(gui_accessibility_node){
+			.id=FILE_MANAGER_ACCESSIBILITY_HEADER_ID,
+			.parent_id=FILE_MANAGER_ACCESSIBILITY_CONTENT_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_GROUP,
+			.frame=(gui_rect){
+				layout.content.x,layout.content.y,layout.content.width,
+				layout.list_header_controls[0].height,
+			},
+			.name=gui_i18n_tr("Sort"),
+			.name_length=strlen(gui_i18n_tr("Sort")),
+		};
+		if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+		for(size_t index=0;index<layout.list_header_count;index++){
+			gui_file_manager_sort_field field=(gui_file_manager_sort_field)index;
+			bool selected=manager->model.sort_field==field;
+			const char*name=gui_i18n_tr(file_manager_sort_label(field));
+			const char*value=selected?gui_i18n_tr(
+				manager->model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING?
+					"Ascending":"Descending"
+			):NULL;
+			node=(gui_accessibility_node){
+				.id=FILE_MANAGER_ACCESSIBILITY_HEADER_BASE+index,
+				.parent_id=FILE_MANAGER_ACCESSIBILITY_HEADER_ID,
+				.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+				.state=selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
+				.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+					GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+				.frame=layout.list_header_controls[index],
+				.name=name,
+				.name_length=strlen(name),
+				.value=value,
+				.value_length=value?strlen(value):0,
+			};
+			if(accessibility->focused_id==node.id)
+				node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+			if(file_manager_accessibility_add(accessibility,&node)<0)return -1;
+		}
+	}
 	node=(gui_accessibility_node){
 		.id=FILE_MANAGER_ACCESSIBILITY_STATUS_ID,
 		.parent_id=FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
@@ -300,6 +339,23 @@ int file_manager_accessibility_handle_event(
 	if(!accessibility||!manager||!event||
 		event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	id=event->accessibility.node_id;
+	if(id>=FILE_MANAGER_ACCESSIBILITY_HEADER_BASE&&
+		id<FILE_MANAGER_ACCESSIBILITY_HEADER_BASE+FILE_MANAGER_SORT_FIELD_COUNT){
+		if(manager->model.view_mode!=GUI_FILE_MANAGER_VIEW_LIST){errno=ENOENT;return -1;}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id;
+			return 1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			if(file_manager_sort_activate(
+				manager,(gui_file_manager_sort_field)(id-FILE_MANAGER_ACCESSIBILITY_HEADER_BASE)
+			)<0)return -1;
+			accessibility->focused_id=id;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
 	if(id==FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID){
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
 			accessibility->focused_id=id;

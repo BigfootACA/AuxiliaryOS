@@ -133,26 +133,33 @@ static int file_manager_draw_entry_icon(
 }
 
 static int file_manager_draw_list_header(
-	gui_canvas*canvas,const gui_rect*frame,const gui_font*font,
-	const gui_theme*theme
+	const gui_file_manager*manager,gui_canvas*canvas,
+	const file_manager_layout*layout,const gui_font*font,const gui_theme*theme
 ){
-	const uint32_t size_width=100,type_width=80,modified_width=132;
-	gui_rect name=*frame,size=*frame,type=*frame,modified=*frame;
-	if(frame->width>size_width+type_width+modified_width){
-		name.width=frame->width-size_width-type_width-modified_width;
-		size.x=name.x+(int32_t)name.width,size.width=size_width;
-		type.x=size.x+(int32_t)size.width,type.width=type_width;
-		modified.x=type.x+(int32_t)type.width,modified.width=modified_width;
+	char label[64];
+	gui_rect header={
+		layout->content.x,layout->content.y,layout->content.width,
+		layout->content.height<FILE_MANAGER_HEADER_HEIGHT?
+			layout->content.height:FILE_MANAGER_HEADER_HEIGHT,
+	};
+	if(gui_canvas_fill_rect(canvas,&header,theme->surface_alt)<0)return -1;
+	for(size_t index=0;index<layout->list_header_count;index++){
+		gui_file_manager_sort_field field=(gui_file_manager_sort_field)index;
+		const char*text=gui_i18n_tr(file_manager_sort_label(field));
+		gui_color color=theme->muted;
+		if(manager->model.sort_field==field){
+			snprintf(
+				label,sizeof(label),"%s %c",text,
+				manager->model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING?'^':'v'
+			);
+			text=label,color=theme->foreground;
+		}
+		if(file_manager_draw_text(
+			canvas,font,&layout->list_header_controls[index],
+			(gui_point){layout->list_header_controls[index].x+8,header.y+8},text,color
+		)<0)return -1;
 	}
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface_alt)<0)return -1;
-	if(file_manager_draw_text(canvas,font,&name,(gui_point){name.x+8,name.y+8},
-		"Name",theme->muted)<0)return -1;
-	if(file_manager_draw_text(canvas,font,&size,(gui_point){size.x+8,size.y+8},
-		"Size",theme->muted)<0)return -1;
-	if(file_manager_draw_text(canvas,font,&type,(gui_point){type.x+8,type.y+8},
-		"Type",theme->muted)<0)return -1;
-	return file_manager_draw_text(canvas,font,&modified,
-		(gui_point){modified.x+8,modified.y+8},"Modified",theme->muted);
+	return 0;
 }
 
 static int file_manager_draw_list_row(
@@ -188,19 +195,21 @@ static int file_manager_draw_list_row(
 }
 
 static int file_manager_draw_list(
-	gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
+	gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_rect header={frame->x,frame->y,frame->width,FILE_MANAGER_HEADER_HEIGHT};
-	gui_rect body={frame->x,frame->y+(int32_t)FILE_MANAGER_HEADER_HEIGHT,
-		frame->width,frame->height-FILE_MANAGER_HEADER_HEIGHT};
+	const gui_rect*frame=&layout->content;
+	uint32_t header_height=frame->height<FILE_MANAGER_HEADER_HEIGHT?
+		frame->height:FILE_MANAGER_HEADER_HEIGHT;
+	gui_rect body={frame->x,frame->y+(int32_t)header_height,
+		frame->width,frame->height-header_height};
 	uint64_t content_height,first,remainder;
 	int64_t y,bottom;
 	if(manager->model.count>UINT64_MAX/FILE_MANAGER_ROW_HEIGHT){errno=EOVERFLOW;return -1;}
 	content_height=(uint64_t)manager->model.count*FILE_MANAGER_ROW_HEIGHT;
 	if(gui_scroll_set_extents(&manager->model.scroll,body.width,content_height,
 		body.width,body.height)<0||file_manager_draw_list_header(
-		canvas,&header,font,theme
+		manager,canvas,layout,font,theme
 	)<0)return -1;
 	first=manager->model.scroll.offset_y/FILE_MANAGER_ROW_HEIGHT;
 	remainder=manager->model.scroll.offset_y%FILE_MANAGER_ROW_HEIGHT;
@@ -385,7 +394,7 @@ int gui_file_manager_render(
 		file_manager_draw_toolbar(manager,canvas,&layout,font,theme)<0||
 		file_manager_draw_path(manager,canvas,&layout.path,font,theme)<0){result=-1;goto out;}
 	if(manager->model.view_mode==GUI_FILE_MANAGER_VIEW_LIST)
-		result=file_manager_draw_list(manager,canvas,&layout.content,font,theme);
+		result=file_manager_draw_list(manager,canvas,&layout,font,theme);
 	else result=file_manager_draw_grid(manager,canvas,&layout.content,font,theme);
 	if(result<0||file_manager_draw_status(
 		manager,canvas,&layout.status,font,theme

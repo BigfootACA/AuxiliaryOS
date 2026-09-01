@@ -505,10 +505,22 @@ static void test_window_keyboard_input(void){
 }
 
 static void test_window_pointer_input(void){
+	file_manager_layout layout;
+	gui_rect frame={0,0,640,400};
 	size_t alpha;
 	int64_t row_y;
 	unsigned opened;
 	setup_operation_entries();
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&layout.list_header_count==FILE_MANAGER_SORT_FIELD_COUNT&&
+		manager_window_tap(&layout.list_header_controls[GUI_FILE_MANAGER_SORT_SIZE],1,50)>0&&
+		manager.model.sort_field==GUI_FILE_MANAGER_SORT_SIZE&&
+		manager.model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		manager_window_tap(&layout.list_header_controls[GUI_FILE_MANAGER_SORT_SIZE],1,75)>0&&
+		manager.model.sort_direction==GUI_FILE_MANAGER_SORT_DESCENDING,
+		"touching a list header selects its sort field and then toggles direction");
 	alpha=manager_entry("alpha");
 	row_y=FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
 		FILE_MANAGER_HEADER_HEIGHT+(int64_t)alpha*FILE_MANAGER_ROW_HEIGHT+4;
@@ -690,6 +702,8 @@ static void test_accessibility(void){
 			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_CONTENT_ID
 		)!=NULL&&gui_accessibility_find(
 			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID
+		)!=NULL&&gui_accessibility_find(
+			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_HEADER_BASE
 		)!=NULL,
 		"file manager publishes bounded directory semantics");
 	event=(struct window_event){
@@ -707,6 +721,14 @@ static void test_accessibility(void){
 		accessibility.focused_id==FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID,
 		"accessibility activation opens and focuses the location editor");
 	gui_file_manager_cancel_prompt(&manager);
+	event.accessibility.node_id=FILE_MANAGER_ACCESSIBILITY_HEADER_BASE+
+		GUI_FILE_MANAGER_SORT_TYPE;
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&manager.model.sort_field==GUI_FILE_MANAGER_SORT_TYPE&&
+		manager.model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING&&
+		accessibility.focused_id==event.accessibility.node_id,
+		"accessibility activation selects a list sort field");
 	alpha=manager_entry("alpha");
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,

@@ -164,6 +164,49 @@ static void file_manager_layout_action_menu(file_manager_layout*layout){
 	}
 }
 
+const char*file_manager_sort_label(gui_file_manager_sort_field field){
+	switch(field){
+	case GUI_FILE_MANAGER_SORT_NAME:return "Name";
+	case GUI_FILE_MANAGER_SORT_SIZE:return "Size";
+	case GUI_FILE_MANAGER_SORT_TYPE:return "Type";
+	case GUI_FILE_MANAGER_SORT_MODIFIED:return "Modified";
+	}
+	return "Sort";
+}
+
+static void file_manager_layout_list_header(
+	const gui_file_manager*manager,file_manager_layout*layout
+){
+	static const uint32_t widths[FILE_MANAGER_SORT_FIELD_COUNT]={0,100U,80U,132U};
+	const uint32_t fixed=widths[1]+widths[2]+widths[3];
+	gui_rect header={
+		layout->content.x,layout->content.y,layout->content.width,
+		layout->content.height<FILE_MANAGER_HEADER_HEIGHT?
+			layout->content.height:FILE_MANAGER_HEADER_HEIGHT,
+	};
+	if(manager->model.view_mode!=GUI_FILE_MANAGER_VIEW_LIST||!header.width||!header.height)
+		return;
+	for(size_t index=0;index<FILE_MANAGER_SORT_FIELD_COUNT;index++){
+		uint32_t left=(uint32_t)((uint64_t)header.width*index/
+			FILE_MANAGER_SORT_FIELD_COUNT);
+		uint32_t right=(uint32_t)((uint64_t)header.width*(index+1U)/
+			FILE_MANAGER_SORT_FIELD_COUNT);
+		layout->list_header_controls[index]=(gui_rect){
+			header.x+(int32_t)left,header.y,right-left,header.height,
+		};
+	}
+	if(header.width>fixed){
+		layout->list_header_controls[0].width=header.width-fixed;
+		for(size_t index=1;index<FILE_MANAGER_SORT_FIELD_COUNT;index++){
+			gui_rect*previous=&layout->list_header_controls[index-1U];
+			layout->list_header_controls[index]=(gui_rect){
+				previous->x+(int32_t)previous->width,header.y,widths[index],header.height,
+			};
+		}
+	}
+	layout->list_header_count=FILE_MANAGER_SORT_FIELD_COUNT;
+}
+
 static void file_manager_layout_dialog(
 	const gui_file_manager*manager,file_manager_layout*layout
 ){
@@ -203,6 +246,7 @@ int file_manager_layout_build(
 	file_manager_layout_regions(frame,layout);
 	file_manager_layout_toolbar(layout);
 	file_manager_layout_action_menu(layout);
+	file_manager_layout_list_header(manager,layout);
 	file_manager_layout_dialog(manager,layout);
 	return 0;
 }

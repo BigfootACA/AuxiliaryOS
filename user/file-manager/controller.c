@@ -255,6 +255,17 @@ int gui_file_manager_reload_after_operation(gui_file_manager*manager){
 	}
 }
 
+int file_manager_sort_activate(
+	gui_file_manager*manager,gui_file_manager_sort_field field
+){
+	gui_file_manager_sort_direction direction=GUI_FILE_MANAGER_SORT_ASCENDING;
+	if(!manager||field>GUI_FILE_MANAGER_SORT_MODIFIED){errno=EINVAL;return -1;}
+	if(manager->model.sort_field==field)
+		direction=manager->model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING?
+			GUI_FILE_MANAGER_SORT_DESCENDING:GUI_FILE_MANAGER_SORT_ASCENDING;
+	return gui_file_manager_model_sort(&manager->model,field,direction);
+}
+
 int gui_file_manager_next_page(gui_file_manager*manager){
 	uint64_t current,next;
 	if(!manager||!manager->directory_handle){errno=EINVAL;return -1;}

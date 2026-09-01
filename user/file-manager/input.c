@@ -331,6 +331,17 @@ static int file_manager_pointer_button(
 				return result<0?result:1;
 			}
 		}
+		if(target==FILE_MANAGER_POINTER_HEADER){
+			if(file_manager_pointer_control_hit(
+				layout.list_header_controls,layout.list_header_count,x,y
+			)!=control)return 0;
+			{
+				int result=file_manager_sort_activate(
+					manager,(gui_file_manager_sort_field)control
+				);
+				return result<0?result:1;
+			}
+		}
 		if(target==FILE_MANAGER_POINTER_PATH){
 			if(!file_manager_pointer_contains(&layout.path,x,y))return 0;
 			{
@@ -374,6 +385,17 @@ static int file_manager_pointer_button(
 	if(file_manager_pointer_contains(&layout.path,x,y)){
 		manager->actions_menu_visible=false;
 		manager->pointer_target=FILE_MANAGER_POINTER_PATH;
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		return 0;
+	}
+	control=file_manager_pointer_control_hit(
+		layout.list_header_controls,layout.list_header_count,x,y
+	);
+	if(control!=SIZE_MAX){
+		manager->actions_menu_visible=false;
+		manager->pointer_target=FILE_MANAGER_POINTER_HEADER;
+		manager->pointer_control=control;
 		manager->last_click_index=SIZE_MAX;
 		manager->last_click_time=0;
 		return 0;

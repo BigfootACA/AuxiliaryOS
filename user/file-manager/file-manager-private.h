@@ -23,6 +23,7 @@
 #define FILE_MANAGER_ACTION_MENU_WIDTH 280U
 #define FILE_MANAGER_DIALOG_MARGIN 12U
 #define FILE_MANAGER_DIALOG_BUTTON_HEIGHT 28U
+#define FILE_MANAGER_SORT_FIELD_COUNT 4U
 
 typedef struct file_manager_posix_context file_manager_posix_context;
 typedef struct file_manager_accessibility file_manager_accessibility;
@@ -38,6 +39,7 @@ typedef struct file_manager_layout file_manager_layout;
 #define FILE_MANAGER_ACCESSIBILITY_PATH_ID UINT64_C(4)
 #define FILE_MANAGER_ACCESSIBILITY_CONTENT_ID UINT64_C(5)
 #define FILE_MANAGER_ACCESSIBILITY_STATUS_ID UINT64_C(6)
+#define FILE_MANAGER_ACCESSIBILITY_HEADER_ID UINT64_C(7)
 #define FILE_MANAGER_ACCESSIBILITY_TOOLBAR_BASE UINT64_C(100)
 #define FILE_MANAGER_ACCESSIBILITY_PATH_CONTROL_ID UINT64_C(200)
 #define FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_ID UINT64_C(300)
@@ -46,6 +48,7 @@ typedef struct file_manager_layout file_manager_layout;
 #define FILE_MANAGER_ACCESSIBILITY_DIALOG_FIELD_ID UINT64_C(401)
 #define FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID UINT64_C(402)
 #define FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID UINT64_C(403)
+#define FILE_MANAGER_ACCESSIBILITY_HEADER_BASE UINT64_C(500)
 #define FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE UINT64_C(1000)
 
 enum file_manager_control_operation{
@@ -59,6 +62,7 @@ enum file_manager_pointer_target{
 	FILE_MANAGER_POINTER_TOOLBAR,
 	FILE_MANAGER_POINTER_ACTION_MENU,
 	FILE_MANAGER_POINTER_PATH,
+	FILE_MANAGER_POINTER_HEADER,
 	FILE_MANAGER_POINTER_CONTENT,
 	FILE_MANAGER_POINTER_DIALOG_CANCEL,
 	FILE_MANAGER_POINTER_DIALOG_ACCEPT,
@@ -83,6 +87,8 @@ struct file_manager_layout{
 	gui_rect action_menu;
 	gui_rect action_menu_controls[8];
 	size_t action_menu_count;
+	gui_rect list_header_controls[FILE_MANAGER_SORT_FIELD_COUNT];
+	size_t list_header_count;
 	gui_rect dialog;
 	gui_rect dialog_field;
 	gui_rect dialog_cancel;
@@ -117,6 +123,10 @@ extern int file_manager_control_activate(
 	gui_file_manager*manager,const file_manager_control*control
 );
 extern int file_manager_dialog_activate(gui_file_manager*manager,bool accept);
+extern const char*file_manager_sort_label(gui_file_manager_sort_field field);
+extern int file_manager_sort_activate(
+	gui_file_manager*manager,gui_file_manager_sort_field field
+);
 extern int file_manager_layout_build(
 	const gui_file_manager*manager,const gui_rect*frame,file_manager_layout*layout
 );
