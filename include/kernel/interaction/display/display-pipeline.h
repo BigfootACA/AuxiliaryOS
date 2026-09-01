@@ -5,12 +5,9 @@
 #include<kernel/interaction/display/display-core.h>
 #include<kernel/core/atomic.h>
 
+#define DISPLAY_PIPELINE_ROUTE_BITS 32
+#define DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN 8
 #define DISPLAY_PIPELINE_MAX_PLANES 8
-#define DISPLAY_PIPELINE_MAX_CRTCS 8
-#define DISPLAY_PIPELINE_MAX_ENCODERS 8
-#define DISPLAY_PIPELINE_MAX_CONNECTORS 8
-#define DISPLAY_PIPELINE_MAX_BRIDGES 8
-#define DISPLAY_PIPELINE_MAX_OUTPUTS 8
 #define DISPLAY_MAX_TIMINGS 16
 
 #define DISPLAY_TIMING_PHSYNC BIT(0)
@@ -210,18 +207,19 @@ struct display_pipeline{
 	device*dev;
 	const char*name;
 	spinlock lock;
-	display_plane*planes[DISPLAY_PIPELINE_MAX_PLANES];
-	display_crtc*crtcs[DISPLAY_PIPELINE_MAX_CRTCS];
-	display_encoder*encoders[DISPLAY_PIPELINE_MAX_ENCODERS];
-	display_connector*connectors[DISPLAY_PIPELINE_MAX_CONNECTORS];
-	display_bridge*bridges[DISPLAY_PIPELINE_MAX_BRIDGES];
-	display_output*outputs[DISPLAY_PIPELINE_MAX_OUTPUTS];
+	display_plane**planes;
+	display_crtc**crtcs;
+	display_encoder**encoders;
+	display_connector**connectors;
+	display_bridge**bridges;
+	display_output**outputs;
 	size_t plane_count;
 	size_t crtc_count;
 	size_t encoder_count;
 	size_t connector_count;
 	size_t bridge_count;
 	size_t output_count;
+	size_t registry_capacity;
 	uint64_t output_generation;
 	bool initialized;
 	void*private;

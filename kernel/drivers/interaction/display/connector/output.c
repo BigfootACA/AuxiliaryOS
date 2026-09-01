@@ -93,7 +93,7 @@ int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*
 	unsigned depth=0;
 	int r;
 	for(;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES))RET(ELOOP);
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
 		if(bridge->ops&&bridge->ops->mode_valid){
 			r=bridge->ops->mode_valid(bridge,mode);
 			if(r)return r;
@@ -103,7 +103,7 @@ int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*
 }
 
 static int display_bridge_pre_enable(display_bridge*bridge,const display_timing*mode){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGES];
+	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
 	size_t count=0;
 	int r;
 	for(;bridge;bridge=bridge->next){
@@ -121,7 +121,7 @@ static int display_bridge_enable(display_bridge*bridge,const display_timing*mode
 	unsigned depth=0;
 	int r;
 	for(;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES))RET(ELOOP);
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
 		if(bridge->ops&&bridge->ops->atomic_enable){
 			r=bridge->ops->atomic_enable(bridge,mode);
 			if(r)return r;
@@ -131,7 +131,7 @@ static int display_bridge_enable(display_bridge*bridge,const display_timing*mode
 }
 
 static void display_bridge_disable(display_bridge*bridge){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGES];
+	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
 	size_t count=0;
 	for(;bridge&&count<ARRAYLEN(chain);bridge=bridge->next)chain[count++]=bridge;
 	for(size_t i=0;i<count;i++)if(chain[i]->ops&&chain[i]->ops->atomic_disable)

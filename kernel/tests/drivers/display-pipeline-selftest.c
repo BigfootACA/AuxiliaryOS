@@ -20,6 +20,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
 
+#define DISPLAY_PIPELINE_GROWTH_COUNT 12U
+
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
 	unsigned plane_disables;
@@ -66,6 +68,15 @@ static display_encoder test_encoder[2];
 static display_connector test_connector[2];
 static display_bridge test_bridge[2];
 static display_output test_output[2];
+static device growth_master;
+static device growth_dev[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_pipeline growth_pipeline;
+static display_plane growth_plane[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_crtc growth_crtc[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_encoder growth_encoder[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_connector growth_connector[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_bridge growth_bridge[DISPLAY_PIPELINE_GROWTH_COUNT];
+static display_output growth_output[DISPLAY_PIPELINE_GROWTH_COUNT];
 
 static const display_timing test_timings[2]={
 	{
@@ -209,6 +220,114 @@ static const display_bridge_ops bridge_ops={
 	.atomic_enable=bridge_enable,
 	.atomic_disable=bridge_disable,
 };
+
+static int test_registry_growth(void){
+	display_output*held;
+	size_t required;
+	memzero(&growth_pipeline,sizeof(growth_pipeline));
+	memzero(growth_dev,sizeof(growth_dev));
+	memzero(growth_plane,sizeof(growth_plane));
+	memzero(growth_crtc,sizeof(growth_crtc));
+	memzero(growth_encoder,sizeof(growth_encoder));
+	memzero(growth_connector,sizeof(growth_connector));
+	memzero(growth_bridge,sizeof(growth_bridge));
+	memzero(growth_output,sizeof(growth_output));
+	growth_master=(device){.id="pipeline-selftest-growth-master"};
+	CHKRET(display_pipeline_init(&growth_pipeline,&growth_master,"pipeline-growth"));
+	for(unsigned i=0;i<DISPLAY_PIPELINE_GROWTH_COUNT;i++){
+		growth_dev[i]=(device){.id="pipeline-selftest-growth-output"};
+		growth_plane[i]=(display_plane){
+			.dev=&growth_dev[i],
+			.name="growth-plane",
+			.ops=&plane_ops,
+			.type=DISPLAY_PLANE_PRIMARY,
+			.possible_crtcs=(uint32_t)BIT(i),
+			.max_layers=1,
+		};
+		CHKRET(display_plane_register(&growth_pipeline,&growth_plane[i]));
+		growth_crtc[i]=(display_crtc){
+			.dev=&growth_dev[i],
+			.name="growth-crtc",
+			.ops=&crtc_ops,
+			.primary=&growth_plane[i],
+			.possible_encoders=(uint32_t)BIT(i),
+		};
+		CHKRET(display_crtc_register(&growth_pipeline,&growth_crtc[i]));
+		growth_encoder[i]=(display_encoder){
+			.dev=&growth_dev[i],
+			.name="growth-encoder",
+			.ops=&encoder_ops,
+			.type=DISPLAY_ENCODER_TMDS,
+			.possible_crtcs=(uint32_t)BIT(i),
+		};
+		CHKRET(display_encoder_register(&growth_pipeline,&growth_encoder[i]));
+		growth_connector[i]=(display_connector){
+			.dev=&growth_dev[i],
+			.name="growth-connector",
+			.ops=&connector_ops,
+			.type=DISPLAY_CONNECTOR_HDMIA,
+			.encoder=&growth_encoder[i],
+			.status=DISPLAY_CONNECTOR_STATUS_CONNECTED,
+		};
+		CHKRET(display_connector_register(&growth_pipeline,&growth_connector[i]));
+		growth_bridge[i]=(display_bridge){
+			.dev=&growth_dev[i],
+			.name="growth-bridge",
+			.ops=&bridge_ops,
+		};
+		CHKRET(display_bridge_register(&growth_pipeline,&growth_bridge[i]));
+		growth_output[i]=(display_output){
+			.pipeline=&growth_pipeline,
+			.dev=&growth_dev[i],
+			.plane=&growth_plane[i],
+			.crtc=&growth_crtc[i],
+			.encoder=&growth_encoder[i],
+			.connector=&growth_connector[i],
+			.mode_count=1,
+		};
+		growth_output[i].timings[0]=test_timings[0];
+		growth_output[i].modes[0]=(display_mode){
+			.id=test_timings[0].id,
+			.width=test_timings[0].hdisplay,
+			.height=test_timings[0].vdisplay,
+			.stride=(size_t)test_timings[0].hdisplay*4U,
+			.format=FORMAT_BGRA8888,
+		};
+		CHKRET(display_mode_required_size(&growth_output[i].modes[0],&required));
+		growth_output[i].modes[0].buffer_length=required;
+		growth_dev[i].data=&growth_output[i];
+		mutex_init(&growth_output[i].commit_lock,"pipeline-growth-output");
+		CHKRET(display_output_register(&growth_output[i]));
+	}
+	if(
+		growth_pipeline.registry_capacity<DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.plane_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.crtc_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.encoder_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.connector_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.bridge_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		display_pipeline_output_count(&growth_pipeline)!=DISPLAY_PIPELINE_GROWTH_COUNT
+	)RET(EFAULT);
+	held=display_pipeline_output_get(&growth_pipeline,DISPLAY_PIPELINE_GROWTH_COUNT-1U);
+	if(held!=&growth_output[DISPLAY_PIPELINE_GROWTH_COUNT-1U])RET(EFAULT);
+	display_output_put(held);
+	for(size_t i=DISPLAY_PIPELINE_GROWTH_COUNT;i>0;i--){
+		size_t index=i-1U;
+		CHKRET(display_output_unregister(&growth_output[index]));
+		CHKRET(display_connector_unregister(&growth_connector[index]));
+		CHKRET(display_bridge_unregister(&growth_bridge[index]));
+		CHKRET(display_encoder_unregister(&growth_encoder[index]));
+		CHKRET(display_crtc_unregister(&growth_crtc[index]));
+		CHKRET(display_plane_unregister(&growth_plane[index]));
+	}
+	CHKRET(display_pipeline_deinit(&growth_pipeline));
+	if(
+		growth_pipeline.registry_capacity||growth_pipeline.planes||growth_pipeline.crtcs||
+		growth_pipeline.encoders||growth_pipeline.connectors||growth_pipeline.bridges||
+		growth_pipeline.outputs
+	)RET(EFAULT);
+	return 0;
+}
 
 static int dsi_transfer(
 	display_mipi_dsi_host*host,uint8_t channel,uint8_t type,
@@ -584,7 +703,11 @@ static int display_pipeline_selftest(void){
 	state.fail_crtc_mode=UINT32_MAX;
 	for(size_t i=0;i<ARRAYLEN(state.connector_status);i++)
 		state.connector_status[i]=DISPLAY_CONNECTOR_STATUS_CONNECTED;
-	if((r=display_pipeline_init(&test_pipeline,&master_dev,"pipeline-selftest"))!=0||(r=test_objects())!=0||(r=test_mode_commit())!=0||(r=test_links())!=0){
+	if(
+		(r=test_registry_growth())!=0||
+		(r=display_pipeline_init(&test_pipeline,&master_dev,"pipeline-selftest"))!=0||
+		(r=test_objects())!=0||(r=test_mode_commit())!=0||(r=test_links())!=0
+	){
 		log_error("Display pipeline self test failed: %s",strerror(r));
 		return r;
 	}

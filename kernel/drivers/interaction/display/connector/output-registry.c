@@ -52,7 +52,7 @@ static int display_output_validate_locked(display_output*output){
 	if(output->connector->encoder&&output->connector->encoder!=output->encoder)
 		RET(EBUSY);
 	for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES))RET(ELOOP);
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
 		if(unlikely(bridge->pipeline!=pipeline))RET(ENODEV);
 		if(bridge->encoder&&bridge->encoder!=output->encoder)RET(EBUSY);
 	}
@@ -69,12 +69,21 @@ static int display_output_validate_locked(display_output*output){
 
 int display_output_register(display_output*output){
 	display_pipeline*pipeline;
+	size_t required;
 	uintn_t flags;
 	int r;
 	if(unlikely(!output||!(pipeline=output->pipeline)))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
-	if(pipeline->output_count>=DISPLAY_PIPELINE_MAX_OUTPUTS)r=ENOSPC;
-	else if((r=display_output_validate_locked(output))==0){
+	if((r=display_output_validate_locked(output))==0&&pipeline->output_count>=pipeline->registry_capacity){
+		if(unlikely(pipeline->output_count==SIZE_MAX))r=EOVERFLOW;
+		else required=pipeline->output_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if(r)return r;
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
+	}
+	if(!r){
 		output->connector->encoder=output->encoder;
 		output->index=pipeline->output_count;
 		output->registered=true,output->unregistering=false;
@@ -112,7 +121,7 @@ int display_output_unregister_locked(display_output*output){
 		pipeline->outputs[--pipeline->output_count]=NULL;
 		pipeline->output_generation++;
 		if(connector&&connector->encoder==encoder)connector->encoder=NULL;
-		for(size_t depth=0;bridge&&depth<DISPLAY_PIPELINE_MAX_BRIDGES;depth++,bridge=bridge->next)
+		for(size_t depth=0;bridge&&depth<DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN;depth++,bridge=bridge->next)
 			if(bridge->encoder==encoder)bridge->encoder=NULL;
 		output->registered=false,output->unregistering=false;
 		output->index=0;

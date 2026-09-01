@@ -9,7 +9,12 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<string.h>
 #include<kernel/interaction/display/display.h>
+
+#define DISPLAY_PIPELINE_INITIAL_CAPACITY 8U
 
 int display_pipeline_init(display_pipeline*pipeline,device*dev,const char*name){
 	if(unlikely(!pipeline||!dev||!name||!*name))RET(EINVAL);
@@ -19,34 +24,141 @@ int display_pipeline_init(display_pipeline*pipeline,device*dev,const char*name){
 	return 0;
 }
 
-int display_pipeline_deinit(display_pipeline*pipeline){
+int display_pipeline_reserve(display_pipeline*pipeline,size_t required){
+	display_plane**planes=NULL,**old_planes;
+	display_crtc**crtcs=NULL,**old_crtcs;
+	display_encoder**encoders=NULL,**old_encoders;
+	display_connector**connectors=NULL,**old_connectors;
+	display_bridge**bridges=NULL,**old_bridges;
+	display_output**outputs=NULL,**old_outputs;
+	size_t capacity;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized))RET(EINVAL);
+	int r=0;
+	if(unlikely(!pipeline||!required))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
+	if(pipeline->registry_capacity>=required){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		return 0;
+	}
+	capacity=pipeline->registry_capacity?:DISPLAY_PIPELINE_INITIAL_CAPACITY;
+	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){
+			capacity=required;
+			break;
+		}
+		capacity*=2U;
+	}
+	if(unlikely(capacity>SIZE_MAX/sizeof(*planes)))RET(EOVERFLOW);
+	planes=zalloc(capacity*sizeof(*planes));
+	crtcs=zalloc(capacity*sizeof(*crtcs));
+	encoders=zalloc(capacity*sizeof(*encoders));
+	connectors=zalloc(capacity*sizeof(*connectors));
+	bridges=zalloc(capacity*sizeof(*bridges));
+	outputs=zalloc(capacity*sizeof(*outputs));
+	if(unlikely(!planes||!crtcs||!encoders||!connectors||!bridges||!outputs)){
+		r=ENOMEM;
+		goto out;
+	}
+	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized))r=ENODEV;
+	else if(pipeline->registry_capacity>=required)r=EALREADY;
+	else if(pipeline->registry_capacity>=capacity)r=EAGAIN;
+	else{
+		if(pipeline->plane_count)memcpy(planes,pipeline->planes,pipeline->plane_count*sizeof(*planes));
+		if(pipeline->crtc_count)memcpy(crtcs,pipeline->crtcs,pipeline->crtc_count*sizeof(*crtcs));
+		if(pipeline->encoder_count)memcpy(encoders,pipeline->encoders,pipeline->encoder_count*sizeof(*encoders));
+		if(pipeline->connector_count)memcpy(connectors,pipeline->connectors,pipeline->connector_count*sizeof(*connectors));
+		if(pipeline->bridge_count)memcpy(bridges,pipeline->bridges,pipeline->bridge_count*sizeof(*bridges));
+		if(pipeline->output_count)memcpy(outputs,pipeline->outputs,pipeline->output_count*sizeof(*outputs));
+		old_planes=pipeline->planes,old_crtcs=pipeline->crtcs;
+		old_encoders=pipeline->encoders,old_connectors=pipeline->connectors;
+		old_bridges=pipeline->bridges,old_outputs=pipeline->outputs;
+		pipeline->planes=planes,pipeline->crtcs=crtcs;
+		pipeline->encoders=encoders,pipeline->connectors=connectors;
+		pipeline->bridges=bridges,pipeline->outputs=outputs;
+		pipeline->registry_capacity=capacity;
+		planes=NULL,crtcs=NULL,encoders=NULL,connectors=NULL;
+		bridges=NULL,outputs=NULL;
+	}
+	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	if(!r){
+		free(old_planes),free(old_crtcs),free(old_encoders);
+		free(old_connectors),free(old_bridges),free(old_outputs);
+	}
+out:
+	free(planes),free(crtcs),free(encoders),free(connectors),free(bridges),free(outputs);
+	if(r==EALREADY)return 0;
+	if(r==EAGAIN){
+		r=0;
+		goto retry;
+	}
+	return r;
+}
+
+int display_pipeline_deinit(display_pipeline*pipeline){
+	display_plane**planes;
+	display_crtc**crtcs;
+	display_encoder**encoders;
+	display_connector**connectors;
+	display_bridge**bridges;
+	display_output**outputs;
+	uintn_t flags;
+	if(unlikely(!pipeline))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(EINVAL);
+	}
 	if(pipeline->plane_count||pipeline->crtc_count||pipeline->encoder_count||pipeline->connector_count||pipeline->bridge_count||pipeline->output_count){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
 	}
+	planes=pipeline->planes,crtcs=pipeline->crtcs;
+	encoders=pipeline->encoders,connectors=pipeline->connectors;
+	bridges=pipeline->bridges,outputs=pipeline->outputs;
+	pipeline->planes=NULL,pipeline->crtcs=NULL,pipeline->encoders=NULL;
+	pipeline->connectors=NULL,pipeline->bridges=NULL,pipeline->outputs=NULL;
+	pipeline->registry_capacity=0;
 	pipeline->initialized=false,pipeline->dev=NULL,pipeline->name=NULL;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	free(planes),free(crtcs),free(encoders),free(connectors),free(bridges),free(outputs);
 	return 0;
 }
 
 int display_plane_register(display_pipeline*pipeline,display_plane*plane){
+	size_t required;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized||!plane||!plane->dev||!plane->ops||!plane->ops->commit))RET(EINVAL);
+	int r;
+	if(unlikely(!pipeline||!plane||!plane->dev||!plane->ops||!plane->ops->commit))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
 	if(plane->pipeline&&plane->pipeline!=pipeline){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
 	}
-	if(pipeline->plane_count>=DISPLAY_PIPELINE_MAX_PLANES){
-		spinlock_unlock_irqrestore(&pipeline->lock,flags);
-		RET(ENOSPC);
-	}
 	for(size_t i=0;i<pipeline->plane_count;i++)if(pipeline->planes[i]==plane){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EEXIST);
+	}
+	if(unlikely(pipeline->plane_count==SIZE_MAX)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(EOVERFLOW);
+	}
+	if(pipeline->plane_count>=pipeline->registry_capacity){
+		required=pipeline->plane_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
 	}
 	plane->pipeline=pipeline;
 	pipeline->planes[pipeline->plane_count++]=plane;
@@ -78,10 +190,16 @@ int display_plane_unregister(display_plane*plane){
 }
 
 int display_crtc_register(display_pipeline*pipeline,display_crtc*crtc){
+	size_t required;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized||!crtc||!crtc->dev||!crtc->ops))
-		RET(EINVAL);
+	int r;
+	if(unlikely(!pipeline||!crtc||!crtc->dev||!crtc->ops))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
 	if(crtc->pipeline&&crtc->pipeline!=pipeline){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
@@ -90,13 +208,19 @@ int display_crtc_register(display_pipeline*pipeline,display_crtc*crtc){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(ENODEV);
 	}
-	if(pipeline->crtc_count>=DISPLAY_PIPELINE_MAX_CRTCS){
+	if(pipeline->crtc_count>=DISPLAY_PIPELINE_ROUTE_BITS){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(ENOSPC);
 	}
 	for(size_t i=0;i<pipeline->crtc_count;i++)if(pipeline->crtcs[i]==crtc){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EEXIST);
+	}
+	if(pipeline->crtc_count>=pipeline->registry_capacity){
+		required=pipeline->crtc_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
 	}
 	crtc->pipeline=pipeline,crtc->index=(unsigned)pipeline->crtc_count;
 	pipeline->crtcs[pipeline->crtc_count++]=crtc;
@@ -106,7 +230,8 @@ int display_crtc_register(display_pipeline*pipeline,display_crtc*crtc){
 
 static uint32_t display_remove_mask_bit(uint32_t value,unsigned bit){
 	uint32_t lower=bit?value&((uint32_t)BIT(bit)-1U):0;
-	return lower|((value>>(bit+1U))<<bit);
+	uint32_t upper=bit+1U<DISPLAY_PIPELINE_ROUTE_BITS?value>>(bit+1U):0;
+	return lower|(upper<<bit);
 }
 
 int display_crtc_unregister(display_crtc*crtc){
@@ -143,21 +268,33 @@ int display_crtc_unregister(display_crtc*crtc){
 }
 
 int display_encoder_register(display_pipeline*pipeline,display_encoder*encoder){
+	size_t required;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized||!encoder||!encoder->dev||!encoder->ops))
-		RET(EINVAL);
+	int r;
+	if(unlikely(!pipeline||!encoder||!encoder->dev||!encoder->ops))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
 	if(encoder->pipeline&&encoder->pipeline!=pipeline){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
 	}
-	if(pipeline->encoder_count>=DISPLAY_PIPELINE_MAX_ENCODERS){
+	if(pipeline->encoder_count>=DISPLAY_PIPELINE_ROUTE_BITS){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(ENOSPC);
 	}
 	for(size_t i=0;i<pipeline->encoder_count;i++)if(pipeline->encoders[i]==encoder){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EEXIST);
+	}
+	if(pipeline->encoder_count>=pipeline->registry_capacity){
+		required=pipeline->encoder_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
 	}
 	encoder->pipeline=pipeline,encoder->index=(unsigned)pipeline->encoder_count;
 	pipeline->encoders[pipeline->encoder_count++]=encoder;
@@ -205,10 +342,17 @@ int display_encoder_unregister(display_encoder*encoder){
 }
 
 int display_connector_register(display_pipeline*pipeline,display_connector*connector){
+	size_t required;
 	unsigned depth=0;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized||!connector||!connector->dev||!connector->ops))RET(EINVAL);
+	int r;
+	if(unlikely(!pipeline||!connector||!connector->dev||!connector->ops))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
 	if(connector->pipeline&&connector->pipeline!=pipeline){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
@@ -217,8 +361,9 @@ int display_connector_register(display_pipeline*pipeline,display_connector*conne
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(ENODEV);
 	}
+	depth=0;
 	for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next){
-		if(++depth>DISPLAY_PIPELINE_MAX_BRIDGES){
+		if(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN){
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			RET(ELOOP);
 		}
@@ -227,15 +372,21 @@ int display_connector_register(display_pipeline*pipeline,display_connector*conne
 			RET(EBUSY);
 		}
 	}
-	if(pipeline->connector_count>=DISPLAY_PIPELINE_MAX_CONNECTORS){
-		spinlock_unlock_irqrestore(&pipeline->lock,flags);
-		RET(ENOSPC);
-	}
 	for(size_t i=0;i<pipeline->connector_count;i++)
 		if(pipeline->connectors[i]==connector){
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			RET(EEXIST);
 		}
+	if(unlikely(pipeline->connector_count>UINT_MAX)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(EOVERFLOW);
+	}
+	if(pipeline->connector_count>=pipeline->registry_capacity){
+		required=pipeline->connector_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
+	}
 	connector->pipeline=pipeline,connector->index=(unsigned)pipeline->connector_count;
 	pipeline->connectors[pipeline->connector_count++]=connector;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
@@ -268,10 +419,16 @@ int display_connector_unregister(display_connector*connector){
 }
 
 int display_bridge_register(display_pipeline*pipeline,display_bridge*bridge){
+	size_t required;
 	uintn_t flags;
-	if(unlikely(!pipeline||!pipeline->initialized||!bridge||!bridge->dev||!bridge->ops))
-		RET(EINVAL);
+	int r;
+	if(unlikely(!pipeline||!bridge||!bridge->dev||!bridge->ops))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
+	if(unlikely(!pipeline->initialized)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(ENODEV);
+	}
 	if(bridge->pipeline&&bridge->pipeline!=pipeline){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
@@ -280,13 +437,19 @@ int display_bridge_register(display_pipeline*pipeline,display_bridge*bridge){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
 	}
-	if(pipeline->bridge_count>=DISPLAY_PIPELINE_MAX_BRIDGES){
-		spinlock_unlock_irqrestore(&pipeline->lock,flags);
-		RET(ENOSPC);
-	}
 	for(size_t i=0;i<pipeline->bridge_count;i++)if(pipeline->bridges[i]==bridge){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EEXIST);
+	}
+	if(unlikely(pipeline->bridge_count==SIZE_MAX)){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		RET(EOVERFLOW);
+	}
+	if(pipeline->bridge_count>=pipeline->registry_capacity){
+		required=pipeline->bridge_count+1U;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		goto retry;
 	}
 	bridge->pipeline=pipeline;
 	pipeline->bridges[pipeline->bridge_count++]=bridge;
@@ -326,7 +489,7 @@ int display_bridge_unregister(display_bridge*bridge){
 display_crtc*display_crtc_find_encoder(display_pipeline*pipeline,unsigned encoder_index){
 	display_crtc*result=NULL;
 	uintn_t flags;
-	if(unlikely(!pipeline||encoder_index>=DISPLAY_PIPELINE_MAX_ENCODERS))return NULL;
+	if(unlikely(!pipeline||encoder_index>=DISPLAY_PIPELINE_ROUTE_BITS))return NULL;
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(size_t i=0;i<pipeline->crtc_count;i++)if(pipeline->crtcs[i]->possible_encoders&BIT(encoder_index)){
 		result=pipeline->crtcs[i];
@@ -339,7 +502,7 @@ display_crtc*display_crtc_find_encoder(display_pipeline*pipeline,unsigned encode
 display_plane*display_plane_find_crtc(display_pipeline*pipeline,unsigned crtc_index){
 	display_plane*result=NULL;
 	uintn_t flags;
-	if(unlikely(!pipeline||crtc_index>=DISPLAY_PIPELINE_MAX_CRTCS))return NULL;
+	if(unlikely(!pipeline||crtc_index>=DISPLAY_PIPELINE_ROUTE_BITS))return NULL;
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(size_t i=0;i<pipeline->plane_count;i++)if(pipeline->planes[i]->possible_crtcs&BIT(crtc_index)){
 		result=pipeline->planes[i];
@@ -360,8 +523,8 @@ uint64_t display_crtc_vblank_count(const display_crtc*crtc){
 }
 
 int display_bridge_attach(display_encoder*encoder,display_bridge*bridge){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGES];
-	bool claimed[DISPLAY_PIPELINE_MAX_BRIDGES];
+	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
+	bool claimed[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
 	display_bridge*it;
 	display_pipeline*pipeline;
 	size_t count=0;
@@ -373,7 +536,7 @@ int display_bridge_attach(display_encoder*encoder,display_bridge*bridge){
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(it=bridge;it;it=it->next){
 		bool registered=false;
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGES)){
+		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN)){
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			RET(ELOOP);
 		}
