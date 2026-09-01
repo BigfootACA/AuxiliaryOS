@@ -64,8 +64,25 @@ static void terminal_accessibility_append_text(
 	}
 }
 
+static int terminal_accessibility_add_button(
+	terminal_app*app,uint64_t id,const gui_rect*frame,const char*label
+){
+	gui_accessibility_node node={
+		.id=id,
+		.parent_id=TERMINAL_ACCESSIBILITY_SEARCH_GROUP_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+		.frame=*frame,
+		.name=gui_i18n_tr(label),
+		.name_length=strlen(gui_i18n_tr(label)),
+	};
+	return gui_accessibility_upsert(&app->accessibility_tree,&node);
+}
+
 int terminal_accessibility_build(terminal_app*app){
 	gui_accessibility_node node;
+	terminal_search_layout layout;
 	size_t length=0;
 	bool truncated=false;
 	if(!app||!app->window_alive||!app->screen_cells){errno=EINVAL;return -1;}
@@ -78,7 +95,8 @@ int terminal_accessibility_build(terminal_app*app){
 	app->accessibility_text_length=length;
 	app->accessibility_text[length]=0;
 	if(gui_accessibility_tree_init(
-		&app->accessibility_tree,app->accessibility_nodes,3
+		&app->accessibility_tree,app->accessibility_nodes,
+		TERMINAL_ACCESSIBILITY_NODE_COUNT
 	)<0)return -1;
 	node=(gui_accessibility_node){
 		.id=TERMINAL_ACCESSIBILITY_ROOT_ID,
@@ -117,8 +135,40 @@ int terminal_accessibility_build(terminal_app*app){
 		.value_step=(int64_t)(app->screen.rows>1?app->screen.rows-1:1),
 		.numeric=true,
 	};
-	if(app->focused)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
-	return gui_accessibility_upsert(&app->accessibility_tree,&node);
+	if(app->focused&&!app->search_active)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
+	if(!app->search_active)return 0;
+	terminal_search_layout_build(app,&layout);
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_SEARCH_GROUP_ID,
+		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
+		.frame=layout.bar,
+		.name=gui_i18n_tr("Find"),
+		.name_length=strlen(gui_i18n_tr("Find")),
+	};
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
+	node=(gui_accessibility_node){
+		.id=TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID,
+		.parent_id=TERMINAL_ACCESSIBILITY_SEARCH_GROUP_ID,
+		.role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
+		.state=app->focused?GUI_ACCESSIBILITY_STATE_FOCUSED:0,
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		.frame=layout.field,
+		.name=gui_i18n_tr("Find"),
+		.name_length=strlen(gui_i18n_tr("Find")),
+		.value=app->search_query?:"",
+		.value_length=app->search_length,
+	};
+	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0||
+		terminal_accessibility_add_button(
+			app,TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID,&layout.previous,"Previous match"
+		)<0||terminal_accessibility_add_button(
+			app,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID,&layout.next,"Next match"
+		)<0||terminal_accessibility_add_button(
+			app,TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID,&layout.close,"Close search"
+		)<0)return -1;
+	return 0;
 }
 
 int terminal_accessibility_publish(terminal_app*app){
@@ -134,10 +184,28 @@ int terminal_accessibility_publish(terminal_app*app){
 int terminal_accessibility_handle_event(
 	terminal_app*app,const struct window_event*event
 ){
+	uint64_t id;
 	int64_t rows;
 	size_t target;
 	if(!app||!event||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
-	if(event->accessibility.node_id!=TERMINAL_ACCESSIBILITY_TERMINAL_ID){
+	id=event->accessibility.node_id;
+	if(id>=TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID&&
+		id<=TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID){
+		if(!app->search_active){errno=ENOENT;return -1;}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			app->focused=true,app->dirty=true;
+			return 1;
+		}
+		if(event->accessibility.action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE||
+			id==TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID){errno=ENOTSUP;return -1;}
+		if(id==TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID){
+			if(terminal_app_search_next(app,true)<0)return -1;
+		}else if(id==TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID){
+			if(terminal_app_search_next(app,false)<0)return -1;
+		}else terminal_app_search_close(app);
+		return 1;
+	}
+	if(id!=TERMINAL_ACCESSIBILITY_TERMINAL_ID){
 		errno=ENOENT;
 		return -1;
 	}
