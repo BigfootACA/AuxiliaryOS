@@ -18,7 +18,6 @@
 #define SYSTEM_MONITOR_ACCESSIBILITY_INITIAL_CAPACITY 64U
 #define SYSTEM_MONITOR_NAME_MAX 64U
 #define SYSTEM_MONITOR_COMMAND_MAX 192U
-#define SYSTEM_MONITOR_FILTER_MAX 64U
 #define SYSTEM_MONITOR_ERROR_MAX 128U
 #define SYSTEM_MONITOR_DEFAULT_INTERVAL_MS 1000U
 #define SYSTEM_MONITOR_MIN_INTERVAL_MS 100U
@@ -146,10 +145,12 @@ struct system_monitor_model{
 	uint32_t interval_ms;
 	uint32_t cpu_basis_points;
 	uint32_t load_milli[3];
+	char*filter;
+	size_t filter_length;
+	size_t filter_capacity;
 	system_monitor_identity confirmation_identity;
 	system_monitor_sort sort;
 	system_monitor_confirmation confirmation;
-	char filter[SYSTEM_MONITOR_FILTER_MAX];
 	char error[SYSTEM_MONITOR_ERROR_MAX];
 	bool ascending;
 	bool paused;
@@ -194,10 +195,12 @@ struct system_monitor_config{
 struct system_monitor_accessibility{
 	gui_accessibility_node*nodes;
 	char(*values)[32];
+	char*filter_value;
 	char summary[128];
 	char details[192];
 	gui_accessibility_tree tree;
 	size_t capacity;
+	size_t filter_value_capacity;
 	uint64_t focused_id;
 };
 
@@ -250,6 +253,9 @@ extern int system_monitor_model_set_sort(
 extern int system_monitor_model_set_filter(
 	system_monitor_model*model,const char*filter
 );
+extern int system_monitor_model_append_filter(system_monitor_model*model,char value);
+extern int system_monitor_model_backspace_filter(system_monitor_model*model);
+extern const char*system_monitor_model_filter_text(const system_monitor_model*model);
 extern int system_monitor_model_set_visible_rows(
 	system_monitor_model*model,size_t rows
 );

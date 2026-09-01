@@ -168,6 +168,7 @@ static const system_monitor_backend_ops mock_backend_ops={
 static void test_model_refresh_and_view(void){
 	static system_monitor_model model;
 	const system_monitor_process*selected;
+	char long_filter[257];
 	mock_backend_reset();
 	check(system_monitor_model_init(
 		&model,&mock_backend_ops,&backend,1000
@@ -182,6 +183,16 @@ static void test_model_refresh_and_view(void){
 	check(system_monitor_model_set_filter(&model,"ALP")==1&&model.view_count==1&&
 		system_monitor_model_selected(&model)->identity.pid==10,
 		"filtering is case insensitive and preserves a usable selection");
+	memset(long_filter,'x',sizeof(long_filter)-1U),long_filter[sizeof(long_filter)-1U]=0;
+	check(system_monitor_model_set_filter(&model,long_filter)==1&&
+		model.filter_length==sizeof(long_filter)-1U&&
+		model.filter_capacity>=sizeof(long_filter)&&!strcmp(model.filter,long_filter)&&
+		!model.view_count,
+		"process filtering retains input beyond the former fixed storage bound");
+	errno=0;
+	check(system_monitor_model_append_filter(&model,'\n')<0&&errno==EILSEQ&&
+		model.filter_length==sizeof(long_filter)-1U&&!strcmp(model.filter,long_filter),
+		"invalid keyboard filter input preserves the complete installed value");
 	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3,
 		"clearing the filter restores all processes");
 	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
@@ -200,8 +211,9 @@ static void test_model_refresh_and_view(void){
 		model.next_refresh_ms==4000&&strstr(model.error,"snapshot failed"),
 		"snapshot failure preserves data and schedules a bounded retry");
 	system_monitor_model_destroy(&model);
-	check(!model.snapshot.processes&&!model.pending.processes&&!model.history&&!model.view,
-		"model destruction releases all process storage");
+	check(!model.snapshot.processes&&!model.pending.processes&&!model.history&&!model.view&&
+		!model.filter&&!model.filter_length&&!model.filter_capacity,
+		"model destruction releases process and filter storage");
 }
 
 static void test_dynamic_process_storage(void){
@@ -478,6 +490,8 @@ static void test_input_method_lifecycle(void){
 		.window_id=31,
 		.input={.input_type=EV_KEY,.input_code=KEY_SLASH,.input_value=1},
 	};
+	const gui_accessibility_node*filter;
+	bool typed=true;
 	mock_backend_reset(),mock_window_reset();
 	memset(&app,0,sizeof(app));
 	check(system_monitor_app_init(&app,&(system_monitor_config){
@@ -493,6 +507,26 @@ static void test_input_method_lifecycle(void){
 	check(system_monitor_handle_event(&app,&event)==1&&app.filter_editing&&
 		system_monitor_input_wants_ime(&app),
 		"directed slash editing requests the input method");
+	event.input.input_code=KEY_A;
+	for(size_t index=0;index<96;index++)
+		if(system_monitor_handle_event(&app,&event)!=1)typed=false;
+	check(typed&&app.model.filter_length==96&&app.model.filter_capacity>=97&&
+		strlen(app.model.filter)==96,
+		"keyboard editing grows the process filter beyond its former limit");
+	check(system_monitor_render(&app)==0,
+		"a dynamically grown process filter renders without truncation storage");
+	filter=gui_accessibility_find(
+		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_FILTER_ID
+	);
+	check(filter&&filter->value!=app.model.filter&&filter->value_length==96&&
+		!strcmp(filter->value,app.model.filter),
+		"accessibility publishes the complete dynamically grown process filter");
+	event.input.input_code=KEY_BACKSPACE;
+	check(system_monitor_handle_event(&app,&event)==1&&app.model.filter_length==95,
+		"keyboard backspace edits a dynamically grown process filter");
+	check(system_monitor_model_set_filter(&app.model,"")==1,
+		"keyboard filter fixture restores the complete process view");
+	event.input.input_code=KEY_SLASH;
 	check(system_monitor_model_request_signal(
 		&app.model,SYSTEM_MONITOR_CONFIRM_TERM
 	)==1&&!system_monitor_input_wants_ime(&app),

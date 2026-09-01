@@ -127,21 +127,14 @@ static bool system_monitor_printable(
 }
 
 static int system_monitor_filter_key(system_monitor_app*app,uint16_t code){
-	char filter[SYSTEM_MONITOR_FILTER_MAX],character;
-	size_t length=strlen(app->model.filter);
+	char character;
 	if(code==KEY_ESC||code==KEY_ENTER||code==KEY_KPENTER){
 		app->filter_editing=false,app->model.dirty=true;
 		return 1;
 	}
-	if(code==KEY_BACKSPACE){
-		if(!length)return 0;
-		strcpy(filter,app->model.filter),filter[length-1]='\0';
-		return system_monitor_model_set_filter(&app->model,filter);
-	}
-	if(!system_monitor_printable(app,code,&character)||
-		length>=sizeof(filter)-1)return 0;
-	strcpy(filter,app->model.filter),filter[length]=character,filter[length+1]='\0';
-	return system_monitor_model_set_filter(&app->model,filter);
+	if(code==KEY_BACKSPACE)return system_monitor_model_backspace_filter(&app->model);
+	if(!system_monitor_printable(app,code,&character))return 0;
+	return system_monitor_model_append_filter(&app->model,character);
 }
 
 static int system_monitor_key(
@@ -170,7 +163,7 @@ static int system_monitor_key(
 		app->filter_editing=true,app->model.dirty=true;
 		return 1;
 	}
-	if(code==KEY_ESC&&app->model.filter[0])
+	if(code==KEY_ESC&&app->model.filter_length)
 		return system_monitor_model_set_filter(&app->model,"");
 	if(code==KEY_ESC){app->running=false;return 1;}
 	switch(code){

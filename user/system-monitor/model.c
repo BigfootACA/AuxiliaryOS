@@ -10,6 +10,8 @@
 #include<string.h>
 #include<unistd.h>
 
+#define SYSTEM_MONITOR_FILTER_INITIAL_CAPACITY 64U
+
 static uint64_t system_monitor_saturating_add(uint64_t first,uint64_t second){
 	return UINT64_MAX-first<second?UINT64_MAX:first+second;
 }
@@ -61,7 +63,7 @@ static bool system_monitor_process_matches(
 ){
 	char pid[32];
 	if(!model||!process)return false;
-	if(!model->filter[0])return true;
+	if(!model->filter_length)return true;
 	snprintf(pid,sizeof(pid),"%d",(int)process->identity.pid);
 	return system_monitor_text_contains(process->identity.name,model->filter)||
 		system_monitor_text_contains(process->command,model->filter)||
@@ -324,6 +326,7 @@ void system_monitor_model_destroy(system_monitor_model*model){
 	system_monitor_snapshot_destroy(&model->pending);
 	free(model->history);
 	free(model->view);
+	free(model->filter);
 	*model=(system_monitor_model){0};
 }
 
@@ -383,17 +386,62 @@ int system_monitor_model_set_sort(system_monitor_model*model,system_monitor_sort
 	return 1;
 }
 
-int system_monitor_model_set_filter(system_monitor_model*model,const char*filter){
-	const system_monitor_process*selected;
+static int system_monitor_model_reserve_filter(system_monitor_model*model,size_t required){
+	char*filter;
+	size_t capacity;
+	if(required<=model->filter_capacity)return 0;
+	capacity=model->filter_capacity?:SYSTEM_MONITOR_FILTER_INITIAL_CAPACITY;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){capacity=required;break;}
+		capacity*=2U;
+	}
+	if(!(filter=realloc(model->filter,capacity))){errno=ENOMEM;return -1;}
+	model->filter=filter,model->filter_capacity=capacity;
+	return 0;
+}
+
+static int system_monitor_model_filter_changed(system_monitor_model*model){
+	const system_monitor_process*selected=system_monitor_model_selected(model);
 	pid_t pid=-1;
 	uint64_t start=0;
-	size_t old;
-	if(!model||!filter||strlen(filter)>=sizeof(model->filter)){errno=EINVAL;return -1;}
-	selected=system_monitor_model_selected(model),old=model->selected_view;
+	size_t old=model->selected_view;
 	if(selected)pid=selected->identity.pid,start=selected->identity.start_ticks;
-	strcpy(model->filter,filter),model->filter_active=filter[0]!='\0';
+	model->filter_active=model->filter_length!=0;
 	system_monitor_rebuild_view(model,pid,start,old),model->dirty=true;
 	return 1;
+}
+
+int system_monitor_model_set_filter(system_monitor_model*model,const char*filter){
+	size_t length;
+	if(!model||!filter){errno=EINVAL;return -1;}
+	length=strlen(filter);
+	if(length==SIZE_MAX){errno=EOVERFLOW;return -1;}
+	if(system_monitor_model_reserve_filter(model,length+1U)<0)return -1;
+	memmove(model->filter,filter,length+1U);
+	model->filter_length=length;
+	return system_monitor_model_filter_changed(model);
+}
+
+int system_monitor_model_append_filter(system_monitor_model*model,char value){
+	unsigned char character=(unsigned char)value;
+	if(!model){errno=EINVAL;return -1;}
+	if(character<0x20||character>0x7e){errno=EILSEQ;return -1;}
+	if(model->filter_length>SIZE_MAX-2U){errno=EOVERFLOW;return -1;}
+	if(system_monitor_model_reserve_filter(model,model->filter_length+2U)<0)return -1;
+	model->filter[model->filter_length++]=value;
+	model->filter[model->filter_length]=0;
+	return system_monitor_model_filter_changed(model);
+}
+
+int system_monitor_model_backspace_filter(system_monitor_model*model){
+	if(!model){errno=EINVAL;return -1;}
+	if(!model->filter_length)return 0;
+	model->filter[--model->filter_length]=0;
+	return system_monitor_model_filter_changed(model);
+}
+
+const char*system_monitor_model_filter_text(const system_monitor_model*model){
+	return model&&model->filter?model->filter:"";
 }
 
 int system_monitor_model_set_visible_rows(system_monitor_model*model,size_t rows){

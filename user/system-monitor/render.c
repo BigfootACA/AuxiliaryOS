@@ -51,6 +51,41 @@ static int system_monitor_draw_text(
 	}
 }
 
+static int system_monitor_draw_filter(system_monitor_app*app){
+	const gui_font*font=gui_font_builtin();
+	const char*parts[]={
+		"Filter: ",
+		app->model.filter_length?system_monitor_model_filter_text(&app->model):"all",
+		app->filter_editing?"|":"",
+	};
+	gui_rect saved,clip;
+	gui_size measured;
+	gui_point origin={app->layout.filter.x,app->layout.filter.y};
+	int result=0;
+	if(gui_rect_empty(&app->layout.filter))return 0;
+	if(gui_canvas_get_clip(&app->canvas,&saved)<0)return -1;
+	if(!gui_rect_intersect(&saved,&app->layout.filter,&clip))return 0;
+	if(gui_canvas_set_clip(&app->canvas,&clip)<0)return -1;
+	for(size_t index=0;index<ARRAY_SIZE(parts);index++){
+		int64_t next;
+		size_t length=strlen(parts[index]);
+		if(!length)continue;
+		if(gui_font_measure(font,parts[index],length,&measured)<0){result=-1;break;}
+		origin.y=app->layout.filter.y+(int32_t)(
+			app->layout.filter.height>measured.height?
+				(app->layout.filter.height-measured.height)/2U:0
+		);
+		if(gui_font_draw(
+			&app->canvas,origin,font,parts[index],length,
+			app->theme.muted,GUI_COLOR_TRANSPARENT
+		)<0){result=-1;break;}
+		next=(int64_t)origin.x+measured.width;
+		origin.x=next>INT32_MAX?INT32_MAX:(int32_t)next;
+	}
+	if(gui_canvas_set_clip(&app->canvas,&saved)<0&&result==0)result=-1;
+	return result;
+}
+
 static int system_monitor_draw_button(
 	system_monitor_app*app,const gui_rect*frame,const char*text,uint32_t hit,
 	bool selected
@@ -418,7 +453,7 @@ int system_monitor_render(system_monitor_app*app){
 	gui_rect damage,header_content;
 	size_t visible_rows;
 	const char*pause_label,*refresh_label,*term_label,*kill_label;
-	char filter[96],text[96];
+	char text[96];
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
 	if(system_monitor_layout_compute(
 		&app->layout,app->canvas.width,app->canvas.height,&app->theme
@@ -435,9 +470,6 @@ int system_monitor_render(system_monitor_app*app){
 	if(system_monitor_draw_text(&app->canvas,&header_content,
 		"System Monitor",app->theme.foreground,false)<0)return -1;
 	if(system_monitor_draw_summary(app)<0)return -1;
-	(void)snprintf(filter,sizeof(filter),"Filter: %s%s",
-		app->model.filter[0]?app->model.filter:"all",
-		app->filter_editing?"|":"");
 	pause_label=app->model.paused?"Resume":"Pause";
 	refresh_label="Refresh",term_label="TERM",kill_label="KILL";
 	if(app->layout.narrow&&app->layout.pause_button.width<56){
@@ -452,8 +484,7 @@ int system_monitor_render(system_monitor_app*app){
 		gui_canvas_stroke_rect(&app->canvas,&app->layout.filter,
 			app->filter_editing?app->theme.border_width:0,
 			app->filter_editing?app->theme.focus:app->theme.border)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.filter,filter,
-			app->theme.muted,false)<0)return -1;
+		system_monitor_draw_filter(app)<0)return -1;
 	if(system_monitor_draw_button(app,&app->layout.pause_button,
 		pause_label,SYSTEM_MONITOR_HIT_PAUSE,
 		app->model.paused)<0||

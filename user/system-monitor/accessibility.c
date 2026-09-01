@@ -8,6 +8,8 @@
 #include<stdlib.h>
 #include<string.h>
 
+#define SYSTEM_MONITOR_ACCESSIBILITY_FILTER_INITIAL_CAPACITY 64U
+
 static const char*const system_monitor_accessibility_sort_names[]={
 	"Sort by PID","Sort by CPU","Sort by memory","Sort by name",
 };
@@ -69,6 +71,31 @@ static int system_monitor_accessibility_reserve(
 	return 0;
 }
 
+static int system_monitor_accessibility_filter(
+	system_monitor_accessibility*accessibility,const system_monitor_model*model
+){
+	char*value;
+	size_t required,capacity;
+	if(model->filter_length==SIZE_MAX){errno=EOVERFLOW;return -1;}
+	required=model->filter_length+1U;
+	if(required>accessibility->filter_value_capacity){
+		capacity=accessibility->filter_value_capacity?:
+			SYSTEM_MONITOR_ACCESSIBILITY_FILTER_INITIAL_CAPACITY;
+		while(capacity<required){
+			if(capacity>SIZE_MAX/2U){capacity=required;break;}
+			capacity*=2U;
+		}
+		if(!(value=realloc(accessibility->filter_value,capacity))){errno=ENOMEM;return -1;}
+		accessibility->filter_value=value;
+		accessibility->filter_value_capacity=capacity;
+	}
+	memcpy(
+		accessibility->filter_value,system_monitor_model_filter_text(model),
+		required
+	);
+	return 0;
+}
+
 static bool system_monitor_accessibility_process_visible(
 	const system_monitor_app*app,size_t index
 ){
@@ -91,9 +118,10 @@ void system_monitor_accessibility_destroy(
 	system_monitor_accessibility*accessibility
 ){
 	if(!accessibility)return;
-	free(accessibility->nodes),free(accessibility->values);
+	free(accessibility->nodes),free(accessibility->values),free(accessibility->filter_value);
 	accessibility->nodes=NULL,accessibility->values=NULL;
-	accessibility->capacity=0;
+	accessibility->filter_value=NULL;
+	accessibility->capacity=0,accessibility->filter_value_capacity=0;
 	accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 	accessibility->tree=(gui_accessibility_tree){0};
 }
@@ -116,6 +144,7 @@ int system_monitor_accessibility_build(
 	if(end-first>SIZE_MAX-32U){errno=EOVERFLOW;return -1;}
 	required=end-first+32U;
 	if(system_monitor_accessibility_reserve(accessibility,required)<0||
+		system_monitor_accessibility_filter(accessibility,&app->model)<0||
 		gui_accessibility_tree_init(
 			&accessibility->tree,accessibility->nodes,accessibility->capacity
 		)<0)return -1;
@@ -180,8 +209,8 @@ int system_monitor_accessibility_build(
 		.frame=app->layout.filter,
 		.name=gui_i18n_tr("Process filter"),
 		.name_length=strlen(gui_i18n_tr("Process filter")),
-		.value=app->model.filter,
-		.value_length=strlen(app->model.filter),
+		.value=accessibility->filter_value,
+		.value_length=app->model.filter_length,
 	};
 	if(accessibility->focused_id==node.id)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 	if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
