@@ -4,6 +4,7 @@ target-kernel-video-window += $(O)/kernel/video/window/presentation.c.o
 target-kernel-video-window += $(O)/kernel/video/window/surface.c.o
 target-kernel-video-window += $(O)/kernel/video/window/seat.c.o
 target-kernel-video-window += $(O)/kernel/video/window/seat-input.c.o
+target-kernel-video-window += $(O)/kernel/video/window/seat-touchpad.c.o
 target-kernel-video-window += $(O)/kernel/video/window/input-handler.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-registry.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device.c.o

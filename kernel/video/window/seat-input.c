@@ -144,8 +144,14 @@ static void window_seat_source_init(
 		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
 		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&
 		input_test_capability(device,EV_ABS,ABS_MT_POSITION_Y);
+	source->touchpad_multitouch=!source->direct&&device->kind==INPUT_DEVICE_TOUCHPAD&&
+		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
+		input_test_capability(device,EV_ABS,ABS_MT_TRACKING_ID)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&
+		input_test_capability(device,EV_ABS,ABS_MT_POSITION_Y);
 	source->used=true;
-	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
+	if(source->touchpad_multitouch)window_seat_touchpad_reset(source);
+	else for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 		source->touches[slot].tracking_id=-1;
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
@@ -406,9 +412,23 @@ static int window_seat_pointer_flush_locked(
 	int64_t x=seat->pointer_x,y=seat->pointer_y;
 	int64_t vertical_value=0,horizontal_value=0;
 	input_event_data vertical_change={0},horizontal_change={0};
+	input_event_data touchpad_vertical={0},touchpad_horizontal={0};
+	bool touchpad_scroll=false;
 	bool vertical,horizontal;
 	int r;
 	if((r=window_seat_output_info(seat,&output))!=0)return r;
+	if(source->touchpad_multitouch){
+		touchpad_scroll=window_seat_touchpad_frame(
+			source,&touchpad_vertical,&touchpad_horizontal
+		);
+		if(touchpad_vertical.value)window_seat_axis_accumulate(&source->vertical_axis,&touchpad_vertical);
+		if(touchpad_horizontal.value)window_seat_axis_accumulate(&source->horizontal_axis,&touchpad_horizontal);
+		if(touchpad_scroll){
+			source->absolute_x_changed=false;
+			source->absolute_y_changed=false;
+			source->pointer_changed=false;
+		}
+	}
 	vertical=window_seat_axis_resolve(&source->vertical_axis,&vertical_value,&vertical_change);
 	horizontal=window_seat_axis_resolve(&source->horizontal_axis,&horizontal_value,&horizontal_change);
 	if(source->absolute_x_changed)x=window_seat_map_axis(source->device,ABS_X,source->absolute_x,output.width);
@@ -500,6 +520,7 @@ static void window_seat_source_reset_locked(
 		source->touches[slot].tracking_id=-1;
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
+	if(source->touchpad_multitouch)window_seat_touchpad_reset(source);
 	window_seat_source_buttons_reset_locked(seat,source,input,batch);
 	if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_RESET,source->device,input);
@@ -532,6 +553,10 @@ static int window_seat_route_abs_locked(
 		return 0;
 	}
 	if(!window_seat_source_is_pointer(source))return 0;
+	if(source->touchpad_multitouch){
+		int r=window_seat_touchpad_route_abs(source,input);
+		if(r!=ENOENT)return r;
+	}
 	if(input->code==ABS_X){
 		source->absolute_x=input->value;
 		source->absolute_x_changed=true;

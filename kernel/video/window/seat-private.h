@@ -54,13 +54,19 @@ struct window_seat_source{
 	window_seat_touch touches[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
 	input_event_data pointer_change;
+	input_event_data touchpad_change;
 	window_seat_axis vertical_axis;
 	window_seat_axis horizontal_axis;
 	int64_t relative_x;
 	int64_t relative_y;
+	int64_t touchpad_sum_x;
+	int64_t touchpad_sum_y;
+	int64_t touchpad_remainder_x;
+	int64_t touchpad_remainder_y;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
+	uint32_t touchpad_scroll_mask;
 	unsigned button_count;
 	unsigned current_slot;
 	bool absolute_x_changed;
@@ -68,6 +74,8 @@ struct window_seat_source{
 	bool pointer_changed;
 	bool direct;
 	bool multitouch;
+	bool touchpad_multitouch;
+	bool touchpad_scroll_active;
 	bool used;
 };
 
@@ -119,6 +127,14 @@ extern bool window_seat_axis_resolve(
 	const window_seat_axis*axis,int64_t*value,input_event_data*change
 );
 extern void window_seat_axis_reset(window_seat_axis*axis);
+extern void window_seat_touchpad_reset(window_seat_source*source);
+extern int window_seat_touchpad_route_abs(
+	window_seat_source*source,const input_event_data*input
+);
+extern bool window_seat_touchpad_frame(
+	window_seat_source*source,
+	input_event_data*vertical,input_event_data*horizontal
+);
 extern int window_seat_add_input(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
