@@ -12,6 +12,9 @@
 typedef enum shell_session_action shell_session_action;
 typedef struct shell_session_menu shell_session_menu;
 typedef int(*shell_session_action_handler)(void*opaque,shell_session_action action);
+typedef void(*shell_session_activity_handler)(
+	void*opaque,const struct window_event*event
+);
 
 enum shell_session_action{
 	SHELL_SESSION_ACTION_NONE,
@@ -34,6 +37,7 @@ struct shell_session_menu{
 	gui_accessibility_node accessibility_nodes[12];
 	gui_accessibility_tree accessibility;
 	shell_session_action_handler handler;
+	shell_session_activity_handler activity_handler;
 	void*handler_opaque;
 	uint64_t focused_id;
 	uint64_t accessibility_generation;
@@ -46,7 +50,8 @@ struct shell_session_menu{
 
 extern int shell_session_menu_open(
 	shell_session_menu*menu,unsigned output,uint32_t dpi,
-	shell_session_action_handler handler,void*opaque
+	shell_session_action_handler handler,
+	shell_session_activity_handler activity_handler,void*opaque
 );
 extern void shell_session_menu_close(shell_session_menu*menu);
 extern int shell_session_menu_show(shell_session_menu*menu);

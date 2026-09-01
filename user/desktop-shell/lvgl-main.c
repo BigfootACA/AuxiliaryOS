@@ -14,6 +14,7 @@
 #include"session-menu.h"
 #include"icons.h"
 #include"wallpaper.h"
+#include<gui/activity.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
@@ -63,6 +64,7 @@
 #define SHELL_TASK_PAGE_WIDTH 28U
 #define SHELL_SHORTCUT_ICON_SIZE 48U
 #define SHELL_SHORTCUT_CAPTION_MAX 32U
+#define SHELL_ACTIVITY_RETRY_MS 1000U
 
 typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
@@ -120,6 +122,7 @@ typedef struct shell_state{
 	shell_ime ime;
 	bool locked;
 	uint64_t last_input_ms;
+	uint64_t last_activity_query_ms;
 	int32_t press_x;
 	int32_t press_y;
 	bool dragging_gesture;
@@ -1398,6 +1401,22 @@ static uint64_t shell_now_ms(void){
 	return (uint64_t)now.tv_sec*1000ULL+(uint64_t)now.tv_nsec/1000000ULL;
 }
 
+static void shell_note_window_activity(
+	shell_state*state,const struct window_event*event
+){
+	uint64_t timestamp_ms;
+	if(!state||!gui_window_event_is_activity(event))return;
+	timestamp_ms=gui_window_event_activity_ms(event);
+	if(!timestamp_ms)timestamp_ms=shell_now_ms();
+	state->last_input_ms=gui_activity_merge(state->last_input_ms,timestamp_ms);
+}
+
+static void shell_session_note_activity(
+	void*opaque,const struct window_event*event
+){
+	shell_note_window_activity(opaque,event);
+}
+
 static void shell_close_inputs(shell_state*state){
 	if(!state)return;
 	for(size_t index=0;index<state->input_count;index++)
@@ -1566,7 +1585,7 @@ static int shell_ensure_session_menu(shell_state*state){
 	if(shell_session_menu_open(
 		&state->session_menu,state->output,
 		state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
-		shell_handle_session_action,state
+		shell_handle_session_action,shell_session_note_activity,state
 	)<0)return -1;
 	client=aux_lv_window_client(state->session_menu.window);
 	if((client->caps.features&WINDOW_FEATURE_DESKTOPS)&&gui_window_client_set_desktop(
@@ -1855,6 +1874,7 @@ static void shell_panel_press_cancel(
 }
 
 static void shell_panel_handle_event(const struct window_event*event){
+	shell_note_window_activity(&shell_main,event);
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		if(shell_handle_accessibility_event(
 			&shell_main,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,event
@@ -2021,6 +2041,7 @@ static int shell_dispatch_launcher(aux_lv_window*window){
 	client=aux_lv_window_client(window);
 	if(!client)return 0;
 	while((ready=gui_window_client_next_event(client,&event))>0){
+		shell_note_window_activity(&shell_main,&event);
 		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 			if(shell_handle_accessibility_event(
 				&shell_main,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_LAUNCHER,&event
@@ -4771,7 +4792,9 @@ static void shell_observe_window_event(
 ){
 	shell_state*state=opaque;
 	(void)window;
-	if(!state||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return;
+	if(!state)return;
+	shell_note_window_activity(state,event);
+	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return;
 	if(shell_handle_accessibility_event(
 		state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,event
 	)<0&&errno!=EAGAIN)
@@ -4849,7 +4872,9 @@ static int shell_wait(shell_state*state,int timeout_ms){
 		target=state->session_menu.window;
 	else if(state->ime.visible&&state->ime.window)target=state->ime.window;
 	count=shell_poll_inputs_to(state,target);
-	if(count>0)state->last_input_ms=shell_now_ms();
+	if(count>0)state->last_input_ms=gui_activity_merge(
+		state->last_input_ms,shell_now_ms()
+	);
 	if(state->locked)return shell_lock_poll(&state->lock,timeout_ms);
 	if(state->session_menu.active)
 		return shell_session_menu_poll(&state->session_menu,timeout_ms);
@@ -4903,13 +4928,27 @@ static void shell_check_prefs_reload(shell_state*state){
 }
 
 static void shell_check_idle_lock(shell_state*state,uint64_t ms){
+	uint64_t manager_activity_ms,timeout_ms;
 	if(state->locked||!state->prefs.lock_enabled||!state->prefs.idle_lock_sec)
 		return;
 	if(!state->last_input_ms){
 		state->last_input_ms=ms;
 		return;
 	}
-	if(ms-state->last_input_ms<(uint64_t)state->prefs.idle_lock_sec*1000ULL)
+	timeout_ms=(uint64_t)state->prefs.idle_lock_sec*1000ULL;
+	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))return;
+	if(state->last_activity_query_ms&&!gui_activity_expired(
+		ms,state->last_activity_query_ms,SHELL_ACTIVITY_RETRY_MS
+	))return;
+	state->last_activity_query_ms=ms;
+	if(gui_wm_client_activity_status(
+		state->socket_path,&manager_activity_ms
+	)<0)return;
+	state->last_input_ms=gui_activity_merge(
+		state->last_input_ms,manager_activity_ms
+	);
+	ms=shell_now_ms();
+	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))
 		return;
 	if(shell_ensure_lock(state)<0)return;
 	shell_lock_show(&state->lock);
@@ -5105,7 +5144,7 @@ int main(int argc,char**argv){
 		shell_finish_ttf_apply(&shell_main);
 		result=0;
 	}else while(shell_main.running&&!shell_stopping){
-		uint64_t ms=shell_now_ms();
+		uint64_t ms;
 		if(shell_main.locked){
 			if(shell_wait(&shell_main,50)<0){
 				fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
@@ -5125,6 +5164,7 @@ int main(int argc,char**argv){
 			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
 			break;
 		}
+		ms=shell_now_ms();
 		aux_lv_tick(16);
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main);

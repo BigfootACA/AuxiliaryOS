@@ -266,6 +266,7 @@ static void shell_session_window_event(
 	uint64_t id;
 	(void)window;
 	if(!menu||!event)return;
+	if(menu->activity_handler)menu->activity_handler(menu->handler_opaque,event);
 	if(event->type==WINDOW_EVENT_DESTROYED){menu->active=false;return;}
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_value==1&&
 		(event->input.input_code==KEY_ESC||event->input.input_code==KEY_BACK)){
@@ -294,7 +295,8 @@ static void shell_session_window_event(
 
 int shell_session_menu_open(
 	shell_session_menu*menu,unsigned output,uint32_t dpi,
-	shell_session_action_handler handler,void*opaque
+	shell_session_action_handler handler,
+	shell_session_activity_handler activity_handler,void*opaque
 ){
 	struct aux_lv_window_create options;
 	struct window_ioctl_caps caps;
@@ -302,6 +304,7 @@ int shell_session_menu_open(
 	if(!menu||!handler){errno=EINVAL;return -1;}
 	memset(menu,0,sizeof(*menu));
 	menu->output=output,menu->dpi=dpi?:96,menu->handler=handler;
+	menu->activity_handler=activity_handler;
 	menu->handler_opaque=opaque;
 	gui_window_client_init(&probe);
 	if(gui_window_client_open(&probe,output,true)<0)return -1;
