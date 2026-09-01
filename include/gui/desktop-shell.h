@@ -22,7 +22,6 @@ extern "C"{
 #define GUI_DESKTOP_SHELL_NAME_MAX 48U
 #define GUI_DESKTOP_SHELL_COMMAND_MAX 160U
 #define GUI_DESKTOP_SHELL_CLOCK_MAX 32U
-#define GUI_DESKTOP_SHELL_QUERY_MAX 32U
 #define GUI_DESKTOP_SHELL_NO_INDEX SIZE_MAX
 
 typedef enum gui_desktop_shell_mode gui_desktop_shell_mode;
@@ -183,6 +182,7 @@ struct gui_desktop_shell{
 	size_t launcher_selection;
 	size_t launcher_columns;
 	size_t launcher_query_length;
+	size_t launcher_query_capacity;
 	size_t launcher_page;
 	size_t launcher_page_size;
 	size_t launcher_page_count;
@@ -196,7 +196,7 @@ struct gui_desktop_shell{
 	gui_desktop_shell_hit hover;
 	gui_desktop_shell_hit pressed;
 	char clock[GUI_DESKTOP_SHELL_CLOCK_MAX];
-	char launcher_query[GUI_DESKTOP_SHELL_QUERY_MAX];
+	char*launcher_query;
 	uint32_t width;
 	uint32_t height;
 	uint32_t next_task_id;

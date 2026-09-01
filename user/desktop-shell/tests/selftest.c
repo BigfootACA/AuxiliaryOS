@@ -338,8 +338,7 @@ static void test_mobile_model(void){
 }
 
 static void test_launcher_search(void){
-	char bounded[GUI_DESKTOP_SHELL_QUERY_MAX];
-	char overflow[GUI_DESKTOP_SHELL_QUERY_MAX+1];
+	char long_query[257];
 	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
 	check(gui_desktop_shell_add_app(&test_shell,1,"Terminal","/bin/terminal")==0&&
 		gui_desktop_shell_add_app(&test_shell,2,"Files","/bin/file-manager")==0&&
@@ -361,16 +360,27 @@ static void test_launcher_search(void){
 	check(gui_desktop_shell_set_launcher_query(&test_shell,"\xc3\xa9")==-1&&
 		errno==EILSEQ&&!strcmp(test_shell.launcher_query,"missing"),
 		"launcher rejects unsupported UTF-8 without changing its query");
-	memset(bounded,'a',sizeof(bounded)-1),bounded[sizeof(bounded)-1]=0;
-	check(gui_desktop_shell_set_launcher_query(&test_shell,bounded)==0,
-		"launcher accepts the maximum bounded ASCII query");
-	memset(overflow,'a',sizeof(overflow)-1),overflow[sizeof(overflow)-1]=0;
-	errno=0;
-	check(gui_desktop_shell_set_launcher_query(&test_shell,overflow)==-1&&errno==ENAMETOOLONG,
-		"launcher rejects a query beyond its storage bound");
+	memset(long_query,'a',sizeof(long_query)-1U),long_query[sizeof(long_query)-1U]=0;
+	check(gui_desktop_shell_set_launcher_query(&test_shell,long_query)==0&&
+		test_shell.launcher_query_length==sizeof(long_query)-1U&&
+		test_shell.launcher_query_capacity>=sizeof(long_query)&&
+		!strcmp(test_shell.launcher_query,long_query),
+		"launcher retains a query beyond the former fixed storage bound");
+	check(gui_desktop_shell_key(&test_shell,KEY_BACKSPACE,1)==0&&
+		test_shell.launcher_query_length==sizeof(long_query)-2U&&
+		test_shell.launcher_query[sizeof(long_query)-2U]==0,
+		"launcher backspace edits a dynamically grown query");
 	check(gui_desktop_shell_set_launcher_query(&test_shell,"")==0&&
 		test_shell.launcher_match_count==4&&test_shell.launcher_selection==0,
 		"clearing launcher search restores every application");
+	for(size_t index=0;index<96;index++)
+		check(gui_desktop_shell_key(&test_shell,KEY_A,1)==0,
+			"launcher keyboard input grows search storage");
+	check(test_shell.launcher_query_length==96&&test_shell.launcher_query_capacity>=97&&
+		strlen(test_shell.launcher_query)==96,
+		"launcher keyboard editing crosses the former query limit without truncation");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,"")==0,
+		"launcher clears a keyboard-grown query");
 	check(gui_desktop_shell_key(&test_shell,KEY_DOWN,1)==0&&
 		test_shell.launcher_selection==3&&
 		gui_desktop_shell_key(&test_shell,KEY_UP,1)==0&&
@@ -404,6 +414,12 @@ static void test_launcher_search(void){
 		!test_shell.launcher_query_length&&test_shell.launcher_open&&
 		gui_desktop_shell_key(&test_shell,KEY_ESC,1)==0&&!test_shell.launcher_open,
 		"Backspace edits search while Escape resets then closes it");
+	check(gui_desktop_shell_set_launcher_query(&test_shell,long_query)==0,
+		"launcher allocates query storage before destruction");
+	gui_desktop_shell_destroy(&test_shell);
+	check(!test_shell.launcher_query&&!test_shell.launcher_query_length&&
+		!test_shell.launcher_query_capacity,
+		"launcher destruction releases and resets dynamic query storage");
 }
 
 static void send_event(

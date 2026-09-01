@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"search-query.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<limits.h>
@@ -101,7 +102,7 @@ static int shell_launcher_selection(
 static int shell_launcher_query_key(
 	gui_desktop_shell*shell,uint16_t code
 ){
-	char value,query[GUI_DESKTOP_SHELL_QUERY_MAX];
+	char value;
 	size_t length=shell->launcher_query_length;
 	if(code==KEY_PAGEUP)
 		return gui_desktop_shell_activate(
@@ -124,9 +125,12 @@ static int shell_launcher_query_key(
 	}
 	if(code==KEY_BACKSPACE){
 		if(length){
-			memcpy(query,shell->launcher_query,length);
-			query[--length]=0;
-			return gui_desktop_shell_set_launcher_query(shell,query);
+			(void)desktop_shell_search_query_truncate(
+				shell->launcher_query,&shell->launcher_query_length
+			);
+			return gui_desktop_shell_set_launcher_query(
+				shell,desktop_shell_search_query_text(shell->launcher_query)
+			);
 		}
 		if(shell->launcher_open){
 			return gui_desktop_shell_activate(
@@ -144,10 +148,17 @@ static int shell_launcher_query_key(
 		}
 		return 0;
 	}
-	if(!shell_printable_key(shell,code,&value)||length>=sizeof(query)-1)return 0;
-	memcpy(query,shell->launcher_query,length);
-	query[length]=value,query[length+1]=0;
-	return gui_desktop_shell_set_launcher_query(shell,query);
+	if(!shell_printable_key(shell,code,&value))return 0;
+	if(desktop_shell_search_query_append(
+		&shell->launcher_query,&shell->launcher_query_length,
+		&shell->launcher_query_capacity,value
+	)<0){
+		shell->last_error=errno;
+		return -1;
+	}
+	return gui_desktop_shell_set_launcher_query(
+		shell,desktop_shell_search_query_text(shell->launcher_query)
+	);
 }
 
 static int shell_close_active_task(gui_desktop_shell*shell){

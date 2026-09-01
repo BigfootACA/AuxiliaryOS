@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"search-query.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<limits.h>
@@ -46,7 +47,10 @@ static void shell_filter_apps(gui_desktop_shell*shell,bool reset_selection){
 		selected=shell->launcher_matches[shell->launcher_selection];
 	shell->launcher_match_count=0;
 	for(size_t index=0;index<shell->app_count;index++)if(
-		shell_name_matches(shell->apps[index].name,shell->launcher_query)
+		shell_name_matches(
+			shell->apps[index].name,
+			desktop_shell_search_query_text(shell->launcher_query)
+		)
 	)shell->launcher_matches[shell->launcher_match_count++]=index;
 	shell->launcher_selection=shell->launcher_match_count?0:GUI_DESKTOP_SHELL_NO_INDEX;
 	if(selected!=GUI_DESKTOP_SHELL_NO_INDEX)for(
@@ -58,7 +62,7 @@ static void shell_filter_apps(gui_desktop_shell*shell,bool reset_selection){
 }
 
 static void shell_reset_launcher(gui_desktop_shell*shell){
-	shell->launcher_query[0]=0,shell->launcher_query_length=0;
+	desktop_shell_search_query_clear(shell->launcher_query,&shell->launcher_query_length);
 	shell_filter_apps(shell,true);
 }
 
@@ -311,6 +315,10 @@ void gui_desktop_shell_destroy(gui_desktop_shell*shell){
 	free(shell->task_close_frames);
 	if(shell->desktops!=shell->desktop_storage)free(shell->desktops);
 	if(shell->desktop_frames!=shell->desktop_frame_storage)free(shell->desktop_frames);
+	desktop_shell_search_query_destroy(
+		&shell->launcher_query,&shell->launcher_query_length,
+		&shell->launcher_query_capacity
+	);
 	memset(shell,0,sizeof(*shell));
 }
 
@@ -405,16 +413,11 @@ int gui_desktop_shell_add_app(
 int gui_desktop_shell_set_launcher_query(
 	gui_desktop_shell*shell,const char*query
 ){
-	size_t length;
 	if(!shell||!query)return shell_error(shell,EINVAL);
-	length=strlen(query);
-	if(length>=sizeof(shell->launcher_query))return shell_error(shell,ENAMETOOLONG);
-	for(size_t index=0;index<length;index++)
-		if((unsigned char)query[index]<0x20||(unsigned char)query[index]>0x7e)
-			return shell_error(shell,EILSEQ);
-	memset(shell->launcher_query,0,sizeof(shell->launcher_query));
-	memcpy(shell->launcher_query,query,length);
-	shell->launcher_query_length=length;
+	if(desktop_shell_search_query_set(
+		&shell->launcher_query,&shell->launcher_query_length,
+		&shell->launcher_query_capacity,query
+	)<0)return shell_error(shell,errno);
 	shell_filter_apps(shell,true);
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true,shell->last_error=0;

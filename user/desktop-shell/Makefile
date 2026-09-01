@@ -1,5 +1,6 @@
 # Legacy toolkit objects remain for offline selftests only.
 target-user-desktop-shell-core += $(O)/user/desktop-shell/model.c.o
+target-user-desktop-shell-core += $(O)/user/desktop-shell/search-query.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/layout.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/render.c.o
 target-user-desktop-shell-core += $(O)/user/desktop-shell/input.c.o
@@ -15,6 +16,7 @@ target-flags-user-desktop-shell += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/search-query.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/notification-store.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/desktop-list.c.o

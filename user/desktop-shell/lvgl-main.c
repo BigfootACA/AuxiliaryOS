@@ -14,6 +14,7 @@
 #include"notification-store.h"
 #include"session-menu.h"
 #include"icons.h"
+#include"search-query.h"
 #include"wallpaper.h"
 #include<gui/activity.h>
 #include<gui/lvgl-window.h>
@@ -53,7 +54,6 @@
 #define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
 #define SHELL_LAUNCHER_SEARCH_HEIGHT 36U
-#define SHELL_QUERY_MAX 32U
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
@@ -159,7 +159,9 @@ typedef struct shell_state{
 	shell_notification_action_target shade_notification_action_targets[SHELL_SHADE_NOTIFS][NOTIFICATION_ACTION_MAX];
 	lv_obj_t*search_field;
 	lv_obj_t*search_hint;
-	char search_query[SHELL_QUERY_MAX+1];
+	char*search_query;
+	size_t search_query_length;
+	size_t search_query_capacity;
 	desktop_shell_launcher_apps apps;
 	size_t launcher_page;
 	size_t launcher_selection;
@@ -1113,9 +1115,10 @@ static int shell_present_launcher(aux_lv_window*window){
 		for(index=0;index<count;index++)pixels[index]=bg;
 	}
 	if(layout->query.width&&layout->query.height){
-		const char*query=shell_main.search_query[0]?
-			shell_main.search_query:gui_i18n_tr("Search applications");
-		lv_color_t query_color=shell_main.search_query[0]?
+		const char*query=shell_main.search_query_length?
+			desktop_shell_search_query_text(shell_main.search_query):
+			gui_i18n_tr("Search applications");
+		lv_color_t query_color=shell_main.search_query_length?
 			shell_main.theme.foreground:shell_main.theme.muted;
 		char clipped[SHELL_SHORTCUT_CAPTION_MAX];
 		(void)shell_shortcut_caption(clipped,query,layout->query.width);
@@ -1241,7 +1244,7 @@ static void shell_add_search_hint(shell_state*state){
 	lv_obj_align_to(hint,state->search_field,LV_ALIGN_LEFT_MID,12,0);
 	lv_obj_clear_flag(hint,LV_OBJ_FLAG_CLICKABLE);
 	state->search_hint=hint;
-	if(state->search_query[0])lv_obj_add_flag(hint,LV_OBJ_FLAG_HIDDEN);
+	if(state->search_query_length)lv_obj_add_flag(hint,LV_OBJ_FLAG_HIDDEN);
 }
 
 static void shell_finish_ttf_apply(shell_state*state){
@@ -1612,7 +1615,9 @@ static int shell_ensure_ime(shell_state*state){
 }
 
 static void shell_filter_apps(shell_state*state){
-	desktop_shell_launcher_apps_filter(&state->apps,state->search_query);
+	desktop_shell_launcher_apps_filter(
+		&state->apps,desktop_shell_search_query_text(state->search_query)
+	);
 	if(state->launcher_selection>=state->apps.filtered_count)
 		state->launcher_selection=state->apps.filtered_count?
 			0:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
@@ -2407,10 +2412,16 @@ static void shell_search_changed(lv_event_t*event){
 	lv_obj_t*field=lv_event_get_target(event);
 	const char*text=lv_textarea_get_text(field);
 	if(!text)text="";
-	strncpy(shell_main.search_query,text,sizeof(shell_main.search_query)-1);
-	shell_main.search_query[sizeof(shell_main.search_query)-1]=0;
+	if(desktop_shell_search_query_set(
+		&shell_main.search_query,&shell_main.search_query_length,
+		&shell_main.search_query_capacity,text
+	)<0){
+		const char*current=desktop_shell_search_query_text(shell_main.search_query);
+		if(strcmp(text,current))lv_textarea_set_text(field,current);
+		return;
+	}
 	if(shell_main.search_hint){
-		if(shell_main.search_query[0])
+		if(shell_main.search_query_length)
 			lv_obj_add_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(shell_main.search_hint,LV_OBJ_FLAG_HIDDEN);
 	}
@@ -2458,22 +2469,20 @@ static bool shell_key_printable(
 }
 
 static int shell_search_key(shell_state*state,uint16_t code){
-	char query[SHELL_QUERY_MAX+1],value;
-	size_t length;
+	char value;
 	if(!state)return 0;
 	if(state->ctrl_pressed||state->alt_pressed||state->meta_pressed)return 0;
-	length=strlen(state->search_query);
 	if(code==KEY_BACKSPACE){
-		if(!length)return 1;
-		memcpy(query,state->search_query,length);
-		query[--length]=0;
+		if(!desktop_shell_search_query_truncate(
+			state->search_query,&state->search_query_length
+		))return 1;
 	}else{
 		if(!shell_key_printable(state,code,&value))return 0;
-		if(length>=sizeof(query)-1)return 1;
-		memcpy(query,state->search_query,length);
-		query[length]=value,query[length+1]=0;
+		if(desktop_shell_search_query_append(
+			&state->search_query,&state->search_query_length,
+			&state->search_query_capacity,value
+		)<0)return 1;
 	}
-	strcpy(state->search_query,query);
 	state->launcher_page=0;
 	state->launcher_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	shell_filter_apps(state);
@@ -3326,7 +3335,9 @@ static void shell_build_mobile_home(shell_state*state){
 	/* Empty placeholder: textarea + TinyTTF text stalls smoke; avoid bitmap
 	 * placeholder by leaving the field blank until the user types. */
 	lv_textarea_set_placeholder_text(search,"");
-	if(state->search_query[0])lv_textarea_set_text(search,state->search_query);
+	if(state->search_query_length)lv_textarea_set_text(
+		search,desktop_shell_search_query_text(state->search_query)
+	);
 	lv_obj_add_event_cb(search,shell_search_changed,LV_EVENT_VALUE_CHANGED,NULL);
 	lv_obj_add_event_cb(search,shell_search_focus,LV_EVENT_FOCUSED,NULL);
 	lv_obj_add_event_cb(search,shell_search_defocus,LV_EVENT_DEFOCUSED,NULL);
@@ -4298,9 +4309,10 @@ static int shell_publish_launcher_accessibility(shell_state*state){
 	)<0)return -1;
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_LAUNCHER_SEARCH_ID,
-		DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID,
-		GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,state->launcher_layout.query,
-		"Application search",state->search_query,NULL,0,
+			DESKTOP_SHELL_PRODUCTION_LAUNCHER_WINDOW_ID,
+			GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,state->launcher_layout.query,
+			"Application search",desktop_shell_search_query_text(state->search_query),
+			NULL,0,
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 		GUI_ACCESSIBILITY_ACTION_FOCUS,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,0
@@ -4495,9 +4507,10 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 		if(state->search_field&&shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_MAIN_SEARCH_ID,
 			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
-			GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
-			shell_accessibility_object_rect(state->search_field),
-			"Application search",state->search_query,NULL,0,
+				GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
+				shell_accessibility_object_rect(state->search_field),
+				"Application search",
+				desktop_shell_search_query_text(state->search_query),NULL,0,
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 			GUI_ACCESSIBILITY_ACTION_FOCUS,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,0
@@ -5234,5 +5247,9 @@ int main(int argc,char**argv){
 	desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 	desktop_shell_mobile_history_destroy(&shell_main.mobile_history);
 	shell_clear_apps(&shell_main);
+	desktop_shell_search_query_destroy(
+		&shell_main.search_query,&shell_main.search_query_length,
+		&shell_main.search_query_capacity
+	);
 	return result;
 }

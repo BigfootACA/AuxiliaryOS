@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"desktop-shell-private.h"
+#include"search-query.h"
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
@@ -267,7 +268,8 @@ int desktop_shell_accessibility_build(
 	if(desktop_shell_accessibility_control(
 		accessibility,DESKTOP_SHELL_ACCESSIBILITY_QUERY_ID,
 		DESKTOP_SHELL_ACCESSIBILITY_APPS_ID,GUI_ACCESSIBILITY_ROLE_TEXT_FIELD,
-		shell->layout.launcher_query,"Application search",shell->launcher_query,
+		shell->layout.launcher_query,"Application search",
+		desktop_shell_search_query_text(shell->launcher_query),
 		NULL,0,app_list_visible,false
 	)<0)return -1;
 	if(desktop_shell_accessibility_control(

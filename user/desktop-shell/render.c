@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"search-query.h"
 #include<gui/desktop-shell.h>
 #include<gui/font.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 
 static bool shell_hit_equal(gui_desktop_shell_hit first,gui_desktop_shell_hit second){
@@ -79,22 +81,39 @@ static bool shell_app_selected(const gui_desktop_shell*shell,size_t index){
 static int shell_draw_launcher_query(
 	const gui_desktop_shell*shell,gui_canvas*canvas
 ){
-	char query[GUI_DESKTOP_SHELL_QUERY_MAX+10];
-	int length;
+	const char*text=desktop_shell_search_query_text(shell->launcher_query);
+	const char*label="Search";
+	char*query=NULL;
+	int result;
+	size_t capacity;
 	if(gui_rect_empty(&shell->layout.launcher_query))return 0;
-	length=snprintf(
-		query,sizeof(query),shell->launcher_query_length?"Search: %s":"Search",
-		shell->launcher_query
-	);
-	if(length<0||(size_t)length>=sizeof(query)){errno=EOVERFLOW;return -1;}
+	if(shell->launcher_query_length){
+		if(shell->launcher_query_length>SIZE_MAX-sizeof("Search: ")){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		capacity=shell->launcher_query_length+sizeof("Search: ");
+		if(!(query=malloc(capacity))){errno=ENOMEM;return -1;}
+		memcpy(query,"Search: ",sizeof("Search: ")-1U);
+		memcpy(
+			query+sizeof("Search: ")-1U,text,
+			shell->launcher_query_length+1U
+		);
+		label=query;
+	}
 	if(gui_canvas_fill_rect(
 		canvas,&shell->layout.launcher_query,shell->theme.surface_alt
 	)<0||gui_canvas_stroke_rect(
 		canvas,&shell->layout.launcher_query,shell->theme.border_width,shell->theme.border
-	)<0)return -1;
-	return shell_draw_text(
-		canvas,&shell->layout.launcher_query,query,shell->theme.foreground,false
+	)<0){
+		free(query);
+		return -1;
+	}
+	result=shell_draw_text(
+		canvas,&shell->layout.launcher_query,label,shell->theme.foreground,false
 	);
+	free(query);
+	return result;
 }
 
 static int shell_draw_launcher_page(
