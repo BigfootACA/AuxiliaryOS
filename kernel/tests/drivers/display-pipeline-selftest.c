@@ -20,7 +20,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
 
-#define DISPLAY_PIPELINE_GROWTH_COUNT 12U
+#define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
@@ -223,7 +223,9 @@ static const display_bridge_ops bridge_ops={
 
 static int test_registry_growth(void){
 	display_output*held;
-	size_t required;
+	size_t required,last=DISPLAY_PIPELINE_GROWTH_COUNT-1U;
+	bool valid;
+	int r;
 	memzero(&growth_pipeline,sizeof(growth_pipeline));
 	memzero(growth_dev,sizeof(growth_dev));
 	memzero(growth_plane,sizeof(growth_plane));
@@ -241,7 +243,6 @@ static int test_registry_growth(void){
 			.name="growth-plane",
 			.ops=&plane_ops,
 			.type=DISPLAY_PLANE_PRIMARY,
-			.possible_crtcs=(uint32_t)BIT(i),
 			.max_layers=1,
 		};
 		CHKRET(display_plane_register(&growth_pipeline,&growth_plane[i]));
@@ -250,7 +251,6 @@ static int test_registry_growth(void){
 			.name="growth-crtc",
 			.ops=&crtc_ops,
 			.primary=&growth_plane[i],
-			.possible_encoders=(uint32_t)BIT(i),
 		};
 		CHKRET(display_crtc_register(&growth_pipeline,&growth_crtc[i]));
 		growth_encoder[i]=(display_encoder){
@@ -258,7 +258,6 @@ static int test_registry_growth(void){
 			.name="growth-encoder",
 			.ops=&encoder_ops,
 			.type=DISPLAY_ENCODER_TMDS,
-			.possible_crtcs=(uint32_t)BIT(i),
 		};
 		CHKRET(display_encoder_register(&growth_pipeline,&growth_encoder[i]));
 		growth_connector[i]=(display_connector){
@@ -276,6 +275,7 @@ static int test_registry_growth(void){
 			.ops=&bridge_ops,
 		};
 		CHKRET(display_bridge_register(&growth_pipeline,&growth_bridge[i]));
+		CHKRET(display_pipeline_route_add(&growth_plane[i],&growth_crtc[i],&growth_encoder[i]));
 		growth_output[i]=(display_output){
 			.pipeline=&growth_pipeline,
 			.dev=&growth_dev[i],
@@ -306,14 +306,28 @@ static int test_registry_growth(void){
 		growth_pipeline.encoder_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
 		growth_pipeline.connector_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
 		growth_pipeline.bridge_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.route_count!=DISPLAY_PIPELINE_GROWTH_COUNT||
+		growth_pipeline.route_capacity<DISPLAY_PIPELINE_GROWTH_COUNT||
 		display_pipeline_output_count(&growth_pipeline)!=DISPLAY_PIPELINE_GROWTH_COUNT
 	)RET(EFAULT);
-	held=display_pipeline_output_get(&growth_pipeline,DISPLAY_PIPELINE_GROWTH_COUNT-1U);
-	if(held!=&growth_output[DISPLAY_PIPELINE_GROWTH_COUNT-1U])RET(EFAULT);
+	valid=display_pipeline_route_valid(
+		&growth_plane[last],&growth_crtc[last],&growth_encoder[last]
+	);
+	if(
+		!valid||display_plane_find_crtc(&growth_pipeline,(unsigned)last)!=&growth_plane[last]||
+		display_crtc_find_encoder(&growth_pipeline,(unsigned)last)!=&growth_crtc[last]
+	)RET(EFAULT);
+	r=display_pipeline_route_remove(
+		&growth_plane[last],&growth_crtc[last],&growth_encoder[last]
+	);
+	if(r!=EBUSY)RET(EFAULT);
+	held=display_pipeline_output_get(&growth_pipeline,last);
+	if(held!=&growth_output[last])RET(EFAULT);
 	display_output_put(held);
 	for(size_t i=DISPLAY_PIPELINE_GROWTH_COUNT;i>0;i--){
 		size_t index=i-1U;
 		CHKRET(display_output_unregister(&growth_output[index]));
+		if(index)CHKRET(display_pipeline_route_remove(&growth_plane[index],&growth_crtc[index],&growth_encoder[index]));
 		CHKRET(display_connector_unregister(&growth_connector[index]));
 		CHKRET(display_bridge_unregister(&growth_bridge[index]));
 		CHKRET(display_encoder_unregister(&growth_encoder[index]));
@@ -322,8 +336,10 @@ static int test_registry_growth(void){
 	}
 	CHKRET(display_pipeline_deinit(&growth_pipeline));
 	if(
-		growth_pipeline.registry_capacity||growth_pipeline.planes||growth_pipeline.crtcs||
-		growth_pipeline.encoders||growth_pipeline.connectors||growth_pipeline.bridges||
+		growth_pipeline.registry_capacity||growth_pipeline.route_capacity||
+		growth_pipeline.route_count||growth_pipeline.routes||growth_pipeline.planes||
+		growth_pipeline.crtcs||growth_pipeline.encoders||growth_pipeline.connectors||
+		growth_pipeline.bridges||
 		growth_pipeline.outputs
 	)RET(EFAULT);
 	return 0;

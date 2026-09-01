@@ -5,7 +5,7 @@
 #include<kernel/interaction/display/display-core.h>
 #include<kernel/core/atomic.h>
 
-#define DISPLAY_PIPELINE_ROUTE_BITS 32
+#define DISPLAY_PIPELINE_LEGACY_ROUTE_BITS 32U
 #define DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN 8
 #define DISPLAY_PIPELINE_MAX_PLANES 8
 #define DISPLAY_MAX_TIMINGS 16
@@ -25,6 +25,7 @@ typedef struct display_encoder display_encoder;
 typedef struct display_connector display_connector;
 typedef struct display_bridge display_bridge;
 typedef struct display_output display_output;
+typedef struct display_pipeline_route display_pipeline_route;
 typedef struct display_plane_ops display_plane_ops;
 typedef struct display_crtc_ops display_crtc_ops;
 typedef struct display_encoder_ops display_encoder_ops;
@@ -130,6 +131,7 @@ struct display_plane{
 	const char*name;
 	const display_plane_ops*ops;
 	display_plane_type type;
+	/* Legacy routes for the first 32 CRTCs; new code uses display_pipeline_route_add(). */
 	uint32_t possible_crtcs;
 	unsigned max_layers;
 	void*private;
@@ -141,6 +143,7 @@ struct display_crtc{
 	const char*name;
 	const display_crtc_ops*ops;
 	display_plane*primary;
+	/* Legacy routes for the first 32 encoders; new code uses display_pipeline_route_add(). */
 	uint32_t possible_encoders;
 	unsigned index;
 	unsigned channel;
@@ -155,6 +158,7 @@ struct display_encoder{
 	const char*name;
 	const display_encoder_ops*ops;
 	display_encoder_type type;
+	/* Legacy routes for the first 32 CRTCs; new code uses display_pipeline_route_add(). */
 	uint32_t possible_crtcs;
 	unsigned index;
 	bool enabled;
@@ -182,6 +186,12 @@ struct display_bridge{
 	display_bridge*next;
 	display_encoder*encoder;
 	void*private;
+};
+
+struct display_pipeline_route{
+	display_plane*plane;
+	display_crtc*crtc;
+	display_encoder*encoder;
 };
 
 struct display_output_info{
@@ -213,6 +223,7 @@ struct display_pipeline{
 	display_connector**connectors;
 	display_bridge**bridges;
 	display_output**outputs;
+	display_pipeline_route*routes;
 	size_t plane_count;
 	size_t crtc_count;
 	size_t encoder_count;
@@ -220,6 +231,8 @@ struct display_pipeline{
 	size_t bridge_count;
 	size_t output_count;
 	size_t registry_capacity;
+	size_t route_count;
+	size_t route_capacity;
 	uint64_t output_generation;
 	bool initialized;
 	void*private;
@@ -248,6 +261,7 @@ struct display_output{
 	bool unregistering;
 	bool active;
 	bool hardware_composed;
+	bool route_owned;
 };
 
 extern const display_ops display_pipeline_ops;
@@ -275,6 +289,15 @@ extern int display_bridge_register(
 	display_pipeline*pipeline,display_bridge*bridge
 );
 extern int display_bridge_unregister(display_bridge*bridge);
+extern int display_pipeline_route_add(
+	display_plane*plane,display_crtc*crtc,display_encoder*encoder
+);
+extern int display_pipeline_route_remove(
+	display_plane*plane,display_crtc*crtc,display_encoder*encoder
+);
+extern bool display_pipeline_route_valid(
+	display_plane*plane,display_crtc*crtc,display_encoder*encoder
+);
 /* Attach a downstream bridge to an already registered display output. */
 extern int display_bridge_attach_output(
 	display_output*output,display_bridge*bridge

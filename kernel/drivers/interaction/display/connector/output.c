@@ -393,11 +393,14 @@ const display_ops display_pipeline_ops={
 
 int display_output_deinit(display_output*output){
 	display_pipeline*pipeline;
+	display_plane*plane;
+	display_crtc*crtc;
+	display_encoder*encoder;
 	device*dev;
 	void*scanout;
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
-	bool display_registered;
+	bool display_registered,route_owned;
 	int r=0;
 	if(unlikely(!output))RET(EINVAL);
 	pipeline=output->pipeline,dev=output->dev;
@@ -423,9 +426,13 @@ int display_output_deinit(display_output*output){
 	}
 	scanout=output->scanout,scanout_dma=output->scanout_dma;
 	scanout_size=output->scanout_size;
+	plane=output->plane,crtc=output->crtc,encoder=output->encoder;
+	route_owned=output->route_owned;
+	if(route_owned)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX,output->scanout_size=0;
 	output->mode_count=0,output->current_mode=0;
 	output->registered=false,output->unregistering=false;
+	output->route_owned=false;
 	atomic_set(&output->references,0);
 	output->plane=NULL,output->crtc=NULL,output->encoder=NULL;
 	output->connector=NULL,output->pipeline=NULL,output->dev=NULL;
@@ -445,7 +452,7 @@ int display_output_init(
 	display_timing detected[DISPLAY_MAX_TIMINGS];
 	size_t count=0,preferred=0,max_size=0,required;
 	uint64_t refresh;
-	bool bridge_attached_here=false,invalid,preferred_found=false;
+	bool bridge_attached_here=false,invalid,preferred_found=false,route_added=false;
 	int r;
 	invalid=!output||!dev||dev->data!=output||!pipeline||!pipeline->initialized||
 		!plane||!crtc||!encoder||!connector||output->pipeline||output->registered;
@@ -467,7 +474,7 @@ int display_output_init(
 	output->encoder=encoder,output->connector=connector;
 	output->scanout_dma=UINT64_MAX;
 	output->active=false,output->hardware_composed=false;
-	output->registered=false,output->unregistering=false;
+	output->registered=false,output->unregistering=false,output->route_owned=false;
 	atomic_set(&output->references,0);
 	mutex_init(&output->commit_lock,"pipeline-output-commit");
 	for(size_t i=0;i<mode_count;i++){
@@ -512,8 +519,9 @@ int display_output_init(
 		dev_error(dev,"failed to allocate %zu-byte coherent scanout: %s",max_size,strerror(r));
 		goto fail_uninitialized;
 	}
-	encoder->possible_crtcs|=BIT(crtc->index);
-	crtc->possible_encoders|=BIT(encoder->index);
+	r=display_pipeline_route_add(plane,crtc,encoder);
+	if(r!=0&&r!=EEXIST)goto fail_dma;
+	route_added=r==0,output->route_owned=route_added;
 	if(connector->ops&&connector->ops->detect)
 		connector->status=connector->ops->detect(connector);
 	if(connector->bridge){
@@ -537,6 +545,7 @@ fail_output:
 	(void)display_output_deinit(output);
 	return r;
 fail_dma:
+	if(route_added)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	dma_free_coherent(dev,max_size,output->scanout,output->scanout_dma);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX;
 	if(bridge_attached_here)for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next)
@@ -555,6 +564,7 @@ fail_uninitialized:
 	output->mode_count=0;
 	output->registered=false;
 	output->unregistering=false;
+	output->route_owned=false;
 	atomic_set(&output->references,0);
 	return r;
 }

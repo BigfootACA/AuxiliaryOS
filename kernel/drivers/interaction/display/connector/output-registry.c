@@ -10,6 +10,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include"output-private.h"
+#include"../core/pipeline-private.h"
 #include<kernel/core/log.h>
 
 static int display_output_validate_locked(display_output*output){
@@ -44,10 +45,9 @@ static int display_output_validate_locked(display_output*output){
 		pipeline->encoders[output->encoder->index]!=output->encoder||
 		pipeline->connectors[output->connector->index]!=output->connector;
 	if(unlikely(invalid))RET(ENODEV);
-	invalid=output->crtc->primary!=output->plane||
-		!(output->plane->possible_crtcs&BIT(output->crtc->index))||
-		!(output->encoder->possible_crtcs&BIT(output->crtc->index))||
-		!(output->crtc->possible_encoders&BIT(output->encoder->index));
+	invalid=output->crtc->primary!=output->plane||!display_pipeline_route_valid_locked(
+		output->plane,output->crtc,output->encoder
+	);
 	if(unlikely(invalid))RET(EINVAL);
 	if(output->connector->encoder&&output->connector->encoder!=output->encoder)
 		RET(EBUSY);
