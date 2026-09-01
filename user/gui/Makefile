@@ -1,4 +1,5 @@
 target-user-gui += $(O)/user/gui/geometry.c.o
+target-user-gui += $(O)/user/gui/activity.c.o
 target-user-gui += $(O)/user/gui/canvas.c.o
 target-user-gui += $(O)/user/gui/font.c.o
 target-user-gui += $(O)/user/gui/font-i18n.c.o
@@ -24,6 +25,7 @@ target-user += $(O)/user/gui/builtin.a
 
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
+target-user-gui-lvgl += $(O)/user/gui/activity.c.o
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
@@ -99,6 +101,14 @@ $(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selfte
 
 gui-window-client-selftest: $(O)/user/gui-window-client-selftest.elf
 .PHONY: gui-window-client-selftest
+
+target-user-gui-activity-selftest += $(O)/user/gui/tests/activity-selftest.c.o
+target-user-gui-activity-selftest += $(O)/user/gui/activity.c.o
+
+$(O)/user/gui-activity-selftest.elf: $(target-user-gui-activity-selftest)
+
+gui-activity-selftest: $(O)/user/gui-activity-selftest.elf
+.PHONY: gui-activity-selftest
 
 target-user-gui-terminal-protocol-selftest += $(O)/user/gui/tests/terminal-protocol.c.o
 $(O)/user/gui-terminal-protocol-selftest.elf: $(target-user-gui-terminal-protocol-selftest) $(O)/user/gui/builtin.a
