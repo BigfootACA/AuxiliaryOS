@@ -85,7 +85,6 @@ int notification_daemon_init(
 	daemon->window_ops=config->window_ops,daemon->window_opaque=config->window_opaque;
 	daemon->socket_path=config->socket_path?:NOTIFICATION_SOCKET_DEFAULT;
 	daemon->listen_fd=-1;
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++)daemon->clients[index].fd=-1;
 	daemon->initialized=true;
 	return 0;
 }
@@ -108,12 +107,6 @@ static void notification_connection_close(
 	connection->fd=-1;
 }
 
-static notification_connection*notification_connection_free(notification_daemon*daemon){
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++)
-		if(daemon->clients[index].fd<0)return &daemon->clients[index];
-	return NULL;
-}
-
 static int notification_daemon_accept(notification_daemon*daemon){
 	for(;;){
 		notification_connection*connection;
@@ -123,10 +116,12 @@ static int notification_daemon_accept(notification_daemon*daemon){
 			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
 			return -1;
 		}
-		connection=notification_connection_free(daemon);
+		connection=notification_connection_acquire(daemon);
 		if(!connection){
+			int saved=errno;
 			(void)daemon->transport->close(daemon->transport_opaque,fd);
-			continue;
+			errno=saved;
+			return -1;
 		}
 		memset(connection,0,sizeof(*connection));
 		connection->fd=fd;
@@ -348,7 +343,7 @@ static int notification_connection_close_event(notification_connection*connectio
 }
 
 static int notification_waiters_refresh(notification_daemon*daemon){
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
+	for(size_t index=0;index<daemon->client_capacity;index++){
 		notification_connection*connection=&daemon->clients[index];
 		if(connection->fd<0||!connection->waiting||connection->replying||
 			notification_model_contains(&daemon->model,connection->watch_id))continue;
@@ -366,7 +361,7 @@ int notification_daemon_activate(
 		if(daemon->model.items[index].id==id){item=&daemon->model.items[index];break;}
 	if(!item){errno=ENOENT;return -1;}
 	if(action_index>=item->message.action_count){errno=EINVAL;return -1;}
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
+	for(size_t index=0;index<daemon->client_capacity;index++){
 		notification_connection*connection=&daemon->clients[index];
 		if(connection->fd<0||connection->watch_id!=id)continue;
 		connection->close_reason=NOTIFICATION_CLOSE_ACTION;
@@ -375,30 +370,6 @@ int notification_daemon_activate(
 	if(notification_model_dismiss(&daemon->model,id)<0)return -1;
 	daemon->dirty=true;
 	return 1;
-}
-
-static size_t notification_poll_build(
-	notification_daemon*daemon,struct pollfd*fds,notification_poll_map*map
-){
-	size_t count=0;
-	fds[count]=(struct pollfd){.fd=daemon->listen_fd,.events=POLLIN};
-	map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_LISTENER};
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++){
-		notification_connection*connection=&daemon->clients[index];
-		if(connection->fd<0)continue;
-		fds[count]=(struct pollfd){
-			.fd=connection->fd,
-			.events=(short)(connection->replying?POLLOUT:POLLIN),
-		};
-		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_CLIENT,.index=index};
-	}
-	for(size_t index=0;index<daemon->output_count;index++){
-		notification_output*output=daemon->outputs[index];
-		if(!output->active)continue;
-		fds[count]=(struct pollfd){.fd=output->window.fd,.events=POLLIN};
-		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_OUTPUT,.index=index};
-	}
-	return count;
 }
 
 static int notification_output_drain(
@@ -454,7 +425,7 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0||
 		notification_model_timeout(&daemon->model,now_ms,&expiry_timeout)<0)return -1;
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
-	count=notification_poll_build(daemon,daemon->poll_fds,daemon->poll_map);
+	if(notification_poll_build(daemon,&count)<0)return -1;
 	do result=daemon->transport->wait(
 		daemon->transport_opaque,daemon->poll_fds,count,timeout_ms
 	);
@@ -475,8 +446,11 @@ int notification_daemon_destroy(notification_daemon*daemon){
 	int saved=0;
 	if(!daemon||!daemon->initialized)return 0;
 	daemon->running=false;
-	for(unsigned index=0;index<NOTIFICATION_CLIENT_MAX;index++)
+	for(size_t index=0;index<daemon->client_capacity;index++)
 		if(daemon->clients[index].fd>=0)notification_connection_close(daemon,&daemon->clients[index]);
+	free(daemon->clients),free(daemon->poll_fds),free(daemon->poll_map);
+	daemon->clients=NULL,daemon->poll_fds=NULL,daemon->poll_map=NULL;
+	daemon->client_capacity=daemon->poll_capacity=0;
 	notification_outputs_destroy(daemon);
 	if(daemon->listen_fd>=0&&daemon->transport->close(
 		daemon->transport_opaque,daemon->listen_fd

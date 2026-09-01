@@ -44,7 +44,7 @@ static int notification_posix_open_server(void*opaque,const char*path){
 		errno=saved;
 		return -1;
 	}
-	if(listen(fd,NOTIFICATION_CLIENT_MAX)<0){
+	if(listen(fd,NOTIFICATION_LISTEN_BACKLOG)<0){
 		saved=errno;
 		(void)close(fd),(void)unlink(path);
 		errno=saved;

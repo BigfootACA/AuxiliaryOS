@@ -13,6 +13,7 @@
 #define TEST_WINDOW_HEIGHT 320U
 #define TEST_DAEMON_LISTEN_FD 56
 #define TEST_DAEMON_CLIENT_FD 57
+#define TEST_DAEMON_MANY_CLIENTS 80U
 
 typedef struct notification_test_stream notification_test_stream;
 typedef struct notification_test_window notification_test_window;
@@ -56,7 +57,8 @@ struct notification_test_daemon_transport{
 	unsigned client_closes;
 	unsigned server_closes;
 	unsigned removes;
-	bool accepted;
+	size_t accepted;
+	size_t accept_limit;
 };
 
 static unsigned failures;
@@ -430,15 +432,15 @@ static int test_daemon_open_client(void*opaque,const char*path){
 static int test_daemon_accept(void*opaque,int fd){
 	notification_test_daemon_transport*transport=opaque;
 	if(fd!=TEST_DAEMON_LISTEN_FD){errno=EBADF;return -1;}
-	if(transport->accepted){errno=EAGAIN;return -1;}
-	transport->accepted=true;
-	return TEST_DAEMON_CLIENT_FD;
+	if(transport->accepted>=transport->accept_limit){errno=EAGAIN;return -1;}
+	return TEST_DAEMON_CLIENT_FD+(int)transport->accepted++;
 }
 
 static ssize_t test_daemon_read(void*opaque,int fd,void*buffer,size_t length){
 	notification_test_daemon_transport*transport=opaque;
 	size_t available,amount;
-	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EBADF;return -1;}
+	if(fd<TEST_DAEMON_CLIENT_FD||(size_t)(fd-TEST_DAEMON_CLIENT_FD)>=transport->accepted){errno=EBADF;return -1;}
+	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EAGAIN;return -1;}
 	if(transport->input_offset>=transport->input_size){errno=EAGAIN;return -1;}
 	available=transport->input_size-transport->input_offset;
 	amount=length<available?length:available;
@@ -458,7 +460,8 @@ static ssize_t test_daemon_write(void*opaque,int fd,const void*buffer,size_t len
 
 static int test_daemon_close(void*opaque,int fd){
 	notification_test_daemon_transport*transport=opaque;
-	if(fd==TEST_DAEMON_CLIENT_FD)transport->client_closes++;
+	if(fd>=TEST_DAEMON_CLIENT_FD&&(size_t)(fd-TEST_DAEMON_CLIENT_FD)<transport->accepted)
+		transport->client_closes++;
 	else if(fd==TEST_DAEMON_LISTEN_FD)transport->server_closes++;
 	else{errno=EBADF;return -1;}
 	return 0;
@@ -470,7 +473,7 @@ static int test_daemon_wait(void*opaque,struct pollfd*fds,nfds_t count,int timeo
 	(void)timeout_ms;
 	for(nfds_t index=0;index<count;index++){
 		fds[index].revents=0;
-		if(fds[index].fd==TEST_DAEMON_LISTEN_FD&&!transport->accepted)
+		if(fds[index].fd==TEST_DAEMON_LISTEN_FD&&transport->accepted<transport->accept_limit)
 			fds[index].revents=POLLIN;
 		else if(fds[index].fd==TEST_DAEMON_CLIENT_FD){
 			if((fds[index].events&POLLIN)&&transport->input_offset<transport->input_size)
@@ -772,6 +775,7 @@ static void test_daemon_wait_lifecycle(void){
 	notification_close_reason close_reason;
 	memset(&test_daemon,0,sizeof(test_daemon));
 	memset(&test_daemon_transport,0,sizeof(test_daemon_transport));
+	test_daemon_transport.accept_limit=1;
 	test_window_reset(),test_daemon_now=100;
 	message.timeout_ms=10,message.flags|=NOTIFICATION_FLAG_WAIT;
 	message.action_count=1;
@@ -784,7 +788,7 @@ static void test_daemon_wait_lifecycle(void){
 	check(notification_daemon_init(&test_daemon,&config)==0&&
 		notification_daemon_open(&test_daemon)==0,
 		"wait lifecycle daemon opens its in-memory listener");
-	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon_transport.accepted,
+	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon_transport.accepted==1,
 		"wait lifecycle daemon accepts the submitting client");
 	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.model.count==1&&
 		test_daemon.clients[0].watch_id==test_daemon.model.items[0].id&&
@@ -815,6 +819,37 @@ static void test_daemon_wait_lifecycle(void){
 	check(notification_daemon_destroy(&test_daemon)==0&&
 		test_daemon_transport.server_closes==1&&test_daemon_transport.removes==1,
 		"wait lifecycle daemon releases its listener and socket path");
+}
+
+static void test_daemon_client_growth(void){
+	notification_daemon_config config={
+		.clock=&test_daemon_clock_ops,
+		.transport=&test_daemon_transport_ops,
+		.transport_opaque=&test_daemon_transport,
+		.socket_path="/tmp/test-daemon.sock",
+		.default_output=49,
+	};
+	memset(&test_daemon,0,sizeof(test_daemon));
+	memset(&test_daemon_transport,0,sizeof(test_daemon_transport));
+	test_daemon_transport.accept_limit=TEST_DAEMON_MANY_CLIENTS;
+	check(notification_daemon_init(&test_daemon,&config)==0&&
+		notification_daemon_open(&test_daemon)==0,
+		"client-growth daemon opens its in-memory listener");
+	check(notification_daemon_step(&test_daemon,0)==1&&
+		test_daemon_transport.accepted==TEST_DAEMON_MANY_CLIENTS&&
+		test_daemon.client_capacity>=TEST_DAEMON_MANY_CLIENTS&&
+		test_daemon.clients[0].fd==TEST_DAEMON_CLIENT_FD&&
+		test_daemon.clients[TEST_DAEMON_MANY_CLIENTS-1U].fd==
+			TEST_DAEMON_CLIENT_FD+(int)TEST_DAEMON_MANY_CLIENTS-1,
+		"daemon grows beyond the former sixteen-client limit without dropping connections");
+	check(notification_daemon_step(&test_daemon,0)==1&&
+		test_daemon.poll_capacity>=TEST_DAEMON_MANY_CLIENTS+1U,
+		"poll storage grows to cover every retained client");
+	check(notification_daemon_destroy(&test_daemon)==0&&
+		test_daemon_transport.client_closes==TEST_DAEMON_MANY_CLIENTS&&
+		!test_daemon.clients&&!test_daemon.poll_fds&&!test_daemon.poll_map&&
+		!test_daemon.client_capacity&&!test_daemon.poll_capacity,
+		"client-growth teardown closes every connection and releases dynamic storage");
 }
 
 static struct window_event test_close_event(notification_output*output,uint32_t type,uint32_t slot,int value){
@@ -1091,6 +1126,7 @@ int main(void){
 	test_snapshot();
 	test_partial_transport();
 	test_daemon_wait_lifecycle();
+	test_daemon_client_growth();
 	test_output_registry();
 	test_window_stack();
 	test_window_actions();

@@ -13,6 +13,7 @@ target-flags-user-notification += \
 
 target-user-notification-daemon += $(O)/user/notification/daemon-main.c.o
 target-user-notification-daemon += $(O)/user/notification/daemon.c.o
+target-user-notification-daemon += $(O)/user/notification/daemon-storage.c.o
 target-user-notification-daemon += $(O)/user/notification/window-lvgl.c.o
 target-user-notification-daemon += $(O)/user/desktop-shell/icons.c.o
 target-user-notification-daemon += $(target-user-notification-ui)
@@ -31,6 +32,7 @@ target-user += $(O)/user/notify-send.stripped.elf
 
 target-user-notification-selftest += $(O)/user/notification/tests/selftest.c.o
 target-user-notification-selftest += $(O)/user/notification/daemon.c.o
+target-user-notification-selftest += $(O)/user/notification/daemon-storage.c.o
 target-user-notification-selftest += $(O)/user/notification/window.c.o
 target-user-notification-selftest += $(target-user-notification-ui)
 target-user-notification-selftest += $(O)/user/gui/builtin.a

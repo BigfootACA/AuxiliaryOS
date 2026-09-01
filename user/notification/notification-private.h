@@ -16,8 +16,8 @@
 #include<sys/window.h>
 
 #define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
-#define NOTIFICATION_CLIENT_MAX 16U
-#define NOTIFICATION_POLL_MAX (1U+NOTIFICATION_CLIENT_MAX+NOTIFICATION_QUEUE_MAX)
+#define NOTIFICATION_CLIENT_INITIAL_CAPACITY 16U
+#define NOTIFICATION_LISTEN_BACKLOG 16U
 #define NOTIFICATION_CARD_HEIGHT 108U
 #define NOTIFICATION_WINDOW_WIDTH 360U
 #define NOTIFICATION_WINDOW_MARGIN 12U
@@ -159,10 +159,12 @@ struct notification_daemon_config{
 
 struct notification_daemon{
 	notification_model model;
-	notification_connection clients[NOTIFICATION_CLIENT_MAX];
-	struct pollfd poll_fds[NOTIFICATION_POLL_MAX];
-	notification_poll_map poll_map[NOTIFICATION_POLL_MAX];
+	notification_connection*clients;
+	struct pollfd*poll_fds;
+	notification_poll_map*poll_map;
 	notification_output**outputs;
+	size_t client_capacity;
+	size_t poll_capacity;
 	size_t output_count;
 	size_t output_capacity;
 	const notification_clock_ops*clock;
@@ -277,6 +279,8 @@ extern int notification_daemon_step(notification_daemon*daemon,int timeout_ms);
 extern int notification_daemon_activate(
 	notification_daemon*daemon,uint32_t id,uint32_t action_index
 );
+extern notification_connection*notification_connection_acquire(notification_daemon*daemon);
+extern int notification_poll_build(notification_daemon*daemon,size_t*result);
 extern int notification_daemon_destroy(notification_daemon*daemon);
 
 #endif
