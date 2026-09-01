@@ -3,6 +3,8 @@
 #include"../settings-private.h"
 #include"../preferences.h"
 #include"../navigation.h"
+#include"../menu.h"
+#include"../live-information.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -123,6 +125,59 @@ static void test_menu_navigation(void){
 		settings_menu_edge(NULL,3,false)==SETTINGS_MENU_NO_SELECTION&&
 		settings_menu_move(selectable,0,0U,true)==SETTINGS_MENU_NO_SELECTION,
 		"settings menu navigation reports menus without selectable rows");
+}
+
+static void menu_action(void*user){
+	(void)user;
+}
+
+static void test_dynamic_menu(void){
+	settings_menu menu;
+	char label[32];
+	settings_row_menu_init(&menu);
+	for(size_t index=0;index<80U;index++){
+		snprintf(label,sizeof(label),"Row %zu",index);
+		check(settings_row_menu_add(
+			&menu,label,index%3U?menu_action:NULL,(void*)index
+		)==0,"settings menu accepts another dynamic row");
+	}
+	check(menu.count==80U&&menu.capacity>=menu.count&&!strcmp(menu.rows[79].text,"Row 79"),
+		"settings menu grows beyond the former sixteen-row limit");
+	check(settings_row_menu_normalize(&menu)&&menu.focused==1U,
+		"settings menu focuses its first actionable row");
+	check(settings_row_menu_edge(&menu,true)&&menu.focused==79U&&
+		settings_row_menu_ensure_visible(&menu,8U)&&menu.first_visible==72U,
+		"settings menu keeps the keyboard focus inside its visible viewport");
+	check(settings_row_menu_scroll(&menu,-5,8U)&&menu.first_visible==67U,
+		"settings menu scrolls backward without changing selection");
+	settings_row_menu_reset(&menu);
+	check(!menu.count&&menu.capacity>=80U&&!menu.rows[0].text,
+		"settings menu reset retains allocation while releasing row labels");
+	for(size_t index=0;index<80U;index++){
+		snprintf(label,sizeof(label),"Again %zu",index);
+		check(settings_row_menu_add(
+			&menu,label,index%3U?menu_action:NULL,(void*)index
+		)==0,"settings menu rebuild accepts another row");
+	}
+	check(menu.focused==79U&&!strcmp(menu.rows[79].text,"Again 79"),
+		"settings menu restores focus by action identity after a rebuild");
+	settings_row_menu_destroy(&menu);
+	check(!menu.rows&&!menu.count&&!menu.capacity&&menu.focused==SETTINGS_MENU_NO_SELECTION,
+		"settings menu destruction releases all dynamic storage");
+}
+
+static void test_dynamic_information_storage(void){
+	settings_network_info info={0};
+	check(settings_network_info_reserve(&info,80U)==0&&info.capacity>=80U,
+		"settings network storage grows beyond the former sixteen-interface limit");
+	info.count=80U;
+	for(size_t index=0;index<info.count;index++)info.interfaces[index].index=(unsigned)index+1U;
+	settings_network_info_reset(&info);
+	check(!info.count&&info.capacity>=80U&&!info.interfaces[79].index,
+		"settings network reset retains capacity and clears previous records");
+	settings_network_info_destroy(&info);
+	check(!info.interfaces&&!info.count&&!info.capacity,
+		"settings network destruction releases dynamic records");
 }
 
 static void test_preferences_commit(void){
@@ -399,6 +454,51 @@ static const settings_backend_ops mock_backend={
 	.network=mock_network,
 	.system=mock_system,
 };
+
+static void mock_live_reset(void*opaque){
+	settings_row_menu_reset(opaque);
+}
+
+static void mock_live_back(void*opaque){
+	(void)opaque;
+}
+
+static void test_live_information(void){
+	settings_live_information information;
+	settings_menu menu;
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.flags=WINDOW_EVENT_HAS_SOURCE,
+		.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={
+			.source_kind=WINDOW_INPUT_SOURCE_MOUSE,
+			.source_bustype=3,
+			.source_vendor=0x1234,
+			.source_product=0x5678,
+		},
+	};
+	settings_row_menu_init(&menu);
+	check(settings_live_information_init(
+		&information,&menu,&mock_backend,mock_live_reset,&menu,mock_live_back,NULL
+	)==0,"live settings information initializes with an owned dynamic model");
+	settings_live_information_show_network(&information);
+	check(information.model.network_valid&&information.model.network.count==1&&
+		menu.count==4U&&strstr(menu.rows[2].text,"eth0")&&strstr(menu.rows[3].text,"10.0.2.15"),
+		"published settings network page shows complete interface details");
+	settings_live_information_show_system(&information);
+	check(information.model.system_valid&&menu.count==9U&&
+		strstr(menu.rows[2].text,"AuxiliaryOS")&&strstr(menu.rows[8].text,"Memory"),
+		"published settings system page shows operating system and resource details");
+	settings_live_information_show_input(&information);
+	check(menu.count==4U&&settings_live_information_observe(&information,&event)==1&&
+		information.model.input_source_count==1U&&menu.count==5U&&
+		strstr(menu.rows[3].text,"Mouse"),
+		"published settings input page grows when a new directed source appears");
+	settings_live_information_destroy(&information);
+	settings_row_menu_destroy(&menu);
+	check(!information.model.input_sources&&!menu.rows,
+		"published settings information releases model and menu storage");
+}
 
 static void mock_window_reset(void){
 	memset(&window_mock,0,sizeof(window_mock));
@@ -703,11 +803,14 @@ static void test_window_lifecycle(void){
 int main(void){
 	test_preferences_wm_socket();
 	test_menu_navigation();
+	test_dynamic_menu();
+	test_dynamic_information_storage();
 	test_preferences_commit();
 	test_idle_lock_preferences();
 	test_pin_entry();
 	test_cutout_entry();
 	test_model();
+	test_live_information();
 	test_layout_and_events();
 	test_output_indices();
 	test_window_lifecycle();

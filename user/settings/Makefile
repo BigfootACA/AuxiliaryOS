@@ -19,7 +19,6 @@ target-user-settings += $(O)/user/settings/model.c.o
 target-user-settings += $(O)/user/settings/storage.c.o
 target-user-settings += $(O)/user/settings/backend-posix.c.o
 target-user-settings += $(O)/user/settings/preferences.c.o
-target-user-settings += $(O)/user/settings/navigation.c.o
 target-user-settings += $(O)/user/settings/menu.c.o
 target-user-settings += $(O)/user/settings/live-information.c.o
 target-user-settings += $(O)/user/libgui.so
