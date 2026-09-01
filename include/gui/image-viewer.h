@@ -137,6 +137,7 @@ extern int gui_image_viewer_set_files(
 );
 extern int gui_image_viewer_load_current(gui_image_viewer*viewer);
 extern int gui_image_viewer_load_index(gui_image_viewer*viewer,size_t index);
+extern int gui_image_viewer_open_path(gui_image_viewer*viewer,const char*path);
 extern int gui_image_viewer_dispatch(
 	gui_image_viewer*viewer,gui_image_viewer_action action,
 	uint32_t width,uint32_t height

@@ -11,6 +11,43 @@ static const uint8_t model_image[]={
 static image_viewer_test_backend model_backend;
 static gui_image_viewer model_viewer;
 
+static void test_transactional_open(void){
+	const char*paths[]={"first.ppm","second.ppm"};
+	image_viewer_test_backend*backend=&model_backend;
+	gui_image_viewer*viewer=&model_viewer;
+	gui_color*visible;
+	*backend=(image_viewer_test_backend){
+		.data=model_image,
+		.length=sizeof(model_image),
+	};
+	image_viewer_test_check(gui_image_viewer_init(
+		viewer,&image_viewer_test_backend_ops,backend
+	)==0&&gui_image_viewer_set_files(viewer,paths,2,0)==0&&
+		gui_image_viewer_load_current(viewer)>0,
+		"transactional open fixture loads its initial image and navigation list");
+	visible=viewer->image.pixels;
+	backend->error=EACCES,backend->error_path="denied.ppm";
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_open_path(viewer,"denied.ppm")<0&&
+		errno==EACCES&&viewer->image.pixels==visible&&viewer->path_count==2&&
+		viewer->current==0&&!strcmp(viewer->path,"first.ppm")&&
+		!strcmp(viewer->paths[1],"second.ppm"),
+		"a failed direct open preserves the visible image and complete navigation state");
+	backend->error=0,viewer->rotation=270;
+	image_viewer_test_check(gui_image_viewer_open_path(viewer,"opened.ppm")>0&&
+		viewer->path_count==1&&viewer->current==0&&viewer->rotation==270&&
+		!strcmp(viewer->path,"opened.ppm")&&
+		!strcmp(viewer->paths[0],"opened.ppm")&&viewer->image.pixels,
+		"a successful direct open atomically installs one owned path and preserves view state");
+	visible=viewer->image.pixels;
+	errno=0;
+	image_viewer_test_check(gui_image_viewer_open_path(viewer,"")<0&&
+		errno==EINVAL&&viewer->image.pixels==visible&&viewer->path_count==1&&
+		!strcmp(viewer->path,"opened.ppm"),
+		"invalid direct-open input reports an error without discarding the loaded image");
+	gui_image_viewer_destroy(viewer);
+}
+
 static void test_file_model(void){
 	const char*paths[]={"first.ppm","broken.ppm","third.ppm"};
 	image_viewer_test_backend*backend=&model_backend;
@@ -139,6 +176,7 @@ static void test_model_bounds(void){
 }
 
 void image_viewer_model_selftest(void){
+	test_transactional_open();
 	test_file_model();
 	test_geometry_and_actions();
 	test_model_bounds();

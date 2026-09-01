@@ -85,43 +85,88 @@ fail:
 	return -1;
 }
 
-int gui_image_viewer_load_index(gui_image_viewer*viewer,size_t index){
-	gui_image_viewer_image decoded={0};
+static int image_viewer_decode_path(
+	gui_image_viewer*viewer,const char*path,gui_image_viewer_image*decoded
+){
 	uint8_t*data=NULL;
 	size_t length=0;
-	char status[GUI_IMAGE_VIEWER_STATUS_MAX];
 	int saved;
-	if(!viewer||!viewer->backend||index>=viewer->path_count){errno=EINVAL;return -1;}
+	if(!viewer||!viewer->backend||!path||!decoded){errno=EINVAL;return -1;}
 	if(viewer->backend->load(
-		viewer->backend_opaque,viewer->paths[index],&data,&length,
+		viewer->backend_opaque,path,&data,&length,
 		GUI_IMAGE_VIEWER_FILE_MAX
 	)<0){saved=errno?:EIO;goto fail;}
 	if(length>GUI_IMAGE_VIEWER_FILE_MAX||(!data&&length)){
 		saved=length>GUI_IMAGE_VIEWER_FILE_MAX?EFBIG:EINVAL;
 		goto fail;
 	}
-	if(gui_image_viewer_decode(data,length,&decoded)<0){saved=errno?:EILSEQ;goto fail;}
+	if(gui_image_viewer_decode(data,length,decoded)<0){saved=errno?:EILSEQ;goto fail;}
 	free(data);
-	gui_image_viewer_image_destroy(&viewer->image);
-	viewer->image=decoded,viewer->current=index;
-	strlcpy(viewer->path,viewer->paths[index],sizeof(viewer->path));
-	viewer->pan_x=viewer->pan_y=0;
-	snprintf(status,sizeof(status),"%s  %u x %u",
-		gui_image_viewer_format_name(viewer->image.format),
-		viewer->image.width,viewer->image.height);
-	image_viewer_set_status(viewer,status,0);
-	return 1;
+	return 0;
 fail:
 	free(data);
-	gui_image_viewer_image_destroy(&decoded);
+	gui_image_viewer_image_destroy(decoded);
 	image_viewer_set_operation_error(viewer,"Open image",saved);
 	errno=saved;
 	return -1;
 }
 
+static void image_viewer_commit_image(
+	gui_image_viewer*viewer,gui_image_viewer_image*decoded,
+	const char*path,size_t index
+){
+	char status[GUI_IMAGE_VIEWER_STATUS_MAX];
+	gui_image_viewer_image_destroy(&viewer->image);
+	viewer->image=*decoded,*decoded=(gui_image_viewer_image){0};
+	viewer->current=index;
+	strlcpy(viewer->path,path,sizeof(viewer->path));
+	viewer->pan_x=viewer->pan_y=0;
+	snprintf(status,sizeof(status),"%s  %u x %u",
+		gui_image_viewer_format_name(viewer->image.format),
+		viewer->image.width,viewer->image.height);
+	image_viewer_set_status(viewer,status,0);
+}
+
+int gui_image_viewer_load_index(gui_image_viewer*viewer,size_t index){
+	gui_image_viewer_image decoded={0};
+	if(!viewer||!viewer->backend||index>=viewer->path_count){errno=EINVAL;return -1;}
+	if(image_viewer_decode_path(viewer,viewer->paths[index],&decoded)<0)return -1;
+	image_viewer_commit_image(viewer,&decoded,viewer->paths[index],index);
+	return 1;
+}
+
 int gui_image_viewer_load_current(gui_image_viewer*viewer){
 	if(!viewer||!viewer->path_count){errno=ENOENT;return -1;}
 	return gui_image_viewer_load_index(viewer,viewer->current);
+}
+
+int gui_image_viewer_open_path(gui_image_viewer*viewer,const char*path){
+	gui_image_viewer_image decoded={0};
+	char**paths=NULL;
+	int saved;
+	if(!viewer||!path||!path[0]){saved=EINVAL;goto fail;}
+	if(strnlen(path,GUI_IMAGE_VIEWER_PATH_MAX)>=GUI_IMAGE_VIEWER_PATH_MAX){
+		saved=ENAMETOOLONG;
+		goto fail;
+	}
+	if(!(paths=calloc(1,sizeof(*paths)))||!(paths[0]=strdup(path))){
+		saved=errno?:ENOMEM;
+		goto fail;
+	}
+	if(image_viewer_decode_path(viewer,path,&decoded)<0){
+		saved=errno;
+		goto fail;
+	}
+	image_viewer_paths_destroy(viewer);
+	viewer->paths=paths,viewer->path_count=1,viewer->current=0;
+	image_viewer_commit_image(viewer,&decoded,viewer->paths[0],0);
+	return 1;
+fail:
+	if(paths){free(paths[0]);free(paths);}
+	gui_image_viewer_image_destroy(&decoded);
+	if(viewer)image_viewer_set_operation_error(viewer,"Open image",saved);
+	errno=saved;
+	return -1;
 }
 
 static void image_viewer_rotated_size(
