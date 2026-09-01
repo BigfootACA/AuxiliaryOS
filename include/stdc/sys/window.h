@@ -50,6 +50,7 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_CLIPBOARD  UINT32_C(0x00000400)
 #define WINDOW_FEATURE_ACCESSIBILITY UINT32_C(0x00000800)
 #define WINDOW_FEATURE_BLIT2D        UINT32_C(0x00001000)
+#define WINDOW_FEATURE_MANAGER_SNAPSHOT UINT32_C(0x00002000)
 
 #define WINDOW_CREATE_VISIBLE  UINT32_C(0x00000001)
 #define WINDOW_CREATE_NO_INPUT UINT32_C(0x00000002)
@@ -113,6 +114,10 @@ enum window_pixel_format{
 #define WINDOW_MANAGER_INJECT_KEY  9U
 
 #define WINDOW_MANAGER_ACTIVATE_DESKTOP UINT32_C(0x00000001)
+
+#define WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH  512U
+#define WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT 512U
+#define WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS UINT32_C(262144)
 
 #define WINDOW_SELECTION_CLIPBOARD 1U
 
@@ -374,6 +379,23 @@ struct window_ioctl_manager_action{
 	__u64 reserved[2];
 };
 
+struct window_ioctl_manager_snapshot{
+	__u32 version;
+	__u32 flags;
+	__u32 id;
+	__u32 format;
+	__u32 width;
+	__u32 height;
+	__u32 stride;
+	__u32 reserved0;
+	__aligned_u64 data;
+	__aligned_u64 capacity;
+	__aligned_u64 copied;
+	__aligned_u64 frame;
+	__aligned_u64 generation;
+	__aligned_u64 reserved[3];
+};
+
 struct window_ioctl_clipboard_set{
 	__u32 version;
 	__u32 flags;
@@ -602,6 +624,7 @@ struct window_event{
 #define WINDOW_IOC_MANAGER_STATUS  _IOR(WINDOW_IOC_MAGIC,0x22,struct window_ioctl_manager)
 #define WINDOW_IOC_MANAGER_WINDOW  _IOWR(WINDOW_IOC_MAGIC,0x23,struct window_ioctl_window)
 #define WINDOW_IOC_MANAGER_ACTION  _IOW(WINDOW_IOC_MAGIC,0x24,struct window_ioctl_manager_action)
+#define WINDOW_IOC_MANAGER_SNAPSHOT _IOWR(WINDOW_IOC_MAGIC,0x25,struct window_ioctl_manager_snapshot)
 #define WINDOW_IOC_CLIPBOARD_SET   _IOWR(WINDOW_IOC_MAGIC,0x30,struct window_ioctl_clipboard_set)
 #define WINDOW_IOC_CLIPBOARD_QUERY _IOWR(WINDOW_IOC_MAGIC,0x31,struct window_ioctl_clipboard_status)
 #define WINDOW_IOC_CLIPBOARD_READ  _IOWR(WINDOW_IOC_MAGIC,0x32,struct window_ioctl_clipboard_read)

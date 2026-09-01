@@ -89,6 +89,10 @@ extern int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
 	size_t stride,const area*dirty
 );
+extern int window_surface_snapshot(
+	window*win,void*buffer,size_t buffer_size,size_t width,size_t height,
+	size_t stride,color_format format,uint64_t*frame
+);
 extern int window_surfaces_prepare(window_compositor*compositor,window***windows,size_t*count);
 extern void window_surfaces_finish(window**windows,size_t count,bool committed);
 

@@ -233,6 +233,95 @@ int window_surface_upload(
 	return r;
 }
 
+static bool window_surface_format_has_alpha(color_format format){
+	switch(format){
+	case FORMAT_RGB565:case FORMAT_BGR565:
+	case FORMAT_RGB888:case FORMAT_BGR888:return false;
+	default:return true;
+	}
+}
+
+int window_surface_snapshot(
+	window*win,void*buffer,size_t buffer_size,size_t width,size_t height,
+	size_t stride,color_format format,uint64_t*frame
+){
+	color_convertor_arg alpha={.add_alpha=true,.alpha=UINT8_MAX};
+	color_convertor_arg*argument=NULL;
+	const uint8_t*source_buffer=NULL;
+	uint8_t*converted=NULL;
+	color_format source_format=FORMAT_NONE;
+	size_t source_width=0,source_height=0,source_stride=0,source_buffer_size=0;
+	size_t source_required,output_bytes,row_size,required;
+	uint64_t captured_frame=0;
+	uintn_t flags;
+	bool flushing=false;
+	int r=0;
+	if(unlikely(!win||!buffer||!width||!height||!stride))RET(EINVAL);
+	output_bytes=color_format_bytes(format);
+	if(unlikely(!output_bytes||width>SIZE_MAX/output_bytes))RET(EINVAL);
+	row_size=width*output_bytes;
+	if(unlikely(stride<row_size||height>SIZE_MAX/stride))RET(EOVERFLOW);
+	required=height*stride;
+	if(unlikely(buffer_size<required))RET(ENOSPC);
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else{
+		win->content.flushing=true;
+		flushing=true;
+		source_buffer=win->content.buffer;
+		source_width=win->content.width;
+		source_height=win->content.height;
+		source_stride=win->content.stride;
+		source_buffer_size=win->content.buffer_size;
+		source_format=win->content.format;
+		captured_frame=win->content.frame;
+	}
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)goto out;
+	if(unlikely(!source_buffer||!source_width||!source_height||
+		source_width>SIZE_MAX/output_bytes)){
+		r=EINVAL;
+		goto release;
+	}
+	if((r=screen_required_size(
+		source_width,source_height,source_stride,source_format,&source_required
+	))!=0)goto release;
+	if(unlikely(source_required>source_buffer_size)){
+		r=EFAULT;
+		goto release;
+	}
+	converted=malloc(source_width*output_bytes);
+	if(unlikely(!converted)){
+		r=ENOMEM;
+		goto release;
+	}
+	if(!window_surface_format_has_alpha(source_format))argument=&alpha;
+	for(size_t y=0;y<height&&!r;y++){
+		size_t source_y=(size_t)(((uint128_t)y*source_height)/height);
+		const uint8_t*source=source_buffer+source_y*source_stride;
+		uint8_t*destination=(uint8_t*)buffer+y*stride;
+		r=color_convert(
+			source_width,1,source_format,source,
+			format,converted,argument
+		);
+		if(r)break;
+		for(size_t x=0;x<width;x++){
+			size_t source_x=(size_t)(((uint128_t)x*source_width)/width);
+			memcpy(destination+x*output_bytes,converted+source_x*output_bytes,output_bytes);
+		}
+	}
+	if(!r&&frame)*frame=captured_frame;
+release:
+	if(flushing){
+		flags=spinlock_lock_irqsave(&win->content.lock);
+		win->content.flushing=false;
+		spinlock_unlock_irqrestore(&win->content.lock,flags);
+	}
+out:
+	free(converted);
+	return r;
+}
+
 screen*window_get_screen(window*win){
 	screen*scr=NULL;
 	uintn_t flags;

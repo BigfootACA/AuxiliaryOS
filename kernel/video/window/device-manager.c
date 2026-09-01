@@ -12,6 +12,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/core/spinlock.h>
@@ -21,11 +22,13 @@
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
+#include"window-private.h"
 
 _Static_assert(sizeof(struct window_ioctl_title)==72,"window title ABI");
 _Static_assert(sizeof(struct window_ioctl_manager)==48,"window manager ABI");
 _Static_assert(sizeof(struct window_ioctl_window)==144,"window query ABI");
 _Static_assert(sizeof(struct window_ioctl_manager_action)==64,"window manager action ABI");
+_Static_assert(sizeof(struct window_ioctl_manager_snapshot)==96,"window manager snapshot ABI");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
 
 static int window_manager_copy_from(
@@ -477,6 +480,70 @@ out:
 	return r;
 }
 
+static int window_manager_snapshot(
+	window_file*opened,uint64_t value,mm_struct*mm
+){
+	struct window_ioctl_manager_snapshot request;
+	window_file*target=NULL;
+	color_format format;
+	void*buffer=NULL;
+	uint64_t generation=0,frame=0;
+	size_t bytes,stride,size;
+	bool locked=false;
+	int r;
+	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.reserved0||
+		request.copied||request.frame||request.reserved[0]||request.reserved[1]||request.reserved[2]||
+		!request.id||request.id==WINDOW_UAPI_ID_AUTO||!request.width||!request.height||!request.data)RET(EINVAL);
+	if(request.width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
+		request.height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)request.width*request.height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)RET(E2BIG);
+	CHKRET(window_manager_require(opened));
+	switch(request.format){
+	case WINDOW_FORMAT_RGB565:format=FORMAT_RGB565;break;
+	case WINDOW_FORMAT_BGR565:format=FORMAT_BGR565;break;
+	case WINDOW_FORMAT_RGB888:format=FORMAT_RGB888;break;
+	case WINDOW_FORMAT_BGR888:format=FORMAT_BGR888;break;
+	case WINDOW_FORMAT_ARGB8888:format=FORMAT_ARGB8888;break;
+	case WINDOW_FORMAT_ABGR8888:format=FORMAT_ABGR8888;break;
+	case WINDOW_FORMAT_BGRA8888:format=FORMAT_BGRA8888;break;
+	case WINDOW_FORMAT_RGBA8888:format=FORMAT_RGBA8888;break;
+	default:RET(ENOTSUP);
+	}
+	bytes=color_format_bytes(format);
+	if(!bytes||request.width>SIZE_MAX/bytes)RET(EOVERFLOW);
+	stride=(size_t)request.width*bytes;
+	if(request.height>SIZE_MAX/stride)RET(EOVERFLOW);
+	size=(size_t)request.height*stride;
+	if(request.capacity<size)RET(ENOSPC);
+	if(!(buffer=malloc(size)))RET(ENOMEM);
+	if((r=window_manager_get_target(
+		opened,request.id,request.generation,&target,&generation,NULL
+	))!=0)goto out;
+	if(target!=opened){
+		if((r=mutex_lock(&target->control_lock))!=0)goto out_target;
+		locked=true;
+	}
+	if(target->closing||!target->has_window||!target->win)r=ENOENT;
+	else r=window_surface_snapshot(
+		target->win,buffer,size,request.width,request.height,
+		stride,format,&frame
+	);
+	if(!r&&(r=window_manager_copy_to(mm,request.data,buffer,size))==0){
+		request.stride=(uint32_t)stride;
+		request.copied=size;
+		request.frame=frame;
+		request.generation=generation;
+		r=window_manager_copy_to(mm,value,&request,sizeof(request));
+	}
+	if(locked)mutex_unlock(&target->control_lock);
+out_target:
+	window_file_event_put(target);
+out:
+	free(buffer);
+	return r;
+}
+
 static int window_manager_set_title(
 	window_file*opened,uint64_t value,mm_struct*mm
 ){
@@ -501,6 +568,7 @@ int window_device_manager_ioctl(
 		case WINDOW_IOC_MANAGER_STATUS:return window_manager_status(opened,value,mm);
 		case WINDOW_IOC_MANAGER_WINDOW:return window_manager_window(opened,value,mm);
 		case WINDOW_IOC_MANAGER_ACTION:return window_manager_action(opened,value,mm);
+		case WINDOW_IOC_MANAGER_SNAPSHOT:return window_manager_snapshot(opened,value,mm);
 		default:RET(ENOTTY);
 	}
 }

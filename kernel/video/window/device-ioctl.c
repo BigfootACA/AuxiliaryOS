@@ -365,7 +365,7 @@ int window_device_ioctl(
 					WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_INPUT|
 					WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 					WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
-					WINDOW_FEATURE_BLIT2D,
+					WINDOW_FEATURE_BLIT2D|WINDOW_FEATURE_MANAGER_SNAPSHOT,
 				.output_index=opened->device->index,
 			};
 			display_mode mode;
@@ -536,6 +536,7 @@ int window_device_ioctl(
 		case WINDOW_IOC_MANAGER_STATUS:
 		case WINDOW_IOC_MANAGER_WINDOW:
 		case WINDOW_IOC_MANAGER_ACTION:
+		case WINDOW_IOC_MANAGER_SNAPSHOT:
 			r=window_device_manager_ioctl(opened,action,value,mm);
 			break;
 		case WINDOW_IOC_CLIPBOARD_SET:

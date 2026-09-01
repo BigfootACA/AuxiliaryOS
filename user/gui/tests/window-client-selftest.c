@@ -29,6 +29,7 @@ struct window_mock{
 	struct window_ioctl_position last_position;
 	struct window_ioctl_desktop last_desktop;
 	struct window_ioctl_manager_action last_manager_action;
+	struct window_ioctl_manager_snapshot last_manager_snapshot;
 	char title[WINDOW_TITLE_MAX];
 	uint8_t clipboard[128];
 	size_t clipboard_length;
@@ -271,7 +272,8 @@ static int mock_ioctl(
 				.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
-						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
+						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
+						WINDOW_FEATURE_MANAGER_SNAPSHOT,
 				.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 				.width=1920,
@@ -356,6 +358,18 @@ static int mock_ioctl(
 			case WINDOW_IOC_MANAGER_ACTION:
 				state->last_manager_action=*(struct window_ioctl_manager_action*)value;
 				return 0;
+			case WINDOW_IOC_MANAGER_SNAPSHOT:{
+				struct window_ioctl_manager_snapshot*snapshot=value;
+				size_t size=(size_t)snapshot->width*snapshot->height*4U;
+				state->last_manager_snapshot=*snapshot;
+				if(snapshot->format!=WINDOW_FORMAT_BGRA8888||snapshot->capacity<size){errno=EINVAL;return -1;}
+				memset((void*)(uintptr_t)snapshot->data,0x5a,size);
+				snapshot->stride=snapshot->width*4U;
+				snapshot->copied=size;
+				snapshot->frame=91;
+				snapshot->generation=13;
+				return 0;
+			}
 			case WINDOW_IOC_CLIPBOARD_SET:return mock_clipboard_set(state,value);
 			case WINDOW_IOC_CLIPBOARD_QUERY:return mock_clipboard_query(state,value);
 			case WINDOW_IOC_CLIPBOARD_READ:return mock_clipboard_read(state,value);
@@ -588,7 +602,9 @@ static void test_clipboard(gui_window_client*client){
 
 static void test_manager(gui_window_client*client){
 	struct window_ioctl_manager status={0};
+	struct window_ioctl_manager_snapshot snapshot={0};
 	struct window_ioctl_window window={0};
+	uint8_t pixels[4U*3U*2U]={0};
 	check(gui_window_client_set_title(client,"Desktop Shell")==0&&
 		!strcmp(mock.title,"Desktop Shell"),"title wrapper submits a bounded application title");
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
@@ -602,6 +618,11 @@ static void test_manager(gui_window_client*client){
 	check(gui_window_client_manager_window(
 		client,WINDOW_QUERY_BY_ID,0,52,0,&window
 	)==0&&window.index==2&&window.id==52,"manager lookup by id returns the authoritative list index");
+	check(gui_window_client_manager_snapshot(
+		client,52,0,3,2,WINDOW_FORMAT_BGRA8888,pixels,sizeof(pixels),&snapshot
+	)==0&&snapshot.stride==12&&snapshot.copied==sizeof(pixels)&&snapshot.frame==91&&
+		pixels[0]==0x5a&&mock.last_manager_snapshot.id==52,
+		"manager snapshot copies a bounded generation-stamped BGRA preview");
 	check(gui_window_client_manager_activate(client,52,true,41)==0&&
 		mock.last_manager_action.action==WINDOW_MANAGER_ACTIVATE&&
 		mock.last_manager_action.value==WINDOW_MANAGER_ACTIVATE_DESKTOP&&

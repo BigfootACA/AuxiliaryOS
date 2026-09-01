@@ -716,6 +716,57 @@ int gui_window_client_manager_action(
 	return gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_ACTION,&request);
 }
 
+int gui_window_client_manager_snapshot(
+	gui_window_client*client,uint32_t id,uint64_t generation,
+	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
+	struct window_ioctl_manager_snapshot*result
+){
+	struct window_ioctl_manager_snapshot request={
+		.version=WINDOW_ABI_VERSION,
+		.id=id,
+		.format=format,
+		.width=width,
+		.height=height,
+		.data=(uintptr_t)buffer,
+		.capacity=capacity,
+		.generation=generation,
+	};
+	uint64_t expected;
+	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height||!buffer){errno=EINVAL;return -1;}
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){errno=E2BIG;return -1;}
+	switch(format){
+	case WINDOW_FORMAT_RGB565:case WINDOW_FORMAT_BGR565:
+		expected=(uint64_t)width*height*2U;
+		break;
+	case WINDOW_FORMAT_RGB888:case WINDOW_FORMAT_BGR888:
+		expected=(uint64_t)width*height*3U;
+		break;
+	case WINDOW_FORMAT_ARGB8888:case WINDOW_FORMAT_ABGR8888:
+	case WINDOW_FORMAT_BGRA8888:case WINDOW_FORMAT_RGBA8888:
+		expected=(uint64_t)width*height*4U;
+		break;
+	default:errno=ENOTSUP;return -1;
+	}
+	if(expected>capacity){errno=ENOSPC;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_MANAGER_SNAPSHOT)){
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_SNAPSHOT,&request)<0)return -1;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.id!=id||
+		request.format!=format||request.width!=width||request.height!=height||
+		request.stride!=expected/height||request.data!=(uintptr_t)buffer||
+		request.capacity!=capacity||request.copied!=expected||
+		request.reserved0||request.reserved[0]||request.reserved[1]||request.reserved[2]){
+		errno=EPROTO;
+		return -1;
+	}
+	if(result)*result=request;
+	return 0;
+}
+
 int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
 ){

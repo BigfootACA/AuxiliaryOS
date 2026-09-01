@@ -66,6 +66,7 @@ extern void test_display_primary_scanout(void);
 extern void test_display_software_layers(void);
 extern void test_drawing(void);
 extern void test_window_compositor(void);
+extern void test_window_snapshot(void);
 extern void test_window_borders(void);
 extern void test_window_dynamic_layers(void);
 extern void test_window_desktops(void);
