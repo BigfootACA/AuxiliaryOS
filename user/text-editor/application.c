@@ -75,6 +75,18 @@ static int text_editor_submit_prompt(gui_text_editor*editor){
 	return -1;
 }
 
+static int text_editor_submit_replace_all(gui_text_editor*editor){
+	size_t count;
+	int result;
+	if(editor->mode!=GUI_TEXT_EDITOR_MODE_REPLACE_WITH){errno=EINVAL;return -1;}
+	result=gui_text_editor_replace_all(
+		editor,text_editor_find_text(editor),editor->find_length,
+		editor->prompt.text,editor->prompt.length,&count
+	);
+	editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
+	return text_editor_dispatch_result(editor,"replace all",result);
+}
+
 static int text_editor_confirm_save(gui_text_editor*editor){
 	int result;
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){errno=EINVAL;return -1;}
@@ -211,6 +223,8 @@ int text_editor_activate_control(
 			return text_editor_confirm_save(editor);
 		return text_editor_submit_prompt(editor);
 	case TEXT_EDITOR_POINTER_DIALOG_SECONDARY:
+		if(editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH)
+			return text_editor_submit_replace_all(editor);
 		if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){errno=EINVAL;return -1;}
 		return gui_text_editor_dispatch(
 			editor,GUI_TEXT_EDITOR_ACTION_CONFIRM_DISCARD,NULL

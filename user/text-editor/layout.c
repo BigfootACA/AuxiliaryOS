@@ -153,6 +153,19 @@ const char*text_editor_dialog_primary_label(gui_text_editor_mode mode){
 	return "";
 }
 
+const char*text_editor_dialog_secondary_label(gui_text_editor_mode mode){
+	switch(mode){
+	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:return "Replace all";
+	case GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:return "Discard";
+	case GUI_TEXT_EDITOR_MODE_EDIT:
+	case GUI_TEXT_EDITOR_MODE_OPEN:
+	case GUI_TEXT_EDITOR_MODE_SAVE_AS:
+	case GUI_TEXT_EDITOR_MODE_FIND:
+	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:return "";
+	}
+	return "";
+}
+
 static void text_editor_layout_regions(
 	const gui_rect*frame,text_editor_layout*layout
 ){
@@ -224,7 +237,8 @@ static void text_editor_layout_dialog(
 ){
 	uint32_t width=text_editor_subtract(layout->frame.width,TEXT_EDITOR_DIALOG_MARGIN*2U);
 	uint32_t height=text_editor_subtract(layout->frame.height,TEXT_EDITOR_DIALOG_MARGIN*2U);
-	uint32_t count=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD?3U:2U;
+	uint32_t count=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD||
+		editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH?3U:2U;
 	uint32_t available,button_width;
 	if(width>520U)width=520U;
 	if(height>TEXT_EDITOR_DIALOG_HEIGHT)height=TEXT_EDITOR_DIALOG_HEIGHT;
@@ -301,7 +315,8 @@ text_editor_pointer_target text_editor_layout_hit(
 		return TEXT_EDITOR_POINTER_PROMPT_FIELD;
 	if(text_editor_rect_contains(&layout->dialog_primary,x,y))
 		return TEXT_EDITOR_POINTER_DIALOG_PRIMARY;
-	if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+	if((editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD||
+		editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH)&&
 		text_editor_rect_contains(&layout->dialog_secondary,x,y))
 		return TEXT_EDITOR_POINTER_DIALOG_SECONDARY;
 	if(text_editor_rect_contains(&layout->dialog_cancel,x,y))

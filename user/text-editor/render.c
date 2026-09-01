@@ -321,6 +321,9 @@ static int text_editor_draw_prompt(
 	if(text_editor_draw_button(
 		canvas,font,theme,&layout->dialog_cancel,"Cancel",false
 	)<0)return -1;
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH&&text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_secondary,"All",false
+	)<0)return -1;
 	return text_editor_draw_button(
 		canvas,font,theme,&layout->dialog_primary,primary,true
 	);

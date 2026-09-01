@@ -129,6 +129,7 @@ extern void text_editor_context_menu_open(
 extern void text_editor_context_menu_close(gui_text_editor*editor);
 extern const char*text_editor_prompt_label(gui_text_editor_mode mode);
 extern const char*text_editor_dialog_primary_label(gui_text_editor_mode mode);
+extern const char*text_editor_dialog_secondary_label(gui_text_editor_mode mode);
 extern int text_editor_layout_build(
 	const gui_text_editor*editor,const gui_rect*frame,
 	const gui_font*font,text_editor_layout*layout

@@ -139,6 +139,8 @@ static int text_editor_prompt_key(
 	if(code==KEY_ENTER||code==KEY_KPENTER)return text_editor_activate_control(
 		editor,TEXT_EDITOR_POINTER_DIALOG_PRIMARY
 	);
+	if(editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH&&editor->alt_pressed&&code==KEY_A)
+		return text_editor_activate_control(editor,TEXT_EDITOR_POINTER_DIALOG_SECONDARY);
 	if(editor->control_pressed){
 		if(code==KEY_A)return gui_text_edit_apply_command(
 			&editor->prompt,GUI_TEXT_COMMAND_SELECT_ALL

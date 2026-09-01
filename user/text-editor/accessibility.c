@@ -309,6 +309,11 @@ int text_editor_accessibility_build(
 			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_PRIMARY_ID,
 			&layout.dialog_primary,text_editor_dialog_primary_label(editor->mode)
 		)<0)return -1;
+		if(editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH&&
+			text_editor_accessibility_add_button(
+				accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID,
+				&layout.dialog_secondary,text_editor_dialog_secondary_label(editor->mode)
+			)<0)return -1;
 	}else if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
 		if(text_editor_accessibility_add_button(
 			accessibility,TEXT_EDITOR_ACCESSIBILITY_DIALOG_CANCEL_ID,
@@ -403,7 +408,8 @@ int text_editor_accessibility_handle_event(
 	if(target!=TEXT_EDITOR_POINTER_NONE){
 		if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT||
 			(target==TEXT_EDITOR_POINTER_DIALOG_SECONDARY&&
-			editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)){
+			editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+			editor->mode!=GUI_TEXT_EDITOR_MODE_REPLACE_WITH)){
 			errno=EACCES;
 			return -1;
 		}
