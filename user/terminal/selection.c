@@ -44,10 +44,23 @@ static bool terminal_cell_selected(
 	const terminal_app*app,uint64_t line,size_t column
 ){
 	terminal_selection_point first,last,point={line,column};
+	const gui_terminal_cell*cells;
 	if(!terminal_selection_available(app))return false;
 	terminal_selection_bounds(app,&first,&last);
-	return !terminal_selection_point_less(point,first)&&
-		!terminal_selection_point_less(last,point);
+	if(!terminal_selection_point_less(point,first)&&
+		!terminal_selection_point_less(last,point))return true;
+	if(!(cells=terminal_line_at(app,line)))return false;
+	if(cells[column].continuation&&column){
+		point.column--;
+		return !terminal_selection_point_less(point,first)&&
+			!terminal_selection_point_less(last,point);
+	}
+	if(column+1<app->screen.columns&&cells[column+1].continuation){
+		point.column++;
+		return !terminal_selection_point_less(point,first)&&
+			!terminal_selection_point_less(last,point);
+	}
+	return false;
 }
 
 static terminal_selection_point terminal_point_at(

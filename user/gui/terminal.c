@@ -5,6 +5,8 @@
 #include<limits.h>
 #include<string.h>
 
+extern int __wcwidth32(unsigned code);
+
 static const gui_color gui_terminal_ansi_colors[16]={
 	GUI_COLOR(0,0,0,255),GUI_COLOR(205,49,49,255),
 	GUI_COLOR(13,188,121,255),GUI_COLOR(229,229,16,255),
@@ -217,11 +219,42 @@ static void gui_terminal_blank_cell(gui_terminal*terminal,size_t column,size_t r
 	};
 }
 
+static bool gui_terminal_wide_lead(const gui_terminal_cell*cell){
+	return cell&&!cell->continuation&&__wcwidth32(cell->code)==2;
+}
+
+static void gui_terminal_normalize_row(gui_terminal*terminal,size_t row){
+	for(size_t column=0;column<terminal->columns;column++){
+		gui_terminal_cell*cell=gui_terminal_cell_mutable(terminal,column,row);
+		if(cell->continuation){
+			if(!column||!gui_terminal_wide_lead(
+				gui_terminal_cell_mutable(terminal,column-1,row)
+			))gui_terminal_blank_cell(terminal,column,row);
+			continue;
+		}
+		if(gui_terminal_wide_lead(cell)&&
+			(column+1>=terminal->columns||
+			 !gui_terminal_cell_mutable(terminal,column+1,row)->continuation))
+			gui_terminal_blank_cell(terminal,column,row);
+	}
+}
+
+static void gui_terminal_align_cursor(gui_terminal*terminal){
+	if(terminal->cursor_column&&gui_terminal_cell_mutable(
+		terminal,terminal->cursor_column,terminal->cursor_row
+	)->continuation)terminal->cursor_column--;
+}
+
 void gui_terminal_clear_columns(
 	gui_terminal*terminal,size_t row,size_t first,size_t last
 ){
 	if(first>terminal->columns)first=terminal->columns;
 	if(last>terminal->columns)last=terminal->columns;
+	if(first<last){
+		if(first&&gui_terminal_cell_mutable(terminal,first,row)->continuation)first--;
+		if(last<terminal->columns&&
+			gui_terminal_cell_mutable(terminal,last,row)->continuation)last++;
+	}
 	for(size_t column=first;column<last;column++)gui_terminal_blank_cell(terminal,column,row);
 	gui_terminal_damage(terminal,row,row+1);
 }
@@ -274,9 +307,11 @@ static void gui_terminal_copy_cell(
 }
 
 void gui_terminal_insert_characters(gui_terminal*terminal,size_t count){
-	size_t available=terminal->columns-terminal->cursor_column;
+	size_t available;
 	terminal->wrap_pending=false;
 	if(!count)return;
+	gui_terminal_align_cursor(terminal);
+	available=terminal->columns-terminal->cursor_column;
 	if(count>available)count=available;
 	for(size_t column=terminal->columns-count;column>terminal->cursor_column;column--)
 		gui_terminal_copy_cell(terminal,terminal->cursor_row,column+count-1,column-1);
@@ -284,18 +319,25 @@ void gui_terminal_insert_characters(gui_terminal*terminal,size_t count){
 		terminal,terminal->cursor_row,terminal->cursor_column,
 		terminal->cursor_column+count
 	);
+	gui_terminal_normalize_row(terminal,terminal->cursor_row);
 }
 
 void gui_terminal_delete_characters(gui_terminal*terminal,size_t count){
-	size_t available=terminal->columns-terminal->cursor_column;
+	size_t available;
 	terminal->wrap_pending=false;
 	if(!count)return;
+	gui_terminal_align_cursor(terminal);
+	available=terminal->columns-terminal->cursor_column;
 	if(count>available)count=available;
+	if(count<available&&gui_terminal_cell_mutable(
+		terminal,terminal->cursor_column+count,terminal->cursor_row
+	)->continuation)count++;
 	for(size_t column=terminal->cursor_column;column+count<terminal->columns;column++)
 		gui_terminal_copy_cell(terminal,terminal->cursor_row,column,column+count);
 	gui_terminal_clear_columns(
 		terminal,terminal->cursor_row,terminal->columns-count,terminal->columns
 	);
+	gui_terminal_normalize_row(terminal,terminal->cursor_row);
 }
 
 void gui_terminal_erase_characters(gui_terminal*terminal,size_t count){
@@ -434,7 +476,14 @@ void gui_terminal_reverse_index(gui_terminal*terminal){
 }
 
 void gui_terminal_put(gui_terminal*terminal,uint32_t code){
-	gui_terminal_cell*cell;
+	gui_terminal_cell*cell,*continuation;
+	uint32_t stored_code=code;
+	size_t width;
+	int display_width;
+	if(code>0x10ffffU)return;
+	display_width=__wcwidth32(code);
+	if(display_width<=0)return;
+	width=display_width>1?2U:1U;
 	terminal->last_graphic_code=code;
 	if(terminal->wrap_pending){
 		terminal->wrap_pending=false;
@@ -443,12 +492,23 @@ void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 			gui_terminal_linefeed(terminal);
 		}
 	}
-	if(terminal->insert_mode)gui_terminal_insert_characters(terminal,1);
+	gui_terminal_align_cursor(terminal);
+	if(width>terminal->columns-terminal->cursor_column){
+		if(terminal->autowrap&&terminal->columns>1){
+			terminal->cursor_column=0;
+			gui_terminal_linefeed(terminal);
+		}else stored_code=0xfffdU,width=1;
+	}
+	if(terminal->insert_mode)gui_terminal_insert_characters(terminal,width);
+	gui_terminal_clear_columns(
+		terminal,terminal->cursor_row,terminal->cursor_column,
+		terminal->cursor_column+width
+	);
 	cell=gui_terminal_cell_mutable(
 		terminal,terminal->cursor_column,terminal->cursor_row
 	);
 	*cell=(gui_terminal_cell){
-		.code=code,
+		.code=stored_code,
 		.foreground=terminal->foreground,
 		.background=terminal->background,
 		.attributes=terminal->attributes,
@@ -457,9 +517,16 @@ void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 		.foreground_indexed=terminal->foreground_indexed,
 		.background_indexed=terminal->background_indexed,
 	};
+	if(width==2){
+		continuation=gui_terminal_cell_mutable(
+			terminal,terminal->cursor_column+1,terminal->cursor_row
+		);
+		*continuation=*cell;
+		continuation->code=0,continuation->continuation=true;
+	}
 	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
-	if(terminal->cursor_column+1<terminal->columns)terminal->cursor_column++;
-	else terminal->wrap_pending=terminal->autowrap;
+	if(terminal->cursor_column+width<terminal->columns)terminal->cursor_column+=width;
+	else terminal->cursor_column=terminal->columns-1,terminal->wrap_pending=terminal->autowrap;
 }
 
 int gui_terminal_set_cursor(gui_terminal*terminal,size_t column,size_t row){

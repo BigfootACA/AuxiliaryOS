@@ -58,6 +58,7 @@ struct gui_terminal_cell{
 	uint8_t background_index;
 	bool foreground_indexed;
 	bool background_indexed;
+	bool continuation;
 };
 
 struct gui_terminal_buffer_state{

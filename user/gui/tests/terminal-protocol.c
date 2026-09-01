@@ -484,6 +484,71 @@ static void test_delayed_autowrap(void){
 		"primary and alternate screens preserve independent pending-wrap state");
 }
 
+static void test_wide_characters(void){
+	static const char mixed[]="A\xe4\xb8\xad" "B";
+	static const char edge[]="ABCD\xe4\xb8\xad";
+	static const char combining[]="A\xcc\x81" "B";
+	gui_terminal_cell cells[18];
+	gui_terminal terminal;
+	const gui_terminal_cell*lead,*continuation;
+	check(gui_terminal_init(&terminal,cells,18,6,3)==0&&
+		gui_terminal_feed(&terminal,mixed,sizeof(mixed)-1)==0,
+		"wide-character fixture accepts mixed UTF-8 output");
+	lead=gui_terminal_cell_at(&terminal,1,0);
+	continuation=gui_terminal_cell_at(&terminal,2,0);
+	check(lead&&lead->code==0x4e2d&&!lead->continuation&&
+		continuation&&continuation->continuation&&!continuation->code&&
+		gui_terminal_cell_at(&terminal,3,0)->code=='B'&&terminal.cursor_column==4,
+		"East Asian wide glyphs reserve a marked two-column cell pair");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,edge,sizeof(edge)-1)==0&&
+		gui_terminal_cell_at(&terminal,4,0)->code==0x4e2d&&
+		gui_terminal_cell_at(&terminal,5,0)->continuation&&terminal.cursor_column==5&&
+		terminal.wrap_pending&&gui_terminal_feed(&terminal,"Z",1)==0&&
+		gui_terminal_cell_at(&terminal,0,1)->code=='Z',
+		"a wide glyph ending at the margin retains delayed autowrap semantics");
+	check(gui_terminal_reset(&terminal)==0&&gui_terminal_set_cursor(&terminal,5,0)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad",3)==0&&
+		gui_terminal_cell_at(&terminal,0,1)->code==0x4e2d&&
+		gui_terminal_cell_at(&terminal,1,1)->continuation&&terminal.cursor_column==2,
+		"a wide glyph that cannot fit wraps atomically before being stored");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad" "X",4)==0&&
+		gui_terminal_set_cursor(&terminal,0,0)==0&&
+		gui_terminal_feed(&terminal,"\033[P",sizeof("\033[P")-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code=='X'&&
+		!gui_terminal_cell_at(&terminal,0,0)->continuation&&
+		!gui_terminal_cell_at(&terminal,1,0)->continuation,
+		"deleting a wide lead consumes its continuation without leaving an orphan");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad" "X",4)==0&&
+		gui_terminal_set_cursor(&terminal,1,0)==0&&
+		gui_terminal_feed(&terminal,"\033[@",sizeof("\033[@")-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==' '&&
+		gui_terminal_cell_at(&terminal,1,0)->code==0x4e2d&&
+		gui_terminal_cell_at(&terminal,2,0)->continuation&&
+		gui_terminal_cell_at(&terminal,3,0)->code=='X',
+		"inserting from a wide continuation aligns the edit to the complete glyph");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad" "X",4)==0&&
+		gui_terminal_set_cursor(&terminal,1,0)==0&&
+		gui_terminal_feed(&terminal,"\033[X",sizeof("\033[X")-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==' '&&
+		gui_terminal_cell_at(&terminal,1,0)->code==' '&&
+		gui_terminal_cell_at(&terminal,2,0)->code=='X',
+		"erasing a wide continuation clears the complete glyph pair");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,combining,sizeof(combining)-1)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code=='A'&&
+		gui_terminal_cell_at(&terminal,1,0)->code=='B'&&terminal.cursor_column==2,
+		"zero-width combining input does not consume a terminal column");
+	check(gui_terminal_init(&terminal,cells,18,1,1)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad",3)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->code==0xfffdU&&
+		!gui_terminal_cell_at(&terminal,0,0)->continuation,
+		"a terminal too narrow for a wide glyph stores a single-cell replacement");
+}
+
 static void test_tab_stops(void){
 	gui_terminal_cell primary[40],alternate[40];
 	gui_terminal terminal;
@@ -715,6 +780,7 @@ int main(void){
 	test_buffer_scroll_regions();
 	test_editing_commands();
 	test_delayed_autowrap();
+	test_wide_characters();
 	test_tab_stops();
 	test_repeated_graphics();
 	test_sgr_attributes();

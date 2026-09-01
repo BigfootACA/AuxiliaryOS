@@ -113,6 +113,11 @@ static int gui_terminal_draw_cell(
 		terminal->palette[cell->foreground_index]:cell->foreground;
 	gui_color background=cell->background_indexed?
 		terminal->palette[cell->background_index]:cell->background,swap;
+	gui_rect glyph=*rect;
+	if(glyph.width>font->advance){
+		glyph.x+=(int32_t)(glyph.width-font->advance)/2;
+		glyph.width=font->advance;
+	}
 	if(cell->attributes&GUI_TERMINAL_BOLD)
 		foreground=gui_theme_blend(GUI_COLOR_WHITE,foreground,64);
 	if(cell->attributes&GUI_TERMINAL_DIM)
@@ -120,17 +125,17 @@ static int gui_terminal_draw_cell(
 	if(((cell->attributes&GUI_TERMINAL_INVERSE)!=0)^cursor^reverse_video)
 		swap=foreground,foreground=background,background=swap;
 	if(gui_canvas_fill_rect(canvas,rect,background)<0)return -1;
-	if(cell->code!=' '&&!(cell->attributes&GUI_TERMINAL_HIDDEN)){
+	if(!cell->continuation&&cell->code!=' '&&!(cell->attributes&GUI_TERMINAL_HIDDEN)){
 		int special=gui_terminal_draw_special(canvas,rect,cell->code,foreground);
 		if(special<0)return -1;
 		if(!special){
 			if(cell->attributes&GUI_TERMINAL_ITALIC){
-				if(gui_terminal_draw_italic(canvas,rect,font,cell->code,foreground)<0)return -1;
+				if(gui_terminal_draw_italic(canvas,&glyph,font,cell->code,foreground)<0)return -1;
 			}else{
 				char text[4];
 				size_t length=gui_terminal_encode(cell->code,text);
 				if(gui_font_draw(
-					canvas,(gui_point){rect->x,rect->y},font,text,length,
+					canvas,(gui_point){glyph.x,glyph.y},font,text,length,
 					foreground,GUI_COLOR_TRANSPARENT
 				)<0)return -1;
 			}
@@ -182,6 +187,11 @@ int gui_terminal_draw(
 				font->advance,
 				line_height,
 			};
+			if(!cell->continuation&&column+1<terminal->columns&&
+				gui_terminal_cell_at(terminal,column+1,row)->continuation&&
+				font->advance<=UINT32_MAX-font->advance)rect.width=font->advance*2U;
+			if(cell->continuation&&
+				!(terminal->cursor_visible&&column==terminal->cursor_column&&row==terminal->cursor_row))continue;
 			if(gui_terminal_draw_cell(
 				canvas,terminal,cell,&rect,font,
 				terminal->cursor_visible&&column==terminal->cursor_column&&row==terminal->cursor_row,

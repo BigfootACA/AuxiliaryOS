@@ -96,10 +96,13 @@ int terminal_app_copy_selection(terminal_app*app){
 		size_t begin=line==first.line?first.column:0;
 		size_t end=line==last.line?last.column+1:app->screen.columns;
 		if(!cells){free(copy);errno=ERANGE;return -1;}
-		while(end>begin&&cells[end-1].code==' ')end--;
+		if(begin&&cells[begin].continuation)begin--;
+		while(end>begin&&(cells[end-1].continuation||cells[end-1].code==' '))end--;
 		for(size_t column=begin;column<end;column++){
 			char text[4];
-			size_t length=terminal_encode(cells[column].code?:' ',text);
+			size_t length;
+			if(cells[column].continuation)continue;
+			length=terminal_encode(cells[column].code?:' ',text);
 			memcpy(at,text,length),at+=length;
 		}
 		if(line==last.line)break;

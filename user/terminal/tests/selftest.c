@@ -484,6 +484,35 @@ static void test_scrollback_and_selection(void){
 		"standalone terminal screen tears down cleanly");
 }
 
+static void test_wide_selection_and_resize(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char text[]="A\xe4\xb8\xad" "B";
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	config.columns=6,config.rows=2,config.scrollback_rows=2;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,6,2)==0&&
+		terminal_app_feed_output(&app,text,sizeof(text)-1)==0,
+		"wide-selection fixture stores mixed terminal output");
+	app.terminal_frame=(gui_rect){0,0,6*app.font->advance,18};
+	check(terminal_app_selection_begin(
+		&app,2*(int64_t)app.font->advance+1,1,0,false
+	)==0&&terminal_app_selection_end(
+		&app,2*(int64_t)app.font->advance+1,1,0,false
+	)==0&&app.clipboard_length==3&&!memcmp(app.clipboard,"\xe4\xb8\xad",3),
+		"selecting a wide continuation copies its UTF-8 glyph exactly once");
+	app.window_alive=true;
+	check(terminal_accessibility_build(&app)==0&&
+		strstr(app.accessibility_text,text),
+		"terminal accessibility omits internal wide continuation cells");
+	app.window_alive=false;
+	check(terminal_app_resize_screen(&app,2,2)==0&&
+		gui_terminal_cell_at(&app.screen,1,0)->code==' '&&
+		!gui_terminal_cell_at(&app.screen,1,0)->continuation,
+		"narrowing a terminal drops a wide glyph whose continuation was truncated");
+	check(terminal_app_destroy(&app)==0,"wide-selection fixture tears down cleanly");
+}
+
 static void test_scroll_region_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -1103,6 +1132,7 @@ static void test_forced_teardown(void){
 int main(void){
 	test_output_indices();
 	test_scrollback_and_selection();
+	test_wide_selection_and_resize();
 	test_scroll_region_resize();
 	test_index_scrollback();
 	test_bulk_scrollback();

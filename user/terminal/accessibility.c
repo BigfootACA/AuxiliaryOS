@@ -47,11 +47,12 @@ static void terminal_accessibility_append_text(
 		size_t last=0;
 		if(!line)continue;
 		for(size_t column=0;column<app->screen.columns;column++)
-			if(line[column].code&&line[column].code!=' ')last=column+1;
+			if(!line[column].continuation&&line[column].code&&line[column].code!=' ')last=column+1;
 		for(size_t column=0;column<last&&!*truncated;column++)
-			terminal_accessibility_append_codepoint(
-				app,line[column].code?:' ',length,truncated
-			);
+			if(!line[column].continuation)
+				terminal_accessibility_append_codepoint(
+					app,line[column].code?:' ',length,truncated
+				);
 		if(row+1<app->screen.rows&&!*truncated)
 			terminal_accessibility_append_codepoint(app,'\n',length,truncated);
 	}

@@ -60,6 +60,7 @@ static void terminal_history_append_to(
 	destination=cells+row*columns;
 	terminal_fill_cells(destination,columns,blank);
 	memcpy(destination,source,copy*sizeof(*destination));
+	if(copy&&copy<source_columns&&source[copy].continuation)destination[copy-1]=blank;
 }
 
 static gui_terminal_buffer_state terminal_buffer_state(
@@ -336,9 +337,13 @@ int terminal_app_resize_screen(
 				&app->screen,true,row+removed_rows
 			);
 			if(primary)memcpy(new_cells+row*columns,primary,copy*sizeof(*new_cells));
+			if(primary&&copy&&copy<old_columns&&primary[copy].continuation)
+				new_cells[row*columns+copy-1]=blank;
 			if(alternate)memcpy(
 				new_alternate+row*columns,alternate,copy*sizeof(*new_alternate)
 			);
+			if(alternate&&copy&&copy<old_columns&&alternate[copy].continuation)
+				new_alternate[row*columns+copy-1]=blank;
 		}
 		terminal_copy_parser_state(&next,&app->screen,removed_rows);
 	}
