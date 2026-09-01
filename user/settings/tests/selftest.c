@@ -135,6 +135,48 @@ static void test_preferences_commit(void){
 		"notification failure keeps the value already saved on disk");
 }
 
+static void test_idle_lock_preferences(void){
+	static const struct{
+		uint32_t seconds;
+		const char*label;
+	}expected[]={
+		{0U,"Never"},
+		{15U,"15 seconds"},
+		{30U,"30 seconds"},
+		{60U,"1 minute"},
+		{300U,"5 minutes"},
+		{900U,"15 minutes"},
+	};
+	shell_prefs current,previous;
+	char status[128];
+	check(settings_preferences_idle_lock_option_count()==
+		sizeof(expected)/sizeof(expected[0]),
+		"idle lock settings expose every supported timeout choice");
+	for(size_t index=0;index<sizeof(expected)/sizeof(expected[0]);index++){
+		const settings_idle_lock_option*option=
+			settings_preferences_idle_lock_option_at(index);
+		check(option&&option->seconds==expected[index].seconds&&
+			!strcmp(option->label,expected[index].label)&&
+			settings_preferences_idle_lock_option_for_seconds(option->seconds)==option,
+			"idle lock timeout choices preserve their seconds and display labels");
+	}
+	check(!settings_preferences_idle_lock_option_at(
+		settings_preferences_idle_lock_option_count()
+	)&&!settings_preferences_idle_lock_option_for_seconds(61U),
+		"idle lock timeout lookups reject unsupported choices");
+	shell_prefs_init(&previous);
+	current=previous,current.idle_lock_sec=300U;
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	preferences_mock.save_error=EROFS;
+	errno=0;
+	check(settings_preferences_commit(
+		&current,&previous,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)<0&&errno==EROFS&&current.idle_lock_sec==previous.idle_lock_sec&&
+		preferences_mock.saves==1&&!preferences_mock.notifications,
+		"a failed idle lock timeout save restores the previous timeout");
+}
+
 static bool enter_pin_digits(settings_pin_entry*entry,const char*digits){
 	for(;*digits;digits++)if(settings_pin_entry_digit(
 		entry,(unsigned)(*digits-'0')
@@ -620,6 +662,7 @@ static void test_window_lifecycle(void){
 int main(void){
 	test_preferences_wm_socket();
 	test_preferences_commit();
+	test_idle_lock_preferences();
 	test_pin_entry();
 	test_cutout_entry();
 	test_model();

@@ -17,6 +17,7 @@
 #define SETTINGS_CUTOUT_SIZE_MAX 100000U
 
 typedef struct settings_preferences_ops settings_preferences_ops;
+typedef struct settings_idle_lock_option settings_idle_lock_option;
 typedef struct settings_pin_entry settings_pin_entry;
 typedef struct settings_cutout_entry settings_cutout_entry;
 
@@ -76,6 +77,11 @@ struct settings_cutout_entry{
 	bool replace_input;
 };
 
+struct settings_idle_lock_option{
+	uint32_t seconds;
+	const char*label;
+};
+
 struct settings_preferences_ops{
 	int(*save)(void*opaque,const shell_prefs*prefs);
 	int(*notify)(void*opaque);
@@ -90,6 +96,13 @@ extern int settings_preferences_commit(
 	char*status,size_t status_size
 );
 extern uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase);
+extern size_t settings_preferences_idle_lock_option_count(void);
+extern const settings_idle_lock_option*settings_preferences_idle_lock_option_at(
+	size_t index
+);
+extern const settings_idle_lock_option*settings_preferences_idle_lock_option_for_seconds(
+	uint32_t seconds
+);
 extern int settings_preferences_set_pin(shell_prefs*prefs,const char*pin);
 extern void settings_pin_entry_begin(settings_pin_entry*entry);
 extern void settings_pin_entry_cancel(settings_pin_entry*entry);

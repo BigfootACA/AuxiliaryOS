@@ -8,6 +8,15 @@
 #include<stdlib.h>
 #include<string.h>
 
+static const settings_idle_lock_option settings_idle_lock_options[]={
+	{0U,"Never"},
+	{15U,"15 seconds"},
+	{30U,"30 seconds"},
+	{60U,"1 minute"},
+	{300U,"5 minutes"},
+	{900U,"15 minutes"},
+};
+
 static void settings_pin_clear(void*memory,size_t length){
 	volatile unsigned char*bytes=memory;
 	while(length--)*bytes++=0;
@@ -36,6 +45,26 @@ uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase){
 	if(dpi-SETTINGS_PREFERENCES_DPI_MIN<SETTINGS_PREFERENCES_DPI_STEP)
 		return SETTINGS_PREFERENCES_DPI_MIN;
 	return dpi-SETTINGS_PREFERENCES_DPI_STEP;
+}
+
+size_t settings_preferences_idle_lock_option_count(void){
+	return sizeof(settings_idle_lock_options)/sizeof(settings_idle_lock_options[0]);
+}
+
+const settings_idle_lock_option*settings_preferences_idle_lock_option_at(
+	size_t index
+){
+	if(index>=settings_preferences_idle_lock_option_count())return NULL;
+	return &settings_idle_lock_options[index];
+}
+
+const settings_idle_lock_option*settings_preferences_idle_lock_option_for_seconds(
+	uint32_t seconds
+){
+	for(size_t index=0;index<settings_preferences_idle_lock_option_count();index++)
+		if(settings_idle_lock_options[index].seconds==seconds)
+			return &settings_idle_lock_options[index];
+	return NULL;
 }
 
 int settings_preferences_set_pin(shell_prefs*prefs,const char*pin){

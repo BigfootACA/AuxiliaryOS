@@ -174,6 +174,23 @@ static void settings_toggle_lock(void*user){
 	settings_show_home();
 }
 
+static void settings_set_idle_lock(void*user){
+	uint32_t seconds=(uint32_t)(uintptr_t)user;
+	shell_prefs previous=settings_main.prefs;
+	if(!settings_preferences_idle_lock_option_for_seconds(seconds)){
+		settings_status_error("Lock timeout",EINVAL);
+		settings_page_lock(NULL);
+		return;
+	}
+	if(seconds==settings_main.prefs.idle_lock_sec){
+		settings_page_lock(NULL);
+		return;
+	}
+	settings_main.prefs.idle_lock_sec=seconds;
+	(void)settings_save_notify(&previous);
+	settings_page_lock(NULL);
+}
+
 static void settings_set_pin(void*user){
 	(void)user;
 	settings_main.status[0]=0;
@@ -469,7 +486,9 @@ static void settings_page_language(void*user){
 }
 
 static void settings_page_lock(void*user){
-	char text[64];
+	const settings_idle_lock_option*current,*option;
+	char text[96];
+	size_t index;
 	(void)user;
 	settings_reset_rows();
 	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
@@ -480,6 +499,31 @@ static void settings_page_lock(void*user){
 			gui_i18n_tr("Lock enabled"):gui_i18n_tr("Lock disabled")
 	);
 	settings_add_button(NULL,text,settings_toggle_lock,NULL);
+	current=settings_preferences_idle_lock_option_for_seconds(
+		settings_main.prefs.idle_lock_sec
+	);
+	if(current)snprintf(
+		text,sizeof(text),"%s: %s",gui_i18n_tr("Lock timeout"),
+		gui_i18n_tr(current->label)
+	);
+	else snprintf(
+		text,sizeof(text),"%s: %u %s",gui_i18n_tr("Lock timeout"),
+		(unsigned)settings_main.prefs.idle_lock_sec,
+		gui_i18n_tr(settings_main.prefs.idle_lock_sec==1U?"second":"seconds")
+	);
+	settings_add_button(NULL,text,NULL,NULL);
+	for(index=0;index<settings_preferences_idle_lock_option_count();index++){
+		option=settings_preferences_idle_lock_option_at(index);
+		if(!option)continue;
+		if(option==current)snprintf(
+			text,sizeof(text),"%s (%s)",gui_i18n_tr(option->label),
+			gui_i18n_tr("Selected")
+		);
+		else snprintf(text,sizeof(text),"%s",gui_i18n_tr(option->label));
+		settings_add_button(
+			NULL,text,settings_set_idle_lock,(void*)(uintptr_t)option->seconds
+		);
+	}
 	settings_add_button(
 		NULL,gui_i18n_tr("Set PIN"),settings_set_pin,NULL
 	);
