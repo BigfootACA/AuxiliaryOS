@@ -17,6 +17,17 @@ static uint32_t text_editor_line_height(const gui_font*font){
 	return height?:1;
 }
 
+static uint64_t text_editor_axis_distance(int64_t first,int64_t second){
+	if(first>=second)return (uint64_t)first-(uint64_t)second;
+	return (uint64_t)second-(uint64_t)first;
+}
+
+static int64_t text_editor_subtract_saturated(int64_t first,int64_t second){
+	if(second>0&&first<INT64_MIN+second)return INT64_MIN;
+	if(second<0&&first>INT64_MAX+second)return INT64_MAX;
+	return first-second;
+}
+
 static int text_editor_pointer_offset(
 	gui_text_editor*editor,const text_editor_layout*layout,
 	int64_t x,int64_t y,const gui_font*font,size_t*offset
@@ -99,9 +110,15 @@ static int text_editor_pointer_button(
 		editor->pointer_selecting=false;
 		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 		editor->pointer_action=(gui_text_editor_action)-1;
-		if(target!=pressed_target||target==TEXT_EDITOR_POINTER_NONE||
-			target==TEXT_EDITOR_POINTER_DOCUMENT||
-			target==TEXT_EDITOR_POINTER_PROMPT_FIELD)return 0;
+		if(target!=pressed_target||target==TEXT_EDITOR_POINTER_NONE)return 0;
+		if(target==TEXT_EDITOR_POINTER_DOCUMENT){
+			if(!touch)return 0;
+			if(text_editor_pointer_offset(
+				editor,&layout,input->local_x,input->local_y,font,&offset
+			)<0)return -1;
+			return gui_text_editor_set_cursor(editor,offset,false);
+		}
+		if(target==TEXT_EDITOR_POINTER_PROMPT_FIELD)return 0;
 		result=text_editor_activate_control(editor,target);
 		return result<0&&editor->status_code?1:result;
 	}
@@ -123,7 +140,8 @@ static int text_editor_pointer_button(
 	if(target==TEXT_EDITOR_POINTER_PROMPT_FIELD)
 		return text_editor_prompt_pointer(editor,&layout,input->local_x,font);
 	if(target!=TEXT_EDITOR_POINTER_DOCUMENT)return 0;
-	editor->pointer_selecting=true;
+	editor->pointer_selecting=!touch;
+	if(touch)return 1;
 	if(text_editor_pointer_offset(
 		editor,&layout,input->local_x,input->local_y,font,&offset
 	)<0){
@@ -149,12 +167,82 @@ static int text_editor_pointer_motion(
 	return gui_text_editor_set_cursor(editor,offset,true);
 }
 
-static void text_editor_input_reset(gui_text_editor*editor){
-	editor->shift_pressed=false,editor->control_pressed=false,editor->alt_pressed=false;
+static void text_editor_touch_reset(gui_text_editor*editor){
+	editor->touch_active=false;
+	editor->touch_scroll_candidate=false;
+	editor->touch_scrolling=false;
+	editor->touch_start_x=0,editor->touch_start_y=0;
+	editor->touch_last_x=0,editor->touch_last_y=0;
 	editor->pointer_down=false,editor->pointer_toolbar=false;
-	editor->pointer_selecting=false,editor->touch_active=false;
+	editor->pointer_selecting=false;
 	editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 	editor->pointer_action=(gui_text_editor_action)-1;
+}
+
+static void text_editor_input_reset(gui_text_editor*editor){
+	editor->shift_pressed=false,editor->control_pressed=false,editor->alt_pressed=false;
+	text_editor_touch_reset(editor);
+}
+
+static int text_editor_touch_down(
+	gui_text_editor*editor,const struct window_event_input*input,
+	uint32_t width,uint32_t height,const gui_font*font
+){
+	int result;
+	if(editor->touch_active)return 0;
+	editor->touch_active=true,editor->touch_slot=input->slot;
+	editor->touch_start_x=input->local_x,editor->touch_start_y=input->local_y;
+	editor->touch_last_x=input->local_x,editor->touch_last_y=input->local_y;
+	editor->touch_scroll_candidate=false,editor->touch_scrolling=false;
+	result=text_editor_pointer_button(editor,input,width,height,font,true,true);
+	if(result<0){
+		text_editor_touch_reset(editor);
+		return result;
+	}
+	editor->touch_scroll_candidate=
+		editor->pointer_target==TEXT_EDITOR_POINTER_DOCUMENT;
+	return result;
+}
+
+static int text_editor_touch_motion(
+	gui_text_editor*editor,const struct window_event_input*input,
+	uint32_t width,uint32_t height,const gui_font*font
+){
+	int64_t delta_x,delta_y;
+	if(!editor->touch_active||input->slot!=editor->touch_slot)return 0;
+	if(!editor->touch_scroll_candidate)
+		return text_editor_pointer_motion(editor,input,width,height,font);
+	if(!editor->touch_scrolling&&
+		text_editor_axis_distance(input->local_x,editor->touch_start_x)<
+			TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD&&
+		text_editor_axis_distance(input->local_y,editor->touch_start_y)<
+			TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD)return 0;
+	if(!editor->touch_scrolling){
+		editor->touch_scrolling=true;
+		editor->pointer_down=false,editor->pointer_selecting=false;
+		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
+	}
+	delta_x=text_editor_subtract_saturated(editor->touch_last_x,input->local_x);
+	delta_y=text_editor_subtract_saturated(editor->touch_last_y,input->local_y);
+	editor->touch_last_x=input->local_x,editor->touch_last_y=input->local_y;
+	if(gui_text_editor_scroll(editor,delta_x,delta_y)<0)return -1;
+	return 1;
+}
+
+static int text_editor_touch_up(
+	gui_text_editor*editor,const struct window_event_input*input,
+	uint32_t width,uint32_t height,const gui_font*font
+){
+	int result;
+	if(!editor->touch_active||input->slot!=editor->touch_slot)return 0;
+	if(editor->touch_scrolling){
+		text_editor_touch_reset(editor);
+		return 1;
+	}
+	editor->touch_active=false;
+	result=text_editor_pointer_button(editor,input,width,height,font,false,true);
+	text_editor_touch_reset(editor);
+	return result;
 }
 
 static int text_editor_keyboard_event(
@@ -226,21 +314,15 @@ int gui_text_editor_handle_window_event(
 		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
-		if(editor->touch_active)return 0;
-		editor->touch_active=true,editor->touch_slot=input->slot;
-		return text_editor_pointer_button(editor,input,width,height,font,true,true);
+		return text_editor_touch_down(editor,input,width,height,font);
 	case WINDOW_EVENT_TOUCH_MOTION:
-		if(!editor->touch_active||input->slot!=editor->touch_slot)return 0;
-		return text_editor_pointer_motion(editor,input,width,height,font);
+		return text_editor_touch_motion(editor,input,width,height,font);
 	case WINDOW_EVENT_TOUCH_UP:
-		if(!editor->touch_active||input->slot!=editor->touch_slot)return 0;
-		editor->touch_active=false;
-		return text_editor_pointer_button(editor,input,width,height,font,false,true);
+		return text_editor_touch_up(editor,input,width,height,font);
 	case WINDOW_EVENT_TOUCH_CANCEL:
-		editor->touch_active=false,editor->pointer_down=false;
-		editor->pointer_toolbar=false,editor->pointer_selecting=false;
-		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
-		return 0;
+		if(!editor->touch_active||input->slot!=editor->touch_slot)return 0;
+		text_editor_touch_reset(editor);
+		return 1;
 	default:return 0;
 	}
 }

@@ -134,6 +134,10 @@ struct gui_text_editor{
 	gui_text_editor_action pointer_action;
 	uint32_t touch_slot;
 	uint32_t pointer_target;
+	int64_t touch_start_x;
+	int64_t touch_start_y;
+	int64_t touch_last_x;
+	int64_t touch_last_y;
 	bool preferred_column_valid;
 	bool resume_pending_after_save;
 	bool quit_requested;
@@ -146,6 +150,8 @@ struct gui_text_editor{
 	bool pointer_toolbar;
 	bool pointer_selecting;
 	bool touch_active;
+	bool touch_scroll_candidate;
+	bool touch_scrolling;
 };
 
 extern int gui_text_editor_init(

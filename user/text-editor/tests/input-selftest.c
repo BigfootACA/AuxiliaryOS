@@ -245,11 +245,15 @@ static void test_pointer_touch_and_scroll(void){
 	gui_theme theme;
 	gui_rect frame={0,0,640,400};
 	uint64_t before;
+	uint32_t line_height;
 	char lines[256];
-	size_t length=0;
+	size_t length=0,cursor;
 	setup_input();
 	for(unsigned line=0;line<80;line++)lines[length++]='x',lines[length++]='\n';
 	gui_text_editor_insert(&editor,lines,length);
+	line_height=(uint32_t)gui_font_builtin()->glyph_height+
+		gui_font_builtin()->line_gap;
+	if(!line_height)line_height=1;
 	gui_theme_default(&theme);
 	text_editor_test_check(gui_canvas_init(
 		&canvas,pixels,sizeof(pixels),640,400,640*4,GUI_PIXEL_ARGB8888
@@ -280,14 +284,59 @@ static void test_pointer_touch_and_scroll(void){
 		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+8,BTN_TOUCH,1
 	);
 	event.input.slot=4;
-	text_editor_test_check(editor_event(&event)>=0&&editor.touch_active,
-		"one routed touch contact begins caret selection");
+	cursor=editor.document.cursor;
+	text_editor_test_check(editor_event(&event)>0&&editor.touch_active&&
+		editor.touch_scroll_candidate&&!editor.pointer_selecting&&
+		editor.document.cursor==cursor,
+		"document touch down defers caret placement until the gesture is known");
 	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=5,event.input.input_value=0;
 	text_editor_test_check(editor_event(&event)==0&&editor.touch_active,
 		"a different touch slot cannot release the active contact");
 	event.input.slot=4;
-	text_editor_test_check(editor_event(&event)>=0&&!editor.touch_active,
-		"the matching touch slot completes selection");
+	text_editor_test_check(editor_event(&event)>=0&&!editor.touch_active&&
+		editor.document.cursor==0,
+		"the matching stationary touch places the document caret");
+	cursor=editor.document.cursor;
+	gui_scroll_to(&editor.scroll,0,0);
+	before=editor.scroll.offset_y;
+	event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,TEXT_EDITOR_GUTTER_WIDTH+80,
+		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+220,
+		BTN_TOUCH,1
+	);
+	event.input.slot=6;
+	text_editor_test_check(editor_event(&event)>0&&editor.touch_active&&
+		editor.touch_scroll_candidate&&editor.document.cursor==cursor,
+		"a document drag starts as a pending touch tap");
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
+	event.input.local_y-=line_height*3U+
+		TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD;
+	text_editor_test_check(editor_event(&event)>0&&editor.touch_scrolling&&
+		!editor.pointer_down&&!editor.pointer_selecting&&
+		editor.scroll.offset_y>before&&editor.document.cursor==cursor&&
+		!gui_text_edit_has_selection(&editor.document),
+		"an upward touch drag scrolls without moving or extending the caret");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=7;
+	text_editor_test_check(editor_event(&event)==0&&editor.touch_active,
+		"an unrelated slot cannot cancel document scrolling");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=6;
+	text_editor_test_check(editor_event(&event)>0&&!editor.touch_active&&
+		!editor.touch_scrolling&&editor.document.cursor==cursor,
+		"the owning release ends scrolling without placing the caret");
+	event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,TEXT_EDITOR_GUTTER_WIDTH+80,
+		TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+220,
+		BTN_TOUCH,1
+	);
+	event.input.slot=8;
+	text_editor_test_check(editor_event(&event)>0&&editor.touch_active,
+		"overflow fixture starts a document touch gesture");
+	event.type=WINDOW_EVENT_TOUCH_MOTION;
+	event.flags|=WINDOW_EVENT_OVERFLOW;
+	event.input.local_y-=TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD;
+	text_editor_test_check(editor_event(&event)==0&&!editor.touch_active&&
+		!editor.touch_scrolling&&!editor.pointer_down&&!editor.pointer_selecting,
+		"event overflow clears all document touch-scroll state before dispatch");
 	gui_scroll_to(&editor.scroll,0,gui_scroll_max_offset(
 		&editor.scroll,GUI_SCROLL_VERTICAL
 	));
