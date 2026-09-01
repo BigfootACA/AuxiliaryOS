@@ -9,6 +9,7 @@ static unsigned failures;
 static desktop_shell_notification_store store;
 static notification_summary initial[2];
 static notification_summary update[2];
+static notification_summary full[NOTIFICATION_SNAPSHOT_MAX];
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -82,6 +83,14 @@ int main(void){
 	errno=0;
 	check(desktop_shell_notification_store_dismiss(&store,2)<0&&errno==ENOENT,
 		"dismissing an absent notification reports ENOENT");
+	for(size_t index=0;index<NOTIFICATION_SNAPSHOT_MAX;index++)
+		full[index]=summary((uint32_t)index+100U,1000U-index,"Snapshot");
+	check(desktop_shell_notification_store_merge(
+		&store,full,NOTIFICATION_SNAPSHOT_MAX,&changed
+	)==0&&changed&&store.count==NOTIFICATION_SNAPSHOT_MAX&&
+		store.items[0].id==100U&&
+		store.items[NOTIFICATION_SNAPSHOT_MAX-1U].id==115U,
+		"the shell retains the daemon's complete protocol snapshot");
 	desktop_shell_notification_store_clear(&store);
 	check(!store.count,"clearing notification history resets the store");
 	if(failures){

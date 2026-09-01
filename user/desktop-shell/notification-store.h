@@ -8,7 +8,7 @@
 #include<stddef.h>
 #include<stdint.h>
 
-#define DESKTOP_SHELL_NOTIFICATION_CAPACITY 8U
+#define DESKTOP_SHELL_NOTIFICATION_CAPACITY NOTIFICATION_SNAPSHOT_MAX
 
 typedef struct desktop_shell_notification desktop_shell_notification;
 typedef struct desktop_shell_notification_store desktop_shell_notification_store;
