@@ -90,6 +90,8 @@ static const gui_i18n_message gui_i18n_catalog[]={
 	{"Descending","Descending","降序"},
 	{"Directory contents","Directory contents","目录内容"},
 	{"Status","Status","状态"},
+	{"Previous page","Previous page","上一页"},
+	{"Next page","Next page","下一页"},
 	{"New","New","新建"},
 	{"Open","Open","打开"},
 	{"Save","Save","保存"},

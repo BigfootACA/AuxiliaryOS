@@ -227,6 +227,15 @@ int file_manager_accessibility_build(
 			gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
 		)<0)return -1;
 	}
+	for(size_t index=0;index<layout.page_control_count;index++){
+		const file_manager_control*control=file_manager_page_control(index);
+		if(file_manager_accessibility_choice(
+			accessibility,FILE_MANAGER_ACCESSIBILITY_PAGE_BASE+index,
+			FILE_MANAGER_ACCESSIBILITY_WINDOW_ID,
+			GUI_ACCESSIBILITY_ROLE_BUTTON,layout.page_controls[index],
+			gui_i18n_tr(control->label),false
+		)<0)return -1;
+	}
 	if(manager->actions_menu_visible){
 		node=(gui_accessibility_node){
 			.id=FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_ID,
@@ -401,6 +410,24 @@ int file_manager_accessibility_handle_event(
 			index=(size_t)(id-FILE_MANAGER_ACCESSIBILITY_ACTION_MENU_BASE);
 			if(file_manager_control_activate(
 				manager,file_manager_action_menu_control(index)
+			)<0)return -1;
+			accessibility->focused_id=id;
+			return 1;
+		}
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(id>=FILE_MANAGER_ACCESSIBILITY_PAGE_BASE&&
+		id<FILE_MANAGER_ACCESSIBILITY_PAGE_BASE+
+			file_manager_page_control_count()){
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			accessibility->focused_id=id;
+			return 1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			index=(size_t)(id-FILE_MANAGER_ACCESSIBILITY_PAGE_BASE);
+			if(file_manager_control_activate(
+				manager,file_manager_page_control(index)
 			)<0)return -1;
 			accessibility->focused_id=id;
 			return 1;

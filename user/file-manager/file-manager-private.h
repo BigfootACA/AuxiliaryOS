@@ -11,6 +11,9 @@
 #define FILE_MANAGER_TOOLBAR_HEIGHT 36U
 #define FILE_MANAGER_PATH_HEIGHT    30U
 #define FILE_MANAGER_STATUS_HEIGHT  24U
+#define FILE_MANAGER_PAGE_BUTTON_WIDTH 28U
+#define FILE_MANAGER_PAGE_BUTTON_GAP 4U
+#define FILE_MANAGER_PAGE_BUTTON_PADDING 4U
 #define FILE_MANAGER_HEADER_HEIGHT  24U
 #define FILE_MANAGER_ROW_HEIGHT     28U
 #define FILE_MANAGER_TILE_WIDTH     120U
@@ -50,6 +53,7 @@ typedef struct file_manager_layout file_manager_layout;
 #define FILE_MANAGER_ACCESSIBILITY_DIALOG_CANCEL_ID UINT64_C(402)
 #define FILE_MANAGER_ACCESSIBILITY_DIALOG_ACCEPT_ID UINT64_C(403)
 #define FILE_MANAGER_ACCESSIBILITY_HEADER_BASE UINT64_C(500)
+#define FILE_MANAGER_ACCESSIBILITY_PAGE_BASE UINT64_C(600)
 #define FILE_MANAGER_ACCESSIBILITY_ENTRY_BASE UINT64_C(1000)
 
 enum file_manager_control_operation{
@@ -64,6 +68,7 @@ enum file_manager_pointer_target{
 	FILE_MANAGER_POINTER_ACTION_MENU,
 	FILE_MANAGER_POINTER_PATH,
 	FILE_MANAGER_POINTER_HEADER,
+	FILE_MANAGER_POINTER_PAGE,
 	FILE_MANAGER_POINTER_CONTENT,
 	FILE_MANAGER_POINTER_DIALOG_CANCEL,
 	FILE_MANAGER_POINTER_DIALOG_ACCEPT,
@@ -83,6 +88,8 @@ struct file_manager_layout{
 	gui_rect path;
 	gui_rect content;
 	gui_rect status;
+	gui_rect page_controls[2];
+	size_t page_control_count;
 	gui_rect toolbar_controls[5];
 	size_t toolbar_count;
 	gui_rect action_menu;
@@ -117,6 +124,8 @@ extern size_t file_manager_toolbar_control_count(void);
 extern const file_manager_control*file_manager_toolbar_control(size_t index);
 extern size_t file_manager_action_menu_control_count(void);
 extern const file_manager_control*file_manager_action_menu_control(size_t index);
+extern size_t file_manager_page_control_count(void);
+extern const file_manager_control*file_manager_page_control(size_t index);
 extern void file_manager_action_menu_close(gui_file_manager*manager);
 extern void file_manager_action_menu_open(
 	gui_file_manager*manager,bool contextual,int32_t x,int32_t y,size_t focus

@@ -23,6 +23,11 @@ static const file_manager_control file_manager_action_menu_controls[]={
 	{"Show hidden",0,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,0},
 };
 
+static const file_manager_control file_manager_page_controls[]={
+	{"Previous page",FILE_MANAGER_PAGE_BUTTON_WIDTH,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_PREVIOUS_PAGE,0},
+	{"Next page",FILE_MANAGER_PAGE_BUTTON_WIDTH,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_NEXT_PAGE,0},
+};
+
 size_t file_manager_toolbar_control_count(void){
 	return sizeof(file_manager_toolbar_controls)/sizeof(file_manager_toolbar_controls[0]);
 }
@@ -37,6 +42,14 @@ size_t file_manager_action_menu_control_count(void){
 
 const file_manager_control*file_manager_action_menu_control(size_t index){
 	return index<file_manager_action_menu_control_count()?&file_manager_action_menu_controls[index]:NULL;
+}
+
+size_t file_manager_page_control_count(void){
+	return sizeof(file_manager_page_controls)/sizeof(file_manager_page_controls[0]);
+}
+
+const file_manager_control*file_manager_page_control(size_t index){
+	return index<file_manager_page_control_count()?&file_manager_page_controls[index]:NULL;
 }
 
 void file_manager_action_menu_close(gui_file_manager*manager){
@@ -159,6 +172,27 @@ static void file_manager_layout_toolbar(file_manager_layout*layout){
 	}
 }
 
+static void file_manager_layout_page_controls(file_manager_layout*layout){
+	uint32_t count=(uint32_t)file_manager_page_control_count();
+	uint32_t width,height;
+	int32_t x,y;
+	if(!count)return;
+	width=count*FILE_MANAGER_PAGE_BUTTON_WIDTH+
+		(count-1U)*FILE_MANAGER_PAGE_BUTTON_GAP;
+	height=layout->status.height>FILE_MANAGER_PAGE_BUTTON_PADDING?
+		layout->status.height-FILE_MANAGER_PAGE_BUTTON_PADDING:0;
+	if(layout->status.width<width+FILE_MANAGER_PAGE_BUTTON_PADDING*2U||!height)return;
+	x=layout->status.x+(int32_t)(layout->status.width-
+		FILE_MANAGER_PAGE_BUTTON_PADDING-width);
+	y=layout->status.y+(int32_t)(FILE_MANAGER_PAGE_BUTTON_PADDING/2U);
+	for(size_t index=0;index<count;index++){
+		layout->page_controls[layout->page_control_count++]=(gui_rect){
+			x,y,FILE_MANAGER_PAGE_BUTTON_WIDTH,height,
+		};
+		x+=(int32_t)(FILE_MANAGER_PAGE_BUTTON_WIDTH+FILE_MANAGER_PAGE_BUTTON_GAP);
+	}
+}
+
 static void file_manager_layout_action_menu(
 	const gui_file_manager*manager,file_manager_layout*layout
 ){
@@ -276,6 +310,7 @@ int file_manager_layout_build(
 	*layout=(file_manager_layout){0};
 	file_manager_layout_regions(frame,layout);
 	file_manager_layout_toolbar(layout);
+	file_manager_layout_page_controls(layout);
 	file_manager_layout_action_menu(manager,layout);
 	file_manager_layout_list_header(manager,layout);
 	file_manager_layout_dialog(manager,layout);

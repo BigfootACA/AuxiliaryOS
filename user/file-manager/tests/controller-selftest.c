@@ -812,6 +812,63 @@ static void test_window_action_menu(void){
 	gui_file_manager_destroy(&manager);
 }
 
+static void test_window_pagination(void){
+	file_manager_accessibility accessibility;
+	file_manager_layout layout;
+	gui_canvas canvas;
+	gui_rect frame={0,0,640,400};
+	struct window_event event;
+	setup_many_entries();
+	file_manager_test_check(gui_file_manager_init(&manager,&mock_ops,&mock)==0&&
+		gui_file_manager_open_directory(&manager,"/many",true)==0&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		layout.page_control_count==file_manager_page_control_count(),
+		"pagination fixture exposes both status-bar page controls");
+	file_manager_test_check(manager_window_tap(
+		&layout.page_controls[1],9,4000
+	)>0&&manager.model.page_start==GUI_FILE_MANAGER_PAGE_CAPACITY&&
+		manager.model.source_done,
+		"the status-bar next-page control reaches directory entries after the first page");
+	file_manager_test_check(manager_window_tap(
+		&layout.page_controls[0],10,4100
+	)>0&&!manager.model.page_start&&!manager.model.source_done,
+		"the status-bar previous-page control returns to the preceding directory page");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_PAGEDOWN,1)>0&&
+		manager_window_key(KEY_LEFTCTRL,0)==0&&
+		manager.model.page_start==GUI_FILE_MANAGER_PAGE_CAPACITY,
+		"Ctrl+PageDown exposes next-page navigation without a pointer");
+	file_manager_test_check(manager_window_key(KEY_LEFTCTRL,1)==0&&
+		manager_window_key(KEY_PAGEUP,1)>0&&
+		manager_window_key(KEY_LEFTCTRL,0)==0&&!manager.model.page_start,
+		"Ctrl+PageUp exposes previous-page navigation without a pointer");
+	file_manager_test_check(file_manager_accessibility_init(&accessibility)==0&&
+		gui_canvas_init(
+			&canvas,accessibility_pixels,sizeof(accessibility_pixels),640,400,
+			640*4,GUI_PIXEL_ARGB8888
+		)==0&&file_manager_accessibility_build(
+			&accessibility,&manager,&canvas
+		)==0&&gui_accessibility_find(
+			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_PAGE_BASE
+		)!=NULL&&gui_accessibility_find(
+			&accessibility.tree,FILE_MANAGER_ACCESSIBILITY_PAGE_BASE+1
+		)!=NULL,"accessibility publishes both directory page controls");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=FILE_MANAGER_ACCESSIBILITY_PAGE_BASE+1,
+			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
+		},
+	};
+	file_manager_test_check(file_manager_accessibility_handle_event(
+		&accessibility,&manager,&event
+	)==1&&manager.model.page_start==GUI_FILE_MANAGER_PAGE_CAPACITY,
+		"accessibility activation reaches the next directory page");
+	file_manager_accessibility_destroy(&accessibility);
+	gui_file_manager_destroy(&manager);
+}
+
 static void test_accessibility(void){
 	file_manager_accessibility accessibility;
 	gui_canvas canvas;
@@ -913,5 +970,6 @@ void file_manager_controller_selftest(void){
 	test_window_pointer_input();
 	test_window_scroll_and_touch();
 	test_window_action_menu();
+	test_window_pagination();
 	test_accessibility();
 }

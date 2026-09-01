@@ -276,17 +276,30 @@ static int file_manager_draw_grid(
 }
 
 static int file_manager_draw_status(
-	const gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
+	const gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
+	static const char*glyphs[]={"<",">"};
 	char text[128];
+	gui_rect label=layout->status;
+	int result;
 	snprintf(text,sizeof(text),"%zu items  %zu selected  page %llu",
 		manager->model.count,manager->model.selected_count,
 		(unsigned long long)(manager->model.page_start/
 		GUI_FILE_MANAGER_PAGE_CAPACITY+1));
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface_alt)<0)return -1;
-	return file_manager_draw_text(canvas,font,frame,
-		(gui_point){frame->x+8,frame->y+8},text,theme->muted);
+	if(layout->page_control_count)
+		label.width=(uint32_t)(layout->page_controls[0].x-layout->status.x);
+	if(gui_canvas_fill_rect(canvas,&layout->status,theme->surface_alt)<0||
+		file_manager_draw_text(canvas,font,&label,
+			(gui_point){label.x+8,label.y+8},text,theme->muted
+		)<0)return -1;
+	for(size_t index=0;index<layout->page_control_count;index++){
+		result=file_manager_draw_button(
+			canvas,font,theme,&layout->page_controls[index],glyphs[index],false
+		);
+		if(result<0)return result;
+	}
+	return 0;
 }
 
 static int file_manager_draw_dialog(
@@ -398,7 +411,7 @@ int gui_file_manager_render(
 		result=file_manager_draw_list(manager,canvas,&layout,font,theme);
 	else result=file_manager_draw_grid(manager,canvas,&layout.content,font,theme);
 	if(result<0||file_manager_draw_status(
-		manager,canvas,&layout.status,font,theme
+		manager,canvas,&layout,font,theme
 	)<0||file_manager_draw_action_menu(
 		manager,canvas,&layout,font,theme
 	)<0||file_manager_draw_dialog(

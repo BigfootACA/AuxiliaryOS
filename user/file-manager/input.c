@@ -244,6 +244,14 @@ static int file_manager_input_key(
 		return file_manager_input_dispatch(
 			manager,GUI_FILE_MANAGER_ACTION_REFRESH,0
 		);
+	if(code==KEY_PAGEUP&&manager->control_pressed)
+		return file_manager_input_dispatch(
+			manager,GUI_FILE_MANAGER_ACTION_PREVIOUS_PAGE,0
+		);
+	if(code==KEY_PAGEDOWN&&manager->control_pressed)
+		return file_manager_input_dispatch(
+			manager,GUI_FILE_MANAGER_ACTION_NEXT_PAGE,0
+		);
 	if(manager->alt_pressed&&code==KEY_LEFT)
 		return file_manager_input_dispatch(manager,GUI_FILE_MANAGER_ACTION_BACK,0);
 	if(manager->alt_pressed&&code==KEY_RIGHT)
@@ -443,6 +451,17 @@ static int file_manager_pointer_button(
 				return result<0?result:1;
 			}
 		}
+		if(target==FILE_MANAGER_POINTER_PAGE){
+			if(file_manager_pointer_control_hit(
+				layout.page_controls,layout.page_control_count,x,y
+			)!=control)return 0;
+			{
+				int activated=file_manager_control_activate(
+					manager,file_manager_page_control(control)
+				);
+				return activated<0?activated:1;
+			}
+		}
 		if(target==FILE_MANAGER_POINTER_PATH){
 			if(!file_manager_pointer_contains(&layout.path,x,y))return 0;
 			{
@@ -489,6 +508,17 @@ static int file_manager_pointer_button(
 	);
 	if(control!=SIZE_MAX){
 		manager->pointer_target=FILE_MANAGER_POINTER_TOOLBAR;
+		manager->pointer_control=control;
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		return 0;
+	}
+	control=file_manager_pointer_control_hit(
+		layout.page_controls,layout.page_control_count,x,y
+	);
+	if(control!=SIZE_MAX){
+		file_manager_action_menu_close(manager);
+		manager->pointer_target=FILE_MANAGER_POINTER_PAGE;
 		manager->pointer_control=control;
 		manager->last_click_index=SIZE_MAX;
 		manager->last_click_time=0;
