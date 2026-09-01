@@ -292,7 +292,7 @@ int terminal_app_init(terminal_app*app,const terminal_config*config){
 	app->requested_columns=config->columns?:TERMINAL_DEFAULT_COLUMNS;
 	app->requested_rows=config->rows?:TERMINAL_DEFAULT_ROWS;
 	app->history_capacity=config->scrollback_rows;
-	app->pty_fd=-1,app->child=-1,app->font=gui_font_builtin();
+	app->pty_fd=-1,app->child=-1,app->font=gui_font_i18n();
 	strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
 	app->title_is_default=true;
 	gui_theme_default(&app->theme);
@@ -305,11 +305,22 @@ int terminal_app_init(terminal_app*app,const terminal_config*config){
 }
 
 int terminal_app_locale_changed(terminal_app*app){
+	const gui_font*font;
+	size_t columns,rows;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(app->title_is_default){
 		strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
 		if(app->window_alive&&(app->window.caps.features&WINDOW_FEATURE_TITLE)&&
 			gui_window_client_set_title(&app->window,app->title)<0)return -1;
+	}
+	font=gui_font_i18n();
+	if(font!=app->font){
+		app->font=font;
+		if(app->window_alive&&app->screen_cells){
+			terminal_calculate_geometry(app,&columns,&rows);
+			if((columns!=app->screen.columns||rows!=app->screen.rows)&&
+				(terminal_app_resize_screen(app,columns,rows)<0||terminal_resize_pty(app)<0))return -1;
+		}
 	}
 	app->dirty=true;
 	return 0;

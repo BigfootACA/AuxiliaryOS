@@ -878,19 +878,22 @@ static void test_title_protocol(void){
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_TITLE;
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
-		mock.titles==1&&!strcmp(mock.title,"Terminal"),
-		"title-capable windows receive the initial terminal title");
+		mock.titles==1&&!strcmp(mock.title,"Terminal")&&app.font==gui_font_builtin(),
+		"title-capable windows receive the initial title and locale font");
 	check(gui_i18n_set_locale("zh-CN")&&terminal_app_locale_changed(&app)==0&&
-		mock.titles==2&&!strcmp(mock.title,"命令行"),
-		"default terminal titles follow runtime locale changes");
+		mock.titles==2&&!strcmp(mock.title,"命令行")&&app.font==gui_font_i18n()&&
+		app.screen.columns==15&&app.screen.rows==3&&mock.resizes==1&&
+		mock.resize_size.ws_col==15&&mock.resize_size.ws_row==3,
+		"runtime locale changes update terminal titles, glyphs, and PTY geometry");
 	check(terminal_app_feed_output(
 		&app,"\033]2;Build shell\033\\",sizeof("\033]2;Build shell\033\\")-1
 	)==0&&mock.titles==3&&!strcmp(mock.title,"Build shell")&&
 		!strcmp(app.title,"Build shell"),"OSC titles propagate through the window title ioctl");
 	app.dirty=false;
 	check(gui_i18n_set_locale("en")&&terminal_app_locale_changed(&app)==0&&
-		mock.titles==3&&!strcmp(mock.title,"Build shell")&&app.dirty,
-		"runtime locale changes preserve OSC titles and refresh accessibility");
+		mock.titles==3&&!strcmp(mock.title,"Build shell")&&app.font==gui_font_builtin()&&
+		app.screen.columns==20&&app.screen.rows==4&&mock.resizes==2&&app.dirty,
+		"runtime locale changes preserve OSC titles while restoring terminal metrics");
 	check(terminal_app_destroy(&app)==0,"title-capable terminal tears down cleanly");
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,3)==0&&
