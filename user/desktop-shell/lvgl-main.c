@@ -163,6 +163,7 @@ typedef struct shell_state{
 	size_t launcher_selection;
 	shell_launcher_layout launcher_layout;
 	size_t desktop_shortcut_page;
+	size_t desktop_shortcut_selection;
 	desktop_shell_shortcut_layout desktop_shortcut_layout;
 	bool desktop_shortcut_restore;
 	desktop_shell_desktop_list desktops;
@@ -929,6 +930,11 @@ static void shell_draw_desktop_shortcuts(
 			available_width:available_height;
 		int32_t icon_x,icon_y;
 		char caption[SHELL_SHORTCUT_CAPTION_MAX];
+		if(index==state->desktop_shortcut_selection)shell_stroke_rect(
+			pixels,width,height,rect.x,rect.y,
+			(int32_t)rect.width,(int32_t)rect.height,3,
+			shell_color_bgra(state->theme.accent)
+		);
 		if(icon_size>SHELL_SHORTCUT_ICON_SIZE)icon_size=SHELL_SHORTCUT_ICON_SIZE;
 		icon_x=rect.x+(int32_t)((rect.width-icon_size)/2U);
 		icon_y=rect.y+4;
@@ -2510,13 +2516,63 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 
 static int shell_desktop_shortcut_page_key(shell_state*state,uint16_t code){
 	const desktop_shell_launcher_page*page;
+	desktop_shell_launcher_page target;
+	size_t requested;
 	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP||state->launcher_open||
 		(code!=KEY_PAGEUP&&code!=KEY_PAGEDOWN))return 0;
 	page=&state->desktop_shortcut_layout.page;
 	if(code==KEY_PAGEUP){
-		if(page->page)shell_set_desktop_shortcut_page(state,page->page-1U);
-	}else if(page->page+1U<page->page_count)
-		shell_set_desktop_shortcut_page(state,page->page+1U);
+		requested=page->page?page->page-1U:page->page;
+	}else requested=page->page+1U<page->page_count?page->page+1U:page->page;
+	if(requested!=page->page){
+		target=desktop_shell_launcher_page_make(
+			state->apps.count,page->capacity,requested
+		);
+		state->desktop_shortcut_selection=target.shown?
+			target.first:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		shell_set_desktop_shortcut_page(state,requested);
+	}
+	return 1;
+}
+
+static int shell_desktop_shortcut_selection_key(shell_state*state,uint16_t code){
+	desktop_shell_keyboard_grid_direction direction;
+	size_t selection,page;
+	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP||state->launcher_open)return 0;
+	if(state->ctrl_pressed||state->alt_pressed||state->meta_pressed)return 0;
+	if(code==KEY_ENTER||code==KEY_KPENTER){
+		if(state->desktop_shortcut_selection<state->apps.count)
+			shell_start_app(state->apps.items[state->desktop_shortcut_selection].program);
+		return 1;
+	}
+	if(code==KEY_HOME){
+		selection=state->apps.count?0:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	}else if(code==KEY_END){
+		selection=state->apps.count?
+			state->apps.count-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	}else{
+		switch(code){
+		case KEY_LEFT:direction=DESKTOP_SHELL_KEYBOARD_GRID_LEFT;break;
+		case KEY_RIGHT:direction=DESKTOP_SHELL_KEYBOARD_GRID_RIGHT;break;
+		case KEY_UP:direction=DESKTOP_SHELL_KEYBOARD_GRID_UP;break;
+		case KEY_DOWN:direction=DESKTOP_SHELL_KEYBOARD_GRID_DOWN;break;
+		default:return 0;
+		}
+		selection=desktop_shell_keyboard_grid_move(
+			state->desktop_shortcut_selection,state->apps.count,
+			state->desktop_shortcut_layout.rows,
+			DESKTOP_SHELL_KEYBOARD_GRID_COLUMN_MAJOR,direction
+		);
+	}
+	state->desktop_shortcut_selection=selection;
+	if(selection<state->apps.count&&state->desktop_shortcut_layout.page.capacity){
+		page=selection/state->desktop_shortcut_layout.page.capacity;
+		if(page!=state->desktop_shortcut_layout.page.page)
+			state->desktop_shortcut_page=page;
+	}
+	state->desktop_shortcut_restore=true;
+	shell_chrome_dirty=true;
+	(void)shell_present_desktop_chrome(false);
 	return 1;
 }
 
@@ -2636,6 +2692,11 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 				shell_set_launcher_open(state,false);
 				shell_launcher_want=false;
 				shell_launcher_want_valid=false;
+			}else if(state->desktop_shortcut_selection<state->apps.count){
+				state->desktop_shortcut_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+				state->desktop_shortcut_restore=true;
+				shell_chrome_dirty=true;
+				(void)shell_present_desktop_chrome(false);
 			}
 			return 0;
 		}
@@ -2644,6 +2705,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		if(shell_launcher_selection_key(state,code))return 0;
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open&&
 			shell_search_key(state,code))return 0;
+		if(shell_desktop_shortcut_selection_key(state,code))return 0;
 		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME&&
 			shell_search_key(state,code))return 0;
 	}
@@ -4136,7 +4198,9 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 				shell_accessibility_shortcut_rect(
 					desktop_shell_shortcut_layout_rect(layout,index)
 				),state->apps.items[index].name,NULL,state->apps.items[index].program,
-				0,focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
+				index==state->desktop_shortcut_selection?
+					GUI_ACCESSIBILITY_STATE_SELECTED:0,
+				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
 			)<0)goto out;
 		}
@@ -4903,6 +4967,7 @@ int main(int argc,char**argv){
 	shell_prefs_init(&cutout_prefs);
 	shell_main.active_task=SIZE_MAX;
 	shell_main.launcher_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	shell_main.desktop_shortcut_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	shell_main.task_page_follow_active=true;
 	if(shell_seed_apps(&shell_main)<0){
 		saved=errno;
