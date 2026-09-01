@@ -34,6 +34,7 @@ desktop_shell_tab_layout desktop_shell_tab_layout_make(
 	capacity=available/DESKTOP_SHELL_TAB_STRIDE;
 	if(capacity>DESKTOP_SHELL_TAB_MAX_VISIBLE)capacity=DESKTOP_SHELL_TAB_MAX_VISIBLE;
 	if(!capacity)return layout;
+	if(count<capacity)capacity=count;
 	if(count>capacity){
 		reserve=DESKTOP_SHELL_TAB_PAGE_WIDTH*2U+DESKTOP_SHELL_TAB_PAGE_GAP*2U;
 		if(available<=reserve)return layout;
