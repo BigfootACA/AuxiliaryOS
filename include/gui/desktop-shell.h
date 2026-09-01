@@ -32,6 +32,7 @@ typedef struct gui_desktop_shell_hit gui_desktop_shell_hit;
 typedef struct gui_desktop_shell_layout gui_desktop_shell_layout;
 typedef struct gui_desktop_shell_backend gui_desktop_shell_backend;
 typedef struct gui_desktop_shell_input gui_desktop_shell_input;
+typedef struct gui_desktop_shell_axis_input gui_desktop_shell_axis_input;
 typedef struct gui_desktop_shell gui_desktop_shell;
 
 enum gui_desktop_shell_mode{
@@ -126,6 +127,13 @@ struct gui_desktop_shell_backend{
 	int(*clock_text)(void*opaque,char*buffer,size_t length);
 };
 
+struct gui_desktop_shell_axis_input{
+	int64_t legacy;
+	int64_t high_resolution;
+	bool legacy_seen;
+	bool high_resolution_seen;
+};
+
 struct gui_desktop_shell_input{
 	gui_point pointer;
 	int32_t abs_x_min;
@@ -141,6 +149,8 @@ struct gui_desktop_shell_input{
 	bool pending;
 	uint32_t current_touch_slot;
 	uint32_t touch_slot;
+	gui_desktop_shell_axis_input vertical_axis;
+	gui_desktop_shell_axis_input horizontal_axis;
 	bool touch_active;
 };
 
@@ -190,6 +200,8 @@ struct gui_desktop_shell{
 	size_t desktop_page;
 	size_t desktop_page_size;
 	size_t desktop_page_count;
+	int64_t vertical_axis_remainder;
+	int64_t horizontal_axis_remainder;
 	gui_point pointer;
 	gui_desktop_shell_hit hover;
 	gui_desktop_shell_hit pressed;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../input-options.h"
+#include"../axis-navigation.h"
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
 #include"../keyboard-grid.h"
@@ -547,10 +548,82 @@ static struct window_event shell_window_event(
 		.input={
 			.local_x=x,
 			.local_y=y,
+			.input_type=type==WINDOW_EVENT_POINTER_AXIS?EV_REL:0,
 			.input_code=code,
 			.input_value=value,
 		},
 	};
+}
+
+static void test_axis_navigation(void){
+	static const uint32_t desktops[]={0,1,2,3};
+	int64_t vertical=0,horizontal=0;
+	gui_desktop_shell_input input;
+	struct window_event event;
+	gui_point target;
+	check(desktop_shell_axis_steps(&vertical,&horizontal,REL_WHEEL_HI_RES,60)==0&&
+		vertical==60,"partial high-resolution wheel input remains below one navigation step");
+	check(desktop_shell_axis_steps(&vertical,&horizontal,REL_WHEEL_HI_RES,60)==-1&&
+		!vertical,"high-resolution vertical wheel input emits one previous-page step at 120 units");
+	check(desktop_shell_axis_steps(&vertical,&horizontal,REL_HWHEEL_HI_RES,240)==2&&
+		!horizontal,"high-resolution horizontal wheel input preserves forward direction and magnitude");
+	check(desktop_shell_axis_steps(&vertical,&horizontal,REL_WHEEL,-3)==3,
+		"legacy vertical wheel detents map directly to forward page steps");
+	check(desktop_shell_axis_page(1,4,20)==3&&desktop_shell_axis_page(2,4,-20)==0,
+		"page navigation clamps oversized steps at both collection boundaries");
+	check(desktop_shell_axis_wrap(0,4,-1)==3&&desktop_shell_axis_wrap(3,4,2)==1,
+		"desktop navigation wraps in both directions without overflow");
+
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(add_numbered_apps(64),"axis navigation fixture installs a paginated launcher");
+	check(gui_desktop_shell_key(&test_shell,KEY_MENU,1)==0&&test_shell.launcher_page_count>1,
+		"axis navigation fixture opens the desktop launcher");
+	gui_desktop_shell_input_init(&input,test_shell.width,test_shell.height);
+	send_event(&input,EV_REL,REL_WHEEL,-1);
+	send_event(&input,EV_REL,REL_WHEEL_HI_RES,-60);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_shell.launcher_page==0,
+		"evdev frame prefers partial high-resolution wheel data over its legacy companion");
+	send_event(&input,EV_REL,REL_WHEEL_HI_RES,-60);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_shell.launcher_page==1,
+		"evdev high-resolution wheel remainder advances the launcher exactly once");
+	send_event(&input,EV_REL,REL_WHEEL,1);
+	send_event(&input,EV_SYN,SYN_REPORT,0);
+	check(test_shell.launcher_page==0,"legacy wheel input navigates back one launcher page");
+	event=shell_window_event(WINDOW_EVENT_POINTER_AXIS,100,100,REL_WHEEL_HI_RES,-120);
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.launcher_page==1,"window high-resolution wheel events navigate the launcher");
+	event.input.input_type=EV_ABS,event.input.input_value=120;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.launcher_page==1,"non-relative window axis events do not change shell navigation");
+
+	check(gui_desktop_shell_key(&test_shell,KEY_ESC,1)==0&&!test_shell.launcher_open,
+		"axis navigation fixture closes the launcher");
+	check(gui_desktop_shell_set_desktops(&test_shell,desktops,ARRAY_SIZE(desktops),0)==0,
+		"axis navigation fixture installs multiple desktops");
+	target=rect_center(&test_shell.layout.desktops[0]);
+	event=shell_window_event(WINDOW_EVENT_POINTER_AXIS,target.x,target.y,REL_WHEEL,-1);
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.active_desktop==1&&test_mock.desktop==1,
+		"wheel input over desktop tabs activates the adjacent desktop");
+	event.input.input_value=1;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.active_desktop==0,"reverse wheel input returns to the previous desktop");
+	for(size_t index=0;index<80;index++){
+		char title[32];
+		(void)snprintf(title,sizeof(title),"Task %zu",index);
+		check(gui_desktop_shell_add_task(&test_shell,5000U+(uint32_t)index,0,title)==0,
+			"axis navigation fixture installs a task");
+	}
+	check(test_shell.task_page_count>1,"axis navigation fixture creates a paginated task bar");
+	target=rect_center(&test_shell.layout.tasks[0]);
+	event=shell_window_event(WINDOW_EVENT_POINTER_AXIS,target.x,target.y,REL_WHEEL,-1);
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		test_shell.task_page==1,"wheel input over the task bar advances its page");
+	event.input.input_value=1;
+	check(gui_desktop_shell_handle_window_event(&test_shell,&input,&event)==0&&
+		!test_shell.task_page,"reverse wheel input returns the task bar to its first page");
 }
 
 static void test_window_input(void){
@@ -1058,6 +1131,7 @@ int main(void){
 	test_filtered_touch();
 	test_touch_input();
 	test_window_input();
+	test_axis_navigation();
 	test_managed_windows();
 	test_task_close();
 	test_global_shortcuts();

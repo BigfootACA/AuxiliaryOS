@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ime-host.h"
+#include"axis-navigation.h"
 #include"input-options.h"
 #include"desktop-list.h"
 #include"desktop-shortcuts.h"
@@ -177,6 +178,8 @@ typedef struct shell_state{
 	bool desktop_page_follow_active;
 	size_t task_page;
 	bool task_page_follow_active;
+	int64_t vertical_axis_remainder;
+	int64_t horizontal_axis_remainder;
 	size_t active_task;
 	uint32_t active_window_id;
 	char active_title[64];
@@ -1881,6 +1884,73 @@ static void shell_panel_press_cancel(
 		shell_panel_press=SHELL_PANEL_PRESS_NONE;
 }
 
+static int shell_panel_axis_steps(const struct window_event*event){
+	if(event->input.input_type&&event->input.input_type!=EV_REL)return 0;
+	return desktop_shell_axis_steps(
+		&shell_main.vertical_axis_remainder,&shell_main.horizontal_axis_remainder,
+		event->input.input_code,event->input.input_value
+	);
+}
+
+static int shell_panel_page_tasks(int steps){
+	struct wm_window_info*windows=NULL;
+	shell_taskbar_layout layout;
+	size_t count=0,page;
+	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return -1;
+	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
+	layout=shell_taskbar_layout_make(shell_main.width,count,shell_main.task_page);
+	free(windows);
+	page=desktop_shell_axis_page(shell_main.task_page,layout.page_count,steps);
+	if(page==shell_main.task_page)return 0;
+	shell_main.task_page=page,shell_main.task_page_follow_active=false;
+	shell_chrome_dirty=true;
+	return shell_present_desktop_chrome(false);
+}
+
+static void shell_panel_axis(const struct window_event*event){
+	desktop_shell_tab_layout layout;
+	desktop_shell_tab_hit hit;
+	size_t page,index;
+	int32_t x=(int32_t)event->input.local_x;
+	int32_t y=(int32_t)event->input.local_y;
+	int steps;
+	if(shell_main.ui_mode!=SHELL_MODE_DESKTOP||shell_main.launcher_open)return;
+	steps=shell_panel_axis_steps(event);
+	if(!steps)return;
+	if(y>=(int32_t)SHELL_PANEL_HEIGHT){
+		page=desktop_shell_axis_page(
+			shell_main.desktop_shortcut_layout.page.page,
+			shell_main.desktop_shortcut_layout.page.page_count,steps
+		);
+		shell_set_desktop_shortcut_page(&shell_main,page);
+		return;
+	}
+	layout=shell_desktop_tabs_layout(shell_main.width);
+	hit=desktop_shell_tab_layout_hit(&layout,x,y);
+	if(hit.kind==DESKTOP_SHELL_TAB_HIT_DESKTOP){
+		index=desktop_shell_axis_wrap(
+			shell_main.active_desktop,shell_main.desktops.count,steps
+		);
+		if(shell_activate_desktop(&shell_main,index)<0)
+			fprintf(stderr,"desktop-shell: scroll desktop: %s\n",strerror(errno));
+		else (void)shell_present_desktop_chrome(false);
+		return;
+	}
+	if(hit.kind==DESKTOP_SHELL_TAB_HIT_PREVIOUS||hit.kind==DESKTOP_SHELL_TAB_HIT_NEXT){
+		page=desktop_shell_axis_page(shell_main.desktop_page,layout.page_count,steps);
+		if(page!=shell_main.desktop_page){
+			shell_main.desktop_page=page,shell_main.desktop_page_follow_active=false;
+			shell_chrome_dirty=true;
+			(void)shell_present_desktop_chrome(false);
+		}
+		return;
+	}
+	if(y>=6&&y<34&&x>=layout.end_x&&shell_main.width>layout.right_reserve&&
+		x<(int32_t)(shell_main.width-layout.right_reserve)&&
+		shell_panel_page_tasks(steps)<0)
+		fprintf(stderr,"desktop-shell: scroll tasks: %s\n",strerror(errno));
+}
+
 static void shell_panel_handle_event(const struct window_event*event){
 	shell_note_window_activity(&shell_main,event);
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
@@ -1901,6 +1971,10 @@ static void shell_panel_handle_event(const struct window_event*event){
 		shell_main.ctrl_pressed=false;
 		shell_main.meta_pressed=false;
 		shell_main.shift_pressed=false;
+		return;
+	}
+	if(event->type==WINDOW_EVENT_POINTER_AXIS){
+		shell_panel_axis(event);
 		return;
 	}
 	if(event->type==WINDOW_EVENT_POINTER_BUTTON&&
@@ -1970,6 +2044,22 @@ static void shell_launcher_set_page(shell_state*state,size_t page){
 		(void)shell_present_blit(state->window);
 	}else if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open)
 		shell_launcher_needs_refresh=true;
+}
+
+static void shell_launcher_axis(const struct window_event*event){
+	size_t page;
+	int steps;
+	if(event->input.input_type&&event->input.input_type!=EV_REL)return;
+	steps=desktop_shell_axis_steps(
+		&shell_main.vertical_axis_remainder,&shell_main.horizontal_axis_remainder,
+		event->input.input_code,event->input.input_value
+	);
+	if(!steps)return;
+	page=desktop_shell_axis_page(
+		shell_main.launcher_layout.page.page,
+		shell_main.launcher_layout.page.page_count,steps
+	);
+	shell_launcher_set_page(&shell_main,page);
 }
 
 static void shell_launcher_previous(lv_event_t*event){
@@ -2068,7 +2158,9 @@ static int shell_dispatch_launcher(aux_lv_window*window){
 			shell_main.ctrl_pressed=false;
 			shell_main.meta_pressed=false;
 			shell_main.shift_pressed=false;
-		}else if(event.type==WINDOW_EVENT_POINTER_BUTTON&&
+		}else if(event.type==WINDOW_EVENT_POINTER_AXIS)
+			shell_launcher_axis(&event);
+		else if(event.type==WINDOW_EVENT_POINTER_BUTTON&&
 			(event.input.input_code==BTN_LEFT||event.input.input_code==BTN_TOUCH)){
 			int32_t x=(int32_t)event.input.local_x;
 			int32_t y=(int32_t)event.input.local_y;

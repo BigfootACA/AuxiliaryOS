@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"search-query.h"
+#include"axis-navigation.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<limits.h>
@@ -231,6 +232,69 @@ static int shell_adjacent_desktop(gui_desktop_shell*shell,int direction){
 	);
 }
 
+static int shell_axis_layout_update(gui_desktop_shell*shell){
+	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
+	shell->dirty=true;
+	return 0;
+}
+
+static int shell_axis_page_launcher(gui_desktop_shell*shell,int steps){
+	size_t current=shell->launcher_page,offset=0,selection,page;
+	page=desktop_shell_axis_page(current,shell->launcher_page_count,steps);
+	if(page==current||!shell->launcher_page_size||!shell->launcher_match_count)return 0;
+	if(shell->launcher_selection<shell->launcher_match_count&&
+		shell->launcher_selection/shell->launcher_page_size==current)
+		offset=shell->launcher_selection%shell->launcher_page_size;
+	selection=page*shell->launcher_page_size+offset;
+	if(selection>=shell->launcher_match_count)selection=shell->launcher_match_count-1U;
+	shell->launcher_page=page,shell->launcher_selection=selection;
+	return shell_axis_layout_update(shell);
+}
+
+static int shell_axis_page_tasks(gui_desktop_shell*shell,int steps){
+	size_t page=desktop_shell_axis_page(shell->task_page,shell->task_page_count,steps);
+	if(page==shell->task_page)return 0;
+	shell->task_page=page,shell->task_page_follow_active=false;
+	return shell_axis_layout_update(shell);
+}
+
+static int shell_axis_page_desktops(gui_desktop_shell*shell,int steps){
+	size_t page=desktop_shell_axis_page(shell->desktop_page,shell->desktop_page_count,steps);
+	if(page==shell->desktop_page)return 0;
+	shell->desktop_page=page,shell->desktop_page_follow_active=false;
+	return shell_axis_layout_update(shell);
+}
+
+static int shell_axis(
+	gui_desktop_shell*shell,gui_point point,uint16_t code,int64_t value
+){
+	gui_desktop_shell_hit hit;
+	size_t desktop;
+	int steps;
+	if(gui_desktop_shell_pointer(shell,point,shell->pointer_pressed)<0)return -1;
+	steps=desktop_shell_axis_steps(
+		&shell->vertical_axis_remainder,&shell->horizontal_axis_remainder,
+		code,value
+	);
+	if(!steps)return 0;
+	if(shell_launcher_editing(shell))return shell_axis_page_launcher(shell,steps);
+	hit=shell->hover;
+	switch(hit.kind){
+	case GUI_DESKTOP_SHELL_HIT_DESKTOP:
+		desktop=desktop_shell_axis_wrap(shell->active_desktop,shell->desktop_count,steps);
+		return gui_desktop_shell_activate(
+			shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_DESKTOP,desktop}
+		);
+	case GUI_DESKTOP_SHELL_HIT_DESKTOP_PREVIOUS:
+	case GUI_DESKTOP_SHELL_HIT_DESKTOP_NEXT:return shell_axis_page_desktops(shell,steps);
+	case GUI_DESKTOP_SHELL_HIT_TASK:
+	case GUI_DESKTOP_SHELL_HIT_TASK_CLOSE:
+	case GUI_DESKTOP_SHELL_HIT_TASK_PREVIOUS:
+	case GUI_DESKTOP_SHELL_HIT_TASK_NEXT:return shell_axis_page_tasks(shell,steps);
+	default:return 0;
+	}
+}
+
 int gui_desktop_shell_key(gui_desktop_shell*shell,uint16_t code,int32_t value){
 	bool pressed=value!=0;
 	if(!shell||value<0||value>2){errno=EINVAL;return -1;}
@@ -381,6 +445,55 @@ static int32_t shell_add_relative(int32_t value,int32_t delta){
 	return (int32_t)result;
 }
 
+static int64_t shell_add_axis(int64_t value,int64_t increment){
+	if(increment>0&&value>INT64_MAX-increment)return INT64_MAX;
+	if(increment<0&&value<INT64_MIN-increment)return INT64_MIN;
+	return value+increment;
+}
+
+static void shell_input_axis_accumulate(
+	gui_desktop_shell_input*input,uint16_t code,int32_t value
+){
+	gui_desktop_shell_axis_input*axis;
+	bool high_resolution;
+	switch(code){
+	case REL_WHEEL:axis=&input->vertical_axis,high_resolution=false;break;
+	case REL_WHEEL_HI_RES:axis=&input->vertical_axis,high_resolution=true;break;
+	case REL_HWHEEL:axis=&input->horizontal_axis,high_resolution=false;break;
+	case REL_HWHEEL_HI_RES:axis=&input->horizontal_axis,high_resolution=true;break;
+	default:return;
+	}
+	if(high_resolution){
+		axis->high_resolution=shell_add_axis(axis->high_resolution,value);
+		axis->high_resolution_seen=true;
+	}else{
+		axis->legacy=shell_add_axis(axis->legacy,value);
+		axis->legacy_seen=true;
+	}
+	input->pending=true;
+}
+
+static bool shell_input_axis_resolve(
+	const gui_desktop_shell_axis_input*axis,
+	uint16_t legacy_code,uint16_t high_resolution_code,
+	uint16_t*code,int64_t*value
+){
+	if(axis->high_resolution_seen){
+		*code=high_resolution_code,*value=axis->high_resolution;
+		return *value!=0;
+	}
+	if(axis->legacy_seen){
+		*code=legacy_code,*value=axis->legacy;
+		return *value!=0;
+	}
+	*code=0,*value=0;
+	return false;
+}
+
+static void shell_input_axis_reset(gui_desktop_shell_axis_input*axis){
+	memset(axis,0,sizeof(*axis));
+}
+
 static void shell_input_absolute_x(
 	const gui_desktop_shell*shell,gui_desktop_shell_input*input,int32_t value
 ){
@@ -406,14 +519,34 @@ static void shell_input_absolute_y(
 static int shell_input_sync(
 	gui_desktop_shell*shell,gui_desktop_shell_input*input
 ){
-	int result;
+	uint16_t vertical_code=0,horizontal_code=0;
+	int64_t vertical_value=0,horizontal_value=0;
+	bool vertical,horizontal;
+	int result=0;
 	if(!input->pending)return 0;
+	vertical=shell_input_axis_resolve(
+		&input->vertical_axis,REL_WHEEL,REL_WHEEL_HI_RES,
+		&vertical_code,&vertical_value
+	);
+	horizontal=shell_input_axis_resolve(
+		&input->horizontal_axis,REL_HWHEEL,REL_HWHEEL_HI_RES,
+		&horizontal_code,&horizontal_value
+	);
+	shell_input_axis_reset(&input->vertical_axis);
+	shell_input_axis_reset(&input->horizontal_axis);
 	input->pointer=(gui_point){input->pending_x,input->pending_y};
 	input->pressed=input->pending_pressed;
 	input->pending=false;
 	result=gui_desktop_shell_pointer(shell,input->pointer,input->pressed);
 	input->pointer=shell->pointer;
 	input->pending_x=input->pointer.x,input->pending_y=input->pointer.y;
+	if(result<0)return result;
+	if(vertical&&(result=shell_axis(
+		shell,input->pointer,vertical_code,vertical_value
+	))<0)return result;
+	if(horizontal)result=shell_axis(
+		shell,input->pointer,horizontal_code,horizontal_value
+	);
 	return result;
 }
 
@@ -427,6 +560,8 @@ int gui_desktop_shell_handle_evdev(
 		if(event->code==SYN_REPORT)return shell_input_sync(shell,input);
 		if(event->code==SYN_DROPPED){
 			input->pending=false,input->pending_pressed=false,input->pressed=false;
+			shell_input_axis_reset(&input->vertical_axis);
+			shell_input_axis_reset(&input->horizontal_axis);
 			input->touch_active=false;
 			return gui_desktop_shell_pointer(shell,input->pointer,false);
 		}
@@ -436,6 +571,7 @@ int gui_desktop_shell_handle_evdev(
 			input->pending_x=shell_add_relative(input->pending_x,event->value),input->pending=true;
 		else if(event->code==REL_Y)
 			input->pending_y=shell_add_relative(input->pending_y,event->value),input->pending=true;
+		else shell_input_axis_accumulate(input,event->code,event->value);
 		return 0;
 	case EV_ABS:
 		if(event->code==ABS_X)
@@ -526,6 +662,14 @@ int gui_desktop_shell_handle_window_event(
 				shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_NAV_BACK,0}
 			);
 		return 0;
+	case WINDOW_EVENT_POINTER_AXIS:
+		if(event->input.input_type&&event->input.input_type!=EV_REL)return 0;
+		return shell_axis(
+			shell,(gui_point){
+				shell_window_coordinate(event->input.local_x),
+				shell_window_coordinate(event->input.local_y),
+			},event->input.input_code,event->input.input_value
+		);
 	case WINDOW_EVENT_POINTER_CANCEL:
 		return shell_window_pointer(shell,event,false);
 	case WINDOW_EVENT_POINTER_LEAVE:
