@@ -44,6 +44,7 @@ struct virtio_input{
 	virtio_input_status*status_pending;
 	unsigned event_count;
 	unsigned poll_refs;
+	uint64_t poll_generation;
 	bool stopping;
 	bool worker_started;
 	bool input_registered;

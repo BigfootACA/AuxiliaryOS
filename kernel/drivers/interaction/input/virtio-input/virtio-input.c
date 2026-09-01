@@ -24,6 +24,10 @@
 
 static spinlock virtio_input_list_lock=spinlock_initiator;
 static virtio_input*virtio_input_list;
+static uint64_t virtio_input_poll_generation;
+static bool virtio_input_poll_running;
+
+#define VIRTIO_INPUT_POLL_BATCH 8U
 
 static uint16_t virtio_input_le16(uint16_t value){
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
@@ -406,18 +410,52 @@ static void virtio_input_list_remove(virtio_input*input){
 	}
 }
 
-void virtio_input_poll_pending(void){
-	virtio_input*snapshot[8];
+static uint64_t virtio_input_next_poll_generation_locked(void){
 	virtio_input*input;
-	unsigned count=0,index;
-	uintn_t flags=spinlock_lock_irqsave(&virtio_input_list_lock);
-	for(input=virtio_input_list;input&&count<ARRAY_SIZE(snapshot);input=input->list_next)
+	virtio_input_poll_generation++;
+	if(likely(virtio_input_poll_generation))return virtio_input_poll_generation;
+	for(input=virtio_input_list;input;input=input->list_next)input->poll_generation=0;
+	return ++virtio_input_poll_generation;
+}
+
+static unsigned virtio_input_poll_snapshot_locked(
+	virtio_input**snapshot,unsigned capacity,uint64_t generation
+){
+	virtio_input*input;
+	unsigned count=0;
+	for(input=virtio_input_list;input&&count<capacity;input=input->list_next){
+		if(input->poll_generation==generation)continue;
+		input->poll_generation=generation;
 		if(virtio_input_poll_get_locked(input))snapshot[count++]=input;
-	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
-	for(index=0;index<count;index++){
-		(void)virtio_input_drain_queues(snapshot[index],false);
-		virtio_input_poll_put(snapshot[index]);
 	}
+	return count;
+}
+
+void virtio_input_poll_pending(void){
+	virtio_input*snapshot[VIRTIO_INPUT_POLL_BATCH];
+	uint64_t generation;
+	unsigned count;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&virtio_input_list_lock);
+	if(virtio_input_poll_running){
+		spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+		return;
+	}
+	virtio_input_poll_running=true;
+	generation=virtio_input_next_poll_generation_locked();
+	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+	do{
+		flags=spinlock_lock_irqsave(&virtio_input_list_lock);
+		count=virtio_input_poll_snapshot_locked(snapshot,ARRAY_SIZE(snapshot),generation);
+		spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
+		for(unsigned index=0;index<count;index++){
+			(void)virtio_input_drain_queues(snapshot[index],false);
+			virtio_input_poll_put(snapshot[index]);
+		}
+	}while(count==ARRAY_SIZE(snapshot));
+	flags=spinlock_lock_irqsave(&virtio_input_list_lock);
+	virtio_input_poll_running=false;
+	spinlock_unlock_irqrestore(&virtio_input_list_lock,flags);
 }
 
 static int virtio_input_worker(void*argument){
