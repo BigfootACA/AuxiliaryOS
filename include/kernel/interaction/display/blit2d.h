@@ -28,7 +28,12 @@ struct blit2d_engine{
 	const char*name;
 	const blit2d_ops*ops;
 	void*private_data;
+	blit2d_engine*next;
+	blit2d_engine*previous;
+	completion callbacks_idle;
+	unsigned callbacks;
 	bool registered;
+	bool unregistering;
 };
 
 extern int blit2d_engine_register(blit2d_engine*engine);
