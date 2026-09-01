@@ -36,6 +36,9 @@ extern int gui_wm_client_inject_key(
 extern int gui_wm_client_ime_status(
 	const char*socket_path,uint32_t*window_id,bool*visible
 );
+extern int gui_wm_client_activity_status(
+	const char*socket_path,uint64_t*timestamp_ms
+);
 
 #ifdef __cplusplus
 }

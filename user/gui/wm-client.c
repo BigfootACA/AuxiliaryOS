@@ -304,3 +304,66 @@ int gui_wm_client_ime_status(
 	}
 	return 0;
 }
+
+int gui_wm_client_activity_status(
+	const char*socket_path,uint64_t*timestamp_ms
+){
+	struct wm_request request={
+		.type=WM_MSG_ACTIVITY_STATUS,
+		.window_id=WM_ACTIVITY_VERSION,
+	};
+	struct wm_request reply;
+	struct wm_activity_info info;
+	int fd,saved;
+	if(timestamp_ms)*timestamp_ms=0;
+	fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(wm_write_all(fd,&request,sizeof(request))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(wm_read_all(fd,&reply,sizeof(reply))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(reply.type==WM_MSG_REPLY_ERR){
+		(void)close(fd);
+		errno=reply.window_id?(int)reply.window_id:EIO;
+		return -1;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK||reply.window_id||
+		reply.reserved[0]||reply.reserved[1]){
+		(void)close(fd);
+		errno=EPROTO;
+		return -1;
+	}
+	if(wm_read_all(fd,&info,sizeof(info))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(info.version!=WM_ACTIVITY_VERSION||info.size!=sizeof(info)){
+		(void)close(fd);
+		errno=EPROTO;
+		return -1;
+	}
+	if(wm_read_all(fd,&reply,sizeof(reply))<0){
+		saved=errno?errno:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	(void)close(fd);
+	if(reply.type!=WM_MSG_REPLY_END||reply.window_id||
+		reply.reserved[0]||reply.reserved[1]){
+		errno=EPROTO;
+		return -1;
+	}
+	if(timestamp_ms)*timestamp_ms=info.timestamp_ms;
+	return 0;
+}

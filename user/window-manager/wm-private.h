@@ -93,6 +93,7 @@ struct wm_state{
 	gui_window_client manager;
 	uint64_t cookie;
 	uint64_t manager_generation;
+	uint64_t last_activity_ms;
 	uint32_t output_width;
 	uint32_t output_height;
 	shell_prefs prefs;
@@ -127,6 +128,9 @@ extern int wm_state_open(wm_state*state,unsigned output,const char*socket_path,b
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
+extern void wm_state_note_activity(
+	wm_state*state,const struct window_event*event
+);
 extern void wm_state_apply_layout(wm_state*state);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);

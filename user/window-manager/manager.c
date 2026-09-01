@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<gui/activity.h>
 #include<gui/lvgl-fonts.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -16,6 +17,19 @@
 static uint64_t wm_now_ms(void);
 static void wm_sleep_ms(int milliseconds);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
+
+void wm_state_note_activity(
+	wm_state*state,const struct window_event*event
+){
+	uint64_t timestamp_ms;
+	if(!state||!event||!(event->flags&WINDOW_EVENT_GLOBAL)||
+		!gui_window_event_is_activity(event))return;
+	timestamp_ms=gui_window_event_activity_ms(event);
+	if(!timestamp_ms)timestamp_ms=wm_now_ms();
+	state->last_activity_ms=gui_activity_merge(
+		state->last_activity_ms,timestamp_ms
+	);
+}
 
 static int wm_frame_reserve(wm_state*state,size_t needed){
 	size_t old_capacity,next_capacity;
@@ -1141,6 +1155,21 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 		reply.type=WM_MSG_REPLY_END;
 		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
+	if(request.type==WM_MSG_ACTIVITY_STATUS){
+		struct wm_activity_info info={
+			.version=WM_ACTIVITY_VERSION,
+			.size=sizeof(info),
+			.timestamp_ms=state->last_activity_ms,
+		};
+		if(request.window_id!=WM_ACTIVITY_VERSION||
+			request.reserved[0]||request.reserved[1])
+			return wm_ipc_send_err(client->fd,EINVAL);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0||
+			wm_ipc_write_all(client->fd,&info,sizeof(info))<0)return -1;
+		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+	}
 	return wm_ipc_send_err(client->fd,EINVAL);
 }
 
@@ -1362,6 +1391,7 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
+	state->last_activity_ms=wm_now_ms();
 	shell_prefs_init(&state->prefs);
 	(void)shell_prefs_load(&state->prefs,NULL);
 	wm_recompute_layout(state);
@@ -1445,14 +1475,10 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	free(fds);
 	if(ready<0)return -1;
 	if(state->listen_fd>=0&&wm_ipc_accept(state)<0)return -1;
-	for(size_t index=0;index<state->ipc_count;){
-		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
-			wm_ipc_drop(state,index);
-		else index++;
-	}
 	{
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
+			wm_state_note_activity(state,&event);
 			if(wm_handle_global_input(state,&event)<0)return -1;
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
@@ -1466,6 +1492,11 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		}
 	}
 	if(result<0&&errno!=EAGAIN)return -1;
+	for(size_t index=0;index<state->ipc_count;){
+		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
+			wm_ipc_drop(state,index);
+		else index++;
+	}
 	wm_cursor_sync(state);
 	wm_raise_if_focus_changed(state);
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);

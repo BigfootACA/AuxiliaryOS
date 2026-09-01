@@ -93,6 +93,41 @@ static void test_ipc_capacity(void){
 	free(state.ipc_clients);
 }
 
+static void test_activity_tracking(void){
+	wm_state state={0};
+	struct window_event event={
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.input={.timestamp_ms=100,.input_value=0},
+	};
+	check(sizeof(struct wm_activity_info)==16,
+		"activity status keeps a fixed versioned IPC payload");
+	wm_state_note_activity(&state,&event);
+	check(!state.last_activity_ms,"key releases do not advance global activity");
+	event.input.input_value=1;
+	event.flags=0;
+	wm_state_note_activity(&state,&event);
+	check(!state.last_activity_ms,"target-only input does not duplicate seat activity");
+	event.flags=WINDOW_EVENT_GLOBAL;
+	wm_state_note_activity(&state,&event);
+	check(state.last_activity_ms==100,"global key presses advance seat activity");
+	event.type=WINDOW_EVENT_POINTER_MOTION;
+	event.input.timestamp_ms=90;
+	wm_state_note_activity(&state,&event);
+	check(state.last_activity_ms==100,
+		"out-of-order global input cannot move seat activity backwards");
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	event.input.timestamp_ms=300;
+	wm_state_note_activity(&state,&event);
+	check(state.last_activity_ms==300,
+		"newer global touch input advances seat activity");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL;
+	event.input.timestamp_ms=400;
+	wm_state_note_activity(&state,&event);
+	check(state.last_activity_ms==300,
+		"global cancellation events do not extend idle time");
+}
+
 static void test_frame_state(void){
 	wm_state state={.output_width=1280,.output_height=720};
 	wm_frame frame={.client_x=120,.client_y=140,.client_width=640,.client_height=400};
@@ -495,6 +530,7 @@ static void test_maximize_rollback(void){
 
 int main(void){
 	test_ipc_capacity();
+	test_activity_tracking();
 	test_frame_state();
 	test_visibility_rollback();
 	test_frame_request_dispatch();

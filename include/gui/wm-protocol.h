@@ -32,6 +32,9 @@
 #define WM_MSG_SNAP_LEFT       15U
 #define WM_MSG_SNAP_RIGHT      16U
 #define WM_MSG_RESTORE_OR_MINIMIZE 17U
+#define WM_MSG_ACTIVITY_STATUS 18U
+
+#define WM_ACTIVITY_VERSION 1U
 
 #define WM_RESTORE_RESULT_RESTORED  1U
 #define WM_RESTORE_RESULT_MINIMIZED 2U
@@ -52,6 +55,12 @@ struct wm_window_info{
 	uint32_t width;
 	uint32_t height;
 	char title[WINDOW_TITLE_MAX];
+};
+
+struct wm_activity_info{
+	uint32_t version;
+	uint32_t size;
+	uint64_t timestamp_ms;
 };
 
 #endif
