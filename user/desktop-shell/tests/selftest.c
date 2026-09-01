@@ -3,6 +3,7 @@
 #include"../input-options.h"
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
+#include"../keyboard-grid.h"
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
@@ -968,6 +969,51 @@ static void test_desktop_shortcuts(void){
 		"a small desktop registry uses direct shortcuts without page controls");
 }
 
+static void test_keyboard_grid(void){
+	size_t selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	selection=desktop_shell_keyboard_grid_move(
+		selection,10,3,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_RIGHT
+	);
+	check(selection==0,"row-major keyboard navigation selects the first item on forward entry");
+	selection=desktop_shell_keyboard_grid_move(
+		selection,10,3,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_LEFT
+	);
+	check(selection==9,"row-major keyboard navigation wraps horizontal movement");
+	selection=desktop_shell_keyboard_grid_move(
+		1,10,3,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_UP
+	);
+	check(selection==7,"row-major keyboard navigation preserves columns across an incomplete final row");
+	selection=desktop_shell_keyboard_grid_move(
+		7,10,3,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_DOWN
+	);
+	check(selection==1,"row-major keyboard navigation wraps vertical movement to the first row");
+	selection=desktop_shell_keyboard_grid_move(
+		0,10,3,DESKTOP_SHELL_KEYBOARD_GRID_COLUMN_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_UP
+	);
+	check(selection==9,"column-major keyboard navigation wraps movement in storage order");
+	selection=desktop_shell_keyboard_grid_move(
+		1,10,3,DESKTOP_SHELL_KEYBOARD_GRID_COLUMN_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_RIGHT
+	);
+	check(selection==4,"column-major keyboard navigation preserves rows across columns");
+	selection=desktop_shell_keyboard_grid_move(
+		7,10,3,DESKTOP_SHELL_KEYBOARD_GRID_COLUMN_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_RIGHT
+	);
+	check(selection==1,"column-major keyboard navigation wraps across an incomplete final column");
+	selection=desktop_shell_keyboard_grid_move(
+		0,0,0,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
+		DESKTOP_SHELL_KEYBOARD_GRID_DOWN
+	);
+	check(selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX,
+		"keyboard navigation keeps an empty grid unselected");
+}
+
 int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
@@ -990,6 +1036,7 @@ int main(void){
 	test_launcher_apps();
 	test_launcher_pages();
 	test_desktop_shortcuts();
+	test_keyboard_grid();
 	gui_desktop_shell_destroy(&test_shell);
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
