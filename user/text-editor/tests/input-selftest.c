@@ -117,6 +117,18 @@ static void test_prompts_and_confirmation(void){
 	text_editor_test_check(editor_key(KEY_ESC,1)>0&&
 		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!strcmp(editor.document.text,"openedx"),
 		"Escape cancels unsaved confirmation without changing the document");
+	gui_text_editor_new_document(&editor);
+	gui_text_editor_insert(&editor,"one one",7);
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_REPLACE,"one"
+	)>0&&editor.mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH&&
+		text_editor_prompt_set(&editor,"two",3)>=0,
+		"replace prepares the replacement-value prompt"
+	);
+	editor_key(KEY_LEFTALT,1);
+	text_editor_test_check(editor_key(KEY_A,1)>0&&editor_key(KEY_LEFTALT,0)==0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!strcmp(editor.document.text,"two two"),
+		"Alt+A replaces every match through the prompt keyboard path");
 	gui_text_editor_destroy(&editor);
 }
 
@@ -243,6 +255,14 @@ static void test_touch_modal_controls(void){
 	)==0&&editor_touch(&layout.dialog_cancel,11)>0&&
 		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT,
 		"the prompt Cancel button returns touch users to the document");
+	gui_text_editor_insert(&editor,"one one",7);
+	text_editor_test_check(gui_text_editor_dispatch(
+		&editor,GUI_TEXT_EDITOR_ACTION_REPLACE,"one"
+	)>0&&text_editor_prompt_set(&editor,"two",3)>=0&&text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&layout.dialog_secondary.width&&editor_touch(&layout.dialog_secondary,12)>0&&
+		editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&!strcmp(editor.document.text,"two two"),
+		"the replacement prompt exposes replace-all to touch users");
 	gui_text_editor_destroy(&editor);
 }
 

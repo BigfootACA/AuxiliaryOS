@@ -145,8 +145,42 @@ static void test_accessibility_actions(void){
 	text_editor_accessibility_destroy(&accessibility);
 }
 
+static void test_accessibility_replace_all(void){
+	text_editor_accessibility accessibility;
+	const gui_accessibility_node*replace_all;
+	struct window_event event;
+	text_editor_test_check(text_editor_accessibility_init(&accessibility)==0&&
+		gui_text_editor_dispatch(
+			&accessibility_editor,GUI_TEXT_EDITOR_ACTION_REPLACE,"l"
+		)>0&&text_editor_prompt_set(&accessibility_editor,"L",1)>=0&&
+		text_editor_accessibility_build(
+			&accessibility,&accessibility_editor,640,400
+		)==0&&accessibility.tree.count==19,
+		"the replacement prompt publishes its complete semantic action set");
+	replace_all=gui_accessibility_find(
+		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID
+	);
+	text_editor_test_check(replace_all&&replace_all->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
+		replace_all->name&&!strcmp(replace_all->name,"Replace all"),
+		"the secondary replacement action has an explicit accessible name");
+	event=accessibility_event(
+		TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	text_editor_test_check(text_editor_accessibility_handle_event(
+		&accessibility,&accessibility_editor,&event,640,400
+	)>0&&accessibility_editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&
+		!strcmp(accessibility_editor.document.text,"heLLo\nworLd")&&
+		accessibility.focused_id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID,
+		"accessible replace-all activation updates every match and restores document focus");
+	gui_text_editor_destroy(&accessibility_editor);
+	text_editor_accessibility_destroy(&accessibility);
+}
+
 void text_editor_accessibility_selftest(void){
 	accessibility_setup();
 	test_accessibility_tree();
 	test_accessibility_actions();
+	accessibility_setup();
+	test_accessibility_replace_all();
 }
