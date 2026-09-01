@@ -29,6 +29,17 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static int wm_mock_open(void*opaque,const char*path,int flags){
+	(void)opaque,(void)path,(void)flags;
+	return 7;
+}
+
+static int wm_mock_close(void*opaque,int fd){
+	(void)opaque;
+	if(fd!=7){errno=EBADF;return -1;}
+	return 0;
+}
+
 static int wm_mock_ioctl(
 	void*opaque,int fd,unsigned long action,void*value
 ){
@@ -58,14 +69,42 @@ static int wm_mock_ioctl(
 	return 0;
 }
 
-static const gui_window_client_ops wm_mock_ops={.ioctl=wm_mock_ioctl};
+static void*wm_mock_map(void*opaque,int fd,size_t length){
+	(void)opaque,(void)fd,(void)length;
+	return NULL;
+}
+
+static int wm_mock_unmap(void*opaque,void*address,size_t length){
+	(void)opaque,(void)address,(void)length;
+	return 0;
+}
+
+static ssize_t wm_mock_read(void*opaque,int fd,void*buffer,size_t length){
+	(void)opaque,(void)fd,(void)buffer,(void)length;
+	errno=EAGAIN;
+	return -1;
+}
+
+static int wm_mock_wait(void*opaque,int fd,int timeout_ms){
+	(void)opaque,(void)fd,(void)timeout_ms;
+	return 0;
+}
+
+static const gui_window_client_ops wm_mock_ops={
+	.open=wm_mock_open,
+	.close=wm_mock_close,
+	.ioctl=wm_mock_ioctl,
+	.map=wm_mock_map,
+	.unmap=wm_mock_unmap,
+	.read=wm_mock_read,
+	.wait=wm_mock_wait,
+};
 
 static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
 	memset(state,0,sizeof(*state));
 	memset(mock,0,sizeof(*mock));
 	gui_window_client_init(&state->manager);
-	state->manager.ops=&wm_mock_ops;
-	state->manager.opaque=mock;
+	if(gui_window_client_set_ops(&state->manager,&wm_mock_ops,mock)<0)abort();
 	state->manager.fd=7;
 }
 
@@ -114,6 +153,25 @@ static void test_ipc_capacity(void){
 	free(state.ipc_clients);
 }
 
+static void test_frame_capacity(void){
+	wm_state state={0};
+	for(size_t index=0;index<64U;index++){
+		check(wm_frame_reserve(&state,index+1U)==0,
+			"frame table grows for every managed window");
+		state.frames[index]=(wm_frame*)(uintptr_t)(index+1U);
+		state.frame_count++;
+	}
+	check(state.frame_count==64U&&state.frame_capacity>=state.frame_count&&
+		state.frames[0]==(wm_frame*)(uintptr_t)1U&&
+		state.frames[63]==(wm_frame*)(uintptr_t)64U,
+		"frame growth preserves every managed window record");
+	errno=0;
+	check(wm_frame_reserve(&state,SIZE_MAX)<0&&errno==EOVERFLOW&&
+		state.frame_count==64U,
+		"frame growth rejects an overflowing allocation");
+	free(state.frames);
+}
+
 static void test_activity_tracking(void){
 	wm_state state={0};
 	struct window_event event={
@@ -153,7 +211,7 @@ static void test_activity_tracking(void){
 
 static void test_snapshot_capture(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_snapshot snapshot;
 	wm_mock_state_init(&state,&mock);
 	check(
@@ -238,7 +296,7 @@ static void test_frame_state(void){
 
 static void test_visibility_rollback(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={.client_id=11,.frame_id=22,.visible=true};
 	wm_mock_state_init(&state,&mock);
 	mock.fail_at=2;
@@ -265,7 +323,7 @@ static void test_visibility_rollback(void){
 
 static void test_frame_request_dispatch(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -319,7 +377,7 @@ static void test_frame_request_dispatch(void){
 
 static void test_border_input(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -401,7 +459,7 @@ static void test_border_input(void){
 
 static void test_decorated_maximize(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -435,7 +493,7 @@ static void test_decorated_maximize(void){
 
 static void test_snap_placement(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -484,7 +542,7 @@ static void test_snap_placement(void){
 
 static void test_drag_edge_placement(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -537,7 +595,7 @@ static void test_drag_edge_placement(void){
 
 static void test_maximize_rollback(void){
 	wm_state state;
-	wm_action_mock mock;
+	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
 		.frame_id=22,
@@ -584,6 +642,7 @@ static void test_maximize_rollback(void){
 
 int main(void){
 	test_ipc_capacity();
+	test_frame_capacity();
 	test_activity_tracking();
 	test_snapshot_capture();
 	test_frame_state();

@@ -138,6 +138,7 @@ extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
 extern void wm_state_apply_layout(wm_state*state);
+extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(

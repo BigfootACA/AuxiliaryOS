@@ -31,9 +31,10 @@ void wm_state_note_activity(
 	);
 }
 
-static int wm_frame_reserve(wm_state*state,size_t needed){
+int wm_frame_reserve(wm_state*state,size_t needed){
 	size_t old_capacity,next_capacity;
 	wm_frame**frames;
+	if(!state){errno=EINVAL;return -1;}
 	if(needed<=state->frame_capacity)return 0;
 	old_capacity=state->frame_capacity;
 	next_capacity=old_capacity?old_capacity:WM_INITIAL_FRAME_CAPACITY;
