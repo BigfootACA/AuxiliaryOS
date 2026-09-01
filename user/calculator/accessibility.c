@@ -66,6 +66,8 @@ int calculator_accessibility_build(calculator_app*app){
 			&app->controls[index],calculator_accessibility_button_id(index),
 			CALCULATOR_ACCESSIBILITY_WINDOW_ID,&node
 		)<0)return -1;
+		node.name=calculator_buttons[index].accessible_name;
+		node.name_length=strlen(node.name);
 		node.frame=app->layout.buttons[index];
 		if(app->accessibility_focused_button==index)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;

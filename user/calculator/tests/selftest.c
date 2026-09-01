@@ -63,6 +63,72 @@ static void calculator_test_model(void){
 	calculator_model_apply(&model,CALCULATOR_ACTION_RIGHT_PAREN);
 	calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS);
 	calculator_test_check(!strcmp(model.display,"12"),"evaluate nested parenthesized multiplication");
+	calculator_model_apply(&model,CALCULATOR_ACTION_SIGN_TOGGLE);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"-12")&&!strcmp(model.display,"-12")&&model.evaluated,
+		"toggle the sign of an evaluated result"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_SIGN_TOGGLE);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_4);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"4"),
+		"replace a sign-toggled result when entering a new value"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_2);
+	calculator_model_apply(&model,CALCULATOR_ACTION_ADD);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_3);
+	calculator_model_apply(&model,CALCULATOR_ACTION_SIGN_TOGGLE);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"12+-3"),
+		"toggle the sign of the current operand"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_SIGN_TOGGLE);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"12+3"),
+		"restore the current operand sign"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_2);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_ADD);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_PERCENT);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"200+10%"),
+		"retain percentage notation in the expression"
+	);
+	calculator_test_check(
+		calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS)==1&&
+		!strcmp(model.display,"220")&&!strcmp(calculator_model_history(&model),"200+10% ="),
+		"apply additive percentages relative to the accumulated value"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_2);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_MULTIPLY);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_0);
+	calculator_model_apply(&model,CALCULATOR_ACTION_PERCENT);
+	calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS);
+	calculator_test_check(!strcmp(model.display,"20"),"apply multiplicative percentages as fractions");
+	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
+	calculator_model_apply(&model,CALCULATOR_ACTION_LEFT_PAREN);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_5);
+	calculator_model_apply(&model,CALCULATOR_ACTION_ADD);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_5);
+	calculator_model_apply(&model,CALCULATOR_ACTION_RIGHT_PAREN);
+	calculator_model_apply(&model,CALCULATOR_ACTION_SIGN_TOGGLE);
+	calculator_model_apply(&model,CALCULATOR_ACTION_PERCENT);
+	calculator_test_check(
+		!strcmp(calculator_model_expression(&model),"-(5+5)%")&&
+		calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS)==1&&!strcmp(model.display,"-0.1"),
+		"apply sign and percentage actions to a parenthesized value"
+	);
 	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
 	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
 	calculator_model_apply(&model,CALCULATOR_ACTION_DECIMAL);
@@ -154,6 +220,19 @@ static void calculator_test_keyboard(void){
 	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_EQUALS,
 		"releasing shift restores the equals action");
 	calculator_test_check(calculator_keyboard_translate(
+		&keyboard,KEY_LEFTSHIFT,1,&action
+	)==CALCULATOR_KEY_NONE&&calculator_keyboard_translate(
+		&keyboard,KEY_5,1,&action
+	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_PERCENT&&
+		calculator_keyboard_translate(&keyboard,KEY_LEFTSHIFT,0,&action)==CALCULATOR_KEY_NONE,
+		"shifted five maps to percentage"
+	);
+	calculator_test_check(
+		calculator_keyboard_translate(&keyboard,KEY_F9,1,&action)==CALCULATOR_KEY_ACTION&&
+		action==CALCULATOR_ACTION_SIGN_TOGGLE,
+		"function key nine toggles the current sign"
+	);
+	calculator_test_check(calculator_keyboard_translate(
 		&keyboard,KEY_KPASTERISK,2,&action
 	)==CALCULATOR_KEY_ACTION&&action==CALCULATOR_ACTION_MULTIPLY&&
 		calculator_keyboard_translate(
@@ -172,7 +251,9 @@ static void calculator_test_layout(void){
 	gui_theme_default(&theme);
 	calculator_test_check(
 		calculator_layout_compute(&layout,480,640,&theme)==0&&
-		layout.buttons[CALCULATOR_BUTTON_COUNT-1].width>0,
+		layout.buttons[CALCULATOR_BUTTON_COUNT-1].width>0&&
+		calculator_buttons[1].action==CALCULATOR_ACTION_SIGN_TOGGLE&&
+		calculator_buttons[2].action==CALCULATOR_ACTION_PERCENT,
 		"compute a desktop keypad layout"
 	);
 	calculator_test_check(
@@ -336,7 +417,11 @@ static void calculator_test_events(void){
 		calculator_accessibility_build(&app)==0&&app.accessibility_tree.count==
 		CALCULATOR_ACCESSIBILITY_NODE_COUNT&&
 		gui_accessibility_find(&app.accessibility_tree,
-			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->role==GUI_ACCESSIBILITY_ROLE_BUTTON,
+			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
+		!strcmp(gui_accessibility_find(&app.accessibility_tree,
+			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+1)->name,"Toggle sign")&&
+		!strcmp(gui_accessibility_find(&app.accessibility_tree,
+			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+2)->name,"Percentage"),
 		"build a semantic tree for the calculator window"
 	);
 	event=(struct window_event){
