@@ -60,6 +60,42 @@ static int hid_input_selftest(void){
 		HID_DG_INRANGE,HID_MAIN_ITEM_VARIABLE,
 		HID_DG_PEN,EV_KEY,BTN_TOOL_PEN,"pen In Range identifies a pen tool"
 	);
+	hid_input_check_mapping(
+		HID_GD_SYSTEM_POWER_DOWN,HID_MAIN_ITEM_VARIABLE,
+		HID_GD_SYSTEM_CONTROL,EV_KEY,KEY_POWER,"System Power Down maps to the power key"
+	);
+	hid_input_check_mapping(
+		HID_GD_SYSTEM_SLEEP,HID_MAIN_ITEM_VARIABLE,
+		HID_GD_SYSTEM_CONTROL,EV_KEY,KEY_SLEEP,"System Sleep maps to the sleep key"
+	);
+	hid_input_check_mapping(
+		HID_GD_SYSTEM_WAKE_UP,HID_MAIN_ITEM_VARIABLE,
+		HID_GD_SYSTEM_CONTROL,EV_KEY,KEY_WAKEUP,"System Wake Up maps to the wake key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x221U,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_SEARCH,"Consumer Search maps to the search key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x223U,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_HOMEPAGE,"Consumer Home maps to the homepage key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x224U,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_BACK,"Consumer Back maps to the back key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x225U,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_FORWARD,"Consumer Forward maps to the forward key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x227U,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_REFRESH,"Consumer Refresh maps to the refresh key"
+	);
+	hid_input_check_mapping(
+		HID_UP_CONSUMER|0x22aU,HID_MAIN_ITEM_VARIABLE,
+		HID_CP_CONSUMER_CONTROL,EV_KEY,KEY_BOOKMARKS,"Consumer Bookmarks maps to the bookmarks key"
+	);
 	hid_input_check(
 		!hidinput_map_usage(&ninth_button,HID_MAIN_ITEM_VARIABLE,HID_GD_MOUSE)&&
 		!ninth_button.mapped&&!ninth_button.type&&!ninth_button.code,
@@ -84,6 +120,16 @@ static int hid_input_selftest(void){
 	hid_input_check(
 		input.kind==INPUT_DEVICE_TABLET&&input.properties==INPUT_PROP_POINTER,
 		"Pen applications configure pointer tablet input"
+	);
+	hidinput_configure_application(&input,HID_GD_SYSTEM_CONTROL);
+	hid_input_check(
+		input.kind==INPUT_DEVICE_BUTTONS&&!input.properties,
+		"System Control applications configure button input"
+	);
+	hidinput_configure_application(&input,HID_CP_CONSUMER_CONTROL);
+	hid_input_check(
+		input.kind==INPUT_DEVICE_REMOTE_CONTROL&&!input.properties,
+		"Consumer Control applications configure remote-control input"
 	);
 	return hid_input_failures?EIO:0;
 }

@@ -83,6 +83,12 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 			case 0xb5U:usage->type=EV_KEY,usage->code=KEY_NEXTSONG;break;
 			case 0xb6U:usage->type=EV_KEY,usage->code=KEY_PREVIOUSSONG;break;
 			case 0xb7U:usage->type=EV_KEY,usage->code=KEY_STOPCD;break;
+			case 0x221U:usage->type=EV_KEY,usage->code=KEY_SEARCH;break;
+			case 0x223U:usage->type=EV_KEY,usage->code=KEY_HOMEPAGE;break;
+			case 0x224U:usage->type=EV_KEY,usage->code=KEY_BACK;break;
+			case 0x225U:usage->type=EV_KEY,usage->code=KEY_FORWARD;break;
+			case 0x227U:usage->type=EV_KEY,usage->code=KEY_REFRESH;break;
+			case 0x22aU:usage->type=EV_KEY,usage->code=KEY_BOOKMARKS;break;
 			case HID_CP_AC_PAN&HID_USAGE_ID:usage->type=EV_REL,usage->code=REL_HWHEEL;break;
 			default:break;
 		}
@@ -93,9 +99,12 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 				case 0x30U:usage->type=flags&HID_MAIN_ITEM_RELATIVE?EV_REL:EV_ABS,usage->code=ABS_X;break;
 				case 0x31U:usage->type=flags&HID_MAIN_ITEM_RELATIVE?EV_REL:EV_ABS,usage->code=ABS_Y;break;
 				case 0x38U:usage->type=EV_REL,usage->code=REL_WHEEL;break;
+				case HID_GD_SYSTEM_POWER_DOWN&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_POWER;break;
+				case HID_GD_SYSTEM_SLEEP&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_SLEEP;break;
+				case HID_GD_SYSTEM_WAKE_UP&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_WAKEUP;break;
 				default:break;
 			}
-			if(usage->type==EV_REL||usage->type==EV_ABS)usage->mapped=true;
+			if(usage->type==EV_KEY||usage->type==EV_REL||usage->type==EV_ABS)usage->mapped=true;
 			break;
 		case HID_UP_DIGITIZER:
 			switch(id){
@@ -143,6 +152,8 @@ void hidinput_configure_application(input_dev*input,unsigned application){
 		case HID_DG_DIGITIZER:case HID_DG_PEN:case HID_DG_LIGHTPEN:case HID_DG_STYLUS:
 			input->kind=INPUT_DEVICE_TABLET,input->properties=INPUT_PROP_POINTER;
 			break;
+		case HID_GD_SYSTEM_CONTROL:input->kind=INPUT_DEVICE_BUTTONS;break;
+		case HID_CP_CONSUMER_CONTROL:input->kind=INPUT_DEVICE_REMOTE_CONTROL;break;
 	}
 }
 
