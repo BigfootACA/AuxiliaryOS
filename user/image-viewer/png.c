@@ -39,9 +39,10 @@ int image_viewer_decode_png(
 ){
 	unsigned char*pixels=NULL;
 	unsigned decoded_width=0,decoded_height=0;
+	gui_image_viewer_image decoded={0};
 	uint32_t width,height;
+	size_t count;
 	unsigned error;
-	static_assert(sizeof(gui_color)==4);
 	if(!data||!image){errno=EINVAL;return -1;}
 	if(png_dimensions(data,length,&width,&height)<0)return -1;
 	error=lodepng_decode32(&pixels,&decoded_width,&decoded_height,data,length);
@@ -55,11 +56,14 @@ int image_viewer_decode_png(
 		errno=EILSEQ;
 		return -1;
 	}
-	*image=(gui_image_viewer_image){
-		.pixels=(gui_color*)pixels,
-		.width=width,
-		.height=height,
-		.format=GUI_IMAGE_VIEWER_FORMAT_PNG,
-	};
+	if(gui_image_viewer_image_allocate(
+		&decoded,width,height,GUI_IMAGE_VIEWER_FORMAT_PNG
+	)<0){free(pixels);return -1;}
+	count=(size_t)width*height;
+	for(size_t index=0;index<count;index++)decoded.pixels[index]=GUI_COLOR(
+		pixels[index*4U],pixels[index*4U+1U],pixels[index*4U+2U],pixels[index*4U+3U]
+	);
+	free(pixels);
+	*image=decoded;
 	return 0;
 }

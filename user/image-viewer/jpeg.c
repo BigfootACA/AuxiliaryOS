@@ -41,7 +41,7 @@ static int jpeg_output(JDEC*decoder,void*bitmap,JRECT*rect){
 		size_t input=((size_t)y*width+x)*3U;
 		size_t output=(size_t)(rect->top+y)*reader->image->width+rect->left+x;
 		reader->image->pixels[output]=GUI_COLOR(
-			source[input],source[input+1],source[input+2],255
+			source[input+2],source[input+1],source[input],255
 		);
 	}
 	return 1;
