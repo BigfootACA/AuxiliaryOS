@@ -95,12 +95,20 @@ int terminal_accessibility_build(terminal_app*app){
 		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_TERMINAL,
 		.state=GUI_ACCESSIBILITY_STATE_MULTILINE,
-		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
+		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_INCREMENT)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_DECREMENT)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_SET_VALUE),
 		.frame=app->terminal_frame,
 		.name=gui_i18n_tr("Terminal output"),
 		.name_length=strlen(gui_i18n_tr("Terminal output")),
 		.value=app->accessibility_text,
 		.value_length=app->accessibility_text_length,
+		.value_now=(int64_t)app->view_offset,
+		.value_minimum=0,
+		.value_maximum=(int64_t)app->history_count,
+		.value_step=(int64_t)(app->screen.rows>1?app->screen.rows-1:1),
+		.numeric=true,
 	};
 	if(app->focused)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 	return gui_accessibility_upsert(&app->accessibility_tree,&node);
@@ -119,6 +127,8 @@ int terminal_accessibility_publish(terminal_app*app){
 int terminal_accessibility_handle_event(
 	terminal_app*app,const struct window_event*event
 ){
+	int64_t rows;
+	size_t target;
 	if(!app||!event||event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	if(event->accessibility.node_id!=TERMINAL_ACCESSIBILITY_TERMINAL_ID){
 		errno=ENOENT;
@@ -129,6 +139,20 @@ int terminal_accessibility_handle_event(
 		app->dirty=true;
 		return 1;
 	}
-	errno=ENOTSUP;
-	return -1;
+	if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_INCREMENT)
+		rows=(int64_t)(app->screen.rows>1?app->screen.rows-1:1);
+	else if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_DECREMENT)
+		rows=-(int64_t)(app->screen.rows>1?app->screen.rows-1:1);
+	else if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_SET_VALUE){
+		if(event->accessibility.value<0)target=0;
+		else if((uint64_t)event->accessibility.value>app->history_count)
+			target=app->history_count;
+		else target=(size_t)event->accessibility.value;
+		rows=(int64_t)target-(int64_t)app->view_offset;
+	}else{
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(terminal_app_scroll(app,rows)<0)return -1;
+	return 1;
 }

@@ -738,8 +738,10 @@ static void test_runtime(void){
 	static const uint8_t expected_input[]={'A',3,0x1b,'[','A'};
 	terminal_config config=mock_config(arguments);
 	terminal_app app;
+	const gui_accessibility_node*accessible_terminal;
 	const gui_terminal_cell*cell;
 	struct window_event event;
+	size_t page;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
 		"runtime opens, maps, renders, and spawns a shell on a PTY");
@@ -772,6 +774,35 @@ static void test_runtime(void){
 	app.focused=false;
 	check(terminal_app_handle_event(&app,&event)==1&&app.focused,
 		"accessibility focus restores terminal input focus");
+	check(terminal_app_feed_output(
+		&app,"\r\none\r\ntwo\r\nthree\r\nfour\r\nfive",
+		sizeof("\r\none\r\ntwo\r\nthree\r\nfour\r\nfive")-1
+	)==0&&app.history_count,"accessibility scroll fixture creates terminal history");
+	page=app.screen.rows>1?app.screen.rows-1:1;
+	check(terminal_accessibility_build(&app)==0&&
+		(accessible_terminal=gui_accessibility_find(
+			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_TERMINAL_ID
+		))&&accessible_terminal->numeric&&accessible_terminal->value_now==0&&
+		accessible_terminal->value_maximum==(int64_t)app.history_count&&
+		accessible_terminal->value_step==(int64_t)page&&
+		(accessible_terminal->actions&
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_SET_VALUE)),
+		"terminal accessibility exposes its bounded scrollback viewport");
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_INCREMENT;
+	check(terminal_app_handle_event(&app,&event)==1&&
+		app.view_offset==(page<app.history_count?page:app.history_count),
+		"accessibility increment scrolls one terminal page into history");
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_DECREMENT;
+	check(terminal_app_handle_event(&app,&event)==1&&!app.view_offset,
+		"accessibility decrement returns one terminal page toward live output");
+	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_SET_VALUE;
+	event.accessibility.value=INT64_MAX;
+	check(terminal_app_handle_event(&app,&event)==1&&
+		app.view_offset==app.history_count,
+		"accessibility set-value clamps at the oldest retained terminal row");
+	event.accessibility.value=-1;
+	check(terminal_app_handle_event(&app,&event)==1&&!app.view_offset,
+		"accessibility set-value clamps negative offsets at live output");
 	mock_queue_key(KEY_LEFTSHIFT,1);
 	mock_queue_key(KEY_A,1);
 	mock_queue_key(KEY_LEFTSHIFT,0);
