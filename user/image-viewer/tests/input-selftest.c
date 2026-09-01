@@ -117,6 +117,8 @@ static void test_pointer_toolbar_and_wheel(void){
 			viewer->zoom_milli>before&&!viewer->wheel_input.vertical_remainder,
 			"two high-resolution half-detents zoom the image once");
 	}
+	image_viewer_test_check(gui_image_viewer_set_zoom(viewer,1000,640,400)>0&&
+		viewer->zoom_milli==1000,"multi-detent fixture starts below the zoom limit");
 	event.input.input_value=2*GUI_SCROLL_WHEEL_HI_RES_UNITS;
 	{
 		uint32_t before=viewer->zoom_milli;
