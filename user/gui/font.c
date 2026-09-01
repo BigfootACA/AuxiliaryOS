@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/font.h>
+#include"font-private.h"
 #include<errno.h>
 #include<limits.h>
 
@@ -117,12 +118,38 @@ static const gui_font gui_default_font={
 };
 
 static bool gui_font_valid(const gui_font*font){
-	return font&&font->glyph&&font->glyph_width&&font->glyph_height&&
-		font->glyph_width<=8&&font->glyph_height<=8&&font->advance>=font->glyph_width;
+	if(!font||(!font->glyph&&!font->rasterize)||!font->glyph_width||
+		!font->glyph_height||!font->advance)return false;
+	if(font->glyph&&(!font->rasterize)&&
+		(font->glyph_width>8||font->glyph_height>8||font->advance<font->glyph_width))return false;
+	return true;
 }
 
 const gui_font*gui_font_builtin(void){
-	return &gui_default_font;
+	const gui_font*font=gui_font_freetype();
+	return font?:&gui_default_font;
+}
+
+int gui_font_rasterize(
+	const gui_font*font,uint32_t code,gui_font_raster*raster,
+	uint8_t*storage,size_t storage_size
+){
+	uint8_t rows[8]={0};
+	size_t required;
+	if(!gui_font_valid(font)||!raster||!storage){errno=EINVAL;return -1;}
+	if(font->rasterize)return font->rasterize(font,code,raster,storage,storage_size);
+	required=(size_t)font->glyph_width*font->glyph_height;
+	if(storage_size<required){errno=ENOSPC;return -1;}
+	if(font->glyph(font,code,rows,sizeof(rows))<0)return -1;
+	for(unsigned y=0;y<font->glyph_height;y++)for(unsigned x=0;x<font->glyph_width;x++)
+		storage[(size_t)y*font->glyph_width+x]=(rows[y]&(0x80U>>x))?255:0;
+	*raster=(gui_font_raster){
+		.coverage=storage,
+		.stride=font->glyph_width,
+		.width=font->glyph_width,
+		.height=font->glyph_height,
+	};
+	return 0;
 }
 
 int gui_utf8_decode(
@@ -200,15 +227,20 @@ static int gui_font_draw_glyph(
 	gui_canvas*canvas,gui_point origin,const gui_font*font,
 	uint32_t code,gui_color foreground,gui_color background
 ){
-	uint8_t rows[8]={0};
+	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
+	gui_font_raster raster;
 	gui_rect cell={origin.x,origin.y,font->advance,font->glyph_height};
 	if(background.alpha&&gui_canvas_fill_rect(canvas,&cell,background)<0)return -1;
-	if(font->glyph(font,code,rows,sizeof(rows))<0)return -1;
-	for(unsigned y=0;y<font->glyph_height;y++)for(unsigned x=0;x<font->glyph_width;x++){
-		int64_t draw_x=(int64_t)origin.x+x,draw_y=(int64_t)origin.y+y;
-		if(!(rows[y]&(0x80U>>x)))continue;
+	if(gui_font_rasterize(font,code,&raster,storage,sizeof(storage))<0)return -1;
+	for(unsigned y=0;y<raster.height;y++)for(unsigned x=0;x<raster.width;x++){
+		uint8_t coverage=raster.coverage[(size_t)y*raster.stride+x];
+		int64_t cell_x=(int64_t)raster.x+x,cell_y=(int64_t)raster.y+y;
+		int64_t draw_x=(int64_t)origin.x+cell_x,draw_y=(int64_t)origin.y+cell_y;
+		gui_color color=foreground;
+		if(!coverage||cell_x<0||cell_y<0||cell_x>=font->advance||cell_y>=font->glyph_height)continue;
 		if(draw_x>INT32_MAX||draw_y>INT32_MAX)continue;
-		if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,foreground)<0)return -1;
+		color.alpha=(uint8_t)(((unsigned)foreground.alpha*coverage+127U)/255U);
+		if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,color)<0)return -1;
 	}
 	return 0;
 }

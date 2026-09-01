@@ -2,7 +2,11 @@ target-user-gui += $(O)/user/gui/geometry.c.o
 target-user-gui += $(O)/user/gui/activity.c.o
 target-user-gui += $(O)/user/gui/canvas.c.o
 target-user-gui += $(O)/user/gui/font.c.o
+target-user-gui += $(O)/user/gui/font-freetype.c.o
 target-user-gui += $(O)/user/gui/font-i18n.c.o
+target-user-gui += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
+target-user-gui += $(target-libs-freetype2)
+target-user-gui += $(O)/libs/freetype2/src/base/ftsystem.c.o
 target-user-gui += $(O)/user/gui/layout.c.o
 target-user-gui += $(O)/user/gui/theme.c.o
 target-user-gui += $(O)/user/gui/control.c.o
@@ -60,6 +64,8 @@ target-flags-user-gui-font-i18n.c.o += \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-font-freetype.c.o += \
+	-I$(TOPDIR)/libs/freetype2/include
 
 target-flags-user-libgui.so += \
 	-Wl,-soname,libgui.so \

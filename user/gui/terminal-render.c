@@ -24,16 +24,23 @@ static int gui_terminal_draw_italic(
 	gui_canvas*canvas,const gui_rect*rect,const gui_font*font,
 	uint32_t code,gui_color color
 ){
-	uint8_t rows[8]={0};
-	if(font->glyph(font,code,rows,sizeof(rows))<0)return -1;
-	for(unsigned y=0;y<font->glyph_height;y++){
-		unsigned shift=(font->glyph_height-1U-y)/4U;
-		for(unsigned x=0;x<font->glyph_width;x++){
-			int64_t draw_x=(int64_t)rect->x+x+shift;
-			int64_t draw_y=(int64_t)rect->y+y;
-			if(!(rows[y]&(0x80U>>x))||x+shift>=rect->width)continue;
+	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
+	gui_font_raster raster;
+	if(gui_font_rasterize(font,code,&raster,storage,sizeof(storage))<0)return -1;
+	for(unsigned y=0;y<raster.height;y++){
+		int64_t cell_y=(int64_t)raster.y+y;
+		unsigned shift=cell_y>=0&&cell_y<font->glyph_height?
+			(font->glyph_height-1U-(unsigned)cell_y)/4U:0;
+		for(unsigned x=0;x<raster.width;x++){
+			uint8_t coverage=raster.coverage[(size_t)y*raster.stride+x];
+			int64_t cell_x=(int64_t)raster.x+x+shift;
+			int64_t draw_x=(int64_t)rect->x+cell_x;
+			int64_t draw_y=(int64_t)rect->y+cell_y;
+			gui_color pixel=color;
+			if(!coverage||cell_x<0||cell_y<0||cell_x>=rect->width||cell_y>=rect->height)continue;
 			if(draw_x<INT32_MIN||draw_x>INT32_MAX||draw_y<INT32_MIN||draw_y>INT32_MAX)continue;
-			if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,color)<0)return -1;
+			pixel.alpha=(uint8_t)(((unsigned)color.alpha*coverage+127U)/255U);
+			if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,pixel)<0)return -1;
 		}
 	}
 	return 0;
@@ -235,8 +242,8 @@ int gui_terminal_draw(
 	if(!gui_canvas_valid(canvas)||!gui_terminal_valid(terminal)||!frame){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
 	line_height=(uint32_t)font->glyph_height+font->line_gap;
-	if(!font->glyph||!font->glyph_width||font->glyph_width>8||
-		!font->glyph_height||font->glyph_height>8||font->advance<font->glyph_width||
+	if((!font->glyph&&!font->rasterize)||!font->glyph_width||
+		!font->glyph_height||!font->advance||
 		!line_height){errno=EINVAL;return -1;}
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;

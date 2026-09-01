@@ -6,15 +6,8 @@
 #include<font/lv_font_fmt_txt.h>
 #include<lvgl.h>
 
-#define GUI_I18N_FONT_WIDTH 8U
-#define GUI_I18N_FONT_HEIGHT 8U
-
-static void gui_i18n_font_question(uint8_t*rows){
-	static const uint8_t question[GUI_I18N_FONT_HEIGHT]={
-		0x7c,0x82,0x02,0x0c,0x10,0x00,0x10,0x00,
-	};
-	for(unsigned row=0;row<GUI_I18N_FONT_HEIGHT;row++)rows[row]=question[row];
-}
+#define GUI_I18N_FONT_WIDTH 12U
+#define GUI_I18N_FONT_HEIGHT 16U
 
 static unsigned gui_i18n_font_alpha(
 	const lv_font_fmt_txt_dsc_t*font,
@@ -27,8 +20,9 @@ static unsigned gui_i18n_font_alpha(
 	return (font->glyph_bitmap[glyph->bitmap_index+bit/8U]>>shift)&mask;
 }
 
-static int gui_i18n_font_glyph(
-	const gui_font*font,uint32_t code,uint8_t*rows,size_t row_count
+static int gui_i18n_font_rasterize(
+	const gui_font*font,uint32_t code,gui_font_raster*raster,
+	uint8_t*storage,size_t storage_size
 ){
 	const lv_font_t*source=&lv_font_simsun_16_cjk;
 	const lv_font_fmt_txt_dsc_t*description=source->dsc;
@@ -37,15 +31,27 @@ static int gui_i18n_font_glyph(
 	unsigned glyph_width,glyph_height,source_width,source_height;
 	int left,top;
 	(void)font;
-	if(!rows||row_count<GUI_I18N_FONT_HEIGHT){errno=ENOSPC;return -1;}
-	for(unsigned row=0;row<GUI_I18N_FONT_HEIGHT;row++)rows[row]=0;
+	if(code<0x2e80){
+		const gui_font*latin=gui_font_builtin();
+		int result=gui_font_rasterize(latin,code,raster,storage,storage_size);
+		if(result==0&&latin->advance<GUI_I18N_FONT_WIDTH)
+			raster->x+=(int16_t)((GUI_I18N_FONT_WIDTH-latin->advance)/2U);
+		return result;
+	}
+	if(!raster||!storage){errno=EINVAL;return -1;}
+	if(storage_size<GUI_I18N_FONT_WIDTH*GUI_I18N_FONT_HEIGHT){errno=ENOSPC;return -1;}
+	for(unsigned index=0;index<GUI_I18N_FONT_WIDTH*GUI_I18N_FONT_HEIGHT;index++)storage[index]=0;
 	if(!description||!description->glyph_dsc||!description->glyph_bitmap||
 		!source->get_glyph_dsc){errno=EINVAL;return -1;}
-	if(!source->get_glyph_dsc(source,&resolved,code,0)){
-		gui_i18n_font_question(rows);
-		return 0;
-	}
+	if(!source->get_glyph_dsc(source,&resolved,code,0)&&
+		!source->get_glyph_dsc(source,&resolved,'?',0)){errno=ENOENT;return -1;}
 	glyph=&description->glyph_dsc[resolved.gid.index];
+	*raster=(gui_font_raster){
+		.coverage=storage,
+		.stride=GUI_I18N_FONT_WIDTH,
+		.width=GUI_I18N_FONT_WIDTH,
+		.height=GUI_I18N_FONT_HEIGHT,
+	};
 	if(!glyph->box_w||!glyph->box_h)return 0;
 	if(description->bitmap_format!=LV_FONT_FMT_TXT_PLAIN||
 		(description->bpp!=1&&description->bpp!=2&&description->bpp!=4&&description->bpp!=8)){
@@ -77,8 +83,8 @@ static int gui_i18n_font_glyph(
 				alpha=gui_i18n_font_alpha(description,glyph,(unsigned)glyph_x,(unsigned)glyph_y);
 				if(alpha>maximum)maximum=alpha;
 			}
-			if(maximum*4U>=(1U<<description->bpp)-1U)
-				rows[row]|=(uint8_t)(0x80U>>column);
+			storage[row*GUI_I18N_FONT_WIDTH+column]=
+				(uint8_t)((maximum*255U)/((1U<<description->bpp)-1U));
 		}
 	}
 	return 0;
@@ -89,7 +95,7 @@ static const gui_font gui_cjk_font={
 	.glyph_height=GUI_I18N_FONT_HEIGHT,
 	.advance=GUI_I18N_FONT_WIDTH,
 	.line_gap=2,
-	.glyph=gui_i18n_font_glyph,
+	.rasterize=gui_i18n_font_rasterize,
 };
 
 const gui_font*gui_font_i18n(void){
