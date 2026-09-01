@@ -227,6 +227,10 @@ struct gui_file_manager{
 	bool caps_lock;
 	bool touch_active;
 	uint32_t touch_slot;
+	int64_t touch_start_y;
+	int64_t touch_last_y;
+	bool touch_scroll_candidate;
+	bool touch_scrolling;
 };
 
 extern int gui_file_manager_path_normalize(

@@ -17,6 +17,17 @@ static int32_t file_manager_coordinate(int64_t value){
 	return (int32_t)value;
 }
 
+static uint64_t file_manager_axis_distance(int64_t first,int64_t second){
+	if(first>=second)return (uint64_t)first-(uint64_t)second;
+	return (uint64_t)second-(uint64_t)first;
+}
+
+static int64_t file_manager_subtract_saturated(int64_t first,int64_t second){
+	if(second>0&&first<INT64_MIN+second)return INT64_MIN;
+	if(second<0&&first>INT64_MAX+second)return INT64_MAX;
+	return first-second;
+}
+
 static gui_file_manager_selection_mode file_manager_input_selection_mode(
 	const gui_file_manager*manager
 ){
@@ -443,6 +454,17 @@ static int file_manager_pointer_button(
 		}
 		if(target!=FILE_MANAGER_POINTER_CONTENT)return 0;
 		if(file_manager_layout_entry_index(manager,&layout,x,y)!=index)return 0;
+		if(touch){
+			int activated;
+			result=0;
+			if(index!=SIZE_MAX&&(result=file_manager_input_dispatch(
+				manager,GUI_FILE_MANAGER_ACTION_SELECT,index
+			))<0)return result;
+			activated=file_manager_pointer_release(
+				manager,index,input->timestamp_ms
+			);
+			return activated<0?activated:(result||activated);
+		}
 		return file_manager_pointer_release(manager,index,input->timestamp_ms);
 	}
 	manager->pointer_down=true;
@@ -498,6 +520,7 @@ static int file_manager_pointer_button(
 		manager->pointer_index=index;
 		if(index==SIZE_MAX)return closed?1:0;
 	}
+	if(touch)return 1;
 	return file_manager_input_dispatch(
 		manager,GUI_FILE_MANAGER_ACTION_SELECT,index
 	);
@@ -519,13 +542,83 @@ static int file_manager_pointer_motion(
 	return 0;
 }
 
+static void file_manager_touch_reset(gui_file_manager*manager){
+	manager->touch_active=false;
+	manager->touch_scroll_candidate=false;
+	manager->touch_scrolling=false;
+	manager->touch_start_y=0;
+	manager->touch_last_y=0;
+	file_manager_pointer_clear(manager);
+}
+
+static int file_manager_touch_down(
+	gui_file_manager*manager,const struct window_event_input*input,
+	uint32_t width,uint32_t height
+){
+	int result;
+	if(manager->touch_active)return 0;
+	manager->touch_active=true,manager->touch_slot=input->slot;
+	manager->touch_start_y=input->local_y;
+	manager->touch_last_y=input->local_y;
+	manager->touch_scroll_candidate=false;
+	manager->touch_scrolling=false;
+	result=file_manager_pointer_button(manager,input,width,height,true,true);
+	if(result<0){
+		file_manager_touch_reset(manager);
+		return result;
+	}
+	manager->touch_scroll_candidate=
+		manager->pointer_target==FILE_MANAGER_POINTER_CONTENT;
+	return result;
+}
+
+static int file_manager_touch_motion(
+	gui_file_manager*manager,const struct window_event_input*input,
+	uint32_t width,uint32_t height
+){
+	int64_t delta;
+	if(!manager->touch_active||manager->touch_slot!=input->slot)return 0;
+	if(!manager->touch_scroll_candidate)
+		return file_manager_pointer_motion(manager,input,width,height);
+	if(!manager->touch_scrolling&&file_manager_axis_distance(
+		input->local_y,manager->touch_start_y
+	)<FILE_MANAGER_TOUCH_SCROLL_THRESHOLD)return 0;
+	if(!manager->touch_scrolling){
+		manager->touch_scrolling=true;
+		file_manager_pointer_clear(manager);
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+	}
+	delta=file_manager_subtract_saturated(
+		manager->touch_last_y,input->local_y
+	);
+	manager->touch_last_y=input->local_y;
+	if(gui_scroll_by(&manager->model.scroll,0,delta)<0)return -1;
+	return 1;
+}
+
+static int file_manager_touch_up(
+	gui_file_manager*manager,const struct window_event_input*input,
+	uint32_t width,uint32_t height
+){
+	int result;
+	if(!manager->touch_active||manager->touch_slot!=input->slot)return 0;
+	if(manager->touch_scrolling){
+		file_manager_touch_reset(manager);
+		return 1;
+	}
+	manager->touch_active=false;
+	result=file_manager_pointer_button(manager,input,width,height,true,false);
+	file_manager_touch_reset(manager);
+	return result;
+}
+
 static void file_manager_input_reset(gui_file_manager*manager){
 	manager->shift_pressed=false;
 	manager->control_pressed=false;
 	manager->alt_pressed=false;
-	file_manager_pointer_clear(manager);
 	file_manager_action_menu_close(manager);
-	manager->touch_active=false;
+	file_manager_touch_reset(manager);
 	manager->last_click_index=SIZE_MAX;
 	manager->last_click_time=0;
 }
@@ -601,24 +694,17 @@ int gui_file_manager_handle_window_event(
 		if(input->input_type&&input->input_type!=EV_ABS&&
 			input->input_type!=EV_KEY)
 			return 0;
-		if(manager->touch_active)return 0;
-		manager->touch_active=true,manager->touch_slot=input->slot;
-		return file_manager_pointer_button(
-			manager,input,width,height,true,true
-		);
+		return file_manager_touch_down(manager,input,width,height);
 	case WINDOW_EVENT_TOUCH_MOTION:
-		if(!manager->touch_active||manager->touch_slot!=input->slot)return 0;
-		return file_manager_pointer_motion(manager,input,width,height);
+		return file_manager_touch_motion(manager,input,width,height);
 	case WINDOW_EVENT_TOUCH_UP:
-		if(!manager->touch_active||manager->touch_slot!=input->slot)return 0;
-		manager->touch_active=false;
-		return file_manager_pointer_button(
-			manager,input,width,height,true,false
-		);
+		return file_manager_touch_up(manager,input,width,height);
 	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(manager->touch_active)manager->touch_active=false;
-		file_manager_pointer_clear(manager);
-		return 0;
+		if(!manager->touch_active||manager->touch_slot!=input->slot)return 0;
+		file_manager_touch_reset(manager);
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		return 1;
 	default:return 0;
 	}
 }

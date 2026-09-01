@@ -578,6 +578,8 @@ static void test_window_pointer_input(void){
 static void test_window_scroll_and_touch(void){
 	struct window_event event;
 	uint64_t before;
+	size_t selected;
+	unsigned launched;
 	setup_many_entries();
 	file_manager_test_check(gui_file_manager_init(&manager,&mock_ops,&mock)==0&&
 		gui_file_manager_open_directory(&manager,"/many",true)==0&&
@@ -600,8 +602,9 @@ static void test_window_scroll_and_touch(void){
 	event.input.slot=3;
 	file_manager_test_check(gui_file_manager_handle_window_event(
 		&manager,&event,640,400
-	)>0&&manager.touch_active&&manager.model.selection_cursor!=SIZE_MAX,
-		"one routed touch contact selects its list row");
+	)>0&&manager.touch_active&&manager.touch_scroll_candidate&&
+		manager.model.selection_cursor==SIZE_MAX,
+		"touch down defers list selection until the gesture is known to be a tap");
 	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=4,event.input.input_value=0;
 	file_manager_test_check(gui_file_manager_handle_window_event(
 		&manager,&event,640,400
@@ -610,7 +613,71 @@ static void test_window_scroll_and_touch(void){
 	event.input.slot=3;
 	file_manager_test_check(gui_file_manager_handle_window_event(
 		&manager,&event,640,400
-	)>=0&&!manager.touch_active,"the matching touch slot completes the contact");
+	)>0&&!manager.touch_active&&manager.model.selection_cursor!=SIZE_MAX,
+		"the matching stationary touch selects its list row");
+	launched=mock.launch_count;
+	event=manager_window_event(
+		WINDOW_EVENT_TOUCH_DOWN,20,
+		FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
+			FILE_MANAGER_HEADER_HEIGHT+4,
+		BTN_TOUCH,1,1250
+	);
+	event.input.slot=4;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&manager.touch_active,
+		"a second stationary touch begins another tap candidate");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&
+		mock.launch_count==launched+1,
+		"a second stationary touch retains double-tap entry activation");
+	launched=mock.launch_count;
+	selected=manager.model.selection_cursor;
+	before=manager.model.scroll.offset_y;
+	event=manager_window_event(
+		WINDOW_EVENT_TOUCH_DOWN,20,330,BTN_TOUCH,1,1300
+	);
+	event.input.slot=5;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&manager.touch_active&&manager.pointer_down,
+		"a content touch starts a pending tap before scrolling");
+	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
+	event.input.local_y-=FILE_MANAGER_ROW_HEIGHT*3U+
+		FILE_MANAGER_TOUCH_SCROLL_THRESHOLD;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&manager.touch_scrolling&&!manager.pointer_down&&
+		manager.model.scroll.offset_y>before&&
+		manager.model.selection_cursor==selected,
+		"an upward touch drag scrolls without selecting or activating another entry");
+	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=6;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&manager.touch_active,
+		"an unrelated touch slot cannot cancel the active scroll gesture");
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=5;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&!manager.touch_active&&!manager.touch_scrolling&&
+		manager.model.selection_cursor==selected&&mock.launch_count==launched,
+		"ending a touch scroll does not activate the row under the release point");
+	event=manager_window_event(
+		WINDOW_EVENT_TOUCH_DOWN,20,330,BTN_TOUCH,1,1400
+	);
+	event.input.slot=7;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)>0&&manager.touch_active,"overflow fixture starts a touch candidate");
+	event.type=WINDOW_EVENT_TOUCH_MOTION;
+	event.flags|=WINDOW_EVENT_OVERFLOW;
+	event.input.local_y-=FILE_MANAGER_ROW_HEIGHT;
+	file_manager_test_check(gui_file_manager_handle_window_event(
+		&manager,&event,640,400
+	)==0&&!manager.touch_active&&!manager.touch_scrolling&&!manager.pointer_down,
+		"event overflow clears every pending touch-scroll state before dispatch");
 	event=manager_window_event(
 		WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_LEFTCTRL,1,0
 	);
