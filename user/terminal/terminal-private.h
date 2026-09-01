@@ -23,15 +23,32 @@
 #define TERMINAL_MAX_SCROLLBACK 65536U
 #define TERMINAL_PADDING 8U
 #define TERMINAL_INPUT_LIMIT 65536U
+#define TERMINAL_SEARCH_LIMIT 4096U
 #define TERMINAL_ACCESSIBILITY_TEXT_MAX 65536U
+#define TERMINAL_ACCESSIBILITY_NODE_COUNT 8U
 #define TERMINAL_ACCESSIBILITY_ROOT_ID UINT64_C(1)
 #define TERMINAL_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
 #define TERMINAL_ACCESSIBILITY_TERMINAL_ID UINT64_C(3)
+#define TERMINAL_ACCESSIBILITY_SEARCH_GROUP_ID UINT64_C(4)
+#define TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID UINT64_C(5)
+#define TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID UINT64_C(6)
+#define TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID UINT64_C(7)
+#define TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID UINT64_C(8)
 
 typedef struct terminal_backend_ops terminal_backend_ops;
 typedef struct terminal_config terminal_config;
 typedef struct terminal_selection_point terminal_selection_point;
+typedef struct terminal_search_layout terminal_search_layout;
 typedef struct terminal_app terminal_app;
+
+typedef enum terminal_search_target{
+	TERMINAL_SEARCH_TARGET_NONE,
+	TERMINAL_SEARCH_TARGET_BAR,
+	TERMINAL_SEARCH_TARGET_FIELD,
+	TERMINAL_SEARCH_TARGET_PREVIOUS,
+	TERMINAL_SEARCH_TARGET_NEXT,
+	TERMINAL_SEARCH_TARGET_CLOSE,
+}terminal_search_target;
 
 struct terminal_backend_ops{
 	pid_t(*spawn)(
@@ -65,6 +82,14 @@ struct terminal_selection_point{
 	size_t column;
 };
 
+struct terminal_search_layout{
+	gui_rect bar;
+	gui_rect field;
+	gui_rect previous;
+	gui_rect next;
+	gui_rect close;
+};
+
 struct terminal_app{
 	const terminal_backend_ops*backend;
 	void*backend_opaque;
@@ -77,7 +102,7 @@ struct terminal_app{
 	gui_terminal_cell*alternate_cells;
 	gui_terminal_cell*view_cells;
 	gui_terminal_cell*history_cells;
-	gui_accessibility_node accessibility_nodes[3];
+	gui_accessibility_node accessibility_nodes[TERMINAL_ACCESSIBILITY_NODE_COUNT];
 	gui_accessibility_tree accessibility_tree;
 	char*accessibility_text;
 	size_t accessibility_text_capacity;
@@ -99,14 +124,21 @@ struct terminal_app{
 	char*clipboard;
 	size_t clipboard_length;
 	uint64_t clipboard_generation;
+	char*search_query;
+	size_t search_length;
+	size_t search_capacity;
 	terminal_selection_point selection_anchor;
 	terminal_selection_point selection_focus;
+	terminal_selection_point search_match_first;
+	terminal_selection_point search_match_last;
 	uint64_t cookie;
 	pid_t child;
 	int child_status;
 	int pty_fd;
 	uint32_t selection_slot;
+	uint32_t search_pointer_slot;
 	uint8_t pointer_buttons;
+	terminal_search_target search_pointer_target;
 	unsigned output;
 	size_t requested_columns;
 	size_t requested_rows;
@@ -127,6 +159,11 @@ struct terminal_app{
 	bool selecting;
 	bool selection_valid;
 	bool touch_selecting;
+	bool search_active;
+	bool search_match_valid;
+	bool search_not_found;
+	bool search_pointer_down;
+	bool search_pointer_touch;
 };
 
 extern const terminal_backend_ops terminal_posix_backend;
@@ -179,11 +216,29 @@ extern int terminal_app_queue_input(
 );
 extern int terminal_app_flush_input(terminal_app*app);
 extern int terminal_app_paste(terminal_app*app);
+extern int terminal_app_clipboard_refresh(terminal_app*app);
 extern int terminal_app_key(terminal_app*app,uint16_t code,int32_t value);
 extern void terminal_app_keyboard_reset(terminal_app*app);
 extern int terminal_app_pointer_event(
 	terminal_app*app,const struct window_event*event
 );
+
+extern int terminal_app_search_begin(terminal_app*app);
+extern void terminal_app_search_close(terminal_app*app);
+extern int terminal_app_search_insert(
+	terminal_app*app,const char*text,size_t length
+);
+extern int terminal_app_search_backspace(terminal_app*app);
+extern int terminal_app_search_clear(terminal_app*app);
+extern int terminal_app_search_next(terminal_app*app,bool previous);
+extern int terminal_app_search_refresh(terminal_app*app);
+extern void terminal_search_layout_build(
+	const terminal_app*app,terminal_search_layout*layout
+);
+extern int terminal_app_search_input(
+	terminal_app*app,const struct window_event*event
+);
+extern int terminal_app_search_render(terminal_app*app);
 
 extern int terminal_app_handle_event(
 	terminal_app*app,const struct window_event*event

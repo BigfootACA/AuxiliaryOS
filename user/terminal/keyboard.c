@@ -226,6 +226,28 @@ int terminal_app_key(terminal_app*app,uint16_t code,int32_t value){
 	default:break;
 	}
 	if(!value)return 0;
+	if(app->control&&app->shift&&code==KEY_F)return terminal_app_search_begin(app);
+	if(app->search_active){
+		if(code==KEY_ESC){terminal_app_search_close(app);return 0;}
+		if(code==KEY_ENTER||code==KEY_KPENTER||code==KEY_F3)
+			return terminal_app_search_next(app,app->shift)<0?-1:0;
+		if(code==KEY_BACKSPACE)return terminal_app_search_backspace(app)<0?-1:0;
+		if(app->control&&code==KEY_U)return terminal_app_search_clear(app)<0?-1:0;
+		if(app->control&&code==KEY_V){
+			int result;
+			if(terminal_app_clipboard_refresh(app)<0)return -1;
+			if(!app->clipboard_length)return 0;
+			result=terminal_app_search_insert(
+				app,app->clipboard,app->clipboard_length
+			);
+			if(result<0&&(errno==EINVAL||errno==ENOSPC))return 0;
+			return result<0?-1:0;
+		}
+		if(!app->control&&!app->alt&&!app->meta&&
+			terminal_printable_key(app,code,&printable))
+			return terminal_app_search_insert(app,(char*)&printable,1)<0?-1:0;
+		return 0;
+	}
 	if(app->shift&&code==KEY_PAGEUP)
 		return terminal_app_scroll(app,(int64_t)(app->screen.rows>1?app->screen.rows-1:1));
 	if(app->shift&&code==KEY_PAGEDOWN)

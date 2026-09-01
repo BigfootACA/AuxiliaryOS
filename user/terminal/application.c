@@ -162,6 +162,7 @@ static int terminal_handle_touch(
 int terminal_app_handle_event(
 	terminal_app*app,const struct window_event*event
 ){
+	int result;
 	if(!app||!event){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
@@ -170,6 +171,8 @@ int terminal_app_handle_event(
 		terminal_app_keyboard_reset(app);
 		gui_scroll_axis_input_reset(&app->wheel_input);
 		terminal_app_selection_cancel(app);
+		app->search_pointer_down=false;
+		app->search_pointer_target=TERMINAL_SEARCH_TARGET_NONE;
 		app->pointer_buttons=0;
 	}
 	switch(event->type){
@@ -202,9 +205,15 @@ int terminal_app_handle_event(
 	case WINDOW_EVENT_POINTER_ENTER:return 0;
 	case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_POINTER_AXIS:
-	case WINDOW_EVENT_POINTER_CANCEL:return terminal_app_pointer_event(app,event);
+	case WINDOW_EVENT_POINTER_CANCEL:
+		if(app->search_active&&(result=terminal_app_search_input(app,event)))
+			return result<0?-1:0;
+		return terminal_app_pointer_event(app,event);
 	case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_MOTION:
-	case WINDOW_EVENT_TOUCH_UP:case WINDOW_EVENT_TOUCH_CANCEL:return terminal_handle_touch(app,event);
+	case WINDOW_EVENT_TOUCH_UP:case WINDOW_EVENT_TOUCH_CANCEL:
+		if(app->search_active&&(result=terminal_app_search_input(app,event)))
+			return result<0?-1:0;
+		return terminal_handle_touch(app,event);
 	default:return 0;
 	}
 }
@@ -409,10 +418,12 @@ int terminal_app_destroy(terminal_app*app){
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
 	free(app->screen_cells),free(app->alternate_cells),free(app->view_cells);
 	free(app->history_cells);
-	free(app->input_buffer),free(app->clipboard),free(app->accessibility_text);
+	free(app->input_buffer),free(app->clipboard),free(app->search_query);
+	free(app->accessibility_text);
 	app->screen_cells=NULL,app->alternate_cells=NULL,app->view_cells=NULL;
 	app->history_cells=NULL;
-	app->input_buffer=NULL,app->clipboard=NULL,app->accessibility_text=NULL;
+	app->input_buffer=NULL,app->clipboard=NULL,app->search_query=NULL;
+	app->accessibility_text=NULL;
 	app->accessibility_text_capacity=0,app->accessibility_text_length=0;
 	app->initialized=false,app->running=false,app->window_alive=false;
 	if(saved){errno=saved;return -1;}

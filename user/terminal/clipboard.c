@@ -43,10 +43,12 @@ static bool terminal_system_clipboard_available(const terminal_app*app){
 		(app->window.caps.features&WINDOW_FEATURE_CLIPBOARD);
 }
 
-static int terminal_clipboard_read_system(terminal_app*app){
+int terminal_app_clipboard_refresh(terminal_app*app){
 	struct window_ioctl_clipboard_status status;
 	struct window_ioctl_clipboard_read read;
 	char*copy;
+	if(!app||!app->initialized){errno=EINVAL;return -1;}
+	if(!terminal_system_clipboard_available(app))return 0;
 	for(unsigned attempt=0;attempt<TERMINAL_CLIPBOARD_READ_ATTEMPTS;attempt++){
 		if(gui_window_client_clipboard_query(&app->window,&status)<0)return -1;
 		if(status.format==WINDOW_CLIPBOARD_FORMAT_NONE){
@@ -138,7 +140,7 @@ int terminal_app_paste(terminal_app*app){
 		 * Prefer the system selection. Hard transport failures must not paste a
 		 * stale local snapshot that disagrees with the compositor.
 		 */
-		if(terminal_clipboard_read_system(app)<0)return -1;
+		if(terminal_app_clipboard_refresh(app)<0)return -1;
 	}
 	if(!app->clipboard_length)return 0;
 	framing=app->screen.bracketed_paste?(sizeof(begin)-1)+(sizeof(end)-1):0;

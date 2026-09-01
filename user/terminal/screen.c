@@ -360,6 +360,7 @@ int terminal_app_resize_screen(
 		if(app->view_offset>history_count)app->view_offset=history_count;
 	}
 	if(!terminal_selection_available(app))terminal_app_selection_cancel(app);
+	if(terminal_app_search_refresh(app)<0)return -1;
 	app->dirty=true;
 	return 0;
 fail:
@@ -411,6 +412,7 @@ int terminal_app_feed_output(
 			terminal_app_selection_cancel(app);
 		if(terminal_apply_title(app)<0)return -1;
 	}
+	if(length&&terminal_app_search_refresh(app)<0)return -1;
 	if(length)app->dirty=true;
 	return 0;
 }

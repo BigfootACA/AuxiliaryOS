@@ -1,6 +1,7 @@
 target-user-terminal-core += $(O)/user/terminal/screen.c.o
 target-user-terminal-core += $(O)/user/terminal/selection.c.o
 target-user-terminal-core += $(O)/user/terminal/clipboard.c.o
+target-user-terminal-core += $(O)/user/terminal/search.c.o
 target-user-terminal-core += $(O)/user/terminal/keyboard.c.o
 target-user-terminal-core += $(O)/user/terminal/pointer.c.o
 target-user-terminal-core += $(O)/user/terminal/backend-posix.c.o

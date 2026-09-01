@@ -44,7 +44,8 @@ static void terminal_usage(const char*name){
 		"  -s, --scrollback=LINES   retained history rows (default: 1024)\n"
 		"  -h, --help               display this help and exit\n\n"
 		"With no COMMAND, run /bin/sh. Shift+PageUp and Shift+PageDown scroll;\n"
-		"Ctrl+Shift+C and Ctrl+Shift+V copy and paste the current selection.\n",
+		"Ctrl+Shift+C and Ctrl+Shift+V copy and paste the current selection;\n"
+		"Ctrl+Shift+F searches retained terminal output.\n",
 		name
 	);
 }
