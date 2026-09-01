@@ -80,6 +80,18 @@
 #define HID_GD_Y        0x00010031U
 #define HID_GD_WHEEL    0x00010038U
 #define HID_CP_AC_PAN   0x000c0238U
+#define HID_DG_DIGITIZER   0x000d0001U
+#define HID_DG_PEN         0x000d0002U
+#define HID_DG_LIGHTPEN    0x000d0003U
+#define HID_DG_TOUCHSCREEN 0x000d0004U
+#define HID_DG_TOUCHPAD    0x000d0005U
+#define HID_DG_STYLUS      0x000d0020U
+#define HID_DG_FINGER      0x000d0022U
+#define HID_DG_TIPPRESSURE 0x000d0030U
+#define HID_DG_INRANGE     0x000d0032U
+#define HID_DG_TOUCH       0x000d0033U
+#define HID_DG_TIPSWITCH   0x000d0042U
+#define HID_DG_TIPSWITCH2  0x000d0043U
 
 #define HID_REQ_GET_REPORT 0x01U
 #define HID_REQ_SET_REPORT 0x09U
@@ -162,7 +174,8 @@ struct hid_device{
 
 extern int hid_parse_report(hid_device*hid,const uint8_t*data,size_t length);
 extern void hid_release_reports(hid_device*hid);
-extern bool hidinput_map_usage(hid_usage*usage,unsigned flags);
+extern bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application);
+extern void hidinput_configure_application(input_dev*input,unsigned application);
 extern int hidinput_connect(hid_device*hid);
 extern void hidinput_disconnect(hid_device*hid);
 extern int hidinput_report(hid_device*hid,uint8_t*data,size_t length);

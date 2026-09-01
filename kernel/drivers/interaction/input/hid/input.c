@@ -44,7 +44,7 @@ static unsigned hid_usage_application(hid_device*hid,hid_field*field){
 	return index>=0?hid->collections[index].usage:0;
 }
 
-bool hidinput_map_usage(hid_usage*usage,unsigned flags){
+bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 	uint32_t page;
 	unsigned id;
 	if(!usage)return false;
@@ -97,6 +97,20 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags){
 			}
 			if(usage->type==EV_REL||usage->type==EV_ABS)usage->mapped=true;
 			break;
+		case HID_UP_DIGITIZER:
+			switch(id){
+				case HID_DG_TIPPRESSURE&HID_USAGE_ID:usage->type=EV_ABS,usage->code=ABS_PRESSURE;break;
+				case HID_DG_INRANGE&HID_USAGE_ID:
+					usage->type=EV_KEY;
+					usage->code=application==HID_DG_TOUCHSCREEN||application==HID_DG_TOUCHPAD?BTN_TOOL_FINGER:BTN_TOOL_PEN;
+					break;
+				case HID_DG_TOUCH&HID_USAGE_ID:
+				case HID_DG_TIPSWITCH&HID_USAGE_ID:
+				case HID_DG_TIPSWITCH2&HID_USAGE_ID:usage->type=EV_KEY,usage->code=BTN_TOUCH;break;
+				default:break;
+			}
+			if(usage->type==EV_KEY||usage->type==EV_ABS)usage->mapped=true;
+			break;
 		case HID_UP_LED:
 			switch(id){
 				case 1U:usage->type=EV_LED,usage->code=LED_NUML;break;
@@ -109,6 +123,27 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags){
 		default:break;
 	}
 	return usage->mapped;
+}
+
+void hidinput_configure_application(input_dev*input,unsigned application){
+	if(unlikely(!input))return;
+	input->kind=INPUT_DEVICE_GENERIC;
+	input->properties=0;
+	switch(application){
+		case HID_GD_KEYBOARD:case HID_GD_KEYPAD:input->kind=INPUT_DEVICE_KEYBOARD;break;
+		case HID_GD_POINTER:case HID_GD_MOUSE:
+			input->kind=INPUT_DEVICE_MOUSE,input->properties=INPUT_PROP_POINTER;
+			break;
+		case HID_DG_TOUCHSCREEN:
+			input->kind=INPUT_DEVICE_TOUCHSCREEN,input->properties=INPUT_PROP_DIRECT;
+			break;
+		case HID_DG_TOUCHPAD:
+			input->kind=INPUT_DEVICE_TOUCHPAD,input->properties=INPUT_PROP_POINTER;
+			break;
+		case HID_DG_DIGITIZER:case HID_DG_PEN:case HID_DG_LIGHTPEN:case HID_DG_STYLUS:
+			input->kind=INPUT_DEVICE_TABLET,input->properties=INPUT_PROP_POINTER;
+			break;
+	}
 }
 
 static uint32_t hid_get_bits(const uint8_t*data,unsigned offset,unsigned size){
@@ -214,12 +249,13 @@ int hidinput_connect(hid_device*hid){
 		if(!report)continue;
 		for(unsigned fi=0;fi<report->field_count;fi++){
 			hid_field*field=report->fields[fi];
+			uint32_t field_application=0;
 			if(field->flags&HID_MAIN_ITEM_CONSTANT)continue;
 			if(type==HID_INPUT_REPORT){
-				uint32_t app=hid_usage_application(hid,field);
-				if(!application)application=app;
+				field_application=hid_usage_application(hid,field);
+				if(!application)application=field_application;
 			}
-			for(unsigned ui=0;ui<field->maxusage;ui++)if(hidinput_map_usage(&field->usages[ui],field->flags)&&
+			for(unsigned ui=0;ui<field->maxusage;ui++)if(hidinput_map_usage(&field->usages[ui],field->flags,field_application)&&
 				(type==HID_INPUT_REPORT||type==HID_OUTPUT_REPORT)){
 				hid_usage*usage=&field->usages[ui];
 				if(type==HID_OUTPUT_REPORT&&usage->type!=EV_LED)continue;
@@ -230,9 +266,7 @@ int hidinput_connect(hid_device*hid){
 		}
 	}
 	if(!hid->input.evbit[EV_KEY/64U]&&!hid->input.evbit[EV_REL/64U]&&!hid->input.evbit[EV_ABS/64U])return ENODEV;
-	if(application==HID_GD_KEYBOARD||application==HID_GD_KEYPAD)hid->input.kind=INPUT_DEVICE_KEYBOARD;
-	else if(application==HID_GD_MOUSE)hid->input.kind=INPUT_DEVICE_MOUSE,hid->input.properties=INPUT_PROP_POINTER;
-	else if(application==HID_GD_JOYSTICK||application==HID_GD_GAMEPAD)hid->input.kind=INPUT_DEVICE_GENERIC;
+	hidinput_configure_application(&hid->input,application);
 	if((r=input_register_device(&hid->input))!=0)return r;
 	hid->input_registered=true;
 	return 0;
