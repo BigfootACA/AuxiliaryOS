@@ -14,18 +14,29 @@ extern "C"{
 #define INT_SIZE           4
 #define LONG_SIZE          __SIZEOF_LONG__
 #define LONG_LONG_SIZE     8
+#ifdef __CHAR_UNSIGNED__
+#define CHAR_MIN           0
+#define CHAR_MAX           0xff
+#else
 #define CHAR_MIN           (-128)
+#define CHAR_MAX           0x7f
+#endif
+#define SCHAR_MIN          (-128)
+#define SCHAR_MAX          0x7f
 #define SHORT_MIN          (-32767-1)
 #define INT_MIN            (-2147483647-1)
 #define LONG_LONG_MIN      (-LL(9223372036854775807)-1)
-#define CHAR_MAX           0x7f
 #define SHORT_MAX          0x7fff
 #define INT_MAX            0x7fffffff
 #define LONG_LONG_MAX      LL(0x7fffffffffffffff)
 #define UCHAR_MAX          0xff
 #define USHORT_MAX         0xffff
+#define USHRT_MAX          USHORT_MAX
 #define UINT_MAX           U(0xffffffff)
 #define ULONG_LONG_MAX     ULL(0xffffffffffffffff)
+#define LLONG_MIN          LONG_LONG_MIN
+#define LLONG_MAX          LONG_LONG_MAX
+#define ULLONG_MAX         ULONG_LONG_MAX
 #define CHARCLASS_NAME_MAX 14
 #define RE_DUP_MAX         255
 #define SIZE_1KB   (ULL(1024))
@@ -85,7 +96,7 @@ extern "C"{
 #define UNSIGNED_INT_MAX   UINT_MAX
 #define UNSIGNED_LONG_MAX  ULONG_MAX
 #ifndef INT8_MIN
-#define INT8_MIN           CHAR_MIN
+#define INT8_MIN           SCHAR_MIN
 #endif
 #ifndef INT16_MIN
 #define INT16_MIN          SHORT_MIN
@@ -97,7 +108,7 @@ extern "C"{
 #define INT64_MIN          LONG_LONG_MIN
 #endif
 #ifndef INT8_MAX
-#define INT8_MAX           CHAR_MAX
+#define INT8_MAX           SCHAR_MAX
 #endif
 #ifndef INT16_MAX
 #define INT16_MAX          SHORT_MAX

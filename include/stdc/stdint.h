@@ -7,7 +7,7 @@ extern "C"{
 #ifdef USER
 #include<assert.h>
 #endif
-typedef char       int8_t;
+typedef signed char int8_t;
 typedef short      int16_t;
 typedef int        int32_t;
 typedef long long  int64_t;
@@ -98,6 +98,7 @@ typedef uint16_t uint_least16_t;
 typedef uint32_t uint_least32_t;
 typedef uint64_t uint_least64_t;
 _Static_assert(sizeof(int8_t)==1,"int8_t size mismatch");
+_Static_assert((int8_t)-1<0,"int8_t must be signed");
 _Static_assert(sizeof(int16_t)==2,"int16_t size mismatch");
 _Static_assert(sizeof(int32_t)==4,"int32_t size mismatch");
 _Static_assert(sizeof(int64_t)==8,"int64_t size mismatch");
@@ -140,7 +141,7 @@ _Static_assert(sizeof(ssize_t)==sizeof(void*),"ssize_t size mismatch");
 #define HAVE_mode_t
 #define HAVE_dev_t
 #define HAVE_pid_t
-#define INT8_C(c) _UINT8_C(c)
+#define INT8_C(c) __INT8_C(c)
 #define INT16_C(c) __INT16_C(c)
 #define INT32_C(c) __INT32_C(c)
 #define INT64_C(c) __INT64_C(c)
