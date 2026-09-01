@@ -158,10 +158,11 @@ static void test_terminal(void){
 	check(cell&&color_equal(cell->foreground,GUI_COLOR(205,49,49,255))&&
 		(cell->attributes&GUI_TERMINAL_UNDERLINE),"terminal cells retain SGR colors and attributes");
 	gui_terminal_reset(&terminal);
-	check(gui_terminal_feed(&terminal,"111122223333",12)==0,
+	check(gui_terminal_feed(&terminal,"1111222233334",13)==0,
 		"terminal fills and scrolls its bounded ring");
 	cell=gui_terminal_cell_at(&terminal,0,0);
-	check(cell&&cell->code=='2'&&gui_terminal_cell_at(&terminal,0,1)->code=='3',
+	check(cell&&cell->code=='2'&&gui_terminal_cell_at(&terminal,0,1)->code=='3'&&
+		gui_terminal_cell_at(&terminal,0,2)->code=='4',
 		"terminal ring exposes rows in logical scroll order");
 	{
 		static const char csi[]="\033[1;2H\033[94mX";
