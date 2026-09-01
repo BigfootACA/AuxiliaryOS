@@ -44,7 +44,7 @@ static unsigned hid_usage_application(hid_device*hid,hid_field*field){
 	return index>=0?hid->collections[index].usage:0;
 }
 
-static bool hid_usage_to_input(hid_usage*usage,unsigned flags){
+bool hidinput_map_usage(hid_usage*usage,unsigned flags){
 	uint32_t page;
 	unsigned id;
 	if(!usage)return false;
@@ -83,9 +83,10 @@ static bool hid_usage_to_input(hid_usage*usage,unsigned flags){
 			case 0xb5U:usage->type=EV_KEY,usage->code=KEY_NEXTSONG;break;
 			case 0xb6U:usage->type=EV_KEY,usage->code=KEY_PREVIOUSSONG;break;
 			case 0xb7U:usage->type=EV_KEY,usage->code=KEY_STOPCD;break;
+			case HID_CP_AC_PAN&HID_USAGE_ID:usage->type=EV_REL,usage->code=REL_HWHEEL;break;
 			default:break;
 		}
-			if(usage->type==EV_KEY)usage->mapped=true;
+			if(usage->type==EV_KEY||usage->type==EV_REL)usage->mapped=true;
 			break;
 		case HID_UP_GENDESK:
 			switch(id){
@@ -218,7 +219,7 @@ int hidinput_connect(hid_device*hid){
 				uint32_t app=hid_usage_application(hid,field);
 				if(!application)application=app;
 			}
-			for(unsigned ui=0;ui<field->maxusage;ui++)if(hid_usage_to_input(&field->usages[ui],field->flags)&&
+			for(unsigned ui=0;ui<field->maxusage;ui++)if(hidinput_map_usage(&field->usages[ui],field->flags)&&
 				(type==HID_INPUT_REPORT||type==HID_OUTPUT_REPORT)){
 				hid_usage*usage=&field->usages[ui];
 				if(type==HID_OUTPUT_REPORT&&usage->type!=EV_LED)continue;
