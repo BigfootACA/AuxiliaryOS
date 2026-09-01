@@ -104,7 +104,6 @@ static int image_viewer_parse_options(
 	default:return -1;
 	}
 	*first_file=(size_t)optind;
-	if((size_t)(argc-optind)>GUI_IMAGE_VIEWER_FILE_COUNT_MAX){errno=E2BIG;return -1;}
 	return 0;
 }
 

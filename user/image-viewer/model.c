@@ -65,8 +65,9 @@ int gui_image_viewer_set_files(
 	gui_image_viewer*viewer,const char*const*paths,size_t count,size_t initial
 ){
 	char**copies=NULL;
-	if(!viewer||(count&&!paths)||count>GUI_IMAGE_VIEWER_FILE_COUNT_MAX||
+	if(!viewer||(count&&!paths)||
 		(count&&initial>=count)||(!count&&initial)){errno=EINVAL;return -1;}
+	if(count>SIZE_MAX/sizeof(*copies)){errno=EOVERFLOW;return -1;}
 	if(count&&!(copies=calloc(count,sizeof(*copies))))return -1;
 	for(size_t index=0;index<count;index++){
 		if(!paths[index]||!paths[index][0]||

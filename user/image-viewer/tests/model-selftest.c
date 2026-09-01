@@ -3,11 +3,15 @@
 #include"test.h"
 #include"../image-viewer-private.h"
 #include<errno.h>
+#include<limits.h>
 #include<string.h>
+
+#define MODEL_MANY_PATHS 5000U
 
 static const uint8_t model_image[]={
 	'P','6','\n','2',' ','1','\n','2','5','5','\n',255,0,0,0,255,0,
 };
+static const char*model_many_paths[MODEL_MANY_PATHS];
 static image_viewer_test_backend model_backend;
 static gui_image_viewer model_viewer;
 
@@ -177,10 +181,18 @@ static void test_model_bounds(void){
 	image_viewer_test_check(gui_image_viewer_set_files(
 		viewer,&empty,1,0
 	)<0&&errno==EINVAL,"file selection rejects empty pathnames");
+	for(size_t index=0;index<MODEL_MANY_PATHS;index++)model_many_paths[index]="image.ppm";
+	image_viewer_test_check(gui_image_viewer_set_files(
+		viewer,model_many_paths,MODEL_MANY_PATHS,MODEL_MANY_PATHS-1
+	)==0&&viewer->path_count==MODEL_MANY_PATHS&&
+		viewer->current==MODEL_MANY_PATHS-1&&viewer->paths[0]!=model_many_paths[0]&&
+		!strcmp(viewer->paths[MODEL_MANY_PATHS-1],"image.ppm"),
+		"file selection owns lists beyond its former fixed count limit");
 	errno=0;
 	image_viewer_test_check(gui_image_viewer_set_files(
-		viewer,NULL,GUI_IMAGE_VIEWER_FILE_COUNT_MAX+1U,0
-	)<0&&errno==EINVAL,"file selection rejects counts beyond the public bound");
+		viewer,&empty,SIZE_MAX/sizeof(char*)+1U,0
+	)<0&&errno==EOVERFLOW&&viewer->path_count==MODEL_MANY_PATHS,
+		"file selection rejects pointer-array overflow without replacing its list");
 	errno=0;
 	image_viewer_test_check(gui_image_viewer_pan(viewer,1,1,0,400)<0&&
 		errno==EINVAL,"panning rejects an invalid viewport");
