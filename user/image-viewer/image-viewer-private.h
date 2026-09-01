@@ -11,8 +11,12 @@
 #define IMAGE_VIEWER_STATUS_HEIGHT 26U
 #define IMAGE_VIEWER_LAYOUT_PADDING 8U
 #define IMAGE_VIEWER_BUTTON_GAP 5U
-#define IMAGE_VIEWER_BUTTON_COUNT 7U
+#define IMAGE_VIEWER_BUTTON_COUNT 8U
 #define IMAGE_VIEWER_COMPACT_WIDTH 560U
+#define IMAGE_VIEWER_DIALOG_MARGIN 12U
+#define IMAGE_VIEWER_DIALOG_HEIGHT 136U
+#define IMAGE_VIEWER_DIALOG_BUTTON_HEIGHT 28U
+#define IMAGE_VIEWER_DIALOG_BUTTON_GAP 8U
 #define IMAGE_VIEWER_PAN_STEP 48
 #define IMAGE_VIEWER_SWIPE_MIN 64U
 #define IMAGE_VIEWER_DOUBLE_TAP_MS 500U
@@ -29,12 +33,24 @@
 typedef struct image_viewer_layout image_viewer_layout;
 typedef struct image_viewer_geometry image_viewer_geometry;
 typedef struct image_viewer_accessibility image_viewer_accessibility;
+typedef enum image_viewer_pointer_target image_viewer_pointer_target;
+
+enum image_viewer_pointer_target{
+	IMAGE_VIEWER_POINTER_NONE,
+	IMAGE_VIEWER_POINTER_DIALOG_FIELD,
+	IMAGE_VIEWER_POINTER_DIALOG_OPEN,
+	IMAGE_VIEWER_POINTER_DIALOG_CANCEL,
+};
 
 struct image_viewer_layout{
 	gui_rect toolbar;
 	gui_rect content;
 	gui_rect status;
 	gui_rect buttons[IMAGE_VIEWER_BUTTON_COUNT];
+	gui_rect dialog;
+	gui_rect dialog_field;
+	gui_rect dialog_open;
+	gui_rect dialog_cancel;
 	bool compact;
 };
 
@@ -71,6 +87,11 @@ extern void image_viewer_set_status(gui_image_viewer*viewer,const char*message,i
 extern void image_viewer_set_operation_error(
 	gui_image_viewer*viewer,const char*operation,int code
 );
+extern int image_viewer_submit_open(gui_image_viewer*viewer);
+extern int image_viewer_handle_key(
+	gui_image_viewer*viewer,const struct window_event_input*input,
+	uint32_t width,uint32_t height
+);
 extern uint32_t image_viewer_effective_zoom(
 	const gui_image_viewer*viewer,uint32_t width,uint32_t height
 );
@@ -85,6 +106,9 @@ extern int image_viewer_layout_compute(
 	image_viewer_layout*layout,uint32_t width,uint32_t height
 );
 extern gui_image_viewer_action image_viewer_layout_hit(
+	const image_viewer_layout*layout,int64_t x,int64_t y
+);
+extern image_viewer_pointer_target image_viewer_dialog_hit(
 	const image_viewer_layout*layout,int64_t x,int64_t y
 );
 extern int image_viewer_accessibility_init(

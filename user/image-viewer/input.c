@@ -75,43 +75,82 @@ static void image_viewer_touch_reset(gui_image_viewer*viewer){
 	viewer->touch_swipe_candidate=false,viewer->touch_pinch_distance=0;
 	viewer->pointer_down=false,viewer->pointer_toolbar=false;
 	viewer->pointer_panning=false,viewer->pointer_action=(gui_image_viewer_action)-1;
+	viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
 }
 
-static int image_viewer_key(
-	gui_image_viewer*viewer,const struct window_event_input*input,
+static int image_viewer_prompt_pointer(
+	gui_image_viewer*viewer,const image_viewer_layout*layout,
+	int64_t x,const gui_font*font
+){
+	gui_size prefix={0};
+	uint64_t pixel,column;
+	size_t offset=0,old_cursor=viewer->prompt.cursor,old_anchor=viewer->prompt.anchor;
+	uint32_t shift=0;
+	if(gui_font_measure(
+		font,viewer->prompt.text,viewer->prompt.cursor,&prefix
+	)<0)return -1;
+	if(prefix.width+8>layout->dialog_field.width)
+		shift=prefix.width+8-layout->dialog_field.width;
+	if(x<=(int64_t)layout->dialog_field.x+4)pixel=0;
+	else{
+		uint64_t local=(uint64_t)(x-layout->dialog_field.x-4);
+		pixel=local>UINT64_MAX-shift?UINT64_MAX:local+shift;
+	}
+	if(!font->advance)column=0;
+	else if(pixel>UINT64_MAX-font->advance/2U)column=UINT64_MAX;
+	else column=(pixel+font->advance/2U)/font->advance;
+	while(offset<viewer->prompt.length&&column--){
+		size_t used;
+		uint32_t code;
+		if(gui_utf8_decode(
+			viewer->prompt.text+offset,viewer->prompt.length-offset,&used,&code
+		)<0)return -1;
+		offset+=used;
+	}
+	if(gui_text_edit_set_selection(&viewer->prompt,offset,offset)<0)return -1;
+	return old_cursor!=viewer->prompt.cursor||old_anchor!=viewer->prompt.anchor;
+}
+
+static int image_viewer_dialog_activate(
+	gui_image_viewer*viewer,image_viewer_pointer_target target,
 	uint32_t width,uint32_t height
 ){
-	bool pressed=input->input_value!=0;
-	if(input->input_value<0||input->input_value>2){errno=EINVAL;return -1;}
-	if(pressed)image_viewer_tap_reset(viewer);
-	switch(input->input_code){
-	case KEY_LEFTSHIFT:case KEY_RIGHTSHIFT:viewer->shift_pressed=pressed;return 0;
-	case KEY_LEFTCTRL:case KEY_RIGHTCTRL:viewer->control_pressed=pressed;return 0;
-	case KEY_ESC:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_QUIT,width,height);return 0;
-	case KEY_Q:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_QUIT,width,height);return 0;
-	case KEY_LEFT:
-		if(!pressed)return 0;
-		return viewer->control_pressed?gui_image_viewer_pan(
-			viewer,IMAGE_VIEWER_PAN_STEP,0,width,height
-		):gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_PREVIOUS,width,height);
-	case KEY_RIGHT:
-		if(!pressed)return 0;
-		return viewer->control_pressed?gui_image_viewer_pan(
-			viewer,-IMAGE_VIEWER_PAN_STEP,0,width,height
-		):gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,width,height);
-	case KEY_N:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_NEXT,width,height);return 0;
-	case KEY_P:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_PREVIOUS,width,height);return 0;
-	case KEY_HOME:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_FIRST,width,height);return 0;
-	case KEY_END:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_LAST,width,height);return 0;
-	case KEY_EQUAL:case KEY_KPPLUS:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,width,height);return 0;
-	case KEY_MINUS:case KEY_KPMINUS:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,width,height);return 0;
-	case KEY_0:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_FIT,width,height);return 0;
-	case KEY_1:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,width,height);return 0;
-	case KEY_R:if(pressed)return gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,width,height);return 0;
-	case KEY_UP:return pressed?gui_image_viewer_pan(viewer,0,IMAGE_VIEWER_PAN_STEP,width,height):0;
-	case KEY_DOWN:return pressed?gui_image_viewer_pan(viewer,0,-IMAGE_VIEWER_PAN_STEP,width,height):0;
-	default:return 0;
+	switch(target){
+	case IMAGE_VIEWER_POINTER_DIALOG_OPEN:return image_viewer_submit_open(viewer);
+	case IMAGE_VIEWER_POINTER_DIALOG_CANCEL:return gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_CANCEL,width,height
+	);
+	case IMAGE_VIEWER_POINTER_NONE:
+	case IMAGE_VIEWER_POINTER_DIALOG_FIELD:break;
 	}
+	errno=EINVAL;
+	return -1;
+}
+
+static int image_viewer_dialog_pointer(
+	gui_image_viewer*viewer,const struct window_event_input*input,
+	const image_viewer_layout*layout,uint32_t width,uint32_t height,bool pressed
+){
+	image_viewer_pointer_target target=image_viewer_dialog_hit(
+		layout,input->local_x,input->local_y
+	);
+	image_viewer_pointer_target recorded;
+	if(!pressed){
+		recorded=(image_viewer_pointer_target)viewer->pointer_target;
+		viewer->pointer_down=false,viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+		if(target!=recorded||target==IMAGE_VIEWER_POINTER_NONE||
+			target==IMAGE_VIEWER_POINTER_DIALOG_FIELD)return 0;
+		return image_viewer_dialog_activate(viewer,target,width,height);
+	}
+	viewer->pointer_down=false,viewer->pointer_toolbar=false;
+	viewer->pointer_panning=false,viewer->pointer_action=(gui_image_viewer_action)-1;
+	viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+	if(target==IMAGE_VIEWER_POINTER_NONE)return 0;
+	viewer->pointer_down=true,viewer->pointer_target=(uint32_t)target;
+	if(target==IMAGE_VIEWER_POINTER_DIALOG_FIELD)return image_viewer_prompt_pointer(
+		viewer,layout,input->local_x,gui_font_builtin()
+	);
+	return 0;
 }
 
 static int image_viewer_pointer_button(
@@ -122,6 +161,9 @@ static int image_viewer_pointer_button(
 	gui_image_viewer_action action;
 	if(!touch&&input->input_code!=BTN_LEFT)return 0;
 	if(image_viewer_layout_compute(&layout,width,height)<0)return -1;
+	if(viewer->open_dialog)return image_viewer_dialog_pointer(
+		viewer,input,&layout,width,height,pressed
+	);
 	if(!pressed){
 		if(viewer->pointer_toolbar){
 			action=viewer->pointer_action;
@@ -165,6 +207,7 @@ static int image_viewer_pointer_motion(
 	uint32_t width,uint32_t height
 ){
 	int64_t dx,dy;
+	if(viewer->open_dialog)return 0;
 	if(!viewer->pointer_panning||viewer->pointer_toolbar)return 0;
 	dx=image_viewer_input_delta(input->local_x,viewer->drag_x);
 	dy=image_viewer_input_delta(input->local_y,viewer->drag_y);
@@ -199,6 +242,7 @@ static int image_viewer_touch_second_down(
 ){
 	image_viewer_layout layout;
 	gui_point point;
+	if(viewer->open_dialog)return 0;
 	if(input->slot==viewer->touch_slot||viewer->touch_secondary_active||
 		!viewer->pointer_panning||viewer->pointer_toolbar)return 0;
 	image_viewer_tap_reset(viewer);
@@ -315,6 +359,7 @@ int gui_image_viewer_handle_window_event(
 		image_viewer_touch_reset(viewer);
 		image_viewer_tap_reset(viewer);
 		viewer->control_pressed=false,viewer->shift_pressed=false;
+		viewer->alt_pressed=false;
 	}
 	if(event->type>=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
 		event->type<=WINDOW_EVENT_TOUCH_CANCEL&&
@@ -326,14 +371,19 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:viewer->focused=true;return 1;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		viewer->focused=false,viewer->control_pressed=false,viewer->shift_pressed=false;
+		viewer->alt_pressed=false;
 		image_viewer_touch_reset(viewer);
 		image_viewer_tap_reset(viewer);
 		return 1;
 	case WINDOW_EVENT_KEYBOARD_RESET:
-		viewer->control_pressed=false,viewer->shift_pressed=false;return 0;
+		viewer->control_pressed=false,viewer->shift_pressed=false;
+		viewer->alt_pressed=false;
+		return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!viewer->focused||!image_viewer_input_type_is(input,EV_KEY))return 0;
-		return image_viewer_input_result(viewer,image_viewer_key(viewer,input,width,height));
+		return image_viewer_input_result(viewer,image_viewer_handle_key(
+			viewer,input,width,height
+		));
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(!image_viewer_input_type_is(input,EV_KEY))return 0;
 		return image_viewer_input_result(viewer,image_viewer_pointer_button(
@@ -342,6 +392,7 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_POINTER_MOTION:
 		return image_viewer_pointer_motion(viewer,input,width,height);
 	case WINDOW_EVENT_POINTER_AXIS:
+		if(viewer->open_dialog)return 0;
 		if(!image_viewer_input_type_is(input,EV_REL)||!input->input_value)return 0;
 		image_viewer_tap_reset(viewer);
 		amount=input->input_value;
@@ -354,6 +405,7 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_POINTER_CANCEL:
 		viewer->pointer_down=false,viewer->pointer_toolbar=false;
 		viewer->pointer_panning=false,viewer->pointer_action=(gui_image_viewer_action)-1;
+		viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
 		image_viewer_tap_reset(viewer);
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:

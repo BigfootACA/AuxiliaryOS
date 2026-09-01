@@ -100,6 +100,37 @@ static void test_render_clip_and_damage(void){
 	gui_image_viewer_destroy(viewer);
 }
 
+static void test_render_open_dialog(void){
+	gui_rect frame={10,12,320,180};
+	gui_image_viewer*viewer=&render_viewer;
+	gui_canvas*canvas=&render_canvas;
+	gui_theme*theme=&render_theme;
+	image_viewer_layout layout;
+	gui_color color;
+	image_viewer_test_check(render_fixture(
+		viewer,canvas,theme,&frame
+	)==0&&gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_OPEN,frame.width,frame.height
+	)>0&&gui_text_edit_set_text(
+		&viewer->prompt,"/pictures/a-very-long-image-name.ppm",36
+	)==0&&gui_text_edit_set_selection(&viewer->prompt,10,36)==0&&
+		gui_image_viewer_render(
+			viewer,canvas,&frame,gui_font_builtin(),theme
+		)==0,"the open dialog renders long selected path text without escaping its frame");
+	image_viewer_layout_compute(&layout,frame.width,frame.height);
+	image_viewer_test_check(layout.dialog_field.height>0&&
+		image_viewer_dialog_hit(
+			&layout,layout.dialog_open.x+1,layout.dialog_open.y+1
+		)==IMAGE_VIEWER_POINTER_DIALOG_OPEN&&gui_canvas_get_pixel(
+			canvas,frame.x+layout.dialog.x,frame.y+layout.dialog.y,&color
+		)==0&&image_viewer_test_color(
+			color,theme->focus.red,theme->focus.green,theme->focus.blue,
+			theme->focus.alpha
+		),
+		"dialog layout exposes bounded field and button hit regions with a focused border");
+	gui_image_viewer_destroy(viewer);
+}
+
 static void test_render_validation(void){
 	gui_image_viewer*viewer=&render_viewer;
 	gui_canvas*canvas=&render_canvas;
@@ -119,5 +150,6 @@ static void test_render_validation(void){
 void image_viewer_render_selftest(void){
 	test_render_orientation();
 	test_render_clip_and_damage();
+	test_render_open_dialog();
 	test_render_validation();
 }

@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<gui/canvas.h>
 #include<gui/font.h>
+#include<gui/text-edit.h>
 #include<gui/theme.h>
 #include<sys/window.h>
 
@@ -58,6 +59,8 @@ enum gui_image_viewer_action{
 	GUI_IMAGE_VIEWER_ACTION_FIRST,
 	GUI_IMAGE_VIEWER_ACTION_LAST,
 	GUI_IMAGE_VIEWER_ACTION_QUIT,
+	GUI_IMAGE_VIEWER_ACTION_OPEN,
+	GUI_IMAGE_VIEWER_ACTION_CANCEL,
 };
 
 struct gui_image_viewer_image{
@@ -75,10 +78,12 @@ struct gui_image_viewer{
 	const gui_image_viewer_backend_ops*backend;
 	void*backend_opaque;
 	gui_image_viewer_image image;
+	gui_text_edit prompt;
 	char**paths;
 	size_t path_count;
 	size_t current;
 	char path[GUI_IMAGE_VIEWER_PATH_MAX];
+	char prompt_buffer[GUI_IMAGE_VIEWER_PATH_MAX];
 	char status[GUI_IMAGE_VIEWER_STATUS_MAX];
 	uint32_t zoom_milli;
 	uint32_t rotation;
@@ -101,11 +106,15 @@ struct gui_image_viewer{
 	uint32_t touch_secondary_slot;
 	uint32_t touch_pinch_distance;
 	uint32_t touch_pinch_zoom_milli;
+	uint32_t pointer_target;
 	uint64_t last_tap_time;
 	bool quit_requested;
 	bool focused;
 	bool control_pressed;
 	bool shift_pressed;
+	bool alt_pressed;
+	bool caps_lock;
+	bool open_dialog;
 	bool pointer_down;
 	bool pointer_toolbar;
 	bool pointer_panning;

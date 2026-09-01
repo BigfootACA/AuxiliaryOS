@@ -3,6 +3,7 @@
 #include"image-viewer-private.h"
 #include<gui/i18n.h>
 #include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<limits.h>
@@ -21,6 +22,25 @@ struct image_viewer_options{
 
 static gui_image_viewer image_viewer_main_viewer;
 
+static int image_viewer_wm_socket(unsigned output,char*path,size_t length){
+	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
+		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
+	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static void image_viewer_sync_ime(
+	const gui_image_viewer*viewer,const gui_window_client*client,
+	const char*socket_path,bool*visible
+){
+	bool requested=viewer&&viewer->focused&&viewer->open_dialog&&
+		!viewer->quit_requested;
+	if(!client||!visible||requested==*visible)return;
+	if(requested)(void)gui_wm_client_ime_show(socket_path,client->info.id);
+	else (void)gui_wm_client_ime_hide(socket_path);
+	*visible=requested;
+}
+
 static void image_viewer_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [FILE]...\n"
@@ -32,7 +52,7 @@ static void image_viewer_usage(const char*name){
 		"  -r, --rotate=DEGREES      rotate initially by 0, 90, 180, or 270\n"
 		"  -h, --help                display this help and exit\n\n"
 		"Keys: Left/Right previous or next, +/- zoom, 0 fit, 1 actual size,\n"
-		"      R rotate, Ctrl+arrows pan, Home/End first or last, Q quit.\n",
+		"      R rotate, Ctrl+O open, Ctrl+arrows pan, Home/End first or last, Q quit.\n",
 		name
 	);
 }
@@ -166,16 +186,21 @@ int main(int argc,char**argv){
 	};
 	const gui_font*font=gui_font_builtin();
 	gui_image_viewer*viewer=&image_viewer_main_viewer;
+	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
 	size_t first_file,file_count;
 	uint32_t format;
 	int parsed,result=1,saved=0;
-	bool initialized=false,window_open=false;
+	bool initialized=false,window_open=false,ime_visible=false;
+	gui_window_client_init(&client);
 	parsed=image_viewer_parse_options(argc,argv,&options,&first_file);
 	if(parsed>0)return 0;
 	if(parsed<0){image_viewer_usage(argv[0]);return 2;}
+	if(image_viewer_wm_socket(options.output,wm_socket,sizeof(wm_socket))<0){
+		saved=errno;
+		goto out;
+	}
 	(void)gui_i18n_sync_prefs(NULL);
 	file_count=(size_t)argc-first_file;
-	gui_window_client_init(&client);
 	gui_theme_default(&theme);
 	if(gui_image_viewer_init(viewer,NULL,NULL)<0){saved=errno;goto out;}
 	initialized=true;
@@ -232,6 +257,7 @@ int main(int argc,char**argv){
 		);
 		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 			if(event_result<0){saved=errno;break;}
+			image_viewer_sync_ime(viewer,&client,wm_socket,&ime_visible);
 			if(event_result>0&&!viewer->quit_requested&&image_viewer_draw(
 				viewer,&client,&canvas,font,&theme,&accessibility
 			)<0){saved=errno;break;}
@@ -245,12 +271,14 @@ int main(int argc,char**argv){
 			viewer,&event,canvas.width,canvas.height
 		);
 		if(event_result<0){saved=errno;break;}
+		image_viewer_sync_ime(viewer,&client,wm_socket,&ime_visible);
 		if(event_result>0&&!viewer->quit_requested&&image_viewer_draw(
 			viewer,&client,&canvas,font,&theme,&accessibility
 		)<0){saved=errno;break;}
 	}
 	if(!saved)result=0;
 out:
+	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(client.created&&gui_window_client_destroy(&client)<0&&!saved)saved=errno;
 	if(window_open&&gui_window_client_close(&client)<0&&!saved)saved=errno;
 	image_viewer_accessibility_destroy(&accessibility);

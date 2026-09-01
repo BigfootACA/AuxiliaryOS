@@ -46,6 +46,9 @@ int gui_image_viewer_init(
 	viewer->zoom_milli=1000;
 	viewer->pointer_action=(gui_image_viewer_action)-1;
 	viewer->focused=true;
+	if(gui_text_edit_init(
+		&viewer->prompt,viewer->prompt_buffer,sizeof(viewer->prompt_buffer),0
+	)<0)return -1;
 	image_viewer_set_status(viewer,"No image",0);
 	return 0;
 }
@@ -167,6 +170,16 @@ fail:
 	if(viewer)image_viewer_set_operation_error(viewer,"Open image",saved);
 	errno=saved;
 	return -1;
+}
+
+int image_viewer_submit_open(gui_image_viewer*viewer){
+	int result;
+	if(!viewer||!viewer->open_dialog){errno=EINVAL;return -1;}
+	result=gui_image_viewer_open_path(viewer,viewer->prompt.text);
+	if(result<0)return -1;
+	viewer->open_dialog=false;
+	viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+	return result;
 }
 
 static void image_viewer_rotated_size(
@@ -356,7 +369,7 @@ int gui_image_viewer_dispatch(
 ){
 	image_viewer_layout layout;
 	size_t target;
-	if(!viewer||action>GUI_IMAGE_VIEWER_ACTION_QUIT){errno=EINVAL;return -1;}
+	if(!viewer||action>GUI_IMAGE_VIEWER_ACTION_CANCEL){errno=EINVAL;return -1;}
 	switch(action){
 	case GUI_IMAGE_VIEWER_ACTION_PREVIOUS:
 		if(viewer->path_count<2)return 0;
@@ -395,6 +408,21 @@ int gui_image_viewer_dispatch(
 			viewer,viewer->path_count-1,false,viewer->path_count
 		);
 	case GUI_IMAGE_VIEWER_ACTION_QUIT:viewer->quit_requested=true;return 1;
+	case GUI_IMAGE_VIEWER_ACTION_OPEN:
+		if(gui_text_edit_set_text(
+			&viewer->prompt,viewer->path,strlen(viewer->path)
+		)<0)return -1;
+		viewer->open_dialog=true;
+		viewer->pointer_down=false,viewer->pointer_toolbar=false;
+		viewer->pointer_panning=false;
+		viewer->pointer_action=(gui_image_viewer_action)-1;
+		viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+		return 1;
+	case GUI_IMAGE_VIEWER_ACTION_CANCEL:
+		if(!viewer->open_dialog)return 0;
+		viewer->open_dialog=false;
+		viewer->pointer_down=false,viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+		return 1;
 	}
 	errno=EINVAL;
 	return -1;

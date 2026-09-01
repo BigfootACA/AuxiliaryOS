@@ -7,6 +7,7 @@ target-user-image-viewer += $(O)/user/image-viewer/model.c.o
 target-user-image-viewer += $(O)/user/image-viewer/posix-backend.c.o
 target-user-image-viewer += $(O)/user/image-viewer/layout.c.o
 target-user-image-viewer += $(O)/user/image-viewer/render.c.o
+target-user-image-viewer += $(O)/user/image-viewer/keyboard.c.o
 target-user-image-viewer += $(O)/user/image-viewer/input.c.o
 target-user-image-viewer += $(O)/user/image-viewer/accessibility.c.o
 target-user-image-viewer += $(O)/libs/lvgl/src/libs/lodepng/lodepng.c.o
@@ -19,6 +20,7 @@ target-flags-user-image-viewer += \
 $(O)/user/image-viewer/builtin.a: $(target-user-image-viewer)
 
 target-user-image-viewer-app += $(O)/user/image-viewer/main.c.o
+target-user-image-viewer-app += $(O)/user/gui/wm-client.c.o
 $(O)/user/image-viewer.elf: \
 	$(target-user-image-viewer-app) \
 	$(O)/user/image-viewer/builtin.a \

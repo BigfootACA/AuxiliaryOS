@@ -52,12 +52,13 @@ static int image_viewer_draw_toolbar(
 	const gui_font*font,const gui_theme*theme
 ){
 	static const char*labels[IMAGE_VIEWER_BUTTON_COUNT]={
-		"Prev","Next","-","+","Fit","1:1","Rotate",
+		"Prev","Next","-","+","Fit","1:1","Rotate","Open",
 	};
 	if(gui_canvas_fill_rect(canvas,&layout->toolbar,theme->surface)<0)return -1;
 	for(size_t index=0;index<IMAGE_VIEWER_BUTTON_COUNT;index++){
 		bool active=(index==4&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT)||
-			(index==5&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL);
+			(index==5&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL)||
+			(index==7&&viewer->open_dialog);
 		if(image_viewer_draw_button(
 			canvas,font,theme,&layout->buttons[index],labels[index],active
 		)<0)return -1;
@@ -150,6 +151,77 @@ static int image_viewer_draw_status(
 	);
 }
 
+static int image_viewer_draw_prompt_selection(
+	const gui_image_viewer*viewer,gui_canvas*canvas,const gui_rect*field,
+	const gui_font*font,const gui_theme*theme,uint32_t shift
+){
+	gui_size first={0},last={0};
+	gui_rect selection,visible;
+	size_t start,end;
+	if(gui_text_edit_selection(&viewer->prompt,&start,&end)<0)return -1;
+	if(start==end)return 0;
+	if(gui_font_measure(font,viewer->prompt.text,start,&first)<0||
+		gui_font_measure(font,viewer->prompt.text,end,&last)<0)return -1;
+	selection=(gui_rect){
+		.x=field->x+4+(int32_t)first.width-(int32_t)shift,
+		.y=field->y+3,
+		.width=last.width-first.width,
+		.height=field->height>6?field->height-6:1,
+	};
+	if(!gui_rect_intersect(field,&selection,&visible))return 0;
+	return gui_canvas_fill_rect(
+		canvas,&visible,gui_theme_blend(theme->accent,theme->background,160)
+	);
+}
+
+static int image_viewer_draw_dialog(
+	const gui_image_viewer*viewer,gui_canvas*canvas,const image_viewer_layout*layout,
+	const gui_font*font,const gui_theme*theme
+){
+	const gui_rect*field=&layout->dialog_field;
+	gui_size prefix={0};
+	uint32_t shift=0,text_y;
+	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->dialog,theme->border_width?:1,theme->focus
+		)<0||image_viewer_draw_text(
+			canvas,font,&layout->dialog,
+			(gui_point){layout->dialog.x+12,layout->dialog.y+12},
+			"Open image",theme->foreground
+		)<0||gui_canvas_fill_rect(canvas,field,theme->background)<0||
+		gui_canvas_stroke_rect(
+			canvas,field,theme->border_width?:1,theme->border
+		)<0||gui_font_measure(
+			font,viewer->prompt.text,viewer->prompt.cursor,&prefix
+		)<0)return -1;
+	if(prefix.width+8>field->width)shift=prefix.width+8-field->width;
+	if(image_viewer_draw_prompt_selection(
+		viewer,canvas,field,font,theme,shift
+	)<0)return -1;
+	text_y=field->height>font->glyph_height?
+		(field->height-font->glyph_height)/2U:0;
+	if(image_viewer_draw_text(
+		canvas,font,field,
+		(gui_point){field->x+4-(int32_t)shift,field->y+(int32_t)text_y},
+		viewer->prompt.text,theme->foreground
+	)<0)return -1;
+	if(viewer->focused){
+		int64_t x=(int64_t)field->x+4+prefix.width-shift;
+		if(x>=field->x&&x<(int64_t)field->x+field->width){
+			gui_rect caret={
+				(int32_t)x,field->y+3,2,field->height>6?field->height-6:1
+			};
+			if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;
+		}
+	}
+	if(image_viewer_draw_button(
+		canvas,font,theme,&layout->dialog_cancel,"Cancel",false
+	)<0)return -1;
+	return image_viewer_draw_button(
+		canvas,font,theme,&layout->dialog_open,"Open",true
+	);
+}
+
 int gui_image_viewer_render(
 	gui_image_viewer*viewer,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
@@ -170,13 +242,20 @@ int gui_image_viewer_render(
 		layout.buttons[index].x+=frame->x;
 		layout.buttons[index].y+=frame->y;
 	}
+	layout.dialog.x+=frame->x,layout.dialog.y+=frame->y;
+	layout.dialog_field.x+=frame->x,layout.dialog_field.y+=frame->y;
+	layout.dialog_open.x+=frame->x,layout.dialog_open.y+=frame->y;
+	layout.dialog_cancel.x+=frame->x,layout.dialog_cancel.y+=frame->y;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
 	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
 	if(gui_canvas_fill_rect(canvas,frame,theme->background)<0||
 		image_viewer_draw_toolbar(viewer,canvas,&layout,font,theme)<0||
 		image_viewer_draw_image(viewer,canvas,&layout.content)<0||
-		image_viewer_draw_status(viewer,canvas,&layout,font,theme)<0)result=-1;
+		image_viewer_draw_status(viewer,canvas,&layout,font,theme)<0||
+		(viewer->open_dialog&&image_viewer_draw_dialog(
+			viewer,canvas,&layout,font,theme
+		)<0))result=-1;
 	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
 	return result;
 }

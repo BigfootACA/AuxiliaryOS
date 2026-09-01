@@ -45,6 +45,21 @@ static void test_transactional_open(void){
 		errno==EINVAL&&viewer->image.pixels==visible&&viewer->path_count==1&&
 		!strcmp(viewer->path,"opened.ppm"),
 		"invalid direct-open input reports an error without discarding the loaded image");
+	image_viewer_test_check(gui_image_viewer_dispatch(
+		viewer,GUI_IMAGE_VIEWER_ACTION_OPEN,640,400
+	)>0&&viewer->open_dialog&&!strcmp(viewer->prompt.text,"opened.ppm"),
+		"the Open action starts a path prompt initialized from the current image");
+	backend->error=EACCES,backend->error_path="denied.ppm";
+	gui_text_edit_set_text(&viewer->prompt,"denied.ppm",10);
+	visible=viewer->image.pixels;
+	image_viewer_test_check(image_viewer_submit_open(viewer)<0&&viewer->open_dialog&&
+		viewer->image.pixels==visible&&!strcmp(viewer->path,"opened.ppm"),
+		"a failed prompt submission remains recoverable without replacing the image");
+	backend->error=0;
+	gui_text_edit_set_text(&viewer->prompt,"dialog.ppm",10);
+	image_viewer_test_check(image_viewer_submit_open(viewer)>0&&!viewer->open_dialog&&
+		!strcmp(viewer->path,"dialog.ppm"),
+		"a successful prompt submission closes the dialog and installs the image");
 	gui_image_viewer_destroy(viewer);
 }
 

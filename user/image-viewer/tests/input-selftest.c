@@ -4,6 +4,7 @@
 #include"../image-viewer-private.h"
 #include<errno.h>
 #include<linux/input-event-codes.h>
+#include<string.h>
 
 static const uint8_t input_image[]={
 	'P','6','\n','1',' ','1','\n','2','5','5','\n',10,20,30,
@@ -113,6 +114,95 @@ static void test_pointer_toolbar_and_wheel(void){
 	event.type=WINDOW_EVENT_POINTER_CANCEL,event.input.input_type=EV_ABS;
 	image_viewer_test_check(send_event(viewer,&event)==0&&!viewer->pointer_panning&&
 		!viewer->pointer_down,"pointer cancellation clears drag state");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_open_dialog_keyboard(void){
+	image_viewer_test_backend*backend=&input_backend;
+	gui_image_viewer*viewer=&input_viewer;
+	struct window_event event;
+	gui_color*visible;
+	setup_viewer(viewer,backend);
+	visible=viewer->image.pixels;
+	event=input_event(WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_LEFTCTRL,1);
+	send_event(viewer,&event);
+	event.input.input_code=KEY_O;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->open_dialog&&
+		viewer->image.pixels==visible&&!strcmp(viewer->prompt.text,"one.ppm"),
+		"Ctrl+O opens a modal path prompt without disturbing the current image");
+	event.input.input_code=KEY_LEFTCTRL,event.input.input_value=0;
+	send_event(viewer,&event);
+	gui_text_edit_set_text(&viewer->prompt,"/opened.ppm",11);
+	event=input_event(WINDOW_EVENT_KEYBOARD_KEY,0,0,KEY_HOME,1);
+	send_event(viewer,&event);
+	event.input.input_code=KEY_DELETE;
+	send_event(viewer,&event);
+	event.input.input_code=KEY_SLASH;
+	image_viewer_test_check(send_event(viewer,&event)>0&&
+		!strcmp(viewer->prompt.text,"/opened.ppm")&&viewer->prompt.cursor==1,
+		"the path prompt supports cursor movement, deletion, and printable insertion");
+	backend->error=EACCES,backend->error_path="denied.ppm";
+	gui_text_edit_set_text(&viewer->prompt,"denied.ppm",10);
+	event.input.input_code=KEY_ENTER;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->open_dialog&&
+		viewer->image.pixels==visible&&!strcmp(viewer->path,"one.ppm"),
+		"a failed Enter submission leaves the dialog and visible image intact");
+	backend->error=0;
+	gui_text_edit_set_text(&viewer->prompt,"opened.ppm",10);
+	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->open_dialog&&
+		!strcmp(viewer->path,"opened.ppm"),
+		"Enter retries the corrected path and closes the dialog after success");
+	gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_OPEN,640,400);
+	event.input.input_code=KEY_ESC;
+	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->open_dialog&&
+		!viewer->quit_requested,"Escape cancels the path prompt instead of quitting");
+	gui_image_viewer_destroy(viewer);
+}
+
+static void test_open_dialog_pointer_and_touch(void){
+	image_viewer_test_backend*backend=&input_backend;
+	gui_image_viewer*viewer=&input_viewer;
+	image_viewer_layout layout;
+	struct window_event event;
+	int64_t x,y;
+	setup_viewer(viewer,backend);
+	image_viewer_layout_compute(&layout,640,400);
+	x=(int64_t)layout.buttons[7].x+layout.buttons[7].width/2U;
+	y=(int64_t)layout.buttons[7].y+layout.buttons[7].height/2U;
+	event=input_event(WINDOW_EVENT_POINTER_BUTTON,x,y,BTN_LEFT,1);
+	send_event(viewer,&event);
+	event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->open_dialog,
+		"the Open toolbar button exposes the same modal path prompt");
+	gui_text_edit_set_text(&viewer->prompt,"abcdef",6);
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,layout.dialog_field.x+4,
+		layout.dialog_field.y+layout.dialog_field.height/2U,BTN_LEFT,1
+	);
+	image_viewer_test_check(send_event(viewer,&event)>0&&viewer->prompt.cursor==0,
+		"a primary click in the path field positions its caret");
+	event.input.input_value=0;
+	send_event(viewer,&event);
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,layout.dialog_cancel.x+4,
+		layout.dialog_cancel.y+4,BTN_LEFT,1
+	);
+	send_event(viewer,&event);
+	event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->open_dialog,
+		"the pointer Cancel control dismisses the modal prompt");
+	gui_image_viewer_dispatch(viewer,GUI_IMAGE_VIEWER_ACTION_OPEN,640,400);
+	gui_text_edit_set_text(&viewer->prompt,"touch.ppm",9);
+	event=input_event(
+		WINDOW_EVENT_TOUCH_DOWN,layout.dialog_open.x+4,
+		layout.dialog_open.y+4,BTN_TOUCH,1
+	);
+	event.input.slot=14;
+	send_event(viewer,&event);
+	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
+	image_viewer_test_check(send_event(viewer,&event)>0&&!viewer->open_dialog&&
+		!strcmp(viewer->path,"touch.ppm"),
+		"touch activation submits the path through the dialog Open control");
 	gui_image_viewer_destroy(viewer);
 }
 
@@ -288,6 +378,8 @@ static void test_touch_swipe_navigation(void){
 void image_viewer_input_selftest(void){
 	test_keyboard_routing();
 	test_pointer_toolbar_and_wheel();
+	test_open_dialog_keyboard();
+	test_open_dialog_pointer_and_touch();
 	test_content_double_tap();
 	test_touch_slots_and_overflow();
 	test_touch_pinch_and_release();
