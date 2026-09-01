@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
 
@@ -17,7 +18,7 @@ struct assistive_mock{
 	uint64_t snapshot_generation;
 	uint32_t window_id;
 	struct window_accessibility_node nodes[2];
-	char text[32];
+	char*text;
 	size_t text_length;
 	struct window_ioctl_accessibility_action last_action;
 	struct window_event event;
@@ -26,7 +27,7 @@ struct assistive_mock{
 
 static assistive_mock mock;
 static unsigned failures;
-static char announcements[16][192];
+static char*announcements[16];
 static unsigned announcement_count;
 
 static void check(bool condition,const char*message){
@@ -36,12 +37,32 @@ static void check(bool condition,const char*message){
 }
 
 static void mock_announce(void*opaque,const char*line){
+	char*copy;
 	(void)opaque;
 	if(announcement_count>=16)return;
-	snprintf(
-		announcements[announcement_count],sizeof(announcements[0]),"%s",line
-	);
+	copy=strdup(line);
+	check(copy!=NULL,"mock announcement storage allocates");
+	if(!copy)return;
+	announcements[announcement_count]=copy;
 	announcement_count++;
+}
+
+static void mock_announcements_clear(void){
+	for(unsigned index=0;index<announcement_count;index++){
+		free(announcements[index]);
+		announcements[index]=NULL;
+	}
+	announcement_count=0;
+}
+
+static bool mock_text_set(const void*text,size_t length){
+	char*copy=malloc(length?:1U);
+	check(copy!=NULL,"mock semantic text allocates");
+	if(!copy)return false;
+	if(length)memcpy(copy,text,length);
+	free(mock.text);
+	mock.text=copy,mock.text_length=length;
+	return true;
 }
 
 static int mock_open(void*opaque,const char*path,int flags){
@@ -188,6 +209,8 @@ static const gui_window_client_ops mock_ops={
 };
 
 static void mock_reset(void){
+	free(mock.text);
+	mock_announcements_clear();
 	memset(&mock,0,sizeof(mock));
 	mock.scene_generation=5;
 	mock.snapshot_generation=9;
@@ -202,9 +225,43 @@ static void mock_reset(void){
 		.name_offset=0,
 		.name_length=6,
 	};
-	memcpy(mock.text,"Launch",6);
-	mock.text_length=6;
-	announcement_count=0;
+	(void)mock_text_set("Launch",6);
+}
+
+static void test_complete_semantic_text(assistive_consumer*consumer){
+	const size_t name_length=512,value_length=768;
+	const size_t separator_length=sizeof("\" value \"")-1U;
+	const char*line,*name,*value;
+	size_t expected_length;
+	bool complete;
+	char*text=malloc(name_length+value_length);
+	check(text!=NULL,"long semantic text allocates");
+	if(!text)return;
+	memset(text,'N',name_length),memset(text+name_length,'V',value_length);
+	free(mock.text),mock.text=text,mock.text_length=name_length+value_length;
+	mock.nodes[0].name_offset=0,mock.nodes[0].name_length=(uint32_t)name_length;
+	mock.nodes[0].value_offset=(uint32_t)name_length;
+	mock.nodes[0].value_length=(uint32_t)value_length;
+	mock_announcements_clear();
+	check(assistive_consumer_dump(consumer)==0&&announcement_count==2,
+		"assistive dump announces a long semantic node");
+	line=announcement_count==2?announcements[1]:NULL;
+	name=line?strchr(line,'\"'):NULL;
+	expected_length=1U+name_length+separator_length+value_length+1U;
+	complete=name&&strlen(name)==expected_length;
+	if(complete){
+		value=name+1U+name_length+separator_length;
+		complete=!memcmp(name+1,text,name_length)&&
+			name[1U+name_length]=='\"'&&
+			!memcmp(value,text+name_length,value_length)&&
+			value[value_length]=='\"'&&!value[value_length+1U];
+	}
+	check(complete&&consumer->announcement_capacity>384U,
+		"assistive announcement preserves the complete long name and value");
+	mock.nodes[0].name_offset=(uint32_t)mock.text_length+1U;
+	mock_announcements_clear(),errno=0;
+	check(assistive_consumer_dump(consumer)<0&&errno==EPROTO&&announcement_count==1,
+		"assistive consumer rejects malformed semantic text slices without a placeholder");
 }
 
 static void test_claim_dump_activate(void){
@@ -222,7 +279,7 @@ static void test_claim_dump_activate(void){
 		"assistive consumer opens the window device without creating a window");
 	check(assistive_consumer_claim(&consumer)==0&&consumer.claimed&&mock.owner,
 		"assistive consumer claims the independent accessibility owner");
-	check(assistive_consumer_dump(&consumer)==0&&announcement_count>=2&&
+	check(assistive_consumer_dump(&consumer)==0&&announcement_count>=3&&
 		strstr(announcements[0],"claimed")&&
 		strstr(announcements[1],"window 17")&&
 		strstr(announcements[2],"button focused \"Launch\""),
@@ -248,6 +305,11 @@ static void test_claim_dump_activate(void){
 		&consumer,17,9,7,GUI_ACCESSIBILITY_ACTION_COUNT,0,0
 	)<0&&errno==EINVAL,
 		"assistive generic action rejects operations outside the ABI");
+	test_complete_semantic_text(&consumer);
+	if(mock_text_set("Launch",6)){
+		mock.nodes[0].name_offset=0,mock.nodes[0].name_length=6;
+		mock.nodes[0].value_offset=0,mock.nodes[0].value_length=0;
+	}
 	mock.event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_CHANGED,
@@ -262,13 +324,16 @@ static void test_claim_dump_activate(void){
 		},
 	};
 	mock.has_event=true;
-	announcement_count=0;
+	mock_announcements_clear();
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count>=2&&
 		strstr(announcements[0],"updated")&&
 		strstr(announcements[1],"Launch"),
 		"assistive poll announces accessibility change events");
-	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.close_count==1,
+	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.close_count==1&&
+		!consumer.announcement&&!consumer.announcement_capacity,
 		"assistive close releases the owner claim and device");
+	free(mock.text),mock.text=NULL;
+	mock_announcements_clear();
 }
 
 int main(void){

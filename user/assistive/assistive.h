@@ -22,8 +22,10 @@ struct assistive_consumer{
 	void*announce_opaque;
 	struct window_accessibility_node*nodes;
 	char*text;
+	char*announcement;
 	size_t node_capacity;
 	size_t text_capacity;
+	size_t announcement_capacity;
 	unsigned output;
 	bool claimed;
 	bool stop;

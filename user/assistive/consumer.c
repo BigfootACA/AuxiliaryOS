@@ -2,6 +2,7 @@
 
 #include"assistive.h"
 #include<errno.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -63,53 +64,73 @@ static int assistive_ensure_buffers(assistive_consumer*consumer){
 	return 0;
 }
 
-static int assistive_copy_text(
+static int assistive_text_slice(
 	const char*text,size_t text_length,uint32_t offset,uint32_t length,
-	char*out,size_t capacity
+	const char**result
 ){
-	if(!out||!capacity){errno=EINVAL;return -1;}
-	out[0]='\0';
-	if(!length)return 0;
-	if((size_t)offset+(size_t)length>text_length||length>=capacity){
-		errno=EPROTO;
-		return -1;
-	}
-	memcpy(out,text+offset,length);
-	out[length]='\0';
+	if(!text||!result||(size_t)offset>text_length||
+		(size_t)length>text_length-(size_t)offset){errno=EPROTO;return -1;}
+	*result=text+offset;
 	return 0;
 }
 
-static void assistive_announce_node(
+static int assistive_announcement_reserve(assistive_consumer*consumer,size_t required){
+	char*announcement;
+	size_t capacity=consumer->announcement_capacity?:256U;
+	if(required<=consumer->announcement_capacity)return 0;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
+		capacity*=2U;
+	}
+	if(!(announcement=realloc(consumer->announcement,capacity)))return -1;
+	consumer->announcement=announcement,consumer->announcement_capacity=capacity;
+	return 0;
+}
+
+static int assistive_announce_node(
 	assistive_consumer*consumer,uint32_t window_id,
 	const struct window_accessibility_node*node,
 	const char*text,size_t text_length
 ){
-	char name[128],value[128],line[384];
+	static const char value_prefix[]="\" value \"";
+	char prefix[128];
+	const char*name,*value;
 	const char*focused;
-
-	if(assistive_copy_text(
-		text,text_length,node->name_offset,node->name_length,name,sizeof(name)
-	)<0){
-		snprintf(name,sizeof(name),"(name)");
-	}
-	if(assistive_copy_text(
-		text,text_length,node->value_offset,node->value_length,value,sizeof(value)
-	)<0)value[0]='\0';
+	size_t prefix_length,required,position=0;
+	int length;
+	if(assistive_text_slice(
+		text,text_length,node->name_offset,node->name_length,&name
+	)<0||assistive_text_slice(
+		text,text_length,node->value_offset,node->value_length,&value
+	)<0)return -1;
 	focused=(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)?" focused":"";
-	if(value[0]){
-		snprintf(
-			line,sizeof(line),"window %u node %llu %s%s \"%s\" value \"%s\"",
-			window_id,(unsigned long long)node->id,assistive_role_name(node->role),
-			focused,name,value
-		);
-	}else{
-		snprintf(
-			line,sizeof(line),"window %u node %llu %s%s \"%s\"",
-			window_id,(unsigned long long)node->id,assistive_role_name(node->role),
-			focused,name
-		);
+	length=snprintf(
+		prefix,sizeof(prefix),"window %u node %llu %s%s \"",
+		window_id,(unsigned long long)node->id,assistive_role_name(node->role),focused
+	);
+	if(length<0||(size_t)length>=sizeof(prefix)){errno=EOVERFLOW;return -1;}
+	prefix_length=(size_t)length,required=prefix_length;
+	if(required>SIZE_MAX-node->name_length){errno=EOVERFLOW;return -1;}
+	required+=node->name_length;
+	if(node->value_length){
+		if(required>SIZE_MAX-(sizeof(value_prefix)-1U)||
+			required+sizeof(value_prefix)-1U>SIZE_MAX-node->value_length){errno=EOVERFLOW;return -1;}
+		required+=sizeof(value_prefix)-1U+node->value_length;
 	}
-	assistive_say(consumer,line);
+	if(required>SIZE_MAX-2U){errno=EOVERFLOW;return -1;}
+	required+=2U;
+	if(assistive_announcement_reserve(consumer,required)<0)return -1;
+	memcpy(consumer->announcement+position,prefix,prefix_length),position+=prefix_length;
+	memcpy(consumer->announcement+position,name,node->name_length),position+=node->name_length;
+	if(node->value_length){
+		memcpy(consumer->announcement+position,value_prefix,sizeof(value_prefix)-1U);
+		position+=sizeof(value_prefix)-1U;
+		memcpy(consumer->announcement+position,value,node->value_length),position+=node->value_length;
+	}
+	consumer->announcement[position++]='\"';
+	consumer->announcement[position]='\0';
+	assistive_say(consumer,consumer->announcement);
+	return 0;
 }
 
 static int assistive_read_window(
@@ -165,10 +186,10 @@ static int assistive_dump_window(
 		return -1;
 	}
 	for(index=0;index<(size_t)read.node_count;index++)
-		assistive_announce_node(
+		if(assistive_announce_node(
 			consumer,window->id,&consumer->nodes[index],consumer->text,
 			(size_t)read.text_length
-		);
+		)<0)return -1;
 	return 0;
 }
 
@@ -213,10 +234,13 @@ int assistive_consumer_close(assistive_consumer*consumer){
 	if(gui_window_client_close(&consumer->client)<0&&!saved)saved=errno;
 	free(consumer->nodes);
 	free(consumer->text);
+	free(consumer->announcement);
 	consumer->nodes=NULL;
 	consumer->text=NULL;
+	consumer->announcement=NULL;
 	consumer->node_capacity=0;
 	consumer->text_capacity=0;
+	consumer->announcement_capacity=0;
 	consumer->claimed=false;
 	if(saved){errno=saved;return -1;}
 	return 0;
@@ -297,10 +321,10 @@ int assistive_consumer_handle_event(
 	for(size_t index=0;index<(size_t)read.node_count;index++){
 		if(!(consumer->nodes[index].state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)&&
 			consumer->nodes[index].id!=a11y->node_id)continue;
-		assistive_announce_node(
+		if(assistive_announce_node(
 			consumer,event->window_id,&consumer->nodes[index],consumer->text,
 			(size_t)read.text_length
-		);
+		)<0)return -1;
 	}
 	return 0;
 }
