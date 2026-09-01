@@ -8,6 +8,7 @@
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
+#include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -21,8 +22,12 @@ typedef struct settings_ctx{
 	lv_obj_t*screen;
 	char socket_path[UNIX_PATH_MAX];
 	char status[128];
+	settings_pin_entry pin;
 	int32_t row_y;
+	uint32_t window_id;
 	unsigned output;
+	bool focused;
+	bool ime_visible;
 }settings_ctx;
 
 typedef struct settings_row{
@@ -66,6 +71,21 @@ static void settings_status_error(const char*operation,int error){
 }
 
 static void settings_show_home(void);
+static void settings_page_lock(void*user);
+static void settings_page_pin(void*user);
+
+static void settings_sync_ime(void){
+	bool requested=settings_pin_entry_wants_ime(
+		&settings_main.pin,settings_main.focused,
+		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
+	);
+	if(requested==settings_main.ime_visible)return;
+	if(requested)(void)gui_wm_client_ime_show(
+		settings_main.socket_path,settings_main.window_id
+	);
+	else (void)gui_wm_client_ime_hide(settings_main.socket_path);
+	settings_main.ime_visible=requested;
+}
 
 static void settings_back(void*user){
 	(void)user;
@@ -149,23 +169,11 @@ static void settings_toggle_lock(void*user){
 }
 
 static void settings_set_pin(void*user){
-	shell_prefs previous=settings_main.prefs;
-	int saved;
 	(void)user;
-	if(shell_prefs_hash_pin(
-		"1234",settings_main.prefs.lock_pin_hash,
-		sizeof(settings_main.prefs.lock_pin_hash)
-	)<0){
-		saved=errno?:EIO;
-		settings_main.prefs=previous;
-		settings_status_error("PIN",saved);
-		errno=saved;
-		settings_show_home();
-		return;
-	}
-	settings_main.prefs.lock_enabled=true;
-	(void)settings_save_notify(&previous);
-	settings_show_home();
+	settings_main.status[0]=0;
+	settings_pin_entry_begin(&settings_main.pin);
+	settings_page_pin(NULL);
+	settings_sync_ime();
 }
 
 static void settings_clear_pin(void*user){
@@ -174,6 +182,55 @@ static void settings_clear_pin(void*user){
 	settings_main.prefs.lock_pin_hash[0]=0;
 	(void)settings_save_notify(&previous);
 	settings_show_home();
+}
+
+static void settings_cancel_pin(void*user){
+	(void)user;
+	settings_pin_entry_cancel(&settings_main.pin);
+	settings_sync_ime();
+	settings_page_lock(NULL);
+}
+
+static void settings_pin_digit(void*user){
+	unsigned digit=(unsigned)(uintptr_t)user;
+	if(settings_pin_entry_digit(&settings_main.pin,digit)>0)
+		settings_page_pin(NULL);
+}
+
+static void settings_pin_backspace(void*user){
+	(void)user;
+	if(settings_pin_entry_backspace(&settings_main.pin)>=0)
+		settings_page_pin(NULL);
+}
+
+static void settings_pin_submit(void*user){
+	char pin[SETTINGS_PIN_MAX_LENGTH+1U]={0};
+	shell_prefs previous=settings_main.prefs;
+	int result,saved;
+	(void)user;
+	result=settings_pin_entry_submit(&settings_main.pin,pin,sizeof(pin));
+	if(result<0){
+		settings_status_error("PIN",errno);
+		settings_page_pin(NULL);
+		return;
+	}
+	if(result!=SETTINGS_PIN_SUBMIT_COMPLETE){
+		settings_page_pin(NULL);
+		return;
+	}
+	settings_sync_ime();
+	if(settings_preferences_set_pin(&settings_main.prefs,pin)<0){
+		saved=errno?:EIO;
+		memset(pin,0,sizeof(pin));
+		settings_main.prefs=previous;
+		settings_status_error("PIN",saved);
+		errno=saved;
+		settings_page_lock(NULL);
+		return;
+	}
+	memset(pin,0,sizeof(pin));
+	(void)settings_save_notify(&previous);
+	settings_page_lock(NULL);
 }
 
 static void settings_set_cutout(void*user){
@@ -368,6 +425,7 @@ static void settings_page_lock(void*user){
 	(void)user;
 	settings_reset_rows();
 	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	if(settings_main.status[0])settings_add_button(NULL,settings_main.status,NULL,NULL);
 	snprintf(
 		text,sizeof(text),"%s: %s",gui_i18n_tr("Lock"),
 		settings_main.prefs.lock_enabled?
@@ -375,9 +433,115 @@ static void settings_page_lock(void*user){
 	);
 	settings_add_button(NULL,text,settings_toggle_lock,NULL);
 	settings_add_button(
-		NULL,gui_i18n_tr("Set PIN 1234"),settings_set_pin,NULL
+		NULL,gui_i18n_tr("Set PIN"),settings_set_pin,NULL
 	);
 	settings_add_button(NULL,gui_i18n_tr("Clear PIN"),settings_clear_pin,NULL);
+}
+
+static const char*settings_pin_feedback_text(settings_pin_feedback feedback){
+	switch(feedback){
+	case SETTINGS_PIN_FEEDBACK_TOO_SHORT:return gui_i18n_tr("PIN must contain at least 4 digits");
+	case SETTINGS_PIN_FEEDBACK_MISMATCH:return gui_i18n_tr("PINs do not match");
+	default:return NULL;
+	}
+}
+
+static void settings_page_pin(void*user){
+	char masked[SETTINGS_PIN_MAX_LENGTH+8U];
+	const char*feedback;
+	size_t length;
+	(void)user;
+	settings_reset_rows();
+	settings_main.row_y=4;
+	settings_add_button(
+		NULL,gui_i18n_tr(
+			settings_main.pin.stage==SETTINGS_PIN_STAGE_CONFIRM?"Confirm PIN":"Enter new PIN"
+		),NULL,NULL
+	);
+	feedback=settings_pin_feedback_text(settings_main.pin.feedback);
+	if(feedback)settings_add_button(NULL,feedback,NULL,NULL);
+	length=strlen(settings_main.pin.input);
+	memcpy(masked,"PIN: ",5U);
+	memset(masked+5U,'*',length);
+	masked[5U+length]=0;
+	settings_add_button(NULL,masked,NULL,NULL);
+	for(unsigned digit=1;digit<=9U;digit++){
+		char label[2]={(char)('0'+digit),0};
+		settings_add_button(NULL,label,settings_pin_digit,(void*)(uintptr_t)digit);
+	}
+	settings_add_button(NULL,"0",settings_pin_digit,NULL);
+	settings_add_button(NULL,gui_i18n_tr("Backspace"),settings_pin_backspace,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr(
+			settings_main.pin.stage==SETTINGS_PIN_STAGE_CONFIRM?"Save PIN":"Continue"
+		),settings_pin_submit,NULL
+	);
+	settings_add_button(NULL,gui_i18n_tr("Cancel"),settings_cancel_pin,NULL);
+}
+
+static bool settings_pin_key_digit(uint16_t code,unsigned*digit){
+	if(code>=KEY_1&&code<=KEY_0){
+		*digit=code==KEY_0?0U:(unsigned)(code-KEY_1+1U);
+		return true;
+	}
+	switch(code){
+	case KEY_KP0:*digit=0;return true;
+	case KEY_KP1:*digit=1;return true;
+	case KEY_KP2:*digit=2;return true;
+	case KEY_KP3:*digit=3;return true;
+	case KEY_KP4:*digit=4;return true;
+	case KEY_KP5:*digit=5;return true;
+	case KEY_KP6:*digit=6;return true;
+	case KEY_KP7:*digit=7;return true;
+	case KEY_KP8:*digit=8;return true;
+	case KEY_KP9:*digit=9;return true;
+	default:return false;
+	}
+}
+
+static int settings_event(const struct window_event*event,void*opaque){
+	unsigned digit;
+	(void)opaque;
+	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->window_id!=WINDOW_UAPI_ID_AUTO)settings_main.window_id=event->window_id;
+	switch(event->type){
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+		settings_main.focused=true;
+		settings_sync_ime();
+		return AUX_LV_APP_EVENT_NONE;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+		settings_main.focused=false;
+		settings_sync_ime();
+		return AUX_LV_APP_EVENT_NONE;
+	case WINDOW_EVENT_DESTROYED:
+		settings_main.focused=false;
+		settings_pin_entry_cancel(&settings_main.pin);
+		settings_sync_ime();
+		return AUX_LV_APP_EVENT_QUIT;
+	case WINDOW_EVENT_KEYBOARD_KEY:break;
+	default:return AUX_LV_APP_EVENT_NONE;
+	}
+	if(!settings_pin_entry_active(&settings_main.pin)||
+		event->input.input_type!=EV_KEY||!event->input.input_value)
+		return AUX_LV_APP_EVENT_NONE;
+	if(event->input.input_value==1&&event->input.input_code==KEY_ESC){
+		settings_cancel_pin(NULL);
+		return AUX_LV_APP_EVENT_REDRAW;
+	}
+	if(event->input.input_code==KEY_BACKSPACE){
+		settings_pin_backspace(NULL);
+		return AUX_LV_APP_EVENT_REDRAW;
+	}
+	if(event->input.input_value==1&&
+		(event->input.input_code==KEY_ENTER||event->input.input_code==KEY_KPENTER)){
+		settings_pin_submit(NULL);
+		return AUX_LV_APP_EVENT_REDRAW;
+	}
+	if(settings_pin_key_digit(event->input.input_code,&digit)){
+		settings_pin_digit((void*)(uintptr_t)digit);
+		return AUX_LV_APP_EVENT_REDRAW;
+	}
+	return AUX_LV_APP_EVENT_NONE;
 }
 
 static void settings_page_about(void*user){
@@ -439,7 +603,8 @@ static void settings_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
-	settings_show_home();
+	if(settings_pin_entry_active(&settings_main.pin))settings_page_pin(NULL);
+	else settings_show_home();
 }
 
 static void usage(const char*name){
@@ -471,6 +636,7 @@ int main(int argc,char**argv){
 		.build=settings_build,
 		.blit=settings_blit,
 		.click=settings_click,
+		.event=settings_event,
 	};
 	const char*socket_override=NULL;
 	int opt,rc;
@@ -493,6 +659,11 @@ int main(int argc,char**argv){
 	)<0){fprintf(stderr,"settings: socket path: %s\n",strerror(errno));return 2;}
 	settings_main.output=host.output;
 	rc=aux_lv_app_run(&host);
+	if(settings_main.ime_visible){
+		(void)gui_wm_client_ime_hide(settings_main.socket_path);
+		settings_main.ime_visible=false;
+	}
+	settings_pin_entry_cancel(&settings_main.pin);
 	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}
 	return rc;
 }

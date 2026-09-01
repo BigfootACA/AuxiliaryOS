@@ -135,6 +135,74 @@ static void test_preferences_commit(void){
 		"notification failure keeps the value already saved on disk");
 }
 
+static bool enter_pin_digits(settings_pin_entry*entry,const char*digits){
+	for(;*digits;digits++)if(settings_pin_entry_digit(
+		entry,(unsigned)(*digits-'0')
+	)<0)return false;
+	return true;
+}
+
+static void test_pin_entry(void){
+	settings_pin_entry entry={0};
+	shell_prefs current,previous;
+	char confirmed[SETTINGS_PIN_MAX_LENGTH+1U]={0};
+	char status[128];
+	settings_pin_entry_begin(&entry);
+	check(settings_pin_entry_active(&entry)&&entry.stage==SETTINGS_PIN_STAGE_ENTER,
+		"starting PIN entry clears old state and requests the first PIN");
+	check(settings_pin_entry_wants_ime(&entry,true,true)&&
+		!settings_pin_entry_wants_ime(&entry,false,true)&&
+		!settings_pin_entry_wants_ime(&entry,true,false),
+		"PIN input requests the input method only for a focused live window");
+	check(enter_pin_digits(&entry,"123")&&settings_pin_entry_submit(
+		&entry,confirmed,sizeof(confirmed)
+	)==SETTINGS_PIN_SUBMIT_REJECTED&&
+		entry.feedback==SETTINGS_PIN_FEEDBACK_TOO_SHORT&&
+		entry.stage==SETTINGS_PIN_STAGE_ENTER,
+		"short PINs remain in the first entry stage");
+	check(settings_pin_entry_digit(&entry,4)==1&&settings_pin_entry_submit(
+		&entry,confirmed,sizeof(confirmed)
+	)==SETTINGS_PIN_SUBMIT_CONFIRM&&entry.stage==SETTINGS_PIN_STAGE_CONFIRM&&
+		!strcmp(entry.first,"1234")&&!entry.input[0],
+		"valid first PIN entry advances to an empty confirmation stage");
+	check(enter_pin_digits(&entry,"1243")&&settings_pin_entry_submit(
+		&entry,confirmed,sizeof(confirmed)
+	)==SETTINGS_PIN_SUBMIT_REJECTED&&
+		entry.feedback==SETTINGS_PIN_FEEDBACK_MISMATCH&&
+		entry.stage==SETTINGS_PIN_STAGE_CONFIRM&&!entry.input[0],
+		"mismatched confirmation keeps the original PIN and clears only the retry");
+	check(enter_pin_digits(&entry,"1234")&&settings_pin_entry_backspace(&entry)==1&&
+		settings_pin_entry_digit(&entry,4)==1&&settings_pin_entry_submit(
+			&entry,confirmed,sizeof(confirmed)
+		)==SETTINGS_PIN_SUBMIT_COMPLETE&&!strcmp(confirmed,"1234")&&
+		!settings_pin_entry_active(&entry)&&!entry.first[0]&&!entry.input[0],
+		"matching confirmation returns the PIN and erases editor state");
+	shell_prefs_init(&previous);
+	current=previous;
+	errno=0;
+	check(settings_preferences_set_pin(&current,"12a4")<0&&errno==EINVAL&&
+		!current.lock_enabled&&!current.lock_pin_hash[0],
+		"PIN preferences reject non-digit input without changing settings");
+	check(settings_preferences_set_pin(&current,confirmed)==0&&current.lock_enabled&&
+		shell_prefs_pin_matches(&current,confirmed),
+		"a confirmed PIN is hashed and enables locking");
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	preferences_mock.save_error=EROFS;
+	check(settings_preferences_commit(
+		&current,&previous,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)<0&&errno==EROFS&&!current.lock_enabled&&!current.lock_pin_hash[0]&&
+		preferences_mock.saves==1&&!preferences_mock.notifications,
+		"a failed PIN save restores the complete previous lock preference");
+	settings_pin_entry_begin(&entry);
+	settings_pin_entry_cancel(&entry);
+	check(!settings_pin_entry_active(&entry)&&!entry.first[0]&&!entry.input[0],
+		"cancelling PIN entry erases all staged digits");
+	check(!settings_pin_entry_wants_ime(&entry,true,true),
+		"completed or cancelled PIN input releases the input method");
+	memset(confirmed,0,sizeof(confirmed));
+}
+
 static int mock_network(void*opaque,settings_network_info*info){
 	(void)opaque;
 	network_calls++;
@@ -469,6 +537,7 @@ static void test_window_lifecycle(void){
 int main(void){
 	test_preferences_wm_socket();
 	test_preferences_commit();
+	test_pin_entry();
 	test_model();
 	test_layout_and_events();
 	test_output_indices();

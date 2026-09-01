@@ -11,8 +11,36 @@
 #define SETTINGS_PREFERENCES_DPI_MIN 72U
 #define SETTINGS_PREFERENCES_DPI_MAX 480U
 #define SETTINGS_PREFERENCES_DPI_STEP 10U
+#define SETTINGS_PIN_MIN_LENGTH 4U
+#define SETTINGS_PIN_MAX_LENGTH 15U
 
 typedef struct settings_preferences_ops settings_preferences_ops;
+typedef struct settings_pin_entry settings_pin_entry;
+
+typedef enum settings_pin_stage{
+	SETTINGS_PIN_STAGE_IDLE,
+	SETTINGS_PIN_STAGE_ENTER,
+	SETTINGS_PIN_STAGE_CONFIRM,
+}settings_pin_stage;
+
+typedef enum settings_pin_feedback{
+	SETTINGS_PIN_FEEDBACK_NONE,
+	SETTINGS_PIN_FEEDBACK_TOO_SHORT,
+	SETTINGS_PIN_FEEDBACK_MISMATCH,
+}settings_pin_feedback;
+
+enum settings_pin_submit_result{
+	SETTINGS_PIN_SUBMIT_REJECTED,
+	SETTINGS_PIN_SUBMIT_CONFIRM,
+	SETTINGS_PIN_SUBMIT_COMPLETE,
+};
+
+struct settings_pin_entry{
+	settings_pin_stage stage;
+	settings_pin_feedback feedback;
+	char first[SETTINGS_PIN_MAX_LENGTH+1U];
+	char input[SETTINGS_PIN_MAX_LENGTH+1U];
+};
 
 struct settings_preferences_ops{
 	int(*save)(void*opaque,const shell_prefs*prefs);
@@ -28,5 +56,17 @@ extern int settings_preferences_commit(
 	char*status,size_t status_size
 );
 extern uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase);
+extern int settings_preferences_set_pin(shell_prefs*prefs,const char*pin);
+extern void settings_pin_entry_begin(settings_pin_entry*entry);
+extern void settings_pin_entry_cancel(settings_pin_entry*entry);
+extern bool settings_pin_entry_active(const settings_pin_entry*entry);
+extern bool settings_pin_entry_wants_ime(
+	const settings_pin_entry*entry,bool focused,bool window_alive
+);
+extern int settings_pin_entry_digit(settings_pin_entry*entry,unsigned digit);
+extern int settings_pin_entry_backspace(settings_pin_entry*entry);
+extern int settings_pin_entry_submit(
+	settings_pin_entry*entry,char*confirmed_pin,size_t confirmed_size
+);
 
 #endif
