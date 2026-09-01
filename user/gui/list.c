@@ -435,7 +435,7 @@ int gui_list_draw(
 	int result=0;
 	if(!gui_canvas_valid(canvas)||!list||!frame||!theme||!list->row_height){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
-	if(!font->glyph||!font->glyph_width||!font->glyph_height||!font->advance){errno=EINVAL;return -1;}
+	if((!font->glyph&&!font->rasterize)||!font->glyph_width||!font->glyph_height||!font->advance){errno=EINVAL;return -1;}
 	if(gui_list_set_viewport(list,frame->width,frame->height)<0)return -1;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;

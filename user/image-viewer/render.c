@@ -233,7 +233,8 @@ int gui_image_viewer_render(
 		frame->width<200U||frame->height<IMAGE_VIEWER_TOOLBAR_HEIGHT+
 		IMAGE_VIEWER_STATUS_HEIGHT+48U){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
-	if(!font||!font->glyph||!font->advance){errno=EINVAL;return -1;}
+	if(!font||(!font->glyph&&!font->rasterize)||!font->glyph_width||
+		!font->glyph_height||!font->advance){errno=EINVAL;return -1;}
 	if(image_viewer_layout_compute(&layout,frame->width,frame->height)<0)return -1;
 	layout.toolbar.x+=frame->x,layout.toolbar.y+=frame->y;
 	layout.content.x+=frame->x,layout.content.y+=frame->y;

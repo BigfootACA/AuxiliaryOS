@@ -399,7 +399,8 @@ int gui_file_manager_render(
 	if(!manager||!gui_canvas_valid(canvas)||!frame||!theme||
 		frame->width<240||frame->height<160){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
-	if(!font||!font->glyph){errno=EINVAL;return -1;}
+	if(!font||(!font->glyph&&!font->rasterize)||!font->glyph_width||
+		!font->glyph_height||!font->advance){errno=EINVAL;return -1;}
 	if(file_manager_layout_build(manager,frame,&layout)<0)return -1;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;

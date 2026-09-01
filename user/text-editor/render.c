@@ -365,7 +365,8 @@ int gui_text_editor_render(
 	if(!editor||!gui_canvas_valid(canvas)||!frame||!theme||
 		frame->width<240||frame->height<160){errno=EINVAL;return -1;}
 	font=font?:gui_font_builtin();
-	if(!font||!font->glyph||!font->advance){errno=EINVAL;return -1;}
+	if(!font||(!font->glyph&&!font->rasterize)||!font->glyph_width||
+		!font->glyph_height||!font->advance){errno=EINVAL;return -1;}
 	if(text_editor_layout_build(editor,frame,font,&layout)<0)return -1;
 	if(gui_canvas_get_clip(canvas,&saved)<0)return -1;
 	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
