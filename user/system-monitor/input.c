@@ -29,6 +29,7 @@ static void system_monitor_touch_reset(system_monitor_app*app){
 void system_monitor_input_reset(system_monitor_app*app){
 	if(!app)return;
 	system_monitor_touch_reset(app);
+	gui_scroll_axis_input_reset(&app->wheel_input);
 	app->shift_pressed=false,app->control_pressed=false;
 }
 
@@ -338,6 +339,7 @@ int system_monitor_handle_event(
 	system_monitor_app*app,const struct window_event*event
 ){
 	const struct window_event_input*input;
+	int steps;
 	if(!app||!event){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
@@ -375,15 +377,20 @@ int system_monitor_handle_event(
 			app,input,false,input->input_value!=0
 		);
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(app->model.confirmation!=SYSTEM_MONITOR_CONFIRM_NONE)return 0;
+		if(app->model.confirmation!=SYSTEM_MONITOR_CONFIRM_NONE){
+			gui_scroll_axis_input_reset(&app->wheel_input);
+			return 0;
+		}
 		if(!system_monitor_input_type(input,EV_REL)||
 			(input->input_code!=REL_WHEEL&&input->input_code!=REL_WHEEL_HI_RES)||
 			!input->input_value)return 0;
-		return system_monitor_model_scroll(
-			&app->model,input->input_value>0?-3:3
+		steps=gui_scroll_axis_input_steps(
+			&app->wheel_input,input->input_code,input->input_value
 		);
+		return steps?system_monitor_model_scroll(&app->model,-(int64_t)steps*3):0;
 	case WINDOW_EVENT_POINTER_CANCEL:
 		app->pointer_down=false,app->pressed_hit=SYSTEM_MONITOR_HIT_NONE;
+		gui_scroll_axis_input_reset(&app->wheel_input);
 		app->model.dirty=true;
 		return 1;
 	case WINDOW_EVENT_TOUCH_DOWN:
@@ -398,8 +405,10 @@ int system_monitor_handle_event(
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		if(!system_monitor_input_type(input,EV_ABS))return 0;
 		return system_monitor_touch_cancel(app,input);
-	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:
-	case WINDOW_EVENT_POINTER_MOTION:return 0;
+	case WINDOW_EVENT_POINTER_LEAVE:
+		gui_scroll_axis_input_reset(&app->wheel_input);
+		return 0;
+	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_MOTION:return 0;
 	default:return 0;
 	}
 }

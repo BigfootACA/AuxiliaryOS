@@ -645,6 +645,26 @@ static void test_touch_scrolling(void){
 	check(system_monitor_handle_event(&app,&event)==0&&!app.touch_active&&
 		!app.touch_scrolling&&!app.pointer_down,
 		"event overflow clears every touch-scroll state before motion dispatch");
+	if(app.model.first_visible<3)
+		(void)system_monitor_model_scroll(&app.model,3);
+	first=app.model.first_visible;
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_AXIS,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=31,
+		.input={
+			.input_type=EV_REL,
+			.input_code=REL_WHEEL_HI_RES,
+			.input_value=60,
+		},
+	};
+	check(system_monitor_handle_event(&app,&event)==0&&
+		app.model.first_visible==first&&app.wheel_input.vertical_remainder==60,
+		"partial high-resolution wheel input does not skip process rows");
+	check(system_monitor_handle_event(&app,&event)==1&&
+		app.model.first_visible+3==first&&!app.wheel_input.vertical_remainder,
+		"two high-resolution half-detents scroll the process list once");
 	check(system_monitor_app_destroy(&app)==0,
 		"touch fixture closes its application lifecycle");
 }

@@ -10,6 +10,7 @@
 #include<gui/accessibility.h>
 #include<gui/canvas.h>
 #include<gui/font.h>
+#include<gui/scroll.h>
 #include<gui/theme.h>
 #include<gui/window-client.h>
 #include<sys/window.h>
@@ -214,6 +215,7 @@ struct system_monitor_app{
 	int64_t touch_start_y;
 	int64_t touch_last_y;
 	int64_t touch_scroll_remainder;
+	gui_scroll_axis_input wheel_input;
 	uint32_t pressed_hit;
 	uint32_t touch_slot;
 	unsigned output;
