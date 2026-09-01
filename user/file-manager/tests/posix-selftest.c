@@ -6,7 +6,9 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/socket.h>
 #include<sys/stat.h>
+#include<sys/un.h>
 #include<unistd.h>
 
 static int file_manager_posix_test_path(
@@ -28,8 +30,9 @@ static void file_manager_posix_cleanup(
 static void file_manager_posix_copy_cleanup_test(void){
 	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
 	char root[128],source[160],nested[192],unsupported[224],destination[160];
+	struct sockaddr_un address={.sun_family=AF_UNIX};
 	struct stat status;
-	int copy_error=0;
+	int copy_error=0,unsupported_socket=-1;
 	bool root_created=false,setup=false,removed=false;
 	snprintf(root,sizeof(root),".file-manager-copy-selftest-%ld",(long)getpid());
 	if(mkdir(root,0700)<0)goto out;
@@ -40,8 +43,11 @@ static void file_manager_posix_copy_cleanup_test(void){
 		file_manager_posix_test_path(source,"nested",nested,sizeof(nested))<0||
 		mkdir(nested,0700)<0||
 		file_manager_posix_test_path(
-			nested,"unsupported-fifo",unsupported,sizeof(unsupported)
-		)<0||mknod(unsupported,S_IFIFO|0600,0)<0)goto out;
+			nested,"unsupported-socket",unsupported,sizeof(unsupported)
+		)<0||strlen(unsupported)>=sizeof(address.sun_path))goto out;
+	strcpy(address.sun_path,unsupported);
+	if((unsupported_socket=socket(AF_UNIX,SOCK_STREAM,0))<0||
+		bind(unsupported_socket,(const struct sockaddr*)&address,sizeof(address))<0)goto out;
 	setup=true;
 	if(backend->copy_path(
 		NULL,source,destination,GUI_FILE_MANAGER_ENTRY_DIRECTORY
@@ -55,6 +61,7 @@ out:
 		"recursive POSIX copy reports an unsupported nested entry");
 	file_manager_test_check(setup&&removed,
 		"failed recursive POSIX copy removes the complete partial destination");
+	if(unsupported_socket>=0)close(unsupported_socket);
 	if(root_created)file_manager_posix_cleanup(backend,root);
 }
 
