@@ -44,10 +44,11 @@ static void test_accessibility_tree(void){
 	image_viewer_accessibility accessibility;
 	const gui_accessibility_node*image;
 	const gui_accessibility_node*path;
+	const gui_accessibility_node*open;
 	image_viewer_test_check(image_viewer_accessibility_init(&accessibility)==0&&
 		image_viewer_accessibility_build(
 			&accessibility,&accessibility_viewer,640,400
-		)==0&&accessibility.tree.count==13,
+		)==0&&accessibility.tree.count==14,
 		"accessibility publishes the complete image viewer hierarchy");
 	image=gui_accessibility_find(
 		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID
@@ -55,16 +56,23 @@ static void test_accessibility_tree(void){
 	path=gui_accessibility_find(
 		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_PATH_ID
 	);
+	open=gui_accessibility_find(
+		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+7
+	);
 	image_viewer_test_check(image&&image->role==GUI_ACCESSIBILITY_ROLE_IMAGE&&
 		image->value&&strstr(image->value,"2x1")&&path&&path->value&&
-		!strcmp(path->value,"/pictures/sample.ppm"),
-		"image and file nodes expose dimensions and the current pathname");
+		!strcmp(path->value,"/pictures/sample.ppm")&&open&&
+		open->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&open->name&&
+		!strcmp(open->name,"Open"),
+		"image, file, and Open nodes expose the viewer content and toolbar action");
 	image_viewer_accessibility_destroy(&accessibility);
 }
 
 static void test_accessibility_actions(void){
 	image_viewer_accessibility accessibility;
 	struct window_event event;
+	const gui_accessibility_node*dialog,*prompt,*image;
+	gui_color*visible;
 	image_viewer_test_check(image_viewer_accessibility_init(&accessibility)==0&&
 		image_viewer_accessibility_build(
 			&accessibility,&accessibility_viewer,640,400
@@ -95,6 +103,69 @@ static void test_accessibility_actions(void){
 		&accessibility,&accessibility_viewer,&event,640,400
 	)>0&&accessibility.focused_id==IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+6,
 		"toolbar focus actions select their individual controls");
+	event=accessibility_event(
+		IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+7,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	image_viewer_test_check(image_viewer_accessibility_handle_event(
+		&accessibility,&accessibility_viewer,&event,640,400
+	)>0&&accessibility_viewer.open_dialog&&
+		accessibility.focused_id==IMAGE_VIEWER_ACCESSIBILITY_PROMPT_ID&&
+		image_viewer_accessibility_build(
+			&accessibility,&accessibility_viewer,640,400
+		)==0&&accessibility.tree.count==18,
+		"activating Open publishes a modal dialog and transfers semantic focus");
+	dialog=gui_accessibility_find(
+		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_DIALOG_ID
+	);
+	prompt=gui_accessibility_find(
+		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_PROMPT_ID
+	);
+	image=gui_accessibility_find(
+		&accessibility.tree,IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID
+	);
+	image_viewer_test_check(dialog&&dialog->role==GUI_ACCESSIBILITY_ROLE_DIALOG&&
+		prompt&&prompt->role==GUI_ACCESSIBILITY_ROLE_TEXT_FIELD&&
+		(prompt->state&GUI_ACCESSIBILITY_STATE_FOCUSED)&&image&&
+		(image->state&GUI_ACCESSIBILITY_STATE_DISABLED),
+		"the modal tree exposes its field and disables the underlying image");
+	visible=accessibility_viewer.image.pixels;
+	accessibility_backend.error=EACCES;
+	accessibility_backend.error_path="denied.ppm";
+	gui_text_edit_set_text(&accessibility_viewer.prompt,"denied.ppm",10);
+	event=accessibility_event(
+		IMAGE_VIEWER_ACCESSIBILITY_DIALOG_OPEN_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	image_viewer_test_check(image_viewer_accessibility_handle_event(
+		&accessibility,&accessibility_viewer,&event,640,400
+	)>0&&accessibility_viewer.open_dialog&&
+		accessibility_viewer.image.pixels==visible,
+		"a failed accessible Open activation remains recoverable in the dialog");
+	accessibility_backend.error=0;
+	gui_text_edit_set_text(&accessibility_viewer.prompt,"accessible.ppm",14);
+	image_viewer_test_check(image_viewer_accessibility_handle_event(
+		&accessibility,&accessibility_viewer,&event,640,400
+	)>0&&!accessibility_viewer.open_dialog&&
+		!strcmp(accessibility_viewer.path,"accessible.ppm")&&
+		accessibility.focused_id==IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID,
+		"a successful accessible Open activation installs the image and restores focus");
+	event=accessibility_event(
+		IMAGE_VIEWER_ACCESSIBILITY_TOOLBAR_BASE+7,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	image_viewer_accessibility_handle_event(
+		&accessibility,&accessibility_viewer,&event,640,400
+	);
+	event=accessibility_event(
+		IMAGE_VIEWER_ACCESSIBILITY_DIALOG_CANCEL_ID,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	image_viewer_test_check(image_viewer_accessibility_handle_event(
+		&accessibility,&accessibility_viewer,&event,640,400
+	)>0&&!accessibility_viewer.open_dialog&&
+		accessibility.focused_id==IMAGE_VIEWER_ACCESSIBILITY_IMAGE_ID,
+		"the accessible Cancel button closes the prompt without changing the image");
 	gui_image_viewer_destroy(&accessibility_viewer);
 	image_viewer_accessibility_destroy(&accessibility);
 }
