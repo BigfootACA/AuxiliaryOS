@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<gui/canvas.h>
 #include<gui/font.h>
+#include<gui/scroll.h>
 #include<gui/text-edit.h>
 #include<gui/theme.h>
 #include<sys/window.h>
@@ -98,6 +99,7 @@ struct gui_image_viewer{
 	int64_t touch_start_y;
 	int64_t touch_secondary_x;
 	int64_t touch_secondary_y;
+	gui_scroll_axis_input wheel_input;
 	int status_code;
 	gui_image_viewer_zoom_mode zoom_mode;
 	gui_image_viewer_action pointer_action;

@@ -107,6 +107,25 @@ static void test_pointer_toolbar_and_wheel(void){
 		image_viewer_test_check(send_event(viewer,&event)>0&&viewer->zoom_milli<before,
 			"wheel input changes zoom through the pointer axis stream");
 	}
+	event.input.input_code=REL_WHEEL_HI_RES,event.input.input_value=60;
+	{
+		uint32_t before=viewer->zoom_milli;
+		image_viewer_test_check(send_event(viewer,&event)==0&&
+			viewer->zoom_milli==before&&viewer->wheel_input.vertical_remainder==60,
+			"partial high-resolution wheel input does not over-zoom the image");
+		image_viewer_test_check(send_event(viewer,&event)>0&&
+			viewer->zoom_milli>before&&!viewer->wheel_input.vertical_remainder,
+			"two high-resolution half-detents zoom the image once");
+	}
+	event.input.input_value=2*GUI_SCROLL_WHEEL_HI_RES_UNITS;
+	{
+		uint32_t before=viewer->zoom_milli;
+		uint32_t once=(uint32_t)(((uint64_t)before*5U+3U)/4U);
+		uint32_t twice=(uint32_t)(((uint64_t)once*5U+3U)/4U);
+		image_viewer_test_check(send_event(viewer,&event)>0&&
+			viewer->zoom_milli==twice,
+			"multi-detent high-resolution input preserves every zoom step");
+	}
 	event=input_event(WINDOW_EVENT_POINTER_BUTTON,
 		layout.content.x+10,layout.content.y+10,BTN_LEFT,1);
 	image_viewer_test_check(send_event(viewer,&event)==0&&viewer->pointer_panning,

@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<linux/input-event-codes.h>
 
+#define IMAGE_VIEWER_WHEEL_STEP_LIMIT 64U
+
 static bool image_viewer_input_type_is(
 	const struct window_event_input*input,uint16_t expected
 ){
@@ -13,6 +15,23 @@ static bool image_viewer_input_type_is(
 static int image_viewer_input_result(const gui_image_viewer*viewer,int result){
 	if(result>=0)return result;
 	return viewer->status_code?1:-1;
+}
+
+static int image_viewer_wheel_zoom(
+	gui_image_viewer*viewer,int steps,uint32_t width,uint32_t height
+){
+	uint64_t count=steps<0?(uint64_t)(-(int64_t)steps):(uint64_t)steps;
+	gui_image_viewer_action action=steps>0?
+		GUI_IMAGE_VIEWER_ACTION_ZOOM_IN:GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT;
+	int changed=0;
+	if(count>IMAGE_VIEWER_WHEEL_STEP_LIMIT)count=IMAGE_VIEWER_WHEEL_STEP_LIMIT;
+	for(uint64_t index=0;index<count;index++){
+		int result=gui_image_viewer_dispatch(viewer,action,width,height);
+		if(result<0)return result;
+		if(!result)break;
+		changed=1;
+	}
+	return changed;
 }
 
 static uint64_t image_viewer_axis_distance(int64_t first,int64_t second){
@@ -352,7 +371,7 @@ int gui_image_viewer_handle_window_event(
 	uint32_t width,uint32_t height
 ){
 	const struct window_event_input*input;
-	int64_t amount;
+	int steps;
 	if(!viewer||!event){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
@@ -360,6 +379,7 @@ int gui_image_viewer_handle_window_event(
 		image_viewer_tap_reset(viewer);
 		viewer->control_pressed=false,viewer->shift_pressed=false;
 		viewer->alt_pressed=false;
+		gui_scroll_axis_input_reset(&viewer->wheel_input);
 	}
 	if(event->type>=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
 		event->type<=WINDOW_EVENT_TOUCH_CANCEL&&
@@ -372,12 +392,14 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		viewer->focused=false,viewer->control_pressed=false,viewer->shift_pressed=false;
 		viewer->alt_pressed=false;
+		gui_scroll_axis_input_reset(&viewer->wheel_input);
 		image_viewer_touch_reset(viewer);
 		image_viewer_tap_reset(viewer);
 		return 1;
 	case WINDOW_EVENT_KEYBOARD_RESET:
 		viewer->control_pressed=false,viewer->shift_pressed=false;
 		viewer->alt_pressed=false;
+		gui_scroll_axis_input_reset(&viewer->wheel_input);
 		return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!viewer->focused||!image_viewer_input_type_is(input,EV_KEY))return 0;
@@ -392,21 +414,30 @@ int gui_image_viewer_handle_window_event(
 	case WINDOW_EVENT_POINTER_MOTION:
 		return image_viewer_pointer_motion(viewer,input,width,height);
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(viewer->open_dialog)return 0;
+		if(viewer->open_dialog){
+			gui_scroll_axis_input_reset(&viewer->wheel_input);
+			return 0;
+		}
 		if(!image_viewer_input_type_is(input,EV_REL)||!input->input_value)return 0;
+		if(input->input_code!=REL_WHEEL&&input->input_code!=REL_WHEEL_HI_RES)return 0;
 		image_viewer_tap_reset(viewer);
-		amount=input->input_value;
-		if(input->input_code==REL_WHEEL_HI_RES)amount=amount/120?:amount>0?1:-1;
-		if(input->input_code==REL_WHEEL||input->input_code==REL_WHEEL_HI_RES)
-			return image_viewer_input_result(viewer,gui_image_viewer_dispatch(viewer,
-				amount>0?GUI_IMAGE_VIEWER_ACTION_ZOOM_IN:GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,
-				width,height));
+		steps=gui_scroll_axis_input_steps(
+			&viewer->wheel_input,input->input_code,input->input_value
+		);
+		if(steps)
+			return image_viewer_input_result(
+				viewer,image_viewer_wheel_zoom(viewer,steps,width,height)
+			);
 		return 0;
 	case WINDOW_EVENT_POINTER_CANCEL:
 		viewer->pointer_down=false,viewer->pointer_toolbar=false;
 		viewer->pointer_panning=false,viewer->pointer_action=(gui_image_viewer_action)-1;
 		viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
+		gui_scroll_axis_input_reset(&viewer->wheel_input);
 		image_viewer_tap_reset(viewer);
+		return 0;
+	case WINDOW_EVENT_POINTER_LEAVE:
+		gui_scroll_axis_input_reset(&viewer->wheel_input);
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		if(!image_viewer_input_type_is(input,EV_ABS))return 0;
