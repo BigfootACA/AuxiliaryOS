@@ -58,6 +58,7 @@ struct terminal_mock{
 	unsigned resizes;
 	unsigned pty_closes;
 	unsigned waits;
+	int damage_error;
 	int signals[4];
 	size_t signal_count;
 	int child_status;
@@ -146,7 +147,14 @@ static int mock_window_ioctl(
 	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=state->caps;return 0;
 	case WINDOW_IOC_CREATE:return mock_window_create(state,value);
 	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
-	case WINDOW_IOC_DAMAGE:state->damages++;return 0;
+	case WINDOW_IOC_DAMAGE:
+		state->damages++;
+		if(state->damage_error){
+			errno=state->damage_error;
+			state->damage_error=0;
+			return -1;
+		}
+		return 0;
 	case WINDOW_IOC_PRESENT:
 		state->presents++;
 		((struct window_ioctl_present*)value)->frame=state->presents;
@@ -896,6 +904,36 @@ static void test_runtime(void){
 		"normally reaped shell and window release every owned resource once");
 }
 
+static void test_render_resize_race(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.window_id=42,
+	};
+	unsigned presents;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
+		"resize-race fixture opens a terminal window");
+	presents=mock.presents;
+	mock.info.height-=(uint32_t)app.font->glyph_height+app.font->line_gap;
+	mock.info.buffer_size=(uint64_t)mock.info.stride*mock.info.height;
+	mock.info.map_size=mock.info.buffer_size;
+	mock.info.generation++;
+	mock.damage_error=EINVAL;
+	app.dirty=true;
+	check(terminal_app_render(&app)==0&&app.running&&app.dirty&&
+		mock.presents==presents,
+		"a damage raced by an asynchronous resize stays pending instead of exiting");
+	mock_queue_event(&event);
+	check(terminal_app_step(&app,0)==1&&app.running&&!app.dirty&&
+		mock.unmaps==1&&mock.maps==2&&mock.presents==presents+1,
+		"the following configure remaps and presents the retained terminal damage");
+	check(terminal_app_destroy(&app)==0,
+		"resize-race fixture releases its terminal resources");
+}
+
 static void test_input_method_lifecycle(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -1285,6 +1323,7 @@ int main(void){
 	test_csi_resize();
 	test_palette_resize();
 	test_runtime();
+	test_render_resize_race();
 	test_input_method_lifecycle();
 	test_search_interactions();
 	test_title_protocol();
