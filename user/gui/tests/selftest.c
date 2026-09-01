@@ -2,6 +2,8 @@
 
 #include<gui/gui.h>
 #include<errno.h>
+#include<limits.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -146,6 +148,35 @@ static void test_layout(void){
 		"constrained layout respects minimum widths");
 }
 
+static void test_scroll_axis_input(void){
+	gui_scroll_axis_input input={0};
+	check(gui_scroll_axis_input_steps(&input,REL_WHEEL_HI_RES,60)==0&&
+		input.vertical_remainder==60&&!input.horizontal_remainder,
+		"partial high-resolution wheel input remains below one step");
+	check(gui_scroll_axis_input_steps(&input,REL_WHEEL_HI_RES,60)==1&&
+		!input.vertical_remainder,
+		"high-resolution wheel input emits one step at 120 units");
+	check(gui_scroll_axis_input_steps(&input,REL_HWHEEL_HI_RES,-240)==-2&&
+		!input.horizontal_remainder,
+		"horizontal high-resolution input preserves direction and magnitude");
+	check(gui_scroll_axis_input_steps(&input,REL_WHEEL_HI_RES,-30)==0&&
+		input.vertical_remainder==-30&&
+		gui_scroll_axis_input_steps(&input,REL_WHEEL,3)==3&&
+		!input.vertical_remainder,
+		"legacy wheel input clears the matching high-resolution remainder");
+	check(gui_scroll_axis_input_steps(&input,REL_X,100)==0&&
+		!input.vertical_remainder&&!input.horizontal_remainder,
+		"non-wheel relative axes do not alter scroll accumulation");
+	input.vertical_remainder=INT64_MAX-10;
+	check(gui_scroll_axis_input_steps(&input,REL_WHEEL_HI_RES,20)==INT_MAX&&
+		input.vertical_remainder==INT64_MAX%GUI_SCROLL_WHEEL_HI_RES_UNITS,
+		"high-resolution accumulation saturates before result conversion");
+	input.horizontal_remainder=45;
+	gui_scroll_axis_input_reset(&input);
+	check(!input.vertical_remainder&&!input.horizontal_remainder,
+		"axis input reset clears both independent remainders");
+}
+
 static unsigned activations;
 
 static void activated(gui_control*control,void*opaque){
@@ -205,6 +236,7 @@ int main(void){
 	test_canvas();
 	test_font();
 	test_layout();
+	test_scroll_axis_input();
 	test_theme_and_controls();
 	failures+=gui_advanced_selftest();
 	failures+=gui_complex_selftest();
