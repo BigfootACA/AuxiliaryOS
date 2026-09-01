@@ -102,8 +102,8 @@ static gui_color gui_canvas_read(const gui_canvas*canvas,uint32_t x,uint32_t y){
 	const uint8_t*pixel=canvas->pixels+(size_t)y*canvas->stride+
 		(size_t)x*gui_canvas_bytes_per_pixel(canvas->format);
 	switch(canvas->format){
-	case GUI_PIXEL_ARGB8888:return (gui_color){pixel[2],pixel[1],pixel[0],pixel[3]};
-	case GUI_PIXEL_XRGB8888:return (gui_color){pixel[2],pixel[1],pixel[0],255};
+	case GUI_PIXEL_ARGB8888:return (gui_color){pixel[1],pixel[2],pixel[3],pixel[0]};
+	case GUI_PIXEL_XRGB8888:return (gui_color){pixel[1],pixel[2],pixel[3],255};
 	case GUI_PIXEL_RGB565:{
 		uint16_t value=(uint16_t)pixel[0]|(uint16_t)pixel[1]<<8;
 		uint8_t red=(uint8_t)((value>>11)&0x1f),green=(uint8_t)((value>>5)&0x3f),blue=(uint8_t)(value&0x1f);
@@ -119,10 +119,10 @@ static void gui_canvas_write(gui_canvas*canvas,uint32_t x,uint32_t y,gui_color c
 	gui_color output=color.alpha==255?color:gui_blend(color,gui_canvas_read(canvas,x,y));
 	switch(canvas->format){
 	case GUI_PIXEL_ARGB8888:
-		pixel[0]=output.blue,pixel[1]=output.green,pixel[2]=output.red,pixel[3]=output.alpha;
+		pixel[0]=output.alpha,pixel[1]=output.red,pixel[2]=output.green,pixel[3]=output.blue;
 		break;
 	case GUI_PIXEL_XRGB8888:
-		pixel[0]=output.blue,pixel[1]=output.green,pixel[2]=output.red,pixel[3]=255;
+		pixel[0]=255,pixel[1]=output.red,pixel[2]=output.green,pixel[3]=output.blue;
 		break;
 	case GUI_PIXEL_RGB565:{
 		uint16_t value=(uint16_t)(((uint16_t)(output.red>>3)<<11)|((uint16_t)(output.green>>2)<<5)|(output.blue>>3));
@@ -138,10 +138,10 @@ static void gui_canvas_store(gui_canvas*canvas,uint32_t x,uint32_t y,gui_color c
 		(size_t)x*gui_canvas_bytes_per_pixel(canvas->format);
 	switch(canvas->format){
 	case GUI_PIXEL_ARGB8888:
-		pixel[0]=color.blue,pixel[1]=color.green,pixel[2]=color.red,pixel[3]=color.alpha;
+		pixel[0]=color.alpha,pixel[1]=color.red,pixel[2]=color.green,pixel[3]=color.blue;
 		break;
 	case GUI_PIXEL_XRGB8888:
-		pixel[0]=color.blue,pixel[1]=color.green,pixel[2]=color.red,pixel[3]=255;
+		pixel[0]=255,pixel[1]=color.red,pixel[2]=color.green,pixel[3]=color.blue;
 		break;
 	case GUI_PIXEL_RGB565:{
 		uint16_t value=(uint16_t)(((uint16_t)(color.red>>3)<<11)|((uint16_t)(color.green>>2)<<5)|(color.blue>>3));

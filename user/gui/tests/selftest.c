@@ -61,13 +61,24 @@ static void test_geometry(void){
 static void test_canvas(void){
 	uint8_t buffer[16*12*4]={0};
 	uint8_t source_buffer[4*4*4]={0};
-	gui_canvas canvas,source;
+	uint8_t xrgb_buffer[4]={0};
+	gui_canvas canvas,source,xrgb;
 	gui_color pixel;
 	gui_rect dirty,clip={8,0,2,2},fill={-2,-2,6,6},source_rect={0,0,4,4};
 	check(gui_canvas_init(&canvas,buffer,sizeof(buffer),16,12,16*4,GUI_PIXEL_ARGB8888)==0,
 		"ARGB canvas initializes");
 	check(gui_canvas_init(&source,source_buffer,sizeof(source_buffer),4,4,4*4,GUI_PIXEL_ARGB8888)==0,
 		"source canvas initializes");
+	check(gui_canvas_clear(&canvas,GUI_COLOR(0x12,0x34,0x56,0x78))==0&&
+		buffer[0]==0x78&&buffer[1]==0x12&&buffer[2]==0x34&&buffer[3]==0x56,
+		"ARGB canvas stores pixels in A, R, G, B byte order");
+	check(gui_canvas_init(&xrgb,xrgb_buffer,sizeof(xrgb_buffer),1,1,4,GUI_PIXEL_XRGB8888)==0&&
+		gui_canvas_put_pixel(&xrgb,0,0,GUI_COLOR(0x12,0x34,0x56,0xff))==0&&
+		xrgb_buffer[0]==0xff&&xrgb_buffer[1]==0x12&&xrgb_buffer[2]==0x34&&xrgb_buffer[3]==0x56&&
+		gui_canvas_get_pixel(&xrgb,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR(0x12,0x34,0x56,0xff)),
+		"XRGB canvas stores opaque pixels in X, R, G, B byte order");
+	gui_canvas_clear(&canvas,GUI_COLOR_TRANSPARENT);
+	gui_canvas_take_damage(&canvas,NULL);
 	check(gui_canvas_fill_rect(&canvas,&fill,GUI_COLOR(200,20,10,255))==0&&
 		gui_canvas_get_pixel(&canvas,3,3,&pixel)==0&&color_equal(pixel,GUI_COLOR(200,20,10,255)),
 		"clipped fill writes its visible region");
