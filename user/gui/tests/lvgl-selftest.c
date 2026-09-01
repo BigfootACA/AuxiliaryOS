@@ -335,6 +335,24 @@ int main(void){
 		"a fresh pointer press still activates the LVGL control");
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_LEAVE,
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==1,
+		"pointer leave cancels a pressed LVGL control without activation");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_TOUCH_DOWN,
 		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH,.input_value=1},
 	});
@@ -391,6 +409,25 @@ int main(void){
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
 		"a fresh LVGL touch press works after overflow recovery");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH,.input_value=1},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_CANCEL,
+		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_UP,
+		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH},
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
+		"touch cancellation suppresses activation from the matching slot");
 	group=lv_obj_get_group(button);
 	check(group&&lv_obj_get_group(textarea)==group,
 		"interactive LVGL controls join the window input group");
@@ -398,6 +435,14 @@ int main(void){
 	dispatch_window_key(window,KEY_ENTER,1);
 	dispatch_window_key(window,KEY_ENTER,0);
 	check(button_clicks==4,"keyboard Enter activates the focused LVGL button");
+	dispatch_window_key(window,KEY_ENTER,1);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_RESET,
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	dispatch_window_key(window,KEY_ENTER,0);
+	check(button_clicks==4,"keyboard reset cancels a held Enter without activation");
 	dispatch_window_key(window,KEY_TAB,1);
 	dispatch_window_key(window,KEY_TAB,0);
 	check(lv_group_get_focused(group)==textarea,"Tab focuses the next LVGL control");

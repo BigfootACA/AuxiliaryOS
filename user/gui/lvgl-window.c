@@ -166,6 +166,13 @@ static void aux_lv_pointer_park(aux_lv_window*window){
 	window->pointer_active=false;
 }
 
+static void aux_lv_pointer_cancel(aux_lv_window*window,bool pressed){
+	aux_lv_pointer_park(window);
+	if(!window||!window->pointer||!pressed)return;
+	lv_indev_wait_release(window->pointer);
+	aux_lv_sync_pointer(window,false);
+}
+
 static void aux_lv_pointer_read(lv_indev_t*indev,lv_indev_data_t*data){
 	aux_lv_window*window=lv_indev_get_user_data(indev);
 	if(!window||!window->pointer_active){
@@ -272,6 +279,7 @@ static void aux_lv_keyboard_reset(aux_lv_window*window){
 	if(!window)return;
 	window->modifiers=0;
 	if(window->key_active){
+		lv_indev_wait_release(window->keypad);
 		window->key_pressed=false;
 		aux_lv_sync_keypad(window);
 	}else window->key_pressed=false;
@@ -797,13 +805,12 @@ static void aux_lv_sync_keypad(aux_lv_window*window){
 static void aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 ){
-	bool down;
+	bool down,cancel;
 	if(!window||!event)return;
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		aux_lv_pointer_park(window);
-		aux_lv_sync_pointer(window,false);
+		aux_lv_pointer_cancel(window,window->pointer_pressed);
 		aux_lv_keyboard_reset(window);
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
@@ -817,8 +824,13 @@ static void aux_lv_dispatch_input_event(
 		aux_lv_keyboard_reset(window);
 		return;
 	}
+	down=window->pointer_pressed;
 	if(!aux_lv_handle_event(window,event))return;
 	if(!window->alive)return;
+	cancel=event->type==WINDOW_EVENT_POINTER_LEAVE||
+		event->type==WINDOW_EVENT_POINTER_CANCEL||
+		event->type==WINDOW_EVENT_TOUCH_CANCEL;
+	if(cancel){aux_lv_pointer_cancel(window,down);return;}
 	if(event->type==WINDOW_EVENT_POINTER_AXIS){
 		aux_lv_window_inject_pointer_axis(
 			window,event->input.input_code,event->input.input_value
