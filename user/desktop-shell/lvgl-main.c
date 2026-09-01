@@ -10,6 +10,7 @@
 #include"launcher-apps.h"
 #include"launcher-page.h"
 #include"lock.h"
+#include"mobile-history.h"
 #include"notification-store.h"
 #include"session-menu.h"
 #include"icons.h"
@@ -38,7 +39,6 @@
 #include<unistd.h>
 
 #define SHELL_INITIAL_DESKTOPS 8U
-#define SHELL_STACK_MAX 8U
 #define SHELL_SHADE_NOTIFS DESKTOP_SHELL_NOTIFICATION_CAPACITY
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
 #define SHELL_PANEL_CLOCK_WIDTH 72U
@@ -131,8 +131,7 @@ typedef struct shell_state{
 	shell_theme_kind theme_kind;
 	shell_theme theme;
 	shell_mobile_view mobile_view;
-	shell_mobile_view view_stack[SHELL_STACK_MAX];
-	size_t stack_depth;
+	desktop_shell_mobile_history mobile_history;
 	lv_obj_t*desktop_top;
 	lv_obj_t*desktop_apps;
 	lv_obj_t*task_bar;
@@ -1517,7 +1516,7 @@ static void shell_resolve_mode(shell_state*state){
 	)?SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
 	if(state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=SHELL_MOBILE_HOME;
-		state->stack_depth=0;
+		desktop_shell_mobile_history_clear(&state->mobile_history);
 	}
 }
 
@@ -1675,15 +1674,17 @@ static void shell_show_session_menu_event(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: session menu: %s\n",strerror(errno));
 }
 
-static void shell_push_view(shell_state*state,shell_mobile_view view){
-	if(state->mobile_view==view)return;
-	if(state->stack_depth<SHELL_STACK_MAX)
-		state->view_stack[state->stack_depth++]=state->mobile_view;
+static int shell_push_view(shell_state*state,shell_mobile_view view){
+	if(state->mobile_view==view)return 0;
+	if(desktop_shell_mobile_history_push(
+		&state->mobile_history,(uint32_t)state->mobile_view
+	)<0)return -1;
 	state->mobile_view=view;
+	return 0;
 }
 
 static void shell_go_home(shell_state*state){
-	state->stack_depth=0;
+	desktop_shell_mobile_history_clear(&state->mobile_history);
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -1694,8 +1695,8 @@ static void shell_go_home(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
-static void shell_go_app(shell_state*state,uint32_t window_id,const char*title){
-	shell_push_view(state,SHELL_MOBILE_APP);
+static int shell_go_app(shell_state*state,uint32_t window_id,const char*title){
+	if(shell_push_view(state,SHELL_MOBILE_APP)<0)return -1;
 	state->active_window_id=window_id;
 	state->active_title[0]=0;
 	if(title){
@@ -1705,6 +1706,7 @@ static void shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 	shell_set_shade_open(state,false);
 	shell_refresh_mobile_workspace(state);
 	(void)shell_present_blit(state->window);
+	return 0;
 }
 
 static void shell_start_app(const char*program){
@@ -1739,7 +1741,8 @@ static void shell_start_app(const char*program){
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
-				shell_go_app(&shell_main,0,shell_main.apps.items[index].name);
+				if(shell_go_app(&shell_main,0,shell_main.apps.items[index].name)<0)
+					fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 				break;
 			}
 	}
@@ -2270,8 +2273,9 @@ static int shell_activate_task_id(uint32_t id,const char*title){
 		free(windows);
 		return -1;
 	}
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE)
-		shell_go_app(&shell_main,id,title?:"App");
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+		if(shell_go_app(&shell_main,id,title?:"App")<0){free(windows);return -1;}
+	}
 	else{
 		shell_main.active_window_id=id;
 		shell_main.task_page_follow_active=true;
@@ -2366,15 +2370,18 @@ static void shell_nav_back(lv_event_t*event){
 		(void)shell_present_blit(shell_main.window);
 		return;
 	}
-	if(shell_main.stack_depth){
-		shell_main.mobile_view=shell_main.view_stack[--shell_main.stack_depth];
-		if(shell_main.mobile_view==SHELL_MOBILE_HOME){
-			(void)gui_wm_client_show_desktop(shell_main.socket_path);
-			shell_main.active_window_id=0;
+	{
+		uint32_t view;
+		if(desktop_shell_mobile_history_pop(&shell_main.mobile_history,&view)>0){
+			shell_main.mobile_view=(shell_mobile_view)view;
+			if(shell_main.mobile_view==SHELL_MOBILE_HOME){
+				(void)gui_wm_client_show_desktop(shell_main.socket_path);
+				shell_main.active_window_id=0;
+			}
+			shell_refresh_mobile_workspace(&shell_main);
+			(void)shell_present_blit(shell_main.window);
+			return;
 		}
-		shell_refresh_mobile_workspace(&shell_main);
-		(void)shell_present_blit(shell_main.window);
-		return;
 	}
 	if(shell_main.mobile_view!=SHELL_MOBILE_HOME)shell_go_home(&shell_main);
 }
@@ -2388,7 +2395,10 @@ static void shell_nav_tasks(lv_event_t*event){
 	(void)event;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
 	shell_set_shade_open(&shell_main,false);
-	shell_push_view(&shell_main,SHELL_MOBILE_TASKS);
+	if(shell_push_view(&shell_main,SHELL_MOBILE_TASKS)<0){
+		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
+		return;
+	}
 	shell_refresh_mobile_workspace(&shell_main);
 	(void)shell_present_blit(shell_main.window);
 }
@@ -2637,7 +2647,10 @@ static int shell_cycle_window(shell_state*state){
 	strncpy(state->active_title,windows[next].title,sizeof(state->active_title)-1);
 	state->active_title[sizeof(state->active_title)-1]=0;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_TASKS)
-		shell_go_app(state,state->active_window_id,state->active_title);
+		if(shell_go_app(state,state->active_window_id,state->active_title)<0){
+			free(windows);
+			return -1;
+		}
 	free(windows);
 	return 0;
 }
@@ -2918,13 +2931,17 @@ static void shell_cycle_theme(lv_event_t*event){
 	(void)shell_prefs_save(&shell_main.prefs,NULL);
 	(void)gui_wm_client_reload_prefs(shell_main.socket_path);
 	view=shell_main.mobile_view;
-	depth=shell_main.stack_depth;
+	depth=shell_main.mobile_history.count;
 	shell_apply_theme(&shell_main);
 	if(shell_main.window)aux_lv_window_set_dpi(shell_main.window,shell_main.prefs.dpi);
-	if(shell_build_ui(&shell_main)<0)return;
+	if(shell_build_ui(&shell_main)<0){
+		shell_main.mobile_view=view;
+		shell_main.mobile_history.count=depth;
+		return;
+	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		shell_main.mobile_view=view;
-		shell_main.stack_depth=depth;
+		shell_main.mobile_history.count=depth;
 		shell_refresh_mobile_workspace(&shell_main);
 	}
 	shell_place_ime(&shell_main);
@@ -4906,17 +4923,21 @@ static void shell_check_prefs_reload(shell_state*state){
 	if(shell_prefs_load(&fresh,NULL)<0)return;
 	if(!shell_prefs_ui_changed(&state->prefs,&fresh))return;
 	view=state->mobile_view;
-	depth=state->stack_depth;
+	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
 	state->prefs=fresh;
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
 	(void)gui_wm_client_reload_prefs(state->socket_path);
 	if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
-	if(shell_build_ui(state)<0)return;
+	if(shell_build_ui(state)<0){
+		state->mobile_view=view;
+		state->mobile_history.count=depth;
+		return;
+	}
 	if(state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=view;
-		state->stack_depth=depth;
+		state->mobile_history.count=depth;
 		shell_refresh_mobile_workspace(state);
 		shell_set_shade_open(state,shade_open);
 	}
@@ -5135,6 +5156,7 @@ int main(int argc,char**argv){
 		shell_main.accessibility_ready=false;
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
 		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
+		desktop_shell_mobile_history_destroy(&shell_main.mobile_history);
 		shell_clear_apps(&shell_main);
 		errno=saved;
 		return 1;
@@ -5210,6 +5232,7 @@ int main(int argc,char**argv){
 	shell_main.accessibility_ready=false;
 	desktop_shell_desktop_list_clear(&shell_main.desktops);
 	desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
+	desktop_shell_mobile_history_destroy(&shell_main.mobile_history);
 	shell_clear_apps(&shell_main);
 	return result;
 }

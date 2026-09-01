@@ -27,6 +27,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/search-hint-img.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/mobile-history.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/session-menu.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
@@ -144,6 +145,18 @@ $(O)/user/desktop-shell-wallpaper-selftest.elf: \
 desktop-shell-wallpaper-selftest: \
 	$(O)/user/desktop-shell-wallpaper-selftest.elf
 .PHONY: desktop-shell-wallpaper-selftest
+
+target-user-desktop-shell-mobile-history-selftest += \
+	$(O)/user/desktop-shell/tests/mobile-history-selftest.c.o
+target-user-desktop-shell-mobile-history-selftest += \
+	$(O)/user/desktop-shell/mobile-history.c.o
+
+$(O)/user/desktop-shell-mobile-history-selftest.elf: \
+	$(target-user-desktop-shell-mobile-history-selftest)
+
+desktop-shell-mobile-history-selftest: \
+	$(O)/user/desktop-shell-mobile-history-selftest.elf
+.PHONY: desktop-shell-mobile-history-selftest
 
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/input-options.c.o
