@@ -11,6 +11,7 @@
 #define CALCULATOR_TEST_FD 61
 #define CALCULATOR_TEST_WIDTH 480U
 #define CALCULATOR_TEST_HEIGHT 640U
+#define CALCULATOR_TEST_LONG_TERMS 257U
 
 typedef struct calculator_window_mock calculator_window_mock;
 
@@ -47,10 +48,10 @@ static void calculator_test_model(void){
 	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
 	calculator_model_apply(&model,CALCULATOR_ACTION_ADD);
 	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_2);
-	calculator_test_check(!strcmp(model.expression,"1+2"),"append digits and operators");
+	calculator_test_check(!strcmp(calculator_model_expression(&model),"1+2"),"append digits and operators");
 	calculator_test_check(
 		calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS)==1&&
-		!strcmp(model.display,"3")&&!strcmp(model.history,"1+2 =")&&model.evaluated,
+		!strcmp(model.display,"3")&&!strcmp(calculator_model_history(&model),"1+2 =")&&model.evaluated,
 		"evaluate a basic addition and retain history"
 	);
 	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_4);
@@ -75,10 +76,62 @@ static void calculator_test_model(void){
 		"report division by zero without crashing"
 	);
 	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_7);
-	calculator_test_check(!strcmp(model.expression,"7")&&model.error==CALCULATOR_ERROR_NONE,
+	calculator_test_check(!strcmp(calculator_model_expression(&model),"7")&&model.error==CALCULATOR_ERROR_NONE,
 		"recover from an error on a new value");
 	calculator_model_apply(&model,CALCULATOR_ACTION_BACKSPACE);
 	calculator_test_check(!strcmp(model.display,"0"),"backspace clears the last value");
+	calculator_model_destroy(&model);
+}
+
+static void calculator_test_long_model(void){
+	calculator_model model;
+	char*storage;
+	size_t capacity,expression_length=CALCULATOR_TEST_LONG_TERMS*2U-1U;
+	bool complete=true;
+	calculator_model_init(&model);
+	for(unsigned index=0;index<CALCULATOR_TEST_LONG_TERMS;index++){
+		if(calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1)!=1){complete=false;break;}
+		if(index+1U<CALCULATOR_TEST_LONG_TERMS&&calculator_model_apply(&model,CALCULATOR_ACTION_ADD)!=1){complete=false;break;}
+	}
+	calculator_test_check(
+		complete&&model.expression_length==expression_length&&
+		strlen(calculator_model_expression(&model))==expression_length,
+		"grow an expression substantially beyond the former fixed limit"
+	);
+	if(!complete){calculator_model_destroy(&model);return;}
+	calculator_model_apply(&model,CALCULATOR_ACTION_BACKSPACE);
+	calculator_test_check(
+		model.expression_length==expression_length-1U&&
+		calculator_model_expression(&model)[expression_length-2U]=='+',
+		"backspace a dynamically grown expression"
+	);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_1);
+	calculator_test_check(
+		calculator_model_apply(&model,CALCULATOR_ACTION_EQUALS)==1&&
+		!strcmp(model.display,"257")&&model.evaluated,
+		"evaluate a dynamically grown expression"
+	);
+	complete=model.history_length==expression_length+2U;
+	for(size_t index=0;complete&&index<expression_length;index++)
+		complete=calculator_model_history(&model)[index]==(index&1U?'+':'1');
+	calculator_test_check(
+		complete&&!strcmp(calculator_model_history(&model)+expression_length," ="),
+		"retain the complete dynamically grown expression in history"
+	);
+	storage=model.expression;
+	capacity=model.expression_capacity;
+	calculator_model_apply(&model,CALCULATOR_ACTION_CLEAR);
+	calculator_model_apply(&model,CALCULATOR_ACTION_DIGIT_9);
+	calculator_test_check(
+		model.expression==storage&&model.expression_capacity==capacity&&
+		!strcmp(calculator_model_expression(&model),"9")&&!calculator_model_history(&model)[0],
+		"reuse dynamic storage after clearing the model"
+	);
+	calculator_model_destroy(&model);
+	calculator_test_check(
+		!model.expression&&!model.history&&!model.expression_capacity&&!model.history_capacity,
+		"release dynamic expression and history storage"
+	);
 }
 
 static void calculator_test_keyboard(void){
@@ -308,7 +361,7 @@ static void calculator_test_events(void){
 	);
 	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
 	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(app.model.expression,"1"),
+		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1"),
 		"activate a keypad button from an accessibility action"
 	);
 	calculator_model_apply(&app.model,CALCULATOR_ACTION_CLEAR);
@@ -317,7 +370,7 @@ static void calculator_test_events(void){
 	calculator_test_check(calculator_handle_event(&app,&event)==1,"press a keypad button");
 	event.input.input_value=0;
 	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(app.model.expression,"1"),
+		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1"),
 		"release a keypad digit and apply its action"
 	);
 	event.input.input_value=1;
@@ -326,7 +379,7 @@ static void calculator_test_events(void){
 	calculator_handle_event(&app,&event);
 	event.input.input_value=0;
 	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(app.model.expression,"1+"),
+		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1+"),
 		"release an operator button after a digit"
 	);
 	event=(struct window_event){
@@ -370,12 +423,13 @@ static void calculator_test_events(void){
 	calculator_test_check(calculator_handle_event(&app,&event)==1,"accept a touch release");
 	calculator_test_check(
 		calculator_app_destroy(&app)==0&&calculator_test_mock.destroys==1&&
-		calculator_test_mock.closes==1,
+		calculator_test_mock.closes==1&&!app.model.expression&&!app.model.history,
 		"destroy calculator window cleanly");
 }
 
 int main(void){
 	calculator_test_model();
+	calculator_test_long_model();
 	calculator_test_keyboard();
 	calculator_test_layout();
 	calculator_test_output_indices();

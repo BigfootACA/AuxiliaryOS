@@ -13,8 +13,6 @@
 #include<gui/window-client.h>
 #include<sys/window.h>
 
-#define CALCULATOR_EXPRESSION_CAPACITY 128U
-#define CALCULATOR_HISTORY_CAPACITY 160U
 #define CALCULATOR_DISPLAY_CAPACITY 64U
 #define CALCULATOR_BUTTON_COLUMNS 4U
 #define CALCULATOR_BUTTON_ROWS 5U
@@ -64,7 +62,6 @@ enum calculator_error{
 	CALCULATOR_ERROR_SYNTAX,
 	CALCULATOR_ERROR_DIVIDE_BY_ZERO,
 	CALCULATOR_ERROR_RANGE,
-	CALCULATOR_ERROR_CAPACITY,
 };
 
 enum calculator_key_result{
@@ -79,8 +76,12 @@ struct calculator_button_definition{
 };
 
 struct calculator_model{
-	char expression[CALCULATOR_EXPRESSION_CAPACITY];
-	char history[CALCULATOR_HISTORY_CAPACITY];
+	char*expression;
+	size_t expression_length;
+	size_t expression_capacity;
+	char*history;
+	size_t history_length;
+	size_t history_capacity;
 	char display[CALCULATOR_DISPLAY_CAPACITY];
 	calculator_error error;
 	bool evaluated;
@@ -133,6 +134,9 @@ struct calculator_app{
 extern const calculator_button_definition calculator_buttons[CALCULATOR_BUTTON_COUNT];
 
 extern void calculator_model_init(calculator_model*model);
+extern void calculator_model_destroy(calculator_model*model);
+extern const char*calculator_model_expression(const calculator_model*model);
+extern const char*calculator_model_history(const calculator_model*model);
 extern int calculator_model_apply(calculator_model*model,calculator_action action);
 extern const char*calculator_error_text(calculator_error error);
 extern void calculator_keyboard_reset(calculator_keyboard*keyboard);

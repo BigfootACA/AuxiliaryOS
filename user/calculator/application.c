@@ -134,6 +134,7 @@ int calculator_app_destroy(calculator_app*app){
 	if(!app)return 0;
 	if(app->window.created&&gui_window_client_destroy(&app->window)<0)saved=errno;
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
+	calculator_model_destroy(&app->model);
 	app->initialized=false;
 	app->running=false;
 	app->window_alive=false;

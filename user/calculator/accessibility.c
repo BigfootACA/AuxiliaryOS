@@ -57,8 +57,8 @@ int calculator_accessibility_build(calculator_app*app){
 		.name_length=sizeof("Display")-1,
 		.value=app->model.display,
 		.value_length=strlen(app->model.display),
-		.description=app->model.history,
-		.description_length=strlen(app->model.history),
+		.description=calculator_model_history(&app->model),
+		.description_length=app->model.history_length,
 	};
 	if(calculator_accessibility_add(app,&node)<0)return -1;
 	for(uint32_t index=0;index<CALCULATOR_BUTTON_COUNT;index++){

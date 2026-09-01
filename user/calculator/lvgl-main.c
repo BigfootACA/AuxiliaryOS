@@ -74,6 +74,13 @@ static bool calculator_operator_button(calculator_action action){
 	return action>=CALCULATOR_ACTION_ADD&&action<=CALCULATOR_ACTION_DIVIDE;
 }
 
+static const char*calculator_visible_suffix(const char*text,size_t length,const lv_font_t*font,uint32_t width){
+	if(!text||!length||!font||!width)return "";
+	if(length>256U)text+=length-256U,length=256U;
+	while(length&&lv_text_get_width(text,(uint32_t)length,font,0)>(int32_t)width)text++,length--;
+	return text;
+}
+
 static void calculator_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
 	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
@@ -85,7 +92,9 @@ static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaq
 	size_t index,count;
 	lv_color_t white=lv_color_hex(0xffffff);
 	lv_color_t muted=lv_color_hex(0x9da5b4);
-	const char*display;
+	const lv_font_t*history_font;
+	const char*display,*history;
+	uint32_t history_width;
 	(void)opaque;
 	if(!fb||!width||!height||width>2048U||height>2048U)return;
 	(void)aux_lv_fonts_init();
@@ -97,11 +106,17 @@ static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaq
 		fb,width,height,calculator_lv_layout.readout,
 		calculator_pixel(calculator_lv_theme.surface_alt)
 	);
-	if(calculator_lv_model.history[0])
+	history_font=aux_lv_font_small();
+	history_width=calculator_lv_layout.history.width>16U?calculator_lv_layout.history.width-16U:0;
+	history=calculator_visible_suffix(
+		calculator_model_history(&calculator_lv_model),
+		calculator_lv_model.history_length,history_font,history_width
+	);
+	if(history[0])
 		aux_lv_blit_ttf_text(
 			fb,width,height,
 			calculator_lv_layout.history.x+8,calculator_lv_layout.history.y+4,
-			aux_lv_font_small(),calculator_lv_model.history,muted
+			history_font,history,muted
 		);
 	display=calculator_lv_model.display[0]?calculator_lv_model.display:"0";
 	aux_lv_blit_ttf_text(
@@ -231,9 +246,16 @@ int main(int argc,char**argv){
 		&calculator_lv_layout,host.width,host.height,&calculator_lv_theme
 	)<0){
 		fprintf(stderr,"calculator: layout: %s\n",strerror(errno));
+		calculator_model_destroy(&calculator_lv_model);
 		return 1;
 	}
 	rc=aux_lv_app_run(&host);
-	if(rc<0){fprintf(stderr,"calculator: %s\n",strerror(errno));return 1;}
+	if(rc<0){
+		int saved=errno;
+		calculator_model_destroy(&calculator_lv_model);
+		fprintf(stderr,"calculator: %s\n",strerror(saved));
+		return 1;
+	}
+	calculator_model_destroy(&calculator_lv_model);
 	return rc;
 }

@@ -49,7 +49,7 @@ static int calculator_draw_readout(calculator_app*app){
 			app->focused?app->theme.focus:app->theme.border
 		)<0)return -1;
 	if(calculator_draw_text(
-		app,&history,app->model.history,app->theme.muted,true
+		app,&history,calculator_model_history(&app->model),app->theme.muted,true
 	)<0)return -1;
 	return calculator_draw_text(app,&display,app->model.display,display_color,true);
 }
