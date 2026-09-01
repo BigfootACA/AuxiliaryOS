@@ -106,7 +106,6 @@ static const char*launcher_detect_media_type(const gui_app_launcher_file_info*in
 
 static bool launcher_association_valid(const gui_app_association*association){
 	if(!association||!association->handler||!association->handler[0]||
-		association->extension_count>GUI_APP_LAUNCHER_EXTENSION_MAX||
 		strnlen(association->handler,GUI_APP_LAUNCHER_PATH_MAX)>=
 		GUI_APP_LAUNCHER_PATH_MAX)return false;
 	if(association->extension_count&&!association->extensions)return false;
@@ -191,9 +190,12 @@ int gui_app_launcher_resolve(
 		GUI_APP_LAUNCHER_MEDIA_TYPE_MAX){errno=EINVAL;return -1;}
 	if(options&&options->associations){
 		associations=options->associations,count=options->association_count;
-	}else associations=gui_app_launcher_default_associations(&count);
-	if(count>GUI_APP_LAUNCHER_ASSOCIATION_MAX||(!associations&&count)){
-		errno=E2BIG;
+	}else{
+		if(options&&options->association_count){errno=EINVAL;return -1;}
+		associations=gui_app_launcher_default_associations(&count);
+	}
+	if(!associations&&count){
+		errno=EINVAL;
 		return -1;
 	}
 	for(size_t index=0;index<count;index++)if(!launcher_association_valid(&associations[index])){

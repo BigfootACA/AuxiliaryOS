@@ -8,6 +8,8 @@
 #include<sys/window.h>
 
 #define LAUNCHER_TEST_ARGUMENT_MAX 128U
+#define LAUNCHER_MANY_ASSOCIATIONS 80U
+#define LAUNCHER_MANY_EXTENSIONS 40U
 
 typedef struct launcher_mock launcher_mock;
 
@@ -22,6 +24,8 @@ struct launcher_mock{
 };
 
 static unsigned failures;
+static gui_app_association many_associations[LAUNCHER_MANY_ASSOCIATIONS];
+static const char*many_extensions[LAUNCHER_MANY_EXTENSIONS];
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -162,12 +166,29 @@ static void test_custom_associations(void){
 	launch(&mock,"/work/file.AsSeT",S_IFREG|0644,(uint8_t[]){0},1,NULL,&options);
 	check(!strcmp(mock.request.program,"/bin/first-handler"),
 		"first extension association wins deterministically");
+	for(size_t index=0;index<LAUNCHER_MANY_ASSOCIATIONS;index++)
+		many_associations[index]=(gui_app_association){.handler="/bin/unmatched"};
+	for(size_t index=0;index<LAUNCHER_MANY_EXTENSIONS;index++)
+		many_extensions[index]="unused";
+	many_extensions[LAUNCHER_MANY_EXTENSIONS-1]="asset";
+	many_associations[LAUNCHER_MANY_ASSOCIATIONS-1]=(gui_app_association){
+		.extensions=many_extensions,
+		.extension_count=LAUNCHER_MANY_EXTENSIONS,
+		.handler="/bin/scalable-handler",
+	};
+	options=(gui_app_launcher_options){
+		.associations=many_associations,
+		.association_count=LAUNCHER_MANY_ASSOCIATIONS,
+	};
+	launch(&mock,"/work/file.asset",S_IFREG|0644,(uint8_t[]){0},1,NULL,&options);
+	check(!strcmp(mock.request.program,"/bin/scalable-handler"),
+		"association matching reaches extensions beyond both former fixed limits");
 }
 
 static void test_validation_and_errors(void){
 	gui_app_launcher_file_info info={.mode=S_IFREG|0644};
 	gui_app_launcher_request request;
-	gui_app_launcher_options options={.association_count=GUI_APP_LAUNCHER_ASSOCIATION_MAX+1};
+	gui_app_launcher_options options={.association_count=1};
 	launcher_mock mock={.info={.mode=S_IFREG|0644},.inspect_error=EACCES};
 	errno=0;
 	check(gui_app_launcher_resolve(
@@ -179,9 +200,9 @@ static void test_validation_and_errors(void){
 	check(gui_app_launcher_resolve("/file",&info,NULL,&request)<0&&errno==EINVAL,
 		"oversized inspection samples are rejected");
 	errno=0;
-	info.sample_size=0,options.associations=(const gui_app_association*)&info;
-	check(gui_app_launcher_resolve("/file",&info,&options,&request)<0&&errno==E2BIG,
-		"association matching has a fixed upper bound");
+	info.sample_size=0;
+	check(gui_app_launcher_resolve("/file",&info,&options,&request)<0&&errno==EINVAL,
+		"association options reject a count without an array");
 	errno=0;
 	check(gui_app_launcher_open_with_backend(
 		"/secret",NULL,&mock_backend,&mock
