@@ -3,8 +3,6 @@
 #include "wallpaper.h"
 #include <stdlib.h>
 
-#define WALLPAPER_MAX_PIXELS (1280U*800U)
-
 typedef struct wallpaper_rgb{
 	uint8_t r;
 	uint8_t g;
@@ -40,12 +38,12 @@ static wallpaper_rgb wallpaper_lerp(
 static uint32_t wallpaper_blob(
 	uint32_t x,uint32_t y,uint32_t cx,uint32_t cy,uint32_t radius
 ){
-	int32_t dx=(int32_t)x-(int32_t)cx;
-	int32_t dy=(int32_t)y-(int32_t)cy;
-	uint32_t dist=(uint32_t)(dx*dx+dy*dy);
-	uint32_t r2=radius*radius;
+	int64_t dx=(int64_t)x-cx;
+	int64_t dy=(int64_t)y-cy;
+	uint64_t dist=(uint64_t)(dx*dx+dy*dy);
+	uint64_t r2=(uint64_t)radius*radius;
 	if(!radius||dist>=r2)return 0;
-	return ((r2-dist)<<8)/r2;
+	return (uint32_t)(((r2-dist)<<8)/r2);
 }
 
 static shell_prefs_wallpaper wallpaper_resolve(
@@ -92,21 +90,13 @@ static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
 
 static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t height){
 	wallpaper_rgb top,bottom,blob_a,blob_b;
-	size_t bytes;
+	size_t stride,bytes;
 	uint32_t x,y;
 	if(!width||!height)return -1;
-	if((uint64_t)width*height>WALLPAPER_MAX_PIXELS){
-		if(width>height){
-			height=(uint32_t)(((uint64_t)height*1280U)/width);
-			width=1280;
-		}else{
-			width=(uint32_t)(((uint64_t)width*800U)/height);
-			height=800;
-		}
-		if(!width)width=1;
-		if(!height)height=1;
-	}
-	bytes=(size_t)width*height*2U;
+	if(width>UINT16_MAX||height>UINT16_MAX)return -1;
+	stride=(size_t)width*2U;
+	if(stride>UINT16_MAX||stride>UINT32_MAX/height||stride>SIZE_MAX/height)return -1;
+	bytes=stride*height;
 	if(bytes>wallpaper_capacity){
 		uint8_t *next=realloc(wallpaper_pixels,bytes);
 		if(!next)return -1;
@@ -147,7 +137,7 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 	wallpaper_dsc.header.flags=0;
 	wallpaper_dsc.header.w=(uint32_t)width;
 	wallpaper_dsc.header.h=(uint32_t)height;
-	wallpaper_dsc.header.stride=(uint16_t)(width*2U);
+	wallpaper_dsc.header.stride=(uint16_t)stride;
 	wallpaper_dsc.header.reserved_2=0;
 	wallpaper_dsc.data_size=(uint32_t)bytes;
 	wallpaper_dsc.data=wallpaper_pixels;

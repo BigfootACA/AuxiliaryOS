@@ -127,6 +127,24 @@ desktop-shell-notification-selftest: \
 	$(O)/user/desktop-shell-notification-selftest.elf
 .PHONY: desktop-shell-notification-selftest
 
+target-user-desktop-shell-wallpaper-selftest += \
+	$(O)/user/desktop-shell/tests/wallpaper-selftest.c.o
+target-user-desktop-shell-wallpaper-selftest += \
+	$(O)/user/desktop-shell/wallpaper.c.o
+
+target-flags-user-desktop-shell-tests-wallpaper-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/desktop-shell-wallpaper-selftest.elf: \
+	$(target-user-desktop-shell-wallpaper-selftest)
+
+desktop-shell-wallpaper-selftest: \
+	$(O)/user/desktop-shell-wallpaper-selftest.elf
+.PHONY: desktop-shell-wallpaper-selftest
+
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/output-list.c.o
 target-user-desktop-shell-generic += $(target-user-desktop-shell-core)

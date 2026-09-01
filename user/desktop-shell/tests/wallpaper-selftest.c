@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../wallpaper.h"
+#include<stdio.h>
+#include<stdint.h>
+
+static unsigned failures;
+
+static void check(bool valid,const char*message){
+	if(valid)return;
+	failures++;
+	fprintf(stderr,"FAIL: %s\n",message);
+}
+
+int main(void){
+	const lv_image_dsc_t*first=shell_wallpaper_image(
+		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,3840,2160
+	);
+	const lv_image_dsc_t*again;
+	check(
+		first&&first->header.w==3840&&first->header.h==2160&&
+		first->header.stride==7680&&first->data_size==3840U*2160U*2U&&first->data,
+		"4K wallpaper rendering preserves the output resolution"
+	);
+	again=shell_wallpaper_image(
+		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,3840,2160
+	);
+	check(first&&again==first&&again->data==first->data,
+		"an unchanged output reuses the rendered wallpaper");
+	check(
+		!shell_wallpaper_image(
+			SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,32768,1
+		),
+		"wallpaper widths whose RGB565 stride exceeds the LVGL ABI are rejected"
+	);
+	check(
+		!shell_wallpaper_image(
+			SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,1,UINT16_MAX+1U
+		),
+		"wallpaper heights outside the LVGL ABI are rejected"
+	);
+	if(failures)fprintf(stderr,"desktop-shell-wallpaper-selftest: %u failures\n",failures);
+	return failures?1:0;
+}
