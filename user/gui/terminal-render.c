@@ -49,6 +49,75 @@ static int gui_terminal_draw_rule(
 	return gui_canvas_fill_rect(canvas,&line,color);
 }
 
+static int gui_terminal_draw_combining_line(
+	gui_canvas*canvas,const gui_rect*rect,int32_t first_x,int32_t first_y,
+	int32_t second_x,int32_t second_y,gui_color color
+){
+	int64_t x1=(int64_t)rect->x+first_x,y1=(int64_t)rect->y+first_y;
+	int64_t x2=(int64_t)rect->x+second_x,y2=(int64_t)rect->y+second_y;
+	if(x1<INT32_MIN||x1>INT32_MAX||y1<INT32_MIN||y1>INT32_MAX||
+		x2<INT32_MIN||x2>INT32_MAX||y2<INT32_MIN||y2>INT32_MAX)return 0;
+	return gui_canvas_draw_line(
+		canvas,(gui_point){(int32_t)x1,(int32_t)y1},
+		(gui_point){(int32_t)x2,(int32_t)y2},color
+	);
+}
+
+static int gui_terminal_draw_combining(
+	gui_canvas*canvas,const gui_rect*rect,const gui_font*font,
+	uint32_t code,gui_color color
+){
+	int32_t center=(int32_t)(font->advance-1U)/2;
+	int32_t below=font->glyph_height<rect->height?
+		font->glyph_height:(int32_t)rect->height-1;
+	int32_t lower=below+1<(int32_t)rect->height?below+1:below;
+	switch(code){
+	case 0x0300:
+		return gui_terminal_draw_combining_line(canvas,rect,center-1,0,center,1,color);
+	case 0x0301:
+		return gui_terminal_draw_combining_line(canvas,rect,center+1,0,center,1,color);
+	case 0x0302:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-1,1,center,0,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center,0,center+1,1,color);
+	case 0x0303:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-2,1,center-1,0,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center-1,0,center+1,1,color);
+	case 0x0304:
+		return gui_terminal_draw_combining_line(canvas,rect,center-1,0,center+1,0,color);
+	case 0x0306:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-1,0,center,1,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center,1,center+1,0,color);
+	case 0x0307:
+		return gui_terminal_draw_combining_line(canvas,rect,center,0,center,0,color);
+	case 0x0308:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-1,0,center-1,0,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center+1,0,center+1,0,color);
+	case 0x030a:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-1,0,center,1,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center,1,center+1,0,color);
+	case 0x030b:
+		if(gui_terminal_draw_combining_line(canvas,rect,center,0,center-1,1,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center+2,0,center+1,1,color);
+	case 0x030c:
+		if(gui_terminal_draw_combining_line(canvas,rect,center-1,0,center,1,color)<0)return -1;
+		return gui_terminal_draw_combining_line(canvas,rect,center,1,center+1,0,color);
+	case 0x0323:
+		return gui_terminal_draw_combining_line(canvas,rect,center,below,center,below,color);
+	case 0x0327:
+		return gui_terminal_draw_combining_line(canvas,rect,center,below,center-1,lower,color);
+	case 0x0328:
+		return gui_terminal_draw_combining_line(canvas,rect,center,below,center+1,lower,color);
+	case 0x0332:
+		return gui_terminal_draw_combining_line(canvas,rect,center-1,below,center+1,below,color);
+	case 0x0338:
+		return gui_terminal_draw_combining_line(
+			canvas,rect,0,(int32_t)font->glyph_height-1,
+			(int32_t)font->advance-1,0,color
+		);
+	default:return 0;
+	}
+}
+
 enum gui_terminal_line_segment{
 	GUI_TERMINAL_LINE_LEFT=1U<<0,
 	GUI_TERMINAL_LINE_RIGHT=1U<<1,
@@ -141,6 +210,11 @@ static int gui_terminal_draw_cell(
 			}
 		}
 	}
+	if(!cell->continuation&&!(cell->attributes&GUI_TERMINAL_HIDDEN))
+		for(size_t index=0;index<cell->combining_count;index++)
+			if(gui_terminal_draw_combining(
+				canvas,&glyph,font,cell->combining[index],foreground
+			)<0)return -1;
 	if(!(cell->attributes&GUI_TERMINAL_HIDDEN)){
 		if((cell->attributes&GUI_TERMINAL_UNDERLINE)&&
 			gui_terminal_draw_rule(canvas,rect,font->glyph_height-1U,foreground)<0)return -1;

@@ -486,7 +486,7 @@ static void test_scrollback_and_selection(void){
 
 static void test_wide_selection_and_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
-	static const char text[]="A\xe4\xb8\xad" "B";
+	static const char text[]="A\xcc\x81" "\xe4\xb8\xad" "B";
 	terminal_config config=mock_config(arguments);
 	terminal_app app;
 	config.columns=6,config.rows=2,config.scrollback_rows=2;
@@ -495,6 +495,10 @@ static void test_wide_selection_and_resize(void){
 		terminal_app_feed_output(&app,text,sizeof(text)-1)==0,
 		"wide-selection fixture stores mixed terminal output");
 	app.terminal_frame=(gui_rect){0,0,6*app.font->advance,18};
+	check(terminal_app_selection_begin(&app,1,1,0,false)==0&&
+		terminal_app_selection_end(&app,1,1,0,false)==0&&
+		app.clipboard_length==3&&!memcmp(app.clipboard,"A\xcc\x81",3),
+		"selecting a combined cell copies its complete UTF-8 sequence");
 	check(terminal_app_selection_begin(
 		&app,2*(int64_t)app.font->advance+1,1,0,false
 	)==0&&terminal_app_selection_end(

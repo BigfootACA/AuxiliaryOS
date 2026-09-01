@@ -86,7 +86,9 @@ int terminal_app_copy_selection(terminal_app*app){
 	if(!app||!terminal_selection_available(app)){errno=EINVAL;return -1;}
 	terminal_selection_bounds(app,&first,&last);
 	line_count=(size_t)(last.line-first.line+1);
-	if(!terminal_multiply_size(app->screen.columns,4,&row_capacity)||
+	if(!terminal_multiply_size(
+		app->screen.columns,4U*(GUI_TERMINAL_MAX_COMBINING+1U),&row_capacity
+	)||
 		row_capacity==SIZE_MAX||!terminal_multiply_size(line_count,row_capacity+1,&total)||
 		total==SIZE_MAX){errno=EOVERFLOW;return -1;}
 	if(!(copy=malloc(total+1)))return -1;
@@ -97,13 +99,18 @@ int terminal_app_copy_selection(terminal_app*app){
 		size_t end=line==last.line?last.column+1:app->screen.columns;
 		if(!cells){free(copy);errno=ERANGE;return -1;}
 		if(begin&&cells[begin].continuation)begin--;
-		while(end>begin&&(cells[end-1].continuation||cells[end-1].code==' '))end--;
+		while(end>begin&&(cells[end-1].continuation||
+			(cells[end-1].code==' '&&!cells[end-1].combining_count)))end--;
 		for(size_t column=begin;column<end;column++){
 			char text[4];
 			size_t length;
 			if(cells[column].continuation)continue;
 			length=terminal_encode(cells[column].code?:' ',text);
 			memcpy(at,text,length),at+=length;
+			for(size_t index=0;index<cells[column].combining_count;index++){
+				length=terminal_encode(cells[column].combining[index],text);
+				memcpy(at,text,length),at+=length;
+			}
 		}
 		if(line==last.line)break;
 		*at++='\n';

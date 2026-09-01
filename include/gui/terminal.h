@@ -17,6 +17,7 @@ extern "C"{
 #define GUI_TERMINAL_TITLE_MAX 64
 #define GUI_TERMINAL_OSC_MAX 256
 #define GUI_TERMINAL_PALETTE_COLORS 256U
+#define GUI_TERMINAL_MAX_COMBINING 4U
 #define GUI_TERMINAL_MAX_COLUMNS 4096U
 #define GUI_TERMINAL_TAB_STOP_WORDS ((GUI_TERMINAL_MAX_COLUMNS+63U)/64U)
 
@@ -51,11 +52,13 @@ enum gui_terminal_mouse_mode{
 
 struct gui_terminal_cell{
 	uint32_t code;
+	uint32_t combining[GUI_TERMINAL_MAX_COMBINING];
 	gui_color foreground;
 	gui_color background;
 	uint16_t attributes;
 	uint8_t foreground_index;
 	uint8_t background_index;
+	uint8_t combining_count;
 	bool foreground_indexed;
 	bool background_indexed;
 	bool continuation;

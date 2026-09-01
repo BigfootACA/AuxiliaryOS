@@ -245,6 +245,25 @@ static void gui_terminal_align_cursor(gui_terminal*terminal){
 	)->continuation)terminal->cursor_column--;
 }
 
+static void gui_terminal_append_combining(gui_terminal*terminal,uint32_t code){
+	size_t column=terminal->cursor_column;
+	gui_terminal_cell*cell;
+	bool use_current=terminal->wrap_pending||
+		(!terminal->autowrap&&column+1==terminal->columns);
+	if(!use_current){
+		if(!column)return;
+		column--;
+	}
+	cell=gui_terminal_cell_mutable(terminal,column,terminal->cursor_row);
+	if(cell->continuation){
+		if(!column)return;
+		cell=gui_terminal_cell_mutable(terminal,--column,terminal->cursor_row);
+	}
+	if(cell->combining_count>=GUI_TERMINAL_MAX_COMBINING)return;
+	cell->combining[cell->combining_count++]=code;
+	gui_terminal_damage(terminal,terminal->cursor_row,terminal->cursor_row+1);
+}
+
 void gui_terminal_clear_columns(
 	gui_terminal*terminal,size_t row,size_t first,size_t last
 ){
@@ -482,7 +501,11 @@ void gui_terminal_put(gui_terminal*terminal,uint32_t code){
 	int display_width;
 	if(code>0x10ffffU)return;
 	display_width=__wcwidth32(code);
-	if(display_width<=0)return;
+	if(!display_width){
+		if(code)gui_terminal_append_combining(terminal,code);
+		return;
+	}
+	if(display_width<0)return;
 	width=display_width>1?2U:1U;
 	terminal->last_graphic_code=code;
 	if(terminal->wrap_pending){

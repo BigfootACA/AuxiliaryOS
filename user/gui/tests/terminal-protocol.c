@@ -94,7 +94,7 @@ static int record_response(void*opaque,const void*data,size_t length){
 static void test_status_responses(void){
 	static const char initial[]="\033[?1;2c\033[?1;2c\033[0n";
 	static const char positions[]="\033[5;4R\033[3;4R\033[?3;4R";
-	gui_terminal_cell cells[48];
+	static gui_terminal_cell cells[48];
 	terminal_response_log log={0};
 	gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,48,8,6)==0&&
@@ -540,8 +540,16 @@ static void test_wide_characters(void){
 	check(gui_terminal_reset(&terminal)==0&&
 		gui_terminal_feed(&terminal,combining,sizeof(combining)-1)==0&&
 		gui_terminal_cell_at(&terminal,0,0)->code=='A'&&
+		gui_terminal_cell_at(&terminal,0,0)->combining_count==1&&
+		gui_terminal_cell_at(&terminal,0,0)->combining[0]==0x301&&
 		gui_terminal_cell_at(&terminal,1,0)->code=='B'&&terminal.cursor_column==2,
-		"zero-width combining input does not consume a terminal column");
+		"zero-width combining input is retained without consuming a terminal column");
+	check(gui_terminal_reset(&terminal)==0&&
+		gui_terminal_feed(&terminal,"\xe4\xb8\xad\xcc\x81",5)==0&&
+		gui_terminal_cell_at(&terminal,0,0)->combining_count==1&&
+		gui_terminal_cell_at(&terminal,0,0)->combining[0]==0x301&&
+		!gui_terminal_cell_at(&terminal,1,0)->combining_count&&terminal.cursor_column==2,
+		"a combining mark attaches to a wide lead rather than its continuation");
 	check(gui_terminal_init(&terminal,cells,18,1,1)==0&&
 		gui_terminal_feed(&terminal,"\xe4\xb8\xad",3)==0&&
 		gui_terminal_cell_at(&terminal,0,0)->code==0xfffdU&&
@@ -549,8 +557,27 @@ static void test_wide_characters(void){
 		"a terminal too narrow for a wide glyph stores a single-cell replacement");
 }
 
+static void test_combining_rendering(void){
+	uint8_t pixels[6*9*4];
+	gui_terminal_cell cells[1];
+	gui_terminal terminal;
+	gui_canvas canvas;
+	gui_color pixel;
+	memset(pixels,0,sizeof(pixels));
+	check(gui_terminal_init(&terminal,cells,1,1,1)==0&&
+		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0&&
+		gui_terminal_feed(&terminal,"A\xcc\x81",3)==0,
+		"combining-mark rendering fixture initializes");
+	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_draw(
+		&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin()
+	)==0&&gui_canvas_get_pixel(&canvas,2,1,&pixel)==0&&
+		color_equal(pixel,terminal.default_foreground),
+		"a common combining mark is overlaid at the base glyph origin");
+}
+
 static void test_tab_stops(void){
-	gui_terminal_cell primary[40],alternate[40];
+	static gui_terminal_cell primary[40],alternate[40];
 	gui_terminal terminal;
 	const gui_terminal_cell*cell;
 	check(gui_terminal_init(&terminal,primary,40,20,2)==0&&
@@ -787,6 +814,7 @@ int main(void){
 	test_sgr_rendering();
 	test_special_graphics();
 	test_special_graphics_rendering();
+	test_combining_rendering();
 	test_reverse_video();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);
