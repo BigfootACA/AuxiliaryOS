@@ -34,8 +34,8 @@ static struct window_event accessibility_event(
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
 		.accessibility={
-			node_id=node_id,
-			action=action,
+			.node_id=node_id,
+			.action=action,
 		},
 	};
 }
