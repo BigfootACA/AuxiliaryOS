@@ -88,6 +88,20 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-user-gui-freetype-selftest += $(O)/user/gui/tests/freetype-selftest.c.o
+target-user-gui-freetype-selftest += $(O)/user/libgui.so
+target-user-gui-freetype-selftest += $(O)/user/liblvgl.so
+
+target-flags-user-gui-tests-freetype-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/gui-freetype-selftest.elf: $(target-user-gui-freetype-selftest)
+gui-freetype-selftest: $(O)/user/gui-freetype-selftest.elf
+.PHONY: gui-freetype-selftest
+
 target-user-gui-shell-prefs-selftest += \
 	$(O)/user/gui/tests/shell-prefs-selftest.c.o
 target-user-gui-shell-prefs-selftest += $(O)/user/gui/shell-prefs.c.o

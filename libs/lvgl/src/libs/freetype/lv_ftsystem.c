@@ -18,6 +18,10 @@
 #include <freetype/fterrors.h>
 #include <freetype/fttypes.h>
 
+#ifndef FT_ERR_PREFIX
+#define FT_ERR_PREFIX FT_Err_
+#endif
+
 /*********************
  *      DEFINES
  *********************/

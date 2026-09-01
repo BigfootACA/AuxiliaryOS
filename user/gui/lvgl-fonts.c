@@ -3,9 +3,10 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/i18n.h>
 #include<errno.h>
+#include<misc/lv_fs_private.h>
 #include<themes/lv_theme_private.h>
 
-#if LV_USE_TINY_TTF
+#if LV_USE_FREETYPE
 
 static lv_font_t*aux_lv_face_small;
 static lv_font_t*aux_lv_face_normal;
@@ -13,27 +14,32 @@ static lv_font_t*aux_lv_face_large;
 static bool aux_lv_fonts_ready;
 
 int aux_lv_fonts_init(void){
+	lv_fs_path_ex_t path;
 	if(aux_lv_fonts_ready)return 0;
 	if(!aux_lv_font_liberation_sans_ttf_size){
 		errno=EINVAL;
 		return -1;
 	}
-	aux_lv_face_small=lv_tiny_ttf_create_data_ex(
-		aux_lv_font_liberation_sans_ttf,aux_lv_font_liberation_sans_ttf_size,
-		14,LV_FONT_KERNING_NONE,256
+	lv_fs_make_path_from_buffer(
+		&path,LV_FS_MEMFS_LETTER,
+		aux_lv_font_liberation_sans_ttf,(uint32_t)aux_lv_font_liberation_sans_ttf_size
 	);
-	aux_lv_face_normal=lv_tiny_ttf_create_data_ex(
-		aux_lv_font_liberation_sans_ttf,aux_lv_font_liberation_sans_ttf_size,
-		16,LV_FONT_KERNING_NONE,256
+	aux_lv_face_small=lv_freetype_font_create(
+		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,14,
+		LV_FREETYPE_FONT_STYLE_NORMAL
 	);
-	aux_lv_face_large=lv_tiny_ttf_create_data_ex(
-		aux_lv_font_liberation_sans_ttf,aux_lv_font_liberation_sans_ttf_size,
-		20,LV_FONT_KERNING_NONE,256
+	aux_lv_face_normal=lv_freetype_font_create(
+		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,16,
+		LV_FREETYPE_FONT_STYLE_NORMAL
+	);
+	aux_lv_face_large=lv_freetype_font_create(
+		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,20,
+		LV_FREETYPE_FONT_STYLE_NORMAL
 	);
 	if(!aux_lv_face_small||!aux_lv_face_normal||!aux_lv_face_large){
-		if(aux_lv_face_small)lv_tiny_ttf_destroy(aux_lv_face_small);
-		if(aux_lv_face_normal)lv_tiny_ttf_destroy(aux_lv_face_normal);
-		if(aux_lv_face_large)lv_tiny_ttf_destroy(aux_lv_face_large);
+		if(aux_lv_face_small)lv_freetype_font_delete(aux_lv_face_small);
+		if(aux_lv_face_normal)lv_freetype_font_delete(aux_lv_face_normal);
+		if(aux_lv_face_large)lv_freetype_font_delete(aux_lv_face_large);
 		aux_lv_face_small=NULL;
 		aux_lv_face_normal=NULL;
 		aux_lv_face_large=NULL;
@@ -113,7 +119,7 @@ void aux_lv_fonts_apply(lv_display_t*display){
 		aux_lv_tree_has_textarea(lv_display_get_layer_sys(display));
 #if LV_USE_THEME_DEFAULT
 	/*
-	 * Re-init bakes TinyTTF into every class style, including textarea.
+	 * Re-init bakes the FreeType face into every class style, including textarea.
 	 * That path hangs (1011). Skip the rebake when a textarea already exists
 	 * and only patch individual non-textarea widgets.
 	 */
@@ -147,7 +153,7 @@ const lv_font_t*aux_lv_font_large(void){
 	return aux_lv_face_large?aux_lv_face_large:LV_FONT_DEFAULT;
 }
 
-#else /* !LV_USE_TINY_TTF */
+#else /* !LV_USE_FREETYPE */
 
 int aux_lv_fonts_init(void){
 	return 0;
@@ -169,7 +175,7 @@ const lv_font_t*aux_lv_font_large(void){
 	return LV_FONT_DEFAULT;
 }
 
-#endif /* LV_USE_TINY_TTF */
+#endif /* LV_USE_FREETYPE */
 
 void aux_lv_label_setup_ttf(
 	lv_obj_t*label,const lv_font_t*font,int32_t width,const char*text
