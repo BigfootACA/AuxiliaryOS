@@ -270,12 +270,14 @@ static void test_paging_and_navigation(void){
 		!strcmp(manager.current_path,"/many")&&
 		manager_action(GUI_FILE_MANAGER_ACTION_FORWARD,0,0,NULL,0)>0&&
 		!strcmp(manager.current_path,"/other"),
-		"controller connects back and forward actions to bounded history");
+		"controller connects back and forward actions to navigation history");
 	file_manager_test_check(manager_action(
 		GUI_FILE_MANAGER_ACTION_UP,0,0,NULL,0
 	)>=0&&!strcmp(manager.current_path,"/"),
 		"up action navigates to the normalized parent");
 	gui_file_manager_destroy(&manager);
+	file_manager_test_check(!manager.history.paths&&!manager.history.count&&
+		!manager.history.capacity,"controller destruction releases navigation history");
 }
 
 static void setup_operation_entries(void){

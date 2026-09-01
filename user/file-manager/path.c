@@ -6,6 +6,8 @@
 #include<stdlib.h>
 #include<string.h>
 
+#define FILE_MANAGER_HISTORY_INITIAL_CAPACITY 16U
+
 static int file_manager_copy_text(
 	char*output,size_t output_size,const char*text,size_t length
 ){
@@ -208,12 +210,42 @@ void gui_file_manager_history_init(gui_file_manager_history*history){
 	if(history)*history=(gui_file_manager_history){0};
 }
 
+void gui_file_manager_history_destroy(gui_file_manager_history*history){
+	if(!history)return;
+	for(size_t index=0;index<history->count;index++)free(history->paths[index]);
+	free(history->paths);
+	*history=(gui_file_manager_history){0};
+}
+
+static int file_manager_history_reserve(
+	gui_file_manager_history*history,size_t needed
+){
+	char**paths;
+	size_t capacity;
+	if(needed<=history->capacity)return 0;
+	capacity=history->capacity?:FILE_MANAGER_HISTORY_INITIAL_CAPACITY;
+	while(capacity<needed){
+		if(capacity>SIZE_MAX/2){capacity=needed;break;}
+		capacity*=2;
+	}
+	if(capacity>SIZE_MAX/sizeof(*paths)){errno=EOVERFLOW;return -1;}
+	if(!(paths=realloc(history->paths,capacity*sizeof(*paths))))return -1;
+	history->paths=paths;
+	history->capacity=capacity;
+	return 0;
+}
+
 int gui_file_manager_history_push(
 	gui_file_manager_history*history,const char*path
 ){
-	char*normalized;
-	int result=1;
+	char*normalized,*owned;
+	size_t append,length;
 	if(!history||!path){errno=EINVAL;return -1;}
+	if(history->count>history->capacity||
+		(history->count&&(!history->paths||history->current>=history->count))){
+		errno=EINVAL;
+		return -1;
+	}
 	if(!(normalized=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
 	if(gui_file_manager_path_normalize(
 		path,normalized,GUI_FILE_MANAGER_PATH_MAX
@@ -223,17 +255,23 @@ int gui_file_manager_history_push(
 		free(normalized);
 		return 0;
 	}
-	if(history->count&&history->current+1<history->count)
-		history->count=history->current+1;
-	if(history->count==GUI_FILE_MANAGER_HISTORY_MAX){
-		memmove(history->paths,history->paths+1,
-			(GUI_FILE_MANAGER_HISTORY_MAX-1)*sizeof(history->paths[0]));
-		history->count--;
-	}
-	strcpy(history->paths[history->count],normalized);
-	history->current=history->count++;
+	length=strlen(normalized)+1;
+	if(!(owned=malloc(length))){free(normalized);return -1;}
+	memcpy(owned,normalized,length);
 	free(normalized);
-	return result;
+	append=history->count&&history->current+1<history->count?
+		history->current+1:history->count;
+	if(append==SIZE_MAX||file_manager_history_reserve(history,append+1)<0){
+		free(owned);
+		if(append==SIZE_MAX)errno=EOVERFLOW;
+		return -1;
+	}
+	for(size_t index=append;index<history->count;index++)
+		free(history->paths[index]);
+	history->paths[append]=owned;
+	history->current=append;
+	history->count=append+1;
+	return 1;
 }
 
 const char*gui_file_manager_history_back(gui_file_manager_history*history){

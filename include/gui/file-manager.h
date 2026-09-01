@@ -21,7 +21,6 @@ extern "C"{
 #define GUI_FILE_MANAGER_NAME_MAX       256U
 #define GUI_FILE_MANAGER_PAGE_CAPACITY  256U
 #define GUI_FILE_MANAGER_READ_BATCH     32U
-#define GUI_FILE_MANAGER_HISTORY_MAX    32U
 #define GUI_FILE_MANAGER_SELECTION_WORDS \
 	((GUI_FILE_MANAGER_PAGE_CAPACITY+31U)/32U)
 
@@ -145,9 +144,10 @@ struct gui_file_manager_backend_ops{
 };
 
 struct gui_file_manager_history{
-	char paths[GUI_FILE_MANAGER_HISTORY_MAX][GUI_FILE_MANAGER_PATH_MAX];
+	char**paths;
 	size_t count;
 	size_t current;
+	size_t capacity;
 };
 
 struct gui_file_manager_model{
@@ -249,6 +249,7 @@ extern int gui_file_manager_breadcrumb(
 );
 
 extern void gui_file_manager_history_init(gui_file_manager_history*history);
+extern void gui_file_manager_history_destroy(gui_file_manager_history*history);
 extern int gui_file_manager_history_push(
 	gui_file_manager_history*history,const char*path
 );

@@ -68,6 +68,7 @@ int gui_file_manager_destroy(gui_file_manager*manager){
 	manager->confirmation=(gui_file_manager_confirmation){0};
 	manager->error=(gui_file_manager_error){0};
 	gui_file_manager_cancel_prompt(manager);
+	gui_file_manager_history_destroy(&manager->history);
 	return result;
 }
 

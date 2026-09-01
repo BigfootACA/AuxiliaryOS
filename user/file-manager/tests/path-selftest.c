@@ -6,6 +6,8 @@
 #include<stdio.h>
 #include<string.h>
 
+#define FILE_MANAGER_HISTORY_STRESS_COUNT 160U
+
 static char path_buffer[GUI_FILE_MANAGER_PATH_MAX];
 static char label_buffer[GUI_FILE_MANAGER_NAME_MAX];
 static char target_buffer[GUI_FILE_MANAGER_PATH_MAX];
@@ -72,15 +74,19 @@ static void test_history(void){
 	file_manager_test_check(gui_file_manager_history_push(&history,"/branch")==1&&
 		gui_file_manager_history_forward(&history)==NULL&&history.count==3,
 		"new navigation truncates the forward branch");
-	for(unsigned index=0;index<GUI_FILE_MANAGER_HISTORY_MAX+4;index++){
+	for(unsigned index=0;index<FILE_MANAGER_HISTORY_STRESS_COUNT;index++){
 		char item[32];
 		snprintf(item,sizeof(item),"/item-%u",index);
 		file_manager_test_check(gui_file_manager_history_push(&history,item)>=0,
-			"bounded history accepts another entry");
+			"dynamic history accepts another entry");
 	}
-	file_manager_test_check(history.count==GUI_FILE_MANAGER_HISTORY_MAX&&
-		!strcmp(gui_file_manager_history_current(&history),"/item-35"),
-		"history evicts old entries at its fixed capacity");
+	file_manager_test_check(history.count==FILE_MANAGER_HISTORY_STRESS_COUNT+3&&
+		history.capacity>=history.count&&!strcmp(history.paths[0],"/one")&&
+		!strcmp(gui_file_manager_history_current(&history),"/item-159"),
+		"history retains entries beyond its former fixed capacity");
+	gui_file_manager_history_destroy(&history);
+	file_manager_test_check(!history.paths&&!history.count&&!history.current&&
+		!history.capacity,"history destruction releases all owned storage");
 }
 
 static void test_path_limits(void){
