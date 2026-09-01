@@ -97,6 +97,7 @@ int gui_text_editor_dispatch(
 ){
 	int result;
 	if(!editor||action>GUI_TEXT_EDITOR_ACTION_CANCEL){errno=EINVAL;return -1;}
+	text_editor_context_menu_close(editor);
 	switch(action){
 	case GUI_TEXT_EDITOR_ACTION_NEW:
 		result=gui_text_editor_modified(editor)?
@@ -177,6 +178,21 @@ int text_editor_activate_control(
 ){
 	size_t index;
 	if(!editor){errno=EINVAL;return -1;}
+	if(target>=TEXT_EDITOR_POINTER_CONTEXT_MENU_BASE){
+		index=(size_t)(target-TEXT_EDITOR_POINTER_CONTEXT_MENU_BASE);
+		if(index>=text_editor_context_menu_control_count()){
+			errno=EINVAL;
+			return -1;
+		}
+		if(!text_editor_context_menu_control_enabled(editor,index)){
+			errno=EACCES;
+			return -1;
+		}
+		text_editor_context_menu_close(editor);
+		return gui_text_editor_dispatch(
+			editor,text_editor_context_menu_control_action(index),NULL
+		);
+	}
 	if(target>=TEXT_EDITOR_POINTER_TOOLBAR_BASE){
 		index=(size_t)(target-TEXT_EDITOR_POINTER_TOOLBAR_BASE);
 		if(index>=text_editor_toolbar_control_count()){
@@ -206,7 +222,8 @@ int text_editor_activate_control(
 	case TEXT_EDITOR_POINTER_NONE:
 	case TEXT_EDITOR_POINTER_DOCUMENT:
 	case TEXT_EDITOR_POINTER_PROMPT_FIELD:
-	case TEXT_EDITOR_POINTER_TOOLBAR_BASE:break;
+	case TEXT_EDITOR_POINTER_TOOLBAR_BASE:
+	case TEXT_EDITOR_POINTER_CONTEXT_MENU_BASE:break;
 	}
 	errno=EINVAL;
 	return -1;

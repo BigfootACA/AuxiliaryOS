@@ -65,6 +65,36 @@ static int text_editor_draw_toolbar(
 	return 0;
 }
 
+static int text_editor_draw_context_menu(
+	const gui_text_editor*editor,gui_canvas*canvas,const text_editor_layout*layout,
+	const gui_font*font,const gui_theme*theme
+){
+	if(!editor->context_menu_visible)return 0;
+	if(gui_canvas_fill_rect(canvas,&layout->context_menu,theme->surface_alt)<0||
+		gui_canvas_stroke_rect(
+			canvas,&layout->context_menu,theme->border_width?:1,theme->focus
+		)<0)return -1;
+	for(size_t index=0;index<layout->context_menu_count;index++){
+		const gui_rect*item=&layout->context_menu_controls[index];
+		const char*label=text_editor_context_menu_control_label(index);
+		bool enabled=text_editor_context_menu_control_enabled(editor,index);
+		bool focused=enabled&&editor->context_menu_focus==index;
+		gui_color background=focused?theme->accent:theme->surface_alt;
+		gui_color foreground=focused?theme->accent_text:
+			enabled?theme->foreground:theme->muted;
+		gui_point origin={
+			.x=item->x+10,
+			.y=item->y+(int32_t)(item->height>font->glyph_height?
+				(item->height-font->glyph_height)/2U:0),
+		};
+		if(gui_canvas_fill_rect(canvas,item,background)<0||
+			text_editor_draw_text(
+				canvas,font,item,origin,label,strlen(label),foreground
+			)<0)return -1;
+	}
+	return 0;
+}
+
 static int text_editor_draw_path(
 	const gui_text_editor*editor,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
@@ -350,6 +380,9 @@ int gui_text_editor_render(
 		result=text_editor_draw_confirmation(canvas,&layout,font,theme);
 	else if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)
 		result=text_editor_draw_prompt(editor,canvas,&layout,font,theme);
+	else result=text_editor_draw_context_menu(
+		editor,canvas,&layout,font,theme
+	);
 out:
 	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
 	return result;

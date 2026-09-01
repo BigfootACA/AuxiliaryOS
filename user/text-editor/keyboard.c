@@ -2,8 +2,10 @@
 
 #include"text-editor-private.h"
 #include<errno.h>
+#include<limits.h>
 #include<linux/input-event-codes.h>
 #include<stdlib.h>
+#include<stdint.h>
 #include<string.h>
 
 static uint32_t text_editor_line_height(const gui_font*font){
@@ -208,6 +210,97 @@ static int text_editor_page_move(
 	return changed;
 }
 
+static int32_t text_editor_coordinate(int64_t value){
+	if(value>INT32_MAX)return INT32_MAX;
+	if(value<INT32_MIN)return INT32_MIN;
+	return (int32_t)value;
+}
+
+static int text_editor_context_menu_open_at_cursor(
+	gui_text_editor*editor,uint32_t width,uint32_t height,const gui_font*font
+){
+	text_editor_layout layout;
+	gui_rect frame={0,0,width,height};
+	size_t line,column;
+	int64_t x,y;
+	if(text_editor_layout_build(editor,&frame,font,&layout)<0||
+		gui_text_editor_cursor_position(editor,&line,&column)<0)return -1;
+	x=(int64_t)layout.body.x+TEXT_EDITOR_GUTTER_WIDTH+
+		TEXT_EDITOR_TEXT_PADDING+(int64_t)((uint64_t)column*font->advance)-
+		(int64_t)editor->scroll.offset_x;
+	y=(int64_t)layout.body.y+TEXT_EDITOR_TEXT_PADDING+
+		(int64_t)((uint64_t)(line+1U)*text_editor_line_height(font))-
+		(int64_t)editor->scroll.offset_y;
+	text_editor_context_menu_open(
+		editor,text_editor_coordinate(x),text_editor_coordinate(y),SIZE_MAX
+	);
+	return 1;
+}
+
+static size_t text_editor_context_menu_edge(
+	const gui_text_editor*editor,bool last
+){
+	size_t count=text_editor_context_menu_control_count();
+	if(last)while(count)
+		if(text_editor_context_menu_control_enabled(editor,--count))return count;
+	for(size_t index=0;index<count;index++)
+		if(text_editor_context_menu_control_enabled(editor,index))return index;
+	return SIZE_MAX;
+}
+
+static size_t text_editor_context_menu_step(
+	const gui_text_editor*editor,size_t focus,int direction
+){
+	size_t count=text_editor_context_menu_control_count(),index=focus;
+	if(!count)return SIZE_MAX;
+	if(index>=count)return text_editor_context_menu_edge(editor,direction<0);
+	for(size_t checked=0;checked<count;checked++){
+		index=direction<0?(index?index-1:count-1):(index+1==count?0:index+1);
+		if(text_editor_context_menu_control_enabled(editor,index))return index;
+	}
+	return SIZE_MAX;
+}
+
+static int text_editor_context_menu_key(
+	gui_text_editor*editor,uint16_t code,int32_t value,
+	uint32_t width,uint32_t height,const gui_font*font
+){
+	bool trigger=code==KEY_MENU||(code==KEY_F10&&editor->shift_pressed);
+	if(!editor->context_menu_visible){
+		if(value==1&&trigger)
+			return text_editor_context_menu_open_at_cursor(
+				editor,width,height,font
+			);
+		return 0;
+	}
+	if(!value)return 0;
+	if(value==1&&(trigger||code==KEY_ESC||code==KEY_BACK)){
+		text_editor_context_menu_close(editor);
+		return 1;
+	}
+	if(code==KEY_ENTER||code==KEY_KPENTER){
+		if(value!=1||editor->context_menu_focus==SIZE_MAX)return 1;
+		return text_editor_activate_control(
+			editor,(text_editor_pointer_target)(
+				TEXT_EDITOR_POINTER_CONTEXT_MENU_BASE+editor->context_menu_focus
+			)
+		);
+	}
+	if(code==KEY_HOME)
+		editor->context_menu_focus=text_editor_context_menu_edge(editor,false);
+	else if(code==KEY_END)
+		editor->context_menu_focus=text_editor_context_menu_edge(editor,true);
+	else if(code==KEY_UP)
+		editor->context_menu_focus=text_editor_context_menu_step(
+			editor,editor->context_menu_focus,-1
+		);
+	else if(code==KEY_DOWN)
+		editor->context_menu_focus=text_editor_context_menu_step(
+			editor,editor->context_menu_focus,1
+		);
+	return 1;
+}
+
 static int text_editor_document_key(
 	gui_text_editor*editor,uint16_t code,int32_t value,
 	uint32_t height,const gui_font*font
@@ -288,6 +381,12 @@ int text_editor_handle_key(
 		return text_editor_confirmation_key(editor,code,value);
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)
 		return text_editor_prompt_key(editor,code,value);
+	if(editor->context_menu_visible||code==KEY_MENU||code==KEY_F10){
+		result=text_editor_context_menu_key(
+			editor,code,value,width,height,font
+		);
+		if(result)return result;
+	}
 	result=text_editor_document_key(editor,code,value,height,font);
 	if(result>0&&text_editor_reveal_cursor(editor,width,height,font)<0)return -1;
 	return result;

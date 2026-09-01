@@ -3,6 +3,7 @@
 #include"test.h"
 #include"../text-editor-private.h"
 #include<errno.h>
+#include<limits.h>
 #include<linux/input-event-codes.h>
 #include<string.h>
 
@@ -62,6 +63,12 @@ static void setup_input(void){
 	text_editor_test_check(gui_text_editor_init(
 		&editor,&text_editor_test_backend_ops,&backend
 	)==0,"input fixture initializes the editor");
+}
+
+static size_t context_menu_index(gui_text_editor_action action){
+	for(size_t index=0;index<text_editor_context_menu_control_count();index++)
+		if(text_editor_context_menu_control_action(index)==action)return index;
+	return SIZE_MAX;
 }
 
 static void test_routed_keyboard(void){
@@ -239,6 +246,88 @@ static void test_touch_modal_controls(void){
 	gui_text_editor_destroy(&editor);
 }
 
+static void test_context_menu(void){
+	struct window_event event;
+	text_editor_layout layout;
+	gui_canvas canvas;
+	gui_theme theme;
+	gui_rect frame={0,0,640,400};
+	size_t copy=context_menu_index(GUI_TEXT_EDITOR_ACTION_COPY);
+	size_t select_all=context_menu_index(GUI_TEXT_EDITOR_ACTION_SELECT_ALL);
+	size_t start,end;
+	int64_t text_x=TEXT_EDITOR_GUTTER_WIDTH+TEXT_EDITOR_TEXT_PADDING;
+	int64_t text_y=TEXT_EDITOR_TOOLBAR_HEIGHT+TEXT_EDITOR_PATH_HEIGHT+
+		TEXT_EDITOR_TEXT_PADDING;
+	setup_input();
+	gui_text_editor_insert(&editor,"alpha beta",10);
+	gui_text_edit_set_selection(&editor.document,0,5);
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		text_x+2*(int64_t)gui_font_builtin()->advance,text_y,
+		BTN_RIGHT,1
+	);
+	text_editor_test_check(editor_event(&event)>0&&editor.context_menu_visible&&
+		gui_text_edit_selection(&editor.document,&start,&end)==0&&
+		start==0&&end==5,
+		"right-clicking inside a selection opens the edit menu without collapsing it");
+	text_editor_test_check(text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&layout.context_menu_count==text_editor_context_menu_control_count()&&
+		layout.context_menu.x>=frame.x&&layout.context_menu.y>=frame.y&&
+		(int64_t)layout.context_menu.x+layout.context_menu.width<=frame.width&&
+		(int64_t)layout.context_menu.y+layout.context_menu.height<=frame.height,
+		"the shared layout exposes every context item inside the window bounds");
+	gui_theme_default(&theme);
+	text_editor_test_check(gui_canvas_init(
+		&canvas,pixels,sizeof(pixels),640,400,640*4,GUI_PIXEL_ARGB8888
+	)==0&&gui_text_editor_render(
+		&editor,&canvas,&frame,gui_font_builtin(),&theme
+	)==0,"the editor renders its focused and disabled context-menu entries");
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		layout.context_menu_controls[copy].x+4,
+		layout.context_menu_controls[copy].y+4,BTN_LEFT,1
+	);
+	text_editor_test_check(editor_event(&event)>0&&editor.pointer_down&&
+		editor.context_menu_focus==copy,
+		"pressing an enabled context item records its activation target");
+	event.input.input_value=0;
+	text_editor_test_check(editor_event(&event)>0&&!editor.context_menu_visible&&
+		backend.clipboard_length==5&&!memcmp(backend.clipboard_data,"alpha",5),
+		"releasing Copy dispatches through the system clipboard path and closes the menu");
+	event=input_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		text_x+7*(int64_t)gui_font_builtin()->advance,text_y,
+		BTN_RIGHT,1
+	);
+	text_editor_test_check(editor_event(&event)>0&&editor.context_menu_visible&&
+		editor.document.cursor==7&&!gui_text_edit_has_selection(&editor.document),
+		"right-clicking outside a selection moves the caret before opening the menu");
+	event=input_event(WINDOW_EVENT_POINTER_BUTTON,0,0,BTN_LEFT,1);
+	text_editor_test_check(editor_event(&event)>0&&!editor.context_menu_visible,
+		"clicking outside the context menu dismisses it without editing the document");
+	text_editor_context_menu_open(&editor,INT32_MAX,INT32_MAX,SIZE_MAX);
+	text_editor_test_check(text_editor_layout_build(
+		&editor,&frame,gui_font_builtin(),&layout
+	)==0&&(int64_t)layout.context_menu.x+layout.context_menu.width<=frame.width&&
+		(int64_t)layout.context_menu.y+layout.context_menu.height<=frame.height,
+		"context-menu geometry clamps extreme anchors to the visible frame");
+	text_editor_context_menu_close(&editor);
+	text_editor_test_check(editor_key(KEY_MENU,1)>0&&editor.context_menu_visible,
+		"the Menu key opens the context menu at the document caret");
+	text_editor_test_check(editor_key(KEY_END,1)>0&&
+		editor.context_menu_focus==select_all&&editor_key(KEY_ENTER,1)>0&&
+		!editor.context_menu_visible&&gui_text_edit_has_selection(&editor.document),
+		"keyboard navigation activates Select all and returns focus to the document");
+	editor_key(KEY_LEFTSHIFT,1);
+	text_editor_test_check(editor_key(KEY_F10,1)>0&&editor.context_menu_visible,
+		"Shift+F10 provides the conventional alternate context-menu binding");
+	editor_key(KEY_LEFTSHIFT,0);
+	text_editor_test_check(editor_key(KEY_ESC,1)>0&&!editor.context_menu_visible,
+		"Escape dismisses a keyboard-opened context menu");
+	gui_text_editor_destroy(&editor);
+}
+
 static void test_pointer_touch_and_scroll(void){
 	struct window_event event;
 	gui_canvas canvas;
@@ -366,5 +455,6 @@ void text_editor_input_selftest(void){
 	test_recoverable_open_failure();
 	test_pointer_regions_and_toolbar();
 	test_touch_modal_controls();
+	test_context_menu();
 	test_pointer_touch_and_scroll();
 }

@@ -125,6 +125,7 @@ struct gui_text_editor{
 	size_t preferred_column;
 	size_t cached_line;
 	size_t cached_offset;
+	size_t context_menu_focus;
 	uint64_t revision;
 	uint64_t saved_revision;
 	uint64_t next_revision;
@@ -134,6 +135,8 @@ struct gui_text_editor{
 	gui_text_editor_action pointer_action;
 	uint32_t touch_slot;
 	uint32_t pointer_target;
+	int32_t context_menu_x;
+	int32_t context_menu_y;
 	int64_t touch_start_x;
 	int64_t touch_start_y;
 	int64_t touch_last_x;
@@ -152,6 +155,7 @@ struct gui_text_editor{
 	bool touch_active;
 	bool touch_scroll_candidate;
 	bool touch_scrolling;
+	bool context_menu_visible;
 };
 
 extern int gui_text_editor_init(

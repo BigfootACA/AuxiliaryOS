@@ -67,6 +67,17 @@ static void text_editor_accessibility_sync_focus(
 ){
 	bool dialog_focus=accessibility->focused_id>=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID&&
 		accessibility->focused_id<=TEXT_EDITOR_ACCESSIBILITY_DIALOG_SECONDARY_ID;
+	bool menu_focus=accessibility->focused_id>=
+		TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE&&
+		accessibility->focused_id<TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+
+			text_editor_context_menu_control_count();
+	if(editor->context_menu_visible){
+		if(editor->context_menu_focus<text_editor_context_menu_control_count())
+			accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+
+				editor->context_menu_focus;
+		return;
+	}
+	if(menu_focus)accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID;
 	if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT){
 		if(dialog_focus)accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID;
 	}else if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
@@ -225,6 +236,36 @@ int text_editor_accessibility_build(
 			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 		if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
 	}
+	if(editor->context_menu_visible){
+		node=(gui_accessibility_node){
+			.id=TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_ID,
+			.parent_id=TEXT_EDITOR_ACCESSIBILITY_WINDOW_ID,
+			.role=GUI_ACCESSIBILITY_ROLE_MENU,
+			.frame=layout.context_menu,
+			.name=gui_i18n_tr("Edit actions"),
+			.name_length=strlen(gui_i18n_tr("Edit actions")),
+		};
+		if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
+		for(size_t index=0;index<layout.context_menu_count;index++){
+			const char*label=text_editor_context_menu_control_label(index);
+			bool enabled=text_editor_context_menu_control_enabled(editor,index);
+			node=(gui_accessibility_node){
+				.id=TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+index,
+				.parent_id=TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_ID,
+				.role=GUI_ACCESSIBILITY_ROLE_MENU_ITEM,
+				.state=enabled?0:GUI_ACCESSIBILITY_STATE_DISABLED,
+				.actions=enabled?
+					GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+					GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE):0,
+				.frame=layout.context_menu_controls[index],
+				.name=gui_i18n_tr(label),
+				.name_length=strlen(gui_i18n_tr(label)),
+			};
+			if(accessibility->focused_id==node.id&&enabled)
+				node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
+			if(text_editor_accessibility_add(accessibility,&node)<0)return -1;
+		}
+	}
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT){
 		const char*dialog_name=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD?
 			gui_i18n_tr("Unsaved changes"):gui_i18n_tr(text_editor_prompt_label(editor->mode));
@@ -303,6 +344,34 @@ int text_editor_accessibility_handle_event(
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	id=event->accessibility.node_id;
+	if(id>=TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE&&
+		id<TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+
+			text_editor_context_menu_control_count()){
+		if(!editor->context_menu_visible){errno=ENOENT;return -1;}
+		index=(size_t)(id-TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE);
+		if(!text_editor_context_menu_control_enabled(editor,index)){
+			errno=EACCES;
+			return -1;
+		}
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
+			editor->context_menu_focus=index;
+			accessibility->focused_id=id,editor->focused=true;
+			return 1;
+		}
+		if(event->accessibility.action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){
+			errno=ENOTSUP;
+			return -1;
+		}
+		result=text_editor_activate_control(
+			editor,(text_editor_pointer_target)(
+				TEXT_EDITOR_POINTER_CONTEXT_MENU_BASE+index
+			)
+		);
+		if(result<0&&!editor->status_code)return -1;
+		accessibility->focused_id=TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID;
+		editor->focused=true;
+		return result<0?1:result?:1;
+	}
 	if(id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID||id==TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID){
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
 			if((id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID&&

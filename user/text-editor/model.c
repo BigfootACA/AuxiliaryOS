@@ -234,6 +234,7 @@ int gui_text_editor_init(
 	editor->next_revision=1;
 	editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
 	editor->pointer_action=(gui_text_editor_action)-1;
+	editor->context_menu_focus=SIZE_MAX;
 	editor->focused=true;
 	gui_scroll_init(&editor->scroll);
 	text_editor_invalidate_line_cache(editor);

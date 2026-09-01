@@ -3,6 +3,7 @@
 #include"test.h"
 #include"../text-editor-private.h"
 #include<gui/accessibility.h>
+#include<limits.h>
 #include<string.h>
 
 static text_editor_test_backend accessibility_backend;
@@ -56,8 +57,9 @@ static void test_accessibility_tree(void){
 
 static void test_accessibility_actions(void){
 	text_editor_accessibility accessibility;
-	const gui_accessibility_node*cancel,*primary;
+	const gui_accessibility_node*cancel,*primary,*menu,*item;
 	struct window_event event;
+	size_t select_all=SIZE_MAX;
 	text_editor_test_check(text_editor_accessibility_init(&accessibility)==0&&
 		text_editor_accessibility_build(
 			&accessibility,&accessibility_editor,640,400
@@ -111,6 +113,34 @@ static void test_accessibility_actions(void){
 	)>0&&accessibility_editor.mode==GUI_TEXT_EDITOR_MODE_EDIT&&
 		accessibility.focused_id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID,
 		"semantic Cancel activation returns focus to the document");
+	for(size_t index=0;index<text_editor_context_menu_control_count();index++)
+		if(text_editor_context_menu_control_action(index)==
+			GUI_TEXT_EDITOR_ACTION_SELECT_ALL)select_all=index;
+	text_editor_context_menu_open(&accessibility_editor,620,390,select_all);
+	text_editor_test_check(select_all!=SIZE_MAX&&text_editor_accessibility_build(
+		&accessibility,&accessibility_editor,640,400
+	)==0&&accessibility.tree.count==21,
+		"an open edit menu is added to the semantic tree without hiding the document");
+	menu=gui_accessibility_find(
+		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_ID
+	);
+	item=gui_accessibility_find(
+		&accessibility.tree,TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+select_all
+	);
+	text_editor_test_check(menu&&item&&menu->role==GUI_ACCESSIBILITY_ROLE_MENU&&
+		item->role==GUI_ACCESSIBILITY_ROLE_MENU_ITEM&&
+		(item->state&GUI_ACCESSIBILITY_STATE_FOCUSED),
+		"the semantic context menu exposes its focused edit action");
+	event=accessibility_event(
+		TEXT_EDITOR_ACCESSIBILITY_CONTEXT_MENU_BASE+select_all,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	);
+	text_editor_test_check(text_editor_accessibility_handle_event(
+		&accessibility,&accessibility_editor,&event,640,400
+	)>0&&!accessibility_editor.context_menu_visible&&
+		gui_text_edit_has_selection(&accessibility_editor.document)&&
+		accessibility.focused_id==TEXT_EDITOR_ACCESSIBILITY_DOCUMENT_ID,
+		"semantic menu activation uses the editor dispatch path and restores document focus");
 	gui_text_editor_destroy(&accessibility_editor);
 	text_editor_accessibility_destroy(&accessibility);
 }
