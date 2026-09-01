@@ -1,0 +1,155 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"task-preview.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+static void desktop_shell_task_preview_free(desktop_shell_task_preview*preview){
+	if(!preview)return;
+	free(preview->pixels);
+	free(preview);
+}
+
+void desktop_shell_task_preview_cache_init(
+	desktop_shell_task_preview_cache*cache
+){
+	if(cache)memset(cache,0,sizeof(*cache));
+}
+
+void desktop_shell_task_preview_cache_destroy(
+	desktop_shell_task_preview_cache*cache
+){
+	desktop_shell_task_preview*entry,*next;
+	if(!cache)return;
+	for(entry=cache->entries;entry;entry=next){
+		next=entry->next;
+		desktop_shell_task_preview_free(entry);
+	}
+	memset(cache,0,sizeof(*cache));
+}
+
+void desktop_shell_task_preview_cache_begin(
+	desktop_shell_task_preview_cache*cache
+){
+	if(!cache)return;
+	for(desktop_shell_task_preview*entry=cache->entries;entry;entry=entry->next)
+		entry->seen=false;
+}
+
+void desktop_shell_task_preview_cache_finish(
+	desktop_shell_task_preview_cache*cache
+){
+	desktop_shell_task_preview**link;
+	if(!cache)return;
+	link=&cache->entries;
+	while(*link){
+		desktop_shell_task_preview*entry=*link;
+		if(entry->seen){
+			link=&entry->next;
+			continue;
+		}
+		*link=entry->next;
+		cache->count--;
+		desktop_shell_task_preview_free(entry);
+	}
+}
+
+int desktop_shell_task_preview_size(
+	uint32_t source_width,uint32_t source_height,
+	uint32_t maximum_width,uint32_t maximum_height,
+	uint32_t*width,uint32_t*height
+){
+	uint32_t scaled_width,scaled_height;
+	if(!source_width||!source_height||!maximum_width||!maximum_height||!width||!height){
+		errno=EINVAL;
+		return -1;
+	}
+	if(maximum_width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
+		maximum_height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT){
+		errno=E2BIG;
+		return -1;
+	}
+	if((uint64_t)source_width*maximum_height>=(uint64_t)source_height*maximum_width){
+		scaled_width=maximum_width;
+		scaled_height=(uint32_t)((uint64_t)source_height*maximum_width/source_width);
+		if(!scaled_height)scaled_height=1;
+	}else{
+		scaled_height=maximum_height;
+		scaled_width=(uint32_t)((uint64_t)source_width*maximum_height/source_height);
+		if(!scaled_width)scaled_width=1;
+	}
+	*width=scaled_width;
+	*height=scaled_height;
+	return 0;
+}
+
+static desktop_shell_task_preview*desktop_shell_task_preview_find(
+	desktop_shell_task_preview_cache*cache,uint32_t id
+){
+	for(desktop_shell_task_preview*entry=cache->entries;entry;entry=entry->next)
+		if(entry->id==id)return entry;
+	return NULL;
+}
+
+desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
+	desktop_shell_task_preview_cache*cache,const struct wm_window_info*window,
+	uint32_t maximum_width,uint32_t maximum_height,
+	desktop_shell_task_preview_fetch fetch,void*opaque
+){
+	desktop_shell_task_preview*entry;
+	struct wm_snapshot_info captured;
+	uint8_t*pixels;
+	uint32_t width,height;
+	size_t size;
+	int saved;
+	if(!cache||!window||!fetch){errno=EINVAL;return NULL;}
+	if(desktop_shell_task_preview_size(
+		window->width,window->height,maximum_width,maximum_height,
+		&width,&height
+	)<0)return NULL;
+	entry=desktop_shell_task_preview_find(cache,window->id);
+	if(entry)entry->seen=true;
+	if(entry&&entry->pixels&&entry->frame==window->frame&&
+		entry->width==width&&entry->height==height)return entry;
+	size=(size_t)width*height*4U;
+	if(!(pixels=malloc(size)))return NULL;
+	memset(&captured,0,sizeof(captured));
+	if(fetch(opaque,window->id,width,height,pixels,size,&captured)<0){
+		saved=errno;
+		free(pixels);
+		if(saved==EBUSY&&entry&&entry->pixels){
+			errno=saved;
+			return entry;
+		}
+		errno=saved;
+		return NULL;
+	}
+	if(captured.version!=WM_SNAPSHOT_VERSION||captured.size!=sizeof(captured)||
+		captured.window_id!=window->id||captured.format!=WINDOW_FORMAT_BGRA8888||
+		captured.width!=width||captured.height!=height||captured.stride!=width*4U||
+		captured.reserved0||captured.data_size!=size||captured.reserved[0]||captured.reserved[1]){
+		free(pixels);
+		errno=EPROTO;
+		return NULL;
+	}
+	if(!entry){
+		if(!(entry=calloc(1,sizeof(*entry)))){
+			free(pixels);
+			return NULL;
+		}
+		entry->id=window->id;
+		entry->next=cache->entries;
+		cache->entries=entry;
+		cache->count++;
+	}
+	free(entry->pixels);
+	entry->pixels=pixels;
+	entry->size=size;
+	entry->width=width;
+	entry->height=height;
+	entry->stride=captured.stride;
+	entry->frame=captured.frame;
+	entry->seen=true;
+	return entry;
+}

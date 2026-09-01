@@ -17,6 +17,7 @@
 #include"icons.h"
 #include"search-query.h"
 #include"wallpaper.h"
+#include"task-preview.h"
 #include<gui/activity.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
@@ -63,6 +64,8 @@
 #define SHELL_TASK_MAX_WIDTH 160U
 #define SHELL_TASK_GAP 4U
 #define SHELL_TASK_PAGE_WIDTH 28U
+#define SHELL_TASK_PREVIEW_MAX_WIDTH 256U
+#define SHELL_TASK_PREVIEW_MAX_HEIGHT 144U
 #define SHELL_SHORTCUT_ICON_SIZE 48U
 #define SHELL_SHORTCUT_CAPTION_MAX 32U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
@@ -133,6 +136,7 @@ typedef struct shell_state{
 	shell_theme theme;
 	shell_mobile_view mobile_view;
 	desktop_shell_mobile_history mobile_history;
+	desktop_shell_task_preview_cache task_previews;
 	lv_obj_t*desktop_top;
 	lv_obj_t*desktop_apps;
 	lv_obj_t*task_bar;
@@ -372,6 +376,57 @@ static void shell_harden_chrome(lv_obj_t*obj){
 
 static uint32_t shell_color_bgra(lv_color_t color){
 	return 0xFF000000U|(lv_color_to_u32(color)&0x00FFFFFFU);
+}
+
+static int shell_fetch_task_preview(
+	void*opaque,uint32_t id,uint32_t width,uint32_t height,
+	void*pixels,size_t capacity,struct wm_snapshot_info*result
+){
+	shell_state*state=opaque;
+	if(!state){errno=EINVAL;return -1;}
+	return gui_wm_client_snapshot(
+		state->socket_path,id,width,height,pixels,capacity,result
+	);
+}
+
+static void shell_task_preview_descriptor_delete(lv_event_t*event){
+	free(lv_event_get_user_data(event));
+}
+
+static lv_obj_t*shell_create_task_preview_image(
+	lv_obj_t*parent,const desktop_shell_task_preview*preview,
+	uint32_t maximum_width,uint32_t maximum_height
+){
+	lv_image_dsc_t*descriptor;
+	lv_obj_t*image;
+	uint32_t width,height;
+	if(!parent||!preview||!preview->pixels||preview->size>UINT32_MAX)return NULL;
+	if(desktop_shell_task_preview_size(
+		preview->width,preview->height,maximum_width,maximum_height,
+		&width,&height
+	)<0)return NULL;
+	if(!(descriptor=calloc(1,sizeof(*descriptor))))return NULL;
+	descriptor->header.magic=LV_IMAGE_HEADER_MAGIC;
+	descriptor->header.cf=LV_COLOR_FORMAT_ARGB8888;
+	descriptor->header.w=preview->width;
+	descriptor->header.h=preview->height;
+	descriptor->header.stride=preview->stride;
+	descriptor->data_size=(uint32_t)preview->size;
+	descriptor->data=preview->pixels;
+	image=lv_image_create(parent);
+	if(!image){
+		free(descriptor);
+		return NULL;
+	}
+	lv_image_set_src(image,descriptor);
+	lv_image_set_inner_align(image,LV_IMAGE_ALIGN_STRETCH);
+	lv_obj_set_size(image,(int32_t)width,(int32_t)height);
+	lv_obj_center(image);
+	shell_harden_chrome(image);
+	lv_obj_add_event_cb(
+		image,shell_task_preview_descriptor_delete,LV_EVENT_DELETE,descriptor
+	);
+	return image;
 }
 
 static int shell_list_windows(
@@ -3654,7 +3709,15 @@ static void shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	lv_obj_t*grid;
-	uint32_t card_h=shell_prefs_scale(72,state->prefs.dpi);
+	uint32_t card_h=shell_prefs_scale(196,state->prefs.dpi);
+	uint32_t preview_max_width=MIN(
+		SHELL_TASK_PREVIEW_MAX_WIDTH,
+		state->width>96U?state->width-96U:state->width?:1U
+	);
+	uint32_t preview_max_height=MIN(
+		SHELL_TASK_PREVIEW_MAX_HEIGHT,
+		shell_prefs_scale(128,state->prefs.dpi)
+	);
 	state->mobile_app_grid=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
@@ -3686,10 +3749,17 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
 	state->active_title[0]=0;
+	desktop_shell_task_preview_cache_begin(&state->task_previews);
 	for(size_t index=0;index<count;index++){
+		desktop_shell_task_preview*preview=desktop_shell_task_preview_cache_get(
+			&state->task_previews,&windows[index],
+			preview_max_width,preview_max_height,
+			shell_fetch_task_preview,state
+		);
 		lv_obj_t*task_row=lv_obj_create(grid);
 		lv_obj_t*card=lv_obj_create(task_row);
 		lv_obj_t*close=lv_button_create(task_row);
+		lv_obj_t*preview_box=lv_obj_create(card);
 		lv_obj_t*title=lv_label_create(card);
 		lv_obj_t*subtitle=lv_label_create(card);
 		char size_text[32];
@@ -3705,13 +3775,26 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
 		lv_obj_set_style_border_width(card,0,0);
 		lv_obj_set_style_radius(card,8,0);
-		lv_obj_set_style_pad_all(card,10,0);
+		lv_obj_set_style_pad_all(card,8,0);
 		lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_set_user_data(card,(void*)(uintptr_t)windows[index].id);
+		lv_obj_set_size(preview_box,LV_PCT(100),(int32_t)preview_max_height);
+		lv_obj_align(preview_box,LV_ALIGN_TOP_MID,0,0);
+		lv_obj_set_style_bg_color(preview_box,state->theme.surface,0);
+		lv_obj_set_style_bg_opa(preview_box,LV_OPA_COVER,0);
+		lv_obj_set_style_border_width(preview_box,0,0);
+		lv_obj_set_style_radius(preview_box,4,0);
+		lv_obj_set_style_pad_all(preview_box,0,0);
+		shell_harden_chrome(preview_box);
+		if(preview)shell_create_task_preview_image(
+			preview_box,preview,preview_max_width,preview_max_height
+		);
 		lv_label_set_text(
 			title,windows[index].title[0]?windows[index].title:gui_i18n_tr("App")
 		);
-		lv_obj_align(title,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_set_width(title,LV_PCT(100));
+		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-18);
 		snprintf(
 			size_text,sizeof(size_text),"%ux%u",
 			(unsigned)windows[index].width,(unsigned)windows[index].height
@@ -3736,6 +3819,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		if(state->active_task==SIZE_MAX&&(windows[index].flags&WINDOW_STATE_FOCUSED))
 			state->active_task=index;
 	}
+	desktop_shell_task_preview_cache_finish(&state->task_previews);
 	if(state->active_task==SIZE_MAX&&count)state->active_task=0;
 	if(state->active_task<count){
 		const struct wm_window_info*active=&windows[state->active_task];
@@ -3803,8 +3887,10 @@ static uint64_t shell_task_signature(
 	signature^=(uint64_t)count;
 	signature*=UINT64_C(1099511628211);
 	for(size_t index=0;index<count;index++){
-		bytes=(const unsigned char*)&windows[index];
-		for(size_t offset=0;offset<sizeof(windows[index]);offset++){
+		struct wm_window_info stable=windows[index];
+		stable.frame=0;
+		bytes=(const unsigned char*)&stable;
+		for(size_t offset=0;offset<sizeof(stable);offset++){
 			signature^=bytes[offset];
 			signature*=UINT64_C(1099511628211);
 		}
@@ -5123,6 +5209,7 @@ int main(int argc,char**argv){
 	int option,result=1,saved;
 	uint64_t last_refresh=0;
 	memset(&shell_main,0,sizeof(shell_main));
+	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
 	shell_main.notification_socket_path=NOTIFICATION_SOCKET_DEFAULT;
@@ -5257,6 +5344,7 @@ int main(int argc,char**argv){
 		shell_close_inputs(&shell_main);
 		aux_lv_window_destroy(shell_main.window);
 		shell_main.window=NULL;
+		desktop_shell_task_preview_cache_destroy(&shell_main.task_previews);
 		desktop_shell_production_accessibility_destroy(&shell_main.accessibility);
 		shell_main.accessibility_ready=false;
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
@@ -5333,6 +5421,7 @@ int main(int argc,char**argv){
 	shell_session_menu_close(&shell_main.session_menu);
 	shell_destroy_desktop_launcher(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
+	desktop_shell_task_preview_cache_destroy(&shell_main.task_previews);
 	desktop_shell_production_accessibility_destroy(&shell_main.accessibility);
 	shell_main.accessibility_ready=false;
 	desktop_shell_desktop_list_clear(&shell_main.desktops);

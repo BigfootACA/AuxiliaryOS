@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_DESKTOP_SHELL_TASK_PREVIEW_H
+#define AUXILIARYOS_USER_DESKTOP_SHELL_TASK_PREVIEW_H
+
+#include<gui/wm-protocol.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+typedef struct desktop_shell_task_preview desktop_shell_task_preview;
+typedef struct desktop_shell_task_preview_cache desktop_shell_task_preview_cache;
+
+typedef int (*desktop_shell_task_preview_fetch)(
+	void*opaque,uint32_t id,uint32_t width,uint32_t height,
+	void*pixels,size_t capacity,struct wm_snapshot_info*result
+);
+
+struct desktop_shell_task_preview{
+	desktop_shell_task_preview*next;
+	uint8_t*pixels;
+	size_t size;
+	uint32_t id;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint64_t frame;
+	bool seen;
+};
+
+struct desktop_shell_task_preview_cache{
+	desktop_shell_task_preview*entries;
+	size_t count;
+};
+
+extern void desktop_shell_task_preview_cache_init(
+	desktop_shell_task_preview_cache*cache
+);
+extern void desktop_shell_task_preview_cache_destroy(
+	desktop_shell_task_preview_cache*cache
+);
+extern void desktop_shell_task_preview_cache_begin(
+	desktop_shell_task_preview_cache*cache
+);
+extern void desktop_shell_task_preview_cache_finish(
+	desktop_shell_task_preview_cache*cache
+);
+extern int desktop_shell_task_preview_size(
+	uint32_t source_width,uint32_t source_height,
+	uint32_t maximum_width,uint32_t maximum_height,
+	uint32_t*width,uint32_t*height
+);
+extern desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
+	desktop_shell_task_preview_cache*cache,const struct wm_window_info*window,
+	uint32_t maximum_width,uint32_t maximum_height,
+	desktop_shell_task_preview_fetch fetch,void*opaque
+);
+
+#endif
