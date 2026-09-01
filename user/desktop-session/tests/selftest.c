@@ -13,6 +13,8 @@
 	(WINDOW_DEVICE_MAX*DESKTOP_SESSION_SERVICE_TYPE_COUNT+1U)
 #define SESSION_MANY_INPUTS 64U
 #define SESSION_MOCK_ARGUMENTS (32U+2U*SESSION_MANY_INPUTS)
+#define SESSION_MOCK_TEXT_CAPACITY 128U
+#define SESSION_LONG_INPUT_LENGTH 320U
 
 typedef struct session_mock_child session_mock_child;
 typedef struct session_mock session_mock;
@@ -29,9 +31,9 @@ struct session_mock{
 	uint64_t now;
 	pid_t next_pid;
 	session_mock_child children[SESSION_MOCK_CHILDREN];
-	char paths[SESSION_MOCK_CHILDREN][DESKTOP_SESSION_INPUT_MAX];
+	char paths[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
 	char arguments[SESSION_MOCK_CHILDREN][SESSION_MOCK_ARGUMENTS][
-		DESKTOP_SESSION_INPUT_MAX
+		SESSION_MOCK_TEXT_CAPACITY
 	];
 	size_t argument_counts[SESSION_MOCK_CHILDREN];
 	size_t child_count;
@@ -181,18 +183,20 @@ static int add_fixture_input(
 ){
 	desktop_session_input*inputs;
 	size_t capacity=value->input_capacity?:8U;
+	char*owned;
+	if(!path||!path[0]){errno=EINVAL;return -1;}
 	if(value->input_count==value->input_capacity){
 		while(capacity<=value->input_count)capacity*=2U;
 		inputs=realloc(value->inputs,capacity*sizeof(*inputs));
 		if(!inputs)return -1;
 		value->inputs=inputs,value->input_capacity=capacity;
 	}
-	if(strlen(path)>=sizeof(value->inputs[0].path)){errno=ENAMETOOLONG;return -1;}
+	if(!(owned=strdup(path)))return -1;
 	value->inputs[value->input_count]=(desktop_session_input){
+		.path=owned,
 		.display_id=display,
 		.display_bound=display_bound,
 	};
-	strcpy(value->inputs[value->input_count].path,path);
 	value->input_count++;
 	return 0;
 }
@@ -301,7 +305,7 @@ static void test_options(void){
 			"session parser dynamically stores 32 displays");
 	}
 	{
-		static char paths[SESSION_MANY_INPUTS][DESKTOP_SESSION_INPUT_MAX];
+		static char paths[SESSION_MANY_INPUTS][64];
 		static char*many[2U*SESSION_MANY_INPUTS+2U];
 		size_t argc=1;
 		many[0]=(char*)"desktop-session";
@@ -317,6 +321,19 @@ static void test_options(void){
 			options.input_capacity>=options.input_count&&
 			!strcmp(options.inputs[SESSION_MANY_INPUTS-1U].path,"/dev/input/event63"),
 			"session parser grows beyond the former 32-input limit");
+	}
+	{
+		char path[SESSION_LONG_INPUT_LENGTH];
+		char*long_input[]={
+			(char*)"desktop-session",(char*)"--input",path,NULL,
+		};
+		memset(path,'x',sizeof(path)-1U);
+		memcpy(path,"/dev/input/by-path/",sizeof("/dev/input/by-path/")-1U);
+		path[sizeof(path)-1U]='\0';
+		reset_options(&options);
+		check(desktop_session_options_parse(3,long_input,&options)==0&&
+			options.input_count==1&&!strcmp(options.inputs[0].path,path),
+			"session parser preserves input paths beyond the former 127-byte limit");
 	}
 }
 
@@ -420,7 +437,7 @@ static void test_argv_and_optional_service(void){
 			"full display fixture grows dynamically");
 	}
 	for(size_t index=0;index<SESSION_MANY_INPUTS;index++){
-		char path[DESKTOP_SESSION_INPUT_MAX];
+		char path[64];
 		(void)snprintf(path,sizeof(path),"/dev/input/event%zu",index);
 		check(add_fixture_input(&options,path,0,false)==0,
 			"large input fixture grows dynamically");

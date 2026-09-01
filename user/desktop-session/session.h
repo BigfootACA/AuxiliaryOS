@@ -8,7 +8,6 @@
 #include<stdint.h>
 #include<sys/types.h>
 
-#define DESKTOP_SESSION_INPUT_MAX 128U
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
 #define DESKTOP_SESSION_SOCKET_MAX 108U
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
@@ -40,7 +39,7 @@ struct desktop_session_display{
 };
 
 struct desktop_session_input{
-	char path[DESKTOP_SESSION_INPUT_MAX];
+	char*path;
 	unsigned display_id;
 	bool display_bound;
 };

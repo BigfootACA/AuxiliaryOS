@@ -33,6 +33,8 @@ void desktop_session_options_init(desktop_session_options*options){
 
 void desktop_session_options_destroy(desktop_session_options*options){
 	if(!options)return;
+	if(options->inputs)for(size_t index=0;index<options->input_count;index++)
+		free(options->inputs[index].path);
 	free(options->displays);
 	free(options->inputs);
 	memset(options,0,sizeof(*options));
@@ -99,6 +101,8 @@ static int session_parse_input(
 ){
 	desktop_session_input*inputs;
 	size_t capacity;
+	char*path;
+	if(!text||!text[0]){errno=EINVAL;return -1;}
 	if(options->input_count==SIZE_MAX){errno=EOVERFLOW;return -1;}
 	if(options->input_count==options->input_capacity){
 		capacity=options->input_capacity?:DESKTOP_SESSION_INPUT_INITIAL_CAPACITY;
@@ -112,10 +116,8 @@ static int session_parse_input(
 		options->inputs=inputs,options->input_capacity=capacity;
 	}
 	options->inputs[options->input_count]=(desktop_session_input){0};
-	if(session_copy(
-		options->inputs[options->input_count].path,
-		sizeof(options->inputs[0].path),text
-	)<0)return -1;
+	if(!(path=strdup(text)))return -1;
+	options->inputs[options->input_count].path=path;
 	options->input_count++;
 	return 0;
 }

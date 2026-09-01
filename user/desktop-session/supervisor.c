@@ -257,7 +257,7 @@ static bool session_options_valid(const desktop_session_options*options){
 	}
 	for(size_t input=0;input<options->input_count;input++){
 		bool found=!options->display_count&&options->inputs[input].display_id==0;
-		if(!options->inputs[input].path[0])return false;
+		if(!options->inputs[input].path||!options->inputs[input].path[0])return false;
 		if(!options->inputs[input].display_bound)continue;
 		for(size_t display=0;display<options->display_count;display++)
 			if(options->displays[display].id==options->inputs[input].display_id)found=true;
