@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include"posix-tree.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<stddef.h>
@@ -12,8 +13,6 @@
 #include<sys/wait.h>
 
 #define FILE_MANAGER_DIRECTORY_BUFFER 4096U
-#define FILE_MANAGER_COPY_BUFFER      65536U
-#define FILE_MANAGER_RECURSION_MAX    64U
 
 typedef struct file_manager_dirent64 file_manager_dirent64;
 typedef struct file_manager_posix_directory file_manager_posix_directory;
@@ -194,161 +193,19 @@ static int file_manager_posix_rename(
 	return rename(source,destination);
 }
 
-static int file_manager_write_all(int fd,const uint8_t*buffer,size_t length){
-	size_t offset=0;
-	while(offset<length){
-		ssize_t written=write(fd,buffer+offset,length-offset);
-		if(written<0){if(errno==EINTR)continue;return -1;}
-		if(!written){errno=EIO;return -1;}
-		offset+=(size_t)written;
-	}
-	return 0;
-}
-
-static int file_manager_copy_regular(
-	const char*source,const char*destination,uint32_t mode
-){
-	uint8_t*buffer=NULL;
-	int input=-1,output=-1,result=-1,saved=0;
-	if((input=open(source,O_RDONLY|O_CLOEXEC))<0)goto out;
-	if((output=open(
-		destination,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,mode&0777
-	))<0)goto out;
-	if(!(buffer=malloc(FILE_MANAGER_COPY_BUFFER)))goto out;
-	for(;;){
-		ssize_t length=read(input,buffer,FILE_MANAGER_COPY_BUFFER);
-		if(length<0){if(errno==EINTR)continue;goto out;}
-		if(!length)break;
-		if(file_manager_write_all(output,buffer,(size_t)length)<0)goto out;
-	}
-	if(fsync(output)<0)goto out;
-	result=0;
-out:
-	saved=errno;
-	free(buffer);
-	if(output>=0&&close(output)<0&&result==0)result=-1,saved=errno;
-	if(input>=0&&close(input)<0&&result==0)result=-1,saved=errno;
-	if(result<0&&output>=0)(void)unlink(destination);
-	errno=saved;
-	return result;
-}
-
-static int file_manager_copy_symlink(
-	const char*source,const char*destination
-){
-	char*target;
-	ssize_t length;
-	int result;
-	if(!(target=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
-	length=readlink(source,target,GUI_FILE_MANAGER_PATH_MAX-1);
-	if(length<0){free(target);return -1;}
-	target[length]='\0';
-	result=symlink(target,destination);
-	free(target);
-	return result;
-}
-
-static int file_manager_remove_tree(const char*path,unsigned depth);
-
-static int file_manager_copy_tree(
-	const char*source,const char*destination,unsigned depth
-){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	gui_file_manager_entry entry;
-	struct stat status;
-	void*directory=NULL;
-	char*child_source=NULL,*child_destination=NULL;
-	bool done=false;
-	bool destination_created=false;
-	size_t count;
-	int result=-1,saved;
-	if(depth>FILE_MANAGER_RECURSION_MAX){errno=ELOOP;return -1;}
-	if(lstat(source,&status)<0)return -1;
-	if(S_ISREG(status.st_mode))return file_manager_copy_regular(
-		source,destination,status.st_mode
-	);
-	if(S_ISLNK(status.st_mode))return file_manager_copy_symlink(source,destination);
-	if(!S_ISDIR(status.st_mode)){errno=EOPNOTSUPP;return -1;}
-	if(mkdir(destination,status.st_mode&0777)<0)return -1;
-	destination_created=true;
-	if(!(child_source=malloc(GUI_FILE_MANAGER_PATH_MAX))||
-		!(child_destination=malloc(GUI_FILE_MANAGER_PATH_MAX)))goto out;
-	if(backend->directory_open(NULL,source,&directory)<0)goto out;
-	while(!done){
-		count=0;
-		if(backend->directory_read(
-			NULL,directory,&entry,1,&count,&done
-		)<0)goto out;
-		if(!count)continue;
-		if(gui_file_manager_path_join(
-			source,entry.name,child_source,GUI_FILE_MANAGER_PATH_MAX
-		)<0||gui_file_manager_path_join(
-			destination,entry.name,child_destination,GUI_FILE_MANAGER_PATH_MAX
-		)<0||file_manager_copy_tree(
-			child_source,child_destination,depth+1
-		)<0)goto out;
-	}
-	result=0;
-out:
-	saved=errno;
-	if(directory&&backend->directory_close(NULL,directory)<0&&result==0)
-		result=-1,saved=errno;
-	free(child_source),free(child_destination);
-	if(result<0&&destination_created){
-		(void)file_manager_remove_tree(destination,0);
-	}
-	errno=saved;
-	return result;
-}
-
 static int file_manager_posix_copy(
 	void*opaque,const char*source,const char*destination,
 	gui_file_manager_entry_type type
 ){
 	(void)opaque,(void)type;
-	return file_manager_copy_tree(source,destination,0);
-}
-
-static int file_manager_remove_tree(const char*path,unsigned depth){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	gui_file_manager_entry entry;
-	struct stat status;
-	void*directory=NULL;
-	char*child=NULL;
-	bool done=false;
-	size_t count;
-	int result=-1,saved;
-	if(depth>FILE_MANAGER_RECURSION_MAX){errno=ELOOP;return -1;}
-	if(lstat(path,&status)<0)return -1;
-	if(!S_ISDIR(status.st_mode)||S_ISLNK(status.st_mode))return unlink(path);
-	if(!(child=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
-	if(backend->directory_open(NULL,path,&directory)<0)goto out;
-	while(!done){
-		count=0;
-		if(backend->directory_read(
-			NULL,directory,&entry,1,&count,&done
-		)<0)goto out;
-		if(!count)continue;
-		if(gui_file_manager_path_join(
-			path,entry.name,child,GUI_FILE_MANAGER_PATH_MAX
-		)<0||file_manager_remove_tree(child,depth+1)<0)goto out;
-	}
-	if(backend->directory_close(NULL,directory)<0){directory=NULL;goto out;}
-	directory=NULL;
-	result=rmdir(path);
-out:
-	saved=errno;
-	if(directory)(void)backend->directory_close(NULL,directory);
-	free(child);
-	errno=saved;
-	return result;
+	return file_manager_posix_tree_copy(source,destination);
 }
 
 static int file_manager_posix_remove(
 	void*opaque,const char*path,gui_file_manager_entry_type type
 ){
 	(void)opaque,(void)type;
-	return file_manager_remove_tree(path,0);
+	return file_manager_posix_tree_remove(path);
 }
 
 static int file_manager_posix_open_path(

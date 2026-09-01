@@ -4,6 +4,7 @@
 #include<gui/file-manager.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
 #include<unistd.h>
@@ -57,6 +58,58 @@ out:
 	if(root_created)file_manager_posix_cleanup(backend,root);
 }
 
+static void file_manager_posix_deep_tree_test(void){
+	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
+	char root[128],source_root[160],destination_root[160];
+	char*source=malloc(GUI_FILE_MANAGER_PATH_MAX);
+	char*destination=malloc(GUI_FILE_MANAGER_PATH_MAX);
+	struct stat status;
+	size_t source_length,destination_length;
+	bool allocated=source&&destination,setup=false,copied=false,removed=false;
+	snprintf(root,sizeof(root),".file-manager-depth-selftest-%ld",(long)getpid());
+	if(!allocated||mkdir(root,0700)<0)goto out;
+	if(file_manager_posix_test_path(root,"source",source_root,sizeof(source_root))<0||
+		file_manager_posix_test_path(
+			root,"destination",destination_root,sizeof(destination_root)
+		)<0||mkdir(source_root,0700)<0)goto out;
+	strcpy(source,source_root),source_length=strlen(source);
+	for(unsigned depth=0;depth<80U;depth++){
+		if(source_length>GUI_FILE_MANAGER_PATH_MAX-sizeof("/d"))goto out;
+		memcpy(source+source_length,"/d",sizeof("/d"));
+		source_length+=sizeof("/d")-1U;
+		if(mkdir(source,0700)<0)goto out;
+	}
+	setup=true;
+	if(backend->copy_path(
+		NULL,source_root,destination_root,GUI_FILE_MANAGER_ENTRY_DIRECTORY
+	)<0)goto out;
+	strcpy(destination,destination_root),destination_length=strlen(destination);
+	for(unsigned depth=0;depth<80U;depth++){
+		memcpy(destination+destination_length,"/d",sizeof("/d"));
+		destination_length+=sizeof("/d")-1U;
+	}
+	copied=lstat(destination,&status)==0&&S_ISDIR(status.st_mode);
+	if(backend->remove_path(
+		NULL,source_root,GUI_FILE_MANAGER_ENTRY_DIRECTORY
+	)<0||backend->remove_path(
+		NULL,destination_root,GUI_FILE_MANAGER_ENTRY_DIRECTORY
+	)<0)goto out;
+	errno=0;
+	removed=lstat(source_root,&status)<0&&errno==ENOENT;
+	errno=0;
+	removed=removed&&lstat(destination_root,&status)<0&&errno==ENOENT;
+out:
+	file_manager_test_check(allocated&&setup,
+		"POSIX deep-tree fixture creates a hierarchy beyond the former recursion limit");
+	file_manager_test_check(setup&&copied,
+		"POSIX directory copy preserves a hierarchy deeper than 64 levels");
+	file_manager_test_check(setup&&removed,
+		"POSIX directory removal handles a hierarchy deeper than 64 levels");
+	file_manager_posix_cleanup(backend,root);
+	free(source),free(destination);
+}
+
 void file_manager_posix_selftest(void){
 	file_manager_posix_copy_cleanup_test();
+	file_manager_posix_deep_tree_test();
 }
