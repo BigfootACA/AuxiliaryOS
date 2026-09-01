@@ -198,6 +198,10 @@ int text_editor_replace_range(
 			}
 			memcpy(entry.inserted,text,entry.inserted_length);
 		}
+		if(text_editor_history_prepare(&editor->history,bytes)<0){
+			free(entry.removed),free(entry.inserted);
+			return -1;
+		}
 		retain=true;
 	}
 	result=text_editor_replace_raw(editor,start,end,text,length);
@@ -246,7 +250,7 @@ int gui_text_editor_init(
 
 int gui_text_editor_destroy(gui_text_editor*editor){
 	if(!editor)return 0;
-	text_editor_history_clear(&editor->history);
+	text_editor_history_destroy(&editor->history);
 	free(editor->document.text);
 	free(editor->prompt.text);
 	free(editor->clipboard);

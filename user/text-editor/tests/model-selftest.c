@@ -178,16 +178,51 @@ static void test_scalable_search_and_replace(void){
 	free(query),free(replacement),free(document);
 }
 
-static void test_history_bounds(void){
+static void test_scalable_history(void){
 	setup_editor();
-	for(unsigned index=0;index<GUI_TEXT_EDITOR_HISTORY_MAX+32U;index++)
+	for(unsigned index=0;index<512U;index++)
 		text_editor_test_check(gui_text_editor_insert(&editor,"x",1)>0,
-			"bounded-history fixture accepts a small edit");
-	text_editor_test_check(editor.history.count==GUI_TEXT_EDITOR_HISTORY_MAX&&
+			"scalable-history fixture accepts a small edit");
+	text_editor_test_check(editor.history.count==512U&&
 		editor.history.index==editor.history.count&&
-		editor.history.bytes<=GUI_TEXT_EDITOR_HISTORY_BYTES_MAX,
-		"history evicts oldest records at its entry and byte bounds");
+		editor.history.capacity>=editor.history.count&&editor.history.bytes==512U,
+		"history retains edits beyond the former 128-entry limit");
+	for(unsigned index=0;index<512U;index++)
+		text_editor_test_check(gui_text_editor_undo(&editor)>0,
+			"every dynamically retained edit remains undoable");
+	text_editor_test_check(!editor.document.length&&!editor.history.index,
+		"undo reaches the document state before the first retained edit");
 	gui_text_editor_destroy(&editor);
+	text_editor_test_check(!editor.history.entries&&!editor.history.capacity,
+		"editor destruction releases dynamic history metadata");
+}
+
+static void test_history_byte_budget(void){
+	const size_t length=GUI_TEXT_EDITOR_HISTORY_BYTES_MAX/2U+1U;
+	char*text=malloc(length);
+	text_editor_test_check(text!=NULL,"allocate the history byte-budget fixture");
+	if(!text)return;
+	memset(text,'x',length);
+	setup_editor();
+	text_editor_test_check(gui_text_editor_insert(&editor,text,length)>0&&
+		gui_text_editor_insert(&editor,text,length)>0,
+		"large edits remain recordable within the document budget");
+	text_editor_test_check(editor.history.count==1U&&editor.history.index==1U&&
+		editor.history.bytes==length,
+		"history evicts content only at the existing byte budget");
+	for(unsigned index=0;index<32U;index++)
+		text_editor_test_check(gui_text_editor_insert(&editor,"x",1)>0,
+			"wrapped history accepts another small edit");
+	text_editor_test_check(editor.history.count==33U&&editor.history.capacity>=33U,
+		"wrapped history linearizes while growing beyond its initial capacity");
+	for(unsigned index=0;index<32U;index++)
+		text_editor_test_check(gui_text_editor_undo(&editor)>0,
+			"small edits remain ordered after wrapped history growth");
+	text_editor_test_check(gui_text_editor_undo(&editor)>0&&
+		editor.document.length==length&&gui_text_editor_undo(&editor)==0,
+		"byte-budget eviction removes only the oldest oversized history record");
+	gui_text_editor_destroy(&editor);
+	free(text);
 }
 
 void text_editor_model_selftest(void){
@@ -197,5 +232,6 @@ void text_editor_model_selftest(void){
 	test_multiline_metrics();
 	test_search_and_replace();
 	test_scalable_search_and_replace();
-	test_history_bounds();
+	test_scalable_history();
+	test_history_byte_budget();
 }

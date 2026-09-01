@@ -72,7 +72,9 @@ struct text_editor_layout{
 
 extern void text_editor_set_status(gui_text_editor*editor,const char*message,int code);
 extern void text_editor_history_clear(gui_text_editor_history*history);
+extern void text_editor_history_destroy(gui_text_editor_history*history);
 extern void text_editor_history_discard_redo(gui_text_editor_history*history);
+extern int text_editor_history_prepare(gui_text_editor_history*history,size_t bytes);
 extern int text_editor_history_commit(
 	gui_text_editor_history*history,gui_text_editor_history_entry*entry
 );

@@ -20,7 +20,6 @@ extern "C"{
 #define GUI_TEXT_EDITOR_DOCUMENT_MAX (16U*1024U*1024U)
 #define GUI_TEXT_EDITOR_CLIPBOARD_MAX (4U*1024U*1024U)
 #define GUI_TEXT_EDITOR_HISTORY_BYTES_MAX (4U*1024U*1024U)
-#define GUI_TEXT_EDITOR_HISTORY_MAX 128U
 #define GUI_TEXT_EDITOR_PATH_MAX 4096U
 #define GUI_TEXT_EDITOR_STATUS_MAX 160U
 
@@ -96,10 +95,12 @@ struct gui_text_editor_history_entry{
 };
 
 struct gui_text_editor_history{
-	gui_text_editor_history_entry entries[GUI_TEXT_EDITOR_HISTORY_MAX];
+	gui_text_editor_history_entry*entries;
 	size_t count;
 	size_t index;
 	size_t bytes;
+	size_t capacity;
+	size_t start;
 };
 
 struct gui_text_editor{
