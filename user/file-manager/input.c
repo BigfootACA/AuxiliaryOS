@@ -59,6 +59,65 @@ static size_t file_manager_selected_index(const gui_file_manager*manager){
 	return SIZE_MAX;
 }
 
+static int file_manager_input_open_actions_menu(
+	gui_file_manager*manager,uint32_t width,uint32_t height
+){
+	file_manager_layout layout;
+	gui_rect frame={0,0,width,height},entry,visible;
+	size_t index=file_manager_selected_index(manager);
+	if(index!=SIZE_MAX){
+		if(file_manager_layout_build(manager,&frame,&layout)<0)return -1;
+		entry=file_manager_layout_entry_frame(manager,&layout,index);
+		if(gui_rect_intersect(&entry,&layout.content,&visible)){
+			file_manager_action_menu_open(
+				manager,true,visible.x+16,
+					visible.y+(int32_t)visible.height,0
+			);
+			return 1;
+		}
+	}
+	file_manager_action_menu_open(manager,false,0,0,0);
+	return 1;
+}
+
+static int file_manager_input_action_menu_key(
+	gui_file_manager*manager,uint16_t code,int32_t value
+){
+	size_t count=file_manager_action_menu_control_count();
+	size_t rows=(count+FILE_MANAGER_ACTION_MENU_COLUMNS-1)/
+		FILE_MANAGER_ACTION_MENU_COLUMNS;
+	size_t focus=manager->actions_menu_focus,column,start,end;
+	if(value==1&&(code==KEY_ESC||code==KEY_BACK||code==KEY_MENU||
+		(code==KEY_F10&&manager->shift_pressed))){
+		file_manager_action_menu_close(manager);
+		return 1;
+	}
+	if(value!=1&&value!=2)return 0;
+	if(!count)return 0;
+	if(focus>=count)focus=0;
+	if(code==KEY_ENTER||code==KEY_KPENTER){
+		if(value!=1)return 0;
+		return file_manager_control_activate(
+			manager,file_manager_action_menu_control(focus)
+		);
+	}
+	if(code==KEY_HOME)focus=0;
+	else if(code==KEY_END)focus=count-1;
+	else if(code==KEY_UP||code==KEY_DOWN){
+		column=focus/rows,start=column*rows;
+		end=start+rows;
+		if(end>count)end=count;
+		if(code==KEY_UP)focus=focus==start?end-1:focus-1;
+		else focus=focus+1==end?start:focus+1;
+	}else if(code==KEY_LEFT){
+		if(focus>=rows)focus-=rows;
+	}else if(code==KEY_RIGHT){
+		if(focus+rows<count)focus+=rows;
+	}else return 0;
+	manager->actions_menu_focus=focus;
+	return 1;
+}
+
 static int file_manager_input_dispatch(
 	gui_file_manager*manager,gui_file_manager_action action,size_t index
 ){
@@ -87,7 +146,8 @@ static int file_manager_input_activate_selected(gui_file_manager*manager){
 }
 
 static int file_manager_input_key(
-	gui_file_manager*manager,uint16_t code,int32_t value
+	gui_file_manager*manager,uint16_t code,int32_t value,
+	uint32_t width,uint32_t height
 ){
 	gui_file_manager_action action;
 	size_t step=1;
@@ -112,15 +172,8 @@ static int file_manager_input_key(
 		return 0;
 	}
 	if(manager->prompt.visible)return file_manager_prompt_key(manager,code,value);
-	if(value!=1&&value!=2)return 0;
-	if(manager->actions_menu_visible&&(code==KEY_ESC||code==KEY_BACK)){
-		manager->actions_menu_visible=false;
-		return 1;
-	}
-	if(value==2&&code!=KEY_LEFT&&code!=KEY_RIGHT&&code!=KEY_UP&&
-		code!=KEY_DOWN&&code!=KEY_HOME&&code!=KEY_END&&
-		code!=KEY_PAGEUP&&code!=KEY_PAGEDOWN)return 0;
 	if(manager->confirmation.visible||manager->error.visible){
+		if(value!=1&&value!=2)return 0;
 		if(code==KEY_ENTER||code==KEY_KPENTER){
 			if(manager->error.visible)
 				return file_manager_input_dispatch(
@@ -141,6 +194,14 @@ static int file_manager_input_key(
 			);
 		return 0;
 	}
+	if(manager->actions_menu_visible)
+		return file_manager_input_action_menu_key(manager,code,value);
+	if(value!=1&&value!=2)return 0;
+	if(value==1&&(code==KEY_MENU||(code==KEY_F10&&manager->shift_pressed)))
+		return file_manager_input_open_actions_menu(manager,width,height);
+	if(value==2&&code!=KEY_LEFT&&code!=KEY_RIGHT&&code!=KEY_UP&&
+		code!=KEY_DOWN&&code!=KEY_HOME&&code!=KEY_END&&
+		code!=KEY_PAGEUP&&code!=KEY_PAGEDOWN)return 0;
 	if(code==KEY_F2)return gui_file_manager_begin_prompt(
 		manager,GUI_FILE_MANAGER_PROMPT_RENAME
 	);
@@ -294,10 +355,39 @@ static int file_manager_pointer_button(
 	gui_rect frame={0,0,width,height};
 	file_manager_pointer_target target;
 	size_t control,index;
+	gui_file_manager_event select;
+	int result;
 	int32_t x=file_manager_coordinate(input->local_x);
 	int32_t y=file_manager_coordinate(input->local_y);
-	if(!touch&&input->input_code!=BTN_LEFT)return 0;
+	if(!touch&&input->input_code!=BTN_LEFT&&input->input_code!=BTN_RIGHT)return 0;
 	if(file_manager_layout_build(manager,&frame,&layout)<0)return -1;
+	if(!touch&&input->input_code==BTN_RIGHT){
+		if(pressed)return 0;
+		file_manager_pointer_clear(manager);
+		if(manager->confirmation.visible||manager->error.visible||
+			manager->prompt.visible)return 0;
+		if(manager->actions_menu_visible&&file_manager_pointer_contains(
+			&layout.action_menu,x,y
+		))return 0;
+		index=file_manager_layout_entry_index(manager,&layout,x,y);
+		if(index==SIZE_MAX){
+			bool closed=manager->actions_menu_visible;
+			file_manager_action_menu_close(manager);
+			return closed?1:0;
+		}
+		if(!manager->model.entries[index].selected){
+			select=(gui_file_manager_event){
+				.action=GUI_FILE_MANAGER_ACTION_SELECT,
+				.index=index,
+				.selection_mode=GUI_FILE_MANAGER_SELECT_REPLACE,
+			};
+			if((result=gui_file_manager_dispatch(manager,&select))<0)return result;
+		}
+		manager->last_click_index=SIZE_MAX;
+		manager->last_click_time=0;
+		file_manager_action_menu_open(manager,true,x,y,SIZE_MAX);
+		return 1;
+	}
 	if(!pressed){
 		if(!manager->pointer_down)return 0;
 		target=(file_manager_pointer_target)manager->pointer_target;
@@ -383,7 +473,7 @@ static int file_manager_pointer_button(
 		return 0;
 	}
 	if(file_manager_pointer_contains(&layout.path,x,y)){
-		manager->actions_menu_visible=false;
+		file_manager_action_menu_close(manager);
 		manager->pointer_target=FILE_MANAGER_POINTER_PATH;
 		manager->last_click_index=SIZE_MAX;
 		manager->last_click_time=0;
@@ -393,7 +483,7 @@ static int file_manager_pointer_button(
 		layout.list_header_controls,layout.list_header_count,x,y
 	);
 	if(control!=SIZE_MAX){
-		manager->actions_menu_visible=false;
+		file_manager_action_menu_close(manager);
 		manager->pointer_target=FILE_MANAGER_POINTER_HEADER;
 		manager->pointer_control=control;
 		manager->last_click_index=SIZE_MAX;
@@ -402,7 +492,7 @@ static int file_manager_pointer_button(
 	}
 	{
 		bool closed=manager->actions_menu_visible;
-		manager->actions_menu_visible=false;
+		file_manager_action_menu_close(manager);
 		index=file_manager_layout_entry_index(manager,&layout,x,y);
 		manager->pointer_target=FILE_MANAGER_POINTER_CONTENT;
 		manager->pointer_index=index;
@@ -434,7 +524,7 @@ static void file_manager_input_reset(gui_file_manager*manager){
 	manager->control_pressed=false;
 	manager->alt_pressed=false;
 	file_manager_pointer_clear(manager);
-	manager->actions_menu_visible=false;
+	file_manager_action_menu_close(manager);
 	manager->touch_active=false;
 	manager->last_click_index=SIZE_MAX;
 	manager->last_click_time=0;
@@ -460,7 +550,7 @@ int gui_file_manager_handle_window_event(
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!file_manager_input_type_is(input,EV_KEY))return 0;
 		return file_manager_input_key(
-			manager,input->input_code,input->input_value
+			manager,input->input_code,input->input_value,width,height
 		);
 	case WINDOW_EVENT_POINTER_MOTION:
 		if(input->input_type&&input->input_type!=EV_REL&&

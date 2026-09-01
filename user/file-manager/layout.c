@@ -39,12 +39,32 @@ const file_manager_control*file_manager_action_menu_control(size_t index){
 	return index<file_manager_action_menu_control_count()?&file_manager_action_menu_controls[index]:NULL;
 }
 
+void file_manager_action_menu_close(gui_file_manager*manager){
+	if(!manager)return;
+	manager->actions_menu_visible=false;
+	manager->actions_menu_contextual=false;
+	manager->actions_menu_x=0;
+	manager->actions_menu_y=0;
+	manager->actions_menu_focus=SIZE_MAX;
+}
+
+void file_manager_action_menu_open(
+	gui_file_manager*manager,bool contextual,int32_t x,int32_t y,size_t focus
+){
+	if(!manager)return;
+	manager->actions_menu_visible=true;
+	manager->actions_menu_contextual=contextual;
+	manager->actions_menu_x=x;
+	manager->actions_menu_y=y;
+	manager->actions_menu_focus=focus;
+}
+
 bool file_manager_control_selected(
 	const gui_file_manager*manager,const file_manager_control*control
 ){
 	if(!manager||!control)return false;
 	if(control->operation==FILE_MANAGER_CONTROL_TOGGLE_MENU)
-		return manager->actions_menu_visible;
+		return manager->actions_menu_visible&&!manager->actions_menu_contextual;
 	if(control->operation!=FILE_MANAGER_CONTROL_DISPATCH)return false;
 	switch(control->action){
 	case GUI_FILE_MANAGER_ACTION_LIST_VIEW:
@@ -62,10 +82,12 @@ int file_manager_control_activate(
 	gui_file_manager_event event;
 	if(!manager||!control){errno=EINVAL;return -1;}
 	if(control->operation==FILE_MANAGER_CONTROL_TOGGLE_MENU){
-		manager->actions_menu_visible=!manager->actions_menu_visible;
+		if(manager->actions_menu_visible&&!manager->actions_menu_contextual)
+			file_manager_action_menu_close(manager);
+		else file_manager_action_menu_open(manager,false,0,0,SIZE_MAX);
 		return 1;
 	}
-	manager->actions_menu_visible=false;
+	file_manager_action_menu_close(manager);
 	if(control->operation==FILE_MANAGER_CONTROL_PROMPT)
 		return gui_file_manager_begin_prompt(manager,control->prompt_action);
 	event=(gui_file_manager_event){.action=control->action};
@@ -137,21 +159,30 @@ static void file_manager_layout_toolbar(file_manager_layout*layout){
 	}
 }
 
-static void file_manager_layout_action_menu(file_manager_layout*layout){
+static void file_manager_layout_action_menu(
+	const gui_file_manager*manager,file_manager_layout*layout
+){
 	uint32_t width=layout->frame.width<FILE_MANAGER_ACTION_MENU_WIDTH?
 		layout->frame.width:FILE_MANAGER_ACTION_MENU_WIDTH;
 	uint32_t column_width=width/FILE_MANAGER_ACTION_MENU_COLUMNS;
 	uint32_t rows=(uint32_t)((file_manager_action_menu_control_count()+
 		FILE_MANAGER_ACTION_MENU_COLUMNS-1)/FILE_MANAGER_ACTION_MENU_COLUMNS);
 	int32_t anchor=layout->toolbar.x;
+	int32_t top=layout->toolbar.y+(int32_t)layout->toolbar.height;
 	int64_t right=(int64_t)layout->frame.x+layout->frame.width;
+	int64_t bottom=(int64_t)layout->frame.y+layout->frame.height;
+	uint32_t height=rows*FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT;
 	if(layout->toolbar_count)
 		anchor=layout->toolbar_controls[layout->toolbar_count-1].x;
+	if(manager->actions_menu_contextual)
+		anchor=manager->actions_menu_x,top=manager->actions_menu_y;
 	if(anchor<layout->frame.x||(int64_t)anchor+width>right)
 		anchor=layout->frame.x+(int32_t)(layout->frame.width-width);
+	if(top<layout->frame.y||(int64_t)top+height>bottom)
+		top=height<=layout->frame.height?
+			layout->frame.y+(int32_t)(layout->frame.height-height):layout->frame.y;
 	layout->action_menu=(gui_rect){anchor,
-		layout->toolbar.y+(int32_t)layout->toolbar.height,width,
-		rows*FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT};
+		top,width,height};
 	for(size_t index=0;index<file_manager_action_menu_control_count();index++){
 		uint32_t column=(uint32_t)(index/rows),row=(uint32_t)(index%rows);
 		gui_rect item={
@@ -245,7 +276,7 @@ int file_manager_layout_build(
 	*layout=(file_manager_layout){0};
 	file_manager_layout_regions(frame,layout);
 	file_manager_layout_toolbar(layout);
-	file_manager_layout_action_menu(layout);
+	file_manager_layout_action_menu(manager,layout);
 	file_manager_layout_list_header(manager,layout);
 	file_manager_layout_dialog(manager,layout);
 	return 0;

@@ -69,7 +69,8 @@ static int file_manager_draw_action_menu(
 		const file_manager_control*control=file_manager_action_menu_control(index);
 		if(file_manager_draw_button(
 			canvas,font,theme,&layout->action_menu_controls[index],
-			gui_i18n_tr(control->label),file_manager_control_selected(manager,control)
+			gui_i18n_tr(control->label),manager->actions_menu_focus==index||
+				file_manager_control_selected(manager,control)
 		)<0)return -1;
 	}
 	return 0;

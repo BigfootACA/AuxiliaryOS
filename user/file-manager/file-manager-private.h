@@ -116,6 +116,10 @@ extern size_t file_manager_toolbar_control_count(void);
 extern const file_manager_control*file_manager_toolbar_control(size_t index);
 extern size_t file_manager_action_menu_control_count(void);
 extern const file_manager_control*file_manager_action_menu_control(size_t index);
+extern void file_manager_action_menu_close(gui_file_manager*manager);
+extern void file_manager_action_menu_open(
+	gui_file_manager*manager,bool contextual,int32_t x,int32_t y,size_t focus
+);
 extern bool file_manager_control_selected(
 	const gui_file_manager*manager,const file_manager_control*control
 );

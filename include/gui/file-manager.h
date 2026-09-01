@@ -217,6 +217,10 @@ struct gui_file_manager{
 	size_t last_click_index;
 	uint64_t last_click_time;
 	bool actions_menu_visible;
+	bool actions_menu_contextual;
+	int32_t actions_menu_x;
+	int32_t actions_menu_y;
+	size_t actions_menu_focus;
 	bool shift_pressed;
 	bool control_pressed;
 	bool alt_pressed;

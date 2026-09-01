@@ -57,6 +57,7 @@ int gui_file_manager_init(
 	manager->pointer_index=SIZE_MAX;
 	manager->pointer_control=SIZE_MAX;
 	manager->last_click_index=SIZE_MAX;
+	manager->actions_menu_focus=SIZE_MAX;
 	return 0;
 }
 
@@ -113,7 +114,7 @@ static int file_manager_replace_directory(
 	manager->pointer_down=false,manager->pointer_target=FILE_MANAGER_POINTER_NONE;
 	manager->pointer_control=SIZE_MAX;
 	manager->pointer_index=SIZE_MAX;
-	manager->actions_menu_visible=false;
+	file_manager_action_menu_close(manager);
 	manager->last_click_index=SIZE_MAX,manager->last_click_time=0;
 	free(normalized);
 	manager->model.page_start=0;

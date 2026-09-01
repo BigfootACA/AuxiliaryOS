@@ -203,9 +203,18 @@ static int manager_window_type(const uint16_t*codes,size_t count){
 static int manager_window_pointer(
 	uint32_t type,int64_t x,int64_t y,int32_t value,uint64_t timestamp
 ){
+	uint16_t code=type==WINDOW_EVENT_POINTER_AXIS?REL_WHEEL:BTN_LEFT;
 	struct window_event event=manager_window_event(
-		type,x,y,type==WINDOW_EVENT_POINTER_AXIS?REL_WHEEL:BTN_LEFT,
-		value,timestamp
+		type,x,y,code,value,timestamp
+	);
+	return gui_file_manager_handle_window_event(&manager,&event,640,400);
+}
+
+static int manager_window_pointer_button(
+	int64_t x,int64_t y,uint16_t code,int32_t value,uint64_t timestamp
+){
+	struct window_event event=manager_window_event(
+		WINDOW_EVENT_POINTER_BUTTON,x,y,code,value,timestamp
 	);
 	return gui_file_manager_handle_window_event(&manager,&event,640,400);
 }
@@ -619,7 +628,8 @@ static void test_window_scroll_and_touch(void){
 static void test_window_action_menu(void){
 	file_manager_layout layout;
 	gui_rect frame={0,0,640,400};
-	size_t alpha;
+	gui_rect entry;
+	size_t alpha,beta;
 	unsigned removed;
 	setup_operation_entries();
 	file_manager_test_check(file_manager_layout_build(
@@ -641,6 +651,56 @@ static void test_window_action_menu(void){
 		!manager.prompt.visible,
 		"the shared dialog Cancel control dismisses a prompt by touch");
 	alpha=manager_entry("alpha");
+	entry=file_manager_layout_entry_frame(&manager,&layout,alpha);
+	file_manager_test_check(alpha!=SIZE_MAX&&manager_window_pointer_button(
+		entry.x+8,entry.y+8,BTN_RIGHT,1,2250
+	)==0&&manager_window_pointer_button(
+		entry.x+8,entry.y+8,BTN_RIGHT,0,2250
+	)>0&&manager.actions_menu_visible&&manager.actions_menu_contextual&&
+		manager.model.selection_cursor==alpha&&manager.model.selected_count==1&&
+		file_manager_layout_build(&manager,&frame,&layout)==0&&
+		layout.action_menu.x>=frame.x&&layout.action_menu.y>=frame.y&&
+		(int64_t)layout.action_menu.x+layout.action_menu.width<=
+			(int64_t)frame.x+frame.width&&
+		(int64_t)layout.action_menu.y+layout.action_menu.height<=
+			(int64_t)frame.y+frame.height&&manager_window_key(KEY_ESC,1)>0&&
+		!manager.actions_menu_visible,
+		"right-clicking an entry selects it and opens a window-bounded context menu");
+	file_manager_action_menu_open(
+		&manager,true,INT32_MAX,INT32_MAX,SIZE_MAX
+	);
+	file_manager_test_check(file_manager_layout_build(
+		&manager,&frame,&layout
+	)==0&&(int64_t)layout.action_menu.x+layout.action_menu.width==
+		(int64_t)frame.x+frame.width&&
+		(int64_t)layout.action_menu.y+layout.action_menu.height==
+		(int64_t)frame.y+frame.height,
+		"context-menu placement clamps extreme pointer coordinates to the window");
+	file_manager_action_menu_close(&manager);
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	select_name("beta",GUI_FILE_MANAGER_SELECT_TOGGLE);
+	beta=manager_entry("beta");
+	entry=file_manager_layout_entry_frame(&manager,&layout,beta);
+	file_manager_test_check(beta!=SIZE_MAX&&manager_window_pointer_button(
+		entry.x+8,entry.y+8,BTN_RIGHT,0,2275
+	)>0&&manager.model.selected_count==2&&manager.actions_menu_visible&&
+		manager_window_key(KEY_ESC,1)>0,
+		"right-clicking an existing selection preserves the multi-selection");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	file_manager_test_check(manager_window_key(KEY_MENU,1)>0&&
+		manager.actions_menu_visible&&manager.actions_menu_contextual&&
+		manager.actions_menu_focus==0&&manager_window_key(KEY_RIGHT,1)>0&&
+		manager.actions_menu_focus==4&&manager_window_key(KEY_LEFT,1)>0&&
+		manager.actions_menu_focus==0&&manager_window_key(KEY_ESC,1)>0,
+		"the Menu key opens and spatially navigates the selected entry's context menu");
+	file_manager_test_check(manager_window_key(KEY_LEFTSHIFT,1)==0&&
+		manager_window_key(KEY_F10,1)>0&&manager_window_key(KEY_LEFTSHIFT,0)==0&&
+		manager_window_key(KEY_DOWN,1)>0&&manager.actions_menu_focus==1&&
+		manager_window_key(KEY_ENTER,1)>0&&manager.prompt.visible&&
+		manager.prompt.action==GUI_FILE_MANAGER_PROMPT_RENAME&&
+		!strcmp(manager.prompt.edit.text,"alpha")&&
+		manager_window_key(KEY_ESC,1)>0&&!manager.prompt.visible,
+		"Shift+F10 exposes the same keyboard-operable context actions");
 	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
 	file_manager_test_check(file_manager_layout_build(
 		&manager,&frame,&layout
