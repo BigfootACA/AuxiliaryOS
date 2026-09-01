@@ -13,6 +13,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/evdev-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
