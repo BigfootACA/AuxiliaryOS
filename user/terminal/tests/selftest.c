@@ -68,6 +68,7 @@ struct terminal_mock{
 };
 
 static terminal_mock mock;
+static terminal_app app;
 static unsigned failures;
 
 static void check(bool condition,const char*message){
@@ -442,7 +443,6 @@ static void mock_queue_output(const void*data,size_t length){
 static void test_output_indices(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 
 	config.output=WINDOW_OUTPUT_INDEX_MAX;
 	check(
@@ -461,7 +461,6 @@ static void test_output_indices(void){
 static void test_scrollback_and_selection(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const char output[]="one\r\ntwo\r\nthree\r\nfour";
 	config.columns=8,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
@@ -488,7 +487,6 @@ static void test_scrollback_search(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="alpha\r\nbeta\r\nalpha\r\ngamma";
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	uint64_t newest_match,oldest_match;
 	config.columns=8,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
@@ -526,7 +524,6 @@ static void test_wide_selection_and_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char text[]="A\xcc\x81" "\xe4\xb8\xad" "B";
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=6,config.rows=2,config.scrollback_rows=2;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,6,2)==0&&
@@ -558,7 +555,6 @@ static void test_wide_selection_and_resize(void){
 static void test_scroll_region_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=8,config.rows=5,config.scrollback_rows=4;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&
@@ -591,7 +587,6 @@ static void test_scroll_region_resize(void){
 static void test_index_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_terminal_cell*history;
 	config.columns=4,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
@@ -614,7 +609,6 @@ static void test_index_scrollback(void){
 static void test_bulk_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_terminal_cell*first,*second;
 	config.columns=4,config.rows=3,config.scrollback_rows=8;
 	mock_reset();
@@ -635,7 +629,6 @@ static void test_bulk_scrollback(void){
 static void test_repeat_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_terminal_cell*first,*second;
 	config.columns=4,config.rows=2,config.scrollback_rows=8;
 	mock_reset();
@@ -666,7 +659,6 @@ static void test_repeat_scrollback(void){
 static void test_delayed_wrap_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_terminal_cell*history;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
@@ -696,7 +688,6 @@ static void test_delayed_wrap_scrollback(void){
 static void test_tab_stop_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=12,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&
@@ -715,7 +706,6 @@ static void test_tab_stop_resize(void){
 static void test_charset_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&
@@ -733,7 +723,6 @@ static void test_terminal_responses(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char initial[]="\033[?1;2c\033[0n\033[1;1R\033[?3;4R";
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=8,config.rows=6,config.scrollback_rows=4;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,6)==0,
@@ -764,7 +753,6 @@ static void test_terminal_responses(void){
 static void test_csi_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
@@ -782,7 +770,6 @@ static void test_csi_resize(void){
 static void test_palette_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_terminal_cell*cell;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
@@ -808,7 +795,6 @@ static void test_runtime(void){
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
 	static const uint8_t expected_input[]={'A',3,0x1b,'[','A'};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	const gui_accessibility_node*accessible_terminal;
 	const gui_terminal_cell*cell;
 	struct window_event event;
@@ -913,7 +899,6 @@ static void test_runtime(void){
 static void test_input_method_lifecycle(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
@@ -946,7 +931,6 @@ static void test_search_interactions(void){
 	static const char output[]="one\r\ntwo\r\none\r\nthree";
 	terminal_config config=mock_config(arguments);
 	terminal_search_layout layout;
-	terminal_app app;
 	struct window_event event;
 	uint64_t match;
 	mock_reset();
@@ -1029,7 +1013,6 @@ static void test_search_interactions(void){
 static void test_title_protocol(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	(void)gui_i18n_set_locale("en");
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_TITLE;
@@ -1064,7 +1047,6 @@ static void test_input_protocols(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const uint8_t x10_press[]={0x1b,'[','M',32,35,34};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	struct window_event event;
 	uint32_t line_height;
 	mock_reset();
@@ -1223,7 +1205,6 @@ static void test_input_protocols(void){
 static void test_system_clipboard(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_CLIPBOARD;
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
@@ -1262,7 +1243,6 @@ static void test_system_clipboard(void){
 static void test_forced_teardown(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	terminal_app app;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
 		"forced-teardown fixture starts a live shell");
