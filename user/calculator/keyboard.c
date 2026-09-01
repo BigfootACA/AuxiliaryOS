@@ -30,6 +30,8 @@ int calculator_keyboard_translate(
 			return calculator_keyboard_action(CALCULATOR_ACTION_MULTIPLY,action);
 		if(shift&&code==KEY_9)
 			return calculator_keyboard_action(CALCULATOR_ACTION_LEFT_PAREN,action);
+		if(shift&&code==KEY_5)
+			return calculator_keyboard_action(CALCULATOR_ACTION_PERCENT,action);
 		if(shift)return CALCULATOR_KEY_NONE;
 		return calculator_keyboard_action(
 			(calculator_action)(CALCULATOR_ACTION_DIGIT_1+code-KEY_1),action
@@ -67,6 +69,8 @@ int calculator_keyboard_translate(
 		return calculator_keyboard_action(CALCULATOR_ACTION_LEFT_PAREN,action);
 	case KEY_KPRIGHTPAREN:
 		return calculator_keyboard_action(CALCULATOR_ACTION_RIGHT_PAREN,action);
+	case KEY_F9:case KEY_KPPLUSMINUS:
+		return calculator_keyboard_action(CALCULATOR_ACTION_SIGN_TOGGLE,action);
 	case KEY_BACKSPACE:
 		return calculator_keyboard_action(CALCULATOR_ACTION_BACKSPACE,action);
 	case KEY_DELETE:case KEY_CLEAR:case KEY_C:

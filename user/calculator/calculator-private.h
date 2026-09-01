@@ -55,6 +55,8 @@ enum calculator_action{
 	CALCULATOR_ACTION_EQUALS,
 	CALCULATOR_ACTION_CLEAR,
 	CALCULATOR_ACTION_BACKSPACE,
+	CALCULATOR_ACTION_SIGN_TOGGLE,
+	CALCULATOR_ACTION_PERCENT,
 };
 
 enum calculator_error{
@@ -72,6 +74,7 @@ enum calculator_key_result{
 
 struct calculator_button_definition{
 	const char*label;
+	const char*accessible_name;
 	calculator_action action;
 };
 
