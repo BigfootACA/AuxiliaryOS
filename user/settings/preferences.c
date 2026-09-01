@@ -3,7 +3,9 @@
 #include"preferences.h"
 #include<gui/wm-protocol.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 
 static void settings_pin_clear(void*memory,size_t length){
@@ -124,6 +126,165 @@ int settings_pin_entry_submit(
 	memcpy(confirmed_pin,entry->input,length+1U);
 	settings_pin_entry_cancel(entry);
 	return SETTINGS_PIN_SUBMIT_COMPLETE;
+}
+
+void settings_cutout_entry_cancel(settings_cutout_entry*entry){
+	if(entry)memset(entry,0,sizeof(*entry));
+}
+
+static int settings_cutout_entry_format(settings_cutout_entry*entry){
+	int written;
+	switch(entry->stage){
+	case SETTINGS_CUTOUT_STAGE_X:
+		written=snprintf(entry->input,sizeof(entry->input),"%d",(int)entry->x);
+		break;
+	case SETTINGS_CUTOUT_STAGE_Y:
+		written=snprintf(entry->input,sizeof(entry->input),"%d",(int)entry->y);
+		break;
+	case SETTINGS_CUTOUT_STAGE_WIDTH:
+		written=snprintf(entry->input,sizeof(entry->input),"%u",(unsigned)entry->width);
+		break;
+	case SETTINGS_CUTOUT_STAGE_HEIGHT:
+		written=snprintf(entry->input,sizeof(entry->input),"%u",(unsigned)entry->height);
+		break;
+	default:errno=EINVAL;return -1;
+	}
+	if(written<0||(size_t)written>=sizeof(entry->input)){errno=EOVERFLOW;return -1;}
+	entry->replace_input=true;
+	entry->feedback=SETTINGS_CUTOUT_FEEDBACK_NONE;
+	return 0;
+}
+
+void settings_cutout_entry_begin(
+	settings_cutout_entry*entry,const shell_prefs*prefs
+){
+	if(!entry)return;
+	settings_cutout_entry_cancel(entry);
+	if(!prefs)return;
+	entry->stage=SETTINGS_CUTOUT_STAGE_X;
+	entry->x=prefs->cutout_x;
+	entry->y=prefs->cutout_y;
+	entry->width=prefs->cutout_w;
+	entry->height=prefs->cutout_h;
+	if(settings_cutout_entry_format(entry)<0)settings_cutout_entry_cancel(entry);
+}
+
+bool settings_cutout_entry_active(const settings_cutout_entry*entry){
+	return entry&&entry->stage>=SETTINGS_CUTOUT_STAGE_X&&
+		entry->stage<=SETTINGS_CUTOUT_STAGE_HEIGHT;
+}
+
+bool settings_cutout_entry_wants_ime(
+	const settings_cutout_entry*entry,bool focused,bool window_alive
+){
+	return settings_cutout_entry_active(entry)&&focused&&window_alive;
+}
+
+bool settings_cutout_entry_signed(const settings_cutout_entry*entry){
+	return settings_cutout_entry_active(entry)&&
+		(entry->stage==SETTINGS_CUTOUT_STAGE_X||entry->stage==SETTINGS_CUTOUT_STAGE_Y);
+}
+
+static void settings_cutout_entry_replace(settings_cutout_entry*entry){
+	if(!entry->replace_input)return;
+	entry->input[0]=0;
+	entry->replace_input=false;
+}
+
+int settings_cutout_entry_digit(settings_cutout_entry*entry,unsigned digit){
+	size_t length;
+	if(!settings_cutout_entry_active(entry)||digit>9U){errno=EINVAL;return -1;}
+	settings_cutout_entry_replace(entry);
+	length=strlen(entry->input);
+	if(length+1U>=sizeof(entry->input)){errno=ENOSPC;return -1;}
+	entry->input[length]=(char)('0'+digit);
+	entry->input[length+1U]=0;
+	entry->feedback=SETTINGS_CUTOUT_FEEDBACK_NONE;
+	return 1;
+}
+
+int settings_cutout_entry_toggle_sign(settings_cutout_entry*entry){
+	size_t length;
+	if(!settings_cutout_entry_signed(entry)){errno=EINVAL;return -1;}
+	entry->replace_input=false;
+	length=strlen(entry->input);
+	if(entry->input[0]=='-'){
+		memmove(entry->input,entry->input+1U,length);
+	}else{
+		if(length+1U>=sizeof(entry->input)){errno=ENOSPC;return -1;}
+		memmove(entry->input+1U,entry->input,length+1U);
+		entry->input[0]='-';
+	}
+	entry->feedback=SETTINGS_CUTOUT_FEEDBACK_NONE;
+	return 1;
+}
+
+int settings_cutout_entry_backspace(settings_cutout_entry*entry){
+	size_t length;
+	if(!settings_cutout_entry_active(entry)){errno=EINVAL;return -1;}
+	if(entry->replace_input){
+		entry->input[0]=0;
+		entry->replace_input=false;
+		entry->feedback=SETTINGS_CUTOUT_FEEDBACK_NONE;
+		return 1;
+	}
+	length=strlen(entry->input);
+	if(!length)return 0;
+	entry->input[length-1U]=0;
+	entry->feedback=SETTINGS_CUTOUT_FEEDBACK_NONE;
+	return 1;
+}
+
+static int settings_cutout_entry_parse(settings_cutout_entry*entry){
+	char*end;
+	if(!entry->input[0]||!strcmp(entry->input,"-")){
+		entry->feedback=SETTINGS_CUTOUT_FEEDBACK_REQUIRED;
+		return SETTINGS_CUTOUT_SUBMIT_REJECTED;
+	}
+	errno=0;
+	if(settings_cutout_entry_signed(entry)){
+		long value=strtol(entry->input,&end,10);
+		if(errno||end==entry->input||*end||value<INT32_MIN||value>INT32_MAX){
+			entry->feedback=SETTINGS_CUTOUT_FEEDBACK_RANGE;
+			return SETTINGS_CUTOUT_SUBMIT_REJECTED;
+		}
+		if(entry->stage==SETTINGS_CUTOUT_STAGE_X)entry->x=(int32_t)value;
+		else entry->y=(int32_t)value;
+	}else{
+		unsigned long value;
+		if(entry->input[0]=='-'){
+			entry->feedback=SETTINGS_CUTOUT_FEEDBACK_RANGE;
+			return SETTINGS_CUTOUT_SUBMIT_REJECTED;
+		}
+		value=strtoul(entry->input,&end,10);
+		if(errno||end==entry->input||*end||value>SETTINGS_CUTOUT_SIZE_MAX){
+			entry->feedback=SETTINGS_CUTOUT_FEEDBACK_RANGE;
+			return SETTINGS_CUTOUT_SUBMIT_REJECTED;
+		}
+		if(entry->stage==SETTINGS_CUTOUT_STAGE_WIDTH)entry->width=(uint32_t)value;
+		else entry->height=(uint32_t)value;
+	}
+	return SETTINGS_CUTOUT_SUBMIT_NEXT;
+}
+
+int settings_cutout_entry_submit(
+	settings_cutout_entry*entry,shell_prefs*prefs
+){
+	int result;
+	if(!settings_cutout_entry_active(entry)||!prefs){errno=EINVAL;return -1;}
+	result=settings_cutout_entry_parse(entry);
+	if(result!=SETTINGS_CUTOUT_SUBMIT_NEXT)return result;
+	if(entry->stage!=SETTINGS_CUTOUT_STAGE_HEIGHT){
+		entry->stage=(settings_cutout_stage)(entry->stage+1);
+		if(settings_cutout_entry_format(entry)<0)return -1;
+		return SETTINGS_CUTOUT_SUBMIT_NEXT;
+	}
+	prefs->cutout_x=entry->x;
+	prefs->cutout_y=entry->y;
+	prefs->cutout_w=entry->width;
+	prefs->cutout_h=entry->height;
+	settings_cutout_entry_cancel(entry);
+	return SETTINGS_CUTOUT_SUBMIT_COMPLETE;
 }
 
 int settings_preferences_commit(

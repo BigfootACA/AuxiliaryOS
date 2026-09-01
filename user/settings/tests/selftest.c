@@ -203,6 +203,89 @@ static void test_pin_entry(void){
 	memset(confirmed,0,sizeof(confirmed));
 }
 
+static bool enter_cutout_digits(settings_cutout_entry*entry,const char*digits){
+	for(;*digits;digits++)if(settings_cutout_entry_digit(
+		entry,(unsigned)(*digits-'0')
+	)<0)return false;
+	return true;
+}
+
+static void test_cutout_entry(void){
+	settings_cutout_entry entry={0};
+	shell_prefs prefs,original,applied;
+	char status[128];
+	shell_prefs_init(&prefs);
+	prefs.cutout_x=-10,prefs.cutout_y=20,prefs.cutout_w=80,prefs.cutout_h=32;
+	original=prefs;
+	settings_cutout_entry_begin(&entry,&prefs);
+	check(settings_cutout_entry_active(&entry)&&
+		entry.stage==SETTINGS_CUTOUT_STAGE_X&&!strcmp(entry.input,"-10")&&
+		entry.replace_input&&settings_cutout_entry_signed(&entry),
+		"cutout editing begins with the current signed X value selected");
+	check(settings_cutout_entry_wants_ime(&entry,true,true)&&
+		!settings_cutout_entry_wants_ime(&entry,false,true)&&
+		!settings_cutout_entry_wants_ime(&entry,true,false),
+		"cutout editing requests the input method only for a focused live window");
+	check(settings_cutout_entry_digit(&entry,1)==1&&!strcmp(entry.input,"1")&&
+		settings_cutout_entry_toggle_sign(&entry)==1&&!strcmp(entry.input,"-1")&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		entry.stage==SETTINGS_CUTOUT_STAGE_Y&&!strcmp(entry.input,"20")&&
+		prefs.cutout_x==original.cutout_x,
+		"the first digit replaces the selected value and intermediate fields stay staged");
+	check(settings_cutout_entry_backspace(&entry)==1&&!entry.input[0]&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_REJECTED&&
+		entry.feedback==SETTINGS_CUTOUT_FEEDBACK_REQUIRED&&prefs.cutout_y==original.cutout_y,
+		"empty cutout fields are rejected without changing preferences");
+	check(enter_cutout_digits(&entry,"30")&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		entry.stage==SETTINGS_CUTOUT_STAGE_WIDTH&&!strcmp(entry.input,"80"),
+		"a valid Y coordinate advances to the width field");
+	errno=0;
+	check(settings_cutout_entry_toggle_sign(&entry)<0&&errno==EINVAL&&
+		settings_cutout_entry_digit(&entry,9)==1&&!strcmp(entry.input,"9")&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		entry.stage==SETTINGS_CUTOUT_STAGE_HEIGHT,
+		"unsigned cutout sizes reject sign changes and accept replacement digits");
+	check(settings_cutout_entry_digit(&entry,6)==1&&
+		settings_cutout_entry_digit(&entry,4)==1&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_COMPLETE&&
+		!settings_cutout_entry_active(&entry)&&prefs.cutout_x==-1&&
+		prefs.cutout_y==30&&prefs.cutout_w==9&&prefs.cutout_h==64,
+		"the final valid height atomically applies all four staged cutout fields");
+	applied=prefs;
+	settings_cutout_entry_begin(&entry,&prefs);
+	check(settings_cutout_entry_backspace(&entry)==1&&
+		enter_cutout_digits(&entry,"2147483648")&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_REJECTED&&
+		entry.feedback==SETTINGS_CUTOUT_FEEDBACK_RANGE&&
+		prefs.cutout_x==applied.cutout_x,
+		"coordinates outside int32 remain staged and do not change preferences");
+	settings_cutout_entry_cancel(&entry);
+	settings_cutout_entry_begin(&entry,&prefs);
+	check(settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_NEXT&&
+		settings_cutout_entry_backspace(&entry)==1&&
+		enter_cutout_digits(&entry,"100001")&&
+		settings_cutout_entry_submit(&entry,&prefs)==SETTINGS_CUTOUT_SUBMIT_REJECTED&&
+		entry.feedback==SETTINGS_CUTOUT_FEEDBACK_RANGE&&
+		prefs.cutout_h==applied.cutout_h,
+		"cutout dimensions above the persisted format limit are rejected");
+	settings_cutout_entry_cancel(&entry);
+	check(!settings_cutout_entry_active(&entry)&&
+		!settings_cutout_entry_wants_ime(&entry,true,true)&&!entry.input[0],
+		"cancelling cutout editing releases the input method and clears staged text");
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	preferences_mock.save_error=EROFS;
+	check(settings_preferences_commit(
+		&prefs,&original,&mock_preferences_ops,&preferences_mock,
+		status,sizeof(status)
+	)<0&&errno==EROFS&&prefs.cutout_x==original.cutout_x&&
+		prefs.cutout_y==original.cutout_y&&prefs.cutout_w==original.cutout_w&&
+		prefs.cutout_h==original.cutout_h&&!preferences_mock.notifications,
+		"a failed cutout save restores all four previous geometry fields");
+}
+
 static int mock_network(void*opaque,settings_network_info*info){
 	(void)opaque;
 	network_calls++;
@@ -538,6 +621,7 @@ int main(void){
 	test_preferences_wm_socket();
 	test_preferences_commit();
 	test_pin_entry();
+	test_cutout_entry();
 	test_model();
 	test_layout_and_events();
 	test_output_indices();

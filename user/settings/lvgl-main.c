@@ -23,6 +23,7 @@ typedef struct settings_ctx{
 	char socket_path[UNIX_PATH_MAX];
 	char status[128];
 	settings_pin_entry pin;
+	settings_cutout_entry cutout;
 	int32_t row_y;
 	uint32_t window_id;
 	unsigned output;
@@ -71,12 +72,17 @@ static void settings_status_error(const char*operation,int error){
 }
 
 static void settings_show_home(void);
+static void settings_page_display(void*user);
 static void settings_page_lock(void*user);
 static void settings_page_pin(void*user);
+static void settings_page_cutout(void*user);
 
 static void settings_sync_ime(void){
 	bool requested=settings_pin_entry_wants_ime(
 		&settings_main.pin,settings_main.focused,
+		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
+	)||settings_cutout_entry_wants_ime(
+		&settings_main.cutout,settings_main.focused,
 		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
 	);
 	if(requested==settings_main.ime_visible)return;
@@ -233,15 +239,12 @@ static void settings_pin_submit(void*user){
 	settings_page_lock(NULL);
 }
 
-static void settings_set_cutout(void*user){
-	shell_prefs previous=settings_main.prefs;
+static void settings_edit_cutout(void*user){
 	(void)user;
-	settings_main.prefs.cutout_x=120;
-	settings_main.prefs.cutout_y=0;
-	settings_main.prefs.cutout_w=80;
-	settings_main.prefs.cutout_h=32;
-	(void)settings_save_notify(&previous);
-	settings_show_home();
+	settings_main.status[0]=0;
+	settings_cutout_entry_begin(&settings_main.cutout,&settings_main.prefs);
+	settings_page_cutout(NULL);
+	settings_sync_ime();
 }
 
 static void settings_clear_cutout(void*user){
@@ -252,7 +255,51 @@ static void settings_clear_cutout(void*user){
 	settings_main.prefs.cutout_w=0;
 	settings_main.prefs.cutout_h=0;
 	(void)settings_save_notify(&previous);
-	settings_show_home();
+	settings_page_display(NULL);
+}
+
+static void settings_cancel_cutout(void*user){
+	(void)user;
+	settings_cutout_entry_cancel(&settings_main.cutout);
+	settings_sync_ime();
+	settings_page_display(NULL);
+}
+
+static void settings_cutout_digit(void*user){
+	unsigned digit=(unsigned)(uintptr_t)user;
+	if(settings_cutout_entry_digit(&settings_main.cutout,digit)>0)
+		settings_page_cutout(NULL);
+}
+
+static void settings_cutout_sign(void*user){
+	(void)user;
+	if(settings_cutout_entry_toggle_sign(&settings_main.cutout)>0)
+		settings_page_cutout(NULL);
+}
+
+static void settings_cutout_backspace(void*user){
+	(void)user;
+	if(settings_cutout_entry_backspace(&settings_main.cutout)>=0)
+		settings_page_cutout(NULL);
+}
+
+static void settings_cutout_submit(void*user){
+	shell_prefs previous=settings_main.prefs;
+	int result;
+	(void)user;
+	result=settings_cutout_entry_submit(&settings_main.cutout,&settings_main.prefs);
+	if(result<0){
+		settings_status_error("Cutout",errno);
+		settings_page_cutout(NULL);
+		return;
+	}
+	if(result!=SETTINGS_CUTOUT_SUBMIT_COMPLETE){
+		settings_page_cutout(NULL);
+		return;
+	}
+	settings_sync_ime();
+	(void)settings_save_notify(&previous);
+	settings_page_display(NULL);
 }
 
 static void settings_reset_rows(void){
@@ -314,6 +361,7 @@ static void settings_page_display(void*user){
 	(void)user;
 	settings_reset_rows();
 	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	if(settings_main.status[0])settings_add_button(NULL,settings_main.status,NULL,NULL);
 	settings_add_button(
 		NULL,gui_i18n_tr("Mode: Auto"),settings_set_mode,
 		(void*)(uintptr_t)SHELL_PREFS_MODE_AUTO
@@ -331,7 +379,7 @@ static void settings_page_display(void*user){
 	snprintf(dpi_text,sizeof(dpi_text),"DPI %u (+)",(unsigned)settings_main.prefs.dpi);
 	settings_add_button(NULL,dpi_text,settings_dpi_inc,NULL);
 	settings_add_button(
-		NULL,gui_i18n_tr("Cutout demo 120,0,80,32"),settings_set_cutout,NULL
+		NULL,gui_i18n_tr("Configure cutout"),settings_edit_cutout,NULL
 	);
 	settings_add_button(
 		NULL,gui_i18n_tr("Clear cutout"),settings_clear_cutout,NULL
@@ -479,6 +527,53 @@ static void settings_page_pin(void*user){
 	settings_add_button(NULL,gui_i18n_tr("Cancel"),settings_cancel_pin,NULL);
 }
 
+static const char*settings_cutout_stage_text(settings_cutout_stage stage){
+	switch(stage){
+	case SETTINGS_CUTOUT_STAGE_X:return gui_i18n_tr("Cutout X position");
+	case SETTINGS_CUTOUT_STAGE_Y:return gui_i18n_tr("Cutout Y position");
+	case SETTINGS_CUTOUT_STAGE_WIDTH:return gui_i18n_tr("Cutout width");
+	case SETTINGS_CUTOUT_STAGE_HEIGHT:return gui_i18n_tr("Cutout height");
+	default:return gui_i18n_tr("Configure cutout");
+	}
+}
+
+static const char*settings_cutout_feedback_text(settings_cutout_feedback feedback){
+	switch(feedback){
+	case SETTINGS_CUTOUT_FEEDBACK_REQUIRED:return gui_i18n_tr("A number is required");
+	case SETTINGS_CUTOUT_FEEDBACK_RANGE:return gui_i18n_tr("Value is out of range");
+	default:return NULL;
+	}
+}
+
+static void settings_page_cutout(void*user){
+	char value[64];
+	const char*feedback;
+	(void)user;
+	settings_reset_rows();
+	settings_main.row_y=4;
+	feedback=settings_cutout_feedback_text(settings_main.cutout.feedback);
+	if(feedback)settings_add_button(NULL,feedback,NULL,NULL);
+	snprintf(
+		value,sizeof(value),"%s: %s",
+		settings_cutout_stage_text(settings_main.cutout.stage),settings_main.cutout.input
+	);
+	settings_add_button(NULL,value,NULL,NULL);
+	for(unsigned digit=1;digit<=9U;digit++){
+		char label[2]={(char)('0'+digit),0};
+		settings_add_button(NULL,label,settings_cutout_digit,(void*)(uintptr_t)digit);
+	}
+	settings_add_button(NULL,"0",settings_cutout_digit,NULL);
+	if(settings_cutout_entry_signed(&settings_main.cutout))
+		settings_add_button(NULL,gui_i18n_tr("Change sign"),settings_cutout_sign,NULL);
+	settings_add_button(NULL,gui_i18n_tr("Backspace"),settings_cutout_backspace,NULL);
+	settings_add_button(
+		NULL,gui_i18n_tr(
+			settings_main.cutout.stage==SETTINGS_CUTOUT_STAGE_HEIGHT?"Apply":"Continue"
+		),settings_cutout_submit,NULL
+	);
+	settings_add_button(NULL,gui_i18n_tr("Cancel"),settings_cancel_cutout,NULL);
+}
+
 static bool settings_pin_key_digit(uint16_t code,unsigned*digit){
 	if(code>=KEY_1&&code<=KEY_0){
 		*digit=code==KEY_0?0U:(unsigned)(code-KEY_1+1U);
@@ -516,17 +611,42 @@ static int settings_event(const struct window_event*event,void*opaque){
 	case WINDOW_EVENT_DESTROYED:
 		settings_main.focused=false;
 		settings_pin_entry_cancel(&settings_main.pin);
+		settings_cutout_entry_cancel(&settings_main.cutout);
 		settings_sync_ime();
 		return AUX_LV_APP_EVENT_QUIT;
 	case WINDOW_EVENT_KEYBOARD_KEY:break;
 	default:return AUX_LV_APP_EVENT_NONE;
 	}
-	if(!settings_pin_entry_active(&settings_main.pin)||
+	if((!settings_pin_entry_active(&settings_main.pin)&&
+		!settings_cutout_entry_active(&settings_main.cutout))||
 		event->input.input_type!=EV_KEY||!event->input.input_value)
 		return AUX_LV_APP_EVENT_NONE;
 	if(event->input.input_value==1&&event->input.input_code==KEY_ESC){
-		settings_cancel_pin(NULL);
+		if(settings_pin_entry_active(&settings_main.pin))settings_cancel_pin(NULL);
+		else settings_cancel_cutout(NULL);
 		return AUX_LV_APP_EVENT_REDRAW;
+	}
+	if(settings_cutout_entry_active(&settings_main.cutout)){
+		if(event->input.input_code==KEY_BACKSPACE){
+			settings_cutout_backspace(NULL);
+			return AUX_LV_APP_EVENT_REDRAW;
+		}
+		if(event->input.input_value==1&&
+			(event->input.input_code==KEY_MINUS||event->input.input_code==KEY_KPMINUS)&&
+			settings_cutout_entry_signed(&settings_main.cutout)){
+			settings_cutout_sign(NULL);
+			return AUX_LV_APP_EVENT_REDRAW;
+		}
+		if(event->input.input_value==1&&
+			(event->input.input_code==KEY_ENTER||event->input.input_code==KEY_KPENTER)){
+			settings_cutout_submit(NULL);
+			return AUX_LV_APP_EVENT_REDRAW;
+		}
+		if(settings_pin_key_digit(event->input.input_code,&digit)){
+			settings_cutout_digit((void*)(uintptr_t)digit);
+			return AUX_LV_APP_EVENT_REDRAW;
+		}
+		return AUX_LV_APP_EVENT_NONE;
 	}
 	if(event->input.input_code==KEY_BACKSPACE){
 		settings_pin_backspace(NULL);
@@ -604,6 +724,7 @@ static void settings_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	if(settings_pin_entry_active(&settings_main.pin))settings_page_pin(NULL);
+	else if(settings_cutout_entry_active(&settings_main.cutout))settings_page_cutout(NULL);
 	else settings_show_home();
 }
 
@@ -664,6 +785,7 @@ int main(int argc,char**argv){
 		settings_main.ime_visible=false;
 	}
 	settings_pin_entry_cancel(&settings_main.pin);
+	settings_cutout_entry_cancel(&settings_main.cutout);
 	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}
 	return rc;
 }
