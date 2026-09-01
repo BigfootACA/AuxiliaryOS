@@ -484,6 +484,44 @@ static void test_scrollback_and_selection(void){
 		"standalone terminal screen tears down cleanly");
 }
 
+static void test_scrollback_search(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char output[]="alpha\r\nbeta\r\nalpha\r\ngamma";
+	terminal_config config=mock_config(arguments);
+	terminal_app app;
+	uint64_t newest_match,oldest_match;
+	config.columns=8,config.rows=3,config.scrollback_rows=4;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&
+		terminal_app_resize_screen(&app,8,3)==0&&
+		terminal_app_feed_output(&app,output,sizeof(output)-1)==0,
+		"scrollback-search fixture retains repeated output");
+	check(terminal_app_search_begin(&app)==0&&
+		terminal_app_search_insert(&app,"alpha",5)>0&&
+		app.search_match_valid&&!app.search_not_found,
+		"search opens and selects the newest matching terminal row");
+	newest_match=app.search_match_first.line;
+	check(terminal_app_search_next(&app,true)>0&&app.search_match_valid&&
+		app.search_match_first.line<newest_match,
+		"previous search walks toward older retained output");
+	oldest_match=app.search_match_first.line;
+	check(terminal_app_search_next(&app,false)>0&&
+		app.search_match_first.line==newest_match&&
+		terminal_app_search_next(&app,false)>0&&
+		app.search_match_first.line==oldest_match,
+		"next search walks forward and wraps across scrollback");
+	check(terminal_app_search_clear(&app)>0&&
+		terminal_app_search_insert(&app,"missing",7)>0&&
+		!app.search_match_valid&&app.search_not_found&&!app.selection_valid,
+		"a missing query clears stale result highlighting");
+	check(terminal_app_search_backspace(&app)>0&&app.search_length==6&&
+		!memcmp(app.search_query,"missin",6),
+		"search backspace removes the last complete query character");
+	terminal_app_search_close(&app);
+	check(!app.search_active&&terminal_app_destroy(&app)==0,
+		"scrollback search closes and releases its query storage");
+}
+
 static void test_wide_selection_and_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char text[]="A\xcc\x81" "\xe4\xb8\xad" "B";
@@ -903,6 +941,91 @@ static void test_input_method_lifecycle(void){
 		"input-method fixture closes its application lifecycle");
 }
 
+static void test_search_interactions(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	static const char output[]="one\r\ntwo\r\none\r\nthree";
+	terminal_config config=mock_config(arguments);
+	terminal_search_layout layout;
+	terminal_app app;
+	struct window_event event;
+	uint64_t match;
+	mock_reset();
+	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
+		terminal_app_feed_output(&app,output,sizeof(output)-1)==0,
+		"search interaction fixture opens with repeated output");
+	check(terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_F,1)==0&&
+		terminal_app_key(&app,KEY_LEFTCTRL,0)==0&&
+		terminal_app_key(&app,KEY_LEFTSHIFT,0)==0&&app.search_active,
+		"Ctrl+Shift+F opens terminal search without reaching the PTY");
+	check(terminal_app_key(&app,KEY_O,1)==0&&terminal_app_key(&app,KEY_N,1)==0&&
+		terminal_app_key(&app,KEY_E,1)==0&&app.search_length==3&&
+		!memcmp(app.search_query,"one",3)&&!app.input_length&&
+		terminal_app_render(&app)>0,
+		"typing edits and renders the search query without sending shell input");
+	check(terminal_accessibility_build(&app)==0&&
+		app.accessibility_tree.count==TERMINAL_ACCESSIBILITY_NODE_COUNT&&
+		gui_accessibility_find(
+			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID
+		)->value_length==3&&gui_accessibility_find(
+			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID
+		)->role==GUI_ACCESSIBILITY_ROLE_BUTTON,
+		"active search exposes its query and navigation as semantic controls");
+	terminal_search_layout_build(&app,&layout);
+	match=app.search_match_first.line;
+	event=mock_pointer_event(
+		WINDOW_EVENT_POINTER_BUTTON,
+		layout.next.x+(int64_t)layout.next.width/2,
+		layout.next.y+(int64_t)layout.next.height/2,BTN_LEFT,1
+	);
+	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down,
+		"pointer press is captured by the search navigation button");
+	event.input.input_value=0;
+	check(terminal_app_handle_event(&app,&event)==0&&!app.search_pointer_down&&
+		app.search_match_first.line!=match&&!app.input_length,
+		"pointer release advances search without emitting xterm mouse input");
+	match=app.search_match_first.line;
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.input={
+			.local_x=layout.previous.x+(int64_t)layout.previous.width/2,
+			.local_y=layout.previous.y+(int64_t)layout.previous.height/2,
+			.slot=9,
+		},
+	};
+	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down&&
+		app.search_pointer_touch,"touch press captures the previous-match button");
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	check(terminal_app_handle_event(&app,&event)==0&&!app.search_pointer_down&&
+		app.search_match_first.line!=match,
+		"touch release navigates search and releases its contact");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={
+			.node_id=TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID,
+			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
+		},
+	};
+	match=app.search_match_first.line;
+	check(terminal_app_handle_event(&app,&event)==1&&
+		app.search_match_first.line!=match,
+		"accessibility activation follows the same next-match path");
+	event.type=WINDOW_EVENT_TOUCH_DOWN;
+	event.input=(struct window_event_input){
+		.local_x=layout.close.x+(int64_t)layout.close.width/2,
+		.local_y=layout.close.y+(int64_t)layout.close.height/2,
+		.slot=10,
+	};
+	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down,
+		"touch captures the close-search control");
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	check(terminal_app_handle_event(&app,&event)==0&&!app.search_active&&
+		!app.search_pointer_down&&terminal_app_destroy(&app)==0,
+		"touch closes search and the terminal releases all search state");
+}
+
 static void test_title_protocol(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -1152,6 +1275,7 @@ static void test_forced_teardown(void){
 int main(void){
 	test_output_indices();
 	test_scrollback_and_selection();
+	test_scrollback_search();
 	test_wide_selection_and_resize();
 	test_scroll_region_resize();
 	test_index_scrollback();
@@ -1165,6 +1289,7 @@ int main(void){
 	test_palette_resize();
 	test_runtime();
 	test_input_method_lifecycle();
+	test_search_interactions();
 	test_title_protocol();
 	test_input_protocols();
 	test_system_clipboard();
