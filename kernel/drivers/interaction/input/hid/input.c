@@ -195,17 +195,21 @@ static void hid_report_array_field(hid_device*hid,hid_field*field){
 	}
 }
 
-static bool hid_report_field(hid_device*hid,hid_field*field,const uint8_t*data){
-	bool changed=false;
+static void hid_decode_field(hid_field*field,const uint8_t*data){
+	if(!field||!data)return;
 	for(unsigned i=0;i<field->report_count;i++){
 		uint32_t raw=hid_get_bits(data,field->report_offset+i*field->report_size,field->report_size);
 		field->new_value[i]=field->logical_minimum<0?hid_signed_value(raw,field->report_size):(int32_t)raw;
 	}
+}
+
+static bool hid_report_field(hid_device*hid,hid_field*field){
+	bool changed=false;
 	if(!(field->flags&HID_MAIN_ITEM_VARIABLE))hid_report_array_field(hid,field);
 	else for(unsigned i=0;i<field->report_count;i++){
 		hid_usage*usage=i<field->maxusage?&field->usages[i]:NULL;
 		int32_t value=field->new_value[i];
-		if(!usage||!usage->mapped)continue;
+		if(!usage||!usage->mapped||hidinput_mt_usage_owned(hid,field,usage))continue;
 		if(field->value[i]!=value)changed=true;
 		switch(usage->type){
 			case EV_KEY:if(field->value[i]!=value)input_report_key(&hid->input,usage->code,!!value);break;
@@ -255,6 +259,8 @@ int hidinput_connect(hid_device*hid){
 		.kind=INPUT_DEVICE_GENERIC,
 		.output_event=hidinput_output_event,
 	};
+	r=hidinput_mt_setup(hid,&application);
+	if(r&&r!=ENODEV)return r;
 	for(unsigned type=0;type<3U;type++)for(unsigned id=0;id<HID_MAX_REPORT_IDS;id++){
 		hid_report*report=hid->reports[type][id];
 		if(!report)continue;
@@ -266,9 +272,11 @@ int hidinput_connect(hid_device*hid){
 				field_application=hid_usage_application(hid,field);
 				if(!application)application=field_application;
 			}
-			for(unsigned ui=0;ui<field->maxusage;ui++)if(hidinput_map_usage(&field->usages[ui],field->flags,field_application)&&
-				(type==HID_INPUT_REPORT||type==HID_OUTPUT_REPORT)){
+			for(unsigned ui=0;ui<field->maxusage;ui++){
 				hid_usage*usage=&field->usages[ui];
+				(void)hidinput_map_usage(usage,field->flags,field_application);
+				(void)hidinput_mt_map_usage(hid,field,usage,field_application);
+				if(!usage->mapped||(type!=HID_INPUT_REPORT&&type!=HID_OUTPUT_REPORT))continue;
 				if(type==HID_OUTPUT_REPORT&&usage->type!=EV_LED)continue;
 				if((r=input_set_capability(&hid->input,usage->type,usage->code))!=0)return r;
 				if(usage->type==EV_ABS&&(r=input_set_abs_params(&hid->input,usage->code,
@@ -278,28 +286,34 @@ int hidinput_connect(hid_device*hid){
 	}
 	if(!hid->input.evbit[EV_KEY/64U]&&!hid->input.evbit[EV_REL/64U]&&!hid->input.evbit[EV_ABS/64U])return ENODEV;
 	hidinput_configure_application(&hid->input,application);
+	if((r=hidinput_mt_configure(hid))!=0)return r;
 	if((r=input_register_device(&hid->input))!=0)return r;
 	hid->input_registered=true;
 	return 0;
 }
 
 void hidinput_disconnect(hid_device*hid){
-	if(hid&&hid->input_registered){
+	if(!hid)return;
+	if(hid->input_registered){
 		(void)input_unregister_device(&hid->input);
 		hid->input_registered=false;
 	}
+	hidinput_mt_release(hid);
 }
 
 int hidinput_report(hid_device*hid,uint8_t*data,size_t length){
 	hid_report*report;
 	unsigned id=0;
+	unsigned mt_result;
 	bool changed=false;
 	if(unlikely(!hid||!data||!length))return EINVAL;
 	if(hid->numbered[HID_INPUT_REPORT])id=data[0],data++,length--;
 	if(!(report=hid->reports[HID_INPUT_REPORT][id]))return ENODEV;
 	if(length<(report->size+7U)/8U)return EMSGSIZE;
 	if(!hid->input_registered)return 0;
-	for(unsigned i=0;i<report->field_count;i++)changed=hid_report_field(hid,report->fields[i],data)||changed;
-	if(changed||report->field_count)input_sync(&hid->input);
+	for(unsigned i=0;i<report->field_count;i++)hid_decode_field(report->fields[i],data);
+	mt_result=hidinput_mt_report(hid,report);
+	for(unsigned i=0;i<report->field_count;i++)changed=hid_report_field(hid,report->fields[i])||changed;
+	if(mt_result!=HID_MT_REPORT_PENDING&&(changed||report->field_count||mt_result==HID_MT_REPORT_COMPLETE))input_sync(&hid->input);
 	return 0;
 }

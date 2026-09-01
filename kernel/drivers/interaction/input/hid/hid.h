@@ -97,6 +97,12 @@
 #define HID_DG_TOUCH       0x000d0033U
 #define HID_DG_TIPSWITCH   0x000d0042U
 #define HID_DG_TIPSWITCH2  0x000d0043U
+#define HID_DG_CONFIDENCE  0x000d0047U
+#define HID_DG_WIDTH       0x000d0048U
+#define HID_DG_HEIGHT      0x000d0049U
+#define HID_DG_CONTACTID   0x000d0051U
+#define HID_DG_CONTACTCOUNT 0x000d0054U
+#define HID_DG_CONTACTMAX  0x000d0055U
 
 #define HID_REQ_GET_REPORT 0x01U
 #define HID_REQ_SET_REPORT 0x09U
@@ -108,9 +114,14 @@
 #define HID_REPORT_TYPE_OUTPUT  2U
 #define HID_REPORT_TYPE_FEATURE 3U
 
+#define HID_MT_REPORT_NONE     0U
+#define HID_MT_REPORT_PENDING  1U
+#define HID_MT_REPORT_COMPLETE 2U
+
 typedef struct hid_collection hid_collection;
 typedef struct hid_device hid_device;
 typedef struct hid_field hid_field;
+typedef struct hid_mt_state hid_mt_state;
 typedef struct hid_report hid_report;
 typedef struct hidraw_device hidraw_device;
 typedef struct hid_usage hid_usage;
@@ -175,12 +186,19 @@ struct hid_device{
 	bool worker_started;
 	bool input_registered;
 	hidraw_device*hidraw;
+	hid_mt_state*multitouch;
 };
 
 extern int hid_parse_report(hid_device*hid,const uint8_t*data,size_t length);
 extern void hid_release_reports(hid_device*hid);
 extern bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application);
 extern void hidinput_configure_application(input_dev*input,unsigned application);
+extern int hidinput_mt_setup(hid_device*hid,unsigned*application);
+extern bool hidinput_mt_map_usage(hid_device*hid,hid_field*field,hid_usage*usage,unsigned application);
+extern bool hidinput_mt_usage_owned(hid_device*hid,hid_field*field,hid_usage*usage);
+extern unsigned hidinput_mt_report(hid_device*hid,hid_report*report);
+extern int hidinput_mt_configure(hid_device*hid);
+extern void hidinput_mt_release(hid_device*hid);
 extern int hidinput_connect(hid_device*hid);
 extern void hidinput_disconnect(hid_device*hid);
 extern int hidinput_report(hid_device*hid,uint8_t*data,size_t length);
