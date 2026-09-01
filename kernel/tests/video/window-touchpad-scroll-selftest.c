@@ -60,7 +60,7 @@ static int window_touchpad_scroll_selftest(void){
 	window_seat_source source={.device=&touchpad,.touchpad_multitouch=true};
 	window_compositor compositor={0};
 	window_seat*seat=NULL;
-	input_event_data vertical={0},horizontal={0};
+	window_seat_touchpad_motion motion={0};
 	bool suppress;
 	int r;
 
@@ -70,40 +70,42 @@ static int window_touchpad_scroll_selftest(void){
 	window_seat_touchpad_reset(&source);
 	r=window_touchpad_scroll_contact(&source,0,10,100,100);
 	if(!r)r=window_touchpad_scroll_contact(&source,1,11,200,200);
-	suppress=window_seat_touchpad_frame(&source,&vertical,&horizontal);
+	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&!vertical.value&&!horizontal.value,
+		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"the first two-contact frame establishes a scroll baseline"
 	);
 	r=window_touchpad_scroll_contact(&source,0,10,140,180);
 	if(!r)r=window_touchpad_scroll_contact(&source,1,11,240,280);
-	suppress=window_seat_touchpad_frame(&source,&vertical,&horizontal);
+	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&vertical.type==EV_REL&&vertical.code==REL_WHEEL_HI_RES&&vertical.value==-120&&
-		horizontal.type==EV_REL&&horizontal.code==REL_HWHEEL_HI_RES&&horizontal.value==60,
+		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==-120&&
+		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==60,
 		"two-contact centroid motion produces vertical and horizontal high-resolution scrolling"
 	);
 	r=window_touchpad_scroll_contact(&source,1,-1,0,0);
-	suppress=window_seat_touchpad_frame(&source,&vertical,&horizontal);
+	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&!vertical.value&&!horizontal.value,
+		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"lifting one finger suppresses the transition frame without emitting stale motion"
 	);
+	r=window_touchpad_scroll_contact(&source,0,10,180,220);
 	window_touchpad_scroll_check(
-		!window_seat_touchpad_frame(&source,&vertical,&horizontal),
-		"single-contact motion returns to pointer handling after the transition frame"
+		r==0&&window_seat_touchpad_frame(&source,1001,1001,&motion)&&
+		motion.dx==40&&motion.dy==40&&motion.pointer.type==EV_REL&&motion.pointer.code==REL_Y,
+		"single-contact motion resumes as relative pointer movement without an absolute jump"
 	);
 	r=window_touchpad_scroll_contact(&source,1,11,240,280);
 	if(!r)r=window_touchpad_scroll_contact(&source,2,12,340,380);
-	suppress=window_seat_touchpad_frame(&source,&vertical,&horizontal);
+	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&!vertical.value&&!horizontal.value,
+		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"three-contact frames remain isolated from pointer motion without becoming scroll gestures"
 	);
 	r=window_touchpad_scroll_contact(&source,2,-1,0,0);
-	suppress=window_seat_touchpad_frame(&source,&vertical,&horizontal);
+	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&!vertical.value&&!horizontal.value,
+		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"returning from three contacts to two establishes a fresh scroll baseline"
 	);
 	window_seat_touchpad_reset(&source);

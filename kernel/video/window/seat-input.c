@@ -92,7 +92,7 @@ static uint64_t window_seat_scale_axis(uint64_t delta,uint64_t range,uint64_t sp
 	return quotient;
 }
 
-static int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t extent){
+int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t extent){
 	input_absinfo*info=&device->absinfo[code];
 	uint64_t delta,range,span;
 	int64_t clamped=value;
@@ -412,21 +412,27 @@ static int window_seat_pointer_flush_locked(
 	int64_t x=seat->pointer_x,y=seat->pointer_y;
 	int64_t vertical_value=0,horizontal_value=0;
 	input_event_data vertical_change={0},horizontal_change={0};
-	input_event_data touchpad_vertical={0},touchpad_horizontal={0};
-	bool touchpad_scroll=false;
+	window_seat_touchpad_motion touchpad={0};
+	bool touchpad_handled=false;
 	bool vertical,horizontal;
 	int r;
 	if((r=window_seat_output_info(seat,&output))!=0)return r;
 	if(source->touchpad_multitouch){
-		touchpad_scroll=window_seat_touchpad_frame(
-			source,&touchpad_vertical,&touchpad_horizontal
+		touchpad_handled=window_seat_touchpad_frame(
+			source,output.width,output.height,&touchpad
 		);
-		if(touchpad_vertical.value)window_seat_axis_accumulate(&source->vertical_axis,&touchpad_vertical);
-		if(touchpad_horizontal.value)window_seat_axis_accumulate(&source->horizontal_axis,&touchpad_horizontal);
-		if(touchpad_scroll){
+		if(touchpad.vertical.value)window_seat_axis_accumulate(&source->vertical_axis,&touchpad.vertical);
+		if(touchpad.horizontal.value)window_seat_axis_accumulate(&source->horizontal_axis,&touchpad.horizontal);
+		if(touchpad_handled){
 			source->absolute_x_changed=false;
 			source->absolute_y_changed=false;
 			source->pointer_changed=false;
+			if(touchpad.dx||touchpad.dy){
+				source->relative_x=window_seat_add_saturated(source->relative_x,touchpad.dx);
+				source->relative_y=window_seat_add_saturated(source->relative_y,touchpad.dy);
+				source->pointer_change=touchpad.pointer;
+				source->pointer_changed=true;
+			}
 		}
 	}
 	vertical=window_seat_axis_resolve(&source->vertical_axis,&vertical_value,&vertical_change);

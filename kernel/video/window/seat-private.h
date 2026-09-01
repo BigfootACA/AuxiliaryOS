@@ -20,6 +20,7 @@ typedef struct window_seat_touch window_seat_touch;
 typedef struct window_seat_source window_seat_source;
 typedef struct window_seat_batch window_seat_batch;
 typedef struct window_seat_axis window_seat_axis;
+typedef struct window_seat_touchpad_motion window_seat_touchpad_motion;
 
 struct window_seat_axis{
 	input_event_data legacy_change;
@@ -28,6 +29,14 @@ struct window_seat_axis{
 	int64_t high_resolution;
 	bool legacy_seen;
 	bool high_resolution_seen;
+};
+
+struct window_seat_touchpad_motion{
+	input_event_data pointer;
+	input_event_data vertical;
+	input_event_data horizontal;
+	int64_t dx;
+	int64_t dy;
 };
 
 struct window_seat_touch{
@@ -63,10 +72,13 @@ struct window_seat_source{
 	int64_t touchpad_sum_y;
 	int64_t touchpad_remainder_x;
 	int64_t touchpad_remainder_y;
+	int64_t touchpad_pointer_x;
+	int64_t touchpad_pointer_y;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
 	uint32_t touchpad_scroll_mask;
+	uint32_t touchpad_pointer_mask;
 	unsigned button_count;
 	unsigned current_slot;
 	bool absolute_x_changed;
@@ -75,6 +87,7 @@ struct window_seat_source{
 	bool direct;
 	bool multitouch;
 	bool touchpad_multitouch;
+	bool touchpad_pointer_active;
 	bool touchpad_scroll_active;
 	bool used;
 };
@@ -127,13 +140,16 @@ extern bool window_seat_axis_resolve(
 	const window_seat_axis*axis,int64_t*value,input_event_data*change
 );
 extern void window_seat_axis_reset(window_seat_axis*axis);
+extern int64_t window_seat_map_axis(
+	input_dev*device,unsigned code,int value,size_t extent
+);
 extern void window_seat_touchpad_reset(window_seat_source*source);
 extern int window_seat_touchpad_route_abs(
 	window_seat_source*source,const input_event_data*input
 );
 extern bool window_seat_touchpad_frame(
-	window_seat_source*source,
-	input_event_data*vertical,input_event_data*horizontal
+	window_seat_source*source,size_t width,size_t height,
+	window_seat_touchpad_motion*motion
 );
 extern int window_seat_add_input(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(

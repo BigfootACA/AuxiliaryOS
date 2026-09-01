@@ -17,13 +17,25 @@
 #define WINDOW_SEAT_TOUCHPAD_RANGE_STEPS 20
 #define WINDOW_SEAT_WHEEL_HI_RES_UNITS 120
 
-static void window_seat_touchpad_gesture_reset(window_seat_source*source){
+static void window_seat_touchpad_scroll_reset(window_seat_source*source){
 	source->touchpad_sum_x=0;
 	source->touchpad_sum_y=0;
 	source->touchpad_remainder_x=0;
 	source->touchpad_remainder_y=0;
 	source->touchpad_scroll_mask=0;
 	source->touchpad_scroll_active=false;
+}
+
+static void window_seat_touchpad_pointer_reset(window_seat_source*source){
+	source->touchpad_pointer_x=0;
+	source->touchpad_pointer_y=0;
+	source->touchpad_pointer_mask=0;
+	source->touchpad_pointer_active=false;
+}
+
+static void window_seat_touchpad_gesture_reset(window_seat_source*source){
+	window_seat_touchpad_pointer_reset(source);
+	window_seat_touchpad_scroll_reset(source);
 }
 
 void window_seat_touchpad_reset(window_seat_source*source){
@@ -95,17 +107,21 @@ static int window_seat_touchpad_axis_value(
 	return (int)MIN(MAX(value,(int64_t)INT_MIN),(int64_t)INT_MAX);
 }
 
+static int window_seat_touchpad_event_value(int64_t value){
+	return (int)MIN(MAX(value,(int64_t)INT_MIN),(int64_t)INT_MAX);
+}
+
 bool window_seat_touchpad_frame(
-	window_seat_source*source,
-	input_event_data*vertical,input_event_data*horizontal
+	window_seat_source*source,size_t width,size_t height,
+	window_seat_touchpad_motion*motion
 ){
 	uint32_t mask=0;
 	unsigned active=0,ready=0;
 	int64_t sum_x=0,sum_y=0;
-	bool suppress;
-	if(unlikely(!source||!source->device||!vertical||!horizontal))return false;
-	memzero(vertical,sizeof(*vertical));
-	memzero(horizontal,sizeof(*horizontal));
+	window_seat_touch*single=NULL;
+	bool transitioning;
+	if(unlikely(!source||!source->device||!motion||!width||!height))return false;
+	memzero(motion,sizeof(*motion));
 	if(!source->touchpad_multitouch)return false;
 	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 		window_seat_touch*touch=&source->touches[slot];
@@ -116,32 +132,68 @@ bool window_seat_touchpad_frame(
 		mask|=(uint32_t)BIT(slot);
 		sum_x+=touch->global_x;
 		sum_y+=touch->global_y;
+		single=touch;
 	}
-	if(active!=2U||ready!=2U){
-		suppress=source->touchpad_scroll_active||active>=2U;
+	if(active==1U&&ready==1U){
+		int64_t x=window_seat_map_axis(source->device,ABS_MT_POSITION_X,(int)single->global_x,width);
+		int64_t y=window_seat_map_axis(source->device,ABS_MT_POSITION_Y,(int)single->global_y,height);
+		transitioning=source->touchpad_scroll_active;
+		window_seat_touchpad_scroll_reset(source);
+		if(!source->touchpad_pointer_active||source->touchpad_pointer_mask!=mask||transitioning){
+			window_seat_touchpad_pointer_reset(source);
+			source->touchpad_pointer_active=true;
+			source->touchpad_pointer_mask=mask;
+			source->touchpad_pointer_x=x;
+			source->touchpad_pointer_y=y;
+			return true;
+		}
+		motion->dx=x-source->touchpad_pointer_x;
+		motion->dy=y-source->touchpad_pointer_y;
+		motion->pointer=source->touchpad_change;
+		motion->pointer.type=EV_REL;
+		if(source->touchpad_change.code==ABS_MT_POSITION_X){
+			motion->pointer.code=REL_X;
+			motion->pointer.value=window_seat_touchpad_event_value(motion->dx);
+		}else{
+			motion->pointer.code=REL_Y;
+			motion->pointer.value=window_seat_touchpad_event_value(motion->dy);
+		}
+		source->touchpad_pointer_x=x;
+		source->touchpad_pointer_y=y;
+		return true;
+	}
+	if(active<2U||ready!=active){
+		transitioning=source->touchpad_pointer_active||source->touchpad_scroll_active||active>0U;
 		window_seat_touchpad_gesture_reset(source);
-		if(active>=2U)source->touchpad_scroll_active=true;
-		return suppress;
+		if(active==1U)source->touchpad_pointer_active=true;
+		else if(active>=2U)source->touchpad_scroll_active=true;
+		return transitioning;
+	}
+	window_seat_touchpad_pointer_reset(source);
+	if(active!=2U){
+		window_seat_touchpad_scroll_reset(source);
+		source->touchpad_scroll_active=true;
+		return true;
 	}
 	if(!source->touchpad_scroll_active||source->touchpad_scroll_mask!=mask){
-		window_seat_touchpad_gesture_reset(source);
+		window_seat_touchpad_scroll_reset(source);
 		source->touchpad_scroll_active=true;
 		source->touchpad_scroll_mask=mask;
 		source->touchpad_sum_x=sum_x;
 		source->touchpad_sum_y=sum_y;
 		return true;
 	}
-	*vertical=source->touchpad_change;
-	vertical->type=EV_REL;
-	vertical->code=REL_WHEEL_HI_RES;
-	vertical->value=window_seat_touchpad_axis_value(
+	motion->vertical=source->touchpad_change;
+	motion->vertical.type=EV_REL;
+	motion->vertical.code=REL_WHEEL_HI_RES;
+	motion->vertical.value=window_seat_touchpad_axis_value(
 		&source->device->absinfo[ABS_MT_POSITION_Y],
 		sum_y-source->touchpad_sum_y,&source->touchpad_remainder_y,true
 	);
-	*horizontal=source->touchpad_change;
-	horizontal->type=EV_REL;
-	horizontal->code=REL_HWHEEL_HI_RES;
-	horizontal->value=window_seat_touchpad_axis_value(
+	motion->horizontal=source->touchpad_change;
+	motion->horizontal.type=EV_REL;
+	motion->horizontal.code=REL_HWHEEL_HI_RES;
+	motion->horizontal.value=window_seat_touchpad_axis_value(
 		&source->device->absinfo[ABS_MT_POSITION_X],
 		sum_x-source->touchpad_sum_x,&source->touchpad_remainder_x,false
 	);
