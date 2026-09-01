@@ -353,10 +353,10 @@ static int system_monitor_read_processes(system_monitor_snapshot*snapshot){
 			}
 			offset+=entry->record_length;
 			if(!system_monitor_parse_pid(entry->name,&pid))continue;
-			if(snapshot->process_count>=SYSTEM_MONITOR_PROCESS_MAX){
-				snapshot->truncated=true;
-				continue;
-			}
+			if(snapshot->process_count==SIZE_MAX){saved=EOVERFLOW,result=-1;goto out;}
+			if(system_monitor_snapshot_reserve(
+				snapshot,snapshot->process_count+1U
+			)<0){saved=errno,result=-1;goto out;}
 			if(system_monitor_read_process(
 				pid,&snapshot->processes[snapshot->process_count]
 			)<0){
@@ -382,7 +382,7 @@ static int system_monitor_proc_snapshot(
 ){
 	(void)opaque;
 	if(!snapshot){errno=EINVAL;return -1;}
-	memset(snapshot,0,sizeof(*snapshot));
+	system_monitor_snapshot_reset(snapshot);
 	if(system_monitor_proc_now(NULL,&snapshot->captured_ms)<0||
 		system_monitor_read_meminfo(snapshot)<0)return -1;
 	snapshot->self_pid=getpid();

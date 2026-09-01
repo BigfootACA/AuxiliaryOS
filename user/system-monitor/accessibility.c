@@ -3,6 +3,7 @@
 #include"system-monitor-private.h"
 #include<gui/i18n.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -43,6 +44,31 @@ static int system_monitor_accessibility_add(
 	return gui_accessibility_upsert(&accessibility->tree,node);
 }
 
+static int system_monitor_accessibility_reserve(
+	system_monitor_accessibility*accessibility,size_t required
+){
+	gui_accessibility_node*nodes;
+	char(*values)[32];
+	size_t capacity;
+	if(required>WINDOW_ACCESSIBILITY_NODE_MAX){errno=E2BIG;return -1;}
+	if(required<=accessibility->capacity)return 0;
+	capacity=accessibility->capacity?:SYSTEM_MONITOR_ACCESSIBILITY_INITIAL_CAPACITY;
+	while(capacity<required){
+		if(capacity>WINDOW_ACCESSIBILITY_NODE_MAX/2U){
+			capacity=WINDOW_ACCESSIBILITY_NODE_MAX;
+			break;
+		}
+		capacity*=2U;
+	}
+	if(!(nodes=calloc(capacity,sizeof(nodes[0]))))return -1;
+	if(!(values=calloc(capacity,sizeof(values[0])))){free(nodes);return -1;}
+	free(accessibility->nodes);
+	free(accessibility->values);
+	accessibility->nodes=nodes,accessibility->values=values;
+	accessibility->capacity=capacity;
+	return 0;
+}
+
 static bool system_monitor_accessibility_process_visible(
 	const system_monitor_app*app,size_t index
 ){
@@ -56,20 +82,9 @@ int system_monitor_accessibility_init(
 ){
 	if(!accessibility){errno=EINVAL;return -1;}
 	memset(accessibility,0,sizeof(*accessibility));
-	accessibility->nodes=calloc(
-		SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY,
-		sizeof(accessibility->nodes[0])
+	return system_monitor_accessibility_reserve(
+		accessibility,SYSTEM_MONITOR_ACCESSIBILITY_INITIAL_CAPACITY
 	);
-	accessibility->values=calloc(
-		SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY,
-		sizeof(accessibility->values[0])
-	);
-	if(!accessibility->nodes||!accessibility->values){
-		free(accessibility->nodes),free(accessibility->values);
-		accessibility->nodes=NULL,accessibility->values=NULL;
-		return -1;
-	}
-	return 0;
 }
 
 void system_monitor_accessibility_destroy(
@@ -78,6 +93,7 @@ void system_monitor_accessibility_destroy(
 	if(!accessibility)return;
 	free(accessibility->nodes),free(accessibility->values);
 	accessibility->nodes=NULL,accessibility->values=NULL;
+	accessibility->capacity=0;
 	accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 	accessibility->tree=(gui_accessibility_tree){0};
 }
@@ -87,15 +103,22 @@ int system_monitor_accessibility_build(
 ){
 	gui_accessibility_node node;
 	const system_monitor_process*process;
+	size_t first,end,required,value_index=0;
 	uint32_t state;
 	if(!accessibility||!app||!accessibility->nodes||!accessibility->values){
 		errno=EINVAL;
 		return -1;
 	}
-	if(gui_accessibility_tree_init(
-		&accessibility->tree,accessibility->nodes,
-		SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY
-	)<0)return -1;
+	first=app->model.first_visible<app->model.view_count?
+		app->model.first_visible:app->model.view_count;
+	end=app->model.visible_rows>app->model.view_count-first?
+		app->model.view_count:first+app->model.visible_rows;
+	if(end-first>SIZE_MAX-32U){errno=EOVERFLOW;return -1;}
+	required=end-first+32U;
+	if(system_monitor_accessibility_reserve(accessibility,required)<0||
+		gui_accessibility_tree_init(
+			&accessibility->tree,accessibility->nodes,accessibility->capacity
+		)<0)return -1;
 	(void)snprintf(accessibility->summary,sizeof(accessibility->summary),
 		"CPU %u.%02u%%, %zu %s, %u %s",
 		app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,
@@ -225,14 +248,18 @@ int system_monitor_accessibility_build(
 			accessibility->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 		if(system_monitor_accessibility_add(accessibility,&node)<0)return -1;
 	}
-	for(size_t index=0;index<app->model.view_count;index++){
+	for(size_t index=first;index<end;index++,value_index++){
 		const system_monitor_process*entry=&app->model.snapshot.processes[
 			app->model.view[index]
 		];
 		int64_t relative=(int64_t)index-(int64_t)app->model.first_visible;
 		bool visible=system_monitor_accessibility_process_visible(app,index);
-		(void)snprintf(accessibility->values[index],
-			sizeof(accessibility->values[index]),"PID %d",
+		if(index>UINT64_MAX-SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		(void)snprintf(accessibility->values[value_index],
+			sizeof(accessibility->values[value_index]),"PID %d",
 			(int)entry->identity.pid);
 		node=(gui_accessibility_node){
 			.id=SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE+index,
@@ -249,8 +276,8 @@ int system_monitor_accessibility_build(
 			},
 			.name=entry->identity.name,
 			.name_length=strlen(entry->identity.name),
-			.value=accessibility->values[index],
-			.value_length=strlen(accessibility->values[index]),
+			.value=accessibility->values[value_index],
+			.value_length=strlen(accessibility->values[value_index]),
 			.description=entry->command,
 			.description_length=strlen(entry->command),
 		};
@@ -380,7 +407,7 @@ int system_monitor_accessibility_handle_event(
 		return -1;
 	}
 	if(id>=SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE&&
-		id<SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE+app->model.view_count){
+		id-SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE<app->model.view_count){
 		index=(size_t)(id-SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE);
 		if(app->model.confirmation){errno=EACCES;return -1;}
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS||

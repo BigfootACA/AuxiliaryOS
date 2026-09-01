@@ -14,7 +14,8 @@
 #include<gui/window-client.h>
 #include<sys/window.h>
 
-#define SYSTEM_MONITOR_PROCESS_MAX 512U
+#define SYSTEM_MONITOR_STORAGE_INITIAL_CAPACITY 64U
+#define SYSTEM_MONITOR_ACCESSIBILITY_INITIAL_CAPACITY 64U
 #define SYSTEM_MONITOR_NAME_MAX 64U
 #define SYSTEM_MONITOR_COMMAND_MAX 192U
 #define SYSTEM_MONITOR_FILTER_MAX 64U
@@ -36,8 +37,6 @@
 #define SYSTEM_MONITOR_HIT_KILL 12U
 #define SYSTEM_MONITOR_HIT_CANCEL 13U
 #define SYSTEM_MONITOR_HIT_CONFIRM 14U
-#define SYSTEM_MONITOR_ACCESSIBILITY_NODE_CAPACITY \
-	(SYSTEM_MONITOR_PROCESS_MAX+32U)
 #define SYSTEM_MONITOR_ACCESSIBILITY_ROOT_ID UINT64_C(1)
 #define SYSTEM_MONITOR_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
 #define SYSTEM_MONITOR_ACCESSIBILITY_SUMMARY_ID UINT64_C(3)
@@ -46,7 +45,7 @@
 #define SYSTEM_MONITOR_ACCESSIBILITY_TABLE_ID UINT64_C(6)
 #define SYSTEM_MONITOR_ACCESSIBILITY_DETAILS_ID UINT64_C(7)
 #define SYSTEM_MONITOR_ACCESSIBILITY_TOOLBAR_BASE UINT64_C(100)
-#define SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE UINT64_C(1000)
+#define SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE UINT64_C(0x0010000000000000)
 #define SYSTEM_MONITOR_ACCESSIBILITY_DIALOG_ID UINT64_C(2000)
 #define SYSTEM_MONITOR_ACCESSIBILITY_CANCEL_ID UINT64_C(2001)
 #define SYSTEM_MONITOR_ACCESSIBILITY_CONFIRM_ID UINT64_C(2002)
@@ -95,8 +94,9 @@ struct system_monitor_process{
 };
 
 struct system_monitor_snapshot{
-	system_monitor_process processes[SYSTEM_MONITOR_PROCESS_MAX];
+	system_monitor_process*processes;
 	size_t process_count;
+	size_t process_capacity;
 	uint64_t captured_ms;
 	uint64_t uptime_ms;
 	uint64_t memory_total_kib;
@@ -109,7 +109,6 @@ struct system_monitor_snapshot{
 	unsigned runnable;
 	bool cpu_ticks_valid;
 	bool load_valid;
-	bool truncated;
 };
 
 struct system_monitor_backend_ops{
@@ -130,10 +129,12 @@ struct system_monitor_model{
 	void*backend_opaque;
 	system_monitor_snapshot snapshot;
 	system_monitor_snapshot pending;
-	system_monitor_history history[SYSTEM_MONITOR_PROCESS_MAX];
-	size_t view[SYSTEM_MONITOR_PROCESS_MAX];
+	system_monitor_history*history;
+	size_t*view;
 	size_t history_count;
+	size_t history_capacity;
 	size_t view_count;
+	size_t view_capacity;
 	size_t selected_view;
 	size_t first_visible;
 	size_t visible_rows;
@@ -196,6 +197,7 @@ struct system_monitor_accessibility{
 	char summary[128];
 	char details[192];
 	gui_accessibility_tree tree;
+	size_t capacity;
 	uint64_t focused_id;
 };
 
@@ -227,10 +229,20 @@ struct system_monitor_app{
 
 extern const system_monitor_backend_ops system_monitor_proc_backend;
 
+extern int system_monitor_snapshot_reserve(
+	system_monitor_snapshot*snapshot,size_t required
+);
+extern int system_monitor_snapshot_copy(
+	system_monitor_snapshot*destination,const system_monitor_snapshot*source
+);
+extern void system_monitor_snapshot_reset(system_monitor_snapshot*snapshot);
+extern void system_monitor_snapshot_destroy(system_monitor_snapshot*snapshot);
+
 extern int system_monitor_model_init(
 	system_monitor_model*model,const system_monitor_backend_ops*backend,
 	void*opaque,uint32_t interval_ms
 );
+extern void system_monitor_model_destroy(system_monitor_model*model);
 extern int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refresh);
 extern int system_monitor_model_set_sort(
 	system_monitor_model*model,system_monitor_sort sort

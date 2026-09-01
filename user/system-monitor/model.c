@@ -6,6 +6,7 @@
 #include<limits.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -67,6 +68,34 @@ static bool system_monitor_process_matches(
 		system_monitor_text_contains(pid,model->filter);
 }
 
+static int system_monitor_model_reserve(
+	system_monitor_model*model,size_t required
+){
+	system_monitor_history*history;
+	size_t*view;
+	size_t capacity;
+	if(required>model->history_capacity){
+		capacity=model->history_capacity?:SYSTEM_MONITOR_STORAGE_INITIAL_CAPACITY;
+		while(capacity<required){
+			if(capacity>SIZE_MAX/2U){capacity=required;break;}
+			capacity*=2U;
+		}
+		if(capacity>SIZE_MAX/sizeof(*history)){errno=EOVERFLOW;return -1;}
+		if(!(history=realloc(model->history,capacity*sizeof(*history))))return -1;
+		model->history=history,model->history_capacity=capacity;
+	}
+	if(required<=model->view_capacity)return 0;
+	capacity=model->view_capacity?:SYSTEM_MONITOR_STORAGE_INITIAL_CAPACITY;
+	while(capacity<required){
+		if(capacity>SIZE_MAX/2U){capacity=required;break;}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*view)){errno=EOVERFLOW;return -1;}
+	if(!(view=realloc(model->view,capacity*sizeof(*view))))return -1;
+	model->view=view,model->view_capacity=capacity;
+	return 0;
+}
+
 static int system_monitor_compare(
 	const system_monitor_model*model,size_t left_index,size_t right_index
 ){
@@ -98,6 +127,37 @@ static int system_monitor_compare(
 	return model->ascending?result:-result;
 }
 
+static void system_monitor_view_sift(
+	const system_monitor_model*model,size_t root,size_t count
+){
+	for(;;){
+		size_t child,selected=root,value;
+		if(root>=count/2U)return;
+		child=root*2U+1U;
+		if(system_monitor_compare(model,model->view[child],model->view[selected])>0)
+			selected=child;
+		if(child+1U<count&&system_monitor_compare(
+			model,model->view[child+1U],model->view[selected]
+		)>0)selected=child+1U;
+		if(selected==root)return;
+		value=model->view[root];
+		model->view[root]=model->view[selected];
+		model->view[selected]=value;
+		root=selected;
+	}
+}
+
+static void system_monitor_sort_view(system_monitor_model*model){
+	for(size_t root=model->view_count/2U;root;root--)
+		system_monitor_view_sift(model,root-1U,model->view_count);
+	for(size_t count=model->view_count;count>1U;count--){
+		size_t value=model->view[0];
+		model->view[0]=model->view[count-1U];
+		model->view[count-1U]=value;
+		system_monitor_view_sift(model,0,count-1U);
+	}
+}
+
 static void system_monitor_rebuild_view(
 	system_monitor_model*model,pid_t selected_pid,uint64_t selected_start,
 	size_t old_selected
@@ -106,19 +166,9 @@ static void system_monitor_rebuild_view(
 	for(size_t index=0;index<model->snapshot.process_count;index++){
 		const system_monitor_process*process=&model->snapshot.processes[index];
 		if(!system_monitor_process_matches(model,process))continue;
-		if(model->view_count<SYSTEM_MONITOR_PROCESS_MAX)
-			model->view[model->view_count++]=index;
+		model->view[model->view_count++]=index;
 	}
-	for(size_t index=1;index<model->view_count;index++){
-		size_t value=model->view[index],position=index;
-		while(position&&system_monitor_compare(
-			model,value,model->view[position-1]
-		)<0){
-			model->view[position]=model->view[position-1];
-			position--;
-		}
-		model->view[position]=value;
-	}
+	system_monitor_sort_view(model);
 	model->selected_view=SYSTEM_MONITOR_NO_INDEX;
 	for(size_t index=0;index<model->view_count;index++){
 		const system_monitor_process*process=system_monitor_process_at(model,index);
@@ -175,13 +225,6 @@ static void system_monitor_apply_metrics(system_monitor_model*model){
 				process->identity.runtime_ticks,history->runtime_ticks
 			);
 			history->runtime_ticks=process->identity.runtime_ticks;
-		}else if(model->history_count<SYSTEM_MONITOR_PROCESS_MAX){
-			history=&model->history[model->history_count++];
-			*history=(system_monitor_history){
-				.pid=process->identity.pid,
-				.start_ticks=process->identity.start_ticks,
-				.runtime_ticks=process->identity.runtime_ticks,
-			};
 		}
 		if(elapsed_total&&model->pending.cpu_ticks_valid){
 			uint64_t scaled=delta;
@@ -275,7 +318,17 @@ int system_monitor_model_init(
 	return 0;
 }
 
+void system_monitor_model_destroy(system_monitor_model*model){
+	if(!model)return;
+	system_monitor_snapshot_destroy(&model->snapshot);
+	system_monitor_snapshot_destroy(&model->pending);
+	free(model->history);
+	free(model->view);
+	*model=(system_monitor_model){0};
+}
+
 int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refresh){
+	system_monitor_snapshot completed;
 	pid_t selected_pid=-1;
 	uint64_t selected_start=0;
 	size_t old_selected;
@@ -288,7 +341,8 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 		selected_start=selected->identity.start_ticks;
 	}
 	old_selected=model->selected_view;
-	if(model->backend->snapshot(model->backend_opaque,&model->pending)<0){
+	if(model->backend->snapshot(model->backend_opaque,&model->pending)<0||
+		system_monitor_model_reserve(model,model->pending.process_count)<0){
 		int saved=errno?:EIO;
 		snprintf(model->error,sizeof(model->error),"snapshot failed: %s",strerror(saved));
 		system_monitor_schedule_refresh(model,model->next_refresh_ms);
@@ -300,7 +354,9 @@ int system_monitor_model_refresh(system_monitor_model*model,bool explicit_refres
 	system_monitor_apply_load(model);
 	if(!system_monitor_confirmation_present(model))
 		model->confirmation=SYSTEM_MONITOR_CONFIRM_NONE;
+	completed=model->snapshot;
 	model->snapshot=model->pending;
+	model->pending=completed;
 	model->previous_captured_ms=model->snapshot.captured_ms;
 	model->valid=true,model->refresh_generation++;
 	system_monitor_schedule_refresh(model,model->snapshot.captured_ms);

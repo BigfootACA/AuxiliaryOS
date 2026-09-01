@@ -12,6 +12,7 @@
 #define MOCK_WINDOW_FD 81
 #define MOCK_WIDTH 800U
 #define MOCK_HEIGHT 600U
+#define MOCK_PROCESS_CAPACITY 640U
 
 typedef struct system_monitor_mock_backend system_monitor_mock_backend;
 typedef struct system_monitor_mock_window system_monitor_mock_window;
@@ -44,6 +45,7 @@ struct system_monitor_mock_window{
 
 static unsigned failures;
 static system_monitor_mock_backend backend;
+static system_monitor_process backend_processes[3][MOCK_PROCESS_CAPACITY];
 static system_monitor_mock_window window_mock;
 static system_monitor_app app;
 
@@ -70,24 +72,34 @@ static system_monitor_process mock_process(
 
 static void mock_backend_reset(void){
 	memset(&backend,0,sizeof(backend));
+	for(size_t index=0;index<ARRAY_SIZE(backend.samples);index++){
+		backend.samples[index].processes=backend_processes[index];
+		backend.samples[index].process_capacity=MOCK_PROCESS_CAPACITY;
+	}
 	backend.sample_count=2,backend.now_ms=1000;
-	backend.samples[0]=(system_monitor_snapshot){
-		.captured_ms=1000,
-		.uptime_ms=60000,
-		.memory_total_kib=1000,
-		.memory_available_kib=600,
-		.cpu_total_ticks=1000,
-		.cpu_busy_ticks=400,
-		.self_pid=99,
-		.cpu_count=2,
-		.runnable=2,
-		.cpu_ticks_valid=true,
-		.process_count=3,
-	};
+	backend.samples[0].captured_ms=1000;
+	backend.samples[0].uptime_ms=60000;
+	backend.samples[0].memory_total_kib=1000;
+	backend.samples[0].memory_available_kib=600;
+	backend.samples[0].cpu_total_ticks=1000;
+	backend.samples[0].cpu_busy_ticks=400;
+	backend.samples[0].self_pid=99;
+	backend.samples[0].cpu_count=2;
+	backend.samples[0].runnable=2;
+	backend.samples[0].cpu_ticks_valid=true;
+	backend.samples[0].process_count=3;
 	backend.samples[0].processes[0]=mock_process(1,0,"init",1,20,100,'S');
 	backend.samples[0].processes[1]=mock_process(10,1,"alpha",10,100,200,'R');
 	backend.samples[0].processes[2]=mock_process(20,1,"beta",20,200,300,'R');
-	backend.samples[1]=backend.samples[0];
+	{
+		system_monitor_process*processes=backend.samples[1].processes;
+		size_t capacity=backend.samples[1].process_capacity;
+		backend.samples[1]=backend.samples[0];
+		backend.samples[1].processes=processes;
+		backend.samples[1].process_capacity=capacity;
+		memcpy(processes,backend.samples[0].processes,
+			backend.samples[0].process_count*sizeof(processes[0]));
+	}
 	backend.samples[1].captured_ms=2000;
 	backend.samples[1].cpu_total_ticks=1100;
 	backend.samples[1].cpu_busy_ticks=450;
@@ -100,7 +112,7 @@ static void mock_backend_reset(void){
 static void mock_backend_fill_processes(size_t count){
 	char name[SYSTEM_MONITOR_NAME_MAX];
 	mock_backend_reset();
-	if(count>SYSTEM_MONITOR_PROCESS_MAX)count=SYSTEM_MONITOR_PROCESS_MAX;
+	if(count>MOCK_PROCESS_CAPACITY)count=MOCK_PROCESS_CAPACITY;
 	for(size_t sample=0;sample<2;sample++){
 		backend.samples[sample].process_count=count;
 		for(size_t index=0;index<count;index++){
@@ -117,7 +129,9 @@ static void mock_backend_fill_processes(size_t count){
 static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
 	system_monitor_mock_backend*state=opaque;
 	if(state->sample_index>=state->sample_count){errno=EIO;return -1;}
-	*snapshot=state->samples[state->sample_index++];
+	if(system_monitor_snapshot_copy(
+		snapshot,&state->samples[state->sample_index++]
+	)<0)return -1;
 	state->now_ms=snapshot->captured_ms;
 	return 0;
 }
@@ -159,7 +173,7 @@ static void test_model_refresh_and_view(void){
 		&model,&mock_backend_ops,&backend,1000
 	)==0,"model initializes with an injectable backend");
 	check(system_monitor_model_refresh(&model,true)==1&&model.view_count==3,
-		"first snapshot creates a bounded process view");
+		"first snapshot creates a process view");
 	check(system_monitor_model_refresh(&model,true)==1&&
 		model.cpu_basis_points==5000,"CPU utilization uses snapshot deltas");
 	selected=system_monitor_model_selected(&model);
@@ -185,6 +199,29 @@ static void test_model_refresh_and_view(void){
 		model.valid&&model.refresh_generation==2&&model.snapshot.captured_ms==2000&&
 		model.next_refresh_ms==4000&&strstr(model.error,"snapshot failed"),
 		"snapshot failure preserves data and schedules a bounded retry");
+	system_monitor_model_destroy(&model);
+	check(!model.snapshot.processes&&!model.pending.processes&&!model.history&&!model.view,
+		"model destruction releases all process storage");
+}
+
+static void test_dynamic_process_storage(void){
+	static system_monitor_model model;
+	mock_backend_fill_processes(MOCK_PROCESS_CAPACITY);
+	check(system_monitor_model_init(
+		&model,&mock_backend_ops,&backend,1000
+	)==0&&system_monitor_model_refresh(&model,true)==1&&
+		model.snapshot.process_count==MOCK_PROCESS_CAPACITY&&
+		model.view_count==MOCK_PROCESS_CAPACITY&&
+		model.history_count==MOCK_PROCESS_CAPACITY&&
+		model.snapshot.process_capacity>=MOCK_PROCESS_CAPACITY&&
+		model.view_capacity>=MOCK_PROCESS_CAPACITY&&
+		model.history_capacity>=MOCK_PROCESS_CAPACITY,
+		"process snapshots, history, and views grow beyond the former 512-entry limit");
+	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
+		model.snapshot.processes[model.view[0]].identity.pid==10&&
+		model.snapshot.processes[model.view[MOCK_PROCESS_CAPACITY-1U]].identity.pid==649,
+		"large dynamic process views remain completely sortable");
+	system_monitor_model_destroy(&model);
 }
 
 static void test_signal_confirmation(void){
@@ -215,6 +252,7 @@ static void test_signal_confirmation(void){
 	)==1&&system_monitor_model_confirm_signal(&model)==1&&
 		backend.signalled_pid==20&&backend.signal_number==SIGTERM,
 		"confirmed TERM revalidates identity and reaches the backend once");
+	system_monitor_model_destroy(&model);
 }
 
 static void test_confirmation_refresh_lifecycle(void){
@@ -233,6 +271,7 @@ static void test_confirmation_refresh_lifecycle(void){
 	check(system_monitor_model_refresh(&model,true)==1&&
 		model.confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&backend.signals==0,
 		"refresh clears confirmation when its process disappears");
+	system_monitor_model_destroy(&model);
 }
 
 static void mock_window_reset(void){
@@ -371,7 +410,7 @@ static void test_layout_and_directed_input(void){
 	};
 	const gui_accessibility_node*summary;
 	const gui_accessibility_node*process;
-	mock_backend_reset(),mock_window_reset();
+	mock_backend_fill_processes(MOCK_PROCESS_CAPACITY),mock_window_reset();
 	memset(&app,0,sizeof(app));
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
@@ -385,8 +424,10 @@ static void test_layout_and_directed_input(void){
 		window_mock.presents==1,"window title is set before create and first frame is presented");
 	check(system_monitor_accessibility_build(
 		&app.accessibility,&app
-	)==0&&app.accessibility.tree.count>=18,
-		"accessibility publishes monitor summary, actions, and process rows");
+	)==0&&app.model.view_count==MOCK_PROCESS_CAPACITY&&
+		app.accessibility.tree.count>=18&&
+		app.accessibility.tree.count<=WINDOW_ACCESSIBILITY_NODE_MAX,
+		"accessibility publishes a bounded viewport for a large process model");
 	summary=gui_accessibility_find(
 		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_SUMMARY_ID
 	);
@@ -576,6 +617,7 @@ static void test_touch_scrolling(void){
 
 int main(void){
 	test_model_refresh_and_view();
+	test_dynamic_process_storage();
 	test_signal_confirmation();
 	test_confirmation_refresh_lifecycle();
 	test_output_indices();
