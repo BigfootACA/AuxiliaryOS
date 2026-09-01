@@ -9,7 +9,7 @@
 #include<string.h>
 
 static unsigned failures;
-static uint8_t font_buffer[48*24*4];
+static uint8_t font_buffer[48*40*4];
 static uint8_t control_buffer[160*48*4];
 
 extern unsigned gui_advanced_selftest(void);
@@ -24,6 +24,23 @@ static void check(bool condition,const char*message){
 static bool color_equal(gui_color first,gui_color second){
 	return first.red==second.red&&first.green==second.green&&
 		first.blue==second.blue&&first.alpha==second.alpha;
+}
+
+static bool canvas_has_alpha(const gui_canvas*canvas){
+	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
+		gui_color pixel;
+		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&pixel)==0&&pixel.alpha)return true;
+	}
+	return false;
+}
+
+static bool canvas_has_partial_alpha(const gui_canvas*canvas){
+	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
+		gui_color pixel;
+		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&pixel)==0&&
+			pixel.alpha&&pixel.alpha<255)return true;
+	}
+	return false;
 }
 
 static void test_geometry(void){
@@ -95,19 +112,21 @@ static void test_canvas(void){
 static void test_font(void){
 	gui_canvas canvas;
 	gui_size size;
-	gui_color pixel;
 	const gui_font*font=gui_font_builtin();
 	const char text[]="Ab\nC";
 	size_t used=0;
 	uint32_t code=0;
+	check(font&&font->rasterize&&font->advance==8,
+		"builtin font uses the compact FreeType mono raster path");
 	memset(font_buffer,0,sizeof(font_buffer));
-	gui_canvas_init(&canvas,font_buffer,sizeof(font_buffer),48,24,48*4,GUI_PIXEL_ARGB8888);
-	check(gui_font_measure(font,text,sizeof(text)-1,&size)==0&&size.width==12&&size.height==16,
+	gui_canvas_init(&canvas,font_buffer,sizeof(font_buffer),48,40,48*4,GUI_PIXEL_ARGB8888);
+	check(gui_font_measure(font,text,sizeof(text)-1,&size)==0&&
+		size.width==font->advance*2U&&size.height==font->glyph_height*2U+font->line_gap,
 		"font measures multiline text");
 	check(gui_font_draw(&canvas,(gui_point){1,1},font,text,sizeof(text)-1,
 		GUI_COLOR_WHITE,GUI_COLOR_TRANSPARENT)==0,"font draws UTF-8 text");
-	check(gui_canvas_get_pixel(&canvas,1,2,&pixel)==0&&pixel.alpha==255,
-		"bitmap glyph produces visible pixels");
+	check(canvas_has_alpha(&canvas),"rasterized glyph produces visible pixels");
+	check(canvas_has_partial_alpha(&canvas),"FreeType glyph preserves antialiasing coverage");
 	check(gui_utf8_decode("\xe2\x82\xac",3,&used,&code)==0&&used==3&&code==0x20ac,
 		"UTF-8 decoder accepts a valid scalar");
 	{
@@ -119,8 +138,7 @@ static void test_font(void){
 			&canvas,(gui_point){0,0},font,latin1,sizeof(latin1)-1,
 			GUI_COLOR_WHITE,GUI_COLOR_TRANSPARENT
 		)==0,"font draws Latin-1 Supplement glyphs");
-		check(gui_canvas_get_pixel(&canvas,0,1,&pixel)==0&&pixel.alpha==255,
-			"Latin-1 glyph rasterization is visible");
+		check(canvas_has_alpha(&canvas),"Latin-1 glyph rasterization is visible");
 	}
 	errno=0;
 	check(gui_utf8_decode("\xc0\x80",2,&used,&code)<0&&errno==EILSEQ,

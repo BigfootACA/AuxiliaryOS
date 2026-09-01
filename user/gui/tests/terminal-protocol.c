@@ -7,6 +7,24 @@
 
 static unsigned failures;
 
+static int terminal_test_glyph(
+	const gui_font*font,uint32_t code,uint8_t*rows,size_t row_count
+){
+	static const uint8_t visible[7]={0x70,0x88,0x88,0xf8,0x88,0x88,0x88};
+	(void)font;
+	if(!rows||row_count<sizeof(visible)){errno=ENOSPC;return -1;}
+	for(size_t index=0;index<sizeof(visible);index++)rows[index]=code==' '?0:visible[index];
+	return 0;
+}
+
+static const gui_font terminal_test_font={
+	.glyph_width=5,
+	.glyph_height=7,
+	.advance=6,
+	.line_gap=2,
+	.glyph=terminal_test_glyph,
+};
+
 typedef struct terminal_scrollback_log terminal_scrollback_log;
 typedef struct terminal_response_log terminal_response_log;
 
@@ -227,7 +245,7 @@ static void test_osc_palette(void){
 	view.columns=view.rows=1,view.row_origin=view.cursor_column=view.cursor_row=0;
 	view.scroll_top=0,view.scroll_bottom=1,view.cursor_visible=false;
 	memset(pixels,0,sizeof(pixels));
-	check(gui_terminal_draw(&canvas,&view,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+	check(gui_terminal_draw(&canvas,&view,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
 		canvas_contains_color(&canvas,custom),
 		"palette-aware rendering updates indexed scrollback copies without rewriting them");
 	check(gui_terminal_feed(
@@ -570,7 +588,7 @@ static void test_combining_rendering(void){
 		"combining-mark rendering fixture initializes");
 	gui_terminal_set_cursor_visible(&terminal,false);
 	check(gui_terminal_draw(
-		&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin()
+		&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font
 	)==0&&gui_canvas_get_pixel(&canvas,2,1,&pixel)==0&&
 		color_equal(pixel,terminal.default_foreground),
 		"a common combining mark is overlaid at the base glyph origin");
@@ -665,7 +683,7 @@ static void test_sgr_rendering(void){
 	gui_terminal_cell cell;
 	gui_terminal terminal;
 	gui_canvas normal,styled;
-	const gui_font*font=gui_font_builtin();
+	const gui_font*font=&terminal_test_font;
 	gui_color dim=gui_theme_blend(GUI_COLOR_BLACK,GUI_COLOR(229,229,229,255),128);
 	check(gui_terminal_init(&terminal,&cell,1,1,1)==0,
 		"SGR rendering fixture initializes");
@@ -752,7 +770,7 @@ static void test_special_graphics_rendering(void){
 		"DEC line-rendering fixture initializes");
 	gui_terminal_set_cursor_visible(&terminal,false);
 	check(gui_terminal_draw(
-		&canvas,&terminal,&(gui_rect){0,0,18,9},gui_font_builtin()
+		&canvas,&terminal,&(gui_rect){0,0,18,9},&terminal_test_font
 	)==0,"DEC line-drawing cells render successfully");
 	check(gui_canvas_get_pixel(&canvas,5,4,&pixel)==0&&color_equal(pixel,foreground)&&
 		gui_canvas_get_pixel(&canvas,6,4,&pixel)==0&&color_equal(pixel,foreground)&&
@@ -779,16 +797,16 @@ static void test_reverse_video(void){
 	check(gui_terminal_take_damage(&terminal,NULL,NULL)&&
 		gui_terminal_feed(&terminal,"\033[?5h",sizeof("\033[?5h")-1)==0&&
 		terminal.reverse_video&&gui_terminal_take_damage(&terminal,NULL,NULL)&&
-		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
 		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
 		"DECSCNM reverses existing cell and frame colors and damages the screen");
 	check(gui_terminal_feed(&terminal,"\033[7m ",sizeof("\033[7m ")-1)==0&&
 		gui_terminal_set_cursor(&terminal,0,0)==0&&
-		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
 		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_background),
 		"cell inverse and global reverse video cancel rather than swapping twice");
 	gui_terminal_set_cursor_visible(&terminal,true);
-	check(gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},gui_font_builtin())==0&&
+	check(gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
 		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
 		"the cursor remains visible by reversing an already inverted cell");
 	check(gui_terminal_feed(&terminal,"\033[?5l",sizeof("\033[?5l")-1)==0&&

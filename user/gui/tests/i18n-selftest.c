@@ -16,7 +16,9 @@ static void check(bool condition,const char*message){
 
 int main(void){
 	const gui_font*font;
-	uint8_t rows[8];
+	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
+	gui_font_raster raster;
+	int raster_result;
 	bool pixels=false;
 	(void)gui_i18n_set_locale("en");
 	check(!strcmp(gui_i18n_get_locale(),"en"),"English locale is selected");
@@ -27,9 +29,11 @@ int main(void){
 	font=gui_font_i18n();
 	check(font!=gui_font_builtin()&&!strcmp(gui_i18n_tr("Files"),"文件"),
 		"Chinese selects the CJK canvas font and translated catalog text");
-	check(font->glyph(font,0x6587,rows,sizeof(rows))==0,
+	raster_result=gui_font_rasterize(font,0x6587,&raster,storage,sizeof(storage));
+	check(raster_result==0,
 		"CJK canvas font resolves a catalog glyph");
-	for(size_t row=0;row<sizeof(rows);row++)if(rows[row])pixels=true;
+	if(raster_result==0)for(size_t index=0;index<raster.stride*raster.height;index++)
+		if(raster.coverage[index])pixels=true;
 	check(pixels,"resolved CJK canvas glyph contains visible pixels");
 	check(!gui_i18n_set_locale("zh-CN"),"selecting the current locale is stable");
 	return failures?1:0;
