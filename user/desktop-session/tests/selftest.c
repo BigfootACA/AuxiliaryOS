@@ -9,8 +9,9 @@
 #include<sys/window.h>
 #include<sys/wait.h>
 
+#define SESSION_MANY_DISPLAYS 32U
 #define SESSION_MOCK_CHILDREN \
-	(WINDOW_DEVICE_MAX*DESKTOP_SESSION_SERVICE_TYPE_COUNT+1U)
+	(SESSION_MANY_DISPLAYS*DESKTOP_SESSION_SERVICE_TYPE_COUNT+1U)
 #define SESSION_MANY_INPUTS 64U
 #define SESSION_MOCK_ARGUMENTS (32U+2U*SESSION_MANY_INPUTS)
 #define SESSION_MOCK_TEXT_CAPACITY 128U
@@ -287,11 +288,11 @@ static void test_options(void){
 			"session parser rejects input bound to a disabled display");
 	}
 	{
-		static char displays[WINDOW_DEVICE_MAX][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
-		static char*many[2U*WINDOW_DEVICE_MAX+2U];
+		static char displays[SESSION_MANY_DISPLAYS][DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+		static char*many[2U*SESSION_MANY_DISPLAYS+2U];
 		size_t argc=1;
 		many[0]=(char*)"desktop-session";
-		for(size_t index=0;index<WINDOW_DEVICE_MAX;index++){
+		for(size_t index=0;index<SESSION_MANY_DISPLAYS;index++){
 			(void)snprintf(displays[index],sizeof(displays[index]),"%zu",index);
 			many[argc++]=(char*)"--display";
 			many[argc++]=displays[index];
@@ -299,9 +300,9 @@ static void test_options(void){
 		many[argc]=NULL;
 		reset_options(&options);
 		check(desktop_session_options_parse((int)argc,many,&options)==0&&
-			options.display_count==WINDOW_DEVICE_MAX&&
+			options.display_count==SESSION_MANY_DISPLAYS&&
 			options.display_capacity>=options.display_count&&
-			options.displays[WINDOW_DEVICE_MAX-1U].id==WINDOW_DEVICE_MAX-1U,
+			options.displays[SESSION_MANY_DISPLAYS-1U].id==SESSION_MANY_DISPLAYS-1U,
 			"session parser dynamically stores 32 displays");
 	}
 	{
@@ -430,7 +431,7 @@ static void test_argv_and_optional_service(void){
 	stop_session();
 	reset_options(&options);
 	options.once=true,options.no_notifications=true,options.no_assistive=true;
-	for(size_t index=0;index<WINDOW_DEVICE_MAX;index++){
+	for(size_t index=0;index<SESSION_MANY_DISPLAYS;index++){
 		char display[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 		(void)snprintf(display,sizeof(display),"%zu",index);
 		check(add_fixture_display(&options,display,(unsigned)index)==0,
@@ -445,10 +446,10 @@ static void test_argv_and_optional_service(void){
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
-		mock.spawn_count==WINDOW_DEVICE_MAX*2U&&
+		mock.spawn_count==SESSION_MANY_DISPLAYS*2U&&
 		mock.argument_counts[1]==14U+2U*SESSION_MANY_INPUTS&&
-		mock.argument_counts[WINDOW_DEVICE_MAX*2U-1U]==14U&&
-		!strcmp(mock.arguments[WINDOW_DEVICE_MAX*2U-1U][4],"/tmp/wm.sock.31"),
+		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==14U&&
+		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/tmp/wm.sock.31"),
 		"only the primary display receives the dynamically sized unbound input vector");
 	stop_session();
 }

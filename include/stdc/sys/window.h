@@ -12,7 +12,6 @@
 #include<sys/ioctl.h>
 
 #define WINDOW_ABI_VERSION 2U
-#define WINDOW_DEVICE_MAX  32U
 #define WINDOW_OUTPUT_INDEX_MAX UINT32_C(0xfffffffe)
 #define WINDOW_TITLE_MAX 64U
 #define WINDOW_EVENT_TITLE_MAX 48U

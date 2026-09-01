@@ -16,7 +16,7 @@
 #include<kernel/core/spinlock.h>
 #include"device-private.h"
 
-#define WINDOW_DEVICE_INITIAL_CAPACITY WINDOW_DEVICE_MAX
+#define WINDOW_DEVICE_INITIAL_CAPACITY 32U
 #define WINDOW_DEVICE_RESERVED ((window_device*)(uintptr_t)1)
 
 static spinlock window_device_registry_lock=spinlock_initiator;

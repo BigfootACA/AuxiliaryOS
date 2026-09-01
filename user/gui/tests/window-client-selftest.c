@@ -7,6 +7,8 @@
 #include<string.h>
 #include<sys/mman.h>
 
+#define WINDOW_CLIENT_HIGH_OUTPUT_INDEX 49U
+
 typedef struct window_mock window_mock;
 
 struct window_mock{
@@ -270,7 +272,7 @@ static int mock_ioctl(
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY,
-				.output_index=WINDOW_DEVICE_MAX+17U,
+				.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 				.width=1920,
 				.height=1080,
@@ -466,10 +468,10 @@ static void test_open_create(gui_window_client*client){
 	errno=0;
 	check(gui_window_client_open(client,UINT32_MAX,true)<0&&errno==ERANGE&&!mock.open_count,
 		"window client reserves the all-ones output index as an internal sentinel");
-	check(gui_window_client_open(client,WINDOW_DEVICE_MAX+17U,true)==0&&mock.open_count==1&&
+	check(gui_window_client_open(client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX,true)==0&&mock.open_count==1&&
 		!strcmp(mock.path,"/dev/window49")&&(mock.open_flags&O_NONBLOCK)&&
-		client->caps_valid&&client->caps.output_index==WINDOW_DEVICE_MAX+17U,
-		"window client opens a nonblocking output beyond the legacy registry size and validates capabilities");
+		client->caps_valid&&client->caps.output_index==WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
+		"window client opens a nonblocking high-index output and validates capabilities");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&
 		client->created&&client->info_valid&&client->info.width==16,
 		"window client creates a surface and caches authoritative info");
