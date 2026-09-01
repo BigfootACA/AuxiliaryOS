@@ -13,8 +13,8 @@ typedef struct display_layer_snapshot{
 	bool dirty_valid;
 }display_layer_snapshot;
 
-static display_client*display_clients[DISPLAY_MAX_CLIENTS];
-static size_t display_client_count;
+static display_client*display_clients;
+static display_client*display_clients_tail;
 static spinlock display_client_lock=spinlock_initiator;
 
 int display_client_register(display_client*client){
@@ -23,9 +23,12 @@ int display_client_register(display_client*client){
 	if(unlikely(!client||!client->added))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&display_client_lock);
 	if(unlikely(client->registered))r=EALREADY;
-	else if(unlikely(display_client_count>=DISPLAY_MAX_CLIENTS))r=ENOSPC;
 	else{
-		display_clients[display_client_count++]=client;
+		client->next=NULL;
+		client->previous=display_clients_tail;
+		if(display_clients_tail)display_clients_tail->next=client;
+		else display_clients=client;
+		display_clients_tail=client;
 		client->registered=true;
 	}
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
@@ -33,35 +36,33 @@ int display_client_register(display_client*client){
 }
 
 static void display_clients_notify(device*dev){
-	display_client*clients[DISPLAY_MAX_CLIENTS];
-	size_t count;
+	display_client*client,*first,*last;
 	uintn_t flags;
 	flags=spinlock_lock_irqsave(&display_client_lock);
-	count=display_client_count;
-	memcpy(clients,display_clients,count*sizeof(*clients));
+	first=display_clients,last=display_clients_tail;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
-	for(size_t i=0;i<count;i++){
-		int r=clients[i]->added(dev);
+	for(client=first;client;client=client->next){
+		int r=client->added(dev);
 		if(r&&r!=EALREADY&&r!=ENODEV)
 			dev_warn(dev,"display client attach failed: %s",strerror(r));
+		if(client==last)break;
 	}
 }
 
 static int display_clients_remove(device*dev){
-	display_client*clients[DISPLAY_MAX_CLIENTS];
-	size_t count;
+	display_client*client,*first,*last;
 	uintn_t flags;
 	int r;
 	flags=spinlock_lock_irqsave(&display_client_lock);
-	count=display_client_count;
-	memcpy(clients,display_clients,count*sizeof(*clients));
+	first=display_clients,last=display_clients_tail;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
-	for(size_t i=count;i>0;i--){
-		display_client*client=clients[i-1U];
-		if(!client->removed)continue;
-		r=client->removed(dev);
-		if(r==ENODEV||r==ENOENT)r=0;
-		if(r)return r;
+	for(client=last;client;client=client->previous){
+		if(client->removed){
+			r=client->removed(dev);
+			if(r==ENODEV||r==ENOENT)r=0;
+			if(r)return r;
+		}
+		if(client==first)break;
 	}
 	return 0;
 }

@@ -52,7 +52,6 @@ typedef void(*display_layer_storage_changed_fn)(
 	display_layer*layer,const void*owner
 );
 
-#define DISPLAY_MAX_CLIENTS 16
 #define DISPLAY_LAYER_ID_AUTO UINT32_MAX
 
 #if \
@@ -148,6 +147,8 @@ struct display_driver{
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
+	display_client*next;
+	display_client*previous;
 	bool registered;
 };
 #define HAVE_display_client
