@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system.h"
+#include"input-options.h"
 #include"output-list.h"
 #include<errno.h>
 #include<fcntl.h>
@@ -14,7 +15,6 @@
 #include<unistd.h>
 
 typedef struct desktop_shell_options desktop_shell_options;
-typedef struct desktop_shell_input_option desktop_shell_input_option;
 typedef struct desktop_shell_poll_entry desktop_shell_poll_entry;
 
 typedef struct desktop_shell_dirent64{
@@ -26,25 +26,19 @@ typedef struct desktop_shell_dirent64{
 }desktop_shell_dirent64;
 
 #define DESKTOP_SHELL_DIRECTORY_BUFFER 4096U
+#define DESKTOP_SHELL_INPUT_INITIAL_CAPACITY 8U
 
 enum desktop_shell_poll_kind{
 	DESKTOP_SHELL_POLL_DISPLAY,
 	DESKTOP_SHELL_POLL_INPUT,
 };
 
-struct desktop_shell_input_option{
-	const char*path;
-	unsigned output;
-	bool output_selected;
-};
-
 struct desktop_shell_options{
 	gui_desktop_shell_mode mode;
 	gui_desktop_shell_theme theme;
 	desktop_shell_output_list displays;
-	desktop_shell_input_option inputs[DESKTOP_SHELL_MAX_INPUTS];
+	desktop_shell_input_specs inputs;
 	gui_desktop_shell_app*apps;
-	size_t input_count;
 	size_t app_count;
 	size_t app_capacity;
 	bool discover_inputs;
@@ -59,7 +53,7 @@ struct desktop_shell_poll_entry{
 static volatile int desktop_shell_stopping;
 static desktop_shell_options desktop_shell_main_options;
 static desktop_shell_display*desktop_shell_main_displays;
-static desktop_shell_input_device desktop_shell_main_inputs[DESKTOP_SHELL_MAX_INPUTS];
+static desktop_shell_input_device*desktop_shell_main_inputs;
 
 static void desktop_shell_signal(int signal_number){
 	(void)signal_number;
@@ -129,6 +123,7 @@ static int desktop_shell_reserve_apps(desktop_shell_options*options,size_t requi
 static void desktop_shell_options_destroy(desktop_shell_options*options){
 	if(!options)return;
 	desktop_shell_output_list_destroy(&options->displays);
+	desktop_shell_input_specs_clear(&options->inputs);
 	free(options->apps);
 	*options=(desktop_shell_options){0};
 }
@@ -161,7 +156,7 @@ static int desktop_shell_parse_input_display(
 	char output_text[16];
 	size_t length;
 	unsigned output;
-	if(!text||options->input_count>=DESKTOP_SHELL_MAX_INPUTS)return -1;
+	if(!options||!text)return -1;
 	separator=strchr(text,':');
 	if(!separator||separator==text||!separator[1])return -1;
 	length=(size_t)(separator-text);
@@ -170,12 +165,7 @@ static int desktop_shell_parse_input_display(
 	if(desktop_shell_parse_unsigned(
 		output_text,WINDOW_OUTPUT_INDEX_MAX,&output
 	)<0)return -1;
-	options->inputs[options->input_count++]=(desktop_shell_input_option){
-		.path=separator+1,
-		.output=output,
-		.output_selected=true,
-	};
-	return 0;
+	return desktop_shell_input_specs_add(&options->inputs,separator+1,output,true);
 }
 
 static int desktop_shell_parse_options(
@@ -214,8 +204,7 @@ static int desktop_shell_parse_options(
 		break;
 	}
 	case 'i':
-		if(options->input_count>=DESKTOP_SHELL_MAX_INPUTS)return -1;
-		options->inputs[options->input_count++]=(desktop_shell_input_option){.path=optarg};
+		if(desktop_shell_input_specs_add(&options->inputs,optarg,0,false)<0)return -1;
 		break;
 	case DESKTOP_SHELL_OPT_INPUT_DISPLAY:
 		if(desktop_shell_parse_input_display(options,optarg)<0)return -1;
@@ -360,54 +349,137 @@ static void desktop_shell_close_inputs(
 	for(size_t index=0;index<count;index++)desktop_shell_input_close(&inputs[index]);
 }
 
+static int desktop_shell_input_array_reserve(
+	desktop_shell_input_device**inputs,size_t*capacity,size_t required
+){
+	desktop_shell_input_device*next;
+	size_t next_capacity;
+	if(required<=*capacity)return 0;
+	next_capacity=*capacity?:DESKTOP_SHELL_INPUT_INITIAL_CAPACITY;
+	while(next_capacity<required){
+		if(next_capacity>SIZE_MAX/2U){next_capacity=required;break;}
+		next_capacity*=2U;
+	}
+	if(next_capacity>SIZE_MAX/sizeof(*next)){errno=EOVERFLOW;return -1;}
+	if(!(next=realloc(*inputs,next_capacity*sizeof(*next))))return -1;
+	*inputs=next,*capacity=next_capacity;
+	return 0;
+}
+
+static bool desktop_shell_input_event_name(const char*name){
+	if(!name||strncmp(name,"event",5)||!name[5])return false;
+	for(name+=5;*name;name++)if(*name<'0'||*name>'9')return false;
+	return true;
+}
+
+static size_t desktop_shell_input_target(
+	const desktop_shell_input_spec*spec,desktop_shell_display*displays,
+	size_t display_count
+){
+	for(size_t index=0;index<display_count;index++)if(displays[index].active&&
+		(!spec||!spec->output_bound||displays[index].output==spec->output))return index;
+	return SIZE_MAX;
+}
+
+static int desktop_shell_open_input_candidate(
+	desktop_shell_input_device**inputs,size_t*count,size_t*capacity,
+	const char*path,size_t display_index,desktop_shell_display*display
+){
+	if(*count==SIZE_MAX){errno=EOVERFLOW;return -1;}
+	if(desktop_shell_input_array_reserve(inputs,capacity,*count+1U)<0)return -1;
+	if(desktop_shell_input_open(
+		&(*inputs)[*count],path,display->shell.width,display->shell.height
+	)<0)return 1;
+	(*inputs)[*count].display_index=display_index;
+	(*count)++;
+	return 0;
+}
+
+static int desktop_shell_discover_inputs(
+	desktop_shell_input_device**inputs,size_t*count,size_t*capacity,
+	desktop_shell_display*displays,size_t display_count
+){
+	uint8_t buffer[DESKTOP_SHELL_DIRECTORY_BUFFER];
+	size_t target=desktop_shell_input_target(NULL,displays,display_count);
+	ssize_t length;
+	int fd,saved=0;
+	if(target==SIZE_MAX)return 0;
+	if((fd=open("/dev/input",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
+		if(errno==ENOENT||errno==ENODEV)return 0;
+		return -1;
+	}
+	for(;;){
+		do length=getdents64(fd,buffer,sizeof(buffer));while(length<0&&errno==EINTR);
+		if(length<=0)break;
+		for(size_t offset=0;offset<(size_t)length;){
+			desktop_shell_dirent64*entry=(void*)(buffer+offset);
+			size_t minimum=offsetof(desktop_shell_dirent64,name)+1U;
+			size_t remaining=(size_t)length-offset,name_space;
+			char path[DESKTOP_SHELL_DIRECTORY_BUFFER];
+			int opened,written;
+			if(remaining<minimum||entry->record_length<minimum||entry->record_length>remaining){
+				saved=EIO;
+				goto out;
+			}
+			name_space=entry->record_length-offsetof(desktop_shell_dirent64,name);
+			if(!memchr(entry->name,'\0',name_space)){
+				saved=EIO;
+				goto out;
+			}
+			offset+=entry->record_length;
+			if(!desktop_shell_input_event_name(entry->name))continue;
+			written=snprintf(path,sizeof(path),"/dev/input/%s",entry->name);
+			if(written<0||(size_t)written>=sizeof(path))continue;
+			opened=desktop_shell_open_input_candidate(
+				inputs,count,capacity,path,target,&displays[target]
+			);
+			if(opened<0){saved=errno;goto out;}
+			if(opened>0&&errno!=ENOENT)
+				fprintf(stderr,"desktop-shell: %s: %s\n",path,strerror(errno));
+		}
+	}
+	if(length<0)saved=errno;
+out:
+	if(close(fd)<0&&!saved)saved=errno;
+	if(saved){errno=saved;return -1;}
+	return 0;
+}
+
 static int desktop_shell_open_inputs(
-	const desktop_shell_options*options,desktop_shell_input_device*inputs,
+	const desktop_shell_options*options,desktop_shell_input_device**result,
 	size_t*input_count,desktop_shell_display*displays,size_t display_count
 ){
-	char paths[DESKTOP_SHELL_MAX_INPUTS][32];
-	size_t candidate_count=options->input_count,count=0;
-	if(!candidate_count&&options->discover_inputs)
-		for(unsigned index=0;index<DESKTOP_SHELL_MAX_INPUTS;index++){
-			(void)snprintf(paths[index],sizeof(paths[index]),"/dev/input/event%u",index);
-			candidate_count++;
-		}
-	for(size_t index=0;index<candidate_count;index++){
-		const char*path=options->input_count?options->inputs[index].path:paths[index];
-		unsigned requested=options->input_count?options->inputs[index].output:0;
-		size_t target=SIZE_MAX;
-		if(options->input_count&&options->inputs[index].output_selected){
-			for(size_t display=0;display<display_count;display++)if(
-				displays[display].active&&displays[display].output==requested
-			){
-				target=display;
-				break;
-			}
-		}else{
-			for(size_t display=0;display<display_count;display++)if(displays[display].active){
-				target=display;
-				break;
-			}
-		}
+	desktop_shell_input_device*inputs=NULL;
+	size_t capacity=0,count=0;
+	int saved;
+	if(result)*result=NULL;
+	if(!options||!result||!input_count||!displays){errno=EINVAL;return -1;}
+	for(size_t index=0;index<options->inputs.count;index++){
+		const desktop_shell_input_spec*spec=&options->inputs.items[index];
+		size_t target=desktop_shell_input_target(spec,displays,display_count);
+		int opened;
 		if(target==SIZE_MAX){
-			if(options->input_count&&options->inputs[index].output_selected){
-				desktop_shell_close_inputs(inputs,count);
-				errno=ENODEV;
-				return -1;
-			}
+			if(spec->output_bound){errno=ENODEV;goto fail;}
 			continue;
 		}
-		if(desktop_shell_input_open(
-			&inputs[count],path,displays[target].shell.width,displays[target].shell.height
-		)<0){
-			if(options->input_count||errno!=ENOENT)
-				fprintf(stderr,"desktop-shell: %s: %s\n",path,strerror(errno));
-			continue;
-		}
-		inputs[count].display_index=target;
-		count++;
+		opened=desktop_shell_open_input_candidate(
+			&inputs,&count,&capacity,spec->path,target,&displays[target]
+		);
+		if(opened<0)goto fail;
+		if(opened>0)fprintf(stderr,"desktop-shell: %s: %s\n",spec->path,strerror(errno));
 	}
+	if(!options->inputs.count&&options->discover_inputs&&desktop_shell_discover_inputs(
+		&inputs,&count,&capacity,displays,display_count
+	)<0)goto fail;
+	*result=inputs;
 	*input_count=count;
 	return 0;
+fail:
+	saved=errno;
+	desktop_shell_close_inputs(inputs,count);
+	free(inputs);
+	errno=saved;
+	return -1;
 }
 
 static desktop_shell_display*desktop_shell_primary_display(
@@ -535,7 +607,6 @@ static int desktop_shell_run(
 int main(int argc,char**argv){
 	size_t display_count=0,input_count=0;
 	int result,saved;
-	memset(desktop_shell_main_inputs,0,sizeof(desktop_shell_main_inputs));
 	result=desktop_shell_parse_options(argc,argv,&desktop_shell_main_options);
 	if(result>0){desktop_shell_options_destroy(&desktop_shell_main_options);return 0;}
 	if(result<0){
@@ -561,7 +632,7 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(desktop_shell_open_inputs(
-		&desktop_shell_main_options,desktop_shell_main_inputs,&input_count,
+		&desktop_shell_main_options,&desktop_shell_main_inputs,&input_count,
 		desktop_shell_main_displays,display_count
 	)<0){
 		saved=errno;
@@ -580,6 +651,8 @@ int main(int argc,char**argv){
 	);
 	saved=errno;
 	desktop_shell_close_inputs(desktop_shell_main_inputs,input_count);
+	free(desktop_shell_main_inputs);
+	desktop_shell_main_inputs=NULL;
 	desktop_shell_close_displays(desktop_shell_main_displays,display_count);
 	free(desktop_shell_main_displays);
 	desktop_shell_main_displays=NULL;

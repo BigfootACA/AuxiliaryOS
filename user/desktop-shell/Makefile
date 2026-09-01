@@ -146,6 +146,7 @@ desktop-shell-wallpaper-selftest: \
 .PHONY: desktop-shell-wallpaper-selftest
 
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
+target-user-desktop-shell-generic += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell-generic += $(O)/user/desktop-shell/output-list.c.o
 target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
 target-user-desktop-shell-generic += $(O)/user/gui/builtin.a
