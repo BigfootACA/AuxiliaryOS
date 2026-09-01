@@ -73,30 +73,10 @@ static bool aux_lv_font_is_stock(const lv_font_t*font){
 	return false;
 }
 
-static bool aux_lv_obj_is_textarea(const lv_obj_t*obj){
-#if LV_USE_TEXTAREA
-	return obj&&lv_obj_check_type(obj,&lv_textarea_class);
-#else
-	(void)obj;
-	return false;
-#endif
-}
-
-static bool aux_lv_tree_has_textarea(lv_obj_t*obj){
-	uint32_t index,count;
-	if(!obj)return false;
-	if(aux_lv_obj_is_textarea(obj))return true;
-	count=lv_obj_get_child_count(obj);
-	for(index=0;index<count;index++)
-		if(aux_lv_tree_has_textarea(lv_obj_get_child(obj,index)))return true;
-	return false;
-}
-
 static void aux_lv_fonts_apply_obj(lv_obj_t*obj){
 	uint32_t index,count;
 	const lv_font_t*font;
 	if(!obj)return;
-	if(aux_lv_obj_is_textarea(obj))return;
 	font=lv_obj_get_style_text_font(obj,0);
 	if(aux_lv_font_is_stock(font))lv_obj_set_style_text_font(obj,aux_lv_font_normal(),0);
 	count=lv_obj_get_child_count(obj);
@@ -107,29 +87,18 @@ void aux_lv_fonts_apply(lv_display_t*display){
 	lv_theme_t*theme;
 	const lv_font_t*font;
 	lv_obj_t*screen;
-	bool has_textarea;
 	if(!display)return;
 	if(aux_lv_fonts_init()<0)return;
 	aux_lv_fonts_bind_cjk_fallback();
 	font=aux_lv_font_normal();
 	theme=lv_display_get_theme(display);
 	screen=lv_display_get_screen_active(display);
-	has_textarea=aux_lv_tree_has_textarea(screen)||
-		aux_lv_tree_has_textarea(lv_display_get_layer_top(display))||
-		aux_lv_tree_has_textarea(lv_display_get_layer_sys(display));
 #if LV_USE_THEME_DEFAULT
-	/*
-	 * Re-init bakes the FreeType face into every class style, including textarea.
-	 * That path hangs (1011). Skip the rebake when a textarea already exists
-	 * and only patch individual non-textarea widgets.
-	 */
-	if(!has_textarea){
-		lv_color_t primary=theme?theme->color_primary:lv_palette_main(LV_PALETTE_BLUE);
-		lv_color_t secondary=theme?theme->color_secondary:lv_palette_main(LV_PALETTE_GREY);
-		bool dark=theme?(theme->flags&1U)!=0:true;
-		(void)lv_theme_default_init(display,primary,secondary,dark,font);
-		theme=lv_display_get_theme(display);
-	}
+	lv_color_t primary=theme?theme->color_primary:lv_palette_main(LV_PALETTE_BLUE);
+	lv_color_t secondary=theme?theme->color_secondary:lv_palette_main(LV_PALETTE_GREY);
+	bool dark=theme?(theme->flags&1U)!=0:true;
+	(void)lv_theme_default_init(display,primary,secondary,dark,font);
+	theme=lv_display_get_theme(display);
 #endif
 	if(theme){
 		theme->font_small=aux_lv_font_small();
@@ -180,8 +149,9 @@ const lv_font_t*aux_lv_font_large(void){
 void aux_lv_label_setup_ttf(
 	lv_obj_t*label,const lv_font_t*font,int32_t width,const char*text
 ){
-	(void)font;
 	if(!label)return;
+	if(!font)font=aux_lv_font_normal();
+	lv_obj_set_style_text_font(label,font,0);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_CLIP);
 	if(width>0)lv_obj_set_width(label,width);
 	lv_label_set_text(label,text?text:"");
@@ -193,8 +163,10 @@ void aux_lv_list_button_use_ttf(lv_obj_t*button){
 	count=lv_obj_get_child_count(button);
 	for(index=0;index<count;index++){
 		lv_obj_t*child=lv_obj_get_child(button,index);
-		if(child&&lv_obj_check_type(child,&lv_label_class))
+		if(child&&lv_obj_check_type(child,&lv_label_class)){
+			lv_obj_set_style_text_font(child,aux_lv_font_normal(),0);
 			lv_label_set_long_mode(child,LV_LABEL_LONG_CLIP);
+		}
 	}
 }
 

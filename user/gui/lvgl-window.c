@@ -524,12 +524,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		);
 	}
 	if(options->start_hidden)aux_lv_window_set_refresh(window,false);
-	/*
-	 * Load faces only. Applying the dynamic font theme here makes later
-	 * `lv_textarea_create` / `set_text` hang (1011). Callers apply after
-	 * the first unscii present, and skip textarea widgets.
-	 */
-	(void)aux_lv_fonts_init();
+	aux_lv_fonts_apply(window->display);
 
 	if(!options->no_input){
 		window->pointer=lv_indev_create();

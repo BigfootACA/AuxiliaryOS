@@ -1247,27 +1247,9 @@ static int shell_present_launcher(aux_lv_window*window){
 }
 
 static int shell_present_blit(aux_lv_window*window){
-	lv_obj_t*screen,*root;
-	gui_window_client*client;
-	struct window_ioctl_info info;
-	uint32_t*pixels;
 	if(!window)return 0;
 	if(window==shell_main.window&&shell_main.ui_mode!=SHELL_MODE_MOBILE)
 		return shell_present_desktop_chrome(false);
-	client=aux_lv_window_client(window);
-	screen=(lv_obj_t*)aux_lv_window_screen(window);
-	root=screen;
-	if(window==shell_main.window){
-		if(shell_main.desktop_top)root=shell_main.desktop_top;
-		else if(shell_main.mobile_status)root=shell_main.mobile_status;
-	}else if(window==shell_main.launcher_window&&shell_main.launcher)
-		root=shell_main.launcher;
-	pixels=(uint32_t*)gui_window_client_pixels(client);
-	if(pixels&&root&&gui_window_client_get_info(client,&info)==0&&info.width&&info.height){
-		aux_lv_blit_ttf_obj_tree(pixels,info.width,info.height,root);
-		if(window==shell_main.window&&shell_main.ui_mode!=SHELL_MODE_MOBILE)
-			shell_blit_task_titles(pixels,info.width,info.height);
-	}
 	if(aux_lv_window_present(window)<0)return -1;
 	return shell_publish_accessibility(&shell_main);
 }
@@ -1280,10 +1262,9 @@ static void shell_stock_refresh(aux_lv_window*window){
 	aux_lv_window_set_refresh(window,false);
 }
 
-/* TinyTTF on the 1024x768 shell tree hangs lv_timer_handler / lv_refr_now. Keep stock faces. */
-
 static void shell_apply_display_fonts(lv_obj_t*screen){
-	(void)screen;
+	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
+	if(display)aux_lv_fonts_apply(display);
 }
 
 /* Build-time image overlay (sibling of search, IGNORE_LAYOUT). TTF labels as

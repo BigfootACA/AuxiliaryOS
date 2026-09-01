@@ -6,11 +6,51 @@
 #include<lvgl.h>
 
 static unsigned failures;
+static unsigned flushes;
+static uint32_t pixels[160*80];
 
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map){
+	(void)area;
+	(void)map;
+	flushes++;
+	lv_display_flush_ready(display);
+}
+
+static void test_widget_rendering(void){
+	lv_display_t*display=lv_display_create(160,80);
+	lv_obj_t*screen,*label,*textarea,*button,*button_label;
+	check(display!=NULL,"FreeType widget test creates a display");
+	if(!display)return;
+	lv_display_set_color_format(display,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_DIRECT);
+	lv_display_set_flush_cb(display,flush_display);
+	aux_lv_fonts_apply(display);
+	screen=lv_display_get_screen_active(display);
+	label=lv_label_create(screen);
+	aux_lv_label_setup_ttf(label,aux_lv_font_large(),120,"FreeType 2");
+	check(lv_obj_get_style_text_font(label,0)==aux_lv_font_large(),
+		"label helper binds the requested FreeType face");
+	textarea=lv_textarea_create(screen);
+	lv_obj_set_size(textarea,120,32);
+	lv_obj_align(textarea,LV_ALIGN_BOTTOM_LEFT,0,0);
+	lv_textarea_set_text(textarea,"input");
+	check(lv_obj_get_style_text_font(textarea,0)==aux_lv_font_normal(),
+		"textarea inherits the FreeType theme face");
+	button=lv_button_create(screen);
+	button_label=lv_label_create(button);
+	lv_label_set_text(button_label,"button");
+	aux_lv_list_button_use_ttf(button);
+	check(lv_obj_get_style_text_font(button_label,0)==aux_lv_font_normal(),
+		"list button helper binds the FreeType face");
+	lv_refr_now(display);
+	check(flushes>0,"FreeType labels and textarea render through LVGL");
+	lv_display_delete(display);
 }
 
 int main(void){
@@ -33,6 +73,7 @@ int main(void){
 			rendered++;
 		}
 	check(rendered==282,"FreeType 2 survives glyph cache eviction across three sizes");
+	test_widget_rendering();
 	if(failures){
 		printf("%u FreeType selftest failure(s)\n",failures);
 		return 1;
