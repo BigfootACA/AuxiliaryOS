@@ -19,8 +19,6 @@ extern "C"{
 #define GUI_DESKTOP_SHELL_INITIAL_APPS 24U
 #define GUI_DESKTOP_SHELL_INITIAL_TASKS 16U
 #define GUI_DESKTOP_SHELL_INITIAL_DESKTOPS 8U
-#define GUI_DESKTOP_SHELL_NAME_MAX 48U
-#define GUI_DESKTOP_SHELL_COMMAND_MAX 160U
 #define GUI_DESKTOP_SHELL_CLOCK_MAX 32U
 #define GUI_DESKTOP_SHELL_NO_INDEX SIZE_MAX
 
@@ -74,8 +72,8 @@ enum gui_desktop_shell_hit_kind{
 
 struct gui_desktop_shell_app{
 	uint32_t id;
-	char name[GUI_DESKTOP_SHELL_NAME_MAX];
-	char command[GUI_DESKTOP_SHELL_COMMAND_MAX];
+	char*name;
+	char*command;
 };
 
 struct gui_desktop_shell_task{
@@ -85,7 +83,7 @@ struct gui_desktop_shell_task{
 	int32_t owner_pid;
 	uint64_t scene_generation;
 	bool close_requested;
-	char title[GUI_DESKTOP_SHELL_NAME_MAX];
+	char*title;
 };
 
 struct gui_desktop_shell_hit{

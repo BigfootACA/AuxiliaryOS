@@ -259,6 +259,21 @@ static void test_dynamic_app_model(void){
 		"dynamic application model releases every owned array");
 }
 
+static void test_complete_app_text(void){
+	char name[192],command[384];
+	memset(name,'n',sizeof(name)-1U),name[sizeof(name)-1U]=0;
+	memset(command,'c',sizeof(command)-1U),command[sizeof(command)-1U]=0;
+	memcpy(name,"Long application ",sizeof("Long application ")-1U);
+	memcpy(command,"/bin/long-command ",sizeof("/bin/long-command ")-1U);
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	check(gui_desktop_shell_add_app(&test_shell,1,name,command)==0&&
+		!strcmp(test_shell.apps[0].name,name)&&!strcmp(test_shell.apps[0].command,command),
+		"generic application model preserves complete names and commands");
+	check(click_rect(&test_shell.layout.desktop_apps[0])==0&&
+		test_shell.task_count==1&&!strcmp(test_shell.tasks[0].title,name),
+		"launching an application preserves its complete name as the pending task title");
+}
+
 static void test_generic_launcher_pagination(void){
 	size_t page_size,first;
 	gui_desktop_shell_hit hit;
@@ -818,6 +833,7 @@ static void test_error_paths(void){
 	errno=0;
 	check(gui_desktop_shell_add_task(&test_shell,600,0,"Overflow")==-1&&
 		errno==EOVERFLOW,"task insertion rejects a wrapped task count");
+	test_shell.task_count=2;
 }
 
 static void test_input_options(void){
@@ -1034,6 +1050,7 @@ int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
 	test_dynamic_app_model();
+	test_complete_app_text();
 	test_generic_launcher_pagination();
 	test_mobile_model();
 	test_launcher_search();

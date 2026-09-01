@@ -6,6 +6,7 @@
 #include<fcntl.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
@@ -164,15 +165,17 @@ static int desktop_shell_display_default_apps(desktop_shell_display*display){
 		{7,"Image Viewer","/bin/image-viewer"},
 	};
 	for(size_t index=0;index<sizeof(apps)/sizeof(apps[0]);index++){
-		char command[GUI_DESKTOP_SHELL_COMMAND_MAX];
-		int length=snprintf(
-			command,sizeof(command),"%s --display %u",
-			apps[index].program,display->output
-		);
-		if(length<0||(size_t)length>=sizeof(command)){errno=EOVERFLOW;return -1;}
-		if(gui_desktop_shell_add_app(
-			&display->shell,apps[index].id,apps[index].name,command
+		char*command=NULL;
+		int result,saved;
+		if(asprintf(
+			&command,"%s --display %u",apps[index].program,display->output
 		)<0)return -1;
+		result=gui_desktop_shell_add_app(
+			&display->shell,apps[index].id,apps[index].name,command
+		);
+		saved=errno;
+		free(command),errno=saved;
+		if(result<0)return -1;
 	}
 	return 0;
 }

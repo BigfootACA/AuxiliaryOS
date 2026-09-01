@@ -124,27 +124,41 @@ static void desktop_shell_options_destroy(desktop_shell_options*options){
 	if(!options)return;
 	desktop_shell_output_list_destroy(&options->displays);
 	desktop_shell_input_specs_clear(&options->inputs);
+	if(options->apps)for(size_t index=0;index<options->app_count;index++){
+		free(options->apps[index].name);
+		free(options->apps[index].command);
+	}
 	free(options->apps);
 	*options=(desktop_shell_options){0};
 }
 
 static int desktop_shell_parse_app(desktop_shell_options*options,const char*text){
 	const char*separator;
-	size_t name_length,command_length;
+	char*name,*command;
+	size_t name_length;
 	gui_desktop_shell_app*app;
 	if(!options||!text){errno=EINVAL;return -1;}
 	separator=strchr(text,'=');
-	if(!separator||separator==text||!separator[1])return -1;
-	name_length=(size_t)(separator-text),command_length=strlen(separator+1);
-	if(name_length>=GUI_DESKTOP_SHELL_NAME_MAX||
-		command_length>=GUI_DESKTOP_SHELL_COMMAND_MAX)return -1;
+	if(!separator||separator==text||!separator[1]){errno=EINVAL;return -1;}
+	name_length=(size_t)(separator-text);
 	if(options->app_count>UINT32_MAX-100U){errno=EOVERFLOW;return -1;}
-	if(desktop_shell_reserve_apps(options,options->app_count+1U)<0)return -1;
+	if(!(name=strndup(text,name_length)))return -1;
+	if(!(command=strdup(separator+1))){
+		int saved=errno;
+		free(name),errno=saved;
+		return -1;
+	}
+	if(desktop_shell_reserve_apps(options,options->app_count+1U)<0){
+		int saved=errno;
+		free(name),free(command),errno=saved;
+		return -1;
+	}
 	app=&options->apps[options->app_count];
-	memset(app,0,sizeof(*app));
-	app->id=100U+(uint32_t)options->app_count;
-	memcpy(app->name,text,name_length),app->name[name_length]=0;
-	memcpy(app->command,separator+1,command_length+1);
+	*app=(gui_desktop_shell_app){
+		.id=100U+(uint32_t)options->app_count,
+		.name=name,
+		.command=command,
+	};
 	options->app_count++;
 	return 0;
 }

@@ -226,6 +226,7 @@ static void shell_adjust_task_hit(gui_desktop_shell_hit*hit,size_t removed){
 
 static int shell_remove_task_index(gui_desktop_shell*shell,size_t index){
 	if(index>=shell->task_count)return shell_error(shell,ENOENT);
+	free(shell->tasks[index].title);
 	if(index+1<shell->task_count)memmove(
 		&shell->tasks[index],&shell->tasks[index+1],
 		(shell->task_count-index-1)*sizeof(shell->tasks[0])
@@ -306,10 +307,16 @@ void gui_desktop_shell_init(gui_desktop_shell*shell){
 
 void gui_desktop_shell_destroy(gui_desktop_shell*shell){
 	if(!shell)return;
+	if(shell->apps)for(size_t index=0;index<shell->app_count;index++){
+		free(shell->apps[index].name);
+		free(shell->apps[index].command);
+	}
 	if(shell->apps!=shell->app_storage)free(shell->apps);
 	if(shell->app_frames!=shell->app_frame_storage)free(shell->app_frames);
 	if(shell->desktop_app_frames!=shell->desktop_app_frame_storage)free(shell->desktop_app_frames);
 	if(shell->launcher_matches!=shell->launcher_match_storage)free(shell->launcher_matches);
+	if(shell->tasks)for(size_t index=0;index<shell->task_count;index++)
+		free(shell->tasks[index].title);
 	free(shell->tasks);
 	free(shell->task_frames);
 	free(shell->task_close_frames);
@@ -396,13 +403,21 @@ int gui_desktop_shell_add_app(
 ){
 	gui_desktop_shell_app app={.id=id};
 	if(!shell)return shell_error(NULL,EINVAL);
+	if(!name||!name[0]||!command||!command[0])return shell_error(shell,EINVAL);
 	if(shell->app_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
 	for(size_t index=0;index<shell->app_count;index++)
 		if(shell->apps[index].id==id)return shell_error(shell,EEXIST);
-	if(shell_copy_text(app.name,sizeof(app.name),name)<0||
-		shell_copy_text(app.command,sizeof(app.command),command)<0)
-		return shell_error(shell,errno);
-	if(shell_reserve_apps(shell,shell->app_count+1U)<0)return -1;
+	if(!(app.name=strdup(name)))return shell_error(shell,errno?:ENOMEM);
+	if(!(app.command=strdup(command))){
+		int saved=errno?:ENOMEM;
+		free(app.name);
+		return shell_error(shell,saved);
+	}
+	if(shell_reserve_apps(shell,shell->app_count+1U)<0){
+		int saved=errno;
+		free(app.name),free(app.command),errno=saved;
+		return -1;
+	}
 	shell->apps[shell->app_count++]=app;
 	shell_filter_apps(shell,false);
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
@@ -434,12 +449,17 @@ int gui_desktop_shell_add_task(
 		.owner_pid=id<=INT32_MAX?(int32_t)id:0,
 	};
 	if(!shell)return shell_error(NULL,EINVAL);
+	if(!title||!title[0])return shell_error(shell,EINVAL);
 	if(shell->task_count==SIZE_MAX)return shell_error(shell,EOVERFLOW);
 	if(shell_task_index(shell,id)!=GUI_DESKTOP_SHELL_NO_INDEX)return shell_error(shell,EEXIST);
 	if(shell_desktop_index(shell,desktop_id)==GUI_DESKTOP_SHELL_NO_INDEX)
 		return shell_error(shell,ENOENT);
-	if(shell_copy_text(task.title,sizeof(task.title),title)<0)return shell_error(shell,errno);
-	if(shell_reserve_next_task(shell)<0)return -1;
+	if(!(task.title=strdup(title)))return shell_error(shell,errno?:ENOMEM);
+	if(shell_reserve_next_task(shell)<0){
+		int saved=errno;
+		free(task.title),errno=saved;
+		return -1;
+	}
 	shell->tasks[shell->task_count++]=task;
 	if(shell->width&&gui_desktop_shell_layout_update(shell)<0)return -1;
 	shell->dirty=true;
@@ -474,6 +494,7 @@ int gui_desktop_shell_update_window(
 	gui_desktop_shell*shell,const struct window_ioctl_window*window
 ){
 	gui_desktop_shell_task*task;
+	char*title=NULL;
 	size_t desktop,index;
 	uint32_t id;
 	if(!shell||!window||window->version!=WINDOW_ABI_VERSION||
@@ -496,21 +517,30 @@ int gui_desktop_shell_update_window(
 			break;
 		}
 	if(index==GUI_DESKTOP_SHELL_NO_INDEX){
-		if(shell_reserve_next_task(shell)<0)return -1;
+		if(!(title=strdup(window->title[0]?window->title:"Application")))
+			return shell_error(shell,errno?:ENOMEM);
+		if(shell_reserve_next_task(shell)<0){
+			int saved=errno;
+			free(title),errno=saved;
+			return -1;
+		}
 		id=shell_allocate_task_id(shell,window->id);
-		if(id==WINDOW_UAPI_ID_AUTO)return shell_error(shell,ENOSPC);
+		if(id==WINDOW_UAPI_ID_AUTO){free(title);return shell_error(shell,ENOSPC);}
 		index=shell->task_count++;
 		shell->tasks[index]=(gui_desktop_shell_task){.id=id};
+	}else if(window->title[0]&&!(title=strdup(window->title)))
+		return shell_error(shell,errno?:ENOMEM);
+	else if(!window->title[0]&&!shell->tasks[index].title&&
+		!(title=strdup("Application")))return shell_error(shell,errno?:ENOMEM);
+	if(title){
+		free(shell->tasks[index].title);
+		shell->tasks[index].title=title;
 	}
 	task=&shell->tasks[index];
 	task->window_id=window->id;
 	task->desktop_id=window->desktop_id;
 	task->owner_pid=window->owner_pid;
 	task->scene_generation=window->generation;
-	if(window->title[0]){
-		memset(task->title,0,sizeof(task->title));
-		strncpy(task->title,window->title,sizeof(task->title)-1);
-	}else if(!task->title[0])strcpy(task->title,"Application");
 	if(window->flags&WINDOW_STATE_FOCUSED){
 		shell->active_task=index;
 		shell->active_desktop=desktop;
