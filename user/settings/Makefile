@@ -1,6 +1,7 @@
 target-user-settings-core += $(O)/user/settings/model.c.o
 target-user-settings-core += $(O)/user/settings/backend-posix.c.o
 target-user-settings-core += $(O)/user/settings/preferences.c.o
+target-user-settings-core += $(O)/user/settings/navigation.c.o
 target-user-settings-core += $(O)/user/settings/render.c.o
 target-user-settings-core += $(O)/user/settings/input.c.o
 target-user-settings-core += $(O)/user/settings/application.c.o
@@ -14,6 +15,7 @@ target-flags-user-settings += \
 
 target-user-settings += $(O)/user/settings/lvgl-main.c.o
 target-user-settings += $(O)/user/settings/preferences.c.o
+target-user-settings += $(O)/user/settings/navigation.c.o
 target-user-settings += $(O)/user/libgui.so
 target-user-settings += $(O)/user/liblvgl.so
 

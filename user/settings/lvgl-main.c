@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"preferences.h"
+#include"navigation.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
@@ -25,6 +26,9 @@ typedef struct settings_ctx{
 	settings_pin_entry pin;
 	settings_cutout_entry cutout;
 	int32_t row_y;
+	size_t focused_row;
+	void(*focused_action)(void*user);
+	void*focused_user;
 	uint32_t window_id;
 	unsigned output;
 	bool focused;
@@ -322,6 +326,7 @@ static void settings_cutout_submit(void*user){
 static void settings_reset_rows(void){
 	settings_row_count=0;
 	settings_main.row_y=12;
+	settings_main.focused_row=SETTINGS_MENU_NO_SELECTION;
 }
 
 static void settings_add_button(
@@ -337,7 +342,82 @@ static void settings_add_button(
 	row->y=settings_main.row_y;
 	row->action=cb;
 	row->user=user;
+	if(cb&&cb==settings_main.focused_action&&user==settings_main.focused_user)
+		settings_main.focused_row=settings_row_count-1U;
 	settings_main.row_y+=32;
+}
+
+static void settings_focus_row(size_t index){
+	if(index>=settings_row_count||!settings_rows[index].action)return;
+	settings_main.focused_row=index;
+	settings_main.focused_action=settings_rows[index].action;
+	settings_main.focused_user=settings_rows[index].user;
+}
+
+static void settings_normalize_focus(void){
+	bool selectable[sizeof(settings_rows)/sizeof(settings_rows[0])]={0};
+	size_t index;
+	if(settings_main.focused_row<settings_row_count&&
+		settings_rows[settings_main.focused_row].action)return;
+	for(index=0;index<settings_row_count;index++)
+		selectable[index]=settings_rows[index].action!=NULL;
+	index=settings_menu_edge(selectable,settings_row_count,false);
+	if(index==SETTINGS_MENU_NO_SELECTION){
+		settings_main.focused_row=index;
+		settings_main.focused_action=NULL;
+		settings_main.focused_user=NULL;
+		return;
+	}
+	settings_focus_row(index);
+}
+
+static bool settings_move_focus(bool forward){
+	bool selectable[sizeof(settings_rows)/sizeof(settings_rows[0])]={0};
+	size_t index;
+	for(index=0;index<settings_row_count;index++)
+		selectable[index]=settings_rows[index].action!=NULL;
+	index=settings_menu_move(
+		selectable,settings_row_count,settings_main.focused_row,forward
+	);
+	if(index==SETTINGS_MENU_NO_SELECTION||index==settings_main.focused_row)return false;
+	settings_focus_row(index);
+	return true;
+}
+
+static bool settings_focus_edge(bool last){
+	bool selectable[sizeof(settings_rows)/sizeof(settings_rows[0])]={0};
+	size_t index;
+	for(index=0;index<settings_row_count;index++)
+		selectable[index]=settings_rows[index].action!=NULL;
+	index=settings_menu_edge(selectable,settings_row_count,last);
+	if(index==SETTINGS_MENU_NO_SELECTION||index==settings_main.focused_row)return false;
+	settings_focus_row(index);
+	return true;
+}
+
+static bool settings_activate_focus(void){
+	void(*action)(void*user);
+	void*user;
+	settings_normalize_focus();
+	if(settings_main.focused_row>=settings_row_count)return false;
+	action=settings_rows[settings_main.focused_row].action;
+	user=settings_rows[settings_main.focused_row].user;
+	if(!action)return false;
+	action(user);
+	return true;
+}
+
+static void settings_blit_focus(
+	uint32_t*fb,uint32_t width,uint32_t height,const settings_row*row
+){
+	uint32_t left=width>24U?12U:0U,right=width>24U?width-12U:width;
+	uint32_t top,bottom;
+	if(!fb||!width||!height||!row||row->y<0||(uint32_t)row->y>=height)return;
+	top=(uint32_t)row->y>4U?(uint32_t)row->y-4U:0U;
+	bottom=(uint32_t)row->y+26U;
+	if(bottom>height)bottom=height;
+	for(uint32_t y=top;y<bottom;y++)
+		for(uint32_t x=left;x<right;x++)fb[(size_t)y*width+x]=0xFF344055U;
 }
 
 static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque){
@@ -348,11 +428,15 @@ static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque
 	(void)aux_lv_fonts_init();
 	count=(size_t)width*(size_t)height;
 	for(index=0;index<count;index++)fb[index]=0xFF1E2430U;
-	for(index=0;index<settings_row_count;index++)
+	settings_normalize_focus();
+	for(index=0;index<settings_row_count;index++){
+		if(index==settings_main.focused_row)
+			settings_blit_focus(fb,width,height,&settings_rows[index]);
 		aux_lv_blit_ttf_text(
 			fb,width,height,20,settings_rows[index].y,
 			aux_lv_font_normal(),settings_rows[index].text,white
 		);
+	}
 }
 
 static bool settings_click(int32_t x,int32_t y,void*opaque){
@@ -366,6 +450,7 @@ static bool settings_click(int32_t x,int32_t y,void*opaque){
 		action=settings_rows[index].action;
 		user=settings_rows[index].user;
 		if(!action)return false;
+		settings_focus_row(index);
 		fprintf(stderr,"settings: click %d,%d row %zu\n",x,y,index);
 		action(user);
 		return true;
@@ -638,6 +723,35 @@ static bool settings_pin_key_digit(uint16_t code,unsigned*digit){
 	}
 }
 
+static int settings_menu_key(uint16_t code,int32_t value){
+	if(value!=1&&value!=2)return AUX_LV_APP_EVENT_NONE;
+	switch(code){
+	case KEY_UP:case KEY_LEFT:
+		return settings_move_focus(false)?
+			AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	case KEY_DOWN:case KEY_RIGHT:case KEY_TAB:
+		return settings_move_focus(true)?
+			AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	case KEY_HOME:case KEY_PAGEUP:
+		return settings_focus_edge(false)?
+			AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	case KEY_END:case KEY_PAGEDOWN:
+		return settings_focus_edge(true)?
+			AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	case KEY_ENTER:case KEY_KPENTER:case KEY_SPACE:
+		if(value==1&&settings_activate_focus())return AUX_LV_APP_EVENT_REDRAW;
+		return AUX_LV_APP_EVENT_NONE;
+	case KEY_ESC:
+		if(value!=1)return AUX_LV_APP_EVENT_NONE;
+		if(settings_row_count&&settings_rows[0].action==settings_back){
+			settings_back(NULL);
+			return AUX_LV_APP_EVENT_REDRAW;
+		}
+		return AUX_LV_APP_EVENT_QUIT;
+	default:return AUX_LV_APP_EVENT_NONE;
+	}
+}
+
 static int settings_event(const struct window_event*event,void*opaque){
 	unsigned digit;
 	(void)opaque;
@@ -661,10 +775,12 @@ static int settings_event(const struct window_event*event,void*opaque){
 	case WINDOW_EVENT_KEYBOARD_KEY:break;
 	default:return AUX_LV_APP_EVENT_NONE;
 	}
-	if((!settings_pin_entry_active(&settings_main.pin)&&
-		!settings_cutout_entry_active(&settings_main.cutout))||
-		event->input.input_type!=EV_KEY||!event->input.input_value)
+	if(event->input.input_type!=EV_KEY||!event->input.input_value)
 		return AUX_LV_APP_EVENT_NONE;
+	if(!settings_main.focused)return AUX_LV_APP_EVENT_NONE;
+	if(!settings_pin_entry_active(&settings_main.pin)&&
+		!settings_cutout_entry_active(&settings_main.cutout))
+		return settings_menu_key(event->input.input_code,event->input.input_value);
 	if(event->input.input_value==1&&event->input.input_code==KEY_ESC){
 		if(settings_pin_entry_active(&settings_main.pin))settings_cancel_pin(NULL);
 		else settings_cancel_cutout(NULL);
@@ -690,8 +806,8 @@ static int settings_event(const struct window_event*event,void*opaque){
 			settings_cutout_digit((void*)(uintptr_t)digit);
 			return AUX_LV_APP_EVENT_REDRAW;
 		}
-		return AUX_LV_APP_EVENT_NONE;
-	}
+	return settings_menu_key(event->input.input_code,event->input.input_value);
+}
 	if(event->input.input_code==KEY_BACKSPACE){
 		settings_pin_backspace(NULL);
 		return AUX_LV_APP_EVENT_REDRAW;
@@ -705,7 +821,7 @@ static int settings_event(const struct window_event*event,void*opaque){
 		settings_pin_digit((void*)(uintptr_t)digit);
 		return AUX_LV_APP_EVENT_REDRAW;
 	}
-	return AUX_LV_APP_EVENT_NONE;
+		return settings_menu_key(event->input.input_code,event->input.input_value);
 }
 
 static void settings_page_about(void*user){

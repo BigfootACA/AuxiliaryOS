@@ -2,6 +2,7 @@
 
 #include"../settings-private.h"
 #include"../preferences.h"
+#include"../navigation.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -95,6 +96,33 @@ static void test_preferences_wm_socket(void){
 	check(settings_preferences_wm_socket(
 		0,long_path,path,sizeof(path)
 	)<0&&errno==ENAMETOOLONG,"settings socket paths cannot exceed the UNIX ABI limit");
+}
+
+static void test_menu_navigation(void){
+	const bool selectable[]={false,true,false,true,true,false};
+	const bool unavailable[]={false,false,false};
+	check(settings_menu_edge(selectable,6,false)==1U&&
+		settings_menu_edge(selectable,6,true)==4U,
+		"settings menu edge navigation skips informational rows");
+	check(settings_menu_move(
+		selectable,6,SETTINGS_MENU_NO_SELECTION,true
+	)==1U&&settings_menu_move(
+		selectable,6,SETTINGS_MENU_NO_SELECTION,false
+	)==4U,"settings menu navigation enters at the nearest selectable edge");
+	check(settings_menu_move(selectable,6,1U,true)==3U&&
+		settings_menu_move(selectable,6,3U,false)==1U,
+		"settings menu navigation moves in both directions and skips gaps");
+	check(settings_menu_move(selectable,6,4U,true)==1U&&
+		settings_menu_move(selectable,6,1U,false)==4U,
+		"settings menu navigation wraps at both ends");
+	check(settings_menu_move(selectable,6,3U,true)==4U&&
+		settings_menu_move(selectable,6,3U,false)==1U,
+		"settings menu navigation leaves the current row before selecting another");
+	check(settings_menu_edge(unavailable,3,false)==SETTINGS_MENU_NO_SELECTION&&
+		settings_menu_move(unavailable,3,0U,true)==SETTINGS_MENU_NO_SELECTION&&
+		settings_menu_edge(NULL,3,false)==SETTINGS_MENU_NO_SELECTION&&
+		settings_menu_move(selectable,0,0U,true)==SETTINGS_MENU_NO_SELECTION,
+		"settings menu navigation reports menus without selectable rows");
 }
 
 static void test_preferences_commit(void){
@@ -661,6 +689,7 @@ static void test_window_lifecycle(void){
 
 int main(void){
 	test_preferences_wm_socket();
+	test_menu_navigation();
 	test_preferences_commit();
 	test_idle_lock_preferences();
 	test_pin_entry();
