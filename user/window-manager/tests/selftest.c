@@ -253,9 +253,11 @@ static void test_frame_request_dispatch(void){
 	check(wm_dispatch_frame_request(
 		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_RESTORED&&mock.count==4&&
-		wm_mock_move(&mock,0,22,100,92)&&wm_mock_move(&mock,1,11,100,120)&&
+		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,400,300)&&
+		wm_mock_move(&mock,2,22,100,92)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized&&!frame.minimized&&frame.visible,
-		"restore-or-minimize reports restoration and reapplies floating placement first");
+		"restore-or-minimize resizes before moving back to floating placement");
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
 		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
@@ -334,11 +336,12 @@ static void test_border_input(void){
 		state.border_drag.active,"unrelated touch contacts cannot move an active border drag");
 	event.input.slot=7;
 	check(wm_handle_global_input(&state,&event)==0&&mock.count==4&&
-		wm_mock_move(&mock,0,22,150,122)&&wm_mock_move(&mock,1,11,150,150)&&
-		wm_mock_resize(&mock,2,22,408,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,400,290)&&frame.client_x==150&&
+		wm_mock_resize(&mock,0,22,408,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,400,290)&&
+		wm_mock_move(&mock,2,22,150,122)&&wm_mock_move(&mock,3,11,150,150)&&
+		frame.client_x==150&&
 		frame.client_y==150&&frame.client_width==400&&frame.client_height==290,
-		"left-top corner motion moves and resizes both surfaces from the press geometry");
+		"left-top corner motion resizes before moving both surfaces from the press geometry");
 	event=(struct window_event){.flags=WINDOW_EVENT_OVERFLOW};
 	check(wm_handle_global_input(&state,&event)==0&&!state.border_drag.active,
 		"manager event overflow cancels an in-progress border transaction");
@@ -371,9 +374,10 @@ static void test_decorated_maximize(void){
 			"decorated maximization rejects a workspace that cannot fit the minimum content area");
 	}
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
-		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
-		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,792,524)&&frame.maximized,
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,792,524)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
+		frame.maximized,
 		"decorated maximization fills the workspace with border-inclusive outer geometry");
 }
 
@@ -394,28 +398,25 @@ static void test_snap_placement(void){
 	state.output_width=801;
 	state.output_height=600;
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0&&
-		mock.count==4&&wm_mock_move(&mock,0,22,0,40)&&
-		wm_mock_move(&mock,1,11,0,68)&&
-		wm_mock_resize(&mock,2,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,392,524)&&
+		mock.count==4&&wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,392,524)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		frame.snap==WM_FRAME_SNAP_LEFT&&!frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
 		frame.normal.height==300,
 		"left snap preserves floating geometry and fits the decorated outer window into half the workspace");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
-		mock.count==4&&wm_mock_move(&mock,0,22,400,40)&&
-		wm_mock_move(&mock,1,11,400,68)&&
-		wm_mock_resize(&mock,2,22,401,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,393,524)&&
+		mock.count==4&&wm_mock_resize(&mock,0,22,401,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,393,524)&&
+		wm_mock_move(&mock,2,22,400,40)&&wm_mock_move(&mock,3,11,400,68)&&
 		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.normal.x==100,
 		"opposite snap uses the odd workspace remainder without replacing floating geometry");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
-		mock.count==4&&wm_mock_move(&mock,0,22,100,92)&&
-		wm_mock_move(&mock,1,11,100,120)&&
-		wm_mock_resize(&mock,2,22,408,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,400,300)&&
+		mock.count==4&&wm_mock_resize(&mock,0,22,408,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,400,300)&&
+		wm_mock_move(&mock,2,22,100,92)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
 		"repeating the same snap direction restores the exact floating geometry");
 	errno=0;
@@ -500,19 +501,20 @@ static void test_maximize_rollback(void){
 	mock.fail_at=4;
 	errno=0;
 	check(wm_frame_toggle_maximize(&state,&frame)<0&&errno==EIO&&mock.count==7&&
-		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
-		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,800,532)&&
-		wm_mock_resize(&mock,4,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_move(&mock,5,22,100,92)&&wm_mock_move(&mock,6,11,100,120)&&
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,800,532)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
+		wm_mock_move(&mock,4,22,100,92)&&
+		wm_mock_resize(&mock,5,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,6,11,400,300)&&
 		frame.client_x==100&&frame.client_y==120&&frame.client_width==400&&
 		frame.client_height==300&&!frame.maximized&&!frame.normal_valid,
-		"failed client maximization rolls back frame size and paired positions");
+		"failed client move rolls back the titlebar position and both resized surfaces");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
-		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
-		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,800,532)&&
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,800,532)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		frame.client_x==0&&frame.client_y==68&&frame.client_width==800&&
 		frame.client_height==532&&frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
@@ -520,9 +522,9 @@ static void test_maximize_rollback(void){
 		"maximization saves normal geometry and applies the desktop workspace atomically");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
-		wm_mock_move(&mock,0,22,100,92)&&wm_mock_move(&mock,1,11,100,120)&&
-		wm_mock_resize(&mock,2,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,3,11,400,300)&&
+		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,400,300)&&
+		wm_mock_move(&mock,2,22,100,92)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.client_x==100&&frame.client_y==120&&frame.client_width==400&&
 		frame.client_height==300&&!frame.maximized,
 		"restore reapplies the exact saved client geometry");

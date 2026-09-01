@@ -276,10 +276,10 @@ static int wm_frame_apply_geometry(
 	wm_frame_geometry old=wm_frame_current(frame);
 	bool moved=old.x!=geometry->x||old.y!=geometry->y;
 	int saved;
-	if(moved&&wm_move_frame(state,frame,geometry->x,geometry->y)<0)return -1;
-	if(wm_resize_frame(state,frame,geometry->width,geometry->height)<0){
+	if(wm_resize_frame(state,frame,geometry->width,geometry->height)<0)return -1;
+	if(moved&&wm_move_frame(state,frame,geometry->x,geometry->y)<0){
 		saved=errno;
-		if(moved)(void)wm_move_frame(state,frame,old.x,old.y);
+		(void)wm_resize_frame(state,frame,old.width,old.height);
 		errno=saved;
 		return -1;
 	}
