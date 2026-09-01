@@ -3,6 +3,7 @@
 #include"test.h"
 #include<errno.h>
 #include<limits.h>
+#include<stdlib.h>
 #include<string.h>
 
 static text_editor_test_backend backend;
@@ -124,6 +125,59 @@ static void test_search_and_replace(void){
 	gui_text_editor_destroy(&editor);
 }
 
+static void test_scalable_search_and_replace(void){
+	const size_t query_length=2048U,replacement_length=1536U;
+	char*query=malloc(query_length+1U);
+	char*replacement=malloc(replacement_length+1U);
+	char*document=malloc(query_length*2U+2U);
+	char*find_storage;
+	size_t count,find_capacity;
+	bool allocated=query&&replacement&&document;
+	text_editor_test_check(allocated,"allocate scalable search fixtures");
+	if(!allocated){free(query),free(replacement),free(document);return;}
+	memset(query,'a',query_length),query[query_length]=0;
+	memset(replacement,'b',replacement_length),replacement[replacement_length]=0;
+	memcpy(document,query,query_length),document[query_length]='X';
+	memcpy(document+query_length+1U,query,query_length+1U);
+	setup_editor();
+	text_editor_test_check(gui_text_editor_insert(
+		&editor,document,query_length*2U+1U
+	)>0&&gui_text_editor_find(
+		&editor,query,query_length,true
+	)>0&&editor.find_length==query_length&&editor.find_capacity>query_length,
+		"find a query beyond the former fixed search limit"
+	);
+	text_editor_test_check(gui_text_editor_replace_next(
+		&editor,query,query_length,replacement,replacement_length,true
+	)>0&&editor.replace_length==replacement_length&&
+		editor.document.length==replacement_length+1U+query_length&&
+		!memcmp(editor.document.text,replacement,replacement_length)&&
+		editor.document.text[replacement_length]=='X',
+		"replace one long match with a dynamically stored replacement"
+	);
+	text_editor_test_check(gui_text_editor_replace_all(
+		&editor,query,query_length,replacement,replacement_length,&count
+	)>0&&count==1U&&editor.document.length==replacement_length*2U+1U&&
+		!memcmp(editor.document.text,replacement,replacement_length)&&
+		editor.document.text[replacement_length]=='X'&&
+		!memcmp(editor.document.text+replacement_length+1U,replacement,replacement_length),
+		"replace every remaining long match without truncating search state"
+	);
+	find_storage=editor.find_text,find_capacity=editor.find_capacity;
+	text_editor_test_check(gui_text_editor_find(
+		&editor,"X",1,true
+	)>0&&editor.find_text==find_storage&&editor.find_capacity==find_capacity&&
+		!strcmp(editor.find_text,"X"),
+		"reuse dynamic search storage for a shorter query"
+	);
+	gui_text_editor_destroy(&editor);
+	text_editor_test_check(
+		!editor.find_text&&!editor.replace_text&&!editor.find_capacity&&
+		!editor.replace_capacity,"release dynamic search storage"
+	);
+	free(query),free(replacement),free(document);
+}
+
 static void test_history_bounds(void){
 	setup_editor();
 	for(unsigned index=0;index<GUI_TEXT_EDITOR_HISTORY_MAX+32U;index++)
@@ -142,5 +196,6 @@ void text_editor_model_selftest(void){
 	test_vertical_movement();
 	test_multiline_metrics();
 	test_search_and_replace();
+	test_scalable_search_and_replace();
 	test_history_bounds();
 }

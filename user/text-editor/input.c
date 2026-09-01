@@ -60,24 +60,17 @@ static int text_editor_prompt_pointer(
 	gui_text_editor*editor,const text_editor_layout*layout,
 	int64_t x,const gui_font*font
 ){
-	gui_size prefix={0};
 	uint64_t pixel,column;
-	size_t offset=0,old_cursor=editor->prompt.cursor,old_anchor=editor->prompt.anchor;
-	uint32_t shift=0;
-	if(gui_font_measure(
-		font,editor->prompt.text,editor->prompt.cursor,&prefix
-	)<0)return -1;
-	if(prefix.width+8>layout->dialog_field.width)
-		shift=prefix.width+8-layout->dialog_field.width;
+	size_t offset,end,columns,old_cursor=editor->prompt.cursor,old_anchor=editor->prompt.anchor;
+	uint32_t inner_width=layout->dialog_field.width>8U?layout->dialog_field.width-8U:1U;
+	columns=font->advance?inner_width/font->advance:1U;
+	text_editor_prompt_view(editor,columns,&offset,&end,NULL);
 	if(x<=(int64_t)layout->dialog_field.x+4)pixel=0;
-	else{
-		uint64_t local=(uint64_t)(x-layout->dialog_field.x-4);
-		pixel=local>UINT64_MAX-shift?UINT64_MAX:local+shift;
-	}
+	else pixel=(uint64_t)(x-layout->dialog_field.x-4);
 	if(!font->advance)column=0;
 	else if(pixel>UINT64_MAX-font->advance/2U)column=UINT64_MAX;
 	else column=(pixel+font->advance/2U)/font->advance;
-	while(offset<editor->prompt.length&&column--){
+	while(offset<end&&column--){
 		size_t used;
 		uint32_t code;
 		if(gui_utf8_decode(

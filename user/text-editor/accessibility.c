@@ -282,6 +282,12 @@ int text_editor_accessibility_build(
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT&&
 		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){
 		const char*label=text_editor_prompt_label(editor->mode);
+		size_t prompt_length=editor->prompt.length;
+		if(prompt_length>=TEXT_EDITOR_ACCESSIBILITY_TEXT_MAX)
+			prompt_length=TEXT_EDITOR_ACCESSIBILITY_TEXT_MAX-1U;
+		prompt_length=text_editor_accessibility_utf8_prefix(
+			editor->prompt.text,prompt_length
+		);
 		node=(gui_accessibility_node){
 			.id=TEXT_EDITOR_ACCESSIBILITY_PROMPT_ID,
 			.parent_id=TEXT_EDITOR_ACCESSIBILITY_DIALOG_ID,
@@ -291,7 +297,7 @@ int text_editor_accessibility_build(
 			.name=gui_i18n_tr(label),
 			.name_length=strlen(gui_i18n_tr(label)),
 			.value=editor->prompt.text,
-			.value_length=editor->prompt.length,
+			.value_length=prompt_length,
 		};
 		if(accessibility->focused_id==node.id)
 			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;

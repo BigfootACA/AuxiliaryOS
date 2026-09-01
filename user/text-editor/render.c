@@ -290,8 +290,10 @@ static int text_editor_draw_prompt(
 	const char*label=text_editor_prompt_label(editor->mode);
 	const char*primary=text_editor_dialog_primary_label(editor->mode);
 	const gui_rect*field=&layout->dialog_field;
-	gui_size prefix={0};
-	uint32_t shift=0;
+	size_t start,end,cursor_column,columns;
+	uint32_t inner_width=field->width>8U?field->width-8U:1U;
+	columns=font->advance?inner_width/font->advance:1U;
+	text_editor_prompt_view(editor,columns,&start,&end,&cursor_column);
 	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
 		gui_canvas_stroke_rect(
 			canvas,&layout->dialog,theme->border_width?:1,theme->focus
@@ -303,17 +305,14 @@ static int text_editor_draw_prompt(
 		)<0||gui_canvas_fill_rect(canvas,field,theme->background)<0||
 		gui_canvas_stroke_rect(
 			canvas,field,theme->border_width?:1,theme->border
-		)<0||gui_font_measure(
-			font,editor->prompt.text,editor->prompt.cursor,&prefix
 		)<0)return -1;
-	if(prefix.width+8>field->width)shift=prefix.width+8-field->width;
 	if(text_editor_draw_text(
 		canvas,font,field,
-		(gui_point){field->x+4-(int32_t)shift,field->y+7},
-		editor->prompt.text,editor->prompt.length,theme->foreground
+		(gui_point){field->x+4,field->y+7},
+		editor->prompt.text+start,end-start,theme->foreground
 	)<0)return -1;
 	{
-		int64_t x=(int64_t)field->x+4+prefix.width-shift;
+		int64_t x=(int64_t)field->x+4+(int64_t)((uint64_t)cursor_column*font->advance);
 		if(x>=field->x&&x<(int64_t)field->x+field->width){
 			gui_rect caret={(int32_t)x,field->y+4,2,field->height>8?field->height-8:1};
 			if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;

@@ -22,8 +22,6 @@ extern "C"{
 #define GUI_TEXT_EDITOR_HISTORY_BYTES_MAX (4U*1024U*1024U)
 #define GUI_TEXT_EDITOR_HISTORY_MAX 128U
 #define GUI_TEXT_EDITOR_PATH_MAX 4096U
-#define GUI_TEXT_EDITOR_FIND_MAX 1024U
-#define GUI_TEXT_EDITOR_REPLACE_MAX 1024U
 #define GUI_TEXT_EDITOR_STATUS_MAX 160U
 
 typedef enum gui_text_editor_action gui_text_editor_action;
@@ -114,10 +112,13 @@ struct gui_text_editor{
 	char*clipboard;
 	size_t clipboard_length;
 	size_t clipboard_capacity;
+	char*find_text;
+	size_t find_length;
+	size_t find_capacity;
+	char*replace_text;
+	size_t replace_length;
+	size_t replace_capacity;
 	char path[GUI_TEXT_EDITOR_PATH_MAX];
-	char find_text[GUI_TEXT_EDITOR_FIND_MAX];
-	char replace_text[GUI_TEXT_EDITOR_REPLACE_MAX];
-	char prompt_buffer[GUI_TEXT_EDITOR_PATH_MAX];
 	char pending_path[GUI_TEXT_EDITOR_PATH_MAX];
 	char status[GUI_TEXT_EDITOR_STATUS_MAX];
 	size_t line_count;

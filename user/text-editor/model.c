@@ -217,18 +217,20 @@ int gui_text_editor_init(
 	gui_text_editor*editor,const gui_text_editor_backend_ops*backend,
 	void*backend_opaque
 ){
-	char*buffer;
+	char*buffer,*prompt;
 	if(!editor){errno=EINVAL;return -1;}
 	backend=backend?:gui_text_editor_posix_backend();
 	if(!text_editor_backend_valid(backend)){errno=EINVAL;return -1;}
 	memset(editor,0,sizeof(*editor));
 	if(!(buffer=malloc(256)))return -1;
-	buffer[0]='\0';
-	if(gui_text_edit_init(&editor->document,buffer,256,0)<0){free(buffer);return -1;}
-	editor->prompt_buffer[0]='\0';
-	if(gui_text_edit_init(
-		&editor->prompt,editor->prompt_buffer,sizeof(editor->prompt_buffer),0
-	)<0){free(buffer);return -1;}
+	if(!(prompt=malloc(256))){free(buffer);return -1;}
+	buffer[0]=0,prompt[0]=0;
+	if(gui_text_edit_init(&editor->document,buffer,256,0)<0||
+		gui_text_edit_init(&editor->prompt,prompt,256,0)<0){
+		free(buffer),free(prompt);
+		memset(editor,0,sizeof(*editor));
+		return -1;
+	}
 	editor->backend=backend,editor->backend_opaque=backend_opaque;
 	editor->line_count=1,editor->max_columns=1;
 	editor->next_revision=1;
@@ -246,9 +248,15 @@ int gui_text_editor_destroy(gui_text_editor*editor){
 	if(!editor)return 0;
 	text_editor_history_clear(&editor->history);
 	free(editor->document.text);
+	free(editor->prompt.text);
 	free(editor->clipboard);
+	free(editor->find_text);
+	free(editor->replace_text);
 	editor->document=(gui_text_edit){0};
+	editor->prompt=(gui_text_edit){0};
 	editor->clipboard=NULL,editor->clipboard_length=editor->clipboard_capacity=0;
+	editor->find_text=NULL,editor->find_length=editor->find_capacity=0;
+	editor->replace_text=NULL,editor->replace_length=editor->replace_capacity=0;
 	editor->backend=NULL;
 	return 0;
 }

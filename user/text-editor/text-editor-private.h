@@ -86,6 +86,15 @@ extern int text_editor_replace_raw(
 );
 extern void text_editor_refresh_metrics(gui_text_editor*editor);
 extern void text_editor_invalidate_line_cache(gui_text_editor*editor);
+extern const char*text_editor_find_text(const gui_text_editor*editor);
+extern const char*text_editor_replace_text(const gui_text_editor*editor);
+extern int text_editor_set_find_text(gui_text_editor*editor,const char*text,size_t length);
+extern int text_editor_prompt_set(gui_text_editor*editor,const char*text,size_t length);
+extern int text_editor_prompt_insert(gui_text_editor*editor,const char*text,size_t length);
+extern void text_editor_prompt_view(
+	const gui_text_editor*editor,size_t columns,
+	size_t*start,size_t*end,size_t*cursor_column
+);
 extern int text_editor_begin_prompt(
 	gui_text_editor*editor,gui_text_editor_mode mode,const char*initial
 );

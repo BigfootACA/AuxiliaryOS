@@ -145,8 +145,8 @@ static int text_editor_prompt_key(
 		);
 		if(code==KEY_C)return text_editor_prompt_copy(editor,false);
 		if(code==KEY_X)return text_editor_prompt_copy(editor,true);
-		if(code==KEY_V)return editor->clipboard_length?gui_text_edit_insert(
-			&editor->prompt,editor->clipboard,editor->clipboard_length
+		if(code==KEY_V)return editor->clipboard_length?text_editor_prompt_insert(
+			editor,editor->clipboard,editor->clipboard_length
 		):0;
 	}
 	switch(code){
@@ -174,7 +174,7 @@ static int text_editor_prompt_key(
 	}
 	if(editor->control_pressed||editor->alt_pressed||
 		!text_editor_printable_key(editor,code,&printable))return 0;
-	return gui_text_edit_insert(&editor->prompt,&printable,1);
+	return text_editor_prompt_insert(editor,&printable,1);
 }
 
 static int text_editor_confirmation_key(gui_text_editor*editor,uint16_t code,int32_t value){

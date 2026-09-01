@@ -35,6 +35,7 @@ extern void text_editor_test_check(bool condition,const char*message);
 extern void text_editor_test_backend_reset(text_editor_test_backend*backend);
 extern void text_editor_model_selftest(void);
 extern void text_editor_document_selftest(void);
+extern void text_editor_prompt_selftest(void);
 extern void text_editor_input_selftest(void);
 extern void text_editor_accessibility_selftest(void);
 

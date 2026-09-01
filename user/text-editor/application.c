@@ -62,12 +62,9 @@ static int text_editor_submit_prompt(gui_text_editor*editor){
 	case GUI_TEXT_EDITOR_MODE_REPLACE_FIND:
 		return gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_REPLACE,text);
 	case GUI_TEXT_EDITOR_MODE_REPLACE_WITH:
-		if(length>=sizeof(editor->replace_text)){errno=ENAMETOOLONG;return -1;}
-		memmove(editor->replace_text,text,length);
-		editor->replace_text[length]='\0';
 		result=gui_text_editor_replace_next(
-			editor,editor->find_text,strlen(editor->find_text),
-			editor->replace_text,length,true
+			editor,text_editor_find_text(editor),editor->find_length,
+			text,length,true
 		);
 		editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
 		return text_editor_dispatch_result(editor,"replace",result);
@@ -132,25 +129,26 @@ int gui_text_editor_dispatch(
 		return text_editor_dispatch_result(editor,"redo",gui_text_editor_redo(editor));
 	case GUI_TEXT_EDITOR_ACTION_FIND:
 		if(!text)return text_editor_begin_prompt(
-			editor,GUI_TEXT_EDITOR_MODE_FIND,editor->find_text
+			editor,GUI_TEXT_EDITOR_MODE_FIND,text_editor_find_text(editor)
 		);
 		result=gui_text_editor_find(editor,text,strlen(text),true);
 		editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
 		return text_editor_dispatch_result(editor,"find",result);
 	case GUI_TEXT_EDITOR_ACTION_FIND_NEXT:
-		if(!editor->find_text[0])return text_editor_begin_prompt(
+		if(!editor->find_length)return text_editor_begin_prompt(
 			editor,GUI_TEXT_EDITOR_MODE_FIND,NULL
 		);
 		return text_editor_dispatch_result(editor,"find",
-			gui_text_editor_find(editor,editor->find_text,strlen(editor->find_text),true));
+			gui_text_editor_find(
+				editor,text_editor_find_text(editor),editor->find_length,true
+			));
 	case GUI_TEXT_EDITOR_ACTION_REPLACE:
 		if(!text)return text_editor_begin_prompt(
-			editor,GUI_TEXT_EDITOR_MODE_REPLACE_FIND,editor->find_text
+			editor,GUI_TEXT_EDITOR_MODE_REPLACE_FIND,text_editor_find_text(editor)
 		);
-		if(strlen(text)>=sizeof(editor->find_text)){errno=ENAMETOOLONG;return -1;}
-		strlcpy(editor->find_text,text,sizeof(editor->find_text));
+		if(text_editor_set_find_text(editor,text,strlen(text))<0)return -1;
 		return text_editor_begin_prompt(
-			editor,GUI_TEXT_EDITOR_MODE_REPLACE_WITH,editor->replace_text
+			editor,GUI_TEXT_EDITOR_MODE_REPLACE_WITH,text_editor_replace_text(editor)
 		);
 	case GUI_TEXT_EDITOR_ACTION_SELECT_ALL:
 		return text_editor_dispatch_result(editor,"select",

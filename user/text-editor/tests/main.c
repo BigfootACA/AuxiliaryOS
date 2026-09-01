@@ -14,6 +14,7 @@ void text_editor_test_check(bool condition,const char*message){
 int main(void){
 	text_editor_model_selftest();
 	text_editor_document_selftest();
+	text_editor_prompt_selftest();
 	text_editor_input_selftest();
 	text_editor_accessibility_selftest();
 	if(text_editor_test_failures){

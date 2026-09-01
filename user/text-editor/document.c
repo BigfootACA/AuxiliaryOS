@@ -88,8 +88,7 @@ int text_editor_begin_prompt(
 	size_t length=initial?strlen(initial):0;
 	if(!editor||mode==GUI_TEXT_EDITOR_MODE_EDIT||
 		mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD){errno=EINVAL;return -1;}
-	if(length>=sizeof(editor->prompt_buffer)){errno=ENAMETOOLONG;return -1;}
-	if(gui_text_edit_set_text(&editor->prompt,initial?:"",length)<0)return -1;
+	if(text_editor_prompt_set(editor,initial?:"",length)<0)return -1;
 	editor->mode=mode;
 	return 1;
 }
