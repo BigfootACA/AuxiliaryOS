@@ -1268,7 +1268,7 @@ static void shell_apply_display_fonts(lv_obj_t*screen){
 
 static void shell_finish_ttf_apply(shell_state*state){
 	if(!shell_need_ttf_apply||!state||!state->window)return;
-	if(!state->once){
+	if(!state->once&&state->ui_mode==SHELL_MODE_DESKTOP){
 		shell_refresh_clock_text();
 		(void)shell_present_desktop_chrome(true);
 	}
