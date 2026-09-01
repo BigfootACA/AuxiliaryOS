@@ -11,6 +11,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include"output-private.h"
+#include"../core/bridge-chain.h"
 #include<kernel/core/log.h>
 
 const display_timing display_default_timings[]={
@@ -90,10 +91,10 @@ int display_output_timing_check(const display_timing*mode){
 }
 
 int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*mode){
-	unsigned depth=0;
+	size_t count;
 	int r;
-	for(;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
+	CHKRET(display_bridge_chain_count(bridge,&count));
+	for(size_t i=0;i<count;i++,bridge=bridge->next){
 		if(bridge->ops&&bridge->ops->mode_valid){
 			r=bridge->ops->mode_valid(bridge,mode);
 			if(r)return r;
@@ -103,25 +104,24 @@ int display_output_bridge_mode_valid(display_bridge*bridge,const display_timing*
 }
 
 static int display_bridge_pre_enable(display_bridge*bridge,const display_timing*mode){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
-	size_t count=0;
+	display_bridge*entry;
+	size_t count;
 	int r;
-	for(;bridge;bridge=bridge->next){
-		if(unlikely(count>=ARRAYLEN(chain)))RET(ELOOP);
-		chain[count++]=bridge;
-	}
-	while(count--)if(chain[count]->ops&&chain[count]->ops->atomic_pre_enable){
-		r=chain[count]->ops->atomic_pre_enable(chain[count],mode);
+	CHKRET(display_bridge_chain_count(bridge,&count));
+	while(count--){
+		entry=display_bridge_chain_at(bridge,count);
+		if(!entry||!entry->ops||!entry->ops->atomic_pre_enable)continue;
+		r=entry->ops->atomic_pre_enable(entry,mode);
 		if(r)return r;
 	}
 	return 0;
 }
 
 static int display_bridge_enable(display_bridge*bridge,const display_timing*mode){
-	unsigned depth=0;
+	size_t count;
 	int r;
-	for(;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
+	CHKRET(display_bridge_chain_count(bridge,&count));
+	for(size_t i=0;i<count;i++,bridge=bridge->next){
 		if(bridge->ops&&bridge->ops->atomic_enable){
 			r=bridge->ops->atomic_enable(bridge,mode);
 			if(r)return r;
@@ -131,13 +131,16 @@ static int display_bridge_enable(display_bridge*bridge,const display_timing*mode
 }
 
 static void display_bridge_disable(display_bridge*bridge){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
-	size_t count=0;
-	for(;bridge&&count<ARRAYLEN(chain);bridge=bridge->next)chain[count++]=bridge;
-	for(size_t i=0;i<count;i++)if(chain[i]->ops&&chain[i]->ops->atomic_disable)
-		chain[i]->ops->atomic_disable(chain[i]);
-	while(count--)if(chain[count]->ops&&chain[count]->ops->atomic_post_disable)
-		chain[count]->ops->atomic_post_disable(chain[count]);
+	display_bridge*entry,*head=bridge;
+	size_t count;
+	if(display_bridge_chain_count(bridge,&count))return;
+	for(size_t i=0;i<count;i++,bridge=bridge->next)if(bridge->ops&&bridge->ops->atomic_disable)
+		bridge->ops->atomic_disable(bridge);
+	while(count--){
+		entry=display_bridge_chain_at(head,count);
+		if(entry&&entry->ops&&entry->ops->atomic_post_disable)
+			entry->ops->atomic_post_disable(entry);
+	}
 }
 
 void display_output_disable_locked(display_output*output){
@@ -450,8 +453,9 @@ int display_output_init(
 	display_connector*connector,const display_timing*modes,size_t mode_count
 ){
 	display_timing detected[DISPLAY_MAX_TIMINGS];
-	size_t count=0,preferred=0,max_size=0,required;
+	size_t count=0,preferred=0,max_size=0,required,bridge_count=0;
 	uint64_t refresh;
+	uintn_t flags;
 	bool bridge_attached_here=false,invalid,preferred_found=false,route_added=false;
 	int r;
 	invalid=!output||!dev||dev->data!=output||!pipeline||!pipeline->initialized||
@@ -525,11 +529,14 @@ int display_output_init(
 	if(connector->ops&&connector->ops->detect)
 		connector->status=connector->ops->detect(connector);
 	if(connector->bridge){
-		for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next)
+		if((r=display_bridge_chain_count(connector->bridge,&bridge_count))!=0)goto fail_dma;
+		display_bridge*bridge=connector->bridge;
+		for(size_t i=0;i<bridge_count;i++,bridge=bridge->next){
 			if(bridge->encoder){
 				r=EBUSY;
 				goto fail_dma;
 			}
+		}
 		if((r=display_bridge_attach(encoder,connector->bridge))!=0)goto fail_dma;
 		bridge_attached_here=true;
 	}
@@ -548,8 +555,13 @@ fail_dma:
 	if(route_added)(void)display_pipeline_route_remove(plane,crtc,encoder);
 	dma_free_coherent(dev,max_size,output->scanout,output->scanout_dma);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX;
-	if(bridge_attached_here)for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next)
-		if(bridge->encoder==encoder)bridge->encoder=NULL;
+	if(bridge_attached_here){
+		display_bridge*bridge=connector->bridge;
+		flags=spinlock_lock_irqsave(&pipeline->lock);
+		for(size_t i=0;i<bridge_count&&bridge;i++,bridge=bridge->next)
+			if(bridge->encoder==encoder)bridge->encoder=NULL;
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	}
 	goto fail_uninitialized;
 fail_uninitialized:
 	output->pipeline=NULL;

@@ -13,6 +13,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/interaction/display/display.h>
+#include"bridge-chain.h"
 #include"pipeline-private.h"
 
 #define DISPLAY_PIPELINE_INITIAL_CAPACITY 8U
@@ -356,8 +357,7 @@ int display_encoder_unregister(display_encoder*encoder){
 }
 
 int display_connector_register(display_pipeline*pipeline,display_connector*connector){
-	size_t required;
-	unsigned depth=0;
+	size_t required,bridge_count;
 	uintn_t flags;
 	int r;
 	if(unlikely(!pipeline||!connector||!connector->dev||!connector->ops))RET(EINVAL);
@@ -375,12 +375,12 @@ retry:
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(ENODEV);
 	}
-	depth=0;
-	for(display_bridge*bridge=connector->bridge;bridge;bridge=bridge->next){
-		if(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN){
-			spinlock_unlock_irqrestore(&pipeline->lock,flags);
-			RET(ELOOP);
-		}
+	if((r=display_bridge_chain_count(connector->bridge,&bridge_count))!=0){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		return r;
+	}
+	display_bridge*bridge=connector->bridge;
+	for(size_t i=0;i<bridge_count;i++,bridge=bridge->next){
 		if(bridge->pipeline&&bridge->pipeline!=pipeline){
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			RET(EBUSY);
@@ -473,20 +473,29 @@ retry:
 
 int display_bridge_unregister(display_bridge*bridge){
 	display_pipeline*pipeline=bridge?bridge->pipeline:NULL;
-	size_t index;
+	size_t index,count;
 	uintn_t flags;
+	int r;
 	if(unlikely(!pipeline))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	if(bridge->encoder){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		RET(EBUSY);
 	}
-	for(size_t i=0;i<pipeline->connector_count;i++)
-		for(display_bridge*it=pipeline->connectors[i]->bridge;it;it=it->next)
+	for(size_t i=0;i<pipeline->connector_count;i++){
+		display_bridge*head=pipeline->connectors[i]->bridge;
+		if((r=display_bridge_chain_count(head,&count))!=0){
+			spinlock_unlock_irqrestore(&pipeline->lock,flags);
+			return r;
+		}
+		display_bridge*it=head;
+		for(size_t depth=0;depth<count;depth++,it=it->next){
 			if(it==bridge){
 				spinlock_unlock_irqrestore(&pipeline->lock,flags);
 				RET(EBUSY);
 			}
+		}
+	}
 	for(index=0;index<pipeline->bridge_count&&pipeline->bridges[index]!=bridge;index++);
 	if(index==pipeline->bridge_count){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
@@ -549,23 +558,40 @@ uint64_t display_crtc_vblank_count(const display_crtc*crtc){
 }
 
 int display_bridge_attach(display_encoder*encoder,display_bridge*bridge){
-	display_bridge*chain[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
-	bool claimed[DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN];
+	display_bridge**chain=NULL;
+	bool*claimed=NULL;
 	display_bridge*it;
 	display_pipeline*pipeline;
-	size_t count=0;
-	unsigned depth=0;
+	size_t count,capacity=0;
 	uintn_t flags;
-	int r;
+	int r=0;
 	if(unlikely(!encoder||!bridge||!(pipeline=encoder->pipeline)||
 		encoder->pipeline!=bridge->pipeline))RET(EINVAL);
+retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
-	for(it=bridge;it;it=it->next){
-		bool registered=false;
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN)){
-			spinlock_unlock_irqrestore(&pipeline->lock,flags);
-			RET(ELOOP);
+	if((r=display_bridge_chain_count(bridge,&count))!=0){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		goto out;
+	}
+	if(count>capacity){
+		spinlock_unlock_irqrestore(&pipeline->lock,flags);
+		if(unlikely(count>SIZE_MAX/sizeof(*chain))){
+			r=EOVERFLOW;
+			goto out;
 		}
+		free(chain),free(claimed);
+		chain=malloc(count*sizeof(*chain));
+		claimed=zalloc(count*sizeof(*claimed));
+		if(unlikely(!chain||!claimed)){
+			r=ENOMEM;
+			goto out;
+		}
+		capacity=count;
+		goto retry;
+	}
+	it=bridge;
+	for(size_t depth=0;depth<count;depth++,it=it->next){
+		bool registered=false;
 		for(size_t i=0;i<pipeline->bridge_count;i++)
 			if(pipeline->bridges[i]==it){
 				registered=true;
@@ -573,12 +599,13 @@ int display_bridge_attach(display_encoder*encoder,display_bridge*bridge){
 			}
 		if(unlikely(!registered||(it->encoder&&it->encoder!=encoder))){
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
-			RET(registered?EBUSY:ENODEV);
+			r=registered?EBUSY:ENODEV;
+			goto out;
 		}
-		chain[count]=it;
-		claimed[count++]=it->encoder==NULL;
-		it->encoder=encoder;
+		chain[depth]=it;
+		claimed[depth]=it->encoder==NULL;
 	}
+	for(size_t i=0;i<count;i++)chain[i]->encoder=encoder;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	for(size_t attached=0;attached<count;attached++)if(
 		chain[attached]->ops&&chain[attached]->ops->attach&&
@@ -588,7 +615,9 @@ int display_bridge_attach(display_encoder*encoder,display_bridge*bridge){
 		for(size_t i=0;i<count;i++)if(claimed[i]&&chain[i]->encoder==encoder)
 			chain[i]->encoder=NULL;
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
-		return r;
+		goto out;
 	}
-	return 0;
+out:
+	free(chain),free(claimed);
+	return r;
 }

@@ -21,6 +21,7 @@
 #include<kernel/interaction/display/display.h>
 
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
+#define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
 
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
@@ -342,6 +343,119 @@ static int test_registry_growth(void){
 		growth_pipeline.bridges||
 		growth_pipeline.outputs
 	)RET(EFAULT);
+	return 0;
+}
+
+static int test_bridge_chain(void){
+	device master={.id="pipeline-selftest-chain-master"};
+	device dev={.id="pipeline-selftest-chain-output"};
+	display_pipeline pipeline;
+	display_plane plane;
+	display_crtc crtc;
+	display_encoder encoder;
+	display_connector connector;
+	display_bridge bridges[DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT];
+	display_output output;
+	display_connector_status status=DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	size_t required;
+	unsigned pre_enables=state.bridge_pre_enables;
+	unsigned enables=state.bridge_enables;
+	unsigned disables=state.bridge_disables;
+	int r;
+	memzero(&pipeline,sizeof(pipeline));
+	memzero(&plane,sizeof(plane));
+	memzero(&crtc,sizeof(crtc));
+	memzero(&encoder,sizeof(encoder));
+	memzero(&connector,sizeof(connector));
+	memzero(bridges,sizeof(bridges));
+	memzero(&output,sizeof(output));
+	CHKRET(display_pipeline_init(&pipeline,&master,"pipeline-bridge-chain"));
+	plane=(display_plane){
+		.dev=&dev,
+		.name="chain-plane",
+		.ops=&plane_ops,
+		.type=DISPLAY_PLANE_PRIMARY,
+		.max_layers=1,
+	};
+	CHKRET(display_plane_register(&pipeline,&plane));
+	crtc=(display_crtc){
+		.dev=&dev,
+		.name="chain-crtc",
+		.ops=&crtc_ops,
+		.primary=&plane,
+	};
+	CHKRET(display_crtc_register(&pipeline,&crtc));
+	encoder=(display_encoder){
+		.dev=&dev,
+		.name="chain-encoder",
+		.ops=&encoder_ops,
+		.type=DISPLAY_ENCODER_TMDS,
+	};
+	CHKRET(display_encoder_register(&pipeline,&encoder));
+	CHKRET(display_pipeline_route_add(&plane,&crtc,&encoder));
+	for(size_t i=0;i<ARRAYLEN(bridges);i++){
+		bridges[i]=(display_bridge){
+			.dev=&dev,
+			.name="chain-bridge",
+			.ops=&bridge_ops,
+		};
+		CHKRET(display_bridge_register(&pipeline,&bridges[i]));
+	}
+	for(size_t i=1;i<ARRAYLEN(bridges);i++)bridges[i-1U].next=&bridges[i];
+	connector=(display_connector){
+		.dev=&dev,
+		.name="chain-connector",
+		.ops=&connector_ops,
+		.type=DISPLAY_CONNECTOR_HDMIA,
+		.status=DISPLAY_CONNECTOR_STATUS_CONNECTED,
+		.encoder=&encoder,
+		.bridge=&bridges[0],
+		.private=&status,
+	};
+	bridges[ARRAYLEN(bridges)-1U].next=&bridges[0];
+	if(display_connector_register(&pipeline,&connector)!=ELOOP)RET(EFAULT);
+	bridges[ARRAYLEN(bridges)-1U].next=NULL;
+	CHKRET(display_connector_register(&pipeline,&connector));
+	CHKRET(display_bridge_attach(&encoder,&bridges[0]));
+	for(size_t i=0;i<ARRAYLEN(bridges);i++)if(bridges[i].encoder!=&encoder)RET(EFAULT);
+	output=(display_output){
+		.pipeline=&pipeline,
+		.dev=&dev,
+		.plane=&plane,
+		.crtc=&crtc,
+		.encoder=&encoder,
+		.connector=&connector,
+		.mode_count=1,
+	};
+	output.timings[0]=test_timings[0];
+	output.modes[0]=(display_mode){
+		.id=test_timings[0].id,
+		.width=test_timings[0].hdisplay,
+		.height=test_timings[0].vdisplay,
+		.stride=(size_t)test_timings[0].hdisplay*4U,
+		.format=FORMAT_BGRA8888,
+	};
+	CHKRET(display_mode_required_size(&output.modes[0],&required));
+	output.modes[0].buffer_length=required;
+	dev.data=&output;
+	mutex_init(&output.commit_lock,"pipeline-bridge-chain-output");
+	CHKRET(display_output_register(&output));
+	CHKRET(display_output_set_timing(&output,0));
+	if(
+		state.bridge_pre_enables!=pre_enables+ARRAYLEN(bridges)||
+		state.bridge_enables!=enables+ARRAYLEN(bridges)
+	)RET(EFAULT);
+	CHKRET(display_output_disable(&output));
+	if(state.bridge_disables!=disables+ARRAYLEN(bridges))RET(EFAULT);
+	CHKRET(display_output_unregister(&output));
+	for(size_t i=0;i<ARRAYLEN(bridges);i++)if(bridges[i].encoder)RET(EFAULT);
+	CHKRET(display_pipeline_route_remove(&plane,&crtc,&encoder));
+	CHKRET(display_connector_unregister(&connector));
+	for(size_t i=ARRAYLEN(bridges);i>0;i--)CHKRET(display_bridge_unregister(&bridges[i-1U]));
+	CHKRET(display_encoder_unregister(&encoder));
+	CHKRET(display_crtc_unregister(&crtc));
+	CHKRET(display_plane_unregister(&plane));
+	if((r=display_pipeline_deinit(&pipeline))!=0)return r;
 	return 0;
 }
 
@@ -720,7 +834,7 @@ static int display_pipeline_selftest(void){
 	for(size_t i=0;i<ARRAYLEN(state.connector_status);i++)
 		state.connector_status[i]=DISPLAY_CONNECTOR_STATUS_CONNECTED;
 	if(
-		(r=test_registry_growth())!=0||
+		(r=test_registry_growth())!=0||(r=test_bridge_chain())!=0||
 		(r=display_pipeline_init(&test_pipeline,&master_dev,"pipeline-selftest"))!=0||
 		(r=test_objects())!=0||(r=test_mode_commit())!=0||(r=test_links())!=0
 	){

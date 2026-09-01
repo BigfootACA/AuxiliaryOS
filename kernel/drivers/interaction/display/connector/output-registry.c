@@ -10,14 +10,14 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include"output-private.h"
+#include"../core/bridge-chain.h"
 #include"../core/pipeline-private.h"
 #include<kernel/core/log.h>
 
 static int display_output_validate_locked(display_output*output){
 	display_pipeline*pipeline=output->pipeline;
 	display_bridge*bridge;
-	size_t required;
-	unsigned depth=0;
+	size_t required,bridge_count;
 	bool invalid;
 	int r;
 	invalid=!pipeline->initialized||!output->dev||output->dev->data!=output||
@@ -51,8 +51,9 @@ static int display_output_validate_locked(display_output*output){
 	if(unlikely(invalid))RET(EINVAL);
 	if(output->connector->encoder&&output->connector->encoder!=output->encoder)
 		RET(EBUSY);
-	for(bridge=output->connector->bridge;bridge;bridge=bridge->next){
-		if(unlikely(++depth>DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN))RET(ELOOP);
+	if((r=display_bridge_chain_count(output->connector->bridge,&bridge_count))!=0)return r;
+	bridge=output->connector->bridge;
+	for(size_t i=0;i<bridge_count;i++,bridge=bridge->next){
 		if(unlikely(bridge->pipeline!=pipeline))RET(ENODEV);
 		if(bridge->encoder&&bridge->encoder!=output->encoder)RET(EBUSY);
 	}
@@ -101,7 +102,7 @@ int display_output_unregister_locked(display_output*output){
 	display_connector*connector;
 	display_encoder*encoder;
 	display_bridge*bridge;
-	size_t index;
+	size_t index,bridge_count=0;
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!output||!(pipeline=output->pipeline)))RET(EINVAL);
@@ -113,20 +114,22 @@ int display_output_unregister_locked(display_output*output){
 	else{
 		connector=output->connector,encoder=output->encoder;
 		bridge=connector?connector->bridge:NULL;
-		for(size_t i=index+1U;i<pipeline->output_count;i++){
-			pipeline->outputs[i-1U]=pipeline->outputs[i];
-			pipeline->outputs[i-1U]->index=i-1U;
-			pipeline->outputs[i-1U]->generation++;
+		if((r=display_bridge_chain_count(bridge,&bridge_count))==0){
+			for(size_t i=index+1U;i<pipeline->output_count;i++){
+				pipeline->outputs[i-1U]=pipeline->outputs[i];
+				pipeline->outputs[i-1U]->index=i-1U;
+				pipeline->outputs[i-1U]->generation++;
+			}
+			pipeline->outputs[--pipeline->output_count]=NULL;
+			pipeline->output_generation++;
+			if(connector&&connector->encoder==encoder)connector->encoder=NULL;
+			for(size_t i=0;i<bridge_count;i++,bridge=bridge->next)
+				if(bridge->encoder==encoder)bridge->encoder=NULL;
+			output->registered=false,output->unregistering=false;
+			output->index=0;
+			output->generation++;
+			atomic_set(&output->references,0);
 		}
-		pipeline->outputs[--pipeline->output_count]=NULL;
-		pipeline->output_generation++;
-		if(connector&&connector->encoder==encoder)connector->encoder=NULL;
-		for(size_t depth=0;bridge&&depth<DISPLAY_PIPELINE_MAX_BRIDGE_CHAIN;depth++,bridge=bridge->next)
-			if(bridge->encoder==encoder)bridge->encoder=NULL;
-		output->registered=false,output->unregistering=false;
-		output->index=0;
-		output->generation++;
-		atomic_set(&output->references,0);
 	}
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	return r;
@@ -254,15 +257,19 @@ int display_output_mode_get(display_output*output,size_t index,display_timing*ti
 static int display_output_bridge_append_locked(display_output*output,display_bridge*bridge){
 	display_bridge**link;
 	display_pipeline*pipeline=output->pipeline;
+	size_t count;
 	uintn_t flags;
 	int r=0;
 	flags=spinlock_lock_irqsave(&pipeline->lock);
-	for(link=&output->connector->bridge;*link;link=&(*link)->next)
+	if((r=display_bridge_chain_count(output->connector->bridge,&count))!=0)goto out;
+	link=&output->connector->bridge;
+	for(size_t i=0;i<count;i++,link=&(*link)->next)
 		if(*link==bridge){
 			r=EEXIST;
 			break;
 		}
 	if(!r)*link=bridge;
+out:
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	return r;
 }
@@ -273,10 +280,13 @@ static int display_output_bridge_remove_locked(
 ){
 	display_bridge*prev=NULL,*it;
 	display_pipeline*pipeline=output->pipeline;
+	size_t count;
 	uintn_t flags;
 	int r=0;
 	flags=spinlock_lock_irqsave(&pipeline->lock);
-	for(it=output->connector->bridge;it&&it!=bridge;it=it->next)prev=it;
+	if((r=display_bridge_chain_count(output->connector->bridge,&count))!=0)goto out;
+	it=output->connector->bridge;
+	for(size_t i=0;i<count&&it!=bridge;i++,it=it->next)prev=it;
 	if(!it)r=ENOENT;
 	else{
 		*next=bridge->next;
@@ -286,6 +296,7 @@ static int display_output_bridge_remove_locked(
 		if(bridge->encoder==output->encoder)bridge->encoder=NULL;
 		*previous=prev;
 	}
+out:
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	return r;
 }
