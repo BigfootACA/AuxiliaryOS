@@ -450,8 +450,16 @@ static void calculator_test_events(void){
 		"activate a keypad button from an accessibility action"
 	);
 	calculator_model_apply(&app.model,CALCULATOR_ACTION_CLEAR);
-	event.input.local_x=app.layout.buttons[12].x+1;
-	event.input.local_y=app.layout.buttons[12].y+1;
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={
+			.local_x=app.layout.buttons[12].x+1,
+			.local_y=app.layout.buttons[12].y+1,
+			.input_code=BTN_LEFT,
+			.input_value=1,
+		},
+	};
 	calculator_test_check(calculator_handle_event(&app,&event)==1,"press a keypad button");
 	event.input.input_value=0;
 	calculator_test_check(
