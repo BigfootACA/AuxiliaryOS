@@ -255,6 +255,7 @@ static void text_editor_touch_reset(gui_text_editor*editor){
 static void text_editor_input_reset(gui_text_editor*editor){
 	editor->shift_pressed=false,editor->control_pressed=false,editor->alt_pressed=false;
 	text_editor_touch_reset(editor);
+	gui_scroll_axis_input_reset(&editor->wheel_input);
 	text_editor_context_menu_close(editor);
 }
 
@@ -345,6 +346,7 @@ int gui_text_editor_handle_window_event(
 ){
 	const struct window_event_input*input;
 	int64_t amount;
+	int steps;
 	if(!editor||!event||!font){errno=EINVAL;return -1;}
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->flags&WINDOW_EVENT_OVERFLOW)text_editor_input_reset(editor);
@@ -371,12 +373,16 @@ int gui_text_editor_handle_window_event(
 	case WINDOW_EVENT_POINTER_MOTION:
 		return text_editor_pointer_motion(editor,input,width,height,font);
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT||editor->context_menu_visible)return 0;
+		if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT||editor->context_menu_visible){
+			gui_scroll_axis_input_reset(&editor->wheel_input);
+			return 0;
+		}
 		if(!text_editor_input_type_is(input,EV_REL)||!input->input_value)return 0;
-		amount=input->input_value;
-		if(input->input_code==REL_WHEEL_HI_RES||input->input_code==REL_HWHEEL_HI_RES)
-			amount=amount/120?:amount>0?1:-1;
-		amount=-amount*(int64_t)text_editor_line_height(font)*TEXT_EDITOR_SCROLL_LINES;
+		steps=gui_scroll_axis_input_steps(
+			&editor->wheel_input,input->input_code,input->input_value
+		);
+		if(!steps)return 0;
+		amount=-(int64_t)steps*text_editor_line_height(font)*TEXT_EDITOR_SCROLL_LINES;
 		if(input->input_code==REL_WHEEL||input->input_code==REL_WHEEL_HI_RES)
 			return gui_text_editor_scroll(editor,0,amount);
 		if(input->input_code==REL_HWHEEL||input->input_code==REL_HWHEEL_HI_RES)
@@ -386,7 +392,11 @@ int gui_text_editor_handle_window_event(
 		editor->pointer_down=false,editor->pointer_toolbar=false;
 		editor->pointer_selecting=false;
 		editor->pointer_target=TEXT_EDITOR_POINTER_NONE;
+		gui_scroll_axis_input_reset(&editor->wheel_input);
 		text_editor_context_menu_close(editor);
+		return 0;
+	case WINDOW_EVENT_POINTER_LEAVE:
+		gui_scroll_axis_input_reset(&editor->wheel_input);
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		text_editor_context_menu_close(editor);

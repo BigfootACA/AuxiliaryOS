@@ -110,6 +110,7 @@ struct gui_text_editor{
 	gui_text_edit prompt;
 	gui_text_editor_history history;
 	gui_scroll_view scroll;
+	gui_scroll_axis_input wheel_input;
 	char*clipboard;
 	size_t clipboard_length;
 	size_t clipboard_capacity;

@@ -433,6 +433,17 @@ static void test_pointer_touch_and_scroll(void){
 	event=input_event(WINDOW_EVENT_POINTER_AXIS,100,100,REL_WHEEL,1);
 	text_editor_test_check(editor_event(&event)>0&&editor.scroll.offset_y<before,
 		"wheel input scrolls the bounded document viewport");
+	gui_scroll_to(&editor.scroll,0,gui_scroll_max_offset(
+		&editor.scroll,GUI_SCROLL_VERTICAL
+	));
+	before=editor.scroll.offset_y;
+	event.input.input_code=REL_WHEEL_HI_RES,event.input.input_value=60;
+	text_editor_test_check(editor_event(&event)==0&&editor.scroll.offset_y==before&&
+		editor.wheel_input.vertical_remainder==60,
+		"partial high-resolution wheel input does not over-scroll the document");
+	text_editor_test_check(editor_event(&event)>0&&editor.scroll.offset_y<before&&
+		!editor.wheel_input.vertical_remainder,
+		"two high-resolution half-detents scroll the document once");
 	text_editor_test_check(gui_text_editor_dispatch(
 		&editor,GUI_TEXT_EDITOR_ACTION_FIND,NULL
 	)>0,"find opens a modal prompt for scroll isolation");
