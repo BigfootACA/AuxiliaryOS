@@ -495,8 +495,9 @@ static void shell_stroke_rect(
 static void shell_stop_display_refresh(lv_obj_t*screen){
 	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
 	if(!display)return;
-	lv_display_enable_invalidation(display,false);
-	if(lv_display_get_refr_timer(display))lv_display_delete_refr_timer(display);
+	if(lv_display_is_invalidation_enabled(display))
+		lv_display_enable_invalidation(display,false);
+	if(lv_display_get_refr_timer(display))lv_timer_pause(lv_display_get_refr_timer(display));
 }
 
 static bool shell_is_shell_surface(const char*title){
@@ -1245,20 +1246,27 @@ static int shell_present_launcher(aux_lv_window*window){
 	return shell_publish_accessibility(&shell_main);
 }
 
-static int shell_present_blit(aux_lv_window*window){
-	if(!window)return 0;
-	if(window==shell_main.window&&shell_main.ui_mode!=SHELL_MODE_MOBILE)
-		return shell_present_desktop_chrome(false);
-	if(aux_lv_window_present(window)<0)return -1;
-	return shell_publish_accessibility(&shell_main);
+static void shell_stock_refresh(aux_lv_window*window){
+	lv_obj_t*screen=window?(lv_obj_t*)aux_lv_window_screen(window):NULL;
+	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
+	bool invalidation_enabled;
+	if(!display)return;
+	invalidation_enabled=lv_display_is_invalidation_enabled(display);
+	if(!invalidation_enabled)lv_display_enable_invalidation(display,true);
+	lv_obj_invalidate(screen);
+	lv_refr_now(display);
+	if(!invalidation_enabled)lv_display_enable_invalidation(display,false);
 }
 
-static void shell_stock_refresh(aux_lv_window*window){
-	if(!window)return;
-	aux_lv_window_set_refresh(window,true);
-	aux_lv_tick(16);
-	aux_lv_timer_handler();
-	aux_lv_window_set_refresh(window,false);
+static int shell_present_blit(aux_lv_window*window){
+	if(!window)return 0;
+	if(window==shell_main.window){
+		if(shell_main.ui_mode!=SHELL_MODE_MOBILE)
+			return shell_present_desktop_chrome(false);
+		shell_stock_refresh(window);
+	}
+	if(aux_lv_window_present(window)<0)return -1;
+	return shell_publish_accessibility(&shell_main);
 }
 
 static void shell_apply_display_fonts(lv_obj_t*screen){
@@ -3869,11 +3877,15 @@ static bool shell_refresh_tasks(shell_state*state){
 	return true;
 }
 
-static void shell_update_clock(shell_state*state){
-	if(!state||!state->clock_label)return;
+static bool shell_update_clock(shell_state*state){
+	const char*shown;
+	if(!state||!state->clock_label)return false;
 	shell_refresh_clock_text();
-	if(state->ui_mode==SHELL_MODE_MOBILE)
-		lv_label_set_text(state->clock_label,shell_clock_text);
+	if(state->ui_mode!=SHELL_MODE_MOBILE)return false;
+	shown=lv_label_get_text(state->clock_label);
+	if(shown&&!strcmp(shown,shell_clock_text))return false;
+	lv_label_set_text(state->clock_label,shell_clock_text);
+	return true;
 }
 
 static void shell_layout_status_chrome(shell_state*state,lv_obj_t*brand){
@@ -5347,15 +5359,18 @@ int main(int argc,char**argv){
 		if(ms&&ms-last_refresh>=500){
 			bool notifications_changed=shell_poll_notifications(&shell_main);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-				shell_update_clock(&shell_main);
+				bool changed=shell_update_clock(&shell_main);
 				if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
-					!shell_main.shade_open)
+					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
-				else shell_refresh_status_bar(&shell_main);
+					changed=true;
+				}else if(notifications_changed){
+					shell_refresh_status_bar(&shell_main);
+					changed=true;
+				}
 				if(notifications_changed&&shell_main.shade_open)
 					shell_refresh_shade(&shell_main);
-				shell_stock_refresh(shell_main.window);
-				(void)shell_present_blit(shell_main.window);
+				if(changed)(void)shell_present_blit(shell_main.window);
 			}else{
 				(void)shell_refresh_tasks(&shell_main);
 				shell_refresh_clock_text();
