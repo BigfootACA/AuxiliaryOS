@@ -509,14 +509,21 @@ static void test_signals_and_once(void){
 	check(stop_session()==0&&mock.signal_count==7,
 		"children exiting on SIGTERM are reaped without SIGKILL");
 	check(start_session(true,true,true)==0,"once fixture starts shell");
+	mock.children[3].reaped=true;
+	session.services[3].pid=0;
 	session.services[3].running=false;
+	session.services[3].restart_count=1;
+	session.services[3].next_restart=DESKTOP_SESSION_RESTART_BASE_MS;
 	mark_exit(mock.children[1].pid,7);
 	check(desktop_session_step(&session)==0&&!session.stopping&&session.result==7&&
 		mock.spawn_count==4,"once mode waits for a pending output shell");
-	session.services[3].running=true;
-	mark_exit(mock.children[3].pid,0);
+	mock.now=session.services[3].next_restart;
+	check(desktop_session_step(&session)==0&&!session.stopping&&
+		session.services[3].running&&mock.spawn_count==5,
+		"once mode starts a pending output shell at its restart deadline");
+	mark_exit(session.services[3].pid,0);
 	check(desktop_session_step(&session)==0&&session.stopping&&session.result==7&&
-		mock.spawn_count==4,"once mode stops after the final display shell exits");
+		mock.spawn_count==5,"once mode stops after the final display shell exits");
 	check(stop_session()==7,"once mode preserves shell exit status");
 }
 
