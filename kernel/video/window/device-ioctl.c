@@ -244,13 +244,16 @@ static int window_file_create(
 		vfree(staging.buffer);
 		return r;
 	}
-	if((r=window_get_info(win,&info))!=0){
-		(void)window_destroy(win);
-		vfree(staging.buffer);
-		return r;
-	}
 	opened->win=win;
 	window_file_install_staging(opened,&staging);
+	do{
+		r=window_get_info(win,&info);
+		if(r==EBUSY&&sched_is_enabled())task_yield();
+	}while(r==EBUSY&&sched_is_enabled());
+	if(r){
+		(void)window_file_destroy_surface(opened,false);
+		return r;
+	}
 	window_file_bind_surface(opened,info.config.id);
 	request->id=info.config.id;
 	request->version=WINDOW_ABI_VERSION;
