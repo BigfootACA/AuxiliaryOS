@@ -141,160 +141,184 @@ static int window_touchpad_test_frame(
 }
 
 static void window_touchpad_handoff_test(void){
-	window_touchpad_test_output left={0},right={0};
+	window_touchpad_test_output*left=calloc(1,sizeof(*left));
+	window_touchpad_test_output*right=calloc(1,sizeof(*right));
 	window_seat_touchpad_handoff handoff;
 	window_seat_state state;
-	input_dev device={.kind=INPUT_DEVICE_TOUCHPAD};
+	input_dev*device=calloc(1,sizeof(*device));
 	int r;
-	r=window_touchpad_test_output_init(&left,100,80);
-	if(!r)r=window_touchpad_test_output_init(&right,200,120);
-	if(!r)r=input_set_abs_params(&device,ABS_MT_SLOT,0,0,0,0,0);
-	if(!r)r=input_set_abs_params(&device,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
-	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_X,0,1000,0,0,10);
-	if(!r)r=input_set_abs_params(&device,ABS_MT_POSITION_Y,0,1000,0,0,10);
-	if(!r)r=window_seat_add_input(left.seat,&device);
-	if(!r)r=window_seat_add_input(right.seat,&device);
-	if(!r)r=window_seat_set_pointer_position(left.seat,90,40);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_SLOT,0);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_TRACKING_ID,30);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_POSITION_X,200);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_ABS,ABS_MT_POSITION_Y,500);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_SYN,SYN_REPORT,0);
-	if(!r)r=window_touchpad_test_frame(left.seat,&device,800);
+	if(unlikely(!left||!right||!device)){
+		window_touchpad_scroll_check(false,"allocate the cross-output touchpad fixtures");
+		free(left);
+		free(right);
+		free(device);
+		return;
+	}
+	device->kind=INPUT_DEVICE_TOUCHPAD;
+	r=window_touchpad_test_output_init(left,100,80);
+	if(!r)r=window_touchpad_test_output_init(right,200,120);
+	if(!r)r=input_set_abs_params(device,ABS_MT_SLOT,0,0,0,0,0);
+	if(!r)r=input_set_abs_params(device,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
+	if(!r)r=input_set_abs_params(device,ABS_MT_POSITION_X,0,1000,0,0,10);
+	if(!r)r=input_set_abs_params(device,ABS_MT_POSITION_Y,0,1000,0,0,10);
+	if(!r)r=window_seat_add_input(left->seat,device);
+	if(!r)r=window_seat_add_input(right->seat,device);
+	if(!r)r=window_seat_set_pointer_position(left->seat,90,40);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_ABS,ABS_MT_SLOT,0);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_ABS,ABS_MT_TRACKING_ID,30);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_ABS,ABS_MT_POSITION_X,200);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_ABS,ABS_MT_POSITION_Y,500);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_SYN,SYN_REPORT,0);
+	if(!r)r=window_touchpad_test_frame(left->seat,device,800);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_take_touchpad_handoff(left.seat,&device,&handoff)&&
+		r==0&&window_seat_take_touchpad_handoff(left->seat,device,&handoff)&&
 		handoff.x==150&&handoff.y==40&&handoff.contacts[0].active&&handoff.contacts[0].tracking_id==30,
 		"right-edge touchpad motion preserves overshoot and the active contact"
 	);
-	if(!r)r=window_seat_accept_touchpad_handoff(right.seat,&device,&handoff);
-	if(!r)r=window_seat_set_pointer_position(right.seat,50,40);
-	if(!r)r=window_touchpad_test_frame(right.seat,&device,900);
+	if(!r)r=window_seat_accept_touchpad_handoff(right->seat,device,&handoff);
+	if(!r)r=window_seat_set_pointer_position(right->seat,50,40);
+	if(!r)r=window_touchpad_test_frame(right->seat,device,900);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_get_state(right.seat,&state)==0&&state.pointer_x==70&&state.pointer_y==40&&
-		!window_seat_take_touchpad_handoff(right.seat,&device,&handoff),
+		r==0&&window_seat_get_state(right->seat,&state)==0&&state.pointer_x==70&&state.pointer_y==40&&
+		!window_seat_take_touchpad_handoff(right->seat,device,&handoff),
 		"the destination seat continues relative motion from its imported baseline"
 	);
-	if(!r)r=window_seat_set_pointer_position(right.seat,5,40);
-	if(!r)r=window_touchpad_test_frame(right.seat,&device,800);
+	if(!r)r=window_seat_set_pointer_position(right->seat,5,40);
+	if(!r)r=window_touchpad_test_frame(right->seat,device,800);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_take_touchpad_handoff(right.seat,&device,&handoff)&&handoff.x==-15,
+		r==0&&window_seat_take_touchpad_handoff(right->seat,device,&handoff)&&handoff.x==-15,
 		"left-edge touchpad motion preserves negative overshoot"
 	);
-	if(!r)r=window_seat_accept_touchpad_handoff(left.seat,&device,&handoff);
-	if(!r)r=window_seat_set_pointer_position(left.seat,85,40);
-	if(!r)r=window_touchpad_test_frame(left.seat,&device,700);
+	if(!r)r=window_seat_accept_touchpad_handoff(left->seat,device,&handoff);
+	if(!r)r=window_seat_set_pointer_position(left->seat,85,40);
+	if(!r)r=window_touchpad_test_frame(left->seat,device,700);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_get_state(left.seat,&state)==0&&state.pointer_x==75&&state.pointer_y==40,
+		r==0&&window_seat_get_state(left->seat,&state)==0&&state.pointer_x==75&&state.pointer_y==40,
 		"a reverse handoff rebuilds the source output baseline"
 	);
-	if(!r)r=window_seat_set_pointer_position(left.seat,2,40);
-	if(!r)r=window_touchpad_test_frame(left.seat,&device,100);
+	if(!r)r=window_seat_set_pointer_position(left->seat,2,40);
+	if(!r)r=window_touchpad_test_frame(left->seat,device,100);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_take_touchpad_handoff(left.seat,&device,&handoff)&&handoff.x<0&&
-		window_seat_accept_touchpad_handoff(left.seat,&device,&handoff)==0,
+		r==0&&window_seat_take_touchpad_handoff(left->seat,device,&handoff)&&handoff.x<0&&
+		window_seat_accept_touchpad_handoff(left->seat,device,&handoff)==0,
 		"a missing adjacent output can reimport the active gesture into the original seat"
 	);
-	if(!r)r=window_touchpad_test_frame(left.seat,&device,200);
+	if(!r)r=window_touchpad_test_frame(left->seat,device,200);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_get_state(left.seat,&state)==0&&state.pointer_x==10,
+		r==0&&window_seat_get_state(left->seat,&state)==0&&state.pointer_x==10,
 		"same-output reimport preserves motion after boundary clamping"
 	);
-	if(!r)r=window_seat_set_pointer_position(left.seat,90,40);
-	if(!r)r=window_touchpad_test_frame(left.seat,&device,900);
-	if(!r)r=window_touchpad_scroll_route(left.seat,&device,EV_SYN,SYN_DROPPED,0);
+	if(!r)r=window_seat_set_pointer_position(left->seat,90,40);
+	if(!r)r=window_touchpad_test_frame(left->seat,device,900);
+	if(!r)r=window_touchpad_scroll_route(left->seat,device,EV_SYN,SYN_DROPPED,0);
 	window_touchpad_scroll_check(
-		r==0&&!window_seat_take_touchpad_handoff(left.seat,&device,&handoff),
+		r==0&&!window_seat_take_touchpad_handoff(left->seat,device,&handoff),
 		"SYN_DROPPED clears a pending boundary handoff"
 	);
-	window_touchpad_test_output_destroy(&right);
-	window_touchpad_test_output_destroy(&left);
+	window_touchpad_test_output_destroy(right);
+	window_touchpad_test_output_destroy(left);
+	free(right);
+	free(left);
+	free(device);
 }
 
 static int window_touchpad_scroll_selftest(void){
-	input_dev touchpad={.kind=INPUT_DEVICE_TOUCHPAD};
-	input_dev routed={.kind=INPUT_DEVICE_TOUCHPAD};
-	window_seat_source source={.device=&touchpad,.touchpad_multitouch=true};
-	window_compositor compositor={0};
+	input_dev*touchpad=calloc(1,sizeof(*touchpad));
+	input_dev*routed=calloc(1,sizeof(*routed));
+	window_seat_source*source=calloc(1,sizeof(*source));
+	window_compositor*compositor=calloc(1,sizeof(*compositor));
 	window_seat*seat=NULL;
 	window_seat_touchpad_motion motion={0};
 	bool suppress;
 	int r;
 
 	window_touchpad_scroll_failures=0;
-	touchpad.absinfo[ABS_MT_POSITION_X]=(input_absinfo){.minimum=0,.maximum=1000,.resolution=10};
-	touchpad.absinfo[ABS_MT_POSITION_Y]=(input_absinfo){.minimum=0,.maximum=1000,.resolution=10};
-	window_seat_touchpad_reset(&source);
-	r=window_touchpad_scroll_contact(&source,0,10,100,100);
-	if(!r)r=window_touchpad_scroll_contact(&source,1,11,200,200);
-	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
+	if(unlikely(!touchpad||!routed||!source||!compositor)){
+		window_touchpad_scroll_check(false,"allocate the touchpad scrolling fixtures");
+		free(touchpad);
+		free(routed);
+		free(source);
+		free(compositor);
+		return ENOMEM;
+	}
+	touchpad->kind=INPUT_DEVICE_TOUCHPAD;
+	routed->kind=INPUT_DEVICE_TOUCHPAD;
+	source->device=touchpad;
+	source->touchpad_multitouch=true;
+	touchpad->absinfo[ABS_MT_POSITION_X]=(input_absinfo){.minimum=0,.maximum=1000,.resolution=10};
+	touchpad->absinfo[ABS_MT_POSITION_Y]=(input_absinfo){.minimum=0,.maximum=1000,.resolution=10};
+	window_seat_touchpad_reset(source);
+	r=window_touchpad_scroll_contact(source,0,10,100,100);
+	if(!r)r=window_touchpad_scroll_contact(source,1,11,200,200);
+	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
 		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"the first two-contact frame establishes a scroll baseline"
 	);
-	r=window_touchpad_scroll_contact(&source,0,10,140,180);
-	if(!r)r=window_touchpad_scroll_contact(&source,1,11,240,280);
-	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
+	r=window_touchpad_scroll_contact(source,0,10,140,180);
+	if(!r)r=window_touchpad_scroll_contact(source,1,11,240,280);
+	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
 		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==-120&&
 		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==60,
 		"two-contact centroid motion produces vertical and horizontal high-resolution scrolling"
 	);
-	r=window_touchpad_scroll_contact(&source,1,-1,0,0);
-	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
+	r=window_touchpad_scroll_contact(source,1,-1,0,0);
+	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
 		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"lifting one finger suppresses the transition frame without emitting stale motion"
 	);
-	r=window_touchpad_scroll_contact(&source,0,10,180,220);
+	r=window_touchpad_scroll_contact(source,0,10,180,220);
 	window_touchpad_scroll_check(
-		r==0&&window_seat_touchpad_frame(&source,1001,1001,&motion)&&
+		r==0&&window_seat_touchpad_frame(source,1001,1001,&motion)&&
 		motion.dx==40&&motion.dy==40&&motion.pointer.type==EV_REL&&motion.pointer.code==REL_Y,
 		"single-contact motion resumes as relative pointer movement without an absolute jump"
 	);
-	r=window_touchpad_scroll_contact(&source,1,11,240,280);
-	if(!r)r=window_touchpad_scroll_contact(&source,2,12,340,380);
-	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
+	r=window_touchpad_scroll_contact(source,1,11,240,280);
+	if(!r)r=window_touchpad_scroll_contact(source,2,12,340,380);
+	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
 		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"three-contact frames remain isolated from pointer motion without becoming scroll gestures"
 	);
-	r=window_touchpad_scroll_contact(&source,2,-1,0,0);
-	suppress=window_seat_touchpad_frame(&source,1001,1001,&motion);
+	r=window_touchpad_scroll_contact(source,2,-1,0,0);
+	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
 		r==0&&suppress&&!motion.vertical.value&&!motion.horizontal.value&&!motion.dx&&!motion.dy,
 		"returning from three contacts to two establishes a fresh scroll baseline"
 	);
-	window_seat_touchpad_reset(&source);
+	window_seat_touchpad_reset(source);
 	window_touchpad_scroll_check(
-		!source.touchpad_scroll_active&&!source.touches[0].active&&!source.touches[1].active&&
-		source.touches[0].tracking_id==-1&&source.touches[1].tracking_id==-1,
+		!source->touchpad_scroll_active&&!source->touches[0].active&&!source->touches[1].active&&
+		source->touches[0].tracking_id==-1&&source->touches[1].tracking_id==-1,
 		"touchpad reset clears gesture and contact state after a dropped frame"
 	);
 	window_touchpad_scroll_check(
-		window_touchpad_scroll_abs(&source,ABS_MT_SLOT,INPUT_MT_MAX_SLOTS)==ERANGE,
+		window_touchpad_scroll_abs(source,ABS_MT_SLOT,INPUT_MT_MAX_SLOTS)==ERANGE,
 		"an out-of-range multitouch slot is rejected"
 	);
 	window_touchpad_scroll_check(
-		window_touchpad_scroll_abs(&source,ABS_PRESSURE,1)==ENOENT,
+		window_touchpad_scroll_abs(source,ABS_PRESSURE,1)==ENOENT,
 		"unrelated absolute axes remain available to the normal pointer path"
 	);
-	spinlock_init(&compositor.lock);
-	compositor.registered=true;
-	r=input_set_abs_params(&routed,ABS_MT_SLOT,0,1,0,0,0);
-	if(!r)r=input_set_abs_params(&routed,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
-	if(!r)r=input_set_abs_params(&routed,ABS_MT_POSITION_X,0,1000,0,0,10);
-	if(!r)r=input_set_abs_params(&routed,ABS_MT_POSITION_Y,0,1000,0,0,10);
-	if(!r)r=window_seat_create(&compositor,window_touchpad_scroll_event,NULL,&seat);
-	if(!r)r=window_seat_add_input(seat,&routed);
-	if(!r)r=window_touchpad_scroll_route(seat,&routed,EV_ABS,ABS_MT_SLOT,0);
-	if(!r)r=window_touchpad_scroll_route(seat,&routed,EV_ABS,ABS_MT_TRACKING_ID,20);
-	if(!r)r=window_touchpad_scroll_route(seat,&routed,EV_ABS,ABS_MT_POSITION_X,300);
-	if(!r)r=window_touchpad_scroll_route(seat,&routed,EV_ABS,ABS_MT_POSITION_Y,400);
+	spinlock_init(&compositor->lock);
+	compositor->registered=true;
+	r=input_set_abs_params(routed,ABS_MT_SLOT,0,1,0,0,0);
+	if(!r)r=input_set_abs_params(routed,ABS_MT_TRACKING_ID,-1,65535,0,0,0);
+	if(!r)r=input_set_abs_params(routed,ABS_MT_POSITION_X,0,1000,0,0,10);
+	if(!r)r=input_set_abs_params(routed,ABS_MT_POSITION_Y,0,1000,0,0,10);
+	if(!r)r=window_seat_create(compositor,window_touchpad_scroll_event,NULL,&seat);
+	if(!r)r=window_seat_add_input(seat,routed);
+	if(!r)r=window_touchpad_scroll_route(seat,routed,EV_ABS,ABS_MT_SLOT,0);
+	if(!r)r=window_touchpad_scroll_route(seat,routed,EV_ABS,ABS_MT_TRACKING_ID,20);
+	if(!r)r=window_touchpad_scroll_route(seat,routed,EV_ABS,ABS_MT_POSITION_X,300);
+	if(!r)r=window_touchpad_scroll_route(seat,routed,EV_ABS,ABS_MT_POSITION_Y,400);
 	window_touchpad_scroll_check(
 		r==0&&seat&&seat->sources[0].touchpad_multitouch&&seat->sources[0].touches[0].active,
 		"the seat classifies and tracks a pointer-class multitouch touchpad"
 	);
-	if(!r)r=window_touchpad_scroll_route(seat,&routed,EV_SYN,SYN_DROPPED,0);
+	if(!r)r=window_touchpad_scroll_route(seat,routed,EV_SYN,SYN_DROPPED,0);
 	window_touchpad_scroll_check(
 		r==0&&seat&&!seat->sources[0].touches[0].active&&
 		seat->sources[0].touches[0].tracking_id==-1&&!seat->sources[0].touchpad_scroll_active,
@@ -305,6 +329,10 @@ static int window_touchpad_scroll_selftest(void){
 		"the touchpad integration test seat is released"
 	);
 	window_touchpad_handoff_test();
+	free(compositor);
+	free(source);
+	free(routed);
+	free(touchpad);
 	return window_touchpad_scroll_failures?EIO:0;
 }
 

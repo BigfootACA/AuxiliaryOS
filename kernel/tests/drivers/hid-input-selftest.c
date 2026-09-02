@@ -3,6 +3,7 @@
 #define TAG "hid-input-test"
 #include<defines.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -60,10 +61,20 @@ static void hid_input_consumer_mapping_test(void){
 }
 
 static bool hid_input_has_sync(input_dev*input){
-	input_event_data events[INPUT_EVENT_QUEUE_LEN];
-	size_t count=input_fetch_events(input,events,ARRAY_SIZE(events));
-	for(size_t i=0;i<count;i++)if(events[i].type==EV_SYN&&events[i].code==SYN_REPORT)return true;
-	return false;
+	input_event_data*events=malloc(INPUT_EVENT_QUEUE_LEN*sizeof(*events));
+	bool found=false;
+	size_t count;
+	if(unlikely(!events)){
+		hid_input_check(false,"allocate the HID input event inspection buffer");
+		return false;
+	}
+	count=input_fetch_events(input,events,INPUT_EVENT_QUEUE_LEN);
+	for(size_t i=0;i<count;i++)if(events[i].type==EV_SYN&&events[i].code==SYN_REPORT){
+		found=true;
+		break;
+	}
+	free(events);
+	return found;
 }
 
 static void hid_input_multitouch_test(void){
@@ -93,72 +104,84 @@ static void hid_input_multitouch_test(void){
 	usb_bus bus={.hcd=&hcd};
 	usb_device udev={.bus=&bus};
 	usb_interface interface={.udev=&udev};
-	hid_device hid={.interface=&interface};
+	hid_device*hid=calloc(1,sizeof(*hid));
 	int r;
-	strncpy(hid.name,"hid-input-multitouch-test",sizeof(hid.name)-1U);
-	strncpy(hid.phys,"selftest/hid-multitouch",sizeof(hid.phys)-1U);
-	if((r=hid_parse_report(&hid,descriptor,sizeof(descriptor)))!=0){
-		hid_input_check(false,"parse a parallel multitouch HID descriptor");
-		hid_release_reports(&hid);
+	if(unlikely(!hid)){
+		hid_input_check(false,"allocate the descriptor-aware multitouch HID fixture");
 		return;
 	}
-	if((r=hidinput_connect(&hid))!=0){
+	hid->interface=&interface;
+	strncpy(hid->name,"hid-input-multitouch-test",sizeof(hid->name)-1U);
+	strncpy(hid->phys,"selftest/hid-multitouch",sizeof(hid->phys)-1U);
+	if((r=hid_parse_report(hid,descriptor,sizeof(descriptor)))!=0){
+		hid_input_check(false,"parse a parallel multitouch HID descriptor");
+		hid_release_reports(hid);
+		free(hid);
+		return;
+	}
+	if((r=hidinput_connect(hid))!=0){
 		hid_input_check(false,"connect a descriptor-aware multitouch HID input");
-		hidinput_disconnect(&hid);
-		hid_release_reports(&hid);
+		hidinput_disconnect(hid);
+		hid_release_reports(hid);
+		free(hid);
 		return;
 	}
 	hid_input_check(
-		hid.input.kind==INPUT_DEVICE_TOUCHSCREEN&&hid.input.mt_slot_count==3U&&
-		input_test_capability(&hid.input,EV_ABS,ABS_MT_POSITION_X)&&
-		input_test_capability(&hid.input,EV_ABS,ABS_MT_POSITION_Y)&&
-		input_test_capability(&hid.input,EV_ABS,ABS_MT_PRESSURE)&&
-		!input_test_capability(&hid.input,EV_ABS,ABS_X),
+		hid->input.kind==INPUT_DEVICE_TOUCHSCREEN&&hid->input.mt_slot_count==3U&&
+		input_test_capability(&hid->input,EV_ABS,ABS_MT_POSITION_X)&&
+		input_test_capability(&hid->input,EV_ABS,ABS_MT_POSITION_Y)&&
+		input_test_capability(&hid->input,EV_ABS,ABS_MT_PRESSURE)&&
+		!input_test_capability(&hid->input,EV_ABS,ABS_X),
 		"configure a direct three-slot MT input without legacy contact axes"
 	);
-	r=hidinput_report(&hid,first,sizeof(first));
+	r=hidinput_report(hid,first,sizeof(first));
 	hid_input_check(
-		r==0&&hid.input.mt_active==(BIT(0)|BIT(1))&&!hid_input_has_sync(&hid.input),
+		r==0&&hid->input.mt_active==(BIT(0)|BIT(1))&&!hid_input_has_sync(&hid->input),
 		"hold an incomplete three-contact HID frame without publishing SYN_REPORT"
 	);
-	r=hidinput_report(&hid,continuation,sizeof(continuation));
+	r=hidinput_report(hid,continuation,sizeof(continuation));
 	hid_input_check(
-		r==0&&hid.input.mt_active==(BIT(0)|BIT(1)|BIT(2))&&hid_input_has_sync(&hid.input)&&
-		hid.input.mt_values[2][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==300&&
-		hid.input.mt_values[2][ABS_MT_PRESSURE-INPUT_MT_VALUE_MIN]==40,
+		r==0&&hid->input.mt_active==(BIT(0)|BIT(1)|BIT(2))&&hid_input_has_sync(&hid->input)&&
+		hid->input.mt_values[2][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==300&&
+		hid->input.mt_values[2][ABS_MT_PRESSURE-INPUT_MT_VALUE_MIN]==40,
 		"complete a hybrid multitouch frame from a zero-count continuation packet"
 	);
-	r=hidinput_report(&hid,reordered,sizeof(reordered));
+	r=hidinput_report(hid,reordered,sizeof(reordered));
 	hid_input_check(
-		r==0&&hid.input.mt_active==(BIT(0)|BIT(1))&&hid_input_has_sync(&hid.input)&&
-		hid.input.mt_values[0][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==110&&
-		hid.input.mt_values[1][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==810&&
-		hid.input.mt_values[0][ABS_MT_TOUCH_MAJOR-INPUT_MT_VALUE_MIN]==16&&
-		hid.input.mt_values[1][ABS_MT_TOUCH_MAJOR-INPUT_MT_VALUE_MIN]==22,
+		r==0&&hid->input.mt_active==(BIT(0)|BIT(1))&&hid_input_has_sync(&hid->input)&&
+		hid->input.mt_values[0][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==110&&
+		hid->input.mt_values[1][ABS_MT_POSITION_X-INPUT_MT_VALUE_MIN]==810&&
+		hid->input.mt_values[0][ABS_MT_TOUCH_MAJOR-INPUT_MT_VALUE_MIN]==16&&
+		hid->input.mt_values[1][ABS_MT_TOUCH_MAJOR-INPUT_MT_VALUE_MIN]==22,
 		"preserve slots by Contact ID when descriptor contact order changes"
 	);
-	r=hidinput_report(&hid,single,sizeof(single));
+	r=hidinput_report(hid,single,sizeof(single));
 	hid_input_check(
-		r==0&&hid.input.mt_active==BIT(1)&&hid_input_has_sync(&hid.input)&&
-		hid.input.mt_values[1][ABS_MT_POSITION_Y-INPUT_MT_VALUE_MIN]==620,
+		r==0&&hid->input.mt_active==BIT(1)&&hid_input_has_sync(&hid->input)&&
+		hid->input.mt_values[1][ABS_MT_POSITION_Y-INPUT_MT_VALUE_MIN]==620,
 		"release contacts omitted from a smaller Contact Count frame"
 	);
-	r=hidinput_report(&hid,empty,sizeof(empty));
+	r=hidinput_report(hid,empty,sizeof(empty));
 	hid_input_check(
-		r==0&&!hid.input.mt_active&&hid_input_has_sync(&hid.input)&&
-		!(hid.input.keystate[BTN_TOUCH/64U]&BIT(BTN_TOUCH%64U)),
+		r==0&&!hid->input.mt_active&&hid_input_has_sync(&hid->input)&&
+		!(hid->input.keystate[BTN_TOUCH/64U]&BIT(BTN_TOUCH%64U)),
 		"release every slot and BTN_TOUCH on a zero-contact frame"
 	);
-	hidinput_disconnect(&hid);
-	hid_release_reports(&hid);
+	hidinput_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
 }
 
 static int hid_input_selftest(void){
 	hid_usage unknown={.hid=HID_UP_CONSUMER|0xffffU,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	hid_usage ninth_button={.hid=HID_UP_BUTTON|9U,.type=EV_KEY,.code=KEY_A,.mapped=true};
-	input_dev input={0};
+	input_dev*input;
 
 	hid_input_failures=0;
+	if(unlikely(!(input=calloc(1,sizeof(*input))))){
+		hid_input_check(false,"allocate the HID application input fixture");
+		return ENOMEM;
+	}
 	hid_input_check_mapping(
 		HID_CP_AC_PAN,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
 		0,EV_REL,REL_HWHEEL,"Consumer AC Pan maps to horizontal wheel motion"
@@ -234,32 +257,33 @@ static int hid_input_selftest(void){
 		!unknown.mapped&&!unknown.type&&!unknown.code,
 		"unknown Consumer usages clear stale mapping state"
 	);
-	hidinput_configure_application(&input,HID_DG_TOUCHSCREEN);
+	hidinput_configure_application(input,HID_DG_TOUCHSCREEN);
 	hid_input_check(
-		input.kind==INPUT_DEVICE_TOUCHSCREEN&&input.properties==INPUT_PROP_DIRECT,
+		input->kind==INPUT_DEVICE_TOUCHSCREEN&&input->properties==INPUT_PROP_DIRECT,
 		"Touch Screen applications configure direct touchscreen input"
 	);
-	hidinput_configure_application(&input,HID_DG_TOUCHPAD);
+	hidinput_configure_application(input,HID_DG_TOUCHPAD);
 	hid_input_check(
-		input.kind==INPUT_DEVICE_TOUCHPAD&&input.properties==INPUT_PROP_POINTER,
+		input->kind==INPUT_DEVICE_TOUCHPAD&&input->properties==INPUT_PROP_POINTER,
 		"Touch Pad applications configure pointer touchpad input"
 	);
-	hidinput_configure_application(&input,HID_DG_PEN);
+	hidinput_configure_application(input,HID_DG_PEN);
 	hid_input_check(
-		input.kind==INPUT_DEVICE_TABLET&&input.properties==INPUT_PROP_POINTER,
+		input->kind==INPUT_DEVICE_TABLET&&input->properties==INPUT_PROP_POINTER,
 		"Pen applications configure pointer tablet input"
 	);
-	hidinput_configure_application(&input,HID_GD_SYSTEM_CONTROL);
+	hidinput_configure_application(input,HID_GD_SYSTEM_CONTROL);
 	hid_input_check(
-		input.kind==INPUT_DEVICE_BUTTONS&&!input.properties,
+		input->kind==INPUT_DEVICE_BUTTONS&&!input->properties,
 		"System Control applications configure button input"
 	);
-	hidinput_configure_application(&input,HID_CP_CONSUMER_CONTROL);
+	hidinput_configure_application(input,HID_CP_CONSUMER_CONTROL);
 	hid_input_check(
-		input.kind==INPUT_DEVICE_REMOTE_CONTROL&&!input.properties,
+		input->kind==INPUT_DEVICE_REMOTE_CONTROL&&!input->properties,
 		"Consumer Control applications configure remote-control input"
 	);
 	hid_input_multitouch_test();
+	free(input);
 	return hid_input_failures?EIO:0;
 }
 
