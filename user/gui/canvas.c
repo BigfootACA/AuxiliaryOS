@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/canvas.h>
+#include"canvas-private.h"
 #include<errno.h>
 #include<limits.h>
 #include<string.h>
@@ -152,6 +153,20 @@ static void gui_canvas_store(gui_canvas*canvas,uint32_t x,uint32_t y,gui_color c
 	}
 }
 
+static void gui_canvas_store_span(
+	gui_canvas*canvas,uint32_t x,uint32_t y,uint32_t width,gui_color color
+){
+	size_t pixel_size=gui_canvas_bytes_per_pixel(canvas->format);
+	size_t bytes=(size_t)width*pixel_size,filled=pixel_size;
+	uint8_t*destination=canvas->pixels+(size_t)y*canvas->stride+(size_t)x*pixel_size;
+	gui_canvas_store(canvas,x,y,color);
+	while(filled<bytes){
+		size_t amount=filled<bytes-filled?filled:bytes-filled;
+		memcpy(destination+filled,destination,amount);
+		filled+=amount;
+	}
+}
+
 int gui_canvas_mark_damage(gui_canvas*canvas,const gui_rect*rect){
 	gui_rect clipped,bounds;
 	if(!gui_canvas_valid(canvas)||!rect){errno=EINVAL;return -1;}
@@ -190,6 +205,44 @@ int gui_canvas_get_pixel(const gui_canvas*canvas,int32_t x,int32_t y,gui_color*c
 	return 0;
 }
 
+int gui_canvas_blend_mask(
+	gui_canvas*canvas,gui_point position,const uint8_t*mask,size_t mask_size,
+	size_t stride,uint32_t width,uint32_t height,gui_color color
+){
+	int64_t left=position.x,top=position.y;
+	int64_t right,bottom,clip_right,clip_bottom;
+	size_t source_x=0,source_y=0,required;
+	gui_rect damage;
+	bool changed=false;
+	if(!gui_canvas_valid(canvas)){errno=EINVAL;return -1;}
+	if(!width||!height)return 0;
+	if(!mask||stride<width){errno=EINVAL;return -1;}
+	if((size_t)(height-1)>(SIZE_MAX-width)/stride){errno=EOVERFLOW;return -1;}
+	required=(size_t)(height-1)*stride+width;
+	if(required>mask_size){errno=ENOSPC;return -1;}
+	right=left+width,bottom=top+height;
+	clip_right=(int64_t)canvas->clip.x+canvas->clip.width;
+	clip_bottom=(int64_t)canvas->clip.y+canvas->clip.height;
+	if(left<canvas->clip.x)source_x=(size_t)((int64_t)canvas->clip.x-left),left=canvas->clip.x;
+	if(top<canvas->clip.y)source_y=(size_t)((int64_t)canvas->clip.y-top),top=canvas->clip.y;
+	if(right>clip_right)right=clip_right;
+	if(bottom>clip_bottom)bottom=clip_bottom;
+	if(right<=left||bottom<=top)return 0;
+	for(size_t y=0;y<(size_t)(bottom-top);y++)for(size_t x=0;x<(size_t)(right-left);x++){
+		uint8_t coverage=mask[(source_y+y)*stride+source_x+x];
+		gui_color blended=color;
+		if(!coverage)continue;
+		blended.alpha=(uint8_t)(((unsigned)color.alpha*coverage+127U)/255U);
+		if(!blended.alpha)continue;
+		gui_canvas_write(canvas,(uint32_t)(left+(int64_t)x),(uint32_t)(top+(int64_t)y),blended);
+		changed=true;
+	}
+	if(!changed)return 0;
+	damage=(gui_rect){(int32_t)left,(int32_t)top,
+		(uint32_t)(right-left),(uint32_t)(bottom-top)};
+	return gui_canvas_mark_damage(canvas,&damage);
+}
+
 static int gui_canvas_fill_box(
 	gui_canvas*canvas,int64_t left,int64_t top,int64_t right,int64_t bottom,
 	gui_color color
@@ -204,7 +257,15 @@ static int gui_canvas_fill_box(
 	if(right<=left||bottom<=top)return 0;
 	clipped=(gui_rect){(int32_t)left,(int32_t)top,
 		(uint32_t)(right-left),(uint32_t)(bottom-top)};
-	for(uint32_t y=0;y<clipped.height;y++)for(uint32_t x=0;x<clipped.width;x++)
+	if(color.alpha==255){
+		size_t pixel_size=gui_canvas_bytes_per_pixel(canvas->format);
+		size_t bytes=(size_t)clipped.width*pixel_size;
+		uint8_t*first=canvas->pixels+(size_t)clipped.y*canvas->stride+
+			(size_t)clipped.x*pixel_size;
+		gui_canvas_store_span(canvas,(uint32_t)clipped.x,(uint32_t)clipped.y,clipped.width,color);
+		for(uint32_t y=1;y<clipped.height;y++)
+			memcpy(first+(size_t)y*canvas->stride,first,bytes);
+	}else for(uint32_t y=0;y<clipped.height;y++)for(uint32_t x=0;x<clipped.width;x++)
 		gui_canvas_write(canvas,(uint32_t)clipped.x+x,(uint32_t)clipped.y+y,color);
 	return gui_canvas_mark_damage(canvas,&clipped);
 }
@@ -217,10 +278,13 @@ int gui_canvas_fill_rect(gui_canvas*canvas,const gui_rect*rect,gui_color color){
 
 int gui_canvas_clear(gui_canvas*canvas,gui_color color){
 	gui_rect bounds;
+	size_t bytes;
 	if(!gui_canvas_valid(canvas)){errno=EINVAL;return -1;}
 	bounds=gui_canvas_bounds(canvas);
-	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++)
-		gui_canvas_store(canvas,x,y,color);
+	bytes=(size_t)canvas->width*gui_canvas_bytes_per_pixel(canvas->format);
+	gui_canvas_store_span(canvas,0,0,canvas->width,color);
+	for(uint32_t y=1;y<canvas->height;y++)
+		memcpy(canvas->pixels+(size_t)y*canvas->stride,canvas->pixels,bytes);
 	return gui_canvas_mark_damage(canvas,&bounds);
 }
 

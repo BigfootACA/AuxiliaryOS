@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/font.h>
+#include"canvas-private.h"
 #include"font-private.h"
 #include<errno.h>
 #include<limits.h>
@@ -230,19 +231,29 @@ static int gui_font_draw_glyph(
 	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
 	gui_font_raster raster;
 	gui_rect cell={origin.x,origin.y,font->advance,font->glyph_height};
+	int64_t left,top,right,bottom,draw_x,draw_y;
+	size_t offset,total;
 	if(background.alpha&&gui_canvas_fill_rect(canvas,&cell,background)<0)return -1;
 	if(gui_font_rasterize(font,code,&raster,storage,sizeof(storage))<0)return -1;
-	for(unsigned y=0;y<raster.height;y++)for(unsigned x=0;x<raster.width;x++){
-		uint8_t coverage=raster.coverage[(size_t)y*raster.stride+x];
-		int64_t cell_x=(int64_t)raster.x+x,cell_y=(int64_t)raster.y+y;
-		int64_t draw_x=(int64_t)origin.x+cell_x,draw_y=(int64_t)origin.y+cell_y;
-		gui_color color=foreground;
-		if(!coverage||cell_x<0||cell_y<0||cell_x>=font->advance||cell_y>=font->glyph_height)continue;
-		if(draw_x>INT32_MAX||draw_y>INT32_MAX)continue;
-		color.alpha=(uint8_t)(((unsigned)foreground.alpha*coverage+127U)/255U);
-		if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,color)<0)return -1;
-	}
-	return 0;
+	if(!raster.width||!raster.height)return 0;
+	if(!raster.coverage||raster.stride<raster.width||
+		raster.height>SIZE_MAX/raster.stride){errno=EIO;return -1;}
+	total=(size_t)raster.height*raster.stride;
+	left=raster.x<0?0:raster.x,top=raster.y<0?0:raster.y;
+	right=(int64_t)raster.x+raster.width;
+	bottom=(int64_t)raster.y+raster.height;
+	if(right>font->advance)right=font->advance;
+	if(bottom>font->glyph_height)bottom=font->glyph_height;
+	if(right<=left||bottom<=top)return 0;
+	offset=(size_t)(top-raster.y)*raster.stride+(size_t)(left-raster.x);
+	if(offset>=total){errno=EIO;return -1;}
+	draw_x=(int64_t)origin.x+left,draw_y=(int64_t)origin.y+top;
+	if(draw_x>INT32_MAX||draw_y>INT32_MAX)return 0;
+	return gui_canvas_blend_mask(
+		canvas,(gui_point){(int32_t)draw_x,(int32_t)draw_y},
+		raster.coverage+offset,total-offset,raster.stride,
+		(uint32_t)(right-left),(uint32_t)(bottom-top),foreground
+	);
 }
 
 int gui_font_draw(

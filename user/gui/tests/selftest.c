@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/gui.h>
+#include"../canvas-private.h"
 #include<errno.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
@@ -62,6 +63,7 @@ static void test_canvas(void){
 	uint8_t buffer[16*12*4]={0};
 	uint8_t source_buffer[4*4*4]={0};
 	uint8_t xrgb_buffer[4]={0};
+	const uint8_t mask[6]={0,255,128,255,0,255};
 	gui_canvas canvas,source,xrgb;
 	gui_color pixel;
 	gui_rect dirty,clip={8,0,2,2},fill={-2,-2,6,6},source_rect={0,0,4,4};
@@ -90,6 +92,19 @@ static void test_canvas(void){
 	check(gui_canvas_take_damage(&canvas,&dirty)&&dirty.x==0&&dirty.y==0&&
 		dirty.width==4&&dirty.height==4&&!gui_canvas_take_damage(&canvas,NULL),
 		"canvas coalesces and consumes damage");
+	gui_canvas_clear(&canvas,GUI_COLOR_TRANSPARENT);
+	gui_canvas_take_damage(&canvas,NULL);
+	check(gui_canvas_set_clip(&canvas,&(gui_rect){1,0,2,2})==0&&
+		gui_canvas_blend_mask(
+			&canvas,(gui_point){0,0},mask,sizeof(mask),3,3,2,GUI_COLOR_WHITE
+		)==0&&
+		gui_canvas_get_pixel(&canvas,0,1,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT)&&
+		gui_canvas_get_pixel(&canvas,1,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_WHITE)&&
+		gui_canvas_get_pixel(&canvas,2,0,&pixel)==0&&pixel.alpha==128&&
+		gui_canvas_take_damage(&canvas,&dirty)&&dirty.x==1&&dirty.y==0&&
+		dirty.width==2&&dirty.height==2,
+		"alpha mask blending clips once and coalesces its damage");
+	gui_canvas_set_clip(&canvas,NULL);
 	check(gui_canvas_set_clip(&canvas,&clip)==0&&
 		gui_canvas_fill_rect(&canvas,&(gui_rect){0,0,16,12},GUI_COLOR_WHITE)==0&&
 		gui_canvas_get_pixel(&canvas,8,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_WHITE)&&
