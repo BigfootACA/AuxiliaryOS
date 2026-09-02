@@ -143,7 +143,7 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window){
 }
 
 void shell_ime_hide(shell_ime*ime){
-	if(!ime||!ime->window)return;
+	if(!ime||!ime->window||!ime->visible)return;
 	ime->visible=false;
 	ime->target_window=0;
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,14);
