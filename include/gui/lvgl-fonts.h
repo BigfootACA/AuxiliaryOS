@@ -15,7 +15,7 @@ extern "C"{
 extern const uint8_t aux_lv_font_liberation_sans_ttf[];
 extern const size_t aux_lv_font_liberation_sans_ttf_size;
 
-/* Create TinyTTF faces used by the desktop (idempotent). */
+/* Create FreeType 2 faces used by the desktop (idempotent). */
 extern int aux_lv_fonts_init(void);
 
 /* Apply TrueType theme fonts to a display. Falls back to LV_FONT_DEFAULT. */

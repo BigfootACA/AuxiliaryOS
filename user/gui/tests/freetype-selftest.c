@@ -23,6 +23,38 @@ static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map)
 	lv_display_flush_ready(display);
 }
 
+static void test_fallback_glyphs(void){
+	static const uint32_t glyphs[]={
+		0xf11c,0xf55a,0xf8a2,0xf053,0xf054,0xf00c,0x4e2d,
+	};
+	for(unsigned index=0;index<sizeof(glyphs)/sizeof(glyphs[0]);index++){
+		lv_font_glyph_dsc_t glyph={0};
+		lv_draw_buf_t*draw_buf;
+		const void*bitmap;
+		bool found=lv_font_get_glyph_dsc(
+			aux_lv_font_normal(),&glyph,glyphs[index],0
+		);
+		check(found,"FreeType face resolves IME symbols and CJK through its fallback");
+		if(!found)continue;
+		check(!glyph.is_placeholder,"FreeType fallback resolves a real glyph instead of a placeholder");
+		check(glyph.resolved_font&&glyph.resolved_font->get_glyph_bitmap==
+			aux_lv_font_normal()->get_glyph_bitmap,
+			"fallback glyph is rasterized by the FreeType 2 backend");
+		draw_buf=lv_draw_buf_create(
+			glyph.box_w,glyph.box_h,LV_COLOR_FORMAT_A8,LV_STRIDE_AUTO
+		);
+		check(draw_buf!=NULL,"fallback glyph allocates its raster buffer");
+		if(!draw_buf){
+			lv_font_glyph_release_draw_data(&glyph);
+			continue;
+		}
+		bitmap=lv_font_get_glyph_bitmap(&glyph,draw_buf);
+		check(bitmap&&draw_buf->data,"fallback glyph has renderable bitmap data");
+		lv_font_glyph_release_draw_data(&glyph);
+		lv_draw_buf_destroy(draw_buf);
+	}
+}
+
 static void test_widget_rendering(void){
 	lv_display_t*display=lv_display_create(160,80);
 	lv_obj_t*screen,*label,*textarea,*button,*button_label;
@@ -33,6 +65,7 @@ static void test_widget_rendering(void){
 	lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_DIRECT);
 	lv_display_set_flush_cb(display,flush_display);
 	aux_lv_fonts_apply(display);
+	test_fallback_glyphs();
 	screen=lv_display_get_screen_active(display);
 	label=lv_label_create(screen);
 	aux_lv_label_setup_ttf(label,aux_lv_font_large(),120,"FreeType 2");

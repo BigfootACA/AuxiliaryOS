@@ -1,68 +1,88 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-fonts.h>
-#include<gui/i18n.h>
 #include<errno.h>
 #include<misc/lv_fs_private.h>
 #include<themes/lv_theme_private.h>
 
 #if LV_USE_FREETYPE
 
-static lv_font_t*aux_lv_face_small;
-static lv_font_t*aux_lv_face_normal;
-static lv_font_t*aux_lv_face_large;
+#define AUX_LV_FONT_FACE_COUNT 3U
+
+typedef struct aux_lv_font_faces{
+	lv_font_t*primary;
+	lv_font_t*cjk;
+	lv_font_t*icons;
+}aux_lv_font_faces;
+
+extern const uint8_t aux_lv_font_cjk_ttf[];
+extern const uint8_t aux_lv_font_cjk_ttf_end[];
+extern const uint8_t aux_lv_font_icons_ttf[];
+extern const uint8_t aux_lv_font_icons_ttf_end[];
+
+static aux_lv_font_faces aux_lv_faces[AUX_LV_FONT_FACE_COUNT];
+static const uint32_t aux_lv_font_sizes[AUX_LV_FONT_FACE_COUNT]={14,16,20};
 static bool aux_lv_fonts_ready;
 
-int aux_lv_fonts_init(void){
+static lv_font_t*aux_lv_font_create(
+	const uint8_t*data,const uint8_t*end,uint32_t size
+){
 	lv_fs_path_ex_t path;
+	if(!data||!end||end<=data)return NULL;
+	lv_fs_make_path_from_buffer(
+		&path,LV_FS_MEMFS_LETTER,data,(uint32_t)(end-data)
+	);
+	return lv_freetype_font_create(
+		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,size,
+		LV_FREETYPE_FONT_STYLE_NORMAL
+	);
+}
+
+static void aux_lv_fonts_clear(void){
+	for(unsigned index=0;index<AUX_LV_FONT_FACE_COUNT;index++){
+		if(aux_lv_faces[index].primary)
+			lv_freetype_font_delete(aux_lv_faces[index].primary);
+		if(aux_lv_faces[index].cjk)
+			lv_freetype_font_delete(aux_lv_faces[index].cjk);
+		if(aux_lv_faces[index].icons)
+			lv_freetype_font_delete(aux_lv_faces[index].icons);
+		aux_lv_faces[index]=(aux_lv_font_faces){0};
+	}
+}
+
+int aux_lv_fonts_init(void){
 	if(aux_lv_fonts_ready)return 0;
 	if(!aux_lv_font_liberation_sans_ttf_size){
 		errno=EINVAL;
 		return -1;
 	}
-	lv_fs_make_path_from_buffer(
-		&path,LV_FS_MEMFS_LETTER,
-		aux_lv_font_liberation_sans_ttf,(uint32_t)aux_lv_font_liberation_sans_ttf_size
-	);
-	aux_lv_face_small=lv_freetype_font_create(
-		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,14,
-		LV_FREETYPE_FONT_STYLE_NORMAL
-	);
-	aux_lv_face_normal=lv_freetype_font_create(
-		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,16,
-		LV_FREETYPE_FONT_STYLE_NORMAL
-	);
-	aux_lv_face_large=lv_freetype_font_create(
-		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,20,
-		LV_FREETYPE_FONT_STYLE_NORMAL
-	);
-	if(!aux_lv_face_small||!aux_lv_face_normal||!aux_lv_face_large){
-		if(aux_lv_face_small)lv_freetype_font_delete(aux_lv_face_small);
-		if(aux_lv_face_normal)lv_freetype_font_delete(aux_lv_face_normal);
-		if(aux_lv_face_large)lv_freetype_font_delete(aux_lv_face_large);
-		aux_lv_face_small=NULL;
-		aux_lv_face_normal=NULL;
-		aux_lv_face_large=NULL;
-		errno=ENOMEM;
-		return -1;
+	for(unsigned index=0;index<AUX_LV_FONT_FACE_COUNT;index++){
+		lv_fs_path_ex_t path;
+		lv_fs_make_path_from_buffer(
+			&path,LV_FS_MEMFS_LETTER,aux_lv_font_liberation_sans_ttf,
+			(uint32_t)aux_lv_font_liberation_sans_ttf_size
+		);
+		aux_lv_faces[index].primary=lv_freetype_font_create(
+			(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+			aux_lv_font_sizes[index],LV_FREETYPE_FONT_STYLE_NORMAL
+		);
+		aux_lv_faces[index].cjk=aux_lv_font_create(
+			aux_lv_font_cjk_ttf,aux_lv_font_cjk_ttf_end,aux_lv_font_sizes[index]
+		);
+		aux_lv_faces[index].icons=aux_lv_font_create(
+			aux_lv_font_icons_ttf,aux_lv_font_icons_ttf_end,aux_lv_font_sizes[index]
+		);
+		if(!aux_lv_faces[index].primary||!aux_lv_faces[index].cjk||
+			!aux_lv_faces[index].icons)goto fail;
+		aux_lv_faces[index].primary->fallback=aux_lv_faces[index].cjk;
+		aux_lv_faces[index].cjk->fallback=aux_lv_faces[index].icons;
 	}
 	aux_lv_fonts_ready=true;
 	return 0;
-}
-
-static void aux_lv_fonts_bind_cjk_fallback(void){
-#if LV_FONT_SIMSUN_16_CJK
-	const char*locale=gui_i18n_get_locale();
-	const lv_font_t*fallback=NULL;
-	if(locale&&locale[0]=='z'&&locale[1]=='h')fallback=&lv_font_simsun_16_cjk;
-	/* Keep Liberation as the primary face so Latin metrics/layout stay stable.
-	 * SimSun is only consulted for missing glyphs (CJK). */
-	if(aux_lv_face_small)aux_lv_face_small->fallback=fallback;
-	if(aux_lv_face_normal)aux_lv_face_normal->fallback=fallback;
-	if(aux_lv_face_large)aux_lv_face_large->fallback=fallback;
-#else
-	(void)0;
-#endif
+	fail:
+	aux_lv_fonts_clear();
+	errno=ENOMEM;
+	return -1;
 }
 
 static bool aux_lv_font_is_stock(const lv_font_t*font){
@@ -89,7 +109,6 @@ void aux_lv_fonts_apply(lv_display_t*display){
 	lv_obj_t*screen;
 	if(!display)return;
 	if(aux_lv_fonts_init()<0)return;
-	aux_lv_fonts_bind_cjk_fallback();
 	font=aux_lv_font_normal();
 	theme=lv_display_get_theme(display);
 	screen=lv_display_get_screen_active(display);
@@ -111,15 +130,15 @@ void aux_lv_fonts_apply(lv_display_t*display){
 }
 
 const lv_font_t*aux_lv_font_small(void){
-	return aux_lv_face_small?aux_lv_face_small:LV_FONT_DEFAULT;
+	return aux_lv_faces[0].primary?aux_lv_faces[0].primary:LV_FONT_DEFAULT;
 }
 
 const lv_font_t*aux_lv_font_normal(void){
-	return aux_lv_face_normal?aux_lv_face_normal:LV_FONT_DEFAULT;
+	return aux_lv_faces[1].primary?aux_lv_faces[1].primary:LV_FONT_DEFAULT;
 }
 
 const lv_font_t*aux_lv_font_large(void){
-	return aux_lv_face_large?aux_lv_face_large:LV_FONT_DEFAULT;
+	return aux_lv_faces[2].primary?aux_lv_faces[2].primary:LV_FONT_DEFAULT;
 }
 
 #else /* !LV_USE_FREETYPE */
