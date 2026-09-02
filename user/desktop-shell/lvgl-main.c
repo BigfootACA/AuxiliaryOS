@@ -2395,11 +2395,15 @@ static int shell_activate_task_id(uint32_t id,const char*title){
 	return 0;
 }
 
+static const char*shell_task_card_title(lv_obj_t*card){
+	lv_obj_t*title=card?lv_obj_get_child_by_type(card,0,&lv_label_class):NULL;
+	return title?lv_label_get_text(title):"App";
+}
+
 static void shell_activate_task(lv_event_t*event){
 	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
-	lv_obj_t*target=lv_event_get_target(event);
-	lv_obj_t*label=target?lv_obj_get_child(target,0):NULL;
-	const char*title=label?lv_label_get_text(label):"App";
+	lv_obj_t*target=lv_event_get_current_target(event);
+	const char*title=shell_task_card_title(target);
 	if(shell_activate_task_id(id,title)<0)
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
@@ -3736,6 +3740,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_radius(preview_box,4,0);
 		lv_obj_set_style_pad_all(preview_box,0,0);
 		shell_harden_chrome(preview_box);
+		lv_obj_remove_flag(preview_box,LV_OBJ_FLAG_CLICKABLE);
 		if(preview)shell_create_task_preview_image(
 			preview_box,preview,preview_max_width,preview_max_height
 		);
@@ -4682,7 +4687,8 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 		)<0)return -1;
 		if(state->mobile_task_grid)for(size_t index=0;;index++){
 			lv_obj_t*row=lv_obj_get_child(state->mobile_task_grid,(int32_t)index);
-			lv_obj_t*card,*close,*title;
+			lv_obj_t*card,*close;
+			const char*task_title;
 			uint32_t id;
 			if(!row)break;
 			card=lv_obj_get_child(row,0);
@@ -4690,13 +4696,13 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 			if(!card)continue;
 			id=(uint32_t)(uintptr_t)lv_obj_get_user_data(card);
 			if(!id)continue;
-			title=lv_obj_get_child(card,0);
+			task_title=shell_task_card_title(card);
 			if(shell_accessibility_control(
 				state,surface,desktop_shell_production_accessibility_task_id(id),
 				DESKTOP_SHELL_PRODUCTION_TASKS_ID,
 				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 				shell_accessibility_object_rect(card),
-				title?lv_label_get_text(title):"App",NULL,NULL,
+				task_title,NULL,NULL,
 				id==state->active_window_id?GUI_ACCESSIBILITY_STATE_SELECTED:0,
 				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,id
@@ -4705,7 +4711,7 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 				state,surface,desktop_shell_production_accessibility_task_close_id(id),
 				desktop_shell_production_accessibility_task_id(id),
 				GUI_ACCESSIBILITY_ROLE_BUTTON,shell_accessibility_object_rect(close),
-				"Close",NULL,title?lv_label_get_text(title):"App",0,
+				"Close",NULL,task_title,0,
 				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK,id
 			)<0)return -1;
