@@ -20,7 +20,12 @@ lvgl-sources := $(shell find $(lvgl-src-root) -name '*.c' \
 
 target-libs-lvgl := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(lvgl-sources))
 target-libs-lvgl += $(O)/user/gui/fonts/liberation_sans_lat_ttf.c.o
+target-libs-lvgl += $(O)/user/gui/fonts/freetype_fallback_fonts.S.o
 target-libs-lvgl += $(target-libs-freetype2)
+
+$(O)/user/gui/fonts/freetype_fallback_fonts.S.o: \
+	$(TOPDIR)/user/gui/fonts/aux_cjk_ui.ttf \
+	$(TOPDIR)/user/gui/fonts/aux_lvgl_icons.ttf
 
 target-flags-libs-lvgl += \
 	-fPIC \

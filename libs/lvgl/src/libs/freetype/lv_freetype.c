@@ -44,6 +44,7 @@ typedef struct {
 static void lv_freetype_cleanup(lv_freetype_context_t * ctx);
 static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const char * pathname);
 static void lv_freetype_drop_face_id(lv_freetype_context_t * ctx, FTC_FaceID face_id);
+static int32_t lv_freetype_path_compare(const char * lhs, const char * rhs);
 static bool freetype_on_font_create(lv_freetype_font_dsc_t * dsc, uint32_t max_glyph_cnt);
 static void freetype_on_font_set_cbs(lv_freetype_font_dsc_t * dsc);
 
@@ -291,7 +292,7 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
 
     /* search cache */
     LV_LL_READ(ll_p, node) {
-        if(strcmp(node->pathname, pathname) == 0) {
+        if(lv_freetype_path_compare(node->pathname, pathname) == 0) {
             node->ref_cnt++;
             LV_LOG_INFO("reuse face_id: %s, ref_cnt = %d", node->pathname, node->ref_cnt);
             return node->pathname;
@@ -322,6 +323,24 @@ static FTC_FaceID lv_freetype_req_face_id(lv_freetype_context_t * ctx, const cha
 
     node->ref_cnt = 1;
     return node->pathname;
+}
+
+static int32_t lv_freetype_path_compare(const char * lhs, const char * rhs)
+{
+#if LV_USE_FS_MEMFS
+    if(lhs[0] == LV_FS_MEMFS_LETTER && rhs[0] == LV_FS_MEMFS_LETTER) {
+        const lv_fs_path_ex_t * lhs_path = (const lv_fs_path_ex_t *)lhs;
+        const lv_fs_path_ex_t * rhs_path = (const lv_fs_path_ex_t *)rhs;
+        uintptr_t lhs_buffer = (uintptr_t)lhs_path->buffer;
+        uintptr_t rhs_buffer = (uintptr_t)rhs_path->buffer;
+
+        if(lhs_buffer != rhs_buffer) return lhs_buffer > rhs_buffer ? 1 : -1;
+        if(lhs_path->size != rhs_path->size) return lhs_path->size > rhs_path->size ? 1 : -1;
+        return 0;
+    }
+#endif
+
+    return lv_strcmp(lhs, rhs);
 }
 
 static void lv_freetype_drop_face_id(lv_freetype_context_t * ctx, FTC_FaceID face_id)
@@ -397,7 +416,7 @@ static lv_cache_compare_res_t cache_node_cache_compare_cb(const lv_freetype_cach
         return lhs->style > rhs->style ? 1 : -1;
     }
 
-    int32_t cmp_res = lv_strcmp(lhs->pathname, rhs->pathname);
+    int32_t cmp_res = lv_freetype_path_compare(lhs->pathname, rhs->pathname);
     if(cmp_res != 0) {
         return cmp_res > 0 ? 1 : -1;
     }

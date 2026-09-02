@@ -60,10 +60,7 @@ target-flags-user-gui-lvgl-app-host.c.o += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-user-gui-font-i18n.c.o += \
-	-DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE \
-	-I$(TOPDIR)/libs/lvgl \
-	-I$(TOPDIR)/libs/lvgl/src
+	-I$(TOPDIR)/libs/freetype2/include
 target-flags-user-gui-font-freetype.c.o += \
 	-I$(TOPDIR)/libs/freetype2/include
 
