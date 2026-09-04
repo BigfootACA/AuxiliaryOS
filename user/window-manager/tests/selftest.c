@@ -294,6 +294,40 @@ static void test_frame_state(void){
 		"titlebar double-click detection accepts only consecutive clicks within its threshold");
 }
 
+static void test_frame_move_bounds(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=120,
+		.client_y=140,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+	};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	check(wm_move_frame(&state,&frame,INT64_MIN,INT64_MIN)==0&&mock.count==2&&
+		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
+		frame.client_x==0&&frame.client_y==68,
+		"moving a decorated window past the left and panel edges clamps both layers");
+	memset(&mock,0,sizeof(mock));
+	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
+		wm_mock_move(&mock,0,22,392,264)&&wm_mock_move(&mock,1,11,392,292)&&
+		frame.client_x==392&&frame.client_y==292,
+		"moving a decorated window past the right and bottom edges clamps its outer bounds");
+	memset(&mock,0,sizeof(mock));
+	frame.client_width=1000;
+	frame.client_height=700;
+	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
+		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,68)&&
+		frame.client_x==0&&frame.client_y==68,
+		"oversized windows stay anchored at the visible workspace origin");
+}
+
 static void test_chrome_layout(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*bar,*title,*close;
@@ -697,6 +731,7 @@ int main(void){
 	test_activity_tracking();
 	test_snapshot_capture();
 	test_frame_state();
+	test_frame_move_bounds();
 	test_chrome_layout();
 	test_visibility_rollback();
 	test_frame_request_dispatch();

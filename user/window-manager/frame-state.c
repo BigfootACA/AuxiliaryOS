@@ -45,6 +45,38 @@ static wm_frame_geometry wm_frame_current(const wm_frame*frame){
 	};
 }
 
+static int64_t wm_frame_clamp_coordinate(
+	int64_t value,uint64_t minimum,uint64_t maximum
+){
+	if(value<0)return (int64_t)minimum;
+	if((uint64_t)value<minimum)return (int64_t)minimum;
+	if((uint64_t)value>maximum)return (int64_t)maximum;
+	return value;
+}
+
+static int wm_frame_clamp_position(
+	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
+){
+	uint32_t outer_width;
+	uint64_t border_span,minimum_y,maximum_x,maximum_y;
+	if(!state||!frame||!x||!y){errno=EINVAL;return -1;}
+	if(!state->output_width||!state->output_height){errno=ENOSPC;return -1;}
+	if(frame->client_border_width>UINT64_MAX/2U){errno=EOVERFLOW;return -1;}
+	border_span=(uint64_t)frame->client_border_width*2U;
+	if((uint64_t)frame->client_height>UINT64_MAX-border_span){errno=EOVERFLOW;return -1;}
+	outer_width=wm_frame_outer_width(frame);
+	if(!outer_width){errno=EOVERFLOW;return -1;}
+	maximum_x=state->output_width>outer_width?
+		(uint64_t)state->output_width-outer_width:0;
+	minimum_y=(state->mobile_layout?0U:WM_DESKTOP_PANEL_HEIGHT)+WM_TITLEBAR_HEIGHT;
+	maximum_y=(uint64_t)state->output_height>border_span+frame->client_height?
+		(uint64_t)state->output_height-border_span-frame->client_height:minimum_y;
+	if(maximum_y<minimum_y)maximum_y=minimum_y;
+	*x=wm_frame_clamp_coordinate(*x,0,maximum_x);
+	*y=wm_frame_clamp_coordinate(*y,minimum_y,maximum_y);
+	return 0;
+}
+
 static void wm_frame_set_current(
 	wm_frame*frame,const wm_frame_geometry*geometry
 ){
@@ -174,16 +206,16 @@ int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
 	int64_t fx,fy,cx,cy,old_fx,old_fy,old_cx,old_cy;
 	int r,saved;
 	if(!state||!frame){errno=EINVAL;return -1;}
-	fx=nx;
-	fy=ny-(int64_t)WM_TITLEBAR_HEIGHT;
 	cx=nx;
 	cy=ny;
-	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
-	old_fx=frame->client_x;
-	old_fy=frame->client_y-(int64_t)WM_TITLEBAR_HEIGHT;
+	if(wm_frame_clamp_position(state,frame,&cx,&cy)<0)return -1;
+	fx=cx;
+	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	old_cx=frame->client_x;
 	old_cy=frame->client_y;
-	wm_desktop_keep_below_panel(state,&old_fx,&old_fy,&old_cx,&old_cy);
+	if(wm_frame_clamp_position(state,frame,&old_cx,&old_cy)<0)return -1;
+	old_fx=old_cx;
+	old_fy=old_cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;
 	if((r=wm_manager_move(state,frame->client_id,cx,cy))<0){
 		saved=errno;
