@@ -15,7 +15,8 @@ static int window_update_release_worker(void*arg){
 
 void test_display_primary_scanout(void){
 	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
-	display_layer*primary=NULL,*top=NULL,*alias=NULL;
+	uint8_t alias_pattern[8]={11,22,33,255,44,55,66,255};
+	display_layer*primary=NULL,*top=NULL,*alias=NULL,*offset_alias=NULL;
 	screen*primary_screen=NULL;
 	display_layer_state primary_state={
 		.z=INT32_MIN,
@@ -94,6 +95,27 @@ void test_display_primary_scanout(void){
 		);
 	}
 	check(display_layer_destroy(alias)==0,"the scanout-alias layer unregisters cleanly");
+	memcpy(fallback+4,alias_pattern,sizeof(alias_pattern));
+	{
+		display_layer_state offset_alias_state={
+			.x=2,
+			.z=3,
+			.opacity=255,
+			.visible=true,
+			.opaque=true,
+		};
+		area full={{0,0},{4,4}};
+		check(
+			display_layer_create_with_state(
+				&dev,&offset_alias,3,output+4,sizeof(output)-4,2,1,8,
+				FORMAT_RGBA8888,&offset_alias_state
+			)==0&&screen_mark_dirty(&test.display.screen,&full)==0&&
+				display_refresh(&dev)==0&&
+				!memcmp(output+8,alias_pattern,sizeof(alias_pattern)),
+			"an offset scanout alias copies overlapping rows without corrupting its source"
+		);
+	}
+	check(display_layer_destroy(offset_alias)==0,"the offset scanout alias unregisters cleanly");
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(

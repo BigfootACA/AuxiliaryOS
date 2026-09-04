@@ -81,6 +81,18 @@ static bool compositor_area_contains(const area*outer,const area*inner){
 		inner->d.x<=outer->d.x&&inner->d.y<=outer->d.y;
 }
 
+static bool compositor_buffers_overlap(
+	const void*first,size_t first_size,const void*second,size_t second_size
+){
+	uintptr_t first_start,second_start;
+	if(!first||!second||!first_size||!second_size)return false;
+	first_start=(uintptr_t)first;
+	second_start=(uintptr_t)second;
+	if(first_size>UINTPTR_MAX-first_start||second_size>UINTPTR_MAX-second_start)
+		return true;
+	return first_start<second_start+second_size&&second_start<first_start+first_size;
+}
+
 static bool compositor_layer_opaque(const display_layer_view*layer){
 	return layer&&layer->info.state.visible&&layer->info.state.opaque&&
 		layer->info.state.opacity==255&&!layer->info.state.overlay;
@@ -144,10 +156,13 @@ static int compositor_copy_opaque(
 ){
 	uint64_t source_x,source_y,dest_x,dest_y,width,height;
 	size_t source_bytes,output_bytes;
-	bool x_visible,y_visible;
+	bool x_visible,y_visible,overlap;
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
+	overlap=compositor_buffers_overlap(
+		layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size
+	);
 	x_visible=compositor_axis_clip(
 		layer->info.state.x,layer->info.width,output->width,
 		dirty->s.x,dirty->d.x,&source_x,&dest_x,&width
@@ -166,7 +181,7 @@ static int compositor_copy_opaque(
 				(source_y+row)*layer->info.stride+source_x*source_bytes;
 			uint8_t*dest_row=(uint8_t*)output->buffer+
 				(dest_y+row)*output->stride+dest_x*output_bytes;
-			if(layer->buffer==output->buffer)memmove(dest_row,source_row,copy);
+			if(overlap)memmove(dest_row,source_row,copy);
 			else memcpy(dest_row,source_row,copy);
 		}
 		RET(0);
