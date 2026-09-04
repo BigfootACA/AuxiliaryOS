@@ -114,6 +114,7 @@ static void text_editor_usage(const char*name){
 		"Usage: %s [OPTION]... [FILE]\n"
 		"Open a graphical text editor window.\n\n"
 		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name
 	);
@@ -131,18 +132,22 @@ static int text_editor_parse_unsigned(const char*text,unsigned maximum,unsigned*
 }
 
 static int text_editor_parse_options(
-	int argc,char**argv,unsigned*output,const char**path
+	int argc,char**argv,unsigned*output,const char**path,bool*once
 ){
+	enum{text_editor_opt_once=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
+		{"once",no_argument,NULL,text_editor_opt_once},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
 	int option;
+	*once=false;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(text_editor_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,output)<0)return -1;
 		break;
+	case text_editor_opt_once:*once=true;break;
 	case 'h':text_editor_usage(argv[0]);return 1;
 	default:return -1;
 	}
@@ -236,10 +241,10 @@ int main(int argc,char**argv){
 	unsigned output=0;
 	uint32_t format;
 	int parsed,result=1,saved=0;
-	bool editor_initialized=false,window_open=false,ime_visible=false;
+	bool editor_initialized=false,window_open=false,ime_visible=false,once=false;
 	text_editor_accessibility*accessibility=NULL;
 	gui_text_editor*editor=&text_editor_main_editor;
-	parsed=text_editor_parse_options(argc,argv,&output,&path);
+	parsed=text_editor_parse_options(argc,argv,&output,&path,&once);
 	if(parsed>0)return 0;
 	if(parsed<0){text_editor_usage(argv[0]);return 2;}
 	if(text_editor_wm_socket(output,wm_socket,sizeof(wm_socket))<0){
@@ -287,7 +292,7 @@ int main(int argc,char**argv){
 	)<0||text_editor_draw(
 		editor,&client,&canvas,font,&theme,accessibility
 	)<0){saved=errno?:ENOTSUP;goto out;}
-	while(!editor->quit_requested){
+	while(!once&&!editor->quit_requested){
 		struct window_event event;
 		int event_result=gui_window_client_wait_event(
 			&client,&event,GUI_I18N_POLL_INTERVAL_MS
