@@ -171,6 +171,7 @@ struct display_device{
 	bool unregistering;
 	bool layers_managed;
 	bool composing;
+	bool overlay_refreshing;
 };
 #define HAVE_display_device
 

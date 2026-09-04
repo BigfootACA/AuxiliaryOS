@@ -157,6 +157,18 @@ static int display_overlay_selftest(void){
 		"moving the upper overlay restores old damage and reveals the lower overlay"
 	);
 	{
+		uintn_t flags=spinlock_lock_irqsave(&state.display.overlay_lock);
+		state.display.overlay_refreshing=true;
+		spinlock_unlock_irqrestore(&state.display.overlay_lock,flags);
+		display_overlay_test_check(
+			display_device_unregister(&state.display)==EBUSY&&state.display.registered,
+			"display teardown stays retryable while a peer overlay refresh is active"
+		);
+		flags=spinlock_lock_irqsave(&state.display.overlay_lock);
+		state.display.overlay_refreshing=false;
+		spinlock_unlock_irqrestore(&state.display.overlay_lock,flags);
+	}
+	{
 		int destroy_result,move_result,retry_result;
 		destroy_result=display_layer_destroy(upper);
 		if(!destroy_result)upper=NULL;

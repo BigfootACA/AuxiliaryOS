@@ -666,9 +666,13 @@ int display_overlay_paint(display_layer*layer){
 	peer=display_overlay_has_peer(display,layer);
 	if(peer){
 		int result;
+		display->overlay_refreshing=true;
 		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 		result=dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
+		overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
 		display_overlay_retry(display,&dirty,dirty_valid,result);
+		display->overlay_refreshing=false;
+		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 		return result;
 	}
 	if((r=display_overlay_begin(display))!=0){
@@ -679,9 +683,9 @@ int display_overlay_paint(display_layer*layer){
 	if(!r)r=display_overlay_stamp_one(display,layer,NULL);
 	if(dirty_valid)flush=display_scanout_flush(display,&dirty);
 	display_overlay_end(display);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	result=r?:flush;
 	display_overlay_retry(display,&dirty,dirty_valid,result);
+	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	return result;
 }
 
@@ -709,9 +713,13 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 		}
 		if(display_overlay_damage(display,layer,&rect))
 			display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
+		display->overlay_refreshing=true;
 		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 		result=dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
+		overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
 		display_overlay_retry(display,&dirty,dirty_valid,result);
+		display->overlay_refreshing=false;
+		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 		return result;
 	}
 	if((r=display_overlay_begin(display))!=0){
@@ -738,8 +746,8 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 		if(!r)r=flush;
 	}
 	display_overlay_end(display);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	display_overlay_retry(display,&dirty,dirty_valid,r);
+	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	return r;
 }
 
@@ -871,16 +879,18 @@ int display_device_init(
 
 int display_device_unregister(display_device*display){
 	device*dev=NULL;
-	uintn_t flags,layer_flags;
+	uintn_t overlay_flags,flags,layer_flags;
 	int r=0;
 	if(unlikely(!display))return EINVAL;
+	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!display->registered))r=ENODEV;
-	else if(unlikely(display->unregistering||display->composing||display->screen.changing||display->screen.flushing))r=EBUSY;
+	else if(unlikely(display->overlay_refreshing||display->unregistering||display->composing||display->screen.changing||display->screen.flushing))r=EBUSY;
 	else display->unregistering=true,dev=display->dev;
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	if(r)return r;
 	if((r=display_clients_remove(dev))!=0)goto cancel;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
@@ -905,11 +915,13 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
 cancel:
+	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(display->registered&&display->dev==dev)display->unregistering=false;
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	return r;
 }
 
