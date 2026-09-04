@@ -53,6 +53,16 @@ static void shell_ime_keyboard_event(lv_event_t*event){
 	if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
 }
 
+static void shell_ime_control_event(lv_event_t*event){
+	shell_ime*ime=lv_event_get_user_data(event);
+	if(!ime||!ime->visible)return;
+	if(lv_event_get_code(event)==LV_EVENT_READY){
+		shell_ime_send(ime,KEY_ENTER);
+		if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
+	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL)
+		(void)gui_wm_client_ime_hide(ime->socket_path);
+}
+
 int shell_ime_open(
 	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
 	uint32_t y,const char*socket_path
@@ -75,6 +85,7 @@ int shell_ime_open(
 		.height=height,
 		.dpi=ime->dpi,
 		.title="System IME",
+		.no_keyboard_focus=true,
 	};
 	ime->window=aux_lv_window_create(&options);
 	if(!ime->window)return -1;
@@ -94,6 +105,8 @@ int shell_ime_open(
 	lv_obj_add_event_cb(
 		ime->keyboard,shell_ime_keyboard_event,LV_EVENT_VALUE_CHANGED,ime
 	);
+	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_READY,ime);
+	lv_obj_add_event_cb(ime->keyboard,shell_ime_control_event,LV_EVENT_CANCEL,ime);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,2);
 	(void)gui_window_client_restack(
 		aux_lv_window_client(ime->window),WINDOW_RESTACK_LOWER,3

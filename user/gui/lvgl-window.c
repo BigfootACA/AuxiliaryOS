@@ -457,7 +457,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	else{errno=ENOTSUP;goto fail;}
 	create=(gui_window_create_options){
 		.flags=(options->start_hidden?0:WINDOW_CREATE_VISIBLE)|
-			(options->no_input?WINDOW_CREATE_NO_INPUT:0),
+			(options->no_input?WINDOW_CREATE_NO_INPUT:0)|
+			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0),
 		.id=WINDOW_UAPI_ID_AUTO,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
 		.x=options->x,
@@ -466,7 +467,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.height=options->height,
 		.border_width=options->decorated?WM_BORDER_WIDTH:0,
 		.format=format,
-		.border_argb=options->decorated?0xff3f4a5aU:0,
+		.border_argb=options->decorated?0xff202936U:0,
 		.opacity=UINT8_MAX,
 		.cookie=1,
 	};

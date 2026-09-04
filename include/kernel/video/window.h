@@ -42,6 +42,7 @@ struct window_config{
 	uint8_t opacity;
 	bool visible;
 	bool input_ignore;
+	bool keyboard_focus_ignore;
 };
 
 struct window_info{

@@ -123,15 +123,28 @@ static bool window_order_before(const window_order_entry*first,const window_orde
 	return first->id<second->id;
 }
 
+static void window_order_sift(window_order_entry*entries,size_t root,size_t count){
+	for(;;){
+		size_t child,selected=root;
+		window_order_entry entry;
+		if(root>=count/2U)return;
+		child=root*2U+1U;
+		if(window_order_before(&entries[selected],&entries[child]))selected=child;
+		if(child+1U<count&&window_order_before(&entries[selected],&entries[child+1U]))
+			selected=child+1U;
+		if(selected==root)return;
+		entry=entries[root],entries[root]=entries[selected],entries[selected]=entry;
+		root=selected;
+	}
+}
+
 static void window_order_sort(window_order_entry*entries,size_t count){
-	for(size_t index=1;index<count;index++){
-		window_order_entry entry=entries[index];
-		size_t position=index;
-		while(position&&window_order_before(&entry,&entries[position-1])){
-			entries[position]=entries[position-1];
-			position--;
-		}
-		entries[position]=entry;
+	for(size_t root=count/2U;root;root--)
+		window_order_sift(entries,root-1U,count);
+	for(size_t remaining=count;remaining>1U;remaining--){
+		window_order_entry entry=entries[0];
+		entries[0]=entries[remaining-1U],entries[remaining-1U]=entry;
+		window_order_sift(entries,0,remaining-1U);
 	}
 }
 
@@ -245,6 +258,8 @@ int window_info_from_layer(
 			.border_color=win->border_color,
 			.opacity=layer->state.opacity,
 			.visible=win->visible,
+			.input_ignore=win->input_ignore,
+			.keyboard_focus_ignore=win->keyboard_focus_ignore,
 		},
 		.z=layer->state.z,
 		.stride=win->content.stride,
@@ -430,6 +445,7 @@ static int window_create_internal(
 	win->sequence=sequence;
 	win->visible=config->visible;
 	win->input_ignore=config->input_ignore;
+	win->keyboard_focus_ignore=config->keyboard_focus_ignore;
 	win->registered=true;
 	win->next=compositor->windows;
 	compositor->windows=win;
@@ -442,8 +458,9 @@ static int window_create_internal(
 	*result=win;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	log_info(
-		"window-create: id=%u vis=%d ignore=%d opaque=%d %zux%zu @%lld,%lld z=%d",
-		id,config->visible?1:0,config->input_ignore?1:0,state.opaque?1:0,
+		"window-create: id=%u vis=%d ignore=%d no-kbd-focus=%d opaque=%d %zux%zu @%lld,%lld z=%d",
+		id,config->visible?1:0,config->input_ignore?1:0,
+		config->keyboard_focus_ignore?1:0,state.opaque?1:0,
 		config->width,config->height,
 		(long long)config->x,(long long)config->y,z
 	);

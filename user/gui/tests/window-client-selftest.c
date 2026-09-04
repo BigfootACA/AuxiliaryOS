@@ -112,6 +112,7 @@ static int mock_create(window_mock*state,struct window_ioctl_create*request){
 	state->info.border_width=request->border_width;
 	state->info.border_argb=request->border_argb;
 	state->info.opacity=request->opacity;
+	state->info.flags=request->flags;
 	return 0;
 }
 
@@ -465,7 +466,7 @@ static void mock_event(const struct window_event*event,size_t limit,bool interru
 
 static void test_open_create(gui_window_client*client){
 	gui_window_create_options options={
-		.flags=WINDOW_CREATE_VISIBLE,
+		.flags=WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_KEYBOARD_FOCUS,
 		.id=WINDOW_UAPI_ID_AUTO,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
 		.x=20,
@@ -487,7 +488,8 @@ static void test_open_create(gui_window_client*client){
 		client->caps_valid&&client->caps.output_index==WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 		"window client opens a nonblocking high-index output and validates capabilities");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&
-		client->created&&client->info_valid&&client->info.width==16,
+		client->created&&client->info_valid&&client->info.width==16&&
+		client->info.flags==(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_KEYBOARD_FOCUS),
 		"window client creates a surface and caches authoritative info");
 	check(gui_window_client_map(client)==0&&gui_window_client_pixels(client)==mock.pixels&&
 		gui_window_client_mapping_size(client)==4096,

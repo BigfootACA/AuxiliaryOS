@@ -137,6 +137,7 @@ void window_seat_focus_locked(
 ){
 	window_seat_event event;
 	uint32_t id=target?target->config.id:WINDOW_SEAT_TARGET_NONE;
+	if(target&&target->config.keyboard_focus_ignore)return;
 	if(seat->keyboard_focus_valid&&seat->keyboard_focus_id==id){
 		seat->keyboard_focus_info=*target;
 		return;

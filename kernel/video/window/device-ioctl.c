@@ -155,6 +155,9 @@ int window_file_fill_info(window_file*opened,struct window_ioctl_info*result){
 	memzero(result,sizeof(*result));
 	result->version=WINDOW_ABI_VERSION;
 	if(info.config.visible)result->flags|=WINDOW_CREATE_VISIBLE;
+	if(info.config.input_ignore)result->flags|=WINDOW_CREATE_NO_INPUT;
+	if(info.config.keyboard_focus_ignore)
+		result->flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;
 	result->id=info.config.id;
 	result->desktop_id=desktop_info.id;
 	result->x=info.config.x,result->y=info.config.y;
@@ -233,6 +236,7 @@ static int window_file_create(
 		.opacity=(uint8_t)request->opacity,
 		.visible=(request->flags&WINDOW_CREATE_VISIBLE)!=0,
 		.input_ignore=(request->flags&WINDOW_CREATE_NO_INPUT)!=0,
+		.keyboard_focus_ignore=(request->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0,
 	};
 	if((r=window_file_alloc_staging(config.width,config.height,format,&staging))!=0){
 		window_desktop_put(desktop);
@@ -368,7 +372,8 @@ int window_device_ioctl(
 					WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_INPUT|
 					WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 					WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
-					WINDOW_FEATURE_BLIT2D|WINDOW_FEATURE_MANAGER_SNAPSHOT,
+					WINDOW_FEATURE_BLIT2D|WINDOW_FEATURE_MANAGER_SNAPSHOT|
+					WINDOW_FEATURE_NO_KEYBOARD_FOCUS,
 				.output_index=opened->device->index,
 			};
 			display_mode mode;

@@ -31,6 +31,7 @@ struct window{
 	bool registered;
 	bool visible;
 	bool input_ignore;
+	bool keyboard_focus_ignore;
 };
 
 struct window_desktop{

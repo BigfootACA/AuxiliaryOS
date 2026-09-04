@@ -29,6 +29,7 @@ struct aux_lv_window_create{
 	bool disable_keypad;
 	bool disable_cursor;
 	bool no_input;
+	bool no_keyboard_focus;
 	bool start_hidden;
 	bool partial_flush;
 	const gui_window_client_ops*ops;
