@@ -731,8 +731,10 @@ static int display_screen_flush(screen*scr,const area*dirty){
 				if(!views[i].info.state.visible||!views[i].info.state.opacity)continue;
 				if(!hardware&&views[i].info.state.overlay)continue;
 				if(!hardware&&views[i].buffer==scr->buffer){
-					if(display_direct_view(scr,&views[i],1))direct_scanout=true;
-					continue;
+					if(display_direct_view(scr,&views[i],1)){
+						direct_scanout=true;
+						continue;
+					}
 				}
 				if(base_count!=i)views[base_count]=views[i];
 				if(views[base_count].info.format!=scr->format||

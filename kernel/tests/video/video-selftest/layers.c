@@ -15,7 +15,7 @@ static int window_update_release_worker(void*arg){
 
 void test_display_primary_scanout(void){
 	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
-	display_layer*primary=NULL,*top=NULL;
+	display_layer*primary=NULL,*top=NULL,*alias=NULL;
 	screen*primary_screen=NULL;
 	display_layer_state primary_state={
 		.z=INT32_MIN,
@@ -76,6 +76,24 @@ void test_display_primary_scanout(void){
 		)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
 			display_refresh(&dev)==0&&output[1]==255,
 		"adding a software layer preserves the primary in composition storage");
+	output[0]=73;
+	{
+		display_layer_state alias_state={
+			.x=1,
+			.z=2,
+			.opacity=255,
+			.visible=true,
+			.opaque=true,
+		};
+		check(
+			display_layer_create_with_state(
+				&dev,&alias,2,output,sizeof(output),1,1,4,
+				FORMAT_RGBA8888,&alias_state
+			)==0&&display_refresh(&dev)==0&&output[4]==73,
+			"a non-direct layer aliasing scanout storage still participates in composition"
+		);
+	}
+	check(display_layer_destroy(alias)==0,"the scanout-alias layer unregisters cleanly");
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(
