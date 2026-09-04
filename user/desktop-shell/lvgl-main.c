@@ -1328,7 +1328,6 @@ static int shell_present_launcher(aux_lv_window*window){
 			layout->page.page+1U<layout->page.page_count?enabled:disabled
 		);
 	}
-	if(aux_lv_window_present_full(window)<0)return -1;
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
 		lv_color_t white=lv_color_hex(0xffffff);
@@ -2366,12 +2365,10 @@ static void shell_apply_pending_launcher(shell_state*state){
 		changed=true;
 		paint=true;
 	}
-	if(changed){
+	if(changed||(state->launcher_window&&state->launcher_open&&!shell_launcher_painted)){
 		if(state->launcher_window&&state->launcher_open){
-			if(paint||!shell_launcher_painted){
-				(void)shell_present_launcher(state->launcher_window);
-				shell_launcher_painted=true;
-			}
+			if(paint||!shell_launcher_painted)
+				shell_launcher_painted=shell_present_launcher(state->launcher_window)==0;
 			shell_raise_launcher_window(state);
 			(void)shell_publish_accessibility(state);
 		}else{
