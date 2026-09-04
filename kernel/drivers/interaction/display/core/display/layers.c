@@ -100,7 +100,7 @@ static int display_layer_create_owned_int(
 		layer->sequence=display->next_layer_sequence++;
 		layer->next=display->layers,display->layers=layer;
 		display->layer_count++,display->layers_managed=true;
-		layer->registered=true,*result=layer;
+		layer->registered=true;
 		if(primary&&display_primary_eligible_locked(display,layer,&layer->state,display->layer_count)){
 			primary_flags=spinlock_lock_irqsave(&layer->screen.lock);
 			r=display_primary_switch_locked(display,layer,true);
@@ -111,6 +111,7 @@ static int display_layer_create_owned_int(
 			}
 			else notify=layer;
 		}
+		if(!r)*result=layer;
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);

@@ -613,6 +613,20 @@ static int test_surface_commits(void){
 		test_output[1].modes,test_output[1].mode_count,0
 	))!=0)return r;
 	initialized=true;
+	{
+		display_layer*failed=(display_layer*)(uintptr_t)1;
+		test_output[1].display.next_layer_sequence=UINT64_MAX;
+		if(
+			display_layer_create_with_state(
+				&output_dev[1],&failed,DISPLAY_LAYER_ID_AUTO,
+				top_buffer,sizeof(top_buffer),1,1,4,FORMAT_BGRA8888,&top_state
+			)!=EOVERFLOW||failed
+		){
+			r=EFAULT;
+			goto out;
+		}
+		test_output[1].display.next_layer_sequence=0;
+	}
 	if((r=display_layer_create_owned_with_state(
 		&output_dev[1],&background,DISPLAY_LAYER_ID_AUTO,
 		background_buffer,sizeof(background_buffer),4,4,16,
