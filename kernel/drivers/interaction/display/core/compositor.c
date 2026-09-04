@@ -243,8 +243,9 @@ static int compositor_blend_layer(
 ){
 	color source[COMPOSITOR_CHUNK_PIXELS],dest[COMPOSITOR_CHUNK_PIXELS];
 	uint64_t source_x,source_y,dest_x,dest_y,width,height;
-	size_t source_bytes,output_bytes,required;
-	bool has_alpha,x_visible,y_visible;
+	size_t source_bytes,output_bytes,required,source_row_bytes=0;
+	uint8_t*source_copy=NULL;
+	bool has_alpha,x_visible,y_visible,overlap;
 	int r;
 	if(!layer->info.state.visible||!layer->info.state.opacity)RET(0);
 	if(unlikely(!layer->buffer))RET(EINVAL);
@@ -257,16 +258,36 @@ static int compositor_blend_layer(
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
+	overlap=compositor_buffers_overlap(
+		layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size
+	);
+	if(overlap){
+		if(width>SIZE_MAX/source_bytes)RET(EOVERFLOW);
+		source_row_bytes=(size_t)width*source_bytes;
+		if(unlikely(!(source_copy=malloc(source_row_bytes))))RET(ENOMEM);
+	}
 	has_alpha=!layer->info.state.opaque&&compositor_format_has_alpha(layer->info.format);
 	for(uint64_t row=0;row<height;row++){
 		const uint8_t*source_row=(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
+		if(source_copy){
+			memcpy(source_copy,source_row,source_row_bytes);
+			source_row=source_copy;
+		}
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
 		for(uint64_t column=0;column<width;column+=COMPOSITOR_CHUNK_PIXELS){
 			size_t count=(size_t)MIN(width-column,(uint64_t)COMPOSITOR_CHUNK_PIXELS);
-			CHKRET(color_convert(count,1,layer->info.format,source_row+column*source_bytes,FORMAT_ARGB8888,source,NULL));
-			CHKRET(color_convert(count,1,output->format,dest_row+column*output_bytes,FORMAT_ARGB8888,dest,NULL));
+			r=color_convert(
+				count,1,layer->info.format,
+				source_row+column*source_bytes,FORMAT_ARGB8888,source,NULL
+			);
+			if(r)goto out;
+			r=color_convert(
+				count,1,output->format,
+				dest_row+column*output_bytes,FORMAT_ARGB8888,dest,NULL
+			);
+			if(r)goto out;
 			for(size_t i=0;i<count;i++){
 				uint16_t alpha=has_alpha?source[i].alpha:255;
 				alpha=(uint16_t)((alpha*layer->info.state.opacity+127)/255);
@@ -275,10 +296,16 @@ static int compositor_blend_layer(
 				dest[i].blue=compositor_blend_channel(source[i].blue,dest[i].blue,alpha);
 				dest[i].alpha=255;
 			}
-			CHKRET(color_convert(count,1,FORMAT_ARGB8888,dest,output->format,dest_row+column*output_bytes,NULL));
+			r=color_convert(
+				count,1,FORMAT_ARGB8888,dest,
+				output->format,dest_row+column*output_bytes,NULL
+			);
+			if(r)goto out;
 		}
 	}
-	RET(0);
+out:
+	free(source_copy);
+	return r;
 }
 
 int display_software_blend(screen*output,const display_layer_view*layer,const area*dirty){

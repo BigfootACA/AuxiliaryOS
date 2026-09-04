@@ -116,6 +116,44 @@ void test_display_primary_scanout(void){
 		);
 	}
 	check(display_layer_destroy(offset_alias)==0,"the offset scanout alias unregisters cleanly");
+	{
+		uint8_t storage[387];
+		screen blend_screen;
+		display_layer_view blend_view={
+			.info={
+				.state={.opacity=128,.visible=true},
+				.buffer_size=384,
+				.width=128,
+				.height=1,
+				.stride=384,
+				.format=FORMAT_RGB888,
+			},
+			.buffer=storage,
+		};
+		area blend_dirty={{0,0},{128,1}};
+		uint8_t expected_first[3],expected_next[3];
+		for(size_t index=0;index<sizeof(storage);index++)
+			storage[index]=(uint8_t)(index*37U+11U);
+		for(size_t channel=0;channel<3;channel++){
+			expected_first[channel]=(uint8_t)(
+				((uint32_t)storage[channel]*128U+
+				(uint32_t)storage[3+channel]*127U+127U)/255U
+			);
+			expected_next[channel]=(uint8_t)(
+				((uint32_t)storage[192+channel]*128U+
+				(uint32_t)storage[195+channel]*127U+127U)/255U
+			);
+		}
+		check(
+			screen_init(
+				&blend_screen,storage+3,sizeof(storage)-3,128,1,384,FORMAT_RGB888
+			)==0&&display_software_blend(
+				&blend_screen,&blend_view,&blend_dirty
+			)==0&&!memcmp(storage+3,expected_first,sizeof(expected_first))&&
+			!memcmp(storage+195,expected_next,sizeof(expected_next)),
+			"transparent composition snapshots a reverse-offset source alias"
+		);
+	}
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(
