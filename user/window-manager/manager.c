@@ -193,10 +193,7 @@ static bool wm_should_decorate(
 	if(wm_is_shell_chrome(window))return false;
 	if(state->mobile_layout)return false;
 	if(!wm_frame_size_allows_decoration(window->width,window->height))return false;
-	/* A single oversized axis already makes the decorated outer frame overflow. */
-	if(window->width>=state->output_width||window->height>=state->output_height)
-		return false;
-	return true;
+	return wm_frame_decoration_fits(state,window);
 }
 
 static int wm_apply_mobile_inset(

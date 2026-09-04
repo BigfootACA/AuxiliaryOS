@@ -109,6 +109,21 @@ bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height){
 	return width>=WM_MIN_CLIENT_WIDTH&&height>=WM_MIN_CLIENT_HEIGHT;
 }
 
+bool wm_frame_decoration_fits(
+	const wm_state*state,const struct window_ioctl_window*window
+){
+	uint64_t border_span,available_height;
+	if(!state||!window||!state->output_width||!state->output_height)return false;
+	border_span=(uint64_t)window->border_width*2U;
+	if((uint64_t)window->width>UINT64_MAX-border_span||
+		(uint64_t)window->width+border_span>state->output_width)return false;
+	if(state->output_height<=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT)return false;
+	available_height=(uint64_t)state->output_height-
+		WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT;
+	return (uint64_t)window->height<=UINT64_MAX-border_span&&
+		(uint64_t)window->height+border_span<=available_height;
+}
+
 uint32_t wm_frame_outer_width(const wm_frame*frame){
 	uint32_t width;
 	if(!frame||wm_content_outer_width(

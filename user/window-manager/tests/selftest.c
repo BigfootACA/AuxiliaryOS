@@ -249,6 +249,22 @@ static void test_frame_state(void){
 	)&&!wm_frame_size_allows_decoration(WM_MIN_CLIENT_WIDTH-1U,WM_MIN_CLIENT_HEIGHT)
 		&&!wm_frame_size_allows_decoration(WM_MIN_CLIENT_WIDTH,WM_MIN_CLIENT_HEIGHT-1U),
 		"window decoration policy leaves enough room for every titlebar control");
+	{
+		struct window_ioctl_window fitting={
+			.width=1272,
+			.height=644,
+			.border_width=WM_BORDER_WIDTH,
+		};
+		check(wm_frame_decoration_fits(&state,&fitting),
+			"decoration fit accepts a client whose border and titlebar exactly fit the output");
+		fitting.width++;
+		check(!wm_frame_decoration_fits(&state,&fitting),
+			"decoration fit rejects a client whose border extends one pixel past the output");
+		fitting.width=792;
+		fitting.height++;
+		check(!wm_frame_decoration_fits(&state,&fitting),
+			"decoration fit rejects a client whose titlebar and border extend below the output");
+	}
 	struct window_ioctl_window decorated={
 		.x=100,
 		.y=120,
