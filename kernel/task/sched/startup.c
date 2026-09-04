@@ -1,0 +1,139 @@
+#include"sched-private.h"
+
+void sched_dump(void){
+	list*l;
+	size_t n=0;
+	sched_lock_acquire();
+	log_verb(
+		"%"FMT_S" runnable, %"FMT_S" timed sleepers",
+		__atomic_load_n(&sched_ready_count,__ATOMIC_RELAXED),
+		sched_timed_count
+	);
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		n++;
+		log_verb(
+			"  pid %-4"FMT_64" %-16s %-16s prio %2d switches %"FMT_U64,
+			(int64_t)t->pid,t->name?:"(unnamed)",
+			task_state_to_str(t->state,"unknown"),
+			t->priority,t->switches
+		);
+	}while((l=list_next(l)));
+	log_verb("%"FMT_S" tasks total",n);
+	sched_lock_release();
+}
+
+int sched_init_cpu(void){
+	char name[32];
+	cpu*c;
+	sched_cpu*sc;
+	task*idle;
+	if(unlikely(!(c=cpu_get_current())))RET(ENODEV);
+	if(unlikely(!(sc=sched_cpu_get(c))))RET(ERANGE);
+	if(sc->idle)return 0;
+	if(unlikely(!(idle=task_new_idle())))RET(ENOMEM);
+	snprintf(name,sizeof(name),"idle/%"FMT_UN,c->index);
+	if(unlikely(!(idle->name=strdup(name)))){
+		idle->state=TASK_NEW;
+		task_free(idle);
+		RET(ENOMEM);
+	}
+	/*
+	* The idle task has no stack of its own, it keeps running on the
+	* boot stack this cpu was started with. Its context is filled in by
+	* the first arch_task_switch() that switches away from it.
+	*/
+	idle->is_idle=true;
+	idle->detached=true;
+	idle->scope=TASK_KERN;
+	idle->priority=TASK_PRIORITY_IDLE;
+	idle->state=TASK_RUNNING;
+	idle->oncpu=c;
+	idle->stack=NULL;
+	idle->stack_len=0;
+	arch_task_init_context(&idle->ctx);
+	sc->owner=c;
+	sc->idle=idle;
+	sc->prev=NULL;
+	sc->next=NULL;
+	sc->switching=false;
+	c->task=idle;
+	sched_lock_acquire();
+	list_obj_add(&sched_tasks,&idle->all);
+	sched_lock_release();
+	log_verb("cpu %"FMT_UN" idle task is pid 0",c->index);
+	return 0;
+}
+
+void sched_start(void){
+	int r;
+	if(sched_is_enabled())return;
+	if(irq_is_ready()){
+		r=irq_register(SCHED_WAKE_SGI,sched_wake_ipi,NULL,"scheduler-wakeup");
+		if(r==0||r==EEXIST){
+			irq_enable(SCHED_WAKE_SGI);
+			__atomic_store_n(&sched_ipi_ready,true,__ATOMIC_RELEASE);
+		}
+	}
+	__atomic_store_n(&sched_enabled,true,__ATOMIC_RELEASE);
+	/* Wake secondary cpus parked in secondary_main()'s wfe loop. */
+	cpu_send();
+	log_verb("scheduler enabled");
+}
+
+noreturn void sched_idle_loop(void){
+	cpu*c=cpu_get_current();
+	uint64_t idle_bit;
+	PANIC_IF(!c,"idle loop started on an unknown cpu");
+	PANIC_IF(sched_init_cpu()!=0,"cannot create the idle task: %s",strerr);
+	log_verb("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
+	while(kernel_running){
+		runnable_t*todo;
+		uintn_t flags;
+		// cross cpu work item handoff, kept for the cpu bring up code
+		if(unlikely((todo=c->todo))){
+			c->todo=NULL;
+			todo(c);
+		}
+		/*
+		 * arch_task_switch saves the scheduler's masked IRQ state in the
+		 * idle context.  An idle context must enter both schedule() and
+		 * WFI with IRQs enabled, otherwise a pending clockevent can never
+		 * wake timed sleepers again.
+		 */
+		arm_enable_irq();
+		schedule();
+		flags=irq_save();
+		__atomic_add_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+		idle_bit=c->index<64?ULL(1)<<c->index:0;
+		if(idle_bit)__atomic_fetch_or(
+			&sched_idle_mask,idle_bit,__ATOMIC_RELEASE
+		);
+		/* Pair runnable publication with the idle announcement. If another
+		* idle CPU is already dispatching, wait for its follow-up event. */
+		if((__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0&&
+		(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)||
+		!__atomic_load_n(&sched_idle_dispatching,__ATOMIC_ACQUIRE)))||
+		c->todo){
+			if(idle_bit)__atomic_fetch_and(
+				&sched_idle_mask,~idle_bit,__ATOMIC_RELEASE
+			);
+			__atomic_sub_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+			irq_restore(flags);
+			continue;
+		}
+		/* A periodic clockevent wakes WFE for deadline processing. Only early
+		* boot platforms without one need to poll an outstanding deadline. */
+		if(__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE)&&!clockevent_is_initialized())cpu_relax();
+		else if(idle_bit&&__atomic_load_n(
+			&sched_ipi_ready,__ATOMIC_ACQUIRE
+		))cpu_wait_interrupt();
+		else cpu_wait();
+		if(idle_bit)__atomic_fetch_and(
+			&sched_idle_mask,~idle_bit,__ATOMIC_RELEASE
+		);
+		__atomic_sub_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
+		irq_restore(flags);
+	}
+	cpu_freeze();
+}
