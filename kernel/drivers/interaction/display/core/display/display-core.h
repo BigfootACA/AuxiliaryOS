@@ -70,5 +70,6 @@ extern bool display_layer_map_area(const display_device*display,const display_la
 extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
 extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);
 extern int display_layer_screen_flush(screen*scr,const area*dirty);
+extern int display_layer_set_overlay_position(display_layer*layer,int64_t x,int64_t y);
 
 #endif

@@ -158,6 +158,7 @@ struct display_client{
 struct display_device{
 	screen screen;
 	spinlock layer_lock;
+	spinlock overlay_lock;
 	device*dev;
 	const display_mode*modes;
 	display_layer*layers;
