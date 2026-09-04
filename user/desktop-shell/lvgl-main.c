@@ -1218,6 +1218,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	pixels=(uint32_t*)gui_window_client_pixels(client);
 	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
 		return -1;
+	if(panel>info.height)panel=info.height;
 	redraw_workspace=include_brand||shell_main.desktop_shortcut_restore;
 	if(redraw_workspace){
 		shell_restore_desktop_workspace(&shell_main,pixels,info.width,info.height);
@@ -2421,14 +2422,18 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 static void shell_ensure_desktop_launcher(shell_state*state){
 	struct aux_lv_window_create options;
 	lv_obj_t*screen;
-	uint32_t width,height;
+	uint32_t width,height,max_x;
+	int64_t x;
 	if(!state||state->launcher_window||!state->window)return;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	height=shell_launcher_window_height(state);
 	if(!width||!height)return;
+	max_x=state->width>width?state->width-width:0;
+	x=SHELL_LAUNCHER_X;
+	if((uint64_t)x>max_x)x=max_x;
 	options=(struct aux_lv_window_create){
 		.output=state->output,
-		.x=SHELL_LAUNCHER_X,
+		.x=x,
 		.y=(int64_t)SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD,
 		.width=width,
 		.height=height,
