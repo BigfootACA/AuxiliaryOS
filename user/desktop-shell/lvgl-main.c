@@ -492,6 +492,27 @@ static void shell_stroke_rect(
 	);
 }
 
+static void shell_draw_panel_control(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
+	int32_t x,int32_t y,int32_t width,int32_t height,
+	const shell_theme*theme,bool active
+){
+	lv_color_t fill,edge,highlight,shadow;
+	if(!fb||!theme||width<=0||height<=0)return;
+	fill=active?theme->accent:theme->surface_alt;
+	edge=lv_color_lighten(fill,LV_OPA_20);
+	highlight=lv_color_lighten(fill,LV_OPA_30);
+	shadow=lv_color_darken(fill,LV_OPA_30);
+	shell_fill_rect(fb,fb_w,fb_h,x,y,width,height,shell_color_bgra(fill));
+	shell_stroke_rect(fb,fb_w,fb_h,x,y,width,height,1,shell_color_bgra(edge));
+	if(height>2)shell_fill_rect(
+		fb,fb_w,fb_h,x+1,y+1,width-2,1,shell_color_bgra(highlight)
+	);
+	if(height>3)shell_fill_rect(
+		fb,fb_w,fb_h,x+1,y+height-2,width-2,1,shell_color_bgra(shadow)
+	);
+}
+
 static void shell_stop_display_refresh(lv_obj_t*screen){
 	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
 	if(!display)return;
@@ -657,14 +678,10 @@ static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	for(size_t slot=0;slot<layout.shown;slot++){
 		size_t index=layout.first+slot;
 		int32_t x=layout.x+(int32_t)(slot*layout.stride);
-		uint32_t fill=index==shell_main.active_desktop?
-			shell_color_bgra(shell_main.theme.accent):
-			shell_color_bgra(shell_main.theme.surface_alt);
 		(void)snprintf(label,sizeof(label),"%zu",index+1);
-		shell_fill_rect(fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,fill);
-		shell_stroke_rect(
-			fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,1,
-			index==shell_main.active_desktop?fill:0xff607087U
+		shell_draw_panel_control(
+			fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,
+			&shell_main.theme,index==shell_main.active_desktop
 		);
 		aux_lv_blit_ttf_text(
 			fb,fb_w,fb_h,x+12,10,aux_lv_font_normal(),label,
@@ -672,17 +689,13 @@ static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		);
 	}
 	if(layout.paged){
-		shell_fill_rect(fb,fb_w,fb_h,layout.previous_x,6,(int32_t)layout.page_width,28,
-			shell_color_bgra(shell_main.theme.surface_alt));
-		shell_fill_rect(fb,fb_w,fb_h,layout.next_x,6,(int32_t)layout.page_width,28,
-			shell_color_bgra(shell_main.theme.surface_alt));
-		shell_stroke_rect(
-			fb,fb_w,fb_h,layout.previous_x,6,(int32_t)layout.page_width,28,1,
-			0xff607087U
+		shell_draw_panel_control(
+			fb,fb_w,fb_h,layout.previous_x,6,(int32_t)layout.page_width,28,
+			&shell_main.theme,false
 		);
-		shell_stroke_rect(
-			fb,fb_w,fb_h,layout.next_x,6,(int32_t)layout.page_width,28,1,
-			0xff607087U
+		shell_draw_panel_control(
+			fb,fb_w,fb_h,layout.next_x,6,(int32_t)layout.page_width,28,
+			&shell_main.theme,false
 		);
 		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.previous_x+7,10,aux_lv_font_normal(),"<",lv_color_hex(0xffffff));
 		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.next_x+7,10,aux_lv_font_normal(),">",lv_color_hex(0xffffff));
@@ -768,9 +781,9 @@ static size_t shell_taskbar_selected(
 static void shell_taskbar_page_button(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,int32_t x,const char*label
 ){
-	shell_fill_rect(
+	shell_draw_panel_control(
 		fb,fb_w,fb_h,x,6,(int32_t)SHELL_TASK_PAGE_WIDTH,28,
-		shell_color_bgra(shell_main.theme.surface_alt)
+		&shell_main.theme,false
 	);
 	aux_lv_blit_ttf_text(
 		fb,fb_w,fb_h,x+9,10,aux_lv_font_normal(),label,lv_color_hex(0xffffff)
@@ -799,17 +812,13 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		size_t title_length=strlen(title);
 		size_t limit=layout.item_width>12U?(layout.item_width-12U)/7U:0;
 		int32_t x=layout.x+(int32_t)(slot*layout.stride);
-		uint32_t fill=index==selected?
-			shell_color_bgra(shell_main.theme.accent):
-			shell_color_bgra(shell_main.theme.surface_alt);
 		if(limit>=sizeof(clipped))limit=sizeof(clipped)-1;
 		if(limit>title_length)limit=title_length;
 		memcpy(clipped,title,limit);
 		clipped[limit]=0;
-		shell_fill_rect(fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,fill);
-		shell_stroke_rect(
-			fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,1,
-			index==selected?fill:0xff607087U
+		shell_draw_panel_control(
+			fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,
+			&shell_main.theme,index==selected
 		);
 		aux_lv_blit_ttf_text(fb,fb_w,fb_h,x+6,10,aux_lv_font_small(),clipped,white);
 	}
@@ -1020,6 +1029,12 @@ static void shell_draw_desktop_shortcuts(
 			pixels,width,height,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
 			shell_color_bgra(shell_app_color(app->program,state->theme.accent))
 		);
+		shell_stroke_rect(
+			pixels,width,height,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
+			1,shell_color_bgra(lv_color_darken(
+				shell_app_color(app->program,state->theme.accent),LV_OPA_30
+			))
+		);
 		if(icon&&icon_size>=icon->header.w&&icon_size>=icon->header.h)
 			shell_blit_shortcut_icon(
 				pixels,width,height,
@@ -1114,21 +1129,19 @@ static int shell_present_desktop_chrome(bool include_brand){
 		pixels,info.width,info.height,0,(int32_t)panel-2,(int32_t)info.width,2,
 		0xff1a2432U
 	);
-	shell_fill_rect(pixels,info.width,info.height,8,6,72,28,0xff347fc4U);
-	shell_stroke_rect(pixels,info.width,info.height,8,6,72,28,1,0xff78a7d6U);
+	shell_draw_panel_control(
+		pixels,info.width,info.height,8,6,72,28,
+		&shell_main.theme,shell_main.launcher_open
+	);
 	aux_lv_blit_ttf_text(pixels,info.width,info.height,16,10,aux_lv_font_normal(),"Apps",white);
 	shell_blit_desktop_tabs(pixels,info.width,info.height);
 	shell_blit_task_titles(pixels,info.width,info.height);
 	session=shell_panel_session_rect(info.width);
 	if(session.width){
-		shell_fill_rect(
+		shell_draw_panel_control(
 			pixels,info.width,info.height,session.x,session.y,
 			(int32_t)session.width,(int32_t)session.height,
-			shell_color_bgra(shell_main.theme.surface_alt)
-		);
-		shell_stroke_rect(
-			pixels,info.width,info.height,session.x,session.y,
-			(int32_t)session.width,(int32_t)session.height,1,0xff607087U
+			&shell_main.theme,false
 		);
 		aux_lv_blit_ttf_text(
 			pixels,info.width,info.height,session.x+5,10,
