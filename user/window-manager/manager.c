@@ -191,7 +191,8 @@ static bool wm_should_decorate(
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window))return false;
 	if(state->mobile_layout)return false;
-	if(window->width>=state->output_width&&window->height>=state->output_height)
+	/* A single oversized axis already makes the decorated outer frame overflow. */
+	if(window->width>=state->output_width||window->height>=state->output_height)
 		return false;
 	return true;
 }
@@ -380,48 +381,48 @@ static void wm_stop_lv_refresh(aux_lv_window*window){
 }
 
 static void wm_fill_chrome_rect(
-	uint32_t*pixels,uint32_t width,uint32_t height,
+	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,
 	int32_t x,int32_t y,int32_t rect_width,int32_t rect_height,uint32_t color
 ){
-	if(!pixels||!width||!height||rect_width<=0||rect_height<=0)return;
+	if(!pixels||!stride||!width||!height||rect_width<=0||rect_height<=0)return;
 	for(int32_t row=0;row<rect_height;row++){
 		int32_t py=y+row;
 		if(py<0||(uint32_t)py>=height)continue;
 		for(int32_t column=0;column<rect_width;column++){
 			int32_t px=x+column;
 			if(px<0||(uint32_t)px>=width)continue;
-			pixels[(size_t)(uint32_t)py*width+(uint32_t)px]=color;
+			pixels[(size_t)(uint32_t)py*stride+(uint32_t)px]=color;
 		}
 	}
 }
 
 static void wm_paint_chrome_icon(
-	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x,unsigned kind,
+	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,unsigned kind,
 	bool maximized,uint32_t color
 ){
 	if(kind==0){
-		wm_fill_chrome_rect(pixels,width,height,x+6,15,10,2,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+6,15,10,2,color);
 		return;
 	}
 	if(kind==1){
-		wm_fill_chrome_rect(pixels,width,height,x+7,10,9,2,color);
-		wm_fill_chrome_rect(pixels,width,height,x+7,18,9,2,color);
-		wm_fill_chrome_rect(pixels,width,height,x+7,10,2,10,color);
-		wm_fill_chrome_rect(pixels,width,height,x+14,10,2,10,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+7,10,9,2,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+7,18,9,2,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+7,10,2,10,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+14,10,2,10,color);
 		if(maximized){
-			wm_fill_chrome_rect(pixels,width,height,x+5,12,2,8,color);
-			wm_fill_chrome_rect(pixels,width,height,x+5,12,9,2,color);
+			wm_fill_chrome_rect(pixels,stride,width,height,x+5,12,2,8,color);
+			wm_fill_chrome_rect(pixels,stride,width,height,x+5,12,9,2,color);
 		}
 		return;
 	}
 	for(int32_t offset=0;offset<10;offset++){
-		wm_fill_chrome_rect(pixels,width,height,x+6+offset,10+offset,2,2,color);
-		wm_fill_chrome_rect(pixels,width,height,x+14-offset,10+offset,2,2,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+6+offset,10+offset,2,2,color);
+		wm_fill_chrome_rect(pixels,stride,width,height,x+14-offset,10+offset,2,2,color);
 	}
 }
 
 static void wm_paint_chrome_button(
-	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x,
+	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,
 	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered
 ){
 	uint32_t fill;
@@ -434,10 +435,10 @@ static void wm_paint_chrome_button(
 		edge=pressed?0xffa9c2dcU:hovered?0xff89a5c4U:0xff687890U;
 	}
 	uint32_t icon=0xfff4f7fbU;
-	wm_fill_chrome_rect(pixels,width,height,x,4,22,20,fill);
-	wm_fill_chrome_rect(pixels,width,height,x,4,22,1,edge);
-	wm_fill_chrome_rect(pixels,width,height,x,23,22,1,0xff293343U);
-	wm_paint_chrome_icon(pixels,width,height,x,kind,maximized,icon);
+	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,20,fill);
+	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,1,edge);
+	wm_fill_chrome_rect(pixels,stride,width,height,x,23,22,1,0xff293343U);
+	wm_paint_chrome_icon(pixels,stride,width,height,x,kind,maximized,icon);
 }
 
 static size_t wm_chrome_title_limit(
@@ -468,7 +469,7 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	struct window_ioctl_info info;
 	uint32_t*pixels;
 	uint32_t chrome,highlight,edge;
-	size_t count,index,limit,title_length;
+	size_t count,index,limit,title_length,stride;
 	const lv_font_t*font;
 	lv_color_t white;
 	const char*title;
@@ -480,35 +481,39 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	pixels=(uint32_t*)gui_window_client_pixels(client);
 	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
 		return -1;
-	count=(size_t)info.width*(size_t)info.height;
+	if(info.stride>SIZE_MAX||info.stride%sizeof(*pixels))return -1;
+	stride=(size_t)info.stride/sizeof(*pixels);
+	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
+	count=(size_t)info.height*stride;
+	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
 	chrome=frame->focused?0xff3d5068U:0xff344052U;
 	highlight=frame->focused?0xff7892b0U:0xff596a80U;
 	edge=frame->focused?0xff91b1d4U:0xff687890U;
 	white=frame->focused?lv_color_hex(0xffffff):lv_color_hex(0xd6dee9);
 	for(index=0;index<count;index++)pixels[index]=chrome;
-	wm_fill_chrome_rect(pixels,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
-	wm_fill_chrome_rect(pixels,info.width,info.height,0,0,1,(int32_t)info.height,edge);
+	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
+	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,1,(int32_t)info.height,edge);
 	if(info.width>1)wm_fill_chrome_rect(
-		pixels,info.width,info.height,(int32_t)info.width-1,0,1,
+		pixels,stride,info.width,info.height,(int32_t)info.width-1,0,1,
 		(int32_t)info.height,edge
 	);
 	wm_fill_chrome_rect(
-		pixels,info.width,info.height,0,WM_TITLEBAR_HEIGHT-1,
+		pixels,stride,info.width,info.height,0,WM_TITLEBAR_HEIGHT-1,
 		(int32_t)info.width,1,0xff202936U
 	);
 	close_x=info.width>26U?(int32_t)info.width-26:0;
 	maximize_x=close_x>26?close_x-26:0;
 	minimize_x=maximize_x>26?maximize_x-26:0;
 	wm_paint_chrome_button(
-		pixels,info.width,info.height,minimize_x,0,frame->maximized,false,
+		pixels,stride,info.width,info.height,minimize_x,0,frame->maximized,false,
 		frame->pressed_button==1U,frame->hovered_button==1U
 	);
 	wm_paint_chrome_button(
-		pixels,info.width,info.height,maximize_x,1,frame->maximized,false,
+		pixels,stride,info.width,info.height,maximize_x,1,frame->maximized,false,
 		frame->pressed_button==2U,frame->hovered_button==2U
 	);
 	wm_paint_chrome_button(
-		pixels,info.width,info.height,close_x,2,frame->maximized,true,
+		pixels,stride,info.width,info.height,close_x,2,frame->maximized,true,
 		frame->pressed_button==3U,frame->hovered_button==3U
 	);
 	title=frame->title[0]?frame->title:"Window";
