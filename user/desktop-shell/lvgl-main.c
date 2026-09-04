@@ -224,6 +224,9 @@ static bool shell_launcher_want_valid;
 static bool shell_chrome_dirty=true;
 
 static size_t shell_launcher_selected_app(const shell_state*state);
+static size_t shell_task_title_limit(
+	const char*title,size_t length,const lv_font_t*font,size_t width
+);
 
 typedef struct shell_launcher_tile{
 	int32_t x;
@@ -868,7 +871,10 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		const char*title=windows[index].title[0]?windows[index].title:"App";
 		char clipped[WINDOW_TITLE_MAX];
 		size_t title_length=strlen(title);
-		size_t limit=layout.item_width>12U?(layout.item_width-12U)/7U:0;
+		size_t limit=shell_task_title_limit(
+			title,title_length,aux_lv_font_small(),
+			layout.item_width>12U?layout.item_width-12U:0
+		);
 		int32_t x=layout.x+(int32_t)(slot*layout.stride);
 		if(limit>=sizeof(clipped))limit=sizeof(clipped)-1;
 		if(limit>title_length)limit=title_length;
@@ -1064,6 +1070,30 @@ static size_t shell_shortcut_caption(
 	}
 	if(offset)memcpy(caption,name,offset);
 	caption[offset]=0;
+	return offset;
+}
+
+static size_t shell_task_title_limit(
+	const char*title,size_t length,const lv_font_t*font,size_t width
+){
+	size_t used=0,offset=0,bytes,advance;
+	if(!title||!font)return 0;
+	while(offset<length&&offset<WINDOW_TITLE_MAX-1U){
+		uint32_t unicode;
+		lv_font_glyph_dsc_t glyph;
+		if(gui_utf8_decode(title+offset,length-offset,&bytes,&unicode)<0){
+			offset++;
+			continue;
+		}
+		if(bytes>WINDOW_TITLE_MAX-1U-offset)break;
+		if(lv_font_get_glyph_dsc(font,&glyph,unicode,0)){
+			advance=glyph.adv_w;
+			lv_font_glyph_release_draw_data(&glyph);
+		}else advance=font->line_height/3U?:1U;
+		if(advance>width-used)break;
+		used+=advance;
+		offset+=bytes;
+	}
 	return offset;
 }
 
@@ -1951,10 +1981,6 @@ static void shell_panel_click(int32_t x,int32_t y){
 			shell_launcher_want=!shell_main.launcher_open;
 			shell_launcher_want_valid=true;
 		}else shell_launcher_want=!shell_launcher_want;
-		fprintf(
-			stderr,"desktop-shell: panel Apps click want=%d open=%d\n",
-			shell_launcher_want?1:0,shell_main.launcher_open?1:0
-		);
 		return;
 	}
 	layout=shell_desktop_tabs_layout(shell_main.width);
