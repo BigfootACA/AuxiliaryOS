@@ -31,6 +31,7 @@ target-user += $(O)/user/gui/builtin.a
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
 target-user-gui-lvgl += $(O)/user/gui/activity.c.o
+target-user-gui-lvgl += $(O)/user/gui/theme.c.o
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o

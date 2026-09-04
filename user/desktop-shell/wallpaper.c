@@ -35,17 +35,6 @@ static wallpaper_rgb wallpaper_lerp(
 	return out;
 }
 
-static uint32_t wallpaper_blob(
-	uint32_t x,uint32_t y,uint32_t cx,uint32_t cy,uint32_t radius
-){
-	int64_t dx=(int64_t)x-cx;
-	int64_t dy=(int64_t)y-cy;
-	uint64_t dist=(uint64_t)(dx*dx+dy*dy);
-	uint64_t r2=(uint64_t)radius*radius;
-	if(!radius||dist>=r2)return 0;
-	return (uint32_t)(((r2-dist)<<8)/r2);
-}
-
 static shell_prefs_wallpaper wallpaper_resolve(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme
 ){
@@ -57,26 +46,23 @@ static shell_prefs_wallpaper wallpaper_resolve(
 
 static void wallpaper_palette(
 	shell_prefs_wallpaper kind,wallpaper_rgb*top,wallpaper_rgb*bottom,
-	wallpaper_rgb*blob_a,wallpaper_rgb*blob_b
+	wallpaper_rgb*band
 ){
 	if(kind==SHELL_PREFS_WALLPAPER_MIST){
-		*top=(wallpaper_rgb){236,232,224};
-		*bottom=(wallpaper_rgb){196,214,228};
-		*blob_a=(wallpaper_rgb){255,250,240};
-		*blob_b=(wallpaper_rgb){170,200,220};
+		*top=(wallpaper_rgb){238,242,246};
+		*bottom=(wallpaper_rgb){205,220,233};
+		*band=(wallpaper_rgb){180,202,220};
 		return;
 	}
 	if(kind==SHELL_PREFS_WALLPAPER_DUSK){
-		*top=(wallpaper_rgb){28,18,42};
-		*bottom=(wallpaper_rgb){92,42,58};
-		*blob_a=(wallpaper_rgb){220,110,70};
-		*blob_b=(wallpaper_rgb){80,50,140};
+		*top=(wallpaper_rgb){30,29,45};
+		*bottom=(wallpaper_rgb){82,52,69};
+		*band=(wallpaper_rgb){125,76,84};
 		return;
 	}
-	*top=(wallpaper_rgb){10,18,36};
-	*bottom=(wallpaper_rgb){22,58,92};
-	*blob_a=(wallpaper_rgb){40,180,190};
-	*blob_b=(wallpaper_rgb){90,70,200};
+	*top=(wallpaper_rgb){17,27,42};
+	*bottom=(wallpaper_rgb){32,58,82};
+	*band=(wallpaper_rgb){45,92,116};
 }
 
 static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
@@ -89,7 +75,7 @@ static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
 }
 
 static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t height){
-	wallpaper_rgb top,bottom,blob_a,blob_b;
+	wallpaper_rgb top,bottom,band;
 	size_t stride,bytes;
 	uint32_t x,y;
 	if(!width||!height)return -1;
@@ -105,30 +91,21 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 	}
 	wallpaper_w=width;
 	wallpaper_h=height;
-	wallpaper_palette(kind,&top,&bottom,&blob_a,&blob_b);
+	wallpaper_palette(kind,&top,&bottom,&band);
 	for(y=0;y<height;y++){
 		uint32_t vt=height>1?(y<<8)/(height-1):0;
 		wallpaper_rgb row=wallpaper_lerp(top,bottom,vt);
-		uint32_t cy0=height/3;
-		uint32_t cy1=(height*2U)/3;
-		uint32_t rad=height>width?height/2:width/2;
-		if(rad<32)rad=32;
 		for(x=0;x<width;x++){
 			uint32_t ht=width>1?(x<<8)/(width-1):0;
-			wallpaper_rgb color=wallpaper_lerp(row,blob_b,ht/5);
-			uint32_t g0=wallpaper_blob(x,y,width/4,cy0,rad);
-			uint32_t g1=wallpaper_blob(x,y,(width*3U)/4,cy1,rad);
+			uint32_t diagonal=(x*3U+y*5U)&255U;
+			wallpaper_rgb color=wallpaper_lerp(row,band,ht/10U);
+			if(diagonal<18U)
+				color=wallpaper_lerp(color,band,24U);
 			uint32_t n=(x*1664525U)^(y*1013904223U);
 			int32_t dither=(int32_t)((n>>24)&7U)-3;
-			color.r=wallpaper_clamp_u8(
-				(int32_t)color.r+(int32_t)((g0*blob_a.r)>>8)+(int32_t)((g1*blob_b.r)>>9)+dither
-			);
-			color.g=wallpaper_clamp_u8(
-				(int32_t)color.g+(int32_t)((g0*blob_a.g)>>8)+(int32_t)((g1*blob_b.g)>>9)+dither
-			);
-			color.b=wallpaper_clamp_u8(
-				(int32_t)color.b+(int32_t)((g0*blob_a.b)>>8)+(int32_t)((g1*blob_b.b)>>9)+dither
-			);
+			color.r=wallpaper_clamp_u8((int32_t)color.r+dither);
+			color.g=wallpaper_clamp_u8((int32_t)color.g+dither);
+			color.b=wallpaper_clamp_u8((int32_t)color.b+dither);
 			wallpaper_put(x,y,color);
 		}
 	}
