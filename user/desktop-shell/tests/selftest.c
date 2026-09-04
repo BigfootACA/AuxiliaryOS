@@ -260,6 +260,33 @@ static void test_dynamic_app_model(void){
 		"dynamic application model releases every owned array");
 }
 
+static void test_task_pressure(void){
+	static const size_t task_count=512;
+	char title[32];
+	bool added=true;
+	reset_shell(800,480,GUI_DESKTOP_SHELL_MODE_DESKTOP);
+	for(size_t index=0;index<task_count;index++){
+		(void)snprintf(title,sizeof(title),"Stress task %zu",index);
+		if(gui_desktop_shell_add_task(
+			&test_shell,4000U+(uint32_t)index,0,title
+		)<0){
+			added=false;
+			break;
+		}
+	}
+	check(added&&test_shell.task_count==task_count&&
+		test_shell.task_capacity>=task_count&&
+		!gui_rect_empty(&test_shell.layout.tasks[0])&&
+		gui_rect_empty(&test_shell.layout.tasks[task_count-1]),
+		"task model grows and keeps the visible page bounded under pressure");
+	if(added)for(size_t index=task_count;index;index--)
+		check(gui_desktop_shell_remove_task(
+			&test_shell,4000U+(uint32_t)(index-1U)
+		)==0,"task model removes pressure tasks without losing ownership");
+	check(!test_shell.task_count&&test_shell.task_capacity>=task_count,
+		"task pressure cleanup leaves reusable capacity and no stale tasks");
+}
+
 static void test_complete_app_text(void){
 	char name[192],command[384];
 	memset(name,'n',sizeof(name)-1U),name[sizeof(name)-1U]=0;
@@ -1123,6 +1150,7 @@ int main(void){
 	test_desktop_model();
 	test_dynamic_desktop_model();
 	test_dynamic_app_model();
+	test_task_pressure();
 	test_complete_app_text();
 	test_generic_launcher_pagination();
 	test_mobile_model();
