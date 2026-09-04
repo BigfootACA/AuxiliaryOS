@@ -4061,14 +4061,17 @@ static void shell_build_mobile_nav_buttons(shell_state*state){
 
 static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	uint32_t workspace_y;
-	uint32_t workspace_h;
+	uint32_t workspace_h,shade_height,shade_limit;
 	lv_obj_t*brand;
 	shell_update_safe_area(state);
 	workspace_y=state->status_h;
 	workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1;
-	state->shade_height=(int32_t)workspace_h;
-	if(state->shade_height<160)state->shade_height=160;
+	shade_limit=state->height>workspace_y?state->height-workspace_y:0;
+	shade_height=workspace_h<160U?160U:workspace_h;
+	if(shade_height>shade_limit)shade_height=shade_limit;
+	if(shade_height>INT32_MAX)shade_height=INT32_MAX;
+	state->shade_height=(int32_t)shade_height;
 	state->mobile_status=lv_obj_create(screen);
 	lv_obj_set_size(
 		state->mobile_status,(int32_t)state->width,(int32_t)state->status_h
