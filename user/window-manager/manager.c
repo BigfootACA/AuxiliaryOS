@@ -438,9 +438,9 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	gui_window_client*client;
 	struct window_ioctl_info info;
 	uint32_t*pixels;
-	uint32_t chrome,highlight;
+	uint32_t chrome,highlight,edge;
 	size_t count,index,limit,title_length;
-	lv_color_t white=lv_color_hex(0xffffff);
+	lv_color_t white;
 	const char*title;
 	char clipped[WINDOW_TITLE_MAX];
 	int32_t close_x,maximize_x,minimize_x;
@@ -453,8 +453,15 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	count=(size_t)info.width*(size_t)info.height;
 	chrome=frame->focused?0xff3d5068U:0xff344052U;
 	highlight=frame->focused?0xff7892b0U:0xff596a80U;
+	edge=frame->focused?0xff91b1d4U:0xff687890U;
+	white=frame->focused?lv_color_hex(0xffffff):lv_color_hex(0xd6dee9);
 	for(index=0;index<count;index++)pixels[index]=chrome;
 	wm_fill_chrome_rect(pixels,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
+	wm_fill_chrome_rect(pixels,info.width,info.height,0,0,1,(int32_t)info.height,edge);
+	if(info.width>1)wm_fill_chrome_rect(
+		pixels,info.width,info.height,(int32_t)info.width-1,0,1,
+		(int32_t)info.height,edge
+	);
 	wm_fill_chrome_rect(
 		pixels,info.width,info.height,0,WM_TITLEBAR_HEIGHT-1,
 		(int32_t)info.width,1,0xff202936U
