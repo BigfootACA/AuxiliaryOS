@@ -97,6 +97,7 @@ typedef struct shell_theme{
 	lv_color_t muted;
 	lv_color_t accent;
 	lv_color_t accent_text;
+	lv_color_t border;
 }shell_theme;
 
 typedef struct shell_launcher_layout{
@@ -1319,6 +1320,11 @@ static int shell_present_launcher(aux_lv_window*window){
 		uint32_t bg=shell_color_bgra(shell_main.theme.surface_alt);
 		for(index=0;index<count;index++)pixels[index]=bg;
 	}
+	shell_stroke_round_rect(
+		pixels,width,height,0,0,(int32_t)width,(int32_t)height,10,2,
+		shell_color_bgra(shell_main.theme.border),
+		shell_color_bgra(shell_main.theme.surface_alt)
+	);
 	if(layout->query.width&&layout->query.height){
 		const char*query=shell_main.search_query_length?
 			desktop_shell_search_query_text(shell_main.search_query):
@@ -1327,9 +1333,15 @@ static int shell_present_launcher(aux_lv_window*window){
 			shell_main.theme.foreground:shell_main.theme.muted;
 		char clipped[SHELL_SHORTCUT_CAPTION_MAX];
 		(void)shell_shortcut_caption(clipped,query,layout->query.width);
-		shell_fill_rect(
+		shell_fill_round_rect(
 			pixels,width,height,layout->query.x,layout->query.y,
-			(int32_t)layout->query.width,(int32_t)layout->query.height,
+			(int32_t)layout->query.width,(int32_t)layout->query.height,6,
+			shell_color_bgra(shell_main.theme.surface)
+		);
+		shell_stroke_round_rect(
+			pixels,width,height,layout->query.x,layout->query.y,
+			(int32_t)layout->query.width,(int32_t)layout->query.height,6,1,
+			shell_color_bgra(shell_main.theme.border),
 			shell_color_bgra(shell_main.theme.surface)
 		);
 		aux_lv_blit_ttf_text(
@@ -1339,23 +1351,44 @@ static int shell_present_launcher(aux_lv_window*window){
 	}
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
-		shell_fill_rect(pixels,width,height,tile->x,tile->y,tile->w,tile->h,tile->pixel);
-		if(tile->app_index==shell_launcher_selected_app(&shell_main))shell_stroke_rect(
-			pixels,width,height,tile->x,tile->y,tile->w,tile->h,3,
-			shell_color_bgra(shell_main.theme.accent_text)
+		lv_color_t tile_color=shell_app_color(
+			shell_main.apps.items[tile->app_index].program,shell_main.theme.accent
 		);
+		shell_fill_round_rect(
+			pixels,width,height,tile->x,tile->y,tile->w,tile->h,8,tile->pixel
+		);
+		shell_stroke_round_rect(
+			pixels,width,height,tile->x,tile->y,tile->w,tile->h,8,1,
+			shell_color_bgra(lv_color_darken(tile_color,LV_OPA_30)),tile->pixel
+		);
+		if(tile->app_index==shell_launcher_selected_app(&shell_main))
+			shell_stroke_round_rect(
+				pixels,width,height,tile->x,tile->y,tile->w,tile->h,8,3,
+				shell_color_bgra(shell_main.theme.accent_text),tile->pixel
+			);
 	}
 	if(layout->page.paged){
 		uint32_t enabled=shell_color_bgra(shell_main.theme.accent);
 		uint32_t disabled=shell_color_bgra(shell_main.theme.surface);
-		shell_fill_rect(
+		shell_fill_round_rect(
 			pixels,width,height,layout->previous.x,layout->previous.y,
-			(int32_t)layout->previous.width,(int32_t)layout->previous.height,
+			(int32_t)layout->previous.width,(int32_t)layout->previous.height,6,
 			layout->page.page?enabled:disabled
 		);
-		shell_fill_rect(
+		shell_stroke_round_rect(
+			pixels,width,height,layout->previous.x,layout->previous.y,
+			(int32_t)layout->previous.width,(int32_t)layout->previous.height,6,1,
+			shell_color_bgra(shell_main.theme.border),layout->page.page?enabled:disabled
+		);
+		shell_fill_round_rect(
 			pixels,width,height,layout->next.x,layout->next.y,
-			(int32_t)layout->next.width,(int32_t)layout->next.height,
+			(int32_t)layout->next.width,(int32_t)layout->next.height,6,
+			layout->page.page+1U<layout->page.page_count?enabled:disabled
+		);
+		shell_stroke_round_rect(
+			pixels,width,height,layout->next.x,layout->next.y,
+			(int32_t)layout->next.width,(int32_t)layout->next.height,6,1,
+			shell_color_bgra(shell_main.theme.border),
 			layout->page.page+1U<layout->page.page_count?enabled:disabled
 		);
 	}
@@ -1644,6 +1677,7 @@ static void shell_apply_theme(shell_state*state){
 		.muted=lv_color_hex(0xa6b8ba),
 		.accent=lv_color_hex(0x1ba995),
 		.accent_text=lv_color_hex(0xffffff),
+		.border=lv_color_hex(0x50646c),
 	};
 	if(state->theme_kind==SHELL_THEME_LIGHT){
 		theme.background=lv_color_hex(0xeef1f5);
@@ -1653,6 +1687,7 @@ static void shell_apply_theme(shell_state*state){
 		theme.muted=lv_color_hex(0x5b6370);
 		theme.accent=lv_color_hex(0x0068b8);
 		theme.accent_text=lv_color_hex(0xffffff);
+		theme.border=lv_color_hex(0x9aa6b5);
 	}else if(state->theme_kind==SHELL_THEME_HIGH_CONTRAST){
 		theme.background=lv_color_hex(0x000000);
 		theme.surface=lv_color_hex(0x000000);
@@ -1661,6 +1696,7 @@ static void shell_apply_theme(shell_state*state){
 		theme.muted=lv_color_hex(0xffff00);
 		theme.accent=lv_color_hex(0xffff00);
 		theme.accent_text=lv_color_hex(0x000000);
+		theme.border=lv_color_hex(0xffffff);
 	}
 	state->theme=theme;
 }
