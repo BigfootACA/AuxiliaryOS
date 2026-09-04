@@ -479,6 +479,46 @@ static void shell_fill_rect(
 	}
 }
 
+static bool shell_round_inside(
+	int32_t x,int32_t y,int32_t width,int32_t height,int32_t radius
+){
+	int32_t cx,cy;
+	int64_t dx,dy;
+	if(radius<=0)return true;
+	if((x>=radius&&x<width-radius)||(y>=radius&&y<height-radius))return true;
+	cx=x<radius?radius-1:width-radius;
+	cy=y<radius?radius-1:height-radius;
+	dx=(int64_t)x-cx,dy=(int64_t)y-cy;
+	return dx*dx+dy*dy<=(int64_t)radius*radius;
+}
+
+static void shell_fill_round_rect(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
+	int32_t x,int32_t y,int32_t width,int32_t height,
+	int32_t radius,uint32_t pixel
+){
+	if(!fb||width<=0||height<=0)return;
+	radius=MIN(radius,MIN(width,height)/2);
+	if(radius<=0){shell_fill_rect(fb,fb_w,fb_h,x,y,width,height,pixel);return;}
+	for(int32_t row=0;row<height;row++)for(int32_t col=0;col<width;col++)
+		if(shell_round_inside(col,row,width,height,radius))
+			shell_fill_rect(fb,fb_w,fb_h,x+col,y+row,1,1,pixel);
+}
+
+static void shell_stroke_round_rect(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
+	int32_t x,int32_t y,int32_t width,int32_t height,
+	int32_t radius,int32_t thickness,uint32_t pixel,uint32_t inner
+){
+	if(!fb||width<=0||height<=0||thickness<=0)return;
+	shell_fill_round_rect(fb,fb_w,fb_h,x,y,width,height,radius,pixel);
+	if(width<=thickness*2||height<=thickness*2)return;
+	shell_fill_round_rect(
+		fb,fb_w,fb_h,x+thickness,y+thickness,
+		width-thickness*2,height-thickness*2,radius-thickness,inner
+	);
+}
+
 static void shell_stroke_rect(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
 	int32_t x,int32_t y,int32_t width,int32_t height,
@@ -502,18 +542,25 @@ static void shell_draw_panel_control(
 	const shell_theme*theme,bool active
 ){
 	lv_color_t fill,edge,highlight,shadow;
+	int32_t radius;
 	if(!fb||!theme||width<=0||height<=0)return;
 	fill=active?theme->accent:theme->surface_alt;
 	edge=lv_color_lighten(fill,LV_OPA_20);
 	highlight=lv_color_lighten(fill,LV_OPA_30);
 	shadow=lv_color_darken(fill,LV_OPA_30);
-	shell_fill_rect(fb,fb_w,fb_h,x,y,width,height,shell_color_bgra(fill));
-	shell_stroke_rect(fb,fb_w,fb_h,x,y,width,height,1,shell_color_bgra(edge));
-	if(height>2)shell_fill_rect(
-		fb,fb_w,fb_h,x+1,y+1,width-2,1,shell_color_bgra(highlight)
+	radius=height>=20?6:3;
+	shell_fill_round_rect(
+		fb,fb_w,fb_h,x,y+2,width,height-2,radius,shell_color_bgra(shadow)
 	);
-	if(height>3)shell_fill_rect(
-		fb,fb_w,fb_h,x+1,y+height-2,width-2,1,shell_color_bgra(shadow)
+	shell_fill_round_rect(
+		fb,fb_w,fb_h,x,y,width,height-2,radius,shell_color_bgra(fill)
+	);
+	shell_stroke_round_rect(
+		fb,fb_w,fb_h,x,y,width,height-2,radius,1,
+		shell_color_bgra(edge),shell_color_bgra(fill)
+	);
+	if(height>4)shell_fill_rect(
+		fb,fb_w,fb_h,x+radius,y+1,width-radius*2,1,shell_color_bgra(highlight)
 	);
 }
 
@@ -1266,9 +1313,7 @@ static int shell_present_launcher(aux_lv_window*window){
 			layout->page.page+1U<layout->page.page_count?enabled:disabled
 		);
 	}
-	fprintf(stderr,"desktop-shell: launcher tiles filled n=%zu %ux%u\n",shell_launcher_tile_count,width,height);
 	if(aux_lv_window_present_full(window)<0)return -1;
-	fprintf(stderr,"desktop-shell: launcher tiles presented\n");
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
 		lv_color_t white=lv_color_hex(0xffffff);
@@ -1295,7 +1340,6 @@ static int shell_present_launcher(aux_lv_window*window){
 			text_y,aux_lv_font_normal(),page_text,shell_main.theme.foreground
 		);
 	}
-	fprintf(stderr,"desktop-shell: launcher text blitted\n");
 	if(aux_lv_window_present_full(window)<0)return -1;
 	return shell_publish_accessibility(&shell_main);
 }
@@ -1548,12 +1592,12 @@ static int shell_open_inputs(shell_state*state){
 
 static void shell_apply_theme(shell_state*state){
 	shell_theme theme={
-		.background=lv_color_hex(0x1e2430),
-		.surface=lv_color_hex(0x2b3340),
-		.surface_alt=lv_color_hex(0x323b4a),
-		.foreground=lv_color_hex(0xffffff),
-		.muted=lv_color_hex(0xa8b0bd),
-		.accent=lv_color_hex(0x3d8bfd),
+		.background=lv_color_hex(0x121a20),
+		.surface=lv_color_hex(0x1d2a31),
+		.surface_alt=lv_color_hex(0x2a3b42),
+		.foreground=lv_color_hex(0xf4f7f8),
+		.muted=lv_color_hex(0xa6b8ba),
+		.accent=lv_color_hex(0x1ba995),
 		.accent_text=lv_color_hex(0xffffff),
 	};
 	if(state->theme_kind==SHELL_THEME_LIGHT){
@@ -2310,11 +2354,9 @@ static void shell_apply_pending_launcher(shell_state*state){
 	if(changed){
 		if(state->launcher_window&&state->launcher_open){
 			if(paint||!shell_launcher_painted){
-				fprintf(stderr,"desktop-shell: launcher paint\n");
 				(void)shell_present_launcher(state->launcher_window);
 				shell_launcher_painted=true;
-				fprintf(stderr,"desktop-shell: launcher present done\n");
-			}else fprintf(stderr,"desktop-shell: launcher reshown\n");
+			}
 			shell_raise_launcher_window(state);
 			(void)shell_publish_accessibility(state);
 		}else{
@@ -2404,12 +2446,8 @@ static void shell_set_launcher_open(shell_state*state,bool open){
 	state->launcher_open=open;
 	if(open){
 		shell_ensure_desktop_launcher(state);
-		if(shell_set_launcher_visible(state,true)==0)
-			fprintf(stderr,"desktop-shell: launcher shown\n");
-		else fprintf(stderr,"desktop-shell: launcher show failed\n");
-	}else if(shell_set_launcher_visible(state,false)==0)
-		fprintf(stderr,"desktop-shell: launcher hidden\n");
-	else fprintf(stderr,"desktop-shell: launcher hide failed\n");
+		(void)shell_set_launcher_visible(state,true);
+	}else (void)shell_set_launcher_visible(state,false);
 }
 
 static void shell_toggle_launcher(lv_event_t*event){
@@ -2419,10 +2457,6 @@ static void shell_toggle_launcher(lv_event_t*event){
 		shell_launcher_want=!shell_main.launcher_open;
 		shell_launcher_want_valid=true;
 	}else shell_launcher_want=!shell_launcher_want;
-	fprintf(
-		stderr,"desktop-shell: apps click want=%d open=%d\n",
-		shell_launcher_want?1:0,shell_main.launcher_open?1:0
-	);
 }
 
 static int shell_activate_task_id(uint32_t id,const char*title){
@@ -3682,10 +3716,6 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	lv_obj_set_style_pad_all(state->launcher,0,0);
 	shell_harden_chrome(state->launcher);
 	shell_stop_display_refresh(state->launcher);
-	fprintf(
-		stderr,"desktop-shell: launcher rebuild count=%zu page=%zu/%zu cell=%u\n",
-		state->apps.filtered_count,page.page+1U,page.page_count,cell
-	);
 	shell_launcher_tile_count=0;
 	for(size_t slot=0;slot<page.shown;slot++){
 		size_t app_index=state->apps.filtered[page.first+slot];
@@ -3718,7 +3748,6 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		lv_obj_set_pos(empty,8,8);
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
 	}
-	fprintf(stderr,"desktop-shell: launcher rebuild done\n");
 }
 
 static void shell_build_mobile_tasks(shell_state*state){
