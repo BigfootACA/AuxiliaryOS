@@ -467,7 +467,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.height=options->height,
 		.border_width=options->decorated?WM_BORDER_WIDTH:0,
 		.format=format,
-		.border_argb=options->decorated?0xff202936U:0,
+		.border_argb=options->decorated?0xff596a80U:0,
 		.opacity=UINT8_MAX,
 		.cookie=1,
 	};
