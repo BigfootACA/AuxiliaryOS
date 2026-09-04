@@ -68,6 +68,7 @@ struct wm_frame{
 	bool normal_valid;
 	bool minimized;
 	bool maximized;
+	bool focused;
 	wm_frame_snap snap;
 	bool visible;
 	bool chrome_pending;

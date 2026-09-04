@@ -378,18 +378,67 @@ static void wm_stop_lv_refresh(aux_lv_window*window){
 	}
 }
 
-static void wm_paint_chrome_button(
-	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x
+static void wm_fill_chrome_rect(
+	uint32_t*pixels,uint32_t width,uint32_t height,
+	int32_t x,int32_t y,int32_t rect_width,int32_t rect_height,uint32_t color
 ){
-	for(int32_t row=4;row<24&&(uint32_t)row<height;row++)
-		for(int32_t col=0;col<22&&(uint32_t)(x+col)<width;col++)
-			pixels[(uint32_t)row*width+(uint32_t)(x+col)]=0xFF5A6575U;
+	if(!pixels||!width||!height||rect_width<=0||rect_height<=0)return;
+	for(int32_t row=0;row<rect_height;row++){
+		int32_t py=y+row;
+		if(py<0||(uint32_t)py>=height)continue;
+		for(int32_t column=0;column<rect_width;column++){
+			int32_t px=x+column;
+			if(px<0||(uint32_t)px>=width)continue;
+			pixels[(size_t)(uint32_t)py*width+(uint32_t)px]=color;
+		}
+	}
+}
+
+static void wm_paint_chrome_icon(
+	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x,unsigned kind,
+	bool maximized,uint32_t color
+){
+	if(kind==0){
+		wm_fill_chrome_rect(pixels,width,height,x+6,15,10,2,color);
+		return;
+	}
+	if(kind==1){
+		wm_fill_chrome_rect(pixels,width,height,x+7,10,9,2,color);
+		wm_fill_chrome_rect(pixels,width,height,x+7,18,9,2,color);
+		wm_fill_chrome_rect(pixels,width,height,x+7,10,2,10,color);
+		wm_fill_chrome_rect(pixels,width,height,x+14,10,2,10,color);
+		if(maximized){
+			wm_fill_chrome_rect(pixels,width,height,x+5,12,2,8,color);
+			wm_fill_chrome_rect(pixels,width,height,x+5,12,9,2,color);
+		}
+		return;
+	}
+	for(int32_t offset=0;offset<2;offset++){
+		wm_fill_chrome_rect(pixels,width,height,x+6+offset,10+offset,2,2,color);
+		wm_fill_chrome_rect(pixels,width,height,x+14-offset,10+offset,2,2,color);
+		wm_fill_chrome_rect(pixels,width,height,x+6+offset,18-offset,2,2,color);
+		wm_fill_chrome_rect(pixels,width,height,x+14-offset,18-offset,2,2,color);
+	}
+}
+
+static void wm_paint_chrome_button(
+	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x,
+	unsigned kind,bool maximized,bool close_button
+){
+	uint32_t fill=close_button?0xff9f4d59U:0xff4d5b70U;
+	uint32_t edge=close_button?0xffc36a74U:0xff687890U;
+	uint32_t icon=0xfff4f7fbU;
+	wm_fill_chrome_rect(pixels,width,height,x,4,22,20,fill);
+	wm_fill_chrome_rect(pixels,width,height,x,4,22,1,edge);
+	wm_fill_chrome_rect(pixels,width,height,x,23,22,1,0xff293343U);
+	wm_paint_chrome_icon(pixels,width,height,x,kind,maximized,icon);
 }
 
 static int wm_present_frame_chrome(wm_frame*frame){
 	gui_window_client*client;
 	struct window_ioctl_info info;
 	uint32_t*pixels;
+	uint32_t chrome,highlight;
 	size_t count,index,limit,title_length;
 	lv_color_t white=lv_color_hex(0xffffff);
 	const char*title;
@@ -402,13 +451,26 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
 		return -1;
 	count=(size_t)info.width*(size_t)info.height;
-	for(index=0;index<count;index++)pixels[index]=0xFF3F4A5AU;
+	chrome=frame->focused?0xff3d5068U:0xff344052U;
+	highlight=frame->focused?0xff7892b0U:0xff596a80U;
+	for(index=0;index<count;index++)pixels[index]=chrome;
+	wm_fill_chrome_rect(pixels,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
+	wm_fill_chrome_rect(
+		pixels,info.width,info.height,0,WM_TITLEBAR_HEIGHT-1,
+		(int32_t)info.width,1,0xff202936U
+	);
 	close_x=info.width>26U?(int32_t)info.width-26:0;
 	maximize_x=close_x>26?close_x-26:0;
 	minimize_x=maximize_x>26?maximize_x-26:0;
-	wm_paint_chrome_button(pixels,info.width,info.height,minimize_x);
-	wm_paint_chrome_button(pixels,info.width,info.height,maximize_x);
-	wm_paint_chrome_button(pixels,info.width,info.height,close_x);
+	wm_paint_chrome_button(
+		pixels,info.width,info.height,minimize_x,0,frame->maximized,false
+	);
+	wm_paint_chrome_button(
+		pixels,info.width,info.height,maximize_x,1,frame->maximized,false
+	);
+	wm_paint_chrome_button(
+		pixels,info.width,info.height,close_x,2,frame->maximized,true
+	);
 	title=frame->title[0]?frame->title:"Window";
 	title_length=strlen(title);
 	limit=minimize_x>12?(size_t)(minimize_x-12)/7U:0;
@@ -417,16 +479,6 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	memcpy(clipped,title,limit);
 	clipped[limit]=0;
 	aux_lv_blit_ttf_text(pixels,info.width,info.height,8,6,aux_lv_font_small(),clipped,white);
-	aux_lv_blit_ttf_text(
-		pixels,info.width,info.height,minimize_x+8,6,aux_lv_font_small(),"-",white
-	);
-	aux_lv_blit_ttf_text(
-		pixels,info.width,info.height,maximize_x+4,6,aux_lv_font_small(),
-		frame->maximized?"][":"[]",white
-	);
-	aux_lv_blit_ttf_text(
-		pixels,info.width,info.height,close_x+6,6,aux_lv_font_small(),"X",white
-	);
 	wm_stop_lv_refresh(frame->window);
 	return aux_lv_window_present_full(frame->window);
 }
@@ -469,7 +521,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	uint32_t frame_w,title_w;
 	if(!screen){errno=EINVAL;return -1;}
 	lv_obj_set_user_data(screen,state);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x3f4a5a),0);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x344052),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
 	title_w=frame_w>88U?frame_w-88U:8U;
@@ -478,7 +530,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
 	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
-	lv_obj_set_style_bg_color(bar,lv_color_hex(0x3f4a5a),0);
+	lv_obj_set_style_bg_color(bar,lv_color_hex(0x344052),0);
 	lv_obj_set_style_border_width(bar,0,0);
 	lv_obj_set_style_radius(bar,0,0);
 	lv_obj_set_style_pad_all(bar,4,0);
@@ -771,7 +823,7 @@ static int wm_update_frame(
 	wm_state*state,const struct window_ioctl_window*client
 ){
 	wm_frame*frame=wm_find_client(state,client->id);
-	bool resized,title_changed,was_maximized,maximized_changed;
+	bool resized,title_changed,was_maximized,maximized_changed,was_focused,focused_changed;
 	int r;
 	if(!frame)return wm_should_decorate(state,client)?wm_create_frame(state,client):0;
 	if(!wm_should_decorate(state,client)){
@@ -783,6 +835,7 @@ static int wm_update_frame(
 		frame->client_border_width!=client->border_width;
 	title_changed=strcmp(frame->title,client->title)!=0;
 	was_maximized=frame->maximized;
+	was_focused=frame->focused;
 	r=wm_sync_client_into_frame(state,frame,client);
 	if(r<0&&errno==ENOENT){
 		wm_destroy_frame(state,frame);
@@ -791,13 +844,14 @@ static int wm_update_frame(
 	if(r<0)return r;
 	wm_frame_observe_client(state,frame,client);
 	maximized_changed=was_maximized!=frame->maximized;
+	focused_changed=was_focused!=frame->focused;
 	if(title_changed)
 		strlcpy(frame->title,client->title,sizeof(frame->title));
 	if(resized){
 		if(aux_lv_window_dispatch(frame->window)<0)return -1;
 		wm_update_chrome_layout(frame);
 	}
-	if(resized||title_changed||maximized_changed){
+	if(resized||title_changed||maximized_changed||focused_changed){
 		if(!resized)wm_update_chrome_layout(frame);
 		if(wm_present_frame_chrome(frame)<0)return -1;
 		frame->chrome_pending=false;
@@ -1478,6 +1532,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	struct window_event event;
 	int ready,result=0;
 	uint64_t started;
+	unsigned manager_events=0;
+	struct window_event manager_event={0};
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
 	if(state->ipc_count>SIZE_MAX-2U||
@@ -1520,15 +1576,22 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
 				event.type==WINDOW_EVENT_MANAGER_CHANGED){
-				if(wm_handle_manager_event(state,&event)<0){
-					if(errno==EAGAIN)break;
-					return -1;
+				if(state->cursor_id&&event.window_id==state->cursor_id){
+					if(wm_handle_manager_event(state,&event)<0)return -1;
+				}else{
+					if(!manager_events)manager_event=event;
+					manager_events++;
 				}
 			}
 			if(++drained>=256U)break;
 		}
 	}
 	if(result<0&&errno!=EAGAIN)return -1;
+	if(manager_events==1){
+		if(wm_handle_manager_event(state,&manager_event)<0&&errno!=EAGAIN)return -1;
+	}else if(manager_events>1){
+		if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
+	}
 	for(size_t index=0;index<state->ipc_count;){
 		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
 			wm_ipc_drop(state,index);

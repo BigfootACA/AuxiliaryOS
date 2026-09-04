@@ -129,6 +129,7 @@ void wm_frame_observe_client(
 	visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	if(visible)frame->minimized=false;
 	frame->visible=visible;
+	frame->focused=(client->flags&WINDOW_STATE_FOCUSED)!=0;
 }
 
 int wm_frame_workspace_geometry(
