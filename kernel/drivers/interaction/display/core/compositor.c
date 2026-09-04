@@ -166,7 +166,8 @@ static int compositor_copy_opaque(
 				(source_y+row)*layer->info.stride+source_x*source_bytes;
 			uint8_t*dest_row=(uint8_t*)output->buffer+
 				(dest_y+row)*output->stride+dest_x*output_bytes;
-			memcpy(dest_row,source_row,copy);
+			if(layer->buffer==output->buffer)memmove(dest_row,source_row,copy);
+			else memcpy(dest_row,source_row,copy);
 		}
 		RET(0);
 	}
