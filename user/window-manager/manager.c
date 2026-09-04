@@ -422,16 +422,16 @@ static void wm_paint_chrome_icon(
 
 static void wm_paint_chrome_button(
 	uint32_t*pixels,uint32_t width,uint32_t height,int32_t x,
-	unsigned kind,bool maximized,bool close_button,bool pressed
+	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered
 ){
 	uint32_t fill;
 	uint32_t edge;
 	if(close_button){
-		fill=pressed?0xff7b3643U:0xff9f4d59U;
-		edge=pressed?0xffdc7c88U:0xffc36a74U;
+		fill=pressed?0xff7b3643U:hovered?0xffb9616eU:0xff9f4d59U;
+		edge=pressed?0xffdc7c88U:hovered?0xffe18a95U:0xffc36a74U;
 	}else{
-		fill=pressed?0xff697f9bU:0xff4d5b70U;
-		edge=pressed?0xffa9c2dcU:0xff687890U;
+		fill=pressed?0xff697f9bU:hovered?0xff5b6f89U:0xff4d5b70U;
+		edge=pressed?0xffa9c2dcU:hovered?0xff89a5c4U:0xff687890U;
 	}
 	uint32_t icon=0xfff4f7fbU;
 	wm_fill_chrome_rect(pixels,width,height,x,4,22,20,fill);
@@ -501,15 +501,15 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	minimize_x=maximize_x>26?maximize_x-26:0;
 	wm_paint_chrome_button(
 		pixels,info.width,info.height,minimize_x,0,frame->maximized,false,
-		frame->pressed_button==1U
+		frame->pressed_button==1U,frame->hovered_button==1U
 	);
 	wm_paint_chrome_button(
 		pixels,info.width,info.height,maximize_x,1,frame->maximized,false,
-		frame->pressed_button==2U
+		frame->pressed_button==2U,frame->hovered_button==2U
 	);
 	wm_paint_chrome_button(
 		pixels,info.width,info.height,close_x,2,frame->maximized,true,
-		frame->pressed_button==3U
+		frame->pressed_button==3U,frame->hovered_button==3U
 	);
 	title=frame->title[0]?frame->title:"Window";
 	title_length=strlen(title);
@@ -544,7 +544,11 @@ static void wm_chrome_button_event(lv_event_t*event){
 	if(!frame||!frame->alive)return;
 	button=wm_chrome_button_kind(frame,target);
 	if(!button)return;
-	if(code==LV_EVENT_PRESSED)frame->pressed_button=button;
+	if(code==LV_EVENT_HOVER_OVER)frame->hovered_button=button;
+	else if(code==LV_EVENT_HOVER_LEAVE){
+		if(frame->hovered_button!=button)return;
+		frame->hovered_button=0;
+	}else if(code==LV_EVENT_PRESSED)frame->pressed_button=button;
 	else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
 		if(frame->pressed_button!=button)return;
 		frame->pressed_button=0;
@@ -622,6 +626,8 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_RELEASED,frame);
 	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_PRESS_LOST,frame);
+	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
+	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	minimize_label=lv_label_create(minimize_btn);
 	aux_lv_label_setup_ttf(minimize_label,NULL,22,"-");
 	lv_obj_center(minimize_label);
@@ -633,6 +639,8 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_RELEASED,frame);
 	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_PRESS_LOST,frame);
+	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
+	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	maximize_label=lv_label_create(maximize_btn);
 	aux_lv_label_setup_ttf(maximize_label,NULL,22,"[]");
 	lv_obj_center(maximize_label);
@@ -644,6 +652,8 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_RELEASED,frame);
 	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_PRESS_LOST,frame);
+	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
+	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	close_label=lv_label_create(close_btn);
 	aux_lv_label_setup_ttf(close_label,NULL,22,"X");
 	lv_obj_center(close_label);
