@@ -176,7 +176,10 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	display_layer**entry;
 	display_device*display;
 	display_layer*primary=NULL,*notify=NULL;
-	if(unlikely(!display_layer_valid(layer)))RET(ENODEV);
+	/* Client removal must still be able to destroy layers after unregistering. */
+	if(unlikely(!layer||!layer->registered||!layer->display||
+		!layer->display->registered||layer->display->dev!=layer->screen.owner))
+		RET(ENODEV);
 	display=layer->display;
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
