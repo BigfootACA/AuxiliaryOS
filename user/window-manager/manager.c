@@ -431,16 +431,13 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	return aux_lv_window_present_full(frame->window);
 }
 
-static void wm_update_chrome_layout(wm_frame*frame){
+void wm_update_chrome_layout(wm_frame*frame){
 	lv_obj_t*bar;
 	uint32_t frame_w,title_w;
 	if(!frame)return;
 	if(!(frame_w=wm_frame_outer_width(frame)))return;
 	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
-	if(bar){
-		lv_obj_set_width(bar,(int32_t)frame_w);
-		lv_obj_update_layout(bar);
-	}
+	if(bar)lv_obj_set_width(bar,(int32_t)frame_w);
 	title_w=frame_w>88U?frame_w-88U:8U;
 	if(frame->title_label)aux_lv_label_setup_ttf(
 		frame->title_label,NULL,(int32_t)title_w,
@@ -452,6 +449,8 @@ static void wm_update_chrome_layout(wm_frame*frame){
 	if(frame->maximize_label)aux_lv_label_setup_ttf(
 		frame->maximize_label,NULL,22,frame->maximized?"][":"[]"
 	);
+	/* Frame refresh is paused, so no timer will resolve these new positions. */
+	if(bar)lv_obj_update_layout(bar);
 }
 
 static int wm_flush_frame_chrome(wm_frame*frame){
@@ -523,6 +522,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	frame->maximize_btn=maximize_btn;
 	frame->maximize_label=maximize_label;
 	frame->close_btn=close_btn;
+	wm_update_chrome_layout(frame);
 	wm_stop_lv_refresh(frame->window);
 	return wm_present_frame_chrome(frame);
 }
@@ -867,6 +867,18 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			continue;
 		}
+		/* A client may disappear between manager snapshots; reap its chrome. */
+		for(size_t frame_index=0;frame_index<state->frame_count;frame_index++){
+			wm_frame*frame=state->frames[frame_index];
+			bool client_present=false;
+			if(!frame||!frame->alive)continue;
+			for(uint32_t window_index=0;window_index<count;window_index++)
+				if(windows[window_index].id==frame->client_id){
+					client_present=true;
+					break;
+				}
+			if(!client_present)wm_destroy_frame(state,frame);
+		}
 		if(wm_sync_global_chrome(state,windows,count)<0){
 			free(windows);
 			return -1;
@@ -883,6 +895,9 @@ static int wm_sync_all(wm_state*state){
 					free(windows);
 					return -1;
 				}
+			}else if(wm_is_frame_window(state,window->id)){
+				/* A frame owns this window; its client may have just closed. */
+				continue;
 			}else{
 				wm_remove_client(state,window->id);
 				if(!strcmp(window->title,"Desktop Shell"))

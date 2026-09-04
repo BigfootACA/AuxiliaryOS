@@ -294,6 +294,57 @@ static void test_frame_state(void){
 		"titlebar double-click detection accepts only consecutive clicks within its threshold");
 }
 
+static void test_chrome_layout(void){
+	lv_display_t*display;
+	lv_obj_t*screen,*bar,*title,*close;
+	lv_area_t before,after;
+	lv_point_t center;
+	wm_frame frame={
+		.client_width=400,
+		.client_border_width=WM_BORDER_WIDTH,
+		.title="Terminal",
+	};
+	check(aux_lv_init()==0,"LVGL initializes for titlebar layout testing");
+	display=lv_display_create(800,WM_TITLEBAR_HEIGHT);
+	check(display!=NULL,"titlebar layout test creates a display");
+	if(!display)return;
+	screen=lv_display_get_screen_active(display);
+	bar=lv_obj_create(screen);
+	lv_obj_set_size(bar,408,WM_TITLEBAR_HEIGHT);
+	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
+	lv_obj_set_style_pad_all(bar,4,0);
+	title=lv_label_create(bar);
+	close=lv_button_create(bar);
+	lv_obj_set_size(close,22,20);
+	lv_obj_align(close,LV_ALIGN_RIGHT_MID,0,0);
+	frame.title_label=title;
+	frame.close_btn=close;
+	wm_update_chrome_layout(&frame);
+	lv_obj_get_coords(close,&before);
+	center=(lv_point_t){
+		.x=(before.x1+before.x2)/2,
+		.y=(before.y1+before.y2)/2,
+	};
+	check(
+		before.x1>300&&before.x2<408&&lv_obj_hit_test(close,&center),
+		"initial titlebar layout places the close button in its painted right-side hit region"
+	);
+	frame.client_width=640;
+	wm_update_chrome_layout(&frame);
+	lv_obj_get_coords(close,&after);
+	center=(lv_point_t){
+		.x=(after.x1+after.x2)/2,
+		.y=(after.y1+after.y2)/2,
+	};
+	check(
+		lv_obj_get_width(bar)==648&&after.x1-before.x1==240&&
+			after.x2<648&&lv_obj_hit_test(close,&center),
+		"resized titlebar resolves the close button hit region after its final alignment"
+	);
+	lv_display_delete(display);
+	aux_lv_deinit();
+}
+
 static void test_visibility_rollback(void){
 	wm_state state;
 	static wm_action_mock mock;
@@ -646,6 +697,7 @@ int main(void){
 	test_activity_tracking();
 	test_snapshot_capture();
 	test_frame_state();
+	test_chrome_layout();
 	test_visibility_rollback();
 	test_frame_request_dispatch();
 	test_border_input();

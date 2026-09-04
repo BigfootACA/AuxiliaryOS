@@ -150,6 +150,7 @@ extern void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
 );
 extern void wm_frame_capture_normal(wm_frame*frame);
+extern void wm_update_chrome_layout(wm_frame*frame);
 extern void wm_frame_observe_client(
 	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
 );
