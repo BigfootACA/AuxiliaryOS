@@ -76,7 +76,9 @@ display_device*display_from_device(device*dev){
 }
 
 display_layer*display_layer_valid(display_layer*layer){
-	if(unlikely(!layer||!layer->registered||!layer->display||!layer->display->registered||layer->display->dev!=layer->screen.owner))
+	if(unlikely(!layer||!layer->registered||!layer->display||
+		!layer->display->registered||layer->display->unregistering||
+		layer->display->dev!=layer->screen.owner))
 		return NULL;
 	return layer;
 }

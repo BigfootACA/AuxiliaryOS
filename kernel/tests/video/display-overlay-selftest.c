@@ -168,6 +168,12 @@ static int display_overlay_selftest(void){
 		state.display.overlay_refreshing=false;
 		spinlock_unlock_irqrestore(&state.display.overlay_lock,flags);
 	}
+	state.display.unregistering=true;
+	display_overlay_test_check(
+		display_overlay_move(upper,0,0)==ENODEV,
+		"layer operations stop when display teardown has started"
+	);
+	state.display.unregistering=false;
 	{
 		int destroy_result,move_result,retry_result;
 		destroy_result=display_layer_destroy(upper);
