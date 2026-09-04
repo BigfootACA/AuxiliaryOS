@@ -492,6 +492,10 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	white=frame->focused?lv_color_hex(0xffffff):lv_color_hex(0xd6dee9);
 	for(index=0;index<count;index++)pixels[index]=chrome;
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,2,highlight);
+	wm_fill_chrome_rect(
+		pixels,stride,info.width,info.height,2,3,2,
+		info.height>6?(int32_t)info.height-6:0,highlight
+	);
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,1,(int32_t)info.height,edge);
 	if(info.width>1)wm_fill_chrome_rect(
 		pixels,stride,info.width,info.height,(int32_t)info.width-1,0,1,
