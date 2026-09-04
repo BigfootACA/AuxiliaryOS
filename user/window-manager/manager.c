@@ -413,11 +413,9 @@ static void wm_paint_chrome_icon(
 		}
 		return;
 	}
-	for(int32_t offset=0;offset<2;offset++){
+	for(int32_t offset=0;offset<10;offset++){
 		wm_fill_chrome_rect(pixels,width,height,x+6+offset,10+offset,2,2,color);
 		wm_fill_chrome_rect(pixels,width,height,x+14-offset,10+offset,2,2,color);
-		wm_fill_chrome_rect(pixels,width,height,x+6+offset,18-offset,2,2,color);
-		wm_fill_chrome_rect(pixels,width,height,x+14-offset,18-offset,2,2,color);
 	}
 }
 
