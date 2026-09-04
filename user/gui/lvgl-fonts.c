@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-fonts.h>
+#include<gui/font.h>
 #include<errno.h>
 #include<misc/lv_fs_private.h>
 #include<themes/lv_theme_private.h>
+#include<string.h>
 
 #if LV_USE_FREETYPE
 
@@ -207,29 +209,39 @@ static void aux_lv_blit_ttf_line(
 	uint32_t rgb;
 	int32_t pen=x;
 	int32_t baseline;
+	size_t offset=0,length;
 	if(!fb||!font||!text||!fb_w||!fb_h)return;
+	length=strlen(text);
 	rgb=lv_color_to_u32(color);
 	baseline=y+(int32_t)(font->line_height-font->base_line);
-	for(unsigned chars=0;chars<256U&&*text;chars++){
-		uint32_t uni=(unsigned char)*text;
+	for(unsigned chars=0;chars<256U&&offset<length;chars++){
+		size_t used;
+		uint32_t uni;
 		lv_font_glyph_dsc_t glyph;
 		const lv_draw_buf_t*buf;
 		int32_t gx,gy;
+		int32_t advance;
 		uint32_t row,col;
-		text++;
-		if(uni>=0x80U)continue;
+		if(gui_utf8_decode(text+offset,length-offset,&used,&uni)<0){
+			offset++;
+			continue;
+		}
+		offset+=used;
 		if(!lv_font_get_glyph_dsc(font,&glyph,uni,0)){
 			pen+=(int32_t)font->line_height/3;
 			continue;
 		}
+		advance=(int32_t)glyph.adv_w;
 		if(glyph.box_w>128U||glyph.box_h>128U){
-			pen+=(int32_t)glyph.adv_w;
+			lv_font_glyph_release_draw_data(&glyph);
+			pen+=advance;
 			continue;
 		}
 		gx=pen+glyph.ofs_x;
 		gy=baseline-(int32_t)glyph.box_h-glyph.ofs_y;
 		buf=(const lv_draw_buf_t*)lv_font_get_glyph_bitmap(&glyph,NULL);
-		if(buf&&buf->data&&glyph.box_w&&glyph.box_h){
+		if(buf&&buf->data&&glyph.box_w&&glyph.box_h&&
+			buf->header.stride>=glyph.box_w){
 			const uint8_t*mask=buf->data;
 			uint32_t stride=buf->header.stride;
 			uint8_t r=(uint8_t)((rgb>>16)&0xffU);
@@ -251,7 +263,7 @@ static void aux_lv_blit_ttf_line(
 			}
 		}
 		lv_font_glyph_release_draw_data(&glyph);
-		pen+=(int32_t)glyph.adv_w;
+		pen+=advance;
 	}
 }
 

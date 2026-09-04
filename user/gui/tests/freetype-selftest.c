@@ -55,6 +55,24 @@ static void test_fallback_glyphs(void){
 	}
 }
 
+static void test_cpu_blitter_utf8(void){
+	static uint32_t blit_pixels[256*48];
+	const uint32_t background=0xff101820U;
+	bool changed=false;
+	for(size_t index=0;index<sizeof(blit_pixels)/sizeof(*blit_pixels);index++)
+		blit_pixels[index]=background;
+	aux_lv_blit_ttf_text(
+		blit_pixels,256,48,8,6,aux_lv_font_normal(),"A\xe4\xb8\xad""B",
+		lv_color_hex(0xffffff)
+	);
+	for(size_t index=0;index<sizeof(blit_pixels)/sizeof(*blit_pixels);index++)
+		if(blit_pixels[index]!=background){
+			changed=true;
+			break;
+		}
+	check(changed,"CPU FreeType blitter renders mixed UTF-8 text including fallback glyphs");
+}
+
 static void test_widget_rendering(void){
 	lv_display_t*display=lv_display_create(160,80);
 	lv_obj_t*screen,*label,*textarea,*button,*button_label;
@@ -66,6 +84,7 @@ static void test_widget_rendering(void){
 	lv_display_set_flush_cb(display,flush_display);
 	aux_lv_fonts_apply(display);
 	test_fallback_glyphs();
+	test_cpu_blitter_utf8();
 	screen=lv_display_get_screen_active(display);
 	label=lv_label_create(screen);
 	aux_lv_label_setup_ttf(label,aux_lv_font_large(),120,"FreeType 2");

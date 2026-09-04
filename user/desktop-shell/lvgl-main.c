@@ -19,6 +19,7 @@
 #include"wallpaper.h"
 #include"task-preview.h"
 #include<gui/activity.h>
+#include<gui/font.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
@@ -1043,13 +1044,27 @@ static void shell_blit_shortcut_icon(
 static size_t shell_shortcut_caption(
 	char caption[SHELL_SHORTCUT_CAPTION_MAX],const char*name,uint32_t width
 ){
+	const lv_font_t*font=aux_lv_font_small();
 	size_t length=name?strlen(name):0;
-	size_t limit=width>8U?(width-8U)/7U:0;
-	if(limit>=SHELL_SHORTCUT_CAPTION_MAX)limit=SHELL_SHORTCUT_CAPTION_MAX-1U;
-	if(length>limit)length=limit;
-	if(length)memcpy(caption,name,length);
-	caption[length]=0;
-	return length;
+	size_t offset=0,used_width=0,bytes,advance;
+	uint32_t available=width>8U?width-8U:0;
+	if(!caption)return 0;
+	while(name&&offset<length&&offset<SHELL_SHORTCUT_CAPTION_MAX-1U){
+		uint32_t unicode;
+		lv_font_glyph_dsc_t glyph;
+		if(gui_utf8_decode(name+offset,length-offset,&bytes,&unicode)<0)break;
+		if(bytes>SHELL_SHORTCUT_CAPTION_MAX-1U-offset)break;
+		if(font&&lv_font_get_glyph_dsc(font,&glyph,unicode,0)){
+			advance=glyph.adv_w;
+			lv_font_glyph_release_draw_data(&glyph);
+		}else advance=font?font->line_height/3U:7U;
+		if(advance>available-used_width)break;
+		used_width+=advance;
+		offset+=bytes;
+	}
+	if(offset)memcpy(caption,name,offset);
+	caption[offset]=0;
+	return offset;
 }
 
 static void shell_draw_desktop_shortcuts(

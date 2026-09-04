@@ -2,6 +2,7 @@
 
 #include"wm-private.h"
 #include<gui/activity.h>
+#include<gui/font.h>
 #include<gui/lvgl-fonts.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -444,22 +445,23 @@ static void wm_paint_chrome_button(
 static size_t wm_chrome_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 ){
-	size_t used=0,index=0,advance;
+	size_t used=0,index=0,advance,bytes;
+	uint32_t unicode;
 	if(!title||!font)return 0;
 	while(index<length&&index<WINDOW_TITLE_MAX-1U){
 		lv_font_glyph_dsc_t glyph;
-		unsigned uni=(unsigned char)title[index];
-		if(uni>=0x80U){
+		if(gui_utf8_decode(title+index,length-index,&bytes,&unicode)<0){
 			index++;
 			continue;
 		}
-		if(lv_font_get_glyph_dsc(font,&glyph,uni,0)){
+		if(bytes>WINDOW_TITLE_MAX-1U-index)break;
+		if(lv_font_get_glyph_dsc(font,&glyph,unicode,0)){
 			advance=glyph.adv_w;
 			lv_font_glyph_release_draw_data(&glyph);
 		}else advance=font->line_height/3U;
 		if(advance>width-used)break;
 		used+=advance;
-		index++;
+		index+=bytes;
 	}
 	return index;
 }
