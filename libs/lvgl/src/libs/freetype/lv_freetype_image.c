@@ -85,6 +85,9 @@ void lv_freetype_set_cbs_image_font(lv_freetype_font_dsc_t * dsc)
 static const void * freetype_get_glyph_bitmap_cb(lv_font_glyph_dsc_t * g_dsc, lv_draw_buf_t * draw_buf)
 {
     LV_UNUSED(draw_buf);
+    if(g_dsc == NULL || g_dsc->resolved_font == NULL) {
+        return NULL;
+    }
     const lv_font_t * font = g_dsc->resolved_font;
     lv_freetype_font_dsc_t * dsc = (lv_freetype_font_dsc_t *)font->dsc;
     LV_ASSERT_FREETYPE_FONT_DSC(dsc);
@@ -99,9 +102,19 @@ static const void * freetype_get_glyph_bitmap_cb(lv_font_glyph_dsc_t * g_dsc, lv
     };
 
     lv_cache_entry_t * entry = lv_cache_acquire_or_create(cache, &search_key, dsc);
+    if(entry == NULL) {
+        g_dsc->entry = NULL;
+        return NULL;
+    }
 
     g_dsc->entry = entry;
     lv_freetype_image_cache_data_t * cache_node = lv_cache_entry_get_data(entry);
+
+    if(cache_node == NULL || cache_node->draw_buf == NULL) {
+        lv_cache_release(cache, entry, NULL);
+        g_dsc->entry = NULL;
+        return NULL;
+    }
 
     return cache_node->draw_buf;
 }
@@ -109,6 +122,9 @@ static const void * freetype_get_glyph_bitmap_cb(lv_font_glyph_dsc_t * g_dsc, lv
 static void freetype_image_release_cb(const lv_font_t * font, lv_font_glyph_dsc_t * g_dsc)
 {
     LV_ASSERT_NULL(font);
+    if(g_dsc == NULL || g_dsc->entry == NULL) {
+        return;
+    }
     lv_freetype_font_dsc_t * dsc = (lv_freetype_font_dsc_t *)font->dsc;
     lv_cache_release(dsc->cache_node->draw_data_cache, g_dsc->entry, NULL);
     g_dsc->entry = NULL;
@@ -124,10 +140,18 @@ static bool freetype_image_create_cb(lv_freetype_image_cache_data_t * data, void
 
     FT_Error error;
 
+    if(data == NULL || dsc == NULL || dsc->cache_node == NULL) {
+        return false;
+    }
+
     lv_mutex_lock(&dsc->cache_node->face_lock);
 
     FT_Face face = dsc->cache_node->face;
-    FT_Set_Pixel_Sizes(face, 0, dsc->size);
+    error = FT_Set_Pixel_Sizes(face, 0, dsc->size);
+    if(error) {
+        lv_mutex_unlock(&dsc->cache_node->face_lock);
+        return false;
+    }
     error = FT_Load_Glyph(face, data->glyph_index,  FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL | FT_LOAD_NO_AUTOHINT);
     if(error) {
         FT_ERROR_MSG("FT_Load_Glyph", error);
@@ -151,15 +175,41 @@ static bool freetype_image_create_cb(lv_freetype_image_cache_data_t * data, void
 
     FT_BitmapGlyph glyph_bitmap = (FT_BitmapGlyph)glyph;
 
-    uint16_t box_h = glyph_bitmap->bitmap.rows;         /*Height of the bitmap in [px]*/
-    uint16_t box_w = glyph_bitmap->bitmap.width;        /*Width of the bitmap in [px]*/
+    if(glyph_bitmap->bitmap.width <= 0 || glyph_bitmap->bitmap.rows <= 0 ||
+       glyph_bitmap->bitmap.width > UINT16_MAX || glyph_bitmap->bitmap.rows > UINT16_MAX) {
+        FT_Done_Glyph(glyph);
+        lv_mutex_unlock(&dsc->cache_node->face_lock);
+        return false;
+    }
+
+    uint16_t box_h = (uint16_t)glyph_bitmap->bitmap.rows;  /*Height of the bitmap in [px]*/
+    uint16_t box_w = (uint16_t)glyph_bitmap->bitmap.width; /*Width of the bitmap in [px]*/
 
     uint32_t stride = lv_draw_buf_width_to_stride(box_w, LV_COLOR_FORMAT_A8);
     data->draw_buf = lv_draw_buf_create_ex(font_draw_buf_handlers, box_w, box_h, LV_COLOR_FORMAT_A8, stride);
+    if(data->draw_buf == NULL || data->draw_buf->data == NULL) {
+        if(data->draw_buf != NULL) {
+            lv_draw_buf_destroy(data->draw_buf);
+            data->draw_buf = NULL;
+        }
+        FT_Done_Glyph(glyph);
+        lv_mutex_unlock(&dsc->cache_node->face_lock);
+        return false;
+    }
 
-    for(int y = 0; y < box_h; ++y) {
-        lv_memcpy((uint8_t *)(data->draw_buf->data) + y * stride, glyph_bitmap->bitmap.buffer + y * box_w,
-                  box_w);
+    uint32_t source_pitch = glyph_bitmap->bitmap.pitch < 0 ?
+        (uint32_t)-glyph_bitmap->bitmap.pitch : (uint32_t)glyph_bitmap->bitmap.pitch;
+    if(glyph_bitmap->bitmap.buffer == NULL || source_pitch < box_w) {
+        lv_draw_buf_destroy(data->draw_buf);
+        data->draw_buf = NULL;
+        FT_Done_Glyph(glyph);
+        lv_mutex_unlock(&dsc->cache_node->face_lock);
+        return false;
+    }
+    for(uint16_t y = 0; y < box_h; ++y) {
+        uint16_t source_y = glyph_bitmap->bitmap.pitch < 0 ? box_h - 1U - y : y;
+        const uint8_t *source = glyph_bitmap->bitmap.buffer + (size_t)source_y * source_pitch;
+        lv_memcpy((uint8_t *)data->draw_buf->data + (size_t)y * stride, source, box_w);
     }
 
     FT_Done_Glyph(glyph);
@@ -171,7 +221,10 @@ static bool freetype_image_create_cb(lv_freetype_image_cache_data_t * data, void
 static void freetype_image_free_cb(lv_freetype_image_cache_data_t * data, void * user_data)
 {
     LV_UNUSED(user_data);
-    lv_draw_buf_destroy(data->draw_buf);
+    if(data != NULL && data->draw_buf != NULL) {
+        lv_draw_buf_destroy(data->draw_buf);
+        data->draw_buf = NULL;
+    }
 }
 static lv_cache_compare_res_t freetype_image_compare_cb(const lv_freetype_image_cache_data_t * lhs,
                                                         const lv_freetype_image_cache_data_t * rhs)
