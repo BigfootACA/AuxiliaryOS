@@ -4,6 +4,19 @@
  */
 
 #include"display-core.h"
+#include<kernel/task/task.h>
+
+static int display_layer_flush_output(display_device*display){
+	unsigned spins=0;
+	int r;
+	if(unlikely(!display||!display->dev))RET(ENODEV);
+	for(;;){
+		r=screen_flush(&display->screen);
+		if(r!=EBUSY||!sched_is_enabled()||spins++>=64U)break;
+		task_yield();
+	}
+	return r;
+}
 
 static bool display_layer_id_exists_locked(display_device*display,uint32_t id){
 	for(display_layer*layer=display->layers;layer;layer=layer->next)
@@ -188,6 +201,8 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	if(!r){
 		free(layer->overlay_under);
 		free(layer);
+		/* Removal invalidates old pixels; wait briefly for a concurrent compose. */
+		(void)display_layer_flush_output(display);
 	}
 	return r;
 }
