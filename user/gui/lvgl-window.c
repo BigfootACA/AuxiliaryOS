@@ -117,27 +117,40 @@ static void aux_lv_flush(
 ){
 	aux_lv_window*window=lv_display_get_user_data(display);
 	gui_rect damage;
-	if(!window||!window->alive){
+	if(!window||!window->alive||!area){
 		lv_display_flush_ready(display);
 		return;
 	}
 	if(window->partial&&px_map&&area){
 		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
 		const uint8_t*src=px_map;
-		int32_t y;
-		int32_t row_bytes=(int32_t)(area->x2-area->x1+1)*4;
-		if(dst_base&&row_bytes>0&&area->x1>=0&&(uint32_t)area->x2<window->width){
-			for(y=area->y1;y<=area->y2;y++){
-				if(y>=0&&(uint32_t)y<window->height){
-					memcpy(
-						dst_base+((size_t)y*window->width+(size_t)area->x1)*4U,
-						src,(size_t)row_bytes
-					);
-				}
-				src+=(size_t)row_bytes;
-			}
+		const struct window_ioctl_info*info=&window->client.info;
+		size_t stride,pixel_count,row_bytes;
+		if(!dst_base||info->stride>SIZE_MAX||info->stride%sizeof(uint32_t)||
+			info->height<window->height||
+			info->stride/sizeof(uint32_t)<window->width||
+			window->height>SIZE_MAX/(info->stride/sizeof(uint32_t))||
+			(size_t)info->height*(size_t)(info->stride/sizeof(uint32_t))>
+				gui_window_client_mapping_size(&window->client)/sizeof(uint32_t))
+			goto flush_complete;
+		stride=(size_t)info->stride/sizeof(uint32_t);
+		pixel_count=(size_t)window->height*stride;
+		if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
+			(uint32_t)area->x2>=window->width||(uint32_t)area->y2>=window->height)
+			goto flush_complete;
+		row_bytes=(size_t)(area->x2-area->x1+1)*sizeof(uint32_t);
+		if(row_bytes>SIZE_MAX/(size_t)(area->y2-area->y1+1))goto flush_complete;
+		if((size_t)(area->y2-area->y1+1)*row_bytes>
+				(size_t)window->partial_bytes)goto flush_complete;
+		for(int32_t y=area->y1;y<=area->y2;y++){
+			size_t offset=(size_t)y*stride+(size_t)area->x1;
+			if(offset>pixel_count||row_bytes/sizeof(uint32_t)>pixel_count-offset)
+				break;
+			memcpy(dst_base+offset*sizeof(uint32_t),src,row_bytes);
+			src+=row_bytes;
 		}
 	}
+flush_complete:
 	damage=(gui_rect){
 		.x=area->x1,
 		.y=area->y1,
@@ -370,40 +383,43 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 	case WINDOW_EVENT_CONFIGURE:
 		if(event->width&&event->height&&
 			(event->width!=window->width||event->height!=window->height)){
-			size_t need;
+			size_t need,stride,rows,bytes;
+			void*next;
 			if(aux_lv_buffer_size(event->width,event->height,&need)<0)return true;
-			/*
-			 * Remap first. Updating LVGL resolution before a successful map
-			 * leaves DIRECT-mode drawing past the old buffer and clips glyphs
-			 * and the right edge of app chrome.
-			 */
-			if(gui_window_client_remap(&window->client)==0){
-				if(gui_window_client_mapping_size(&window->client)>=need){
+			/* Remap before changing LVGL's resolution or buffer. */
+			if(gui_window_client_remap(&window->client)==0&&
+				gui_window_client_mapping_size(&window->client)>=need&&
+				window->client.info.stride<=SIZE_MAX&&
+				window->client.info.stride%sizeof(uint32_t)==0){
+				stride=(size_t)window->client.info.stride/sizeof(uint32_t);
+				if(stride>=event->width&&window->client.info.height>=event->height&&
+					event->height<=SIZE_MAX/stride&&
+					(size_t)event->height*stride<=
+						gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
+					if(stride!=event->width)window->partial_flush=true;
+					if(window->partial_flush){
+						rows=event->height<32U?event->height:32U;
+						if(aux_lv_buffer_size(event->width,rows,&bytes)<0)return true;
+						next=realloc(window->partial,bytes);
+						if(!next)return true;
+						window->partial=next;
+						window->partial_bytes=(uint32_t)bytes;
+					}
 					window->width=event->width;
 					window->height=event->height;
 					lv_display_set_resolution(
 						window->display,(int32_t)window->width,(int32_t)window->height
 					);
-					if(window->partial){
-						uint32_t rows=window->height<32U?window->height:32U;
-						size_t bytes;
-						if(aux_lv_buffer_size(window->width,rows,&bytes)==0){
-							void*next=realloc(window->partial,bytes);
-							if(next){
-								window->partial=next;
-								window->partial_bytes=(uint32_t)bytes;
-								lv_display_set_buffers(
-									window->display,window->partial,NULL,
-									window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
-								);
-							}
-						}
-					}else{
+					if(window->partial_flush)
+						lv_display_set_buffers(
+							window->display,window->partial,NULL,
+							window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
+						);
+					else
 						lv_display_set_buffers(
 							window->display,gui_window_client_pixels(&window->client),NULL,
 							(uint32_t)need,LV_DISPLAY_RENDER_MODE_DIRECT
 						);
-					}
 					lv_obj_invalidate(
 						(lv_obj_t*)lv_display_get_screen_active(window->display)
 					);
@@ -428,7 +444,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	gui_window_create_options create;
 	uint32_t format,id=0;
 	struct window_ioctl_caps caps;
-	size_t buffer_bytes;
+	size_t buffer_bytes,client_stride;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
 	if(aux_lv_buffer_size(options->width,options->height,&buffer_bytes)<0)return NULL;
@@ -473,9 +489,20 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
 	if(gui_window_client_map(&window->client)<0)goto fail;
+	if(window->client.info.stride>SIZE_MAX||
+		window->client.info.stride%sizeof(uint32_t)||
+		window->client.info.stride/sizeof(uint32_t)<options->width||
+		window->client.info.height<options->height||
+		(size_t)options->height*(size_t)(
+			window->client.info.stride/sizeof(uint32_t)
+		)>gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
+		errno=EPROTO;
+		goto fail;
+	}
+	client_stride=(size_t)window->client.info.stride/sizeof(uint32_t);
 	{
 		uint32_t*pixels=(uint32_t*)gui_window_client_pixels(&window->client);
-		size_t count=buffer_bytes/sizeof(*pixels);
+		size_t count=(size_t)options->height*client_stride;
 		/*
 		 * Fill staging in CPU. blit2d_fill waits on virtio-gpu; a second
 		 * framed app create could hold that lock and freeze the desktop.
@@ -506,8 +533,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	);
 	lv_display_set_flush_cb(window->display,aux_lv_flush);
 	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
-	window->partial_flush=options->partial_flush;
-	if(options->partial_flush){
+	window->partial_flush=options->partial_flush||client_stride!=options->width;
+	if(window->partial_flush){
 		uint32_t rows=options->height<32U?options->height:32U;
 		size_t partial_bytes;
 		if(aux_lv_buffer_size(options->width,rows,&partial_bytes)<0)goto fail;

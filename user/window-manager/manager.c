@@ -533,7 +533,9 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(limit>title_length)limit=title_length;
 	memcpy(clipped,title,limit);
 	clipped[limit]=0;
-	aux_lv_blit_ttf_text(pixels,info.width,info.height,8,6,font,clipped,white);
+	aux_lv_blit_ttf_text_stride(
+		pixels,info.width,info.height,stride,8,6,font,clipped,white
+	);
 	wm_stop_lv_refresh(frame->window);
 	return aux_lv_window_present_full(frame->window);
 }

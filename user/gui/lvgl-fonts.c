@@ -203,14 +203,14 @@ static uint32_t aux_lv_blend_bgra(uint32_t dst,uint8_t cover,uint8_t r,uint8_t g
 }
 
 static void aux_lv_blit_ttf_line(
-	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
 	int32_t x,int32_t y,const lv_font_t*font,const char*text,lv_color_t color
 ){
 	uint32_t rgb;
 	int32_t pen=x;
 	int32_t baseline;
 	size_t offset=0,length;
-	if(!fb||!font||!text||!fb_w||!fb_h)return;
+	if(!fb||!font||!text||!fb_w||!fb_h||fb_stride<fb_w)return;
 	length=strlen(text);
 	rgb=lv_color_to_u32(color);
 	baseline=y+(int32_t)(font->line_height-font->base_line);
@@ -256,8 +256,8 @@ static void aux_lv_blit_ttf_line(
 					if(px<0||(uint32_t)px>=fb_w)continue;
 					cover=mask[row*stride+col];
 					if(!cover)continue;
-					fb[(uint32_t)py*fb_w+(uint32_t)px]=aux_lv_blend_bgra(
-						fb[(uint32_t)py*fb_w+(uint32_t)px],cover,r,g,b
+					fb[(size_t)(uint32_t)py*fb_stride+(uint32_t)px]=aux_lv_blend_bgra(
+						fb[(size_t)(uint32_t)py*fb_stride+(uint32_t)px],cover,r,g,b
 					);
 				}
 			}
@@ -271,8 +271,17 @@ void aux_lv_blit_ttf_text(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
 	int32_t x,int32_t y,const lv_font_t*font,const char*text,lv_color_t color
 ){
+	aux_lv_blit_ttf_text_stride(
+		fb,fb_w,fb_h,fb_w,x,y,font,text,color
+	);
+}
+
+void aux_lv_blit_ttf_text_stride(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
+	int32_t x,int32_t y,const lv_font_t*font,const char*text,lv_color_t color
+){
 	if(!font)font=aux_lv_font_normal();
-	aux_lv_blit_ttf_line(fb,fb_w,fb_h,x,y,font,text,color);
+	aux_lv_blit_ttf_line(fb,fb_w,fb_h,fb_stride,x,y,font,text,color);
 }
 
 void aux_lv_blit_ttf_obj_tree(
@@ -287,7 +296,7 @@ void aux_lv_blit_ttf_obj_tree(
 		if(text&&text[0]){
 			lv_obj_get_coords(obj,&box);
 			aux_lv_blit_ttf_line(
-				fb,fb_w,fb_h,box.x1,box.y1,aux_lv_font_normal(),text,
+				fb,fb_w,fb_h,fb_w,box.x1,box.y1,aux_lv_font_normal(),text,
 				lv_obj_get_style_text_color(obj,0)
 			);
 		}

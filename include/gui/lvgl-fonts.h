@@ -34,6 +34,10 @@ extern void aux_lv_blit_ttf_text(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
 	int32_t x,int32_t y,const lv_font_t*font,const char*text,lv_color_t color
 );
+extern void aux_lv_blit_ttf_text_stride(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
+	int32_t x,int32_t y,const lv_font_t*font,const char*text,lv_color_t color
+);
 extern void aux_lv_blit_ttf_obj_tree(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,lv_obj_t*obj
 );

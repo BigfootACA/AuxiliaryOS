@@ -201,8 +201,8 @@ static int mock_ioctl(void*opaque,int fd,unsigned long action,void*value){
 			.height=request->height,
 			.format=request->format,
 			.border_width=request->border_width,
-			.stride=(uint64_t)request->width*4,
-			.buffer_size=(uint64_t)request->width*request->height*4,
+			.stride=(uint64_t)request->width*4+16,
+			.buffer_size=((uint64_t)request->width*4+16)*request->height,
 			.map_size=sizeof(state->pixels),
 			.opacity=255,
 			.generation=1,
@@ -292,6 +292,14 @@ int main(void){
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&mock.present_count>=1,
 		"LVGL flush path damages and presents through window-client");
+	if(window){
+		bool padding_clean=true;
+		size_t stride=(size_t)(mock.info.stride/sizeof(uint32_t));
+		for(size_t row=0;row<mock.info.height;row++)
+			if(mock.pixels[row*stride+mock.info.width]!=0xff1e2430U)
+				padding_clean=false;
+		check(padding_clean,"LVGL partial flush preserves padded framebuffer columns");
+	}
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,

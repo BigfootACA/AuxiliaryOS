@@ -73,6 +73,27 @@ static void test_cpu_blitter_utf8(void){
 	check(changed,"CPU FreeType blitter renders mixed UTF-8 text including fallback glyphs");
 }
 
+static void test_cpu_blitter_stride(void){
+	static uint32_t buffer[40*48];
+	const uint32_t background=0xff101820U;
+	const size_t width=32,stride=40,height=48;
+	bool changed=false,padding_changed=false;
+	for(size_t index=0;index<sizeof(buffer)/sizeof(*buffer);index++)
+		buffer[index]=background;
+	aux_lv_blit_ttf_text_stride(
+		buffer,width,height,stride,2,6,aux_lv_font_normal(),"Stride",
+		lv_color_hex(0xffffff)
+	);
+	for(size_t row=0;row<height;row++){
+		for(size_t column=0;column<width;column++)
+			if(buffer[row*stride+column]!=background)changed=true;
+		for(size_t column=width;column<stride;column++)
+			if(buffer[row*stride+column]!=background)padding_changed=true;
+	}
+	check(changed,"stride-aware CPU FreeType blitter renders text");
+	check(!padding_changed,"stride-aware CPU FreeType blitter preserves row padding");
+}
+
 static void test_widget_rendering(void){
 	lv_display_t*display=lv_display_create(160,80);
 	lv_obj_t*screen,*label,*textarea,*button,*button_label;
@@ -85,6 +106,7 @@ static void test_widget_rendering(void){
 	aux_lv_fonts_apply(display);
 	test_fallback_glyphs();
 	test_cpu_blitter_utf8();
+	test_cpu_blitter_stride();
 	screen=lv_display_get_screen_active(display);
 	label=lv_label_create(screen);
 	aux_lv_label_setup_ttf(label,aux_lv_font_large(),120,"FreeType 2");
