@@ -637,8 +637,15 @@ static void display_overlay_end(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 }
 
+static void display_overlay_retry(
+	display_device*display,const area*dirty,bool dirty_valid,int result
+){
+	if(!display||!dirty||!dirty_valid||!result)return;
+	(void)screen_mark_dirty(&display->screen,dirty);
+}
+
 int display_overlay_paint(display_layer*layer){
-	int r,flush=0;
+	int r,flush=0,result;
 	area full,mapped,dirty;
 	bool dirty_valid;
 	display_device*display;
@@ -658,11 +665,13 @@ int display_overlay_paint(display_layer*layer){
 	if(!r)r=display_overlay_stamp_one(display,layer,NULL);
 	if(dirty_valid)flush=display_scanout_flush(display,&dirty);
 	display_overlay_end(display);
-	return r?:flush;
+	result=r?:flush;
+	display_overlay_retry(display,&dirty,dirty_valid,result);
+	return result;
 }
 
 int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
-	int r;
+	int r,flush=0;
 	area dirty={{0,0},{0,0}},rect={{0,0},{0,0}};
 	bool dirty_valid=false;
 	display_device*display;
@@ -697,10 +706,11 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 	if(!r&&rect.d.x>rect.s.x&&rect.d.y>rect.s.y)
 		display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
 	if(dirty_valid){
-		int flush=display_scanout_flush(display,&dirty);
+		flush=display_scanout_flush(display,&dirty);
 		if(!r)r=flush;
 	}
 	display_overlay_end(display);
+	display_overlay_retry(display,&dirty,dirty_valid,r);
 	return r;
 }
 

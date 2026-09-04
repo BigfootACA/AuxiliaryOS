@@ -15,6 +15,7 @@ typedef struct display_overlay_test_state{
 	display_mode mode;
 	area flushed;
 	unsigned flushes;
+	bool fail_flush;
 }display_overlay_test_state;
 
 static unsigned display_overlay_test_failures;
@@ -24,7 +25,7 @@ static int display_overlay_test_flush(device*dev,const area*dirty){
 	if(unlikely(!state||!dirty))RET(EINVAL);
 	state->flushed=*dirty;
 	state->flushes++;
-	return 0;
+	return state->fail_flush?EIO:0;
 }
 
 static const display_ops display_overlay_test_ops={
@@ -155,6 +156,28 @@ static int display_overlay_selftest(void){
 		state.flushed.s.x==0&&state.flushed.d.x==4,
 		"moving the upper overlay restores old damage and reveals the lower overlay"
 	);
+	{
+		int destroy_result,move_result,retry_result;
+		destroy_result=display_layer_destroy(upper);
+		if(!destroy_result)upper=NULL;
+		state.fail_flush=true;
+		move_result=display_overlay_move(lower,1,0);
+		state.fail_flush=false;
+		display_overlay_test_check(
+			!destroy_result&&move_result==EIO&&
+				screen_get_dirty(&state.display.screen,NULL),
+			"failed direct overlay flush requeues the affected output damage"
+		);
+		retry_result=display_refresh(&dev);
+		display_overlay_test_check(
+			!destroy_result&&retry_result==0&&
+			display_overlay_test_pixel(output,0,red)&&
+			display_overlay_test_pixel(output,1,yellow)&&
+			display_overlay_test_pixel(output,2,yellow)&&
+			display_overlay_test_pixel(output,3,red),
+			"retrying a failed direct overlay flush restores the base scene"
+		);
+	}
 	if(upper)(void)display_layer_destroy(upper);
 	if(lower)(void)display_layer_destroy(lower);
 	if(base)(void)display_layer_destroy(base);
