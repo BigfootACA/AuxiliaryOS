@@ -440,12 +440,36 @@ static void wm_paint_chrome_button(
 	wm_paint_chrome_icon(pixels,width,height,x,kind,maximized,icon);
 }
 
+static size_t wm_chrome_title_limit(
+	const char*title,size_t length,const lv_font_t*font,size_t width
+){
+	size_t used=0,index=0,advance;
+	if(!title||!font)return 0;
+	while(index<length&&index<WINDOW_TITLE_MAX-1U){
+		lv_font_glyph_dsc_t glyph;
+		unsigned uni=(unsigned char)title[index];
+		if(uni>=0x80U){
+			index++;
+			continue;
+		}
+		if(lv_font_get_glyph_dsc(font,&glyph,uni,0)){
+			advance=glyph.adv_w;
+			lv_font_glyph_release_draw_data(&glyph);
+		}else advance=font->line_height/3U;
+		if(advance>width-used)break;
+		used+=advance;
+		index++;
+	}
+	return index;
+}
+
 static int wm_present_frame_chrome(wm_frame*frame){
 	gui_window_client*client;
 	struct window_ioctl_info info;
 	uint32_t*pixels;
 	uint32_t chrome,highlight,edge;
 	size_t count,index,limit,title_length;
+	const lv_font_t*font;
 	lv_color_t white;
 	const char*title;
 	char clipped[WINDOW_TITLE_MAX];
@@ -489,12 +513,15 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	);
 	title=frame->title[0]?frame->title:"Window";
 	title_length=strlen(title);
-	limit=minimize_x>12?(size_t)(minimize_x-12)/7U:0;
+	font=aux_lv_font_small();
+	limit=wm_chrome_title_limit(
+		title,title_length,font,minimize_x>12?(size_t)(minimize_x-12):0
+	);
 	if(limit>=sizeof(clipped))limit=sizeof(clipped)-1U;
 	if(limit>title_length)limit=title_length;
 	memcpy(clipped,title,limit);
 	clipped[limit]=0;
-	aux_lv_blit_ttf_text(pixels,info.width,info.height,8,6,aux_lv_font_small(),clipped,white);
+	aux_lv_blit_ttf_text(pixels,info.width,info.height,8,6,font,clipped,white);
 	wm_stop_lv_refresh(frame->window);
 	return aux_lv_window_present_full(frame->window);
 }
