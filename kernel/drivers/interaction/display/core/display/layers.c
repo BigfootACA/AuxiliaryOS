@@ -83,24 +83,34 @@ static int display_layer_create_owned_int(
 				r=EBUSY;
 				break;
 			}
-	if(!r)r=display_damage_layer_locked(display,layer,&full);
 	if(!r){
 		primary_layer=display_primary_locked(display);
 		if(primary&&primary_layer)r=EBUSY;
 		else if(!primary&&primary_layer&&primary_layer->direct){
 			primary_flags=spinlock_lock_irqsave(&primary_layer->screen.lock);
-			display_primary_switch_locked(display,primary_layer,false);
+			r=display_primary_switch_locked(display,primary_layer,false);
 			spinlock_unlock_irqrestore(&primary_layer->screen.lock,primary_flags);
-			notify=primary_layer;
+			if(!r)notify=primary_layer;
 		}
+	}
+	if(!r){
+		r=display_damage_layer_locked(display,layer,&full);
 	}
 	if(!r){
 		layer->sequence=display->next_layer_sequence++;
 		layer->next=display->layers,display->layers=layer;
 		display->layer_count++,display->layers_managed=true;
 		layer->registered=true,*result=layer;
-		if(primary&&display_primary_eligible_locked(display,layer,&layer->state,display->layer_count))
-			display_primary_switch_locked(display,layer,true),notify=layer;
+		if(primary&&display_primary_eligible_locked(display,layer,&layer->state,display->layer_count)){
+			primary_flags=spinlock_lock_irqsave(&layer->screen.lock);
+			r=display_primary_switch_locked(display,layer,true);
+			spinlock_unlock_irqrestore(&layer->screen.lock,primary_flags);
+			if(r){
+				layer->registered=false,display->layers=layer->next;
+				display->layer_count--;
+			}
+			else notify=layer;
+		}
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
@@ -184,15 +194,17 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 				primary=display_primary_locked(display);
 				if(primary&&primary!=layer&&display->layer_count==2&&display_primary_eligible_locked(display,primary,&primary->state,1)){
 					primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
-					display_primary_switch_locked(display,primary,true);
+					r=display_primary_switch_locked(display,primary,true);
 					spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
-					notify=primary;
+					if(!r)notify=primary;
 				}
+				if(r)goto out;
 				*entry=layer->next,display->layer_count--;
 				layer->registered=false,layer->next=NULL;
 			}
 		}
 	}
+	out:
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
@@ -261,7 +273,9 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	area full;
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
-	bool notify=false,want_direct;
+	display_layer_state old_state;
+	uint64_t old_generation;
+	bool notify=false,switched=false,want_direct;
 	if(unlikely(!state||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(state->z==INT32_MIN&&!owner))RET(EPERM);
@@ -277,11 +291,19 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 		if(!r){
 			want_direct=display_primary_eligible_locked(display,layer,state,display->layer_count);
 			if(layer->primary&&layer->direct!=want_direct){
-				display_primary_switch_locked(display,layer,want_direct);
-				notify=true;
+				r=display_primary_switch_locked(display,layer,want_direct);
+				if(!r)notify=true,switched=true;
 			}
-			layer->state=*state,layer->screen.generation++;
-			r=display_damage_layer_locked(display,layer,&full);
+			if(!r){
+				old_state=layer->state,old_generation=layer->screen.generation;
+				layer->state=*state,layer->screen.generation++;
+				r=display_damage_layer_locked(display,layer,&full);
+				if(r){
+					layer->state=old_state,layer->screen.generation=old_generation;
+					if(switched&&!display_primary_switch_locked(display,layer,!want_direct))
+						notify=false;
+				}
+			}
 		}
 	}
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
@@ -304,7 +326,9 @@ int display_layer_set_owned_position(
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	display_layer_state state;
-	bool notify=false,software_overlay,want_direct;
+	display_layer_state old_state;
+	uint64_t old_generation;
+	bool notify=false,software_overlay,switched=false,want_direct;
 	if(unlikely(!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	display=layer->display;
@@ -327,13 +351,21 @@ int display_layer_set_owned_position(
 		state.y=y;
 		want_direct=display_primary_eligible_locked(display,layer,&state,display->layer_count);
 		if(layer->primary&&layer->direct!=want_direct){
-			display_primary_switch_locked(display,layer,want_direct);
-			notify=true;
+			r=display_primary_switch_locked(display,layer,want_direct);
+			if(!r)notify=true,switched=true;
 		}
-		layer->state=state;
-		layer->screen.generation++;
-		if(!software_overlay&&display_layer_map_area(display,layer,&full,&new_mapped))
-			r=screen_mark_dirty_locked(&display->screen,&new_mapped);
+		if(!r){
+			old_state=layer->state,old_generation=layer->screen.generation;
+			layer->state=state;
+			layer->screen.generation++;
+			if(!software_overlay&&display_layer_map_area(display,layer,&full,&new_mapped))
+				r=screen_mark_dirty_locked(&display->screen,&new_mapped);
+			if(r){
+				layer->state=old_state,layer->screen.generation=old_generation;
+				if(switched&&!display_primary_switch_locked(display,layer,!want_direct))
+					notify=false;
+			}
+		}
 	}
 	out:
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);

@@ -35,7 +35,7 @@ int display_mode_current(device*dev,size_t*index,display_mode*mode){
 
 int display_mode_set(device*dev,size_t index){
 	int r=0;
-	bool switch_mode=false;
+	bool switch_mode=false,detached=false;
 	area full;
 	size_t required;
 	uintn_t flags,layer_flags;
@@ -56,7 +56,18 @@ int display_mode_set(device*dev,size_t index){
 		mode=&display->modes[index];
 		r=display_mode_required_size(mode,&required);
 		if(!r&&required>display->screen.buffer_size)r=ENOSPC;
-		if(!r)display->screen.changing=true,switch_mode=true;
+		if(!r){
+			display->screen.changing=true;
+			primary=display_primary_locked(display);
+			if(primary&&primary->direct){
+				uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+				r=display_primary_switch_locked(display,primary,false);
+				spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+				if(!r)detached=true;
+			}
+			if(!r)switch_mode=true;
+			else display->screen.changing=false;
+		}
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
@@ -64,22 +75,30 @@ int display_mode_set(device*dev,size_t index){
 	r=driver->ops->set_mode(dev,mode);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
-	if(!r){
+	if(r){
+		if(detached){
+			uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+			if(display_primary_switch_locked(display,primary,true)!=0)notify=primary;
+			spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+		}
+	}else{
 		display->screen.width=mode->width,display->screen.height=mode->height;
 		display->screen.stride=mode->stride,display->screen.format=mode->format;
 		display->current_mode=index,display->screen.generation++;
 		display->screen.dirty_valid=false;
-		primary=display_primary_locked(display);
-		if(primary&&primary->direct&&!display_primary_eligible_locked(
+		if(detached&&display_primary_eligible_locked(
 			display,primary,&primary->state,display->layer_count
 		)){
 			uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
-			display_primary_switch_locked(display,primary,false);
+			if(display_primary_switch_locked(display,primary,true)!=0)notify=primary;
 			spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
-			notify=primary;
-		}
+		}else if(detached)notify=primary;
 		full=(area){{0,0},{mode->width,mode->height}};
 		r=screen_mark_dirty_locked(&display->screen,&full);
+	}
+	if(r&&!detached){
+		/* A failed mode transaction has not detached the primary storage. */
+		primary=NULL;
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	display->screen.changing=false;

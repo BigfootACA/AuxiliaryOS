@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "video-selftest-private.h"
 #include "../../../video/window/window-private.h"
+#undef TAG
+#include "../../../drivers/interaction/display/core/display/display-core.h"
+#undef TAG
+#define TAG "video-test"
 #include <kernel/task/task-api.h>
 
 static int window_update_release_worker(void*arg){
@@ -70,6 +74,18 @@ void test_display_primary_scanout(void){
 		display_layer_set_position(primary,0,0)==0&&primary_screen->buffer==output&&output[0]==17,
 		"restoring a primary layer to full screen returns to direct scanout"
 	);
+	{
+		size_t fallback_length=primary->fallback_length;
+		display_layer_info info;
+		primary->fallback_length=4;
+		check(
+			display_layer_set_position(primary,1,0)==ENOSPC&&
+			primary_screen->buffer==output&&display_layer_get_info(primary,&info)==0&&
+			info.state.x==0&&info.state.y==0&&primary->direct,
+			"failed primary storage transitions preserve direct storage and state"
+		);
+		primary->fallback_length=fallback_length;
+	}
 	check(
 		display_layer_create_with_state(
 			&dev,&top,1,top_buffer,sizeof(top_buffer),1,1,4,

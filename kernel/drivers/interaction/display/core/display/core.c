@@ -113,19 +113,22 @@ bool display_primary_eligible_locked(const display_device*display,const display_
 }
 
 /* display->screen, display->layer_lock, and layer->screen must be locked. */
-void display_primary_switch_locked(display_device*display,display_layer*layer,bool direct){
+int display_primary_switch_locked(display_device*display,display_layer*layer,bool direct){
 	void*target;
 	size_t required=0,target_length;
 	int r;
-	if(unlikely(!display||!layer||!layer->primary||layer->direct==direct))return;
+	if(unlikely(!display||!layer||!layer->primary))RET(EINVAL);
+	if(layer->direct==direct)RET(0);
 	target=direct?layer->scanout_buffer:layer->fallback_buffer;
 	target_length=direct?layer->scanout_length:layer->fallback_length;
-	if(unlikely(!target))return;
+	if(unlikely(!target||!target_length))RET(ENOSPC);
 	r=screen_required_size(layer->screen.width,layer->screen.height,layer->screen.stride,layer->screen.format,&required);
-	if(unlikely(r||required>target_length||required>layer->screen.buffer_size))return;
+	if(unlikely(r))return r;
+	if(unlikely(required>target_length||required>layer->screen.buffer_size))RET(ENOSPC);
 	memmove(target,layer->screen.buffer,required);
 	layer->screen.buffer=target,layer->screen.buffer_size=target_length;
 	layer->screen.generation++,layer->direct=direct;
+	RET(0);
 }
 
 static bool display_direct_view(const screen*output,const display_layer_view*views,size_t count){
