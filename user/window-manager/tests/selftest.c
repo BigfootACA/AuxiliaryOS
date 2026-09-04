@@ -244,6 +244,11 @@ static void test_frame_state(void){
 	wm_frame_geometry workspace;
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
+	check(wm_frame_size_allows_decoration(
+		WM_MIN_CLIENT_WIDTH,WM_MIN_CLIENT_HEIGHT
+	)&&!wm_frame_size_allows_decoration(WM_MIN_CLIENT_WIDTH-1U,WM_MIN_CLIENT_HEIGHT)
+		&&!wm_frame_size_allows_decoration(WM_MIN_CLIENT_WIDTH,WM_MIN_CLIENT_HEIGHT-1U),
+		"window decoration policy leaves enough room for every titlebar control");
 	struct window_ioctl_window decorated={
 		.x=100,
 		.y=120,

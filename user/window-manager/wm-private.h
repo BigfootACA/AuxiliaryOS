@@ -148,6 +148,7 @@ extern int wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
 );
+extern bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height);
 extern int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 );

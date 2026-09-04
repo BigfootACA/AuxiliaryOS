@@ -105,6 +105,10 @@ int wm_frame_compute_geometry(
 	return 0;
 }
 
+bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height){
+	return width>=WM_MIN_CLIENT_WIDTH&&height>=WM_MIN_CLIENT_HEIGHT;
+}
+
 uint32_t wm_frame_outer_width(const wm_frame*frame){
 	uint32_t width;
 	if(!frame||wm_content_outer_width(
