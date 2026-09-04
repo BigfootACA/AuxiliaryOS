@@ -174,33 +174,38 @@ static int compositor_copy_opaque(
 		dirty->s.y,dirty->d.y,&source_y,&dest_y,&height
 	);
 	if(!x_visible||!y_visible)RET(0);
-	if(overlap&&layer->info.format!=output->format){
+	if(overlap){
 		if(width>SIZE_MAX/source_bytes)RET(EOVERFLOW);
 		source_row_bytes=(size_t)width*source_bytes;
-		if(unlikely(!(source_copy=malloc(source_row_bytes))))RET(ENOMEM);
+		if(height>SIZE_MAX/source_row_bytes)RET(EOVERFLOW);
+		if(unlikely(!(source_copy=malloc(source_row_bytes*(size_t)height))))RET(ENOMEM);
+		for(uint64_t row=0;row<height;row++)memcpy(
+			source_copy+(size_t)row*source_row_bytes,
+			(const uint8_t*)layer->buffer+
+			(source_y+row)*layer->info.stride+source_x*source_bytes,
+			source_row_bytes
+		);
 	}
 	if(layer->info.format==output->format&&source_bytes==output_bytes){
 		size_t copy;
 		if(unlikely(width>SIZE_MAX/source_bytes))RET(EOVERFLOW);
 		copy=(size_t)width*source_bytes;
 		for(uint64_t row=0;row<height;row++){
-			const uint8_t*source_row=(const uint8_t*)layer->buffer+
+			const uint8_t*source_row=source_copy?source_copy+(size_t)row*source_row_bytes:
+				(const uint8_t*)layer->buffer+
 				(source_y+row)*layer->info.stride+source_x*source_bytes;
 			uint8_t*dest_row=(uint8_t*)output->buffer+
 				(dest_y+row)*output->stride+dest_x*output_bytes;
-			if(overlap)memmove(dest_row,source_row,copy);
-			else memcpy(dest_row,source_row,copy);
+			memcpy(dest_row,source_row,copy);
 		}
+		free(source_copy);
 		RET(0);
 	}
 	if(source_bytes==4&&output_bytes==4&&compositor_bswap32_pair(layer->info.format,output->format)){
 		for(uint64_t row=0;row<height;row++){
-			const uint8_t*source_row=(const uint8_t*)layer->buffer+
+			const uint8_t*source_row=source_copy?source_copy+(size_t)row*source_row_bytes:
+				(const uint8_t*)layer->buffer+
 				(source_y+row)*layer->info.stride+source_x*source_bytes;
-			if(source_copy){
-				memcpy(source_copy,source_row,source_row_bytes);
-				source_row=source_copy;
-			}
 			uint8_t*dest_row=(uint8_t*)output->buffer+
 				(dest_y+row)*output->stride+dest_x*output_bytes;
 			if(((uintptr_t)source_row|(uintptr_t)dest_row)&3U){
@@ -221,12 +226,9 @@ static int compositor_copy_opaque(
 		RET(0);
 	}
 	for(uint64_t row=0;row<height;row++){
-		const uint8_t*source_row=(const uint8_t*)layer->buffer+
+		const uint8_t*source_row=source_copy?source_copy+(size_t)row*source_row_bytes:
+			(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
-		if(source_copy){
-			memcpy(source_copy,source_row,source_row_bytes);
-			source_row=source_copy;
-		}
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
 		r=color_convert(
@@ -264,16 +266,20 @@ static int compositor_blend_layer(
 	if(overlap){
 		if(width>SIZE_MAX/source_bytes)RET(EOVERFLOW);
 		source_row_bytes=(size_t)width*source_bytes;
-		if(unlikely(!(source_copy=malloc(source_row_bytes))))RET(ENOMEM);
+		if(height>SIZE_MAX/source_row_bytes)RET(EOVERFLOW);
+		if(unlikely(!(source_copy=malloc(source_row_bytes*(size_t)height))))RET(ENOMEM);
+		for(uint64_t row=0;row<height;row++)memcpy(
+			source_copy+(size_t)row*source_row_bytes,
+			(const uint8_t*)layer->buffer+
+			(source_y+row)*layer->info.stride+source_x*source_bytes,
+			source_row_bytes
+		);
 	}
 	has_alpha=!layer->info.state.opaque&&compositor_format_has_alpha(layer->info.format);
 	for(uint64_t row=0;row<height;row++){
-		const uint8_t*source_row=(const uint8_t*)layer->buffer+
+		const uint8_t*source_row=source_copy?source_copy+(size_t)row*source_row_bytes:
+			(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
-		if(source_copy){
-			memcpy(source_copy,source_row,source_row_bytes);
-			source_row=source_copy;
-		}
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
 		for(uint64_t column=0;column<width;column+=COMPOSITOR_CHUNK_PIXELS){

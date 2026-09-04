@@ -133,6 +133,41 @@ void test_display_primary_scanout(void){
 	}
 	check(display_layer_destroy(offset_alias)==0,"the offset scanout alias unregisters cleanly");
 	{
+		uint8_t storage[68],expected[64];
+		display_layer*row_alias=NULL;
+		display_test_state row_test={
+			.modes={{
+				.id=0,
+				.width=4,
+				.height=4,
+				.stride=16,
+				.buffer_length=64,
+				.format=FORMAT_RGBA8888,
+			}},
+		};
+		device row_dev={.driver=&display_test_driver.driver,.data=&row_test};
+		display_layer_state row_state={.opacity=255,.visible=true,.opaque=true};
+		for(size_t index=0;index<sizeof(expected);index++)
+			expected[index]=(uint8_t)(index*17U+5U);
+		memcpy(storage,expected,sizeof(expected));
+		check(
+			display_device_init(
+				&row_test.display,&row_dev,storage+4,64,
+				row_test.modes,1,0
+			)==0&&display_layer_create_with_state(
+				&row_dev,&row_alias,UINT32_MAX,storage,sizeof(expected),4,4,16,
+				FORMAT_RGBA8888,&row_state
+			)==0&&display_refresh(&row_dev)==0&&
+			!memcmp(storage+4,expected,sizeof(expected)),
+			"multi-row scanout aliases snapshot every source row before copying"
+		);
+		if(row_alias)(void)display_layer_destroy(row_alias);
+		if(row_test.display.registered){
+			(void)display_refresh(&row_dev);
+			(void)display_device_unregister(&row_test.display);
+		}
+	}
+	{
 		uint8_t storage[387];
 		screen blend_screen;
 		display_layer_view blend_view={
