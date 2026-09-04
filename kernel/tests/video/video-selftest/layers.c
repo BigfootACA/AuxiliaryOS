@@ -154,6 +154,53 @@ void test_display_primary_scanout(void){
 			"transparent composition snapshots a reverse-offset source alias"
 		);
 	}
+	{
+		uint8_t storage[68],expected[64];
+		display_layer*alias_primary=NULL;
+		screen*alias_screen=NULL;
+		display_layer_state alias_state={
+			.z=INT32_MIN,
+			.opacity=255,
+			.visible=true,
+			.opaque=true,
+		};
+		display_test_state alias_test={
+			.modes={{
+				.id=0,
+				.width=4,
+				.height=4,
+				.stride=16,
+				.buffer_length=64,
+				.format=FORMAT_RGBA8888,
+				.flags=DISPLAY_MODE_PREFERRED,
+			}},
+		};
+		device alias_dev={.driver=&display_test_driver.driver,.data=&alias_test};
+		for(size_t index=0;index<sizeof(expected);index++)
+			expected[index]=(uint8_t)(index*29U+7U);
+		memcpy(storage,expected,sizeof(expected));
+		check(
+			display_device_init(
+				&alias_test.display,&alias_dev,storage+4,64,
+				alias_test.modes,1,0
+			)==0&&display_layer_create_owned_primary(
+				&alias_dev,&alias_primary,UINT32_MAX,storage,64,4,4,16,
+				FORMAT_RGBA8888,&alias_state,&alias_test,display_test_storage_changed
+			)==0&&(alias_screen=display_layer_get_owned_screen(
+				alias_primary,&alias_test
+			))&&alias_screen->buffer==storage+4&&
+			!memcmp(storage+4,expected,sizeof(expected))&&
+			display_layer_set_position(alias_primary,1,0)==0&&
+			alias_screen->buffer==storage&&
+			!memcmp(storage,expected,sizeof(expected)),
+			"primary storage transitions preserve partially overlapping surfaces"
+		);
+		if(alias_primary)
+			check(
+				display_layer_destroy_owned(alias_primary,&alias_test)==0,
+				"an aliased primary layer unregisters cleanly"
+			);
+	}
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(

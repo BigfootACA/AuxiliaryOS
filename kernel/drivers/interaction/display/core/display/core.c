@@ -123,7 +123,7 @@ void display_primary_switch_locked(display_device*display,display_layer*layer,bo
 	if(unlikely(!target))return;
 	r=screen_required_size(layer->screen.width,layer->screen.height,layer->screen.stride,layer->screen.format,&required);
 	if(unlikely(r||required>target_length||required>layer->screen.buffer_size))return;
-	memcpy(target,layer->screen.buffer,required);
+	memmove(target,layer->screen.buffer,required);
 	layer->screen.buffer=target,layer->screen.buffer_size=target_length;
 	layer->screen.generation++,layer->direct=direct;
 }
