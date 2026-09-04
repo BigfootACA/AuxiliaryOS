@@ -270,6 +270,34 @@ static void test_frame_state(void){
 	check(wm_frame_workspace_geometry(&state,&workspace)==0&&
 		workspace.x==0&&workspace.y==68&&workspace.width==1280&&workspace.height==652,
 		"maximized geometry fills the desktop workspace below the panel");
+	{
+		wm_frame bounded={
+			.client_width=400,
+			.client_height=300,
+			.client_border_width=WM_BORDER_WIDTH,
+		};
+		struct window_ioctl_window extreme={
+			.flags=WINDOW_STATE_VISIBLE,
+			.x=INT64_MIN,
+			.y=INT64_MIN,
+			.width=400,
+			.height=300,
+			.border_width=WM_BORDER_WIDTH,
+		};
+		wm_frame_observe_client(&state,&bounded,&extreme);
+		check(
+			bounded.client_x==0&&bounded.client_y==68&&
+			bounded.normal.x==0&&bounded.normal.y==68,
+			"external minimum coordinates clamp to the visible desktop workspace"
+		);
+		extreme.x=INT64_MAX;
+		extreme.y=INT64_MAX;
+		wm_frame_observe_client(&state,&bounded,&extreme);
+		check(
+			bounded.client_x==872&&bounded.client_y==412,
+			"external maximum coordinates clamp the complete decorated window"
+		);
+	}
 	state.mobile_layout=true;
 	errno=0;
 	check(wm_frame_workspace_geometry(&state,&workspace)<0&&errno==ENOSPC,

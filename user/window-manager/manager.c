@@ -672,12 +672,20 @@ static int wm_sync_client_into_frame(
 ){
 	int64_t fx,fy,cx,cy;
 	uint32_t fw,fh;
+	wm_frame bounded;
 	struct window_ioctl_window frame_info;
 	int r;
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
 	if(wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy)<0)return -1;
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
+	bounded=*frame;
+	bounded.client_width=client->width;
+	bounded.client_height=client->height;
+	bounded.client_border_width=client->border_width;
+	if(wm_frame_clamp_position(state,&bounded,&cx,&cy)<0)return -1;
+	fx=cx;
+	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	r=gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
 	);
@@ -854,11 +862,19 @@ static int wm_create_frame(
 	}
 	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
 	frame->client_id=client->id;
-	frame->client_x=cx;
-	frame->client_y=cy;
 	frame->client_width=client->width;
 	frame->client_height=client->height;
 	frame->client_border_width=client->border_width;
+	if(wm_frame_clamp_position(state,frame,&cx,&cy)<0){
+		saved=errno;
+		wm_destroy_frame(state,frame);
+		errno=saved;
+		return -1;
+	}
+	frame->client_x=cx;
+	frame->client_y=cy;
+	fx=cx;
+	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	frame->visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	wm_frame_capture_normal(frame);
 	strlcpy(frame->title,client->title,sizeof(frame->title));

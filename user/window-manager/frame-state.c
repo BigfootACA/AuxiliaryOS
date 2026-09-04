@@ -54,7 +54,7 @@ static int64_t wm_frame_clamp_coordinate(
 	return value;
 }
 
-static int wm_frame_clamp_position(
+int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 ){
 	uint32_t outer_width;
@@ -98,7 +98,8 @@ int wm_frame_compute_geometry(
 	if(wm_content_outer_width(client->width,client->border_width,fw)<0)return -1;
 	*fh=WM_TITLEBAR_HEIGHT;
 	*fx=client->x;
-	*fy=client->y-(int64_t)WM_TITLEBAR_HEIGHT;
+	*fy=client->y<INT64_MIN+(int64_t)WM_TITLEBAR_HEIGHT?
+		INT64_MIN:client->y-(int64_t)WM_TITLEBAR_HEIGHT;
 	*cx=client->x;
 	*cy=client->y;
 	return 0;
@@ -115,13 +116,12 @@ uint32_t wm_frame_outer_width(const wm_frame*frame){
 void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
 ){
-	int64_t dy;
 	(void)fx;
 	(void)cx;
-	if(!state||state->mobile_layout||*fy>=(int64_t)WM_DESKTOP_PANEL_HEIGHT)return;
-	dy=(int64_t)WM_DESKTOP_PANEL_HEIGHT-*fy;
-	*fy+=dy;
-	*cy+=dy;
+	if(!state||!fy||!cy||state->mobile_layout||
+		*fy>=(int64_t)WM_DESKTOP_PANEL_HEIGHT)return;
+	*fy=(int64_t)WM_DESKTOP_PANEL_HEIGHT;
+	*cy=(int64_t)WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT;
 }
 
 void wm_frame_capture_normal(wm_frame*frame){
@@ -134,6 +134,7 @@ void wm_frame_observe_client(
 	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
 ){
 	wm_frame_geometry current,observed;
+	wm_frame bounded;
 	int64_t fx,fy;
 	uint32_t fw,fh;
 	bool border_changed,visible;
@@ -146,6 +147,11 @@ void wm_frame_observe_client(
 	);
 	observed.width=client->width;
 	observed.height=client->height;
+	bounded=*frame;
+	bounded.client_width=observed.width;
+	bounded.client_height=observed.height;
+	bounded.client_border_width=client->border_width;
+	if(wm_frame_clamp_position(state,&bounded,&observed.x,&observed.y)<0)return;
 	current=wm_frame_current(frame);
 	border_changed=frame->client_border_width!=client->border_width;
 	if((frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&(

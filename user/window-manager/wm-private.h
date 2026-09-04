@@ -148,6 +148,9 @@ extern int wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
 );
+extern int wm_frame_clamp_position(
+	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
+);
 extern uint32_t wm_frame_outer_width(const wm_frame*frame);
 extern void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
