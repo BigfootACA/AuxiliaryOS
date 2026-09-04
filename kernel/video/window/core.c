@@ -769,6 +769,7 @@ int window_set_visible(window*win,bool visible){
 int window_set_opacity(window*win,uint8_t opacity){
 	int r;
 	unsigned spins=0;
+	bool changed=false;
 	display_layer_state state;
 	window_compositor*compositor;
 	for(;;){
@@ -776,8 +777,10 @@ int window_set_opacity(window*win,uint8_t opacity){
 		if(!r){
 			r=window_read_layer_state(win,&state);
 			if(!r){
+				bool opaque=opacity==255&&!win->input_ignore;
+				changed=state.opacity!=opacity||state.opaque!=opaque;
 				state.opacity=opacity;
-				state.opaque=opacity==255&&!win->input_ignore;
+				state.opaque=opaque;
 				r=display_layer_set_state(win->layer,&state);
 			}
 			if(r)window_end_update(compositor);
@@ -787,6 +790,13 @@ int window_set_opacity(window*win,uint8_t opacity){
 		task_msleep(1);
 		spins++;
 	}
+	if(r||!changed)return r;
+	r=window_refresh_transition(win,NULL);
+	if(r==ERANGE)return 0;
+	if(r)log_warn(
+		"window-opacity: id=%u flush r=%d spins=%u",
+		win->id,r,spins
+	);
 	return r;
 }
 

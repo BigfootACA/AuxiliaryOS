@@ -402,9 +402,11 @@ void test_window_compositor(void){
 		"lowering a window updates composition and hit testing"
 	);
 	check(
-		window_raise(top)==0&&window_set_opacity(top,128)==0&&window_compositor_commit(compositor)==0&&
+		window_raise(top)==0&&window_set_opacity(top,128)==0&&
+		screen_pixel(&test.display.screen,1,1)[0]==127&&screen_pixel(&test.display.screen,1,1)[1]==128&&
+		window_compositor_commit(compositor)==0&&
 		screen_pixel(&test.display.screen,1,1)[0]==127&&screen_pixel(&test.display.screen,1,1)[1]==128,
-		"raised windows apply global opacity"
+		"opacity changes refresh the scanout before a later compositor commit"
 	);
 	check(
 		window_set_visible(top,false)==0&&window_compositor_commit(compositor)==0&&screen_pixel(&test.display.screen,1,1)[0]==255&&
