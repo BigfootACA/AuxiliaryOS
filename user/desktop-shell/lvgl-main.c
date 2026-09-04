@@ -377,6 +377,10 @@ static uint32_t shell_color_bgra(lv_color_t color){
 	return 0xFF000000U|(lv_color_to_u32(color)&0x00FFFFFFU);
 }
 
+static lv_color_t shell_panel_text(bool active){
+	return active?shell_main.theme.accent_text:shell_main.theme.foreground;
+}
+
 static int shell_fetch_task_preview(
 	void*opaque,uint32_t id,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
@@ -685,7 +689,7 @@ static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 		);
 		aux_lv_blit_ttf_text(
 			fb,fb_w,fb_h,x+12,10,aux_lv_font_normal(),label,
-			lv_color_hex(0xffffff)
+			shell_panel_text(index==shell_main.active_desktop)
 		);
 	}
 	if(layout.paged){
@@ -697,8 +701,14 @@ static void shell_blit_desktop_tabs(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 			fb,fb_w,fb_h,layout.next_x,6,(int32_t)layout.page_width,28,
 			&shell_main.theme,false
 		);
-		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.previous_x+7,10,aux_lv_font_normal(),"<",lv_color_hex(0xffffff));
-		aux_lv_blit_ttf_text(fb,fb_w,fb_h,layout.next_x+7,10,aux_lv_font_normal(),">",lv_color_hex(0xffffff));
+		aux_lv_blit_ttf_text(
+			fb,fb_w,fb_h,layout.previous_x+7,10,aux_lv_font_normal(),"<",
+			shell_main.theme.foreground
+		);
+		aux_lv_blit_ttf_text(
+			fb,fb_w,fb_h,layout.next_x+7,10,aux_lv_font_normal(),">",
+			shell_main.theme.foreground
+		);
 	}
 }
 
@@ -786,7 +796,8 @@ static void shell_taskbar_page_button(
 		&shell_main.theme,false
 	);
 	aux_lv_blit_ttf_text(
-		fb,fb_w,fb_h,x+9,10,aux_lv_font_normal(),label,lv_color_hex(0xffffff)
+		fb,fb_w,fb_h,x+9,10,aux_lv_font_normal(),label,
+		shell_main.theme.foreground
 	);
 }
 
@@ -794,7 +805,6 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 	struct wm_window_info*windows=NULL;
 	shell_taskbar_layout layout;
 	size_t count=0,selected;
-	lv_color_t white=lv_color_hex(0xffffff);
 	if(!fb||!shell_main.socket_path)return;
 	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return;
 	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
@@ -820,7 +830,10 @@ static void shell_blit_task_titles(uint32_t*fb,uint32_t fb_w,uint32_t fb_h){
 			fb,fb_w,fb_h,x,6,(int32_t)layout.item_width,28,
 			&shell_main.theme,index==selected
 		);
-		aux_lv_blit_ttf_text(fb,fb_w,fb_h,x+6,10,aux_lv_font_small(),clipped,white);
+		aux_lv_blit_ttf_text(
+			fb,fb_w,fb_h,x+6,10,aux_lv_font_small(),clipped,
+			shell_panel_text(index==selected)
+		);
 	}
 	if(layout.paged){
 		shell_taskbar_page_button(fb,fb_w,fb_h,layout.previous_x,"<");
@@ -1107,7 +1120,6 @@ static int shell_present_desktop_chrome(bool include_brand){
 	uint32_t panel=SHELL_PANEL_HEIGHT;
 	gui_rect damage;
 	gui_rect session;
-	lv_color_t white=lv_color_hex(0xffffff);
 	bool redraw_workspace;
 	if(!shell_main.window)return 0;
 	client=aux_lv_window_client(shell_main.window);
@@ -1133,7 +1145,10 @@ static int shell_present_desktop_chrome(bool include_brand){
 		pixels,info.width,info.height,8,6,72,28,
 		&shell_main.theme,shell_main.launcher_open
 	);
-	aux_lv_blit_ttf_text(pixels,info.width,info.height,16,10,aux_lv_font_normal(),"Apps",white);
+	aux_lv_blit_ttf_text(
+		pixels,info.width,info.height,16,10,aux_lv_font_normal(),"Apps",
+		shell_panel_text(shell_main.launcher_open)
+	);
 	shell_blit_desktop_tabs(pixels,info.width,info.height);
 	shell_blit_task_titles(pixels,info.width,info.height);
 	session=shell_panel_session_rect(info.width);
@@ -1145,7 +1160,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 		);
 		aux_lv_blit_ttf_text(
 			pixels,info.width,info.height,session.x+5,10,
-			aux_lv_font_small(),"Power",white
+			aux_lv_font_small(),"Power",shell_main.theme.foreground
 		);
 	}
 	aux_lv_blit_ttf_text(
@@ -1153,14 +1168,14 @@ static int shell_present_desktop_chrome(bool include_brand){
 		info.width>SHELL_PANEL_CLOCK_WIDTH?
 			(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH):0,
 		10,aux_lv_font_normal(),
-		shell_clock_text,white
+		shell_clock_text,shell_main.theme.foreground
 	);
 	if(redraw_workspace)
 		aux_lv_blit_ttf_text(
 			pixels,info.width,info.height,
 			(int32_t)info.width>140?(int32_t)info.width-140:0,
 			(int32_t)info.height>28?(int32_t)info.height-28:0,
-			aux_lv_font_normal(),"AuxiliaryOS",white
+			aux_lv_font_normal(),"AuxiliaryOS",shell_main.theme.foreground
 		);
 	damage=(gui_rect){.x=0,.y=0,.width=info.width,.height=panel};
 	if(gui_window_client_damage(client,&damage,0)<0)return -1;
