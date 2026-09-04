@@ -155,8 +155,10 @@ static int compositor_copy_opaque(
 	screen*output,const display_layer_view*layer,const area*dirty
 ){
 	uint64_t source_x,source_y,dest_x,dest_y,width,height;
-	size_t source_bytes,output_bytes;
+	size_t source_bytes,output_bytes,source_row_bytes=0;
+	uint8_t*source_copy=NULL;
 	bool x_visible,y_visible,overlap;
+	int r=0;
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
@@ -172,6 +174,11 @@ static int compositor_copy_opaque(
 		dirty->s.y,dirty->d.y,&source_y,&dest_y,&height
 	);
 	if(!x_visible||!y_visible)RET(0);
+	if(overlap&&layer->info.format!=output->format){
+		if(width>SIZE_MAX/source_bytes)RET(EOVERFLOW);
+		source_row_bytes=(size_t)width*source_bytes;
+		if(unlikely(!(source_copy=malloc(source_row_bytes))))RET(ENOMEM);
+	}
 	if(layer->info.format==output->format&&source_bytes==output_bytes){
 		size_t copy;
 		if(unlikely(width>SIZE_MAX/source_bytes))RET(EOVERFLOW);
@@ -190,6 +197,10 @@ static int compositor_copy_opaque(
 		for(uint64_t row=0;row<height;row++){
 			const uint8_t*source_row=(const uint8_t*)layer->buffer+
 				(source_y+row)*layer->info.stride+source_x*source_bytes;
+			if(source_copy){
+				memcpy(source_copy,source_row,source_row_bytes);
+				source_row=source_copy;
+			}
 			uint8_t*dest_row=(uint8_t*)output->buffer+
 				(dest_y+row)*output->stride+dest_x*output_bytes;
 			if(((uintptr_t)source_row|(uintptr_t)dest_row)&3U){
@@ -206,18 +217,25 @@ static int compositor_copy_opaque(
 					dest[column]=__builtin_bswap32(source[column]);
 			}
 		}
+		free(source_copy);
 		RET(0);
 	}
 	for(uint64_t row=0;row<height;row++){
 		const uint8_t*source_row=(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
+		if(source_copy){
+			memcpy(source_copy,source_row,source_row_bytes);
+			source_row=source_copy;
+		}
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
-		CHKRET(color_convert(
+		r=color_convert(
 			(size_t)width,1,layer->info.format,source_row,output->format,dest_row,NULL
-		));
+		);
+		if(r)break;
 	}
-	RET(0);
+	free(source_copy);
+	return r;
 }
 
 static int compositor_blend_layer(
