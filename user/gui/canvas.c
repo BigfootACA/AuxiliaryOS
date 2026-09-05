@@ -333,11 +333,59 @@ static bool gui_canvas_in_round_rect(
 	return gui_canvas_in_disk(x,y,right-1-radius,bottom-1-radius,radius);
 }
 
+static uint32_t gui_canvas_round_offset(uint32_t radius,uint32_t distance){
+	uint64_t radius_squared=(uint64_t)radius*radius;
+	uint64_t distance_squared=(uint64_t)distance*distance;
+	uint32_t offset=0;
+	if(distance_squared>=radius_squared)return 0;
+	while((uint64_t)(offset+1U)*(offset+1U)<=radius_squared-distance_squared)offset++;
+	return offset;
+}
+
+static void gui_canvas_round_row_span(
+	int64_t y,int64_t top,int64_t bottom,int64_t left,int64_t right,
+	uint32_t radius,int64_t*start,int64_t*end
+){
+	uint32_t distance,offset;
+	if(y<top+(int64_t)radius){
+		distance=(uint32_t)(top+(int64_t)radius-1-y);
+		offset=gui_canvas_round_offset(radius,distance);
+		*start=left+(int64_t)radius-offset;
+		*end=right-(int64_t)radius+offset;
+	}else if(y>=bottom-(int64_t)radius){
+		distance=(uint32_t)(y-(bottom-1-(int64_t)radius));
+		offset=gui_canvas_round_offset(radius,distance);
+		*start=left+(int64_t)radius-offset;
+		*end=right-(int64_t)radius+offset;
+	}else{
+		*start=left;
+		*end=right;
+	}
+}
+
+static void gui_canvas_write_round_span(
+	gui_canvas*canvas,int64_t y,int64_t start,int64_t end,gui_color color
+){
+	int64_t clip_left=canvas->clip.x;
+	int64_t clip_right=(int64_t)canvas->clip.x+canvas->clip.width;
+	if(start<clip_left)start=clip_left;
+	if(end>clip_right)end=clip_right;
+	if(end<=start)return;
+	if(color.alpha==255){
+		gui_canvas_store_span(
+			canvas,(uint32_t)start,(uint32_t)y,(uint32_t)(end-start),color
+		);
+		return;
+	}
+	for(int64_t x=start;x<end;x++)
+		gui_canvas_write(canvas,(uint32_t)x,(uint32_t)y,color);
+}
+
 int gui_canvas_fill_round_rect(
 	gui_canvas*canvas,const gui_rect*rect,uint32_t radius,gui_color color
 ){
 	uint32_t clamped;
-	int64_t left,top,right,bottom,x,y;
+	int64_t left,top,right,bottom,y,start,end;
 	gui_rect clipped;
 	int64_t clip_left,clip_top,clip_right,clip_bottom;
 
@@ -354,12 +402,12 @@ int gui_canvas_fill_round_rect(
 	if(right>clip_right)right=clip_right;
 	if(bottom>clip_bottom)bottom=clip_bottom;
 	if(right<=left||bottom<=top)return 0;
-	for(y=top;y<bottom;y++)for(x=left;x<right;x++){
-		if(!gui_canvas_in_round_rect(
-			x,y,rect->x,rect->y,(int64_t)rect->x+rect->width,
-			(int64_t)rect->y+rect->height,clamped
-		))continue;
-		gui_canvas_write(canvas,(uint32_t)x,(uint32_t)y,color);
+	for(y=top;y<bottom;y++){
+		gui_canvas_round_row_span(
+			y,rect->y,(int64_t)rect->y+rect->height,rect->x,
+			(int64_t)rect->x+rect->width,clamped,&start,&end
+		);
+		gui_canvas_write_round_span(canvas,y,start,end,color);
 	}
 	clipped=(gui_rect){(int32_t)left,(int32_t)top,
 		(uint32_t)(right-left),(uint32_t)(bottom-top)};

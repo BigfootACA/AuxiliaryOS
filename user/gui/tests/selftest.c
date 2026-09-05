@@ -128,8 +128,14 @@ static void test_canvas(void){
 		&canvas,&(gui_rect){0,0,10,10},4,GUI_COLOR(255,0,0,255)
 	)==0&&
 		gui_canvas_get_pixel(&canvas,5,5,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,4,0,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,5,0,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,0,4,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,9,4,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,2,1,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
+		gui_canvas_get_pixel(&canvas,1,1,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT)&&
 		gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT),
-		"rounded fill covers the interior and skips sharp corners");
+		"rounded fill covers row spans and skips sharp corners");
 	errno=0;
 	check(gui_canvas_init(&source,source_buffer,4,4,4,16,GUI_PIXEL_ARGB8888)<0&&errno==ENOSPC,
 		"canvas rejects undersized storage");
