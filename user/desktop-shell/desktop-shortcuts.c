@@ -3,10 +3,10 @@
 #include"desktop-shortcuts.h"
 #include<stdbool.h>
 
-#define DESKTOP_SHORTCUT_PADDING 20U
-#define DESKTOP_SHORTCUT_TILE_WIDTH 112U
-#define DESKTOP_SHORTCUT_TILE_HEIGHT 100U
-#define DESKTOP_SHORTCUT_GAP 14U
+#define DESKTOP_SHORTCUT_PADDING 16U
+#define DESKTOP_SHORTCUT_TILE_WIDTH 96U
+#define DESKTOP_SHORTCUT_TILE_HEIGHT 92U
+#define DESKTOP_SHORTCUT_GAP 12U
 #define DESKTOP_SHORTCUT_FOOTER_GAP 8U
 #define DESKTOP_SHORTCUT_FOOTER_HEIGHT 32U
 #define DESKTOP_SHORTCUT_CONTROL_WIDTH 40U
@@ -65,6 +65,28 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 	if(!layout.tile_height)layout.tile_height=1;
 	layout.horizontal_gap=DESKTOP_SHORTCUT_GAP;
 	layout.vertical_gap=DESKTOP_SHORTCUT_GAP;
+	/* A normal desktop has a small, stable app set. Keep it as a bottom dock
+	 * instead of spending most of the workspace on a sparse column grid. */
+	if(count&&count<=12U&&inner_width>=88U&&inner_height>=88U&&
+		count<=desktop_shortcut_capacity(
+		inner_width,88U,16U
+	)){
+		uint32_t dock_width;
+		layout.tile_width=88U;
+		layout.tile_height=88U;
+		layout.horizontal_gap=16U;
+		layout.vertical_gap=16U;
+		layout.columns=(uint32_t)count;
+		layout.rows=1U;
+		dock_width=layout.columns*layout.tile_width+
+			(layout.columns-1U)*layout.horizontal_gap;
+		layout.grid_x=x+(int32_t)((width-dock_width)/2U);
+		layout.grid_y=y+(int32_t)(height-padding_y-layout.tile_height);
+		layout.page=desktop_shell_launcher_page_make(
+			count,count,requested_page
+		);
+		return layout;
+	}
 	layout.columns=desktop_shortcut_capacity(
 		inner_width,layout.tile_width,layout.horizontal_gap
 	);

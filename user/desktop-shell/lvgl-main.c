@@ -1231,29 +1231,28 @@ static void shell_draw_desktop_shortcuts(
 			app->program,state->theme.accent
 		);
 		lv_color_t card_color=lv_color_mix(
-			state->theme.background,state->theme.surface,LV_OPA_30
-		);
-		if(index==state->desktop_shortcut_selection)card_color=lv_color_mix(
 			state->theme.background,state->theme.accent,LV_OPA_20
 		);
-		shell_fill_round_rect(
-			pixels,width,height,fb_stride,rect.x,rect.y,
-			(int32_t)rect.width,(int32_t)rect.height,10,
-			shell_color_bgra(card_color)
-		);
-		if(index==state->desktop_shortcut_selection)shell_stroke_round_rect(
-			pixels,width,height,fb_stride,rect.x,rect.y,
-			(int32_t)rect.width,(int32_t)rect.height,12,2,
-			shell_color_bgra(state->theme.accent),
-			shell_color_bgra(card_color)
-		);
+		if(index==state->desktop_shortcut_selection){
+			shell_fill_round_rect(
+				pixels,width,height,fb_stride,rect.x+4,rect.y+2,
+				(int32_t)rect.width-8,(int32_t)rect.height-4,14,
+				shell_color_bgra(card_color)
+			);
+			shell_stroke_round_rect(
+				pixels,width,height,fb_stride,rect.x+4,rect.y+2,
+				(int32_t)rect.width-8,(int32_t)rect.height-4,14,1,
+				shell_color_bgra(lv_color_lighten(state->theme.accent,LV_OPA_20)),
+				shell_color_bgra(card_color)
+			);
+		}
 		if(icon_size>SHELL_SHORTCUT_ICON_SIZE)icon_size=SHELL_SHORTCUT_ICON_SIZE;
 		icon_x=rect.x+(int32_t)((rect.width-icon_size)/2U);
-		icon_y=rect.y+4;
+		icon_y=rect.y+8;
 		shell_fill_round_rect(
 			pixels,width,height,fb_stride,icon_x,icon_y+2,
 			(int32_t)icon_size,(int32_t)icon_size,14,
-			shell_color_bgra(lv_color_darken(icon_color,LV_OPA_30))
+			shell_color_bgra(lv_color_darken(state->theme.background,LV_OPA_30))
 		);
 		shell_fill_round_rect(
 			pixels,width,height,fb_stride,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
@@ -1277,7 +1276,14 @@ static void shell_draw_desktop_shortcuts(
 			shell_app_glyph(app->program),state->theme.accent_text
 		);
 		shell_draw_shortcut_caption(
-			pixels,width,height,fb_stride,&rect,app->name,state->theme.foreground
+			pixels,width,height,fb_stride,&rect,app->name,
+			index==state->desktop_shortcut_selection?
+				state->theme.foreground:state->theme.muted
+		);
+		if(index==state->desktop_shortcut_selection)shell_fill_round_rect(
+			pixels,width,height,fb_stride,rect.x+30,rect.y+(int32_t)rect.height-3,
+			(int32_t)rect.width-60,2,1,
+			shell_color_bgra(state->theme.accent)
 		);
 	}
 	if(!layout->page.paged)return;
@@ -1410,13 +1416,6 @@ static int shell_present_desktop_chrome(bool include_brand){
 			aux_lv_font_normal(),shell_clock_text,shell_main.theme.foreground
 		);
 	}
-	if(redraw_workspace)
-		aux_lv_blit_ttf_text_stride(
-			pixels,info.width,info.height,stride,
-			(int32_t)info.width>140?(int32_t)info.width-140:0,
-			(int32_t)info.height>28?(int32_t)info.height-28:0,
-			aux_lv_font_normal(),"AuxiliaryOS",shell_main.theme.foreground
-		);
 	damage=(gui_rect){.x=0,.y=0,.width=info.width,.height=panel};
 	if(gui_window_client_damage(client,&damage,0)<0)return -1;
 	if(redraw_workspace){

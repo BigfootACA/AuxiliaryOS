@@ -54,9 +54,9 @@ static void wallpaper_palette(
 		*band=(wallpaper_rgb){125,76,84};
 		return;
 	}
-	*top=(wallpaper_rgb){20,22,26};
-	*bottom=(wallpaper_rgb){35,38,43};
-	*band=(wallpaper_rgb){42,53,57};
+	*top=(wallpaper_rgb){16,19,24};
+	*bottom=(wallpaper_rgb){27,34,45};
+	*band=(wallpaper_rgb){49,70,94};
 }
 
 static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
@@ -91,7 +91,7 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 		wallpaper_rgb row=wallpaper_lerp(top,bottom,vt);
 		for(x=0;x<width;x++){
 			uint32_t ht=width>1?(x<<8)/(width-1):0;
-			wallpaper_rgb color=wallpaper_lerp(row,band,ht/10U);
+			wallpaper_rgb color=wallpaper_lerp(row,band,ht/6U);
 			wallpaper_put(x,y,color);
 		}
 	}
