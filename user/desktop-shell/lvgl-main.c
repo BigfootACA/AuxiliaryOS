@@ -562,23 +562,6 @@ static void shell_stroke_round_rect(
 	);
 }
 
-static void shell_stroke_rect(
-	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
-	int32_t x,int32_t y,int32_t width,int32_t height,
-	int32_t thickness,uint32_t pixel
-){
-	if(thickness<=0||width<=0||height<=0)return;
-	if(thickness*2>width)thickness=width/2?:1;
-	if(thickness*2>height)thickness=height/2?:1;
-	shell_fill_rect(fb,fb_w,fb_h,fb_stride,x,y,width,thickness,pixel);
-	shell_fill_rect(fb,fb_w,fb_h,fb_stride,x,y+height-thickness,width,thickness,pixel);
-	shell_fill_rect(fb,fb_w,fb_h,fb_stride,x,y+thickness,thickness,height-thickness*2,pixel);
-	shell_fill_rect(
-		fb,fb_w,fb_h,fb_stride,x+width-thickness,y+thickness,
-		thickness,height-thickness*2,pixel
-	);
-}
-
 static void shell_draw_panel_control(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
 	int32_t x,int32_t y,int32_t width,int32_t height,
@@ -587,11 +570,12 @@ static void shell_draw_panel_control(
 	lv_color_t fill,edge,highlight,shadow;
 	int32_t radius;
 	if(!fb||!theme||width<=0||height<=0)return;
-	fill=active?theme->accent:theme->surface_alt;
+	fill=active?lv_color_darken(theme->accent,LV_OPA_10):
+		lv_color_mix(theme->surface,theme->surface_alt,LV_OPA_40);
 	edge=lv_color_lighten(fill,LV_OPA_20);
-	highlight=lv_color_lighten(fill,LV_OPA_30);
+	highlight=lv_color_lighten(fill,LV_OPA_20);
 	shadow=lv_color_darken(fill,LV_OPA_30);
-	radius=height>=20?6:3;
+	radius=height>=24?8:4;
 	shell_fill_round_rect(
 		fb,fb_w,fb_h,fb_stride,x,y+2,width,height-2,radius,shell_color_bgra(shadow)
 	);
@@ -604,6 +588,10 @@ static void shell_draw_panel_control(
 	);
 	if(height>4)shell_fill_rect(
 		fb,fb_w,fb_h,fb_stride,x+radius,y+1,width-radius*2,1,shell_color_bgra(highlight)
+	);
+	if(active&&width>16)shell_fill_round_rect(
+		fb,fb_w,fb_h,fb_stride,x+8,y+height-4,width-16,2,1,
+		shell_color_bgra(lv_color_lighten(theme->accent,LV_OPA_20))
 	);
 }
 
@@ -1091,11 +1079,11 @@ static void shell_blit_shortcut_icon(
 	}
 }
 
-static size_t shell_shortcut_caption(
-	char caption[SHELL_SHORTCUT_CAPTION_MAX],const char*name,uint32_t width
+static size_t shell_shortcut_caption_fit(
+	char caption[SHELL_SHORTCUT_CAPTION_MAX],const char*name,size_t length,
+	uint32_t width
 ){
 	const lv_font_t*font=aux_lv_font_small();
-	size_t length=name?strlen(name):0;
 	size_t offset=0,used_width=0,bytes,advance;
 	uint32_t available=width>8U?width-8U:0;
 	if(!caption)return 0;
@@ -1115,6 +1103,98 @@ static size_t shell_shortcut_caption(
 	if(offset)memcpy(caption,name,offset);
 	caption[offset]=0;
 	return offset;
+}
+
+static size_t shell_shortcut_caption(
+	char caption[SHELL_SHORTCUT_CAPTION_MAX],const char*name,uint32_t width
+){
+	return shell_shortcut_caption_fit(
+		caption,name,name?strlen(name):0,width
+	);
+}
+
+static uint32_t shell_shortcut_text_width(const char*text){
+	const lv_font_t*font=aux_lv_font_small();
+	size_t length=text?strlen(text):0,offset=0,bytes;
+	uint32_t width=0,advance;
+	while(text&&offset<length){
+		uint32_t unicode;
+		lv_font_glyph_dsc_t glyph;
+		if(gui_utf8_decode(text+offset,length-offset,&bytes,&unicode)<0){
+			offset++;
+			continue;
+		}
+		if(font&&lv_font_get_glyph_dsc(font,&glyph,unicode,0)){
+			advance=glyph.adv_w;
+			lv_font_glyph_release_draw_data(&glyph);
+		}else advance=font?font->line_height/3U:7U;
+		if(advance>UINT32_MAX-width)return UINT32_MAX;
+		width+=advance;
+		offset+=bytes;
+	}
+	return width;
+}
+
+static void shell_draw_shortcut_caption_line(
+	uint32_t*pixels,uint32_t width,uint32_t height,size_t fb_stride,
+	const desktop_shell_shortcut_rect*rect,int32_t y,const char*text,
+	lv_color_t color
+){
+	uint32_t text_width;
+	int32_t x;
+	if(!pixels||!rect||!text||!text[0])return;
+	text_width=shell_shortcut_text_width(text);
+	x=rect->x+4;
+	if(text_width<rect->width)x=rect->x+(int32_t)((rect->width-text_width)/2U);
+	aux_lv_blit_ttf_text_stride(
+		pixels,width,height,fb_stride,x,y,aux_lv_font_small(),text,color
+	);
+}
+
+static void shell_draw_shortcut_caption(
+	uint32_t*pixels,uint32_t width,uint32_t height,size_t fb_stride,
+	const desktop_shell_shortcut_rect*rect,const char*name,lv_color_t color
+){
+	const lv_font_t*font=aux_lv_font_small();
+	char first[SHELL_SHORTCUT_CAPTION_MAX];
+	char second[SHELL_SHORTCUT_CAPTION_MAX];
+	char caption[SHELL_SHORTCUT_CAPTION_MAX];
+	const char*split;
+	size_t first_length,second_length,first_fit,second_fit;
+	int32_t line_height=font?(int32_t)font->line_height:16;
+	if(!pixels||!rect||!name||!name[0])return;
+	split=strchr(name,' ');
+	if(split&&split!=name&&split[1]){
+		first_length=(size_t)(split-name);
+		second_length=strlen(split+1);
+		if(first_length<sizeof(first)&&second_length<sizeof(second)){
+			memcpy(first,name,first_length),first[first_length]=0;
+			memcpy(second,split+1,second_length+1U);
+			first_fit=shell_shortcut_caption_fit(
+				first,first,first_length,rect->width
+			);
+			second_fit=shell_shortcut_caption_fit(
+				second,second,second_length,rect->width
+			);
+			if(first_fit==first_length&&second_fit==second_length){
+				int32_t y=rect->y+(int32_t)rect->height-
+					line_height*2-2;
+				shell_draw_shortcut_caption_line(
+					pixels,width,height,fb_stride,rect,y,first,color
+				);
+				shell_draw_shortcut_caption_line(
+					pixels,width,height,fb_stride,rect,y+line_height,second,color
+				);
+				return;
+			}
+		}
+	}
+	if(shell_shortcut_caption(caption,name,rect->width))
+		shell_draw_shortcut_caption_line(
+			pixels,width,height,fb_stride,rect,
+			rect->y+(int32_t)(rect->height>20U?rect->height-20U:0U),
+			caption,color
+		);
 }
 
 static size_t shell_task_title_limit(
@@ -1165,24 +1245,48 @@ static void shell_draw_desktop_shortcuts(
 		uint32_t icon_size=available_width<available_height?
 			available_width:available_height;
 		int32_t icon_x,icon_y;
-		char caption[SHELL_SHORTCUT_CAPTION_MAX];
-		if(index==state->desktop_shortcut_selection)shell_stroke_rect(
+		lv_color_t icon_color=shell_app_color(
+			app->program,state->theme.accent
+		);
+		shell_fill_round_rect(
 			pixels,width,height,fb_stride,rect.x,rect.y,
-			(int32_t)rect.width,(int32_t)rect.height,3,
-			shell_color_bgra(state->theme.accent)
+			(int32_t)rect.width,(int32_t)rect.height,10,
+			shell_color_bgra(lv_color_darken(state->theme.surface,LV_OPA_20))
+		);
+		shell_fill_round_rect(
+			pixels,width,height,fb_stride,rect.x,rect.y,
+			(int32_t)rect.width,(int32_t)rect.height-2,10,
+			shell_color_bgra(state->theme.surface)
+		);
+		shell_stroke_round_rect(
+			pixels,width,height,fb_stride,rect.x,rect.y,
+			(int32_t)rect.width,(int32_t)rect.height-2,10,1,
+			shell_color_bgra(lv_color_lighten(state->theme.border,LV_OPA_10)),
+			shell_color_bgra(state->theme.surface)
+		);
+		if(index==state->desktop_shortcut_selection)shell_stroke_round_rect(
+			pixels,width,height,fb_stride,rect.x,rect.y,
+			(int32_t)rect.width,(int32_t)rect.height-2,10,2,
+			shell_color_bgra(state->theme.accent),
+			shell_color_bgra(state->theme.surface)
 		);
 		if(icon_size>SHELL_SHORTCUT_ICON_SIZE)icon_size=SHELL_SHORTCUT_ICON_SIZE;
 		icon_x=rect.x+(int32_t)((rect.width-icon_size)/2U);
 		icon_y=rect.y+4;
-		shell_fill_rect(
-			pixels,width,height,fb_stride,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
-			shell_color_bgra(shell_app_color(app->program,state->theme.accent))
+		shell_fill_round_rect(
+			pixels,width,height,fb_stride,icon_x,icon_y+2,
+			(int32_t)icon_size,(int32_t)icon_size,11,
+			shell_color_bgra(lv_color_darken(icon_color,LV_OPA_30))
 		);
-		shell_stroke_rect(
+		shell_fill_round_rect(
 			pixels,width,height,fb_stride,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
-			1,shell_color_bgra(lv_color_darken(
-				shell_app_color(app->program,state->theme.accent),LV_OPA_30
-			))
+			11,shell_color_bgra(icon_color)
+		);
+		shell_stroke_round_rect(
+			pixels,width,height,fb_stride,icon_x,icon_y,
+			(int32_t)icon_size,(int32_t)icon_size,11,1,
+			shell_color_bgra(lv_color_darken(icon_color,LV_OPA_30)),
+			shell_color_bgra(icon_color)
 		);
 		if(icon&&icon_size>=icon->header.w&&icon_size>=icon->header.h)
 			shell_blit_shortcut_icon(
@@ -1195,12 +1299,9 @@ static void shell_draw_desktop_shortcuts(
 			icon_y+(int32_t)(icon_size/2U)-8,aux_lv_font_normal(),
 			shell_app_glyph(app->program),state->theme.accent_text
 		);
-		if(shell_shortcut_caption(caption,app->name,rect.width))
-			aux_lv_blit_ttf_text_stride(
-				pixels,width,height,fb_stride,rect.x+4,
-				rect.y+(int32_t)(rect.height>20U?rect.height-20U:0U),
-				aux_lv_font_small(),caption,state->theme.foreground
-			);
+		shell_draw_shortcut_caption(
+			pixels,width,height,fb_stride,&rect,app->name,state->theme.foreground
+		);
 	}
 	if(!layout->page.paged)return;
 	{
@@ -1292,11 +1393,12 @@ static int shell_present_desktop_chrome(bool include_brand){
 		);
 	}
 	shell_fill_rect(
-		pixels,info.width,info.height,stride,0,0,(int32_t)info.width,2,0xff5d7594U
+		pixels,info.width,info.height,stride,0,0,(int32_t)info.width,2,
+		shell_color_bgra(lv_color_lighten(shell_main.theme.surface,LV_OPA_20))
 	);
 	shell_fill_rect(
 		pixels,info.width,info.height,stride,0,(int32_t)panel-2,(int32_t)info.width,2,
-		0xff1a2432U
+		shell_color_bgra(lv_color_darken(shell_main.theme.surface,LV_OPA_30))
 	);
 	shell_draw_panel_control(
 		pixels,info.width,info.height,stride,8,6,72,28,
@@ -1316,17 +1418,21 @@ static int shell_present_desktop_chrome(bool include_brand){
 			&shell_main.theme,false
 		);
 		aux_lv_blit_ttf_text_stride(
-			pixels,info.width,info.height,stride,session.x+5,10,
+			pixels,info.width,info.height,stride,session.x+10,10,
 			aux_lv_font_small(),"Power",shell_main.theme.foreground
 		);
 	}
-	aux_lv_blit_ttf_text_stride(
-		pixels,info.width,info.height,stride,
-		info.width>SHELL_PANEL_CLOCK_WIDTH?
-			(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH):0,
-		10,aux_lv_font_normal(),
-		shell_clock_text,shell_main.theme.foreground
-	);
+	if(info.width>SHELL_PANEL_CLOCK_WIDTH+8U){
+		int32_t clock_x=(int32_t)(info.width-SHELL_PANEL_CLOCK_WIDTH-8U);
+		shell_draw_panel_control(
+			pixels,info.width,info.height,stride,clock_x,6,
+			(int32_t)SHELL_PANEL_CLOCK_WIDTH,28,&shell_main.theme,false
+		);
+		aux_lv_blit_ttf_text_stride(
+			pixels,info.width,info.height,stride,clock_x+16,10,
+			aux_lv_font_normal(),shell_clock_text,shell_main.theme.foreground
+		);
+	}
 	if(redraw_workspace)
 		aux_lv_blit_ttf_text_stride(
 			pixels,info.width,info.height,stride,
