@@ -55,6 +55,19 @@ typedef struct window_staging{
 }window_staging;
 
 #define WINDOW_FILE_CREATE_RETRY_LIMIT 250U
+#define WINDOW_FILE_INFO_RETRY_LIMIT 250U
+
+static int window_file_window_info_retry(window*win,window_info*result){
+	unsigned retries=0;
+	int r,sleep_result;
+	do{
+		r=window_get_info(win,result);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=WINDOW_FILE_INFO_RETRY_LIMIT)break;
+		if((sleep_result=task_msleep_interruptible(1))!=0)return sleep_result;
+		retries++;
+	}while(r==EBUSY);
+	return r;
+}
 
 static int window_uapi_copy_from(
 	mm_struct*mm,void*dst,uint64_t address,size_t size
@@ -143,7 +156,7 @@ int window_file_fill_info(window_file*opened,struct window_ioctl_info*result){
 	window_desktop*desktop;
 	int r;
 	if(unlikely(!opened||!result||!opened->win))RET(ENODEV);
-	if((r=window_get_info(opened->win,&info))!=0)return r;
+	if((r=window_file_window_info_retry(opened->win,&info))!=0)return r;
 	if(unlikely(
 		info.config.width>UINT32_MAX||info.config.height>UINT32_MAX||
 		info.frame_width>UINT32_MAX||info.frame_height>UINT32_MAX||
@@ -174,7 +187,6 @@ int window_file_fill_info(window_file*opened,struct window_ioctl_info*result){
 	result->generation=info.generation,result->frame=info.frame;
 	return 0;
 }
-
 int window_file_queue_configure(
 	window_file*opened,uint64_t cookie,uint32_t flags
 ){
@@ -272,10 +284,7 @@ int window_file_create(
 	}
 	opened->win=win;
 	window_file_install_staging(opened,&staging);
-	do{
-		r=window_get_info(win,&info);
-		if(r==EBUSY&&sched_is_enabled())task_yield();
-	}while(r==EBUSY&&sched_is_enabled());
+	r=window_file_window_info_retry(win,&info);
 	if(r){
 		(void)window_file_destroy_surface(opened,false);
 		return r;
@@ -330,7 +339,7 @@ static int window_file_present(window_file*opened,struct window_ioctl_present*re
 	if(unlikely(!opened->win))RET(ENODEV);
 	if(unlikely(request->flags&~WINDOW_PRESENT_UPLOAD_FULL))RET(EINVAL);
 	if(request->flags&WINDOW_PRESENT_UPLOAD_FULL){
-		if((r=window_get_info(opened->win,&info))!=0)return r;
+		if((r=window_file_window_info_retry(opened->win,&info))!=0)return r;
 		dirty=(area){{0,0},{info.config.width,info.config.height}};
 		r=window_upload(opened->win,opened->staging,opened->buffer_size,opened->stride,&dirty);
 		if(!r)r=window_present(opened->win,&dirty);
@@ -348,7 +357,7 @@ static int window_file_present(window_file*opened,struct window_ioctl_present*re
 		else r=window_present(opened->win,NULL);
 	}
 	if(!r){
-		r=window_get_info(opened->win,&info);
+		r=window_file_window_info_retry(opened->win,&info);
 		if(!r){
 			request->version=WINDOW_ABI_VERSION;
 			request->frame=info.frame;

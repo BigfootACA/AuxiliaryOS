@@ -16,10 +16,21 @@
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/task/task-api.h>
 #define TAG "window"
 #include<kernel/core/log.h>
 #include<kernel/video/window.h>
 #include"window-private.h"
+
+#define WINDOW_PRESENT_RETRY_LIMIT 250U
+
+static int window_present_retry_wait(unsigned*retries){
+	int r;
+	if(!sched_is_enabled()||*retries>=WINDOW_PRESENT_RETRY_LIMIT)return EBUSY;
+	if((r=task_msleep_interruptible(1))!=0)return r;
+	(*retries)++;
+	return 0;
+}
 
 int window_damage(window*win,const area*dirty){
 	screen*scr=window_get_screen(win);
@@ -32,11 +43,16 @@ int window_upload(
 	size_t stride,const area*dirty
 ){
 	window_compositor*compositor;
-	int r;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	r=window_surface_upload(win,buffer,buffer_size,stride,dirty);
-	window_end_update(compositor);
-	return r;
+	unsigned retries=0;
+	int r,wait;
+	for(;;){
+		if((r=window_begin_update(win,&compositor))==0){
+			r=window_surface_upload(win,buffer,buffer_size,stride,dirty);
+			window_end_update(compositor);
+		}
+		if(r!=EBUSY)return r;
+		if((wait=window_present_retry_wait(&retries))!=0)return wait;
+	}
 }
 
 int window_begin_commit(
@@ -80,6 +96,8 @@ int window_compositor_commit(window_compositor*compositor){
 int window_present(window*win,const area*dirty){
 	screen*scr=window_get_screen(win);
 	area full;
+	unsigned retries=0;
+	int r,wait;
 	if(unlikely(!scr))RET(ENODEV);
 	if(!dirty){
 		full=(area){{0,0},{scr->width,scr->height}};
@@ -101,7 +119,11 @@ int window_present(window*win,const area*dirty){
 			presents++;
 		}
 	}
-	return screen_refresh(scr,dirty);
+	for(;;){
+		r=screen_refresh(scr,dirty);
+		if(r!=EBUSY)return r;
+		if((wait=window_present_retry_wait(&retries))!=0)return wait;
+	}
 }
 
 static bool window_contains(
