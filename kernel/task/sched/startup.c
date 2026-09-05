@@ -122,18 +122,28 @@ noreturn void sched_idle_loop(void){
 			irq_restore(flags);
 			continue;
 		}
-		/* A periodic clockevent wakes WFE for deadline processing. Only early
-		* boot platforms without one need to poll an outstanding deadline. */
-		if(__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE)&&!clockevent_is_initialized())cpu_relax();
-		else if(idle_bit&&__atomic_load_n(
-			&sched_ipi_ready,__ATOMIC_ACQUIRE
-		))cpu_wait_interrupt();
-		else cpu_wait();
+		/*
+		 * The idle announcement must be published with local IRQs masked, but
+		 * the architectural timer cannot reliably wake a KVM WFI while
+		 * PSTATE.I remains set. Restore IRQs before sleeping, then avoid the
+		 * sleep altogether when an interrupt made work runnable meanwhile.
+		 */
+		irq_restore(flags);
+		if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0&&!c->todo){
+			/* A periodic clockevent wakes WFE for deadline processing. Only
+			 * early boot platforms without one need to poll a deadline. */
+			if(__atomic_load_n(
+				&sched_next_wake,__ATOMIC_ACQUIRE
+			)&&!clockevent_is_initialized())cpu_relax();
+			else if(idle_bit&&__atomic_load_n(
+				&sched_ipi_ready,__ATOMIC_ACQUIRE
+			))cpu_wait_interrupt();
+			else cpu_wait();
+		}
 		if(idle_bit)__atomic_fetch_and(
 			&sched_idle_mask,~idle_bit,__ATOMIC_RELEASE
 		);
 		__atomic_sub_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);
-		irq_restore(flags);
 	}
 	cpu_freeze();
 }
