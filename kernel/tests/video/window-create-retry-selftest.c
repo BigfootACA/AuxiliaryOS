@@ -6,6 +6,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/core/log.h>
@@ -21,6 +22,13 @@ typedef struct window_create_retry_state{
 	display_device display;
 	display_mode mode;
 }window_create_retry_state;
+
+typedef struct window_create_retry_fixture{
+	window_create_retry_state state;
+	window_device windowdev;
+	window_file opened;
+	window_file duplicate;
+}window_create_retry_fixture;
 
 static unsigned window_create_retry_failures;
 
@@ -72,17 +80,8 @@ static void window_create_retry_opened(window_file*opened,window_device*windowde
 
 static int window_create_retry_selftest(void){
 	uint8_t output[16]={0};
-	window_create_retry_state state={
-		.mode={
-			.id=0,
-			.width=2,
-			.height=2,
-			.stride=8,
-			.buffer_length=16,
-			.format=FORMAT_RGBA8888,
-		},
-	};
-	device dev={.driver=&window_create_retry_driver.driver,.data=&state};
+	window_create_retry_fixture*fixture=zalloc(sizeof(*fixture));
+	device dev={.driver=&window_create_retry_driver.driver};
 	window_config config={
 		.id=77,
 		.width=2,
@@ -101,8 +100,6 @@ static int window_create_retry_selftest(void){
 		.format=WINDOW_FORMAT_RGBA8888,
 		.opacity=255,
 	};
-	window_device windowdev={.display=&dev};
-	window_file opened,duplicate;
 	window_compositor*compositor=NULL;
 	window_desktop*desktop=NULL;
 	window*failed=NULL;
@@ -110,12 +107,25 @@ static int window_create_retry_selftest(void){
 	bool worker_started=false;
 	int r=0,join_result=0;
 	window_create_retry_failures=0;
-	spinlock_init(&windowdev.files_lock);
-	window_create_retry_opened(&opened,&windowdev);
-	window_create_retry_opened(&duplicate,&windowdev);
-	if((r=display_device_init(&state.display,&dev,output,sizeof(output),&state.mode,1,0))!=0)goto out;
+	if(unlikely(!fixture))return ENOMEM;
+	fixture->state.mode=(display_mode){
+		.id=0,
+		.width=2,
+		.height=2,
+		.stride=8,
+		.buffer_length=16,
+		.format=FORMAT_RGBA8888,
+	};
+	dev.data=&fixture->state;
+	fixture->windowdev.display=&dev;
+	spinlock_init(&fixture->windowdev.files_lock);
+	window_create_retry_opened(&fixture->opened,&fixture->windowdev);
+	window_create_retry_opened(&fixture->duplicate,&fixture->windowdev);
+	if((r=display_device_init(
+		&fixture->state.display,&dev,output,sizeof(output),&fixture->state.mode,1,0
+	))!=0)goto out;
 	if((r=window_compositor_create(&dev,&compositor))!=0)goto out;
-	windowdev.compositor=compositor;
+	fixture->windowdev.compositor=compositor;
 	if((r=window_compositor_active_desktop(compositor,&desktop))!=0)goto out;
 	window_create_retry_set_busy(compositor,true);
 	worker=task_create_kernel_ex(
@@ -130,23 +140,23 @@ static int window_create_retry_selftest(void){
 		window_create_retry_check(false,"transient create retry worker starts");
 		goto out;
 	}
-	r=window_file_create(&opened,&request);
+	r=window_file_create(&fixture->opened,&request);
 	join_result=task_join(worker,NULL);
 	worker=NULL,worker_started=false;
 	window_create_retry_check(
-		r==0&&join_result==0&&opened.win&&opened.staging&&request.id==77&&
+		r==0&&join_result==0&&fixture->opened.win&&fixture->opened.staging&&request.id==77&&
 		window_compositor_count(compositor)==1,
 		"a transient compositor commit does not reject client window creation"
 	);
 	if(r)goto out;
-	r=window_file_create(&opened,&request);
+	r=window_file_create(&fixture->opened,&request);
 	window_create_retry_check(
-		r==EBUSY&&opened.win&&window_compositor_count(compositor)==1,
+		r==EBUSY&&fixture->opened.win&&window_compositor_count(compositor)==1,
 		"a file that already owns a window still rejects another create"
 	);
-	r=window_file_create(&duplicate,&request);
+	r=window_file_create(&fixture->duplicate,&request);
 	window_create_retry_check(
-		r==EEXIST&&!duplicate.win&&!duplicate.staging&&
+		r==EEXIST&&!fixture->duplicate.win&&!fixture->duplicate.staging&&
 		window_compositor_count(compositor)==1,
 		"a permanent create error returns without changing file state"
 	);
@@ -164,15 +174,16 @@ out:
 		else task_free(worker);
 	}
 	if(failed)(void)window_destroy(failed);
-	if(opened.win)(void)window_file_destroy_surface(&opened,false);
-	if(duplicate.win)(void)window_file_destroy_surface(&duplicate,false);
+	if(fixture->opened.win)(void)window_file_destroy_surface(&fixture->opened,false);
+	if(fixture->duplicate.win)(void)window_file_destroy_surface(&fixture->duplicate,false);
 	if(desktop)window_desktop_put(desktop);
 	if(compositor){
 		window_create_retry_set_busy(compositor,false);
 		(void)window_compositor_commit(compositor);
 		(void)window_compositor_destroy(compositor);
 	}
-	if(state.display.registered)(void)display_device_unregister(&state.display);
+	if(fixture->state.display.registered)(void)display_device_unregister(&fixture->state.display);
+	free(fixture);
 	if(window_create_retry_failures)return EIO;
 	return r==EBUSY?0:r;
 }

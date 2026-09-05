@@ -17,6 +17,140 @@ static int window_update_release_worker(void*arg){
 	return 0;
 }
 
+static int window_content_release_worker(void*arg){
+	screen*content=arg;
+	uintn_t flags;
+	task_msleep(5);
+	flags=spinlock_lock_irqsave(&content->lock);
+	content->flushing=false;
+	spinlock_unlock_irqrestore(&content->lock,flags);
+	return 0;
+}
+
+static __attribute__((noinline)) void test_display_row_alias(void){
+	uint8_t storage[68],expected[64];
+	display_layer*row_alias=NULL;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	display_layer_state state={.opacity=255,.visible=true,.opaque=true};
+	for(size_t index=0;index<sizeof(expected);index++)
+		expected[index]=(uint8_t)(index*17U+5U);
+	memcpy(storage,expected,sizeof(expected));
+	check(
+		display_device_init(
+			&test.display,&dev,storage+4,64,test.modes,1,0
+		)==0&&display_layer_create_with_state(
+			&dev,&row_alias,UINT32_MAX,storage,sizeof(expected),4,4,16,
+			FORMAT_RGBA8888,&state
+		)==0&&display_refresh(&dev)==0&&
+		!memcmp(storage+4,expected,sizeof(expected)),
+		"multi-row scanout aliases snapshot every source row before copying"
+	);
+	if(row_alias)(void)display_layer_destroy(row_alias);
+	if(test.display.registered){
+		(void)display_refresh(&dev);
+		(void)display_device_unregister(&test.display);
+	}
+}
+
+static __attribute__((noinline)) void test_display_blend_alias(void){
+	uint8_t storage[387];
+	screen blend_screen;
+	display_layer_view blend_view={
+		.info={
+			.state={.opacity=128,.visible=true},
+			.buffer_size=384,
+			.width=128,
+			.height=1,
+			.stride=384,
+			.format=FORMAT_RGB888,
+		},
+		.buffer=storage,
+	};
+	area blend_dirty={{0,0},{128,1}};
+	uint8_t expected_first[3],expected_next[3];
+	for(size_t index=0;index<sizeof(storage);index++)
+		storage[index]=(uint8_t)(index*37U+11U);
+	for(size_t channel=0;channel<3;channel++){
+		expected_first[channel]=(uint8_t)(
+			((uint32_t)storage[channel]*128U+
+			(uint32_t)storage[3+channel]*127U+127U)/255U
+		);
+		expected_next[channel]=(uint8_t)(
+			((uint32_t)storage[192+channel]*128U+
+			(uint32_t)storage[195+channel]*127U+127U)/255U
+		);
+	}
+	check(
+		screen_init(
+			&blend_screen,storage+3,sizeof(storage)-3,128,1,384,FORMAT_RGB888
+		)==0&&display_software_blend(
+			&blend_screen,&blend_view,&blend_dirty
+		)==0&&!memcmp(storage+3,expected_first,sizeof(expected_first))&&
+		!memcmp(storage+195,expected_next,sizeof(expected_next)),
+		"transparent composition snapshots a reverse-offset source alias"
+	);
+}
+
+static __attribute__((noinline)) void test_display_primary_alias(void){
+	uint8_t storage[68],expected[64];
+	display_layer*primary=NULL;
+	screen*primary_screen=NULL;
+	display_layer_state state={
+		.z=INT32_MIN,
+		.opacity=255,
+		.visible=true,
+		.opaque=true,
+	};
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	for(size_t index=0;index<sizeof(expected);index++)
+		expected[index]=(uint8_t)(index*29U+7U);
+	memcpy(storage,expected,sizeof(expected));
+	check(
+		display_device_init(
+			&test.display,&dev,storage+4,64,test.modes,1,0
+		)==0&&display_layer_create_owned_primary(
+			&dev,&primary,UINT32_MAX,storage,64,4,4,16,
+			FORMAT_RGBA8888,&state,&test,display_test_storage_changed
+		)==0&&(primary_screen=display_layer_get_owned_screen(
+			primary,&test
+		))&&primary_screen->buffer==storage+4&&
+		!memcmp(storage+4,expected,sizeof(expected))&&
+		display_layer_set_position(primary,1,0)==0&&
+		primary_screen->buffer==storage&&
+		!memcmp(storage,expected,sizeof(expected)),
+		"primary storage transitions preserve partially overlapping surfaces"
+	);
+	if(primary){
+		display_put_screen(primary_screen);
+		primary_screen=NULL;
+	}
+	check(
+		display_layer_destroy_owned(primary,&test)==0,
+		"an aliased primary layer unregisters cleanly"
+	);
+}
+
 void test_display_primary_scanout(void){
 	uint8_t output[64]={0},fallback[64]={0},top_buffer[4]={0,255,0,255};
 	uint8_t alias_pattern[8]={11,22,33,255,44,55,66,255};
@@ -132,129 +266,9 @@ void test_display_primary_scanout(void){
 		);
 	}
 	check(display_layer_destroy(offset_alias)==0,"the offset scanout alias unregisters cleanly");
-	{
-		uint8_t storage[68],expected[64];
-		display_layer*row_alias=NULL;
-		display_test_state row_test={
-			.modes={{
-				.id=0,
-				.width=4,
-				.height=4,
-				.stride=16,
-				.buffer_length=64,
-				.format=FORMAT_RGBA8888,
-			}},
-		};
-		device row_dev={.driver=&display_test_driver.driver,.data=&row_test};
-		display_layer_state row_state={.opacity=255,.visible=true,.opaque=true};
-		for(size_t index=0;index<sizeof(expected);index++)
-			expected[index]=(uint8_t)(index*17U+5U);
-		memcpy(storage,expected,sizeof(expected));
-		check(
-			display_device_init(
-				&row_test.display,&row_dev,storage+4,64,
-				row_test.modes,1,0
-			)==0&&display_layer_create_with_state(
-				&row_dev,&row_alias,UINT32_MAX,storage,sizeof(expected),4,4,16,
-				FORMAT_RGBA8888,&row_state
-			)==0&&display_refresh(&row_dev)==0&&
-			!memcmp(storage+4,expected,sizeof(expected)),
-			"multi-row scanout aliases snapshot every source row before copying"
-		);
-		if(row_alias)(void)display_layer_destroy(row_alias);
-		if(row_test.display.registered){
-			(void)display_refresh(&row_dev);
-			(void)display_device_unregister(&row_test.display);
-		}
-	}
-	{
-		uint8_t storage[387];
-		screen blend_screen;
-		display_layer_view blend_view={
-			.info={
-				.state={.opacity=128,.visible=true},
-				.buffer_size=384,
-				.width=128,
-				.height=1,
-				.stride=384,
-				.format=FORMAT_RGB888,
-			},
-			.buffer=storage,
-		};
-		area blend_dirty={{0,0},{128,1}};
-		uint8_t expected_first[3],expected_next[3];
-		for(size_t index=0;index<sizeof(storage);index++)
-			storage[index]=(uint8_t)(index*37U+11U);
-		for(size_t channel=0;channel<3;channel++){
-			expected_first[channel]=(uint8_t)(
-				((uint32_t)storage[channel]*128U+
-				(uint32_t)storage[3+channel]*127U+127U)/255U
-			);
-			expected_next[channel]=(uint8_t)(
-				((uint32_t)storage[192+channel]*128U+
-				(uint32_t)storage[195+channel]*127U+127U)/255U
-			);
-		}
-		check(
-			screen_init(
-				&blend_screen,storage+3,sizeof(storage)-3,128,1,384,FORMAT_RGB888
-			)==0&&display_software_blend(
-				&blend_screen,&blend_view,&blend_dirty
-			)==0&&!memcmp(storage+3,expected_first,sizeof(expected_first))&&
-			!memcmp(storage+195,expected_next,sizeof(expected_next)),
-			"transparent composition snapshots a reverse-offset source alias"
-		);
-	}
-	{
-		uint8_t storage[68],expected[64];
-		display_layer*alias_primary=NULL;
-		screen*alias_screen=NULL;
-		display_layer_state alias_state={
-			.z=INT32_MIN,
-			.opacity=255,
-			.visible=true,
-			.opaque=true,
-		};
-		display_test_state alias_test={
-			.modes={{
-				.id=0,
-				.width=4,
-				.height=4,
-				.stride=16,
-				.buffer_length=64,
-				.format=FORMAT_RGBA8888,
-				.flags=DISPLAY_MODE_PREFERRED,
-			}},
-		};
-		device alias_dev={.driver=&display_test_driver.driver,.data=&alias_test};
-		for(size_t index=0;index<sizeof(expected);index++)
-			expected[index]=(uint8_t)(index*29U+7U);
-		memcpy(storage,expected,sizeof(expected));
-		check(
-			display_device_init(
-				&alias_test.display,&alias_dev,storage+4,64,
-				alias_test.modes,1,0
-			)==0&&display_layer_create_owned_primary(
-				&alias_dev,&alias_primary,UINT32_MAX,storage,64,4,4,16,
-				FORMAT_RGBA8888,&alias_state,&alias_test,display_test_storage_changed
-			)==0&&(alias_screen=display_layer_get_owned_screen(
-				alias_primary,&alias_test
-			))&&alias_screen->buffer==storage+4&&
-			!memcmp(storage+4,expected,sizeof(expected))&&
-			display_layer_set_position(alias_primary,1,0)==0&&
-			alias_screen->buffer==storage&&
-			!memcmp(storage,expected,sizeof(expected)),
-			"primary storage transitions preserve partially overlapping surfaces"
-		);
-		if(alias_primary){
-			display_put_screen(alias_screen);
-			alias_screen=NULL;
-		}
-		check(
-			display_layer_destroy_owned(alias_primary,&alias_test)==0,
-			"an aliased primary layer unregisters cleanly"
-		);
-	}
+	test_display_row_alias();
+	test_display_blend_alias();
+	test_display_primary_alias();
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
 	check(
@@ -472,7 +486,7 @@ void test_window_borders(void){
 	uint8_t output[400]={0};
 	uint8_t upload[24]={0};
 	uint8_t*pixel;
-	screen*content;
+	screen*content=NULL;
 	window_compositor*compositor=NULL;
 	window_desktop*first_desktop=NULL,*second_desktop=NULL;
 	window*first=NULL,*second=NULL;
@@ -660,6 +674,7 @@ void test_window_dynamic_layers(void){
 		.visible=true,
 	};
 	size_t created=0;
+	uintn_t flags;
 	bool destroyed=true;
 	if(display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&window_compositor_create(&dev,&compositor)==0)
 		for(;created<WINDOW_STRESS_COUNT;created++){
@@ -674,6 +689,16 @@ void test_window_dynamic_layers(void){
 			screen_pixel(&test.display.screen,0,0)[1]==255,
 		"window composition is memory bounded rather than limited to sixteen layers"
 	);
+	if(compositor&&created==WINDOW_STRESS_COUNT){
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->next_top_z=(int64_t)INT32_MAX+1;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(
+			window_raise(windows[0])==0&&window_compositor_hit_test(compositor,0,0,&info)==0&&
+				info.config.id==1000&&screen_pixel(&test.display.screen,0,0)[0]==255,
+			"window z-order normalization preserves dynamic layers and raises the requested surface"
+		);
+	}else check(false,"window z-order normalization fixture is available");
 	while(created)if(window_destroy(windows[--created])!=0)destroyed=false;
 	check(
 		destroyed&&compositor&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
@@ -782,10 +807,12 @@ void test_window_desktops(void){
 
 void test_window_update_retry(void){
 	uint8_t output[64]={0};
+	uint8_t upload[18]={0};
 	window_compositor*compositor=NULL;
 	window*win=NULL;
 	task*worker=NULL;
 	window_info info;
+	area full={{0,0},{3,2}};
 	display_test_state test={
 		.modes={{
 			.id=0,
@@ -859,6 +886,50 @@ void test_window_update_retry(void){
 		task_join(worker,NULL)==0&&result==0&&window_get_info(win,&info)==0&&
 		info.config.width==3&&info.config.height==2,
 		"window resizes retry after a transient compositor commit"
+	);
+	worker=NULL;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	win->content.flushing=true;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	worker=task_create_kernel_ex(
+		"window-content-release",window_content_release_worker,&win->content,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		worker=NULL;
+		flags=spinlock_lock_irqsave(&win->content.lock);
+		win->content.flushing=false;
+		spinlock_unlock_irqrestore(&win->content.lock,flags);
+		check(false,"window content retry worker starts");
+		goto out;
+	}
+	result=window_upload(win,upload,sizeof(upload),9,&full);
+	check(
+		task_join(worker,NULL)==0&&result==0,
+		"window uploads retry while a concurrent snapshot owns the content"
+	);
+	worker=NULL;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	worker=task_create_kernel_ex(
+		"window-present-release",window_update_release_worker,compositor,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		worker=NULL;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->committing=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(false,"window present retry worker starts");
+		goto out;
+	}
+	result=window_present(win,&full);
+	check(
+		task_join(worker,NULL)==0&&result==0,
+		"window presentation retries after a transient compositor commit"
 	);
 	worker=NULL;
 out:
