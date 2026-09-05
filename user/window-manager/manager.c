@@ -499,10 +499,10 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
 	count=(size_t)info.height*stride;
 	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome_top=frame->focused?0xff2f3237U:0xff282b30U;
-	chrome_bottom=frame->focused?0xff282b30U:0xff24272bU;
-	highlight=frame->focused?0xff2196f3U:0xff3d4248U;
-	edge=frame->focused?0xff5ab0f5U:0xff474b52U;
+	chrome_top=frame->focused?0xff363a40U:0xff2f3237U;
+	chrome_bottom=chrome_top;
+	highlight=frame->focused?0xff4f8fbeU:0xff3d4248U;
+	edge=frame->focused?0xff5f9fc9U:0xff474b52U;
 	white=frame->focused?lv_color_hex(0xf0f2f4):lv_color_hex(0xb0b4ba);
 	for(index=0;index<info.height;index++){
 		uint32_t mix=info.height>1U?
@@ -512,18 +512,14 @@ static int wm_present_frame_chrome(wm_frame*frame){
 			(int32_t)info.width,1,wm_chrome_mix(chrome_top,chrome_bottom,mix)
 		);
 	}
-	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,2,highlight);
-	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,2,3,2,
-		info.height>6?(int32_t)info.height-6:0,highlight
-	);
+	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,1,(int32_t)info.height,edge);
 	if(info.width>1)wm_fill_chrome_rect(
 		pixels,stride,info.width,info.height,(int32_t)info.width-1,0,1,
 		(int32_t)info.height,edge
 	);
 	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,0,2,(int32_t)info.width,1,edge
+		pixels,stride,info.width,info.height,0,1,(int32_t)info.width,1,edge
 	);
 	wm_fill_chrome_rect(
 		pixels,stride,info.width,info.height,0,WM_TITLEBAR_HEIGHT-2,
@@ -638,10 +634,10 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
 	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
-	lv_obj_set_style_bg_color(bar,lv_color_hex(0x282b30),0);
+	lv_obj_set_style_bg_color(bar,lv_color_hex(0x363a40),0);
 	lv_obj_set_style_border_width(bar,1,0);
 	lv_obj_set_style_border_color(bar,lv_color_hex(0x474b52),0);
-	lv_obj_set_style_radius(bar,4,0);
+	lv_obj_set_style_radius(bar,3,0);
 	lv_obj_set_style_pad_all(bar,4,0);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSING,frame);
