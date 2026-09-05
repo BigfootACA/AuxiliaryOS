@@ -14,6 +14,7 @@
 
 #define AUX_LV_WHEEL_STEP 32
 #define AUX_LV_WHEEL_HI_RES_UNITS 120
+#define AUX_LV_CONFIGURE_RETRIES 4U
 
 typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_NONE,
@@ -72,7 +73,7 @@ struct aux_lv_window{
 static bool aux_lv_ready;
 static uint32_t aux_lv_millis;
 
-static void aux_lv_dispatch_input_event(
+static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 );
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
@@ -306,21 +307,88 @@ static void aux_lv_keyboard_reset(aux_lv_window*window){
 	window->last_key_code=0;
 }
 
-static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
+static int aux_lv_reconfigure(aux_lv_window*window){
+	for(unsigned attempt=0;attempt<AUX_LV_CONFIGURE_RETRIES;attempt++){
+		struct window_ioctl_info planned;
+		uint8_t*next_partial=NULL;
+		size_t need,stride,rows,bytes=0,pixel_count;
+		bool partial_flush;
+		if(gui_window_client_get_info(&window->client,&planned)<0)goto fail;
+		if(aux_lv_buffer_size(planned.width,planned.height,&need)<0)goto fail;
+		if(planned.stride>SIZE_MAX||planned.stride%sizeof(uint32_t)){
+			errno=EPROTO;
+			goto fail;
+		}
+		stride=(size_t)planned.stride/sizeof(uint32_t);
+		if(stride<planned.width||planned.height>SIZE_MAX/stride){errno=EPROTO;goto fail;}
+		pixel_count=(size_t)planned.height*stride;
+		partial_flush=window->partial_flush||stride!=planned.width;
+		if(partial_flush){
+			rows=planned.height<32U?planned.height:32U;
+			if(aux_lv_buffer_size(planned.width,rows,&bytes)<0)goto fail;
+			if(!(next_partial=malloc(bytes)))goto fail;
+		}
+		if(gui_window_client_remap(&window->client)<0){
+			free(next_partial);
+			goto fail;
+		}
+		if(window->client.info.width!=planned.width||
+			window->client.info.height!=planned.height||
+			window->client.info.stride!=planned.stride||
+			window->client.info.map_size!=planned.map_size){
+			free(next_partial);
+			continue;
+		}
+		if(pixel_count>gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
+			free(next_partial);
+			errno=EPROTO;
+			goto fail;
+		}
+		window->width=planned.width;
+		window->height=planned.height;
+		lv_display_set_resolution(
+			window->display,(int32_t)window->width,(int32_t)window->height
+		);
+		if(partial_flush){
+			uint8_t*old_partial=window->partial;
+			window->partial=next_partial;
+			window->partial_bytes=(uint32_t)bytes;
+			window->partial_flush=true;
+			lv_display_set_buffers(
+				window->display,window->partial,NULL,
+				window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
+			);
+			free(old_partial);
+		}else lv_display_set_buffers(
+			window->display,gui_window_client_pixels(&window->client),NULL,
+			(uint32_t)need,LV_DISPLAY_RENDER_MODE_DIRECT
+		);
+		lv_obj_invalidate((lv_obj_t*)lv_display_get_screen_active(window->display));
+		aux_lv_tick(16);
+		if(lv_display_get_refr_timer(window->display))aux_lv_timer_handler();
+		return 0;
+	}
+	errno=EAGAIN;
+fail:
+	window->alive=false;
+	return -1;
+}
+
+static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_ENTER:
-		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_LEAVE:
-		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
 		aux_lv_pointer_park(window);
 		break;
 	case WINDOW_EVENT_POINTER_BUTTON:
-		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
@@ -328,9 +396,9 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 			bool down=event->input.input_value!=0;
 			if(down){
 				if(window->press_kind!=AUX_LV_PRESS_NONE&&
-					window->press_kind!=AUX_LV_PRESS_POINTER)return false;
+					window->press_kind!=AUX_LV_PRESS_POINTER)return 0;
 				window->press_kind=AUX_LV_PRESS_POINTER;
-			}else if(window->press_kind!=AUX_LV_PRESS_POINTER)return false;
+			}else if(window->press_kind!=AUX_LV_PRESS_POINTER)return 0;
 			if(window->pointer_pressed&&!down){
 				window->click_pending=true;
 				window->click_x=window->pointer_x;
@@ -341,22 +409,22 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 		}
 		break;
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
-		if(event->input.input_type&&event->input.input_type!=EV_REL)return false;
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
+		if(event->input.input_type&&event->input.input_type!=EV_REL)return 0;
 		if(event->input.input_code!=REL_WHEEL&&
 			event->input.input_code!=REL_WHEEL_HI_RES&&
 			event->input.input_code!=REL_HWHEEL&&
-			event->input.input_code!=REL_HWHEEL_HI_RES)return false;
+			event->input.input_code!=REL_HWHEEL_HI_RES)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_CANCEL:
-		if(window->press_kind==AUX_LV_PRESS_TOUCH)return false;
+		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
 		aux_lv_pointer_park(window);
 		break;
 	case WINDOW_EVENT_TOUCH_DOWN:
-		if(window->press_kind!=AUX_LV_PRESS_NONE)return false;
+		if(window->press_kind!=AUX_LV_PRESS_NONE)return 0;
 		window->press_kind=AUX_LV_PRESS_TOUCH;
 		window->touch_slot=event->input.slot;
 		window->pointer_x=(int32_t)event->input.local_x;
@@ -366,7 +434,7 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 		break;
 	case WINDOW_EVENT_TOUCH_MOTION:
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
-			window->touch_slot!=event->input.slot)return false;
+			window->touch_slot!=event->input.slot)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_active=true;
@@ -374,7 +442,7 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
-			window->touch_slot!=event->input.slot)return false;
+			window->touch_slot!=event->input.slot)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
 		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP){
@@ -387,61 +455,14 @@ static bool aux_lv_handle_event(aux_lv_window*window,const struct window_event*e
 		window->pointer_active=false;
 		break;
 	case WINDOW_EVENT_CONFIGURE:
-		if(event->width&&event->height&&
-			(event->width!=window->width||event->height!=window->height)){
-			size_t need,stride,rows,bytes;
-			void*next;
-			if(aux_lv_buffer_size(event->width,event->height,&need)<0)return true;
-			/* Remap before changing LVGL's resolution or buffer. */
-			if(gui_window_client_remap(&window->client)==0&&
-				gui_window_client_mapping_size(&window->client)>=need&&
-				window->client.info.stride<=SIZE_MAX&&
-				window->client.info.stride%sizeof(uint32_t)==0){
-				stride=(size_t)window->client.info.stride/sizeof(uint32_t);
-				if(stride>=event->width&&window->client.info.height>=event->height&&
-					event->height<=SIZE_MAX/stride&&
-					(size_t)event->height*stride<=
-						gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
-					if(stride!=event->width)window->partial_flush=true;
-					if(window->partial_flush){
-						rows=event->height<32U?event->height:32U;
-						if(aux_lv_buffer_size(event->width,rows,&bytes)<0)return true;
-						next=realloc(window->partial,bytes);
-						if(!next)return true;
-						window->partial=next;
-						window->partial_bytes=(uint32_t)bytes;
-					}
-					window->width=event->width;
-					window->height=event->height;
-					lv_display_set_resolution(
-						window->display,(int32_t)window->width,(int32_t)window->height
-					);
-					if(window->partial_flush)
-						lv_display_set_buffers(
-							window->display,window->partial,NULL,
-							window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
-						);
-					else
-						lv_display_set_buffers(
-							window->display,gui_window_client_pixels(&window->client),NULL,
-							(uint32_t)need,LV_DISPLAY_RENDER_MODE_DIRECT
-						);
-					lv_obj_invalidate(
-						(lv_obj_t*)lv_display_get_screen_active(window->display)
-					);
-					aux_lv_tick(16);
-					if(lv_display_get_refr_timer(window->display))
-						aux_lv_timer_handler();
-				}
-			}
-		}
+		if(aux_lv_reconfigure(window)<0)return -1;
 		break;
 	case WINDOW_EVENT_DESTROYED:
 		window->alive=false;
 		break;
 	default:break;
 	}
-	return true;
+	return 1;
 }
 
 aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
@@ -804,7 +825,7 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	while((ready=gui_window_client_next_event(&window->client,&event))>0){
-		aux_lv_dispatch_input_event(window,&event);
+		if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
 		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
@@ -846,11 +867,12 @@ static void aux_lv_sync_keypad(aux_lv_window*window){
 	if(window&&window->keypad)lv_indev_read(window->keypad);
 }
 
-static void aux_lv_dispatch_input_event(
+static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 ){
 	bool down,cancel;
-	if(!window||!event)return;
+	int handled;
+	if(!window||!event){errno=EINVAL;return -1;}
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
@@ -861,25 +883,26 @@ static void aux_lv_dispatch_input_event(
 		aux_lv_window_inject_key(
 			window,event->input.input_code,event->input.input_value
 		);
-		return;
+		return 0;
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		event->type==WINDOW_EVENT_KEYBOARD_RESET){
 		aux_lv_keyboard_reset(window);
-		return;
+		return 0;
 	}
 	down=window->pointer_pressed;
-	if(!aux_lv_handle_event(window,event))return;
-	if(!window->alive)return;
+	handled=aux_lv_handle_event(window,event);
+	if(handled<0)return -1;
+	if(!handled||!window->alive)return 0;
 	cancel=event->type==WINDOW_EVENT_POINTER_LEAVE||
 		event->type==WINDOW_EVENT_POINTER_CANCEL||
 		event->type==WINDOW_EVENT_TOUCH_CANCEL;
-	if(cancel){aux_lv_pointer_cancel(window,down);return;}
+	if(cancel){aux_lv_pointer_cancel(window,down);return 0;}
 	if(event->type==WINDOW_EVENT_POINTER_AXIS){
 		aux_lv_window_inject_pointer_axis(
 			window,event->input.input_code,event->input.input_value
 		);
-		return;
+		return 0;
 	}
 	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
 		down=window->pointer_pressed;
@@ -888,15 +911,17 @@ static void aux_lv_dispatch_input_event(
 			if(down)aux_lv_sync_pointer(window,true);
 		}else aux_lv_sync_pointer(window,down);
 	}
+	return 0;
 }
 
-static void aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
-	if(event->type==WINDOW_EVENT_FRAME)return;
-	aux_lv_dispatch_input_event(window,event);
-	if(!window->alive)return;
-	if(!window->pointer&&!window->keypad)return;
+static int aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
+	if(event->type==WINDOW_EVENT_FRAME)return 0;
+	if(aux_lv_dispatch_input_event(window,event)<0)return -1;
+	if(!window->alive)return 0;
+	if(!window->pointer&&!window->keypad)return 0;
 	aux_lv_tick(1);
 	aux_lv_timer_handler();
+	return 0;
 }
 
 static int aux_lv_drain_window_events(aux_lv_window*window){
@@ -909,7 +934,7 @@ static int aux_lv_drain_window_events(aux_lv_window*window){
 			if(++skipped>=128U)break;
 			continue;
 		}
-		aux_lv_dispatch_window_event(window,&event);
+		if(aux_lv_dispatch_window_event(window,&event)<0)return -1;
 		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
@@ -928,7 +953,7 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 			if(++skipped>=128U)break;
 			continue;
 		}
-		aux_lv_dispatch_input_event(window,&event);
+		if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
 		if(!window->alive)break;
 		if(++drained>=128U)break;
 	}
@@ -986,8 +1011,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		wait_ms=timeout_ms<0?16:(remaining>16?16:remaining);
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
-			if(event.type!=WINDOW_EVENT_FRAME)
-				aux_lv_dispatch_window_event(window,&event);
+			if(event.type!=WINDOW_EVENT_FRAME&&
+				aux_lv_dispatch_window_event(window,&event)<0)return -1;
 			if(!window->alive)return 0;
 			if(aux_lv_drain_window_events(window)<0)return -1;
 			if(!window->alive)return 0;
@@ -1020,7 +1045,7 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
 			if(event.type!=WINDOW_EVENT_FRAME){
-				aux_lv_dispatch_input_event(window,&event);
+				if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
 			}
 			if(!window->alive)return 0;
 			if(aux_lv_window_dispatch_input(window)<0)return -1;

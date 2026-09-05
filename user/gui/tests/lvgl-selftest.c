@@ -11,6 +11,7 @@
 #include<unistd.h>
 #include<lvgl.h>
 #include<linux/input-event-codes.h>
+#include<sys/mman.h>
 
 typedef struct mock_state mock_state;
 
@@ -21,6 +22,7 @@ struct mock_state{
 	unsigned present_count;
 	unsigned damage_count;
 	unsigned unmap_count;
+	bool fail_map;
 	struct window_event event;
 	bool event_pending;
 };
@@ -144,8 +146,14 @@ static int mock_close(void*opaque,int fd){
 }
 
 static void*mock_map(void*opaque,int fd,size_t length){
+	mock_state*state=opaque;
 	(void)fd;(void)length;
-	return ((mock_state*)opaque)->pixels;
+	if(state->fail_map){
+		state->fail_map=false;
+		errno=ENOMEM;
+		return MAP_FAILED;
+	}
+	return state->pixels;
 }
 
 static int mock_unmap(void*opaque,void*address,size_t length){
@@ -521,6 +529,50 @@ int main(void){
 	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_x(scroll)>0,
 		"horizontal window wheel input scrolls the LVGL object under the pointer");
 	test_direct_evdev_wheel(window,scroll,wheel_step);
+	mock.info.width=300;
+	mock.info.height=200;
+	mock.info.stride=300U*sizeof(uint32_t)+16U;
+	mock.info.buffer_size=mock.info.stride*mock.info.height;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.width=300,
+		.height=200,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&mock.unmap_count==1,
+		"LVGL configure commits a validated replacement mapping");
+	aux_lv_window_inject_pointer(window,1000,1000,false);
+	{
+		int32_t x=0,y=0;
+		aux_lv_window_get_pointer(window,&x,&y,NULL);
+		check(x==299&&y==199,"LVGL configure commits the new input bounds");
+	}
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.width=300,
+		.height=200,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&mock.unmap_count==2,
+		"same-size configure still remaps a replaced staging buffer");
+	mock.info.width=280;
+	mock.info.height=180;
+	mock.info.stride=280U*sizeof(uint32_t)+16U;
+	mock.info.buffer_size=mock.info.stride*mock.info.height;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.width=300,
+		.height=200,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&mock.unmap_count==3,
+		"LVGL configure uses authoritative geometry when queued dimensions are stale");
+	aux_lv_window_inject_pointer(window,1000,1000,false);
+	{
+		int32_t x=0,y=0;
+		aux_lv_window_get_pointer(window,&x,&y,NULL);
+		check(x==279&&y==179,"authoritative configure geometry updates input bounds");
+	}
 	mock.event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_DESTROYED,
@@ -530,8 +582,31 @@ int main(void){
 		!aux_lv_window_client(window)->created,
 		"LVGL poll stops cleanly after an external window destroy event");
 	aux_lv_window_destroy(window);
-	check(mock.unmap_count==1,
+	check(mock.unmap_count==4,
 		"LVGL destroy releases the mapping after an external destroy event");
+	memset(&mock,0,sizeof(mock));
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"LVGL creates a second window for configure failure coverage");
+	if(window){
+		mock.info.width=280;
+		mock.info.height=180;
+		mock.info.stride=280U*sizeof(uint32_t)+16U;
+		mock.info.buffer_size=mock.info.stride*mock.info.height;
+		mock.fail_map=true;
+		mock_input_event(&(struct window_event){
+			.version=WINDOW_ABI_VERSION,
+			.type=WINDOW_EVENT_CONFIGURE,
+			.width=280,
+			.height=180,
+		});
+		errno=0;
+		check(aux_lv_window_dispatch_input(window)<0&&errno==ENOMEM&&mock.unmap_count==1,
+			"LVGL configure propagates a replacement mapping failure");
+		check(aux_lv_window_present(window)<0&&errno==EINVAL,
+			"LVGL disables rendering after a failed configure transaction");
+		aux_lv_window_destroy(window);
+		check(mock.unmap_count==1,"LVGL does not reuse the invalidated mapping after failure");
+	}
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;
