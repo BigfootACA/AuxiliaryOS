@@ -1910,6 +1910,20 @@ static void shell_nav_back(lv_event_t*event){
 			if(shell_main.mobile_view==SHELL_MOBILE_HOME){
 				(void)gui_wm_client_show_desktop(shell_main.socket_path);
 				shell_main.active_window_id=0;
+			}else if(shell_main.mobile_view==SHELL_MOBILE_APP){
+				if(
+					!shell_main.active_window_id||
+					gui_wm_client_activate(
+						shell_main.socket_path,shell_main.active_window_id
+					)<0
+				){
+					if(shell_main.active_window_id)fprintf(
+						stderr,"desktop-shell: restore window %u: %s\n",
+						shell_main.active_window_id,strerror(errno)
+					);
+					shell_go_home(&shell_main);
+					return;
+				}
 			}
 			shell_refresh_mobile_workspace(&shell_main);
 			(void)shell_present_blit(shell_main.window);
@@ -1934,6 +1948,8 @@ static void shell_nav_tasks(lv_event_t*event){
 	}
 	shell_refresh_mobile_workspace(&shell_main);
 	(void)shell_present_blit(shell_main.window);
+	if(gui_wm_client_show_desktop(shell_main.socket_path)<0)
+		fprintf(stderr,"desktop-shell: show task switcher: %s\n",strerror(errno));
 }
 
 static void shell_search_changed(lv_event_t*event){
@@ -3120,6 +3136,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	lv_obj_t*grid;
+	uint32_t previous_active=state->active_window_id;
 	uint32_t card_h=shell_prefs_scale(196,state->prefs.dpi);
 	uint32_t preview_max_width=MIN(
 		SHELL_TASK_PREVIEW_MAX_WIDTH,
@@ -3228,11 +3245,11 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_add_event_cb(
 			close,shell_close_task,LV_EVENT_CLICKED,(void*)(uintptr_t)windows[index].id
 		);
-		if(state->active_task==SIZE_MAX&&(windows[index].flags&WINDOW_STATE_FOCUSED))
-			state->active_task=index;
 	}
 	desktop_shell_task_preview_cache_finish(&state->task_previews);
-	if(state->active_task==SIZE_MAX&&count)state->active_task=0;
+	state->active_task=desktop_shell_task_active_index(
+		windows,count,previous_active
+	);
 	if(state->active_task<count){
 		const struct wm_window_info*active=&windows[state->active_task];
 		strncpy(

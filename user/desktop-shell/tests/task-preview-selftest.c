@@ -48,6 +48,11 @@ int main(void){
 	desktop_shell_task_preview_cache cache;
 	desktop_shell_task_preview*preview,*stale;
 	preview_mock mock={.frame=5,.value=0x11};
+	struct wm_window_info tasks[]={
+		{.id=7},
+		{.id=8},
+		{.id=9},
+	};
 	struct wm_window_info wide={.id=7,.width=1920,.height=1080,.frame=5};
 	struct wm_window_info portrait={.id=8,.width=1080,.height=1920,.frame=1};
 	uint32_t width=0,height=0;
@@ -56,6 +61,17 @@ int main(void){
 		width==256&&height==144,"wide previews fill matching bounded geometry");
 	check(desktop_shell_task_preview_size(1080,1920,256,144,&width,&height)==0&&
 		width==81&&height==144,"portrait previews preserve aspect ratio inside the viewport");
+	check(desktop_shell_task_active_index(tasks,3,8)==1,
+		"task switcher preserves the previously active hidden application");
+	tasks[2].flags=WINDOW_STATE_FOCUSED;
+	check(desktop_shell_task_active_index(tasks,3,8)==2,
+		"task switcher prefers the currently focused application");
+	check(desktop_shell_task_active_index(tasks,3,42)==2,
+		"task switcher retains focused selection when the previous task closed");
+	tasks[2].flags=0;
+	check(desktop_shell_task_active_index(tasks,3,42)==0&&
+		desktop_shell_task_active_index(NULL,0,8)==(size_t)-1,
+		"task switcher uses the first task fallback and handles an empty list");
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);

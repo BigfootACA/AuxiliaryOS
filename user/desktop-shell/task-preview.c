@@ -84,6 +84,18 @@ int desktop_shell_task_preview_size(
 	return 0;
 }
 
+size_t desktop_shell_task_active_index(
+	const struct wm_window_info*windows,size_t count,uint32_t previous_id
+){
+	size_t previous=(size_t)-1;
+	if(!windows||!count)return (size_t)-1;
+	for(size_t index=0;index<count;index++){
+		if(windows[index].flags&WINDOW_STATE_FOCUSED)return index;
+		if(windows[index].id==previous_id)previous=index;
+	}
+	return previous<count?previous:0;
+}
+
 static desktop_shell_task_preview*desktop_shell_task_preview_find(
 	desktop_shell_task_preview_cache*cache,uint32_t id
 ){

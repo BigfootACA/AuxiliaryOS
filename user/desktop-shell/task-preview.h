@@ -50,6 +50,9 @@ extern int desktop_shell_task_preview_size(
 	uint32_t maximum_width,uint32_t maximum_height,
 	uint32_t*width,uint32_t*height
 );
+extern size_t desktop_shell_task_active_index(
+	const struct wm_window_info*windows,size_t count,uint32_t previous_id
+);
 extern desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 	desktop_shell_task_preview_cache*cache,const struct wm_window_info*window,
 	uint32_t maximum_width,uint32_t maximum_height,
