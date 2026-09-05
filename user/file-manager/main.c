@@ -234,6 +234,7 @@ int main(int argc,char**argv){
 		if(!event_result)continue;
 		if(event.type==WINDOW_EVENT_DESTROYED)break;
 		if(event.type==WINDOW_EVENT_CONFIGURE){
+			if(!gui_window_client_event_replaces_buffer(&client,&event))continue;
 			if(gui_window_client_remap(&client)<0||
 				file_manager_canvas_init(&client,&canvas)<0||
 				file_manager_draw(manager,&client,&canvas,&theme,accessibility)<0)break;

@@ -350,7 +350,9 @@ int system_monitor_handle_event(
 		!system_monitor_directed_input(app,event))return 0;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)system_monitor_input_reset(app);
 	switch(event->type){
-	case WINDOW_EVENT_CONFIGURE:return system_monitor_app_reconfigure(app);
+	case WINDOW_EVENT_CONFIGURE:
+		if(!gui_window_client_event_replaces_buffer(&app->window,event))return 0;
+		return system_monitor_app_reconfigure(app);
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false,app->running=false;
 		system_monitor_input_reset(app);

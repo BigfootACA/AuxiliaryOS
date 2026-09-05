@@ -257,6 +257,16 @@ size_t gui_window_client_mapping_size(const gui_window_client*client){
 	return client?client->mapping_size:0;
 }
 
+bool gui_window_client_event_replaces_buffer(
+	const gui_window_client*client,const struct window_event*event
+){
+	if(!event||event->version!=WINDOW_ABI_VERSION||
+		event->type!=WINDOW_EVENT_CONFIGURE)return false;
+	if(!client||!client->caps_valid||
+		!(client->caps.features&WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS))return true;
+	return (event->flags&WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED)!=0;
+}
+
 int gui_window_client_destroy(gui_window_client*client){
 	bool mapped;
 	int saved;

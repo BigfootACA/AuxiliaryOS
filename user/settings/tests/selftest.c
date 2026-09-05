@@ -505,7 +505,8 @@ static void mock_window_reset(void){
 	window_mock.caps=(struct window_ioctl_caps){
 		.version=WINDOW_ABI_VERSION,
 		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT,
+			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|
+			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 		.output_index=0,
 		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 		.width=MOCK_WIDTH,
@@ -783,6 +784,12 @@ static void test_window_lifecycle(void){
 	check(settings_handle_event(&app,&event)==1&&settings_render(&app)==1&&
 		app.model.page==SETTINGS_PAGE_INPUT&&window_mock.presents==2,
 		"directed keyboard navigation redraws the selected page");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+	};
+	check(settings_handle_event(&app,&event)==0&&window_mock.unmaps==0&&
+		window_mock.maps==1,"state-only configure preserves the settings canvas mapping");
 	window_mock.info.width=700,window_mock.info.height=500;
 	window_mock.info.stride=700*4;
 	window_mock.info.buffer_size=(uint64_t)700*500*4;
@@ -791,6 +798,7 @@ static void test_window_lifecycle(void){
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 	};
 	check(settings_handle_event(&app,&event)==1&&window_mock.unmaps==1&&
 		window_mock.maps==2&&app.canvas.width==700&&app.canvas.height==500&&

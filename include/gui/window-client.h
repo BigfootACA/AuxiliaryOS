@@ -87,6 +87,9 @@ extern int gui_window_client_unmap(gui_window_client*client);
 extern int gui_window_client_remap(gui_window_client*client);
 extern void*gui_window_client_pixels(const gui_window_client*client);
 extern size_t gui_window_client_mapping_size(const gui_window_client*client);
+extern bool gui_window_client_event_replaces_buffer(
+	const gui_window_client*client,const struct window_event*event
+);
 extern int gui_window_client_move(
 	gui_window_client*client,int64_t x,int64_t y,uint64_t cookie
 );

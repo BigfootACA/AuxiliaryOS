@@ -169,7 +169,9 @@ int settings_handle_event(
 	if(settings_source_event(event->type)&&
 		settings_model_observe_input(&app->model,event)<0)return -1;
 	switch(event->type){
-	case WINDOW_EVENT_CONFIGURE:return settings_app_reconfigure(app);
+	case WINDOW_EVENT_CONFIGURE:
+		if(!gui_window_client_event_replaces_buffer(&app->window,event))return 0;
+		return settings_app_reconfigure(app);
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false,app->running=false;
 		settings_cancel_press(app);

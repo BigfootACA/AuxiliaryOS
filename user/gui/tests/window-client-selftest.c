@@ -274,7 +274,8 @@ static int mock_ioctl(
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
-						WINDOW_FEATURE_MANAGER_SNAPSHOT,
+						WINDOW_FEATURE_MANAGER_SNAPSHOT|
+						WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 				.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 				.width=1920,
@@ -722,6 +723,17 @@ static void test_events(gui_window_client*client){
 		.height=8,
 	};
 	struct window_event event;
+	check(!gui_window_client_event_replaces_buffer(client,NULL),
+		"window client rejects an absent configure event");
+	client->caps.features&=~WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
+	check(gui_window_client_event_replaces_buffer(client,&expected),
+		"window client conservatively remaps for a legacy kernel");
+	client->caps.features|=WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
+	check(!gui_window_client_event_replaces_buffer(client,&expected),
+		"window client preserves mappings for precise state-only configure events");
+	expected.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED;
+	check(gui_window_client_event_replaces_buffer(client,&expected),
+		"window client recognizes configure events that replace staging");
 	client->info_valid=true;
 	mock_event(&expected,7,true,false);
 	check(gui_window_client_next_event(client,&event)==1&&event.serial==9&&

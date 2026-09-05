@@ -87,7 +87,8 @@ static void mock_reset(void){
 	mock.caps=(struct window_ioctl_caps){
 		.version=WINDOW_ABI_VERSION,
 		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT,
+			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|
+			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 		.output_index=0,
 		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 		.width=MOCK_PIXEL_WIDTH,
@@ -879,6 +880,15 @@ static void test_runtime(void){
 		mock.pty_input_length==sizeof(expected_input)&&
 		!memcmp(mock.pty_input,expected_input,sizeof(expected_input)),
 		"targeted window key events translate to printable, control, and ANSI input");
+	{
+		struct window_event state_event={
+			.version=WINDOW_ABI_VERSION,
+			.type=WINDOW_EVENT_CONFIGURE,
+			.window_id=42,
+		};
+		check(terminal_app_handle_event(&app,&state_event)==0&&mock.unmaps==0&&mock.maps==1,
+			"state-only configure preserves the terminal canvas mapping");
+	}
 	mock.info.width+=app.font->advance;
 	mock.info.height+=(uint32_t)app.font->glyph_height+app.font->line_gap;
 	mock.info.stride=(uint64_t)mock.info.width*4;
@@ -888,6 +898,7 @@ static void test_runtime(void){
 	mock_queue_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.window_id=42,
 	});
 	check(terminal_app_step(&app,0)==1&&mock.unmaps==1&&mock.maps==2&&
@@ -910,6 +921,7 @@ static void test_render_resize_race(void){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.window_id=42,
 	};
 	unsigned presents;

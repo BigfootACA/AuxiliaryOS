@@ -115,7 +115,9 @@ int calculator_handle_event(calculator_app*app,const struct window_event*event){
 		calculator_cancel_press(app,true);
 	}
 	switch(event->type){
-	case WINDOW_EVENT_CONFIGURE:return calculator_app_reconfigure(app);
+	case WINDOW_EVENT_CONFIGURE:
+		if(!gui_window_client_event_replaces_buffer(&app->window,event))return 0;
+		return calculator_app_reconfigure(app);
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false;
 		app->running=false;

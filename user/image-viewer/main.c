@@ -263,6 +263,7 @@ int main(int argc,char**argv){
 			continue;
 		}
 		if(event.type==WINDOW_EVENT_CONFIGURE){
+			if(!gui_window_client_event_replaces_buffer(&client,&event))continue;
 			if(gui_window_client_remap(&client)<0||
 				image_viewer_canvas_init(&client,&canvas)<0){saved=errno;break;}
 		}

@@ -176,7 +176,9 @@ int terminal_app_handle_event(
 		app->pointer_buttons=0;
 	}
 	switch(event->type){
-	case WINDOW_EVENT_CONFIGURE:return terminal_app_configure_window(app,true);
+	case WINDOW_EVENT_CONFIGURE:
+		if(!gui_window_client_event_replaces_buffer(&app->window,event))return 0;
+		return terminal_app_configure_window(app,true);
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false,app->running=false;
 		terminal_app_keyboard_reset(app);

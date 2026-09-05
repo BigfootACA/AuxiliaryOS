@@ -334,11 +334,7 @@ void desktop_shell_display_close(desktop_shell_display*display){
 }
 
 static int desktop_shell_display_reconfigure(desktop_shell_display*display){
-	struct window_ioctl_info info;
-	bool remap;
-	if(gui_window_client_get_info(&display->client,&info)<0)return -1;
-	remap=gui_window_client_mapping_size(&display->client)!=(size_t)info.map_size;
-	if(remap&&gui_window_client_remap(&display->client)<0)return -1;
+	if(gui_window_client_remap(&display->client)<0)return -1;
 	if(desktop_shell_display_canvas(display)<0)return -1;
 	return gui_desktop_shell_configure(
 		&display->shell,display->canvas.width,display->canvas.height,
@@ -509,7 +505,8 @@ int desktop_shell_display_events(desktop_shell_display*display){
 			(void)gui_desktop_shell_clear_active_window(
 				&display->shell,WINDOW_UAPI_ID_AUTO
 			);
-		if(event.type==WINDOW_EVENT_CONFIGURE&&desktop_shell_display_reconfigure(display)<0)
+		if(gui_window_client_event_replaces_buffer(&display->client,&event)&&
+			desktop_shell_display_reconfigure(display)<0)
 			return -1;
 		if(gui_desktop_shell_handle_window_event(
 			&display->shell,&display->input,&event

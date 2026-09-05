@@ -291,7 +291,8 @@ static void calculator_test_window_reset(calculator_window_mock*mock){
 	mock->caps=(struct window_ioctl_caps){
 		.version=WINDOW_ABI_VERSION,
 		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE,
+			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|
+			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 		.output_index=0,
 		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 		.width=CALCULATOR_TEST_WIDTH,
@@ -486,6 +487,12 @@ static void calculator_test_events(void){
 		calculator_handle_event(&app,&event)==1&&app.model.display[0],
 		"evaluate from the keyboard"
 	);
+	event=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE};
+	calculator_test_check(
+		calculator_handle_event(&app,&event)==0&&calculator_test_mock.unmaps==0&&
+		calculator_test_mock.maps==1,
+		"state-only configure preserves the calculator canvas mapping"
+	);
 	calculator_test_mock.info.width=240;
 	calculator_test_mock.info.height=320;
 	calculator_test_mock.info.frame_width=242;
@@ -494,7 +501,11 @@ static void calculator_test_events(void){
 	calculator_test_mock.info.buffer_size=240*320*4;
 	calculator_test_mock.info.map_size=240*320*4;
 	calculator_test_mock.info.generation++;
-	event=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE};
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
+	};
 	calculator_test_check(
 		calculator_handle_event(&app,&event)==1&&calculator_test_mock.unmaps==1&&
 		calculator_test_mock.maps==2&&app.canvas.width==240&&app.canvas.height==320,

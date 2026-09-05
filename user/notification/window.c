@@ -349,6 +349,7 @@ int notification_output_handle(
 	}
 	switch(event->type){
 	case WINDOW_EVENT_CONFIGURE:
+		if(!gui_window_client_event_replaces_buffer(&output->window,event))return 0;
 		if(gui_window_client_remap(&output->window)<0||notification_canvas_setup(output)<0)return -1;
 		return notification_output_render(daemon,output);
 	case WINDOW_EVENT_DESTROYED:

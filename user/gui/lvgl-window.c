@@ -455,7 +455,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		window->pointer_active=false;
 		break;
 	case WINDOW_EVENT_CONFIGURE:
-		if((event->flags&WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED)&&
+		if(gui_window_client_event_replaces_buffer(&window->client,event)&&
 			aux_lv_reconfigure(window)<0)return -1;
 		break;
 	case WINDOW_EVENT_DESTROYED:

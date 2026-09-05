@@ -191,7 +191,8 @@ static int mock_ioctl(void*opaque,int fd,unsigned long action,void*value){
 		*(struct window_ioctl_caps*)value=(struct window_ioctl_caps){
 			.version=WINDOW_ABI_VERSION,
 			.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
-				WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE,
+				WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|
+				WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 			.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
 			.width=1024,
 			.height=768,
