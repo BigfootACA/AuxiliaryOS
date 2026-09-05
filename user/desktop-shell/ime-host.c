@@ -1,35 +1,25 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ime-host.h"
+#include"keyboard-grid.h"
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<string.h>
 
-static uint32_t shell_ime_char_to_key(char value){
-	if(value>='a'&&value<='z')return KEY_A+(uint32_t)(value-'a');
-	if(value>='A'&&value<='Z')return KEY_A+(uint32_t)(value-'A');
-	if(value>='1'&&value<='9')return KEY_1+(uint32_t)(value-'1');
-	if(value=='0')return KEY_0;
-	if(value==' ')return KEY_SPACE;
-	if(value=='.')return KEY_DOT;
-	if(value==',')return KEY_COMMA;
-	if(value=='-')return KEY_MINUS;
-	if(value=='=')return KEY_EQUAL;
-	if(value=='/')return KEY_SLASH;
-	if(value=='\n')return KEY_ENTER;
-	return 0;
-}
-
-static void shell_ime_send(shell_ime*ime,uint32_t keycode){
+static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 	if(!ime||!keycode)return;
+	if(shift)(void)gui_wm_client_inject_key(ime->socket_path,KEY_LEFTSHIFT,true);
 	(void)gui_wm_client_inject_key(ime->socket_path,keycode,true);
 	(void)gui_wm_client_inject_key(ime->socket_path,keycode,false);
+	if(shift)(void)gui_wm_client_inject_key(ime->socket_path,KEY_LEFTSHIFT,false);
 }
 
 static void shell_ime_keyboard_event(lv_event_t*event){
 	shell_ime*ime=lv_event_get_user_data(event);
+	uint32_t keycode;
+	bool shift;
 	uint16_t button;
 	const char*text;
 	lv_obj_t*keyboard;
@@ -38,18 +28,19 @@ static void shell_ime_keyboard_event(lv_event_t*event){
 	button=lv_keyboard_get_selected_btn(keyboard);
 	text=lv_keyboard_get_button_text(keyboard,button);
 	if(!text||!text[0])return;
+	lv_keyboard_def_event_cb(event);
 	if(!strcmp(text,LV_SYMBOL_BACKSPACE)||!strcmp(text,"Backspace"))
-		shell_ime_send(ime,KEY_BACKSPACE);
+		shell_ime_send(ime,KEY_BACKSPACE,false);
 	else if(!strcmp(text,LV_SYMBOL_NEW_LINE)||!strcmp(text,"Enter")||text[0]=='\n')
-		shell_ime_send(ime,KEY_ENTER);
-	else if(!strcmp(text,LV_SYMBOL_LEFT))shell_ime_send(ime,KEY_LEFT);
-	else if(!strcmp(text,LV_SYMBOL_RIGHT))shell_ime_send(ime,KEY_RIGHT);
-	else if(!strcmp(text,LV_SYMBOL_KEYBOARD)||!strcmp(text,"ABC")||!strcmp(text,"1#"))
+		shell_ime_send(ime,KEY_ENTER,false);
+	else if(!strcmp(text,LV_SYMBOL_LEFT))shell_ime_send(ime,KEY_LEFT,false);
+	else if(!strcmp(text,LV_SYMBOL_RIGHT))shell_ime_send(ime,KEY_RIGHT,false);
+	else if(!strcmp(text,LV_SYMBOL_KEYBOARD)||!strcmp(text,LV_SYMBOL_CLOSE)||
+		!strcmp(text,LV_SYMBOL_OK)||!strcmp(text,"ABC")||!strcmp(text,"abc")||
+		!strcmp(text,"1#"))
 		return;
-	else{
-		uint32_t key=shell_ime_char_to_key(text[0]);
-		if(key)shell_ime_send(ime,key);
-	}
+	else if(desktop_shell_keyboard_key_for_label(text,&keycode,&shift))
+		shell_ime_send(ime,keycode,shift);
 	if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
 }
 
@@ -57,7 +48,7 @@ static void shell_ime_control_event(lv_event_t*event){
 	shell_ime*ime=lv_event_get_user_data(event);
 	if(!ime||!ime->visible)return;
 	if(lv_event_get_code(event)==LV_EVENT_READY){
-		shell_ime_send(ime,KEY_ENTER);
+		shell_ime_send(ime,KEY_ENTER,false);
 		if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
 	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL)
 		(void)gui_wm_client_ime_hide(ime->socket_path);
@@ -97,6 +88,12 @@ int shell_ime_open(
 	lv_textarea_set_one_line(ime->textarea,true);
 	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
 	ime->keyboard=lv_keyboard_create(screen);
+	if(!lv_obj_remove_event_cb(ime->keyboard,lv_keyboard_def_event_cb)){
+		errno=EINVAL;
+		aux_lv_window_destroy(ime->window);
+		memset(ime,0,sizeof(*ime));
+		return -1;
+	}
 	lv_obj_set_size(
 		ime->keyboard,LV_PCT(100),(int32_t)(height-shell_prefs_scale(44,ime->dpi))
 	);

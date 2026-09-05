@@ -10,6 +10,7 @@
 #include"../launcher-page.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -1102,7 +1103,37 @@ static void test_desktop_shortcuts(void){
 }
 
 static void test_keyboard_grid(void){
+	struct key_case{
+		char value;
+		uint32_t keycode;
+		bool shift;
+	};
+	static const struct key_case key_cases[]={
+		{'a',KEY_A,false},{'b',KEY_B,false},{'l',KEY_L,false},
+		{'s',KEY_S,false},{'z',KEY_Z,false},{'Q',KEY_Q,true},
+		{'0',KEY_0,false},{'7',KEY_7,false},{'_',KEY_MINUS,true},
+		{':',KEY_SEMICOLON,true},{'?',KEY_SLASH,true},{'\\',KEY_BACKSLASH,false},
+	};
 	size_t selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	uint32_t keycode=0;
+	bool shift=false;
+	for(size_t index=0;index<sizeof(key_cases)/sizeof(key_cases[0]);index++){
+		const struct key_case*test=&key_cases[index];
+		check(
+			desktop_shell_keyboard_key_for_char(test->value,&keycode,&shift)&&
+			keycode==test->keycode&&shift==test->shift,
+			"on-screen keyboard maps ASCII labels to Linux evdev keycodes"
+		);
+	}
+	check(!desktop_shell_keyboard_key_for_char('\x01',&keycode,&shift),
+		"on-screen keyboard rejects unsupported control characters");
+	check(desktop_shell_keyboard_key_for_label("l",&keycode,&shift)&&
+		keycode==KEY_L&&!shift,
+		"on-screen keyboard accepts a single-character key label");
+	check(!desktop_shell_keyboard_key_for_label("1#",&keycode,&shift)&&
+		!desktop_shell_keyboard_key_for_label("ABC",&keycode,&shift)&&
+		!desktop_shell_keyboard_key_for_label("abc",&keycode,&shift),
+		"on-screen keyboard rejects layout selector labels");
 	selection=desktop_shell_keyboard_grid_move(
 		selection,10,3,DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
 		DESKTOP_SHELL_KEYBOARD_GRID_RIGHT
