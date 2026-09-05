@@ -425,31 +425,25 @@ static void wm_paint_chrome_icon(
 	}
 }
 
-static uint32_t wm_chrome_mix(uint32_t first,uint32_t second,uint32_t mix){
-	uint32_t inverse=255U-MIN(mix,255U);
-	uint32_t blue=((first&0xffU)*inverse+(second&0xffU)*mix+127U)>>8;
-	uint32_t green=(((first>>8)&0xffU)*inverse+((second>>8)&0xffU)*mix+127U)>>8;
-	uint32_t red=(((first>>16)&0xffU)*inverse+((second>>16)&0xffU)*mix+127U)>>8;
-	return 0xff000000U|(blue&0xffU)|((green&0xffU)<<8)|((red&0xffU)<<16);
-}
-
 static void wm_paint_chrome_button(
 	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,
-	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered
+	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered,
+	bool focused
 ){
 	uint32_t fill;
 	uint32_t edge;
 	if(close_button){
-		fill=pressed?0xffef5350U:hovered?0xffb84a52U:0xff2f3237U;
-		edge=pressed?0xffffa09dU:hovered?0xffdf7379U:0xff474b52U;
+		fill=pressed?0xffef5350U:hovered?0xffb84a52U:
+			focused?0xff2f3237U:0xff282b30U;
+		edge=pressed?0xffffa09dU:hovered?0xffdf7379U:fill;
 	}else{
-		fill=pressed?0xff2196f3U:hovered?0xff394552U:0xff2f3237U;
-		edge=pressed?0xff75baf5U:hovered?0xff68798aU:0xff474b52U;
+		fill=pressed?0xff2196f3U:hovered?0xff394552U:
+			focused?0xff2f3237U:0xff282b30U;
+		edge=pressed?0xff75baf5U:hovered?0xff68798aU:fill;
 	}
 	uint32_t icon=0xffd8dbe0U;
 	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,20,fill);
 	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,1,edge);
-	wm_fill_chrome_rect(pixels,stride,width,height,x,23,22,1,0xff15171aU);
 	wm_paint_chrome_icon(pixels,stride,width,height,x,kind,maximized,icon);
 }
 
@@ -481,8 +475,8 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	gui_window_client*client;
 	struct window_ioctl_info info;
 	uint32_t*pixels;
-	uint32_t chrome_top,chrome_bottom,highlight,edge;
-	size_t count,index,limit,title_length,stride;
+	uint32_t chrome_top,highlight,edge;
+	size_t count,limit,title_length,stride;
 	const lv_font_t*font;
 	lv_color_t white;
 	const char*title;
@@ -499,19 +493,14 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
 	count=(size_t)info.height*stride;
 	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome_top=frame->focused?0xff363a40U:0xff2f3237U;
-	chrome_bottom=chrome_top;
-	highlight=frame->focused?0xff4f8fbeU:0xff3d4248U;
-	edge=frame->focused?0xff5f9fc9U:0xff474b52U;
+	chrome_top=frame->focused?0xff2f3237U:0xff282b30U;
+	highlight=frame->focused?0xff2196f3U:0xff474b52U;
+	edge=0xff474b52U;
 	white=frame->focused?lv_color_hex(0xf0f2f4):lv_color_hex(0xb0b4ba);
-	for(index=0;index<info.height;index++){
-		uint32_t mix=info.height>1U?
-			(uint32_t)(((uint64_t)index*255U)/(info.height-1U)):0;
-		wm_fill_chrome_rect(
-			pixels,stride,info.width,info.height,0,(int32_t)index,
-			(int32_t)info.width,1,wm_chrome_mix(chrome_top,chrome_bottom,mix)
-		);
-	}
+	wm_fill_chrome_rect(
+		pixels,stride,info.width,info.height,0,0,
+		(int32_t)info.width,(int32_t)info.height,chrome_top
+	);
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,1,(int32_t)info.height,edge);
 	if(info.width>1)wm_fill_chrome_rect(
@@ -519,26 +508,23 @@ static int wm_present_frame_chrome(wm_frame*frame){
 		(int32_t)info.height,edge
 	);
 	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,0,1,(int32_t)info.width,1,edge
-	);
-	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,0,WM_TITLEBAR_HEIGHT-2,
-		(int32_t)info.width,2,0xff15171aU
+		pixels,stride,info.width,info.height,0,(int32_t)info.height-1,
+		(int32_t)info.width,1,edge
 	);
 	close_x=info.width>26U?(int32_t)info.width-26:0;
 	maximize_x=close_x>26?close_x-26:0;
 	minimize_x=maximize_x>26?maximize_x-26:0;
 	wm_paint_chrome_button(
 		pixels,stride,info.width,info.height,minimize_x,0,frame->maximized,false,
-		frame->pressed_button==1U,frame->hovered_button==1U
+		frame->pressed_button==1U,frame->hovered_button==1U,frame->focused
 	);
 	wm_paint_chrome_button(
 		pixels,stride,info.width,info.height,maximize_x,1,frame->maximized,false,
-		frame->pressed_button==2U,frame->hovered_button==2U
+		frame->pressed_button==2U,frame->hovered_button==2U,frame->focused
 	);
 	wm_paint_chrome_button(
 		pixels,stride,info.width,info.height,close_x,2,frame->maximized,true,
-		frame->pressed_button==3U,frame->hovered_button==3U
+		frame->pressed_button==3U,frame->hovered_button==3U,frame->focused
 	);
 	title=frame->title[0]?frame->title:"Window";
 	title_length=strlen(title);
@@ -634,10 +620,10 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
 	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
-	lv_obj_set_style_bg_color(bar,lv_color_hex(0x363a40),0);
+	lv_obj_set_style_bg_color(bar,lv_color_hex(0x2f3237),0);
 	lv_obj_set_style_border_width(bar,1,0);
 	lv_obj_set_style_border_color(bar,lv_color_hex(0x474b52),0);
-	lv_obj_set_style_radius(bar,3,0);
+	lv_obj_set_style_radius(bar,8,0);
 	lv_obj_set_style_pad_all(bar,4,0);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSING,frame);
@@ -652,6 +638,12 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	);
 	minimize_btn=lv_button_create(bar);
 	lv_obj_set_size(minimize_btn,22,20);
+	lv_obj_set_style_bg_color(minimize_btn,lv_color_hex(0x2f3237),0);
+	lv_obj_set_style_bg_opa(minimize_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(minimize_btn,0,0);
+	lv_obj_set_style_radius(minimize_btn,8,0);
+	lv_obj_set_style_shadow_width(minimize_btn,0,0);
+	lv_obj_set_style_pad_all(minimize_btn,0,0);
 	lv_obj_remove_flag(minimize_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
 	lv_obj_align(minimize_btn,LV_ALIGN_RIGHT_MID,-52,0);
 	lv_obj_add_event_cb(minimize_btn,wm_minimize_clicked,LV_EVENT_CLICKED,frame);
@@ -665,6 +657,12 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_center(minimize_label);
 	maximize_btn=lv_button_create(bar);
 	lv_obj_set_size(maximize_btn,22,20);
+	lv_obj_set_style_bg_color(maximize_btn,lv_color_hex(0x2f3237),0);
+	lv_obj_set_style_bg_opa(maximize_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(maximize_btn,0,0);
+	lv_obj_set_style_radius(maximize_btn,8,0);
+	lv_obj_set_style_shadow_width(maximize_btn,0,0);
+	lv_obj_set_style_pad_all(maximize_btn,0,0);
 	lv_obj_remove_flag(maximize_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
 	lv_obj_align(maximize_btn,LV_ALIGN_RIGHT_MID,-26,0);
 	lv_obj_add_event_cb(maximize_btn,wm_maximize_clicked,LV_EVENT_CLICKED,frame);
@@ -678,6 +676,12 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_center(maximize_label);
 	close_btn=lv_button_create(bar);
 	lv_obj_set_size(close_btn,22,20);
+	lv_obj_set_style_bg_color(close_btn,lv_color_hex(0x2f3237),0);
+	lv_obj_set_style_bg_opa(close_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(close_btn,0,0);
+	lv_obj_set_style_radius(close_btn,8,0);
+	lv_obj_set_style_shadow_width(close_btn,0,0);
+	lv_obj_set_style_pad_all(close_btn,0,0);
 	lv_obj_remove_flag(close_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
 	lv_obj_align(close_btn,LV_ALIGN_RIGHT_MID,0,0);
 	lv_obj_add_event_cb(close_btn,wm_close_clicked,LV_EVENT_CLICKED,frame);
