@@ -54,6 +54,8 @@ typedef struct window_staging{
 	color_format format;
 }window_staging;
 
+#define WINDOW_FILE_CREATE_RETRY_LIMIT 250U
+
 static int window_uapi_copy_from(
 	mm_struct*mm,void*dst,uint64_t address,size_t size
 ){
@@ -211,7 +213,22 @@ static void window_file_install_staging(window_file*opened,const window_staging*
 	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
 }
 
-static int window_file_create(
+int window_file_create_retry(
+	window_desktop*desktop,const window_config*config,window**result,
+	unsigned retry_limit
+){
+	unsigned retries=0;
+	int r,sleep_result;
+	do{
+		r=window_create_on_desktop(desktop,config,result);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=retry_limit)break;
+		if((sleep_result=task_msleep_interruptible(1))!=0)return sleep_result;
+		retries++;
+	}while(r==EBUSY);
+	return r;
+}
+
+int window_file_create(
 	window_file*opened,struct window_ioctl_create*request
 ){
 	window_config config;
@@ -245,7 +262,9 @@ static int window_file_create(
 		window_desktop_put(desktop);
 		return r;
 	}
-	r=window_create_on_desktop(desktop,&config,&win);
+	r=window_file_create_retry(
+		desktop,&config,&win,WINDOW_FILE_CREATE_RETRY_LIMIT
+	);
 	window_desktop_put(desktop);
 	if(r){
 		vfree(staging.buffer);

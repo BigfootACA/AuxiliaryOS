@@ -9,3 +9,4 @@ target-kernel-tests-video += $(O)/kernel/tests/video/window-desktop-enumeration-
 target-kernel-tests-video += $(O)/kernel/tests/video/display-overlay-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-desktop-present-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-order-lifetime-selftest.c.o
+target-kernel-tests-video += $(O)/kernel/tests/video/window-create-retry-selftest.c.o

@@ -107,6 +107,13 @@ extern void window_file_unbind_surface(window_file*opened);
 extern int window_file_queue_configure(
 	window_file*opened,uint64_t cookie,uint32_t flags
 );
+extern int window_file_create_retry(
+	window_desktop*desktop,const window_config*config,window**result,
+	unsigned retry_limit
+);
+extern int window_file_create(
+	window_file*opened,struct window_ioctl_create*request
+);
 extern int window_file_resize(window_file*opened,struct window_ioctl_resize*request);
 extern void window_device_seat_event(
 	window_seat*seat,const window_seat_event*event,void*data
