@@ -151,23 +151,20 @@ void test_window_device_input(void){
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN;
 	window_device_seat_event(NULL,&source,&windowdev);
-	newest=(other->event_tail+other->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(
 		target->event_count==1&&target->events[target->event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
-		other->event_count==2&&other->events[other->event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
+		other->event_count==1&&other->events[other->event_tail].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
 		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
-		other->events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
-		windowdev.manager_generation==8&&other->events[newest].manager.generation==8,
-		"keyboard focus-in updates the manager generation and publishes the focused scene state"
+		windowdev.manager_generation==7,
+		"keyboard focus-in reaches both the focused window and manager global-input stream"
 	);
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT;
 	window_device_seat_event(NULL,&source,&windowdev);
-	newest=(other->event_tail+other->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(
 		target->event_count==2&&target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&
-		other->event_count==4&&other->events[newest].type==WINDOW_EVENT_MANAGER_CHANGED&&
-		windowdev.manager_generation==9&&other->events[newest].manager.generation==9,
-		"keyboard focus-out invalidates manager snapshots in the same event transaction"
+		other->event_count==2&&other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&
+		windowdev.manager_generation==7,
+		"keyboard focus-out reaches the manager without creating a redundant scene event"
 	);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
