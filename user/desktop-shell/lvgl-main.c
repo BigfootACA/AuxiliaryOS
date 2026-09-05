@@ -471,17 +471,36 @@ static void shell_fill_rect(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
 	int32_t x,int32_t y,int32_t width,int32_t height,uint32_t pixel
 ){
-	int32_t row,col;
+	int64_t left,top,right,bottom,row,col;
 	if(!fb||width<=0||height<=0||!fb_w||!fb_h||fb_stride<fb_w)return;
-	for(row=0;row<height;row++){
-		int32_t py=y+row;
-		if(py<0||(uint32_t)py>=fb_h)continue;
-		for(col=0;col<width;col++){
-			int32_t px=x+col;
-			if(px<0||(uint32_t)px>=fb_w)continue;
-			fb[(size_t)(uint32_t)py*fb_stride+(uint32_t)px]=pixel;
-		}
+	left=x,top=y;
+	right=left+(int64_t)width;
+	bottom=top+(int64_t)height;
+	if(left<0)left=0;
+	if(top<0)top=0;
+	if(right>(int64_t)fb_w)right=fb_w;
+	if(bottom>(int64_t)fb_h)bottom=fb_h;
+	if(right<=left||bottom<=top)return;
+	for(row=top;row<bottom;row++){
+		uint32_t*destination=fb+(size_t)row*fb_stride+(size_t)left;
+		for(col=left;col<right;col++)*destination++=pixel;
 	}
+}
+
+static void shell_fill_span(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,size_t fb_stride,
+	int64_t x,int64_t y,int64_t width,uint32_t pixel
+){
+	int64_t left=x,right;
+	uint32_t*destination;
+	if(!fb||width<=0||y<0||y>=(int64_t)fb_h||!fb_w||!fb_h||fb_stride<fb_w)
+		return;
+	right=x+width;
+	if(left<0)left=0;
+	if(right>(int64_t)fb_w)right=fb_w;
+	if(right<=left)return;
+	destination=fb+(size_t)y*fb_stride+(size_t)left;
+	for(;left<right;left++)*destination++=pixel;
 }
 
 static bool shell_round_inside(
@@ -502,12 +521,31 @@ static void shell_fill_round_rect(
 	int32_t x,int32_t y,int32_t width,int32_t height,
 	int32_t radius,uint32_t pixel
 ){
+	int32_t row,first,last;
 	if(!fb||width<=0||height<=0)return;
 	radius=MIN(radius,MIN(width,height)/2);
 	if(radius<=0){shell_fill_rect(fb,fb_w,fb_h,fb_stride,x,y,width,height,pixel);return;}
-	for(int32_t row=0;row<height;row++)for(int32_t col=0;col<width;col++)
-		if(shell_round_inside(col,row,width,height,radius))
-			shell_fill_rect(fb,fb_w,fb_h,fb_stride,x+col,y+row,1,1,pixel);
+	for(row=0;row<height;row++){
+		if(row>=radius&&row<height-radius){
+			shell_fill_span(
+				fb,fb_w,fb_h,fb_stride,(int64_t)x,(int64_t)y+row,width,pixel
+			);
+			continue;
+		}
+		first=0;
+		while(first<width&&!shell_round_inside(
+			first,row,width,height,radius
+		))first++;
+		if(first>=width)continue;
+		last=width-1;
+		while(last>first&&!shell_round_inside(
+			last,row,width,height,radius
+		))last--;
+		shell_fill_span(
+			fb,fb_w,fb_h,fb_stride,(int64_t)x+first,(int64_t)y+row,
+			(int64_t)last-first+1,pixel
+		);
+	}
 }
 
 static void shell_stroke_round_rect(
