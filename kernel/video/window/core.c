@@ -32,6 +32,8 @@
 #include"seat-private.h"
 #include"window-private.h"
 
+#define WINDOW_FLUSH_RETRY_LIMIT 250U
+
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
 
@@ -591,7 +593,7 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 	if(!scr)RET(ENODEV);
 	do{
 		r=screen_refresh_replace(scr,mapped);
-		if(r==EBUSY&&sched_is_enabled()&&spins<40U){
+		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_FLUSH_RETRY_LIMIT){
 			task_msleep(1);
 			spins++;
 		}else break;
