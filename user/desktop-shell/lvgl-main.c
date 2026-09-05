@@ -973,6 +973,27 @@ static int shell_present_launcher(aux_lv_window*window){
 	return shell_publish_accessibility(&shell_main);
 }
 
+static int shell_present_desktop_clock(shell_state*state){
+	gui_rect damage;
+	lv_area_t area;
+	lv_obj_t*target;
+	if(!state||!state->window||!state->clock_label){errno=EINVAL;return -1;}
+	lv_label_set_text(state->clock_label,shell_clock_text);
+	target=state->desktop_clock_box?state->desktop_clock_box:state->clock_label;
+	lv_obj_update_layout(target);
+	lv_obj_get_coords(target,&area);
+	if(area.x2<area.x1||area.y2<area.y1){errno=EINVAL;return -1;}
+	damage=(gui_rect){
+		.x=area.x1,
+		.y=area.y1,
+		.width=(uint32_t)(area.x2-area.x1+1),
+		.height=(uint32_t)(area.y2-area.y1+1),
+	};
+	if(aux_lv_window_refresh_rect(state->window,&damage)<0)return -1;
+	memcpy(shell_clock_shown,shell_clock_text,sizeof(shell_clock_shown));
+	return shell_publish_accessibility(state);
+}
+
 static void shell_stock_refresh(aux_lv_window*window){
 	lv_obj_t*screen=window?(lv_obj_t*)aux_lv_window_screen(window):NULL;
 	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
@@ -5285,8 +5306,10 @@ int main(int argc,char**argv){
 			}else{
 				(void)shell_refresh_tasks(&shell_main);
 				shell_refresh_clock_text();
-				if(shell_chrome_dirty||strcmp(shell_clock_shown,shell_clock_text)!=0)
+				if(shell_chrome_dirty)
 					(void)shell_present_desktop_chrome(false);
+				else if(strcmp(shell_clock_shown,shell_clock_text)!=0)
+					(void)shell_present_desktop_clock(&shell_main);
 			}
 			last_refresh=ms;
 		}

@@ -662,6 +662,30 @@ void*aux_lv_window_screen(aux_lv_window*window){
 	return window&&window->display?lv_display_get_screen_active(window->display):NULL;
 }
 
+int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
+	gui_rect bounds,clipped;
+	lv_obj_t*screen;
+	lv_area_t area;
+	bool invalidation_enabled;
+	if(!window||!window->alive||!window->display||!rect){errno=EINVAL;return -1;}
+	bounds=(gui_rect){0,0,window->width,window->height};
+	if(!gui_rect_intersect(&bounds,rect,&clipped))return 0;
+	screen=lv_display_get_screen_active(window->display);
+	if(!screen){errno=EINVAL;return -1;}
+	area=(lv_area_t){
+		.x1=clipped.x,
+		.y1=clipped.y,
+		.x2=clipped.x+(int32_t)clipped.width-1,
+		.y2=clipped.y+(int32_t)clipped.height-1,
+	};
+	invalidation_enabled=lv_display_is_invalidation_enabled(window->display);
+	if(!invalidation_enabled)lv_display_enable_invalidation(window->display,true);
+	lv_obj_invalidate_area(screen,&area);
+	lv_refr_now(window->display);
+	if(!invalidation_enabled)lv_display_enable_invalidation(window->display,false);
+	return aux_lv_window_present(window);
+}
+
 int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}

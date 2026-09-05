@@ -54,6 +54,7 @@ extern int aux_lv_window_dispatch(aux_lv_window*window);
 extern int aux_lv_window_dispatch_input(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
+extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);
 extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
