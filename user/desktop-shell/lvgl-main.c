@@ -2390,8 +2390,22 @@ static lv_obj_t*shell_create_launcher_page_button(
 	lv_obj_t*button=lv_button_create(parent);
 	lv_obj_t*icon=lv_label_create(button);
 	lv_obj_set_size(button,(int32_t)extent,(int32_t)extent);
+	lv_obj_set_style_bg_color(button,shell_main.theme.surface_alt,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_70,0);
+	lv_obj_set_style_bg_color(
+		button,lv_color_lighten(shell_main.theme.surface_alt,LV_OPA_10),
+		LV_STATE_HOVERED
+	);
+	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(button,shell_main.theme.accent,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_radius(button,6,0);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_text_color(button,shell_main.theme.foreground,0);
 	shell_harden_chrome(button);
 	lv_label_set_text(icon,symbol);
+	lv_obj_set_style_text_color(icon,shell_main.theme.foreground,0);
 	lv_obj_center(icon);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,NULL);
 	if(!enabled)lv_obj_add_state(button,LV_STATE_DISABLED);
@@ -3091,6 +3105,17 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	lv_textarea_set_placeholder_text(search,gui_i18n_tr("Search applications"));
 	if(state->search_query_length)
 		lv_textarea_set_text(search,desktop_shell_search_query_text(state->search_query));
+	lv_obj_set_style_bg_color(search,state->theme.surface_alt,0);
+	lv_obj_set_style_bg_opa(search,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(search,state->theme.border,0);
+	lv_obj_set_style_border_color(search,state->theme.accent,LV_STATE_FOCUSED);
+	lv_obj_set_style_border_width(search,1,0);
+	lv_obj_set_style_radius(search,6,0);
+	lv_obj_set_style_shadow_width(search,0,0);
+	lv_obj_set_style_text_color(search,state->theme.foreground,0);
+	lv_obj_set_style_text_color(
+		search,state->theme.muted,LV_PART_TEXTAREA_PLACEHOLDER
+	);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
 	lv_obj_add_event_cb(search,shell_search_changed,LV_EVENT_VALUE_CHANGED,NULL);
@@ -3111,6 +3136,25 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		if(!button)continue;
 		lv_obj_set_pos(button,x,y);
 		lv_obj_set_size(button,(int32_t)cell,(int32_t)tile_h);
+		lv_obj_set_style_bg_color(button,state->theme.surface_alt,0);
+		lv_obj_set_style_bg_opa(button,LV_OPA_50,0);
+		lv_obj_set_style_bg_color(
+			button,lv_color_lighten(state->theme.surface_alt,LV_OPA_10),
+			LV_STATE_HOVERED
+		);
+		lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
+		lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
+		lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
+		lv_obj_set_style_bg_color(
+			button,lv_color_lighten(state->theme.surface_alt,LV_OPA_10),
+			LV_STATE_FOCUS_KEY
+		);
+		lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_FOCUS_KEY);
+		lv_obj_set_style_border_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
+		lv_obj_set_style_border_width(button,1,LV_STATE_FOCUS_KEY);
+		lv_obj_set_style_radius(button,6,0);
+		lv_obj_set_style_shadow_width(button,0,0);
+		lv_obj_set_style_outline_width(button,0,LV_STATE_FOCUS_KEY);
 		shell_harden_chrome(button);
 		if(icon&&lv_obj_get_child_count(button)>1U){
 			lv_obj_t*image=lv_obj_get_child(button,0);
@@ -3119,11 +3163,17 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 				(int32_t)SHELL_LAUNCHER_ICON_SIZE
 			);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
+			lv_obj_set_style_bg_color(
+				image,shell_app_color(app->program,state->theme.accent),0
+			);
+			lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
+			lv_obj_set_style_radius(image,6,0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 		}
 		label=lv_obj_get_child(button,icon?1U:0U);
 		if(label){
 			lv_obj_set_style_text_font(label,aux_lv_font_normal(),0);
+			lv_obj_set_style_text_color(label,state->theme.foreground,0);
 			lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		}
 		if(app_index==shell_launcher_selected_app(state))
