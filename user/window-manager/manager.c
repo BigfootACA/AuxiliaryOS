@@ -1172,7 +1172,8 @@ static int wm_ipc_open(wm_state*state){
 	return 0;
 }
 
-#define WM_IPC_WRITE_TIMEOUT_MS 250
+/* Keep a blocked IPC peer from delaying more than one desktop frame. */
+#define WM_IPC_WRITE_TIMEOUT_MS 8
 
 static int wm_ipc_write_all(int fd,const void*buffer,size_t size){
 	const unsigned char*bytes=buffer;
