@@ -11,6 +11,7 @@ static void window_device_test_file_init(
 	opened->device=windowdev;
 	opened->window_id=id;
 	opened->has_window=true;
+	opened->listed=true;
 	spinlock_init(&opened->event_lock);
 	spinlock_init(&opened->mapping_lock);
 	opened->event_wait=wait_queue_initiator("window-device-test");
