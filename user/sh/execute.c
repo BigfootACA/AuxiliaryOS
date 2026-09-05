@@ -163,6 +163,7 @@ static int run_pipeline(node*command,bool background){
 		}
 	}
 	if(background){
+		sh_last_background_pid=last;
 		if(!sh_in_subshell)sh_add_job(pgid,last,"pipeline",false);
 		free(children);
 		return 0;
@@ -190,6 +191,7 @@ static int run_background(node*command){
 		exit(sh_execute(command->a,true));
 	}
 	if(pid<0)return 1;
+	sh_last_background_pid=pid;
 	if(!sh_in_subshell){
 		setpgid(pid,pid);
 		sh_add_job(pid,pid,"background",false);

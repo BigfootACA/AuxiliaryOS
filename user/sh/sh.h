@@ -114,6 +114,7 @@ extern variable sh_vars[SH_MAX_VARS];
 extern size_t sh_var_count;
 extern int sh_last_status;
 extern pid_t sh_pid;
+extern pid_t sh_last_background_pid;
 extern pid_t sh_pgid;
 extern bool sh_interactive;
 extern struct termios sh_termios;

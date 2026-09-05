@@ -10,6 +10,7 @@ variable sh_vars[SH_MAX_VARS];
 size_t sh_var_count;
 int sh_last_status;
 pid_t sh_pid;
+pid_t sh_last_background_pid;
 pid_t sh_pgid;
 bool sh_interactive;
 struct termios sh_termios;

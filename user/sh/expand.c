@@ -51,6 +51,7 @@ static bool name_char(char c){
 static bool append_braced_special(output*out,const char*expression){
 	if(!strcmp(expression,"?"))append_number(out,sh_last_status);
 	else if(!strcmp(expression,"$"))append_number(out,sh_pid);
+	else if(!strcmp(expression,"!"))append_number(out,sh_last_background_pid);
 	else if(!strcmp(expression,"#"))append_number(out,sh_argc);
 	else if(expression[0]>='0'&&expression[0]<='9'&&!expression[1]){
 		const char*value=positional(expression[0]-'0');
@@ -114,6 +115,7 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 	}
 	if(c=='?')append_number(out,sh_last_status);
 	else if(c=='$')append_number(out,sh_pid);
+	else if(c=='!')append_number(out,sh_last_background_pid);
 	else if(c=='#')append_number(out,sh_argc);
 	else if(c>='0'&&c<='9'){
 		const char*value=positional(c-'0');
