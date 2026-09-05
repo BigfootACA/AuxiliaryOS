@@ -415,7 +415,6 @@ int window_seat_set_keyboard_focus(window_seat*seat,window*win){
 	if(unlikely(!compositor))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
-	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
 	else{
 		window_seat_validate_targets_locked(seat,NULL,NULL,&batch);
 		if(win){

@@ -251,6 +251,32 @@ void test_window_seat_routing(void){
 		"releasing the final button ends the grab and retargets pointer focus"
 	);
 	window_seat_test_reset(&routed);
+	spinlock_lock(&compositor->lock);
+	compositor->updating=true;
+	spinlock_unlock(&compositor->lock);
+	check(
+		window_seat_set_keyboard_focus(seat,bottom)==0&&routed.count==2&&
+		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed.events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==601,
+		"explicit keyboard focus remains available during a compositor update"
+	);
+	spinlock_lock(&compositor->lock);
+	compositor->updating=false;
+	compositor->committing=true;
+	spinlock_unlock(&compositor->lock);
+	window_seat_test_reset(&routed);
+	check(
+		window_seat_set_keyboard_focus(seat,top)==0&&routed.count==2&&
+		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed.events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602,
+		"explicit keyboard focus remains available during a compositor commit"
+	);
+	spinlock_lock(&compositor->lock);
+	compositor->committing=false;
+	spinlock_unlock(&compositor->lock);
+	window_seat_test_reset(&routed);
 	check(
 		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
 		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
