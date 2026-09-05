@@ -83,6 +83,7 @@ struct wm_frame{
 	int64_t drag_origin_y;
 	uint64_t last_title_click_ms;
 	bool alive;
+	bool input_ready;
 };
 
 struct wm_ipc_client{

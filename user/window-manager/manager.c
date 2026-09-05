@@ -1670,6 +1670,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
+	size_t frame_poll_index;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
 	if(state->ipc_count>SIZE_MAX-2U||
@@ -1701,8 +1702,26 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	for(size_t index=0;index<state->ipc_count;index++)
 		fds[count++]=(struct pollfd){.fd=state->ipc_clients[index].fd,.events=POLLIN};
 	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
+	if(ready<0){
+		free(fds);
+		return -1;
+	}
+	/*
+	 * Preserve readiness before manager events can destroy or replace a
+	 * frame.  The frame object is only read again through the live array
+	 * below, so a replacement never inherits the old window's poll result.
+	 */
+	frame_poll_index=1U+(state->listen_fd>=0?1U:0U);
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		if(!frame)continue;
+		frame->input_ready=false;
+		if(!frame->alive||!frame->window)continue;
+		if(fds[frame_poll_index].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL))
+			frame->input_ready=true;
+		frame_poll_index++;
+	}
 	free(fds);
-	if(ready<0)return -1;
 	if(state->listen_fd>=0&&wm_ipc_accept(state)<0)return -1;
 	{
 		unsigned drained=0;
@@ -1739,7 +1758,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->window)continue;
-		(void)aux_lv_window_dispatch_input(frame->window);
+		if(frame->input_ready)(void)aux_lv_window_dispatch_input(frame->window);
 		if(frame->chrome_pending)(void)wm_flush_frame_chrome(frame);
 	}
 	if(timeout_ms!=0){
