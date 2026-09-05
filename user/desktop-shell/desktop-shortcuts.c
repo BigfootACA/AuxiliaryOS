@@ -73,7 +73,7 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 	)){
 		uint32_t dock_width;
 		layout.tile_width=88U;
-		layout.tile_height=88U;
+		layout.tile_height=96U;
 		layout.horizontal_gap=8U;
 		layout.vertical_gap=8U;
 		layout.columns=(uint32_t)count;
