@@ -3565,6 +3565,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	if(!dock){lv_obj_delete(workspace);return 0;}
 	state->desktop_dock=dock;
 	if(compact){
+		int32_t border=lv_obj_get_style_border_width(dock,0);
 		uint64_t dock_width=(uint64_t)layout.columns*layout.tile_width+
 			(uint64_t)(layout.columns-1U)*layout.horizontal_gap+
 			(uint64_t)SHELL_DOCK_PADDING_X*2U;
@@ -3572,6 +3573,10 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 			SHELL_DOCK_PADDING_X;
 		int64_t dock_y=(int64_t)layout.grid_y-layout.workspace.y-
 			SHELL_DOCK_PADDING_Y;
+		if(border<0)border=0;
+		dock_width+=(uint64_t)(uint32_t)border*2U;
+		dock_x-=border;
+		dock_y-=border;
 		if(dock_width>INT32_MAX||dock_x<INT32_MIN||dock_x>INT32_MAX||
 			dock_y<INT32_MIN||dock_y>INT32_MAX){
 			lv_obj_delete(workspace);
@@ -3582,7 +3587,8 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_pos(dock,(int32_t)dock_x,(int32_t)dock_y);
 		lv_obj_set_size(
 			dock,(int32_t)dock_width,
-			(int32_t)(layout.tile_height+SHELL_DOCK_PADDING_Y*2U)
+			(int32_t)(layout.tile_height+SHELL_DOCK_PADDING_Y*2U+
+				(uint32_t)border*2U)
 		);
 		lv_obj_set_style_pad_top(dock,(int32_t)SHELL_DOCK_PADDING_Y,0);
 		lv_obj_set_style_pad_bottom(dock,(int32_t)SHELL_DOCK_PADDING_Y,0);
