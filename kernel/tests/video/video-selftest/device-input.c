@@ -183,6 +183,19 @@ void test_window_device_input(void){
 		other->events[other->event_tail].input.input_value==1,
 		"keyboard keys reach both the focused window and the manager global-input stream"
 	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.has_target=false;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==0&&other->event_count==1&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		!(other->events[other->event_tail].flags&WINDOW_EVENT_HAS_TARGET)&&
+		other->events[other->event_tail].type==WINDOW_EVENT_KEYBOARD_KEY&&
+		other->events[other->event_tail].input.input_code==KEY_A,
+		"unfocused keyboard keys reach only the manager global-input stream"
+	);
+	source.has_target=true;
 	windowdev.manager=NULL;
 	other->manager=false;
 	target->event_tail=target->event_count=0;

@@ -545,9 +545,9 @@ static void window_seat_keyboard_key_locked(
 	const input_event_data*input,window_seat_batch*batch
 ){
 	window_seat_event event;
-	if(!seat->keyboard_focus_valid)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,source,input);
-	window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
+	if(seat->keyboard_focus_valid)
+		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
 	(void)window_seat_batch_add(batch,&event);
 }
 

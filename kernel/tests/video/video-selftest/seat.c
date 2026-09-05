@@ -353,9 +353,10 @@ void test_window_seat_routing(void){
 		window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_focus_id==WINDOW_SEAT_TARGET_NONE&&
 		window_seat_test_input(seat,&keyboard,&routed,EV_KEY,KEY_A,0)==0&&
-		routed.count==2&&
+		routed.count==3&&routed.events[2].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
+		!routed.events[2].has_target&&routed.events[2].input.code==KEY_A&&
 		window_set_visible(bottom,true)==0,
-		"hidden windows lose keyboard and pointer targets before the mutator returns"
+		"hidden windows lose input targets while unfocused keyboard events remain available to the manager"
 	);
 	window_seat_test_reset(&routed);
 	routed.reenter_on_event=true;
