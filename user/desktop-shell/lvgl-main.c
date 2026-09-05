@@ -1219,6 +1219,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	size_t stride;
 	gui_rect damage;
 	gui_rect session;
+	lv_color_t panel_top,panel_bottom;
 	bool redraw_workspace;
 	if(!shell_main.window)return 0;
 	client=aux_lv_window_client(shell_main.window);
@@ -1241,10 +1242,17 @@ static int shell_present_desktop_chrome(bool include_brand){
 		);
 	}
 	shell_desktop_tabs_follow_active(info.width);
-	shell_fill_rect(
-		pixels,info.width,info.height,stride,0,0,(int32_t)info.width,(int32_t)panel,
-		shell_color_bgra(shell_main.theme.surface)
-	);
+	panel_top=lv_color_lighten(shell_main.theme.surface,LV_OPA_10);
+	panel_bottom=lv_color_darken(shell_main.theme.surface,LV_OPA_20);
+	for(uint32_t row=0;row<panel;row++){
+		uint32_t mix=panel>1U?
+			(uint32_t)(((uint64_t)row*255U)/(panel-1U)):0;
+		shell_fill_rect(
+			pixels,info.width,info.height,stride,0,(int32_t)row,
+			(int32_t)info.width,1,
+			shell_color_bgra(lv_color_mix(panel_top,panel_bottom,(uint8_t)mix))
+		);
+	}
 	shell_fill_rect(
 		pixels,info.width,info.height,stride,0,0,(int32_t)info.width,2,0xff5d7594U
 	);

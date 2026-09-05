@@ -420,6 +420,14 @@ static void wm_paint_chrome_icon(
 	}
 }
 
+static uint32_t wm_chrome_mix(uint32_t first,uint32_t second,uint32_t mix){
+	uint32_t inverse=255U-MIN(mix,255U);
+	uint32_t blue=((first&0xffU)*inverse+(second&0xffU)*mix+127U)>>8;
+	uint32_t green=(((first>>8)&0xffU)*inverse+((second>>8)&0xffU)*mix+127U)>>8;
+	uint32_t red=(((first>>16)&0xffU)*inverse+((second>>16)&0xffU)*mix+127U)>>8;
+	return 0xff000000U|(blue&0xffU)|((green&0xffU)<<8)|((red&0xffU)<<16);
+}
+
 static void wm_paint_chrome_button(
 	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,
 	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered
@@ -468,7 +476,7 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	gui_window_client*client;
 	struct window_ioctl_info info;
 	uint32_t*pixels;
-	uint32_t chrome,highlight,edge;
+	uint32_t chrome_top,chrome_bottom,highlight,edge;
 	size_t count,index,limit,title_length,stride;
 	const lv_font_t*font;
 	lv_color_t white;
@@ -486,11 +494,19 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
 	count=(size_t)info.height*stride;
 	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome=frame->focused?0xff26363aU:0xff252c31U;
+	chrome_top=frame->focused?0xff31565aU:0xff354052U;
+	chrome_bottom=frame->focused?0xff1d2a2fU:0xff20262fU;
 	highlight=frame->focused?0xff36b6a5U:0xff66757aU;
 	edge=frame->focused?0xff83d6c8U:0xff87959aU;
 	white=frame->focused?lv_color_hex(0xffffff):lv_color_hex(0xd6dee9);
-	for(index=0;index<count;index++)pixels[index]=chrome;
+	for(index=0;index<info.height;index++){
+		uint32_t mix=info.height>1U?
+			(uint32_t)(((uint64_t)index*255U)/(info.height-1U)):0;
+		wm_fill_chrome_rect(
+			pixels,stride,info.width,info.height,0,(int32_t)index,
+			(int32_t)info.width,1,wm_chrome_mix(chrome_top,chrome_bottom,mix)
+		);
+	}
 	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,2,highlight);
 	wm_fill_chrome_rect(
 		pixels,stride,info.width,info.height,2,3,2,
