@@ -410,6 +410,66 @@ out:
 	return r;
 }
 
+static int window_surface_recolor_locked(window*win,color border_color){
+	window_surface_layout layout;
+	screen*layer_screen;
+	area frame;
+	uintn_t flags,layer_flags;
+	int r=0;
+	if(win->border_color.value==border_color.value)RET(0);
+	CHKRET(window_surface_calculate(
+		win->content.width,win->content.height,win->border_width,
+		win->content.format,&layout
+	));
+	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
+	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
+	if(unlikely(layer_screen->changing||layer_screen->flushing))r=EBUSY;
+	else if(unlikely(
+		layer_screen->buffer!=win->buffer||
+		layer_screen->buffer_size!=win->buffer_size||
+		layer_screen->width!=layout.width||layer_screen->height!=layout.height||
+		layer_screen->stride!=layout.stride||layer_screen->format!=win->content.format
+	))r=EFAULT;
+	else layer_screen->changing=true;
+	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
+	if(r)goto out;
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
+	else win->content.changing=true;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+	if(r)goto release_layer;
+	r=window_surface_draw_border(
+		win->buffer,&layout,win->border_width,
+		win->content.format,border_color
+	);
+	flags=spinlock_lock_irqsave(&win->content.lock);
+	if(!r)win->border_color=border_color;
+	win->content.changing=false;
+	spinlock_unlock_irqrestore(&win->content.lock,flags);
+release_layer:
+	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
+	if(!r){
+		frame=(area){{0,0},{layout.width,layout.height}};
+		r=screen_mark_dirty_locked(layer_screen,&frame);
+	}
+	layer_screen->changing=false;
+	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
+out:
+	display_put_screen(layer_screen);
+	return r;
+}
+
+static int window_surface_update_locked(
+	window*win,size_t width,size_t height,size_t border,
+	color border_color
+){
+	if(
+		width==win->content.width&&height==win->content.height&&
+		border==win->border_width
+	)return window_surface_recolor_locked(win,border_color);
+	return window_surface_replace_locked(win,width,height,border,border_color);
+}
+
 static int window_surface_replace_retry(
 	window*win,size_t width,size_t height,size_t border,color border_color
 ){
@@ -425,7 +485,7 @@ static int window_surface_replace_retry(
 			r=window_layer_mapped_area(win,&old_area);
 			if(r==ERANGE)r=0;
 			else if(!r)have_old=true;
-			if(!r)r=window_surface_replace_locked(
+			if(!r)r=window_surface_update_locked(
 				win,width,height,border,border_color
 			);
 			if(r)window_end_update(compositor);

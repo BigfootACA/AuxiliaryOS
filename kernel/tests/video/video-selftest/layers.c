@@ -487,8 +487,12 @@ void test_window_compositor(void){
 void test_window_borders(void){
 	uint8_t output[400]={0};
 	uint8_t upload[24]={0};
+	uint8_t preserved[18];
 	uint8_t*pixel;
-	screen*content=NULL;
+	screen*content=NULL,*layer_screen=NULL;
+	void*frame_storage,*content_storage,*layer_storage;
+	size_t content_buffer_size,content_stride;
+	uint64_t content_generation;
 	window_compositor*compositor=NULL;
 	window_desktop*first_desktop=NULL,*second_desktop=NULL;
 	window*first=NULL,*second=NULL;
@@ -595,6 +599,36 @@ void test_window_borders(void){
 		screen_pixel(&test.display.screen,2,2)[1]==255,
 		"single-window presentation translates client damage immediately"
 	);
+	frame_storage=first->buffer;
+	content_storage=content->buffer;
+	content_buffer_size=content->buffer_size;
+	content_stride=content->stride;
+	content_generation=content->generation;
+	for(size_t y=0;y<content->height;y++)
+		memcpy(preserved+y*9,(uint8_t*)content->buffer+y*content->stride,9);
+	layer_screen=display_layer_get_screen(first->layer);
+	layer_storage=layer_screen?layer_screen->buffer:NULL;
+	display_put_screen(layer_screen);
+	layer_screen=NULL;
+	check(
+		window_set_border(first,1,color_white)==0&&
+		window_get_screen(first)==content&&first->buffer==frame_storage&&
+		content->buffer==content_storage&&content->buffer_size==content_buffer_size&&
+		content->stride==content_stride&&content->generation==content_generation&&
+		!memcmp(preserved,content->buffer,9)&&
+		!memcmp(preserved+9,(uint8_t*)content->buffer+content->stride,9)&&
+		(layer_screen=display_layer_get_screen(first->layer))!=NULL&&
+		layer_screen->buffer==layer_storage&&
+		window_compositor_commit(compositor)==0&&
+		screen_pixel(&test.display.screen,1,1)[0]==255&&
+		screen_pixel(&test.display.screen,1,1)[1]==255&&
+		screen_pixel(&test.display.screen,1,1)[2]==255&&
+		screen_pixel(&test.display.screen,2,2)[0]==255&&
+		screen_pixel(&test.display.screen,2,2)[1]==255,
+		"same-width border recoloring preserves surface storage and client pixels"
+	);
+	display_put_screen(layer_screen);
+	layer_screen=NULL;
 	check(
 		window_set_border(first,2,color_purple)==0&&
 		window_get_screen(first)==content&&window_get_info(first,&info)==0&&
@@ -642,6 +676,7 @@ void test_window_borders(void){
 		"decorated windows and their desktops detach cleanly"
 	);
 	window_desktop_put(first_desktop);
+	display_put_screen(layer_screen);
 	check(
 		window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
 		"decorated window resources release after caller references"
