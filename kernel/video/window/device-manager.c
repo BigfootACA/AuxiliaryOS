@@ -384,6 +384,13 @@ static int window_manager_set_desktop(window_file*target,uint32_t id){
 	return r;
 }
 
+static color window_manager_color(uint32_t value){
+	return color_gen_argb(
+		(uint8_t)(value>>24),(uint8_t)(value>>16),
+		(uint8_t)(value>>8),(uint8_t)value
+	);
+}
+
 static int window_manager_perform(
 	window_file*target,const struct window_ioctl_manager_action*request
 ){
@@ -429,6 +436,13 @@ static int window_manager_perform(
 			return window_seat_inject_key(
 				target->device->seat,request->value,request->x!=0
 			);
+		case WINDOW_MANAGER_SET_BORDER:
+			if(request->x||request->y||request->height)RET(EINVAL);
+			r=window_set_border(
+				target->win,request->width,window_manager_color(request->value)
+			);
+			if(!r)r=window_file_queue_configure(target,request->cookie,0);
+			return r;
 		default:RET(EINVAL);
 	}
 }
@@ -463,6 +477,8 @@ static int window_manager_action(
 				changed=before.config.x!=after.config.x||before.config.y!=after.config.y||
 					before.config.width!=after.config.width||
 					before.config.height!=after.config.height||
+					before.config.border_width!=after.config.border_width||
+					before.config.border_color.value!=after.config.border_color.value||
 					before.config.visible!=after.config.visible||
 					before.config.opacity!=after.config.opacity||
 					before.z!=after.z;

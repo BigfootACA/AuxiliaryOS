@@ -638,15 +638,20 @@ static void test_manager(gui_window_client*client){
 		mock.last_manager_action.action==WINDOW_MANAGER_RESIZE&&
 		mock.last_manager_action.width==640&&mock.last_manager_action.height==480,
 		"manager resize forwards a nonempty client geometry");
+	check(gui_window_client_manager_set_border(client,52,4,0xff539bd1U,44)==0&&
+		mock.last_manager_action.action==WINDOW_MANAGER_SET_BORDER&&
+		mock.last_manager_action.width==4&&mock.last_manager_action.value==0xff539bd1U&&
+		mock.last_manager_action.cookie==44,
+		"manager border forwards the complete width and ARGB color");
 	check(gui_window_client_manager_set_desktop(
-		client,52,WINDOW_UAPI_DESKTOP_ACTIVE,44
+		client,52,WINDOW_UAPI_DESKTOP_ACTIVE,45
 	)==0&&mock.last_manager_action.action==WINDOW_MANAGER_SET_DESKTOP&&
 		mock.last_manager_action.value==WINDOW_UAPI_DESKTOP_ACTIVE,
 		"manager desktop assignment accepts the active-desktop sentinel");
-	check(gui_window_client_manager_restack(client,52,WINDOW_RESTACK_LOWER,45)==0&&
+	check(gui_window_client_manager_restack(client,52,WINDOW_RESTACK_LOWER,46)==0&&
 		mock.last_manager_action.action==WINDOW_MANAGER_LOWER,
 		"manager restack maps public raise and lower operations");
-	check(gui_window_client_manager_set_visible(client,52,false,46)==0&&
+	check(gui_window_client_manager_set_visible(client,52,false,47)==0&&
 		mock.last_manager_action.action==WINDOW_MANAGER_SET_VISIBLE&&
 		!mock.last_manager_action.value,"manager visibility forwards a boolean state");
 	check(gui_window_client_manager_close_window(client,52)==0&&

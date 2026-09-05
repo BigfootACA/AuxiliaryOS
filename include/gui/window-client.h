@@ -178,6 +178,10 @@ extern int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,
 	uint64_t cookie
 );
+extern int gui_window_client_manager_set_border(
+	gui_window_client*client,uint32_t id,uint32_t width,uint32_t argb,
+	uint64_t cookie
+);
 extern int gui_window_client_manager_set_desktop(
 	gui_window_client*client,uint32_t id,uint32_t desktop_id,uint64_t cookie
 );

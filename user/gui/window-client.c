@@ -817,6 +817,20 @@ int gui_window_client_manager_resize(
 	return gui_window_client_manager_action(client,&action);
 }
 
+int gui_window_client_manager_set_border(
+	gui_window_client*client,uint32_t id,uint32_t width,uint32_t argb,
+	uint64_t cookie
+){
+	struct window_ioctl_manager_action action={
+		.action=WINDOW_MANAGER_SET_BORDER,
+		.id=id,
+		.value=argb,
+		.width=width,
+		.cookie=cookie,
+	};
+	return gui_window_client_manager_action(client,&action);
+}
+
 int gui_window_client_manager_set_desktop(
 	gui_window_client*client,uint32_t id,uint32_t desktop_id,uint64_t cookie
 ){

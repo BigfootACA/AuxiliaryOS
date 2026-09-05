@@ -371,7 +371,10 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
 	if(!screen||!display||!bar){errno=EINVAL;return -1;}
 	surface=lv_color_hex(frame->focused?0x30343b:0x282c32);
-	border=lv_color_hex(frame->focused?0x539bd1:0x49505a);
+	border=lv_color_hex(
+		(frame->focused?WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB)&
+			UINT32_C(0x00ffffff)
+	);
 	text=lv_color_hex(frame->focused?0xf2f4f7:0xb7bdc5);
 	lv_obj_set_style_bg_color(bar,surface,0);
 	lv_obj_set_style_border_color(bar,border,0);
@@ -504,7 +507,9 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
 	lv_obj_set_style_bg_color(bar,lv_color_hex(0x30343b),0);
 	lv_obj_set_style_bg_opa(bar,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(bar,lv_color_hex(0x539bd1),0);
+	lv_obj_set_style_border_color(
+		bar,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
+	);
 	lv_obj_set_style_border_width(bar,1,0);
 	lv_obj_set_style_radius(bar,5,0);
 	lv_obj_set_style_shadow_width(bar,0,0);
@@ -607,6 +612,26 @@ int wm_manager_resize(wm_state*state,uint32_t id,uint32_t width,uint32_t height)
 	}
 }
 
+static int wm_manager_set_border(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
+){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_set_border(
+			&state->manager,id,width,argb,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
+static uint32_t wm_frame_border_argb(const wm_frame*frame){
+	return frame&&frame->focused?
+		WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB;
+}
+
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id){
 	unsigned spins=0;
 	int r;
@@ -675,17 +700,42 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 
 static void wm_raise_if_focus_changed(wm_state*state){
 	struct window_ioctl_manager status;
-	wm_frame*frame;
+	wm_frame*focused;
+	uint32_t focus_id;
+	bool transferred=false;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return;
-	if(status.focused_id==state->raised_focus_id)return;
-	frame=wm_find_frame(state,status.focused_id);
-	if(!frame){
-		state->raised_focus_id=status.focused_id;
+	focused=wm_find_frame(state,status.focused_id);
+	focus_id=focused?focused->client_id:status.focused_id;
+	if(focused&&status.focused_id==focused->frame_id){
+		if(wm_manager_activate(state,focused->client_id,false)<0)return;
+		transferred=true;
+	}
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		bool next;
+		if(!frame||!frame->alive||!frame->window)continue;
+		next=frame==focused;
+		if(frame->focused==next)continue;
+		frame->focused=next;
+		if(wm_manager_set_border(
+			state,frame->client_id,frame->client_border_width,
+			wm_frame_border_argb(frame)
+		)<0){
+			frame->focused=!next;
+			continue;
+		}
+		frame->chrome_pending=true;
+		if(wm_present_frame_chrome(frame)==0)
+			frame->chrome_pending=false;
+	}
+	if(focus_id==state->raised_focus_id&&!transferred)return;
+	if(!focused){
+		state->raised_focus_id=focus_id;
 		return;
 	}
-	if(wm_restack_frame(state,frame)==0)
-		state->raised_focus_id=status.focused_id;
+	if(wm_restack_frame(state,focused)==0)
+		state->raised_focus_id=focus_id;
 }
 
 static void wm_destroy_frame(wm_state*state,wm_frame*frame){
@@ -777,6 +827,15 @@ static int wm_create_frame(
 		return -1;
 	}
 	wm_frame_observe_client(state,frame,client);
+	if(frame->focused&&wm_manager_set_border(
+		state,frame->client_id,frame->client_border_width,
+		wm_frame_border_argb(frame)
+	)<0){
+		saved=errno;
+		wm_destroy_frame(state,frame);
+		errno=saved;
+		return -1;
+	}
 	/*
 	 * Kernel focus stays on the previous client until a click. Raising the
 	 * focused window every step then restacks that older client over this
@@ -802,16 +861,18 @@ static int wm_update_frame(
 	wm_state*state,const struct window_ioctl_window*client
 ){
 	wm_frame*frame=wm_find_client(state,client->id);
-	bool resized,title_changed,was_maximized,maximized_changed,was_focused,focused_changed;
+	bool resized,border_changed,title_changed,was_maximized,maximized_changed;
+	bool was_focused;
 	int r;
 	if(!frame)return wm_should_decorate(state,client)?wm_create_frame(state,client):0;
 	if(!wm_should_decorate(state,client)){
 		wm_destroy_frame(state,frame);
 		return 0;
 	}
+	border_changed=frame->client_border_width!=client->border_width;
 	resized=frame->client_width!=client->width||
 		frame->client_height!=client->height||
-		frame->client_border_width!=client->border_width;
+		border_changed;
 	title_changed=strcmp(frame->title,client->title)!=0;
 	was_maximized=frame->maximized;
 	was_focused=frame->focused;
@@ -822,15 +883,20 @@ static int wm_update_frame(
 	}
 	if(r<0)return r;
 	wm_frame_observe_client(state,frame,client);
+	/* The manager focus may belong to either half of this logical window. */
+	frame->focused=was_focused;
 	maximized_changed=was_maximized!=frame->maximized;
-	focused_changed=was_focused!=frame->focused;
+	if(border_changed&&wm_manager_set_border(
+		state,frame->client_id,frame->client_border_width,
+		wm_frame_border_argb(frame)
+	)<0)return -1;
 	if(title_changed)
 		strlcpy(frame->title,client->title,sizeof(frame->title));
 	if(resized){
 		if(aux_lv_window_dispatch(frame->window)<0)return -1;
 		wm_update_chrome_layout(frame);
 	}
-	if(resized||title_changed||maximized_changed||focused_changed){
+	if(resized||title_changed||maximized_changed){
 		if(!resized)wm_update_chrome_layout(frame);
 		if(wm_present_frame_chrome(frame)<0)return -1;
 		frame->chrome_pending=false;
