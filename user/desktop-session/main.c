@@ -107,6 +107,11 @@ int main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
+	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
+		fprintf(stderr,"desktop-session: discover displays: %s\n",strerror(errno));
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	options.supervisor_pid=getpid();
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||

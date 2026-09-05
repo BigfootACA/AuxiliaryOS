@@ -44,10 +44,8 @@ static size_t session_build_argv(
 	char**arguments,size_t capacity
 ){
 	const desktop_session_options*options=session->options;
-	const char*display=options->display_count?
-		options->displays[service->display_index].text:"0";
-	unsigned display_id=options->display_count?
-		options->displays[service->display_index].id:0;
+	const char*display=options->displays[service->display_index].text;
+	unsigned display_id=options->displays[service->display_index].id;
 	size_t count=0;
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER){
 		count=session_add_arg(arguments,capacity,count,"/bin/window-manager");
@@ -244,7 +242,7 @@ static int session_add_service(
 }
 
 static bool session_options_valid(const desktop_session_options*options){
-	if(options->supervisor_pid<0||
+	if(options->supervisor_pid<0||!options->display_count||
 		options->display_count>options->display_capacity||
 		(options->display_count&&!options->displays)||
 		options->input_count>options->input_capacity||
@@ -256,7 +254,7 @@ static bool session_options_valid(const desktop_session_options*options){
 			if(options->displays[previous].id==options->displays[index].id)return false;
 	}
 	for(size_t input=0;input<options->input_count;input++){
-		bool found=!options->display_count&&options->inputs[input].display_id==0;
+		bool found=false;
 		if(!options->inputs[input].path||!options->inputs[input].path[0])return false;
 		if(!options->inputs[input].display_bound)continue;
 		for(size_t display=0;display<options->display_count;display++)
@@ -298,7 +296,7 @@ int desktop_session_init(
 			return -1;
 		}
 	}
-	displays=options->display_count?:1U;
+	displays=options->display_count;
 	per_display=2U+(options->no_assistive?0U:1U);
 	if(displays>(SIZE_MAX-(options->no_notifications?0U:1U))/per_display){
 		errno=EOVERFLOW;

@@ -10,7 +10,6 @@
 #include<sys/window.h>
 #include<unistd.h>
 
-#define DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY 4U
 #define DESKTOP_SESSION_INPUT_INITIAL_CAPACITY 8U
 
 static int session_copy(char*destination,size_t capacity,const char*source){
@@ -44,7 +43,8 @@ void desktop_session_options_usage(const char*name){
 	printf(
 		"Usage: %s [OPTIONS]\n"
 		"Supervise the desktop shell, notification, and assistive services.\n\n"
-		"  -d, --display INDEX       pass a display index (repeatable)\n"
+		"  -d, --display INDEX       pass a display index (repeatable);\n"
+		"                            otherwise discover /dev/windowN\n"
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"
@@ -65,35 +65,13 @@ void desktop_session_options_usage(const char*name){
 static int session_parse_display(
 	desktop_session_options*options,const char*text
 ){
-	desktop_session_display*displays;
-	size_t capacity;
 	char*end;
 	unsigned long value;
 	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
 	if(errno||end==text||*end||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
-	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index].id==(unsigned)value){errno=EEXIST;return -1;}
-	if(options->display_count==options->display_capacity){
-		capacity=options->display_capacity?:DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY;
-		if(capacity<=options->display_count){
-			if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
-			capacity*=2U;
-		}
-		if(capacity>SIZE_MAX/sizeof(*displays)){errno=EOVERFLOW;return -1;}
-		displays=realloc(options->displays,capacity*sizeof(*displays));
-		if(!displays)return -1;
-		options->displays=displays,options->display_capacity=capacity;
-	}
-	options->displays[options->display_count]=(desktop_session_display){0};
-	if(session_copy(
-		options->displays[options->display_count].text,
-		sizeof(options->displays[0].text),text
-	)<0)return -1;
-	options->displays[options->display_count].id=(unsigned)value;
-	options->display_count++;
-	return 0;
+	return desktop_session_display_add(options,text,(unsigned)value);
 }
 
 static int session_parse_input(
@@ -180,7 +158,6 @@ static int session_parse_cutout(desktop_session_options*options,const char*text)
 static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
-	if(!options->display_count)return display==0;
 	for(size_t index=0;index<options->display_count;index++)
 		if(options->displays[index].id==display)return true;
 	return false;
@@ -243,7 +220,7 @@ int desktop_session_options_parse(
 		default:errno=EINVAL;return -1;
 		}
 	if(optind!=argc){errno=EINVAL;return -1;}
-	for(size_t index=0;index<options->input_count;index++)
+	for(size_t index=0;options->display_count&&index<options->input_count;index++)
 		if(options->inputs[index].display_bound&&!session_has_display(
 			options,options->inputs[index].display_id
 		)){errno=EINVAL;return -1;}

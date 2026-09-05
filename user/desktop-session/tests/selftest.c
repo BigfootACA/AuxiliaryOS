@@ -20,6 +20,8 @@
 typedef struct session_mock_child session_mock_child;
 typedef struct session_mock session_mock;
 
+extern unsigned desktop_session_output_selftest(void);
+
 struct session_mock_child{
 	pid_t pid;
 	int status;
@@ -249,6 +251,17 @@ static void test_options(void){
 		options.no_notifications&&options.no_assistive&&options.once,
 		"session parser accepts full-range displays, interspersed options, and --");
 	{
+		char*deferred[]={
+			(char*)"desktop-session",(char*)"--input-display",
+			(char*)"49:/dev/input/event1",NULL,
+		};
+		reset_options(&options);
+		check(desktop_session_options_parse(3,deferred,&options)==0&&
+			options.display_count==0&&options.input_count==1&&
+			options.inputs[0].display_bound&&options.inputs[0].display_id==49,
+			"session parser defers automatic output input binding validation");
+	}
+	{
 		char*invalid[]={
 			(char*)"desktop-session",(char*)"--display",(char*)"4294967295",NULL,
 		};
@@ -422,13 +435,10 @@ static void test_argv_and_optional_service(void){
 	reset_options(&options);
 	options.no_notifications=true,options.no_assistive=true;
 	mock_reset();
-	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
-		desktop_session_start(&session)==0&&mock.spawn_count==2&&
-		!strcmp(mock.arguments[0][2],"0")&&!strcmp(mock.arguments[1][2],"0")&&
-		!strcmp(mock.arguments[0][4],"/tmp/wm.sock")&&
-		!strcmp(mock.arguments[1][4],"/tmp/wm.sock"),
-		"omitting display creates one default output zero service pair");
-	stop_session();
+	errno=0;
+	check(desktop_session_init(
+		&session,&options,&mock_process,&mock_clock,&mock
+	)<0&&errno==EINVAL,"session supervisor rejects an unresolved output set");
 	reset_options(&options);
 	options.once=true,options.no_notifications=true,options.no_assistive=true;
 	for(size_t index=0;index<SESSION_MANY_DISPLAYS;index++){
@@ -529,6 +539,7 @@ static void test_signals_and_once(void){
 
 int main(void){
 	test_options();
+	failures+=desktop_session_output_selftest();
 	test_argv_and_optional_service();
 	test_restart_limit();
 	test_signals_and_once();
