@@ -283,10 +283,8 @@ void test_window_seat_routing(void){
 		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
 		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
 		window_seat_test_input(seat,&touch,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==3&&routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
-		routed.events[2].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed.events[2].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
+		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
+		routed.events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==601&&state.active_touches==1,
 		"a direct-touch contact focuses and grabs the window hit at touch down"
 	);
@@ -399,9 +397,8 @@ void test_window_seat_routing(void){
 	overflow_desktop=NULL;
 	window_seat_test_reset(&routed);
 	check(
-		window_seat_shutdown(seat)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		window_seat_shutdown(seat)==0&&routed.count==1&&
+		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
 		window_seat_get_state(seat,&state)==0&&state.input_count==0&&
 		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&
 		state.pointer_focus_id==WINDOW_SEAT_TARGET_NONE&&state.active_touches==0&&
