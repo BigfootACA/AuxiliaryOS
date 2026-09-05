@@ -10,6 +10,7 @@
 #define DESKTOP_SHORTCUT_DOCK_TILE_WIDTH 76U
 #define DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT 80U
 #define DESKTOP_SHORTCUT_DOCK_GAP 10U
+#define DESKTOP_SHORTCUT_DOCK_BOTTOM_GAP 28U
 #define DESKTOP_SHORTCUT_FOOTER_GAP 8U
 #define DESKTOP_SHORTCUT_FOOTER_HEIGHT 32U
 #define DESKTOP_SHORTCUT_CONTROL_WIDTH 40U
@@ -86,7 +87,13 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 		dock_width=layout.columns*layout.tile_width+
 			(layout.columns-1U)*layout.horizontal_gap;
 		layout.grid_x=x+(int32_t)((width-dock_width)/2U);
-		layout.grid_y=y+(int32_t)(height-padding_y-layout.tile_height);
+		{
+			uint32_t bottom_gap=desktop_shortcut_min(
+				DESKTOP_SHORTCUT_DOCK_BOTTOM_GAP,
+				height>layout.tile_height?height-layout.tile_height:0U
+			);
+			layout.grid_y=y+(int32_t)(height-bottom_gap-layout.tile_height);
+		}
 		layout.page=desktop_shell_launcher_page_make(
 			count,count,requested_page
 		);

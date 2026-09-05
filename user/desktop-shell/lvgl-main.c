@@ -1424,29 +1424,13 @@ static void shell_draw_desktop_shortcuts(
 			available_width:available_height;
 		int32_t icon_x,icon_y;
 		lv_color_t icon_color=state->theme.surface;
-		lv_color_t card_color=lv_color_mix(
-			state->theme.accent,state->theme.surface,LV_OPA_10
-		);
 		lv_color_t icon_surface=index==state->desktop_shortcut_selection?
 			state->theme.accent:icon_color;
 		lv_color_t icon_edge=index==state->desktop_shortcut_selection?
 			lv_color_lighten(state->theme.accent,LV_OPA_20):state->theme.border;
-		if(index==state->desktop_shortcut_selection){
-			shell_fill_round_rect(
-				pixels,width,height,fb_stride,rect.x+4,rect.y+2,
-				(int32_t)rect.width-8,(int32_t)rect.height-4,14,
-				shell_color_bgra(card_color)
-			);
-			shell_stroke_round_rect(
-				pixels,width,height,fb_stride,rect.x+4,rect.y+2,
-				(int32_t)rect.width-8,(int32_t)rect.height-4,14,1,
-				shell_color_bgra(lv_color_lighten(state->theme.accent,LV_OPA_20)),
-				shell_color_bgra(card_color)
-			);
-		}
 		if(icon_size>SHELL_SHORTCUT_ICON_SIZE)icon_size=SHELL_SHORTCUT_ICON_SIZE;
 		icon_x=rect.x+(int32_t)((rect.width-icon_size)/2U);
-		icon_y=rect.y+8;
+		icon_y=rect.y+2;
 		shell_fill_round_rect(
 			pixels,width,height,fb_stride,icon_x,icon_y,(int32_t)icon_size,(int32_t)icon_size,
 			12,shell_color_bgra(icon_surface)
