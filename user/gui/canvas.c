@@ -348,7 +348,7 @@ static void gui_canvas_round_row_span(
 ){
 	uint32_t distance,offset;
 	if(y<top+(int64_t)radius){
-		distance=(uint32_t)(top+(int64_t)radius-1-y);
+		distance=(uint32_t)(top+(int64_t)radius-y);
 		offset=gui_canvas_round_offset(radius,distance);
 		*start=left+(int64_t)radius-offset;
 		*end=right-(int64_t)radius+offset;

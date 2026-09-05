@@ -134,6 +134,7 @@ static void test_canvas(void){
 		gui_canvas_get_pixel(&canvas,9,4,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
 		gui_canvas_get_pixel(&canvas,2,1,&pixel)==0&&color_equal(pixel,GUI_COLOR(255,0,0,255))&&
 		gui_canvas_get_pixel(&canvas,1,1,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT)&&
+		gui_canvas_get_pixel(&canvas,3,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT)&&
 		gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_TRANSPARENT),
 		"rounded fill covers row spans and skips sharp corners");
 	errno=0;
