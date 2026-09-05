@@ -7,6 +7,9 @@
 #define DESKTOP_SHORTCUT_TILE_WIDTH 96U
 #define DESKTOP_SHORTCUT_TILE_HEIGHT 92U
 #define DESKTOP_SHORTCUT_GAP 12U
+#define DESKTOP_SHORTCUT_DOCK_TILE_WIDTH 76U
+#define DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT 80U
+#define DESKTOP_SHORTCUT_DOCK_GAP 10U
 #define DESKTOP_SHORTCUT_FOOTER_GAP 8U
 #define DESKTOP_SHORTCUT_FOOTER_HEIGHT 32U
 #define DESKTOP_SHORTCUT_CONTROL_WIDTH 40U
@@ -67,15 +70,17 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 	layout.vertical_gap=DESKTOP_SHORTCUT_GAP;
 	/* A normal desktop has a small, stable app set. Keep it as a bottom dock
 	 * instead of spending most of the workspace on a sparse column grid. */
-	if(count&&count<=12U&&inner_width>=88U&&inner_height>=88U&&
+	if(count&&count<=12U&&inner_width>=DESKTOP_SHORTCUT_DOCK_TILE_WIDTH&&
+		inner_height>=DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT&&
 		count<=desktop_shortcut_capacity(
-			inner_width,88U,8U
-	)){
+			inner_width,DESKTOP_SHORTCUT_DOCK_TILE_WIDTH,
+			DESKTOP_SHORTCUT_DOCK_GAP
+		)){
 		uint32_t dock_width;
-		layout.tile_width=84U;
-		layout.tile_height=88U;
-		layout.horizontal_gap=8U;
-		layout.vertical_gap=8U;
+		layout.tile_width=DESKTOP_SHORTCUT_DOCK_TILE_WIDTH;
+		layout.tile_height=DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT;
+		layout.horizontal_gap=DESKTOP_SHORTCUT_DOCK_GAP;
+		layout.vertical_gap=DESKTOP_SHORTCUT_DOCK_GAP;
 		layout.columns=(uint32_t)count;
 		layout.rows=1U;
 		dock_width=layout.columns*layout.tile_width+
