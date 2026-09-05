@@ -1572,6 +1572,15 @@ void wm_state_close(wm_state*state){
 	state->running=false;
 }
 
+int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
+	if(timeout_ms>=0||!state)return timeout_ms;
+	for(size_t index=0;index<state->frame_count;index++){
+		const wm_frame*frame=state->frames[index];
+		if(frame&&frame->alive&&frame->window&&frame->chrome_pending)return 16;
+	}
+	return -1;
+}
+
 int wm_state_step(wm_state*state,int timeout_ms){
 	struct pollfd*fds;
 	size_t capacity;
@@ -1613,7 +1622,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	}
 	for(size_t index=0;index<state->ipc_count;index++)
 		fds[count++]=(struct pollfd){.fd=state->ipc_clients[index].fd,.events=POLLIN};
-	ready=poll(fds,count,timeout_ms<0?16:timeout_ms);
+	ready=poll(fds,count,wm_state_poll_timeout(state,timeout_ms));
 	if(ready<0){
 		free(fds);
 		return -1;

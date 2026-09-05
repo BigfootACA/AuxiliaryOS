@@ -138,6 +138,7 @@ struct wm_state{
 extern int wm_state_open(wm_state*state,unsigned output,const char*socket_path,bool once);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
+extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event

@@ -209,6 +209,27 @@ static void test_activity_tracking(void){
 		"global cancellation events do not extend idle time");
 }
 
+static void test_idle_poll_policy(void){
+	wm_state state={0};
+	wm_frame frame={0};
+	wm_frame*frames[]={&frame};
+	check(wm_state_poll_timeout(&state,-1)==-1,
+		"an idle window manager blocks until an event arrives");
+	check(wm_state_poll_timeout(&state,0)==0&&
+		wm_state_poll_timeout(&state,250)==250,
+		"explicit window manager poll timeouts are preserved");
+	state.frames=frames;
+	state.frame_count=1;
+	frame.alive=true;
+	frame.window=(aux_lv_window*)(uintptr_t)1;
+	frame.chrome_pending=true;
+	check(wm_state_poll_timeout(&state,-1)==16,
+		"pending titlebar damage retains bounded retry polling");
+	frame.alive=false;
+	check(wm_state_poll_timeout(&state,-1)==-1,
+		"dead titlebars cannot keep the window manager polling");
+}
+
 static void test_snapshot_capture(void){
 	wm_state state;
 	static wm_action_mock mock;
@@ -781,6 +802,7 @@ int main(void){
 	test_ipc_capacity();
 	test_frame_capacity();
 	test_activity_tracking();
+	test_idle_poll_policy();
 	test_snapshot_capture();
 	test_frame_state();
 	test_frame_move_bounds();
