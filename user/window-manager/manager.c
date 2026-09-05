@@ -383,15 +383,20 @@ static void wm_fill_chrome_rect(
 	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,
 	int32_t x,int32_t y,int32_t rect_width,int32_t rect_height,uint32_t color
 ){
-	if(!pixels||!stride||!width||!height||rect_width<=0||rect_height<=0)return;
-	for(int32_t row=0;row<rect_height;row++){
-		int32_t py=y+row;
-		if(py<0||(uint32_t)py>=height)continue;
-		for(int32_t column=0;column<rect_width;column++){
-			int32_t px=x+column;
-			if(px<0||(uint32_t)px>=width)continue;
-			pixels[(size_t)(uint32_t)py*stride+(uint32_t)px]=color;
-		}
+	int64_t left,top,right,bottom,row,column;
+	if(!pixels||!stride||!width||!height||stride<width||
+		rect_width<=0||rect_height<=0)return;
+	left=x,top=y;
+	right=left+(int64_t)rect_width;
+	bottom=top+(int64_t)rect_height;
+	if(left<0)left=0;
+	if(top<0)top=0;
+	if(right>(int64_t)width)right=width;
+	if(bottom>(int64_t)height)bottom=height;
+	if(right<=left||bottom<=top)return;
+	for(row=top;row<bottom;row++){
+		uint32_t*destination=pixels+(size_t)row*stride+(size_t)left;
+		for(column=left;column<right;column++)*destination++=color;
 	}
 }
 
