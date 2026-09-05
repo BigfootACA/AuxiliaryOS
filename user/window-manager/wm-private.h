@@ -90,6 +90,7 @@ struct wm_ipc_client{
 	int fd;
 	struct wm_request request;
 	size_t received;
+	bool poll_ready;
 };
 
 struct wm_snapshot{

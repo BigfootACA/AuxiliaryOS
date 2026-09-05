@@ -1670,7 +1670,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
-	size_t frame_poll_index;
+	size_t frame_poll_index,ipc_poll_index;
+	bool listener_readable=false;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
 	if(state->ipc_count>SIZE_MAX-2U||
@@ -1706,6 +1707,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		free(fds);
 		return -1;
 	}
+	if(state->listen_fd>=0&&
+		(fds[1].revents&POLLIN))listener_readable=true;
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array
@@ -1721,8 +1724,16 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			frame->input_ready=true;
 		frame_poll_index++;
 	}
+	ipc_poll_index=frame_poll_index;
+	for(size_t index=0;index<state->ipc_count;index++){
+		struct wm_ipc_client*client=&state->ipc_clients[index];
+		client->poll_ready=false;
+		if(fds[ipc_poll_index].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL))
+			client->poll_ready=true;
+		ipc_poll_index++;
+	}
 	free(fds);
-	if(state->listen_fd>=0&&wm_ipc_accept(state)<0)return -1;
+	if(listener_readable&&wm_ipc_accept(state)<0)return -1;
 	{
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
@@ -1748,6 +1759,11 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	}
 	for(size_t index=0;index<state->ipc_count;){
+		if(!state->ipc_clients[index].poll_ready){
+			index++;
+			continue;
+		}
+		state->ipc_clients[index].poll_ready=false;
 		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
 			wm_ipc_drop(state,index);
 		else index++;
