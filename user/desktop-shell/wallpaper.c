@@ -67,10 +67,10 @@ static void wallpaper_palette(
 		*glow_b=(wallpaper_rgb){57,57,83};
 		return;
 	}
-	*top=(wallpaper_rgb){17,21,27};
-	*bottom=(wallpaper_rgb){28,34,42};
-	*glow_a=(wallpaper_rgb){35,58,69};
-	*glow_b=(wallpaper_rgb){42,45,65};
+	*top=(wallpaper_rgb){18,24,33};
+	*bottom=(wallpaper_rgb){29,40,56};
+	*glow_a=(wallpaper_rgb){24,100,125};
+	*glow_b=(wallpaper_rgb){65,53,126};
 }
 
 static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){

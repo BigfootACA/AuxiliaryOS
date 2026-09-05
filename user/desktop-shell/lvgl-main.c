@@ -67,12 +67,12 @@
 #define SHELL_TASK_PAGE_WIDTH 28U
 #define SHELL_TASK_PREVIEW_MAX_WIDTH 256U
 #define SHELL_TASK_PREVIEW_MAX_HEIGHT 144U
-#define SHELL_SHORTCUT_ICON_SIZE 46U
-#define SHELL_SHORTCUT_ICON_GLYPH 30U
-#define SHELL_DOCK_PADDING_X 12U
+#define SHELL_SHORTCUT_ICON_SIZE 52U
+#define SHELL_SHORTCUT_ICON_GLYPH 32U
+#define SHELL_DOCK_PADDING_X 14U
 #define SHELL_DOCK_PADDING_Y 10U
-#define SHELL_DOCK_RADIUS 20
-#define SHELL_DOCK_BOTTOM_GAP 16
+#define SHELL_DOCK_RADIUS 18
+#define SHELL_DOCK_BOTTOM_GAP 18
 #define SHELL_SHORTCUT_CAPTION_MAX 32U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
 
@@ -994,7 +994,7 @@ static void shell_style_desktop_top_button(
 	lv_obj_set_style_bg_color(
 		button,active?theme->accent:theme->surface_alt,0
 	);
-	lv_obj_set_style_bg_opa(button,active?LV_OPA_COVER:LV_OPA_50,0);
+	lv_obj_set_style_bg_opa(button,active?LV_OPA_COVER:LV_OPA_70,0);
 	lv_obj_set_style_bg_color(button,theme->surface_alt,LV_STATE_HOVERED);
 	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
 	lv_obj_set_style_bg_color(button,theme->accent,LV_STATE_PRESSED);
@@ -1849,13 +1849,13 @@ static const char*shell_app_glyph(const char*program){
 
 static lv_color_t shell_app_color(const char*program,lv_color_t fallback){
 	if(!program)return fallback;
-	if(!strcmp(program,"/bin/terminal"))return lv_color_hex(0x3d6f5a);
-	if(!strcmp(program,"/bin/file-manager"))return lv_color_hex(0x80633f);
-	if(!strcmp(program,"/bin/settings"))return lv_color_hex(0x625b88);
-	if(!strcmp(program,"/bin/system-monitor"))return lv_color_hex(0x39766f);
-	if(!strcmp(program,"/bin/text-editor"))return lv_color_hex(0x456a86);
-	if(!strcmp(program,"/bin/calculator"))return lv_color_hex(0x86575b);
-	if(!strcmp(program,"/bin/image-viewer"))return lv_color_hex(0x765682);
+	if(!strcmp(program,"/bin/terminal"))return lv_palette_main(LV_PALETTE_GREEN);
+	if(!strcmp(program,"/bin/file-manager"))return lv_palette_main(LV_PALETTE_ORANGE);
+	if(!strcmp(program,"/bin/settings"))return lv_palette_main(LV_PALETTE_DEEP_PURPLE);
+	if(!strcmp(program,"/bin/system-monitor"))return lv_palette_main(LV_PALETTE_TEAL);
+	if(!strcmp(program,"/bin/text-editor"))return lv_palette_main(LV_PALETTE_BLUE);
+	if(!strcmp(program,"/bin/calculator"))return lv_palette_main(LV_PALETTE_RED);
+	if(!strcmp(program,"/bin/image-viewer"))return lv_palette_main(LV_PALETTE_PURPLE);
 	return fallback;
 }
 
@@ -2045,24 +2045,24 @@ static int shell_open_inputs(shell_state*state){
 
 static void shell_apply_theme(shell_state*state){
 	shell_theme theme={
-		.background=lv_color_hex(0x181b20),
-		.surface=lv_color_hex(0x242830),
-		.surface_alt=lv_color_hex(0x30353f),
-		.foreground=lv_color_hex(0xeceff4),
-		.muted=lv_color_hex(0x9da5b4),
-		.accent=lv_color_hex(0x4da6ff),
+		.background=lv_color_hex(0x15171a),
+		.surface=lv_color_hex(0x282b30),
+		.surface_alt=lv_color_hex(0x2f3237),
+		.foreground=lv_palette_lighten(LV_PALETTE_GREY,5),
+		.muted=lv_palette_main(LV_PALETTE_GREY),
+		.accent=lv_palette_main(LV_PALETTE_BLUE),
 		.accent_text=lv_color_hex(0xffffff),
-		.border=lv_color_hex(0x565e6c),
+		.border=lv_color_hex(0x474b52),
 	};
 	if(state->theme_kind==SHELL_THEME_LIGHT){
-		theme.background=lv_color_hex(0xeef1f5);
+		theme.background=lv_palette_lighten(LV_PALETTE_GREY,4);
 		theme.surface=lv_color_hex(0xffffff);
-		theme.surface_alt=lv_color_hex(0xdce1e8);
-		theme.foreground=lv_color_hex(0x1a1e24);
-		theme.muted=lv_color_hex(0x5b6370);
-		theme.accent=lv_color_hex(0x0068b8);
+		theme.surface_alt=lv_palette_lighten(LV_PALETTE_GREY,2);
+		theme.foreground=lv_palette_darken(LV_PALETTE_GREY,4);
+		theme.muted=lv_palette_darken(LV_PALETTE_GREY,1);
+		theme.accent=lv_palette_main(LV_PALETTE_BLUE);
 		theme.accent_text=lv_color_hex(0xffffff);
-		theme.border=lv_color_hex(0x9aa6b5);
+		theme.border=lv_palette_main(LV_PALETTE_GREY);
 	}else if(state->theme_kind==SHELL_THEME_HIGH_CONTRAST){
 		theme.background=lv_color_hex(0x000000);
 		theme.surface=lv_color_hex(0x000000);
@@ -4568,20 +4568,23 @@ static void shell_refresh_desktop_shortcut_widgets(shell_state*state){
 		lv_obj_t*icon_tile=lv_obj_get_child(button,0);
 		bool selected=state->desktop_shortcut_layout.page.first+index==
 			state->desktop_shortcut_selection;
+		const char*program=(const char*)lv_obj_get_user_data(button);
+		lv_color_t icon_color=shell_app_color(program,state->theme.accent);
 		if(!icon_tile)continue;
 		lv_obj_set_style_bg_color(button,state->theme.surface_alt,0);
-		lv_obj_set_style_bg_opa(button,selected?LV_OPA_50:LV_OPA_TRANSP,0);
+		lv_obj_set_style_bg_opa(button,selected?LV_OPA_20:LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_color(
-			icon_tile,selected?lv_color_lighten(state->theme.accent,LV_OPA_20):
-			lv_color_mix(state->theme.foreground,state->theme.background,LV_OPA_20),0
+			icon_tile,selected?lv_color_lighten(icon_color,LV_OPA_20):
+			lv_color_mix(lv_color_white(),icon_color,LV_OPA_20),0
 		);
 		lv_obj_set_style_border_width(icon_tile,selected?2:1,0);
-		lv_obj_set_style_shadow_width(icon_tile,selected?10:6,0);
-		lv_obj_set_style_shadow_opa(icon_tile,selected?LV_OPA_30:LV_OPA_20,0);
+		lv_obj_set_style_shadow_width(icon_tile,selected?12:8,0);
+		lv_obj_set_style_shadow_opa(icon_tile,selected?LV_OPA_40:LV_OPA_30,0);
 		if(lv_obj_get_child_count(button)>1){
 			lv_obj_t*label=lv_obj_get_child(button,1);
 			lv_obj_set_style_text_color(
-				label,selected?state->theme.foreground:state->theme.muted,0
+				label,selected?state->theme.foreground:
+				lv_color_mix(state->theme.foreground,state->theme.muted,LV_OPA_70),0
 			);
 		}
 	}
@@ -4626,15 +4629,15 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	);
 	lv_obj_align(dock,LV_ALIGN_BOTTOM_MID,0,-SHELL_DOCK_BOTTOM_GAP);
 	lv_obj_set_style_bg_color(dock,state->theme.surface,0);
-	lv_obj_set_style_bg_opa(dock,LV_OPA_80,0);
+	lv_obj_set_style_bg_opa(dock,LV_OPA_90,0);
 	lv_obj_set_style_border_color(
-		dock,lv_color_mix(state->theme.border,state->theme.surface,LV_OPA_50),0
+		dock,lv_color_mix(lv_color_white(),state->theme.border,LV_OPA_20),0
 	);
 	lv_obj_set_style_border_width(dock,1,0);
 	lv_obj_set_style_radius(dock,SHELL_DOCK_RADIUS,0);
 	lv_obj_set_style_shadow_color(dock,lv_color_black(),0);
 	lv_obj_set_style_shadow_width(dock,18,0);
-	lv_obj_set_style_shadow_opa(dock,LV_OPA_30,0);
+	lv_obj_set_style_shadow_opa(dock,LV_OPA_40,0);
 	lv_obj_set_style_shadow_offset_y(dock,6,0);
 	lv_obj_set_style_pad_all(dock,(int32_t)SHELL_DOCK_PADDING_Y,0);
 	lv_obj_set_style_pad_left(dock,(int32_t)SHELL_DOCK_PADDING_X,0);
@@ -4657,9 +4660,9 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_size(button,(int32_t)layout.tile_width,(int32_t)layout.tile_height);
 		lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
 		lv_obj_set_style_bg_color(button,state->theme.surface_alt,LV_STATE_HOVERED);
-		lv_obj_set_style_bg_opa(button,LV_OPA_50,LV_STATE_HOVERED);
+		lv_obj_set_style_bg_opa(button,LV_OPA_70,LV_STATE_HOVERED);
 		lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
-		lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
+		lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
 		lv_obj_set_style_border_width(button,0,0);
 		lv_obj_set_style_radius(button,12,0);
 		lv_obj_set_style_shadow_width(button,0,0);
@@ -4687,13 +4690,13 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_style_radius(icon_tile,14,0);
 		lv_obj_set_style_pad_all(icon_tile,0,0);
 		lv_obj_set_style_shadow_color(icon_tile,lv_color_black(),0);
-		lv_obj_set_style_shadow_width(icon_tile,6,0);
-		lv_obj_set_style_shadow_opa(icon_tile,LV_OPA_20,0);
+		lv_obj_set_style_shadow_width(icon_tile,8,0);
+		lv_obj_set_style_shadow_opa(icon_tile,LV_OPA_30,0);
 		shell_harden_chrome(icon_tile);
 		if(icon){
 			image=lv_image_create(icon_tile);
 			lv_image_set_src(image,icon);
-			lv_obj_set_size(image,26,26);
+			lv_obj_set_size(image,30,30);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
 			lv_obj_center(image);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
@@ -4708,10 +4711,12 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		label=lv_label_create(button);
 		aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)layout.tile_width-8,app->name);
 		lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
-		lv_obj_set_height(label,32);
+		lv_obj_set_height(label,28);
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
-		lv_obj_set_style_text_color(label,state->theme.muted,0);
-		lv_obj_set_style_pad_top(label,5,0);
+		lv_obj_set_style_text_color(
+			label,lv_color_mix(state->theme.foreground,state->theme.muted,LV_OPA_70),0
+		);
+		lv_obj_set_style_pad_top(label,4,0);
 		lv_obj_clear_flag(label,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
 	}
@@ -4796,8 +4801,12 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	clock_box=lv_obj_create(top);
 	if(clock_box){
 		lv_obj_set_size(clock_box,(int32_t)SHELL_PANEL_CLOCK_WIDTH,30);
-		lv_obj_set_style_bg_opa(clock_box,LV_OPA_TRANSP,0);
-		lv_obj_set_style_border_width(clock_box,0,0);
+		lv_obj_set_style_bg_color(clock_box,state->theme.surface_alt,0);
+		lv_obj_set_style_bg_opa(clock_box,LV_OPA_70,0);
+		lv_obj_set_style_border_color(
+			clock_box,lv_color_mix(lv_color_white(),state->theme.border,LV_OPA_20),0
+		);
+		lv_obj_set_style_border_width(clock_box,1,0);
 		lv_obj_set_style_radius(clock_box,8,0);
 		lv_obj_set_style_pad_all(clock_box,0,0);
 		shell_harden_chrome(clock_box);
