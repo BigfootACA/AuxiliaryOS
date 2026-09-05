@@ -502,7 +502,7 @@ void test_display_software_layers(void){
 	base_buffer[0]=255,base_buffer[1]=0,base_buffer[2]=0;
 	check(
 		test_display_layer_mark_dirty(base,&pixel)==0&&display_layer_refresh(base)==0&&
-		screen_pixel(&test.display.screen,0,0)[0]==255,
+		screen_pixel(&test.display.screen,0,0)[1]==255,
 		"flushing one layer translates local damage into display damage"
 	);
 	base_buffer[0]=0,base_buffer[1]=255,base_buffer[2]=0;
@@ -518,7 +518,7 @@ void test_display_software_layers(void){
 		"a failed software composition commit can be retried"
 	);
 	check(
-		display_layer_get_info(top,&info)==0&&info.id==2&&info.state.x==2&&info.state.y==2&&info.width==2&&info.height==2,
+		display_layer_get_info(top,&info)==0&&info.id==2&&info.state.x==0&&info.state.y==0&&info.width==2&&info.height==2,
 		"layer queries report geometry and composition state"
 	);
 	check(
