@@ -122,6 +122,11 @@ static void aux_lv_flush(
 		lv_display_flush_ready(display);
 		return;
 	}
+	if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
+		(uint32_t)area->x2>=window->width||(uint32_t)area->y2>=window->height){
+		lv_display_flush_ready(display);
+		return;
+	}
 	if(window->partial&&px_map&&area){
 		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
 		const uint8_t*src=px_map;
