@@ -174,7 +174,8 @@ int main(int argc,char**argv){
 				"fi; "
 			"done; "
 		"done; "
-		"/bin/window-manager --display 0 --mode desktop --once || exit 82; "
+		"/bin/kill -0 $wm_pid >/dev/null 2>&1 || exit 82; "
+		"/bin/kill -0 $shell_pid >/dev/null 2>&1 || exit 83; "
 		"kill $shell_pid $wm_pid >/dev/null 2>&1; "
 		"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
 		"echo DESKTOP_PRESSURE_OK",
