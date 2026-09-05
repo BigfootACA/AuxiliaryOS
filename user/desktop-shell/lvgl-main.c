@@ -3290,21 +3290,36 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	shell_refresh_status_bar(state);
 }
 
-static uint64_t shell_task_signature(
-	const struct wm_window_info*windows,size_t count
+static void shell_task_signature_add(
+	uint64_t*signature,const void*value,size_t length
 ){
-	const unsigned char*bytes;
+	const unsigned char*bytes=value;
+	for(size_t offset=0;offset<length;offset++){
+		*signature^=bytes[offset];
+		*signature*=UINT64_C(1099511628211);
+	}
+}
+
+static uint64_t shell_task_signature(
+	const struct wm_window_info*windows,size_t count,bool include_geometry
+){
 	uint64_t signature=UINT64_C(1469598103934665603);
-	signature^=(uint64_t)count;
-	signature*=UINT64_C(1099511628211);
+	shell_task_signature_add(&signature,&count,sizeof(count));
 	for(size_t index=0;index<count;index++){
-		struct wm_window_info stable=windows[index];
-		stable.frame=0;
-		bytes=(const unsigned char*)&stable;
-		for(size_t offset=0;offset<sizeof(stable);offset++){
-			signature^=bytes[offset];
-			signature*=UINT64_C(1099511628211);
+		const struct wm_window_info*window=&windows[index];
+		uint32_t flags=window->flags&WINDOW_STATE_FOCUSED;
+		uint32_t title_length=(uint32_t)strnlen(window->title,sizeof(window->title));
+		shell_task_signature_add(&signature,&window->id,sizeof(window->id));
+		shell_task_signature_add(
+			&signature,&window->desktop_id,sizeof(window->desktop_id)
+		);
+		shell_task_signature_add(&signature,&flags,sizeof(flags));
+		if(include_geometry){
+			shell_task_signature_add(&signature,&window->width,sizeof(window->width));
+			shell_task_signature_add(&signature,&window->height,sizeof(window->height));
 		}
+		shell_task_signature_add(&signature,&title_length,sizeof(title_length));
+		shell_task_signature_add(&signature,window->title,title_length);
 	}
 	return signature;
 }
@@ -3317,7 +3332,9 @@ static bool shell_refresh_tasks(shell_state*state){
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_sync_desktops(state)<0)
 		return false;
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)return false;
-	signature=shell_task_signature(windows,count);
+	signature=shell_task_signature(
+		windows,count,state->ui_mode==SHELL_MODE_MOBILE
+	);
 	free(windows);
 	if(state->task_signature_valid&&state->task_signature==signature)return false;
 	state->task_signature=signature;
