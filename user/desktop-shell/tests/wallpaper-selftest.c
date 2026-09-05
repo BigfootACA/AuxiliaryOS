@@ -19,7 +19,7 @@ int main(void){
 	const lv_image_dsc_t*again;
 	check(
 		first&&first->header.w==3840&&first->header.h==2160&&
-		first->header.stride==7680&&first->data_size==3840U*2160U*2U&&first->data,
+		first->header.stride==15360&&first->data_size==3840U*2160U*4U&&first->data,
 		"4K wallpaper rendering preserves the output resolution"
 	);
 	again=shell_wallpaper_image(
@@ -31,7 +31,7 @@ int main(void){
 		!shell_wallpaper_image(
 			SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,32768,1
 		),
-		"wallpaper widths whose RGB565 stride exceeds the LVGL ABI are rejected"
+		"wallpaper widths whose ARGB8888 stride exceeds the LVGL ABI are rejected"
 	);
 	check(
 		!shell_wallpaper_image(
