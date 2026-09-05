@@ -238,7 +238,6 @@ int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
 	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	old_cx=frame->client_x;
 	old_cy=frame->client_y;
-	if(wm_frame_clamp_position(state,frame,&old_cx,&old_cy)<0)return -1;
 	old_fx=old_cx;
 	old_fy=old_cy-(int64_t)WM_TITLEBAR_HEIGHT;
 	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;

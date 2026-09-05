@@ -334,8 +334,9 @@ static void test_frame_state(void){
 	check(frame.maximized&&frame.normal.x==120&&frame.normal.y==140,
 		"matching configure events preserve maximized state and restore geometry");
 	client.x=16;
+	client.width=1264;
 	wm_frame_observe_client(&state,&frame,&client);
-	check(!frame.maximized&&frame.normal.x==16&&frame.normal.width==1280,
+	check(!frame.maximized&&frame.normal.x==16&&frame.normal.width==1264,
 		"external geometry changes leave maximized state and become restore geometry");
 	check(!wm_frame_title_click(&frame,1000)&&wm_frame_title_click(&frame,1400)&&
 		!wm_frame_title_click(&frame,1401)&&!wm_frame_title_click(&frame,2000)&&
@@ -539,6 +540,8 @@ static void test_border_input(void){
 		},
 	};
 	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
 	state.frames=frames;
 	state.frame_count=1;
 	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
