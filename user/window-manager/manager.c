@@ -2,7 +2,6 @@
 
 #include"wm-private.h"
 #include<gui/activity.h>
-#include<gui/font.h>
 #include<gui/lvgl-fonts.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -362,185 +361,27 @@ static void wm_frame_drag_event(lv_event_t*event){
 	}
 }
 
-static void wm_stop_lv_refresh(aux_lv_window*window){
-	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(window);
-	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
-	lv_indev_t*indev;
-	if(!display)return;
-	lv_display_enable_invalidation(display,false);
-	if(lv_display_get_refr_timer(display))lv_display_delete_refr_timer(display);
-	indev=lv_indev_get_next(NULL);
-	while(indev){
-		if(lv_indev_get_display(indev)==display){
-			lv_timer_t*timer=lv_indev_get_read_timer(indev);
-			if(timer)lv_timer_pause(timer);
-		}
-		indev=lv_indev_get_next(indev);
-	}
-}
-
-static void wm_fill_chrome_rect(
-	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,
-	int32_t x,int32_t y,int32_t rect_width,int32_t rect_height,uint32_t color
-){
-	int64_t left,top,right,bottom,row,column;
-	if(!pixels||!stride||!width||!height||stride<width||
-		rect_width<=0||rect_height<=0)return;
-	left=x,top=y;
-	right=left+(int64_t)rect_width;
-	bottom=top+(int64_t)rect_height;
-	if(left<0)left=0;
-	if(top<0)top=0;
-	if(right>(int64_t)width)right=width;
-	if(bottom>(int64_t)height)bottom=height;
-	if(right<=left||bottom<=top)return;
-	for(row=top;row<bottom;row++){
-		uint32_t*destination=pixels+(size_t)row*stride+(size_t)left;
-		for(column=left;column<right;column++)*destination++=color;
-	}
-}
-
-static void wm_paint_chrome_icon(
-	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,unsigned kind,
-	bool maximized,uint32_t color
-){
-	if(kind==0){
-		wm_fill_chrome_rect(pixels,stride,width,height,x+6,15,10,2,color);
-		return;
-	}
-	if(kind==1){
-		wm_fill_chrome_rect(pixels,stride,width,height,x+7,10,9,2,color);
-		wm_fill_chrome_rect(pixels,stride,width,height,x+7,18,9,2,color);
-		wm_fill_chrome_rect(pixels,stride,width,height,x+7,10,2,10,color);
-		wm_fill_chrome_rect(pixels,stride,width,height,x+14,10,2,10,color);
-		if(maximized){
-			wm_fill_chrome_rect(pixels,stride,width,height,x+5,12,2,8,color);
-			wm_fill_chrome_rect(pixels,stride,width,height,x+5,12,9,2,color);
-		}
-		return;
-	}
-	for(int32_t offset=0;offset<10;offset++){
-		wm_fill_chrome_rect(pixels,stride,width,height,x+6+offset,10+offset,2,2,color);
-		wm_fill_chrome_rect(pixels,stride,width,height,x+14-offset,10+offset,2,2,color);
-	}
-}
-
-static void wm_paint_chrome_button(
-	uint32_t*pixels,size_t stride,uint32_t width,uint32_t height,int32_t x,
-	unsigned kind,bool maximized,bool close_button,bool pressed,bool hovered,
-	bool focused
-){
-	uint32_t fill;
-	uint32_t edge;
-	if(close_button){
-		fill=pressed?0xffef5350U:hovered?0xffb84a52U:
-			focused?0xff2f3237U:0xff282b30U;
-		edge=pressed?0xffffa09dU:hovered?0xffdf7379U:fill;
-	}else{
-		fill=pressed?0xff2196f3U:hovered?0xff394552U:
-			focused?0xff2f3237U:0xff282b30U;
-		edge=pressed?0xff75baf5U:hovered?0xff68798aU:fill;
-	}
-	uint32_t icon=0xffd8dbe0U;
-	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,20,fill);
-	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,1,edge);
-	wm_paint_chrome_icon(pixels,stride,width,height,x,kind,maximized,icon);
-}
-
-static size_t wm_chrome_title_limit(
-	const char*title,size_t length,const lv_font_t*font,size_t width
-){
-	size_t used=0,index=0,advance,bytes;
-	uint32_t unicode;
-	if(!title||!font)return 0;
-	while(index<length&&index<WINDOW_TITLE_MAX-1U){
-		lv_font_glyph_dsc_t glyph;
-		if(gui_utf8_decode(title+index,length-index,&bytes,&unicode)<0){
-			index++;
-			continue;
-		}
-		if(bytes>WINDOW_TITLE_MAX-1U-index)break;
-		if(lv_font_get_glyph_dsc(font,&glyph,unicode,0)){
-			advance=glyph.adv_w;
-			lv_font_glyph_release_draw_data(&glyph);
-		}else advance=font->line_height/3U;
-		if(advance>width-used)break;
-		used+=advance;
-		index+=bytes;
-	}
-	return index;
-}
-
 static int wm_present_frame_chrome(wm_frame*frame){
-	gui_window_client*client;
-	struct window_ioctl_info info;
-	uint32_t*pixels;
-	uint32_t chrome_top,highlight,edge;
-	size_t count,limit,title_length,stride;
-	const lv_font_t*font;
-	lv_color_t white;
-	const char*title;
-	char clipped[WINDOW_TITLE_MAX];
-	int32_t close_x,maximize_x,minimize_x;
+	lv_obj_t*screen,*bar;
+	lv_display_t*display;
+	lv_color_t surface,border,text;
 	if(!frame||!frame->window){errno=EINVAL;return -1;}
-	(void)aux_lv_fonts_init();
-	client=aux_lv_window_client(frame->window);
-	pixels=(uint32_t*)gui_window_client_pixels(client);
-	if(!pixels||gui_window_client_get_info(client,&info)<0||!info.width||!info.height)
-		return -1;
-	if(info.stride>SIZE_MAX||info.stride%sizeof(*pixels))return -1;
-	stride=(size_t)info.stride/sizeof(*pixels);
-	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
-	count=(size_t)info.height*stride;
-	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome_top=frame->focused?0xff2f3237U:0xff282b30U;
-	highlight=frame->focused?0xff2196f3U:0xff474b52U;
-	edge=0xff474b52U;
-	white=frame->focused?lv_color_hex(0xf0f2f4):lv_color_hex(0xb0b4ba);
-	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,0,0,
-		(int32_t)info.width,(int32_t)info.height,chrome_top
-	);
-	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,(int32_t)info.width,1,highlight);
-	wm_fill_chrome_rect(pixels,stride,info.width,info.height,0,0,1,(int32_t)info.height,edge);
-	if(info.width>1)wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,(int32_t)info.width-1,0,1,
-		(int32_t)info.height,edge
-	);
-	wm_fill_chrome_rect(
-		pixels,stride,info.width,info.height,0,(int32_t)info.height-1,
-		(int32_t)info.width,1,edge
-	);
-	close_x=info.width>26U?(int32_t)info.width-26:0;
-	maximize_x=close_x>26?close_x-26:0;
-	minimize_x=maximize_x>26?maximize_x-26:0;
-	wm_paint_chrome_button(
-		pixels,stride,info.width,info.height,minimize_x,0,frame->maximized,false,
-		frame->pressed_button==1U,frame->hovered_button==1U,frame->focused
-	);
-	wm_paint_chrome_button(
-		pixels,stride,info.width,info.height,maximize_x,1,frame->maximized,false,
-		frame->pressed_button==2U,frame->hovered_button==2U,frame->focused
-	);
-	wm_paint_chrome_button(
-		pixels,stride,info.width,info.height,close_x,2,frame->maximized,true,
-		frame->pressed_button==3U,frame->hovered_button==3U,frame->focused
-	);
-	title=frame->title[0]?frame->title:"Window";
-	title_length=strlen(title);
-	font=aux_lv_font_small();
-	limit=wm_chrome_title_limit(
-		title,title_length,font,minimize_x>12?(size_t)(minimize_x-12):0
-	);
-	if(limit>=sizeof(clipped))limit=sizeof(clipped)-1U;
-	if(limit>title_length)limit=title_length;
-	memcpy(clipped,title,limit);
-	clipped[limit]=0;
-	aux_lv_blit_ttf_text_stride(
-		pixels,info.width,info.height,stride,8,6,font,clipped,white
-	);
-	wm_stop_lv_refresh(frame->window);
-	return aux_lv_window_present_full(frame->window);
+	screen=(lv_obj_t*)aux_lv_window_screen(frame->window);
+	display=screen?lv_obj_get_display(screen):NULL;
+	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
+	if(!screen||!display||!bar){errno=EINVAL;return -1;}
+	surface=lv_color_hex(frame->focused?0x2f3237:0x282b30);
+	border=lv_color_hex(frame->focused?0x2196f3:0x474b52);
+	text=lv_color_hex(frame->focused?0xf0f2f4:0xb0b4ba);
+	lv_obj_set_style_bg_color(bar,surface,0);
+	lv_obj_set_style_border_color(bar,border,0);
+	lv_obj_set_style_text_color(frame->title_label,text,0);
+	if(frame->minimize_btn)lv_obj_set_style_bg_color(frame->minimize_btn,surface,0);
+	if(frame->maximize_btn)lv_obj_set_style_bg_color(frame->maximize_btn,surface,0);
+	if(frame->close_btn)lv_obj_set_style_bg_color(frame->close_btn,surface,0);
+	lv_obj_invalidate(screen);
+	lv_refr_now(display);
+	return aux_lv_window_present(frame->window);
 }
 
 static unsigned wm_chrome_button_kind(
@@ -570,7 +411,7 @@ static void wm_chrome_button_event(lv_event_t*event){
 		if(frame->pressed_button!=button)return;
 		frame->pressed_button=0;
 	}else return;
-	(void)wm_present_frame_chrome(frame);
+	frame->chrome_pending=true;
 }
 
 void wm_update_chrome_layout(wm_frame*frame){
@@ -589,9 +430,9 @@ void wm_update_chrome_layout(wm_frame*frame){
 	if(frame->maximize_btn)lv_obj_align(frame->maximize_btn,LV_ALIGN_RIGHT_MID,-26,0);
 	if(frame->close_btn)lv_obj_align(frame->close_btn,LV_ALIGN_RIGHT_MID,0,0);
 	if(frame->maximize_label)aux_lv_label_setup_ttf(
-		frame->maximize_label,NULL,22,frame->maximized?"][":"[]"
+		frame->maximize_label,NULL,22,frame->maximized?LV_SYMBOL_COPY:LV_SYMBOL_STOP
 	);
-	/* Frame refresh is paused, so no timer will resolve these new positions. */
+	/* Chrome is refreshed explicitly after batched geometry changes. */
 	if(bar)lv_obj_update_layout(bar);
 }
 
@@ -640,8 +481,10 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_set_size(minimize_btn,22,20);
 	lv_obj_set_style_bg_color(minimize_btn,lv_color_hex(0x2f3237),0);
 	lv_obj_set_style_bg_opa(minimize_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(minimize_btn,lv_color_hex(0x394552),LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(minimize_btn,lv_color_hex(0x2196f3),LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(minimize_btn,0,0);
-	lv_obj_set_style_radius(minimize_btn,8,0);
+	lv_obj_set_style_radius(minimize_btn,6,0);
 	lv_obj_set_style_shadow_width(minimize_btn,0,0);
 	lv_obj_set_style_pad_all(minimize_btn,0,0);
 	lv_obj_remove_flag(minimize_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -653,14 +496,16 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
 	lv_obj_add_event_cb(minimize_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	minimize_label=lv_label_create(minimize_btn);
-	aux_lv_label_setup_ttf(minimize_label,NULL,22,"-");
+	aux_lv_label_setup_ttf(minimize_label,NULL,22,LV_SYMBOL_MINUS);
 	lv_obj_center(minimize_label);
 	maximize_btn=lv_button_create(bar);
 	lv_obj_set_size(maximize_btn,22,20);
 	lv_obj_set_style_bg_color(maximize_btn,lv_color_hex(0x2f3237),0);
 	lv_obj_set_style_bg_opa(maximize_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(maximize_btn,lv_color_hex(0x394552),LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(maximize_btn,lv_color_hex(0x2196f3),LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(maximize_btn,0,0);
-	lv_obj_set_style_radius(maximize_btn,8,0);
+	lv_obj_set_style_radius(maximize_btn,6,0);
 	lv_obj_set_style_shadow_width(maximize_btn,0,0);
 	lv_obj_set_style_pad_all(maximize_btn,0,0);
 	lv_obj_remove_flag(maximize_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -672,14 +517,16 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
 	lv_obj_add_event_cb(maximize_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	maximize_label=lv_label_create(maximize_btn);
-	aux_lv_label_setup_ttf(maximize_label,NULL,22,"[]");
+	aux_lv_label_setup_ttf(maximize_label,NULL,22,LV_SYMBOL_STOP);
 	lv_obj_center(maximize_label);
 	close_btn=lv_button_create(bar);
 	lv_obj_set_size(close_btn,22,20);
 	lv_obj_set_style_bg_color(close_btn,lv_color_hex(0x2f3237),0);
 	lv_obj_set_style_bg_opa(close_btn,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(close_btn,lv_color_hex(0xb84a52),LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(close_btn,lv_color_hex(0xef5350),LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(close_btn,0,0);
-	lv_obj_set_style_radius(close_btn,8,0);
+	lv_obj_set_style_radius(close_btn,6,0);
 	lv_obj_set_style_shadow_width(close_btn,0,0);
 	lv_obj_set_style_pad_all(close_btn,0,0);
 	lv_obj_remove_flag(close_btn,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -691,7 +538,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
 	lv_obj_add_event_cb(close_btn,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
 	close_label=lv_label_create(close_btn);
-	aux_lv_label_setup_ttf(close_label,NULL,22,"X");
+	aux_lv_label_setup_ttf(close_label,NULL,22,LV_SYMBOL_CLOSE);
 	lv_obj_center(close_label);
 	frame->title_label=label;
 	frame->minimize_btn=minimize_btn;
@@ -699,7 +546,6 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	frame->maximize_label=maximize_label;
 	frame->close_btn=close_btn;
 	wm_update_chrome_layout(frame);
-	wm_stop_lv_refresh(frame->window);
 	return wm_present_frame_chrome(frame);
 }
 
