@@ -110,13 +110,19 @@ static int window_content_flush(screen*scr,const area*dirty){
 	int r;
 	area frame;
 	display_layer*layer;
+	screen*layer_screen;
 	window*win=(window*)scr;
 	window_compositor*compositor=win?win->compositor:NULL;
 	if(unlikely(!win||&win->content!=scr||!dirty))RET(EINVAL);
 	if((r=window_begin_commit(compositor,win,&layer))!=0)return r;
 	if((r=window_content_map_area(win,dirty,&frame))==0){
-		r=screen_mark_dirty(display_layer_get_screen(layer),&frame);
-		if(!r)r=display_layer_refresh(layer);
+		layer_screen=display_layer_get_screen(layer);
+		if(!layer_screen)r=ENODEV;
+		else{
+			r=screen_mark_dirty(layer_screen,&frame);
+			if(!r)r=display_layer_refresh(layer);
+			display_put_screen(layer_screen);
+		}
 	}
 	window_end_commit(compositor);
 	return r;
@@ -210,7 +216,10 @@ int window_surface_upload(
 	if(unlikely(layer_screen->changing||layer_screen->flushing))r=EBUSY;
 	else layer_screen->changing=true;
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
-	if(r)return r;
+	if(r){
+		display_put_screen(layer_screen);
+		return r;
+	}
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
 	else win->content.changing=true;
@@ -230,6 +239,7 @@ int window_surface_upload(
 	if(!r)r=screen_mark_dirty_locked(layer_screen,&frame);
 	layer_screen->changing=false;
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
+	display_put_screen(layer_screen);
 	return r;
 }
 
@@ -459,8 +469,14 @@ static int window_surface_prepare(window*win){
 	}
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)return r;
-	if((r=window_content_map_area(win,&dirty,&frame))==0)
-		r=screen_mark_dirty(display_layer_get_screen(win->layer),&frame);
+	if((r=window_content_map_area(win,&dirty,&frame))==0){
+		screen*layer_screen=display_layer_get_screen(win->layer);
+		if(!layer_screen)r=ENODEV;
+		else{
+			r=screen_mark_dirty(layer_screen,&frame);
+			display_put_screen(layer_screen);
+		}
+	}
 	if(r){
 		flags=spinlock_lock_irqsave(&win->content.lock);
 		win->content.flushing=false;

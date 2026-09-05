@@ -246,11 +246,14 @@ void test_display_primary_scanout(void){
 			!memcmp(storage,expected,sizeof(expected)),
 			"primary storage transitions preserve partially overlapping surfaces"
 		);
-		if(alias_primary)
-			check(
-				display_layer_destroy_owned(alias_primary,&alias_test)==0,
-				"an aliased primary layer unregisters cleanly"
-			);
+		if(alias_primary){
+			display_put_screen(alias_screen);
+			alias_screen=NULL;
+		}
+		check(
+			display_layer_destroy_owned(alias_primary,&alias_test)==0,
+			"an aliased primary layer unregisters cleanly"
+		);
 	}
 	fallback[0]=42,fallback[1]=0,fallback[2]=0,fallback[3]=255;
 	check(screen_mark_dirty(primary_screen,&pixel)==0&&display_refresh(&dev)==0,"software composition reads primary updates from fallback storage");
@@ -259,6 +262,8 @@ void test_display_primary_scanout(void){
 		"removing the final overlay restores direct primary scanout"
 	);
 	check(test.storage_changes>=3,"primary storage transitions notify mapped clients");
+	display_put_screen(primary_screen);
+	primary_screen=NULL;
 	check(display_layer_destroy_owned(primary,&test)==0,"the direct primary layer unregisters cleanly");
 }
 
@@ -285,6 +290,8 @@ void test_display_owned_layer(void){
 	};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
 	int owner;
+	screen*owned_screen;
+	bool owned_screen_valid;
 	check(
 		display_device_init(
 			&test.display,&dev,output,sizeof(output),test.modes,1,0
@@ -302,8 +309,11 @@ void test_display_owned_layer(void){
 		display_layer_destroy(layer)==EPERM,
 		"an owned layer rejects mutation without its owner token"
 	);
+	owned_screen=display_layer_get_owned_screen(layer,&owner);
+	owned_screen_valid=owned_screen!=NULL;
+	display_put_screen(owned_screen);
 	check(
-		display_layer_get_owned_screen(layer,&owner)!=NULL&&display_layer_refresh_owned(layer,&owner)==0&&
+		owned_screen_valid&&display_layer_refresh_owned(layer,&owner)==0&&
 		display_layer_set_owned_position(layer,1,0,&owner)==0&&
 		display_layer_get_info(layer,&info)==0&&info.state.x==1&&info.state.y==0&&
 		display_layer_set_owned_position(layer,0,0,&owner)==0&&output[0]==255&&

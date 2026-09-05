@@ -246,8 +246,19 @@ size_t display_layer_count(device*dev){
 }
 
 screen*display_layer_get_owned_screen(display_layer*layer,const void*owner){
-	return display_layer_valid(layer)&&display_layer_owner_matches(layer,owner)?
-		&layer->screen:NULL;
+	display_device*display;
+	screen*result=NULL;
+	uintn_t flags;
+	if(unlikely(!layer||!(display=layer->display)))return NULL;
+	flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(layer->registered&&display->registered&&!display->unregistering&&
+		display->dev==layer->screen.owner&&display_layer_owner_matches(layer,owner)){
+		atomic_inc(&layer->references);
+		atomic_inc(&display->screen_references);
+		result=&layer->screen;
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	return result;
 }
 
 screen*display_layer_get_screen(display_layer*layer){
@@ -554,9 +565,12 @@ int display_layer_set_surface(
 
 int display_layer_refresh_owned(display_layer*layer,const void*owner){
 	screen*scr;
+	int r;
 	if(unlikely(!display_layer_valid(layer)))RET(ENODEV);
 	if(unlikely(!(scr=display_layer_get_owned_screen(layer,owner))))RET(EPERM);
-	return screen_flush(scr);
+	r=screen_flush(scr);
+	display_put_screen(scr);
+	return r;
 }
 
 int display_layer_refresh(display_layer*layer){
@@ -565,10 +579,13 @@ int display_layer_refresh(display_layer*layer){
 
 int display_layer_refresh_owned_area(display_layer*layer,const area*dirty,const void*owner){
 	screen*scr;
+	int r;
 	if(unlikely(!dirty))RET(EINVAL);
 	if(unlikely(!display_layer_valid(layer)))RET(ENODEV);
 	if(unlikely(!(scr=display_layer_get_owned_screen(layer,owner))))RET(EPERM);
-	return screen_refresh(scr,dirty);
+	r=screen_refresh(scr,dirty);
+	display_put_screen(scr);
+	return r;
 }
 
 int display_layer_refresh_area(display_layer*layer,const area*dirty){

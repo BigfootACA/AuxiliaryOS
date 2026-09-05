@@ -218,6 +218,7 @@ extern int display_layer_create_owned_primary(
 extern int display_layer_destroy(display_layer*layer);
 extern int display_layer_destroy_owned(display_layer*layer,const void*owner);
 extern size_t display_layer_count(device*dev);
+/* Acquire a layer screen reference. Release it with display_put_screen(). */
 extern screen*display_layer_get_screen(display_layer*layer);
 extern screen*display_layer_get_owned_screen(
 	display_layer*layer,const void*owner

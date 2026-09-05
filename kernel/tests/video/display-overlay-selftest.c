@@ -138,7 +138,14 @@ static int display_overlay_selftest(void){
 		"moving a lower overlay preserves the overlapping upper overlay"
 	);
 	if(!r)r=display_overlay_test_fill(lower_buffer,2,color_gen_argb(255,255,255,0));
-	if(!r)r=screen_mark_dirty(display_layer_get_screen(lower),&full);
+	if(!r){
+		screen*lower_screen=display_layer_get_screen(lower);
+		if(!lower_screen)r=ENODEV;
+		else{
+			r=screen_mark_dirty(lower_screen,&full);
+			display_put_screen(lower_screen);
+		}
+	}
 	if(!r)r=display_layer_refresh(lower);
 	display_overlay_test_check(
 		!r&&display_overlay_test_pixel(output,2,blue)&&

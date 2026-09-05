@@ -77,6 +77,24 @@ uint8_t*screen_pixel(screen*scr,size_t x,size_t y){
 	return (uint8_t*)scr->buffer+y*scr->stride+x*4;
 }
 
+static int test_display_layer_mark_dirty(display_layer*layer,const area*dirty){
+	screen*scr=display_layer_get_screen(layer);
+	int r;
+	if(!scr)return ENODEV;
+	r=screen_mark_dirty(scr,dirty);
+	display_put_screen(scr);
+	return r;
+}
+
+static bool test_display_layer_get_dirty(display_layer*layer,area*dirty){
+	screen*scr=display_layer_get_screen(layer);
+	bool result;
+	if(!scr)return false;
+	result=screen_get_dirty(scr,dirty);
+	display_put_screen(scr);
+	return result;
+}
+
 static bool guard_is(const uint8_t*guard,size_t size,uint8_t value){
 	for(size_t i=0;i<size;i++)if(guard[i]!=value)return false;
 	return true;
@@ -454,7 +472,7 @@ void test_display_software_layers(void){
 	for(size_t i=0;i<sizeof(top_buffer);i+=4)
 		top_buffer[i]=0,top_buffer[i+1]=255,
 		top_buffer[i+2]=0,top_buffer[i+3]=255;
-	check(screen_mark_dirty(display_layer_get_screen(top),&full)==0,"layer-local drawing damage is accepted and clipped");
+	check(test_display_layer_mark_dirty(top,&full)==0,"layer-local drawing damage is accepted and clipped");
 	state=(display_layer_state){.x=-1,.y=0,.z=1,.opacity=255,.visible=true};
 	check(
 		display_layer_set_state(top,&state)==0&&display_refresh(&dev)==0&&screen_pixel(&test.display.screen,0,0)[1]==255&&
@@ -483,20 +501,20 @@ void test_display_software_layers(void){
 	);
 	base_buffer[0]=255,base_buffer[1]=0,base_buffer[2]=0;
 	check(
-		screen_mark_dirty(display_layer_get_screen(base),&pixel)==0&&display_layer_refresh(base)==0&&
+		test_display_layer_mark_dirty(base,&pixel)==0&&display_layer_refresh(base)==0&&
 		screen_pixel(&test.display.screen,0,0)[0]==255,
 		"flushing one layer translates local damage into display damage"
 	);
 	base_buffer[0]=0,base_buffer[1]=255,base_buffer[2]=0;
 	test.fail_flush=true;
 	check(
-		screen_mark_dirty(display_layer_get_screen(base),&pixel)==0&&display_layer_refresh(base)==EIO&&
-		screen_get_dirty(display_layer_get_screen(base),NULL)&&screen_get_dirty(&test.display.screen,NULL),
+		test_display_layer_mark_dirty(base,&pixel)==0&&display_layer_refresh(base)==EIO&&
+		test_display_layer_get_dirty(base,NULL)&&screen_get_dirty(&test.display.screen,NULL),
 		"failed layer commits preserve source and output damage"
 	);
 	test.fail_flush=false;
 	check(
-		display_refresh(&dev)==0&&!screen_get_dirty(display_layer_get_screen(base),NULL)&&screen_pixel(&test.display.screen,0,0)[1]==255,
+		display_refresh(&dev)==0&&!test_display_layer_get_dirty(base,NULL)&&screen_pixel(&test.display.screen,0,0)[1]==255,
 		"a failed software composition commit can be retried"
 	);
 	check(
@@ -550,11 +568,11 @@ void test_display_hardware_layers(void){
 	);
 	test.fail_compose=true;
 	check(
-		screen_mark_dirty(display_layer_get_screen(first),&one)==0&&display_refresh(&dev)==EIO&&
-		screen_get_dirty(display_layer_get_screen(first),NULL)&&screen_get_dirty(&test.display.screen,NULL),
+		test_display_layer_mark_dirty(first,&one)==0&&display_refresh(&dev)==EIO&&
+		test_display_layer_get_dirty(first,NULL)&&screen_get_dirty(&test.display.screen,NULL),
 		"failed hardware composition preserves all pending damage"
 	);
 	test.fail_compose=false;
-	check(display_refresh(&dev)==0&&!screen_get_dirty(display_layer_get_screen(first),NULL),"hardware composition retries and acknowledges layer damage");
+	check(display_refresh(&dev)==0&&!test_display_layer_get_dirty(first,NULL),"hardware composition retries and acknowledges layer damage");
 	check(display_layer_destroy(second)==0&&display_layer_destroy(first)==0,"hardware-backed layers unregister cleanly");
 }

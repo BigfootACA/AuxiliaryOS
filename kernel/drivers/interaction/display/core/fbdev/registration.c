@@ -161,6 +161,8 @@ static int fbdev_attach(device*display){
 	dev_info(display,"registered /dev/%s (%zux%zu, %zu bpp)",name,mode.width,mode.height,color_format_bits(mode.format));
 	return 0;
 fail_layer:
+	display_put_screen(fb->screen);
+	fb->screen=NULL;
 	(void)display_layer_destroy_owned(fb->layer,fb);
 fail_buffer:
 	if(fb->allocation){
@@ -187,6 +189,7 @@ static int fbdev_detach(device*display){
 	unsigned index;
 	bool dma_allocation,release;
 	bool removed;
+	screen*borrowed;
 	char name[16];
 	int r;
 	if(unlikely(!display||!(fb=fbdev_find(display))))RET(ENODEV);
@@ -205,11 +208,13 @@ static int fbdev_detach(device*display){
 	(void)mm_invalidate_file_mappings(fbdev_mapping_matches,fb);
 	CHKRET(mutex_lock(&fb->lock));
 	layer=fb->layer;
+	borrowed=fb->screen;
+	fb->screen=NULL;
 	mutex_unlock(&fb->lock);
+	display_put_screen(borrowed);
 	if(layer&&(r=display_layer_destroy_owned(layer,fb))!=0&&r!=ENODEV)return r;
 	CHKRET(mutex_lock(&fb->lock));
 	fb->layer=NULL;
-	fb->screen=NULL;
 	allocation=fb->allocation,allocation_dma=fb->allocation_dma;
 	map_size=fb->map_size,dma_allocation=fb->dma_allocation;
 	fb->allocation=NULL,fb->allocation_dma=0;

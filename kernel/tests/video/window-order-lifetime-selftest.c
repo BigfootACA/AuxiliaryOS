@@ -157,6 +157,7 @@ static int window_order_lifetime_selftest(void){
 	if(layer_screen)window_order_test_set_flushing(layer_screen,true);
 	r=layer_screen?window_raise(second):ENODEV;
 	if(layer_screen)window_order_test_set_flushing(layer_screen,false);
+	display_put_screen(layer_screen);
 	after=window_order_test_read_counters(compositor);
 	window_order_test_check(
 		r==EBUSY&&window_order_test_counters_equal(&before,&after),
