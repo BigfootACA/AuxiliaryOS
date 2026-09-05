@@ -71,9 +71,10 @@
 #define SHELL_TASK_PREVIEW_MAX_HEIGHT 144U
 #define SHELL_SHORTCUT_ICON_SIZE 42U
 #define SHELL_SHORTCUT_ICON_GLYPH 26U
-#define SHELL_DOCK_PADDING_X 0U
-#define SHELL_DOCK_PADDING_Y 0U
-#define SHELL_DOCK_RADIUS 0
+#define SHELL_DOCK_PADDING_X 10U
+#define SHELL_DOCK_PADDING_Y 6U
+#define SHELL_DOCK_BORDER 1U
+#define SHELL_DOCK_RADIUS 14
 #define SHELL_DOCK_BOTTOM_GAP 28
 #define SHELL_SHORTCUT_CAPTION_MAX 32U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
@@ -1351,23 +1352,29 @@ static void shell_draw_desktop_dock(
 	shell_state*state,uint32_t*pixels,uint32_t width,uint32_t height,
 	size_t fb_stride,const desktop_shell_shortcut_layout*layout
 ){
-	lv_color_t baseline;
-	uint64_t content_width;
+	lv_color_t edge;
+	uint64_t content_width,dock_width,dock_height;
 	int32_t x,y;
 	if(!state||!pixels||!layout||!layout->page.shown||!layout->columns||
 		layout->rows!=1U)
 		return;
 	content_width=(uint64_t)layout->columns*layout->tile_width+
 		(uint64_t)(layout->columns-1U)*layout->horizontal_gap;
-	if(content_width>INT32_MAX)return;
-	x=layout->grid_x;
-	y=layout->grid_y+(int32_t)layout->tile_height+4;
-	baseline=lv_color_mix(
-		state->theme.surface_alt,state->theme.background,LV_OPA_50
-	);
+	dock_width=content_width+(uint64_t)SHELL_DOCK_PADDING_X*2U+
+		(uint64_t)SHELL_DOCK_BORDER*2U;
+	dock_height=(uint64_t)layout->tile_height+
+		(uint64_t)SHELL_DOCK_PADDING_Y*2U+(uint64_t)SHELL_DOCK_BORDER*2U;
+	if(content_width>INT32_MAX||dock_width>INT32_MAX||dock_height>INT32_MAX)return;
+	x=layout->grid_x-(int32_t)(SHELL_DOCK_PADDING_X+SHELL_DOCK_BORDER);
+	y=layout->grid_y-(int32_t)(SHELL_DOCK_PADDING_Y+SHELL_DOCK_BORDER);
+	edge=state->theme.border;
 	shell_fill_round_rect(
-		pixels,width,height,fb_stride,x,y,(int32_t)content_width,1,1,
-		shell_color_bgra(baseline)
+		pixels,width,height,fb_stride,x,y,(int32_t)dock_width,(int32_t)dock_height,
+		SHELL_DOCK_RADIUS,shell_color_bgra(state->theme.surface)
+	);
+	shell_stroke_round_rect(
+		pixels,width,height,fb_stride,x,y,(int32_t)dock_width,(int32_t)dock_height,
+		SHELL_DOCK_RADIUS,1,shell_color_bgra(edge),shell_color_bgra(state->theme.surface)
 	);
 }
 
@@ -1423,7 +1430,7 @@ static void shell_draw_desktop_shortcuts(
 		uint32_t icon_size=available_width<available_height?
 			available_width:available_height;
 		int32_t icon_x,icon_y;
-		lv_color_t icon_color=state->theme.surface;
+		lv_color_t icon_color=state->theme.surface_alt;
 		lv_color_t icon_surface=index==state->desktop_shortcut_selection?
 			state->theme.accent:icon_color;
 		lv_color_t icon_edge=index==state->desktop_shortcut_selection?
@@ -1681,13 +1688,13 @@ static int shell_present_launcher(aux_lv_window*window){
 		shell_fill_round_rect(
 			pixels,width,height,stride,layout->query.x,layout->query.y,
 			(int32_t)layout->query.width,(int32_t)layout->query.height,6,
-			shell_color_bgra(shell_main.theme.surface)
+			shell_color_bgra(shell_main.theme.surface_alt)
 		);
 		shell_stroke_round_rect(
 			pixels,width,height,stride,layout->query.x,layout->query.y,
 			(int32_t)layout->query.width,(int32_t)layout->query.height,6,1,
 			shell_color_bgra(shell_main.theme.border),
-			shell_color_bgra(shell_main.theme.surface)
+			shell_color_bgra(shell_main.theme.surface_alt)
 		);
 		aux_lv_blit_ttf_text_stride(
 			pixels,width,height,stride,layout->query.x+8,layout->query.y+8,
@@ -1698,7 +1705,7 @@ static int shell_present_launcher(aux_lv_window*window){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
 		bool selected=tile->app_index==shell_launcher_selected_app(&shell_main);
 		lv_color_t icon_color=selected?shell_main.theme.accent:
-			shell_main.theme.surface_alt;
+			shell_main.theme.surface;
 		uint32_t tile_fill=shell_color_bgra(
 			selected?lv_color_mix(shell_main.theme.accent,shell_main.theme.surface_alt,LV_OPA_20):
 			shell_main.theme.surface_alt
@@ -4590,7 +4597,8 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	if(!layout.page.shown||layout.rows!=1U||!layout.columns)return 0;
 	dock_width=(uint64_t)layout.columns*layout.tile_width+
 		(uint64_t)(layout.columns-1U)*layout.horizontal_gap+
-		(uint64_t)SHELL_DOCK_PADDING_X*2U;
+		(uint64_t)SHELL_DOCK_PADDING_X*2U+
+		(uint64_t)SHELL_DOCK_BORDER*2U;
 	if(dock_width>INT32_MAX)return 0;
 	workspace=lv_obj_create(screen);
 	if(!workspace)return 0;
@@ -4611,22 +4619,26 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	state->desktop_dock=dock;
 	lv_obj_set_size(
 		dock,(int32_t)dock_width,
-		(int32_t)(layout.tile_height+SHELL_DOCK_PADDING_Y*2U)
+		(int32_t)(layout.tile_height+SHELL_DOCK_PADDING_Y*2U+
+			SHELL_DOCK_BORDER*2U)
 	);
-	lv_obj_align(dock,LV_ALIGN_BOTTOM_MID,0,-SHELL_DOCK_BOTTOM_GAP);
-	lv_obj_set_style_bg_opa(dock,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_color(
-		dock,lv_color_mix(
-			state->theme.surface_alt,state->theme.background,LV_OPA_50
-		),0
+	lv_obj_align(
+		dock,LV_ALIGN_BOTTOM_MID,0,
+		-SHELL_DOCK_BOTTOM_GAP+(int32_t)(SHELL_DOCK_PADDING_Y+SHELL_DOCK_BORDER)
 	);
+	lv_obj_set_style_bg_color(dock,state->theme.surface,0);
+	lv_obj_set_style_bg_opa(dock,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(dock,state->theme.border,0);
 	lv_obj_set_style_border_width(dock,1,0);
-	lv_obj_set_style_border_side(dock,LV_BORDER_SIDE_BOTTOM,0);
 	lv_obj_set_style_radius(dock,SHELL_DOCK_RADIUS,0);
-	lv_obj_set_style_shadow_width(dock,0,0);
-	lv_obj_set_style_pad_all(dock,0,0);
-	lv_obj_set_style_pad_left(dock,0,0);
-	lv_obj_set_style_pad_right(dock,0,0);
+	lv_obj_set_style_shadow_color(dock,lv_color_black(),0);
+	lv_obj_set_style_shadow_width(dock,4,0);
+	lv_obj_set_style_shadow_opa(dock,LV_OPA_20,0);
+	lv_obj_set_style_shadow_offset_y(dock,2,0);
+	lv_obj_set_style_pad_top(dock,(int32_t)SHELL_DOCK_PADDING_Y,0);
+	lv_obj_set_style_pad_bottom(dock,(int32_t)SHELL_DOCK_PADDING_Y,0);
+	lv_obj_set_style_pad_left(dock,(int32_t)SHELL_DOCK_PADDING_X,0);
+	lv_obj_set_style_pad_right(dock,(int32_t)SHELL_DOCK_PADDING_X,0);
 	lv_obj_set_style_pad_column(dock,(int32_t)layout.horizontal_gap,0);
 	lv_obj_set_flex_flow(dock,LV_FLEX_FLOW_ROW);
 	shell_harden_chrome(dock);
@@ -4667,7 +4679,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 			return 0;
 		}
 		lv_obj_set_size(icon_tile,(int32_t)SHELL_SHORTCUT_ICON_SIZE,(int32_t)SHELL_SHORTCUT_ICON_SIZE);
-		lv_obj_set_style_bg_color(icon_tile,state->theme.surface,0);
+		lv_obj_set_style_bg_color(icon_tile,state->theme.surface_alt,0);
 		lv_obj_set_style_bg_opa(icon_tile,LV_OPA_COVER,0);
 		lv_obj_set_style_border_width(icon_tile,1,0);
 		lv_obj_set_style_radius(icon_tile,12,0);
