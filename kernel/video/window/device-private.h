@@ -115,6 +115,7 @@ extern int window_file_create(
 	window_file*opened,struct window_ioctl_create*request
 );
 extern int window_file_resize(window_file*opened,struct window_ioctl_resize*request);
+extern int window_file_damage(window_file*opened,struct window_ioctl_damage*request);
 extern void window_device_seat_event(
 	window_seat*seat,const window_seat_event*event,void*data
 );

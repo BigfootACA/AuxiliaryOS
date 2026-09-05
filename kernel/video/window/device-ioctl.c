@@ -307,7 +307,7 @@ int window_file_resize(window_file*opened,struct window_ioctl_resize*request){
 	if(unlikely(!opened||!request||!window_uapi_version(request->version)))RET(EINVAL);
 	if(unlikely(!opened->win))RET(ENODEV);
 	if(unlikely(request->flags||!request->width||!request->height))RET(EINVAL);
-	if((r=window_get_info(opened->win,&info))!=0)return r;
+	if((r=window_file_window_info_retry(opened->win,&info))!=0)return r;
 	bytes=color_format_bytes(info.config.format);
 	if((r=window_file_alloc_staging(request->width,request->height,info.config.format,&staging))!=0)return r;
 	old_staging=opened->staging;
@@ -367,13 +367,13 @@ static int window_file_present(window_file*opened,struct window_ioctl_present*re
 	return r;
 }
 
-static int window_file_damage(window_file*opened,struct window_ioctl_damage*request){
+int window_file_damage(window_file*opened,struct window_ioctl_damage*request){
 	window_info info;
 	area dirty;
 	int r;
 	if(unlikely(!opened||!request||!window_uapi_version(request->version)))RET(EINVAL);
 	if(unlikely(!opened->win))RET(ENODEV);
-	if((r=window_get_info(opened->win,&info))!=0)return r;
+	if((r=window_file_window_info_retry(opened->win,&info))!=0)return r;
 	if((r=window_uapi_area(request,&info,&dirty))!=0)return r;
 	return window_upload(opened->win,opened->staging,opened->buffer_size,opened->stride,&dirty);
 }

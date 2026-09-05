@@ -100,6 +100,10 @@ static int window_create_retry_selftest(void){
 		.format=WINDOW_FORMAT_RGBA8888,
 		.opacity=255,
 	};
+	struct window_ioctl_damage damage={
+		.version=WINDOW_ABI_VERSION,
+		.flags=WINDOW_DAMAGE_FULL,
+	};
 	window_compositor*compositor=NULL;
 	window_desktop*desktop=NULL;
 	window*failed=NULL;
@@ -149,6 +153,26 @@ static int window_create_retry_selftest(void){
 		"a transient compositor commit does not reject client window creation"
 	);
 	if(r)goto out;
+	window_create_retry_set_busy(compositor,true);
+	worker=task_create_kernel_ex(
+		"window-damage-release",window_create_retry_release,compositor,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(worker&&task_start(worker)==0)worker_started=true;
+	else{
+		if(worker)task_free(worker);
+		worker=NULL;
+		window_create_retry_set_busy(compositor,false);
+		window_create_retry_check(false,"transient damage retry worker starts");
+		goto out;
+	}
+	r=window_file_damage(&fixture->opened,&damage);
+	join_result=task_join(worker,NULL);
+	worker=NULL,worker_started=false;
+	window_create_retry_check(
+		r==0&&join_result==0,
+		"a transient compositor commit does not reject client damage"
+	);
 	r=window_file_create(&fixture->opened,&request);
 	window_create_retry_check(
 		r==EBUSY&&fixture->opened.win&&window_compositor_count(compositor)==1,
