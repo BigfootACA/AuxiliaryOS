@@ -69,12 +69,12 @@
 #define SHELL_TASK_PAGE_WIDTH 28U
 #define SHELL_TASK_PREVIEW_MAX_WIDTH 256U
 #define SHELL_TASK_PREVIEW_MAX_HEIGHT 144U
-#define SHELL_SHORTCUT_ICON_SIZE 48U
-#define SHELL_SHORTCUT_ICON_GLYPH 28U
-#define SHELL_DOCK_PADDING_X 16U
-#define SHELL_DOCK_PADDING_Y 12U
-#define SHELL_DOCK_RADIUS 12
-#define SHELL_DOCK_BOTTOM_GAP 20
+#define SHELL_SHORTCUT_ICON_SIZE 44U
+#define SHELL_SHORTCUT_ICON_GLYPH 26U
+#define SHELL_DOCK_PADDING_X 14U
+#define SHELL_DOCK_PADDING_Y 10U
+#define SHELL_DOCK_RADIUS 10
+#define SHELL_DOCK_BOTTOM_GAP 24
 #define SHELL_SHORTCUT_CAPTION_MAX 32U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
 
@@ -292,7 +292,6 @@ static int shell_handle_accessibility_event(
 	const struct window_event*event
 );
 static const char*shell_app_glyph(const char*program);
-static lv_color_t shell_app_color(const char*program,lv_color_t fallback);
 static void shell_clear_children(lv_obj_t*obj);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
@@ -1430,12 +1429,14 @@ static void shell_draw_desktop_shortcuts(
 		uint32_t icon_size=available_width<available_height?
 			available_width:available_height;
 		int32_t icon_x,icon_y;
-		lv_color_t icon_color=shell_app_color(app->program,state->theme.accent);
+		lv_color_t icon_color=state->theme.surface_alt;
 		lv_color_t card_color=lv_color_mix(
 			state->theme.accent,state->theme.surface,LV_OPA_10
 		);
-		lv_color_t icon_surface=icon_color;
-		lv_color_t icon_edge=lv_color_darken(icon_surface,LV_OPA_20);
+		lv_color_t icon_surface=index==state->desktop_shortcut_selection?
+			state->theme.accent:icon_color;
+		lv_color_t icon_edge=index==state->desktop_shortcut_selection?
+			lv_color_lighten(state->theme.accent,LV_OPA_20):state->theme.border;
 		if(index==state->desktop_shortcut_selection){
 			shell_fill_round_rect(
 				pixels,width,height,fb_stride,rect.x+4,rect.y+2,
@@ -1461,10 +1462,10 @@ static void shell_draw_desktop_shortcuts(
 			(int32_t)icon_size,(int32_t)icon_size,12,1,
 			shell_color_bgra(icon_edge),shell_color_bgra(icon_surface)
 		);
-		if(icon_size>20U)shell_fill_round_rect(
+		if(icon_size>20U&&index==state->desktop_shortcut_selection)shell_fill_round_rect(
 			pixels,width,height,fb_stride,icon_x+8,
 			icon_y+(int32_t)icon_size-4,(int32_t)icon_size-16,2,1,
-			shell_color_bgra(icon_color)
+			shell_color_bgra(state->theme.accent)
 		);
 		if(icon&&icon_size>=icon->header.w&&icon_size>=icon->header.h){
 			uint32_t glyph_size=icon_size>SHELL_SHORTCUT_ICON_GLYPH?
@@ -1717,10 +1718,9 @@ static int shell_present_launcher(aux_lv_window*window){
 	}
 	for(index=0;index<shell_launcher_tile_count;index++){
 		const shell_launcher_tile*tile=&shell_launcher_tiles[index];
-		lv_color_t icon_color=shell_app_color(
-			shell_main.apps.items[tile->app_index].program,shell_main.theme.accent
-		);
 		bool selected=tile->app_index==shell_launcher_selected_app(&shell_main);
+		lv_color_t icon_color=selected?shell_main.theme.accent:
+			shell_main.theme.surface_alt;
 		uint32_t tile_fill=shell_color_bgra(
 			selected?lv_color_mix(shell_main.theme.accent,shell_main.theme.surface_alt,LV_OPA_20):
 			shell_main.theme.surface_alt
@@ -1861,18 +1861,6 @@ static const char*shell_app_glyph(const char*program){
 	if(!strcmp(program,"/bin/calculator"))return "C";
 	if(!strcmp(program,"/bin/image-viewer"))return "I";
 	return "?";
-}
-
-static lv_color_t shell_app_color(const char*program,lv_color_t fallback){
-	if(!program)return fallback;
-	if(!strcmp(program,"/bin/terminal"))return lv_palette_main(LV_PALETTE_GREEN);
-	if(!strcmp(program,"/bin/file-manager"))return lv_palette_main(LV_PALETTE_ORANGE);
-	if(!strcmp(program,"/bin/settings"))return lv_palette_main(LV_PALETTE_DEEP_PURPLE);
-	if(!strcmp(program,"/bin/system-monitor"))return lv_palette_main(LV_PALETTE_TEAL);
-	if(!strcmp(program,"/bin/text-editor"))return lv_palette_main(LV_PALETTE_BLUE);
-	if(!strcmp(program,"/bin/calculator"))return lv_palette_main(LV_PALETTE_RED);
-	if(!strcmp(program,"/bin/image-viewer"))return lv_palette_main(LV_PALETTE_PURPLE);
-	return fallback;
 }
 
 static void shell_signal(int signal_number){
@@ -4051,9 +4039,7 @@ static void shell_build_mobile_home(shell_state*state){
 			app_btn,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 		);
 		lv_obj_set_style_bg_opa(app_btn,LV_OPA_COVER,0);
-		lv_obj_set_style_bg_color(
-			app_btn,shell_app_color(state->apps.items[app_index].program,state->theme.accent),0
-		);
+		lv_obj_set_style_bg_color(app_btn,state->theme.surface_alt,0);
 		lv_obj_set_user_data(app_btn,(void*)(uintptr_t)(app_index+1U));
 		shell_harden_chrome(app_btn);
 		if(icon){
@@ -4207,9 +4193,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 			tile->h=(int32_t)tile_h;
 			tile->app_index=app_index;
 			tile->program=state->apps.items[app_index].program;
-			tile->pixel=shell_color_bgra(
-				shell_app_color(state->apps.items[app_index].program,state->theme.accent)
-			);
+			tile->pixel=shell_color_bgra(state->theme.surface_alt);
 			tile->glyph[0]=gch&&gch[0]?gch[0]:'?';
 			tile->glyph[1]=0;
 			if(!name)name="";
@@ -4588,16 +4572,18 @@ static void shell_refresh_desktop_shortcut_widgets(shell_state*state){
 		lv_obj_t*icon_tile=lv_obj_get_child(button,0);
 		bool selected=state->desktop_shortcut_layout.page.first+index==
 			state->desktop_shortcut_selection;
-		const char*program=(const char*)lv_obj_get_user_data(button);
-		lv_color_t icon_color=shell_app_color(program,state->theme.accent);
 		if(!icon_tile)continue;
+		lv_obj_set_style_bg_color(
+			icon_tile,selected?state->theme.accent:state->theme.surface_alt,0
+		);
+		lv_obj_set_style_bg_opa(icon_tile,LV_OPA_COVER,0);
 		lv_obj_set_style_bg_color(
 			button,selected?state->theme.accent:state->theme.surface_alt,0
 		);
 		lv_obj_set_style_bg_opa(button,selected?LV_OPA_20:LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_color(
-			icon_tile,selected?lv_color_lighten(icon_color,LV_OPA_20):
-			lv_color_mix(lv_color_white(),icon_color,LV_OPA_20),0
+			icon_tile,selected?lv_color_lighten(state->theme.accent,LV_OPA_20):
+			state->theme.border,0
 		);
 		lv_obj_set_style_border_width(icon_tile,selected?2:1,0);
 		lv_obj_set_style_shadow_width(icon_tile,0,0);
@@ -4684,7 +4670,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_style_radius(button,12,0);
 		lv_obj_set_style_shadow_width(button,0,0);
 		lv_obj_set_style_pad_all(button,0,0);
-		lv_obj_set_style_pad_row(button,0,0);
+		lv_obj_set_style_pad_row(button,2,0);
 		lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(
 			button,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
@@ -4699,9 +4685,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 			return 0;
 		}
 		lv_obj_set_size(icon_tile,(int32_t)SHELL_SHORTCUT_ICON_SIZE,(int32_t)SHELL_SHORTCUT_ICON_SIZE);
-		lv_obj_set_style_bg_color(
-			icon_tile,shell_app_color(app->program,state->theme.accent),0
-		);
+		lv_obj_set_style_bg_color(icon_tile,state->theme.surface_alt,0);
 		lv_obj_set_style_bg_opa(icon_tile,LV_OPA_COVER,0);
 		lv_obj_set_style_border_width(icon_tile,1,0);
 		lv_obj_set_style_radius(icon_tile,12,0);
@@ -4711,7 +4695,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		if(icon){
 			image=lv_image_create(icon_tile);
 			lv_image_set_src(image,icon);
-			lv_obj_set_size(image,30,30);
+			lv_obj_set_size(image,28,28);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
 			lv_obj_center(image);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
@@ -4720,13 +4704,13 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 			aux_lv_label_setup_ttf(
 				glyph,aux_lv_font_normal(),24,shell_app_glyph(app->program)
 			);
-			lv_obj_set_style_text_color(glyph,lv_color_white(),0);
+			lv_obj_set_style_text_color(glyph,state->theme.foreground,0);
 			lv_obj_center(glyph);
 		}
 		label=lv_label_create(button);
 		aux_lv_label_setup_ttf(label,aux_lv_font_normal(),(int32_t)layout.tile_width-8,app->name);
 		lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
-		lv_obj_set_height(label,40);
+		lv_obj_set_height(label,36);
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(label,state->theme.foreground,0);
 		lv_obj_set_style_pad_top(label,2,0);
