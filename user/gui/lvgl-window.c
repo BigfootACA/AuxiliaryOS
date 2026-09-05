@@ -66,6 +66,7 @@ struct aux_lv_window{
 	uint32_t partial_bytes;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
+	bool destroying;
 };
 
 static bool aux_lv_ready;
@@ -597,11 +598,26 @@ fail:
 }
 
 void aux_lv_window_destroy(aux_lv_window*window){
-	if(!window)return;
-	if(window->pointer)lv_indev_delete(window->pointer);
-	if(window->keypad)lv_indev_delete(window->keypad);
-	if(window->group)lv_group_delete(window->group);
-	if(window->display)lv_display_delete(window->display);
+	if(!window||window->destroying)return;
+	/* Mark the object dead before LVGL deletion can dispatch callbacks. */
+	window->destroying=true;
+	window->alive=false;
+	if(window->pointer){
+		lv_indev_delete(window->pointer);
+		window->pointer=NULL;
+	}
+	if(window->keypad){
+		lv_indev_delete(window->keypad);
+		window->keypad=NULL;
+	}
+	if(window->group){
+		lv_group_delete(window->group);
+		window->group=NULL;
+	}
+	if(window->display){
+		lv_display_delete(window->display);
+		window->display=NULL;
+	}
 	gui_window_client_close(&window->client);
 	free(window->partial);
 	free(window);

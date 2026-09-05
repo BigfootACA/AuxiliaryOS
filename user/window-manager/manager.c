@@ -848,6 +848,7 @@ static void wm_raise_if_focus_changed(wm_state*state){
 static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 	size_t index;
 	if(!state||!frame||!frame->alive)return;
+	frame->alive=false;
 	if(state->border_drag.active&&
 		state->border_drag.client_id==frame->client_id)
 		state->border_drag=(wm_border_drag){0};
