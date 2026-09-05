@@ -488,6 +488,7 @@ int window_seat_route_pointer_position(
 					window_seat_validate_targets_locked(seat,source,input,&batch);
 					x=MIN(x,(int64_t)MIN(info.width-1,(size_t)INT64_MAX));
 					y=MIN(y,(int64_t)MIN(info.height-1,(size_t)INT64_MAX));
+					seat->pointer_placed=true;
 					window_seat_pointer_update_locked(seat,x,y,source,input,motion,&batch);
 				}
 			}
