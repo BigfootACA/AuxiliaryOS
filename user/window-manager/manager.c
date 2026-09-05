@@ -440,16 +440,16 @@ static void wm_paint_chrome_button(
 	uint32_t fill;
 	uint32_t edge;
 	if(close_button){
-		fill=pressed?0xff7b3643U:hovered?0xffb9616eU:0xff9f4d59U;
-		edge=pressed?0xffdc7c88U:hovered?0xffe18a95U:0xffc36a74U;
+		fill=pressed?0xffef5350U:hovered?0xffd8433fU:0xffb3261eU;
+		edge=pressed?0xffffa09dU:hovered?0xfff47773U:0xffd85a56U;
 	}else{
-		fill=pressed?0xff697f9bU:hovered?0xff5b6f89U:0xff4d5b70U;
-		edge=pressed?0xffa9c2dcU:hovered?0xff89a5c4U:0xff687890U;
+		fill=pressed?0xff2196f3U:hovered?0xff3a3f46U:0xff2f3237U;
+		edge=pressed?0xff75baf5U:hovered?0xff5b626cU:0xff474b52U;
 	}
-	uint32_t icon=0xfff4f7fbU;
+	uint32_t icon=0xffd8dbe0U;
 	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,20,fill);
 	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,1,edge);
-	wm_fill_chrome_rect(pixels,stride,width,height,x,23,22,1,0xff293343U);
+	wm_fill_chrome_rect(pixels,stride,width,height,x,23,22,1,0xff15171aU);
 	wm_paint_chrome_icon(pixels,stride,width,height,x,kind,maximized,icon);
 }
 
@@ -499,11 +499,11 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
 	count=(size_t)info.height*stride;
 	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome_top=frame->focused?0xff31565aU:0xff354052U;
-	chrome_bottom=frame->focused?0xff1d2a2fU:0xff20262fU;
-	highlight=frame->focused?0xff36b6a5U:0xff66757aU;
-	edge=frame->focused?0xff83d6c8U:0xff87959aU;
-	white=frame->focused?lv_color_hex(0xffffff):lv_color_hex(0xd6dee9);
+	chrome_top=frame->focused?0xff2f3237U:0xff282b30U;
+	chrome_bottom=frame->focused?0xff282b30U:0xff22252aU;
+	highlight=frame->focused?0xff2196f3U:0xff474b52U;
+	edge=frame->focused?0xff4b9fe8U:0xff3d4148U;
+	white=frame->focused?lv_color_hex(0xd8dbe0):lv_color_hex(0x969ba3);
 	for(index=0;index<info.height;index++){
 		uint32_t mix=info.height>1U?
 			(uint32_t)(((uint64_t)index*255U)/(info.height-1U)):0;
@@ -527,7 +527,7 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	);
 	wm_fill_chrome_rect(
 		pixels,stride,info.width,info.height,0,WM_TITLEBAR_HEIGHT-2,
-		(int32_t)info.width,2,0xff172126U
+		(int32_t)info.width,2,0xff15171aU
 	);
 	close_x=info.width>26U?(int32_t)info.width-26:0;
 	maximize_x=close_x>26?close_x-26:0;
@@ -629,7 +629,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	uint32_t frame_w,title_w;
 	if(!screen){errno=EINVAL;return -1;}
 	lv_obj_set_user_data(screen,state);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x252c31),0);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x15171a),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
 	title_w=frame_w>88U?frame_w-88U:8U;
@@ -638,9 +638,9 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
 	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
-	lv_obj_set_style_bg_color(bar,lv_color_hex(0x252c31),0);
+	lv_obj_set_style_bg_color(bar,lv_color_hex(0x282b30),0);
 	lv_obj_set_style_border_width(bar,1,0);
-	lv_obj_set_style_border_color(bar,lv_color_hex(0x66757a),0);
+	lv_obj_set_style_border_color(bar,lv_color_hex(0x474b52),0);
 	lv_obj_set_style_radius(bar,4,0);
 	lv_obj_set_style_pad_all(bar,4,0);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
@@ -650,7 +650,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_CLICKED,frame);
 	label=lv_label_create(bar);
 	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
-	lv_obj_set_style_text_color(label,lv_color_hex(0xf4f7f8),0);
+	lv_obj_set_style_text_color(label,lv_color_hex(0xd8dbe0),0);
 	aux_lv_label_setup_ttf(
 		label,NULL,(int32_t)title_w,frame->title[0]?frame->title:"Window"
 	);
