@@ -8,6 +8,7 @@
  *********************/
 #include "lv_cache.h"
 #include "../../stdlib/lv_sprintf.h"
+#include "../../stdlib/lv_mem.h"
 #include "../lv_assert.h"
 #include "lv_cache_entry_private.h"
 
@@ -304,9 +305,10 @@ static void cache_drop_internal_no_lock(lv_cache_t * cache, const void * key, vo
     }
 
     if(lv_cache_entry_get_ref(entry) == 0) {
+        void * data = lv_cache_entry_get_data(entry);
         cache->clz->remove_cb(cache, entry, user_data);
-        cache->ops.free_cb(lv_cache_entry_get_data(entry), user_data);
-        lv_cache_entry_delete(entry);
+        cache->ops.free_cb(data, user_data);
+        lv_free(data);
     }
     else {
         lv_cache_entry_set_invalid(entry, true);
@@ -323,9 +325,10 @@ static bool cache_evict_one_internal_no_lock(lv_cache_t * cache, void * user_dat
         return false;
     }
 
+    void * data = lv_cache_entry_get_data(victim);
     cache->clz->remove_cb(cache, victim, user_data);
-    cache->ops.free_cb(lv_cache_entry_get_data(victim), user_data);
-    lv_cache_entry_delete(victim);
+    cache->ops.free_cb(data, user_data);
+    lv_free(data);
     return true;
 }
 
