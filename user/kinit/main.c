@@ -149,6 +149,32 @@ int main(int argc,char**argv){
 	};
 	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
 	char*const desktop_argv[]={"/bin/desktop-session",NULL};
+	char*const desktop_pressure_argv[]={
+		"/bin/sh","-c",
+		"echo 'desktop pressure begin'; "
+		"/bin/window-manager --display 0 --mode desktop >/dev/console 2>&1 & "
+		"wm_pid=$!; sleep 1; "
+		"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
+		"shell_pid=$!; sleep 1; "
+		"for round in 1 2 3 4 5 6 7 8; do "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p1=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p2=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p3=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p4=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p5=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p6=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p7=$!; "
+			"/bin/settings --display 0 --once >/dev/null 2>&1 & p8=$!; "
+			"for pid in $p1 $p2 $p3 $p4 $p5 $p6 $p7 $p8; do "
+				"wait $pid || exit 81; "
+			"done; "
+		"done; "
+		"/bin/window-manager --display 0 --mode desktop --once || exit 82; "
+		"kill $shell_pid $wm_pid >/dev/null 2>&1; "
+		"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+		"echo DESKTOP_PRESSURE_OK",
+		"desktop-pressure",NULL,
+	};
 	pid_t self=getpid();
 	if(self!=1){
 		printf("init: expected pid 1, got %d\n",(int)self);
@@ -159,6 +185,8 @@ int main(int argc,char**argv){
 		return run("/bin/ktest",stress_argv);
 	if(argc>1&&!strcmp(argv[1],"--network-test"))
 		return run("/bin/sh",network_argv);
+	if(argc>1&&!strcmp(argv[1],"--desktop-pressure"))
+		return run("/bin/sh",desktop_pressure_argv);
 	supervise_default(getty_argv,desktop_argv);
 	return 0;
 }
