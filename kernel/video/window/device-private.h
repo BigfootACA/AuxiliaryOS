@@ -95,7 +95,7 @@ extern int window_device_ioctl(
 	mm_struct*mm,intn_t*result
 );
 extern void window_file_queue_event(
-	window_file*opened,uint32_t type,uint64_t cookie,uint64_t frame
+	window_file*opened,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 );
 extern void window_file_queue_event_data(
 	window_file*opened,const struct window_event*event
@@ -104,7 +104,9 @@ extern bool window_file_event_get_locked(window_file*opened);
 extern void window_file_event_put(window_file*opened);
 extern void window_file_bind_surface(window_file*opened,uint32_t id);
 extern void window_file_unbind_surface(window_file*opened);
-extern int window_file_queue_configure(window_file*opened,uint64_t cookie);
+extern int window_file_queue_configure(
+	window_file*opened,uint64_t cookie,uint32_t flags
+);
 extern int window_file_resize(window_file*opened,struct window_ioctl_resize*request);
 extern void window_device_seat_event(
 	window_seat*seat,const window_seat_event*event,void*data

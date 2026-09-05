@@ -529,6 +529,29 @@ int main(void){
 	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_x(scroll)>0,
 		"horizontal window wheel input scrolls the LVGL object under the pointer");
 	test_direct_evdev_wheel(window,scroll,wheel_step);
+	mock.info.x=28;
+	mock.info.y=36;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.x=28,
+		.y=36,
+		.width=320,
+		.height=240,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&mock.unmap_count==0,
+		"move-only configure preserves the active LVGL mapping");
+	mock.info.border_width=4;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.x=28,
+		.y=36,
+		.width=320,
+		.height=240,
+	});
+	check(aux_lv_window_dispatch_input(window)==0&&mock.unmap_count==0,
+		"border and state configure preserves the active LVGL mapping");
 	mock.info.width=300;
 	mock.info.height=200;
 	mock.info.stride=300U*sizeof(uint32_t)+16U;
@@ -536,6 +559,7 @@ int main(void){
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.width=300,
 		.height=200,
 	});
@@ -550,6 +574,7 @@ int main(void){
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.width=300,
 		.height=200,
 	});
@@ -562,6 +587,7 @@ int main(void){
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.width=300,
 		.height=200,
 	});
@@ -596,6 +622,7 @@ int main(void){
 		mock_input_event(&(struct window_event){
 			.version=WINDOW_ABI_VERSION,
 			.type=WINDOW_EVENT_CONFIGURE,
+			.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 			.width=280,
 			.height=180,
 		});

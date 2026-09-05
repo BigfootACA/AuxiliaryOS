@@ -91,11 +91,12 @@ void window_file_queue_event_data(
 }
 
 void window_file_queue_event(
-	window_file*opened,uint32_t type,uint64_t cookie,uint64_t frame
+	window_file*opened,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 ){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=type,
+		.flags=flags,
 		.window_id=opened?opened->window_id:WINDOW_UAPI_ID_AUTO,
 		.cookie=cookie,
 		.frame=frame,
@@ -165,7 +166,7 @@ int window_file_destroy_surface(window_file*opened,bool event){
 		vfree(staging);
 	}
 	if(notify)window_device_manager_emit(opened->device,&manager_event);
-	if(event)window_file_queue_event(opened,WINDOW_EVENT_DESTROYED,0,0);
+	if(event)window_file_queue_event(opened,WINDOW_EVENT_DESTROYED,0,0,0);
 	return 0;
 }
 

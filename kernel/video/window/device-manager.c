@@ -402,7 +402,7 @@ static int window_manager_perform(
 			if(request->value||request->width||request->height)RET(EINVAL);
 			r=window_move(target->win,request->x,request->y);
 			if(!r&&!window_ignores_input(target->win))
-				r=window_file_queue_configure(target,request->cookie);
+				r=window_file_queue_configure(target,request->cookie,0);
 			return r;
 		case WINDOW_MANAGER_RESIZE:
 			if(request->value||request->x||request->y||!request->width||!request->height)RET(EINVAL);

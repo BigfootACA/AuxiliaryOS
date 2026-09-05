@@ -173,8 +173,11 @@ int window_file_fill_info(window_file*opened,struct window_ioctl_info*result){
 	return 0;
 }
 
-int window_file_queue_configure(window_file*opened,uint64_t cookie){
-	window_file_queue_event(opened,WINDOW_EVENT_CONFIGURE,cookie,0);
+int window_file_queue_configure(
+	window_file*opened,uint64_t cookie,uint32_t flags
+){
+	if(unlikely(flags&~WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED))RET(EINVAL);
+	window_file_queue_event(opened,WINDOW_EVENT_CONFIGURE,flags,cookie,0);
 	return 0;
 }
 
@@ -261,7 +264,7 @@ static int window_file_create(
 	window_file_bind_surface(opened,info.config.id);
 	request->id=info.config.id;
 	request->version=WINDOW_ABI_VERSION;
-	window_file_queue_configure(opened,request->cookie);
+	window_file_queue_configure(opened,request->cookie,0);
 	window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_ADDED);
 	if(opened->device->seat)(void)window_seat_refresh(opened->device->seat);
 	return 0;
@@ -294,7 +297,9 @@ int window_file_resize(window_file*opened,struct window_ioctl_resize*request){
 	(void)mm_invalidate_file_mappings(window_file_mapping_matches,opened);
 	vfree(old_staging);
 	request->version=WINDOW_ABI_VERSION;
-	window_file_queue_configure(opened,request->cookie);
+	window_file_queue_configure(
+		opened,request->cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED
+	);
 	return 0;
 }
 
@@ -328,7 +333,7 @@ static int window_file_present(window_file*opened,struct window_ioctl_present*re
 		if(!r){
 			request->version=WINDOW_ABI_VERSION;
 			request->frame=info.frame;
-			window_file_queue_event(opened,WINDOW_EVENT_FRAME,request->cookie,request->frame);
+			window_file_queue_event(opened,WINDOW_EVENT_FRAME,0,request->cookie,request->frame);
 		}
 	}
 	return r;
@@ -423,7 +428,7 @@ int window_device_ioctl(
 				if(!window_uapi_version(request.version))r=EINVAL;
 				else if(!opened->win)r=ENODEV;
 				else r=window_move(opened->win,request.x,request.y);
-				if(!r)r=window_file_queue_configure(opened,request.cookie);
+				if(!r)r=window_file_queue_configure(opened,request.cookie,0);
 				if(!r&&!window_ignores_input(opened->win))
 					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
@@ -444,7 +449,7 @@ int window_device_ioctl(
 				if(!window_uapi_version(request.version))r=EINVAL;
 				else if(!opened->win)r=ENODEV;
 				else r=window_set_border(opened->win,request.width,window_uapi_color(request.argb));
-				if(!r)r=window_file_queue_configure(opened,request.cookie);
+				if(!r)r=window_file_queue_configure(opened,request.cookie,0);
 				if(!r&&!window_ignores_input(opened->win))
 					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
@@ -464,7 +469,7 @@ int window_device_ioctl(
 				else if(request.value==WINDOW_RESTACK_RAISE)r=window_raise(opened->win);
 				else if(request.value==WINDOW_RESTACK_LOWER)r=window_lower(opened->win);
 				else r=EINVAL;
-				if(!r)r=window_file_queue_configure(opened,request.cookie);
+				if(!r)r=window_file_queue_configure(opened,request.cookie,0);
 				if(!r&&!window_ignores_input(opened->win))
 					window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
 			}
