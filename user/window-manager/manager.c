@@ -430,7 +430,8 @@ void wm_update_chrome_layout(wm_frame*frame){
 	if(frame->maximize_btn)lv_obj_align(frame->maximize_btn,LV_ALIGN_RIGHT_MID,-26,0);
 	if(frame->close_btn)lv_obj_align(frame->close_btn,LV_ALIGN_RIGHT_MID,0,0);
 	if(frame->maximize_label)aux_lv_label_setup_ttf(
-		frame->maximize_label,aux_lv_font_small(),24,frame->maximized?"][":"[]"
+		frame->maximize_label,aux_lv_font_small(),24,
+		frame->maximized?LV_SYMBOL_COPY:LV_SYMBOL_STOP
 	);
 	/* Chrome is refreshed explicitly after batched geometry changes. */
 	if(bar)lv_obj_update_layout(bar);
@@ -527,14 +528,14 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 		frame->title[0]?frame->title:"Window"
 	);
 	minimize_btn=wm_create_chrome_button(
-		bar,frame,"-",-52,wm_minimize_clicked,false,NULL
+		bar,frame,LV_SYMBOL_MINUS,-52,wm_minimize_clicked,false,NULL
 	);
 	maximize_label=NULL;
 	maximize_btn=wm_create_chrome_button(
-		bar,frame,"[]",-26,wm_maximize_clicked,false,&maximize_label
+		bar,frame,LV_SYMBOL_STOP,-26,wm_maximize_clicked,false,&maximize_label
 	);
 	close_btn=wm_create_chrome_button(
-		bar,frame,"x",0,wm_close_clicked,true,NULL
+		bar,frame,LV_SYMBOL_CLOSE,0,wm_close_clicked,true,NULL
 	);
 	if(!minimize_btn||!maximize_btn||!close_btn){errno=ENOMEM;return -1;}
 	frame->title_label=label;
