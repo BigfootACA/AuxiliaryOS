@@ -267,11 +267,13 @@ screen*display_layer_get_screen(display_layer*layer){
 
 int display_layer_get_info(display_layer*layer,display_layer_info*info){
 	int r=0;
-	uintn_t flags,screen_flags;
+	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	if(unlikely(!info||!display_layer_valid(layer)))RET(EINVAL);
 	display=layer->display;
-	flags=spinlock_lock_irqsave(&display->layer_lock);
+	/* Keep the same display -> layer -> screen order as mutating paths. */
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered||!screen_check_locked(&layer->screen)))r=ENODEV;
 	else *info=(display_layer_info){
@@ -286,7 +288,8 @@ int display_layer_get_info(display_layer*layer,display_layer_info*info){
 		.frame=layer->screen.frame,
 	};
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
-	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
 }
 
