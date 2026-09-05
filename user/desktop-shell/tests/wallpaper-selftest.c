@@ -33,12 +33,16 @@ int main(void){
 		),
 		"wallpaper widths whose ARGB8888 stride exceeds the LVGL ABI are rejected"
 	);
-	check(
-		!shell_wallpaper_image(
+	{
+		const lv_image_dsc_t*automatic=shell_wallpaper_image(
 			SHELL_PREFS_WALLPAPER_AUTO,SHELL_PREFS_THEME_DARK,1024,768
-		),
-		"automatic dark wallpaper keeps the native LVGL solid screen"
-	);
+		);
+		check(
+			automatic&&automatic->header.cf==LV_COLOR_FORMAT_ARGB8888&&
+			automatic->header.w==1024&&automatic->header.h==768,
+			"automatic dark wallpaper renders the restrained Aurora surface"
+		);
+	}
 	check(
 		!shell_wallpaper_image(
 			SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,1,UINT16_MAX+1U
