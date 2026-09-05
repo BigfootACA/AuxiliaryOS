@@ -69,13 +69,13 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 	 * instead of spending most of the workspace on a sparse column grid. */
 	if(count&&count<=12U&&inner_width>=88U&&inner_height>=88U&&
 		count<=desktop_shortcut_capacity(
-		inner_width,88U,16U
+			inner_width,88U,8U
 	)){
 		uint32_t dock_width;
 		layout.tile_width=88U;
 		layout.tile_height=88U;
-		layout.horizontal_gap=16U;
-		layout.vertical_gap=16U;
+		layout.horizontal_gap=8U;
+		layout.vertical_gap=8U;
 		layout.columns=(uint32_t)count;
 		layout.rows=1U;
 		dock_width=layout.columns*layout.tile_width+
