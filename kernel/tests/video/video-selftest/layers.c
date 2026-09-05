@@ -442,7 +442,9 @@ void test_window_compositor(void){
 			window_get_info(top,&info)==0&&info.config.width==3&&
 			info.config.height==1&&info.config.x==1&&info.config.y==1&&
 			window_get_screen(top)==top_screen&&
-			screen_pixel(&test.display.screen,3,1)[1]==255&&
+			screen_pixel(&test.display.screen,3,1)[0]==0&&
+			screen_pixel(&test.display.screen,3,1)[1]==0&&
+			screen_pixel(&test.display.screen,3,1)[2]==0&&
 			screen_pixel(&test.display.screen,1,2)[0]==255,
 		"window resize immediately composes new content and restores old bounds"
 	);
