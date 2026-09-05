@@ -136,7 +136,7 @@ static __attribute__((noinline)) void test_display_primary_alias(void){
 			primary,&test
 		))&&primary_screen->buffer==storage+4&&
 		!memcmp(storage+4,expected,sizeof(expected))&&
-		display_layer_set_position(primary,1,0)==0&&
+		display_layer_set_owned_position(primary,1,0,&test)==0&&
 		primary_screen->buffer==storage&&
 		!memcmp(storage,expected,sizeof(expected)),
 		"primary storage transitions preserve partially overlapping surfaces"
@@ -199,13 +199,13 @@ void test_display_primary_scanout(void){
 		"direct primary refresh avoids copying through fallback storage"
 	);
 	check(
-		display_layer_set_position(primary,1,0)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
+		display_layer_set_owned_position(primary,1,0,&test)==0&&primary_screen->buffer==fallback&&fallback[0]==17&&
 		screen_get_dirty(&test.display.screen,&dirty)&&dirty.s.x==0&&dirty.d.x==4&&
 		display_refresh(&dev)==0&&output[0]==0&&output[4]==17,
 		"moving a primary layer off origin switches to fallback composition"
 	);
 	check(
-		display_layer_set_position(primary,0,0)==0&&primary_screen->buffer==output&&output[0]==17,
+		display_layer_set_owned_position(primary,0,0,&test)==0&&primary_screen->buffer==output&&output[0]==17,
 		"restoring a primary layer to full screen returns to direct scanout"
 	);
 	{
@@ -213,7 +213,7 @@ void test_display_primary_scanout(void){
 		display_layer_info info;
 		primary->fallback_length=4;
 		check(
-			display_layer_set_position(primary,1,0)==ENOSPC&&
+			display_layer_set_owned_position(primary,1,0,&test)==ENOSPC&&
 			primary_screen->buffer==output&&display_layer_get_info(primary,&info)==0&&
 			info.state.x==0&&info.state.y==0&&primary->direct,
 			"failed primary storage transitions preserve direct storage and state"
