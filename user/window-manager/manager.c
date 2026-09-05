@@ -440,11 +440,11 @@ static void wm_paint_chrome_button(
 	uint32_t fill;
 	uint32_t edge;
 	if(close_button){
-		fill=pressed?0xffef5350U:hovered?0xffd8433fU:0xffb3261eU;
-		edge=pressed?0xffffa09dU:hovered?0xfff47773U:0xffd85a56U;
+		fill=pressed?0xffef5350U:hovered?0xffb84a52U:0xff4a2c32U;
+		edge=pressed?0xffffa09dU:hovered?0xffdf7379U:0xff795057U;
 	}else{
-		fill=pressed?0xff2196f3U:hovered?0xff3a3f46U:0xff2f3237U;
-		edge=pressed?0xff75baf5U:hovered?0xff5b626cU:0xff474b52U;
+		fill=pressed?0xff2196f3U:hovered?0xff394552U:0xff292f38U;
+		edge=pressed?0xff75baf5U:hovered?0xff68798aU:0xff46515eU;
 	}
 	uint32_t icon=0xffd8dbe0U;
 	wm_fill_chrome_rect(pixels,stride,width,height,x,4,22,20,fill);
@@ -499,10 +499,10 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	if(stride<info.width||info.height>SIZE_MAX/stride)return -1;
 	count=(size_t)info.height*stride;
 	if(count>gui_window_client_mapping_size(client)/sizeof(*pixels))return -1;
-	chrome_top=frame->focused?0xff2f3237U:0xff282b30U;
-	chrome_bottom=frame->focused?0xff282b30U:0xff22252aU;
-	highlight=frame->focused?0xff2196f3U:0xff474b52U;
-	edge=frame->focused?0xff4b9fe8U:0xff3d4148U;
+	chrome_top=frame->focused?0xff303a46U:0xff252b33U;
+	chrome_bottom=frame->focused?0xff252c35U:0xff1e242cU;
+	highlight=frame->focused?0xff3d9df4U:0xff3d4854U;
+	edge=frame->focused?0xff5ab0f5U:0xff343e49U;
 	white=frame->focused?lv_color_hex(0xd8dbe0):lv_color_hex(0x969ba3);
 	for(index=0;index<info.height;index++){
 		uint32_t mix=info.height>1U?
