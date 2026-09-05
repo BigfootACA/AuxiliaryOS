@@ -35,6 +35,12 @@ int main(void){
 	);
 	check(
 		!shell_wallpaper_image(
+			SHELL_PREFS_WALLPAPER_AUTO,SHELL_PREFS_THEME_DARK,1024,768
+		),
+		"automatic dark wallpaper keeps the native LVGL solid screen"
+	);
+	check(
+		!shell_wallpaper_image(
 			SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,1,UINT16_MAX+1U
 		),
 		"wallpaper heights outside the LVGL ABI are rejected"

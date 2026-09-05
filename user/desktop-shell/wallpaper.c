@@ -46,8 +46,8 @@ static shell_prefs_wallpaper wallpaper_resolve(
 	if(wallpaper!=SHELL_PREFS_WALLPAPER_AUTO)return wallpaper;
 	if(theme==SHELL_PREFS_THEME_LIGHT)return SHELL_PREFS_WALLPAPER_MIST;
 	if(theme==SHELL_PREFS_THEME_HIGH_CONTRAST)return SHELL_PREFS_WALLPAPER_SOLID;
-	/* Give the LVGL screen a restrained depth cue without competing with chrome. */
-	return SHELL_PREFS_WALLPAPER_AURORA;
+	/* Match LVGL's default dark screen; gradients remain opt-in wallpapers. */
+	return SHELL_PREFS_WALLPAPER_SOLID;
 }
 
 static void wallpaper_palette(
