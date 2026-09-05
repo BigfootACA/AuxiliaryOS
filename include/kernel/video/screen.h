@@ -19,6 +19,7 @@ typedef struct device device;
 typedef struct screen screen;
 typedef struct screen_info screen_info;
 typedef int(*screen_flush_fn)(screen*scr,const area*dirty);
+typedef void(*screen_release_fn)(screen*scr);
 
 struct screen_info{
 	size_t buffer_size;
@@ -44,6 +45,7 @@ struct screen{
 	uint64_t frame;
 	device*owner;
 	screen_flush_fn flush;
+	screen_release_fn release;
 	bool dirty_valid;
 	bool changing;
 	bool flushing;

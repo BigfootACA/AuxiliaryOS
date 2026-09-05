@@ -63,6 +63,9 @@ static int display_layer_create_owned_int(
 	if((r=screen_init(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
 	))!=0)goto fail;
+	layer->screen.release=display_layer_screen_release;
+	atomic_init(&layer->references);
+	atomic_set(&layer->references,1);
 	layer->display=display,layer->id=id,layer->owner=owner;
 	layer->state=*state;
 	if(primary){
@@ -217,6 +220,8 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(!r){
+		atomic_dec(&layer->references);
+		while(atomic_read(&layer->references))cpu_relax();
 		free(layer->overlay_under);
 		free(layer);
 		/* Removal invalidates old pixels; wait briefly for a concurrent compose. */

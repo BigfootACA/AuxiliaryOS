@@ -476,13 +476,21 @@ int window_seat_route_pointer_position(
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
 	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
-	else if((r=screen_get_info(display_get_screen(compositor->display),&info))==0){
-		if(!info.width||!info.height)r=ENODEV;
+	else{
+		screen*output=display_get_screen(compositor->display);
+		if(!output)r=ENODEV;
 		else{
-			window_seat_validate_targets_locked(seat,source,input,&batch);
-			x=MIN(x,(int64_t)MIN(info.width-1,(size_t)INT64_MAX));
-			y=MIN(y,(int64_t)MIN(info.height-1,(size_t)INT64_MAX));
-			window_seat_pointer_update_locked(seat,x,y,source,input,motion,&batch);
+			r=screen_get_info(output,&info);
+			display_put_screen(output);
+			if(!r){
+				if(!info.width||!info.height)r=ENODEV;
+				else{
+					window_seat_validate_targets_locked(seat,source,input,&batch);
+					x=MIN(x,(int64_t)MIN(info.width-1,(size_t)INT64_MAX));
+					y=MIN(y,(int64_t)MIN(info.height-1,(size_t)INT64_MAX));
+					window_seat_pointer_update_locked(seat,x,y,source,input,motion,&batch);
+				}
+			}
 		}
 	}
 	window_seat_batch_arm_locked(seat,&batch);

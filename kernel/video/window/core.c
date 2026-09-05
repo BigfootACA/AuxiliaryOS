@@ -36,8 +36,14 @@ static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
 
 static bool window_compositor_valid(window_compositor*compositor){
-	return compositor&&compositor->registered&&compositor->display&&
-		compositor->active_desktop&&display_get_screen(compositor->display);
+	screen*output;
+	bool valid;
+	if(!compositor||!compositor->registered||!compositor->display||!compositor->active_desktop)
+		return false;
+	output=display_get_screen(compositor->display);
+	valid=output!=NULL;
+	display_put_screen(output);
+	return valid;
 }
 
 bool window_valid_locked(window*win,window_compositor*compositor){
@@ -280,7 +286,12 @@ int window_compositor_create(device*display,window_compositor**result){
 	window_compositor*compositor;
 	window_desktop*desktop;
 	if(result)*result=NULL;
-	if(unlikely(!display||!result||!display_get_screen(display)))RET(ENODEV);
+	if(unlikely(!display||!result))RET(ENODEV);
+	{
+		screen*output=display_get_screen(display);
+		if(!output)RET(ENODEV);
+		display_put_screen(output);
+	}
 	if(unlikely(!(compositor=zalloc(sizeof(*compositor)))))RET(ENOMEM);
 	if(unlikely(!(desktop=zalloc(sizeof(*desktop))))){
 		free(compositor);
@@ -585,6 +596,7 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 			spins++;
 		}else break;
 	}while(r==EBUSY);
+	display_put_screen(scr);
 	return r;
 }
 

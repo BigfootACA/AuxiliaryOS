@@ -72,11 +72,15 @@ void window_seat_axis_reset(window_seat_axis*axis){
 }
 
 static int window_seat_output_info(window_seat*seat,screen_info*info){
-	screen*output=display_get_screen(seat->compositor->display);
+	screen*output;
+	int r;
+	if(unlikely(!seat||!seat->compositor||!info))RET(ENODEV);
+	output=display_get_screen(seat->compositor->display);
 	if(unlikely(!output||!info))RET(ENODEV);
-	CHKRET(screen_get_info(output,info));
-	if(unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))RET(ERANGE);
-	return 0;
+	r=screen_get_info(output,info);
+	if(!r&&unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))r=ERANGE;
+	display_put_screen(output);
+	return r;
 }
 
 static uint64_t window_seat_scale_axis(uint64_t delta,uint64_t range,uint64_t span){

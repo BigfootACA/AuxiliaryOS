@@ -94,7 +94,6 @@ static int fbdev_attach(device*display){
 	int r;
 	if(unlikely(!display||display->status!=DEVICE_PROBING))RET(ENODEV);
 	if((r=display_mode_current(display,NULL,&mode))!=0)return r;
-	if(unlikely(!(output=display_get_screen(display))))RET(ENODEV);
 	if(unlikely(mode.width>UINT32_MAX||mode.height>UINT32_MAX||mode.stride>UINT32_MAX))RET(EOVERFLOW);
 	CHKRET(display_mode_required_size(&mode,&required));
 	if(unlikely(required>UINT32_MAX||required>SIZE_MAX-PAGE_SIZE+1))RET(EOVERFLOW);
@@ -124,12 +123,19 @@ static int fbdev_attach(device*display){
 	fb->format=mode.format;
 	fb->index=index;
 	fb->dma_allocation=hardware;
-	if(hardware)r=display_layer_create_owned_with_state(
-		display,&fb->layer,FBDEV_LAYER_ID_BASE+index,fb->allocation,map_size,mode.width,mode.height,mode.stride,mode.format,&state,fb
+	if(unlikely(!(output=display_get_screen(display)))){
+		r=ENODEV;
+		goto fail_buffer;
+	}
+	if(hardware){
+		display_put_screen(output);
+		r=display_layer_create_owned_with_state(
+			display,&fb->layer,FBDEV_LAYER_ID_BASE+index,fb->allocation,map_size,mode.width,mode.height,mode.stride,mode.format,&state,fb
 		);
-	else{
+	}else{
 		bool invalid=output->width!=mode.width||output->height!=mode.height||output->stride!=mode.stride||output->format!=mode.format;
 		if(!invalid)invalid=!output->buffer||((uintptr_t)output->buffer%PAGE_SIZE)!=0;
+		display_put_screen(output);
 		if(unlikely(invalid)){
 			r=EINVAL;
 			goto fail_buffer;

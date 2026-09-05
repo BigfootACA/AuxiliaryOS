@@ -59,13 +59,31 @@ static int screen_vconsole_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(con=dev->data)))RET(EINVAL);
 	if(unlikely(!(p=dev->parent)||!p->driver))RET(EINVAL);
 	if(unlikely(p->driver->type!=DRIVER_DISPLAY))RET(ENOTSUP);
-	if(unlikely(!(scr=display_get_screen(p))||!screen_check(scr)))RET(ENOTSUP);
-	if((r=vconsole_init(&con->con,scr,font_new_by_id("thin-ascii")))!=0)return r;
+	if(unlikely(!(scr=display_get_screen(p))))RET(ENOTSUP);
+	if(!screen_check(scr)){
+		display_put_screen(scr);
+		RET(ENOTSUP);
+	}
+	if((r=vconsole_init(&con->con,scr,font_new_by_id("thin-ascii")))!=0){
+		display_put_screen(scr);
+		con->con.screen=NULL;
+		return r;
+	}
 	dev_info(
 		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,
 		con->con.cols_cnt,con->con.rows_cnt
 	);
 	RET(0);
+}
+
+static int screen_vconsole_remove(device*dev){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	if(!con)return EINVAL;
+	if(con->con.screen){
+		display_put_screen(con->con.screen);
+		con->con.screen=NULL;
+	}
+	return 0;
 }
 
 static serial_driver screen_vconsole={
@@ -74,6 +92,7 @@ static serial_driver screen_vconsole={
 		.name      = "Screen virtual console serial",
 		.type      = DRIVER_SERIAL,
 		.probe     = screen_vconsole_probe,
+		.remove    = screen_vconsole_remove,
 		.data_size = sizeof(struct screen_vconsole),
 		.features  = {
 			.early = true,

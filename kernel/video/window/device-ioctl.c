@@ -379,7 +379,8 @@ int window_device_ioctl(
 			display_mode mode;
 			screen_info output_info;
 			screen*output=display_get_screen(opened->device->display);
-			if(!output||screen_get_info(output,&output_info)!=0||display_mode_current(opened->device->display,NULL,&mode)!=0)r=ENODEV;
+			if(!output)r=ENODEV;
+			else if(screen_get_info(output,&output_info)!=0||display_mode_current(opened->device->display,NULL,&mode)!=0)r=ENODEV;
 			else if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)r=EOVERFLOW;
 			else{
 				caps.width=mode.width,caps.height=mode.height;
@@ -396,6 +397,7 @@ int window_device_ioctl(
 					WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGBA8888);
 				if(window_uapi_copy_to(mm,value,&caps,sizeof(caps))!=0)r=EFAULT;
 			}
+			display_put_screen(output);
 			break;
 		}
 		case WINDOW_IOC_CREATE:{

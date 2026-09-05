@@ -13,6 +13,23 @@ typedef struct display_layer_snapshot{
 	bool dirty_valid;
 }display_layer_snapshot;
 
+static void display_screen_release(screen*scr){
+	display_device*display;
+	if(!scr)return;
+	display=(display_device*)((uint8_t*)scr-offsetof(display_device,screen));
+	if(scr==&display->screen)atomic_dec(&display->screen_references);
+}
+
+void display_layer_screen_release(screen*scr){
+	display_layer*layer;
+	if(!scr)return;
+	layer=(display_layer*)((uint8_t*)scr-offsetof(display_layer,screen));
+	if(scr==&layer->screen){
+		atomic_dec(&layer->references);
+		atomic_dec(&layer->display->screen_references);
+	}
+}
+
 static display_client*display_clients;
 static display_client*display_clients_tail;
 static spinlock display_client_lock=spinlock_initiator;
@@ -870,6 +887,8 @@ int display_device_init(
 		modes[current_mode].stride,modes[current_mode].format
 	);
 	if(r)return r;
+	display->screen.release=display_screen_release;
+	atomic_init(&display->screen_references);
 	spinlock_init(&display->layer_lock);
 	spinlock_init(&display->overlay_lock);
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
@@ -903,18 +922,24 @@ int display_device_unregister(display_device*display){
 		display->registered=false;
 		display->unregistering=false;
 		display->dev=NULL;
+	}
+	if(r&&display->registered&&display->dev==dev)display->unregistering=false;
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(!r){
+		while(atomic_read(&display->screen_references))cpu_relax();
+		flags=spinlock_lock_irqsave(&display->screen.lock);
 		display->modes=NULL;
 		display->mode_count=0;
 		display->current_mode=0;
 		display->screen.owner=NULL;
 		display->screen.flush=NULL;
+		display->screen.release=NULL;
 		display->screen.buffer=NULL;
 		display->screen.buffer_size=0;
 		display->screen.dirty_valid=false;
+		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	}
-	if(r&&display->registered&&display->dev==dev)display->unregistering=false;
-	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
-	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
 cancel:
 	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
@@ -930,17 +955,25 @@ cancel:
 screen*display_get_screen(device*dev){
 	display_device*display=display_from_device(dev);
 	display_layer*layer;
-	screen*result;
+	screen*result=NULL;
 	uintn_t flags;
 	if(!display)return NULL;
-	result=&display->screen;
 	flags=spinlock_lock_irqsave(&display->layer_lock);
-	for(layer=display->layers;layer;layer=layer->next)if(layer->registered&&layer->state.z==INT32_MIN){
-		result=&layer->screen;
-		break;
+	if(display->registered&&!display->unregistering){
+		result=&display->screen;
+		for(layer=display->layers;layer;layer=layer->next)if(layer->registered&&layer->state.z==INT32_MIN){
+			result=&layer->screen;
+			atomic_inc(&layer->references);
+			break;
+		}
+		atomic_inc(&display->screen_references);
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	return result;
+}
+
+void display_put_screen(screen*scr){
+	if(scr&&scr->release)scr->release(scr);
 }
 
 size_t display_mode_count(device*dev){

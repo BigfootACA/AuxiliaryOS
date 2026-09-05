@@ -12,7 +12,11 @@ static int console_populate_one(device*pdev){
 	char buff[128];
 	const driver*drv;
 	device*ndev;
-	if(unlikely(!display_get_screen(pdev)))RET(ENODEV);
+	{
+		screen*output=display_get_screen(pdev);
+		if(!output)RET(ENODEV);
+		display_put_screen(output);
+	}
 	if(likely((l=list_first_ext(pdev->children))))do{
 		n=list_next_ext(l);
 		LIST_DATA_DECLARE(d,l,device*);

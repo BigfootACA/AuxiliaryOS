@@ -209,8 +209,15 @@ static int window_device_open(file*fo,void*data){
 	if(unlikely(!fo||!windowdev))RET(ENODEV);
 	window_device_reap_retired(windowdev);
 	if((r=mutex_lock(&windowdev->lock))!=0)return r;
-	if(unlikely(!windowdev->registered||windowdev->unregistering||windowdev->teardown_complete||!display_get_screen(windowdev->display)))r=ENODEV;
-	else windowdev->open_count++;
+	if(unlikely(!windowdev->registered||windowdev->unregistering||windowdev->teardown_complete))r=ENODEV;
+	else{
+		screen*output=display_get_screen(windowdev->display);
+		if(!output)r=ENODEV;
+		else{
+			display_put_screen(output);
+			windowdev->open_count++;
+		}
+	}
 	mutex_unlock(&windowdev->lock);
 	if(r)return r;
 	if(unlikely(!(opened=zalloc(sizeof(*opened))))){

@@ -12,6 +12,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/atomic.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -159,6 +160,7 @@ struct display_device{
 	screen screen;
 	spinlock layer_lock;
 	spinlock overlay_lock;
+	atomic_t screen_references;
 	device*dev;
 	const display_mode*modes;
 	display_layer*layers;
@@ -182,7 +184,9 @@ extern int display_device_init(
 	const display_mode*modes,size_t mode_count,size_t current_mode
 );
 extern int display_device_unregister(display_device*display);
+/* Acquire the current logical output screen. Call display_put_screen() when done. */
 extern screen*display_get_screen(device*dev);
+extern void display_put_screen(screen*scr);
 extern size_t display_mode_count(device*dev);
 extern int display_mode_get(device*dev,size_t index,display_mode*mode);
 extern int display_mode_current(device*dev,size_t*index,display_mode*mode);

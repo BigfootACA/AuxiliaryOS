@@ -21,8 +21,10 @@
 #include<list.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/atomic.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<platform.h>
 #include<kernel/tty/serial.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/video/area.h>
@@ -35,6 +37,7 @@ struct display_layer{
 	screen screen;
 	display_device*display;
 	display_layer*next;
+	atomic_t references;
 	display_layer_state state;
 	const void*owner;
 	void*scanout_buffer;
@@ -70,6 +73,7 @@ extern bool display_layer_map_area(const display_device*display,const display_la
 extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
 extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);
 extern int display_layer_screen_flush(screen*scr,const area*dirty);
+extern void display_layer_screen_release(screen*scr);
 extern int display_layer_set_overlay_position(display_layer*layer,int64_t x,int64_t y);
 
 #endif

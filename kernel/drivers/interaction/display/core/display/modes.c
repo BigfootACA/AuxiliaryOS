@@ -137,6 +137,12 @@ int display_refresh(device*dev){
 
 int display_refresh_area(device*dev,const area*dirty){
 	screen*scr=display_get_screen(dev);
-	if(unlikely(!scr||!dirty))RET(EINVAL);
-	return screen_refresh(scr,dirty);
+	int r;
+	if(unlikely(!scr||!dirty)){
+		display_put_screen(scr);
+		RET(EINVAL);
+	}
+	r=screen_refresh(scr,dirty);
+	display_put_screen(scr);
+	return r;
 }
