@@ -1815,7 +1815,7 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 
 static void shell_ensure_desktop_launcher(shell_state*state){
 	struct aux_lv_window_create options;
-	lv_obj_t*screen;
+	lv_obj_t*screen,*panel;
 	uint32_t width,height,max_x;
 	int64_t x;
 	if(!state||state->launcher_window||!state->window)return;
@@ -1836,6 +1836,8 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.decorated=false,
 		.disable_keypad=true,
 		.disable_cursor=true,
+		.start_hidden=true,
+		.transparent=true,
 		.event_observer=shell_observe_launcher_event,
 		.event_opaque=state,
 	};
@@ -1847,11 +1849,28 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		shell_destroy_desktop_launcher(state);
 		return;
 	}
-	state->launcher=screen;
-	lv_obj_set_style_bg_color(state->launcher,state->theme.surface,0);
-	lv_obj_set_style_bg_opa(state->launcher,LV_OPA_COVER,0);
-	shell_harden_chrome(state->launcher);
 	shell_apply_display_theme(state,screen);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(screen,0,0);
+	lv_obj_set_style_pad_all(screen,0,0);
+	shell_harden_chrome(screen);
+	panel=lv_obj_create(screen);
+	if(!panel){
+		shell_destroy_desktop_launcher(state);
+		return;
+	}
+	lv_obj_set_size(panel,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_pos(panel,0,0);
+	lv_obj_set_style_bg_color(panel,state->theme.surface,0);
+	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(panel,state->theme.border,0);
+	lv_obj_set_style_border_width(panel,1,0);
+	lv_obj_set_style_radius(panel,8,0);
+	lv_obj_set_style_clip_corner(panel,true,0);
+	lv_obj_set_style_shadow_width(panel,0,0);
+	lv_obj_set_style_pad_all(panel,0,0);
+	shell_harden_chrome(panel);
+	state->launcher=panel;
 	shell_pause_overlay_input(state->launcher_window);
 	shell_launcher_needs_refresh=true;
 }
@@ -1862,10 +1881,16 @@ static int shell_set_launcher_visible(shell_state*state,bool visible){
 	if(!state||!state->launcher_window)return -1;
 	client=aux_lv_window_client(state->launcher_window);
 	if(!client)return -1;
-	if(visible)shell_raise_launcher_window(state);
+	if(visible){
+		aux_lv_window_set_refresh(state->launcher_window,true);
+		shell_raise_launcher_window(state);
+	}
 	for(tries=0;tries<32U;tries++){
 		if(gui_window_client_set_visible(client,visible,++shell_restack_cookie)==0){
-			if(!visible)shell_pause_overlay_input(state->launcher_window);
+			if(!visible){
+				aux_lv_window_set_refresh(state->launcher_window,false);
+				shell_pause_overlay_input(state->launcher_window);
+			}
 			return 0;
 		}
 		fprintf(
