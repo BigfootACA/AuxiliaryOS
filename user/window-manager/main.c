@@ -141,6 +141,10 @@ int main(int argc,char**argv){
 	if(once)result=0;
 	else while(wm_main_state.running&&!wm_stopping){
 		if(wm_state_step(&wm_main_state,-1)<0){
+			if(errno==EINTR&&wm_stopping){
+				result=0;
+				break;
+			}
 			if(errno==EAGAIN)continue;
 			fprintf(stderr,"window-manager: %s\n",strerror(errno));
 			break;

@@ -1024,6 +1024,7 @@ static int wm_create_frame(
 	)<0){
 		saved=errno;
 		wm_destroy_frame(state,frame);
+		if(saved==ENOENT)saved=EAGAIN;
 		errno=saved;
 		return -1;
 	}
@@ -1076,7 +1077,8 @@ static int wm_update_frame(
 	r=wm_sync_client_into_frame(state,frame,client);
 	if(r<0&&errno==ENOENT){
 		wm_destroy_frame(state,frame);
-		return wm_create_frame(state,client);
+		errno=EAGAIN;
+		return -1;
 	}
 	if(r<0)return r;
 	wm_frame_observe_client(state,frame,client);
