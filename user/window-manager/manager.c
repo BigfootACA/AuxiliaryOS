@@ -730,6 +730,19 @@ static int wm_manager_restack(wm_state*state,uint32_t id){
 	}
 }
 
+static int wm_restack_cursor(wm_state*state){
+	if(!state||!state->cursor_id)return 0;
+	if(wm_manager_restack(state,state->cursor_id)<0){
+		if(errno==EBUSY||errno==EAGAIN){
+			state->cursor_restack_pending=true;
+			return 0;
+		}
+		return -1;
+	}
+	state->cursor_restack_pending=false;
+	return 0;
+}
+
 int wm_restack_frame(wm_state*state,wm_frame*frame){
 	int r=0;
 	/*
@@ -739,8 +752,9 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 	 */
 	if(wm_manager_restack(state,frame->client_id)<0)r=-1;
 	if(wm_manager_restack(state,frame->frame_id)<0)r=-1;
-	if(state->cursor_id&&wm_manager_restack(state,state->cursor_id)<0)r=-1;
-	if(!r)state->cursor_restack_ms=wm_now_ms();
+	if(wm_restack_cursor(state)<0)r=-1;
+	if(!r&&!state->cursor_restack_pending)
+		state->cursor_restack_ms=wm_now_ms();
 	return r;
 }
 
@@ -1534,9 +1548,10 @@ static int wm_cursor_open(wm_state*state){
 	state->cursor_ready=true;
 	state->cursor_x=x;
 	state->cursor_y=y;
-	return gui_window_client_manager_restack(
-		&state->manager,state->cursor_id,WINDOW_RESTACK_RAISE,++state->cookie
-	);
+	if(wm_restack_cursor(state)<0)return -1;
+	if(!state->cursor_restack_pending)
+		state->cursor_restack_ms=wm_now_ms();
+	return 0;
 }
 
 static void wm_cursor_close(wm_state*state){
@@ -1545,6 +1560,7 @@ static void wm_cursor_close(wm_state*state){
 	state->cursor_window=NULL;
 	state->cursor_id=0;
 	state->cursor_ready=false;
+	state->cursor_restack_pending=false;
 }
 
 static uint64_t wm_now_ms(void){
@@ -1582,6 +1598,9 @@ static void wm_cursor_move(wm_state*state,int64_t x,int64_t y){
 static void wm_cursor_sync(wm_state*state){
 	struct window_ioctl_manager status;
 	if(!state||!state->cursor_window||!state->cursor_id)return;
+	if(state->cursor_restack_pending&&wm_restack_cursor(state)==0&&
+		!state->cursor_restack_pending)
+		state->cursor_restack_ms=wm_now_ms();
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(!(status.flags&WINDOW_MANAGER_POINTER))return;
 	wm_cursor_move(state,status.pointer_x,status.pointer_y);
@@ -1654,6 +1673,7 @@ void wm_state_close(wm_state*state){
 
 int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	if(timeout_ms>=0||!state)return timeout_ms;
+	if(state->cursor_restack_pending)return 16;
 	for(size_t index=0;index<state->frame_count;index++){
 		const wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive&&frame->window&&frame->chrome_pending)return 16;

@@ -10,7 +10,7 @@
 #include<sys/socket.h>
 #include<unistd.h>
 
-#define WM_TEST_ACTION_CAPACITY 32U
+#define WM_TEST_ACTION_CAPACITY 128U
 
 typedef struct wm_action_mock wm_action_mock;
 
@@ -19,6 +19,10 @@ struct wm_action_mock{
 	struct window_ioctl_manager_snapshot last_snapshot;
 	size_t count;
 	size_t fail_at;
+	uint32_t transient_action;
+	uint32_t transient_id;
+	unsigned transient_failures;
+	int transient_error;
 	unsigned snapshot_count;
 	int snapshot_error;
 };
@@ -67,6 +71,15 @@ static int wm_mock_ioctl(
 	if(action!=WINDOW_IOC_MANAGER_ACTION){errno=EINVAL;return -1;}
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
 	mock->actions[mock->count++]=*(struct window_ioctl_manager_action*)value;
+	{
+		const struct window_ioctl_manager_action*request=value;
+		if(mock->transient_failures&&request->action==mock->transient_action&&
+			request->id==mock->transient_id){
+			mock->transient_failures--;
+			errno=mock->transient_error;
+			return -1;
+		}
+	}
 	if(mock->fail_at&&mock->count==mock->fail_at){errno=EIO;return -1;}
 	return 0;
 }
@@ -234,6 +247,10 @@ static void test_idle_poll_policy(void){
 	check(wm_state_poll_timeout(&state,0)==0&&
 		wm_state_poll_timeout(&state,250)==250,
 		"explicit window manager poll timeouts are preserved");
+	state.cursor_restack_pending=true;
+	check(wm_state_poll_timeout(&state,-1)==16,
+		"a deferred cursor raise retains bounded retry polling");
+	state.cursor_restack_pending=false;
 	state.frames=frames;
 	state.frame_count=1;
 	frame.alive=true;
@@ -244,6 +261,25 @@ static void test_idle_poll_policy(void){
 	frame.alive=false;
 	check(wm_state_poll_timeout(&state,-1)==-1,
 		"dead titlebars cannot keep the window manager polling");
+}
+
+static void test_cursor_restack_contention(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={.client_id=11,.frame_id=22};
+	wm_mock_state_init(&state,&mock);
+	state.cursor_id=33;
+	mock.transient_action=WINDOW_MANAGER_RAISE;
+	mock.transient_id=33;
+	mock.transient_failures=41;
+	mock.transient_error=EBUSY;
+	check(wm_restack_frame(&state,&frame)==0&&
+		state.cursor_restack_pending&&mock.count==43,
+		"exhausted transient cursor contention defers the raise without failing the manager");
+	mock.transient_failures=0;
+	check(wm_restack_frame(&state,&frame)==0&&
+		!state.cursor_restack_pending&&mock.count==46,
+		"a later frame synchronization completes the deferred cursor raise");
 }
 
 static void test_snapshot_capture(void){
@@ -904,6 +940,7 @@ int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
 	test_idle_poll_policy();
+	test_cursor_restack_contention();
 	test_snapshot_capture();
 	test_frame_state();
 	test_workarea_state();

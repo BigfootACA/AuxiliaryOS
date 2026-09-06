@@ -134,6 +134,7 @@ struct wm_state{
 	int64_t cursor_x;
 	int64_t cursor_y;
 	bool cursor_ready;
+	bool cursor_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
 	bool running;
