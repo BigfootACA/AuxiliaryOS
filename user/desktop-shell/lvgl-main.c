@@ -392,6 +392,7 @@ static void shell_harden_chrome(lv_obj_t*obj){
 	lv_obj_remove_flag(obj,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(obj,LV_OBJ_FLAG_SCROLL_WITH_ARROW);
 	lv_obj_clear_flag(obj,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	lv_obj_set_scrollbar_mode(obj,LV_SCROLLBAR_MODE_OFF);
 }
 
 static int shell_fetch_task_preview(
@@ -2999,6 +3000,7 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_style_radius(search,8,0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
+	lv_obj_set_scrollbar_mode(search,LV_SCROLLBAR_MODE_OFF);
 	lv_textarea_set_placeholder_text(search,gui_i18n_tr("Search applications"));
 	if(state->search_query_length)lv_textarea_set_text(
 		search,desktop_shell_search_query_text(state->search_query)
@@ -3209,15 +3211,20 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		size_t app_index=state->apps.filtered[page.first+slot];
 		const desktop_shell_launcher_app*app=&state->apps.items[app_index];
 		const lv_image_dsc_t*icon=shell_icon_for_program(app->program);
-		lv_obj_t*button,*label;
+		lv_obj_t*button,*image=NULL,*label;
 		uint32_t col=(uint32_t)(slot%columns);
 		uint32_t row=(uint32_t)(slot/columns);
 		int32_t x=(int32_t)(pad+col*(cell+gap));
 		int32_t y=(int32_t)(content_y+row*(tile_h+gap));
-		button=lv_list_add_button(state->launcher,icon,gui_i18n_tr(app->name));
+		int32_t icon_x=10;
+		int32_t label_x=icon_x+(int32_t)SHELL_LAUNCHER_ICON_SIZE+10;
+		int32_t label_width=(int32_t)cell-label_x-8;
+		button=lv_button_create(state->launcher);
 		if(!button)continue;
 		lv_obj_set_pos(button,x,y);
 		lv_obj_set_size(button,(int32_t)cell,(int32_t)tile_h);
+		lv_obj_set_layout(button,LV_LAYOUT_NONE);
+		lv_obj_set_style_pad_all(button,0,0);
 		lv_obj_set_style_bg_color(button,state->theme.surface_alt,0);
 		lv_obj_set_style_bg_opa(button,LV_OPA_50,0);
 		lv_obj_set_style_bg_color(
@@ -3238,12 +3245,14 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		lv_obj_set_style_shadow_width(button,0,0);
 		lv_obj_set_style_outline_width(button,0,LV_STATE_FOCUS_KEY);
 		shell_harden_chrome(button);
-		if(icon&&lv_obj_get_child_count(button)>1U){
-			lv_obj_t*image=lv_obj_get_child(button,0);
+		if(icon){
+			image=lv_image_create(button);
+			lv_image_set_src(image,icon);
 			lv_obj_set_size(
 				image,(int32_t)SHELL_LAUNCHER_ICON_SIZE,
 				(int32_t)SHELL_LAUNCHER_ICON_SIZE
 			);
+			lv_obj_align(image,LV_ALIGN_LEFT_MID,icon_x,0);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
 			lv_obj_set_style_bg_color(
 				image,shell_app_color(app->program,state->theme.accent),0
@@ -3251,13 +3260,26 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 			lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
 			lv_obj_set_style_radius(image,6,0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+			shell_harden_chrome(image);
+		}else{
+			image=lv_label_create(button);
+			aux_lv_label_setup_ttf(
+				image,aux_lv_font_large(),(int32_t)SHELL_LAUNCHER_ICON_SIZE,
+				shell_app_glyph(app->program)
+			);
+			lv_obj_set_style_text_align(image,LV_TEXT_ALIGN_CENTER,0);
+			lv_obj_set_style_text_color(image,state->theme.foreground,0);
+			lv_obj_align(image,LV_ALIGN_LEFT_MID,icon_x,0);
+			shell_harden_chrome(image);
 		}
-		label=lv_obj_get_child(button,icon?1U:0U);
-		if(label){
-			lv_obj_set_style_text_font(label,aux_lv_font_normal(),0);
-			lv_obj_set_style_text_color(label,state->theme.foreground,0);
-			lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
-		}
+		label=lv_label_create(button);
+		if(label_width<1)label_width=1;
+		aux_lv_label_setup_ttf(
+			label,aux_lv_font_normal(),label_width,gui_i18n_tr(app->name)
+		);
+		lv_obj_set_style_text_color(label,state->theme.foreground,0);
+		lv_obj_align(label,LV_ALIGN_LEFT_MID,label_x,0);
+		shell_harden_chrome(label);
 		if(app_index==shell_launcher_selected_app(state))
 			lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
 		lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
