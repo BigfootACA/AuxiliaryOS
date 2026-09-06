@@ -129,6 +129,31 @@ static void mock_backend_fill_processes(size_t count){
 	backend.identity=backend.samples[1].processes[0].identity;
 }
 
+static void mock_backend_add_stable_sample(void){
+	system_monitor_process*processes=backend.samples[2].processes;
+	size_t capacity=backend.samples[2].process_capacity;
+	backend.samples[1].memory_available_kib=50U*1024U;
+	backend.samples[1].load_milli[0]=1234;
+	backend.samples[1].load_milli[1]=2345;
+	backend.samples[1].load_milli[2]=3456;
+	backend.samples[1].load_valid=true;
+	backend.samples[2]=backend.samples[1];
+	backend.samples[2].processes=processes;
+	backend.samples[2].process_capacity=capacity;
+	memcpy(processes,backend.samples[1].processes,
+		backend.samples[1].process_count*sizeof(processes[0]));
+	backend.samples[2].captured_ms=3000;
+	backend.samples[2].cpu_total_ticks=1200;
+	backend.samples[2].cpu_busy_ticks=500;
+	backend.samples[2].memory_available_kib++;
+	backend.samples[2].load_milli[0]++;
+	backend.samples[2].load_milli[1]++;
+	backend.samples[2].load_milli[2]++;
+	backend.samples[2].processes[1].identity.runtime_ticks=110;
+	backend.samples[2].processes[2].identity.runtime_ticks=280;
+	backend.sample_count=3;
+}
+
 static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
 	system_monitor_mock_backend*state=opaque;
 	if(state->sample_index>=state->sample_count){errno=EIO;return -1;}
@@ -606,6 +631,30 @@ static void test_external_resize_recovery(void){
 		"external-resize fixture releases its window resources");
 }
 
+static void test_unchanged_refresh_skips_presentation(void){
+	unsigned damages,presents;
+	mock_backend_reset(),mock_backend_add_stable_sample(),mock_window_reset();
+	memset(&app,0,sizeof(app));
+	check(system_monitor_app_init(&app,&(system_monitor_config){
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&window_mock,
+		.interval_ms=1000,
+	})==0&&system_monitor_app_open(&app)==0,
+		"incremental-render fixture opens and presents its initial frame");
+	backend.now_ms=2000;
+	check(system_monitor_app_step(&app,0)==1&&window_mock.presents==2,
+		"a changed monitor snapshot presents an updated frame");
+	damages=window_mock.damages,presents=window_mock.presents;
+	backend.now_ms=3000;
+	check(system_monitor_app_step(&app,0)==1&&
+		window_mock.damages==damages&&window_mock.presents==presents,
+		"an unchanged visible snapshot avoids redundant damage and presentation");
+	check(system_monitor_app_destroy(&app)==0,
+		"incremental-render fixture releases its render cache and window");
+}
+
 static struct window_event touch_event(
 	uint32_t type,int64_t x,int64_t y,uint32_t slot
 ){
@@ -731,6 +780,7 @@ int main(void){
 	test_layout_and_directed_input();
 	test_input_method_lifecycle();
 	test_external_resize_recovery();
+	test_unchanged_refresh_skips_presentation();
 	test_touch_scrolling();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);

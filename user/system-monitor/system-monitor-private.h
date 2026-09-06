@@ -62,6 +62,8 @@ typedef struct system_monitor_layout system_monitor_layout;
 typedef struct system_monitor_config system_monitor_config;
 typedef struct system_monitor_app system_monitor_app;
 typedef struct system_monitor_accessibility system_monitor_accessibility;
+typedef struct system_monitor_render_cache system_monitor_render_cache;
+typedef struct system_monitor_render_plan system_monitor_render_plan;
 
 enum system_monitor_sort{
 	SYSTEM_MONITOR_SORT_CPU,
@@ -205,6 +207,15 @@ struct system_monitor_accessibility{
 	uint64_t focused_id;
 };
 
+struct system_monitor_render_plan{
+	bool full;
+	bool summary;
+	bool toolbar;
+	bool table_header;
+	bool details;
+	bool accessibility;
+};
+
 struct system_monitor_app{
 	system_monitor_model model;
 	gui_window_client window;
@@ -230,6 +241,7 @@ struct system_monitor_app{
 	bool control_pressed;
 	bool filter_editing;
 	system_monitor_accessibility accessibility;
+	system_monitor_render_cache*render_cache;
 };
 
 extern const system_monitor_backend_ops system_monitor_proc_backend;
@@ -292,6 +304,15 @@ extern size_t system_monitor_layout_row(
 	const system_monitor_app*app,gui_point point
 );
 extern int system_monitor_render(system_monitor_app*app);
+extern int system_monitor_render_cache_prepare(
+	system_monitor_app*app,system_monitor_render_plan*plan
+);
+extern bool system_monitor_render_cache_row_changed(
+	const system_monitor_app*app,size_t row
+);
+extern int system_monitor_render_cache_capture(system_monitor_app*app);
+extern void system_monitor_render_cache_reset(system_monitor_app*app);
+extern void system_monitor_render_cache_destroy(system_monitor_app*app);
 extern int system_monitor_handle_event(
 	system_monitor_app*app,const struct window_event*event
 );

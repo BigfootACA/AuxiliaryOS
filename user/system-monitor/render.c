@@ -275,6 +275,9 @@ size_t system_monitor_layout_row(
 static int system_monitor_draw_summary(system_monitor_app*app){
 	char memory[64],available[64],load[96],text[160];
 	gui_rect content=gui_rect_inset(&app->layout.summary,app->theme.padding);
+	if(gui_canvas_fill_rect(
+		&app->canvas,&app->layout.summary,app->theme.background
+	)<0)return -1;
 	system_monitor_format_memory(memory,sizeof(memory),app->model.snapshot.memory_total_kib);
 	system_monitor_format_memory(available,sizeof(available),
 		app->model.snapshot.memory_available_kib);
@@ -300,51 +303,57 @@ static int system_monitor_draw_summary(system_monitor_app*app){
 		app->theme.foreground,false);
 }
 
-static int system_monitor_draw_table(system_monitor_app*app){
+static int system_monitor_draw_table(
+	system_monitor_app*app,const system_monitor_render_plan*plan
+){
 	char pid_header[16]="PID",cpu_header[16]="CPU";
 	char memory_header[16]="MEM",name_header[16]="PROCESS";
 	char text[96];
 	gui_color header=app->theme.surface_alt;
 	char direction=app->model.ascending?'^':'v';
-	switch(app->model.sort){
-	case SYSTEM_MONITOR_SORT_PID:
-		(void)snprintf(pid_header,sizeof(pid_header),"PID%c",direction);
-		break;
-	case SYSTEM_MONITOR_SORT_CPU:
-		(void)snprintf(cpu_header,sizeof(cpu_header),"CPU%c",direction);
-		break;
-	case SYSTEM_MONITOR_SORT_MEMORY:
-		(void)snprintf(memory_header,sizeof(memory_header),"MEM%c",direction);
-		break;
-	case SYSTEM_MONITOR_SORT_NAME:
-		(void)snprintf(name_header,sizeof(name_header),"PROCESS%c",direction);
-		break;
+	if(plan->table_header){
+		switch(app->model.sort){
+		case SYSTEM_MONITOR_SORT_PID:
+			(void)snprintf(pid_header,sizeof(pid_header),"PID%c",direction);
+			break;
+		case SYSTEM_MONITOR_SORT_CPU:
+			(void)snprintf(cpu_header,sizeof(cpu_header),"CPU%c",direction);
+			break;
+		case SYSTEM_MONITOR_SORT_MEMORY:
+			(void)snprintf(memory_header,sizeof(memory_header),"MEM%c",direction);
+			break;
+		case SYSTEM_MONITOR_SORT_NAME:
+			(void)snprintf(name_header,sizeof(name_header),"PROCESS%c",direction);
+			break;
+		}
+		if(gui_canvas_fill_rect(&app->canvas,&app->layout.table_header,header)<0||
+			system_monitor_draw_text(&app->canvas,&app->layout.pid_column,pid_header,
+				app->theme.muted,false)<0||
+			system_monitor_draw_text(&app->canvas,&app->layout.cpu_column,cpu_header,
+				app->theme.muted,false)<0||
+			system_monitor_draw_text(&app->canvas,&app->layout.memory_column,memory_header,
+				app->theme.muted,false)<0||
+			system_monitor_draw_text(&app->canvas,&app->layout.state_column,"S",
+				app->theme.muted,false)<0||
+			system_monitor_draw_text(&app->canvas,&app->layout.name_column,name_header,
+				app->theme.muted,false)<0)return -1;
 	}
-	if(gui_canvas_fill_rect(&app->canvas,&app->layout.table_header,header)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.pid_column,pid_header,
-			app->theme.muted,false)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.cpu_column,cpu_header,
-			app->theme.muted,false)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.memory_column,memory_header,
-			app->theme.muted,false)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.state_column,"S",
-			app->theme.muted,false)<0||
-		system_monitor_draw_text(&app->canvas,&app->layout.name_column,name_header,
-			app->theme.muted,false)<0)return -1;
-	if(gui_canvas_fill_rect(&app->canvas,&app->layout.table_body,app->theme.background)<0)return -1;
+	if(plan->full&&gui_canvas_fill_rect(
+		&app->canvas,&app->layout.table_body,app->theme.background
+	)<0)return -1;
 	for(size_t row=0;row<app->model.visible_rows;row++){
 		size_t index=app->model.first_visible+row;
-		const system_monitor_process*process;
-		gui_rect frame;
-		if(index>=app->model.view_count)break;
-		process=&app->model.snapshot.processes[app->model.view[index]];
-		frame=(gui_rect){0,app->layout.table_body.y+(int32_t)(row*app->layout.row_height),
+		const system_monitor_process*process=NULL;
+		gui_rect frame={0,app->layout.table_body.y+(int32_t)(row*app->layout.row_height),
 			app->layout.table_body.width,app->layout.row_height};
-		if(index==app->model.selected_view){
-			if(gui_canvas_fill_rect(&app->canvas,&frame,app->theme.surface_alt)<0)return -1;
-		}else if(row&1U){
-			if(gui_canvas_fill_rect(&app->canvas,&frame,app->theme.surface)<0)return -1;
-		}
+		gui_color fill=row&1U?app->theme.surface:app->theme.background;
+		if(index<app->model.view_count&&app->model.view[index]<
+			app->model.snapshot.process_count)
+			process=&app->model.snapshot.processes[app->model.view[index]];
+		if(!system_monitor_render_cache_row_changed(app,row))continue;
+		if(process&&index==app->model.selected_view)fill=app->theme.surface_alt;
+		if(gui_canvas_fill_rect(&app->canvas,&frame,fill)<0)return -1;
+		if(!process)continue;
 		(void)snprintf(text,sizeof(text),"%d",(int)process->identity.pid);
 		if(system_monitor_draw_text(&app->canvas,&(gui_rect){
 			frame.x+app->layout.pid_column.x,frame.y,app->layout.pid_column.width,frame.height
@@ -365,6 +374,33 @@ static int system_monitor_draw_table(system_monitor_app*app){
 			frame.x+app->layout.name_column.x,frame.y,app->layout.name_column.width,frame.height
 		},process->identity.name,app->theme.foreground,false)<0)return -1;
 	}
+	return 0;
+}
+
+static int system_monitor_draw_toolbar(system_monitor_app*app){
+	const char*pause_label=app->model.paused?"Resume":"Pause";
+	const char*refresh_label="Refresh",*term_label="TERM",*kill_label="KILL";
+	if(app->layout.narrow&&app->layout.pause_button.width<56){
+		pause_label=app->model.paused?"Run":"Pause";
+		refresh_label="Ref";
+	}
+	if(app->layout.narrow&&app->layout.pause_button.width<36){
+		pause_label=app->model.paused?">":"||";
+		refresh_label="R",term_label="T",kill_label="K";
+	}
+	if(gui_canvas_fill_rect(&app->canvas,&app->layout.toolbar,app->theme.surface)<0||
+		gui_canvas_stroke_rect(&app->canvas,&app->layout.filter,
+			app->filter_editing?app->theme.border_width:0,
+			app->filter_editing?app->theme.focus:app->theme.border)<0||
+		system_monitor_draw_filter(app)<0)return -1;
+	if(system_monitor_draw_button(app,&app->layout.pause_button,
+		pause_label,SYSTEM_MONITOR_HIT_PAUSE,app->model.paused)<0||
+		system_monitor_draw_button(app,&app->layout.refresh_button,refresh_label,
+			SYSTEM_MONITOR_HIT_REFRESH,false)<0||
+		system_monitor_draw_button(app,&app->layout.term_button,term_label,
+			SYSTEM_MONITOR_HIT_TERM,false)<0||
+		system_monitor_draw_button(app,&app->layout.kill_button,kill_label,
+			SYSTEM_MONITOR_HIT_KILL,false)<0)return -1;
 	return 0;
 }
 
@@ -449,13 +485,31 @@ static int system_monitor_draw_confirmation(system_monitor_app*app){
 	return 0;
 }
 
+static bool system_monitor_mapping_changed(
+	const struct window_ioctl_info*mapped,const struct window_ioctl_info*current
+){
+	return mapped->width!=current->width||mapped->height!=current->height||
+		mapped->format!=current->format||mapped->stride!=current->stride||
+		mapped->buffer_size!=current->buffer_size||mapped->map_size!=current->map_size;
+}
+
 int system_monitor_render(system_monitor_app*app){
+	struct window_ioctl_info info;
 	gui_rect damage,header_content;
 	size_t visible_rows;
-	const char*pause_label,*refresh_label,*term_label,*kill_label;
+	system_monitor_render_plan plan;
 	char text[96];
 	int saved;
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
+	if(gui_window_client_get_info(&app->window,&info)<0)return -1;
+	if(app->window.mapping&&system_monitor_mapping_changed(&app->window.mapped_info,&info)){
+		damage=(gui_rect){0,0,app->canvas.width,app->canvas.height};
+		if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0){
+			saved=errno;
+			if(saved!=EAGAIN){errno=saved;return -1;}
+		}else app->window.mapping_stale=true;
+		return 0;
+	}
 	if(system_monitor_layout_compute(
 		&app->layout,app->canvas.width,app->canvas.height,&app->theme
 	)<0)return -1;
@@ -464,38 +518,18 @@ int system_monitor_render(system_monitor_app*app){
 	if(!visible_rows)visible_rows=1;
 	if(app->model.visible_rows!=visible_rows&&
 		system_monitor_model_set_visible_rows(&app->model,visible_rows)<0)return -1;
-	if(gui_canvas_clear(&app->canvas,app->theme.background)<0||
-		gui_canvas_fill_rect(&app->canvas,&app->layout.header,app->theme.surface_alt)<0)
-		return -1;
+	if(system_monitor_render_cache_prepare(app,&plan)<0)return -1;
+	if(plan.full&&gui_canvas_clear(&app->canvas,app->theme.background)<0)return -1;
+	if(plan.full&&gui_canvas_fill_rect(
+		&app->canvas,&app->layout.header,app->theme.surface_alt
+	)<0)return -1;
 	header_content=gui_rect_inset(&app->layout.header,app->theme.padding);
-	if(system_monitor_draw_text(&app->canvas,&header_content,
+	if(plan.full&&system_monitor_draw_text(&app->canvas,&header_content,
 		"System Monitor",app->theme.foreground,false)<0)return -1;
-	if(system_monitor_draw_summary(app)<0)return -1;
-	pause_label=app->model.paused?"Resume":"Pause";
-	refresh_label="Refresh",term_label="TERM",kill_label="KILL";
-	if(app->layout.narrow&&app->layout.pause_button.width<56){
-		pause_label=app->model.paused?"Run":"Pause";
-		refresh_label="Ref";
-	}
-	if(app->layout.narrow&&app->layout.pause_button.width<36){
-		pause_label=app->model.paused?">":"||";
-		refresh_label="R",term_label="T",kill_label="K";
-	}
-	if(gui_canvas_fill_rect(&app->canvas,&app->layout.toolbar,app->theme.surface)<0||
-		gui_canvas_stroke_rect(&app->canvas,&app->layout.filter,
-			app->filter_editing?app->theme.border_width:0,
-			app->filter_editing?app->theme.focus:app->theme.border)<0||
-		system_monitor_draw_filter(app)<0)return -1;
-	if(system_monitor_draw_button(app,&app->layout.pause_button,
-		pause_label,SYSTEM_MONITOR_HIT_PAUSE,
-		app->model.paused)<0||
-		system_monitor_draw_button(app,&app->layout.refresh_button,refresh_label,
-			SYSTEM_MONITOR_HIT_REFRESH,false)<0||
-		system_monitor_draw_button(app,&app->layout.term_button,term_label,
-			SYSTEM_MONITOR_HIT_TERM,false)<0||
-		system_monitor_draw_button(app,&app->layout.kill_button,kill_label,
-		SYSTEM_MONITOR_HIT_KILL,false)<0)return -1;
-	if(system_monitor_draw_table(app)<0||system_monitor_draw_details(app)<0)return -1;
+	if(plan.summary&&system_monitor_draw_summary(app)<0)return -1;
+	if(plan.toolbar&&system_monitor_draw_toolbar(app)<0)return -1;
+	if(system_monitor_draw_table(app,&plan)<0||
+		(plan.details&&system_monitor_draw_details(app)<0))return -1;
 	if(app->model.error[0]){
 		(void)snprintf(text,sizeof(text),"%s",app->model.error);
 		if(system_monitor_draw_text(&app->canvas,&(gui_rect){
@@ -505,10 +539,11 @@ int system_monitor_render(system_monitor_app*app){
 		},text,app->theme.focus,false)<0)return -1;
 	}
 	if(system_monitor_draw_confirmation(app)<0)return -1;
-	if(system_monitor_accessibility_publish(
+	if(plan.accessibility&&system_monitor_accessibility_publish(
 		&app->accessibility,app
 	)<0)return -1;
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){
+		if(system_monitor_render_cache_capture(app)<0)return -1;
 		app->model.dirty=false;
 		return 0;
 	}
@@ -526,6 +561,7 @@ int system_monitor_render(system_monitor_app*app){
 		errno=saved;
 		return -1;
 	}
+	if(system_monitor_render_cache_capture(app)<0)return -1;
 	app->model.dirty=false;
 	return 0;
 }

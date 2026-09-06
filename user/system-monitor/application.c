@@ -114,6 +114,7 @@ int system_monitor_app_reconfigure(system_monitor_app*app){
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
 	if(gui_window_client_remap(&app->window)<0||
 		system_monitor_canvas_init(app)<0)return -1;
+	system_monitor_render_cache_reset(app);
 	system_monitor_input_reset(app),app->model.dirty=true;
 	return 1;
 }
@@ -155,6 +156,7 @@ int system_monitor_app_step(system_monitor_app*app,int timeout_ms){
 		if(gui_window_client_set_title(
 			&app->window,gui_i18n_tr("System Monitor")
 		)<0)return -1;
+		system_monitor_render_cache_reset(app);
 		app->model.dirty=true;
 	}
 	if(app->running&&!app->model.paused&&
@@ -171,6 +173,7 @@ int system_monitor_app_destroy(system_monitor_app*app){
 	if(app->window.created&&gui_window_client_destroy(&app->window)<0)saved=errno;
 	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
 	app->initialized=false,app->running=false,app->window_alive=false;
+	system_monitor_render_cache_destroy(app);
 	system_monitor_accessibility_destroy(&app->accessibility);
 	system_monitor_model_destroy(&app->model);
 	if(saved){errno=saved;return -1;}

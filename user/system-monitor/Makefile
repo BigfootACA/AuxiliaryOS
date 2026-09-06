@@ -1,6 +1,7 @@
 target-user-system-monitor-core += $(O)/user/system-monitor/model.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/storage.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/backend-proc.c.o
+target-user-system-monitor-core += $(O)/user/system-monitor/render-cache.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/render.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/input.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/application.c.o
