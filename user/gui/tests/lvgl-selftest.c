@@ -214,7 +214,7 @@ static int mock_ioctl(void*opaque,int fd,unsigned long action,void*value){
 			.stride=(uint64_t)request->width*4+16,
 			.buffer_size=((uint64_t)request->width*4+16)*request->height,
 			.map_size=sizeof(state->pixels),
-			.opacity=255,
+			.opacity=request->opacity,
 			.generation=1,
 		};
 		return 0;
@@ -254,6 +254,51 @@ static const gui_window_client_ops mock_ops={
 	.read=mock_read,
 	.wait=mock_wait,
 };
+
+static void test_transparent_window(void){
+	struct aux_lv_window_create options={
+		.output=0,
+		.x=10,
+		.y=10,
+		.width=320,
+		.height=240,
+		.title="lvgl-transparent-selftest",
+		.disable_keypad=true,
+		.start_hidden=true,
+		.transparent=true,
+		.ops=&mock_ops,
+		.ops_opaque=&mock,
+	};
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	bool clear=true;
+
+	memset(&mock,0,sizeof(mock));
+	memset(mock.pixels,0xff,sizeof(mock.pixels));
+	window=aux_lv_window_create(&options);
+	if(window)for(size_t index=0;index<(size_t)mock.info.buffer_size;index++)
+		if(mock.pixels[index]){clear=false;break;}
+	check(window&&mock.info.opacity==UINT8_MAX-1U&&clear&&!mock.present_count,
+		"transparent LVGL windows preserve pixel alpha before their first frame");
+	if(window){
+		screen=aux_lv_window_screen(window);
+		lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+		memset(mock.pixels,0xff,sizeof(mock.pixels));
+		mock.info.generation++;
+		mock_input_event(&(struct window_event){
+			.version=WINDOW_ABI_VERSION,
+			.type=WINDOW_EVENT_CONFIGURE,
+			.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
+			.width=mock.info.width,
+			.height=mock.info.height,
+		});
+		clear=aux_lv_window_dispatch_input(window)==0;
+		for(size_t index=0;clear&&index<(size_t)mock.info.buffer_size;index++)
+			if(mock.pixels[index])clear=false;
+		check(clear,"transparent LVGL windows clear replacement mappings before redraw");
+	}
+	aux_lv_window_destroy(window);
+}
 
 static __attribute__((noinline)) void test_external_resize_recovery(
 	aux_lv_window*window,lv_obj_t*screen
@@ -671,6 +716,7 @@ int main(void){
 		"horizontal window wheel input scrolls the LVGL object under the pointer");
 	test_direct_evdev_wheel(window,scroll,wheel_step);
 	test_configure_lifecycle(window,screen,&options);
+	test_transparent_window();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

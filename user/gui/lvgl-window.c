@@ -63,6 +63,7 @@ struct aux_lv_window{
 	bool needs_present;
 	bool skip_flush_ioctl;
 	bool partial_flush;
+	bool transparent;
 	uint8_t*partial;
 	uint32_t partial_bytes;
 	aux_lv_window_event_observer event_observer;
@@ -344,6 +345,8 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 			errno=EPROTO;
 			goto fail;
 		}
+		if(window->transparent)
+			memset(gui_window_client_pixels(&window->client),0,pixel_count*sizeof(uint32_t));
 		window->width=planned.width;
 		window->height=planned.height;
 		lv_display_set_resolution(
@@ -512,7 +515,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.border_width=options->decorated?WM_BORDER_WIDTH:0,
 		.format=format,
 		.border_argb=options->decorated?WM_BORDER_INACTIVE_ARGB:0,
-		.opacity=UINT8_MAX,
+		/* Keep alpha-capable windows off the compositor's opaque fast path. */
+		.opacity=options->transparent?UINT8_MAX-1U:UINT8_MAX,
 		.cookie=1,
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
@@ -536,7 +540,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		 * framed app create could hold that lock and freeze the desktop.
 		 */
 		if(pixels){
-			if(options->no_input)memset(pixels,0,count*sizeof(uint32_t));
+			if(options->no_input||options->transparent)
+				memset(pixels,0,count*sizeof(uint32_t));
 			else{
 				for(size_t index=0;index<count;index++)pixels[index]=0xFF1E2430U;
 			}
@@ -547,6 +552,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->height=options->height;
 	window->event_observer=options->event_observer;
 	window->event_opaque=options->event_opaque;
+	window->transparent=options->transparent;
 	window->alive=true;
 	aux_lv_pointer_park(window);
 	if(!options->start_hidden)

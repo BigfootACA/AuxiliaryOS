@@ -31,6 +31,7 @@ struct aux_lv_window_create{
 	bool no_input;
 	bool no_keyboard_focus;
 	bool start_hidden;
+	bool transparent;
 	bool partial_flush;
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
