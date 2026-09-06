@@ -861,6 +861,7 @@ static int wm_create_frame(
 		.title="Window Frame",
 		.decorated=false,
 		.fullscreen=false,
+		.transparent=true,
 	};
 	frame->window=aux_lv_window_create(&options);
 	if(!frame->window){
