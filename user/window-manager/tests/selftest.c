@@ -7,6 +7,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/socket.h>
+#include<unistd.h>
 
 #define WM_TEST_ACTION_CAPACITY 32U
 
@@ -151,6 +153,20 @@ static void test_ipc_capacity(void){
 		state.ipc_count==64U,
 		"IPC client growth rejects an overflowing allocation");
 	free(state.ipc_clients);
+}
+
+static void test_ipc_disconnected_peer(void){
+	int sockets[2]={-1,-1};
+	char byte='x';
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)<0){
+		check(false,"create a local IPC pair for disconnected peer coverage");
+		return;
+	}
+	(void)close(sockets[1]);
+	errno=0;
+	check(wm_ipc_write_all(sockets[0],&byte,sizeof(byte))<0&&errno==EPIPE,
+		"a disconnected IPC peer reports EPIPE without terminating the manager");
+	(void)close(sockets[0]);
 }
 
 static void test_frame_capacity(void){
@@ -884,6 +900,7 @@ static void test_maximize_rollback(void){
 
 int main(void){
 	test_ipc_capacity();
+	test_ipc_disconnected_peer();
 	test_frame_capacity();
 	test_activity_tracking();
 	test_idle_poll_policy();

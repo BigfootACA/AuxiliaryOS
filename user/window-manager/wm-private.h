@@ -155,6 +155,7 @@ extern int wm_state_set_workarea(
 extern int wm_state_reset_workarea(wm_state*state);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
+extern int wm_ipc_write_all(int fd,const void*buffer,size_t size);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
