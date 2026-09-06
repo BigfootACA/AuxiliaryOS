@@ -54,7 +54,7 @@ typedef struct window_staging{
 	color_format format;
 }window_staging;
 
-#define WINDOW_FILE_CREATE_RETRY_LIMIT 250U
+#define WINDOW_FILE_CREATE_RETRY_LIMIT 2000U
 #define WINDOW_FILE_INFO_RETRY_LIMIT 250U
 
 static int window_file_window_info_retry(window*win,window_info*result){

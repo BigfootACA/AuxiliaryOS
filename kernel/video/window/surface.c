@@ -35,6 +35,7 @@ typedef struct window_surface_layout{
 }window_surface_layout;
 
 #define WINDOW_SURFACE_CORNER_RADIUS 7U
+#define WINDOW_SURFACE_RETRY_LIMIT 250U
 
 static bool window_surface_format_has_alpha(color_format format){
 	switch(format){
@@ -572,7 +573,7 @@ static int window_surface_replace_retry(
 			if(r)window_end_update(compositor);
 			else window_end_scene_update(compositor);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=40U)break;
+		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_SURFACE_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}

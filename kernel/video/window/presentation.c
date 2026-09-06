@@ -22,7 +22,7 @@
 #include<kernel/video/window.h>
 #include"window-private.h"
 
-#define WINDOW_PRESENT_RETRY_LIMIT 250U
+#define WINDOW_PRESENT_RETRY_LIMIT 2000U
 
 static int window_present_retry_wait(unsigned*retries){
 	int r;
