@@ -32,6 +32,9 @@ extern size_t desktop_shell_keyboard_grid_move(
 extern bool desktop_shell_keyboard_key_for_char(
 	char value,uint32_t*keycode,bool*shift
 );
+extern bool desktop_shell_keyboard_char_for_key(
+	uint32_t keycode,bool shift,char*value
+);
 extern bool desktop_shell_keyboard_key_for_label(
 	const char*label,uint32_t*keycode,bool*shift
 );

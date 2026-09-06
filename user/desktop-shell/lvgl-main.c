@@ -2112,34 +2112,7 @@ static void shell_search_changed(lv_event_t*event){
 static bool shell_key_printable(
 	const shell_state*state,uint16_t code,char*value
 ){
-	static const char shifted_digits[]="!@#$%^&*()";
-	char character;
-	if(code>=KEY_A&&code<=KEY_Z){
-		character=(char)('a'+code-KEY_A);
-		if(state->shift_pressed)character=(char)(character-'a'+'A');
-		*value=character;
-		return true;
-	}
-	if(code>=KEY_1&&code<=KEY_9){
-		*value=state->shift_pressed?shifted_digits[code-KEY_1]:(char)('1'+code-KEY_1);
-		return true;
-	}
-	switch(code){
-	case KEY_0:*value=state->shift_pressed?')':'0';return true;
-	case KEY_SPACE:*value=' ';return true;
-	case KEY_MINUS:*value=state->shift_pressed?'_':'-';return true;
-	case KEY_EQUAL:*value=state->shift_pressed?'+':'=';return true;
-	case KEY_LEFTBRACE:*value=state->shift_pressed?'{':'[';return true;
-	case KEY_RIGHTBRACE:*value=state->shift_pressed?'}':']';return true;
-	case KEY_BACKSLASH:*value=state->shift_pressed?'|':'\\';return true;
-	case KEY_SEMICOLON:*value=state->shift_pressed?':':';';return true;
-	case KEY_APOSTROPHE:*value=state->shift_pressed?'\"':'\'';return true;
-	case KEY_GRAVE:*value=state->shift_pressed?'~':'`';return true;
-	case KEY_COMMA:*value=state->shift_pressed?'<':',';return true;
-	case KEY_DOT:*value=state->shift_pressed?'>':'.';return true;
-	case KEY_SLASH:*value=state->shift_pressed?'?':'/';return true;
-	default:return false;
-	}
+	return desktop_shell_keyboard_char_for_key(code,state->shift_pressed,value);
 }
 
 static int shell_search_key(shell_state*state,uint16_t code){

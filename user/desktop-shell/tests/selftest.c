@@ -1114,13 +1114,15 @@ static void test_keyboard_grid(void){
 		bool shift;
 	};
 	static const struct key_case key_cases[]={
-		{'a',KEY_A,false},{'b',KEY_B,false},{'l',KEY_L,false},
-		{'s',KEY_S,false},{'z',KEY_Z,false},{'Q',KEY_Q,true},
+		{'a',KEY_A,false},{'b',KEY_B,false},{'f',KEY_F,false},
+		{'l',KEY_L,false},{'s',KEY_S,false},{'t',KEY_T,false},
+		{'z',KEY_Z,false},{'Q',KEY_Q,true},
 		{'0',KEY_0,false},{'7',KEY_7,false},{'_',KEY_MINUS,true},
 		{':',KEY_SEMICOLON,true},{'?',KEY_SLASH,true},{'\\',KEY_BACKSLASH,false},
 	};
 	size_t selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	uint32_t keycode=0;
+	char value=0;
 	bool shift=false;
 	for(size_t index=0;index<sizeof(key_cases)/sizeof(key_cases[0]);index++){
 		const struct key_case*test=&key_cases[index];
@@ -1129,9 +1131,16 @@ static void test_keyboard_grid(void){
 			keycode==test->keycode&&shift==test->shift,
 			"on-screen keyboard maps ASCII labels to Linux evdev keycodes"
 		);
+		check(
+			desktop_shell_keyboard_char_for_key(test->keycode,test->shift,&value)&&
+			value==test->value,
+			"Linux evdev keycodes map back to the requested ASCII character"
+		);
 	}
 	check(!desktop_shell_keyboard_key_for_char('\x01',&keycode,&shift),
 		"on-screen keyboard rejects unsupported control characters");
+	check(!desktop_shell_keyboard_char_for_key(KEY_ESC,false,&value),
+		"non-printable Linux evdev keys are rejected");
 	check(desktop_shell_keyboard_key_for_label("l",&keycode,&shift)&&
 		keycode==KEY_L&&!shift,
 		"on-screen keyboard accepts a single-character key label");

@@ -10,6 +10,56 @@ static const uint16_t desktop_shell_letter_keys[]={
 	KEY_S,KEY_T,KEY_U,KEY_V,KEY_W,KEY_X,KEY_Y,KEY_Z,
 };
 
+bool desktop_shell_keyboard_char_for_key(
+	uint32_t keycode,bool shift,char*value
+){
+	static const char digits[]="1234567890";
+	static const char shifted_digits[]="!@#$%^&*()";
+	if(!value)return false;
+	for(size_t index=0;index<sizeof(desktop_shell_letter_keys)/sizeof(desktop_shell_letter_keys[0]);index++){
+		if(keycode!=desktop_shell_letter_keys[index])continue;
+		*value=(char)((shift?'A':'a')+index);
+		return true;
+	}
+	if(keycode>=KEY_1&&keycode<=KEY_0){
+		size_t index=keycode==KEY_0?9U:keycode-KEY_1;
+		*value=shift?shifted_digits[index]:digits[index];
+		return true;
+	}
+	switch(keycode){
+	case KEY_SPACE:*value=' ';return true;
+	case KEY_MINUS:*value=shift?'_':'-';return true;
+	case KEY_EQUAL:*value=shift?'+':'=';return true;
+	case KEY_LEFTBRACE:*value=shift?'{':'[';return true;
+	case KEY_RIGHTBRACE:*value=shift?'}':']';return true;
+	case KEY_BACKSLASH:*value=shift?'|':'\\';return true;
+	case KEY_SEMICOLON:*value=shift?':':';';return true;
+	case KEY_APOSTROPHE:*value=shift?'"':'\'';return true;
+	case KEY_GRAVE:*value=shift?'~':'`';return true;
+	case KEY_COMMA:*value=shift?'<':',';return true;
+	case KEY_DOT:*value=shift?'>':'.';return true;
+	case KEY_SLASH:*value=shift?'?':'/';return true;
+	case KEY_KP0:*value='0';return true;
+	case KEY_KP1:*value='1';return true;
+	case KEY_KP2:*value='2';return true;
+	case KEY_KP3:*value='3';return true;
+	case KEY_KP4:*value='4';return true;
+	case KEY_KP5:*value='5';return true;
+	case KEY_KP6:*value='6';return true;
+	case KEY_KP7:*value='7';return true;
+	case KEY_KP8:*value='8';return true;
+	case KEY_KP9:*value='9';return true;
+	case KEY_KPDOT:*value='.';return true;
+	case KEY_KPCOMMA:*value=',';return true;
+	case KEY_KPSLASH:*value='/';return true;
+	case KEY_KPASTERISK:*value='*';return true;
+	case KEY_KPMINUS:*value='-';return true;
+	case KEY_KPPLUS:*value='+';return true;
+	case KEY_KPEQUAL:*value='=';return true;
+	default:return false;
+	}
+}
+
 bool desktop_shell_keyboard_key_for_char(
 	char value,uint32_t*keycode,bool*shift
 ){

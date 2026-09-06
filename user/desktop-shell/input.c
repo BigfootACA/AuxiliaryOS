@@ -2,6 +2,7 @@
 
 #include"search-query.h"
 #include"axis-navigation.h"
+#include"keyboard-grid.h"
 #include<gui/desktop-shell.h>
 #include<errno.h>
 #include<limits.h>
@@ -18,57 +19,10 @@ static bool shell_launcher_editing(const gui_desktop_shell*shell){
 	);
 }
 
-static bool shell_letter(uint16_t code,char*letter){
-	static const char upper[]="qwertyuiop";
-	static const char middle[]="asdfghjkl";
-	static const char lower[]="zxcvbnm";
-	if(code>=KEY_Q&&code<=KEY_P){*letter=upper[code-KEY_Q];return true;}
-	if(code>=KEY_A&&code<=KEY_L){*letter=middle[code-KEY_A];return true;}
-	if(code>=KEY_Z&&code<=KEY_M){*letter=lower[code-KEY_Z];return true;}
-	return false;
-}
-
 static bool shell_printable_key(
 	const gui_desktop_shell*shell,uint16_t code,char*value
 ){
-	static const char digits[]="1234567890";
-	static const char shifted_digits[]="!@#$%^&*()";
-	char letter;
-	if(shell_letter(code,&letter)){
-		if(shell->shift_pressed)letter=(char)(letter-'a'+'A');
-		*value=letter;
-		return true;
-	}
-	if(code>=KEY_1&&code<=KEY_0){
-		size_t index=code==KEY_0?9:code-KEY_1;
-		*value=shell->shift_pressed?shifted_digits[index]:digits[index];
-		return true;
-	}
-	switch(code){
-	case KEY_SPACE:*value=' ';return true;
-	case KEY_MINUS:*value=shell->shift_pressed?'_':'-';return true;
-	case KEY_EQUAL:*value=shell->shift_pressed?'+':'=';return true;
-	case KEY_LEFTBRACE:*value=shell->shift_pressed?'{':'[';return true;
-	case KEY_RIGHTBRACE:*value=shell->shift_pressed?'}':']';return true;
-	case KEY_BACKSLASH:*value=shell->shift_pressed?'|':'\\';return true;
-	case KEY_SEMICOLON:*value=shell->shift_pressed?':':';';return true;
-	case KEY_APOSTROPHE:*value=shell->shift_pressed?'\"':'\'';return true;
-	case KEY_GRAVE:*value=shell->shift_pressed?'~':'`';return true;
-	case KEY_COMMA:*value=shell->shift_pressed?'<':',';return true;
-	case KEY_DOT:*value=shell->shift_pressed?'>':'.';return true;
-	case KEY_SLASH:*value=shell->shift_pressed?'?':'/';return true;
-	case KEY_KP0:*value='0';return true;
-	case KEY_KP1:*value='1';return true;
-	case KEY_KP2:*value='2';return true;
-	case KEY_KP3:*value='3';return true;
-	case KEY_KP4:*value='4';return true;
-	case KEY_KP5:*value='5';return true;
-	case KEY_KP6:*value='6';return true;
-	case KEY_KP7:*value='7';return true;
-	case KEY_KP8:*value='8';return true;
-	case KEY_KP9:*value='9';return true;
-	default:return false;
-	}
+	return desktop_shell_keyboard_char_for_key(code,shell->shift_pressed,value);
 }
 
 static int shell_launcher_selection(
