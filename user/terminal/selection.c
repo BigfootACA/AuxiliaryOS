@@ -141,14 +141,6 @@ static int terminal_build_view(terminal_app*app,gui_terminal*view){
 	return 0;
 }
 
-static bool terminal_render_geometry_changed(terminal_app*app,int error){
-	struct window_ioctl_info info;
-	if(error!=EINVAL)return false;
-	if(gui_window_client_get_info(&app->window,&info)<0)return false;
-	return info.width!=app->canvas.width||info.height!=app->canvas.height||
-		info.stride!=app->canvas.stride||info.buffer_size!=app->canvas.buffer_size;
-}
-
 int terminal_app_render(terminal_app*app){
 	gui_terminal view;
 	gui_rect damage;
@@ -169,13 +161,14 @@ int terminal_app_render(terminal_app*app){
 	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0){
 		saved=errno;
 		(void)gui_canvas_restore_damage(&app->canvas,&damage);
-		if(terminal_render_geometry_changed(app,saved))return 0;
+		if(saved==EAGAIN)return 0;
 		errno=saved;
 		return -1;
 	}
 	if(gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
 		saved=errno;
 		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		if(saved==EAGAIN)return 0;
 		errno=saved;
 		return -1;
 	}

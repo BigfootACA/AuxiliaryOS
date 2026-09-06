@@ -918,12 +918,6 @@ static void test_runtime(void){
 static void test_render_resize_race(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_CONFIGURE,
-		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
-		.window_id=42,
-	};
 	unsigned presents;
 	mock_reset();
 	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
@@ -936,12 +930,12 @@ static void test_render_resize_race(void){
 	mock.damage_error=EINVAL;
 	app.dirty=true;
 	check(terminal_app_render(&app)==0&&app.running&&app.dirty&&
-		mock.presents==presents,
+		app.window.mapping_stale&&mock.presents==presents,
 		"a damage raced by an asynchronous resize stays pending instead of exiting");
-	mock_queue_event(&event);
 	check(terminal_app_step(&app,0)==1&&app.running&&!app.dirty&&
-		mock.unmaps==1&&mock.maps==2&&mock.presents==presents+1,
-		"the following configure remaps and presents the retained terminal damage");
+		!app.window.mapping_stale&&mock.unmaps==1&&mock.maps==2&&
+		mock.presents==presents+1,
+		"the next step remaps and presents without waiting for a configure event");
 	check(terminal_app_destroy(&app)==0,
 		"resize-race fixture releases its terminal resources");
 }

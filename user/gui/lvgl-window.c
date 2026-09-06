@@ -365,7 +365,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		);
 		lv_obj_invalidate((lv_obj_t*)lv_display_get_screen_active(window->display));
 		aux_lv_tick(16);
-		if(lv_display_get_refr_timer(window->display))aux_lv_timer_handler();
+		lv_refr_now(window->display);
 		return 0;
 	}
 	errno=EAGAIN;
@@ -690,7 +690,10 @@ int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(!window->needs_present)return 0;
-	if(gui_window_client_present(&window->client,false,0,&frame)<0)return -1;
+	if(gui_window_client_present(&window->client,false,0,&frame)<0){
+		if(errno==EAGAIN)return 0;
+		return -1;
+	}
 	window->needs_present=false;
 	return 0;
 }
@@ -698,7 +701,10 @@ int aux_lv_window_present(aux_lv_window*window){
 int aux_lv_window_present_full(aux_lv_window*window){
 	uint64_t frame=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(gui_window_client_present(&window->client,true,0,&frame)<0)return -1;
+	if(gui_window_client_present(&window->client,true,0,&frame)<0){
+		if(errno==EAGAIN)return 0;
+		return -1;
+	}
 	window->needs_present=false;
 	return 0;
 }
@@ -849,6 +855,7 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 	unsigned drained=0;
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 	while((ready=gui_window_client_next_event(&window->client,&event))>0){
 		if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
 		if(!window->alive)break;
@@ -973,6 +980,7 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 	unsigned drained=0,skipped=0;
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 	while((ready=gui_window_client_next_event(&window->client,&event))>0){
 		if(event.type==WINDOW_EVENT_FRAME){
 			if(++skipped>=128U)break;
@@ -1000,6 +1008,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	tick_at=start;
 	for(;;){
 		clock_gettime(CLOCK_MONOTONIC,&iter_at);
+		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 		if(aux_lv_drain_window_events(window)<0)return -1;
 		if(!window->alive)return 0;
 		clock_gettime(CLOCK_MONOTONIC,&now);
@@ -1018,6 +1027,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			}
 		}
 		if(aux_lv_window_present(window)<0)return -1;
+		if(window->client.mapping_stale)continue;
 		if(flush){
 			clock_gettime(CLOCK_MONOTONIC,&last_present);
 			last_present_valid=true;
@@ -1058,6 +1068,7 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	clock_gettime(CLOCK_MONOTONIC,&start);
 	for(;;){
+		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 		if(aux_lv_window_dispatch_input(window)<0)return -1;
 		if(!window->alive)return 0;
 		if(timeout_ms==0)return 0;

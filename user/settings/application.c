@@ -119,6 +119,10 @@ int settings_app_step(settings_app*app,int timeout_ms){
 	int result;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!app->running)return 0;
+	if(app->window.mapping_stale){
+		if(settings_app_reconfigure(app)<0||settings_render(app)<0)return -1;
+		if(app->window.mapping_stale)return 1;
+	}
 	result=gui_window_client_wait_event(&app->window,&event,timeout_ms);
 	if(result<0){if(errno==EINTR)return 1;return -1;}
 	if(result>0){

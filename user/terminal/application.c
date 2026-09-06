@@ -273,6 +273,10 @@ int terminal_app_step(terminal_app*app,int timeout_ms){
 	int result;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!app->running)return 0;
+	if(app->window.mapping_stale){
+		if(terminal_app_configure_window(app,true)<0||terminal_app_render(app)<0)return -1;
+		if(app->window.mapping_stale)return 1;
+	}
 	if(app->input_offset<app->input_length)pty_events|=POLLOUT;
 	fds[0]=(struct pollfd){.fd=app->window.fd,.events=POLLIN};
 	fds[1]=(struct pollfd){.fd=app->pty_fd,.events=pty_events};

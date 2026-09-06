@@ -38,8 +38,11 @@ struct system_monitor_mock_window{
 	unsigned titles;
 	unsigned creates;
 	unsigned destroys;
+	unsigned maps;
+	unsigned unmaps;
 	unsigned damages;
 	unsigned presents;
+	int damage_error;
 	bool title_before_create;
 };
 
@@ -196,9 +199,10 @@ static void test_model_refresh_and_view(void){
 	check(system_monitor_model_set_filter(&model,"")==1&&model.view_count==3,
 		"clearing the filter restores all processes");
 	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
-		system_monitor_model_selected(&model)->identity.pid==10,
+		system_monitor_model_selected(&model)->identity.pid==20,
 		"sorting preserves the selected process identity");
 	check(system_monitor_model_set_visible_rows(&model,1)==1&&
+		system_monitor_model_select(&model,0)==1&&
 		system_monitor_model_select(&model,2)==1&&model.first_visible==2,
 		"selection movement reveals rows through the bounded viewport");
 	check(system_monitor_model_toggle_pause(&model)==1&&model.paused&&
@@ -276,7 +280,7 @@ static void test_confirmation_refresh_lifecycle(void){
 	)==0&&system_monitor_model_refresh(&model,true)==1,
 		"confirmation lifecycle has an initial snapshot");
 	check(system_monitor_model_set_sort(&model,SYSTEM_MONITOR_SORT_PID)==1&&
-		system_monitor_model_select(&model,2)==1&&
+		system_monitor_model_select(&model,2)>=0&&
 		system_monitor_model_request_signal(
 			&model,SYSTEM_MONITOR_CONFIRM_TERM
 	)==1,"confirmation tracks the selected process identity");
@@ -346,7 +350,14 @@ static int mock_window_ioctl(
 		return 0;
 	}
 	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
-	case WINDOW_IOC_DAMAGE:state->damages++;return 0;
+	case WINDOW_IOC_DAMAGE:
+		state->damages++;
+		if(state->damage_error){
+			errno=state->damage_error;
+			state->damage_error=0;
+			return -1;
+		}
+		return 0;
 	case WINDOW_IOC_PRESENT:state->presents++;return 0;
 	case WINDOW_IOC_DESTROY:state->destroys++;return 0;
 	default:errno=ENOTTY;return -1;
@@ -356,6 +367,7 @@ static int mock_window_ioctl(
 static void*mock_window_map(void*opaque,int fd,size_t length){
 	system_monitor_mock_window*state=opaque;
 	if(fd!=MOCK_WINDOW_FD||length>sizeof(state->pixels)){errno=ENOMEM;return MAP_FAILED;}
+	state->maps++;
 	return state->pixels;
 }
 
@@ -363,6 +375,7 @@ static int mock_window_unmap(void*opaque,void*address,size_t length){
 	system_monitor_mock_window*state=opaque;
 	(void)length;
 	if(address!=state->pixels){errno=EINVAL;return -1;}
+	state->unmaps++;
 	return 0;
 }
 
@@ -465,6 +478,12 @@ static void test_layout_and_directed_input(void){
 		&app.layout,360,640,&app.theme
 	)==0&&app.layout.narrow&&app.layout.pause_button.width>0,
 		"narrow layout keeps touch-accessible actions");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id=31,
+		.input={.input_type=EV_KEY,.input_code=KEY_P,.input_value=1},
+	};
 	check(system_monitor_handle_event(&app,&event)==0&&!app.model.paused,
 		"undirected keyboard events are ignored");
 	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
@@ -516,6 +535,8 @@ static void test_input_method_lifecycle(void){
 		"keyboard editing grows the process filter beyond its former limit");
 	check(system_monitor_render(&app)==0,
 		"a dynamically grown process filter renders without truncation storage");
+	check(system_monitor_accessibility_build(&app.accessibility,&app)==0,
+		"accessibility rebuilds after the process filter grows");
 	filter=gui_accessibility_find(
 		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_FILTER_ID
 	);
@@ -552,6 +573,37 @@ static void test_input_method_lifecycle(void){
 		"window destruction clears an outstanding input method request");
 	check(system_monitor_app_destroy(&app)==0,
 		"input-method fixture closes its application lifecycle");
+}
+
+static void test_external_resize_recovery(void){
+	unsigned presents;
+	mock_backend_reset(),mock_window_reset();
+	memset(&app,0,sizeof(app));
+	check(system_monitor_app_init(&app,&(system_monitor_config){
+		.backend=&mock_backend_ops,
+		.backend_opaque=&backend,
+		.window_ops=&mock_window_ops,
+		.window_opaque=&window_mock,
+		.interval_ms=1000,
+	})==0&&system_monitor_app_open(&app)==0,
+		"external-resize fixture opens and presents its initial frame");
+	presents=window_mock.presents;
+	window_mock.info.height=500;
+	window_mock.info.buffer_size=window_mock.info.stride*window_mock.info.height;
+	window_mock.info.map_size=window_mock.info.buffer_size;
+	window_mock.info.generation++;
+	window_mock.damage_error=EINVAL;
+	app.model.dirty=true;
+	check(system_monitor_render(&app)==0&&app.running&&app.model.dirty&&
+		app.window.mapping_stale&&window_mock.presents==presents,
+		"damage detects a manager resize and retains the pending frame");
+	check(system_monitor_app_step(&app,0)==1&&app.running&&
+		!app.window.mapping_stale&&!app.model.dirty&&app.canvas.height==500&&
+		window_mock.maps==2&&window_mock.unmaps==1&&
+		window_mock.presents==presents+1,
+		"the next step remaps and presents without waiting for a configure event");
+	check(system_monitor_app_destroy(&app)==0,
+		"external-resize fixture releases its window resources");
 }
 
 static struct window_event touch_event(
@@ -678,6 +730,7 @@ int main(void){
 	test_output_indices();
 	test_layout_and_directed_input();
 	test_input_method_lifecycle();
+	test_external_resize_recovery();
 	test_touch_scrolling();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);

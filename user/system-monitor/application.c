@@ -135,6 +135,10 @@ int system_monitor_app_step(system_monitor_app*app,int timeout_ms){
 	int result,wait_timeout;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!app->running)return 0;
+	if(app->window.mapping_stale){
+		if(system_monitor_app_reconfigure(app)<0||system_monitor_render(app)<0)return -1;
+		if(app->window.mapping_stale)return 1;
+	}
 	if(timeout_ms<0||timeout_ms>GUI_I18N_POLL_INTERVAL_MS)
 		timeout_ms=GUI_I18N_POLL_INTERVAL_MS;
 	wait_timeout=system_monitor_wait_timeout(app,timeout_ms);

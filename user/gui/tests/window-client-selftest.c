@@ -17,7 +17,9 @@ struct window_mock{
 	unsigned open_count;
 	unsigned close_count;
 	unsigned map_count;
+	unsigned map_attempt_count;
 	unsigned unmap_count;
+	size_t mapped_length;
 	char sequence[32];
 	size_t sequence_length;
 	uint8_t pixels[65536];
@@ -47,6 +49,9 @@ struct window_mock{
 	uint64_t accessibility_snapshot_generation;
 	struct window_ioctl_accessibility_action last_accessibility_action;
 	bool fail_resize;
+	bool fail_damage;
+	bool resize_before_map;
+	bool resize_before_damage;
 	uint8_t event_bytes[sizeof(struct window_event)];
 	size_t event_offset;
 	size_t event_limit;
@@ -304,7 +309,20 @@ static int mock_ioctl(
 	case WINDOW_IOC_RESTACK:
 		state->last_value=*(struct window_ioctl_value*)value;
 		return 0;
-	case WINDOW_IOC_DAMAGE:state->last_damage=*(struct window_ioctl_damage*)value;return 0;
+	case WINDOW_IOC_DAMAGE:
+		state->last_damage=*(struct window_ioctl_damage*)value;
+		if(state->resize_before_damage){
+			state->resize_before_damage=false;
+			mock_info(state,512,6);
+			errno=EINVAL;
+			return -1;
+		}
+		if(state->fail_damage){
+			state->fail_damage=false;
+			errno=EINVAL;
+			return -1;
+		}
+		return 0;
 	case WINDOW_IOC_PRESENT:
 		((struct window_ioctl_present*)value)->frame=++state->next_frame;
 		return 0;
@@ -409,19 +427,26 @@ static int mock_ioctl(
 
 static void*mock_map(void*opaque,int fd,size_t length){
 	window_mock*state=opaque;
+	state->map_attempt_count++;
+	if(state->resize_before_map){
+		state->resize_before_map=false;
+		mock_info(state,512,8);
+	}
 	if(fd!=9||length!=state->info.map_size||length>sizeof(state->pixels)){
 		errno=EINVAL;
 		return MAP_FAILED;
 	}
 	state->map_count++;
+	state->mapped_length=length;
 	mock_sequence(state,'M');
 	return state->pixels;
 }
 
 static int mock_unmap(void*opaque,void*address,size_t length){
 	window_mock*state=opaque;
-	if(address!=state->pixels||length!=state->info.map_size){errno=EINVAL;return -1;}
+	if(address!=state->pixels||length!=state->mapped_length){errno=EINVAL;return -1;}
 	state->unmap_count++;
+	state->mapped_length=0;
 	mock_sequence(state,'U');
 	return 0;
 }
@@ -481,10 +506,11 @@ static void test_open_create(gui_window_client*client){
 		.cookie=11,
 	};
 	uint32_t id=0;
+	unsigned opens=mock.open_count;
 	errno=0;
-	check(gui_window_client_open(client,UINT32_MAX,true)<0&&errno==ERANGE&&!mock.open_count,
+	check(gui_window_client_open(client,UINT32_MAX,true)<0&&errno==ERANGE&&mock.open_count==opens,
 		"window client reserves the all-ones output index as an internal sentinel");
-	check(gui_window_client_open(client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX,true)==0&&mock.open_count==1&&
+	check(gui_window_client_open(client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX,true)==0&&mock.open_count==opens+1&&
 		!strcmp(mock.path,"/dev/window49")&&(mock.open_flags&O_NONBLOCK)&&
 		client->caps_valid&&client->caps.output_index==WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 		"window client opens a nonblocking high-index output and validates capabilities");
@@ -499,6 +525,7 @@ static void test_open_create(gui_window_client*client){
 
 static void test_resize(gui_window_client*client){
 	size_t old_size=client->mapping_size;
+	unsigned attempts;
 	mock.sequence_length=0,mock.sequence[0]='\0',mock.fail_resize=true;
 	errno=0;
 	check(gui_window_client_resize(client,32,8,21)<0&&errno==ENOMEM&&
@@ -513,6 +540,12 @@ static void test_resize(gui_window_client*client){
 	mock.sequence_length=0,mock.sequence[0]='\0';
 	check(gui_window_client_remap(client)==0&&!strcmp(mock.sequence,"UM")&&
 		client->mapping_size==32768,"explicit remap replaces the active mapping");
+	check(gui_window_client_unmap(client)==0,"external resize race fixture releases the current mapping");
+	attempts=mock.map_attempt_count;
+	mock.resize_before_map=true;
+	check(gui_window_client_map(client)==0&&mock.map_attempt_count==attempts+2&&
+		client->info.width==512&&client->mapping_size==16384,
+		"mapping refreshes stale geometry when an external resize wins the mmap race");
 }
 
 static void test_controls(gui_window_client*client){
@@ -551,6 +584,29 @@ static void test_controls(gui_window_client*client){
 		gui_window_client_set_desktop(client,desktop.id)==0&&
 		gui_window_client_desktop_destroy(client,desktop.id)==0,
 		"desktop activation, window assignment, and destruction are wrapped");
+}
+
+static void test_external_resize_after_map(gui_window_client*client){
+	uint64_t frame=0;
+	uint64_t frames=mock.next_frame;
+	unsigned unmaps=mock.unmap_count;
+	mock.fail_damage=true;
+	errno=0;
+	check(gui_window_client_damage(client,&(gui_rect){0,0,512,8},29)<0&&
+		errno==EINVAL&&!client->mapping_stale,
+		"damage preserves EINVAL when the authoritative buffer is unchanged");
+	mock.resize_before_damage=true;
+	errno=0;
+	check(gui_window_client_damage(client,&(gui_rect){0,0,512,8},30)<0&&
+		errno==EAGAIN&&client->mapping_stale,
+		"damage reports an external resize that replaced an already mapped buffer");
+	errno=0;
+	check(gui_window_client_present(client,false,30,&frame)<0&&errno==EAGAIN&&
+		mock.next_frame==frames,
+		"present never submits a buffer made stale by an external resize");
+	check(gui_window_client_remap(client)==0&&mock.unmap_count==unmaps+1&&
+		!client->mapping_stale&&client->info.height==6&&client->mapping_size==12288,
+		"remapping adopts the replacement buffer after an external resize");
 }
 
 static void test_clipboard(gui_window_client*client){
@@ -795,6 +851,7 @@ int main(void){
 		"window client accepts a complete transport implementation");
 	test_open_create(&client);
 	test_resize(&client);
+	test_external_resize_after_map(&client);
 	test_controls(&client);
 	test_clipboard(&client);
 	test_manager(&client);

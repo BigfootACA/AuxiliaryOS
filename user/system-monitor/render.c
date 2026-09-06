@@ -454,6 +454,7 @@ int system_monitor_render(system_monitor_app*app){
 	size_t visible_rows;
 	const char*pause_label,*refresh_label,*term_label,*kill_label;
 	char text[96];
+	int saved;
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
 	if(system_monitor_layout_compute(
 		&app->layout,app->canvas.width,app->canvas.height,&app->theme
@@ -511,9 +512,18 @@ int system_monitor_render(system_monitor_app*app){
 		app->model.dirty=false;
 		return 0;
 	}
-	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0||
-		gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
+	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0){
+		saved=errno;
 		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
+		return -1;
+	}
+	if(gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
+		saved=errno;
+		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
 		return -1;
 	}
 	app->model.dirty=false;

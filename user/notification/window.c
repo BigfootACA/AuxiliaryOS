@@ -253,6 +253,7 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	uint32_t width,height;
 	int64_t x,y;
 	gui_rect damage;
+	int saved;
 	if(!total){errno=ENOENT;return -1;}
 	if(!output->active&&notification_output_open(daemon,output,total)<0)return -1;
 	if(notification_output_resize(output,total)<0)return -1;
@@ -284,9 +285,18 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		&output->accessibility,daemon,output
 	)<0)return -1;
 	if(!gui_canvas_take_damage(&output->canvas,&damage))return 0;
-	if(gui_window_client_damage(&output->window,&damage,++output->cookie)<0||
-		gui_window_client_present(&output->window,false,output->cookie,NULL)<0){
+	if(gui_window_client_damage(&output->window,&damage,++output->cookie)<0){
+		saved=errno;
 		(void)gui_canvas_restore_damage(&output->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
+		return -1;
+	}
+	if(gui_window_client_present(&output->window,false,output->cookie,NULL)<0){
+		saved=errno;
+		(void)gui_canvas_restore_damage(&output->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
 		return -1;
 	}
 	if(output->window.caps.features&WINDOW_FEATURE_RESTACK)
@@ -326,6 +336,12 @@ int notification_output_poll(
 	struct window_event event;
 	int result;
 	if(!daemon||!output){errno=EINVAL;return -1;}
+	if(output->active&&output->window.mapping_stale){
+		if(gui_window_client_remap(&output->window)<0||
+			notification_canvas_setup(output)<0||
+			notification_output_render(daemon,output)<0)return -1;
+		if(output->window.mapping_stale)return 0;
+	}
 	while((result=gui_window_client_next_event(&output->window,&event))>0)
 		if(notification_output_handle(daemon,output,&event)<0)return -1;
 	return result<0&&errno!=EAGAIN?-1:0;

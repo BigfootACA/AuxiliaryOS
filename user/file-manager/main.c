@@ -42,10 +42,20 @@ static int file_manager_present(
 	gui_window_client*client,gui_canvas*canvas
 ){
 	gui_rect damage;
+	int saved;
 	if(!gui_canvas_take_damage(canvas,&damage))return 0;
-	if(gui_window_client_damage(client,&damage,0)<0||
-		gui_window_client_present(client,false,0,NULL)<0){
+	if(gui_window_client_damage(client,&damage,0)<0){
+		saved=errno;
 		(void)gui_canvas_restore_damage(canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
+		return -1;
+	}
+	if(gui_window_client_present(client,false,0,NULL)<0){
+		saved=errno;
+		(void)gui_canvas_restore_damage(canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
 		return -1;
 	}
 	return 0;
@@ -218,8 +228,15 @@ int main(int argc,char**argv){
 	}
 	for(;;){
 		struct window_event event;
+		int event_result;
+		if(client.mapping_stale){
+			if(gui_window_client_remap(&client)<0||
+				file_manager_canvas_init(&client,&canvas)<0||
+				file_manager_draw(manager,&client,&canvas,&theme,accessibility)<0)break;
+			if(client.mapping_stale)continue;
+		}
 		while(waitpid(-1,NULL,WNOHANG)>0);
-		int event_result=gui_window_client_wait_event(
+		event_result=gui_window_client_wait_event(
 			&client,&event,GUI_I18N_POLL_INTERVAL_MS
 		);
 		if(event_result<0){

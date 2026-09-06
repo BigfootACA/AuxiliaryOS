@@ -54,8 +54,10 @@ struct gui_window_client{
 	bool info_valid;
 	bool manager_claimed;
 	bool accessibility_claimed;
+	bool mapping_stale;
 	struct window_ioctl_caps caps;
 	struct window_ioctl_info info;
+	struct window_ioctl_info mapped_info;
 	void*mapping;
 	size_t mapping_size;
 	uint8_t event_partial[sizeof(struct window_event)];

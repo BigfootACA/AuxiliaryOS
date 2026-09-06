@@ -434,7 +434,7 @@ static int settings_draw_system(settings_app*app){
 
 int settings_render(settings_app*app){
 	gui_rect damage;
-	int result;
+	int result,saved;
 	if(!app||!app->window_alive||!gui_canvas_valid(&app->canvas)){
 		errno=EINVAL;
 		return -1;
@@ -465,9 +465,18 @@ int settings_render(settings_app*app){
 		app->model.dirty=false;
 		return 0;
 	}
-	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0||
-		gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
+	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0){
+		saved=errno;
 		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
+		return -1;
+	}
+	if(gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
+		saved=errno;
+		(void)gui_canvas_restore_damage(&app->canvas,&damage);
+		if(saved==EAGAIN)return 0;
+		errno=saved;
 		return -1;
 	}
 	app->model.dirty=false;

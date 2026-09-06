@@ -79,8 +79,10 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->caps_valid=false,client->created=false,client->info_valid=false;
 	client->manager_claimed=false;
 	client->accessibility_claimed=false;
+	client->mapping_stale=false;
 	client->caps=(struct window_ioctl_caps){0};
 	client->info=(struct window_ioctl_info){0};
+	client->mapped_info=(struct window_ioctl_info){0};
 	client->mapping=NULL,client->mapping_size=0;
 	client->event_partial_size=0;
 }
@@ -163,6 +165,8 @@ int gui_window_client_unmap(gui_window_client*client){
 	if(!client->mapping)return 0;
 	if(client->ops->unmap(client->opaque,client->mapping,client->mapping_size)<0)return -1;
 	client->mapping=NULL,client->mapping_size=0;
+	client->mapped_info=(struct window_ioctl_info){0};
+	client->mapping_stale=false;
 	return 0;
 }
 
@@ -231,15 +235,29 @@ int gui_window_client_create(
 
 int gui_window_client_map(gui_window_client*client){
 	void*address;
+	size_t attempted_size;
+	int saved;
+	unsigned attempt=0;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping){errno=EALREADY;return -1;}
-	if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
-	if(!client->info.map_size||client->info.map_size>SIZE_MAX){errno=EOVERFLOW;return -1;}
-	address=client->ops->map(client->opaque,client->fd,(size_t)client->info.map_size);
-	if(address==MAP_FAILED)return -1;
-	if(!address){errno=ENOMEM;return -1;}
-	client->mapping=address,client->mapping_size=(size_t)client->info.map_size;
-	return 0;
+	for(;;){
+		if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
+		if(!client->info.map_size||client->info.map_size>SIZE_MAX){errno=EOVERFLOW;return -1;}
+		attempted_size=(size_t)client->info.map_size;
+		address=client->ops->map(client->opaque,client->fd,attempted_size);
+		if(address!=MAP_FAILED){
+			if(!address){errno=ENOMEM;return -1;}
+			client->mapping=address,client->mapping_size=attempted_size;
+			client->mapped_info=client->info;
+			client->mapping_stale=false;
+			return 0;
+		}
+		saved=errno;
+		if(saved!=EINVAL||attempt++>=3U){errno=saved;return -1;}
+		client->info_valid=false;
+		if(gui_window_client_get_info(client,NULL)<0)return -1;
+		if(client->info.map_size==attempted_size){errno=saved;return -1;}
+	}
 }
 
 int gui_window_client_remap(gui_window_client*client){
@@ -381,14 +399,32 @@ int gui_window_client_damage(
 		.version=WINDOW_ABI_VERSION,
 		.cookie=cookie,
 	};
+	int saved;
 	if(gui_window_client_require_window(client)<0)return -1;
+	if(client->mapping_stale){errno=EAGAIN;return -1;}
 	if(!rect)request.flags=WINDOW_DAMAGE_FULL;
 	else{
 		if(rect->x<0||rect->y<0||!rect->width||!rect->height){errno=EINVAL;return -1;}
 		request.x=(uint32_t)rect->x,request.y=(uint32_t)rect->y;
 		request.width=rect->width,request.height=rect->height;
 	}
-	return gui_window_client_ioctl(client,WINDOW_IOC_DAMAGE,&request);
+	if(gui_window_client_ioctl(client,WINDOW_IOC_DAMAGE,&request)==0)return 0;
+	saved=errno;
+	if(saved==EINVAL&&client->mapping){
+		const struct window_ioctl_info mapped=client->mapped_info;
+		client->info_valid=false;
+		if(gui_window_client_get_info(client,NULL)==0&&(
+			client->info.width!=mapped.width||client->info.height!=mapped.height||
+			client->info.format!=mapped.format||client->info.stride!=mapped.stride||
+			client->info.buffer_size!=mapped.buffer_size||client->info.map_size!=mapped.map_size
+		)){
+			client->mapping_stale=true;
+			errno=EAGAIN;
+			return -1;
+		}
+	}
+	errno=saved;
+	return -1;
 }
 
 int gui_window_client_present(
@@ -400,6 +436,7 @@ int gui_window_client_present(
 		.cookie=cookie,
 	};
 	if(gui_window_client_require_window(client)<0)return -1;
+	if(client->mapping_stale){errno=EAGAIN;return -1;}
 	if(gui_window_client_ioctl(client,WINDOW_IOC_PRESENT,&request)<0)return -1;
 	if(frame)*frame=request.frame;
 	if(client->info_valid)client->info.frame=request.frame;
@@ -438,7 +475,10 @@ int gui_window_client_blit2d_status(
 static void gui_window_client_apply_event(
 	gui_window_client*client,const struct window_event*event
 ){
-	if(event->type==WINDOW_EVENT_CONFIGURE)client->info_valid=false;
+	if(event->type==WINDOW_EVENT_CONFIGURE){
+		client->info_valid=false;
+		if(gui_window_client_event_replaces_buffer(client,event))client->mapping_stale=true;
+	}
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
 		/* Keep the VMA reachable so close() can release an external destroy. */
