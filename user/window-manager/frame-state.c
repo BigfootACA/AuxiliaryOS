@@ -88,7 +88,7 @@ int wm_frame_clamp_position(
 	maximum_x=state->output_width>outer_width?
 		(uint64_t)state->output_width-outer_width:0;
 	minimum_y=(state->mobile_layout?0U:wm_state_workarea_top(state))+
-		WM_TITLEBAR_HEIGHT;
+		WM_TITLEBAR_CLIENT_OFFSET;
 	bottom=state->output_height;
 	if(!state->mobile_layout){
 		bottom_inset=wm_state_workarea_bottom(state);
@@ -120,7 +120,7 @@ static int wm_frame_clamp_floating_position(
 	if(visible_width>WM_MIN_VISIBLE_TITLEBAR_WIDTH)
 		visible_width=WM_MIN_VISIBLE_TITLEBAR_WIDTH;
 	if(visible_width>state->output_width)visible_width=state->output_width;
-	minimum_y=(uint64_t)wm_state_workarea_top(state)+WM_TITLEBAR_HEIGHT;
+	minimum_y=(uint64_t)wm_state_workarea_top(state)+WM_TITLEBAR_CLIENT_OFFSET;
 	bottom=state->output_height;
 	bottom_inset=wm_state_workarea_bottom(state);
 	if(bottom<=bottom_inset){errno=ENOSPC;return -1;}
@@ -155,8 +155,8 @@ int wm_frame_compute_geometry(
 	if(wm_content_outer_width(client->width,client->border_width,fw)<0)return -1;
 	*fh=WM_TITLEBAR_HEIGHT;
 	*fx=client->x;
-	*fy=client->y<INT64_MIN+(int64_t)WM_TITLEBAR_HEIGHT?
-		INT64_MIN:client->y-(int64_t)WM_TITLEBAR_HEIGHT;
+	*fy=client->y<INT64_MIN+(int64_t)WM_TITLEBAR_CLIENT_OFFSET?
+		INT64_MIN:client->y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	*cx=client->x;
 	*cy=client->y;
 	return 0;
@@ -198,7 +198,7 @@ void wm_desktop_keep_below_panel(
 	top=wm_state_workarea_top(state);
 	if(*fy>=(int64_t)top)return;
 	*fy=(int64_t)top;
-	*cy=(int64_t)top+WM_TITLEBAR_HEIGHT;
+	*cy=(int64_t)top+WM_TITLEBAR_CLIENT_OFFSET;
 }
 
 void wm_frame_capture_normal(wm_frame*frame){
@@ -251,7 +251,7 @@ int wm_frame_workspace_geometry(
 	if(!state||!geometry){errno=EINVAL;return -1;}
 	inset_top=wm_state_workarea_top(state);
 	inset_bottom=wm_state_workarea_bottom(state);
-	top=inset_top+WM_TITLEBAR_HEIGHT;
+	top=inset_top+WM_TITLEBAR_CLIENT_OFFSET;
 	reserved=(uint64_t)top+inset_bottom;
 	if(state->mobile_layout||state->output_width<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
@@ -334,11 +334,11 @@ int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
 		if(wm_frame_clamp_floating_position(state,frame,&cx,&cy)<0)return -1;
 	}else if(wm_frame_clamp_position(state,frame,&cx,&cy)<0)return -1;
 	fx=cx;
-	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
+	fy=cy-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	old_cx=frame->client_x;
 	old_cy=frame->client_y;
 	old_fx=old_cx;
-	old_fy=old_cy-(int64_t)WM_TITLEBAR_HEIGHT;
+	old_fy=old_cy-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;
 	if((r=wm_manager_move(state,frame->client_id,cx,cy))<0){
 		saved=errno;
@@ -490,7 +490,7 @@ static int wm_state_update_workarea(
 	size_t count=0,applied=0;
 	int saved;
 	if(!state){errno=EINVAL;return -1;}
-	reserved=(uint64_t)effective_top+WM_TITLEBAR_HEIGHT+effective_bottom;
+	reserved=(uint64_t)effective_top+WM_TITLEBAR_CLIENT_OFFSET+effective_bottom;
 	if(state->output_width<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
 		errno=ENOSPC;

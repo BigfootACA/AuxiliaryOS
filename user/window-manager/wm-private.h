@@ -20,6 +20,10 @@
 #define WM_MIN_VISIBLE_TITLEBAR_WIDTH 64U
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
+#define WM_TITLEBAR_RADIUS 7U
+#define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
+#define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
+#define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
 #define WM_DEFAULT_WORKAREA_TOP_INSET WM_DESKTOP_PANEL_HEIGHT
 #define WM_DEFAULT_WORKAREA_BOTTOM_INSET 104U
 
@@ -56,6 +60,9 @@ struct wm_frame{
 	uint32_t client_id;
 	uint32_t frame_id;
 	aux_lv_window*window;
+	lv_obj_t*title_bar;
+	lv_obj_t*title_cap;
+	lv_obj_t*title_body;
 	lv_obj_t*title_label;
 	lv_obj_t*minimize_btn;
 	lv_obj_t*maximize_btn;
@@ -78,6 +85,7 @@ struct wm_frame{
 	bool visible;
 	bool chrome_pending;
 	bool dragging;
+	bool resizing;
 	bool pressing;
 	bool drag_moved;
 	int64_t drag_pointer_x;
@@ -181,6 +189,7 @@ extern void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
 );
 extern void wm_frame_capture_normal(wm_frame*frame);
+extern void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body);
 extern void wm_update_chrome_layout(wm_frame*frame);
 extern void wm_frame_observe_client(
 	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
@@ -206,6 +215,14 @@ extern int wm_frame_resize_border(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
 	uint32_t region,int64_t delta_x,int64_t delta_y
 );
+extern int wm_border_resize_begin(
+	wm_state*state,wm_frame*frame,uint32_t region,uint32_t slot,
+	int64_t pointer_x,int64_t pointer_y
+);
+extern int wm_border_resize_update(
+	wm_state*state,uint32_t slot,int64_t pointer_x,int64_t pointer_y
+);
+extern void wm_border_resize_end(wm_state*state,uint32_t slot);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(

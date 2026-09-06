@@ -325,7 +325,7 @@ static void test_frame_state(void){
 	{
 		struct window_ioctl_window fitting={
 			.width=1272,
-			.height=534,
+			.height=538,
 			.border_width=WM_BORDER_WIDTH,
 		};
 		check(wm_frame_decoration_fits(&state,&fitting),
@@ -348,14 +348,14 @@ static void test_frame_state(void){
 	struct window_ioctl_window client={
 		.flags=WINDOW_STATE_VISIBLE,
 		.x=0,
-		.y=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT,
+		.y=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_CLIENT_OFFSET,
 		.width=1280,
-		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT-
+		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_CLIENT_OFFSET-
 			WM_DEFAULT_WORKAREA_BOTTOM_INSET,
 	};
 	check(wm_frame_compute_geometry(
 		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
-	)==0&&fx==100&&fy==86&&fw==408&&fh==WM_TITLEBAR_HEIGHT&&cx==100&&cy==120,
+	)==0&&fx==100&&fy==90&&fw==408&&fh==WM_TITLEBAR_HEIGHT&&cx==100&&cy==120,
 		"frame geometry spans the complete decorated client width above its outer origin");
 	decorated.width=UINT32_MAX;
 	errno=0;
@@ -363,7 +363,7 @@ static void test_frame_state(void){
 		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
 	)<0&&errno==EOVERFLOW,"frame geometry rejects an overflowing decorated width");
 	check(wm_frame_workspace_geometry(&state,&workspace)==0&&
-		workspace.x==0&&workspace.y==74&&workspace.width==1280&&workspace.height==542,
+		workspace.x==0&&workspace.y==70&&workspace.width==1280&&workspace.height==546,
 		"maximized geometry fills the desktop workspace between shell chrome");
 	{
 		wm_frame bounded={
@@ -381,8 +381,8 @@ static void test_frame_state(void){
 		};
 		wm_frame_observe_client(&state,&bounded,&extreme);
 		check(
-			bounded.client_x==0&&bounded.client_y==74&&
-			bounded.normal.x==0&&bounded.normal.y==74,
+			bounded.client_x==0&&bounded.client_y==70&&
+			bounded.normal.x==0&&bounded.normal.y==70,
 			"external minimum coordinates clamp to the visible desktop workspace"
 		);
 		extreme.x=INT64_MAX;
@@ -422,8 +422,8 @@ static void test_frame_state(void){
 			};
 			check(
 				wm_frame_constrain_geometry(&state,&bounded,&oversized)==0&&
-					oversized.x==0&&oversized.y==74&&oversized.width==1272&&
-					oversized.height==534,
+				oversized.x==0&&oversized.y==70&&oversized.width==1272&&
+				oversized.height==538,
 				"oversized decorated windows shrink to the protected desktop workspace"
 			);
 		}
@@ -460,7 +460,7 @@ static void test_workarea_state(void){
 		state.workarea_top==52&&state.workarea_bottom==80,
 		"desktop shell can publish explicit top and bottom work-area insets");
 	check(wm_frame_workspace_geometry(&state,&workspace)==0&&workspace.x==0&&
-		workspace.y==86&&workspace.width==1280&&workspace.height==554,
+		workspace.y==82&&workspace.width==1280&&workspace.height==558,
 		"published shell insets define the decorated client workspace");
 	errno=0;
 	check(wm_state_set_workarea(&state,700,0)<0&&errno==ENOSPC&&
@@ -468,11 +468,11 @@ static void test_workarea_state(void){
 		"invalid shell insets preserve the previous usable workspace");
 	check(wm_state_set_workarea(&state,0,0)==0&&
 		wm_frame_workspace_geometry(&state,&workspace)==0&&
-		workspace.y==WM_TITLEBAR_HEIGHT&&workspace.height==686,
+		workspace.y==WM_TITLEBAR_CLIENT_OFFSET&&workspace.height==690,
 		"zero published insets remain distinct from the conservative fallback");
 	check(wm_state_reset_workarea(&state)==0&&!state.workarea_published&&
-		wm_frame_workspace_geometry(&state,&workspace)==0&&workspace.y==74&&
-		workspace.height==542,
+		wm_frame_workspace_geometry(&state,&workspace)==0&&workspace.y==70&&
+		workspace.height==546,
 		"removing the shell restores conservative desktop work-area bounds");
 }
 
@@ -483,7 +483,7 @@ static void test_workarea_reflow(void){
 		.client_id=11,
 		.frame_id=22,
 		.client_x=0,
-		.client_y=74,
+		.client_y=70,
 		.client_width=792,
 		.client_height=420,
 		.client_border_width=WM_BORDER_WIDTH,
@@ -501,7 +501,7 @@ static void test_workarea_reflow(void){
 	state.frame_count=1;
 	check(wm_state_set_workarea(&state,40,0)==0&&mock.count==2&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,792,518)&&frame.client_height==518&&
+		wm_mock_resize(&mock,1,11,792,522)&&frame.client_height==522&&
 		frame.maximized&&frame.normal.x==100&&frame.normal.height==300,
 		"published work areas resize maximized windows without losing restore geometry");
 	memset(&mock,0,sizeof(mock));
@@ -509,16 +509,16 @@ static void test_workarea_reflow(void){
 	errno=0;
 	check(wm_state_set_workarea(&state,52,80)<0&&errno==EIO&&mock.count==3&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,792,426)&&
+		wm_mock_resize(&mock,1,11,792,430)&&
 		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
 		state.workarea_published&&state.workarea_top==40&&!state.workarea_bottom&&
-		frame.client_y==74&&frame.client_height==518&&frame.maximized,
+		frame.client_y==70&&frame.client_height==522&&frame.maximized,
 		"failed work-area reflow restores both prior geometry and published insets");
 	memset(&mock,0,sizeof(mock));
 	check(wm_state_reset_workarea(&state)==0&&mock.count==2&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,792,414)&&!state.workarea_published&&
-		frame.client_y==74&&frame.client_height==414&&frame.maximized,
+		wm_mock_resize(&mock,1,11,792,418)&&!state.workarea_published&&
+		frame.client_y==70&&frame.client_height==418&&frame.maximized,
 		"shell removal returns maximized windows to the fallback workspace");
 }
 
@@ -539,19 +539,19 @@ static void test_frame_move_bounds(void){
 	state.output_width=800;
 	state.output_height=600;
 	check(wm_move_frame(&state,&frame,INT64_MIN,INT64_MIN)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,-344,40)&&wm_mock_move(&mock,1,11,-344,74)&&
-		frame.client_x==-344&&frame.client_y==74,
+		wm_mock_move(&mock,0,22,-344,40)&&wm_mock_move(&mock,1,11,-344,70)&&
+		frame.client_x==-344&&frame.client_y==70,
 		"desktop moves retain a reachable titlebar strip past the left edge");
 	memset(&mock,0,sizeof(mock));
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,736,462)&&wm_mock_move(&mock,1,11,736,496)&&
+		wm_mock_move(&mock,0,22,736,466)&&wm_mock_move(&mock,1,11,736,496)&&
 		frame.client_x==736&&frame.client_y==496,
 		"desktop moves retain a reachable titlebar strip past the right and bottom edges");
 	memset(&mock,0,sizeof(mock));
 	frame.client_width=1000;
 	frame.client_height=700;
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,736,462)&&wm_mock_move(&mock,1,11,736,496)&&
+		wm_mock_move(&mock,0,22,736,466)&&wm_mock_move(&mock,1,11,736,496)&&
 		frame.client_x==736&&frame.client_y==496,
 		"oversized desktop windows retain the same reachable titlebar strip");
 	memset(&mock,0,sizeof(mock));
@@ -559,15 +559,15 @@ static void test_frame_move_bounds(void){
 	frame.client_height=300;
 	state.mobile_layout=true;
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,392,258)&&wm_mock_move(&mock,1,11,392,292)&&
+		wm_mock_move(&mock,0,22,392,262)&&wm_mock_move(&mock,1,11,392,292)&&
 		frame.client_x==392&&frame.client_y==292,
 		"mobile window moves remain fully constrained to the output");
 }
 
 static void test_chrome_layout(void){
 	lv_display_t*display;
-	lv_obj_t*screen,*bar,*title,*close;
-	lv_area_t before,after;
+	lv_obj_t*screen,*bar,*cap,*body,*title,*close;
+	lv_area_t before,after,cap_area,body_area;
 	lv_point_t center;
 	wm_frame frame={
 		.client_width=400,
@@ -579,6 +579,13 @@ static void test_chrome_layout(void){
 	check(display!=NULL,"titlebar layout test creates a display");
 	if(!display)return;
 	screen=lv_display_get_screen_active(display);
+	cap=lv_obj_create(screen);
+	lv_obj_set_size(cap,408,WM_TITLEBAR_CAP_HEIGHT);
+	lv_obj_align(cap,LV_ALIGN_TOP_LEFT,0,0);
+	body=lv_obj_create(screen);
+	lv_obj_set_size(body,408,WM_TITLEBAR_HEIGHT-WM_TITLEBAR_RADIUS);
+	lv_obj_align(body,LV_ALIGN_TOP_LEFT,0,WM_TITLEBAR_RADIUS);
+	wm_style_chrome_surfaces(cap,body);
 	bar=lv_obj_create(screen);
 	lv_obj_set_size(bar,408,WM_TITLEBAR_HEIGHT);
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
@@ -587,9 +594,14 @@ static void test_chrome_layout(void){
 	close=lv_button_create(bar);
 	lv_obj_set_size(close,22,20);
 	lv_obj_align(close,LV_ALIGN_RIGHT_MID,0,0);
+	frame.title_bar=bar;
+	frame.title_cap=cap;
+	frame.title_body=body;
 	frame.title_label=title;
 	frame.close_btn=close;
 	wm_update_chrome_layout(&frame);
+	lv_obj_get_coords(cap,&cap_area);
+	lv_obj_get_coords(body,&body_area);
 	lv_obj_get_coords(close,&before);
 	center=(lv_point_t){
 		.x=(before.x1+before.x2)/2,
@@ -599,6 +611,24 @@ static void test_chrome_layout(void){
 		before.x1>300&&before.x2<408&&lv_obj_hit_test(close,&center),
 		"initial titlebar layout places the close button in its painted right-side hit region"
 	);
+	check(
+		WM_TITLEBAR_CLIENT_OFFSET+WM_TITLEBAR_OVERLAP==WM_TITLEBAR_HEIGHT&&
+		WM_TITLEBAR_OVERLAP==WM_BORDER_WIDTH&&
+		lv_obj_get_style_border_width(cap,0)==WM_BORDER_WIDTH&&
+		lv_obj_get_style_border_width(body,0)==WM_BORDER_WIDTH,
+		"titlebar overlap and outline widths match the managed client border"
+	);
+	check(
+		lv_obj_get_style_radius(cap,0)==WM_TITLEBAR_RADIUS&&
+		lv_obj_get_style_radius(body,0)==0&&
+		lv_obj_get_style_border_side(cap,0)==
+			(LV_BORDER_SIDE_TOP|LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT)&&
+		lv_obj_get_style_border_side(body,0)==
+			(LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT)&&
+		body_area.y1==WM_TITLEBAR_RADIUS&&body_area.y2==WM_TITLEBAR_HEIGHT-1&&
+		cap_area.y1==0&&cap_area.y2==WM_TITLEBAR_CAP_HEIGHT-1,
+		"titlebar keeps rounded top corners, square lower corners, and no lower border"
+	);
 	frame.client_width=640;
 	wm_update_chrome_layout(&frame);
 	lv_obj_get_coords(close,&after);
@@ -607,7 +637,8 @@ static void test_chrome_layout(void){
 		.y=(after.y1+after.y2)/2,
 	};
 	check(
-		lv_obj_get_width(bar)==648&&after.x1-before.x1==240&&
+		lv_obj_get_width(bar)==648&&lv_obj_get_width(cap)==648&&
+			lv_obj_get_width(body)==648&&after.x1-before.x1==240&&
 			after.x2<648&&lv_obj_hit_test(close,&center),
 		"resized titlebar resolves the close button hit region after its final alignment"
 	);
@@ -686,7 +717,7 @@ static void test_frame_request_dispatch(void){
 	)==WM_RESTORE_RESULT_RESTORED&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,1,11,400,300)&&
-		wm_mock_move(&mock,2,22,100,86)&&wm_mock_move(&mock,3,11,100,120)&&
+		wm_mock_move(&mock,2,22,100,90)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized&&!frame.minimized&&frame.visible,
 		"restore-or-minimize resizes before moving back to floating placement");
 	memset(&mock,0,sizeof(mock));
@@ -771,13 +802,30 @@ static void test_border_input(void){
 	check(wm_handle_global_input(&state,&event)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,408,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,1,11,400,290)&&
-		wm_mock_move(&mock,2,22,150,116)&&wm_mock_move(&mock,3,11,150,150)&&
+		wm_mock_move(&mock,2,22,150,120)&&wm_mock_move(&mock,3,11,150,150)&&
 		frame.client_x==150&&
 		frame.client_y==150&&frame.client_width==400&&frame.client_height==290,
 		"left-top corner motion resizes before moving both surfaces from the press geometry");
 	event=(struct window_event){.flags=WINDOW_EVENT_OVERFLOW};
 	check(wm_handle_global_input(&state,&event)==0&&!state.border_drag.active,
 		"manager event overflow cancels an in-progress border transaction");
+
+	memset(&mock,0,sizeof(mock));
+	check(wm_border_resize_begin(
+		&state,&frame,WINDOW_INPUT_REGION_BORDER_TOP,UINT32_MAX,200,120
+	)==0&&state.border_drag.active&&mock.count==3,
+		"overlapped titlebar edge starts the same resize transaction as a client border");
+	memset(&mock,0,sizeof(mock));
+	check(wm_border_resize_update(
+		&state,UINT32_MAX,200,INT64_MAX
+	)==0&&mock.count==4&&
+		wm_mock_resize(&mock,0,22,408,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,400,WM_MIN_CLIENT_HEIGHT)&&
+		wm_mock_move(&mock,2,22,150,346)&&wm_mock_move(&mock,3,11,150,376)&&
+		frame.client_y==376&&frame.client_height==WM_MIN_CLIENT_HEIGHT,
+		"top-edge resize clamps to the minimum height while keeping its opposite edge fixed");
+	wm_border_resize_end(&state,UINT32_MAX);
+	check(!state.border_drag.active,"titlebar resize release clears its transaction");
 }
 
 static void test_decorated_maximize(void){
@@ -808,8 +856,8 @@ static void test_decorated_maximize(void){
 	}
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,792,414)&&
-		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,74)&&
+		wm_mock_resize(&mock,1,11,792,418)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,70)&&
 		frame.maximized,
 		"decorated maximization fills the workspace with border-inclusive outer geometry");
 }
@@ -832,8 +880,8 @@ static void test_snap_placement(void){
 	state.output_height=600;
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,392,414)&&
-		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,74)&&
+		wm_mock_resize(&mock,1,11,392,418)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,70)&&
 		frame.snap==WM_FRAME_SNAP_LEFT&&!frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
 		frame.normal.height==300,
@@ -841,15 +889,15 @@ static void test_snap_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,401,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,393,414)&&
-		wm_mock_move(&mock,2,22,400,40)&&wm_mock_move(&mock,3,11,400,74)&&
+		wm_mock_resize(&mock,1,11,393,418)&&
+		wm_mock_move(&mock,2,22,400,40)&&wm_mock_move(&mock,3,11,400,70)&&
 		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.normal.x==100,
 		"opposite snap uses the odd workspace remainder without replacing floating geometry");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,408,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,1,11,400,300)&&
-		wm_mock_move(&mock,2,22,100,86)&&wm_mock_move(&mock,3,11,100,120)&&
+		wm_mock_move(&mock,2,22,100,90)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
 		"repeating the same snap direction restores the exact floating geometry");
 	errno=0;
@@ -899,7 +947,7 @@ static void test_drag_edge_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_snap_at_edge(&state,&frame,0,0)==1&&mock.count==4&&
 		frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
-		frame.client_width==793&&frame.client_height==414,
+		frame.client_width==793&&frame.client_height==418,
 		"top edge placement takes priority over snapping at an output corner");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"top edge placement restores before layout policy checks");
@@ -935,9 +983,9 @@ static void test_maximize_rollback(void){
 	errno=0;
 	check(wm_frame_toggle_maximize(&state,&frame)<0&&errno==EIO&&mock.count==7&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,800,422)&&
-		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,74)&&
-		wm_mock_move(&mock,4,22,100,86)&&
+		wm_mock_resize(&mock,1,11,800,426)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,70)&&
+		wm_mock_move(&mock,4,22,100,90)&&
 		wm_mock_resize(&mock,5,22,400,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,6,11,400,300)&&
 		frame.client_x==100&&frame.client_y==120&&frame.client_width==400&&
@@ -946,10 +994,10 @@ static void test_maximize_rollback(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,800,422)&&
-		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,74)&&
-		frame.client_x==0&&frame.client_y==74&&frame.client_width==800&&
-		frame.client_height==422&&frame.maximized&&frame.normal_valid&&
+		wm_mock_resize(&mock,1,11,800,426)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,70)&&
+		frame.client_x==0&&frame.client_y==70&&frame.client_width==800&&
+		frame.client_height==426&&frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
 		frame.normal.height==300,
 		"maximization saves normal geometry and applies the desktop workspace atomically");
@@ -957,7 +1005,7 @@ static void test_maximize_rollback(void){
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,1,11,400,300)&&
-		wm_mock_move(&mock,2,22,100,86)&&wm_mock_move(&mock,3,11,100,120)&&
+		wm_mock_move(&mock,2,22,100,90)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.client_x==100&&frame.client_y==120&&frame.client_width==400&&
 		frame.client_height==300&&!frame.maximized,
 		"restore reapplies the exact saved client geometry");

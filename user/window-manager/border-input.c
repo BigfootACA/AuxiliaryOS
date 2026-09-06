@@ -25,20 +25,18 @@ static void wm_border_drag_reset(wm_state*state){
 	state->border_drag=(wm_border_drag){0};
 }
 
-static int wm_border_drag_start(
-	wm_state*state,const struct window_event*event
+int wm_border_resize_begin(
+	wm_state*state,wm_frame*frame,uint32_t region,uint32_t slot,
+	int64_t pointer_x,int64_t pointer_y
 ){
-	wm_frame*frame;
-	uint32_t region;
-	if(state->border_drag.active||
-		!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
-	region=event->input.region&wm_border_edges;
+	if(!state||!frame){errno=EINVAL;return -1;}
+	if(state->border_drag.active)return 0;
+	region&=wm_border_edges;
 	if(!region||
 		(region&WINDOW_INPUT_REGION_BORDER_LEFT&&region&WINDOW_INPUT_REGION_BORDER_RIGHT)||
 		(region&WINDOW_INPUT_REGION_BORDER_TOP&&region&WINDOW_INPUT_REGION_BORDER_BOTTOM))
 		return 0;
-	frame=wm_border_find_client(state,event->window_id);
-	if(!frame||!frame->visible||frame->minimized||frame->maximized)return 0;
+	if(!frame->alive||!frame->visible||frame->minimized||frame->maximized)return 0;
 	if(wm_manager_activate(state,frame->client_id,false)<0)return -1;
 	if(wm_restack_frame(state,frame)<0)return -1;
 	state->border_drag=(wm_border_drag){
@@ -50,31 +48,63 @@ static int wm_border_drag_start(
 		},
 		.client_id=frame->client_id,
 		.region=region,
-		.slot=event->input.slot,
-		.pointer_x=event->input.global_x,
-		.pointer_y=event->input.global_y,
+		.slot=slot,
+		.pointer_x=pointer_x,
+		.pointer_y=pointer_y,
 		.active=true,
 	};
 	return 0;
 }
 
-static int wm_border_drag_update(
-	wm_state*state,const struct window_event*event
+int wm_border_resize_update(
+	wm_state*state,uint32_t slot,int64_t pointer_x,int64_t pointer_y
 ){
-	wm_border_drag*drag=&state->border_drag;
+	wm_border_drag*drag;
 	wm_frame*frame;
 	int64_t delta_x,delta_y;
-	if(!drag->active||!(event->flags&WINDOW_EVENT_HAS_TARGET)||
-		event->window_id!=drag->client_id)return 0;
+	if(!state){errno=EINVAL;return -1;}
+	drag=&state->border_drag;
+	if(!drag->active||drag->slot!=slot)return 0;
 	frame=wm_border_find_client(state,drag->client_id);
 	if(!frame||!frame->visible||frame->minimized||frame->maximized){
 		wm_border_drag_reset(state);
 		return 0;
 	}
-	delta_x=wm_border_pointer_delta(event->input.global_x,drag->pointer_x);
-	delta_y=wm_border_pointer_delta(event->input.global_y,drag->pointer_y);
+	delta_x=wm_border_pointer_delta(pointer_x,drag->pointer_x);
+	delta_y=wm_border_pointer_delta(pointer_y,drag->pointer_y);
 	return wm_frame_resize_border(
 		state,frame,&drag->origin,drag->region,delta_x,delta_y
+	);
+}
+
+void wm_border_resize_end(wm_state*state,uint32_t slot){
+	if(state&&state->border_drag.active&&state->border_drag.slot==slot)
+		wm_border_drag_reset(state);
+}
+
+static int wm_border_drag_start(
+	wm_state*state,const struct window_event*event
+){
+	wm_frame*frame;
+	uint32_t region;
+	if(state->border_drag.active||
+		!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
+	region=event->input.region&wm_border_edges;
+	frame=wm_border_find_client(state,event->window_id);
+	if(!frame)return 0;
+	return wm_border_resize_begin(
+		state,frame,region,event->input.slot,
+		event->input.global_x,event->input.global_y
+	);
+}
+
+static int wm_border_drag_update(
+	wm_state*state,const struct window_event*event
+){
+	if(!state->border_drag.active||state->border_drag.slot!=event->input.slot)
+		return 0;
+	return wm_border_resize_update(
+		state,event->input.slot,event->input.global_x,event->input.global_y
 	);
 }
 
@@ -86,7 +116,8 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(event->input.input_code!=BTN_LEFT)return 0;
 		if(event->input.input_value==1)return wm_border_drag_start(state,event);
-		if(event->input.input_value==0)wm_border_drag_reset(state);
+		if(event->input.input_value==0)
+			wm_border_resize_end(state,event->input.slot);
 		return 0;
 	case WINDOW_EVENT_POINTER_MOTION:
 		return wm_border_drag_update(state,event);
@@ -102,8 +133,7 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		return wm_border_drag_update(state,event);
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(state->border_drag.active&&
-			state->border_drag.slot==event->input.slot)wm_border_drag_reset(state);
+		wm_border_resize_end(state,event->input.slot);
 		return 0;
 	default:return 0;
 	}

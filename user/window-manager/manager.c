@@ -326,6 +326,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
 	int32_t lx,ly;
 	int64_t gx,gy;
+	uint32_t frame_width,region;
 	if(!frame||!frame->alive||!frame->window)return;
 	state=wm_frame_state(frame);
 	if(!state)return;
@@ -336,8 +337,10 @@ static void wm_frame_drag_event(lv_event_t*event){
 		return;
 	}
 	if(code==LV_EVENT_PRESS_LOST){
+		if(frame->resizing)wm_border_resize_end(state,UINT32_MAX);
 		frame->pressing=false;
 		frame->dragging=false;
+		frame->resizing=false;
 		frame->drag_moved=false;
 		return;
 	}
@@ -345,8 +348,15 @@ static void wm_frame_drag_event(lv_event_t*event){
 		code!=LV_EVENT_RELEASED)return;
 	aux_lv_window_get_pointer(frame->window,&lx,&ly,NULL);
 	gx=frame->client_x+(int64_t)lx;
-	gy=frame->client_y-(int64_t)WM_TITLEBAR_HEIGHT+(int64_t)ly;
+	gy=frame->client_y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET+(int64_t)ly;
 	if(code==LV_EVENT_RELEASED){
+		if(frame->resizing){
+			wm_border_resize_end(state,UINT32_MAX);
+			frame->pressing=false;
+			frame->resizing=false;
+			frame->drag_moved=true;
+			return;
+		}
 		frame->pressing=false;
 		frame->dragging=false;
 		if(frame->drag_moved)(void)wm_frame_snap_at_edge(state,frame,gx,gy);
@@ -355,6 +365,25 @@ static void wm_frame_drag_event(lv_event_t*event){
 	if(code==LV_EVENT_PRESSED){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;
+		frame_width=wm_frame_outer_width(frame);
+		if(!frame->maximized&&ly>=(int32_t)WM_TITLEBAR_CLIENT_OFFSET&&
+			ly<(int32_t)WM_TITLEBAR_HEIGHT&&frame_width){
+			region=WINDOW_INPUT_REGION_BORDER_TOP;
+			if(lx<(int32_t)WM_BORDER_WIDTH)
+				region|=WINDOW_INPUT_REGION_BORDER_LEFT;
+			else if(lx>=(int32_t)(frame_width-WM_BORDER_WIDTH))
+				region|=WINDOW_INPUT_REGION_BORDER_RIGHT;
+			if(wm_border_resize_begin(
+				state,frame,region,UINT32_MAX,gx,gy
+			)<0)return;
+			if(state->border_drag.active&&
+				state->border_drag.client_id==frame->client_id){
+				frame->pressing=true;
+				frame->resizing=true;
+				frame->drag_moved=true;
+				return;
+			}
+		}
 		frame->pressing=true;
 		frame->dragging=!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE;
 		frame->drag_moved=false;
@@ -366,6 +395,10 @@ static void wm_frame_drag_event(lv_event_t*event){
 		frame->drag_pointer_y=gy;
 		frame->drag_origin_x=frame->client_x;
 		frame->drag_origin_y=frame->client_y;
+		return;
+	}
+	if(frame->resizing){
+		(void)wm_border_resize_update(state,UINT32_MAX,gx,gy);
 		return;
 	}
 	if(!frame->dragging&&(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&
@@ -387,26 +420,56 @@ static void wm_frame_drag_event(lv_event_t*event){
 }
 
 static int wm_present_frame_chrome(wm_frame*frame){
-	lv_obj_t*screen,*bar;
+	lv_obj_t*screen;
 	lv_display_t*display;
 	lv_color_t surface,border,text;
 	if(!frame||!frame->window){errno=EINVAL;return -1;}
 	screen=(lv_obj_t*)aux_lv_window_screen(frame->window);
 	display=screen?lv_obj_get_display(screen):NULL;
-	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
-	if(!screen||!display||!bar){errno=EINVAL;return -1;}
+	if(!screen||!display||!frame->title_bar||!frame->title_cap||
+		!frame->title_body){errno=EINVAL;return -1;}
 	surface=lv_color_hex(frame->focused?0x30343b:0x282c32);
 	border=lv_color_hex(
 		(frame->focused?WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB)&
 			UINT32_C(0x00ffffff)
 	);
 	text=lv_color_hex(frame->focused?0xf2f4f7:0xb7bdc5);
-	lv_obj_set_style_bg_color(bar,surface,0);
-	lv_obj_set_style_border_color(bar,border,0);
+	lv_obj_set_style_bg_color(frame->title_cap,surface,0);
+	lv_obj_set_style_bg_color(frame->title_body,surface,0);
+	lv_obj_set_style_border_color(frame->title_cap,border,0);
+	lv_obj_set_style_border_color(frame->title_body,border,0);
 	lv_obj_set_style_text_color(frame->title_label,text,0);
 	lv_obj_invalidate(screen);
 	lv_refr_now(display);
 	return aux_lv_window_present(frame->window);
+}
+
+void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body){
+	if(!cap||!body)return;
+	lv_obj_set_style_bg_color(cap,lv_color_hex(0x30343b),0);
+	lv_obj_set_style_bg_opa(cap,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(
+		cap,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
+	);
+	lv_obj_set_style_border_width(cap,WM_BORDER_WIDTH,0);
+	lv_obj_set_style_border_side(
+		cap,LV_BORDER_SIDE_TOP|LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT,0
+	);
+	lv_obj_set_style_radius(cap,WM_TITLEBAR_RADIUS,0);
+	lv_obj_set_style_shadow_width(cap,0,0);
+	lv_obj_set_style_pad_all(cap,0,0);
+	lv_obj_set_style_bg_color(body,lv_color_hex(0x30343b),0);
+	lv_obj_set_style_bg_opa(body,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(
+		body,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
+	);
+	lv_obj_set_style_border_width(body,WM_BORDER_WIDTH,0);
+	lv_obj_set_style_border_side(
+		body,LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT,0
+	);
+	lv_obj_set_style_radius(body,0,0);
+	lv_obj_set_style_shadow_width(body,0,0);
+	lv_obj_set_style_pad_all(body,0,0);
 }
 
 static unsigned wm_chrome_button_kind(
@@ -440,12 +503,12 @@ static void wm_chrome_button_event(lv_event_t*event){
 }
 
 void wm_update_chrome_layout(wm_frame*frame){
-	lv_obj_t*bar;
 	uint32_t frame_w,title_w;
 	if(!frame)return;
 	if(!(frame_w=wm_frame_outer_width(frame)))return;
-	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
-	if(bar)lv_obj_set_width(bar,(int32_t)frame_w);
+	if(frame->title_bar)lv_obj_set_width(frame->title_bar,(int32_t)frame_w);
+	if(frame->title_cap)lv_obj_set_width(frame->title_cap,(int32_t)frame_w);
+	if(frame->title_body)lv_obj_set_width(frame->title_body,(int32_t)frame_w);
 	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
 		frame_w-WM_CHROME_TITLE_RESERVE:8U;
 	if(frame->title_label)aux_lv_label_setup_ttf(
@@ -462,7 +525,7 @@ void wm_update_chrome_layout(wm_frame*frame){
 		frame->maximized?LV_SYMBOL_COPY:LV_SYMBOL_STOP
 	);
 	/* Chrome is refreshed explicitly after batched geometry changes. */
-	if(bar)lv_obj_update_layout(bar);
+	if(frame->title_bar)lv_obj_update_layout(frame->title_bar);
 }
 
 static int wm_flush_frame_chrome(wm_frame*frame){
@@ -524,7 +587,7 @@ static lv_obj_t*wm_create_chrome_button(
 
 static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(frame->window);
-	lv_obj_t*bar,*label,*minimize_btn;
+	lv_obj_t*bar,*cap,*body,*label,*minimize_btn;
 	lv_obj_t*maximize_btn,*maximize_label,*close_btn;
 	uint32_t frame_w,title_w;
 	if(!screen){errno=EINVAL;return -1;}
@@ -535,18 +598,26 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
 	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
 		frame_w-WM_CHROME_TITLE_RESERVE:8U;
+	cap=lv_obj_create(screen);
+	lv_obj_set_size(cap,(int32_t)frame_w,(int32_t)WM_TITLEBAR_CAP_HEIGHT);
+	lv_obj_align(cap,LV_ALIGN_TOP_LEFT,0,0);
+	lv_obj_remove_flag(cap,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+	body=lv_obj_create(screen);
+	lv_obj_set_size(
+		body,(int32_t)frame_w,
+		(int32_t)(WM_TITLEBAR_HEIGHT-WM_TITLEBAR_RADIUS)
+	);
+	lv_obj_align(body,LV_ALIGN_TOP_LEFT,0,(int32_t)WM_TITLEBAR_RADIUS);
+	lv_obj_remove_flag(body,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+	wm_style_chrome_surfaces(cap,body);
 	bar=lv_obj_create(screen);
 	lv_obj_set_size(bar,(int32_t)frame_w,(int32_t)WM_TITLEBAR_HEIGHT);
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
 	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(bar,LV_OBJ_FLAG_PRESS_LOCK);
-	lv_obj_set_style_bg_color(bar,lv_color_hex(0x30343b),0);
-	lv_obj_set_style_bg_opa(bar,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(
-		bar,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
-	);
-	lv_obj_set_style_border_width(bar,1,0);
-	lv_obj_set_style_radius(bar,7,0);
+	lv_obj_set_style_bg_opa(bar,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(bar,0,0);
+	lv_obj_set_style_radius(bar,0,0);
 	lv_obj_set_style_shadow_width(bar,0,0);
 	lv_obj_set_style_pad_all(bar,3,0);
 	lv_obj_set_style_pad_left(bar,8,0);
@@ -575,6 +646,9 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 		bar,frame,LV_SYMBOL_CLOSE,0,wm_close_clicked,true,NULL
 	);
 	if(!minimize_btn||!maximize_btn||!close_btn){errno=ENOMEM;return -1;}
+	frame->title_bar=bar;
+	frame->title_cap=cap;
+	frame->title_body=body;
 	frame->title_label=label;
 	frame->minimize_btn=minimize_btn;
 	frame->maximize_btn=maximize_btn;
@@ -606,7 +680,7 @@ static int wm_sync_client_into_frame(
 	}
 	fh=WM_TITLEBAR_HEIGHT;
 	fx=target.x;
-	fy=target.y-(int64_t)WM_TITLEBAR_HEIGHT;
+	fy=target.y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	r=gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
 	);
@@ -830,6 +904,12 @@ static int wm_create_frame(
 	size_t index;
 	int saved;
 	if(wm_find_client(state,client->id))return 0;
+	if(client->border_width!=WM_BORDER_WIDTH)
+		return wm_manager_set_border(
+			state,client->id,WM_BORDER_WIDTH,
+			client->flags&WINDOW_STATE_FOCUSED?
+				WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB
+		);
 	frame=calloc(1,sizeof(*frame));
 	if(!frame)return -1;
 	for(index=0;index<state->frame_count;index++)
@@ -865,7 +945,7 @@ static int wm_create_frame(
 	}
 	fh=WM_TITLEBAR_HEIGHT;
 	fx=target.x;
-	fy=target.y-(int64_t)WM_TITLEBAR_HEIGHT;
+	fy=target.y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	frame->visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	wm_frame_capture_normal(frame);
 	strlcpy(frame->title,client->title,sizeof(frame->title));
@@ -894,8 +974,8 @@ static int wm_create_frame(
 		return -1;
 	}
 	wm_frame_observe_client(state,frame,client);
-	if(frame->focused&&wm_manager_set_border(
-		state,frame->client_id,frame->client_border_width,
+	if(wm_manager_set_border(
+		state,frame->client_id,WM_BORDER_WIDTH,
 		wm_frame_border_argb(frame)
 	)<0){
 		saved=errno;
@@ -936,6 +1016,12 @@ static int wm_update_frame(
 		wm_destroy_frame(state,frame);
 		return 0;
 	}
+	if(client->border_width!=WM_BORDER_WIDTH)
+		return wm_manager_set_border(
+			state,client->id,WM_BORDER_WIDTH,
+			client->flags&WINDOW_STATE_FOCUSED?
+				WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB
+		);
 	border_changed=frame->client_border_width!=client->border_width;
 	resized=frame->client_width!=client->width||
 		frame->client_height!=client->height||
