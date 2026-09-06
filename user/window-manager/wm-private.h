@@ -21,6 +21,8 @@
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
 #define WM_TITLEBAR_RADIUS 7U
+#define WM_RESIZE_HIT_WIDTH 10U
+#define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
@@ -53,6 +55,8 @@ struct wm_border_drag{
 	uint32_t slot;
 	int64_t pointer_x;
 	int64_t pointer_y;
+	int64_t current_x;
+	int64_t current_y;
 	bool active;
 };
 
@@ -126,6 +130,7 @@ struct wm_state{
 	bool ime_visible;
 	uint32_t ime_target;
 	uint32_t shell_window_id;
+	uint32_t apps_launcher_id;
 	uint32_t workarea_top;
 	uint32_t workarea_bottom;
 	bool workarea_published;
@@ -144,6 +149,7 @@ struct wm_state{
 	int64_t cursor_y;
 	bool cursor_ready;
 	bool cursor_restack_pending;
+	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
 	bool running;
@@ -222,7 +228,8 @@ extern int wm_border_resize_begin(
 extern int wm_border_resize_update(
 	wm_state*state,uint32_t slot,int64_t pointer_x,int64_t pointer_y
 );
-extern void wm_border_resize_end(wm_state*state,uint32_t slot);
+extern int wm_border_resize_end(wm_state*state,uint32_t slot);
+extern void wm_border_resize_cancel(wm_state*state,uint32_t slot);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(

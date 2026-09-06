@@ -337,7 +337,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 		return;
 	}
 	if(code==LV_EVENT_PRESS_LOST){
-		if(frame->resizing)wm_border_resize_end(state,UINT32_MAX);
+		if(frame->resizing)wm_border_resize_cancel(state,UINT32_MAX);
 		frame->pressing=false;
 		frame->dragging=false;
 		frame->resizing=false;
@@ -351,7 +351,8 @@ static void wm_frame_drag_event(lv_event_t*event){
 	gy=frame->client_y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET+(int64_t)ly;
 	if(code==LV_EVENT_RELEASED){
 		if(frame->resizing){
-			wm_border_resize_end(state,UINT32_MAX);
+			(void)wm_border_resize_update(state,UINT32_MAX,gx,gy);
+			(void)wm_border_resize_end(state,UINT32_MAX);
 			frame->pressing=false;
 			frame->resizing=false;
 			frame->drag_moved=true;
@@ -366,12 +367,12 @@ static void wm_frame_drag_event(lv_event_t*event){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;
 		frame_width=wm_frame_outer_width(frame);
-		if(!frame->maximized&&ly>=(int32_t)WM_TITLEBAR_CLIENT_OFFSET&&
+		if(!frame->maximized&&ly>=(int32_t)(WM_TITLEBAR_HEIGHT-WM_RESIZE_HIT_WIDTH)&&
 			ly<(int32_t)WM_TITLEBAR_HEIGHT&&frame_width){
 			region=WINDOW_INPUT_REGION_BORDER_TOP;
-			if(lx<(int32_t)WM_BORDER_WIDTH)
+			if(lx<(int32_t)WM_RESIZE_HIT_WIDTH)
 				region|=WINDOW_INPUT_REGION_BORDER_LEFT;
-			else if(lx>=(int32_t)(frame_width-WM_BORDER_WIDTH))
+			else if(lx>=(int32_t)frame_width-(int32_t)WM_RESIZE_HIT_WIDTH)
 				region|=WINDOW_INPUT_REGION_BORDER_RIGHT;
 			if(wm_border_resize_begin(
 				state,frame,region,UINT32_MAX,gx,gy
@@ -819,6 +820,24 @@ static int wm_restack_cursor(wm_state*state){
 	return 0;
 }
 
+static int wm_restack_launcher(wm_state*state){
+	if(!state||!state->apps_launcher_id)return 0;
+	if(wm_manager_restack(state,state->apps_launcher_id)<0){
+		if(errno==ENOENT){
+			state->apps_launcher_id=0;
+			state->launcher_restack_pending=false;
+			return 0;
+		}
+		if(errno==EBUSY||errno==EAGAIN){
+			state->launcher_restack_pending=true;
+			return 0;
+		}
+		return -1;
+	}
+	state->launcher_restack_pending=false;
+	return 0;
+}
+
 int wm_restack_frame(wm_state*state,wm_frame*frame){
 	int r=0;
 	/*
@@ -828,6 +847,7 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 	 */
 	if(wm_manager_restack(state,frame->client_id)<0)r=-1;
 	if(wm_manager_restack(state,frame->frame_id)<0)r=-1;
+	if(wm_restack_launcher(state)<0)r=-1;
 	if(wm_restack_cursor(state)<0)r=-1;
 	if(!r&&!state->cursor_restack_pending)
 		state->cursor_restack_ms=wm_now_ms();
@@ -1083,7 +1103,7 @@ static int wm_sync_global_chrome(
 static int wm_sync_all(wm_state*state){
 	struct window_ioctl_manager before,after;
 	struct window_ioctl_window*windows;
-	uint32_t count,shell_window_id;
+	uint32_t apps_launcher_id,count,shell_window_id;
 	for(unsigned attempt=0;attempt<8;attempt++){
 		bool stale=false;
 		if(gui_window_client_manager_status(&state->manager,&before)<0)return -1;
@@ -1119,12 +1139,18 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			continue;
 		}
+		apps_launcher_id=0;
 		shell_window_id=0;
-		for(uint32_t index=0;index<count;index++)
+		for(uint32_t index=0;index<count;index++){
 			if(wm_is_desktop_shell_surface(state,&windows[index])){
 				shell_window_id=windows[index].id;
-				break;
 			}
+			if(!strcmp(windows[index].title,WM_APPS_LAUNCHER_TITLE))
+				apps_launcher_id=windows[index].id;
+		}
+		state->apps_launcher_id=apps_launcher_id;
+		if(!apps_launcher_id)state->launcher_restack_pending=false;
+		else if(state->cursor_id)state->cursor_restack_pending=true;
 		if(wm_select_shell_window(state,shell_window_id)<0){
 			free(windows);
 			return -1;
@@ -1194,6 +1220,10 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		return wm_sync_all(state);
 	if(event->type==WINDOW_EVENT_MANAGER_REMOVED){
 		(void)wm_remove_client(state,event->window_id);
+		if(event->window_id==state->apps_launcher_id){
+			state->apps_launcher_id=0;
+			state->launcher_restack_pending=false;
+		}
 		state->manager_generation=event->manager.generation;
 		if(event->window_id==state->shell_window_id){
 			if(wm_select_shell_window(state,0)<0)return -1;
@@ -1212,6 +1242,13 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		if(wm_select_shell_window(state,window.id)<0)return -1;
 	}else if(window.id==state->shell_window_id){
 		if(wm_select_shell_window(state,0)<0)return -1;
+	}
+	if(!strcmp(window.title,WM_APPS_LAUNCHER_TITLE)){
+		state->apps_launcher_id=window.id;
+		if(state->cursor_id)state->cursor_restack_pending=true;
+	}else if(window.id==state->apps_launcher_id){
+		state->apps_launcher_id=0;
+		state->launcher_restack_pending=false;
 	}
 	if(wm_should_decorate(state,&window)){
 		if(wm_update_frame(state,&window)<0&&errno!=EBUSY&&errno!=EAGAIN)
@@ -1761,7 +1798,7 @@ void wm_state_close(wm_state*state){
 
 int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	if(timeout_ms>=0||!state)return timeout_ms;
-	if(state->cursor_restack_pending)return 16;
+	if(state->cursor_restack_pending||state->launcher_restack_pending)return 16;
 	for(size_t index=0;index<state->frame_count;index++){
 		const wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive&&frame->window&&frame->chrome_pending)return 16;
@@ -1876,6 +1913,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			wm_ipc_drop(state,index);
 		else index++;
 	}
+	if(state->launcher_restack_pending)(void)wm_restack_launcher(state);
 	wm_cursor_sync(state);
 	wm_raise_if_focus_changed(state);
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
