@@ -676,21 +676,17 @@ static shell_taskbar_layout shell_taskbar_layout_make(
 static size_t shell_taskbar_selected(
 	shell_state*state,const struct wm_window_info*windows,size_t count
 ){
-	size_t selected=SIZE_MAX;
-	for(size_t index=0;index<count;index++)if(windows[index].flags&WINDOW_STATE_FOCUSED){
-		selected=index;
-		if(state->active_window_id!=windows[index].id)
-			state->task_page_follow_active=true;
-		state->active_window_id=windows[index].id;
-		break;
-	}
-	if(selected==SIZE_MAX)for(size_t index=0;index<count;index++)
-		if(windows[index].id==state->active_window_id){selected=index;break;}
+	size_t selected=desktop_shell_taskbar_active_index(
+		windows,count,state->active_window_id
+	);
+	if(selected!=SIZE_MAX&&state->active_window_id!=windows[selected].id)
+		state->task_page_follow_active=true;
 	if(selected==SIZE_MAX){
 		state->active_window_id=0;
 		state->active_title[0]=0;
 	}else{
 		const char*title=windows[selected].title[0]?windows[selected].title:"App";
+		state->active_window_id=windows[selected].id;
 		strncpy(state->active_title,title,sizeof(state->active_title)-1);
 		state->active_title[sizeof(state->active_title)-1]=0;
 	}
@@ -3515,7 +3511,7 @@ static uint64_t shell_task_signature(
 	shell_task_signature_add(&signature,&count,sizeof(count));
 	for(size_t index=0;index<count;index++){
 		const struct wm_window_info*window=&windows[index];
-		uint32_t flags=window->flags&WINDOW_STATE_FOCUSED;
+		uint32_t flags=window->flags&(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED);
 		uint32_t title_length=(uint32_t)strnlen(window->title,sizeof(window->title));
 		shell_task_signature_add(&signature,&window->id,sizeof(window->id));
 		shell_task_signature_add(

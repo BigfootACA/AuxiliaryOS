@@ -72,6 +72,17 @@ int main(void){
 	check(desktop_shell_task_active_index(tasks,3,42)==0&&
 		desktop_shell_task_active_index(NULL,0,8)==(size_t)-1,
 		"task switcher uses the first task fallback and handles an empty list");
+	tasks[0].flags=WINDOW_STATE_VISIBLE;
+	tasks[1].flags=WINDOW_STATE_FOCUSED;
+	check(desktop_shell_taskbar_active_index(tasks,3,7)==0,
+		"taskbar ignores stale focus on a hidden task and keeps a visible previous task");
+	tasks[0].flags=0;
+	check(desktop_shell_taskbar_active_index(tasks,3,7)==(size_t)-1,
+		"taskbar clears selection after its previously active task is hidden");
+	tasks[2].flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED;
+	check(desktop_shell_taskbar_active_index(tasks,3,7)==2&&
+		desktop_shell_taskbar_active_index(NULL,0,7)==(size_t)-1,
+		"taskbar selects a visible focused task and handles an empty list");
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
