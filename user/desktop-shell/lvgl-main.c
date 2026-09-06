@@ -3505,13 +3505,19 @@ static void shell_task_signature_add(
 }
 
 static uint64_t shell_task_signature(
-	const struct wm_window_info*windows,size_t count,bool include_geometry
+	const struct wm_window_info*windows,size_t count,bool include_geometry,
+	uint32_t previous_active
 ){
 	uint64_t signature=UINT64_C(1469598103934665603);
+	size_t selected=desktop_shell_taskbar_active_index(
+		windows,count,previous_active
+	);
+	uint32_t active=selected<count?windows[selected].id:0;
 	shell_task_signature_add(&signature,&count,sizeof(count));
+	shell_task_signature_add(&signature,&active,sizeof(active));
 	for(size_t index=0;index<count;index++){
 		const struct wm_window_info*window=&windows[index];
-		uint32_t flags=window->flags&(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED);
+		uint32_t flags=window->flags&WINDOW_STATE_VISIBLE;
 		uint32_t title_length=(uint32_t)strnlen(window->title,sizeof(window->title));
 		shell_task_signature_add(&signature,&window->id,sizeof(window->id));
 		shell_task_signature_add(
@@ -3537,7 +3543,8 @@ static bool shell_refresh_tasks(shell_state*state){
 		return false;
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)return false;
 	signature=shell_task_signature(
-		windows,count,state->ui_mode==SHELL_MODE_MOBILE
+		windows,count,state->ui_mode==SHELL_MODE_MOBILE,
+		state->active_window_id
 	);
 	free(windows);
 	if(state->task_signature_valid&&state->task_signature==signature)return false;
