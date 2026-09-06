@@ -746,16 +746,17 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 
 static void wm_raise_if_focus_changed(wm_state*state){
 	struct window_ioctl_manager status;
-	wm_frame*focused;
-	uint32_t focus_id;
+	wm_frame*focused=NULL;
+	uint32_t focus_id=0;
 	bool transferred=false;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
-	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return;
-	focused=wm_find_frame(state,status.focused_id);
-	focus_id=focused?focused->client_id:status.focused_id;
-	if(focused&&status.focused_id==focused->frame_id){
-		if(wm_manager_activate(state,focused->client_id,false)<0)return;
-		transferred=true;
+	if(status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
+		focused=wm_find_frame(state,status.focused_id);
+		focus_id=focused?focused->client_id:status.focused_id;
+		if(focused&&status.focused_id==focused->frame_id){
+			if(wm_manager_activate(state,focused->client_id,false)<0)return;
+			transferred=true;
+		}
 	}
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
