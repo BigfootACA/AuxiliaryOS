@@ -21,8 +21,11 @@
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
 #define WM_TITLEBAR_RADIUS 7U
-#define WM_RESIZE_HIT_WIDTH 10U
+#define WM_RESIZE_HIT_WIDTH 20U
+#define WM_TITLEBAR_RESIZE_HIT_HEIGHT 10U
+#define WM_RESIZE_PREVIEW_LINE_WIDTH 2U
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
+#define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
@@ -136,6 +139,11 @@ struct wm_state{
 	bool workarea_published;
 	bool locked;
 	wm_border_drag border_drag;
+	aux_lv_window*resize_preview_window;
+	uint32_t resize_preview_id;
+	wm_frame_geometry resize_preview_geometry;
+	uint32_t resize_preview_border_width;
+	bool resize_preview_visible;
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
@@ -204,6 +212,10 @@ extern int wm_frame_workspace_geometry(
 	const wm_state*state,wm_frame_geometry*geometry
 );
 extern bool wm_frame_title_click(wm_frame*frame,uint64_t timestamp_ms);
+extern int wm_frame_move_geometry(
+	const wm_state*state,const wm_frame*frame,int64_t x,int64_t y,
+	wm_frame_geometry*geometry
+);
 extern int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny);
 extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
@@ -221,6 +233,11 @@ extern int wm_frame_resize_border(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
 	uint32_t region,int64_t delta_x,int64_t delta_y
 );
+extern int wm_frame_resize_geometry(
+	const wm_state*state,const wm_frame*frame,
+	const wm_frame_geometry*origin,uint32_t region,
+	int64_t delta_x,int64_t delta_y,wm_frame_geometry*geometry
+);
 extern int wm_border_resize_begin(
 	wm_state*state,wm_frame*frame,uint32_t region,uint32_t slot,
 	int64_t pointer_x,int64_t pointer_y
@@ -230,6 +247,12 @@ extern int wm_border_resize_update(
 );
 extern int wm_border_resize_end(wm_state*state,uint32_t slot);
 extern void wm_border_resize_cancel(wm_state*state,uint32_t slot);
+extern int wm_resize_preview_open(wm_state*state);
+extern void wm_resize_preview_close(wm_state*state);
+extern int wm_resize_preview_show(
+	wm_state*state,const wm_frame*frame,const wm_frame_geometry*geometry
+);
+extern void wm_resize_preview_hide(wm_state*state);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(

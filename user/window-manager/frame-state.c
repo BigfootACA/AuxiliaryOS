@@ -323,31 +323,50 @@ bool wm_frame_title_click(wm_frame*frame,uint64_t timestamp_ms){
 	return false;
 }
 
-int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
-	int64_t fx,fy,cx,cy,old_fx,old_fy,old_cx,old_cy;
-	int r,saved;
-	if(!state||!frame){errno=EINVAL;return -1;}
-	cx=nx;
-	cy=ny;
+int wm_frame_move_geometry(
+	const wm_state*state,const wm_frame*frame,int64_t x,int64_t y,
+	wm_frame_geometry*geometry
+){
+	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
+	*geometry=(wm_frame_geometry){
+		.x=x,
+		.y=y,
+		.width=frame->client_width,
+		.height=frame->client_height,
+	};
 	if(!state->mobile_layout&&!frame->maximized&&
 		frame->snap==WM_FRAME_SNAP_NONE){
-		if(wm_frame_clamp_floating_position(state,frame,&cx,&cy)<0)return -1;
-	}else if(wm_frame_clamp_position(state,frame,&cx,&cy)<0)return -1;
-	fx=cx;
-	fy=cy-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
+		if(wm_frame_clamp_floating_position(
+			state,frame,&geometry->x,&geometry->y
+		)<0)return -1;
+	}else if(wm_frame_clamp_position(
+		state,frame,&geometry->x,&geometry->y
+	)<0)return -1;
+	return 0;
+}
+
+int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
+	wm_frame_geometry target;
+	int64_t fx,fy,old_fx,old_fy,old_cx,old_cy;
+	int r,saved;
+	if(wm_frame_move_geometry(state,frame,nx,ny,&target)<0)return -1;
+	fx=target.x;
+	fy=target.y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	old_cx=frame->client_x;
 	old_cy=frame->client_y;
 	old_fx=old_cx;
 	old_fy=old_cy-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
 	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;
-	if((r=wm_manager_move(state,frame->client_id,cx,cy))<0){
+	if((r=wm_manager_move(
+		state,frame->client_id,target.x,target.y
+	))<0){
 		saved=errno;
 		(void)wm_manager_move(state,frame->frame_id,old_fx,old_fy);
 		errno=saved;
 		return r;
 	}
-	frame->client_x=cx;
-	frame->client_y=cy;
+	frame->client_x=target.x;
+	frame->client_y=target.y;
 	return 0;
 }
 
@@ -394,15 +413,15 @@ static uint32_t wm_resize_extent(
 	return (uint32_t)value;
 }
 
-int wm_frame_resize_border(
-	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
-	uint32_t region,int64_t delta_x,int64_t delta_y
+int wm_frame_resize_geometry(
+	const wm_state*state,const wm_frame*frame,
+	const wm_frame_geometry*origin,uint32_t region,
+	int64_t delta_x,int64_t delta_y,wm_frame_geometry*geometry
 ){
 	const uint32_t edges=WINDOW_INPUT_REGION_BORDER_LEFT|
 		WINDOW_INPUT_REGION_BORDER_RIGHT|WINDOW_INPUT_REGION_BORDER_TOP|
 		WINDOW_INPUT_REGION_BORDER_BOTTOM;
-	wm_frame_geometry current,target;
-	if(!state||!frame||!origin){errno=EINVAL;return -1;}
+	if(!state||!frame||!origin||!geometry){errno=EINVAL;return -1;}
 	if(!(region&edges)||(region&~edges)||
 		(region&WINDOW_INPUT_REGION_BORDER_LEFT&&region&WINDOW_INPUT_REGION_BORDER_RIGHT)||
 		(region&WINDOW_INPUT_REGION_BORDER_TOP&&region&WINDOW_INPUT_REGION_BORDER_BOTTOM)){
@@ -410,17 +429,28 @@ int wm_frame_resize_border(
 		return -1;
 	}
 	if(frame->minimized||frame->maximized){errno=EBUSY;return -1;}
-	target=*origin;
+	*geometry=*origin;
 	if(region&WINDOW_INPUT_REGION_BORDER_LEFT){
-		target.width=wm_resize_extent(origin->width,delta_x,false,WM_MIN_CLIENT_WIDTH);
-		target.x=wm_coordinate_add(origin->x,(int64_t)origin->width-target.width);
+		geometry->width=wm_resize_extent(origin->width,delta_x,false,WM_MIN_CLIENT_WIDTH);
+		geometry->x=wm_coordinate_add(origin->x,(int64_t)origin->width-geometry->width);
 	}else if(region&WINDOW_INPUT_REGION_BORDER_RIGHT)
-		target.width=wm_resize_extent(origin->width,delta_x,true,WM_MIN_CLIENT_WIDTH);
+		geometry->width=wm_resize_extent(origin->width,delta_x,true,WM_MIN_CLIENT_WIDTH);
 	if(region&WINDOW_INPUT_REGION_BORDER_TOP){
-		target.height=wm_resize_extent(origin->height,delta_y,false,WM_MIN_CLIENT_HEIGHT);
-		target.y=wm_coordinate_add(origin->y,(int64_t)origin->height-target.height);
+		geometry->height=wm_resize_extent(origin->height,delta_y,false,WM_MIN_CLIENT_HEIGHT);
+		geometry->y=wm_coordinate_add(origin->y,(int64_t)origin->height-geometry->height);
 	}else if(region&WINDOW_INPUT_REGION_BORDER_BOTTOM)
-		target.height=wm_resize_extent(origin->height,delta_y,true,WM_MIN_CLIENT_HEIGHT);
+		geometry->height=wm_resize_extent(origin->height,delta_y,true,WM_MIN_CLIENT_HEIGHT);
+	return wm_frame_constrain_geometry(state,frame,geometry);
+}
+
+int wm_frame_resize_border(
+	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
+	uint32_t region,int64_t delta_x,int64_t delta_y
+){
+	wm_frame_geometry current,target;
+	if(wm_frame_resize_geometry(
+		state,frame,origin,region,delta_x,delta_y,&target
+	)<0)return -1;
 	current=wm_frame_current(frame);
 	if(wm_frame_geometry_equal(&target,&current))return 0;
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;

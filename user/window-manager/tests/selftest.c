@@ -849,9 +849,12 @@ static void test_border_input(void){
 	check(wm_border_resize_update(&state,UINT32_MAX,700,200)==0&&!mock.count,
 		"a pending resize remains geometry-free before cancellation");
 	event=(struct window_event){.flags=WINDOW_EVENT_OVERFLOW};
-	check(wm_handle_global_input(&state,&event)==0&&!state.border_drag.active&&
+	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
 		!mock.count&&frame.client_width==400,
-		"manager event overflow cancels an in-progress border transaction without committing it");
+		"manager event overflow preserves the pointer grab across focus and restack traffic");
+	wm_border_resize_cancel(&state,UINT32_MAX);
+	check(!state.border_drag.active&&frame.client_width==400,
+		"explicit pointer cancellation discards the preserved resize transaction");
 
 	memset(&mock,0,sizeof(mock));
 	check(wm_border_resize_begin(
@@ -886,7 +889,7 @@ static void test_border_input(void){
 	};
 	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
 		state.border_drag.region==WINDOW_INPUT_REGION_BORDER_LEFT&&mock.count==3,
-		"the resize hit target extends ten pixels inside the visible client edge");
+		"the resize hit target extends twenty pixels inside the visible client edge");
 	wm_border_resize_cancel(&state,UINT32_MAX);
 }
 

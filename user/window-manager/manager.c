@@ -145,6 +145,7 @@ static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
 
@@ -155,6 +156,7 @@ static bool wm_is_global_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
 
@@ -338,6 +340,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 	}
 	if(code==LV_EVENT_PRESS_LOST){
 		if(frame->resizing)wm_border_resize_cancel(state,UINT32_MAX);
+		else if(frame->dragging)wm_resize_preview_hide(state);
 		frame->pressing=false;
 		frame->dragging=false;
 		frame->resizing=false;
@@ -358,6 +361,17 @@ static void wm_frame_drag_event(lv_event_t*event){
 			frame->drag_moved=true;
 			return;
 		}
+		if(frame->dragging&&frame->drag_moved){
+			wm_frame_geometry target;
+			int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
+			int64_t ny=frame->drag_origin_y+(gy-frame->drag_pointer_y);
+			if(wm_frame_move_geometry(
+				state,frame,nx,ny,&target
+			)==0){
+				wm_resize_preview_hide(state);
+				(void)wm_move_frame(state,frame,target.x,target.y);
+			}
+		}else wm_resize_preview_hide(state);
 		frame->pressing=false;
 		frame->dragging=false;
 		if(frame->drag_moved)(void)wm_frame_snap_at_edge(state,frame,gx,gy);
@@ -367,7 +381,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;
 		frame_width=wm_frame_outer_width(frame);
-		if(!frame->maximized&&ly>=(int32_t)(WM_TITLEBAR_HEIGHT-WM_RESIZE_HIT_WIDTH)&&
+		if(!frame->maximized&&ly>=(int32_t)(WM_TITLEBAR_HEIGHT-WM_TITLEBAR_RESIZE_HIT_HEIGHT)&&
 			ly<(int32_t)WM_TITLEBAR_HEIGHT&&frame_width){
 			region=WINDOW_INPUT_REGION_BORDER_TOP;
 			if(lx<(int32_t)WM_RESIZE_HIT_WIDTH)
@@ -411,11 +425,13 @@ static void wm_frame_drag_event(lv_event_t*event){
 		frame->drag_origin_y=frame->client_y;
 	}
 	if(frame->dragging){
+		wm_frame_geometry target;
 		int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
 		int64_t ny=frame->drag_origin_y+(gy-frame->drag_pointer_y);
-		if(nx!=frame->client_x||ny!=frame->client_y){
+		if((nx!=frame->client_x||ny!=frame->client_y)&&
+			wm_frame_move_geometry(state,frame,nx,ny,&target)==0){
 			frame->drag_moved=true;
-			(void)wm_move_frame(state,frame,nx,ny);
+			(void)wm_resize_preview_show(state,frame,&target);
 		}
 	}
 }
@@ -838,6 +854,12 @@ static int wm_restack_launcher(wm_state*state){
 	return 0;
 }
 
+static int wm_restack_resize_preview(wm_state*state){
+	if(!state||!state->resize_preview_visible||!state->resize_preview_id)
+		return 0;
+	return wm_manager_restack(state,state->resize_preview_id);
+}
+
 int wm_restack_frame(wm_state*state,wm_frame*frame){
 	int r=0;
 	/*
@@ -847,6 +869,7 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 	 */
 	if(wm_manager_restack(state,frame->client_id)<0)r=-1;
 	if(wm_manager_restack(state,frame->frame_id)<0)r=-1;
+	if(wm_restack_resize_preview(state)<0)r=-1;
 	if(wm_restack_launcher(state)<0)r=-1;
 	if(wm_restack_cursor(state)<0)r=-1;
 	if(!r&&!state->cursor_restack_pending)
@@ -901,7 +924,8 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 	frame->alive=false;
 	if(state->border_drag.active&&
 		state->border_drag.client_id==frame->client_id)
-		state->border_drag=(wm_border_drag){0};
+		wm_border_resize_cancel(state,state->border_drag.slot);
+	if(frame->dragging)wm_resize_preview_hide(state);
 	if(frame->window)aux_lv_window_destroy(frame->window);
 	for(index=0;index<state->frame_count;index++)
 		if(state->frames[index]==frame){
@@ -1208,7 +1232,8 @@ static int wm_sync_all(wm_state*state){
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
 	struct window_ioctl_window window;
-	if(state->cursor_id&&event->window_id==state->cursor_id){
+	if((state->cursor_id&&event->window_id==state->cursor_id)||
+		(state->resize_preview_id&&event->window_id==state->resize_preview_id)){
 		if(event->manager.generation)
 			state->manager_generation=event->manager.generation;
 		return 0;
@@ -1761,6 +1786,7 @@ int wm_state_open(
 	state->manager_generation=manager.generation;
 	if(wm_ipc_open(state)<0)goto fail;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)goto fail;
+	if(wm_resize_preview_open(state)<0)goto fail;
 	if(wm_cursor_open(state)<0)goto fail;
 	state->running=true;
 	return 0;
@@ -1774,6 +1800,7 @@ fail:
 void wm_state_close(wm_state*state){
 	if(!state)return;
 	wm_cursor_close(state);
+	wm_resize_preview_close(state);
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index])wm_destroy_frame(state,state->frames[index]);
 	free(state->frames);
@@ -1887,7 +1914,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
 				event.type==WINDOW_EVENT_MANAGER_CHANGED){
-				if(state->cursor_id&&event.window_id==state->cursor_id){
+				if((state->cursor_id&&event.window_id==state->cursor_id)||
+					(state->resize_preview_id&&event.window_id==state->resize_preview_id)){
 					if(wm_handle_manager_event(state,&event)<0)return -1;
 				}else{
 					if(!manager_events)manager_event=event;
@@ -1917,6 +1945,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_cursor_sync(state);
 	wm_raise_if_focus_changed(state);
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
+	if(state->resize_preview_window)
+		(void)aux_lv_window_dispatch(state->resize_preview_window);
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->window)continue;
