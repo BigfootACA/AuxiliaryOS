@@ -187,12 +187,16 @@ void wm_state_apply_layout(wm_state*state){
 static bool wm_should_decorate(
 	const wm_state*state,const struct window_ioctl_window*window
 ){
+	struct window_ioctl_window minimum;
 	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window))return false;
 	if(state->mobile_layout)return false;
 	if(!wm_frame_size_allows_decoration(window->width,window->height))return false;
-	return wm_frame_decoration_fits(state,window);
+	minimum=*window;
+	minimum.width=WM_MIN_CLIENT_WIDTH;
+	minimum.height=WM_MIN_CLIENT_HEIGHT;
+	return wm_frame_decoration_fits(state,&minimum);
 }
 
 static int wm_apply_mobile_inset(
@@ -550,22 +554,24 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 static int wm_sync_client_into_frame(
 	wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
 ){
-	int64_t fx,fy,cx,cy;
+	wm_frame_geometry target;
+	int64_t fx,fy;
 	uint32_t fw,fh;
-	wm_frame bounded;
 	struct window_ioctl_window frame_info;
 	int r;
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
-	if(wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy)<0)return -1;
-	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
-	bounded=*frame;
-	bounded.client_width=client->width;
-	bounded.client_height=client->height;
-	bounded.client_border_width=client->border_width;
-	if(wm_frame_clamp_position(state,&bounded,&cx,&cy)<0)return -1;
-	fx=cx;
-	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
+	target=(wm_frame_geometry){client->x,client->y,client->width,client->height};
+	{
+		wm_frame bounded=*frame;
+		bounded.client_border_width=client->border_width;
+		if(wm_frame_constrain_geometry(state,&bounded,&target)<0)return -1;
+		bounded.client_width=target.width;
+		if(!(fw=wm_frame_outer_width(&bounded))){errno=EOVERFLOW;return -1;}
+	}
+	fh=WM_TITLEBAR_HEIGHT;
+	fx=target.x;
+	fy=target.y-(int64_t)WM_TITLEBAR_HEIGHT;
 	r=gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,frame->frame_id,0,&frame_info
 	);
@@ -582,8 +588,14 @@ static int wm_sync_client_into_frame(
 		if(wm_manager_set_visible(
 			state,frame->frame_id,(client->flags&WINDOW_STATE_VISIBLE)!=0
 		)<0)return -1;
-	if(client->x!=cx||client->y!=cy)
-		if(wm_manager_move(state,frame->client_id,cx,cy)<0)return -1;
+	if(client->width!=target.width||client->height!=target.height)
+		if(wm_manager_resize(
+			state,frame->client_id,target.width,target.height
+		)<0)return -1;
+	if(client->x!=target.x||client->y!=target.y)
+		if(wm_manager_move(
+			state,frame->client_id,target.x,target.y
+		)<0)return -1;
 	return 0;
 }
 
@@ -761,8 +773,9 @@ static int wm_create_frame(
 	wm_state*state,const struct window_ioctl_window*client
 ){
 	wm_frame*frame=NULL;
+	wm_frame_geometry target;
 	struct aux_lv_window_create options;
-	int64_t fx,fy,cx,cy;
+	int64_t fx,fy;
 	uint32_t fw,fh;
 	size_t index;
 	int saved;
@@ -780,27 +793,29 @@ static int wm_create_frame(
 	}
 	state->frames[index]=frame;
 	frame->alive=true;
-	if(wm_frame_compute_geometry(client,&fx,&fy,&fw,&fh,&cx,&cy)<0){
-		saved=errno;
-		wm_destroy_frame(state,frame);
-		errno=saved;
-		return -1;
-	}
-	wm_desktop_keep_below_panel(state,&fx,&fy,&cx,&cy);
 	frame->client_id=client->id;
 	frame->client_width=client->width;
 	frame->client_height=client->height;
 	frame->client_border_width=client->border_width;
-	if(wm_frame_clamp_position(state,frame,&cx,&cy)<0){
+	target=(wm_frame_geometry){client->x,client->y,client->width,client->height};
+	if(wm_frame_constrain_geometry(state,frame,&target)<0){
 		saved=errno;
 		wm_destroy_frame(state,frame);
 		errno=saved;
 		return -1;
 	}
-	frame->client_x=cx;
-	frame->client_y=cy;
-	fx=cx;
-	fy=cy-(int64_t)WM_TITLEBAR_HEIGHT;
+	frame->client_x=target.x;
+	frame->client_y=target.y;
+	frame->client_width=target.width;
+	frame->client_height=target.height;
+	if(!(fw=wm_frame_outer_width(frame))){
+		wm_destroy_frame(state,frame);
+		errno=EOVERFLOW;
+		return -1;
+	}
+	fh=WM_TITLEBAR_HEIGHT;
+	fx=target.x;
+	fy=target.y-(int64_t)WM_TITLEBAR_HEIGHT;
 	frame->visible=(client->flags&WINDOW_STATE_VISIBLE)!=0;
 	wm_frame_capture_normal(frame);
 	strlcpy(frame->title,client->title,sizeof(frame->title));

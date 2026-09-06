@@ -273,7 +273,7 @@ static void test_frame_state(void){
 	{
 		struct window_ioctl_window fitting={
 			.width=1272,
-			.height=644,
+			.height=540,
 			.border_width=WM_BORDER_WIDTH,
 		};
 		check(wm_frame_decoration_fits(&state,&fitting),
@@ -298,7 +298,8 @@ static void test_frame_state(void){
 		.x=0,
 		.y=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT,
 		.width=1280,
-		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT,
+		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT-
+			WM_DESKTOP_WORKAREA_BOTTOM_INSET,
 	};
 	check(wm_frame_compute_geometry(
 		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
@@ -310,8 +311,8 @@ static void test_frame_state(void){
 		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
 	)<0&&errno==EOVERFLOW,"frame geometry rejects an overflowing decorated width");
 	check(wm_frame_workspace_geometry(&state,&workspace)==0&&
-		workspace.x==0&&workspace.y==68&&workspace.width==1280&&workspace.height==652,
-		"maximized geometry fills the desktop workspace below the panel");
+		workspace.x==0&&workspace.y==68&&workspace.width==1280&&workspace.height==548,
+		"maximized geometry fills the desktop workspace between shell chrome");
 	{
 		wm_frame bounded={
 			.client_width=400,
@@ -336,9 +337,23 @@ static void test_frame_state(void){
 		extreme.y=INT64_MAX;
 		wm_frame_observe_client(&state,&bounded,&extreme);
 		check(
-			bounded.client_x==872&&bounded.client_y==412,
-			"external maximum coordinates clamp the complete decorated window"
+			bounded.client_x==872&&bounded.client_y==308,
+			"external maximum coordinates clamp above the desktop dock"
 		);
+		{
+			wm_frame_geometry oversized={
+				.x=INT64_MIN,
+				.y=INT64_MAX,
+				.width=UINT32_MAX,
+				.height=UINT32_MAX,
+			};
+			check(
+				wm_frame_constrain_geometry(&state,&bounded,&oversized)==0&&
+					oversized.x==0&&oversized.y==68&&oversized.width==1272&&
+					oversized.height==540,
+				"oversized decorated windows shrink to the protected desktop workspace"
+			);
+		}
 	}
 	state.mobile_layout=true;
 	errno=0;
@@ -387,9 +402,9 @@ static void test_frame_move_bounds(void){
 		"moving a decorated window past the left and panel edges clamps both layers");
 	memset(&mock,0,sizeof(mock));
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,392,264)&&wm_mock_move(&mock,1,11,392,292)&&
-		frame.client_x==392&&frame.client_y==292,
-		"moving a decorated window past the right and bottom edges clamps its outer bounds");
+		wm_mock_move(&mock,0,22,392,160)&&wm_mock_move(&mock,1,11,392,188)&&
+		frame.client_x==392&&frame.client_y==188,
+		"moving a decorated window past the right and bottom edges stops above the dock");
 	memset(&mock,0,sizeof(mock));
 	frame.client_width=1000;
 	frame.client_height=700;
@@ -643,7 +658,7 @@ static void test_decorated_maximize(void){
 	}
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,792,524)&&
+		wm_mock_resize(&mock,1,11,792,420)&&
 		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		frame.maximized,
 		"decorated maximization fills the workspace with border-inclusive outer geometry");
@@ -667,7 +682,7 @@ static void test_snap_placement(void){
 	state.output_height=600;
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,392,524)&&
+		wm_mock_resize(&mock,1,11,392,420)&&
 		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		frame.snap==WM_FRAME_SNAP_LEFT&&!frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
@@ -676,7 +691,7 @@ static void test_snap_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_RIGHT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,401,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,393,524)&&
+		wm_mock_resize(&mock,1,11,393,420)&&
 		wm_mock_move(&mock,2,22,400,40)&&wm_mock_move(&mock,3,11,400,68)&&
 		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.normal.x==100,
 		"opposite snap uses the odd workspace remainder without replacing floating geometry");
@@ -734,7 +749,7 @@ static void test_drag_edge_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_snap_at_edge(&state,&frame,0,0)==1&&mock.count==4&&
 		frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
-		frame.client_width==793&&frame.client_height==524,
+		frame.client_width==793&&frame.client_height==420,
 		"top edge placement takes priority over snapping at an output corner");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"top edge placement restores before layout policy checks");
@@ -770,7 +785,7 @@ static void test_maximize_rollback(void){
 	errno=0;
 	check(wm_frame_toggle_maximize(&state,&frame)<0&&errno==EIO&&mock.count==7&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,800,532)&&
+		wm_mock_resize(&mock,1,11,800,428)&&
 		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		wm_mock_move(&mock,4,22,100,92)&&
 		wm_mock_resize(&mock,5,22,400,WM_TITLEBAR_HEIGHT)&&
@@ -781,10 +796,10 @@ static void test_maximize_rollback(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_maximize(&state,&frame)==0&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,800,532)&&
+		wm_mock_resize(&mock,1,11,800,428)&&
 		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,68)&&
 		frame.client_x==0&&frame.client_y==68&&frame.client_width==800&&
-		frame.client_height==532&&frame.maximized&&frame.normal_valid&&
+		frame.client_height==428&&frame.maximized&&frame.normal_valid&&
 		frame.normal.x==100&&frame.normal.y==120&&frame.normal.width==400&&
 		frame.normal.height==300,
 		"maximization saves normal geometry and applies the desktop workspace atomically");

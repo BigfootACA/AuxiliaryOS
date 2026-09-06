@@ -58,7 +58,7 @@ int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 ){
 	uint32_t outer_width;
-	uint64_t border_span,minimum_y,maximum_x,maximum_y;
+	uint64_t border_span,bottom,minimum_y,maximum_x,maximum_y;
 	if(!state||!frame||!x||!y){errno=EINVAL;return -1;}
 	if(!state->output_width||!state->output_height){errno=ENOSPC;return -1;}
 	if(frame->client_border_width>UINT64_MAX/2U){errno=EOVERFLOW;return -1;}
@@ -69,8 +69,14 @@ int wm_frame_clamp_position(
 	maximum_x=state->output_width>outer_width?
 		(uint64_t)state->output_width-outer_width:0;
 	minimum_y=(state->mobile_layout?0U:WM_DESKTOP_PANEL_HEIGHT)+WM_TITLEBAR_HEIGHT;
-	maximum_y=(uint64_t)state->output_height>border_span+frame->client_height?
-		(uint64_t)state->output_height-border_span-frame->client_height:minimum_y;
+	bottom=state->output_height;
+	if(!state->mobile_layout){
+		if(bottom<=WM_DESKTOP_WORKAREA_BOTTOM_INSET){errno=ENOSPC;return -1;}
+		bottom-=WM_DESKTOP_WORKAREA_BOTTOM_INSET;
+	}
+	if(bottom<minimum_y){errno=ENOSPC;return -1;}
+	maximum_y=bottom>border_span+frame->client_height?
+		bottom-border_span-frame->client_height:minimum_y;
 	if(maximum_y<minimum_y)maximum_y=minimum_y;
 	*x=wm_frame_clamp_coordinate(*x,0,maximum_x);
 	*y=wm_frame_clamp_coordinate(*y,minimum_y,maximum_y);
@@ -112,16 +118,15 @@ bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height){
 bool wm_frame_decoration_fits(
 	const wm_state*state,const struct window_ioctl_window*window
 ){
-	uint64_t border_span,available_height;
+	wm_frame_geometry workspace;
+	uint64_t border_span;
 	if(!state||!window||!state->output_width||!state->output_height)return false;
+	if(wm_frame_workspace_geometry(state,&workspace)<0)return false;
 	border_span=(uint64_t)window->border_width*2U;
 	if((uint64_t)window->width>UINT64_MAX-border_span||
-		(uint64_t)window->width+border_span>state->output_width)return false;
-	if(state->output_height<=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT)return false;
-	available_height=(uint64_t)state->output_height-
-		WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT;
+		(uint64_t)window->width+border_span>workspace.width)return false;
 	return (uint64_t)window->height<=UINT64_MAX-border_span&&
-		(uint64_t)window->height+border_span<=available_height;
+		(uint64_t)window->height+border_span<=workspace.height;
 }
 
 uint32_t wm_frame_outer_width(const wm_frame*frame){
@@ -154,23 +159,15 @@ void wm_frame_observe_client(
 ){
 	wm_frame_geometry current,observed;
 	wm_frame bounded;
-	int64_t fx,fy;
-	uint32_t fw,fh;
 	bool border_changed,visible;
 	if(!state||!frame||!client)return;
-	if(wm_frame_compute_geometry(
-		client,&fx,&fy,&fw,&fh,&observed.x,&observed.y
-	)<0)return;
-	wm_desktop_keep_below_panel(
-		state,&fx,&fy,&observed.x,&observed.y
-	);
+	observed.x=client->x;
+	observed.y=client->y;
 	observed.width=client->width;
 	observed.height=client->height;
 	bounded=*frame;
-	bounded.client_width=observed.width;
-	bounded.client_height=observed.height;
 	bounded.client_border_width=client->border_width;
-	if(wm_frame_clamp_position(state,&bounded,&observed.x,&observed.y)<0)return;
+	if(wm_frame_constrain_geometry(state,&bounded,&observed)<0)return;
 	current=wm_frame_current(frame);
 	border_changed=frame->client_border_width!=client->border_width;
 	if((frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&(
@@ -197,10 +194,12 @@ int wm_frame_workspace_geometry(
 	const wm_state*state,wm_frame_geometry*geometry
 ){
 	uint32_t top;
+	uint64_t reserved;
 	if(!state||!geometry){errno=EINVAL;return -1;}
 	top=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT;
+	reserved=(uint64_t)top+WM_DESKTOP_WORKAREA_BOTTOM_INSET;
 	if(state->mobile_layout||state->output_width<WM_MIN_CLIENT_WIDTH||
-		state->output_height<top+WM_MIN_CLIENT_HEIGHT){
+		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
 		errno=ENOSPC;
 		return -1;
 	}
@@ -208,9 +207,27 @@ int wm_frame_workspace_geometry(
 		.x=0,
 		.y=top,
 		.width=state->output_width,
-		.height=state->output_height-top,
+		.height=(uint32_t)((uint64_t)state->output_height-reserved),
 	};
 	return 0;
+}
+
+int wm_frame_constrain_geometry(
+	const wm_state*state,const wm_frame*frame,wm_frame_geometry*geometry
+){
+	wm_frame_geometry available;
+	wm_frame bounded;
+	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
+	if(wm_frame_workspace_geometry(state,&available)<0||
+		wm_frame_fit_outer_geometry(frame,&available)<0)return -1;
+	if(geometry->width>available.width)geometry->width=available.width;
+	if(geometry->height>available.height)geometry->height=available.height;
+	bounded=*frame;
+	bounded.client_width=geometry->width;
+	bounded.client_height=geometry->height;
+	return wm_frame_clamp_position(
+		state,&bounded,&geometry->x,&geometry->y
+	);
 }
 
 bool wm_frame_title_click(wm_frame*frame,uint64_t timestamp_ms){
@@ -334,11 +351,16 @@ int wm_frame_resize_border(
 static int wm_frame_apply_geometry(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*geometry
 ){
-	wm_frame_geometry old=wm_frame_current(frame);
-	bool moved=old.x!=geometry->x||old.y!=geometry->y;
+	wm_frame_geometry old,target;
+	bool moved;
 	int saved;
-	if(wm_resize_frame(state,frame,geometry->width,geometry->height)<0)return -1;
-	if(moved&&wm_move_frame(state,frame,geometry->x,geometry->y)<0){
+	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
+	old=wm_frame_current(frame);
+	target=*geometry;
+	if(wm_frame_constrain_geometry(state,frame,&target)<0)return -1;
+	moved=old.x!=target.x||old.y!=target.y;
+	if(wm_resize_frame(state,frame,target.width,target.height)<0)return -1;
+	if(moved&&wm_move_frame(state,frame,target.x,target.y)<0){
 		saved=errno;
 		(void)wm_resize_frame(state,frame,old.width,old.height);
 		errno=saved;

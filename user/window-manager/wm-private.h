@@ -158,6 +158,9 @@ extern bool wm_frame_decoration_fits(
 extern int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 );
+extern int wm_frame_constrain_geometry(
+	const wm_state*state,const wm_frame*frame,wm_frame_geometry*geometry
+);
 extern uint32_t wm_frame_outer_width(const wm_frame*frame);
 extern void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
