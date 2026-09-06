@@ -32,7 +32,8 @@
 #include"seat-private.h"
 #include"window-private.h"
 
-#define WINDOW_RETRY_LIMIT 250U
+#define WINDOW_TRANSACTION_RETRY_LIMIT 250U
+#define WINDOW_FLUSH_RETRY_LIMIT 2000U
 
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
@@ -594,7 +595,7 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 	if(!scr)RET(ENODEV);
 	do{
 		r=screen_refresh_replace(scr,mapped);
-		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_RETRY_LIMIT){
+		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_FLUSH_RETRY_LIMIT){
 			task_msleep(1);
 			spins++;
 		}else break;
@@ -671,7 +672,7 @@ int window_move(window*win,int64_t x,int64_t y){
 			if(r)window_end_update(compositor);
 			else window_end_scene_update(compositor);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_RETRY_LIMIT)break;
+		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
@@ -738,7 +739,7 @@ int window_set_visible(window*win,bool visible){
 			if(r)window_end_update(transaction);
 			else window_end_scene_update(transaction);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_RETRY_LIMIT)break;
+		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
@@ -809,7 +810,7 @@ int window_set_opacity(window*win,uint8_t opacity){
 			if(r)window_end_update(compositor);
 			else window_end_scene_update(compositor);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_RETRY_LIMIT)break;
+		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
@@ -852,7 +853,7 @@ static int window_restack(window*win,bool raise){
 			else if(win->input_ignore)window_end_update(compositor);
 			else window_end_scene_update(compositor);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_RETRY_LIMIT)break;
+		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
