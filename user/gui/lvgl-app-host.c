@@ -56,10 +56,16 @@ static void aux_lv_app_quiet_textareas(lv_obj_t*obj){
 static int aux_lv_app_present_now(
 	const struct aux_lv_app_host*host,aux_lv_window*window,lv_obj_t*screen
 ){
+	gui_window_client*client;
 	lv_display_t*display;
 	uint32_t*fb;
-	int32_t width,height;
+	uint32_t width,height;
 	if(!host||!window||!screen){
+		errno=EINVAL;
+		return -1;
+	}
+	client=aux_lv_window_client(window);
+	if(!client||!client->info_valid){
 		errno=EINVAL;
 		return -1;
 	}
@@ -71,17 +77,17 @@ static int aux_lv_app_present_now(
 		lv_display_delete_refr_timer(display);
 		if(!host->blit)lv_obj_update_layout(screen);
 	}
-	fb=(uint32_t*)gui_window_client_pixels(aux_lv_window_client(window));
-	width=(int32_t)host->width;
-	height=(int32_t)host->height;
-	if(width<=0||height<=0||width>2048||height>2048){
+	fb=(uint32_t*)gui_window_client_pixels(client);
+	width=client->info.width;
+	height=client->info.height;
+	if(!width||!height||width>2048U||height>2048U){
 		errno=EINVAL;
 		return -1;
 	}
-	fprintf(stderr,"lvgl-app: blit %dx%d\n",width,height);
+	fprintf(stderr,"lvgl-app: blit %ux%u\n",width,height);
 	if(fb){
-		if(host->blit)host->blit(fb,(uint32_t)width,(uint32_t)height,host->opaque);
-		else aux_lv_blit_ttf_obj_tree(fb,(uint32_t)width,(uint32_t)height,screen);
+		if(host->blit)host->blit(fb,width,height,host->opaque);
+		else aux_lv_blit_ttf_obj_tree(fb,width,height,screen);
 	}
 	fprintf(stderr,"lvgl-app: blit done\n");
 	return aux_lv_window_present_full(window);
@@ -108,7 +114,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_observer_state observer={.host=host};
 	shell_prefs prefs;
 	aux_lv_window*window;
+	gui_window_client*client;
 	lv_obj_t*screen;
+	uint64_t rendered_generation;
 	int result=1;
 	if(!host||!host->title||!host->width||!host->height||!host->build){
 		errno=EINVAL;
@@ -162,6 +170,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		errno=saved;
 		return -1;
 	}
+	client=aux_lv_window_client(window);
+	rendered_generation=client->mapped_info.generation;
 	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 	fprintf(stderr,"lvgl-app: first present %s\n",host->title);
 	if(host->once){
@@ -170,11 +180,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		int32_t click_x=0,click_y=0;
 		while(!aux_lv_app_stopping){
 			if(aux_lv_window_idle(window,50)<0){result=-1;break;}
+			client=aux_lv_window_client(window);
+			if(client->mapped_info.generation!=rendered_generation)
+				observer.redraw=true;
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if(observer.quit){result=0;break;}
 			if(observer.redraw){
 				observer.redraw=false;
 				if(aux_lv_app_present_now(host,window,screen)<0){result=-1;break;}
+				rendered_generation=client->mapped_info.generation;
 			}
 			if(host->click&&aux_lv_window_take_click(window,&click_x,&click_y)){
 				if(host->click(click_x,click_y,host->opaque))
