@@ -2505,9 +2505,9 @@ static void shell_refresh_status_bar(shell_state*state){
 	if(!state->status_icons)return;
 	snprintf(
 		icons,sizeof(icons),"%s%s%s",
-		state->qs_wifi?"W ":"",
-		state->qs_bt?"B ":"",
-		state->qs_mute?"M":"A"
+		state->qs_wifi?LV_SYMBOL_WIFI " ":"",
+		state->qs_bt?LV_SYMBOL_BLUETOOTH " ":"",
+		state->qs_mute?LV_SYMBOL_MUTE:LV_SYMBOL_VOLUME_MID
 	);
 	lv_label_set_text(state->status_icons,icons);
 	if(state->notif_badge){
