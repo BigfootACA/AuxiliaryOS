@@ -368,6 +368,18 @@ int gui_wm_client_activity_status(
 	return 0;
 }
 
+int gui_wm_client_set_workarea(
+	const char*socket_path,uint32_t window_id,uint32_t top,uint32_t bottom
+){
+	struct wm_request request={
+		.type=WM_MSG_SET_WORKAREA,
+		.window_id=window_id,
+		.reserved={top,bottom},
+	};
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO){errno=EINVAL;return -1;}
+	return wm_transact(socket_path,&request,NULL,0,NULL,NULL);
+}
+
 int gui_wm_client_snapshot(
 	const char*socket_path,uint32_t window_id,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result

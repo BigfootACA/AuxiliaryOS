@@ -75,6 +75,7 @@
 #define SHELL_DOCK_PADDING_X 10U
 #define SHELL_DOCK_PADDING_Y 6U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
+#define SHELL_WORKAREA_RETRY_MS 250U
 
 typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
@@ -212,6 +213,10 @@ typedef struct shell_state{
 	size_t input_count;
 	uint32_t width;
 	uint32_t height;
+	uint32_t published_workarea_top;
+	uint32_t published_workarea_bottom;
+	uint64_t workarea_retry_after_ms;
+	bool workarea_published;
 	bool launcher_open;
 	bool once;
 	bool running;
@@ -285,6 +290,8 @@ static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
 static void shell_stock_refresh(aux_lv_window*window);
+static uint64_t shell_now_ms(void);
+static void shell_publish_workarea(shell_state*state,bool force);
 
 static const struct{
 	const char*name;
@@ -948,6 +955,7 @@ static int shell_present_desktop_chrome(bool include_brand){
 	shell_chrome_dirty=false;
 	shell_desktop_shortcuts_dirty=false;
 	shell_main.desktop_shortcut_rebuild=false;
+	shell_publish_workarea(&shell_main,true);
 	return shell_publish_accessibility(&shell_main);
 }
 
@@ -1198,6 +1206,36 @@ static uint64_t shell_now_ms(void){
 	struct timespec now;
 	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
 	return (uint64_t)now.tv_sec*1000ULL+(uint64_t)now.tv_nsec/1000000ULL;
+}
+
+static void shell_publish_workarea(shell_state*state,bool force){
+	uint32_t top=0,bottom=0,window_id;
+	uint64_t now;
+	if(!state||!state->window)return;
+	if(state->ui_mode==SHELL_MODE_DESKTOP){
+		int32_t workspace_y=state->desktop_shortcut_layout.workspace.y;
+		top=workspace_y>0?(uint32_t)workspace_y:SHELL_PANEL_HEIGHT;
+		if(top>state->height)top=state->height;
+		bottom=desktop_shell_shortcut_workarea_bottom(
+			&state->desktop_shortcut_layout,state->height
+		);
+	}
+	if(state->workarea_published&&state->published_workarea_top==top&&
+		state->published_workarea_bottom==bottom)return;
+	now=shell_now_ms();
+	if(!force&&state->workarea_retry_after_ms&&
+		now<state->workarea_retry_after_ms)return;
+	window_id=aux_lv_window_id(state->window);
+	if(gui_wm_client_set_workarea(
+		state->socket_path,window_id,top,bottom
+	)<0){
+		state->workarea_retry_after_ms=now+SHELL_WORKAREA_RETRY_MS;
+		return;
+	}
+	state->published_workarea_top=top;
+	state->published_workarea_bottom=bottom;
+	state->workarea_retry_after_ms=0;
+	state->workarea_published=true;
 }
 
 static void shell_note_window_activity(
@@ -3763,7 +3801,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	state->desktop_workspace=workspace;
 	state->desktop_dock=NULL;
 	if(!layout.page.shown||!layout.columns||!layout.rows)return 0;
-	compact=layout.rows==1U;
+	compact=layout.compact;
 	dock=lv_obj_create(workspace);
 	if(!dock){lv_obj_delete(workspace);return 0;}
 	state->desktop_dock=dock;
@@ -4048,7 +4086,10 @@ static int shell_build_ui(shell_state*state){
 		shell_refresh_clock_text();
 		if(shell_present_desktop_chrome(true)<0)return -1;
 		shell_need_ttf_apply=false;
-	}else if(shell_publish_accessibility(state)<0)return -1;
+	}else{
+		if(shell_publish_accessibility(state)<0)return -1;
+		shell_publish_workarea(state,true);
+	}
 	return 0;
 }
 
@@ -5294,6 +5335,7 @@ int main(int argc,char**argv){
 		}
 		ms=shell_now_ms();
 		aux_lv_tick(16);
+		shell_publish_workarea(&shell_main,false);
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main);
 		shell_check_prefs_reload(&shell_main);

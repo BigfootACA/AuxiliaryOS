@@ -299,7 +299,7 @@ static void test_frame_state(void){
 		.y=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT,
 		.width=1280,
 		.height=720-WM_DESKTOP_PANEL_HEIGHT-WM_TITLEBAR_HEIGHT-
-			WM_DESKTOP_WORKAREA_BOTTOM_INSET,
+			WM_DEFAULT_WORKAREA_BOTTOM_INSET,
 	};
 	check(wm_frame_compute_geometry(
 		&decorated,&fx,&fy,&fw,&fh,&cx,&cy
@@ -378,6 +378,75 @@ static void test_frame_state(void){
 		!wm_frame_title_click(&frame,1401)&&!wm_frame_title_click(&frame,2000)&&
 		!wm_frame_title_click(&frame,2401),
 		"titlebar double-click detection accepts only consecutive clicks within its threshold");
+}
+
+static void test_workarea_state(void){
+	wm_state state={.output_width=1280,.output_height=720};
+	wm_frame_geometry workspace;
+	check(wm_state_set_workarea(&state,52,80)==0&&state.workarea_published&&
+		state.workarea_top==52&&state.workarea_bottom==80,
+		"desktop shell can publish explicit top and bottom work-area insets");
+	check(wm_frame_workspace_geometry(&state,&workspace)==0&&workspace.x==0&&
+		workspace.y==80&&workspace.width==1280&&workspace.height==560,
+		"published shell insets define the decorated client workspace");
+	errno=0;
+	check(wm_state_set_workarea(&state,700,0)<0&&errno==ENOSPC&&
+		state.workarea_published&&state.workarea_top==52&&state.workarea_bottom==80,
+		"invalid shell insets preserve the previous usable workspace");
+	check(wm_state_set_workarea(&state,0,0)==0&&
+		wm_frame_workspace_geometry(&state,&workspace)==0&&
+		workspace.y==WM_TITLEBAR_HEIGHT&&workspace.height==692,
+		"zero published insets remain distinct from the conservative fallback");
+	check(wm_state_reset_workarea(&state)==0&&!state.workarea_published&&
+		wm_frame_workspace_geometry(&state,&workspace)==0&&workspace.y==68&&
+		workspace.height==548,
+		"removing the shell restores conservative desktop work-area bounds");
+}
+
+static void test_workarea_reflow(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=0,
+		.client_y=68,
+		.client_width=792,
+		.client_height=420,
+		.client_border_width=WM_BORDER_WIDTH,
+		.normal={100,120,400,300},
+		.normal_valid=true,
+		.maximized=true,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_state_set_workarea(&state,40,0)==0&&mock.count==2&&
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,792,524)&&frame.client_height==524&&
+		frame.maximized&&frame.normal.x==100&&frame.normal.height==300,
+		"published work areas resize maximized windows without losing restore geometry");
+	memset(&mock,0,sizeof(mock));
+	mock.fail_at=2;
+	errno=0;
+	check(wm_state_set_workarea(&state,52,80)<0&&errno==EIO&&mock.count==3&&
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,792,432)&&
+		wm_mock_resize(&mock,2,22,800,WM_TITLEBAR_HEIGHT)&&
+		state.workarea_published&&state.workarea_top==40&&!state.workarea_bottom&&
+		frame.client_y==68&&frame.client_height==524&&frame.maximized,
+		"failed work-area reflow restores both prior geometry and published insets");
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reset_workarea(&state)==0&&mock.count==2&&
+		wm_mock_resize(&mock,0,22,800,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,792,420)&&!state.workarea_published&&
+		frame.client_y==68&&frame.client_height==420&&frame.maximized,
+		"shell removal returns maximized windows to the fallback workspace");
 }
 
 static void test_frame_move_bounds(void){
@@ -820,6 +889,8 @@ int main(void){
 	test_idle_poll_policy();
 	test_snapshot_capture();
 	test_frame_state();
+	test_workarea_state();
+	test_workarea_reflow();
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_visibility_rollback();

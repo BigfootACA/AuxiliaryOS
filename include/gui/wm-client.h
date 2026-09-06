@@ -39,6 +39,9 @@ extern int gui_wm_client_ime_status(
 extern int gui_wm_client_activity_status(
 	const char*socket_path,uint64_t*timestamp_ms
 );
+extern int gui_wm_client_set_workarea(
+	const char*socket_path,uint32_t window_id,uint32_t top,uint32_t bottom
+);
 extern int gui_wm_client_snapshot(
 	const char*socket_path,uint32_t window_id,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result

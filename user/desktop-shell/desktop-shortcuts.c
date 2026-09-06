@@ -11,6 +11,7 @@
 #define DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT 74U
 #define DESKTOP_SHORTCUT_DOCK_GAP 8U
 #define DESKTOP_SHORTCUT_DOCK_BOTTOM_GAP 20U
+#define DESKTOP_SHORTCUT_DOCK_WORKAREA_TOP_GAP 10U
 #define DESKTOP_SHORTCUT_FOOTER_GAP 8U
 #define DESKTOP_SHORTCUT_FOOTER_HEIGHT 32U
 #define DESKTOP_SHORTCUT_CONTROL_WIDTH 40U
@@ -84,6 +85,7 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 		layout.vertical_gap=DESKTOP_SHORTCUT_DOCK_GAP;
 		layout.columns=(uint32_t)count;
 		layout.rows=1U;
+		layout.compact=true;
 		dock_width=layout.columns*layout.tile_width+
 			(layout.columns-1U)*layout.horizontal_gap;
 		layout.grid_x=x+(int32_t)((width-dock_width)/2U);
@@ -145,6 +147,17 @@ desktop_shell_shortcut_layout desktop_shell_shortcut_layout_make(
 		};
 	}
 	return layout;
+}
+
+uint32_t desktop_shell_shortcut_workarea_bottom(
+	const desktop_shell_shortcut_layout*layout,uint32_t output_height
+){
+	int64_t top;
+	if(!layout||!layout->compact||!layout->page.shown)return 0;
+	top=(int64_t)layout->grid_y-DESKTOP_SHORTCUT_DOCK_WORKAREA_TOP_GAP;
+	if(top<=0)return output_height;
+	if((uint64_t)top>=output_height)return 0;
+	return output_height-(uint32_t)top;
 }
 
 desktop_shell_shortcut_rect desktop_shell_shortcut_layout_rect(

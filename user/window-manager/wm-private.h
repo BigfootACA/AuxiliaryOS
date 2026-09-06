@@ -19,6 +19,8 @@
 #define WM_EDGE_SNAP_THRESHOLD 16U
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
+#define WM_DEFAULT_WORKAREA_TOP_INSET WM_DESKTOP_PANEL_HEIGHT
+#define WM_DEFAULT_WORKAREA_BOTTOM_INSET 104U
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -115,6 +117,9 @@ struct wm_state{
 	bool ime_visible;
 	uint32_t ime_target;
 	uint32_t shell_window_id;
+	uint32_t workarea_top;
+	uint32_t workarea_bottom;
+	bool workarea_published;
 	bool locked;
 	wm_border_drag border_drag;
 	wm_frame**frames;
@@ -144,6 +149,10 @@ extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
 extern void wm_state_apply_layout(wm_state*state);
+extern int wm_state_set_workarea(
+	wm_state*state,uint32_t top,uint32_t bottom
+);
+extern int wm_state_reset_workarea(wm_state*state);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);

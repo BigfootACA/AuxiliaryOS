@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_DESKTOP_SHELL_DESKTOP_SHORTCUTS_H
 
 #include"launcher-page.h"
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 
@@ -41,6 +42,7 @@ struct desktop_shell_shortcut_layout{
 	uint32_t tile_height;
 	uint32_t horizontal_gap;
 	uint32_t vertical_gap;
+	bool compact;
 };
 
 struct desktop_shell_shortcut_hit{
@@ -57,6 +59,9 @@ extern desktop_shell_shortcut_rect desktop_shell_shortcut_layout_rect(
 );
 extern desktop_shell_shortcut_hit desktop_shell_shortcut_layout_hit(
 	const desktop_shell_shortcut_layout*layout,int32_t x,int32_t y
+);
+extern uint32_t desktop_shell_shortcut_workarea_bottom(
+	const desktop_shell_shortcut_layout*layout,uint32_t output_height
 );
 
 #endif

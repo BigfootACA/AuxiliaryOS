@@ -153,6 +153,22 @@ static bool wm_is_global_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Pointer Cursor");
 }
 
+static bool wm_is_desktop_shell_surface(
+	const wm_state*state,const struct window_ioctl_window*window
+){
+	return state&&window&&!strcmp(window->title,"Desktop Shell")&&
+		window->x==0&&window->y==0&&window->width==state->output_width&&
+		window->height==state->output_height;
+}
+
+static int wm_select_shell_window(wm_state*state,uint32_t window_id){
+	if(!state){errno=EINVAL;return -1;}
+	if(state->shell_window_id==window_id)return 0;
+	if(wm_state_reset_workarea(state)<0)return -1;
+	state->shell_window_id=window_id;
+	return 0;
+}
+
 static void wm_recompute_layout(wm_state*state){
 	if(!state)return;
 	state->mobile_layout=shell_prefs_mode_is_mobile(
@@ -946,7 +962,7 @@ static int wm_sync_global_chrome(
 static int wm_sync_all(wm_state*state){
 	struct window_ioctl_manager before,after;
 	struct window_ioctl_window*windows;
-	uint32_t count;
+	uint32_t count,shell_window_id;
 	for(unsigned attempt=0;attempt<8;attempt++){
 		bool stale=false;
 		if(gui_window_client_manager_status(&state->manager,&before)<0)return -1;
@@ -982,6 +998,16 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			continue;
 		}
+		shell_window_id=0;
+		for(uint32_t index=0;index<count;index++)
+			if(wm_is_desktop_shell_surface(state,&windows[index])){
+				shell_window_id=windows[index].id;
+				break;
+			}
+		if(wm_select_shell_window(state,shell_window_id)<0){
+			free(windows);
+			return -1;
+		}
 		/* A client may disappear between manager snapshots; reap its chrome. */
 		for(size_t frame_index=0;frame_index<state->frame_count;frame_index++){
 			wm_frame*frame=state->frames[frame_index];
@@ -1015,8 +1041,6 @@ static int wm_sync_all(wm_state*state){
 				continue;
 			}else{
 				wm_remove_client(state,window->id);
-				if(!strcmp(window->title,"Desktop Shell"))
-					state->shell_window_id=window->id;
 				if(wm_apply_mobile_inset(state,window)<0){
 					free(windows);
 					return -1;
@@ -1050,6 +1074,10 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	if(event->type==WINDOW_EVENT_MANAGER_REMOVED){
 		(void)wm_remove_client(state,event->window_id);
 		state->manager_generation=event->manager.generation;
+		if(event->window_id==state->shell_window_id){
+			if(wm_select_shell_window(state,0)<0)return -1;
+			return wm_sync_all(state);
+		}
 		return 0;
 	}
 	if(gui_window_client_manager_window(
@@ -1058,6 +1086,11 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	)<0){
 		if(errno==EAGAIN||errno==ENOENT)return wm_sync_all(state);
 		return -1;
+	}
+	if(wm_is_desktop_shell_surface(state,&window)){
+		if(wm_select_shell_window(state,window.id)<0)return -1;
+	}else if(window.id==state->shell_window_id){
+		if(wm_select_shell_window(state,0)<0)return -1;
 	}
 	if(wm_should_decorate(state,&window)){
 		if(wm_update_frame(state,&window)<0&&errno!=EBUSY&&errno!=EAGAIN)
@@ -1245,6 +1278,19 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	if(request.type==WM_MSG_RELOAD_PREFS){
 		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(client->fd,errno);
 		(void)wm_sync_all(state);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+	}
+	if(request.type==WM_MSG_SET_WORKAREA){
+		if(!state->shell_window_id&&wm_sync_all(state)<0)
+			return wm_ipc_send_err(client->fd,errno);
+		if(request.window_id!=state->shell_window_id)
+			return wm_ipc_send_err(client->fd,EPERM);
+		if(wm_state_set_workarea(
+			state,request.reserved[0],request.reserved[1]
+		)<0)return wm_ipc_send_err(client->fd,errno);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
 		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;

@@ -1055,7 +1055,7 @@ static void test_desktop_shortcuts(void){
 	);
 	desktop_shell_shortcut_rect first,vertical,column,final;
 	desktop_shell_shortcut_hit hit;
-	check(layout.page.paged&&layout.columns==7&&layout.rows==3&&
+	check(!layout.compact&&layout.page.paged&&layout.columns==7&&layout.rows==3&&
 		layout.page.capacity==21&&layout.page.page_count==4&&layout.page.shown==21,
 		"production desktop shortcuts reserve a footer and bounded visible capacity");
 	first=desktop_shell_shortcut_layout_rect(&layout,0);
@@ -1087,9 +1087,11 @@ static void test_desktop_shortcuts(void){
 	check(layout.page.page==3&&layout.page.first==63&&layout.page.shown==1&&
 		final.width&&final.height,
 		"shortcut layout clamps an excessive request to the final partial page");
+	check(desktop_shell_shortcut_workarea_bottom(&layout,480)==0,
+		"an ordinary paged shortcut grid does not reserve dock work-area space");
 	layout=desktop_shell_shortcut_layout_make(5,9,120,180,64,SIZE_MAX);
 	final=desktop_shell_shortcut_layout_rect(&layout,63);
-	check(layout.columns==1&&layout.rows==1&&layout.page.page==63&&
+	check(!layout.compact&&layout.columns==1&&layout.rows==1&&layout.page.page==63&&
 		final.x>=layout.workspace.x&&final.y>=layout.workspace.y&&
 		(int64_t)final.x+final.width<=
 			(int64_t)layout.workspace.x+layout.workspace.width&&
@@ -1097,9 +1099,12 @@ static void test_desktop_shortcuts(void){
 			(int64_t)layout.workspace.x+layout.workspace.width,
 		"narrow desktop shortcut geometry remains bounded and keeps reachable pagination");
 	layout=desktop_shell_shortcut_layout_make(0,40,800,440,7,4);
-	check(!layout.page.paged&&!layout.page.page&&!layout.previous.width&&
-		!layout.indicator.width&&!layout.next.width,
-		"a small desktop registry uses direct shortcuts without page controls");
+	check(layout.compact&&!layout.page.paged&&!layout.page.page&&
+		!layout.previous.width&&!layout.indicator.width&&!layout.next.width&&
+		desktop_shell_shortcut_workarea_bottom(&layout,480)==104,
+		"a small desktop registry publishes the compact dock's real work-area inset");
+	check(desktop_shell_shortcut_workarea_bottom(NULL,480)==0,
+		"missing and ordinary shortcut grids do not reserve dock space");
 }
 
 static void test_keyboard_grid(void){

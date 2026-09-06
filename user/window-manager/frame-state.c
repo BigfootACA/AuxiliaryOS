@@ -2,6 +2,17 @@
 
 #include"wm-private.h"
 #include<errno.h>
+#include<stdlib.h>
+
+static uint32_t wm_state_workarea_top(const wm_state*state){
+	return state&&state->workarea_published?
+		state->workarea_top:WM_DEFAULT_WORKAREA_TOP_INSET;
+}
+
+static uint32_t wm_state_workarea_bottom(const wm_state*state){
+	return state&&state->workarea_published?
+		state->workarea_bottom:WM_DEFAULT_WORKAREA_BOTTOM_INSET;
+}
 
 static int wm_content_outer_width(
 	uint32_t width,uint32_t border_width,uint32_t*outer_width
@@ -58,7 +69,7 @@ int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 ){
 	uint32_t outer_width;
-	uint64_t border_span,bottom,minimum_y,maximum_x,maximum_y;
+	uint64_t border_span,bottom,bottom_inset,minimum_y,maximum_x,maximum_y;
 	if(!state||!frame||!x||!y){errno=EINVAL;return -1;}
 	if(!state->output_width||!state->output_height){errno=ENOSPC;return -1;}
 	if(frame->client_border_width>UINT64_MAX/2U){errno=EOVERFLOW;return -1;}
@@ -68,11 +79,13 @@ int wm_frame_clamp_position(
 	if(!outer_width){errno=EOVERFLOW;return -1;}
 	maximum_x=state->output_width>outer_width?
 		(uint64_t)state->output_width-outer_width:0;
-	minimum_y=(state->mobile_layout?0U:WM_DESKTOP_PANEL_HEIGHT)+WM_TITLEBAR_HEIGHT;
+	minimum_y=(state->mobile_layout?0U:wm_state_workarea_top(state))+
+		WM_TITLEBAR_HEIGHT;
 	bottom=state->output_height;
 	if(!state->mobile_layout){
-		if(bottom<=WM_DESKTOP_WORKAREA_BOTTOM_INSET){errno=ENOSPC;return -1;}
-		bottom-=WM_DESKTOP_WORKAREA_BOTTOM_INSET;
+		bottom_inset=wm_state_workarea_bottom(state);
+		if(bottom<=bottom_inset){errno=ENOSPC;return -1;}
+		bottom-=bottom_inset;
 	}
 	if(bottom<minimum_y){errno=ENOSPC;return -1;}
 	maximum_y=bottom>border_span+frame->client_height?
@@ -140,12 +153,14 @@ uint32_t wm_frame_outer_width(const wm_frame*frame){
 void wm_desktop_keep_below_panel(
 	const wm_state*state,int64_t*fx,int64_t*fy,int64_t*cx,int64_t*cy
 ){
+	uint32_t top;
 	(void)fx;
 	(void)cx;
-	if(!state||!fy||!cy||state->mobile_layout||
-		*fy>=(int64_t)WM_DESKTOP_PANEL_HEIGHT)return;
-	*fy=(int64_t)WM_DESKTOP_PANEL_HEIGHT;
-	*cy=(int64_t)WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT;
+	if(!state||!fy||!cy||state->mobile_layout)return;
+	top=wm_state_workarea_top(state);
+	if(*fy>=(int64_t)top)return;
+	*fy=(int64_t)top;
+	*cy=(int64_t)top+WM_TITLEBAR_HEIGHT;
 }
 
 void wm_frame_capture_normal(wm_frame*frame){
@@ -193,11 +208,13 @@ void wm_frame_observe_client(
 int wm_frame_workspace_geometry(
 	const wm_state*state,wm_frame_geometry*geometry
 ){
-	uint32_t top;
+	uint32_t inset_top,inset_bottom,top;
 	uint64_t reserved;
 	if(!state||!geometry){errno=EINVAL;return -1;}
-	top=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT;
-	reserved=(uint64_t)top+WM_DESKTOP_WORKAREA_BOTTOM_INSET;
+	inset_top=wm_state_workarea_top(state);
+	inset_bottom=wm_state_workarea_bottom(state);
+	top=inset_top+WM_TITLEBAR_HEIGHT;
+	reserved=(uint64_t)top+inset_bottom;
 	if(state->mobile_layout||state->output_width<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
 		errno=ENOSPC;
@@ -367,6 +384,108 @@ static int wm_frame_apply_geometry(
 		return -1;
 	}
 	return 0;
+}
+
+static int wm_frame_workarea_geometry(
+	const wm_state*state,const wm_frame*frame,wm_frame_geometry*target
+){
+	uint32_t left_width;
+	if(!state||!frame||!target){errno=EINVAL;return -1;}
+	*target=wm_frame_current(frame);
+	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
+		return wm_frame_constrain_geometry(state,frame,target);
+	if(wm_frame_workspace_geometry(state,target)<0)return -1;
+	if(frame->snap!=WM_FRAME_SNAP_NONE){
+		left_width=target->width/2U;
+		if(frame->snap==WM_FRAME_SNAP_LEFT)target->width=left_width;
+		else{
+			target->x=wm_coordinate_add(target->x,left_width);
+			target->width-=left_width;
+		}
+	}
+	return wm_frame_fit_outer_geometry(frame,target);
+}
+
+typedef struct wm_workarea_frame_state{
+	wm_frame*frame;
+	wm_frame_geometry geometry;
+	wm_frame_geometry normal;
+	bool normal_valid;
+}wm_workarea_frame_state;
+
+static int wm_state_update_workarea(
+	wm_state*state,uint32_t top,uint32_t bottom,bool published
+){
+	wm_workarea_frame_state*frames=NULL;
+	uint32_t effective_top=published?top:WM_DEFAULT_WORKAREA_TOP_INSET;
+	uint32_t effective_bottom=published?bottom:WM_DEFAULT_WORKAREA_BOTTOM_INSET;
+	uint32_t old_top,old_bottom;
+	bool old_published;
+	uint64_t reserved;
+	size_t count=0,applied=0;
+	int saved;
+	if(!state){errno=EINVAL;return -1;}
+	reserved=(uint64_t)effective_top+WM_TITLEBAR_HEIGHT+effective_bottom;
+	if(state->output_width<WM_MIN_CLIENT_WIDTH||
+		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
+		errno=ENOSPC;
+		return -1;
+	}
+	if(state->workarea_published==published&&state->workarea_top==top&&
+		state->workarea_bottom==bottom)return 0;
+	if(state->frame_count){
+		if(state->frame_count>SIZE_MAX/sizeof(*frames)){errno=EOVERFLOW;return -1;}
+		frames=calloc(state->frame_count,sizeof(*frames));
+		if(!frames)return -1;
+		for(size_t index=0;index<state->frame_count;index++){
+			wm_frame*frame=state->frames[index];
+			if(!frame||!frame->alive)continue;
+			frames[count++]=(wm_workarea_frame_state){
+				.frame=frame,
+				.geometry=wm_frame_current(frame),
+				.normal=frame->normal,
+				.normal_valid=frame->normal_valid,
+			};
+		}
+	}
+	old_top=state->workarea_top;
+	old_bottom=state->workarea_bottom;
+	old_published=state->workarea_published;
+	state->workarea_top=top;
+	state->workarea_bottom=bottom;
+	state->workarea_published=published;
+	for(applied=0;applied<count;applied++){
+		wm_frame_geometry target;
+		wm_frame*frame=frames[applied].frame;
+		if(wm_frame_workarea_geometry(state,frame,&target)<0||
+			wm_frame_apply_geometry(state,frame,&target)<0)goto rollback;
+		if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
+			wm_frame_capture_normal(frame);
+	}
+	free(frames);
+	return 0;
+rollback:
+	saved=errno;
+	state->workarea_top=old_top;
+	state->workarea_bottom=old_bottom;
+	state->workarea_published=old_published;
+	while(applied){
+		wm_workarea_frame_state*snapshot=&frames[--applied];
+		(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
+		snapshot->frame->normal=snapshot->normal;
+		snapshot->frame->normal_valid=snapshot->normal_valid;
+	}
+	free(frames);
+	errno=saved;
+	return -1;
+}
+
+int wm_state_set_workarea(wm_state*state,uint32_t top,uint32_t bottom){
+	return wm_state_update_workarea(state,top,bottom,true);
+}
+
+int wm_state_reset_workarea(wm_state*state){
+	return wm_state_update_workarea(state,0,0,false);
 }
 
 int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){
