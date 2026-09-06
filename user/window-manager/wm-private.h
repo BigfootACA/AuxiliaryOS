@@ -17,6 +17,7 @@
 #define WM_IPC_LISTEN_BACKLOG 128
 #define WM_DOUBLE_CLICK_MS 400U
 #define WM_EDGE_SNAP_THRESHOLD 16U
+#define WM_MIN_VISIBLE_TITLEBAR_WIDTH 64U
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
 #define WM_DEFAULT_WORKAREA_TOP_INSET WM_DESKTOP_PANEL_HEIGHT
@@ -170,6 +171,9 @@ extern int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
 );
 extern int wm_frame_constrain_geometry(
+	const wm_state*state,const wm_frame*frame,wm_frame_geometry*geometry
+);
+extern int wm_frame_constrain_observed_geometry(
 	const wm_state*state,const wm_frame*frame,wm_frame_geometry*geometry
 );
 extern uint32_t wm_frame_outer_width(const wm_frame*frame);

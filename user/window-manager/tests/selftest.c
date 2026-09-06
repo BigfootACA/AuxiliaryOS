@@ -392,6 +392,27 @@ static void test_frame_state(void){
 			bounded.client_x==872&&bounded.client_y==308,
 			"external maximum coordinates clamp above the desktop dock"
 		);
+		bounded.client_x=-200;
+		bounded.client_y=616;
+		bounded.client_width=400;
+		bounded.client_height=300;
+		extreme.x=-200;
+		extreme.y=616;
+		extreme.width=480;
+		wm_frame_observe_client(&state,&bounded,&extreme);
+		check(
+			bounded.client_x==-200&&bounded.client_y==616&&
+				bounded.client_width==480&&bounded.normal.x==-200&&
+				bounded.normal.y==616,
+			"matching configure events preserve a known partially off-screen position"
+		);
+		extreme.x=-201;
+		extreme.y=617;
+		wm_frame_observe_client(&state,&bounded,&extreme);
+		check(
+			bounded.client_x==0&&bounded.client_y==308,
+			"unrecognized client moves still clamp to the protected desktop workspace"
+		);
 		{
 			wm_frame_geometry oversized={
 				.x=INT64_MIN,
@@ -518,21 +539,29 @@ static void test_frame_move_bounds(void){
 	state.output_width=800;
 	state.output_height=600;
 	check(wm_move_frame(&state,&frame,INT64_MIN,INT64_MIN)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,74)&&
-		frame.client_x==0&&frame.client_y==74,
-		"moving a decorated window past the left and panel edges clamps both layers");
+		wm_mock_move(&mock,0,22,-344,40)&&wm_mock_move(&mock,1,11,-344,74)&&
+		frame.client_x==-344&&frame.client_y==74,
+		"desktop moves retain a reachable titlebar strip past the left edge");
 	memset(&mock,0,sizeof(mock));
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,392,154)&&wm_mock_move(&mock,1,11,392,188)&&
-		frame.client_x==392&&frame.client_y==188,
-		"moving a decorated window past the right and bottom edges stops above the dock");
+		wm_mock_move(&mock,0,22,736,462)&&wm_mock_move(&mock,1,11,736,496)&&
+		frame.client_x==736&&frame.client_y==496,
+		"desktop moves retain a reachable titlebar strip past the right and bottom edges");
 	memset(&mock,0,sizeof(mock));
 	frame.client_width=1000;
 	frame.client_height=700;
 	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
-		wm_mock_move(&mock,0,22,0,40)&&wm_mock_move(&mock,1,11,0,74)&&
-		frame.client_x==0&&frame.client_y==74,
-		"oversized windows stay anchored at the visible workspace origin");
+		wm_mock_move(&mock,0,22,736,462)&&wm_mock_move(&mock,1,11,736,496)&&
+		frame.client_x==736&&frame.client_y==496,
+		"oversized desktop windows retain the same reachable titlebar strip");
+	memset(&mock,0,sizeof(mock));
+	frame.client_width=400;
+	frame.client_height=300;
+	state.mobile_layout=true;
+	check(wm_move_frame(&state,&frame,INT64_MAX,INT64_MAX)==0&&mock.count==2&&
+		wm_mock_move(&mock,0,22,392,258)&&wm_mock_move(&mock,1,11,392,292)&&
+		frame.client_x==392&&frame.client_y==292,
+		"mobile window moves remain fully constrained to the output");
 }
 
 static void test_chrome_layout(void){

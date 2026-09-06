@@ -598,7 +598,9 @@ static int wm_sync_client_into_frame(
 	{
 		wm_frame bounded=*frame;
 		bounded.client_border_width=client->border_width;
-		if(wm_frame_constrain_geometry(state,&bounded,&target)<0)return -1;
+		if(wm_frame_constrain_observed_geometry(
+			state,&bounded,&target
+		)<0)return -1;
 		bounded.client_width=target.width;
 		if(!(fw=wm_frame_outer_width(&bounded))){errno=EOVERFLOW;return -1;}
 	}
