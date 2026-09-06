@@ -21,6 +21,7 @@ struct image_viewer_options{
 };
 
 static gui_image_viewer image_viewer_main_viewer;
+static image_viewer_accessibility image_viewer_main_accessibility;
 
 static int image_viewer_wm_socket(unsigned output,char*path,size_t length){
 	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
@@ -188,7 +189,7 @@ int main(int argc,char**argv){
 	gui_canvas canvas;
 	gui_theme theme;
 	gui_window_create_options create;
-	image_viewer_accessibility accessibility={0};
+	image_viewer_accessibility*accessibility=&image_viewer_main_accessibility;
 	image_viewer_options options={
 		.zoom_milli=1000,
 		.zoom_mode=GUI_IMAGE_VIEWER_ZOOM_FIT,
@@ -213,7 +214,7 @@ int main(int argc,char**argv){
 	gui_theme_default(&theme);
 	if(gui_image_viewer_init(viewer,NULL,NULL)<0){saved=errno;goto out;}
 	initialized=true;
-	if(image_viewer_accessibility_init(&accessibility)<0){saved=errno;goto out;}
+	if(image_viewer_accessibility_init(accessibility)<0){saved=errno;goto out;}
 	if(gui_image_viewer_set_files(
 		viewer,(const char*const*)(argv+first_file),file_count,0
 	)<0){saved=errno;goto out;}
@@ -249,7 +250,7 @@ int main(int argc,char**argv){
 		)<0||gui_window_client_map(&client)<0||image_viewer_canvas_init(
 			&client,&canvas
 		)<0||image_viewer_draw(
-			viewer,&client,&canvas,font,&theme,&accessibility
+			viewer,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno?:ENOTSUP;goto out;}
 	while(!viewer->quit_requested){
 		struct window_event event;
@@ -257,7 +258,7 @@ int main(int argc,char**argv){
 		if(client.mapping_stale){
 			if(gui_window_client_remap(&client)<0||
 				image_viewer_canvas_init(&client,&canvas)<0||image_viewer_draw(
-					viewer,&client,&canvas,font,&theme,&accessibility
+					viewer,&client,&canvas,font,&theme,accessibility
 				)<0){saved=errno;break;}
 			if(client.mapping_stale)continue;
 		}
@@ -266,17 +267,17 @@ int main(int argc,char**argv){
 		);
 		if(event_result<0){if(errno==EINTR)continue;saved=errno;break;}
 		if(gui_i18n_sync_prefs(NULL)&&image_viewer_draw(
-			viewer,&client,&canvas,font,&theme,&accessibility
+			viewer,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno;break;}
 		if(!event_result)continue;
 		event_result=image_viewer_accessibility_handle_event(
-			&accessibility,viewer,&event,canvas.width,canvas.height
+			accessibility,viewer,&event,canvas.width,canvas.height
 		);
 		if(event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 			if(event_result<0){saved=errno;break;}
 			image_viewer_sync_ime(viewer,&client,wm_socket,&ime_visible);
 			if(event_result>0&&!viewer->quit_requested&&image_viewer_draw(
-				viewer,&client,&canvas,font,&theme,&accessibility
+				viewer,&client,&canvas,font,&theme,accessibility
 			)<0){saved=errno;break;}
 			continue;
 		}
@@ -291,7 +292,7 @@ int main(int argc,char**argv){
 		if(event_result<0){saved=errno;break;}
 		image_viewer_sync_ime(viewer,&client,wm_socket,&ime_visible);
 		if(event_result>0&&!viewer->quit_requested&&image_viewer_draw(
-			viewer,&client,&canvas,font,&theme,&accessibility
+			viewer,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno;break;}
 	}
 	if(!saved)result=0;
@@ -299,7 +300,7 @@ out:
 	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(client.created&&gui_window_client_destroy(&client)<0&&!saved)saved=errno;
 	if(window_open&&gui_window_client_close(&client)<0&&!saved)saved=errno;
-	image_viewer_accessibility_destroy(&accessibility);
+	image_viewer_accessibility_destroy(accessibility);
 	if(initialized&&gui_image_viewer_destroy(viewer)<0&&!saved)saved=errno;
 	if(saved){fprintf(stderr,"image-viewer: %s\n",strerror(saved));result=1;}
 	return result;
