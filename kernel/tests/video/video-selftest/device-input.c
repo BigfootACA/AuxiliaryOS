@@ -147,6 +147,40 @@ void test_window_device_input(void){
 		other->events[other->event_tail].input.source_kind==INPUT_DEVICE_TOUCHSCREEN,
 		"touch contacts reach the manager global-input stream with their slot identity"
 	);
+	source.slot=4;
+	source.input.sequence++;
+	source.local_x=55;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==2&&other->event_count==2&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.slot==4&&
+		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.slot==4,
+		"consecutive touch downs retain every contact on client and manager queues"
+	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_TOUCH_MOTION;
+	source.slot=3;
+	source.input.sequence++;
+	source.local_x=30;
+	window_device_seat_event(NULL,&source,&windowdev);
+	source.slot=4;
+	source.input.sequence++;
+	source.local_x=40;
+	window_device_seat_event(NULL,&source,&windowdev);
+	source.input.sequence++;
+	source.local_x=45;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==2&&other->event_count==2&&
+		target->events[target->event_tail].input.slot==3&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.slot==4&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.local_x==45&&
+		other->events[other->event_tail].input.slot==3&&
+		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.slot==4&&
+		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.local_x==45,
+		"touch motion coalesces only within the same contact"
+	);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN;

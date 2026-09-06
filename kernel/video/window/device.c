@@ -40,13 +40,28 @@ bool window_file_mapping_matches(const file*fo,const void*data){
 	return fo&&fo->ops==&window_device_fops&&fo->private==data;
 }
 
-static bool window_event_should_replace(uint32_t type,uint32_t flags){
-	if(
-		type==WINDOW_EVENT_POINTER_MOTION||
-		type==WINDOW_EVENT_POINTER_ENTER||
-		type==WINDOW_EVENT_TOUCH_MOTION
-	)return true;
-	return (flags&WINDOW_EVENT_GLOBAL)!=0&&type==WINDOW_EVENT_TOUCH_DOWN;
+static bool window_event_same_source(
+	const struct window_event*previous,const struct window_event*event
+){
+	uint32_t source_flags=WINDOW_EVENT_HAS_SOURCE;
+	if((previous->flags&source_flags)!=(event->flags&source_flags))return false;
+	if(!(event->flags&source_flags))return true;
+	return previous->input.source_kind==event->input.source_kind&&
+		previous->input.source_bustype==event->input.source_bustype&&
+		previous->input.source_vendor==event->input.source_vendor&&
+		previous->input.source_product==event->input.source_product&&
+		previous->input.source_version==event->input.source_version;
+}
+
+static bool window_event_should_replace(
+	const struct window_event*previous,const struct window_event*event
+){
+	if(previous->type!=event->type)return false;
+	if(event->type==WINDOW_EVENT_POINTER_MOTION||event->type==WINDOW_EVENT_POINTER_ENTER)return true;
+	if(event->type!=WINDOW_EVENT_TOUCH_MOTION)return false;
+	return previous->window_id==event->window_id&&
+		previous->input.slot==event->input.slot&&
+		window_event_same_source(previous,event);
 }
 
 void window_file_queue_event_data(
@@ -64,10 +79,7 @@ void window_file_queue_event_data(
 	event.serial=++opened->next_serial;
 	if(opened->event_count){
 		unsigned last=(opened->event_tail+opened->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
-		if(
-			opened->events[last].type==source->type&&
-			window_event_should_replace(source->type,source->flags)
-		){
+		if(window_event_should_replace(&opened->events[last],&event)){
 			opened->events[last]=event;
 			spinlock_unlock(&opened->event_lock);
 			(void)wait_queue_wake_all(&opened->event_wait);
