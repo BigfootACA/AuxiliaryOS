@@ -325,10 +325,21 @@ static void test_claim_dump_activate(void){
 	};
 	mock.has_event=true;
 	mock_announcements_clear();
-	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count>=2&&
-		strstr(announcements[0],"updated")&&
-		strstr(announcements[1],"Launch"),
-		"assistive poll announces accessibility change events");
+	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
+		strstr(announcements[0],"Launch"),
+		"assistive poll announces the focused control without protocol metadata");
+	mock.nodes[0].state=0;
+	mock.event.accessibility.node_id=0;
+	mock.has_event=true;
+	mock_announcements_clear();
+	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
+		"background semantic tree refreshes remain silent without a focused control");
+	mock.event.accessibility.change=WINDOW_ACCESSIBILITY_CHANGE_REMOVED;
+	mock.has_event=true;
+	mock_announcements_clear();
+	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
+		strstr(announcements[0],"removed"),
+		"assistive poll preserves accessibility window removal announcements");
 	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.close_count==1&&
 		!consumer.announcement&&!consumer.announcement_capacity,
 		"assistive close releases the owner claim and device");

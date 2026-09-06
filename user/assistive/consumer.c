@@ -301,14 +301,16 @@ int assistive_consumer_handle_event(
 	if(!consumer||!event){errno=EINVAL;return -1;}
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_CHANGED)return 0;
 	a11y=&event->accessibility;
-	snprintf(
-		line,sizeof(line),
-		"event %s window %u generation %llu snapshot %llu nodes %u",
-		assistive_change_name(a11y->change),event->window_id,
-		(unsigned long long)a11y->generation,
-		(unsigned long long)a11y->snapshot_generation,a11y->node_count
-	);
-	assistive_say(consumer,line);
+	if(a11y->change!=WINDOW_ACCESSIBILITY_CHANGE_UPDATED){
+		snprintf(
+			line,sizeof(line),
+			"event %s window %u generation %llu snapshot %llu nodes %u",
+			assistive_change_name(a11y->change),event->window_id,
+			(unsigned long long)a11y->generation,
+			(unsigned long long)a11y->snapshot_generation,a11y->node_count
+		);
+		assistive_say(consumer,line);
+	}
 	if(a11y->change==WINDOW_ACCESSIBILITY_CHANGE_REMOVED||
 		!a11y->snapshot_generation)return 0;
 	if(gui_window_client_accessibility_window(
