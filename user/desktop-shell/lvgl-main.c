@@ -1899,13 +1899,27 @@ static int shell_set_launcher_visible(shell_state*state,bool visible){
 	return -1;
 }
 
+static void shell_reset_launcher(shell_state*state){
+	if(!state)return;
+	desktop_shell_search_query_clear(
+		state->search_query,&state->search_query_length
+	);
+	state->launcher_page=0;
+	state->launcher_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	shell_filter_apps(state);
+	shell_launcher_needs_refresh=true;
+}
+
 static void shell_set_launcher_open(shell_state*state,bool open){
 	if(!state)return;
 	state->launcher_open=open;
 	if(open){
 		shell_ensure_desktop_launcher(state);
 		(void)shell_set_launcher_visible(state,true);
-	}else (void)shell_set_launcher_visible(state,false);
+	}else{
+		shell_reset_launcher(state);
+		(void)shell_set_launcher_visible(state,false);
+	}
 }
 
 static void shell_toggle_launcher(lv_event_t*event){

@@ -414,9 +414,15 @@ static void test_launcher_search(void){
 		test_shell.launcher_query_length==sizeof(long_query)-2U&&
 		test_shell.launcher_query[sizeof(long_query)-2U]==0,
 		"launcher backspace edits a dynamically grown query");
-	check(gui_desktop_shell_set_launcher_query(&test_shell,"")==0&&
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER,0}
+	)==0&&!test_shell.launcher_open&&!test_shell.launcher_query_length&&
 		test_shell.launcher_match_count==4&&test_shell.launcher_selection==0,
-		"clearing launcher search restores every application");
+		"closing the launcher clears search and restores every application");
+	check(gui_desktop_shell_activate(
+		&test_shell,(gui_desktop_shell_hit){GUI_DESKTOP_SHELL_HIT_LAUNCHER,0}
+	)==0&&test_shell.launcher_open&&!test_shell.launcher_query_length,
+		"reopening the launcher starts with an empty search");
 	for(size_t index=0;index<96;index++)
 		check(gui_desktop_shell_key(&test_shell,KEY_A,1)==0,
 			"launcher keyboard input grows search storage");
