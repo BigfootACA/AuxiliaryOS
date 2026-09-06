@@ -444,7 +444,8 @@ static int window_create_internal(
 		.z=z,
 		.opacity=config->opacity,
 		.visible=config->visible&&active,
-		.opaque=config->opacity==255&&!config->input_ignore,
+		.opaque=config->opacity==255&&!config->input_ignore&&
+			!window_surface_has_transparent_corners(config->border_width,config->format),
 		.overlay=config->input_ignore,
 	};
 	r=window_surface_create(win,config,&state);
@@ -791,7 +792,10 @@ int window_set_opacity(window*win,uint8_t opacity){
 		if(!r){
 			r=window_read_layer_state(win,&state);
 			if(!r){
-				bool opaque=opacity==255&&!win->input_ignore;
+				bool opaque=opacity==255&&!win->input_ignore&&
+					!window_surface_has_transparent_corners(
+						win->border_width,win->content.format
+					);
 				changed=state.opacity!=opacity||state.opaque!=opaque;
 				state.opacity=opacity;
 				state.opaque=opaque;

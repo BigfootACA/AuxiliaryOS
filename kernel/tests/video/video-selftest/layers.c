@@ -495,9 +495,10 @@ void test_window_borders(void){
 	uint64_t content_generation;
 	window_compositor*compositor=NULL;
 	window_desktop*first_desktop=NULL,*second_desktop=NULL;
-	window*first=NULL,*second=NULL;
+	window*first=NULL,*second=NULL,*rounded=NULL;
 	window_info info;
 	window_hit_info hit;
+	display_layer_info layer_info;
 	display_test_state test={
 		.modes={{
 			.id=0,
@@ -534,9 +535,23 @@ void test_window_borders(void){
 		.opacity=255,
 		.visible=true,
 	};
+	window_config rounded_config={
+		.id=303,
+		.x=0,
+		.y=0,
+		.width=6,
+		.height=6,
+		.border_width=1,
+		.format=FORMAT_BGRA8888,
+		.border_color=color_gen_argb(255,83,155,209),
+		.opacity=255,
+		.visible=true,
+	};
+	uint8_t rounded_upload[6*6*4];
 	area origin={{0,0},{1,1}};
 	area upload_pixel={{1,0},{2,1}};
 	area last={{2,1},{3,2}};
+	area rounded_full={{0,0},{6,6}};
 	check(
 		display_device_init(
 			&test.display,&dev,output,sizeof(output),test.modes,1,0
@@ -675,6 +690,39 @@ void test_window_borders(void){
 		window_destroy(first)==0,
 		"decorated windows and their desktops detach cleanly"
 	);
+	memset(rounded_upload,0xff,sizeof(rounded_upload));
+	check(
+		window_create(compositor,&rounded_config,&rounded)==0&&
+		window_upload(
+			rounded,rounded_upload,sizeof(rounded_upload),6U*4U,&rounded_full
+		)==0&&display_layer_get_info(rounded->layer,&layer_info)==0&&
+		!layer_info.state.opaque&&((uint8_t*)rounded->buffer)[7U*32U+3U]==0&&
+		((uint8_t*)rounded->buffer)[7U*32U+7U*4U+3U]==0&&
+		((uint8_t*)rounded->buffer)[7U*32U+3U*4U+3U]==255,
+		"alpha window borders clip their lower corners while preserving the rounded edge"
+	);
+	check(
+		rounded&&window_set_border(
+			rounded,1,color_gen_argb(255,68,192,120)
+		)==0&&((uint8_t*)rounded->buffer)[7U*32U+3U]==0&&
+		window_resize(rounded,7,6)==0&&
+		((uint8_t*)rounded->buffer)[7U*36U+3U]==0&&
+		((uint8_t*)rounded->buffer)[7U*36U+8U*4U+3U]==0,
+		"border recoloring and surface replacement retain transparent lower corners"
+	);
+	check(
+		rounded&&window_set_opacity(rounded,128)==0&&window_set_opacity(rounded,255)==0&&
+		display_layer_get_info(rounded->layer,&layer_info)==0&&
+		!layer_info.state.opaque&&window_set_border(
+			rounded,0,color_gen_argb(255,68,192,120)
+		)==0&&display_layer_get_info(rounded->layer,&layer_info)==0&&
+		layer_info.state.opaque,
+		"rounded surfaces keep per-pixel alpha until their border is removed"
+	);
+	if(rounded){
+		check(window_destroy(rounded)==0,"rounded window resources release cleanly");
+		rounded=NULL;
+	}
 	window_desktop_put(first_desktop);
 	display_put_screen(layer_screen);
 	check(

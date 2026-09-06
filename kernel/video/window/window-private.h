@@ -86,6 +86,7 @@ extern int window_hit_test_locked(
 );
 extern int window_surface_create(window*win,const window_config*config,const display_layer_state*state);
 extern int window_surface_destroy(window*win);
+extern bool window_surface_has_transparent_corners(size_t border,color_format format);
 extern int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
 	size_t stride,const area*dirty

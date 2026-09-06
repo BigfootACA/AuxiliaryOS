@@ -34,6 +34,26 @@ typedef struct window_surface_layout{
 	size_t bytes;
 }window_surface_layout;
 
+#define WINDOW_SURFACE_CORNER_RADIUS 7U
+
+static bool window_surface_format_has_alpha(color_format format){
+	switch(format){
+	case FORMAT_RGBA5551:case FORMAT_BGRA5551:
+	case FORMAT_ARGB1555:case FORMAT_ABGR1555:
+	case FORMAT_RGBA5658:case FORMAT_BGRA5658:
+	case FORMAT_ARGB8565:case FORMAT_ABGR8565:
+	case FORMAT_ARGB8888:case FORMAT_ABGR8888:
+	case FORMAT_BGRA8888:case FORMAT_RGBA8888:
+	case FORMAT_ARGB2101010:case FORMAT_ABGR2101010:
+	case FORMAT_RGBA1010102:case FORMAT_BGRA1010102:return true;
+	default:return false;
+	}
+}
+
+bool window_surface_has_transparent_corners(size_t border,color_format format){
+	return border&&window_surface_format_has_alpha(format);
+}
+
 static int window_surface_calculate(
 	size_t width,size_t height,size_t border,color_format format,
 	window_surface_layout*layout
@@ -91,6 +111,38 @@ static int window_surface_draw_border(
 	RET(0);
 }
 
+static int window_surface_round_bottom_corners(
+	void*buffer,const window_surface_layout*layout,size_t border,
+	color_format format
+){
+	uint8_t transparent[4];
+	size_t radius;
+	int64_t diameter,radius_squared;
+	if(!window_surface_has_transparent_corners(border,format))RET(0);
+	if(unlikely(!buffer||!layout||layout->bytes>sizeof(transparent)))RET(EINVAL);
+	radius=MIN((size_t)WINDOW_SURFACE_CORNER_RADIUS,MIN(layout->width/2U,layout->height/2U));
+	if(border<=SIZE_MAX/4U)radius=MIN(radius,border*4U);
+	if(!radius)RET(0);
+	CHKRET(color_gen_pixel(format,color_gen_argb(0,0,0,0),transparent));
+	diameter=(int64_t)radius*2;
+	radius_squared=diameter*diameter;
+	for(size_t distance=0;distance<radius;distance++){
+		size_t y=layout->height-1U-distance;
+		int64_t dy=(int64_t)distance*2+1-diameter;
+		uint8_t*row=(uint8_t*)buffer+y*layout->stride;
+		for(size_t x=0;x<radius;x++){
+			int64_t dx=(int64_t)x*2+1-diameter;
+			if(dx*dx+dy*dy<=radius_squared)continue;
+			memcpy(row+x*layout->bytes,transparent,layout->bytes);
+			memcpy(
+				row+(layout->width-1U-x)*layout->bytes,
+				transparent,layout->bytes
+			);
+		}
+	}
+	RET(0);
+}
+
 static int window_content_map_area(window*win,const area*source,area*frame){
 	area clipped;
 	if(unlikely(!win||!source||!frame))RET(EINVAL);
@@ -109,13 +161,21 @@ static int window_content_map_area(window*win,const area*source,area*frame){
 static int window_content_flush(screen*scr,const area*dirty){
 	int r;
 	area frame;
+	window_surface_layout layout;
 	display_layer*layer;
 	screen*layer_screen;
 	window*win=(window*)scr;
 	window_compositor*compositor=win?win->compositor:NULL;
 	if(unlikely(!win||&win->content!=scr||!dirty))RET(EINVAL);
 	if((r=window_begin_commit(compositor,win,&layer))!=0)return r;
-	if((r=window_content_map_area(win,dirty,&frame))==0){
+	r=window_surface_calculate(
+		win->content.width,win->content.height,win->border_width,
+		win->content.format,&layout
+	);
+	if(!r)r=window_surface_round_bottom_corners(
+		win->buffer,&layout,win->border_width,win->content.format
+	);
+	if(!r&&(r=window_content_map_area(win,dirty,&frame))==0){
 		layer_screen=display_layer_get_screen(layer);
 		if(!layer_screen)r=ENODEV;
 		else{
@@ -137,6 +197,7 @@ int window_surface_create(window*win,const window_config*config,const display_la
 	if(unlikely(!(buffer=memalign(PAGE_SIZE,layout.allocation_size))))RET(ENOMEM);
 	memzero(buffer,layout.allocation_size);
 	if((r=window_surface_draw_border(buffer,&layout,config->border_width,config->format,config->border_color))!=0)goto fail;
+	if((r=window_surface_round_bottom_corners(buffer,&layout,config->border_width,config->format))!=0)goto fail;
 	r=screen_init(
 		&win->content,(uint8_t*)buffer+layout.content_offset,
 		layout.allocation_size-layout.content_offset,
@@ -194,6 +255,7 @@ int window_surface_upload(
 	size_t stride,const area*dirty
 ){
 	area clipped,frame;
+	window_surface_layout layout;
 	size_t bytes,row_bytes,source_offset,destination_offset;
 	uintn_t flags,layer_flags;
 	screen*layer_screen;
@@ -230,8 +292,14 @@ int window_surface_upload(
 		destination_offset=y*win->content.stride+clipped.s.x*bytes;
 		memcpy((uint8_t*)win->content.buffer+destination_offset,(const uint8_t*)buffer+source_offset,row_bytes);
 	}
+	if((r=window_surface_calculate(
+		win->content.width,win->content.height,win->border_width,
+		win->content.format,&layout
+	))==0)r=window_surface_round_bottom_corners(
+		win->buffer,&layout,win->border_width,win->content.format
+	);
 	flags=spinlock_lock_irqsave(&win->content.lock);
-	r=screen_mark_dirty_locked(&win->content,&clipped);
+	if(!r)r=screen_mark_dirty_locked(&win->content,&clipped);
 	win->content.changing=false;
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	out_layer:
@@ -241,14 +309,6 @@ int window_surface_upload(
 	spinlock_unlock_irqrestore(&layer_screen->lock,layer_flags);
 	display_put_screen(layer_screen);
 	return r;
-}
-
-static bool window_surface_format_has_alpha(color_format format){
-	switch(format){
-	case FORMAT_RGB565:case FORMAT_BGR565:
-	case FORMAT_RGB888:case FORMAT_BGR888:return false;
-	default:return true;
-	}
 }
 
 int window_surface_snapshot(
@@ -353,6 +413,9 @@ static int window_surface_replace_locked(
 	size_t copy_width,copy_height;
 	uintn_t flags;
 	window_surface_layout layout;
+	display_layer_info layer_info;
+	display_layer_state layer_state,old_layer_state;
+	bool layer_state_changed=false;
 	if((r=window_surface_calculate(
 		width,height,border,win->content.format,&layout
 	))!=0)return r;
@@ -375,12 +438,27 @@ static int window_surface_replace_locked(
 			(const uint8_t*)win->content.buffer+y*win->content.stride,
 			copy_width
 		);
+	if((r=window_surface_round_bottom_corners(
+		buffer,&layout,border,win->content.format
+	))!=0)goto restore;
+	if((r=display_layer_get_info(win->layer,&layer_info))!=0)goto restore;
+	old_layer_state=layer_info.state;
+	layer_state=old_layer_state;
+	layer_state.opaque=layer_state.opacity==255&&!win->input_ignore&&
+		!window_surface_has_transparent_corners(border,win->content.format);
+	if(layer_state.opaque!=old_layer_state.opaque){
+		if((r=display_layer_set_state(win->layer,&layer_state))!=0)goto restore;
+		layer_state_changed=true;
+	}
 	r=display_layer_set_surface(
 		win->layer,buffer,layout.allocation_size,
 		layout.width,layout.height,
 		layout.stride,win->content.format,false
 	);
-	if(r)goto restore;
+	if(r){
+		if(layer_state_changed)(void)display_layer_set_state(win->layer,&old_layer_state);
+		goto restore;
+	}
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	old_buffer=win->buffer;
 	win->buffer=buffer;
@@ -441,6 +519,9 @@ static int window_surface_recolor_locked(window*win,color border_color){
 	r=window_surface_draw_border(
 		win->buffer,&layout,win->border_width,
 		win->content.format,border_color
+	);
+	if(!r)r=window_surface_round_bottom_corners(
+		win->buffer,&layout,win->border_width,win->content.format
 	);
 	flags=spinlock_lock_irqsave(&win->content.lock);
 	if(!r)win->border_color=border_color;
