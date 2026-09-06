@@ -14,6 +14,11 @@
 #include<time.h>
 #include<unistd.h>
 
+#define WM_CHROME_BUTTON_WIDTH 28U
+#define WM_CHROME_BUTTON_HEIGHT 26U
+#define WM_CHROME_BUTTON_STEP 30
+#define WM_CHROME_TITLE_RESERVE 104U
+
 static uint64_t wm_now_ms(void);
 static void wm_sleep_ms(int milliseconds);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
@@ -441,16 +446,19 @@ void wm_update_chrome_layout(wm_frame*frame){
 	if(!(frame_w=wm_frame_outer_width(frame)))return;
 	bar=frame->title_label?lv_obj_get_parent(frame->title_label):NULL;
 	if(bar)lv_obj_set_width(bar,(int32_t)frame_w);
-	title_w=frame_w>88U?frame_w-88U:8U;
+	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
+		frame_w-WM_CHROME_TITLE_RESERVE:8U;
 	if(frame->title_label)aux_lv_label_setup_ttf(
-		frame->title_label,aux_lv_font_small(),(int32_t)title_w,
+		frame->title_label,aux_lv_font_normal(),(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
 	);
-	if(frame->minimize_btn)lv_obj_align(frame->minimize_btn,LV_ALIGN_RIGHT_MID,-52,0);
-	if(frame->maximize_btn)lv_obj_align(frame->maximize_btn,LV_ALIGN_RIGHT_MID,-26,0);
+	if(frame->minimize_btn)
+		lv_obj_align(frame->minimize_btn,LV_ALIGN_RIGHT_MID,-WM_CHROME_BUTTON_STEP*2,0);
+	if(frame->maximize_btn)
+		lv_obj_align(frame->maximize_btn,LV_ALIGN_RIGHT_MID,-WM_CHROME_BUTTON_STEP,0);
 	if(frame->close_btn)lv_obj_align(frame->close_btn,LV_ALIGN_RIGHT_MID,0,0);
 	if(frame->maximize_label)aux_lv_label_setup_ttf(
-		frame->maximize_label,aux_lv_font_small(),24,
+		frame->maximize_label,aux_lv_font_normal(),WM_CHROME_BUTTON_WIDTH,
 		frame->maximized?LV_SYMBOL_COPY:LV_SYMBOL_STOP
 	);
 	/* Chrome is refreshed explicitly after batched geometry changes. */
@@ -476,7 +484,10 @@ static lv_obj_t*wm_create_chrome_button(
 	if(!bar||!frame||!symbol||!clicked)return NULL;
 	button=lv_button_create(bar);
 	if(!button)return NULL;
-	lv_obj_set_size(button,24,20);
+	lv_obj_set_size(
+		button,(int32_t)WM_CHROME_BUTTON_WIDTH,
+		(int32_t)WM_CHROME_BUTTON_HEIGHT
+	);
 	lv_obj_set_style_pad_all(button,0,0);
 	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
 	lv_obj_set_style_bg_color(button,hovered,LV_STATE_HOVERED);
@@ -486,7 +497,7 @@ static lv_obj_t*wm_create_chrome_button(
 	lv_obj_set_style_text_color(button,lv_color_hex(0xdde2e8),0);
 	lv_obj_set_style_text_color(button,lv_color_white(),LV_STATE_HOVERED);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,4,0);
+	lv_obj_set_style_radius(button,5,0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_outline_color(button,lv_color_hex(0x69afe0),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_width(button,1,LV_STATE_FOCUS_KEY);
@@ -503,7 +514,9 @@ static lv_obj_t*wm_create_chrome_button(
 		lv_obj_delete(button);
 		return NULL;
 	}
-	aux_lv_label_setup_ttf(label,aux_lv_font_small(),24,symbol);
+	aux_lv_label_setup_ttf(
+		label,aux_lv_font_normal(),(int32_t)WM_CHROME_BUTTON_WIDTH,symbol
+	);
 	lv_obj_center(label);
 	if(label_result)*label_result=label;
 	return button;
@@ -520,7 +533,8 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
 	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
-	title_w=frame_w>88U?frame_w-88U:8U;
+	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
+		frame_w-WM_CHROME_TITLE_RESERVE:8U;
 	bar=lv_obj_create(screen);
 	lv_obj_set_size(bar,(int32_t)frame_w,(int32_t)WM_TITLEBAR_HEIGHT);
 	lv_obj_align(bar,LV_ALIGN_TOP_LEFT,0,0);
@@ -532,9 +546,10 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 		bar,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
 	);
 	lv_obj_set_style_border_width(bar,1,0);
-	lv_obj_set_style_radius(bar,5,0);
+	lv_obj_set_style_radius(bar,7,0);
 	lv_obj_set_style_shadow_width(bar,0,0);
-	lv_obj_set_style_pad_all(bar,4,0);
+	lv_obj_set_style_pad_all(bar,3,0);
+	lv_obj_set_style_pad_left(bar,8,0);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSING,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_RELEASED,frame);
@@ -544,15 +559,17 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
 	lv_obj_set_style_text_color(label,lv_color_hex(0xf2f4f7),0);
 	aux_lv_label_setup_ttf(
-		label,aux_lv_font_small(),(int32_t)title_w,
+		label,aux_lv_font_normal(),(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
 	);
 	minimize_btn=wm_create_chrome_button(
-		bar,frame,LV_SYMBOL_MINUS,-52,wm_minimize_clicked,false,NULL
+		bar,frame,LV_SYMBOL_MINUS,-WM_CHROME_BUTTON_STEP*2,
+		wm_minimize_clicked,false,NULL
 	);
 	maximize_label=NULL;
 	maximize_btn=wm_create_chrome_button(
-		bar,frame,LV_SYMBOL_STOP,-26,wm_maximize_clicked,false,&maximize_label
+		bar,frame,LV_SYMBOL_STOP,-WM_CHROME_BUTTON_STEP,
+		wm_maximize_clicked,false,&maximize_label
 	);
 	close_btn=wm_create_chrome_button(
 		bar,frame,LV_SYMBOL_CLOSE,0,wm_close_clicked,true,NULL
