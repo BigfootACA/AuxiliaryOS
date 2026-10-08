@@ -11,6 +11,7 @@ include $(TOPDIR)/kernel/exec/Makefile
 include $(TOPDIR)/kernel/mm/Makefile
 include $(TOPDIR)/kernel/tests/Makefile
 include $(TOPDIR)/kernel/uefi/Makefile
+include $(TOPDIR)/kernel/firmware/tables/Makefile
 
 kernel-ldflags := $(LDFLAGS) \
 	-shared -static \

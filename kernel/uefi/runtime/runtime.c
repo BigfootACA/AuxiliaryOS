@@ -12,6 +12,7 @@
 #include<efi/efi_string.h>
 #include<kernel/log.h>
 #include<kernel/efi-rt.h>
+#include<kernel/firmware/table.h>
 #include<kernel/memory.h>
 #include<kernel/driver.h>
 #include<kernel/video/color.h>
@@ -62,6 +63,7 @@ static int efifb_initialize(void){
 void efi_runtime_init(void){
 	memzero(&efi_rt,sizeof(efi_rt));
 	efi_runtime_fill_fdt();
+	firmware_tables_preserve_boot();
 	if(!efi_rt.st)return;
 	efi_show_ver();
 	efifb_initialize();
