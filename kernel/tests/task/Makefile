@@ -1,3 +1,5 @@
 include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o

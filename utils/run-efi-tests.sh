@@ -58,14 +58,18 @@ run_case(){
 	grep -aq 'Powering off' "$log"
 	grep -aEq 'exec self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'PE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI domain self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
-	grep -aE '(exec|PE) self test done:' "$log"
+	grep -aE '(exec|PE|pinned memory|EFI domain) self test done:' "$log"
 }
 
-run_case foundation-smp1 1 'loglevel=6 driver_selftest=exec,pe kernel_only_test'
-run_case foundation-smp4 4 'loglevel=6 driver_selftest=exec,pe kernel_only_test'
+run_case foundation-smp1 1 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain kernel_only_test'
+run_case foundation-smp4 4 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain mm_selftest kernel_only_test'
+grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"
+echo 'PASS: native memory management regression'
 if [ "${SKIP_USERSPACE:-0}" != 1 ];then
-	run_case elf-userspace 4 'loglevel=6 driver_selftest=exec,pe poweroff_after_test'
+	run_case elf-userspace 4 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain poweroff_after_test'
 	grep -aEq 'ktest: [1-9][0-9]* passed, 0 failed' "$LOGDIR/elf-userspace.log"
 	echo 'PASS: native ELF userspace syscall and exec regression'
 fi
