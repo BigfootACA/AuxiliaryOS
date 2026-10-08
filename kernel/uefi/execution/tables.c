@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"execution-private.h"
+
+static void table_header(efi_table_header*header,uint64_t signature,size_t size){
+	header->sign=signature;
+	header->revision=EFI_TARGET_REVISION;
+	header->header_size=size;
+	header->crc32=0;
+	header->crc32=crc32(header,size);
+}
+
+int efi_execution_tables_create(efi_domain*domain){
+	efi_execution_tables*tables;
+	uint32_t*stubs;
+	uintn_t data=0,code=0;
+	efi_status status;
+	int r=0;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state!=EFI_DOMAIN_LIVE){
+		r=ECANCELED;
+		goto done;
+	}
+	if(domain->tables)goto done;
+	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,1,EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&data);
+	if(status!=EFI_SUCCESS){
+		r=ENOMEM;
+		goto done;
+	}
+	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_code,1,EFI_ALLOCATION_OWNED,VM_READ|VM_EXEC,&code);
+	if(status!=EFI_SUCCESS){
+		r=ENOMEM;
+		goto done;
+	}
+	tables=(void*)mm_phys_to_virt(data);
+	stubs=(void*)mm_phys_to_virt(code);
+	_Static_assert(sizeof(*tables)<=PAGE_SIZE,"EFI service table backing size");
+	_Static_assert(EFI_SVC_COUNT*EFI_STUB_SIZE<=PAGE_SIZE,"EFI stub backing size");
+	for(unsigned i=0;i<EFI_SVC_COUNT;i++){
+		stubs[i*4]=0xD2800008U|(i<<5); /* movz x8, #service */
+		stubs[i*4+1]=0xD4000001U|(EFI_SVC_IMMEDIATE<<5);
+		stubs[i*4+2]=0xD65F03C0U; /* ret */
+		stubs[i*4+3]=0xD503201FU; /* nop */
+	}
+	uintn_t*slots=(void*)((uint8_t*)&tables->boot+sizeof(efi_table_header));
+	for(unsigned i=0;i<(sizeof(tables->boot)-sizeof(efi_table_header))/sizeof(uintn_t);i++)slots[i]=code+i*EFI_STUB_SIZE;
+	tables->boot.reserved=NULL;
+	slots=(void*)((uint8_t*)&tables->runtime+sizeof(efi_table_header));
+	for(unsigned i=0;i<(sizeof(tables->runtime)-sizeof(efi_table_header))/sizeof(uintn_t);i++)slots[i]=code+(EFI_SVC_RS_BASE+i)*EFI_STUB_SIZE;
+	for(unsigned output=0;output<2;output++){
+		slots=(void*)&tables->output[output];
+		for(unsigned i=0;i<9;i++)slots[i]=code+(EFI_SVC_TEXT_BASE+i)*EFI_STUB_SIZE;
+		tables->output[output].mode=(void*)(data+offsetof(efi_execution_tables,mode)+output*sizeof(tables->mode[0]));
+		tables->mode[output].max_mode=1;
+		tables->mode[output].attribute.num=EFI_LIGHTGRAY;
+		tables->mode[output].cursor_visible=true;
+	}
+	const char16 vendor[]=L"AuxiliaryOS";
+	memcpy(tables->vendor,vendor,sizeof(vendor));
+	tables->system.firmware_vendor=(void*)(data+offsetof(efi_execution_tables,vendor));
+	tables->system.firmware_revision=1;
+	tables->system.boot_services=(void*)(data+offsetof(efi_execution_tables,boot));
+	tables->system.runtime_services=(void*)(data+offsetof(efi_execution_tables,runtime));
+	tables->system.con_stdout=(void*)(data+offsetof(efi_execution_tables,output));
+	tables->system.con_stderr=tables->system.con_stdout+1;
+	tables->system.con_stdout_handle=(efi_handle)tables->system.con_stdout;
+	tables->system.con_stderr_handle=(efi_handle)tables->system.con_stderr;
+	table_header(&tables->boot.header,EFI_BOOT_SERVICES_SIGNATURE,sizeof(tables->boot));
+	table_header(&tables->runtime.header,EFI_RUNTIME_SERVICES_SIGNATURE,sizeof(tables->runtime));
+	table_header(&tables->system.header,EFI_SYSTEM_TABLE_SIGNATURE,sizeof(tables->system));
+	cache_inv_ins(stubs,PAGE_SIZE);
+	domain->stubs=code;
+	domain->tables=data;
+done:
+	mutex_unlock(&domain->lock);
+	if(r){
+		if(code)efi_domain_free_owned(domain,code,1);
+		if(data)efi_domain_free_owned(domain,data,1);
+	}
+	return r;
+}
