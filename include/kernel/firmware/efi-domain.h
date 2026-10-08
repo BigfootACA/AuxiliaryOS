@@ -48,6 +48,7 @@ extern efi_status efi_domain_allocate_pool(efi_domain*domain,efi_memory_type typ
 extern efi_status efi_domain_free_pool(efi_domain*domain,uintn_t address);
 extern efi_status efi_domain_allocate_owned(efi_domain*domain,efi_memory_type type,size_t pages,uint32_t prot,uintn_t*address);
 extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages);
+extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot);
 /* Pool-only overlay for the future physical-map exporter, not GetMemoryMap. */
 extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
 

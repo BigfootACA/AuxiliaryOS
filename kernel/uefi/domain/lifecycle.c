@@ -47,6 +47,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->id=is_default?1:next_id++;
 	domain->generation=is_default?++default_generation:1;
 	list_obj_add(&domains,&domain->registry);
+	domain->registered=true;
 	efi_domain_ref(domain);
 	spinlock_unlock(&registry_lock);
 	return domain;
@@ -101,8 +102,12 @@ int efi_domain_destroy(efi_domain*domain){
 	bool removed=false;
 	if(!domain)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(domain->state==EFI_DOMAIN_DEAD){
 		r=EALREADY;
+		goto done;
+	}
+	if(domain->active){
+		r=EBUSY;
 		goto done;
 	}
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
@@ -116,14 +121,34 @@ int efi_domain_destroy(efi_domain*domain){
 	domain->free_pages=domain->pages;
 	domain->memory_generation++;
 	spinlock_lock(&registry_lock);
-	list_obj_strip(&domains,&domain->registry);
+	if(domain->registered){
+		list_obj_strip(&domains,&domain->registry);
+		domain->registered=false;
+		removed=true;
+	}
 	spinlock_unlock(&registry_lock);
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DEAD,__ATOMIC_RELEASE);
-	removed=true;
 done:
 	mutex_unlock(&domain->lock);
 	if(removed)efi_domain_unref(domain);
 	return r;
+}
+
+void efi_domain_begin_abort(efi_domain*domain){
+	bool removed=false;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state==EFI_DOMAIN_LIVE){
+		__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
+		spinlock_lock(&registry_lock);
+		if(domain->registered){
+			list_obj_strip(&domains,&domain->registry);
+			domain->registered=false;
+			removed=true;
+		}
+		spinlock_unlock(&registry_lock);
+	}
+	mutex_unlock(&domain->lock);
+	if(removed)efi_domain_unref(domain);
 }
 
 int efi_domain_query(efi_domain*domain,efi_domain_info*info){

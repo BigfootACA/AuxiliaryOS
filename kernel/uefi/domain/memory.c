@@ -158,3 +158,36 @@ done:
 	mutex_unlock(&domain->lock);
 	return status;
 }
+
+efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
+	efi_status status=EFI_SUCCESS;
+	uintn_t base;
+	size_t first;
+	if(!domain||!pages||address%PAGE_SIZE||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	base=mm_pinned_phys(domain->memory);
+	if(domain->state!=EFI_DOMAIN_LIVE){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	if(address<base||(first=(address-base)/PAGE_SIZE)>=domain->pages||pages>domain->pages-first){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=EFI_ALLOCATION_OWNED){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	for(size_t i=0;i<pages;i++){
+		if(mm_protect_area(domain->mm,address+i*PAGE_SIZE,PAGE_SIZE,prot)){
+			status=EFI_OUT_OF_RESOURCES;
+			break;
+		}
+		domain->records[first+i].type=type;
+		domain->records[first+i].prot=prot;
+		domain->memory_generation++;
+	}
+done:
+	mutex_unlock(&domain->lock);
+	return status;
+}

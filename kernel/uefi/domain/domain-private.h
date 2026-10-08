@@ -46,9 +46,15 @@ struct efi_domain{
 	size_t pages;
 	size_t free_pages;
 	uint64_t memory_generation;
+	list*images;
+	size_t active;
+	bool registered;
+	uintn_t tables;
+	uintn_t stubs;
 };
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
+extern void efi_domain_begin_abort(efi_domain*domain);
 extern uint32_t efi_allocation_prot(efi_memory_type type);
 extern efi_status efi_allocate_locked(
 	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,
