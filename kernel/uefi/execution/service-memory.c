@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"execution-private.h"
+
+static bool output_pointer(mm_struct*mm,uintn_t address,uintn_t*old){
+	return !mm_copy_from_user(mm,old,address,sizeof(*old))&&!mm_copy_to_user(mm,address,old,sizeof(*old));
+}
+
+efi_status efi_service_memory(efi_execution*image,unsigned service,const uint64_t*args){
+	efi_status status;
+	uintn_t address=0,output;
+	mm_struct*mm=image->domain->mm;
+	if(service==2||service==5){
+		output=service==2?args[3]:args[2];
+		if(!output_pointer(mm,output,&address))return EFI_INVALID_PARAMETER;
+		if(service==2){
+			if(args[0]>=allocate_max||args[1]>UINT32_MAX)return EFI_INVALID_PARAMETER;
+			status=efi_domain_allocate_pages(image->domain,args[0],args[1],args[2],&address);
+		}else{
+			if(args[0]>UINT32_MAX)return EFI_INVALID_PARAMETER;
+			status=efi_domain_allocate_pool(image->domain,args[0],args[1],&address);
+		}
+		if(status!=EFI_SUCCESS)return status;
+		if(mm_copy_to_user(mm,output,&address,sizeof(address))){
+			if(service==2)efi_domain_free_pages(image->domain,address,args[2]);
+			else efi_domain_free_pool(image->domain,address);
+			return EFI_INVALID_PARAMETER;
+		}
+		return EFI_SUCCESS;
+	}
+	if(service==3)return efi_domain_free_pages(image->domain,args[0],args[1]);
+	if(service==6)return efi_domain_free_pool(image->domain,args[0]);
+	if(service==40){
+		uint8_t buffer[256];
+		uint32_t crc=0;
+		if(args[1]>mm_pinned_size(image->domain->memory))return EFI_INVALID_PARAMETER;
+		for(size_t at=0;at<args[1];){
+			size_t size=MIN(sizeof(buffer),args[1]-at);
+			if(args[0]>UINTN_MAX-at||mm_copy_from_user(mm,buffer,args[0]+at,size))return EFI_INVALID_PARAMETER;
+			crc=crc32_update(crc,buffer,size);
+			at+=size;
+		}
+		return mm_copy_to_user(mm,args[2],&crc,sizeof(crc))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
+	}
+	if(service==41||service==42){
+		uint8_t buffer[256];
+		size_t length=service==41?args[2]:args[1];
+		bool backward=service==41&&args[0]>args[1]&&args[0]-args[1]<length;
+		if(length>mm_pinned_size(image->domain->memory))goto bad_memory;
+		for(size_t done=0;done<length;){
+			size_t size=MIN(sizeof(buffer),length-done);
+			size_t at=backward?length-done-size:done;
+			if(service==42)memset(buffer,args[2],size);
+			else if(args[1]>UINTN_MAX-at||mm_copy_from_user(mm,buffer,args[1]+at,size))goto bad_memory;
+			if(args[0]>UINTN_MAX-at||mm_copy_to_user(mm,args[0]+at,buffer,size))goto bad_memory;
+			done+=size;
+		}
+		return EFI_SUCCESS;
+	}
+	return EFI_UNSUPPORTED;
+bad_memory:
+	efi_execution_abort(image,0,"invalid pointer in a void memory service");
+	task_exit_signal(SIGSEGV);
+}
