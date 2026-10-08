@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-execution-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<context.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/vma.h>
+#include<kernel/firmware/efi-domain.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static void execute(const char*path,int wanted_code,uint64_t wanted_status){
+	task*child=user_task_create("efi-test",path),*pin;
+	int code=-1;
+	check(child!=NULL,"create an EFI user task through the common exec entry");
+	if(!child)return;
+	pin=task_get(child);
+	if(task_start(child)){
+		check(false,"start an EFI user task");
+		task_free(child);
+		task_put(pin);
+		return;
+	}
+	check(!task_join(child,&code)&&code==wanted_code,"EFI execution produces the expected process exit code");
+	check(pin->image_status==wanted_status,"preserve the complete 64-bit EFI return status");
+	task_put(pin);
+}
+
+static void execute_from_shell(void){
+	char*argv[]={"/bin/sh","-c","/efi/HelloWorld.efi && /efi/probe.efi",NULL};
+	char*envp[]={"PATH=/bin","TERM=linux",NULL};
+	task*child=user_task_create_args("efi-shell","/bin/sh",argv,envp);
+	int code=-1;
+	check(child!=NULL,"create an ELF shell for native EFI execve");
+	if(!child)return;
+	if(task_start(child)){
+		check(false,"start the ELF shell for native EFI execve");
+		task_free(child);
+		return;
+	}
+	check(!task_join(child,&code)&&code==0,"the userspace shell directly executes native EFI applications");
+}
+
+static int efi_execution_selftest(void){
+	efi_domain*domain,*replacement;
+	efi_domain_info before={0},after={0};
+	task*held=NULL;
+	passed=failed=0;
+	file*fixture=NULL;
+	if(file_open(NULL,&fixture,"/efi/probe.efi",FILE_ROX)!=0)return ENODEV;
+	file_unref(fixture);
+	domain=efi_domain_default_get();
+	if(!domain)return ENOMEM;
+	execute("/efi/probe.efi",0,EFI_SUCCESS);
+	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);
+	execute_from_shell();
+	check(!efi_domain_query(domain,&before),"query the populated default Runtime");
+	for(unsigned i=0;i<3;i++)execute("/efi/probe.efi",0,EFI_SUCCESS);
+	execute("/efi/error.efi",1,EFI_OUT_OF_RESOURCES);
+	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"normal image return releases code, metadata and private stacks");
+	held=user_task_create("efi-held","/efi/hold.efi");
+	if(held&&task_start(held)){
+		task_free(held);
+		held=NULL;
+	}
+	check(held!=NULL,"start a second live image in the Runtime");
+	if(held){
+		bool attached=false;
+		uint64_t deadline=timer_read_milliseconds()+2000;
+		do{
+			sched_lock_acquire();
+			attached=held->exec_binding!=NULL;
+			sched_lock_release();
+			if(attached)break;
+			task_msleep(1);
+		}while(timer_read_milliseconds()<deadline);
+		check(attached,"the second image entered its EFI execution binding");
+		mm_struct*mm=efi_domain_mm_get(domain);
+		check(mm&&held->mm==mm,"concurrent EFI applications share the Runtime page table");
+		mm_unref(mm);
+		check(efi_domain_destroy(domain)==EBUSY,"an active execution prevents unsafe Runtime destruction");
+	}
+	execute("/efi/fault.efi",128+11,0);
+	if(held){
+		int code=-1;
+		check(!task_join(held,&code)&&code==128+9,"an image fault terminates every live member of the Runtime");
+	}
+	check(!efi_domain_query(domain,&after)&&after.state==EFI_DOMAIN_DEAD,"an unrecoverable image fault terminates its Runtime");
+	replacement=efi_domain_default_get();
+	check(replacement&&replacement!=domain,"rebuild the default Runtime after an EFI fault");
+	if(replacement){
+		check(!efi_domain_query(replacement,&after)&&after.generation==before.generation+1,"fault reconstruction advances the default generation");
+		execute("/efi/probe.efi",0,EFI_SUCCESS);
+		efi_domain_unref(replacement);
+	}
+	efi_domain_unref(domain);
+	log_info("EFI execution self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_execution,"efi-execution","native EFI execution self test",efi_execution_selftest,SELFTEST_ALLOW_ENODEV);

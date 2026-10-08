@@ -21,3 +21,4 @@ $(O)/utils/print-folder: $(TOPDIR)/utils/print-folder.c
 print-folder: $(O)/utils/print-folder
 
 utils: dump-log gen-symtab print-folder
+include $(TOPDIR)/utils/efi-fixtures/Makefile
