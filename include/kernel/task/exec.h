@@ -49,6 +49,8 @@ struct exec_request{
 	const char*path;
 	char*const*argv;
 	char*const*envp;
+	const char*format;
+	void*context;
 };
 
 struct exec_loader_handler{
@@ -80,6 +82,12 @@ extern exec_loader*exec_loader_new_file(file*f);
 extern int exec_loader_load_file(exec_loader*ld,file*f);
 extern int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_image*image);
 extern int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image);
+extern int exec_image_prepare_request(const exec_request*request,exec_image*image);
+extern struct task*user_task_create_format_args(
+	const char*name,const char*path,char*const argv[],char*const envp[],
+	const char*format,void*context,void(*release_context)(void*)
+);
+extern int user_task_discard(struct task*task);
 extern void exec_image_discard(exec_image*image);
 extern int exec_task_adopt(struct task*owner,exec_image*image);
 extern void exec_task_release(struct task*owner);

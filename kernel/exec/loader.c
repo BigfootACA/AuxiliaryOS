@@ -123,7 +123,17 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	exec_loader*loader;
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
-	loader=exec_loader_new_file(f);
+	if(request->format){
+		loader=exec_loader_new(request->format);
+		if(loader){
+			r=loader->hand->probe?loader->hand->probe(f):ENOEXEC;
+			if(!r)r=exec_loader_load_file(loader,f);
+			if(r){
+				exec_loader_unref(loader);
+				RET(r);
+			}
+		}
+	}else loader=exec_loader_new_file(f);
 	if(unlikely(!loader))RET(errno?:ENOEXEC);
 	if(!loader->hand->prepare)r=ENOEXEC;
 	else r=loader->hand->prepare(loader,request,image);
@@ -136,13 +146,19 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 }
 
 int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_image*image){
+	exec_request request={.path=path,.argv=argv,.envp=envp};
+	return exec_image_prepare_request(&request,image);
+}
+
+int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	int r;
 	file*f;
-	exec_request request={.path=path,.argv=argv,.envp=envp};
-	if(unlikely(!path||!*path||!image))RET(EINVAL);
+	if(unlikely(!request||!request->path||!*request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
-	CHKRET(file_open(NULL,&f,path,FILE_ROX));
-	r=exec_image_prepare_file(f,&request,image);
+	task*current=task_current();
+	file*parent=request->path[0]!='/'&&current?current->cwd:NULL;
+	CHKRET(file_open(parent,&f,request->path,FILE_ROX));
+	r=exec_image_prepare_file(f,request,image);
 	file_unref(f);
 	if(r!=0)RET(r);
 	return 0;

@@ -36,6 +36,31 @@ void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason){
 	}
 }
 
+int efi_domain_terminate(efi_domain*domain){
+	if(!domain)return EINVAL;
+	efi_domain_begin_abort(domain);
+	for(;;){
+		task*target=NULL;
+		list*l;
+		mutex_lock_uninterruptible(&domain->lock);
+		if((l=list_first(domain->images)))do{
+			container_val(image,l,efi_execution,node);
+			if(image->terminating||!image->owner)continue;
+			image->terminating=true;
+			target=task_get(image->owner);
+			break;
+		}while((l=list_next(l)));
+		bool empty=!domain->active;
+		mutex_unlock(&domain->lock);
+		if(!target){
+			if(empty)(void)efi_domain_destroy(domain);
+			return 0;
+		}
+		signal_send(target,SIGKILL,SI_KERNEL,0);
+		task_put(target);
+	}
+}
+
 static int attach(exec_binding*binding,task*owner){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_domain*domain=image->domain;
@@ -60,6 +85,7 @@ static void release(exec_binding*binding,task*owner){
 		return;
 	}
 	if(owner&&!image->returned)efi_execution_abort(image,owner->user_entry,"execution terminated");
+	if(image->metadata)efi_protocol_remove_handle(domain,image->metadata);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(image->registered)list_obj_strip(&domain->images,&image->node);
 	if(image->owner){
@@ -70,6 +96,7 @@ static void release(exec_binding*binding,task*owner){
 	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active;
 	mutex_unlock(&domain->lock);
 	if(image->metadata)efi_domain_free_owned(domain,image->metadata,1);
+	if(image->details)efi_domain_free_owned(domain,image->details,image->detail_pages);
 	if(image->stack)efi_domain_free_owned(domain,image->stack,EFI_IMAGE_STACK_PAGES);
 	if(image->allocation)efi_domain_free_owned(domain,image->allocation,image->pages);
 	if(dead)efi_domain_destroy(domain);

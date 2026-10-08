@@ -53,7 +53,12 @@ int user_task_entry(void*arg){
 		user_start_info_free(info);
 		return -EINVAL;
 	}
-	if(unlikely((r=exec_image_prepare(info->path,info->argv,info->envp,&image))!=0)){
+	if(info->cwd){
+		t->cwd=info->cwd;
+		info->cwd=NULL;
+	}
+	exec_request request={.path=info->path,.argv=info->argv,.envp=info->envp,.format=info->format,.context=info->context};
+	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0)){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;
 	}
@@ -86,12 +91,20 @@ int user_task_entry(void*arg){
 		log_error("cannot create a descriptor table: %s",strerr);
 		goto fail;
 	}
-	if(unlikely((r=fd_open_std())!=0))log_warn("cannot open the standard streams: %s",strerror(r));
-	if(unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
+	if(info->inherit_stdio){
+		for(size_t i=0;i<ARRAY_SIZE(info->stdio);i++)if(info->stdio[i]){
+			if((r=fd_install_at(i,info->stdio[i],0))<0){
+				r=-r;
+				goto fail;
+			}
+			info->stdio[i]=NULL;
+		}
+	}else if(unlikely((r=fd_open_std())!=0))log_warn("cannot open the standard streams: %s",strerror(r));
+	if(!t->cwd&&unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
 		log_error("cannot open the working directory: %s",strerror(r));
 		goto fail;
 	}
-	t->cwd=root;
+	if(!t->cwd)t->cwd=root;
 	t->signals=signal_state_new();
 	if(unlikely(!t->signals)){
 		r=SETERR(ENOMEM);
@@ -117,6 +130,7 @@ int user_task_entry(void*arg){
 	image_context(&context,&image);
 	arch_user_return(&context);
 fail:
+	if(t)t->exec_error=r;
 	free(task_cmdline);
 	if(t&&t->mm==mm)t->mm=NULL;
 	exec_image_discard(&image);

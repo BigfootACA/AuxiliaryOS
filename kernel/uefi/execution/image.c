@@ -45,12 +45,12 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	efi_loaded_image_protocol*loaded;
 	size_t file_size;
 	int r;
-	(void)request;
 	if(!(image=zalloc(sizeof(*image))))return ENOMEM;
 	image->binding.ops=&efi_execution_ops;
 	result->binding=&image->binding;
 	image->tpl=TPL_APPLICATION;
-	if(!(image->domain=efi_domain_default_get()))return errno?:ENOMEM;
+	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
+	if(!image->domain)return errno?:ENOMEM;
 	if((r=efi_execution_tables_create(image->domain)))return r;
 	result->mm=efi_domain_mm_get(image->domain);
 	if(!result->mm)return ECANCELED;
@@ -85,6 +85,32 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	loaded->image_code_type=efi_loader_code;
 	loaded->image_data_type=efi_loader_data;
 	loaded->unload=(void*)efi_stub_address(image->domain,25);
+	void*path=NULL;
+	char image_path[FILE_PATH_MAX];
+	char16*options=NULL;
+	size_t path_size=0,options_size=0;
+	if(!file_get_path(loader->file,image_path,sizeof(image_path)))return ENAMETOOLONG;
+	if((r=efi_path_file(image_path,image->base,pe->size,&path,&path_size)))return r;
+	r=efi_load_options(request->argv,&options,&options_size);
+	if(!r){
+		image->detail_pages=round_up(path_size+options_size,PAGE_SIZE)/PAGE_SIZE;
+		if(efi_domain_allocate_owned(image->domain,efi_loader_data,image->detail_pages,VM_READ|VM_WRITE,&image->details)!=EFI_SUCCESS)r=ENOMEM;
+	}
+	if(!r){
+		memcpy((void*)mm_phys_to_virt(image->details),path,path_size);
+		loaded->file_path=(void*)image->details;
+		if(options_size){
+			memcpy((void*)mm_phys_to_virt(image->details+path_size),options,options_size);
+			loaded->load_options=(void*)(image->details+path_size);
+			loaded->load_options_size=options_size;
+		}
+	}
+	free(path),free(options);
+	if(r)return r;
+	uintn_t handle=image->metadata;
+	if(efi_protocol_install(image->domain,&handle,&gEfiLoadedImageProtocolGuid,image->metadata,false)!=EFI_SUCCESS)return ENOMEM;
+	if(efi_protocol_install(image->domain,&handle,&gEfiDevicePathProtocolGuid,image->details,false)!=EFI_SUCCESS)return ENOMEM;
+	if(efi_protocol_install(image->domain,&handle,&gEfiLoadedImageDevicePathProtocolGuid,image->details,false)!=EFI_SUCCESS)return ENOMEM;
 	result->type=EXEC_EFI;
 	result->entry=image->base+pe->entry;
 	result->stack=image->stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
