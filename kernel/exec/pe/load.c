@@ -50,7 +50,8 @@ int pe_image_load(const pe_reader*reader,const pe_image*image,void*backing,size_
 	if(capacity<image->size)return E2BIG;
 	if(address>UINT64_MAX-image->size||address%image->alignment)return EINVAL;
 	delta=address-image->preferred_base;
-	if(delta&&(image->relocations_stripped||!image->relocations.size))return ENOEXEC;
+	/* A relocation-free image may be position independent; stripped is distinct. */
+	if(delta&&image->relocations_stripped)return ENOEXEC;
 	if(image->relocations.size){
 		if(!section_range(image,image->relocations.virt_addr,image->relocations.size,true))return ENOEXEC;
 		/* Snapshot before patching, including relocations targeting this table. */

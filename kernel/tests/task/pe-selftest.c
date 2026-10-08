@@ -161,6 +161,12 @@ static void relocation_tests(uint8_t*data,uint8_t*mapped){
 	check(pe_image_load(&reader,&image,mapped,IMAGE_SIZE,PREFERRED_BASE)==ENOEXEC,"bound relocation blocks to the directory");
 	image.relocations_stripped=true;
 	check(pe_image_load(&reader,&image,mapped,IMAGE_SIZE,PREFERRED_BASE+0x100000)==ENOEXEC,"refuse to move an image with stripped relocations");
+	fixture_init(data);
+	image.relocations=(pe_data_dir){0};
+	image.relocations_stripped=false;
+	check(pe_image_load(&reader,&image,mapped,IMAGE_SIZE,PREFERRED_BASE+0x100000)==0,"allow position-independent images without a relocation directory");
+	image.relocations_stripped=true;
+	check(pe_image_load(&reader,&image,mapped,IMAGE_SIZE,PREFERRED_BASE+0x100000)==ENOEXEC,"a missing directory does not override the stripped-relocations flag");
 	pe_image_close(&image);
 }
 
