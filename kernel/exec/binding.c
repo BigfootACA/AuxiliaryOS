@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<defines.h>
+#include<limits.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<context.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/task/exec.h>
+
+int exec_task_adopt(task*owner,exec_image*image){
+	int r;
+	if(!owner||!image)return EINVAL;
+	if(!image->binding)return 0;
+	if(owner->exec_binding)return EBUSY;
+	if(!image->binding->ops||!image->binding->ops->release)return EINVAL;
+	if(image->binding->ops->attach&&(r=image->binding->ops->attach(image->binding,owner)))return r;
+	owner->exec_binding=image->binding;
+	image->binding=NULL;
+	return 0;
+}
+
+void exec_task_release(task*owner){
+	exec_binding*binding;
+	if(!owner||(binding=owner->exec_binding)==NULL)return;
+	owner->exec_binding=NULL;
+	binding->ops->release(binding,owner);
+}
+
+bool exec_task_syscall(task*owner,cpu_context*context){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->syscall)return binding->ops->syscall(binding,owner,context);
+	return false;
+}
+
+bool exec_task_fault(task*owner,cpu_context*context){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->fault)return binding->ops->fault(binding,owner,context);
+	return false;
+}

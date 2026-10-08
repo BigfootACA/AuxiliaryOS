@@ -2,6 +2,7 @@
 #define _KERNEL_EXEC_H
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -12,6 +13,20 @@ typedef enum exec_type exec_type;
 typedef struct exec_image exec_image;
 typedef struct exec_request exec_request;
 struct mm_struct;
+struct task;
+struct cpu_context;
+typedef struct exec_binding exec_binding;
+
+typedef struct exec_binding_ops{
+	int(*attach)(exec_binding*binding,struct task*owner);
+	void(*release)(exec_binding*binding,struct task*owner);
+	bool(*syscall)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+	bool(*fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+}exec_binding_ops;
+
+struct exec_binding{
+	const exec_binding_ops*ops;
+};
 
 enum exec_type{
 	EXEC_EXECUTABLE,
@@ -27,6 +42,7 @@ struct exec_image{
 	uintn_t stack;
 	uintn_t args[8];
 	uintn_t return_address;
+	exec_binding*binding;
 };
 
 struct exec_request{
@@ -65,6 +81,10 @@ extern int exec_loader_load_file(exec_loader*ld,file*f);
 extern int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_image*image);
 extern int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image);
 extern void exec_image_discard(exec_image*image);
+extern int exec_task_adopt(struct task*owner,exec_image*image);
+extern void exec_task_release(struct task*owner);
+extern bool exec_task_syscall(struct task*owner,struct cpu_context*context);
+extern bool exec_task_fault(struct task*owner,struct cpu_context*context);
 
 #if defined(INITDATA)&&defined(HAVE_exec_loader_handler)
 #define REGISTER_EXEC_HANDLER(_key) \

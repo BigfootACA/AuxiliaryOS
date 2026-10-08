@@ -13,6 +13,10 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<limits.h>
+#include<sys/types.h>
+#include<context.h>
+#include<kernel/task/context.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
 #ifdef __cplusplus
@@ -25,6 +29,7 @@ typedef struct wait_queue wait_queue;
 typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
 struct file;
+struct exec_binding;
 
 enum task_scope{
 	TASK_KERN,
@@ -189,6 +194,8 @@ struct task{
 	wait_queue_entry wait_entry;
 	// user address space, NULL for a kernel only task
 	struct mm_struct*mm;
+	struct exec_binding*exec_binding;
+	uint64_t image_status;
 	/*
 	 * Open file descriptors, NULL for a kernel only task. Declared through
 	 * an incomplete struct so that holding a task does not require the

@@ -39,6 +39,7 @@
 #include<kernel/signal.h>
 #include<kernel/irq.h>
 #include<kernel/syscall.h>
+#include<kernel/task/exec.h>
 
 #define FMT_ADR "0x%016"FMT_H64
 
@@ -252,6 +253,7 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
 	if(!(t=task_current())||!t->mm)return false;
+	if(exec_task_fault(t,ctx))return true;
 	switch(cpu->esr_data.EC){
 		case ESR_EC_LOW_EL_DATA_ABRT:
 			sig=SIGSEGV;

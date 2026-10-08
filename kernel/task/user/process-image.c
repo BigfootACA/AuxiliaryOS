@@ -65,7 +65,7 @@ int user_task_entry(void*arg){
 		goto fail;
 	}
 	// the trampoline a signal handler returns through, one page below the stack
-	if(unlikely((r=signal_setup_mm(mm))!=0)){
+	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0)){
 		log_error("cannot place the signal page: %s",strerror(r));
 		goto fail;
 	}
@@ -97,6 +97,7 @@ int user_task_entry(void*arg){
 		log_error("cannot create the signal state: %s",strerr);
 		goto fail;
 	}
+	if((r=exec_task_adopt(t,&image)))goto fail;
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
@@ -116,7 +117,7 @@ int user_task_entry(void*arg){
 fail:
 	free(task_cmdline);
 	if(t&&t->mm==mm)t->mm=NULL;
-	mm_unref(mm);
+	exec_image_discard(&image);
 	user_start_info_free(info);
 	return r;
 }
@@ -132,7 +133,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
 	if(unlikely((r=exec_image_prepare(path,argv,envp,&image))!=0))goto fail;
 	mm=image.mm;
-	if(unlikely((r=signal_setup_mm(mm))!=0))goto fail;
+	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);
 	if(unlikely(!cmdline)){
 		r=SETERR(errno?:ENOMEM);
@@ -143,6 +144,10 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	name=strdup(base);
 	if(unlikely(!name)){
 		r=SETERR(ENOMEM);
+		goto fail;
+	}
+	if((r=exec_task_adopt(t,&image))){
+		free(name);
 		goto fail;
 	}
 	sched_lock_acquire();
@@ -167,6 +172,6 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	return (intn_t)image.args[0];
 fail:
 	free(cmdline);
-	mm_unref(mm);
+	exec_image_discard(&image);
 	return -r;
 }

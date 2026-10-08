@@ -113,6 +113,7 @@ exec_loader*exec_loader_new_path(const char*path){
 
 void exec_image_discard(exec_image*image){
 	if(!image)return;
+	if(image->binding&&image->binding->ops->release)image->binding->ops->release(image->binding,NULL);
 	mm_unref(image->mm);
 	memset(image,0,sizeof(*image));
 }
