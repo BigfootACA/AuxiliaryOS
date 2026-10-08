@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_DOMAIN_PRIVATE_H
+#define KERNEL_UEFI_DOMAIN_PRIVATE_H
+
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/pinned.h>
+#include<kernel/firmware/efi-domain.h>
+
+typedef enum efi_allocation_source{
+	EFI_ALLOCATION_FREE,
+	EFI_ALLOCATION_PAGES,
+	EFI_ALLOCATION_POOL,
+	EFI_ALLOCATION_OWNED,
+}efi_allocation_source;
+
+typedef struct efi_page_record{
+	efi_allocation_source source;
+	efi_memory_type type;
+	uint32_t prot;
+	size_t first;
+	size_t length;
+}efi_page_record;
+
+struct efi_domain{
+	list registry;
+	unsigned refs;
+	uint64_t id;
+	uint64_t generation;
+	efi_domain_state state;
+	efi_execution_level execution;
+	mutex lock;
+	mm_struct*mm;
+	mm_pinned_region*memory;
+	efi_page_record*records;
+	size_t pages;
+	size_t free_pages;
+	uint64_t memory_generation;
+};
+
+extern bool efi_allocation_type_valid(efi_memory_type type);
+extern uint32_t efi_allocation_prot(efi_memory_type type);
+extern efi_status efi_allocate_locked(
+	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,
+	efi_allocation_source source,uint32_t prot,uintn_t*address
+);
+
+#endif

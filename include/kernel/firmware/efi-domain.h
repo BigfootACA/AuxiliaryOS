@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_FIRMWARE_EFI_DOMAIN_H
+#define KERNEL_FIRMWARE_EFI_DOMAIN_H
+
+#include<stdint.h>
+#include<stddef.h>
+#include<efi/efi_types.h>
+#include<efi/efi_status.h>
+
+typedef struct efi_domain efi_domain;
+struct mm_struct;
+
+typedef enum efi_execution_level{
+	EFI_EXECUTION_AUTO,
+	EFI_EXECUTION_EL0,
+	EFI_EXECUTION_EL1,
+}efi_execution_level;
+
+typedef enum efi_domain_state{
+	EFI_DOMAIN_LIVE,
+	EFI_DOMAIN_DYING,
+	EFI_DOMAIN_DEAD,
+}efi_domain_state;
+
+typedef struct efi_domain_info{
+	uint64_t id;
+	uint64_t generation;
+	efi_domain_state state;
+	efi_execution_level execution;
+	uintn_t physical_start;
+	size_t pages;
+	size_t free_pages;
+	uint64_t memory_generation;
+}efi_domain_info;
+
+extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution);
+extern efi_domain*efi_domain_default_get(void);
+extern efi_domain*efi_domain_find_get(uint64_t id);
+extern efi_domain*efi_domain_ref(efi_domain*domain);
+extern void efi_domain_unref(efi_domain*domain);
+extern int efi_domain_destroy(efi_domain*domain);
+extern int efi_domain_query(efi_domain*domain,efi_domain_info*info);
+extern struct mm_struct*efi_domain_mm_get(efi_domain*domain);
+extern efi_status efi_domain_allocate_pages(efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,uintn_t*address);
+extern efi_status efi_domain_free_pages(efi_domain*domain,uintn_t address,size_t pages);
+extern efi_status efi_domain_allocate_pool(efi_domain*domain,efi_memory_type type,size_t size,uintn_t*address);
+extern efi_status efi_domain_free_pool(efi_domain*domain,uintn_t address);
+extern efi_status efi_domain_allocate_owned(efi_domain*domain,efi_memory_type type,size_t pages,uint32_t prot,uintn_t*address);
+extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages);
+/* Pool-only overlay for the future physical-map exporter, not GetMemoryMap. */
+extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
+
+#endif

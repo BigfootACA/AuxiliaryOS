@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-domain"
+#include"domain-private.h"
+#include<kernel/core/log.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/page.h>
+
+static spinlock registry_lock=spinlock_initiator;
+static list*domains;
+static uint64_t next_id=2;
+static uint64_t default_generation;
+static mutex default_lock=mutex_initiator("efi-default");
+static efi_domain*default_domain;
+
+efi_domain*efi_domain_ref(efi_domain*domain){
+	if(domain)__atomic_add_fetch(&domain->refs,1,__ATOMIC_RELAXED);
+	return domain;
+}
+
+void efi_domain_unref(efi_domain*domain){
+	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
+	mm_unref(domain->mm);
+	mm_pinned_unref(domain->memory);
+	free(domain->records);
+	free(domain);
+}
+
+static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execution,bool is_default){
+	efi_domain*domain;
+	if(sizeof(uintn_t)!=8)EPRET(ENOTSUP);
+	if(execution==EFI_EXECUTION_EL1)EPRET(ENOTSUP);
+	if(execution!=EFI_EXECUTION_AUTO&&execution!=EFI_EXECUTION_EL0)EPRET(EINVAL);
+	if(reserve_order>=MAX_ORDER)EPRET(EINVAL);
+	if(!(domain=zalloc(sizeof(*domain))))return NULL;
+	domain->refs=1;
+	domain->execution=EFI_EXECUTION_EL0;
+	domain->pages=(size_t)1<<reserve_order;
+	domain->free_pages=domain->pages;
+	domain->memory_generation=1;
+	mutex_init(&domain->lock,"efi-domain");
+	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
+	if(!(domain->mm=mm_new()))goto fail;
+	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
+	spinlock_lock(&registry_lock);
+	domain->id=is_default?1:next_id++;
+	domain->generation=is_default?++default_generation:1;
+	list_obj_add(&domains,&domain->registry);
+	efi_domain_ref(domain);
+	spinlock_unlock(&registry_lock);
+	return domain;
+fail:
+	efi_domain_unref(domain);
+	EPRET(ENOMEM);
+}
+
+efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution){
+	return create_domain(reserve_order,execution,false);
+}
+
+efi_domain*efi_domain_find_get(uint64_t id){
+	efi_domain*found=NULL;
+	list*l;
+	spinlock_lock(&registry_lock);
+	if((l=list_first(domains)))do{
+		container_val(domain,l,efi_domain,registry);
+		if(domain->id==id){
+			found=efi_domain_ref(domain);
+			break;
+		}
+	}while((l=list_next(l)));
+	spinlock_unlock(&registry_lock);
+	return found;
+}
+
+efi_domain*efi_domain_default_get(void){
+	efi_domain*old,*result;
+	bool live=false;
+	mutex_lock_uninterruptible(&default_lock);
+	if(default_domain){
+		mutex_lock_uninterruptible(&default_domain->lock);
+		live=default_domain->state==EFI_DOMAIN_LIVE;
+		mutex_unlock(&default_domain->lock);
+	}
+	if(live){
+		result=efi_domain_ref(default_domain);
+		mutex_unlock(&default_lock);
+		return result;
+	}
+	old=default_domain;
+	default_domain=create_domain(10,EFI_EXECUTION_AUTO,true);
+	result=efi_domain_ref(default_domain);
+	mutex_unlock(&default_lock);
+	efi_domain_unref(old);
+	return result;
+}
+
+int efi_domain_destroy(efi_domain*domain){
+	int r=0;
+	bool removed=false;
+	if(!domain)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state!=EFI_DOMAIN_LIVE){
+		r=EALREADY;
+		goto done;
+	}
+	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
+	/* All present allocations are contained in this exclusive physical pool. */
+	r=mm_unmap_area(domain->mm,mm_pinned_phys(domain->memory),mm_pinned_size(domain->memory));
+	if(r){
+		__atomic_store_n(&domain->state,EFI_DOMAIN_LIVE,__ATOMIC_RELEASE);
+		goto done;
+	}
+	memset(domain->records,0,domain->pages*sizeof(*domain->records));
+	domain->free_pages=domain->pages;
+	domain->memory_generation++;
+	spinlock_lock(&registry_lock);
+	list_obj_strip(&domains,&domain->registry);
+	spinlock_unlock(&registry_lock);
+	__atomic_store_n(&domain->state,EFI_DOMAIN_DEAD,__ATOMIC_RELEASE);
+	removed=true;
+done:
+	mutex_unlock(&domain->lock);
+	if(removed)efi_domain_unref(domain);
+	return r;
+}
+
+int efi_domain_query(efi_domain*domain,efi_domain_info*info){
+	if(!domain||!info)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lock);
+	*info=(efi_domain_info){
+		.id=domain->id,
+		.generation=domain->generation,
+		.state=domain->state,
+		.execution=domain->execution,
+		.physical_start=mm_pinned_phys(domain->memory),
+		.pages=domain->pages,
+		.free_pages=domain->free_pages,
+		.memory_generation=domain->memory_generation,
+	};
+	mutex_unlock(&domain->lock);
+	return 0;
+}
+
+mm_struct*efi_domain_mm_get(efi_domain*domain){
+	mm_struct*mm=NULL;
+	if(!domain)return NULL;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state==EFI_DOMAIN_LIVE)mm=mm_ref(domain->mm);
+	mutex_unlock(&domain->lock);
+	return mm;
+}
+
+static void efi_domain_init(void){
+	if(sizeof(uintn_t)!=8)return;
+	efi_domain*domain=efi_domain_default_get();
+	if(!domain)log_warn("cannot create default execution domain: %s",strerror(errno));
+	else efi_domain_unref(domain);
+}
+
+REGISTER_TASK_INIT(efi_domain_init);
