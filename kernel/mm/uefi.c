@@ -56,6 +56,8 @@ static bool convert_type(efi_memory_type type,mem_type*out,char**tag){
 		case efi_unusable_memory:*out=MEM_RESERVED,*tag="uefi-resv";return true;
 		case efi_rs_code:
 		case efi_rs_data:*out=MEM_FIRMWARE,*tag="uefi-runtime";return true;
+		case efi_pal_code:*out=MEM_FIRMWARE,*tag="uefi-pal";return true;
+		case efi_persistent_memory:*out=MEM_FIRMWARE,*tag="uefi-persistent";return true;
 		case efi_bs_code:
 		case efi_bs_data:
 		case efi_loader_code:

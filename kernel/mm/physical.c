@@ -44,6 +44,7 @@
 #include<kernel/driver.h>
 #include<kernel/memory.h>
 #include<kernel/log.h>
+#include<kernel/mm/inventory.h>
 
 /*
  * The live map, and a scratch array the sweep writes into. Static rather
@@ -228,14 +229,18 @@ static void normalize_locked(void){
 
 void mm_phy_map_sort(void){
 	spinlock_lock(&map_lock);
+	mm_inventory_write_begin();
 	normalize_locked();
+	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 }
 
 void mm_phy_map_reset(void){
 	spinlock_lock(&map_lock);
+	mm_inventory_write_begin();
 	phy_map_count=0;
 	mem_map_initialized=false;
+	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 }
 
@@ -284,6 +289,17 @@ size_t mm_get_phy_map_count(void){
 	return n;
 }
 
+int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
+	int r=0;
+	if(!count)return EINVAL;
+	spinlock_lock(&map_lock);
+	*count=phy_map_count;
+	if(!map||capacity<phy_map_count)r=ENOSPC;
+	else memcpy(map,phy_map,phy_map_count*sizeof(*map));
+	spinlock_unlock(&map_lock);
+	return r;
+}
+
 size_t mm_get_phy_type_size(mem_type type){
 	size_t i,cnt=0;
 	spinlock_lock(&map_lock);
@@ -321,8 +337,10 @@ int mm_add_phy_mem(memory_map*item){
 	 * claim their MMIO windows during probe, after the secondaries are
 	 * already running.
 	 */
+	mm_inventory_write_begin();
 	memcpy(&phy_map[phy_map_count++],item,sizeof(memory_map));
 	normalize_locked();
+	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 	// the mapping is the caller's range, not whatever it normalized into
 	if(mem_map_initialized)mm_mmu_update(item);
