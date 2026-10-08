@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"user-private.h"
+#include<kernel/task/exec.h>
+
+static void image_context(cpu_context*ctx,const exec_image*image){
+	user_context_exec(ctx,image->entry,image->stack);
+#if defined(HAVE_cpu_context_aarch64)
+	for(size_t i=0;i<ARRAY_SIZE(image->args);i++)ctx->arm64.gregs[i]=image->args[i];
+	ctx->arm64.lr=image->return_address;
+#elif defined(HAVE_cpu_context_arm)
+	for(size_t i=0;i<4;i++)ctx->arm.gregs[i]=image->args[i];
+	ctx->arm.lr=image->return_address;
+#endif
+}
+
+static char*flatten_strings(char*const strings[],size_t*length){
+	size_t total=0,len,at=0;
+	char*out;
+	if(unlikely(!length))EPRET(EINVAL);
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		if(unlikely(len>SIZE_MAX-total))EPRET(E2BIG);
+		total+=len;
+	}
+	out=malloc(total?:1);
+	if(unlikely(!out))return NULL;
+	if(strings)for(size_t i=0;strings[i];i++){
+		len=strlen(strings[i])+1;
+		memcpy(out+at,strings[i],len);
+		at+=len;
+	}
+	if(!total)out[0]=0;
+	*length=total;
+	return out;
+}
+
+/*
+ * Body of a user task, still running in the kernel. It builds the address
+ * space, loads the image, and then leaves for user mode.
+ */
+int user_task_entry(void*arg){
+	int r;
+	char*task_cmdline=NULL;
+	size_t task_cmdline_len=0;
+	exec_image image={0};
+	cpu_context context;
+	mm_struct*mm=NULL;
+	file*root=NULL;
+	task*t=task_current();
+	user_start_info*info=arg;
+	if(unlikely(!t||!info)){
+		user_start_info_free(info);
+		return -EINVAL;
+	}
+	if(unlikely((r=exec_image_prepare(info->path,info->argv,info->envp,&image))!=0)){
+		log_error("cannot load %s: %s",info->path,strerror(r));
+		goto fail;
+	}
+	mm=image.mm;
+	task_cmdline=flatten_strings(info->argv,&task_cmdline_len);
+	if(unlikely(!task_cmdline)){
+		r=SETERR(errno?:ENOMEM);
+		log_error("cannot preserve the process command line: %s",strerr);
+		goto fail;
+	}
+	// the trampoline a signal handler returns through, one page below the stack
+	if(unlikely((r=signal_setup_mm(mm))!=0)){
+		log_error("cannot place the signal page: %s",strerror(r));
+		goto fail;
+	}
+	t->mm=mm;
+	t->user_entry=image.entry;
+	t->user_stack=image.stack;
+	t->scope=TASK_USER;
+	/*
+	 * A process created from scratch has no parent to inherit descriptors
+	 * from, so it gets a fresh table with the three standard streams
+	 * attached to the console. A forked child never reaches here: it takes
+	 * a copy of its parent's table instead.
+	 */
+	t->files=fdtable_new();
+	if(unlikely(!t->files)){
+		r=SETERR(ENOMEM);
+		log_error("cannot create a descriptor table: %s",strerr);
+		goto fail;
+	}
+	if(unlikely((r=fd_open_std())!=0))log_warn("cannot open the standard streams: %s",strerror(r));
+	if(unlikely((r=file_open(NULL,&root,"/",FILE_PATH|FILE_DIR))!=0)){
+		log_error("cannot open the working directory: %s",strerror(r));
+		goto fail;
+	}
+	t->cwd=root;
+	t->signals=signal_state_new();
+	if(unlikely(!t->signals)){
+		r=SETERR(ENOMEM);
+		log_error("cannot create the signal state: %s",strerr);
+		goto fail;
+	}
+	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
+	sched_lock_acquire();
+	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
+	sched_lock_release();
+	task_cmdline=NULL;
+	mm_dump(mm);
+	user_start_info_free(info);
+	/*
+	 * Install the address space on this cpu before leaving. The scheduler
+	 * does this on every switch, but nothing has switched since t->mm was
+	 * set, so the first entry has to do it itself.
+	 */
+	mm_activate(mm);
+	arch_task_init_context(&context);
+	image_context(&context,&image);
+	arch_user_return(&context);
+fail:
+	free(task_cmdline);
+	if(t&&t->mm==mm)t->mm=NULL;
+	mm_unref(mm);
+	user_start_info_free(info);
+	return r;
+}
+
+intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
+	int r;
+	char*name,*oldname,*cmdline=NULL,*oldcmdline;
+	size_t cmdline_len=0;
+	const char*base;
+	exec_image image={0};
+	mm_struct*old,*mm=NULL;
+	task*t=task_current();
+	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
+	if(unlikely((r=exec_image_prepare(path,argv,envp,&image))!=0))goto fail;
+	mm=image.mm;
+	if(unlikely((r=signal_setup_mm(mm))!=0))goto fail;
+	cmdline=flatten_strings(argv,&cmdline_len);
+	if(unlikely(!cmdline)){
+		r=SETERR(errno?:ENOMEM);
+		goto fail;
+	}
+	base=strrchr(path,'/');
+	base=base&&base[1]?base+1:path;
+	name=strdup(base);
+	if(unlikely(!name)){
+		r=SETERR(ENOMEM);
+		goto fail;
+	}
+	sched_lock_acquire();
+	old=t->mm;
+	t->mm=mm;
+	oldname=t->name;
+	t->name=name;
+	oldcmdline=t->cmdline;
+	t->cmdline=cmdline,t->cmdline_len=cmdline_len;
+	sched_lock_release();
+	t->user_entry=image.entry;
+	t->user_stack=image.stack;
+	free(oldname);
+	free(oldcmdline);
+	fdtable_close_exec(t->files);
+	signal_state_exec(t->signals);
+	/* The exec syscall returns into the new image, not to its old caller. */
+	image_context(t->trap_ctx,&image);
+	mm_activate(mm);
+	mm_unref(old);
+	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,(int64_t)t->pid,path,image.entry);
+	return (intn_t)image.args[0];
+fail:
+	free(cmdline);
+	mm_unref(mm);
+	return -r;
+}

@@ -34,7 +34,10 @@ int elf_loader_load_head(exec_loader*ld){
 
 int elf_loader_probe(file*f){
 	char mag[SELFMAG];
+	size_t size;
 	if(unlikely(!f))RET(EINVAL);
+	CHKRET(file_get_size(f,&size));
+	if(size<sizeof(mag))RET(ENOEXEC);
 	CHKRET(file_pread(f,0,mag,sizeof(mag)));
 	if(memcmp(mag,ELFMAG,sizeof(mag))!=0)RET(ENOEXEC);
 	return 0;

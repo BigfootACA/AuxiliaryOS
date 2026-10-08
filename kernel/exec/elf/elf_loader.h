@@ -1,3 +1,6 @@
+#ifndef _KERNEL_EXEC_ELF_LOADER_H
+#define _KERNEL_EXEC_ELF_LOADER_H
+
 #define TAG "elf"
 #include<assert.h>
 #include<defines.h>
@@ -9,13 +12,13 @@
 #include<string.h>
 #include<list.h>
 #include<elf.h>
-#include<kernel/kernel.h>
-#include<kernel/filesystem.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/exec.h>
+#include<kernel/core/kernel.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/exec.h>
 
 struct elf_loader{
 	uint8_t elf_cls;
@@ -43,3 +46,6 @@ extern int elf_loader_probe(file*f);
 extern int elf_loader_init(exec_loader*ld);
 extern int elf_loader_fini(exec_loader*ld);
 extern int elf_loader_load_head(exec_loader*ld);
+extern int elf_loader_prepare(exec_loader*ld,const exec_request*request,exec_image*image);
+
+#endif

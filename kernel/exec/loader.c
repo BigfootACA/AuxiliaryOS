@@ -7,27 +7,35 @@
 #include<errno.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/kernel.h>
-#include<kernel/filesystem.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/exec.h>
+#include<kernel/core/kernel.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/exec.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/vma.h>
 
 
-exec_loader*exec_loader_new_with(exec_loader_handler*hand){
+exec_loader*exec_loader_new_with(const exec_loader_handler*hand){
+	int r;
 	if(unlikely(!hand))EPRET(EINVAL);
 	exec_loader*loader=mm_mem_alloc(sizeof(exec_loader));
 	if(unlikely(!loader))EPRET(ENOMEM);
 	memset(loader,0,sizeof(exec_loader));
+	loader->refcnt=1;
 	loader->hand=hand;
-	if(hand->init)hand->init(loader);
+	if(hand->init&&(r=hand->init(loader))!=0){
+		exec_loader_unref(loader);
+		EPRET(r);
+	}
 	return loader;
 }
 
 exec_loader*exec_loader_new(const char*name){
+	if(unlikely(!name))EPRET(EINVAL);
 	FOREACH_INITDATA(INITDATA_EXEC_HANDLER,i){
-		exec_loader_handler*hand=i.data->value;
+		const exec_loader_handler*hand=i.data->value;
 		if(!hand||strcasecmp(hand->name,name)!=0)continue;
 		return exec_loader_new_with(hand);
 	}
@@ -41,6 +49,7 @@ void exec_loader_unref(exec_loader*ld){
 	if(ld->refcnt!=0)return;
 	if(likely(ld->hand&&ld->hand->fini))
 		ld->hand->fini(ld);
+	if(ld->file)file_unref(ld->file);
 	mm_mem_free(ld);
 }
 
@@ -62,13 +71,16 @@ int exec_loader_load_path(exec_loader*ld,const char*path){
 	return ret;
 }
 
-exec_loader_handler*exec_loader_probe(file*f){
+const exec_loader_handler*exec_loader_probe(file*f){
+	int r;
 	if(unlikely(!f))EPRET(EINVAL);
+	if(unlikely(f->type!=FILE_NORMAL))EPRET(ENOEXEC);
 	FOREACH_INITDATA(INITDATA_EXEC_HANDLER,i){
-		exec_loader_handler*hand=i.data->value;
+		const exec_loader_handler*hand=i.data->value;
 		if(!hand||!hand->probe)continue;
-		if(hand->probe(f)!=0)continue;
-		return hand;
+		r=hand->probe(f);
+		if(r==0)return hand;
+		if(r!=ENOEXEC)EPRET(r);
 	}
 	EPRET(ENOEXEC);
 }
@@ -76,11 +88,11 @@ exec_loader_handler*exec_loader_probe(file*f){
 exec_loader*exec_loader_new_file(file*f){
 	int ret;
 	exec_loader*loader;
-	exec_loader_handler*hand;
+	const exec_loader_handler*hand;
 	hand=exec_loader_probe(f);
-	if(unlikely(!hand))EPRET(ENOEXEC);
+	if(unlikely(!hand))return NULL;
 	loader=exec_loader_new_with(hand);
-	if(unlikely(!loader))EPRET(ENOMEM);
+	if(unlikely(!loader))return NULL;
 	ret=exec_loader_load_file(loader,f);
 	if(likely(ret==0))return loader;
 	exec_loader_unref(loader);
@@ -97,4 +109,40 @@ exec_loader*exec_loader_new_path(const char*path){
 	loader=exec_loader_new_file(fin);
 	file_unref(fin);
 	return loader;
+}
+
+void exec_image_discard(exec_image*image){
+	if(!image)return;
+	mm_unref(image->mm);
+	memset(image,0,sizeof(*image));
+}
+
+int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
+	int r;
+	exec_loader*loader;
+	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
+	memset(image,0,sizeof(*image));
+	loader=exec_loader_new_file(f);
+	if(unlikely(!loader))RET(errno?:ENOEXEC);
+	if(!loader->hand->prepare)r=ENOEXEC;
+	else r=loader->hand->prepare(loader,request,image);
+	exec_loader_unref(loader);
+	if(r!=0){
+		exec_image_discard(image);
+		RET(r);
+	}
+	return 0;
+}
+
+int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_image*image){
+	int r;
+	file*f;
+	exec_request request={.path=path,.argv=argv,.envp=envp};
+	if(unlikely(!path||!*path||!image))RET(EINVAL);
+	memset(image,0,sizeof(*image));
+	CHKRET(file_open(NULL,&f,path,FILE_ROX));
+	r=exec_image_prepare_file(f,&request,image);
+	file_unref(f);
+	if(r!=0)RET(r);
+	return 0;
 }
