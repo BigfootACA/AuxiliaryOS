@@ -5,6 +5,7 @@
 
 INITRAMFS_DIR := $(O)/initramfs.dir
 initramfs-deps := \
+	$(O)/user/efi.stripped.elf \
 	$(O)/user/kinit.stripped.elf \
 	$(O)/user/ktest.stripped.elf \
 	$(O)/user/ktools.stripped.elf \
@@ -40,6 +41,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(INITRAMFS_DIR)/bin
 	@mkdir -p $(INITRAMFS_DIR)/sbin
 	@mkdir -p $(INITRAMFS_DIR)/tmp
+	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools

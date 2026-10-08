@@ -8,3 +8,5 @@ target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-memory-map-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-path-protocol-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-management-selftest.c.o

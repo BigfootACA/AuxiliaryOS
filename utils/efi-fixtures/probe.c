@@ -69,6 +69,32 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	copy.header.crc32=0;
 	if(checksum(&copy,sizeof(copy))!=boot->header.crc32)return EFI_CRC_ERROR;
 	if(boot->handle_proto(handle,&loaded_guid,(void**)&loaded)!=EFI_SUCCESS||!loaded||loaded->system_table!=system)return EFI_NOT_FOUND;
+	const efi_guid path_guid=EFI_DEVICE_PATH_PROTOCOL_GUID;
+	efi_device_path_protocol*path=NULL;
+	if(!loaded->file_path||boot->handle_proto(handle,&path_guid,(void**)&path)!=EFI_SUCCESS||path!=loaded->file_path)return EFI_NOT_FOUND;
+	if(path->type!=1||path->sub_type!=3||path->length!=24)return EFI_COMPROMISED_DATA;
+#if defined(EFI_PROBE_ARGS)
+	const char16 expected[]=L"one \"two words\" \u540d\u79f0 \"\"";
+	if(loaded->load_options_size!=sizeof(expected)||!loaded->load_options)return EFI_COMPROMISED_DATA;
+	const char16*actual=loaded->load_options;
+	for(size_t i=0;i<sizeof(expected)/sizeof(char16);i++)if(actual[i]!=expected[i])return EFI_COMPROMISED_DATA;
+#endif
+	const efi_guid custom_protocol={0x91013825,0x55AD,0x4021,{0x80,0x81,0x82,0x83,0x84,0x85,0x86,0x87}};
+	efi_handle custom_handle=NULL;
+	uint64_t interfaces[2]={123,456};
+	void*interface=NULL;
+	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[0])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[1])!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
+	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
+	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
+	if(boot->reinstall_proto_interface(custom_handle,&custom_protocol,&interfaces[0],&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[1])return EFI_COMPROMISED_DATA;
+	uintn_t handles_count=0;
+	efi_handle*handles=NULL;
+	if(boot->locate_handle_buffer(search_by_protocol,&custom_protocol,NULL,&handles_count,&handles)!=EFI_SUCCESS||handles_count!=1)return EFI_NOT_FOUND;
+	if(handles[0]!=custom_handle||boot->free_pool(handles)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
+	if(boot->uninstall_proto_interface(custom_handle,&custom_protocol,&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->free_pages((efi_address){.ptr=system},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->free_pool(system)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	original_allocate=boot->alloc_pool;

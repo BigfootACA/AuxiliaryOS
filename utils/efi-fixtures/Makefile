@@ -20,6 +20,10 @@ $(O)/utils/efi-fixtures/hold.c.o: $(TOPDIR)/utils/efi-fixtures/probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_PROBE_HOLD -Wno-unused-function -Wno-unused-variable -c $< -o $@
 
+$(O)/utils/efi-fixtures/args.c.o: $(TOPDIR)/utils/efi-fixtures/probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_PROBE_ARGS -c $< -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy \

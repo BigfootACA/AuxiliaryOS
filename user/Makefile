@@ -16,6 +16,7 @@ include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/kinit/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
+include $(TOPDIR)/user/efi/Makefile
 include $(TOPDIR)/user/perf/Makefile
 include $(TOPDIR)/user/nettools/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
