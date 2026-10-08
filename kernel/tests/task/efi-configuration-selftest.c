@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-config-test"
+#include"../../uefi/execution/execution-private.h"
+#include<libfdt.h>
+#include<kernel/core/sections.h>
+#include<kernel/firmware/smbios.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&tables->configuration[i].guid,guid,sizeof(*guid)))
+		return (uintn_t)tables->configuration[i].table;
+	return 0;
+}
+
+static int efi_configuration_selftest(void){
+	efi_domain*a=efi_domain_create(8,EFI_EXECUTION_EL0),*b=efi_domain_create(8,EFI_EXECUTION_EL0);
+	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
+	const efi_guid smbios_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
+	uintn_t fdt_a=0,fdt_b=0,smbios_a=0,smbios_b=0;
+	passed=failed=0;
+	check(a&&b,"create two EFI Runtime table consumers");
+	if(!a||!b)goto done;
+	check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"publish configuration tables before either Runtime executes");
+	if(!a->tables||!b->tables)goto done;
+	efi_execution_tables*first=(void*)mm_phys_to_virt(a->tables);
+	efi_execution_tables*second=(void*)mm_phys_to_virt(b->tables);
+	check(
+		first->system.cfg_table==(void*)(a->tables+offsetof(efi_execution_tables,configuration)),
+		"configuration array pointers use actual physical identity addresses"
+	);
+	check(efi_check_st(&first->system)&&efi_check_st(&second->system),"system table CRCs include populated configuration entries");
+	fdt_a=config_address(a,&fdt_guid),fdt_b=config_address(b,&fdt_guid);
+	check(fdt_a&&fdt_b&&fdt_a!=fdt_b,"every Runtime receives an independent FDT copy");
+	if(fdt_a&&fdt_b){
+		uint32_t original=0,changed=0;
+		uint32_t host_before=*(uint32_t*)fdt_address;
+		check(!mm_copy_from_user(a->mm,&original,fdt_a,sizeof(original)),"read the EFI-visible device tree");
+		check(fdt_a!=(uintn_t)fdt_phy_address&&fdt_a!=(uintn_t)fdt_address,"EFI does not receive a writable alias to the private host FDT");
+		check(!mm_copy_to_user(a->mm,fdt_a,&changed,sizeof(changed)),"the EFI FDT copy remains writable");
+		check(!mm_copy_from_user(b->mm,&changed,fdt_b,sizeof(changed))&&changed==original,"one Runtime's FDT modification does not change the other copy");
+		check(*(uint32_t*)fdt_address==host_before,"EFI FDT modification cannot change host driver description bytes");
+		check(!mm_copy_to_user(a->mm,fdt_a,&original,sizeof(original)),"restore the test Runtime's modified FDT header");
+		check(mm_copy_from_user(b->mm,&changed,fdt_a,sizeof(changed))==EFAULT,"foreign configuration-table physical pages are not mapped");
+		check(
+			efi_domain_free_pages(a,fdt_a,1)==EFI_NOT_FOUND&&efi_domain_free_pool(a,fdt_a)==EFI_INVALID_PARAMETER,
+			"standard free services cannot release provider-owned table copies"
+		);
+		efi_memory_descriptor map[16];
+		size_t count=ARRAY_SIZE(map);
+		uint64_t generation;
+		bool reclaim=false;
+		check(efi_domain_memory_snapshot(a,map,&count,&generation)==EFI_SUCCESS,"snapshot memory attributes for published table copies");
+		for(size_t i=0;i<count;i++)if(map[i].physical_start.uintn<=fdt_a&&fdt_a-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)
+			reclaim=map[i].type==efi_acpi_reclaim_memory&&(map[i].attribute&EFI_MEMORY_XP);
+		check(reclaim,"published FDT uses ACPI reclaim memory with no executable mapping");
+	}
+	smbios_a=config_address(a,&smbios_guid),smbios_b=config_address(b,&smbios_guid);
+	check(smbios_a&&smbios_b&&smbios_a!=smbios_b,"each Runtime receives its own SMBIOS entry point");
+	if(smbios_a&&smbios_b){
+		smbios3_entry left={0},right={0};
+		check(!mm_copy_from_user(a->mm,&left,smbios_a,sizeof(left))&&!mm_copy_from_user(b->mm,&right,smbios_b,sizeof(right)),"read copied SMBIOS entry points");
+		check(left.address==smbios_a+32&&right.address==smbios_b+32,"SMBIOS embedded addresses refer to the corresponding Runtime payload");
+		uint8_t*copy=malloc(left.maximum_size);
+		if(copy){
+			size_t used,count;
+			check(
+				!mm_copy_from_user(a->mm,copy,left.address,left.maximum_size)&&!smbios_validate_records(copy,left.maximum_size,&used,&count),
+				"the copied SMBIOS payload has complete strings and handle references"
+			);
+			free(copy);
+		}else check(false,"allocate SMBIOS payload validation storage");
+	}
+done:
+	if(a){
+		(void)efi_domain_destroy(a);
+		efi_domain_unref(a);
+	}
+	if(b){
+		(void)efi_domain_destroy(b);
+		efi_domain_unref(b);
+	}
+	log_info("EFI configuration self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_configuration,"efi-config","EFI configuration copy self test",efi_configuration_selftest,SELFTEST_DEFAULT);

@@ -1,0 +1,157 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "firmware-table-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/firmware/table.h>
+#include<kernel/firmware/smbios.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static uint8_t checksum(const void*data,size_t size){
+	const uint8_t*bytes=data;
+	uint8_t sum=0;
+	for(size_t i=0;i<size;i++)sum+=bytes[i];
+	return sum;
+}
+
+static void fdt_tests(void){
+	uint8_t*buffer=malloc(4096);
+	firmware_table*table=NULL;
+	check(buffer!=NULL,"allocate an FDT provider test buffer");
+	if(!buffer)return;
+	check(!fdt_create_empty_tree(buffer,4096)&&!fdt_setprop_string(buffer,0,"model","firmware-table-test"),"create a source FDT");
+	table=firmware_table_capture_fdt(buffer,4096);
+	check(table&&firmware_table_kind(table)==FIRMWARE_TABLE_FDT,"capture a validated FDT source snapshot");
+	if(table){
+		memset(buffer,0,4096);
+		check(!firmware_table_materialize(table,buffer,4096,0x50000000ULL),"materialize an independent FDT copy");
+		int length=0;
+		const char*model=fdt_getprop(buffer,0,"model",&length);
+		check(model&&!strcmp(model,"firmware-table-test"),"changing the original bytes cannot modify the source snapshot");
+		check(firmware_table_materialize(table,buffer,1,0x50000000ULL)==ENOSPC,"bound FDT copy destination sizes");
+		check(firmware_table_materialize(table,buffer,4096,UINT64_MAX)==EOVERFLOW,"reject overflowing physical table ranges");
+	}
+	firmware_table_unref(table);
+	buffer[0]=0;
+	check(firmware_table_capture_fdt(buffer,4096)==NULL,"reject invalid FDT headers");
+	check(firmware_table_capture_fdt(buffer,1)==NULL,"reject truncated FDT snapshots");
+	free(buffer);
+}
+
+static void smbios_tests(void){
+	const uint8_t records[]={0,4,0,0,0,0,127,4,127,0,0,0};
+	uint8_t bad[sizeof(records)],copy[256]={0};
+	smbios3_entry entry={0};
+	smbios2_entry legacy={0};
+	size_t used=0,count=0;
+	firmware_table*table=NULL;
+	check(!smbios_validate_records(records,sizeof(records),&used,&count)&&used==sizeof(records)&&count==2,"validate bounded SMBIOS structure/string records");
+	memcpy(bad,records,sizeof(bad));
+	bad[7]=3;
+	check(smbios_validate_records(bad,sizeof(bad),&used,&count)==EINVAL,"reject undersized SMBIOS structure headers");
+	memcpy(bad,records,sizeof(bad));
+	bad[8]=0;
+	check(smbios_validate_records(bad,sizeof(bad),&used,&count)==EINVAL,"reject duplicate SMBIOS structure handles");
+	check(smbios_validate_records(records,sizeof(records)-1,&used,&count)==EINVAL,"require bounded double-NUL string termination");
+	uint8_t reference[]={17,8,17,0,16,0,0xFE,0xFF,0,0,127,4,127,0,0,0};
+	check(smbios_validate_records(reference,sizeof(reference),&used,&count)==EINVAL,"reject a dangling memory-array handle reference");
+	memcpy(entry.anchor,"_SM3_",5);
+	entry.length=sizeof(entry),entry.major=3,entry.minor=6,entry.revision=1;
+	entry.maximum_size=sizeof(records),entry.address=0x12340000;
+	entry.checksum=0-checksum(&entry,sizeof(entry));
+	table=firmware_table_capture_smbios(&entry,sizeof(entry),records,sizeof(records));
+	check(table&&firmware_table_kind(table)==FIRMWARE_TABLE_SMBIOS3,"capture the SMBIOS3 entry point and structure table together");
+	if(table){
+		check(!firmware_table_materialize(table,copy,sizeof(copy),0x60000000ULL),"copy SMBIOS3 to a new physical range");
+		smbios3_entry*output=(void*)copy;
+		check(output->address==0x60000020ULL&&!checksum(copy,output->length),"repair SMBIOS3 embedded physical addresses and checksum");
+		check(!memcmp(copy+32,records,sizeof(records)),"the SMBIOS3 copy contains the actual structure payload");
+	}
+	firmware_table_unref(table);
+	entry.checksum++;
+	check(firmware_table_capture_smbios(&entry,sizeof(entry),records,sizeof(records))==NULL,"reject a corrupt SMBIOS3 entry checksum");
+	memcpy(legacy.anchor,"_SM_",4),memcpy(legacy.intermediate,"_DMI_",5);
+	legacy.length=sizeof(legacy),legacy.major=2,legacy.minor=8;
+	legacy.table_length=sizeof(records),legacy.structures=2;
+	legacy.intermediate_checksum=0-checksum(legacy.intermediate,15);
+	legacy.checksum=0-checksum(&legacy,sizeof(legacy));
+	table=firmware_table_capture_smbios(&legacy,sizeof(legacy),records,sizeof(records));
+	check(table&&firmware_table_kind(table)==FIRMWARE_TABLE_SMBIOS2,"capture legacy SMBIOS entries with count and intermediate validation");
+	if(table){
+		check(!firmware_table_materialize(table,copy,sizeof(copy),0x70000000ULL),"materialize a legacy SMBIOS table below four GiB");
+		smbios2_entry*output=(void*)copy;
+		check(
+			output->address==0x70000020ULL&&!checksum(copy,output->length)&&!checksum(output->intermediate,15),
+			"repair both legacy SMBIOS checksums and table pointer"
+		);
+		check(firmware_table_materialize(table,copy,sizeof(copy),0x100000000ULL)==EOVERFLOW,"never truncate a legacy SMBIOS physical address");
+	}
+	firmware_table_unref(table);
+	table=firmware_table_generate_smbios();
+	check(table!=NULL,"generate baseline SMBIOS when platform firmware has none");
+	if(table){
+		size_t size=firmware_table_size(table);
+		uint8_t*generated=malloc(size);
+		check(generated!=NULL,"allocate baseline SMBIOS validation storage");
+		if(generated){
+			check(!firmware_table_materialize(table,generated,size,0x80000000ULL),"materialize the baseline SMBIOS table");
+			smbios3_entry*header=(void*)generated;
+			uint8_t*data=generated+(header->address-0x80000000ULL);
+			check(
+				!checksum(header,header->length)&&!smbios_validate_records(data,header->maximum_size,&used,&count),
+				"baseline SMBIOS has valid checksum, strings and handle references"
+			);
+			bool types[128]={0},unknown_uuid=false;
+			for(size_t at=0;at<used;){
+				smbios_record*record=(void*)(data+at);
+				if(record->type<128)types[record->type]=true;
+				if(record->type==1){
+					unknown_uuid=true;
+					for(size_t i=8;i<24;i++)if(data[at+i]!=0xFF)unknown_uuid=false;
+				}
+				at+=record->length;
+				while(at+1<used&&(data[at]||data[at+1]))at++;
+				at+=2;
+			}
+			check(
+				types[0]&&types[1]&&types[2]&&types[3]&&types[4]&&types[16]&&types[17]&&types[32]&&types[127],
+				"baseline SMBIOS includes identity, CPU, memory and end records"
+			);
+			check(unknown_uuid,"baseline SMBIOS does not invent a platform UUID");
+			free(generated);
+		}
+	}
+	firmware_table_unref(table);
+}
+
+static int firmware_tables_selftest(void){
+	passed=failed=0;
+	fdt_tests();
+	smbios_tests();
+	check(!firmware_tables_init(),"initialize boot table providers");
+	firmware_table*fdt=firmware_table_get(FIRMWARE_TABLE_FDT),*smbios=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
+	check(!fdt_address||fdt!=NULL,"register the actual boot device tree");
+	check(smbios!=NULL,"provide inherited or baseline SMBIOS3");
+	if(fdt)check(firmware_table_publish(fdt)==EEXIST,"registry does not overwrite a published immutable source");
+	firmware_table_unref(fdt),firmware_table_unref(smbios);
+	log_info("firmware tables self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(firmware_tables,"firmware-tables","firmware table provider self test",firmware_tables_selftest,SELFTEST_DEFAULT);

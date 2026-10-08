@@ -80,18 +80,58 @@ run_case(){
 	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI domain self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'UEFI Hello World!' "$log"
 	printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
-	grep -aE '(exec|PE|pinned memory|EFI domain|EFI execution) self test done:' "$log"
+	grep -aE '(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration) self test done:' "$log"
 }
 
-run_case foundation-smp1 1 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain,efi-execution kernel_only_test'
-run_case foundation-smp4 4 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain,efi-execution mm_selftest kernel_only_test'
+selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config'
+if [ "${SKIP_DIRECT:-0}" != 1 ];then
+run_case foundation-smp1 1 "loglevel=6 driver_selftest=$selectors kernel_only_test"
+run_case foundation-smp4 4 "loglevel=6 driver_selftest=$selectors mm_selftest kernel_only_test"
 grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"
 echo 'PASS: native memory management regression'
 if [ "${SKIP_USERSPACE:-0}" != 1 ];then
-	run_case elf-userspace 4 'loglevel=6 driver_selftest=exec,pe,pinned,efi-domain,efi-execution poweroff_after_test'
+	run_case elf-userspace 4 "loglevel=6 driver_selftest=$selectors poweroff_after_test"
 	grep -aEq 'ktest: [1-9][0-9]* passed, 0 failed' "$LOGDIR/elf-userspace.log"
 	echo 'PASS: native ELF userspace syscall and exec regression'
+fi
+fi
+
+UEFI_CODE="${UEFI_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}"
+UEFI_VARS="${UEFI_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}"
+if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
+	esp="$LOGDIR/esp"
+	mkdir -p "$esp/EFI/BOOT"
+	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
+	cp "$LOGDIR/efi-initramfs.cpio" "$esp/initramfs.cpio"
+	printf 'loglevel=6 driver_selftest=%s kernel_only_test\n' "$selectors" >"$esp/cmdline.txt"
+	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
+	machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
+		-drive "if=pflash,format=raw,unit=0,file=$UEFI_CODE,readonly=on"
+		-drive "if=pflash,format=raw,unit=1,file=$LOGDIR/vars.fd")
+	"$QEMU" "${machine[@]}" -machine "dumpdtb=$esp/dtb.dtb" >"$LOGDIR/uefi-dtb.log" 2>&1
+	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>"$LOGDIR/uefi-dtc.log"
+	if ! timeout 180 "$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" \
+		-serial "file:$LOGDIR/uefi.log" >"$LOGDIR/uefi-qemu.log" 2>&1;then
+		tail -40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
+		exit 1
+	fi
+	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed' "$LOGDIR/uefi.log";then
+		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed' "$LOGDIR/uefi.log"
+		exit 1
+	fi
+	grep -aEq 'inherited SMBIOS[23] source' "$LOGDIR/uefi.log"
+	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
+	grep -aq 'Powering off' "$LOGDIR/uefi.log"
+	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'
+else
+	echo 'SKIP: AAVMF firmware images are not installed'
 fi

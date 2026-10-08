@@ -2,6 +2,7 @@
 
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
+#include<kernel/firmware/smbios.h>
 
 static const char16*volatile message=L"EFI native service probe passed\r\n";
 static efi_allocate_pool original_allocate;
@@ -27,6 +28,12 @@ static uint32_t checksum(const void*data,size_t size){
 		for(unsigned bit=0;bit<8;bit++)value=(value>>1)^((value&1)?0xEDB88320U:0);
 	}
 	return value^UINT32_MAX;
+}
+
+static bool guid_equal(const efi_guid*left,const efi_guid*right){
+	const uint8_t*a=(const void*)left,*b=(const void*)right;
+	for(size_t i=0;i<sizeof(*left);i++)if(a[i]!=b[i])return false;
+	return true;
 }
 
 efi_status efi_entry(efi_handle handle,efi_system_table*system){
@@ -80,6 +87,33 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->calculate_crc32("123456789",9,&crc)!=EFI_SUCCESS||crc!=0xCBF43926U)return EFI_CRC_ERROR;
 	if(system->con_stdout->query_mode(system->con_stdout,0,&columns,&rows)!=EFI_SUCCESS||columns!=80||rows!=25)return EFI_DEVICE_ERROR;
 	if(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version)!=EFI_UNSUPPORTED)return EFI_COMPROMISED_DATA;
+	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
+	const efi_guid smbios_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
+	const efi_guid custom_guid={0xAF235521,0x1765,0x4559,{0x90,0x42,0xA1,0xA2,0xA3,0xA4,0xA5,0xA6}};
+	bool fdt=false,smbios=false;
+	for(size_t i=0;i<system->entries;i++){
+		efi_configuration_table*table=&system->cfg_table[i];
+		if(guid_equal(&table->guid,&fdt_guid)){
+			uint8_t*header=table->table;
+			fdt=header&&header[0]==0xD0&&header[1]==0x0D&&header[2]==0xFE&&header[3]==0xED;
+		}
+		if(guid_equal(&table->guid,&smbios_guid)){
+			smbios3_entry*entry=table->table;
+			uint8_t sum=0;
+			if(!entry||entry->length<24||!entry->address)return EFI_COMPROMISED_DATA;
+			for(size_t j=0;j<entry->length;j++)sum+=((uint8_t*)entry)[j];
+			smbios=!sum&&entry->anchor[0]=='_'&&entry->anchor[3]=='3';
+		}
+	}
+	if(!fdt||!smbios)return EFI_NOT_FOUND;
+	uintn_t initial=system->entries;
+	if(boot->install_cfg_table(&custom_guid,loaded)!=EFI_SUCCESS||system->entries!=initial+1)return EFI_COMPROMISED_DATA;
+	if(boot->install_cfg_table(&custom_guid,system)!=EFI_SUCCESS||system->entries!=initial+1)return EFI_COMPROMISED_DATA;
+	if(boot->install_cfg_table(&custom_guid,NULL)!=EFI_SUCCESS||system->entries!=initial)return EFI_COMPROMISED_DATA;
+	if(boot->install_cfg_table(&custom_guid,NULL)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
+	efi_system_table system_copy=*system;
+	system_copy.header.crc32=0;
+	if(checksum(&system_copy,sizeof(system_copy))!=system->header.crc32)return EFI_CRC_ERROR;
 	return system->con_stdout->output_string(system->con_stdout,(char16*)message);
 #endif
 }
