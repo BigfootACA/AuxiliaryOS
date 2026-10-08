@@ -21,6 +21,7 @@ efi_domain*efi_domain_ref(efi_domain*domain){
 
 void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
+	efi_inventory_remove(domain);
 	mm_unref(domain->mm);
 	mm_pinned_unref(domain->memory);
 	free(domain->records);
@@ -43,6 +44,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
+	efi_inventory_add(domain);
 	spinlock_lock(&registry_lock);
 	domain->id=is_default?1:next_id++;
 	domain->generation=is_default?++default_generation:1;
@@ -117,7 +119,9 @@ int efi_domain_destroy(efi_domain*domain){
 		__atomic_store_n(&domain->state,EFI_DOMAIN_LIVE,__ATOMIC_RELEASE);
 		goto done;
 	}
+	efi_inventory_lock();
 	memset(domain->records,0,domain->pages*sizeof(*domain->records));
+	efi_inventory_unlock();
 	domain->free_pages=domain->pages;
 	domain->memory_generation++;
 	spinlock_lock(&registry_lock);

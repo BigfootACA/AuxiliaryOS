@@ -16,6 +16,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
 #include<kernel/firmware/efi-domain.h>
+#include<kernel/mm/inventory.h>
 
 typedef enum efi_allocation_source{
 	EFI_ALLOCATION_FREE,
@@ -34,6 +35,7 @@ typedef struct efi_page_record{
 
 struct efi_domain{
 	list registry;
+	list inventory;
 	unsigned refs;
 	uint64_t id;
 	uint64_t generation;
@@ -49,6 +51,7 @@ struct efi_domain{
 	list*images;
 	size_t active;
 	bool registered;
+	bool inventoried;
 	uintn_t tables;
 	uintn_t stubs;
 	size_t configuration_count;
@@ -58,6 +61,11 @@ struct efi_domain{
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_domain_begin_abort(efi_domain*domain);
+extern void efi_inventory_add(efi_domain*domain);
+extern void efi_inventory_remove(efi_domain*domain);
+extern void efi_inventory_lock(void);
+extern void efi_inventory_unlock(void);
+extern bool efi_inventory_description(efi_domain*viewer,uintn_t physical,efi_memory_descriptor*descriptor);
 extern uint32_t efi_allocation_prot(efi_memory_type type);
 extern efi_status efi_allocate_locked(
 	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,

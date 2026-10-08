@@ -55,6 +55,7 @@ efi_status efi_allocate_locked(
 	r=mm_map_pinned(domain->mm,physical,domain->memory,first*PAGE_SIZE,pages*PAGE_SIZE,prot);
 	if(r)return EFI_OUT_OF_RESOURCES;
 	memset((uint8_t*)mm_pinned_data(domain->memory)+first*PAGE_SIZE,0,pages*PAGE_SIZE);
+	efi_inventory_lock();
 	for(size_t i=0;i<pages;i++)domain->records[first+i]=(efi_page_record){
 		.source=source,
 		.type=type,
@@ -62,6 +63,7 @@ efi_status efi_allocate_locked(
 		.first=first,
 		.length=pages,
 	};
+	efi_inventory_unlock();
 	domain->free_pages-=pages;
 	domain->memory_generation++;
 	*address=physical;
@@ -114,7 +116,9 @@ static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,
 	}
 	/* Prepare splitting and validate every VMA before removing any mapping. */
 	if((r=mm_unmap_pinned(domain->mm,address,pages*PAGE_SIZE)))return EFI_OUT_OF_RESOURCES;
+	efi_inventory_lock();
 	memset(domain->records+first,0,pages*sizeof(*domain->records));
+	efi_inventory_unlock();
 	memset((uint8_t*)mm_pinned_data(domain->memory)+first*PAGE_SIZE,0,pages*PAGE_SIZE);
 	domain->free_pages+=pages;
 	domain->memory_generation++;
@@ -183,8 +187,10 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 			status=EFI_OUT_OF_RESOURCES;
 			break;
 		}
+		efi_inventory_lock();
 		domain->records[first+i].type=type;
 		domain->records[first+i].prot=prot;
+		efi_inventory_unlock();
 		domain->memory_generation++;
 	}
 done:
