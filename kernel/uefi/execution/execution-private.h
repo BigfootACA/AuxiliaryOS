@@ -24,6 +24,9 @@
 #include<kernel/task/signal.h>
 #include<kernel/time/timer.h>
 #include<crc.h>
+#include<kernel/firmware/table.h>
+
+#define EFI_CONFIGURATION_CAPACITY 16U
 
 #define EFI_SVC_IMMEDIATE 0xEF10U
 #define EFI_SVC_RS_BASE 64U
@@ -41,6 +44,7 @@ typedef struct efi_execution_tables{
 	efi_simple_text_output_protocol output[2];
 	efi_simple_text_output_mode mode[2];
 	char16 vendor[16];
+	efi_configuration_table configuration[EFI_CONFIGURATION_CAPACITY];
 }efi_execution_tables;
 
 typedef struct efi_execution{
@@ -65,6 +69,8 @@ extern void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reaso
 extern efi_status efi_service_memory(efi_execution*image,unsigned service,const uint64_t*args);
 extern efi_status efi_service_console(efi_execution*image,unsigned service,const uint64_t*args);
 extern efi_status efi_service_protocol(efi_execution*image,unsigned service,const uint64_t*args);
+extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
+extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
 
 static inline uintn_t efi_stub_address(const efi_domain*domain,unsigned service){

@@ -14,8 +14,11 @@ int efi_execution_tables_create(efi_domain*domain){
 	efi_execution_tables*tables;
 	uint32_t*stubs;
 	uintn_t data=0,code=0;
+	uintn_t copies[3]={0};
+	size_t pages[3]={0};
 	efi_status status;
 	int r=0;
+	if((r=firmware_tables_init()))return r;
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		r=ECANCELED;
@@ -65,6 +68,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	tables->system.con_stderr=tables->system.con_stdout+1;
 	tables->system.con_stdout_handle=(efi_handle)tables->system.con_stdout;
 	tables->system.con_stderr_handle=(efi_handle)tables->system.con_stderr;
+	if((r=efi_configuration_populate_locked(domain,tables,data,copies,pages)))goto done;
 	table_header(&tables->boot.header,EFI_BOOT_SERVICES_SIGNATURE,sizeof(tables->boot));
 	table_header(&tables->runtime.header,EFI_RUNTIME_SERVICES_SIGNATURE,sizeof(tables->runtime));
 	table_header(&tables->system.header,EFI_SYSTEM_TABLE_SIGNATURE,sizeof(tables->system));
@@ -74,6 +78,7 @@ int efi_execution_tables_create(efi_domain*domain){
 done:
 	mutex_unlock(&domain->lock);
 	if(r){
+		for(size_t i=0;i<ARRAY_SIZE(copies);i++)if(copies[i])efi_domain_free_owned(domain,copies[i],pages[i]);
 		if(code)efi_domain_free_owned(domain,code,1);
 		if(data)efi_domain_free_owned(domain,data,1);
 	}

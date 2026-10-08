@@ -51,6 +51,9 @@ struct efi_domain{
 	bool registered;
 	uintn_t tables;
 	uintn_t stubs;
+	size_t configuration_count;
+	efi_guid configuration_guids[16];
+	uintn_t configuration_addresses[16];
 };
 
 extern bool efi_allocation_type_valid(efi_memory_type type);

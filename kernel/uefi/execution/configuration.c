@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"execution-private.h"
+
+static const efi_guid configuration_guids[]={
+	{0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}},
+	{0xEB9D2D31,0x2D88,0x11D3,{0x9A,0x16,0x00,0x90,0x27,0x3F,0xC1,0x4D}},
+	{0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}},
+};
+
+int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages){
+	size_t count=0;
+	efi_configuration_table entries[ARRAY_SIZE(configuration_guids)]={0};
+	for(unsigned format=0;format<ARRAY_SIZE(configuration_guids);format++){
+		firmware_table*source=firmware_table_get(format);
+		size_t size;
+		int r;
+		if(!source)continue;
+		size=firmware_table_size(source);
+		pages[format]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+		efi_status status=efi_allocate_locked(
+			domain,allocate_any_pages,efi_acpi_reclaim_memory,pages[format],
+			EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[format]
+		);
+		if(status!=EFI_SUCCESS){
+			firmware_table_unref(source);
+			return ENOMEM;
+		}
+		r=firmware_table_materialize(source,(void*)mm_phys_to_virt(copies[format]),size,copies[format]);
+		firmware_table_unref(source);
+		if(r)return r;
+		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};
+		count++;
+	}
+	_Static_assert(ARRAY_SIZE(domain->configuration_guids)==EFI_CONFIGURATION_CAPACITY,"configuration metadata capacity");
+	domain->configuration_count=count;
+	for(size_t i=0;i<count;i++){
+		tables->configuration[i]=entries[i];
+		domain->configuration_guids[i]=entries[i].guid;
+		domain->configuration_addresses[i]=(uintn_t)entries[i].table;
+	}
+	tables->system.entries=count;
+	tables->system.cfg_table=(void*)(physical+offsetof(efi_execution_tables,configuration));
+	return 0;
+}
+
+efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
+	efi_domain*domain=image->domain;
+	efi_guid guid;
+	size_t index;
+	uint8_t byte;
+	efi_status status=EFI_SUCCESS;
+	if(mm_copy_from_user(domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state!=EFI_DOMAIN_LIVE){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	if(args[1]&&mm_copy_from_user(domain->mm,&byte,args[1],sizeof(byte))){
+		status=EFI_INVALID_PARAMETER;
+		goto done;
+	}
+	for(index=0;index<domain->configuration_count;index++)if(!memcmp(&guid,&domain->configuration_guids[index],sizeof(guid)))break;
+	if(!args[1]){
+		if(index==domain->configuration_count){
+			status=EFI_NOT_FOUND;
+			goto done;
+		}
+		for(size_t i=index+1;i<domain->configuration_count;i++){
+			domain->configuration_guids[i-1]=domain->configuration_guids[i];
+			domain->configuration_addresses[i-1]=domain->configuration_addresses[i];
+		}
+		domain->configuration_count--;
+	}else{
+		if(index==domain->configuration_count){
+			if(index==EFI_CONFIGURATION_CAPACITY){
+				status=EFI_OUT_OF_RESOURCES;
+				goto done;
+			}
+			domain->configuration_count++;
+		}
+		domain->configuration_guids[index]=guid;
+		domain->configuration_addresses[index]=args[1];
+	}
+	/* The writable table is a published view, never the authority for objects. */
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	memset(tables->configuration,0,sizeof(tables->configuration));
+	for(size_t i=0;i<domain->configuration_count;i++)tables->configuration[i]=(efi_configuration_table){
+		.guid=domain->configuration_guids[i],
+		.table=(void*)domain->configuration_addresses[i],
+	};
+	tables->system.cfg_table=(void*)(domain->tables+offsetof(efi_execution_tables,configuration));
+	tables->system.entries=domain->configuration_count;
+	tables->system.header.crc32=0;
+	tables->system.header.crc32=crc32(&tables->system,sizeof(tables->system));
+	domain->memory_generation++;
+done:
+	mutex_unlock(&domain->lock);
+	return status;
+}
