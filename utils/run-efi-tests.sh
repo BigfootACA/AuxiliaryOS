@@ -30,6 +30,9 @@ mkdir -p "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-tests.XXXXXX")"
+fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior'
+failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
+summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration|physical inventory|EFI memory map) self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi")
@@ -70,8 +73,8 @@ run_case(){
 		echo "FAIL: $name did not complete" >&2
 		return 1
 	fi
-	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log";then
-		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|self test done:' "$log"
+	if grep -aEq "$failure_pattern" "$log";then
+		grep -aE "$fatal_pattern|self test done:" "$log"
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
@@ -87,7 +90,7 @@ run_case(){
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'UEFI Hello World!' "$log"
 	printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
-	grep -aE '(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration|physical inventory|EFI memory map) self test done:' "$log"
+	grep -aE "$summary_pattern" "$log"
 }
 
 selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map'
@@ -123,8 +126,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		tail -40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
 		exit 1
 	fi
-	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior' "$LOGDIR/uefi.log";then
-		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior' "$LOGDIR/uefi.log"
+	if grep -aEq "$fatal_pattern" "$LOGDIR/uefi.log";then
+		grep -aE "$fatal_pattern" "$LOGDIR/uefi.log"
 		exit 1
 	fi
 	grep -aEq 'inherited SMBIOS[23] source' "$LOGDIR/uefi.log"
