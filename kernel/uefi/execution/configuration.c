@@ -93,7 +93,9 @@ efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
 	tables->system.entries=domain->configuration_count;
 	tables->system.header.crc32=0;
 	tables->system.header.crc32=crc32(&tables->system,sizeof(tables->system));
+	mm_inventory_write_begin();
 	domain->memory_generation++;
+	mm_inventory_write_end();
 done:
 	mutex_unlock(&domain->lock);
 	return status;

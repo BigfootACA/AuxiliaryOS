@@ -67,6 +67,7 @@ extern const exec_binding_ops efi_execution_ops;
 extern int efi_execution_tables_create(efi_domain*domain);
 extern void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason);
 extern efi_status efi_service_memory(efi_execution*image,unsigned service,const uint64_t*args);
+extern efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args);
 extern efi_status efi_service_console(efi_execution*image,unsigned service,const uint64_t*args);
 extern efi_status efi_service_protocol(efi_execution*image,unsigned service,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);

@@ -70,6 +70,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		status=EFI_SUCCESS;
 	}else if(service==2||service==3||service==5||service==6||(service>=40&&service<=42)){
 		status=efi_service_memory(image,service,cpu->gregs);
+	}else if(service==4){
+		status=efi_service_memory_map(image,cpu->gregs);
 	}else if(service==16||service==32||service==37){
 		status=efi_service_protocol(image,service,cpu->gregs);
 	}else if(service==21){
