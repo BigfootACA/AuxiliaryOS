@@ -86,7 +86,29 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->free_pages(pages,1)!=EFI_SUCCESS||boot->free_pages((efi_address){.uintn=pages.uintn+8192},1)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->calculate_crc32("123456789",9,&crc)!=EFI_SUCCESS||crc!=0xCBF43926U)return EFI_CRC_ERROR;
 	if(system->con_stdout->query_mode(system->con_stdout,0,&columns,&rows)!=EFI_SUCCESS||columns!=80||rows!=25)return EFI_DEVICE_ERROR;
-	if(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version)!=EFI_UNSUPPORTED)return EFI_COMPROMISED_DATA;
+	if(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version)!=EFI_BUFFER_TOO_SMALL)return EFI_COMPROMISED_DATA;
+	if(!map_size||desc_size<sizeof(efi_memory_descriptor)||version!=1)return EFI_COMPROMISED_DATA;
+	void*map_buffer=NULL;
+	uintn_t map_capacity=map_size+desc_size*256;
+	if(original_allocate(efi_bs_data,map_capacity,&map_buffer)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
+	map_size=map_capacity;
+	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	uint64_t end=0;
+	bool image_code=false,table_data=false,buffer_type=false;
+	for(size_t at=0;at<map_size;at+=desc_size){
+		efi_memory_descriptor*descriptor=(void*)((uint8_t*)map_buffer+at);
+		uint64_t start=descriptor->physical_start.uintn;
+		if(!descriptor->pages||start<end)return EFI_COMPROMISED_DATA;
+		end=start+descriptor->pages*4096;
+		if((uintn_t)loaded->image_base>=start&&(uintn_t)loaded->image_base<end)image_code=true;
+		if((uintn_t)system>=start&&(uintn_t)system<end)table_data=descriptor->type==efi_rs_data;
+		if((uintn_t)map_buffer>=start&&(uintn_t)map_buffer<end)buffer_type=descriptor->type==efi_bs_data;
+	}
+	if(!image_code||!table_data||!buffer_type)return EFI_COMPROMISED_DATA;
+	uintn_t first_key=key;
+	map_size=map_capacity;
+	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS||key<first_key)return EFI_COMPROMISED_DATA;
+	if(boot->free_pool(map_buffer)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
 	const efi_guid smbios_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
 	const efi_guid custom_guid={0xAF235521,0x1765,0x4559,{0x90,0x42,0xA1,0xA2,0xA3,0xA4,0xA5,0xA6}};

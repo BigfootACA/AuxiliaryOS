@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-map-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<kernel/mm/inventory.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/vma.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/efi-domain.h>
+#include<kernel/tests/selftest.h>
+#include<mmu.h>
+
+#define MAP_CAPACITY 4096U
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static const efi_memory_descriptor*covering(const efi_memory_descriptor*map,size_t count,uintn_t address){
+	for(size_t i=0;i<count;i++)if(address>=map[i].physical_start.uintn&&address-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)return &map[i];
+	return NULL;
+}
+
+static bool read_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uintn_t*key){
+	*count=MAP_CAPACITY;
+	efi_status status=efi_domain_get_memory_map(domain,map,count,key);
+	check(status==EFI_SUCCESS,"read a coherent whole-machine EFI physical memory map");
+	return status==EFI_SUCCESS;
+}
+
+static int efi_memory_map_selftest(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(6,EFI_EXECUTION_EL0);
+	efi_memory_descriptor*map=malloc(MAP_CAPACITY*sizeof(*map));
+	efi_domain_info info={0},other={0};
+	mm_struct*user=mm_new();
+	uintn_t address=0,foreign_page=0,key=0,previous=0;
+	size_t count=0;
+	page*kernel=alloc_page();
+	passed=failed=0;
+	check(domain&&foreign&&map&&user&&kernel,"create physical memory map fixtures");
+	if(!domain||!foreign||!map||!user||!kernel)goto done;
+	check(!efi_domain_query(domain,&info)&&!efi_domain_query(foreign,&other),"query separate physical reservation pools");
+	check(
+		efi_domain_get_memory_map(domain,NULL,&count,&key)==EFI_BUFFER_TOO_SMALL&&count>1,
+		"a sizing call accounts for the whole machine rather than only the EFI pool"
+	);
+	if(!read_map(domain,map,&count,&key))goto done;
+	bool ordered=true;
+	for(size_t i=0;i<count;i++){
+		if(!map[i].pages||map[i].physical_start.uintn%PAGE_SIZE||map[i].virtual_start.uintn)ordered=false;
+		if(i&&map[i-1].physical_start.uintn+map[i-1].pages*PAGE_SIZE>map[i].physical_start.uintn)ordered=false;
+	}
+	check(ordered,"physical descriptors are ordered, disjoint and page aligned");
+	const efi_memory_descriptor*entry=covering(map,count,info.physical_start);
+	check(entry&&entry->type==efi_conventional_memory,"only the current Runtime's actual free pool is conventional memory");
+	entry=covering(map,count,other.physical_start);
+	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
+	entry=covering(map,count,page_to_phys(kernel));
+	check(entry&&entry->type==efi_bs_data&&(entry->attribute&EFI_MEMORY_XP),"ordinary host kernel allocation is BootServicesData");
+	entry=covering(map,count,mm_virt_to_phys((uintn_t)text_start));
+	check(entry&&entry->type==efi_bs_code&&!(entry->attribute&EFI_MEMORY_XP),"actual privileged kernel executable mapping is BootServicesCode");
+	uint32_t value=1;
+	check(!mm_map_area(user,0x190000,PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_write_user(user,0x190000,&value,sizeof(value)),"populate a normal host user executable page");
+	uint8_t level=0;
+	table_desc*pte=mmu_lookup_map_in(user->root,0x190000,&level);
+	uintn_t physical=pte?ADDR_FROM_PAGE(pte->page):0;
+	if(read_map(domain,map,&count,&key)){
+		entry=covering(map,count,physical);
+		check(entry&&entry->type==efi_loader_code,"host user code overrides its kernel direct-map data alias");
+	}
+	check(!mm_protect_area(user,0x190000,PAGE_SIZE,VM_READ|VM_WRITE),"remove user executable permission");
+	previous=key;
+	if(read_map(domain,map,&count,&key)){
+		entry=covering(map,count,physical);
+		check(entry&&entry->type==efi_loader_data&&(entry->attribute&EFI_MEMORY_XP),"a non-executable host user page is LoaderData");
+		check(key!=previous,"host mapping permission changes invalidate EFI MapKey");
+	}
+	check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_code,1,&address)==EFI_SUCCESS,"allocate explicitly typed boot-service code");
+	previous=key;
+	if(read_map(domain,map,&count,&key)){
+		entry=covering(map,count,address);
+		check(entry&&entry->type==efi_bs_code,"AllocatePages requested type overrides generic user mapping classification");
+		check(key!=previous,"EFI allocation changes invalidate MapKey");
+	}
+	check(efi_domain_allocate_pages(foreign,allocate_any_pages,efi_rs_data,1,&foreign_page)==EFI_SUCCESS,"allocate another Runtime's persistent service data");
+	previous=key;
+	if(read_map(domain,map,&count,&key)){
+		entry=covering(map,count,foreign_page);
+		check(entry&&entry->type==efi_rs_data&&(entry->attribute&EFI_MEMORY_RUNTIME),"include explicit allocations of every Runtime in the whole-machine map");
+		check(key!=previous,"other Runtime allocations invalidate the current Runtime's MapKey");
+	}
+	previous=key;
+	check(efi_domain_free_pages(domain,address,1)==EFI_SUCCESS,"release the explicitly allocated page");
+	if(read_map(domain,map,&count,&key))check(key!=previous,"page release invalidates the prior MapKey");
+	bool stable_query=false;
+	for(unsigned attempt=0;attempt<8&&!stable_query;attempt++){
+		uint64_t before=mm_inventory_version();
+		if(!read_map(domain,map,&count,&key))break;
+		uint64_t after=mm_inventory_version();
+		if(before==after&&key==before)stable_query=true;
+	}
+	check(stable_query,"an unchanged whole-machine query preserves its exact MapKey without allocating scratch");
+	check(efi_domain_get_memory_map(domain,map,NULL,&key)==EFI_INVALID_PARAMETER,"reject a missing map size output");
+	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
+done:
+	free_page(kernel);
+	mm_unref(user);
+	free(map);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	if(foreign){
+		(void)efi_domain_destroy(foreign);
+		efi_domain_unref(foreign);
+	}
+	log_info("EFI memory map self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_memory_map,"efi-map","whole-machine EFI memory map self test",efi_memory_map_selftest,SELFTEST_DEFAULT);

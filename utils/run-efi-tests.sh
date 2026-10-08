@@ -70,8 +70,8 @@ run_case(){
 		echo "FAIL: $name did not complete" >&2
 		return 1
 	fi
-	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log";then
-		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|self test done:' "$log"
+	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log";then
+		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|self test done:' "$log"
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
@@ -82,13 +82,15 @@ run_case(){
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'UEFI Hello World!' "$log"
 	printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
-	grep -aE '(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration) self test done:' "$log"
+	grep -aE '(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration|physical inventory|EFI memory map) self test done:' "$log"
 }
 
-selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config'
+selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=6 driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=6 driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -121,14 +123,16 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		tail -40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
 		exit 1
 	fi
-	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed' "$LOGDIR/uefi.log";then
-		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed' "$LOGDIR/uefi.log"
+	if grep -aEq 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior' "$LOGDIR/uefi.log";then
+		grep -aE 'PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior' "$LOGDIR/uefi.log"
 		exit 1
 	fi
 	grep -aEq 'inherited SMBIOS[23] source' "$LOGDIR/uefi.log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'
