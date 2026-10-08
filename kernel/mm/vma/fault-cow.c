@@ -1,0 +1,482 @@
+#define TAG "vma"
+#include"vma-private.h"
+#include<kernel/mm/cache.h>
+
+static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
+
+/*
+ * Back one page of a region with real memory. Anonymous pages start as
+ * zeroes; a private file backed page is filled from the file, and the tail
+ * past the end of the file is zeroed.
+ */
+static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	page*p;
+	uintn_t va;
+	size_t off,got=0;
+	void*dst;
+	bool swapped;
+	if(unlikely(!mm||!a))RET(EINVAL);
+	va=round_down(addr,PAGE_SIZE);
+	if(unlikely(va<a->start||va>=a->end))RET(EINVAL);
+	if(has_bit(a->flags,VM_PINNED)){
+		if(!a->pinned)return EFAULT;
+		r=mmu_map_virt_to_phy(
+			mm->root,va,mm_pinned_phys(a->pinned)+a->offset+va-a->start,
+			PAGE_SIZE,prot_to_type(a->prot),prot_to_flags(a->prot)
+		);
+		if(!r)mm->mapped_pages++;
+		return r;
+	}
+	swapped=mm_swap_contains(mm,va);
+	if(!swapped&&a->backing&&has_bit(a->flags,VM_SHARED)&&populate_shared_file_page_locked(mm,a,va)==0)return 0;
+	if(unlikely(!(p=alloc_pages_flags(0,MM_ALLOC_MOVABLE))))return ENOMEM;
+	dst=page_to_virt(p);
+	if(swapped){
+		if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
+			free_page(p);
+			RET(r);
+		}
+	}else memzero(dst,PAGE_SIZE);
+	if(!swapped&&a->backing){
+		off=(size_t)a->offset+(va-a->start);
+		/*
+		* file_pread reports a short read as EIO, and the last page of
+		* a file legitimately is short, so fall back to a plain read
+		* for that case. Both leave the handle's position alone: the
+		* region shares its backing handle with whatever descriptor
+		* the process mapped it through, and dragging that position
+		* around on every fault would be visible to the program.
+		*/
+		if(file_pread(a->backing,(off_t)off,dst,PAGE_SIZE)!=0){
+			off_t saved=0;
+			if(file_get_pos(a->backing,&saved)!=0)saved=0;
+			if(file_set_pos(a->backing,(off_t)off)==0)
+				file_read(a->backing,dst,PAGE_SIZE,&got);
+			file_set_pos(a->backing,saved);
+		}
+	}
+	r=mmu_map_virt_to_phy(
+		mm->root,va,page_to_phys(p),PAGE_SIZE,
+		prot_to_type(a->prot),prot_to_flags(a->prot)
+	);
+	if(unlikely(r!=0)){
+		free_page(p);
+		RET(r);
+	}
+	arm_inv_tlb_page_el1(va);
+	/*
+	 * File/anon pages are filled through the D-cache. Before user mode can
+	 * fetch instructions from an executable mapping, clean to PoU and drop
+	 * any stale I-cache lines for this physical page (common under KVM).
+	 */
+	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
+	page_owner_set(p,mm,va);
+	mm->mapped_pages++;
+	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
+		mm->swapped_pages--;
+	return 0;
+}
+
+int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	vm_area*current;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm||!a))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||current!=a))r=EINVAL;
+	else r=populate_page_locked(mm,current,va);
+	spinlock_unlock(&mm->lock);
+	return r;
+}
+
+static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
+	uintptr_t source=0;
+	size_t length;
+	off_t offset;
+	if(unlikely(!a||!a->backing))return NULL;
+	offset=a->offset+(off_t)(va-a->start);
+	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
+	return file_map(a->backing,&source,offset,length,access)==0?
+		(void*)source:NULL;
+}
+
+/*
+ * The kernel address of a user page, mapping it first when it is missing.
+ *
+ * `write` must be set by every caller that intends to modify the page. The
+ * linear map alias this returns is writable no matter what the *user*
+ * descriptor says, so writing through it without breaking copy-on-write
+ * first would silently modify a page another address space still shares.
+ */
+static void*user_page_kaddr_locked(
+	mm_struct*mm,vm_area*a,uintn_t addr,bool write
+){
+	file_flag access=write?FILE_WRITE:FILE_READ;
+	uint8_t lvl;
+	table_desc*d;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3){
+		// a shared page has to become private before it can be written
+		if(write&&a&&has_bit(a->flags,VM_COW)){
+			if(break_cow_locked(mm,a,va)!=0)return NULL;
+			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
+				return NULL;
+		}
+		if(a&&a->backing&&has_bit(a->flags,VM_PFNMAP))
+			return user_pfn_file_kaddr(a,va,access);
+		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
+	}
+	if(!a)return NULL;
+	if(populate_page_locked(mm,a,va)!=0)return NULL;
+	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
+	if(a->backing&&has_bit(a->flags,VM_PFNMAP))
+		return user_pfn_file_kaddr(a,va,access);
+	return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
+}
+
+int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	void*k;
+	if(unlikely(!mm||!src))RET(EINVAL);
+	while(done<len){
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,addr+done);
+		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
+		memcpy(k+((addr+done)%PAGE_SIZE),src+done,chunk);
+		spinlock_unlock(&mm->lock);
+		done+=chunk;
+	}
+	return 0;
+}
+
+int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	void*k;
+	if(unlikely(!mm))RET(EINVAL);
+	while(done<len){
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,addr+done);
+		k=a?user_page_kaddr_locked(mm,a,addr+done,true):NULL;
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
+		memzero(k+((addr+done)%PAGE_SIZE),chunk);
+		spinlock_unlock(&mm->lock);
+		done+=chunk;
+	}
+	return 0;
+}
+
+/*
+ * Copy across the user boundary.
+ *
+ * Both directions go through the kernel's linear mapping of the underlying
+ * page rather than dereferencing the user pointer directly. That keeps them
+ * correct whether or not PSTATE.PAN is set, and it means a bad user pointer
+ * comes back as EFAULT instead of as a fault inside the kernel.
+ */
+int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	void*k;
+	if(unlikely(!mm||!dst))RET(EINVAL);
+	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
+	if(unlikely(src+len<src))RET(EFAULT);
+	while(done<len){
+		// the source has to be inside a readable region
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,src+done);
+		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;
+		else k=user_page_kaddr_locked(mm,a,src+done,false);
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
+		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
+		spinlock_unlock(&mm->lock);
+		done+=chunk;
+	}
+	return 0;
+}
+
+int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
+	size_t chunk,done=0;
+	vm_area*a;
+	void*k;
+	if(unlikely(!mm||!src))RET(EINVAL);
+	if(unlikely(dst<VIRT_USER_START||dst+len>VIRT_USER_END))RET(EFAULT);
+	if(unlikely(dst+len<dst))RET(EFAULT);
+	while(done<len){
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,dst+done);
+		if(unlikely(!a||!has_bit(a->prot,VM_WRITE)))k=NULL;
+		else k=user_page_kaddr_locked(mm,a,dst+done,true);
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		chunk=MIN(len-done,PAGE_SIZE-((dst+done)%PAGE_SIZE));
+		memcpy(k+((dst+done)%PAGE_SIZE),src+done,chunk);
+		spinlock_unlock(&mm->lock);
+		done+=chunk;
+	}
+	return 0;
+}
+
+/*
+ * Copy a NUL terminated string out of user space, one byte at a time so that
+ * a string running up to the end of a region is not treated as a fault.
+ */
+int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
+	size_t i;
+	if(unlikely(!mm||!dst||len==0))RET(EINVAL);
+	for(i=0;i<len;i++){
+		if(unlikely(mm_copy_from_user(mm,dst+i,src+i,1)!=0))RET(EFAULT);
+		if(!dst[i])return 0;
+	}
+	dst[len-1]=0;
+	RET(ENAMETOOLONG);
+}
+
+bool mm_user_fault(fault_info*fi){
+	task*t;
+	mm_struct*mm;
+	vm_area*a;
+	int r=EFAULT;
+	bool handled=false;
+	if(unlikely(!fi||!fi->user))return false;
+	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
+	if(unlikely(fi->addr>=VIRT_USER_END))return false;
+	spinlock_lock(&mm->lock);
+	if(!(a=find_area_locked(mm,fi->addr)))goto out;
+	// a write to a region that is not writable is a real access violation
+	if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
+	if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
+	switch(fi->kind){
+		case FAULT_TRANSLATION:
+			// the page has never been touched, back it now
+			r=populate_page_locked(mm,a,fi->addr);
+			handled=r==0||r==ENOMEM;
+			break;
+		case FAULT_PERMISSION:
+			/*
+			* The region allows the access but the descriptor does
+			* not, which is exactly what a copy-on-write page looks
+			* like on its first write.
+			*/
+			if(!fi->write||!has_bit(a->flags,VM_COW))break;
+			r=break_cow_locked(mm,a,fi->addr);
+			handled=r==0||r==ENOMEM;
+			break;
+		default:break;
+	}
+	out:
+	spinlock_unlock(&mm->lock);
+	if(unlikely(r==ENOMEM))
+		/* OOM is not an address error: terminate without SIGSEGV. */
+		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+	return handled;
+}
+
+size_t mm_mapped_pages(mm_struct*mm){
+	return mm?mm->mapped_pages:0;
+}
+
+/*
+ * Give one copy-on-write page a private copy.
+ *
+ * The page is currently mapped read only and shared with at least one other
+ * address space. When we are the last user there is nobody to be private
+ * from, so the mapping is simply made writable again instead of copying.
+ */
+static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	uint8_t lvl;
+	table_desc*d;
+	page*old,*new;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm||!a))RET(EINVAL);
+	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3))
+		RET(EFAULT);
+	if(unlikely(!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))))RET(EFAULT);
+	if(page_ref_read(old)<=1){
+		// sole owner, just restore write access
+		r=mmu_map_virt_to_phy(
+			mm->root,va,page_to_phys(old),PAGE_SIZE,
+			prot_to_type(a->prot),prot_to_flags(a->prot)
+		);
+		if(unlikely(r!=0))RET(r);
+		arm_inv_tlb_page_el1(va);
+		page_owner_set(old,mm,va);
+		return 0;
+	}
+	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_MOVABLE))))return ENOMEM;
+	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	r=mmu_map_virt_to_phy(
+		mm->root,va,page_to_phys(new),PAGE_SIZE,
+		prot_to_type(a->prot),prot_to_flags(a->prot)
+	);
+	if(unlikely(r!=0)){
+		free_page(new);
+		RET(r);
+	}
+	arm_inv_tlb_page_el1(va);
+	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
+	page_owner_set(new,mm,va);
+	page_owner_set(old,NULL,0);
+	// one fewer sharer of the original
+	if(page_ref_dec(old)==0)free_page(old);
+	return 0;
+}
+
+int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
+	int r;
+	vm_area*current;
+	uintn_t va=round_down(addr,PAGE_SIZE);
+	if(unlikely(!mm||!a))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||current!=a))r=EINVAL;
+	else r=break_cow_locked(mm,current,va);
+	spinlock_unlock(&mm->lock);
+	return r;
+}
+
+// map a page read only into both address spaces and count the extra sharer
+static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
+	int r;
+	/* Hold the frame before publishing a second hardware-visible mapping. */
+	if(unlikely(page_ref_inc(p)<=1))RET(EFAULT);
+	r=mmu_map_virt_to_phy(
+		dst->root,va,page_to_phys(p),PAGE_SIZE,
+		prot_to_type(a->prot),prot_to_ro_flags(a->prot)
+	);
+	if(unlikely(r!=0)){
+		page_ref_dec(p);
+		RET(r);
+	}
+	page_owner_set(p,NULL,0);
+	dst->mapped_pages++;
+	return 0;
+}
+
+mm_struct*mm_clone(mm_struct*src){
+	int r;
+	list*l;
+	uint8_t lvl;
+	uintn_t va;
+	table_desc*d;
+	page*p;
+	vm_area*n;
+	mm_struct*dst;
+	bool failed=false,pfnmap;
+	if(unlikely(!src))EPRET(EINVAL);
+	if(unlikely(!(dst=mm_new())))return NULL;
+	dst->brk_start=src->brk_start;
+	dst->brk_end=src->brk_end;
+	dst->stack_top=src->stack_top;
+	spinlock_lock(&src->lock);
+	if((l=list_first(src->areas)))do{
+		container_val(a,l,vm_area,node);
+		if(has_bit(a->flags,VM_PINNED)){
+			r=mm_map_pinned(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot);
+			if(r){
+				failed=true;
+				break;
+			}
+			continue;
+		}
+		if(unlikely(!(n=alloc_area_locked()))){
+			failed=true;
+			break;
+		}
+		n->start=a->start;
+		n->end=a->end;
+		n->prot=a->prot;
+		pfnmap=has_bit(a->flags,VM_PFNMAP);
+		/* The child faults against whatever storage the file exposes now. */
+		n->flags=a->flags&~VM_PFNMAP;
+		n->offset=a->offset;
+		n->backing=a->backing?file_ref(a->backing):NULL;
+		/*
+		* A private region becomes copy-on-write in both address
+		* spaces. A shared one is left alone: both sides are supposed
+		* to see each other's writes.
+		*/
+		if(!has_bit(a->flags,VM_SHARED)){
+			n->flags|=VM_COW;
+			a->flags|=VM_COW;
+		}
+		insert_area_locked(dst,n);
+		/* Device/PFN mappings are re-established lazily through file_map(). */
+		if(pfnmap)continue;
+		// carry over every page that is already backed
+		for(va=a->start;va<a->end;va+=PAGE_SIZE){
+			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=3){
+				r=mm_swap_clone_page(src,dst,va);
+				if(r==1)dst->swapped_pages++;
+				else if(r!=0){
+					failed=true;
+					break;
+				}
+				continue;
+			}
+			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+			if(has_bit(n->flags,VM_COW)){
+				if(share_cow_page(dst,n,va,p)!=0){
+					failed=true;
+					break;
+				}
+				/*
+				* The parent has to lose write access too,
+				* otherwise it could modify a page the child
+				* is still sharing.
+				*/
+				r=mmu_map_virt_to_phy(
+					src->root,va,page_to_phys(p),PAGE_SIZE,
+					prot_to_type(a->prot),prot_to_ro_flags(a->prot)
+				);
+				if(unlikely(r!=0)){
+					failed=true;
+					break;
+				}
+				arm_inv_tlb_page_el1(va);
+			}else{
+				if(unlikely(page_ref_inc(p)<=1)){
+					failed=true;
+					break;
+				}
+				r=mmu_map_virt_to_phy(
+					dst->root,va,page_to_phys(p),PAGE_SIZE,
+					prot_to_type(a->prot),prot_to_flags(a->prot)
+				);
+				if(r!=0){
+					page_ref_dec(p);
+					failed=true;
+					break;
+				}
+				page_owner_set(p,NULL,0);
+				dst->mapped_pages++;
+			}
+		}
+		if(failed)break;
+	}while((l=list_next(l)));
+	spinlock_unlock(&src->lock);
+	if(failed){
+		mm_unref(dst);
+		EPRET(ENOMEM);
+	}
+	return dst;
+}
