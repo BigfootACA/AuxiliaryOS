@@ -73,8 +73,18 @@ int efi_execution_tables_create(efi_domain*domain){
 	table_header(&tables->runtime.header,EFI_RUNTIME_SERVICES_SIGNATURE,sizeof(tables->runtime));
 	table_header(&tables->system.header,EFI_SYSTEM_TABLE_SIGNATURE,sizeof(tables->system));
 	cache_inv_ins(stubs,PAGE_SIZE);
-	domain->stubs=code;
-	domain->tables=data;
+	for(size_t i=0;i<2;i++){
+		uintn_t handle=data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]);
+		if(efi_protocol_install(domain,&handle,&gEfiSimpleTextOutProtocolGuid,handle,false)!=EFI_SUCCESS){
+			r=ENOMEM;
+			break;
+		}
+	}
+	if(!r){
+		domain->stubs=code;
+		domain->tables=data;
+	}else for(size_t i=0;i<2;i++)
+		efi_protocol_remove_handle(domain,data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]));
 done:
 	mutex_unlock(&domain->lock);
 	if(r){

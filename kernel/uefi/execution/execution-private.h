@@ -17,6 +17,7 @@
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -25,6 +26,8 @@
 #include<kernel/time/timer.h>
 #include<crc.h>
 #include<kernel/firmware/table.h>
+#include<kernel/firmware/efi-path.h>
+#include<kernel/firmware/efi-protocol.h>
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
@@ -57,6 +60,8 @@ typedef struct efi_execution{
 	uintn_t base;
 	uintn_t stack;
 	uintn_t metadata;
+	uintn_t details;
+	size_t detail_pages;
 	efi_tpl tpl;
 	bool returned;
 	bool terminating;

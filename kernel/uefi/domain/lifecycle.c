@@ -7,6 +7,8 @@
 #include<kernel/core/kernel.h>
 #include<kernel/mm/page.h>
 
+#include<kernel/firmware/efi-protocol.h>
+
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
 static uint64_t next_id=2;
@@ -22,6 +24,7 @@ efi_domain*efi_domain_ref(efi_domain*domain){
 void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_inventory_remove(domain);
+	efi_protocol_remove_handle(domain,0);
 	mm_unref(domain->mm);
 	mm_pinned_unref(domain->memory);
 	free(domain->records);
@@ -41,6 +44,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;
 	mutex_init(&domain->lock,"efi-domain");
+	mutex_init(&domain->protocol_lock,"efi-protocols");
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
@@ -75,6 +79,28 @@ efi_domain*efi_domain_find_get(uint64_t id){
 	}while((l=list_next(l)));
 	spinlock_unlock(&registry_lock);
 	return found;
+}
+
+size_t efi_domain_list_get(efi_domain**output,size_t capacity,uint64_t cursor,uint64_t*next){
+	list*l;
+	size_t count=0,total=0;
+	if(!output||!capacity||!next)return 0;
+	spinlock_lock(&registry_lock);
+	if((l=list_first(domains)))do{
+		container_val(domain,l,efi_domain,registry);
+		if(domain->id<=cursor)continue;
+		total++;
+		size_t position=0;
+		while(position<count&&output[position]->id<domain->id)position++;
+		if(position==capacity)continue;
+		if(count==capacity)efi_domain_unref(output[count-1]);
+		else count++;
+		for(size_t i=count-1;i>position;i--)output[i]=output[i-1];
+		output[position]=efi_domain_ref(domain);
+	}while((l=list_next(l)));
+	*next=total>count?output[count-1]->id:0;
+	spinlock_unlock(&registry_lock);
+	return count;
 }
 
 efi_domain*efi_domain_default_get(void){

@@ -42,6 +42,9 @@ struct efi_domain{
 	efi_domain_state state;
 	efi_execution_level execution;
 	mutex lock;
+	mutex protocol_lock;
+	list*protocols;
+	size_t protocol_count;
 	mm_struct*mm;
 	mm_pinned_region*memory;
 	efi_page_record*records;
