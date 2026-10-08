@@ -1,3 +1,6 @@
 target-user-ktest += $(O)/user/ktest/main.c.o
+ifeq ($(ARCH),arm64)
+target-user-ktest += $(O)/user/ktest/tls-schedule.c.o
+endif
 $(O)/user/ktest.elf: $(target-user-ktest)
 target-user += $(O)/user/ktest.stripped.elf

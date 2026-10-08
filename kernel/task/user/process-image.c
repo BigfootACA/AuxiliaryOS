@@ -72,6 +72,7 @@ int user_task_entry(void*arg){
 	t->mm=mm;
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
+	t->user_tls=0;
 	t->scope=TASK_USER;
 	/*
 	 * A process created from scratch has no parent to inherit descriptors
@@ -111,6 +112,7 @@ int user_task_entry(void*arg){
 	 * set, so the first entry has to do it itself.
 	 */
 	mm_activate(mm);
+	arch_task_switch_user_tls(t);
 	arch_task_init_context(&context);
 	image_context(&context,&image);
 	arch_user_return(&context);
@@ -160,6 +162,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	sched_lock_release();
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
+	t->user_tls=0;
 	free(oldname);
 	free(oldcmdline);
 	fdtable_close_exec(t->files);
@@ -167,6 +170,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	/* The exec syscall returns into the new image, not to its old caller. */
 	image_context(t->trap_ctx,&image);
 	mm_activate(mm);
+	arch_task_switch_user_tls(t);
 	mm_unref(old);
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,(int64_t)t->pid,path,image.entry);
 	return (intn_t)image.args[0];

@@ -358,6 +358,10 @@ static void exception_exit_to_user(cpu_context*ctx){
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){
+	if((type&EXC_EL_MASK)==EXC_EL_LOW){
+		task*current=task_current();
+		if(current&&current->scope==TASK_USER)current->user_tls=arm_read_tpidr();
+	}
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
 	trap_dispatch(type,ctx);
 	// everything below only applies on the way back out to user mode

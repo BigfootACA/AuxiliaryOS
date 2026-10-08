@@ -219,6 +219,9 @@ static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction
 
 static int passed=0,failed=0;
 static intn_t do_open(const char*path,int flags);
+#if defined(__aarch64__)
+extern bool ktest_tls_schedule_preserves_errno(void);
+#endif
 
 static void check(bool ok,const char*what){
 	if(ok){
@@ -7322,6 +7325,9 @@ int main(int argc,char**argv){
 		return run_fork_stress();
 	printf("ktest: userspace is running\n");
 	test_basic();
+#if defined(__aarch64__)
+	check(ktest_tls_schedule_preserves_errno(),"errno storage and value survive scheduler switches");
+#endif
 	test_socket_abi();
 	test_unix_sockets();
 	test_perf_event();
