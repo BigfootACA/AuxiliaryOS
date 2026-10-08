@@ -1,0 +1,470 @@
+#include"sched-private.h"
+#include<kernel/task/exec.h>
+
+static noreturn void task_exit_common(int code,int sig){
+	task*t=task_current();
+	task*parent;
+	mm_struct*mm;
+	fd_table*files;
+	file*cwd;
+	list*l;
+	PANIC_IF(!t,"task_exit() called without a current task");
+	PANIC_IF(t->is_idle,"the idle task must never exit");
+	log_verbose(
+		"task %"FMT_64" (%s) exited with code %d",
+		(int64_t)t->pid,t->name?:"(unnamed)",code
+	);
+	sched_check_stack(t);
+	/* Linux clears and wakes this address before the task drops its mm. */
+	futex_task_exit(t);
+	/* A new getty must be able to acquire a tty after this session ends. */
+	if(t->pid==t->tgid&&t->tgid==t->sid)tty_release_session(t->sid);
+	perf_task_exit(t);
+	exec_task_release(t);
+	/*
+	 * Descriptors and the working directory belong to process execution, not
+	 * to its waitable zombie. Detach both first so callbacks cannot recover a
+	 * half-released table through the current task. Driver close callbacks may
+	 * block, so they must run while this task is still schedulable and without
+	 * sched_lock held.
+	 */
+	files=t->files;
+	cwd=t->cwd;
+	t->files=NULL;
+	t->cwd=NULL;
+	if(files)fdtable_unref(files);
+	if(cwd)file_unref(cwd);
+	/*
+	* User pages must leave at process exit, not when the zombie is waited
+	* for.  Besides matching normal process semantics, this is what lets an
+	* OOM allocator wait for a killed address space to return physical pages.
+	* TTBR0 can be dropped here: the kernel stack and text live in TTBR1.
+	*/
+	sched_lock_acquire();
+	/* An exiting task must never leave a stale run/wait queue link behind. */
+	if(t->queue_kind==TASK_QUEUE_READY){
+		sched_unlink_ready_locked(t);
+		t->waiting=NULL;
+	}else if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
+	sched_timed_remove_locked(t);
+	t->wake_at=0;
+	mm=t->mm;
+	t->mm=NULL;
+	t->mm_releasing=mm!=NULL;
+	t->exit_code=code;
+	t->exit_signal=sig;
+	t->state=TASK_ZOMBIE;
+	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+	if(t->pid==t->tgid){
+		/* PID 1 does not issue wait4, so orphaned descendants become reapable. */
+		if((l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c->ppid!=t->tgid)continue;
+			c->ppid=1;
+			c->detached=true;
+		}while((l=list_next(l)));
+	}
+	sched_lock_release();
+	if(mm){
+		mm_deactivate();
+		mm_unref(mm);
+		sched_lock_acquire();
+		t->mm_releasing=false;
+		sched_lock_release();
+	}
+	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
+		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_put(parent);
+	}
+	schedule();
+	panic("zombie task %"FMT_64" was scheduled again",(int64_t)t->pid);
+}
+
+noreturn void task_exit(int code){
+	task_exit_common(code,0);
+}
+
+noreturn void task_exit_group(int code){
+	task*group[128];
+	task*cur=task_current();
+	size_t i,n;
+	pid_t tgid;
+	PANIC_IF(!cur,"task_exit_group() called without a current task");
+	tgid=cur->tgid;
+	n=task_snapshot_get(group,sizeof(group)/sizeof(group[0]));
+	for(i=0;i<n;i++){
+		task*t=group[i];
+		if(t!=cur&&t->tgid==tgid)
+			(void)signal_send(t,SIGKILL,SI_KERNEL,0);
+		task_put(t);
+	}
+	task_exit_common(code,0);
+}
+
+noreturn void task_exit_signal(int sig){
+	task_exit_common(128+sig,sig);
+}
+
+intn_t task_wait4(pid_t pid,int*status,int options){
+	bool child;
+	list*l;
+	task*cur=task_current(),*dead;
+	pid_t out;
+	int st;
+	if(unlikely(!cur))return -ECHILD;
+	for(;;){
+		child=false,dead=NULL,out=0,st=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t->pid!=t->tgid)continue;
+			if(t->ppid!=cur->tgid)continue;
+			if(pid>0&&t->pid!=pid)continue;
+			if(pid==0&&t->pgid!=cur->pgid)continue;
+			if(pid<-1&&t->pgid!=-pid)continue;
+			child=true;
+			if(t->state==TASK_STOPPED&&!t->stop_reported&&(options&2)){
+				t->stop_reported=true;
+				out=t->pid;
+				st=((t->stop_signal&0xff)<<8)|0x7f;
+				break;
+			}
+			if(t->state!=TASK_ZOMBIE||t->oncpu)continue;
+			out=t->pid;
+			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
+			list_obj_strip(&sched_tasks,&t->all);
+			if(likely(__atomic_load_n(
+				&sched_zombie_count,__ATOMIC_RELAXED
+			)>0))__atomic_sub_fetch(
+				&sched_zombie_count,1,__ATOMIC_RELEASE
+			);
+			dead=t;
+			break;
+		}while((l=list_next(l)));
+		sched_lock_release();
+		if(out){
+			if(status)*status=st;
+			if(dead)task_free(dead);
+			return out;
+		}
+		if(!child)return -ECHILD;
+		if(options&1)return 0;
+		if(task_msleep_interruptible(10)!=0)return -EINTR;
+	}
+}
+
+int task_join(task*t,int*code){
+	task*cur=task_current();
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(t==cur))RET(EDEADLK);
+	if(unlikely(t->is_idle))RET(EINVAL);
+	for(;;){
+		sched_lock_acquire();
+		/*
+		* detached has to be re-checked under the lock on every pass.
+		* A concurrent task_detach() hands the task to the reaper, and
+		* joining it after that would read and free memory the reaper
+		* has already released.
+		*/
+		if(unlikely(t->detached)){
+			sched_lock_release();
+			RET(EINVAL);
+		}
+		/*
+		* Only reap once the task has published that it is off its
+		* cpu. Between task_exit() setting TASK_ZOMBIE and
+		* sched_post_switch() clearing oncpu its registers are still
+		* live on the cpu it is leaving, and freeing it there would
+		* pull the stack out from under that cpu.
+		*/
+		if((t->state==TASK_ZOMBIE||t->state==TASK_DEAD)&&!t->oncpu)break;
+		if(unlikely(!sched_enabled||!cur||cur->is_idle)){
+			// no task context to block in, all we can do is spin
+			sched_lock_release();
+			cpu_relax();
+			continue;
+		}
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD){
+			// exited but still switching off, give that cpu a moment
+			sched_lock_release();
+			cpu_relax();
+			continue;
+		}
+		/*
+		* Registering on the queue and observing the state happen under
+		* the same lock as the TASK_ZOMBIE transition, so the wake up
+		* can not be lost.
+		*/
+		wait_queue_add_locked(&t->exited,cur);
+		sched_lock_release();
+		schedule();
+	}
+	// the loop above breaks while still holding sched_lock
+	if(unlikely(t->state==TASK_DEAD)){
+		sched_lock_release();
+		RET(ESRCH);
+	}
+	if(code)*code=t->exit_code;
+	list_obj_strip(&sched_tasks,&t->all);
+	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+	sched_lock_release();
+	task_free(t);
+	return 0;
+}
+
+// move every task whose sleep deadline has expired back to the run queue
+void sched_wake_expired(void){
+	uint64_t next=__atomic_load_n(&sched_next_wake,__ATOMIC_ACQUIRE);
+	uint64_t now;
+	bool woken=false;
+	if(!next)return;
+	now=timer_read_milliseconds();
+	if(now<next)return;
+	/* Only one CPU handles a published deadline. Other CPUs must not form a
+	* lock convoy behind it when the same timer interrupt wakes all of them. */
+	if(!__atomic_compare_exchange_n(
+		&sched_next_wake,&next,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+	))return;
+	sched_lock_acquire();
+	while(sched_timed.head){
+		task*t=container_of(sched_timed.head,task,timer_node);
+		if(now<t->wake_at)break;
+		(void)list_queue_pop(&sched_timed);
+		t->timed_queued=false;
+		if(t->state!=TASK_SLEEP&&t->state!=TASK_UNINTERRUPT){
+			t->wake_at=0;
+			continue;
+		}
+		wait_queue_remove_task_locked(t);
+		sched_enqueue_locked(t);
+		woken=true;
+	}
+	sched_timed_publish_locked();
+	sched_lock_release();
+	if(woken){
+		task*current=task_current();
+		if(current&&!current->is_idle)current->need_resched=true;
+		sched_notify();
+	}
+}
+
+// release detached tasks that already left their stack behind
+void sched_reap(void){
+	list*l,*n;
+	task*dead;
+	if(__atomic_load_n(&sched_zombie_count,__ATOMIC_ACQUIRE)==0)return;
+	if(__atomic_exchange_n(&sched_reap_running,true,__ATOMIC_ACQ_REL))return;
+	for(;;){
+		dead=NULL;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			n=list_next(l);
+			container_val(t,l,task,all);
+			if(t->state!=TASK_ZOMBIE)continue;
+			if(!t->detached)continue;
+			// still switching off its stack
+			if(t->oncpu)continue;
+			list_obj_strip(&sched_tasks,&t->all);
+			if(likely(__atomic_load_n(
+				&sched_zombie_count,__ATOMIC_RELAXED
+			)>0))__atomic_sub_fetch(
+				&sched_zombie_count,1,__ATOMIC_RELEASE
+			);
+			dead=t;
+			break;
+		}while((l=n));
+		sched_lock_release();
+		if(!dead)break;
+		log_verb(
+			"reaped task %"FMT_64" (%s) exit code %d",
+			(int64_t)dead->pid,dead->name?:"(unnamed)",dead->exit_code
+		);
+		task_free(dead);
+	}
+	__atomic_store_n(&sched_reap_running,false,__ATOMIC_RELEASE);
+}
+
+/*
+ * Look a task up by pid. Declared since the scheduler was written but never
+ * implemented, so anything that wanted to name a task by number had nothing
+ * to call. A task that has exited but not yet been reaped is still on the
+ * list and is deliberately still findable, which is what lets a waiter see
+ * the exit code.
+ */
+task*task_find(pid_t pid){
+	list*l;
+	task*found=NULL;
+	if(unlikely(pid<=0))return NULL;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid)continue;
+		found=t;
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return found;
+}
+
+task*task_find_get(pid_t pid){
+	list*l;
+	task*found=NULL;
+	if(unlikely(pid<=0))return NULL;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid)continue;
+		found=task_get(t);
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return found;
+}
+
+size_t task_snapshot_get(task**out,size_t cap){
+	list*l;
+	size_t n=0;
+	if(unlikely(!out||cap==0))return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(n>=cap)break;
+		if(task_get(t))out[n++]=t;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return n;
+}
+
+int task_pid_snapshot(
+	pid_t*out,size_t cap,size_t*written,size_t*total
+){
+	list*l;
+	size_t count=0,copied=0;
+	if(unlikely(!written||!total||(!out&&cap)))RET(EINVAL);
+	*written=0,*total=0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid<=0||t->is_idle)continue;
+		if(copied<cap)out[copied++]=t->pid;
+		count++;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	*written=copied,*total=count;
+	return 0;
+}
+
+int task_info_get(pid_t pid,task_info_snapshot*out){
+	uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
+	list*l;
+	if(unlikely(pid<=0||!out))RET(EINVAL);
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		uint64_t started;
+		container_val(t,l,task,all);
+		if(t->pid!=pid||t->is_idle)continue;
+		memzero(out,sizeof(*out));
+		out->pid=t->pid,out->ppid=t->ppid;
+		out->pgid=t->pgid,out->sid=t->sid;
+		out->state=t->state,out->priority=t->priority;
+		out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
+		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
+		if(t->oncpu&&started&&now>=started)out->runtime_ms+=now-started;
+		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
+		strlcpy(out->name,t->name?:"",sizeof(out->name));
+		sched_lock_release();
+		return 0;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	RET(ENOENT);
+}
+
+int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed){
+	list*l;
+	int r=ENOENT;
+	if(unlikely(pid<=0||!needed||(!out&&cap)))RET(EINVAL);
+	*needed=0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pid!=pid||t->is_idle)continue;
+		*needed=t->cmdline_len;
+		if(!out&&cap==0)r=0;
+		else if(cap<t->cmdline_len)r=ENOSPC;
+		else{
+			if(t->cmdline_len)memcpy(out,t->cmdline,t->cmdline_len);
+			r=0;
+		}
+		break;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return r;
+}
+
+mm_struct*task_mm_reclaim_begin(task*t){
+	mm_struct*mm=NULL;
+	task*cur=task_current();
+	list*l;
+	if(unlikely(!t))return NULL;
+	sched_lock_acquire();
+	/* The current task may hold mm->lock or PTE pointers during allocation. */
+	if(t==cur||t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
+	mm=t->mm;
+	/*
+	* Preflight every sharer before changing any state. One task still live
+	* on another CPU makes the whole address space unsafe to reclaim.
+	*/
+	if((l=list_first(sched_tasks)))do{
+		container_val(peer,l,task,all);
+		if(peer->mm!=mm)continue;
+		if(peer->mm_reclaiming||peer->mm_releasing)goto fail;
+		/* A blocked task still owns its CPU until sched_post_switch(). */
+		if(peer!=cur&&peer->oncpu)goto fail;
+		if(peer->state==TASK_RUNNING){
+			if(peer!=cur)goto fail;
+		}else if(peer->state!=TASK_READY&&peer->state!=TASK_SLEEP&&peer->state!=TASK_UNINTERRUPT)goto fail;
+	}while((l=list_next(l)));
+	mm->reclaiming=true;
+	if((l=list_first(sched_tasks)))do{
+		container_val(peer,l,task,all);
+		if(peer->mm!=mm)continue;
+		if(peer->state==TASK_READY){
+			sched_dequeue_locked(peer);
+			peer->reclaim_was_ready=true;
+		}
+		peer->mm_reclaiming=true;
+	}while((l=list_next(l)));
+	mm_ref(mm);
+	goto out;
+	fail:
+	mm=NULL;
+	out:
+	sched_lock_release();
+	return mm;
+}
+
+void task_mm_reclaim_end(mm_struct*mm){
+	bool notify=false;
+	list*l;
+	if(unlikely(!mm))return;
+	sched_lock_acquire();
+	mm->reclaiming=false;
+	if((l=list_first(sched_tasks)))do{
+		bool ready,wake;
+		container_val(t,l,task,all);
+		if(t->mm!=mm||!t->mm_reclaiming)continue;
+		ready=t->reclaim_was_ready;
+		wake=t->reclaim_wake_pending;
+		t->reclaim_was_ready=false;
+		t->reclaim_wake_pending=false;
+		t->mm_reclaiming=false;
+		if(ready&&t->state==TASK_READY)sched_enqueue_locked(t);
+		else if(wake&&(t->state==TASK_SLEEP||t->state==TASK_UNINTERRUPT))
+			sched_enqueue_locked(t);
+		if(ready||wake)notify=true;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	mm_unref(mm);
+	if(notify)sched_notify();
+}
