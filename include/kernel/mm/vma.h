@@ -16,6 +16,16 @@
 
 #ifndef _KERNEL_VMA_H
 #define _KERNEL_VMA_H
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<sys/types.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/pinned.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -59,6 +69,8 @@ typedef struct mm_struct mm_struct;
 #define VM_COW       BIT(13)
 /* Direct shared file mapping without a managed struct page. */
 #define VM_PFNMAP    BIT(14)
+/* Referenced physical backing; never COW, swap, migrate or move with mremap. */
+#define VM_PINNED    BIT(15)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
@@ -81,6 +93,7 @@ struct vm_area{
 	// NULL for an anonymous region, otherwise a reference is held
 	file*backing;
 	off_t offset;
+	mm_pinned_region*pinned;
 };
 #define HAVE_vm_area
 

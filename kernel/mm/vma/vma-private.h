@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_MM_VMA_VMA_PRIVATE_H
+#define KERNEL_MM_VMA_VMA_PRIVATE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<readable.h>
+#include<list.h>
+#include<kernel/mm/memory.h>
+#include<platform.h>
+#include<context.h>
+#include<mmu.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/fault.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/signal.h>
+#include<kernel/mm/swap.h>
+
+extern void arm_inv_tlb_el1(void);
+extern vm_area*alloc_area_locked(void);
+extern memory_map_flags prot_to_flags(uint32_t prot);
+extern memory_map_flags prot_to_ro_flags(uint32_t prot);
+extern mem_type prot_to_type(uint32_t prot);
+extern memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot);
+extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
+extern void insert_area_locked(mm_struct*mm,vm_area*n);
+extern int populate_shared_file_page_locked(mm_struct*mm,vm_area*a,uintn_t va);
+
+#endif

@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"vma-private.h"
+
+struct mm_pinned_region{
+	page*pages;
+	unsigned order;
+	unsigned refs;
+};
+
+mm_pinned_region*mm_pinned_alloc(unsigned order){
+	mm_pinned_region*region;
+	if(order>=MAX_ORDER)EPRET(EINVAL);
+	if(!(region=zalloc(sizeof(*region))))return NULL;
+	/* No MM_ALLOC_MOVABLE: backing is owned by the object, not by a VMA. */
+	if(!(region->pages=alloc_pages_flags(order,MM_ALLOC_DEFAULT))){
+		free(region);
+		return NULL;
+	}
+	region->order=order;
+	region->refs=1;
+	memset(mm_pinned_data(region),0,mm_pinned_size(region));
+	return region;
+}
+
+mm_pinned_region*mm_pinned_ref(mm_pinned_region*region){
+	if(region)__atomic_add_fetch(&region->refs,1,__ATOMIC_RELAXED);
+	return region;
+}
+
+void mm_pinned_unref(mm_pinned_region*region){
+	if(!region||__atomic_sub_fetch(&region->refs,1,__ATOMIC_ACQ_REL))return;
+	free_pages(region->pages,region->order);
+	free(region);
+}
+
+uintn_t mm_pinned_phys(const mm_pinned_region*region){
+	return region?page_to_phys(region->pages):0;
+}
+
+void*mm_pinned_data(const mm_pinned_region*region){
+	return region?page_to_virt(region->pages):NULL;
+}
+
+size_t mm_pinned_size(const mm_pinned_region*region){
+	return region?(size_t)PAGE_SIZE<<region->order:0;
+}
+
+int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot){
+	vm_area*a;
+	list*l;
+	uintn_t end,physical;
+	size_t mapped=0;
+	int r=0;
+	if(!mm||!region||!size||(address|offset|size)%PAGE_SIZE)return EINVAL;
+	if(offset>mm_pinned_size(region)||size>mm_pinned_size(region)-offset)return EINVAL;
+	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
+	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
+	end=address+size;
+	physical=mm_pinned_phys(region)+offset;
+	/* Also callable under another mm's lock by mm_clone; never reclaim. */
+	if(!(a=alloc_area_locked()))return ENOMEM;
+	a->start=address;
+	a->end=end;
+	a->prot=prot;
+	a->flags=VM_SHARED|VM_PINNED;
+	a->offset=offset;
+	a->pinned=mm_pinned_ref(region);
+	spinlock_lock(&mm->lock);
+	if((l=list_first(mm->areas)))do{
+		container_val(other,l,vm_area,node);
+		if(other->start<end&&other->end>address){
+			r=EEXIST;
+			goto fail;
+		}
+	}while((l=list_next(l)));
+	for(mapped=0;mapped<size;mapped+=PAGE_SIZE){
+		r=mmu_map_virt_to_phy(mm->root,address+mapped,physical+mapped,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
+		if(r)goto fail;
+	}
+	insert_area_locked(mm,a);
+	mm->mapped_pages+=size/PAGE_SIZE;
+	for(size_t off=0;off<size;off+=PAGE_SIZE)arm_inv_tlb_page_el1(address+off);
+	spinlock_unlock(&mm->lock);
+	return 0;
+fail:
+	for(size_t off=0;off<mapped;off+=PAGE_SIZE)mmu_unmap_virt(mm->root,address+off,PAGE_SIZE);
+	spinlock_unlock(&mm->lock);
+	mm_pinned_unref(a->pinned);
+	free(a);
+	return r;
+}

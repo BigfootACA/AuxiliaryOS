@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_MM_PINNED_H
+#define KERNEL_MM_PINNED_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+
+typedef struct mm_pinned_region mm_pinned_region;
+struct mm_struct;
+
+/* Owns non-movable contiguous RAM; every mapped VMA retains a reference. */
+extern mm_pinned_region*mm_pinned_alloc(unsigned order);
+extern mm_pinned_region*mm_pinned_ref(mm_pinned_region*region);
+extern void mm_pinned_unref(mm_pinned_region*region);
+extern uintn_t mm_pinned_phys(const mm_pinned_region*region);
+extern void*mm_pinned_data(const mm_pinned_region*region);
+extern size_t mm_pinned_size(const mm_pinned_region*region);
+extern int mm_map_pinned(struct mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot);
+/* Validates full pinned coverage and prepares a split before any mutation. */
+extern int mm_unmap_pinned(struct mm_struct*mm,uintn_t address,size_t size);
+
+#endif
