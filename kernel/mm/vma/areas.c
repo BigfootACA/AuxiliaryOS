@@ -1,0 +1,458 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * User address spaces and their regions
+ *
+ */
+
+#define TAG "vma"
+#include"vma-private.h"
+
+static spinlock mm_ref_lock=spinlock_initiator;
+static spinlock mm_registry_lock=spinlock_initiator;
+static list*mm_registry;
+
+static mm_struct*mm_registry_get_from_locked(list*l){
+	for(;l;l=list_next(l)){
+		container_val(mm,l,mm_struct,registry);
+		if(mm_ref(mm))return mm;
+	}
+	return NULL;
+}
+
+/* mm->lock is a spinlock, so growing a slab here must never reclaim or sleep. */
+vm_area*alloc_area_locked(void){
+	vm_area*a=mm_slab_alloc_flags(sizeof(*a),0);
+	if(a)memzero(a,sizeof(*a));
+	return a;
+}
+
+// turn region protection into the flags the mapping code understands
+memory_map_flags prot_to_flags(uint32_t prot){
+	memory_map_flags f={.num=0};
+	if(has_bit(prot,VM_READ))f.num|=MEM_FLAG_READABLE;
+	if(has_bit(prot,VM_WRITE))f.num|=MEM_FLAG_WRITABLE;
+	if(has_bit(prot,VM_EXEC))f.num|=MEM_FLAG_EXECUTABLE;
+	/*
+	* Write implies read at the hardware level: clearing readable clears
+	* the access flag instead of the permission bits, which turns a
+	* write-only mapping into an access flag fault nobody handles.
+	*/
+	if(has_bit(prot,VM_WRITE))f.num|=MEM_FLAG_READABLE;
+	return f;
+}
+
+// the read only form of a region's protection, for a shared or COW mapping
+memory_map_flags prot_to_ro_flags(uint32_t prot){
+	memory_map_flags f=prot_to_flags(prot);
+	f.num&=~MEM_FLAG_WRITABLE;
+	return f;
+}
+
+mem_type prot_to_type(uint32_t prot){
+	return has_bit(prot,VM_EXEC)?MEM_USER_CODE:MEM_USER;
+}
+
+memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot){
+	memory_map_flags flags=prot_to_flags(prot);
+	if(a&&a->backing&&has_bit(a->flags,VM_SHARED)&&a->backing->ops&&a->backing->ops->map_uncached)flags.num|=MEM_FLAG_UNCACHED;
+	return flags;
+}
+
+mm_struct*mm_new(void){
+	mm_struct*mm;
+	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
+	mm->lock=(spinlock)spinlock_initiator;
+	mm->refcnt=1;
+	if(unlikely(!(mm->root=mmu_alloc_tbl()))){
+		free(mm);
+		EPRET(ENOMEM);
+	}
+	mm->stack_top=VIRT_USER_STACK_TOP;
+	spinlock_lock(&mm_registry_lock);
+	list_obj_insert(&mm_registry,&mm->registry);
+	spinlock_unlock(&mm_registry_lock);
+	return mm;
+}
+
+mm_struct*mm_ref(mm_struct*mm){
+	if(likely(mm)){
+		spinlock_lock(&mm_ref_lock);
+		if(likely(mm->refcnt>0))mm->refcnt++;
+		else mm=NULL;
+		spinlock_unlock(&mm_ref_lock);
+	}
+	return mm;
+}
+
+// release every page a region has mapped, mm->lock must be held
+static void unmap_area_pages(mm_struct*mm,vm_area*a){
+	uintn_t va;
+	uint8_t lvl;
+	table_desc*d;
+	page*p;
+	for(va=a->start;va<a->end;va+=PAGE_SIZE){
+		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
+			if(mm_swap_discard(mm,va)&&mm->swapped_pages>0)
+				mm->swapped_pages--;
+			continue;
+		}
+		p=(a->flags&(VM_PFNMAP|VM_PINNED))?NULL:
+			phys_to_page(ADDR_FROM_PAGE(d->page));
+		if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
+		/*
+		* A copy-on-write page is shared with another address space,
+		* so dropping our mapping only drops one reference. The page
+		* itself goes when the last sharer lets go of it.
+		*/
+		if(likely(p)){
+			page_owner_clear(p,mm,va);
+			if(page_ref_dec(p)==0)free_page(p);
+		}
+		if(mm->mapped_pages>0)mm->mapped_pages--;
+	}
+}
+
+static void free_area(mm_struct*mm,vm_area*a){
+	unmap_area_pages(mm,a);
+	if(a->backing)file_unref(a->backing);
+	mm_pinned_unref(a->pinned);
+	free(a);
+}
+
+void mm_unref(mm_struct*mm){
+	list*l,*n;
+	if(unlikely(!mm))return;
+	spinlock_lock(&mm_ref_lock);
+	if(unlikely(mm->refcnt<=0)){
+		spinlock_unlock(&mm_ref_lock);
+		return;
+	}
+	mm->refcnt--;
+	if(mm->refcnt>0){
+		spinlock_unlock(&mm_ref_lock);
+		return;
+	}
+	spinlock_unlock(&mm_ref_lock);
+	spinlock_lock(&mm_registry_lock);
+	list_obj_strip(&mm_registry,&mm->registry);
+	spinlock_unlock(&mm_registry_lock);
+	spinlock_lock(&mm->lock);
+	if((l=list_first(mm->areas)))do{
+		n=list_next(l);
+		container_val(a,l,vm_area,node);
+		list_obj_strip(&mm->areas,&a->node);
+		free_area(mm,a);
+	}while((l=n));
+	spinlock_unlock(&mm->lock);
+	/*
+	* Every leaf mapping is gone, so this only reclaims the tables
+	* themselves. The hardware root level is architecture-defined.
+	*/
+	if(mm->root)mmu_free_tbl_rec(mm->root,MMU_ROOT_LEVEL);
+	mm_swap_drop_mm(mm);
+	// a full flush, the address space this ASID described is gone
+	arm_inv_tlb_el1();
+	free(mm);
+}
+
+void mm_activate(mm_struct*mm){
+	if(unlikely(!mm||!mm->root))return;
+	arch_mmu_activate(mm->root);
+}
+
+void mm_deactivate(void){
+	arch_mmu_deactivate();
+}
+
+// the region covering addr, mm->lock must be held
+vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
+	list*l;
+	if((l=list_first(mm->areas)))do{
+		container_val(a,l,vm_area,node);
+		if(addr<a->start)continue;
+		if(addr>=a->end)continue;
+		return a;
+	}while((l=list_next(l)));
+	return NULL;
+}
+
+vm_area*mm_find_area(mm_struct*mm,uintn_t addr){
+	vm_area*a;
+	if(unlikely(!mm))return NULL;
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,addr);
+	spinlock_unlock(&mm->lock);
+	return a;
+}
+
+// keep the list sorted by start address, mm->lock must be held
+void insert_area_locked(mm_struct*mm,vm_area*n){
+	list*l;
+	if((l=list_first(mm->areas)))do{
+		container_val(a,l,vm_area,node);
+		if(a->start<n->start)continue;
+		list_insert(&a->node,&n->node);
+		if(mm->areas==&a->node)mm->areas=&n->node;
+		return;
+	}while((l=list_next(l)));
+	list_obj_add(&mm->areas,&n->node);
+}
+
+uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len){
+	list*l;
+	uintn_t cur;
+	if(unlikely(!mm||len==0))return 0;
+	len=round_up(len,PAGE_SIZE);
+	cur=hint?round_down(hint,PAGE_SIZE):VIRT_USER_MMAP_BASE;
+	if(cur<VIRT_USER_START)cur=VIRT_USER_START;
+	spinlock_lock(&mm->lock);
+	if((l=list_first(mm->areas)))do{
+		container_val(a,l,vm_area,node);
+		// regions are sorted, so the first gap that fits is the lowest
+		if(a->end<=cur)continue;
+		if(a->start>=cur+len)break;
+		cur=a->end;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mm->lock);
+	// leave the stack region alone
+	if(cur+len>VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return 0;
+	return cur;
+}
+
+int mm_map_area(
+	mm_struct*mm,
+	uintn_t start,
+	size_t len,
+	uint32_t prot,
+	uint32_t flags,
+	file*backing,
+	off_t offset
+){
+	vm_area*a;
+	uintn_t end;
+	if(unlikely(!mm||len==0))RET(EINVAL);
+	start=round_down(start,PAGE_SIZE);
+	end=round_up(start+len,PAGE_SIZE);
+	if(unlikely(start<VIRT_USER_START))RET(EINVAL);
+	if(unlikely(end>VIRT_USER_END||end<=start))RET(EINVAL);
+	// replace anything already covering this range
+	mm_unmap_area(mm,start,end-start);
+	if(unlikely(!(a=zalloc(sizeof(vm_area)))))RET(ENOMEM);
+	a->start=start;
+	a->end=end;
+	a->prot=prot;
+	a->flags=flags;
+	a->offset=offset;
+	a->backing=backing?file_ref(backing):NULL;
+	spinlock_lock(&mm->lock);
+	insert_area_locked(mm,a);
+	spinlock_unlock(&mm->lock);
+	return 0;
+}
+
+static int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared){
+	list*l,*n;
+	vm_area*tail;
+	if((l=list_first(mm->areas)))do{
+		n=list_next(l);
+		container_val(a,l,vm_area,node);
+		// no overlap at all
+		if(a->end<=start)continue;
+		if(a->start>=end)continue;
+		if(a->start>=start&&a->end<=end){
+			// entirely inside the range, drop it
+			list_obj_strip(&mm->areas,&a->node);
+			free_area(mm,a);
+			continue;
+		}
+		if(a->start<start&&a->end>end){
+			/*
+			* The range punches a hole in the middle, so the tail
+			* becomes a region of its own and the original keeps
+			* the head.
+			*/
+			if(prepared&&*prepared){
+				tail=*prepared;
+				*prepared=NULL;
+			}else tail=alloc_area_locked();
+			if(unlikely(!tail)){
+				/*
+				* Reporting success here would tell the caller
+				* its memory was released when the region is
+				* still completely intact.
+				*/
+				RET(ENOMEM);
+			}
+			tail->start=end;
+			tail->end=a->end;
+			tail->prot=a->prot;
+			tail->flags=a->flags;
+			tail->backing=a->backing?file_ref(a->backing):NULL;
+			tail->pinned=mm_pinned_ref(a->pinned);
+			tail->offset=a->offset+(off_t)(end-a->start);
+			// release only the pages the hole covers
+			{
+				vm_area hole=*a;
+				hole.start=start,hole.end=end;
+				hole.backing=NULL;
+				unmap_area_pages(mm,&hole);
+			}
+			a->end=start;
+			insert_area_locked(mm,tail);
+			continue;
+		}
+		// overlaps one end, trim it back
+		{
+			vm_area cut=*a;
+			cut.backing=NULL;
+			if(a->start<start)cut.start=start,cut.end=a->end;
+			else cut.start=a->start,cut.end=end;
+			unmap_area_pages(mm,&cut);
+		}
+		if(a->start<start)a->end=start;
+		else{
+			a->offset+=(off_t)(end-a->start);
+			a->start=end;
+		}
+	}while((l=n));
+	return 0;
+}
+
+int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
+	uintn_t end;
+	int r;
+	if(unlikely(!mm||len==0))RET(EINVAL);
+	start=round_down(start,PAGE_SIZE);
+	if(len>UINTN_MAX-start-(PAGE_SIZE-1))RET(EINVAL);
+	end=round_up(start+len,PAGE_SIZE);
+	spinlock_lock(&mm->lock);
+	r=unmap_areas_locked(mm,start,end,NULL);
+	spinlock_unlock(&mm->lock);
+	return r;
+}
+
+int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
+	vm_area*prepared=NULL,*a;
+	uintn_t cursor=address,end;
+	int r=0;
+	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address)return EINVAL;
+	end=address+size;
+	spinlock_lock(&mm->lock);
+	while(cursor<end){
+		a=find_area_locked(mm,cursor);
+		if(!a||!has_bit(a->flags,VM_PINNED)){
+			r=ENOENT;
+			goto done;
+		}
+		for(uintn_t va=cursor;va<MIN(a->end,end);va+=PAGE_SIZE){
+			uint8_t level=0;
+			table_desc*descriptor=mmu_lookup_map_in(mm->root,va,&level);
+			uintn_t physical=mm_pinned_phys(a->pinned)+a->offset+va-a->start;
+			if(!descriptor||!descriptor->valid||level!=3||ADDR_FROM_PAGE(descriptor->page)!=physical){
+				r=EFAULT;
+				goto done;
+			}
+		}
+		if(a->start<address&&a->end>end){
+			if(!(prepared=alloc_area_locked())){
+				r=ENOMEM;
+				goto done;
+			}
+		}
+		cursor=MIN(a->end,end);
+	}
+	r=unmap_areas_locked(mm,address,end,&prepared);
+done:
+	spinlock_unlock(&mm->lock);
+	free(prepared);
+	return r;
+}
+
+/*
+ * Install a page supplied directly by a file mapping. The file keeps its
+ * original reference; the user mapping takes one more and unmap_area_pages()
+ * drops it. This is used only for MAP_SHARED, so private mappings retain the
+ * ordinary copy/COW behavior.
+ */
+int populate_shared_file_page_locked(
+	mm_struct*mm,vm_area*a,uintn_t va
+){
+	file_flag access;
+	uintptr_t source=0;
+	uintn_t phys;
+	size_t backing_size,length;
+	off_t offset;
+	page*p;
+	int r;
+	if(unlikely(!mm||!a||!a->backing||!has_bit(a->flags,VM_SHARED)))
+		RET(ENOTSUP);
+	offset=a->offset+(off_t)(va-a->start);
+	length=MIN(PAGE_SIZE,(size_t)(a->end-va));
+	if(file_get_size(a->backing,&backing_size)==0){
+		if(unlikely(offset<0||(size_t)offset>=backing_size))RET(EFAULT);
+		length=MIN(length,backing_size-(size_t)offset);
+	}
+	access=has_bit(a->prot,VM_WRITE)?FILE_WRITE:FILE_READ;
+	if((r=file_map(a->backing,&source,offset,length,access))!=0)return r;
+	if(unlikely(!source||(source%PAGE_SIZE)!=0))RET(ENOTSUP);
+	phys=mm_virt_to_phys((uintn_t)source);
+	if(unlikely(phys==UINTN_MAX||(phys%PAGE_SIZE)!=0))RET(ENOTSUP);
+	p=phys_to_page(phys);
+	if(p&&page_ref_inc(p)>1){
+		if(unlikely(has_bit(a->flags,VM_PFNMAP))){
+			page_ref_dec(p);
+			RET(EFAULT);
+		}
+	}else{
+		p=NULL;
+		a->flags|=VM_PFNMAP;
+	}
+	r=mmu_map_virt_to_phy(
+		mm->root,va,phys,PAGE_SIZE,
+		prot_to_type(a->prot),direct_file_map_flags(a,a->prot)
+	);
+	if(unlikely(r!=0)){
+		if(p)page_ref_dec(p);
+		return r;
+	}
+	arm_inv_tlb_page_el1(va);
+	/* A direct file page remains shared with its kernel/file owner. */
+	page_owner_set(p,NULL,0);
+	mm->mapped_pages++;
+	return 0;
+}
+
+size_t mm_invalidate_file_mappings(
+	mm_file_mapping_match_fn match,const void*data
+){
+	mm_struct*mm=NULL,*next=NULL;
+	list*l;
+	size_t invalidated=0;
+	if(unlikely(!match))return 0;
+	spinlock_lock(&mm_registry_lock);
+	mm=mm_registry_get_from_locked(list_first(mm_registry));
+	spinlock_unlock(&mm_registry_lock);
+	while(mm){
+		bool changed=false;
+		spinlock_lock(&mm_registry_lock);
+		next=mm_registry_get_from_locked(list_next(&mm->registry));
+		spinlock_unlock(&mm_registry_lock);
+		spinlock_lock(&mm->lock);
+		if((l=list_first(mm->areas)))do{
+			container_val(a,l,vm_area,node);
+			if(!a->backing||!has_bit(a->flags,VM_SHARED)||!match(a->backing,data))continue;
+			unmap_area_pages(mm,a);
+			a->flags&=~VM_PFNMAP;
+			invalidated++,changed=true;
+		}while((l=list_next(l)));
+		spinlock_unlock(&mm->lock);
+		if(changed)arm_inv_tlb_el1();
+		mm_unref(mm);
+		mm=next;
+	}
+	return invalidated;
+}
