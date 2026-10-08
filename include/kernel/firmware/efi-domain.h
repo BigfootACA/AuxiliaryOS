@@ -51,5 +51,8 @@ extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t
 extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot);
 /* Pool-only overlay for the future physical-map exporter, not GetMemoryMap. */
 extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
+typedef int(*efi_memory_map_emit)(const efi_memory_descriptor*descriptor,size_t index,void*data);
+extern efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key);
+extern efi_status efi_domain_get_memory_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uintn_t*key);
 
 #endif
