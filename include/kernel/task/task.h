@@ -196,6 +196,8 @@ struct task{
 	struct mm_struct*mm;
 	struct exec_binding*exec_binding;
 	uint64_t image_status;
+	bool image_status_valid;
+	int exec_error;
 	/*
 	 * Open file descriptors, NULL for a kernel only task. Declared through
 	 * an incomplete struct so that holding a task does not require the
