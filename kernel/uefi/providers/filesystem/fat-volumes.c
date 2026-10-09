@@ -1,48 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"filesystem-private.h"
-
-static void release_disk(void*disk){
-	blk_disk_put(disk);
-}
+#include<kernel/fs/block-volume.h>
 
 int efi_file_open_fat(uint64_t disk_id,bool probe,file**output){
-	gendisk*disk=blk_disk_get_by_id(disk_id);
-	if(!disk)return ENODEV;
 	fs_driver*driver=fs_driver_lookup("fat");
-	if(!driver||!driver->fs_mount){
-		blk_disk_put(disk);
-		return ENOTSUP;
-	}
-	filesystem*fs=filesystem_new();
-	if(!fs){
-		blk_disk_put(disk);
-		return ENOMEM;
-	}
-	fs->anonymous=true;
-	fs->drv=driver;
-	fs->source=disk;
-	fs->source_release=release_disk;
-	fs->dev=disk->dev;
-	fs->mount_flags=probe||blk_disk_read_only(disk)?MS_RDONLY:0;
-	strlcpy(fs->name,disk->name,sizeof(fs->name));
-	strlcpy(fs->source_name,disk->name,sizeof(fs->source_name));
-	file*root=file_new();
-	if(!root){
-		filesystem_unref(fs);
-		return ENOMEM;
-	}
-	root->fs=filesystem_ref(fs);
-	root->type=FILE_FOLDER;
-	root->flags=FILE_RW;
-	int r=driver->fs_mount(fs,root);
-	filesystem_unref(fs);
-	if(r){
-		file_unref(root);
-		return r;
-	}
-	*output=root;
-	return 0;
+	if(!driver||!driver->fs_mount)return ENOTSUP;
+	return file_open_block_volume(driver,disk_id,probe,output);
 }
 
 static bool volume_for_disk(efi_domain*domain,efi_file_state*state,const blk_disk_record*record){
@@ -135,5 +99,6 @@ int efi_file_refresh_fat(efi_domain*domain,efi_file_state*state,efi_provider_ref
 	}
 	if(!r&&!retry&&kind==EFI_PROVIDER_REFRESH_DISCOVER)state->disk_generation=generation;
 	free(records);
+	if(!r&&retry)r=EAGAIN;
 	return r;
 }

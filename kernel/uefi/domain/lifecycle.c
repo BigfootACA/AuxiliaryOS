@@ -9,6 +9,7 @@
 
 #include<kernel/firmware/efi-protocol.h>
 #include"../providers/provider-private.h"
+#include"../providers/discovery.h"
 
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
@@ -49,9 +50,11 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;
+	mutex_init(&domain->lifecycle_lock,"efi-domain-lifecycle");
 	mutex_init(&domain->lock,"efi-domain");
 	mutex_init(&domain->protocol_lock,"efi-protocols");
 	mutex_init(&domain->provider_lock,"efi-providers");
+	efi_provider_discovery_init(domain);
 	mutex_init(&domain->variable_lock,"efi-variables");
 	spinlock_init(&domain->event_lock);
 	spinlock_init(&domain->controller_lock);
@@ -144,7 +147,9 @@ int efi_domain_destroy(efi_domain*domain){
 	bool removed=false;
 	bool stopped=false;
 	if(!domain)return EINVAL;
-	mutex_lock_uninterruptible(&domain->dispatcher_lock);
+	if(efi_provider_discovery_current(domain))return EBUSY;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	bool dispatcher_locked=false;
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_domain_state previous=domain->state;
 	if(domain->state==EFI_DOMAIN_DEAD){
@@ -163,6 +168,10 @@ int efi_domain_destroy(efi_domain*domain){
 	}
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
 	mutex_unlock(&domain->lock);
+	/* Discovery can create a dispatcher: drain it before acquiring the dispatcher's mutex. */
+	efi_provider_discovery_stop(domain);
+	mutex_lock_uninterruptible(&domain->dispatcher_lock);
+	dispatcher_locked=true;
 	efi_dispatcher_stop(domain);
 	efi_providers_quiesce(domain);
 	stopped=true;
@@ -196,8 +205,12 @@ done:
 		efi_events_clear(domain);
 	}
 	if(removed)efi_domain_unref(domain);
-	mutex_unlock(&domain->dispatcher_lock);
-	if(r&&stopped&&previous==EFI_DOMAIN_LIVE)(void)efi_dispatcher_ensure(domain);
+	if(dispatcher_locked)mutex_unlock(&domain->dispatcher_lock);
+	mutex_unlock(&domain->lifecycle_lock);
+	if(r&&stopped&&previous==EFI_DOMAIN_LIVE){
+		(void)efi_provider_discovery_start(domain);
+		(void)efi_dispatcher_ensure(domain);
+	}
 	return r;
 }
 
@@ -215,6 +228,7 @@ void efi_domain_begin_abort(efi_domain*domain){
 		spinlock_unlock(&registry_lock);
 	}
 	mutex_unlock(&domain->lock);
+	efi_provider_discovery_request_stop(domain);
 	wait_queue_wake_all(&domain->event_wait);
 	wait_queue_wake_all(&domain->controller_wait);
 	if(removed)efi_domain_unref(domain);

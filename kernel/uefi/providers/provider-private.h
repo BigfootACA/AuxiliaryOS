@@ -46,6 +46,8 @@ typedef struct efi_provider_ops{
 #define EFI_PROVIDER_STUB_SIZE 32U
 
 extern int efi_providers_refresh(efi_domain*domain);
+/* Worker-only refresh; background activity is drained instead of making domain destruction busy. */
+extern int efi_providers_refresh_background(efi_domain*domain);
 extern void efi_providers_clear(efi_domain*domain);
 extern void efi_providers_quiesce(efi_domain*domain);
 extern efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args);
