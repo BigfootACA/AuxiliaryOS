@@ -41,6 +41,11 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 		}
 		efi_controller_job*job=&operation->jobs[operation->job_index];
 		if(!operation->initialized){
+			operation->status=efi_controller_claim_job(operation,job->controller);
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
 			if(!efi_protocol_handle_valid(image->domain,job->controller)){
 				operation->job_index++;
 				continue;
@@ -52,6 +57,25 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			}
 			operation->initialized=true;
 			operation->node_started=false;
+			operation->override_phase=EFI_OVERRIDE_BEGIN;
+		}
+		if(operation->override_phase!=EFI_OVERRIDE_DONE){
+			bool pending=false;
+			operation->status=efi_controller_override_advance(image,owner,context,operation,&pending);
+			if(pending)return true;
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
+			if(efi_controller_candidates_added(operation)){
+				operation->status=efi_controller_candidates_load(operation);
+				if(operation->status!=EFI_SUCCESS){
+					operation->done=true;
+					return false;
+				}
+				operation->override_phase=EFI_OVERRIDE_BEGIN;
+				continue;
+			}
 		}
 		if(operation->phase==EFI_CONTROLLER_SUPPORTED_RETURN){
 			efi_binding_candidate*candidate=&operation->candidates[operation->candidate_index];
@@ -74,6 +98,15 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			if(!(operation->last&MAX_BIT))operation->node_started=true;
 			operation->candidate_index=0;
 			operation->phase=EFI_CONTROLLER_SELECT;
+		}
+		if(operation->phase==EFI_CONTROLLER_SELECT&&efi_controller_candidates_added(operation)){
+			operation->status=efi_controller_candidates_load(operation);
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
+			operation->override_phase=EFI_OVERRIDE_BEGIN;
+			continue;
 		}
 		while(operation->candidate_index<operation->candidate_count){
 			efi_binding_candidate*candidate=&operation->candidates[operation->candidate_index];

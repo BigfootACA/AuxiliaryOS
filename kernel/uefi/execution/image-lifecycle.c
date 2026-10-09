@@ -31,6 +31,20 @@ efi_image_record*efi_image_find_get(efi_domain*domain,uintn_t handle){
 	return result;
 }
 
+efi_image_record*efi_image_code_owner_get(efi_domain*domain,uintn_t address){
+	efi_image_record*result=NULL;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state==EFI_DOMAIN_LIVE)for(list*l=list_first(domain->loaded_images);l;l=list_next(l)){
+		container_val(record,l,efi_image_record,node);
+		uintn_t end=record->allocation+record->pages*PAGE_SIZE;
+		if(address<record->base||address>=end)continue;
+		result=efi_image_ref(record);
+		break;
+	}
+	mutex_unlock(&domain->lock);
+	return result;
+}
+
 efi_image_record*efi_image_callback_pin_locked(efi_image_record*record){
 	if(!record)return NULL;
 	efi_domain*domain=record->domain;

@@ -26,8 +26,22 @@ efi_status efi_controller_candidate_refresh(efi_domain*domain,efi_binding_candid
 }
 
 static bool before(const efi_binding_candidate*left,const efi_binding_candidate*right){
+	if(left->precedence!=right->precedence)return left->precedence<right->precedence;
+	if(left->precedence==EFI_DRIVER_FAMILY&&left->family_version!=right->family_version)return left->family_version>right->family_version;
 	if(left->priority!=right->priority)return left->priority<right->priority;
 	return left->binding.version>right->binding.version;
+}
+
+void efi_controller_candidates_sort(efi_controller_operation*operation){
+	for(size_t i=1;i<operation->candidate_count;i++){
+		efi_binding_candidate candidate=operation->candidates[i];
+		size_t position=i;
+		while(position&&before(&candidate,&operation->candidates[position-1])){
+			operation->candidates[position]=operation->candidates[position-1];
+			position--;
+		}
+		operation->candidates[position]=candidate;
+	}
 }
 
 efi_status efi_controller_candidates_load(efi_controller_operation*operation){
@@ -39,13 +53,19 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 		return EFI_OUT_OF_RESOURCES;
 	}
 	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,EFI_PROTOCOL_LIMIT);
+	operation->binding_handle_count=count;
 	size_t used=0;
 	for(size_t i=0;i<count;i++){
-		efi_binding_candidate candidate={.handle=handles[i],.priority=SIZE_MAX};
+		efi_binding_candidate candidate={.handle=handles[i],.precedence=EFI_DRIVER_BINDING,.priority=0};
 		if(efi_controller_candidate_refresh(operation->domain,&candidate)!=EFI_SUCCESS)continue;
+		for(size_t j=0;j<operation->candidate_count;j++){
+			efi_binding_candidate*old=&operation->candidates[j];
+			if(old->handle==candidate.handle&&old->record==candidate.record)candidate.consumed=old->consumed;
+		}
 		if(operation->jobs[operation->job_index].root)for(size_t j=0;j<operation->context_count;j++){
 			if(operation->context_handles[j]!=candidate.handle&&operation->context_handles[j]!=(uintn_t)candidate.binding.image)continue;
 			candidate.priority=j;
+			candidate.precedence=EFI_DRIVER_CONTEXT;
 			break;
 		}
 		size_t position=used;
@@ -61,4 +81,10 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 	operation->candidates=candidates;
 	operation->candidate_count=used;
 	return EFI_SUCCESS;
+}
+
+bool efi_controller_candidates_added(efi_controller_operation*operation){
+	uintn_t handles[EFI_PROTOCOL_LIMIT];
+	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,ARRAY_SIZE(handles));
+	return count>operation->binding_handle_count;
 }

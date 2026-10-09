@@ -68,8 +68,19 @@ static bool still_managed(efi_controller_operation*operation){
 
 bool efi_controller_disconnect_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation){
 	while(operation->job_index){
+		if(operation->status!=EFI_SUCCESS){
+			/* A failed descendant must retain its parent's protocols and graph edges. */
+			operation->done=true;
+			return false;
+		}
 		efi_controller_job*job=&operation->jobs[operation->job_index-1];
 		if(!operation->initialized){
+			efi_status claimed=efi_controller_claim_job(operation,job->controller);
+			if(claimed!=EFI_SUCCESS){
+				stop_error(operation,claimed);
+				operation->job_index--;
+				continue;
+			}
 			if(!efi_protocol_handle_valid(image->domain,job->controller)){
 				operation->job_index--;
 				continue;
@@ -110,6 +121,10 @@ bool efi_controller_disconnect_advance(efi_execution*image,task*owner,cpu_contex
 			operation->phase=EFI_CONTROLLER_SELECT;
 		}
 		while(operation->driver_index<operation->driver_count){
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
 			efi_controller_candidates_clear(operation);
 			if(!(operation->candidates=zalloc(sizeof(*operation->candidates)))){
 				operation->status=EFI_OUT_OF_RESOURCES;

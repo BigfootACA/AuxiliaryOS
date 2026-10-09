@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"controller-private.h"
+
+static efi_status override_call(
+	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,const uintn_t*args
+){
+	efi_image_record*record=efi_image_code_owner_get(image->domain,operation->override_function);
+	if(!record)record=efi_image_ref(image->current);
+	if(!record)return EFI_INVALID_PARAMETER;
+	efi_status status=efi_guest_upcall_begin(
+		image,owner,context,record,operation->override_function,args,&efi_controller_call_ops,operation
+	);
+	efi_image_unref(record);
+	return status;
+}
+
+static void rank_image(efi_controller_operation*operation,uintn_t handle,efi_driver_precedence precedence,size_t rank){
+	for(size_t i=0;i<operation->candidate_count;i++){
+		efi_binding_candidate*candidate=&operation->candidates[i];
+		if(candidate->handle!=handle&&(uintn_t)candidate->binding.image!=handle)continue;
+		if(candidate->precedence<=precedence)continue;
+		candidate->precedence=precedence;
+		candidate->priority=rank;
+	}
+}
+
+static efi_status next_override(
+	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
+){
+	uintn_t handle=0;
+	if(operation->last&MAX_BIT)return EFI_SUCCESS;
+	if(mm_copy_from_user(image->domain->mm,&handle,operation->parameters,sizeof(handle)))return EFI_INVALID_PARAMETER;
+	if(operation->override_count>=EFI_PROTOCOL_LIMIT)return EFI_DEVICE_ERROR;
+	rank_image(operation,handle,platform?EFI_DRIVER_PLATFORM:EFI_DRIVER_BUS,operation->override_count++);
+	uintn_t controller=operation->jobs[operation->job_index].controller;
+	uintn_t args[]={operation->override_interface,platform?controller:operation->parameters,platform?operation->parameters:0,0};
+	efi_status status=override_call(image,owner,context,operation,args);
+	*pending=status==EFI_SUCCESS;
+	return status;
+}
+
+static efi_status begin_override(
+	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
+){
+	uintn_t interface=0,function=0;
+	efi_status status;
+	if(platform)status=efi_protocol_first(image->domain,&gEfiPlatformDriverOverrideProtocolGuid,&interface);
+	else status=efi_protocol_lookup(
+		image->domain,operation->jobs[operation->job_index].controller,&gEfiBusSpecificDriverOverrideProtocolGuid,&interface
+	);
+	if(status!=EFI_SUCCESS||!interface)return EFI_SUCCESS;
+	if(mm_copy_from_user(image->domain->mm,&function,interface,sizeof(function)))return EFI_INVALID_PARAMETER;
+	operation->override_interface=interface;
+	operation->override_function=function;
+	operation->override_count=0;
+	uintn_t initial=0,controller=operation->jobs[operation->job_index].controller;
+	if(mm_copy_to_user(image->domain->mm,operation->parameters,&initial,sizeof(initial)))return EFI_INVALID_PARAMETER;
+	uintn_t args[]={interface,platform?controller:operation->parameters,platform?operation->parameters:0,0};
+	status=override_call(image,owner,context,operation,args);
+	*pending=status==EFI_SUCCESS;
+	return status;
+}
+
+static efi_status begin_family(
+	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool*pending
+){
+	while(operation->override_index<operation->candidate_count){
+		efi_binding_candidate*candidate=&operation->candidates[operation->override_index];
+		if(candidate->precedence<EFI_DRIVER_FAMILY){
+			operation->override_index++;
+			continue;
+		}
+		uintn_t interface=0;
+		efi_status status=efi_protocol_lookup(image->domain,(uintn_t)candidate->binding.image,&gEfiDriverFamilyOverrideProtocolGuid,&interface);
+		if(status!=EFI_SUCCESS)status=efi_protocol_lookup(image->domain,candidate->handle,&gEfiDriverFamilyOverrideProtocolGuid,&interface);
+		if(status!=EFI_SUCCESS||!interface){
+			operation->override_index++;
+			continue;
+		}
+		if(mm_copy_from_user(image->domain->mm,&operation->override_function,interface,sizeof(uintn_t)))return EFI_INVALID_PARAMETER;
+		operation->override_interface=interface;
+		uintn_t args[]={interface,0,0,0};
+		operation->override_phase=EFI_OVERRIDE_FAMILY_RETURN;
+		status=override_call(image,owner,context,operation,args);
+		*pending=status==EFI_SUCCESS;
+		return status;
+	}
+	operation->override_phase=EFI_OVERRIDE_BUS_BEGIN;
+	return EFI_SUCCESS;
+}
+
+efi_status efi_controller_override_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool*pending){
+	*pending=false;
+	for(;;){
+		efi_status status=EFI_SUCCESS;
+		switch(operation->override_phase){
+			case EFI_OVERRIDE_BEGIN:
+				operation->override_phase=EFI_OVERRIDE_PLATFORM_RETURN;
+				status=begin_override(image,owner,context,operation,true,pending);
+				if(*pending||status!=EFI_SUCCESS)return status;
+				operation->override_phase=EFI_OVERRIDE_FAMILY_NEXT;
+				operation->override_index=0;
+				break;
+			case EFI_OVERRIDE_PLATFORM_RETURN:
+				status=next_override(image,owner,context,operation,true,pending);
+				if(*pending||status!=EFI_SUCCESS)return status;
+				operation->override_phase=EFI_OVERRIDE_FAMILY_NEXT;
+				operation->override_index=0;
+				break;
+			case EFI_OVERRIDE_FAMILY_NEXT:
+				status=begin_family(image,owner,context,operation,pending);
+				if(*pending||status!=EFI_SUCCESS)return status;
+				break;
+			case EFI_OVERRIDE_FAMILY_RETURN:{
+				efi_binding_candidate*candidate=&operation->candidates[operation->override_index++];
+				candidate->precedence=EFI_DRIVER_FAMILY;
+				candidate->family_version=(uint32_t)operation->last;
+				candidate->priority=0;
+				operation->override_phase=EFI_OVERRIDE_FAMILY_NEXT;
+				break;
+			}
+			case EFI_OVERRIDE_BUS_BEGIN:
+				operation->override_phase=EFI_OVERRIDE_BUS_RETURN;
+				status=begin_override(image,owner,context,operation,false,pending);
+				if(*pending||status!=EFI_SUCCESS)return status;
+				operation->override_phase=EFI_OVERRIDE_DONE;
+				break;
+			case EFI_OVERRIDE_BUS_RETURN:
+				status=next_override(image,owner,context,operation,false,pending);
+				if(*pending||status!=EFI_SUCCESS)return status;
+				operation->override_phase=EFI_OVERRIDE_DONE;
+				break;
+			case EFI_OVERRIDE_DONE:
+				efi_controller_candidates_sort(operation);
+				return EFI_SUCCESS;
+		}
+	}
+}

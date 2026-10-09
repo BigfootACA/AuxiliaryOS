@@ -5,6 +5,26 @@
 
 #include"execution-private.h"
 #include<efi/protocols/driver_binding.h>
+#include<efi/protocols/driver_override.h>
+#include"../domain/controller-transaction.h"
+
+typedef enum efi_driver_precedence{
+	EFI_DRIVER_CONTEXT,
+	EFI_DRIVER_PLATFORM,
+	EFI_DRIVER_FAMILY,
+	EFI_DRIVER_BUS,
+	EFI_DRIVER_BINDING,
+}efi_driver_precedence;
+
+typedef enum efi_override_phase{
+	EFI_OVERRIDE_BEGIN,
+	EFI_OVERRIDE_PLATFORM_RETURN,
+	EFI_OVERRIDE_FAMILY_NEXT,
+	EFI_OVERRIDE_FAMILY_RETURN,
+	EFI_OVERRIDE_BUS_BEGIN,
+	EFI_OVERRIDE_BUS_RETURN,
+	EFI_OVERRIDE_DONE,
+}efi_override_phase;
 
 typedef enum efi_controller_request{
 	EFI_CONTROLLER_CONNECT,
@@ -25,7 +45,9 @@ typedef struct efi_binding_candidate{
 	uintn_t interface;
 	efi_driver_binding_protocol binding;
 	efi_image_record*record;
+	efi_driver_precedence precedence;
 	size_t priority;
+	uint32_t family_version;
 	bool consumed;
 }efi_binding_candidate;
 
@@ -38,6 +60,9 @@ typedef struct efi_controller_job{
 
 typedef struct efi_controller_operation{
 	efi_domain*domain;
+	uintn_t actor;
+	efi_controller_transaction transactions[EFI_PROTOCOL_LIMIT];
+	size_t transaction_count;
 	efi_controller_request request;
 	efi_controller_phase phase;
 	efi_controller_job jobs[EFI_PROTOCOL_LIMIT];
@@ -53,6 +78,12 @@ typedef struct efi_controller_operation{
 	efi_binding_candidate*candidates;
 	size_t candidate_count;
 	size_t candidate_index;
+	size_t binding_handle_count;
+	efi_override_phase override_phase;
+	uintn_t override_interface;
+	uintn_t override_function;
+	size_t override_index;
+	size_t override_count;
 	uintn_t parameters;
 	uintn_t remaining;
 	size_t remaining_pages;
@@ -66,6 +97,8 @@ typedef struct efi_controller_operation{
 	bool end_path;
 	bool initialized;
 	bool done;
+	const efi_guest_call_ops*completion;
+	void*completion_data;
 }efi_controller_operation;
 
 #define EFI_CONTROLLER_CHILD_BUFFER_OFFSET sizeof(efi_guid)
@@ -79,5 +112,17 @@ extern efi_status efi_controller_disconnect_jobs(efi_controller_operation*operat
 extern bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
 extern bool efi_controller_disconnect_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
 extern void efi_controller_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
+extern efi_status efi_controller_claim_job(efi_controller_operation*operation,uintn_t controller);
+extern efi_status efi_controller_override_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool*pending);
+extern void efi_controller_candidates_sort(efi_controller_operation*operation);
+extern bool efi_controller_candidates_added(efi_controller_operation*operation);
+extern void efi_controller_connect(
+	efi_execution*image,task*owner,cpu_context*context,uintn_t controller,bool recursive,
+	const efi_guest_call_ops*completion,void*data
+);
+extern void efi_controller_disconnect(
+	efi_execution*image,task*owner,cpu_context*context,uintn_t controller,uintn_t driver,uintn_t child,
+	const efi_guest_call_ops*completion,void*data
+);
 
 #endif

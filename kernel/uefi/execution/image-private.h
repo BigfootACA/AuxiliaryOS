@@ -41,6 +41,7 @@ typedef struct efi_image_record{
 extern efi_image_record*efi_image_ref(efi_image_record*record);
 extern void efi_image_unref(efi_image_record*record);
 extern efi_image_record*efi_image_find_get(efi_domain*domain,uintn_t handle);
+extern efi_image_record*efi_image_code_owner_get(efi_domain*domain,uintn_t address);
 extern efi_image_record*efi_image_callback_get(efi_domain*domain,uintn_t handle);
 extern efi_image_record*efi_image_callback_pin(efi_image_record*record);
 extern efi_image_record*efi_image_callback_pin_locked(efi_image_record*record);

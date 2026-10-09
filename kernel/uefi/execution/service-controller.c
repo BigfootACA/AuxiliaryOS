@@ -7,7 +7,18 @@ void efi_controller_operation_free(efi_controller_operation*operation){
 	efi_controller_candidates_clear(operation);
 	if(operation->remaining)efi_domain_free_owned(operation->domain,operation->remaining,operation->remaining_pages);
 	if(operation->parameters)efi_domain_free_owned(operation->domain,operation->parameters,1);
+	while(operation->transaction_count)efi_controller_transaction_release(operation->domain,&operation->transactions[--operation->transaction_count]);
+	if(operation->completion&&operation->completion->release)operation->completion->release(operation->completion_data);
 	free(operation);
+}
+
+efi_status efi_controller_claim_job(efi_controller_operation*operation,uintn_t controller){
+	for(size_t i=0;i<operation->transaction_count;i++)if(operation->transactions[i].controller==controller)return EFI_SUCCESS;
+	if(operation->transaction_count>=ARRAY_SIZE(operation->transactions))return EFI_OUT_OF_RESOURCES;
+	efi_controller_transaction*transaction=&operation->transactions[operation->transaction_count];
+	efi_status status=efi_controller_transaction_acquire(operation->domain,transaction,operation->actor,controller);
+	if(status==EFI_SUCCESS)operation->transaction_count++;
+	return status;
 }
 
 void efi_controller_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation){
@@ -21,11 +32,15 @@ void efi_controller_advance(efi_execution*image,task*owner,cpu_context*context,e
 		else if(status!=EFI_OUT_OF_RESOURCES)status=EFI_ACCESS_DENIED;
 	}
 #if defined(HAVE_cpu_context_aarch64)
-	context->arm64.x0=status;
+	if(!operation->completion)context->arm64.x0=status;
 #else
 	(void)context;
 #endif
+	const efi_guest_call_ops*completion=operation->completion;
+	void*data=operation->completion_data;
+	operation->completion=NULL;
 	efi_controller_operation_free(operation);
+	if(completion)completion->complete(image,owner,context,data,status);
 }
 
 static void controller_return(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status){
@@ -84,7 +99,11 @@ static efi_status prepare_exclusive(efi_controller_operation*operation,const uin
 	);
 	if(status!=EFI_SUCCESS)return status;
 	/* BY_DRIVER opens are unique for a protocol; stop that agent's controller tree. */
-	return efi_controller_disconnect_jobs(operation,args[0],count?operation->drivers[0]:0,0);
+	if(!count){
+		operation->job_count=operation->job_index=0;
+		return EFI_SUCCESS;
+	}
+	return efi_controller_disconnect_jobs(operation,args[0],operation->drivers[0],0);
 }
 #endif
 
@@ -113,7 +132,10 @@ bool efi_controller_service(efi_execution*image,task*owner,efi_service_id servic
 		return true;
 	}
 	operation->domain=image->domain;
+	operation->actor=(uintn_t)image;
 	operation->status=EFI_SUCCESS;
+	status=efi_controller_claim_job(operation,cpu->x0);
+	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_domain_allocate_owned(image->domain,efi_bs_data,1,VM_READ|VM_WRITE,&operation->parameters);
 	if(status!=EFI_SUCCESS)goto fail;
 	if(service==EFI_SVC_CONNECT_CONTROLLER){
