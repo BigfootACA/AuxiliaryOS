@@ -50,6 +50,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	}else if(service==EFI_SVC_RS_BASE+10){
 		efi_execution_abort(image,cpu->elr,"ResetSystem");
 		task_exit(0);
+	}else if(service>=7&&service<=12){
+		status=efi_service_event(image,service,cpu->gregs);
 	}else if(service>=EFI_SVC_RS_BASE&&service<=EFI_SVC_RS_BASE+13){
 		status=efi_service_runtime(image,service,cpu->gregs);
 	}else if(service==21){

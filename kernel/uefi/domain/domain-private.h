@@ -39,6 +39,20 @@ typedef struct efi_domain_variable{
 	efi_variable_item item;
 }efi_domain_variable;
 
+typedef struct efi_domain_event{
+	list node;
+	uintn_t handle;
+	uintn_t backing;
+	uint32_t type;
+	efi_tpl tpl;
+	uintn_t notify;
+	uintn_t context;
+	bool signaled;
+	bool timer_active;
+	uint64_t deadline;
+	uint64_t period;
+}efi_domain_event;
+
 struct efi_domain{
 	list registry;
 	list inventory;
@@ -50,9 +64,13 @@ struct efi_domain{
 	mutex lock;
 	mutex protocol_lock;
 	mutex variable_lock;
+	spinlock event_lock;
 	list*protocols;
 	list*variables;
+	list*events;
+	wait_queue event_wait;
 	size_t variable_bytes;
+	size_t event_count;
 	uint32_t monotonic_count;
 	size_t protocol_count;
 	mm_struct*mm;
@@ -74,6 +92,17 @@ struct efi_domain{
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_variables_clear(efi_domain*domain);
+extern void efi_events_clear(efi_domain*domain);
+extern efi_status efi_event_create(
+	efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle
+);
+extern efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,uint32_t type,uint64_t trigger);
+extern efi_status efi_event_signal(efi_domain*domain,uintn_t handle);
+extern efi_status efi_event_check(efi_domain*domain,uintn_t handle);
+extern efi_status efi_event_close(efi_domain*domain,uintn_t handle);
+extern efi_status efi_event_wait(
+	efi_domain*domain,const uintn_t*handles,size_t count,size_t*index
+);
 extern void efi_domain_begin_abort(efi_domain*domain);
 extern void efi_inventory_add(efi_domain*domain);
 extern void efi_inventory_remove(efi_domain*domain);

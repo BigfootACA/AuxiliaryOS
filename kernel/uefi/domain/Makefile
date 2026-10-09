@@ -3,5 +3,7 @@ target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-snapshot.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/inventory.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-map.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/variables.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/events.c.o
 $(O)/kernel/uefi/domain/builtin.a: $(target-kernel-uefi-domain)
 target-kernel-uefi += $(O)/kernel/uefi/domain/builtin.a

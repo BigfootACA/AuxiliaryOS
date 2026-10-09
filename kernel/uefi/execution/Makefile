@@ -9,5 +9,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/configuration.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/control.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/path.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-runtime.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-event.c.o
 $(O)/kernel/uefi/execution/builtin.a: $(target-kernel-uefi-execution)
 target-kernel-uefi += $(O)/kernel/uefi/execution/builtin.a

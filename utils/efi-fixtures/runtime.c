@@ -35,9 +35,20 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	uint32_t attributes=0,first_count=0,second_count=0;
 	uintn_t size=sizeof(actual);
 	uint64_t maximum=0,remaining=0,variable_max=0;
+	efi_event timer_event=NULL;
+	efi_event events[1]={0};
+	uintn_t event_index=~(uintn_t)0;
 	if(!handle||!system||(runtime=system->runtime_services)==NULL)return EFI_LOAD_ERROR;
 	if(runtime->get_time(&time,&capabilities)!=EFI_SUCCESS||time.year<1900||time.month<1||time.month>12||
 		time.day<1||time.day>31||time.hour>23||time.minute>59||time.second>59)return EFI_DEVICE_ERROR;
+	if(system->boot_services->create_event(EVT_TIMER,TPL_CALLBACK,NULL,NULL,&timer_event)!=EFI_SUCCESS||
+		system->boot_services->set_timer(timer_event,timer_relative,10000)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	events[0]=timer_event;
+	if(system->boot_services->wait_for_event(1,events,&event_index)!=EFI_SUCCESS||event_index!=0||
+		system->boot_services->check_event(timer_event)!=EFI_NOT_READY||
+		system->boot_services->signal_event(timer_event)!=EFI_SUCCESS||
+		system->boot_services->check_event(timer_event)!=EFI_SUCCESS||
+		system->boot_services->close_event(timer_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(runtime->set_var(name,&vendor,EFI_VARIABLE_BOOTSERVICE_ACCESS,sizeof(expected),(void*)expected)!=EFI_SUCCESS)
 		return EFI_DEVICE_ERROR;
 	if(runtime->get_var(name,&vendor,&attributes,&size,actual)!=EFI_SUCCESS||size!=sizeof(expected)||
