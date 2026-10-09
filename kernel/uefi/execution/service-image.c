@@ -8,6 +8,8 @@ void efi_execution_images_release(efi_execution*image){
 	while(image->call_depth){
 		efi_image_call*call=&image->calls[--image->call_depth];
 		free(call->guest.continuation.handles);
+		if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
+		if(call->ops&&call->ops->release)call->ops->release(call->data);
 		efi_image_detach(call->target);
 		efi_image_call_put(call->target);
 	}
@@ -249,6 +251,18 @@ bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu
 				status=finish_call(image,owner,context,cpu->x0,NULL,0);
 				if(status==EFI_SUCCESS)return true;
 				break;
+			}
+			if(image->calls[image->call_depth-1].type==EFI_IMAGE_CALL_GUEST){
+				efi_image_call*call=&image->calls[--image->call_depth];
+				const efi_guest_call_ops*ops=call->ops;
+				void*data=call->data;
+				efi_status result=cpu->x0;
+				efi_guest_restore(image,owner,context,&call->guest);
+				efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
+				efi_image_call_put(call->target);
+				memzero(call,sizeof(*call));
+				ops->complete(image,owner,context,data,result);
+				return true;
 			}
 			/* The entry-point return and explicit Exit share application semantics. */
 			service=EFI_SVC_RETURN;

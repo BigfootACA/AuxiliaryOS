@@ -72,7 +72,14 @@ typedef struct efi_callback_frame{
 typedef enum efi_image_call_type{
 	EFI_IMAGE_CALL_START,
 	EFI_IMAGE_CALL_UNLOAD,
+	EFI_IMAGE_CALL_GUEST,
 }efi_image_call_type;
+
+struct efi_execution;
+typedef struct efi_guest_call_ops{
+	void(*complete)(struct efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status);
+	void(*release)(void*data);
+}efi_guest_call_ops;
 
 typedef struct efi_image_call{
 	efi_guest_frame guest;
@@ -81,6 +88,9 @@ typedef struct efi_image_call{
 	unsigned callback_depth;
 	uintn_t exit_size;
 	uintn_t exit_data;
+	uintn_t stack;
+	const efi_guest_call_ops*ops;
+	void*data;
 }efi_image_call;
 
 typedef struct efi_execution_tables{
@@ -144,6 +154,11 @@ extern efi_status efi_service_image_load(efi_execution*image,const uint64_t*args
 extern bool efi_guest_address_valid(mm_struct*mm,uintn_t address);
 extern void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
 extern void efi_guest_restore(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
+extern efi_status efi_guest_upcall_begin(
+	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
+	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
+);
+extern bool efi_controller_service(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
 extern void efi_execution_tpl(efi_execution*image,efi_tpl tpl);
 extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 

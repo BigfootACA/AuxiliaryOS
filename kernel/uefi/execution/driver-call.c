@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"execution-private.h"
+#include<platform.h>
+
+efi_status efi_guest_upcall_begin(
+	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
+	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
+){
+#if defined(HAVE_cpu_context_aarch64)
+	if(!ops||!ops->complete||!args)return EFI_INVALID_PARAMETER;
+	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
+	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
+	if(!efi_image_callback_pin(record))return EFI_ACCESS_DENIED;
+	uintn_t stack=0;
+	efi_status status=efi_domain_allocate_owned(image->domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&stack);
+	if(status!=EFI_SUCCESS){
+		efi_image_call_put(record);
+		return status;
+	}
+	efi_image_call*call=&image->calls[image->call_depth++];
+	efi_guest_save(image,owner,context,&call->guest);
+	call->type=EFI_IMAGE_CALL_GUEST;
+	call->target=record;
+	call->callback_depth=image->callback_depth;
+	call->stack=stack;
+	call->ops=ops;
+	call->data=data;
+	image->current=record;
+	cpu_context_aarch64*cpu=&context->arm64;
+	memzero(cpu->gregs,sizeof(cpu->gregs));
+	memzero(cpu->vregs,sizeof(cpu->vregs));
+	cpu->fpsr=cpu->fpcr=0;
+	for(unsigned i=0;i<4;i++)cpu->gregs[i]=args[i];
+	cpu->sp=stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
+	cpu->elr=function;
+	cpu->lr=efi_stub_address(image->domain,EFI_SVC_IMAGE_CALL_RETURN);
+	owner->user_tls=0;
+	arm_write_tpidr(0);
+	return EFI_SUCCESS;
+#else
+	(void)image;
+	(void)owner;
+	(void)context;
+	(void)record;
+	(void)function;
+	(void)args;
+	(void)ops;
+	(void)data;
+	return EFI_UNSUPPORTED;
+#endif
+}
