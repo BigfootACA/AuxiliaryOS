@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"binding-contract.h"
+#include"binding-parent.h"
 
 extern const uint8_t _binary_binding_driver_efi_start[],_binary_binding_driver_efi_end[];
 
@@ -92,7 +92,7 @@ static bool load_drivers(void){
 			.id=id,
 			.role=id==BINDING_LEAF?BINDING_DEVICE_DRIVER:BINDING_BUS_DRIVER,
 			.version=id==BINDING_HIGH?BINDING_VERSION_HIGH:BINDING_VERSION_LOW,
-			.enabled=true,
+			.enabled=id<=BINDING_LEAF,
 		};
 		uintn_t size=(uintn_t)(_binary_binding_driver_efi_end-_binary_binding_driver_efi_start);
 		efi_status status=boot->load_image(false,parent_handle,NULL,(void*)_binary_binding_driver_efi_start,size,&driver->image);
@@ -302,7 +302,7 @@ static bool validation_tests(void){
 	if(!status_is(boot->disconnect_controller(root_handle,drivers[BINDING_HIGH].binding,NULL),EFI_SUCCESS))return false;
 	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++)drivers[id].enabled=false;
 	if(!status_is(boot->connect_controller(root_handle,NULL,NULL,false),EFI_NOT_FOUND))return false;
-	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++)drivers[id].enabled=true;
+	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++)drivers[id].enabled=id<=BINDING_LEAF;
 	return true;
 }
 
@@ -333,8 +333,27 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	boot=system->boot_services;
 	uintn_t before=0,after=0;
 	uint64_t pages_before=0,pages_after=0;
+	binding_parent_api api={
+		.boot=boot,
+		.image=parent_handle,
+		.shared=&shared,
+		.drivers=drivers,
+		.root=&root_handle,
+		.rival=&rival_handle,
+		.root_endpoint=&root_endpoint,
+		.phase=&phase,
+		.status_is=status_is,
+		.valid=valid,
+		.reset_trace=reset_trace,
+		.get_owner=get_owner,
+		.root_open_records=root_open_records,
+		.root_disconnected=root_disconnected,
+		.handle_count=handle_count,
+		.code_page_count=code_page_count,
+	};
 	if(!handle_count(&before)||!code_page_count(&pages_before)||!load_drivers()||!validation_tests()||!priority_tests()||!remaining_path_test()||
-		!recursive_stop_test()||!child_stop_test()||!denied_stop_test()||!exclusive_test()||!cleanup()||!handle_count(&after)||
+		!recursive_stop_test()||!child_stop_test()||!denied_stop_test()||!exclusive_test()||!binding_override_tests(&api)||
+		!binding_mutation_tests(&api)||!binding_auto_connect_test(&api)||!cleanup()||!handle_count(&after)||
 		!code_page_count(&pages_after)||!valid(before==after&&pages_before==pages_after&&!shared.child_pools,
 			L"DriverBinding tests leaked image code, child pools or image/binding/controller handles"))goto failed;
 	return system->con_stdout->output_string(system->con_stdout,L"EFI DriverBinding service probe passed\r\n");
@@ -349,6 +368,9 @@ failed:
 	output_hex(expected_status);
 	(void)system->con_stdout->output_string(system->con_stdout,L"\r\n");
 	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++)drivers[id].stop_policy=BINDING_STOP_ALLOW;
+	binding_override_cleanup(&api);
+	binding_mutation_cleanup(&api);
+	binding_auto_connect_cleanup(&api);
 	if(root_handle)(void)boot->disconnect_controller(root_handle,NULL,NULL);
 	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++)if(drivers[id].image)(void)boot->unload_image(drivers[id].image);
 	if(root_handle)(void)boot->uninstall_proto_interface(root_handle,&root_guid,&root_endpoint);

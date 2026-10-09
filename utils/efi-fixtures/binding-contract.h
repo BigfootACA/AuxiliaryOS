@@ -12,14 +12,19 @@
 #define EFI_BINDING_BUS_PROTOCOL_GUID {0x234A7412,0x4BB7,0x48F1,{0x97,0x22,0xA9,0x08,0x5F,0x2D,0x01,0x43}}
 #define EFI_BINDING_OWNER_PROTOCOL_GUID {0x234A7413,0x4BB7,0x48F1,{0x97,0x22,0xA9,0x08,0x5F,0x2D,0x01,0x43}}
 #define EFI_BINDING_DEVICE_PROTOCOL_GUID {0x234A7414,0x4BB7,0x48F1,{0x97,0x22,0xA9,0x08,0x5F,0x2D,0x01,0x43}}
+#define EFI_BINDING_SIDE_PROTOCOL_GUID {0x234A7415,0x4BB7,0x48F1,{0x97,0x22,0xA9,0x08,0x5F,0x2D,0x01,0x43}}
 #define EFI_BINDING_CHILDREN 2
-#define EFI_BINDING_TRACE_LIMIT 128
+#define EFI_BINDING_TRACE_LIMIT 512
 #define EFI_BINDING_PATH_BYTES (sizeof(vendor_device_path)+sizeof(efi_device_path_protocol))
 
 typedef enum binding_driver_id{
 	BINDING_HIGH,
 	BINDING_LOW,
 	BINDING_LEAF,
+	BINDING_PLATFORM,
+	BINDING_FAMILY_HIGH,
+	BINDING_FAMILY_LOW,
+	BINDING_BUS,
 	BINDING_DRIVER_COUNT,
 }binding_driver_id;
 
@@ -27,6 +32,11 @@ typedef enum binding_role{
 	BINDING_BUS_DRIVER,
 	BINDING_DEVICE_DRIVER,
 }binding_role;
+
+typedef enum binding_entry_mode{
+	BINDING_ENTRY_NORMAL,
+	BINDING_ENTRY_CREATE_ROOT,
+}binding_entry_mode;
 
 typedef enum binding_test_version{
 	BINDING_VERSION_LOW=0x10,
@@ -66,6 +76,12 @@ typedef struct binding_fixture_state{
 	bool mutate_caller_path;
 	efi_device_path_protocol*caller_path;
 	uint8_t expected_path[EFI_BINDING_PATH_BYTES];
+	bool reentrant_mutation;
+	void*side_interface;
+	void*side_replacement;
+	uint64_t side_values[2];
+	volatile unsigned reentrant_mutations;
+	volatile efi_status reentrant_status;
 	binding_trace trace[EFI_BINDING_TRACE_LIMIT];
 }binding_fixture_state;
 
@@ -81,15 +97,21 @@ typedef struct binding_driver_config{
 	binding_fixture_state*shared;
 	binding_driver_id id;
 	binding_role role;
+	binding_entry_mode entry_mode;
 	uint32_t version;
 	bool enabled;
 	binding_stop_policy stop_policy;
+	efi_handle stop_controller;
+	unsigned stop_after;
 	efi_handle image;
 	efi_handle binding;
+	efi_handle created_root;
+	binding_endpoint*created_root_interface;
 	volatile unsigned supported;
 	volatile unsigned starts;
 	volatile unsigned child_stops;
 	volatile unsigned parent_stops;
+	struct binding_concurrent_contract*concurrent;
 }binding_driver_config;
 
 #endif

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"binding-contract.h"
+#include"binding-concurrent.h"
 
 typedef struct binding_record{
 	efi_handle controller;
@@ -12,12 +12,14 @@ static efi_boot_services*boot;
 static binding_driver_config*config;
 static efi_driver_binding_protocol binding;
 static binding_record records[EFI_BINDING_CHILDREN];
+static binding_endpoint entry_root={.signature=EFI_BINDING_FIXTURE_SIGNATURE};
 static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static const efi_guid binding_guid=EFI_DRIVER_BINDING_PROTOCOL_GUID;
 static const efi_guid root_guid=EFI_BINDING_ROOT_PROTOCOL_GUID;
 static const efi_guid bus_guid=EFI_BINDING_BUS_PROTOCOL_GUID;
 static const efi_guid owner_guid=EFI_BINDING_OWNER_PROTOCOL_GUID;
 static const efi_guid device_guid=EFI_BINDING_DEVICE_PROTOCOL_GUID;
+static const efi_guid side_guid=EFI_BINDING_SIDE_PROTOCOL_GUID;
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*output=destination;
@@ -69,6 +71,18 @@ static efi_status supported(efi_driver_binding_protocol*protocol,efi_handle cont
 	config->supported++;
 	if(protocol!=&binding||!record_call(BINDING_SUPPORTED,controller,0,remaining))return EFI_COMPROMISED_DATA;
 	if(!config->enabled)return EFI_UNSUPPORTED;
+	binding_concurrent_contract*concurrent=config->concurrent;
+	if(concurrent&&controller==concurrent->controller){
+		__atomic_add_fetch(&concurrent->support_calls,1,__ATOMIC_RELAXED);
+		if(!__atomic_load_n(&concurrent->supported_entered,__ATOMIC_ACQUIRE)){
+			__atomic_store_n(&concurrent->supported_entered,true,__ATOMIC_RELEASE);
+			efi_event event=concurrent->gate;
+			uintn_t index=1;
+			efi_status status=boot->wait_for_event(1,&event,&index);
+			if(status!=EFI_SUCCESS)return status;
+			if(index)return EFI_COMPROMISED_DATA;
+		}
+	}
 	void*interface=NULL;
 	efi_status status=boot->open_proto(controller,consumed_guid(),&interface,binding.driver_binding,controller,EFI_OPEN_PROTOCOL_BY_DRIVER);
 	if(status!=EFI_SUCCESS)return status;
@@ -163,9 +177,23 @@ static efi_status stop(efi_driver_binding_protocol*protocol,efi_handle controlle
 	if(protocol!=&binding||!record_call(operation,controller,children,NULL))return EFI_COMPROMISED_DATA;
 	if(children)config->child_stops++;
 	else config->parent_stops++;
-	if((children&&config->stop_policy==BINDING_STOP_DENY_CHILDREN)||(!children&&config->stop_policy==BINDING_STOP_DENY_PARENT))
+	binding_fixture_state*state=config->shared;
+	if(!children&&config->role==BINDING_BUS_DRIVER&&state->reentrant_mutation){
+		state->reentrant_status=boot->reinstall_proto_interface(controller,&side_guid,state->side_interface,state->side_replacement);
+		state->reentrant_mutations++;
+		if(state->reentrant_status!=EFI_SUCCESS)state->failed=true;
+		else{
+			void*old=state->side_interface;
+			state->side_interface=state->side_replacement;
+			state->side_replacement=old;
+		}
+	}
+	bool applies=!config->stop_controller||config->stop_controller==controller;
+	unsigned stops=children?config->child_stops:config->parent_stops;
+	if(config->stop_after&&stops<=config->stop_after)applies=false;
+	if(applies&&((children&&config->stop_policy==BINDING_STOP_DENY_CHILDREN)||(!children&&config->stop_policy==BINDING_STOP_DENY_PARENT)))
 		return EFI_ACCESS_DENIED;
-	if((children&&config->stop_policy==BINDING_STOP_ERROR_CHILDREN)||(!children&&config->stop_policy==BINDING_STOP_ERROR_PARENT))
+	if(applies&&((children&&config->stop_policy==BINDING_STOP_ERROR_CHILDREN)||(!children&&config->stop_policy==BINDING_STOP_ERROR_PARENT)))
 		return EFI_DEVICE_ERROR;
 	binding_record*record=find_record(controller);
 	if(!record)return EFI_NOT_STARTED;
@@ -192,6 +220,7 @@ static efi_status stop(efi_driver_binding_protocol*protocol,efi_handle controlle
 static efi_status unload(efi_handle image){
 	if(image!=config->image)return EFI_INVALID_PARAMETER;
 	for(size_t i=0;i<EFI_BINDING_CHILDREN;i++)if(records[i].controller)return EFI_ACCESS_DENIED;
+	if(config->created_root)return EFI_ACCESS_DENIED;
 	return boot->uninstall_proto_interface(binding.driver_binding,&binding_guid,&binding);
 }
 
@@ -218,5 +247,16 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	binding.driver_binding=handle;
 	config->binding=handle;
 	loaded->unload=unload;
+	if(config->entry_mode==BINDING_ENTRY_CREATE_ROOT){
+		status=boot->install_proto_interface(&config->created_root,&root_guid,efi_native_interface,&entry_root);
+		if(status!=EFI_SUCCESS){
+			(void)boot->uninstall_proto_interface(binding.driver_binding,&binding_guid,&binding);
+			config->binding=NULL;
+			loaded->unload=NULL;
+			return status;
+		}
+		entry_root.controller=config->created_root;
+		config->created_root_interface=&entry_root;
+	}
 	return EFI_SUCCESS;
 }
