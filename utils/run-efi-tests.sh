@@ -43,6 +43,7 @@ summary_pattern+='|physical inventory|EFI memory map) self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
 summary_pattern+='|EFI callback self test done:'
+summary_pattern+='|EFI protocol open self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -50,6 +51,7 @@ build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-f
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/args.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rtc.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/callback.efi" "$BUILD_DIR/utils/efi-fixtures/callback-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/protocol.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
 fi
@@ -67,9 +69,9 @@ fi
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"
-cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
-chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
@@ -110,6 +112,8 @@ run_case(){
 	grep -aq 'EFI RTC service probe passed' "$log"
 	grep -aEq 'EFI callback self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI callback service probe passed' "$log"
+	grep -aEq 'EFI protocol open self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI protocol service probe passed' "$log"
 	grep -aq 'EFI_STATUS=0x8000000000000009 valid=1 exit=1' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'EFI runtime service probe passed' "$log"
@@ -122,6 +126,7 @@ selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
 selectors+=',efi-callback'
+selectors+=',efi-protocol-open'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -173,6 +178,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI RTC service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI callback self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI callback service probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI protocol open self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI protocol service probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'

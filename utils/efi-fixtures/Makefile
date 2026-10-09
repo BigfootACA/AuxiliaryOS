@@ -40,6 +40,10 @@ $(O)/utils/efi-fixtures/callback-fault.c.o: $(TOPDIR)/utils/efi-fixtures/callbac
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_CALLBACK_FAULT -Wno-unused-function -Wno-unused-variable -c $< -o $@
 
+$(O)/utils/efi-fixtures/protocol.c.o: $(TOPDIR)/utils/efi-fixtures/protocol.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
