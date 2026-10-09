@@ -23,6 +23,10 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	live=image->domain->state==EFI_DOMAIN_LIVE;
 	mutex_unlock(&image->domain->lock);
 	if(!live)task_exit_signal(SIGKILL);
+	if(service==EFI_SVC_CALLBACK_RETURN){
+		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
+		return true;
+	}
 	if(service==EFI_SVC_RETURN||service==EFI_SVC_EXIT){
 		uint64_t result=service==EFI_SVC_RETURN?cpu->x0:cpu->x1;
 		if(service==EFI_SVC_EXIT&&cpu->x0!=image->metadata){
@@ -38,10 +42,10 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	switch(service){
 		case EFI_SVC_RAISE_TPL:
 			status=image->tpl;
-			if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
+			if(cpu->x0>=image->tpl&&cpu->x0<=TPL_HIGH_LEVEL)efi_execution_tpl(image,cpu->x0);
 			break;
 		case EFI_SVC_RESTORE_TPL:
-			if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
+			if(cpu->x0>=TPL_APPLICATION&&cpu->x0<=image->tpl)efi_execution_tpl(image,cpu->x0);
 			status=EFI_SUCCESS;
 			break;
 		case EFI_SVC_ALLOCATE_PAGES:
@@ -52,6 +56,13 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		case EFI_SVC_COPY_MEM:
 		case EFI_SVC_SET_MEM:
 			status=efi_service_memory(image,service,cpu->gregs);
+			if(status==EFI_SUCCESS)switch(service){
+				case EFI_SVC_ALLOCATE_PAGES:case EFI_SVC_FREE_PAGES:
+				case EFI_SVC_ALLOCATE_POOL:case EFI_SVC_FREE_POOL:
+					efi_events_signal_group(image->domain,&gEfiEventMemoryMapChangeGuid);
+					break;
+				default:break;
+			}
 			break;
 		case EFI_SVC_GET_MEMORY_MAP:
 			status=efi_service_memory_map(image,cpu->gregs);

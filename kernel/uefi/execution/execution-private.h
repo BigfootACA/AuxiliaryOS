@@ -29,6 +29,7 @@
 #include<kernel/firmware/efi-path.h>
 #include<kernel/firmware/efi-protocol.h>
 #include"service-id.h"
+#include"../domain/event-private.h"
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
@@ -36,6 +37,32 @@
 #define EFI_STUB_SIZE 16U
 #define EFI_IMAGE_STACK_PAGES 16U
 #define EFI_TARGET_REVISION ((2U<<16)|100U)
+#define EFI_CALLBACK_DEPTH 8U
+
+typedef enum efi_event_continuation_type{
+	EFI_EVENT_CONTINUE_NONE,
+	EFI_EVENT_CONTINUE_CHECK,
+	EFI_EVENT_CONTINUE_WAIT,
+}efi_event_continuation_type;
+
+typedef struct efi_event_continuation{
+	efi_event_continuation_type type;
+	efi_event_wait_cursor cursor;
+	uintn_t handle;
+	uintn_t*handles;
+	size_t count;
+	uintn_t index_address;
+}efi_event_continuation;
+
+typedef struct efi_callback_frame{
+#if defined(HAVE_cpu_context_aarch64)
+	cpu_context_aarch64 cpu;
+#endif
+	efi_tpl tpl;
+	uintn_t tls;
+	efi_event_notification notification;
+	efi_event_continuation continuation;
+}efi_callback_frame;
 
 typedef struct efi_execution_tables{
 	efi_system_table system;
@@ -60,6 +87,10 @@ typedef struct efi_execution{
 	uintn_t details;
 	size_t detail_pages;
 	efi_tpl tpl;
+	bool tpl_registered;
+	unsigned callback_depth;
+	efi_callback_frame callbacks[EFI_CALLBACK_DEPTH];
+	efi_event_continuation continuation;
 	bool returned;
 	bool terminating;
 	bool registered;
@@ -77,7 +108,12 @@ extern efi_status efi_service_protocol(efi_execution*image,efi_service_id servic
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
+extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context);
+extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
+extern void efi_execution_callbacks_release(efi_execution*image);
+extern void efi_execution_tpl(efi_execution*image,efi_tpl tpl);
+extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 
 static inline uintn_t efi_stub_address(const efi_domain*domain,efi_service_id service){
 	return domain->stubs+(uintn_t)service*EFI_STUB_SIZE;

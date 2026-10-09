@@ -409,7 +409,9 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 易失变量的查询、枚举、追加、删除、容量限制及 GetTime/高位单调计数，通过原生 EFI 调用桥和域隔离回归。
 - [x] 无通知回调事件、相对/周期/取消定时器、Signal/Check/Wait/Close、多事件等待及空 EventGroup 的 CreateEventEx，通过 KVM 1/4 核。
 - [x] RegisterProtocolNotify 注册、协议安装/重装事件信号、registration key 的三种 Locate 查询；独立游标和失败重试通过原生 EFI 回归。
-- [ ] Guest 通知回调、事件组、协议通知、退出/虚拟地址变化通知及 NV 变量持久化。
+- [x] Guest 通知回调、TPL/FIFO/重入、Wait/Check 恢复、自定义事件组及协议通知回调；定时 IRQ 的通用/SIMD 寄存器恢复通过 KVM 1/4 核及 AAVMF。
+- [x] 配置表修改和物理内存图变更通知组；回调自关闭、整域故障清理及默认域重建通过原生 EFI 回归。
+- [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
 - [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
 - [ ] DXE 依赖分派、协议通知、绑定/解绑、并发分配、文件访问、回调重入与故障清理。
@@ -602,7 +604,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    InstallConfigurationTable 的 GUID 唯一性、替换/删除及 ST CRC 更新已接入。Provider 33 项、域副本隔离 19 项通过；这不代替完整物理内存图或 EBS 验收。
    Runtime 易失变量库通过 mutex 保证事务替换、容量限制及域隔离；调用桥校验 guest 指针和 UINT32 标量，支持 GetTime 和高位单调计数。
    Boot Services 事件使用域内对象及自旋锁，检查状态与注册等待在同一锁序下完成；分配、释放和 guest 内存复制放在锁外。
-   已支持手动/定时事件、等待/信号/关闭和无组 CreateEventEx；回调、事件组及 EBS/SetVirtualAddressMap 通知仍需 guest upcall 和分派机制。
+   已支持可嵌套 guest 通知、TPL 掩蔽、FIFO/合并、Wait/Check 恢复和事件组；内存图/配置表通知已接通。
+   定时通知可在不执行服务调用和计数器读取的 guest 循环中触发并完整恢复通用/SIMD 寄存器；回调故障终止整域并重建默认域。
+   ELF 执行绑定提供通用返回用户态 hook，EFI 层独立实现回调和只读 ARM 计数器寄存器模拟；EBS/SetVirtualAddressMap 阶段转换仍待实现。
 7. 完成测试代码后统一构建与运行首轮验收，依据问题补修，再按功能拆分英文源码/测试提交；不提交 agents 报告。
 
 ### 9.3 首轮通过条件

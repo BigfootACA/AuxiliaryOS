@@ -98,5 +98,6 @@ efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
 	mm_inventory_write_end();
 done:
 	mutex_unlock(&domain->lock);
+	if(status==EFI_SUCCESS)efi_events_signal_group(domain,&guid);
 	return status;
 }

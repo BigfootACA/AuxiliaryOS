@@ -70,6 +70,8 @@ static int attach(exec_binding*binding,task*owner){
 	else{
 		image->owner=task_get(owner);
 		domain->active++;
+		efi_event_tpl_change(domain,0,image->tpl);
+		image->tpl_registered=true;
 	}
 	mutex_unlock(&domain->lock);
 	return r;
@@ -85,6 +87,12 @@ static void release(exec_binding*binding,task*owner){
 		return;
 	}
 	if(owner&&!image->returned)efi_execution_abort(image,owner->user_entry,"execution terminated");
+	efi_execution_callbacks_release(image);
+	efi_events_remove_owner(domain,(uintn_t)image);
+	if(image->tpl_registered){
+		efi_event_tpl_change(domain,image->tpl,0);
+		image->tpl_registered=false;
+	}
 	if(image->metadata)efi_protocol_remove_handle(domain,image->metadata);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(image->registered)list_obj_strip(&domain->images,&image->node);
@@ -125,4 +133,5 @@ const exec_binding_ops efi_execution_ops={
 	.release=release,
 	.syscall=efi_execution_syscall,
 	.fault=fault,
+	.resume=efi_execution_resume,
 };
