@@ -11,7 +11,11 @@ static efi_status file_call(efi_domain*domain,efi_file_method method,const uint6
 
 static uintn_t open_root(efi_domain*domain,uintn_t interface,uintn_t scratch){
 	uint64_t args[8]={interface,scratch};
-	if(file_call(domain,EFI_FILE_OPEN_VOLUME,args))return 0;
+	efi_status status=file_call(domain,EFI_FILE_OPEN_VOLUME,args);
+	if(status){
+		log_error("OpenVolume 0x%"FMT_HN" returned 0x%"FMT_HN,interface,(uintn_t)status);
+		return 0;
+	}
 	uintn_t root=0;
 	(void)mm_copy_from_user(domain->mm,&root,scratch,sizeof(root));
 	return root;
@@ -27,16 +31,99 @@ static uintn_t create_file(efi_domain*domain,uintn_t root,uintn_t scratch){
 	return file;
 }
 
-static uintn_t mount_interface(efi_domain*domain,const char*path,uintn_t*handle){
-	efi_file_state*state=efi_provider_state(domain,EFI_PROVIDER_FILESYSTEM);
-	for(list*l=list_first(state->volumes);l;l=list_next(l)){
-		container_val(volume,l,efi_file_volume,node);
-		if(volume->present&&volume->kind==EFI_FILE_VOLUME_MOUNT&&!strcmp(volume->target,path)){
-			*handle=volume->handle;
-			return volume->backing;
+static uintn_t mount_interface(efi_domain*domain,file*folder,uintn_t*handle){
+	uintn_t interface=0;
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	do{
+		void*path=NULL;
+		size_t size=0,matched=0;
+		efi_status status=efi_provider_file_path(domain,folder,&path,&size,handle,&matched);
+		bool found=!status&&!efi_protocol_lookup(domain,*handle,&gEfiSimpleFileSystemProtocolGuid,&interface);
+		if(found){
+			efi_device_path_protocol node={0};
+			char16 root[2]={0};
+			bool valid=matched<size&&size-matched>=sizeof(node)+sizeof(root);
+			if(valid){
+				memcpy(&node,(uint8_t*)path+matched,sizeof(node));
+				memcpy(root,(uint8_t*)path+matched+sizeof(node),sizeof(root));
+			}
+			efi_block_test_check(
+				valid&&node.type==MEDIA_DEVICE_PATH&&node.sub_type==MEDIA_FILEPATH_DP&&root[0]=='\\'&&!root[1],
+				"the mounted filesystem root has a valid relative root FilePath on its real device"
+			);
 		}
+		free(path);
+		if(found)break;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return interface;
+}
+
+static int remove_disk(gendisk*disk){
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	int r;
+	do{
+		r=del_disk(disk);
+		if(r!=EBUSY)return r;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return r;
+}
+
+static bool wait_filesystem(efi_domain*domain,uintn_t handle,uintn_t previous,uintn_t*interface){
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	do{
+		uintn_t current=0;
+		if(!efi_protocol_lookup(domain,handle,&gEfiSimpleFileSystemProtocolGuid,&current)&&current&&current!=previous){
+			*interface=current;
+			return true;
+		}
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return false;
+}
+
+static void shared_runtime_test(fat_test_disk*disk,efi_domain*first,uintn_t first_file,uintn_t first_scratch){
+	efi_domain*peer=efi_domain_create(9,EFI_EXECUTION_EL0);
+	efi_media_test_interfaces interfaces;
+	uintn_t scratch=0,filesystem=0,root=0,file=0;
+	if(!efi_block_test_check(peer&&!efi_execution_tables_create(peer),"discover FAT in a second Runtime while the first keeps writable files open"))goto done;
+	if(!efi_block_test_check(
+		efi_block_test_interfaces(peer,disk->disk.registry_id,&interfaces)&&
+		!efi_protocol_lookup(peer,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem),
+		"a shared live anonymous superblock remains discoverable to other Runtime views"
+	))goto done;
+	if(efi_domain_allocate_owned(peer,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))goto done;
+	root=open_root(peer,filesystem,scratch);
+	if(!efi_block_test_check(root!=0,"another Runtime opens FAT without fighting the first Runtime's exclusive claim"))goto done;
+	file=create_file(peer,root,scratch);
+	if(!efi_block_test_check(file!=0,"independent Runtime File handles share a coherent FAT inode"))goto done;
+	const char payload[]="EFI FAT peer";
+	uintn_t bytes=sizeof(payload);
+	(void)mm_copy_to_user(peer->mm,scratch+64,&bytes,sizeof(bytes));
+	(void)mm_copy_to_user(peer->mm,scratch+PAGE_SIZE,payload,sizeof(payload));
+	uint64_t args[8]={file,scratch+64,scratch+PAGE_SIZE};
+	efi_block_test_check(!file_call(peer,EFI_FILE_WRITE,args),"a second Runtime writes through the shared anonymous FAT superblock");
+	args[0]=first_file,args[1]=0;
+	efi_block_test_check(!file_call(first,EFI_FILE_SET_POSITION,args),"shared inode handles preserve independent file positions");
+	(void)mm_copy_to_user(first->mm,first_scratch+64,&bytes,sizeof(bytes));
+	args[0]=first_file,args[1]=first_scratch+64,args[2]=first_scratch+PAGE_SIZE;
+	char actual[sizeof(payload)]={0};
+	efi_status status=file_call(first,EFI_FILE_READ,args);
+	efi_block_test_check(
+		!status&&!mm_copy_from_user(first->mm,actual,first_scratch+PAGE_SIZE,sizeof(actual))&&!memcmp(actual,payload,sizeof(payload)),
+		"a live File in the first Runtime reads the second Runtime's completed write"
+	);
+done:
+	if(peer){
+		uint64_t args[8]={file};
+		if(file)(void)file_call(peer,EFI_FILE_CLOSE,args);
+		args[0]=root;
+		if(root)(void)file_call(peer,EFI_FILE_CLOSE,args);
+		if(scratch)(void)efi_domain_free_owned(peer,scratch,2);
+		efi_block_test_check(!efi_domain_destroy(peer),"peer Runtime releases its File handles without closing the first Runtime's superblock");
+		efi_domain_unref(peer);
 	}
-	return 0;
 }
 
 static void mounted_tests(fat_test_disk*disk,efi_domain*domain){
@@ -45,7 +132,7 @@ static void mounted_tests(fat_test_disk*disk,efi_domain*domain){
 	if(!efi_block_test_check(!file_mkdir(filesystem_get_root(),&folder,"efi-fat-mount",0755),"create a host mount point for the real FAT medium"))return;
 	if(!efi_block_test_check(!filesystem_mount(folder,"fat","efi-fat-mount",&disk->disk,NULL),"mount the actual block-backed FAT filesystem"))goto done;
 	efi_block_test_check(!efi_providers_refresh(domain),"reconcile mounted filesystem and physical media providers");
-	interface=mount_interface(domain,"/efi-fat-mount",&handle);
+	interface=mount_interface(domain,folder,&handle);
 	efi_media_test_interfaces physical;
 	if(efi_block_test_interfaces(domain,disk->disk.registry_id,&physical))block=physical.handle;
 	efi_block_test_check(interface&&handle==block,"the primary mount shares the real BlockIo/DiskIo handle");
@@ -66,7 +153,7 @@ static void mounted_tests(fat_test_disk*disk,efi_domain*domain){
 	}
 	efi_block_test_check(!efi_providers_refresh(domain),"unmounted FAT is rediscovered as a firmware volume");
 	efi_block_test_check(
-		!efi_protocol_lookup(domain,block,&gEfiSimpleFileSystemProtocolGuid,&value),
+		wait_filesystem(domain,block,interface,&value),
 		"unmount preserves BlockIo and republishes FAT on the physical handle"
 	);
 done:
@@ -95,6 +182,7 @@ static void anonymous_tests(fat_test_disk*disk,efi_domain*domain){
 	(void)mm_copy_to_user(domain->mm,scratch+PAGE_SIZE,payload,sizeof(payload));
 	uint64_t args[8]={file,scratch+64,scratch+PAGE_SIZE};
 	efi_block_test_check(!file_call(domain,EFI_FILE_WRITE,args),"File writes persist through the real FAT block driver");
+	shared_runtime_test(disk,domain,file,scratch);
 	args[0]=interfaces.disk,args[1]=interfaces.media.media_id,args[2]=0,args[3]=1,args[4]=scratch+PAGE_SIZE;
 	efi_block_test_check(efi_block_test_invoke(domain,EFI_DISK_WRITE,args)==EFI_WRITE_PROTECTED,"raw writes cannot bypass an open filesystem's ancestor claim");
 	args[0]=second;
@@ -117,7 +205,7 @@ static void anonymous_tests(fat_test_disk*disk,efi_domain*domain){
 		efi_block_test_interfaces(domain,disk->disk.registry_id,&after)&&after.media.media_id!=interfaces.media.media_id,
 		"identical-geometry media replacement changes the public MediaId"
 	);
-	if(!efi_protocol_lookup(domain,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem))root=open_root(domain,filesystem,scratch);
+	if(wait_filesystem(domain,interfaces.handle,filesystem,&filesystem))root=open_root(domain,filesystem,scratch);
 	efi_block_test_check(root!=0,"OpenVolume obtains a fresh filesystem for the replacement incarnation");
 done:
 	uint64_t close_args[8]={file};
@@ -146,7 +234,7 @@ void efi_block_filesystem_tests(void){
 	uintn_t old=0;
 	efi_media_test_interfaces old_interfaces;
 	if(efi_block_test_interfaces(domain,disk->disk.registry_id,&old_interfaces))old=old_interfaces.block;
-	efi_block_test_check(!del_disk(&disk->disk),"published firmware interfaces retain no permanent physical disk pin");
+	efi_block_test_check(!remove_disk(&disk->disk),"published firmware interfaces retain no physical disk pin after outstanding probes drain");
 	uint64_t args[8]={old,0,UINT64_MAX,1,1};
 	efi_block_test_check(efi_block_test_invoke(domain,EFI_BLOCK_READ,args)==EFI_NO_MEDIA,"a detached This returns NO_MEDIA before invalid transfer parameters");
 	efi_block_test_check(!add_disk(&disk->disk)&&!efi_providers_refresh(domain),"re-publish the same storage object under a new stable identity");
@@ -160,7 +248,7 @@ done:
 		efi_domain_unref(domain);
 	}
 	if(disk){
-		if(disk->disk.registry_registered)(void)del_disk(&disk->disk);
+		if(disk->disk.registry_registered)(void)remove_disk(&disk->disk);
 		fat_test_disk_destroy(disk);
 		free(disk);
 	}

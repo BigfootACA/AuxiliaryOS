@@ -5,6 +5,7 @@
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/mm/memory.h>
+#include<kernel/time/timer.h>
 #include<efi/protocols/partition_info.h>
 #include<crc.h>
 
@@ -352,7 +353,13 @@ int efi_block_fixture_destroy(efi_block_fixture*fixture){
 		wait_queue_wake_all(&backend->gate_wait);
 		spinlock_unlock(&backend->lock);
 		if(backend->disk.registered||backend->disk.registry_registered){
-			int r=del_disk(&backend->disk);
+			uint64_t deadline=timer_read_milliseconds()+5000;
+			int r;
+			do{
+				r=del_disk(&backend->disk);
+				if(r!=EBUSY)break;
+				task_msleep(1);
+			}while(timer_read_milliseconds()<deadline);
 			if(r)return r;
 		}
 		free(backend->data);
