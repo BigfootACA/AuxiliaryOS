@@ -417,7 +417,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] DriverBinding Supported/Start/Stop、按版本/调用者上下文排序、递归子控制器、逐子设备及整树 Stop、独占接管前的驱动释放，通过原生 EFI 回归。
 - [x] Context/Platform/Family/Bus/Binding 五级优先级、协议变更自动断开/重连、拒绝后的恢复和 StartImage 自动连接新句柄，通过原生 EFI 回归。
 - [x] 控制器事务支持同线程重入、竞争线程等待和等待环检测；holder/peer 多任务及完整 Runtime 页回收通过 KVM 1/4 核和 AAVMF。
-- [ ] 无活动 App 线程时的驻留事件派发、HII 镜像资源和完整 DXE 依赖分派。
+- [x] 无活动 EFI App 时的驻留定时/通知派发、独立栈及 foreground 交接；销毁等待线程、完整页回收和后台故障重建通过 KVM 1/4 核及 AAVMF。
+- [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
@@ -613,6 +614,8 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    已接通 Platform/Family/Bus Override 的 guest 方法、五级优先排序和新 Binding 出现时的重排；支持原接口验证、Stop/commit/reconnect 和拒绝恢复。
    原生驱动入口新建控制器在 StartImage 返回前自动连接；句柄变化序号与协议通知序号分离，接口删除也会标记幸存句柄。
    同一控制器的多任务事务通过可重入保留和受保护等待串行化；并发回归验证调度恢复及代码/栈/事件/句柄/Pool 的完整页回收。
+   驻留事件无人执行时懒创建独立 EL0 派发线程，复用域页表和 service stubs；foreground 执行保持创建者语义，后台只取孤立的镜像通知。
+   最后一个通知关闭后派发线程退出；正常销毁先停止等待/启动中的线程再撤销映射，回调故障终止整域并重建默认代次。
    设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用并恢复已经断开的驱动。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。

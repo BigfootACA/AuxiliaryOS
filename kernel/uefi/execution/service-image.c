@@ -224,7 +224,7 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 		return status;
 	}
 	free(data);
-	if(image->current!=image->root)return EFI_INVALID_PARAMETER;
+	if(!image->root||image->current!=image->root)return EFI_INVALID_PARAMETER;
 	owner->image_status=result;
 	owner->image_status_valid=true;
 	image->returned=true;

@@ -27,6 +27,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
 		return true;
 	}
+	if(service==EFI_SVC_DISPATCH_EVENTS)return efi_dispatcher_service(image,owner,context);
 	switch(service){
 		case EFI_SVC_REINSTALL_PROTOCOL_INTERFACE:case EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE:
 		case EFI_SVC_UNINSTALL_MULTIPLE_PROTOCOL_INTERFACES:

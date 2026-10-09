@@ -60,11 +60,14 @@ static efi_tpl threshold_locked(efi_domain*domain){
 
 static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	efi_domain_event*best=NULL;
+	if(owner==domain->dispatcher_actor&&domain->foreground&&(!domain->callback_active||domain->callback_owner!=owner))return NULL;
+	if(owner!=domain->dispatcher_actor&&domain->callback_owner==domain->dispatcher_actor&&!domain->callback_active)domain->callback_owner=0;
 	if(!owner||(domain->callback_owner&&domain->callback_owner!=owner))return NULL;
 	efi_tpl threshold=threshold_locked(domain);
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running||event->tpl<=threshold)continue;
+		if(owner==domain->dispatcher_actor&&(!event->image_record||event->creator))continue;
 		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
 		if(event->creator&&event->creator!=owner)continue;
 		if(!best||event->tpl>best->tpl)best=event;

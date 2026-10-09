@@ -104,6 +104,11 @@ typedef struct efi_execution_tables{
 	efi_configuration_table configuration[EFI_CONFIGURATION_CAPACITY];
 }efi_execution_tables;
 
+typedef enum efi_execution_kind{
+	EFI_EXECUTION_IMAGE,
+	EFI_EXECUTION_DISPATCHER,
+}efi_execution_kind;
+
 typedef struct efi_execution{
 	exec_binding binding;
 	list node;
@@ -112,6 +117,9 @@ typedef struct efi_execution{
 	efi_image_record*root;
 	efi_image_record*current;
 	uint64_t handle_key;
+	efi_execution_kind kind;
+	uintn_t dispatcher_stack;
+	bool stopping;
 	unsigned call_depth;
 	efi_image_call calls[EFI_IMAGE_CALL_DEPTH];
 	efi_tpl tpl;
@@ -164,6 +172,9 @@ extern bool efi_controller_service(efi_execution*image,task*owner,efi_service_id
 extern bool efi_service_protocol_mutation(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,efi_protocol_binding**pairs,size_t*count);
 extern bool efi_image_connections_begin(efi_execution*image,task*owner,cpu_context*context,uint64_t key,efi_status result,bool root);
+extern int efi_dispatcher_ensure(efi_domain*domain);
+extern void efi_dispatcher_stop(efi_domain*domain);
+extern bool efi_dispatcher_service(efi_execution*image,task*owner,cpu_context*context);
 extern void efi_execution_tpl(efi_execution*image,efi_tpl tpl);
 extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 

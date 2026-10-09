@@ -13,6 +13,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/controller-connect.c.
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/controller-disconnect.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-controller.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/lifecycle.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/dispatcher.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/tables.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-memory.c.o

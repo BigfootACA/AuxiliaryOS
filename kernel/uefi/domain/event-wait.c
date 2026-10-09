@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"event-private.h"
+#include"../execution/image-private.h"
 
 #define EFI_EVENT_UNITS_PER_MILLISECOND UINT64_C(10000)
 
@@ -14,6 +15,43 @@ static uint64_t wait_delay_locked(efi_domain*domain,uint64_t now){
 		if(!delay||ms<delay)delay=ms;
 	}
 	return delay;
+}
+
+bool efi_event_orphans_locked(efi_domain*domain){
+	for(list*l=list_first(domain->events);l;l=list_next(l)){
+		container_val(event,l,efi_domain_event,node);
+		if(!event->closed&&!event->creator&&event->notify&&event->image_record&&efi_image_notifications_ready(event->image_record))return true;
+	}
+	return false;
+}
+
+efi_status efi_event_dispatch_wait(efi_domain*domain,uintn_t owner){
+	for(;;){
+		uint64_t now=0;
+		bool have_time=efi_event_now(&now);
+		spinlock_lock(&domain->event_lock);
+		if(!efi_event_live(domain)||domain->dispatcher_stopping){
+			spinlock_unlock(&domain->event_lock);
+			return EFI_ABORTED;
+		}
+		if(!efi_event_orphans_locked(domain)){
+			spinlock_unlock(&domain->event_lock);
+			return EFI_NOT_FOUND;
+		}
+		if(have_time)efi_event_pump_locked(domain,now);
+		if(efi_event_dispatch_ready_locked(domain,owner)){
+			spinlock_unlock(&domain->event_lock);
+			return EFI_SUCCESS;
+		}
+		if(domain->callback_owner==owner&&!domain->callback_active)domain->callback_owner=0;
+		uint64_t delay=have_time&&!domain->foreground?wait_delay_locked(domain,now):0;
+		int r;
+		if(delay)r=wait_queue_wait_guarded_timeout(&domain->event_wait,&domain->event_lock,delay);
+		else r=wait_queue_wait_guarded(&domain->event_wait,&domain->event_lock);
+		spinlock_unlock(&domain->event_lock);
+		if(r==EINTR)return EFI_ABORTED;
+		if(r&&r!=ETIMEDOUT)return EFI_DEVICE_ERROR;
+	}
 }
 
 /* EFI_NOT_READY is private here: suspend the service and dispatch guest code. */

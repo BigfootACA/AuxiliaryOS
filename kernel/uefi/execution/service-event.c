@@ -23,7 +23,7 @@ efi_status efi_service_event(efi_execution*image,efi_service_id service,const ui
 		}
 		efi_status status=efi_event_create_ex(image->domain,args[0],args[1],args[2],args[3],selected,&handle);
 		if(status!=EFI_SUCCESS)return status;
-		efi_event_creator(image->domain,handle,(uintn_t)image);
+		efi_event_creator(image->domain,handle,image->kind==EFI_EXECUTION_DISPATCHER?0:(uintn_t)image);
 		if(image->current)efi_event_image(image->domain,handle,image->current);
 		if(mm_copy_to_user(mm,output,&handle,sizeof(handle))){
 			efi_event_close(image->domain,handle);

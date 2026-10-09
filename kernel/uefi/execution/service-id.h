@@ -89,6 +89,7 @@ typedef enum efi_service_id{
 	EFI_SVC_RETURN=128,
 	EFI_SVC_CALLBACK_RETURN,
 	EFI_SVC_IMAGE_CALL_RETURN,
+	EFI_SVC_DISPATCH_EVENTS,
 	EFI_SVC_COUNT,
 }efi_service_id;
 

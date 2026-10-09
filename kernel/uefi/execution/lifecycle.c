@@ -69,12 +69,19 @@ static int attach(exec_binding*binding,task*owner){
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
 		image->owner=task_get(owner);
-		image->root->calls++;
-		domain->active++;
+		if(image->root)image->root->calls++;
+		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers++;
+		else{
+			domain->active++;
+			spinlock_lock(&domain->event_lock);
+			domain->foreground++;
+			spinlock_unlock(&domain->event_lock);
+		}
 		efi_event_tpl_change(domain,0,image->tpl);
 		image->tpl_registered=true;
 	}
 	mutex_unlock(&domain->lock);
+	if(!r)wait_queue_wake_all(&domain->event_wait);
 	return r;
 }
 
@@ -82,12 +89,14 @@ static void release(exec_binding*binding,task*owner){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_domain*domain=image->domain;
 	task*pin=NULL;
+	task*worker_pin=NULL;
 	bool dead;
 	if(!domain){
 		free(image);
 		return;
 	}
-	if(owner&&!image->returned)efi_execution_abort(image,owner->user_entry,"execution terminated");
+	bool stopped=image->kind==EFI_EXECUTION_DISPATCHER&&(__atomic_load_n(&image->stopping,__ATOMIC_ACQUIRE)||!efi_event_live(domain));
+	if(owner&&!image->returned&&!stopped)efi_execution_abort(image,owner->user_entry,"execution terminated");
 	efi_execution_callbacks_release(image);
 	if(image->tpl_registered){
 		efi_event_tpl_change(domain,image->tpl,0);
@@ -96,16 +105,38 @@ static void release(exec_binding*binding,task*owner){
 	efi_execution_images_release(image);
 	/* Only successful resident drivers can still own events at this point. */
 	efi_events_reassign_owner(domain,(uintn_t)image,0);
+	if(image->dispatcher_stack)efi_domain_free_owned(domain,image->dispatcher_stack,EFI_IMAGE_STACK_PAGES);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(image->registered)list_obj_strip(&domain->images,&image->node);
 	if(image->owner){
 		pin=image->owner;
 		image->owner=NULL;
-		domain->active--;
+		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers--;
+		else{
+			domain->active--;
+			spinlock_lock(&domain->event_lock);
+			domain->foreground--;
+			spinlock_unlock(&domain->event_lock);
+		}
 	}
-	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active;
+	if(domain->dispatcher==image){
+		domain->dispatcher=NULL;
+		worker_pin=domain->dispatcher_task;
+		domain->dispatcher_task=NULL;
+		spinlock_lock(&domain->event_lock);
+		domain->dispatcher_actor=0;
+		domain->dispatcher_present=false;
+		spinlock_unlock(&domain->event_lock);
+	}
+	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->dispatchers;
 	mutex_unlock(&domain->lock);
-	if(dead)efi_domain_destroy(domain);
+	wait_queue_wake_all(&domain->event_wait);
+	wait_queue_wake_all(&domain->dispatcher_wait);
+	if(owner){
+		if(dead)efi_domain_destroy(domain);
+		else (void)efi_dispatcher_ensure(domain);
+	}
+	if(worker_pin)task_put(worker_pin);
 	if(pin)task_put(pin);
 	efi_domain_unref(domain);
 	free(image);

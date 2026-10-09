@@ -54,6 +54,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	spinlock_init(&domain->controller_lock);
 	domain->controller_wait=(wait_queue)wait_queue_initiator("efi-controllers");
 	domain->event_wait=(wait_queue)wait_queue_initiator("efi-events");
+	mutex_init(&domain->dispatcher_lock,"efi-dispatcher");
+	domain->dispatcher_wait=(wait_queue)wait_queue_initiator("efi-dispatcher-exit");
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
@@ -137,8 +139,11 @@ efi_domain*efi_domain_default_get(void){
 int efi_domain_destroy(efi_domain*domain){
 	int r=0;
 	bool removed=false;
+	bool stopped=false;
 	if(!domain)return EINVAL;
+	mutex_lock_uninterruptible(&domain->dispatcher_lock);
 	mutex_lock_uninterruptible(&domain->lock);
+	efi_domain_state previous=domain->state;
 	if(domain->state==EFI_DOMAIN_DEAD){
 		r=EALREADY;
 		goto done;
@@ -154,10 +159,14 @@ int efi_domain_destroy(efi_domain*domain){
 		goto done;
 	}
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
+	mutex_unlock(&domain->lock);
+	efi_dispatcher_stop(domain);
+	stopped=true;
+	mutex_lock_uninterruptible(&domain->lock);
 	/* All present allocations are contained in this exclusive physical pool. */
 	r=mm_unmap_area(domain->mm,mm_pinned_phys(domain->memory),mm_pinned_size(domain->memory));
 	if(r){
-		__atomic_store_n(&domain->state,EFI_DOMAIN_LIVE,__ATOMIC_RELEASE);
+		__atomic_store_n(&domain->state,previous,__ATOMIC_RELEASE);
 		goto done;
 	}
 	efi_inventory_lock();
@@ -182,6 +191,8 @@ done:
 		efi_events_clear(domain);
 	}
 	if(removed)efi_domain_unref(domain);
+	mutex_unlock(&domain->dispatcher_lock);
+	if(r&&stopped&&previous==EFI_DOMAIN_LIVE)(void)efi_dispatcher_ensure(domain);
 	return r;
 }
 

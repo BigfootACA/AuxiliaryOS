@@ -50,5 +50,7 @@ extern efi_status efi_event_check_finish(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_wait_continue(
 	efi_domain*domain,const uintn_t*handles,size_t count,uintn_t owner,efi_event_wait_cursor*cursor
 );
+extern bool efi_event_orphans_locked(efi_domain*domain);
+extern efi_status efi_event_dispatch_wait(efi_domain*domain,uintn_t owner);
 
 #endif
