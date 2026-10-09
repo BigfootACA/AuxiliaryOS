@@ -32,6 +32,8 @@ typedef struct file file;
 typedef struct filesystem filesystem;
 typedef struct fs_driver fs_driver;
 typedef struct file_operations file_operations;
+typedef struct file_times file_times;
+typedef struct file_metadata file_metadata;
 struct poll_table;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
@@ -91,6 +93,20 @@ enum file_flag{
 };
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)&&defined(HAVE_dev_t)
+/*
+ * The three timestamps stat() reports, in wall-clock seconds and nanoseconds:
+ * last read, last write, and last change to the file or its metadata.
+ */
+struct file_times{
+	int64_t access;
+	uint64_t access_nsec;
+	int64_t modify;
+	uint64_t modify_nsec;
+	int64_t change;
+	uint64_t change_nsec;
+};
+#define HAVE_file_times
+
 /* Operations attached to a character or block device after path lookup. */
 struct file_operations{
 	int(*open)(file*fo,void*data);
@@ -116,6 +132,12 @@ struct file_operations{
 	int(*set_pos)(file*fo,off_t pos);
 	int(*get_pos)(file*fo,off_t*pos);
 	int(*get_size)(file*fo,size_t*size);
+	/*
+	 * Wall-clock timestamps for stat(). A filesystem that keeps none leaves
+	 * this NULL and reports zeroes, which is what every one of them did
+	 * before: `ls -l` and the file manager had nothing to show.
+	 */
+	int(*get_times)(file*fo,file_times*times);
 	/* Keep direct shared PFN mappings non-cacheable when the backing store
 	 * is shared with hardware which cannot participate in CPU coherency. */
 	bool map_uncached;
@@ -179,6 +201,14 @@ struct fs_driver{
 	int(*fs_set_pos)(file*fo,off_t pos);
 	int(*fs_get_pos)(file*fo,off_t*pos);
 	int(*fs_get_size)(file*fo,size_t*size);
+	/* Wall-clock timestamps for stat(); NULL when the format keeps none. */
+	int(*fs_get_times)(file*fo,file_times*times);
+	/* Persistent inode metadata; check never mutates the filesystem. */
+	int(*fs_get_metadata)(file*fo,file_metadata*metadata);
+	int(*fs_check_metadata)(file*fo,const file_metadata*metadata);
+	int(*fs_set_metadata)(file*fo,const file_metadata*metadata);
+	int(*fs_get_label)(filesystem*fs,char*label,size_t capacity);
+	int(*fs_set_label)(filesystem*fs,const char*label);
 };
 #define HAVE_fs_driver
 
@@ -423,6 +453,7 @@ extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);
 extern int file_get_size(file*fo,size_t*pos);
+extern int file_get_times(file*fo,file_times*times);
 extern int file_seek(file*fo,off_t off,int whence,off_t*pos);
 
 // kernel/fs/procfs/procfs.c: mount the kernel proc filesystem at /proc

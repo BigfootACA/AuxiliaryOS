@@ -14,6 +14,7 @@
 
 #include"fs.h"
 #include<fcntl.h>
+#include<kernel/fs/metadata.h>
 
 int file_add_pos(file*fo,int64_t pos){
 	off_t off=0;
@@ -63,6 +64,28 @@ int file_get_size(file*fo,size_t*size){
 	if(unlikely(!drv->fs_get_size))RET(ENOTSUP);
 	*size=0;
 	return drv->fs_get_size(fo,size);
+}
+
+/*
+ * Timestamps are optional: a filesystem that keeps none reports zeroes, the
+ * same answer stat() gave everywhere before any of them did.
+ */
+int file_get_times(file*fo,file_times*times){
+	fs_driver*drv;
+	file_metadata metadata={0};
+	if(unlikely(!fo||!times))RET(EINVAL);
+	memzero(times,sizeof(*times));
+	if(fo->ops&&fo->ops->get_times)return fo->ops->get_times(fo,times);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(drv->fs_get_times)return drv->fs_get_times(fo,times);
+	if(!fo->ops&&drv->fs_get_metadata){
+		int r=drv->fs_get_metadata(fo,&metadata);
+		if(r)return r;
+		if(!(metadata.fields&(FILE_METADATA_ACCESS|FILE_METADATA_MODIFY)))RET(ENOTSUP);
+		*times=metadata.times;
+		return 0;
+	}
+	RET(ENOTSUP);
 }
 
 int file_seek(file*fo,off_t off,int whence,off_t*pos){

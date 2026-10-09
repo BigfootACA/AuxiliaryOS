@@ -5,6 +5,7 @@ target-kernel-fs-core += $(O)/kernel/fs/core/init.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/seek.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/open.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/ops.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/metadata.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/map.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/path.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/driver.c.o
