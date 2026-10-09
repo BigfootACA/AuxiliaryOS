@@ -2,6 +2,7 @@
 
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/protocols/simple_filesystem.h>
 #include<kernel/firmware/smbios.h>
 
 static const char16*volatile message=L"EFI native service probe passed\r\n";
@@ -71,8 +72,14 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->handle_proto(handle,&loaded_guid,(void**)&loaded)!=EFI_SUCCESS||!loaded||loaded->system_table!=system)return EFI_NOT_FOUND;
 	const efi_guid path_guid=EFI_DEVICE_PATH_PROTOCOL_GUID;
 	efi_device_path_protocol*path=NULL;
-	if(!loaded->file_path||boot->handle_proto(handle,&path_guid,(void**)&path)!=EFI_SUCCESS||path!=loaded->file_path)return EFI_NOT_FOUND;
-	if(path->type!=1||path->sub_type!=3||path->length!=24)return EFI_COMPROMISED_DATA;
+	if(!loaded->file_path||boot->handle_proto(handle,&path_guid,(void**)&path)!=EFI_SUCCESS||!path)return EFI_NOT_FOUND;
+	if(loaded->device_handle){
+		if(loaded->file_path->type!=MEDIA_DEVICE_PATH||loaded->file_path->sub_type!=MEDIA_FILEPATH_DP)return EFI_COMPROMISED_DATA;
+		const efi_guid sfs_guid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+		void*filesystem=NULL;
+		if(boot->handle_proto(loaded->device_handle,&sfs_guid,&filesystem)!=EFI_SUCCESS||!filesystem)return EFI_NOT_FOUND;
+	}else if(path!=loaded->file_path||path->type!=HARDWARE_DEVICE_PATH||path->sub_type!=HW_MEMMAP_DP||path->length!=sizeof(memmap_device_path))
+		return EFI_COMPROMISED_DATA;
 #if defined(EFI_PROBE_ARGS)
 	const char16 expected[]=L"one \"two words\" \u540d\u79f0 \"\"";
 	if(loaded->load_options_size!=sizeof(expected)||!loaded->load_options)return EFI_COMPROMISED_DATA;

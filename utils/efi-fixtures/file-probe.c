@@ -154,6 +154,11 @@ static bool image_test(void){
 	file_fixture.phase=L"LoadImage from SimpleFilesystem DevicePath links its device handle";
 	efi_device_path_protocol*volume_path=NULL;
 	efi_handle device=file_fixture.volume_handles[FILE_VOLUME_ROOT];
+	efi_loaded_image_protocol*self=NULL;
+	if(!file_status(file_fixture.boot->handle_proto(file_fixture.image,&loaded_guid,(void**)&self),EFI_SUCCESS))return false;
+	bool origin=self&&self->device_handle==device&&self->file_path&&
+		self->file_path->type==MEDIA_DEVICE_PATH&&self->file_path->sub_type==MEDIA_FILEPATH_DP;
+	if(!file_valid(origin,L"direct EFI exec omitted its filesystem device or relative FilePath"))return false;
 	if(!file_status(file_fixture.boot->handle_proto(device,&path_guid,(void**)&volume_path),EFI_SUCCESS))return false;
 	uint8_t path[2048];
 	size_t prefix=0;
