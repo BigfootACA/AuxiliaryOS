@@ -2,7 +2,6 @@
 
 #include"domain-private.h"
 #include<kernel/firmware/efi-variable.h>
-#include<efi/efi_string.h>
 
 static size_t name_bytes_limit(const char16*name,size_t limit){
 	if(!name)return 0;
@@ -17,6 +16,16 @@ static size_t name_bytes(const char16*name){
 static bool name_equal(const char16*left,const char16*right){
 	size_t left_bytes=name_bytes(left),right_bytes=name_bytes(right);
 	return left_bytes&&left_bytes==right_bytes&&!memcmp(left,right,left_bytes);
+}
+
+static efi_status attribute_status(uint32_t attributes,bool deleting){
+	/* UEFI defines bits 0..7; NV/authenticated storage needs a separate backend. */
+	if(attributes&~0xFFU)return EFI_INVALID_PARAMETER;
+	if((attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&!(attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return EFI_INVALID_PARAMETER;
+	if(!deleting&&!(attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return EFI_INVALID_PARAMETER;
+	uint32_t supported=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS|EFI_VARIABLE_APPEND_WRITE;
+	if(attributes&~supported)return EFI_UNSUPPORTED;
+	return EFI_SUCCESS;
 }
 
 static efi_domain_variable*find_locked(efi_domain*domain,const char16*name,const efi_guid*guid){
@@ -49,7 +58,7 @@ efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*g
 	efi_domain_variable*variable;
 	if(!domain||!guid||!size||name_bytes(name)<=sizeof(char16))return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->variable_lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
 	}
@@ -64,10 +73,11 @@ efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*g
 		mutex_unlock(&domain->variable_lock);
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	if(variable->item.len&&(!data||mm_copy_to_user(domain->mm,(uintn_t)data,variable->item.data,variable->item.len))){
+	if(!data){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_INVALID_PARAMETER;
 	}
+	memcpy(data,variable->item.data,variable->item.len);
 	*size=variable->item.len;
 	mutex_unlock(&domain->variable_lock);
 	return EFI_SUCCESS;
@@ -78,16 +88,17 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 	void*new_data=NULL;
 	size_t name_size=name_bytes(name),new_size=size;
 	bool append=attributes&EFI_VARIABLE_APPEND_WRITE;
+	bool deleting=(!size&&!append)||!attributes;
+	efi_status status;
 	if(!domain||!guid||name_size<=sizeof(char16)||size>EFI_VARIABLE_DATA_MAX||(size&&!data))return EFI_INVALID_PARAMETER;
-	if(attributes&~(EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS|EFI_VARIABLE_APPEND_WRITE))return EFI_UNSUPPORTED;
-	if(size&&!(attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return EFI_INVALID_PARAMETER;
+	if((status=attribute_status(attributes,deleting))!=EFI_SUCCESS)return status;
 	mutex_lock_uninterruptible(&domain->variable_lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
 	}
 	variable=find_locked(domain,name,guid);
-	if(!size&&!append){
+	if(deleting){
 		if(!variable){
 			mutex_unlock(&domain->variable_lock);
 			return EFI_NOT_FOUND;
@@ -98,14 +109,14 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		mutex_unlock(&domain->variable_lock);
 		return EFI_SUCCESS;
 	}
-	if(!size){
-		mutex_unlock(&domain->variable_lock);
-		return variable?EFI_SUCCESS:EFI_NOT_FOUND;
-	}
 	uint32_t stored_attributes=attributes&~EFI_VARIABLE_APPEND_WRITE;
 	if(variable&&variable->item.attrs!=stored_attributes){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_INVALID_PARAMETER;
+	}
+	if(!size){
+		mutex_unlock(&domain->variable_lock);
+		return EFI_SUCCESS;
 	}
 	if(variable&&append){
 		if(variable->item.len>EFI_VARIABLE_DATA_MAX-size){
@@ -124,11 +135,7 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		return EFI_OUT_OF_RESOURCES;
 	}
 	if(variable&&append)memcpy(new_data,variable->item.data,variable->item.len);
-	if(mm_copy_from_user(domain->mm,(uint8_t*)new_data+new_size-size,(uintn_t)data,size)){
-		free(new_data);
-		mutex_unlock(&domain->variable_lock);
-		return EFI_INVALID_PARAMETER;
-	}
+	memcpy((uint8_t*)new_data+new_size-size,data,size);
 	if(!variable){
 		variable=zalloc(sizeof(*variable));
 		if(!variable||!(variable->item.name=malloc(name_size))){
@@ -161,12 +168,16 @@ efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid
 	size_t input_size;
 	bool found=false;
 	if(!domain||!size||!name||!guid||*size<sizeof(char16))return EFI_INVALID_PARAMETER;
-	input_size=name_bytes_limit(name,*size/sizeof(char16));
+	input_size=name_bytes_limit(name,MIN(*size/sizeof(char16),EFI_VARIABLE_NAME_MAX));
 	if(!input_size||input_size>*size)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->variable_lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
+	}
+	if(name[0]&&!find_locked(domain,name,guid)){
+		mutex_unlock(&domain->variable_lock);
+		return EFI_INVALID_PARAMETER;
 	}
 	if((l=list_first(domain->variables)))do{
 		container_val(current,l,efi_domain_variable,node);
@@ -202,14 +213,11 @@ efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid
 }
 
 efi_status efi_variable_query(efi_domain*domain,uint32_t attributes,uint64_t*max,uint64_t*remaining,uint64_t*variable_max){
-	const uint32_t supported=EFI_VARIABLE_NON_VOLATILE|EFI_VARIABLE_BOOTSERVICE_ACCESS|
-		EFI_VARIABLE_RUNTIME_ACCESS|EFI_VARIABLE_HARDWARE_ERROR_RECORD|
-		EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS|EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS;
+	efi_status status;
 	if(!domain||!max||!remaining||!variable_max)return EFI_INVALID_PARAMETER;
-	if(attributes&EFI_VARIABLE_NON_VOLATILE)return EFI_UNSUPPORTED;
-	if(attributes&~supported)return EFI_INVALID_PARAMETER;
+	if((status=attribute_status(attributes,false))!=EFI_SUCCESS)return status;
 	mutex_lock_uninterruptible(&domain->variable_lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
 	}

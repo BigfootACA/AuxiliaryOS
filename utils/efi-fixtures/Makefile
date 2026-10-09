@@ -30,7 +30,7 @@ $(O)/utils/efi-fixtures/runtime.c.o: $(TOPDIR)/utils/efi-fixtures/runtime.c
 
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
-		-Wl,-u,memcpy \
+		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $< -o $@
 

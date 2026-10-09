@@ -160,6 +160,7 @@ int efi_domain_destroy(efi_domain*domain){
 	}
 	spinlock_unlock(&registry_lock);
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DEAD,__ATOMIC_RELEASE);
+	efi_variables_clear(domain);
 done:
 	mutex_unlock(&domain->lock);
 	if(removed)efi_domain_unref(domain);
