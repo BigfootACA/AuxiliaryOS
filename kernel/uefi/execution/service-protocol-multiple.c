@@ -32,9 +32,9 @@ efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,ef
 #if defined(HAVE_cpu_context_aarch64)
 	mm_struct*mm=image->domain->mm;
 	cpu_context_aarch64*cpu=&context->arm64;
-	efi_protocol_binding*pairs=malloc(EFI_PROTOCOL_LIMIT*sizeof(*pairs));
-	size_t count=0,index=1;
-	if(!pairs)return EFI_OUT_OF_RESOURCES;
+	efi_protocol_binding*pairs=NULL;
+	size_t count=0,capacity=0,index=1;
+	efi_status status=EFI_INVALID_PARAMETER;
 	for(;;){
 		uintn_t guid_address,interface;
 		if(!argument(mm,cpu,index++,&guid_address))break;
@@ -44,11 +44,21 @@ efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,ef
 			return EFI_SUCCESS;
 		}
 		if(count==EFI_PROTOCOL_LIMIT||!argument(mm,cpu,index++,&interface))break;
+		if(count==capacity){
+			size_t next=MIN(capacity?capacity*2:8,(size_t)EFI_PROTOCOL_LIMIT);
+			efi_protocol_binding*grown=realloc(pairs,next*sizeof(*pairs));
+			if(!grown){
+				status=EFI_OUT_OF_RESOURCES;
+				break;
+			}
+			pairs=grown;
+			capacity=next;
+		}
 		if(mm_copy_from_user(mm,&pairs[count].guid,guid_address,sizeof(efi_guid)))break;
 		pairs[count++].interface=interface;
 	}
 	free(pairs);
-	return EFI_INVALID_PARAMETER;
+	return status;
 #else
 	(void)image;
 	(void)context;
@@ -62,20 +72,14 @@ efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id serv
 #if defined(HAVE_cpu_context_aarch64)
 	mm_struct*mm=image->domain->mm;
 	cpu_context_aarch64*cpu=&context->arm64;
-	efi_protocol_binding*pairs=malloc(EFI_PROTOCOL_LIMIT*sizeof(*pairs));
-	size_t count=0,index=1;
-	uintn_t handle=cpu->x0,guid_address,interface;
+	efi_protocol_binding*pairs=NULL;
+	size_t count=0;
+	uintn_t handle=cpu->x0;
 	efi_status status=EFI_INVALID_PARAMETER;
 	bool install=service==EFI_SVC_INSTALL_MULTIPLE_PROTOCOL_INTERFACES;
-	if(!pairs)return EFI_OUT_OF_RESOURCES;
 	if(install&&(!efi_service_protocol_output(mm,cpu->x0,sizeof(handle))||mm_copy_from_user(mm,&handle,cpu->x0,sizeof(handle))))goto done;
-	for(;;){
-		if(!argument(mm,cpu,index++,&guid_address))goto done;
-		if(!guid_address)break;
-		if(count==EFI_PROTOCOL_LIMIT||!argument(mm,cpu,index++,&interface))goto done;
-		if(mm_copy_from_user(mm,&pairs[count].guid,guid_address,sizeof(pairs[count].guid)))goto done;
-		pairs[count++].interface=interface;
-	}
+	status=efi_service_protocol_pairs(image,context,&pairs,&count);
+	if(status!=EFI_SUCCESS)goto done;
 	if(install){
 		efi_protocol_handle_output output={.mm=mm,.address=cpu->x0};
 		status=efi_protocol_install_many(image->domain,&handle,pairs,count,true,true,emit_handle,&output);

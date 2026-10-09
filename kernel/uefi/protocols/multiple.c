@@ -23,7 +23,7 @@ efi_status efi_protocol_install_many(
 	efi_protocol_handle_emit emit,void*context
 ){
 	if(!domain||!handle||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
-	efi_protocol_entry*entries[EFI_PROTOCOL_LIMIT]={0};
+	efi_protocol_entry**entries=NULL;
 	efi_status status=EFI_SUCCESS;
 	uintn_t token=*handle;
 	bool allocated=false;
@@ -33,6 +33,7 @@ efi_status efi_protocol_install_many(
 		if(emit)return emit(token,context);
 		return EFI_SUCCESS;
 	}
+	if(!(entries=zalloc(count*sizeof(*entries))))return EFI_OUT_OF_RESOURCES;
 	for(size_t i=0;i<count;i++){
 		if((status=efi_protocol_entry_new(domain,&pairs[i],&entries[i]))!=EFI_SUCCESS)goto cleanup;
 		if(entries[i]->path_size>EFI_PROTOCOL_PATH_LIMIT-path_bytes){
@@ -91,15 +92,17 @@ unlock:
 	mutex_unlock(&domain->protocol_lock);
 cleanup:
 	for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
+	free(entries);
 	if(status!=EFI_SUCCESS&&allocated)efi_domain_free_owned(domain,token,1);
 	return status;
 }
 
 efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count){
 	if(!domain||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
-	efi_protocol_entry*entries[EFI_PROTOCOL_LIMIT]={0};
+	efi_protocol_entry**entries=NULL;
 	efi_status status=EFI_SUCCESS;
 	bool owned=false;
+	if(count&&!(entries=zalloc(count*sizeof(*entries))))return EFI_OUT_OF_RESOURCES;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(!efi_protocol_live(domain)){
 		status=EFI_ABORTED;
@@ -140,6 +143,7 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 done:
 	mutex_unlock(&domain->protocol_lock);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
+	free(entries);
 	if(owned)efi_domain_free_owned(domain,handle,1);
 	return status;
 }

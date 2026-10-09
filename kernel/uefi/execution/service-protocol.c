@@ -65,24 +65,9 @@ static efi_status locate_notification(efi_execution*image,efi_service_id service
 	return status;
 }
 
-static efi_status locate(efi_execution*image,efi_service_id service,const uint64_t*args){
-	efi_domain*domain=image->domain;
-	efi_guid guid;
-	uintn_t handles[EFI_PROTOCOL_LIMIT];
-	size_t count=0;
-	bool all=service!=EFI_SVC_LOCATE_PROTOCOL&&args[0]==search_all_handles;
-	if(service==EFI_SVC_LOCATE_PROTOCOL){
-		uintn_t interface=0;
-		if(mm_copy_from_user(domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
-		if(args[1])return locate_notification(image,service,args,&guid);
-		efi_status status=efi_protocol_first(domain,&guid,&interface);
-		if(status!=EFI_SUCCESS)return status;
-		return mm_copy_to_user(domain->mm,args[2],&interface,sizeof(interface))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
-	}
-	if(args[0]==search_by_register_notify)return locate_notification(image,service,args,NULL);
-	if(args[0]!=search_all_handles&&args[0]!=search_by_protocol)return EFI_UNSUPPORTED;
-	if(!all&&mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
-	count=efi_protocol_handles(domain,all?NULL:&guid,handles,ARRAY_SIZE(handles));
+static efi_status locate_handles(
+	efi_domain*domain,efi_service_id service,const uint64_t*args,const uintn_t*handles,size_t count
+){
 	if(service==EFI_SVC_LOCATE_HANDLE){
 		uintn_t capacity=0,size=count*sizeof(uintn_t);
 		if(mm_copy_from_user(domain->mm,&capacity,args[3],sizeof(capacity)))return EFI_INVALID_PARAMETER;
@@ -101,6 +86,30 @@ static efi_status locate(efi_execution*image,efi_service_id service,const uint64
 		return EFI_INVALID_PARAMETER;
 	}
 	return EFI_SUCCESS;
+}
+
+static efi_status locate(efi_execution*image,efi_service_id service,const uint64_t*args){
+	efi_domain*domain=image->domain;
+	efi_guid guid;
+	bool all=service!=EFI_SVC_LOCATE_PROTOCOL&&args[0]==search_all_handles;
+	if(service==EFI_SVC_LOCATE_PROTOCOL){
+		uintn_t interface=0;
+		if(mm_copy_from_user(domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
+		if(args[1])return locate_notification(image,service,args,&guid);
+		efi_status status=efi_protocol_first(domain,&guid,&interface);
+		if(status!=EFI_SUCCESS)return status;
+		return mm_copy_to_user(domain->mm,args[2],&interface,sizeof(interface))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
+	}
+	if(args[0]==search_by_register_notify)return locate_notification(image,service,args,NULL);
+	if(args[0]!=search_all_handles&&args[0]!=search_by_protocol)return EFI_UNSUPPORTED;
+	if(!all&&mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
+	/* Concurrent installations may grow the registry, so reserve the complete bounded snapshot. */
+	uintn_t*handles=malloc(EFI_PROTOCOL_LIMIT*sizeof(*handles));
+	if(!handles)return EFI_OUT_OF_RESOURCES;
+	size_t count=efi_protocol_handles(domain,all?NULL:&guid,handles,EFI_PROTOCOL_LIMIT);
+	efi_status status=locate_handles(domain,service,args,handles,count);
+	free(handles);
+	return status;
 }
 
 efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const uint64_t*args){

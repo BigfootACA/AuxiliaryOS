@@ -186,6 +186,21 @@ done:
 	return status;
 }
 
+size_t efi_protocol_count(efi_domain*domain,const efi_guid*guid){
+	size_t count=0;
+	if(!domain)return 0;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(efi_protocol_live(domain)){
+		if(!guid)count=domain->protocol_count;
+		else for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+			container_val(entry,l,efi_protocol_entry,node);
+			if(!memcmp(&entry->guid,guid,sizeof(*guid)))count++;
+		}
+	}
+	mutex_unlock(&domain->protocol_lock);
+	return count;
+}
+
 size_t efi_protocol_handles(efi_domain*domain,const efi_guid*guid,uintn_t*handles,size_t capacity){
 	size_t count=0;
 	list*l;

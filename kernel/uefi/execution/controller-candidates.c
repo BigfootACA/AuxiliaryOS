@@ -45,14 +45,20 @@ void efi_controller_candidates_sort(efi_controller_operation*operation){
 }
 
 efi_status efi_controller_candidates_load(efi_controller_operation*operation){
-	uintn_t*handles=malloc(EFI_PROTOCOL_LIMIT*sizeof(*handles));
+	size_t capacity=efi_protocol_count(operation->domain,&gEfiDriverBindingProtocolGuid);
+	if(!capacity){
+		operation->binding_handle_count=0;
+		efi_controller_candidates_clear(operation);
+		return EFI_SUCCESS;
+	}
+	uintn_t*handles=malloc(capacity*sizeof(*handles));
 	if(!handles)return EFI_OUT_OF_RESOURCES;
-	efi_binding_candidate*candidates=zalloc(EFI_PROTOCOL_LIMIT*sizeof(*candidates));
-	if(!candidates){
+	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,capacity);
+	efi_binding_candidate*candidates=count?zalloc(count*sizeof(*candidates)):NULL;
+	if(count&&!candidates){
 		free(handles);
 		return EFI_OUT_OF_RESOURCES;
 	}
-	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,EFI_PROTOCOL_LIMIT);
 	operation->binding_handle_count=count;
 	size_t used=0;
 	for(size_t i=0;i<count;i++){
@@ -84,7 +90,6 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 }
 
 bool efi_controller_candidates_added(efi_controller_operation*operation){
-	uintn_t handles[EFI_PROTOCOL_LIMIT];
-	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,ARRAY_SIZE(handles));
+	size_t count=efi_protocol_count(operation->domain,&gEfiDriverBindingProtocolGuid);
 	return count>operation->binding_handle_count;
 }

@@ -43,14 +43,31 @@ efi_status efi_protocol_controller_handles(
 ){
 	if(!domain||!count||(capacity&&!handles))return EFI_INVALID_PARAMETER;
 	if(relation!=EFI_CONTROLLER_DRIVERS&&relation!=EFI_CONTROLLER_CHILDREN)return EFI_INVALID_PARAMETER;
-	uintn_t seen[EFI_PROTOCOL_LIMIT];
+	uintn_t*seen=NULL;
+	size_t limit=0;
 	size_t used=0;
 	efi_status status=EFI_SUCCESS;
 	*count=0;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(!efi_protocol_live(domain))status=EFI_ABORTED;
 	else if(!efi_protocol_has_handle_locked(domain,controller))status=EFI_INVALID_PARAMETER;
-	else for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+	else{
+		uint32_t attributes=relation==EFI_CONTROLLER_DRIVERS?EFI_OPEN_PROTOCOL_BY_DRIVER:EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER;
+		for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+			container_val(entry,l,efi_protocol_entry,node);
+			if(entry->handle!=controller)continue;
+			for(list*n=list_first(entry->opens);n;n=list_next(n)){
+				container_val(open,n,efi_protocol_open_entry,node);
+				if((open->info.attrs&attributes)&&(!agent||(uintn_t)open->info.agent==agent))limit++;
+			}
+		}
+		if(limit&&!(seen=mm_slab_alloc_flags(limit*sizeof(*seen),0))){
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
+	}
+	if(status!=EFI_SUCCESS)goto done;
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
 		if(entry->handle!=controller)continue;
 		for(list*n=list_first(entry->opens);n;n=list_next(n)){
@@ -68,7 +85,7 @@ efi_status efi_protocol_controller_handles(
 					break;
 				default:status=EFI_INVALID_PARAMETER;goto done;
 			}
-			if(!append_handle(seen,ARRAY_SIZE(seen),&used,handle)){
+			if(!append_handle(seen,limit,&used,handle)){
 				status=EFI_OUT_OF_RESOURCES;
 				goto done;
 			}
@@ -81,6 +98,7 @@ done:
 		else if(used)memcpy(handles,seen,used*sizeof(*handles));
 	}
 	mutex_unlock(&domain->protocol_lock);
+	mm_slab_free(seen);
 	return status;
 }
 
@@ -88,7 +106,8 @@ efi_status efi_protocol_exclusive_drivers(
 	efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*drivers,size_t capacity,size_t*count
 ){
 	if(!domain||!guid||!count||(capacity&&!drivers))return EFI_INVALID_PARAMETER;
-	uintn_t seen[EFI_PROTOCOL_LIMIT];
+	uintn_t*seen=NULL;
+	size_t limit=0;
 	size_t used=0;
 	efi_status status=EFI_SUCCESS;
 	*count=0;
@@ -106,8 +125,16 @@ efi_status efi_protocol_exclusive_drivers(
 				status=EFI_ACCESS_DENIED;
 				goto done;
 			}
+			if(open->info.attrs&EFI_OPEN_PROTOCOL_BY_DRIVER)limit++;
+		}
+		if(limit&&!(seen=mm_slab_alloc_flags(limit*sizeof(*seen),0))){
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
+		for(list*l=list_first(entry->opens);l;l=list_next(l)){
+			container_val(open,l,efi_protocol_open_entry,node);
 			if(!(open->info.attrs&EFI_OPEN_PROTOCOL_BY_DRIVER))continue;
-			if(!append_handle(seen,ARRAY_SIZE(seen),&used,(uintn_t)open->info.agent)){
+			if(!append_handle(seen,limit,&used,(uintn_t)open->info.agent)){
 				status=EFI_OUT_OF_RESOURCES;
 				goto done;
 			}
@@ -120,5 +147,6 @@ done:
 		else if(used)memcpy(drivers,seen,used*sizeof(*drivers));
 	}
 	mutex_unlock(&domain->protocol_lock);
+	mm_slab_free(seen);
 	return status;
 }

@@ -8,7 +8,8 @@ efi_status efi_protocol_mutation_drivers(
 ){
 	if(!domain||!driver_count||count>EFI_PROTOCOL_LIMIT||(count&&!pairs)||(capacity&&!drivers))return EFI_INVALID_PARAMETER;
 	for(size_t i=0;i<count;i++)for(size_t j=0;j<i;j++)if(!memcmp(&pairs[i].guid,&pairs[j].guid,sizeof(efi_guid)))return EFI_INVALID_PARAMETER;
-	uintn_t seen[EFI_PROTOCOL_LIMIT];
+	uintn_t*seen=NULL;
+	size_t limit=0;
 	size_t used=0;
 	*driver_count=0;
 	efi_status status=EFI_SUCCESS;
@@ -27,6 +28,14 @@ efi_status efi_protocol_mutation_drivers(
 			status=EFI_NOT_FOUND;
 			goto done;
 		}
+		for(list*l=list_first(entry->opens);l;l=list_next(l)){
+			container_val(open,l,efi_protocol_open_entry,node);
+			if(open->info.attrs&EFI_OPEN_PROTOCOL_BY_DRIVER)limit++;
+		}
+	}
+	if(limit&&!(seen=mm_slab_alloc_flags(limit*sizeof(*seen),0))){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
 	}
 	for(size_t i=0;i<count;i++){
 		efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,&pairs[i].guid);
@@ -37,7 +46,7 @@ efi_status efi_protocol_mutation_drivers(
 			bool duplicate=false;
 			for(size_t j=0;j<used;j++)if(seen[j]==agent)duplicate=true;
 			if(!duplicate){
-				if(used==ARRAY_SIZE(seen)){
+				if(used==limit){
 					status=EFI_OUT_OF_RESOURCES;
 					goto done;
 				}
@@ -50,5 +59,6 @@ efi_status efi_protocol_mutation_drivers(
 	else if(used)memcpy(drivers,seen,used*sizeof(*drivers));
 done:
 	mutex_unlock(&domain->protocol_lock);
+	mm_slab_free(seen);
 	return status;
 }

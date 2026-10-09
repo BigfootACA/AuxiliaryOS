@@ -6,7 +6,7 @@
 #include<kernel/firmware/efi-domain.h>
 #include<efi/boot_services.h>
 
-#define EFI_PROTOCOL_LIMIT 256U
+#define EFI_PROTOCOL_LIMIT 2048U
 #define EFI_PROTOCOL_OPEN_LIMIT 1024U
 #define EFI_PROTOCOL_PATH_LIMIT (8U*1024U*1024U)
 
@@ -45,6 +45,8 @@ extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi
 extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove);
 extern void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
 extern efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface);
+/* A GUID has at most one interface per handle; NULL counts every installed interface. */
+extern size_t efi_protocol_count(efi_domain*domain,const efi_guid*guid);
 extern size_t efi_protocol_handles(efi_domain*domain,const efi_guid*guid,uintn_t*handles,size_t capacity);
 extern efi_status efi_protocol_register_notify(efi_domain*domain,const efi_guid*guid,uintn_t event,uintn_t*registration);
 extern efi_status efi_protocol_unregister_notify(efi_domain*domain,uintn_t registration);
