@@ -15,6 +15,21 @@ typedef struct efi_protocol_binding{
 	uintn_t interface;
 }efi_protocol_binding;
 
+typedef enum efi_controller_relation{
+	EFI_CONTROLLER_DRIVERS,
+	EFI_CONTROLLER_CHILDREN,
+}efi_controller_relation;
+
+extern bool efi_protocol_handle_valid(efi_domain*domain,uintn_t handle);
+/* Unique snapshots; short buffers return the required count without partial output. */
+extern efi_status efi_protocol_controller_handles(
+	efi_domain*domain,uintn_t controller,uintn_t agent,efi_controller_relation relation,
+	uintn_t*handles,size_t capacity,size_t*count
+);
+extern efi_status efi_protocol_exclusive_drivers(
+	efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*drivers,size_t capacity,size_t*count
+);
+
 /* Emitters only copy kernel buffers; never invoke EFI or allocate domain memory. */
 typedef efi_status(*efi_protocol_interface_emit)(uintn_t interface,void*context);
 typedef efi_status(*efi_protocol_handle_emit)(uintn_t handle,void*context);
