@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-controller-test"
+#include"../../uefi/domain/domain-private.h"
+#include<kernel/firmware/efi-protocol.h>
+#include<kernel/core/log.h>
+#include<kernel/task/exec.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static efi_status capture(uintn_t interface,void*context){
+	*(uintn_t*)context=interface;
+	return EFI_SUCCESS;
+}
+
+static bool contains(const uintn_t*handles,size_t count,uintn_t handle){
+	for(size_t i=0;i<count;i++)if(handles[i]==handle)return true;
+	return false;
+}
+
+static void registry_tests(void){
+	static const efi_guid protocols[]={
+		{0x9FB909BA,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
+		{0x9FB909BB,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
+		{0x9FB909BC,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
+	};
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(4,EFI_EXECUTION_EL0);
+	uintn_t controller=0,drivers[2]={0},children[2]={0},output=0,handles[4]={0};
+	size_t count=0;
+	check(domain&&foreign,"create separate Runtime controller registries");
+	if(!domain||!foreign)goto done;
+	check(!efi_protocol_install(domain,&controller,&protocols[0],0,true),"create a controller handle");
+	check(
+		!efi_protocol_install(domain,&controller,&protocols[1],0,true)&&!efi_protocol_install(domain,&controller,&protocols[2],0,true),
+		"install distinct controller interfaces for relationship deduplication"
+	);
+	for(unsigned i=0;i<2;i++){
+		check(!efi_protocol_install(domain,&drivers[i],&protocols[0],0,true),"create an agent handle");
+		check(!efi_protocol_install(domain,&children[i],&protocols[0],0,true),"create a child handle");
+	}
+	if(!controller||!drivers[0]||!drivers[1]||!children[0]||!children[1])goto done;
+	check(efi_protocol_handle_valid(domain,controller)&&!efi_protocol_handle_valid(foreign,controller),"handle validation is scoped to its Runtime");
+	check(
+		!efi_protocol_open(domain,controller,&protocols[0],drivers[0],controller,EFI_OPEN_PROTOCOL_BY_DRIVER,capture,&output)&&
+		!efi_protocol_open(domain,controller,&protocols[1],drivers[1],controller,EFI_OPEN_PROTOCOL_BY_DRIVER,capture,&output)&&
+		!efi_protocol_open(domain,controller,&protocols[2],drivers[0],controller,EFI_OPEN_PROTOCOL_BY_DRIVER,capture,&output),
+		"drivers consume multiple interfaces on one controller"
+	);
+	check(
+		!efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_DRIVERS,handles,ARRAY_SIZE(handles),&count)&&
+		count==2&&contains(handles,count,drivers[0])&&contains(handles,count,drivers[1]),
+		"controller driver snapshots deduplicate agents across interfaces"
+	);
+	check(
+		!efi_protocol_controller_handles(domain,controller,drivers[1],EFI_CONTROLLER_DRIVERS,handles,ARRAY_SIZE(handles),&count)&&
+		count==1&&handles[0]==drivers[1],"controller snapshots can select one driver"
+	);
+	handles[0]=0;
+	check(
+		efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_DRIVERS,handles,1,&count)==EFI_BUFFER_TOO_SMALL&&count==2&&!handles[0],
+		"a short relationship buffer reports the complete required count without partial output"
+	);
+	check(
+		efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_DRIVERS,NULL,0,&count)==EFI_BUFFER_TOO_SMALL&&count==2,
+		"size-only controller queries report the unique full count"
+	);
+	check(
+		!efi_protocol_open(domain,controller,&protocols[0],drivers[0],children[0],EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER,capture,&output)&&
+		!efi_protocol_open(domain,controller,&protocols[1],drivers[1],children[1],EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER,capture,&output)&&
+		!efi_protocol_open(domain,controller,&protocols[2],drivers[0],children[0],EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER,capture,&output),
+		"bus drivers publish child relationships across multiple interfaces"
+	);
+	check(
+		!efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_CHILDREN,handles,ARRAY_SIZE(handles),&count)&&
+		count==2&&contains(handles,count,children[0])&&contains(handles,count,children[1]),
+		"recursive discovery deduplicates all child controllers"
+	);
+	check(
+		!efi_protocol_controller_handles(domain,controller,drivers[0],EFI_CONTROLLER_CHILDREN,handles,ARRAY_SIZE(handles),&count)&&
+		count==1&&handles[0]==children[0],"child Stop snapshots include only the selected driver's children"
+	);
+	check(
+		!efi_protocol_exclusive_drivers(domain,controller,&protocols[0],handles,ARRAY_SIZE(handles),&count)&&count==1&&handles[0]==drivers[0],
+		"exclusive takeover identifies the managing agent for the requested protocol"
+	);
+	check(!efi_protocol_close(domain,controller,&protocols[0],drivers[0],controller),"close the incumbent protocol driver");
+	check(!efi_protocol_open(domain,controller,&protocols[0],drivers[1],0,EFI_OPEN_PROTOCOL_EXCLUSIVE,capture,&output),"create exclusive ownership");
+	check(
+		efi_protocol_exclusive_drivers(domain,controller,&protocols[0],handles,ARRAY_SIZE(handles),&count)==EFI_ACCESS_DENIED,
+		"an existing exclusive owner cannot be forcibly disconnected"
+	);
+	efi_protocol_remove_handle(domain,children[0]);
+	check(
+		!efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_CHILDREN,handles,ARRAY_SIZE(handles),&count)&&
+		count==1&&handles[0]==children[1],"removed child handles leave no stale graph edges"
+	);
+	efi_protocol_remove_handle(domain,drivers[1]);
+	check(
+		!efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_DRIVERS,handles,ARRAY_SIZE(handles),&count)&&
+		count==1&&handles[0]==drivers[0],"removed driver handles leave no stale management rows"
+	);
+done:
+	if(domain)efi_domain_destroy(domain),efi_domain_unref(domain);
+	if(foreign)efi_domain_destroy(foreign),efi_domain_unref(foreign);
+}
+
+static void native_test(void){
+	task*child=user_task_create("efi-binding-probe","/efi/binding-parent.efi");
+	check(child!=NULL,"create the native DriverBinding regression");
+	if(!child)return;
+	task*pin=task_get(child);
+	int code=-1,r=task_start(child);
+	check(!r,"start the native DriverBinding regression");
+	if(r)task_free(child);
+	else check(!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"DriverBinding services pass native UEFI calls");
+	task_put(pin);
+}
+
+static int efi_controller_selftest(void){
+	file*f=NULL;
+	if(file_open(NULL,&f,"/efi/binding-parent.efi",FILE_ROX))return ENODEV;
+	file_unref(f);
+	passed=failed=0;
+	registry_tests();
+	native_test();
+	log_info("EFI controller self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_controller,"efi-controller","EFI controller binding self test",efi_controller_selftest,SELFTEST_ALLOW_ENODEV);
