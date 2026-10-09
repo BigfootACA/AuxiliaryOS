@@ -19,7 +19,7 @@ static int efi_management_selftest(void){
 		"/bin/sh","-c",
 		"/bin/efi --help >/tmp/efi-help || exit 1; "
 		"/bin/efi run --help >/tmp/efi-run-help || exit 2; "
-		"/bin/efi create --pages 64 --execution el0 >/tmp/efi-created || exit 3; "
+		"/bin/efi create --pages 128 --execution el0 >/tmp/efi-created || exit 3; "
 		"cut -d ' ' -f 1 /tmp/efi-created >/tmp/efi-id; read rid </tmp/efi-id; "
 		"/bin/efi info $rid || exit 4; "
 		"/bin/efi list || exit 5; "
