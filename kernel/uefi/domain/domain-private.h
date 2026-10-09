@@ -17,6 +17,7 @@
 #include<kernel/mm/pinned.h>
 #include<kernel/firmware/efi-domain.h>
 #include<efi/efi_types.h>
+#include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
 
 #define EFI_EVENT_LIMIT 128U
@@ -96,7 +97,7 @@ extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_variables_clear(efi_domain*domain);
 extern void efi_events_clear(efi_domain*domain);
 extern efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle);
-extern efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,uint32_t type,uint64_t trigger);
+extern efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,efi_timer_delay type,uint64_t trigger);
 extern efi_status efi_event_signal(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_check(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_close(efi_domain*domain,uintn_t handle);

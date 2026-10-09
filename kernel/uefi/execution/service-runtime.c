@@ -237,17 +237,17 @@ done:
 	return status;
 }
 
-efi_status efi_service_runtime(efi_execution*image,unsigned service,const uint64_t*args){
+efi_status efi_service_runtime(efi_execution*image,efi_service_id service,const uint64_t*args){
 	if(!image||!image->domain||!args)return EFI_INVALID_PARAMETER;
 	mm_struct*mm=image->domain->mm;
-	if(service==64)return get_time(image,args);
-	if(service==65)return set_time(image,args);
-	if(service==66)return get_wakeup_time(image,args);
-	if(service==67)return set_wakeup_time(image,args);
-	if(service==70)return get_variable(image,args);
-	if(service==71)return next_variable(image,args);
-	if(service==72)return set_variable(image,args);
-	if(service==73){
+	if(service==EFI_SVC_GET_TIME)return get_time(image,args);
+	if(service==EFI_SVC_SET_TIME)return set_time(image,args);
+	if(service==EFI_SVC_GET_WAKEUP_TIME)return get_wakeup_time(image,args);
+	if(service==EFI_SVC_SET_WAKEUP_TIME)return set_wakeup_time(image,args);
+	if(service==EFI_SVC_GET_VARIABLE)return get_variable(image,args);
+	if(service==EFI_SVC_GET_NEXT_VARIABLE_NAME)return next_variable(image,args);
+	if(service==EFI_SVC_SET_VARIABLE)return set_variable(image,args);
+	if(service==EFI_SVC_GET_NEXT_HIGH_MONOTONIC_COUNT){
 		uint32_t value;
 		if(!args[0])return EFI_INVALID_PARAMETER;
 		mutex_lock_uninterruptible(&image->domain->lock);
@@ -259,7 +259,7 @@ efi_status efi_service_runtime(efi_execution*image,unsigned service,const uint64
 		mutex_unlock(&image->domain->lock);
 		return mm_copy_to_user(mm,args[0],&value,sizeof(value))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
-	if(service==77){
+	if(service==EFI_SVC_QUERY_VARIABLE_INFO){
 		uint64_t max,remaining,variable_max;
 		if(args[0]>UINT32_MAX||!args[1]||!args[2]||!args[3])return EFI_INVALID_PARAMETER;
 		efi_status status=efi_variable_query(image->domain,args[0],&max,&remaining,&variable_max);

@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_EXECUTION_SERVICE_ID_H
+#define KERNEL_UEFI_EXECUTION_SERVICE_ID_H
+
+#include<stddef.h>
+#include<efi/efi_spec.h>
+
+/* Stub IDs use the corresponding standard table's function-pointer order. */
+#define EFI_BOOT_SLOT(field) ((offsetof(efi_boot_services,field)-sizeof(efi_table_header))/sizeof(uintn_t))
+#define EFI_RUNTIME_SLOT(field) ((offsetof(efi_runtime_services,field)-sizeof(efi_table_header))/sizeof(uintn_t))
+#define EFI_TEXT_SLOT(field) (offsetof(efi_simple_text_output_protocol,field)/sizeof(uintn_t))
+
+typedef enum efi_service_id{
+	EFI_SVC_RAISE_TPL=EFI_BOOT_SLOT(raise_tpl),
+	EFI_SVC_RESTORE_TPL=EFI_BOOT_SLOT(restore_tpl),
+	EFI_SVC_ALLOCATE_PAGES=EFI_BOOT_SLOT(alloc_pages),
+	EFI_SVC_FREE_PAGES=EFI_BOOT_SLOT(free_pages),
+	EFI_SVC_GET_MEMORY_MAP=EFI_BOOT_SLOT(get_mem_map),
+	EFI_SVC_ALLOCATE_POOL=EFI_BOOT_SLOT(alloc_pool),
+	EFI_SVC_FREE_POOL=EFI_BOOT_SLOT(free_pool),
+	EFI_SVC_CREATE_EVENT=EFI_BOOT_SLOT(create_event),
+	EFI_SVC_SET_TIMER=EFI_BOOT_SLOT(set_timer),
+	EFI_SVC_WAIT_FOR_EVENT=EFI_BOOT_SLOT(wait_for_event),
+	EFI_SVC_SIGNAL_EVENT=EFI_BOOT_SLOT(signal_event),
+	EFI_SVC_CLOSE_EVENT=EFI_BOOT_SLOT(close_event),
+	EFI_SVC_CHECK_EVENT=EFI_BOOT_SLOT(check_event),
+	EFI_SVC_INSTALL_PROTOCOL_INTERFACE=EFI_BOOT_SLOT(install_proto_interface),
+	EFI_SVC_REINSTALL_PROTOCOL_INTERFACE=EFI_BOOT_SLOT(reinstall_proto_interface),
+	EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE=EFI_BOOT_SLOT(uninstall_proto_interface),
+	EFI_SVC_HANDLE_PROTOCOL=EFI_BOOT_SLOT(handle_proto),
+	EFI_SVC_RESERVED=EFI_BOOT_SLOT(reserved),
+	EFI_SVC_REGISTER_PROTOCOL_NOTIFY=EFI_BOOT_SLOT(register_proto_notify),
+	EFI_SVC_LOCATE_HANDLE=EFI_BOOT_SLOT(locate_handle),
+	EFI_SVC_LOCATE_DEVICE_PATH=EFI_BOOT_SLOT(locate_device_path),
+	EFI_SVC_INSTALL_CONFIGURATION_TABLE=EFI_BOOT_SLOT(install_cfg_table),
+	EFI_SVC_LOAD_IMAGE=EFI_BOOT_SLOT(load_image),
+	EFI_SVC_START_IMAGE=EFI_BOOT_SLOT(start_image),
+	EFI_SVC_EXIT=EFI_BOOT_SLOT(exit),
+	EFI_SVC_UNLOAD_IMAGE=EFI_BOOT_SLOT(unload_image),
+	EFI_SVC_EXIT_BOOT_SERVICES=EFI_BOOT_SLOT(exit_boot_services),
+	EFI_SVC_GET_NEXT_MONOTONIC_COUNT=EFI_BOOT_SLOT(get_next_mono_count),
+	EFI_SVC_STALL=EFI_BOOT_SLOT(stall),
+	EFI_SVC_SET_WATCHDOG_TIMER=EFI_BOOT_SLOT(set_watchdog_timer),
+	EFI_SVC_CONNECT_CONTROLLER=EFI_BOOT_SLOT(connect_controller),
+	EFI_SVC_DISCONNECT_CONTROLLER=EFI_BOOT_SLOT(disconnect_controller),
+	EFI_SVC_OPEN_PROTOCOL=EFI_BOOT_SLOT(open_proto),
+	EFI_SVC_CLOSE_PROTOCOL=EFI_BOOT_SLOT(close_proto),
+	EFI_SVC_OPEN_PROTOCOL_INFORMATION=EFI_BOOT_SLOT(open_proto_info),
+	EFI_SVC_PROTOCOLS_PER_HANDLE=EFI_BOOT_SLOT(proto_per_handle),
+	EFI_SVC_LOCATE_HANDLE_BUFFER=EFI_BOOT_SLOT(locate_handle_buffer),
+	EFI_SVC_LOCATE_PROTOCOL=EFI_BOOT_SLOT(locate_proto),
+	EFI_SVC_INSTALL_MULTIPLE_PROTOCOL_INTERFACES=EFI_BOOT_SLOT(install_multiple_proto_interfaces),
+	EFI_SVC_UNINSTALL_MULTIPLE_PROTOCOL_INTERFACES=EFI_BOOT_SLOT(uninstall_multiple_proto_interfaces),
+	EFI_SVC_CALCULATE_CRC32=EFI_BOOT_SLOT(calculate_crc32),
+	EFI_SVC_COPY_MEM=EFI_BOOT_SLOT(copy_mem),
+	EFI_SVC_SET_MEM=EFI_BOOT_SLOT(set_mem),
+	EFI_SVC_CREATE_EVENT_EX=EFI_BOOT_SLOT(create_event_ex),
+	EFI_SVC_BOOT_LIMIT=(sizeof(efi_boot_services)-sizeof(efi_table_header))/sizeof(uintn_t),
+
+	EFI_SVC_RS_BASE=64,
+	EFI_SVC_GET_TIME=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(get_time),
+	EFI_SVC_SET_TIME=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(set_time),
+	EFI_SVC_GET_WAKEUP_TIME=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(get_wakeup_time),
+	EFI_SVC_SET_WAKEUP_TIME=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(set_wakeup_time),
+	EFI_SVC_SET_VIRTUAL_ADDRESS_MAP=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(set_va_map),
+	EFI_SVC_CONVERT_POINTER=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(convert_pointer),
+	EFI_SVC_GET_VARIABLE=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(get_var),
+	EFI_SVC_GET_NEXT_VARIABLE_NAME=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(get_next_var_name),
+	EFI_SVC_SET_VARIABLE=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(set_var),
+	EFI_SVC_GET_NEXT_HIGH_MONOTONIC_COUNT=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(get_next_high_mono_count),
+	EFI_SVC_RESET_SYSTEM=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(reset_system),
+	EFI_SVC_UPDATE_CAPSULE=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(update_capsule),
+	EFI_SVC_QUERY_CAPSULE_CAPABILITIES=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(query_capsule_caps),
+	EFI_SVC_QUERY_VARIABLE_INFO=EFI_SVC_RS_BASE+EFI_RUNTIME_SLOT(query_var_info),
+	EFI_SVC_RS_LIMIT=EFI_SVC_RS_BASE+(sizeof(efi_runtime_services)-sizeof(efi_table_header))/sizeof(uintn_t),
+
+	EFI_SVC_TEXT_BASE=96,
+	EFI_SVC_TEXT_RESET=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(reset),
+	EFI_SVC_TEXT_OUTPUT_STRING=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(output_string),
+	EFI_SVC_TEXT_TEST_STRING=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(test_string),
+	EFI_SVC_TEXT_QUERY_MODE=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(query_mode),
+	EFI_SVC_TEXT_SET_MODE=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(set_mode),
+	EFI_SVC_TEXT_SET_ATTRIBUTE=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(set_attribute),
+	EFI_SVC_TEXT_CLEAR_SCREEN=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(clear_screen),
+	EFI_SVC_TEXT_SET_CURSOR_POSITION=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(set_cursor_position),
+	EFI_SVC_TEXT_ENABLE_CURSOR=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(enable_cursor),
+	EFI_SVC_TEXT_LIMIT=EFI_SVC_TEXT_BASE+EFI_TEXT_SLOT(mode),
+	EFI_SVC_RETURN=128,
+	EFI_SVC_COUNT,
+}efi_service_id;
+
+static_assert(EFI_SVC_BOOT_LIMIT<=EFI_SVC_RS_BASE,"Boot Services and Runtime stub ranges overlap");
+static_assert(EFI_SVC_RS_LIMIT<=EFI_SVC_TEXT_BASE,"Runtime and console stub ranges overlap");
+static_assert(EFI_SVC_TEXT_LIMIT<=EFI_SVC_RETURN,"Console and image-return stub ranges overlap");
+
+#undef EFI_BOOT_SLOT
+#undef EFI_RUNTIME_SLOT
+#undef EFI_TEXT_SLOT
+
+#endif

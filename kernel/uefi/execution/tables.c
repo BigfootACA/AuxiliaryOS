@@ -46,13 +46,13 @@ int efi_execution_tables_create(efi_domain*domain){
 		stubs[i*4+3]=0xD503201FU; /* nop */
 	}
 	uintn_t*slots=(void*)((uint8_t*)&tables->boot+sizeof(efi_table_header));
-	for(unsigned i=0;i<(sizeof(tables->boot)-sizeof(efi_table_header))/sizeof(uintn_t);i++)slots[i]=code+i*EFI_STUB_SIZE;
+	for(unsigned i=EFI_SVC_RAISE_TPL;i<EFI_SVC_BOOT_LIMIT;i++)slots[i]=code+i*EFI_STUB_SIZE;
 	tables->boot.reserved=NULL;
 	slots=(void*)((uint8_t*)&tables->runtime+sizeof(efi_table_header));
-	for(unsigned i=0;i<(sizeof(tables->runtime)-sizeof(efi_table_header))/sizeof(uintn_t);i++)slots[i]=code+(EFI_SVC_RS_BASE+i)*EFI_STUB_SIZE;
+	for(unsigned i=EFI_SVC_GET_TIME;i<EFI_SVC_RS_LIMIT;i++)slots[i-EFI_SVC_RS_BASE]=code+i*EFI_STUB_SIZE;
 	for(unsigned output=0;output<2;output++){
 		slots=(void*)&tables->output[output];
-		for(unsigned i=0;i<9;i++)slots[i]=code+(EFI_SVC_TEXT_BASE+i)*EFI_STUB_SIZE;
+		for(unsigned i=EFI_SVC_TEXT_RESET;i<EFI_SVC_TEXT_LIMIT;i++)slots[i-EFI_SVC_TEXT_BASE]=code+i*EFI_STUB_SIZE;
 		tables->output[output].mode=(void*)(data+offsetof(efi_execution_tables,mode)+output*sizeof(tables->mode[0]));
 		tables->mode[output].max_mode=1;
 		tables->mode[output].attribute.num=EFI_LIGHTGRAY;

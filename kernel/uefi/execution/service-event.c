@@ -7,14 +7,14 @@ static bool output_pointer(mm_struct*mm,uintn_t address){
 	return address&&!mm_copy_from_user(mm,&value,address,sizeof(value))&&!mm_copy_to_user(mm,address,&value,sizeof(value));
 }
 
-efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t*args){
+efi_status efi_service_event(efi_execution*image,efi_service_id service,const uint64_t*args){
 	if(!image||!image->domain||!args)return EFI_INVALID_PARAMETER;
 	mm_struct*mm=image->domain->mm;
-	if(service==7||service==43){
+	if(service==EFI_SVC_CREATE_EVENT||service==EFI_SVC_CREATE_EVENT_EX){
 		uintn_t handle;
-		uintn_t output=service==7?args[4]:args[5];
+		uintn_t output=service==EFI_SVC_CREATE_EVENT?args[4]:args[5];
 		if(args[0]>UINT32_MAX||!output_pointer(mm,output))return EFI_INVALID_PARAMETER;
-		if(service==43&&args[4]){
+		if(service==EFI_SVC_CREATE_EVENT_EX&&args[4]){
 			efi_guid group;
 			if(mm_copy_from_user(mm,&group,args[4],sizeof(group)))return EFI_INVALID_PARAMETER;
 			return EFI_UNSUPPORTED;
@@ -27,11 +27,11 @@ efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t
 		}
 		return EFI_SUCCESS;
 	}
-	if(service==8){
-		if(args[1]>UINT32_MAX)return EFI_INVALID_PARAMETER;
-		return efi_event_set_timer(image->domain,args[0],args[1],args[2]);
+	if(service==EFI_SVC_SET_TIMER){
+		if(args[1]>timer_relative)return EFI_INVALID_PARAMETER;
+		return efi_event_set_timer(image->domain,args[0],(efi_timer_delay)args[1],args[2]);
 	}
-	if(service==9){
+	if(service==EFI_SVC_WAIT_FOR_EVENT){
 		if(image->tpl!=TPL_APPLICATION)return EFI_UNSUPPORTED;
 		uintn_t*handles;
 		uintn_t count=args[0];
@@ -50,8 +50,8 @@ efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t
 		}
 		return status;
 	}
-	if(service==10)return efi_event_signal(image->domain,args[0]);
-	if(service==11)return efi_event_close(image->domain,args[0]);
-	if(service==12)return efi_event_check(image->domain,args[0]);
+	if(service==EFI_SVC_SIGNAL_EVENT)return efi_event_signal(image->domain,args[0]);
+	if(service==EFI_SVC_CLOSE_EVENT)return efi_event_close(image->domain,args[0]);
+	if(service==EFI_SVC_CHECK_EVENT)return efi_event_check(image->domain,args[0]);
 	return EFI_UNSUPPORTED;
 }

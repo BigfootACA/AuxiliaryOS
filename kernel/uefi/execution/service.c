@@ -8,7 +8,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	cpu_context_aarch64*cpu=&context->arm64;
 	efi_status status=EFI_UNSUPPORTED;
-	unsigned service;
+	efi_service_id service;
 	bool live;
 	if((cpu->esr&0xFFFF)!=EFI_SVC_IMMEDIATE){
 		cpu->x0=(uint64_t)-ENOSYS;
@@ -18,14 +18,14 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		cpu->x0=EFI_UNSUPPORTED;
 		return true;
 	}
-	service=cpu->x8;
+	service=(efi_service_id)cpu->x8;
 	mutex_lock_uninterruptible(&image->domain->lock);
 	live=image->domain->state==EFI_DOMAIN_LIVE;
 	mutex_unlock(&image->domain->lock);
 	if(!live)task_exit_signal(SIGKILL);
-	if(service==EFI_SVC_RETURN||service==24){
+	if(service==EFI_SVC_RETURN||service==EFI_SVC_EXIT){
 		uint64_t result=service==EFI_SVC_RETURN?cpu->x0:cpu->x1;
-		if(service==24&&cpu->x0!=image->metadata){
+		if(service==EFI_SVC_EXIT&&cpu->x0!=image->metadata){
 			cpu->x0=EFI_INVALID_PARAMETER;
 			return true;
 		}
@@ -35,32 +35,83 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		log_info("image 0x%"FMT_HN" returned status 0x%"FMT_H64,image->metadata,result);
 		task_exit((result&MAX_BIT)?1:0);
 	}
-	if(service==0){
-		status=image->tpl;
-		if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
-	}else if(service==1){
-		if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
-		status=EFI_SUCCESS;
-	}else if(service==2||service==3||service==5||service==6||(service>=40&&service<=42)){
-		status=efi_service_memory(image,service,cpu->gregs);
-	}else if(service==4){
-		status=efi_service_memory_map(image,cpu->gregs);
-	}else if(service==13||service==14||service==15||service==16||service==19||service==32||service==36||service==37){
-		status=efi_service_protocol(image,service,cpu->gregs);
-	}else if(service==EFI_SVC_RS_BASE+10){
-		efi_execution_abort(image,cpu->elr,"ResetSystem");
-		task_exit(0);
-	}else if((service>=7&&service<=12)||service==43){
-		status=efi_service_event(image,service,cpu->gregs);
-	}else if(service>=EFI_SVC_RS_BASE&&service<=EFI_SVC_RS_BASE+13){
-		status=efi_service_runtime(image,service,cpu->gregs);
-	}else if(service==21){
-		status=efi_service_configuration(image,cpu->gregs);
-	}else if(service>=EFI_SVC_TEXT_BASE&&service<EFI_SVC_TEXT_BASE+9){
-		status=efi_service_console(image,service-EFI_SVC_TEXT_BASE,cpu->gregs);
-	}else if(service==28){
-		task_msleep(cpu->x0/1000+(cpu->x0%1000!=0));
-		status=EFI_SUCCESS;
+	switch(service){
+		case EFI_SVC_RAISE_TPL:
+			status=image->tpl;
+			if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
+			break;
+		case EFI_SVC_RESTORE_TPL:
+			if(cpu->x0<=TPL_HIGH_LEVEL)image->tpl=cpu->x0;
+			status=EFI_SUCCESS;
+			break;
+		case EFI_SVC_ALLOCATE_PAGES:
+		case EFI_SVC_FREE_PAGES:
+		case EFI_SVC_ALLOCATE_POOL:
+		case EFI_SVC_FREE_POOL:
+		case EFI_SVC_CALCULATE_CRC32:
+		case EFI_SVC_COPY_MEM:
+		case EFI_SVC_SET_MEM:
+			status=efi_service_memory(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_GET_MEMORY_MAP:
+			status=efi_service_memory_map(image,cpu->gregs);
+			break;
+		case EFI_SVC_INSTALL_PROTOCOL_INTERFACE:
+		case EFI_SVC_REINSTALL_PROTOCOL_INTERFACE:
+		case EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE:
+		case EFI_SVC_HANDLE_PROTOCOL:
+		case EFI_SVC_LOCATE_HANDLE:
+		case EFI_SVC_OPEN_PROTOCOL:
+		case EFI_SVC_LOCATE_HANDLE_BUFFER:
+		case EFI_SVC_LOCATE_PROTOCOL:
+			status=efi_service_protocol(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_RESET_SYSTEM:
+			efi_execution_abort(image,cpu->elr,"ResetSystem");
+			task_exit(0);
+		case EFI_SVC_CREATE_EVENT:
+		case EFI_SVC_SET_TIMER:
+		case EFI_SVC_WAIT_FOR_EVENT:
+		case EFI_SVC_SIGNAL_EVENT:
+		case EFI_SVC_CLOSE_EVENT:
+		case EFI_SVC_CHECK_EVENT:
+		case EFI_SVC_CREATE_EVENT_EX:
+			status=efi_service_event(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_GET_TIME:
+		case EFI_SVC_SET_TIME:
+		case EFI_SVC_GET_WAKEUP_TIME:
+		case EFI_SVC_SET_WAKEUP_TIME:
+		case EFI_SVC_SET_VIRTUAL_ADDRESS_MAP:
+		case EFI_SVC_CONVERT_POINTER:
+		case EFI_SVC_GET_VARIABLE:
+		case EFI_SVC_GET_NEXT_VARIABLE_NAME:
+		case EFI_SVC_SET_VARIABLE:
+		case EFI_SVC_GET_NEXT_HIGH_MONOTONIC_COUNT:
+		case EFI_SVC_UPDATE_CAPSULE:
+		case EFI_SVC_QUERY_CAPSULE_CAPABILITIES:
+		case EFI_SVC_QUERY_VARIABLE_INFO:
+			status=efi_service_runtime(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_INSTALL_CONFIGURATION_TABLE:
+			status=efi_service_configuration(image,cpu->gregs);
+			break;
+		case EFI_SVC_TEXT_RESET:
+		case EFI_SVC_TEXT_OUTPUT_STRING:
+		case EFI_SVC_TEXT_TEST_STRING:
+		case EFI_SVC_TEXT_QUERY_MODE:
+		case EFI_SVC_TEXT_SET_MODE:
+		case EFI_SVC_TEXT_SET_ATTRIBUTE:
+		case EFI_SVC_TEXT_CLEAR_SCREEN:
+		case EFI_SVC_TEXT_SET_CURSOR_POSITION:
+		case EFI_SVC_TEXT_ENABLE_CURSOR:
+			status=efi_service_console(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_STALL:
+			task_msleep(cpu->x0/1000+(cpu->x0%1000!=0));
+			status=EFI_SUCCESS;
+			break;
+		default:break;
 	}
 	cpu->x0=status;
 	return true;

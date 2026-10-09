@@ -28,14 +28,11 @@
 #include<kernel/firmware/table.h>
 #include<kernel/firmware/efi-path.h>
 #include<kernel/firmware/efi-protocol.h>
+#include"service-id.h"
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
 #define EFI_SVC_IMMEDIATE 0xEF10U
-#define EFI_SVC_RS_BASE 64U
-#define EFI_SVC_TEXT_BASE 96U
-#define EFI_SVC_RETURN 128U
-#define EFI_SVC_COUNT 129U
 #define EFI_STUB_SIZE 16U
 #define EFI_IMAGE_STACK_PAGES 16U
 #define EFI_TARGET_REVISION ((2U<<16)|100U)
@@ -71,17 +68,17 @@ typedef struct efi_execution{
 extern const exec_binding_ops efi_execution_ops;
 extern int efi_execution_tables_create(efi_domain*domain);
 extern void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason);
-extern efi_status efi_service_memory(efi_execution*image,unsigned service,const uint64_t*args);
+extern efi_status efi_service_memory(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args);
-extern efi_status efi_service_runtime(efi_execution*image,unsigned service,const uint64_t*args);
-extern efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t*args);
-extern efi_status efi_service_console(efi_execution*image,unsigned service,const uint64_t*args);
-extern efi_status efi_service_protocol(efi_execution*image,unsigned service,const uint64_t*args);
+extern efi_status efi_service_runtime(efi_execution*image,efi_service_id service,const uint64_t*args);
+extern efi_status efi_service_event(efi_execution*image,efi_service_id service,const uint64_t*args);
+extern efi_status efi_service_console(efi_execution*image,efi_service_id service,const uint64_t*args);
+extern efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
 
-static inline uintn_t efi_stub_address(const efi_domain*domain,unsigned service){
+static inline uintn_t efi_stub_address(const efi_domain*domain,efi_service_id service){
 	return domain->stubs+(uintn_t)service*EFI_STUB_SIZE;
 }
 

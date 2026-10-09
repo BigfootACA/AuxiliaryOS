@@ -2,13 +2,13 @@
 
 #include"execution-private.h"
 
-static efi_status locate(efi_execution*image,unsigned service,const uint64_t*args){
+static efi_status locate(efi_execution*image,efi_service_id service,const uint64_t*args){
 	efi_domain*domain=image->domain;
 	efi_guid guid;
 	uintn_t handles[EFI_PROTOCOL_LIMIT];
 	size_t count=0;
-	bool all=service!=37&&args[0]==search_all_handles;
-	if(service==37){
+	bool all=service!=EFI_SVC_LOCATE_PROTOCOL&&args[0]==search_all_handles;
+	if(service==EFI_SVC_LOCATE_PROTOCOL){
 		uintn_t interface=0;
 		if(args[1])return EFI_UNSUPPORTED;
 		if(mm_copy_from_user(domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
@@ -19,7 +19,7 @@ static efi_status locate(efi_execution*image,unsigned service,const uint64_t*arg
 	if(args[0]!=search_all_handles&&args[0]!=search_by_protocol)return EFI_UNSUPPORTED;
 	if(!all&&mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
 	count=efi_protocol_handles(domain,all?NULL:&guid,handles,ARRAY_SIZE(handles));
-	if(service==19){
+	if(service==EFI_SVC_LOCATE_HANDLE){
 		uintn_t capacity=0,size=count*sizeof(uintn_t);
 		if(mm_copy_from_user(domain->mm,&capacity,args[3],sizeof(capacity)))return EFI_INVALID_PARAMETER;
 		if(mm_copy_to_user(domain->mm,args[3],&size,sizeof(size)))return EFI_INVALID_PARAMETER;
@@ -39,13 +39,18 @@ static efi_status locate(efi_execution*image,unsigned service,const uint64_t*arg
 	return EFI_SUCCESS;
 }
 
-efi_status efi_service_protocol(efi_execution*image,unsigned service,const uint64_t*args){
+efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const uint64_t*args){
 	efi_domain*domain=image->domain;
 	efi_guid guid;
 	uintn_t handle=args[0],interface=0;
-	if(service==19||service==36||service==37)return locate(image,service,args);
+	switch(service){
+		case EFI_SVC_LOCATE_HANDLE:
+		case EFI_SVC_LOCATE_HANDLE_BUFFER:
+		case EFI_SVC_LOCATE_PROTOCOL:return locate(image,service,args);
+		default:break;
+	}
 	if(mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
-	if(service==13){
+	if(service==EFI_SVC_INSTALL_PROTOCOL_INTERFACE){
 		if(args[2]!=efi_native_interface||mm_copy_from_user(domain->mm,&handle,args[0],sizeof(handle)))return EFI_INVALID_PARAMETER;
 		efi_status status=efi_protocol_install(domain,&handle,&guid,args[3],true);
 		if(status!=EFI_SUCCESS)return status;
@@ -55,12 +60,12 @@ efi_status efi_service_protocol(efi_execution*image,unsigned service,const uint6
 		}
 		return EFI_SUCCESS;
 	}
-	if(service==14)return efi_protocol_modify(domain,handle,&guid,args[2],args[3],false);
-	if(service==15)return efi_protocol_modify(domain,handle,&guid,args[2],0,true);
-	if(service==32&&args[5]!=EFI_OPEN_PROTOCOL_GET_PROTOCOL&&args[5]!=EFI_OPEN_PROTOCOL_TEST_PROTOCOL&&
+	if(service==EFI_SVC_REINSTALL_PROTOCOL_INTERFACE)return efi_protocol_modify(domain,handle,&guid,args[2],args[3],false);
+	if(service==EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE)return efi_protocol_modify(domain,handle,&guid,args[2],0,true);
+	if(service==EFI_SVC_OPEN_PROTOCOL&&args[5]!=EFI_OPEN_PROTOCOL_GET_PROTOCOL&&args[5]!=EFI_OPEN_PROTOCOL_TEST_PROTOCOL&&
 		args[5]!=EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL)return EFI_UNSUPPORTED;
 	efi_status status=efi_protocol_lookup(domain,handle,&guid,&interface);
 	if(status!=EFI_SUCCESS)return status;
-	if(service==32&&args[5]==EFI_OPEN_PROTOCOL_TEST_PROTOCOL)return EFI_SUCCESS;
+	if(service==EFI_SVC_OPEN_PROTOCOL&&args[5]==EFI_OPEN_PROTOCOL_TEST_PROTOCOL)return EFI_SUCCESS;
 	return mm_copy_to_user(domain->mm,args[2],&interface,sizeof(interface))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 }

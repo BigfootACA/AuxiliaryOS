@@ -112,10 +112,10 @@ efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t 
 	return EFI_SUCCESS;
 }
 
-efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,uint32_t type,uint64_t trigger){
+efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,efi_timer_delay type,uint64_t trigger){
 	efi_domain_event*event;
 	uint64_t now,delay;
-	if(!domain||type>timer_relative)return EFI_INVALID_PARAMETER;
+	if(!domain||(uint32_t)type>timer_relative)return EFI_INVALID_PARAMETER;
 	spinlock_lock(&domain->event_lock);
 	if(!live_domain(domain)){
 		spinlock_unlock(&domain->event_lock);

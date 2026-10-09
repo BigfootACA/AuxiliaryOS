@@ -84,7 +84,7 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	loaded->image_size=pe->size;
 	loaded->image_code_type=efi_loader_code;
 	loaded->image_data_type=efi_loader_data;
-	loaded->unload=(void*)efi_stub_address(image->domain,25);
+	loaded->unload=(void*)efi_stub_address(image->domain,EFI_SVC_UNLOAD_IMAGE);
 	void*path=NULL;
 	char image_path[FILE_PATH_MAX];
 	char16*options=NULL;
