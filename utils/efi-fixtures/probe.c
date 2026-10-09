@@ -83,16 +83,42 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	efi_handle custom_handle=NULL;
 	uint64_t interfaces[2]={123,456};
 	void*interface=NULL;
+	efi_event notification_event=NULL;
+	void*registration=NULL;
+	efi_handle notified_handle=NULL;
+	uintn_t notified_size=0;
+	if(boot->create_event(0,0,NULL,NULL,&notification_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->register_proto_notify(&custom_protocol,notification_event,&registration)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->check_event(notification_event)!=EFI_NOT_READY)return EFI_COMPROMISED_DATA;
 	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[0])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->check_event(notification_event)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
+	if(boot->locate_handle(search_by_register_notify,NULL,registration,&notified_size,NULL)!=EFI_BUFFER_TOO_SMALL||
+		notified_size!=sizeof(notified_handle))return EFI_COMPROMISED_DATA;
+	if(boot->locate_handle(search_by_register_notify,NULL,registration,&notified_size,(void*)1)!=EFI_INVALID_PARAMETER)
+		return EFI_COMPROMISED_DATA;
+	if(boot->locate_handle(search_by_register_notify,NULL,registration,&notified_size,&notified_handle)!=EFI_SUCCESS||
+		notified_handle!=custom_handle)return EFI_COMPROMISED_DATA;
+	if(boot->locate_proto(&custom_protocol,registration,&interface)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[1])!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
 	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
 	if(boot->reinstall_proto_interface(custom_handle,&custom_protocol,&interfaces[0],&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->check_event(notification_event)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
+	if(boot->locate_proto(&custom_protocol,registration,&interface)!=EFI_SUCCESS||interface!=&interfaces[1])return EFI_COMPROMISED_DATA;
 	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[1])return EFI_COMPROMISED_DATA;
 	uintn_t handles_count=0;
 	efi_handle*handles=NULL;
 	if(boot->locate_handle_buffer(search_by_protocol,&custom_protocol,NULL,&handles_count,&handles)!=EFI_SUCCESS||handles_count!=1)return EFI_NOT_FOUND;
 	if(handles[0]!=custom_handle||boot->free_pool(handles)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
+	void*existing_registration=NULL;
+	if(boot->register_proto_notify(&custom_protocol,notification_event,&existing_registration)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->locate_handle_buffer(search_by_register_notify,NULL,existing_registration,&handles_count,&handles)!=EFI_SUCCESS||
+		handles_count!=1||handles[0]!=custom_handle)return EFI_COMPROMISED_DATA;
+	if(boot->free_pool(handles)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
+	if(boot->free_pool(registration)!=EFI_INVALID_PARAMETER||
+		boot->free_pages((efi_address){.ptr=registration},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
+	if(boot->close_event(notification_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->locate_proto(&custom_protocol,registration,&interface)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	if(boot->uninstall_proto_interface(custom_handle,&custom_protocol,&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->free_pages((efi_address){.ptr=system},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;

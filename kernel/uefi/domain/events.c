@@ -31,6 +31,16 @@ static efi_domain_event*find_locked(efi_domain*domain,uintn_t handle){
 	return NULL;
 }
 
+efi_status efi_event_validate(efi_domain*domain,uintn_t handle){
+	efi_status status=EFI_INVALID_PARAMETER;
+	if(!domain)return status;
+	spinlock_lock(&domain->event_lock);
+	if(!live_domain(domain))status=EFI_ABORTED;
+	else if(find_locked(domain,handle))status=EFI_SUCCESS;
+	spinlock_unlock(&domain->event_lock);
+	return status;
+}
+
 static bool timer_due(efi_domain_event*event,uint64_t now){
 	if(!event->timer_active||now<event->deadline)return false;
 	event->signaled=true;
@@ -220,6 +230,7 @@ efi_status efi_event_close(efi_domain*domain,uintn_t handle){
 	list_obj_strip(&domain->events,&event->node);
 	domain->event_count--;
 	spinlock_unlock(&domain->event_lock);
+	efi_protocol_remove_event(domain,handle);
 	free(event);
 	if(backing)efi_domain_free_owned(domain,backing,1);
 	wait_queue_wake_all(&domain->event_wait);

@@ -40,6 +40,7 @@ fatal_pattern+='|firmware memory map changed across the boot handoff'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EFI event|firmware tables|EFI configuration'
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
+summary_pattern+='|EFI notification self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -100,6 +101,7 @@ run_case(){
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI_STATUS=0x8000000000000009 valid=1 exit=1' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'EFI runtime service probe passed' "$log"
@@ -109,6 +111,7 @@ run_case(){
 }
 
 selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
+selectors+=',efi-notify'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -155,6 +158,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'

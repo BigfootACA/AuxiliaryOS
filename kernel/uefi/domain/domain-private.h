@@ -56,6 +56,15 @@ typedef struct efi_domain_event{
 	uint64_t period;
 }efi_domain_event;
 
+typedef struct efi_protocol_notify_entry{
+	list node;
+	efi_guid guid;
+	uintn_t event;
+	uintn_t registration;
+	uintn_t backing;
+	uint64_t cursor;
+}efi_protocol_notify_entry;
+
 struct efi_domain{
 	list registry;
 	list inventory;
@@ -71,11 +80,14 @@ struct efi_domain{
 	list*protocols;
 	list*variables;
 	list*events;
+	list*protocol_notifications;
 	wait_queue event_wait;
 	size_t variable_bytes;
 	size_t event_count;
 	uint32_t monotonic_count;
 	size_t protocol_count;
+	size_t protocol_notification_count;
+	uint64_t protocol_sequence;
 	mm_struct*mm;
 	mm_pinned_region*memory;
 	efi_page_record*records;
@@ -102,6 +114,9 @@ extern efi_status efi_event_signal(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_check(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_close(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_wait(efi_domain*domain,const uintn_t*handles,size_t count,size_t*index);
+extern efi_status efi_event_validate(efi_domain*domain,uintn_t handle);
+extern void efi_protocol_notifications_clear(efi_domain*domain);
+extern void efi_protocol_remove_event(efi_domain*domain,uintn_t event);
 extern void efi_domain_begin_abort(efi_domain*domain);
 extern void efi_inventory_add(efi_domain*domain);
 extern void efi_inventory_remove(efi_domain*domain);

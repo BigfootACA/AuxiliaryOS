@@ -25,6 +25,7 @@ void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
+	efi_protocol_notifications_clear(domain);
 	efi_variables_clear(domain);
 	efi_events_clear(domain);
 	mm_unref(domain->mm);
@@ -166,7 +167,10 @@ int efi_domain_destroy(efi_domain*domain){
 	efi_variables_clear(domain);
 done:
 	mutex_unlock(&domain->lock);
-	if(!r)efi_events_clear(domain);
+	if(!r){
+		efi_protocol_notifications_clear(domain);
+		efi_events_clear(domain);
+	}
 	if(removed)efi_domain_unref(domain);
 	return r;
 }
