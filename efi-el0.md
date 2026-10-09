@@ -1,0 +1,608 @@
+# EFI EL0/EL1 与 kexec 实现计划
+
+更新日期：2026-10-09。
+
+状态：第一阶段正在实现。原生 EL0 EFI、HelloWorld、FDT/SMBIOS 及全机 GetMemoryMap 已通过 KVM；协议覆盖、管理接口与 EBS 屏障仍待补齐。
+本文记录已确认需求、实施路线和待讨论的架构问题；不得将建议或未验证方案写成已完成能力。
+
+## 1. 已确认需求与决策
+
+- 仅支持 ARM64 原生 EFI 可执行文件。
+- 支持多个独立 EFI Runtime，创建默认 Runtime；同一 Runtime 的镜像及线程共享页表。
+- 初始 EFI 地址布局使用 `VA=真实 PA`；完整物理内存图不等于允许访问全机内存。
+- 支持多线程、并发镜像、自有线程扩展协议及 PI MP Services。
+- 支持完整 DXE 服务环境，包括驱动绑定、协议通知、FV、DEPEX 和 DXE 调度。
+- 每个 Runtime 从统一模板创建可写 BS/RS/ST，允许 EFI 程序动态替换表项。
+- 内核提供的 EFI 函数通过 stub 进入内核处理；EFI 自行安装的协议函数和 patch 函数在所属执行域执行。
+- 虚拟化引擎可用时默认使用 EL1，支持配置选择 EL1 或 EL0；无可用引擎时使用 EL0。
+- 同时支持交出整机控制权和保留宿主的虚拟机启动方式。
+- 实现 ExitBootServices 时同步建设类似 Linux kexec 的通用内核加载和交接机制。
+- `handoff=kexec` 在成功 EBS 内自动清理宿主，关闭非 BSP 核心、停止所有进程、停止 DMA、禁用中断并关闭 MMU，随后返回 EFI 续执行点。
+- 交接后 EFI 获得 EL1；若宿主拥有 EL2，则归还 EL2，EFI 在 EL2 续执行，不保留本内核的 EL2 监控层。Gunyah 环境始终只交还 EL1。
+- 交接后仅 RTC 和变量的 Set 调用只读；RS 表本体仍可写，SetVirtualAddressMap/ConvertPointer、ResetSystem 和其他调用不受该限制。
+- Runtime 内任何 App/DXE 都有权发起整机交接，默认 Runtime 也不例外；仍须满足 EBS 的标准参数和状态检查。
+- 虚拟化属于独立 `virt` 子系统，提供 Linux KVM API 和 nVHE、VHE、Gunyah 引擎；EFI Runtime 只是它的调用者。
+- Gunyah 同时支持 Qualcomm 下游私有接口及主线投稿接口，通过独立 ABI 适配器接入公共 virt 核心。
+- DroidVM crosvm 的 `ProtectedPseudoUnprotected`（伪非保护模式）是必需参考和独立验收项，不能以普通非保护模式替代。
+- kexec 是可独立启动 Linux 的通用框架，提供 Linux 兼容的加载/执行接口；EFI EBS 是其另一个调用路径。
+- NV 变量按 Runtime 独立持久化。故障重建保留 NV 变量，清除易失状态，不自动重跑致错镜像。
+- 普通 ResetSystem 默认终止并重建所属 Runtime；显式整机模式和客户机模式分别作用于整机、客户机。
+- 已挂载范围禁止原始块写入，SFS 按挂载权限写入；卸载并独占后允许原始写盘。
+- 第四阶段先在 QEMU 验收 Windows ARM64 到 WinPE 命令行，再另立实机适配验收。
+- 交接后的 GetTime 使用 RTC 时间快照加持续时间计数器（如 CNTVCT），不依赖旧内核 RTC 驱动。
+- 允许独立 ACPI 描述提供者覆盖未绑定驱动、probe 未成功或仅有 DT 描述的设备，不要求先完成设备驱动适配。
+- 自动继承已有 FDT、SMBIOS 配置表，每个 Runtime 直接复制并修正所需内部地址；不使用 CoW，保持真实物理恒等映射。
+- 不存在有效 SMBIOS 时自动生成基础表；SMBIOS 和 FDT 继承/生成通过独立配置表提供者完成。
+- 尽可能实现 UEFI 标准协议，按协议族建立覆盖矩阵和验收，不将支持范围固定为四个启动器的最小需求。
+- 默认物理内存分类：内核可执行为 BootServicesCode、内核不可执行为 BootServicesData、用户可执行为 LoaderCode、用户不可执行为 LoaderData。
+- FreePool/FreePages 必须校验对应 AllocatePool/AllocatePages 的分配来源，不能释放仅因出现在内存图或地址空间中的内存。
+
+建议配置为两个独立维度：`execution=el0|el1` 与 `handoff=kexec|vm`。
+显式选择不支持的执行级别必须返回错误，不能悄悄切换。交接后端在创建 Runtime 时确定，EBS 后不可切换。
+未指定 execution 时按引擎实际可用性选择，不仅检查 CPU 特性位或编译选项；默认选择结果应可查询。
+虚拟化增加 `engine=nvhe|vhe|gunyah`。可用引擎决定未指定 execution 时默认选择 EL1，用户可显式选择 EL0；引擎不覆盖 Runtime 的交接方式。
+`handoff=vm` 的 EBS 仅退出客户 EFI Boot Services，不清理宿主；整机交接权限不被取消，但须显式选择整机路径。
+
+## 2. 当前代码基础和参考来源
+
+- 本内核已有 `EXEC_EFI` 类型、exec handler 注册机制及共享 `mm_struct` 的线程创建机制。
+- 原先 `user_task_entry` 和 `task_execve` 直接调用 ELF 加载器；现已接入执行格式分派及统一加载结果，保留 ELF 入口参数和 auxv。
+- `kernel/uefi/runtime` 当前主要用于访问启动固件，不等于本文的多 EFI 执行域；新增对象避免与 `efi_rt` 混用。
+- 现有 ARM64 EL2 monitor、调用门和跳转接口可供复用，但不能据此认定已经具有完整 VHE 宿主及客户 vCPU 后端。
+- 当前 EFI 头文件声明版本较旧；ABI、表布局、协议版本必须逐项与目标规范核对，不能只提升 revision 常量。
+- `/home/bigfoot/efi-wrapper`：优先复用 PE 加载、DevicePath、服务、协议、ARM64 指令解码和 MMU walker。
+  其全局 current context、单执行线程物理映射注册表以及 Linux signal/mmap 后端需要改造。
+- `/home/bigfoot/code/edk2`：UEFI/PI 接口、DXE 语义、标准库、测试应用和 HelloWorld 参考。
+- `/home/bigfoot/code/edk2/DynamicTablesPkg`：采用 Configuration Manager 对象库、Table Generator 和 AML 构建器的分层思想，
+  重点参考 SPCR、DBG2、PCIe SSDT、IORT 生成与 token 引用解析。按需要适配库，不要求内核驱动依赖 EDK II DXE 环境。
+- `/home/bigfoot/code/embloader`：链式加载和实际应用兼容性测试。
+- `/mnt/iot-premium-high-2026-le-spf-1-0_amss_standard_oem_apqgps/BOOT.MXF.2.5.1/boot_images/boot/QcomPkg/Drivers/AcpiTablesDxe`：
+  参考其 DT 遍历、AML 构建、通用表生成和平台描述，分离通用生成器与 Qualcomm/具体板型代码。
+- 复制前核对许可证，保留版权、来源版本和必要声明。
+- Gunyah 参考：https://github.com/quic/gunyah-hypervisor 。
+- VMM/Gunyah 客户端参考：https://github.com/Droid-VM/crosvm 。
+  已针对 `droidvm` 分支核对 ProtectionType、Gunyah 后端和 shim ABI；关注 `ProtectedPseudoUnprotected`，不能预先假定 Linux ioctl 后端可直接用于本内核。
+- 本地 Gunyah 内核参考：`/mnt/q87-kernel-platform/kernel_platform/msm-kernel/drivers/virt/gunyah`。
+  这是下游内核/私有 Gunyah 参考；已检查 Makefile、gunyah_vcpu.c、vm_mgr.c 和 vm_mgr_mem.c，不把它等同于主线投稿 ABI。
+- 主线 Gunyah 投稿参考：`/mnt/linux/linux-arm-msm-inbox-0` 与 `/mnt/linux/linux-arm-msm-inbox-1`。
+  通过 Git subject/Message-ID 定位邮件，不扫描整个宿主目录；已在 inbox-0 定位 v17/35 系列封面 `89d132ecea`，
+  Message-ID 为 `20240222-gunyah-v17-0-1e9da6763d38@quicinc.com`，并核对 vCPU 和 guestmem 绑定补丁。
+  此处“主线版本”指主线投稿代码，不在未核对合并状态时声称已进入 Linux 主线；实现锁定一致的系列和依赖，不混拼版本。
+- Linux KVM/kexec UAPI 直接参考 `/mnt/linux-mainline/include/uapi/linux/kvm.h`、ARM64 KVM UAPI 和 kexec 头文件/架构实现。
+- TRM MCP 已索引 UEFI 2.11、ACPI 6.6、Arm A-profile DDI0487M.c 等手册；按条款先搜索再读取，记录文档 ID、章节和页码。
+  已核对 UEFI 2.11 §4.6（PDF 页 182–188）配置表地址/DTB 规则及 §7.2.2（PDF 页 240）FreePages 来源要求。
+
+## 3. 执行域和服务架构
+
+### 3.1 Runtime 与镜像生命周期
+
+每个 Runtime 持有地址空间、物理页归属、镜像、线程、协议数据库、事件、变量库和设备引用。
+通过 initcall 创建默认 Runtime，提供 `efi` 管理命令用于创建、列举、销毁和指定域执行。
+直接执行 `.efi` 默认加入默认 Runtime；父进程等待和退出状态的具体 ABI 见待讨论项。
+
+加载支持 ARM64 PE32+ EFI Application、Boot Service Driver、Runtime Driver，FV 路径支持 TE。
+实现边界检查、重定位、节属性、入口 ABI、LoadedImage、UTF-16 LoadOptions、父子镜像关系、
+LoadImage/StartImage/Exit/UnloadImage。应用返回结束该次执行；驱动成功返回后驻留至合法卸载或域销毁。
+
+### 3.2 EL0 和 EL1
+
+- EL0：SVC stub 进入内核，按架构语义模拟必要特权指令和翻译状态。
+- EL1：HVC stub 产生服务退出，由引擎路由到宿主服务分派；VHE 直接进入 EL2 内核，nVHE 经 EL2 monitor 返回 EL1 宿主。
+  Gunyah 使用其实际支持的退出/共享内存通信机制，不假定自定义 HVC 会直接到达本内核。
+  各引擎共用参数校验和服务实现；VHE 后端负责 E2H/TGE、EL12 别名和异常路由。
+- EL1 使用 Stage-2 隔离，初始授权 RAM 使用 `VA=IPA=PA`。修改 TTBR 或关闭 Stage-1 后仍不得越权。
+- 每个执行线程保存独立寄存器、模拟/客户 CPU 状态；共享页表和映射改变协调其他线程及 TLB。
+- 安全的 EL1 指令可直接执行；影响宿主的中断、定时器、PSCI、设备和 DMA 操作仍受控。
+- 未知指令和无法安全表达的地址转换不能当作成功的空操作；产生明确故障诊断。
+- 提供宿主抢占和外部终止机制；可选 watchdog 处理 EFI 自有异常处理器形成的死循环。
+
+### 3.2.1 独立 virt 子系统与三种引擎
+
+公共核心放在 `kernel/virt`、公共接口放在 `include/kernel/virt`，核心/引擎不包含 EFI Runtime 类型、EFI_STATUS、协议 GUID 或 EFI 服务号。
+依赖方向为 EFI/VMM → virt 公共 API → 引擎；virt 不调用或包含 EFI 实现，支持与 EFI 完全无关的 Linux 客户机。
+EFI 启动、服务调用和 EBS 通过 EFI 侧适配器组合公共 API；上层设备模拟可由 VMM 实现，不强制放入内核。
+统一抽象 VM 创建/销毁、内存授权/回收、vCPU 状态/运行/退出、IRQ/定时器和通用设备资源。
+引擎能力显式上报；不支持的能力返回错误，不能只通过 CPU 版本决定可用性。
+
+| 引擎 | 宿主与 hypervisor 布局 | 实现边界 |
+| --- | --- | --- |
+| ARMv8.0-A nVHE | 内核 EL1，小型 hypervisor EL2 | 隔离 EL2 地址空间及调用门，Stage-2、vCPU 切换、中断和定时器由 EL2 后端管理 |
+| ARMv8.1-A VHE | 内核 EL2 | 使用 VHE 别名和宿主/客户切换机制，客户执行 EL1，保留独立 Stage-2 |
+| Qualcomm Gunyah | 外部 Gunyah 占有 EL2，内核作为其 VM 运行 | 公共 Gunyah 控制层下分别适配 downstream-private/mainline-proposal，宿主侧不直接写 EL2 |
+
+Gunyah 环境 kexec 仅替换本内核拥有的 VM/执行环境，以 EL1 返回 EFI；不拆除外部 Gunyah，也不干涉其他 VM。
+CPU 停止、设备和内存移交仅作用于该环境拥有的资源；相关能力不足时在破坏性清理之前拒绝。
+三种引擎提供通用 EL1 执行、资源及退出机制；EFI 侧适配器通过它们完成服务通信，后者未验证时不得标记为 EFI 可用。
+同一 Runtime 的 EL0/EL1 选择在启动前固定，在线迁移暂不纳入目标。
+
+下游参考及已核对的主线投稿中存在 vCPU run、VMMIO 读写退出/恢复、page fault、VM 状态退出、RM boot context 和内存共享/转移接口。
+已检查的 vCPU 退出循环没有通用的任意 HVC 转发分支；EFI 服务桥优先验证“每 vCPU 请求页 + VMMIO 通知/返回”方案，
+在平台验证之前不声明该桥可用。并发请求使用独立槽位、序列号、内存屏障及长度校验；回调返回必须能区分嵌套请求。
+Gunyah vCPU run 参考要求宿主调用时保持中断可用，不能将 kexec 最后阶段的关中断规则套用到正常客户运行路径。
+启动 context 设置不等于可任意修改运行中 vCPU 的全部寄存器；EFI 应从引擎支持的启动上下文进入，
+再由受控 trampoline 建立完整状态，具体寄存器能力作为引擎探测的一部分。
+
+### 3.2.2 Linux KVM API 与 Gunyah ABI
+
+virt 的用户接口提供 `/dev/kvm`，以 Linux `KVM_API_VERSION=12` 的 ioctl 编号、结构布局和错误语义为准。
+内核调用者和用户 VMM 使用同一 VM/vCPU/内存核心，不能把 `/dev/kvm` 实现为 EFI 命令的包装。
+系统 FD、VM FD、vCPU FD 和 device FD 具有各自生命周期，close、mmap、并发 run、进程退出及信号中断按 Linux 契约处理。
+
+先实现可独立启动 ARM64 Linux 的必需集合：GET_API_VERSION、CHECK_EXTENSION、CREATE_VM、CREATE_VCPU、
+GET_VCPU_MMAP_SIZE、SET_USER_MEMORY_REGION、ARM_PREFERRED_TARGET、ARM_VCPU_INIT、GET_REG_LIST、GET/SET_ONE_REG、
+RUN 与 `struct kvm_run`、PSCI、虚拟 timer、VGIC device 属性和 IRQ 注入。
+随后补齐 IRQFD、IOEVENTFD、只读/dirty 内存槽、guestmemfd/MEMORY_REGION2、设备属性和实际 VMM 需要的扩展。
+ARM64 中断控制器按 CREATE_DEVICE/VGIC UAPI 实现，不把其他架构 CREATE_IRQCHIP 语义生搬过来。
+需要的 eventfd、文件映射/页 pin、共享 run 页及 poll 能力由通用内核框架补充。
+
+能力报告必须对应实际功能；Gunyah 无法提供的寄存器访问或某种退出不能伪装为 KVM capability。
+未知 ioctl 返回正确错误，对已支持调用校验 reserved 字段、对齐、长度及地址溢出；不能自定义同名但不兼容的 KVM ABI。
+Gunyah 原生 `/dev/gunyah`/平台接口可作为独立适配层提供，以便兼容 DroidVM 的 Gunyah 后端；不要求私有 Gunyah ABI 冒充 KVM。
+
+两种 Gunyah ABI 各自处理 hypercall 编码、RM RPC、VM 配置、内存 lend/share/donate/accept/reclaim、guestmemfd 和平台 SCM 钩子。
+通过可查询的平台/ABI 能力选择，禁止“调用失败后尝试另一个会产生副作用的接口”的猜测式回退。
+主线投稿 v17 的 guestmemfd/按需分页与下游版本的内存路径分开适配，共用资源归属及状态机，不能复制两套 EFI 实现。
+
+### 3.2.3 DroidVM 伪非保护模式
+
+`ProtectedPseudoUnprotected` 不等同于普通 Unprotected 或 UnprotectedWithFirmware：
+hypervisor 仍按保护 VM 启动，boot shim 区域先 LEND，payload RAM 在 VM_START 后通过运行时 SHARE 提供，
+客户 shim 必须自己接受 memparcel，宿主不能代替它 accept；接受成功后按有效客户资源修正 DT 并进入 payload。
+
+适配时保留这一完整握手：统一 shim ABI、magic/version、payload/handoff 地址、parcel 列表、
+宿主最后发布 ready、客户逐项接受并回报 status/error、执行权限探测、失败清理和重启。
+按平台能力控制 share 的 EXEC 权限和实际可用粒度，不把只可读写的共享内存当作可执行 RAM。
+源码还依赖独立 `/dev/gunyah_share` 扩展；该扩展能力需在本内核资源框架内实现/适配，不能只复制 crosvm 配置枚举。
+分块、固定页/内存 parcel 上限和宿主仍可访问 payload 的生命周期需计入资源管理，并如实声明这不是内存机密保护模式。
+模式不自动作为所有 Gunyah 平台的默认值，按能力和配置选择，但必须单独验收支持它的平台。
+
+### 3.3 表、调用桥及并发
+
+BS/RS/ST、DXE Services 和协议实例使用 Runtime 可访问地址；服务表可写，stub 代码与数据权限分开。
+ST 是数据表，没有独立的服务函数集合。所有内核提供的方法通过执行后端传输桥接（SVC/HVC 或 Gunyah 的共享请求/MMIO），保留 EFI ABI、
+EFI_STATUS、寄存器/栈参数和可变参数语义，校验指针长度、对象归属和生命周期。
+
+内核内部元数据不信任可写表作为权限来源。支持保存旧指针、安装 hook、调用原 stub 和计算 CRC32。
+EFI 提供的函数继续在 EFI 域内执行；内核发起通知、事件和 DriverBinding 调用时使用可嵌套的 upcall/return。
+锁不能跨 EFI 回调或长期阻塞 I/O 持有。
+
+采用协议数据库、内存、变量、设备和对象级锁，定义统一锁序和引用生命周期。
+服务线程安全不保证第三方驱动自动线程安全；明确 BSP/AP、TPL 和事件通知执行规则。
+实现完整 DXE 分派及协议 Open/Close/Install/Reinstall/Uninstall 的引用与独占语义。
+
+### 3.4 故障回收
+
+不可恢复错误统一转入终止流程：拒绝新调用、停止所有线程、撤销回调、取消或排空 I/O、撤销 DMA，
+最后释放映射及资源。WARNING 包含 Runtime、镜像、线程、PC、异常原因。
+默认 Runtime 重建后使用新代次，旧句柄/回调不能指向重建对象。
+物理交接完成后故障由新操作系统处理，不再承诺恢复已退出的宿主。
+
+## 4. 内存、协议与设备
+
+### 4.1 内存
+
+GetMemoryMap 使用真实物理区间，叠加 Runtime 分配、宿主占用、保留区及设备属性。
+宿主和其他 Runtime 的已占用内存按真实用途分类，不可标记为本域 ConventionalMemory；为本域预留物理池，
+确保声明可用的页面确实可分配。实现 Any/Max/Address 页分配、Pool 分配、失败回滚、
+MapKey、描述符尺寸/版本、4 KiB EFI 页语义和 Memory Attributes。
+查询本身不改变 MapKey；由 MapKey 覆盖的分配或属性变化必须产生一致更新。
+
+初始恒等映射只覆盖授权范围。EFI 自建页表通过受控影子翻译或 Stage-2 执行；
+EL0 模拟 MMU 开关不改变宿主 MMU。GPA/真实 PA/宿主 VA 不得在内部 API 中混淆。
+
+### 4.1.1 物理映射类型
+
+| 实际归属/用途 | EFI Memory Type |
+| --- | --- |
+| 内核态可执行 | EfiBootServicesCode |
+| 内核态不可执行 | EfiBootServicesData |
+| 用户态可执行 | EfiLoaderCode |
+| 用户态不可执行 | EfiLoaderData |
+| 交接后必须执行的 RS/Runtime Driver/独立固件代码 | EfiRuntimeServicesCode |
+| 交接后必须保留的 RS 数据 | EfiRuntimeServicesData |
+| DTB、可由新 OS 回收的 ACPI/配置表内存 | 按规范使用 EfiACPIReclaimMemory 等对应类型 |
+| ACPI NVS、平台保留、安全固件、MMIO、持久内存等 | 按实际用途使用标准类型和属性 |
+| 本 Runtime 可以实际分配的空闲物理页 | EfiConventionalMemory |
+
+分类依据物理页的实际归属和有效映射权限，不能只看 kernel 的 direct-map 别名而把所有 RAM 当作内核数据。
+用户页虽然有内核直接映射，仍按用户用途归类；代码页的只读数据别名不能把它误改为 Data。
+输出以真实物理地址排序、不重叠；跨权限/类型边界拆分，兼容同页多别名和页粒度限制。
+无法证明属性一致的页按保守属性表示，不虚报 RO/XP；特殊固件/MMIO 类型不由普通地址类别覆盖。
+
+AllocatePages/AllocatePool 的成功分配使用调用者指定且标准允许的 MemoryType，显式分配记录优先于一般用途推导。
+仅在内存图中标记为 Loader/BootServices 不意味着调用者有权访问或释放：映射授权、分配来源和 Memory Type 分开管理。
+GetMemoryMap 要叠加内核页/堆分配和用户 VMA/执行权限，不能只输出启动时粗粒度的 MEM_KERNEL/MEM_HEAP 区间。
+
+内存图和 MapKey 关联全局物理用途版本及本域分配版本；若宿主分配确实改变对外描述，也必须使 key 失效。
+分配内部元数据和查询缓冲管理不能造成永无止境的查询自变；用预分配快照/分配器元数据和一致性读取解决。
+EBS 核对期间冻结会影响当前内存图的修改，并明确通知回调产生变化时的重试语义。
+
+### 4.1.2 Allocate/Free 来源与生命周期
+
+维护内核不可由 EFI patch 修改的分配记录：Runtime/代次、API 来源、物理区间/原始指针、MemoryType 和释放状态。
+同一 Runtime 的镜像/线程可按标准共享其分配，但不同 Runtime 不能释放对方对象。
+
+- FreePages 只接受本域由 AllocatePages 成功返回且仍存活的合法页范围，检查对齐、页数、溢出和完整覆盖。
+  合法部分页范围释放时更新/拆分分配记录；跨越非分配区、已释放洞或不同来源的请求拒绝。
+- FreePool 只接受本域 AllocatePool 返回且仍存活的原始指针，拒绝内部指针、页地址、外域地址和二次释放。
+- AllocatePool 的内部 page backing 不属于调用者 AllocatePages 分配，不能绕过 Pool 对其 FreePages。
+- 内核/宿主/其他域内存、镜像映射、线程栈、BS/RS/ST、协议对象和直接复制的配置表，由各对象生命周期回收，不可通过 FreePool/FreePages 释放。
+- 加载器和协议服务调用 AllocatePages/AllocatePool 对外返回的缓冲必须保留合法 API 来源；内部专用分配与标准可释放结果分开标记。
+- 参数无效和来源不存在按标准返回 EFI_INVALID_PARAMETER/EFI_NOT_FOUND 等状态，不能尝试“兜底 free”。
+- 检查、记录更新、映射撤销及实际回收组成事务；失败不部分释放，跨线程同时释放只允许一次成功。
+
+UEFI 2.11 §7.2.2 明确 FreePages 只能回收 AllocatePages 的内存；以上来源隔离同时覆盖 FreePool 契约。
+
+### 4.2 设备映射
+
+| 内核对象 | EFI 协议及关联 |
+| --- | --- |
+| 整盘和分区 | 分别安装 BlockIo、DiskIo、DevicePath，保持父子关系和正确介质信息 |
+| 每个挂载点 | SimpleFilesystem；优先与对应块设备共用 Handle，多挂载实例通过独立 Handle 关联 |
+| stdin/stdout/stderr、Console | ST 控制台入口、SimpleTextIn/Out，支持重定向及聚合 |
+| tty | SerialIo；Console tty 在同一 Handle 提供文本协议 |
+| 键盘等 input | 按能力安装 SimpleTextIn、SimpleTextInEx |
+| 鼠标/触摸板/触摸屏 | 按能力安装 SimplePointer、AbsolutePointer |
+| 显示输出 | 自动安装 GOP，支持 QueryMode、SetMode、Blt 和 framebuffer 访问 |
+
+DevicePath 覆盖标准节点、多实例、编码校验、复制/拼接、文本双向转换、LocateDevicePath 和实际设备拓扑。
+未知节点保留其二进制信息，不越界解析，不凭空伪造设备身份。
+
+已挂载分区及父盘对应重叠区禁止原始写入；跨 Runtime 也执行读写仲裁。
+处理介质更换、热拔插、挂载/卸载、错误码转换、在途 I/O 和协议对象寿命。
+GOP 的 framebuffer 必须具有正确刷新语义；无直接映射能力时使用明确的 Blt-only 模式。
+
+### 4.3 驱动参与的 ACPI 生成框架
+
+采用“平台/设备提供者 → 结构化对象库与 AML 树 → 表生成器 → 校验/发布”四层结构。
+ACPI 核心独立于 EFI、DT 和某种虚拟化引擎，EFI ACPI Table 协议仅是发布适配器；
+DT、实际驱动资源、虚拟设备模型和平台策略都通过相同的提供者接口输入。
+
+驱动框架增加可选 `const struct driver_acpi_ops *acpi`，在公共 driver 头只前向声明该类型。
+操作接口提供 `describe(device, context, builder)`，由驱动在独立 ACPI 适配文件实现，
+向 builder 提交设备描述、表记录及受限命名空间内的 AML 节点；不直接修改 XSDT 或其他驱动的数据。
+上下文包含目标物理机/客户机资源视图、表版本及生成代次；具体结构布局在实现时遵循现行头文件规范。
+
+- PL011 提交串口类型、MMIO、IRQ、时钟/波特率及 AML 设备节点；平台策略选择一个 Console 生成 SPCR，DBG2 可以聚合多个调试端口。
+- PCIe 根桥提交 segment、bus 范围、ECAM、地址窗口、中断路由及其 AML 桥节点；公共生成器处理 MCFG 和 DSDT/SSDT。
+- SMMU 提交 IORT 节点，PCIe/命名设备提交 requester/stream ID 映射，ITS 提交关联信息；统一 token 在组装阶段转换为表内 offset。
+- CPU、GIC、timer、内存及平台提供者生成全局表所需对象；ACPI 核心不维护按 compatible 分支的大型驱动清单。
+- AML 使用统一 builder/模板库生成 `_HID`、`_UID`、`_CRS`、依赖和必要控制方法；驱动可贡献设备特定语义，公共层负责序列化。
+
+公共框架负责唯一且稳定的 ACPI 路径、UID、重复节点检测、资源冲突、跨表引用、表长度、校验和及 RSDP/XSDT/FADT 指针关系。
+使用“收集对象 → 解析引用/构建 → 校验 → 原子发布”的事务流程；失败保留上一次完整表集。
+多个 Runtime 分别构建输出，不让客户机表引用宿主物理设备或另一个 Runtime 的数据。
+
+回调运行在可睡眠上下文，不持有全局设备自旋锁。收集阶段需设备/驱动 pin 与资源快照，
+防止回调和 remove 并发造成悬空引用；现有 driver/device 接口未提供可直接照用的完整生成期 pin 契约，需要补充。
+回调只读取稳定描述，不做 probe、设备初始化、寄存器重配置或 DMA 操作。
+
+表集在启动器首次获得配置表前发布；交接准备固定最终代次，EBS 提交不临时生成表或产生新的分配。
+已发布表不能因后台设备变化被就地覆盖；更换表集要同步 EFI 配置表、引用和 MapKey，冻结后禁止改变拓扑。
+EFI DXE 自行 InstallAcpiTable/UninstallAcpiTable 走同一校验与发布层，不能形成两套互不知情的表数据库。
+
+### 4.4 FDT/SMBIOS 自动继承与基础 SMBIOS
+
+新增通用 firmware table 提供者/注册层，保存来源、GUID、长度、内存类型、校验与引用；
+从已验证的启动 EFI 配置表、内核持有的 FDT 和已知 SMBIOS 入口收集，不扫描宿主目录或任意物理内存寻找签名。
+EFI ConfigTable 适配器负责每 Runtime 的实例化，表提供者不依赖 ELF/PE 加载器或 virt 后端。
+
+已确认不使用 CoW：每 Runtime 直接复制整张 FDT、SMBIOS 入口及其结构表，保留真实物理恒等映射和独立可写内容。
+复制后的内存固定持有，不能换出/迁移；不与内核私有 FDT/原固件内容形成可写别名，页尾 padding 清零。
+校验表大小、边界、校验和、FDT header、SMBIOS 结构长度/字符串终止和句柄引用，拒绝越界来源。
+SMBIOS 入口中的物理结构表地址、长度和校验和指向新副本；不是只复制一个还引用原表的入口。
+
+配置表遵循一 GUID 一个实例；继承有效 SMBIOS2/SMBIOS3，保留对应 GUID，内部多入口按表归属正确关联。
+不存在有效 SMBIOS 时自动生成基础 SMBIOS3：固件/系统身份、机箱、CPU、内存和结束记录，
+按规范补齐必须类型及字段；板型来自有效平台信息，缺少的序列号/UUID/DIMM 信息标记未知，不编造。
+CPU/内存描述依据该 Runtime 的物理机或客户机资源视图，不盲目复制宿主信息给客户机。
+SMBIOS2 兼容入口只在版本、32-bit 地址和长度要求都满足时发布，不截断高地址。
+可进一步提供 PI SMBIOS Protocol 的 Add/UpdateString/Remove/GetNext，并通过公共表发布层更新副本。
+
+FDT 使用 EfiACPIReclaimMemory，在外部 App/DXE 运行前发布；按 UEFI §4.6.1.3，发布后内核/固件不再依赖或自动改写该副本。
+应用可修改或替换它，内核设备框架继续读取自己的私有 FDT。
+SMBIOS/ACPI 配置表地址按其规范作为物理地址，不能把它们当作 SetVirtualAddressMap 的普通指针自动转换。
+应用正式替换配置表走 InstallConfigurationTable，内核更新条目/CRC/内存图代次；原副本的寿命不能因替换立即破坏缓存的引用。
+EBS 前准备合法的副本和内存描述，EBS 内不重新复制表导致最终 MapKey 失效。
+
+### 4.5 UEFI 协议覆盖路线
+
+以标准协议族维护能力矩阵：GUID/revision、所需内核框架、完整方法集、状态码/异步/事件语义、正常与异常测试、当前缺口。
+协议注册采用提供者机制，新增协议不需修改 Runtime 核心的大型 switch；纯软件能力优先，设备能力与实际设备相匹配。
+所有已发布接口的方法必须完整且可调用，未完成的整组协议不发布虚假的成功接口。
+首阶段合法 unsupported stub 不代表该服务已完成；持续扩展到标准中可实现的协议，不能只为固定测试 App 实现路径。
+
+| 协议族 | 计划覆盖 |
+| --- | --- |
+| 加载/路径/驱动模型 | LoadedImage、DevicePath/Utilities/ToText/FromText、LoadFile/LoadFile2、DriverBinding、ComponentName/2、Driver/Platform Override 等 |
+| Console/输入/显示 | SimpleTextIn/InEx/Out、SerialIo、SimplePointer、AbsolutePointer、GOP、EDID Discovered/Active/Override |
+| 存储/文件系统 | BlockIo/2、DiskIo/2、PartitionInfo、SimpleFilesystem/File/File2、RamDisk，按总线能力提供 SCSI/ATA/NVMe/SD-MMC PassThru |
+| 总线/设备访问 | PCI RootBridgeIo/PciIo、USB IO、设备路径和资源访问；中断/DMA/独占控制从公共框架取得 |
+| 网络 | SNP、MNP、ARP、IP4/6、UDP4/6、TCP4/6、DHCP4/6、DNS4/6、PXE BaseCode、MTFTP4/6、HTTP/HTTP Boot、TLS、网络配置与 ServiceBinding |
+| 字符/界面 | UnicodeCollation/2、HII Database/String/Font/Image/ConfigRouting、FormBrowser2，以及可实现的标准文本处理能力 |
+| 基础/安全/管理 | RNG、Hash/Hash2、MemoryAttribute、Timestamp、ResetNotification、ACPI Table；Security/Security2、TCG/TCG2 等按实际策略和设备推进 |
+
+网络协议使用现有网络/socket/DNS/TLS 后端，通过 EFI 适配层转换异步 token、event 和错误，不在 EFI 再实现 TCP/IP 或 TLS。
+EDID、存储 pass-through、TPM 等硬件相关协议没有对应设备时如实不安装。
+PI DXE/MP/SMBIOS/FV 等接口与 UEFI 标准协议分开标识，避免把所有 EDK II 私有协议都称为 UEFI 必需协议。
+Secure Boot/认证变量/TPM measured boot 需要独立完整验收，不能因安装某个 GUID 或 Hash2 实现就声明已启用。
+
+## 5. kexec 与 EFI 系统交接
+
+### 5.1 通用 kexec
+
+提供加载、检查、卸载、执行接口和用户命令，首期支持 ARM64 Linux Image、initrd、命令行及 DTB。
+核心使用交接描述符表示入口、目标 EL、寄存器、镜像段、搬移计划、DTB/ACPI、保留区及 RS。
+
+kexec 核心独立于 EFI，原生 Linux Image 路径不创建 EFI Runtime，也不调用 ExitBootServices。
+提供 Linux ARM64 的 `kexec_load`、`kexec_file_load` 和 `reboot(LINUX_REBOOT_CMD_KEXEC)` ABI，
+使用标准 syscall 编号（104/294）、结构、架构标志、段/文件参数、卸载和权限语义；不定义仅名字相同的私有替代接口。
+用户工具支持独立加载、替换、卸载、执行及传入 initrd/DTB/命令行，可用 Linux kexec-tools 的对应调用验证。
+
+Image 文件加载器按 ARM64 boot protocol 检查 image header、目标区间、对齐及 DTB/initrd 范围，
+准备入口 `x0=DTB`、`x1..x3=0`、目标 EL、MMU/缓存/DAIF 等状态，不通过伪造 EFI EBS 路径启动普通 Image。
+无 EFI 的独立启动 DTB 必须删除旧宿主的 EFI ST/mmap 等失效引用；只在确实提供新 RS 时安装新元数据。
+内存冲突由通用段搬移/保留跳板处理，不能要求新内核永远加载到旧内核没有占用的固定地址。
+文件加载、用户段加载、EFI continuation 分别作为加载/入口适配器，共用 kexec 资源准备、设备静止和架构跳板。
+
+加载阶段完成可失败的分配、冲突检查和跳板准备，允许取消/替换待启动镜像。
+执行阶段冻结新任务/设备操作，同步文件系统，停止 DMA、IRQ/定时器，停驻其他 CPU，
+完成缓存/TLB 与内存搬移后进入新内核。
+设备静止回调支持排序及错误返回，不直接沿用持有全局重启自旋锁的通知遍历方式。
+
+明确不可回滚点：此前错误恢复宿主；此后只能完成交接或受控复位，不能返回半拆除系统。
+首期不包含 crash-kexec/kdump；相关不支持 flag 按 Linux ABI 返回错误，不能悄悄作为普通交接执行。
+
+### 5.2 ExitBootServices
+
+状态从 BOOT_SERVICES 经 EXITING 到 RUNTIME；处理 MapKey、退出通知、AP 工作和服务生命周期。
+EBS 失败返回原执行域；kexec 模式成功时在 EBS 内完成清理，通过物理跳板以新的 EL 返回原调用者续执行点。
+不再等待或猜测后续“跳入 OS”的普通分支，也不按镜像名称/RVA 识别交接。
+
+清理和状态转换按以下顺序实现：
+
+1. 在不可逆操作前验证调用者、MapKey、EL 能力和所有交接资源；串行仲裁多个 Runtime 的并发交接请求。
+2. 将交接协调工作及续执行上下文汇合到 BSP；保留 EFI 镜像、栈、返回地址、参数、数据、DTB/ACPI/SMBIOS 和独立 RS 所需内存。
+3. 按规范派发退出事件，阻止新工作提交，冻结其余 EFI 线程和宿主进程；不得提前杀死仍需要执行退出回调的线程。
+4. 完成文件系统同步，停止设备工作、取消或排空 DMA，确认总线主控/队列已静止后撤销 DMA/IOMMU 映射。
+5. 停止调度和所有进程；调用者改为脱离进程生命周期的裸机续执行上下文，不释放其栈或仍活跃的 EFI 数据。
+6. 关闭非 BSP CPU（平台支持时 CPU_OFF，否则使用已验证的复位/停驻协议），保留供新系统再次启动 CPU 的能力。
+7. 在不再需要完成中断后屏蔽 IRQ/FIQ 等异常并关闭中断源和定时器；完成缓存清理、必要失效和屏障。
+8. 在物理寻址安全的跳板内关闭 Stage-1 MMU，撤销本内核拥有的 Stage-2 和 trap 设置，切换 SP/PC/异常向量及目标 EL。
+9. 返回 `EFI_SUCCESS` 到 EBS 调用者：通常为 EL1；若本系统拥有 EL2，则交还 EFI EL2，并正确退出 VHE 宿主寄存器布局。
+   Gunyah 环境保留外部 hypervisor，只交还 EL1，按所属 VM 的资源边界完成上述操作。
+
+不得直接把任意虚拟 SP/PC 当作物理地址。初始恒等映射之外的自建页表、地址别名和 hook 栈需要在准备阶段验证，
+不能安全转换时在清理前返回失败。中断禁用必须晚于仍依赖中断的 I/O 排空和 CPU 汇合。
+
+### 5.3 交接后的 Runtime Services 与 Set 限制
+
+移交独立的固件调用实现及数据，不保留对旧宿主调度器、文件系统和 syscall/HVC 的依赖。
+变量使用 EBS 时固定的快照提供 GetVariable/GetNextVariableName/QueryVariableInfo；GetTime 使用 RTC 时间快照加持续计数器。
+只读限制仅适用于 SetVariable、SetTime、SetWakeupTime 等变量/RTC 设置接口，具体 EFI 错误码按服务定义确定。
+RS 表本体仍可写；SetVirtualAddressMap、ConvertPointer、ResetSystem 及其他服务不被该策略禁用。
+其他服务仍须逐项实现独立后端；例如 capsule 无平台支持时按规范声明不支持，不能借“只读”统一拒绝或虚报成功。
+允许可写表 patch 不代表关闭 MMU 时仍有表页保护，也不代表独立 RS 可以访问旧宿主资源。
+EFI runtime 驱动及应用 RS hook 不能自动继续调用旧内核 stub，需界定跨交接保留和转换规则。
+
+### 5.4 虚拟机交接
+
+VM 后端保留宿主，使用所选 nVHE/VHE/Gunyah 引擎将续执行状态交给客户 vCPU，
+仅停止客户 EFI 的其他线程/AP，不停止宿主进程、物理 CPU 或无关设备。
+只发布客户机拥有的资源并生成对应 DTB/ACPI；客户 EL1 的权限由引擎隔离。
+EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编号应用已持有的物理地址。
+
+## 6. 四阶段验收
+
+### 第一阶段：Hello World
+
+- [ ] 默认及独立 Runtime、ARM64 PE 加载、共享地址空间、服务 stub、基础内存和文本控制台。
+- [x] EL0 下执行未修改的 EDK II HelloWorld，正确输出和退出（KVM 1/4 核，亦覆盖 shell 直接 execve）。
+- [ ] 重复运行、表项 hook/原 stub 调用、多 Runtime 隔离、故障退出及默认域重建。
+- [x] 按指定 BootServices/Loader 类型生成真实物理内存图，验证 Allocate/Free 来源记录和非法释放拒绝（KVM 1/4 核及 AAVMF）。
+- [x] 自动直接复制已有 FDT/SMBIOS 到配置表，无有效 SMBIOS 时生成基础表；副本恒等映射且不影响内核/其他域（KVM 直接启动及 AAVMF SMBIOS3 继承）。
+
+### 第二阶段：基础应用和 DXE
+
+- [ ] 设备协议、DevicePath、事件、变量、镜像链式加载、完整 DXE、线程扩展和 MP Services。
+- [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
+- [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
+- [ ] DXE 依赖分派、协议通知、绑定/解绑、并发分配、文件访问、回调重入与故障清理。
+- [ ] 独立 virt 核心与 Linux KVM UAPI，未加载 EFI 时完成最小 VMM 的 VM/vCPU/memslot/寄存器/MMIO/IRQ 往返测试。
+- [ ] 按协议覆盖矩阵扩展纯软件、设备、网络和 HII 能力，记录每组完整程度，不止验收固定启动器。
+
+### 第三阶段：kexec、EBS 和 Linux
+
+- [ ] 不创建 EFI Runtime，通过 Linux kexec_load/kexec_file_load/reboot ABI 直接启动 Linux 到 initramfs shell。
+- [ ] EFI 整机交接及 VM 交接分别到达 Linux shell；覆盖 EL0 和 VHE EL1。
+- [ ] 验证 EBS 重试、MMU 切换、内存图、SMP、启动盘、控制台、CPU/DMA 静止及交接前失败恢复。
+- [ ] 验证新系统的 RS 调用、虚拟地址切换；客户机退出后宿主继续工作。
+- [ ] EBS 返回点直接核对 CurrentEL、MMU、DAIF、CPU 数量、设备 DMA 静止状态及存活内存；覆盖 EL1 和 EL2 整机交接。
+- [ ] 分别验收 nVHE、VHE、Gunyah 的能力探测、客户启动、内存隔离、IRQ 和销毁；Gunyah 需要实际提供它的环境。
+- [ ] 验证任意 App/DXE 发起交接、多个 Runtime 同时竞争、AP 调用汇合 BSP，以及失败不破坏原环境。
+- [ ] 验证交接后变量/RTC 读取正常、修改请求被正确拒绝，不执行旧宿主 stub。
+- [ ] 分别验收下游私有和主线投稿 Gunyah ABI；DroidVM 伪非保护模式完成 shim、运行时 SHARE/accept、执行权限和失败回收测试。
+- [ ] KVM API 在无 EFI 的独立 VMM 中启动 ARM64 Linux；Gunyah 无法提供的能力不虚报。
+
+### 第四阶段：ACPI 和 Windows ARM64
+
+- [ ] DT→ACPI 通用生成器、ACPI Table 协议，生成 RSDP/XSDT、FADT、MADT、GTDT、DSDT/SSDT。
+- [ ] 按平台生成 SPCR、DBG2、MCFG、IORT、PPTT 等表，校验资源、IRQ、CPU 拓扑及 AML。
+- [ ] 驱动 ACPI 回调、对象库、AML builder、生成器及 EFI 发布分层；首批接入 PL011、PCIe 根桥、SMMU/ITS。
+- [ ] 测试提供者顺序无关、跨表 token 解析、多串口 Console 选择、重复节点、设备移除并发、事务失败及宿主/客户机资源隔离。
+- [ ] 先验证 Linux ACPI 启动，再固定 Windows ARM64 WinPE 镜像、存储驱动及 QEMU 设备配置。
+- [ ] 整机/VM 后端分别进入 WinPE 命令行，识别启动盘和基本输入输出；实机另行验收。
+
+## 7. 验证与交付规则
+
+暂定兼容基线 UEFI 2.10、PI 1.8，逐项维护必需能力和测试证据，不凭表项数量宣称完整兼容。
+Secure Boot、认证变量、TPM measured boot 尚未纳入已确认验收，不能虚假声明启用。
+
+自动化覆盖畸形 PE/TE/DevicePath、MapKey 竞争、跨域访问、表 patch、回调嵌套、热拔插、
+原始写盘仲裁、EL1 改页表、MMIO/DMA 越权、线程退出和资源泄漏。
+补充 KVM UAPI 布局/errno/capability、独立 Linux 客户机和 kexec 启动、两种 Gunyah ABI/伪非保护模式、
+物理页类型细分、FreePool/FreePages 来源/部分释放/竞态、FDT/SMBIOS 副本边界和宿主隔离测试。
+保持 LTO，最多八个编译任务；修改 C 文件和头文件分别通过真实目标/独立输入检查。
+QEMU 使用独立测试实例；实机使用现行授权流程。按功能拆分英文提交，不推送。
+每轮 agents 报告不提交；本文维护计划和验收状态，不堆叠运行日志。
+
+## 8. 复核发现的待明确细节
+
+以下内容尚未定案，不能由实现者静默选择。
+已确认的选择在各小节标明；后端能力和标准事实优先通过源码/手册调查解决，不重复要求用户选择已经确认的方案。
+
+### 8.1 EBS 决策已确定，仍需明确的 RS 和兼容性细节
+
+已确定在 kexec EBS 成功路径自动清理并返回 EL1/EL2，替代此前等待最终 OS 跳转的设计。
+RS 表仍可写，只限制变量/RTC Set；地址转换、ResetSystem 和其他函数不受该限制。
+不保留本内核的 EL2 监控层；Gunyah 的外部 hypervisor 保留，kexec 交还 EL1。
+默认域重建仅适用于宿主仍运行阶段。以上问题已经确认，不再作为待选择项。
+
+关闭 MMU并改变执行 EL 后直接返回加载器属于需要验证的执行环境变化，不得未经验证宣称与所有 UEFI 加载器兼容。
+需用未修改的 Linux EFI stub、GRUB、embloader 和 Windows 加载链验证 EBS 之后的地址、缓存和寄存器假设。
+动态 RS hook/驱动代码的完整可达对象图无法仅从函数指针推断，需明确是否保留、拒绝交接或以独立只读实现替换。
+
+### 8.2 多线程与 TPL/MP Services
+
+TPL 不是多核互斥锁。需确定通知回调是否集中在一个 BSP dispatcher、AP 允许哪些服务，
+以及扩展线程调用事件/驱动时如何维持 PI/UEFI 语义。建议集中分派通知并显式限制 AP 服务调用。
+EBS 需要定义同域其他镜像及线程的停止屏障，并阻止它们继续改变 MapKey；失败重试不能破坏域状态。
+
+### 8.3 默认域并发启动程序与 exec 语义
+
+多个从 shell 启动的 EFI 应用共享默认域后，stdin/stdout/stderr 不能同时直接覆盖同一份 ST。
+需选择域级固定 Console，或用按调用线程分派的控制台代理；建议域级 Console 加每镜像显式重定向代理。
+还需确定 exec/wait 的 PID、EFI_STATUS 到退出码转换和信号。
+整机交接权限已确认：任何 App/DXE（含默认域）都可发起，成功交接会停止其他域和全部宿主进程。
+该权限不取消 EBS 的 MapKey、ImageHandle、TPL 等标准检查；AP/扩展线程请求需要汇合 BSP 再执行。
+
+### 8.4 真实内存图与物理页池
+
+需确定每域内存配额、扩容和 AllocateAddress 可达范围，以及多 Runtime 并发时哪些区间进入保留状态。
+UEFI MapKey 必须覆盖每次对外物理描述变化；不能为避免宿主分配抖动而忽略真正改变描述的事件。
+通过一致性快照、查询不自变和 EBS 核对冻结解决稳定性，既不输出过期图，也不依赖长期锁住全机分配器。
+系统交接后旧内核 RAM 是保留还是可回收、何时回收，必须在交接内存图中明确，避免重复分配或永久浪费。
+
+### 8.5 文件系统身份与原始磁盘访问
+
+同一分区多个挂载点不能在同一 Handle 安装多个同 GUID SFS 实例，需要主 Handle 加子 Handle 的明确规则。
+还需定义 FAT 风格大小写/反斜杠、UTF-16、符号链接、挂载点边界、文件时间和卷标到 VFS 的转换。
+BlockIo ReadOnly 是整介质属性，父盘部分范围被挂载时，应选择保守整盘只读或提供清晰的逐范围写保护行为。
+
+### 8.6 DXE 硬件访问和系统表 patch
+
+完整 DXE 调度不代表自动兼容所有板级驱动。PCI/MMIO、DMA、固件私有协议、SMC 和中断需要显式支持。
+默认禁止 EFI 驱动与内核驱动同时控制同一设备；直通必须具备独占移交和 DMA 隔离/可证明静止条件。
+任意 EFI 代码并发写表项不受内核锁保护；需规定 patch 时由程序自行停线程或使用扩展同步接口。
+BS/RS hook 包装器、runtime 驱动函数和数据在 SetVirtualAddressMap 后的可达性需要专门测试。
+
+### 8.7 标准范围及验收环境
+
+需锁定 Windows ARM64 版本、WinPE 镜像来源及存储/输入驱动，确认启动策略是否要求 Secure Boot/TPM。
+不能因 ACPI 校验通过就保证 Windows 能启动。列出必需与可选协议，未实现能力按标准返回错误。
+已确认 kexec 提供独立 Linux 启动及 Linux kexec_load/kexec_file_load/reboot ABI，不再作为待选择项。
+当前 run.sh 的既有 LTO/并行参数与用户约束存在冲突，执行验证前应核对并解决，不可重复运行冲突命令。
+
+### 8.8 ACPI 内容覆盖和电源管理
+
+DynamicTablesPkg 验证了对象库/生成器分离及 IORT token 解析的可复用性，但不能从 DT 机械推导所有 Windows ACPI 语义。
+已确认允许不依赖成功 probe 的独立描述提供者。提供者从 DT/平台资源描述收集信息，不为生成 ACPI 强制 probe 或访问硬件。
+绑定驱动和独立提供者对同一设备共用稳定身份；显式驱动描述优先，独立提供者补齐缺失内容，冲突不得静默覆盖。
+未绑定不等于设备不可用，也不能仅因本内核 probe 失败就向新 OS 禁用该设备；按真实资源和移交能力决定可见状态。
+确实不能安全移交时隐藏或输出禁用状态，启动关键设备缺失时拒绝交接。
+物理机表不能只枚举“当前运行的驱动”；客户机表只描述实际虚拟或直通的设备。
+
+需要平台提供合法 `_HID`/`_CID`、电源/时钟/复位关系、PCI `_OSC`/`_PRT`、DMA 一致性及中断路由。
+平台策略补充共享电源域和 firmware mailbox 等依赖，不能把所有控制方法都塞进 ACPI 核心或 UART/PCI 驱动。
+DSDT/SSDT 的设备方法不能依赖已退出宿主的服务；移交后仍需工作的 PSCI/SCMI/固件通道必须真实存在。
+最终 ACPI 描述的是新系统可再次启动的 CPU 拓扑，不是 EBS 时暂时只剩 BSP 活跃的状态。
+
+### 8.9 EFI ABI、映射保护和服务指针存续
+
+EL1 服务请求在三种引擎上都必须有明确往返通道；特别是 Gunyah 不能先假设具备 Linux KVM ioctl 或任意 HVC 截获接口。
+共享请求参数需快照和长度校验，防止另一 EFI 线程在校验后修改参数；协议函数/回调不得携带宿主指针。
+写入代码页、动态 patch 和指令缓存同步需要独立契约；可写 BS/RS/ST 不代表所有页默认 RWX。
+
+除 RS 表项外，EFI 可在 EBS 前缓存原函数指针；只替换 RS 表无法保证旧指针交接后仍有效。
+建议默认 stub 使用稳定、可保留的地址及阶段分派，EBS 后转入独立实现；明确 hook/运行时驱动所引用数据的保留规则。
+SetVirtualAddressMap 通知须正确处理 runtime 驱动与函数指针转换，不能因禁用 RTC/变量 Set 而省略。
+配置表复制方式已确认采用直接复制，取消 CoW 候选；普通 ELF/virt 内存可按各自框架需要使用 CoW，不能将其自动套用到 EFI 恒等映射页。
+
+### 8.10 交接后的 RTC 读取与异常处理
+
+现有 RTC 操作以 device 指针和驱动回调为中心，可能依赖 I2C/SPMI、锁、IRQ 和调度器，不能直接复制为独立 RS。
+已确认 GetTime 使用 EBS 时 RTC 快照加持续计数器，例如 CNTVCT。
+保存时间基准、对应计数器值、频率和有效位宽，以整数运算换算秒/纳秒，处理回绕、溢出和 EFI 日历边界。
+时间基准和计数器应成对采样；GetTime 不得输出冻结在 EBS 时刻的时间，也不触发旧内核设备 I/O。
+独立计数器读取后端由执行引擎/平台提供：验证 EL1/EL2 访问权限，以及 CNTVOFF 在 VHE 退出或 Gunyah 交接前后的连续性。
+在时钟域转换后重新锚定或补偿偏移，不能直接相减不属于同一计数域的两个采样。
+测试覆盖跨 CPU、EBS、虚拟地址切换、日历进位和计数器回绕；跨 suspend 准确性只在平台证明计数持续时声明。
+如无有效 RTC 基准或计数器不可用，按标准返回错误并报告能力，不伪造日期或误报精度。
+ResetSystem 也需独立 PSCI/平台复位后端；Gunyah 只操作所属 VM，不复位其他 VM 或外部 hypervisor。
+
+进入 EL1/EL2 裸机续执行后，异常向量和故障归属需要明确：旧宿主向量不能悬空，
+独立交接向量提供最小诊断/复位直到新系统安装自己的向量，不能再走默认 Runtime 重建。
+
+## 9. 第一轮实现准备
+
+### 9.1 框架边界
+
+以原生 ARM64 EL0 的 Hello World 闭环作为首轮验收；当前没有完成 EFI 执行/隔离能力的引擎时，自动模式合法选择 EL0。
+以后引擎真正可用时默认选择 EL1，显式指定不支持的 EL1 必须拒绝。
+EL0 首轮完成不代表已经完成 nVHE/VHE/Gunyah、完整 DXE、EBS 或 ACPI。
+
+Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称，并分离以下接口：
+
+- 执行加载：镜像格式探测、装载、入口寄存器和退出处理；共同 exec 路径保留现有 ELF 行为。
+- Runtime：共享地址空间、物理页归属、每线程栈、表实例、句柄和生命周期；当前 Runtime 从任务取得，不用全局 current context。
+- 服务桥：入口参数和返回值规范、stub、服务分派、对象验证；各执行后端接入共同服务实现。
+- 设备协议：通过协议提供者绑定 VFS/tty/块设备/input/display；EFI 核心不包含设备驱动的实现细节。
+- 虚拟化：引擎提供执行、资源映射和退出通信，不承担 EFI 服务语义。
+- virt 公共 API/KVM UAPI、Gunyah ABI 适配和 EFI 侧传输分别分层；通用 virt 能力可独立加载、运行非 EFI 客户机。
+- 交接与 ACPI：独立核心及适配器，后续由 EFI 调用 kexec、由驱动提供描述，保持单向依赖。
+- 配置表：公共 firmware table 提供者收集源，EFI 层直接复制 FDT/SMBIOS 并实例化配置条目，不使用 CoW。
+
+### 9.2 实施顺序
+
+1. 核对 EFI/PE ABI 和原生 exec 路径，补齐共同格式分派及加载结果接口；旧 ELF 启动和 execve 行为作为回归基线。
+   已接入进程启动/execve，增加入口参数与返回地址字段、加载器失败回收；PE32+ 解析、节装载和 DIR64 重定位已通过 KVM 测试。
+   `utils/run-efi-tests.sh` 自动验证 1/4 核基础测试（每次 exec 33 项、PE 27 项）和 4 核用户空间回归（923 项）；均零失败。
+   当前 PE 核心尚未注册成可执行 EFI handler，需要先完成 Runtime、恒等映射和服务桥；以上结果不等于 HelloWorld 已验收。
+2. 建立多 Runtime 注册、默认域 initcall、共享 mm、物理页持有及销毁/重建状态机；镜像和线程保存所属域引用。
+   已实现域注册、默认域 initcall、引用和代次、共享 mm、销毁及下次获取时重建默认域；实际 EFI 镜像/线程绑定和整域故障终止尚未接入。
+3. 实现受控恒等映射分配、精确物理类型和 Allocate/Free 来源记录。EFI 页固定持有其真实物理 backing，不经 COW、换出或迁移改变 PA。
+   已实现独立 MM pinned backing、域专属物理池、Any/Max/Address 选择、Pages/Pool/内核对象来源隔离及部分释放。
+   默认池为 4 MiB，可通过创建参数调整；当前 Pool 每次按页分配。已实现全机物理用途分类与全局 MapKey，EBS 验证/冻结屏障及物理池扩展仍待实现。
+   MM 按实际 ARM64 页表记录用户/特权执行别名，覆盖 CoW、共享、PROT_NONE、保护变更和释放。EFI 显式分配类型覆盖一般用途推导。
+   GetMemoryMap 不在查询时分配 scratch，输出排序且不重叠的真实物理描述符（stride 48/version 1）；仅当前域实际可分配的池标为 ConventionalMemory。
+   宿主分配/页表变化及其他域分配均更新 MapKey；通过嵌套 writer/version 的一致性检查拒绝混合快照。繁忙时重试失败返回资源错误，未实现 EBS 冻结。
+   KVM 1/4 核通过 exec 33、PE 27、pinned 23、domain 67 项检查；4 核 MM 回归 335 项、用户空间回归 923 项，均零失败。
+4. 实现 ARM64 PE32+ 校验、装载和重定位；入口设置 `x0=ImageHandle`、`x1=SystemTable`，使用独立 EFI 栈及返回 trampoline。
+   已注册原生 EFI App exec handler，使用域共享 mm、逐页权限及 Code/Data 分类、独立 64 KiB 物理栈和 64 位状态返回 stub。
+   EDK II 可生成未标记 RELOCS_STRIPPED 且无重定位目录的位置无关镜像，已修正相应校验并通过 HelloWorld 验证。
+5. 创建可写 BS/RS/ST 与只执行 stub，接通服务入口、页/池分配及严格来源释放、CRC32、LoadedImage、基础协议查询和文本输出。
+   所有表项具有合法 stub，首轮尚未实现的服务按其签名和规范返回结果，不填空指针或伪报成功。
+   发布每 Runtime 直接复制的 FDT/SMBIOS 配置表，无有效 SMBIOS 时生成基础表；复制与表发布通过独立提供者接口完成。
+6. 接通镜像返回、故障终止和默认域重建，增加最小 `efi` 管理命令并实现 shell 直接运行 EFI 文件。
+   已通过通用 exec binding 接通任务退出/syscall/fault；正常返回回收镜像和栈，故障终止同域活跃镜像并重建默认代次。
+   BS/RS/ST 可写且具有合法 SVC stubs，基础分配、CRC、文本输出、LoadedImage 查询及表 patch 已通过原生 EFI 测试；未完成服务返回 EFI_UNSUPPORTED。
+   KVM 1/4 核基础矩阵各 301 项通过（含物理记账 30、全机内存图 31），MM 335 项/用户空间 924 项通过。管理命令及完整协议尚待完成。
+   内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
+   独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。
+   已在宿主页分配器启动前保留固件配置数组和 SMBIOS 来源区间；AAVMF KVM 启动已验证真实 SMBIOS3 继承及 HelloWorld。
+   InstallConfigurationTable 的 GUID 唯一性、替换/删除及 ST CRC 更新已接入。Provider 33 项、域副本隔离 19 项通过；这不代替完整物理内存图或 EBS 验收。
+7. 完成测试代码后统一构建与运行首轮验收，依据问题补修，再按功能拆分英文源码/测试提交；不提交 agents 报告。
+
+### 9.3 首轮通过条件
+
+- 未修改的 ARM64 EDK II HelloWorld 正常执行，EFI_STATUS 可被管理命令完整查询，正常成功退出不杀死 Runtime。
+- `.efi` 直接执行确实走格式探测；同架构 ELF 和 Linux syscall ABI 保持可用。
+- 同域镜像可访问其共同表和资源，不同域的映射和句柄相互隔离；独立栈不重叠。
+- BS/RS/ST 可 patch，保存的原 stub 可再次调用；服务参数含 EFI_STATUS 高位及栈参数时不截断。
+- 畸形 PE、越界指针和非法访问产生确定性失败，宿主继续运行；默认域重建使用新代次。
+- 重复执行和销毁没有物理页、mm、句柄或线程引用泄漏；编译保留 LTO，输出目录和并行度遵守当前约束。
+- 内核/用户 Code/Data 分类真实；标准释放 API 不能回收镜像、表、栈、Pool 的内部 page backing 或其他 Runtime 的分配。
+- FDT/SMBIOS 副本的指针/内部地址、校验和和 memory type 正确，运行时修改不影响宿主；没有 SMBIOS 的平台自动提供基础表。
+
+第一阶段不依赖第四阶段的 Windows 镜像或完整 ACPI 内容。第 8 节剩余事项按所属阶段解决，
+遇到影响行为或验收的关键选择时记录证据并确认，不阻止已确定的基础实现。
