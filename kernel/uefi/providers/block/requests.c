@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"block-private.h"
+
+void efi_block_request_put(efi_block_request*request){
+	if(!request||__atomic_sub_fetch(&request->refs,1,__ATOMIC_ACQ_REL))return;
+	if(request->event)efi_event_release(request->domain,request->event);
+	if(request->disk)blk_disk_put(request->disk);
+	free(request);
+}
+
+static void finish_request(efi_block_state*state,efi_block_request*request,efi_status status){
+	spinlock_lock(&state->queue_lock);
+	if(__atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE)||state->stopping)status=EFI_ABORTED;
+	request->state=EFI_MEDIA_COMPLETING;
+	spinlock_unlock(&state->queue_lock);
+	if(request->token){
+		uintn_t address=request->token+offsetof(efi_block_io2_token,status);
+		if(mm_copy_to_user(request->domain->mm,address,&status,sizeof(status)))status=EFI_INVALID_PARAMETER;
+	}
+	if(request->event){
+		(void)efi_event_signal_pin(request->domain,request->event);
+		efi_event_release(request->domain,request->event);
+		request->event=NULL;
+	}
+	blk_disk_put(request->disk);
+	request->disk=NULL;
+	spinlock_lock(&state->queue_lock);
+	list_obj_strip(&state->requests,&request->node);
+	state->request_count--;
+	request->status=status;
+	request->state=EFI_MEDIA_DONE;
+	complete(&request->done);
+	wait_queue_wake_all(&state->changed);
+	spinlock_unlock(&state->queue_lock);
+}
+
+static int request_worker(void*data){
+	efi_block_state*state=data;
+	efi_domain*domain=state->domain;
+	for(;;){
+		spinlock_lock(&state->queue_lock);
+		list*node=list_first(state->queue);
+		if(!node){
+			state->worker_present=false;
+			wait_queue_wake_all(&state->changed);
+			spinlock_unlock(&state->queue_lock);
+			/* No state access after publishing idle: destruction can now proceed. */
+			efi_domain_unref(domain);
+			return 0;
+		}
+		efi_block_request*request=container_of(node,efi_block_request,queue_node);
+		list_obj_strip(&state->queue,&request->queue_node);
+		request->state=EFI_MEDIA_RUNNING;
+		spinlock_unlock(&state->queue_lock);
+		efi_status status=efi_block_transfer(request);
+		finish_request(state,request,status);
+		efi_block_request_put(request);
+	}
+}
+
+efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool asynchronous){
+	task*worker=NULL;
+	completion_init(&request->done,"efi-media-request");
+	spinlock_lock(&state->queue_lock);
+	bool start=!state->worker_present;
+	if(state->stopping||state->request_count>=EFI_BLOCK_REQUEST_LIMIT){
+		spinlock_unlock(&state->queue_lock);
+		return state->stopping?EFI_ABORTED:EFI_OUT_OF_RESOURCES;
+	}
+	if(request->token)for(list*l=list_first(state->requests);l;l=list_next(l)){
+		container_val(pending,l,efi_block_request,node);
+		if(pending->token==request->token){
+			spinlock_unlock(&state->queue_lock);
+			return EFI_INVALID_PARAMETER;
+		}
+	}
+	if(!start){
+		__atomic_add_fetch(&request->refs,1,__ATOMIC_RELAXED);
+		list_obj_add(&state->requests,&request->node);
+		list_obj_add(&state->queue,&request->queue_node);
+		state->request_count++;
+	}
+	spinlock_unlock(&state->queue_lock);
+	if(start){
+		efi_domain_ref(state->domain);
+		worker=task_create_kernel("efi-media",request_worker,state);
+		if(!worker){
+			efi_domain_unref(state->domain);
+			return EFI_OUT_OF_RESOURCES;
+		}
+		(void)task_set_oom_score_adj(worker,OOM_SCORE_ADJ_MIN);
+	}
+	if(start){
+		__atomic_add_fetch(&request->refs,1,__ATOMIC_RELAXED);
+		spinlock_lock(&state->queue_lock);
+		list_obj_add(&state->requests,&request->node);
+		list_obj_add(&state->queue,&request->queue_node);
+		state->request_count++;
+		state->worker_present=true;
+		spinlock_unlock(&state->queue_lock);
+	}
+	if(start&&task_start(worker)){
+		spinlock_lock(&state->queue_lock);
+		list_obj_strip(&state->requests,&request->node);
+		list_obj_strip(&state->queue,&request->queue_node);
+		state->request_count--;
+		state->worker_present=false;
+		wait_queue_wake_all(&state->changed);
+		spinlock_unlock(&state->queue_lock);
+		task_free(worker);
+		efi_block_request_put(request);
+		efi_domain_unref(state->domain);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	if(asynchronous)return EFI_SUCCESS;
+	while(wait_for_completion(&request->done))task_yield();
+	return request->status;
+}
+
+static bool matches(const efi_block_request*request,const efi_block_device*device,bool whole){
+	if(!device)return true;
+	return whole?request->device->root_id==device->root_id:request->device==device;
+}
+
+void efi_block_cancel(efi_block_state*state,const efi_block_device*device,bool whole){
+	spinlock_lock(&state->queue_lock);
+	for(list*l=list_first(state->requests);l;l=list_next(l)){
+		container_val(request,l,efi_block_request,node);
+		if(matches(request,device,whole)&&request->state<EFI_MEDIA_COMPLETING)
+			__atomic_store_n(&request->cancelled,true,__ATOMIC_RELEASE);
+	}
+	for(;;){
+		bool pending=false;
+		for(list*l=list_first(state->requests);l;l=list_next(l)){
+			container_val(request,l,efi_block_request,node);
+			if(matches(request,device,whole))pending=true;
+		}
+		if(!pending)break;
+		if(wait_queue_wait_guarded(&state->changed,&state->queue_lock)){
+			spinlock_unlock(&state->queue_lock);
+			task_yield();
+			spinlock_lock(&state->queue_lock);
+		}
+	}
+	spinlock_unlock(&state->queue_lock);
+}
+
+void efi_block_quiesce(efi_domain*domain,void*data){
+	(void)domain;
+	efi_block_state*state=data;
+	spinlock_lock(&state->queue_lock);
+	state->stopping=true;
+	spinlock_unlock(&state->queue_lock);
+	efi_block_cancel(state,NULL,true);
+	spinlock_lock(&state->queue_lock);
+	while(state->worker_present){
+		if(wait_queue_wait_guarded(&state->changed,&state->queue_lock)){
+			spinlock_unlock(&state->queue_lock);
+			task_yield();
+			spinlock_lock(&state->queue_lock);
+		}
+	}
+	spinlock_unlock(&state->queue_lock);
+}

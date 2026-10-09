@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"block-private.h"
+
+efi_status efi_block_errno(int error){
+	switch(error){
+		case 0:return EFI_SUCCESS;
+		case ENOMEM:case ENOSPC:case EAGAIN:return EFI_OUT_OF_RESOURCES;
+		case EROFS:case EBUSY:return EFI_WRITE_PROTECTED;
+		case ENODEV:case ENOMEDIUM:return EFI_NO_MEDIA;
+		case ESTALE:return EFI_MEDIA_CHANGED;
+		case ECANCELED:return EFI_ABORTED;
+		case EINVAL:case EFAULT:case EOVERFLOW:case ERANGE:return EFI_INVALID_PARAMETER;
+		case ENOTSUP:return EFI_UNSUPPORTED;
+		default:return EFI_DEVICE_ERROR;
+	}
+}
+
+static bool request_cancelled(efi_block_request*request){
+	return __atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE)||!efi_event_live(request->domain);
+}
+
+efi_status efi_block_transfer(efi_block_request*request){
+	gendisk*disk=request->disk;
+	blk_disk_record record;
+	if(request_cancelled(request))return EFI_ABORTED;
+	int r=blk_disk_record_get(disk,&record);
+	if(r)return efi_block_errno(r);
+	if(!record.media_present)return EFI_NO_MEDIA;
+	if(record.generation!=request->generation)return EFI_MEDIA_CHANGED;
+	if(request->action==EFI_MEDIA_RESET)return efi_block_errno(blk_reset(disk,request->extended));
+	if(request->action==EFI_MEDIA_FLUSH)return efi_block_errno(blk_flush(disk));
+	if(!request->size)return EFI_SUCCESS;
+	bool write=request->action==EFI_MEDIA_WRITE;
+	if(write&&(r=blk_raw_write_begin(disk,request)))return efi_block_errno(r);
+	void*bounce=memalign(MAX(request->io_align,sizeof(uintn_t)),request->block_size);
+	if(!bounce){
+		r=ENOMEM;
+		goto done;
+	}
+	size_t completed=0;
+	while(completed<request->size){
+		if(request_cancelled(request)){
+			r=ECANCELED;
+			break;
+		}
+		if(!blk_disk_media_present(disk)){
+			r=ENOMEDIUM;
+			break;
+		}
+		if(blk_disk_media_generation(disk)!=request->generation){
+			r=ESTALE;
+			break;
+		}
+		uint64_t at=request->offset+completed;
+		size_t inside=at%request->block_size;
+		size_t length=MIN(request->size-completed,(size_t)request->block_size-inside);
+		sector_t sector=(at-inside)/BLOCK_SECTOR_SIZE;
+		if(!write||inside||length<request->block_size){
+			r=blk_read(disk,sector,bounce,request->block_size);
+			if(r)break;
+		}
+		if(write){
+			r=mm_copy_from_user(request->domain->mm,(uint8_t*)bounce+inside,request->buffer+completed,length);
+			if(!r&&request_cancelled(request))r=ECANCELED;
+			if(!r)r=blk_write(disk,sector,bounce,request->block_size);
+		}else r=mm_copy_to_user(request->domain->mm,request->buffer+completed,(uint8_t*)bounce+inside,length);
+		if(r)break;
+		if(blk_disk_media_generation(disk)!=request->generation){
+			r=ESTALE;
+			break;
+		}
+		completed+=length;
+	}
+	free(bounce);
+done:
+	if(write)blk_raw_write_end(disk,request);
+	return efi_block_errno(r);
+}
