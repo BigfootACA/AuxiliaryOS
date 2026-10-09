@@ -62,14 +62,10 @@ efi_status efi_service_image_load(efi_execution*image,const uint64_t*args){
 	int r=pe_image_parse(&reader,&pe);
 	if(!r)r=efi_image_materialize(domain,&reader,&pe,args[1],&record);
 	if(!r){
-		efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->metadata);
-		loaded->device_handle=(efi_handle)device;
+		record->device=device;
+		record->path_prefix=matched;
 	}
 	if(!r)r=efi_image_publish(record,path,path_size,NULL,0);
-	if(!r&&matched){
-		efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->metadata);
-		loaded->file_path=(void*)(record->details+matched);
-	}
 	if(r){
 		status=r==ENOMEM?EFI_OUT_OF_RESOURCES:r==ENOTSUP?EFI_UNSUPPORTED:EFI_LOAD_ERROR;
 		goto done;

@@ -11,6 +11,8 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
+struct file;
+
 typedef struct efi_provider_ops{
 	efi_provider_type type;
 	int(*create)(efi_domain*domain,void**state);
@@ -20,6 +22,7 @@ typedef struct efi_provider_ops{
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 	);
+	efi_status(*file_path)(efi_domain*domain,void*state,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 }efi_provider_ops;
 
 #define REGISTER_EFI_PROVIDER(_provider) INITDATA(efi_provider_##_provider,INITDATA_EFI_PROVIDER,&(_provider))
@@ -33,5 +36,6 @@ extern void*efi_provider_state(efi_domain*domain,efi_provider_type type);
 extern efi_status efi_provider_image_source(
 	efi_domain*domain,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 );
+extern efi_status efi_provider_file_path(efi_domain*domain,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 
 #endif

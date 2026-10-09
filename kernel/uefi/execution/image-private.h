@@ -27,6 +27,8 @@ typedef struct efi_image_record{
 	efi_image_state state;
 	pe_subsystem subsystem;
 	uintn_t parent;
+	uintn_t device;
+	size_t path_prefix;
 	uintn_t allocation;
 	size_t pages;
 	uintn_t base;

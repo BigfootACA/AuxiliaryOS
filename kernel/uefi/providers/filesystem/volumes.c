@@ -154,6 +154,7 @@ static const efi_provider_ops filesystem_provider={
 	.destroy=destroy_filesystem,
 	.invoke=efi_file_invoke,
 	.image_source=efi_filesystem_image_source,
+	.file_path=efi_filesystem_file_path,
 };
 
 REGISTER_EFI_PROVIDER(filesystem_provider);

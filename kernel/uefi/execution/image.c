@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"../providers/provider-private.h"
 
 static int probe(file*f){
 	uint8_t magic[2];
@@ -61,7 +62,10 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	char16*options=NULL;
 	size_t path_size=0,options_size=0;
 	if(!file_get_path(loader->file,image_path,sizeof(image_path)))return ENAMETOOLONG;
-	if((r=efi_path_file(image_path,record->base,pe->size,&path,&path_size)))return r;
+	efi_status origin=efi_provider_file_path(image->domain,loader->file,&path,&path_size,&record->device,&record->path_prefix);
+	if(origin==EFI_NOT_FOUND)r=efi_path_file(image_path,record->base,pe->size,&path,&path_size);
+	else r=origin==EFI_SUCCESS?0:origin==EFI_OUT_OF_RESOURCES?ENOMEM:EINVAL;
+	if(r)return r;
 	r=efi_load_options(request->argv,&options,&options_size);
 	if(!r)r=efi_image_publish(record,path,path_size,options,options_size);
 	free(path),free(options);

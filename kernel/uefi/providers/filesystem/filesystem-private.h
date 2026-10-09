@@ -86,6 +86,7 @@ extern efi_status efi_file_invoke(efi_domain*domain,void*state,unsigned method,c
 extern efi_status efi_filesystem_image_source(
 	efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 );
+extern efi_status efi_filesystem_file_path(efi_domain*domain,void*state,file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 
 static inline uintn_t efi_file_stub(const efi_file_state*state,efi_file_method method){
 	return state->stubs+(uintn_t)method*EFI_PROVIDER_STUB_SIZE;

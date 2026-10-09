@@ -68,6 +68,7 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 	efi_domain*domain=record->domain;
 	efi_loaded_image_protocol*loaded=(void*)mm_phys_to_virt(record->metadata);
 	if(path_size>EFI_PATH_MAX_BYTES||options_size>UINT32_MAX||options_size>EFI_PATH_MAX_BYTES)return E2BIG;
+	if(record->path_prefix>path_size)return EINVAL;
 	if((path_size&&!path)||(options_size&&!options))return EINVAL;
 	size_t options_offset=round_up(path_size,sizeof(char16));
 	record->detail_pages=round_up(options_offset+options_size,PAGE_SIZE)/PAGE_SIZE;
@@ -77,8 +78,9 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 	}
 	if(path_size){
 		memcpy((void*)mm_phys_to_virt(record->details),path,path_size);
-		loaded->file_path=(void*)record->details;
+		loaded->file_path=(void*)(record->details+record->path_prefix);
 	}
+	loaded->device_handle=(efi_handle)record->device;
 	if(options_size){
 		memcpy((void*)mm_phys_to_virt(record->details+options_offset),options,options_size);
 		loaded->load_options=(void*)(record->details+options_offset);

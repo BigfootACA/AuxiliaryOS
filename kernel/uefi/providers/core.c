@@ -112,6 +112,19 @@ efi_status efi_provider_image_source(
 	return status;
 }
 
+efi_status efi_provider_file_path(efi_domain*domain,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched){
+	efi_status status=EFI_NOT_FOUND;
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	for(list*l=list_first(domain->providers);l;l=list_next(l)){
+		container_val(instance,l,efi_provider_instance,node);
+		if(!instance->ops->file_path)continue;
+		status=instance->ops->file_path(domain,instance->state,f,path,size,device,matched);
+		if(status!=EFI_NOT_FOUND)break;
+	}
+	mutex_unlock(&domain->provider_lock);
+	return status;
+}
+
 efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address){
 	if(type>=EFI_PROVIDER_COUNT||!methods||methods>PAGE_SIZE/EFI_PROVIDER_STUB_SIZE)return EFI_INVALID_PARAMETER;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_code,1,VM_READ|VM_EXEC,address);

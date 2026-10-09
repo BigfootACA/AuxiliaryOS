@@ -4,6 +4,54 @@
 
 #define EFI_FILESYSTEM_IMAGE_LIMIT (64U*1024U*1024U)
 
+efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**path,size_t*size,uintn_t*device,size_t*matched){
+	efi_file_state*state=data;
+	if(!f->fs||f->fs->anonymous)return EFI_NOT_FOUND;
+	efi_file_volume*volume=NULL;
+	for(list*l=list_first(state->volumes);l;l=list_next(l)){
+		container_val(candidate,l,efi_file_volume,node);
+		if(candidate->present&&candidate->mount_id==f->fs->mount_id)volume=candidate;
+	}
+	if(!volume)return EFI_NOT_FOUND;
+	char name[FILE_PATH_MAX];
+	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
+	size_t skip=!strcmp(volume->target,"/")?0:strlen(volume->target);
+	if(strncmp(name,volume->target,skip)||(skip&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
+	size_t units=0;
+	int r=efi_utf8_to_utf16(name+skip,NULL,0,&units);
+	if(r)return efi_file_errno(r);
+	uintn_t interface=0;
+	efi_status status=efi_protocol_lookup(domain,volume->handle,&gEfiDevicePathProtocolGuid,&interface);
+	if(status!=EFI_SUCCESS)return status;
+	void*prefix=NULL;
+	size_t prefix_size=0;
+	status=efi_protocol_read_path(domain,interface,&prefix,&prefix_size);
+	if(status!=EFI_SUCCESS)return status;
+	size_t offset=prefix_size-sizeof(efi_device_path_protocol);
+	size_t node_size=sizeof(efi_device_path_protocol)+(units+1)*sizeof(char16);
+	size_t total=offset+node_size+sizeof(efi_device_path_protocol);
+	uint8_t*bytes=zalloc(total);
+	if(!bytes){
+		free(prefix);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	memcpy(bytes,prefix,offset);
+	free(prefix);
+	efi_device_path_protocol*node=(void*)(bytes+offset);
+	*node=(efi_device_path_protocol){MEDIA_DEVICE_PATH,MEDIA_FILEPATH_DP,node_size};
+	char16*filename=(void*)(node+1);
+	r=efi_utf8_to_utf16(name+skip,filename,units+1,&units);
+	if(r){
+		free(bytes);
+		return efi_file_errno(r);
+	}
+	for(size_t i=0;i<units;i++)if(filename[i]=='/')filename[i]='\\';
+	efi_device_path_protocol*end=(void*)(bytes+offset+node_size);
+	*end=(efi_device_path_protocol){DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(*end)};
+	*path=bytes,*size=total,*device=volume->handle,*matched=offset;
+	return EFI_SUCCESS;
+}
+
 static int path_name(const void*path,size_t size,size_t offset,char*name){
 	size_t used=0;
 	while(offset<size){
