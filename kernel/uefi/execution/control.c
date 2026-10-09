@@ -20,6 +20,34 @@ static efi_domain*request_domain(uint64_t id,uint64_t generation){
 	return domain;
 }
 
+static aux_efi_domain_state control_state(efi_domain_state state){
+	switch(state){
+		case EFI_DOMAIN_LIVE:return AUX_EFI_DOMAIN_LIVE;
+		case EFI_DOMAIN_DYING:return AUX_EFI_DOMAIN_DYING;
+		case EFI_DOMAIN_DEAD:return AUX_EFI_DOMAIN_DEAD;
+		default:return AUX_EFI_DOMAIN_UNKNOWN;
+	}
+}
+
+static aux_efi_execution_level control_execution(efi_execution_level execution){
+	switch(execution){
+		case EFI_EXECUTION_AUTO:return AUX_EFI_EXECUTION_AUTO;
+		case EFI_EXECUTION_EL0:return AUX_EFI_EXECUTION_EL0;
+		case EFI_EXECUTION_EL1:return AUX_EFI_EXECUTION_EL1;
+		default:return AUX_EFI_EXECUTION_UNKNOWN;
+	}
+}
+
+static int request_execution(uint32_t value,efi_execution_level*execution){
+	switch((aux_efi_execution_level)value){
+		case AUX_EFI_EXECUTION_AUTO:*execution=EFI_EXECUTION_AUTO;break;
+		case AUX_EFI_EXECUTION_EL0:*execution=EFI_EXECUTION_EL0;break;
+		case AUX_EFI_EXECUTION_EL1:*execution=EFI_EXECUTION_EL1;break;
+		default:return EINVAL;
+	}
+	return 0;
+}
+
 static void domain_info(efi_domain*domain,aux_efi_domain_info*output){
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
@@ -30,8 +58,8 @@ static void domain_info(efi_domain*domain,aux_efi_domain_info*output){
 		.pages=info.pages,
 		.free_pages=info.free_pages,
 		.memory_generation=info.memory_generation,
-		.state=info.state,
-		.execution=info.execution,
+		.state=control_state(info.state),
+		.execution=control_execution(info.execution),
 	};
 }
 
@@ -42,7 +70,9 @@ static int domain_request(mm_struct*mm,uint64_t command,uintn_t address){
 	if(mm_copy_from_user(mm,&request,address,sizeof(request)))return EFAULT;
 	if(request.version!=AUX_EFI_CONTROL_VERSION||request.reserved)return EINVAL;
 	if(command==AUX_EFI_CREATE){
-		domain=efi_domain_create(request.reserve_order,request.execution);
+		efi_execution_level execution;
+		if((r=request_execution(request.execution,&execution)))return r;
+		domain=efi_domain_create(request.reserve_order,execution);
 		if(!domain)return errno?:ENOMEM;
 	}else{
 		domain=request_domain(request.id,request.generation);

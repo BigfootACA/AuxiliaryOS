@@ -38,12 +38,29 @@ static bool number(const char*text,uint64_t*value){
 	return true;
 }
 
+static const char*state_name(aux_efi_domain_state state){
+	switch(state){
+		case AUX_EFI_DOMAIN_LIVE:return "live";
+		case AUX_EFI_DOMAIN_DYING:return "dying";
+		case AUX_EFI_DOMAIN_DEAD:return "dead";
+		default:return "unknown";
+	}
+}
+
+static const char*execution_name(aux_efi_execution_level execution){
+	switch(execution){
+		case AUX_EFI_EXECUTION_AUTO:return "auto";
+		case AUX_EFI_EXECUTION_EL0:return "el0";
+		case AUX_EFI_EXECUTION_EL1:return "el1";
+		default:return "unknown";
+	}
+}
+
 static void print_info(const aux_efi_domain_info*info){
-	const char*state=info->state==0?"live":info->state==1?"dying":"dead";
 	printf(
 		"%llu generation=%llu execution=%s state=%s pages=%llu free=%llu physical=0x%llx\n",
 		(unsigned long long)info->id,(unsigned long long)info->generation,
-		info->execution==2?"el1":"el0",state,(unsigned long long)info->pages,
+		execution_name((aux_efi_execution_level)info->execution),state_name((aux_efi_domain_state)info->state),(unsigned long long)info->pages,
 		(unsigned long long)info->free_pages,(unsigned long long)info->physical_start
 	);
 }
@@ -90,9 +107,9 @@ static int create(int fd,int argc,char**argv){
 			request.reserve_order=0;
 			while((1ULL<<request.reserve_order)<pages)request.reserve_order++;
 		}else if(option=='e'){
-			if(!strcmp(optarg,"auto"))request.execution=0;
-			else if(!strcmp(optarg,"el0"))request.execution=1;
-			else if(!strcmp(optarg,"el1"))request.execution=2;
+			if(!strcmp(optarg,"auto"))request.execution=AUX_EFI_EXECUTION_AUTO;
+			else if(!strcmp(optarg,"el0"))request.execution=AUX_EFI_EXECUTION_EL0;
+			else if(!strcmp(optarg,"el1"))request.execution=AUX_EFI_EXECUTION_EL1;
 			else{
 				errno=EINVAL;
 				return -1;

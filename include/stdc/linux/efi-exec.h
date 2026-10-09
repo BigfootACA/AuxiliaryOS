@@ -11,6 +11,20 @@
 #define AUX_EFI_PATH_MAX 1024U
 #define AUX_EFI_ARGUMENT_BYTES 2048U
 
+typedef enum aux_efi_domain_state{
+	AUX_EFI_DOMAIN_LIVE=0,
+	AUX_EFI_DOMAIN_DYING=1,
+	AUX_EFI_DOMAIN_DEAD=2,
+	AUX_EFI_DOMAIN_UNKNOWN=UINT32_MAX,
+}aux_efi_domain_state;
+
+typedef enum aux_efi_execution_level{
+	AUX_EFI_EXECUTION_AUTO=0,
+	AUX_EFI_EXECUTION_EL0=1,
+	AUX_EFI_EXECUTION_EL1=2,
+	AUX_EFI_EXECUTION_UNKNOWN=UINT32_MAX,
+}aux_efi_execution_level;
+
 typedef struct aux_efi_domain_info{
 	uint64_t id;
 	uint64_t generation;
