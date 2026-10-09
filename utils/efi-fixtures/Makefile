@@ -212,6 +212,30 @@ $(O)/utils/efi-fixtures/file-probe.elf: $(efi-file-probe-objects) $(EDK2_DIR)/Ba
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/block-probe.c.o: $(TOPDIR)/utils/efi-fixtures/block-probe.c $(TOPDIR)/utils/efi-fixtures/block-fixture.h \
+	$(TOPDIR)/utils/efi-fixtures/block-contract.h $(TOPDIR)/include/efi/protocols/partition_info.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/block-transfers.c.o: $(TOPDIR)/utils/efi-fixtures/block-transfers.c $(TOPDIR)/utils/efi-fixtures/block-fixture.h \
+	$(TOPDIR)/utils/efi-fixtures/block-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/block-tokens.c.o: $(TOPDIR)/utils/efi-fixtures/block-tokens.c $(TOPDIR)/utils/efi-fixtures/block-fixture.h \
+	$(TOPDIR)/utils/efi-fixtures/block-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+efi-block-probe-objects := $(O)/utils/efi-fixtures/block-probe.c.o $(O)/utils/efi-fixtures/block-transfers.c.o \
+	$(O)/utils/efi-fixtures/block-tokens.c.o
+
+$(O)/utils/efi-fixtures/block-probe.elf: $(efi-block-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
