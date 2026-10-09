@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"domain-private.h"
+#include"physical-map-private.h"
 
 static spinlock inventory_lock=spinlock_initiator;
 static list*inventory_domains;
@@ -30,28 +31,26 @@ void efi_inventory_remove(efi_domain*domain){
 	efi_inventory_unlock();
 }
 
-bool efi_inventory_description(efi_domain*viewer,uintn_t physical,efi_memory_descriptor*descriptor){
-	list*l;
-	bool found=false;
+void efi_inventory_capture_pages(efi_domain*viewer,uintn_t physical,efi_map_page_snapshot*pages,size_t count){
+	uintn_t end=physical+count*PAGE_SIZE;
 	spinlock_lock(&inventory_lock);
-	if((l=list_first(inventory_domains)))do{
+	for(list*l=list_first(inventory_domains);l;l=list_next(l)){
 		container_val(domain,l,efi_domain,inventory);
-		uintn_t base=mm_pinned_phys(domain->memory);
-		if(physical<base||physical-base>=domain->pages*PAGE_SIZE)continue;
-		const efi_page_record*record=&domain->records[(physical-base)/PAGE_SIZE];
-		descriptor->attribute=EFI_MEMORY_WB;
-		if(record->source==EFI_ALLOCATION_FREE){
-			descriptor->type=viewer==domain?efi_conventional_memory:efi_reserved_memory_type;
-		}else{
-			descriptor->type=record->type;
-			if(!(record->prot&VM_EXEC))descriptor->attribute|=EFI_MEMORY_XP;
-			if(!(record->prot&VM_WRITE))descriptor->attribute|=EFI_MEMORY_RO;
-			if(!(record->prot&VM_READ))descriptor->attribute|=EFI_MEMORY_RP;
-			if(record->type==efi_rs_code||record->type==efi_rs_data)descriptor->attribute|=EFI_MEMORY_RUNTIME;
+		uintn_t base=mm_pinned_phys(domain->memory),limit=base+domain->pages*PAGE_SIZE;
+		if(base>=end||limit<=physical)continue;
+		uintn_t first=MAX(base,physical),last=MIN(limit,end);
+		for(uintn_t address=first;address<last;address+=PAGE_SIZE){
+			const efi_page_record*record=&domain->records[(address-base)/PAGE_SIZE];
+			efi_map_page_snapshot*page=&pages[(address-physical)/PAGE_SIZE];
+			page->overlaid=true;
+			if(record->source==EFI_ALLOCATION_FREE){
+				page->type=viewer==domain?efi_conventional_memory:efi_reserved_memory_type;
+				page->prot=VM_READ|VM_WRITE|VM_EXEC;
+			}else{
+				page->type=record->type;
+				page->prot=record->prot;
+			}
 		}
-		found=true;
-		break;
-	}while((l=list_next(l)));
+	}
 	spinlock_unlock(&inventory_lock);
-	return found;
 }

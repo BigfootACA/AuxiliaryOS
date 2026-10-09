@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"domain-private.h"
+#include"physical-map-private.h"
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-rt.h>
 
-static mutex snapshot_lock=mutex_initiator("efi-physical-map");
-static memory_map physical_map[MEM_MAP_MAX];
+#define EFI_MAP_CAPTURE_ATTEMPTS 16U
 
 typedef struct map_builder{
-	efi_domain*viewer;
 	efi_memory_map_emit emit;
 	void*data;
 	efi_memory_descriptor pending;
@@ -60,7 +59,7 @@ static uint64_t firmware_description(uint64_t address,uint64_t end,efi_memory_de
 	return end;
 }
 
-static void scan_range(map_builder*builder,const memory_map*range){
+static void scan_range(map_builder*builder,const memory_map*range,efi_map_capture_cursor*cursor){
 	uint64_t end=range->base+range->size;
 	if(range->type!=MEM_HEAP&&range->type!=MEM_KERNEL){
 		for(uint64_t address=range->base;address<end;){
@@ -81,27 +80,36 @@ static void scan_range(map_builder*builder,const memory_map*range){
 		return;
 	}
 	for(uintn_t address=range->base;address<end;){
-		mm_physical_use uses[128];
-		size_t count=MIN(ARRAY_SIZE(uses),(end-address)/PAGE_SIZE);
-		if(range->type==MEM_HEAP)mm_inventory_page_uses(address,uses,count);
+		size_t count=0;
+		const efi_map_page_snapshot*pages=efi_map_capture_next(cursor,(end-address)/PAGE_SIZE,&count);
+		if(!pages){
+			builder->error=EINVAL;
+			return;
+		}
 		for(size_t i=0;i<count;i++){
 			efi_memory_descriptor descriptor={0};
 			uintn_t physical=address+i*PAGE_SIZE;
+			const efi_map_page_snapshot*page=&pages[i];
 			descriptor.physical_start.uintn=physical;
 			descriptor.pages=1;
 			descriptor.attribute=EFI_MEMORY_WB;
-			if(!efi_inventory_description(builder->viewer,physical,&descriptor)){
-				if(range->type==MEM_HEAP&&(uses[i]==MM_PHYSICAL_FREE||uses[i]==MM_PHYSICAL_UNMANAGED)){
+			if(page->overlaid){
+				descriptor.type=page->type;
+				if(!(page->prot&VM_EXEC))descriptor.attribute|=EFI_MEMORY_XP;
+				if(!(page->prot&VM_WRITE))descriptor.attribute|=EFI_MEMORY_RO;
+				if(!(page->prot&VM_READ))descriptor.attribute|=EFI_MEMORY_RP;
+				if(page->type==efi_rs_code||page->type==efi_rs_data)descriptor.attribute|=EFI_MEMORY_RUNTIME;
+			}else{
+				if(range->type==MEM_HEAP&&(page->use==MM_PHYSICAL_FREE||page->use==MM_PHYSICAL_UNMANAGED)){
 					/* Only the viewer's reserved pool is available to AllocatePages. */
 					descriptor.type=efi_reserved_memory_type;
-				}else if(range->type==MEM_HEAP&&uses[i]==MM_PHYSICAL_USER_CODE){
+				}else if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_USER_CODE){
 					descriptor.type=efi_loader_code;
-				}else if(range->type==MEM_HEAP&&(uses[i]==MM_PHYSICAL_USER_DATA||uses[i]==MM_PHYSICAL_USER_DATA_KERNEL_CODE)){
+				}else if(range->type==MEM_HEAP&&(page->use==MM_PHYSICAL_USER_DATA||page->use==MM_PHYSICAL_USER_DATA_KERNEL_CODE)){
 					descriptor.type=efi_loader_data;
-					if(uses[i]==MM_PHYSICAL_USER_DATA)descriptor.attribute|=EFI_MEMORY_XP;
+					if(page->use==MM_PHYSICAL_USER_DATA)descriptor.attribute|=EFI_MEMORY_XP;
 				}else{
-					bool executable=range->type==MEM_HEAP&&uses[i]==MM_PHYSICAL_KERNEL_CODE;
-					if(!executable)executable=mm_inventory_kernel_executable(physical);
+					bool executable=page->use==MM_PHYSICAL_KERNEL_CODE||page->kernel_executable;
 					descriptor.type=executable?efi_bs_code:efi_bs_data;
 					if(!executable)descriptor.attribute|=EFI_MEMORY_XP;
 				}
@@ -116,11 +124,10 @@ static void scan_range(map_builder*builder,const memory_map*range){
 efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key){
 	efi_status status=EFI_OUT_OF_RESOURCES;
 	if(!domain||!count||!key)return EFI_INVALID_PARAMETER;
-	mutex_lock_uninterruptible(&snapshot_lock);
-	for(unsigned attempt=0;attempt<16;attempt++){
+	mutex_lock_uninterruptible(&efi_map_snapshot_lock);
+	for(unsigned attempt=0;attempt<EFI_MAP_CAPTURE_ATTEMPTS;attempt++){
 		uint64_t version;
 		size_t ranges=0;
-		map_builder builder={.viewer=domain,.emit=emit,.data=data};
 		mutex_lock_uninterruptible(&domain->lock);
 		bool live=domain->state==EFI_DOMAIN_LIVE;
 		mutex_unlock(&domain->lock);
@@ -132,8 +139,19 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			task_yield();
 			continue;
 		}
-		if(mm_inventory_copy_map(physical_map,ARRAY_SIZE(physical_map),&ranges))break;
-		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&physical_map[i]);
+		int captured=efi_map_capture(domain,&ranges);
+		if(captured){
+			status=captured==EINVAL?EFI_INVALID_PARAMETER:EFI_OUT_OF_RESOURCES;
+			break;
+		}
+		if(!mm_inventory_snapshot_valid(version)){
+			task_yield();
+			continue;
+		}
+		/* Formatting and output may change memory. This map and key describe the validated capture. */
+		map_builder builder={.emit=emit,.data=data};
+		efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
+		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);
 		if(!builder.error&&builder.pending.pages){
 			if(emit)builder.error=emit(&builder.pending,builder.count,data);
 			builder.count++;
@@ -142,15 +160,12 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			status=EFI_INVALID_PARAMETER;
 			break;
 		}
-		if(mm_inventory_snapshot_valid(version)){
-			*count=builder.count;
-			*key=version;
-			status=EFI_SUCCESS;
-			break;
-		}
-		task_yield();
+		*count=builder.count;
+		*key=version;
+		status=EFI_SUCCESS;
+		break;
 	}
-	mutex_unlock(&snapshot_lock);
+	mutex_unlock(&efi_map_snapshot_lock);
 	return status;
 }
 

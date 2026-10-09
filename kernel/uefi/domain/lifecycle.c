@@ -10,6 +10,7 @@
 #include<kernel/firmware/efi-protocol.h>
 #include"../providers/provider-private.h"
 #include"../providers/discovery.h"
+#include"physical-map-private.h"
 
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
@@ -44,6 +45,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(execution==EFI_EXECUTION_EL1)EPRET(ENOTSUP);
 	if(execution!=EFI_EXECUTION_AUTO&&execution!=EFI_EXECUTION_EL0)EPRET(EINVAL);
 	if(reserve_order>=MAX_ORDER)EPRET(EINVAL);
+	int prepared=efi_map_capture_prepare();
+	if(prepared)EPRET(prepared);
 	if(!(domain=zalloc(sizeof(*domain))))return NULL;
 	domain->refs=1;
 	domain->execution=EFI_EXECUTION_EL0;
