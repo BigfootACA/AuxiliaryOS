@@ -624,7 +624,14 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    LoadImage 经提供者按 SimpleFilesystem DevicePath 读取真实 VFS 文件；直接 exec 也按所属挂载卷生成路径。
    两条路径都在协议发布前关联 LoadedImage.DeviceHandle 与相对 FilePath；匿名来源保留内存路径回退。
    KVM 1/4 核、ELF 用户空间及 AAVMF 回归通过：EFI 文件系统 27 项、VFS 元数据 144 项，MM 338 项和用户空间 924 项均零失败。
-   卷当前使用含真实 mount_id/dev 的 vendor DevicePath；BlockIo/DiskIo 共用 Handle、完整 Unicode Collation、原生异步磁盘队列仍待实现。
+   已发布 BlockIo/2、DiskIo/2 和分区信息；磁盘/分区使用稳定 ID、真实 MBR/GPT 信息和父路径，并提供实际 512/4096 逻辑块视图。
+   文件系统主挂载及未挂载 FAT 卷与真实块设备共用 Handle；额外挂载实例通过附加 mount_id 的子路径关联，非块卷保留 vendor 节点。
+   IO2 使用真实异步 FIFO；同步请求按序排队，Cancel/Reset 等待所有目标 I/O 收尾，域销毁在撤销映射前取消并排空队列。
+   事件 pin 防止关闭/复用导致迟到完成误发；跨 Runtime 及普通块文件的 RMW 共用整盘祖先锁，已挂载兄弟分区保守保护。
+   介质代次独立于只读策略；FAT/ext 在每次读写/flush 前验证存在与代次，旧文件关闭不会触及替换介质。
+   协议容量提升至 2048；扩大快照/事务改用堆，保留 4 KiB 栈限制。KVM 块协议 108、容量 30 项和全部原有矩阵均通过。
+   原始写入保护目前以整盘为范围；更细的挂载区间保护、完整物理总线路径和自主热插拔文件系统发现派发仍待实现。
+   完整 Unicode Collation、扩展 MBR/El Torito 分区格式、完整设备驱动 Stop/移除生命周期仍待实现。
    设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用并恢复已经断开的驱动。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。

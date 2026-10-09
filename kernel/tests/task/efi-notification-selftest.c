@@ -32,21 +32,25 @@ static efi_status capture(uintn_t handle,uintn_t interface,void*context){
 }
 
 static void capacity_tests(efi_domain*domain,uintn_t event,const efi_guid*guid){
-	uintn_t registrations[EFI_PROTOCOL_LIMIT]={0},extra=0;
+	uintn_t*registrations=zalloc(EFI_PROTOCOL_LIMIT*sizeof(*registrations));
+	uintn_t extra=0;
 	efi_domain_info before={0},after={0};
 	unsigned count=0;
+	check(registrations!=NULL,"allocate the notification capacity snapshot outside the kernel stack");
+	if(!registrations)return;
 	efi_domain_query(domain,&before);
-	for(unsigned i=0;i<ARRAY_SIZE(registrations);i++){
+	for(unsigned i=0;i<EFI_PROTOCOL_LIMIT;i++){
 		if(efi_protocol_register_notify(domain,guid,event,&registrations[i])!=EFI_SUCCESS)break;
 		count++;
 	}
-	check(count==ARRAY_SIZE(registrations),"the notification registry supports its declared capacity");
+	check(count==EFI_PROTOCOL_LIMIT,"the notification registry supports its declared capacity");
 	check(
 		efi_protocol_register_notify(domain,guid,event,&extra)==EFI_OUT_OF_RESOURCES,
 		"the notification limit rejects excess registration without losing backing pages"
 	);
 	if(extra)efi_protocol_unregister_notify(domain,extra);
 	for(unsigned i=0;i<count;i++)efi_protocol_unregister_notify(domain,registrations[i]);
+	free(registrations);
 	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"notification limit rollback restores the page quota");
 }
 
@@ -144,8 +148,15 @@ static int efi_notification_selftest(void){
 	check(efi_domain_free_pool(domain,buffer)==EFI_SUCCESS,"release the caller-owned interface buffer");
 	buffer=0;
 	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"notification lifecycle returns every owned page");
-	check(efi_event_create(domain,0,0,0,0,&event)==EFI_SUCCESS,"create a notification capacity event");
-	if(event)capacity_tests(domain,event,&protocol);
+	efi_domain*capacity=efi_domain_create(12,EFI_EXECUTION_EL0);
+	check(capacity!=NULL,"reserve enough physical pages for every notification registration key");
+	if(capacity){
+		uintn_t capacity_event=0;
+		check(efi_event_create(capacity,0,0,0,0,&capacity_event)==EFI_SUCCESS,"create a notification capacity event");
+		if(capacity_event)capacity_tests(capacity,capacity_event,&protocol);
+		check(!efi_domain_destroy(capacity),"destroy the notification capacity domain");
+		efi_domain_unref(capacity);
+	}
 done:
 	if(domain){
 		(void)efi_domain_destroy(domain);

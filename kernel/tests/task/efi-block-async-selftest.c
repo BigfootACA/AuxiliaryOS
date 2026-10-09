@@ -1,0 +1,235 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-block-async-test"
+#include"efi-block-selftest-private.h"
+
+typedef struct media_control_call{
+	efi_domain*domain;
+	efi_block_method method;
+	uint64_t args[8];
+	efi_status status;
+	int destroy_status;
+	bool destroy;
+	bool started;
+	bool finished;
+}media_control_call;
+
+static int control_worker(void*data){
+	media_control_call*call=data;
+	__atomic_store_n(&call->started,true,__ATOMIC_RELEASE);
+	if(call->destroy)call->destroy_status=efi_domain_destroy(call->domain);
+	else call->status=efi_block_test_invoke(call->domain,call->method,call->args);
+	__atomic_store_n(&call->finished,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool wait_cancelled(efi_domain*domain){
+	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	do{
+		bool cancelled=false;
+		spinlock_lock(&state->queue_lock);
+		for(list*l=list_first(state->requests);l;l=list_next(l)){
+			container_val(request,l,efi_block_request,node);
+			if(__atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE))cancelled=true;
+		}
+		spinlock_unlock(&state->queue_lock);
+		if(cancelled)return true;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return false;
+}
+
+static uintn_t write_token(efi_domain*domain,uintn_t address,uintn_t event){
+	efi_block_io2_token token={.event=(efi_event)event,.status=EFI_NOT_READY};
+	efi_block_test_check(!mm_copy_to_user(domain->mm,address,&token,sizeof(token)),"initialize an identity-mapped asynchronous token");
+	return address;
+}
+
+static void cancellation_test(efi_block_fixture*fixture,efi_domain*domain,bool reset){
+	efi_media_test_interfaces interfaces;
+	uintn_t scratch=0,first_event=0,second_event=0;
+	task*control=NULL;
+	media_control_call call={.domain=domain,.method=reset?EFI_BLOCK_RESET_EX:EFI_DISK_CANCEL};
+	if(!efi_block_test_check(efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces),"describe cancellation target"))return;
+	if(!efi_block_test_check(!efi_domain_allocate_owned(domain,efi_bs_data,4,VM_READ|VM_WRITE,&scratch),"allocate queued I/O buffers and tokens"))return;
+	if(efi_event_create(domain,0,0,0,0,&first_event)||efi_event_create(domain,0,0,0,0,&second_event))goto done;
+	efi_block_fixture_counters before={0},after={0};
+	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&before);
+	if(!efi_block_test_check(!efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ),"arm an actual driver request gate"))goto done;
+	uintn_t first=write_token(domain,scratch,first_event),second=write_token(domain,scratch+32,second_event);
+	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,first,512,scratch+PAGE_SIZE};
+	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args),"event I/O returns while the driver request is still in flight");
+	if(!efi_block_test_check(efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),"the accepted read reaches the delayed driver"))goto release;
+	efi_block_test_check(efi_event_check(domain,first_event)==EFI_NOT_READY,"in-flight I/O has not prematurely signaled its token");
+	efi_block_test_check(del_disk(fixture->disks[BLOCK_PARENT_512])==EBUSY,"in-flight pins prevent parent and partition removal");
+	efi_block_test_check(
+		efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)==EFI_INVALID_PARAMETER,
+		"a token cannot be submitted twice while its first request owns it"
+	);
+	args[0]=interfaces.disk2,args[2]=9*512,args[3]=second,args[4]=512,args[5]=scratch+2*PAGE_SIZE;
+	efi_block_test_check(!efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args),"DiskIo2 shares the FIFO behind the blocked BlockIo2 request");
+	call.args[0]=reset?interfaces.block2:interfaces.disk2;
+	call.args[1]=reset;
+	control=task_create_kernel_ex("efi-media-cancel",control_worker,&call,TASK_PRIORITY_DEFAULT,false);
+	if(!control||task_start(control)){
+		efi_block_test_check(false,"start a concurrent Cancel/Reset caller");
+		if(control)task_free(control),control=NULL;
+		goto release;
+	}
+	efi_block_test_check(wait_cancelled(domain),"Cancel/Reset marks running and queued requests before waiting for the driver");
+	efi_block_test_check(!__atomic_load_n(&call.finished,__ATOMIC_ACQUIRE),"Cancel/Reset cannot return while buffers are still used by the driver");
+release:
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	if(control){
+		int code=-1;
+		efi_block_test_check(!task_join(control,&code)&&!code&&!call.status,"Cancel/Reset returns after all matching requests complete");
+		control=NULL;
+		efi_block_test_check(
+			efi_block_test_wait_status(domain,first,EFI_ABORTED)&&efi_block_test_wait_status(domain,second,EFI_ABORTED),
+			"both in-flight and queued tokens complete with EFI_ABORTED"
+		);
+		efi_block_test_check(!efi_event_check(domain,first_event)&&!efi_event_check(domain,second_event),"each aborted request signals its original event");
+		efi_block_test_check(
+			efi_event_check(domain,first_event)==EFI_NOT_READY&&efi_event_check(domain,second_event)==EFI_NOT_READY,
+			"aborted tokens are signaled exactly once"
+		);
+	}
+	efi_block_test_check(efi_block_test_idle(domain),"cancelled media queue releases its worker and temporary references");
+	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&after);
+	efi_block_test_check(after.writes==before.writes,"a cancelled queued write never reaches the physical device");
+	if(reset&&call.finished)efi_block_test_check(
+		after.extended_resets==before.extended_resets+1,
+		"Reset2 performs real extended verification after draining requests"
+	);
+done:
+	if(first_event)(void)efi_event_close(domain,first_event);
+	if(second_event)(void)efi_event_close(domain,second_event);
+	if(scratch)(void)efi_domain_free_owned(domain,scratch,4);
+}
+
+static void event_lifetime_test(efi_block_fixture*fixture,efi_domain*domain){
+	efi_media_test_interfaces interfaces;
+	uintn_t scratch=0,event=0,replacement=0;
+	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces))return;
+	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))return;
+	if(efi_event_create(domain,0,0,0,0,&event))goto done;
+	if(efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ))goto done;
+	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,write_token(domain,scratch,event),512,scratch+PAGE_SIZE};
+	efi_block_test_check(
+		!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)&&efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),
+		"hold an event-owned request in the driver"
+	);
+	efi_block_test_check(!efi_event_close(domain,event),"closing a pending token event removes only its public registry reference");
+	efi_block_test_check(!efi_event_create(domain,0,0,0,0,&replacement)&&replacement!=event,"an in-flight event pin prevents backing-address reuse");
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	efi_block_test_check(
+		efi_block_test_wait_status(domain,scratch,EFI_SUCCESS)&&efi_block_test_idle(domain),
+		"closed-event I/O safely completes and releases its private pin"
+	);
+	efi_block_test_check(efi_event_check(domain,replacement)==EFI_NOT_READY,"late completion cannot signal a replacement event");
+	event=0;
+done:
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	(void)efi_block_test_idle(domain);
+	if(event)(void)efi_event_close(domain,event);
+	if(replacement)(void)efi_event_close(domain,replacement);
+	if(scratch)(void)efi_domain_free_owned(domain,scratch,2);
+}
+
+static void teardown_test(efi_block_fixture*fixture){
+	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	uintn_t scratch=0,event=0;
+	task*control=NULL;
+	media_control_call call={.domain=domain,.destroy=true};
+	efi_media_test_interfaces interfaces;
+	if(!domain||efi_execution_tables_create(domain))goto done;
+	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces))goto done;
+	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch)||efi_event_create(domain,0,0,0,0,&event))goto done;
+	if(efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ))goto done;
+	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,write_token(domain,scratch,event),512,scratch+PAGE_SIZE};
+	efi_block_test_check(
+		!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)&&efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),
+		"start an asynchronous request before Runtime destruction"
+	);
+	control=task_create_kernel_ex("efi-media-destroy",control_worker,&call,TASK_PRIORITY_DEFAULT,false);
+	if(!control||task_start(control)){
+		if(control)task_free(control),control=NULL;
+		goto done;
+	}
+	efi_block_test_check(wait_cancelled(domain),"destruction cancels providers before tearing down their mappings");
+	efi_domain_info info;
+	uint8_t value;
+	efi_block_test_check(
+		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DYING&&!call.finished&&
+		!mm_copy_from_user(domain->mm,&value,scratch+PAGE_SIZE,1),
+		"the dying Runtime retains its page table until in-flight I/O no longer uses it"
+	);
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	int code=-1;
+	efi_block_test_check(!task_join(control,&code)&&!code&&!call.destroy_status,"Runtime destruction finishes after the driver releases its buffers");
+	control=NULL;
+	efi_block_test_check(
+		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
+		"teardown releases all protocol and token pages exactly once"
+	);
+done:
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	if(control)(void)task_join(control,NULL);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
+static void cross_runtime_rmw(efi_block_fixture*fixture,efi_domain*domain){
+	efi_domain*other=efi_domain_create(9,EFI_EXECUTION_EL0);
+	efi_media_test_interfaces first,second;
+	uintn_t memory_a=0,memory_b=0,event_a=0,event_b=0;
+	uint8_t*sector=fixture->backends[EFI_BLOCK_FIXTURE_512].data+8*512;
+	uint8_t saved_a=sector[1],saved_b=sector[2],value_a=0xA1,value_b=0xB2;
+	if(!other||efi_execution_tables_create(other))goto done;
+	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&first)||
+		!efi_block_test_interfaces(other,fixture->disks[BLOCK_PARENT_512]->registry_id,&second))goto done;
+	if(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&memory_a)||
+		efi_domain_allocate_owned(other,efi_bs_data,1,VM_READ|VM_WRITE,&memory_b))goto done;
+	if(efi_event_create(domain,0,0,0,0,&event_a)||efi_event_create(other,0,0,0,0,&event_b))goto done;
+	(void)mm_copy_to_user(domain->mm,memory_a+128,&value_a,1);
+	(void)mm_copy_to_user(other->mm,memory_b+128,&value_b,1);
+	(void)write_token(domain,memory_a,event_a);
+	(void)write_token(other,memory_b,event_b);
+	if(efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ))goto done;
+	uint64_t args[8]={first.disk2,first.media.media_id,8*512+1,memory_a,1,memory_a+128};
+	efi_block_test_check(!efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args),"queue the first Runtime's partial-block raw write");
+	if(!efi_block_test_wait_gate(fixture,BLOCK_PARENT_512))goto done;
+	args[0]=second.disk2,args[1]=second.media.media_id,args[2]=8*512+2,args[3]=memory_b,args[5]=memory_b+128;
+	efi_block_test_check(!efi_block_test_invoke(other,EFI_DISK_WRITE_EX,args),"a second Runtime queues an adjacent-byte write without false permanent protection");
+	efi_block_test_check(efi_event_check(other,event_b)==EFI_NOT_READY,"the second raw RMW waits for the first Runtime's ancestor guard");
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	efi_block_test_check(
+		efi_block_test_wait_status(domain,memory_a,EFI_SUCCESS)&&efi_block_test_wait_status(other,memory_b,EFI_SUCCESS),
+		"both Runtime writes complete after serialized whole-block RMW"
+	);
+	efi_block_test_check(efi_block_test_idle(domain)&&efi_block_test_idle(other),"cross-Runtime raw writers release both workers and claims");
+	efi_block_test_check(sector[1]==value_a&&sector[2]==value_b,"adjacent-byte raw writes preserve each other's update");
+done:
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	(void)efi_block_test_idle(domain);
+	if(other&&efi_provider_state(other,EFI_PROVIDER_BLOCK))(void)efi_block_test_idle(other);
+	sector[1]=saved_a,sector[2]=saved_b;
+	if(event_a)(void)efi_event_close(domain,event_a);
+	if(event_b)(void)efi_event_close(other,event_b);
+	if(memory_a)(void)efi_domain_free_owned(domain,memory_a,1);
+	if(other){
+		efi_block_test_check(!efi_domain_destroy(other),"release the competing raw-write Runtime");
+		efi_domain_unref(other);
+	}
+}
+
+void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain){
+	cross_runtime_rmw(fixture,domain);
+	cancellation_test(fixture,domain,false);
+	cancellation_test(fixture,domain,true);
+	event_lifetime_test(fixture,domain);
+	teardown_test(fixture);
+}
