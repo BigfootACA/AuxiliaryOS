@@ -76,6 +76,7 @@ efi_status efi_event_wait_continue(
 				spinlock_unlock(&domain->event_lock);
 				return EFI_INVALID_PARAMETER;
 			}
+			efi_event_update_readiness_locked(event);
 			if(event->timer_active&&!have_time){
 				spinlock_unlock(&domain->event_lock);
 				return EFI_DEVICE_ERROR;

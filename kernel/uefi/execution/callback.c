@@ -52,13 +52,26 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 				efi_event_complete(image->domain,notification.event);
 				callback_fault(image,notification.function,"event callback is not executable");
 			}
+			uintn_t first=0,second=0;
+			switch(notification.abi){
+				case EFI_NOTIFICATION_EVENT_CONTEXT:
+					first=notification.handle;
+					second=notification.context;
+					break;
+				case EFI_NOTIFICATION_SINGLE_ARGUMENT:
+					first=notification.argument;
+					break;
+				default:
+					efi_event_complete(image->domain,notification.event);
+					callback_fault(image,notification.function,"event callback ABI is invalid");
+			}
 			efi_callback_frame*frame=&image->callbacks[image->callback_depth++];
 			efi_guest_save(image,owner,context,&frame->guest);
 			frame->notification=notification;
 			if(pin)image->current=pin;
 			efi_execution_tpl(image,notification.tpl);
-			cpu->x0=notification.handle;
-			cpu->x1=notification.context;
+			cpu->x0=first;
+			cpu->x1=second;
 			cpu->elr=notification.function;
 			cpu->lr=efi_stub_address(image->domain,EFI_SVC_CALLBACK_RETURN);
 			return;

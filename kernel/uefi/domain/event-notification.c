@@ -66,7 +66,9 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	efi_tpl threshold=threshold_locked(domain);
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
-		if(event->closed||event->running||event->tpl<=threshold)continue;
+		if(event->closed||event->running)continue;
+		bool application=event->one_shot&&event->abi==EFI_NOTIFICATION_SINGLE_ARGUMENT&&event->tpl==TPL_APPLICATION;
+		if(event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
 		if(owner==domain->dispatcher_actor&&(!event->image_record||event->creator))continue;
 		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
 		if(event->creator&&event->creator!=owner)continue;
@@ -116,6 +118,9 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 		.handle=event->handle,
 		.function=event->notify,
 		.context=event->context,
+		.abi=event->abi,
+		.argument=event->argument,
+		.argument_size=event->argument_size,
 		.tpl=event->tpl,
 		.image=event->image,
 		.image_record=event->image_record,
@@ -130,11 +135,23 @@ void efi_event_complete(efi_domain*domain,efi_domain_event*event){
 	if(!domain||!event)return;
 	spinlock_lock(&domain->event_lock);
 	efi_image_record*record=event->image_record;
+	bool removed=event->one_shot&&!event->closed;
+	if(removed){
+		list_obj_strip(&domain->events,&event->node);
+		if(event->queued)list_obj_strip(&domain->event_notifications,&event->notify_node);
+		event->queued=false;
+		event->closed=true;
+		domain->event_count--;
+	}
 	event->running=false;
 	event->completed++;
 	domain->callback_active--;
 	spinlock_unlock(&domain->event_lock);
 	efi_image_call_put(record);
+	if(removed){
+		efi_protocol_remove_event(domain,event->handle);
+		efi_event_release(domain,event);
+	}
 	efi_event_release(domain,event);
 	wait_queue_wake_all(&domain->event_wait);
 }
@@ -161,6 +178,7 @@ void efi_event_tpl_change(efi_domain*domain,efi_tpl old,efi_tpl next){
 static efi_status check_locked(efi_domain*domain,uintn_t handle,bool notify){
 	efi_domain_event*event=efi_event_find_locked(domain,handle);
 	if(!event||(event->type&EVT_NOTIFY_SIGNAL))return EFI_INVALID_PARAMETER;
+	efi_event_update_readiness_locked(event);
 	uint64_t now;
 	if(event->timer_active){
 		if(!efi_event_now(&now))return EFI_DEVICE_ERROR;

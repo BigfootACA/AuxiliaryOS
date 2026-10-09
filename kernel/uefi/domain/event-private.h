@@ -10,6 +10,9 @@ typedef struct efi_event_notification{
 	uintn_t handle;
 	uintn_t function;
 	uintn_t context;
+	efi_notification_abi abi;
+	uintn_t argument;
+	size_t argument_size;
 	efi_tpl tpl;
 	uintn_t image;
 	struct efi_image_record*image_record;
@@ -27,6 +30,9 @@ extern bool efi_event_live(efi_domain*domain);
 extern void efi_event_release(efi_domain*domain,efi_domain_event*event);
 extern efi_status efi_event_pin(efi_domain*domain,uintn_t handle,efi_domain_event**event);
 extern efi_status efi_event_signal_pin(efi_domain*domain,efi_domain_event*event);
+/* Runs under event_lock: predicate must only inspect preallocated/atomic state, never block or reenter EFI. */
+extern efi_status efi_event_set_readiness(efi_domain*domain,uintn_t handle,efi_event_readiness readiness,void*context);
+extern void efi_event_update_readiness_locked(efi_domain_event*event);
 extern bool efi_event_now(uint64_t*now);
 extern bool efi_event_timer_due_locked(efi_domain*domain,efi_domain_event*event,uint64_t now);
 extern void efi_event_notify_locked(efi_domain*domain,efi_domain_event*event);

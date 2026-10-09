@@ -19,6 +19,7 @@
 #include<efi/efi_types.h>
 #include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
+#include"notification-call.h"
 
 #define EFI_EVENT_LIMIT 128U
 
@@ -42,6 +43,8 @@ typedef struct efi_domain_variable{
 	efi_variable_item item;
 }efi_domain_variable;
 
+typedef bool(*efi_event_readiness)(void*context);
+
 typedef struct efi_domain_event{
 	list node;
 	list notify_node;
@@ -51,6 +54,12 @@ typedef struct efi_domain_event{
 	efi_tpl tpl;
 	uintn_t notify;
 	uintn_t context;
+	efi_notification_abi abi;
+	uintn_t argument;
+	size_t argument_size;
+	uintn_t cancellation_cookie;
+	efi_event_readiness readiness;
+	void*readiness_context;
 	uintn_t creator;
 	uintn_t image;
 	struct efi_image_record*image_record;
@@ -60,6 +69,7 @@ typedef struct efi_domain_event{
 	bool queued;
 	bool running;
 	bool closed;
+	bool one_shot;
 	uint64_t completed;
 	bool signaled;
 	bool timer_active;

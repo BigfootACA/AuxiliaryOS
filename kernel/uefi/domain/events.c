@@ -22,6 +22,27 @@ bool efi_event_live(efi_domain*domain){
 	return __atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE;
 }
 
+void efi_event_update_readiness_locked(efi_domain_event*event){
+	if(event->readiness&&!event->closed)event->signaled=event->readiness(event->readiness_context);
+}
+
+efi_status efi_event_set_readiness(efi_domain*domain,uintn_t handle,efi_event_readiness readiness,void*context){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	spinlock_lock(&domain->event_lock);
+	efi_domain_event*event=efi_event_find_locked(domain,handle);
+	efi_status status=EFI_SUCCESS;
+	if(!event||event->closed||event->type)status=EFI_INVALID_PARAMETER;
+	else if(readiness&&!efi_event_live(domain))status=EFI_ABORTED;
+	else{
+		event->readiness=readiness;
+		event->readiness_context=context;
+		efi_event_update_readiness_locked(event);
+	}
+	spinlock_unlock(&domain->event_lock);
+	if(status==EFI_SUCCESS)wait_queue_wake_all(&domain->event_wait);
+	return status;
+}
+
 efi_domain_event*efi_event_find_locked(efi_domain*domain,uintn_t handle){
 	for(list*l=list_first(domain->events);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,node);
