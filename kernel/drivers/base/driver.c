@@ -158,12 +158,28 @@ spinlock_lock_func(
 	(dev),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
 )
 
+static int driver_remove_complete(device*dev,device_status status,int result){
+	spinlock_lock(&dev->lock);
+	if(!result){
+		dev->remove_pending=false;
+		dev->unregistering=false;
+	}
+	__atomic_store_n(&dev->status,status,__ATOMIC_RELEASE);
+	dev->remove_running=false;
+	spinlock_unlock(&dev->lock);
+	return result?SETERR(result):0;
+}
+
 int driver_call_remove(device*dev){
 	bool callback_pending;
 	device_status retry_status;
 	int r=0;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	spinlock_lock(&dev->lock);
+	if(dev->remove_running){
+		spinlock_unlock(&dev->lock);
+		RET(EBUSY);
+	}
 	switch(dev->status){
 		case DEVICE_PROBING:
 			spinlock_unlock(&dev->lock);
@@ -197,20 +213,18 @@ int driver_call_remove(device*dev){
 			spinlock_unlock(&dev->lock);
 			RET(EINVAL);
 	}
+	dev->remove_running=true;
 	spinlock_unlock(&dev->lock);
 	if(dev->driver->type==DRIVER_SERIAL){
 		/* Keep REMOVING visible until every receiver has observed cancellation. */
-		if((r=tty_unregister_backend(dev)))return SETERR(r);
+		if((r=tty_unregister_backend(dev)))return driver_remove_complete(dev,DEVICE_REMOVING,r);
 		retry_status=DEVICE_REMOVING;
 	}
 	/* Remove callbacks may wait for IRQs and worker tasks. */
 	if(callback_pending&&dev->driver->remove)r=dev->driver->remove(dev);
 	if(r){
 		if(r<0)r=-r;
-		spinlock_lock(&dev->lock);
-		__atomic_store_n(&dev->status,retry_status,__ATOMIC_RELEASE);
-		spinlock_unlock(&dev->lock);
-		return SETERR(r);
+		return driver_remove_complete(dev,retry_status,r);
 	}
 	if(callback_pending){
 		spinlock_lock(&dev->lock);
@@ -219,19 +233,11 @@ int driver_call_remove(device*dev){
 	}
 	if((r=iommu_detach_device(dev))!=0){
 		if(r<0)r=-r;
-		spinlock_lock(&dev->lock);
 		/* The remove callback has completed.  Leave a detach-only retry state so
 		 * it is never invoked a second time for the same teardown. */
-		dev->status=DEVICE_REMOVING;
-		spinlock_unlock(&dev->lock);
-		return SETERR(r);
+		return driver_remove_complete(dev,DEVICE_REMOVING,r);
 	}
 	power_domain_detach_all(dev);
-	spinlock_lock(&dev->lock);
-	dev->status=DEVICE_STOPPED;
-	dev->remove_pending=false;
-	dev->unregistering=false;
-	spinlock_unlock(&dev->lock);
 	mem_barrier();
-	return 0;
+	return driver_remove_complete(dev,DEVICE_STOPPED,0);
 }
