@@ -12,6 +12,9 @@
 #include<kernel/firmware/efi-variable.h>
 #include<kernel/tests/selftest.h>
 
+static_assert(EFI_VARIABLE_ATTRIBUTE_NV_BS_RT_AT==0x27,"UEFI authenticated NV variable attribute ABI");
+static_assert(EFI_VARIABLE_ATTRIBUTE_NV_BS_RT_HR_AT_AW==0x3F,"UEFI combined variable attribute ABI");
+
 static unsigned passed,failed;
 
 static void check(bool success,const char*description){
