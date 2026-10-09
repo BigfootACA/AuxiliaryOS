@@ -51,6 +51,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	mutex_init(&domain->protocol_lock,"efi-protocols");
 	mutex_init(&domain->variable_lock,"efi-variables");
 	spinlock_init(&domain->event_lock);
+	spinlock_init(&domain->controller_lock);
+	domain->controller_wait=(wait_queue)wait_queue_initiator("efi-controllers");
 	domain->event_wait=(wait_queue)wait_queue_initiator("efi-events");
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
@@ -144,7 +146,10 @@ int efi_domain_destroy(efi_domain*domain){
 	spinlock_lock(&domain->event_lock);
 	bool callbacks=domain->callback_active!=0;
 	spinlock_unlock(&domain->event_lock);
-	if(domain->active||callbacks){
+	spinlock_lock(&domain->controller_lock);
+	bool controllers=domain->controller_transactions||domain->controller_waiters;
+	spinlock_unlock(&domain->controller_lock);
+	if(domain->active||callbacks||controllers){
 		r=EBUSY;
 		goto done;
 	}
@@ -195,6 +200,7 @@ void efi_domain_begin_abort(efi_domain*domain){
 	}
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
+	wait_queue_wake_all(&domain->controller_wait);
 	if(removed)efi_domain_unref(domain);
 }
 

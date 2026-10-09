@@ -88,6 +88,10 @@ struct efi_domain{
 	mutex protocol_lock;
 	mutex variable_lock;
 	spinlock event_lock;
+	spinlock controller_lock;
+	list*controller_transactions;
+	list*controller_waiters;
+	wait_queue controller_wait;
 	list*protocols;
 	list*variables;
 	list*events;
