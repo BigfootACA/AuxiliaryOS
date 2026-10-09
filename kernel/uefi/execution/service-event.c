@@ -2,16 +2,26 @@
 
 #include"execution-private.h"
 
-#define EFI_EVENT_LIMIT 128U
+static bool output_pointer(mm_struct*mm,uintn_t address){
+	uintn_t value;
+	return address&&!mm_copy_from_user(mm,&value,address,sizeof(value))&&!mm_copy_to_user(mm,address,&value,sizeof(value));
+}
 
 efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t*args){
+	if(!image||!image->domain||!args)return EFI_INVALID_PARAMETER;
 	mm_struct*mm=image->domain->mm;
-	if(service==7){
+	if(service==7||service==43){
 		uintn_t handle;
-		if(!args[4])return EFI_INVALID_PARAMETER;
+		uintn_t output=service==7?args[4]:args[5];
+		if(args[0]>UINT32_MAX||!output_pointer(mm,output))return EFI_INVALID_PARAMETER;
+		if(service==43&&args[4]){
+			efi_guid group;
+			if(mm_copy_from_user(mm,&group,args[4],sizeof(group)))return EFI_INVALID_PARAMETER;
+			return EFI_UNSUPPORTED;
+		}
 		efi_status status=efi_event_create(image->domain,args[0],args[1],args[2],args[3],&handle);
 		if(status!=EFI_SUCCESS)return status;
-		if(mm_copy_to_user(mm,args[4],&handle,sizeof(handle))){
+		if(mm_copy_to_user(mm,output,&handle,sizeof(handle))){
 			efi_event_close(image->domain,handle);
 			return EFI_INVALID_PARAMETER;
 		}
@@ -22,10 +32,11 @@ efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t
 		return efi_event_set_timer(image->domain,args[0],args[1],args[2]);
 	}
 	if(service==9){
+		if(image->tpl!=TPL_APPLICATION)return EFI_UNSUPPORTED;
 		uintn_t*handles;
 		uintn_t count=args[0];
-		size_t index;
-		if(!args[1]||!args[2]||!count||count>EFI_EVENT_LIMIT)return EFI_INVALID_PARAMETER;
+		size_t index=SIZE_MAX;
+		if(!args[1]||!count||count>EFI_EVENT_LIMIT||!output_pointer(mm,args[2]))return EFI_INVALID_PARAMETER;
 		if(!(handles=malloc(count*sizeof(*handles))))return EFI_OUT_OF_RESOURCES;
 		if(mm_copy_from_user(mm,handles,args[1],count*sizeof(*handles))){
 			free(handles);
@@ -33,8 +44,11 @@ efi_status efi_service_event(efi_execution*image,unsigned service,const uint64_t
 		}
 		efi_status status=efi_event_wait(image->domain,handles,count,&index);
 		free(handles);
-		if(status!=EFI_SUCCESS)return status;
-		return mm_copy_to_user(mm,args[2],&index,sizeof(index))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
+		if(index!=SIZE_MAX){
+			uintn_t wire_index=index;
+			if(mm_copy_to_user(mm,args[2],&wire_index,sizeof(wire_index)))return EFI_INVALID_PARAMETER;
+		}
+		return status;
 	}
 	if(service==10)return efi_event_signal(image->domain,args[0]);
 	if(service==11)return efi_event_close(image->domain,args[0]);

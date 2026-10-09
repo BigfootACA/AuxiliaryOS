@@ -19,6 +19,8 @@
 #include<efi/efi_types.h>
 #include<kernel/mm/inventory.h>
 
+#define EFI_EVENT_LIMIT 128U
+
 typedef enum efi_allocation_source{
 	EFI_ALLOCATION_FREE,
 	EFI_ALLOCATION_PAGES,
@@ -93,16 +95,12 @@ struct efi_domain{
 extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_variables_clear(efi_domain*domain);
 extern void efi_events_clear(efi_domain*domain);
-extern efi_status efi_event_create(
-	efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle
-);
+extern efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle);
 extern efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,uint32_t type,uint64_t trigger);
 extern efi_status efi_event_signal(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_check(efi_domain*domain,uintn_t handle);
 extern efi_status efi_event_close(efi_domain*domain,uintn_t handle);
-extern efi_status efi_event_wait(
-	efi_domain*domain,const uintn_t*handles,size_t count,size_t*index
-);
+extern efi_status efi_event_wait(efi_domain*domain,const uintn_t*handles,size_t count,size_t*index);
 extern void efi_domain_begin_abort(efi_domain*domain);
 extern void efi_inventory_add(efi_domain*domain);
 extern void efi_inventory_remove(efi_domain*domain);

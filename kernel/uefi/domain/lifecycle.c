@@ -166,6 +166,7 @@ int efi_domain_destroy(efi_domain*domain){
 	efi_variables_clear(domain);
 done:
 	mutex_unlock(&domain->lock);
+	if(!r)efi_events_clear(domain);
 	if(removed)efi_domain_unref(domain);
 	return r;
 }
@@ -184,6 +185,7 @@ void efi_domain_begin_abort(efi_domain*domain){
 		spinlock_unlock(&registry_lock);
 	}
 	mutex_unlock(&domain->lock);
+	wait_queue_wake_all(&domain->event_wait);
 	if(removed)efi_domain_unref(domain);
 }
 

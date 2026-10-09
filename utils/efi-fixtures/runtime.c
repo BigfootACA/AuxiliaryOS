@@ -37,6 +37,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	uint64_t maximum=0,remaining=0,variable_max=0;
 	efi_event timer_event=NULL;
 	efi_event events[1]={0};
+	efi_event manual=NULL;
 	uintn_t event_index=~(uintn_t)0;
 	if(!handle||!system||(runtime=system->runtime_services)==NULL)return EFI_LOAD_ERROR;
 	if(runtime->get_time(&time,&capabilities)!=EFI_SUCCESS||time.year<1900||time.month<1||time.month>12||
@@ -49,6 +50,18 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 		system->boot_services->signal_event(timer_event)!=EFI_SUCCESS||
 		system->boot_services->check_event(timer_event)!=EFI_SUCCESS||
 		system->boot_services->close_event(timer_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(system->boot_services->create_event(0,0,NULL,NULL,&manual)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(system->boot_services->signal_event(manual)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	events[0]=manual;
+	efi_tpl saved=system->boot_services->raise_tpl(TPL_CALLBACK);
+	efi_status wait_status=system->boot_services->wait_for_event(1,events,&event_index);
+	system->boot_services->restore_tpl(saved);
+	if(wait_status!=EFI_UNSUPPORTED||system->boot_services->wait_for_event(1,events,&event_index)!=EFI_SUCCESS||event_index)
+		return EFI_COMPROMISED_DATA;
+	if(system->boot_services->close_event(manual)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(system->boot_services->create_event(0,0,NULL,NULL,(void*)1)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
+	if(system->boot_services->create_event_ex(0,0,NULL,NULL,NULL,&manual)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(system->boot_services->close_event(manual)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(runtime->set_var(name,&vendor,EFI_VARIABLE_BOOTSERVICE_ACCESS,sizeof(expected),(void*)expected)!=EFI_SUCCESS)
 		return EFI_DEVICE_ERROR;
 	if(runtime->get_var(name,&vendor,&attributes,&size,actual)!=EFI_SUCCESS||size!=sizeof(expected)||
