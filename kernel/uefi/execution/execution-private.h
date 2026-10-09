@@ -77,6 +77,7 @@ extern efi_status efi_service_protocol(efi_execution*image,efi_service_id servic
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
+extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
 
 static inline uintn_t efi_stub_address(const efi_domain*domain,efi_service_id service){
 	return domain->stubs+(uintn_t)service*EFI_STUB_SIZE;

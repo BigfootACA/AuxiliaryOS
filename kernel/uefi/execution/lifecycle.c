@@ -109,6 +109,7 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	(void)owner;
+	if(efi_execution_emulate_register(image,context))return true;
 	efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
 	task_exit_signal(SIGSEGV);
 #else
