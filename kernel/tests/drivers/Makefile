@@ -1,5 +1,6 @@
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hwspinlock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-core-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-remove-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
