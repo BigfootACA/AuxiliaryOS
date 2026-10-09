@@ -593,6 +593,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    默认池为 4 MiB，可通过创建参数调整；当前 Pool 每次按页分配。已实现全机物理用途分类与全局 MapKey，EBS 验证/冻结屏障及物理池扩展仍待实现。
    MM 按实际 ARM64 页表记录用户/特权执行别名，覆盖 CoW、共享、PROT_NONE、保护变更和释放。EFI 显式分配类型覆盖一般用途推导。
    GetMemoryMap 不在查询时分配 scratch，输出排序且不重叠的真实物理描述符（stride 48/version 1）；仅当前域实际可分配的池标为 ConventionalMemory。
+   分类元数据在域初始化和通用 RAM 注册预留阶段预分配；查询先复制 PFN 用途、执行映射和 EFI 类型/权限，再验证版本并生成输出。
+   输出期间的内存变化不会覆盖已捕获的 MapKey；RAM 注册在快照繁忙时安全返回错误，连续写入仍可能耗尽有界捕获重试。
+   KVM 1/4 核、ELF 用户空间及 AAVMF 通过新快照 13 项、RAM 注册预留 12 项和原有真实内存图 31 项回归。
    宿主分配/页表变化及其他域分配均更新 MapKey；通过嵌套 writer/version 的一致性检查拒绝混合快照。繁忙时重试失败返回资源错误，未实现 EBS 冻结。
    KVM 1/4 核通过 exec 33、PE 27、pinned 23、domain 67 项检查；4 核 MM 回归 335 项、用户空间回归 923 项，均零失败。
 4. 实现 ARM64 PE32+ 校验、装载和重定位；入口设置 `x0=ImageHandle`、`x1=SystemTable`，使用独立 EFI 栈及返回 trampoline。

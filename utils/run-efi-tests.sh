@@ -51,6 +51,7 @@ summary_pattern+='|EFI dispatcher self test done:'
 summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|driver removal self test done:'
+summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
 summary_pattern+='|EFI block self test done:|EFI protocol capacity self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
@@ -178,6 +179,8 @@ run_case(){
 	grep -aEq 'EFI console self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'tty stream self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'driver removal self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI map capture self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'Physical map reserve self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI console service probe passed' "$log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI filesystem service probe passed' "$log"
@@ -205,6 +208,7 @@ selectors+=',efi-dispatcher'
 selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',driver-remove'
+selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
