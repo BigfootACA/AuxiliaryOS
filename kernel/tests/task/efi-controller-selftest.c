@@ -2,6 +2,7 @@
 
 #define TAG "efi-controller-test"
 #include"../../uefi/domain/domain-private.h"
+#include"../../uefi/execution/execution-private.h"
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/core/log.h>
 #include<kernel/task/exec.h>
@@ -32,6 +33,7 @@ static void registry_tests(void){
 		{0x9FB909BA,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
 		{0x9FB909BB,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
 		{0x9FB909BC,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
+		{0x9FB909BD,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}},
 	};
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(4,EFI_EXECUTION_EL0);
 	uintn_t controller=0,drivers[2]={0},children[2]={0},output=0,handles[4]={0};
@@ -48,6 +50,16 @@ static void registry_tests(void){
 		check(!efi_protocol_install(domain,&children[i],&protocols[0],0,true),"create a child handle");
 	}
 	if(!controller||!drivers[0]||!drivers[1]||!children[0]||!children[1])goto done;
+	uint64_t key=efi_protocol_sequence_get(domain);
+	check(!efi_protocol_install(domain,&controller,&protocols[3],0,false),"publish another interface on an existing handle");
+	check(efi_protocol_handles_after(domain,key,handles,ARRAY_SIZE(handles))==1&&handles[0]==controller,"changed-handle snapshots include new interfaces");
+	key=efi_protocol_sequence_get(domain);
+	efi_protocol_binding removed={.guid=protocols[3],.interface=0};
+	check(!efi_protocol_uninstall_many(domain,controller,&removed,1),"remove an interface while retaining its controller handle");
+	check(
+		efi_protocol_handles_after(domain,key,handles,ARRAY_SIZE(handles))==1&&handles[0]==controller,
+		"interface removal also advances the surviving handle key"
+	);
 	check(efi_protocol_handle_valid(domain,controller)&&!efi_protocol_handle_valid(foreign,controller),"handle validation is scoped to its Runtime");
 	check(
 		!efi_protocol_open(domain,controller,&protocols[0],drivers[0],controller,EFI_OPEN_PROTOCOL_BY_DRIVER,capture,&output)&&
@@ -114,15 +126,26 @@ done:
 }
 
 static void native_test(void){
+	efi_domain*domain=efi_domain_default_get();
+	efi_domain_info before={0},after={0};
+	if(domain){
+		efi_execution_tables_create(domain);
+		efi_domain_query(domain,&before);
+	}
 	task*child=user_task_create("efi-binding-probe","/efi/binding-parent.efi");
 	check(child!=NULL,"create the native DriverBinding regression");
-	if(!child)return;
+	if(!child){
+		if(domain)efi_domain_unref(domain);
+		return;
+	}
 	task*pin=task_get(child);
 	int code=-1,r=task_start(child);
 	check(!r,"start the native DriverBinding regression");
 	if(r)task_free(child);
 	else check(!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"DriverBinding services pass native UEFI calls");
 	task_put(pin);
+	check(domain&&!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"override, mutation and guest upcalls return every Runtime page");
+	if(domain)efi_domain_unref(domain);
 }
 
 static int efi_controller_selftest(void){

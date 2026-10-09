@@ -46,6 +46,7 @@ summary_pattern+='|EFI callback self test done:'
 summary_pattern+='|EFI protocol open self test done:'
 summary_pattern+='|EFI image self test done:'
 summary_pattern+='|EFI controller self test done:'
+summary_pattern+='|EFI controller concurrent self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -57,6 +58,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/protocol.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/image-parent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/image-persist.efi" "$BUILD_DIR/utils/efi-fixtures/image-consume.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/binding-parent.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/binding-holder.efi" "$BUILD_DIR/utils/efi-fixtures/binding-peer.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
 fi
@@ -78,11 +80,13 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,call
 cp "$BUILD_DIR/utils/efi-fixtures/"{image-parent,image-child,image-bs-driver,image-rt-driver}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{image-persist,image-consume}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{binding-parent,binding-driver}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{binding-holder,binding-peer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{image-parent,image-child,image-bs-driver,image-rt-driver}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{image-persist,image-consume}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{binding-parent,binding-driver}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{binding-holder,binding-peer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
@@ -131,6 +135,9 @@ run_case(){
 	grep -aq 'EFI persistent image consumer passed' "$log"
 	grep -aEq 'EFI controller self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI DriverBinding service probe passed' "$log"
+	grep -aEq 'EFI controller concurrent self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI concurrent binding holder passed' "$log"
+	grep -aq 'EFI concurrent binding peer passed' "$log"
 	grep -aq 'EFI_STATUS=0x8000000000000009 valid=1 exit=1' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'EFI runtime service probe passed' "$log"
@@ -146,6 +153,7 @@ selectors+=',efi-callback'
 selectors+=',efi-protocol-open'
 selectors+=',efi-image'
 selectors+=',efi-controller'
+selectors+=',efi-controller-concurrent'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -205,6 +213,9 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI persistent image consumer passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI controller self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI DriverBinding service probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI controller concurrent self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI concurrent binding holder passed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI concurrent binding peer passed' "$LOGDIR/uefi.log"
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'
