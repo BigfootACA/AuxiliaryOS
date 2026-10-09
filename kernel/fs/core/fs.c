@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include"block-volume-private.h"
 
 spinlock fs_lock=spinlock_initiator;
 static uint32_t next_anon_dev=1;
@@ -26,6 +27,8 @@ void filesystem_unref(filesystem*f){
 	int left;
 	file*mount;
 	fs_driver*drv;
+	void(*source_release)(void*source);
+	void*source;
 	if(unlikely(!f))return;
 	spinlock_lock(&fs_lock);
 	if(WARN_ON(f->refcnt<=0)){
@@ -33,6 +36,7 @@ void filesystem_unref(filesystem*f){
 		return;
 	}
 	left=--f->refcnt;
+	if(!left)filesystem_block_volume_begin_release_locked(f);
 	spinlock_unlock(&fs_lock);
 	if(left!=0)return;
 	/*
@@ -44,6 +48,9 @@ void filesystem_unref(filesystem*f){
 	 */
 	drv=f->drv;
 	if(drv&&drv->fs_umount&&f->userdata)drv->fs_umount(f);
+	filesystem_block_volume_end_release(f);
+	source_release=f->source_release;
+	source=f->source;
 	/*
 	 * The mount point holds a reference on us and we hold one on it, so
 	 * filesystem_umount() has to break the cycle before this can be
@@ -51,9 +58,10 @@ void filesystem_unref(filesystem*f){
 	 * leave a dangling pointer behind.
 	 */
 	mount=f->mount;
-	f->mount=NULL,f->drv=NULL,f->source=NULL,f->userdata=NULL;
+	f->mount=NULL,f->drv=NULL,f->source=NULL,f->source_release=NULL,f->userdata=NULL;
 	mm_mem_free(f);
 	if(mount)file_unref(mount);
+	if(source_release)source_release(source);
 }
 
 filesystem*filesystem_new(void){

@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"fs.h"
+#include"block-volume-private.h"
+#include<kernel/fs/block-volume.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/time/timer.h>
+
+#define BLOCK_VOLUME_WAIT_MS 1000U
+
+typedef enum block_volume_state{
+	BLOCK_VOLUME_BUILDING,
+	BLOCK_VOLUME_READY,
+	BLOCK_VOLUME_CLOSING,
+}block_volume_state;
+
+typedef struct block_volume{
+	list node;
+	filesystem*fs;
+	uint64_t disk_id;
+	uint64_t generation;
+	block_volume_state state;
+}block_volume;
+
+/* Weak entries and refcount transitions share fs_lock; callbacks/I/O never hold it. */
+static list*volumes;
+static wait_queue changed=wait_queue_initiator("block-volume");
+
+static block_volume*find_filesystem(filesystem*fs){
+	for(list*l=list_first(volumes);l;l=list_next(l)){
+		container_val(volume,l,block_volume,node);
+		if(volume->fs==fs)return volume;
+	}
+	return NULL;
+}
+
+void filesystem_block_volume_begin_release_locked(filesystem*fs){
+	block_volume*volume=find_filesystem(fs);
+	if(volume)volume->state=BLOCK_VOLUME_CLOSING;
+}
+
+void filesystem_block_volume_end_release(filesystem*fs){
+	spinlock_lock(&fs_lock);
+	block_volume*volume=find_filesystem(fs);
+	if(volume){
+		list_obj_strip(&volumes,&volume->node);
+		wait_queue_wake_all(&changed);
+	}
+	spinlock_unlock(&fs_lock);
+	free(volume);
+}
+
+static void release_source(void*source){
+	blk_disk_put(source);
+}
+
+static int attach_root(filesystem*fs,const blk_disk_record*record,file**output){
+	/* Consume one filesystem reference, including every failed attach path. */
+	file*root=file_new();
+	if(!root){
+		filesystem_unref(fs);
+		return ENOMEM;
+	}
+	root->fs=fs;
+	root->type=FILE_FOLDER;
+	root->flags=fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
+	int r=fs->drv->fs_mount(fs,root);
+	gendisk*disk=fs->source;
+	if(!r&&!blk_disk_media_present(disk))r=ENOMEDIUM;
+	if(!r&&blk_disk_media_generation(disk)!=record->generation)r=ESTALE;
+	if(r){
+		file_unref(root);
+		return r;
+	}
+	*output=root;
+	return 0;
+}
+
+static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*record,bool read_only,file**output){
+	filesystem*candidate=NULL,*selected=NULL;
+	block_volume*entry=NULL;
+	bool creator=false;
+	int r=0;
+	uint64_t deadline=timer_read_milliseconds()+BLOCK_VOLUME_WAIT_MS;
+	for(;;){
+		bool waiting=false;
+		spinlock_lock(&fs_lock);
+		for(list*l=list_first(volumes);l;l=list_next(l)){
+			container_val(volume,l,block_volume,node);
+			if(volume->disk_id!=record->id||volume->fs->drv!=driver)continue;
+			if(volume->state==BLOCK_VOLUME_CLOSING){
+				waiting=true;
+				break;
+			}
+			if(volume->generation!=record->generation)continue;
+			if(volume->state==BLOCK_VOLUME_BUILDING||(!read_only&&(volume->fs->mount_flags&MS_RDONLY))){
+				waiting=true;
+				break;
+			}
+			selected=volume->fs;
+			selected->refcnt++;
+			break;
+		}
+		if(selected){
+			spinlock_unlock(&fs_lock);
+			break;
+		}
+		if(waiting){
+			uint64_t now=timer_read_milliseconds();
+			if(now>=deadline){
+				spinlock_unlock(&fs_lock);
+				r=EBUSY;
+				break;
+			}
+			r=wait_queue_wait_guarded_timeout(&changed,&fs_lock,deadline-now);
+			spinlock_unlock(&fs_lock);
+			if(r){
+				if(r==ETIMEDOUT)r=EBUSY;
+				break;
+			}
+			continue;
+		}
+		if(!candidate){
+			spinlock_unlock(&fs_lock);
+			candidate=filesystem_new();
+			entry=zalloc(sizeof(*entry));
+			if(!candidate||!entry){
+				r=ENOMEM;
+				break;
+			}
+			continue;
+		}
+		candidate->anonymous=true;
+		candidate->drv=driver;
+		candidate->source=disk;
+		candidate->source_release=release_source;
+		candidate->dev=record->dev;
+		candidate->mount_flags=read_only?MS_RDONLY:0;
+		strlcpy(candidate->name,record->name,sizeof(candidate->name));
+		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));
+		entry->fs=candidate;
+		entry->disk_id=record->id;
+		entry->generation=record->generation;
+		entry->state=BLOCK_VOLUME_BUILDING;
+		list_obj_add(&volumes,&entry->node);
+		selected=candidate;
+		candidate=NULL;
+		entry=NULL;
+		creator=true;
+		spinlock_unlock(&fs_lock);
+		break;
+	}
+	filesystem_unref(candidate);
+	free(entry);
+	if(!creator)blk_disk_put(disk);
+	if(r)return r;
+	r=attach_root(selected,record,output);
+	if(!r&&creator){
+		spinlock_lock(&fs_lock);
+		find_filesystem(selected)->state=BLOCK_VOLUME_READY;
+		wait_queue_wake_all(&changed);
+		spinlock_unlock(&fs_lock);
+	}
+	return r;
+}
+
+int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){
+	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
+	*root=NULL;
+	gendisk*disk=blk_disk_get_by_id(disk_id);
+	if(!disk)return ENODEV;
+	blk_disk_record record;
+	int r=blk_disk_record_get(disk,&record);
+	if(!r&&!record.media_present)r=ENOMEDIUM;
+	if(r){
+		blk_disk_put(disk);
+		return r;
+	}
+	return open_volume(driver,disk,&record,read_only||record.read_only,root);
+}
