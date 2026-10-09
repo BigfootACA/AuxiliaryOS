@@ -11,6 +11,8 @@ typedef struct efi_event_notification{
 	uintn_t function;
 	uintn_t context;
 	efi_tpl tpl;
+	uintn_t image;
+	struct efi_image_record*image_record;
 }efi_event_notification;
 
 typedef struct efi_event_wait_cursor{
@@ -35,6 +37,9 @@ extern void efi_event_complete(efi_domain*domain,efi_domain_event*event);
 extern void efi_event_dispatch_idle(efi_domain*domain,uintn_t owner);
 extern void efi_event_tpl_change(efi_domain*domain,efi_tpl old,efi_tpl next);
 extern void efi_event_creator(efi_domain*domain,uintn_t handle,uintn_t owner);
+extern void efi_event_image(efi_domain*domain,uintn_t handle,struct efi_image_record*image);
+extern void efi_events_reassign_owner(efi_domain*domain,uintn_t old,uintn_t next);
+extern void efi_events_remove_image(efi_domain*domain,uintn_t image);
 extern void efi_events_remove_owner(efi_domain*domain,uintn_t owner);
 extern efi_status efi_event_create_ex(
 	efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,const efi_guid*group,uintn_t*handle

@@ -52,6 +52,8 @@ typedef struct efi_domain_event{
 	uintn_t notify;
 	uintn_t context;
 	uintn_t creator;
+	uintn_t image;
+	struct efi_image_record*image_record;
 	efi_guid group;
 	unsigned refs;
 	bool grouped;
@@ -111,6 +113,8 @@ struct efi_domain{
 	size_t free_pages;
 	uint64_t memory_generation;
 	list*images;
+	list*loaded_images;
+	size_t image_count;
 	size_t active;
 	bool registered;
 	bool inventoried;
@@ -134,6 +138,7 @@ extern efi_status efi_event_validate(efi_domain*domain,uintn_t handle);
 extern void efi_protocol_notifications_clear(efi_domain*domain);
 extern void efi_protocol_remove_event(efi_domain*domain,uintn_t event);
 extern void efi_domain_begin_abort(efi_domain*domain);
+extern void efi_images_clear(efi_domain*domain);
 extern void efi_inventory_add(efi_domain*domain);
 extern void efi_inventory_remove(efi_domain*domain);
 extern void efi_inventory_lock(void);

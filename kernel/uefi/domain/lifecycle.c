@@ -23,6 +23,7 @@ efi_domain*efi_domain_ref(efi_domain*domain){
 
 void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
+	efi_images_clear(domain);
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
 	efi_protocol_notifications_clear(domain);
@@ -171,6 +172,7 @@ int efi_domain_destroy(efi_domain*domain){
 done:
 	mutex_unlock(&domain->lock);
 	if(!r){
+		efi_images_clear(domain);
 		efi_protocol_notifications_clear(domain);
 		efi_events_clear(domain);
 	}

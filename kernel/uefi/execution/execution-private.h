@@ -30,12 +30,12 @@
 #include<kernel/firmware/efi-protocol.h>
 #include"service-id.h"
 #include"../domain/event-private.h"
+#include"image-private.h"
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
 #define EFI_SVC_IMMEDIATE 0xEF10U
 #define EFI_STUB_SIZE 16U
-#define EFI_IMAGE_STACK_PAGES 16U
 #define EFI_TARGET_REVISION ((2U<<16)|100U)
 #define EFI_CALLBACK_DEPTH 8U
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"event-private.h"
+#include"../execution/image-private.h"
 
 void efi_event_notify_locked(efi_domain*domain,efi_domain_event*event){
 	if(event->closed||!event->notify||event->queued)return;
@@ -64,6 +65,7 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running||event->tpl<=threshold)continue;
+		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
 		if(event->creator&&event->creator!=owner)continue;
 		if(!best||event->tpl>best->tpl)best=event;
 	}
@@ -79,15 +81,24 @@ bool efi_event_dispatch_ready_locked(efi_domain*domain,uintn_t owner){
 bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notification){
 	uint64_t now;
 	if(!domain||!notification)return false;
+	/* Serialize image pin acquisition against Start/Unload transitions. */
+	mutex_lock_uninterruptible(&domain->lock);
 	spinlock_lock(&domain->event_lock);
 	if(!efi_event_live(domain)){
 		spinlock_unlock(&domain->event_lock);
+		mutex_unlock(&domain->lock);
 		return false;
 	}
 	if(efi_event_now(&now))efi_event_pump_locked(domain,now);
 	efi_domain_event*event=next_locked(domain,owner);
 	if(!event){
 		spinlock_unlock(&domain->event_lock);
+		mutex_unlock(&domain->lock);
+		return false;
+	}
+	if(event->image_record&&!efi_image_callback_pin_locked(event->image_record)){
+		spinlock_unlock(&domain->event_lock);
+		mutex_unlock(&domain->lock);
 		return false;
 	}
 	list_obj_strip(&domain->event_notifications,&event->notify_node);
@@ -103,8 +114,11 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 		.function=event->notify,
 		.context=event->context,
 		.tpl=event->tpl,
+		.image=event->image,
+		.image_record=event->image_record,
 	};
 	spinlock_unlock(&domain->event_lock);
+	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	return true;
 }
@@ -112,10 +126,12 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 void efi_event_complete(efi_domain*domain,efi_domain_event*event){
 	if(!domain||!event)return;
 	spinlock_lock(&domain->event_lock);
+	efi_image_record*record=event->image_record;
 	event->running=false;
 	event->completed++;
 	domain->callback_active--;
 	spinlock_unlock(&domain->event_lock);
+	efi_image_call_put(record);
 	efi_event_release(domain,event);
 	wait_queue_wake_all(&domain->event_wait);
 }
@@ -189,13 +205,37 @@ void efi_event_creator(efi_domain*domain,uintn_t handle,uintn_t owner){
 	spinlock_unlock(&domain->event_lock);
 }
 
-void efi_events_remove_owner(efi_domain*domain,uintn_t owner){
+void efi_event_image(efi_domain*domain,uintn_t handle,efi_image_record*image){
+	efi_image_record*old=NULL;
+	efi_image_ref(image);
+	spinlock_lock(&domain->event_lock);
+	efi_domain_event*event=efi_event_find_locked(domain,handle);
+	if(event&&!event->running){
+		old=event->image_record;
+		event->image_record=image;
+		event->image=image?image->metadata:0;
+	}else old=image;
+	spinlock_unlock(&domain->event_lock);
+	efi_image_unref(old);
+}
+
+void efi_events_reassign_owner(efi_domain*domain,uintn_t old,uintn_t next){
+	spinlock_lock(&domain->event_lock);
+	for(list*l=list_first(domain->events);l;l=list_next(l)){
+		container_val(event,l,efi_domain_event,node);
+		if(event->creator==old)event->creator=next;
+	}
+	spinlock_unlock(&domain->event_lock);
+	wait_queue_wake_all(&domain->event_wait);
+}
+
+static void remove_events(efi_domain*domain,uintn_t identity,bool by_image){
 	for(;;){
 		efi_domain_event*found=NULL;
 		spinlock_lock(&domain->event_lock);
 		for(list*l=list_first(domain->events);l;l=list_next(l)){
 			container_val(event,l,efi_domain_event,node);
-			if(event->creator==owner){
+			if((by_image?event->image:event->creator)==identity){
 				found=event;
 				break;
 			}
@@ -213,6 +253,14 @@ void efi_events_remove_owner(efi_domain*domain,uintn_t owner){
 		efi_event_release(domain,found);
 	}
 	wait_queue_wake_all(&domain->event_wait);
+}
+
+void efi_events_remove_owner(efi_domain*domain,uintn_t owner){
+	remove_events(domain,owner,false);
+}
+
+void efi_events_remove_image(efi_domain*domain,uintn_t image){
+	remove_events(domain,image,true);
 }
 
 efi_status efi_event_check_finish(efi_domain*domain,uintn_t handle){

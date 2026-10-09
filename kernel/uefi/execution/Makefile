@@ -1,4 +1,7 @@
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-loader.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-lifecycle.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-source.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/lifecycle.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/tables.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service.c.o

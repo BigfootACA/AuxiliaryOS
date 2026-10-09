@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"event-private.h"
+#include"../execution/image-private.h"
 #include<kernel/time/timer.h>
 #include<efi/boot_services.h>
 
@@ -58,6 +59,7 @@ void efi_event_release(efi_domain*domain,efi_domain_event*event){
 	spinlock_unlock(&domain->event_lock);
 	if(!last)return;
 	if(efi_event_live(domain)&&event->backing)efi_domain_free_owned(domain,event->backing,1);
+	efi_image_unref(event->image_record);
 	free(event);
 }
 
