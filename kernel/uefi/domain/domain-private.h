@@ -44,12 +44,21 @@ typedef struct efi_domain_variable{
 
 typedef struct efi_domain_event{
 	list node;
+	list notify_node;
 	uintn_t handle;
 	uintn_t backing;
 	uint32_t type;
 	efi_tpl tpl;
 	uintn_t notify;
 	uintn_t context;
+	uintn_t creator;
+	efi_guid group;
+	unsigned refs;
+	bool grouped;
+	bool queued;
+	bool running;
+	bool closed;
+	uint64_t completed;
 	bool signaled;
 	bool timer_active;
 	uint64_t deadline;
@@ -80,10 +89,15 @@ struct efi_domain{
 	list*protocols;
 	list*variables;
 	list*events;
+	list*event_notifications;
 	list*protocol_notifications;
 	wait_queue event_wait;
 	size_t variable_bytes;
 	size_t event_count;
+	size_t callback_active;
+	uintn_t callback_owner;
+	uint64_t event_memory_generation;
+	size_t tpl_count[TPL_HIGH_LEVEL+1];
 	uint32_t monotonic_count;
 	size_t protocol_count;
 	size_t protocol_notification_count;

@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_EVENT_PRIVATE_H
+#define KERNEL_UEFI_EVENT_PRIVATE_H
+
+#include"domain-private.h"
+
+typedef struct efi_event_notification{
+	efi_domain_event*event;
+	uintn_t handle;
+	uintn_t function;
+	uintn_t context;
+	efi_tpl tpl;
+}efi_event_notification;
+
+typedef struct efi_event_wait_cursor{
+	size_t cursor;
+	size_t index;
+	uintn_t notified;
+	uint64_t completed;
+}efi_event_wait_cursor;
+
+extern efi_domain_event*efi_event_find_locked(efi_domain*domain,uintn_t handle);
+extern bool efi_event_live(efi_domain*domain);
+extern void efi_event_release(efi_domain*domain,efi_domain_event*event);
+extern bool efi_event_now(uint64_t*now);
+extern bool efi_event_timer_due_locked(efi_domain*domain,efi_domain_event*event,uint64_t now);
+extern void efi_event_notify_locked(efi_domain*domain,efi_domain_event*event);
+extern void efi_event_signal_locked(efi_domain*domain,efi_domain_event*event);
+extern void efi_events_signal_group(efi_domain*domain,const efi_guid*group);
+extern void efi_event_pump_locked(efi_domain*domain,uint64_t now);
+extern bool efi_event_dispatch_ready_locked(efi_domain*domain,uintn_t owner);
+extern bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notification);
+extern void efi_event_complete(efi_domain*domain,efi_domain_event*event);
+extern void efi_event_dispatch_idle(efi_domain*domain,uintn_t owner);
+extern void efi_event_tpl_change(efi_domain*domain,efi_tpl old,efi_tpl next);
+extern void efi_event_creator(efi_domain*domain,uintn_t handle,uintn_t owner);
+extern void efi_events_remove_owner(efi_domain*domain,uintn_t owner);
+extern efi_status efi_event_create_ex(
+	efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,const efi_guid*group,uintn_t*handle
+);
+extern efi_status efi_event_check_call(efi_domain*domain,uintn_t handle,uintn_t owner,efi_event_wait_cursor*cursor);
+extern bool efi_event_check_pending(efi_domain*domain,efi_event_wait_cursor*cursor);
+extern efi_status efi_event_check_finish(efi_domain*domain,uintn_t handle);
+extern efi_status efi_event_wait_continue(
+	efi_domain*domain,const uintn_t*handles,size_t count,uintn_t owner,efi_event_wait_cursor*cursor
+);
+
+#endif

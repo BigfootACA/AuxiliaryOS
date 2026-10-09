@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"domain-private.h"
+#include"event-private.h"
 #include<kernel/time/timer.h>
 #include<efi/boot_services.h>
 
 #define EFI_EVENT_UNITS_PER_SECOND UINT64_C(10000000)
-#define EFI_EVENT_UNITS_PER_MILLISECOND UINT64_C(10000)
-
-static bool event_now(uint64_t*now){
+bool efi_event_now(uint64_t*now){
 	timespec value;
 	if(!timer_read_timespec(&value)||value.tv_sec<0)return false;
 	uint64_t seconds=value.tv_sec;
@@ -19,11 +17,11 @@ static bool event_now(uint64_t*now){
 	return true;
 }
 
-static bool live_domain(efi_domain*domain){
+bool efi_event_live(efi_domain*domain){
 	return __atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE;
 }
 
-static efi_domain_event*find_locked(efi_domain*domain,uintn_t handle){
+efi_domain_event*efi_event_find_locked(efi_domain*domain,uintn_t handle){
 	for(list*l=list_first(domain->events);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,node);
 		if(event->handle==handle)return event;
@@ -35,15 +33,15 @@ efi_status efi_event_validate(efi_domain*domain,uintn_t handle){
 	efi_status status=EFI_INVALID_PARAMETER;
 	if(!domain)return status;
 	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain))status=EFI_ABORTED;
-	else if(find_locked(domain,handle))status=EFI_SUCCESS;
+	if(!efi_event_live(domain))status=EFI_ABORTED;
+	else if(efi_event_find_locked(domain,handle))status=EFI_SUCCESS;
 	spinlock_unlock(&domain->event_lock);
 	return status;
 }
 
-static bool timer_due(efi_domain_event*event,uint64_t now){
+bool efi_event_timer_due_locked(efi_domain*domain,efi_domain_event*event,uint64_t now){
 	if(!event->timer_active||now<event->deadline)return false;
-	event->signaled=true;
+	efi_event_signal_locked(domain,event);
 	if(!event->period)event->timer_active=false;
 	else{
 		uint64_t delta=now-event->deadline;
@@ -54,10 +52,18 @@ static bool timer_due(efi_domain_event*event,uint64_t now){
 	return true;
 }
 
+void efi_event_release(efi_domain*domain,efi_domain_event*event){
+	spinlock_lock(&domain->event_lock);
+	bool last=!--event->refs;
+	spinlock_unlock(&domain->event_lock);
+	if(!last)return;
+	if(efi_event_live(domain)&&event->backing)efi_domain_free_owned(domain,event->backing,1);
+	free(event);
+}
+
 void efi_events_clear(efi_domain*domain){
 	for(;;){
 		efi_domain_event*event;
-		uintn_t backing;
 		spinlock_lock(&domain->event_lock);
 		if(!domain->events){
 			domain->event_count=0;
@@ -66,17 +72,20 @@ void efi_events_clear(efi_domain*domain){
 		}
 		container_val(found,list_first(domain->events),efi_domain_event,node);
 		event=found;
-		backing=event->backing;
 		list_obj_strip(&domain->events,&event->node);
+		event->closed=true;
+		if(event->queued)list_obj_strip(&domain->event_notifications,&event->notify_node);
+		event->queued=false;
 		domain->event_count--;
 		spinlock_unlock(&domain->event_lock);
-		if(live_domain(domain)&&backing)efi_domain_free_owned(domain,backing,1);
-		free(event);
+		efi_event_release(domain,event);
 	}
 	wait_queue_wake_all(&domain->event_wait);
 }
 
-efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle){
+efi_status efi_event_create_ex(
+	efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,const efi_guid*group,uintn_t*handle
+){
 	efi_domain_event*event;
 	uintn_t backing=0;
 	efi_status status;
@@ -86,14 +95,18 @@ efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t 
 		case EVT_NOTIFY_WAIT:case EVT_NOTIFY_SIGNAL:case EVT_TIMER|EVT_NOTIFY_WAIT:case EVT_TIMER|EVT_NOTIFY_SIGNAL:
 		case EVT_SIGNAL_EXIT_BOOT_SERVICES:case EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE:
 			if(!notify||(tpl!=TPL_CALLBACK&&tpl!=TPL_NOTIFY))return EFI_INVALID_PARAMETER;
-			return EFI_UNSUPPORTED;
+			break;
 		default:return EFI_INVALID_PARAMETER;
 	}
-	/* Notify fields are ignored for event types with no notification. */
-	(void)tpl;
-	(void)context;
-	if(!live_domain(domain))return EFI_ABORTED;
-	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&backing);
+	if(group&&(type==EVT_SIGNAL_EXIT_BOOT_SERVICES||type==EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE))return EFI_INVALID_PARAMETER;
+	if(group&&!memcmp(group,&gEfiEventExitBootServicesGuid,sizeof(*group)))type=EVT_SIGNAL_EXIT_BOOT_SERVICES;
+	if(group&&!memcmp(group,&gEfiEventVirtualAddressChangeGuid,sizeof(*group)))type=EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE;
+	if((type&(EVT_NOTIFY_WAIT|EVT_NOTIFY_SIGNAL))&&(!notify||(tpl!=TPL_CALLBACK&&tpl!=TPL_NOTIFY)))return EFI_INVALID_PARAMETER;
+	if(!group&&type==EVT_SIGNAL_EXIT_BOOT_SERVICES)group=&gEfiEventExitBootServicesGuid;
+	if(!group&&type==EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE)group=&gEfiEventVirtualAddressChangeGuid;
+	if(!efi_event_live(domain))return EFI_ABORTED;
+	efi_memory_type memory_type=(type&EVT_RUNTIME)?efi_rs_data:efi_bs_data;
+	status=efi_domain_allocate_owned(domain,memory_type,1,VM_READ|VM_WRITE,&backing);
 	if(status!=EFI_SUCCESS)return status;
 	if(!(event=zalloc(sizeof(*event)))){
 		efi_domain_free_owned(domain,backing,1);
@@ -102,8 +115,15 @@ efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t 
 	event->handle=backing;
 	event->backing=backing;
 	event->type=type;
+	event->refs=1;
+	if(type&(EVT_NOTIFY_WAIT|EVT_NOTIFY_SIGNAL)){
+		event->tpl=tpl;
+		event->notify=notify;
+		event->context=context;
+	}
+	if(group)event->group=*group,event->grouped=true;
 	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain)){
+	if(!efi_event_live(domain)){
 		spinlock_unlock(&domain->event_lock);
 		free(event);
 		efi_domain_free_owned(domain,backing,1);
@@ -115,6 +135,14 @@ efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t 
 		efi_domain_free_owned(domain,backing,1);
 		return EFI_OUT_OF_RESOURCES;
 	}
+	if(group&&!memcmp(group,&gEfiEventMemoryMapChangeGuid,sizeof(*group))){
+		bool existing=false;
+		for(list*l=list_first(domain->events);l;l=list_next(l)){
+			container_val(member,l,efi_domain_event,node);
+			if(member->grouped&&!memcmp(&member->group,group,sizeof(*group)))existing=true;
+		}
+		if(!existing)domain->event_memory_generation=mm_inventory_version();
+	}
 	list_obj_add(&domain->events,&event->node);
 	domain->event_count++;
 	*handle=event->handle;
@@ -122,16 +150,20 @@ efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t 
 	return EFI_SUCCESS;
 }
 
+efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle){
+	return efi_event_create_ex(domain,type,tpl,notify,context,NULL,handle);
+}
+
 efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,efi_timer_delay type,uint64_t trigger){
 	efi_domain_event*event;
 	uint64_t now,delay;
 	if(!domain||(uint32_t)type>timer_relative)return EFI_INVALID_PARAMETER;
 	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain)){
+	if(!efi_event_live(domain)){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_ABORTED;
 	}
-	event=find_locked(domain,handle);
+	event=efi_event_find_locked(domain,handle);
 	if(!event){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_INVALID_PARAMETER;
@@ -147,7 +179,7 @@ efi_status efi_event_set_timer(efi_domain*domain,uintn_t handle,efi_timer_delay 
 		wait_queue_wake_all(&domain->event_wait);
 		return EFI_SUCCESS;
 	}
-	if(!event_now(&now)){
+	if(!efi_event_now(&now)){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_DEVICE_ERROR;
 	}
@@ -169,113 +201,46 @@ efi_status efi_event_signal(efi_domain*domain,uintn_t handle){
 	efi_domain_event*event;
 	if(!domain)return EFI_INVALID_PARAMETER;
 	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain)){
+	if(!efi_event_live(domain)){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_ABORTED;
 	}
-	event=find_locked(domain,handle);
+	event=efi_event_find_locked(domain,handle);
 	if(!event){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_INVALID_PARAMETER;
 	}
-	event->signaled=true;
+	efi_event_signal_locked(domain,event);
 	spinlock_unlock(&domain->event_lock);
 	wait_queue_wake_all(&domain->event_wait);
 	return EFI_SUCCESS;
 }
 
 efi_status efi_event_check(efi_domain*domain,uintn_t handle){
-	efi_domain_event*event;
-	uint64_t now=0;
-	if(!domain)return EFI_INVALID_PARAMETER;
-	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain)){
-		spinlock_unlock(&domain->event_lock);
-		return EFI_ABORTED;
-	}
-	event=find_locked(domain,handle);
-	if(!event){
-		spinlock_unlock(&domain->event_lock);
-		return EFI_INVALID_PARAMETER;
-	}
-	if(event->timer_active&&!event_now(&now)){
-		spinlock_unlock(&domain->event_lock);
-		return EFI_DEVICE_ERROR;
-	}
-	timer_due(event,now);
-	if(!event->signaled){
-		spinlock_unlock(&domain->event_lock);
-		return EFI_NOT_READY;
-	}
-	event->signaled=false;
-	spinlock_unlock(&domain->event_lock);
-	return EFI_SUCCESS;
+	return efi_event_check_call(domain,handle,0,NULL);
 }
 
 efi_status efi_event_close(efi_domain*domain,uintn_t handle){
 	efi_domain_event*event;
-	uintn_t backing;
 	if(!domain)return EFI_INVALID_PARAMETER;
 	spinlock_lock(&domain->event_lock);
-	if(!live_domain(domain)){
+	if(!efi_event_live(domain)){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_ABORTED;
 	}
-	event=find_locked(domain,handle);
+	event=efi_event_find_locked(domain,handle);
 	if(!event){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_INVALID_PARAMETER;
 	}
-	backing=event->backing;
 	list_obj_strip(&domain->events,&event->node);
+	if(event->queued)list_obj_strip(&domain->event_notifications,&event->notify_node);
+	event->queued=false;
+	event->closed=true;
 	domain->event_count--;
 	spinlock_unlock(&domain->event_lock);
 	efi_protocol_remove_event(domain,handle);
-	free(event);
-	if(backing)efi_domain_free_owned(domain,backing,1);
+	efi_event_release(domain,event);
 	wait_queue_wake_all(&domain->event_wait);
 	return EFI_SUCCESS;
-}
-
-efi_status efi_event_wait(efi_domain*domain,const uintn_t*handles,size_t count,size_t*index){
-	if(!domain||!handles||!count||count>EFI_EVENT_LIMIT||!index)return EFI_INVALID_PARAMETER;
-	for(;;){
-		uint64_t now=0,wait_ms=0;
-		bool have_time=event_now(&now);
-		spinlock_lock(&domain->event_lock);
-		if(!live_domain(domain)){
-			spinlock_unlock(&domain->event_lock);
-			return EFI_ABORTED;
-		}
-		for(size_t i=0;i<count;i++){
-			efi_domain_event*event=find_locked(domain,handles[i]);
-			if(!event){
-				*index=i;
-				spinlock_unlock(&domain->event_lock);
-				return EFI_INVALID_PARAMETER;
-			}
-			if(event->timer_active&&!have_time){
-				spinlock_unlock(&domain->event_lock);
-				return EFI_DEVICE_ERROR;
-			}
-			timer_due(event,now);
-			if(event->signaled){
-				event->signaled=false;
-				*index=i;
-				spinlock_unlock(&domain->event_lock);
-				return EFI_SUCCESS;
-			}
-			if(event->timer_active){
-				uint64_t remaining=event->deadline>now?event->deadline-now:1;
-				uint64_t left=remaining/EFI_EVENT_UNITS_PER_MILLISECOND+(remaining%EFI_EVENT_UNITS_PER_MILLISECOND!=0);
-				if(!wait_ms||left<wait_ms)wait_ms=left;
-			}
-		}
-		int r;
-		if(wait_ms)r=wait_queue_wait_guarded_timeout(&domain->event_wait,&domain->event_lock,wait_ms);
-		else r=wait_queue_wait_guarded(&domain->event_wait,&domain->event_lock);
-		spinlock_unlock(&domain->event_lock);
-		if(r==EINTR)return EFI_ABORTED;
-		if(r&&r!=ETIMEDOUT)return EFI_DEVICE_ERROR;
-	}
 }

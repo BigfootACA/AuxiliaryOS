@@ -123,7 +123,8 @@ static int efi_event_selftest(void){
 	if(!first||!second||!timer)goto done;
 	uintn_t invalid=0;
 	check(efi_event_create(domain,EVT_NOTIFY_WAIT,TPL_CALLBACK,0,0,&invalid)==EFI_INVALID_PARAMETER,"notify events require a callback");
-	check(efi_event_create(domain,EVT_NOTIFY_WAIT,TPL_CALLBACK,1,0,&invalid)==EFI_UNSUPPORTED,"guest callbacks cannot be silently omitted");
+	check(!efi_event_create(domain,EVT_NOTIFY_WAIT,TPL_CALLBACK,1,0,&invalid),"register a notification without calling its guest address in kernel mode");
+	if(invalid)efi_event_close(domain,invalid),invalid=0;
 	check(
 		efi_event_create(domain,EVT_NOTIFY_WAIT|EVT_NOTIFY_SIGNAL,TPL_CALLBACK,1,0,&invalid)==EFI_INVALID_PARAMETER,
 		"the two notify event modes are mutually exclusive"

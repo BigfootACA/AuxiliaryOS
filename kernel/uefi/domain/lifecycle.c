@@ -140,7 +140,10 @@ int efi_domain_destroy(efi_domain*domain){
 		r=EALREADY;
 		goto done;
 	}
-	if(domain->active){
+	spinlock_lock(&domain->event_lock);
+	bool callbacks=domain->callback_active!=0;
+	spinlock_unlock(&domain->event_lock);
+	if(domain->active||callbacks){
 		r=EBUSY;
 		goto done;
 	}
