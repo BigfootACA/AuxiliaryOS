@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Inject real UART bytes at native EFI console fixture checkpoints."""
+
+import argparse
+import os
+import socket
+import sys
+import time
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--pid", type=int, required=True)
+    args = parser.parse_args()
+    checkpoints = (
+        (b"EFI console input ready", b"a"),
+        (b"EFI console first key received", b"\x1b[A\t\xc3\xa9\r"),
+        (b"EFI console notify ready", b"b"),
+        (b"EFI console reset ready", b"z"),
+        (b"EFI console service probe passed", b""),
+    )
+    deadline = time.monotonic() + 170
+    connection = None
+    log = None
+    accumulated = b""
+    checkpoint = 0
+    try:
+        while time.monotonic() < deadline:
+            if connection is None:
+                candidate = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                candidate.settimeout(0.01)
+                try:
+                    candidate.connect(args.socket)
+                except (FileNotFoundError, ConnectionRefusedError):
+                    candidate.close()
+                else:
+                    connection = candidate
+            if connection is not None:
+                while True:
+                    try:
+                        received = connection.recv(65536)
+                    except socket.timeout:
+                        break
+                    if not received:
+                        break
+            if log is None:
+                try:
+                    log = open(args.log, "rb", buffering=0)
+                except FileNotFoundError:
+                    pass
+            if log is not None:
+                accumulated += log.read(65536)
+            if b"EFI console service probe failed" in accumulated or b"PANIC:" in accumulated:
+                raise RuntimeError("the VM reported a console failure or kernel panic")
+            while checkpoint < len(checkpoints) and checkpoints[checkpoint][0] in accumulated:
+                gate, payload = checkpoints[checkpoint]
+                if payload:
+                    if connection is None:
+                        break
+                    connection.sendall(payload)
+                print(f"PASS: {gate.decode()} ({len(payload)} UART bytes)", flush=True)
+                checkpoint += 1
+            if checkpoint == len(checkpoints):
+                return 0
+            try:
+                os.kill(args.pid, 0)
+            except ProcessLookupError:
+                # Consume the VM's final log write before declaring a missing gate.
+                if log is not None:
+                    final = log.read(65536)
+                    if final:
+                        accumulated += final
+                        continue
+                raise RuntimeError(f"VM exited before {checkpoints[checkpoint][0].decode()}")
+            time.sleep(0.01)
+        raise RuntimeError(f"timed out waiting for {checkpoints[checkpoint][0].decode()}")
+    finally:
+        if connection is not None:
+            connection.close()
+        if log is not None:
+            log.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run())
+    except (OSError, RuntimeError) as error:
+        print(f"FAIL: EFI UART input: {error}", file=sys.stderr)
+        sys.exit(1)

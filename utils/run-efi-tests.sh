@@ -49,6 +49,7 @@ summary_pattern+='|EFI controller self test done:'
 summary_pattern+='|EFI controller concurrent self test done:'
 summary_pattern+='|EFI dispatcher self test done:'
 summary_pattern+='|EFI discovery self test done:'
+summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
 summary_pattern+='|EFI block self test done:|EFI protocol capacity self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
@@ -66,6 +67,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/binding-holder.efi" "$BUILD_DIR/u
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-producer.efi" "$BUILD_DIR/utils/efi-fixtures/dispatch-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-fault-producer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_DIR/utils/efi-fixtures/discovery-consumer.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -92,6 +94,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{binding-parent,binding-driver}.efi "$LOGDIR/
 cp "$BUILD_DIR/utils/efi-fixtures/"{binding-holder,binding-peer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discovery-consumer}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -102,6 +105,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{binding-parent,binding-driver}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{binding-holder,binding-peer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{discovery-driver,discovery-producer,discovery-consumer}.efi
+chmod 755 "$LOGDIR/initramfs/efi/console-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -110,14 +114,23 @@ chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
 run_case(){
 	local name="$1" cpus="$2" commandline="$3"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
+	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid vm_result=0 input_result=0
 	local machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m 256M -display none -monitor none -no-reboot -device virtio-rng-pci)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
-	if ! timeout 180 "$QEMU" "${machine[@]}" -dtb "$dtb" \
+	timeout 180 "$QEMU" "${machine[@]}" -dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/efi-initramfs.cpio" \
-		-append "$commandline" -serial "file:$log" >"$LOGDIR/$name-qemu.log" 2>&1;then
+		-append "$commandline" -chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$log" \
+		-serial chardev:efi_uart >"$LOGDIR/$name-qemu.log" 2>&1 &
+	vm_pid=$!
+	python3 utils/efi-console-input.py --socket "$uart" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
+	input_pid=$!
+	wait "$vm_pid" || vm_result=$?
+	wait "$input_pid" || input_result=$?
+	if [ "$vm_result" != 0 ]||[ "$input_result" != 0 ];then
 		tail -n 40 "$log" "$LOGDIR/$name-qemu.log"
+		tail -n 10 "$LOGDIR/$name-console-input.log"
 		echo "FAIL: $name did not complete" >&2
 		return 1
 	fi
@@ -161,6 +174,9 @@ run_case(){
 	grep -aEq 'EFI discovery self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI discovery producer passed' "$log"
 	grep -aq 'EFI discovery consumer passed' "$log"
+	grep -aEq 'EFI console self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'tty stream self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI console service probe passed' "$log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI filesystem service probe passed' "$log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -185,6 +201,7 @@ selectors+=',efi-controller'
 selectors+=',efi-controller-concurrent'
 selectors+=',efi-dispatcher'
 selectors+=',efi-discovery'
+selectors+=',efi-console,tty-stream'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
@@ -214,9 +231,20 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		-drive "if=pflash,format=raw,unit=1,file=$LOGDIR/vars.fd")
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$esp/dtb.dtb" >"$LOGDIR/uefi-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>"$LOGDIR/uefi-dtc.log"
-	if ! timeout 180 "$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" \
-		-serial "file:$LOGDIR/uefi.log" >"$LOGDIR/uefi-qemu.log" 2>&1;then
+	uart="$LOGDIR/uefi-uart.sock"
+	timeout 180 "$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" \
+		-chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$LOGDIR/uefi.log" \
+		-serial chardev:efi_uart >"$LOGDIR/uefi-qemu.log" 2>&1 &
+	vm_pid=$!
+	python3 utils/efi-console-input.py --socket "$uart" --log "$LOGDIR/uefi.log" --pid "$vm_pid" >"$LOGDIR/uefi-console-input.log" 2>&1 &
+	input_pid=$!
+	vm_result=0
+	input_result=0
+	wait "$vm_pid" || vm_result=$?
+	wait "$input_pid" || input_result=$?
+	if [ "$vm_result" != 0 ]||[ "$input_result" != 0 ];then
 		tail -n 40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
+		tail -n 10 "$LOGDIR/uefi-console-input.log"
 		exit 1
 	fi
 	if grep -aEq "$fatal_pattern" "$LOGDIR/uefi.log";then
@@ -255,6 +283,9 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI discovery self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI discovery producer passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI discovery consumer passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI console self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'tty stream self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI console service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI filesystem service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
