@@ -86,6 +86,8 @@ typedef va_list VA_LIST;
 	EFI_VARIABLE_APPEND_WRITE\
 )
 #define EFI_UNSPECIFIED_TIMEZONE 0x07FF
+#define EFI_TIME_ADJUST_DAYLIGHT 0x01
+#define EFI_TIME_IN_DAYLIGHT 0x02
 typedef char char8;
 typedef wchar_t char16;
 typedef uint16_t uchar16;

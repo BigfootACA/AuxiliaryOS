@@ -58,7 +58,7 @@ static bool efi_time_to_timespec(const efi_time*value,timespec*result){
 	int64_t seconds;
 	if(!value||!result||value->year<1900||value->year>9999||value->month<1||value->month>12||
 		value->day<1||value->day>31||value->hour>23||value->minute>59||value->second>59||
-		value->nanosecond>=1000000000)return false;
+		value->nanosecond>=1000000000||(value->daylight&~(EFI_TIME_ADJUST_DAYLIGHT|EFI_TIME_IN_DAYLIGHT)))return false;
 	uint8_t days[]={31,28,31,30,31,30,31,31,30,31,30,31};
 	bool leap=!(value->year%4)&&(value->year%100||!(value->year%400));
 	if(value->day>(value->month==2?days[1]+leap:days[value->month-1]))return false;
@@ -68,6 +68,7 @@ static bool efi_time_to_timespec(const efi_time*value,timespec*result){
 		if(value->timezone<-1440||value->timezone>1440)return false;
 		seconds+=(int64_t)value->timezone*60;
 	}
+	if((value->daylight&EFI_TIME_IN_DAYLIGHT)&&seconds>3600)seconds-=3600;
 	result->tv_sec=seconds;
 	result->tv_nsec=value->nanosecond;
 	return true;
