@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_STORAGE_BLOCK_REGISTRY_H
+#define KERNEL_STORAGE_BLOCK_REGISTRY_H
+
+#include<kernel/storage/block.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+
+typedef enum blk_disk_capability{
+	BLK_DISK_CAP_READ=1U<<0,
+	BLK_DISK_CAP_WRITE=1U<<1,
+	BLK_DISK_CAP_FLUSH=1U<<2,
+	BLK_DISK_CAP_RESET=1U<<3,
+	BLK_DISK_CAP_PHYSICAL_GEOMETRY=1U<<4,
+}blk_disk_capability;
+
+typedef struct blk_disk_record{
+	uint64_t id;
+	uint64_t parent_id;
+	/* Media incarnation; policy-only changes do not invalidate cached MediaId. */
+	uint64_t generation;
+	dev_t dev;
+	char name[FILE_NAME_MAX];
+	char part_label[FILE_NAME_MAX];
+	/* Core sectors are always 512 bytes; native geometry is explicit below. */
+	sector_t capacity;
+	sector_t start_sector;
+	unsigned logical_block_size;
+	unsigned physical_block_size;
+	unsigned io_align;
+	unsigned minimum_io_size;
+	unsigned optimal_io_size;
+	unsigned alignment_offset;
+	bool read_only;
+	bool removable;
+	bool media_present;
+	bool write_caching;
+	blk_disk_capability capabilities;
+	blk_partition_info partition;
+}blk_disk_record;
+
+typedef void(*blk_registry_observer)(uint64_t generation);
+
+/*
+ * Observers run synchronously in task context after publication/removal,
+ * outside registry/lifetime locks. Callbacks may sleep; IRQ context is forbidden.
+ */
+#define REGISTER_BLOCK_OBSERVER(_name,_callback) \
+	INITDATA(block_observer_##_name,INITDATA_BLOCK_OBSERVER,_callback)
+
+extern int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total);
+extern uint64_t blk_registry_generation(void);
+
+/* Every successful lookup owns a temporary disk and parent opener pin. */
+extern gendisk*blk_disk_get_by_id(uint64_t id);
+extern gendisk*blk_disk_get_by_dev(dev_t dev);
+/* Caller holds a lookup pin or driver ownership throughout this operation. */
+extern int blk_disk_record_get(gendisk*disk,blk_disk_record*record);
+
+/*
+ * Drivers change published fields under lifetime_lock, then release it before
+ * publishing a generation change in task context (never in IRQ context).
+ * notify_change identifies actual media replacement, geometry or presence;
+ * notify_policy_change updates inventory without changing the media incarnation.
+ * Partition geometry must remain consistent; observers may acquire mutexes.
+ */
+extern void blk_disk_notify_change(gendisk*disk);
+extern void blk_disk_notify_policy_change(gendisk*disk);
+extern bool blk_disk_read_only(gendisk*disk);
+extern bool blk_disk_media_present(gendisk*disk);
+/* Zero denotes an untracked disk; never manufacture a media identity for it. */
+extern uint64_t blk_disk_media_generation(gendisk*disk);
+extern bool blk_raw_write_protected(gendisk*disk);
+extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
+
+/*
+ * Serialize a complete raw RMW operation across all partitions and domains.
+ * token must be unique for this operation; end is required after begin succeeds.
+ * Whole-parent claims conservatively protect every mounted sibling partition.
+ * Temporary raw claims never generate registry observer callbacks.
+ */
+extern int blk_raw_write_begin(gendisk*disk,void*token);
+extern void blk_raw_write_end(gendisk*disk,void*token);
+
+#endif
