@@ -61,13 +61,19 @@ static int prepare_provider(
 	for(efi_provider_type dependency=0;dependency<EFI_PROVIDER_COUNT;dependency++){
 		if(!(ops->dependencies&(1U<<dependency)))continue;
 		int r=prepare_provider(domain,providers,states,dependency,kind,deferred);
-		if(r)return r;
+		if(r){
+			states[type]=EFI_PROVIDER_UNPREPARED;
+			return r;
+		}
 		efi_provider_instance*instance=find_provider(domain,dependency);
 		if(instance->calls||instance->dirty)pending=true;
 	}
 	efi_provider_instance*instance=find_provider(domain,type);
 	if(!instance){
-		if(!(instance=zalloc(sizeof(*instance))))return ENOMEM;
+		if(!(instance=zalloc(sizeof(*instance)))){
+			states[type]=EFI_PROVIDER_UNPREPARED;
+			return ENOMEM;
+		}
 		instance->ops=ops;
 		mutex_init(&instance->call_lock,"efi-provider-call");
 		instance->calls=1;
@@ -80,6 +86,7 @@ static int prepare_provider(
 		if(r){
 			list_obj_strip(&domain->providers,&instance->node);
 			free(instance);
+			states[type]=EFI_PROVIDER_UNPREPARED;
 			return r;
 		}
 		instance->ready=true;
@@ -100,6 +107,7 @@ static int prepare_provider(
 		if(instance->dirty)*deferred=true;
 		if(r){
 			instance->dirty=true;
+			states[type]=EFI_PROVIDER_UNPREPARED;
 			return r;
 		}
 	}
@@ -156,8 +164,17 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 			}
 			providers[ops->type]=ops;
 		}
-		for(efi_provider_type type=0;!r&&type<EFI_PROVIDER_COUNT;type++)if(providers[type])
-			r=prepare_provider(domain,providers,states,type,kind,&deferred);
+		if(!r)for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++)if(providers[type]){
+			int error=prepare_provider(domain,providers,states,type,kind,&deferred);
+			if(error==EAGAIN||error==EBUSY){
+				if(!r)r=error;
+				continue;
+			}
+			if(error){
+				r=error;
+				break;
+			}
+		}
 	}
 	mutex_unlock(&domain->provider_lock);
 	activity_put(domain,activity);
