@@ -6,16 +6,23 @@
 
 efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**path,size_t*size,uintn_t*device,size_t*matched){
 	efi_file_state*state=data;
-	if(!f->fs||f->fs->anonymous)return EFI_NOT_FOUND;
+	if(!f->fs)return EFI_NOT_FOUND;
 	efi_file_volume*volume=NULL;
 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
 		container_val(candidate,l,efi_file_volume,node);
-		if(candidate->present&&candidate->mount_id==f->fs->mount_id)volume=candidate;
+		if(!candidate->present)continue;
+		if(!f->fs->anonymous&&candidate->kind==EFI_FILE_VOLUME_MOUNT&&candidate->mount_id==f->fs->mount_id)volume=candidate;
+		else if(f->fs->anonymous&&f->fs->drv&&f->fs->drv->requires_device&&candidate->disk_id){
+			gendisk*disk=blk_disk_get_by_dev(f->fs->dev);
+			bool same=disk&&disk->registry_id==candidate->disk_id;
+			blk_disk_put(disk);
+			if(same&&candidate->kind==EFI_FILE_VOLUME_FAT)volume=candidate;
+		}
 	}
 	if(!volume)return EFI_NOT_FOUND;
 	char name[FILE_PATH_MAX];
 	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
-	size_t skip=!strcmp(volume->target,"/")?0:strlen(volume->target);
+	size_t skip=volume->kind==EFI_FILE_VOLUME_FAT||!strcmp(volume->target,"/")?0:strlen(volume->target);
 	if(strncmp(name,volume->target,skip)||(skip&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
 	size_t units=0;
 	int r=efi_utf8_to_utf16(name+skip,NULL,0,&units);

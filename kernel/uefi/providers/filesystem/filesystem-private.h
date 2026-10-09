@@ -8,15 +8,21 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/fs/mount-generation.h>
+#include<kernel/storage/block-registry.h>
 #include<efi/protocols/simple_filesystem.h>
 #include<efi/guids/file_info.h>
 #include<ctype.h>
 #include<time.h>
 
 #define EFI_FILE_HANDLE_LIMIT 4096U
-#define EFI_VOLUME_LIMIT 64U
+#define EFI_VOLUME_LIMIT 256U
 #define EFI_FILE_ARENA_SLOT 128U
 #define EFI_FILE_ARENA_PAGES (EFI_FILE_HANDLE_LIMIT/(PAGE_SIZE/EFI_FILE_ARENA_SLOT))
+
+typedef enum efi_file_volume_kind{
+	EFI_FILE_VOLUME_MOUNT,
+	EFI_FILE_VOLUME_FAT,
+}efi_file_volume_kind;
 
 typedef enum efi_file_method{
 	EFI_FILE_OPEN_VOLUME,
@@ -40,8 +46,14 @@ typedef enum efi_file_method{
 typedef struct efi_file_volume{
 	list node;
 	uint64_t mount_id;
+	uint64_t disk_id;
+	uint64_t media_generation;
+	efi_file_volume_kind kind;
 	uintn_t backing;
 	uintn_t handle;
+	size_t open_files;
+	file*active_root;
+	bool shared_handle;
 	bool present;
 	bool seen;
 	char target[FILE_PATH_MAX];
@@ -67,6 +79,7 @@ typedef struct efi_file_state{
 	size_t allocated;
 	size_t volume_count;
 	uint64_t mount_generation;
+	uint64_t disk_generation;
 }efi_file_state;
 
 extern efi_status efi_file_errno(int error);
@@ -75,6 +88,10 @@ extern efi_file_object*efi_file_find(efi_file_state*state,uintn_t interface);
 extern void efi_file_close_object(efi_file_object*object);
 extern bool efi_file_volume_live(efi_file_volume*volume);
 extern int efi_file_volume_root(efi_file_volume*volume,file**root);
+extern int efi_file_open_fat(uint64_t disk_id,bool probe,file**root);
+extern int efi_file_refresh_fat(efi_domain*domain,efi_file_state*state,efi_provider_refresh_kind kind);
+extern int efi_file_publish_volume(efi_domain*domain,efi_file_state*state,efi_file_volume*volume);
+extern void efi_file_retire_volume(efi_domain*domain,efi_file_volume*volume);
 extern int efi_file_resolve(file*root,file*base,const char*path,uint64_t mode,uint64_t attributes,file**out,bool*created);
 extern int efi_file_utf16_read(efi_domain*domain,uintn_t address,char*name,size_t capacity);
 extern int efi_file_utf16_decode(const char16*input,size_t units,char*output,size_t capacity);
