@@ -72,6 +72,7 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	result->args[0]=record->metadata;
 	result->args[1]=image->domain->tables;
 	result->return_address=efi_stub_address(image->domain,EFI_SVC_RETURN);
+	image->handle_key=efi_protocol_sequence_get(image->domain);
 	mutex_lock_uninterruptible(&image->domain->lock);
 	if(image->domain->state!=EFI_DOMAIN_LIVE)r=ECANCELED;
 	else{

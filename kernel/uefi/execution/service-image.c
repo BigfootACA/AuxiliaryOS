@@ -82,6 +82,7 @@ static efi_status begin_call(efi_execution*image,task*owner,cpu_context*context,
 	call->target=record;
 	call->type=type;
 	call->callback_depth=image->callback_depth;
+	call->handle_key=efi_protocol_sequence_get(image->domain);
 	if(type==EFI_IMAGE_CALL_START)call->exit_size=exit_size,call->exit_data=exit_data;
 	image->current=record;
 	memzero(cpu->gregs,sizeof(cpu->gregs));
@@ -160,6 +161,8 @@ static void finish_record(efi_image_record*record,efi_status status,bool unload)
 
 static efi_status finish_call(efi_execution*image,task*owner,cpu_context*context,efi_status result,const void*data,size_t size){
 	efi_image_call*call=&image->calls[image->call_depth-1];
+	uint64_t key=call->handle_key;
+	bool connect=call->type==EFI_IMAGE_CALL_START&&call->target->subsystem!=SUBSYS_EFI_APP;
 	if(call->type==EFI_IMAGE_CALL_UNLOAD){
 		if(result&MAX_BIT){
 			mutex_lock_uninterruptible(&image->domain->lock);
@@ -178,10 +181,11 @@ static efi_status finish_call(efi_execution*image,task*owner,cpu_context*context
 	efi_image_call_put(call->target);
 	memzero(call,sizeof(*call));
 	image->call_depth--;
+	if(connect)(void)efi_image_connections_begin(image,owner,context,key,result,false);
 	return EFI_SUCCESS;
 }
 
-static efi_status finish_image(efi_execution*image,task*owner,cpu_context*context,efi_service_id service){
+static efi_status finish_image(efi_execution*image,task*owner,cpu_context*context,efi_service_id service,bool*transitioned){
 	cpu_context_aarch64*cpu=&context->arm64;
 	efi_status result=service==EFI_SVC_EXIT?cpu->x1:cpu->x0;
 	void*data=NULL;
@@ -215,6 +219,7 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 			return EFI_INVALID_PARAMETER;
 		}
 		efi_status status=finish_call(image,owner,context,result,data,size);
+		*transitioned=status==EFI_SUCCESS;
 		free(data);
 		return status;
 	}
@@ -225,6 +230,10 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 	image->returned=true;
 	finish_record(image->root,result,false);
 	log_info("image 0x%"FMT_HN" returned status 0x%"FMT_H64,image->root->metadata,(uint64_t)result);
+	if(image->root->subsystem!=SUBSYS_EFI_APP&&efi_image_connections_begin(image,owner,context,image->handle_key,result,true)){
+		*transitioned=true;
+		return EFI_SUCCESS;
+	}
 	task_exit((result&MAX_BIT)?1:0);
 }
 #endif
@@ -269,9 +278,9 @@ bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu
 			__attribute__((fallthrough));
 		}
 		case EFI_SVC_RETURN:case EFI_SVC_EXIT:{
-			unsigned depth=image->call_depth;
-			status=finish_image(image,owner,context,service);
-			if(image->call_depth!=depth)return true;
+			bool transitioned=false;
+			status=finish_image(image,owner,context,service,&transitioned);
+			if(transitioned)return true;
 			break;
 		}
 		default:break;
