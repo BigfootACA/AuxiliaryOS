@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/mount-generation.h>
 
 typedef struct fs_driver_entry{
 	list list;
@@ -111,6 +112,22 @@ typedef struct mount_entry{
 static list*fs_mounts=NULL;
 static spinlock mount_lock=spinlock_initiator;
 static uint64_t next_mount_id=(UL(1)<<31)+1;
+static uint64_t mount_generation=1;
+
+uint64_t filesystem_mount_generation(void){
+	uint64_t generation;
+	spinlock_lock(&mount_lock);
+	generation=mount_generation;
+	spinlock_unlock(&mount_lock);
+	return generation;
+}
+
+static void notify_mount_change(void){
+	FOREACH_INITDATA(INITDATA_FS_MOUNT_OBSERVER,item){
+		filesystem_mount_observer observer=item.data->value;
+		observer();
+	}
+}
 
 static mount_entry*mount_lookup_locked(const char*path){
 	list*l;
@@ -185,8 +202,7 @@ static bool mount_overlaps_unmount_locked(const char*path){
 	if((l=list_first(fs_mounts)))do{
 		container_val(entry,l,mount_entry,list);
 		if(!entry->unmounting)continue;
-		if(mount_path_contains(entry->path,path)||
-		   mount_path_contains(path,entry->path))return true;
+		if(mount_path_contains(entry->path,path)||mount_path_contains(path,entry->path))return true;
 	}while((l=list_next(l)));
 	return false;
 }
@@ -296,8 +312,7 @@ int filesystem_sync_all(void){
 	}while((l=list_next(l)));
 	spinlock_unlock(&mount_lock);
 	for(i=0;i<used;i++){
-		if(mounted[i]->drv&&mounted[i]->drv->fs_sync&&
-		   (r=mounted[i]->drv->fs_sync(mounted[i]))!=0&&!first)first=r;
+		if(mounted[i]->drv&&mounted[i]->drv->fs_sync&&(r=mounted[i]->drv->fs_sync(mounted[i]))!=0&&!first)first=r;
 		filesystem_unref(mounted[i]);
 	}
 	free(mounted);
@@ -342,8 +357,7 @@ int filesystem_mount_ex(
 	if(options)strlcpy(fs->mount_options,options,sizeof(fs->mount_options));
 	e->fs=fs,e->mounting=true;
 	spinlock_lock(&mount_lock);
-	if(unlikely(mount_lookup_locked(e->path)||
-	   mount_overlaps_unmount_locked(e->path))){
+	if(unlikely(mount_lookup_locked(e->path)||mount_overlaps_unmount_locked(e->path))){
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		free(e);
@@ -393,9 +407,11 @@ int filesystem_mount_ex(
 	fs->mount=file_ref(at);
 	spinlock_lock(&mount_lock);
 	e->mounting=false;
+	mount_generation++;
 	strlcpy(mounted_at,e->path,sizeof(mounted_at));
 	spinlock_unlock(&mount_lock);
 	if(out)*out=fs;
+	notify_mount_change();
 	log_info("mounted %s (%s) on %s",fs->name,drv->name,mounted_at);
 	return 0;
 }
@@ -421,8 +437,7 @@ static int filesystem_umount_ex(file*at,bool replace_root){
 		RET(e?EBUSY:EINVAL);
 	}
 	/* A parent cannot disappear while mounts below it remain reachable. */
-	if(unlikely(mount_has_descendant_locked(e)||
-	   mount_has_external_refs_locked(e,at,false))){
+	if(unlikely(mount_has_descendant_locked(e)||mount_has_external_refs_locked(e,at,false))){
 		spinlock_unlock(&mount_lock);
 		RET(EBUSY);
 	}
@@ -445,14 +460,14 @@ static int filesystem_umount_ex(file*at,bool replace_root){
 		RET(EBUSY);
 	}
 	/* Opens may have raced with writeback; child insertion is rechecked too. */
-	if(unlikely(mount_has_descendant_locked(e)||
-	   mount_has_external_refs_locked(e,at,true))){
+	if(unlikely(mount_has_descendant_locked(e)||mount_has_external_refs_locked(e,at,true))){
 		e->unmounting=false;
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
 		RET(EBUSY);
 	}
 	list_obj_strip(&fs_mounts,&e->list);
+	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
 	if(fs){
@@ -468,6 +483,7 @@ static int filesystem_umount_ex(file*at,bool replace_root){
 	/* Drop the temporary reference acquired before syncing. */
 	if(fs)filesystem_unref(fs);
 	free(e);
+	notify_mount_change();
 	return 0;
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"../providers/provider-private.h"
 
 static void table_header(efi_table_header*header,uint64_t signature,size_t size){
 	header->sign=signature;
@@ -92,5 +93,6 @@ done:
 		if(code)efi_domain_free_owned(domain,code,1);
 		if(data)efi_domain_free_owned(domain,data,1);
 	}
+	if(!r)r=efi_providers_refresh(domain);
 	return r;
 }

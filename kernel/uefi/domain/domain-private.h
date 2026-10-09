@@ -86,6 +86,8 @@ struct efi_domain{
 	efi_execution_level execution;
 	mutex lock;
 	mutex protocol_lock;
+	mutex provider_lock;
+	list*providers;
 	mutex variable_lock;
 	spinlock event_lock;
 	spinlock controller_lock;

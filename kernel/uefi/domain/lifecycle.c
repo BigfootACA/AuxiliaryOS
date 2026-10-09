@@ -8,6 +8,7 @@
 #include<kernel/mm/page.h>
 
 #include<kernel/firmware/efi-protocol.h>
+#include"../providers/provider-private.h"
 
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
@@ -24,6 +25,7 @@ efi_domain*efi_domain_ref(efi_domain*domain){
 void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_images_clear(domain);
+	efi_providers_clear(domain);
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
 	efi_protocol_notifications_clear(domain);
@@ -49,6 +51,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->memory_generation=1;
 	mutex_init(&domain->lock,"efi-domain");
 	mutex_init(&domain->protocol_lock,"efi-protocols");
+	mutex_init(&domain->provider_lock,"efi-providers");
 	mutex_init(&domain->variable_lock,"efi-variables");
 	spinlock_init(&domain->event_lock);
 	spinlock_init(&domain->controller_lock);
@@ -187,6 +190,7 @@ done:
 	mutex_unlock(&domain->lock);
 	if(!r){
 		efi_images_clear(domain);
+		efi_providers_clear(domain);
 		efi_protocol_notifications_clear(domain);
 		efi_events_clear(domain);
 	}

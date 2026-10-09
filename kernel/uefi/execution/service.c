@@ -2,6 +2,7 @@
 
 #define TAG "efi-exec"
 #include"execution-private.h"
+#include"../providers/provider-private.h"
 
 bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
@@ -23,6 +24,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	live=image->domain->state==EFI_DOMAIN_LIVE;
 	mutex_unlock(&image->domain->lock);
 	if(!live)task_exit_signal(SIGKILL);
+	if(service!=EFI_SVC_CALLBACK_RETURN&&service!=EFI_SVC_IMAGE_CALL_RETURN)
+		(void)efi_providers_refresh(image->domain);
 	if(service==EFI_SVC_CALLBACK_RETURN){
 		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
 		return true;
@@ -40,6 +43,9 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		default:break;
 	}
 	switch(service){
+		case EFI_SVC_PROVIDER_METHOD:
+			status=efi_provider_invoke(image->domain,cpu->x9,cpu->x10,cpu->gregs);
+			break;
 		case EFI_SVC_LOAD_IMAGE:
 			status=efi_service_image_load(image,cpu->gregs);
 			break;
