@@ -123,7 +123,14 @@ efi_status efi_service_runtime(efi_execution*image,unsigned service,const uint64
 		return status;
 	}
 	if(service==73){
-		uint32_t value=0;
+		uint32_t value;
+		mutex_lock_uninterruptible(&image->domain->lock);
+		if(image->domain->state!=EFI_DOMAIN_LIVE){
+			mutex_unlock(&image->domain->lock);
+			return EFI_ABORTED;
+		}
+		value=++image->domain->monotonic_count;
+		mutex_unlock(&image->domain->lock);
 		return mm_copy_to_user(mm,args[0],&value,sizeof(value))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
 	if(service==77){

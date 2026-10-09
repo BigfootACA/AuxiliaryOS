@@ -53,6 +53,7 @@ struct efi_domain{
 	list*protocols;
 	list*variables;
 	size_t variable_bytes;
+	uint32_t monotonic_count;
 	size_t protocol_count;
 	mm_struct*mm;
 	mm_pinned_region*memory;

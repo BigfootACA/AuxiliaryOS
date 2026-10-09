@@ -4,10 +4,14 @@
 #include<kernel/firmware/efi-variable.h>
 #include<efi/efi_string.h>
 
-static size_t name_bytes(const char16*name){
+static size_t name_bytes_limit(const char16*name,size_t limit){
 	if(!name)return 0;
-	for(size_t i=0;i<EFI_VARIABLE_NAME_MAX;i++)if(!name[i])return (i+1)*sizeof(char16);
+	for(size_t i=0;i<limit;i++)if(!name[i])return (i+1)*sizeof(char16);
 	return 0;
+}
+
+static size_t name_bytes(const char16*name){
+	return name_bytes_limit(name,EFI_VARIABLE_NAME_MAX);
 }
 
 static bool name_equal(const char16*left,const char16*right){
@@ -157,7 +161,7 @@ efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid
 	size_t input_size;
 	bool found=false;
 	if(!domain||!size||!name||!guid||*size<sizeof(char16))return EFI_INVALID_PARAMETER;
-	input_size=name_bytes(name);
+	input_size=name_bytes_limit(name,*size/sizeof(char16));
 	if(!input_size||input_size>*size)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->variable_lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
