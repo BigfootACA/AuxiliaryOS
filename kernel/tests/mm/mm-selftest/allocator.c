@@ -369,7 +369,13 @@ void test_exit_releases_mm(void){
 		task_free(t);
 		return;
 	}
-	while(t->mm||t->mm_releasing)task_yield();
+	for(;;){
+		sched_lock_acquire();
+		bool releasing=t->mm||t->mm_releasing;
+		sched_lock_release();
+		if(!releasing)break;
+		task_yield();
+	}
 	check(
 		resident_pin&&page_ref_read(resident)==1&&!page_owner_read(resident,NULL,NULL),
 		"task exit releases the user mapping before the zombie is joined"
