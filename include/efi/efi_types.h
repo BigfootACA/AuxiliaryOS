@@ -84,6 +84,7 @@ typedef va_list VA_LIST;
 	EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS|\
 	EFI_VARIABLE_APPEND_WRITE\
 )
+#define EFI_UNSPECIFIED_TIMEZONE 0x07FF
 typedef char char8;
 typedef wchar_t char16;
 typedef uint16_t uchar16;

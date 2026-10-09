@@ -16,6 +16,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
 #include<kernel/firmware/efi-domain.h>
+#include<efi/efi_types.h>
 #include<kernel/mm/inventory.h>
 
 typedef enum efi_allocation_source{
@@ -33,6 +34,11 @@ typedef struct efi_page_record{
 	size_t length;
 }efi_page_record;
 
+typedef struct efi_domain_variable{
+	list node;
+	efi_variable_item item;
+}efi_domain_variable;
+
 struct efi_domain{
 	list registry;
 	list inventory;
@@ -43,7 +49,10 @@ struct efi_domain{
 	efi_execution_level execution;
 	mutex lock;
 	mutex protocol_lock;
+	mutex variable_lock;
 	list*protocols;
+	list*variables;
+	size_t variable_bytes;
 	size_t protocol_count;
 	mm_struct*mm;
 	mm_pinned_region*memory;
@@ -63,6 +72,7 @@ struct efi_domain{
 };
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
+extern void efi_variables_clear(efi_domain*domain);
 extern void efi_domain_begin_abort(efi_domain*domain);
 extern void efi_inventory_add(efi_domain*domain);
 extern void efi_inventory_remove(efi_domain*domain);

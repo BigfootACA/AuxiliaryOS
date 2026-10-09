@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_FIRMWARE_EFI_VARIABLE_H
+#define KERNEL_FIRMWARE_EFI_VARIABLE_H
+
+#include<efi/efi_types.h>
+#include<efi/efi_status.h>
+#include<kernel/firmware/efi-domain.h>
+
+#define EFI_VARIABLE_NAME_MAX 256U
+#define EFI_VARIABLE_DATA_MAX (64U*1024U)
+#define EFI_VARIABLE_STORAGE_MAX (1024U*1024U)
+
+/* The execution bridge copies guest buffers before calling these helpers. */
+extern efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*guid,uint32_t*attributes,uintn_t*size,void*data);
+extern efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*guid,uint32_t attributes,uintn_t size,const void*data);
+extern efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid*guid);
+extern efi_status efi_variable_query(efi_domain*domain,uint32_t attributes,uint64_t*max,uint64_t*remaining,uint64_t*variable_max);
+
+#endif

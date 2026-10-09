@@ -90,6 +90,7 @@ run_case(){
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI_STATUS=0x8000000000000009 valid=1 exit=1' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
 	grep -aq 'UEFI Hello World!' "$log"
@@ -97,7 +98,7 @@ run_case(){
 	grep -aE "$summary_pattern" "$log"
 }
 
-selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management'
+selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=6 driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=6 driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -142,6 +143,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'

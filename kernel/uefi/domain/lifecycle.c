@@ -25,6 +25,7 @@ void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
+	efi_variables_clear(domain);
 	mm_unref(domain->mm);
 	mm_pinned_unref(domain->memory);
 	free(domain->records);
@@ -45,6 +46,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->memory_generation=1;
 	mutex_init(&domain->lock,"efi-domain");
 	mutex_init(&domain->protocol_lock,"efi-protocols");
+	mutex_init(&domain->variable_lock,"efi-variables");
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;

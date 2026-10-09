@@ -47,6 +47,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		status=efi_service_memory_map(image,cpu->gregs);
 	}else if(service==13||service==14||service==15||service==16||service==19||service==32||service==36||service==37){
 		status=efi_service_protocol(image,service,cpu->gregs);
+	}else if(service>=64&&service<=77){
+		status=efi_service_runtime(image,service,cpu->gregs);
 	}else if(service==21){
 		status=efi_service_configuration(image,cpu->gregs);
 	}else if(service>=EFI_SVC_TEXT_BASE&&service<EFI_SVC_TEXT_BASE+9){
