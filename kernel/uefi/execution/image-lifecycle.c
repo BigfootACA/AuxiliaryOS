@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"../providers/provider-private.h"
 
 efi_image_record*efi_image_ref(efi_image_record*record){
 	if(record)__atomic_add_fetch(&record->refs,1,__ATOMIC_RELAXED);
@@ -99,6 +100,7 @@ void efi_image_detach(efi_image_record*record){
 	efi_image_state_set(record,EFI_IMAGE_DEAD);
 	mutex_unlock(&domain->lock);
 	if(!removed)return;
+	efi_providers_image_remove(domain,record);
 	efi_events_remove_image(domain,record->metadata);
 	efi_protocol_remove_handle(domain,record->metadata);
 	efi_image_unref(record);

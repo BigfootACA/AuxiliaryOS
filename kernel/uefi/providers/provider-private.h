@@ -9,6 +9,7 @@
 typedef enum efi_provider_type{
 	EFI_PROVIDER_FILESYSTEM,
 	EFI_PROVIDER_BLOCK,
+	EFI_PROVIDER_CONSOLE,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -26,6 +27,7 @@ typedef enum efi_provider_device_kind{
 }efi_provider_device_kind;
 
 struct file;
+struct efi_image_record;
 
 typedef struct efi_provider_ops{
 	efi_provider_type type;
@@ -34,6 +36,7 @@ typedef struct efi_provider_ops{
 	int(*refresh)(efi_domain*domain,void*state,efi_provider_refresh_kind kind);
 	void(*destroy)(efi_domain*domain,void*state);
 	void(*quiesce)(efi_domain*domain,void*state);
+	void(*image_remove)(efi_domain*domain,void*state,struct efi_image_record*image);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
@@ -50,6 +53,7 @@ extern int efi_providers_refresh(efi_domain*domain);
 extern int efi_providers_refresh_background(efi_domain*domain);
 extern void efi_providers_clear(efi_domain*domain);
 extern void efi_providers_quiesce(efi_domain*domain);
+extern void efi_providers_image_remove(efi_domain*domain,struct efi_image_record*image);
 extern efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args);
 extern efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address);
 extern void*efi_provider_state(efi_domain*domain,efi_provider_type type);

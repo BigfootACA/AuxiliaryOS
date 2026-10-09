@@ -1,0 +1,132 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_CONSOLE_PRIVATE_H
+#define KERNEL_UEFI_CONSOLE_PRIVATE_H
+
+#include"../provider-private.h"
+#include"../../execution/execution-private.h"
+#include"terminal-key.h"
+#include"console-method.h"
+#include<kernel/tty/tty-stream.h>
+#include<efi/protocols/serial_io.h>
+
+#define EFI_CONSOLE_KEY_CAPACITY 128U
+#define EFI_CONSOLE_NOTIFY_LIMIT 64U
+#define EFI_CONSOLE_DEVICE_LIMIT 256U
+#define EFI_CONSOLE_RAW_CAPACITY 4096U
+
+typedef enum efi_console_source{
+	EFI_CONSOLE_SOURCE_TTY,
+	EFI_CONSOLE_SOURCE_STANDARD_INPUT,
+	EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,
+	EFI_CONSOLE_SOURCE_STANDARD_ERROR,
+}efi_console_source;
+
+typedef enum efi_console_wait_kind{
+	EFI_CONSOLE_WAIT_BASIC,
+	EFI_CONSOLE_WAIT_EXTENDED,
+	EFI_CONSOLE_WAIT_COUNT,
+}efi_console_wait_kind;
+
+typedef struct efi_console_state efi_console_state;
+typedef struct efi_console_device efi_console_device;
+
+typedef struct efi_console_backing{
+	efi_simple_text_input_protocol input;
+	efi_simple_text_input_ex_protocol input_ex;
+	efi_simple_text_output_protocol output;
+	efi_simple_text_output_mode text_mode;
+	efi_serial_io_protocol serial;
+	efi_serial_io_mode serial_mode;
+	uint8_t path[512];
+}efi_console_backing;
+
+typedef struct efi_console_key_notification{
+	list node;
+	uintn_t handle;
+	uintn_t function;
+	uintn_t creator;
+	efi_image_record*image;
+	efi_key_data pattern;
+	bool registered;
+}efi_console_key_notification;
+
+struct efi_console_device{
+	list node;
+	efi_console_state*state;
+	efi_console_source source;
+	tty_record record;
+	tty_endpoint*endpoint;
+	tty_rx_subscription*keys_rx;
+	tty_rx_subscription*serial_rx;
+	uintn_t backing;
+	uintn_t handle;
+	uintn_t input_address;
+	uintn_t input_ex_address;
+	uintn_t output_address;
+	uintn_t mode_address;
+	uintn_t serial_address;
+	uintn_t wait_handles[EFI_CONSOLE_WAIT_COUNT];
+	efi_domain_event*wait_events[EFI_CONSOLE_WAIT_COUNT];
+	mutex text_lock;
+	mutex input_lock;
+	mutex serial_lock;
+	mutex notify_lock;
+	spinlock key_lock;
+	efi_simple_text_output_mode text_mode;
+	efi_serial_io_mode serial_mode;
+	efi_terminal_key_decoder decoder;
+	efi_key_data keys[EFI_CONSOLE_KEY_CAPACITY];
+	unsigned key_head;
+	unsigned key_count;
+	uint64_t rx_dropped;
+	uint64_t key_dropped;
+	list*key_notifications;
+	unsigned notification_count;
+	efi_key_toggle_state toggle_state;
+	uint32_t serial_control;
+	bool input_error;
+	bool present;
+	bool serial_supported;
+};
+
+struct efi_console_state{
+	efi_domain*domain;
+	list*devices;
+	mutex devices_lock;
+	uintn_t stubs;
+	uint64_t inventory_generation;
+	efi_console_device*standard_input;
+	efi_console_device*standard_output;
+	efi_console_device*standard_error;
+	bool standard_ready;
+	spinlock worker_lock;
+	wait_queue worker_wait;
+	task*worker;
+	bool worker_present;
+	bool worker_stopping;
+	bool worker_pending;
+};
+
+static inline uintn_t efi_console_stub(efi_console_state*state,efi_console_method method){
+	return state->stubs+(uintn_t)method*EFI_PROVIDER_STUB_SIZE;
+}
+
+extern void efi_console_mirror_mode(efi_console_device*device);
+extern int efi_console_write_bytes(efi_console_device*device,const void*data,size_t length);
+extern efi_status efi_console_text(efi_console_device*device,efi_console_method method,const uint64_t*args);
+extern efi_status efi_console_input(efi_console_device*device,efi_console_method method,const uint64_t*args);
+extern int efi_console_publish_device(efi_console_state*state,const tty_record*record,efi_console_device**output);
+extern int efi_console_prepare_standard(efi_console_state*state,const tty_record*record);
+extern void efi_console_destroy_device(efi_console_device*device);
+extern int efi_console_worker_start(efi_console_state*state);
+extern void efi_console_worker_stop(efi_console_state*state);
+extern void efi_console_rx_wake(void*context);
+extern void efi_console_process_input(efi_console_device*device,uint64_t now);
+extern bool efi_console_input_ready(void*context);
+extern efi_status efi_console_register_key(efi_console_device*device,const uint64_t*args);
+extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
+extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);
+extern void efi_console_notifications_clear(efi_console_device*device);
+
+#endif
