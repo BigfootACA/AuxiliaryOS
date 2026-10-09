@@ -26,6 +26,8 @@ typedef struct user_start_info{
 	bool inherit_stdio;
 	file*stdio[3];
 	file*cwd;
+	bool prepared;
+	exec_image image;
 }user_start_info;
 
 extern void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp);

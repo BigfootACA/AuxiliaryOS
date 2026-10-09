@@ -58,7 +58,12 @@ int user_task_entry(void*arg){
 		info->cwd=NULL;
 	}
 	exec_request request={.path=info->path,.argv=info->argv,.envp=info->envp,.format=info->format,.context=info->context};
-	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0)){
+	if(info->prepared){
+		image=info->image;
+		memzero(&info->image,sizeof(info->image));
+		r=0;
+	}else r=exec_image_prepare_request(&request,&image);
+	if(unlikely(r!=0)){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;
 	}

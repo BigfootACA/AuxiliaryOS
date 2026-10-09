@@ -27,6 +27,7 @@ static char**copy_strings(char*const strings[]){
 
 void user_start_info_free(user_start_info*info){
 	if(!info)return;
+	exec_image_discard(&info->image);
 	free_strings(info->argv);
 	free_strings(info->envp);
 	free(info->format);
@@ -34,6 +35,22 @@ void user_start_info_free(user_start_info*info){
 	for(size_t i=0;i<ARRAY_SIZE(info->stdio);i++)file_unref(info->stdio[i]);
 	file_unref(info->cwd);
 	free(info);
+}
+
+task*user_task_create_image(const char*name,exec_image*image){
+	if(!image||!image->mm||!image->entry||!image->stack)EPRET(EINVAL);
+	user_start_info*info=zalloc(sizeof(*info));
+	if(!info)return NULL;
+	strlcpy(info->path,name?:"user-image",sizeof(info->path));
+	task*t=task_create_kernel_ex(name?:"user-image",user_task_entry,info,TASK_PRIORITY_DEFAULT,false);
+	if(!t){
+		user_start_info_free(info);
+		return NULL;
+	}
+	info->prepared=true;
+	info->image=*image;
+	memzero(image,sizeof(*image));
+	return t;
 }
 
 static task*user_task_create_args_common(

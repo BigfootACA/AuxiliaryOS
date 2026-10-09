@@ -88,6 +88,8 @@ extern struct task*user_task_create_format_args(
 	const char*name,const char*path,char*const argv[],char*const envp[],
 	const char*format,void*context,void(*release_context)(void*)
 );
+/* Transfer a prepared image on success; failure leaves the caller's ownership intact. */
+extern struct task*user_task_create_image(const char*name,exec_image*image);
 extern int user_task_discard(struct task*task);
 extern void exec_image_discard(exec_image*image);
 extern int exec_task_adopt(struct task*owner,exec_image*image);
