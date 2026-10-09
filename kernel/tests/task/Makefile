@@ -20,3 +20,4 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-controller-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-controller-concurrent-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-dispatcher-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o

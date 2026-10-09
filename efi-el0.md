@@ -616,6 +616,14 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    同一控制器的多任务事务通过可重入保留和受保护等待串行化；并发回归验证调度恢复及代码/栈/事件/句柄/Pool 的完整页回收。
    驻留事件无人执行时懒创建独立 EL0 派发线程，复用域页表和 service stubs；foreground 执行保持创建者语义，后台只取孤立的镜像通知。
    最后一个通知关闭后派发线程退出；正常销毁先停止等待/启动中的线程再撤销映射，回调故障终止整域并重建默认代次。
+   已添加独立协议提供者注册/分派接口，provider/method 使用 enum，服务 stub 不依赖单个设备协议实现。
+   SimpleFilesystem 按真实挂载实例发布，挂载观察者在 VFS 锁外更新协议；发布不持有 VFS 引用，打开的 File 才持有卷引用。
+   File/File2 已支持卷内 UTF-16 路径、ASCII 大小写匹配、读写/定位/目录/删除/刷新、三类信息和同步完成 token/event。
+   路径中的绝对路径及符号链接限定在卷内，根目录的 `..` 返回错误，拒绝穿越其他挂载；关闭地址保留为 tombstone，拒绝旧及跨域 This。
+   VFS 元数据接口按后端能力持久设置 tmpfs/FAT/ext 属性、时间和卷标，并返回实际分配空间；FAT 日期粒度和 ext 扩展 inode 限制按格式保留。
+   LoadImage 经提供者按 SimpleFilesystem DevicePath 读取真实 VFS 文件，关联 LoadedImage.DeviceHandle 与相对 FilePath。
+   KVM 1/4 核、ELF 用户空间及 AAVMF 回归通过：EFI 文件系统 27 项、VFS 元数据 144 项，MM 338 项和用户空间 924 项均零失败。
+   卷当前使用含真实 mount_id/dev 的 vendor DevicePath；BlockIo/DiskIo 共用 Handle、完整 Unicode Collation、原生异步磁盘队列仍待实现。
    设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用并恢复已经断开的驱动。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。

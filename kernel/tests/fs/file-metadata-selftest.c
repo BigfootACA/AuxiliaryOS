@@ -1,0 +1,368 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"fat-selftest/fat-selftest-private.h"
+#undef TAG
+#include"../../fs/ext4/ext4.h"
+#undef TAG
+#define TAG "file-metadata-selftest"
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success){
+		passed++;
+		return true;
+	}
+	failed++;
+	log_error("FAIL: %s",description);
+	return false;
+}
+
+static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
+	int r;
+	memzero(mount,sizeof(*mount));
+	if(!(mount->fs=filesystem_new()))RET(ENOMEM);
+	mount->fs->drv=driver;
+	mount->fs->source=disk;
+	mount->fs->anonymous=true;
+	if(!(mount->root=file_new())){
+		filesystem_unref(mount->fs);
+		mount->fs=NULL;
+		RET(ENOMEM);
+	}
+	mount->root->fs=filesystem_ref(mount->fs);
+	mount->root->type=FILE_FOLDER;
+	mount->root->flags=FILE_RW;
+	r=driver->fs_mount(mount->fs,mount->root);
+	if(r){
+		file_unref(mount->root);
+		filesystem_unref(mount->fs);
+		memzero(mount,sizeof(*mount));
+	}
+	return r;
+}
+
+static void mount_close(fat_test_mount*mount){
+	if(mount->root)file_unref(mount->root);
+	if(mount->fs)filesystem_unref(mount->fs);
+	memzero(mount,sizeof(*mount));
+}
+
+static file_metadata metadata_request(bool readonly){
+	file_metadata metadata={
+		.fields=FILE_METADATA_ALL&~FILE_METADATA_ALLOCATION,
+		.mode=readonly?0444:0666,
+		.times={
+			.access=1709208001,
+			.access_nsec=123456789,
+			.modify=1709294403,
+			.modify_nsec=234567890,
+		},
+		.birth=1709208001,
+		.birth_nsec=345678901,
+		.attributes=FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_ARCHIVE,
+	};
+	if(readonly)metadata.attributes|=FILE_ATTRIBUTE_READ_ONLY;
+	return metadata;
+}
+
+static bool expect_unchanged(file*fo,const file_metadata*metadata,int expected,const char*description){
+	file_metadata before,after;
+	int preflight,set_result;
+	if(file_get_metadata(fo,&before)!=0)return check(false,"snapshot before rejected metadata update");
+	preflight=file_check_metadata(fo,metadata);
+	set_result=file_set_metadata(fo,metadata);
+	return check(
+		preflight==expected&&set_result==expected&&file_get_metadata(fo,&after)==0&&!memcmp(&before,&after,sizeof(before)),
+		description
+	);
+}
+
+static void invalid_requests(file*fo){
+	file_metadata invalid=metadata_request(false);
+	invalid.times.modify_nsec=1000000000;
+	expect_unchanged(fo,&invalid,EINVAL,"invalid nanoseconds never partially update mode or other timestamps");
+	invalid=metadata_request(false);
+	invalid.fields|=(file_metadata_field)(1U<<31);
+	expect_unchanged(fo,&invalid,EINVAL,"unknown metadata fields never mutate the inode");
+	invalid=metadata_request(false);
+	invalid.attributes|=(file_attribute)(1U<<31);
+	expect_unchanged(fo,&invalid,EINVAL,"unknown attributes never mutate the inode");
+	invalid=metadata_request(false);
+	invalid.mode=S_IFREG|0644;
+	expect_unchanged(fo,&invalid,EINVAL,"mode updates cannot change the inode type");
+	invalid=metadata_request(false);
+	invalid.attributes|=FILE_ATTRIBUTE_READ_ONLY;
+	expect_unchanged(fo,&invalid,EINVAL,"conflicting permission and read-only attribute requests fail atomically");
+	invalid=metadata_request(false);
+	invalid.fields=FILE_METADATA_ALLOCATION;
+	invalid.allocated_size=PAGE_SIZE;
+	expect_unchanged(fo,&invalid,ENOTSUP,"allocated storage size is read-only metadata");
+}
+
+static void tmpfs_suite(void){
+	fat_test_mount mount={0};
+	file*fo=NULL,*other=NULL;
+	file_metadata expected=metadata_request(true),actual,invalid;
+	char label[FILE_NAME_MAX];
+	fs_driver*driver=fs_driver_lookup("tmpfs");
+	if(!check(driver&&mount_open(driver,NULL,&mount)==0,"open isolated tmpfs metadata fixture"))goto out;
+	if(!check(file_create(mount.root,&fo,"metadata",FILE_RW,0666)==0,"create tmpfs metadata file"))goto out;
+	check(file_pwrite(fo,3*PAGE_SIZE+13,"x",1)==0,"create sparse tmpfs metadata fixture");
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.allocated_size==PAGE_SIZE&&actual.fields&FILE_METADATA_ALLOCATION,
+		"tmpfs physical size counts allocated pages rather than sparse logical size"
+	);
+	check(file_check_metadata(fo,&expected)==0,"tmpfs preflight accepts all supported metadata fields");
+	check(file_set_metadata(fo,&expected)==0,"tmpfs persists mode, attributes and independent timestamps");
+	file_unref(fo);
+	fo=NULL;
+	if(!check(file_lookup(mount.root,&fo,"metadata",FILE_READ)==0,"reopen tmpfs metadata file"))goto out;
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.fields==FILE_METADATA_ALL&&
+		actual.settable==(FILE_METADATA_ALL&~FILE_METADATA_ALLOCATION)&&
+		actual.mode==expected.mode&&actual.attributes==expected.attributes&&actual.times.access==expected.times.access&&
+		actual.times.access_nsec==expected.times.access_nsec&&actual.times.modify==expected.times.modify&&
+		actual.times.modify_nsec==expected.times.modify_nsec&&actual.birth==expected.birth&&actual.birth_nsec==expected.birth_nsec,
+		"tmpfs metadata survives dropping every open file handle"
+	);
+	check(file_open(mount.root,&other,"metadata",FILE_WRITE)==EACCES&&!other,"reopened read-only tmpfs mode refuses write access");
+	invalid_requests(fo);
+	invalid=metadata_request(false);
+	mount.fs->mount_flags|=MS_RDONLY;
+	expect_unchanged(fo,&invalid,EROFS,"read-only tmpfs mount rejects inode metadata writes");
+	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only tmpfs mount rejects label updates");
+	mount.fs->mount_flags&=~MS_RDONLY;
+	expected=metadata_request(false);
+	check(file_set_metadata(fo,&expected)==0,"read-only inode attributes can be cleared through persistent metadata");
+	check(file_open(mount.root,&other,"metadata",FILE_WRITE)==0,"clearing read-only metadata restores write access after reopening");
+	if(other)file_unref(other),other=NULL;
+	check(filesystem_set_label(mount.fs,"tmpfs metadata label")==0,"set tmpfs volume label");
+	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"tmpfs metadata label"),"tmpfs label is shared filesystem state");
+	check(filesystem_get_label(mount.fs,label,2)==ENOSPC,"short label buffer returns an error");
+out:
+	if(other)file_unref(other);
+	if(fo)file_unref(fo);
+	mount_close(&mount);
+}
+
+static int fat_boot_labels(fat_test_disk*disk,fat_kind kind){
+	uint8_t boot[BLOCK_SECTOR_SIZE];
+	int r=blk_read(&disk->disk,0,boot,sizeof(boot));
+	if(r)return r;
+	if(kind==FAT_KIND_32){
+		boot[66]=0x29;
+		memcpy(boot+71,"NO NAME    ",11);
+		fat_put_le16(boot+50,6);
+		if((r=blk_write(&disk->disk,6,boot,sizeof(boot))))return r;
+	}else{
+		boot[38]=0x29;
+		memcpy(boot+43,"NO NAME    ",11);
+	}
+	return blk_write(&disk->disk,0,boot,sizeof(boot));
+}
+
+static void fat_suite(fat_kind kind){
+	fat_test_disk disk={0};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	file_metadata expected=metadata_request(true),actual,invalid;
+	char label[32],name[FILE_NAME_MAX];
+	uint8_t boot[BLOCK_SECTOR_SIZE],backup[BLOCK_SECTOR_SIZE];
+	unsigned offset=kind==FAT_KIND_32?71:43;
+	if(!check(fat_test_disk_init(&disk,kind)==0&&fat_boot_labels(&disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
+	if(!check(mount_open(&fat_driver,&disk.disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
+	if(!check(file_create(mount.root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
+	check(file_pwrite(fo,2*BLOCK_SECTOR_SIZE+13,"x",1)==0,"allocate FAT data chain across three clusters");
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.allocated_size==3*BLOCK_SECTOR_SIZE&&actual.fields&FILE_METADATA_ALLOCATION,
+		"FAT physical size counts every cluster in the allocated chain"
+	);
+	check(file_set_metadata(fo,&expected)==0,"set FAT attributes and representable timestamps");
+	invalid_requests(fo);
+	invalid=metadata_request(false);
+	invalid.birth=315532799;
+	expect_unchanged(fo,&invalid,EOVERFLOW,"pre-1980 FAT creation time rejects the complete update");
+	invalid=metadata_request(false);
+	invalid.times.modify=4354819200LL;
+	expect_unchanged(fo,&invalid,EOVERFLOW,"post-2107 FAT modification time rejects the complete update");
+	invalid=metadata_request(false);
+	invalid.mode=0644;
+	expect_unchanged(fo,&invalid,ENOTSUP,"FAT cannot pretend to persist independent POSIX permission bits");
+	check(filesystem_set_label(mount.fs,"META VOLUME")==0,"persist FAT volume label");
+	check(filesystem_set_label(mount.fs,"label too long")==ENAMETOOLONG,"oversize FAT labels are rejected");
+	check(filesystem_set_label(mount.fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
+	check(filesystem_set_label(mount.fs,"\xc3\xa9")==ENOTSUP,"unsupported FAT label encoding is explicitly rejected");
+	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
+	check(
+		file_readdir(mount.root,0,name,sizeof(name))==0&&!strcmp(name,"META.TXT")&&file_readdir(mount.root,1,name,sizeof(name))==ENOENT,
+		"FAT volume-label entry never appears in directory enumeration"
+	);
+	check(blk_read(&disk.disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
+	if(kind==FAT_KIND_32)
+		check(blk_read(&disk.disk,6,backup,sizeof(backup))==0&&!memcmp(backup+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
+	file_unref(fo);
+	fo=NULL;
+	mount_close(&mount);
+	if(!check(mount_open(&fat_driver,&disk.disk,&mount)==0,"remount persisted FAT metadata image"))goto out;
+	if(!check(file_lookup(mount.root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.fields==FILE_METADATA_ALL&&actual.mode==0444&&actual.attributes==expected.attributes&&
+		actual.allocated_size==3*BLOCK_SECTOR_SIZE&&
+		actual.times.access==1709164800&&actual.times.access_nsec==0&&actual.times.modify==1709294402&&actual.times.modify_nsec==0&&
+		actual.birth==expected.birth&&actual.birth_nsec==340000000,
+		"FAT remount preserves attributes and DOS date/timestamp granularity"
+	);
+	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"META VOLUME"),"FAT label survives remount");
+	mount.fs->mount_flags|=MS_RDONLY;
+	invalid=metadata_request(false);
+	expect_unchanged(fo,&invalid,EROFS,"read-only FAT mount refuses metadata changes");
+	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only FAT mount refuses label changes");
+	mount.fs->mount_flags&=~MS_RDONLY;
+	check(
+		filesystem_set_label(mount.fs,"")==0&&filesystem_get_label(mount.fs,label,sizeof(label))==0&&!label[0],
+		"clear FAT label without exposing label as a file"
+	);
+out:
+	if(fo)file_unref(fo);
+	mount_close(&mount);
+	fat_test_disk_destroy(&disk);
+}
+
+static int ext_image(fat_test_disk*disk,unsigned inode_size){
+	uint8_t raw[1024];
+	unsigned inode_blocks=32*inode_size/sizeof(raw),root_block=5+inode_blocks,i;
+	int r;
+	if((r=fat_test_disk_init(disk,FAT_KIND_12)))return r;
+	fat_test_disk_destroy(disk);
+	disk->disk.capacity=128;
+	strlcpy(disk->disk.name,"ext-metadata-test",sizeof(disk->disk.name));
+	memzero(raw,sizeof(raw));
+	ext_put_le32(raw,32);
+	ext_put_le32(raw+4,64);
+	ext_put_le32(raw+12,63-root_block);
+	ext_put_le32(raw+16,22);
+	ext_put_le32(raw+20,1);
+	ext_put_le32(raw+32,63);
+	ext_put_le32(raw+40,32);
+	ext_put_le16(raw+56,EXT_MAGIC);
+	ext_put_le16(raw+58,EXT_VALID_FS);
+	ext_put_le32(raw+76,1);
+	ext_put_le32(raw+84,11);
+	ext_put_le16(raw+88,(uint16_t)inode_size);
+	ext_put_le32(raw+96,EXT_INCOMPAT_FILETYPE);
+	if((r=blk_write(&disk->disk,2,raw,sizeof(raw))))return r;
+	memzero(raw,sizeof(raw));
+	ext_put_le32(raw,3);
+	ext_put_le32(raw+4,4);
+	ext_put_le32(raw+8,5);
+	ext_put_le16(raw+12,(uint16_t)(63-root_block));
+	ext_put_le16(raw+14,22);
+	ext_put_le16(raw+16,1);
+	if((r=blk_write(&disk->disk,4,raw,sizeof(raw))))return r;
+	memzero(raw,sizeof(raw));
+	for(i=0;i<root_block;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
+	for(i=63;i<sizeof(raw)*8;i++)raw[i>>3]|=(uint8_t)(1U<<(i&7));
+	if((r=blk_write(&disk->disk,6,raw,sizeof(raw))))return r;
+	memset(raw,0xff,sizeof(raw));
+	for(i=10;i<32;i++)raw[i>>3]&=(uint8_t)~(1U<<(i&7));
+	if((r=blk_write(&disk->disk,8,raw,sizeof(raw))))return r;
+	memzero(raw,sizeof(raw));
+	ext_put_le16(raw+inode_size,S_IFDIR|0755);
+	ext_put_le32(raw+inode_size+4,sizeof(raw));
+	ext_put_le16(raw+inode_size+26,2);
+	ext_put_le32(raw+inode_size+28,2);
+	ext_put_le32(raw+inode_size+40,root_block);
+	if(inode_size>128)ext_put_le16(raw+inode_size+128,32);
+	if((r=blk_write(&disk->disk,10,raw,sizeof(raw))))return r;
+	memzero(raw,sizeof(raw));
+	ext_put_le32(raw,EXT_ROOT_INO);
+	ext_put_le16(raw+4,12);
+	raw[6]=1;
+	raw[7]=EXT_FT_DIR;
+	raw[8]='.';
+	ext_put_le32(raw+12,EXT_ROOT_INO);
+	ext_put_le16(raw+16,sizeof(raw)-12);
+	raw[18]=2;
+	raw[19]=EXT_FT_DIR;
+	raw[20]=raw[21]='.';
+	return blk_write(&disk->disk,root_block*2,raw,sizeof(raw));
+}
+
+static void ext_suite(unsigned inode_size){
+	fat_test_disk disk={0};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	file_metadata expected=metadata_request(true),actual,invalid;
+	char label[32];
+	bool extended=inode_size>128;
+	expected.attributes=FILE_ATTRIBUTE_READ_ONLY;
+	if(!extended)expected.fields&=~FILE_METADATA_BIRTH;
+	if(!check(ext_image(&disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk.disk,&mount)==0,"mount isolated ext metadata image"))goto out;
+	if(!check(file_create(mount.root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
+	check(file_pwrite(fo,7*1024+13,"x",1)==0,"create sparse ext metadata fixture");
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.allocated_size==1024&&actual.fields&FILE_METADATA_ALLOCATION,
+		"ext physical size reads allocated i_blocks rather than sparse logical size"
+	);
+	check(file_set_metadata(fo,&expected)==0,"persist ext mode and independent timestamps");
+	invalid=metadata_request(false);
+	invalid.fields=FILE_METADATA_MODE|FILE_METADATA_ATTRIBUTES;
+	invalid.attributes=FILE_ATTRIBUTE_HIDDEN;
+	expect_unchanged(fo,&invalid,ENOTSUP,"unsupported ext DOS attributes fail without changing permissions");
+	invalid=metadata_request(false);
+	invalid.fields=FILE_METADATA_MODE|FILE_METADATA_MODIFY;
+	invalid.times.modify=extended?15032385536LL:(int64_t)INT32_MAX+1;
+	expect_unchanged(fo,&invalid,EOVERFLOW,"ext timestamp overflow rejects the complete update");
+	if(!extended){
+		invalid=metadata_request(false);
+		invalid.fields=FILE_METADATA_MODE|FILE_METADATA_BIRTH;
+		expect_unchanged(fo,&invalid,ENOTSUP,"128-byte ext inode cannot pretend to persist a birth timestamp");
+	}else{
+		expected.times.modify=4354819199LL;
+		check(file_set_metadata(fo,&expected)==0,"extended ext timestamp stores post-2038 epoch bits");
+	}
+	check(filesystem_set_label(mount.fs,"ext metadata")==0,"persist ext volume label");
+	check(filesystem_set_label(mount.fs,"0123456789abcdefg")==ENAMETOOLONG,"oversize ext labels are rejected");
+	file_unref(fo);
+	fo=NULL;
+	mount_close(&mount);
+	if(!check(mount_open(&ext4_driver,&disk.disk,&mount)==0,"remount ext metadata image"))goto out;
+	if(!check(file_lookup(mount.root,&fo,"metadata",FILE_READ)==0,"reopen ext metadata inode after remount"))goto out;
+	check(
+		file_get_metadata(fo,&actual)==0&&actual.mode==0444&&actual.attributes==FILE_ATTRIBUTE_READ_ONLY&&
+		actual.allocated_size==1024&&
+		actual.times.access==expected.times.access&&actual.times.modify==expected.times.modify&&
+		actual.times.access_nsec==(extended?expected.times.access_nsec:0)&&
+		actual.times.modify_nsec==(extended?expected.times.modify_nsec:0)&&
+		!!(actual.fields&FILE_METADATA_BIRTH)==extended&&
+		(!extended||(actual.birth==expected.birth&&actual.birth_nsec==expected.birth_nsec)),
+		"ext remount preserves mode, supported epoch/nanosecond fields and genuine birth time"
+	);
+	check(filesystem_get_label(mount.fs,label,sizeof(label))==0&&!strcmp(label,"ext metadata"),"ext volume label survives remount");
+	mount.fs->mount_flags|=MS_RDONLY;
+	invalid=expected;
+	expect_unchanged(fo,&invalid,EROFS,"read-only ext mount refuses metadata updates");
+	check(filesystem_set_label(mount.fs,"blocked")==EROFS,"read-only ext mount refuses label updates");
+	mount.fs->mount_flags&=~MS_RDONLY;
+out:
+	if(fo)file_unref(fo);
+	mount_close(&mount);
+	fat_test_disk_destroy(&disk);
+}
+
+static int metadata_selftest(void){
+	passed=failed=0;
+	tmpfs_suite();
+	fat_suite(FAT_KIND_12);
+	fat_suite(FAT_KIND_16);
+	fat_suite(FAT_KIND_32);
+	ext_suite(128);
+	ext_suite(256);
+	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(file_metadata,"file-metadata","persistent VFS metadata",metadata_selftest,SELFTEST_DEFAULT);
