@@ -108,7 +108,9 @@ static efi_status get_time(efi_execution*image,const uint64_t*args){
 	mm_struct*mm=image->domain->mm;
 	timespec now;
 	efi_time value;
-	efi_time_capabilities caps={.resolution=1,.accuracy=0,.sets_to_zero=false};
+	efi_time_capabilities caps;
+	memzero(&caps,sizeof(caps));
+	caps.resolution=1;
 	if(!time_output_valid(mm,args[0],sizeof(value))||(args[1]&&!time_output_valid(mm,args[1],sizeof(caps))))
 		return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&time_lock);

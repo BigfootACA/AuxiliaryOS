@@ -67,10 +67,18 @@ static efi_status alarm_tests(efi_system_table*system){
 efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	static const int16_t zones[]={480,-480,1440,-1440,EFI_UNSPECIFIED_TIMEZONE};
 	efi_time saved,actual,invalid={.year=2023,.month=2,.day=29,.timezone=0};
+	union{
+		efi_time_capabilities value;
+		uint8_t bytes[sizeof(efi_time_capabilities)];
+	}capabilities;
 	efi_runtime_services*runtime;
 	efi_status status=EFI_SUCCESS;
 	if(!handle||!system||!(runtime=system->runtime_services))return EFI_LOAD_ERROR;
-	if(runtime->get_time(&saved,NULL)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	memset(&capabilities,0xA5,sizeof(capabilities));
+	if(runtime->get_time(&saved,&capabilities.value)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(!capabilities.value.resolution||capabilities.value.accuracy||capabilities.value.sets_to_zero)return EFI_COMPROMISED_DATA;
+	for(size_t i=offsetof(efi_time_capabilities,sets_to_zero)+sizeof(bool);i<sizeof(capabilities);i++)
+		if(capabilities.bytes[i])return EFI_COMPROMISED_DATA;
 	if(runtime->get_time(NULL,NULL)!=EFI_INVALID_PARAMETER||runtime->set_time(NULL)!=EFI_INVALID_PARAMETER||
 		runtime->set_time((void*)1)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	actual=(efi_time){.year=2345};
