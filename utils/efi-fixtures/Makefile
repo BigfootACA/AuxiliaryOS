@@ -44,6 +44,58 @@ $(O)/utils/efi-fixtures/protocol.c.o: $(TOPDIR)/utils/efi-fixtures/protocol.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/image-parent.c.o: $(TOPDIR)/utils/efi-fixtures/image-parent.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-persist.c.o: $(TOPDIR)/utils/efi-fixtures/image-parent.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_PARENT_MODE=IMAGE_PARENT_PUBLISH -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-consume.c.o: $(TOPDIR)/utils/efi-fixtures/image-parent.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_PARENT_MODE=IMAGE_PARENT_CONSUME -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-child.c.o: $(TOPDIR)/utils/efi-fixtures/image-child.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-bs-driver.c.o: $(TOPDIR)/utils/efi-fixtures/image-child.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_CHILD_KIND=IMAGE_FIXTURE_BOOT_DRIVER -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-rt-driver.c.o: $(TOPDIR)/utils/efi-fixtures/image-child.c $(TOPDIR)/utils/efi-fixtures/image-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_CHILD_KIND=IMAGE_FIXTURE_RUNTIME_DRIVER -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-bs-driver.efi: $(O)/utils/efi-fixtures/image-bs-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/image-rt-driver.efi: $(O)/utils/efi-fixtures/image-rt-driver.elf
+	$(EFI_GENFW) -e DXE_RUNTIME_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/image-child.bin.o: $(O)/utils/efi-fixtures/image-child.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+$(O)/utils/efi-fixtures/image-bs-driver.bin.o: $(O)/utils/efi-fixtures/image-bs-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+$(O)/utils/efi-fixtures/image-rt-driver.bin.o: $(O)/utils/efi-fixtures/image-rt-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+efi-image-parent-blobs := $(O)/utils/efi-fixtures/image-child.bin.o $(O)/utils/efi-fixtures/image-bs-driver.bin.o \
+	$(O)/utils/efi-fixtures/image-rt-driver.bin.o
+
+efi-image-parent-targets := $(O)/utils/efi-fixtures/image-parent.elf $(O)/utils/efi-fixtures/image-persist.elf \
+	$(O)/utils/efi-fixtures/image-consume.elf
+
+$(efi-image-parent-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(efi-image-parent-blobs) \
+	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
