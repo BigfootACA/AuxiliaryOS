@@ -14,6 +14,21 @@ static bool output_pointer(mm_struct*mm,uintn_t address){
 	return address&&!mm_copy_from_user(mm,&value,address,sizeof(value))&&!mm_copy_to_user(mm,address,&value,sizeof(value));
 }
 
+bool efi_service_protocol_output(mm_struct*mm,uintn_t address,size_t size){
+	if(!mm||!address||address<VIRT_USER_START||size>VIRT_USER_END||address>VIRT_USER_END-size)return false;
+	uintn_t end=address+size;
+	spinlock_lock(&mm->lock);
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		if(area->end<=address)continue;
+		if(area->start>address||!(area->prot&VM_WRITE))break;
+		address=MIN(end,area->end);
+		if(address==end)break;
+	}
+	spinlock_unlock(&mm->lock);
+	return address==end;
+}
+
 static efi_status emit_notification(uintn_t handle,uintn_t interface,void*context){
 	notification_output*output=context;
 	const uint64_t*args=output->args;
@@ -97,6 +112,10 @@ efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const
 		case EFI_SVC_LOCATE_HANDLE:
 		case EFI_SVC_LOCATE_HANDLE_BUFFER:
 		case EFI_SVC_LOCATE_PROTOCOL:return locate(image,service,args);
+		case EFI_SVC_OPEN_PROTOCOL:case EFI_SVC_CLOSE_PROTOCOL:
+		case EFI_SVC_OPEN_PROTOCOL_INFORMATION:case EFI_SVC_PROTOCOLS_PER_HANDLE:
+			return efi_service_protocol_open(image,service,args);
+		case EFI_SVC_LOCATE_DEVICE_PATH:return efi_service_protocol_path(image,args);
 		default:break;
 	}
 	if(service==EFI_SVC_REGISTER_PROTOCOL_NOTIFY){
@@ -113,21 +132,11 @@ efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const
 	}
 	if(mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
 	if(service==EFI_SVC_INSTALL_PROTOCOL_INTERFACE){
-		if(args[2]!=efi_native_interface||mm_copy_from_user(domain->mm,&handle,args[0],sizeof(handle)))return EFI_INVALID_PARAMETER;
-		efi_status status=efi_protocol_install(domain,&handle,&guid,args[3],true);
-		if(status!=EFI_SUCCESS)return status;
-		if(mm_copy_to_user(domain->mm,args[0],&handle,sizeof(handle))){
-			(void)efi_protocol_modify(domain,handle,&guid,args[3],0,true);
-			return EFI_INVALID_PARAMETER;
-		}
-		return EFI_SUCCESS;
+		return efi_service_protocol_install(image,args,&guid);
 	}
 	if(service==EFI_SVC_REINSTALL_PROTOCOL_INTERFACE)return efi_protocol_modify(domain,handle,&guid,args[2],args[3],false);
 	if(service==EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE)return efi_protocol_modify(domain,handle,&guid,args[2],0,true);
-	if(service==EFI_SVC_OPEN_PROTOCOL&&args[5]!=EFI_OPEN_PROTOCOL_GET_PROTOCOL&&args[5]!=EFI_OPEN_PROTOCOL_TEST_PROTOCOL&&
-		args[5]!=EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL)return EFI_UNSUPPORTED;
 	efi_status status=efi_protocol_lookup(domain,handle,&guid,&interface);
 	if(status!=EFI_SUCCESS)return status;
-	if(service==EFI_SVC_OPEN_PROTOCOL&&args[5]==EFI_OPEN_PROTOCOL_TEST_PROTOCOL)return EFI_SUCCESS;
 	return mm_copy_to_user(domain->mm,args[2],&interface,sizeof(interface))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 }

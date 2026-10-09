@@ -73,10 +73,18 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		case EFI_SVC_HANDLE_PROTOCOL:
 		case EFI_SVC_REGISTER_PROTOCOL_NOTIFY:
 		case EFI_SVC_LOCATE_HANDLE:
+		case EFI_SVC_LOCATE_DEVICE_PATH:
 		case EFI_SVC_OPEN_PROTOCOL:
+		case EFI_SVC_CLOSE_PROTOCOL:
+		case EFI_SVC_OPEN_PROTOCOL_INFORMATION:
+		case EFI_SVC_PROTOCOLS_PER_HANDLE:
 		case EFI_SVC_LOCATE_HANDLE_BUFFER:
 		case EFI_SVC_LOCATE_PROTOCOL:
 			status=efi_service_protocol(image,service,cpu->gregs);
+			break;
+		case EFI_SVC_INSTALL_MULTIPLE_PROTOCOL_INTERFACES:
+		case EFI_SVC_UNINSTALL_MULTIPLE_PROTOCOL_INTERFACES:
+			status=efi_service_protocol_multiple(image,service,context);
 			break;
 		case EFI_SVC_RESET_SYSTEM:
 			efi_execution_abort(image,cpu->elr,"ResetSystem");

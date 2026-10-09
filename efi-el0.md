@@ -411,6 +411,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] RegisterProtocolNotify 注册、协议安装/重装事件信号、registration key 的三种 Locate 查询；独立游标和失败重试通过原生 EFI 回归。
 - [x] Guest 通知回调、TPL/FIFO/重入、Wait/Check 恢复、自定义事件组及协议通知回调；定时 IRQ 的通用/SIMD 寄存器恢复通过 KVM 1/4 核及 AAVMF。
 - [x] 配置表修改和物理内存图变更通知组；回调自关闭、整域故障清理及默认域重建通过原生 EFI 回归。
+- [x] Open/CloseProtocol 引用计数、七种标准属性、OpenProtocolInformation/ProtocolsPerHandle 池结果、原子多协议操作及 LocateDevicePath 前缀查询，通过 KVM 1/4 核及 AAVMF。
+- [ ] DriverBinding 的 Supported/Start/Stop、自动断开/重连、驱动驻留及独占接管前的驱动释放。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
 - [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
@@ -597,7 +599,8 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    BS/RS/ST 可写且具有合法 SVC stubs，基础分配、CRC、文本输出、LoadedImage 查询及表 patch 已通过原生 EFI 测试；未完成服务返回 EFI_UNSUPPORTED。
    `/dev/efi` 和独立 `efi` 管理命令已支持创建、查询、列举、指定域运行、销毁和终止，并保留完整 EFI_STATUS。
    LoadedImage 已提供 UTF-16 LoadOptions 和实际文件路径；基本协议注册库已实现域隔离和 install/lookup/modify/locate。
-   DriverBinding/Open/Close 的完整引用语义、协议通知及设备提供者仍待实现。
+   已实现 Open/Close 引用记录及七种属性、信息/GUID 查询、原子多协议事务与 AAPCS64 可变参数、LocateDevicePath 最长前缀。
+   DriverBinding 的自动断开/重连、驱动驻留、设备提供者及其消费者生命周期仍待实现；存在驱动/子控制器/独占引用时保留旧接口。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。
    已在宿主页分配器启动前保留固件配置数组和 SMBIOS 来源区间；AAVMF KVM 启动已验证真实 SMBIOS3 继承及 HelloWorld。

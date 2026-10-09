@@ -105,6 +105,15 @@ extern efi_status efi_service_runtime(efi_execution*image,efi_service_id service
 extern efi_status efi_service_event(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_console(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_protocol(efi_execution*image,efi_service_id service,const uint64_t*args);
+typedef struct efi_protocol_handle_output{
+	mm_struct*mm;
+	uintn_t address;
+}efi_protocol_handle_output;
+extern bool efi_service_protocol_output(mm_struct*mm,uintn_t address,size_t size);
+extern efi_status efi_service_protocol_open(efi_execution*image,efi_service_id service,const uint64_t*args);
+extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_t*args,const efi_guid*guid);
+extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);
+extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
