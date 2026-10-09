@@ -2,7 +2,8 @@
 
 更新日期：2026-10-09。
 
-状态：第一阶段正在实现。原生 EL0 EFI、HelloWorld、FDT/SMBIOS 及全机 GetMemoryMap 已通过 KVM；协议覆盖、管理接口与 EBS 屏障仍待补齐。
+状态：原生 EL0 EFI、HelloWorld、FDT/SMBIOS、全机 GetMemoryMap、管理接口、易失变量和基础事件已通过 KVM。
+继续补齐控制台输入、设备协议、通知回调、DXE、virt、kexec/EBS 和 ACPI；下列阶段验收仍按实际能力分别记录。
 本文记录已确认需求、实施路线和待讨论的架构问题；不得将建议或未验证方案写成已完成能力。
 
 ## 1. 已确认需求与决策
@@ -398,13 +399,16 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 
 - [ ] 默认及独立 Runtime、ARM64 PE 加载、共享地址空间、服务 stub、基础内存和文本控制台。
 - [x] EL0 下执行未修改的 EDK II HelloWorld，正确输出和退出（KVM 1/4 核，亦覆盖 shell 直接 execve）。
-- [ ] 重复运行、表项 hook/原 stub 调用、多 Runtime 隔离、故障退出及默认域重建。
+- [x] 重复运行、表项 hook/原 stub 调用、多 Runtime 隔离、故障退出及默认域重建（原生 EFI/KVM 和管理命令回归）。
 - [x] 按指定 BootServices/Loader 类型生成真实物理内存图，验证 Allocate/Free 来源记录和非法释放拒绝（KVM 1/4 核及 AAVMF）。
 - [x] 自动直接复制已有 FDT/SMBIOS 到配置表，无有效 SMBIOS 时生成基础表；副本恒等映射且不影响内核/其他域（KVM 直接启动及 AAVMF SMBIOS3 继承）。
 
 ### 第二阶段：基础应用和 DXE
 
 - [ ] 设备协议、DevicePath、事件、变量、镜像链式加载、完整 DXE、线程扩展和 MP Services。
+- [x] 易失变量的查询、枚举、追加、删除、容量限制及 GetTime/高位单调计数，通过原生 EFI 调用桥和域隔离回归。
+- [x] 无通知回调事件、相对/周期/取消定时器、Signal/Check/Wait/Close、多事件等待及空 EventGroup 的 CreateEventEx，通过 KVM 1/4 核。
+- [ ] Guest 通知回调、事件组、协议通知、退出/虚拟地址变化通知及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
 - [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
 - [ ] DXE 依赖分派、协议通知、绑定/解绑、并发分配、文件访问、回调重入与故障清理。
@@ -566,10 +570,11 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
 
 1. 核对 EFI/PE ABI 和原生 exec 路径，补齐共同格式分派及加载结果接口；旧 ELF 启动和 execve 行为作为回归基线。
    已接入进程启动/execve，增加入口参数与返回地址字段、加载器失败回收；PE32+ 解析、节装载和 DIR64 重定位已通过 KVM 测试。
-   `utils/run-efi-tests.sh` 自动验证 1/4 核基础测试（每次 exec 33 项、PE 27 项）和 4 核用户空间回归（923 项）；均零失败。
-   当前 PE 核心尚未注册成可执行 EFI handler，需要先完成 Runtime、恒等映射和服务桥；以上结果不等于 HelloWorld 已验收。
+   `utils/run-efi-tests.sh` 已覆盖 EFI handler、原生 service stubs、管理命令、变量、事件及 KVM 1/4 核和 AAVMF 启动。
+   PE 核心已注册为原生 EFI App handler；实际执行和直接 execve 已通过未修改的 EDK II HelloWorld 验证。
 2. 建立多 Runtime 注册、默认域 initcall、共享 mm、物理页持有及销毁/重建状态机；镜像和线程保存所属域引用。
-   已实现域注册、默认域 initcall、引用和代次、共享 mm、销毁及下次获取时重建默认域；实际 EFI 镜像/线程绑定和整域故障终止尚未接入。
+   已实现域注册、默认域 initcall、引用和代次、共享 mm、镜像绑定、整域故障终止及下次获取时重建默认域。
+   EFI 自有线程扩展、PI MP Services、驱动驻留和 DXE 分派仍待实现。
 3. 实现受控恒等映射分配、精确物理类型和 Allocate/Free 来源记录。EFI 页固定持有其真实物理 backing，不经 COW、换出或迁移改变 PA。
    已实现独立 MM pinned backing、域专属物理池、Any/Max/Address 选择、Pages/Pool/内核对象来源隔离及部分释放。
    默认池为 4 MiB，可通过创建参数调整；当前 Pool 每次按页分配。已实现全机物理用途分类与全局 MapKey，EBS 验证/冻结屏障及物理池扩展仍待实现。
@@ -586,11 +591,16 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
 6. 接通镜像返回、故障终止和默认域重建，增加最小 `efi` 管理命令并实现 shell 直接运行 EFI 文件。
    已通过通用 exec binding 接通任务退出/syscall/fault；正常返回回收镜像和栈，故障终止同域活跃镜像并重建默认代次。
    BS/RS/ST 可写且具有合法 SVC stubs，基础分配、CRC、文本输出、LoadedImage 查询及表 patch 已通过原生 EFI 测试；未完成服务返回 EFI_UNSUPPORTED。
-   KVM 1/4 核基础矩阵各 301 项通过（含物理记账 30、全机内存图 31），MM 335 项/用户空间 924 项通过。管理命令及完整协议尚待完成。
+   `/dev/efi` 和独立 `efi` 管理命令已支持创建、查询、列举、指定域运行、销毁和终止，并保留完整 EFI_STATUS。
+   LoadedImage 已提供 UTF-16 LoadOptions 和实际文件路径；基本协议注册库已实现域隔离和 install/lookup/modify/locate。
+   DriverBinding/Open/Close 的完整引用语义、协议通知及设备提供者仍待实现。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。
    已在宿主页分配器启动前保留固件配置数组和 SMBIOS 来源区间；AAVMF KVM 启动已验证真实 SMBIOS3 继承及 HelloWorld。
    InstallConfigurationTable 的 GUID 唯一性、替换/删除及 ST CRC 更新已接入。Provider 33 项、域副本隔离 19 项通过；这不代替完整物理内存图或 EBS 验收。
+   Runtime 易失变量库通过 mutex 保证事务替换、容量限制及域隔离；调用桥校验 guest 指针和 UINT32 标量，支持 GetTime 和高位单调计数。
+   Boot Services 事件使用域内对象及自旋锁，检查状态与注册等待在同一锁序下完成；分配、释放和 guest 内存复制放在锁外。
+   已支持手动/定时事件、等待/信号/关闭和无组 CreateEventEx；回调、事件组及 EBS/SetVirtualAddressMap 通知仍需 guest upcall 和分派机制。
 7. 完成测试代码后统一构建与运行首轮验收，依据问题补修，再按功能拆分英文源码/测试提交；不提交 agents 报告。
 
 ### 9.3 首轮通过条件
