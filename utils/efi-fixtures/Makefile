@@ -261,6 +261,27 @@ $(O)/utils/efi-fixtures/discovery-producer.elf: $(O)/utils/efi-fixtures/discover
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/console-probe.c.o: $(TOPDIR)/utils/efi-fixtures/console-probe.c $(TOPDIR)/utils/efi-fixtures/console-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/console-output.c.o: $(TOPDIR)/utils/efi-fixtures/console-output.c $(TOPDIR)/utils/efi-fixtures/console-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/console-keynotify.c.o: $(TOPDIR)/utils/efi-fixtures/console-keynotify.c $(TOPDIR)/utils/efi-fixtures/console-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+efi-console-probe-objects := $(O)/utils/efi-fixtures/console-probe.c.o $(O)/utils/efi-fixtures/console-output.c.o \
+	$(O)/utils/efi-fixtures/console-keynotify.c.o
+
+$(O)/utils/efi-fixtures/console-probe.elf: $(efi-console-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \

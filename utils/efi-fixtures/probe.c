@@ -37,6 +37,13 @@ static bool guid_equal(const efi_guid*left,const efi_guid*right){
 	return true;
 }
 
+static efi_status device_failure(efi_system_table*system,const char16*phase){
+	(void)system->con_stdout->output_string(system->con_stdout,L"EFI native service probe failed: ");
+	(void)system->con_stdout->output_string(system->con_stdout,(char16*)phase);
+	(void)system->con_stdout->output_string(system->con_stdout,L"\r\n");
+	return EFI_DEVICE_ERROR;
+}
+
 efi_status efi_entry(efi_handle handle,efi_system_table*system){
 #if defined(EFI_PROBE_FAULT)
 	(void)handle;
@@ -94,10 +101,11 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	void*registration=NULL;
 	efi_handle notified_handle=NULL;
 	uintn_t notified_size=0;
-	if(boot->create_event(0,0,NULL,NULL,&notification_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
-	if(boot->register_proto_notify(&custom_protocol,notification_event,&registration)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->create_event(0,0,NULL,NULL,&notification_event)!=EFI_SUCCESS)return device_failure(system,L"CreateEvent");
+	if(boot->register_proto_notify(&custom_protocol,notification_event,&registration)!=EFI_SUCCESS)return device_failure(system,L"RegisterProtocolNotify");
 	if(boot->check_event(notification_event)!=EFI_NOT_READY)return EFI_COMPROMISED_DATA;
-	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[0])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[0])!=EFI_SUCCESS)
+		return device_failure(system,L"InstallProtocol");
 	if(boot->check_event(notification_event)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
 	if(boot->locate_handle(search_by_register_notify,NULL,registration,&notified_size,NULL)!=EFI_BUFFER_TOO_SMALL||
 		notified_size!=sizeof(notified_handle))return EFI_COMPROMISED_DATA;
@@ -109,7 +117,8 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->install_proto_interface(&custom_handle,&custom_protocol,efi_native_interface,&interfaces[1])!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
 	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_SUCCESS||interface!=&interfaces[0])return EFI_COMPROMISED_DATA;
-	if(boot->reinstall_proto_interface(custom_handle,&custom_protocol,&interfaces[0],&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->reinstall_proto_interface(custom_handle,&custom_protocol,&interfaces[0],&interfaces[1])!=EFI_SUCCESS)
+		return device_failure(system,L"ReinstallProtocol");
 	if(boot->check_event(notification_event)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
 	if(boot->locate_proto(&custom_protocol,registration,&interface)!=EFI_SUCCESS||interface!=&interfaces[1])return EFI_COMPROMISED_DATA;
 	if(boot->handle_proto(custom_handle,&custom_protocol,&interface)!=EFI_SUCCESS||interface!=&interfaces[1])return EFI_COMPROMISED_DATA;
@@ -118,15 +127,16 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->locate_handle_buffer(search_by_protocol,&custom_protocol,NULL,&handles_count,&handles)!=EFI_SUCCESS||handles_count!=1)return EFI_NOT_FOUND;
 	if(handles[0]!=custom_handle||boot->free_pool(handles)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
 	void*existing_registration=NULL;
-	if(boot->register_proto_notify(&custom_protocol,notification_event,&existing_registration)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->register_proto_notify(&custom_protocol,notification_event,&existing_registration)!=EFI_SUCCESS)
+		return device_failure(system,L"RegisterExistingProtocol");
 	if(boot->locate_handle_buffer(search_by_register_notify,NULL,existing_registration,&handles_count,&handles)!=EFI_SUCCESS||
 		handles_count!=1||handles[0]!=custom_handle)return EFI_COMPROMISED_DATA;
 	if(boot->free_pool(handles)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
 	if(boot->free_pool(registration)!=EFI_INVALID_PARAMETER||
 		boot->free_pages((efi_address){.ptr=registration},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
-	if(boot->close_event(notification_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->close_event(notification_event)!=EFI_SUCCESS)return device_failure(system,L"CloseEvent");
 	if(boot->locate_proto(&custom_protocol,registration,&interface)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
-	if(boot->uninstall_proto_interface(custom_handle,&custom_protocol,&interfaces[1])!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->uninstall_proto_interface(custom_handle,&custom_protocol,&interfaces[1])!=EFI_SUCCESS)return device_failure(system,L"UninstallProtocol");
 	if(boot->locate_proto(&custom_protocol,NULL,&interface)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->free_pages((efi_address){.ptr=system},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
 	if(boot->free_pool(system)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
@@ -138,20 +148,22 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	for(size_t i=0;i<64;i++)if(((uint8_t*)pool)[i]!=0x5A)return EFI_COMPROMISED_DATA;
 	if(boot->free_pool((uint8_t*)pool+1)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	if(boot->free_pages((efi_address){.ptr=pool},1)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
-	if(boot->free_pool(pool)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->free_pool(pool)!=EFI_SUCCESS)return device_failure(system,L"FreePool");
 	if(boot->alloc_pages(allocate_any_pages,efi_loader_data,3,&pages)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
-	if(boot->free_pages((efi_address){.uintn=pages.uintn+4096},1)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->free_pages((efi_address){.uintn=pages.uintn+4096},1)!=EFI_SUCCESS)return device_failure(system,L"FreePagesMiddle");
 	if(boot->free_pages(pages,3)!=EFI_NOT_FOUND)return EFI_COMPROMISED_DATA;
-	if(boot->free_pages(pages,1)!=EFI_SUCCESS||boot->free_pages((efi_address){.uintn=pages.uintn+8192},1)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->free_pages(pages,1)!=EFI_SUCCESS||boot->free_pages((efi_address){.uintn=pages.uintn+8192},1)!=EFI_SUCCESS)
+		return device_failure(system,L"FreePagesRemainder");
 	if(boot->calculate_crc32("123456789",9,&crc)!=EFI_SUCCESS||crc!=0xCBF43926U)return EFI_CRC_ERROR;
-	if(system->con_stdout->query_mode(system->con_stdout,0,&columns,&rows)!=EFI_SUCCESS||columns!=80||rows!=25)return EFI_DEVICE_ERROR;
+	if(system->con_stdout->query_mode(system->con_stdout,0,&columns,&rows)!=EFI_SUCCESS||columns!=80||rows!=25)
+		return device_failure(system,L"QueryMode");
 	if(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version)!=EFI_BUFFER_TOO_SMALL)return EFI_COMPROMISED_DATA;
 	if(!map_size||desc_size<sizeof(efi_memory_descriptor)||version!=1)return EFI_COMPROMISED_DATA;
 	void*map_buffer=NULL;
 	uintn_t map_capacity=map_size+desc_size*256;
 	if(original_allocate(efi_bs_data,map_capacity,&map_buffer)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
 	map_size=map_capacity;
-	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS)return device_failure(system,L"GetMemoryMapBuffer");
 	uint64_t end=0;
 	bool image_code=false,table_data=false,buffer_type=false;
 	for(size_t at=0;at<map_size;at+=desc_size){
@@ -167,7 +179,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	uintn_t first_key=key;
 	map_size=map_capacity;
 	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS||key<first_key)return EFI_COMPROMISED_DATA;
-	if(boot->free_pool(map_buffer)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->free_pool(map_buffer)!=EFI_SUCCESS)return device_failure(system,L"FreeMemoryMapBuffer");
 	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
 	const efi_guid smbios_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
 	const efi_guid custom_guid={0xAF235521,0x1765,0x4559,{0x90,0x42,0xA1,0xA2,0xA3,0xA4,0xA5,0xA6}};
