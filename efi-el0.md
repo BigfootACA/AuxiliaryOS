@@ -408,6 +408,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [ ] 设备协议、DevicePath、事件、变量、镜像链式加载、完整 DXE、线程扩展和 MP Services。
 - [x] 易失变量的查询、枚举、追加、删除、容量限制及 GetTime/高位单调计数，通过原生 EFI 调用桥和域隔离回归。
 - [x] 无通知回调事件、相对/周期/取消定时器、Signal/Check/Wait/Close、多事件等待及空 EventGroup 的 CreateEventEx，通过 KVM 1/4 核。
+- [x] RegisterProtocolNotify 注册、协议安装/重装事件信号、registration key 的三种 Locate 查询；独立游标和失败重试通过原生 EFI 回归。
 - [ ] Guest 通知回调、事件组、协议通知、退出/虚拟地址变化通知及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
 - [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
@@ -447,6 +448,7 @@ Secure Boot、认证变量、TPM measured boot 尚未纳入已确认验收，不
 补充 KVM UAPI 布局/errno/capability、独立 Linux 客户机和 kexec 启动、两种 Gunyah ABI/伪非保护模式、
 物理页类型细分、FreePool/FreePages 来源/部分释放/竞态、FDT/SMBIOS 副本边界和宿主隔离测试。
 保持 LTO，最多八个编译任务；修改 C 文件和头文件分别通过真实目标/独立输入检查。
+服务操作、状态、计时器模式等枚举概念必须使用 enum；禁止直接比较服务 magic number，表槽位从具名字段偏移推导。
 QEMU 使用独立测试实例；实机使用现行授权流程。按功能拆分英文提交，不推送。
 每轮 agents 报告不提交；本文维护计划和验收状态，不堆叠运行日志。
 
