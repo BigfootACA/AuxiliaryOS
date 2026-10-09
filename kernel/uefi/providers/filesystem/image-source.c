@@ -23,9 +23,11 @@ efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**pat
 	char name[FILE_PATH_MAX];
 	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
 	size_t skip=volume->kind==EFI_FILE_VOLUME_FAT||!strcmp(volume->target,"/")?0:strlen(volume->target);
-	if(strncmp(name,volume->target,skip)||(skip&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
+	if(strncmp(name,volume->target,skip)||(skip&&name[skip]&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
+	const char*relative=name+skip;
+	if(!*relative)relative="/";
 	size_t units=0;
-	int r=efi_utf8_to_utf16(name+skip,NULL,0,&units);
+	int r=efi_utf8_to_utf16(relative,NULL,0,&units);
 	if(r)return efi_file_errno(r);
 	uintn_t interface=0;
 	efi_status status=efi_protocol_lookup(domain,volume->handle,&gEfiDevicePathProtocolGuid,&interface);
@@ -47,7 +49,7 @@ efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**pat
 	efi_device_path_protocol*node=(void*)(bytes+offset);
 	*node=(efi_device_path_protocol){MEDIA_DEVICE_PATH,MEDIA_FILEPATH_DP,node_size};
 	char16*filename=(void*)(node+1);
-	r=efi_utf8_to_utf16(name+skip,filename,units+1,&units);
+	r=efi_utf8_to_utf16(relative,filename,units+1,&units);
 	if(r){
 		free(bytes);
 		return efi_file_errno(r);
