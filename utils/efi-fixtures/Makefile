@@ -156,6 +156,38 @@ $(efi-binding-concurrent-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/dispatch-driver.c.o: $(TOPDIR)/utils/efi-fixtures/dispatch-driver.c $(TOPDIR)/utils/efi-fixtures/dispatch-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/dispatch-producer.c.o: $(TOPDIR)/utils/efi-fixtures/dispatch-producer.c $(TOPDIR)/utils/efi-fixtures/dispatch-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_DISPATCH_FIXTURE_MODE=DISPATCH_FIXTURE_PRODUCER -c $< -o $@
+
+$(O)/utils/efi-fixtures/dispatch-consumer.c.o: $(TOPDIR)/utils/efi-fixtures/dispatch-producer.c $(TOPDIR)/utils/efi-fixtures/dispatch-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_DISPATCH_FIXTURE_MODE=DISPATCH_FIXTURE_CONSUMER -c $< -o $@
+
+$(O)/utils/efi-fixtures/dispatch-fault-producer.c.o: $(TOPDIR)/utils/efi-fixtures/dispatch-producer.c $(TOPDIR)/utils/efi-fixtures/dispatch-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_DISPATCH_FIXTURE_MODE=DISPATCH_FIXTURE_FAULT_PRODUCER -c $< -o $@
+
+$(O)/utils/efi-fixtures/dispatch-driver.efi: $(O)/utils/efi-fixtures/dispatch-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/dispatch-driver.bin.o: $(O)/utils/efi-fixtures/dispatch-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+efi-dispatch-producer-targets := $(O)/utils/efi-fixtures/dispatch-producer.elf $(O)/utils/efi-fixtures/dispatch-consumer.elf \
+	$(O)/utils/efi-fixtures/dispatch-fault-producer.elf
+
+$(efi-dispatch-producer-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/dispatch-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
