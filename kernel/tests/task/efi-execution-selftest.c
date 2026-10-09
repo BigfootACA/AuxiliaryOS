@@ -66,6 +66,7 @@ static int efi_execution_selftest(void){
 	domain=efi_domain_default_get();
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
+	execute("/efi/runtime.efi",0,EFI_SUCCESS);
 	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);
 	execute_from_shell();
 	check(!efi_domain_query(domain,&before),"query the populated default Runtime");

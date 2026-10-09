@@ -35,7 +35,8 @@ failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* faile
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|firmware tables|EFI configuration|physical inventory|EFI memory map) self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
-	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi")
+	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
+	"$BUILD_DIR/utils/efi-fixtures/runtime.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/args.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
@@ -54,9 +55,9 @@ fi
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"
-cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
-chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args,runtime}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
@@ -93,6 +94,7 @@ run_case(){
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI_STATUS=0x8000000000000009 valid=1 exit=1' "$log"
 	grep -aq 'EFI native service probe passed' "$log"
+	grep -aq 'EFI runtime service probe passed' "$log"
 	grep -aq 'UEFI Hello World!' "$log"
 	printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 	grep -aE "$summary_pattern" "$log"
