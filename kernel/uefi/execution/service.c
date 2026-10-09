@@ -28,6 +28,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		return true;
 	}
 	switch(service){
+		case EFI_SVC_CONNECT_CONTROLLER:case EFI_SVC_DISCONNECT_CONTROLLER:case EFI_SVC_OPEN_PROTOCOL:
+			return efi_controller_service(image,owner,service,context);
 		case EFI_SVC_RETURN:case EFI_SVC_EXIT:
 		case EFI_SVC_START_IMAGE:case EFI_SVC_UNLOAD_IMAGE:case EFI_SVC_IMAGE_CALL_RETURN:
 			return efi_service_image(image,owner,service,context);

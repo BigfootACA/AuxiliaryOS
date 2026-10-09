@@ -414,7 +414,9 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] Open/CloseProtocol 引用计数、七种标准属性、OpenProtocolInformation/ProtocolsPerHandle 池结果、原子多协议操作及 LocateDevicePath 前缀查询，通过 KVM 1/4 核及 AAVMF。
 - [x] LoadImage 内存快照、嵌套 StartImage/Exit、Pool ExitData、BS/RT 驱动成功/警告驻留及 guest Unload 回调，通过 KVM 1/4 核及 AAVMF。
 - [x] 驻留驱动的事件/镜像引用独立于创建线程，回调与卸载互斥；跨任务通知、卸载拒绝和排队通知取消通过原生 EFI 回归。
-- [ ] DriverBinding 的 Supported/Start/Stop、自动断开/重连、独占接管前的驱动释放及无活动 App 线程时的驻留事件派发。
+- [x] DriverBinding Supported/Start/Stop、按版本/调用者上下文排序、递归子控制器、逐子设备及整树 Stop、独占接管前的驱动释放，通过原生 EFI 回归。
+- [ ] Platform/Family/Bus Override 完整优先级、协议变更的自动断开/重连、StartImage 自动连接新句柄及同一控制器的多线程事务回归。
+- [ ] 无活动 App 线程时的驻留事件派发、HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
@@ -605,7 +607,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    已实现 Open/Close 引用记录及七种属性、信息/GUID 查询、原子多协议事务与 AAPCS64 可变参数、LocateDevicePath 最长前缀。
    LoadImage 快照和链式执行、应用/错误驱动回收、BS/RT 驱动驻留、可写 Unload 回调和 ExitData 池副本已通过原生回归。
    回调使用真实镜像引用和原子调用 pin，阻止卸载和物理句柄复用；生产者退出后新的 EFI 线程继续处理驻留事件。
-   DriverBinding 的自动断开/重连、设备提供者及其消费者生命周期仍待实现；存在驱动/子控制器/独占引用时保留旧接口。
+   DriverBinding 的基础连接/解绑、协议打开关系投影、调用者优先/版本排序、递归子设备及 EXCLUSIVE 断开后重试已接通。
+   通用 guest upcall 以 typed ops 恢复/回收宿主续执行状态，每次调用使用独立栈；镜像层不依赖控制器操作结构。
+   Override 协议、协议变更自动断开/重连、设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用。
    内存图回归暴露并修复了 ARM64 TPIDR_EL0 未保存导致的主线程 TLS 丢失；异常入口保存新值，exec 清理旧 TLS，强制调度回归已通过。
    独立 firmware table 注册层已验证 FDT/SMBIOS 源并为每域直接复制，SMBIOS2/3 内嵌物理地址与校验和会修正，缺少源时生成基础 SMBIOS3。
    已在宿主页分配器启动前保留固件配置数组和 SMBIOS 来源区间；AAVMF KVM 启动已验证真实 SMBIOS3 继承及 HelloWorld。
