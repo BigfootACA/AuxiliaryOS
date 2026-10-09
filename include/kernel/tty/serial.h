@@ -15,6 +15,7 @@ typedef int(*serial_putc)(device*dev,bool nonblock,uint8_t c);
 typedef size_t(*serial_read)(device*dev,bool nonblock,uint8_t*str,size_t len);
 typedef ssize_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags);
 typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
+typedef void(*serial_data_rx_cancel)(device*dev);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_drain)(device*dev);
 
@@ -38,6 +39,7 @@ struct serial_driver{
 	serial_write write;
 	serial_data_rx_wait rx_wait;
 	serial_data_rx_wait rx_event_wait;
+	serial_data_rx_cancel rx_event_cancel;
 	serial_data_tx_wait tx_wait;
 	serial_data_tx_drain tx_drain;
 };
@@ -53,8 +55,12 @@ extern int serial_logger_unregister_locked(device*dev);
 extern int serial_call_drain(device*dev);
 extern int serial_call_drain_locked(device*dev);
 extern void serial_drain_all(void);
+/* Caller pins the device and driver backing; this helper takes no dev->lock, including during DEVICE_REMOVING. */
+/* Cancellation only wakes RX waiters; drain them before reclaiming the backing. */
+extern int serial_call_rx_cancel(device*dev);
 #if defined(HAVE_bool)
 #if defined(HAVE_uint8_t)
+/* A blocking wait requires a caller-owned device/backing pin through cancellation and drain. */
 extern int serial_call_rx_event_wait(device*dev,bool nonblock);
 extern int serial_call_getc(device*dev,bool nonblock,uint8_t*c);
 extern int serial_call_getc_locked(device*dev,bool nonblock,uint8_t*c);

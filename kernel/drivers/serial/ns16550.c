@@ -321,17 +321,33 @@ static int ns16550_rx_event_wait(device*dev,bool nonblock){
 	struct ns16550_port*port;
 	uintn_t flags;
 	int r=0;
-	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
+	if(unlikely(!dev))RET(EINVAL);
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)RET(ENODEV);
+	if(unlikely(!(port=dev->data)||!port->base))RET(EINVAL);
 	if(unlikely(!ns16550_irq_can_run(port)))RET(ENOTSUP);
 	flags=spinlock_lock_irqsave(&port->rx_lock);
-	while(serial_ring_empty(&port->rx)){
+	for(;;){
+		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED){
+			r=ENODEV;
+			break;
+		}
+		if(!serial_ring_empty(&port->rx))break;
 		if(nonblock){r=EAGAIN;break;}
 		if((r=wait_queue_wait_guarded_irqsave(
 			&port->rx_event,&port->rx_lock,&flags
 		))!=0)break;
 	}
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)r=ENODEV;
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 	return r;
+}
+
+static void ns16550_rx_event_cancel(device*dev){
+	struct ns16550_port*port=dev?dev->data:NULL;
+	if(!port)return;
+	uintn_t flags=spinlock_lock_irqsave(&port->rx_lock);
+	wait_queue_wake_all(&port->rx_event);
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 }
 
 static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
@@ -458,6 +474,7 @@ static serial_driver ns16550={
 	.tx_drain = ns16550_tx_drain,
 	.rx_wait = ns16550_rx_wait,
 	.rx_event_wait = ns16550_rx_event_wait,
+	.rx_event_cancel = ns16550_rx_event_cancel,
 };
 
 REGISTER_DRIVER(ns16550);

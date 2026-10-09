@@ -118,18 +118,34 @@ int serial_call_rx_event_wait(device*dev,bool nonblock){
 		spinlock_unlock(&dev->lock);RET(EINVAL);
 	}
 	if(unlikely(dev->status!=DEVICE_STARTED)){
-		spinlock_unlock(&dev->lock);RET(ESRCH);
+		spinlock_unlock(&dev->lock);RET(ENODEV);
 	}
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL)){
 		spinlock_unlock(&dev->lock);RET(EBADF);
 	}
 	wait=((serial_driver*)dev->driver)->rx_event_wait;
 	spinlock_unlock(&dev->lock);
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)RET(ENODEV);
 	if(unlikely(!wait))RET(ENOTSUP);
-	/* Devices are never unregistered. Do not retain dev->lock while a task
-	 * blocks, because console output uses the same device concurrently. */
-	return wait(dev,nonblock);
+	/* The caller pins dev and its backing through the wait and removal drain.
+	 * Leave dev->lock before sleeping so cancellation and console TX can proceed. */
+	int r=wait(dev,nonblock);
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)return ENODEV;
+	return r;
 }
+
+int serial_call_rx_cancel(device*dev){
+	if(unlikely(!dev))RET(EINVAL);
+	/* Removal owns the pinned device/backing; do not acquire a lock it may hold. */
+	const driver*base=__atomic_load_n(&dev->driver,__ATOMIC_ACQUIRE);
+	if(unlikely(!base))RET(EINVAL);
+	if(unlikely(base->type!=DRIVER_SERIAL))RET(EBADF);
+	serial_data_rx_cancel cancel=((const serial_driver*)base)->rx_event_cancel;
+	if(!cancel)RET(ENOTSUP);
+	cancel(dev);
+	RET(0);
+}
+
 spinlock_lock_func(
 	serial_call_getc,int,
 	(device*dev,bool nonblock,uint8_t*c),

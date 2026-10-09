@@ -104,18 +104,33 @@ static int virtio_console_getc(device*dev,bool nonblock,uint8_t*value){
 static int virtio_console_rx_wait(device*dev,bool nonblock){
 	virtio_console_port*port;
 	int r=0;
-	if(unlikely(!dev||!(port=dev->data)))return EINVAL;
+	if(unlikely(!dev))return EINVAL;
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)return ENODEV;
+	if(unlikely(!(port=dev->data)))return EINVAL;
 	spinlock_lock(&port->rx_lock);
-	while(virtio_console_rx_empty(port)&&__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)){
+	for(;;){
+		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
+			break;
+		}
+		if(!virtio_console_rx_empty(port))break;
 		if(nonblock){
 			r=EAGAIN;
 			break;
 		}
 		if((r=wait_queue_wait_guarded(&port->rx_wait,&port->rx_lock))!=0)break;
 	}
-	if(!r&&virtio_console_rx_empty(port)&&!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))r=ENODEV;
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))r=ENODEV;
 	spinlock_unlock(&port->rx_lock);
 	return r;
+}
+
+static void virtio_console_rx_cancel(device*dev){
+	virtio_console_port*port=dev?dev->data:NULL;
+	if(!port)return;
+	spinlock_lock(&port->rx_lock);
+	wait_queue_wake_all(&port->rx_wait);
+	spinlock_unlock(&port->rx_lock);
 }
 
 static int virtio_console_host_wait(virtio_console_port*port,bool nonblock){
@@ -220,6 +235,7 @@ static serial_driver virtio_console_backend_driver={
 	.getc=virtio_console_getc,
 	.write=virtio_console_write,
 	.rx_event_wait=virtio_console_rx_wait,
+	.rx_event_cancel=virtio_console_rx_cancel,
 	.tx_drain=virtio_console_drain,
 };
 

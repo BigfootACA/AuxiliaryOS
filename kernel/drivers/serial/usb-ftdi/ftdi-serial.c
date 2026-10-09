@@ -166,18 +166,33 @@ static int ftdi_getc(device*dev,bool nonblock,uint8_t*value){
 static int ftdi_rx_event_wait(device*dev,bool nonblock){
 	ftdi_port*port;
 	int r=0;
-	if(unlikely(!dev||!(port=dev->data)))RET(EINVAL);
+	if(unlikely(!dev))RET(EINVAL);
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)RET(ENODEV);
+	if(unlikely(!(port=dev->data)))RET(EINVAL);
 	spinlock_lock(&port->rx_lock);
-	while(ftdi_rx_empty(port)&&__atomic_load_n(&port->connected,__ATOMIC_ACQUIRE)){
+	for(;;){
+		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->connected,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
+			break;
+		}
+		if(!ftdi_rx_empty(port))break;
 		if(nonblock){
 			r=EAGAIN;
 			break;
 		}
 		if((r=wait_queue_wait_guarded(&port->rx_wait,&port->rx_lock))!=0)break;
 	}
-	if(!r&&ftdi_rx_empty(port)&&!__atomic_load_n(&port->connected,__ATOMIC_ACQUIRE))r=ENODEV;
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->connected,__ATOMIC_ACQUIRE))r=ENODEV;
 	spinlock_unlock(&port->rx_lock);
 	return r;
+}
+
+static void ftdi_rx_event_cancel(device*dev){
+	ftdi_port*port=dev?dev->data:NULL;
+	if(!port)return;
+	spinlock_lock(&port->rx_lock);
+	wait_queue_wake_all(&port->rx_wait);
+	spinlock_unlock(&port->rx_lock);
 }
 
 static ssize_t ftdi_bulk_write(ftdi_port*port,uint8_t*data,size_t length){
@@ -283,6 +298,7 @@ static serial_driver ftdi_serial_driver={
 	.getc=ftdi_getc,
 	.write=ftdi_write,
 	.rx_event_wait=ftdi_rx_event_wait,
+	.rx_event_cancel=ftdi_rx_event_cancel,
 };
 
 static int ftdi_endpoints(ftdi_port*port){

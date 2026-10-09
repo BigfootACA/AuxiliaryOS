@@ -239,13 +239,21 @@ static int pci_serial_rx_wait(device*dev,bool nonblock){
 }
 
 static int pci_serial_rx_event_wait(device*dev,bool nonblock){
-	pci_serial_port*port=dev?dev->data:NULL;
+	pci_serial_port*port;
 	uintn_t flags;
 	int r=0;
-	if(unlikely(!port||!port->active))RET(EINVAL);
+	if(unlikely(!dev))RET(EINVAL);
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)RET(ENODEV);
+	if(unlikely(!(port=dev->data)))RET(EINVAL);
+	if(!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))RET(ENODEV);
 	if(unlikely(!pci_serial_irq_can_run(port)))RET(ENOTSUP);
 	flags=spinlock_lock_irqsave(&port->rx_lock);
-	while(serial_ring_empty(&port->rx)){
+	for(;;){
+		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
+			break;
+		}
+		if(!serial_ring_empty(&port->rx))break;
 		if(!pci_serial_interrupts_active(port)){
 			r=ENOTSUP;
 			break;
@@ -258,8 +266,17 @@ static int pci_serial_rx_event_wait(device*dev,bool nonblock){
 			&port->rx_event,&port->rx_lock,&flags
 		))!=0)break;
 	}
+	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED||!__atomic_load_n(&port->active,__ATOMIC_ACQUIRE))r=ENODEV;
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 	return r;
+}
+
+static void pci_serial_rx_event_cancel(device*dev){
+	pci_serial_port*port=dev?dev->data:NULL;
+	if(!port)return;
+	uintn_t flags=spinlock_lock_irqsave(&port->rx_lock);
+	wait_queue_wake_all(&port->rx_event);
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
 }
 
 static bool pci_serial_tx_start(pci_serial_port*port,uint8_t value){
@@ -381,6 +398,7 @@ static serial_driver pci_serial_backend={
 	.tx_drain=pci_serial_tx_drain,
 	.rx_wait=pci_serial_rx_wait,
 	.rx_event_wait=pci_serial_rx_event_wait,
+	.rx_event_cancel=pci_serial_rx_event_cancel,
 };
 
 static int pci_serial_register_dynamic_tty(device*backend,pci_serial_port*port){
