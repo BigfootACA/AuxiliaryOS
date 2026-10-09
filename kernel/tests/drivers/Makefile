@@ -41,3 +41,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/perf-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/virtio-aux-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-net-selftest.c.o
+include $(TOPDIR)/kernel/tests/drivers/tty-stream-selftest/Makefile
