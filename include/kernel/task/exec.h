@@ -22,6 +22,7 @@ typedef struct exec_binding_ops{
 	void(*release)(exec_binding*binding,struct task*owner);
 	bool(*syscall)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	bool(*fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+	void(*resume)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 }exec_binding_ops;
 
 struct exec_binding{
@@ -93,6 +94,7 @@ extern int exec_task_adopt(struct task*owner,exec_image*image);
 extern void exec_task_release(struct task*owner);
 extern bool exec_task_syscall(struct task*owner,struct cpu_context*context);
 extern bool exec_task_fault(struct task*owner,struct cpu_context*context);
+extern void exec_task_resume(struct task*owner,struct cpu_context*context);
 
 #if defined(INITDATA)&&defined(HAVE_exec_loader_handler)
 #define REGISTER_EXEC_HANDLER(_key) \

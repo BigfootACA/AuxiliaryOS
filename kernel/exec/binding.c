@@ -40,3 +40,8 @@ bool exec_task_fault(task*owner,cpu_context*context){
 	if(binding&&binding->ops->fault)return binding->ops->fault(binding,owner,context);
 	return false;
 }
+
+void exec_task_resume(task*owner,cpu_context*context){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->resume)binding->ops->resume(binding,owner,context);
+}

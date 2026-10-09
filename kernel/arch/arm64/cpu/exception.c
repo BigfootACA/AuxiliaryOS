@@ -349,6 +349,7 @@ static void exception_exit_to_user(cpu_context*ctx){
 		t->need_resched=false;
 		schedule();
 	}
+	exec_task_resume(task_current(),ctx);
 	/*
 	 * At most one handler is set up per trip out of the kernel. A second
 	 * pending signal is delivered when the first handler returns through
