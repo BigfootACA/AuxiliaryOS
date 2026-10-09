@@ -1,0 +1,195 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-callback-test"
+#include"../../uefi/domain/event-private.h"
+#include<kernel/core/log.h>
+#include<kernel/task/exec.h>
+#include<kernel/task/signal.h>
+#include<kernel/time/timer.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static void backend_tests(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	efi_event_notification notification={0};
+	uintn_t first=0,second=0,high=0,wait=0,plain=0,grouped=0;
+	uintn_t owner=(uintn_t)&first,foreign=(uintn_t)&second;
+	uintn_t function=(uintn_t)&backend_tests;
+	efi_domain_info before={0},after={0};
+	static const efi_guid group={0x125d2feb,0x40c1,0x4481,{0x8f,0x7a,0x44,0x9d,0xbb,0xe2,0x59,0x32}};
+	check(domain!=NULL,"create a domain for callback queue regressions");
+	if(!domain)return;
+	efi_domain_query(domain,&before);
+	size_t initial_free=before.free_pages;
+	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,function,owner,&first),"create a callback notification");
+	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,function,foreign,&second),"create a second notification");
+	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_NOTIFY,function,0,&high),"create a higher-TPL notification");
+	if(!first||!second||!high)goto done;
+	efi_event_creator(domain,first,owner);
+	efi_event_creator(domain,second,owner);
+	efi_event_creator(domain,high,owner);
+	efi_event_tpl_change(domain,0,TPL_HIGH_LEVEL);
+	check(!efi_event_signal(domain,second)&&!efi_event_signal(domain,first)&&!efi_event_signal(domain,second),"queue FIFO and coalesced signals");
+	check(!efi_event_signal(domain,high),"queue a higher-priority notification");
+	check(!efi_event_take(domain,owner,&notification),"another member's high TPL masks notification dispatch");
+	efi_event_tpl_change(domain,TPL_HIGH_LEVEL,TPL_APPLICATION);
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==high&&notification.tpl==TPL_NOTIFY,"highest TPL is dispatched first");
+	if(notification.event){
+		check(efi_domain_destroy(domain)==EBUSY,"a pinned callback prevents domain destruction");
+		check(!efi_event_take(domain,foreign,&(efi_event_notification){0}),"dispatch ownership prevents concurrent foreign callbacks");
+		efi_event_complete(domain,notification.event);
+		notification.event=NULL;
+	}
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==second,"same-TPL notifications retain FIFO order");
+	if(notification.event)efi_event_complete(domain,notification.event),notification.event=NULL;
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==first&&notification.context==owner,"callback transports its event and context");
+	if(notification.event){
+		check(!efi_event_signal(domain,first),"a running callback can queue its next notification");
+		check(!efi_event_take(domain,owner,&(efi_event_notification){0}),"a notification cannot invoke its running callback twice");
+		efi_event_complete(domain,notification.event);
+		notification.event=NULL;
+	}
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==first,"re-signaling runs after callback completion");
+	if(notification.event){
+		efi_domain_query(domain,&before);
+		check(!efi_event_close(domain,first),"a callback can close its own event");
+		check(efi_event_validate(domain,first)==EFI_INVALID_PARAMETER,"closing immediately removes the handle from the registry");
+		check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"running callback pins closed event backing");
+		efi_event_complete(domain,notification.event);
+		notification.event=NULL;
+		check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages+1,"callback completion releases closed backing exactly once");
+		first=0;
+	}
+	check(!efi_event_take(domain,owner,&notification),"coalescing and callback close leave no stale work");
+	efi_event_dispatch_idle(domain,owner);
+	efi_event_creator(domain,second,foreign);
+	check(!efi_event_signal(domain,second),"signal an event owned by another execution");
+	check(!efi_event_take(domain,owner,&notification),"callbacks stay on the creator's execution");
+	check(efi_event_take(domain,foreign,&notification)&&notification.handle==second,"the creator can dispatch its pending callback");
+	if(notification.event)efi_event_complete(domain,notification.event),notification.event=NULL;
+	efi_event_dispatch_idle(domain,foreign);
+	check(!efi_event_create(domain,EVT_NOTIFY_WAIT,TPL_CALLBACK,function,0,&wait),"create a wait notification");
+	efi_event_creator(domain,wait,owner);
+	efi_event_wait_cursor cursor={.index=SIZE_MAX};
+	check(
+		efi_event_check_call(domain,wait,owner,&cursor)==EFI_NOT_READY&&cursor.notified==wait&&efi_event_check_pending(domain,&cursor),
+		"CheckEvent keeps a continuation until its WAIT notification completes"
+	);
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==wait,"dispatch the queued WAIT notification");
+	if(notification.event){
+		check(!efi_event_signal(domain,wait),"WAIT callback can signal the event being checked");
+		efi_event_complete(domain,notification.event);
+		notification.event=NULL;
+	}
+	check(!efi_event_check_pending(domain,&cursor)&&!efi_event_check_finish(domain,wait),"CheckEvent rechecks and consumes a callback-produced signal");
+	check(efi_event_check(domain,high)==EFI_INVALID_PARAMETER,"CheckEvent rejects SIGNAL notifications");
+	size_t index=SIZE_MAX;
+	check(efi_event_wait(domain,&high,1,&index)==EFI_INVALID_PARAMETER&&index==0,"WaitForEvent reports the invalid SIGNAL event index");
+	efi_event_dispatch_idle(domain,owner);
+	check(!efi_event_create_ex(domain,0,0,0,0,&group,&plain),"create a plain member of an event group");
+	check(!efi_event_create_ex(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,function,0,&group,&grouped),"create a notifying group member");
+	check(!efi_event_signal(domain,grouped)&&!efi_event_check(domain,plain),"group state is installed before notification execution");
+	check(efi_event_take(domain,owner,&notification)&&notification.handle==grouped,"group signaling queues notification members");
+	if(notification.event)efi_event_complete(domain,notification.event),notification.event=NULL;
+	efi_event_dispatch_idle(domain,owner);
+	check(!efi_event_signal(domain,high)&&!efi_event_close(domain,high),"close cancels a queued notification");
+	high=0;
+	check(!efi_event_take(domain,owner,&notification),"closed queued work is not dispatched");
+	efi_event_dispatch_idle(domain,owner);
+	efi_events_remove_owner(domain,foreign);
+	check(efi_event_validate(domain,second)==EFI_INVALID_PARAMETER,"creator teardown removes its event handles");
+	second=0;
+done:
+	if(notification.event)efi_event_complete(domain,notification.event);
+	efi_event_dispatch_idle(domain,owner);
+	efi_event_dispatch_idle(domain,foreign);
+	if(first)efi_event_close(domain,first);
+	if(second)efi_event_close(domain,second);
+	if(high)efi_event_close(domain,high);
+	if(wait)efi_event_close(domain,wait);
+	if(plain)efi_event_close(domain,plain);
+	if(grouped)efi_event_close(domain,grouped);
+	check(!efi_domain_query(domain,&after)&&after.free_pages==initial_free,"callback queue cleanup restores every event backing page");
+	check(efi_domain_destroy(domain)==0,"destroy the drained callback domain");
+	efi_domain_unref(domain);
+}
+
+static bool execute(const char*path,int expected_code,bool success){
+	task*child=user_task_create("efi-callback-test",path);
+	check(child!=NULL,"create a native EFI callback regression fixture");
+	if(!child)return false;
+	task*pin=task_get(child);
+	int code=-1;
+	bool result=false;
+	if(task_start(child)){
+		check(false,"start the native callback fixture");
+		task_free(child);
+	}else{
+		result=!task_join(child,&code)&&code==expected_code;
+		if(success)result=result&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS;
+		check(result,"native callback execution produces the expected result");
+	}
+	task_put(pin);
+	return result;
+}
+
+static void fault_tests(void){
+	efi_domain*domain=efi_domain_default_get(),*replacement=NULL;
+	efi_domain_info before={0},after={0};
+	task*held=NULL;
+	check(domain!=NULL,"retain the callback fault's domain");
+	if(!domain)return;
+	efi_domain_query(domain,&before);
+	held=user_task_create("efi-callback-held","/efi/hold.efi");
+	if(held&&task_start(held)){
+		task_free(held);
+		held=NULL;
+	}
+	check(held!=NULL,"start another member before a callback fault");
+	if(held){
+		bool attached=false;
+		uint64_t deadline=timer_read_milliseconds()+2000;
+		do{
+			sched_lock_acquire();
+			attached=held->exec_binding!=NULL;
+			sched_lock_release();
+			if(attached)break;
+			task_msleep(1);
+		}while(timer_read_milliseconds()<deadline);
+		check(attached,"the other member joined the faulting domain");
+	}
+	execute("/efi/callback-fault.efi",128+SIGSEGV,false);
+	if(held){
+		int code=-1;
+		check(!task_join(held,&code)&&code==128+SIGKILL,"a callback fault terminates the other domain member");
+	}
+	check(!efi_domain_query(domain,&after)&&after.state==EFI_DOMAIN_DEAD,"callback faults destroy their runtime after cleanup");
+	replacement=efi_domain_default_get();
+	check(
+		replacement&&replacement!=domain&&!efi_domain_query(replacement,&after)&&after.generation==before.generation+1,
+		"the default runtime is reconstructed after a callback fault"
+	);
+	if(replacement)execute("/efi/HelloWorld.efi",0,true);
+	efi_domain_unref(replacement);
+	efi_domain_unref(domain);
+}
+
+static int efi_callback_selftest(void){
+	passed=failed=0;
+	backend_tests();
+	execute("/efi/callback.efi",0,true);
+	fault_tests();
+	log_info("EFI callback self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_callback,"efi-callback","EFI guest callback self test",efi_callback_selftest,SELFTEST_DEFAULT);
