@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"protocol-private.h"
+
+static bool pairs_valid(const efi_protocol_binding*pairs,size_t count){
+	if(count>EFI_PROTOCOL_LIMIT||(count&&!pairs))return false;
+	for(size_t i=0;i<count;i++)for(size_t j=0;j<i;j++)
+		if(!memcmp(&pairs[i].guid,&pairs[j].guid,sizeof(pairs[i].guid)))return false;
+	return true;
+}
+
+static bool path_installed_locked(efi_domain*domain,const efi_protocol_entry*candidate){
+	if(!candidate->path_size)return false;
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->path_size==candidate->path_size&&!memcmp(entry->path,candidate->path,entry->path_size))return true;
+	}
+	return false;
+}
+
+efi_status efi_protocol_install_many(
+	efi_domain*domain,uintn_t*handle,const efi_protocol_binding*pairs,size_t count,bool create,bool unique_path,
+	efi_protocol_handle_emit emit,void*context
+){
+	if(!domain||!handle||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
+	efi_protocol_entry*entries[EFI_PROTOCOL_LIMIT]={0};
+	efi_status status=EFI_SUCCESS;
+	uintn_t token=*handle;
+	bool allocated=false;
+	size_t path_bytes=0;
+	if(!count){
+		if(!efi_protocol_live(domain))return EFI_ABORTED;
+		if(emit)return emit(token,context);
+		return EFI_SUCCESS;
+	}
+	for(size_t i=0;i<count;i++){
+		if((status=efi_protocol_entry_new(domain,&pairs[i],&entries[i]))!=EFI_SUCCESS)goto cleanup;
+		if(entries[i]->path_size>EFI_PROTOCOL_PATH_LIMIT-path_bytes){
+			status=EFI_OUT_OF_RESOURCES;
+			goto cleanup;
+		}
+		path_bytes+=entries[i]->path_size;
+	}
+	if(!token){
+		if(!create){
+			status=EFI_INVALID_PARAMETER;
+			goto cleanup;
+		}
+		status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&token);
+		if(status!=EFI_SUCCESS)goto cleanup;
+		allocated=true;
+	}
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(!efi_protocol_live(domain)){
+		status=EFI_ABORTED;
+		goto unlock;
+	}
+	if(count>EFI_PROTOCOL_LIMIT-domain->protocol_count||count>UINT64_MAX-domain->protocol_sequence||
+		path_bytes>EFI_PROTOCOL_PATH_LIMIT-domain->protocol_path_bytes){
+		status=EFI_OUT_OF_RESOURCES;
+		goto unlock;
+	}
+	if(create&&!allocated&&!efi_protocol_has_handle_locked(domain,token)){
+		status=EFI_INVALID_PARAMETER;
+		goto unlock;
+	}
+	for(size_t i=0;i<count;i++){
+		if(efi_protocol_find_locked(domain,token,&pairs[i].guid)){
+			status=EFI_INVALID_PARAMETER;
+			goto unlock;
+		}
+		if(unique_path&&path_installed_locked(domain,entries[i])){
+			status=EFI_ALREADY_STARTED;
+			goto unlock;
+		}
+	}
+	if(emit&&(status=emit(token,context))!=EFI_SUCCESS)goto unlock;
+	for(size_t i=0;i<count;i++){
+		entries[i]->handle=token;
+		entries[i]->owned_handle=allocated&&i==0;
+		entries[i]->sequence=++domain->protocol_sequence;
+		list_obj_add(&domain->protocols,&entries[i]->node);
+		entries[i]=NULL;
+	}
+	domain->protocol_count+=count;
+	domain->protocol_path_bytes+=path_bytes;
+	*handle=token;
+	for(size_t i=0;i<count;i++)efi_protocol_signal_locked(domain,&pairs[i].guid);
+unlock:
+	mutex_unlock(&domain->protocol_lock);
+cleanup:
+	for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
+	if(status!=EFI_SUCCESS&&allocated)efi_domain_free_owned(domain,token,1);
+	return status;
+}
+
+efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count){
+	if(!domain||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
+	efi_protocol_entry*entries[EFI_PROTOCOL_LIMIT]={0};
+	efi_status status=EFI_SUCCESS;
+	bool owned=false;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(!efi_protocol_live(domain)){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	if(!efi_protocol_has_handle_locked(domain,handle)){
+		status=EFI_INVALID_PARAMETER;
+		goto done;
+	}
+	for(size_t i=0;i<count;i++){
+		entries[i]=efi_protocol_find_locked(domain,handle,&pairs[i].guid);
+		if(!entries[i]||entries[i]->interface!=pairs[i].interface){
+			status=EFI_NOT_FOUND;
+			goto done;
+		}
+		if(efi_protocol_open_busy_locked(entries[i])){
+			status=EFI_ACCESS_DENIED;
+			goto done;
+		}
+	}
+	for(size_t i=0;i<count;i++){
+		efi_protocol_open_clear_locked(domain,entries[i]);
+		list_obj_strip(&domain->protocols,&entries[i]->node);
+		domain->protocol_count--;
+		domain->protocol_path_bytes-=entries[i]->path_size;
+		owned|=entries[i]->owned_handle;
+	}
+	efi_protocol_entry*remaining=efi_protocol_find_locked(domain,handle,NULL);
+	if(remaining){
+		if(owned)remaining->owned_handle=true;
+		owned=false;
+	}else efi_protocol_drop_opens_locked(domain,handle);
+done:
+	mutex_unlock(&domain->protocol_lock);
+	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
+	if(owned)efi_domain_free_owned(domain,handle,1);
+	return status;
+}

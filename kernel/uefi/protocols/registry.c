@@ -1,19 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"../domain/domain-private.h"
-#include<kernel/firmware/efi-protocol.h>
-#include<kernel/mm/page.h>
+#include"protocol-private.h"
 
-typedef struct efi_protocol_entry{
-	list node;
-	uintn_t handle;
-	efi_guid guid;
-	uintn_t interface;
-	uint64_t sequence;
-	bool owned_handle;
-}efi_protocol_entry;
-
-static void signal_notifications_locked(efi_domain*domain,const efi_guid*guid){
+void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid){
 	for(list*l=list_first(domain->protocol_notifications);l;l=list_next(l)){
 		container_val(notification,l,efi_protocol_notify_entry,node);
 		if(!memcmp(&notification->guid,guid,sizeof(*guid)))(void)efi_event_signal(domain,notification->event);
@@ -25,67 +14,52 @@ static bool domain_address(const efi_domain*domain,uintn_t address){
 	return address>=base&&address-base<mm_pinned_size(domain->memory);
 }
 
-efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create){
-	efi_protocol_entry*entry;
-	uintn_t token;
-	bool allocated=false;
+bool efi_protocol_live(efi_domain*domain){
+	return __atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE;
+}
+
+efi_protocol_entry*efi_protocol_find_locked(efi_domain*domain,uintn_t handle,const efi_guid*guid){
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==handle&&(!guid||!memcmp(&entry->guid,guid,sizeof(*guid))))return entry;
+	}
+	return NULL;
+}
+
+bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle){
+	return handle&&efi_protocol_find_locked(domain,handle,NULL)!=NULL;
+}
+
+void efi_protocol_entry_free(efi_protocol_entry*entry){
+	if(!entry)return;
+	free(entry->path);
+	mm_slab_free(entry);
+}
+
+efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*pair,efi_protocol_entry**result){
 	uint8_t byte;
-	if(!domain||!handle||!guid)return EFI_INVALID_PARAMETER;
-	if(interface&&!domain_address(domain,interface)&&mm_copy_from_user(domain->mm,&byte,interface,sizeof(byte)))return EFI_INVALID_PARAMETER;
-	token=*handle;
+	if(pair->interface&&!domain_address(domain,pair->interface)&&mm_copy_from_user(domain->mm,&byte,pair->interface,sizeof(byte)))
+		return EFI_INVALID_PARAMETER;
+	efi_protocol_entry*entry;
 	if(!(entry=mm_slab_alloc_flags(sizeof(*entry),0)))return EFI_OUT_OF_RESOURCES;
 	memset(entry,0,sizeof(*entry));
-	if(!token){
-		if(!create||efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&token)!=EFI_SUCCESS){
-			mm_slab_free(entry);
-			return EFI_OUT_OF_RESOURCES;
+	entry->guid=pair->guid;
+	entry->interface=pair->interface;
+	if(pair->interface&&!memcmp(&pair->guid,&gEfiDevicePathProtocolGuid,sizeof(pair->guid))){
+		efi_status status=efi_protocol_read_path(domain,pair->interface,&entry->path,&entry->path_size);
+		if(status!=EFI_SUCCESS){
+			efi_protocol_entry_free(entry);
+			return status;
 		}
-		allocated=true;
 	}
-	efi_status status=EFI_SUCCESS;
-	bool found_handle=false;
-	list*l;
-	mutex_lock_uninterruptible(&domain->protocol_lock);
-	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
-		status=EFI_ABORTED;
-		goto done;
-	}
-	if(domain->protocol_count==EFI_PROTOCOL_LIMIT){
-		status=EFI_OUT_OF_RESOURCES;
-		goto done;
-	}
-	if(domain->protocol_sequence==UINT64_MAX){
-		status=EFI_OUT_OF_RESOURCES;
-		goto done;
-	}
-	if((l=list_first(domain->protocols)))do{
-		container_val(existing,l,efi_protocol_entry,node);
-		if(existing->handle!=token)continue;
-		found_handle=true;
-		if(!memcmp(&existing->guid,guid,sizeof(*guid))){
-			status=EFI_INVALID_PARAMETER;
-			goto done;
-		}
-	}while((l=list_next(l)));
-	if(create&&!allocated&&!found_handle){
-		status=EFI_INVALID_PARAMETER;
-		goto done;
-	}
-	entry->handle=token;
-	entry->guid=*guid;
-	entry->interface=interface;
-	entry->sequence=++domain->protocol_sequence;
-	entry->owned_handle=allocated;
-	list_obj_add(&domain->protocols,&entry->node);
-	domain->protocol_count++;
-	entry=NULL;
-	*handle=token;
-	signal_notifications_locked(domain,guid);
-done:
-	mutex_unlock(&domain->protocol_lock);
-	mm_slab_free(entry);
-	if(status!=EFI_SUCCESS&&allocated)efi_domain_free_owned(domain,token,1);
-	return status;
+	*result=entry;
+	return EFI_SUCCESS;
+}
+
+efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create){
+	if(!guid)return EFI_INVALID_PARAMETER;
+	efi_protocol_binding pair={.guid=*guid,.interface=interface};
+	return efi_protocol_install_many(domain,handle,&pair,1,create,false,NULL,NULL);
 }
 
 efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*interface){
@@ -114,68 +88,73 @@ done:
 
 efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove){
 	efi_status status=EFI_NOT_FOUND;
-	efi_protocol_entry*detached=NULL;
-	bool release=false;
-	list*l;
-	uint8_t byte;
+	efi_protocol_entry*prepared=NULL;
 	if(!domain||!guid)return EFI_INVALID_PARAMETER;
-	if(!remove&&replacement&&mm_copy_from_user(domain->mm,&byte,replacement,sizeof(byte)))return EFI_INVALID_PARAMETER;
+	efi_protocol_binding pair={.guid=*guid,.interface=old};
+	if(remove)return efi_protocol_uninstall_many(domain,handle,&pair,1);
+	pair.interface=replacement;
+	if((status=efi_protocol_entry_new(domain,&pair,&prepared))!=EFI_SUCCESS)return status;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
-	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
+	if(!efi_protocol_live(domain)){
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if((l=list_first(domain->protocols)))do{
-		container_val(entry,l,efi_protocol_entry,node);
-		if(entry->handle!=handle||memcmp(&entry->guid,guid,sizeof(*guid)))continue;
-		if(entry->interface!=old){
-			status=EFI_INVALID_PARAMETER;
-			break;
-		}
-		if(remove){
-			list_obj_strip(&domain->protocols,&entry->node);
-			domain->protocol_count--;
-			detached=entry;
-			release=entry->owned_handle;
-			if((l=list_first(domain->protocols)))do{
-				container_val(other,l,efi_protocol_entry,node);
-				if(other->handle==handle){
-					if(release)other->owned_handle=true;
-					release=false;
-					break;
-				}
-			}while((l=list_next(l)));
-		}else{
-			if(domain->protocol_sequence==UINT64_MAX){
-				status=EFI_OUT_OF_RESOURCES;
-				break;
-			}
-			entry->interface=replacement;
-			entry->sequence=++domain->protocol_sequence;
-			signal_notifications_locked(domain,guid);
-		}
-		status=EFI_SUCCESS;
-		break;
-	}while((l=list_next(l)));
+	if(!efi_protocol_has_handle_locked(domain,handle)){
+		status=EFI_INVALID_PARAMETER;
+		goto done;
+	}
+	efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,guid);
+	if(!entry||entry->interface!=old){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	if(efi_protocol_open_busy_locked(entry)){
+		status=EFI_ACCESS_DENIED;
+		goto done;
+	}
+	size_t retained=domain->protocol_path_bytes-entry->path_size;
+	if(domain->protocol_sequence==UINT64_MAX||prepared->path_size>EFI_PROTOCOL_PATH_LIMIT-retained){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	efi_protocol_open_clear_locked(domain,entry);
+	free(entry->path);
+	entry->path=prepared->path;
+	entry->path_size=prepared->path_size;
+	prepared->path=NULL;
+	domain->protocol_path_bytes=retained+entry->path_size;
+	entry->interface=replacement;
+	entry->sequence=++domain->protocol_sequence;
+	efi_protocol_signal_locked(domain,guid);
+	status=EFI_SUCCESS;
 done:
 	mutex_unlock(&domain->protocol_lock);
-	mm_slab_free(detached);
-	if(release)efi_domain_free_owned(domain,handle,1);
+	efi_protocol_entry_free(prepared);
 	return status;
 }
 
 void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 	list*l,*next;
+	list*detached=NULL;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
+	efi_protocol_drop_opens_locked(domain,handle);
 	if((l=list_first(domain->protocols)))do{
 		next=list_next(l);
 		container_val(entry,l,efi_protocol_entry,node);
 		if(handle&&entry->handle!=handle)continue;
 		list_obj_strip(&domain->protocols,&entry->node);
 		domain->protocol_count--;
-		mm_slab_free(entry);
+		domain->protocol_path_bytes-=entry->path_size;
+		efi_protocol_open_clear_locked(domain,entry);
+		list_obj_add(&detached,&entry->node);
 	}while((l=next));
 	mutex_unlock(&domain->protocol_lock);
+	while((l=list_first(detached))){
+		container_val(entry,l,efi_protocol_entry,node);
+		list_obj_strip(&detached,&entry->node);
+		if(entry->owned_handle&&efi_protocol_live(domain))efi_domain_free_owned(domain,entry->handle,1);
+		efi_protocol_entry_free(entry);
+	}
 }
 
 efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface){
@@ -213,6 +192,27 @@ size_t efi_protocol_handles(efi_domain*domain,const efi_guid*guid,uintn_t*handle
 	}while((l=list_next(l)));
 	mutex_unlock(&domain->protocol_lock);
 	return count;
+}
+
+efi_status efi_protocol_guids(efi_domain*domain,uintn_t handle,efi_guid*guids,size_t capacity,size_t*count){
+	if(!domain||!count||(capacity&&!guids))return EFI_INVALID_PARAMETER;
+	efi_status status=EFI_SUCCESS;
+	size_t total=0;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(!efi_protocol_live(domain))status=EFI_ABORTED;
+	else{
+		for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+			container_val(entry,l,efi_protocol_entry,node);
+			if(entry->handle!=handle)continue;
+			if(total<capacity)guids[total]=entry->guid;
+			total++;
+		}
+		if(!total)status=EFI_INVALID_PARAMETER;
+		else if(total>capacity)status=EFI_BUFFER_TOO_SMALL;
+	}
+	*count=total;
+	mutex_unlock(&domain->protocol_lock);
+	return status;
 }
 
 efi_status efi_protocol_register_notify(efi_domain*domain,const efi_guid*guid,uintn_t event,uintn_t*registration){

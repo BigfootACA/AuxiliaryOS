@@ -100,6 +100,8 @@ struct efi_domain{
 	size_t tpl_count[TPL_HIGH_LEVEL+1];
 	uint32_t monotonic_count;
 	size_t protocol_count;
+	size_t protocol_open_count;
+	size_t protocol_path_bytes;
 	size_t protocol_notification_count;
 	uint64_t protocol_sequence;
 	mm_struct*mm;

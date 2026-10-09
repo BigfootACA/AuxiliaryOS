@@ -4,8 +4,20 @@
 #define KERNEL_FIRMWARE_EFI_PROTOCOL_H
 
 #include<kernel/firmware/efi-domain.h>
+#include<efi/boot_services.h>
 
 #define EFI_PROTOCOL_LIMIT 256U
+#define EFI_PROTOCOL_OPEN_LIMIT 1024U
+#define EFI_PROTOCOL_PATH_LIMIT (8U*1024U*1024U)
+
+typedef struct efi_protocol_binding{
+	efi_guid guid;
+	uintn_t interface;
+}efi_protocol_binding;
+
+/* Emitters only copy kernel buffers; never invoke EFI or allocate domain memory. */
+typedef efi_status(*efi_protocol_interface_emit)(uintn_t interface,void*context);
+typedef efi_status(*efi_protocol_handle_emit)(uintn_t handle,void*context);
 
 extern efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create);
 extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*interface);
@@ -15,6 +27,24 @@ extern efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn
 extern size_t efi_protocol_handles(efi_domain*domain,const efi_guid*guid,uintn_t*handles,size_t capacity);
 extern efi_status efi_protocol_register_notify(efi_domain*domain,const efi_guid*guid,uintn_t event,uintn_t*registration);
 extern efi_status efi_protocol_unregister_notify(efi_domain*domain,uintn_t registration);
+extern efi_status efi_protocol_open(
+	efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t agent,uintn_t controller,uint32_t attributes,
+	efi_protocol_interface_emit emit,void*context
+);
+extern efi_status efi_protocol_close(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t agent,uintn_t controller);
+extern efi_status efi_protocol_open_information(
+	efi_domain*domain,uintn_t handle,const efi_guid*guid,efi_open_proto_info*entries,size_t capacity,size_t*count
+);
+extern efi_status efi_protocol_guids(efi_domain*domain,uintn_t handle,efi_guid*guids,size_t capacity,size_t*count);
+extern efi_status efi_protocol_install_many(
+	efi_domain*domain,uintn_t*handle,const efi_protocol_binding*pairs,size_t count,bool create,bool unique_path,
+	efi_protocol_handle_emit emit,void*context
+);
+extern efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count);
+extern efi_status efi_protocol_locate_path(
+	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t*handle,size_t*matched
+);
+extern efi_status efi_protocol_read_path(efi_domain*domain,uintn_t address,void**path,size_t*size);
 /* Internal kernel emitter; successful output commits the notification cursor. */
 typedef efi_status(*efi_protocol_notify_emit)(uintn_t handle,uintn_t interface,void*context);
 extern efi_status efi_protocol_notify_read(

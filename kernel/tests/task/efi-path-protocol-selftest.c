@@ -90,7 +90,7 @@ static void protocols(void){
 	check(efi_protocol_install(a,&handle,&two,0,true)==EFI_SUCCESS,"allow marker protocols with null interfaces");
 	check(efi_protocol_lookup(a,handle,&two,&found)==EFI_SUCCESS&&found==0,"distinguish a present marker protocol from a missing interface");
 	check(efi_protocol_handles(a,NULL,handles,ARRAY_SIZE(handles))==1&&handles[0]==handle,"enumerate each handle once regardless of protocol count");
-	check(efi_protocol_modify(a,handle,&one,second,first,false)==EFI_INVALID_PARAMETER,"reinstall validates the old interface identity");
+	check(efi_protocol_modify(a,handle,&one,second,first,false)==EFI_NOT_FOUND,"reinstall validates the old interface identity");
 	check(efi_protocol_modify(a,handle,&one,first,second,false)==EFI_SUCCESS,"replace an installed interface atomically");
 	check(efi_protocol_lookup(a,handle,&one,&found)==EFI_SUCCESS&&found==second,"queries observe the replaced interface");
 	check(efi_protocol_modify(a,handle,&one,second,0,true)==EFI_SUCCESS,"uninstall an exact interface");

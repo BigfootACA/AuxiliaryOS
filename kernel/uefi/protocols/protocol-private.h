@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_PROTOCOL_PRIVATE_H
+#define KERNEL_UEFI_PROTOCOL_PRIVATE_H
+
+#include"../domain/domain-private.h"
+#include<kernel/firmware/efi-protocol.h>
+#include<kernel/firmware/efi-path.h>
+#include<kernel/mm/page.h>
+
+typedef enum efi_protocol_open_mode{
+	EFI_PROTOCOL_OPEN_HANDLE=EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL,
+	EFI_PROTOCOL_OPEN_GET=EFI_OPEN_PROTOCOL_GET_PROTOCOL,
+	EFI_PROTOCOL_OPEN_TEST=EFI_OPEN_PROTOCOL_TEST_PROTOCOL,
+	EFI_PROTOCOL_OPEN_CHILD=EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER,
+	EFI_PROTOCOL_OPEN_DRIVER=EFI_OPEN_PROTOCOL_BY_DRIVER,
+	EFI_PROTOCOL_OPEN_EXCLUSIVE=EFI_OPEN_PROTOCOL_EXCLUSIVE,
+	EFI_PROTOCOL_OPEN_DRIVER_EXCLUSIVE=EFI_OPEN_PROTOCOL_BY_DRIVER|EFI_OPEN_PROTOCOL_EXCLUSIVE,
+}efi_protocol_open_mode;
+
+typedef struct efi_protocol_open_entry{
+	list node;
+	efi_open_proto_info info;
+}efi_protocol_open_entry;
+
+typedef struct efi_protocol_entry{
+	list node;
+	uintn_t handle;
+	efi_guid guid;
+	uintn_t interface;
+	uint64_t sequence;
+	bool owned_handle;
+	list*opens;
+	void*path;
+	size_t path_size;
+}efi_protocol_entry;
+
+static_assert(sizeof(efi_open_proto_info)==2*sizeof(efi_handle)+2*sizeof(uint32_t),"UEFI open information ABI");
+
+extern bool efi_protocol_live(efi_domain*domain);
+extern bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle);
+extern efi_protocol_entry*efi_protocol_find_locked(efi_domain*domain,uintn_t handle,const efi_guid*guid);
+extern efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*pair,efi_protocol_entry**entry);
+extern void efi_protocol_entry_free(efi_protocol_entry*entry);
+extern void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid);
+extern void efi_protocol_open_clear_locked(efi_domain*domain,efi_protocol_entry*entry);
+extern bool efi_protocol_open_busy_locked(efi_protocol_entry*entry);
+extern void efi_protocol_drop_opens_locked(efi_domain*domain,uintn_t handle);
+
+#endif
