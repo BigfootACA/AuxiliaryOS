@@ -127,7 +127,7 @@ static efi_status set_variable(efi_execution*image,const uint64_t*args){
 	efi_guid guid;
 	void*data=NULL;
 	efi_status status;
-	if(!args[1]||args[3]>EFI_VARIABLE_DATA_MAX||(args[3]&&!args[4]))return EFI_INVALID_PARAMETER;
+	if(!args[1]||args[2]>UINT32_MAX||args[3]>EFI_VARIABLE_DATA_MAX||(args[3]&&!args[4]))return EFI_INVALID_PARAMETER;
 	status=copy_runtime_name(mm,args[0],EFI_VARIABLE_NAME_MAX*sizeof(char16),false,&name);
 	if(status!=EFI_SUCCESS)return status;
 	if(mm_copy_from_user(mm,&guid,args[1],sizeof(guid))){
@@ -172,7 +172,7 @@ efi_status efi_service_runtime(efi_execution*image,unsigned service,const uint64
 	}
 	if(service==77){
 		uint64_t max,remaining,variable_max;
-		if(!args[1]||!args[2]||!args[3])return EFI_INVALID_PARAMETER;
+		if(args[0]>UINT32_MAX||!args[1]||!args[2]||!args[3])return EFI_INVALID_PARAMETER;
 		efi_status status=efi_variable_query(image->domain,args[0],&max,&remaining,&variable_max);
 		if(status!=EFI_SUCCESS)return status;
 		if(mm_copy_to_user(mm,args[1],&max,sizeof(max))||mm_copy_to_user(mm,args[2],&remaining,sizeof(remaining))||
