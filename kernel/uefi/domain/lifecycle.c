@@ -157,13 +157,14 @@ int efi_domain_destroy(efi_domain*domain){
 	spinlock_lock(&domain->controller_lock);
 	bool controllers=domain->controller_transactions||domain->controller_waiters;
 	spinlock_unlock(&domain->controller_lock);
-	if(domain->active||callbacks||controllers){
+	if(domain->active||callbacks||controllers||domain->provider_calls){
 		r=EBUSY;
 		goto done;
 	}
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
 	mutex_unlock(&domain->lock);
 	efi_dispatcher_stop(domain);
+	efi_providers_quiesce(domain);
 	stopped=true;
 	mutex_lock_uninterruptible(&domain->lock);
 	/* All present allocations are contained in this exclusive physical pool. */

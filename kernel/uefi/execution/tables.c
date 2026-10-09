@@ -19,6 +19,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	size_t pages[3]={0};
 	efi_status status;
 	int r=0;
+	bool created=false;
 	if((r=firmware_tables_init()))return r;
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
@@ -84,6 +85,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	if(!r){
 		domain->stubs=code;
 		domain->tables=data;
+		created=true;
 	}else for(size_t i=0;i<2;i++)
 		efi_protocol_remove_handle(domain,data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]));
 done:
@@ -93,6 +95,6 @@ done:
 		if(code)efi_domain_free_owned(domain,code,1);
 		if(data)efi_domain_free_owned(domain,data,1);
 	}
-	if(!r)r=efi_providers_refresh(domain);
+	if(!r&&created)r=efi_providers_refresh(domain);
 	return r;
 }

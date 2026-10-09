@@ -40,6 +40,36 @@ efi_status efi_event_validate(efi_domain*domain,uintn_t handle){
 	return status;
 }
 
+efi_status efi_event_pin(efi_domain*domain,uintn_t handle,efi_domain_event**output){
+	if(!domain||!output)return EFI_INVALID_PARAMETER;
+	efi_status status=EFI_INVALID_PARAMETER;
+	spinlock_lock(&domain->event_lock);
+	efi_domain_event*event=efi_event_find_locked(domain,handle);
+	if(!efi_event_live(domain))status=EFI_ABORTED;
+	else if(event&&!event->closed){
+		if(event->refs==UINT_MAX)status=EFI_OUT_OF_RESOURCES;
+		else{
+			event->refs++;
+			*output=event;
+			status=EFI_SUCCESS;
+		}
+	}
+	spinlock_unlock(&domain->event_lock);
+	return status;
+}
+
+efi_status efi_event_signal_pin(efi_domain*domain,efi_domain_event*event){
+	if(!domain||!event)return EFI_INVALID_PARAMETER;
+	efi_status status=EFI_SUCCESS;
+	spinlock_lock(&domain->event_lock);
+	if(!efi_event_live(domain))status=EFI_ABORTED;
+	else if(event->closed)status=EFI_INVALID_PARAMETER;
+	else efi_event_signal_locked(domain,event);
+	spinlock_unlock(&domain->event_lock);
+	if(status==EFI_SUCCESS)wait_queue_wake_all(&domain->event_wait);
+	return status;
+}
+
 bool efi_event_timer_due_locked(efi_domain*domain,efi_domain_event*event,uint64_t now){
 	if(!event->timer_active||now<event->deadline)return false;
 	efi_event_signal_locked(domain,event);

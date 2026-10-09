@@ -49,6 +49,7 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
 	if(!image->domain)return errno?:ENOMEM;
 	if((r=efi_execution_tables_create(image->domain)))return r;
+	if((r=efi_providers_refresh(image->domain)))return r;
 	result->mm=efi_domain_mm_get(image->domain);
 	if(!result->mm)return ECANCELED;
 	CHKRET(file_get_size(loader->file,&file_size));

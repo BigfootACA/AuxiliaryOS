@@ -25,6 +25,8 @@ typedef struct efi_event_wait_cursor{
 extern efi_domain_event*efi_event_find_locked(efi_domain*domain,uintn_t handle);
 extern bool efi_event_live(efi_domain*domain);
 extern void efi_event_release(efi_domain*domain,efi_domain_event*event);
+extern efi_status efi_event_pin(efi_domain*domain,uintn_t handle,efi_domain_event**event);
+extern efi_status efi_event_signal_pin(efi_domain*domain,efi_domain_event*event);
 extern bool efi_event_now(uint64_t*now);
 extern bool efi_event_timer_due_locked(efi_domain*domain,efi_domain_event*event,uint64_t now);
 extern void efi_event_notify_locked(efi_domain*domain,efi_domain_event*event);
