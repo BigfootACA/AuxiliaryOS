@@ -107,7 +107,7 @@ typedef efi_status(efiapi*efi_file_flush_ex)(
 #define EFI_FILE_PROTOCOL_REVISION1       0x00010000
 #define EFI_FILE_PROTOCOL_REVISION2       0x00020000
 #define EFI_FILE_PROTOCOL_LATEST_REVISION EFI_FILE_PROTOCOL_REVISION2
-#define EFI_FILE_REVISION EFI_FILE_PROTOCOL_REVISION
+#define EFI_FILE_REVISION EFI_FILE_PROTOCOL_REVISION1
 struct efi_file_protocol{
 	uint64_t              revision;
 	efi_file_open         open;

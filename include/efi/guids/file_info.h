@@ -27,6 +27,9 @@ typedef struct efi_file_system_info{
 	uint32_t block_size;
 	char16 vol_label[0];
 }efi_file_system_info;
+typedef struct efi_file_system_volume_label{
+	char16 vol_label[0];
+}efi_file_system_volume_label;
 extern const efi_guid gEfiFileInfoGuid;
 extern const efi_guid gEfiFileSystemInfoGuid;
 extern const efi_guid gEfiFileSystemVolumeLabelInfoIdGuid;
