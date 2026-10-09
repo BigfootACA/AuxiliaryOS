@@ -1,0 +1,314 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"tty-private.h"
+#include<errno.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/tty/serial.h>
+#include<kernel/core/kernel.h>
+
+list*tty_ports;
+spinlock tty_ports_lock=spinlock_initiator;
+static list*tty_endpoints;
+static mutex inventory_mutex=mutex_initiator("tty-inventory");
+static uint64_t next_endpoint_id=1,next_backend_id=1,inventory_generation;
+
+static void notify_inventory(uint64_t generation){
+	FOREACH_INITDATA(INITDATA_TTY_OBSERVER,item){
+		tty_inventory_observer observer=(tty_inventory_observer)item.data->value;
+		if(observer)observer(generation);
+	}
+}
+
+void tty_port_ref(tty_port*port){
+	spinlock_lock(&port->lock);
+	port->references++;
+	spinlock_unlock(&port->lock);
+}
+
+void tty_port_put(tty_port*port){
+	bool release;
+	spinlock_lock(&port->lock);
+	release=--port->references==0;
+	spinlock_unlock(&port->lock);
+	if(release)free(port);
+}
+
+tty_endpoint*tty_endpoint_ref(tty_endpoint*endpoint){
+	if(!endpoint)return NULL;
+	spinlock_lock(&tty_ports_lock);
+	if(endpoint->references==UINT_MAX)endpoint=NULL;
+	else endpoint->references++;
+	spinlock_unlock(&tty_ports_lock);
+	return endpoint;
+}
+
+void tty_endpoint_put(tty_endpoint*endpoint){
+	bool release;
+	if(!endpoint)return;
+	spinlock_lock(&tty_ports_lock);
+	release=--endpoint->references==0;
+	spinlock_unlock(&tty_ports_lock);
+	if(release){
+		tty_port_put(endpoint->port);
+		free(endpoint);
+	}
+}
+
+static void record_locked(tty_endpoint*endpoint,tty_record*record){
+	tty_port*port=endpoint->port;
+	memzero(record,sizeof(*record));
+	record->id=endpoint->id;
+	record->backend_id=port->id;
+	record->generation=endpoint->generation;
+	record->dev=endpoint->dev;
+	strlcpy(record->name,endpoint->name,sizeof(record->name));
+	strlcpy(record->backend_name,port->backend_name,sizeof(record->backend_name));
+	strlcpy(record->driver_name,port->driver_name,sizeof(record->driver_name));
+	record->input=port->input_capable;
+	record->output=port->output_capable;
+	record->console=endpoint->console;
+	spinlock_lock(&port->lock);
+	record->connected=!port->disconnected&&port->backend;
+	spinlock_unlock(&port->lock);
+}
+
+int tty_inventory_snapshot(tty_record*records,size_t capacity,size_t*written,size_t*total){
+	size_t count=0,used=0;
+	list*entry;
+	if(!written||!total||(!records&&capacity))RET(EINVAL);
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(!endpoint->published)continue;
+		if(used<capacity)record_locked(endpoint,&records[used++]);
+		count++;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	*written=used;
+	*total=count;
+	return 0;
+}
+
+uint64_t tty_inventory_generation(void){
+	uint64_t generation;
+	spinlock_lock(&tty_ports_lock);
+	generation=inventory_generation;
+	spinlock_unlock(&tty_ports_lock);
+	return generation;
+}
+
+void tty_inventory_port_changed(tty_port*port){
+	uint64_t generation=0;
+	list*entry;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(endpoint->port!=port||!endpoint->published)continue;
+		if(!generation){
+			if(inventory_generation!=UINT64_MAX)inventory_generation++;
+			generation=inventory_generation;
+		}
+		endpoint->generation=generation;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	if(generation)notify_inventory(generation);
+}
+
+tty_endpoint*tty_endpoint_get_by_id(uint64_t id){
+	tty_endpoint*found=NULL;
+	list*entry;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(endpoint->id!=id||!endpoint->published||endpoint->references==UINT_MAX)continue;
+		endpoint->references++;
+		found=endpoint;
+		break;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return found;
+}
+
+tty_endpoint*tty_endpoint_get_for_file(file*fo){
+	tty_endpoint*found=NULL;
+	list*entry;
+	if(!fo||fo->ops!=&tty_ops||!fo->private)return NULL;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(endpoint->port!=fo->private||endpoint->dev!=fo->rdev||!endpoint->published||endpoint->references==UINT_MAX)continue;
+		endpoint->references++;
+		found=endpoint;
+		break;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return found;
+}
+
+int tty_endpoint_record_get(tty_endpoint*endpoint,tty_record*record){
+	int r=0;
+	if(!endpoint||!record)RET(EINVAL);
+	spinlock_lock(&tty_ports_lock);
+	if(!endpoint->published)r=ENODEV;
+	else record_locked(endpoint,record);
+	spinlock_unlock(&tty_ports_lock);
+	return r;
+}
+
+int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend){
+	tty_endpoint*endpoint=NULL;
+	tty_port*port=NULL;
+	list*entry;
+	uint64_t generation=0;
+	bool created=false;
+	int r;
+	if(!name||!name[0]||strlen(name)>=TTY_STREAM_NAME_MAX||!backend)RET(EINVAL);
+	if((r=mutex_lock(&inventory_mutex)))return r;
+	spinlock_lock(&backend->lock);
+	r=backend->status==DEVICE_STARTED&&backend->driver&&backend->driver->type==DRIVER_SERIAL?0:ENODEV;
+	spinlock_unlock(&backend->lock);
+	if(r)goto done;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_ports);entry;entry=list_next(entry)){
+		tty_port*at=container_of(entry,tty_port,node);
+		if(at->backend==backend){
+			port=at;
+			break;
+		}
+	}
+	spinlock_unlock(&tty_ports_lock);
+	if(port){
+		spinlock_lock(&port->lock);
+		r=port->disconnected||port->removing?ENODEV:0;
+		spinlock_unlock(&port->lock);
+		if(r)goto done;
+	}else{
+		if(!next_backend_id||!(port=zalloc(sizeof(*port)))){
+			r=next_backend_id?ENOMEM:EOVERFLOW;
+			goto done;
+		}
+		tty_port_init(port,backend);
+		port->id=next_backend_id++;
+		port->references=1;
+		spinlock_lock(&tty_ports_lock);
+		list_obj_add(&tty_ports,&port->node);
+		spinlock_unlock(&tty_ports_lock);
+		created=true;
+	}
+	if(!next_endpoint_id||inventory_generation==UINT64_MAX){
+		r=EOVERFLOW;
+		goto fail_port;
+	}
+	if(!(endpoint=zalloc(sizeof(*endpoint)))){
+		r=ENOMEM;
+		goto fail_port;
+	}
+	endpoint->port=port;
+	endpoint->references=1;
+	endpoint->dev=makedev(major_no,minor_no);
+	endpoint->console=!strcmp(name,"console");
+	strlcpy(endpoint->name,name,sizeof(endpoint->name));
+	tty_port_ref(port);
+	r=devfs_register(name,FILE_CHAR,endpoint->dev,0660,&tty_ops,endpoint);
+	if(r){
+		tty_endpoint_put(endpoint);
+		goto fail_port;
+	}
+	spinlock_lock(&tty_ports_lock);
+	endpoint->id=next_endpoint_id++;
+	endpoint->generation=++inventory_generation;
+	endpoint->published=endpoint->devfs_registered=true;
+	list_obj_add(&tty_endpoints,&endpoint->node);
+	port->aliases++;
+	generation=inventory_generation;
+	spinlock_unlock(&tty_ports_lock);
+	goto done;
+fail_port:
+	if(created){
+		spinlock_lock(&tty_ports_lock);
+		list_obj_strip(&tty_ports,&port->node);
+		spinlock_unlock(&tty_ports_lock);
+		tty_port_put(port);
+	}
+done:
+	mutex_unlock(&inventory_mutex);
+	if(generation)notify_inventory(generation);
+	return r;
+}
+
+int tty_unregister_backend(device*backend){
+	tty_port*port=NULL;
+	list*entry,*next;
+	uint64_t generation=0;
+	bool busy;
+	int r=0;
+	if(!backend)RET(EINVAL);
+	if((r=mutex_lock(&inventory_mutex)))return r;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_ports);entry;entry=list_next(entry)){
+		tty_port*at=container_of(entry,tty_port,node);
+		if(at->backend==backend)port=at;
+	}
+	if(!port){
+		spinlock_unlock(&tty_ports_lock);
+		goto done;
+	}
+	spinlock_lock(&port->lock);
+	if(!port->removing){
+		port->disconnected=port->removing=true;
+		tty_rx_disconnect_locked(port);
+		if(inventory_generation!=UINT64_MAX)inventory_generation++;
+		generation=inventory_generation;
+	}
+	spinlock_unlock(&port->lock);
+	for(entry=list_first(tty_endpoints);entry;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(endpoint->port==port)endpoint->published=false;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	wait_queue_wake_all(&port->wait);
+	wait_queue_wake_all(&port->receiver_wait);
+	(void)serial_call_rx_cancel(backend);
+	spinlock_lock(&port->lock);
+	busy=port->receiver_started||port->receiver_starting||port->in_flight;
+	spinlock_unlock(&port->lock);
+	if(busy){
+		r=EBUSY;
+		goto done;
+	}
+	for(entry=list_first(tty_endpoints);entry;entry=next){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		next=list_next(entry);
+		if(endpoint->port!=port)continue;
+		if(endpoint->devfs_registered){
+			int result=devfs_unregister(endpoint->name,FILE_CHAR,endpoint->dev);
+			if(result&&result!=ENODEV){
+				if(!r)r=result;
+				continue;
+			}
+			endpoint->devfs_registered=false;
+		}
+		spinlock_lock(&tty_ports_lock);
+		list_obj_strip(&tty_endpoints,&endpoint->node);
+		port->aliases--;
+		spinlock_unlock(&tty_ports_lock);
+		tty_endpoint_put(endpoint);
+	}
+	if(!r){
+		spinlock_lock(&port->lock);
+		port->backend=NULL;
+		spinlock_unlock(&port->lock);
+		spinlock_lock(&tty_ports_lock);
+		list_obj_strip(&tty_ports,&port->node);
+		spinlock_unlock(&tty_ports_lock);
+		tty_port_put(port);
+	}
+done:
+	mutex_unlock(&inventory_mutex);
+	if(generation)notify_inventory(generation);
+	return r;
+}

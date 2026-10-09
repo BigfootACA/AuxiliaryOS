@@ -162,6 +162,67 @@ spinlock_lock_func(
 	(parent,dev),&devs_lock,dev&&dev->driver,SETERR(EINVAL)
 )
 
+int device_unregister(device*dev){
+	device*parent;
+	device_status previous_status;
+	list_ext*entry;
+	bool previous_pending,previous_unregistering;
+	int r;
+	if(unlikely(!dev||!dev->driver||dev==drv_system))RET(EINVAL);
+	spinlock_lock(&devs_lock);
+	spinlock_lock(&dev->lock);
+	if(dev->children){
+		r=EBUSY;
+		goto fail_locked;
+	}
+	if(dev->status==DEVICE_PROBING||(dev->status==DEVICE_REMOVING&&!dev->unregistering)){
+		r=EBUSY;
+		goto fail_locked;
+	}
+	entry=list_lookup_data(drv_devices,dev);
+	if(!entry){
+		/* A callback failure or a post-callback IOMMU refusal remains
+		 * unpublished and retryable. */
+		if(dev->unregistering&&(dev->status==DEVICE_FAILED||dev->status==DEVICE_REMOVING)&&dev->parent)
+			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+		else{
+			r=ENOENT;
+			goto fail_locked;
+		}
+	}else{
+		parent=dev->parent;
+		previous_status=dev->status;
+		previous_pending=dev->remove_pending;
+		previous_unregistering=dev->unregistering;
+		dev->remove_pending|=dev->status==DEVICE_STARTED;
+		dev->unregistering=true;
+		__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+		if(list_obj_del((list**)&drv_devices,(list*)entry,NULL)!=0){
+			dev->status=previous_status;
+			dev->remove_pending=previous_pending;
+			dev->unregistering=previous_unregistering;
+			r=errno?:EIO;
+			goto fail_locked;
+		}
+		if(parent){
+			spinlock_lock(&parent->lock);
+			(void)list_obj_del_data(&parent->children,dev,NULL);
+			spinlock_unlock(&parent->lock);
+		}
+	}
+	spinlock_unlock(&dev->lock);
+	spinlock_unlock(&devs_lock);
+	if((r=driver_call_remove(dev))!=0)return r;
+	spinlock_lock(&dev->lock);
+	dev->parent=NULL;
+	spinlock_unlock(&dev->lock);
+	return 0;
+	fail_locked:
+	spinlock_unlock(&dev->lock);
+	spinlock_unlock(&devs_lock);
+	return SETERR(r);
+}
+
 device*device_find_by_type_locked(driver_type type){
 	list_ext*l;
 	if((l=list_first_ext(drv_devices)))do{

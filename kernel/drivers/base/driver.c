@@ -24,6 +24,9 @@
 #include<kernel/driver.h>
 #include<kernel/sections.h>
 #include<kernel/initdata.h>
+#include<kernel/soc/iommu.h>
+#include<kernel/power/power_domain.h>
+#include<kernel/tty/tty-stream.h>
 #include<platform.h>
 
 static void scan_driver(device*parent,fdt*fdt,int off){
@@ -154,3 +157,81 @@ spinlock_lock_func(
 	driver_call_probe,int,(device*dev),
 	(dev),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
 )
+
+int driver_call_remove(device*dev){
+	bool callback_pending;
+	device_status retry_status;
+	int r=0;
+	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	spinlock_lock(&dev->lock);
+	switch(dev->status){
+		case DEVICE_PROBING:
+			spinlock_unlock(&dev->lock);
+			RET(EBUSY);
+		case DEVICE_REMOVING:
+			callback_pending=dev->remove_pending;
+			retry_status=dev->unregistering?DEVICE_FAILED:DEVICE_STARTED;
+			break;
+		case DEVICE_STARTED:
+			callback_pending=true;
+			retry_status=DEVICE_STARTED;
+			dev->remove_pending=true;
+			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+			break;
+		case DEVICE_STOPPED:
+			callback_pending=false;
+			retry_status=DEVICE_STOPPED;
+			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+			break;
+		case DEVICE_FAILED:
+			callback_pending=dev->remove_pending;
+			retry_status=DEVICE_FAILED;
+			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+			break;
+		case DEVICE_DEFERRED:
+			callback_pending=false;
+			retry_status=DEVICE_DEFERRED;
+			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+			break;
+		default:
+			spinlock_unlock(&dev->lock);
+			RET(EINVAL);
+	}
+	spinlock_unlock(&dev->lock);
+	if(dev->driver->type==DRIVER_SERIAL){
+		/* Keep REMOVING visible until every receiver has observed cancellation. */
+		if((r=tty_unregister_backend(dev)))return SETERR(r);
+		retry_status=DEVICE_REMOVING;
+	}
+	/* Remove callbacks may wait for IRQs and worker tasks. */
+	if(callback_pending&&dev->driver->remove)r=dev->driver->remove(dev);
+	if(r){
+		if(r<0)r=-r;
+		spinlock_lock(&dev->lock);
+		__atomic_store_n(&dev->status,retry_status,__ATOMIC_RELEASE);
+		spinlock_unlock(&dev->lock);
+		return SETERR(r);
+	}
+	if(callback_pending){
+		spinlock_lock(&dev->lock);
+		dev->remove_pending=false;
+		spinlock_unlock(&dev->lock);
+	}
+	if((r=iommu_detach_device(dev))!=0){
+		if(r<0)r=-r;
+		spinlock_lock(&dev->lock);
+		/* The remove callback has completed.  Leave a detach-only retry state so
+		 * it is never invoked a second time for the same teardown. */
+		dev->status=DEVICE_REMOVING;
+		spinlock_unlock(&dev->lock);
+		return SETERR(r);
+	}
+	power_domain_detach_all(dev);
+	spinlock_lock(&dev->lock);
+	dev->status=DEVICE_STOPPED;
+	dev->remove_pending=false;
+	dev->unregistering=false;
+	spinlock_unlock(&dev->lock);
+	mem_barrier();
+	return 0;
+}

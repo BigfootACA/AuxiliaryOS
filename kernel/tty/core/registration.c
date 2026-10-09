@@ -1,0 +1,126 @@
+/*
+ * Copyright (C) 2023-2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Serial backend discovery and TTY device registration.
+ */
+
+#define TAG "tty"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<stdio.h>
+#include<list.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
+#include<kernel/tty/tty.h>
+#include"tty-private.h"
+
+typedef struct tty_class{
+	const char*name_prefix;
+	unsigned major;
+	unsigned minor;
+	unsigned next_index;
+	unsigned count;
+}tty_class;
+
+static bool initialized;
+
+bool tty_is_initialized(void){
+	return __atomic_load_n(&initialized,__ATOMIC_ACQUIRE);
+}
+
+static bool serial_output(device*dev){
+	serial_driver*drv;
+	if(!dev||!dev->driver||dev->status!=DEVICE_STARTED)return false;
+	if(dev->driver->type!=DRIVER_SERIAL)return false;
+	drv=(serial_driver*)dev->driver;
+	return drv->putc||drv->write;
+}
+
+static tty_class*tty_find_class(
+	tty_class*classes,size_t count,const serial_tty*meta
+){
+	size_t i;
+	for(i=0;i<count;i++)if(
+		classes[i].major==meta->major&&
+		classes[i].minor==meta->minor&&
+		!strcmp(classes[i].name_prefix,meta->name_prefix)
+	)return &classes[i];
+	return NULL;
+}
+
+static int tty_register_backend(
+	device*backend,tty_class*classes,size_t*class_count,size_t class_max,
+	unsigned*registered
+){
+	int r;
+	unsigned i;
+	unsigned index;
+	char name[32];
+	tty_class*class;
+	const serial_tty*meta;
+	serial_driver*driver=(serial_driver*)backend->driver;
+	meta=&driver->tty;
+	if(!meta->name_prefix||!meta->name_prefix[0]||meta->count==0)return 0;
+	class=tty_find_class(classes,*class_count,meta);
+	if(!class){
+		if(unlikely(*class_count>=class_max))RET(ENOSPC);
+		class=&classes[(*class_count)++];
+		class->name_prefix=meta->name_prefix;
+		class->major=meta->major;
+		class->minor=meta->minor;
+		class->next_index=meta->index;
+		class->count=0;
+	}
+	for(i=0;i<meta->count;i++){
+		index=class->next_index++;
+		snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
+		if(unlikely((r=tty_register_port(
+			name,meta->major,meta->minor+class->count,backend
+		))!=0))RET(r);
+		class->count++;
+		(*registered)++;
+	}
+	return 0;
+}
+
+int tty_init(void){
+	int r;
+	unsigned registered=0;
+	list_ext*l;
+	tty_class classes[16];
+	size_t class_count=0;
+	device*first=NULL;
+	device*physical=NULL;
+	device*boot=NULL;
+	device*console;
+	if(tty_is_initialized())return 0;
+	memzero(classes,sizeof(classes));
+	if((l=list_first_ext(drv_devices)))do{
+		LIST_DATA_DECLARE(dev,l,device*);
+		if(!serial_output(dev))continue;
+		if(!first)first=dev;
+		if(!physical&&dev->features.console)physical=dev;
+		if(!boot&&dev->features.console&&dev->features.early)boot=dev;
+		if(unlikely((r=tty_register_backend(
+			dev,classes,&class_count,ARRAYLEN(classes),&registered
+		))!=0))RET(r);
+	}while((l=list_next_ext(l)));
+	console=boot?:physical?:first;
+	if(unlikely(!console))RET(ENODEV);
+	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
+	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);
+	if(unlikely((r=tty_register_port("tty",5,0,console))!=0))RET(r);
+	__atomic_store_n(&initialized,true,__ATOMIC_RELEASE);
+	log_info(
+		"registered %u tty devices, /dev/console uses %s",
+		registered,console->id
+	);
+	return 0;
+}
