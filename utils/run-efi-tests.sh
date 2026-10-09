@@ -43,12 +43,12 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 fi
 if ! flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 	"${build_targets[@]}" >"$LOGDIR/build.log" 2>&1;then
-	tail -40 "$LOGDIR/build.log"
+	tail -n 40 "$LOGDIR/build.log"
 	exit 1
 fi
 if [ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
 	if ! O="$BUILD_DIR" bash utils/build-efi-hello-world.sh >"$LOGDIR/hello-world-build.log" 2>&1;then
-		tail -35 "$LOGDIR/hello-world-build.log"
+		tail -n 35 "$LOGDIR/hello-world-build.log"
 		exit 1
 	fi
 fi
@@ -71,7 +71,7 @@ run_case(){
 	if ! timeout 180 "$QEMU" "${machine[@]}" -dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/efi-initramfs.cpio" \
 		-append "$commandline" -serial "file:$log" >"$LOGDIR/$name-qemu.log" 2>&1;then
-		tail -40 "$log" "$LOGDIR/$name-qemu.log"
+		tail -n 40 "$log" "$LOGDIR/$name-qemu.log"
 		echo "FAIL: $name did not complete" >&2
 		return 1
 	fi
@@ -130,7 +130,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>"$LOGDIR/uefi-dtc.log"
 	if ! timeout 180 "$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" \
 		-serial "file:$LOGDIR/uefi.log" >"$LOGDIR/uefi-qemu.log" 2>&1;then
-		tail -40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
+		tail -n 40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
 		exit 1
 	fi
 	if grep -aEq "$fatal_pattern" "$LOGDIR/uefi.log";then
