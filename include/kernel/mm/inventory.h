@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<kernel/core/initdata.h>
 
 typedef enum mm_physical_use{
 	MM_PHYSICAL_UNMANAGED,
@@ -18,6 +19,24 @@ typedef enum mm_physical_use{
 	MM_PHYSICAL_USER_DATA_KERNEL_CODE,
 }mm_physical_use;
 struct memory_map;
+
+/*
+ * MEM_HEAP/MEM_KERNEL registration prepares every metadata consumer before
+ * publishing RAM. Preparers may sleep and inspect the current physical map.
+ * Callers must not hold page, map, kernel-mapping or other spinlocks, nor run
+ * in IRQ context. Preparers must not change the physical map or recursively
+ * register RAM. They must be idempotent and may retain reserved capacity when
+ * another preparer refuses a registration; refused RAM is never published.
+ */
+typedef int(*mm_map_reserver)(const struct memory_map*incoming);
+#define REGISTER_MM_MAP_RESERVER(_name,_callback) INITDATA(mm_map_reserver_##_name,INITDATA_MM_MAP_RESERVER,_callback)
+/*
+ * Serialize initial consumer activation with RAM registration. Only this
+ * preparer receives NULL, meaning initial reservation/activation; it is not
+ * broadcast to other consumers. The same sleepable/no-recursion contract
+ * applies. Subsequent RAM preflights receive the original non-NULL argument.
+ */
+extern int mm_map_reservation_prepare(mm_map_reserver reserver);
 
 /* Writers may nest; a snapshot is valid only while no writer overlaps it. */
 extern void mm_inventory_write_begin(void);

@@ -45,6 +45,7 @@
 #include<kernel/memory.h>
 #include<kernel/log.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/task/sync.h>
 
 /*
  * The live map, and a scratch array the sweep writes into. Static rather
@@ -56,6 +57,7 @@ static memory_map phy_map[MEM_MAP_MAX];
 static size_t phy_map_count=0;
 bool mem_map_initialized=false;
 static spinlock map_lock=spinlock_initiator;
+static mutex ram_registration_lock=mutex_initiator("mm-ram-registration");
 
 /*
  * Who wins where two ranges overlap. Higher wins.
@@ -310,17 +312,7 @@ size_t mm_get_phy_type_size(mem_type type){
 	return cnt;
 }
 
-int mm_add_phy_mem(memory_map*item){
-	if(unlikely(!item))RET(EINVAL);
-	if(unlikely(item->size<=0))RET(EINVAL);
-	if(unlikely(item->base%PAGE_SIZE!=0))RET(EINVAL);
-	if(unlikely(item->size%PAGE_SIZE!=0))RET(EINVAL);
-	if(unlikely(!item->name[0]))RET(EINVAL);
-	if(unlikely(item->type<=MEM_UNKNOWN))RET(EINVAL);
-	if(unlikely(item->type>=MEM_LAST))RET(EINVAL);
-	if(WARN_ON(item->base>PHY_ADDR_MAX))RET(EINVAL);
-	// also catches a size that wraps or runs off the top of the address space
-	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
+static int register_phy_mem(memory_map*item){
 	spinlock_lock(&map_lock);
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
 		spinlock_unlock(&map_lock);
@@ -345,6 +337,40 @@ int mm_add_phy_mem(memory_map*item){
 	// the mapping is the caller's range, not whatever it normalized into
 	if(mem_map_initialized)mm_mmu_update(item);
 	return 0;
+}
+
+int mm_map_reservation_prepare(mm_map_reserver reserver){
+	if(!reserver)RET(EINVAL);
+	mutex_lock_uninterruptible(&ram_registration_lock);
+	int r=reserver(NULL);
+	mutex_unlock(&ram_registration_lock);
+	RET(r);
+}
+
+int mm_add_phy_mem(memory_map*item){
+	if(unlikely(!item))RET(EINVAL);
+	if(unlikely(item->size<=0))RET(EINVAL);
+	if(unlikely(item->base%PAGE_SIZE!=0))RET(EINVAL);
+	if(unlikely(item->size%PAGE_SIZE!=0))RET(EINVAL);
+	if(unlikely(!item->name[0]))RET(EINVAL);
+	if(unlikely(item->type<=MEM_UNKNOWN))RET(EINVAL);
+	if(unlikely(item->type>=MEM_LAST))RET(EINVAL);
+	if(WARN_ON(item->base>PHY_ADDR_MAX))RET(EINVAL);
+	// also catches a size that wraps or runs off the top of the address space
+	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
+	if(item->type!=MEM_HEAP&&item->type!=MEM_KERNEL)return register_phy_mem(item);
+	/* RAM preparation can allocate; never retain map_lock or an inventory writer here. */
+	mutex_lock_uninterruptible(&ram_registration_lock);
+	int r=0;
+	FOREACH_INITDATA(INITDATA_MM_MAP_RESERVER,entry){
+		mm_map_reserver reserve=entry.data->value;
+		int prepared=EINVAL;
+		if(reserve)prepared=reserve(item);
+		if(prepared&&!r)r=prepared;
+	}
+	if(!r)r=register_phy_mem(item);
+	mutex_unlock(&ram_registration_lock);
+	RET(r);
 }
 
 int mm_add_device_mem_locked(device*dev,device_mem*mem){
