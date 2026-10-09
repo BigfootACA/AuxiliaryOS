@@ -27,19 +27,16 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
 		return true;
 	}
-	if(service==EFI_SVC_RETURN||service==EFI_SVC_EXIT){
-		uint64_t result=service==EFI_SVC_RETURN?cpu->x0:cpu->x1;
-		if(service==EFI_SVC_EXIT&&cpu->x0!=image->metadata){
-			cpu->x0=EFI_INVALID_PARAMETER;
-			return true;
-		}
-		owner->image_status=result;
-		owner->image_status_valid=true;
-		image->returned=true;
-		log_info("image 0x%"FMT_HN" returned status 0x%"FMT_H64,image->metadata,result);
-		task_exit((result&MAX_BIT)?1:0);
+	switch(service){
+		case EFI_SVC_RETURN:case EFI_SVC_EXIT:
+		case EFI_SVC_START_IMAGE:case EFI_SVC_UNLOAD_IMAGE:case EFI_SVC_IMAGE_CALL_RETURN:
+			return efi_service_image(image,owner,service,context);
+		default:break;
 	}
 	switch(service){
+		case EFI_SVC_LOAD_IMAGE:
+			status=efi_service_image_load(image,cpu->gregs);
+			break;
 		case EFI_SVC_RAISE_TPL:
 			status=image->tpl;
 			if(cpu->x0>=image->tpl&&cpu->x0<=TPL_HIGH_LEVEL)efi_execution_tpl(image,cpu->x0);

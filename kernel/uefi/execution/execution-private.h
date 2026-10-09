@@ -54,15 +54,34 @@ typedef struct efi_event_continuation{
 	uintn_t index_address;
 }efi_event_continuation;
 
-typedef struct efi_callback_frame{
+typedef struct efi_guest_frame{
 #if defined(HAVE_cpu_context_aarch64)
 	cpu_context_aarch64 cpu;
 #endif
 	efi_tpl tpl;
 	uintn_t tls;
-	efi_event_notification notification;
+	efi_image_record*previous;
 	efi_event_continuation continuation;
+}efi_guest_frame;
+
+typedef struct efi_callback_frame{
+	efi_guest_frame guest;
+	efi_event_notification notification;
 }efi_callback_frame;
+
+typedef enum efi_image_call_type{
+	EFI_IMAGE_CALL_START,
+	EFI_IMAGE_CALL_UNLOAD,
+}efi_image_call_type;
+
+typedef struct efi_image_call{
+	efi_guest_frame guest;
+	efi_image_record*target;
+	efi_image_call_type type;
+	unsigned callback_depth;
+	uintn_t exit_size;
+	uintn_t exit_data;
+}efi_image_call;
 
 typedef struct efi_execution_tables{
 	efi_system_table system;
@@ -79,13 +98,10 @@ typedef struct efi_execution{
 	list node;
 	efi_domain*domain;
 	task*owner;
-	uintn_t allocation;
-	size_t pages;
-	uintn_t base;
-	uintn_t stack;
-	uintn_t metadata;
-	uintn_t details;
-	size_t detail_pages;
+	efi_image_record*root;
+	efi_image_record*current;
+	unsigned call_depth;
+	efi_image_call calls[EFI_IMAGE_CALL_DEPTH];
 	efi_tpl tpl;
 	bool tpl_registered;
 	unsigned callback_depth;
@@ -121,6 +137,13 @@ extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*con
 extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
 extern void efi_execution_callbacks_release(efi_execution*image);
+extern void efi_execution_callbacks_unwind(efi_execution*image,unsigned depth);
+extern void efi_execution_images_release(efi_execution*image);
+extern bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
+extern efi_status efi_service_image_load(efi_execution*image,const uint64_t*args);
+extern bool efi_guest_address_valid(mm_struct*mm,uintn_t address);
+extern void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
+extern void efi_guest_restore(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
 extern void efi_execution_tpl(efi_execution*image,efi_tpl tpl);
 extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 

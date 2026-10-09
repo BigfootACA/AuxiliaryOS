@@ -13,7 +13,7 @@ void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason){
 	if(report){
 		log_warn(
 			"Runtime %"FMT_U64" generation %"FMT_U64" image 0x%"FMT_HN" PC 0x%"FMT_H64": %s",
-			domain->id,domain->generation,image->base,pc,reason
+			domain->id,domain->generation,image->current?image->current->base:0,pc,reason
 		);
 	}
 	for(;;){
@@ -69,6 +69,7 @@ static int attach(exec_binding*binding,task*owner){
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
 		image->owner=task_get(owner);
+		image->root->calls++;
 		domain->active++;
 		efi_event_tpl_change(domain,0,image->tpl);
 		image->tpl_registered=true;
@@ -88,12 +89,13 @@ static void release(exec_binding*binding,task*owner){
 	}
 	if(owner&&!image->returned)efi_execution_abort(image,owner->user_entry,"execution terminated");
 	efi_execution_callbacks_release(image);
-	efi_events_remove_owner(domain,(uintn_t)image);
 	if(image->tpl_registered){
 		efi_event_tpl_change(domain,image->tpl,0);
 		image->tpl_registered=false;
 	}
-	if(image->metadata)efi_protocol_remove_handle(domain,image->metadata);
+	efi_execution_images_release(image);
+	/* Only successful resident drivers can still own events at this point. */
+	efi_events_reassign_owner(domain,(uintn_t)image,0);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(image->registered)list_obj_strip(&domain->images,&image->node);
 	if(image->owner){
@@ -103,10 +105,6 @@ static void release(exec_binding*binding,task*owner){
 	}
 	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active;
 	mutex_unlock(&domain->lock);
-	if(image->metadata)efi_domain_free_owned(domain,image->metadata,1);
-	if(image->details)efi_domain_free_owned(domain,image->details,image->detail_pages);
-	if(image->stack)efi_domain_free_owned(domain,image->stack,EFI_IMAGE_STACK_PAGES);
-	if(image->allocation)efi_domain_free_owned(domain,image->allocation,image->pages);
 	if(dead)efi_domain_destroy(domain);
 	if(pin)task_put(pin);
 	efi_domain_unref(domain);
