@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"tmpfs-private.h"
+
+int tmpfs_get_metadata(file*fo,file_metadata*metadata){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	if(unlikely(!sb||!n||!metadata))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	memzero(metadata,sizeof(*metadata));
+	metadata->fields=FILE_METADATA_ALL;
+	metadata->settable=FILE_METADATA_ALL&~FILE_METADATA_ALLOCATION;
+	metadata->mode=n->mode&07777;
+	metadata->times=n->times;
+	metadata->birth=n->birth;
+	metadata->birth_nsec=n->birth_nsec;
+	metadata->attributes=n->attributes;
+	metadata->settable_attributes=FILE_ATTRIBUTE_ALL;
+	if(!(n->mode&0222))metadata->attributes|=FILE_ATTRIBUTE_READ_ONLY;
+	for(size_t index=0;index<n->page_slots;index++)
+		if(n->pages[index])metadata->allocated_size+=PAGE_SIZE;
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+int tmpfs_set_metadata(file*fo,const file_metadata*metadata){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	mode_t mode;
+	if(unlikely(!sb||!n||!metadata))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	mode=n->mode;
+	if(metadata->fields&FILE_METADATA_MODE)mode=metadata->mode&07777;
+	if(metadata->fields&FILE_METADATA_ATTRIBUTES){
+		n->attributes=metadata->attributes&~FILE_ATTRIBUTE_READ_ONLY;
+		if(metadata->attributes&FILE_ATTRIBUTE_READ_ONLY)mode&=~0222;
+		else if(!(mode&0222))mode|=S_IWUSR;
+	}
+	n->mode=mode;
+	fo->mode=mode;
+	if(metadata->fields&FILE_METADATA_ACCESS){
+		n->times.access=metadata->times.access;
+		n->times.access_nsec=metadata->times.access_nsec;
+	}
+	if(metadata->fields&FILE_METADATA_MODIFY){
+		n->times.modify=metadata->times.modify;
+		n->times.modify_nsec=metadata->times.modify_nsec;
+	}
+	if(metadata->fields&FILE_METADATA_BIRTH){
+		n->birth=metadata->birth;
+		n->birth_nsec=metadata->birth_nsec;
+	}
+	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+int tmpfs_get_label(filesystem*fs,char*label,size_t capacity){
+	tmpfs_super*sb=fs?fs->userdata:NULL;
+	int r=0;
+	if(unlikely(!sb||!label||!capacity))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	if(strlen(sb->label)>=capacity)r=ENOSPC;
+	else strlcpy(label,sb->label,capacity);
+	spinlock_unlock(&sb->lock);
+	return r;
+}
+
+int tmpfs_set_label(filesystem*fs,const char*label){
+	tmpfs_super*sb=fs?fs->userdata:NULL;
+	if(unlikely(!sb||!label))RET(EINVAL);
+	if(unlikely(strlen(label)>=sizeof(sb->label)))RET(ENAMETOOLONG);
+	spinlock_lock(&sb->lock);
+	strlcpy(sb->label,label,sizeof(sb->label));
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
