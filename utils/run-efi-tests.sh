@@ -19,6 +19,11 @@ else
 	QEMU_CPU="${QEMU_CPU:-cortex-a710}"
 fi
 BUILD_JOBS="${BUILD_JOBS:-8}"
+EFI_TEST_LOGLEVEL="${EFI_TEST_LOGLEVEL:-6}"
+case "$EFI_TEST_LOGLEVEL" in
+	[0-8]|255);;
+	*)echo 'EFI_TEST_LOGLEVEL must be between 0 and 8, or 255' >&2;exit 2;;
+esac
 case "$BUILD_JOBS" in
 	''|*[!0-9]*)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;
 esac
@@ -31,6 +36,7 @@ mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-tests.XXXXXX")"
 fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior'
+fatal_pattern+='|firmware memory map changed across the boot handoff'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EFI event|firmware tables|EFI configuration'
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
@@ -104,12 +110,12 @@ run_case(){
 
 selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
-run_case foundation-smp1 1 "loglevel=6 driver_selftest=$selectors kernel_only_test"
-run_case foundation-smp4 4 "loglevel=6 driver_selftest=$selectors mm_selftest kernel_only_test"
+run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
+run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
 grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"
 echo 'PASS: native memory management regression'
 if [ "${SKIP_USERSPACE:-0}" != 1 ];then
-	run_case elf-userspace 4 "loglevel=6 driver_selftest=$selectors poweroff_after_test"
+	run_case elf-userspace 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors poweroff_after_test"
 	grep -aEq 'ktest: [1-9][0-9]* passed, 0 failed' "$LOGDIR/elf-userspace.log"
 	echo 'PASS: native ELF userspace syscall and exec regression'
 fi
@@ -122,7 +128,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$LOGDIR/efi-initramfs.cpio" "$esp/initramfs.cpio"
-	printf 'loglevel=6 driver_selftest=%s kernel_only_test\n' "$selectors" >"$esp/cmdline.txt"
+	printf 'loglevel=%s driver_selftest=%s kernel_only_test\n' "$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
 	machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci

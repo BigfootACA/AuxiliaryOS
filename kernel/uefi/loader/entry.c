@@ -10,6 +10,7 @@
 
 #define TAG "uefi"
 #include"uefi_loader.h"
+#include<libfdt.h>
 
 static size_t map_calc_mem(efi_boot_mem_map*map){
 	size_t mem=0;
@@ -108,6 +109,14 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	log_unregister_flush_cb_by_name("uefi-stdout");
 	s=exit_boot_services(ih,st,map);
 	if(unlikely(efi_error(s)))return -1;
+	/* Firmware wrote these outside the image through its cacheable mappings.
+	 * The new kernel imports the memory map through a noncacheable alias. */
+	cache_wb_inv_data(map->map,map->map_size);
+	cache_wb_inv_data(fdt_phy_address,fdt_totalsize(fdt_phy_address));
+	void*initrd=NULL;
+	size_t initrd_size=0;
+	if(fdt_get_initrd(fdt_phy_address,&initrd,&initrd_size)&&initrd&&initrd_size)
+		cache_wb_inv_data(initrd,initrd_size);
 	log_reset();
 	mm_phy_map_reset();
 	free(map);

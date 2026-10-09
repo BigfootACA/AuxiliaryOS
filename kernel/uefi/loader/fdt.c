@@ -15,6 +15,7 @@
 #include<value.h>
 #include<kernel/cmdline.h>
 #include<efi/guids/file_info.h>
+#include<crc.h>
 
 extern const efi_guid gFdtTableGuid;
 #define FDT_SIZE SIZE_2MB
@@ -155,6 +156,9 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 		EDONE(log_warn("cannot update memory map desc size prop: %s",fdt_strerror(r)));
 	if(unlikely((r=fdt_setprop_u32(fdt,chosen,"linux,uefi-mmap-desc-ver",(uint32_t)map->desc_ver))))
 		EDONE(log_warn("cannot update memory map desc version prop: %s",fdt_strerror(r)));
+	uint32_t checksum=crc32(map->map,map->map_size);
+	if(unlikely((r=fdt_setprop_u32(fdt,chosen,"auxiliaryos,uefi-mmap-crc32",checksum))))
+		EDONE(log_warn("cannot record memory map integrity: %s",fdt_strerror(r)));
 	fdt_pack(fdt);
 	return true;
 	done:

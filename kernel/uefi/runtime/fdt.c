@@ -13,6 +13,7 @@
 #include<kernel/efi-rt.h>
 #include<kernel/memory.h>
 #include<kernel/sections.h>
+#include<crc.h>
 
 void efi_runtime_fill_fdt(void){
 	int r,chosen;
@@ -77,6 +78,12 @@ void efi_runtime_fill_fdt(void){
 		EDONE(log_warn("invalid EFI runtime services, skip efi runtime"));
 	if(unlikely(!map.map||map.desc_size<sizeof(efi_memory_descriptor)))
 		EDONE(log_warn("invalid EFI memory map, skip efi runtime"));
+	uint32_t expected=0;
+	if(fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,uefi-mmap-crc32",0,&expected)==0){
+		uint32_t actual=crc32(map.map,map.map_size);
+		log_debug("firmware memory map checksum: expected 0x%08x, imported 0x%08x",expected,actual);
+		if(actual!=expected)log_warn("firmware memory map changed across the boot handoff");
+	}
 	memcpy(&efi_rt.map,&map,sizeof(map));
 	efi_rt.st=st,efi_rt.rt=rt;
 	return;
