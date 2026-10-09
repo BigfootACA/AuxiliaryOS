@@ -48,6 +48,7 @@ summary_pattern+='|EFI image self test done:'
 summary_pattern+='|EFI controller self test done:'
 summary_pattern+='|EFI controller concurrent self test done:'
 summary_pattern+='|EFI dispatcher self test done:'
+summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
 summary_pattern+='|EFI block self test done:|EFI protocol capacity self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
@@ -64,6 +65,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/binding-parent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/binding-holder.efi" "$BUILD_DIR/utils/efi-fixtures/binding-peer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-producer.efi" "$BUILD_DIR/utils/efi-fixtures/dispatch-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-fault-producer.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_DIR/utils/efi-fixtures/discovery-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -89,6 +91,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{image-persist,image-consume}.efi "$LOGDIR/in
 cp "$BUILD_DIR/utils/efi-fixtures/"{binding-parent,binding-driver}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{binding-holder,binding-peer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discovery-consumer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -98,6 +101,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{image-persist,image-consume}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{binding-parent,binding-driver}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{binding-holder,binding-peer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{discovery-driver,discovery-producer,discovery-consumer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -154,6 +158,9 @@ run_case(){
 	grep -aEq 'EFI dispatcher self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI resident dispatch producer passed' "$log"
 	grep -aq 'EFI resident dispatch consumer passed' "$log"
+	grep -aEq 'EFI discovery self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI discovery producer passed' "$log"
+	grep -aq 'EFI discovery consumer passed' "$log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI filesystem service probe passed' "$log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -177,6 +184,7 @@ selectors+=',efi-image'
 selectors+=',efi-controller'
 selectors+=',efi-controller-concurrent'
 selectors+=',efi-dispatcher'
+selectors+=',efi-discovery'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
@@ -244,6 +252,9 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI dispatcher self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI resident dispatch producer passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI resident dispatch consumer passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI discovery self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI discovery producer passed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI discovery consumer passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI filesystem service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
