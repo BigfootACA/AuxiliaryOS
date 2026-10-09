@@ -29,6 +29,7 @@ typedef struct efi_protocol_entry{
 	efi_guid guid;
 	uintn_t interface;
 	uint64_t sequence;
+	uint64_t handle_sequence;
 	bool owned_handle;
 	list*opens;
 	void*path;
@@ -39,6 +40,7 @@ static_assert(sizeof(efi_open_proto_info)==2*sizeof(efi_handle)+2*sizeof(uint32_
 
 extern bool efi_protocol_live(efi_domain*domain);
 extern bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle);
+extern void efi_protocol_touch_handle_locked(efi_domain*domain,uintn_t handle,uint64_t sequence);
 extern efi_protocol_entry*efi_protocol_find_locked(efi_domain*domain,uintn_t handle,const efi_guid*guid);
 extern efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*pair,efi_protocol_entry**entry);
 extern void efi_protocol_entry_free(efi_protocol_entry*entry);

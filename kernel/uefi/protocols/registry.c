@@ -30,6 +30,13 @@ bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle){
 	return handle&&efi_protocol_find_locked(domain,handle,NULL)!=NULL;
 }
 
+void efi_protocol_touch_handle_locked(efi_domain*domain,uintn_t handle,uint64_t sequence){
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==handle)entry->handle_sequence=sequence;
+	}
+}
+
 void efi_protocol_entry_free(efi_protocol_entry*entry){
 	if(!entry)return;
 	free(entry->path);
@@ -125,6 +132,7 @@ efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*g
 	domain->protocol_path_bytes=retained+entry->path_size;
 	entry->interface=replacement;
 	entry->sequence=++domain->protocol_sequence;
+	efi_protocol_touch_handle_locked(domain,handle,domain->protocol_sequence);
 	efi_protocol_signal_locked(domain,guid);
 	status=EFI_SUCCESS;
 done:

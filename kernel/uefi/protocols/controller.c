@@ -10,11 +10,31 @@ bool efi_protocol_handle_valid(efi_domain*domain,uintn_t handle){
 	return valid;
 }
 
+uint64_t efi_protocol_sequence_get(efi_domain*domain){
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	uint64_t sequence=domain->protocol_sequence;
+	mutex_unlock(&domain->protocol_lock);
+	return sequence;
+}
+
 static bool append_handle(uintn_t*handles,size_t capacity,size_t*count,uintn_t handle){
 	for(size_t i=0;i<MIN(*count,capacity);i++)if(handles[i]==handle)return true;
 	if(*count>=capacity)return false;
 	handles[(*count)++]=handle;
 	return true;
+}
+
+size_t efi_protocol_handles_after(efi_domain*domain,uint64_t sequence,uintn_t*handles,size_t capacity){
+	size_t count=0;
+	if(!domain||!handles||!capacity)return 0;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(efi_protocol_live(domain))for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle_sequence<=sequence)continue;
+		if(!append_handle(handles,capacity,&count,entry->handle))break;
+	}
+	mutex_unlock(&domain->protocol_lock);
+	return count;
 }
 
 efi_status efi_protocol_controller_handles(

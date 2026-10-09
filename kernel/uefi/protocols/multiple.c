@@ -83,6 +83,7 @@ efi_status efi_protocol_install_many(
 		entries[i]=NULL;
 	}
 	domain->protocol_count+=count;
+	efi_protocol_touch_handle_locked(domain,token,domain->protocol_sequence);
 	domain->protocol_path_bytes+=path_bytes;
 	*handle=token;
 	for(size_t i=0;i<count;i++)efi_protocol_signal_locked(domain,&pairs[i].guid);
@@ -108,6 +109,10 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 		status=EFI_INVALID_PARAMETER;
 		goto done;
 	}
+	if(count&&domain->protocol_sequence==UINT64_MAX){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
 	for(size_t i=0;i<count;i++){
 		entries[i]=efi_protocol_find_locked(domain,handle,&pairs[i].guid);
 		if(!entries[i]||entries[i]->interface!=pairs[i].interface){
@@ -127,6 +132,7 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 		owned|=entries[i]->owned_handle;
 	}
 	efi_protocol_entry*remaining=efi_protocol_find_locked(domain,handle,NULL);
+	if(count)efi_protocol_touch_handle_locked(domain,handle,++domain->protocol_sequence);
 	if(remaining){
 		if(owned)remaining->owned_handle=true;
 		owned=false;

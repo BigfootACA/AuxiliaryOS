@@ -29,6 +29,12 @@ extern efi_status efi_protocol_controller_handles(
 extern efi_status efi_protocol_exclusive_drivers(
 	efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*drivers,size_t capacity,size_t*count
 );
+extern efi_status efi_protocol_mutation_drivers(
+	efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count,
+	uintn_t*drivers,size_t capacity,size_t*driver_count
+);
+extern uint64_t efi_protocol_sequence_get(efi_domain*domain);
+extern size_t efi_protocol_handles_after(efi_domain*domain,uint64_t sequence,uintn_t*handles,size_t capacity);
 
 /* Emitters only copy kernel buffers; never invoke EFI or allocate domain memory. */
 typedef efi_status(*efi_protocol_interface_emit)(uintn_t interface,void*context);
