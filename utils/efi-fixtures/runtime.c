@@ -28,6 +28,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	const uint8_t expected[]={0x13,0x37,0x42,0x99};
 	efi_runtime_services*runtime;
 	efi_time time={0};
+	efi_time invalid_time={.year=1899,.month=1,.day=1};
 	efi_time_capabilities capabilities={0};
 	uint8_t actual[sizeof(expected)]={0};
 	char16 enumerated[512]={0};
@@ -42,6 +43,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(!handle||!system||(runtime=system->runtime_services)==NULL)return EFI_LOAD_ERROR;
 	if(runtime->get_time(&time,&capabilities)!=EFI_SUCCESS||time.year<1900||time.month<1||time.month>12||
 		time.day<1||time.day>31||time.hour>23||time.minute>59||time.second>59)return EFI_DEVICE_ERROR;
+	if(runtime->set_time(&invalid_time)!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 	if(system->boot_services->create_event(EVT_TIMER,TPL_CALLBACK,NULL,NULL,&timer_event)!=EFI_SUCCESS||
 		system->boot_services->set_timer(timer_event,timer_relative,10000)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	events[0]=timer_event;
