@@ -13,3 +13,4 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-management-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-variable-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-event-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-notification-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-rtc-selftest.c.o
