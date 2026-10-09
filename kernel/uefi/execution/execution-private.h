@@ -91,6 +91,7 @@ typedef struct efi_image_call{
 	uintn_t stack;
 	const efi_guest_call_ops*ops;
 	void*data;
+	uint64_t handle_key;
 }efi_image_call;
 
 typedef struct efi_execution_tables{
@@ -110,6 +111,7 @@ typedef struct efi_execution{
 	task*owner;
 	efi_image_record*root;
 	efi_image_record*current;
+	uint64_t handle_key;
 	unsigned call_depth;
 	efi_image_call calls[EFI_IMAGE_CALL_DEPTH];
 	efi_tpl tpl;
@@ -159,6 +161,9 @@ extern efi_status efi_guest_upcall_begin(
 	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
 );
 extern bool efi_controller_service(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
+extern bool efi_service_protocol_mutation(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
+extern efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,efi_protocol_binding**pairs,size_t*count);
+extern bool efi_image_connections_begin(efi_execution*image,task*owner,cpu_context*context,uint64_t key,efi_status result,bool root);
 extern void efi_execution_tpl(efi_execution*image,efi_tpl tpl);
 extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 

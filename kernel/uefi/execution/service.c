@@ -28,6 +28,9 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 		return true;
 	}
 	switch(service){
+		case EFI_SVC_REINSTALL_PROTOCOL_INTERFACE:case EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE:
+		case EFI_SVC_UNINSTALL_MULTIPLE_PROTOCOL_INTERFACES:
+			return efi_service_protocol_mutation(image,owner,service,context);
 		case EFI_SVC_CONNECT_CONTROLLER:case EFI_SVC_DISCONNECT_CONTROLLER:case EFI_SVC_OPEN_PROTOCOL:
 			return efi_controller_service(image,owner,service,context);
 		case EFI_SVC_RETURN:case EFI_SVC_EXIT:

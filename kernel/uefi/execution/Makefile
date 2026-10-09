@@ -23,6 +23,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/path.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-open.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-multiple.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-mutation.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-path.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-runtime.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-time.c.o

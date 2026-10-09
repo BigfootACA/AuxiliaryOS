@@ -28,6 +28,36 @@ static bool argument(mm_struct*mm,const cpu_context_aarch64*cpu,size_t index,uin
 }
 #endif
 
+efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,efi_protocol_binding**output,size_t*number){
+#if defined(HAVE_cpu_context_aarch64)
+	mm_struct*mm=image->domain->mm;
+	cpu_context_aarch64*cpu=&context->arm64;
+	efi_protocol_binding*pairs=malloc(EFI_PROTOCOL_LIMIT*sizeof(*pairs));
+	size_t count=0,index=1;
+	if(!pairs)return EFI_OUT_OF_RESOURCES;
+	for(;;){
+		uintn_t guid_address,interface;
+		if(!argument(mm,cpu,index++,&guid_address))break;
+		if(!guid_address){
+			*output=pairs;
+			*number=count;
+			return EFI_SUCCESS;
+		}
+		if(count==EFI_PROTOCOL_LIMIT||!argument(mm,cpu,index++,&interface))break;
+		if(mm_copy_from_user(mm,&pairs[count].guid,guid_address,sizeof(efi_guid)))break;
+		pairs[count++].interface=interface;
+	}
+	free(pairs);
+	return EFI_INVALID_PARAMETER;
+#else
+	(void)image;
+	(void)context;
+	(void)output;
+	(void)number;
+	return EFI_UNSUPPORTED;
+#endif
+}
+
 efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	mm_struct*mm=image->domain->mm;
