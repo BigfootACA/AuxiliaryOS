@@ -9,6 +9,9 @@ static const char16*volatile message=L"EFI native service probe passed\r\n";
 static efi_allocate_pool original_allocate;
 static volatile unsigned hooked;
 
+#define EFI_MAP_PROBE_RESIZE_LIMIT 8U
+#define EFI_MAP_PROBE_EXTRA_DESCRIPTORS 256U
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*output=destination;
 	const uint8_t*input=source;
@@ -192,7 +195,9 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version)!=EFI_BUFFER_TOO_SMALL)return compromised_failure(system,L"MemoryMapSize");
 	if(!map_size||desc_size<sizeof(efi_memory_descriptor)||version!=1)return compromised_failure(system,L"MemoryMapFormat");
 	void*map_buffer=NULL;
-	uintn_t map_capacity=map_size+desc_size*256;
+	if(desc_size>UINTPTR_MAX/EFI_MAP_PROBE_EXTRA_DESCRIPTORS||map_size>UINTPTR_MAX-desc_size*EFI_MAP_PROBE_EXTRA_DESCRIPTORS)
+		return compromised_failure(system,L"MemoryMapCapacityOverflow");
+	uintn_t map_capacity=map_size+desc_size*EFI_MAP_PROBE_EXTRA_DESCRIPTORS;
 	if(original_allocate(efi_bs_data,map_capacity,&map_buffer)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
 	map_size=map_capacity;
 	if(boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version)!=EFI_SUCCESS)return device_failure(system,L"GetMemoryMapBuffer");
@@ -210,7 +215,18 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	if(!image_code||!table_data||!buffer_type)return compromised_failure(system,L"MemoryMapTypes");
 	uintn_t first_key=key;
 	map_size=map_capacity;
-	efi_status map_status=boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version);
+	efi_status map_status=EFI_NOT_READY;
+	for(unsigned attempt=0;attempt<EFI_MAP_PROBE_RESIZE_LIMIT;attempt++){
+		map_size=map_capacity;
+		map_status=boot->get_mem_map(&map_size,map_buffer,&key,&desc_size,&version);
+		if(map_status!=EFI_BUFFER_TOO_SMALL)break;
+		if(desc_size>UINTPTR_MAX/EFI_MAP_PROBE_EXTRA_DESCRIPTORS||map_size>UINTPTR_MAX-desc_size*EFI_MAP_PROBE_EXTRA_DESCRIPTORS)
+			return compromised_failure(system,L"MemoryMapCapacityOverflow");
+		if(boot->free_pool(map_buffer)!=EFI_SUCCESS)return device_failure(system,L"FreeGrowingMapBuffer");
+		map_buffer=NULL;
+		map_capacity=map_size+desc_size*EFI_MAP_PROBE_EXTRA_DESCRIPTORS;
+		if(original_allocate(efi_bs_data,map_capacity,&map_buffer)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
+	}
 	if(map_status!=EFI_SUCCESS||key<first_key){
 		probe_value(system,L"MemoryMapRequeryStatus=",map_status);
 		probe_value(system,L"MemoryMapFirstKey=",first_key);
