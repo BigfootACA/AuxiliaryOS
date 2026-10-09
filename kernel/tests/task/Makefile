@@ -16,3 +16,4 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-notification-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rtc-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-callback-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-open-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-selftest.c.o
