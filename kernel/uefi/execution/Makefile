@@ -3,6 +3,8 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-loader.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-lifecycle.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-connections.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-source.c.o
+include $(TOPDIR)/kernel/uefi/execution/load-source/Makefile
+target-kernel-uefi-execution += $(target-kernel-uefi-execution-load-source)
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-image.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/guest-call.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/driver-call.c.o

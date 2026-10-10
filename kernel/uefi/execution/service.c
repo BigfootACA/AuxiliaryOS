@@ -48,8 +48,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 			status=efi_provider_invoke_guest(image->domain,cpu->x9,cpu->x10,cpu->gregs,cpu->sp);
 			break;
 		case EFI_SVC_LOAD_IMAGE:
-			status=efi_service_image_load(image,cpu->gregs);
-			break;
+			return efi_service_image_load(image,owner,context);
 		case EFI_SVC_RAISE_TPL:
 			status=image->tpl;
 			if(cpu->x0>=image->tpl&&cpu->x0<=TPL_HIGH_LEVEL)efi_execution_tpl(image,cpu->x0);

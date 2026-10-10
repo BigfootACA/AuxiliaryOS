@@ -160,7 +160,11 @@ extern void efi_execution_callbacks_release(efi_execution*image);
 extern void efi_execution_callbacks_unwind(efi_execution*image,unsigned depth);
 extern void efi_execution_images_release(efi_execution*image);
 extern bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
-extern efi_status efi_service_image_load(efi_execution*image,const uint64_t*args);
+extern bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context);
+extern efi_status efi_image_load_bytes(
+	efi_domain*domain,uintn_t parent,const void*path,size_t path_size,const void*bytes,size_t size,
+	uintn_t device,size_t matched,uintn_t output
+);
 extern bool efi_guest_address_valid(mm_struct*mm,uintn_t address);
 extern void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
 extern void efi_guest_restore(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame);
