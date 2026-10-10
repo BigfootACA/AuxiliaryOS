@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"display-private.h"
+#include"../discovery.h"
+
+static efi_display_device*find_id(efi_display_state*state,uint64_t id){
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		if(device->record.id==id)return device;
+	}
+	return NULL;
+}
+
+static int refresh_display(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
+	(void)domain;
+	(void)kind;
+	efi_display_state*state=data;
+	uint64_t generation=display_inventory_generation();
+	if(state->generation==generation)return 0;
+	size_t written=0,total=0;
+	int r=display_inventory_snapshot(NULL,0,&written,&total);
+	if(r&&r!=ENOSPC)return r;
+	display_record*records=total?calloc(total,sizeof(*records)):NULL;
+	if(total&&!records)return ENOMEM;
+	r=display_inventory_snapshot(records,total,&written,&total);
+	if(r){
+		free(records);
+		return r==ENOSPC?EAGAIN:r;
+	}
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(size_t i=0;!r&&i<written;i++)if(!find_id(state,records[i].id)){
+		efi_display_device*device;
+		r=efi_display_publish(state,&records[i],&device);
+		if(r==ENOTSUP)r=0;
+		if(r==ENODEV)r=EAGAIN;
+	}
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		display_record record;
+		if(display_endpoint_record_get(device->endpoint,&record)||!record.connected){
+			mutex_lock_uninterruptible(&device->lock);
+			device->present=false;
+			efi_protocol_remove_handle(state->domain,device->handle);
+			mutex_unlock(&device->lock);
+		}
+	}
+	if(!r)state->generation=generation;
+	mutex_unlock(&state->devices_lock);
+	free(records);
+	return r;
+}
+
+static efi_status invoke_display(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
+	(void)domain;
+	if(method>=EFI_DISPLAY_METHOD_COUNT)return EFI_UNSUPPORTED;
+	efi_display_state*state=data;
+	efi_display_device*found=NULL;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		if(device->backing+offsetof(efi_display_backing,protocol)==args[0])found=device;
+	}
+	mutex_unlock(&state->devices_lock);
+	if(!found)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&found->lock);
+	display_record record;
+	efi_status status=EFI_DEVICE_ERROR;
+	if(found->present&&!display_endpoint_record_get(found->endpoint,&record)&&record.connected){
+		if(method==EFI_DISPLAY_BLT)status=efi_display_blt(state,found,args);
+		else status=efi_display_mode(state,found,(efi_display_method)method,args);
+	}
+	efi_display_mirror(found);
+	mutex_unlock(&found->lock);
+	return status;
+}
+
+static unsigned argument_count(unsigned method){
+	switch(method){
+		case EFI_DISPLAY_QUERY_MODE:return 4;
+		case EFI_DISPLAY_SET_MODE:return 2;
+		case EFI_DISPLAY_BLT:return 10;
+		default:return 0;
+	}
+}
+
+static int create_display(efi_domain*domain,void**out){
+	efi_display_state*state=zalloc(sizeof(*state));
+	if(!state)return ENOMEM;
+	state->domain=domain;
+	state->generation=UINT64_MAX;
+	mutex_init(&state->devices_lock,"efi-display-devices");
+	spinlock_init(&state->worker_lock);
+	state->worker_wait=(wait_queue)wait_queue_initiator("efi-display-refresh");
+	if(efi_provider_stubs_create(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_METHOD_COUNT,&state->stubs)!=EFI_SUCCESS){
+		free(state);
+		return ENOMEM;
+	}
+	*out=state;
+	return 0;
+}
+
+static void quiesce_display(efi_domain*domain,void*data){
+	(void)domain;
+	efi_display_state*state=data;
+	efi_display_worker_stop(state);
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		while(efi_display_quiesce_device(device)==EBUSY)task_yield();
+	}
+	mutex_unlock(&state->devices_lock);
+}
+
+static void destroy_display(efi_domain*domain,void*data){
+	efi_display_state*state=data;
+	quiesce_display(domain,state);
+	while(state->devices){
+		container_val(device,list_first(state->devices),efi_display_device,node);
+		list_obj_strip(&state->devices,&device->node);
+		efi_display_destroy_device(state,device);
+	}
+	(void)efi_domain_free_owned(domain,state->stubs,1);
+	free(state);
+}
+
+static const efi_provider_ops display_provider={
+	.type=EFI_PROVIDER_DISPLAY,
+	.create=create_display,
+	.refresh=refresh_display,
+	.quiesce=quiesce_display,
+	.destroy=destroy_display,
+	.argument_count=argument_count,
+	.invoke=invoke_display,
+};
+
+REGISTER_EFI_PROVIDER(display_provider);
+
+static void display_changed(uint64_t generation){
+	(void)generation;
+	efi_provider_discovery_changed();
+}
+
+REGISTER_DISPLAY_OBSERVER(efi_display,display_changed);

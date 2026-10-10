@@ -5,5 +5,6 @@ include $(TOPDIR)/kernel/uefi/providers/block/Makefile
 include $(TOPDIR)/kernel/uefi/providers/filesystem/Makefile
 include $(TOPDIR)/kernel/uefi/providers/console/Makefile
 include $(TOPDIR)/kernel/uefi/providers/input/Makefile
+include $(TOPDIR)/kernel/uefi/providers/display/Makefile
 $(O)/kernel/uefi/providers/builtin.a: $(target-kernel-uefi-providers)
 target-kernel-uefi += $(O)/kernel/uefi/providers/builtin.a
