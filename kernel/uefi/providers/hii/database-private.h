@@ -36,6 +36,15 @@ typedef enum efi_hii_database_method{
 	EFI_HII_SET_IMAGE,
 	EFI_HII_DRAW_IMAGE,
 	EFI_HII_DRAW_IMAGE_ID,
+	EFI_HII_NEW_IMAGE_EX,
+	EFI_HII_GET_IMAGE_EX,
+	EFI_HII_SET_IMAGE_EX,
+	EFI_HII_DRAW_IMAGE_EX,
+	EFI_HII_DRAW_IMAGE_ID_EX,
+	EFI_HII_GET_IMAGE_INFO_EX,
+	EFI_HII_DECODER_GET_NAME,
+	EFI_HII_DECODER_GET_INFO,
+	EFI_HII_DECODER_DECODE,
 	EFI_HII_METHOD_COUNT,
 }efi_hii_database_method;
 
@@ -70,6 +79,9 @@ typedef struct efi_hii_database{
 	uintn_t interface;
 	uintn_t string_interface;
 	uintn_t image_interface;
+	uintn_t image_ex_interface;
+	uintn_t decoder_interface;
+	uintn_t decoder_names;
 	list*image_views;
 	size_t image_view_bytes;
 	uintn_t handle;

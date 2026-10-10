@@ -34,18 +34,16 @@ efi_status efi_hii_image_get_pixels(efi_hii_list*record,unsigned id,efi_image_in
 	return status;
 }
 
-static efi_status image_get(efi_hii_database*state,efi_hii_list*record,unsigned id,uintn_t output){
+efi_status efi_hii_image_snapshot_emit(efi_hii_database*state,uintn_t handle,unsigned id,const efi_image_input*image,uintn_t output){
 	if(!efi_hii_output(state,output,sizeof(efi_image_input)))return EFI_INVALID_PARAMETER;
-	efi_image_input image={0};
-	efi_status status=efi_hii_image_get_pixels(record,id,&image);
-	if(status!=EFI_SUCCESS)return status;
-	size_t bytes=(size_t)image.width*image.height*sizeof(*image.bitmap);
+	efi_status status=EFI_SUCCESS;
+	size_t bytes=(size_t)image->width*image->height*sizeof(*image->bitmap);
 	efi_hii_image_snapshot*found=NULL;
 	for(list*l=list_first(state->image_views);l;l=list_next(l)){
 		container_val(view,l,efi_hii_image_snapshot,node);
-		if(view->handle!=record->handle||view->id!=id||view->image.width!=image.width||view->image.height!=image.height||
-			view->image.flags!=image.flags)continue;
-		if(!memcmp(mm_pinned_data(view->region->memory),image.bitmap,bytes)){
+		if(view->handle!=handle||view->id!=id||view->image.width!=image->width||view->image.height!=image->height||
+			view->image.flags!=image->flags)continue;
+		if(!memcmp(mm_pinned_data(view->region->memory),image->bitmap,bytes)){
 			found=view;
 			break;
 		}
@@ -67,16 +65,24 @@ static efi_status image_get(efi_hii_database*state,efi_hii_list*record,unsigned 
 			free(found);
 			goto done;
 		}
-		memcpy(mm_pinned_data(found->region->memory),image.bitmap,bytes);
-		found->image=image;
+		memcpy(mm_pinned_data(found->region->memory),image->bitmap,bytes);
+		found->image=*image;
 		found->image.bitmap=(void*)mm_pinned_phys(found->region->memory);
-		found->handle=record->handle;
+		found->handle=handle;
 		found->id=id;
 		state->image_view_bytes+=allocation;
 		list_obj_add(&state->image_views,&found->node);
 	}
 	if(mm_copy_to_user(state->domain->mm,output,&found->image,sizeof(found->image)))status=EFI_INVALID_PARAMETER;
 done:
+	return status;
+}
+
+static efi_status image_get(efi_hii_database*state,efi_hii_list*record,unsigned id,uintn_t output){
+	if(!efi_hii_output(state,output,sizeof(efi_image_input)))return EFI_INVALID_PARAMETER;
+	efi_image_input image={0};
+	efi_status status=efi_hii_image_get_pixels(record,id,&image);
+	if(status==EFI_SUCCESS)status=efi_hii_image_snapshot_emit(state,record->handle,id,&image,output);
 	free(image.bitmap);
 	return status;
 }

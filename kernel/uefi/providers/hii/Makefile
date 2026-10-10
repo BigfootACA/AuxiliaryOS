@@ -12,5 +12,7 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/image-pixels.
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/image-build.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/image-services.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/image-draw.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/image-ex.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/decoder.c.o
 $(O)/kernel/uefi/providers/hii/builtin.a: $(target-kernel-uefi-providers-hii)
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/hii/builtin.a

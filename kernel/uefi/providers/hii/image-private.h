@@ -5,6 +5,9 @@
 
 #include"database-private.h"
 #include<efi/protocols/hii_image.h>
+#include<efi/protocols/hii_image_ex.h>
+#include<efi/protocols/hii_image_decoder.h>
+#include<image-decode.h>
 
 #define EFI_HII_IMAGE_PIXEL_LIMIT (4U*1024U*1024U)
 #define EFI_HII_IMAGE_METADATA_LIMIT (8U*1024U*1024U)
@@ -67,5 +70,11 @@ extern efi_status efi_hii_image_draw(
 	efi_provider_call*call,efi_hii_database*state,const efi_image_input*image,uint32_t flags,uintn_t output,uintn_t x,uintn_t y
 );
 extern efi_status efi_hii_image_replace(efi_hii_list*record,unsigned id,const efi_image_input*image,uint8_t**bytes,size_t*size,unsigned*new_id);
+extern efi_status efi_hii_image_snapshot_emit(efi_hii_database*state,uintn_t handle,unsigned id,const efi_image_input*image,uintn_t output);
+extern efi_status efi_hii_image_ex_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
+extern efi_status efi_hii_decoder_method(efi_hii_database*state,unsigned method,const uint64_t*args);
+extern efi_status efi_hii_decoder_external(
+	efi_provider_call*call,efi_hii_database*state,const efi_hii_image_view*view,uintn_t handle,unsigned id,unsigned method,const uint64_t*args
+);
 
 #endif

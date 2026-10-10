@@ -7,6 +7,8 @@
 static const efi_guid database_guid=EFI_HII_DATABASE_PROTOCOL_GUID;
 static const efi_guid string_guid=EFI_HII_STRING_PROTOCOL_GUID;
 static const efi_guid image_guid=EFI_HII_IMAGE_PROTOCOL_GUID;
+static const efi_guid image_ex_guid=EFI_HII_IMAGE_EX_PROTOCOL_GUID;
+static const efi_guid decoder_guid=EFI_HII_IMAGE_DECODER_PROTOCOL_GUID;
 static const efi_provider_continuation_ops operation_ops={
 	.resume=efi_hii_operation_advance,
 	.release=efi_hii_operation_release,
@@ -190,7 +192,15 @@ done:
 static efi_status begin_database(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)domain;
 	efi_hii_database*state=data;
-	if(method>=EFI_HII_NEW_IMAGE&&method<EFI_HII_METHOD_COUNT){
+	if(method>=EFI_HII_DECODER_GET_NAME&&method<EFI_HII_METHOD_COUNT){
+		if(args[0]!=state->decoder_interface)return EFI_INVALID_PARAMETER;
+		return efi_hii_decoder_method(state,method,args);
+	}
+	if(method>=EFI_HII_NEW_IMAGE_EX&&method<EFI_HII_DECODER_GET_NAME){
+		if(args[0]!=state->image_ex_interface)return EFI_INVALID_PARAMETER;
+		return efi_hii_image_ex_method(call,state,method,args);
+	}
+	if(method>=EFI_HII_NEW_IMAGE&&method<EFI_HII_NEW_IMAGE_EX){
 		if(args[0]!=state->image_interface)return EFI_INVALID_PARAMETER;
 		return efi_hii_image_method(call,state,method,args);
 	}
@@ -254,6 +264,12 @@ static unsigned argument_count(unsigned method){
 		case EFI_HII_NEW_IMAGE:case EFI_HII_GET_IMAGE:case EFI_HII_SET_IMAGE:return 4;
 		case EFI_HII_DRAW_IMAGE:return 6;
 		case EFI_HII_DRAW_IMAGE_ID:return 7;
+		case EFI_HII_NEW_IMAGE_EX:case EFI_HII_GET_IMAGE_EX:case EFI_HII_SET_IMAGE_EX:case EFI_HII_GET_IMAGE_INFO_EX:return 4;
+		case EFI_HII_DRAW_IMAGE_EX:return 6;
+		case EFI_HII_DRAW_IMAGE_ID_EX:return 7;
+		case EFI_HII_DECODER_GET_NAME:return 3;
+		case EFI_HII_DECODER_GET_INFO:return 4;
+		case EFI_HII_DECODER_DECODE:return 5;
 		default:return 0;
 	}
 }
@@ -276,6 +292,7 @@ static void destroy_database(efi_domain*domain,void*data){
 	free(state->current_layout);
 	if(state->handle)efi_protocol_remove_handle(domain,state->handle);
 	if(state->interface)(void)efi_domain_free_owned(domain,state->interface,1);
+	if(state->decoder_names)(void)efi_domain_free_owned(domain,state->decoder_names,1);
 	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	free(state);
 }
@@ -292,8 +309,17 @@ static int create_database(efi_domain*domain,void**out){
 	for(unsigned i=0;i<EFI_HII_METHOD_COUNT;i++)methods[i]=state->stubs+(uintn_t)i*EFI_PROVIDER_STUB_SIZE;
 	state->string_interface=state->interface+sizeof(efi_hii_database_protocol);
 	state->image_interface=state->string_interface+sizeof(efi_hii_string_protocol);
+	state->image_ex_interface=state->image_interface+sizeof(efi_hii_image_protocol);
+	state->decoder_interface=state->image_ex_interface+sizeof(efi_hii_image_ex_protocol);
+	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ,&state->decoder_names);
+	if(status!=EFI_SUCCESS)goto fail;
+	static const efi_guid names[]={EFI_HII_IMAGE_DECODER_NAME_PNG_GUID,EFI_HII_IMAGE_DECODER_NAME_JPEG_GUID};
+	memcpy((void*)mm_phys_to_virt(state->decoder_names),names,sizeof(names));
 	state->handle=state->interface;
-	efi_protocol_binding pairs[]={{database_guid,state->interface},{string_guid,state->string_interface},{image_guid,state->image_interface}};
+	efi_protocol_binding pairs[]={
+		{database_guid,state->interface},{string_guid,state->string_interface},{image_guid,state->image_interface},
+		{image_ex_guid,state->image_ex_interface},{decoder_guid,state->decoder_interface},
+	};
 	status=efi_protocol_install_many(domain,&state->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS)goto fail;
 	*out=state;
