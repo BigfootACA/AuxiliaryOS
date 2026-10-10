@@ -9,6 +9,7 @@
 #include<sys/types.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
+#include<kernel/tty/serial-config.h>
 
 #define TTY_STREAM_NAME_MAX 256
 #define TTY_RX_FIFO_MAX 65536U
@@ -56,11 +57,17 @@ extern void tty_endpoint_put(tty_endpoint*endpoint);
 extern int tty_endpoint_record_get(tty_endpoint*endpoint,tty_record*record);
 extern int tty_endpoint_write(tty_endpoint*endpoint,bool nonblock,const void*data,size_t bytes,size_t*written);
 extern int tty_endpoint_drain(tty_endpoint*endpoint);
+extern int tty_endpoint_get_configuration(tty_endpoint*endpoint,serial_configuration*configuration);
+extern int tty_endpoint_set_configuration(tty_endpoint*endpoint,const serial_configuration*requested,serial_configuration*actual);
+extern int tty_endpoint_get_control(tty_endpoint*endpoint,uint32_t*control);
+extern int tty_endpoint_set_control(tty_endpoint*endpoint,uint32_t control);
 /* Wake may run before successful subscribe returns; initialize context first. */
 extern int tty_rx_subscribe(tty_endpoint*endpoint,size_t capacity,tty_rx_wake wake,void*context,tty_rx_subscription**out);
 extern int tty_rx_read(tty_rx_subscription*subscription,void*data,size_t capacity,size_t*read);
 extern int tty_rx_reset(tty_rx_subscription*subscription);
 extern int tty_rx_status(tty_rx_subscription*subscription,tty_rx_state*state);
+/* Interruptible guarded wait; timeout is in milliseconds, and callers retain the subscription. */
+extern int tty_rx_wait(tty_rx_subscription*subscription,uint64_t timeout_ms);
 /*
  * Synchronously drains wake callbacks before freeing. The caller owns the
  * subscription and must stop its own concurrent readers before unsubscribe.

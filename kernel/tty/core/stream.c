@@ -19,6 +19,7 @@ struct tty_rx_subscription{
 	size_t count;
 	uint64_t dropped;
 	bool armed;
+	wait_queue ready;
 };
 
 int tty_backend_enter(tty_port*port,device**backend){
@@ -90,7 +91,10 @@ void tty_rx_publish_locked(tty_port*port,uint8_t byte){
 		}
 		subscription->fifo[(subscription->head+subscription->count)%subscription->capacity]=byte;
 		subscription->count++;
-		if(subscription->armed&&subscription->count==1&&subscription->wake)subscription->wake(subscription->context);
+		if(subscription->count==1){
+			wait_queue_wake_all(&subscription->ready);
+			if(subscription->armed&&subscription->wake)subscription->wake(subscription->context);
+		}
 	}
 }
 
@@ -98,6 +102,7 @@ void tty_rx_disconnect_locked(tty_port*port){
 	list*entry;
 	for(entry=list_first(port->subscribers);entry;entry=list_next(entry)){
 		tty_rx_subscription*subscription=container_of(entry,tty_rx_subscription,node);
+		wait_queue_wake_all(&subscription->ready);
 		if(subscription->armed&&subscription->wake)subscription->wake(subscription->context);
 	}
 }
@@ -122,6 +127,7 @@ int tty_rx_subscribe(tty_endpoint*endpoint,size_t capacity,tty_rx_wake wake,void
 		RET(EOVERFLOW);
 	}
 	subscription->capacity=capacity;
+	subscription->ready=(wait_queue)wait_queue_initiator("tty-raw-ready");
 	subscription->wake=wake;
 	subscription->context=context;
 	spinlock_lock(&port->lock);
@@ -200,6 +206,20 @@ int tty_rx_status(tty_rx_subscription*subscription,tty_rx_state*state){
 	state->disconnected=port->disconnected;
 	spinlock_unlock(&port->lock);
 	return 0;
+}
+
+int tty_rx_wait(tty_rx_subscription*subscription,uint64_t timeout_ms){
+	int r=0;
+	if(!subscription)return EINVAL;
+	tty_port*port=subscription->endpoint->port;
+	spinlock_lock(&port->lock);
+	if(port->disconnected)r=ENODEV;
+	else if(!subscription->count){
+		if(!timeout_ms)r=ETIMEDOUT;
+		else r=wait_queue_wait_guarded_timeout(&subscription->ready,&port->lock,timeout_ms);
+	}
+	spinlock_unlock(&port->lock);
+	return r;
 }
 
 void tty_rx_unsubscribe(tty_rx_subscription*subscription){
