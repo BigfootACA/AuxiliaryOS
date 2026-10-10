@@ -168,6 +168,8 @@ struct efi_domain{
 };
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
+/* Snapshots and releases only the matching AllocatePool result; never object-owned or another Runtime's backing. */
+extern efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size);
 extern void efi_variables_clear(efi_domain*domain);
 extern void efi_events_clear(efi_domain*domain);
 extern efi_status efi_event_create(efi_domain*domain,uint32_t type,efi_tpl tpl,uintn_t notify,uintn_t context,uintn_t*handle);

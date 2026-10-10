@@ -163,6 +163,28 @@ done:
 	return status;
 }
 
+efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size){
+	if(!domain||(!buffer&&size))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	efi_status status=EFI_INVALID_PARAMETER;
+	uintn_t base=mm_pinned_phys(domain->memory);
+	if(domain->state!=EFI_DOMAIN_LIVE){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	if(address<base||address%PAGE_SIZE)goto done;
+	size_t first=(address-base)/PAGE_SIZE;
+	if(first>=domain->pages)goto done;
+	efi_page_record*record=&domain->records[first];
+	if(record->source!=EFI_ALLOCATION_POOL||record->first!=first||!record->length||record->length>domain->pages-first)goto done;
+	if(size>record->length*PAGE_SIZE)goto done;
+	if(size&&mm_copy_from_user(domain->mm,buffer,address,size))goto done;
+	status=release_locked(domain,address,record->length,EFI_ALLOCATION_POOL);
+done:
+	mutex_unlock(&domain->lock);
+	return status;
+}
+
 efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
 	efi_status status=EFI_SUCCESS;
 	uintn_t base;
