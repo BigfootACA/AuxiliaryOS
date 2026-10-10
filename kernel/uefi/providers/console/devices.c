@@ -92,7 +92,7 @@ static efi_console_device*allocate_device(efi_console_state*state,const tty_reco
 	mutex_init(&device->text_lock,"efi-console-text");
 	mutex_init(&device->input_lock,"efi-console-input");
 	mutex_init(&device->serial_lock,"efi-console-serial");
-	mutex_init(&device->notify_lock,"efi-console-notify");
+	efi_key_notifications_init(&device->notifications,state->domain);
 	spinlock_init(&device->key_lock);
 	device->text_mode=(efi_simple_text_output_mode){
 		.max_mode=1,

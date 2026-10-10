@@ -5,6 +5,7 @@
 
 #include"../provider-private.h"
 #include"../../execution/execution-private.h"
+#include"../../domain/key-notification.h"
 #include"terminal-key.h"
 #include"console-method.h"
 #include<kernel/tty/tty-stream.h>
@@ -51,16 +52,6 @@ typedef struct efi_console_backing{
 	uint8_t path[512];
 }efi_console_backing;
 
-typedef struct efi_console_key_notification{
-	list node;
-	uintn_t handle;
-	uintn_t function;
-	uintn_t creator;
-	efi_image_record*image;
-	efi_key_data pattern;
-	bool registered;
-}efi_console_key_notification;
-
 struct efi_console_device{
 	list node;
 	efi_console_state*state;
@@ -81,7 +72,7 @@ struct efi_console_device{
 	mutex text_lock;
 	mutex input_lock;
 	mutex serial_lock;
-	mutex notify_lock;
+	efi_key_notifications notifications;
 	spinlock key_lock;
 	efi_simple_text_output_mode text_mode;
 	efi_serial_io_mode serial_mode;
@@ -91,8 +82,6 @@ struct efi_console_device{
 	unsigned key_count;
 	uint64_t rx_dropped;
 	uint64_t key_dropped;
-	list*key_notifications;
-	unsigned notification_count;
 	efi_key_toggle_state toggle_state;
 	uint32_t serial_control;
 	uint8_t*serial_loop;

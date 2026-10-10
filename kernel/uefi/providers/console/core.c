@@ -154,17 +154,7 @@ static void remove_image(efi_domain*domain,void*data,efi_image_record*image){
 	mutex_lock_uninterruptible(&state->devices_lock);
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
-		mutex_lock_uninterruptible(&device->notify_lock);
-		for(list*n=list_first(device->key_notifications);n;n=list_next(n)){
-			container_val(registration,n,efi_console_key_notification,node);
-			if(!registration->registered||registration->image!=image)continue;
-			registration->registered=false;
-			efi_notification_call_cancel(state->domain,registration->handle);
-			efi_image_unref(registration->image);
-			registration->image=NULL;
-			device->notification_count--;
-		}
-		mutex_unlock(&device->notify_lock);
+		efi_key_notifications_remove_image(&device->notifications,image);
 	}
 	mutex_unlock(&state->devices_lock);
 }
