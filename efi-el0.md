@@ -431,8 +431,9 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] HII 图像包的调色板、逐行填充、透明像素、duplicate/skip、区间/尺寸检查和有边界的压缩数据视图，通过四组 KVM。
 - [x] HII Image 五项方法、只读独立像素视图、真实包增改/导出、裁剪/透明/分配绘制及实际 GOP 十参数回调，PNG/JPEG 适配和故障回收通过四组 KVM。
 - [x] HII ImageEx 六项方法、无像素解码的几何查询、内置标准图像解码协议、半透明 PNG 合成及驻留 DXE 解码器选择/调用/卸载/故障回收，通过四组 KVM。
-- [x] HII Font/SimpleFont 包校验、稀疏字形索引、默认字格/多字形/重复/跳过、有符号偏移及宽字形覆盖转换，通过四组 KVM；尚未发布 Font 协议。
-- [ ] 完整 HII Font/ConfigRouting/FormBrowser 和 DXE 依赖分派。
+- [x] HII Font/SimpleFont 包校验、稀疏字形索引、默认字格/多字形/重复/跳过、有符号偏移及宽字形覆盖转换，通过四组 KVM。
+- [x] HII Font 四项方法、字体匹配/枚举、GetGlyph、文本与 StringId 绘制、行列信息、裁剪/换行和黑色透明 GOP 绘制，通过四组 KVM。
+- [ ] HII FontEx/外部字形生成器、完整 Unicode 布局与样式语义、ConfigRouting/FormBrowser 和 DXE 依赖分派。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -695,11 +696,12 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    镜像中的 HII 包列表检查外层 length、逐包边界及 END，并将真实镜像数据指针和 LoadedImage 一起原子发布。App 退出、失败加载、DXE 驻留/卸载和 Runtime 销毁沿用镜像生命周期，不另复制包列表或允许 FreePool/FreePages 释放镜像资源。
    使用 EDK2 GenFw 从 ELF .hii 生成真实只读 PE .rsrc 的 App/DXE 验证直接执行和 LoadImage；四组 KVM 中 PE 31、资源解析 19、HII 31、MM 338、用户空间 939 项零失败。此能力不包含 HII 数据库注册、包内字符串/字体/表单解释或 FormBrowser。
    HII Database 已作为独立域提供者实现十一项方法；按包类型/GUID 更新，删除前同步通知，导出回调更新后才复制最终数据。可恢复提供者调用桥在 guest 回调期间释放互斥锁，同时保持域与调用寿命；支持嵌套服务、自注销、镜像退出及故障回收。键盘布局包含边界检查、UINT16 长度、当前布局副本及变更事件；原生 EFI 和四组 KVM 中数据库 16 项零失败。输入布局消费及完整 DXE 分派仍待实现。
-   HII String 与 Database 共用私有包存储及调用锁，五项方法已发布；解析 UCS2/SCSU、single/multi/font、duplicate/skip 和扩展块，修改后重新序列化并保留未识别扩展。按语言保留字符串 ID，支持字体信息查询/Pool 释放、数据库内字体匹配以及新语言 NEW_PACK 回调中的嵌套修改。元数据、实际压缩解码容量和索引扩展均受独立配额约束，扩展块以顺序游标导出。恶意包/配额/域隔离 21 项零失败；Font 渲染、ConfigRouting、FormBrowser 和完整 DXE 分派仍待实现。
+   HII String 与 Database 共用私有包存储及调用锁，五项方法已发布；解析 UCS2/SCSU、single/multi/font、duplicate/skip 和扩展块，修改后重新序列化并保留未识别扩展。按语言保留字符串 ID，支持字体信息查询/Pool 释放、数据库内字体匹配以及新语言 NEW_PACK 回调中的嵌套修改。元数据、实际压缩解码容量和索引扩展均受独立配额约束，扩展块以顺序游标导出。恶意包/配额/域隔离 21 项零失败；ConfigRouting、FormBrowser 和完整 DXE 分派仍待实现。
    已补上 UEFI SCSU 的 DEL 控制码扩展与保留字符检查；定义的 font/size/style 控制码转换为规范 UCS2 形式，原生导出/重新注册保持其内容。字符串回归增至 34 项零失败。HII 图像包已有私有元数据视图和 1/4/8 位调色板、24 位 BGR 像素转换，验证调色板索引/区间、逐行填充、透明索引、重复/跳过 ID、扩展块及压缩数据长度；四组 KVM 中图像包 33 项零失败。
    HII Image 五项方法与 Database/String 原子发布，New/Set 修改真实包，Get 返回只读、独立限额且保留旧内容的 guest 像素视图。绘制支持裁剪、分配、透明读回合成和实际可 patch GOP 方法；通用 guest 回调支持对齐栈上的第九至十六个标量参数。独立 libs/image 复用 LodePNG/TJpgDec 实现 PNG/基线 JPEG，校验尺寸、压缩输入和 JPEG 固定段边界。四组 KVM 中 Image 29 项零失败，覆盖原生 ABI、PNG/JPEG、GOP hook/嵌套调用、导出重新注册、只读写入与回调故障后完整域回收。
-   HII ImageEx 与 Decoder 标准协议已原子发布，分别提供六项和三项方法。几何查询独立读取图像头而不生成像素；内置 Decoder 返回受保护的名称数组、可 FreePool 的格式信息及位图，支持半透明 PNG 与现有缓冲区合成。ImageEx 按协议注册顺序选择首个声明支持格式的驻留 DXE，复制压缩数据、保留镜像寿命、验证返回 Pool 来源与尺寸，并在返回后释放外部数据；首个解码器失败不自动尝试后一个，协议重装/删除拒绝旧结果。解码到 GOP 绘制的续执行交接保持同一提供者调用寿命。四组 KVM 中 ImageEx 27 项零失败，覆盖实际 DXE 回调、卸载保护、非法返回、协议自删除、驱动卸载、GOP 绘制及回调故障完整域回收。内置 JPEG 仍仅解码基线格式，更复杂编码由外部协议提供；Font/ConfigRouting/FormBrowser 和完整 DXE 分派仍待实现。
-   HII Font/SimpleFont 包已通过共同解析层校验，建立仅按实际字形分配的稀疏索引，保留默认字格变更、多字形、duplicate/skip、扩展块、有符号偏移和步进。普通字形按逐行位图生成覆盖值，简单宽字形正确读取两列独立的十九行数据；简单字体索引用无额外分配的堆排序规范化，元数据和像素扩展分别设限。数据库导入和字符串字体注册共用该层；四组 KVM 中字体包 36 项零失败，覆盖实际 EFI 导入/更新失败保护/字体注册/导出重新注册和资源回收。四项 Font 方法、完整文本布局与 FontEx 字形生成仍待实现，Font 协议暂不发布。
+   HII ImageEx 与 Decoder 标准协议已原子发布，分别提供六项和三项方法。几何查询独立读取图像头而不生成像素；内置 Decoder 返回受保护的名称数组、可 FreePool 的格式信息及位图，支持半透明 PNG 与现有缓冲区合成。ImageEx 按协议注册顺序选择首个声明支持格式的驻留 DXE，复制压缩数据、保留镜像寿命、验证返回 Pool 来源与尺寸，并在返回后释放外部数据；首个解码器失败不自动尝试后一个，协议重装/删除拒绝旧结果。解码到 GOP 绘制的续执行交接保持同一提供者调用寿命。四组 KVM 中 ImageEx 27 项零失败，覆盖实际 DXE 回调、卸载保护、非法返回、协议自删除、驱动卸载、GOP 绘制及回调故障完整域回收。内置 JPEG 仍仅解码基线格式，更复杂编码由外部协议提供；ConfigRouting/FormBrowser 和完整 DXE 分派仍待实现。
+   HII Font/SimpleFont 包已通过共同解析层校验，建立仅按实际字形分配的稀疏索引，保留默认字格变更、多字形、duplicate/skip、扩展块、有符号偏移和步进。普通字形按逐行位图生成覆盖值，简单宽字形正确读取两列独立的十九行数据；简单字体索引用无额外分配的堆排序规范化，元数据和像素扩展分别设限。数据库导入和字符串字体注册共用该层；四组 KVM 中字体包 36 项零失败，覆盖实际 EFI 导入/更新失败保护/字体注册/导出重新注册和资源回收。
+   HII Font 四项方法已原子发布。字体目录受配额限制，枚举游标按域保留源身份，未请求句柄的查询不分配游标；GetGlyph 返回可 FreePool 的字形及位图，系统字库复用 thin-ascii，缺字用替换字形并返回警告。文本绘制支持字体选择/缩放/样式、默认或导入字形、有符号度量、显式断行/换行、裁剪及整字/整行裁剪，输出按输入字符索引排列的列信息和行信息；StringId 绘制使用真实字符串包和十二参数 ABI。独立覆盖掩码支持黑色透明前景，整字/整行裁剪保留目标像素；GOP 续执行负责成功后发布行列信息，回调释放输出内存时返回错误并回收暂存 Pool。四组 KVM 中 Font 24 项零失败，覆盖方法、精确像素、枚举无隐藏分配、行列/栈 ABI、样式控制、GOP 及故障完整回收。FontEx、外部字形生成器、完整 Unicode 布局和样式精度仍需后续验收。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。
