@@ -86,5 +86,13 @@ struct efi_graphics_output_protocol{
 	efi_graphics_output_protocol_blt         blt;
 	efi_graphics_output_protocol_mode        *mode;
 };
+static_assert(sizeof(efi_pixel_bitmask)==16,"GOP pixel mask ABI");
+static_assert(sizeof(efi_graphics_output_mode_information)==36,"GOP mode information ABI");
+static_assert(sizeof(efi_graphics_output_blt_pixel)==4,"GOP Blt pixel ABI");
+#if __SIZEOF_POINTER__ == 8
+static_assert(sizeof(efi_graphics_output_protocol_mode)==40,"GOP mode ABI");
+static_assert(offsetof(efi_graphics_output_protocol_mode,fb_base)==24,"GOP framebuffer base offset");
+static_assert(sizeof(efi_graphics_output_protocol)==32,"GOP protocol ABI");
+#endif
 extern const efi_guid gEfiGraphicsOutputProtocolGuid;
 #endif //EFI_WRAPPER_GRAPHICS_OUTPUT_H
