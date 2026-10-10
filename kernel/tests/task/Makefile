@@ -2,6 +2,7 @@ include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/efi-input-selftest/Makefile
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o

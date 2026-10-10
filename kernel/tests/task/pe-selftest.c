@@ -62,7 +62,7 @@ static void fixture_init(uint8_t*data){
 	opt->file_align=0x200;
 	opt->subsystem=SUBSYS_EFI_APP;
 	opt->data_dir_size=16;
-	opt->data_dir[5]=(pe_data_dir){0x2100,12};
+	opt->data_dir[PE_DIRECTORY_BASE_RELOCATION]=(pe_data_dir){0x2100,12};
 	section[0]=(pe_section_header){
 		.name=".text",
 		.misc.virtual_size=0x200,
@@ -121,8 +121,14 @@ static void parser_tests(uint8_t*data){
 	fixture_sections(data)[1].raw_data_ptr=0x600;
 	check(pe_image_parse(&reader,&image)==ENOEXEC,"reject truncated section data");
 	fixture_init(data);
-	fixture_optional(data)->data_dir[1]=(pe_data_dir){0x2000,16};
+	fixture_optional(data)->data_dir[PE_DIRECTORY_IMPORT]=(pe_data_dir){0x2000,16};
 	check(pe_image_parse(&reader,&image)==ENOTSUP,"do not silently ignore Windows imports");
+	fixture_init(data);
+	fixture_optional(data)->data_dir[PE_DIRECTORY_RESOURCE]=(pe_data_dir){0x2000,0};
+	check(pe_image_parse(&reader,&image)==ENOEXEC,"resource directory address and length must both be present");
+	fixture_init(data);
+	fixture_optional(data)->data_dir[PE_DIRECTORY_RESOURCE]=(pe_data_dir){IMAGE_SIZE-4,16};
+	check(pe_image_parse(&reader,&image)==ENOEXEC,"resource data directory is bounded by image size");
 	for(unsigned subsystem=PE_SUBSYS_EFI_BS_DXE;subsystem<=PE_SUBSYS_EFI_RT_DXE;subsystem++){
 		fixture_init(data);
 		fixture_optional(data)->subsystem=subsystem;
