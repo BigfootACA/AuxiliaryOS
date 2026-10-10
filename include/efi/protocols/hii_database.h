@@ -8,6 +8,7 @@
 #include"../efi_status.h"
 #include"../efi_hii.h"
 #define EFI_HII_DATABASE_PROTOCOL_GUID {0xef9fc172,0xa1b2,0x4693,{0xb3,0x27,0x6d,0x32,0xfc,0x41,0x60,0x42}}
+#define EFI_HII_SET_KEYBOARD_LAYOUT_EVENT_GUID {0x14982a4f,0xb0ed,0x45b8,{0xa8,0x11,0x5a,0x7a,0x9b,0xc2,0x32,0xdf}}
 typedef struct efi_hii_database_protocol efi_hii_database_protocol;
 typedef uintn_t efi_hii_database_notify_type;
 #define EFI_HII_DATABASE_NOTIFY_NEW_PACK    0x00000001
@@ -94,6 +95,7 @@ struct efi_hii_database_protocol{
 	efi_hii_set_keyboard_layout         set_keyboard_layout;
 	efi_hii_database_get_pack_handle    get_package_list_handle;
 };
+static_assert(sizeof(efi_hii_database_protocol)==11*sizeof(void*),"HII Database method ABI mismatch");
 extern efi_status efi_new_hii_database(efi_handle*handle);
 extern const efi_guid gEfiHiiDatabaseProtocolGuid;
 #endif //EFI_WRAPPER_HII_DATABASE_H
