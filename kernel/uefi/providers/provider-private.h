@@ -28,6 +28,12 @@ typedef enum efi_provider_device_kind{
 	EFI_PROVIDER_DEVICE_BLOCK,
 }efi_provider_device_kind;
 
+typedef enum efi_provider_argument_abi{
+	EFI_PROVIDER_REGISTER_ARGUMENTS=8,
+	EFI_PROVIDER_ARGUMENTS_MAX=16,
+	EFI_PROVIDER_STACK_ALIGNMENT=16,
+}efi_provider_argument_abi;
+
 struct file;
 struct efi_image_record;
 
@@ -39,6 +45,8 @@ typedef struct efi_provider_ops{
 	void(*destroy)(efi_domain*domain,void*state);
 	void(*quiesce)(efi_domain*domain,void*state);
 	void(*image_remove)(efi_domain*domain,void*state,struct efi_image_record*image);
+	/* Fixed scalar ARM64 method arity, including This; zero means unsupported. */
+	unsigned(*argument_count)(unsigned method);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
@@ -57,6 +65,12 @@ extern void efi_providers_clear(efi_domain*domain);
 extern void efi_providers_quiesce(efi_domain*domain);
 extern void efi_providers_image_remove(efi_domain*domain,struct efi_image_record*image);
 extern efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args);
+extern efi_status efi_provider_capture_arguments(
+	mm_struct*mm,unsigned count,const uint64_t*registers,uintn_t stack,uint64_t*arguments
+);
+extern efi_status efi_provider_invoke_guest(
+	efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*registers,uintn_t stack
+);
 extern efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address);
 extern void*efi_provider_state(efi_domain*domain,efi_provider_type type);
 extern efi_status efi_provider_image_source(

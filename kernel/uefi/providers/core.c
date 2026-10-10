@@ -257,6 +257,24 @@ efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,c
 	return status;
 }
 
+efi_status efi_provider_invoke_guest(
+	efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*registers,uintn_t stack
+){
+	if(!domain||!registers||type>=EFI_PROVIDER_COUNT||method>UINT_MAX)return EFI_UNSUPPORTED;
+	efi_provider_instance*instance=provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_INVOKE);
+	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
+	unsigned count=0;
+	if(instance->ops->argument_count)count=instance->ops->argument_count((unsigned)method);
+	efi_status status=EFI_UNSUPPORTED;
+	uint64_t arguments[EFI_PROVIDER_ARGUMENTS_MAX];
+	if(count&&count<=EFI_PROVIDER_ARGUMENTS_MAX){
+		status=efi_provider_capture_arguments(domain->mm,count,registers,stack,arguments);
+		if(status==EFI_SUCCESS)status=instance->ops->invoke(domain,instance->state,(unsigned)method,arguments);
+	}
+	provider_call_put(domain,instance);
+	return status;
+}
+
 void efi_providers_image_remove(efi_domain*domain,efi_image_record*image){
 	if(!domain||!image||!efi_event_live(domain))return;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
