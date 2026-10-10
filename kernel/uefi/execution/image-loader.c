@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include<efi/protocols/hii_package_list.h>
 
 int efi_image_file_read(void*context,uint64_t offset,void*buffer,size_t size){
 	if(offset>INT64_MAX)return ENOEXEC;
@@ -33,6 +34,7 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 	record->base=round_up(record->allocation,MAX(pe->alignment,PAGE_SIZE));
 	record->entry=record->base+pe->entry;
 	if((r=pe_image_load(reader,pe,(void*)mm_phys_to_virt(record->base),pe->size,record->base)))return r;
+	if((r=efi_image_hii_prepare(record,pe)))return r;
 	for(size_t page=0;page<record->pages;page++){
 		uintn_t address=record->allocation+page*PAGE_SIZE;
 		uint32_t prot=VM_READ;
@@ -90,7 +92,10 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 		{gEfiLoadedImageProtocolGuid,record->metadata},
 		{gEfiLoadedImageDevicePathProtocolGuid,path_size?record->details:0},
 		{gEfiDevicePathProtocolGuid,record->details},
+		{gEfiHiiPackageListProtocolGuid,record->hii_resource},
 	};
+	size_t count=path_size?3:2;
+	if(record->hii_resource)pairs[count++]=(efi_protocol_binding){gEfiHiiPackageListProtocolGuid,record->hii_resource};
 	uintn_t handle=record->metadata;
 	int r=0;
 	mutex_lock_uninterruptible(&domain->lock);
@@ -105,7 +110,7 @@ int efi_image_publish(efi_image_record*record,const void*path,size_t path_size,c
 	mutex_unlock(&domain->lock);
 	if(r)return r;
 	/* Publish lookup ownership before protocol notifications become visible. */
-	efi_status status=efi_protocol_install_many(domain,&handle,pairs,path_size?3:2,false,false,NULL,NULL);
+	efi_status status=efi_protocol_install_many(domain,&handle,pairs,count,false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS){
 		efi_image_detach(record);
 		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EINVAL;

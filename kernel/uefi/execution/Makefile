@@ -1,5 +1,6 @@
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-loader.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/hii-resource.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-lifecycle.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-connections.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-source.c.o

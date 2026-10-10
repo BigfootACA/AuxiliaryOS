@@ -151,6 +151,8 @@ extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_
 extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
+extern int efi_image_hii_prepare(efi_image_record*record,const pe_image*image);
+extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*size);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
 extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context);

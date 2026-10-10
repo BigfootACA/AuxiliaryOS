@@ -36,6 +36,8 @@ typedef struct efi_image_record{
 	uintn_t stack;
 	uintn_t metadata;
 	uintn_t details;
+	uintn_t hii_resource;
+	size_t hii_size;
 	size_t detail_pages;
 	bool registered;
 }efi_image_record;
