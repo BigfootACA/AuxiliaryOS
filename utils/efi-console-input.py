@@ -3,10 +3,12 @@
 """Inject real UART bytes at native EFI console and SerialIo checkpoints."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import socket
 import sys
 import time
+from efi_input_qmp import EfiInputQmp
 
 
 def run():
@@ -14,6 +16,7 @@ def run():
     parser.add_argument("--socket", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--pid", type=int, required=True)
+    parser.add_argument("--qmp", required=True)
     args = parser.parse_args()
     checkpoints = (
         (b"EFI console input ready", b"a"),
@@ -25,12 +28,22 @@ def run():
         (b"EFI serial partial ready", b"xy"),
         (b"EFI serial reset ready", b"z"),
         (b"EFI serial service probe passed", b""),
+        (b"EFI keyboard input ready", None),
+        (b"EFI keyboard notify ready", None),
+        (b"EFI keyboard modifier input ready", None),
+        (b"EFI relative input ready", None),
+        (b"EFI absolute input ready", None),
+        (b"EFI standard keyboard input ready", None),
+        (b"EFI physical input service probe passed", b""),
     )
     deadline = time.monotonic() + 170
     connection = None
     log = None
     accumulated = b""
     checkpoint = 0
+    qmp = EfiInputQmp(args.qmp)
+    commands = ThreadPoolExecutor(max_workers=1)
+    pending_input = None
     try:
         while time.monotonic() < deadline:
             if connection is None:
@@ -58,15 +71,24 @@ def run():
             if log is not None:
                 accumulated += log.read(65536)
             failed = b"EFI console service probe failed" in accumulated or b"EFI serial probe failed" in accumulated
+            failed |= b"EFI physical input probe failed" in accumulated
             if failed or b"PANIC:" in accumulated:
                 raise RuntimeError("the VM reported a console failure or kernel panic")
             while checkpoint < len(checkpoints) and checkpoints[checkpoint][0] in accumulated:
                 gate, payload = checkpoints[checkpoint]
-                if payload:
+                if payload is None:
+                    if pending_input is None:
+                        pending_input = commands.submit(qmp.inject, gate)
+                    if not pending_input.done():
+                        break
+                    pending_input.result()
+                    pending_input = None
+                elif payload:
                     if connection is None:
                         break
                     connection.sendall(payload)
-                print(f"PASS: {gate.decode()} ({len(payload)} UART bytes)", flush=True)
+                source = "acknowledged QMP input" if payload is None else f"{len(payload)} UART bytes"
+                print(f"PASS: {gate.decode()} ({source})", flush=True)
                 checkpoint += 1
             if checkpoint == len(checkpoints):
                 if accumulated.count(b"EFI serial raw output\r\n") != 1:
@@ -85,6 +107,8 @@ def run():
             time.sleep(0.01)
         raise RuntimeError(f"timed out waiting for {checkpoints[checkpoint][0].decode()}")
     finally:
+        commands.shutdown(wait=True, cancel_futures=True)
+        qmp.close()
         if connection is not None:
             connection.close()
         if log is not None:

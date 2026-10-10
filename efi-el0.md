@@ -419,6 +419,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 控制器事务支持同线程重入、竞争线程等待和等待环检测；holder/peer 多任务及完整 Runtime 页回收通过 KVM 1/4 核和 AAVMF。
 - [x] 无活动 EFI App 时的驻留定时/通知派发、独立栈及 foreground 交接；销毁等待线程、完整页回收和后台故障重建通过 KVM 1/4 核及 AAVMF。
 - [x] PL011 SerialIo 的真实属性/控制、七参数 ABI、原始收发、超时/部分计数、Reset、软件回环、公开 Mode 修改及 Runtime 隔离，通过完整 KVM 矩阵。
+- [x] 通用独立 input 流及物理 SimpleTextIn/InEx、SimplePointer、AbsolutePointer；默认 US 键盘、通知、修饰键、触摸/多点指针、Reset 隔离、热插拔与真实 QMP 输入，通过完整 KVM 矩阵。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -651,7 +652,14 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    物理 TTY Handle 同时提供文本/SerialIo 协议和 UART DevicePath；独立原始订阅、私有软件回环及超时不依赖可修改的公开 Mode。
    完整 KVM 1/4 核、ELF 用户空间及 AAVMF 矩阵验证真实 PL011 收发、二进制字节/CRLF、部分超时、Reset、回环及跨域隔离：SerialIo 31、TTY 84 项均零失败。
    NS16550 配置/控制后端及私有头文件通过单独编译，尚未验证真实 NS16550 硬件；PL011 硬件回环目前只验证控制位设置/回读/恢复。
-   其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、普通 input 设备的键盘/指针协议、GOP/EDID 仍待实现，不发布未完成的整组协议。
+   普通 input 设备通过通用独立输入流发布物理 SimpleTextIn/InEx、SimplePointer、AbsolutePointer，不消耗 evdev 或 Linux 读取游标。
+   输入流在设备事件事务内发布并以 SYN_REPORT 为边界；独立快照/游标、溢出重同步、独占 grab 和拔出后元数据寿命均已验证。
+   每 Runtime 保留独立按键/指针队列、私有 Mode、等待事件和镜像寿命通知；物理键盘同时进入标准输入，公开 Mode 修改不改变内核状态。
+   默认 US 键盘支持修饰键、锁定键、重复、功能键、Basic Ctrl 转换及真实 LED 输出；指针保留点击/释放帧、触摸板相对派生、压力和多点主触点身份。
+   AbsolutePointer Mode/State 按 EDK2 的自然对齐修正为 56/32 字节；声明 BTN_TOUCH 的 tablet 也可通过真实 BTN_LEFT 报告点击。
+   完整 KVM 1/4 核、ELF 用户空间及 AAVMF 矩阵通过：EFI input 199、独立输入流 97、evdev 74、MM 338、用户空间 924 项均零失败。
+   全部四组使用真实 VirtIO 键盘/鼠标/tablet QMP 注入，验证按键通知、修饰键、相对移动/滚轮、绝对坐标/点击释放及标准输入。
+   其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、完整 HII/Unicode 键盘布局、物理总线路径、GOP/EDID 仍待实现，不发布未完成的整组协议。
    原始写入保护目前以整盘为范围；更细的挂载区间保护和完整物理总线路径仍待实现。
    完整 Unicode Collation、扩展 MBR/El Torito 分区格式、完整设备驱动 Stop/移除生命周期仍待实现。
    设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用并恢复已经断开的驱动。
