@@ -267,7 +267,7 @@ static efi_status string_change(efi_provider_call*call,efi_hii_database*state,ef
 			goto done;
 		}
 	}
-	status=efi_hii_publish_strings(call,state,record,&bytes,size,new_package,new_size);
+	status=efi_hii_publish_packages(call,state,record,&bytes,size,new_package,new_size,EFI_HII_NEW_STRING);
 done:
 	free(language);
 	free(text);

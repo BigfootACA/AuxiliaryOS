@@ -2,23 +2,27 @@
 
 #include"database-private.h"
 #include"string-private.h"
+#include"image-private.h"
 
 static const efi_guid database_guid=EFI_HII_DATABASE_PROTOCOL_GUID;
 static const efi_guid string_guid=EFI_HII_STRING_PROTOCOL_GUID;
+static const efi_guid image_guid=EFI_HII_IMAGE_PROTOCOL_GUID;
 static const efi_provider_continuation_ops operation_ops={
 	.resume=efi_hii_operation_advance,
 	.release=efi_hii_operation_release,
 };
 
-efi_status efi_hii_publish_strings(
-	efi_provider_call*call,efi_hii_database*state,efi_hii_list*record,uint8_t**bytes,size_t size,const uint8_t*new_package,size_t new_size
+efi_status efi_hii_publish_packages(
+	efi_provider_call*call,efi_hii_database*state,efi_hii_list*record,uint8_t**bytes,size_t size,
+	const uint8_t*new_package,size_t new_size,efi_hii_database_method method
 ){
+	if(record->mutation)return EFI_ACCESS_DENIED;
 	if(state->bytes-record->size+size>EFI_HII_DATABASE_BYTES_LIMIT)return EFI_OUT_OF_RESOURCES;
 	efi_hii_operation*operation=NULL;
 	if(new_package){
 		operation=zalloc(sizeof(*operation));
 		if(!operation)return EFI_OUT_OF_RESOURCES;
-		operation->method=EFI_HII_NEW_STRING;
+		operation->method=method;
 		operation->record=record;
 		operation->tail=&operation->events;
 		operation->notify_limit=state->sequence;
@@ -186,7 +190,11 @@ done:
 static efi_status begin_database(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)domain;
 	efi_hii_database*state=data;
-	if(method>=EFI_HII_DATABASE_METHOD_COUNT&&method<EFI_HII_METHOD_COUNT){
+	if(method>=EFI_HII_NEW_IMAGE&&method<EFI_HII_METHOD_COUNT){
+		if(args[0]!=state->image_interface)return EFI_INVALID_PARAMETER;
+		return efi_hii_image_method(call,state,method,args);
+	}
+	if(method>=EFI_HII_DATABASE_METHOD_COUNT&&method<EFI_HII_NEW_IMAGE){
 		if(args[0]!=state->string_interface)return EFI_INVALID_PARAMETER;
 		return efi_hii_string_method(call,state,method,args);
 	}
@@ -243,12 +251,16 @@ static unsigned argument_count(unsigned method){
 		case EFI_HII_SET_STRING:return 6;
 		case EFI_HII_GET_LANGUAGES:return 4;
 		case EFI_HII_GET_SECONDARY_LANGUAGES:return 5;
+		case EFI_HII_NEW_IMAGE:case EFI_HII_GET_IMAGE:case EFI_HII_SET_IMAGE:return 4;
+		case EFI_HII_DRAW_IMAGE:return 6;
+		case EFI_HII_DRAW_IMAGE_ID:return 7;
 		default:return 0;
 	}
 }
 
 static void destroy_database(efi_domain*domain,void*data){
 	efi_hii_database*state=data;
+	efi_hii_image_views_clear(domain,state);
 	while(state->lists){
 		container_val(record,list_first(state->lists),efi_hii_list,node);
 		list_obj_strip(&state->lists,&record->node);
@@ -279,8 +291,9 @@ static int create_database(efi_domain*domain,void**out){
 	uintn_t*methods=(void*)mm_phys_to_virt(state->interface);
 	for(unsigned i=0;i<EFI_HII_METHOD_COUNT;i++)methods[i]=state->stubs+(uintn_t)i*EFI_PROVIDER_STUB_SIZE;
 	state->string_interface=state->interface+sizeof(efi_hii_database_protocol);
+	state->image_interface=state->string_interface+sizeof(efi_hii_string_protocol);
 	state->handle=state->interface;
-	efi_protocol_binding pairs[]={{database_guid,state->interface},{string_guid,state->string_interface}};
+	efi_protocol_binding pairs[]={{database_guid,state->interface},{string_guid,state->string_interface},{image_guid,state->image_interface}};
 	status=efi_protocol_install_many(domain,&state->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS)goto fail;
 	*out=state;
@@ -299,6 +312,7 @@ static const efi_provider_ops database_provider={
 	.type=EFI_PROVIDER_HII_DATABASE,
 	.create=create_database,
 	.destroy=destroy_database,
+	.quiesce=efi_hii_image_views_clear,
 	.image_remove=image_remove,
 	.argument_count=argument_count,
 	.begin=begin_database,

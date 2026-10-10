@@ -72,6 +72,7 @@ struct efi_hii_image_protocol{
 	efi_hii_draw_image    draw_image;
 	efi_hii_draw_image_id draw_image_id;
 };
+static_assert(sizeof(efi_hii_image_protocol)==5*sizeof(void*),"HII Image method ABI mismatch");
 extern const efi_guid gEfiHiiImageProtocolGuid;
 
 extern efi_status efi_new_hii_image(efi_handle*handle);
