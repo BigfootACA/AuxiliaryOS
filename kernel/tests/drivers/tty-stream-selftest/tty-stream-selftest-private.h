@@ -78,5 +78,6 @@ extern bool tty_test_expect_line(file*fo,const void*data,size_t length);
 extern int tty_test_get_termios(tty_test_fixture*fixture,struct termios*termios);
 extern void tty_test_wake_callback(void*context);
 extern int tty_test_remove(tty_test_fixture*fixture);
+extern void tty_test_wait_queue(tty_test_fixture*fixture);
 
 #endif

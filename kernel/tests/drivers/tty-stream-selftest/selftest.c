@@ -232,6 +232,7 @@ static void removal(tty_test_fixture*fixture){
 		tty_rx_status(fixture->subscriptions[0],&state)==0&&state.disconnected&&tty_rx_read(fixture->subscriptions[0],&byte,1,&count)==ENODEV,
 		"detached raw subscriptions retain safe metadata after hardware allocation is freed"
 	);
+	tty_test_check(tty_rx_wait(fixture->subscriptions[0],1000)==ENODEV,"raw wait returns disconnection without dereferencing removed backing");
 	stale=tty_endpoint_get_for_file(fixture->files[0]);
 	tty_test_check(stale==NULL,"an old detached file cannot fabricate a newly published logical endpoint");
 	if(stale)tty_endpoint_put(stale);
@@ -251,6 +252,7 @@ static int tty_stream_selftest(void){
 		old_backend=fixture->backend_id;
 		raw_and_canonical(fixture);
 		if(fixture->subscriptions[0]&&fixture->subscriptions[1]){
+			tty_test_wait_queue(fixture);
 			overflow_and_output(fixture);
 			removal(fixture);
 		}
