@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
+include $(TOPDIR)/kernel/tests/task/efi-input-selftest/Makefile
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
@@ -28,6 +29,8 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-lifecycle-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-console-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-serial-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-input-selftest.c.o
+target-kernel-tests-task += $(target-kernel-tests-task-efi-input-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-selftest.c.o
