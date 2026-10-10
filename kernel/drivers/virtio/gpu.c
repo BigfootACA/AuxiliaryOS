@@ -37,6 +37,7 @@
 #include<kernel/virtio_gpu.h>
 #include<platform.h>
 #include"virtio-internal.h"
+#include"../interaction/display/edid/virtio.h"
 
 #define VGPU_CONTROL_QUEUE 0
 #define VGPU_CURSOR_QUEUE  1
@@ -75,7 +76,8 @@ static uint64_t vgpu_le64(uint64_t value){return virtio_cpu_to_le64(value);}
 static int vgpu_response_error(uint32_t type){
 	switch(type){
 		case VIRTIO_GPU_RESP_OK_NODATA:
-		case VIRTIO_GPU_RESP_OK_DISPLAY_INFO:return 0;
+		case VIRTIO_GPU_RESP_OK_DISPLAY_INFO:
+		case VIRTIO_GPU_RESP_OK_EDID:return 0;
 		case VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY:return ENOMEM;
 		case VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID:return ENXIO;
 		case VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID:return ENOENT;
@@ -125,10 +127,13 @@ static int vgpu_command(
 		if(unlikely(r!=0))goto done;
 		cookie=virtio_queue_get_buf(gpu->controlq,&used);
 	}else while(!(cookie=virtio_queue_get_buf(gpu->controlq,&used)))cpu_relax();
-	if(unlikely(cookie!=command||used<response_size)){r=EIO;goto done;}
+	if(unlikely(cookie!=command||used<sizeof(virtio_gpu_ctrl_hdr))){
+		r=EIO;
+		goto done;
+	}
 	type=virtio_le32_to_cpu(((virtio_gpu_ctrl_hdr*)response)->type);
 	r=vgpu_response_error(type);
-	if(!r&&unlikely(type!=expected))r=EPROTO;
+	if(!r&&unlikely(type!=expected||used<response_size))r=EPROTO;
 	done:
 	mutex_unlock(&gpu->command_lock);
 	return r;
@@ -144,6 +149,19 @@ static int vgpu_get_display_info(
 		gpu,&command,sizeof(command),NULL,0,response,sizeof(*response),
 		VIRTIO_GPU_RESP_OK_DISPLAY_INFO
 	);
+}
+
+static int vgpu_read_edid(virtio_gpu_output*output){
+	virtio_gpu_device*gpu=output->gpu;
+	if(!(gpu->vdev->features&BIT(VIRTIO_GPU_F_EDID)))return ENOTSUP;
+	virtio_gpu_cmd_get_edid command={
+		.hdr.type=virtio_cpu_to_le32(VIRTIO_GPU_CMD_GET_EDID),
+		.scanout=virtio_cpu_to_le32(output->scanout_id),
+	};
+	virtio_gpu_resp_edid response;
+	int r=vgpu_command(gpu,&command,sizeof(command),NULL,0,&response,sizeof(response),VIRTIO_GPU_RESP_OK_EDID);
+	if(r)return r;
+	return vgpu_update_edid(output->display.endpoint,response.edid,virtio_le32_to_cpu(response.size));
 }
 
 static virtio_gpu_rect vgpu_rect(
@@ -307,6 +325,8 @@ static int vgpu_display_probe(device*dev){
 	   &output->display,dev,output->buffer,output->buffer_size,
 	   &output->mode,1,0
 	))!=0)goto fail_scanout;
+	r=vgpu_read_edid(output);
+	if(r&&r!=ENOTSUP)dev_warn(dev,"VirtIO GPU scanout %u EDID unavailable: %s",output->scanout_id,strerror(r));
 	output->resource_ready=true;
 	dev_info(dev,"VirtIO GPU scanout %u: %zux%zu BGRA8888",
 		output->scanout_id,output->mode.width,output->mode.height);
@@ -419,7 +439,7 @@ static int vgpu_probe(virtio_device*vdev){
 	gpu->vdev=vdev,vdev->driver_data=gpu;
 	mutex_init(&gpu->command_lock,"virtio-gpu-command");
 	completion_init(&gpu->command_done,"virtio-gpu-command");
-	if((r=virtio_negotiate_features(vdev,0))!=0)goto fail;
+	if((r=virtio_negotiate_features(vdev,BIT(VIRTIO_GPU_F_EDID)))!=0)goto fail;
 	if((r=vgpu_read_num_scanouts(vdev,&gpu->num_scanouts))!=0)goto fail;
 	control_size=vdev->ops->get_queue_size(vdev,VGPU_CONTROL_QUEUE);
 	cursor_size=vdev->ops->get_queue_size(vdev,VGPU_CURSOR_QUEUE);

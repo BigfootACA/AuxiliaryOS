@@ -14,6 +14,8 @@
 #include<stdint.h>
 
 #define VIRTIO_ID_GPU 16
+#define VIRTIO_GPU_F_EDID 1
+#define VIRTIO_GPU_EDID_MAX_SIZE 1024U
 
 #define VIRTIO_GPU_MAX_SCANOUTS 16
 
@@ -27,8 +29,14 @@ enum virtio_gpu_ctrl_type{
 	VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D,
 	VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
 	VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING,
+	VIRTIO_GPU_CMD_GET_CAPSET_INFO,
+	VIRTIO_GPU_CMD_GET_CAPSET,
+	VIRTIO_GPU_CMD_GET_EDID,
 	VIRTIO_GPU_RESP_OK_NODATA=0x1100,
 	VIRTIO_GPU_RESP_OK_DISPLAY_INFO,
+	VIRTIO_GPU_RESP_OK_CAPSET_INFO,
+	VIRTIO_GPU_RESP_OK_CAPSET,
+	VIRTIO_GPU_RESP_OK_EDID,
 	VIRTIO_GPU_RESP_ERR_UNSPEC=0x1200,
 	VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY,
 	VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID,
@@ -127,10 +135,26 @@ typedef struct virtio_gpu_config{
 	uint32_t num_capsets;
 }virtio_gpu_config;
 
+typedef struct virtio_gpu_cmd_get_edid{
+	virtio_gpu_ctrl_hdr hdr;
+	uint32_t scanout;
+	uint32_t padding;
+}virtio_gpu_cmd_get_edid;
+
+typedef struct virtio_gpu_resp_edid{
+	virtio_gpu_ctrl_hdr hdr;
+	uint32_t size;
+	uint32_t padding;
+	uint8_t edid[VIRTIO_GPU_EDID_MAX_SIZE];
+}virtio_gpu_resp_edid;
+
 static_assert(sizeof(virtio_gpu_ctrl_hdr)==24,"VirtIO GPU header ABI mismatch");
 static_assert(offsetof(virtio_gpu_ctrl_hdr,ctx_id)==16,"VirtIO GPU header offset mismatch");
 static_assert(sizeof(virtio_gpu_rect)==16,"VirtIO GPU rectangle ABI mismatch");
 static_assert(sizeof(virtio_gpu_mem_entry)==16,"VirtIO GPU memory entry ABI mismatch");
 static_assert(sizeof(virtio_gpu_resp_display_info)==408,"VirtIO GPU display response ABI mismatch");
+static_assert(VIRTIO_GPU_CMD_GET_EDID==0x010a&&VIRTIO_GPU_RESP_OK_EDID==0x1104,"VirtIO GPU EDID opcode ABI");
+static_assert(sizeof(virtio_gpu_cmd_get_edid)==32,"VirtIO GPU EDID command ABI");
+static_assert(sizeof(virtio_gpu_resp_edid)==1056&&offsetof(virtio_gpu_resp_edid,edid)==32,"VirtIO GPU EDID response ABI");
 
 #endif
