@@ -94,6 +94,9 @@ struct efi_hii_font_protocol{
 	efi_hii_get_glyph           get_glyph;
 	efi_hii_get_font_info       get_font_info;
 };
+static_assert(sizeof(efi_hii_font_protocol)==4*sizeof(void*),"HII Font method ABI mismatch");
+static_assert(offsetof(efi_font_info,name)==6,"EFI_FONT_INFO name ABI mismatch");
+static_assert(offsetof(efi_font_display_info,font_info.name)==18,"EFI_FONT_DISPLAY_INFO name ABI mismatch");
 extern const efi_guid gEfiHiiFontProtocolGuid;
 extern efi_status efi_new_hii_font(efi_handle*handle);
 #endif //EFI_WRAPPER_HII_FONT_H

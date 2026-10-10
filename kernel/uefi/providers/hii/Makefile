@@ -19,6 +19,8 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-parse.c.
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-glyph.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-catalog.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-raster.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-services.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-text.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-layout.c.o
 $(O)/kernel/uefi/providers/hii/builtin.a: $(target-kernel-uefi-providers-hii)
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/hii/builtin.a
