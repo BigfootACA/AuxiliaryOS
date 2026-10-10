@@ -27,6 +27,34 @@ $(O)/utils/efi-fixtures/hii-image-gop-fault.c.o: $(TOPDIR)/utils/efi-fixtures/hi
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HII_GOP_FAULT -c $< -o $@
 
+$(O)/utils/efi-fixtures/image-decoder-driver.c.o: $(TOPDIR)/utils/efi-fixtures/image-decoder-driver.c \
+	$(TOPDIR)/utils/efi-fixtures/image-decoder-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-decoder-driver.efi: $(O)/utils/efi-fixtures/image-decoder-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/image-decoder-driver.bin.o: $(O)/utils/efi-fixtures/image-decoder-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 image-decoder-driver.efi image-decoder-driver.bin.o
+
+$(O)/utils/efi-fixtures/image-ex-probe.c.o: $(TOPDIR)/utils/efi-fixtures/image-ex-probe.c \
+	$(TOPDIR)/utils/efi-fixtures/image-decoder-contract.h $(TOPDIR)/utils/efi-fixtures/image-ex-data.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/image-ex-fault.c.o: $(TOPDIR)/utils/efi-fixtures/image-ex-probe.c \
+	$(TOPDIR)/utils/efi-fixtures/image-decoder-contract.h $(TOPDIR)/utils/efi-fixtures/image-ex-data.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_IMAGE_EX_FAULT -c $< -o $@
+
+efi-image-ex-targets := $(O)/utils/efi-fixtures/image-ex-probe.elf $(O)/utils/efi-fixtures/image-ex-fault.elf
+$(efi-image-ex-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/image-decoder-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/hii-database-fault.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HII_DATABASE_FAULT -Wno-unused-function -Wno-unused-variable -c $< -o $@
