@@ -30,83 +30,12 @@
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
 #include<platform.h>
-#include"ring.h"
-
-#define UART01X_DR          0x00
-#define UART01X_RSR         0x04
-#define UART01X_ECR         0x04
-#define UART010_CR          0x14
-#define UART01X_FR          0x18
-#define UART010_IIR         0x1c
-#define UART010_ICR         0x1c
-#define UART011_IMSC        0x38
-#define UART011_RIS         0x3c
-#define UART011_ICR         0x44
-
-#define UART01X_FR_TXFF     BIT(5)
-#define UART01X_FR_RXFE     BIT(4)
-#define UART01X_FR_BUSY     BIT(3)
-#define UART01X_RSR_ERROR   0x0f
-#define UART011_DR_ERROR    0x0f00
-
-#define UART010_CR_RTIE     BIT(6)
-#define UART010_CR_TIE      BIT(5)
-#define UART010_CR_RIE      BIT(4)
-#define UART010_CR_MSIE     BIT(3)
-#define UART010_IIR_RTIS    BIT(3)
-#define UART010_IIR_TIS     BIT(2)
-#define UART010_IIR_RIS     BIT(1)
-#define UART010_IIR_MIS     BIT(0)
-
-#define UART011_OEIM        BIT(10)
-#define UART011_BEIM        BIT(9)
-#define UART011_PEIM        BIT(8)
-#define UART011_FEIM        BIT(7)
-#define UART011_RTIM        BIT(6)
-#define UART011_TXIM        BIT(5)
-#define UART011_RXIM        BIT(4)
-#define UART011_IRQ_ALL     0x7ffU
-#define UART011_LEVEL_IRQS  (UART011_RTIM|UART011_TXIM|UART011_RXIM)
-#define UART011_RX_IRQS     (UART011_OEIM|UART011_BEIM|UART011_PEIM|\
-	UART011_FEIM|UART011_RTIM|UART011_RXIM)
-
-#define PL01X_RX_ERROR      BIT(8)
-#define PL010_REG_END       (UART010_IIR+sizeof(uint32_t))
-#define PL011_REG_END       (UART011_ICR+sizeof(uint32_t))
+#include"pl01x-private.h"
 
 static const char*uart_pl010="ARM PrimeCell PL010 UART";
 static const char*uart_pl011="ARM PrimeCell PL011 UART";
 
-struct pl01x_port{
-	uintn_t base;
-	device*dev;
-	bool mem32;
-	bool pl011;
-	bool irq_claimed;
-	bool irq_armed;
-	unsigned irq;
-	irq_type irq_type;
-	uint32_t irq_mask;
-	spinlock control_lock;
-	spinlock rx_lock;
-	spinlock tx_lock;
-	wait_queue rx_event;
-	serial_ring rx;
-	serial_ring tx;
-};
-
 static bool pl01x_irq_handler(unsigned irq,void*arg);
-
-static uint32_t pl01x_read(struct pl01x_port*port,size_t offset){
-	void*addr=(uint8_t*)port->base+offset;
-	return port->mem32?mmio_read32(addr):mmio_read8(addr);
-}
-
-static void pl01x_write(struct pl01x_port*port,size_t offset,uint32_t value){
-	void*addr=(uint8_t*)port->base+offset;
-	if(port->mem32)mmio_write32(addr,value);
-	else mmio_write8(addr,value);
-}
 
 static uint32_t pl01x_irq_mask_update(
 	struct pl01x_port*port,uint32_t set,uint32_t clear
@@ -392,6 +321,8 @@ static int pl01x_probe(device*dev){
 	if(unlikely(dev->res->next))RET(ERANGE);
 	port->base=dev->res->base;
 	port->dev=dev;
+	port->length=dev->res->length;
+	of_read_u32(&dev->of,"fifo-size",&port->fifo_depth);
 	if(unlikely(
 		dev->of.match->data!=&uart_pl010&&
 		dev->of.match->data!=&uart_pl011
@@ -407,6 +338,7 @@ static int pl01x_probe(device*dev){
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
+	mutex_init(&port->configuration_lock,"pl01x-configuration");
 	port->rx_event=(wait_queue)wait_queue_initiator("pl01x-rx");
 	port->irq=IRQ_SPURIOUS;
 	dev_info(
@@ -455,6 +387,10 @@ static serial_driver pl01x={
 	.rx_wait = pl01x_rx_wait,
 	.rx_event_wait = pl01x_rx_event_wait,
 	.rx_event_cancel = pl01x_rx_event_cancel,
+	.get_configuration = pl01x_get_configuration,
+	.set_configuration = pl01x_set_configuration,
+	.get_control = pl01x_get_control,
+	.set_control = pl01x_set_control,
 };
 
 REGISTER_DRIVER(pl01x);
