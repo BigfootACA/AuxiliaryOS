@@ -4,6 +4,14 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/hii-database-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/hii-database-fault.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HII_DATABASE_FAULT -Wno-unused-function -Wno-unused-variable -c $< -o $@
+
 $(O)/utils/efi-fixtures/hii-resource.S.o: $(TOPDIR)/utils/efi-fixtures/hii-resource.S $(TOPDIR)/utils/efi-fixtures/hii-contract.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -D_ASM_FILE -c $< -o $@
