@@ -8,6 +8,15 @@
 
 #define EFI_HII_IMAGE_PIXEL_LIMIT (4U*1024U*1024U)
 #define EFI_HII_IMAGE_METADATA_LIMIT (8U*1024U*1024U)
+#define EFI_HII_IMAGE_VIEW_LIMIT (32U*1024U*1024U)
+
+typedef struct efi_hii_image_snapshot{
+	list node;
+	efi_memory_region*region;
+	efi_image_input image;
+	uintn_t handle;
+	unsigned id;
+}efi_hii_image_snapshot;
 
 typedef struct efi_hii_palette_view{
 	const uint8_t*bytes;
@@ -50,5 +59,13 @@ extern void efi_hii_image_package_free(efi_hii_image_package*package);
 extern const efi_hii_image_view*efi_hii_image_find(const efi_hii_image_package*package,unsigned id);
 extern unsigned efi_hii_image_index(const efi_hii_image_view*image,size_t x,size_t y);
 extern efi_status efi_hii_image_pixels(const efi_hii_image_package*package,const efi_hii_image_view*image,efi_image_input*out);
+extern efi_status efi_hii_image_read(efi_hii_database*state,uintn_t address,efi_image_input*image);
+extern efi_status efi_hii_image_get_pixels(efi_hii_list*record,unsigned id,efi_image_input*image);
+extern efi_status efi_hii_image_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
+extern void efi_hii_image_views_clear(efi_domain*domain,void*state);
+extern efi_status efi_hii_image_draw(
+	efi_provider_call*call,efi_hii_database*state,const efi_image_input*image,uint32_t flags,uintn_t output,uintn_t x,uintn_t y
+);
+extern efi_status efi_hii_image_replace(efi_hii_list*record,unsigned id,const efi_image_input*image,uint8_t**bytes,size_t*size,unsigned*new_id);
 
 #endif

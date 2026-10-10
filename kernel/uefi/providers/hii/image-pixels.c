@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"image-private.h"
+#include<image-decode.h>
 
 unsigned efi_hii_image_index(const efi_hii_image_view*image,size_t x,size_t y){
 	const uint8_t*row=image->pixels+y*image->stride;
@@ -11,7 +12,26 @@ unsigned efi_hii_image_index(const efi_hii_image_view*image,size_t x,size_t y){
 
 efi_status efi_hii_image_pixels(const efi_hii_image_package*package,const efi_hii_image_view*image,efi_image_input*out){
 	if(!package||!image||!out)return EFI_INVALID_PARAMETER;
-	if(image->type==EFI_HII_IIBT_IMAGE_JPEG||image->type==EFI_HII_IIBT_IMAGE_PNG)return EFI_UNSUPPORTED;
+	if(image->type==EFI_HII_IIBT_IMAGE_JPEG||image->type==EFI_HII_IIBT_IMAGE_PNG){
+		decoded_image decoded={0};
+		image_encoding encoding=image->type==EFI_HII_IIBT_IMAGE_PNG?IMAGE_ENCODING_PNG:IMAGE_ENCODING_JPEG;
+		int error=image_decode(image->pixels,image->size,encoding,EFI_HII_IMAGE_PIXEL_LIMIT,&decoded);
+		if(error)return error==ENOMEM?EFI_OUT_OF_RESOURCES:error==ENOTSUP?EFI_UNSUPPORTED:EFI_COMPROMISED_DATA;
+		bool transparent=false;
+		for(size_t i=0;i<(size_t)decoded.width*decoded.height;i++){
+			uint8_t*pixel=decoded.pixels+i*4,red=pixel[0];
+			if(!pixel[3]){
+				pixel[0]=pixel[1]=pixel[2]=0;
+				transparent=true;
+			}else{
+				pixel[0]=pixel[2];
+				pixel[2]=red;
+			}
+			pixel[3]=0;
+		}
+		*out=(efi_image_input){transparent?EFI_IMAGE_TRANSPARENT:0,decoded.width,decoded.height,(void*)decoded.pixels};
+		return EFI_SUCCESS;
+	}
 	if(!image->width||!image->height||(size_t)image->width*image->height>EFI_HII_IMAGE_PIXEL_LIMIT)return EFI_INVALID_PARAMETER;
 	size_t count=(size_t)image->width*image->height;
 	efi_graphics_output_blt_pixel*pixels=calloc(count,sizeof(*pixels));
