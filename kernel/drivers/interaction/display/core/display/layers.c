@@ -433,7 +433,7 @@ static void display_visibility_merge(area*dirty,const area*mapped,bool*valid){
 	dirty->d.y=MAX(dirty->d.y,mapped->d.y);
 }
 
-int display_layers_set_visibility(const display_layer_visibility*updates,size_t count){
+int display_layers_set_owned_visibility(const display_layer_visibility*updates,size_t count,const void*owner){
 	int r=0;
 	area dirty,mapped;
 	bool dirty_valid=false;
@@ -454,7 +454,7 @@ int display_layers_set_visibility(const display_layer_visibility*updates,size_t 
 			r=ENODEV;
 			break;
 		}
-		if(unlikely(!display_layer_owner_matches(layer,NULL)))r=EPERM;
+		if(unlikely(!display_layer_owner_matches(layer,owner)))r=EPERM;
 		else if(unlikely(layer->primary))r=ENOTSUP;
 		else{
 			screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
@@ -482,6 +482,10 @@ int display_layers_set_visibility(const display_layer_visibility*updates,size_t 
 	spinlock_unlock_irqrestore(&display->screen.lock,output_flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	return r;
+}
+
+int display_layers_set_visibility(const display_layer_visibility*updates,size_t count){
+	return display_layers_set_owned_visibility(updates,count,NULL);
 }
 
 int display_layer_set_owned_surface(

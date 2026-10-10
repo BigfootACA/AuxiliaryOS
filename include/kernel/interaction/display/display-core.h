@@ -240,6 +240,7 @@ extern int display_layer_set_owned_position(
 extern int display_layers_set_visibility(
 	const display_layer_visibility*updates,size_t count
 );
+extern int display_layers_set_owned_visibility(const display_layer_visibility*updates,size_t count,const void*owner);
 extern int display_layer_set_owned_state(
 	display_layer*layer,const display_layer_state*state,const void*owner
 );

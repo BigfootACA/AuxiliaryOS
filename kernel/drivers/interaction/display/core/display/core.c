@@ -920,7 +920,7 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	if(r)return r;
-	display_endpoint_suspend(display->endpoint);
+	if((r=display_endpoint_suspend(display->endpoint)))goto cancel;
 	if((r=display_clients_remove(dev))!=0)goto cancel;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);

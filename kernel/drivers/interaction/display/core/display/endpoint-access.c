@@ -31,11 +31,13 @@ void display_endpoint_access_end(display_access*access){
 	display_endpoint_put(endpoint);
 }
 
-void display_endpoint_suspend(display_endpoint*endpoint){
-	if(!endpoint)return;
+int display_endpoint_suspend(display_endpoint*endpoint){
+	if(!endpoint)return 0;
 	mutex_lock_uninterruptible(&endpoint->access_lock);
 	endpoint->suspended=true;
+	int r=display_surfaces_detach(endpoint);
 	mutex_unlock(&endpoint->access_lock);
+	return r;
 }
 
 void display_endpoint_resume(display_endpoint*endpoint){
