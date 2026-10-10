@@ -54,6 +54,7 @@ struct efi_hii_string_protocol{
 	efi_hii_get_languages     get_languages;
 	efi_hii_get_2nd_languages get_secondary_languages;
 };
+static_assert(sizeof(efi_hii_string_protocol)==5*sizeof(void*),"HII String method ABI mismatch");
 extern const efi_guid gEfiHiiStringProtocolGuid;
 extern efi_status efi_new_hii_string(efi_handle*handle);
 #endif //EFI_WRAPPER_HII_STRING_H

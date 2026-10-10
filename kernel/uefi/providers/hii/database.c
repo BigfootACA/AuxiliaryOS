@@ -1,12 +1,43 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"database-private.h"
+#include"string-private.h"
 
 static const efi_guid database_guid=EFI_HII_DATABASE_PROTOCOL_GUID;
+static const efi_guid string_guid=EFI_HII_STRING_PROTOCOL_GUID;
 static const efi_provider_continuation_ops operation_ops={
 	.resume=efi_hii_operation_advance,
 	.release=efi_hii_operation_release,
 };
+
+efi_status efi_hii_publish_strings(
+	efi_provider_call*call,efi_hii_database*state,efi_hii_list*record,uint8_t**bytes,size_t size,const uint8_t*new_package,size_t new_size
+){
+	if(state->bytes-record->size+size>EFI_HII_DATABASE_BYTES_LIMIT)return EFI_OUT_OF_RESOURCES;
+	efi_hii_operation*operation=NULL;
+	if(new_package){
+		operation=zalloc(sizeof(*operation));
+		if(!operation)return EFI_OUT_OF_RESOURCES;
+		operation->method=EFI_HII_NEW_STRING;
+		operation->record=record;
+		operation->tail=&operation->events;
+		operation->notify_limit=state->sequence;
+		efi_status status=efi_hii_event_package_append(operation,record,new_package,new_size,EFI_HII_DATABASE_NOTIFY_NEW_PACK);
+		if(status==EFI_SUCCESS)status=efi_provider_call_bind(call,&operation_ops,operation);
+		if(status!=EFI_SUCCESS){
+			efi_hii_operation_release(state->domain,state,operation);
+			return status;
+		}
+		operation->next=operation->events;
+	}
+	state->bytes=state->bytes-record->size+size;
+	free(record->bytes);
+	record->bytes=*bytes;
+	*bytes=NULL;
+	record->size=size;
+	if(operation)return efi_hii_operation_advance(call,state,operation,EFI_SUCCESS);
+	return EFI_SUCCESS;
+}
 
 static efi_status read_capacity(efi_hii_database*state,uintn_t address,uintn_t output,size_t*capacity){
 	if(!efi_hii_output(state,address,sizeof(*capacity))||mm_copy_from_user(state->domain->mm,capacity,address,sizeof(*capacity))||
@@ -155,6 +186,10 @@ done:
 static efi_status begin_database(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)domain;
 	efi_hii_database*state=data;
+	if(method>=EFI_HII_DATABASE_METHOD_COUNT&&method<EFI_HII_METHOD_COUNT){
+		if(args[0]!=state->string_interface)return EFI_INVALID_PARAMETER;
+		return efi_hii_string_method(call,state,method,args);
+	}
 	if(args[0]!=state->interface)return EFI_INVALID_PARAMETER;
 	switch(method){
 		case EFI_HII_LIST_LISTS:return list_lists(state,args);
@@ -203,6 +238,11 @@ static unsigned argument_count(unsigned method){
 		case EFI_HII_GET_LAYOUT:return 4;
 		case EFI_HII_SET_LAYOUT:return 2;
 		case EFI_HII_GET_DRIVER:return 3;
+		case EFI_HII_NEW_STRING:return 7;
+		case EFI_HII_GET_STRING:return 7;
+		case EFI_HII_SET_STRING:return 6;
+		case EFI_HII_GET_LANGUAGES:return 4;
+		case EFI_HII_GET_SECONDARY_LANGUAGES:return 5;
 		default:return 0;
 	}
 }
@@ -232,14 +272,16 @@ static int create_database(efi_domain*domain,void**out){
 	efi_hii_database*state=zalloc(sizeof(*state));
 	if(!state)return ENOMEM;
 	state->domain=domain;
-	efi_status status=efi_provider_stubs_create(domain,EFI_PROVIDER_HII_DATABASE,EFI_HII_DATABASE_METHOD_COUNT,&state->stubs);
+	efi_status status=efi_provider_stubs_create(domain,EFI_PROVIDER_HII_DATABASE,EFI_HII_METHOD_COUNT,&state->stubs);
 	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&state->interface);
 	if(status!=EFI_SUCCESS)goto fail;
 	uintn_t*methods=(void*)mm_phys_to_virt(state->interface);
-	for(unsigned i=0;i<EFI_HII_DATABASE_METHOD_COUNT;i++)methods[i]=state->stubs+(uintn_t)i*EFI_PROVIDER_STUB_SIZE;
+	for(unsigned i=0;i<EFI_HII_METHOD_COUNT;i++)methods[i]=state->stubs+(uintn_t)i*EFI_PROVIDER_STUB_SIZE;
+	state->string_interface=state->interface+sizeof(efi_hii_database_protocol);
 	state->handle=state->interface;
-	status=efi_protocol_install(domain,&state->handle,&database_guid,state->interface,false);
+	efi_protocol_binding pairs[]={{database_guid,state->interface},{string_guid,state->string_interface}};
+	status=efi_protocol_install_many(domain,&state->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS)goto fail;
 	*out=state;
 	return 0;

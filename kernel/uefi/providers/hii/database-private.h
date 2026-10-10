@@ -26,6 +26,12 @@ typedef enum efi_hii_database_method{
 	EFI_HII_SET_LAYOUT,
 	EFI_HII_GET_DRIVER,
 	EFI_HII_DATABASE_METHOD_COUNT,
+	EFI_HII_NEW_STRING=EFI_HII_DATABASE_METHOD_COUNT,
+	EFI_HII_GET_STRING,
+	EFI_HII_SET_STRING,
+	EFI_HII_GET_LANGUAGES,
+	EFI_HII_GET_SECONDARY_LANGUAGES,
+	EFI_HII_METHOD_COUNT,
 }efi_hii_database_method;
 
 typedef struct efi_hii_list{
@@ -57,6 +63,7 @@ typedef struct efi_hii_database{
 	list*notifications;
 	uintn_t stubs;
 	uintn_t interface;
+	uintn_t string_interface;
 	uintn_t handle;
 	uint64_t sequence;
 	size_t handles;
@@ -112,6 +119,9 @@ extern efi_status efi_hii_events_append(
 	efi_hii_operation*operation,efi_hii_list*record,const uint8_t*bytes,size_t size,
 	const uint8_t*filter,size_t filter_size,efi_hii_database_notify_type action
 );
+extern efi_status efi_hii_event_package_append(
+	efi_hii_operation*operation,efi_hii_list*record,const uint8_t*bytes,size_t size,efi_hii_database_notify_type action
+);
 extern void efi_hii_operation_release(efi_domain*domain,void*state,void*data);
 extern efi_status efi_hii_operation_advance(efi_provider_call*call,void*state,void*data,efi_status status);
 extern efi_status efi_hii_notifications_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
@@ -119,6 +129,9 @@ extern void efi_hii_notifications_image_remove(efi_hii_database*state,efi_image_
 extern bool efi_hii_keyboard_valid(const uint8_t*package,size_t size);
 extern efi_status efi_hii_keyboard_method(efi_hii_database*state,unsigned method,const uint64_t*args);
 extern efi_status efi_hii_export_copy(efi_hii_database*state,efi_hii_operation*operation);
+extern efi_status efi_hii_publish_strings(
+	efi_provider_call*call,efi_hii_database*state,efi_hii_list*record,uint8_t**bytes,size_t size,const uint8_t*new_package,size_t new_size
+);
 
 static inline bool efi_hii_output(efi_hii_database*state,uintn_t address,size_t size){
 	return efi_service_protocol_output(state->domain->mm,address,size);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"database-private.h"
+#include"string-private.h"
 
 /* Opaque tokens are never dereferenced and never reused, including across domains. */
 static uintn_t next_handle=1;
@@ -56,6 +57,10 @@ efi_status efi_hii_packages_read(efi_hii_database*state,uintn_t address,uint8_t*
 		if(efi_hii_package_type(bytes+at)==EFI_HII_PACKAGE_KEYBOARD_LAYOUT&&
 			!efi_hii_keyboard_valid(bytes+at,efi_hii_package_size(bytes+at)))goto fail;
 	}
+	efi_hii_strings strings={0};
+	status=efi_hii_strings_parse(bytes,length,&strings);
+	efi_hii_strings_free(&strings);
+	if(status!=EFI_SUCCESS)goto fail;
 	*out=bytes;
 	*size=length;
 	return EFI_SUCCESS;
@@ -135,24 +140,32 @@ efi_status efi_hii_packages_path(efi_hii_database*state,uintn_t driver,uint8_t**
 	return EFI_SUCCESS;
 }
 
+efi_status efi_hii_event_package_append(
+	efi_hii_operation*operation,efi_hii_list*record,const uint8_t*bytes,size_t size,efi_hii_database_notify_type action
+){
+	efi_hii_package_event*event=zalloc(sizeof(*event));
+	if(!event)return EFI_OUT_OF_RESOURCES;
+	event->size=size;
+	if(!(event->bytes=malloc(size))){
+		free(event);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	memcpy(event->bytes,bytes,size);
+	event->record=record;
+	event->action=action;
+	*operation->tail=event;
+	operation->tail=&event->next;
+	return EFI_SUCCESS;
+}
+
 efi_status efi_hii_events_append(
 	efi_hii_operation*operation,efi_hii_list*record,const uint8_t*bytes,size_t size,
 	const uint8_t*filter,size_t filter_size,efi_hii_database_notify_type action
 ){
 	for(size_t at=sizeof(efi_hii_package_list_header);at<size-sizeof(uint32_t);at+=efi_hii_package_size(bytes+at)){
 		if(filter&&!selected(bytes+at,filter,filter_size))continue;
-		efi_hii_package_event*event=zalloc(sizeof(*event));
-		if(!event)return EFI_OUT_OF_RESOURCES;
-		event->size=efi_hii_package_size(bytes+at);
-		if(!(event->bytes=malloc(event->size))){
-			free(event);
-			return EFI_OUT_OF_RESOURCES;
-		}
-		memcpy(event->bytes,bytes+at,event->size);
-		event->record=record;
-		event->action=action;
-		*operation->tail=event;
-		operation->tail=&event->next;
+		efi_status status=efi_hii_event_package_append(operation,record,bytes+at,efi_hii_package_size(bytes+at),action);
+		if(status!=EFI_SUCCESS)return status;
 	}
 	return EFI_SUCCESS;
 }
