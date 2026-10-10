@@ -421,6 +421,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] PL011 SerialIo 的真实属性/控制、七参数 ABI、原始收发、超时/部分计数、Reset、软件回环、公开 Mode 修改及 Runtime 隔离，通过完整 KVM 矩阵。
 - [x] 通用独立 input 流及物理 SimpleTextIn/InEx、SimplePointer、AbsolutePointer；默认 US 键盘、通知、修饰键、触摸/多点指针、Reset 隔离、热插拔与真实 QMP 输入，通过完整 KVM 矩阵。
 - [x] EFI 提供者按方法参数数量捕获 ARM64 寄存器/栈参数；10 参数 GOP 前置 ABI、跨页/边界/权限及 Runtime 隔离检查通过完整 KVM 矩阵，实际 GOP 仍待实现。
+- [x] 通用显示端点的独立身份/模式副本、稳定 ID、短期访问与拔出同步，通过完整 KVM 矩阵；framebuffer 导出和 GOP/EDID 协议仍待接入。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -663,6 +664,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    提供者调用桥按声明的固定参数数量读取 x0..x7 和用户栈，避免将 stub 的 x8/x9 误当作第 9/10 个参数；未知方法不读取 guest 内存。
    栈参数验证 AAPCS64 对齐、完整可读范围和地址溢出，全部读取成功后才调用设备方法；短调用不读取无关栈地址。
    完整 KVM 矩阵中 ABI 回归 35 项均零失败，包含 10 参数快照、跨页、精确页尾、不可读/foreign 地址和真实 TextOut 方法调用；原生 GOP Blt 验收仍待后续提供者。
+   通用显示端点复制身份/模式并提供独立 inventory/observer，元数据引用不持有硬件；短期访问按设备串行并保留实际 screen 引用。
+   显示拔出阻止新访问，排空当前访问后再拆除客户端/后端；失败在释放移除门禁前恢复访问，拔出后端点副本仍可读且不允许旧设备访问。
+   完整 KVM 四组中显示端点回归 57 项均零失败，验证真实模式/刷新回调、失败回滚、后端释放、重新注册及并发访问/移除；这不证明 CPU framebuffer 映射、EDID 或真实 GOP 输出已实现。
    其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、完整 HII/Unicode 键盘布局、物理总线路径、GOP/EDID 仍待实现，不发布未完成的整组协议。
    原始写入保护目前以整盘为范围；更细的挂载区间保护和完整物理总线路径仍待实现。
    完整 Unicode Collation、扩展 MBR/El Torito 分区格式、完整设备驱动 Stop/移除生命周期仍待实现。
