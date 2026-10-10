@@ -46,6 +46,7 @@ typedef struct efi_provider_ops{
 	void(*destroy)(efi_domain*domain,void*state);
 	void(*quiesce)(efi_domain*domain,void*state);
 	void(*image_remove)(efi_domain*domain,void*state,struct efi_image_record*image);
+	int(*foreground)(efi_domain*domain,void*state);
 	/* Fixed scalar ARM64 method arity, including This; zero means unsupported. */
 	unsigned(*argument_count)(unsigned method);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
@@ -65,6 +66,7 @@ extern int efi_providers_refresh_background(efi_domain*domain);
 extern void efi_providers_clear(efi_domain*domain);
 extern void efi_providers_quiesce(efi_domain*domain);
 extern void efi_providers_image_remove(efi_domain*domain,struct efi_image_record*image);
+extern int efi_providers_foreground(efi_domain*domain);
 extern efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args);
 extern efi_status efi_provider_capture_arguments(
 	mm_struct*mm,unsigned count,const uint64_t*registers,uintn_t stack,uint64_t*arguments

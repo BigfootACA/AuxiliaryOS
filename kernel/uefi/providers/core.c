@@ -26,6 +26,7 @@ typedef enum efi_provider_callback{
 	EFI_PROVIDER_CALL_FILE_PATH,
 	EFI_PROVIDER_CALL_DEVICE,
 	EFI_PROVIDER_CALL_IMAGE_REMOVE,
+	EFI_PROVIDER_CALL_FOREGROUND,
 }efi_provider_callback;
 
 typedef enum efi_provider_activity{
@@ -217,6 +218,7 @@ static efi_provider_instance*provider_call_get(efi_domain*domain,efi_provider_ty
 		case EFI_PROVIDER_CALL_FILE_PATH:supported=instance->ops->file_path!=NULL;break;
 		case EFI_PROVIDER_CALL_DEVICE:supported=instance->ops->device!=NULL;break;
 		case EFI_PROVIDER_CALL_IMAGE_REMOVE:supported=instance->ops->image_remove!=NULL;break;
+		case EFI_PROVIDER_CALL_FOREGROUND:supported=instance->ops->foreground!=NULL;break;
 	}
 	mutex_lock_uninterruptible(&domain->lock);
 	if(instance&&supported&&efi_event_live(domain)){
@@ -273,6 +275,18 @@ efi_status efi_provider_invoke_guest(
 	}
 	provider_call_put(domain,instance);
 	return status;
+}
+
+int efi_providers_foreground(efi_domain*domain){
+	int result=0;
+	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
+		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_FOREGROUND);
+		if(!instance)continue;
+		int r=instance->ops->foreground(domain,instance->state);
+		provider_call_put(domain,instance);
+		if(r&&!result)result=r;
+	}
+	return result;
 }
 
 void efi_providers_image_remove(efi_domain*domain,efi_image_record*image){

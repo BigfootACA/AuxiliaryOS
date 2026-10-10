@@ -2,6 +2,7 @@
 
 #define TAG "efi-exec"
 #include"execution-private.h"
+#include"../providers/provider-private.h"
 
 void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason){
 	efi_domain*domain=image->domain;
@@ -81,6 +82,10 @@ static int attach(exec_binding*binding,task*owner){
 		image->tpl_registered=true;
 	}
 	mutex_unlock(&domain->lock);
+	if(!r&&image->kind==EFI_EXECUTION_IMAGE){
+		int foreground=efi_providers_foreground(domain);
+		if(foreground)log_warn("Runtime %"FMT_U64" foreground device activation failed: %s",domain->id,strerror(foreground));
+	}
 	if(!r)wait_queue_wake_all(&domain->event_wait);
 	return r;
 }
