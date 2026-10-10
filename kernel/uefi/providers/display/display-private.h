@@ -35,6 +35,8 @@ typedef struct efi_display_edid_payload{
 	size_t pages;
 }efi_display_edid_payload;
 
+typedef struct efi_display_override_request efi_display_override_request;
+
 typedef struct efi_display_device{
 	list node;
 	list*edid_payloads;
@@ -45,6 +47,13 @@ typedef struct efi_display_device{
 	uintn_t backing;
 	uintn_t handle;
 	uint64_t edid_generation;
+	efi_display_override_request*override_request;
+	efi_protocol_view override_source;
+	uintn_t override_function;
+	uint64_t override_generation;
+	uint8_t*guest_edid;
+	size_t guest_edid_size;
+	uint32_t guest_edid_policy;
 	screen pixels;
 	uint8_t*shadow;
 	size_t size;
@@ -54,6 +63,9 @@ typedef struct efi_display_device{
 	bool present;
 	bool edid_published;
 	bool edid_initialized;
+	bool edid_dirty;
+	bool guest_override_valid;
+	bool override_checked;
 }efi_display_device;
 
 typedef struct efi_display_state{
@@ -85,5 +97,7 @@ extern efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_d
 extern efi_status efi_display_edid_override(efi_display_state*state,const uint64_t*args);
 extern void efi_display_edid_destroy(efi_display_state*state);
 extern void efi_display_edid_device_destroy(efi_display_state*state,efi_display_device*device);
+extern int efi_display_override_poll(efi_display_state*state,efi_display_device*device);
+extern void efi_display_override_cancel(efi_display_state*state,efi_display_device*device);
 
 #endif

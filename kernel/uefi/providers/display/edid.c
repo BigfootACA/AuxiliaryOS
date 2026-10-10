@@ -44,13 +44,20 @@ static efi_status publish_override(efi_display_state*state){
 efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*device){
 	display_edid_snapshot snapshot;
 	if(display_endpoint_edid_get(device->endpoint,&snapshot))return EFI_DEVICE_ERROR;
+	if(device->guest_override_valid){
+		bool replace=device->guest_edid_size&&
+			(!(device->guest_edid_policy&EFI_EDID_OVERRIDE_DONT_OVERRIDE)||!snapshot.discovered_size);
+		snapshot.active=replace?device->guest_edid:snapshot.discovered;
+		snapshot.active_size=replace?device->guest_edid_size:snapshot.discovered_size;
+	}
 	efi_status status=EFI_SUCCESS;
 	efi_display_edid_payload*discovered=NULL,*replacement=NULL;
-	if(device->edid_initialized&&device->edid_generation==snapshot.generation)goto done;
+	if(device->edid_initialized&&device->edid_generation==snapshot.generation&&!device->edid_dirty)goto done;
 	if(snapshot.override_present&&(status=publish_override(state))!=EFI_SUCCESS)goto done;
 	status=payload_copy(state,snapshot.discovered,snapshot.discovered_size,&discovered);
 	if(status!=EFI_SUCCESS)goto done;
-	status=payload_copy(state,snapshot.replacement,snapshot.replacement_size,&replacement);
+	status=payload_copy(state,snapshot.active==device->guest_edid?device->guest_edid:snapshot.replacement,
+		snapshot.active==device->guest_edid?device->guest_edid_size:snapshot.replacement_size,&replacement);
 	if(status!=EFI_SUCCESS)goto done;
 	efi_display_backing*backing=(void*)mm_phys_to_virt(device->backing);
 	efi_edid_discovered_protocol previous_discovered=backing->discovered;
@@ -58,7 +65,7 @@ efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*d
 	backing->discovered=(efi_edid_discovered_protocol){snapshot.discovered_size,discovered?(void*)discovered->address:NULL};
 	uintn_t active=0;
 	if(snapshot.active_size){
-		if(snapshot.active==snapshot.replacement)active=replacement->address;
+		if(snapshot.active==snapshot.replacement||snapshot.active==device->guest_edid)active=replacement->address;
 		else active=discovered->address;
 	}
 	backing->active=(efi_edid_active_protocol){snapshot.active_size,(void*)active};
@@ -81,6 +88,7 @@ efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*d
 	discovered=replacement=NULL;
 	device->edid_generation=snapshot.generation;
 	device->edid_initialized=true;
+	device->edid_dirty=false;
 done:
 	payload_free(state,discovered);
 	payload_free(state,replacement);
@@ -133,6 +141,8 @@ efi_status efi_display_edid_override(efi_display_state*state,const uint64_t*args
 }
 
 void efi_display_edid_device_destroy(efi_display_state*state,efi_display_device*device){
+	efi_display_override_cancel(state,device);
+	free(device->guest_edid);
 	while(device->edid_payloads){
 		container_val(payload,list_first(device->edid_payloads),efi_display_edid_payload,node);
 		list_obj_strip(&device->edid_payloads,&payload->node);

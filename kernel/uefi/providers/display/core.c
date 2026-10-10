@@ -11,12 +11,30 @@ static efi_display_device*find_id(efi_display_state*state,uint64_t id){
 	return NULL;
 }
 
+static int refresh_edid(efi_display_state*state){
+	int r=0;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l&&!r;l=list_next(l)){
+		container_val(device,l,efi_display_device,node);
+		if(!device->present)continue;
+		mutex_lock_uninterruptible(&device->lock);
+		r=efi_display_override_poll(state,device);
+		if(!r){
+			efi_status status=efi_display_edid_refresh(state,device);
+			if(status!=EFI_SUCCESS)r=status==EFI_OUT_OF_RESOURCES?ENOMEM:EAGAIN;
+		}
+		mutex_unlock(&device->lock);
+	}
+	mutex_unlock(&state->devices_lock);
+	return r;
+}
+
 static int refresh_display(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	(void)domain;
 	(void)kind;
 	efi_display_state*state=data;
 	uint64_t generation=display_inventory_generation();
-	if(state->generation==generation)return 0;
+	if(state->generation==generation)return refresh_edid(state);
 	size_t written=0,total=0;
 	int r=display_inventory_snapshot(NULL,0,&written,&total);
 	if(r&&r!=ENOSPC)return r;
@@ -40,19 +58,16 @@ static int refresh_display(efi_domain*domain,void*data,efi_provider_refresh_kind
 		if(display_endpoint_record_get(device->endpoint,&record)||!record.connected){
 			mutex_lock_uninterruptible(&device->lock);
 			device->present=false;
+			efi_display_override_cancel(state,device);
 			efi_protocol_remove_handle(state->domain,device->handle);
 			mutex_unlock(&device->lock);
-		}else if(!r){
-			mutex_lock_uninterruptible(&device->lock);
-			efi_status status=efi_display_edid_refresh(state,device);
-			mutex_unlock(&device->lock);
-			if(status!=EFI_SUCCESS)r=status==EFI_OUT_OF_RESOURCES?ENOMEM:EAGAIN;
 		}
 	}
 	if(!r)state->generation=generation;
 	mutex_unlock(&state->devices_lock);
 	free(records);
-	return r;
+	if(r)return r;
+	return refresh_edid(state);
 }
 
 static efi_status invoke_display(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
@@ -113,6 +128,7 @@ static void quiesce_display(efi_domain*domain,void*data){
 	mutex_lock_uninterruptible(&state->devices_lock);
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_display_device,node);
+		efi_display_override_cancel(state,device);
 		while(efi_display_quiesce_device(device)==EBUSY)task_yield();
 	}
 	mutex_unlock(&state->devices_lock);
@@ -178,3 +194,9 @@ static void display_changed(uint64_t generation){
 }
 
 REGISTER_DISPLAY_OBSERVER(efi_display,display_changed);
+
+static void protocol_changed(efi_domain*domain,const efi_guid*guid){
+	if(!guid||!memcmp(guid,&gEfiEdidOverrideProtocolGuid,sizeof(*guid)))efi_provider_discovery_schedule(domain);
+}
+
+REGISTER_EFI_PROTOCOL_OBSERVER(efi_display,protocol_changed);
