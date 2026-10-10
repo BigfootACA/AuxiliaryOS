@@ -27,6 +27,8 @@ typedef enum png_error{
 typedef enum jpeg_marker{
 	JPEG_MARKER_START=0xd8,
 	JPEG_MARKER_BASELINE=0xc0,
+	JPEG_MARKER_EXTENDED=0xc1,
+	JPEG_MARKER_PROGRESSIVE=0xc2,
 	JPEG_MARKER_HUFFMAN=0xc4,
 	JPEG_MARKER_QUANTIZATION=0xdb,
 	JPEG_MARKER_RESTART_INTERVAL=0xdd,
@@ -49,6 +51,7 @@ static int jpeg_validate(const uint8_t*bytes,size_t size){
 		if(length<2||(size_t)length-2>size-at)return EINVAL;
 		length-=2;
 		const uint8_t*segment=bytes+at;
+		if(marker==JPEG_MARKER_EXTENDED||marker==JPEG_MARKER_PROGRESSIVE)return ENOTSUP;
 		if(marker==JPEG_MARKER_BASELINE){
 			if(length<6||segment[0]!=8)return EINVAL;
 			components=segment[5];
@@ -184,4 +187,47 @@ void image_decode_release(decoded_image*image){
 	if(!image)return;
 	free(image->pixels);
 	memzero(image,sizeof(*image));
+}
+
+int image_inspect(const void*bytes,size_t size,image_encoding encoding,size_t pixel_limit,inspected_image*out){
+	if(!bytes||!size||size>IMAGE_DECODE_INPUT_LIMIT||!out||!pixel_limit||pixel_limit>IMAGE_DECODE_PIXEL_LIMIT)return EINVAL;
+	inspected_image image={0};
+	if(encoding==IMAGE_ENCODING_PNG){
+		LodePNGState state;
+		lodepng_state_init(&state);
+		unsigned error=lodepng_inspect(&image.width,&image.height,&state,bytes,size);
+		image.channels=lodepng_get_channels(&state.info_png.color);
+		image.depth=lodepng_get_bpp(&state.info_png.color);
+		image.interlaced=state.info_png.interlace_method!=0;
+		lodepng_state_cleanup(&state);
+		if(error)return error==PNG_ALLOCATION_FAILURE?ENOMEM:EINVAL;
+	}else if(encoding==IMAGE_ENCODING_JPEG){
+		const uint8_t*data=bytes;
+		if(size<4||data[0]!=0xff||data[1]!=JPEG_MARKER_START)return EINVAL;
+		size_t at=2;
+		bool frame=false;
+		while(size-at>=4){
+			if(data[at]!=0xff)return EINVAL;
+			unsigned marker=data[at+1],length=be16(data+at+2);
+			at+=4;
+			if(length<2||(size_t)length-2>size-at)return EINVAL;
+			length-=2;
+			if(marker==JPEG_MARKER_BASELINE||marker==JPEG_MARKER_EXTENDED||marker==JPEG_MARKER_PROGRESSIVE){
+				if(length<6)return EINVAL;
+				image.height=be16(data+at+1);
+				image.width=be16(data+at+3);
+				image.channels=data[at+5];
+				if(!image.channels||image.channels>4||length!=6+3*image.channels)return EINVAL;
+				image.depth=data[at]*image.channels;
+				image.progressive=marker==JPEG_MARKER_PROGRESSIVE;
+				frame=true;
+				break;
+			}
+			at+=length;
+		}
+		if(!frame)return EINVAL;
+	}else return ENOTSUP;
+	if(!dimensions(image.width,image.height,pixel_limit))return EINVAL;
+	*out=image;
+	return 0;
 }
