@@ -50,6 +50,7 @@ summary_pattern+='|EFI controller concurrent self test done:'
 summary_pattern+='|EFI dispatcher self test done:'
 summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
+summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -70,6 +71,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-producer.efi" "$BUILD_DI
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-fault-producer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_DIR/utils/efi-fixtures/discovery-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -97,6 +99,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{binding-holder,binding-peer}.efi "$LOGDIR/in
 cp "$BUILD_DIR/utils/efi-fixtures/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discovery-consumer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -108,6 +111,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{binding-holder,binding-peer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{dispatch-driver,dispatch-producer,dispatch-consumer,dispatch-fault-producer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{discovery-driver,discovery-producer,discovery-consumer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/console-probe.efi"
+chmod 755 "$LOGDIR/initramfs/efi/serial-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -182,6 +186,8 @@ run_case(){
 	grep -aEq 'EFI map capture self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'Physical map reserve self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI console service probe passed' "$log"
+	grep -aEq 'EFI serial self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI serial service probe passed' "$log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI filesystem service probe passed' "$log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -207,6 +213,7 @@ selectors+=',efi-controller-concurrent'
 selectors+=',efi-dispatcher'
 selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
+selectors+=',efi-serial'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -293,6 +300,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI console self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'tty stream self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI console service probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI serial self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI serial service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI filesystem self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI filesystem service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'file metadata self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Inject real UART bytes at native EFI console fixture checkpoints."""
+"""Inject real UART bytes at native EFI console and SerialIo checkpoints."""
 
 import argparse
 import os
@@ -21,6 +21,10 @@ def run():
         (b"EFI console notify ready", b"b"),
         (b"EFI console reset ready", b"z"),
         (b"EFI console service probe passed", b""),
+        (b"EFI serial input ready", b"\x00\x0d\x0a\xc3\xa9"),
+        (b"EFI serial partial ready", b"xy"),
+        (b"EFI serial reset ready", b"z"),
+        (b"EFI serial service probe passed", b""),
     )
     deadline = time.monotonic() + 170
     connection = None
@@ -53,7 +57,8 @@ def run():
                     pass
             if log is not None:
                 accumulated += log.read(65536)
-            if b"EFI console service probe failed" in accumulated or b"PANIC:" in accumulated:
+            failed = b"EFI console service probe failed" in accumulated or b"EFI serial probe failed" in accumulated
+            if failed or b"PANIC:" in accumulated:
                 raise RuntimeError("the VM reported a console failure or kernel panic")
             while checkpoint < len(checkpoints) and checkpoints[checkpoint][0] in accumulated:
                 gate, payload = checkpoints[checkpoint]
@@ -64,6 +69,8 @@ def run():
                 print(f"PASS: {gate.decode()} ({len(payload)} UART bytes)", flush=True)
                 checkpoint += 1
             if checkpoint == len(checkpoints):
+                if accumulated.count(b"EFI serial raw output\r\n") != 1:
+                    raise RuntimeError("physical SerialIo output did not preserve a single raw CR/LF pair")
                 return 0
             try:
                 os.kill(args.pid, 0)
