@@ -45,7 +45,7 @@ bool serial_valid(bool condition,const char16*message){
 
 static bool guid_equal(const void*left,const efi_guid*right){
 	const uint8_t*a=(const void*)left,*b=(const void*)right;
-	for(size_t i=0;i<sizeof(*left);i++)if(a[i]!=b[i])return false;
+	for(size_t i=0;i<sizeof(efi_guid);i++)if(a[i]!=b[i])return false;
 	return true;
 }
 
