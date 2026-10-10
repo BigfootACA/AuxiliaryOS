@@ -11,6 +11,7 @@
 #include"../providers/provider-private.h"
 #include"../providers/discovery.h"
 #include"physical-map-private.h"
+#include"memory-region.h"
 
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
@@ -28,6 +29,7 @@ void efi_domain_unref(efi_domain*domain){
 	if(!domain||__atomic_sub_fetch(&domain->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_images_clear(domain);
 	efi_providers_clear(domain);
+	efi_regions_clear(domain);
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
 	efi_protocol_notifications_clear(domain);
@@ -177,6 +179,7 @@ int efi_domain_destroy(efi_domain*domain){
 	dispatcher_locked=true;
 	efi_dispatcher_stop(domain);
 	efi_providers_quiesce(domain);
+	efi_regions_clear(domain);
 	stopped=true;
 	mutex_lock_uninterruptible(&domain->lock);
 	/* All present allocations are contained in this exclusive physical pool. */

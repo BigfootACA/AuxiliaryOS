@@ -2,6 +2,7 @@
 
 #include"domain-private.h"
 #include"physical-map-private.h"
+#include"memory-region.h"
 
 static spinlock inventory_lock=spinlock_initiator;
 static list*inventory_domains;
@@ -36,6 +37,16 @@ void efi_inventory_capture_pages(efi_domain*viewer,uintn_t physical,efi_map_page
 	spinlock_lock(&inventory_lock);
 	for(list*l=list_first(inventory_domains);l;l=list_next(l)){
 		container_val(domain,l,efi_domain,inventory);
+		for(list*n=list_first(domain->regions);n;n=list_next(n)){
+			container_val(region,n,efi_memory_region,node);
+			uintn_t start=mm_pinned_phys(region->memory),limit=start+mm_pinned_size(region->memory);
+			for(uintn_t address=MAX(start,physical);address<MIN(limit,end);address+=PAGE_SIZE){
+				efi_map_page_snapshot*page=&pages[(address-physical)/PAGE_SIZE];
+				page->overlaid=true;
+				page->type=region->type;
+				page->prot=region->prot;
+			}
+		}
 		uintn_t base=mm_pinned_phys(domain->memory),limit=base+domain->pages*PAGE_SIZE;
 		if(base>=end||limit<=physical)continue;
 		uintn_t first=MAX(base,physical),last=MIN(limit,end);
