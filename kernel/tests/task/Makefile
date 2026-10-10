@@ -42,6 +42,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-string-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-string-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-image-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-image-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-ex-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-selftest.c.o
