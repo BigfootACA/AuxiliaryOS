@@ -1,0 +1,126 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"font-render-private.h"
+
+efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_font_catalog*catalog){
+	memzero(catalog,sizeof(*catalog));
+	for(list*l=list_first(state->lists);l;l=list_next(l)){
+		container_val(record,l,efi_hii_list,node);
+		if(!record->live)continue;
+		efi_hii_fonts fonts={0};
+		efi_status status=efi_hii_fonts_parse(record->bytes,record->size,&fonts);
+		if(status!=EFI_SUCCESS){
+			efi_hii_fonts_free(&fonts);
+			return status;
+		}
+		if(fonts.metadata>EFI_HII_FONT_METADATA_LIMIT-catalog->fonts.metadata){
+			efi_hii_fonts_free(&fonts);
+			return EFI_OUT_OF_RESOURCES;
+		}
+		catalog->fonts.metadata+=fonts.metadata;
+		while(fonts.packages){
+			container_val(font,list_first(fonts.packages),efi_hii_font_package,node);
+			list_obj_strip(&fonts.packages,&font->node);
+			font->owner=&catalog->fonts;
+			list_obj_add(&catalog->fonts.packages,&font->node);
+			if(catalog->count==EFI_HII_CATALOG_LIMIT){
+				efi_hii_fonts_free(&fonts);
+				return EFI_OUT_OF_RESOURCES;
+			}
+			efi_hii_font_choice*choice=zalloc(sizeof(*choice));
+			if(!choice){
+				efi_hii_fonts_free(&fonts);
+				return EFI_OUT_OF_RESOURCES;
+			}
+			choice->package=font;
+			choice->handle=record->handle;
+			choice->offset=(size_t)(font->bytes-record->bytes);
+			list_obj_add(&catalog->choices,&choice->node);
+			catalog->count++;
+		}
+	}
+	return EFI_SUCCESS;
+}
+
+void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog){
+	while(catalog->choices){
+		container_val(choice,list_first(catalog->choices),efi_hii_font_choice,node);
+		list_obj_strip(&catalog->choices,&choice->node);
+		free(choice);
+	}
+	efi_hii_fonts_free(&catalog->fonts);
+	memzero(catalog,sizeof(*catalog));
+}
+
+efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16**out,size_t*units){
+	if(!address)return EFI_INVALID_PARAMETER;
+	char16*text=NULL;
+	size_t capacity=0;
+	for(size_t i=0;i<EFI_HII_TEXT_UNIT_LIMIT;i++){
+		if(i==capacity){
+			size_t next=MIN(EFI_HII_TEXT_UNIT_LIMIT,MAX(capacity*2,32));
+			char16*expanded=realloc(text,next*sizeof(*text));
+			if(!expanded){
+				free(text);
+				return EFI_OUT_OF_RESOURCES;
+			}
+			text=expanded;
+			capacity=next;
+		}
+		if(mm_copy_from_user(state->domain->mm,text+i,address+i*sizeof(*text),sizeof(*text))||!efi_hii_character_valid(text[i]))break;
+		if(!text[i]){
+			*out=text;
+			*units=i;
+			return EFI_SUCCESS;
+		}
+	}
+	free(text);
+	return EFI_INVALID_PARAMETER;
+}
+
+efi_status efi_hii_font_request_read(efi_hii_database*state,uintn_t address,efi_hii_font_request*request){
+	memzero(request,sizeof(*request));
+	request->foreground=(efi_graphics_output_blt_pixel){192,192,192,0};
+	request->size=EFI_GLYPH_HEIGHT;
+	memcpy(request->name,L"sysdefault",sizeof(L"sysdefault"));
+	if(!address)return EFI_SUCCESS;
+	efi_font_display_info information;
+	if(mm_copy_from_user(state->domain->mm,&information,address,offsetof(efi_font_display_info,font_info.name)))return EFI_INVALID_PARAMETER;
+	uint32_t mask=information.font_info_mask;
+	uint32_t valid=EFI_FONT_INFO_SYS_FONT|EFI_FONT_INFO_SYS_SIZE|EFI_FONT_INFO_SYS_STYLE|EFI_FONT_INFO_SYS_FORE_COLOR|
+		EFI_FONT_INFO_SYS_BACK_COLOR|EFI_FONT_INFO_RESIZE|EFI_FONT_INFO_RESTYLE|EFI_FONT_INFO_ANY_FONT|EFI_FONT_INFO_ANY_SIZE|EFI_FONT_INFO_ANY_STYLE;
+	if(mask&~valid)return EFI_INVALID_PARAMETER;
+	if(((mask&EFI_FONT_INFO_SYS_FONT)&&(mask&EFI_FONT_INFO_ANY_FONT))||
+		((mask&EFI_FONT_INFO_SYS_SIZE)&&(mask&EFI_FONT_INFO_ANY_SIZE))||
+		((mask&EFI_FONT_INFO_SYS_STYLE)&&(mask&EFI_FONT_INFO_ANY_STYLE))||
+		((mask&EFI_FONT_INFO_RESIZE)&&(mask&EFI_FONT_INFO_ANY_SIZE))||
+		((mask&EFI_FONT_INFO_RESTYLE)&&(mask&EFI_FONT_INFO_ANY_STYLE)))return EFI_INVALID_PARAMETER;
+	request->mask=mask;
+	if(!(mask&EFI_FONT_INFO_SYS_FORE_COLOR))request->foreground=information.foreground_color;
+	if(!(mask&EFI_FONT_INFO_SYS_BACK_COLOR))request->background=information.background_color;
+	if(!(mask&EFI_FONT_INFO_SYS_SIZE))request->size=information.font_info.size;
+	if(!(mask&EFI_FONT_INFO_SYS_STYLE))request->style=information.font_info.style;
+	if(!(mask&(EFI_FONT_INFO_SYS_FONT|EFI_FONT_INFO_ANY_FONT))){
+		for(size_t i=0;i<ARRAY_SIZE(request->name);i++){
+			uintn_t at=address+offsetof(efi_font_display_info,font_info.name)+i*sizeof(char16);
+			if(mm_copy_from_user(state->domain->mm,request->name+i,at,sizeof(char16)))return EFI_INVALID_PARAMETER;
+			if(!request->name[i])return EFI_SUCCESS;
+		}
+		return EFI_INVALID_PARAMETER;
+	}
+	return EFI_SUCCESS;
+}
+
+const efi_hii_font_choice*efi_hii_font_select(const efi_hii_font_catalog*catalog,const efi_hii_font_request*request){
+	for(unsigned pass=0;pass<2;pass++)for(list*l=list_first(catalog->choices);l;l=list_next(l)){
+		container_val(choice,l,efi_hii_font_choice,node);
+		efi_hii_font_package*font=choice->package;
+		if(font->simple)continue;
+		if(!(request->mask&EFI_FONT_INFO_ANY_FONT)&&wcscmp(font->name,request->name))continue;
+		bool size=font->cell.height==request->size||(request->mask&EFI_FONT_INFO_ANY_SIZE);
+		bool style=font->style==request->style||(request->mask&EFI_FONT_INFO_ANY_STYLE);
+		if(!pass&&size&&style)return choice;
+		if(pass&&(size||(request->mask&EFI_FONT_INFO_RESIZE))&&(style||(request->mask&EFI_FONT_INFO_RESTYLE)))return choice;
+	}
+	return NULL;
+}
