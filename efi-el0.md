@@ -423,7 +423,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] EFI 提供者按方法参数数量捕获 ARM64 寄存器/栈参数；10 参数原生 GOP Blt、跨页/边界/权限及 Runtime 隔离检查通过完整 KVM 矩阵。
 - [x] 通用显示端点的独立身份/模式副本、稳定 ID、短期访问与拔出同步，通过完整 KVM 矩阵。
 - [x] GOP QueryMode/SetMode、四种 Blt 及 SetMode 后的真实物理 framebuffer；Runtime 隔离、直接写入自动刷新及宿主像素验证通过完整 KVM 矩阵。
-- [ ] GOP 初始模式自动选择、EDID Discovered/Active/Override、完整显示总线路径及 EBS 后 framebuffer 交接。
+- [x] GOP 发布前初始化模式及物理 framebuffer；真实 VirtIO-GPU EDID、Discovered/Active 和平台 Override 通过完整 KVM 矩阵。
+- [ ] EFI DXE 安装的 EDID Override 消费、完整显示总线路径及 EBS 后 framebuffer 交接。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -669,13 +670,17 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    通用显示端点复制身份/模式并提供独立 inventory/observer，元数据引用不持有硬件；短期访问按设备串行并保留实际 screen 引用。
    显示拔出阻止新访问，排空当前访问后再拆除客户端/后端；失败在释放移除门禁前恢复访问，拔出后端点副本仍可读且不允许旧设备访问。
    完整 KVM 四组中显示端点回归 57 项均零失败，验证真实模式/刷新回调、失败回滚、后端释放、重新注册及并发访问/移除。
-   GOP 在 SetMode 时按最大设备模式分配独立连续物理 RAM，VA=真实 PA；模式切换地址稳定，按可见 scanline/height 返回 FrameBufferSize，公开 Mode patch 不改变私有状态。
+   GOP 在发布前按最大设备模式分配独立连续物理 RAM，VA=真实 PA，并准备当前模式；背景 Runtime 不改变硬件模式和前台归属，App 启动后取得前台，模式切换地址稳定。
    对象所有映射独立于 AllocatePool/AllocatePages，FreePool/FreePages 拒绝释放；真实内存图描述为 LoaderData/WB/XP，Runtime 销毁前解绑图层和刷新线程，再撤销映射回收物理页。
    通用 surface 按设备管理前台图层；每 Runtime 的直接 framebuffer 写入由独立刷新线程检测并通过显示后端呈现，后台 Runtime 不争抢前台。
-   完整 KVM 1/4 核、ELF 用户空间及 AAVMF 四组通过：GOP 49、MM 338、用户空间 939 项零失败；真实 VirtIO-GPU 截图核对无后续 GOP 调用的直接写入，四张截图的完整 32x32 色块均正确。
+   完整 KVM 1/4 核、ELF 用户空间及 AAVMF 四组通过：GOP/EDID 76、display endpoint 82、MM 338、用户空间 939 项零失败；初始 framebuffer 不经 SetMode 直接写入后，四张宿主截图的完整 32x32 色块均正确。
+   EDID 从 VirtIO GET_EDID 获取真实数据，限制传输长度并校验声明扩展块和校验和；通用显示元数据提供独立快照与平台替换策略，各 Runtime 发布私有只读字节副本及可写协议结构。
+   无 EDID 的真实输出子句柄发布 Size=0/NULL；GetEdid 解引用 ChildHandle 地址，返回 caller-FreePool 数据；DONT_OVERRIDE 在缺少有效设备 EDID 时允许替换，空数据不会启用热插拔。
+   EDID 更新和拔出后保留旧字节指针到 Runtime 销毁；已覆盖截断、多块、填充、错误校验、输出权限、跨 Runtime 隔离及平台策略。真实后端热插拔事件采集和 EFI DXE Override 消费仍待补充。
+   内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。
-   GOP 初始模式自动选择、EDID、EBS 后显示交接、其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、完整 HII/Unicode 键盘布局及物理总线路径仍待实现。
+   EBS 后显示交接、其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、完整 HII/Unicode 键盘布局及物理总线路径仍待实现。
    原始写入保护目前以整盘为范围；更细的挂载区间保护和完整物理总线路径仍待实现。
    完整 Unicode Collation、扩展 MBR/El Torito 分区格式、完整设备驱动 Stop/移除生命周期仍待实现。
    设备提供者及其消费者完整生命周期仍待实现；未成功 Stop 时保留原引用并恢复已经断开的驱动。
