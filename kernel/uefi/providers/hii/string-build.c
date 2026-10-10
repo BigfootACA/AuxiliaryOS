@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"string-private.h"
+#include"font-private.h"
 
 typedef struct string_builder{
 	uint8_t*bytes;
@@ -155,32 +156,23 @@ static bool font_equal(const efi_font_info*a,const efi_font_info*b){
 	return a->style==b->style&&a->size==b->size&&!wcscmp(a->name,b->name);
 }
 
-static bool font_registered(efi_hii_database*state,const efi_font_info*font){
+static efi_status font_registered(efi_hii_database*state,const efi_font_info*font){
 	for(list*l=list_first(state->lists);l;l=list_next(l)){
 		container_val(record,l,efi_hii_list,node);
 		if(!record->live)continue;
-		for(size_t at=sizeof(efi_hii_package_list_header);at<record->size-sizeof(uint32_t);at+=efi_hii_package_size(record->bytes+at)){
-			const uint8_t*package=record->bytes+at;
-			if(efi_hii_package_type(package)!=EFI_HII_PACKAGE_FONTS)continue;
-			size_t size=efi_hii_package_size(package);
-			efi_hii_font_package_hdr header;
-			if(size<=sizeof(header))continue;
-			memcpy(&header,package,sizeof(header));
-			if(header.hdr_size>size||header.hdr_size<=sizeof(header)||header.glyph_block_offset<header.hdr_size||
-				header.glyph_block_offset>=size||header.font_style!=font->style||header.cell.height!=font->size)continue;
-			char16*name=NULL;
-			size_t units=0,used=0;
-			efi_status status=efi_hii_ucs2_decode(package+sizeof(header),header.hdr_size-sizeof(header),&name,&units,&used);
-			bool match=status==EFI_SUCCESS&&!wcscmp(name,font->name);
-			free(name);
-			if(match)return true;
-		}
+		efi_hii_fonts fonts={0};
+		efi_status status=efi_hii_fonts_parse(record->bytes,record->size,&fonts);
+		bool match=status==EFI_SUCCESS&&efi_hii_fonts_have(&fonts,font);
+		efi_hii_fonts_free(&fonts);
+		if(status!=EFI_SUCCESS)return status;
+		if(match)return EFI_SUCCESS;
 	}
-	return false;
+	return EFI_NOT_FOUND;
 }
 
 efi_status efi_hii_strings_font(efi_hii_database*state,efi_hii_string_package*package,const efi_font_info*font,size_t size,uint8_t*id){
-	if(!font_registered(state,font))return EFI_INVALID_PARAMETER;
+	efi_status status=font_registered(state,font);
+	if(status!=EFI_SUCCESS)return status==EFI_NOT_FOUND?EFI_INVALID_PARAMETER:status;
 	unsigned free_id=EFI_HII_FONT_COUNT;
 	for(unsigned i=1;i<EFI_HII_FONT_COUNT;i++){
 		if(package->fonts[i]&&font_equal(package->fonts[i],font)){
