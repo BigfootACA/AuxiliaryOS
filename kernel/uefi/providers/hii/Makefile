@@ -4,6 +4,7 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/notifications
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/keyboard.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/string-codec.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/string-parse.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/string-build.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/string-language.c.o
 $(O)/kernel/uefi/providers/hii/builtin.a: $(target-kernel-uefi-providers-hii)
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/hii/builtin.a
