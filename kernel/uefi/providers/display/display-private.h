@@ -7,13 +7,16 @@
 #include"../../execution/execution-private.h"
 #include"../../domain/memory-region.h"
 #include<kernel/interaction/display/display-surface.h>
+#include<kernel/interaction/display/display-edid.h>
 #include<efi/protocols/graphics_output.h>
+#include<efi/protocols/edid.h>
 #include<efi/protocols/device_path.h>
 
 typedef enum efi_display_method{
 	EFI_DISPLAY_QUERY_MODE,
 	EFI_DISPLAY_SET_MODE,
 	EFI_DISPLAY_BLT,
+	EFI_DISPLAY_GET_EDID,
 	EFI_DISPLAY_METHOD_COUNT,
 }efi_display_method;
 
@@ -21,17 +24,27 @@ typedef struct efi_display_backing{
 	efi_graphics_output_protocol protocol;
 	efi_graphics_output_protocol_mode mode;
 	efi_graphics_output_mode_information info;
+	efi_edid_discovered_protocol discovered;
+	efi_edid_active_protocol active;
 	uint8_t path[40];
 }efi_display_backing;
 
+typedef struct efi_display_edid_payload{
+	list node;
+	uintn_t address;
+	size_t pages;
+}efi_display_edid_payload;
+
 typedef struct efi_display_device{
 	list node;
+	list*edid_payloads;
 	display_record record;
 	display_endpoint*endpoint;
 	display_surface*surface;
 	efi_memory_region*region;
 	uintn_t backing;
 	uintn_t handle;
+	uint64_t edid_generation;
 	screen pixels;
 	uint8_t*shadow;
 	size_t size;
@@ -39,6 +52,8 @@ typedef struct efi_display_device{
 	efi_graphics_output_mode_information info;
 	mutex lock;
 	bool present;
+	bool edid_published;
+	bool edid_initialized;
 }efi_display_device;
 
 typedef struct efi_display_state{
@@ -46,6 +61,8 @@ typedef struct efi_display_state{
 	list*devices;
 	mutex devices_lock;
 	uintn_t stubs;
+	uintn_t override_backing;
+	uintn_t override_handle;
 	uint64_t generation;
 	spinlock worker_lock;
 	wait_queue worker_wait;
@@ -55,6 +72,7 @@ typedef struct efi_display_state{
 }efi_display_state;
 
 extern int efi_display_publish(efi_display_state*state,const display_record*record,efi_display_device**out);
+extern efi_status efi_display_initialize(efi_display_state*state,efi_display_device*device);
 extern void efi_display_mirror(efi_display_device*device);
 extern int efi_display_quiesce_device(efi_display_device*device);
 extern void efi_display_destroy_device(efi_display_state*state,efi_display_device*device);
@@ -63,5 +81,9 @@ extern efi_status efi_display_blt(efi_display_state*state,efi_display_device*dev
 extern int efi_display_refresh_pixels(efi_display_device*device);
 extern int efi_display_worker_start(efi_display_state*state);
 extern void efi_display_worker_stop(efi_display_state*state);
+extern efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*device);
+extern efi_status efi_display_edid_override(efi_display_state*state,const uint64_t*args);
+extern void efi_display_edid_destroy(efi_display_state*state);
+extern void efi_display_edid_device_destroy(efi_display_state*state,efi_display_device*device);
 
 #endif

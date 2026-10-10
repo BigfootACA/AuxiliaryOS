@@ -34,7 +34,7 @@ static efi_status query_mode(efi_display_state*state,efi_display_device*device,c
 	return EFI_SUCCESS;
 }
 
-static efi_status set_mode(efi_display_state*state,efi_display_device*device,size_t index){
+static efi_status prepare_mode(efi_display_state*state,efi_display_device*device,size_t index,bool foreground){
 	if(index>=device->record.mode_count)return EFI_UNSUPPORTED;
 	display_mode mode;
 	efi_graphics_output_mode_information info;
@@ -60,8 +60,8 @@ static efi_status set_mode(efi_display_state*state,efi_display_device*device,siz
 	if(r)return r==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_DEVICE_ERROR;
 	display_record previous;
 	(void)display_endpoint_record_get(device->endpoint,&previous);
-	r=display_endpoint_mode_set(device->endpoint,index);
-	if(!r)r=display_surface_activate(surface);
+	if(foreground)r=display_endpoint_mode_set(device->endpoint,index);
+	if(!r&&foreground)r=display_surface_activate(surface);
 	if(r){
 		(void)display_endpoint_mode_set(device->endpoint,previous.current_mode);
 		while(display_surface_destroy(surface)==EBUSY)task_yield();
@@ -77,12 +77,16 @@ static efi_status set_mode(efi_display_state*state,efi_display_device*device,siz
 	memset(device->shadow,0,size);
 	if(old)while(display_surface_destroy(old)==EBUSY)task_yield();
 	area full={{0,0},{mode.width,mode.height}};
-	r=display_surface_refresh(surface,&full);
-	if(!r)r=efi_display_worker_start(state);
+	if(foreground)r=display_surface_refresh(surface,&full);
+	if(!r&&foreground)r=efi_display_worker_start(state);
 	return r?EFI_DEVICE_ERROR:EFI_SUCCESS;
+}
+
+efi_status efi_display_initialize(efi_display_state*state,efi_display_device*device){
+	return prepare_mode(state,device,device->record.current_mode,false);
 }
 
 efi_status efi_display_mode(efi_display_state*state,efi_display_device*device,efi_display_method method,const uint64_t*args){
 	if(method==EFI_DISPLAY_QUERY_MODE)return query_mode(state,device,args);
-	return set_mode(state,device,args[1]);
+	return prepare_mode(state,device,args[1],true);
 }

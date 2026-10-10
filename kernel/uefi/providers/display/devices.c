@@ -49,6 +49,13 @@ int efi_display_publish(efi_display_state*state,const display_record*record,efi_
 	memcpy(backing->path,&vendor,sizeof(vendor));
 	memcpy(backing->path+sizeof(vendor),&record->id,sizeof(record->id));
 	memcpy(backing->path+sizeof(vendor)+sizeof(record->id),&end,sizeof(end));
+	status=efi_display_initialize(state,device);
+	if(status!=EFI_SUCCESS){
+		efi_memory_region*region=device->region;
+		efi_display_destroy_device(state,device);
+		if(region)(void)efi_domain_release_region(state->domain,region);
+		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EAGAIN;
+	}
 	efi_display_mirror(device);
 	efi_protocol_binding pairs[]={
 		{gEfiGraphicsOutputProtocolGuid,device->backing+offsetof(efi_display_backing,protocol)},
@@ -56,10 +63,19 @@ int efi_display_publish(efi_display_state*state,const display_record*record,efi_
 	};
 	status=efi_protocol_install_many(state->domain,&device->handle,pairs,ARRAY_SIZE(pairs),false,true,NULL,NULL);
 	if(status!=EFI_SUCCESS){
+		efi_memory_region*region=device->region;
 		efi_display_destroy_device(state,device);
+		if(region)(void)efi_domain_release_region(state->domain,region);
 		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 	}
 	device->present=true;
+	status=efi_display_edid_refresh(state,device);
+	if(status!=EFI_SUCCESS){
+		efi_memory_region*region=device->region;
+		efi_display_destroy_device(state,device);
+		if(region)(void)efi_domain_release_region(state->domain,region);
+		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EAGAIN;
+	}
 	list_obj_add(&state->devices,&device->node);
 	*out=device;
 	return 0;
@@ -72,6 +88,7 @@ int efi_display_quiesce_device(efi_display_device*device){
 		if(!r)device->surface=NULL;
 	}
 	if(!r){
+		/* Domain-owned regions are unmapped by efi_regions_clear after every surface has drained. */
 		device->region=NULL;
 		free(device->shadow);
 		device->shadow=NULL;
@@ -83,6 +100,7 @@ void efi_display_destroy_device(efi_display_state*state,efi_display_device*devic
 	if(!device)return;
 	while(efi_display_quiesce_device(device)==EBUSY)task_yield();
 	if(device->handle)efi_protocol_remove_handle(state->domain,device->handle);
+	efi_display_edid_device_destroy(state,device);
 	if(device->backing)(void)efi_domain_free_owned(state->domain,device->backing,1);
 	display_endpoint_put(device->endpoint);
 	free(device);
