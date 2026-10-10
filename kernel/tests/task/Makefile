@@ -5,6 +5,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o
