@@ -59,6 +59,16 @@ efi_image_record*efi_provider_call_image_get(efi_provider_call*call,uintn_t func
 	return record;
 }
 
+efi_status efi_provider_call_unbind(efi_provider_call*call){
+	if(!call||call->pending)return EFI_ACCESS_DENIED;
+	const efi_provider_continuation_ops*ops=call->ops;
+	void*data=call->data;
+	call->ops=NULL;
+	call->data=NULL;
+	if(ops)ops->release(call->domain,call->instance->state,data);
+	return EFI_SUCCESS;
+}
+
 /* Enter and leave with the call mutex held; the guest always runs without it. */
 static void finish(efi_provider_call*call){
 	efi_domain*domain=call->domain;
