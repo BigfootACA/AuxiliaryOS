@@ -2,6 +2,7 @@
 
 #include"database-private.h"
 #include"string-private.h"
+#include"image-private.h"
 
 /* Opaque tokens are never dereferenced and never reused, including across domains. */
 static uintn_t next_handle=1;
@@ -60,6 +61,10 @@ efi_status efi_hii_packages_read(efi_hii_database*state,uintn_t address,uint8_t*
 	efi_hii_strings strings={0};
 	status=efi_hii_strings_parse(bytes,length,&strings);
 	efi_hii_strings_free(&strings);
+	if(status!=EFI_SUCCESS)goto fail;
+	efi_hii_image_package images={0};
+	status=efi_hii_images_parse(bytes,length,&images);
+	efi_hii_image_package_free(&images);
 	if(status!=EFI_SUCCESS)goto fail;
 	*out=bytes;
 	*size=length;
