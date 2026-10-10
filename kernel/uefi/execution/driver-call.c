@@ -8,7 +8,7 @@ efi_status efi_guest_upcall_begin_arguments(
 	uintn_t function,const uintn_t*args,unsigned count,const efi_guest_call_ops*ops,void*data
 ){
 #if defined(HAVE_cpu_context_aarch64)
-	if(!ops||!ops->complete||!args||count>EFI_NOTIFICATION_ARGUMENT_MAX)return EFI_INVALID_PARAMETER;
+	if(!ops||!ops->complete||!args||count>EFI_GUEST_ARGUMENTS_MAX)return EFI_INVALID_PARAMETER;
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
 	if(!efi_image_callback_pin(record))return EFI_ACCESS_DENIED;
@@ -31,8 +31,11 @@ efi_status efi_guest_upcall_begin_arguments(
 	memzero(cpu->gregs,sizeof(cpu->gregs));
 	memzero(cpu->vregs,sizeof(cpu->vregs));
 	cpu->fpsr=cpu->fpcr=0;
-	for(unsigned i=0;i<count;i++)cpu->gregs[i]=args[i];
-	cpu->sp=stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
+	unsigned registers=MIN(count,EFI_GUEST_REGISTER_ARGUMENTS);
+	for(unsigned i=0;i<registers;i++)cpu->gregs[i]=args[i];
+	size_t stack_bytes=(count-registers)*sizeof(*args);
+	cpu->sp=stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE-round_up(stack_bytes,EFI_GUEST_STACK_ALIGNMENT);
+	if(stack_bytes)memcpy((void*)mm_phys_to_virt(cpu->sp),args+registers,stack_bytes);
 	cpu->elr=function;
 	cpu->lr=efi_stub_address(image->domain,EFI_SVC_IMAGE_CALL_RETURN);
 	owner->user_tls=0;

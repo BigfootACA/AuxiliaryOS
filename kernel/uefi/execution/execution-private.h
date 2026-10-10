@@ -39,6 +39,12 @@
 #define EFI_TARGET_REVISION ((2U<<16)|100U)
 #define EFI_CALLBACK_DEPTH 8U
 
+typedef enum efi_guest_argument_abi{
+	EFI_GUEST_REGISTER_ARGUMENTS=8,
+	EFI_GUEST_ARGUMENTS_MAX=16,
+	EFI_GUEST_STACK_ALIGNMENT=16,
+}efi_guest_argument_abi;
+
 typedef enum efi_event_continuation_type{
 	EFI_EVENT_CONTINUE_NONE,
 	EFI_EVENT_CONTINUE_CHECK,
