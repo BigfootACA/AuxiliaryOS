@@ -298,6 +298,28 @@ $(O)/utils/efi-fixtures/serial-probe.elf: $(efi-serial-probe-objects) $(EDK2_DIR
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/input-probe.c.o: $(TOPDIR)/utils/efi-fixtures/input-probe.c $(TOPDIR)/utils/efi-fixtures/input-contract.h \
+	$(TOPDIR)/include/efi/protocols/input_device_path.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/input-keyboard.c.o: $(TOPDIR)/utils/efi-fixtures/input-keyboard.c $(TOPDIR)/utils/efi-fixtures/input-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/input-pointer.c.o: $(TOPDIR)/utils/efi-fixtures/input-pointer.c $(TOPDIR)/utils/efi-fixtures/input-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+efi-input-probe-objects := $(O)/utils/efi-fixtures/input-probe.c.o $(O)/utils/efi-fixtures/input-keyboard.c.o \
+	$(O)/utils/efi-fixtures/input-pointer.c.o
+
+$(O)/utils/efi-fixtures/input-probe.elf: $(efi-input-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
 	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
