@@ -10,6 +10,14 @@
 #include<stdbool.h>
 #include<pe.h>
 
+typedef enum pe_directory_index{
+	PE_DIRECTORY_IMPORT=1,
+	PE_DIRECTORY_RESOURCE=2,
+	PE_DIRECTORY_BASE_RELOCATION=5,
+	PE_DIRECTORY_TLS=9,
+	PE_DIRECTORY_DELAY_IMPORT=13,
+}pe_directory_index;
+
 typedef struct pe_reader{
 	int(*read)(void*context,uint64_t offset,void*buffer,size_t size);
 	void*context;
@@ -26,6 +34,7 @@ typedef struct pe_image{
 	uint16_t section_count;
 	bool relocations_stripped;
 	pe_data_dir relocations;
+	pe_data_dir resources;
 	pe_section_header*sections;
 }pe_image;
 

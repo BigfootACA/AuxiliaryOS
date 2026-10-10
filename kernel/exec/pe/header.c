@@ -85,9 +85,13 @@ int pe_image_parse(const pe_reader*reader,pe_image*image){
 	if(!range_valid(sections,(uint64_t)head.sections_cnt*sizeof(pe_section_header),opt.headers_size))return ENOEXEC;
 	if(opt.headers_size>reader->size)return ENOEXEC;
 	/* EFI uses native protocols rather than Windows imports or TLS startup. */
-	if(opt.data_dir[1].size||opt.data_dir[9].size||opt.data_dir[13].size)return ENOTSUP;
-	if(!range_valid(opt.data_dir[5].virt_addr,opt.data_dir[5].size,opt.image_size))return ENOEXEC;
-	if((opt.data_dir[5].size!=0)!=(opt.data_dir[5].virt_addr!=0))return ENOEXEC;
+	if(opt.data_dir[PE_DIRECTORY_IMPORT].size||opt.data_dir[PE_DIRECTORY_TLS].size||opt.data_dir[PE_DIRECTORY_DELAY_IMPORT].size)return ENOTSUP;
+	const pe_directory_index directories[]={PE_DIRECTORY_BASE_RELOCATION,PE_DIRECTORY_RESOURCE};
+	for(size_t i=0;i<ARRAY_SIZE(directories);i++){
+		pe_data_dir directory=opt.data_dir[directories[i]];
+		if(!range_valid(directory.virt_addr,directory.size,opt.image_size))return ENOEXEC;
+		if((directory.size!=0)!=(directory.virt_addr!=0))return ENOEXEC;
+	}
 	image->preferred_base=opt.image_base;
 	image->size=opt.image_size;
 	image->headers_size=opt.headers_size;
@@ -96,7 +100,8 @@ int pe_image_parse(const pe_reader*reader,pe_image*image){
 	image->subsystem=opt.subsystem;
 	image->section_count=head.sections_cnt;
 	image->relocations_stripped=(head.flags&PE_FLAG_RELOCS_STRIPPED)!=0;
-	image->relocations=opt.data_dir[5];
+	image->relocations=opt.data_dir[PE_DIRECTORY_BASE_RELOCATION];
+	image->resources=opt.data_dir[PE_DIRECTORY_RESOURCE];
 	image->sections=malloc((size_t)head.sections_cnt*sizeof(pe_section_header));
 	if(!image->sections){
 		r=ENOMEM;
