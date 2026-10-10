@@ -5,6 +5,7 @@
 
 #include<kernel/interaction/display/display-endpoint.h>
 #include<kernel/interaction/display/display-surface.h>
+#include<kernel/interaction/display/display-edid.h>
 
 struct display_endpoint{
 	display_endpoint*next;
@@ -14,6 +15,11 @@ struct display_endpoint{
 	display_surface*surfaces;
 	display_surface*active_surface;
 	size_t surface_count;
+	display_edid_blob*edid;
+	display_edid_blob*edid_override;
+	uint64_t edid_generation;
+	uint32_t edid_policy;
+	bool override_present;
 	spinlock metadata_lock;
 	mutex access_lock;
 	unsigned references;
@@ -29,5 +35,7 @@ extern void display_endpoint_detach(display_device*display);
 extern void display_endpoint_mode_changed(display_device*display,size_t index,uint64_t mode_generation);
 /* Caller holds the endpoint access mutex and has gated new access. */
 extern int display_surfaces_detach(display_endpoint*endpoint);
+extern void display_edid_blob_put(display_edid_blob*blob);
+extern void display_endpoint_metadata_changed(display_endpoint*endpoint);
 
 #endif

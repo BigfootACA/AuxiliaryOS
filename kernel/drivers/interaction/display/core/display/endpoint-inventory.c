@@ -28,6 +28,8 @@ display_endpoint*display_endpoint_ref(display_endpoint*endpoint){
 void display_endpoint_put(display_endpoint*endpoint){
 	if(!endpoint||__atomic_fetch_sub(&endpoint->references,1,__ATOMIC_ACQ_REL)!=1)return;
 	free(endpoint->modes);
+	display_edid_blob_put(endpoint->edid);
+	display_edid_blob_put(endpoint->edid_override);
 	free(endpoint);
 }
 
@@ -135,6 +137,20 @@ uint64_t display_inventory_generation(void){
 	uint64_t generation=inventory_generation;
 	spinlock_unlock_irqrestore(&inventory_lock,flags);
 	return generation;
+}
+
+void display_endpoint_metadata_changed(display_endpoint*endpoint){
+	uint64_t generation=0;
+	uintn_t flags=spinlock_lock_irqsave(&inventory_lock);
+	spinlock_lock(&endpoint->metadata_lock);
+	if(endpoint->published){
+		if(inventory_generation!=UINT64_MAX)inventory_generation++;
+		endpoint->record.generation=inventory_generation;
+		generation=inventory_generation;
+	}
+	spinlock_unlock(&endpoint->metadata_lock);
+	spinlock_unlock_irqrestore(&inventory_lock,flags);
+	if(generation)notify_inventory(generation);
 }
 
 int display_inventory_snapshot(display_record*records,size_t capacity,size_t*written,size_t*total){
