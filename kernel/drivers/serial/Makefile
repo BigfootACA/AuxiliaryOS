@@ -3,6 +3,7 @@ target-kernel-drivers-serial += $(O)/kernel/drivers/serial/configuration.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/pl01x.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/pl01x-control.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ns16550.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ns16550-control.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/bcm2835_aux.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/msm_uartdm.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/msm_geni.c.o

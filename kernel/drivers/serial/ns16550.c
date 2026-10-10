@@ -30,100 +30,12 @@
 #include<kernel/driver.h>
 #include<kernel/driver/serial.h>
 #include<platform.h>
-#include"ring.h"
+#include"ns16550-private.h"
 
 static const char*uart_ns16550="National Semiconductor NS16550 UART";
 static const char*uart_jz4780="Ingenic Semiconductor JZ4780 UART";
 
-#define NS16550_RBR      0x00
-#define NS16550_THR      0x00
-#define NS16550_IER      0x01
-#define NS16550_FCR      0x02
-#define NS16550_IIR      0x02
-#define NS16550_LCR      0x03
-#define NS16550_MCR      0x04
-#define NS16550_LSR      0x05
-#define NS16550_MSR      0x06
-#define NS16550_SPR      0x07
-#define NS16550_MDR1     0x08
-#define NS16550_UASR     0x0f
-#define NS16550_SCR      0x10
-#define NS16550_SSR      0x11
-#define NS16550_USR      0x1f
-#define NS16550_IER_RDI  0x01
-#define NS16550_IER_THRI 0x02
-#define NS16550_IER_RLSI 0x04
-#define NS16550_IIR_NONE 0x01
-#define NS16550_IIR_ID   0x0e
-#define NS16550_IIR_MSI  0x00
-#define NS16550_IIR_THRI 0x02
-#define NS16550_IIR_RDI  0x04
-#define NS16550_IIR_RLSI 0x06
-#define NS16550_IIR_BUSY 0x07
-#define NS16550_IIR_RTO  0x0c
-#define NS16550_LCR_DLAB 0x80
-#define NS16550_LSR_DR   0x01
-#define NS16550_LSR_OE   0x02
-#define NS16550_LSR_PE   0x04
-#define NS16550_LSR_FE   0x08
-#define NS16550_LSR_BI   0x10
-#define NS16550_LSR_THRE 0x20
-#define NS16550_LSR_TEMT 0x40
-#define NS16550_LSR_ERR  0x80
-#define NS16550_LSR_RXERR (NS16550_LSR_OE|NS16550_LSR_PE|\
-	NS16550_LSR_FE|NS16550_LSR_BI)
-#define NS16550_RX_ERROR BIT(8)
-
-struct ns16550_port{
-	uintn_t base;
-	device*dev;
-	size_t length;
-	uint32_t offset;
-	uint32_t shift;
-	uint32_t width;
-	bool irq_claimed;
-	bool irq_armed;
-	unsigned irq;
-	irq_type irq_type;
-	uint32_t ier;
-	spinlock control_lock;
-	spinlock rx_lock;
-	spinlock tx_lock;
-	wait_queue rx_event;
-	serial_ring rx;
-	serial_ring tx;
-};
-
 static bool ns16550_irq_handler(unsigned irq,void*arg);
-
-static void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t value){
-	if(unlikely(!port))return;
-	offset*=((size_t)1)<<port->shift;
-	void*addr=(uint8_t*)port->base+offset+port->offset;
-	switch(port->width){
-		case sizeof(uint8_t):mmio_write8(addr,value);break;
-		case sizeof(uint32_t):mmio_write32(addr,value);break;
-	}
-}
-
-static uint32_t ns16550_read(struct ns16550_port*port,size_t offset){
-	if(unlikely(!port))return 0;
-	offset*=((size_t)1)<<port->shift;
-	void*addr=(uint8_t*)port->base+offset+port->offset;
-	switch(port->width){
-		case sizeof(uint8_t):return mmio_read8(addr);
-		case sizeof(uint32_t):return mmio_read32(addr);
-	}
-	return 0;
-}
-
-static bool ns16550_has_reg(struct ns16550_port*port,size_t reg){
-	size_t offset;
-	if(unlikely(!port||port->offset>port->length))return false;
-	offset=reg<<port->shift;
-	return offset<=port->length-port->offset&&
-		port->width<=port->length-port->offset-offset;
-}
 
 static uint32_t ns16550_ier_update(
 	struct ns16550_port*port,uint32_t set,uint32_t clear
@@ -403,6 +315,14 @@ static int ns16550_probe(device*dev){
 	if(unlikely(dev->res->next||dev->res->length<1))RET(ERANGE);
 	port->base=dev->res->base,port->length=dev->res->length;
 	port->dev=dev;
+	if(of_is_compatible(&dev->of,"snps,dw-apb-uart"))port->kind=NS16550_KIND_DW;
+	else if(of_is_compatible(&dev->of,"nvidia,tegra20-uart"))port->kind=NS16550_KIND_TEGRA;
+	else if(of_is_compatible(&dev->of,"ingenic,jz4780-uart"))port->kind=NS16550_KIND_INGENIC;
+	else if(of_is_compatible(&dev->of,"ns16550a"))port->kind=NS16550_KIND_FIFO;
+	else port->kind=NS16550_KIND_LEGACY;
+	if(port->kind==NS16550_KIND_DW)
+		port->dw_16550_compatible=fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"snps,uart-16550-compatible",NULL)!=NULL;
+	of_read_u32(&dev->of,"fifo-size",&port->fifo_depth);
 	if(unlikely(
 		dev->of.match->data!=&uart_jz4780&&
 		dev->of.match->data!=&uart_ns16550
@@ -421,6 +341,7 @@ static int ns16550_probe(device*dev){
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
+	mutex_init(&port->configuration_lock,"ns16550-configuration");
 	port->rx_event=(wait_queue)wait_queue_initiator("ns16550-rx");
 	lcr=ns16550_read(port,NS16550_LCR);
 	if(unlikely(lcr&NS16550_LCR_DLAB))
@@ -475,6 +396,10 @@ static serial_driver ns16550={
 	.rx_wait = ns16550_rx_wait,
 	.rx_event_wait = ns16550_rx_event_wait,
 	.rx_event_cancel = ns16550_rx_event_cancel,
+	.get_configuration = ns16550_get_configuration,
+	.set_configuration = ns16550_set_configuration,
+	.get_control = ns16550_get_control,
+	.set_control = ns16550_set_control,
 };
 
 REGISTER_DRIVER(ns16550);
