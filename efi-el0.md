@@ -424,7 +424,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 通用显示端点的独立身份/模式副本、稳定 ID、短期访问与拔出同步，通过完整 KVM 矩阵。
 - [x] GOP QueryMode/SetMode、四种 Blt 及 SetMode 后的真实物理 framebuffer；Runtime 隔离、直接写入自动刷新及宿主像素验证通过完整 KVM 矩阵。
 - [x] GOP 发布前初始化模式及物理 framebuffer；真实 VirtIO-GPU EDID、Discovered/Active 和平台 Override 通过完整 KVM 矩阵。
-- [ ] EFI DXE 安装的 EDID Override 消费、完整显示总线路径及 EBS 后 framebuffer 交接。
+- [x] EFI DXE 安装的 EDID Override 消费：驻留 GetEdid 五参数、后台派发、嵌套服务、重装/取消/卸载及故障隔离通过完整 KVM 矩阵。
+- [ ] 完整显示总线路径、EDID 时序与模式过滤、真实硬件热插拔及 EBS 后 framebuffer 交接。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -676,7 +677,10 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    完整 KVM 1/4 核、ELF 用户空间及 AAVMF 四组通过：GOP/EDID 76、display endpoint 82、MM 338、用户空间 939 项零失败；初始 framebuffer 不经 SetMode 直接写入后，四张宿主截图的完整 32x32 色块均正确。
    EDID 从 VirtIO GET_EDID 获取真实数据，限制传输长度并校验声明扩展块和校验和；通用显示元数据提供独立快照与平台替换策略，各 Runtime 发布私有只读字节副本及可写协议结构。
    无 EDID 的真实输出子句柄发布 Size=0/NULL；GetEdid 解引用 ChildHandle 地址，返回 caller-FreePool 数据；DONT_OVERRIDE 在缺少有效设备 EDID 时允许替换，空数据不会启用热插拔。
-   EDID 更新和拔出后保留旧字节指针到 Runtime 销毁；已覆盖截断、多块、填充、错误校验、输出权限、跨 Runtime 隔离及平台策略。真实后端热插拔事件采集和 EFI DXE Override 消费仍待补充。
+   EDID 更新和拔出后保留旧字节指针到 Runtime 销毁；已覆盖截断、多块、填充、错误校验、输出权限、跨 Runtime 隔离及平台策略。真实后端热插拔事件采集和监视器时序解析/模式过滤仍待补充。
+   DXE Override 经通用异步 guest 标量调用队列执行，支持五参数及 EFI_STATUS 返回；协议变更在注册锁外通知，各 Runtime 独立排队、复制校验和应用结果，不修改全局显示元数据。
+   GetEdid 调用期间保留逻辑镜像和参数，返回数据仅消费对应 AllocatePool 记录；句柄/接口/函数/协议版本和 EDID 版本变更会取消或丢弃旧请求，无前台 App 时由驻留 dispatcher 执行。
+   原生 DXE 的 GetEdid 可以嵌套 AllocatePool、CRC 和 Stall；重装、DONT_OVERRIDE、坏校验、foreign 指针、正在执行时取消、卸载恢复及真实 guest fault/整域回收的 37 项回归通过四组 KVM。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。

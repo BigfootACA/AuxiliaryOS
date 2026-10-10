@@ -55,6 +55,7 @@ summary_pattern+='|EFI input self test done:|input stream self test done:|input 
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
 summary_pattern+='|EFI display self test done:'
+summary_pattern+='|EFI EDID consumer self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -78,6 +79,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/input-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/edid-probe.efi" "$BUILD_DIR/utils/efi-fixtures/edid-unload.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -108,6 +110,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/input-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{edid-probe,edid-unload}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -122,6 +125,7 @@ chmod 755 "$LOGDIR/initramfs/efi/console-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/serial-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/input-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/gop-probe.efi"
+chmod 755 "$LOGDIR/initramfs/efi/"{edid-probe,edid-unload}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -240,6 +244,7 @@ selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-endpoint'
 selectors+=',efi-display'
+selectors+=',efi-edid-consumer'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
