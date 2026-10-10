@@ -32,6 +32,8 @@ static void codecs(void){
 	static const uint8_t unicode_extended[]={0x0f,0xf1,0x01,0xec,0x80,0};
 	static const uint8_t unicode_define[]={0x0f,0xe8,0xfb,0x81,0};
 	static const uint8_t gap_define[]={0x18,0x68,0x80,0};
+	static const uint8_t controls[]={0x7f,0,7,0x7f,1,16,0x7f,0x20,0x7f,0x2b,0};
+	static const uint8_t literal_del[]={0x01,0x7f,0};
 	decoded(static_quote,sizeof(static_quote),L"\u2021","SCSU quote selects the package static window");
 	decoded(dynamic,sizeof(dynamic),L"\u0421\u0433","SCSU selected dynamic window decodes Cyrillic");
 	decoded(defined,sizeof(defined),L"\u0371","SCSU fixed-offset definition decodes Greek");
@@ -42,6 +44,8 @@ static void codecs(void){
 	decoded(unicode_extended,sizeof(unicode_extended),L"\U0001f600","Unicode-mode extended definition returns to single-byte mode");
 	decoded(unicode_define,sizeof(unicode_define),L"\u0371","Unicode-mode window definition uses the same fixed offsets");
 	decoded(gap_define,sizeof(gap_define),L"\ue000","dynamic window indices skip the CJK range as required by SCSU");
+	decoded(controls,sizeof(controls),L"\uf707\uf810\uf620\uf62b","UEFI SCSU controls become canonical UCS2 font and style hints");
+	decoded(literal_del,sizeof(literal_del),L"\x7f","quoted DEL remains a literal character instead of starting a font control");
 	static const uint8_t invalid[][4]={{0x0c,0,0,0},{0x18,0xa8,0,0},{0x0f,0xf2,0,0}};
 	for(size_t i=0;i<ARRAY_SIZE(invalid);i++){
 		char16*text=NULL;
@@ -67,6 +71,21 @@ static void codecs(void){
 		"UCS2 copies complete little-endian code units from unaligned package bytes"
 	);
 	free(text);
+	static const uint8_t rejected_controls[][4]={{0x7f,0x10,0,0},{0x7f,1,0,0},{0x0e,0xf0,0,0},{0x0e,0xfc,0xff,0}};
+	for(size_t i=0;i<ARRAY_SIZE(rejected_controls);i++){
+		text=NULL;
+		size_t length=i==1?2:sizeof(rejected_controls[i]);
+		check(
+			efi_hii_scsu_decode(rejected_controls[i],length,windows,&text,&units,&used,NULL)==EFI_INVALID_PARAMETER&&!text,
+			"unknown/truncated controls and reserved private characters reject the complete decoded string"
+		);
+	}
+	static const uint8_t reserved_ucs2[]={0,0xf0,0,0};
+	text=NULL;
+	check(
+		efi_hii_ucs2_decode(reserved_ucs2,sizeof(reserved_ucs2),&text,&units,&used)==EFI_INVALID_PARAMETER&&!text,
+		"UCS2 package input cannot smuggle reserved private-use glyph values"
+	);
 	check(efi_hii_language_valid("en-US;en-GB",true)&&!efi_hii_language_valid("en-US;",true)&&
 		!efi_hii_language_valid("zh--Hans",false)&&!efi_hii_language_valid("en-US;en-GB",false),
 		"language arrays and scalar tags reject empty subtags and invalid delimiters");

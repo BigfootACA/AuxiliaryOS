@@ -30,8 +30,18 @@ static bool window_offset(uint8_t index,uint32_t*offset){
 	return true;
 }
 
+bool efi_hii_character_valid(uint32_t character){
+	if(character>0x10ffff)return false;
+	if(character<EFI_HII_RESERVED_CHARACTER_FIRST||character>EFI_HII_RESERVED_CHARACTER_LAST)return true;
+	/* Defined display controls are the explicit exception to the private-use exclusion. */
+	return (character>=EFI_HII_CONTROL_FONT_BASE&&character<=EFI_HII_CONTROL_FONT_BASE+UINT8_MAX)||
+		(character>=EFI_HII_CONTROL_SIZE_BASE&&character<=EFI_HII_CONTROL_SIZE_BASE+UINT8_MAX)||
+		(character>=EFI_HII_CONTROL_STYLE_BASE+EFI_HII_CONTROL_BOLD_ON&&
+		character<=EFI_HII_CONTROL_STYLE_BASE+EFI_HII_CONTROL_DOUBLE_UNDERLINE_OFF);
+}
+
 static efi_status append_unit(char16**text,size_t*capacity,size_t*count,uint32_t value){
-	if(value>0x10ffff)return EFI_INVALID_PARAMETER;
+	if(!efi_hii_character_valid(value))return EFI_INVALID_PARAMETER;
 	size_t needed=*count+(value>0xffff?2:1);
 	if(needed>EFI_HII_STRING_UNIT_LIMIT)return EFI_OUT_OF_RESOURCES;
 	if(needed>*capacity){
@@ -81,7 +91,16 @@ efi_status efi_hii_scsu_decode(
 			if(at==size)goto fail;
 			value=(uint32_t)byte<<8|bytes[at++];
 		}else{
-			if(byte>=0x80)value=dynamic[window]+byte-0x80;
+			if(byte==EFI_HII_CONTROL_ESCAPE){
+				if(at==size)goto fail;
+				uint8_t control=bytes[at++];
+				if(control==EFI_HII_CONTROL_FONT||control==EFI_HII_CONTROL_SIZE){
+					if(at==size)goto fail;
+					value=(control==EFI_HII_CONTROL_FONT?EFI_HII_CONTROL_FONT_BASE:EFI_HII_CONTROL_SIZE_BASE)+bytes[at++];
+				}else if(control>=EFI_HII_CONTROL_BOLD_ON&&control<=EFI_HII_CONTROL_DOUBLE_UNDERLINE_OFF)
+					value=EFI_HII_CONTROL_STYLE_BASE+control;
+				else goto fail;
+			}else if(byte>=0x80)value=dynamic[window]+byte-0x80;
 			else if(byte>=0x20||!byte||byte=='\t'||byte=='\n'||byte=='\r')value=byte;
 			else if(byte>=SCSU_QUOTE_FIRST&&byte<=SCSU_QUOTE_LAST){
 				if(at==size)goto fail;
@@ -135,6 +154,7 @@ efi_status efi_hii_ucs2_decode(const uint8_t*bytes,size_t size,char16**out,size_
 	while(sizeof(char16)<=size-count*sizeof(char16)){
 		char16 character;
 		memcpy(&character,bytes+count*sizeof(character),sizeof(character));
+		if(!efi_hii_character_valid(character))return EFI_INVALID_PARAMETER;
 		if(++count>EFI_HII_STRING_UNIT_LIMIT)return EFI_OUT_OF_RESOURCES;
 		if(!character){
 			char16*text=malloc(count*sizeof(*text));

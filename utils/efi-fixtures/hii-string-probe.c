@@ -13,6 +13,7 @@ typedef enum string_probe_id{
 	STRING_SKIPPED,
 	STRING_COMPRESSED,
 	STRING_FONT,
+	STRING_CONTROL,
 }string_probe_id;
 
 static efi_system_table*system_table;
@@ -99,6 +100,8 @@ static void string_package(uint8_t*bytes,size_t*at,const char*language,bool chin
 	const uint8_t font_type[]={EFI_HII_SIBT_STRING_UCS2_FONT,7};
 	append(bytes,at,font_type,sizeof(font_type));
 	append(bytes,at,L"fonted",text_size(L"fonted"));
+	const uint8_t controls[]={EFI_HII_SIBT_STRING_SCSU,0x7f,0,7,0x7f,1,16,0x7f,0x20,'A',0x7f,0x21,0x01,0x7f,0};
+	append(bytes,at,controls,sizeof(controls));
 	const uint8_t extension[]={EFI_HII_SIBT_EXT1,0x7e,4,0xa5,EFI_HII_SIBT_END};
 	append(bytes,at,extension,sizeof(extension));
 	header.header.length=*at-start;
@@ -185,6 +188,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	REQUIRE(text_is("en-GB",STRING_FIRST,L"alpha")&&text_is("EN-us-x-private",STRING_FIRST,L"alpha"));
 	REQUIRE(text_is("zh-Hans",STRING_FIRST,L"\u4f60\u597d")&&text_is("en-US",STRING_COMPRESSED,L"\u0421\u0433"));
 	REQUIRE(text_is("en-US",STRING_DUPLICATE,L"alpha"));
+	REQUIRE(text_is("en-US",STRING_CONTROL,L"\uf707\uf810\uf620" L"A\uf621\x7f"));
 	size=0;
 	REQUIRE(strings->get_string(strings,"fr-FR",handle,STRING_FIRST,NULL,&size,NULL)==EFI_INVALID_LANGUAGE);
 	REQUIRE(strings->get_string(strings,"en-US",handle,STRING_SKIPPED,NULL,&size,NULL)==EFI_NOT_FOUND);
@@ -196,7 +200,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		efi_string_id id;
 		uint8_t guard[6];
 	}output={0,{1,2,3,4,5,6}};
-	REQUIRE(strings->new_string(strings,handle,&output.id,"en-US",NULL,L"new value",NULL)==EFI_SUCCESS&&output.id>STRING_FONT);
+	REQUIRE(strings->new_string(strings,handle,&output.id,"en-US",NULL,L"new value",NULL)==EFI_SUCCESS&&output.id>STRING_CONTROL);
 	static const uint8_t guard[]={1,2,3,4,5,6};
 	REQUIRE(equal(output.guard,guard,sizeof(guard))&&text_is("en-US",output.id,L"new value"));
 	size=0;
@@ -205,6 +209,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	REQUIRE(strings->set_string(strings,handle,STRING_DUPLICATE,"en-US",L"alias update",NULL)==EFI_SUCCESS);
 	REQUIRE(text_is("en-US",STRING_FIRST,L"alias update")&&text_is("en-US",STRING_DUPLICATE,L"alias update"));
 	REQUIRE(strings->set_string(strings,handle,STRING_SKIPPED,"en-US",L"fill skip",NULL)==EFI_SUCCESS&&text_is("en-US",STRING_SKIPPED,L"fill skip"));
+	REQUIRE(strings->set_string(strings,handle,STRING_FIRST,"en-US",L"\uf000",NULL)==EFI_INVALID_PARAMETER);
+	REQUIRE(text_is("en-US",STRING_FIRST,L"alias update"));
 	char16 text[128];
 	efi_font_info*returned=NULL;
 	size=sizeof(text);
@@ -247,6 +253,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	REQUIRE(strings->get_string(strings,"en-US",stale,STRING_FIRST,text,&size,NULL)==EFI_NOT_FOUND);
 	REQUIRE(database->new_package_list(database,exported,image,&handle)==EFI_SUCCESS&&handle!=stale);
 	REQUIRE(text_is("en-US",STRING_FIRST,L"alias update")&&text_is("de-DE",added_id,L"changed during notification"));
+	REQUIRE(text_is("en-US",STRING_CONTROL,L"\uf707\uf810\uf620" L"A\uf621\x7f"));
 	REQUIRE(boot->free_pool(exported)==EFI_SUCCESS&&database->remove_package_list(database,handle)==EFI_SUCCESS);
 	/* A malformed duplicate must not publish any partial string package. */
 	(void)build_list(list);

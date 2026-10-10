@@ -34,6 +34,7 @@ static efi_status text_read(efi_hii_database*state,uintn_t address,char16**out,s
 			capacity=next;
 		}
 		if(mm_copy_from_user(state->domain->mm,text+i,address+i*sizeof(*text),sizeof(*text)))break;
+		if(!efi_hii_character_valid(text[i]))break;
 		if(!text[i]){
 			*out=text;
 			*units=i+1;

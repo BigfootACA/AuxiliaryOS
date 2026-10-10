@@ -11,6 +11,19 @@
 #define EFI_HII_FONT_COUNT 256U
 #define EFI_HII_STRING_DECODE_LIMIT (16U*1024U*1024U)
 
+typedef enum efi_hii_text_control{
+	EFI_HII_CONTROL_ESCAPE=0x7f,
+	EFI_HII_CONTROL_FONT=0,
+	EFI_HII_CONTROL_SIZE=1,
+	EFI_HII_CONTROL_BOLD_ON=0x20,
+	EFI_HII_CONTROL_DOUBLE_UNDERLINE_OFF=0x2b,
+	EFI_HII_CONTROL_STYLE_BASE=0xf600,
+	EFI_HII_CONTROL_FONT_BASE=0xf700,
+	EFI_HII_CONTROL_SIZE_BASE=0xf800,
+	EFI_HII_RESERVED_CHARACTER_FIRST=0xf000,
+	EFI_HII_RESERVED_CHARACTER_LAST=0xfcff,
+}efi_hii_text_control;
+
 typedef struct efi_hii_string_entry{
 	char16*text;
 	size_t units;
@@ -51,6 +64,7 @@ extern efi_status efi_hii_scsu_decode(
 	const uint8_t*bytes,size_t size,const char16*windows,char16**text,size_t*units,size_t*used,size_t*allocation
 );
 extern efi_status efi_hii_ucs2_decode(const uint8_t*bytes,size_t size,char16**text,size_t*units,size_t*used);
+extern bool efi_hii_character_valid(uint32_t character);
 extern efi_status efi_hii_strings_parse(const uint8_t*bytes,size_t size,efi_hii_strings*strings);
 extern void efi_hii_strings_free(efi_hii_strings*strings);
 extern efi_hii_string_entry*efi_hii_string_resolve(efi_hii_string_package*package,unsigned id);
