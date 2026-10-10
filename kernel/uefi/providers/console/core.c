@@ -18,7 +18,7 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 	(void)kind;
 	efi_console_state*state=data;
 	uint64_t generation=tty_inventory_generation();
-	if(generation==state->inventory_generation&&state->standard_ready)return efi_console_worker_start(state);
+	if(generation==state->inventory_generation&&state->standard_ready&&!state->serial_pending)return efi_console_worker_start(state);
 	size_t written=0,total=0;
 	int r=tty_inventory_snapshot(NULL,0,&written,&total);
 	if(r)return r;
@@ -35,11 +35,20 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 		break;
 	}
 	mutex_lock_uninterruptible(&state->devices_lock);
+	bool serial_pending=false;
 	if(!state->standard_ready)r=efi_console_prepare_standard(state,console);
 	for(size_t i=0;!r&&i<written;i++){
 		if(!records[i].connected)continue;
 		efi_console_device*device=find_device(state,records[i].id);
 		if(!device)r=efi_console_publish_device(state,&records[i],&device);
+		if(!r){
+			int serial=efi_console_serial_publish(device);
+			if(serial==EAGAIN||serial==EBUSY||serial==EPROBE_DEFER||serial==ENODATA)serial_pending=true;
+			else if(serial){
+				if(serial!=device->serial_error)log_warn("EFI SerialIo %s: %s",device->record.name,strerror(serial));
+			}
+			device->serial_error=serial;
+		}
 	}
 	for(list*l=list_first(state->devices);!r&&l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
@@ -54,10 +63,11 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 			(void)efi_event_signal_pin(state->domain,device->wait_events[wait]);
 	}
 	if(!r)state->inventory_generation=generation;
+	state->serial_pending=serial_pending;
 	mutex_unlock(&state->devices_lock);
 	free(records);
 	if(!r)r=efi_console_worker_start(state);
-	return r;
+	return r?:serial_pending?EAGAIN:0;
 }
 
 static bool interface_matches(efi_console_device*device,efi_console_method method,uintn_t address){
@@ -83,7 +93,7 @@ static efi_status invoke_console(efi_domain*domain,void*data,unsigned method,con
 	if(!found)return EFI_INVALID_PARAMETER;
 	if(method<=EFI_CONSOLE_TEXT_CURSOR)return efi_console_text(found,(efi_console_method)method,args);
 	if(method<=EFI_CONSOLE_INPUT_UNREGISTER_NOTIFY)return efi_console_input(found,(efi_console_method)method,args);
-	return EFI_UNSUPPORTED;
+	return efi_console_serial(found,(efi_console_method)method,args);
 }
 
 static int create_console(efi_domain*domain,void**output){

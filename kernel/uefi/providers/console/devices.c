@@ -53,6 +53,7 @@ static void initialize_protocols(efi_console_device*device){
 		.end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(efi_device_path_protocol)},
 	};
 	memcpy(backing->path,&path,sizeof(path));
+	device->serial_path_offset=offsetof(console_device_path,end);
 }
 
 static int input_attach(efi_console_device*device){
@@ -196,6 +197,7 @@ void efi_console_destroy_device(efi_console_device*device){
 	efi_console_state*state=device->state;
 	if(device->keys_rx)tty_rx_unsubscribe(device->keys_rx);
 	if(device->serial_rx)tty_rx_unsubscribe(device->serial_rx);
+	free(device->serial_loop);
 	efi_console_notifications_clear(device);
 	for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++){
 		if(device->wait_handles[wait]){

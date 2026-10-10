@@ -9,11 +9,14 @@
 #include"console-method.h"
 #include<kernel/tty/tty-stream.h>
 #include<efi/protocols/serial_io.h>
+#include<efi/protocols/uart_device_path.h>
 
 #define EFI_CONSOLE_KEY_CAPACITY 128U
 #define EFI_CONSOLE_NOTIFY_LIMIT 64U
 #define EFI_CONSOLE_DEVICE_LIMIT 256U
 #define EFI_CONSOLE_RAW_CAPACITY 4096U
+#define EFI_CONSOLE_SERIAL_LOOP_CAPACITY 4096U
+#define EFI_CONSOLE_SERIAL_DEFAULT_TIMEOUT 1000000U
 
 typedef enum efi_console_source{
 	EFI_CONSOLE_SOURCE_TTY,
@@ -27,6 +30,13 @@ typedef enum efi_console_wait_kind{
 	EFI_CONSOLE_WAIT_EXTENDED,
 	EFI_CONSOLE_WAIT_COUNT,
 }efi_console_wait_kind;
+
+typedef enum efi_console_serial_operation{
+	EFI_CONSOLE_SERIAL_GET_CONFIGURATION,
+	EFI_CONSOLE_SERIAL_SET_CONFIGURATION,
+	EFI_CONSOLE_SERIAL_GET_HARDWARE_CONTROL,
+	EFI_CONSOLE_SERIAL_SET_HARDWARE_CONTROL,
+}efi_console_serial_operation;
 
 typedef struct efi_console_state efi_console_state;
 typedef struct efi_console_device efi_console_device;
@@ -85,6 +95,11 @@ struct efi_console_device{
 	unsigned notification_count;
 	efi_key_toggle_state toggle_state;
 	uint32_t serial_control;
+	uint8_t*serial_loop;
+	size_t serial_loop_head;
+	size_t serial_loop_count;
+	size_t serial_path_offset;
+	int serial_error;
 	bool input_error;
 	bool present;
 	bool serial_supported;
@@ -100,6 +115,7 @@ struct efi_console_state{
 	efi_console_device*standard_output;
 	efi_console_device*standard_error;
 	bool standard_ready;
+	bool serial_pending;
 	spinlock worker_lock;
 	wait_queue worker_wait;
 	task*worker;
@@ -128,5 +144,16 @@ extern efi_status efi_console_register_key(efi_console_device*device,const uint6
 extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
 extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);
 extern void efi_console_notifications_clear(efi_console_device*device);
+extern int efi_console_serial_publish(efi_console_device*device);
+extern int efi_console_serial_refresh(efi_console_device*device);
+extern efi_status efi_console_serial(efi_console_device*device,efi_console_method method,const uint64_t*args);
+extern void efi_console_serial_mirror(efi_console_device*device);
+extern efi_status efi_console_serial_transfer(efi_console_device*device,bool write,const uint64_t*args);
+extern uint32_t efi_console_serial_control_from_kernel(uint32_t control);
+extern uint32_t efi_console_serial_control_to_kernel(uint32_t control);
+extern int efi_console_serial_backend(
+	efi_console_device*device,efi_console_serial_operation operation,
+	const serial_configuration*requested,serial_configuration*actual,uint32_t*control
+);
 
 #endif
