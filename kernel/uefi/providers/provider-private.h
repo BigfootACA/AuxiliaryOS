@@ -10,11 +10,13 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_FILESYSTEM,
 	EFI_PROVIDER_BLOCK,
 	EFI_PROVIDER_CONSOLE,
+	EFI_PROVIDER_INPUT,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
 typedef enum efi_provider_dependency{
 	EFI_PROVIDER_DEPEND_BLOCK=1U<<EFI_PROVIDER_BLOCK,
+	EFI_PROVIDER_DEPEND_CONSOLE=1U<<EFI_PROVIDER_CONSOLE,
 }efi_provider_dependency;
 
 typedef enum efi_provider_refresh_kind{
