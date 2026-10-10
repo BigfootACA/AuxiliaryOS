@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/tty/serial-config.h>
 
 typedef struct serial_driver serial_driver;
 typedef struct serial_tty serial_tty;
@@ -18,6 +19,10 @@ typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef void(*serial_data_rx_cancel)(device*dev);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
 typedef int(*serial_data_tx_drain)(device*dev);
+typedef int(*serial_get_configuration)(device*dev,serial_configuration*configuration);
+typedef int(*serial_set_configuration)(device*dev,const serial_configuration*requested,serial_configuration*actual);
+typedef int(*serial_get_control)(device*dev,uint32_t*control);
+typedef int(*serial_set_control)(device*dev,uint32_t control);
 
 #define SERIAL_WRITE_ONLCR BIT(0)
 
@@ -42,6 +47,10 @@ struct serial_driver{
 	serial_data_rx_cancel rx_event_cancel;
 	serial_data_tx_wait tx_wait;
 	serial_data_tx_drain tx_drain;
+	serial_get_configuration get_configuration;
+	serial_set_configuration set_configuration;
+	serial_get_control get_control;
+	serial_set_control set_control;
 };
 #endif
 #endif
@@ -58,6 +67,11 @@ extern void serial_drain_all(void);
 /* Caller pins the device and driver backing; this helper takes no dev->lock, including during DEVICE_REMOVING. */
 /* Cancellation only wakes RX waiters; drain them before reclaiming the backing. */
 extern int serial_call_rx_cancel(device*dev);
+/* Caller pins backing through these potentially sleeping, driver-serialized callbacks. */
+extern int serial_call_get_configuration(device*dev,serial_configuration*configuration);
+extern int serial_call_set_configuration(device*dev,const serial_configuration*requested,serial_configuration*actual);
+extern int serial_call_get_control(device*dev,uint32_t*control);
+extern int serial_call_set_control(device*dev,uint32_t control);
 #if defined(HAVE_bool)
 #if defined(HAVE_uint8_t)
 /* A blocking wait requires a caller-owned device/backing pin through cancellation and drain. */

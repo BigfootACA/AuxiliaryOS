@@ -1,4 +1,5 @@
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/serial.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/configuration.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/pl01x.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ns16550.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/bcm2835_aux.c.o
