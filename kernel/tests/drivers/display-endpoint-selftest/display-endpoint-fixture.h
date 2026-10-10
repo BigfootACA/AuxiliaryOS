@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_TEST_DISPLAY_ENDPOINT_FIXTURE_H
+#define KERNEL_TEST_DISPLAY_ENDPOINT_FIXTURE_H
+
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/interaction/display/display-endpoint.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
+#include<kernel/tests/selftest.h>
+
+typedef struct display_endpoint_fixture{
+	display_device display;
+	device dev;
+	display_mode modes[2];
+	uint8_t pixels[64];
+	unsigned mode_calls;
+	unsigned flush_calls;
+	area flushed;
+	bool fail_mode;
+	bool deny_remove;
+}display_endpoint_fixture;
+
+extern bool display_endpoint_test_check(bool success,const char*description);
+extern display_endpoint_fixture*display_endpoint_test_create(const char*id);
+extern void display_endpoint_test_destroy(display_endpoint_fixture*fixture);
+extern void display_endpoint_test_lifetime(void);
+
+#endif
