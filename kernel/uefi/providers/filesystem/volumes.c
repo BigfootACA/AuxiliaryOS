@@ -210,6 +210,27 @@ static void destroy_filesystem(efi_domain*domain,void*data){
 	free(state);
 }
 
+static unsigned file_argument_count(unsigned method){
+	static const uint8_t counts[EFI_FILE_METHOD_COUNT]={
+		[EFI_FILE_OPEN_VOLUME]=2,
+		[EFI_FILE_OPEN]=5,
+		[EFI_FILE_CLOSE]=1,
+		[EFI_FILE_DELETE]=1,
+		[EFI_FILE_READ]=3,
+		[EFI_FILE_WRITE]=3,
+		[EFI_FILE_GET_POSITION]=2,
+		[EFI_FILE_SET_POSITION]=2,
+		[EFI_FILE_GET_INFO]=4,
+		[EFI_FILE_SET_INFO]=4,
+		[EFI_FILE_FLUSH]=1,
+		[EFI_FILE_OPEN_EX]=6,
+		[EFI_FILE_READ_EX]=2,
+		[EFI_FILE_WRITE_EX]=2,
+		[EFI_FILE_FLUSH_EX]=2,
+	};
+	return method<ARRAY_SIZE(counts)?counts[method]:0;
+}
+
 static const efi_provider_ops filesystem_provider={
 	.type=EFI_PROVIDER_FILESYSTEM,
 	.dependencies=EFI_PROVIDER_DEPEND_BLOCK,
@@ -217,6 +238,7 @@ static const efi_provider_ops filesystem_provider={
 	.refresh=refresh_volumes,
 	.destroy=destroy_filesystem,
 	.invoke=efi_file_invoke,
+	.argument_count=file_argument_count,
 	.image_source=efi_filesystem_image_source,
 	.file_path=efi_filesystem_file_path,
 };

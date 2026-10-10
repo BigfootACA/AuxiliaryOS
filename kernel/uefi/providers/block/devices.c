@@ -223,6 +223,26 @@ static efi_status device_description(
 	return efi_block_device_handle(domain,id,handle,path,size);
 }
 
+static unsigned block_argument_count(unsigned method){
+	static const uint8_t counts[EFI_BLOCK_METHOD_COUNT]={
+		[EFI_BLOCK_RESET]=2,
+		[EFI_BLOCK_READ]=5,
+		[EFI_BLOCK_WRITE]=5,
+		[EFI_BLOCK_FLUSH]=1,
+		[EFI_BLOCK_RESET_EX]=2,
+		[EFI_BLOCK_READ_EX]=6,
+		[EFI_BLOCK_WRITE_EX]=6,
+		[EFI_BLOCK_FLUSH_EX]=2,
+		[EFI_DISK_READ]=5,
+		[EFI_DISK_WRITE]=5,
+		[EFI_DISK_CANCEL]=1,
+		[EFI_DISK_READ_EX]=6,
+		[EFI_DISK_WRITE_EX]=6,
+		[EFI_DISK_FLUSH_EX]=2,
+	};
+	return method<ARRAY_SIZE(counts)?counts[method]:0;
+}
+
 static const efi_provider_ops block_provider={
 	.type=EFI_PROVIDER_BLOCK,
 	.create=create_block,
@@ -230,6 +250,7 @@ static const efi_provider_ops block_provider={
 	.destroy=destroy_block,
 	.quiesce=efi_block_quiesce,
 	.invoke=efi_block_invoke,
+	.argument_count=block_argument_count,
 	.device=device_description,
 };
 
