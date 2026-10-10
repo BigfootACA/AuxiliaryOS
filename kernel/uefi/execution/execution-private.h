@@ -168,6 +168,10 @@ extern efi_status efi_guest_upcall_begin(
 	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
 	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
 );
+extern efi_status efi_guest_upcall_begin_arguments(
+	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
+	uintn_t function,const uintn_t*args,unsigned count,const efi_guest_call_ops*ops,void*data
+);
 extern bool efi_controller_service(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
 extern bool efi_service_protocol_mutation(efi_execution*image,task*owner,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_pairs(efi_execution*image,cpu_context*context,efi_protocol_binding**pairs,size_t*count);

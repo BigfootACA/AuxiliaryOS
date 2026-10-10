@@ -3,12 +3,12 @@
 #include"execution-private.h"
 #include<platform.h>
 
-efi_status efi_guest_upcall_begin(
+efi_status efi_guest_upcall_begin_arguments(
 	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
-	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
+	uintn_t function,const uintn_t*args,unsigned count,const efi_guest_call_ops*ops,void*data
 ){
 #if defined(HAVE_cpu_context_aarch64)
-	if(!ops||!ops->complete||!args)return EFI_INVALID_PARAMETER;
+	if(!ops||!ops->complete||!args||count>EFI_NOTIFICATION_ARGUMENT_MAX)return EFI_INVALID_PARAMETER;
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
 	if(!efi_image_callback_pin(record))return EFI_ACCESS_DENIED;
@@ -31,7 +31,7 @@ efi_status efi_guest_upcall_begin(
 	memzero(cpu->gregs,sizeof(cpu->gregs));
 	memzero(cpu->vregs,sizeof(cpu->vregs));
 	cpu->fpsr=cpu->fpcr=0;
-	for(unsigned i=0;i<4;i++)cpu->gregs[i]=args[i];
+	for(unsigned i=0;i<count;i++)cpu->gregs[i]=args[i];
 	cpu->sp=stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;
 	cpu->elr=function;
 	cpu->lr=efi_stub_address(image->domain,EFI_SVC_IMAGE_CALL_RETURN);
@@ -45,8 +45,16 @@ efi_status efi_guest_upcall_begin(
 	(void)record;
 	(void)function;
 	(void)args;
+	(void)count;
 	(void)ops;
 	(void)data;
 	return EFI_UNSUPPORTED;
 #endif
+}
+
+efi_status efi_guest_upcall_begin(
+	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
+	uintn_t function,const uintn_t*args,const efi_guest_call_ops*ops,void*data
+){
+	return efi_guest_upcall_begin_arguments(image,owner,context,record,function,args,4,ops,data);
 }
