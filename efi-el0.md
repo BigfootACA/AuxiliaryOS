@@ -428,8 +428,9 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [ ] 完整显示总线路径、EDID 时序与模式过滤、真实硬件热插拔及 EBS 后 framebuffer 交接。
 - [x] HII Database 十一项方法、包副本/句柄、按类型及 GUID 更新、同步 NEW/REMOVE/ADD/EXPORT 回调、键盘布局与变更事件，通过四组 KVM。
 - [x] HII String 五项方法、语言/别名匹配与 RFC4647 回退、跨语言 ID 保留、字体信息 Pool 所有权、真实包修改/导出和新语言同步通知，通过四组 KVM。
-- [x] HII 图像包的调色板、逐行填充、透明像素、duplicate/skip、区间/尺寸检查和有边界的压缩数据视图，通过四组 KVM；尚未发布 Image 协议。
-- [ ] 完整 HII Font/Image/ConfigRouting/FormBrowser 和 DXE 依赖分派。
+- [x] HII 图像包的调色板、逐行填充、透明像素、duplicate/skip、区间/尺寸检查和有边界的压缩数据视图，通过四组 KVM。
+- [x] HII Image 五项方法、只读独立像素视图、真实包增改/导出、裁剪/透明/分配绘制及实际 GOP 十参数回调，PNG/JPEG 适配和故障回收通过四组 KVM。
+- [ ] 完整 HII Font/ImageEx/外部图像解码协议/ConfigRouting/FormBrowser 和 DXE 依赖分派。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -692,8 +693,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    镜像中的 HII 包列表检查外层 length、逐包边界及 END，并将真实镜像数据指针和 LoadedImage 一起原子发布。App 退出、失败加载、DXE 驻留/卸载和 Runtime 销毁沿用镜像生命周期，不另复制包列表或允许 FreePool/FreePages 释放镜像资源。
    使用 EDK2 GenFw 从 ELF .hii 生成真实只读 PE .rsrc 的 App/DXE 验证直接执行和 LoadImage；四组 KVM 中 PE 31、资源解析 19、HII 31、MM 338、用户空间 939 项零失败。此能力不包含 HII 数据库注册、包内字符串/字体/表单解释或 FormBrowser。
    HII Database 已作为独立域提供者实现十一项方法；按包类型/GUID 更新，删除前同步通知，导出回调更新后才复制最终数据。可恢复提供者调用桥在 guest 回调期间释放互斥锁，同时保持域与调用寿命；支持嵌套服务、自注销、镜像退出及故障回收。键盘布局包含边界检查、UINT16 长度、当前布局副本及变更事件；原生 EFI 和四组 KVM 中数据库 16 项零失败。输入布局消费及完整 DXE 分派仍待实现。
-   HII String 与 Database 共用私有包存储及调用锁，五项方法已发布；解析 UCS2/SCSU、single/multi/font、duplicate/skip 和扩展块，修改后重新序列化并保留未识别扩展。按语言保留字符串 ID，支持字体信息查询/Pool 释放、数据库内字体匹配以及新语言 NEW_PACK 回调中的嵌套修改。元数据、实际压缩解码容量和索引扩展均受独立配额约束，扩展块以顺序游标导出。四组 KVM 中原生 String 27、恶意包/配额/域隔离 21 项零失败；Font 渲染、Image、ConfigRouting、FormBrowser 和完整 DXE 分派仍待实现。
-   已补上 UEFI SCSU 的 DEL 控制码扩展与保留字符检查；定义的 font/size/style 控制码转换为规范 UCS2 形式，原生导出/重新注册保持其内容。字符串回归增至 34 项零失败。HII 图像包已有私有元数据视图和 1/4/8 位调色板、24 位 BGR 像素转换，验证调色板索引/区间、逐行填充、透明索引、重复/跳过 ID、扩展块及压缩数据长度；四组 KVM 中图像包 33 项零失败。Image 的 New/Get/Set/Draw、只读 guest 像素视图、GOP 回调和 PNG/JPEG 解码适配仍待接入，协议暂不发布。
+   HII String 与 Database 共用私有包存储及调用锁，五项方法已发布；解析 UCS2/SCSU、single/multi/font、duplicate/skip 和扩展块，修改后重新序列化并保留未识别扩展。按语言保留字符串 ID，支持字体信息查询/Pool 释放、数据库内字体匹配以及新语言 NEW_PACK 回调中的嵌套修改。元数据、实际压缩解码容量和索引扩展均受独立配额约束，扩展块以顺序游标导出。恶意包/配额/域隔离 21 项零失败；Font 渲染、ConfigRouting、FormBrowser 和完整 DXE 分派仍待实现。
+   已补上 UEFI SCSU 的 DEL 控制码扩展与保留字符检查；定义的 font/size/style 控制码转换为规范 UCS2 形式，原生导出/重新注册保持其内容。字符串回归增至 34 项零失败。HII 图像包已有私有元数据视图和 1/4/8 位调色板、24 位 BGR 像素转换，验证调色板索引/区间、逐行填充、透明索引、重复/跳过 ID、扩展块及压缩数据长度；四组 KVM 中图像包 33 项零失败。
+   HII Image 五项方法与 Database/String 原子发布，New/Set 修改真实包，Get 返回只读、独立限额且保留旧内容的 guest 像素视图。绘制支持裁剪、分配、透明读回合成和实际可 patch GOP 方法；通用 guest 回调支持对齐栈上的第九至十六个标量参数。独立 libs/image 复用 LodePNG/TJpgDec 实现 PNG/基线 JPEG，校验尺寸、压缩输入和 JPEG 固定段边界。四组 KVM 中 Image 29 项零失败，覆盖原生 ABI、PNG/JPEG、GOP hook/嵌套调用、导出重新注册、只读写入与回调故障后完整域回收。ImageEx 与外部解码协议尚待实现。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。

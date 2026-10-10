@@ -62,6 +62,7 @@ summary_pattern+='|EFI HII database self test done:'
 summary_pattern+='|EFI HII string self test done:'
 summary_pattern+='|EFI HII string package self test done:'
 summary_pattern+='|EFI HII image package self test done:'
+summary_pattern+='|EFI HII image self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -90,6 +91,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/load-source-probe.efi" "$BUILD_DI
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-database-probe.efi" "$BUILD_DIR/utils/efi-fixtures/hii-database-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-string-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-image-probe.efi" "$BUILD_DIR/utils/efi-fixtures/hii-image-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-image-gop-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -125,6 +128,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{load-source-probe,load-source-fault}.efi "$L
 cp "$BUILD_DIR/utils/efi-fixtures/"{hii-probe,hii-app,hii-driver}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{hii-database-probe,hii-database-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/hii-string-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{hii-image-probe,hii-image-fault,hii-image-gop-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -144,6 +148,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{load-source-probe,load-source-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{hii-probe,hii-app,hii-driver}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{hii-database-probe,hii-database-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/hii-string-probe.efi"
+chmod 755 "$LOGDIR/initramfs/efi/"{hii-image-probe,hii-image-fault,hii-image-gop-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -237,6 +242,8 @@ run_case(){
 	grep -aq 'EFI HII string probe passed' "$log"
 	grep -aEq 'EFI HII string package self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI HII image package self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI HII image self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI HII image probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -281,6 +288,7 @@ selectors+=',efi-hii-database'
 selectors+=',efi-hii-string'
 selectors+=',efi-hii-string-packages'
 selectors+=',efi-hii-image-packages'
+selectors+=',efi-hii-image'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -386,6 +394,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI HII string probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI HII string package self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI HII image package self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI HII image self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI HII image probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
