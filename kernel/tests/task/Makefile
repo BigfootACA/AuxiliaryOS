@@ -33,6 +33,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-serial-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-input-selftest.c.o
 target-kernel-tests-task += $(target-kernel-tests-task-efi-input-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-display-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-edid-consumer-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-selftest.c.o
