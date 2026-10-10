@@ -125,13 +125,28 @@ static void destroy_idle_test(void){
 	bool inactive=false;
 	do{
 		spinlock_lock(&domain->event_lock);
-		inactive=!domain->callback_active;
+		/* Cancelling a timer preserves notifications that were already queued. */
+		inactive=!domain->callback_active&&!domain->event_notifications;
 		spinlock_unlock(&domain->event_lock);
 		if(inactive)break;
 		task_msleep(1);
 	}while(timer_read_milliseconds()<deadline);
-	check(inactive,"the idle dispatcher has no executing callback");
-	check(!efi_domain_destroy(domain),"destroy stops a waiting dispatcher before unmapping its Runtime");
+	check(inactive,"the idle dispatcher has no executing or already queued callback");
+	int destroyed=efi_domain_destroy(domain);
+	if(destroyed){
+		mutex_lock_uninterruptible(&domain->lock);
+		spinlock_lock(&domain->event_lock);
+		size_t active=domain->active,callbacks=domain->callback_active;
+		size_t providers=domain->provider_calls,background=domain->provider_background_calls;
+		void*queued=domain->event_notifications,*dispatcher=domain->dispatcher;
+		spinlock_unlock(&domain->event_lock);
+		mutex_unlock(&domain->lock);
+		log_error(
+			"idle destroy error %d: App %zu callback %zu queued %p providers %zu background %zu dispatcher %p",
+			destroyed,active,callbacks,queued,providers,background,dispatcher
+		);
+	}
+	check(!destroyed,"destroy stops a waiting dispatcher before unmapping its Runtime");
 	check(wait_dead(domain)&&wait_idle(domain),"destroy leaves no dispatcher or callback reference");
 done:
 	efi_domain_terminate(domain);
