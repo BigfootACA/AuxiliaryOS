@@ -29,5 +29,6 @@ extern bool display_endpoint_test_check(bool success,const char*description);
 extern display_endpoint_fixture*display_endpoint_test_create(const char*id);
 extern void display_endpoint_test_destroy(display_endpoint_fixture*fixture);
 extern void display_endpoint_test_lifetime(void);
+extern void display_endpoint_test_edid(void);
 
 #endif

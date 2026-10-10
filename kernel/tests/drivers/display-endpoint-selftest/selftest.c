@@ -176,6 +176,7 @@ static int endpoint_selftest(void){
 	inventory_test();
 	operations_test();
 	display_endpoint_test_lifetime();
+	display_endpoint_test_edid();
 	log_info("display endpoint self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -21,11 +21,13 @@ typedef struct display_fixture{
 	uint8_t pixels[64];
 	bool fail_mode;
 	unsigned flushes;
+	unsigned mode_calls;
 }display_fixture;
 
 static int set_mode(device*dev,const display_mode*mode){
 	(void)mode;
 	display_fixture*fixture=container_of(dev->data,display_fixture,display);
+	fixture->mode_calls++;
 	return fixture->fail_mode?EIO:0;
 }
 
@@ -118,6 +120,95 @@ static void blt_validation(efi_domain*domain,efi_display_device*device,uintn_t p
 	check(efi_provider_invoke(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_BLT,args)==EFI_INVALID_PARAMETER,"fill rejects null source even though Delta is ignored");
 }
 
+static efi_status refresh_edid(efi_domain*domain,efi_display_device*device){
+	efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
+	mutex_lock_uninterruptible(&state->devices_lock);
+	mutex_lock_uninterruptible(&device->lock);
+	efi_status status=efi_display_edid_refresh(state,device);
+	mutex_unlock(&device->lock);
+	mutex_unlock(&state->devices_lock);
+	return status;
+}
+
+static void edid_test(efi_domain*a,efi_domain*b,efi_display_device*va,efi_display_device*vb,uintn_t page,uintn_t foreign){
+	uintn_t interface=0;
+	efi_display_backing*initial=(void*)mm_phys_to_virt(va->backing);
+	check(efi_protocol_lookup(a,va->handle,&gEfiEdidDiscoveredProtocolGuid,&interface)==EFI_SUCCESS&&
+		!initial->discovered.size&&!initial->discovered.edid,"displays without EDID publish standard zero-size null data");
+	uint8_t bytes[DISPLAY_EDID_BLOCK_SIZE]={0,255,255,255,255,255,255,0};
+	bytes[18]=1;
+	bytes[19]=4;
+	uint8_t sum=0;
+	for(size_t i=0;i<sizeof(bytes);i++)sum+=bytes[i];
+	bytes[sizeof(bytes)-1]=(uint8_t)-sum;
+	if(!check(!display_endpoint_edid_update(va->endpoint,DISPLAY_EDID_DISCOVERED,bytes,sizeof(bytes),0),"attach checked real endpoint EDID"))return;
+	if(!check(refresh_edid(a,va)==EFI_SUCCESS&&refresh_edid(b,vb)==EFI_SUCCESS,"publish EDID in independent Runtime address spaces"))return;
+	efi_display_backing*pa=(void*)mm_phys_to_virt(va->backing),*pb=(void*)mm_phys_to_virt(vb->backing);
+	uintn_t retained=(uintn_t)pa->discovered.edid;
+	check(!efi_protocol_lookup(a,va->handle,&gEfiEdidDiscoveredProtocolGuid,&interface)&&
+		interface==va->backing+offsetof(efi_display_backing,discovered),"EDID discovered is installed on the actual GOP child handle");
+	check(pa->discovered.size==sizeof(bytes)&&pa->active.edid==pa->discovered.edid&&pa->active.size==sizeof(bytes),
+		"active EDID uses genuine discovered data without an override");
+	check(pa->discovered.edid!=pb->discovered.edid&&!efi_provider_user_range(a->mm,(uintn_t)pb->discovered.edid,1,VM_READ),
+		"EDID byte copies are private to each Runtime");
+	uint8_t copy[DISPLAY_EDID_BLOCK_SIZE];
+	check(!mm_copy_from_user(a->mm,copy,retained,sizeof(copy))&&!memcmp(copy,bytes,sizeof(copy))&&
+		!efi_provider_user_range(a->mm,retained,sizeof(copy),VM_WRITE),"EDID payload is readable, non-writable and byte-exact");
+	check(efi_domain_free_pool(a,retained)==EFI_INVALID_PARAMETER&&efi_domain_free_pages(a,retained,1)==EFI_NOT_FOUND,
+		"guest allocation frees cannot revoke published EDID pointers");
+	bytes[12]=7;
+	bytes[sizeof(bytes)-1]-=7;
+	check(!display_endpoint_edid_update(va->endpoint,DISPLAY_EDID_OVERRIDE,bytes,sizeof(bytes),DISPLAY_EDID_POLICY_HOT_PLUG),
+		"platform sets a genuine replacement and independent hotplug policy");
+	efi_display_state*state=efi_provider_state(a,EFI_PROVIDER_DISPLAY);
+	if(!check(refresh_edid(a,va)==EFI_SUCCESS&&state->override_backing,"publish platform EDID override method"))return;
+	check(pa->active.edid!=pa->discovered.edid&&pa->active.size==sizeof(bytes),"active protocol selects replacement independently of discovered metadata");
+	uint64_t args[5]={state->override_backing,page+24,page,page+8,page+16};
+	(void)mm_copy_to_user(a->mm,page+24,&va->handle,sizeof(va->handle));
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_SUCCESS,"GetEdid uses platform This and actual child handle");
+	uintn_t result=0,size=0;
+	uint32_t attributes=0;
+	(void)mm_copy_from_user(a->mm,&attributes,page,sizeof(attributes));
+	(void)mm_copy_from_user(a->mm,&size,page+8,sizeof(size));
+	(void)mm_copy_from_user(a->mm,&result,page+16,sizeof(result));
+	check(attributes==EFI_EDID_OVERRIDE_ENABLE_HOT_PLUG&&size==sizeof(bytes)&&result&&
+		!mm_copy_from_user(a->mm,copy,result,sizeof(copy))&&!memcmp(copy,bytes,sizeof(copy)),"GetEdid returns exact attributes, length and caller-owned pool bytes");
+	check(efi_domain_free_pool(a,result)==EFI_SUCCESS,"caller can FreePool the GetEdid result");
+	args[2]=foreign;
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_INVALID_PARAMETER,
+		"GetEdid rejects foreign Runtime output pointers");
+	args[2]=(uintn_t)pa->active.edid;
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_INVALID_PARAMETER,
+		"GetEdid rejects read-only output pointers");
+	args[2]=page;
+	args[1]=foreign;
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_INVALID_PARAMETER,
+		"GetEdid rejects foreign or unmapped child-handle storage");
+	args[1]=page+24;
+	(void)mm_copy_to_user(a->mm,page+24,&vb->handle,sizeof(vb->handle));
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_UNSUPPORTED,"GetEdid cannot resolve another Runtime's handle");
+	(void)mm_copy_to_user(a->mm,page+24,&va->handle,sizeof(va->handle));
+	check(!display_endpoint_edid_update(va->endpoint,DISPLAY_EDID_OVERRIDE,bytes,sizeof(bytes),DISPLAY_EDID_POLICY_DONT_OVERRIDE)&&
+		refresh_edid(a,va)==EFI_SUCCESS&&pa->active.edid==pa->discovered.edid,
+		"DONT_OVERRIDE updates active protocol back to the discovered source");
+	pa->active.edid=(void*)1;
+	pa->discovered.size=1;
+	check(efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_SUCCESS,
+		"writable protocol patches never replace private EDID policy or source bytes");
+	(void)mm_copy_from_user(a->mm,&result,page+16,sizeof(result));
+	(void)efi_domain_free_pool(a,result);
+	check(!display_endpoint_edid_update(va->endpoint,DISPLAY_EDID_OVERRIDE,NULL,0,DISPLAY_EDID_POLICY_HOT_PLUG)&&
+		refresh_edid(a,va)==EFI_SUCCESS&&efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_SUCCESS,
+		"policy-only override returns attributes without inventing EDID");
+	(void)mm_copy_from_user(a->mm,&size,page+8,sizeof(size));
+	(void)mm_copy_from_user(a->mm,&result,page+16,sizeof(result));
+	check(!size&&!result,"policy-only override returns null bytes and zero size");
+	check(!display_endpoint_edid_update(va->endpoint,DISPLAY_EDID_OVERRIDE,NULL,0,0)&&
+		efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_GET_EDID,args)==EFI_UNSUPPORTED,"removed platform override returns unsupported");
+	check(!mm_copy_from_user(a->mm,copy,retained,sizeof(copy))&&copy[12]==0&&display_edid_valid(copy,sizeof(copy)),
+		"cached immutable EDID pointer survives metadata replacement and protocol patches");
+}
+
 static void isolated_test(void){
 	display_fixture*fixture=zalloc(sizeof(*fixture));
 	efi_domain*a=NULL,*b=NULL;
@@ -137,8 +228,15 @@ static void isolated_test(void){
 	va=view(a,record.id);
 	vb=view(b,record.id);
 	if(!check(va&&vb,"same display endpoint publishes private GOP views"))goto done;
+	efi_display_backing*initial=(void*)mm_phys_to_virt(va->backing);
+	check(initial->mode.mode==0&&initial->info.width==4&&initial->mode.fb_size==64&&initial->mode.fb_base.uintn&&va->region,
+		"GOP has a complete initial mode and true physical framebuffer before any SetMode");
+	check(!fixture->mode_calls&&!display_surface_active(va->surface)&&!display_surface_active(vb->surface),
+		"background Runtime publication never switches hardware mode or foreground surfaces");
+	check(!efi_providers_foreground(a)&&display_surface_active(va->surface),"actual App foreground hook activates the initial surface");
 	if(!check(!efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,&page)&&
 		!efi_domain_allocate_owned(b,efi_bs_data,1,VM_READ|VM_WRITE,&other),"allocate isolated protocol argument pages"))goto done;
+	edid_test(a,b,va,vb,page,other);
 	uint64_t args[10]={va->backing,0};
 	check(!efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_SET_MODE,args),"select first Runtime framebuffer");
 	args[0]=vb->backing;
