@@ -69,6 +69,11 @@ extern void efi_hii_image_views_clear(efi_domain*domain,void*state);
 extern efi_status efi_hii_image_draw(
 	efi_provider_call*call,efi_hii_database*state,const efi_image_input*image,uint32_t flags,uintn_t output,uintn_t x,uintn_t y
 );
+/* A deferred screen call owns result_data once transferred becomes true. */
+extern efi_status efi_hii_image_draw_masked(
+	efi_provider_call*call,efi_hii_database*state,const efi_image_input*image,const uint8_t*coverage,uint32_t flags,
+	uintn_t output,uintn_t x,uintn_t y,efi_status(*result)(efi_domain*,void*,efi_status),void*result_data,bool*transferred
+);
 extern efi_status efi_hii_image_replace(efi_hii_list*record,unsigned id,const efi_image_input*image,uint8_t**bytes,size_t*size,unsigned*new_id);
 extern efi_status efi_hii_image_snapshot_emit(efi_hii_database*state,uintn_t handle,unsigned id,const efi_image_input*image,uintn_t output);
 extern efi_status efi_hii_image_ex_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
