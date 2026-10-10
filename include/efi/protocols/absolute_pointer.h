@@ -16,8 +16,9 @@ typedef struct efi_absolute_pointer_mode{
 	uint64_t abs_max_y;
 	uint64_t abs_max_z;
 	uint32_t attrs;
-}cdecl_attr_packed efi_absolute_pointer_mode;
-static_assert(sizeof(efi_absolute_pointer_mode)==52,"efi_absolute_pointer_mode size mismatch");
+}efi_absolute_pointer_mode;
+static_assert(sizeof(efi_absolute_pointer_mode)==56,"efi_absolute_pointer_mode size mismatch");
+static_assert(offsetof(efi_absolute_pointer_mode,attrs)==48,"efi_absolute_pointer_mode attributes offset");
 #define EFI_ABSP_SupportsAltActive    0x00000001
 #define EFI_ABSP_SupportsPressureAsZ  0x00000002
 typedef efi_status(efiapi*efi_absolute_pointer_reset)(
@@ -31,8 +32,9 @@ typedef struct efi_absolute_pointer_state{
 	uint64_t cur_y;
 	uint64_t cur_z;
 	uint32_t active_buttons;
-}cdecl_attr_packed efi_absolute_pointer_state;
-static_assert(sizeof(efi_absolute_pointer_state)==28,"efi_absolute_pointer_state size mismatch");
+}efi_absolute_pointer_state;
+static_assert(sizeof(efi_absolute_pointer_state)==32,"efi_absolute_pointer_state size mismatch");
+static_assert(offsetof(efi_absolute_pointer_state,active_buttons)==24,"efi_absolute_pointer_state buttons offset");
 typedef efi_status(efiapi*efi_absolute_pointer_get_state)(
 	efi_absolute_pointer_protocol*proto,
 	efi_absolute_pointer_state*state
