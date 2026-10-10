@@ -5,6 +5,7 @@
 
 #include<kernel/firmware/efi-domain.h>
 #include<efi/boot_services.h>
+#include<kernel/core/initdata.h>
 
 #define EFI_PROTOCOL_LIMIT 2048U
 #define EFI_PROTOCOL_OPEN_LIMIT 1024U
@@ -15,6 +16,19 @@ typedef struct efi_protocol_binding{
 	uintn_t interface;
 }efi_protocol_binding;
 
+typedef struct efi_protocol_view{
+	uintn_t handle;
+	uintn_t interface;
+	uint64_t sequence;
+}efi_protocol_view;
+
+/* Observers run without registry locks and only schedule work; NULL means handles were removed. */
+typedef void(*efi_protocol_observer)(efi_domain*domain,const efi_guid*guid);
+#define REGISTER_EFI_PROTOCOL_OBSERVER(_name,_callback) \
+	INITDATA(efi_protocol_observer_##_name,INITDATA_EFI_PROTOCOL_OBSERVER,_callback)
+
+extern efi_status efi_protocol_views(efi_domain*domain,const efi_guid*guid,efi_protocol_view*views,size_t capacity,size_t*count);
+extern efi_status efi_protocol_view_get(efi_domain*domain,uintn_t handle,const efi_guid*guid,efi_protocol_view*view);
 typedef enum efi_controller_relation{
 	EFI_CONTROLLER_DRIVERS,
 	EFI_CONTROLLER_CHILDREN,

@@ -94,6 +94,7 @@ cleanup:
 	for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
 	free(entries);
 	if(status!=EFI_SUCCESS&&allocated)efi_domain_free_owned(domain,token,1);
+	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	return status;
 }
 
@@ -145,5 +146,6 @@ done:
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
 	free(entries);
 	if(owned)efi_domain_free_owned(domain,handle,1);
+	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	return status;
 }

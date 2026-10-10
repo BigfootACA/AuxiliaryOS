@@ -2,6 +2,53 @@
 
 #include"protocol-private.h"
 
+void efi_protocol_observers_notify(efi_domain*domain,const efi_guid*guid){
+	FOREACH_INITDATA(INITDATA_EFI_PROTOCOL_OBSERVER,item){
+		efi_protocol_observer observer=(efi_protocol_observer)item.data->value;
+		if(observer)observer(domain,guid);
+	}
+}
+
+efi_status efi_protocol_view_get(efi_domain*domain,uintn_t handle,const efi_guid*guid,efi_protocol_view*view){
+	if(!domain||!guid||!view)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	efi_status status=EFI_ABORTED;
+	if(efi_protocol_live(domain)){
+		efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,guid);
+		status=entry?EFI_SUCCESS:EFI_NOT_FOUND;
+		if(entry)*view=(efi_protocol_view){entry->handle,entry->interface,entry->sequence};
+	}
+	mutex_unlock(&domain->protocol_lock);
+	return status;
+}
+
+efi_status efi_protocol_views(efi_domain*domain,const efi_guid*guid,efi_protocol_view*views,size_t capacity,size_t*count){
+	if(!domain||!guid||!count||(!views&&capacity))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	efi_status status=EFI_SUCCESS;
+	size_t total=0;
+	if(!efi_protocol_live(domain))status=EFI_ABORTED;
+	else{
+		for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+			container_val(entry,l,efi_protocol_entry,node);
+			if(memcmp(&entry->guid,guid,sizeof(*guid)))continue;
+			total++;
+		}
+		if(total>capacity)status=EFI_BUFFER_TOO_SMALL;
+		else{
+			size_t at=0;
+			for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+				container_val(entry,l,efi_protocol_entry,node);
+				if(memcmp(&entry->guid,guid,sizeof(*guid)))continue;
+				views[at++]=(efi_protocol_view){entry->handle,entry->interface,entry->sequence};
+			}
+		}
+	}
+	*count=total;
+	mutex_unlock(&domain->protocol_lock);
+	return status;
+}
+
 void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid){
 	for(list*l=list_first(domain->protocol_notifications);l;l=list_next(l)){
 		container_val(notification,l,efi_protocol_notify_entry,node);
@@ -138,6 +185,7 @@ efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*g
 done:
 	mutex_unlock(&domain->protocol_lock);
 	efi_protocol_entry_free(prepared);
+	if(status==EFI_SUCCESS)efi_protocol_observers_notify(domain,guid);
 	return status;
 }
 
@@ -157,12 +205,14 @@ void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		list_obj_add(&detached,&entry->node);
 	}while((l=next));
 	mutex_unlock(&domain->protocol_lock);
+	bool removed=detached!=NULL;
 	while((l=list_first(detached))){
 		container_val(entry,l,efi_protocol_entry,node);
 		list_obj_strip(&detached,&entry->node);
 		if(entry->owned_handle&&efi_protocol_live(domain))efi_domain_free_owned(domain,entry->handle,1);
 		efi_protocol_entry_free(entry);
 	}
+	if(removed)efi_protocol_observers_notify(domain,NULL);
 }
 
 efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface){
