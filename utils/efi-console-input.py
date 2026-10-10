@@ -35,6 +35,8 @@ def run():
         (b"EFI absolute input ready", None),
         (b"EFI standard keyboard input ready", None),
         (b"EFI physical input service probe passed", b""),
+        (b"EFI GOP direct framebuffer ready", None),
+        (b"EFI GOP framebuffer service probe passed", b""),
     )
     deadline = time.monotonic() + 170
     connection = None
@@ -72,6 +74,7 @@ def run():
                 accumulated += log.read(65536)
             failed = b"EFI console service probe failed" in accumulated or b"EFI serial probe failed" in accumulated
             failed |= b"EFI physical input probe failed" in accumulated
+            failed |= b"EFI GOP probe failed" in accumulated
             if failed or b"PANIC:" in accumulated:
                 raise RuntimeError("the VM reported a console failure or kernel panic")
             while checkpoint < len(checkpoints) and checkpoints[checkpoint][0] in accumulated:

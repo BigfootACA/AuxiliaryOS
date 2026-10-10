@@ -54,6 +54,7 @@ summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
+summary_pattern+='|EFI display self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -76,6 +77,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_D
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/input-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -105,6 +107,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discover
 cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/input-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -118,6 +121,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{discovery-driver,discovery-producer,discovery
 chmod 755 "$LOGDIR/initramfs/efi/console-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/serial-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/input-probe.efi"
+chmod 755 "$LOGDIR/initramfs/efi/gop-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -130,7 +134,8 @@ run_case(){
 	local qmp="$LOGDIR/$name-qmp.sock"
 	local machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m 256M -display none -monitor none -no-reboot -device virtio-rng-pci
-		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet)
+		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
+		-device virtio-gpu-pci,xres=320,yres=240)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	timeout 180 "$QEMU" "${machine[@]}" -dtb "$dtb" \
@@ -199,6 +204,8 @@ run_case(){
 	grep -aEq 'EFI input self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI provider ABI self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'display endpoint self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI display self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
 	grep -aq 'EFI physical input service probe passed' "$log"
 	grep -aEq 'input stream self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'input self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -232,6 +239,7 @@ selectors+=',efi-serial'
 selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-endpoint'
+selectors+=',efi-display'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -260,6 +268,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
+		-device virtio-gpu-pci,xres=320,yres=240
 		-drive "if=pflash,format=raw,unit=0,file=$UEFI_CODE,readonly=on"
 		-drive "if=pflash,format=raw,unit=1,file=$LOGDIR/vars.fd")
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$esp/dtb.dtb" >"$LOGDIR/uefi-dtb.log" 2>&1
@@ -325,6 +334,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI input self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI provider ABI self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'display endpoint self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI display self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI physical input service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'input stream self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'input self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

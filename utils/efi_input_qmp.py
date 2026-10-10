@@ -5,6 +5,7 @@
 import json
 import socket
 import time
+from pathlib import Path
 
 
 class EfiInputQmp:
@@ -122,8 +123,44 @@ class EfiInputQmp:
             self._events([self._button("left", False)])
         elif gate == b"EFI standard keyboard input ready":
             self._events([self._key("ret", True), self._key("ret", False)])
+        elif gate == b"EFI GOP direct framebuffer ready":
+            self._framebuffer()
+            self._events([self._key("ret", True), self._key("ret", False)])
         else:
             raise RuntimeError(f"unknown physical input checkpoint: {gate!r}")
+
+    def _framebuffer(self):
+        target = Path(self.path).with_suffix(".ppm").resolve()
+        deadline = time.monotonic() + 3
+        actual = None
+        while time.monotonic() < deadline:
+            self.command("screendump", {"filename": str(target), "format": "ppm"})
+            data = target.read_bytes()
+            position = 0
+            tokens = []
+            while len(tokens) < 4:
+                while position < len(data) and data[position] in b" \t\r\n":
+                    position += 1
+                if position < len(data) and data[position] == ord("#"):
+                    position = data.index(b"\n", position) + 1
+                    continue
+                end = position
+                while end < len(data) and data[end] not in b" \t\r\n":
+                    end += 1
+                tokens.append(data[position:end])
+                position = end
+            if tokens[0] != b"P6" or tokens[3] != b"255":
+                raise RuntimeError(f"unexpected QMP framebuffer format: {tokens}")
+            width, height = int(tokens[1]), int(tokens[2])
+            position += 2 if data[position:position + 2] == b"\r\n" else 1
+            if width < 32 or height < 32 or len(data) - position != width * height * 3:
+                raise RuntimeError(f"invalid QMP framebuffer dimensions: {width}x{height}")
+            offset = position + (10 * width + 10) * 3
+            actual = tuple(data[offset:offset + 3])
+            if actual == (17, 201, 83):
+                return
+            time.sleep(0.05)
+        raise RuntimeError(f"direct EFI framebuffer stores did not reach host scanout: RGB {actual}")
 
     def close(self):
         if self.connection is not None:
