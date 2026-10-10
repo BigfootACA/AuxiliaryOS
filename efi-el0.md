@@ -420,6 +420,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 无活动 EFI App 时的驻留定时/通知派发、独立栈及 foreground 交接；销毁等待线程、完整页回收和后台故障重建通过 KVM 1/4 核及 AAVMF。
 - [x] PL011 SerialIo 的真实属性/控制、七参数 ABI、原始收发、超时/部分计数、Reset、软件回环、公开 Mode 修改及 Runtime 隔离，通过完整 KVM 矩阵。
 - [x] 通用独立 input 流及物理 SimpleTextIn/InEx、SimplePointer、AbsolutePointer；默认 US 键盘、通知、修饰键、触摸/多点指针、Reset 隔离、热插拔与真实 QMP 输入，通过完整 KVM 矩阵。
+- [x] EFI 提供者按方法参数数量捕获 ARM64 寄存器/栈参数；10 参数 GOP 前置 ABI、跨页/边界/权限及 Runtime 隔离检查通过完整 KVM 矩阵，实际 GOP 仍待实现。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
 - [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -659,6 +660,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    AbsolutePointer Mode/State 按 EDK2 的自然对齐修正为 56/32 字节；声明 BTN_TOUCH 的 tablet 也可通过真实 BTN_LEFT 报告点击。
    完整 KVM 1/4 核、ELF 用户空间及 AAVMF 矩阵通过：EFI input 199、独立输入流 97、evdev 74、MM 338、用户空间 924 项均零失败。
    全部四组使用真实 VirtIO 键盘/鼠标/tablet QMP 注入，验证按键通知、修饰键、相对移动/滚轮、绝对坐标/点击释放及标准输入。
+   提供者调用桥按声明的固定参数数量读取 x0..x7 和用户栈，避免将 stub 的 x8/x9 误当作第 9/10 个参数；未知方法不读取 guest 内存。
+   栈参数验证 AAPCS64 对齐、完整可读范围和地址溢出，全部读取成功后才调用设备方法；短调用不读取无关栈地址。
+   完整 KVM 矩阵中 ABI 回归 35 项均零失败，包含 10 参数快照、跨页、精确页尾、不可读/foreign 地址和真实 TextOut 方法调用；原生 GOP Blt 验收仍待后续提供者。
    其他 UART/USB/虚拟串口的 SerialIo、任意重定向输入、完整 HII/Unicode 键盘布局、物理总线路径、GOP/EDID 仍待实现，不发布未完成的整组协议。
    原始写入保护目前以整盘为范围；更细的挂载区间保护和完整物理总线路径仍待实现。
    完整 Unicode Collation、扩展 MBR/El Torito 分区格式、完整设备驱动 Stop/移除生命周期仍待实现。

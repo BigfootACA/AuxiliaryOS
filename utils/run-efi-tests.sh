@@ -52,6 +52,7 @@ summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
+summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -195,6 +196,7 @@ run_case(){
 	grep -aEq 'EFI serial self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI serial service probe passed' "$log"
 	grep -aEq 'EFI input self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI provider ABI self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI physical input service probe passed' "$log"
 	grep -aEq 'input stream self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'input self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -226,6 +228,7 @@ selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
 selectors+=',input,input-stream,evdev,efi-input'
+selectors+=',efi-provider-abi'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -317,6 +320,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI serial self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI serial service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI input self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI provider ABI self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI physical input service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'input stream self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'input self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
