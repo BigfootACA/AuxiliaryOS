@@ -159,6 +159,34 @@ static void remove_image(efi_domain*domain,void*data,efi_image_record*image){
 	mutex_unlock(&state->devices_lock);
 }
 
+static unsigned console_argument_count(unsigned method){
+	static const uint8_t counts[EFI_CONSOLE_METHOD_COUNT]={
+		[EFI_CONSOLE_TEXT_RESET]=2,
+		[EFI_CONSOLE_TEXT_OUTPUT]=2,
+		[EFI_CONSOLE_TEXT_TEST]=2,
+		[EFI_CONSOLE_TEXT_QUERY_MODE]=4,
+		[EFI_CONSOLE_TEXT_SET_MODE]=2,
+		[EFI_CONSOLE_TEXT_SET_ATTRIBUTE]=2,
+		[EFI_CONSOLE_TEXT_CLEAR]=1,
+		[EFI_CONSOLE_TEXT_POSITION]=3,
+		[EFI_CONSOLE_TEXT_CURSOR]=2,
+		[EFI_CONSOLE_INPUT_RESET]=2,
+		[EFI_CONSOLE_INPUT_READ]=2,
+		[EFI_CONSOLE_INPUT_EX_RESET]=2,
+		[EFI_CONSOLE_INPUT_EX_READ]=2,
+		[EFI_CONSOLE_INPUT_SET_STATE]=2,
+		[EFI_CONSOLE_INPUT_REGISTER_NOTIFY]=4,
+		[EFI_CONSOLE_INPUT_UNREGISTER_NOTIFY]=2,
+		[EFI_CONSOLE_SERIAL_RESET]=1,
+		[EFI_CONSOLE_SERIAL_SET_ATTRIBUTES]=7,
+		[EFI_CONSOLE_SERIAL_SET_CONTROL]=2,
+		[EFI_CONSOLE_SERIAL_GET_CONTROL]=2,
+		[EFI_CONSOLE_SERIAL_WRITE]=3,
+		[EFI_CONSOLE_SERIAL_READ]=3,
+	};
+	return method<ARRAY_SIZE(counts)?counts[method]:0;
+}
+
 static const efi_provider_ops console_provider={
 	.type=EFI_PROVIDER_CONSOLE,
 	.create=create_console,
@@ -166,6 +194,7 @@ static const efi_provider_ops console_provider={
 	.destroy=destroy_console,
 	.quiesce=quiesce_console,
 	.image_remove=remove_image,
+	.argument_count=console_argument_count,
 	.invoke=invoke_console,
 };
 

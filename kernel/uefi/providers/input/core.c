@@ -147,6 +147,12 @@ static void remove_image(efi_domain*domain,void*data,efi_image_record*image){
 	mutex_unlock(&state->devices_lock);
 }
 
+static unsigned input_argument_count(unsigned method){
+	if(method>=EFI_INPUT_METHOD_COUNT)return 0;
+	if(method==EFI_INPUT_EXTENDED_REGISTER_NOTIFY)return 4;
+	return 2;
+}
+
 static const efi_provider_ops input_provider={
 	.type=EFI_PROVIDER_INPUT,
 	.dependencies=EFI_PROVIDER_DEPEND_CONSOLE,
@@ -155,6 +161,7 @@ static const efi_provider_ops input_provider={
 	.destroy=destroy_input,
 	.quiesce=quiesce_input,
 	.image_remove=remove_image,
+	.argument_count=input_argument_count,
 	.invoke=invoke_input,
 };
 
