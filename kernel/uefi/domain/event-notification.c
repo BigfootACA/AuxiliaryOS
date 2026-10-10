@@ -67,7 +67,7 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running)continue;
-		bool application=event->one_shot&&event->abi==EFI_NOTIFICATION_SINGLE_ARGUMENT&&event->tpl==TPL_APPLICATION;
+		bool application=event->one_shot&&event->abi!=EFI_NOTIFICATION_EVENT_CONTEXT&&event->tpl==TPL_APPLICATION;
 		if(event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
 		if(owner==domain->dispatcher_actor&&(!event->image_record||event->creator))continue;
 		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
@@ -125,16 +125,24 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 		.image=event->image,
 		.image_record=event->image_record,
 	};
+	notification->argument_count=event->call.count;
+	memcpy(notification->arguments,event->call.arguments,sizeof(notification->arguments));
 	spinlock_unlock(&domain->event_lock);
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	return true;
 }
 
-void efi_event_complete(efi_domain*domain,efi_domain_event*event){
+void efi_event_complete_status(efi_domain*domain,efi_domain_event*event,efi_status status){
 	if(!domain||!event)return;
 	spinlock_lock(&domain->event_lock);
 	efi_image_record*record=event->image_record;
+	if(event->closed)status=EFI_ABORTED;
+	bool completion=event->call.ops&&!event->call_completed;
+	event->call_completed=true;
+	spinlock_unlock(&domain->event_lock);
+	if(completion)event->call.ops->complete(domain,event->call.data,status);
+	spinlock_lock(&domain->event_lock);
 	bool removed=event->one_shot&&!event->closed;
 	if(removed){
 		list_obj_strip(&domain->events,&event->node);
@@ -154,6 +162,10 @@ void efi_event_complete(efi_domain*domain,efi_domain_event*event){
 	}
 	efi_event_release(domain,event);
 	wait_queue_wake_all(&domain->event_wait);
+}
+
+void efi_event_complete(efi_domain*domain,efi_domain_event*event){
+	efi_event_complete_status(domain,event,EFI_ABORTED);
 }
 
 void efi_event_dispatch_idle(efi_domain*domain,uintn_t owner){

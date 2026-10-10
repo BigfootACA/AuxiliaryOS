@@ -55,6 +55,8 @@ typedef struct efi_domain_event{
 	uintn_t notify;
 	uintn_t context;
 	efi_notification_abi abi;
+	efi_notification_call call;
+	bool call_completed;
 	uintn_t argument;
 	size_t argument_size;
 	uintn_t cancellation_cookie;

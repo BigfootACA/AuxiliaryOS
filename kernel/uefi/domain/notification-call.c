@@ -25,9 +25,9 @@ static bool function_valid_locked(efi_domain*domain,uintn_t function){
 	return valid;
 }
 
-efi_status efi_notification_call_queue(
+static efi_status queue_call(
 	efi_domain*domain,efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
-	uintn_t cookie,const void*payload,size_t length
+	uintn_t cookie,const void*payload,size_t length,const efi_notification_call*call
 ){
 	if(!domain||!image||(length&&!payload)||length>PAGE_SIZE)return EFI_INVALID_PARAMETER;
 	if(image->domain!=domain)return EFI_ACCESS_DENIED;
@@ -53,6 +53,12 @@ efi_status efi_notification_call_queue(
 	event->argument_size=length;
 	event->cancellation_cookie=cookie;
 	event->one_shot=true;
+	if(call){
+		event->abi=EFI_NOTIFICATION_SCALAR_ARGUMENTS;
+		event->call=*call;
+		memzero(event->call.arguments,sizeof(event->call.arguments));
+		memcpy(event->call.arguments,call->arguments,call->count*sizeof(call->arguments[0]));
+	}
 	/* Unload and callback dispatch both acquire domain_lock before event_lock. */
 	mutex_lock_uninterruptible(&domain->lock);
 	if(!efi_event_live(domain))status=EFI_ABORTED;
@@ -71,9 +77,27 @@ efi_status efi_notification_call_queue(
 		spinlock_unlock(&domain->event_lock);
 	}
 	mutex_unlock(&domain->lock);
-	if(status!=EFI_SUCCESS)efi_event_release(domain,event);
+	if(status!=EFI_SUCCESS){
+		event->call.ops=NULL;
+		efi_event_release(domain,event);
+	}
 	else wait_queue_wake_all(&domain->event_wait);
 	return status;
+}
+
+efi_status efi_notification_call_queue(
+	efi_domain*domain,efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
+	uintn_t cookie,const void*payload,size_t length
+){
+	return queue_call(domain,image,creator,function,tpl,cookie,payload,length,NULL);
+}
+
+efi_status efi_notification_call_queue_scalars(
+	efi_domain*domain,efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
+	uintn_t cookie,const efi_notification_call*call
+){
+	if(!call||call->count>EFI_NOTIFICATION_ARGUMENT_MAX||!call->ops||!call->ops->complete||!call->ops->release)return EFI_INVALID_PARAMETER;
+	return queue_call(domain,image,creator,function,tpl,cookie,NULL,0,call);
 }
 
 void efi_notification_call_cancel(efi_domain*domain,uintn_t cookie){

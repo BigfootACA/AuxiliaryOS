@@ -43,6 +43,11 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 		}
 		efi_event_notification notification;
 		if(efi_event_take(image->domain,(uintn_t)image,&notification)){
+			const efi_notification_call_ops*ops=notification.event->call.ops;
+			if(ops&&ops->validate&&!ops->validate(image->domain,notification.event->call.data)){
+				efi_event_complete(image->domain,notification.event);
+				continue;
+			}
 			if(image->callback_depth>=EFI_CALLBACK_DEPTH){
 				efi_event_complete(image->domain,notification.event);
 				callback_fault(image,cpu->elr,"event callback nesting limit exceeded");
@@ -61,6 +66,9 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 				case EFI_NOTIFICATION_SINGLE_ARGUMENT:
 					first=notification.argument;
 					break;
+				case EFI_NOTIFICATION_SCALAR_ARGUMENTS:
+					if(notification.argument_count<=EFI_NOTIFICATION_ARGUMENT_MAX)break;
+					__attribute__((fallthrough));
 				default:
 					efi_event_complete(image->domain,notification.event);
 					callback_fault(image,notification.function,"event callback ABI is invalid");
@@ -72,6 +80,8 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 			efi_execution_tpl(image,notification.tpl);
 			cpu->x0=first;
 			cpu->x1=second;
+			if(notification.abi==EFI_NOTIFICATION_SCALAR_ARGUMENTS)
+				for(unsigned i=0;i<EFI_NOTIFICATION_ARGUMENT_MAX;i++)cpu->gregs[i]=notification.arguments[i];
 			cpu->elr=notification.function;
 			cpu->lr=efi_stub_address(image->domain,EFI_SVC_CALLBACK_RETURN);
 			return;
@@ -95,9 +105,10 @@ bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*co
 	uintn_t expected=efi_stub_address(image->domain,EFI_SVC_CALLBACK_RETURN)+2*sizeof(uint32_t);
 	if(!image->callback_depth||context->arm64.elr!=expected)return false;
 	efi_callback_frame*frame=&image->callbacks[--image->callback_depth];
+	efi_status status=context->arm64.x0;
 	/* A callback cannot leave a nested service continuation behind on return. */
 	efi_guest_restore(image,owner,context,&frame->guest);
-	efi_event_complete(image->domain,frame->notification.event);
+	efi_event_complete_status(image->domain,frame->notification.event,status);
 	memzero(frame,sizeof(*frame));
 	return true;
 #else

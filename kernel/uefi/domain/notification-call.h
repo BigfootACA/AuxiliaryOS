@@ -10,7 +10,25 @@
 typedef enum efi_notification_abi{
 	EFI_NOTIFICATION_EVENT_CONTEXT,
 	EFI_NOTIFICATION_SINGLE_ARGUMENT,
+	EFI_NOTIFICATION_SCALAR_ARGUMENTS,
 }efi_notification_abi;
+
+#define EFI_NOTIFICATION_ARGUMENT_MAX 8U
+
+typedef struct efi_notification_call_ops{
+	/* Optional final validation, outside EFI locks and with the executing image pinned. */
+	bool(*validate)(efi_domain*domain,void*data);
+	/* Invoked once, outside EFI locks, before a returned call's image pin/backing is released. */
+	void(*complete)(efi_domain*domain,void*data,efi_status status);
+	void(*release)(efi_domain*domain,void*data);
+}efi_notification_call_ops;
+
+typedef struct efi_notification_call{
+	uintn_t arguments[EFI_NOTIFICATION_ARGUMENT_MAX];
+	size_t count;
+	const efi_notification_call_ops*ops;
+	void*data;
+}efi_notification_call;
 
 struct efi_image_record;
 
@@ -27,5 +45,11 @@ extern efi_status efi_notification_call_queue(
 );
 /* A running call keeps its copied payload and logical image pin until completion/unwind. */
 extern void efi_notification_call_cancel(efi_domain*domain,uintn_t cookie);
+/* Successful enqueue transfers one data reference; errors leave ownership with the caller. */
+/* Cancellation, unload and fault complete with EFI_ABORTED; running calls drain through their event pin. */
+extern efi_status efi_notification_call_queue_scalars(
+	efi_domain*domain,struct efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
+	uintn_t cookie,const efi_notification_call*call
+);
 
 #endif

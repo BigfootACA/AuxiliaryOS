@@ -109,6 +109,10 @@ void efi_event_release(efi_domain*domain,efi_domain_event*event){
 	bool last=!--event->refs;
 	spinlock_unlock(&domain->event_lock);
 	if(!last)return;
+	if(event->call.ops){
+		if(!event->call_completed)event->call.ops->complete(domain,event->call.data,EFI_ABORTED);
+		event->call.ops->release(domain,event->call.data);
+	}
 	if(efi_event_live(domain)&&event->backing)efi_domain_free_owned(domain,event->backing,1);
 	efi_image_unref(event->image_record);
 	free(event);

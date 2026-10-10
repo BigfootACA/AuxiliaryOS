@@ -11,6 +11,8 @@ typedef struct efi_event_notification{
 	uintn_t function;
 	uintn_t context;
 	efi_notification_abi abi;
+	uintn_t arguments[EFI_NOTIFICATION_ARGUMENT_MAX];
+	size_t argument_count;
 	uintn_t argument;
 	size_t argument_size;
 	efi_tpl tpl;
@@ -42,6 +44,7 @@ extern void efi_event_pump_locked(efi_domain*domain,uint64_t now);
 extern bool efi_event_dispatch_ready_locked(efi_domain*domain,uintn_t owner);
 extern bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notification);
 extern void efi_event_complete(efi_domain*domain,efi_domain_event*event);
+extern void efi_event_complete_status(efi_domain*domain,efi_domain_event*event,efi_status status);
 extern void efi_event_dispatch_idle(efi_domain*domain,uintn_t owner);
 extern void efi_event_tpl_change(efi_domain*domain,efi_tpl old,efi_tpl next);
 extern void efi_event_creator(efi_domain*domain,uintn_t handle,uintn_t owner);
