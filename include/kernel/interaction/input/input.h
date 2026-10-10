@@ -330,6 +330,7 @@ extern "C"{
 #define INPUT_MT_DROP_UNUSED BIT(2)
 
 typedef struct input_dev input_dev;
+struct input_endpoint;
 typedef struct input_handler input_handler;
 typedef struct input_id input_id;
 typedef struct input_absinfo input_absinfo;
@@ -511,6 +512,7 @@ struct input_dev{
 	struct device*dev;
 	void*driver_data;
 	void*evdev_data;
+	struct input_endpoint*endpoint;
 	input_handler*grab;
 	input_id id;
 	input_device_kind kind;
