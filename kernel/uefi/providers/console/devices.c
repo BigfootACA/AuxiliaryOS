@@ -57,7 +57,7 @@ static void initialize_protocols(efi_console_device*device){
 }
 
 static int input_attach(efi_console_device*device){
-	if(!device->input_address||!device->endpoint)return 0;
+	if(!device->input_address)return 0;
 	for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++){
 		efi_status status;
 		if(!device->wait_handles[wait]){
@@ -69,7 +69,7 @@ static int input_attach(efi_console_device*device){
 		status=efi_event_set_readiness(device->state->domain,device->wait_handles[wait],efi_console_input_ready,device);
 		if(status!=EFI_SUCCESS)return EIO;
 	}
-	if(!device->keys_rx)
+	if(!device->keys_rx&&device->endpoint)
 		return tty_rx_subscribe(device->endpoint,EFI_CONSOLE_RAW_CAPACITY,efi_console_rx_wake,device->state,&device->keys_rx);
 	return 0;
 }
@@ -82,11 +82,13 @@ static efi_console_device*allocate_device(efi_console_state*state,const tty_reco
 	device->source=source;
 	if(record){
 		device->record=*record;
-		device->endpoint=tty_endpoint_get_by_id(record->id);
-		if(!device->endpoint){
-			free(device);
-			errno=EAGAIN;
-			return NULL;
+		if(source!=EFI_CONSOLE_SOURCE_STANDARD_INPUT||record->input){
+			device->endpoint=tty_endpoint_get_by_id(record->id);
+			if(!device->endpoint){
+				free(device);
+				errno=EAGAIN;
+				return NULL;
+			}
 		}
 	}
 	mutex_init(&device->text_lock,"efi-console-text");
@@ -109,7 +111,7 @@ static efi_console_device*allocate_device(efi_console_state*state,const tty_reco
 	}
 	device->handle=device->backing;
 	device->mode_address=device->backing+offsetof(efi_console_backing,text_mode);
-	if(record&&record->input&&(source==EFI_CONSOLE_SOURCE_TTY||source==EFI_CONSOLE_SOURCE_STANDARD_INPUT)){
+	if(source==EFI_CONSOLE_SOURCE_STANDARD_INPUT||(source==EFI_CONSOLE_SOURCE_TTY&&record&&record->input)){
 		device->input_address=device->backing+offsetof(efi_console_backing,input);
 		device->input_ex_address=device->backing+offsetof(efi_console_backing,input_ex);
 	}
@@ -176,7 +178,7 @@ int efi_console_prepare_standard(efi_console_state*state,const tty_record*record
 	int r=0;
 	if(!state->standard_output)r=standard_device(state,record,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,&state->standard_output);
 	if(!r&&!state->standard_error)r=standard_device(state,record,EFI_CONSOLE_SOURCE_STANDARD_ERROR,&state->standard_error);
-	if(!r&&record&&record->input&&!state->standard_input)
+	if(!r&&!state->standard_input)
 		r=standard_device(state,record,EFI_CONSOLE_SOURCE_STANDARD_INPUT,&state->standard_input);
 	if(r)return r;
 	mutex_lock_uninterruptible(&state->domain->lock);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"console-private.h"
+#include"keyboard-route.h"
 
 bool efi_console_input_ready(void*context){
 	efi_console_device*device=context;
@@ -23,6 +24,17 @@ static void publish_keys(efi_console_device*device,const efi_key_data*keys,unsig
 	}
 	if(efi_console_input_ready(device))for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)
 		if(device->wait_events[wait])(void)efi_event_signal_pin(device->state->domain,device->wait_events[wait]);
+}
+
+void efi_console_route_key(efi_domain*domain,const efi_key_data*key){
+	if(!domain||!key||!efi_event_live(domain))return;
+	if(!key->key.scan_code&&!key->key.unicode_char)return;
+	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	if(!state||!state->standard_input)return;
+	efi_console_device*device=state->standard_input;
+	mutex_lock_uninterruptible(&device->input_lock);
+	if(device->present&&efi_event_live(domain))publish_keys(device,key,1);
+	mutex_unlock(&device->input_lock);
 }
 
 void efi_console_process_input(efi_console_device*device,uint64_t now){
@@ -59,10 +71,12 @@ void efi_console_process_input(efi_console_device*device,uint64_t now){
 }
 
 static efi_status reset_input(efi_console_device*device){
-	if(!device->keys_rx||!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))return EFI_DEVICE_ERROR;
+	if(!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))return EFI_DEVICE_ERROR;
+	if(!device->keys_rx&&device->source!=EFI_CONSOLE_SOURCE_STANDARD_INPUT)return EFI_DEVICE_ERROR;
 	mutex_lock_uninterruptible(&device->input_lock);
 	spinlock_lock(&device->key_lock);
-	int r=tty_rx_reset(device->keys_rx);
+	int r=0;
+	if(device->keys_rx)r=tty_rx_reset(device->keys_rx);
 	device->key_head=0;
 	device->rx_dropped=device->key_dropped=0;
 	efi_terminal_key_reset(&device->decoder);
@@ -90,6 +104,10 @@ static efi_status read_key(efi_console_device*device,uintn_t address,bool extend
 		__atomic_store_n(&device->key_count,device->key_count-1,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&device->key_lock);
+	if(!extended&&(key.state.shift&(EFI_LEFT_CONTROL_PRESSED|EFI_RIGHT_CONTROL_PRESSED))){
+		if(key.key.unicode_char>=L'a'&&key.key.unicode_char<=L'z')key.key.unicode_char=key.key.unicode_char-L'a'+1;
+		else if(key.key.unicode_char>=L'A'&&key.key.unicode_char<=L'Z')key.key.unicode_char=key.key.unicode_char-L'A'+1;
+	}
 	/* UART terminals cannot identify physical modifier/toggle state; valid bits stay clear. */
 	if(status==EFI_SUCCESS||(extended&&status==EFI_NOT_READY)){
 		if(mm_copy_to_user(domain->mm,address,extended?(void*)&key:(void*)&key.key,size))return EFI_INVALID_PARAMETER;
