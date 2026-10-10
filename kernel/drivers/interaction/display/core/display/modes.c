@@ -4,6 +4,7 @@
  */
 
 #include"display-core.h"
+#include"endpoint-private.h"
 
 int display_mode_get(device*dev,size_t index,display_mode*mode){
 	int r=0;
@@ -36,6 +37,7 @@ int display_mode_current(device*dev,size_t*index,display_mode*mode){
 int display_mode_set(device*dev,size_t index){
 	int r=0;
 	bool switch_mode=false,detached=false;
+	uint64_t mode_generation=0;
 	area full;
 	size_t required;
 	uintn_t flags,layer_flags;
@@ -85,6 +87,7 @@ int display_mode_set(device*dev,size_t index){
 		display->screen.width=mode->width,display->screen.height=mode->height;
 		display->screen.stride=mode->stride,display->screen.format=mode->format;
 		display->current_mode=index,display->screen.generation++;
+		mode_generation=display->screen.generation;
 		display->screen.dirty_valid=false;
 		if(detached&&display_primary_eligible_locked(
 			display,primary,&primary->state,display->layer_count
@@ -105,6 +108,7 @@ int display_mode_set(device*dev,size_t index){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
+	if(mode_generation)display_endpoint_mode_changed(display,index,mode_generation);
 	return r;
 }
 

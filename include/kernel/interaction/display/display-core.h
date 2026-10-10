@@ -45,6 +45,7 @@ typedef struct display_layer_info display_layer_info;
 typedef struct display_layer_view display_layer_view;
 typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
+struct display_endpoint;
 typedef struct display_ops display_ops;
 typedef struct display_driver display_driver;
 typedef struct display_client display_client;
@@ -158,6 +159,7 @@ struct display_client{
 #if defined(HAVE_screen)&&defined(HAVE_device)&&defined(HAVE_display_mode)
 struct display_device{
 	screen screen;
+	struct display_endpoint*endpoint;
 	spinlock layer_lock;
 	spinlock overlay_lock;
 	atomic_t screen_references;

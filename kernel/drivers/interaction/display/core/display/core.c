@@ -4,6 +4,7 @@
  */
 
 #include"display-core.h"
+#include"endpoint-private.h"
 #include<kernel/time/timer.h>
 
 typedef struct display_layer_snapshot{
@@ -894,7 +895,13 @@ int display_device_init(
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
 	display->current_mode=current_mode,display->registered=true;
 	display->screen.owner=dev,display->screen.flush=display_screen_flush;
+	display->endpoint=display_endpoint_prepare(dev,modes,mode_count,current_mode);
+	if(!display->endpoint){
+		display->registered=false;
+		return errno?:ENOMEM;
+	}
 	display_clients_notify(dev);
+	display_endpoint_publish(display);
 	RET(0);
 }
 
@@ -913,6 +920,7 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	if(r)return r;
+	display_endpoint_suspend(display->endpoint);
 	if((r=display_clients_remove(dev))!=0)goto cancel;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -923,10 +931,10 @@ int display_device_unregister(display_device*display){
 		display->unregistering=false;
 		display->dev=NULL;
 	}
-	if(r&&display->registered&&display->dev==dev)display->unregistering=false;
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!r){
+		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();
 		flags=spinlock_lock_irqsave(&display->screen.lock);
 		display->modes=NULL;
@@ -940,8 +948,11 @@ int display_device_unregister(display_device*display){
 		display->screen.dirty_valid=false;
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	}
+	else goto cancel;
 	return r;
 cancel:
+	/* Restore endpoint access before releasing this removal's exclusive gate. */
+	display_endpoint_resume(display->endpoint);
 	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
