@@ -2,11 +2,14 @@
 
 #include<efi/efi_spec.h>
 #include<efi/protocols/graphics_output.h>
+#include<efi/protocols/edid.h>
 #include<limits.h>
 
 static efi_system_table*system;
 static efi_graphics_output_protocol*gop;
 static const efi_guid gop_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+static const efi_guid discovered_guid=EFI_EDID_DISCOVERED_PROTOCOL_GUID;
+static const efi_guid active_guid=EFI_EDID_ACTIVE_PROTOCOL_GUID;
 
 void*memcpy(void*dest,const void*src,size_t size){
 	volatile uint8_t*d=dest;
@@ -73,12 +76,50 @@ static bool direct_test(void){
 	return check(false,L"host did not observe framebuffer pixels");
 }
 
+static bool edid_test(void){
+	uintn_t count=0;
+	efi_handle*handles=NULL;
+	if(!check(system->boot_services->locate_handle_buffer(search_by_protocol,&gop_guid,NULL,&count,&handles)==EFI_SUCCESS,
+		L"locate actual GOP child handles"))return false;
+	bool found=false,valid=false;
+	for(uintn_t i=0;i<count;i++){
+		efi_graphics_output_protocol*protocol=NULL;
+		if(system->boot_services->handle_proto(handles[i],&gop_guid,(void**)&protocol)!=EFI_SUCCESS||protocol!=gop)continue;
+		found=true;
+		efi_edid_discovered_protocol*discovered=NULL;
+		efi_edid_active_protocol*active=NULL;
+		valid=system->boot_services->handle_proto(handles[i],&discovered_guid,(void**)&discovered)==EFI_SUCCESS&&
+			system->boot_services->handle_proto(handles[i],&active_guid,(void**)&active)==EFI_SUCCESS;
+		if(!check(valid&&discovered&&active&&discovered->size>=128&&!(discovered->size%128)&&
+			discovered->edid&&active->size==discovered->size&&active->edid,L"real backend EDID on GOP handle")){
+			valid=false;
+			break;
+		}
+		valid=discovered->edid[0]==0&&discovered->edid[1]==255&&discovered->edid[7]==0&&
+			discovered->size==(uint32_t)(discovered->edid[126]+1)*128;
+		for(uintn_t at=0;valid&&at<discovered->size;at+=128){
+			uint8_t sum=0;
+			for(uintn_t j=0;j<128;j++){
+				sum+=discovered->edid[at+j];
+				if(discovered->edid[at+j]!=active->edid[at+j])valid=false;
+			}
+			if(sum)valid=false;
+		}
+		break;
+	}
+	if(system->boot_services->free_pool(handles)!=EFI_SUCCESS)return false;
+	return check(found&&valid,L"genuine multi-block EDID and active payload checksums");
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*table){
 	(void)image;
 	system=table;
 	if(!system||!system->boot_services||!system->con_stdout||!system->con_stdin)return EFI_LOAD_ERROR;
 	if(!check(system->boot_services->locate_proto(&gop_guid,NULL,(void**)&gop)==EFI_SUCCESS,L"real GOP discovery"))return EFI_COMPROMISED_DATA;
 	if(!check(gop&&gop->mode&&gop->query_mode&&gop->set_mode&&gop->blt,L"complete methods"))return EFI_COMPROMISED_DATA;
+	if(!check(gop->mode->mode<gop->mode->max_mode&&gop->mode->info&&gop->mode->info->width>=64&&gop->mode->info->height>=64,
+		L"published initial mode before SetMode"))return EFI_COMPROMISED_DATA;
+	if(!edid_test()||!direct_test())return EFI_COMPROMISED_DATA;
 	efi_graphics_output_mode_information*info=NULL;
 	uintn_t size=0;
 	if(!check(gop->query_mode(gop,0,&size,&info)==EFI_SUCCESS&&size==sizeof(*info)&&info&&info->width>=64&&info->height>=64,L"QueryMode owned result"))
@@ -97,6 +138,6 @@ efi_status efi_entry(efi_handle image,efi_system_table*table){
 	if(!check(status==EFI_SUCCESS&&preserved&&mode->fb_base.uintn>1&&mode->fb_size!=UINTN_MAX,L"writable public Mode does not replace private state"))
 		return EFI_COMPROMISED_DATA;
 	if(system->boot_services->free_pool(info)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
-	if(!blt_test()||!direct_test())return EFI_COMPROMISED_DATA;
+	if(!blt_test())return EFI_COMPROMISED_DATA;
 	return system->con_stdout->output_string(system->con_stdout,L"EFI GOP framebuffer service probe passed\r\n");
 }
