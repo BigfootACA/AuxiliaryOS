@@ -427,7 +427,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] EFI DXE 安装的 EDID Override 消费：驻留 GetEdid 五参数、后台派发、嵌套服务、重装/取消/卸载及故障隔离通过完整 KVM 矩阵。
 - [ ] 完整显示总线路径、EDID 时序与模式过滤、真实硬件热插拔及 EBS 后 framebuffer 交接。
 - [ ] HII 镜像资源和完整 DXE 依赖分派。
-- [ ] 按设备 Handle 解析 SimpleFS/LoadFile/LoadFile2 镜像来源、完整 HII 镜像资源发布；目前额外支持 FilePath-only 的 VFS 引导命名空间。
+- [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
+- [ ] PE/COFF 中完整 HII 镜像资源发布；FilePath-only 的 VFS 引导命名空间作为额外能力保留。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
 - [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
 - [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
@@ -681,6 +682,9 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    DXE Override 经通用异步 guest 标量调用队列执行，支持五参数及 EFI_STATUS 返回；协议变更在注册锁外通知，各 Runtime 独立排队、复制校验和应用结果，不修改全局显示元数据。
    GetEdid 调用期间保留逻辑镜像和参数，返回数据仅消费对应 AllocatePool 记录；句柄/接口/函数/协议版本和 EDID 版本变更会取消或丢弃旧请求，无前台 App 时由驻留 dispatcher 执行。
    原生 DXE 的 GetEdid 可以嵌套 AllocatePool、CRC 和 Stall；重装、DONT_OVERRIDE、坏校验、foreign 指针、正在执行时取消、卸载恢复及真实 guest fault/整域回收的 37 项回归通过四组 KVM。
+   LoadImage 通过已发布的 SimpleFS/File 方法加载，包括原生提供者的 stub 和 guest DXE；OpenVolume/Open/GetInfo/Read/Close 使用可恢复调用状态机，允许动态 patch 和嵌套 Boot Services。
+   没有匹配的文件系统时，非 BootPolicy 优先 LoadFile2 再 LoadFile，BootPolicy 使用 LoadFile；传入剩余 DevicePath，按查询长度分配并限制重试，检查返回字节数后加载实际 PE。
+   SourceBuffer 绕过设备读取并按任意匹配 DevicePath 记录来源；LoadFile 变更设备路径后重建完整 LoadedImageDevicePath 并保留文件后缀。原生加载/子镜像元数据、资源回收和 guest fault 的 10 项回归通过四组 KVM，MM 338 和用户空间 939 项零失败。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。
