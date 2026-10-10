@@ -57,14 +57,19 @@ static int efi_configuration_selftest(void){
 			efi_domain_free_pages(a,fdt_a,1)==EFI_NOT_FOUND&&efi_domain_free_pool(a,fdt_a)==EFI_INVALID_PARAMETER,
 			"standard free services cannot release provider-owned table copies"
 		);
-		efi_memory_descriptor map[16];
-		size_t count=ARRAY_SIZE(map);
+		/* A typed pool cannot contain more descriptors than physical pages. */
+		size_t capacity=a->pages,count=capacity;
+		efi_memory_descriptor*map=calloc(capacity,sizeof(*map));
 		uint64_t generation;
 		bool reclaim=false;
-		check(efi_domain_memory_snapshot(a,map,&count,&generation)==EFI_SUCCESS,"snapshot memory attributes for published table copies");
-		for(size_t i=0;i<count;i++)if(map[i].physical_start.uintn<=fdt_a&&fdt_a-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)
-			reclaim=map[i].type==efi_acpi_reclaim_memory&&(map[i].attribute&EFI_MEMORY_XP);
+		efi_status status=EFI_OUT_OF_RESOURCES;
+		if(map)status=efi_domain_memory_snapshot(a,map,&count,&generation);
+		check(status==EFI_SUCCESS&&count<=capacity,"snapshot memory attributes for published table copies");
+		if(status==EFI_SUCCESS&&count<=capacity)for(size_t i=0;i<count;i++)
+			if(map[i].physical_start.uintn<=fdt_a&&fdt_a-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)
+				reclaim=map[i].type==efi_acpi_reclaim_memory&&(map[i].attribute&EFI_MEMORY_XP);
 		check(reclaim,"published FDT uses ACPI reclaim memory with no executable mapping");
+		free(map);
 	}
 	smbios_a=config_address(a,&smbios_guid),smbios_b=config_address(b,&smbios_guid);
 	check(smbios_a&&smbios_b&&smbios_a!=smbios_b,"each Runtime receives its own SMBIOS entry point");
