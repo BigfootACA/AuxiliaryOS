@@ -4,6 +4,46 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/hii-resource.S.o: $(TOPDIR)/utils/efi-fixtures/hii-resource.S $(TOPDIR)/utils/efi-fixtures/hii-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -D_ASM_FILE -c $< -o $@
+
+$(O)/utils/efi-fixtures/hii-app.c.o: $(TOPDIR)/utils/efi-fixtures/hii-child.c $(TOPDIR)/utils/efi-fixtures/hii-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/hii-driver.c.o: $(TOPDIR)/utils/efi-fixtures/hii-child.c $(TOPDIR)/utils/efi-fixtures/hii-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HII_FIXTURE_KIND=EFI_HII_FIXTURE_DRIVER -c $< -o $@
+
+$(O)/utils/efi-fixtures/hii-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-probe.c $(TOPDIR)/utils/efi-fixtures/hii-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+efi-hii-child-targets := $(O)/utils/efi-fixtures/hii-app.elf $(O)/utils/efi-fixtures/hii-driver.elf
+$(efi-hii-child-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/hii-resource.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
+$(O)/utils/efi-fixtures/hii-driver.efi: $(O)/utils/efi-fixtures/hii-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/hii-app.bin.o: $(O)/utils/efi-fixtures/hii-app.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 hii-app.efi hii-app.bin.o
+
+$(O)/utils/efi-fixtures/hii-driver.bin.o: $(O)/utils/efi-fixtures/hii-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 hii-driver.efi hii-driver.bin.o
+
+$(O)/utils/efi-fixtures/hii-probe.elf: $(O)/utils/efi-fixtures/hii-probe.c.o $(O)/utils/efi-fixtures/hii-app.bin.o \
+	$(O)/utils/efi-fixtures/hii-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/load-source-child.c.o: $(TOPDIR)/utils/efi-fixtures/load-source-child.c \
 	$(TOPDIR)/utils/efi-fixtures/load-source-contract.h
 	@mkdir -p $(@D)
