@@ -16,6 +16,14 @@ $(O)/utils/efi-fixtures/font-package-probe.c.o: $(TOPDIR)/utils/efi-fixtures/fon
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/font-render-probe.c.o: $(TOPDIR)/utils/efi-fixtures/font-render-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/font-render-fault.c.o: $(TOPDIR)/utils/efi-fixtures/font-render-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_FONT_GOP_FAULT -c $< -o $@
+
 $(O)/utils/efi-fixtures/hii-image-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-image-probe.c \
 	$(TOPDIR)/utils/efi-fixtures/image-codec-data.h
 	@mkdir -p $(@D)
