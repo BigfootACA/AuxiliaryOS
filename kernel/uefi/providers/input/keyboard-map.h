@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_INPUT_KEYBOARD_MAP_H
+#define KERNEL_UEFI_INPUT_KEYBOARD_MAP_H
+
+#include<kernel/interaction/input/input-stream.h>
+#include<efi/protocols/simple_text_input_ex.h>
+
+/* Linux input keycodes not yet named by the kernel's public input header. */
+typedef enum efi_keyboard_code{
+	KBD_KEY_2=3,
+	KBD_KEY_3=4,
+	KBD_KEY_4=5,
+	KBD_KEY_5=6,
+	KBD_KEY_6=7,
+	KBD_KEY_7=8,
+	KBD_KEY_8=9,
+	KBD_KEY_9=10,
+	KBD_KEY_0=11,
+	KBD_KEY_MINUS=12,
+	KBD_KEY_EQUAL=13,
+	KBD_KEY_BACKSPACE=14,
+	KBD_KEY_TAB=15,
+	KBD_KEY_Q=16,
+	KBD_KEY_W=17,
+	KBD_KEY_E=18,
+	KBD_KEY_R=19,
+	KBD_KEY_T=20,
+	KBD_KEY_Y=21,
+	KBD_KEY_U=22,
+	KBD_KEY_I=23,
+	KBD_KEY_O=24,
+	KBD_KEY_P=25,
+	KBD_KEY_LEFT_BRACE=26,
+	KBD_KEY_RIGHT_BRACE=27,
+	KBD_KEY_S=31,
+	KBD_KEY_D=32,
+	KBD_KEY_F=33,
+	KBD_KEY_G=34,
+	KBD_KEY_H=35,
+	KBD_KEY_J=36,
+	KBD_KEY_K=37,
+	KBD_KEY_L=38,
+	KBD_KEY_SEMICOLON=39,
+	KBD_KEY_APOSTROPHE=40,
+	KBD_KEY_GRAVE=41,
+	KBD_KEY_BACKSLASH=43,
+	KBD_KEY_Z=44,
+	KBD_KEY_X=45,
+	KBD_KEY_C=46,
+	KBD_KEY_V=47,
+	KBD_KEY_B=48,
+	KBD_KEY_N=49,
+	KBD_KEY_M=50,
+	KBD_KEY_COMMA=51,
+	KBD_KEY_DOT=52,
+	KBD_KEY_SLASH=53,
+	KBD_KEY_KP_ASTERISK=55,
+	KBD_KEY_CAPS_LOCK=58,
+	KBD_KEY_F1=59,
+	KBD_KEY_F10=68,
+	KBD_KEY_NUM_LOCK=69,
+	KBD_KEY_SCROLL_LOCK=70,
+	KBD_KEY_KP_7=71,
+	KBD_KEY_KP_8=72,
+	KBD_KEY_KP_9=73,
+	KBD_KEY_KP_4=75,
+	KBD_KEY_KP_5=76,
+	KBD_KEY_KP_6=77,
+	KBD_KEY_KP_1=79,
+	KBD_KEY_KP_2=80,
+	KBD_KEY_KP_3=81,
+	KBD_KEY_KP_0=82,
+	KBD_KEY_KP_DOT=83,
+	KBD_KEY_102ND=86,
+	KBD_KEY_F11=87,
+	KBD_KEY_F12=88,
+	KBD_KEY_KP_ENTER=96,
+	KBD_KEY_KP_SLASH=98,
+	KBD_KEY_SYS_RQ=99,
+	KBD_KEY_HOME=102,
+	KBD_KEY_PAGE_UP=104,
+	KBD_KEY_END=107,
+	KBD_KEY_PAGE_DOWN=109,
+	KBD_KEY_KP_EQUAL=117,
+	KBD_KEY_COMPOSE=127,
+	KBD_KEY_F13=183,
+	KBD_KEY_F24=194,
+}efi_keyboard_code;
+
+extern bool efi_keyboard_translate(unsigned code,bool shift,bool caps,bool num,efi_input_key*key);
+extern bool efi_keyboard_code_supported(unsigned code);
+extern bool efi_keyboard_modifier(unsigned code);
+extern uint32_t efi_keyboard_modifiers(const input_stream_state*state);
+
+#endif
