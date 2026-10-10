@@ -1,5 +1,6 @@
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/core.c.o
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/arguments.c.o
+target-kernel-uefi-providers += $(O)/kernel/uefi/providers/invocation.c.o
 target-kernel-uefi-providers += $(O)/kernel/uefi/providers/discovery.c.o
 include $(TOPDIR)/kernel/uefi/providers/block/Makefile
 include $(TOPDIR)/kernel/uefi/providers/filesystem/Makefile

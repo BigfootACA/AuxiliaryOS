@@ -12,6 +12,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_CONSOLE,
 	EFI_PROVIDER_INPUT,
 	EFI_PROVIDER_DISPLAY,
+	EFI_PROVIDER_HII_DATABASE,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -37,6 +38,14 @@ typedef enum efi_provider_argument_abi{
 
 struct file;
 struct efi_image_record;
+struct efi_execution;
+typedef struct efi_provider_call efi_provider_call;
+
+typedef struct efi_provider_continuation_ops{
+	efi_status(*resume)(efi_provider_call*call,void*state,void*data,efi_status status);
+	/* Called exactly once, under the provider mutex, on completion or unwind. */
+	void(*release)(efi_domain*domain,void*state,void*data);
+}efi_provider_continuation_ops;
 
 typedef struct efi_provider_ops{
 	efi_provider_type type;
@@ -50,6 +59,7 @@ typedef struct efi_provider_ops{
 	/* Fixed scalar ARM64 method arity, including This; zero means unsupported. */
 	unsigned(*argument_count)(unsigned method);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
+	efi_status(*begin)(efi_provider_call*call,efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 	);
@@ -73,6 +83,12 @@ extern efi_status efi_provider_capture_arguments(
 );
 extern efi_status efi_provider_invoke_guest(
 	efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*registers,uintn_t stack
+);
+extern bool efi_provider_service(struct efi_execution*image,task*owner,cpu_context*context);
+extern efi_status efi_provider_call_bind(efi_provider_call*call,const efi_provider_continuation_ops*ops,void*data);
+extern struct efi_image_record*efi_provider_call_image_get(efi_provider_call*call,uintn_t function);
+extern efi_status efi_provider_call_upcall(
+	efi_provider_call*call,struct efi_image_record*record,uintn_t function,const uintn_t*args,unsigned count
 );
 extern efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address);
 extern void*efi_provider_state(efi_domain*domain,efi_provider_type type);

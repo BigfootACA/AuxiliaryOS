@@ -1,33 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"provider-private.h"
+#include"call-private.h"
 #include"discovery.h"
 #include"../execution/execution-private.h"
-
-typedef struct efi_provider_instance{
-	list node;
-	const efi_provider_ops*ops;
-	void*state;
-	mutex call_lock;
-	size_t calls;
-	bool dirty;
-	bool ready;
-}efi_provider_instance;
 
 typedef enum efi_provider_prepare_state{
 	EFI_PROVIDER_UNPREPARED,
 	EFI_PROVIDER_PREPARING,
 	EFI_PROVIDER_PREPARED,
 }efi_provider_prepare_state;
-
-typedef enum efi_provider_callback{
-	EFI_PROVIDER_CALL_INVOKE,
-	EFI_PROVIDER_CALL_IMAGE_SOURCE,
-	EFI_PROVIDER_CALL_FILE_PATH,
-	EFI_PROVIDER_CALL_DEVICE,
-	EFI_PROVIDER_CALL_IMAGE_REMOVE,
-	EFI_PROVIDER_CALL_FOREGROUND,
-}efi_provider_callback;
 
 typedef enum efi_provider_activity{
 	EFI_PROVIDER_ACTIVITY_EXTERNAL,
@@ -112,7 +94,7 @@ static int prepare_provider(
 			states[type]=EFI_PROVIDER_UNPREPARED;
 			return r;
 		}
-	}
+	}else instance->dirty=false;
 	states[type]=EFI_PROVIDER_PREPARED;
 	return 0;
 }
@@ -206,7 +188,7 @@ int efi_providers_refresh_background(efi_domain*domain){
 	return refresh_kind(domain,EFI_PROVIDER_REFRESH_DISCOVER,EFI_PROVIDER_ACTIVITY_BACKGROUND);
 }
 
-static efi_provider_instance*provider_call_get(efi_domain*domain,efi_provider_type type,efi_provider_callback callback){
+efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type type,efi_provider_callback callback){
 	efi_provider_instance*instance;
 	bool background=efi_provider_discovery_current(domain);
 	mutex_lock_uninterruptible(&domain->provider_lock);
@@ -214,6 +196,7 @@ static efi_provider_instance*provider_call_get(efi_domain*domain,efi_provider_ty
 	bool supported=false;
 	if(instance&&instance->ready)switch(callback){
 		case EFI_PROVIDER_CALL_INVOKE:supported=instance->ops->invoke!=NULL;break;
+		case EFI_PROVIDER_CALL_CONTEXT:supported=instance->ops->begin||instance->ops->invoke;break;
 		case EFI_PROVIDER_CALL_IMAGE_SOURCE:supported=instance->ops->image_source!=NULL;break;
 		case EFI_PROVIDER_CALL_FILE_PATH:supported=instance->ops->file_path!=NULL;break;
 		case EFI_PROVIDER_CALL_DEVICE:supported=instance->ops->device!=NULL;break;
@@ -233,8 +216,7 @@ static efi_provider_instance*provider_call_get(efi_domain*domain,efi_provider_ty
 	return instance;
 }
 
-static void provider_call_put(efi_domain*domain,efi_provider_instance*instance){
-	bool background=efi_provider_discovery_current(domain);
+void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,bool background){
 	mutex_unlock(&instance->call_lock);
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	bool refresh=instance->dirty;
@@ -249,41 +231,17 @@ static void provider_call_put(efi_domain*domain,efi_provider_instance*instance){
 	efi_domain_unref(domain);
 }
 
-efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args){
-	efi_status status=EFI_UNSUPPORTED;
-	if(!domain||!args||type>=EFI_PROVIDER_COUNT||method>UINT_MAX)return status;
-	efi_provider_instance*instance=provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_INVOKE);
-	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
-	if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
-	provider_call_put(domain,instance);
-	return status;
-}
-
-efi_status efi_provider_invoke_guest(
-	efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*registers,uintn_t stack
-){
-	if(!domain||!registers||type>=EFI_PROVIDER_COUNT||method>UINT_MAX)return EFI_UNSUPPORTED;
-	efi_provider_instance*instance=provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_INVOKE);
-	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
-	unsigned count=0;
-	if(instance->ops->argument_count)count=instance->ops->argument_count((unsigned)method);
-	efi_status status=EFI_UNSUPPORTED;
-	uint64_t arguments[EFI_PROVIDER_ARGUMENTS_MAX];
-	if(count&&count<=EFI_PROVIDER_ARGUMENTS_MAX){
-		status=efi_provider_capture_arguments(domain->mm,count,registers,stack,arguments);
-		if(status==EFI_SUCCESS)status=instance->ops->invoke(domain,instance->state,(unsigned)method,arguments);
-	}
-	provider_call_put(domain,instance);
-	return status;
+void efi_provider_call_put(efi_domain*domain,efi_provider_instance*instance){
+	efi_provider_call_drop(domain,instance,efi_provider_discovery_current(domain));
 }
 
 int efi_providers_foreground(efi_domain*domain){
 	int result=0;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
-		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_FOREGROUND);
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_FOREGROUND);
 		if(!instance)continue;
 		int r=instance->ops->foreground(domain,instance->state);
-		provider_call_put(domain,instance);
+		efi_provider_call_put(domain,instance);
 		if(r&&!result)result=r;
 	}
 	return result;
@@ -292,10 +250,10 @@ int efi_providers_foreground(efi_domain*domain){
 void efi_providers_image_remove(efi_domain*domain,efi_image_record*image){
 	if(!domain||!image||!efi_event_live(domain))return;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
-		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_IMAGE_REMOVE);
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_IMAGE_REMOVE);
 		if(!instance)continue;
 		instance->ops->image_remove(domain,instance->state,image);
-		provider_call_put(domain,instance);
+		efi_provider_call_put(domain,instance);
 	}
 }
 
@@ -334,14 +292,14 @@ efi_status efi_provider_image_source(
 ){
 	efi_status status=EFI_NOT_FOUND;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
-		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_IMAGE_SOURCE);
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_IMAGE_SOURCE);
 		if(!instance)continue;
 		if(!instance->ops->image_source){
-			provider_call_put(domain,instance);
+			efi_provider_call_put(domain,instance);
 			continue;
 		}
 		status=instance->ops->image_source(domain,instance->state,path,size,read,data,length,device,matched);
-		provider_call_put(domain,instance);
+		efi_provider_call_put(domain,instance);
 		if(status!=EFI_NOT_FOUND)break;
 	}
 	return status;
@@ -350,14 +308,14 @@ efi_status efi_provider_image_source(
 efi_status efi_provider_file_path(efi_domain*domain,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched){
 	efi_status status=EFI_NOT_FOUND;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
-		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_FILE_PATH);
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_FILE_PATH);
 		if(!instance)continue;
 		if(!instance->ops->file_path){
-			provider_call_put(domain,instance);
+			efi_provider_call_put(domain,instance);
 			continue;
 		}
 		status=instance->ops->file_path(domain,instance->state,f,path,size,device,matched);
-		provider_call_put(domain,instance);
+		efi_provider_call_put(domain,instance);
 		if(status!=EFI_NOT_FOUND)break;
 	}
 	return status;
@@ -384,10 +342,10 @@ efi_status efi_provider_device(
 ){
 	efi_status status=EFI_NOT_FOUND;
 	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++){
-		efi_provider_instance*instance=provider_call_get(domain,type,EFI_PROVIDER_CALL_DEVICE);
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_DEVICE);
 		if(!instance)continue;
 		if(instance->ops->device)status=instance->ops->device(domain,instance->state,kind,id,handle,path,size);
-		provider_call_put(domain,instance);
+		efi_provider_call_put(domain,instance);
 		if(status!=EFI_NOT_FOUND)break;
 	}
 	return status;

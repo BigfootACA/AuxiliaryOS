@@ -45,8 +45,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	}
 	switch(service){
 		case EFI_SVC_PROVIDER_METHOD:
-			status=efi_provider_invoke_guest(image->domain,cpu->x9,cpu->x10,cpu->gregs,cpu->sp);
-			break;
+			return efi_provider_service(image,owner,context);
 		case EFI_SVC_LOAD_IMAGE:
 			return efi_service_image_load(image,owner,context);
 		case EFI_SVC_RAISE_TPL:
