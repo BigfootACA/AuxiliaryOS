@@ -1,3 +1,7 @@
+target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/core.c.o
+target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/devices.c.o
+target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/worker.c.o
+target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/events.c.o
 target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/keyboard-map.c.o
 target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/keyboard.c.o
 target-kernel-uefi-providers-input += $(O)/kernel/uefi/providers/input/pointer.c.o

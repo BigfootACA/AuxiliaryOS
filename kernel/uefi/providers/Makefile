@@ -3,5 +3,6 @@ target-kernel-uefi-providers += $(O)/kernel/uefi/providers/discovery.c.o
 include $(TOPDIR)/kernel/uefi/providers/block/Makefile
 include $(TOPDIR)/kernel/uefi/providers/filesystem/Makefile
 include $(TOPDIR)/kernel/uefi/providers/console/Makefile
+include $(TOPDIR)/kernel/uefi/providers/input/Makefile
 $(O)/kernel/uefi/providers/builtin.a: $(target-kernel-uefi-providers)
 target-kernel-uefi += $(O)/kernel/uefi/providers/builtin.a
