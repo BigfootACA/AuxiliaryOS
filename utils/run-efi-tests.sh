@@ -61,6 +61,7 @@ summary_pattern+='|PE resource self test done:|EFI HII resource self test done:'
 summary_pattern+='|EFI HII database self test done:'
 summary_pattern+='|EFI HII string self test done:'
 summary_pattern+='|EFI HII string package self test done:'
+summary_pattern+='|EFI HII image package self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -235,6 +236,7 @@ run_case(){
 	grep -aEq 'EFI HII string self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI HII string probe passed' "$log"
 	grep -aEq 'EFI HII string package self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI HII image package self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -278,6 +280,7 @@ selectors+=',pe-resource,efi-hii-resource'
 selectors+=',efi-hii-database'
 selectors+=',efi-hii-string'
 selectors+=',efi-hii-string-packages'
+selectors+=',efi-hii-image-packages'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -382,6 +385,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI HII string self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII string probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI HII string package self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI HII image package self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
