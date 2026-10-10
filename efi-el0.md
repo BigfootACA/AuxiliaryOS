@@ -426,7 +426,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] GOP 发布前初始化模式及物理 framebuffer；真实 VirtIO-GPU EDID、Discovered/Active 和平台 Override 通过完整 KVM 矩阵。
 - [x] EFI DXE 安装的 EDID Override 消费：驻留 GetEdid 五参数、后台派发、嵌套服务、重装/取消/卸载及故障隔离通过完整 KVM 矩阵。
 - [ ] 完整显示总线路径、EDID 时序与模式过滤、真实硬件热插拔及 EBS 后 framebuffer 交接。
-- [ ] 完整 HII Database/String/Font/Image/ConfigRouting/FormBrowser 和 DXE 依赖分派。
+- [x] HII Database 十一项方法、包副本/句柄、按类型及 GUID 更新、同步 NEW/REMOVE/ADD/EXPORT 回调、键盘布局与变更事件，通过四组 KVM。
+- [ ] 完整 HII String/Font/Image/ConfigRouting/FormBrowser 和 DXE 依赖分派。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -688,6 +689,7 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    通用 PE 资源层独立解析 type/name/language，检查目录/UTF-16 名称/数据范围、初始化 backing、循环/深度/遍历上限和重复类型；资源索引使用命名 enum。
    镜像中的 HII 包列表检查外层 length、逐包边界及 END，并将真实镜像数据指针和 LoadedImage 一起原子发布。App 退出、失败加载、DXE 驻留/卸载和 Runtime 销毁沿用镜像生命周期，不另复制包列表或允许 FreePool/FreePages 释放镜像资源。
    使用 EDK2 GenFw 从 ELF .hii 生成真实只读 PE .rsrc 的 App/DXE 验证直接执行和 LoadImage；四组 KVM 中 PE 31、资源解析 19、HII 31、MM 338、用户空间 939 项零失败。此能力不包含 HII 数据库注册、包内字符串/字体/表单解释或 FormBrowser。
+   HII Database 已作为独立域提供者实现十一项方法；按包类型/GUID 更新，删除前同步通知，导出回调更新后才复制最终数据。可恢复提供者调用桥在 guest 回调期间释放互斥锁，同时保持域与调用寿命；支持嵌套服务、自注销、镜像退出及故障回收。键盘布局包含边界检查、UINT16 长度、当前布局副本及变更事件；原生 EFI 和四组 KVM 中数据库 16 项零失败。String/Font/Image/ConfigRouting/FormBrowser、输入布局消费及完整 DXE 分派仍待实现。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。

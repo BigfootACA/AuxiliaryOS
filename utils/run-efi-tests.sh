@@ -58,6 +58,7 @@ summary_pattern+='|EFI display self test done:'
 summary_pattern+='|EFI EDID consumer self test done:'
 summary_pattern+='|EFI load source self test done:'
 summary_pattern+='|PE resource self test done:|EFI HII resource self test done:'
+summary_pattern+='|EFI HII database self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -84,6 +85,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/edid-probe.efi" "$BUILD_DIR/utils/efi-fixtures/edid-unload.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/load-source-probe.efi" "$BUILD_DIR/utils/efi-fixtures/load-source-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/hii-database-probe.efi" "$BUILD_DIR/utils/efi-fixtures/hii-database-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -117,6 +119,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{edid-probe,edid-unload}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{load-source-probe,load-source-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{hii-probe,hii-app,hii-driver}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{hii-database-probe,hii-database-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -134,6 +137,7 @@ chmod 755 "$LOGDIR/initramfs/efi/gop-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{edid-probe,edid-unload}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{load-source-probe,load-source-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{hii-probe,hii-app,hii-driver}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{hii-database-probe,hii-database-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -221,6 +225,8 @@ run_case(){
 	grep -aEq 'EFI load source self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'PE resource self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI HII resource self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI HII database self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI HII database probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -261,6 +267,7 @@ selectors+=',efi-display'
 selectors+=',efi-edid-consumer'
 selectors+=',efi-load-source'
 selectors+=',pe-resource,efi-hii-resource'
+selectors+=',efi-hii-database'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -360,6 +367,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI load source self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'PE resource self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI HII resource self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI HII database self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI HII database probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
