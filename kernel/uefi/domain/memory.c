@@ -163,6 +163,26 @@ done:
 	return status;
 }
 
+efi_status efi_domain_pool_extent(efi_domain*domain,uintn_t address,size_t*size){
+	if(!domain||!size)return EFI_INVALID_PARAMETER;
+	efi_status status=EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	uintn_t base=mm_pinned_phys(domain->memory);
+	if(domain->state!=EFI_DOMAIN_LIVE)status=EFI_ABORTED;
+	else if(address>=base&&!(address%PAGE_SIZE)){
+		size_t first=(address-base)/PAGE_SIZE;
+		if(first<domain->pages){
+			efi_page_record*record=&domain->records[first];
+			if(record->source==EFI_ALLOCATION_POOL&&record->first==first&&record->length&&record->length<=domain->pages-first){
+				*size=record->length*PAGE_SIZE;
+				status=EFI_SUCCESS;
+			}
+		}
+	}
+	mutex_unlock(&domain->lock);
+	return status;
+}
+
 efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size){
 	if(!domain||(!buffer&&size))return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
