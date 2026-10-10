@@ -12,6 +12,10 @@ $(O)/utils/efi-fixtures/hii-string-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-s
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/font-package-probe.c.o: $(TOPDIR)/utils/efi-fixtures/font-package-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/hii-image-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-image-probe.c \
 	$(TOPDIR)/utils/efi-fixtures/image-codec-data.h
 	@mkdir -p $(@D)
