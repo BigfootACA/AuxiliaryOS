@@ -38,6 +38,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-edid-consumer-selftest.c.
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-load-source-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-database-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-string-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-selftest.c.o

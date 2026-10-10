@@ -8,6 +8,10 @@ $(O)/utils/efi-fixtures/hii-database-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/hii-string-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-string-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/hii-database-fault.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HII_DATABASE_FAULT -Wno-unused-function -Wno-unused-variable -c $< -o $@
