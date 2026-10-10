@@ -68,6 +68,7 @@ static int evdev_close(file*fo){
 	if(device->input&&input_device_get(device->input)==0)input=device->input;
 	client_flags=spinlock_lock_irqsave(&client->lock);
 	client->revoked=true;
+	client->frame_started=false;
 	spinlock_unlock_irqrestore(&client->lock,client_flags);
 	spinlock_unlock_irqrestore(&device->lock,device_flags);
 	wait_queue_wake(&client->wait);
@@ -361,6 +362,7 @@ int evdev_client_revoke(evdev_client*client,uint64_t value){
 		input=client->device->input;
 	client_flags=spinlock_lock_irqsave(&client->lock);
 	client->revoked=true;
+	client->frame_started=false;
 	spinlock_unlock_irqrestore(&client->lock,client_flags);
 	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	wait_queue_wake(&client->wait);

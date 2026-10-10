@@ -28,6 +28,8 @@ struct evdev_client{
 	unsigned tail;
 	unsigned count;
 	unsigned ready_count;
+	/* A consumed frame prefix still needs its final SYN_REPORT after state filtering. */
+	bool frame_started;
 	uint64_t dropped_events;
 	uint64_t*masks[EV_CNT];
 	clockid_t clock_id;

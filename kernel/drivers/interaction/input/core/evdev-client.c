@@ -98,6 +98,7 @@ void evdev_client_queue_dropped_locked(evdev_client*client,const evdev_event*dro
 		client->tail=0;
 		client->count=client->ready_count=0;
 	}
+	if(!client->count)client->frame_started=false;
 	evdev_client_append_locked(client,dropped);
 }
 
@@ -112,6 +113,7 @@ bool evdev_client_queue_locked(evdev_client*client,const evdev_event*event){
 		dropped.type=EV_SYN,dropped.code=SYN_DROPPED,dropped.value=0;
 		client->tail=0;
 		client->count=client->ready_count=0;
+		client->frame_started=false;
 		client->dropped_events++;
 		evdev_client_append_locked(client,&dropped);
 	}
@@ -127,7 +129,9 @@ size_t evdev_client_read_locked(evdev_client*client,evdev_event*events,size_t co
 	size_t done=0;
 	if(!client||(!events&&count))return 0;
 	while(done<count&&client->ready_count){
-		events[done++]=client->events[client->tail];
+		evdev_event*event=&client->events[client->tail];
+		client->frame_started=event->type!=EV_SYN||event->code!=SYN_REPORT;
+		events[done++]=*event;
 		client->tail=(client->tail+1U)%EVDEV_CLIENT_QUEUE_LEN;
 		client->count--;
 		client->ready_count--;
@@ -136,27 +140,25 @@ size_t evdev_client_read_locked(evdev_client*client,evdev_event*events,size_t co
 }
 
 void evdev_client_flush_type_locked(evdev_client*client,unsigned type){
-	unsigned original_count,original_ready,kept=0,ready=0;
-	bool packet_has_event=true;
+	unsigned original_count,kept=0,ready=0;
+	bool packet_has_event;
 	if(!client||type==EV_SYN)return;
 	original_count=client->count;
-	original_ready=client->ready_count;
+	/* Unlike Linux's unconditional num=1 sentinel, preserve only a genuinely consumed prefix. */
+	packet_has_event=client->frame_started;
 	for(unsigned offset=0;offset<original_count;offset++){
 		unsigned source=(client->tail+offset)%EVDEV_CLIENT_QUEUE_LEN;
 		unsigned target=(client->tail+kept)%EVDEV_CLIENT_QUEUE_LEN;
-		bool keep=client->events[source].type!=type;
-		if(keep&&client->events[source].type==EV_SYN&&
-			client->events[source].code==SYN_REPORT&&!packet_has_event)keep=false;
-		if(keep){
-			if(target!=source)client->events[target]=client->events[source];
-			kept++;
-			if(client->events[source].type==EV_SYN&&client->events[source].code==SYN_REPORT)
-				packet_has_event=false;
-			else packet_has_event=true;
-		}
-		if(offset+1U==original_ready)ready=kept;
+		evdev_event event=client->events[source];
+		bool report=event.type==EV_SYN&&event.code==SYN_REPORT;
+		if(event.type==type||(report&&!packet_has_event))continue;
+		if(target!=source)client->events[target]=event;
+		kept++;
+		if(report){
+			packet_has_event=false;
+			ready=kept;
+		}else packet_has_event=true;
 	}
-	if(original_ready==original_count)ready=kept;
 	client->count=kept;
 	client->ready_count=ready;
 }

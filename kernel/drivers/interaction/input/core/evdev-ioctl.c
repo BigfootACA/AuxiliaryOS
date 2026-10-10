@@ -377,6 +377,7 @@ int evdev_client_set_clock(evdev_client*client,clockid_t clock){
 	client->clock_available=clock_status==0;
 	if(client->clock_id!=clock){
 		client->clock_id=clock;
+		client->frame_started=false;
 		if(client->count){
 			client->tail=0;
 			client->count=client->ready_count=0;

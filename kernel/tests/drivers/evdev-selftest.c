@@ -127,6 +127,113 @@ static void evdev_test_state_flush(void){
 		events[0].type==EV_SYN&&events[0].code==SYN_REPORT,
 		"preserve a leading report delimiter after a partial read"
 	);
+	event=evdev_test_event(EV_REL,REL_X,7);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	count=evdev_client_read_locked(client,events,1);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		count==1&&events[0].type==EV_REL&&client->count==1&&client->ready_count==1&&
+		evdev_client_read_locked(client,events,ARRAY_SIZE(events))==1&&
+		events[0].type==EV_SYN&&events[0].code==SYN_REPORT,
+		"finish a partially read frame when every remaining payload event is flushed"
+	);
+	client->tail=EVDEV_CLIENT_QUEUE_LEN-2;
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_REL,REL_X,8);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_REL,REL_Y,9);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		client->count==3&&client->ready_count==2&&
+		evdev_client_read_locked(client,events,ARRAY_SIZE(events))==2&&
+		events[0].type==EV_REL&&events[0].code==REL_X&&events[0].value==8&&
+		events[1].type==EV_SYN&&events[1].code==SYN_REPORT&&client->count==1&&!client->ready_count,
+		"compact wrapped mixed frames without publishing a retained incomplete tail"
+	);
+	evdev_test_check(
+		evdev_client_read_locked(client,events,ARRAY_SIZE(events))==0,
+		"compaction keeps the last partial frame unreadable"
+	);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_test_check(
+		evdev_client_queue_locked(client,&event)&&evdev_client_read_locked(client,events,ARRAY_SIZE(events))==2&&
+		events[0].type==EV_REL&&events[0].code==REL_Y&&events[0].value==9&&events[1].code==SYN_REPORT,
+		"the next real report publishes the preserved partial frame in order"
+	);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_REL,REL_X,10);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		client->count==1&&!client->ready_count&&evdev_client_read_locked(client,events,ARRAY_SIZE(events))==0,
+		"removing the only completed frame clears readiness despite a retained partial event"
+	);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_SYN);
+	evdev_test_check(
+		client->count==2&&client->ready_count==2&&evdev_client_read_locked(client,events,ARRAY_SIZE(events))==2&&
+		events[0].value==10&&events[1].code==SYN_REPORT,
+		"synchronization events cannot be removed by a state-type flush"
+	);
+	event=evdev_test_event(EV_SYN,SYN_DROPPED,0);
+	evdev_client_queue_dropped_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,0);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		client->count==2&&client->ready_count==2&&evdev_client_read_locked(client,events,ARRAY_SIZE(events))==2&&
+		events[0].type==EV_SYN&&events[0].code==SYN_DROPPED&&events[1].code==SYN_REPORT&&!client->frame_started,
+		"state filtering preserves the complete resync marker while removing a subsequent empty frame"
+	);
+	event=evdev_test_event(EV_REL,REL_X,12);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_read_locked(client,events,1);
+	evdev_test_check(client->frame_started,"partial read records its consumed frame prefix");
+	for(unsigned index=0;index<EVDEV_CLIENT_QUEUE_LEN-1;index++){
+		event=evdev_test_event(EV_KEY,KEY_A,(int)index);
+		evdev_client_queue_locked(client,&event);
+	}
+	evdev_test_check(!client->frame_started&&client->count==2&&!client->ready_count,"overflow abandons the old partial-read frame cursor");
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(client,&event);
+	evdev_client_flush_type_locked(client,EV_KEY);
+	evdev_test_check(
+		evdev_client_read_locked(client,events,ARRAY_SIZE(events))==2&&events[0].code==SYN_DROPPED&&
+		events[1].code==SYN_REPORT&&!client->count&&!client->ready_count&&!client->frame_started,
+		"overflow resync clears prefix state at its new report boundary"
+	);
 	free(client);
 }
 
@@ -213,6 +320,29 @@ static void evdev_test_clock_switch(void){
 		client.clock_id==CLOCK_BOOTTIME,
 		"reject an unsupported evdev timestamp clock"
 	);
+	event=evdev_test_event(EV_REL,REL_X,13);
+	evdev_client_queue_locked(&client,&event);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_client_queue_locked(&client,&event);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(&client,&event);
+	count=evdev_client_read_locked(&client,events,1);
+	evdev_test_check(count==1&&client.frame_started,"clock test starts with a partially consumed frame");
+	evdev_test_check(
+		evdev_client_set_clock(&client,CLOCK_MONOTONIC)==0&&!client.frame_started&&client.count==1&&!client.ready_count&&
+		client.events[client.tail].code==SYN_DROPPED,
+		"changing timestamp clocks abandons the previous partial frame and retains only a discontinuity marker"
+	);
+	event=evdev_test_event(EV_SYN,SYN_REPORT,0);
+	evdev_client_queue_locked(&client,&event);
+	count=evdev_client_read_locked(&client,events,1);
+	evdev_test_check(
+		count==1&&events[0].code==SYN_DROPPED&&client.frame_started&&
+		evdev_client_revoke(&client,0)==0&&client.revoked&&!client.frame_started&&client.count==1&&client.ready_count==1,
+		"revoke abandons a consumed resync prefix without changing the retained event data"
+	);
+	event=evdev_test_event(EV_KEY,KEY_A,1);
+	evdev_test_check(!evdev_client_queue_locked(&client,&event)&&client.count==1,"revoked clients cannot reopen a frame cursor");
 }
 
 static void evdev_test_irq_safe_locks(void){
@@ -230,6 +360,7 @@ static void evdev_test_irq_safe_locks(void){
 	spinlock_init(&client.lock);
 	client.wait=wait_queue_initiator("evdev-irq-test");
 	client.count=1;
+	client.frame_started=true;
 	outer_flags=irq_save();
 	preserved=!irq_enabled();
 	reference=evdev_device_get(&device);
@@ -244,7 +375,7 @@ static void evdev_test_irq_safe_locks(void){
 	evdev_test_check(
 		preserved&&client.clock_id==CLOCK_BOOTTIME&&client.revoked&&
 		client.count==1&&client.events[0].type==EV_SYN&&
-		client.events[0].code==SYN_DROPPED,
+		client.events[0].code==SYN_DROPPED&&!client.frame_started,
 		"preserve masked IRQ state through evdev device and client locks"
 	);
 }
