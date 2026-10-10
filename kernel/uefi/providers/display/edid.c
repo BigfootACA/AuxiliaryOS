@@ -52,16 +52,9 @@ efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*d
 	if(status!=EFI_SUCCESS)goto done;
 	status=payload_copy(state,snapshot.replacement,snapshot.replacement_size,&replacement);
 	if(status!=EFI_SUCCESS)goto done;
-	if(!device->edid_published){
-		efi_protocol_binding pairs[]={
-			{gEfiEdidDiscoveredProtocolGuid,device->backing+offsetof(efi_display_backing,discovered)},
-			{gEfiEdidActiveProtocolGuid,device->backing+offsetof(efi_display_backing,active)},
-		};
-		status=efi_protocol_install_many(state->domain,&device->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
-		if(status!=EFI_SUCCESS)goto done;
-		device->edid_published=true;
-	}
 	efi_display_backing*backing=(void*)mm_phys_to_virt(device->backing);
+	efi_edid_discovered_protocol previous_discovered=backing->discovered;
+	efi_edid_active_protocol previous_active=backing->active;
 	backing->discovered=(efi_edid_discovered_protocol){snapshot.discovered_size,discovered?(void*)discovered->address:NULL};
 	uintn_t active=0;
 	if(snapshot.active_size){
@@ -69,6 +62,19 @@ efi_status efi_display_edid_refresh(efi_display_state*state,efi_display_device*d
 		else active=discovered->address;
 	}
 	backing->active=(efi_edid_active_protocol){snapshot.active_size,(void*)active};
+	if(!device->edid_published){
+		efi_protocol_binding pairs[]={
+			{gEfiEdidDiscoveredProtocolGuid,device->backing+offsetof(efi_display_backing,discovered)},
+			{gEfiEdidActiveProtocolGuid,device->backing+offsetof(efi_display_backing,active)},
+		};
+		status=efi_protocol_install_many(state->domain,&device->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
+		if(status!=EFI_SUCCESS){
+			backing->discovered=previous_discovered;
+			backing->active=previous_active;
+			goto done;
+		}
+		device->edid_published=true;
+	}
 	/* Published byte pointers remain mapped even after metadata is replaced or hardware is removed. */
 	if(discovered)list_obj_add(&device->edid_payloads,&discovered->node);
 	if(replacement)list_obj_add(&device->edid_payloads,&replacement->node);
