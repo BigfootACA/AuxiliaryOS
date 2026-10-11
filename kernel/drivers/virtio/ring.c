@@ -20,6 +20,7 @@
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
 #include<kernel/virtio/virtio-internal.h>
+#include<kernel/core/device-handoff.h>
 
 static bool valid_queue_size(uint16_t size){
 	return size&&!(size&(size-1));
@@ -85,7 +86,7 @@ static void sync_used_for_cpu(struct virtio_split_queue*sq){
 	dma_sync_single_for_cpu(sq->pub.vdev?sq->pub.vdev->dev:NULL,sq->used_dma,sq->used_size,DMA_FROM_DEVICE);
 }
 
-virtio_queue*virtio_queue_create(virtio_device*vdev,uint16_t index,uint16_t size){
+static virtio_queue*virtio_queue_create_impl(virtio_device*vdev,uint16_t index,uint16_t size){
 	struct virtio_split_queue*sq;
 	uint16_t max;
 	size_t used_offset=0;
@@ -177,7 +178,15 @@ fail:
 	EPRET(r);
 }
 
-void virtio_queue_delete(virtio_queue*vq){
+virtio_queue*virtio_queue_create(virtio_device*vdev,uint16_t index,uint16_t size){
+	int error=device_handoff_mutation_begin();
+	if(error)EPRET(error);
+	virtio_queue*queue=virtio_queue_create_impl(vdev,index,size);
+	device_handoff_mutation_end();
+	return queue;
+}
+
+static void virtio_queue_delete_impl(virtio_queue*vq){
 	struct virtio_split_queue*sq=virtio_split(vq);
 	virtio_queue**it;
 	if(!vq||!sq)return;
@@ -207,6 +216,16 @@ void virtio_queue_delete(virtio_queue*vq){
 	free(sq);
 }
 
+void virtio_queue_delete(virtio_queue*vq){
+	int error=device_handoff_mutation_begin();
+	if(error){
+		errno=error;
+		return;
+	}
+	virtio_queue_delete_impl(vq);
+	device_handoff_mutation_end();
+}
+
 int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie){
 	struct virtio_split_queue*sq=virtio_split(vq);
 	uint16_t head,prev=VIRTIO_QUEUE_NO_DESC;
@@ -216,6 +235,10 @@ int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie
 	for(size_t i=0;i<count;i++)
 		if(unlikely(!sg[i].addr||!sg[i].length||sg[i].length>UINT32_MAX))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&sq->lock);
+	if(vq->vdev&&__atomic_load_n(&vq->vdev->handoff_closed,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return EBUSY;
+	}
 	if(unlikely(sq->broken||count>sq->num_free)){
 		spinlock_unlock_irqrestore(&sq->lock,flags);
 		RET(ENOSPC);
@@ -282,13 +305,21 @@ int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie
 
 bool virtio_queue_kick(virtio_queue*vq){
 	struct virtio_split_queue*sq=virtio_split(vq);
-	uint16_t flags;
 	if(unlikely(!sq||!vq->vdev||!vq->vdev->ops||!vq->vdev->ops->notify_queue))return false;
+	uintn_t irq_flags=spinlock_lock_irqsave(&sq->lock);
+	if(__atomic_load_n(&vq->vdev->handoff_closed,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&sq->lock,irq_flags);
+		return false;
+	}
 	mem_barrier();
 	sync_used_for_cpu(sq);
-	flags=virtio_le16_to_cpu(sq->used->flags);
-	if(flags&VIRTIO_USED_F_NO_NOTIFY)return false;
+	uint16_t flags=virtio_le16_to_cpu(sq->used->flags);
+	if(flags&VIRTIO_USED_F_NO_NOTIFY){
+		spinlock_unlock_irqrestore(&sq->lock,irq_flags);
+		return false;
+	}
 	vq->vdev->ops->notify_queue(vq->vdev,vq->index);
+	spinlock_unlock_irqrestore(&sq->lock,irq_flags);
 	return true;
 }
 

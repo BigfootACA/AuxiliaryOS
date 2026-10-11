@@ -98,6 +98,7 @@ struct virtio_device{
 	unsigned interrupt_readers;
 	bool removing;
 	bool remove_prepared;
+	bool handoff_closed;
 };
 
 struct virtio_driver{
@@ -132,6 +133,9 @@ extern void virtio_reset_device(virtio_device*vdev);
 extern bool virtio_interrupt_begin(virtio_device*vdev);
 extern void virtio_interrupt_end(virtio_device*vdev);
 extern void virtio_synchronize_interrupts(virtio_device*vdev);
+extern int virtio_handoff_drain(virtio_device*vdev,uint64_t timeout_ms);
+extern void virtio_handoff_resume(virtio_device*vdev);
+extern int virtio_handoff_stop(virtio_device*vdev,uint64_t timeout_ms);
 extern bool virtio_interrupt_queues(virtio_device*vdev);
 extern bool virtio_interrupt_config(virtio_device*vdev);
 

@@ -1,5 +1,6 @@
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/core.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/ring.c.o
+target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/handoff.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/mmio.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/pci.c.o
 target-kernel-drivers-virtio += $(O)/kernel/drivers/virtio/block.c.o

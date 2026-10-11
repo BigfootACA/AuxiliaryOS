@@ -18,6 +18,7 @@
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
 #include<kernel/virtio/virtio-internal.h>
+#include<kernel/core/device-handoff.h>
 
 static mutex virtio_lifecycle_lock=mutex_initiator("virtio-lifecycle");
 static virtio_device*virtio_devices;
@@ -67,8 +68,8 @@ void virtio_reset_device(virtio_device*vdev){
 
 bool virtio_interrupt_begin(virtio_device*vdev){
 	if(unlikely(!vdev))return false;
-	__atomic_add_fetch(&vdev->interrupt_readers,1,__ATOMIC_ACQUIRE);
-	if(unlikely(__atomic_load_n(&vdev->removing,__ATOMIC_ACQUIRE))){
+	__atomic_add_fetch(&vdev->interrupt_readers,1,__ATOMIC_SEQ_CST);
+	if(unlikely(__atomic_load_n(&vdev->removing,__ATOMIC_ACQUIRE)||__atomic_load_n(&vdev->handoff_closed,__ATOMIC_SEQ_CST))){
 		__atomic_sub_fetch(&vdev->interrupt_readers,1,__ATOMIC_RELEASE);
 		return false;
 	}
@@ -135,7 +136,7 @@ int virtio_negotiate_features(virtio_device*vdev,uint64_t wanted){
 	return 0;
 }
 
-int virtio_register_device(virtio_device*vdev){
+static int virtio_register_device_impl(virtio_device*vdev){
 	virtio_driver*vdrv;
 	virtio_device**it;
 	int r=0;
@@ -185,6 +186,14 @@ int virtio_register_device(virtio_device*vdev){
 	/* not reached */
 }
 
+int virtio_register_device(virtio_device*vdev){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=virtio_register_device_impl(vdev);
+	device_handoff_mutation_end();
+	return error;
+}
+
 static int virtio_prepare_remove_locked(virtio_device*vdev){
 	int r;
 	if(unlikely(!vdev))return EINVAL;
@@ -195,13 +204,21 @@ static int virtio_prepare_remove_locked(virtio_device*vdev){
 	return 0;
 }
 
-int virtio_prepare_remove_device(virtio_device*vdev){
+static int virtio_prepare_remove_device_impl(virtio_device*vdev){
 	int r;
 	if(unlikely(!vdev))return EINVAL;
 	mutex_lock_uninterruptible(&virtio_lifecycle_lock);
 	r=virtio_prepare_remove_locked(vdev);
 	mutex_unlock(&virtio_lifecycle_lock);
 	return r;
+}
+
+int virtio_prepare_remove_device(virtio_device*vdev){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=virtio_prepare_remove_device_impl(vdev);
+	device_handoff_mutation_end();
+	return error;
 }
 
 static int virtio_unregister_device_locked(virtio_device*vdev){
@@ -222,7 +239,7 @@ static int virtio_unregister_device_locked(virtio_device*vdev){
 	return 0;
 }
 
-int virtio_unregister_device(virtio_device*vdev){
+static int virtio_unregister_device_impl(virtio_device*vdev){
 	int r;
 	if(unlikely(!vdev))return EINVAL;
 	mutex_lock_uninterruptible(&virtio_lifecycle_lock);
@@ -231,7 +248,15 @@ int virtio_unregister_device(virtio_device*vdev){
 	return r;
 }
 
-int virtio_register_driver(virtio_driver*vdrv){
+int virtio_unregister_device(virtio_device*vdev){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=virtio_unregister_device_impl(vdev);
+	device_handoff_mutation_end();
+	return error;
+}
+
+static int virtio_register_driver_impl(virtio_driver*vdrv){
 	virtio_device*vdev;
 	int r=0;
 	if(unlikely(!vdrv||!vdrv->name||!vdrv->ids))RET(EINVAL);
@@ -261,7 +286,15 @@ int virtio_register_driver(virtio_driver*vdrv){
 	return 0;
 }
 
-int virtio_try_unregister_driver(virtio_driver*vdrv){
+int virtio_register_driver(virtio_driver*vdrv){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=virtio_register_driver_impl(vdrv);
+	device_handoff_mutation_end();
+	return error;
+}
+
+static int virtio_try_unregister_driver_impl(virtio_driver*vdrv){
 	virtio_driver**it;
 	virtio_device*vdev;
 	int r;
@@ -297,6 +330,14 @@ int virtio_try_unregister_driver(virtio_driver*vdrv){
 		}
 	mutex_unlock(&virtio_lifecycle_lock);
 	return r;
+}
+
+int virtio_try_unregister_driver(virtio_driver*vdrv){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=virtio_try_unregister_driver_impl(vdrv);
+	device_handoff_mutation_end();
+	return error;
 }
 
 void virtio_unregister_driver(virtio_driver*vdrv){

@@ -387,12 +387,48 @@ static const struct pci_device_id vp_ids[]={
 	{},
 };
 
+static int vp_handoff_prepare(pci_dev*pdev,void**prepared){
+	struct virtio_pci*vp=pci_get_drvdata(pdev);
+	if(!vp||!vp->registered||!vp->vdev.ops->set_status||!vp->vdev.ops->get_status)return ENOTSUP;
+	*prepared=&vp->vdev;
+	return 0;
+}
+
+static int vp_handoff_drain(pci_dev*pdev,void*prepared){
+	(void)pdev;
+	return virtio_handoff_drain(prepared,1000);
+}
+
+static void vp_handoff_rollback(pci_dev*pdev,void*prepared){
+	(void)pdev;
+	virtio_handoff_resume(prepared);
+}
+
+static void vp_handoff_release(pci_dev*pdev,void*prepared){
+	(void)pdev;
+	(void)prepared;
+}
+
+static int vp_handoff_stop(pci_dev*pdev,void*prepared){
+	(void)pdev;
+	return virtio_handoff_stop(prepared,1000);
+}
+
+static const pci_handoff_ops vp_handoff_ops={
+	.prepare=vp_handoff_prepare,
+	.drain=vp_handoff_drain,
+	.rollback=vp_handoff_rollback,
+	.release=vp_handoff_release,
+	.stop=vp_handoff_stop,
+};
+
 static pci_driver vp_driver={
 	.name="virtio-pci",
 	.id_table=vp_ids,
 	.probe=vp_probe,
 	.quiesce=vp_quiesce,
 	.remove=vp_remove,
+	.handoff=&vp_handoff_ops,
 };
 
 REGISTER_PCI_DRIVER(vp_driver);
