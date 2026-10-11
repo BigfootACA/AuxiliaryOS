@@ -22,6 +22,7 @@ static efi_hii_font_protocol*fonts;
 static efi_hii_database_protocol*database;
 static efi_hii_string_protocol*strings;
 static efi_hii_handle handle;
+static efi_hii_handle extension_handle,simple_handle;
 static efi_graphics_output_protocol*gop;
 static efi_graphics_output_protocol_blt original_blt;
 static unsigned callbacks;
@@ -100,6 +101,55 @@ static efi_status install_font(efi_handle image){
 	return database->new_package_list(database,(void*)bytes,image,&handle);
 }
 
+static efi_status install_extensions(efi_handle image){
+	uint8_t bytes[256];
+	efi_hii_package_list_header list={.guid={0x391cb911,0xf98a,0x46f9,{0x94,0xf5,0x77,0x5a,0x54,0x3e,0x89,0x1b}}};
+	efi_hii_font_package_hdr header={
+		.header={.type=EFI_HII_PACKAGE_FONTS},
+		.hdr_size=sizeof(header)+sizeof(L"Fixture"),
+		.glyph_block_offset=sizeof(header)+sizeof(L"Fixture"),
+		.cell={3,3,0,1,4},
+	};
+	size_t at=sizeof(list)+sizeof(header);
+	memcpy(bytes+at,L"Fixture",sizeof(L"Fixture"));
+	at+=sizeof(L"Fixture");
+	static const uint8_t initial[]={
+		EFI_HII_GIBT_SKIP1,64,EFI_HII_GIBT_GLYPH_DEFAULT,0xe0,0xe0,0xe0,
+		EFI_HII_GIBT_SKIP1,2,EFI_HII_GIBT_GLYPH_DEFAULT,0xa0,0x40,0,
+	};
+	memcpy(bytes+at,initial,sizeof(initial));
+	at+=sizeof(initial);
+	efi_hii_gibt_glyph_block negative={{EFI_HII_GIBT_GLYPH},{4,3,-1,1,4}};
+	memcpy(bytes+at,&negative,sizeof(negative));
+	at+=sizeof(negative);
+	static const uint8_t ending[]={0xa0,0x40,0,EFI_HII_GIBT_GLYPH_DEFAULT,0x80,0x80,0x80,EFI_HII_GIBT_END};
+	memcpy(bytes+at,ending,sizeof(ending));
+	at+=sizeof(ending);
+	header.header.length=at-sizeof(list);
+	uint32_t end=(uint32_t)EFI_HII_PACKAGE_END<<EFI_HII_PACKAGE_TYPE_SHIFT|sizeof(end);
+	memcpy(bytes+at,&end,sizeof(end));
+	at+=sizeof(end);
+	list.length=at;
+	memcpy(bytes,&list,sizeof(list));
+	memcpy(bytes+sizeof(list),&header,sizeof(header));
+	REQUIRE(database->new_package_list(database,(void*)bytes,image,&extension_handle)==EFI_SUCCESS);
+	efi_narrow_glyph narrow[2]={{.weight='X',.glyph_col1={0x80}},{.weight=0x0301,.attrs=EFI_GLYPH_NON_SPACING,.glyph_col1={0x40}}};
+	efi_hii_simple_font_package_hdr simple={
+		.header={.length=sizeof(simple)+sizeof(narrow),.type=EFI_HII_PACKAGE_SIMPLE_FONTS},
+		.narrow_glyphs_cnt=ARRAY_SIZE(narrow),
+	};
+	list.guid.data1++;
+	list.length=sizeof(list)+sizeof(simple)+sizeof(narrow)+sizeof(end);
+	memcpy(bytes,&list,sizeof(list));
+	at=sizeof(list);
+	memcpy(bytes+at,&simple,sizeof(simple));
+	at+=sizeof(simple);
+	memcpy(bytes+at,narrow,sizeof(narrow));
+	at+=sizeof(narrow);
+	memcpy(bytes+at,&end,sizeof(end));
+	return database->new_package_list(database,(void*)bytes,image,&simple_handle);
+}
+
 static efi_status free_image(efi_image_output*image){
 	REQUIRE(image&&boot->free_pool(image->image.bitmap)==EFI_SUCCESS&&boot->free_pool(image)==EFI_SUCCESS);
 	return EFI_SUCCESS;
@@ -137,7 +187,7 @@ static efi_status enumeration_test(void){
 	REQUIRE(fonts->get_font_info(fonts,&cursor,NULL,&info,NULL)==EFI_SUCCESS&&cursor&&info&&info->font_info.size==19);
 	REQUIRE(boot->free_pool(info)==EFI_SUCCESS);
 	REQUIRE(fonts->get_font_info(fonts,&cursor,NULL,NULL,NULL)==EFI_NOT_FOUND&&!cursor);
-	REQUIRE(fonts->get_font_info(fonts,&cursor,(void*)&information,&info,L"AB")==EFI_SUCCESS&&info->font_info.size==3);
+	REQUIRE(fonts->get_font_info(fonts,&cursor,(void*)&information,&info,L"ABDF")==EFI_SUCCESS&&info->font_info.size==3);
 	REQUIRE(info->font_info.name[0]=='F'&&boot->free_pool(info)==EFI_SUCCESS);
 	REQUIRE(fonts->get_font_info(fonts,&cursor,(void*)&information,NULL,L"AB")==EFI_NOT_FOUND&&!cursor);
 	REQUIRE(fonts->get_font_info(fonts,&cursor,(void*)&information,NULL,L"Z")==EFI_NOT_FOUND);
@@ -147,6 +197,32 @@ static efi_status enumeration_test(void){
 	REQUIRE(fonts->get_font_info(fonts,&cursor,(void*)&invalid,&info,NULL)==EFI_INVALID_PARAMETER);
 	cursor=(void*)UINTN_MAX;
 	REQUIRE(fonts->get_font_info(fonts,&cursor,NULL,&info,NULL)==EFI_INVALID_PARAMETER);
+	return EFI_SUCCESS;
+}
+
+static efi_status layout_edges(void){
+	efi_graphics_output_blt_pixel pixels[8*19];
+	efi_image_output existing={.width=8,.height=2,.image={.bitmap=pixels}},*image=&existing;
+	efi_hii_row_info*rows=NULL;
+	uintn_t count=0,columns[4];
+	uint32_t flags=EFI_HII_OUT_FLAG_CLIP|EFI_HII_OUT_FLAG_CLIP_CLEAN_Y;
+	REQUIRE(fonts->string_to_image(fonts,flags,L"D",(void*)&information,&image,0,0,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(count==1&&rows[0].line_height==2&&rows[0].baseline_offset==0&&columns[0]==0);
+	REQUIRE(!pixels[0].red&&pixels[1].red==7&&!pixels[9].red&&boot->free_pool(rows)==EFI_SUCCESS);
+	existing.width=1;
+	existing.height=4;
+	flags=EFI_HII_OUT_FLAG_CLIP|EFI_HII_OUT_FLAG_CLIP_CLEAN_X;
+	REQUIRE(fonts->string_to_image(fonts,flags,L"FA",(void*)&information,&image,0,0,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(count==1&&rows[0].end_index==0&&rows[0].line_width==1&&columns[0]==0&&columns[1]==UINTN_MAX);
+	REQUIRE(!pixels[0].red&&!pixels[1].red&&!pixels[2].red&&boot->free_pool(rows)==EFI_SUCCESS);
+	existing.width=8;
+	REQUIRE(fonts->string_to_image(fonts,0,L"EC",(void*)&information,&image,2,0,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(count==1&&columns[0]==1&&columns[1]==7&&pixels[1].red==0&&pixels[3].red==0&&boot->free_pool(rows)==EFI_SUCCESS);
+	efi_image_output*allocated=NULL;
+	REQUIRE(fonts->string_to_image(fonts,0,L"X\u0301X",NULL,&allocated,0,0,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(allocated->width==16&&allocated->height==19&&count==1&&columns[0]==0&&columns[1]==0&&columns[2]==8);
+	REQUIRE(allocated->image.bitmap[0].red==192&&allocated->image.bitmap[1].red==192&&!allocated->image.bitmap[2].red);
+	REQUIRE(boot->free_pool(rows)==EFI_SUCCESS&&free_image(allocated)==EFI_SUCCESS);
 	return EFI_SUCCESS;
 }
 
@@ -230,6 +306,24 @@ static efi_status string_id_test(void){
 	REQUIRE(image&&image->width==8&&image->height==4&&count==1&&columns[0]==0&&columns[1]==4);
 	REQUIRE(boot->free_pool(rows)==EFI_SUCCESS&&free_image(image)==EFI_SUCCESS);
 	image=NULL;
+	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,NULL,NULL,&image,0,0,&rows,&count,columns)==EFI_SUCCESS);
+	REQUIRE(image->width==8&&count==1&&boot->free_pool(rows)==EFI_SUCCESS&&free_image(image)==EFI_SUCCESS);
+	image=NULL;
+	static const efi_guid global={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
+	uint32_t attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
+	efi_runtime_services*runtime=system_table->runtime_services;
+	REQUIRE(runtime->set_var(L"PlatformLang",&global,attributes,sizeof("en-GB"),"en-GB")==EFI_SUCCESS);
+	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,NULL,NULL,&image,0,0,NULL,NULL,NULL)==EFI_SUCCESS);
+	REQUIRE(free_image(image)==EFI_SUCCESS);
+	image=NULL;
+	REQUIRE(runtime->set_var(L"PlatformLang",&global,attributes,sizeof("fr-FR"),"fr-FR")==EFI_SUCCESS);
+	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,NULL,NULL,&image,0,0,NULL,NULL,NULL)==EFI_INVALID_LANGUAGE&&!image);
+	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,"en-US",NULL,&image,0,0,NULL,NULL,NULL)==EFI_SUCCESS);
+	REQUIRE(free_image(image)==EFI_SUCCESS);
+	image=NULL;
+	REQUIRE(runtime->set_var(L"PlatformLang",&global,attributes,5,"en-US")==EFI_SUCCESS);
+	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,NULL,NULL,&image,0,0,NULL,NULL,NULL)==EFI_INVALID_LANGUAGE&&!image);
+	REQUIRE(runtime->set_var(L"PlatformLang",&global,0,0,NULL)==EFI_SUCCESS);
 	REQUIRE(fonts->string_id_to_image(fonts,0,handle,id,"fr-FR",NULL,&image,0,0,NULL,NULL,NULL)==EFI_INVALID_LANGUAGE);
 	static const efi_guid gop_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 	REQUIRE(boot->locate_proto(&gop_guid,NULL,(void**)&gop)==EFI_SUCCESS);
@@ -269,9 +363,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	REQUIRE(boot->locate_proto(&font_guid,NULL,(void**)&fonts)==EFI_SUCCESS&&fonts);
 	REQUIRE(boot->locate_proto(&database_guid,NULL,(void**)&database)==EFI_SUCCESS&&database);
 	REQUIRE(boot->locate_proto(&string_guid,NULL,(void**)&strings)==EFI_SUCCESS&&strings);
-	REQUIRE(install_font(image)==EFI_SUCCESS&&glyph_test()==EFI_SUCCESS&&enumeration_test()==EFI_SUCCESS&&layout_test()==EFI_SUCCESS);
+	REQUIRE(install_font(image)==EFI_SUCCESS&&install_extensions(image)==EFI_SUCCESS);
+	REQUIRE(glyph_test()==EFI_SUCCESS&&enumeration_test()==EFI_SUCCESS&&layout_test()==EFI_SUCCESS&&layout_edges()==EFI_SUCCESS);
 	REQUIRE(string_id_test()==EFI_SUCCESS);
 	REQUIRE(database->remove_package_list(database,handle)==EFI_SUCCESS);
+	REQUIRE(database->remove_package_list(database,extension_handle)==EFI_SUCCESS&&database->remove_package_list(database,simple_handle)==EFI_SUCCESS);
 	(void)system->con_stdout->output_string(system->con_stdout,L"EFI Font rendering probe passed\r\n");
 	return EFI_SUCCESS;
 }
