@@ -40,6 +40,7 @@ static_assert(
 list_queue sched_ready[SCHED_PRIORITY_COUNT];
 uint64_t sched_ready_map=0;
 size_t sched_ready_count=0;
+size_t sched_unbound_ready=0;
 size_t sched_idle_count=0;
 uint64_t sched_idle_mask=0;
 bool sched_idle_dispatching=false;
@@ -135,13 +136,23 @@ void sched_notify(void){
 	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE)==0)return;
 	if(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE))for(;;){
 		mask=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
+		if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)==0){
+			uint64_t eligible=0;
+			for(uint64_t pending=mask;pending;pending&=pending-1){
+				unsigned index=__builtin_ctzll(pending);
+				if(__atomic_load_n(&sched_cpus[index].bound_ready,__ATOMIC_ACQUIRE)>0)eligible|=ULL(1)<<index;
+			}
+			mask=eligible;
+		}
 		/* Every addressable idle CPU already has a wakeup pending. */
-		if(!mask)return;
+		if(!mask){
+			cpu_send();
+			return;
+		}
 		bit=ULL(1)<<__builtin_ctzll(mask);
-		if(!__atomic_compare_exchange_n(
-			&sched_idle_mask,&mask,mask&~bit,false,
-			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
-		))continue;
+		uint64_t original=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
+		if(!(original&bit))continue;
+		if(!__atomic_compare_exchange_n(&sched_idle_mask,&original,original&~bit,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
 		if(irq_send_ipi(SCHED_WAKE_SGI,bit)==0)return;
 		__atomic_fetch_or(&sched_idle_mask,bit,__ATOMIC_RELEASE);
 		break;
@@ -177,6 +188,7 @@ void sched_enqueue_locked(task*t){
 	// the idle task is never queued, it is only used as a fallback
 	if(unlikely(t->is_idle))return;
 	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
+	if(unlikely(t->handoff_frozen))return;
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
 	/* A reclaimer owns the address space; remember the wake for its release. */
@@ -216,6 +228,8 @@ void sched_enqueue_locked(task*t){
 	list_queue_push(&sched_ready[t->queued_priority],&t->node);
 	t->queue_kind=TASK_QUEUE_READY;
 	sched_ready_map|=BIT(t->queued_priority);
+	if(t->bound_cpu)__atomic_add_fetch(&sched_cpus[t->bound_cpu->index].bound_ready,1,__ATOMIC_RELEASE);
+	else __atomic_add_fetch(&sched_unbound_ready,1,__ATOMIC_RELEASE);
 	__atomic_add_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
 }
 
@@ -230,6 +244,8 @@ void sched_unlink_ready_locked(task*t){
 		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
 	list_queue_remove(&sched_ready[p],&t->node);
+	if(t->bound_cpu)__atomic_sub_fetch(&sched_cpus[t->bound_cpu->index].bound_ready,1,__ATOMIC_RELEASE);
+	else __atomic_sub_fetch(&sched_unbound_ready,1,__ATOMIC_RELEASE);
 	if(list_queue_empty(&sched_ready[p]))sched_ready_map&=~BIT(p);
 	if(likely(__atomic_load_n(&sched_ready_count,__ATOMIC_RELAXED)>0))
 		__atomic_sub_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
@@ -290,16 +306,9 @@ task*sched_pick_locked(void){
 				t->state==TASK_READY&&
 				t->queue_kind==TASK_QUEUE_READY&&
 				!t->oncpu
+				&&sched_handoff_eligible_locked(t,cpu_get_current())
 			)){
-				list_queue_remove(&sched_ready[p],&t->node);
-				if(list_queue_empty(&sched_ready[p]))
-					sched_ready_map&=~BIT(p);
-				if(likely(__atomic_load_n(
-					&sched_ready_count,__ATOMIC_RELAXED
-				)>0))__atomic_sub_fetch(
-					&sched_ready_count,1,__ATOMIC_RELEASE
-				);
-				t->queue_kind=TASK_QUEUE_NONE;
+				sched_unlink_ready_locked(t);
 				t->state=TASK_RUNNING;
 				return t;
 			}

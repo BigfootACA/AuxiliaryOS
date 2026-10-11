@@ -1,0 +1,199 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"handoff-private.h"
+
+sched_handoff*sched_active_handoff;
+bool sched_handoff_active;
+uint64_t sched_handoff_migration_deadline;
+
+bool sched_handoff_pending(void){
+	return __atomic_load_n(&sched_handoff_active,__ATOMIC_ACQUIRE);
+}
+
+static uint64_t deadline_after(uint64_t timeout){
+	uint64_t now=timer_read_milliseconds();
+	return timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
+}
+
+sched_handoff*sched_handoff_prepare(void){
+	task*owner=task_current();
+	if(!owner||owner->is_idle||!sched_is_enabled()||!timer_is_initialized())EPRET(ENOTSUP);
+	cpu*bsp=cpus_virt_map[0];
+	if(!bsp||bsp->status!=CPU_RUNNING||!sched_cpus[0].idle)EPRET(ENODEV);
+	sched_handoff*handoff=zalloc(sizeof(*handoff));
+	if(!handoff)return NULL;
+	handoff->owner=task_get(owner);
+	handoff->bsp=bsp;
+	handoff->state=SCHED_HANDOFF_PREPARED;
+	handoff->frozen_wait=(wait_queue)wait_queue_initiator("machine-handoff");
+	return handoff;
+}
+
+void sched_handoff_cancel_locked(sched_handoff*handoff,int error){
+	if(sched_active_handoff==handoff){
+		list*l;
+		sched_active_handoff=NULL;
+		__atomic_store_n(&sched_handoff_active,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&sched_handoff_migration_deadline,0,__ATOMIC_RELEASE);
+		sched_set_cpu_binding_locked(handoff->owner,handoff->previous_binding);
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(!t->handoff_frozen)continue;
+			t->handoff_frozen=false;
+			wait_queue_remove_task_locked(t);
+			sched_enqueue_locked(t);
+		}while((l=list_next(l)));
+	}
+	handoff->state=SCHED_HANDOFF_CANCELLED;
+	handoff->error=error;
+}
+
+void sched_handoff_tick(void){
+	uint64_t deadline=__atomic_load_n(&sched_handoff_migration_deadline,__ATOMIC_ACQUIRE);
+	if(!deadline||timer_read_milliseconds()<deadline)return;
+	bool cancelled=false;
+	sched_lock_acquire();
+	sched_handoff*handoff=sched_active_handoff;
+	if(handoff&&handoff->state==SCHED_HANDOFF_MIGRATING&&timer_read_milliseconds()>=sched_handoff_migration_deadline){
+		sched_handoff_cancel_locked(handoff,ETIMEDOUT);
+		cancelled=true;
+	}
+	sched_lock_release();
+	if(cancelled)cpu_send();
+}
+
+int sched_handoff_begin(sched_handoff*handoff,uint64_t timeout_ms){
+	if(!handoff||!timeout_ms)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	int error=0;
+	if(sched_active_handoff||handoff->state!=SCHED_HANDOFF_PREPARED)error=EBUSY;
+	else{
+		handoff->previous_binding=handoff->owner->bound_cpu;
+		handoff->state=SCHED_HANDOFF_MIGRATING;
+		sched_active_handoff=handoff;
+		sched_set_cpu_binding_locked(handoff->owner,handoff->bsp);
+		__atomic_store_n(&sched_handoff_active,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&sched_handoff_migration_deadline,deadline_after(timeout_ms),__ATOMIC_RELEASE);
+	}
+	sched_lock_release();
+	if(error)return error;
+	cpu_send();
+	for(;;){
+		sched_lock_acquire();
+		if(handoff->state==SCHED_HANDOFF_CANCELLED)error=handoff->error?:ECANCELED;
+		else if(cpu_get_current()==handoff->bsp){
+			handoff->state=SCHED_HANDOFF_DRAINING;
+			__atomic_store_n(&sched_handoff_migration_deadline,0,__ATOMIC_RELEASE);
+			sched_lock_release();
+			cpu_send();
+			return 0;
+		}
+		sched_lock_release();
+		if(error)return error;
+		task_yield();
+	}
+}
+
+int sched_handoff_request_freeze(sched_handoff*handoff){
+	if(!handoff)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	int error=0;
+	if(sched_active_handoff!=handoff)error=EBUSY;
+	else if(handoff->state==SCHED_HANDOFF_DRAINING){
+		handoff->state=SCHED_HANDOFF_FREEZING;
+		list*l;
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t==handoff->owner||!t->handoff_waitable)continue;
+			if(t->state!=TASK_SLEEP&&t->state!=TASK_UNINTERRUPT)continue;
+			wait_queue_remove_task_locked(t);
+			sched_enqueue_locked(t);
+		}while((l=list_next(l)));
+	}else if(handoff->state!=SCHED_HANDOFF_FREEZING&&handoff->state!=SCHED_HANDOFF_FROZEN)error=EBUSY;
+	sched_lock_release();
+	if(!error){
+		cpu_send();
+		sched_notify();
+	}
+	return error;
+}
+
+int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
+	if(!handoff||!timeout_ms)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	int requested=sched_handoff_request_freeze(handoff);
+	if(requested)return requested;
+	uint64_t deadline=deadline_after(timeout_ms);
+	for(;;){
+		bool frozen=false;
+		int error=0;
+		sched_lock_acquire();
+		if(sched_active_handoff!=handoff||handoff->state==SCHED_HANDOFF_COMMITTED)error=EBUSY;
+		else if(handoff->state!=SCHED_HANDOFF_FREEZING&&handoff->state!=SCHED_HANDOFF_FROZEN)error=EBUSY;
+		else if(sched_handoff_tasks_ready_locked(handoff)){
+			handoff->state=SCHED_HANDOFF_FROZEN;
+			frozen=sched_handoff_cpus_ready_locked(handoff);
+		}
+		if(!error&&!frozen&&timer_read_milliseconds()>=deadline){
+			sched_handoff_cancel_locked(handoff,ETIMEDOUT);
+			error=ETIMEDOUT;
+		}
+		sched_lock_release();
+		if(error){
+			cpu_send();
+			return error;
+		}
+		if(frozen)return 0;
+		cpu_send();
+		task_msleep(1);
+	}
+}
+
+int sched_handoff_cancel(sched_handoff*handoff){
+	if(!handoff)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	int error=handoff->state==SCHED_HANDOFF_COMMITTED?EBUSY:0;
+	if(!error&&handoff->state!=SCHED_HANDOFF_CANCELLED)sched_handoff_cancel_locked(handoff,0);
+	sched_lock_release();
+	if(!error)cpu_send();
+	return error;
+}
+
+int sched_handoff_destroy(sched_handoff*handoff){
+	if(!handoff)return EINVAL;
+	sched_lock_acquire();
+	bool busy=sched_active_handoff==handoff||handoff->state==SCHED_HANDOFF_COMMITTED;
+	sched_lock_release();
+	if(busy)return EBUSY;
+	task_put(handoff->owner);
+	free(handoff);
+	return 0;
+}
+
+void sched_handoff_task_exit(task*t){
+	bool cancelled=false;
+	sched_lock_acquire();
+	if(sched_active_handoff&&sched_active_handoff->owner==t&&sched_active_handoff->state!=SCHED_HANDOFF_COMMITTED){
+		sched_handoff_cancel_locked(sched_active_handoff,ECANCELED);
+		cancelled=true;
+	}
+	sched_lock_release();
+	if(cancelled)cpu_send();
+}
+
+int sched_handoff_commit(sched_handoff*handoff){
+	if(!handoff)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	bool ready=sched_active_handoff==handoff&&handoff->state==SCHED_HANDOFF_FROZEN&&cpu_get_current()==handoff->bsp;
+	if(ready)ready=sched_handoff_tasks_ready_locked(handoff)&&sched_handoff_cpus_ready_locked(handoff);
+	if(ready){
+		handoff->state=SCHED_HANDOFF_COMMITTED;
+		__atomic_store_n(&sched_enabled,false,__ATOMIC_RELEASE);
+	}
+	sched_lock_release();
+	return ready?0:EBUSY;
+}

@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"handoff-private.h"
+
+bool sched_handoff_requested_locked(task*t){
+	sched_handoff*handoff=sched_active_handoff;
+	return handoff&&t!=handoff->owner&&handoff->state>=SCHED_HANDOFF_FREEZING;
+}
+
+bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t==handoff->owner||t->is_idle)continue;
+		if(t->oncpu||t->mm_reclaiming||t->mm_releasing)return false;
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		if(!t->handoff_frozen)return false;
+	}while((l=list_next(l)));
+	return true;
+}
+
+bool sched_handoff_cpus_ready_locked(sched_handoff*handoff){
+	for(size_t i=0;i<SCHED_MAX_CPUS;i++){
+		cpu*c=cpus_virt_map[i];
+		if(!c||c==handoff->bsp||c->status!=CPU_RUNNING)continue;
+		sched_cpu*sc=&sched_cpus[i];
+		if(!sc->handoff_parked||sc->switching||c->task!=sc->idle)return false;
+	}
+	return true;
+}
+
+int sched_handoff_query(sched_handoff*handoff,sched_handoff_info*info){
+	if(!handoff||!info)return EINVAL;
+	sched_lock_acquire();
+	*info=(sched_handoff_info){.state=handoff->state,.owner=handoff->owner->pid,.error=handoff->error};
+	bool active=sched_active_handoff==handoff;
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t==handoff->owner||t->is_idle||t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		info->participants++;
+		if(active&&t->handoff_frozen&&!t->oncpu)info->frozen++;
+	}while((l=list_next(l)));
+	for(size_t i=0;i<SCHED_MAX_CPUS;i++){
+		cpu*c=cpus_virt_map[i];
+		if(!c||c==handoff->bsp||c->status!=CPU_RUNNING)continue;
+		info->secondary_cpus++;
+		if(active&&sched_cpus[i].handoff_parked)info->parked_cpus++;
+	}
+	sched_lock_release();
+	return 0;
+}
+
+void sched_handoff_checkpoint(void){
+	if(!sched_handoff_pending())return;
+	task*t=task_current();
+	if(!t||t->is_idle)return;
+	for(;;){
+		sched_lock_acquire();
+		sched_handoff*handoff=sched_active_handoff;
+		bool freeze=sched_handoff_requested_locked(t);
+		if(!freeze){
+			sched_lock_release();
+			return;
+		}
+		if(t->queue_kind!=TASK_QUEUE_NONE||!list_queue_empty(&t->wait_entries)){
+			sched_lock_release();
+			return;
+		}
+		sched_timed_remove_locked(t);
+		wait_queue_add_locked(&handoff->frozen_wait,t);
+		t->state=TASK_UNINTERRUPT;
+		t->handoff_frozen=true;
+		sched_lock_release();
+		cpu_send();
+		schedule();
+	}
+}
+
+void sched_handoff_idle_checkpoint(void){
+	if(!sched_handoff_pending())return;
+	cpu*c=cpu_get_current();
+	sched_cpu*sc=sched_cpu_get(c);
+	if(!sc||!sc->idle)return;
+	for(;;){
+		sched_lock_acquire();
+		sched_handoff*handoff=sched_active_handoff;
+		bool park=handoff&&c!=handoff->bsp&&handoff->state>=SCHED_HANDOFF_FROZEN;
+		if(!park){
+			sc->handoff_parked=false;
+			sched_lock_release();
+			return;
+		}
+		PANIC_IF(c->task!=sc->idle||sc->switching,"handoff CPU park outside its completed idle context");
+		sc->handoff_parked=true;
+		sched_lock_release();
+		/* IRQ handlers may complete; no scheduler/reaper work starts here.
+		 * Rollback uses SEV, so a wake just before WFE cannot be lost. */
+		arm_enable_irq();
+		cpu_wait();
+	}
+}

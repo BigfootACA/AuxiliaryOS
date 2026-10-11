@@ -191,6 +191,12 @@ struct task{
 	uint64_t run_started_ms;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
+	/* Protected by sched_lock; the fast scheduler path reads this atomically. */
+	struct cpu*bound_cpu;
+	/* A safe checkpoint acknowledged an active machine handoff. */
+	bool handoff_frozen;
+	/* An explicitly freezable wait can be woken to reach its safe checkpoint. */
+	bool handoff_waitable;
 	// first wait queue this task is blocked on, retained for diagnostics
 	wait_queue*waiting;
 	// all active wait subscriptions, including the embedded legacy entry

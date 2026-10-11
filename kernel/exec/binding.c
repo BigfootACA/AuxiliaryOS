@@ -9,6 +9,7 @@
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 
 int exec_task_adopt(task*owner,exec_image*image){
 	int r;
@@ -42,6 +43,7 @@ bool exec_task_fault(task*owner,cpu_context*context){
 }
 
 void exec_task_resume(task*owner,cpu_context*context){
+	sched_handoff_checkpoint();
 	exec_binding*binding=owner?owner->exec_binding:NULL;
 	if(binding&&binding->ops->resume)binding->ops->resume(binding,owner,context);
 }

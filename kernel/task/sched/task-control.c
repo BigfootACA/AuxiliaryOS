@@ -10,7 +10,9 @@ void schedule(void){
 	sched_wake_expired();
 	sched_reap();
 	prev=task_current();
-	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0&&prev&&prev->state==TASK_RUNNING){
+	cpu*binding=prev?__atomic_load_n(&prev->bound_cpu,__ATOMIC_ACQUIRE):NULL;
+	bool same_cpu=!binding||binding==cpu_get_current();
+	if(!sched_cpu_has_ready_work(cpu_get_current())&&prev&&prev->state==TASK_RUNNING&&same_cpu&&!sched_handoff_pending()){
 		prev->slice=TASK_SLICE_DEFAULT;
 		prev->need_resched=false;
 		if(!prev->is_idle&&timer_is_initialized()){
@@ -82,7 +84,7 @@ void schedule(void){
 	next=sched_pick_locked();
 	if(!next){
 		// nothing else wants the cpu
-		if(prev->state==TASK_RUNNING){
+		if(prev->state==TASK_RUNNING&&sched_handoff_eligible_locked(prev,c)){
 			if(idle_dispatch)__atomic_store_n(
 				&sched_idle_dispatching,false,__ATOMIC_RELEASE
 			);
@@ -141,6 +143,7 @@ void sched_tick(void){
 	task*t;
 	sched_cpu*sc;
 	if(unlikely(!sched_is_enabled()))return;
+	sched_handoff_tick();
 	if(unlikely(!(sc=sched_cpu_get(cpu_get_current()))))return;
 	sc->ticks++;
 	if(unlikely(!(t=task_current())))return;
@@ -160,6 +163,10 @@ int task_start(task*t){
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
 	sched_lock_acquire();
+	if(!sched_handoff_start_allowed_locked()){
+		sched_lock_release();
+		return EBUSY;
+	}
 	if(unlikely(
 		t->state!=TASK_NEW||t->queue_kind!=TASK_QUEUE_NONE||
 		t->node.prev||t->node.next||t->all.prev||t->all.next

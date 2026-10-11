@@ -1,5 +1,6 @@
 #include"sched-private.h"
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
@@ -10,6 +11,7 @@ static noreturn void task_exit_common(int code,int sig){
 	list*l;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
+	sched_handoff_task_exit(t);
 	log_verbose(
 		"task %"FMT_64" (%s) exited with code %d",
 		(int64_t)t->pid,t->name?:"(unnamed)",code

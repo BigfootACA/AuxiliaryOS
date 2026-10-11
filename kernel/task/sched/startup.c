@@ -57,6 +57,7 @@ int sched_init_cpu(void){
 	sc->prev=NULL;
 	sc->next=NULL;
 	sc->switching=false;
+	sc->handoff_parked=false;
 	c->task=idle;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);
@@ -90,6 +91,7 @@ noreturn void sched_idle_loop(void){
 	while(kernel_running){
 		runnable_t*todo;
 		uintn_t flags;
+		sched_handoff_idle_checkpoint();
 		// cross cpu work item handoff, kept for the cpu bring up code
 		if(unlikely((todo=c->todo))){
 			c->todo=NULL;
@@ -111,7 +113,7 @@ noreturn void sched_idle_loop(void){
 		);
 		/* Pair runnable publication with the idle announcement. If another
 		* idle CPU is already dispatching, wait for its follow-up event. */
-		if((__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0&&
+		if((sched_cpu_has_ready_work(c)&&
 		(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)||
 		!__atomic_load_n(&sched_idle_dispatching,__ATOMIC_ACQUIRE)))||
 		c->todo){
@@ -129,7 +131,7 @@ noreturn void sched_idle_loop(void){
 		 * sleep altogether when an interrupt made work runnable meanwhile.
 		 */
 		irq_restore(flags);
-		if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0&&!c->todo){
+		if(!sched_cpu_has_ready_work(c)&&!c->todo){
 			/* A periodic clockevent wakes WFE for deadline processing. Only
 			 * early boot platforms without one need to poll a deadline. */
 			if(__atomic_load_n(

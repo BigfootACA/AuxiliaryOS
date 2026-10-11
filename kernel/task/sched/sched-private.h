@@ -22,11 +22,14 @@ typedef struct sched_cpu{
 	bool switching;
 	uint64_t ticks;
 	uintn_t lock_irq_flags;
+	bool handoff_parked;
+	size_t bound_ready;
 }sched_cpu;
 
 extern list_queue sched_ready[SCHED_PRIORITY_COUNT];
 extern uint64_t sched_ready_map;
 extern size_t sched_ready_count;
+extern size_t sched_unbound_ready;
 extern size_t sched_idle_count;
 extern uint64_t sched_idle_mask;
 extern bool sched_idle_dispatching;
@@ -49,5 +52,12 @@ extern task*sched_pick_locked(void);
 extern bool sched_wake_ipi(unsigned irq,void*arg);
 extern void sched_wake_expired(void);
 extern void sched_reap(void);
+extern bool sched_handoff_pending(void);
+extern bool sched_handoff_eligible_locked(task*t,cpu*c);
+extern bool sched_handoff_start_allowed_locked(void);
+extern void sched_handoff_idle_checkpoint(void);
+extern void sched_handoff_tick(void);
+extern bool sched_cpu_has_ready_work(cpu*c);
+extern void sched_set_cpu_binding_locked(task*t,cpu*target);
 
 #endif
