@@ -63,6 +63,9 @@ EL1 执行、virt 和其他非启动必需的扩展补全安排在第五阶段�
 - `/home/bigfoot/code/edk2/DynamicTablesPkg`：采用 Configuration Manager 对象库、Table Generator 和 AML 构建器的分层思想，
   重点参考 SPCR、DBG2、PCIe SSDT、IORT 生成与 token 引用解析。按需要适配库，不要求内核驱动依赖 EDK II DXE 环境。
 - `/home/bigfoot/code/embloader`：链式加载和实际应用兼容性测试。
+- Windows ARM64 参考文件树使用 `/home/bigfoot/efi-wrapper/bootmgr-arm64`：包含实际 `bootmgfw.efi`、BCD、`winload.efi`、内核和注册表，内核版本为 `10.0.28000.2269`。
+  `/home/bigfoot/efi-wrapper/build/boot-blue-fixture-core-26100-20260919` 包含 `10.0.26100.4343` 的既有交接调试样本。
+  两者保持只读；后续测试介质使用独立副本。现有菜单/蓝屏记录不等于本内核已经启动 Windows，也不证明源树已有匹配 QEMU 的完整启动盘驱动。
 - `/mnt/iot-premium-high-2026-le-spf-1-0_amss_standard_oem_apqgps/BOOT.MXF.2.5.1/boot_images/boot/QcomPkg/Drivers/AcpiTablesDxe`：
   参考其 DT 遍历、AML 构建、通用表生成和平台描述，分离通用生成器与 Qualcomm/具体板型代码。
 - 复制前核对许可证，保留版权、来源版本和必要声明。
@@ -448,6 +451,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] 使用未修改的 Linux EFI stub 和选定 Windows ARM64 加载器，确认能获得镜像、initrd/启动盘、命令行及真实配置表。
+- [x] 独立最小 Linux EFI/ACPI 镜像与自动串口 shell 基准；保留 ThinLTO，同一未修改镜像在 AAVMF 四核 KVM 的 DT/ACPI 两组验证通过。
+  此项仅证明测试镜像可用；复用同一镜像验收本内核的 EBS 交接仍是第三阶段任务。
 - [ ] 按实际 Image/加载器需求补齐 EFI 物理池容量、对齐/地址选择和必要的 EL0 指令模拟，保持来源校验及真实内存图。
 
 ### 第三阶段：kexec、EBS 和 Linux
@@ -636,8 +641,11 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
 
 1. 准备独立 `O=` 的最小 ARM64 Linux EFI/ACPI 测试构建和 initramfs，不使用 `/mnt/linux-mainline/build`。
    现有 `build-agent2/linux-kvm-build` 为网络测试镜像，`CONFIG_EFI` 未启用，不能用它声称已验证 EFI/EBS。
+   已有 `utils/build-linux-efi.sh` 和最小 config，以 Clang ThinLTO、最多八任务构建到 `build-agent2/linux-efi-build`；独立 initramfs 约 1.4 MiB。
+   `utils/run-linux-efi-baseline.sh` 在 AAVMF 四核 KVM 分别提供完整 DT 和 ACPI，真实 shell/EFI/CPU/表检查与关机通过；这不是本内核的交接验收。
 2. 用真实未修改的 Linux EFI stub 验证镜像加载、参数、initrd 和配置表；扩展必需的受控物理池及 EL0 指令处理。
-   当前参考 Image 文件约 8 MiB，默认 EFI 池只有 4 MiB；需按实际 PE 内存布局、initrd、重定位和服务开销规划容量，不能只调大文件上限。
+   原网络 Image 约 8 MiB；新测试 Image 约 5.3 MiB，PE 装载尺寸 5,832,704 字节，要求 64 KiB 对齐，默认 4 MiB EFI 池仍不足。
+   需按 PE 内存布局、initrd、重定位和服务开销规划容量，不能只调大文件上限。
 3. 实现通用 kexec 准备/搬移/设备静止/CPU 停驻/物理跳板及 EFI EBS 的 MapKey/事件/冻结/整机续执行交接。
    保留原生 Linux Image 适配层与 EFI 无关的核心边界；Linux syscall 和用户工具完整兼容验收安排在第五阶段。
 4. 完成交接后必要的独立 RS 和有效内存类型，自动检查新 Linux 的 CurrentEL、MMU、启动盘、Console、SMP 和 initramfs shell。
