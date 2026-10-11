@@ -54,6 +54,12 @@ typedef enum efi_hii_database_method{
 	EFI_HII_FONT_GET_GLYPH_EX,
 	EFI_HII_FONT_GET_INFO_EX,
 	EFI_HII_FONT_GET_GLYPH_INFO,
+	EFI_HII_CONFIG_EXTRACT,
+	EFI_HII_CONFIG_EXPORT,
+	EFI_HII_CONFIG_ROUTE,
+	EFI_HII_CONFIG_BLOCK_TO,
+	EFI_HII_CONFIG_TO_BLOCK,
+	EFI_HII_CONFIG_ALT,
 	EFI_HII_METHOD_COUNT,
 }efi_hii_database_method;
 
@@ -93,6 +99,7 @@ typedef struct efi_hii_database{
 	uintn_t decoder_names;
 	uintn_t font_interface;
 	uintn_t font_ex_interface;
+	uintn_t config_interface;
 	list*font_cursors;
 	size_t font_cursor_count;
 	list*image_views;
