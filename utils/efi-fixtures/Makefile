@@ -16,6 +16,10 @@ $(O)/utils/efi-fixtures/font-package-probe.c.o: $(TOPDIR)/utils/efi-fixtures/fon
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/ifr-variable-probe.c.o: $(TOPDIR)/utils/efi-fixtures/ifr-variable-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/font-render-probe.c.o: $(TOPDIR)/utils/efi-fixtures/font-render-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
