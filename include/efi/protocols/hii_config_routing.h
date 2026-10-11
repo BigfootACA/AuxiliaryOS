@@ -57,6 +57,7 @@ struct efi_hii_config_routing_protocol{
 	efi_hii_config_to_block config_to_block;
 	efi_hii_get_alt_cfg     get_alt_config;
 };
+static_assert(sizeof(efi_hii_config_routing_protocol)==6*sizeof(void*),"HII ConfigRouting ABI mismatch");
 extern const efi_guid gEfiHiiConfigRoutingProtocolGuid;
 extern efi_status efi_new_hii_cfg_routing(efi_handle*handle);
 #endif //EFI_WRAPPER_HII_CONFIG_ROUTING_H
