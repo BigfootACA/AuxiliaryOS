@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"retained-binding-private.h"
+
+static bool runtime_span(const efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
+	if(!address||!bytes||address>UINTN_MAX-bytes)return false;
+	while(bytes){
+		const efi_memory_descriptor*descriptor=NULL;
+		for(size_t i=0;i<state->memory_count;i++){
+			const efi_memory_descriptor*next=state->memory+i;
+			uintn_t start=next->physical_start.uintn;
+			if(address>=start&&address-start<next->pages*PAGE_SIZE){
+				descriptor=next;
+				break;
+			}
+		}
+		if(!descriptor||descriptor->attribute&EFI_MEMORY_RP)return false;
+		if(write&&(descriptor->attribute&EFI_MEMORY_RO))return false;
+		if(execute&&(descriptor->type!=efi_rs_code||descriptor->attribute&EFI_MEMORY_XP))return false;
+		size_t count=MIN(bytes,descriptor->pages*PAGE_SIZE-(address-descriptor->physical_start.uintn));
+		address+=count;
+		bytes-=count;
+	}
+	return true;
+}
+
+static int capture_runtime(const efi_memory_descriptor*descriptor,size_t index,void*context){
+	(void)index;
+	efi_retained_binding*binding=context;
+	efi_retained_state*state=binding->runtime->state;
+	if(!(descriptor->attribute&EFI_MEMORY_RUNTIME))return 0;
+	if(state->memory_count==ARRAY_SIZE(state->memory)){
+		binding->map_overflow=true;
+		return E2BIG;
+	}
+	state->memory[state->memory_count++]=*descriptor;
+	return 0;
+}
+
+efi_status efi_retained_binding_tables(efi_retained_binding*binding){
+	efi_domain*domain=binding->domain;
+	efi_retained_state*state=binding->runtime->state;
+	efi_system_table system;
+	efi_runtime_services runtime;
+	if(mm_copy_from_user(domain->mm,&system,domain->tables,sizeof(system)))return EFI_INVALID_PARAMETER;
+	if(system.header.sign!=EFI_SYSTEM_TABLE_SIGNATURE||system.header.header_size!=sizeof(system))return EFI_INVALID_PARAMETER;
+	uintn_t runtime_address=(uintn_t)system.runtime_services;
+	if(mm_copy_from_user(domain->mm,&runtime,runtime_address,sizeof(runtime)))return EFI_INVALID_PARAMETER;
+	if(runtime.header.sign!=EFI_RUNTIME_SERVICES_SIGNATURE||runtime.header.header_size!=sizeof(runtime))return EFI_INVALID_PARAMETER;
+	uintn_t stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
+	if(
+		!runtime_span(state,domain->tables,sizeof(system),true,false)||!runtime_span(state,runtime_address,sizeof(runtime),true,false)||
+		!runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,true,true)||
+		!runtime_span(state,mm_pinned_phys(binding->runtime->data),sizeof(*state),true,false)||
+		!runtime_span(state,state->code,state->code_bytes,false,true)||
+		!runtime_span(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)
+	)return EFI_NO_MAPPING;
+	uintn_t*functions=(void*)((uint8_t*)&runtime+sizeof(efi_table_header));
+	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++)if(!runtime_span(state,functions[i],4,false,true))return EFI_NO_MAPPING;
+	if(system.firmware_vendor&&!runtime_span(state,(uintn_t)system.firmware_vendor,sizeof(char16),false,false))return EFI_NO_MAPPING;
+	if(system.entries>EFI_CONFIGURATION_CAPACITY)return EFI_INVALID_PARAMETER;
+	if(system.entries&&!runtime_span(state,(uintn_t)system.cfg_table,system.entries*sizeof(efi_configuration_table),false,false))return EFI_NO_MAPPING;
+	state->system=domain->tables;
+	state->runtime=runtime_address;
+	state->stubs=stubs;
+	binding->system_alias=(void*)mm_phys_to_virt(domain->tables);
+	binding->runtime_alias=(void*)mm_phys_to_virt(runtime_address);
+	binding->stubs_alias=(void*)mm_phys_to_virt(stubs);
+	return EFI_SUCCESS;
+}
+
+efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key){
+	if(!binding||!key)return EFI_INVALID_PARAMETER;
+	efi_domain*domain=binding->domain;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_status status=EFI_NOT_READY;
+	if(binding->phase==EFI_RETAINED_BINDING_ACTIVE||!binding->held)goto done;
+	efi_retained_state*state=binding->runtime->state;
+	status=efi_retained_refresh(binding->runtime,domain);
+	if(status!=EFI_SUCCESS)goto done;
+	state->memory_count=0;
+	binding->map_overflow=false;
+	size_t count=0;
+	status=efi_domain_walk_memory_map(domain,capture_runtime,binding,&count,key);
+	if(binding->map_overflow)status=EFI_OUT_OF_RESOURCES;
+	if(status!=EFI_SUCCESS)goto done;
+	status=efi_retained_binding_tables(binding);
+	if(status!=EFI_SUCCESS)goto done;
+	mutex_lock_uninterruptible(&domain->lock);
+	state->high_monotonic=domain->monotonic_count;
+	mutex_unlock(&domain->lock);
+	binding->phase=EFI_RETAINED_BINDING_ARMED;
+done:
+	mutex_unlock(&domain->lifecycle_lock);
+	return status;
+}
+
+void efi_execution_retained_cancel(efi_retained_binding*binding){
+	if(!binding)return;
+	mutex_lock_uninterruptible(&binding->domain->lifecycle_lock);
+	if(binding->phase==EFI_RETAINED_BINDING_ARMED)binding->phase=EFI_RETAINED_BINDING_PREPARED;
+	mutex_unlock(&binding->domain->lifecycle_lock);
+}
+
+bool efi_execution_retained_activate(efi_retained_binding*binding){
+	if(!binding||binding->phase!=EFI_RETAINED_BINDING_ARMED||!binding->held)return false;
+	efi_retained_state*state=binding->runtime->state;
+	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uint8_t*stub=binding->stubs_alias+i*EFI_STUB_SIZE;
+		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */
+		((uint32_t*)stub)[1]=UINT32_C(0xd61f0200); /* br x16 */
+		*(uint64_t*)(stub+state->stub_runtime_offset)=efi_retained_wrapper(binding->runtime,(efi_retained_method)i);
+	}
+	efi_system_table*system=binding->system_alias;
+	system->boot_services=NULL;
+	system->con_stdin_handle=NULL;
+	system->con_stdin=NULL;
+	system->con_stdout_handle=NULL;
+	system->con_stdout=NULL;
+	system->con_stderr_handle=NULL;
+	system->con_stderr=NULL;
+	state->phase=EFI_RETAINED_PHYSICAL;
+	system->header.crc32=0;
+	system->header.crc32=crc32(system,sizeof(*system));
+	binding->runtime_alias->header.crc32=0;
+	binding->runtime_alias->header.crc32=crc32(binding->runtime_alias,sizeof(*binding->runtime_alias));
+	cache_wb_data(binding->stubs_alias,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE);
+	cache_inv_ins(binding->stubs_alias,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE);
+	cache_wb_data(system,sizeof(*system));
+	cache_wb_data(binding->runtime_alias,sizeof(*binding->runtime_alias));
+	cache_wb_data(state,mm_pinned_size(binding->runtime->data));
+	binding->phase=EFI_RETAINED_BINDING_ACTIVE;
+	return true;
+}

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"retained-binding.h"
 
 #define EFI_MAP_DESCRIPTOR_SIZE 48U
 
@@ -28,6 +29,10 @@ efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args){
 	if(size>UINTN_MAX-args[1]||size>mm_pinned_size(image->domain->memory))return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[3],&stride,sizeof(stride))||mm_copy_to_user(mm,args[4],&version,sizeof(version)))return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[0],&size,sizeof(size))||mm_copy_to_user(mm,args[2],&key,sizeof(key)))return EFI_INVALID_PARAMETER;
+#if defined(HAVE_cpu_context_aarch64)
+	status=efi_execution_retained_prepare(image->domain);
+	if(status!=EFI_SUCCESS)return status;
+#endif
 	user_map_output output={.mm=mm,.address=args[1],.capacity=size/stride};
 	status=efi_domain_walk_memory_map(image->domain,user_emit,&output,&count,&key);
 	if(status!=EFI_SUCCESS)return status;

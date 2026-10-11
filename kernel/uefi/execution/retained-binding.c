@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"retained-binding-private.h"
+
+static const char retained_key;
+
+static void release_binding(efi_domain_attachment*attachment){
+	efi_retained_binding*binding=container_of(attachment,efi_retained_binding,attachment);
+	for(size_t i=ARRAY_SIZE(binding->regions);i;i--)if(binding->regions[i-1])
+		(void)efi_domain_release_region(binding->domain,binding->regions[i-1]);
+	if(binding->stubs_prepared&&binding->domain->state==EFI_DOMAIN_LIVE)
+		(void)efi_domain_protect_owned(binding->domain,binding->domain->stubs,1,efi_rs_code,binding->original_stub_prot);
+	efi_retained_destroy(binding->runtime);
+	free(binding);
+}
+
+efi_status efi_execution_retained_prepare(efi_domain*domain){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_status status=EFI_SUCCESS;
+	if(efi_domain_attachment_find(domain,&retained_key))goto done;
+	mutex_lock_uninterruptible(&domain->lock);
+	bool live=domain->state==EFI_DOMAIN_LIVE&&domain->tables&&domain->stubs;
+	mutex_unlock(&domain->lock);
+	if(!live){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	efi_retained_binding*binding=zalloc(sizeof(*binding));
+	if(!binding){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	binding->domain=domain;
+	binding->attachment.key=&retained_key;
+	binding->attachment.release=release_binding;
+	if(!(binding->runtime=efi_retained_create())){
+		status=EFI_OUT_OF_RESOURCES;
+		goto fail;
+	}
+	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->thunks,binding->runtime->data};
+	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_data};
+	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE|VM_EXEC,VM_READ|VM_WRITE};
+	for(size_t i=0;i<ARRAY_SIZE(memory);i++){
+		status=efi_domain_adopt_region(domain,memory[i],types[i],protections[i],&binding->regions[i]);
+		if(status!=EFI_SUCCESS)goto fail;
+	}
+	mutex_lock_uninterruptible(&domain->lock);
+	uintn_t base=mm_pinned_phys(domain->memory);
+	size_t page=(domain->stubs-base)/PAGE_SIZE;
+	bool owned=domain->stubs>=base&&page<domain->pages&&domain->records[page].source==EFI_ALLOCATION_OWNED;
+	if(owned)binding->original_stub_prot=domain->records[page].prot;
+	mutex_unlock(&domain->lock);
+	if(!owned){
+		status=EFI_INVALID_PARAMETER;
+		goto fail;
+	}
+	status=efi_domain_protect_owned(domain,domain->stubs,1,efi_rs_code,VM_READ|VM_WRITE|VM_EXEC);
+	if(status!=EFI_SUCCESS)goto fail;
+	binding->stubs_prepared=true;
+	status=efi_domain_attachment_install(domain,&binding->attachment);
+	if(status!=EFI_SUCCESS)goto fail;
+	goto done;
+fail:
+	release_binding(&binding->attachment);
+done:
+	mutex_unlock(&domain->lifecycle_lock);
+	return status;
+}
+
+efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**out){
+	if(!domain||!plan||!out)return EFI_INVALID_PARAMETER;
+	*out=NULL;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_domain_attachment*attachment=efi_domain_attachment_find(domain,&retained_key);
+	efi_status status=EFI_NOT_READY;
+	if(!attachment)goto done;
+	efi_retained_binding*binding=container_of(attachment,efi_retained_binding,attachment);
+	if(binding->phase!=EFI_RETAINED_BINDING_PREPARED||binding->held)goto done;
+	mutex_lock_uninterruptible(&domain->lock);
+	for(list*l=list_first(domain->regions);l;l=list_next(l)){
+		container_val(region,l,efi_memory_region,node);
+		if(region->type!=efi_rs_code&&region->type!=efi_rs_data)continue;
+		uint32_t permissions=KEXEC_MEMORY_READ;
+		if(region->prot&VM_WRITE)permissions|=KEXEC_MEMORY_WRITE;
+		if(region->prot&VM_EXEC)permissions|=KEXEC_MEMORY_EXECUTE;
+		int error=kexec_plan_preserve(plan,region->memory,0,mm_pinned_size(region->memory),permissions);
+		if(error){
+			status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_INVALID_PARAMETER;
+			break;
+		}
+	}
+	if(status==EFI_NOT_READY){
+		int error=kexec_plan_preserve(plan,domain->memory,0,mm_pinned_size(domain->memory),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
+		status=error?EFI_INVALID_PARAMETER:EFI_SUCCESS;
+	}
+	mutex_unlock(&domain->lock);
+	if(status!=EFI_SUCCESS)goto done;
+	status=efi_domain_attachment_pin(domain,attachment);
+	if(status!=EFI_SUCCESS)goto done;
+	binding->held=true;
+	*out=binding;
+	status=EFI_SUCCESS;
+done:
+	mutex_unlock(&domain->lifecycle_lock);
+	return status;
+}
+
+void efi_execution_retained_release(efi_retained_binding*binding){
+	if(!binding)return;
+	efi_domain*domain=binding->domain;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	bool release=binding->held&&binding->phase!=EFI_RETAINED_BINDING_ACTIVE;
+	if(release){
+		binding->phase=EFI_RETAINED_BINDING_PREPARED;
+		binding->runtime->state->phase=EFI_RETAINED_PREPARED;
+		binding->held=false;
+	}
+	mutex_unlock(&domain->lifecycle_lock);
+	if(release)efi_domain_attachment_unpin(domain,&binding->attachment);
+}

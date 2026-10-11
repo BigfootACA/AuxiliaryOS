@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_EXECUTION_RETAINED_BINDING_H
+#define KERNEL_UEFI_EXECUTION_RETAINED_BINDING_H
+
+#include<kernel/firmware/efi-domain.h>
+#include<kernel/core/kexec.h>
+
+typedef struct efi_retained_binding efi_retained_binding;
+
+/* Preparation publishes resources before GetMemoryMap. Live service entries
+ * continue to use SVC until the irreversible handoff activation. */
+extern efi_status efi_execution_retained_prepare(efi_domain*domain);
+/* A successful hold pins the domain. Destroy a partially populated plan on
+ * failure; release the borrowed binding when a handoff is canceled. */
+extern efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**binding);
+/* Arm consumes only preallocated resources. Capture after competing writers
+ * have stopped; the EBS owner must compare this key with the caller's MapKey. */
+extern efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key);
+extern void efi_execution_retained_cancel(efi_retained_binding*binding);
+extern void efi_execution_retained_release(efi_retained_binding*binding);
+/* Allocation-free and lock-free. Only the committing machine handoff owner
+ * may activate, after all competing EFI writers have stopped. */
+extern bool efi_execution_retained_activate(efi_retained_binding*binding);
+
+#endif
