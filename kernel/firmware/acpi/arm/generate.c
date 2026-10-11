@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"generate-private.h"
+
+static int discover(acpi_arm_generation*generation){
+	acpi_description_builder*builder=generation->objects;
+	for(unsigned i=0;i<builder->count;i++){
+		if(!builder->entries[i]->assigned)return ENOENT;
+		const acpi_object_description*object=&builder->entries[i]->object;
+		switch(object->kind){
+			case ACPI_OBJECT_GIC:generation->gic=object;break;
+			case ACPI_OBJECT_TIMER:generation->timer=object;break;
+			case ACPI_OBJECT_FIRMWARE:generation->firmware=object;break;
+			case ACPI_OBJECT_CPU:generation->cpus++;break;
+			case ACPI_OBJECT_PCI_ROOT:generation->bridges++;break;
+			case ACPI_OBJECT_GIC_MSI:generation->msi_frames++;break;
+			case ACPI_OBJECT_UART:if(object->uart.console)generation->console=object;break;
+			default:break;
+		}
+	}
+	if(!generation->gic||!generation->timer||!generation->firmware||!generation->cpus)return ENODEV;
+	if(generation->gic->gic.version!=ACPI_GIC_V2&&generation->msi_frames)return EINVAL;
+	return 0;
+}
+
+acpi_snapshot*acpi_arm_generate(acpi_description_builder*builder){
+	if(!builder)EPRET(EINVAL);
+	acpi_snapshot*snapshot=NULL;
+	acpi_arm_generation generation={.objects=builder};
+	mutex_lock_uninterruptible(&builder->lock);
+	int error=builder->sealed?discover(&generation):EINVAL;
+	if(error)goto done;
+	if(!(generation.tables=acpi_set_create(NULL))){
+		error=ENOMEM;
+		goto done;
+	}
+	acpi_table_token dsdt;
+	if((error=acpi_arm_add_dsdt(&generation,&dsdt)))goto done;
+	if((error=acpi_arm_add_fixed(&generation,dsdt)))goto done;
+	if((error=acpi_arm_add_madt(&generation)))goto done;
+	if((error=acpi_arm_add_mcfg(&generation)))goto done;
+	snapshot=acpi_set_finish(generation.tables);
+	if(!snapshot)error=errno?:EINVAL;
+done:
+	acpi_set_destroy(generation.tables);
+	mutex_unlock(&builder->lock);
+	if(error)EPRET(error);
+	return snapshot;
+}

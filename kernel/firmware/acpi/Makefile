@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/firmware/acpi/aml/Makefile
+include $(TOPDIR)/kernel/firmware/acpi/arm/Makefile
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/source.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/snapshot.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/materialize.c.o
