@@ -4,18 +4,13 @@
 #include"memory-region.h"
 #include<kernel/mm/page.h>
 
-efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,size_t size,uint32_t prot,efi_memory_region**out){
-	if(!domain||!out||!size||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
+efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi_memory_type type,uint32_t prot,efi_memory_region**out){
+	if(!domain||!out||!memory||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
 	*out=NULL;
-	unsigned order=0;
-	while(order<MAX_ORDER&&size>((size_t)PAGE_SIZE<<order))order++;
-	if(order>=MAX_ORDER)return EFI_OUT_OF_RESOURCES;
+	if(memory==domain->memory)return EFI_INVALID_PARAMETER;
 	efi_memory_region*region=zalloc(sizeof(*region));
 	if(!region)return EFI_OUT_OF_RESOURCES;
-	if(!(region->memory=mm_pinned_alloc(order))){
-		free(region);
-		return EFI_OUT_OF_RESOURCES;
-	}
+	region->memory=mm_pinned_ref(memory);
 	region->type=type;
 	region->prot=prot;
 	mutex_lock_uninterruptible(&domain->lock);
@@ -36,6 +31,19 @@ efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,siz
 		mm_pinned_unref(region->memory);
 		free(region);
 	}
+	return status;
+}
+
+efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,size_t size,uint32_t prot,efi_memory_region**out){
+	if(!domain||!out||!size||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
+	*out=NULL;
+	unsigned order=0;
+	while(order<MAX_ORDER&&size>((size_t)PAGE_SIZE<<order))order++;
+	if(order>=MAX_ORDER)return EFI_OUT_OF_RESOURCES;
+	mm_pinned_region*memory=mm_pinned_alloc(order);
+	if(!memory)return EFI_OUT_OF_RESOURCES;
+	efi_status status=efi_domain_adopt_region(domain,memory,type,prot,out);
+	mm_pinned_unref(memory);
 	return status;
 }
 

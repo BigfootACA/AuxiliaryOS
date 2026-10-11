@@ -151,6 +151,8 @@ struct efi_domain{
 	mm_struct*mm;
 	mm_pinned_region*memory;
 	list*regions;
+	list*attachments;
+	size_t attachment_pins;
 	efi_page_record*records;
 	size_t pages;
 	size_t free_pages;

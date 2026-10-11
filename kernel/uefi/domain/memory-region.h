@@ -17,6 +17,8 @@ typedef struct efi_memory_region{
 
 /* Object-owned identity mappings outside the AllocatePool/AllocatePages arena. */
 extern efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,size_t size,uint32_t prot,efi_memory_region**region);
+/* Takes an additional reference, never consumes the caller's pinned backing. */
+extern efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi_memory_type type,uint32_t prot,efi_memory_region**region);
 extern efi_status efi_domain_release_region(efi_domain*domain,efi_memory_region*region);
 extern void efi_regions_clear(efi_domain*domain);
 

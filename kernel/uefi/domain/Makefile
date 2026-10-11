@@ -1,6 +1,7 @@
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/lifecycle.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-region.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/attachment.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-snapshot.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/inventory.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-map.c.o
