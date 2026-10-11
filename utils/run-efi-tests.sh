@@ -43,6 +43,7 @@ summary_pattern+='|physical inventory|EFI memory map) self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
 summary_pattern+='|EFI retained runtime self test done:'
+summary_pattern+='|ACPI snapshot self test done:'
 summary_pattern+='|EFI retained binding self test done:'
 summary_pattern+='|EFI callback self test done:'
 summary_pattern+='|EFI protocol open self test done:'
@@ -238,6 +239,7 @@ run_case(){
 	grep -aEq 'EFI domain self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'ACPI snapshot self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -332,7 +334,7 @@ run_case(){
 	grep -aE "$summary_pattern" "$log"
 }
 
-selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
+selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
 selectors+=',efi-retained'
@@ -393,7 +395,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	cp "$LOGDIR/efi-initramfs.cpio" "$esp/initramfs.cpio"
 	printf 'loglevel=%s driver_selftest=%s kernel_only_test\n' "$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
-	machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	machine=(-machine virt,virtualization=off,acpi=on -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device virtio-gpu-pci,xres=320,yres=240
@@ -423,7 +425,9 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		exit 1
 	fi
 	grep -aEq 'inherited SMBIOS[23] source' "$LOGDIR/uefi.log"
+	grep -aq 'inherited ACPI source' "$LOGDIR/uefi.log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'ACPI snapshot self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

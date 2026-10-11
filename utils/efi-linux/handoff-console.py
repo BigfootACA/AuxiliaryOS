@@ -14,6 +14,7 @@ import time
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
+    parser.add_argument("--mode", choices=("dt", "acpi"), default="dt")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -56,7 +57,8 @@ def run():
                         send(
                             f"efi run --runtime {identifier} /efi/Linux.efi "
                             "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
-                            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr acpi=off\n"
+                            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr "
+                            f"acpi={'force' if args.mode == 'acpi' else 'off'}\n"
                         )
                         state = "handoff"
                 if state == "handoff":
@@ -66,13 +68,23 @@ def run():
                         send("poweroff -f\n")
                         state = "failed"
                     elif b"EFI Linux shell ready" in output:
-                        send(
+                        checks = (
                             "echo EFI-HANDOFF-COMMAND-BEGIN; uname -m; "
                             "test -d /sys/firmware/efi && echo EFI-HANDOFF-EFI-PASS; "
                             "grep -q '^processor' /proc/cpuinfo && echo EFI-HANDOFF-PROC-PASS; "
                             "test \"$(grep -c '^processor' /proc/cpuinfo)\" -eq 4 && echo EFI-HANDOFF-SMP-PASS; "
-                            "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n"
                         )
+                        if args.mode == "acpi":
+                            checks += (
+                                "test -s /sys/firmware/acpi/tables/FACP && "
+                                "test -s /sys/firmware/acpi/tables/DSDT && "
+                                "test -s /sys/firmware/acpi/tables/APIC && "
+                                "test -s /sys/firmware/acpi/tables/GTDT && "
+                                "test -s /sys/firmware/acpi/tables/MCFG && echo EFI-HANDOFF-ACPI-PASS; "
+                                "test -d /sys/class/tty/ttyAMA0 && "
+                                "test -d /sys/bus/pci/devices/0000:00:01.0 && echo EFI-HANDOFF-ACPI-DEVICES-PASS; "
+                            )
+                        send(checks + "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n")
                         state = "linux"
                 if process.poll() is not None and not selector.get_map():
                     break
@@ -89,9 +101,17 @@ def run():
         ):
             if marker not in lines:
                 raise RuntimeError(f"missing actual new-system shell output: {marker.decode()}")
+        if args.mode == "acpi":
+            for marker in (b"EFI-HANDOFF-ACPI-PASS", b"EFI-HANDOFF-ACPI-DEVICES-PASS"):
+                if marker not in lines:
+                    raise RuntimeError(f"missing actual ACPI acceptance: {marker.decode()}")
+            inherited = re.search(rb"inherited ACPI source at 0x([0-9a-fA-F]+)", output)
+            new_root = re.search(rb"ACPI: RSDP 0x([0-9a-fA-F]+)", output)
+            if not inherited or not new_root or int(inherited[1], 16) == int(new_root[1], 16):
+                raise RuntimeError("Linux did not use the independently relocated AuxiliaryOS ACPI root")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
-        print("PASS: AuxiliaryOS EFI handoff entered and exercised an unmodified Linux shell")
+        print(f"PASS: AuxiliaryOS EFI {args.mode} handoff entered and exercised an unmodified Linux shell")
         return 0
     finally:
         selector.close()

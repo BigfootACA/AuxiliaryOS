@@ -10,6 +10,11 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+HANDOFF_MODE="${HANDOFF_MODE:-dt}"
+case "$HANDOFF_MODE" in
+	dt|acpi);;
+	*)echo 'HANDOFF_MODE must be dt or acpi' >&2;exit 2;;
+esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
 	[1-8]);;
@@ -35,10 +40,29 @@ chmod 755 "$LOGDIR/initramfs/efi/Linux.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
 machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp 4 -m 1024M
 	-display none -monitor none -no-reboot -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
+boot=(-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" -append 'loglevel=6')
+dtb="$LOGDIR/dtb.dtb"
+if [ "$HANDOFF_MODE" = acpi ];then
+	AAVMF_CODE="${AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}"
+	AAVMF_VARS="${AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}"
+	[ -s "$AAVMF_CODE" ]
+	[ -s "$AAVMF_VARS" ]
+	esp="$LOGDIR/esp"
+	mkdir -p "$esp/EFI/BOOT"
+	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
+	cp "$LOGDIR/initramfs.cpio" "$esp/initramfs.cpio"
+	printf 'loglevel=6\n' >"$esp/cmdline.txt"
+	cp "$AAVMF_VARS" "$LOGDIR/vars.fd"
+	machine+=(-machine acpi=on
+		-drive "if=pflash,format=raw,unit=0,file=$AAVMF_CODE,readonly=on"
+		-drive "if=pflash,format=raw,unit=1,file=$LOGDIR/vars.fd")
+	boot=(-drive "file=fat:rw:$esp,format=raw,media=disk")
+	dtb="$esp/dtb.dtb"
+fi
 if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then machine+=(-S);fi
-"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
-dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
-python3 "$TOPDIR/utils/efi-linux/handoff-console.py" --log "$LOGDIR/serial.log" -- \
-	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-	-append 'loglevel=6' -serial stdio -qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" \
+"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/dtb.log" 2>&1
+dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/dtc.log"
+if [ "$HANDOFF_MODE" = dt ];then boot+=(-dtb "$dtb");fi
+python3 "$TOPDIR/utils/efi-linux/handoff-console.py" --log "$LOGDIR/serial.log" --mode "$HANDOFF_MODE" -- \
+	"$QEMU" "${machine[@]}" "${boot[@]}" -serial stdio -qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" \
 	-gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off"
