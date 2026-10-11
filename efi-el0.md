@@ -436,7 +436,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 同名字体跨包扩展、规范 Unicode 断行、非间距叠加、有符号字形边缘、可见像素裁剪及 PlatformLang 默认语言，通过四组 KVM。
 - [x] FontEx/生成器标准 ABI、变量字形长度校验、真实字体包构造、跨回调目录快照及无像素分配的几何查询基础，通过四组 KVM。
 - [x] HII FontEx 五项方法、真实驻留 DXE 字形生成/绘制、字体包缓存/导出、透明合成及回调故障回收，通过四组 KVM。
-- [ ] 完整 Unicode 布局与样式语义、ConfigRouting/FormBrowser 和 DXE 依赖分派。
+- [x] HII ConfigRouting 六项方法、块转换/备用配置筛选、真实 ConfigAccess 驱动的提取/导出/应用及故障回收，通过四组 KVM。
+- [ ] 完整 Unicode 布局与样式语义、FormBrowser/IFR 存储解释和 DXE 依赖分派。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -708,6 +709,7 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    同名、同尺寸、同样式的后续字体包补充缺少字形，已存在字形保持先注册的定义，枚举不重复返回同一字体。断行实现 UEFI 列出的空格、连字符、零宽空格及成对长破折号规则；字体控制会覆盖冲突的 ANY/SYS 掩码。非间距字形透明叠加到前一字格，不增加步进。负边缘可在 BltX 前的有效区域绘制，列信息包含字形偏移和 BltX；整字/整行裁剪按实际覆盖像素判断，行宽/行高不越出整裁剪边界。空 Language 使用域内 PlatformLang，无变量时使用 en-US，并拒绝无终止符或过长的变量。FontEx、外部字形生成器、完整 Unicode 布局和样式精度仍需后续验收。
    FontEx/字形生成器已定义标准五项/两项方法 ABI，包含精确的可写 GlyphBuffer 参数类型。变量字形按总像素位数确定有界长度，保留生成器私有编码；生成的稀疏 Font 包可以由真实 HII 包解析层导入。可跨回调保存的字体目录复制源字节并保持原句柄/偏移身份，普通同步 Font 继续借用源数据。几何查询与绘制共用有符号缩放规则，支持变量字形但不分配像素，也不会用替换字形掩盖缺字。四组 KVM 中基础检查 32 项零失败。
    FontEx 五项方法已与其它 HII 协议原子发布。缺字按注册顺序调用驻留生成器，保留首个支持者并传播其真实错误；生成结果加入可导出/重导入的真实 Font 包，返回前同步派发 NEW_PACK 通知。已有变量格式通过 GenerateGlyphImage 绘制；深浅背景探测仅取得裁剪覆盖范围，实际颜色另外在真实目标背景上绘制，保留彩色、抗锯齿和黑色前景。文本按输入顺序处理普通/生成字形，使用原始可 patch GOP 回调读取背景及输出，行列信息仍由最终绘制完成后发布。私有格式的尺寸/样式变更交给生成器按新字体身份生成，避免放大预混合颜色时误用邻近像素背景。系统字体扩展同样遵守此规则。独立生成/绘制镜像 pin、协议身份检查、分配来源和调用状态保护覆盖卸载、自删除及故障回收；并发安装首个定义时返回 MEDIA_CHANGED。GetGlyphInfo 不调用像素生成，GetFontInfoEx 共用原有枚举。四组 KVM 中 FontEx 18 项零失败，覆盖真实驻留 DXE、透明位图/GOP、十二参数 ABI、字体包更新通知重入、导出重导入、变换、错误和两种回调故障后的完整 Runtime 回收。ConfigRouting/FormBrowser、完整 Unicode 布局与样式精度及完整 DXE 依赖分派仍待验收。
+   ConfigRouting 六项方法已与 HII 协议原子发布。配置字符串共同解析 GUID 原始字节、UTF16 NAME、完整二进制 PATH、块范围、普通名称及 ALTCFG；输入和合并输出均受配额限制。BlockToConfig 按标准数值格式输出，ConfigToBlock 保留未指定字节、支持奇数位数/前导零/重叠范围，语法错误前的合法更新保留，缓冲区不足或查询大小时不写数据；成功返回最高修改索引，短缓冲返回所需长度。GetAltConfig 按语义筛选并移除 ALTCFG，输出可 FreePool。提取和应用按精确设备路径分发各子配置，导出调用每个 ConfigAccess 的空请求；回调输入独立保留，原始 Progress 正确映回调用者字符串。协议和路径身份、可写路径内容、结果 Pool 来源和终止符检查覆盖自删除/动态路径变化/非法返回；镜像 pin 允许嵌套转换调用但阻止卸载，异常只终止所属 Runtime。四组 KVM 中 ConfigRouting 26 项零失败，覆盖真实双设备驻留 DXE、六项方法、备用筛选、错误位置、多请求/导出/部分应用、域隔离和两种回调故障完整回收。FormBrowser、IFR 存储解释/无需 ConfigAccess 的 EFI 变量后端、完整 DXE 依赖分派和后续阶段仍待实现。
    内部 dispatcher 等待 syscall 不再登记无关外部设备刷新，避免空闲 Runtime 销毁间歇返回 EBUSY；取消定时器后排空既有通知，再验证销毁，四组矩阵及额外八次四核回归通过。
    原生 PE 回归验证 QueryMode Pool 来源、四种 Blt、重叠复制、Delta/溢出/边界、公开 Mode 指针 patch；内核回归验证 PTE 物理恒等映射、跨 Runtime/只读缓冲区和拔出后的独立 RAM 寿命。
    AAVMF 的 PCI 停机前先排空并解绑 ConOut，避免禁用 bus mastering 后固件 VirtIO-GPU 日志输出永久等待。

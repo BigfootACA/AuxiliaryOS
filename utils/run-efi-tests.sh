@@ -68,6 +68,7 @@ summary_pattern+='|EFI HII font package self test done:'
 summary_pattern+='|EFI Font rendering self test done:'
 summary_pattern+='|EFI FontEx basis self test done:'
 summary_pattern+='|EFI FontEx self test done:'
+summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -103,6 +104,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-package-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-render-probe.efi" "$BUILD_DIR/utils/efi-fixtures/font-render-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-ex-probe.efi" "$BUILD_DIR/utils/efi-fixtures/font-ex-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-ex-image-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-probe.efi" "$BUILD_DIR/utils/efi-fixtures/config-routing-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -143,6 +146,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{image-ex-probe,image-ex-fault}.efi "$LOGDIR/
 cp "$BUILD_DIR/utils/efi-fixtures/font-package-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{font-render-probe,font-render-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{font-ex-probe,font-ex-fault,font-ex-image-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{config-routing-probe,config-routing-fault,config-routing-route-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -167,6 +171,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{image-ex-probe,image-ex-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/font-package-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{font-render-probe,font-render-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{font-ex-probe,font-ex-fault,font-ex-image-fault}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{config-routing-probe,config-routing-fault,config-routing-route-fault}.efi
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
@@ -271,6 +276,8 @@ run_case(){
 	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI FontEx self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI FontEx and generator probe passed' "$log"
+	grep -aEq 'EFI ConfigRouting self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI ConfigRouting and access probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -321,6 +328,7 @@ selectors+=',efi-hii-font-packages'
 selectors+=',efi-font-render'
 selectors+=',efi-font-ex-basis'
 selectors+=',efi-font-ex'
+selectors+=',efi-config-routing'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -437,6 +445,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI FontEx self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI FontEx and generator probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI ConfigRouting self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI ConfigRouting and access probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
