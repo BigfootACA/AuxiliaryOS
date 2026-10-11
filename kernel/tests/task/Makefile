@@ -1,5 +1,7 @@
 include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/efi-input-selftest/Makefile
+include $(TOPDIR)/kernel/tests/task/efi-firmware-selftest/Makefile
+target-kernel-tests-task += $(target-kernel-tests-task-efi-firmware)
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o

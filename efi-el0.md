@@ -439,7 +439,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] HII FontEx 五项方法、真实驻留 DXE 字形生成/绘制、字体包缓存/导出、透明合成及回调故障回收，通过四组 KVM。
 - [x] HII ConfigRouting 六项方法、块转换/备用配置筛选、真实 ConfigAccess 驱动的提取/导出/应用及故障回收，通过四组 KVM。
 - [x] IFR 作用域/表单集/三种变量存储元数据、无 ConfigAccess 时的 EFI 变量路由后端及原子局部更新，通过四组 KVM。
-- [ ] 完整 DXE 依赖分派及 FV/DEPEX 支持；HII 剩余补全见第五阶段。
+- [x] 有界 FV/FFS2/FFS3 头部和文件校验、独立快照及嵌套 section 提取；DEPEX 校验/布尔求值和 BEFORE/AFTER/SOR 元数据，通过四组 KVM。
+- [ ] FV2/DXE Services 标准入口、标准压缩/GUID 提取器和完整 DXE 依赖分派；HII 剩余补全见第五阶段。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -648,6 +649,11 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    已实现 Open/Close 引用记录及七种属性、信息/GUID 查询、原子多协议事务与 AAPCS64 可变参数、LocateDevicePath 最长前缀。
    LoadImage 快照和链式执行、应用/错误驱动回收、BS/RT 驱动驻留、可写 Unload 回调和 ExitData 池副本已通过原生回归。
    回调使用真实镜像引用和原子调用 pin，阻止卸载和物理句柄复用；生产者退出后新的 EFI 线程继续处理驻留事件。
+   独立 DXE 读取层持有完整 FV 快照，校验头部、块映射、扩展头、FFS 文件与校验和，按状态选择更新文件并拒绝重复有效 GUID。
+   section 支持 PI_NONE、disposable 和无需处理的 GUID 封装；提取接口限制嵌套/数量/展开容量，缺少必要解码器时返回真实错误。
+   DEPEX 独立保存和校验字节码及栈，布尔求值查询调用者提供的协议视图；BEFORE/AFTER 保留顺序约束，SOR 要求显式调度。
+   四组 KVM 中固件卷回归 125 项零失败；实际 GenSec/GenFfs/GenFv 输出可提取并执行 ARM64 EFI 应用，退出后资源完整回收。
+   FV2、ProcessFirmwareVolume、实际依赖分派和标准/GUID 解码器仍待实现；读取/表达式层通过不代表完整 PI DXE 环境已经可用。
    DriverBinding 的基础连接/解绑、协议打开关系投影、调用者优先/版本排序、递归子设备及 EXCLUSIVE 断开后重试已接通。
    通用 guest upcall 以 typed ops 恢复/回收宿主续执行状态，每次调用使用独立栈；镜像层不依赖控制器操作结构。
    已接通 Platform/Family/Bus Override 的 guest 方法、五级优先排序和新 Binding 出现时的重排；支持原接口验证、Stop/commit/reconnect 和拒绝恢复。
