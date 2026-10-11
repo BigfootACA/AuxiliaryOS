@@ -1,6 +1,6 @@
 # EFI EL0/EL1 与 kexec 实现计划
 
-更新日期：2026-10-09。
+更新日期：2026-10-11。
 
 状态：原生 EL0 EFI、HelloWorld、FDT/SMBIOS、全机 GetMemoryMap、管理接口、易失变量和基础事件已通过 KVM。
 继续补齐控制台输入、设备协议、通知回调、DXE、virt、kexec/EBS 和 ACPI；下列阶段验收仍按实际能力分别记录。
@@ -37,6 +37,7 @@
 - 尽可能实现 UEFI 标准协议，按协议族建立覆盖矩阵和验收，不将支持范围固定为四个启动器的最小需求。
 - 默认物理内存分类：内核可执行为 BootServicesCode、内核不可执行为 BootServicesData、用户可执行为 LoaderCode、用户不可执行为 LoaderData。
 - FreePool/FreePages 必须校验对应 AllocatePool/AllocatePages 的分配来源，不能释放仅因出现在内存图或地址空间中的内存。
+- HII 的剩余补全安排在第五阶段查缺补漏；保留已验证的基础协议，优先推进前四阶段的应用、DXE、virt、kexec/EBS、ACPI 和系统启动验收。
 
 建议配置为两个独立维度：`execution=el0|el1` 与 `handoff=kexec|vm`。
 显式选择不支持的执行级别必须返回错误，不能悄悄切换。交接后端在创建 Runtime 时确定，EBS 后不可切换。
@@ -393,7 +394,7 @@ VM 后端保留宿主，使用所选 nVHE/VHE/Gunyah 引擎将续执行状态交
 只发布客户机拥有的资源并生成对应 DTB/ACPI；客户 EL1 的权限由引擎隔离。
 EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编号应用已持有的物理地址。
 
-## 6. 四阶段验收
+## 6. 五阶段验收
 
 ### 第一阶段：Hello World
 
@@ -438,7 +439,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] HII FontEx 五项方法、真实驻留 DXE 字形生成/绘制、字体包缓存/导出、透明合成及回调故障回收，通过四组 KVM。
 - [x] HII ConfigRouting 六项方法、块转换/备用配置筛选、真实 ConfigAccess 驱动的提取/导出/应用及故障回收，通过四组 KVM。
 - [x] IFR 作用域/表单集/三种变量存储元数据、无 ConfigAccess 时的 EFI 变量路由后端及原子局部更新，通过四组 KVM。
-- [ ] 完整 Unicode 布局与样式语义、FormBrowser/IFR 存储解释和 DXE 依赖分派。
+- [ ] 完整 DXE 依赖分派及 FV/DEPEX 支持；HII 剩余补全见第五阶段。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
 - [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
@@ -469,6 +470,20 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [ ] 测试提供者顺序无关、跨表 token 解析、多串口 Console 选择、重复节点、设备移除并发、事务失败及宿主/客户机资源隔离。
 - [ ] 先验证 Linux ACPI 启动，再固定 Windows ARM64 WinPE 镜像、存储驱动及 QEMU 设备配置。
 - [ ] 整机/VM 后端分别进入 WinPE 命令行，识别启动盘和基本输入输出；实机另行验收。
+
+### 第五阶段：查缺补漏与完整 HII
+
+此阶段补齐前四阶段验收之外的协议和标准语义，不以完整 HII 作为推进 kexec/EBS、ACPI 或系统启动的前置条件。
+已通过回归的 HII Database/String/Image/ImageEx/Font/FontEx/ConfigRouting 和 IFR 存储路由继续保留并纳入回归。
+FormBrowser/IFR 问题与表达式模型的未验证草稿已单独保留，不纳入已完成能力或生产构建；恢复时先核对代码和规范。
+
+- [ ] FormBrowser2 的真实交互式 SendForm、BrowserCallback、表单导航及各类问题编辑，覆盖提交、取消和默认值操作。
+- [ ] 完整 IFR 问题/选项/表达式/条件/默认值及存储语义，验证未提交状态、非法输入、资源限额和错误恢复。
+- [ ] 浏览器 ConfigAccess 的 FORM_OPEN/RETRIEVE/CHANGING/CHANGED/SUBMITTED/FORM_CLOSE 回调流程，覆盖嵌套调用、并发及镜像生命周期。
+- [ ] HII Popup 和配置关键字协议，以及对应正常、错误和 Runtime 隔离回归。
+- [ ] 将 HII 键盘布局用于实际输入转换，覆盖布局切换、修饰键、非 US 布局和组合键语义。
+- [ ] 完整 Unicode 布局、字体样式及 UnicodeCollation/2 语义，补齐真实 DXE/App 兼容性测试。
+- [ ] 逐项复核其他已发布 UEFI/PI 协议和前四阶段边界，补齐可实现的遗漏并保持原有验收回归。
 
 ## 7. 验证与交付规则
 
