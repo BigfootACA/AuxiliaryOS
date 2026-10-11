@@ -17,6 +17,7 @@
 #include<stddef.h>
 #include<libfdt.h>
 #include<list.h>
+#include<kernel/task/handoff.h>
 #include<kernel/fdt.h>
 #include<kernel/of.h>
 #include<kernel/log.h>
@@ -245,8 +246,8 @@ static int ns16550_rx_event_wait(device*dev,bool nonblock){
 		}
 		if(!serial_ring_empty(&port->rx))break;
 		if(nonblock){r=EAGAIN;break;}
-		if((r=wait_queue_wait_guarded_irqsave(
-			&port->rx_event,&port->rx_lock,&flags
+		if((r=sched_handoff_wait(
+			&port->rx_event,&port->rx_lock,&flags,0
 		))!=0)break;
 	}
 	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)r=ENODEV;

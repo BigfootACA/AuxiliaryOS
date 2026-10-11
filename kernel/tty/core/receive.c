@@ -5,6 +5,7 @@
 #include<string.h>
 #include<kernel/core/kernel.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/handoff.h>
 #include<kernel/tty/serial.h>
 
 void tty_port_init(tty_port*port,device*backend){
@@ -158,12 +159,13 @@ static int tty_receiver(void*arg){
 		int r;
 		spinlock_lock(&port->lock);
 		while(has_bit(port->termios.c_lflag,ICANON)&&port->input_ready&&!port->subscriber_count&&!port->disconnected)
-			if((r=wait_queue_wait_guarded(&port->receiver_wait,&port->lock)))break;
+			if((r=sched_handoff_wait(&port->receiver_wait,&port->lock,NULL,0)))break;
 		if(port->disconnected){
 			spinlock_unlock(&port->lock);
 			break;
 		}
 		spinlock_unlock(&port->lock);
+		sched_handoff_checkpoint();
 		if(tty_backend_enter(port,&backend))break;
 		r=serial_call_getc(backend,true,&ch);
 		tty_backend_exit(port);

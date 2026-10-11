@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"display-private.h"
+#include<kernel/task/handoff.h>
 
 #define EFI_DISPLAY_REFRESH_MS 16U
 
@@ -34,7 +35,7 @@ static int display_worker(void*data){
 		}
 		mutex_unlock(&state->devices_lock);
 		flags=spinlock_lock_irqsave(&state->worker_lock);
-		if(!state->stop)(void)wait_queue_wait_guarded_irqsave_timeout(
+		if(!state->stop)(void)sched_handoff_wait(
 			&state->worker_wait,&state->worker_lock,&flags,EFI_DISPLAY_REFRESH_MS
 		);
 		spinlock_unlock_irqrestore(&state->worker_lock,flags);

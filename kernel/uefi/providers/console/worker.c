@@ -2,6 +2,7 @@
 
 #include"console-private.h"
 #include"../discovery.h"
+#include<kernel/task/handoff.h>
 
 void efi_console_rx_wake(void*context){
 	efi_console_state*state=context;
@@ -21,8 +22,7 @@ static int console_worker(void*context){
 		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 		while(!state->worker_stopping&&!state->worker_pending&&efi_event_live(domain)){
 			int r;
-			if(delay)r=wait_queue_wait_guarded_irqsave_timeout(&state->worker_wait,&state->worker_lock,&flags,delay);
-			else r=wait_queue_wait_guarded_irqsave(&state->worker_wait,&state->worker_lock,&flags);
+			r=sched_handoff_wait(&state->worker_wait,&state->worker_lock,&flags,delay);
 			if(r==ETIMEDOUT)break;
 			if(r){
 				spinlock_unlock_irqrestore(&state->worker_lock,flags);

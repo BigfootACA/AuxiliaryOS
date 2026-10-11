@@ -2,6 +2,7 @@
 
 #include"input-private.h"
 #include"../discovery.h"
+#include<kernel/task/handoff.h>
 
 void efi_input_wake(void*context){
 	efi_input_state*state=context;
@@ -19,7 +20,7 @@ static int input_worker(void*context){
 	for(;;){
 		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 		while(!state->worker_stopping&&!state->worker_pending&&efi_event_live(domain)){
-			int r=wait_queue_wait_guarded_irqsave(&state->worker_wait,&state->worker_lock,&flags);
+			int r=sched_handoff_wait(&state->worker_wait,&state->worker_lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&state->worker_lock,flags);
 				task_yield();
