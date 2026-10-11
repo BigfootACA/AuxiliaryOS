@@ -61,6 +61,7 @@ extern bool kexec_ranges_overlap(uint64_t a,size_t a_size,uint64_t b,size_t b_si
 extern bool kexec_plan_covered(const kexec_plan*plan,uint64_t start,size_t size,uint32_t permissions);
 extern int kexec_target_validate(const kexec_plan*plan);
 extern int kexec_moves_build(kexec_plan*plan);
+extern mm_pinned_region*kexec_alloc_outside_targets(const kexec_plan*plan,unsigned order);
 extern void kexec_plan_discard_resources(kexec_plan*plan);
 extern int kexec_plan_claim(kexec_plan*plan);
 extern void kexec_plan_unclaim(kexec_plan*plan);

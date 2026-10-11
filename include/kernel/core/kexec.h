@@ -102,6 +102,8 @@ extern const kexec_target*kexec_plan_target(const kexec_plan*plan);
  * serialize access with cancel/destroy. No host pointer is a physical address;
  * a backend copies this list to retained physical memory before quiesce. */
 extern const kexec_move*kexec_plan_moves(const kexec_plan*plan,size_t*count);
+/* Backend prepare only: owned pinned backing outside every destination. */
+extern struct mm_pinned_region*kexec_plan_control_alloc(kexec_plan*plan,unsigned order);
 extern int kexec_arm64_image_target(const void*header,size_t file_size,uint64_t address,uint64_t dtb,kexec_target*target,size_t*size);
 
 #endif
