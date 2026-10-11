@@ -19,6 +19,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
@@ -529,7 +530,7 @@ static int window_input_worker(void*arg){
 		flags=spinlock_lock_irqsave(&window_input_lock);
 		if(!window_input_frame_count){
 			window_input_draining=false;
-			(void)wait_queue_wait_guarded_irqsave(&window_input_wait,&window_input_lock,&flags);
+			(void)sched_handoff_wait(&window_input_wait,&window_input_lock,&flags,0);
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			continue;
 		}

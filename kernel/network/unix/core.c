@@ -25,6 +25,7 @@
 #include<kernel/core/atomic.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/signal.h>
@@ -428,8 +429,8 @@ static int unix_rights_gc_worker(void*arg){
 	for(;;){
 		spinlock_lock(&unix_global_lock);
 		while(!unix_rights_gc_pending){
-			if(wait_queue_wait_guarded(
-				&unix_rights_gc_wait,&unix_global_lock
+			if(sched_handoff_wait(
+				&unix_rights_gc_wait,&unix_global_lock,NULL,0
 			)!=0){
 				spinlock_unlock(&unix_global_lock);
 				task_yield();

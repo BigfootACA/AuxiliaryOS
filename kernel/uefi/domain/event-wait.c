@@ -2,6 +2,7 @@
 
 #include"event-private.h"
 #include"../execution/image-private.h"
+#include<kernel/task/handoff.h>
 
 #define EFI_EVENT_UNITS_PER_MILLISECOND UINT64_C(10000)
 
@@ -46,8 +47,7 @@ efi_status efi_event_dispatch_wait(efi_domain*domain,uintn_t owner){
 		if(domain->callback_owner==owner&&!domain->callback_active)domain->callback_owner=0;
 		uint64_t delay=have_time&&!domain->foreground?wait_delay_locked(domain,now):0;
 		int r;
-		if(delay)r=wait_queue_wait_guarded_timeout(&domain->event_wait,&domain->event_lock,delay);
-		else r=wait_queue_wait_guarded(&domain->event_wait,&domain->event_lock);
+		r=sched_handoff_wait(&domain->event_wait,&domain->event_lock,NULL,delay);
 		spinlock_unlock(&domain->event_lock);
 		if(r==EINTR)return EFI_ABORTED;
 		if(r&&r!=ETIMEDOUT)return EFI_DEVICE_ERROR;

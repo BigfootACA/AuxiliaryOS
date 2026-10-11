@@ -11,6 +11,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 #include<kernel/interaction/input/input.h>
 
 static spinlock input_power_lock=spinlock_initiator;
@@ -25,7 +26,7 @@ static int input_power_worker(void*data){
 	for(;;){
 		flags=spinlock_lock_irqsave(&input_power_lock);
 		while(!input_power_pending)
-			(void)wait_queue_wait_guarded_irqsave(&input_power_wait,&input_power_lock,&flags);
+			(void)sched_handoff_wait(&input_power_wait,&input_power_lock,&flags,0);
 		input_power_pending=false;
 		spinlock_unlock_irqrestore(&input_power_lock,flags);
 		(void)kern_reboot(REBOOT_POWER_OFF);

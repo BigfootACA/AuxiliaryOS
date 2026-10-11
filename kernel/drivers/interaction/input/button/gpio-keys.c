@@ -23,6 +23,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/interaction/input/input.h>
@@ -115,8 +116,8 @@ static int gpio_keys_wait(struct gpio_keys_data*d,unsigned delay){
 	flags=spinlock_lock_irqsave(&d->wake_lock);
 	while(!d->stopping&&!d->wake_pending){
 		if(delay==UINT_MAX)
-			r=wait_queue_wait_guarded_irqsave(&d->wake_wait,&d->wake_lock,&flags);
-		else r=wait_queue_wait_guarded_irqsave_timeout(&d->wake_wait,&d->wake_lock,&flags,delay?:1U);
+			r=sched_handoff_wait(&d->wake_wait,&d->wake_lock,&flags,0);
+		else r=sched_handoff_wait(&d->wake_wait,&d->wake_lock,&flags,delay?:1U);
 		if(r==ETIMEDOUT)break;
 		if(r==EINTR){
 			r=0;

@@ -22,6 +22,7 @@
 #include<kernel/core/atomic.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
+#include<kernel/task/handoff.h>
 #include<kernel/core/sections.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/vsock.h>
@@ -935,8 +936,8 @@ static int vsock_timer_worker(void*arg){
 		now=timer_read_milliseconds();
 		spinlock_lock(&vsock_transport_lock);
 		delay=vsock_timer_delay_locked(now);
-		(void)wait_queue_wait_guarded_timeout(
-			&vsock_timer_wait,&vsock_transport_lock,delay
+		(void)sched_handoff_wait(
+			&vsock_timer_wait,&vsock_transport_lock,NULL,delay
 		);
 		spinlock_unlock(&vsock_transport_lock);
 	}

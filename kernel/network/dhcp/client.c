@@ -23,6 +23,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include "dhcp.h"
 
@@ -564,7 +565,7 @@ static int dhcp_worker(void*arg){
 	for(;;){
 		dhcp_scan();
 		while(dhcp_next_action(timer_read_milliseconds(),&action))dhcp_execute_action(&action);
-		(void)wait_queue_wait_timeout(&dhcp_wait,DHCP_SCAN_MS);
+		(void)sched_handoff_wait(&dhcp_wait,NULL,NULL,DHCP_SCAN_MS);
 	}
 	return 0;
 }

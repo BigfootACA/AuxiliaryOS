@@ -23,6 +23,7 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/handoff.h>
 #include "ipv6-private.h"
 
 int ipv6_ndp_retry_worker(void*arg){
@@ -36,7 +37,7 @@ int ipv6_ndp_retry_worker(void*arg){
 	size_t count;
 	(void)arg;
 	for(;;){
-		(void)wait_queue_wait_timeout(&ipv6_pending_wait,IPV6_MAINTENANCE_MS);
+		(void)sched_handoff_wait(&ipv6_pending_wait,NULL,NULL,IPV6_MAINTENANCE_MS);
 		ipv6_config_maintenance();
 		now=ipv6_now_ms();
 		count=0;

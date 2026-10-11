@@ -26,6 +26,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include "arp.h"
 
 #define ARP_REQUEST_RETRIES 3U
@@ -273,7 +274,7 @@ static int arp_retry_worker(void*arg){
 	size_t count;
 	(void)arg;
 	for(;;){
-		(void)wait_queue_wait_timeout(&arp_pending_wait,ARP_REQUEST_WAIT_MS);
+		(void)sched_handoff_wait(&arp_pending_wait,NULL,NULL,ARP_REQUEST_WAIT_MS);
 		count=0;
 		spinlock_lock(&arp_pending_lock);
 		for(arp_resolution**at=&arp_resolutions;*at;){

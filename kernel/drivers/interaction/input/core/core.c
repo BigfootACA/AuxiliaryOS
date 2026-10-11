@@ -22,6 +22,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/handoff.h>
 #include<kernel/interaction/input/input.h>
 #include"stream/input-stream-private.h"
 
@@ -173,10 +174,10 @@ static int input_repeat_worker(void*arg){
 			continue;
 		}
 		if(next_deadline==UINT64_MAX)
-			(void)wait_queue_wait_guarded_irqsave(&input_repeat_wait,&input_lock,&flags);
+			(void)sched_handoff_wait(&input_repeat_wait,&input_lock,&flags,0);
 		else{
 			delay=next_deadline>now?next_deadline-now:1;
-			(void)wait_queue_wait_guarded_irqsave_timeout(&input_repeat_wait,&input_lock,&flags,delay);
+			(void)sched_handoff_wait(&input_repeat_wait,&input_lock,&flags,delay);
 		}
 		spinlock_unlock_irqrestore(&input_lock,flags);
 	}

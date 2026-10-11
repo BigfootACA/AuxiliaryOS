@@ -4,6 +4,7 @@
 #include"discovery.h"
 #include"provider-private.h"
 #include<kernel/core/log.h>
+#include<kernel/task/handoff.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/storage/block-registry.h>
 
@@ -94,7 +95,7 @@ static int discovery_worker(void*data){
 		uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
 		while(!domain->discovery_stopping&&!domain->discovery_pending&&
 			__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE){
-			if(wait_queue_wait_guarded_irqsave(&domain->discovery_wait,&domain->discovery_lock,&flags)){
+			if(sched_handoff_wait(&domain->discovery_wait,&domain->discovery_lock,&flags,0)){
 				spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
 				task_yield();
 				flags=spinlock_lock_irqsave(&domain->discovery_lock);
@@ -105,7 +106,7 @@ static int discovery_worker(void*data){
 			break;
 		}
 		if(domain->discovery_retry_ms){
-			int r=wait_queue_wait_guarded_irqsave_timeout(
+			int r=sched_handoff_wait(
 				&domain->discovery_wait,&domain->discovery_lock,&flags,domain->discovery_retry_ms
 			);
 			domain->discovery_retry_ms=0;

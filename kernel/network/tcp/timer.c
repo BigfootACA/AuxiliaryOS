@@ -1,4 +1,5 @@
 #include "tcp-private.h"
+#include<kernel/task/handoff.h>
 
 int tcp_getsockopt(
 	socket*sock,int level,int option,socket_buffer*value,socklen_t*length
@@ -537,8 +538,9 @@ int tcp_timer_worker(void*arg){
 			tcp_endpoint_put(items[i]);
 		}
 		now=timer_read_milliseconds();
-		(void)wait_queue_wait_timeout(
+		(void)sched_handoff_wait(
 			&tcp_timer_wait,
+			NULL,NULL,
 			tcp_timer_wait_delay_ms(now,next_deadline,count)
 		);
 	}
