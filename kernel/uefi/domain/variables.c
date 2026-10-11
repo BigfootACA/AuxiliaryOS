@@ -162,6 +162,49 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 	return EFI_SUCCESS;
 }
 
+efi_status efi_variable_update(
+	efi_domain*domain,const char16*name,const efi_guid*guid,uint32_t attributes,uintn_t size,efi_variable_update_fn update,void*context
+){
+	if(!domain||!guid||!update||!size||size>EFI_VARIABLE_DATA_MAX||name_bytes(name)<=sizeof(char16))return EFI_INVALID_PARAMETER;
+	efi_status status=attribute_status(attributes,false);
+	if(status!=EFI_SUCCESS)return status;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	void*copy=NULL;
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	efi_domain_variable*variable=find_locked(domain,name,guid);
+	if(!variable){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	if(variable->item.len!=size){
+		status=EFI_BAD_BUFFER_SIZE;
+		goto done;
+	}
+	if(variable->item.attrs!=attributes){
+		status=EFI_ACCESS_DENIED;
+		goto done;
+	}
+	copy=malloc(size);
+	if(!copy){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	memcpy(copy,variable->item.data,size);
+	status=update(copy,size,context);
+	if(status==EFI_SUCCESS){
+		free(variable->item.data);
+		variable->item.data=copy;
+		copy=NULL;
+	}
+done:
+	free(copy);
+	mutex_unlock(&domain->variable_lock);
+	return status;
+}
+
 efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid*guid){
 	list*l;
 	efi_domain_variable*variable=NULL;
