@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"retained-private.h"
+#include"../execution/service-time.h"
+#include<kernel/firmware/efi-variable.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+extern const uint8_t efi_retained_blob_start[],efi_retained_blob_end[];
+
+static const efi_retained_image_header*image_header(void){
+	const efi_retained_image_header*header=(const void*)efi_retained_blob_start;
+	size_t bytes=efi_retained_blob_end-efi_retained_blob_start;
+	if(
+		bytes<sizeof(*header)||header->signature!=EFI_RETAINED_IMAGE_SIGNATURE||header->bytes!=bytes||
+		header->methods!=EFI_RETAINED_METHOD_COUNT||bytes>65536||header->wrappers>bytes||
+		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>bytes-header->wrappers
+	)return NULL;
+	return header;
+}
+
+efi_retained_runtime*efi_retained_create(void){
+	const efi_retained_image_header*header=image_header();
+	if(!header)EPRET(ENOEXEC);
+	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
+	if(!runtime)return NULL;
+	runtime->code=mm_pinned_alloc(4);
+	unsigned order=0;
+	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
+	if(order<MAX_ORDER)runtime->data=mm_pinned_alloc(order);
+	if(!runtime->code||!runtime->data)goto fail;
+	runtime->state=mm_pinned_data(runtime->data);
+	runtime->state->code=mm_pinned_phys(runtime->code);
+	runtime->state->code_bytes=mm_pinned_size(runtime->code);
+	runtime->state->wrappers=runtime->state->code+header->wrappers;
+	runtime->state->stub_stride=16;
+	runtime->state->stub_runtime_offset=8;
+	memcpy(mm_pinned_data(runtime->code),efi_retained_blob_start,header->bytes);
+	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uint8_t*wrapper=mm_pinned_data(runtime->code)+header->wrappers+i*EFI_RETAINED_WRAPPER_SIZE;
+		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
+		uint64_t*entry=(void*)(wrapper+EFI_RETAINED_ENTRY_OFFSET);
+		if(*entry>=header->bytes)goto fail;
+		if(!i)runtime->dispatcher=*entry;
+		else if(runtime->dispatcher!=*entry)goto fail;
+		*context=mm_pinned_phys(runtime->data);
+		*entry+=mm_pinned_phys(runtime->code);
+	}
+	cache_wb_data(mm_pinned_data(runtime->code),mm_pinned_size(runtime->code));
+	memory_map_flags flags={.num=MEM_FLAG_RWX};
+	runtime->code_alias=vmap_phys(mm_pinned_phys(runtime->code),mm_pinned_size(runtime->code),MEM_KERNEL,flags);
+	if(!runtime->code_alias)goto fail;
+	cache_inv_ins(runtime->code_alias,mm_pinned_size(runtime->code));
+	return runtime;
+fail:
+	efi_retained_destroy(runtime);
+	EPRET(ENOMEM);
+}
+
+void efi_retained_destroy(efi_retained_runtime*runtime){
+	if(!runtime)return;
+	if(runtime->code_alias)vfree(runtime->code_alias);
+	mm_pinned_unref(runtime->data);
+	mm_pinned_unref(runtime->code);
+	free(runtime);
+}
+
+static efi_status snapshot_variable(const efi_variable_item*item,void*context){
+	efi_retained_state*state=context;
+	size_t name=0;
+	while(name<EFI_RETAINED_NAME_CHARACTERS&&item->name[name])name++;
+	if(name==EFI_RETAINED_NAME_CHARACTERS||item->len>EFI_RETAINED_VARIABLE_MAX)return EFI_DEVICE_ERROR;
+	size_t name_size=(name+1)*sizeof(char16);
+	size_t bytes=round_up(sizeof(efi_retained_variable)+name_size+item->len,sizeof(uint64_t));
+	if(state->variable_bytes>sizeof(state->variables)||bytes>sizeof(state->variables)-state->variable_bytes)return EFI_OUT_OF_RESOURCES;
+	efi_retained_variable*record=(void*)(state->variables+state->variable_bytes);
+	*record=(efi_retained_variable){
+		.guid=item->guid,
+		.attributes=item->attrs,
+		.name_bytes=name_size,
+		.data_bytes=item->len,
+		.record_bytes=bytes,
+	};
+	memcpy(record+1,item->name,name_size);
+	memcpy((uint8_t*)(record+1)+name_size,item->data,item->len);
+	state->variable_bytes+=bytes;
+	return EFI_SUCCESS;
+}
+
+efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain){
+	if(!runtime||!domain||runtime->state->phase!=EFI_RETAINED_PREPARED)return EFI_INVALID_PARAMETER;
+	efi_retained_state*state=runtime->state;
+	state->variable_bytes=0;
+	efi_status status=efi_variable_snapshot_runtime(domain,snapshot_variable,state,&state->variable_storage_used);
+	if(status!=EFI_SUCCESS){
+		state->variable_bytes=0;
+		return status;
+	}
+	efi_service_time_snapshot(&state->clock);
+	return EFI_SUCCESS;
+}
+
+uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method){
+	if(!runtime||method>=EFI_RETAINED_METHOD_COUNT)return 0;
+	return runtime->state->wrappers+method*EFI_RETAINED_WRAPPER_SIZE;
+}
+
+efi_status efi_retained_invoke(
+	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
+){
+	if(!runtime||!runtime->code_alias)return EFI_INVALID_PARAMETER;
+	typeof(efi_retained_dispatch)*entry=runtime->code_alias+runtime->dispatcher;
+	return entry(a0,a1,a2,a3,a4,0,method,runtime->state);
+}

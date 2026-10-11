@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_RETAINED_PRIVATE_H
+#define KERNEL_UEFI_RETAINED_PRIVATE_H
+
+#include"image/retained-state.h"
+#include<kernel/mm/pinned.h>
+#include<kernel/firmware/efi-domain.h>
+
+typedef struct efi_retained_runtime{
+	mm_pinned_region*code;
+	mm_pinned_region*data;
+	void*code_alias;
+	efi_retained_state*state;
+	uint64_t dispatcher;
+}efi_retained_runtime;
+
+/* Code/data are distinct allocations; the final EBS adapter will publish their
+ * runtime types and retain both resources in the machine handoff plan. */
+extern efi_retained_runtime*efi_retained_create(void);
+extern void efi_retained_destroy(efi_retained_runtime*runtime);
+extern efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain);
+extern uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method);
+extern efi_status efi_retained_invoke(
+	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
+);
+
+#endif
