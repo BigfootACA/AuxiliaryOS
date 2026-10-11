@@ -14,22 +14,94 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<stddef.h>
+#include<stdlib.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<hashmap.h>
+#include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/power/power_domain.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 #include<kernel/tty/tty-stream.h>
 #include<platform.h>
 
-static void scan_driver(device*parent,fdt*fdt,int off){
+typedef struct driver_match_index{
+	list node;
+	const char*compatible;
+	const driver*driver;
+	of_match*match;
+	size_t order;
+}driver_match_index;
+
+static hashmap driver_matches=hashmap_initiator;
+static bool driver_matches_tried=false;
+
+static void driver_match_index_clear(void){
+	list*l,*next;
+	if(driver_matches.buckets)for(size_t i=0;i<driver_matches.nbuckets;i++){
+		l=driver_matches.buckets[i];
+		while(l){
+			next=list_next(l);
+			free(container_of(l,driver_match_index,node));
+			l=next;
+		}
+	}
+	hashmap_free(&driver_matches);
+}
+
+static bool driver_match_index_build(void){
+	driver_match_index*entry;
+	size_t count=0,order=0;
+	driver*drv;
+	of_match*match;
+	if(driver_matches_tried)return driver_matches.buckets!=NULL;
+	driver_matches_tried=true;
+	FOREACH_INITDATA(INITDATA_DRIVER,item){
+		if(!(drv=item.data->value)||!drv->of)continue;
+		for(match=drv->of;match->compatible;match++)count++;
+	}
+	if(!count||hashmap_init(&driver_matches,count*2U)!=0)return false;
+	FOREACH_INITDATA(INITDATA_DRIVER,item){
+		if(!(drv=item.data->value)||!drv->of)continue;
+		for(match=drv->of;match->compatible;match++,order++){
+			if(!(entry=zalloc(sizeof(*entry)))){
+				driver_match_index_clear();
+				return false;
+			}
+			entry->compatible=match->compatible;
+			entry->driver=drv;
+			entry->match=match;
+			entry->order=order;
+			hashmap_add(&driver_matches,&entry->node,hash_string(entry->compatible));
+		}
+	}
+	return true;
+}
+
+static const driver*driver_find_by_compatible_linear(const char*comp,int len,of_match**result){
+	size_t i;
+	of_match*match;
+	driver*drv;
+	FOREACH_INITDATA(INITDATA_DRIVER,item){
+		if(!(drv=item.data->value)||!drv->of)continue;
+		for(i=0;(match=&drv->of[i])->compatible;i++){
+			if(strlen(match->compatible)!=(size_t)len)continue;
+			if(strncmp(match->compatible,comp,(size_t)len)!=0)continue;
+			if(result)*result=match;
+			return drv;
+		}
+	}
+	return NULL;
+}
+
+static void scan_driver(device*parent,fdt*fdt,int off,int parent_node){
 	int r;
 	of_node node;
 	device*dev=NULL;
@@ -42,21 +114,21 @@ static void scan_driver(device*parent,fdt*fdt,int off){
 		if(unlikely(!(dev=device_create_by_driver(drv))))
 			EDONE(log_warn("create device failed: %s",strerr));
 		node.fdt=fdt,node.node=off,node.match=match;
-		if(unlikely(device_fill_of_node(dev,&node)!=0))
+		if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
 			EDONE(log_warn("fill of node failed: %s",strerr));
 		if(unlikely(device_register(parent,dev)!=0))
 			EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
 		parent=dev;
 	}
 	if((r=fdt_first_subnode(*fdt,off))>=0)do{
-		scan_driver(parent,fdt,r);
+		scan_driver(parent,fdt,r,off);
 	}while((r=fdt_next_subnode(*fdt,r))>=0);
 	done:;
 }
 
 void driver_scan_all(void){
 	int root=fdt_path_offset(fdt_address,"/");
-	scan_driver(drv_system,&fdt_address,root);
+	scan_driver(drv_system,&fdt_address,root,-1);
 }
 
 const driver*driver_find_by_id(const char*id){
@@ -71,20 +143,19 @@ const driver*driver_find_by_id(const char*id){
 }
 
 const driver*driver_find_by_compatible(const char*comp,int len,of_match**match){
-	size_t i;
-	of_match*m;
-	driver*driver;
+	driver_match_index*best=NULL;
+	list*l;
 	if(unlikely(!comp||len<=0))return NULL;
-	FOREACH_INITDATA(INITDATA_DRIVER,l){
-		if(unlikely(!(driver=l.data->value)||!driver->of))continue;
-		for(i=0;(m=&driver->of[i])->compatible;i++){
-			if(strlen(m->compatible)!=(size_t)len)continue;
-			if(strncmp(m->compatible,comp,len)!=0)continue;
-			if(match)*match=m;
-			return driver;
-		}
+	if(!driver_match_index_build())return driver_find_by_compatible_linear(comp,len,match);
+	for(l=hashmap_bucket(&driver_matches,hash_bytes(comp,(size_t)len));l;l=list_next(l)){
+		container_val(entry,l,driver_match_index,node);
+		if(strlen(entry->compatible)!=(size_t)len)continue;
+		if(strncmp(entry->compatible,comp,(size_t)len)!=0)continue;
+		if(!best||entry->order<best->order)best=entry;
 	}
-	return NULL;
+	if(!best)return NULL;
+	if(match)*match=best->match;
+	return best->driver;
 }
 
 const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
@@ -104,11 +175,14 @@ const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 	return NULL;
 }
 
-int driver_call_probe_locked(device*dev){
+static int driver_call_probe_unlocked(device*dev){
 	int r=0;
 	of_node parent;
 	device*provider;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	dev_verbose(dev,"probe begin (%s)",dev->driver->id);
+	if(unlikely(dev->unregistering))RET(ENODEV);
+	if(unlikely(dev->remove_pending))RET(EBUSY);
 	switch(dev->status){
 		case DEVICE_PROBING:
 		case DEVICE_REMOVING:
@@ -116,7 +190,7 @@ int driver_call_probe_locked(device*dev){
 		case DEVICE_STARTED:
 			RET(EALREADY);
 		case DEVICE_DEFERRED:
-			dev_notice(dev,"try re-probe failed device");
+			dev_verbose(dev,"try re-probe failed device");
 		default:;
 	}
 	if(dev->parent&&dev->parent->status!=DEVICE_STARTED)
@@ -130,33 +204,96 @@ int driver_call_probe_locked(device*dev){
 		provider=device_find_by_node(
 			of_node_get_fdt(&parent),parent.node
 		);
-		if(unlikely(!provider||!provider->driver||
-			provider->driver->type!=DRIVER_INTC))
+		if(unlikely(!provider||!provider->driver||provider->driver->type!=DRIVER_INTC))
 			RET(EPROBE_DEFER);
 		if(unlikely(provider->status!=DEVICE_STARTED||!irq_is_ready()))
 			RET(EPROBE_DEFER);
 	}
+	dev_verbose(dev,"probe irq prerequisites ready");
+	if((r=clk_set_defaults(dev,false))!=0){
+		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+		return r;
+	}
+	dev_verbose(dev,"probe clock defaults ready");
 	device_retranslate_locked(dev);
+	dev_verbose(dev,"probe resources translated");
+	if((r=power_domain_attach_all(dev))!=0){
+		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+		return r;
+	}
+	dev_verbose(dev,"probe power domains ready");
+	if((r=iommu_attach_device(dev))!=0){
+		power_domain_detach_all(dev);
+		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+		return r;
+	}
+	dev_verbose(dev,"probe iommu ready");
 	dev->status=DEVICE_PROBING;
+	dev_verbose(dev,"probe callback begin");
 	if(likely(dev->driver->probe))
 		r=dev->driver->probe(dev);
-	if(likely(r==0))dev->status=DEVICE_STARTED;
-	else if(r==EPROBE_DEFER)dev->status=DEVICE_DEFERRED;
+	dev_verbose(dev,"probe callback returned %d",r);
+	if(unlikely(r&&dev->remove_pending)){
+		/* The probe callback could not roll back all published or active
+		 * resources.  Keep its IOMMU and power-domain attachments until the
+		 * retryable remove callback has released that ownership. */
+		dev->status=DEVICE_FAILED;
+		dev_warn(dev,"probe of %s (%s) failed with retained ownership: %s",dev->id,dev->driver->id,strerror(r<0?-r:r));
+		goto done;
+	}
+	if(likely(r==0)){
+		dev->status=DEVICE_STARTED;
+		dev->remove_pending=false;
+	}
+	else if(r==EPROBE_DEFER){
+		int detach=iommu_detach_device(dev);
+		if(unlikely(detach!=0)){
+			dev->status=DEVICE_FAILED;
+			dev->remove_pending=true;
+			dev_warn(dev,"probe of %s (%s) deferred with retained ownership: %s",dev->id,dev->driver->id,strerror(detach));
+			r=detach;
+			goto done;
+		}
+		power_domain_detach_all(dev);
+		dev->status=DEVICE_DEFERRED;
+	}
 	else{
+		int probe_error=r;
+		int detach=iommu_detach_device(dev);
+		if(unlikely(detach!=0)){
+			dev->status=DEVICE_FAILED;
+			dev->remove_pending=true;
+			dev_warn(
+				dev,"probe of %s (%s) failed: %s; ownership retained: %s",
+				dev->id,dev->driver->id,strerror(probe_error),strerror(detach)
+			);
+			r=detach;
+			goto done;
+		}
+		power_domain_detach_all(dev);
 		dev->status=DEVICE_FAILED;
 		dev_warn(
 			dev,"probe of %s (%s) failed: %s",
 			dev->id,dev->driver->id,strerror(r)
 		);
 	}
+	done:
 	mem_barrier();
 	return r;
 }
 
-spinlock_lock_func(
-	driver_call_probe,int,(device*dev),
-	(dev),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
-)
+int driver_call_probe(device*dev){
+	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	return driver_call_probe_unlocked(dev);
+}
+
+int driver_call_probe_locked(device*dev){
+	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	/* Probe callbacks resolve providers and may look up this device again.
+	 * They must run without dev->lock held; the suffix is retained for API
+	 * compatibility with older callers. */
+	return driver_call_probe(dev);
+}
 
 static int driver_remove_complete(device*dev,device_status status,int result){
 	spinlock_lock(&dev->lock);
