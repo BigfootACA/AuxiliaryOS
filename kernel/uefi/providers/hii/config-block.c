@@ -2,13 +2,29 @@
 
 #include"config-private.h"
 
-static uint8_t value_byte(const char16*text,const efi_hii_config_range*range,size_t index){
+uint8_t efi_hii_config_value_byte(const char16*text,const efi_hii_config_range*range,size_t index){
 	size_t end=range->value+range->digits;
 	if(index>=range->digits/2+range->digits%2)return 0;
 	size_t at=end-index*2;
 	unsigned low=efi_hii_config_hex(text[at-1]),high=0;
 	if(at-range->value>1)high=efi_hii_config_hex(text[at-2]);
 	return high*16+low;
+}
+
+efi_status efi_hii_config_range_encode(
+	efi_hii_config_buffer*output,const char16*text,const efi_hii_config_range*range,const uint8_t*block,size_t size
+){
+	if(range->offset>size||range->width>size-range->offset)return EFI_DEVICE_ERROR;
+	if(range->width>(EFI_HII_CONFIG_UNIT_LIMIT-output->units)/2)return EFI_OUT_OF_RESOURCES;
+	efi_status status=efi_hii_config_append(output,text+range->start,range->end-range->start);
+	if(status==EFI_SUCCESS)status=efi_hii_config_append(output,L"&VALUE=",7);
+	static const char16 digits[]=L"0123456789abcdef";
+	for(size_t i=range->width;status==EFI_SUCCESS&&i;i--){
+		uint8_t byte=block[range->offset+i-1];
+		char16 value[]={digits[byte>>4],digits[byte&15]};
+		status=efi_hii_config_append(output,value,2);
+	}
+	return status;
 }
 
 efi_status efi_hii_config_block(efi_hii_database*state,unsigned method,const uint64_t*args){
@@ -87,7 +103,7 @@ efi_status efi_hii_config_block(efi_hii_database*state,unsigned method,const uin
 				error=0;
 				goto done;
 			}
-			for(size_t i=0;i<range.width;i++)bytes[i]=value_byte(text,&range,i);
+			for(size_t i=0;i<range.width;i++)bytes[i]=efi_hii_config_value_byte(text,&range,i);
 			int failed=mm_copy_to_user(state->domain->mm,args[2]+range.offset,bytes,range.width);
 			free(bytes);
 			if(failed){
@@ -123,13 +139,9 @@ efi_status efi_hii_config_block(efi_hii_database*state,unsigned method,const uin
 			}
 			if(args[2]>UINTN_MAX-range.offset||mm_copy_from_user(state->domain->mm,bytes,args[2]+range.offset,range.width))
 				status=EFI_INVALID_PARAMETER;
-			if(status==EFI_SUCCESS)status=efi_hii_config_append(&output,text+at,range.end-at);
-			if(status==EFI_SUCCESS)status=efi_hii_config_append(&output,L"&VALUE=",7);
-			static const char16 digits[]=L"0123456789abcdef";
-			for(size_t i=range.width;status==EFI_SUCCESS&&i;i--){
-				char16 value[]={digits[bytes[i-1]>>4],digits[bytes[i-1]&15]};
-				status=efi_hii_config_append(&output,value,2);
-			}
+			efi_hii_config_range normalized=range;
+			normalized.offset=0;
+			if(status==EFI_SUCCESS)status=efi_hii_config_range_encode(&output,text,&normalized,bytes,range.width);
 			free(bytes);
 			at=range.end;
 		}

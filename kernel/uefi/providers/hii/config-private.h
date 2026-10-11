@@ -46,6 +46,15 @@ extern void efi_hii_config_header_free(efi_hii_config_header*header);
 extern efi_status efi_hii_config_body(const char16*text,const efi_hii_config_header*header,bool response,size_t*error);
 extern efi_status efi_hii_config_range_read(const char16*text,size_t units,size_t start,bool response,efi_hii_config_range*range);
 extern efi_status efi_hii_config_progress(efi_hii_database*state,uintn_t output,uintn_t original,size_t index);
+extern uint8_t efi_hii_config_value_byte(const char16*text,const efi_hii_config_range*range,size_t index);
+extern efi_status efi_hii_config_range_encode(
+	efi_hii_config_buffer*buffer,const char16*text,const efi_hii_config_range*range,const uint8_t*block,size_t size
+);
+extern efi_status efi_hii_config_variable(
+	efi_hii_database*state,const char16*text,size_t start,const efi_hii_config_header*header,bool writing,
+	efi_hii_config_buffer*result,size_t*error
+);
+extern efi_status efi_hii_config_variable_export(efi_hii_database*state,efi_hii_config_buffer*result,size_t*count);
 extern efi_status efi_hii_config_block(efi_hii_database*state,unsigned method,const uint64_t*args);
 extern efi_status efi_hii_config_alt(efi_hii_database*state,const uint64_t*args);
 extern efi_status efi_hii_config_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);

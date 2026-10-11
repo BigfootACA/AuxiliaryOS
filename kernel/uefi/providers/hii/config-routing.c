@@ -22,6 +22,7 @@ typedef struct config_routing_call{
 	efi_protocol_view path_view;
 	void*path;
 	size_t path_size;
+	size_t direct_count;
 	efi_memory_region*request;
 	uintn_t outputs;
 	efi_image_record*provider;
@@ -157,7 +158,12 @@ static efi_status advance(efi_provider_call*call,efi_hii_database*state,config_r
 			found=true;
 			break;
 		}
-		if(!found)return progress(state,operation,EFI_NOT_FOUND,operation->start);
+		if(!found){
+			status=efi_hii_config_variable(state,operation->text,operation->start,&operation->header,routing,&operation->result,&error);
+			if(status!=EFI_SUCCESS)return progress(state,operation,status,error);
+			operation->start=operation->header.end<operation->units?operation->header.end+1:operation->units;
+			return EFI_NOT_READY;
+		}
 		status=efi_domain_allocate_region(
 			state->domain,efi_bs_data,(operation->header.end-operation->start+1)*sizeof(char16),VM_READ,&operation->request
 		);
@@ -187,6 +193,14 @@ static efi_status advance(efi_provider_call*call,efi_hii_database*state,config_r
 	return efi_provider_call_upcall(call,operation->provider,function,args,routing?3:4);
 }
 
+static efi_status advance_all(efi_provider_call*call,efi_hii_database*state,config_routing_call*operation){
+	efi_status status;
+	do{
+		status=advance(call,state,operation);
+	}while(status==EFI_NOT_READY);
+	return status;
+}
+
 static efi_status operation_resume(efi_provider_call*call,void*data,void*context,efi_status status){
 	efi_hii_database*state=data;
 	config_routing_call*operation=context;
@@ -209,7 +223,7 @@ static efi_status operation_resume(efi_provider_call*call,void*data,void*context
 	if(status!=EFI_SUCCESS){
 		if(exporting&&(status==EFI_UNSUPPORTED||status==EFI_NOT_FOUND)){
 			returned_release(state,operation);
-			return advance(call,state,operation);
+			return advance_all(call,state,operation);
 		}
 		return progress(state,operation,status,index);
 	}
@@ -225,7 +239,7 @@ static efi_status operation_resume(efi_provider_call*call,void*data,void*context
 	}
 	returned_release(state,operation);
 	if(!exporting)operation->start=operation->header.end<operation->units?operation->header.end+1:operation->units;
-	return advance(call,state,operation);
+	return advance_all(call,state,operation);
 }
 
 static const efi_provider_continuation_ops operation_ops={.resume=operation_resume,.release=operation_release};
@@ -266,8 +280,12 @@ efi_status efi_hii_config_method(efi_provider_call*call,efi_hii_database*state,u
 		}
 		operation->views[at]=view;
 	}
-	if(exporting&&!operation->count)return EFI_NOT_FOUND;
+	if(exporting){
+		status=efi_hii_config_variable_export(state,&operation->result,&operation->direct_count);
+		if(status!=EFI_SUCCESS)return status;
+		if(!operation->count&&!operation->direct_count)return EFI_NOT_FOUND;
+	}
 	status=efi_domain_allocate_owned(state->domain,efi_bs_data,1,VM_READ|VM_WRITE,&operation->outputs);
 	if(status!=EFI_SUCCESS)return status;
-	return advance(call,state,operation);
+	return advance_all(call,state,operation);
 }

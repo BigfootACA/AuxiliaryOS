@@ -3,6 +3,7 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-string
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-block.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-alt.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-routing.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-variable.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/ifr-parse.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/packages.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/notifications.c.o
