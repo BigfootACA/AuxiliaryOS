@@ -11,6 +11,7 @@
 typedef enum acpi_resource_descriptor{
 	ACPI_DESCRIPTOR_END=0x79,
 	ACPI_DESCRIPTOR_MEMORY32_FIXED=0x86,
+	ACPI_DESCRIPTOR_WORD_ADDRESS=0x88,
 	ACPI_DESCRIPTOR_EXTENDED_IRQ=0x89,
 	ACPI_DESCRIPTOR_QWORD_ADDRESS=0x8a,
 }acpi_resource_descriptor;
@@ -73,6 +74,16 @@ int acpi_resources_address(
 	if(type==ACPI_RESOURCE_BUS&&(maximum>UINT8_MAX||translation||type_flags))return EINVAL;
 	if(type==ACPI_RESOURCE_MEMORY&&(type_flags&0xc0))return EINVAL;
 	if(type==ACPI_RESOURCE_IO&&((type_flags&~0x33)||!(type_flags&3)))return EINVAL;
+	/* ASL defines WordBusNumber; use its standard descriptor for PCI buses. */
+	if(type==ACPI_RESOURCE_BUS){
+		uint8_t descriptor[16]={ACPI_DESCRIPTOR_WORD_ADDRESS,13,0,ACPI_RESOURCE_BUS};
+		descriptor[4]=ACPI_DESCRIPTOR_MIN_FIXED|ACPI_DESCRIPTOR_MAX_FIXED|(producer?0:ACPI_DESCRIPTOR_CONSUMER);
+		write_le(descriptor+8,minimum,2);
+		write_le(descriptor+10,maximum,2);
+		write_le(descriptor+12,translation,2);
+		write_le(descriptor+14,length,2);
+		return append(resources,descriptor,sizeof(descriptor));
+	}
 	uint8_t descriptor[46]={ACPI_DESCRIPTOR_QWORD_ADDRESS,43,0,0};
 	descriptor[3]=type;
 	descriptor[4]=ACPI_DESCRIPTOR_MIN_FIXED|ACPI_DESCRIPTOR_MAX_FIXED|(producer?0:ACPI_DESCRIPTOR_CONSUMER);

@@ -20,6 +20,18 @@ void acpi_resource_tests(void){
 	);
 	acpi_generation_check(acpi_resources_memory32(resources,1,1,true)==EBUSY,"do not append descriptors after EndTag");
 	acpi_resources_destroy(resources);
+	resources=acpi_resources_create(18);
+	if(!resources)return;
+	acpi_generation_check(
+		!acpi_resources_address(resources,ACPI_RESOURCE_BUS,true,0,255,0,256,0)&&!acpi_resources_finish(resources),
+		"encode a PCI bus range with the standard WordBusNumber descriptor"
+	);
+	bytes=acpi_resources_data(resources,&size);
+	acpi_generation_check(
+		bytes&&size==18&&bytes[0]==0x88&&bytes[3]==2&&bytes[10]==255&&bytes[14]==0&&bytes[15]==1,
+		"retain the complete 256-bus range in a word address descriptor"
+	);
+	acpi_resources_destroy(resources);
 	resources=acpi_resources_create(48);
 	if(!resources)return;
 	acpi_generation_check(
