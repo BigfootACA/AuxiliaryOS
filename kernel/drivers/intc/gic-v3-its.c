@@ -58,6 +58,10 @@
 #define GITS_BASER_TYPE_VCPU     2U
 #define GITS_BASER_TYPE_COLL     4U
 #define GITS_BASER_PAGE_4K       0U
+#define GITS_BASER_PAGE_16K      (1ULL<<8)
+#define GITS_BASER_PAGE_64K      (2ULL<<8)
+#define GITS_BASER_PAGE_MASK     (3ULL<<8)
+#define GITS_BASER_PAGES_MASK    0xffULL
 #define GITS_BASER_ADDR_MASK      0x000fffffffff000ULL
 #define GITS_BASER_SHAREABLE     (1ULL<<10)
 #define GITS_BASER_CACHEABLE     (7ULL<<59)
@@ -440,26 +444,41 @@ static const struct pci_msi_ops its_msi_ops={
 static int its_setup_table(gic_its*its,unsigned index){
 	uint64_t original,value,readback;
 	unsigned type,entry,count=1;
-	size_t size;
+	size_t size,page_size=SIZE_64KB;
 	its_table*table=&its->tables[index];
 	original=mmio_read64((uint8_t*)its->base+GITS_BASER+index*8);
 	type=(unsigned)(original>>GITS_BASER_TYPE_SHIFT)&7U;
 	entry=((unsigned)(original>>GITS_BASER_ENTRY_SHIFT)&0x1fU)+1U;
 	if(type!=GITS_BASER_TYPE_DEVICE&&type!=GITS_BASER_TYPE_COLL)return 0;
+	/* Retire inherited mappings and negotiate the hardware's table page size.
+	 * At 64 KiB, BASER[15:12] encodes PA[51:48], not a page offset. */
+	value=original&((7ULL<<GITS_BASER_TYPE_SHIFT)|(0x1fULL<<GITS_BASER_ENTRY_SHIFT));
+	value|=GITS_BASER_SHAREABLE|GITS_BASER_CACHEABLE;
+	for(;;){
+		uint64_t page_bits=GITS_BASER_PAGE_4K;
+		if(page_size==SIZE_64KB)page_bits=GITS_BASER_PAGE_64K;
+		else if(page_size==SIZE_16KB)page_bits=GITS_BASER_PAGE_16K;
+		mmio_write64((uint8_t*)its->base+GITS_BASER+index*8,value|page_bits);
+		readback=mmio_read64((uint8_t*)its->base+GITS_BASER+index*8);
+		if((readback&GITS_BASER_PAGE_MASK)==page_bits)break;
+		if(page_size==PAGE_SIZE)return ENOTSUP;
+		page_size/=4;
+	}
+	value=readback;
 	if(type==GITS_BASER_TYPE_DEVICE)count=1U<<MIN(its->device_bits,16U);
 	else count=its->collection_count;
-	size=round_up((size_t)entry*count,PAGE_SIZE);
-	if(size/PAGE_SIZE>256)return E2BIG;
+	size=round_up((size_t)entry*count,page_size);
+	if(size/page_size>256)return E2BIG;
 	if(!(table->cpu=dma_alloc_coherent(its->dev,size,&table->dma)))return ENOMEM;
 	table->size=size;
-	if(table->dma&~GITS_BASER_ADDR_MASK)return ERANGE;
+	if((table->dma&~GITS_BASER_ADDR_MASK)||(table->dma&(page_size-1)))return ERANGE;
 	value=(table->dma&GITS_BASER_ADDR_MASK)|
-		(original&((7ULL<<GITS_BASER_TYPE_SHIFT)|(0x1fULL<<GITS_BASER_ENTRY_SHIFT)))|
-		GITS_BASER_SHAREABLE|GITS_BASER_CACHEABLE|GITS_BASER_PAGE_4K|
-		((size/PAGE_SIZE)-1)|GITS_BASER_VALID;
+		(value&~(GITS_BASER_ADDR_MASK|GITS_BASER_PAGES_MASK))|
+		((size/page_size)-1)|GITS_BASER_VALID;
 	mmio_write64((uint8_t*)its->base+GITS_BASER+index*8,value);
 	readback=mmio_read64((uint8_t*)its->base+GITS_BASER+index*8);
-	if(!(readback&GITS_BASER_VALID))return EIO;
+	uint64_t required=GITS_BASER_VALID|GITS_BASER_ADDR_MASK|GITS_BASER_PAGE_MASK|GITS_BASER_PAGES_MASK;
+	if((value&required)!=(readback&required))return EIO;
 	return 0;
 }
 
