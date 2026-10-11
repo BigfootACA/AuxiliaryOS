@@ -17,6 +17,7 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/decoder.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/decoder-external.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-parse.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-glyph.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-variable.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-catalog.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-raster.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/font-services.c.o

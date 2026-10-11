@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"font-private.h"
+#include"font-variable-private.h"
 
 static bool charge(efi_hii_fonts*fonts,size_t bytes){
 	if(bytes>EFI_HII_FONT_METADATA_LIMIT-fonts->metadata)return false;
@@ -69,10 +70,13 @@ static efi_status glyph_block(efi_hii_font_package*font,const uint8_t*bytes,size
 	if(type==EFI_HII_GIBT_GLYPH_VARIABILITY){
 		if(at==size)return EFI_INVALID_PARAMETER;
 		bits=bytes[at++];
-		if(bits!=1&&bits!=2&&bits!=4&&bits!=8&&bits!=16&&bits!=24&&bits!=32)return EFI_INVALID_PARAMETER;
 	}
 	if(!count||*code>UINT16_MAX||count>UINT16_MAX-*code+1)return EFI_INVALID_PARAMETER;
 	size_t stride=((size_t)cell.width*bits+7)/8,length=stride*cell.height;
+	if(type==EFI_HII_GIBT_GLYPH_VARIABILITY){
+		efi_status status=efi_hii_variable_payload_size(&cell,bits,&length);
+		if(status!=EFI_SUCCESS)return status;
+	}
 	if(length&&(size_t)count>(size-at)/length)return EFI_INVALID_PARAMETER;
 	efi_status status=reserve(font,font->count+count);
 	if(status!=EFI_SUCCESS)return status;
