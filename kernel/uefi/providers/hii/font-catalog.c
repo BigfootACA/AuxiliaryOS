@@ -2,13 +2,27 @@
 
 #include"font-render-private.h"
 
-efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_font_catalog*catalog){
+typedef struct font_catalog_copy{
+	list node;
+	uint8_t bytes[];
+}font_catalog_copy;
+
+static efi_status catalog_create(efi_hii_database*state,efi_hii_font_catalog*catalog,bool snapshot){
 	memzero(catalog,sizeof(*catalog));
 	for(list*l=list_first(state->lists);l;l=list_next(l)){
 		container_val(record,l,efi_hii_list,node);
 		if(!record->live)continue;
+		const uint8_t*bytes=record->bytes;
+		if(snapshot){
+			font_catalog_copy*copy=malloc(sizeof(*copy)+record->size);
+			if(!copy)return EFI_OUT_OF_RESOURCES;
+			memzero(&copy->node,sizeof(copy->node));
+			memcpy(copy->bytes,record->bytes,record->size);
+			list_obj_add(&catalog->copies,&copy->node);
+			bytes=copy->bytes;
+		}
 		efi_hii_fonts fonts={0};
-		efi_status status=efi_hii_fonts_parse(record->bytes,record->size,&fonts);
+		efi_status status=efi_hii_fonts_parse(bytes,record->size,&fonts);
 		if(status!=EFI_SUCCESS){
 			efi_hii_fonts_free(&fonts);
 			return status;
@@ -34,12 +48,20 @@ efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_font_catal
 			}
 			choice->package=font;
 			choice->handle=record->handle;
-			choice->offset=(size_t)(font->bytes-record->bytes);
+			choice->offset=(size_t)(font->bytes-bytes);
 			list_obj_add(&catalog->choices,&choice->node);
 			catalog->count++;
 		}
 	}
 	return EFI_SUCCESS;
+}
+
+efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_font_catalog*catalog){
+	return catalog_create(state,catalog,false);
+}
+
+efi_status efi_hii_font_catalog_snapshot(efi_hii_database*state,efi_hii_font_catalog*catalog){
+	return catalog_create(state,catalog,true);
 }
 
 void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog){
@@ -49,6 +71,11 @@ void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog){
 		free(choice);
 	}
 	efi_hii_fonts_free(&catalog->fonts);
+	while(catalog->copies){
+		container_val(copy,list_first(catalog->copies),font_catalog_copy,node);
+		list_obj_strip(&catalog->copies,&copy->node);
+		free(copy);
+	}
 	memzero(catalog,sizeof(*catalog));
 }
 

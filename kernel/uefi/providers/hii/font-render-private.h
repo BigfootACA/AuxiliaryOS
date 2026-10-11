@@ -30,6 +30,7 @@ typedef struct efi_hii_font_choice{
 typedef struct efi_hii_font_catalog{
 	efi_hii_fonts fonts;
 	list*choices;
+	list*copies;
 	size_t count;
 }efi_hii_font_catalog;
 
@@ -82,6 +83,7 @@ typedef struct efi_hii_text_layout{
 }efi_hii_text_layout;
 
 extern efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_font_catalog*catalog);
+extern efi_status efi_hii_font_catalog_snapshot(efi_hii_database*state,efi_hii_font_catalog*catalog);
 extern void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog);
 extern efi_status efi_hii_font_request_read(efi_hii_database*state,uintn_t address,efi_hii_font_request*request);
 extern efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16**text,size_t*units);
