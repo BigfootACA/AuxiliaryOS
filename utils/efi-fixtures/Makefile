@@ -8,6 +8,14 @@ $(O)/utils/efi-fixtures/fv-child.c.o: $(TOPDIR)/utils/efi-fixtures/fv-child.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/cache-probe.c.o: $(TOPDIR)/utils/efi-fixtures/cache-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/cache-fault.c.o: $(TOPDIR)/utils/efi-fixtures/cache-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_CACHE_OPERAND_FAULT -c $< -o $@
+
 $(O)/utils/efi-fixtures/fv-child.pe32.sec: $(O)/utils/efi-fixtures/fv-child.efi
 	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_PE32 -o $@ $<
 
