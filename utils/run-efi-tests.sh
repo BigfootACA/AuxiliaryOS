@@ -12,6 +12,11 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+GIC_VERSION="${GIC_VERSION:-2}"
+case "$GIC_VERSION" in
+	2|3);;
+	*)echo 'GIC_VERSION must be 2 or 3' >&2;exit 2;;
+esac
 QEMU_ACCEL="${QEMU_ACCEL:-$(bash utils/qemu-accel.sh "$QEMU")}"
 if [ "$QEMU_ACCEL" = kvm ];then
 	QEMU_CPU="${QEMU_CPU:-host}"
@@ -205,7 +210,7 @@ run_case(){
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid vm_result=0 input_result=0
 	local qmp="$LOGDIR/$name-qmp.sock"
-	local machine=(-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	local machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m 256M -display none -monitor none -no-reboot -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device virtio-gpu-pci,xres=320,yres=240)
@@ -403,7 +408,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	cp "$LOGDIR/efi-initramfs.cpio" "$esp/initramfs.cpio"
 	printf 'loglevel=%s driver_selftest=%s kernel_only_test\n' "$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
-	machine=(-machine virt,virtualization=off,acpi=on -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device virtio-gpu-pci,xres=320,yres=240
