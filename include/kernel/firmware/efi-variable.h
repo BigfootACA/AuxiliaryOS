@@ -14,6 +14,9 @@
 /* Kernel-only transaction callback: variable bytes are private until success.
  * Runs under variable_lock and must not reenter EFI variable services. */
 typedef efi_status(*efi_variable_update_fn)(void*bytes,size_t size,void*context);
+/* Visits immutable Runtime-accessible values under the variable lock.
+ * The visitor must not allocate, sleep or reenter variable services. */
+typedef efi_status(*efi_variable_snapshot_fn)(const efi_variable_item*item,void*context);
 
 /* The execution bridge copies guest buffers before calling these helpers. */
 extern efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*guid,uint32_t*attributes,uintn_t*size,void*data);
@@ -23,5 +26,6 @@ extern efi_status efi_variable_update(
 );
 extern efi_status efi_variable_next(efi_domain*domain,uintn_t*size,char16*name,efi_guid*guid);
 extern efi_status efi_variable_query(efi_domain*domain,uint32_t attributes,uint64_t*max,uint64_t*remaining,uint64_t*variable_max);
+extern efi_status efi_variable_snapshot_runtime(efi_domain*domain,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used);
 
 #endif

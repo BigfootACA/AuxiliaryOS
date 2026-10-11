@@ -43,6 +43,21 @@ static void release_variable(efi_domain_variable*variable){
 	free(variable);
 }
 
+efi_status efi_variable_snapshot_runtime(efi_domain*domain,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used){
+	if(!domain||!visitor||!storage_used)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	efi_status status=EFI_SUCCESS;
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE)status=EFI_ABORTED;
+	else for(list*l=list_first(domain->variables);l;l=list_next(l)){
+		container_val(variable,l,efi_domain_variable,node);
+		if(!(variable->item.attrs&EFI_VARIABLE_RUNTIME_ACCESS))continue;
+		if((status=visitor(&variable->item,context))!=EFI_SUCCESS)break;
+	}
+	if(status==EFI_SUCCESS)*storage_used=domain->variable_bytes;
+	mutex_unlock(&domain->variable_lock);
+	return status;
+}
+
 void efi_variables_clear(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->variable_lock);
 	while(domain->variables){
