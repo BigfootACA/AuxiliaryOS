@@ -97,3 +97,9 @@ weak_func bool mm_inventory_kernel_executable(uintn_t physical){
 	(void)physical;
 	return false;
 }
+
+weak_func size_t mm_inventory_kernel_execute_span(uintn_t physical,size_t size,bool*executable){
+	if(!executable||!size||physical%PAGE_SIZE||size%PAGE_SIZE||physical>UINTN_MAX-size)return 0;
+	*executable=mm_inventory_kernel_executable(physical);
+	return PAGE_SIZE;
+}

@@ -49,5 +49,8 @@ extern void mm_inventory_privileged_mapping(uintn_t physical,size_t size,bool ad
 extern void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count);
 extern int mm_inventory_copy_map(struct memory_map*map,size_t capacity,size_t*count);
 extern bool mm_inventory_kernel_executable(uintn_t physical);
+/* Describes the direct-map leaf containing physical. Returns a page-aligned
+ * consecutive extent with uniform execution permission, bounded by size. */
+extern size_t mm_inventory_kernel_execute_span(uintn_t physical,size_t size,bool*executable);
 
 #endif

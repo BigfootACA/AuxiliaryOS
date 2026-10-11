@@ -23,6 +23,24 @@ bool mm_inventory_kernel_executable(uintn_t physical){
 	return executable;
 }
 
+size_t mm_inventory_kernel_execute_span(uintn_t physical,size_t size,bool*executable){
+	if(!executable||!size||physical%PAGE_SIZE||size%PAGE_SIZE||physical>UINTN_MAX-size)return 0;
+	uint8_t level=0;
+	uintn_t virtual=mm_phys_to_virt(physical);
+	size_t span=PAGE_SIZE;
+	bool execute=false;
+	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
+	table_desc*descriptor=mmu_lookup_map(virtual,&level);
+	if(descriptor&&descriptor->valid&&level>0&&level<=3){
+		execute=!descriptor->block.priv_noexec;
+		size_t block=MMU_BLOCK_SIZE(level);
+		span=block-(virtual&(block-1));
+	}
+	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,flags);
+	*executable=execute;
+	return MIN(span,size);
+}
+
 mmu_table*mmu_linear_table=NULL;
 mmu_table*mmu_virtual_table=NULL;
 tcr_data arm64_default_tcr;
