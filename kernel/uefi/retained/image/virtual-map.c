@@ -21,10 +21,33 @@ static bool translate(efi_retained_state*state,uintn_t physical,uintn_t*virtual)
 	return false;
 }
 
-static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes){
-	uintn_t first,last;
+static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
+	uintn_t expected;
 	if(!bytes||address>UINTN_MAX-(bytes-1))return false;
-	return translate(state,address,&first)&&translate(state,address+bytes-1,&last)&&last-first==bytes-1;
+	if(!translate(state,address,&expected))return false;
+	/* Checking endpoints alone accepts holes or a discontinuous descriptor
+	 * in the middle of a retained object. Walk every covered interval. */
+	while(bytes){
+		const efi_memory_descriptor*descriptor=NULL;
+		for(size_t i=0;i<state->memory_count;i++){
+			const efi_memory_descriptor*candidate=state->proposed+i;
+			uintn_t start=candidate->physical_start.uintn;
+			if(address>=start&&address-start<candidate->pages*EFI_RETAINED_PAGE_SIZE){
+				descriptor=candidate;
+				break;
+			}
+		}
+		if(!descriptor||descriptor->attribute&EFI_MEMORY_RP)return false;
+		if(write&&(descriptor->attribute&EFI_MEMORY_RO))return false;
+		if(execute&&(descriptor->type!=efi_rs_code||descriptor->attribute&EFI_MEMORY_XP))return false;
+		uintn_t offset=address-descriptor->physical_start.uintn;
+		if(descriptor->virtual_start.uintn+offset!=expected)return false;
+		size_t step=MIN(bytes,descriptor->pages*EFI_RETAINED_PAGE_SIZE-offset);
+		address+=step;
+		expected+=step;
+		bytes-=step;
+	}
+	return true;
 }
 
 efi_status efi_retained_convert(efi_retained_state*state,uintn_t disposition,void**address){
@@ -75,13 +98,14 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 
 static bool validate_pointers(efi_retained_state*state){
 	if(
-		!span_mapped(state,(uintn_t)state,sizeof(*state))||!span_mapped(state,state->code,state->code_bytes)||
-		!span_mapped(state,state->runtime,sizeof(efi_runtime_services))||!span_mapped(state,state->system,sizeof(efi_system_table))||
-		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE)||
+		!span_mapped(state,(uintn_t)state,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
+		!span_mapped(state,state->runtime,sizeof(efi_runtime_services),true,false)||
+		!span_mapped(state,state->system,sizeof(efi_system_table),true,false)||
+		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)||
 		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
 	)return false;
-	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT))return false;
+	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,true,true))return false;
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
 	if(runtime->header.header_size!=sizeof(*runtime)||system->header.header_size!=sizeof(*system))return false;
@@ -101,7 +125,7 @@ static bool validate_pointers(efi_retained_state*state){
 	}
 	for(size_t i=0;i<state->fixup_count;i++){
 		efi_retained_fixup*fixup=state->fixups+i;
-		if(!span_mapped(state,fixup->address,sizeof(uintn_t)))return false;
+		if(!span_mapped(state,fixup->address,sizeof(uintn_t),true,false))return false;
 		if(fixup->original&&!translate(state,fixup->original,&target))return false;
 	}
 	return true;

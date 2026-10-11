@@ -42,6 +42,7 @@ summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EF
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
+summary_pattern+='|EFI retained runtime self test done:'
 summary_pattern+='|EFI callback self test done:'
 summary_pattern+='|EFI protocol open self test done:'
 summary_pattern+='|EFI image self test done:'
@@ -242,6 +243,7 @@ run_case(){
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RTC self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI retained runtime self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI RTC service probe passed' "$log"
 	grep -aEq 'EFI callback self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI callback service probe passed' "$log"
@@ -429,6 +431,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI RTC self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI retained runtime self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI RTC service probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI callback self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI callback service probe passed' "$LOGDIR/uefi.log"
