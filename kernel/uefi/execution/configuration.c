@@ -1,6 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include<libfdt.h>
+
+static int remove_host_initrd(void*tree){
+	int chosen=fdt_path_offset(tree,"/chosen");
+	if(chosen==-FDT_ERR_NOTFOUND)return 0;
+	if(chosen<0)return EINVAL;
+	const char*properties[]={"linux,initrd-start","linux,initrd-end"};
+	for(size_t i=0;i<ARRAY_SIZE(properties);i++){
+		int error=fdt_delprop(tree,chosen,properties[i]);
+		if(error&&error!=-FDT_ERR_NOTFOUND)return EINVAL;
+	}
+	return 0;
+}
 
 static const efi_guid configuration_guids[]={
 	{0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}},
@@ -27,6 +40,7 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 			return ENOMEM;
 		}
 		r=firmware_table_materialize(source,(void*)mm_phys_to_virt(copies[format]),size,copies[format]);
+		if(!r&&format==FIRMWARE_TABLE_FDT)r=remove_host_initrd((void*)mm_phys_to_virt(copies[format]));
 		firmware_table_unref(source);
 		if(r)return r;
 		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};

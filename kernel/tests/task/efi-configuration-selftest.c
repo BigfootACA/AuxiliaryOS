@@ -29,6 +29,7 @@ static int efi_configuration_selftest(void){
 	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
 	const efi_guid smbios_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
 	uintn_t fdt_a=0,fdt_b=0,smbios_a=0,smbios_b=0;
+	uint32_t host_checksum=crc32(fdt_address,fdt_totalsize(fdt_address));
 	passed=failed=0;
 	check(a&&b,"create two EFI Runtime table consumers");
 	if(!a||!b)goto done;
@@ -44,6 +45,11 @@ static int efi_configuration_selftest(void){
 	fdt_a=config_address(a,&fdt_guid),fdt_b=config_address(b,&fdt_guid);
 	check(fdt_a&&fdt_b&&fdt_a!=fdt_b,"every Runtime receives an independent FDT copy");
 	if(fdt_a&&fdt_b){
+		void*copy=(void*)mm_phys_to_virt(fdt_a);
+		int chosen=fdt_path_offset(copy,"/chosen");
+		check(chosen<0||!fdt_getprop(copy,chosen,"linux,initrd-start",NULL),"an EFI FDT copy does not advertise the host's old initrd start");
+		check(chosen<0||!fdt_getprop(copy,chosen,"linux,initrd-end",NULL),"an EFI FDT copy does not advertise the host's old initrd end");
+		check(crc32(fdt_address,fdt_totalsize(fdt_address))==host_checksum,"removing boot-specific initrd properties preserves every host FDT byte");
 		uint32_t original=0,changed=0;
 		uint32_t host_before=*(uint32_t*)fdt_address;
 		check(!mm_copy_from_user(a->mm,&original,fdt_a,sizeof(original)),"read the EFI-visible device tree");

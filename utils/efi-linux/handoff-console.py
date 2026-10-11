@@ -46,7 +46,7 @@ def run():
                 if state == "login" and b"kernel login:" in output:
                     send("root\n")
                     state = "shell"
-                if state == "shell" and re.search(rb"(?:^|\n)\$ ", output):
+                if state == "shell" and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
                     send("efi create --pages 4096 --execution el0\n")
                     state = "runtime"
                 if state == "runtime":
@@ -70,6 +70,7 @@ def run():
                             "echo EFI-HANDOFF-COMMAND-BEGIN; uname -m; "
                             "test -d /sys/firmware/efi && echo EFI-HANDOFF-EFI-PASS; "
                             "grep -q '^processor' /proc/cpuinfo && echo EFI-HANDOFF-PROC-PASS; "
+                            "test \"$(grep -c '^processor' /proc/cpuinfo)\" -eq 4 && echo EFI-HANDOFF-SMP-PASS; "
                             "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n"
                         )
                         state = "linux"
@@ -80,9 +81,11 @@ def run():
         if failure:
             raise RuntimeError(failure)
         lines = output.replace(b"\r", b"").splitlines()
+        if b"EFI Linux shell ready" not in output:
+            raise RuntimeError("missing actual new-system shell output: EFI Linux shell ready")
         for marker in (
-            b"EFI Linux shell ready", b"EFI-HANDOFF-COMMAND-BEGIN", b"aarch64",
-            b"EFI-HANDOFF-EFI-PASS", b"EFI-HANDOFF-PROC-PASS", b"EFI-HANDOFF-COMMAND-END",
+            b"EFI-HANDOFF-COMMAND-BEGIN", b"aarch64", b"EFI-HANDOFF-EFI-PASS",
+            b"EFI-HANDOFF-PROC-PASS", b"EFI-HANDOFF-SMP-PASS", b"EFI-HANDOFF-COMMAND-END",
         ):
             if marker not in lines:
                 raise RuntimeError(f"missing actual new-system shell output: {marker.decode()}")
