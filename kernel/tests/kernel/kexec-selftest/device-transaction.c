@@ -107,6 +107,43 @@ static const device_handoff_ops test_ops={
 	.stop=stop_device,
 };
 
+static void test_shutdown_phases(void){
+	handoff_test_device source={.id=1},translator={.id=2};
+	device_handoff_participant producer={.name="phase-test-producer",.ops=&test_ops,.context=&source};
+	device_handoff_participant late={
+		.name="phase-test-irq",
+		.ops=&test_ops,
+		.context=&translator,
+		.phase=DEVICE_HANDOFF_INTERRUPT_TRANSLATOR,
+	};
+	bool first=!device_handoff_register(&producer);
+	bool second=first&&!device_handoff_register(&late);
+	if(!kexec_check(second,"register ordinary and interrupt DMA phases in reverse stop priority"))goto done;
+	event_count=live=0;
+	device_handoff_plan*plan=device_handoff_prepare();
+	if(kexec_check(plan!=NULL,"prepare a real handoff snapshot with distinct shutdown phases")){
+		kexec_check(event_count==2&&events[0].id==1&&events[1].id==2,"ordinary producers precede independent interrupt translators");
+		(void)device_handoff_destroy(plan);
+	}
+	device_handoff_participant*dependencies[]={&producer};
+	if(second){
+		(void)device_handoff_unregister(&late);
+		second=false;
+	}
+	late.suppliers=dependencies;
+	late.supplier_count=1;
+	second=!device_handoff_register(&late);
+	event_count=live=0;
+	plan=second?device_handoff_prepare():NULL;
+	if(kexec_check(plan!=NULL,"retain a real dependency across shutdown phases")){
+		kexec_check(event_count==2&&events[0].id==2&&events[1].id==1,"supplier lifetime overrides the phase preference");
+		(void)device_handoff_destroy(plan);
+	}
+done:
+	if(second)(void)device_handoff_unregister(&late);
+	if(first)(void)device_handoff_unregister(&producer);
+}
+
 void kexec_test_device_transactions(void){
 	handoff_test_device provider={.id=1},consumer={.id=2},leaf={.id=3};
 	device_handoff_participant first={.name="handoff-test-provider",.ops=&test_ops,.context=&provider};
@@ -188,4 +225,5 @@ cleanup:
 	if(registered_second)kexec_check(!device_handoff_unregister(&second),"release dependency consumer registration");
 	if(registered_first)kexec_check(!device_handoff_unregister(&first),"release dependency supplier registration");
 	test_device_lifetime();
+	test_shutdown_phases();
 }

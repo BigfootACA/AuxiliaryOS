@@ -22,6 +22,11 @@ typedef enum device_handoff_state{
 	DEVICE_HANDOFF_CANCELLED,
 }device_handoff_state;
 
+typedef enum device_handoff_phase{
+	DEVICE_HANDOFF_PRODUCER,
+	DEVICE_HANDOFF_INTERRUPT_TRANSLATOR,
+}device_handoff_phase;
+
 typedef struct device_handoff_ops{
 	/* Prepare retains resources only; release handles partial preparation. */
 	int(*prepare)(device_handoff_participant*participant,void**prepared);
@@ -42,6 +47,8 @@ struct device_handoff_participant{
 	/* Suppliers stay available until all consumers have drained/stopped. */
 	device_handoff_participant*const*suppliers;
 	size_t supplier_count;
+	/* Among dependency leaves, stop ordinary producers before IRQ DMA. */
+	device_handoff_phase phase;
 	device_handoff_participant*registry_next;
 	unsigned pins;
 	bool registered;

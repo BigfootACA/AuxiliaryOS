@@ -49,6 +49,7 @@ static bool valid_participant(const device_handoff_participant*participant){
 	const device_handoff_ops*ops=participant->ops;
 	if(!ops->prepare||!ops->drain||!ops->rollback||!ops->release||!ops->stop)return false;
 	if(participant->supplier_count>DEVICE_HANDOFF_SUPPLIER_LIMIT)return false;
+	if((unsigned)participant->phase>DEVICE_HANDOFF_INTERRUPT_TRANSLATOR)return false;
 	return !participant->supplier_count||participant->suppliers;
 }
 
@@ -111,7 +112,7 @@ static int order_participants(device_handoff_plan*plan){
 	device_handoff_participant*order[DEVICE_HANDOFF_PARTICIPANT_LIMIT];
 	bool selected[DEVICE_HANDOFF_PARTICIPANT_LIMIT]={0};
 	for(size_t placed=0;placed<plan->count;placed++){
-		bool progress=false;
+		size_t next=SIZE_MAX;
 		for(size_t i=0;i<plan->count;i++){
 			if(selected[i])continue;
 			device_handoff_participant*candidate=plan->records[i].participant;
@@ -122,12 +123,11 @@ static int order_participants(device_handoff_plan*plan){
 				for(size_t k=0;k<consumer->supplier_count;k++)if(consumer->suppliers[k]==candidate)depended_on=true;
 			}
 			if(depended_on)continue;
-			selected[i]=true;
-			order[placed]=candidate;
-			progress=true;
-			break;
+			if(next==SIZE_MAX||candidate->phase<plan->records[next].participant->phase)next=i;
 		}
-		if(!progress)return ELOOP;
+		if(next==SIZE_MAX)return ELOOP;
+		selected[next]=true;
+		order[placed]=plan->records[next].participant;
 	}
 	for(size_t i=0;i<plan->count;i++)plan->records[i].participant=order[i];
 	return 0;
