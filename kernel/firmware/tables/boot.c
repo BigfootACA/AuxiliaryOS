@@ -3,6 +3,7 @@
 #define TAG "firmware-tables"
 #include"table-private.h"
 #include<kernel/firmware/acpi-boot.h>
+#include<kernel/firmware/acpi-generate.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
@@ -144,6 +145,12 @@ int firmware_tables_init(void){
 		log_info("generated baseline SMBIOS3 source");
 	}
 	firmware_table_unref(existing),firmware_table_unref(legacy);
+	r=acpi_generate_boot_source();
+	if(r==EBUSY||r==EAGAIN)goto done;
+	if(r){
+		log_warn("cannot generate a complete ACPI source: %s",strerror(r));
+		r=0;
+	}
 	initialized=true;
 done:
 	mutex_unlock(&boot_lock);
