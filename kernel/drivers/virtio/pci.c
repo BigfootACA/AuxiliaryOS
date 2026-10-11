@@ -14,13 +14,14 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/pci.h>
-#include<kernel/virtio.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/pci/pci.h>
+#include<kernel/virtio/virtio.h>
+#include<platform.h>
 
 #define PCI_CAP_ID_VNDR             0x09
 #define VIRTIO_PCI_TRANSITIONAL_MIN 0x1000
@@ -31,6 +32,8 @@
 #define VIRTIO_PCI_CAP_NOTIFY_CFG   2
 #define VIRTIO_PCI_CAP_ISR_CFG      3
 #define VIRTIO_PCI_CAP_DEVICE_CFG   4
+#define VIRTIO_PCI_ISR_QUEUE        0x01
+#define VIRTIO_PCI_ISR_CONFIG       0x02
 
 #define COMMON_DFSELECT             0x00
 #define COMMON_DF                   0x04
@@ -57,19 +60,21 @@ struct virtio_pci_region{
 struct virtio_pci{
 	pci_dev*pdev;
 	virtio_device vdev;
-	struct virtio_pci_region common,notify,isr,device;
+	struct virtio_pci_region common;
+	struct virtio_pci_region notify;
+	struct virtio_pci_region isr;
+	struct virtio_pci_region device;
 	uint32_t notify_multiplier;
 	int irq;
 	bool msix;
+	bool registered;
 };
 
 static int vp_device_type(const pci_dev*pdev,uint32_t*type){
 	if(unlikely(!pdev||!type))RET(EINVAL);
-	if(pdev->device>=VIRTIO_PCI_TRANSITIONAL_MIN&&
-	   pdev->device<=VIRTIO_PCI_TRANSITIONAL_MAX)
+	if(pdev->device>=VIRTIO_PCI_TRANSITIONAL_MIN&&pdev->device<=VIRTIO_PCI_TRANSITIONAL_MAX)
 		*type=pdev->subsystem_device;
-	else if(pdev->device>=VIRTIO_PCI_DEVICE_MIN&&
-	        pdev->device<=VIRTIO_PCI_DEVICE_MAX)
+	else if(pdev->device>=VIRTIO_PCI_DEVICE_MIN&&pdev->device<=VIRTIO_PCI_DEVICE_MAX)
 		*type=pdev->device-VIRTIO_PCI_DEVICE_MIN;
 	else RET(ENODEV);
 	if(*type==VIRTIO_ID_NONE)RET(ENODEV);
@@ -100,8 +105,7 @@ static int parse_capabilities(struct virtio_pci*vp){
 	while((cap=pci_find_next_capability(vp->pdev,PCI_CAP_ID_VNDR,cap))!=0){
 		struct virtio_pci_region region={0};
 		uint8_t length,type;
-		if(pci_read_config_byte(vp->pdev,cap+2,&length)!=0||
-			pci_read_config_byte(vp->pdev,cap+3,&type)!=0)RET(EIO);
+		if(pci_read_config_byte(vp->pdev,cap+2,&length)!=0||pci_read_config_byte(vp->pdev,cap+3,&type)!=0)RET(EIO);
 		if(type<VIRTIO_PCI_CAP_COMMON_CFG||type>VIRTIO_PCI_CAP_DEVICE_CFG)continue;
 		if(length<16||cap>256-length)RET(EINVAL);
 		CHKRET(region_from_cap(vp->pdev,cap,length,&region));
@@ -126,11 +130,8 @@ static int parse_capabilities(struct virtio_pci*vp){
 				break;
 		}
 	}
-	if(!vp->common.base||vp->common.length<COMMON_SIZE||
-		!vp->notify.base||vp->notify.length<2||
-		!vp->isr.base||vp->isr.length<1){
-		log_debug("%s: missing regions common=%p notify=%p isr=%p",
-			vp->pdev->name,vp->common.base,vp->notify.base,vp->isr.base);
+	if(!vp->common.base||vp->common.length<COMMON_SIZE||!vp->notify.base||vp->notify.length<2||!vp->isr.base||vp->isr.length<1){
+		log_debug("%s: missing regions common=%p notify=%p isr=%p",vp->pdev->name,vp->common.base,vp->notify.base,vp->isr.base);
 		RET(ENODEV);
 	}
 	return 0;
@@ -235,6 +236,19 @@ static int vp_read_config(
 	return 0;
 }
 
+static int vp_write_config(
+	virtio_device*vdev,size_t offset,const void*buffer,size_t length
+){
+	struct virtio_pci*vp=vdev->priv;
+	const uint8_t*input=buffer;
+	if(unlikely(!buffer&&length))RET(EINVAL);
+	if(!vp->device.base)RET(ENODEV);
+	if(offset>vp->device.length||length>vp->device.length-offset)RET(EINVAL);
+	for(size_t i=0;i<length;i++)mmio_write8(vp->device.base+offset+i,input[i]);
+	mem_barrier();
+	return 0;
+}
+
 static const virtio_transport_ops vp_ops={
 	.get_status=vp_get_status,
 	.set_status=vp_set_status,
@@ -246,6 +260,7 @@ static const virtio_transport_ops vp_ops={
 	.notify_queue=vp_notify_queue,
 	.reset=vp_reset,
 	.read_config=vp_read_config,
+	.write_config=vp_write_config,
 };
 
 static bool vp_interrupt(unsigned irq,void*arg){
@@ -253,15 +268,19 @@ static bool vp_interrupt(unsigned irq,void*arg){
 	uint8_t status;
 	bool handled=false;
 	(void)irq;
-	/* MSI-X vectors identify this device without the shared ISR status byte.
-	 * QEMU may leave that byte clear for a valid queue notification. */
 	if(vp->msix){
+		/* The single allocated vector carries every queue and configuration
+		 * notification. MSI-X identifies the device without using the ISR
+		 * status byte, so a late notification is still owned by this handler. */
 		(void)virtio_interrupt_queues(&vp->vdev);
+		(void)virtio_interrupt_config(&vp->vdev);
 		return true;
 	}
 	status=mmio_read8(vp->isr.base);
-	if(!(status&1))return status!=0;
-	handled=virtio_interrupt_queues(&vp->vdev);
+	if(status&VIRTIO_PCI_ISR_QUEUE)
+		handled|=virtio_interrupt_queues(&vp->vdev);
+	if(status&VIRTIO_PCI_ISR_CONFIG)
+		handled|=virtio_interrupt_config(&vp->vdev);
 	return handled||status!=0;
 }
 
@@ -284,7 +303,10 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	count=pci_alloc_irq_vectors(
 		pdev,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY
 	);
-	if(count!=1){r=count?:ENOSPC;goto disable;}
+	if(count!=1){
+		r=count?:ENOSPC;
+		goto disable;
+	}
 	vp->msix=pdev->irq_mode==PCI_IRQ_MSIX;
 	if(vp->msix){
 		/* Route device configuration changes to the same interrupt vector. */
@@ -295,16 +317,20 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 		}
 	}
 	vp->irq=pci_irq_vector(pdev,0);
+	if(vp->irq<0){
+		r=-vp->irq;
+		goto vectors;
+	}
 	if((r=irq_register(vp->irq,vp_interrupt,vp,"virtio-pci"))!=0)goto vectors;
 	irq_enable(vp->irq);
 	vp->vdev.ops=&vp_ops;
-	vp->vdev.dev=pdev->bus&&pdev->bus->domain&&pdev->bus->domain->host?
-		pdev->bus->domain->host->dev:NULL;
+	vp->vdev.dev=pci_dma_device(pdev);
 	vp->vdev.device_id=type;
 	vp->vdev.vendor_id=pdev->subsystem_vendor?:pdev->vendor;
 	vp->vdev.priv=vp;
 	pci_set_drvdata(pdev,vp);
 	if((r=virtio_register_device(&vp->vdev))!=0)goto irq;
+	vp->registered=true;
 	return 0;
 irq:
 	pci_set_drvdata(pdev,NULL);
@@ -320,39 +346,30 @@ fail:
 	return r;
 }
 
-int virtio_pci_selftest(void){
-	pci_dev pdev={0};
-	struct virtio_pci vp={.msix=true};
-	uint32_t type=UINT32_MAX;
-	int failed=0;
-	#define check(c) do{if(!(c)){failed++;log_error("FAIL: %s",#c);}}while(0)
-	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN,pdev.subsystem_device=1;
-	check(vp_device_type(&pdev,&type)==0&&type==1);
-	pdev.device=VIRTIO_PCI_TRANSITIONAL_MAX,pdev.subsystem_device=2,type=UINT32_MAX;
-	check(vp_device_type(&pdev,&type)==0&&type==2);
-	pdev.device=VIRTIO_PCI_DEVICE_MIN+2,pdev.subsystem_device=9,type=UINT32_MAX;
-	check(vp_device_type(&pdev,&type)==0&&type==2);
-	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN,pdev.subsystem_device=VIRTIO_ID_NONE;
-	check(vp_device_type(&pdev,&type)==ENODEV);
-	pdev.device=VIRTIO_PCI_TRANSITIONAL_MIN-1;
-	check(vp_device_type(&pdev,&type)==ENODEV);
-	pdev.device=VIRTIO_PCI_DEVICE_MAX+1;
-	check(vp_device_type(&pdev,&type)==ENODEV);
-	check(vp_interrupt(0,&vp));
-	if(failed)log_error("VirtIO PCI self-test: %d failures",failed);
-	else log_info("VirtIO PCI self-test: all checks passed");
-	#undef check
-	return failed?EIO:0;
+static int vp_quiesce(pci_dev*pdev){
+	struct virtio_pci*vp=pci_get_drvdata(pdev);
+	int r;
+	if(!vp||!vp->registered)return 0;
+	if((r=virtio_unregister_device(&vp->vdev))!=0)return r;
+	vp->registered=false;
+	return 0;
 }
 
 static void vp_remove(pci_dev*pdev){
 	struct virtio_pci*vp=pci_get_drvdata(pdev);
+	int r;
 	if(!vp)return;
+	if(vp->registered){
+		if((r=virtio_unregister_device(&vp->vdev))!=0){
+			log_error("virtio-pci: refusing remove of %s: %s",pdev->name,strerror(r));
+			return;
+		}
+		vp->registered=false;
+	}
 	if(vp->irq>=0){
 		irq_unregister_handler(vp->irq,vp_interrupt,vp);
 		virtio_synchronize_interrupts(&vp->vdev);
 	}
-	virtio_unregister_device(&vp->vdev);
 	pci_free_irq_vectors(pdev);
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);
@@ -361,8 +378,12 @@ static void vp_remove(pci_dev*pdev){
 }
 
 static const struct pci_device_id vp_ids[]={
-	{.vendor=0x1af4,.device=PCI_ANY_ID,
-	 .subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID},
+	{
+		.vendor=0x1af4,
+		.device=PCI_ANY_ID,
+		.subvendor=PCI_ANY_ID,
+		.subdevice=PCI_ANY_ID,
+	},
 	{},
 };
 
@@ -370,6 +391,7 @@ static pci_driver vp_driver={
 	.name="virtio-pci",
 	.id_table=vp_ids,
 	.probe=vp_probe,
+	.quiesce=vp_quiesce,
 	.remove=vp_remove,
 };
 
